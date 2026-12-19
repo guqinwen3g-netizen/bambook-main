@@ -11,6 +11,7 @@ const bridge = vi.hoisted(() => ({ current: null as any, perms: new Set<string>(
 vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => bridge.current }));
 vi.mock('../../runtime/auth', () => { const useMistSession = () => ({ user: { id: 'u', displayName: '总领导' }, hasPermission: (p: string) => bridge.perms.has(p), hasRole: () => false, canAccessView: () => true }); return { useMistSession, useOptionalMistSession: useMistSession }; });
 import { QuoteMarginFloorPanel } from './QuoteMarginFloorPanel';
+import { PricingParamsPanel } from './PricingParamsPanel';
 let host: HTMLDivElement, root: Root | undefined, state: MistState;
 let seq = 0; const ctx: MistContext = { id: () => 'mf-' + (++seq), actorName: '总领导', now: '2026-10-14T02:00:00.000Z' };
 beforeEach(() => {
@@ -56,5 +57,52 @@ describe('BB-QUO-3 定价参数 · 报价底价线', () => {
     await act(async () => root!.render(<Nav.Provider value={{ route: { view: 'quotations', id: q.id, detail: 'full' }, go: vi.fn(), theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><Page /></Nav.Provider>));
     expect(host.querySelector('[data-margin-floor-breach]')?.textContent).toBe('低于最低毛利率 15%（V1）');
     expect(host.textContent).toContain('须先审批');
+  });
+  it('W87: QuoteMarginFloorPanel guards double-click synchronously and drops stale error across A->B->A workspace switch', async () => {
+    let rejectRun!: (e: Error) => void;
+    bridge.current = { ...bridge.current, workspace: { id: 'space-a' }, run: vi.fn(() => new Promise((_, r) => { rejectRun = r; })) };
+    await render(<QuoteMarginFloorPanel />);
+    await fill('最低毛利率', '18');
+    await fill('底价线调整原因', '公司A季度调价');
+    const saveBtn = button('保存新版本');
+    await act(async () => { saveBtn.click(); saveBtn.click(); });
+    expect(bridge.current.run).toHaveBeenCalledTimes(1);
+    expect(button('保存新版本').disabled).toBe(true);
+    expect(el('最低毛利率').disabled).toBe(true);
+
+    bridge.current = { ...bridge.current, workspace: { id: 'space-b' } };
+    await act(async () => root!.render(<MistRoot><ToastProvider><QuoteMarginFloorPanel /></ToastProvider></MistRoot>));
+    expect(el('最低毛利率').value).toBe('');
+    expect(el('底价线调整原因').value).toBe('');
+
+    bridge.current = { ...bridge.current, workspace: { id: 'space-a' } };
+    await act(async () => root!.render(<MistRoot><ToastProvider><QuoteMarginFloorPanel /></ToastProvider></MistRoot>));
+    await act(async () => rejectRun(new Error('公司A旧错误')));
+    expect(host.textContent).not.toContain('公司A旧错误');
+    expect(el('最低毛利率').value).toBe('');
+  });
+  it('W87: PricingParamsPanel guards double-click synchronously and drops stale error across A->B->A workspace switch', async () => {
+    let rejectRun!: (e: Error) => void;
+    bridge.current = { ...bridge.current, workspace: { id: 'space-a' }, run: vi.fn(() => new Promise((_, r) => { rejectRun = r; })) };
+    await render(<PricingParamsPanel />);
+    await fill('标准成本加成率', '20');
+    await fill('标准佣金率', '2');
+    await fill('参数调整原因', '公司A标准调整');
+    const saveBtn = button('保存参数版本');
+    await act(async () => { saveBtn.click(); saveBtn.click(); });
+    expect(bridge.current.run).toHaveBeenCalledTimes(1);
+    expect(button('保存参数版本').disabled).toBe(true);
+    expect(el('标准成本加成率').disabled).toBe(true);
+
+    bridge.current = { ...bridge.current, workspace: { id: 'space-b' } };
+    await act(async () => root!.render(<MistRoot><ToastProvider><PricingParamsPanel /></ToastProvider></MistRoot>));
+    expect(el('标准成本加成率').value).toBe('');
+    expect(el('参数调整原因').value).toBe('');
+
+    bridge.current = { ...bridge.current, workspace: { id: 'space-a' } };
+    await act(async () => root!.render(<MistRoot><ToastProvider><PricingParamsPanel /></ToastProvider></MistRoot>));
+    await act(async () => rejectRun(new Error('公司A旧参数错误')));
+    expect(host.textContent).not.toContain('公司A旧参数错误');
+    expect(el('标准成本加成率').value).toBe('');
   });
 });

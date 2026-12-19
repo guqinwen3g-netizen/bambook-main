@@ -230,6 +230,16 @@ type CustomAddonDraft = {
   feePerMeter: string;
 };
 
+const blankComposition = (): CompositionDraft => ({
+  key: 'c-1',
+  materialId: '',
+  fiberKey: '',
+  label: '',
+  ratioPercent: '100',
+  overridePricePerKg: '',
+  isSpecialFiber: false,
+});
+
 /** 页签一：面料工艺核价计算台 */
 export function FabricCostCalculatorPanel({
   onApplyToPricing,
@@ -271,9 +281,7 @@ export function FabricCostCalculatorPanel({
   const [finishAddonIds, setFinishAddonIds] = React.useState<string[]>([]);
   const [finishAddonBackingPrices, setFinishAddonBackingPrices] = React.useState<Record<string, string>>({});
   const [note, setNote] = React.useState('');
-  const [compositions, setCompositions] = React.useState<CompositionDraft[]>([
-    { key: 'c-1', materialId: '', fiberKey: '', label: '', ratioPercent: '100', overridePricePerKg: '', isSpecialFiber: false },
-  ]);
+  const [compositions, setCompositions] = React.useState<CompositionDraft[]>(() => [blankComposition()]);
   const [customAddons, setCustomAddons] = React.useState<CustomAddonDraft[]>([]);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState('');
@@ -299,6 +307,20 @@ export function FabricCostCalculatorPanel({
     setSavedSnapshot(null);
     setCalcDirty(false);
     setViewingSnapshotId('');
+    setStandardId(activeStandards[0]?.id || '');
+    setFabricName('');
+    setMeterWeightGsm('');
+    setYarnCount('');
+    setColorCount('1');
+    setOrderMeters('');
+    setSupplierQuoteCny('');
+    setHasSelvedgeText(false);
+    setSeriesAddonId('');
+    setFinishAddonIds([]);
+    setFinishAddonBackingPrices({});
+    setNote('');
+    setCompositions([blankComposition()]);
+    setCustomAddons([]);
   }, [workspaceKey]);
 
   const dirtyReset = () => {
@@ -439,6 +461,9 @@ export function FabricCostCalculatorPanel({
       if (rawVal.trim() && parsed === undefined) {
         return { problem: uiText('复合材料价须为有效数字') };
       }
+      if (parsed !== undefined && parsed < 0) {
+        return { problem: uiText('复合材料价须为不小于 0 的有效数字') };
+      }
       if (addon.requiresBackingMaterialPrice && (parsed === undefined || parsed <= 0)) {
         return { problem: ui`后整理“${addon.name}”需填写大于零的复合材料价` };
       }
@@ -450,6 +475,9 @@ export function FabricCostCalculatorPanel({
         const parsed = numOrUndef(rawVal);
         if (rawVal.trim() && parsed === undefined) {
           return { problem: uiText('复合材料价须为有效数字') };
+        }
+        if (parsed !== undefined && parsed < 0) {
+          return { problem: uiText('复合材料价须为不小于 0 的有效数字') };
         }
         if (addon.requiresBackingMaterialPrice && (parsed === undefined || parsed <= 0)) {
           return { problem: ui`后整理“${addon.name}”需填写大于零的复合材料价` };
@@ -542,10 +570,10 @@ export function FabricCostCalculatorPanel({
   };
 
   const applyToPricing = async () => {
-    if (!selectedStandard || !builtInput.input || !preview.result || busy || busyRef.current) return;
+    if (!selectedStandard || !builtInput.input || !preview.result || !canWrite || disabled || busy || busyRef.current) return;
     const bound = workspaceKey;
     let snap = savedSnapshot;
-    if (!snap && canWrite) {
+    if (!snap) {
       snap = await saveSnapshot();
       if (!snap || !aliveRef.current || activeWorkspaceRef.current !== bound) return;
     }
@@ -1298,7 +1326,19 @@ function standardToDraft(std: FabricCostStandard, asNewVersion: boolean): Standa
   };
 }
 
-function parseKeyValMap(raw: string): Record<string, number> | undefined {
+const FORBIDDEN_PROTO_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'toString',
+  'valueOf',
+  'hasOwnProperty',
+  'isPrototypeOf',
+  'propertyIsEnumerable',
+  'toLocaleString',
+]);
+
+export function parseKeyValMap(raw: string): Record<string, number> | undefined {
   const entries = raw
     .split(/[,，\n]/)
     .map(s => s.trim())
@@ -1308,6 +1348,7 @@ function parseKeyValMap(raw: string): Record<string, number> | undefined {
   for (const part of entries) {
     const [k, v] = part.split(/[:：]/).map(s => s.trim());
     if (!k || !v || !Number.isFinite(Number(v))) throw new Error(ui`特种用毛率格式错误：${part}，请使用 纤维键:用毛率`);
+    if (FORBIDDEN_PROTO_KEYS.has(k)) throw new Error(ui`非法纤维键：${k}`);
     out[k] = Number(v);
   }
   return out;
@@ -1445,14 +1486,6 @@ export function FabricCostStandardsPanel() {
       aliveRef.current = false;
     };
   }, []);
-  React.useEffect(() => {
-    busyRef.current = null;
-    setBusy(false);
-    setError('');
-    setMatDeleteTarget(null);
-    setMatOpen(false);
-    setStdOpen(false);
-  }, [workspaceKey]);
 
   // 原料单价弹窗状态
   const [matOpen, setMatOpen] = React.useState(false);
@@ -1476,6 +1509,7 @@ export function FabricCostStandardsPanel() {
   }> | null>(null);
   const matImportAlive = React.useRef(true);
   const matImportRunning = React.useRef(false);
+  const matImportEpochRef = React.useRef(0);
   React.useEffect(() => {
     matImportAlive.current = true;
     return () => {
@@ -1484,6 +1518,8 @@ export function FabricCostStandardsPanel() {
   }, []);
 
   const resetMatImport = () => {
+    if (matImportRunning.current) return;
+    matImportEpochRef.current += 1;
     setMatImportFileName('');
     setMatImportWorkbook(null);
     setMatImportActiveSheet('');
@@ -1494,10 +1530,30 @@ export function FabricCostStandardsPanel() {
     setMatImportPickerKey(k => k + 1);
   };
 
+  React.useEffect(() => {
+    busyRef.current = null;
+    matImportRunning.current = false;
+    setBusy(false);
+    setError('');
+    setMatDeleteTarget(null);
+    setMatOpen(false);
+    setStdOpen(false);
+    setMatImportOpen(false);
+    setMatImporting(false);
+    resetMatImport();
+  }, [workspaceKey]);
+
   const openMatImport = () => {
+    if (matImporting || matImportRunning.current) return;
     setError('');
     resetMatImport();
     setMatImportOpen(true);
+  };
+
+  const closeMatImport = () => {
+    if (matImporting || matImportRunning.current) return;
+    matImportEpochRef.current += 1;
+    setMatImportOpen(false);
   };
 
   const applyMatImportMatrix = (matrix: unknown[][]) => {
@@ -1513,7 +1569,13 @@ export function FabricCostStandardsPanel() {
 
   const handleMatImportFiles = async (files: File[]) => {
     const file = files[0];
-    if (!file || matImporting) return;
+    if (!file || matImporting || matImportRunning.current) return;
+    const bound = workspaceKey;
+    const token = ++matImportEpochRef.current;
+    const isCurrent = () =>
+      matImportAlive.current &&
+      activeWorkspaceRef.current === bound &&
+      matImportEpochRef.current === token;
     setMatImportFileName(file.name);
     setMatImportWorkbook(null);
     setMatImportActiveSheet('');
@@ -1522,15 +1584,16 @@ export function FabricCostStandardsPanel() {
     setMatImportProgress(null);
     try {
       const content = await readBrowserSpreadsheetFile(file);
+      if (!isCurrent()) return;
       const wb = await parseSpreadsheetWorkbook(content, file.name, {
         scoreSheet: scoreFabricMaterialSheet,
       });
-      if (!matImportAlive.current) return;
+      if (!isCurrent()) return;
       setMatImportWorkbook(wb);
       setMatImportActiveSheet(wb.activeSheet);
       applyMatImportMatrix(wb.matrix);
     } catch (e) {
-      if (!matImportAlive.current) return;
+      if (!isCurrent()) return;
       setMatImportWorkbook(null);
       setMatImportActiveSheet('');
       setMatImportParsed(null);
@@ -1538,19 +1601,28 @@ export function FabricCostStandardsPanel() {
         e instanceof Error ? uiText(e.message) : uiText('表格解析失败，请确认格式为 .xlsx / .xls / .csv'),
       );
     } finally {
-      if (matImportAlive.current) setMatImportPickerKey(k => k + 1);
+      if (isCurrent()) setMatImportPickerKey(k => k + 1);
     }
   };
 
   const handleMatImportSheetChange = (nextSheet: string) => {
-    if (!matImportWorkbook || matImporting || nextSheet === matImportActiveSheet) return;
+    if (!matImportWorkbook || matImporting || matImportRunning.current || nextSheet === matImportActiveSheet) return;
+    const bound = workspaceKey;
+    const token = ++matImportEpochRef.current;
+    const isCurrent = () =>
+      matImportAlive.current &&
+      activeWorkspaceRef.current === bound &&
+      matImportEpochRef.current === token;
+    if (!isCurrent()) return;
     try {
       const matrix = matImportWorkbook.selectSheet(nextSheet);
+      if (!isCurrent()) return;
       setMatImportActiveSheet(nextSheet);
       setMatImportResults(null);
       setMatImportProgress(null);
       applyMatImportMatrix(matrix);
     } catch (e) {
+      if (!isCurrent()) return;
       setMatImportParsed(null);
       setMatImportReadError(e instanceof Error ? uiText(e.message) : uiText('工作表切换失败'));
     }
@@ -1559,6 +1631,12 @@ export function FabricCostStandardsPanel() {
   const runMatImport = async () => {
     if (!canAdmin || disabled || matImporting || matImportRunning.current || !matImportParsed?.validRows.length) return;
     const queue = matImportParsed.validRows;
+    const bound = workspaceKey;
+    const token = ++matImportEpochRef.current;
+    const isCurrent = () =>
+      matImportAlive.current &&
+      activeWorkspaceRef.current === bound &&
+      matImportEpochRef.current === token;
     matImportRunning.current = true;
     setMatImporting(true);
     setMatImportResults(null);
@@ -1566,13 +1644,15 @@ export function FabricCostStandardsPanel() {
     try {
       for (let i = 0; i < queue.length; i++) {
         const row = queue[i];
-        if (!matImportAlive.current) break;
+        if (!isCurrent()) break;
         setMatImportProgress({ current: i + 1, total: queue.length, label: `${row.name} (${row.fiberKey})` });
         try {
+          if (!isCurrent()) break;
           await w.run({
             type: 'platform.fabricCost.material.save',
             payload: row.payload!,
           });
+          if (!isCurrent()) break;
           out.push({
             rowNumber: row.rowNumber,
             name: row.name,
@@ -1582,6 +1662,7 @@ export function FabricCostStandardsPanel() {
             status: 'success',
           });
         } catch (e) {
+          if (!isCurrent()) break;
           const msg = e instanceof Error ? uiText(e.message) : uiText('原料保存失败');
           out.push({
             rowNumber: row.rowNumber,
@@ -1609,7 +1690,7 @@ export function FabricCostStandardsPanel() {
           }
         }
       }
-      if (!matImportAlive.current) return;
+      if (!isCurrent()) return;
       setMatImportResults(out);
       const okCount = out.filter(r => r.status === 'success').length;
       const failCount = out.length - okCount;
@@ -1619,10 +1700,12 @@ export function FabricCostStandardsPanel() {
         toast(ui`原料参考价导入完成：成功 ${okCount} 条，失败 ${failCount} 条`);
       }
     } finally {
-      matImportRunning.current = false;
-      if (matImportAlive.current) {
-        setMatImporting(false);
-        setMatImportProgress(null);
+      if (matImportEpochRef.current === token) {
+        matImportRunning.current = false;
+        if (matImportAlive.current && activeWorkspaceRef.current === bound) {
+          setMatImporting(false);
+          setMatImportProgress(null);
+        }
       }
     }
   };
@@ -2055,7 +2138,7 @@ export function FabricCostStandardsPanel() {
       <Dialog
         open={matImportOpen}
         title={uiText('批量导入原料参考价')}
-        onClose={() => !matImporting && setMatImportOpen(false)}
+        onClose={closeMatImport}
         width={840}
         footer={
           matImportResults ? (
@@ -2064,7 +2147,7 @@ export function FabricCostStandardsPanel() {
                 {uiText('继续导入')}
               </Button>
               <span className="mist-spacer" />
-              <Button variant="primary" onClick={() => setMatImportOpen(false)}>
+              <Button variant="primary" onClick={closeMatImport}>
                 {uiText('完成')}
               </Button>
             </>
@@ -2083,7 +2166,7 @@ export function FabricCostStandardsPanel() {
                 {uiText('下载标准模板')}
               </Button>
               <span className="mist-spacer" />
-              <Button disabled={matImporting} onClick={() => setMatImportOpen(false)}>
+              <Button disabled={matImporting} onClick={closeMatImport}>
                 {uiText('取消')}
               </Button>
               <Button

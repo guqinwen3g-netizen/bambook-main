@@ -13,7 +13,7 @@ vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store.value}));
 vi.mock('../../runtime/marketQuotes',()=>({useMarketQuotes:()=>store.market}));
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:'actor'},hasPermission:()=>store.write}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 vi.mock('./ModuleWorkbench',()=>({downloadModuleCsv:store.csv}));
-import {PricingPage,validatePlatformPricingDraft,pricingOrderEvidence} from './PricingPage';
+import {PricingPage,validatePlatformPricingDraft,pricingOrderEvidence,beijingMinute} from './PricingPage';
 import {costEvidenceRows} from './CostEvidence';
 let host:HTMLElement,root:Root,route:any;const go=vi.fn(),valid={purchaseCostCny:'100',refundRate:'13',exchangeRate:'7.2',profitMargin:'20',commissionRate:'5',orderId:'order',basis:'CNY/米，工厂书面报价、退税与汇率有效日2026-10-14'};
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
@@ -265,4 +265,29 @@ it('W68: releases calculator unsaved guard after successful save and re-arms on 
  const reDirtyEvt=new Event('beforeunload',{cancelable:true});
  window.dispatchEvent(reDirtyEvt);
  expect(reDirtyEvt.defaultPrevented).toBe(true);
+});
+
+it('W87: beijingMinute returns em-dash for invalid timestamps instead of throwing RangeError',()=>{
+ expect(beijingMinute('bad-date')).toBe('—');
+ expect(beijingMinute('')).toBe('—');
+ expect(beijingMinute('2026-10-14T02:05:00Z')).toBe('2026-10-14 10:05');
+});
+
+it('W87: chooseSource clears stale fabricCostSnapshotId when switching from an existing source to another',async()=>{
+ const state=store.value.state;
+ state.orders.push({id:'order-2',code:'ORDER-2',customerId:'customer',customer:'客户2',amount:500,currency:'USD'} as any);
+ state.platform.fabricCostSnapshots=[{
+  id:'fc-snap-1',code:'FC-001',standardId:'std-1',standardName:'合成标准',standardVersion:1,
+  fabricName:'合成样布',
+  input:{meterWeightGsm:500,yarnCount:20,colorCount:1,orderMeters:1000,compositions:[{fiberKey:'wool',ratioPercent:100}]},
+  result:{finalExFactoryPriceCny:87.5,needsManualReview:false,reviewReasons:[],rawMaterialLines:[],rawMaterialCostCny:57.5,totalProcessingFeeCny:30,baseProcessingFee:30,orderTierAdjustment:0,weightAdjustment:0,selvedgeFee:0,seriesFee:0,specialBlendFee:0,specialBlendDetails:[],fixedFinishFees:[],fixedFinishTotal:0,customSpecialFees:[],customSpecialTotal:0,percentFinishFees:[],percentFinishTotal:0,baseExFactoryPriceCny:87.5,finalExFactoryPriceCnyExact:87.5,primaryFiberRatioPercent:100,baseFeeTierKind:'high',matchedOrderTier:{id:'t1',label:'常规',processingAdjustment:0,normalYieldFactor:1.15},matchedYarnTier:{inputYarnCount:20,matchedYarnCount:20,exactMatch:true,cappedAtMax:false,tierKind:'high',fee:30},notices:[]},
+  createdAt:'2026-10-14T00:00:00Z',createdBy:'合成员',createdById:'actor',
+ } as any];
+ state.platform.pricing=[{...snapshot(),id:'pr-with-fc',fabricCostSnapshotId:'fc-snap-1'}];
+ route={view:'pricing',id:'pr-with-fc',section:'snapshots'};
+ render();
+ await click('用于新试算');
+ expect(host.textContent).toContain('已关联面料核价 FC-001');
+ field('来源订单 / 报价','o:order-2');
+ expect(host.textContent).not.toContain('已关联面料核价 FC-001');
 });
