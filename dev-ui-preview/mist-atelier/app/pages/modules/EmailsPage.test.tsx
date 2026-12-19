@@ -1209,3 +1209,49 @@ it('W96 #13 & NICE: localizes sent banner/SendConfirmDialog/MailReviewPanel opti
   expect(confirmDlg.textContent).toContain('a@test.com, b@test.com');
   expect(confirmDlg.textContent).toContain('No attachment');
 });
+
+it('W96-R2: guards email.purge with sync lock and scopeEpochRef, preserves target workspace compose intent on switch, and localizes sent-row who', async () => {
+  const { setComposeIntent } = await import('../../runtime/composeIntent');
+
+  // 1) confirmPurge double-click lock & stale completion after workspace switch
+  const s = realState() as any;
+  s.email.messages = [
+    { ...s.email.messages[0], id: 'm-trash-1', folder: 'trash', subject: '待彻底删除' },
+    { ...s.email.messages[0], id: 'm-sent-who', folder: 'sent', subject: '已发标题', to: [{ name: 'Alice', address: 'a@test.com' }] },
+  ];
+  store.state = s;
+  store.workspace = { id: 'ws-1' };
+  setInterfaceLanguage('en-US');
+  await ensureEnglishCatalogue();
+  render();
+  const sentNav = [...document.querySelectorAll<HTMLButtonElement>('.mist-mail-navitem')].find(b => b.querySelector('.mist-mail-navlabel')?.textContent === 'Sent')!;
+  await click(sentNav);
+  expect(host.textContent).toContain('To Alice');
+
+  setInterfaceLanguage('zh-CN');
+  render();
+  const trashNav = [...document.querySelectorAll<HTMLButtonElement>('.mist-mail-navitem')].find(b => b.querySelector('.mist-mail-navlabel')?.textContent === '已删除')!;
+  await click(trashNav);
+  await click(button('多选')!);
+  const rowCheckbox = host.querySelector<HTMLInputElement>('[data-mail-row="m-trash-1"] input[type="checkbox"]')!;
+  await click(rowCheckbox);
+  await click(button('彻底删除')!);
+
+  let resolvePurge!: (v: unknown) => void;
+  store.run.mockReset();
+  store.run.mockImplementation(() => new Promise(resolve => { resolvePurge = resolve; }));
+  const purgeDlg = [...document.querySelectorAll('[role="dialog"]')].find(el => el.textContent?.includes('彻底删除 1 封'))!;
+  const purgeConfirm = [...purgeDlg.querySelectorAll('button')].find(b => b.textContent?.includes('彻底删除 1 封'))!;
+  await act(async () => { purgeConfirm.click(); purgeConfirm.click(); });
+  expect(store.run).toHaveBeenCalledTimes(1);
+  expect(store.run).toHaveBeenCalledWith({ type: 'email.purge', payload: { ids: ['m-trash-1'] } });
+
+  // Switch workspace with a preset compose intent for ws-2 -> target compose intent opens cleanly and late purge resolves safely
+  setComposeIntent({ to: 'next@example.com', subject: '目标租户预置草稿' }, 'sales:ws-2');
+  store.workspace = { id: 'ws-2' };
+  render();
+  await act(async () => { resolvePurge({ result: {} }); });
+  expect(host.querySelector('.mist-mail-composer')).not.toBeNull();
+  const subjRow = [...document.querySelectorAll('.mist-mail-crow')].at(-1)!;
+  expect((subjRow.querySelector('input') as HTMLInputElement).value).toBe('目标租户预置草稿');
+});

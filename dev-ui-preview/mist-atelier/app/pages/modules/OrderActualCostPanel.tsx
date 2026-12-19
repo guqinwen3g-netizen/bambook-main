@@ -246,8 +246,12 @@ function RegisterExpense({ state, asOf, busy, run, onErrorPresented, onClose, on
   const submit = async () => {
     if (busy || submitLockRef.current) return;
     const trimmedAmount = v.amount.trim();
+    if (!/^\d{1,12}(\.\d{1,2})?$/.test(trimmedAmount)) {
+      setError('金额须为最多两位小数的非负数');
+      return;
+    }
     const numericAmount = Number(trimmedAmount);
-    if (!trimmedAmount || !Number.isFinite(numericAmount) || numericAmount <= 0) {
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
       setError('费用金额须大于 0');
       return;
     }

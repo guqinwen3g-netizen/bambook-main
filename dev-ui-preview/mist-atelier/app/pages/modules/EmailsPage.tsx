@@ -155,8 +155,10 @@ export function EmailsPage() {
   const verifyLockRef = React.useRef<symbol | null>(null);
   const syncLockRef = React.useRef<symbol | null>(null);
   const deleteDraftLockRef = React.useRef<symbol | null>(null);
+  const purgeLockRef = React.useRef<symbol | null>(null);
   const followUpLockRef = React.useRef<symbol | null>(null);
   const confirmSendingTokenRef = React.useRef<symbol | null>(null);
+  const scopeSwitchedRef = React.useRef(false);
   const email = state?.email || { accounts: [], messages: [], drafts: [], sends: [] };
   const mail: Mail = mailAction || (async () => { throw new Error('邮件收发服务不可用'); });
   const [accountId, setAccountId] = React.useState<string>('all'), [scope, setScope] = React.useState<MailScope>({ kind: 'folder', value: 'inbox' });
@@ -446,16 +448,16 @@ export function EmailsPage() {
       if (syncLockRef.current === token) syncLockRef.current = null;
     }
   };
-  const downloadAttachment = async (fileId: string) => { const file = state?.files.find(row => row.id === fileId); if (!file) { setFailure('附件文件不可用，请重新同步'); return; } setFailure(''); try { await downloadFile(file); } catch (problem) { setFailure(problemText(problem, '附件下载失败，请重试')); } };
+  const downloadAttachment = async (fileId: string) => {
+    const file = state?.files.find(row => row.id === fileId);
+    if (!file) { setFailure('附件文件不可用，请重新同步'); return; }
+    const epoch = scopeEpochRef.current;
+    setFailure('');
+    try { await downloadFile(file); }
+    catch (problem) { if (epoch === scopeEpochRef.current) setFailure(problemText(problem, '附件下载失败，请重试')); }
+  };
   const blankInput = (account?: EmailAccount): EmailDraftInput => ({ accountId: account?.id || '', from: account?.address || '', to: '', cc: '', bcc: '', subject: '', body: account?.signature ? `\n\n--\n${account.signature}` : '', template: '', links: [], fileIds: [] });
   const defaultAccount = activeAccounts.find(a => a.id === accountId) || activeAccounts.find(a => a.kind === 'personal') || activeAccounts[0];
-  // A business page asked to send something (quote, lookbook, statement): start one draft from it.
-  React.useEffect(() => {
-    if (!state || !can || compose) return;
-    const intent = takeComposeIntent(intentScope); if (!intent) return;
-    const base = blankInput(defaultAccount);
-    openCompose({ input: { ...base, to: intent.to || '', bcc: intent.bcc || '', subject: intent.subject, body: (intent.body || '') + base.body, fileIds: (intent.fileIds || []).filter(id => state.files.some(f => f.id === id)), links: (intent.links || []).filter(item => !!emailLinkTarget(state, item)) }, ...(intent.afterSent ? { afterSent: intent.afterSent } : {}) });
-  }, [!!state, can, intentScope]);
   const respond = (m: EmailMessage, mode: 'reply' | 'all' | 'forward') => {
     const account = accounts.find(a => a.id === m.accountId) || defaultAccount;
     const mine = new Set([account?.address || '', ...(account?.aliases || [])].filter(Boolean).map(value => value.toLowerCase()));
@@ -479,7 +481,7 @@ export function EmailsPage() {
   const itemOf = (row: Row) => {
     if (row.kind === 'send') { const status = SEND_STATUS[emailSendEffectiveStatus(row.send)]; return { who: row.send.to || row.send.cc || '密送收件人', subject: row.send.subject || '（无主题）', snippet: row.send.body.replace(/\s+/g, ' ').slice(0, 120), unread: false, starred: false, tags: <Pill tone={status.tone}>{uiText(status.label)}</Pill>, files: row.send.fileIds.length }; }
     if (row.kind === 'draft') return { who: row.draft.to || '未填写收件人', subject: row.draft.subject || '（无主题）', snippet: row.draft.body.replace(/\s+/g, ' ').slice(0, 120) || '正文为空', unread: false, starred: false, tags: <Pill tone="warn">{uiText("草稿")}</Pill>, files: row.draft.fileIds.length };
-    const m = row.message, who = m.folder === 'sent' ? `致 ${m.to.map(item => item.name || item.address).join(listSep) || '—'}` : m.from.name || m.from.address;
+    const m = row.message, who = m.folder === 'sent' ? ui`致 ${m.to.map(item => item.name || item.address).join(listSep) || '—'}` : m.from.name || m.from.address;
     const category = m.category.label ? <Pill tone={SOURCE_LABEL[m.category.source].tone}>{uiText(m.category.label)}</Pill> : m.category.source === 'failed' ? <Pill tone="warn">{uiText("分类失败")}</Pill> : null;
     const follow = state && isFollowUp(state, m) ? <Pill tone="accent">{uiText("待跟进")}</Pill> : null;
     return { who, subject: m.subject || '（无主题）', snippet: m.body.replace(/\s+/g, ' ').slice(0, 120), unread: !m.read, starred: m.starred, tags: <>{m.important && <Pill tone="warn">{uiText("重要")}</Pill>}{category}{follow}</>, files: m.attachments.length };
@@ -535,6 +537,7 @@ export function EmailsPage() {
     prevScopeRef.current = { userId: me, wsId };
     // Cold start hydration (empty -> id) must not wipe an incoming deep link.
     const switched = (prev.userId && prev.userId !== me) || (prev.wsId && prev.wsId !== wsId);
+    scopeSwitchedRef.current = !!switched;
     if (!switched) return;
     scopeEpochRef.current += 1;
     composeGenRef.current += 1;
@@ -542,6 +545,7 @@ export function EmailsPage() {
     verifyLockRef.current = null;
     syncLockRef.current = null;
     deleteDraftLockRef.current = null;
+    purgeLockRef.current = null;
     followUpLockRef.current = null;
     confirmSendingTokenRef.current = null;
     confirmSendingRef.current = false;
@@ -573,10 +577,36 @@ export function EmailsPage() {
     verifyLockRef.current = null;
     syncLockRef.current = null;
     deleteDraftLockRef.current = null;
+    purgeLockRef.current = null;
     followUpLockRef.current = null;
     confirmSendingTokenRef.current = null;
     confirmSendingRef.current = false;
   }, []);
+  // Run after scope reset so switching workspaces does not wipe a compose intent addressed to the target workspace.
+  React.useEffect(() => {
+    const justSwitched = scopeSwitchedRef.current;
+    scopeSwitchedRef.current = false;
+    if (!state || !can || (compose && !justSwitched)) return;
+    const intent = takeComposeIntent(intentScope); if (!intent) return;
+    const base = blankInput(defaultAccount);
+    openCompose({ input: { ...base, to: intent.to || '', bcc: intent.bcc || '', subject: intent.subject, body: (intent.body || '') + base.body, fileIds: (intent.fileIds || []).filter(id => state.files.some(f => f.id === id)), links: (intent.links || []).filter(item => !!emailLinkTarget(state, item)) }, ...(intent.afterSent ? { afterSent: intent.afterSent } : {}) });
+  }, [!!state, can, intentScope]);
+  const confirmPurge = async () => {
+    if (!activeChosen.length || purgeLockRef.current || locked) return;
+    const token = Symbol('confirmPurge');
+    const epoch = scopeEpochRef.current;
+    const ids = [...activeChosen];
+    purgeLockRef.current = token;
+    try {
+      const ok = await exec({ type: 'email.purge', payload: { ids } }, '已彻底删除');
+      if (epoch === scopeEpochRef.current) {
+        setPurging(false);
+        if (ok) setChosen([]);
+      }
+    } finally {
+      if (purgeLockRef.current === token) purgeLockRef.current = null;
+    }
+  };
   const deleteDraft = async (id: string) => setDraftDeleting(id);
   const confirmDeleteDraft = async () => {
     const id = draftDeleting;
@@ -679,8 +709,8 @@ export function EmailsPage() {
       <p className="mist-sub">{uiText("请先点“核对”在本邮箱的已发送中查找，或向收件人确认未收到。只会发给尚未被服务器接受的收件人（")}{emailSendRetryTargets(confirmResend).map(item => item.address).join(listSep)}{uiText("）；若对方其实已收到，会收到两封相同邮件。")}</p>
     </Dialog>}
     <Dialog open={!!draftDeleting} title={uiText('删除草稿')} onClose={() => setDraftDeleting(null)} footer={<><Button onClick={() => setDraftDeleting(null)}>{uiText('取消')}</Button><Button variant="danger" disabled={locked} onClick={() => void confirmDeleteDraft()}>{uiText('删除')}</Button></>}>{uiText('草稿删除后不能恢复。')}</Dialog>
-    <Dialog open={purging && activeChosen.length > 0} title={uiText('彻底删除')} onClose={() => setPurging(false)} footer={<><Button onClick={() => setPurging(false)}>{uiText('取消')}</Button><Button variant="danger" disabled={locked || !activeChosen.length} onClick={() => { if (!activeChosen.length) return; void exec({ type: 'email.purge', payload: { ids: activeChosen } }, '已彻底删除').then(r => { setPurging(false); if (r) setChosen([]); }); }}>{ui`彻底删除 ${activeChosen.length} 封`}</Button></>}>{uiText('删除后不能恢复。')}</Dialog>
-    {pendingSend && state && <SendConfirmDialog pending={pendingSend} state={state} locked={locked} sending={confirmSending} onCancel={() => setPendingSend(null)} onConfirm={() => { void confirmSend().catch(problem => setFailure(problemText(problem, '操作未完成，请重试'))); }} />}
+    <Dialog open={purging && activeChosen.length > 0} title={uiText('彻底删除')} onClose={() => setPurging(false)} footer={<><Button onClick={() => setPurging(false)}>{uiText('取消')}</Button><Button variant="danger" disabled={locked || !activeChosen.length} onClick={() => void confirmPurge()}>{ui`彻底删除 ${activeChosen.length} 封`}</Button></>}>{uiText('删除后不能恢复。')}</Dialog>
+    {pendingSend && state && <SendConfirmDialog pending={pendingSend} state={state} locked={locked} sending={confirmSending} onCancel={() => setPendingSend(null)} onConfirm={() => { const epoch = scopeEpochRef.current; void confirmSend().catch(problem => { if (epoch === scopeEpochRef.current) setFailure(problemText(problem, '操作未完成，请重试')); }); }} />}
     {followUp && state && <FollowUpDialog message={followUp} me={me} members={(state.members || []).filter(m => { const a = state.email.accounts.find(x => x.id === followUp.accountId); return !a?.ownerId || a.ownerId === m.userId || (a.memberIds || []).includes(m.userId); }).map(m => ({ value: m.userId, label: m.name }))} locked={locked} onClose={() => setFollowUp(null)} onSubmit={createFollowUp} />}
   </div>;
 }
@@ -1310,7 +1340,7 @@ function SendConfirmDialog({ pending, state, locked, sending, onCancel, onConfir
       { label: '发件邮箱', value: account ? `${account.displayName} · ${account.address}` : uiText('邮箱不可用') },
       { label: '发件身份', value: v.from },
       ...groups.map(([label, list]) => ({ label: locale === 'en-US' ? `${uiText(label)} (${list.length})` : `${label}（${list.length}）`, value: list.join(sep) })),
-      { label: ui`附件（${files.length}）`, value: files.length ? ui`${files.map(file => locale === 'en-US' ? `${file.name} (${sizeText(file.size || 0)})` : `${file.name}（${sizeText(file.size || 0)}）`).join(sep)}，共 ${sizeText(size)}` : uiText('无附件') },
+      { label: ui`附件（${files.length}）`, value: files.length ? (() => { const summary = files.map(file => locale === 'en-US' ? `${file.name} (${sizeText(file.size || 0)})` : `${file.name}（${sizeText(file.size || 0)}）`).join(sep); const totalText = sizeText(size); return locale === 'en-US' ? `${summary}, total ${totalText}` : `${summary}，共 ${totalText}`; })() : uiText('无附件') },
     ]} />
     <p className="mist-note" style={{ marginTop: 10 }}>{uiText("结果不确定时留待发送，不自动重发；取消不丢失草稿。")}</p>
   </Dialog>;

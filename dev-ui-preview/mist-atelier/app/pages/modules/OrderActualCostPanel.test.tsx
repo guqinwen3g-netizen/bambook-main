@@ -263,10 +263,16 @@ it('W96: renders — for empty ok totals, rejects non-positive/non-finite expens
   await click(getByRole(host, 'button', { name: '登记费用' }));
   const dlg = getByRole(document.body, 'dialog', { name: '登记费用' });
   type(getByRole(dlg, 'combobox', { name: '出运' }), state.fulfillment.shipments[0].id);
-  for (const bad of ['0', '-5', 'NaN', 'Infinity', 'abc']) {
+  for (const bad of ['0', '0.00', '-5', 'NaN', 'Infinity', 'abc']) {
     type(getByRole(dlg, 'textbox', { name: '费用金额' }), bad);
     await click(getByRole(dlg, 'button', { name: '登记并分摊' }));
-    expect(getByRole(dlg, 'alert').textContent).toContain('费用金额须大于 0');
+    expect(getByRole(dlg, 'alert').textContent).toMatch(/费用金额须大于 0|金额须为最多两位小数的非负数/);
+    expect(run).not.toHaveBeenCalled();
+  }
+  for (const badFmt of ['1e3', '0.0001', '+100', '0x10']) {
+    type(getByRole(dlg, 'textbox', { name: '费用金额' }), badFmt);
+    await click(getByRole(dlg, 'button', { name: '登记并分摊' }));
+    expect(getByRole(dlg, 'alert').textContent).toContain('金额须为最多两位小数的非负数');
     expect(run).not.toHaveBeenCalled();
   }
 
