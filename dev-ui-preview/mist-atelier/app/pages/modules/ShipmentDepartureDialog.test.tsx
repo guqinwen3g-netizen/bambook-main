@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React,{act} from 'react';
 import {createRoot,type Root} from 'react-dom/client';
-import {getByRole} from '@testing-library/dom';
+import {getByRole,queryByRole} from '@testing-library/dom';
 import {beforeEach,afterEach,it,expect,vi} from 'vitest';
 import {MistRoot,ToastProvider} from '../../../../../components/mist';
 import {createMistState} from '../../../../../server/src/shared/mistWorkspace';
@@ -44,6 +44,87 @@ it('W80-Fix-A B2: renders domestic dispatch wording when domestic prop is true',
  expect(document.body.querySelector('[data-ai-guide="shipment-departure.basis"]')).toBeTruthy();
  expect(document.body.querySelector('[data-ai-guide="shipment-departure.evidence"]')).toBeTruthy();
  expect(document.body.querySelector('[data-ai-guide="shipment-departure.submit"]')).toBeTruthy();
+});
+it('W116: guards unsaved changes on cancel/close/esc/scrim, supports upload and time dirty checks, and bypasses guard on submit success',async()=>{
+ render();
+ // Clean dialog closes directly without confirm dialog
+ act(()=>getByRole(document.body,'button',{name:'取消'}).click());
+ expect(queryByRole(document.body,'dialog',{name:'离开此页面？'})).toBeNull();
+ expect(close).toHaveBeenCalledTimes(1);
+
+ // Dirty evidence: cancel -> stay keeps input -> close -> discard calls onClose
+ close.mockClear();
+ act(()=>root.unmount());
+ root=createRoot(host);
+ render();
+ const basis=getByRole(document.body,'textbox',{name:'实际离港 / 起飞依据'}) as HTMLTextAreaElement;
+ act(()=>{Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(basis,'已核对承运人离港通知');basis.dispatchEvent(new Event('input',{bubbles:true}));});
+ act(()=>getByRole(document.body,'button',{name:'取消'}).click());
+ expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+ expect(close).not.toHaveBeenCalled();
+ act(()=>getByRole(document.body,'button',{name:'继续编辑'}).click());
+ expect(queryByRole(document.body,'dialog',{name:'离开此页面？'})).toBeNull();
+ expect(basis.value).toBe('已核对承运人离港通知');
+
+ // Close icon button also guarded
+ act(()=>getByRole(document.body,'button',{name:'关闭'}).click());
+ expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+ act(()=>getByRole(document.body,'button',{name:'继续编辑'}).click());
+
+ // Esc key guarded
+ act(()=>{document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));});
+ expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+ act(()=>getByRole(document.body,'button',{name:'继续编辑'}).click());
+
+ // Scrim click guarded, confirm discards
+ const scrims=document.body.querySelectorAll('.mist-scrim');
+ act(()=>{(scrims[scrims.length-1] as HTMLElement).click();});
+ expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+ act(()=>getByRole(document.body,'button',{name:'放弃更改离开'}).click());
+ expect(close).toHaveBeenCalledTimes(1);
+
+ // Dirty attachment upload triggers unsaved guard
+ close.mockClear();
+ store.uploadFile.mockResolvedValueOnce({id:'file-new',name:'proof.pdf',size:128,mime:'application/pdf'});
+ act(()=>root.unmount());
+ root=createRoot(host);
+ render();
+ const fileInput=document.body.querySelector('input[type="file"]') as HTMLInputElement;
+ const file=new File(['proof'],'proof.pdf',{type:'application/pdf'});
+ await act(async()=>{Object.defineProperty(fileInput,'files',{value:[file],configurable:true});fileInput.dispatchEvent(new Event('change',{bubbles:true}));});
+ act(()=>getByRole(document.body,'button',{name:'取消'}).click());
+ expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+ act(()=>getByRole(document.body,'button',{name:'放弃更改离开'}).click());
+ expect(close).toHaveBeenCalledTimes(1);
+
+ // Dirty time triggers guard; reverting clears guard
+ close.mockClear();
+ act(()=>root.unmount());
+ root=createRoot(host);
+ render();
+ const timeInput=document.body.querySelector('input[type="datetime-local"]') as HTMLInputElement;
+ const initialAt=timeInput.value;
+ act(()=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(timeInput,'2026-11-14T08:30');timeInput.dispatchEvent(new Event('input',{bubbles:true}));});
+ act(()=>getByRole(document.body,'button',{name:'取消'}).click());
+ expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+ act(()=>getByRole(document.body,'button',{name:'继续编辑'}).click());
+ act(()=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(timeInput,initialAt);timeInput.dispatchEvent(new Event('input',{bubbles:true}));});
+ act(()=>getByRole(document.body,'button',{name:'取消'}).click());
+ expect(queryByRole(document.body,'dialog',{name:'离开此页面？'})).toBeNull();
+ expect(close).toHaveBeenCalledTimes(1);
+
+ // Submit success bypasses unsaved guard directly
+ close.mockClear();
+ store.run.mockResolvedValueOnce({});
+ act(()=>root.unmount());
+ root=createRoot(host);
+ render();
+ const basis2=getByRole(document.body,'textbox',{name:'实际离港 / 起飞依据'}) as HTMLTextAreaElement;
+ act(()=>{Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(basis2,'承运人确认离港');basis2.dispatchEvent(new Event('input',{bubbles:true}));});
+ await act(async()=>getByRole(document.body,'button',{name:'登记离港'}).click());
+ expect(store.run).toHaveBeenCalledTimes(1);
+ expect(queryByRole(document.body,'dialog',{name:'离开此页面？'})).toBeNull();
+ expect(close).toHaveBeenCalledTimes(1);
 });
 it('W96 #21: translates failure message via uiText when rendering Banner',async()=>{
  const {ensureEnglishCatalogue,setInterfaceLanguage}=await import('../../../../../services/interfaceLanguage');

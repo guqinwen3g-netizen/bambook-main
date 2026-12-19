@@ -1,6 +1,6 @@
 import { addToMapRounded } from '../../../../../server/src/shared/numericMap';
 import {ReplacementExportReviewBlock} from './ReplacementExportReviewBlock';
-import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 /** 外贸与报关：后勤单证按出运登记外部申报与放行事实（本系统不代替海关 / 单一窗口申报）；退税由财务按退税率版本配单申报、登记核准与到账勾稽；信用证由单证员按来证登记条款、修改书、交单与银行审单结果。 */
 import React from 'react';
 import { Download, FileText, Pencil, Plus, Receipt, SearchX, Stamp } from 'lucide-react';
@@ -487,8 +487,8 @@ export function CustomsPage() {
       ]} />
     </>}
     <Toolbar>
-      <SearchField value={query} onChange={setQuery} placeholder={uiText(tab === 'lc' ? '搜索信用证号、客户或开证行' : '搜索报关单号、记录号、出运号、客户、HS 编码或报关行')} />
-      {!hasContext && <Segmented<Domain> ariaLabel={uiText("业务板块")} value={domain} onChange={changeDomain} options={[{ value: 'garment', label: `成衣业务 · ${tab === 'lc' ? customsIndex.lcCounts.garment : tab === 'hs' ? customsIndex.hsCounts.garment : recordDomainCounts.garment}` }, { value: 'fabric', label: `面料业务 · ${tab === 'lc' ? customsIndex.lcCounts.fabric : tab === 'hs' ? customsIndex.hsCounts.fabric : recordDomainCounts.fabric}` }]} />}
+      <SearchField value={query} onChange={setQuery} placeholder={uiText(tab === 'lc' ? '搜索信用证号、客户或开证行' : '搜索报关单号、出运号、客户或 HS 编码')} />
+      {!hasContext && <Segmented<Domain> ariaLabel={uiText("业务板块")} value={domain} onChange={changeDomain} options={[{ value: 'garment', label: ui`成衣业务 · ${tab === 'lc' ? customsIndex.lcCounts.garment : tab === 'hs' ? customsIndex.hsCounts.garment : recordDomainCounts.garment}` }, { value: 'fabric', label: ui`面料业务 · ${tab === 'lc' ? customsIndex.lcCounts.fabric : tab === 'hs' ? customsIndex.hsCounts.fabric : recordDomainCounts.fabric}` }]} />}
       {tab === 'declarations' && <Dropdown<FlagFilter> label={uiText("筛选")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'attention', label: '需要关注' }, { value: 'awaiting', label: '离港等待放行' }, { value: 'packing', label: '装箱未完成或不符' }]} />}
     </Toolbar>
     {tab === 'rebate' && state && <div className="mist-section"><RebateDeadlinesCard state={state} today={today()} domain={hasContext ? undefined : domain} selectedId={selected?.id} scopeKey={scopeKey} onSelect={id => { const c = records.find(r => r.id === id); if (c) pick(c); }} /></div>}
@@ -497,7 +497,7 @@ export function CustomsPage() {
       ? <>
         <LetterOfCreditLedger state={state || undefined} domain={domain} needle={needle} can={can} locked={locked} loading={loading} open={setDialog} openLink={setLcLinkDialog} run={scopedRunner()} onOrder={o => go('orders/detail', o.id, { customerId: o.customerId, section: o.type })} onShipment={id => go('shipments', id)} onClearFilter={() => setQuery('')} />
       </>
-      : tab === 'hs' ? (state ? <CustomsClassificationLedger state={state} domain={domain} needle={needle} can={can} locked={locked} open={setDialog} run={scopedRunner()} onSwitchDomain={changeDomain} /> : null)
+      : tab === 'hs' ? (state ? <CustomsClassificationLedger state={state} domain={domain} needle={needle} can={can} locked={locked} open={setDialog} run={scopedRunner()} onSwitchDomain={changeDomain} scopeKey={scopeKey} /> : null)
       : <ListDetail freezeLayout={!!dialog} drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.declarationNo || selected.code} · ${shipmentOf(selected)?.customer || ''}` : uiText('报关详情')} drawerSub={selected ? `${shipmentOf(selected)?.code || ''} · ${uiText(CUSTOMS_LABEL[selected.status])}` : undefined}
           list={<Card><DataTable ariaLabel={uiText(tab === 'rebate' ? '退税资料核对' : '报关列表')} loading={loading} rows={pagedRows} rowKey={c => c.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={tab === 'rebate' ? rebateColumns : declarationColumns} empty={empty} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>}
           detail={detail} />}
@@ -557,7 +557,7 @@ function CustomsDetail({ record: c, state, onAmend, can, canClear, canInvoices, 
     <DetailBlock title={uiText("与装箱实货核对")}>
       {s ? <DataTable ariaLabel={ui`${c.code} 装箱核对`} rows={s.lines} rowKey={line => line.lineId + ':' + (line.productionId || '')} columns={[
         { key: 'source', header: '准确条目', render: line => <SourceLink source={{ kind: 'orderLine', orderId: line.orderId, lineId: line.lineId, productionId: line.productionId }} /> },
-        { key: 'plan', header: '计划 / 已装箱', align: 'right', render: line => { const packed = packedFor(state, s, line); return <span className={packingRows.length && packed !== line.quantity ? 'mist-tone-bad' : undefined}>{line.quantity} / {packed} {uiText(unit(line.lineId))}</span>; } },
+        { key: 'plan', header: '计划 / 已装箱', align: 'right', render: line => { const packed = packedFor(state, s, line); const unitLabel = uiUnit(unit(line.lineId)); return <span className={packingRows.length && packed !== line.quantity ? 'mist-tone-bad' : undefined}>{line.quantity} / {packed}{unitLabel ? ` ${unitLabel}` : ''}</span>; } },
       ]} /> : <span className="mist-note">{uiText("出运不可用，无法核对装箱。")}</span>}
       {packingRows.length > 0 ? <Facts cols={4} items={[{ label: s?.domain === 'fabric' ? '包件数' : '箱数', value: `${cartons} ${uiText(s?.domain === 'fabric' ? '件' : '箱')}` }, { label: '净重', value: `${net} kg` }, { label: '毛重', value: `${gross} kg` }, { label: '体积', value: `${volume} m³` }]} /> : s && <span className="mist-note">{uiText("后勤尚未装箱；申报数量与重量须以实际装箱为准。")}</span>}
     </DetailBlock>

@@ -1,8 +1,8 @@
-import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 /** 报关申报资料：商品归类库（款号 → HS、申报品名、申报要素、法定单位）与按出运生成的申报商品项。 */
 import React from 'react';
 import { Ban, Download, FileText, ListChecks, Pencil, Plus } from 'lucide-react';
-import { Banner, Button, Card, CardHeader, DataTable, EmptyState, Facts, Mono, Pill, type Column } from '../../../../../components/mist';
+import { Banner, Button, Card, CardHeader, DataTable, EmptyState, Facts, Mono, Pagination, Pill, type Column } from '../../../../../components/mist';
 import type { MistCommand, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { MAX_MONEY_MINOR_BIG } from '../../../../../server/src/shared/mistWorkspacePure';
 import { parseMoneyMinor } from '../../../../../server/src/shared/mistReconcileMath';
@@ -11,7 +11,7 @@ import { CUSTOMS_BRAND_TYPES, CUSTOMS_ELEMENT_LABELS, CUSTOMS_FIELD_LABEL, CUSTO
 import { downloadModuleXlsx, type ModuleEditorSpec, type ModuleValues } from './ModuleWorkbench';
 import { documentGenerationBlocker } from '../../../../../server/src/shared/mistDocumentGeneration';
 import { field, number, text } from './fulfillmentKit';
-import { ActionBar, DetailBlock, businessWhen,type ReasonedAction } from './pageKit';
+import { ActionBar, DetailBlock, businessWhen, useTablePagination, type ReasonedAction } from './pageKit';
 import { CUSTOMS_ELEMENT_OPTIONS, CUSTOMS_UNITS } from '../../runtime/tradeOptions';
 import { useMistWorkspace } from '../../runtime/workspace';
 
@@ -60,10 +60,14 @@ export function safeCustomsItemMinor(amount: number): bigint | null {
   }
 }
 const elementKey = (i: number) => 'element' + i;
+const qtyWithUnit = (qty: number | string, unit?: string | null) => {
+  const label = uiUnit(unit);
+  return label ? `${qty} ${label}` : String(qty);
+};
 const translateCustomsBlocker = (message: string, locale: string) => {
   const translated = uiText(message);
   if (locale !== 'en-US') return translated;
-  return translated.replace(/"(件|套|条|双|个|千克|米|码|平方米)"/g, (_, unit: string) => `"${uiText(unit)}"`);
+  return translated.replace(/"(件|套|条|双|个|千克|米|码|平方米)"/g, (_, unit: string) => `"${uiUnit(unit) || unit}"`);
 };
 
 export function classificationSpec(family: CustomsFamily, run: (c: MistCommand) => Promise<unknown>, old?: CustomsClassification, seed?: { hsCode: string; declaredName: string; styles: string[] }): ModuleEditorSpec {
@@ -87,7 +91,7 @@ export function classificationSpec(family: CustomsFamily, run: (c: MistCommand) 
   };
 }
 
-export function CustomsClassificationLedger({ state, domain, needle, can, locked, open, run, onSwitchDomain }: { state: MistState; domain: CustomsFamily; needle: string; can: boolean; locked: boolean; open: (spec: ModuleEditorSpec) => void; run: (c: MistCommand) => Promise<unknown>; onSwitchDomain?: (next: CustomsFamily) => void }) {
+export function CustomsClassificationLedger({ state, domain, needle, can, locked, open, run, onSwitchDomain, scopeKey = '' }: { state: MistState; domain: CustomsFamily; needle: string; can: boolean; locked: boolean; open: (spec: ModuleEditorSpec) => void; run: (c: MistCommand) => Promise<unknown>; onSwitchDomain?: (next: CustomsFamily) => void; scopeKey?: string }) {
   const locale = useInterfaceLanguage();
   const [showVoided, setShowVoided] = React.useState(false);
   const allClassifications = readCustomsClassifications(state);
@@ -95,19 +99,21 @@ export function CustomsClassificationLedger({ state, domain, needle, can, locked
   const otherDomain: CustomsFamily = domain === 'fabric' ? 'garment' : 'fabric';
   const otherCount = allClassifications.filter(c => c.family === otherDomain && !c.voided).length;
   const rows = all.filter(c => (showVoided || !c.voided) && (!needle || `${c.code} ${c.hsCode} ${c.declaredName} ${c.styles.join(' ')} ${(c.colors||[]).join(' ')}`.toLowerCase().includes(needle)));
+  const pagination = useTablePagination(rows.length, JSON.stringify([scopeKey, domain, needle, showVoided]));
+  const pagedRows = rows.slice(pagination.start, pagination.end);
   const voidSpec = (c: CustomsClassification): ModuleEditorSpec => ({ title: `作废商品归类 ${c.code}`, submitLabel: '作废', submitVariant: 'danger', description: '作废后不再用于新生成的申报商品项；已生成的保留原样。', fields: [field('reason', '作废原因', 'textarea')], initialValues: { reason: '' }, submit: v => run({ type: 'fulfillment.customs.classify.void', payload: { id: c.id, reason: text(v, 'reason') } } as MistCommand) });
   const columns: Column<CustomsClassification>[] = [
     { key: 'code', header: '归类 / 商品编号', width: 'minmax(150px,1fr)', render: c => <div className="mist-col" style={{ gap: 2 }}><Mono>{hsText(c.hsCode)}</Mono><small className="mist-muted">{c.code}{uiText(c.voided ? ' · 已作废' : '')}</small></div> },
     { key: 'name', header: '申报品名', width: 'minmax(140px,1.2fr)', render: c => c.declaredName },
     { key: 'elements', header: '申报要素', hideOnMobile: true, render: c => <small>{[c.brandType, c.preference, ...c.elements].join('|')}</small> },
-    { key: 'unit', header: '法定单位', width: '100px', hideOnMobile: true, render: c => c.secondUnit ? `${uiText(c.legalUnit)} / ${uiText(c.secondUnit)}` : uiText(c.legalUnit) },
+    { key: 'unit', header: '法定单位', width: '100px', hideOnMobile: true, render: c => [uiUnit(c.legalUnit), uiUnit(c.secondUnit)].filter(Boolean).join(' / ') },
     { key: 'styles', header: '适用款号', width: 'minmax(120px,1fr)', render: c => c.styles.join(locale === 'en-US' ? ', ' : '、')+(c.family==='fabric'?` · ${c.colors?.length?c.colors.join(locale === 'en-US' ? ', ' : '、'):uiText('全部颜色')}`:'') },
     ...(can ? [{ key: 'act', header: '', width: '150px', align: 'right' as const, render: (c: CustomsClassification) => c.voided ? <span className="mist-muted">{c.voided.reason}</span> : <span className="mist-row"><Button size="sm" icon={Pencil} disabled={locked} aria-label={ui`修改 ${c.code}`} onClick={() => open(classificationSpec(c.family, run, c))}>{uiText("修改")}</Button><Button size="sm" variant="danger" icon={Ban} disabled={locked} aria-label={ui`作废 ${c.code}`} onClick={() => open(voidSpec(c))}>{uiText("作废")}</Button></span> }] : []),
   ];
   return <div className="mist-section"><Card data-customs-classifications>
     <CardHeader title={ui`${uiText(CUSTOMS_FAMILY_LABEL[domain])}商品归类 · ${all.filter(c => !c.voided).length}`}
       tools={<span className="mist-row"><Button size="sm" onClick={() => setShowVoided(v => !v)}>{uiText(showVoided ? '隐藏已作废' : '显示已作废')}</Button>{can && <Button size="sm" variant="primary" icon={Plus} disabled={locked} onClick={() => open(classificationSpec(domain, run))}>{uiText("新建归类")}</Button>}</span>} />
-    <DataTable ariaLabel={uiText("商品归类库")} rows={rows} rowKey={c => c.id} columns={columns} empty={all.length ? <EmptyState compact title={uiText('没有符合条件的归类')} /> : otherCount > 0 && onSwitchDomain ? <EmptyState compact title={ui`尚未建立${uiText(CUSTOMS_FAMILY_LABEL[domain])}商品归类`} description={ui`${uiText(CUSTOMS_FAMILY_LABEL[otherDomain])}业务已有 ${otherCount} 条有效归类`} action={<span className="mist-row"><Button size="sm" onClick={() => onSwitchDomain(otherDomain)}>{ui`切换到${uiText(CUSTOMS_FAMILY_LABEL[otherDomain])}业务`}</Button>{can && <Button size="sm" icon={Plus} disabled={locked} onClick={() => open(classificationSpec(domain, run))}>{uiText("新建归类")}</Button>}</span>} /> : <EmptyState compact title={uiText('尚未建立商品归类')} action={can ? <Button size="sm" icon={Plus} disabled={locked} onClick={() => open(classificationSpec(domain, run))}>{uiText("新建归类")}</Button> : undefined} />} />
+    <DataTable ariaLabel={uiText("商品归类库")} rows={pagedRows} rowKey={c => c.id} columns={columns} footer={pagination.pages > 1 ? <Pagination page={pagination.page} pages={pagination.pages} onChange={pagination.setPage} /> : undefined} empty={all.length ? <EmptyState compact title={uiText('没有符合条件的归类')} /> : otherCount > 0 && onSwitchDomain ? <EmptyState compact title={ui`尚未建立${uiText(CUSTOMS_FAMILY_LABEL[domain])}商品归类`} description={ui`${uiText(CUSTOMS_FAMILY_LABEL[otherDomain])}业务已有 ${otherCount} 条有效归类`} action={<span className="mist-row"><Button size="sm" onClick={() => onSwitchDomain(otherDomain)}>{ui`切换到${uiText(CUSTOMS_FAMILY_LABEL[otherDomain])}业务`}</Button>{can && <Button size="sm" icon={Plus} disabled={locked} onClick={() => open(classificationSpec(domain, run))}>{uiText("新建归类")}</Button>}</span>} /> : <EmptyState compact title={uiText('尚未建立商品归类')} action={can ? <Button size="sm" icon={Plus} disabled={locked} onClick={() => open(classificationSpec(domain, run))}>{uiText("新建归类")}</Button> : undefined} />} />
   </Card></div>;
 }
 
@@ -119,8 +125,8 @@ export function adjustItemSpec(c: FulfillmentCustoms, item: CustomsDeclarationIt
     fields: [
       { ...field('declaredName', '申报品名'), hint: `自动值：${auto.declaredName}` },
       { ...field('elements', '申报要素', 'textarea'), hint: `按“|”分隔；自动值：${auto.elements}` },
-      { ...field('legalQty', ui`法定数量（${uiText(item.legalUnit)}）`, 'number'), min: customsQuantityStep(item.legalUnit), step: customsQuantityStep(item.legalUnit), hint: `自动值：${auto.legalQty}` },
-      ...(item.secondUnit ? [{ ...field('secondQty', ui`第二数量（${uiText(item.secondUnit)}）`, 'number'), min: customsQuantityStep(item.secondUnit), step: customsQuantityStep(item.secondUnit), hint: `自动值：${auto.secondQty ?? '—'}` }] : []),
+      { ...field('legalQty', uiUnit(item.legalUnit) ? ui`法定数量（${uiUnit(item.legalUnit)}）` : uiText('法定数量'), 'number'), min: customsQuantityStep(item.legalUnit), step: customsQuantityStep(item.legalUnit), hint: `自动值：${auto.legalQty}` },
+      ...(item.secondUnit ? [{ ...field('secondQty', uiUnit(item.secondUnit) ? ui`第二数量（${uiUnit(item.secondUnit)}）` : uiText('第二数量'), 'number'), min: customsQuantityStep(item.secondUnit), step: customsQuantityStep(item.secondUnit), hint: `自动值：${auto.secondQty ?? '—'}` }] : []),
       { ...field('reason', '调整原因', 'textarea'), hint: undefined },
     ],
     initialValues: { declaredName: item.declaredName, elements: item.elements, legalQty: item.legalQty, ...(item.secondUnit ? { secondQty: item.secondQty ?? '' } : {}), reason: '' },
@@ -209,7 +215,7 @@ export function CustomsItemsBlock({ record: c, state, can, locked, run, open, on
     { key: 'no', header: '项号', width: '52px', render: i => i.no },
     { key: 'hs', header: '商品编号', width: '120px', render: i => <Mono>{hsText(i.hsCode)}</Mono> },
     { key: 'name', header: '商品名称及规格型号', width: 'minmax(200px,2fr)', render: i => <div className="mist-col" style={{ gap: 2 }}><b>{i.declaredName}</b><small className="mist-muted">{i.elements}</small>{i.adjusted && <small data-customs-item-adjusted={i.no}><Pill tone="warn">{uiText("手工调整")}</Pill> {i.adjusted.fields.map(k => uiText(CUSTOMS_FIELD_LABEL[k])).join(locale === 'en-US' ? ', ' : '、')} · {i.adjusted.actor} · {i.adjusted.reason}</small>}</div> },
-    { key: 'qty', header: '数量及单位', width: 'minmax(120px,1fr)', render: i => <div className="mist-col" style={{ gap: 2 }}><span>{i.quantity} {uiText(i.unit)}</span><small className="mist-muted">{uiText("法定 ")}{i.legalQty} {uiText(i.legalUnit)}{i.secondUnit ? <> · {i.secondQty ?? '—'} {uiText(i.secondUnit)}</> : ''}</small></div> },
+    { key: 'qty', header: '数量及单位', width: 'minmax(120px,1fr)', render: i => <div className="mist-col" style={{ gap: 2 }}><span>{qtyWithUnit(i.quantity, i.unit)}</span><small className="mist-muted">{uiText("法定 ")}{qtyWithUnit(i.legalQty, i.legalUnit)}{i.secondUnit ? <> · {qtyWithUnit(i.secondQty ?? '—', i.secondUnit)}</> : ''}</small></div> },
     { key: 'price', header: '单价 / 总价', width: '140px', align: 'right', render: i => { const lineMinor = safeCustomsItemMinor(i.amount); return <div className="mist-col" style={{ gap: 2 }}><span>{typeof i.unitPrice === 'number' && Number.isFinite(i.unitPrice) && i.unitPrice >= 0 ? i.unitPrice : '—'}</span><b>{i.currency} {lineMinor === null ? '—' : formatMinorBig(lineMinor)}</b></div>; } },
     ...(editable ? [{ key: 'act', header: '', width: '84px', align: 'right' as const, render: (i: CustomsDeclarationItem) => <Button size="sm" icon={Pencil} disabled={busy} aria-label={ui`调整商品项 ${i.no}`} onClick={() => open(adjustItemSpec(c, i, run))}>{uiText("调整")}</Button> }] : []),
   ];
@@ -218,7 +224,7 @@ export function CustomsItemsBlock({ record: c, state, can, locked, run, open, on
       {stale && c.status !== 'cleared' && <Banner tone="warn" title={uiText("出运或装箱已变化")}>{uiText("已生成的商品项与当前出运明细、装箱或归类不一致，请重新生成后再交报关行。")}</Banner>}
       {items.some(i => i.adjusted) && <span className="mist-note">{uiText("重新生成时，自动值没变的字段保留手工调整；归类、出运或装箱改动导致自动值变化的字段以新值为准。")}</span>}
       <DataTable ariaLabel={ui`${c.code} 申报商品项`} rows={items} rowKey={i => String(i.no)} columns={columns} />
-      <Facts cols={4} items={[{ label: '件数', value: typeof c.packages === 'number' && Number.isFinite(c.packages) ? `${c.packages} ${uiText('件')}` : '—' }, { label: '毛重', value: typeof c.grossWeight === 'number' && Number.isFinite(c.grossWeight) ? `${c.grossWeight} kg` : '—' }, { label: '净重', value: typeof c.netWeight === 'number' && Number.isFinite(c.netWeight) ? `${c.netWeight} kg` : '—' }, { label: '总价', value: currencies.map(cur => invalidCurrencies.has(cur) ? `${cur} —` : `${cur} ${formatMinorBig(totalsMinor.get(cur) ?? BigInt(0))}`).join(' / ') }]} />
+      <Facts cols={4} items={[{ label: '件数', value: typeof c.packages === 'number' && Number.isFinite(c.packages) ? qtyWithUnit(c.packages, '件') : '—' }, { label: '毛重', value: typeof c.grossWeight === 'number' && Number.isFinite(c.grossWeight) ? `${c.grossWeight} kg` : '—' }, { label: '净重', value: typeof c.netWeight === 'number' && Number.isFinite(c.netWeight) ? `${c.netWeight} kg` : '—' }, { label: '总价', value: currencies.map(cur => invalidCurrencies.has(cur) ? `${cur} —` : `${cur} ${formatMinorBig(totalsMinor.get(cur) ?? BigInt(0))}`).join(' / ') }]} />
     </> : <span className="mist-note">{uiText("尚未生成")}</span>}
     {actionError && <Banner tone="bad" title={uiText("报关操作未完成")}>{uiText(actionError)}</Banner>}
     {c.status !== 'cleared' && draft && draft.blockers.length > 0 && <Banner tone="warn" title={uiText("还不能生成")}>{draft.blockers.map(b => translateCustomsBlocker(b, locale)).join(locale === 'en-US' ? '; ' : '；')}</Banner>}
