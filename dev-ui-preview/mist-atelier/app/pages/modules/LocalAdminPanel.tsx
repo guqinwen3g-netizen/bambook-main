@@ -61,15 +61,16 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
   const mounted = React.useRef(false);
   const savingRef = React.useRef(false);
   const recoveringRef = React.useRef(false);
+  const recoverSeq = React.useRef(0);
   const dirty = React.useRef(new Set<DraftKey>());
   const [section, setSection] = React.useState('company');
   const [error, setError] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const [draft, setDraft] = React.useState<{ scope: string; values: DraftValues }>(() => ({ scope, values: readDraft(workspace.state?.settings) }));
 
-  React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; recoveringRef.current = false; }; }, []);
+  React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; recoverSeq.current += 1; recoveringRef.current = false; }; }, []);
   React.useEffect(() => {
-    dirty.current.clear(); savingRef.current = false; recoveringRef.current = false; setBusy(false); setError('');
+    dirty.current.clear(); savingRef.current = false; recoverSeq.current += 1; recoveringRef.current = false; setBusy(false); setError('');
     setDraft({ scope, values: readDraft(workspace.state?.settings) });
   }, [scope]);
   React.useEffect(() => {
@@ -110,7 +111,7 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
       dirty.current.clear(); setDraft({ scope: boundScope, values: normalized });
       toast(uiText('本地公司资料已保存'));
     } catch (failure) {
-      if (mounted.current && currentScope.current === boundScope) setError(failure instanceof Error ? failure.message : '本地资料保存失败');
+      if (mounted.current && currentScope.current === boundScope) setError(failure instanceof Error ? failure.message : uiText('本地资料保存失败'));
     } finally {
       if (mounted.current && currentScope.current === boundScope) { savingRef.current = false; setBusy(false); }
     }
@@ -118,11 +119,12 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
   const recover = async () => {
     if (recoveringRef.current || busy || workspace.saving) return;
     const boundScope = scope;
+    const seq = ++recoverSeq.current;
     recoveringRef.current = true;
     setError('');
     try { await workspace.recover(); }
-    catch (failure) { if (mounted.current && currentScope.current === boundScope) setError(failure instanceof Error ? failure.message : uiText('原请求核对失败')); }
-    finally { if (currentScope.current === boundScope) recoveringRef.current = false; }
+    catch (failure) { if (mounted.current && currentScope.current === boundScope && seq === recoverSeq.current) setError(failure instanceof Error ? failure.message : uiText('原请求核对失败')); }
+    finally { if (seq === recoverSeq.current) recoveringRef.current = false; }
   };
 
   if (!localMode) return <MistPage><PageHeader title={uiText("管理后台")} /><Card><EmptyState title={uiText("此资料页仅用于本机演示公司")} description={uiText("当前会话使用服务器账号，请打开对应的服务器管理设置。")} /></Card></MistPage>;

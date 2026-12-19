@@ -131,6 +131,7 @@ export function createHRRouter(options: HRRouterOptions) {
         createdAt: Date;
       }>;
       if (companyId) {
+        const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
         const companyPeople = await options.prisma.userAccount.findMany({
           where: { companyMembers: { some: { companyId, status: { in: ['active', 'suspended'] } } } },
           include: {
@@ -146,8 +147,8 @@ export function createHRRouter(options: HRRouterOptions) {
         rawPeople = companyPeople.map(u => {
           const sortedRoles = [...u.roles].sort((a, b) =>
             Number(!!b.departmentId) - Number(!!a.departmentId)
-            || a.roleId.localeCompare(b.roleId)
-            || (a.departmentId ?? '').localeCompare(b.departmentId ?? ''),
+            || cmp(a.roleId, b.roleId)
+            || cmp(a.departmentId ?? '', b.departmentId ?? ''),
           );
           return {
             ...u,
@@ -326,6 +327,12 @@ export function createHRRouter(options: HRRouterOptions) {
           return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '小组名称不能为空。' });
         }
         normalizedName = name.trim();
+        if (normalizedName.length > 100) {
+          return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '小组名称不能超过 100 个字符。' });
+        }
+      }
+      if (description !== undefined && description !== null && typeof description !== 'string') {
+        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '小组说明须为文本。' });
       }
       const existing = await prisma.team.findFirst({ where: { id }, select: { id: true, status: true, deletedAt: true } });
       if (!existing) {
@@ -337,8 +344,8 @@ export function createHRRouter(options: HRRouterOptions) {
       if (departmentId !== undefined && !(await isAssignableDepartment(departmentId))) {
         return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请选择所属部门，不能直接归属公司。' });
       }
-      const updated = await prisma.team.update({
-        where: { id },
+      const patchResult = await prisma.team.updateMany({
+        where: { id, deletedAt: null, status: { not: 'dissolved' } },
         data: {
           ...(normalizedName !== undefined && { name: normalizedName }),
           ...(description !== undefined && { description }),
@@ -347,6 +354,15 @@ export function createHRRouter(options: HRRouterOptions) {
           ...(normalizedStatus !== undefined && { status: normalizedStatus }),
         },
       });
+      if (patchResult.count === 0) {
+        const latest = await prisma.team.findFirst({ where: { id }, select: { id: true, status: true, deletedAt: true } });
+        if (!latest) return res.status(404).json({ ok: false, error: 'TEAM_NOT_FOUND', message: '小组不存在。' });
+        return res.status(409).json({ ok: false, error: 'TEAM_DISSOLVED', message: '小组已解散，不能再修改。' });
+      }
+      const updated = await prisma.team.findFirst({ where: { id } });
+      if (!updated) {
+        return res.status(404).json({ ok: false, error: 'TEAM_NOT_FOUND', message: '小组不存在。' });
+      }
       await writeRouteAuditLog({
         prisma,
         actorId: actorIdFromRequest(req),
@@ -539,7 +555,7 @@ export function createHRRouter(options: HRRouterOptions) {
         return res.status(409).json({ ok: false, error: 'TEAM_DISSOLVED', message: '小组已解散，无法移除成员。' });
       }
       const result = await prisma.teamMember.updateMany({
-        where: { teamId: id, userId, leftAt: null },
+        where: { teamId: id, userId, leftAt: null, team: { deletedAt: null, status: { not: 'dissolved' } } },
         data: { leftAt: new Date() },
       });
       if (result.count > 0) {

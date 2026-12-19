@@ -185,7 +185,7 @@ export function EmployeeFile({ person, departments, jobs, positionNames, nameOf,
       ]} /> : <EmptyState compact title={uiText("还没有变动记录")} />}
     </>}
 
-    <Drawer open={!!form} onClose={requestCloseForm} title={uiText(form?.kind === 'event' ? '办理在职变动' : form?.exists ? '修改员工档案' : '建立员工档案')} sub={uiText(person.displayName)}
+    <Drawer open={!!form} onClose={requestCloseForm} title={uiText(form?.kind === 'event' ? '办理在职变动' : form?.exists ? '修改员工档案' : '建立员工档案')} sub={person.displayName ? <span>{person.displayName}</span> : undefined}
       footer={<div className="mist-row"><Button variant="primary" loading={busy} disabled={busy} onClick={() => void submit()}>{form?.kind === 'event' ? ui`确认${uiText(def?.label ?? '办理')}` : uiText('保存')}</Button><Button disabled={busy} onClick={requestCloseForm}>{uiText("取消")}</Button></div>}>
       {form && <>
         {formError && <Banner tone="bad" title={uiText("未保存")}>{uiText(formError)}</Banner>}
