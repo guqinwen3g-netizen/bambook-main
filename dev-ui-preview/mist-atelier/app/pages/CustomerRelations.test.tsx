@@ -8,6 +8,7 @@ import type {CrmOpportunity} from '../../../../server/src/shared/mistCrm';
 import {Nav} from '../nav';
 const store=vi.hoisted(()=>({state:null as MistState|null,loading:false,error:'',saving:false,pending:null,run:vi.fn(),refresh:vi.fn(),uploadFile:vi.fn(),downloadFile:vi.fn()}));
 vi.mock('../runtime/workspace',()=>({useMistWorkspace:()=>store}));
+import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../services/interfaceLanguage';
 import {CustomerMailPanel,FollowUpPanel,OpportunityPanel,openOpportunityTotals} from './CustomerRelations';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
 let host:HTMLElement,root:Root;const go=vi.fn();let n=0;
@@ -22,6 +23,38 @@ it('totals open opportunities per currency without mixing currencies or closed d
   const s=store.state!;
   expect(openOpportunityTotals([opp('a',{}),opp('b',{amount:'0.50'}),opp('c',{currency:'EUR',amount:'10'}),opp('d',{stage:'lost',amount:'999'})])).toEqual([{currency:'USD',amount:101,count:2},{currency:'EUR',amount:10,count:1}]);
   expect(s.crm.opportunities).toEqual([]);
+});
+
+it('W72: parses negative opportunity amounts accurately and skips malformed or scientific strings without throwing',()=>{
+  expect(openOpportunityTotals([
+    opp('neg',{amount:'-10.50'}),
+    opp('neg-small',{amount:'-0.50'}),
+    opp('pos',{amount:'20.25'}),
+    opp('sci',{amount:'1e5'}),
+    opp('bad',{amount:'not-a-number'}),
+    opp('empty',{amount:''}),
+    opp('commas',{amount:'1,000.00'}),
+  ])).toEqual([{currency:'USD',amount:9.25,count:3}]);
+});
+
+it('W72: guards non-finite opportunity amounts in list/detail and avoids translating proper nouns',async()=>{
+  const s=store.state!;
+  s.crm.opportunities.push(opp('weird',{title:'商机',amount:'NaN'}));
+  try{
+    await ensureEnglishCatalogue();
+    act(()=>setInterfaceLanguage('en-US'));
+    wrap(<OpportunityPanel customer={{...s.customers[0],name:'客户'}} state={s} can />);
+    expect(host.textContent).toContain('—');
+    expect(host.textContent).not.toContain('NaN');
+    await act(async()=>{[...host.querySelectorAll('*')].find(el=>el.textContent==='商机')?.dispatchEvent(new MouseEvent('click',{bubbles:true}));});
+    const drawer=document.querySelector('[role="dialog"]')!;
+    expect(drawer.querySelector('.mist-drawer-h b')?.textContent).toBe('商机');
+    expect(drawer.querySelector('.mist-drawer-h small')?.textContent).toContain('客户');
+    expect(drawer.textContent).not.toContain('NaN');
+  }finally{
+    act(()=>setInterfaceLanguage('zh-CN'));
+    localStorage.removeItem('bambook.device.locale');
+  }
 });
 
 it('blocks marking an opportunity won until a real order is linked',async()=>{

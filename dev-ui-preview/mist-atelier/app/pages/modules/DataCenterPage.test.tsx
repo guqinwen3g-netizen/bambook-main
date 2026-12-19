@@ -348,4 +348,23 @@ describe('W31 DataCenterPage one-stop onboarding import and no-opening-balance c
       '订单→客户', '采购合同→供应商', '发票→客户',
     ]);
   });
+
+  it('W72: shows "—" for link issues, avoids claiming 0 checks passed when !state, passes loading to overview tables, and wraps migration actions', async () => {
+    bridge.workspace = { ...bridge.workspace, state: null, workspace: null, loading: true };
+    await renderPage({ view: 'data-center' });
+    const issueCard = [...host.querySelectorAll('.mist-stat')].find(el => el.textContent?.includes('关联问题'));
+    expect(issueCard?.textContent).toContain('—');
+    expect(issueCard?.textContent).not.toMatch(/关联问题\s*0/);
+    expect(host.textContent).not.toContain('已检查 0 类关联，未发现问题');
+
+    bridge.workspace = { ...bridge.workspace, state: null, workspace: null, loading: false };
+    await renderPage({ view: 'data-center' });
+    expect(host.textContent).toContain('数据尚未读取');
+    expect(host.textContent).not.toContain('已检查 0 类关联，未发现问题');
+
+    bridge.workspace = { ...bridge.workspace, state, workspace: { id: 'ws-day1', name: '雾织新公司', revision: 1 }, loading: false };
+    await renderPage({ view: 'data-center', section: 'import' });
+    const actionWrap = [...host.querySelectorAll('.mist-row')].find(el => el.textContent?.includes('导入客户'));
+    expect((actionWrap as HTMLElement | undefined)?.style.flexWrap).toBe('wrap');
+  });
 });

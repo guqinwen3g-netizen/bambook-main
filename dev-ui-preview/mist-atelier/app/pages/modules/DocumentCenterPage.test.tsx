@@ -106,7 +106,7 @@ it('issues a CI after confirmation and offers a new version only from the latest
   await click(getByRole(detail,'button',{name:'签发'}));
   const dialog=getByRole(document.body,'dialog');expect(getByRole(host,'table',{name:'单据列表'})).toBeTruthy();
   await click(getByRole(dialog,'button',{name:'确认签发'}));
-  expect(store.run).toHaveBeenCalledWith({type:'fulfillment.documents.issue',payload:{id:'ci'}});
+  expect(store.run).toHaveBeenCalledWith({type:'fulfillment.documents.issue',payload:{id:'ci'}},{expectedRevision:1});
   Object.assign(f.documents[0],{status:'issued',issuedAt:'2026-10-13T08:00:00Z',invoiceId:'inv'});store.state!.invoices.push({id:'inv',code:'CI-ci',orderId:'o',order:'SO-1',customer:'Cedar',due:'2026-11-01',amount:100,open:60,currency:'USD'});
   store.state={...store.state!};render('ci');
   detail=host.querySelector('[data-document-detail="ci"]') as HTMLElement;
@@ -460,5 +460,67 @@ it('uses pre-indexed familyCountByKey, shipmentById and orderCodeById and refres
  } finally {
   act(() => { setInterfaceLanguage('zh-CN'); });
   localStorage.removeItem('bambook.device.locale');
+ }
+});
+
+it('W72: resolves generated shipment code without bogus size-0 MistFile, waits for real file, and locks actions/bundling', async () => {
+ const st = store.state!;
+ st.settings.companyProfile = { legalName: '竹语' } as any;
+ store.run.mockResolvedValueOnce({ result: { id: 'gen-real', fileId: 'real-ci-file' } });
+ render();
+ await click(getAllByRole(host, 'button', { name: '生成单据' })[0]);
+ const dialog = getByRole(document.body, 'dialog', { name: '生成单据' });
+ act(() => fireEvent.change(getByRole(dialog, 'combobox', { name: '准确出运' }), { target: { value: 's' } }));
+ typeInto(getByLabelText(dialog, '应收到期日') as HTMLInputElement, '2026-12-01');
+ await click(getByRole(dialog, 'button', { name: '生成' }));
+ // Real file metadata isn't in state.files yet: must NOT pass bogus size:0 / storageKey:''
+ expect(store.downloadFile).not.toHaveBeenCalled();
+
+ // Once state.files contains the real MistFile, it downloads the real file object
+ const realFile = { id: 'real-ci-file', name: '', mimeType: 'application/pdf', size: 1234, storageKey: 'ws/real-ci-file', createdAt: '2026-10-13T10:00:00Z' };
+ st.files.push(realFile);
+ store.state = { ...st };
+ render();
+ expect(store.downloadFile).toHaveBeenCalledWith({ ...realFile, name: '商业发票 CI-S.pdf' });
+
+ // Empty dueDate does not emit trailing space "到期 "
+ st.fulfillment.documents.push(doc('ci-empty-due', 'CI', { dueDate: '' }));
+ store.state = { ...st };
+ render('ci-empty-due', 's');
+ const detail = host.querySelector('[data-document-detail="ci-empty-due"]') as HTMLElement;
+ await click(getByRole(detail, 'button', { name: '签发', exact: true }));
+ const issueDialog = getByRole(document.body, 'dialog');
+ expect(issueDialog.textContent).not.toContain('到期 ，');
+ expect(issueDialog.textContent).toContain('到期日未填写');
+ await click(getByRole(issueDialog, 'button', { name: '取消' }));
+
+ // Disable register/generate when locked
+ store.saving = true;
+ try {
+  render(undefined, 's');
+  expect((getByRole(host, 'button', { name: '登记单据' }) as HTMLButtonElement).disabled).toBe(true);
+  expect((getByRole(host, 'button', { name: '生成单据' }) as HTMLButtonElement).disabled).toBe(true);
+ } finally {
+  store.saving = false;
+ }
+
+ // Bundling disables button while zipping and guards against double run
+ st.fulfillment.documents.push(doc('issued-ci', 'CI', { status: 'issued', fileIds: ['real-ci-file'] }));
+ let bundleReq: GeneratedExportRequest | undefined;
+ const onExport = (e: Event) => { e.preventDefault(); bundleReq = (e as CustomEvent<GeneratedExportRequest>).detail; };
+ document.addEventListener(GENERATED_EXPORT_EVENT, onExport);
+ try {
+  render(undefined, 's');
+  await click(getByRole(host, 'button', { name: '打包本票正式单据' }));
+  expect(bundleReq).toBeTruthy();
+  let runPromise!: Promise<void>;
+  await act(async () => {
+   runPromise = bundleReq!.run();
+   await bundleReq!.run();
+  });
+  await act(async () => { await runPromise; });
+  expect((getByRole(host, 'button', { name: '打包本票正式单据' }) as HTMLButtonElement).disabled).toBe(false);
+ } finally {
+  document.removeEventListener(GENERATED_EXPORT_EVENT, onExport);
  }
 });

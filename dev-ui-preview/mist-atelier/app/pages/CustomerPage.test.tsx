@@ -436,4 +436,96 @@ describe('unsaved draft guard for customer profile and contact drawers',()=>{
     expect(bridge.current.run).not.toHaveBeenCalled();
     expect(drawer.textContent).toContain('请填写客户名称');
   });
+
+  it('W72: rejects blank creditLimit on edit and create instead of turning it into 0', async () => {
+    // Edit: blank creditLimit rejected when user can edit credit
+    bridge.current.state.customers = [{ ...customer('a'), creditLimit: 5000 }];
+    await mount('a');
+    await act(async () => getByRole(host, 'button', { name: '编辑客户资料' }).click());
+    const drawer = getByRole(document.body, 'dialog', { name: '编辑客户资料' });
+    const creditInput = getByLabelText(drawer, '信用额度（结算币种）') as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(creditInput, '');
+      creditInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => getByRole(drawer, 'button', { name: '保存资料' }).click());
+    expect(bridge.current.run).not.toHaveBeenCalled();
+    expect(drawer.textContent).toContain('信用额度须为大于或等于 0 的有效数字');
+
+    // Create: starts blank when canCredit is true and requires explicit numeric input
+    await act(async () => getByRole(drawer, 'button', { name: '取消', exact: true }).click());
+    await act(async () => getByRole(document.body, 'button', { name: '放弃更改离开' }).click());
+    await rerenderCustomer(undefined as any);
+    await click('新建客户');
+    await fill('客户名称', '测试额度客户');
+    await click('下一步');
+    await click('下一步');
+    const createCredit = host.querySelector('[aria-label="信用额度（结算币种）"]') as HTMLInputElement;
+    expect(createCredit.value).toBe('');
+    await click('下一步');
+    expect(host.textContent).toContain('信用额度（结算币种）');
+    expect(bridge.current.run).not.toHaveBeenCalled();
+    await fill('信用额度（结算币种）', '0');
+    await click('下一步');
+    await click('创建客户档案');
+    expect(bridge.current.run).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'market.customer.create',
+      payload: { input: expect.objectContaining({ name: '测试额度客户', creditLimit: 0 }) },
+    }));
+  });
+
+  it('W72: locks execute() synchronously with busyRef against double clicks', async () => {
+    bridge.current.state.customers = [{ ...customer('a'), creditLimit: 500 }];
+    let resolveRun!: (v: unknown) => void;
+    bridge.current.run.mockImplementationOnce(() => new Promise(res => { resolveRun = res; }));
+    await mount('a');
+    await click('编辑客户资料');
+    const drawer = getByRole(document.body, 'dialog', { name: '编辑客户资料' });
+    const saveBtn = getByRole(drawer, 'button', { name: '保存资料' });
+    await act(async () => {
+      saveBtn.click();
+      saveBtn.click();
+    });
+    expect(bridge.current.run).toHaveBeenCalledTimes(1);
+    await act(async () => { resolveRun({ requestId: 'ok', revision: 1, result: {} }); });
+  });
+
+  it('W72: avoids stray separators, invalid dates, NaN amounts, translates via useInterfaceLanguage, and leaves proper names untranslated', async () => {
+    bridge.current.state.customers = [{ ...customer('a'), name: '客户', country: '', city: '', industry: '' }];
+    bridge.current.state.contacts = [{ id: 'c1', customerId: 'a', name: '订单', role: '采购', email: 'c@example.invalid', phone: '', tone: 'neutral' }];
+    bridge.current.state.events = [{ id: 'e1', entityType: 'customer', entityId: 'a', actor: '业务员', at: 'invalid-date', text: '测试动态', fileIds: [] }];
+    bridge.current.state.crm = {
+      followUps: [],
+      opportunities: [{ id: 'opp-nan', customerId: 'a', title: '异常商机', stage: 'quoting', amount: 'not-num', currency: 'USD', expectedDate: '2026-11-15', ownerId: 'local', owner: '本地操作员' } as any],
+    };
+    bridge.current.state.market.quotations = [{
+      id: 'q-nan', code: 'QT-1', customerId: 'a', season: 'AW26', deliveryTerms: 'FOB', lines: [], fileIds: [], total: 'bad' as any, currency: 'USD', validUntil: '2026-12-01', status: 'draft',
+    } as any];
+    try {
+      await ensureEnglishCatalogue();
+      act(() => setInterfaceLanguage('en-US'));
+      await mount('a');
+      // Proper name '客户' stays untranslated
+      expect(host.querySelector('h1, .mist-id-title, .mist-h1')?.textContent).toBe('客户');
+      // No stray " · " in meta when country/city are empty
+      expect(host.textContent).not.toContain(' ·  · ');
+      // Invalid date displays '—' instead of 'Invalid Date'
+      expect(host.textContent).not.toContain('Invalid Date');
+      expect(host.textContent).toContain('—');
+      // Files table has ariaLabel
+      await act(async () => getByRole(host, 'tab', { name: /Files/i }).click());
+      expect(host.querySelector('table[aria-label], [role="table"][aria-label]')).not.toBeNull();
+      // Quotes table guards NaN total
+      await act(async () => getByRole(host, 'tab', { name: /^Quote/i }).click());
+      expect(host.textContent).not.toContain('NaN');
+      expect(host.textContent).toContain('—');
+      // List opportunity board guards NaN amount
+      await rerenderCustomer(undefined as any);
+      await act(async () => getByRole(host, 'tab', { name: /Opportunities|商机总览/i }).click());
+      expect(host.textContent).not.toContain('NaN');
+    } finally {
+      act(() => setInterfaceLanguage('zh-CN'));
+      localStorage.removeItem('bambook.device.locale');
+    }
+  });
 });

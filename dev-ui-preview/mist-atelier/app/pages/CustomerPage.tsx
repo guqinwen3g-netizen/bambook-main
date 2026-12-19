@@ -4,7 +4,7 @@ import { isRecognizedMistInvoice } from '../../../../server/src/shared/mistWorks
 import { mistInvoiceCustomerId } from '../../../../server/src/shared/mistOpeningBalance';
 import { CustomerList } from './CustomerList';
 import { interfaceLocale } from '../../../../services/interfaceLanguage';
-import { uiText, ui } from '../../../../services/interfaceLanguage';
+import { uiText, ui, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import {businessNow} from '../runtime/businessClock';
 import {formatMoneyText} from '../../../../lib/moneyFormat';
 /** T7 客户档案：原 Mist 构图，所有 Tab 读取同一客户的关联实体。 */
@@ -52,7 +52,13 @@ function currentContact(state: MistState, customerId: string, id: string) {
   return { ...value, primary: !!linked?.primary };
 }
 
+const formatEventTime = (at: string) => {
+  const d = new Date(at);
+  return Number.isFinite(d.getTime()) ? d.toLocaleString(interfaceLocale(), { timeZone: 'Asia/Shanghai', hour12: false }) : '—';
+};
+
 export function CustomerPage() {
+  useInterfaceLanguage();
   const density = useDevice('density');
   const { go, route, openAI } = useNav(), toast = useToast(), session = useMistSession();
   const { state, loading, error, run, refresh, downloadFile, workspace, pending, dismissError } = useMistWorkspace();
@@ -90,6 +96,7 @@ export function CustomerPage() {
   const profileUnsaved = useUnsavedGuard({ dirty: profileDirty });
   const [deleteContact, setDeleteContact] = React.useState(false), [frequency, setFrequency] = React.useState(false);
   const [busy, setBusy] = React.useState(false), [failure, setFailure] = React.useState('');
+  const busyRef = React.useRef(false);
   const localFailure = React.useRef<HTMLDivElement>(null);
   React.useLayoutEffect(() => { if (failure) localFailure.current?.scrollIntoView?.({ block: 'nearest' }); }, [failure]);
   const showFailure = (message: string) => { if (message === failure) localFailure.current?.scrollIntoView?.({ block: 'nearest' }); setFailure(message); };
@@ -97,7 +104,7 @@ export function CustomerPage() {
   const actionScope = JSON.stringify([session.sessionKey, session.user?.id, workspace?.id, customer?.id]);
   const activeScope = React.useRef(actionScope); activeScope.current = actionScope;
   const live = React.useRef({ state, workspace, pending }); live.current = { state, workspace, pending };
-  React.useEffect(() => { const position=route.sourcePosition;const saved=position?.view==='crm'&&position.scope===actionScope&&position.customerId===customer?.id&&CUSTOMER_TABS.includes(position.tab)?position.tab:undefined;setTab(saved||(route.section&&CUSTOMER_TABS.includes(route.section)?route.section:'overview')); setContact(null); setContactOrigin(null); setContactInitialSnapshot(null); setEdit(null); setEditCreditLimit(''); setEditOrigin(null); setEditInitialSnapshot(null); setDeleteContact(false); setBusy(false); setFailure(''); }, [customer?.id, route.section, route.sourcePosition, actionScope]);
+  React.useEffect(() => { const position=route.sourcePosition;const saved=position?.view==='crm'&&position.scope===actionScope&&position.customerId===customer?.id&&CUSTOMER_TABS.includes(position.tab)?position.tab:undefined;setTab(saved||(route.section&&CUSTOMER_TABS.includes(route.section)?route.section:'overview')); setContact(null); setContactOrigin(null); setContactInitialSnapshot(null); setEdit(null); setEditCreditLimit(''); setEditOrigin(null); setEditInitialSnapshot(null); setDeleteContact(false); busyRef.current = false; setBusy(false); setFailure(''); }, [customer?.id, route.section, route.sourcePosition, actionScope]);
   const selectTab = (next:string) => { setTab(next); if(customer&&(requestedId||state?.customers.length===1))rememberMistSource(route,{view:'crm',scope:actionScope,customerId:customer.id,tab:next}); };
   const orders = (state?.orders ?? []).filter(item => item.customerId === customer?.id);
   const devs = (state?.devs ?? []).filter(item => item.customerId === customer?.id);
@@ -106,7 +113,8 @@ export function CustomerPage() {
     ? state.invoices.filter(invoice => mistInvoiceCustomerId(state, invoice) === customer.id && isRecognizedMistInvoice(invoice) && invoice.open > 0)
     : [];
   const active = orders.filter(order => !['已出运', '履约完成', '已完成', '已取消', '已作废', '待收尾款'].includes(order.state));
-  const events = (state?.events ?? []).filter(event => event.entityId === customer?.id || orders.some(order => order.id === event.entityId) || devs.some(dev => dev.id === event.entityId) || contacts.some(contact => contact.id === event.entityId)).sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime());
+  const eventMs = (at: string) => { const t = new Date(at).getTime(); return Number.isFinite(t) ? t : 0; };
+  const events = (state?.events ?? []).filter(event => event.entityId === customer?.id || orders.some(order => order.id === event.entityId) || devs.some(dev => dev.id === event.entityId) || contacts.some(contact => contact.id === event.entityId)).sort((a, b) => eventMs(b.at) - eventMs(a.at));
   // mar25：客户文件汇总开发案、动态、报价、订单、关系档案与关联邮件的附件。
   const relation = state?.market.relations.find(r => r.customerId === customer?.id);
   const quotes = (state?.market.quotations ?? []).filter(q => q.customerId === customer?.id);
@@ -118,12 +126,13 @@ export function CustomerPage() {
   const openContact = (value: CustomerContactDraft) => { setFailure(''); setContact(value); setContactOrigin(value.id ? contactSource(value) : null); setContactInitialSnapshot(contactSource(value)); contactUnsaved.restore(); };
   const clearContact = () => { setContact(null); setContactOrigin(null); setContactInitialSnapshot(null); setFailure(''); };
   const clearProfile = () => { setEdit(null); setEditCreditLimit(''); setEditOrigin(null); setEditInitialSnapshot(null); setFailure(''); };
-  const closeContact = () => { if (!busy) contactUnsaved.guard(clearContact); };
-  const closeProfile = () => { if (!busy) profileUnsaved.guard(clearProfile); };
-  const closeDelete = () => { if (!busy) { setDeleteContact(false); setFailure(''); } };
+  const closeContact = () => { if (!busy && !busyRef.current) contactUnsaved.guard(clearContact); };
+  const closeProfile = () => { if (!busy && !busyRef.current) profileUnsaved.guard(clearProfile); };
+  const closeDelete = () => { if (!busy && !busyRef.current) { setDeleteContact(false); setFailure(''); } };
   const execute = async (command: MistCommand, done: () => void, expectedRevision: number, onError?: () => void) => {
-    if (busy || live.current.pending) { onError?.(); return; }
+    if (busyRef.current || busy || live.current.pending) { onError?.(); return; }
     const bound = actionScope, available = () => routeScope.isCurrent() && activeScope.current === bound;
+    busyRef.current = true;
     setBusy(true); setFailure('');
     try { await run(command, { expectedRevision }); if (available()) done(); }
     catch (problem) { if (available()) {
@@ -131,7 +140,7 @@ export function CustomerPage() {
       const message = problem instanceof Error ? problem.message : '操作失败，请重试'; showFailure(message);
       // Only the live modal owns this confirmed failure. Unknown results keep their original recovery notice.
       if (!(problem as { mistPendingCommand?: unknown })?.mistPendingCommand) dismissError?.(message); // The provider checks its synchronous durable intent; rendered pending can lag a rejection.
-    } } finally { if (available()) setBusy(false); }
+    } } finally { if (available()) { busyRef.current = false; setBusy(false); } }
   };
   const checkedWorkspace = () => {
     const current = live.current.workspace;
@@ -147,7 +156,7 @@ export function CustomerPage() {
     return current;
   };
   const saveContact = async () => {
-    if (!canMaintainCustomer || !contact || !customer || busy) return;
+    if (!canMaintainCustomer || !contact || !customer || busy || busyRef.current) return;
     if (!contact.name?.trim()) { showFailure('请填写联系人姓名'); return; }
     if (contact.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contact.email)) { showFailure('请填写有效邮箱'); return; }
     const current = checkedContact(); if (!current) return;
@@ -156,11 +165,15 @@ export function CustomerPage() {
     await execute({ type: 'market.contact.save', payload: { kind:'customer',parentId:customer.id,id: contact.id,primary:!!contact.primary, name: contact.name, role: contact.role ?? '', email: contact.email ?? '', phone: contact.phone ?? '' } }, () => { if (!wasDirty) contactUnsaved.restore(); setContact(null); setContactOrigin(null); setContactInitialSnapshot(null); toast('联系人已保存'); }, current.revision, () => { contactUnsaved.restore(); });
   };
   const saveProfile = async () => {
-    if (!canMaintainCustomer || !edit || busy) return;
+    if (!canMaintainCustomer || !edit || busy || busyRef.current) return;
     if (!edit.name.trim()) { showFailure(uiText('请填写客户名称')); return; }
     const rawLimit = editCreditLimit.trim();
-    const parsedLimit = rawLimit === '' ? 0 : Number(rawLimit);
-    if (!Number.isFinite(parsedLimit) || parsedLimit < 0) {
+    if (canCredit && rawLimit === '') {
+      showFailure(uiText('信用额度须为大于或等于 0 的有效数字'));
+      return;
+    }
+    const parsedLimit = rawLimit === '' ? null : Number(rawLimit);
+    if (parsedLimit !== null && (!Number.isFinite(parsedLimit) || parsedLimit < 0)) {
       showFailure(uiText('信用额度须为大于或等于 0 的有效数字'));
       return;
     }
@@ -168,13 +181,14 @@ export function CustomerPage() {
     const source = current.state.customers.find(item => item.id === edit.id);
     if (!source || editOrigin !== customerProfileSource(source)) { showFailure('客户资料已更新，请重新打开后核对。'); return; }
     const { id, owner: _owner, ...rest } = edit;
-    const patch = { ...rest, name: edit.name.trim(), creditLimit: parsedLimit };
+    const creditLimit = parsedLimit === null ? source.creditLimit : parsedLimit;
+    const patch = { ...rest, name: edit.name.trim(), creditLimit };
     const wasDirty = profileDirty;
     profileUnsaved.release();
     await execute({ type: 'market.customer.update', payload: { id, patch } }, () => { if (!wasDirty) profileUnsaved.restore(); setEdit(null); setEditCreditLimit(''); setEditOrigin(null); setEditInitialSnapshot(null); toast('客户资料已保存'); }, current.revision, () => { profileUnsaved.restore(); });
   };
   const removeContact = async () => {
-    if (!canMaintainCustomer || !contact?.id || !customer || busy) return;
+    if (!canMaintainCustomer || !contact?.id || !customer || busy || busyRef.current) return;
     const current = checkedContact(); if (!current) return;
     const wasDirty = contactDirty;
     contactUnsaved.release();
@@ -182,18 +196,21 @@ export function CustomerPage() {
   };
   const createSpec:ModuleEditorSpec={
     title:'新建客户',submitLabel:'创建客户档案',
-    initialValues:{name:'',code:'',country:'',city:'',industry:'',ownerId:defaultMemberId(members,session.user?.id),grade:'',currency:state?.settings.companyProfile?.defaultCurrency||'USD',terms:'',incoterm:'',categories:'',since:'',creditLimit:0},
+    initialValues:{name:'',code:'',country:'',city:'',industry:'',ownerId:defaultMemberId(members,session.user?.id),grade:'',currency:state?.settings.companyProfile?.defaultCurrency||'USD',terms:'',incoterm:'',categories:'',since:'',creditLimit:canCredit?'':0},
     fields:[
       {key:'name',label:'客户名称',required:true},{key:'code',label:'客户编码',hint:'留空时由公司自动生成唯一编码'},
       {key:'country',label:'国家',type:'choice',options:COUNTRIES},{key:'city',label:'城市'},{key:'industry',label:'行业',type:'choice',options:INDUSTRIES},
       {key:'ownerId',label:'客户经理',type:'select',required:true,options:memberSelectOptions(members)},...(canGrade?[{key:'grade',label:'等级',type:'choice' as const,options:CUSTOMER_GRADES}]:[]),
       {key:'currency',label:'结算币种',type:'select',required:true,options:withCurrent(CURRENCIES,state?.settings.companyProfile?.defaultCurrency||'USD')},
       {key:'terms',label:'付款条款',type:'choice',options:CUSTOMER_PAYMENT_TERMS},{key:'incoterm',label:'贸易术语',type:'incoterm'},{key:'categories',label:'主要品类',type:'choice',options:PRODUCT_CATEGORIES},
-      {key:'since',label:'合作起始日',type:'date'},...(canCredit?[{key:'creditLimit',label:'信用额度（结算币种）',type:'number' as const,min:0,step:'0.01'}]:[]),
+      {key:'since',label:'合作起始日',type:'date'},...(canCredit?[{key:'creditLimit',label:'信用额度（结算币种）',type:'number' as const,required:true,min:0,step:'0.01',validate:(val:unknown)=>{const raw=String(val??'').trim();const num=Number(raw);return raw===''||!Number.isFinite(num)||num<0?'信用额度须为大于或等于 0 的有效数字':undefined;}}]:[]),
     ],
     submit:async values=>{
       const value=(key:string)=>String(values[key]??'');
-      const receipt=await run({type:'market.customer.create',payload:{input:{name:value('name'),code:value('code'),country:value('country'),city:value('city'),industry:value('industry'),ownerId:value('ownerId'),grade:value('grade'),currency:value('currency'),terms:value('terms'),incoterm:value('incoterm'),categories:value('categories'),since:value('since'),creditLimit:Number(values.creditLimit)}}});
+      const rawCredit=value('creditLimit').trim();
+      const creditLimit=canCredit?(rawCredit===''?Number.NaN:Number(rawCredit)):0;
+      if(canCredit&&(!Number.isFinite(creditLimit)||creditLimit<0))throw new Error('信用额度须为大于或等于 0 的有效数字');
+      const receipt=await run({type:'market.customer.create',payload:{input:{name:value('name'),code:value('code'),country:value('country'),city:value('city'),industry:value('industry'),ownerId:value('ownerId'),grade:value('grade'),currency:value('currency'),terms:value('terms'),incoterm:value('incoterm'),categories:value('categories'),since:value('since'),creditLimit}}});
       const id=receipt.result.customerId;
       if(typeof id!=='string'||!id)throw new Error('保存回执没有客户编号，请核对原操作结果');
       setCreating(false);go('crm',id,{customerId:id});
@@ -220,9 +237,9 @@ export function CustomerPage() {
   const contactList = <div className="mist-related">{contacts.length ? contacts.map(item => <button key={item.id} type="button" onClick={() => { openContact({ ...item, primary: !!relationContact(item.id)?.primary }); setFailure(''); }}><Avatar name={item.name} identityKey={`contact:${item.id}`} tone={item.tone} /><span><b>{item.name}</b><small>{item.role} · {item.email || item.phone || '待补充联系方式'}</small></span></button>) : <EmptyState compact title={uiText("还没有联系人")} action={canMaintainCustomer?<Button onClick={() => openContact({ name: '', role: '', email: '', phone: '' })}>{uiText("添加联系人")}</Button>:undefined} />}</div>;
   return <MistPage>
     <IdentityHeader thumb={<span className="mist-thumb" data-size="lg" style={{ fontSize: 22, fontWeight: 300, color: 'var(--mist-accent-ink)', background: 'var(--mist-accent-tint)' }}>{customer.name.slice(0, 2)}</span>}
-      meta={[`${customer.country} · ${customer.city}`, customer.industry, <Mono key="code">{customer.code}</Mono>]} title={uiText(customer.name)}
+      meta={[[customer.country, customer.city].filter(Boolean).join(' · '), customer.industry, <Mono key="code">{customer.code}</Mono>].filter(Boolean)} title={<>{customer.name}</>}
       facts={[{ label: '客户经理', value: <><Avatar name={customer.owner} identityKey={customer.ownerId} size="xs" />{customer.owner}</> }, { label: '等级', value: <Pill tone={customer.grade ? "accent" : "neutral"}>{customer.grade || uiText('未评级')}</Pill> }, ...(canShipments && plannedShippingPlans.length > 0 ? [{ label: uiText('出运计划'), value: <Pill tone="accent">{ui`${plannedShippingPlans.length} 项`}</Pill> }] : [])]}
-      actions={<>{detailCustomerActions}{canQuote&&<Button icon={FileText} data-ai-guide="crm.detail.new-quote" data-ai-guide-label={uiText("新建报价")} onClick={() => openNewQuoteForCustomer(customer.id)}>{uiText("新建报价")}</Button>}{canOrder&&<Button icon={ShoppingBag} onClick={() => go('orders/new', undefined, { customerId: customer.id })}>{uiText("新建订单")}</Button>}{canShipments&&<Button icon={Ship} onClick={() => go('shipments', undefined, { section: 'plans', customerId: customer.id })}>{uiText("出运计划")}{plannedShippingPlans.length > 0 && <Pill tone="accent" plain>{plannedShippingPlans.length}</Pill>}</Button>}{canMaintainCustomer&&<Button icon={MessageSquarePlus} onClick={() => { selectTab('followups'); setFollowUpSignal(n => n + 1); }}>{uiText("记跟进")}</Button>}{canMail&&<Button icon={Mail} disabled={!customerEmail} title={customerEmail ? undefined : uiText('请先添加含有效邮箱的联系人')} onClick={() => writeMail(customerEmail)}>{uiText("写邮件")}</Button>}{canDevelop&&<Button variant="primary" icon={Plus} onClick={() => go('development/new', undefined, { customerId: customer.id })}>{uiText("新建开发案")}</Button>}{canMaintainCustomer&&<IconButton icon={Ellipsis} label={uiText("编辑客户资料")} onClick={() => { const limitText = String(customer.creditLimit ?? 0); const origin = customerProfileSource(customer); setEdit({ ...customer }); setEditCreditLimit(limitText); setEditOrigin(origin); setEditInitialSnapshot(origin + '|' + limitText); setFailure(''); profileUnsaved.restore(); }} />}</>} />
+      actions={<>{detailCustomerActions}{canQuote&&<Button icon={FileText} data-ai-guide="crm.detail.new-quote" data-ai-guide-label={uiText("新建报价")} onClick={() => openNewQuoteForCustomer(customer.id)}>{uiText("新建报价")}</Button>}{canOrder&&<Button icon={ShoppingBag} onClick={() => go('orders/new', undefined, { customerId: customer.id })}>{uiText("新建订单")}</Button>}{canShipments&&<Button icon={Ship} onClick={() => go('shipments', undefined, { section: 'plans', customerId: customer.id })}>{uiText("出运计划")}{plannedShippingPlans.length > 0 && <Pill tone="accent" plain>{plannedShippingPlans.length}</Pill>}</Button>}{canMaintainCustomer&&<Button icon={MessageSquarePlus} onClick={() => { selectTab('followups'); setFollowUpSignal(n => n + 1); }}>{uiText("记跟进")}</Button>}{canMail&&<Button icon={Mail} disabled={!customerEmail} title={customerEmail ? undefined : uiText('请先添加含有效邮箱的联系人')} onClick={() => writeMail(customerEmail)}>{uiText("写邮件")}</Button>}{canDevelop&&<Button variant="primary" icon={Plus} onClick={() => go('development/new', undefined, { customerId: customer.id })}>{uiText("新建开发案")}</Button>}{canMaintainCustomer&&<IconButton icon={Ellipsis} label={uiText("编辑客户资料")} onClick={() => { const limitText = Number.isFinite(customer.creditLimit) ? String(customer.creditLimit) : ''; const origin = customerProfileSource(customer); setEdit({ ...customer }); setEditCreditLimit(limitText); setEditOrigin(origin); setEditInitialSnapshot(origin + '|' + limitText); setFailure(''); profileUnsaved.restore(); }} />}</>} />
     {!edit && !contact && !deleteContact && !pending && (error || failure) && <FailureNotice title={"操作尚未完成"} detail={failure || error} />}
     <Tabs value={tab} onChange={selectTab} options={[{ value: 'overview', label: '概览' }, { value: 'quotes', label: '报价', count: quotes.length }, { value: 'orders', label: '订单', count: orders.length }, { value: 'shipments', label: '在途出运', count: shipments.length }, { value: 'dev', label: '开发', count: devs.length }, { value: 'followups', label: '跟进', count: (state?.crm?.followUps ?? []).filter(row => row.customerId === customer.id).length }, { value: 'opportunities', label: '商机', count: (state?.crm?.opportunities ?? []).filter(row => row.customerId === customer.id && !['won', 'lost'].includes(row.stage)).length }, { value: 'mail', label: '邮件' }, { value: 'contacts', label: '联系人', count: contacts.length }, { value: 'files', label: '文件', count: files.length }]} />
     <StatGrid>
@@ -238,7 +255,7 @@ export function CustomerPage() {
           <DataTable density={density} ariaLabel={uiText("客户报价")} rows={quotes} rowKey={q => q.id} onRowClick={q => go('quotations', q.id, { customerId: customer.id, detail: 'full' })} empty={<EmptyState compact icon={FileText} title={uiText("还没有报价")} action={canQuote ? <Button onClick={() => openNewQuoteForCustomer(customer.id)}>{uiText("新建报价")}</Button> : undefined} />} columns={[
             { key: 'code', header: '报价单', width: 'minmax(160px,1.4fr)', render: q => <ObjectCell name={<Mono>{q.code}</Mono>} meta={q.season || q.deliveryTerms} /> },
             { key: 'lines', header: '条目', width: 'minmax(120px,1.2fr)', hideOnMobile: true, render: q => <span className="mist-col" style={{ gap: 2 }}><span>{q.lines[0]?.name || '—'}</span>{q.lines.length > 1 && <small className="mist-muted">{uiText(`等 ${q.lines.length} 项`)}</small>}</span> },
-            { key: 'total', header: '金额', width: '120px', align: 'right', render: q => <b className="mist-cell-strong mist-num">{formatMoneyText(Number(q.total))} <span className="mist-muted">{q.currency}</span></b> },
+            { key: 'total', header: '金额', width: '120px', align: 'right', render: q => { const total = Number(q.total); return <b className="mist-cell-strong mist-num">{Number.isFinite(total) ? formatMoneyText(total) : '—'} <span className="mist-muted">{q.currency}</span></b>; } },
             { key: 'valid', header: '有效期', width: '96px', hideOnMobile: true, render: q => <span className="mist-num">{q.validUntil}</span> },
             { key: 'stage', header: '状态', width: '112px', render: q => <Pill tone={QUOTE_TONE[quotationStage(q)]}>{quotationStageLabel(q)}</Pill> },
           ]} /></Card>}
@@ -266,7 +283,7 @@ export function CustomerPage() {
         {state?.crm && tab === 'followups' && <FollowUpPanel customer={customer} state={state} can={canMaintainCustomer} openSignal={followUpSignal} onOpenSignalConsumed={() => setFollowUpSignal(0)} />}
         {state && tab === 'mail' && <CustomerMailPanel customer={customer} state={state} />}
         {tab === 'contacts' && <Card><CardHeader title={uiText("联系人")} tools={canMaintainCustomer?<IconButton icon={Plus} label={uiText("添加联系人")} onClick={() => { openContact({ name: '', role: '', email: '', phone: '' }); setFailure(''); }} />:undefined} />{contactList}</Card>}
-        {tab === 'files' && <Card><CardHeader title={uiText("客户关联文件")} /><DataTable density={density} rows={files} rowKey={file => file.id} onRowClick={file => filePreview.open(file, files)} empty={<EmptyState compact title={uiText("还没有关联文件")} description={uiText("开发案及沟通记录的附件会汇总到这里。")} />} columns={[
+        {tab === 'files' && <Card><CardHeader title={uiText("客户关联文件")} /><DataTable ariaLabel={uiText("客户关联文件")} density={density} rows={files} rowKey={file => file.id} onRowClick={file => filePreview.open(file, files)} empty={<EmptyState compact title={uiText("还没有关联文件")} description={uiText("开发案及沟通记录的附件会汇总到这里。")} />} columns={[
           { key: 'name', header: '文件', render: file => <span className="mist-file"><span>{file.name}</span></span> }, { key: 'size', header: '大小', render: file => `${Math.ceil(file.size / 1024)} KB` }, { key: 'download', header: '下载', render: file => <IconButton icon={Download} size="sm" label={ui`下载 ${file.name}`} onClick={event => { event.stopPropagation(); void downloadFile(file).catch(problem => setFailure(problem instanceof Error ? problem.message : '下载失败')); }} /> },
         ]} />{filePreview.node}</Card>}
       </div>
@@ -274,20 +291,20 @@ export function CustomerPage() {
         <Card><CardHeader title={uiText("档案")} /><KeyValue items={[{ label: '结算币种', value: customer.currency }, { label: '付款条款', value: customer.terms }, { label: '贸易术语', value: customer.incoterm }, { label: '主要品类', value: customer.categories }, { label: '信用额度', value: `${fmt(customer.creditLimit, 2)} ${customer.currency}` }]} /></Card>
         {tab !== 'contacts' && <Card><CardHeader title={uiText("联系人")} tools={canMaintainCustomer?<IconButton icon={Plus} label={uiText("添加联系人")} size="sm" onClick={() => { openContact({ name: '', role: '', email: '', phone: '' }); setFailure(''); }} />:undefined} />{contactList}</Card>}
         {state?.crm && tab !== 'followups' && <FollowUpPanel customer={customer} state={state} can={canMaintainCustomer} compact />}
-        <Card><CardHeader title={uiText("沟通动态")} tools={<IconButton icon={TrendingUp} label={uiText("业务动态统计")} size="sm" onClick={() => setFrequency(true)} />} /><Timeline events={events.map(event => ({ who: event.actor, when: new Date(event.at).toLocaleString(interfaceLocale(),{timeZone:'Asia/Shanghai',hour12:false}), text: event.text }))} />{!events.length && <EmptyState compact title={uiText("暂无动态")} />}</Card>
+        <Card><CardHeader title={uiText("沟通动态")} tools={<IconButton icon={TrendingUp} label={uiText("业务动态统计")} size="sm" onClick={() => setFrequency(true)} />} /><Timeline events={events.map(event => ({ who: event.actor, when: formatEventTime(event.at), text: event.text }))} />{!events.length && <EmptyState compact title={uiText("暂无动态")} />}</Card>
       </div>
     </div>
     <Drawer open={!!contact} onClose={closeContact} title={uiText(!canMaintainCustomer?'联系人':contact?.id ? '编辑联系人' : '添加联系人')} footer={<><Button disabled={busy} onClick={closeContact}>{uiText(canMaintainCustomer?'取消':'关闭')}</Button>{canMaintainCustomer&&contact?.id && <Button variant="danger" disabled={busy} onClick={() => { setFailure(''); setDeleteContact(true); }}>{uiText("删除")}</Button>}{canMaintainCustomer&&<Button variant="primary" loading={busy} disabled={!!pending} onClick={() => void saveContact()}>{uiText("保存")}</Button>}</>}>
       {failure && !deleteContact && <div ref={localFailure}><Banner tone={pending ? 'warn' : 'bad'} title={uiText(pending ? '结果待核对' : '联系人未保存')}>{failure}</Banner></div>}<FormGrid>{(['name', 'role', 'email', 'phone'] as const).map((key, index) => <Field key={key} label={uiText(['姓名', '职责', '邮箱', '电话'][index])} required={key === 'name'}><TextInput aria-label={uiText(['姓名', '职责', '邮箱', '电话'][index])} readOnly={!canMaintainCustomer} type={key === 'email' ? 'email' : 'text'} value={contact?.[key] ?? ''} onChange={event => setContact(value => ({ ...value, [key]: event.target.value }))} /></Field>)}{canMaintainCustomer ? <Checkbox label={uiText('主联系人')} checked={!!contact?.primary} onChange={primary => setContact(value => ({ ...value, primary }))} /> : contact?.primary ? <span className="mist-note">{uiText('主联系人')}</span> : null}</FormGrid>
       {canMail&&contact?.email && <Button icon={Mail} disabled={!emailValid(contact.email)} onClick={() => writeMail(contact.email)}>{uiText("写邮件")}</Button>}
     </Drawer>
-    <Dialog open={deleteContact} onClose={closeDelete} title={uiText("删除联系人？")} description={uiText(contact?.name)} footer={<><Button disabled={busy} onClick={closeDelete}>{uiText("取消")}</Button><Button variant="danger" loading={busy} disabled={!!pending} onClick={() => void removeContact()}>{uiText("删除联系人")}</Button></>}>
+    <Dialog open={deleteContact} onClose={closeDelete} title={uiText("删除联系人？")} description={contact?.name ? <>{contact.name}</> : undefined} footer={<><Button disabled={busy} onClick={closeDelete}>{uiText("取消")}</Button><Button variant="danger" loading={busy} disabled={!!pending} onClick={() => void removeContact()}>{uiText("删除联系人")}</Button></>}>
       {failure && <div ref={localFailure}><Banner tone={pending ? 'warn' : 'bad'} title={uiText(pending ? '结果待核对' : '删除未完成')}>{failure}</Banner></div>}
     </Dialog>
     <Drawer open={!!edit} onClose={closeProfile} title={uiText("编辑客户资料")} size="lg" footer={<><Button disabled={busy} onClick={closeProfile}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={!!pending} onClick={() => void saveProfile()}>{uiText("保存资料")}</Button></>}>
       {failure && <div ref={localFailure}><Banner tone={pending ? 'warn' : 'bad'} title={uiText(pending ? '结果待核对' : '资料未保存')}>{failure}</Banner></div>}<FormGrid>{(['name', 'country', 'city', 'industry', 'grade', 'terms', 'incoterm', 'categories', 'since'] as const).map((key, index) => <Field key={key} label={uiText(['客户名称', '国家', '城市', '行业', '等级', '付款条款', '贸易术语', '主要品类', '合作起始日'][index])} required={key === 'name'}>{key === 'incoterm' ? <IncotermPlaceInput value={edit?.incoterm ?? ''} onChange={incoterm => setEdit(value => value ? { ...value, incoterm } : value)} /> : CUSTOMER_CHOICES[key] ? <OptionInput disabled={key==='grade'&&!canGrade} ariaLabel={['客户名称', '国家', '城市', '行业', '等级', '付款条款', '贸易术语', '主要品类', '合作起始日'][index]} options={CUSTOMER_CHOICES[key]!} value={edit?.[key] ?? ''} onChange={next => setEdit(value => value ? { ...value, [key]: next } : value)} /> : <TextInput type={key === 'since' ? 'date' : 'text'} value={edit?.[key] ?? ''} onChange={event => setEdit(value => value ? { ...value, [key]: event.target.value } : value)} />}</Field>)}<Field label={uiText("客户经理")}><Select aria-label={uiText("客户经理")} disabled={!canChangeOwner} value={edit?.ownerId ?? ''} onChange={event => setEdit(value => value ? { ...value, ownerId: event.target.value } : value)} options={memberSelectOptions(members, { current: { id: edit?.ownerId, name: edit?.owner } })} /></Field><Field label={uiText("结算币种")}><Select disabled={!canCredit&&Number(editCreditLimit)>0} aria-label={uiText("结算币种")} value={edit?.currency ?? 'USD'} onChange={event => setEdit(value => value ? { ...value, currency: event.target.value } : value)} options={withCurrent(CURRENCIES, edit?.currency || 'USD')} /></Field><Field label={uiText("信用额度（结算币种）")}><TextInput readOnly={!canCredit} type="number" min={0} step="0.01" value={editCreditLimit} onChange={event => setEditCreditLimit(event.target.value)} /></Field></FormGrid>
     </Drawer>
-    <Dialog open={frequency} onClose={() => setFrequency(false)} title={uiText("业务动态统计")}><KeyValue items={[{ label: '全部业务动态', value: events.length }, { label: '最近 30 天业务动态', value: events.filter(event => businessNow().getTime() - new Date(event.at).getTime() <= 30 * 86400000).length }, { label: '最近业务动态', value: events[0] ? new Date(events[0].at).toLocaleString(interfaceLocale(),{timeZone:'Asia/Shanghai',hour12:false}) : '暂无记录' }]} /></Dialog>
+    <Dialog open={frequency} onClose={() => setFrequency(false)} title={uiText("业务动态统计")}><KeyValue items={[{ label: '全部业务动态', value: events.length }, { label: '最近 30 天业务动态', value: events.filter(event => { const t = new Date(event.at).getTime(); return Number.isFinite(t) && businessNow().getTime() - t <= 30 * 86400000; }).length }, { label: '最近业务动态', value: events[0] ? formatEventTime(events[0].at) : uiText('暂无记录') }]} /></Dialog>
     {contactUnsaved.dialog}
     {profileUnsaved.dialog}
   </MistPage>;
