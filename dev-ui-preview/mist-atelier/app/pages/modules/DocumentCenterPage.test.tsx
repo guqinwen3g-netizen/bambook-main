@@ -577,3 +577,49 @@ it('W80-Fix-A B1: excludes domestic shipments from export document generation an
  expect((getByRole(host, 'button', { name: '生成单据', exact: true }) as HTMLButtonElement).disabled).toBe(true);
  expect((getByRole(host, 'button', { name: '登记单据', exact: true }) as HTMLButtonElement).disabled).toBe(true);
 });
+
+it('W82-Fix-C: ignores late generateSpec result after workspace switch and deduplicates rapid downloadBundle clicks', async () => {
+ const st = store.state!;
+ st.fulfillment.documents.push(doc('issued-co', 'CO', { status: 'issued', fileIds: ['f1'] }));
+ store.state = { ...st };
+ store.workspace = { id: 'ws-a', revision: 1 };
+
+ // 1) Rapid double-click on downloadBundle dispatches export request only once, and remains usable after next tick
+ let dispatches = 0;
+ const listen = (ev: Event) => { ev.preventDefault(); dispatches += 1; };
+ document.addEventListener(GENERATED_EXPORT_EVENT, listen);
+ try {
+  render(undefined, 's');
+  const btn = getByRole(host, 'button', { name: '打包本票正式单据', exact: true });
+  await act(async () => {
+   btn.click();
+   btn.click();
+  });
+  expect(dispatches).toBe(1);
+  await act(async () => { await new Promise(r => setTimeout(r, 10)); });
+  await act(async () => { btn.click(); });
+  expect(dispatches).toBe(2);
+ } finally {
+  document.removeEventListener(GENERATED_EXPORT_EVENT, listen);
+ }
+
+ // 2) Late generateSpec response after switching workspace must not select/download into the new workspace
+ st.settings.companyProfile = { legalName: '示例贸易' } as any;
+ let resolveRun!: (v: any) => void;
+ store.run.mockImplementationOnce(() => new Promise(resolve => { resolveRun = resolve; }));
+ render(undefined, 's');
+ await click(getAllByRole(host, 'button', { name: '生成单据' })[0]);
+ const dialog = getByRole(document.body, 'dialog', { name: '生成单据' });
+ typeInto(getByLabelText(dialog, '应收到期日') as HTMLInputElement, '2026-12-01');
+ await act(async () => { getByRole(dialog, 'button', { name: '生成' }).click(); });
+ expect(store.run).toHaveBeenCalledTimes(1);
+ store.workspace = { id: 'ws-b', revision: 1 };
+ render(undefined, 's');
+ const dlCallsBefore = store.downloadFile.mock.calls.length;
+ await act(async () => {
+  resolveRun({ result: { id: 'new-doc', fileId: 'new-file' } });
+  await new Promise(r => setTimeout(r, 0));
+ });
+ expect(store.downloadFile.mock.calls.length).toBe(dlCallsBefore);
+ expect(host.querySelector('[data-document-detail="new-doc"]')).toBeNull();
+});

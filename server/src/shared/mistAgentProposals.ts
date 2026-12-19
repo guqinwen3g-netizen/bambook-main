@@ -85,7 +85,8 @@ export const HIGH_RISK_COMMANDS: ReadonlySet<string> = new Set(['cost.expense.pa
 export const HIGH_RISK_VERB = /(^|\.)(approve|decide|reject|waive|writeoff|release|reverse|void|refund|settle|allocate|reconcile|purge)/i;
 export const agentCommandRisk = (type: string | undefined): AgentCommandRisk => {
   if (!type) return 'high';
-  const registered = AGENT_COMMAND_RISK[type]; if (registered) return registered;
+  const registered = Object.prototype.hasOwnProperty.call(AGENT_COMMAND_RISK, type) ? AGENT_COMMAND_RISK[type] : undefined;
+  if (registered) return registered;
   return HIGH_RISK_COMMANDS.has(type) || HIGH_RISK_PREFIXES.some(prefix => type.startsWith(prefix)) || HIGH_RISK_VERB.test(type) ? 'high' : 'medium';
 };
 

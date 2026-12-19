@@ -218,6 +218,7 @@ const PARAM_TYPO_HINTS: Record<string, Record<string, string>> = {
   bambook_commands: { query: 'prefix', q: 'prefix', command: 'prefix' },
 };
 
+const own = (obj: object, key: string): boolean => Object.prototype.hasOwnProperty.call(obj, key);
 class ToolInputError extends Error {}
 function exactArgs(name: string, args: Record<string, unknown>) {
   const allowed = TOOL_ALLOWED_KEYS.get(name);
@@ -227,8 +228,9 @@ function exactArgs(name: string, args: Record<string, unknown>) {
   const unknown = Object.keys(args).filter(key => !allowed.includes(key));
   if (unknown.length) {
     const list = allowed.length ? allowed.join('、') : '（无参数）';
+    const table = own(PARAM_TYPO_HINTS, name) ? PARAM_TYPO_HINTS[name] : undefined;
     const hints = unknown
-      .map(key => PARAM_TYPO_HINTS[name]?.[key] ? `${key}→${PARAM_TYPO_HINTS[name][key]}` : '')
+      .map(key => (table && own(table, key) ? `${key}→${table[key]}` : ''))
       .filter(Boolean);
     const hintSuffix = hints.length ? `（常见替换：${hints.join('，')}）` : '';
     throw new ToolInputError(`参数名不被接受：${unknown.join('、')}；${name} 只允许：${list}${hintSuffix}`);
@@ -273,7 +275,8 @@ function assertObjectType(value: unknown, field: string, required: boolean) {
     return;
   }
   if (typeof value !== 'string' || !VALID_OBJECT_TYPES.has(value)) {
-    const suggested = typeof value === 'string' ? SINGULAR_TYPE_HINTS[value.trim().toLowerCase()] : undefined;
+    const normalized = typeof value === 'string' ? value.trim().toLowerCase() : '';
+    const suggested = typeof value === 'string' && own(SINGULAR_TYPE_HINTS, normalized) ? SINGULAR_TYPE_HINTS[normalized] : undefined;
     const tip = suggested ? `（是否指 ${suggested}？）` : '';
     throw new ToolInputError(`无效的 ${field}：${String(value)}${tip}；允许值：${OBJECT_TYPE_LIST}`);
   }
@@ -401,6 +404,9 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
       return { revision: workspace.revision, object: agentRelated(workspace.state, current, args.type, args.id, { relatedType: args.relatedType }) };
     }
     case 'bambook_commands': {
+      if (args.prefix !== undefined && typeof args.prefix !== 'string') {
+        throw new ToolInputError('参数 prefix 须为字符串');
+      }
       const prefix = typeof args.prefix === 'string' ? args.prefix.trim() : '';
       const commands = [...COMMANDS.values()].filter(c => c.type.startsWith(prefix)).map(c => ({ type: c.type, payload: c.payload, ...(prefix && c.types ? { types: c.types } : {}), via: agentCommandSensitivity(c.type) }));
       if (prefix && commands.length === 0) {

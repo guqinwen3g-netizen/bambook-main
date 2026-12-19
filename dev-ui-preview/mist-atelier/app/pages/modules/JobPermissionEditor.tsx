@@ -34,7 +34,7 @@ function ModuleRow({ module, value, onChange, available, readOnly }: { module: J
     {labelOnly.length > 0 && <span className="mist-note" data-approval-label-only={module.key}>{ui`审批档中的「${labelOnly.map(scope => uiText(permissionLabel(scope))).join(interfaceLocale() === 'en-US' ? '", "' : '」「')}」：${uiText(APPROVAL_LABEL_ONLY_NOTE)}`}</span>}
     {open && extras.length > 0 && <div className="mist-col" style={{ gap: 4, paddingLeft: 12 }}>
       {extras.map(scope => <Checkbox key={scope} label={uiText(permissionLabel(scope))} checked={value.includes(scope)} disabled={readOnly}
-        onChange={on => onChange(on ? [...value, scope] : value.filter(item => item !== scope))} />)}
+        onChange={on => onChange(on ? [...new Set([...value, scope])] : value.filter(item => item !== scope))} />)}
     </div>}
   </div>;
 }

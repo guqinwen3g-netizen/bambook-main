@@ -656,3 +656,18 @@ it('W68-Fix-C: guards non-finite target remaining so initial issue quantity neve
   expect(qty.value).toBe('0');
   expect(qty.value).not.toBe('NaN');
 });
+
+it('W82-Fix-C: renders other-source stock safely when otherReceipt is missing', () => {
+  store.state!.fulfillment.stock.push(stock('orphan-other', {
+    sourceKind: 'other',
+    purchaseId: undefined,
+    receiptId: undefined,
+    orderId: 'of',
+    lineId: 'lf',
+    name: '无明细其他入库',
+    otherReceipt: undefined,
+  }));
+  expect(() => render('orphan-other')).not.toThrow();
+  expect(host.textContent).toContain('其他入库');
+  expect(host.textContent).toContain('无明细其他入库');
+});

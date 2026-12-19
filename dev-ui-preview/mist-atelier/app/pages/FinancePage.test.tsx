@@ -707,3 +707,38 @@ it('W67-Fix-C: hardens fmt, error state, drawer cancel/aria-label, 0 confidence,
   expect(invDlg.textContent).toContain('02:30:00');
   expect(invDlg.textContent).not.toContain('18:30:00Z');
 });
+
+it('W82-Fix-C: enforces 2-decimal precision on manual receipt/payment/funding and trims payment payee/ref', async () => {
+  route = { view: 'payment-vouchers' };
+  render();
+  // Manual payment: rejects 3 decimals, trims payee and ref on valid submit
+  await click('登记付款');
+  let payDrawer = getByRole(document.body, 'dialog', { name: '登记付款凭证' });
+  input('收款方', '  Demo Vendor  ');
+  input('金额', '10.123');
+  input('附言', '  PAY-REF-1  ');
+  await click('保存付款');
+  expect(store.value.run).not.toHaveBeenCalled();
+  expect(payDrawer.textContent).toContain('最多两位小数');
+
+  input('金额', '10.25');
+  await click('保存付款');
+  expect(store.value.run).toHaveBeenCalledWith(expect.objectContaining({
+    type: 'finance.payment.save',
+    payload: expect.objectContaining({ payee: 'Demo Vendor', ref: 'PAY-REF-1', amount: 10.25 }),
+  }));
+
+  // Manual receipt: rejects 3 decimals
+  store.value.run.mockClear();
+  await click('登记到账');
+  const recvDrawer = getByRole(document.body, 'dialog', { name: '登记银行到账' });
+  input('付款方', 'Demo Payer');
+  input('到账金额', '12.345');
+  await click('保存收款');
+  expect(store.value.run).not.toHaveBeenCalled();
+  expect(recvDrawer.textContent).toContain('最多两位小数');
+
+  // financeAllocationAmount exact precision boundary
+  expect(financeAllocationAmount('0.30', 0.3)).toBe(0.3);
+  expect(financeAllocationAmount('1.005', 2)).toBeNull();
+});

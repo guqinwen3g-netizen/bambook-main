@@ -291,4 +291,39 @@ describe('HrOrganization useUnsavedGuard (W30 P2-3b) & EN M4 polish', () => {
     expect(deptDrawerEn.textContent).toContain('Disabled');
     expect(deptDrawerEn.textContent).not.toMatch(/[\u4e00-\u9fff]/);
   });
+
+  it('W82-Fix-C: keeps department submit lock held during 409 refresh until finally releases it', async () => {
+    await mount('org');
+    const deptRow = [...host.querySelectorAll<HTMLElement>('[role="row"]')].find(r => r.textContent?.includes('Fabric Dept'))!;
+    await act(async () => deptRow.click());
+    await act(async () => getByRole(document.body, 'button', { name: '修改部门' }).click());
+    await setControlValue(findFieldControl('部门名称'), 'Fabric Dept Updated');
+
+    const { OrganizationRequestError } = await import('../../runtime/organization');
+    let finishRefresh!: () => void;
+    const refreshDeferred = new Promise<void>(resolve => { finishRefresh = resolve; });
+    mocks.updateDepartment.mockRejectedValueOnce(new OrganizationRequestError('版本冲突', 409));
+    mocks.personnel.mockImplementationOnce(async () => {
+      await refreshDeferred;
+      return { personnel: basePeople, departments: baseDepartments, jobs: [], positionNames: {} };
+    });
+
+    await act(async () => {
+      getByRole(document.body, 'button', { name: '保存' }).click();
+      await new Promise(r => setTimeout(r, 0));
+    });
+    // 409 后的刷新尚未结束，提交锁不应提前释放，再次点击保存不应重复发起请求
+    expect(mocks.updateDepartment).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      getByRole(document.body, 'button', { name: '保存' }).click();
+      await new Promise(r => setTimeout(r, 0));
+    });
+    expect(mocks.updateDepartment).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      finishRefresh();
+      await new Promise(r => setTimeout(r, 0));
+    });
+    expect(document.body.textContent).toContain('版本冲突');
+  });
 });

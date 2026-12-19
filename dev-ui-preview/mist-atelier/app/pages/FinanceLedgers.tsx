@@ -12,7 +12,44 @@ import { AGING_BUCKETS, paymentOutlook, payablesAging, supplierStatement } from 
 import { monthlyVouchers, VOUCHER_HEADERS, voucherRow } from '../../../../server/src/shared/mistVoucherExport';
 import { downloadModuleXlsx } from './modules/ModuleWorkbench';
 import { sanitizeExportFilename } from '../runtime/exportRequests';
+import { parseMoneyMinor } from '../../../../server/src/shared/mistReconcileMath';
 import { fmt } from '../data';
+
+function toVoucherMinor(value: number): number {
+  if (!Number.isFinite(value) || value === 0) return 0;
+  if (value > 0) {
+    const fast = parseMoneyMinor(value);
+    if (fast !== null) return fast;
+  }
+  const sign = value < 0 ? -1 : 1;
+  const source = String(Math.abs(value));
+  const [mantissa, expPart] = source.toLowerCase().split('e');
+  const exp = (expPart ? Number(expPart) : 0) + 2;
+  const dot = mantissa.indexOf('.');
+  const digits = (dot === -1 ? mantissa : mantissa.slice(0, dot) + mantissa.slice(dot + 1)).replace(/^0+/, '') || '0';
+  const fracLen = dot === -1 ? 0 : mantissa.length - dot - 1;
+  const shift = exp - fracLen;
+  let intStr: string;
+  let fracStr: string;
+  if (shift >= 0) {
+    intStr = digits === '0' ? '0' : digits + '0'.repeat(shift);
+    fracStr = '';
+  } else {
+    const cut = digits.length + shift;
+    if (cut > 0) {
+      intStr = digits.slice(0, cut);
+      fracStr = digits.slice(cut);
+    } else {
+      intStr = '0';
+      fracStr = '0'.repeat(-cut) + digits;
+    }
+  }
+  let cents = BigInt(intStr);
+  if (fracStr.length > 0 && fracStr[0] >= '5') cents += BigInt(1);
+  if (cents > BigInt(Number.MAX_SAFE_INTEGER)) throw new RangeError('金额超出支持范围');
+  const num = Number(cents);
+  return num === 0 ? 0 : sign * num;
+}
 
 export function supplierStatementFilename(supplierName: string | undefined, currency: string, from: string, to: string, businessDate: string): string {
   const safeSupplier = sanitizeExportFilename(supplierName ?? '', '供应商');
@@ -61,7 +98,7 @@ export function FinanceLedgers() {
         { key: 'o', header: '', render: w => w.items.some(i => i.overdue) ? <Pill tone="bad">{uiText('含逾期')}</Pill> : null },
         { key: 'd', header: '明细', render: w => <small className="mist-muted">{w.items.slice(0, 4).map(i => `${i.supplier} ${fmt(i.amount, 2)} ${i.currency}`).join('；')}{w.items.length > 4 ? ' …' : ''}</small> },
       ]} />}
-      {tab === 'aging' && (aging.length ? <DataTable ariaLabel={uiText('应付账龄')} rows={aging} rowKey={r => r.supplier + r.currency} density="comfy" columns={[
+      {tab === 'aging' && (aging.length ? <DataTable ariaLabel={uiText('应付账龄')} rows={aging} rowKey={r => `${(r as { supplierId?: string }).supplierId ?? r.supplier}\0${r.currency}`} density="comfy" columns={[
         { key: 's', header: '供应商', render: r => r.supplier }, { key: 'c', header: '币种', render: r => r.currency },
         ...AGING_BUCKETS.map(([k, label]) => ({ key: k, header: label, align: 'right' as const, render: (r: typeof aging[number]) => r.buckets[k] ? fmt(r.buckets[k], 2) : '—' })),
         { key: 't', header: '合计', align: 'right', render: r => fmt(r.total, 2) },
@@ -80,15 +117,15 @@ export function FinanceLedgers() {
       {tab === 'vouchers' && (() => {
         const lines = monthlyVouchers(state, month);
         const hasInvalidAmount = lines.some(l => (l.debit != null && !Number.isFinite(l.debit)) || (l.credit != null && !Number.isFinite(l.credit)));
-        const debitMinor = lines.reduce((sum, l) => sum + (l.debit != null && Number.isFinite(l.debit) ? Math.round(l.debit * 100) : 0), 0);
-        const creditMinor = lines.reduce((sum, l) => sum + (l.credit != null && Number.isFinite(l.credit) ? Math.round(l.credit * 100) : 0), 0);
+        const debitMinor = lines.reduce((sum, l) => sum + (l.debit != null && Number.isFinite(l.debit) ? toVoucherMinor(l.debit) : 0), 0);
+        const creditMinor = lines.reduce((sum, l) => sum + (l.credit != null && Number.isFinite(l.credit) ? toVoucherMinor(l.credit) : 0), 0);
         const missingRate = lines.filter(l => l.rate == null).length;
         const balanced = !hasInvalidAmount && debitMinor === creditMinor;
         return <div className="mist-col">
           <div className="mist-row" style={{ flexWrap: 'wrap', gap: 12 }}>
             <Field label={uiText('月份')}><TextInput aria-label={uiText('凭证月份')} type="month" value={month} onChange={e => setMonth(e.target.value)} /></Field>
             <span className="mist-spacer" />
-            <Button variant="primary" disabled={!lines.length} onClick={() => downloadModuleXlsx(sanitizeExportFilename(month ? `凭证-${month}-${today}.xlsx` : `凭证-${today}.xlsx`, `凭证-${today}.xlsx`), [{ name: '凭证', headers: VOUCHER_HEADERS, rows: lines.map(voucherRow) }])}>{uiText('导出凭证 Excel')}</Button>
+            <Button variant="primary" disabled={!lines.length} title={uiText(!lines.length ? '当月暂无可导出的财务分录' : undefined)} onClick={() => downloadModuleXlsx(sanitizeExportFilename(month ? `凭证-${month}-${today}.xlsx` : `凭证-${today}.xlsx`, `凭证-${today}.xlsx`), [{ name: '凭证', headers: VOUCHER_HEADERS, rows: lines.map(voucherRow) }])}>{uiText('导出凭证 Excel')}</Button>
           </div>
           {lines.length ? <>
             <div className="mist-row" style={{ flexWrap: 'wrap', gap: 8 }} data-voucher-summary>

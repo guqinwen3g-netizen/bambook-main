@@ -333,4 +333,67 @@ describe('EmployeeFile double-submit lock, useUnsavedGuard & EN i18n (W29 P1-6b/
     expect(document.body.textContent).toContain('请选择岗位和任职部门');
     expect(mocks.recordEvent).not.toHaveBeenCalled();
   });
+
+  it('W82-Fix-C: ignores stale profile save resolution after switching to another employee', async () => {
+    const existing: EmployeeProfile = {
+      userId: 'u-emp', employeeNo: 'E-010', displayName: 'Alice Lin', positionId: 'role-1', position: 'Sales',
+      hireDate: '2025-01-01', regularDate: '2025-04-01', contractType: 'FixedTerm', contractEnd: '2028-01-01',
+      employmentStatus: 'Regular', phone: '13800001111', emergencyContact: null, workLocation: 'Shanghai', notes: null,
+    };
+    const other: EmployeeProfile = { ...existing, userId: 'u-other', employeeNo: 'E-011', displayName: 'Bob Chen', phone: '13900002222' };
+    mocks.profile.mockImplementation(async (id: string) => (id === 'u-emp' ? existing : other));
+    mocks.employmentEvents.mockResolvedValue({ events: [] });
+    let resolveSave!: (val: { profile: EmployeeProfile }) => void;
+    mocks.saveProfile.mockImplementationOnce(() => new Promise(resolve => { resolveSave = resolve; }));
+    const onChanged = vi.fn();
+
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <Wrapper>
+          <EmployeeFile
+            person={{ id: 'u-emp', displayName: 'Alice Lin', departmentId: 'dept-1', roleIds: ['role-1'], roles: ['Sales'] }}
+            departments={departments}
+            jobs={jobs}
+            positionNames={{ 'role-1': 'Sales' }}
+            nameOf={() => 'HR Admin'}
+            onChanged={onChanged}
+          />
+        </Wrapper>,
+      );
+    });
+    await act(async () => { await new Promise(r => setTimeout(r, 0)); });
+
+    await act(async () => getByRole(host, 'button', { name: '修改员工档案' }).click());
+    await setControlValue(findFieldControl('联系电话'), '13899990000');
+    await act(async () => { getByRole(document.body, 'button', { name: '保存' }).click(); });
+
+    // 切换员工
+    await act(async () => {
+      root!.render(
+        <Wrapper>
+          <EmployeeFile
+            person={{ id: 'u-other', displayName: 'Bob Chen', departmentId: 'dept-1', roleIds: ['role-1'], roles: ['Sales'] }}
+            departments={departments}
+            jobs={jobs}
+            positionNames={{ 'role-1': 'Sales' }}
+            nameOf={() => 'HR Admin'}
+            onChanged={onChanged}
+          />
+        </Wrapper>,
+      );
+    });
+    await act(async () => { await new Promise(r => setTimeout(r, 0)); });
+
+    // 旧员工保存晚到完成，不得覆写新员工档案也不得触发 onChanged / toast
+    await act(async () => {
+      resolveSave({ profile: { ...existing, phone: '13899990000' } });
+      await new Promise(r => setTimeout(r, 0));
+    });
+    expect(host.textContent).toContain('13900002222');
+    expect(host.textContent).not.toContain('13899990000');
+    expect(onChanged).not.toHaveBeenCalled();
+  });
 });

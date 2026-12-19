@@ -404,24 +404,29 @@ function assertSpreadsheetBytesWithinLimit(byteLength: number): void {
   }
 }
 
-function assertSpreadsheetTextWithinLimit(text: string): void {
+export function utf8ByteLength(text: string): number {
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(text).byteLength;
+  }
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code <= 0x7f) bytes += 1;
+    else if (code <= 0x7ff) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      bytes += 4;
+      i++;
+    } else bytes += 3;
+  }
+  return bytes;
+}
+
+export function assertSpreadsheetTextWithinLimit(text: string): void {
   if (text.length > MAX_SPREADSHEET_FILE_BYTES) {
     throw spreadsheetFileTooLargeError();
   }
-  if (text.length * 3 > MAX_SPREADSHEET_FILE_BYTES) {
-    let bytes = 0;
-    for (let i = 0; i < text.length; i++) {
-      const code = text.charCodeAt(i);
-      if (code <= 0x7f) bytes += 1;
-      else if (code <= 0x7ff) bytes += 2;
-      else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
-        bytes += 4;
-        i++;
-      } else bytes += 3;
-      if (bytes > MAX_SPREADSHEET_FILE_BYTES) {
-        throw spreadsheetFileTooLargeError();
-      }
-    }
+  if (utf8ByteLength(text) > MAX_SPREADSHEET_FILE_BYTES) {
+    throw spreadsheetFileTooLargeError();
   }
 }
 
@@ -586,10 +591,12 @@ export async function parseSpreadsheetWorkbook(
   }
   const sheetNameSet = new Set(sheetNames);
   const sheetCache = new Map<string, unknown[][]>();
+  const hasOwn = (obj: object, key: string) => Object.prototype.hasOwnProperty.call(obj, key);
+  const getOwnSheet = (name: string) => (workbook.Sheets && hasOwn(workbook.Sheets, name) ? workbook.Sheets[name] : undefined);
   const materializeSheet = (name: string): unknown[][] => {
     const cached = sheetCache.get(name);
     if (cached) return cached;
-    const sheet = workbook.Sheets[name];
+    const sheet = getOwnSheet(name);
     const matrix = sheet ? worksheetToSafeMatrix(XLSX, sheet) : [];
     sheetCache.set(name, matrix);
     return matrix;
@@ -609,7 +616,7 @@ export async function parseSpreadsheetWorkbook(
   } else if (sheetNames.length > 1) {
     let bestScore = -Infinity;
     for (const name of sheetNames) {
-      const { preview, fullMatrix } = worksheetPreviewForScoring(XLSX, workbook.Sheets[name]);
+      const { preview, fullMatrix } = worksheetPreviewForScoring(XLSX, getOwnSheet(name));
       if (fullMatrix) sheetCache.set(name, fullMatrix);
       const score = scorer(preview, name);
       if (score > bestScore) {
@@ -707,10 +714,17 @@ export async function readBrowserSpreadsheetFile(file: File): Promise<ArrayBuffe
   return buffer;
 }
 
+function normalizeSpreadsheetNumeric(raw: number): number {
+  if (Number.isInteger(raw)) return raw;
+  const p15 = Number(raw.toPrecision(15));
+  if (Math.abs(p15 - raw) <= 4 * Number.EPSILON * Math.max(1, Math.abs(raw))) return p15;
+  return raw;
+}
+
 function cellText(raw: unknown): string {
   if (raw === null || raw === undefined) return '';
   if (typeof raw === 'string') return raw.replace(/^\uFEFF/, '').trim();
-  if (typeof raw === 'number') return Number.isFinite(raw) ? String(Number(raw.toPrecision(12))) : '';
+  if (typeof raw === 'number') return Number.isFinite(raw) ? String(normalizeSpreadsheetNumeric(raw)) : '';
   if (typeof raw === 'boolean') return raw ? 'true' : 'false';
   return String(raw).trim();
 }
@@ -762,7 +776,7 @@ export function parseSpreadsheetDate(raw: unknown, label: string): { value: stri
   }
   if (raw instanceof Date) {
     if (!Number.isFinite(raw.getTime())) return { value: '', error: ui`${field}日期无效` };
-    const iso = `${raw.getFullYear()}-${String(raw.getMonth() + 1).padStart(2, '0')}-${String(raw.getDate()).padStart(2, '0')}`;
+    const iso = `${raw.getUTCFullYear()}-${String(raw.getUTCMonth() + 1).padStart(2, '0')}-${String(raw.getUTCDate()).padStart(2, '0')}`;
     return isCalendarDay(iso) ? { value: iso } : { value: iso, error: ui`${field}不是有效的日历日期` };
   }
   const rawStr = typeof raw === 'string' ? raw : String(raw);
@@ -797,7 +811,7 @@ export function parseSpreadsheetNumber(raw: unknown, label: string): { value: nu
   const field = uiText(label);
   if (typeof raw === 'number') {
     if (!Number.isFinite(raw)) return { value: null, error: ui`${field}须为有效数字` };
-    return { value: Number(raw.toPrecision(12)) };
+    return { value: normalizeSpreadsheetNumeric(raw) };
   }
   const rawStr = typeof raw === 'string' ? raw : String(raw);
   const text = cellText(raw).replace(/^'/, '');
