@@ -186,17 +186,16 @@ function LcDetail({ lc, state, day, can, canLinkReceipt, locked, run, presentabl
       {lc.presentations.length ? <DataTable ariaLabel={ui`${lc.lcNo} 交单记录`} rows={[...lc.presentations].reverse()} rowKey={p => p.id} columns={[
         { key: 'no', header: '交单', render: p => <div className="mist-col" style={{ gap: 2 }}><TextLink onClick={() => onShipment(p.shipmentId)}>{ui`第 ${p.no} 次 · ${p.shipmentCode}`}</TextLink><small className="mist-muted">{ui`装运 ${p.shipmentDate} · 交单 ${p.presentedAt}（截止 ${p.deadline}）`}</small></div> },
         { key: 'amount', header: '金额', align: 'right', render: p => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span>{money(p.amount, lc.currency)}</span>{p.honouredAmount !== undefined && <small className="mist-muted">{uiText("承付 ")}{money(p.honouredAmount, lc.currency)}</small>}</div> },
-        { key: 'result', header: '结果', render: p => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={RESULT_TONE[p.result]}>{uiText(LC_RESULT_LABEL[p.result])}</Pill>{p.autoDiscrepancies.map(d => <small key={d} className="mist-tone-bad">{uiText(d)}</small>)}{p.discrepancies && <small className="mist-muted">{uiText("不符点：")}{p.discrepancies}</small>}{p.resultNote && <small className="mist-muted">{p.resultNote}</small>}</div> },
+        { key: 'result', header: '结果', render: p => {
+          const action = p.discrepancyAction ? <small>{uiText({ waiverRequested: '已请申请人接受', corrected: '已更正重交', collection: '改为托收' }[p.discrepancyAction.kind])} · {p.discrepancyAction.date}</small> : null;
+          const receipts = p.receiptIds?.length ? <small>{p.receiptIds.map(id => state.receipts.find(r => r.id === id)?.code || uiText('水单不可用')).join(locale === 'en-US' ? ', ' : '、')}</small> : null;
+          return <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={RESULT_TONE[p.result]}>{uiText(LC_RESULT_LABEL[p.result])}</Pill>{p.autoDiscrepancies.map(d => <small key={d} className="mist-tone-bad">{uiText(d)}</small>)}{p.discrepancies && <small className="mist-muted">{uiText("不符点：")}{p.discrepancies}</small>}{p.resultNote && <small className="mist-muted">{p.resultNote}</small>}{action}{receipts}</div>;
+        } },
         ...(can || canLinkReceipt ? [{ key: 'act', header: '', align: 'right' as const, render: (p: MistLcPresentation) => <span className="mist-row" style={{ justifyContent: 'flex-end' }}>
           {can && !final(p) && <Button size="sm" icon={Stamp} disabled={locked} aria-label={ui`登记第 ${p.no} 次交单审单结果`} onClick={() => onResult(p)}>{uiText("审单结果")}</Button>}
           {can && p.result === 'discrepant' && <Button size="sm" disabled={locked} onClick={() => onAction(p)}>{uiText(p.discrepancyAction ? '更新处理' : '不符点处理')}</Button>}
           {canLinkReceipt && p.result === 'honoured' && <Button size="sm" disabled={locked} onClick={() => onLink(p)}>{uiText('关联到账')}</Button>}
         </span> }] : []),
-        { key: 'follow', header: '后续', hideOnMobile: true, render: (p: MistLcPresentation) => {
-          const action = p.discrepancyAction ? <small>{uiText({ waiverRequested: '已请申请人接受', corrected: '已更正重交', collection: '改为托收' }[p.discrepancyAction.kind])} · {p.discrepancyAction.date}</small> : null;
-          const receipts = p.receiptIds?.length ? <small>{p.receiptIds.map(id => state.receipts.find(r => r.id === id)?.code || uiText('水单不可用')).join(locale === 'en-US' ? ', ' : '、')}</small> : null;
-          return action && receipts ? <div className="mist-col" style={{ gap: 2 }}>{action}{receipts}</div> : action || receipts;
-        } },
       ]} /> : <span className="mist-note">{uiText("尚未交单")}</span>}
     </DetailBlock>
     <DetailBlock title={ui`修改记录 · ${lc.amendments.length}`}>

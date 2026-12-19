@@ -68,7 +68,7 @@ const requiredInt = (v: unknown, label: string, min: number, max: number) => {
   return fail(`${label}须为 ${min}–${max} 的整数`);
 };
 const addDays = (d: string, n: number) => shiftCalendarDay(d, n);
-const fmt = (n: number) => n.toFixed(2);
+const fmt = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 export const readLetterOfCredits = (root: Pick<Root, 'letterOfCredits'>) => root.letterOfCredits || [];
 /**

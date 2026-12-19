@@ -127,6 +127,10 @@ it('excludes shipments already presented under another active LC and filters una
   const lc1Row = getAllByRole(table, 'row').slice(1).find(tr => tr.textContent?.includes('LC-UI-001')) as HTMLElement;
   await act(async () => lc1Row.click());
   const presTable = getByRole(host, 'table', { name: 'LC-UI-001 交单记录' });
+  const p1Row = getAllByRole(presTable, 'row').slice(1).find(tr => tr.textContent?.includes('第 1 次')) as HTMLElement;
+  expect(p1Row.textContent).toContain('BR-P1');
+  expect(p1Row.querySelector('[data-hide-sm="true"]')).toBeNull();
+  expect(presTable.textContent).not.toContain('后续');
   const p2Row = getAllByRole(presTable, 'row').slice(1).find(tr => tr.textContent?.includes('第 2 次')) as HTMLElement;
   const linkBtn = getByRole(p2Row, 'button', { name: '关联到账', exact: true });
   await act(async () => linkBtn.click());

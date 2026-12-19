@@ -548,4 +548,25 @@ describe('订单实际成本与费用分摊', () => {
     state.payables!.bills.push({ id: 'b-dm', code: 'AP-DM', supplierId: 's1', supplier: '华泰厂', invoiceNo: 'VS-DM', invoiceDate: '2026-10-10', currency: 'CNY', amount: 113, taxAmount: undefined as any, invoiceType: 'vat-special', lines: [{ purchaseId: 'po-dm', purchaseCode: 'PC-DM', kind: 'finished', amount: 113 }], terms: [], due: '2026-11-01', dueBasis: '月结', fileIds: [], note: '', state: 'open', registeredAt: '2026-10-10T00:00:00Z', registeredBy: '财务' } as any);
     expect(() => orderActualCost(state, 'dom-missing', 'period', '2026-10', '2026-10-24')).toThrow('缺少有效税额');
   });
+
+  it('Wave 64-Fix-C: shipmentOrderBases 拒绝缺失订单条目或缺失/无效单价，允许显式 0 单价', () => {
+    const f = fixture();
+    const firstLine = f.shipment.lines[0];
+    const orderLine = f.state.orderLines.find((l: any) => l.id === firstLine.lineId)!;
+
+    // 显式 0 单价仍允许
+    orderLine.price = 0;
+    const zeroBases = shipmentOrderBases(f.state, f.shipment.id).rows;
+    expect(zeroBases.some(b => b.orderId === firstLine.orderId)).toBe(true);
+
+    // 缺失或无效单价抛 DATA_INVALID
+    (orderLine as any).price = undefined;
+    expect(() => shipmentOrderBases(f.state, f.shipment.id)).toThrow('缺少有效单价');
+    (orderLine as any).price = -5;
+    expect(() => shipmentOrderBases(f.state, f.shipment.id)).toThrow('缺少有效单价');
+
+    // 缺失订单条目抛 DATA_INVALID
+    f.state.orderLines = f.state.orderLines.filter((l: any) => l.id !== firstLine.lineId);
+    expect(() => shipmentOrderBases(f.state, f.shipment.id)).toThrow(`订单条目 ${firstLine.lineId} 不存在`);
+  });
 });

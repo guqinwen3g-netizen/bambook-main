@@ -40,21 +40,30 @@ export type FabricDraft = { widthInches: string; widthUnit: 'inch' | 'cm'; lengt
 export const emptyFabric = (): FabricDraft => ({ widthInches: '', widthUnit: 'inch', lengthUnit: 'yd', limit: '40', rolls: [{ roll: '', dyeLot: '', yards: '', points: '' }], shade: '', shrinkageWarp: '', shrinkageWeft: '', colourfastness: '' });
 const r2 = (n: number) => Math.round(n * 100) / 100;
 export function fabricFromDraft(d: FabricDraft): FabricInspection | null {
-  const rolls = d.rolls.filter(r => r.roll.trim() || r.dyeLot.trim() || r.yards || r.points);
+  const rolls = d.rolls.filter(r => r.roll.trim() || r.dyeLot.trim() || r.yards.trim() || r.points.trim());
   if (!d.widthInches || !rolls.length) return null;
   const opt = (v: string) => v.trim() === '' ? undefined : Number(v);
   const rawWidth = Number(d.widthInches);
   const widthInches = d.widthUnit === 'cm' ? r2(rawWidth / 2.54) : rawWidth;
-  return { widthInches, limit: Number(d.limit), rolls: rolls.map(r => { const rawLen = Number(r.yards); return { roll: r.roll.trim(), ...(r.dyeLot.trim() ? { dyeLot: r.dyeLot.trim() } : {}), yards: d.lengthUnit === 'm' ? r2(rawLen / 0.9144) : rawLen, points: Number(r.points || 0) }; }),
+  const parsedRolls: FabricInspection['rolls'] = [];
+  for (const r of rolls) {
+    const rawPoints = r.points.trim();
+    if (!rawPoints) return null;
+    const points = Number(rawPoints);
+    if (!Number.isFinite(points) || points < 0) return null;
+    const rawLen = Number(r.yards);
+    parsedRolls.push({ roll: r.roll.trim(), ...(r.dyeLot.trim() ? { dyeLot: r.dyeLot.trim() } : {}), yards: d.lengthUnit === 'm' ? r2(rawLen / 0.9144) : rawLen, points });
+  }
+  return { widthInches, limit: Number(d.limit), rolls: parsedRolls,
     lab: { ...(d.shade.trim() ? { shade: d.shade.trim() } : {}), ...(opt(d.shrinkageWarp) !== undefined ? { shrinkageWarp: opt(d.shrinkageWarp) } : {}), ...(opt(d.shrinkageWeft) !== undefined ? { shrinkageWeft: opt(d.shrinkageWeft) } : {}), ...(d.colourfastness.trim() ? { colourfastness: d.colourfastness.trim() } : {}) } };
 }
 export function FabricInspectionCard({ value, onChange }: { value: FabricDraft; onChange: (value: FabricDraft) => void }) {
   const parsed = fabricFromDraft(value), outcome = parsed && parsed.rolls.every(r => r.yards > 0) && parsed.limit > 0 ? fabricOutcome(parsed) : null;
   const set = (patch: Partial<FabricDraft>) => onChange({ ...value, ...patch });
   const setRoll = (i: number, patch: Partial<FabricDraft['rolls'][number]>) => set({ rolls: value.rolls.map((r, n) => n === i ? { ...r, ...patch } : r) });
-  return <Card><CardHeader title={uiText('四分制验布')} tools={<div className="mist-row" style={{ gap: 8 }}>
-      <Select aria-label={uiText('门幅单位')} value={value.widthUnit} options={[{ value: 'inch', label: '门幅：英寸' }, { value: 'cm', label: '门幅：cm（自动换算）' }]} onChange={e => { const next = e.target.value as 'inch' | 'cm'; if (next === value.widthUnit) return; const n = Number(value.widthInches); const converted = value.widthInches.trim() && Number.isFinite(n) && n > 0 ? String(next === 'cm' ? r2(n * 2.54) : r2(n / 2.54)) : value.widthInches; set({ widthUnit: next, widthInches: converted }); }} />
-      <Select aria-label={uiText('长度单位')} value={value.lengthUnit} options={[{ value: 'yd', label: '长度：码' }, { value: 'm', label: '长度：米（自动换算）' }]} onChange={e => { const next = e.target.value as 'yd' | 'm'; if (next === value.lengthUnit) return; set({ lengthUnit: next, rolls: value.rolls.map(r => { const n = Number(r.yards); return r.yards.trim() && Number.isFinite(n) && n > 0 ? { ...r, yards: String(next === 'm' ? r2(n * 0.9144) : r2(n / 0.9144)) } : r; }) }); }} />
+  return <Card><CardHeader title={uiText('四分制验布')} tools={<div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}>
+      <Select aria-label={uiText('门幅单位')} value={value.widthUnit} options={[{ value: 'inch', label: '门幅：英寸' }, { value: 'cm', label: '门幅：cm' }]} onChange={e => { const next = e.target.value as 'inch' | 'cm'; if (next === value.widthUnit) return; const n = Number(value.widthInches); const converted = value.widthInches.trim() && Number.isFinite(n) && n > 0 ? String(next === 'cm' ? r2(n * 2.54) : r2(n / 2.54)) : value.widthInches; set({ widthUnit: next, widthInches: converted }); }} />
+      <Select aria-label={uiText('长度单位')} value={value.lengthUnit} options={[{ value: 'yd', label: '长度：码' }, { value: 'm', label: '长度：米' }]} onChange={e => { const next = e.target.value as 'yd' | 'm'; if (next === value.lengthUnit) return; set({ lengthUnit: next, rolls: value.rolls.map(r => { const n = Number(r.yards); return r.yards.trim() && Number.isFinite(n) && n > 0 ? { ...r, yards: String(next === 'm' ? r2(n * 0.9144) : r2(n / 0.9144)) } : r; }) }); }} />
     </div>} />
     <CardBody><FormGrid>
       <Field label={uiText(value.widthUnit === 'cm' ? '有效门幅（cm）' : '有效门幅（英寸）')}><TextInput aria-label={uiText(value.widthUnit === 'cm' ? '有效门幅（cm）' : '有效门幅（英寸）')} type="number" min={0} step="0.1" value={value.widthInches} onChange={e => set({ widthInches: e.target.value })} /></Field>
@@ -64,7 +73,7 @@ export function FabricInspectionCard({ value, onChange }: { value: FabricDraft; 
       <Field label={uiText('卷号')}><TextInput aria-label={ui`卷号 ${i + 1}`} value={r.roll} onChange={e => setRoll(i, { roll: e.target.value })} /></Field>
       <Field label={uiText('缸号（选填）')}><TextInput aria-label={ui`缸号 ${i + 1}`} value={r.dyeLot} onChange={e => setRoll(i, { dyeLot: e.target.value })} /></Field>
       <Field label={uiText(value.lengthUnit === 'm' ? '验布米数' : '验布码数')}><TextInput aria-label={ui`${value.lengthUnit === 'm' ? '验布米数' : '验布码数'} ${i + 1}`} type="number" min={0} step="0.1" value={r.yards} onChange={e => setRoll(i, { yards: e.target.value })} /></Field>
-      <Field label={uiText('扣分')}><TextInput aria-label={ui`扣分 ${i + 1}`} type="number" min={0} step="1" value={r.points} onChange={e => setRoll(i, { points: e.target.value })} /></Field>
+      <Field label={uiText('扣分')} required={!!(r.roll.trim() || r.dyeLot.trim() || r.yards.trim())} error={(r.roll.trim() || r.dyeLot.trim() || r.yards.trim()) && !r.points.trim() ? uiText('请填写扣分') : undefined}><TextInput aria-label={ui`扣分 ${i + 1}`} type="number" min={0} step="1" value={r.points} onChange={e => setRoll(i, { points: e.target.value })} /></Field>
     </FormGrid>)}
       <div className="mist-row"><Button size="sm" disabled={value.rolls.length >= 500} onClick={() => set({ rolls: [...value.rolls, { roll: '', dyeLot: '', yards: '', points: '' }] })}>{uiText('添加一卷')}</Button></div></div>
     <FormGrid>

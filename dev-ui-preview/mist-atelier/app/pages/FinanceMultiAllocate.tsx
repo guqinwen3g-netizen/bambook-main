@@ -180,18 +180,18 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, 
     }
     return Math.min(openMinor, availReceiptMinor);
   };
-  const rowFillMinor = (inv: MistInvoice) => {
-    if (receiptBalanceInvalid) return 0;
+  const rowFillMinor = (inv: MistInvoice): number | null => {
+    if (receiptBalanceInvalid) return null;
     const otherDrafts = toValidDrafts(selected.filter(x => x.invoice.id !== inv.id));
     const otherUse = otherDrafts.reduce((sum, item) => sum + item.receiptMinor, 0);
     const availReceiptMinor = Math.max(0, receiptRemainingMinor - otherUse);
     if (inv.currency === receipt.currency) {
-      return sameCurrencyCapMinor(inv, projectState(otherDrafts), availReceiptMinor) ?? 0;
+      return sameCurrencyCapMinor(inv, projectState(otherDrafts), availReceiptMinor);
     }
     const rate = lines[inv.id]?.rate ?? '';
     if (!isValidFxRate(rate) || availReceiptMinor <= 0) return 0;
     const openMinor = parseMoneyMinor(inv.open);
-    if (openMinor === null) return 0;
+    if (openMinor === null) return null;
     try {
       const candidate = Math.min(openMinor, maxInvoiceMinorForReceipt(availReceiptMinor, rate));
       if (candidate <= 0 || toReceiptMinor(candidate, rate) <= 0) return 0;
@@ -339,14 +339,16 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, 
     { key: 'open', header: '未收', align: 'right', render: i => `${fmt(i.open, 2)} ${i.currency}` },
     { key: 'amount', header: uiText('本次核销'), align: 'right', render: i => {
       const fillMinor = rowFillMinor(i);
-      const fillTitle = i.currency !== receipt.currency && !isValidFxRate(lines[i.id]?.rate ?? '')
-        ? '跨币种请先填写汇率'
-        : fillMinor <= 0
-          ? (left > 0 && i.currency === receipt.currency ? '该发票当前无可用可分配额度（已受订单定金或专款占用）' : '到账已无剩余可分配额')
-          : undefined;
+      const fillTitle = fillMinor === null
+        ? '余额资料无效，请刷新核对'
+        : i.currency !== receipt.currency && !isValidFxRate(lines[i.id]?.rate ?? '')
+          ? '跨币种请先填写汇率'
+          : fillMinor <= 0
+            ? (left > 0 && i.currency === receipt.currency ? '该发票当前无可用可分配额度（已受订单定金或专款占用）' : '到账已无剩余可分配额')
+            : undefined;
       return <span className="mist-row" style={{ gap: 6, justifyContent: 'flex-end' }}>
         <TextInput aria-label={ui`${i.code} 核销金额`} type="number" min="0" step="0.01" style={{ width: 120 }} value={lines[i.id]?.amount ?? ''} disabled={busy} onChange={e => set(i.id, { amount: e.target.value })} />
-        <Button size="sm" variant="quiet" disabled={busy || fillMinor <= 0} title={fillTitle ? uiText(fillTitle) : undefined} onClick={() => set(i.id, { amount: (fillMinor / 100).toFixed(2) })}>{uiText('全额')}</Button>
+        <Button size="sm" variant="quiet" disabled={busy || fillMinor === null || fillMinor <= 0} title={fillTitle ? uiText(fillTitle) : undefined} onClick={() => { if (fillMinor === null) return; set(i.id, { amount: (fillMinor / 100).toFixed(2) }); }}>{uiText('全额')}</Button>
       </span>;
     } },
     { key: 'rate', header: ui`汇率（1 ${receipt.currency} =）`, align: 'right', render: i => i.currency === receipt.currency ? <span className="mist-muted">—</span> : <TextInput aria-label={ui`${i.code} 核销汇率`} type="number" min="0" step="0.000001" value={lines[i.id]?.rate ?? ''} disabled={busy} onChange={e => set(i.id, { rate: e.target.value })} /> },

@@ -35,7 +35,6 @@ export function MemberHandover({ state, directory, busy: outerBusy }: { state: M
   };
   const records = [...accountHandovers(state)].reverse().slice(0, 10);
   return <FormSection title={uiText("成员交接")} description={uiText("审批中的订单须审批后再交接。")}>
-    {error && <FailureNotice title={"交接未完成"} detail={error} />}
     {done && <Banner variant="status" tone="ok" title={uiText("交接完成")}>{done}</Banner>}
     <div className="mist-row" data-member-handover>
       <Field label={uiText("原负责人")} hint={uiText("含已撤销授权的前成员")}><Select aria-label={uiText("交接原负责人")} value={fromId} disabled={busy} placeholder={uiText(fromOptions.length ? '选择账号' : '没有需要交接的账号')} options={fromOptions.map(o => ({ value: o.id, label: `${o.name}（${o.count} 项${member(o.id) ? '' : '，已不在本公司'}）` }))} onChange={e => { setFromId(e.target.value); setDone(''); }} /></Field>
@@ -48,6 +47,7 @@ export function MemberHandover({ state, directory, busy: outerBusy }: { state: M
       {blockers.length > 0 && <Banner tone="warn" title={uiText("须先处理")}>{blockers.join("；")}</Banner>}
     </div>}
     <Field label={uiText("交接原因")} full><TextArea aria-label={uiText("成员交接原因")} value={reason} disabled={busy} onChange={e => setReason(e.target.value)} /></Field>
+    {error && <FailureNotice title={"交接未完成"} detail={error} />}
     <div className="mist-row"><span className="mist-note" data-handover-reason>{blocked || '交接后新负责人收到“接手业务”待办'}</span><span className="mist-spacer" /><Button variant="primary" loading={busy} disabled={!!blocked} title={uiText(blocked || undefined)} onClick={() => void submit()}>{uiText("整体交接")}</Button></div>
     {records.length > 0 && <div className="mist-col"><b>{uiText("交接记录")}</b>{records.map(r => <small key={r.id}>{when(r.at)} · {r.actor}：{r.from} → {r.to}，{r.objects.length}{uiText(" 项、待办 ")}{r.tasks}{uiText(" 条 · ")}{r.reason}</small>)}</div>}
   </FormSection>;

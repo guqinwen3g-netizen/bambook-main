@@ -316,7 +316,7 @@ function allocateBillLinesForShipment(root: Root, customs: FulfillmentCustoms, b
     if (!purchase) return 0;
     const mine = confirmedSettlements.filter(st => st.purchaseId === purchase.id);
     if (mine.some(st => st.final)) return sumQty(mine.map(st => st.quantity));
-    return requireNonNegativeFinite(purchase.quantity ?? 0, '采购数量');
+    return requireNonNegativeFinite(purchase.quantity, '采购数量');
   };
 
   let hasOtherShipment = false;

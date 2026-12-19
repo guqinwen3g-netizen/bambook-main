@@ -78,8 +78,10 @@ export function shipmentOrderBases(root: MistState, shipmentId: string) {
   for (const line of shipment.lines) {
     const order = root.orders.find(o => o.id === line.orderId); if (!order) continue;
     const ol = root.orderLines.find(l => l.id === line.lineId);
+    if (!ol) return fail(`出运明细对应的订单条目 ${line.lineId} 不存在`, 'DATA_INVALID');
+    if (typeof ol.price !== 'number' || !Number.isFinite(ol.price) || ol.price < 0) return fail(`订单条目 ${ol.style || ol.id} 缺少有效单价，无法按货值核算`, 'DATA_INVALID');
     const row = rows.get(order.id) ?? { orderId: order.id, volume: 0, weight: 0, value: 0, quantity: 0, currency: order.currency };
-    row.quantity = Math.round((row.quantity + line.quantity) * 10000) / 10000; row.value += lineAmountMinor(line.quantity, ol?.price ?? 0);
+    row.quantity = Math.round((row.quantity + line.quantity) * 10000) / 10000; row.value += lineAmountMinor(line.quantity, ol.price);
     const lineProdId = line.productionId || '';
     for (const p of packings) {
       if (p.lineId !== line.lineId) continue;

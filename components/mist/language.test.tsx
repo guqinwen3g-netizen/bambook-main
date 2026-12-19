@@ -4204,6 +4204,11 @@ describe('Wave 58 Track C full-site W48-W57 en-US zero-mix closure', () => {
       ['预付 · 待结算抵扣', 'Prepayment · Pending settlement offset'],
       ['预付 · 部分已抵扣', 'Prepayment · Partially offset'],
       ['预付 · 已全部抵扣', 'Prepayment · Fully offset'],
+      ['门幅：英寸', 'Width: inch'],
+      ['门幅：cm', 'Width: cm'],
+      ['长度：码', 'Length: yard'],
+      ['长度：米', 'Length: meter'],
+      ['请填写扣分', 'Enter points'],
     ];
     try {
       setInterfaceLanguage('en-US');

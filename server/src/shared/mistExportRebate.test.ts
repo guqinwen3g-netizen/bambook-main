@@ -590,4 +590,12 @@ describe('Wave 61-Fix-A: 退税防未出口行整票退税、异常退货数量�
     expect(okPlan.blockers).toEqual([]);
     expect(okPlan.rebate).toBe(1300000);
   });
+
+  it('Wave 64-Fix-C: 未最终结算采购缺少 quantity 时抛 DATA_INVALID 而非静默按 0 计', () => {
+    const f = setup();
+    const po = f.state.fulfillment.purchases.find(p => p.id === 'po-017')!;
+    delete (po as any).quantity;
+    f.run({ type: 'rebate.rate.save', payload: { hsCode: f.customs.hsCode, rate: '13', effectiveFrom: '2020-01-01', basis: '文库' } });
+    expect(() => rebatePlan(f.state, f.customs, '2026-10-13', [f.state.payables!.bills[0]])).toThrow('采购数量缺失或无效');
+  });
 });
