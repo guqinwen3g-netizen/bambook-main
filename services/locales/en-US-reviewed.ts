@@ -6952,4 +6952,8 @@ export const reviewedEnglish: Record<string, string> = {
   "合同结算数据待核对": "Contract settlement data needs verification",
   "结算数据待核对，暂不能登记票据": "Settlement data needs verification; bill registration is unavailable",
   "结算数据待核对，请先核对原始记录后再冲回": "Settlement data needs verification; review source records before reversing",
+  "还有未离港出运": "Shipment(s) not yet departed",
+  "以已离港 {0} {1} 结案": "Close based on departed {0} {1}",
+  "不含上限": "Exclusive upper bound",
+  "申报单价须为最多四位小数的正数": "Declared unit price must be a positive number with up to 4 decimal places",
 };

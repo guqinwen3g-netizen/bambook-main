@@ -778,10 +778,11 @@ export class MistMailService {
                 }
               }
               remaining+=Math.max(0,uids.length-rows.length);await assertCurrent();let lastUid=after;
-              for(const row of rows){
+              for(let i=0;i<rows.length;i++){
+                const row=rows[i];
                 check();
                 try{messages.push(await this.parse(workspaceId,row,target,box.uidValidity,files));}
-                finally{row.raw=Buffer.alloc(0);}
+                finally{(rows as (typeof row|undefined)[])[i]=undefined;}
                 check();
                 lastUid=Math.max(lastUid,row.uid);
               }

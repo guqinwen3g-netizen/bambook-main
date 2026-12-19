@@ -530,6 +530,7 @@ export class MistPlatformTaskWorker{
     try{
       if(abort.signal.aborted)return;
       actor=await this.repository.claimPlatformTask(job,this.id,this.options.makeCredential);if(!actor||abort.signal.aborted)return;
+      platformTaskStream.reset(streamKey);
       const renderedImages: PlatformTaskImageCache = new Map();
       let pulseFailures=0;
       pulse=setInterval(()=>{
