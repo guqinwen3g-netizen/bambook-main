@@ -1689,3 +1689,108 @@ it('W83-Fix-B RT: resets domainChoice and picked on route.section=plans without 
   expect(getByRole(host, 'tab', { name: /成衣业务/ }).getAttribute('aria-selected')).toBe('true');
   expect(queryByRole(document.body, 'dialog')).toBeNull();
 });
+
+it('W85-Fix-A: allows opening domestic invoice dialog on departed/delivered domestic shipments while keeping cancelled, unauthorized, export, and other closed actions guarded', async () => {
+  const s = store.state!;
+  (s.orders[0] as any).tradeScope = 'domestic';
+  s.orders[0].currency = 'CNY';
+  s.orders[0].amount = 100;
+  s.orders[0].due = '2026-11-30';
+  s.orders[0].governance = { status: 'approved', contract: { kind: 'external', poNumber: 'DOM-W85', tradeScope: 'domestic' } } as any;
+  s.orders.push({ id: 'o-exp', code: 'SO-EXP-1', type: 'garment', customerId: 'c', customer: 'Cedar', currency: 'USD', amount: 100, tradeScope: 'export', governance: { status: 'approved', contract: { kind: 'external', poNumber: 'EXP-W85', tradeScope: 'export' } } } as any);
+  s.orderLines.push({ id: 'l-exp', orderId: 'o-exp', name: '导出大衣', style: 'EXP-1', img: 'coat', qty: 10, unit: '件', price: 10, made: 10, qc: 10 });
+
+  s.fulfillment.shipments.push(
+    shipment('shp-dom-dep', {
+      code: 'SHP-DOM-DEP',
+      tradeScope: 'domestic',
+      mode: 'domestic',
+      portOfLoading: '',
+      portOfDischarge: '',
+      incoterm: '',
+      state: 'departed',
+      departedAt: '2026-10-12T08:00:00Z',
+    }),
+    shipment('shp-dom-deliv', {
+      code: 'SHP-DOM-DELIV',
+      tradeScope: 'domestic',
+      mode: 'domestic',
+      portOfLoading: '',
+      portOfDischarge: '',
+      incoterm: '',
+      state: 'departed',
+      departedAt: '2026-10-12T08:00:00Z',
+      arrival: { at: '2026-10-12T12:00:00Z', evidence: '已到达', actor: '后勤' },
+      delivered: { at: '2026-10-12T15:00:00Z', receiver: '李四', evidence: '签收完成', actor: '后勤' },
+    }),
+    shipment('shp-dom-cancel', {
+      code: 'SHP-DOM-CANCEL',
+      tradeScope: 'domestic',
+      mode: 'domestic',
+      portOfLoading: '',
+      portOfDischarge: '',
+      incoterm: '',
+      state: 'cancelled',
+      cancelled: { at: '2026-10-12T09:00:00Z', actor: '业务', reason: '取消' } as any,
+    }),
+    shipment('shp-exp-dep', {
+      code: 'SHP-EXP-DEP',
+      tradeScope: 'export',
+      mode: 'sea',
+      state: 'departed',
+      departedAt: '2026-10-12T08:00:00Z',
+      lines: [{ orderId: 'o-exp', lineId: 'l-exp', quantity: 10, factoryConfirmedAt: '2026-10-09' }],
+    }),
+  );
+  store.state = { ...s };
+
+  // 1) Departed pure domestic shipment: button visible & opens dialog, other closed actions stay hidden
+  render('shp-dom-dep');
+  const depDetail = host.querySelector('[data-shipment-detail="shp-dom-dep"]') as HTMLElement;
+  const depBtn = depDetail.querySelector('[data-ai-guide="shipment-detail.domestic-invoice"]') as HTMLButtonElement;
+  expect(depBtn).toBeTruthy();
+  expect(depDetail.querySelector('[data-ai-guide="shipment-detail.accept"]')).toBeNull();
+  expect(depDetail.querySelector('[data-ai-guide="shipment-detail.pack"]')).toBeNull();
+  expect(depDetail.querySelector('[data-ai-guide="shipment-detail.logistics"]')).toBeNull();
+  expect(queryByRole(depDetail, 'button', { name: '取消请求' })).toBeNull();
+
+  await click(depBtn);
+  const dialog = getByRole(document.body, 'dialog');
+  expect(dialog.textContent).toContain('开具国内含税发票');
+  expect((getByRole(dialog, 'combobox', { name: '内销订单' }) as HTMLSelectElement).value).toBe('o');
+  expect((getByRole(dialog, 'combobox', { name: '关联内销发运' }) as HTMLSelectElement).value).toBe('shp-dom-dep');
+  await click(getByRole(dialog, 'button', { name: '开具国内发票' }));
+  expect(store.run).toHaveBeenCalledTimes(1);
+  expect(store.run).toHaveBeenCalledWith(expect.objectContaining({
+    type: 'finance.domesticInvoice.issue',
+    payload: expect.objectContaining({ orderId: 'o', shipmentId: 'shp-dom-dep', amount: 100 }),
+  }));
+  expect(queryByRole(document.body, 'dialog')).toBeNull();
+
+  // 2) Delivered pure domestic shipment: button visible & opens dialog with shipment preselected
+  render('shp-dom-deliv');
+  const delivDetail = host.querySelector('[data-shipment-detail="shp-dom-deliv"]') as HTMLElement;
+  const delivBtn = delivDetail.querySelector('[data-ai-guide="shipment-detail.domestic-invoice"]') as HTMLButtonElement;
+  expect(delivBtn).toBeTruthy();
+  await click(delivBtn);
+  const delivDialog = getByRole(document.body, 'dialog');
+  expect((getByRole(delivDialog, 'combobox', { name: '关联内销发运' }) as HTMLSelectElement).value).toBe('shp-dom-deliv');
+  await click(getByRole(delivDialog, 'button', { name: '取消' }));
+
+  // 3) Cancelled pure domestic shipment: button hidden
+  render('shp-dom-cancel');
+  const cancelDetail = host.querySelector('[data-shipment-detail="shp-dom-cancel"]') as HTMLElement;
+  expect(cancelDetail.querySelector('[data-ai-guide="shipment-detail.domestic-invoice"]')).toBeNull();
+
+  // 4) Export departed shipment: button never appears
+  render('shp-exp-dep');
+  const expDetail = host.querySelector('[data-shipment-detail="shp-exp-dep"]') as HTMLElement;
+  expect(expDetail.querySelector('[data-ai-guide="shipment-detail.domestic-invoice"]')).toBeNull();
+
+  // 5) Unauthorized (no invoices:write) on departed/delivered pure domestic shipment: button hidden
+  session.denied.add('invoices:write');
+  render('shp-dom-dep');
+  expect((host.querySelector('[data-shipment-detail="shp-dom-dep"]') as HTMLElement).querySelector('[data-ai-guide="shipment-detail.domestic-invoice"]')).toBeNull();
+  render('shp-dom-deliv');
+  expect((host.querySelector('[data-shipment-detail="shp-dom-deliv"]') as HTMLElement).querySelector('[data-ai-guide="shipment-detail.domestic-invoice"]')).toBeNull();
+});

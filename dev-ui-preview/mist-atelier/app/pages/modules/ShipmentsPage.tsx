@@ -2030,7 +2030,7 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
     {domestic ? (() => {
       const shipmentOrderIds = [...new Set(s.lines.map(line => line.orderId))];
       const domesticInvoices = (state.invoices || []).filter(inv => isDomesticVatInvoice(inv) && (inv.domesticShipmentId === s.id || shipmentOrderIds.includes(inv.orderId)));
-      return <DetailBlock title={uiText("国内开票与应收")} aside={canInvoiceWrite && !closed && shipmentOrderIds[0] && onDomesticInvoice ? <Button size="sm" icon={FilePlus2} disabled={locked} data-ai-guide="shipment-detail.domestic-invoice" data-ai-guide-label={uiText("开具国内发票")} onClick={() => onDomesticInvoice(shipmentOrderIds[0])}>{uiText("开具国内发票")}</Button> : undefined}>
+      return <DetailBlock title={uiText("国内开票与应收")} aside={canInvoiceWrite && stage !== 'cancelled' && shipmentOrderIds[0] && onDomesticInvoice ? <Button size="sm" icon={FilePlus2} disabled={locked} data-ai-guide="shipment-detail.domestic-invoice" data-ai-guide-label={uiText("开具国内发票")} onClick={() => onDomesticInvoice(shipmentOrderIds[0])}>{uiText("开具国内发票")}</Button> : undefined}>
         {domesticInvoices.length ? <DataTable ariaLabel={ui`${s.code} 国内发票`} rows={domesticInvoices} rowKey={inv => inv.id} columns={[
           { key: 'code', header: '发票编号', render: inv => <Mono>{inv.code}</Mono> },
           { key: 'kind', header: '类型', render: inv => <Pill tone="accent">{uiText(domesticInvoiceBadgeText(inv))}</Pill> },
