@@ -4,7 +4,7 @@ import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interf
 /** 外贸与报关：后勤单证按出运登记外部申报与放行事实（本系统不代替海关 / 单一窗口申报）；退税由财务按退税率版本配单申报、登记核准与到账勾稽；信用证由单证员按来证登记条款、修改书、交单与银行审单结果。 */
 import React from 'react';
 import { Download, FileText, Pencil, Plus, Receipt, SearchX, Stamp } from 'lucide-react';
-import { Button, Card, CardHeader, Checklist, DataTable, Dropdown, EmptyState, Facts, MistPage, Mono, PageHeader, Pill, Pipeline, SearchField, Segmented, Tabs, TextLink, Toolbar, type Column, type Tone } from '../../../../../components/mist';
+import { Button, Card, CardHeader, Checklist, DataTable, Dropdown, EmptyState, Facts, MistPage, Mono, PageHeader, Pill, Pipeline, SearchField, Segmented, Tabs, TextLink, Toolbar, type Column } from '../../../../../components/mist';
 import type { MistCommand, MistInvoice, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { isRecognizedMistInvoice } from '../../../../../server/src/shared/mistWorkspacePure';
 import type { FulfillmentCustoms, FulfillmentShipment } from '../../../../../server/src/shared/mistFulfillment';
@@ -14,7 +14,8 @@ import { preferredDomain, rememberPreferredDomain } from '../../runtime/domainPr
 import { useNav } from '../../nav';
 import { fmt } from '../../data';
 import { ModuleEditorDialog, ModuleEditorPage, moduleFileIds, type ModuleEditorSpec } from './ModuleWorkbench';
-import { useRecordAttachment, documentTypeLabel, emptyOption, Events, exportRecords, field, RecordFiles, SourceLink, text, today } from './fulfillmentKit';
+import { CUSTOMS_LABEL, CUSTOMS_TONE, documentStatus, useRecordAttachment, documentTypeLabel, emptyOption, Events, exportRecords, field, RecordFiles, SourceLink, text, today } from './fulfillmentKit';
+export { CUSTOMS_LABEL };
 import { useRouteDraft } from './useRouteDraft';
 import { ActionBar, DetailBlock, DetailBody, ListDetail, shortWhen, type ReasonedAction } from './pageKit';
 import { CustomsClassificationLedger, CustomsItemsBlock } from './CustomsDeclarationPanel';
@@ -38,8 +39,6 @@ type CustomsStatus = FulfillmentCustoms['status'];
 type StatusFilter = 'all' | CustomsStatus;
 type FlagKey = 'awaiting' | 'unpacked' | 'packing' | 'cancelled';
 type FlagFilter = 'all' | 'attention' | 'awaiting' | 'packing';
-export const CUSTOMS_LABEL: Record<CustomsStatus, string> = { draft: '未申报', submitted: '已申报', cleared: '已放行' };
-const CUSTOMS_TONE: Record<CustomsStatus, Tone> = { draft: 'warn', submitted: 'accent', cleared: 'ok' };
 const round = (value: number) => Math.round(value * 10000) / 10000;
 const isOpenShipment = (s: FulfillmentShipment) => s.state === 'preparing' || s.state === 'ready';
 
@@ -344,7 +343,7 @@ export function CustomsPage() {
     { key: 'ready', header: '资料', width: '90px', align: 'right', hideOnMobile: true, render: c => `${evidenceOf(c).ready} / 3` },
   ];
 
-  const createButton = can ? <Button variant="primary" icon={Plus} disabled={locked || invalidContext || !eligible.length} title={uiText(!state || eligible.length ? undefined : '没有尚无报关记录的进行中出运')} data-ai-guide="customs.create" data-ai-guide-label={uiText("建立报关记录")} onClick={() => setDialog(createSpec())}>{uiText("建立报关记录")}</Button> : undefined;
+  const createButton = can ? <Button variant="primary" icon={Plus} disabled={locked || invalidContext || !eligible.length} title={uiText(invalidContext ? '来源出运不存在' : !state || eligible.length ? undefined : '没有尚无报关记录的进行中出运')} data-ai-guide="customs.create" data-ai-guide-label={uiText("建立报关记录")} onClick={() => setDialog(createSpec())}>{uiText("建立报关记录")}</Button> : undefined;
   const filtered = tab === 'rebate' ? !!needle && inDomainRebateCount > 0 : inDomain.length > 0;
   const empty = filtered
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的报关记录")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setQuery(''); setStatusFilter('all'); setFlagFilter('all'); }}>{uiText("清除筛选")}</Button>} />
@@ -528,7 +527,7 @@ function CustomsDetail({ record: c, state, onAmend, can, canClear, canInvoices, 
       {documents.length ? <DataTable ariaLabel={ui`${c.code} 本票单据`} rows={documents} rowKey={row => row.id} columns={[
         { key: 'type', header: '类型', render: row => documentTypeLabel(row.type) },
         { key: 'number', header: '编号 · 版本', render: row => `${row.number || uiText('未编号')} · v${row.version}` },
-        { key: 'status', header: '状态', render: row => <Pill tone={row.status === 'issued' ? 'ok' : row.status === 'void' ? 'neutral' : 'warn'}>{uiText(row.status === 'issued' ? '已签发' : row.status === 'void' ? '已作废' : '草稿')}</Pill> },
+        { key: 'status', header: '状态', render: row => { const st = documentStatus(row); return <Pill tone={st.tone}>{uiText(st.label)}</Pill>; } },
       ]} /> : <span className="mist-note">{uiText("暂无单据")}</span>}
     </DetailBlock>
     {c.status !== 'draft'&&!evidence.replacement && <DetailBlock title={uiText("退税资料")} aside={<span className="mist-muted">{uiText("已具备 ")}{evidence.ready} / 3</span>}>

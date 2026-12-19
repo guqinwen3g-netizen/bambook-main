@@ -474,6 +474,14 @@ export function ShippingPlansPanel({
   }, [business, initialOrderLineId, poolRowByLineId]);
 
   const focusedPoolRow = initialOrderLineId ? poolRowByLineId.get(initialOrderLineId) : undefined;
+  const focusedLine = initialOrderLineId ? planIndex.orderLinesById.get(initialOrderLineId) : undefined;
+  const focusedOrder = focusedLine ? planIndex.ordersById.get(focusedLine.orderId) : undefined;
+  const focusedLineStats = initialOrderLineId && focusedLine ? lineStatsIndexed(planIndex, initialOrderLineId) : undefined;
+  const focusedExistingPlans = React.useMemo(() => {
+    if (!initialOrderLineId) return [];
+    return allPlans.filter(p => p.state !== 'cancelled' && p.lines.some(l => l.lineId === initialOrderLineId));
+  }, [allPlans, initialOrderLineId]);
+  const focusedPlanIdSet = React.useMemo(() => new Set(focusedExistingPlans.map(p => p.id)), [focusedExistingPlans]);
 
   const buildPresetLine = (row: PoolRow, idx: number): EditorLine => {
     const branches = planIndex.activeProductionsByLineId.get(row.lineId) || [];
@@ -674,7 +682,6 @@ export function ShippingPlansPanel({
               >
                 {uiText('转正式出运办理')}
               </Button>
-              {!canConvertToShipment && <Pill tone="neutral">{uiText('业务员转正式出运')}</Pill>}
             </>
           )}
           {plan.state === 'converted' && plan.shipmentId && (
@@ -837,6 +844,28 @@ export function ShippingPlansPanel({
           }
         />
       )}
+      {initialOrderLineId && focusedLine && !focusedPoolRow && (
+        <Banner
+          variant="status"
+          tone={focusedLineStats && focusedLineStats.remainingOrdered <= 0 ? 'ok' : 'neutral'}
+          title={
+            focusedLineStats && focusedLineStats.remainingOrdered <= 0
+              ? ui`条目已全部排完 · ${focusedOrder?.code || ''} · ${focusedLine.style}`
+              : ui`已定位条目 · ${focusedOrder?.code || ''} · ${focusedLine.style}`
+          }
+          actions={
+            focusedExistingPlans.length > 0 && stateFilter !== 'all' && focusedExistingPlans.some(p => p.state !== stateFilter) ? (
+              <Button size="sm" variant="quiet" onClick={() => setStateFilter('all')}>
+                {uiText('查看关联计划')}
+              </Button>
+            ) : undefined
+          }
+        >
+          {focusedExistingPlans.length > 0
+            ? ui`关联计划：${focusedExistingPlans.map(p => p.code).join('、')}`
+            : uiText('当前没有未取消的出运计划')}
+        </Banner>
+      )}
 
       <Card>
         <CardHeader
@@ -852,6 +881,7 @@ export function ShippingPlansPanel({
           ariaLabel={uiText('出运计划列表')}
           rows={filteredPlans}
           rowKey={p => p.id}
+          selectedKey={focusedPlanIdSet.size ? filteredPlans.find(p => focusedPlanIdSet.has(p.id))?.id : undefined}
           columns={planColumns}
           density="comfy"
           minWidth={1280}

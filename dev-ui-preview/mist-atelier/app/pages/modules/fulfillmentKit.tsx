@@ -4,9 +4,9 @@ import {businessNow,businessToday} from '../../runtime/businessClock';
 /** Shared fulfillment page helpers: exact sources, files, positions and editor plumbing. */
 import React from 'react';
 import { Download } from 'lucide-react';
-import { Banner, Button, DataTable, Pill, TextLink, Timeline, UploadZone } from '../../../../../components/mist';
+import { Banner, Button, DataTable, Pill, TextLink, Timeline, UploadZone, type Tone } from '../../../../../components/mist';
 import type { MistState, MistFile, MistCommand } from '../../../../../server/src/shared/mistWorkspace';
-import type { FulfillmentDocument, FulfillmentSource, FulfillmentSampleSource, FulfillmentSample, FulfillmentShipment, FulfillmentStock, StockRoll } from '../../../../../server/src/shared/mistFulfillment';
+import type { FulfillmentCustoms, FulfillmentDocument, FulfillmentSource, FulfillmentSampleSource, FulfillmentSample, FulfillmentShipment, FulfillmentStock, StockRoll } from '../../../../../server/src/shared/mistFulfillment';
 import { fulfillmentBranchCode, fulfillmentPositions, fulfillmentSourceLabel, fulfillmentSourceObjectTitle } from '../../../../../server/src/shared/mistFulfillment';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useUploadRecoveryClaim } from '../../runtime/errorPresentation';
@@ -19,7 +19,14 @@ import { FailureNotice } from '../../runtime/FailureNotice';
 export const documentTypeLabel = (type: FulfillmentDocument['type']) => type === 'OTHER' ? uiText('其他') : type;
 export const today = businessToday;
 export const localNow = () => businessInputValue();
-export const status: Record<string, string> = { draft: '草稿', pending: '待审批', approved: '已批准', rejected: '已退回', preparing: '单证处理中', ready: '待实际出运', departed: '已出运', cancelled: '已取消', submitted: '已申报', cleared: '已清关', issued: '已签发', void: '已作废', working: '处理中', reported: '报告已回传', blocked: '质量阻断', awaiting_business: '待业务恢复' };
+export const CUSTOMS_LABEL: Record<FulfillmentCustoms['status'], string> = { draft: '未申报', submitted: '已申报', cleared: '已放行' };
+export const CUSTOMS_TONE: Record<FulfillmentCustoms['status'], Tone> = { draft: 'warn', submitted: 'accent', cleared: 'ok' };
+export function documentStatus(d: FulfillmentDocument): { label: string; tone: Tone } {
+  if (d.status === 'void') return { label: '已作废', tone: 'neutral' };
+  if (d.status === 'issued') return d.externalIssue ? { label: '外部原件已归档', tone: 'ok' } : { label: '已签发', tone: 'ok' };
+  return { label: '草稿', tone: 'warn' };
+}
+export const status: Record<string, string> = { draft: '草稿', pending: '待审批', approved: '已批准', rejected: '已退回', preparing: '单证处理中', ready: '待实际出运', departed: '已出运', cancelled: '已取消', submitted: CUSTOMS_LABEL.submitted, cleared: CUSTOMS_LABEL.cleared, issued: '已签发', void: '已作废', working: '处理中', reported: '报告已回传', blocked: '质量阻断', awaiting_business: '待业务恢复' };
 export const pill = (s: string) => <Pill tone={['approved', 'issued', 'cleared', 'departed', 'reported'].includes(s) ? 'ok' : ['rejected', 'blocked', 'void'].includes(s) ? 'bad' : ['pending', 'awaiting_business'].includes(s) ? 'warn' : 'neutral'}>{uiText(status[s] || s)}</Pill>;
 export const field = (key: string, label: string, type: ModuleField['type'] = 'text', required = true, options?: ModuleField['options']): ModuleField => ({ key, label, type, required, ...(type === 'number' ? { min: 0, step: '0.0001' } : {}), ...(options ? { options } : {}) });
 export const choices = (values: string[]) => values.map(value => ({ value, label: value }));
@@ -184,10 +191,19 @@ export function DraftFiles({ ids, onChange, onBusyChange, disabled, hint = '上�
         {ids.map(id => { const f = state?.files.find(file => file.id === id); return <div className="mist-row" key={id}>{f ? <FileName file={f} files={ids.map(x => state?.files.find(y => y.id === x))} /> : <span>{uiText("附件已不可见")}</span>}{f && <TextLink icon={Download} onClick={() => void downloadFile(f).catch(e => setFailure(String(e)))}>{uiText("下载")}</TextLink>}{!disabled && <TextLink onClick={() => onChange(ids.filter(x => x !== id))}>{uiText("移除")}</TextLink>}</div>; })}
         {!disabled && <UploadZone hint={uiText(busy ? '正在上传…' : hint)} onFiles={files => { if (!busy) void add(files); }} />}</div>;
 }
+const CUSTOMS_EVENT_STATUS: Record<string, string> = {
+  draft: '报关资料已保存',
+  '草稿': '报关资料已保存',
+  submitted: '已登记申报',
+  '已申报': '已登记申报',
+  cleared: '已登记放行',
+  '已清关': '已登记放行',
+  '已放行': '已登记放行',
+};
 export function Events({ entity, id }: {
     entity: string | string[];
     id: string;
-}) { useInterfaceLanguage(); const { state } = useMistWorkspace(); const types = Array.isArray(entity) ? entity : [entity]; return <Timeline events={(state?.events || []).filter(e => types.includes(e.entityType) && e.entityId === id).map(e => ({ who: e.actor, when: businessWhen(e.at), text: uiText(e.text.replace(/^登记外部报关事实：(draft|submitted|cleared)$/,(_,status:'draft'|'submitted'|'cleared')=>({draft:'报关资料已保存',submitted:'已登记申报',cleared:'已登记放行'}[status]||status))) }))}/>; }
+}) { useInterfaceLanguage(); const { state } = useMistWorkspace(); const types = Array.isArray(entity) ? entity : [entity]; return <Timeline events={(state?.events || []).filter(e => types.includes(e.entityType) && e.entityId === id).map(e => ({ who: e.actor, when: businessWhen(e.at), text: uiText(e.text.replace(/^登记外部报关事实：(draft|submitted|cleared|草稿|已申报|已清关|已放行)$/,(_,status:string)=>CUSTOMS_EVENT_STATUS[status]||status)) }))}/>; }
 export function PositionSummary({ row }: { row: FulfillmentSample | FulfillmentStock }) {
     useInterfaceLanguage();
     const positions = fulfillmentPositions(row);

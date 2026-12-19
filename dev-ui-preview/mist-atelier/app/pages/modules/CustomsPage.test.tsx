@@ -842,3 +842,27 @@ it('W68-Fix-C: translates dynamic customs dates, pending toggle, and empty state
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W78-Fix-B: shows invalidContext tooltip, external document archive status, and parses Chinese/English customs event logs', () => {
+  const f = store.state!.fulfillment;
+  f.shipments.push(shipment('s-doc'));
+  f.customs.push(customs('s-doc', 'cleared'));
+  f.documents.push({
+    id: 'bl-ext', shipmentId: 's-doc', orderId: '', type: 'BL', number: 'BL-EXT-1', version: 1,
+    title: '正本提单', dueDate: '', content: '', fileIds: ['f1'], status: 'issued',
+    externalIssue: { issuer: 'COSCO', at: '2026-10-13T10:00:00Z', evidence: '正本扫描件', actor: '单证' },
+    createdAt: '2026-10-13T09:00:00Z', actor: '单证',
+  } as any);
+  store.state!.events.push(
+    { id: 'ev-en', entityType: 'customs', entityId: 'cus-s-doc', actor: '单证', at: '2026-10-13T10:00:00Z', text: '登记外部报关事实：cleared' },
+    { id: 'ev-zh', entityType: 'customs', entityId: 'cus-s-doc', actor: '单证', at: '2026-10-13T11:00:00Z', text: '登记外部报关事实：已清关' },
+  );
+  render(undefined, 'missing-ship');
+  expect((getByRole(host, 'button', { name: '建立报关记录' }) as HTMLButtonElement).title).toBe('来源出运不存在');
+
+  render('cus-s-doc');
+  const detail = host.querySelector('[data-customs-detail="cus-s-doc"]') as HTMLElement;
+  expect(detail.textContent).toContain('外部原件已归档');
+  expect(detail.textContent).not.toContain('登记外部报关事实：已清关');
+  expect(detail.textContent).toContain('已登记放行');
+});
