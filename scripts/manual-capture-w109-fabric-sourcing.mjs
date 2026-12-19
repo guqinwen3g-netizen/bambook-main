@@ -246,12 +246,13 @@ async function main() {
     fs.mkdirSync(out, { recursive: true });
 
     const frames = [];
-    async function captureStep(label, targetLocator, actFn, value) {
+    async function captureStep(label, targetLocator, actFn, value, beforeShot) {
       const idx = frames.length + 1;
       const image = `${String(idx).padStart(2, '0')}.webp`;
       const loc = targetLocator(page);
       await loc.waitFor({ state: 'visible', timeout: 12000 });
       await loc.scrollIntoViewIfNeeded().catch(() => {});
+      if (beforeShot) await beforeShot(page, loc);
       await waitToastGone(page);
       await page.mouse.move(0, 0);
       await page.waitForTimeout(180);
@@ -289,15 +290,30 @@ async function main() {
       await p.waitForTimeout(300);
     });
 
-    // 4. 填写面料需求
+    // 4. 填写面料需求（校验「目标日期」已标红星且未填时「创建寻样任务」禁用）
     await captureStep('填写面料需求', p => dlg(p, '新建面料寻样').locator('input[type="text"], input:not([type])').first(), async l => {
       await l.fill(FABRIC_NAME);
-    }, FABRIC_NAME);
+    }, FABRIC_NAME, async p => {
+      const d = dlg(p, '新建面料寻样');
+      const dueLabel = await d.locator('label, .mist-field-label').filter({ hasText: '目标日期' }).first().textContent();
+      if (!dueLabel || !dueLabel.includes('*')) {
+        throw new Error(`「目标日期」未标必填红星：${JSON.stringify(dueLabel)}`);
+      }
+      const createDisabled = await d.getByRole('button', { name: '创建寻样任务' }).isDisabled();
+      if (!createDisabled) {
+        throw new Error('未填必填项时「创建寻样任务」应为禁用状态');
+      }
+    });
 
-    // 5. 填写目标日期（前端未标红星，但后端强校验必填）
+    // 5. 填写目标日期（前端已标必填红星，未填时「创建寻样任务」禁用）
     await captureStep('填写目标日期', p => dlg(p, '新建面料寻样').locator('input[type="date"]').first(), async l => {
       await l.fill(FABRIC_DUE);
-    }, FABRIC_DUE);
+    }, FABRIC_DUE, async p => {
+      const createDisabled = await dlg(p, '新建面料寻样').getByRole('button', { name: '创建寻样任务' }).isDisabled();
+      if (!createDisabled) {
+        throw new Error('未填目标日期时「创建寻样任务」仍应为禁用状态');
+      }
+    });
 
     // 6. 填写具体要求
     await captureStep('填写具体要求', p => dlg(p, '新建面料寻样').locator('textarea').first(), async l => {
@@ -332,7 +348,13 @@ async function main() {
     // 10. 选择候选供应商「华盛毛纺」
     await captureStep('选择候选供应商', p => dlg(p, '面料寻样详情').locator('select[aria-label="候选供应商"]'), async l => {
       await l.selectOption({ label: CANDIDATE_SUPPLIER });
-    }, CANDIDATE_SUPPLIER);
+    }, CANDIDATE_SUPPLIER, async (p, l) => {
+      const box = await l.boundingBox();
+      if (!box || box.width < 120) {
+        throw new Error(`候选供应商下拉框仍过窄：${JSON.stringify(box)}`);
+      }
+      await dlg(p, '面料寻样详情').locator('[data-fabric-candidate-row="0"]').first().scrollIntoViewIfNeeded().catch(() => {});
+    });
 
     // 11. 填写品号
     await captureStep('填写品号', p => dlg(p, '面料寻样详情').locator('input[aria-label="品号"]'), async l => {
@@ -365,12 +387,17 @@ async function main() {
       await p.waitForTimeout(300);
     });
 
-    // 16. 点击「确认结果」结案
+    // 16. 点击「确认结果」结案（先将「确认采用的候选」下拉滚入视口，与底部「确认结果」同屏展示）
     await captureStep('点击「确认结果」', p => dlg(p, '面料寻样详情').getByRole('button', { name: '确认结果' }), async (l, p) => {
       await l.click();
       await dlg(p, '面料寻样详情').waitFor({ state: 'hidden', timeout: 10000 });
       await p.locator('main .mist-tr').filter({ hasText: FABRIC_NAME }).filter({ hasText: '已结案' }).first().waitFor({ state: 'visible', timeout: 10000 });
       await waitAppReady(p);
+    }, undefined, async p => {
+      const sel = dlg(p, '面料寻样详情').locator('select[aria-label="确认采用的候选"]');
+      await sel.waitFor({ state: 'visible', timeout: 8000 });
+      await sel.scrollIntoViewIfNeeded();
+      await p.waitForTimeout(180);
     });
 
     // ─── 第二段：询价比价闭环（rfq.invite → rfq.quote → rfq.award）───
@@ -463,11 +490,36 @@ async function main() {
       await waitAppReady(p);
     });
 
-    // 31. 在比价表中点击第 2 名「江南成衣」行的「定标」
+    // 31. 在比价表中点击第 2 名「江南成衣」行的「定标」（适度滚动使 3 行比价表与「用邮箱发询价函」完整同屏，且第 3 行「博远纺织贸易」不被「小竹」浮标遮挡）
     await captureStep(`定标「${AWARD_SUPPLIER}」`, p => rfqDetail(p).getByRole('button', { name: `定标 ${AWARD_SUPPLIER}` }), async (l, p) => {
       await l.click();
       await dlg(p, `定标 ${AWARD_SUPPLIER}`).waitFor({ state: 'visible', timeout: 10000 });
       await p.waitForTimeout(250);
+    }, undefined, async p => {
+      await p.evaluate(() => {
+        const box = document.querySelector('[data-rfq-detail]');
+        const anchor = Array.from(box?.querySelectorAll('button') || []).find(el => (el.textContent || '').includes('用邮箱发询价函'))
+          || Array.from(box?.querySelectorAll('button') || []).find(el => (el.textContent || '').includes('定标 博远纺织贸易'));
+        if (!box || !anchor) return;
+        let cur = box.parentElement;
+        while (cur) {
+          const ov = getComputedStyle(cur).overflowY;
+          if ((ov === 'auto' || ov === 'scroll') && cur.scrollHeight > cur.clientHeight + 20) {
+            const bottom = anchor.getBoundingClientRect().bottom;
+            const targetBottom = 790;
+            if (bottom > targetBottom) cur.scrollTop += Math.ceil(bottom - targetBottom);
+            break;
+          }
+          cur = cur.parentElement;
+        }
+      });
+      await p.waitForTimeout(220);
+      const thirdAward = rfqDetail(p).getByRole('button', { name: `定标 ${INVITE_SUPPLIER}` });
+      await thirdAward.waitFor({ state: 'visible', timeout: 8000 });
+      const thirdRaw = await thirdAward.boundingBox();
+      const thirdBox = clampTarget(thirdRaw, `Step 31 第 3 行「${INVITE_SUPPLIER}」定标按钮`);
+      await checkFloatingOverlap(p, thirdBox, `Step 31 第 3 行「${INVITE_SUPPLIER}」定标按钮`);
+      console.log(`clearance OK: 第 3 行「定标 ${INVITE_SUPPLIER}」box=${JSON.stringify(thirdBox)}`);
     });
 
     // 32. 填写非最低价必填定标理由

@@ -82,7 +82,7 @@
     {
       "image": "09.webp",
       "target": {
-        "x": 884,
+        "x": 964,
         "y": 652,
         "width": 74,
         "height": 32
@@ -91,9 +91,9 @@
     {
       "image": "10.webp",
       "target": {
-        "x": 482,
-        "y": 435,
-        "width": 53,
+        "x": 414,
+        "y": 611,
+        "width": 199,
         "height": 42
       },
       "value": "华盛毛纺"
@@ -101,9 +101,9 @@
     {
       "image": "11.webp",
       "target": {
-        "x": 555,
-        "y": 436,
-        "width": 29,
+        "x": 633,
+        "y": 612,
+        "width": 174,
         "height": 40
       },
       "value": "HS-2811-GRS"
@@ -111,9 +111,9 @@
     {
       "image": "12.webp",
       "target": {
-        "x": 677,
-        "y": 436,
-        "width": 29,
+        "x": 426,
+        "y": 688,
+        "width": 109,
         "height": 40
       },
       "value": "62"
@@ -121,9 +121,9 @@
     {
       "image": "13.webp",
       "target": {
-        "x": 494,
-        "y": 185,
-        "width": 452,
+        "x": 414,
+        "y": 325,
+        "width": 612,
         "height": 81
       },
       "value": "已确认现货色卡，MOQ 300 米，交期 25 天"
@@ -131,8 +131,8 @@
     {
       "image": "14.webp",
       "target": {
-        "x": 773,
-        "y": 725,
+        "x": 757,
+        "y": 775,
         "width": 101,
         "height": 40
       }
@@ -149,7 +149,7 @@
     {
       "image": "16.webp",
       "target": {
-        "x": 872,
+        "x": 952,
         "y": 775,
         "width": 86,
         "height": 40
@@ -290,7 +290,7 @@
       "image": "31.webp",
       "target": {
         "x": 1288,
-        "y": 770,
+        "y": 586,
         "width": 72,
         "height": 32
       }
@@ -317,7 +317,7 @@
   ],
   "result": "result.webp",
   "provenance": {
-    "softwareCommit": "e18aa0efa8c8e7843f34c35325742679b95ef219",
-    "capturedAt": "2026-12-19T21:50:18.646Z"
+    "softwareCommit": "540b81efb12c5a1363cfe7f9615576c7c633980b",
+    "capturedAt": "2026-12-19T22:14:11.340Z"
   }
 }
