@@ -199,6 +199,16 @@ export function shouldRegisterDevGlobalShortcut(devUrl: string | undefined, isPa
 }
 
 /**
+ * Ignore `BAMBOOK_STT_MODEL_DIR` in packaged builds so production apps only load bundled STT models.
+ */
+export function resolveEnvSttModelDir(isPackaged: boolean, rawDir: string | undefined): string | undefined {
+    if (isPackaged || typeof rawDir !== 'string') return undefined;
+    const trimmed = rawDir.trim();
+    if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return undefined;
+    return trimmed;
+}
+
+/**
  * Only accept `ELECTRON_RENDERER_URL` in unpackaged dev builds and only for bare http(s) URLs without userinfo.
  */
 export function resolveDevRendererUrl(isPackaged: boolean, rawDevUrl: string | undefined): string | undefined {
@@ -256,6 +266,29 @@ export function clampAgentPetMoveDelta(delta: { dx?: unknown; dy?: unknown } | n
     return { dx: clamp(delta?.dx), dy: clamp(delta?.dy) };
 }
 
+export type WindowBounds = {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+};
+
+/**
+ * Clamp a moved window's top-left origin so it stays within `workArea`.
+ * If the window is larger than `workArea` on an axis, anchor it to `workArea`'s start edge.
+ */
+export function clampBoundsToWorkArea(bounds: WindowBounds, workArea: WindowBounds): WindowBounds {
+    const maxX = workArea.x + Math.max(0, workArea.width - bounds.width);
+    const maxY = workArea.y + Math.max(0, workArea.height - bounds.height);
+    const x = Math.max(workArea.x, Math.min(maxX, Number.isFinite(bounds.x) ? Math.round(bounds.x) : workArea.x));
+    const y = Math.max(workArea.y, Math.min(maxY, Number.isFinite(bounds.y) ? Math.round(bounds.y) : workArea.y));
+    return {
+        ...bounds,
+        x,
+        y,
+    };
+}
+
 export const MAX_AGENT_PET_HIT_REGIONS = 64;
 const MAX_AGENT_PET_COORD = 100_000;
 export function normalizeAgentPetHitRegions(
@@ -287,16 +320,17 @@ export function normalizeAgentPetHitRegions(
 
 /**
  * Default-deny permission request policy for Electron sessions:
- * only audio capture (`media` without `video`) and `clipboard-sanitized-write` are granted,
- * and strictly for the trusted main window origin.
+ * only explicit audio capture (`media` with non-empty `mediaTypes` containing solely `audio`)
+ * and `clipboard-sanitized-write` are granted, strictly for the trusted main window origin.
  */
 export function isAllowedPermissionRequest(
     permission: string,
     requestUrl: string,
     allowedOrigins: readonly string[],
-    options: { isMainWindow: boolean; mediaTypes?: readonly string[] },
+    options: { isMainWindow: boolean; isMainFrame?: boolean; mediaTypes?: readonly string[] },
 ): boolean {
     if (!options.isMainWindow) return false;
+    if (options.isMainFrame === false) return false;
     if (!isTrustedAppUrl(requestUrl, allowedOrigins)) return false;
     if (permission === 'clipboard-sanitized-write') return true;
     if (permission === 'media') {
@@ -304,9 +338,41 @@ export function isAllowedPermissionRequest(
         if (Array.isArray(types) && types.length > 0) {
             return types.every((t) => t === 'audio');
         }
-        return true;
+        return false;
     }
     return false;
+}
+
+/**
+ * Default-deny policy for `session.defaultSession.setPermissionCheckHandler`,
+ * reusing `isAllowedPermissionRequest` for the exact same allowlist and origin checks.
+ */
+export function isAllowedPermissionCheck(
+    permission: string,
+    requestingOrigin: string,
+    allowedOrigins: readonly string[],
+    options: {
+        isMainWindow: boolean;
+        isMainFrame?: boolean;
+        requestingUrl?: string;
+        securityOrigin?: string;
+        embeddingOrigin?: string;
+        mediaType?: string;
+    },
+): boolean {
+    if (options.isMainFrame !== true) return false;
+    if (options.embeddingOrigin) return false;
+    if (requestingOrigin && !isTrustedAppUrl(requestingOrigin, allowedOrigins)) return false;
+    if (options.securityOrigin && !isTrustedAppUrl(options.securityOrigin, allowedOrigins)) return false;
+    const candidateUrl = options.requestingUrl || requestingOrigin || options.securityOrigin || '';
+    const mediaTypes = typeof options.mediaType === 'string' && options.mediaType.length > 0
+        ? [options.mediaType]
+        : undefined;
+    return isAllowedPermissionRequest(permission, candidateUrl, allowedOrigins, {
+        isMainWindow: options.isMainWindow,
+        isMainFrame: options.isMainFrame,
+        mediaTypes,
+    });
 }
 
 /**

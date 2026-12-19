@@ -293,14 +293,6 @@ export type BambookNotificationBridge = {
     onOpenLink: (cb: (link: string) => void) => () => void;
 };
 
-export type BambookDbBridge = {
-    getPath: () => Promise<string>;
-    listOrders: () => Promise<unknown[]>;
-    listRelations: () => Promise<unknown[]>;
-    saveRelation: (relation: unknown) => Promise<unknown>;
-    deleteRelation: (id: string) => Promise<unknown>;
-};
-
 export type BambookServerBridge = {
     health: (host: string, port: number) => Promise<{ ok: boolean; ms?: number }>;
     startEmbedded: () => Promise<{ started: boolean }>;

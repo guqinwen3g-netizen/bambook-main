@@ -23,9 +23,11 @@ import { desktopAppOrigin, trustedOrigins } from './appOrigin';
 import {
     buildEmbeddedServerEnv,
     clampAgentPetMoveDelta,
+    clampBoundsToWorkArea,
     createMainFrameExternalOpener,
     createRenderProcessRecoveryController,
     handleMainWindowFrameNavigate,
+    isAllowedPermissionCheck,
     isAllowedPermissionRequest,
     isOpenBitFunStartAllowed,
     isTrustedAgentPetUrl,
@@ -33,6 +35,7 @@ import {
     normalizeAgentPetHitRegions,
     RENDER_PROCESS_GONE_RECOVERY_REASON,
     resolveDevRendererUrl,
+    resolveEnvSttModelDir,
     resolveMainWindowChromeOptions,
     resolveMainWindowWebPreferences,
     resolveWindowBackgroundColor,
@@ -68,7 +71,7 @@ function loadSherpaOnnx(): SherpaOnnxModule {
 }
 
 function resolveLocalSttModelDir(): string {
-    const envModelDir = process.env.BAMBOOK_STT_MODEL_DIR;
+    const envModelDir = resolveEnvSttModelDir(app.isPackaged, process.env.BAMBOOK_STT_MODEL_DIR);
     const candidates = [
         ...(envModelDir ? [envModelDir] : []),
         path.join(process.resourcesPath, LOCAL_STT_MODEL_RELATIVE_DIR),
@@ -159,6 +162,7 @@ let agentActivitySnapshot: AgentActivitySnapshot = {
 };
 const agentPetHitRegions = new WeakMap<BrowserWindow, Rectangle[]>();
 const agentPetMousePinned = new WeakMap<BrowserWindow, boolean>();
+const activeNotifications = new Set<Notification>();
 let agentPetHitTestTimer: NodeJS.Timeout | null = null;
 
 function restoreBambookAppPresence() {
@@ -173,14 +177,30 @@ function restoreBambookAppPresence() {
     }
 }
 
+export const BAMBOOK_OS_WINDOW_MIN_WIDTH = 1080;
+export const BAMBOOK_OS_WINDOW_MIN_HEIGHT = 760;
+export const BAMBOOK_UI_LAB_ELECTRON_FLAG = 'BAMBOOK_ELECTRON_UI_LAB';
+export const BAMBOOK_UI_LAB_ICON_PATH = path.resolve(__dirname, '../../build/ui-lab-icon.png');
+export const BAMBOOK_UI_LAB_TITLE = 'Bambook UI Lab';
+export const BAMBOOK_UI_LAB_USER_DATA_DIR = 'bambook-ui-lab';
+export const BAMBOOK_APP_TITLE = 'Bambook';
+let serverProcess: ChildProcess | null = null;
+
 // 热更新预览（npm run electron:hmr）：独立名称与用户数据目录，不与已安装的 Bambook 抢单实例锁，也不读写它的数据。
 if (process.env.BAMBOOK_DEV_PREVIEW === '1') {
     app.setName('Bambook Dev');
     app.setPath('userData', path.join(app.getPath('appData'), 'bambook-dev-preview'));
 }
 
-if (process.env.BAMBOOK_ELECTRON_UI_LAB !== '1') {
-    const hasSingleInstanceLock = app.requestSingleInstanceLock();
+// UI Lab 模式：必须在 app.whenReady() 前切换名称与用户数据目录，避免缓存/会话落到正式目录。
+if (process.env[BAMBOOK_UI_LAB_ELECTRON_FLAG] === '1') {
+    app.setName(BAMBOOK_UI_LAB_TITLE);
+    app.setPath('userData', path.join(app.getPath('appData'), BAMBOOK_UI_LAB_USER_DATA_DIR));
+}
+
+let hasSingleInstanceLock = true;
+if (process.env[BAMBOOK_UI_LAB_ELECTRON_FLAG] !== '1') {
+    hasSingleInstanceLock = app.requestSingleInstanceLock();
     if (!hasSingleInstanceLock) {
         app.quit();
     } else {
@@ -195,15 +215,6 @@ if (process.env.BAMBOOK_ELECTRON_UI_LAB !== '1') {
         });
     }
 }
-
-export const BAMBOOK_OS_WINDOW_MIN_WIDTH = 1080;
-export const BAMBOOK_OS_WINDOW_MIN_HEIGHT = 760;
-export const BAMBOOK_UI_LAB_ELECTRON_FLAG = 'BAMBOOK_ELECTRON_UI_LAB';
-export const BAMBOOK_UI_LAB_ICON_PATH = path.resolve(__dirname, '../../build/ui-lab-icon.png');
-export const BAMBOOK_UI_LAB_TITLE = 'Bambook UI Lab';
-export const BAMBOOK_UI_LAB_USER_DATA_DIR = 'bambook-ui-lab';
-export const BAMBOOK_APP_TITLE = 'Bambook';
-let serverProcess: ChildProcess | null = null;
 
 function lockRendererZoom(window: BrowserWindow) {
     window.webContents.setZoomFactor(1);
@@ -340,6 +351,13 @@ function updateAgentPetMousePassthrough(window: BrowserWindow) {
     }
 }
 
+function clearAgentPetHitTestTimer() {
+    if (agentPetHitTestTimer) {
+        clearInterval(agentPetHitTestTimer);
+        agentPetHitTestTimer = null;
+    }
+}
+
 function ensureAgentPetHitTesting() {
     if (agentPetHitTestTimer) return;
     agentPetHitTestTimer = setInterval(() => {
@@ -347,9 +365,8 @@ function ensureAgentPetHitTesting() {
             (window): window is BrowserWindow => Boolean(window && !window.isDestroyed()),
         );
 
-        if (windows.length === 0) {
-            if (agentPetHitTestTimer) clearInterval(agentPetHitTestTimer);
-            agentPetHitTestTimer = null;
+        if (windows.length === 0 || !windows.some((window) => (agentPetHitRegions.get(window)?.length ?? 0) > 0)) {
+            clearAgentPetHitTestTimer();
             return;
         }
 
@@ -446,6 +463,7 @@ function createAgentPetWindow(version: '1', devUrl?: string): void {
         agentPetHitRegions.delete(win);
         agentPetMousePinned.delete(win);
         if (version === '1') agentPetWindow = null;
+        clearAgentPetHitTestTimer();
         broadcastAgentActivity({
             active: false,
             source: 'pet-preview',
@@ -663,13 +681,25 @@ ipcMain.handle('notification:show-native', (event, payload: { title?: string; bo
     if (!title) return { ok: false, reason: 'missing-title' };
 
     const notification = new Notification({ title, body });
+    const releaseNotification = () => {
+        activeNotifications.delete(notification);
+    };
+    activeNotifications.add(notification);
     notification.on('click', () => {
+        releaseNotification();
         focusMainWindow();
         if (link) {
             sendToTrustedMainWindow('notification:open-link', link);
         }
     });
-    notification.show();
+    notification.once('close', releaseNotification);
+    notification.once('failed', releaseNotification);
+    try {
+        notification.show();
+    } catch (err) {
+        releaseNotification();
+        throw err;
+    }
     return { ok: true };
 });
 
@@ -679,11 +709,15 @@ function moveAgentPetWindowBy(sourceWindow: BrowserWindow | null, delta: { dx?: 
     if (dx === 0 && dy === 0) return { ok: true };
     sourceWindow.setMovable(true);
     const bounds = sourceWindow.getBounds();
-    const nextBounds = {
-        ...bounds,
-        x: Math.round(bounds.x + dx),
-        y: Math.round(bounds.y + dy),
-    };
+    const display = screen.getDisplayMatching(bounds);
+    const nextBounds = clampBoundsToWorkArea(
+        {
+            ...bounds,
+            x: Math.round(bounds.x + dx),
+            y: Math.round(bounds.y + dy),
+        },
+        display.workArea,
+    );
     sourceWindow.setBounds(nextBounds, false);
     const movedBounds = sourceWindow.getBounds();
     return { ok: true, bounds: movedBounds };
@@ -738,7 +772,11 @@ ipcMain.handle('agent-os:set-pet-hit-regions', (event, regions: Rectangle[]) => 
     const bounds = sourceWindow.getBounds();
     const normalized = normalizeAgentPetHitRegions(regions, bounds);
     agentPetHitRegions.set(sourceWindow, normalized);
-    ensureAgentPetHitTesting();
+    if (normalized.length > 0) {
+        ensureAgentPetHitTesting();
+    } else {
+        clearAgentPetHitTestTimer();
+    }
     if (!agentPetMousePinned.get(sourceWindow)) {
         updateAgentPetMousePassthrough(sourceWindow);
     }
@@ -1118,42 +1156,60 @@ app.on('web-contents-created', (_event, contents) => {
     });
 });
 
-app.whenReady().then(() => {
-    session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
-        const requestUrl = details?.requestingUrl || webContents.getURL();
-        const isMainWindow = Boolean(mainWindow && !mainWindow.isDestroyed() && webContents === mainWindow.webContents);
-        const mediaTypes = 'mediaTypes' in details ? details.mediaTypes : undefined;
-        callback(isAllowedPermissionRequest(permission, requestUrl, TRUSTED_ORIGINS, { isMainWindow, mediaTypes }));
-    });
-    const devUrl = DEV_RENDERER_URL;
-    if (shouldRegisterDevGlobalShortcut(devUrl, app.isPackaged)) {
-        // 仅开发模式注册全局快捷键 Cmd+Shift+R → 刷新所有窗口；生产打包态不劫持系统快捷键
-        const registered = globalShortcut.register('CommandOrControl+Shift+R', () => {
-            BrowserWindow.getAllWindows().forEach((win) => {
-                if (!win.isDestroyed()) win.webContents.reload();
+if (hasSingleInstanceLock) {
+    app.whenReady().then(() => {
+        session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+            const requestUrl = details?.requestingUrl || webContents.getURL();
+            const isMainWindow = Boolean(mainWindow && !mainWindow.isDestroyed() && webContents === mainWindow.webContents);
+            const mediaTypes = details && 'mediaTypes' in details ? details.mediaTypes : undefined;
+            const securityOrigin = details && 'securityOrigin' in details ? details.securityOrigin : undefined;
+            const securityOriginAllowed = !securityOrigin || isTrustedAppUrl(securityOrigin, TRUSTED_ORIGINS);
+            callback(
+                securityOriginAllowed
+                && isAllowedPermissionRequest(permission, requestUrl, TRUSTED_ORIGINS, {
+                    isMainWindow,
+                    isMainFrame: details?.isMainFrame === true,
+                    mediaTypes,
+                }),
+            );
+        });
+        session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
+            const isMainWindow = Boolean(mainWindow && !mainWindow.isDestroyed() && webContents === mainWindow.webContents);
+            return isAllowedPermissionCheck(permission, requestingOrigin, TRUSTED_ORIGINS, {
+                isMainWindow,
+                isMainFrame: details?.isMainFrame,
+                requestingUrl: details?.requestingUrl,
+                securityOrigin: details?.securityOrigin,
+                embeddingOrigin: details?.embeddingOrigin,
+                mediaType: details?.mediaType,
             });
         });
-        devGlobalShortcutRegistered = registered;
-        if (!registered) {
-            process.stderr.write('[globalShortcut] Cmd+Shift+R registration failed — may be taken by another app\n');
+        const devUrl = DEV_RENDERER_URL;
+        if (shouldRegisterDevGlobalShortcut(devUrl, app.isPackaged)) {
+            // 仅开发模式注册全局快捷键 Cmd+Shift+R → 刷新所有窗口；生产打包态不劫持系统快捷键
+            const registered = globalShortcut.register('CommandOrControl+Shift+R', () => {
+                BrowserWindow.getAllWindows().forEach((win) => {
+                    if (!win.isDestroyed()) win.webContents.reload();
+                });
+            });
+            devGlobalShortcutRegistered = registered;
+            if (!registered) {
+                process.stderr.write('[globalShortcut] Cmd+Shift+R registration failed — may be taken by another app\n');
+            }
         }
-    }
-    if (process.platform === 'darwin') {
-        app.setActivationPolicy('regular');
-        app.dock?.show();
-    }
-    if (process.env[BAMBOOK_UI_LAB_ELECTRON_FLAG] === '1') {
-        app.setName(BAMBOOK_UI_LAB_TITLE);
-        app.setPath('userData', path.join(app.getPath('appData'), BAMBOOK_UI_LAB_USER_DATA_DIR));
-    }
-    createWindow();
+        if (process.platform === 'darwin') {
+            app.setActivationPolicy('regular');
+            app.dock?.show();
+        }
+        createWindow();
 
-    app.on('activate', () => {
-        // macOS: re-create a window when the dock icon is clicked and there
-        // are no other windows open.
-        if (BrowserWindow.getAllWindows().length === 0) createWindow();
+        app.on('activate', () => {
+            // macOS: re-create a window when the dock icon is clicked and there
+            // are no other windows open.
+            if (BrowserWindow.getAllWindows().length === 0) createWindow();
+        });
     });
-});
+}
 
 app.on('window-all-closed', () => {
     // macOS apps typically stay alive until Cmd+Q. Quit on every other OS.
@@ -1166,6 +1222,8 @@ app.on('before-quit', () => {
         globalShortcut.unregisterAll();
         devGlobalShortcutRegistered = false;
     }
+    clearAgentPetHitTestTimer();
+    activeNotifications.clear();
     localSttManager.dispose();
     openbitfunRuntime?.stop();
     stopEmbeddedServer();
