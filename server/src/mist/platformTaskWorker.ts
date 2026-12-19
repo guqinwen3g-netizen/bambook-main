@@ -54,27 +54,35 @@ function redactCredentialsWithKeys<T>(value: T, depth = 0, seen = new WeakSet<ob
   if (seen.has(value as object)) return '<circular>' as unknown as T;
   if (Array.isArray(value)) {
     seen.add(value);
-    return value.map(item => redactCredentialsWithKeys(item, depth + 1, seen)) as unknown as T;
+    try {
+      return value.map(item => redactCredentialsWithKeys(item, depth + 1, seen)) as unknown as T;
+    } finally {
+      seen.delete(value);
+    }
   }
   const proto = Object.getPrototypeOf(value);
   if (proto !== Object.prototype && proto !== null) return value;
   seen.add(value as object);
   const out: Record<string, unknown> = {};
-  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-    const baseKey = redactCredentials(key);
-    if (baseKey === '__proto__' || baseKey === 'constructor' || baseKey === 'prototype') continue;
-    let safeKey = baseKey;
-    if (Object.prototype.hasOwnProperty.call(out, safeKey)) {
-      let suffix = 2;
-      while (Object.prototype.hasOwnProperty.call(out, `${baseKey}#${suffix}`)) suffix++;
-      safeKey = `${baseKey}#${suffix}`;
+  try {
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      const baseKey = redactCredentials(key);
+      if (baseKey === '__proto__' || baseKey === 'constructor' || baseKey === 'prototype') continue;
+      let safeKey = baseKey;
+      if (Object.prototype.hasOwnProperty.call(out, safeKey)) {
+        let suffix = 2;
+        while (Object.prototype.hasOwnProperty.call(out, `${baseKey}#${suffix}`)) suffix++;
+        safeKey = `${baseKey}#${suffix}`;
+      }
+      Object.defineProperty(out, safeKey, {
+        value: redactCredentialsWithKeys(item, depth + 1, seen),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
-    Object.defineProperty(out, safeKey, {
-      value: redactCredentialsWithKeys(item, depth + 1, seen),
-      enumerable: true,
-      writable: true,
-      configurable: true,
-    });
+  } finally {
+    seen.delete(value as object);
   }
   return out as T;
 }

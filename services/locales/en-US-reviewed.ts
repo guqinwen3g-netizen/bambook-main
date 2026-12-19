@@ -6943,4 +6943,13 @@ export const reviewedEnglish: Record<string, string> = {
   "专票金额异常，请先核对供应商票据": "Special VAT invoice amount is invalid; verify supplier bills first",
   "有 {0} 张专票金额异常，已跳过": "{0} special VAT invoice(s) had invalid amounts and were skipped",
   "待申报退税计算异常": "Pending rebate calculation error",
+  "数据待核对": "Data needs verification",
+  "{0} 张数据待核对": "{0} bill(s) need data verification",
+  "{0} 项数据待核对": "{0} item(s) need data verification",
+  "票据数据待核对，暂不能申请付款": "Bill data needs verification; payment request is unavailable",
+  "票据数据待核对，暂不能扣款": "Bill data needs verification; deduction is unavailable",
+  "付款数据待核对，暂不能分配": "Payment data needs verification; allocation is unavailable",
+  "合同结算数据待核对": "Contract settlement data needs verification",
+  "结算数据待核对，暂不能登记票据": "Settlement data needs verification; bill registration is unavailable",
+  "结算数据待核对，请先核对原始记录后再冲回": "Settlement data needs verification; review source records before reversing",
 };

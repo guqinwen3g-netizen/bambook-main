@@ -306,7 +306,7 @@ it('discards active sidebar information when its original scopes are reduced', a
 it('wakes the idle platform worker only after a committed task and keeps submission replay on that same run', async()=>{
  const finish=tool('bambook_task',{action:'finish',outcome:'succeeded',result:'已核对。'});
  const complete=vi.fn(async()=>finish);
- const f=await fixture(complete), scanned=vi.spyOn(f.repository,'duePlatformTasks');
+ const f=await fixture(complete), scanned=vi.spyOn(f.repository,'duePlatformTasksPage');
  f.worker.start(0); // The fixture's regular scan is once an hour.
  await vi.waitFor(()=>expect(scanned).toHaveBeenCalled(),{timeout:1500});
  await f.worker.settled();
@@ -325,7 +325,7 @@ it('keeps a queue wake pending while the only worker slot is busy', async()=>{
  let release!: (result:string)=>void;
  const firstModel=new Promise<string>(resolve=>{release=resolve;});
  const complete=vi.fn(async()=>finish).mockImplementationOnce(()=>firstModel);
- const f=await fixture(complete,{concurrency:1}), scanned=vi.spyOn(f.repository,'duePlatformTasks');
+ const f=await fixture(complete,{concurrency:1}), scanned=vi.spyOn(f.repository,'duePlatformTasksPage');
  f.worker.start(0);
  await vi.waitFor(()=>expect(scanned).toHaveBeenCalled(),{timeout:1500});
  await f.worker.settled();
@@ -358,7 +358,7 @@ it.each(['resume','answer'] as const)('wakes a continuing task after a committed
  const prior=await f.current(task.id);
  expect(prior.state).toBe(action==='resume'?'paused':'waiting_human');
  await f.worker.stop();
- const scanned=vi.spyOn(f.repository,'duePlatformTasks');
+ const scanned=vi.spyOn(f.repository,'duePlatformTasksPage');
  f.worker.start(0);
  await vi.waitFor(()=>expect(scanned).toHaveBeenCalled(),{timeout:1500});
  await f.worker.settled();
@@ -413,7 +413,7 @@ it.each(['confirm','reject','confirm while paused','rollback'] as const)('only w
  expect(pending.state).toBe('waiting_human');expect(pending.waitingProposalIds).toHaveLength(1);
  if(paused)await f.human.post(f.base+'/agent-tasks/'+task.id+'/pause').send({requestId:randomUUID(),version:pending.version}).expect(200);
  await f.worker.stop();
- const scan=vi.spyOn(f.repository,'duePlatformTasks');f.worker.start(0);
+ const scan=vi.spyOn(f.repository,'duePlatformTasksPage');f.worker.start(0);
  await vi.waitFor(()=>expect(scan).toHaveBeenCalled(),{timeout:1500});await f.worker.settled();
  const wake=vi.spyOn(f.worker,'wake');
  if(scenario==='rollback'){

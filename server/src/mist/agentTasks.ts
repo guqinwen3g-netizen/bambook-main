@@ -340,7 +340,7 @@ export async function duePlatformTasksPage(db:any,now:number,take=2,scan?:{condi
   // later runnable task forever. They must be parked before the next bounded scan.
   if(scan?.conditionsOnly){
     const rows=await fetchPage(scan.after,take);
-    const lastRow=rows.at(-1);
+    const lastRow=rows.length===take?rows.at(-1):undefined;
     return{jobs:toJobs(rows),nextCursor:lastRow?{createdAt:new Date(lastRow.createdAt).toISOString(),id:lastRow.id}:undefined};
   }
   const pageSize=Math.min(RUNNABLE_SCAN_PAGE_MAX,Math.max(RUNNABLE_SCAN_PAGE_MIN,take*2));
