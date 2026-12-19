@@ -49,8 +49,9 @@ describe('报表中心', () => {
     ]);
   });
   it('lists unfinished orders with overdue first, then due within seven days', () => {
-    const rows = buildOrderProgress(state([order('done', { state: '履约完成', due: '2026-01-01' }), order('draft', { governance: { status: 'draft' }, due: '2026-01-01' }), order('made', { progress: 100, state: '出运准备中', due: '2026-10-05' }), order('ok', { due: '2026-11-30' }), order('soon', { due: '2026-10-22' }), order('late', { due: '2026-10-10' }), order('none', { due: '' })]), '2026-10-15');
-    expect(rows.map(r => [r.id, r.status, r.lateDays])).toEqual([['made', 'overdue', 10], ['late', 'overdue', 5], ['soon', 'soon', 0], ['ok', 'ontrack', 0], ['none', 'nodue', 0]]);
+    const rows = buildOrderProgress(state([order('done', { state: '履约完成', due: '2026-01-01' }), order('draft', { governance: { status: 'draft' }, due: '2026-01-01' }), order('made', { progress: 100, state: '出运准备中', due: '2026-10-05' }), order('ok', { due: '2026-11-30' }), order('soon', { due: '2026-10-22' }), order('late', { due: '2026-10-10' }), order('none', { due: '' }), order('badcal', { due: '2026-02-30' }), order('badfmt', { due: 'not-a-date' })]), '2026-10-15');
+    expect(rows.map(r => [r.id, r.status, r.lateDays])).toEqual([['made', 'overdue', 10], ['late', 'overdue', 5], ['soon', 'soon', 0], ['ok', 'ontrack', 0], ['none', 'nodue', 0], ['badcal', 'nodue', 0], ['badfmt', 'nodue', 0]]);
+    for (const r of rows) expect(Number.isNaN(r.lateDays)).toBe(false);
   });
   it('computes contract-basis gross margin per order in the order currency without FX conversion', () => {
     const purchase = (id: string, orderId: string, o: Record<string, unknown> = {}) => ({ id, code: 'PO-' + id, orderId, state: 'approved', quantity: 10, price: 3.33, currency: 'USD', ...o });

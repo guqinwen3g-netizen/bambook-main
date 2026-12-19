@@ -26,6 +26,17 @@ import { View } from '../../../../../types';
 
 const money = (n: number) => new Intl.NumberFormat(interfaceLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n);
 const minor = (n: number) => mistMoneyMinor(n);
+const signedMinor = (n: number): bigint | null => {
+  if (!Number.isFinite(n)) return null;
+  const abs = Math.abs(n);
+  if (abs === 0) return BigInt(0);
+  try {
+    const cents = BigInt(mistMoneyMinor(abs));
+    return n < 0 ? -cents : cents;
+  } catch {
+    return null;
+  }
+};
 const days = (from: string, to: string) => Math.round((Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / 86400000);
 const businessDay = (at: string) => { try { return platformBusinessDate(at); } catch { return at.slice(0, 10); } };
 
@@ -211,10 +222,11 @@ const ORDER_FINISHED_STATE_SET = new Set(ORDER_FINISHED_STATES);
 export function buildOrderProgress(state: MistState, asOf: string): OrderProgressRow[] {
   // 交期逾期看订单是否履行完毕，不看生产进度：生产 100% 但尚未出运的订单过了交期同样逾期。口径与首页“履行中订单”一致。
   return state.orders.filter(o => o.governance?.status === 'approved' && !ORDER_FINISHED_STATE_SET.has(o.state)).map(o => {
-    const late = o.due ? days(o.due, asOf) : 0;
-    const status: OrderProgressRow['status'] = !o.due ? 'nodue' : late > 0 ? 'overdue' : late >= -7 ? 'soon' : 'ontrack';
-    return { id: o.id, code: o.code, customer: o.customer, due: o.due, progress: o.progress, state: o.state, tone: o.tone, status, lateDays: Math.max(0, late) };
-  }).sort((a, b) => ({ overdue: 0, soon: 1, ontrack: 2, nodue: 3 }[a.status] - { overdue: 0, soon: 1, ontrack: 2, nodue: 3 }[b.status]) || b.lateDays - a.lateDays || a.due.localeCompare(b.due));
+    const hasValidDue = !!o.due && isCalendarDay(o.due);
+    const late = hasValidDue && isCalendarDay(asOf) ? days(o.due, asOf) : 0;
+    const status: OrderProgressRow['status'] = !hasValidDue ? 'nodue' : !isCalendarDay(asOf) ? 'ontrack' : late > 0 ? 'overdue' : late >= -7 ? 'soon' : 'ontrack';
+    return { id: o.id, code: o.code, customer: o.customer, due: o.due, progress: o.progress, state: o.state, tone: o.tone, status, lateDays: hasValidDue ? Math.max(0, late) : 0 };
+  }).sort((a, b) => ({ overdue: 0, soon: 1, ontrack: 2, nodue: 3 }[a.status] - { overdue: 0, soon: 1, ontrack: 2, nodue: 3 }[b.status]) || b.lateDays - a.lateDays || (a.due || '').localeCompare(b.due || ''));
 }
 export const PROGRESS_STATUS = { overdue: { label: '已逾期', tone: 'bad' }, soon: { label: '7 天内到期', tone: 'warn' }, ontrack: { label: '正常', tone: 'ok' }, nodue: { label: '未填交期', tone: 'neutral' } } as const;
 
@@ -285,13 +297,15 @@ export function PlatformReportsPage() {
   const { cnyOk, cnyTotals } = React.useMemo(() => {
     const ok = cny.filter(r => r.status === 'ok');
     const sum = (pick: (r: OrderMarginCnyRow) => number | null): number | null => {
-      let total = 0;
+      let total = BigInt(0);
       for (const r of ok) {
         const v = pick(r);
-        if (v === null || !Number.isFinite(v)) return null;
-        total += minor(v);
+        if (v === null) return null;
+        const cents = signedMinor(v);
+        if (cents === null) return null;
+        total += cents;
       }
-      return total / 100;
+      return Number(total) / 100;
     };
     return {
       cnyOk: ok,
@@ -307,11 +321,25 @@ export function PlatformReportsPage() {
   const marginTotals = React.useMemo(
     () => [...new Set(margin.map(r => r.currency))].map(c => {
       const rows = margin.filter(r => r.currency === c && r.status === 'ok');
-      const revValid = rows.every(r => Number.isFinite(r.revenue));
-      const marginValid = rows.every(r => r.margin !== null && Number.isFinite(r.margin));
-      const rev = revValid ? rows.reduce((t, r) => t + minor(r.revenue), 0) : null;
-      const m = marginValid ? rows.reduce((t, r) => t + minor(r.margin!), 0) : null;
-      return { currency: c, revenue: rev !== null ? rev / 100 : null, margin: m !== null ? m / 100 : null, rate: rev && m !== null ? m / rev : null, orders: rows.length };
+      let rev: bigint | null = BigInt(0);
+      let m: bigint | null = BigInt(0);
+      for (const r of rows) {
+        const rc = signedMinor(r.revenue);
+        if (rc === null) { rev = null; break; }
+        rev += rc;
+      }
+      for (const r of rows) {
+        const mc = r.margin === null ? null : signedMinor(r.margin);
+        if (mc === null) { m = null; break; }
+        m += mc;
+      }
+      return {
+        currency: c,
+        revenue: rev !== null ? Number(rev) / 100 : null,
+        margin: m !== null ? Number(m) / 100 : null,
+        rate: rev !== null && rev !== BigInt(0) && m !== null ? Number(m) / Number(rev) : null,
+        orders: rows.length,
+      };
     }),
     [margin],
   );
@@ -327,7 +355,7 @@ export function PlatformReportsPage() {
     if (!state) return 0;
     let count = 0;
     for (const o of state.orders) {
-      if (o.governance?.status === 'approved' && !ORDER_FINISHED_STATE_SET.has(o.state) && o.due && days(o.due, asOf) > 0) count++;
+      if (o.governance?.status === 'approved' && !ORDER_FINISHED_STATE_SET.has(o.state) && o.due && isCalendarDay(o.due) && isCalendarDay(asOf) && days(o.due, asOf) > 0) count++;
     }
     return count;
   }, [state, asOf]);

@@ -90,3 +90,28 @@ it('corresponds factory money to the selected existing bank receipt using the de
  const {openEditor,command}=await mount(claimFor({coordination:{notices:[],verifications:[],recoveries:[recovery]}}),{write:false,qc:false,finance:true,approve:false});await act(async()=>button('对应到账')!.click());const spec=openEditor.mock.calls[0][0];expect(spec.fields.find((f:any)=>f.key==='receiptId').options).toEqual(expect.arrayContaining([expect.objectContaining({value:'bank-proof'})]));
  await spec.submit({receiptId:'bank-proof',amount:40,payerBasis:''});expect(command).toHaveBeenCalledWith({type:'platform.claim.recovery.receipt.allocate',payload:{id:'r-cash',receiptId:'bank-proof',amount:40}});
 });
+
+it('W81: passes the clicked recovery to onPayables, avoids undefined===undefined withdraw, and uses integer cents for switchToPayment', async () => {
+  const cur = state.invoices[0].currency;
+  const supA = state.market.suppliers[0], supB = state.market.suppliers[1] ?? { ...supA, id: 'sup-b', name: 'Factory B' };
+  state.payables.bills.push(
+    { id: 'bill-a', code: 'PB-A', supplierId: supA.id, supplier: supA.name, currency: cur, amount: 200, open: 200, paid: 0, state: 'open', due: '2026-12-01', lines: [], createdAt: '2026-10-01' } as any,
+    { id: 'bill-b', code: 'PB-B', supplierId: supB.id, supplier: supB.name, currency: cur, amount: 300, open: 300, paid: 0, state: 'open', due: '2026-12-01', lines: [], createdAt: '2026-10-01' } as any,
+  );
+  const recA = { id: 'r-a', supplierId: supA.id, supplierName: supA.name, currency: cur, requested: 50, agreed: 50, method: 'deduction' as const, state: 'Agreed' as const, basis: 'A', createdAt: '', createdBy: 'u', createdById: 'u1', events: [] };
+  const recB = { id: 'r-b', supplierId: supB.id, supplierName: supB.name, currency: cur, requested: 60, agreed: 60, method: 'deduction' as const, state: 'Agreed' as const, basis: 'B', createdAt: '', createdBy: 'u', createdById: 'u2', events: [] };
+  const recUnknown = { id: 'r-u', supplierId: supA.id, supplierName: supA.name, currency: cur, requested: 10, state: 'Negotiating' as const, basis: 'U', createdAt: '', createdBy: 'u', events: [] };
+  const recExact = { id: 'r-exact', supplierId: supA.id, supplierName: supA.name, currency: cur, requested: 0.3, agreed: 0.3, method: 'deduction' as const, state: 'Agreed' as const, basis: 'Exact', createdAt: '', createdBy: 'u', createdById: 'u1', events: [], settlements: [{ id: 's1', amount: 0.1, currency: cur, date: '2026-10-01', reference: 'ref1', by: 'f' }, { id: 's2', amount: 0.2, currency: cur, date: '2026-10-01', reference: 'ref2', by: 'f' }] };
+  const onPayables = vi.fn();
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+  await act(async () => root!.render(<ClaimCoordinationPanel claim={claimFor({ coordination: { notices: [], verifications: [], recoveries: [recA, recB, recUnknown, recExact] } })} state={state} actorId={undefined} busy={false} can={{ write: true, qc: false, finance: true, approve: false }} command={vi.fn(async () => ({}))} openEditor={vi.fn()} onPayables={onPayables} />));
+  const payButtons = [...host.querySelectorAll('button')].filter(b => b.textContent?.trim() === '去应付扣款') as HTMLButtonElement[];
+  expect(payButtons.length).toBeGreaterThanOrEqual(2);
+  await act(async () => payButtons[1].click());
+  expect(onPayables).toHaveBeenCalledWith(expect.objectContaining({ id: 'r-b', supplierId: supB.id }));
+  // undefined actorId must NOT match undefined createdById
+  expect(button('撤回')).toBeUndefined();
+  // 0.3 - 0.1 - 0.2 === 0 in integer cents => 2 switch buttons (recA, recB), NOT recExact
+  const switchButtons = [...host.querySelectorAll('button')].filter(b => b.textContent?.trim() === '改为工厂付款');
+  expect(switchButtons.length).toBe(2);
+});

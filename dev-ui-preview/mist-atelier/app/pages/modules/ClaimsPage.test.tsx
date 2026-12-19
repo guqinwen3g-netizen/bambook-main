@@ -347,4 +347,33 @@ describe('ClaimsPage credit apply & refund alignment', () => {
       localStorage.removeItem('bambook.device.locale');
     }
   });
+
+  it('W81: locks claim write actions under pendingCreate, avoids undefined reviewer match, and exposes disabledReason title on rowActions', async () => {
+    const claim = bridge.current.state.platform.claims.find((c: any) => c.id === claimId)!;
+    claim.dispositions.push({ id: 'd-pending-undef', kind: 'Allowance', amount: 10, quantity: 0, unit: '', returnDisposition: '', basis: 'test', fileIds: [], state: 'pending' });
+    claim.dispositions.push({ id: 'd-draft', kind: 'Allowance', amount: 5, quantity: 0, unit: '', returnDisposition: '', basis: 'draft', fileIds: [], state: 'Draft' });
+    const prevActor = bridge.actor;
+    bridge.actor = '';
+    bridge.current.pendingCreate = { id: 'pc-1' };
+    try {
+      await mount(claimId);
+      // Empty user id must not match undefined reviewerId
+      expect(queryByRole(host, 'button', { name: '记录审批决定' })).toBeNull();
+      // pendingCreate must lock write buttons
+      const submitBtn = getByRole(host, 'button', { name: '提交审批' }) as HTMLButtonElement;
+      expect(submitBtn.disabled).toBe(true);
+      const editBtn = getByRole(host, 'button', { name: '编辑草稿' }) as HTMLButtonElement;
+      expect(editBtn.disabled).toBe(true);
+      // rowActions disabledReason title
+      bridge.current.pendingCreate = null;
+      claim.state = 'Closed';
+      await act(async () => publish());
+      const addDispBtn = getByRole(host, 'button', { name: '新增处置' }) as HTMLButtonElement;
+      expect(addDispBtn.disabled).toBe(true);
+      expect(addDispBtn.title).toContain('案件已结束');
+    } finally {
+      bridge.actor = prevActor;
+      bridge.current.pendingCreate = null;
+    }
+  });
 });
