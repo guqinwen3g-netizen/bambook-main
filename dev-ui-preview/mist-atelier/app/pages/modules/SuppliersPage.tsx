@@ -110,6 +110,7 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
   const [page, setPage] = React.useState(1);
   React.useEffect(() => { setPage(1); }, [statusFilter, typeFilter, gradeFilter, countryFilter, flagFilter, query, session.sessionKey, workspace?.id]);
   const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+  React.useEffect(() => { if (page > pages) setPage(pages); }, [page, pages]);
   const currentPage = Math.min(page, pages);
   const pagedRows = React.useMemo(() => rows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE), [rows, currentPage]);
   // P6：档案 / 认证 / 联系人需 suppliers:write（业务员即有）；评级与暂停 / 停用 / 恢复需 suppliers:admin。服务端同样校验。

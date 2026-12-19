@@ -834,6 +834,7 @@ function shipmentDocIssueBlocker(root: MistState, d: FulfillmentDocument): strin
 }
 
 const STAGE_ORDER: Record<Stage, number> = { returned: 0, business: 1, intake: 2, logistics: 3, departure: 4, departed: 5, cancelled: 6 };
+const PAGE_SIZE = 20;
 type ShipmentDerived = {
   stage: Stage;
   domestic: boolean;
@@ -1195,9 +1196,10 @@ export function ShipmentsPage() {
   const selected = picked ? scopedData.scopedById.get(picked) : undefined;
   const [page, setPage] = React.useState(1);
   React.useEffect(() => { setPage(1); }, [filterScopeKey, domain, sectionTab, stageFilter, flagFilter, customerFilter, factoryFilter, query, route.section]);
-  const pages = Math.max(1, Math.ceil(rows.length / 20));
+  const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+  React.useEffect(() => { if (page > pages) setPage(pages); }, [page, pages]);
   const currentPage = Math.min(page, pages);
-  const pagedRows = React.useMemo(() => rows.slice((currentPage - 1) * 20, currentPage * 20), [rows, currentPage]);
+  const pagedRows = React.useMemo(() => rows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE), [rows, currentPage]);
   // 新建出运时就地补登合同收货条款，登记后回到同一来源继续。
   if (editor.spec) return editor.view;
 

@@ -40,6 +40,7 @@ const DOMAIN_LABEL: Record<Domain, string> = { fabric: '面料业务', garment: 
 const MOVE_LABEL: Record<string, string> = { receive: '实际入库', issue: '出库', return: '按原出库退回', move: '移位', lock: '隔离锁定', unlock: '批准解锁', scrap: '报废出库', reject: '转为拒收', adjust: '盘点调整', transferOut: '调拨出仓', transferIn: '调拨到仓', reserve: '预留', release: '释放预留', reverse: '冲回入库' };
 /** Lots older than this with goods still available are flagged as slow-moving. */
 const SLOW_DAYS = 90;
+const PAGE_SIZE = 20;
 const sourceKindOf = (stock: FulfillmentStock): Exclude<SourceFilter, 'all'> => stock.sourceKind === 'claimReturn' ? 'claimReturn' : stock.sourceKind === 'other' ? 'other' : 'purchase';
 const confirmField = (label: string) => field('confirm', label, 'checkbox', false);
 const confirmed = (v: Record<string, unknown>): true => { if (v.confirm !== true) throw new Error('请勾选确认'); return true; };
@@ -415,10 +416,11 @@ export function InventoryPage() {
   }, [state, hasClaim, sourceMode, domain, route.section, warehouseFilter, inventoryIndex]);
   const selected = rows.find(stock => stock.id === picked) || (picked ? scoped.find(stock => stock.id === picked) : undefined);
   const [page, setPage] = React.useState(1);
-  React.useEffect(() => { setPage(1); }, [domain, stateFilter, sourceFilter, warehouseFilter, query, route.section, receipt?.id, session.sessionKey]);
-  const pages = Math.max(1, Math.ceil(rows.length / 20));
+  React.useEffect(() => { setPage(1); }, [domain, stateFilter, sourceFilter, warehouseFilter, query, route.section, receipt?.id, session.sessionKey, workspace?.id]);
+  const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+  React.useEffect(() => { if (page > pages) setPage(pages); }, [page, pages]);
   const currentPage = Math.min(page, pages);
-  const pagedRows = React.useMemo(() => rows.slice((currentPage - 1) * 20, currentPage * 20), [rows, currentPage]);
+  const pagedRows = React.useMemo(() => rows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE), [rows, currentPage]);
   const locked = !state || saving || !!pending;
   const canCost = session.hasPermission('procurement:read');
 

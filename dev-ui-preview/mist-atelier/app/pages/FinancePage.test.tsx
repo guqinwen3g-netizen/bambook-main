@@ -790,8 +790,12 @@ it('W103: paginates receipts, payments and invoices at 20 rows per page and rese
   expect(getAllByRole(receiptTable(), 'row').slice(1)).toHaveLength(3);
   expect(receiptTable().textContent).toContain('REF-23');
   expect(receiptTable().textContent).toContain('2 / 2');
+  const pendingCard = [...host.querySelectorAll<HTMLElement>('.mist-sumbar > div')].find(el => el.textContent?.includes('待核销到账'));
+  expect(pendingCard?.textContent).toContain('23 笔流水');
+  const unclaimedCard = [...host.querySelectorAll<HTMLElement>('.mist-sumbar > div')].find(el => el.textContent?.includes('未认领'));
+  expect(unclaimedCard?.textContent).toContain('23');
 
-  // 搜索筛选重置回第 1 页，仅匹配 1 条时隐藏分页器
+  // 搜索筛选重置回第 1 页，仅匹配 1 条时隐藏分页器；清空搜索恢复 >20 条后页码必须仍是 1 / 2
   const receiptSearch = host.querySelector<HTMLInputElement>('input[placeholder*="流水号"]')!;
   act(() => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(receiptSearch, 'SpecialPayer');
@@ -799,6 +803,12 @@ it('W103: paginates receipts, payments and invoices at 20 rows per page and rese
   });
   expect(getAllByRole(receiptTable(), 'row').slice(1)).toHaveLength(1);
   expect(queryByRole(receiptTable(), 'button', { name: '下一页' })).toBeNull();
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(receiptSearch, '');
+    receiptSearch.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(getAllByRole(receiptTable(), 'row').slice(1)).toHaveLength(20);
+  expect(receiptTable().textContent).toContain('1 / 2');
 
   // 切回付款凭证 Tab，page 已重置回 1 并显示 20 条
   await act(async () => getByRole(host, 'tab', { name: /付款凭证/ }).click());

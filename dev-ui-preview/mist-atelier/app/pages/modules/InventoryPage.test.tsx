@@ -698,9 +698,12 @@ it('W103: paginates inventory batch list at 20 rows per page and resets to page 
   expect(table().textContent).toContain('批次-024');
   expect(table().textContent).toContain('2 / 2');
 
-  // 搜索筛选重置回第 1 页并隐藏分页器
+  // 搜索筛选重置回第 1 页并隐藏分页器；清空搜索恢复 >20 条后页码必须仍是 1 / 2
   const search = host.querySelector<HTMLInputElement>('input[placeholder*="批号"]')!;
   typeInto(search, 'LOT-024');
   expect(getAllByRole(table(), 'row').slice(1)).toHaveLength(1);
   expect(queryByRole(table(), 'button', { name: '下一页' })).toBeNull();
+  typeInto(search, '');
+  expect(getAllByRole(table(), 'row').slice(1)).toHaveLength(20);
+  expect(table().textContent).toContain('1 / 2');
 });

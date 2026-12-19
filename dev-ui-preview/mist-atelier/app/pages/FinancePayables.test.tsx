@@ -1597,7 +1597,7 @@ it('W103: paginates payable bills at 20 rows per page, keeps page when opening d
   expect(table().textContent).toContain('2 / 2');
   expect(host.querySelector('[data-payable-bill="b-pg-24"]')).toBeTruthy();
 
-  // 搜索筛选重置回第 1 页并隐藏分页器
+  // 搜索筛选重置回第 1 页并隐藏分页器；清空搜索恢复 >20 条后页码必须仍是 1 / 2
   const search = host.querySelector<HTMLInputElement>('input[placeholder*="发票号"]')!;
   act(() => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'INV-PG-SPECIAL');
@@ -1605,4 +1605,10 @@ it('W103: paginates payable bills at 20 rows per page, keeps page when opening d
   });
   expect(getAllByRole(table(), 'row').slice(1)).toHaveLength(1);
   expect(queryByRole(table(), 'button', { name: '下一页' })).toBeNull();
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, '');
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(getAllByRole(table(), 'row').slice(1)).toHaveLength(20);
+  expect(table().textContent).toContain('1 / 2');
 });

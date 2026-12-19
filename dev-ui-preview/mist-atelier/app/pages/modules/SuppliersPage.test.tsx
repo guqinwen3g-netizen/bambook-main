@@ -790,7 +790,7 @@ describe('W67-Fix-A: DetailBlock hierarchy, bare attachments/history & Suppliers
     expect(table().textContent).toContain('分页供应商-023');
     expect(table().textContent).toContain('2 / 2');
 
-    // 搜索筛选重置回第 1 页并隐藏分页器
+    // 搜索筛选重置回第 1 页并隐藏分页器；清空搜索恢复 >20 条后页码必须仍是 1 / 2
     const search = host.querySelector<HTMLInputElement>('.mist-search input')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'SP-023');
@@ -798,5 +798,11 @@ describe('W67-Fix-A: DetailBlock hierarchy, bare attachments/history & Suppliers
     });
     expect([...table().querySelectorAll('[role="row"][tabindex]')]).toHaveLength(1);
     expect(queryByRole(table(), 'button', { name: '下一页' })).toBeNull();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, '');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect([...table().querySelectorAll('[role="row"][tabindex]')]).toHaveLength(20);
+    expect(table().textContent).toContain('1 / 2');
   });
 });
