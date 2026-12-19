@@ -629,3 +629,38 @@ it('W115: displays supervision requester and note inside the task status dialog 
     else localStorage.setItem('bambook.device.locale', prevLocale);
   }
 });
+
+it('W115: omits dangling labels, avoids leaking byId, trims values and deduplicates matching task.note in task status dialog', async () => {
+  const key = businessToday();
+  const state = createMistState(ctx(), 'empty');
+  state.tasks = [
+    { id: 'sup-no-nudge', title: '督办：无详情', due: key, done: false, kind: 'supervision', target: { view: 'orders/detail', id: 'ord-1' }, assigneeIds: ['owner'] } as any,
+    { id: 'sup-byid-only', title: '督办：仅编号', due: key, done: false, kind: 'supervision', target: { view: 'orders/detail', id: 'ord-2' }, assigneeIds: ['owner'], nudge: { byId: 'secret-mgr-id', by: '   ', note: '  \n ' } } as any,
+    { id: 'sup-dup-note', title: '督办：重复备注', due: key, done: false, kind: 'supervision', note: '保持一致的备注', target: { view: 'orders/detail', id: 'ord-3' }, assigneeIds: ['owner'], nudge: { byId: 'mgr-2', by: '  林涛  ', note: '  保持一致的备注  ' } } as any,
+  ];
+  seam.value.state = state;
+  render();
+  await click(button('管理任务'));
+  const dialog = host.querySelector('[role="dialog"]')!;
+  const select = dialog.querySelector('select')!;
+  const pick = async (id: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(select, id);
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  const kvLabels = () => [...dialog.querySelectorAll('.mist-kv dt, .mist-kv-k')].map(el => el.textContent?.trim() ?? '');
+
+  await pick('sup-no-nudge');
+  expect(kvLabels()).toEqual(['期限']);
+  expect(dialog.textContent).not.toContain('undefined');
+
+  await pick('sup-byid-only');
+  expect(kvLabels()).toEqual(['期限']);
+  expect(dialog.textContent).not.toContain('secret-mgr-id');
+  expect(dialog.textContent).not.toContain('undefined');
+
+  await pick('sup-dup-note');
+  expect(kvLabels()).toEqual(['期限', '发起人', '备注']);
+  expect(kvLabels()).not.toContain('说明');
+  expect(dialog.textContent).toContain('林涛');
+  expect(dialog.textContent).toContain('保持一致的备注');
+});

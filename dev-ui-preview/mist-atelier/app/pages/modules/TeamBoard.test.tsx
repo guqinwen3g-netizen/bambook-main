@@ -157,6 +157,9 @@ it('shows clear phrase instead of isolated zero or punctuation on weekly stat ca
     expect(text).not.toContain('本周');
     expect(text.length).toBeGreaterThan(1);
   }
+  const histHeader=host.querySelector('[data-team-weekly] .mist-card-h')?.textContent?.trim()??'';
+  expect(histHeader).toContain('团队周报');
+  expect(histHeader).not.toContain('本周');
   await ensureEnglishCatalogue();
   act(()=>setInterfaceLanguage('en-US'));
   try{
@@ -166,6 +169,9 @@ it('shows clear phrase instead of isolated zero or punctuation on weekly stat ca
     expect(enFoots[1]).toBe('No records yet');
     expect(enFoots[0]).not.toMatch(/[\u4e00-\u9fff]/);
     expect(enFoots[1]).not.toMatch(/[\u4e00-\u9fff]/);
+    const enHistHeader=host.querySelector('[data-team-weekly] .mist-card-h')?.textContent?.trim()??'';
+    expect(enHistHeader).toContain('Team Weekly Report');
+    expect(enHistHeader).not.toContain('This Week');
   }finally{
     act(()=>setInterfaceLanguage('zh-CN'));
   }
@@ -175,6 +181,7 @@ it('shows clear phrase instead of isolated zero or punctuation on weekly stat ca
   const currentFoots=[...host.querySelectorAll('[data-team-weekly] .mist-stat-foot')].map(el=>el.textContent?.trim()??'');
   expect(currentFoots[0]).toBe('本周没有新单');
   expect(currentFoots[1]).toBe('本周暂无出运');
+  expect(host.querySelector('[data-team-weekly] .mist-card-h')?.textContent).toContain('成员本周');
 });
 
 it('W95 S6/S10: resets drawer and weekly selection on workspace/viewer switch without clearing on cold start, and translates stat foots in en-US',async()=>{
@@ -365,10 +372,25 @@ it('W115: clears nudge dialog validation error banner as soon as user edits inpu
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(titleInput,value);
     titleInput.dispatchEvent(new Event('input',{bubbles:true}));
   });
-  await setTitle('');
+  await setTitle('   ');
   await click(getByRole(dialog,'button',{name:'发出督办'}));
   expect(dialog.querySelector('.mist-banner[data-tone="bad"]')?.textContent).toContain('请填写督办事项');
   await setTitle('核对订单 SO-G-2026-018 交期并回复');
+  expect(dialog.querySelector('.mist-banner[data-tone="bad"]')).toBeNull();
+  expect(run).not.toHaveBeenCalled();
+
+  // Cleared due date is also rejected client-side and clears banner when refilled
+  const dueInput=dialog.querySelector('input[type="date"]') as HTMLInputElement;
+  expect(dueInput).not.toBeNull();
+  const savedDue=dueInput.value;
+  const setDue=async(value:string)=>act(async()=>{
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(dueInput,value);
+    dueInput.dispatchEvent(new Event('input',{bubbles:true}));
+  });
+  await setDue('');
+  await click(getByRole(dialog,'button',{name:'发出督办'}));
+  expect(dialog.querySelector('.mist-banner[data-tone="bad"]')?.textContent).toContain('请填写完成期限');
+  await setDue(savedDue);
   expect(dialog.querySelector('.mist-banner[data-tone="bad"]')).toBeNull();
   expect(run).not.toHaveBeenCalled();
 

@@ -138,7 +138,7 @@
 .mist-root:has(> .mist-ai-capsule):not(:has(> .mist-palette, > .mist-drawer)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 0px) + 76px); }
 .mist-root:has(.mist-form-dock:not(:empty)):has(> .mist-ai-capsule):not(:has(> .mist-palette, > .mist-drawer)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 76px) + 76px); }
 @media (min-width: 1081px) {
-  .mist-root:has(> .mist-drawer):not(:has(> .mist-drawer[data-size="lg"])):has(> .mist-ai-capsule):not(:has(> .mist-palette)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 0px) + 76px); }
+  .mist-root:has(> .mist-drawer):not(:has(> .mist-drawer[data-size="lg"], > .mist-drawer[data-size="xl"])):has(> .mist-ai-capsule):not(:has(> .mist-palette)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 0px) + 76px); }
 }
 @media (min-width: 1241px) {
   .mist-root:has(> .mist-drawer[data-size="lg"]):has(> .mist-ai-capsule):not(:has(> .mist-palette)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 0px) + 76px); }

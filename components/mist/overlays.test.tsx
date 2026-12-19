@@ -684,11 +684,20 @@ it('W91: lifts .mist-shell-notices clear of visible .mist-ai-capsule (>=12px gap
 
   // Must NOT exclude .mist-dialog (which keeps capsule visible and raises shell-notices z-index to 42 > 41)
   expect(patternsCss).not.toContain('.mist-root:has(> .mist-ai-capsule):not(:has(> .mist-drawer, > .mist-dialog)) .mist-shell-notices');
-  // Scoped desktop drawer breakpoints (md >=1081px, lg >=1241px) must lift shell-notices without stretching <=1080/<=1240 top-docked notices
+  // Scoped desktop drawer breakpoints (md >=1081px, lg >=1241px, xl >=1441px) must lift shell-notices without stretching narrower top-docked notices
   const min1081 = extractMediaBlocks(patternsCss, '(min-width: 1081px)');
   const min1241 = extractMediaBlocks(patternsCss, '(min-width: 1241px)');
-  expect(min1081).toContain('.mist-root:has(> .mist-drawer):not(:has(> .mist-drawer[data-size="lg"])):has(> .mist-ai-capsule):not(:has(> .mist-palette)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 0px) + 76px); }');
+  const min1441 = extractMediaBlocks(patternsCss, '(min-width: 1441px)');
+  const max1440 = extractMediaBlocks(patternsCss, '(max-width: 1440px)');
+  const tablet1020 = extractMediaBlocks(patternsCss, '(max-width: 1020px) and (min-width: 761px)');
+  expect(min1081).toContain('.mist-root:has(> .mist-drawer):not(:has(> .mist-drawer[data-size="lg"], > .mist-drawer[data-size="xl"])):has(> .mist-ai-capsule):not(:has(> .mist-palette)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 0px) + 76px); }');
   expect(min1241).toContain('.mist-root:has(> .mist-drawer[data-size="lg"]):has(> .mist-ai-capsule):not(:has(> .mist-palette)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 0px) + 76px); }');
+  expect(max1440).toContain('.mist-root:has(> .mist-drawer[data-size="xl"]) .mist-shell-notices { right: 24px; bottom: auto; top: 20px; }');
+  expect(min1441).toContain('.mist-root:has(> .mist-drawer[data-size="xl"]):has(> .mist-ai-capsule):not(:has(> .mist-palette)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 0px) + 76px); }');
+  expect(tablet1020).toContain('.mist-root:has(> .mist-drawer[data-size="xl"]) .mist-ai-capsule { right: 20px; bottom: 84px; }');
+  expect(tablet1020).toContain('.mist-root:has(> .mist-drawer[data-size="xl"]):has(> .mist-ai-capsule):not(:has(> .mist-palette)) > .mist-toast-region > .mist-toast { bottom: calc(140px + env(safe-area-inset-bottom)); }');
+  expect(patternsCss).toContain('.mist-root:has(> .mist-drawer[data-size="xl"]) .mist-shell-notices { right: 794px; }');
+  expect(patternsCss).toContain('.mist-root:has(> .mist-drawer[data-size="xl"]) .mist-ai-capsule { right: 794px; }');
   // Scoped mobile (<=760px) normal/dialog & form-dock states keep shell-notices >=12px above mobile capsule (12px + 40px = 52px)
   const mobile760 = extractMediaBlocks(patternsCss, '(max-width: 760px)');
   expect(mobile760).toContain('.mist-root:has(> .mist-ai-capsule):not(:has(> .mist-palette, > .mist-drawer)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 0px) + 68px + env(safe-area-inset-bottom)); }');

@@ -233,7 +233,7 @@ export function TeamWeekly({ state, members, viewer, group, today, initialWeek, 
       <StatCard icon={BellRing} label={uiText("督办 完成 / 发出")} value={`${t.nudgesDone} / ${t.nudgesIn}`} unit={uiText("条")} foot={ui`逾期未完成 ${t.nudgesOpenLate} 条`} />
     </StatGrid>
     <section className="mist-section"><Card>
-      <CardHeader title={uiText("成员本周")} sub={ui`新单按建单日、出运按离港日、回款按到账日（已核销到该成员订单的发票）；${uiText(archived ? '“当前”两列是存档时的状态。' : '“当前”两列是此刻的状态，不是当周历史值。')}`} />
+      <CardHeader title={uiText(ended ? '团队周报' : '成员本周')} sub={ui`新单按建单日、出运按离港日、回款按到账日（已核销到该成员订单的发票）；${uiText(archived ? '“当前”两列是存档时的状态。' : '“当前”两列是此刻的状态，不是当周历史值。')}`} />
       <DataTable ariaLabel={uiText("团队周报")} rows={report.rows} rowKey={r => r.id} columns={columns} minWidth={1104} empty={<EmptyState icon={Users} title={uiText("范围内没有成员")} compact />} />
     </Card></section>
   </div>;
