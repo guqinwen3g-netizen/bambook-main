@@ -4,7 +4,7 @@ import { uiText, ui } from '../../../../../services/interfaceLanguage';
 /** 采购管理 · 询价比价：按订单条目向多家供应商询价，逐家登记报价或谢绝，按折人民币单价比价并定标；定标生成采购草稿，仍走采购审批。 */
 import React from 'react';
 import { Award, Ban, Download, MessageSquareQuote, Plus, Scale, SearchX, Send, UserPlus, XCircle } from 'lucide-react';
-import { Banner, Button, Card, CardHeader, DataTable, EmptyState, Facts, Mono, Pill, TextLink, type Column, type Tone } from '../../../../../components/mist';
+import { Banner, Button, Card, CardHeader, DataTable, EmptyState, Facts, Mono, Pagination, Pill, TextLink, type Column, type Tone } from '../../../../../components/mist';
 import type { MistCommand, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { fulfillmentSourceLabel, type FulfillmentPurchase } from '../../../../../server/src/shared/mistFulfillment';
 import { RFQ_STATE_LABEL, readRfqs, rfqAwardFlags, rfqComparison, rfqCurrentQuotes, type MistRfq, type RfqComparisonRow } from '../../../../../server/src/shared/mistSourcing';
@@ -12,7 +12,7 @@ import { productionSupplierUnavailableReason } from '../../../../../server/src/s
 import { developmentDomain } from '../../../../../server/src/shared/mistDevelopmentDomain';
 import { downloadModuleXlsx, moduleFileIds, type ModuleEditorSpec } from './ModuleWorkbench';
 import { setComposeIntent } from '../../runtime/composeIntent';
-import { useMistSession } from '../../runtime/auth';
+import { useMistSession, useOptionalMistSession } from '../../runtime/auth';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useNav } from '../../nav';
 import { choiceField, emptyOption, Events, field, parseSource, sourceOptions, text, today, RecordFiles } from './fulfillmentKit';
@@ -22,6 +22,23 @@ import { CURRENCIES, SUPPLIER_PAYMENT_TERMS, UNITS } from '../../runtime/tradeOp
 import { platformBusinessDate } from '../../../../../server/src/shared/mistPlatform';
 
 const STATE_TONE: Record<MistRfq['state'], Tone> = { open: 'accent', awarded: 'ok', cancelled: 'neutral' };
+const PAGE_SIZE = 20;
+function useTablePagination(rowCount: number, pageFilterKey: string) {
+  const [page, setPage] = React.useState(1);
+  const pages = Math.max(1, Math.ceil(rowCount / PAGE_SIZE));
+  const prevKeyRef = React.useRef(pageFilterKey);
+  const currentPage = prevKeyRef.current !== pageFilterKey ? 1 : Math.min(page, pages);
+  React.useEffect(() => {
+    if (prevKeyRef.current !== pageFilterKey) {
+      prevKeyRef.current = pageFilterKey;
+      setPage(1);
+    } else if (page > pages) {
+      setPage(pages);
+    }
+  }, [pageFilterKey, page, pages]);
+  const start = (currentPage - 1) * PAGE_SIZE;
+  return { currentPage, pages, setPage, start, end: start + PAGE_SIZE };
+}
 
 const num = (v: Record<string, unknown>, key: string) => String(v[key] ?? '').trim();
 const price = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
@@ -48,6 +65,8 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
   open: (spec: ModuleEditorSpec) => void; run: (command: MistCommand) => Promise<unknown>; onPurchase: (id: string) => void; onSupplier: (id: string) => void; onClearFilter?: () => void;
 }) {
   const {route,go}=useNav();
+  const session = useOptionalMistSession();
+  const ws = useMistWorkspace();
   const [picked, setPicked] = React.useState<string | null>(selectedId||null), [drawer, setDrawer] = React.useState(!!selectedId);
   React.useEffect(()=>{if(selectedId){setPicked(selectedId);setDrawer(true);}else{setPicked(null);setDrawer(false);}},[selectedId]);
   const selectRfq=(r:MistRfq)=>{setPicked(r.id);setDrawer(true);const{view:_view,id:_id,detail:_detail,...target}=route;go('procurement',r.id,{...target,section:'rfq'},{keepScroll:true});};
@@ -58,6 +77,8 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
   const label = (r: MistRfq) => state ? rfqSourceLabel(state,r) : '';
   const devOptions = (state?.devs || []).filter(d => !d.closure && developmentDomain(d.values) === domain).map(d => ({ value: 'dev:' + d.id, label: `开发 ${d.code} · ${d.name}` }));
   const rows = rfqLedgerRows(state,domain,needle,sourceLineId);
+  const pageFilterKey = `${session?.sessionKey ?? session?.user?.id ?? ''}\0${ws?.workspace?.id ?? ''}\0${domain}\0${sourceLineId ?? ''}\0${needle}`;
+  const pagination = useTablePagination(rows.length, pageFilterKey);
   const selected = rows.find(r => r.id === (selectedId||picked)) || all.find(r => r.id === (selectedId||picked));
   const available = (state?.market.suppliers || []).filter(s => !productionSupplierUnavailableReason(s, day));
   const preset = presetSupplierId ? state?.market.suppliers.find(s => s.id === presetSupplierId) : undefined;
@@ -127,8 +148,9 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
     <ListDetail drawerOpen={(drawer||!!selectedId) && !!selected} onDrawerClose={closeRfq} drawerTitle={selected ? `${selected.code} · ${selected.description}` : '询价详情'} drawerSub={selected ? RFQ_STATE_LABEL[selected.state] : undefined}
       list={<Card>
         <CardHeader title={ui`询价比价 · ${all.length}`} tools={can ? <Button variant="primary" icon={Plus} disabled={locked || !!blockedSource} title={uiText(blockedSource || undefined)} onClick={() => open(createSpec())}>{uiText("发起询价")}</Button> : undefined} />
-        <DataTable ariaLabel={uiText("询价单列表")} loading={loading} rows={rows} rowKey={r => r.id} selectedKey={selected?.id} density="comfy" onRowClick={selectRfq} columns={columns}
-          empty={needle && all.length ? <EmptyState icon={SearchX} title={uiText("没有符合条件的询价单")} description={uiText("换个关键词试试。")} action={onClearFilter ? <Button onClick={onClearFilter}>{uiText("清除筛选")}</Button> : undefined} /> : <EmptyState icon={Scale} title={ui`还没有${domain === 'fabric' ? '面料' : '成衣'}询价`} />} />
+        <DataTable ariaLabel={uiText("询价单列表")} loading={loading} rows={rows.slice(pagination.start, pagination.end)} rowKey={r => r.id} selectedKey={selected?.id} density="comfy" onRowClick={selectRfq} columns={columns}
+          empty={needle && all.length ? <EmptyState icon={SearchX} title={uiText("没有符合条件的询价单")} description={uiText("换个关键词试试。")} action={onClearFilter ? <Button onClick={onClearFilter}>{uiText("清除筛选")}</Button> : undefined} /> : <EmptyState icon={Scale} title={ui`还没有${domain === 'fabric' ? '面料' : '成衣'}询价`} />}
+          footer={pagination.pages > 1 ? <Pagination page={pagination.currentPage} pages={pagination.pages} onChange={pagination.setPage} /> : undefined} />
       </Card>}
       detail={detail} />
   </>;

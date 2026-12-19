@@ -1,7 +1,7 @@
 /** ord19 / ord18：客户索样申请。业务员提单，样品间据单从库存寄出，收费的申请寄出后开具样品费发票交财务确认。 */
 import React from 'react';
 import { Ban, Pencil, Plus, Receipt, Send } from 'lucide-react';
-import { Button, Card, DataTable, EmptyState, Facts, Mono, ObjectCell, Pill, SearchField, Timeline, Toolbar, Pipeline, type Column } from '../../../../../components/mist';
+import { Button, Card, DataTable, EmptyState, Facts, Mono, ObjectCell, Pagination, Pill, SearchField, sortTableRows, Timeline, Toolbar, Pipeline, type Column, type DataTableSort } from '../../../../../components/mist';
 import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { readSampleRequests, sampleRequestSent, SAMPLE_REQUEST_STATE_LABEL, type MistSampleRequest } from '../../../../../server/src/shared/mistSampleRequests';
 import { fulfillmentPositions } from '../../../../../server/src/shared/mistFulfillment';
@@ -20,11 +20,33 @@ import { uiText, ui } from '../../../../../services/interfaceLanguage';
 
 type Filter = 'all' | MistSampleRequest['state'];
 const TONE = { open: 'warn', sent: 'ok', cancelled: 'neutral' } as const;
+const PAGE_SIZE = 20;
+const SAMPLE_REQUEST_SORT_COLS: Array<Pick<Column<MistSampleRequest>, 'key' | 'sortValue'>> = [
+  { key: 'code', sortValue: r => r.code },
+  { key: 'due', sortValue: r => r.neededBy },
+];
+function useTablePagination(rowCount: number, pageFilterKey: string) {
+  const [page, setPage] = React.useState(1);
+  const pages = Math.max(1, Math.ceil(rowCount / PAGE_SIZE));
+  const prevKeyRef = React.useRef(pageFilterKey);
+  const currentPage = prevKeyRef.current !== pageFilterKey ? 1 : Math.min(page, pages);
+  React.useEffect(() => {
+    if (prevKeyRef.current !== pageFilterKey) {
+      prevKeyRef.current = pageFilterKey;
+      setPage(1);
+    } else if (page > pages) {
+      setPage(pages);
+    }
+  }, [pageFilterKey, page, pages]);
+  const start = (currentPage - 1) * PAGE_SIZE;
+  return { currentPage, pages, setPage, start, end: start + PAGE_SIZE };
+}
 
 export function SampleRequests() {
   const { state, loading, run, saving, pending, workspace } = useMistWorkspace(), session = useMistSession(), { route, go } = useNav(), editor = useEditor();
   const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null);
   const [query, setQuery] = React.useState(''), [filter, setFilter] = React.useState<Filter>('open'), [drawer, setDrawer] = React.useState(!!route.id);
+  const [sort, setSort] = React.useState<DataTableSort | null>(null);
   const prevWorkspaceRef = React.useRef(workspace?.id);
   React.useEffect(() => {
     if (prevWorkspaceRef.current && workspace?.id && prevWorkspaceRef.current !== workspace?.id) {
@@ -32,9 +54,23 @@ export function SampleRequests() {
     }
     prevWorkspaceRef.current = workspace?.id;
   }, [workspace?.id]);
+  const scopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${workspace?.id ?? ''}`;
+  const sortScopeKey = `${scopeKey}\0${filter}`;
+  const pageFilterKey = `${sortScopeKey}\0${query}`;
+  const prevSortScopeRef = React.useRef(sortScopeKey);
+  const effectiveSort = prevSortScopeRef.current !== sortScopeKey ? null : sort;
+  React.useEffect(() => {
+    if (prevSortScopeRef.current !== sortScopeKey) {
+      prevSortScopeRef.current = sortScopeKey;
+      setSort(null);
+    }
+  }, [sortScopeKey]);
   const can = session.hasPermission('products:write'), room = can && session.hasPermission('sample:room:write'), locked = saving || !!pending;
-  const rows = state ? readSampleRequests(state) : [];
-  const shown = rows.filter(r => (filter === 'all' || r.state === filter) && (!query || [r.code, r.customer, r.description, r.recipient].join(' ').toLowerCase().includes(query.toLowerCase())));
+  const rows = React.useMemo(() => state ? readSampleRequests(state) : [], [state]);
+  const shown = React.useMemo(() => rows.filter(r => (filter === 'all' || r.state === filter) && (!query || [r.code, r.customer, r.description, r.recipient].join(' ').toLowerCase().includes(query.toLowerCase()))), [rows, filter, query]);
+  const sortedShown = React.useMemo(() => effectiveSort ? sortTableRows(shown, SAMPLE_REQUEST_SORT_COLS, effectiveSort) : shown, [shown, effectiveSort]);
+  const pagination = useTablePagination(sortedShown.length, pageFilterKey);
+  const pagedShown = sortedShown.slice(pagination.start, pagination.end);
   const selected = route.id ? rows.find(r => r.id === route.id) : shown[0];
   React.useEffect(() => { setDrawer(!!route.id); }, [route.id]);
   const invoice = selected?.fee?.invoiceId ? state?.invoices.find(i => i.id === selected.fee?.invoiceId && i.sampleRequestId === selected.id) : undefined;
@@ -117,8 +153,10 @@ export function SampleRequests() {
       { value: 'cancelled', label: '已取消', count: count('cancelled'), color: 'var(--mist-ink-3)' }, { value: 'all', label: '全部', count: count('all'), color: 'var(--mist-ink-2)' },
     ]} />
     <ListDetail freezeLayout={!!dialog} drawerOpen={drawer && (!!selected || !!route.id)} onDrawerClose={() => setDrawer(false)} drawerTitle={selected?.customer || uiText('索样申请')} drawerSub={selected?.code}
-      list={<Card><DataTable ariaLabel={uiText('索样申请')} loading={loading} rows={shown} rowKey={r => r.id} selectedKey={selected?.id} onRowClick={pick} columns={columns}
-        empty={<EmptyState title={uiText(rows.length ? '没有符合条件的申请' : '还没有索样申请')} action={rows.length && (query || filter !== 'all') ? <Button onClick={() => { setQuery(''); setFilter('all'); }}>{uiText('清除筛选')}</Button> : undefined} />} /></Card>}
+      list={<Card><DataTable ariaLabel={uiText('索样申请')} loading={loading} rows={pagedShown} rowKey={r => r.id} selectedKey={selected?.id} onRowClick={pick} columns={columns}
+        sort={effectiveSort} onSortChange={next => { setSort(next); pagination.setPage(1); }} sortRowsExternally
+        empty={<EmptyState title={uiText(rows.length ? '没有符合条件的申请' : '还没有索样申请')} action={rows.length && (query || filter !== 'all') ? <Button onClick={() => { setQuery(''); setFilter('all'); }}>{uiText('清除筛选')}</Button> : undefined} />}
+        footer={pagination.pages > 1 ? <Pagination page={pagination.currentPage} pages={pagination.pages} onChange={pagination.setPage} /> : undefined} /></Card>}
       detail={detail} />
     <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />
   </>;

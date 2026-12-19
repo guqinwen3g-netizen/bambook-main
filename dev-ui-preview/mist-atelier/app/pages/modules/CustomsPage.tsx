@@ -491,8 +491,8 @@ export function CustomsPage() {
       {!hasContext && <Segmented<Domain> ariaLabel={uiText("业务板块")} value={domain} onChange={changeDomain} options={[{ value: 'garment', label: `成衣业务 · ${tab === 'lc' ? customsIndex.lcCounts.garment : tab === 'hs' ? customsIndex.hsCounts.garment : recordDomainCounts.garment}` }, { value: 'fabric', label: `面料业务 · ${tab === 'lc' ? customsIndex.lcCounts.fabric : tab === 'hs' ? customsIndex.hsCounts.fabric : recordDomainCounts.fabric}` }]} />}
       {tab === 'declarations' && <Dropdown<FlagFilter> label={uiText("筛选")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'attention', label: '需要关注' }, { value: 'awaiting', label: '离港等待放行' }, { value: 'packing', label: '装箱未完成或不符' }]} />}
     </Toolbar>
-    {tab === 'rebate' && state && <div className="mist-section"><RebateDeadlinesCard state={state} today={today()} domain={hasContext ? undefined : domain} selectedId={selected?.id} onSelect={id => { const c = records.find(r => r.id === id); if (c) pick(c); }} /></div>}
-    {tab === 'rebate' && state && <div className="mist-section"><RebateRatesCard state={state} canWrite={canRebate} locked={locked} open={setDialog} run={scopedRunner()} /></div>}
+    {tab === 'rebate' && state && <div className="mist-section"><RebateDeadlinesCard state={state} today={today()} domain={hasContext ? undefined : domain} selectedId={selected?.id} scopeKey={scopeKey} onSelect={id => { const c = records.find(r => r.id === id); if (c) pick(c); }} /></div>}
+    {tab === 'rebate' && state && <div className="mist-section"><RebateRatesCard state={state} canWrite={canRebate} locked={locked} open={setDialog} run={scopedRunner()} scopeKey={scopeKey} /></div>}
     {tab === 'lc'
       ? <>
         <LetterOfCreditLedger state={state || undefined} domain={domain} needle={needle} can={can} locked={locked} loading={loading} open={setDialog} openLink={setLcLinkDialog} run={scopedRunner()} onOrder={o => go('orders/detail', o.id, { customerId: o.customerId, section: o.type })} onShipment={id => go('shipments', id)} onClearFilter={() => setQuery('')} />

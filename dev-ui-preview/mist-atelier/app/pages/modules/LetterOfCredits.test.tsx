@@ -2,7 +2,7 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { getAllByRole, getByRole } from '@testing-library/dom';
+import { getAllByRole, getByRole, queryByRole } from '@testing-library/dom';
 import { MistRoot, ToastProvider } from '../../../../../components/mist';
 import { createMistState, type MistState } from '../../../../../server/src/shared/mistWorkspace';
 import type { MistLetterOfCredit } from '../../../../../server/src/shared/mistLetterOfCredit';
@@ -359,4 +359,103 @@ it('W96 #14 & NICE: validates lc.present/lc.presentation.result amounts and guar
   await resultSpec.submit({ ...resultSpec.initialValues, result: 'honoured', honouredAmount: '' });
   await resultSpec.submit({ ...resultSpec.initialValues, result: 'honoured', honouredAmount: '100.25' });
   expect(run).toHaveBeenCalledTimes(3);
+});
+
+it('W108: paginates LC ledger and LC-payment orders at 20/page with filter reset and immutable clamp', async () => {
+  const baseState = buildState();
+  const baseLc = (baseState as MistState & { letterOfCredits?: MistLetterOfCredit[] }).letterOfCredits![0];
+  const baseOrder = baseState.orders.find(o => o.id === 'SO-G-2026-017')!;
+  const makeLc = (i: number, group: string): MistLetterOfCredit => ({
+    ...baseLc,
+    id: `lc-pg-${group}-${i}`,
+    code: `LC-2026-${String(i).padStart(4, '0')}`,
+    lcNo: `LC-${group}-${String(i).padStart(3, '0')}`,
+    customer: `${group}客户-${String(i).padStart(3, '0')}`,
+    presentations: [],
+  });
+  const grpLcs = Array.from({ length: 22 }, (_, idx) => makeLc(idx + 1, 'GRP'));
+  const othLcs = Array.from({ length: 20 }, (_, idx) => makeLc(idx + 23, 'OTH'));
+  const lcOrders = Array.from({ length: 22 }, (_, idx) => ({
+    ...baseOrder,
+    id: `lc-ord-${idx + 1}`,
+    code: `SO-LC-${String(idx + 1).padStart(3, '0')}`,
+    type: 'garment' as const,
+    customer: `LC买家-${String(idx + 1).padStart(3, '0')}`,
+    governance: { ...baseOrder.governance!, contract: { ...baseOrder.governance!.contract, paymentMethod: 'LC' as const } },
+  }));
+  const state: MistState = {
+    ...baseState,
+    orders: [...baseState.orders.filter(o => o.governance?.contract.paymentMethod !== 'LC'), ...lcOrders],
+  };
+  (state as MistState & { letterOfCredits?: MistLetterOfCredit[] }).letterOfCredits = [...grpLcs, ...othLcs];
+
+  const renderLedger = (nextState: MistState, needle = '', domain: 'garment' | 'fabric' = 'garment') => {
+    wsMock.state = nextState;
+    return act(async () => {
+      root.render(
+        <MistRoot>
+          <ToastProvider>
+            <Nav.Provider value={{ route: { view: 'customs' }, go: vi.fn(), theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+              <LetterOfCreditLedger
+                state={nextState}
+                domain={domain}
+                needle={needle}
+                can={true}
+                locked={false}
+                loading={false}
+                open={vi.fn()}
+                run={vi.fn()}
+                onOrder={vi.fn()}
+                onShipment={vi.fn()}
+              />
+            </Nav.Provider>
+          </ToastProvider>
+        </MistRoot>,
+      );
+    });
+  };
+
+  await renderLedger(state);
+  const lcTable = () => getByRole(host, 'table', { name: '信用证台账' });
+  const ordTable = () => getByRole(host, 'table', { name: '信用证付款订单' });
+  const dataRows = (el: HTMLElement) => getAllByRole(el, 'row').slice(1);
+
+  expect(host.textContent).toContain('信用证台账 · 42');
+  expect(dataRows(lcTable())).toHaveLength(20);
+  expect(lcTable().textContent).toContain('1 / 3');
+  await act(async () => getByRole(lcTable(), 'button', { name: '下一页' }).click());
+  await act(async () => getByRole(lcTable(), 'button', { name: '下一页' }).click());
+  expect(dataRows(lcTable())).toHaveLength(2);
+  expect(lcTable().textContent).toContain('3 / 3');
+
+  // Filter 42 -> 22: must reset to 1/2
+  await renderLedger(state, 'lc-grp-');
+  expect(dataRows(lcTable())).toHaveLength(20);
+  expect(lcTable().textContent).toContain('1 / 2');
+
+  // Immutable filter clamp: 2/2 -> shrink 22 -> 20 (hide pager) -> grow 21 (stay 1/2)
+  await act(async () => getByRole(lcTable(), 'button', { name: '下一页' }).click());
+  expect(lcTable().textContent).toContain('2 / 2');
+  const lc20: MistState = { ...state };
+  (lc20 as MistState & { letterOfCredits?: MistLetterOfCredit[] }).letterOfCredits = [...grpLcs.slice(0, 20), ...othLcs];
+  await renderLedger(lc20, 'lc-grp-');
+  expect(queryByRole(lcTable(), 'button', { name: '下一页' })).toBeNull();
+  const lc21: MistState = { ...state };
+  (lc21 as MistState & { letterOfCredits?: MistLetterOfCredit[] }).letterOfCredits = [...grpLcs.slice(0, 21), ...othLcs];
+  await renderLedger(lc21, 'lc-grp-');
+  expect(dataRows(lcTable())).toHaveLength(20);
+  expect(lcTable().textContent).toContain('1 / 2');
+
+  // LC-payment orders table: 22 -> 1/2 -> 2/2 (2 rows) -> 20 (hide) -> 21 (1/2)
+  expect(dataRows(ordTable())).toHaveLength(20);
+  expect(ordTable().textContent).toContain('1 / 2');
+  await act(async () => getByRole(ordTable(), 'button', { name: '下一页' }).click());
+  expect(dataRows(ordTable())).toHaveLength(2);
+  expect(ordTable().textContent).toContain('2 / 2');
+  const baseOthers = state.orders.filter(o => !o.id.startsWith('lc-ord-'));
+  await renderLedger({ ...lc21, orders: [...baseOthers, ...lcOrders.slice(0, 20)] }, 'lc-grp-');
+  expect(queryByRole(ordTable(), 'button', { name: '下一页' })).toBeNull();
+  await renderLedger({ ...lc21, orders: [...baseOthers, ...lcOrders.slice(0, 21)] }, 'lc-grp-');
+  expect(dataRows(ordTable())).toHaveLength(20);
+  expect(ordTable().textContent).toContain('1 / 2');
 });

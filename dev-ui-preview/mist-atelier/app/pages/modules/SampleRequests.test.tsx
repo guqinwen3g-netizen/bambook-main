@@ -2,7 +2,7 @@
 import React,{act} from 'react';
 import {createRoot,type Root} from 'react-dom/client';
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
-import {fireEvent,getByRole,queryByRole} from '@testing-library/dom';
+import {fireEvent,getAllByRole,getByRole,queryByRole} from '@testing-library/dom';
 import {MistRoot,ToastProvider} from '../../../../../components/mist';
 import {createMistState,type MistState} from '../../../../../server/src/shared/mistWorkspace';
 import {Nav} from '../../nav';
@@ -147,4 +147,82 @@ it('clears active filters from the empty state button and restores matching rows
   await act(async () => getByRole(host, 'button', { name: '清除筛选' }).click());
   expect(search.value).toBe('');
   expect(host.textContent).toContain('SR-1');
+});
+
+it('W108: paginates sample requests at 20/page, sorts full list before slicing, clears sort on tab change, resets on filter and clamps immutably', async () => {
+  const base = store.state!.sampleRequests![0];
+  const grp = Array.from({ length: 22 }, (_, i) => ({
+    ...base,
+    id: `sr-grp-${i + 1}`,
+    code: `SR-G-${String(i + 1).padStart(3, '0')}`,
+    customer: `GRP客户-${String(i + 1).padStart(3, '0')}`,
+    neededBy: `2026-11-${String((i % 20) + 10).padStart(2, '0')}`,
+    state: 'open' as const,
+  }));
+  const oth = Array.from({ length: 20 }, (_, i) => ({
+    ...base,
+    id: `sr-oth-${i + 1}`,
+    code: i === 19 ? 'SR-ZZZ-999' : `SR-O-${String(i + 1).padStart(3, '0')}`,
+    customer: `OTH客户-${String(i + 1).padStart(3, '0')}`,
+    neededBy: i === 19 ? '2099-12-31' : `2026-12-${String((i % 20) + 1).padStart(2, '0')}`,
+    state: 'open' as const,
+  }));
+  const sentItem = { ...base, id: 'sr-sent-1', code: 'SR-S-001', customer: 'SENT客户', state: 'sent' as const, neededBy: '2026-11-01' };
+
+  const renderList = (nextRequests: typeof grp) => {
+    store.state = { ...store.state!, sampleRequests: nextRequests };
+    act(() => root.render(
+      <MistRoot><ToastProvider>
+        <Nav.Provider value={{ route: { view: 'samples', section: 'requests' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+          <SampleRequests />
+        </Nav.Provider>
+      </ToastProvider></MistRoot>
+    ));
+  };
+
+  renderList([...grp, ...oth, sentItem]);
+  const table = () => getByRole(host, 'table', { name: '索样申请' });
+  const dataRows = () => getAllByRole(table(), 'row').slice(1);
+
+  // Page 1 has 20 rows, 1/3, extreme record NOT on page 1 and IS on page 3
+  expect(dataRows()).toHaveLength(20);
+  expect(table().textContent).toContain('1 / 3');
+  expect(table().textContent).not.toContain('SR-ZZZ-999');
+  await act(async () => getByRole(table(), 'button', { name: '下一页' }).click());
+  await act(async () => getByRole(table(), 'button', { name: '下一页' }).click());
+  expect(dataRows()).toHaveLength(2);
+  expect(table().textContent).toContain('3 / 3');
+  expect(table().textContent).toContain('SR-ZZZ-999');
+
+  // Full-list sort: due desc must float SR-ZZZ-999 (2099-12-31) to page 1 row 1
+  const dueHeader = getByRole(table(), 'columnheader', { name: '需要日期' });
+  await act(async () => dueHeader.click()); // asc
+  await act(async () => dueHeader.click()); // desc
+  expect(table().textContent).toContain('1 / 3');
+  expect(dataRows()[0].textContent).toContain('SR-ZZZ-999');
+  expect(dueHeader.getAttribute('aria-sort')).toBe('descending');
+
+  // Switch pipeline tab clears sort
+  await act(async () => getByRole(host, 'button', { name: /已寄出/ }).click());
+  expect(getByRole(table(), 'columnheader', { name: '需要日期' }).getAttribute('aria-sort')).toBe('none');
+  await act(async () => getByRole(host, 'button', { name: /待寄出/ }).click());
+  expect(getByRole(table(), 'columnheader', { name: '需要日期' }).getAttribute('aria-sort')).toBe('none');
+
+  // Navigate to 3/3 then search GRP客户- (42 -> 22): must reset to 1/2
+  await act(async () => getByRole(table(), 'button', { name: '下一页' }).click());
+  await act(async () => getByRole(table(), 'button', { name: '下一页' }).click());
+  expect(table().textContent).toContain('3 / 3');
+  const search = host.querySelector('input[placeholder*="搜索单号"]') as HTMLInputElement;
+  await act(async () => fireEvent.change(search, { target: { value: 'GRP客户-' } }));
+  expect(dataRows()).toHaveLength(20);
+  expect(table().textContent).toContain('1 / 2');
+
+  // Immutable clamp: 2/2 -> shrink 22->20 (hide pager) -> grow 21 (stay 1/2)
+  await act(async () => getByRole(table(), 'button', { name: '下一页' }).click());
+  expect(table().textContent).toContain('2 / 2');
+  renderList([...grp.slice(0, 20), ...oth, sentItem]);
+  expect(queryByRole(table(), 'button', { name: '下一页' })).toBeNull();
+  renderList([...grp.slice(0, 21), ...oth, sentItem]);
+  expect(dataRows()).toHaveLength(20);
+  expect(table().textContent).toContain('1 / 2');
 });

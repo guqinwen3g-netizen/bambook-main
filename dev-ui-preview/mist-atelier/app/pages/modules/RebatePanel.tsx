@@ -2,7 +2,7 @@ import { interfaceLocale, uiText, ui, useInterfaceLanguage } from '../../../../.
 /** 出口退税：退税率版本、专票配单申报、税务核准、到账勾稽（财务办理）；只登记已发生事实，不代替电子税务局申报。 */
 import React from 'react';
 import { Ban, BadgeCheck, Landmark, Plus, Receipt, RotateCcw, Undo2 } from 'lucide-react';
-import { Banner, Card, CardHeader, DataTable, EmptyState, Facts, Mono, Pill, TextLink, type Tone } from '../../../../../components/mist';
+import { Banner, Card, CardHeader, DataTable, EmptyState, Facts, Mono, Pagination, Pill, TextLink, type Tone } from '../../../../../components/mist';
 import type { MistCommand, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import type { FulfillmentCustoms } from '../../../../../server/src/shared/mistFulfillment';
 import { REBATE_STATE_LABEL, rebateBillRemainingMinor, rebateBillTaxableMinor, rebateCandidateBills, rebateClaimForCustoms, rebateClaimTotals, rebateExportDate, rebatePlan, rebateRateFor, readRebate, type RebateClaim, type RebateRate } from '../../../../../server/src/shared/mistExportRebate';
@@ -14,6 +14,25 @@ import { emptyOption, field, number, text, today } from './fulfillmentKit';
 import { ActionBar, DetailBlock, type ReasonedAction } from './pageKit';
 import { EXPORT_REBATE_RATES } from '../../runtime/tradeOptions';
 import { rebateDeadlines, type RebateDeadlineRow } from '../../../../../server/src/shared/mistRebateDeadlines';
+import { useOptionalMistSession } from '../../runtime/auth';
+
+const PAGE_SIZE = 20;
+function useTablePagination(rowCount: number, pageFilterKey: string) {
+  const [page, setPage] = React.useState(1);
+  const pages = Math.max(1, Math.ceil(rowCount / PAGE_SIZE));
+  const prevKeyRef = React.useRef(pageFilterKey);
+  const currentPage = prevKeyRef.current !== pageFilterKey ? 1 : Math.min(page, pages);
+  React.useEffect(() => {
+    if (prevKeyRef.current !== pageFilterKey) {
+      prevKeyRef.current = pageFilterKey;
+      setPage(1);
+    } else if (page > pages) {
+      setPage(pages);
+    }
+  }, [pageFilterKey, page, pages]);
+  const start = (currentPage - 1) * PAGE_SIZE;
+  return { currentPage, pages, setPage, start, end: start + PAGE_SIZE };
+}
 
 type Run = (command: MistCommand, options?: { signature?: { svg: string } }) => Promise<unknown>;
 const cny = (value: number) => `${fmt(value, 2)} CNY`;
@@ -90,8 +109,9 @@ export function rebateSummary(state: MistState, c: FulfillmentCustoms) {
 const DEADLINE_TONE: Record<RebateDeadlineRow['state'], Tone> = { ready: 'ok', missing: 'warn', due: 'warn', overdue: 'bad' };
 const DEADLINE_LABEL: Record<RebateDeadlineRow['state'], string> = { ready: '可申报', missing: '缺单证', due: '临近期限', overdue: '已过期限' };
 /** fin32：已出口未申报的报关单，按申报期限排序并列出缺失单证。 */
-export function RebateDeadlinesCard({ state, today: day, domain, selectedId, onSelect }: { state: MistState; today: string; domain?: 'fabric' | 'garment'; selectedId?: string; onSelect?: (customsId: string) => void }) {
+export function RebateDeadlinesCard({ state, today: day, domain, selectedId, scopeKey, onSelect }: { state: MistState; today: string; domain?: 'fabric' | 'garment'; selectedId?: string; scopeKey?: string; onSelect?: (customsId: string) => void }) {
   useInterfaceLanguage();
+  const session = useOptionalMistSession();
   let allRows: RebateDeadlineRow[] = [];
   let deadlineError = '';
   try {
@@ -99,36 +119,43 @@ export function RebateDeadlinesCard({ state, today: day, domain, selectedId, onS
   } catch (err) {
     deadlineError = err instanceof Error && err.message ? err.message : '待申报退税计算异常';
   }
+  const rows = deadlineError
+    ? []
+    : domain
+      ? allRows.filter(r => {
+          const c = state.fulfillment.customs.find(x => x.id === r.customsId);
+          const s = c ? state.fulfillment.shipments.find(x => x.id === c.shipmentId) : undefined;
+          return !s || s.domain === domain;
+        })
+      : allRows;
+  const pageFilterKey = `${scopeKey ?? session?.sessionKey ?? session?.user?.id ?? ''}\0${domain ?? ''}`;
+  const pagination = useTablePagination(rows.length, pageFilterKey);
   if (deadlineError) {
     return <Card>
       <CardHeader title={uiText('待申报退税')} />
       <Banner tone="bad" title={uiText('待申报退税计算异常')}>{uiText(deadlineError)}</Banner>
     </Card>;
   }
-  const rows = domain
-    ? allRows.filter(r => {
-        const c = state.fulfillment.customs.find(x => x.id === r.customsId);
-        const s = c ? state.fulfillment.shipments.find(x => x.id === c.shipmentId) : undefined;
-        return !s || s.domain === domain;
-      })
-    : allRows;
   if (!rows.length) return null;
   return <Card>
     <CardHeader title={ui`待申报退税 · ${rows.length}`} />
-    <DataTable ariaLabel={uiText("待申报退税")} rows={rows} rowKey={r => r.customsId} selectedKey={selectedId} onRowClick={onSelect ? r => onSelect(r.customsId) : undefined} columns={[
+    <DataTable ariaLabel={uiText("待申报退税")} rows={rows.slice(pagination.start, pagination.end)} rowKey={r => r.customsId} selectedKey={selectedId} onRowClick={onSelect ? r => onSelect(r.customsId) : undefined} columns={[
       { key: 'code', header: '报关记录', width: '130px', render: r => <Mono>{r.code}</Mono> },
       { key: 'ship', header: '出运', width: '120px', hideOnMobile: true, render: r => r.shipment },
       { key: 'exp', header: '出口日期', width: '110px', render: r => r.exportDate },
       { key: 'dl', header: '申报期限', width: '130px', render: r => <span>{r.deadline}<small className="mist-muted">{r.daysLeft >= 0 ? ui` · 剩 ${r.daysLeft} 天` : ui` · 超 ${-r.daysLeft} 天`}</small></span> },
       { key: 'miss', header: '缺失单证', width: 'minmax(160px,2fr)', render: r => r.missing.length ? r.missing.map(item => uiText(item)).join(interfaceLocale() === 'en-US' ? ', ' : '、') : '—' },
       { key: 'st', header: '状态', width: '96px', render: r => <Pill tone={DEADLINE_TONE[r.state]}>{uiText(DEADLINE_LABEL[r.state])}</Pill> },
-    ]} />
+    ]} footer={pagination.pages > 1 ? <Pagination page={pagination.currentPage} pages={pagination.pages} onChange={pagination.setPage} /> : undefined} />
   </Card>;
 }
 
-export function RebateRatesCard({ state, canWrite, locked, open, run }: { state: MistState; canWrite: boolean; locked: boolean; open: (spec: ModuleEditorSpec) => void; run: Run }) {
+export function RebateRatesCard({ state, canWrite, locked, open, run, scopeKey }: { state: MistState; canWrite: boolean; locked: boolean; open: (spec: ModuleEditorSpec) => void; run: Run; scopeKey?: string }) {
   useInterfaceLanguage();
+  const session = useOptionalMistSession();
   const rates = [...readRebate(state).rates].sort((a, b) => Number(!!a.voided) - Number(!!b.voided) || a.hsCode.localeCompare(b.hsCode) || b.effectiveFrom.localeCompare(a.effectiveFrom));
+  const pageFilterKey = `${scopeKey ?? session?.sessionKey ?? session?.user?.id ?? ''}`;
+  const pagination = useTablePagination(rates.length, pageFilterKey);
   const used = new Set(readRebate(state).claims.filter(c => c.state !== 'withdrawn').flatMap(c => [c.rateId, ...(c.rateIds || [])]));
   const add: ModuleEditorSpec = { title: '登记退税率版本', submitLabel: '登记',
     fields: [{ ...field('hsCode', 'HS 编码'), hint: '4–10 位数字' }, field('rate', '退税率（%）', 'choice', true, EXPORT_REBATE_RATES), field('effectiveFrom', '生效日（按出口日期）', 'date'), field('basis', '依据（公告文号 / 文库版本）')],
@@ -139,14 +166,14 @@ export function RebateRatesCard({ state, canWrite, locked, open, run }: { state:
   return <Card>
     <CardHeader title={ui`退税率版本 · ${rates.filter(r => !r.voided).length}`}
       tools={canWrite ? <TextLink icon={Plus} disabled={locked} title={locked ? uiText('正在提交，请稍候') : undefined} onClick={() => { if (!locked) open(add); }}>{uiText("登记退税率")}</TextLink> : undefined} />
-    <DataTable ariaLabel={uiText("退税率版本")} rows={rates} rowKey={r => r.id} empty={<EmptyState icon={Landmark} title={uiText("还没有退税率")} compact />} columns={[
+    <DataTable ariaLabel={uiText("退税率版本")} rows={rates.slice(pagination.start, pagination.end)} rowKey={r => r.id} empty={<EmptyState icon={Landmark} title={uiText("还没有退税率")} compact />} columns={[
       { key: 'hs', header: 'HS 编码', width: '120px', render: r => <Mono>{r.hsCode}</Mono> },
       { key: 'rate', header: '退税率', width: '80px', align: 'right', render: r => `${r.rate}%` },
       { key: 'from', header: '生效日', width: '110px', render: r => r.effectiveFrom },
       { key: 'basis', header: '依据', width: 'minmax(160px,2fr)', hideOnMobile: true, render: r => <div className="mist-col" style={{ gap: 2 }}><span>{r.basis}</span>{r.voided && <small className="mist-muted">{uiText("作废：")}{r.voided.reason}</small>}</div> },
       { key: 'state', header: '状态', width: '96px', render: r => r.voided ? <Pill>{uiText("已作废")}</Pill> : used.has(r.id) ? <Pill tone="ok">{uiText("已使用")}</Pill> : <Pill tone="accent">{uiText("有效")}</Pill> },
       ...(canWrite ? [{ key: 'act', header: '', width: '80px', align: 'right' as const, render: (r: RebateRate) => !r.voided && !used.has(r.id) ? <TextLink icon={Ban} disabled={locked} title={locked ? uiText('正在提交，请稍候') : undefined} onClick={() => { if (!locked) open(voidSpec(r)); }}>{uiText("作废")}</TextLink> : null }] : []),
-    ]} />
+    ]} footer={pagination.pages > 1 ? <Pagination page={pagination.currentPage} pages={pagination.pages} onChange={pagination.setPage} /> : undefined} />
   </Card>;
 }
 
