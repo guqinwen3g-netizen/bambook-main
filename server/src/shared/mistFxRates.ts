@@ -148,6 +148,10 @@ export function fxOrderActual(root: Root, order: { id: string; currency: string;
   const est = revenue > effectiveSettled ? revenue - effectiveSettled : BigInt(0);
   const period = est > BigInt(0) ? fxPeriodRateFor(root, order.currency, month) : undefined;
   if (est > BigInt(0) && !period) return undefined;
+  if (period) {
+    const rateNum = Number(period.rate);
+    if (!/^\d{1,6}(\.\d{1,6})?$/.test(period.rate) || !Number.isFinite(rateNum) || rateNum <= 0) return undefined;
+  }
   const estMinor = toSafeInt(est, '未结汇金额');
   const estCny = period ? BigInt(fxCnyMinor(estMinor, period.rate)) : BigInt(0);
   const cny = effectiveSettledCny + estCny;
