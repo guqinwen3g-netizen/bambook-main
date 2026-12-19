@@ -1033,7 +1033,9 @@
         "order.governance.void"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-order-cancel"
+      ],
       "note": "2026-11-04 本机走查：已开票订单整单取消被拦并引导条目结案；无开票订单申请取消→主管在审批中心批准→已取消，编辑入口锁定"
     },
     {
