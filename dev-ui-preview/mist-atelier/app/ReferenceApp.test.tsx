@@ -15,14 +15,16 @@ const pageBackProbe=vi.hoisted(()=>({enabled:false,guardTopbar:false,requested:u
 const workspaces = vi.hoisted(() => ({ version: 0, listeners: new Set<() => void>(), actors: new Map<string, any>(), empty: null as any }));
 vi.mock('./runtime/workspace', async () => {
   const React = await import('react'), { useMistSession } = await import('./runtime/auth');
+  const useMistWorkspace = () => {
+    React.useSyncExternalStore(listener => { workspaces.listeners.add(listener); return () => { workspaces.listeners.delete(listener); }; }, () => workspaces.version, () => 0);
+    const session = useMistSession();
+    return session.status === 'authenticated' ? workspaces.actors.get(session.user!.id) ?? workspaces.empty : workspaces.empty;
+  };
   return {
     MistWorkspaceProvider: ({ children }: { children: React.ReactNode }) => { probes.workspace(); return <>{children}</>; },
     mistApiRequest: vi.fn(async (path: string) => (path.includes('/voice/status') ? { configured: false } : { items: [] })),
-    useMistWorkspace: () => {
-      React.useSyncExternalStore(listener => { workspaces.listeners.add(listener); return () => { workspaces.listeners.delete(listener); }; }, () => workspaces.version, () => 0);
-      const session = useMistSession();
-      return session.status === 'authenticated' ? workspaces.actors.get(session.user!.id) ?? workspaces.empty : workspaces.empty;
-    },
+    useMistWorkspace,
+    useOptionalMistWorkspace: () => useMistWorkspace() ?? undefined,
   };
 });
 vi.mock('./pages/HomePage', async () => {

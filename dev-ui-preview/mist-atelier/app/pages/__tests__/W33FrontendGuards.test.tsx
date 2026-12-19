@@ -22,6 +22,7 @@ const seam = vi.hoisted(() => ({
 
 vi.mock('../../runtime/workspace', () => ({
   useMistWorkspace: () => seam.workspace,
+  useOptionalMistWorkspace: () => seam.workspace ?? undefined,
   mistApiRequest: (...args: any[]) => seam.api(...args),
 }));
 vi.mock('../../runtime/auth', () => {

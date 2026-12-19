@@ -3,7 +3,10 @@ import React,{act} from 'react';import {createRoot,type Root} from 'react-dom/cl
 import {getByRole} from '@testing-library/dom';
 import {MistRoot} from '../../../../../components/mist';
 const api=vi.hoisted(()=>({request:vi.fn()}));
-vi.mock('../../runtime/workspace',()=>({mistApiRequest:api.request,useOptionalMistWorkspace:()=>undefined}));
+vi.mock('../../runtime/workspace', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../runtime/workspace')>()),
+  mistApiRequest: api.request,
+}));
 import {XiaozhuNav,XiaozhuProposalList,useAutomationRules} from './XiaozhuNav';
 import {conversationsOf} from '../../runtime/xiaozhuCowork';
 let host:HTMLDivElement,root:Root;
