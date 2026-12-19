@@ -5,6 +5,7 @@ import type { FulfillmentShipment } from '../../../../../server/src/shared/mistF
 import { uiText } from '../../../../../services/interfaceLanguage';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { DraftFiles, localNow } from './fulfillmentKit';
+import { useUnsavedGuard } from './useUnsavedGuard';
 
 export function ShipmentDepartureDialog({ shipment, domestic, onClose }: { shipment: FulfillmentShipment; domestic?: boolean; onClose: () => void }) {
   const isDomestic = domestic ?? (shipment.tradeScope === 'domestic');
@@ -16,10 +17,15 @@ export function ShipmentDepartureDialog({ shipment, domestic, onClose }: { shipm
   React.useEffect(() => { if (invalidSource) onClose(); }, [invalidSource, onClose]);
   const [at, setAt] = React.useState(localNow), [evidence, setEvidence] = React.useState('');
   const [fileIds, setFileIds] = React.useState([...shipment.fileIds]);
+  const initialAtRef = React.useRef(at);
+  const initialFileIdsJsonRef = React.useRef(JSON.stringify(shipment.fileIds));
   const [busy, setBusy] = React.useState(false), [uploading, setUploading] = React.useState(false), [failure, setFailure] = React.useState('');
   const live = React.useRef(true), lock = React.useRef(false);
   React.useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
+  const dirty = !invalidSource && (evidence.trim() !== '' || at !== initialAtRef.current || JSON.stringify(fileIds) !== initialFileIdsJsonRef.current);
+  const unsaved = useUnsavedGuard({ dirty });
   const blocked = invalidSource || busy || uploading || workspace.saving || !!workspace.pending;
+  const requestClose = () => { if (!blocked) unsaved.guard(onClose); };
   const pending = workspace.pending;
   const unconfirmed = pending?.kind === 'command' && pending.workspaceId === sourceWorkspace.current && pending.command?.type === 'fulfillment.shipments.depart' && pending.command.payload.id === shipment.id;
   const submit = async () => {
@@ -27,8 +33,11 @@ export function ShipmentDepartureDialog({ shipment, domestic, onClose }: { shipm
     lock.current = true; setBusy(true); setFailure('');
     try {
       await workspace.run({ type: 'fulfillment.shipments.depart', payload: { id: shipment.id, at: businessInputInstant(at), evidence: evidence.trim(), fileIds } });
+      unsaved.release();
       if (live.current) onClose();
-    } catch (error) { if (live.current) setFailure(error instanceof Error ? error.message : (isDomestic ? '发货记录未保存' : '离港记录未保存')); }
+    } catch (error) {
+      if (live.current) setFailure(error instanceof Error ? error.message : (isDomestic ? '发货记录未保存' : '离港记录未保存'));
+    }
     finally { lock.current = false; if (live.current) setBusy(false); }
   };
   const titleText = isDomestic ? '登记实际发货' : shipment.mode === 'air' ? '登记实际起飞' : '登记实际离港';
@@ -39,12 +48,12 @@ export function ShipmentDepartureDialog({ shipment, domestic, onClose }: { shipm
   const fileHint = isDomestic ? '上传发货凭证或物流单据' : shipment.mode === 'air' ? '上传起飞通知或承运人凭据' : '上传离港通知或承运人凭据';
   const unconfirmedTitle = isDomestic ? '发货结果待核对' : '离港结果待核对';
   const failedTitle = isDomestic ? '发货记录未保存' : '离港记录未保存';
-  return <Dialog open title={uiText(titleText)} onClose={() => { if (!blocked) onClose(); }} footer={<><Button disabled={blocked} onClick={onClose}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={blocked || !at || !evidence.trim()} data-ai-guide="shipment-departure.submit" data-ai-guide-label={uiText(submitLabel)} onClick={() => void submit()}>{uiText(submitLabel)}</Button></>}>
+  return <><Dialog open title={uiText(titleText)} onClose={requestClose} footer={<><Button disabled={blocked} onClick={requestClose}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={blocked || !at || !evidence.trim()} data-ai-guide="shipment-departure.submit" data-ai-guide-label={uiText(submitLabel)} onClick={() => void submit()}>{uiText(submitLabel)}</Button></>}>
     {failure && <Banner tone={unconfirmed ? 'warn' : 'bad'} title={uiText(unconfirmed ? unconfirmedTitle : failedTitle)}>{uiText(failure)}</Banner>}
     <FormGrid>
       <Field label={uiText(timeLabel)} required><TextInput aria-label={uiText(timeLabel)} type="datetime-local" value={at} disabled={blocked} data-ai-guide="shipment-departure.time" data-ai-guide-label={uiText(timeLabel)} onChange={event => setAt(event.target.value)} /></Field>
       <Field label={uiText(evidenceLabel)} required full><TextArea aria-label={uiText(evidenceLabel)} value={evidence} disabled={blocked} data-ai-guide="shipment-departure.basis" data-ai-guide-label={uiText(evidenceLabel)} onChange={event => setEvidence(event.target.value)} /></Field>
       <Field label={uiText(fileLabel)} full><div data-ai-guide="shipment-departure.evidence" data-ai-guide-label={uiText(fileLabel)}><DraftFiles ids={fileIds} onChange={setFileIds} onBusyChange={setUploading} disabled={busy || workspace.saving || !!workspace.pending} hint={fileHint} /></div></Field>
     </FormGrid>
-  </Dialog>;
+  </Dialog>{unsaved.dialog}</>;
 }
