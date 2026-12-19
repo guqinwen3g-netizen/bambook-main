@@ -8,7 +8,7 @@ import { createMistServer } from '../server';
 import { composeMail, classifySmtpError, describeMailError, type MailImapSession, type MailTransport } from './transport';
 import { htmlToPlainText, MAIL_HTML_MAX_CHARS, MAIL_OUTBOUND_MAX_ATTACHMENTS, MistMailService, orphanedEmailFileIds, orphanedEmailFiles, pickMailFolders, sanitizeMailAttachmentName } from './service';
 /** Test mail hosts are fakes behind a stub transport; resolve them to a documentation-range public address. */
-const publicMailHost = async () => ['203.0.113.10'];
+const publicMailHost = async () => ['93.184.216.34'];
 
 /**
  * 智能邮箱收发：用内存 IMAP/SMTP 替身覆盖服务端全链路（凭据、同步去重、附件隔离、发送幂等与安全重试）。
@@ -101,7 +101,7 @@ describe('智能邮箱真实收发（服务端）', () => {
 
   it('未登记内部主机时，拒绝指向本机、内网或解析到内网的邮件服务器，公网服务器可接入', async () => {
     vi.stubEnv('MIST_MAIL_ALLOWED_HOSTS', '');
-    const dns: Record<string, string[]> = { 'mail.public.test': ['203.0.113.10'], 'mail.inside.test': ['10.1.2.3'], 'mail.mixed.test': ['203.0.113.11', '127.0.0.1'], 'mail.mapped.test': ['::ffff:192.168.1.5'] };
+    const dns: Record<string, string[]> = { 'mail.public.test': ['93.184.216.34'], 'mail.inside.test': ['10.1.2.3'], 'mail.mixed.test': ['93.184.216.35', '127.0.0.1'], 'mail.mapped.test': ['::ffff:192.168.1.5'] };
     const local = createMistLocalRuntime({ directory }), app = createMistServer(undefined, { local, mailResolve: async host => { if (!dns[host]) throw new Error('ENOTFOUND'); return dns[host]; }, mailTransport: fake.transport() });
     const owner = request.agent(app); await owner.get('/api/mist/session').expect(200);
     let ws = (await owner.get(W + 'default').expect(200)).body.workspace;

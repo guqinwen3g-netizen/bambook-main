@@ -11,8 +11,8 @@
 // The Express backend (server/) and IPC handlers will be wired in B5/B8.
 // This file deliberately stays minimal so the skeleton is auditable.
 
-import { app, BrowserWindow, globalShortcut, ipcMain, nativeTheme, Notification, screen, shell, type Rectangle } from 'electron';
-import { execFile } from 'node:child_process';
+import { app, BrowserWindow, globalShortcut, ipcMain, nativeTheme, Notification, screen, session, shell, type Rectangle } from 'electron';
+import { spawn, type ChildProcess } from 'node:child_process';
 import fsSync from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -21,15 +21,22 @@ import { OpenBitFunRuntime } from '../scripts/openbitfun-runtime.mjs';
 import { resolveBambookIconPath } from './brandAssets';
 import { desktopAppOrigin, trustedOrigins } from './appOrigin';
 import {
+    buildEmbeddedServerEnv,
+    clampAgentPetMoveDelta,
     createMainFrameExternalOpener,
     createRenderProcessRecoveryController,
     handleMainWindowFrameNavigate,
+    isAllowedPermissionRequest,
+    isOpenBitFunStartAllowed,
     isTrustedAgentPetUrl,
     isTrustedAppUrl,
+    normalizeAgentPetHitRegions,
     RENDER_PROCESS_GONE_RECOVERY_REASON,
+    resolveDevRendererUrl,
     resolveMainWindowChromeOptions,
     resolveMainWindowWebPreferences,
     resolveWindowBackgroundColor,
+    sanitizeNotificationLink,
     shouldRecoverRenderProcessGone,
     shouldRegisterDevGlobalShortcut,
     validateLoopbackHealthTarget,
@@ -196,7 +203,7 @@ export const BAMBOOK_UI_LAB_ICON_PATH = path.resolve(__dirname, '../../build/ui-
 export const BAMBOOK_UI_LAB_TITLE = 'Bambook UI Lab';
 export const BAMBOOK_UI_LAB_USER_DATA_DIR = 'bambook-ui-lab';
 export const BAMBOOK_APP_TITLE = 'Bambook';
-let serverProcess: ReturnType<typeof execFile> | null = null;
+let serverProcess: ChildProcess | null = null;
 
 function lockRendererZoom(window: BrowserWindow) {
     window.webContents.setZoomFactor(1);
@@ -224,11 +231,30 @@ function normalizeAgentActivity(snapshot: Partial<AgentActivitySnapshot>): Agent
     };
 }
 
+function sendToTrustedMainWindow(channel: string, ...args: unknown[]): boolean {
+    if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return false;
+    if (!isTrustedAppUrl(mainWindow.webContents.getURL(), TRUSTED_ORIGINS)) return false;
+    mainWindow.webContents.send(channel, ...args);
+    return true;
+}
+
+function sendToTrustedWindow(win: BrowserWindow, channel: string, ...args: unknown[]): boolean {
+    if (win.isDestroyed() || win.webContents.isDestroyed()) return false;
+    const url = win.webContents.getURL();
+    const trusted = win === mainWindow
+        ? isTrustedAppUrl(url, TRUSTED_ORIGINS)
+        : win === agentPetWindow
+            ? isTrustedAgentPetUrl(url, { rendererHtmlPath: AGENT_PET_RENDERER_HTML_PATH, devUrl: DEV_RENDERER_URL })
+            : false;
+    if (!trusted) return false;
+    win.webContents.send(channel, ...args);
+    return true;
+}
+
 function broadcastAgentActivity(snapshot: Partial<AgentActivitySnapshot>) {
     agentActivitySnapshot = normalizeAgentActivity(snapshot);
     BrowserWindow.getAllWindows().forEach((window) => {
-        if (window.webContents.isDestroyed()) return;
-        window.webContents.send('agent-os:activity', agentActivitySnapshot);
+        sendToTrustedWindow(window, 'agent-os:activity', agentActivitySnapshot);
     });
     return agentActivitySnapshot;
 }
@@ -253,7 +279,7 @@ function reportAgentPetRendererError(window: BrowserWindow | null, payload: Part
         window.hide();
     }
 
-    mainWindow?.webContents.send('agent-os:pet-renderer-error', normalized);
+    sendToTrustedMainWindow('agent-os:pet-renderer-error', normalized);
     broadcastAgentActivity({
         active: false,
         source: 'pet-preview',
@@ -428,6 +454,9 @@ function createAgentPetWindow(version: '1', devUrl?: string): void {
         });
         restoreBambookAppPresence();
     });
+    win.webContents.on('will-attach-webview', (event) => {
+        event.preventDefault();
+    });
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     win.webContents.on('will-navigate', (event, url) => {
         if (isTrustedAgentPetUrl(url, { rendererHtmlPath: AGENT_PET_RENDERER_HTML_PATH, devUrl })) return;
@@ -464,31 +493,55 @@ const SERVER_DIR = path.resolve(__dirname, '../../server');
 const SERVER_ENTRY = path.join(SERVER_DIR, 'src/index.ts');
 
 function startEmbeddedServer() {
+    if (app.isPackaged) throw new Error('Embedded server is disabled in packaged builds');
     // 已经在跑就不重复起
     if (serverProcess) return;
 
     const tsNode = path.join(SERVER_DIR, 'node_modules', '.bin', 'ts-node');
-    const canUseTsNode = fsSync.existsSync(tsNode);
+    if (!fsSync.existsSync(tsNode)) {
+        throw new Error('Local ts-node binary not found for embedded dev server');
+    }
 
-    const cmd = canUseTsNode ? tsNode : 'npx';
-    const args = canUseTsNode ? [SERVER_ENTRY] : ['ts-node', SERVER_ENTRY];
+    const args = [SERVER_ENTRY];
+    const scrubbedEnv = buildEmbeddedServerEnv(process.env, os.homedir());
 
-    process.stderr.write(`[bambook-server] starting: ${cmd} ${args.join(' ')}\n`);
-    serverProcess = execFile(cmd, args, {
+    process.stderr.write(`[bambook-server] starting: ${tsNode} ${args.join(' ')}\n`);
+    const child = spawn(tsNode, args, {
         cwd: SERVER_DIR,
-        env: { ...process.env, PORT: '8081', NODE_ENV: 'production' },
-    }, (err) => {
-        if (err) process.stderr.write(`[bambook-server] exited: ${err?.message}\n`);
-        serverProcess = null;
+        env: scrubbedEnv,
+        detached: process.platform !== 'win32',
+        stdio: ['ignore', 'pipe', 'pipe'],
     });
-    serverProcess.stdout?.on('data', (d: Buffer) => process.stderr.write(d));
-    serverProcess.stderr?.on('data', (d: Buffer) => process.stderr.write(d));
+    serverProcess = child;
+    child.on('error', (err) => {
+        process.stderr.write(`[bambook-server] failed: ${err?.message}\n`);
+        if (serverProcess === child) serverProcess = null;
+    });
+    child.on('exit', (code, signal) => {
+        if (code !== 0 && code !== null) process.stderr.write(`[bambook-server] exited: code=${code} signal=${signal ?? ''}\n`);
+        if (serverProcess === child) serverProcess = null;
+    });
+    child.stdout?.on('data', (d: Buffer) => process.stderr.write(d));
+    child.stderr?.on('data', (d: Buffer) => process.stderr.write(d));
 }
 
 function stopEmbeddedServer() {
-    if (serverProcess && !serverProcess.killed) {
-        serverProcess.kill();
-        serverProcess = null;
+    const proc = serverProcess;
+    serverProcess = null;
+    if (!proc || proc.exitCode !== null) return;
+    const pid = proc.pid;
+    if (pid && process.platform !== 'win32') {
+        try {
+            process.kill(-pid, 'SIGTERM');
+            return;
+        } catch {
+            // Process group may already have exited; fall back to direct termination.
+        }
+    }
+    try {
+        proc.kill('SIGTERM');
+    } catch {
+        // already exited
     }
 }
 
@@ -529,7 +582,8 @@ async function checkServerHealth(host: unknown, port: unknown): Promise<{ ok: bo
 // Main-window pages come from the company HTTPS site (or the electron-vite dev server). A page from any other
 // origin, e.g. after a redirect or a navigated link, must not reach privileged bridges.
 const APP_ORIGIN = desktopAppOrigin();
-const TRUSTED_ORIGINS = trustedOrigins(APP_ORIGIN, process.env.ELECTRON_RENDERER_URL);
+const DEV_RENDERER_URL = resolveDevRendererUrl(app.isPackaged, process.env.ELECTRON_RENDERER_URL);
+const TRUSTED_ORIGINS = trustedOrigins(APP_ORIGIN, DEV_RENDERER_URL);
 const AGENT_PET_RENDERER_HTML_PATH = path.resolve(__dirname, '../renderer/index.html');
 function trustedMainFrame(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): boolean {
     return !!mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents && event.senderFrame === mainWindow.webContents.mainFrame
@@ -545,7 +599,7 @@ function trustedAgentPetFrame(event: Electron.IpcMainInvokeEvent | Electron.IpcM
         && event.senderFrame === agentPetWindow.webContents.mainFrame
         && isTrustedAgentPetUrl(event.senderFrame.url, {
             rendererHtmlPath: AGENT_PET_RENDERER_HTML_PATH,
-            devUrl: process.env.ELECTRON_RENDERER_URL,
+            devUrl: DEV_RENDERER_URL,
         });
 }
 function requireTrustedAgentPetFrame(event: Electron.IpcMainInvokeEvent): BrowserWindow {
@@ -585,7 +639,7 @@ ipcMain.handle('agent-os:publish-activity', (event, snapshot: Partial<AgentActiv
 });
 ipcMain.handle('agent-os:open-pet-window', (event) => {
     requireTrustedMainFrame(event);
-    createAgentPetWindow('1', process.env.ELECTRON_RENDERER_URL);
+    createAgentPetWindow('1', DEV_RENDERER_URL);
     return { ok: true };
 });
 ipcMain.handle('agent-os:focus-view', (event, view: 'assistant' | 'system-settings') => {
@@ -594,8 +648,8 @@ ipcMain.handle('agent-os:focus-view', (event, view: 'assistant' | 'system-settin
         throw new Error('Invalid agent view');
     }
     focusMainWindow();
-    mainWindow?.webContents.send('agent-os:focus-view', view);
-    return { ok: Boolean(mainWindow && !mainWindow.isDestroyed()) };
+    const sent = sendToTrustedMainWindow('agent-os:focus-view', view);
+    return { ok: sent };
 });
 
 // D2 主动提醒引擎 — 桌面原生推送：warning/critical 预警在窗口不可见时
@@ -605,14 +659,14 @@ ipcMain.handle('notification:show-native', (event, payload: { title?: string; bo
     if (!Notification.isSupported()) return { ok: false, reason: 'unsupported' };
     const title = typeof payload?.title === 'string' ? payload.title.slice(0, 120) : '';
     const body = typeof payload?.body === 'string' ? payload.body.slice(0, 300) : '';
-    const link = typeof payload?.link === 'string' ? payload.link : undefined;
+    const link = sanitizeNotificationLink(payload?.link, TRUSTED_ORIGINS);
     if (!title) return { ok: false, reason: 'missing-title' };
 
     const notification = new Notification({ title, body });
     notification.on('click', () => {
         focusMainWindow();
-        if (link && mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send('notification:open-link', link);
+        if (link) {
+            sendToTrustedMainWindow('notification:open-link', link);
         }
     });
     notification.show();
@@ -621,8 +675,7 @@ ipcMain.handle('notification:show-native', (event, payload: { title?: string; bo
 
 function moveAgentPetWindowBy(sourceWindow: BrowserWindow | null, delta: { dx?: number; dy?: number }) {
     if (!sourceWindow || sourceWindow.isDestroyed()) return { ok: false, reason: 'missing-window' };
-    const dx = Number.isFinite(delta?.dx) ? Number(delta.dx) : 0;
-    const dy = Number.isFinite(delta?.dy) ? Number(delta.dy) : 0;
+    const { dx, dy } = clampAgentPetMoveDelta(delta);
     if (dx === 0 && dy === 0) return { ok: true };
     sourceWindow.setMovable(true);
     const bounds = sourceWindow.getBounds();
@@ -639,11 +692,6 @@ function moveAgentPetWindowBy(sourceWindow: BrowserWindow | null, delta: { dx?: 
 ipcMain.handle('agent-os:move-pet-window-by', (event, delta: { dx?: number; dy?: number }) => {
     const petWindow = requireTrustedAgentPetFrame(event);
     return moveAgentPetWindowBy(petWindow, delta);
-});
-
-ipcMain.on('agent-os:move-pet-window-by', (event, delta: { dx?: number; dy?: number }) => {
-    if (!trustedAgentPetFrame(event) || !agentPetWindow) return;
-    moveAgentPetWindowBy(agentPetWindow, delta);
 });
 
 ipcMain.handle('agent-os:set-pet-menu-open', (event, open: boolean) => {
@@ -688,23 +736,7 @@ ipcMain.handle('agent-os:set-pet-mouse-capture', (event, capture: boolean) => {
 ipcMain.handle('agent-os:set-pet-hit-regions', (event, regions: Rectangle[]) => {
     const sourceWindow = requireTrustedAgentPetFrame(event);
     const bounds = sourceWindow.getBounds();
-    const normalized = Array.isArray(regions)
-        ? regions
-            .map((region) => ({
-                x: Math.round(bounds.x + Number(region?.x ?? 0)),
-                y: Math.round(bounds.y + Number(region?.y ?? 0)),
-                width: Math.max(0, Math.round(Number(region?.width ?? 0))),
-                height: Math.max(0, Math.round(Number(region?.height ?? 0))),
-            }))
-            .filter((region) => (
-                Number.isFinite(region.x)
-                && Number.isFinite(region.y)
-                && Number.isFinite(region.width)
-                && Number.isFinite(region.height)
-                && region.width > 0
-                && region.height > 0
-            ))
-        : [];
+    const normalized = normalizeAgentPetHitRegions(regions, bounds);
     agentPetHitRegions.set(sourceWindow, normalized);
     ensureAgentPetHitTesting();
     if (!agentPetMousePinned.get(sourceWindow)) {
@@ -725,12 +757,14 @@ ipcMain.handle('server:health', async (event, host: unknown, port: unknown) => {
 
 ipcMain.handle('server:start-embedded', (event) => {
     requireTrustedMainFrame(event);
+    if (app.isPackaged) throw new Error('Embedded server is disabled in packaged builds');
     startEmbeddedServer();
     return { started: true };
 });
 
 ipcMain.handle('server:stop-embedded', (event) => {
     requireTrustedMainFrame(event);
+    if (app.isPackaged) throw new Error('Embedded server is disabled in packaged builds');
     stopEmbeddedServer();
     return { stopped: true };
 });
@@ -738,7 +772,7 @@ ipcMain.handle('server:stop-embedded', (event) => {
 function createWindow(): void {
     const isMac = process.platform === 'darwin';
     const isUiLabElectron = process.env[BAMBOOK_UI_LAB_ELECTRON_FLAG] === '1';
-    const devUrl = process.env.ELECTRON_RENDERER_URL;
+    const devUrl = DEV_RENDERER_URL;
     const uiLabDevUrl = devUrl ? new URL('/archive/ui-lab/dev-ui-lab.html', devUrl).toString() : undefined;
     const iconPath = resolveBambookIconPath({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, mainDirectory: __dirname });
     const iconExists = fsSync.existsSync(iconPath);
@@ -784,15 +818,20 @@ function createWindow(): void {
 
     mainWindow.on('enter-full-screen', () => {
         if (isMac) mainWindow?.setWindowButtonVisibility(true);
-        mainWindow?.webContents.send('window:fullscreen-changed', true);
+        sendToTrustedMainWindow('window:fullscreen-changed', true);
     });
     mainWindow.on('leave-full-screen', () => {
         if (isMac) mainWindow?.setWindowButtonVisibility(true);
-        mainWindow?.webContents.send('window:fullscreen-changed', false);
+        sendToTrustedMainWindow('window:fullscreen-changed', false);
     });
 
     mainWindow.once('ready-to-show', () => {
         mainWindow?.show();
+    });
+
+    // Deny all <webview> attachments in renderer windows.
+    mainWindow.webContents.on('will-attach-webview', (event) => {
+        event.preventDefault();
     });
 
     // Open external links in the user's default browser instead of a new
@@ -801,8 +840,8 @@ function createWindow(): void {
     mainWindow.webContents.setWindowOpenHandler(({ url }) => {
         try {
             const parsed = new URL(url);
-            if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-                shell.openExternal(url);
+            if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && !parsed.username && !parsed.password) {
+                void shell.openExternal(parsed.href);
             }
         } catch {
             // invalid URL — ignore
@@ -815,8 +854,11 @@ function createWindow(): void {
     const showLoadError = (reason: string, heading = '无法连接 Bambook') => {
         if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
         const safe = (value: string) => value.replace(/[<>&"'`]/g, '');
-        const retryUrl = devUrl
+        const candidateRetryUrl = devUrl
             ? (isUiLabElectron && uiLabDevUrl ? uiLabDevUrl : devUrl)
+            : `${APP_ORIGIN}/`;
+        const retryUrl = isTrustedAppUrl(candidateRetryUrl, TRUSTED_ORIGINS)
+            ? new URL(candidateRetryUrl).href
             : `${APP_ORIGIN}/`;
         const html = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Bambook</title>`
             + `<body style="-webkit-app-region:drag;margin:0;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;font:14px -apple-system,system-ui,sans-serif;color:#1d2a33;background:#f4f6f7">`
@@ -830,7 +872,12 @@ function createWindow(): void {
 
     // Keep the main window on the company site; anything else opens in the system browser instead.
     const openOutside = (url: string) => {
-        try { const parsed = new URL(url); if (parsed.protocol === 'https:' || parsed.protocol === 'http:') shell.openExternal(url); } catch { /* ignore */ }
+        try {
+            const parsed = new URL(url);
+            if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && !parsed.username && !parsed.password) {
+                void shell.openExternal(parsed.href);
+            }
+        } catch { /* ignore */ }
     };
     const openMainFrameOutside = createMainFrameExternalOpener(openOutside);
     // A link or script navigating away: stay on the current page and open the target in the system browser.
@@ -924,8 +971,12 @@ ipcMain.handle('stt:local-status', (event) => {
         activeSessions: localSttManager.getActiveSessionCount(),
         model: {
             exists: model.exists,
-            dir: model.modelDir,
-            files: model.files,
+            dir: model.exists ? path.basename(model.modelDir) : '',
+            files: {
+                encoder: path.basename(model.files.encoder),
+                decoder: path.basename(model.files.decoder),
+                tokens: path.basename(model.files.tokens),
+            },
         },
     };
 });
@@ -935,20 +986,20 @@ ipcMain.handle('stt:local-prepare', async (event) => {
     try {
         const model = getLocalSttModelStatus();
         if (!model.exists) {
-            return { ok: false, error: `本地 STT 模型不完整：${model.modelDir}`, model };
+            return { ok: false, error: '本地 STT 模型不完整', model: { exists: false, dir: '' } };
         }
         const sherpa = loadSherpaOnnx();
         return {
             ok: true,
             sherpaVersion: sherpa.version,
             model: {
-                dir: model.modelDir,
+                dir: path.basename(model.modelDir),
                 exists: model.exists,
             },
         };
     } catch (err: any) {
         process.stderr.write(`[stt:local-prepare] error: ${err?.message}\n`);
-        return { ok: false, error: err?.message || '本地 STT 初始化失败' };
+        return { ok: false, error: '本地 STT 初始化失败' };
     }
 });
 
@@ -957,7 +1008,7 @@ ipcMain.handle('stt:local-start', async (event) => {
     try {
         const model = getLocalSttModelStatus();
         if (!model.exists) {
-            return { ok: false, error: `本地 STT 模型不完整：${model.modelDir}` };
+            return { ok: false, error: '本地 STT 模型不完整' };
         }
         const result = localSttManager.startSession(event.sender.id, {
             modelDir: model.modelDir,
@@ -972,7 +1023,7 @@ ipcMain.handle('stt:local-start', async (event) => {
         return result;
     } catch (err: any) {
         process.stderr.write(`[stt:local-start] error: ${err?.message}\n`);
-        return { ok: false, error: err?.message || '本地 STT 启动失败' };
+        return { ok: false, error: '本地 STT 启动失败' };
     }
 });
 
@@ -986,7 +1037,7 @@ ipcMain.handle('stt:local-push-pcm', async (event, payload: unknown) => {
         return result;
     } catch (err: any) {
         process.stderr.write(`[stt:local-push-pcm] error: ${err?.message}\n`);
-        return { ok: false, error: err?.message || '本地 STT 识别失败' };
+        return { ok: false, error: '本地 STT 识别失败' };
     }
 });
 
@@ -1000,7 +1051,7 @@ ipcMain.handle('stt:local-finish', async (event, sessionId: unknown) => {
         return result;
     } catch (err: any) {
         process.stderr.write(`[stt:local-finish] error: ${err?.message}\n`);
-        return { ok: false, error: err?.message || '本地 STT 收尾失败' };
+        return { ok: false, error: '本地 STT 收尾失败' };
     }
 });
 
@@ -1010,9 +1061,10 @@ ipcMain.handle('stt:local-stop', async (event, sessionId: unknown) => {
 });
 
 // ── 刷新窗口的 IPC 通道 + 全局快捷键 ──
-// 当 Vite HMR 不工作时，用户可通过 Cmd+Shift+R 或 IPC 调用强制刷新
+// 当 Vite HMR 不工作时，用户可通过 Cmd+Shift+R 或 IPC 调用强制刷新（仅开发态可用）
 ipcMain.handle('dev:hard-reload', (event) => {
     requireTrustedMainFrame(event);
+    if (app.isPackaged) throw new Error('Hard reload IPC is disabled in packaged builds');
     BrowserWindow.getAllWindows().forEach((win) => {
         if (!win.isDestroyed()) win.webContents.reload();
     });
@@ -1045,6 +1097,9 @@ for (const operation of ['start', 'status'] as const) {
         if (!trustedMainFrame(event)) {
             throw new Error('Untrusted Agent runtime caller');
         }
+        if (operation === 'start' && !isOpenBitFunStartAllowed(app.isPackaged, process.env)) {
+            throw new Error('OpenBitFun runtime start is disabled in packaged builds unless explicitly enabled locally');
+        }
         return getOpenBitFunRuntime()[operation]();
     });
 }
@@ -1057,8 +1112,20 @@ nativeTheme.on('updated', () => {
     }
 });
 
+app.on('web-contents-created', (_event, contents) => {
+    contents.on('will-attach-webview', (event) => {
+        event.preventDefault();
+    });
+});
+
 app.whenReady().then(() => {
-    const devUrl = process.env.ELECTRON_RENDERER_URL;
+    session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+        const requestUrl = details?.requestingUrl || webContents.getURL();
+        const isMainWindow = Boolean(mainWindow && !mainWindow.isDestroyed() && webContents === mainWindow.webContents);
+        const mediaTypes = 'mediaTypes' in details ? details.mediaTypes : undefined;
+        callback(isAllowedPermissionRequest(permission, requestUrl, TRUSTED_ORIGINS, { isMainWindow, mediaTypes }));
+    });
+    const devUrl = DEV_RENDERER_URL;
     if (shouldRegisterDevGlobalShortcut(devUrl, app.isPackaged)) {
         // 仅开发模式注册全局快捷键 Cmd+Shift+R → 刷新所有窗口；生产打包态不劫持系统快捷键
         const registered = globalShortcut.register('CommandOrControl+Shift+R', () => {

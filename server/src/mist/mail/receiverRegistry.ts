@@ -161,17 +161,68 @@ export async function invalidateReceiving(db: any, workspaceId: string, accountI
   if (c.enabled) await event(db, next, c.ownerId, 'disabled', 'disconnect-' + c.version, now);
   await save(db, row, c, next);
 }
-export async function dueReceiving(db: any, now: number, take: number): Promise<ReceivingJob[]> {
+export type ReceivingScanCursor = { createdAt: string; id: string };
+const RECEIVING_MAX_SCAN_PAGES = 5;
+let receivingScanCursor: ReceivingScanCursor | undefined;
+
+function toReceivingScanCursor(row: any): ReceivingScanCursor | undefined {
+  if (!row || typeof row.id !== 'string' || !row.id) return undefined;
+  const created = new Date(row.createdAt);
+  if (!Number.isFinite(created.valueOf())) return undefined;
+  return { createdAt: created.toISOString(), id: row.id };
+}
+
+export async function dueReceiving(db: any, now: number, take: number, after?: ReceivingScanCursor): Promise<ReceivingJob[]> {
   if (take <= 0) return [];
-  const candidateLimit = Math.min(200, Math.max(take * 10, 20));
-  const rows = await db.mistCommandReceipt.findMany({ where: { inputHash: RECEIVING_HASH, requestId: { startsWith: RECEIVING_PREFIX }, AND: [{ result: { path: [RECEIVING_FIELD, 'enabled'], equals: true } }, { result: { path: [RECEIVING_FIELD, 'nextRunAt'], lte: now } }] }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: candidateLimit });
+  const pageSize = Math.min(200, Math.max(take * 10, 20));
+  const useCyclicCursor = after === undefined;
+  let cursor = useCyclicCursor ? receivingScanCursor : after;
+  let wrapped = !cursor;
+  const seenRowIds = new Set<string>();
   const valid: Array<{ nextRunAt: number; lastAttemptAt: number; job: ReceivingJob }> = [];
-  for (const row of rows) {
-    const c = row.result?.[RECEIVING_FIELD] as ReceivingRecord;
-    if (c?.schemaVersion !== 1 || row.workspaceId !== c.workspaceId || row.actorId !== c.ownerId || typeof c.accountId !== 'string' || !/^[A-Za-z0-9-]{1,120}$/.test(c.accountId) || row.requestId !== key(c.accountId) || !c.enabled || !c.authority || c.authority.ownerId !== c.ownerId || !Number.isSafeInteger(c.version) || !Number.isFinite(c.authority.issuedAt) || c.authority.issuedAt > now + 30_000 || !Array.isArray(c.authority.ceiling) || !c.authority.ceiling.includes('emails:write') || c.authority.ceiling.some(s => !ALLOWED_RECEIVING_CEILING.has(s))) continue;
-    if (c.lease && c.lease.expiresAt > now) continue;
-    valid.push({ nextRunAt: Number(c.nextRunAt) || 0, lastAttemptAt: Number(c.lastAttemptAt) || 0, job: { workspaceId: c.workspaceId, accountId: c.accountId, version: c.version, authority: c.authority } });
+  for (let page = 0; page < RECEIVING_MAX_SCAN_PAGES && valid.length < take; page++) {
+    const rows = await db.mistCommandReceipt.findMany({
+      where: {
+        inputHash: RECEIVING_HASH,
+        requestId: { startsWith: RECEIVING_PREFIX },
+        AND: [
+          { result: { path: [RECEIVING_FIELD, 'enabled'], equals: true } },
+          { result: { path: [RECEIVING_FIELD, 'nextRunAt'], lte: now } },
+          ...(cursor ? [{ OR: [{ createdAt: { gt: new Date(cursor.createdAt) } }, { createdAt: new Date(cursor.createdAt), id: { gt: cursor.id } }] }] : []),
+        ],
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      take: pageSize,
+    });
+    if (!rows.length) {
+      if (!useCyclicCursor || wrapped) { cursor = undefined; break; }
+      cursor = undefined;
+      wrapped = true;
+      continue;
+    }
+    const nextCursor = rows.length === pageSize ? toReceivingScanCursor(rows[rows.length - 1]) : undefined;
+    for (const row of rows) {
+      const rowId = typeof row?.id === 'string' ? row.id : '';
+      if (rowId && seenRowIds.has(rowId)) continue;
+      if (rowId) seenRowIds.add(rowId);
+      try {
+        const c = row.result?.[RECEIVING_FIELD] as ReceivingRecord;
+        if (c?.schemaVersion !== 1 || row.workspaceId !== c.workspaceId || row.actorId !== c.ownerId || typeof c.accountId !== 'string' || !/^[A-Za-z0-9-]{1,120}$/.test(c.accountId) || row.requestId !== key(c.accountId) || !c.enabled || !c.authority || c.authority.ownerId !== c.ownerId || !Number.isSafeInteger(c.version) || !Number.isFinite(c.authority.issuedAt) || c.authority.issuedAt > now + 30_000 || !Array.isArray(c.authority.ceiling) || !c.authority.ceiling.includes('emails:write') || c.authority.ceiling.some(s => !ALLOWED_RECEIVING_CEILING.has(s))) continue;
+        if (c.lease && c.lease.expiresAt > now) continue;
+        const nextRunAt = typeof c.nextRunAt === 'number' && Number.isFinite(c.nextRunAt) ? c.nextRunAt : 0;
+        const lastAttemptAt = typeof c.lastAttemptAt === 'number' && Number.isFinite(c.lastAttemptAt) ? c.lastAttemptAt : 0;
+        valid.push({ nextRunAt, lastAttemptAt, job: { workspaceId: c.workspaceId, accountId: c.accountId, version: c.version, authority: c.authority } });
+      } catch {
+        console.warn('[mail-receiving] skipping invalid record', { workspaceId: row?.workspaceId, requestId: row?.requestId });
+      }
+    }
+    cursor = nextCursor;
+    if (!nextCursor) {
+      if (!useCyclicCursor || wrapped || valid.length >= take) break;
+      wrapped = true;
+    }
   }
+  if (useCyclicCursor) receivingScanCursor = cursor;
   valid.sort((a, b) => a.nextRunAt - b.nextRunAt || a.lastAttemptAt - b.lastAttemptAt);
   return valid.slice(0, take).map(item => item.job);
 }

@@ -15,12 +15,14 @@ import { MIST_FILE_MAX_BYTES } from '../files';
 import { emailAddresses, emailSendEffectiveStatus, emailSendRecipients, type EmailAccount, type EmailAddress, type EmailDraftInput, type EmailFolderSync, type EmailMessage, type EmailMessageFolder, type EmailProblem, type EmailSend, type EmailSyncedMessage } from '../../shared/mistEmail';
 import type { MistState } from '../../shared/mistWorkspace';
 import { MistMailCredentials, type MistMailSecret } from './credentials';
-import { classifySmtpError, composeMail, describeMailError, imapSmtpTransport, MAIL_FETCH_MAX_BYTES, smtpRejectedReplies, type MailConnectTarget, type MailFetched, type MailFolderInfo, type MailImapSession, type MailTransport } from './transport';
+import { classifySmtpError, cleanReply, composeMail, describeMailError, imapSmtpTransport, MAIL_FETCH_MAX_BYTES, smtpRejectedReplies, type MailConnectTarget, type MailFetched, type MailFolderInfo, type MailImapSession, type MailTransport } from './transport';
 
 /** 每次同步每个文件夹最多拉取的邮件数；剩余部分下次同步继续（按 UID 递增，不重复）。 */
 export const MAIL_SYNC_BATCH = 100;
 /** 后台自动收件每文件夹默认拉取批量（可通过 MAIL_BG_SYNC_BATCH 覆盖，受字节预算与 90s 租约保护）。 */
 export const MAIL_BG_SYNC_BATCH = 20;
+/** uidValidity 重置时单批最多拉取的原始邮件数，避免重扫历史邮件打爆 90s 租约。 */
+export const MAIL_UIDVALIDITY_RESET_BATCH = 10;
 export const MAIL_MESSAGE_MAX_ATTACHMENTS = 50;
 /** 低于 applySync 1000 硬上限的安全批量文件上限，超限附件降级为 omitted。 */
 export const MAIL_SYNC_MAX_FILES = 900;
@@ -28,6 +30,7 @@ export const MAIL_OUTBOUND_MAX_ATTACHMENTS = 20;
 export const MAIL_OUTBOUND_MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 export const MAIL_BIND_TIMEOUT_MS = 30_000;
 export const MAIL_VERIFY_TIMEOUT_MS = 45_000;
+export const MAIL_SEND_TIMEOUT_MS = 60_000;
 export const MAIL_APPEND_SENT_TIMEOUT_MS = 20_000;
 const BODY_LIMIT = 100_000;
 /** 入站 HTML 正文解析与纯文本剥离的安全字符上限，避免数十 MiB 载荷阻塞主线程。 */
@@ -414,8 +417,12 @@ function isInternalIpv4(ip: string): boolean {
     || (a === 169 && b === 254)
     || (a === 172 && b >= 16 && b <= 31)
     || (a === 192 && b === 0 && c === 0)
+    || (a === 192 && b === 0 && c === 2)
+    || (a === 192 && b === 88 && c === 99)
     || (a === 192 && b === 168)
     || (a === 198 && (b === 18 || b === 19))
+    || (a === 198 && b === 51 && c === 100)
+    || (a === 203 && b === 0 && c === 113)
     || a >= 224
   );
 }
@@ -515,7 +522,7 @@ export class MistMailService {
     private readonly transport: MailTransport = imapSmtpTransport,
     private readonly env: NodeJS.ProcessEnv = process.env,
     private readonly now = () => new Date(),
-    private readonly receiveOptions: { intervalMs?: number; leaseMs?: number; timeoutMs?: number; bindTimeoutMs?: number; verifyTimeoutMs?: number; appendSentTimeoutMs?: number; maxSyncFiles?: number } = {},
+    private readonly receiveOptions: { intervalMs?: number; leaseMs?: number; timeoutMs?: number; bindTimeoutMs?: number; verifyTimeoutMs?: number; sendTimeoutMs?: number; appendSentTimeoutMs?: number; maxSyncFiles?: number } = {},
     private readonly resolveHost: (host: string) => Promise<string[]> = async host => (await lookup(host, { all: true, verbatim: true })).map(row => row.address),
   ) {}
 
@@ -590,13 +597,13 @@ export class MistMailService {
     }
     return { ...t, imapHost: pinned.imap.host, imapServername: pinned.imap.servername, smtpHost: pinned.smtp.host, smtpServername: pinned.smtp.servername };
   }
-  private insecure(host: string) { return this.policy().insecureTlsHosts.includes(host.toLowerCase()); }
+  private insecure(host: string) { return this.policy().insecureTlsHosts.includes(host.trim().toLowerCase()); }
   private async secret(workspaceId: string, account: EmailAccount): Promise<MistMailSecret> {
     if (account.removed) fail('PRECONDITION', '该邮箱已移除', 422);
     if (!account.credentialSet) fail('MAIL_CREDENTIAL_MISSING', '该邮箱尚未完成凭据绑定', 422);
-    const secret = await this.credentials.load(workspaceId, account.id);
-    if (!secret || secret.username !== account.transport!.username) fail('MAIL_CREDENTIAL_MISSING', '服务器上没有该邮箱的有效凭据，请重新绑定', 422);
-    return secret!;
+    const loaded = await this.credentials.load(workspaceId, account.id);
+    if (!loaded || loaded.username !== account.transport!.username) fail('MAIL_CREDENTIAL_MISSING', '服务器上没有该邮箱的有效凭据，请重新绑定', 422);
+    return loaded;
   }
   /** 只接受 checkHosts 返回的已钉住目标；不提供按账号主机名直接连接的路径。 */
   private async imap(account: EmailAccount, target: MailConnectTarget, secret: MistMailSecret, signal?: AbortSignal) { return this.transport.imap(target, secret, this.insecure(account.transport!.imapHost), signal); }
@@ -651,10 +658,12 @@ export class MistMailService {
   }
 
   /** Internal protocol access; callers must hold and revalidate a current account I/O lease. */
-  async openStateSession(prior:MailSyncActor,workspaceId:string,accountId:string) {
+  async openStateSession(prior:MailSyncActor,workspaceId:string,accountId:string,signal?:AbortSignal) {
     await this.repository.assertMailSync(prior,workspaceId);
     const snapshot=await this.account(prior,workspaceId,accountId),target=await this.checkHosts(snapshot.account);
-    const session=await this.imap(snapshot.account,target,await this.secret(workspaceId,snapshot.account));
+    const secret=await this.secret(workspaceId,snapshot.account);
+    const session=await this.imap(snapshot.account,target,secret,signal);
+    if(signal?.aborted){await session.close(true).catch(()=>undefined);throw Object.assign(new Error('IMAP connection timed out'),{code:'ETIMEDOUT'});}
     return {...snapshot,session};
   }
   async receivingViews(prior:TokenPayload,workspaceId:string) {return this.repository.mailReceivingViews(prior,workspaceId,this.now().getTime());}
@@ -685,11 +694,13 @@ export class MistMailService {
       const files:MistStoredFile[]=[],storage=this.repository.mailFiles();
       const cleanup=async(keep:Set<string>)=>{for(const file of files)if(!keep.has(file.id))await storage.remove(workspaceId,file).catch(()=>undefined);};
       let session:MailImapSession|undefined;
+      let writeAttempted=false,committed=false;
       const close=()=>{void session?.close(true).catch(()=>undefined);};signal.addEventListener('abort',close,{once:true});
       try {
-        const {account,state}=await this.account(op,workspaceId,accountId);const target=await this.checkHosts(account);const secret=await this.secret(workspaceId,account);
+        const {account,state}=await this.account(op,workspaceId,accountId);const connectTarget=await this.checkHosts(account);const secret=await this.secret(workspaceId,account);
         const folders:EmailFolderSync[]=[],messages:EmailSyncedMessage[]=[];let observations:import('../../shared/mistMailState').MailStateObservation[]=[],stateCursor=lease.stateCursor||0;let lastError:EmailProblem|null=null,remaining=0;
-        try{const connecting=this.imap(account,target,secret);void connecting.then(value=>{if(signal.aborted)void value.close(true).catch(()=>undefined);},()=>undefined);session=await wait(connecting);}catch(error){check();const reason=describeMailError(error,'imap');lastError=problem(reason.code,reason.message);}
+        const openImap=async()=>{const connecting=this.imap(account,connectTarget,secret,signal);void connecting.then(value=>{if(signal.aborted)void value.close(true).catch(()=>undefined);},()=>undefined);return wait(connecting);};
+        try{session=await openImap();}catch(error){check();const reason=describeMailError(error,'imap');lastError=problem(reason.code,reason.message);}
         if(session){
           let targets:Array<{remote:string;folder:EmailMessageFolder}>=[];
           try{const listed=await wait(session.folders());targets=pickMailFolders(listed).filter(t=>!background||t.folder==='inbox'||t.folder==='sent');
@@ -698,10 +709,51 @@ export class MistMailService {
           for(const target of targets){
             const known=account.folders?.find(f=>f.remote===target.remote),at=this.now().toISOString();
             try{
+              if(!session){session=await openImap();}
               await assertCurrent();const box=await wait(session.open(target.remote));
+              const uidValidityReset=Boolean(known&&known.uidValidity>0&&known.uidValidity!==box.uidValidity);
               const after=known&&known.uidValidity===box.uidValidity?known.lastUid:0;
-              const uids=await wait(session.uidsAfter(after)),rows=await wait(session.fetch(uids.slice(0,batchLimit)));
-              remaining+=uids.length-rows.length;await assertCurrent();let lastUid=after;
+              const effectiveLimit=uidValidityReset?Math.min(batchLimit,MAIL_UIDVALIDITY_RESET_BATCH):batchLimit;
+              const uids=await wait(session.uidsAfter(after));
+              const batch=uids.slice(0,effectiveLimit);
+              let rows:MailFetched[];
+              try{
+                rows=await wait(session.fetch(batch));
+              }catch(fetchError:any){
+                check();
+                if(fetchError?.code!=='MAIL_MESSAGE_TOO_LARGE'||batch.length<=1)throw fetchError;
+                // Lied RFC822.SIZE destroyed the multi-UID socket; reconnect and fetch individually so healthy mail advances past the oversized item.
+                await session.close(true).catch(()=>undefined);session=undefined;
+                rows=[];let totalRawBytes=0;
+                for(const uid of batch){
+                  await assertCurrent();
+                  if(!session){session=await openImap();await wait(session.open(target.remote));}
+                  let single:MailFetched[];
+                  try{
+                    single=await wait(session.fetch([uid]));
+                  }catch(singleError:any){
+                    check();
+                    if(singleError?.code!=='MAIL_MESSAGE_TOO_LARGE'){
+                      if(rows.length)break;
+                      throw singleError;
+                    }
+                    await session.close(true).catch(()=>undefined);session=undefined;
+                    rows.push({uid,seen:false,starred:false,raw:Buffer.alloc(0),size:MAIL_FETCH_MAX_BYTES+1,omitted:'邮件原件超过 64MiB 上限，未下载正文与附件，请在原邮箱中查看'});
+                    continue;
+                  }
+                  const item=single[0];
+                  if(!item)continue;
+                  if(item.omitted){
+                    await session.close(true).catch(()=>undefined);session=undefined;
+                    rows.push(item);
+                    continue;
+                  }
+                  if(totalRawBytes+item.raw.length>MAIL_FETCH_MAX_BYTES&&rows.length>0)break;
+                  totalRawBytes+=item.raw.length;
+                  rows.push(item);
+                }
+              }
+              remaining+=Math.max(0,uids.length-rows.length);await assertCurrent();let lastUid=after;
               for(const row of rows){check();messages.push(await this.parse(workspaceId,row,target,box.uidValidity,files));check();lastUid=Math.max(lastUid,row.uid);}
               folders.push({remote:target.remote,folder:target.folder,uidValidity:box.uidValidity,lastUid,lastSyncAt:at});
             }catch(error){check();const reason=describeMailError(error,'imap');folders.push({remote:target.remote,folder:target.folder,uidValidity:known?.uidValidity||0,lastUid:known?.lastUid||0,lastSyncAt:known?.lastSyncAt||null,error:reason.message});}
@@ -713,17 +765,26 @@ export class MistMailService {
         const blocked=['MAIL_AUTH_FAILED','MAIL_CREDENTIAL_MISSING'].includes(lastError?.code||'');
         outcome={ok:!lastError&&!failedFolders.length,stateCursor,pending:remaining,...(lastError||failedFolders.length?{error:{code:lastError?.code||'MAIL_FOLDER_FAILED',message:blocked?'邮箱授权已失效，请重新绑定并开启自动收件':'暂时无法收信，将自动重试'}}:{}),block:blocked};
         if(background&&!significant)return {workspace:undefined,receipt:undefined,sync:{added:0,merged:0,skipped:0,remaining,failedFolders,error:lastError?.message||null,errorCode:lastError?.code||null,background:true}};
+        writeAttempted=true;
         const result=await this.write(op,workspaceId,'email.server.sync',{accountId,source:account.sourceGeneration||1,at:this.now().toISOString(),folders,messages,files,lastError,observations});
+        committed=true;
         await cleanup(new Set(((result.receipt as any)?.result?.fileIds||[]) as string[]));
         return {...result,sync:{...(result.receipt as any)?.result,remaining,failedFolders,error:lastError?.message||null,errorCode:lastError?.code||null,background}};
       }catch(error){
-        await cleanup(new Set());const code=String((error as any)?.code||'MAIL_RECEIVE_FAILED');
-        const auth=[401,403,404].includes((error as any)?.status),external=['MAIL_CREDENTIAL_MISSING','MAIL_AUTH_FAILED'].includes(code);
+        const code=String((error as any)?.code||'MAIL_RECEIVE_FAILED');
+        const definiteRejection=error instanceof MistApiError&&[400,401,403,404,409,422].includes(error.status);
+        if(!committed&&(!writeAttempted||definiteRejection)){
+          await cleanup(new Set());
+        }else if(!committed&&files.length>0){
+          logger.warn('[mist/mail] preserving uploaded attachments after ambiguous sync write error',{workspaceId,accountId,fileCount:files.length,code});
+        }
+        const transientCredentialOrIo=['MAIL_CREDENTIAL_KEY_MISSING','MAIL_CREDENTIAL_DECRYPT_FAILED','MAIL_CREDENTIAL_CORRUPT','MAIL_CREDENTIAL_PLAIN_FORBIDDEN','MAIL_CREDENTIAL_STORE_UNAVAILABLE','EACCES','EIO','EPERM','EMFILE','ENFILE'].includes(code);
+        const auth=!transientCredentialOrIo&&[401,403,404].includes((error as any)?.status),external=['MAIL_CREDENTIAL_MISSING','MAIL_AUTH_FAILED'].includes(code);
         outcome={ok:false,error:{code:/^[A-Z_0-9]+$/.test(code)?code:'MAIL_RECEIVE_FAILED',message:external?'邮箱授权已失效，请重新绑定并开启自动收件':auth?'接入人授权已失效，请本人重新开启自动收件':'暂时无法收信，将自动重试'},block:external||background&&auth};throw error;
       }finally{
         clearTimeout(timeout);clearInterval(heartbeat);options.signal?.removeEventListener('abort',parentAbort);signal.removeEventListener('abort',close);this.receiving.delete(key);
         await session?.close(signal.aborted).catch(()=>undefined);
-        await this.repository.finishMailSync(lease,outcome,this.receiveOptions.intervalMs??RECEIVE_INTERVAL_MS,this.now().getTime()).catch(()=>undefined);
+        await this.repository.finishMailSync(lease,outcome,this.receiveOptions.intervalMs??RECEIVE_INTERVAL_MS,this.now().getTime()).catch((err:unknown)=>{logger.warn('[mist/mail] finishMailSync failed',{workspaceId:lease.workspaceId,accountId:lease.accountId,code:(err as any)?.code});});
       }
     });
   }
@@ -809,22 +870,27 @@ export class MistMailService {
   async retry(prior: TokenPayload, workspaceId: string, sendId: string, confirmUnknown: unknown) {
     const snapshot = await this.repository.mailSnapshot(prior, workspaceId), record = snapshot.state.email.sends.find(row => row.id === sendId);
     if (!record) fail('NOT_FOUND', '发送记录不存在', 404);
-    const account = snapshot.state.email.accounts.find(row => row.id === record!.accountId)!;
-    await this.checkHosts(account); this.checkRecipients(record!); await this.secret(workspaceId, account);
+    const account = snapshot.state.email.accounts.find(row => row.id === record.accountId);
+    if (!account || account.removed || account.example || !account.transport) fail('PRECONDITION', '发信邮箱不可用，请核对邮箱设置', 422);
+    await this.checkHosts(account); this.checkRecipients(record); await this.secret(workspaceId, account);
     await this.write(prior, workspaceId, 'email.server.send.begin', { mode: 'retry', id: sendId, confirmUnknown: confirmUnknown === true });
     return this.deliver(prior, workspaceId, sendId);
   }
   private async deliver(prior: TokenPayload, workspaceId: string, sendId: string) {
     return this.exclusive(`send:${workspaceId}:${sendId}`, '该邮件的发送', async () => {
       const { state } = await this.repository.mailSnapshot(prior, workspaceId);
-      const record = state.email.sends.find(row => row.id === sendId)!, account = state.email.accounts.find(row => row.id === record.accountId)!;
+      const record = state.email.sends.find(row => row.id === sendId);
+      if (!record) fail('NOT_FOUND', '发送记录不存在', 404);
+      const account = state.email.accounts.find(row => row.id === record.accountId);
       const finish = (outcome: string, code: string, message: string, response = '', accepted: string[] = [], rejected: Array<{ address: string; reply: string }> = []) => this.write(prior, workspaceId, 'email.server.send.finish', { id: sendId, outcome, code, message, response, accepted, rejected });
-      let raw: Buffer, secret: MistMailSecret, target: MailConnectTarget;
+      let raw: Buffer, secret: MistMailSecret, target: MailConnectTarget, resolvedAccount: EmailAccount & { transport: NonNullable<EmailAccount['transport']> };
       try {
+        if (!account || account.removed || account.example || !account.transport) fail('PRECONDITION', '发信邮箱不可用，未发送', 422);
+        resolvedAccount = account as EmailAccount & { transport: NonNullable<EmailAccount['transport']> };
         // 投递前在本次连接处重新检查并钉住地址；同一份目标用于 SMTP 投递和写入远端“已发送”。
-        target = await this.checkHosts(account);
-        secret = await this.secret(workspaceId, account);
-        raw = await this.compose(prior, workspaceId, state, record, account);
+        target = await this.checkHosts(resolvedAccount);
+        secret = await this.secret(workspaceId, resolvedAccount);
+        raw = await this.compose(prior, workspaceId, state, record, resolvedAccount);
       } catch (error: any) {
         const safe = error instanceof MistApiError;
         if (!safe) {
@@ -846,21 +912,23 @@ export class MistMailService {
       let outcome: 'accepted' | 'failed' | 'unknown', code = 'SMTP_ACCEPTED', message = '发信服务器已接收', response = '';
       let accepted: string[] = [], rejected: Array<{ address: string; reply: string }> = [];
       try {
-        const info = await this.transport.smtpSend(target!, secret!, this.insecure(account.transport!.smtpHost), { from: record.from, to: envelope }, raw!);
-        outcome = 'accepted'; response = info.response; accepted = info.accepted.map(item => item.toLowerCase());
+        const info = await this.withDeadline(this.receiveOptions.sendTimeoutMs ?? MAIL_SEND_TIMEOUT_MS, signal =>
+          this.transport.smtpSend(target, secret, this.insecure(resolvedAccount.transport.smtpHost), { from: record.from, to: envelope }, raw, signal),
+        );
+        outcome = 'accepted'; response = cleanReply(info.response); accepted = info.accepted.map(item => item.toLowerCase());
         rejected = info.rejectedReplies?.length ? info.rejectedReplies : info.rejected.map(address => ({ address: address.toLowerCase(), reply: '' }));
         if (rejected.length) { code = 'SMTP_PARTIAL'; message = `发信服务器只接收了部分收件人；被拒：${rejected.map(item => item.address).join('、')}`; }
       } catch (error: any) {
         outcome = classifySmtpError(error); const reason = describeMailError(error, 'smtp');
         code = outcome === 'failed' ? reason.code : 'SEND_RESULT_UNCERTAIN';
         message = outcome === 'failed' ? `${reason.message}，邮件未发出` : '与发信服务器的连接在投递过程中中断，无法确认对方是否收到；请先核对，勿直接重发';
-        response = String(error?.response || (error?.responseCode ? error?.message : '') || '').slice(0, 300);
+        response = cleanReply(error?.response || (error?.responseCode ? error?.message : '') || '');
         if (outcome === 'failed') rejected = smtpRejectedReplies(error);
       }
       // 写回失败时记录仍是"发送中"，超时后显示为"结果待核对"，不会被自动重发。
       const result = await finish(outcome, code, message, response, accepted, rejected), done = (result.receipt as any)?.result || {};
       // 远端"已发送"只在第一次有收件人被接收时写入一次，重发被拒收件人不再重复写入。
-      if (done.firstCopy) await this.appendSent(account, target!, secret!, raw!).catch(() => undefined);
+      if (done.firstCopy) await this.appendSent(resolvedAccount, target, secret, raw).catch((err: unknown) => { logger.warn('[mist/mail] appendSent failed', { workspaceId, sendId, code: (err as any)?.code }); });
       return { ...result, send: { id: sendId, status: done.status || (outcome === 'accepted' ? 'sent' : outcome), message, recipients: done.recipients || [] } };
     });
   }

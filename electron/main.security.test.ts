@@ -3,24 +3,34 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
+    buildEmbeddedServerEnv,
+    clampAgentPetMoveDelta,
     createRenderProcessRecoveryController,
     ELECTRON_CHROME_CSS,
     ELECTRON_CHROME_STYLE_ID,
     isAgentPetWindowSearch,
     isAllowedFilePathUrl,
+    isAllowedPermissionRequest,
+    isOpenBitFunStartAllowed,
     isTrustedAgentPetUrl,
     MAC_TRAFFIC_LIGHT_POSITION,
+    MAX_AGENT_PET_HIT_REGIONS,
+    MAX_AGENT_PET_MOVE_DELTA,
     MIST_WINDOW_BG_DARK,
     MIST_WINDOW_BG_LIGHT,
+    normalizeAgentPetHitRegions,
     RENDER_PROCESS_GONE_RECOVERY_REASON,
+    resolveDevRendererUrl,
     resolveElectronHostClasses,
     resolveMainWindowChromeOptions,
     resolveMainWindowWebPreferences,
     resolveWindowBackgroundColor,
+    sanitizeNotificationLink,
     shouldRecoverRenderProcessGone,
     shouldRegisterDevGlobalShortcut,
     validateLoopbackHealthTarget,
 } from './mainSecurity';
+import { sanitizeLocalSttError } from './localSttGuard';
 
 const { exposeInMainWorldMock, ipcInvokeMock, ipcOnMock, ipcSendMock, ipcRemoveListenerMock } = vi.hoisted(() => ({
     exposeInMainWorldMock: vi.fn(),
@@ -158,7 +168,7 @@ describe('Electron main security & UX hardening', () => {
 
         // 1. Every agent-os:* handler (handle or on) must validate trusted sender frame right at entry
         const agentOsHandlers = [...mainSrc.matchAll(/ipcMain\.(handle|on)\(\s*'(agent-os:[^']+)'[\s\S]*?\n\}\);/g)];
-        expect(agentOsHandlers.length).toBeGreaterThanOrEqual(11);
+        expect(agentOsHandlers.length).toBeGreaterThanOrEqual(10);
         for (const match of agentOsHandlers) {
             const channel = match[2];
             const body = match[0];
@@ -167,6 +177,27 @@ describe('Electron main security & UX hardening', () => {
                 `IPC handler ${channel} must validate trusted main or agentPet frame`,
             ).toMatch(/requireTrustedMainFrame|requireTrustedAgentPetFrame|requireTrustedMainOrPetFrame|trustedAgentPetFrame/);
         }
+        // Unused fire-and-forget move-pet-window-by listener must stay removed
+        expect(mainSrc).not.toContain("ipcMain.on('agent-os:move-pet-window-by'");
+
+        // 1b. P1-5 & P2-14 gates in electron/main.ts
+        expect(mainSrc).toContain('resolveDevRendererUrl(app.isPackaged, process.env.ELECTRON_RENDERER_URL)');
+        expect(mainSrc).not.toMatch(/createAgentPetWindow\('1',\s*process\.env\.ELECTRON_RENDERER_URL\)/);
+        expect(mainSrc).not.toContain("'npx'");
+        expect(mainSrc).toContain('buildEmbeddedServerEnv(process.env');
+        expect(mainSrc).toContain('process.kill(-pid');
+        expect(mainSrc).toContain('isOpenBitFunStartAllowed(app.isPackaged, process.env)');
+        expect(mainSrc).toContain("if (app.isPackaged) throw new Error('Embedded server is disabled in packaged builds')");
+        expect(mainSrc).toContain("if (app.isPackaged) throw new Error('Hard reload IPC is disabled in packaged builds')");
+        expect(mainSrc).toContain('sanitizeNotificationLink(payload?.link, TRUSTED_ORIGINS)');
+        expect(mainSrc).toContain('clampAgentPetMoveDelta(delta)');
+        expect(mainSrc).toContain('normalizeAgentPetHitRegions(regions, bounds)');
+        expect(mainSrc).toContain('sendToTrustedWindow(window, \'agent-os:activity\'');
+        expect(mainSrc).toContain("will-attach-webview");
+        expect(mainSrc).toContain('setPermissionRequestHandler');
+        expect(mainSrc).toContain('shell.openExternal(parsed.href)');
+        expect(mainSrc).not.toContain('shell.openExternal(url)');
+        expect(mainSrc).toContain('isTrustedAppUrl(candidateRetryUrl, TRUSTED_ORIGINS)');
 
         // 2. Global shortcut gated by dev-only helper
         expect(mainSrc).toContain("shouldRegisterDevGlobalShortcut(devUrl, app.isPackaged)");
@@ -506,5 +537,58 @@ describe('Electron main security & UX hardening', () => {
                 else delete (globalThis as unknown as Record<string, unknown>).MutationObserver;
             }
         });
+    });
+
+    it('enforces P1-5 and P2-14 guards for dev URL, openbitfun, embedded env, links, pet bounds, permissions, and STT errors', () => {
+        // resolveDevRendererUrl ignores env in packaged builds and rejects non-http(s)/userinfo
+        expect(resolveDevRendererUrl(true, 'http://localhost:3000/')).toBeUndefined();
+        expect(resolveDevRendererUrl(false, 'http://localhost:3000/')).toBe('http://localhost:3000/');
+        expect(resolveDevRendererUrl(false, 'file:///etc/passwd')).toBeUndefined();
+        expect(resolveDevRendererUrl(false, 'http://u:p@localhost:3000/')).toBeUndefined();
+
+        // openbitfun:start disabled in packaged builds unless explicitly opted in locally
+        expect(isOpenBitFunStartAllowed(false, {})).toBe(true);
+        expect(isOpenBitFunStartAllowed(true, {})).toBe(false);
+        expect(isOpenBitFunStartAllowed(true, { BAMBOOK_ALLOW_PACKAGED_OPENBITFUN: '0' })).toBe(false);
+        expect(isOpenBitFunStartAllowed(true, { BAMBOOK_ALLOW_PACKAGED_OPENBITFUN: '1' })).toBe(true);
+
+        // buildEmbeddedServerEnv strips host secrets
+        const env = buildEmbeddedServerEnv({ PATH: '/bin', HOME: '/h', AWS_SECRET_ACCESS_KEY: 'top-secret', JWT_SECRET: 'jwt', MIST_MAIL_CREDENTIAL_KEY: 'mail' });
+        expect(env.PATH).toBe('/bin');
+        expect(env.NODE_ENV).toBe('development');
+        expect(env.PORT).toBe('8081');
+        expect(env.AWS_SECRET_ACCESS_KEY).toBeUndefined();
+        expect(env.JWT_SECRET).toBeUndefined();
+        expect(env.MIST_MAIL_CREDENTIAL_KEY).toBeUndefined();
+
+        // sanitizeNotificationLink allows relative, hash, and trusted origins only
+        const allowed = ['https://bambook.sylway.cloud'];
+        expect(sanitizeNotificationLink('/orders?id=1', allowed)).toBe('/orders?id=1');
+        expect(sanitizeNotificationLink('#/approvals', allowed)).toBe('#/approvals');
+        expect(sanitizeNotificationLink('https://bambook.sylway.cloud/mail', allowed)).toBe('https://bambook.sylway.cloud/mail');
+        for (const bad of ['//evil.example', 'javascript:alert(1)', 'data:text/html,x', 'file:///etc/passwd', 'https://evil.example/', 'https://bambook.sylway.cloud/\r\n', 'x'.repeat(600)]) {
+            expect(sanitizeNotificationLink(bad, allowed), `link=${bad}`).toBeUndefined();
+        }
+
+        // clampAgentPetMoveDelta clamps NaN/Infinity and extreme offsets
+        expect(clampAgentPetMoveDelta({ dx: Number.NaN, dy: Number.POSITIVE_INFINITY })).toEqual({ dx: 0, dy: 0 });
+        expect(clampAgentPetMoveDelta({ dx: 99999, dy: -99999 })).toEqual({ dx: MAX_AGENT_PET_MOVE_DELTA, dy: -MAX_AGENT_PET_MOVE_DELTA });
+
+        // normalizeAgentPetHitRegions caps array length and filters invalid boxes
+        const many = Array.from({ length: MAX_AGENT_PET_HIT_REGIONS + 20 }, (_, i) => ({ x: i, y: i, width: 10, height: 10 }));
+        expect(normalizeAgentPetHitRegions(many, { x: 100, y: 200 })).toHaveLength(MAX_AGENT_PET_HIT_REGIONS);
+        expect(normalizeAgentPetHitRegions([{ x: 0, y: 0, width: 0, height: 10 }, { x: Number.NaN, y: 0, width: 10, height: 10 }], { x: 0, y: 0 })).toEqual([]);
+
+        // Permission request lockdown: audio-only media & sanitized clipboard on trusted main window only
+        expect(isAllowedPermissionRequest('media', 'https://bambook.sylway.cloud/', allowed, { isMainWindow: true, mediaTypes: ['audio'] })).toBe(true);
+        expect(isAllowedPermissionRequest('media', 'https://bambook.sylway.cloud/', allowed, { isMainWindow: true, mediaTypes: ['video'] })).toBe(false);
+        expect(isAllowedPermissionRequest('geolocation', 'https://bambook.sylway.cloud/', allowed, { isMainWindow: true })).toBe(false);
+        expect(isAllowedPermissionRequest('media', 'https://evil.example/', allowed, { isMainWindow: true, mediaTypes: ['audio'] })).toBe(false);
+        expect(isAllowedPermissionRequest('media', 'https://bambook.sylway.cloud/', allowed, { isMainWindow: false, mediaTypes: ['audio'] })).toBe(false);
+
+        // sanitizeLocalSttError strips absolute paths and raw sherpa-onnx failures
+        expect(sanitizeLocalSttError(new Error('Failed to load /Users/alice/models/encoder.int8.onnx'), '本地 STT 启动失败')).toBe('本地 STT 启动失败');
+        expect(sanitizeLocalSttError(new Error('sherpa-onnx C++ runtime_error: bad tensor'), '本地 STT 启动失败')).toBe('本地 STT 启动失败');
+        expect(sanitizeLocalSttError(new Error('本地 STT 会话不存在或已结束'), '本地 STT 启动失败')).toBe('本地 STT 会话不存在或已结束');
     });
 });

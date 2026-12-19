@@ -32,9 +32,30 @@ export function isTrustedOrigin(pageUrl: string, allowed: readonly string[]): bo
   }
 }
 
+function parseAllowedOrigin(raw: string | undefined): string | null {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  try {
+    const parsed = new URL(raw);
+    if (
+      (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')
+      || parsed.username
+      || parsed.password
+      || parsed.origin === 'null'
+    ) {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
 /** Origins allowed to drive the main window: the company site, plus the electron-vite dev server when present. */
 export function trustedOrigins(appOrigin: string, devUrl?: string): string[] {
-  const list = [appOrigin];
-  if (devUrl) { try { list.push(new URL(devUrl).origin); } catch { /* ignore malformed dev url */ } }
+  const list: string[] = [];
+  const normalizedApp = parseAllowedOrigin(appOrigin);
+  if (normalizedApp) list.push(normalizedApp);
+  const normalizedDev = parseAllowedOrigin(devUrl);
+  if (normalizedDev && !list.includes(normalizedDev)) list.push(normalizedDev);
   return list;
 }

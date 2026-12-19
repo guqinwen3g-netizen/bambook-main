@@ -26,7 +26,7 @@ export interface MailImapSession {
 }
 /** rejected 为服务器明确拒收的收件人及其回复原文（部分拒收时正文仍会提交给已接收的收件人）。 */
 export type MailSendResult = { response: string; accepted: string[]; rejected: string[]; rejectedReplies?: Array<{ address: string; reply: string }> };
-const cleanReply = (value: unknown) => String(value || '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 300);
+export const cleanReply = (value: unknown) => String(value || '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 300);
 /** 从 SMTP 结果或信封错误中取出逐个收件人的拒收原文。 */
 export function smtpRejectedReplies(source: any): Array<{ address: string; reply: string }> {
   const errors: any[] = Array.isArray(source?.rejectedErrors) ? source.rejectedErrors : [];
@@ -43,7 +43,7 @@ export type MailConnectTarget = EmailTransport & { imapServername?: string; smtp
 export interface MailTransport {
   imap(config: MailConnectTarget, secret: MistMailSecret, insecureTls: boolean, signal?: AbortSignal): Promise<MailImapSession>;
   smtpVerify(config: MailConnectTarget, secret: MistMailSecret, insecureTls: boolean, signal?: AbortSignal): Promise<void>;
-  smtpSend(config: MailConnectTarget, secret: MistMailSecret, insecureTls: boolean, envelope: { from: string; to: string[] }, raw: Buffer): Promise<MailSendResult>;
+  smtpSend(config: MailConnectTarget, secret: MistMailSecret, insecureTls: boolean, envelope: { from: string; to: string[] }, raw: Buffer, signal?: AbortSignal): Promise<MailSendResult>;
 }
 
 export type MailComposeInput = {
@@ -211,20 +211,23 @@ class ImapSimpleSession implements MailImapSession {
       fetch.on('message', (message: any) => {
         const chunks: Buffer[] = []; buffers.push(chunks); let uid = 0, flags: string[] = [];
         pending.push(new Promise<void>(done => {
-          message.on('body', (stream: any) => stream.on('data', (chunk: Buffer) => {
-            if (failed) return; received += chunk.length;
-            if (received > MAIL_FETCH_MAX_BYTES) {
-              if (chosen.length === 1) {
-                failed = true; clearBuffers(); this.connection.imap.destroy?.();
-                const info = sizes.get(chosen[0]);
-                finish(undefined, [{ uid: chosen[0], seen: info?.seen ?? false, starred: info?.starred ?? false, raw: Buffer.alloc(0), size: received, omitted: OVERSIZED_OMITTED }]);
+          message.on('body', (stream: any) => {
+            stream.on('error', stop);
+            stream.on('data', (chunk: Buffer) => {
+              if (failed) return; received += chunk.length;
+              if (received > MAIL_FETCH_MAX_BYTES) {
+                if (chosen.length === 1) {
+                  failed = true; clearBuffers(); this.connection.imap.destroy?.();
+                  const info = sizes.get(chosen[0]);
+                  finish(undefined, [{ uid: chosen[0], seen: info?.seen ?? false, starred: info?.starred ?? false, raw: Buffer.alloc(0), size: received, omitted: OVERSIZED_OMITTED }]);
+                  return;
+                }
+                stop(Object.assign(new Error('Raw fetch budget exceeded'), { code: 'MAIL_MESSAGE_TOO_LARGE', liedSize: true }));
                 return;
               }
-              stop(Object.assign(new Error('Raw fetch budget exceeded'), { code: 'MAIL_MESSAGE_TOO_LARGE' }));
-              return;
-            }
-            chunks.push(Buffer.from(chunk));
-          }));
+              chunks.push(Buffer.from(chunk));
+            });
+          });
           message.once('attributes', (attrs: any) => { uid = Number(attrs?.uid); flags = Array.isArray(attrs?.flags) ? attrs.flags : []; });
           message.once('end', () => { if (!failed && Number.isSafeInteger(uid) && uid > 0 && chunks.length) rows.push({ uid, seen: flags.includes(SEEN), starred: flags.includes('\\Flagged'), raw: Buffer.concat(chunks) }); done(); });
         }));
@@ -278,7 +281,7 @@ function smtpSession(config: MailConnectTarget, secret: MistMailSecret, insecure
         stage = 'send';
         connection.send(deliver.envelope as any, deliver.raw, (failure: any, info: any) => {
           if (failure) return finish(failure, undefined, !!failure.responseCode || failure.code === 'EENVELOPE');
-          finish(null, { response: String(info?.response || ''), accepted: (info?.accepted || []).map(String), rejected: (info?.rejected || []).map(String), rejectedReplies: smtpRejectedReplies(info) });
+          finish(null, { response: cleanReply(info?.response || ''), accepted: (info?.accepted || []).map(String), rejected: (info?.rejected || []).map(String), rejectedReplies: smtpRejectedReplies(info) });
         });
       });
     });
@@ -304,8 +307,8 @@ export const imapSmtpTransport: MailTransport = {
   async smtpVerify(config, secret, insecureTls, signal) {
     await retryPreDataConnect(() => smtpSession(config, secret, insecureTls, undefined, signal), { requirePreDataStage: true, signal });
   },
-  smtpSend(config, secret, insecureTls, envelope, raw) {
-    return retryPreDataConnect(() => smtpSession(config, secret, insecureTls, { envelope, raw }), { requirePreDataStage: true });
+  smtpSend(config, secret, insecureTls, envelope, raw, signal) {
+    return retryPreDataConnect(() => smtpSession(config, secret, insecureTls, { envelope, raw }, signal), { requirePreDataStage: true, signal });
   },
 };
 

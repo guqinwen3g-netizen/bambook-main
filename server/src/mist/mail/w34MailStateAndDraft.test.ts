@@ -23,7 +23,7 @@ import type { MailTransport } from './transport';
 import { SERVICE_KEY_HEADER } from '../agentIdentities';
 import { TASK_HEADER } from '../agentTasks';
 
-const publicMailHost = async () => ['203.0.113.10'];
+const publicMailHost = async () => ['93.184.216.34'];
 
 type Row = { uid: number; raw: Buffer; seen: boolean; starred: boolean };
 class StubMailbox {
