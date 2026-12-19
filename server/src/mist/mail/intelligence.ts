@@ -2,10 +2,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createLlmCompleter } from '../../ai/llmProviders';
 import { hasScope } from '../../auth/permissionService';
 import type { TokenPayload } from '../../auth/service';
-import { emailAnalysisText, parseEmailAnalysis } from '../../shared/mistEmailReview';
+import { emailAnalysisText, parseEmailAnalysis, safeSlice } from '../../shared/mistEmailReview';
 import type { EmailMessage } from '../../shared/mistEmail';
 import { MistApiError } from '../errors';
 import { runMistScopedCompletion, type MistAssistantDependencies } from '../assistant';
+import { redactCredentials, redactCredentialsDeep } from '../redactCredentials';
 import { responseLanguagePrompt, responseLocale, responseUserMessage } from '../responseLanguage';
 import type { MistRepository } from '../repository';
 
@@ -23,7 +24,14 @@ export async function analyzeEmail(repository: MistRepository, actor: TokenPaylo
   const message = context.workspace.state.email.messages.find(m => m.id === messageId);
   if (!message) throw new MistApiError('NOT_FOUND', '邮件不存在或当前账号不可见', 404);
   if (message.folder === 'trash') throw new MistApiError('PRECONDITION', '请先恢复邮件再整理', 409);
-  const sourceHash = emailAnalysisHash(message), text = emailAnalysisText(message);
+  const sourceHash = emailAnalysisHash(message);
+  const expectedAnalysisId = message.analysis?.id ?? null;
+  const rawText = emailAnalysisText(message);
+  const redactedMessage = {
+    subject: redactCredentials(message.subject),
+    body: redactCredentials(message.body),
+  };
+  const text = emailAnalysisText(redactedMessage);
   const complete = deps.complete ?? createLlmCompleter({ platformProfile: 'summary' });
   // Direct scoped completion: skip full-workspace 16-table scan, isolate concurrency from chat, and enforce strict JSON mode.
   const result = await runMistScopedCompletion(
@@ -42,8 +50,18 @@ export async function analyzeEmail(repository: MistRepository, actor: TokenPaylo
     { ...deps, complete },
   );
   let parsed;
-  try { parsed = parseEmailAnalysis(result.text, message); } catch (e) { throw new MistApiError('MAIL_ANALYSIS_INVALID', e instanceof Error ? e.message : '整理结果无效', 422); } // 422, not 502: a proxy replaces 5xx bodies, hiding the reason from the user
+  try { parsed = parseEmailAnalysis(result.text, redactedMessage); } catch (e) { throw new MistApiError('MAIL_ANALYSIS_INVALID', e instanceof Error ? e.message : '整理结果无效', 422); } // 422, not 502: a proxy replaces 5xx bodies, hiding the reason from the user
   if (signal?.aborted) throw new MistApiError('MIST_ASSISTANT_CANCELLED', '整理已取消', 499);
-  const analysis = { ...parsed, id: randomUUID(), at: new Date().toISOString(), actor: context.actor.displayName || context.actor.userId, sourceHash, truncated: message.subject.length > text.subject.length || message.body.length > text.body.length, attachmentCount: message.attachments.length };
-  return repository.executeMail(actor, workspaceId, { type: 'email.server.analysis', payload: { id: messageId, analysis } });
+  const sanitized = {
+    ...parsed,
+    summary: redactCredentials(parsed.summary),
+    fields: redactCredentialsDeep(parsed.fields),
+    warnings: redactCredentialsDeep(parsed.warnings).map(w => safeSlice(w, 300)),
+  };
+  const truncated = message.subject.length > rawText.subject.length
+    || message.body.length > rawText.body.length
+    || redactedMessage.subject.length > text.subject.length
+    || redactedMessage.body.length > text.body.length;
+  const analysis = { ...sanitized, id: randomUUID(), at: new Date().toISOString(), actor: context.actor.displayName || context.actor.userId, sourceHash, truncated, attachmentCount: message.attachments.length };
+  return repository.executeMail(actor, workspaceId, { type: 'email.server.analysis', payload: { id: messageId, analysis, expectedAnalysisId } });
 }

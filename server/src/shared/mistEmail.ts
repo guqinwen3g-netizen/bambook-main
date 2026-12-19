@@ -101,7 +101,7 @@ export type EmailCommand =
   | { type: 'email.draft.delete'; payload: { id: string } }
   | { type: 'email.account.save'; payload: { id?: string; input: EmailAccountInput } }
   // 以下 email.server.* 只能由服务端邮件服务在真实 IMAP / SMTP 操作后提交。
-  | { type: 'email.server.analysis'; payload: { id: string; analysis: EmailAnalysis } }
+  | { type: 'email.server.analysis'; payload: { id: string; analysis: EmailAnalysis; expectedAnalysisId?: string | null } }
   | { type: 'email.server.account'; payload: { id: string; connection?: EmailConnection; credentialSet?: boolean; lastError?: EmailProblem | null; syncStartedAt?: string | null } }
   | { type: 'email.server.sync'; payload: { accountId: string; source?: number; at: string; folders: EmailFolderSync[]; messages: EmailSyncedMessage[]; files: StoredFile[]; lastError: EmailProblem | null; observations?: MailStateObservation[] } }
   | { type: 'email.server.state'; payload: { accountId: string; source: number; operationId: string; attemptId: string; observation: MailStateObservation } }

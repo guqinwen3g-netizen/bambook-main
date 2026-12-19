@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { applyMistCommand, createMistState, mistCommandPermission, type MistCommand, type MistContext, type MistState } from './mistWorkspace';
-import { orderRebate, orderRebateEffective, rebatePlan, rebateCandidateBills, rebateClaimTotals, rebateRateFor, readRebate, REBATE_TAX_BASE_COMMANDS, exportRebateExtraPermissions } from './mistExportRebate';
+import { orderRebate, orderRebateBreakdown, orderRebateEffective, rebateFor, rebatePlan, rebateCandidateBills, rebateClaimTotals, rebateRateFor, readRebate, REBATE_TAX_BASE_COMMANDS, exportRebateExtraPermissions, splitByWeight } from './mistExportRebate';
 import type { SupplierBill } from './mistPayables';
 
 function setup() {
@@ -634,5 +634,96 @@ describe('Wave 69-Fix-C (P1-7): 退税核准 SoD、到账早于申报日拦截�
       bill.lines[0].amount = bad;
       expect(() => rebatePlan(f.state, f.customs, '2026-10-13', [bill])).toThrowError(expect.objectContaining({ code: 'DATA_INVALID' }));
     }
+  });
+
+  it('rebateFor 使用 BigInt half-up 定点运算，避免浮点半值与大金额精度漂移', () => {
+    // 50 分 * 1% = 0.5 分 -> half-up = 1 分
+    expect(rebateFor(50, '1')).toBe(1);
+    // 1005 分 * 10% = 100.5 分 -> half-up = 101 分
+    expect(rebateFor(1005, '10')).toBe(101);
+    // 10004 分 * 13% = 1300.52 分 -> 1301 分
+    expect(rebateFor(10004, '13')).toBe(1301);
+    // 接近安全整数的大额计税基数（9e13 分）× 13% 不丢失低位精度
+    expect(rebateFor(90_000_000_000_001, '13')).toBe(11_700_000_000_000);
+    // 超出安全整数范围抛 DATA_INVALID
+    expect(() => rebateFor(Number.MAX_SAFE_INTEGER, '200')).toThrowError(expect.objectContaining({ code: 'DATA_INVALID' }));
+  });
+
+  it('splitByWeight 正确处理小数权重、零权重、极大权重、总和守恒与负 total 防护', () => {
+    const frac = splitByWeight(100, [0.1, 0.2, 0.3]);
+    expect(frac.reduce((a, b) => a + b, 0)).toBe(100);
+    expect(splitByWeight(100, [0, 0, 0])).toEqual([0, 0, 0]);
+    expect(splitByWeight(100, [1, 0, 1])).toEqual([50, 0, 50]);
+    expect(() => splitByWeight(-10, [1, 1])).toThrowError(expect.objectContaining({ code: 'DATA_INVALID' }));
+    expect(() => splitByWeight(100, [1e300, 0.5])).toThrowError(expect.objectContaining({ code: 'DATA_INVALID' }));
+    expect(() => splitByWeight(100, [Number.MAX_VALUE, 1])).toThrowError(expect.objectContaining({ code: 'DATA_INVALID' }));
+  });
+
+  it('orderRebateBreakdown 多单精确分数累加 half-up 且对负值/零分母安全跳过不崩页', () => {
+    const f = setup();
+    // 构造负 expected 与负 bill.amount 的异常数据，确认不抛错直接返回 0
+    f.state.exportRebate!.claims.push({
+      id: 'bad-neg',
+      code: 'RB-BAD',
+      customsId: f.customs.id,
+      orderIds: [f.order.id],
+      lines: [{ billId: 'b1', hsCode: f.customs.hsCode, taxable: 100, rebate: 10, rate: '10', inputTaxCap: 13 }],
+      expected: -10,
+      filedAt: '2026-10-16',
+      batchRef: 'NEG',
+      fileIds: [],
+      receipts: [],
+      state: 'filed',
+    } as any);
+    expect(orderRebateBreakdown(f.state, f.order.id)).toEqual({ expected: 0, approved: 0, received: 0, effective: 0 });
+    f.state.exportRebate!.claims = [
+      {
+        id: 'bad-bill-neg',
+        code: 'RB-BAD-BILL',
+        customsId: f.customs.id,
+        orderIds: [f.order.id],
+        lines: [{ billId: 'b1', hsCode: f.customs.hsCode, taxable: 100, rebate: 10, rate: '10', inputTaxCap: 13 }],
+        expected: 10,
+        filedAt: '2026-10-16',
+        batchRef: 'NEG-BILL',
+        fileIds: [],
+        receipts: [],
+        state: 'filed',
+      } as any,
+    ];
+    f.state.payables!.bills[0].amount = -50;
+    expect(orderRebateBreakdown(f.state, f.order.id)).toEqual({ expected: 0, approved: 0, received: 0, effective: 0 });
+    f.state.payables!.bills[0].amount = 113000;
+    f.state.exportRebate!.claims = [];
+
+    // 两张申报各贡献 0.005 元（0.5 分），精确分数相加 = 1 分（0.01 元）
+    const p1 = { ...f.state.fulfillment.purchases[0], id: 'p-frac-1', orderId: f.order.id };
+    const p2 = { ...f.state.fulfillment.purchases[0], id: 'p-frac-2', orderId: 'other-order' };
+    f.state.fulfillment.purchases.push(p1, p2);
+    f.state.payables!.bills.push({
+      ...f.state.payables!.bills[0],
+      id: 'bill-frac',
+      amount: 2,
+      lines: [
+        { purchaseId: p1.id, purchaseCode: p1.code, kind: 'finished', amount: 1 },
+        { purchaseId: p2.id, purchaseCode: p2.code, kind: 'finished', amount: 1 },
+      ],
+    });
+    for (const id of ['cl-frac-1', 'cl-frac-2']) {
+      f.state.exportRebate!.claims.push({
+        id,
+        code: id,
+        customsId: f.customs.id,
+        orderIds: [f.order.id, 'other-order'],
+        lines: [{ billId: 'bill-frac', hsCode: f.customs.hsCode, taxable: 0.08, rebate: 0.01, rate: '13', inputTaxCap: 0.01 }],
+        expected: 0.01,
+        filedAt: '2026-10-16',
+        batchRef: id,
+        fileIds: [],
+        receipts: [],
+        state: 'filed',
+      } as any);
+    }
+    expect(orderRebateBreakdown(f.state, f.order.id).expected).toBe(0.01);
   });
 });

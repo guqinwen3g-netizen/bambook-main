@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import * as contract from '../../shared/mistWorkspace';
-import { parseEmailAnalysis } from '../../shared/mistEmailReview';
+import { emailAnalysisText, parseEmailAnalysis } from '../../shared/mistEmailReview';
 import { MistRepository, type MistContract } from '../repository';
 import { MistPrivateFiles } from '../files';
 import { createMistLocalRuntime } from '../local';
@@ -174,4 +174,95 @@ it('uses direct scoped completion with jsonMode=true, clean MAIL_ANALYSIS_SYSTEM
 
   releaseChat();
   expect((await chatPromise).text).toBe('聊天回答完成');
+});
+
+it('redacts credentials before LLM call and persistence, preserves trade codes, and rejects stale concurrent analysis overwrite with 409', async () => {
+  const f = await fixture();
+  const ws = await f.repo.get(f.actor, f.ws.id);
+  const m = ws.state.email.messages[0];
+  m.subject = 'SK-20261107 订单确认 sk-supersecretkey123456';
+  m.body = 'SK-PO2026001 Bearer instrument Bearer document 请使用 Bearer eyJ_token_12345678 核对 1,200 件';
+  await f.local.database.mistWorkspace.update({ where: { id: f.ws.id }, data: { state: ws.state, revision: ws.revision + 1 } });
+
+  // First-analysis concurrency protection: expectedAnalysisId is null when another analysis lands first
+  f.complete.mockImplementationOnce(async () => {
+    const first = {
+      id: randomUUID(),
+      at: new Date().toISOString(),
+      actor: '其他同事',
+      sourceHash: emailAnalysisHash(m),
+      category: '订单往来',
+      summary: '先行完成',
+      fields: [],
+      warnings: [],
+      truncated: false,
+      attachmentCount: m.attachments.length,
+    };
+    await f.repo.executeMail(f.actor, f.ws.id, { type: 'email.server.analysis', payload: { id: f.m.id, analysis: first } });
+    return JSON.stringify({
+      category: '订单往来',
+      summary: '首次慢请求',
+      fields: [{ field: '数量', value: '1,200 件', source: 'body', quote: '核对 1,200 件' }],
+      warnings: [],
+    });
+  });
+  await expect(f.analyze()).rejects.toMatchObject({ status: 409, code: 'CONFLICT' });
+
+  f.complete.mockResolvedValueOnce(JSON.stringify({
+    category: '订单往来',
+    summary: '摘要含 bma1_leaked_token_123 与 SK-20261107',
+    fields: [{ field: '单号', value: 'SK-PO2026001', source: 'body', quote: 'SK-PO2026001 Bearer instrument' }],
+    warnings: ['提醒含 sk-outputsecret123456'],
+  }));
+  const res = await f.analyze();
+  const prompt = JSON.stringify(f.complete.mock.calls[1][0].messages);
+  expect(prompt).toContain('SK-20261107');
+  expect(prompt).toContain('SK-PO2026001');
+  expect(prompt).toContain('Bearer instrument');
+  expect(prompt).toContain('Bearer document');
+  expect(prompt).not.toContain('sk-supersecretkey123456');
+  expect(prompt).not.toContain('eyJ_token_12345678');
+  expect(prompt).toContain('<redacted>');
+  const saved = res.workspace.state.email.messages[0].analysis!;
+  expect(saved.summary).toContain('SK-20261107');
+  expect(saved.summary).not.toContain('bma1_leaked_token_123');
+  expect(saved.fields[0].value).toBe('SK-PO2026001');
+  expect(saved.warnings[0]).not.toContain('sk-outputsecret123456');
+
+  // Re-analysis overwrite protection: another analysis replaces analysis.id while this call is in flight
+  f.complete.mockImplementationOnce(async () => {
+    const latest = await f.repo.get(f.actor, f.ws.id);
+    const otherAnalysis = { ...latest.state.email.messages[0].analysis!, id: randomUUID() };
+    await f.repo.executeMail(f.actor, f.ws.id, { type: 'email.server.analysis', payload: { id: f.m.id, analysis: otherAnalysis } });
+    return JSON.stringify({
+      category: '订单往来',
+      summary: '慢请求结果',
+      fields: [{ field: '单号', value: 'SK-PO2026001', source: 'body', quote: 'SK-PO2026001 Bearer instrument' }],
+      warnings: [],
+    });
+  });
+  await expect(f.analyze()).rejects.toMatchObject({ status: 409, code: 'CONFLICT' });
+});
+
+it('slices emoji safely at UTF-16 boundary and sanitizes/bounds dropped field warnings to 300 chars', () => {
+  const subject = 'a'.repeat(499) + '😀' + 'b';
+  const body = 'x'.repeat(11999) + '🚀' + 'y';
+  const sliced = emailAnalysisText({ subject, body });
+  expect(sliced.subject.length).toBe(499);
+  expect(sliced.body.length).toBe(11999);
+
+  const mail = { subject: '真实主题 100 件', body: '真实正文内容' };
+  const fields = [
+    { field: '数量', value: '100 件', source: 'subject', quote: '真实主题 100 件' },
+    ...Array.from({ length: 10 }, (_, i) => ({
+      field: `无效字段${i}\n${'长'.repeat(45)}`,
+      value: '不存在的值',
+      source: 'body',
+      quote: '不存在的依据',
+    })),
+  ];
+  const parsed = parseEmailAnalysis(JSON.stringify({ category: '其他', summary: '测试', fields, warnings: [] }), mail);
+  const droppedWarn = parsed.warnings.at(-1)!;
+  expect(droppedWarn).not.toMatch(/[\r\n]/);
+  expect(droppedWarn.length).toBeLessThanOrEqual(300);
 });

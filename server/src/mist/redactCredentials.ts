@@ -3,12 +3,12 @@
  * 供助手问答、平台任务执行器与实时输出流共用，防止各处正则漂移导致凭据泄露。
  */
 export const CREDENTIAL_PATTERN_SOURCE =
-  '\\b(?:bma1|bmc1|bmt1)_[A-Za-z0-9_-]+|\\bBearer\\s+[A-Za-z0-9._~+/=-]{8,}|\\bsk-[A-Za-z0-9_-]{8,}';
+  '\\b(?:[Bb][Mm][Aa]1|[Bb][Mm][Cc]1|[Bb][Mm][Tt]1)_[A-Za-z0-9_-]+|\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\s+(?=[A-Za-z0-9._~+/=-]*[0-9._~+/=-])[A-Za-z0-9._~+/=-]{12,}|\\bsk-(?:proj-|ant-|live-|test-)?(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{8,}';
 
-const CREDENTIAL_TEST_RE = new RegExp(CREDENTIAL_PATTERN_SOURCE, 'i');
-const CREDENTIAL_REPLACE_RE = new RegExp(CREDENTIAL_PATTERN_SOURCE, 'gi');
+const CREDENTIAL_TEST_RE = new RegExp(CREDENTIAL_PATTERN_SOURCE);
+const CREDENTIAL_REPLACE_RE = new RegExp(CREDENTIAL_PATTERN_SOURCE, 'g');
 const CREDENTIAL_TAIL_RE =
-  /(?:\b(?:b(?:m(?:[act](?:1(?:_[A-Za-z0-9_-]*)?)?)?)?|B(?:e(?:a(?:r(?:e(?:r(?:\s+[A-Za-z0-9._~+/=-]*)?)?)?)?)?)?|s(?:k(?:-[A-Za-z0-9_-]*)?)?))$/i;
+  /(?:\b(?:[Bb](?:[Mm](?:[AaCcTt](?:1(?:_[A-Za-z0-9_-]*)?)?)?)?|[Bb](?:[Ee](?:[Aa](?:[Rr](?:[Ee](?:[Rr](?:\s+[A-Za-z0-9._~+/=-]*)?)?)?)?)?)?|s(?:k(?:-[A-Za-z0-9_-]*)?)?))$/;
 
 export function containsCredential(text: string): boolean {
   if (!text) return false;

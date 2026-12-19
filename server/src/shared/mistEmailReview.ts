@@ -15,9 +15,20 @@ export type EmailExtractionReview = {
 };
 export type EmailReviewInput = { id: string; analysisId: string; category: string; fields: Array<{ id: string; value: string }>; note?: string };
 
+/** Slice by UTF-16 code units without splitting a surrogate pair (emoji etc.). */
+export function safeSlice(value: string, maxUnits: number): string {
+  if (value.length <= maxUnits) return value;
+  let end = maxUnits;
+  if (end > 0) {
+    const code = value.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) end--;
+  }
+  return value.slice(0, end);
+}
+
 // Only explicit text is sent. Attachments are not silently represented as read documents.
 export function emailAnalysisText(m: Pick<EmailMessage, 'subject' | 'body'>) {
-  return { subject: m.subject.slice(0, 500), body: m.body.slice(0, 12000) };
+  return { subject: safeSlice(m.subject, 500), body: safeSlice(m.body, 12000) };
 }
 function object(v: unknown): v is Record<string, any> { return !!v && typeof v === 'object' && !Array.isArray(v); }
 function text(v: unknown, max: number, empty = false): v is string { return typeof v === 'string' && (empty || !!v.trim()) && v.length <= max; }
@@ -36,7 +47,8 @@ export function parseEmailAnalysis(raw: string, m: Pick<EmailMessage, 'subject' 
     fields.push({ id: 'field-' + (fields.length + 1), field: f.field.trim(), value: f.value.trim(), source: f.source, quote: f.quote });
   }
   if (dropped.length && !fields.length) throw new Error('邮件整理的原文依据无法核实，请重试');
-  const warnings = dropped.length ? [...v.warnings, `以下条目在原文中找不到一致依据，已略去，请人工核对：${dropped.join('、')}`] : v.warnings;
+  const cleanedDropped = dropped.map(s => s.replace(/[\r\n\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const warnings = dropped.length ? [...v.warnings, safeSlice(`以下条目在原文中找不到一致依据，已略去，请人工核对：${cleanedDropped.join('、')}`, 300)] : v.warnings;
   return { category: v.category, summary: v.summary.trim(), fields, warnings };
 }
 

@@ -87,9 +87,45 @@ const minor = (value: unknown, label: string) => {
 };
 const major = (m: number) => m / 100;
 const digits = (hs: string) => hs.replace(/\D/g, '');
-/** 退税率以字符串保存（如 "13"、"9"、"10.5"），换成万分比整数计算，避免浮点误差。 */
+const ZERO = BigInt(0), ONE = BigInt(1), TWO = BigInt(2), BPS_DENOM = BigInt(10000);
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+const safeBigIntToNumber = (value: bigint, label = '金额'): number => {
+  if (value > MAX_SAFE_BIGINT || value < -MAX_SAFE_BIGINT) fail(`${label}超出安全计算范围`, 'DATA_INVALID');
+  return Number(value);
+};
+const safeIntBigInt = (value: number, label = '金额'): bigint => {
+  if (!Number.isSafeInteger(value)) fail(`${label}无效或超出安全范围`, 'DATA_INVALID');
+  return BigInt(value);
+};
+/** BigInt 定点 half-up 舍入：避免浮点乘除精度丢失与舍入漂移。 */
+const divRoundHalfUp = (num: bigint, denom: bigint): bigint => {
+  if (denom <= ZERO) fail('分摊分母必须大于零', 'DATA_INVALID');
+  if (num === ZERO) return ZERO;
+  const absNum = num < ZERO ? -num : num;
+  const rounded = (absNum * TWO + denom) / (denom * TWO);
+  return num < ZERO ? -rounded : rounded;
+};
+const gcdBigInt = (a: bigint, b: bigint): bigint => {
+  let x = a < ZERO ? -a : a, y = b < ZERO ? -b : b;
+  while (y !== ZERO) { const t = x % y; x = y; y = t; }
+  return x || ONE;
+};
+const addRat = (a: [bigint, bigint], num: bigint, den: bigint): [bigint, bigint] => {
+  if (num === ZERO || den === ZERO) return a;
+  const sNum = den < ZERO ? -num : num;
+  const sDen = den < ZERO ? -den : den;
+  const n = a[0] * sDen + sNum * a[1];
+  const d = a[1] * sDen;
+  const g = gcdBigInt(n, d);
+  return [n / g, d / g];
+};
+/** 退税率以字符串保存（如 "13"、"9"、"10.5"），换成万分比整数并以 BigInt half-up 计算，避免浮点误差。 */
 export const rebateRateBasisPoints = (rate: string) => Math.round(Number(rate) * 100);
-export const rebateFor = (taxableMinor: number, rate: string) => Math.round(taxableMinor * rebateRateBasisPoints(rate) / 10000);
+export const rebateFor = (taxableMinor: number, rate: string) => {
+  const bps = safeIntBigInt(rebateRateBasisPoints(rate), '退税率');
+  const base = safeIntBigInt(Math.round(taxableMinor), '计税金额');
+  return safeBigIntToNumber(divRoundHalfUp(base * bps, BPS_DENOM), '退税额');
+};
 
 export const createExportRebateState = (): ExportRebateState => ({ rates: [], claims: [] });
 export const readRebate = (root: Pick<Root, 'exportRebate'>): ExportRebateState => ({ rates: root.exportRebate?.rates || [], claims: root.exportRebate?.claims || [] });
@@ -219,12 +255,30 @@ export function rebateCandidateBills(root: Root, customs: FulfillmentCustoms): S
   });
 }
 
-/** 最大余数法分配（分），合计等于 total。 */
-function splitByWeight(total: number, weights: number[]) {
-  const sum = weights.reduce((n, w) => n + w, 0); if (!(sum > 0)) return weights.map(() => 0);
-  const raw = weights.map(w => total * w / sum), out = raw.map(Math.floor); let rest = total - out.reduce((n, v) => n + v, 0);
-  for (const { i } of raw.map((v, i) => ({ i, f: v - Math.floor(v) })).sort((a, b) => b.f - a.f || a.i - b.i)) { if (rest <= 0) break; out[i]++; rest--; }
-  return out;
+/** 最大余数法分配（分，BigInt 定点运算），合计严格等于 total。 */
+export function splitByWeight(total: number, weights: number[]) {
+  if (!weights.length) return [];
+  const totalBig = safeIntBigInt(total, '分摊金额');
+  if (totalBig < ZERO) fail('分摊金额不能为负', 'DATA_INVALID');
+  const hasFrac = weights.some(w => Number.isFinite(w) && w > 0 && !Number.isInteger(w));
+  const scaled = weights.map(w => {
+    if (!Number.isFinite(w) || w <= 0) return ZERO;
+    return hasFrac ? safeIntBigInt(Math.round(w * 1e6), '分摊权重') : safeIntBigInt(w, '分摊权重');
+  });
+  const sum = scaled.reduce((n, w) => n + w, ZERO);
+  if (sum <= ZERO) return weights.map(() => 0);
+  const quotients = scaled.map(w => (totalBig * w) / sum);
+  const remainders = scaled.map(w => (totalBig * w) % sum);
+  let rest = totalBig - quotients.reduce((n, v) => n + v, ZERO);
+  const order = remainders
+    .map((r, i) => ({ i, r }))
+    .sort((a, b) => (a.r === b.r ? a.i - b.i : a.r > b.r ? -1 : 1));
+  for (const { i } of order) {
+    if (rest <= ZERO) break;
+    quotients[i] += ONE;
+    rest -= ONE;
+  }
+  return quotients.map(v => safeBigIntToNumber(v, '分摊金额'));
 }
 
 const requireNonNegativeFinite = (v: unknown, label: string): number => {
@@ -727,17 +781,36 @@ export function rebateClaimTotals(claim: RebateClaim) {
 export function rebateReceiptUsedMinor(root: Pick<Root, 'exportRebate'>, receiptId: string) {
   return readRebate(root).claims.reduce((n, c) => n + c.receipts.filter(r => !r.reversed && r.receiptId === receiptId).reduce((m, r) => m + mistMoneyMinor(r.amount), 0), 0);
 }
-/** 按订单归集退税（人民币）：发票按各采购合同行金额占价税合计的比例分摊到订单；expected 应退、approved 核准（未核准按应退）、received 已到账。 */
-function orderRebateBreakdown(root: Root, orderId: string) {
+/** 按订单归集退税（人民币）：发票按各采购合同行金额占价税合计的比例分摊到订单；使用 BigInt 精确分数累加后 half-up 舍入到分。 */
+const positiveMinorOrZero = (value: unknown): number => {
+  if (typeof value !== 'number' && typeof value !== 'string') return 0;
+  try {
+    const m = mistMoneyMinor(value);
+    return m > 0 ? m : 0;
+  } catch {
+    return 0;
+  }
+};
+export function orderRebateBreakdown(root: Root, orderId: string) {
   const purchases = root.fulfillment?.purchases || [], bills = root.payables?.bills || [];
-  let expected = 0, received = 0, approved = 0, effective = 0;
+  let expected: [bigint, bigint] = [ZERO, ONE];
+  let approved: [bigint, bigint] = [ZERO, ONE];
+  let received: [bigint, bigint] = [ZERO, ONE];
+  let effective: [bigint, bigint] = [ZERO, ONE];
   for (const claim of liveRebateClaims(root)) {
-    const total = mistMoneyMinor(claim.expected); if (!total) continue;
+    const total = positiveMinorOrZero(claim.expected); if (total <= 0) continue;
+    const totalBig = safeIntBigInt(total, '应退总额');
     const claimOrderIds = claim.orderIds || [];
-    let share = 0;
+    let share: [bigint, bigint] = [ZERO, ONE];
     for (const line of claim.lines) {
-      const bill = bills.find(b => b.id === line.billId), billTotal = bill ? mistMoneyMinor(bill.amount) : 0; if (!bill || !billTotal) continue;
-      if (line.parts) { share += line.parts.filter(x => purchases.find(p => p.id === x.purchaseId)?.orderId === orderId).reduce((n, x) => n + mistMoneyMinor(x.rebate), 0); continue; }
+      const bill = bills.find(b => b.id === line.billId), billTotal = bill ? positiveMinorOrZero(bill.amount) : 0; if (!bill || billTotal <= 0) continue;
+      if (line.parts) {
+        const partMinor = line.parts
+          .filter(x => purchases.find(p => p.id === x.purchaseId)?.orderId === orderId)
+          .reduce((n, x) => n + safeIntBigInt(mistMoneyMinor(x.rebate), '退税分摊'), ZERO);
+        share = addRat(share, partMinor, ONE);
+        continue;
+      }
       if (claimOrderIds.length > 0 && !claimOrderIds.includes(orderId)) continue;
       const mine = bill.lines.filter(l => purchases.find(p => p.id === l.purchaseId)?.orderId === orderId).reduce((n, l) => n + mistMoneyMinor(l.amount), 0);
       if (!mine) continue;
@@ -750,17 +823,26 @@ function orderRebateBreakdown(root: Root, orderId: string) {
             .reduce((n, l) => n + mistMoneyMinor(l.amount), 0)
         : 0;
       const denom = eligibleBillTotal > 0 ? eligibleBillTotal : billTotal;
-      share += mistMoneyMinor(line.rebate) * mine / denom;
+      if (denom <= 0) continue;
+      share = addRat(share, safeIntBigInt(mistMoneyMinor(line.rebate), '行退税额') * safeIntBigInt(mine, '订单行金额'), safeIntBigInt(denom, '分摊基数'));
     }
-    if (!share) continue;
-    const ratio = share / total, totals = rebateClaimTotals(claim);
-    expected += share;
-    approved += mistMoneyMinor(totals.basis) * ratio;
-    received += mistMoneyMinor(totals.received) * ratio;
-    // 已少收结清的退税按实收计入含退税毛利，未结清按核准额（未核准按应退额）。
-    effective += (claim.settled ? mistMoneyMinor(totals.received) : mistMoneyMinor(totals.basis)) * ratio;
+    if (share[0] === ZERO) continue;
+    const totals = rebateClaimTotals(claim);
+    const basisBig = safeIntBigInt(mistMoneyMinor(totals.basis), '核准基准');
+    const receivedBig = safeIntBigInt(mistMoneyMinor(totals.received), '实收退税');
+    const effectiveBig = claim.settled ? receivedBig : basisBig;
+    const ratioDen = totalBig * share[1];
+    expected = addRat(expected, share[0], share[1]);
+    approved = addRat(approved, basisBig * share[0], ratioDen);
+    received = addRat(received, receivedBig * share[0], ratioDen);
+    effective = addRat(effective, effectiveBig * share[0], ratioDen);
   }
-  return { expected: major(Math.round(expected)), approved: major(Math.round(approved)), received: major(Math.round(received)), effective: major(Math.round(effective)) };
+  return {
+    expected: major(safeBigIntToNumber(divRoundHalfUp(expected[0], expected[1]), '应退税额')),
+    approved: major(safeBigIntToNumber(divRoundHalfUp(approved[0], approved[1]), '核准退税额')),
+    received: major(safeBigIntToNumber(divRoundHalfUp(received[0], received[1]), '实收退税额')),
+    effective: major(safeBigIntToNumber(divRoundHalfUp(effective[0], effective[1]), '有效退税额')),
+  };
 }
 export function orderRebate(root: Root, orderId: string) {
   const { expected, approved, received } = orderRebateBreakdown(root, orderId);
