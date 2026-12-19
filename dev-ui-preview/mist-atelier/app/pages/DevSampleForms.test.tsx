@@ -128,7 +128,12 @@ it('W106: renders dispatch records table without horizontal minWidth lock and ke
   expect(table.closest('.mist-table-scroll')).toBeNull();
   const headers = [...table.querySelectorAll('[role="columnheader"]')].map(el => el.textContent?.trim());
   expect(headers).toEqual(['实物', '数量', '用途', '收件方', '运单号', '寄样费', '客户签收']);
+  const cellLabels = [...table.querySelectorAll('[role="cell"]')].map(el => el.getAttribute('data-label'));
+  expect(cellLabels).toEqual(['实物', '数量', '用途', '收件方', '运单号', '寄样费', '客户签收']);
   expect(table.textContent).toContain('Nordic Wool Co.');
   expect(table.textContent).toContain('SF1234567890');
   expect(table.textContent).toContain('1 米');
+  const actionLabels = [...table.querySelectorAll('button, a')].map(el => el.textContent?.trim());
+  expect(actionLabels).toContain('补登费用');
+  expect(actionLabels).toContain('登记签收');
 });

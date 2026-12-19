@@ -260,6 +260,7 @@ export const lessonStyles = `
 .lesson-rail button{display:flex;align-items:center;gap:8px;width:100%;height:100%;min-width:0;font:inherit;font-size:13px;line-height:1.45;border:0;border-radius:10px;background:var(--l-fill);color:var(--ink-2);padding:9px 10px;text-align:left;cursor:pointer}
 .rail-n{display:grid;place-items:center;width:22px;height:22px;border-radius:50%;background:#fff;flex-shrink:0;font-size:12px;line-height:1;font-variant-numeric:tabular-nums}
 .rail-t{min-width:0;overflow-wrap:anywhere}
+.rail-t,.lesson-panel h2,.showcase-step-title,.lesson-media-title{text-wrap:pretty}
 .lesson-rail button[aria-current],.showcase-rail button[aria-current]{background:var(--l-tint-2);color:var(--l-accent-ink);font-weight:500}.lesson-rail button[aria-current] .rail-n,.showcase-rail button[aria-current] .rail-n{background:var(--l-accent);color:#fff}
 .lesson-rail button.done .rail-n,.showcase-rail button.done .rail-n{background:#dcebe3;color:#2f6a4f;font-size:0}.lesson-rail button.done .rail-n::before,.showcase-rail button.done .rail-n::before{content:"✓";font-size:12px}
 .lesson-work{display:grid;grid-template-columns:minmax(230px,280px) minmax(0,1fr);border-radius:16px;overflow:hidden;background:var(--l-fill)}

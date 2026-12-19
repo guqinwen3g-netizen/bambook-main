@@ -16,7 +16,7 @@ const bridge = vi.hoisted(() => ({
   current: null as any,
   perms: new Set<string>(['products:write', 'quotations:write', 'orders:write', 'crm:write', 'relations:write', 'emails:write', 'emails:read', 'shipping:read', 'invoices:read', 'suppliers:read', 'suppliers:write']),
 }));
-vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => bridge.current }));
+vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => bridge.current, useOptionalMistWorkspace: () => bridge.current }));
 vi.mock('../runtime/auth', () => {
   const useMistSession = () => ({
     sessionKey: 'track-d',

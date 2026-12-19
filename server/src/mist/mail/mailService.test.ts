@@ -977,4 +977,27 @@ describe('智能邮箱真实收发（服务端）', () => {
     expect(subjects).toContain('OK 1');
     expect(subjects).toContain('SENT OK');
   });
+
+  it('withDeadline 在操作提前完成时同时移除 closeActive 与 onAbort 监听器', async () => {
+    const added: EventListenerOrEventListenerObject[] = [];
+    const removed: EventListenerOrEventListenerObject[] = [];
+    const addSpy = vi.spyOn(AbortSignal.prototype, 'addEventListener').mockImplementation(function (this: AbortSignal, type, listener, options) {
+      if (type === 'abort' && listener) added.push(listener);
+      return EventTarget.prototype.addEventListener.call(this, type, listener, options);
+    });
+    const removeSpy = vi.spyOn(AbortSignal.prototype, 'removeEventListener').mockImplementation(function (this: AbortSignal, type, listener, options) {
+      if (type === 'abort' && listener) removed.push(listener);
+      return EventTarget.prototype.removeEventListener.call(this, type, listener, options);
+    });
+    try {
+      const svc = new MistMailService({} as any, {} as any, fake.transport(), {});
+      const value = await (svc as any).withDeadline(5000, async () => 'done');
+      expect(value).toBe('done');
+      expect(added.length).toBeGreaterThanOrEqual(2);
+      for (const listener of added) expect(removed).toContain(listener);
+    } finally {
+      addSpy.mockRestore();
+      removeSpy.mockRestore();
+    }
+  });
 });

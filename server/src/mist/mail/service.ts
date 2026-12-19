@@ -543,8 +543,9 @@ export class MistMailService {
     signal.addEventListener('abort', closeActive, { once: true });
     const timer = setTimeout(() => controller.abort(), ms);
     timer.unref?.();
+    let onAbort: (() => void) | undefined;
     const waitAbort = new Promise<never>((_resolve, reject) => {
-      const onAbort = () => reject(Object.assign(new Error('邮件服务器操作超时'), { code: 'ETIMEDOUT' }));
+      onAbort = () => reject(Object.assign(new Error('邮件服务器操作超时'), { code: 'ETIMEDOUT' }));
       if (signal.aborted) onAbort();
       else signal.addEventListener('abort', onAbort, { once: true });
     });
@@ -557,6 +558,7 @@ export class MistMailService {
     } finally {
       clearTimeout(timer);
       signal.removeEventListener('abort', closeActive);
+      if (onAbort) signal.removeEventListener('abort', onAbort);
       if (signal.aborted) closeActive();
     }
   }
