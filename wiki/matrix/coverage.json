@@ -730,7 +730,13 @@
         "market.quotation.save"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-quote-return-resubmit"
+      ],
+      "pages": [
+        "50-报价版本与订单变更.md",
+        "71-定价试算与市场参考.md"
+      ],
       "note": "2026-11-04 本机走查：主管退回写明意见，业务员提价后重提并获批，审批记录保留两次"
     },
     {
