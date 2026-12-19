@@ -488,4 +488,56 @@ describe('Mist platform business evidence',()=>{
   const revNormal=applyMistCommand(savedNormal.state,{type:'finance.payment.reverse',payload:{paymentId:normalId,reason:'重复入账'}},f.c);
   expect(revNormal.state.payments.some(p=>p.reversalOf===normalId)).toBe(true);
  });
+
+ it('Wave 80-Fix-B: clears stale decision fields on claim resubmission and hardens pricing save/apply guards',()=>{
+  // 1) Resubmitting a rejected claim disposition clears stale decision fields
+  const f=invoiceFixture();
+  let r=run(f.state,{type:'platform.claim.create',payload:{orderId:f.orderId,invoiceId:f.invoiceId,problem:'退回重提测试',fileIds:['written-po']}},f.c);
+  const claimId=r.result.id!;
+  r=run(r.state,{type:'platform.claim.disposition',payload:{claimId,kind:'Allowance',amount:10,quantity:0,unit:'',returnDisposition:'',basis:'初稿',fileIds:['written-po']}},f.c);
+  const dispId=r.result.id!;
+  r=run(r.state,{type:'platform.claim.submit',payload:{id:dispId}},f.c);
+  r=run(r.state,{type:'platform.claim.decide',payload:{id:dispId,decision:'rejected',note:'需补证据'}},{...f.c,actorId:'leader',actorName:'审批负责人'});
+  r=run(r.state,{type:'platform.claim.submit',payload:{id:dispId}},f.c);
+  const resubmitted=r.state.platform.claims[0].dispositions[0];
+  expect(resubmitted.state).toBe('pending');
+  expect(resubmitted.reviewDecision).toBeUndefined();
+  expect(resubmitted.decisionNote).toBeUndefined();
+  expect(resubmitted.decidedById).toBeUndefined();
+  expect(resubmitted.decidedBy).toBeUndefined();
+  expect(resubmitted.decidedAt).toBeUndefined();
+  expect(getPlatformReviews(r.state).find(t=>t.entityId===dispId)?.decision).toBeUndefined();
+
+  // 2) pricing.save rejects non-Draft quotations and cancelled/void orders; freezes line unit
+  const pf=fixture();
+  const qLine={id:'ql-u',family:'fabric' as const,name:'面料',style:'F-1',qty:'10',unit:'米',price:'1.00',amount:'10.00',cost:'0.50'};
+  pf.state.market.quotations.push(
+   {id:'q-draft',code:'QT-D',customerId:'customer',customerName:'真实客户',currency:'USD',incoterm:'FOB',validUntil:'2026-12-31',status:'Draft',lines:[structuredClone(qLine)],total:'10.00',createdAt:pf.c.now,updatedAt:pf.c.now} as any,
+   {id:'q-sent',code:'QT-S',customerId:'customer',customerName:'真实客户',currency:'USD',incoterm:'FOB',validUntil:'2026-12-31',status:'Sent',lines:[structuredClone(qLine)],total:'10.00',createdAt:pf.c.now,updatedAt:pf.c.now} as any,
+   {id:'q-void',code:'QT-V',customerId:'customer',customerName:'真实客户',currency:'USD',incoterm:'FOB',validUntil:'2026-12-31',status:'Voided',lines:[structuredClone(qLine)],total:'10.00',createdAt:pf.c.now,updatedAt:pf.c.now} as any,
+  );
+  const basePricing={purchaseCostCny:10,refundRate:13,exchangeRate:7.2,profitMargin:10,commissionRate:0,basis:'核价测试'};
+  expect(()=>run(pf.state,{type:'platform.pricing.save',payload:{...basePricing,quotationId:'q-sent',lineId:'ql-u',currency:'USD'}},pf.c)).toThrow(/报价草稿/);
+  expect(()=>run(pf.state,{type:'platform.pricing.save',payload:{...basePricing,quotationId:'q-void',lineId:'ql-u',currency:'USD'}},pf.c)).toThrow(/报价草稿/);
+  const cancelledOrderState=structuredClone(pf.state);
+  cancelledOrderState.orders[0].governance!.status='cancelled';
+  cancelledOrderState.orders[0].state='已取消';
+  expect(()=>run(cancelledOrderState,{type:'platform.pricing.save',payload:{...basePricing,orderId:pf.orderId,currency:'USD'}},pf.c)).toThrow(/已取消/);
+  const voidOrderState=structuredClone(pf.state);
+  voidOrderState.orders[0].governance!.status='void';
+  voidOrderState.orders[0].state='已作废';
+  expect(()=>run(voidOrderState,{type:'platform.pricing.save',payload:{...basePricing,orderId:pf.orderId,currency:'USD'}},pf.c)).toThrow(/已作废/);
+
+  const saved=run(pf.state,{type:'platform.pricing.save',payload:{...basePricing,quotationId:'q-draft',lineId:'ql-u',currency:'USD'}},pf.c);
+  expect(saved.state.platform.pricing[0].unit).toBe('米');
+
+  // 3) pricing.apply rejects unit mismatch and rounded '0.00' price
+  const unitMismatchState=structuredClone(saved.state);
+  unitMismatchState.market.quotations[0].lines[0].unit='码';
+  expect(()=>run(unitMismatchState,{type:'platform.pricing.apply',payload:{id:saved.result.id!,note:'单位不匹配'}},pf.c)).toThrow(/单位/);
+
+  const zeroPriceState=structuredClone(saved.state);
+  zeroPriceState.platform.pricing.push({id:'pr-zero',orderId:'',quotationId:'q-draft',lineId:'ql-u',unit:'米',currency:'USD',purchaseCostCny:0.01,refundRate:0,exchangeRate:7.2,profitMargin:0,commissionRate:0,basis:'过小',netUsdCost:0.004,profitAmount:0,commissionAmount:0,finalUnitPrice:0.004,createdAt:pf.c.now});
+  expect(()=>run(zeroPriceState,{type:'platform.pricing.apply',payload:{id:'pr-zero',note:'零价'}},pf.c)).toThrow(/0\.00/);
+ });
 });

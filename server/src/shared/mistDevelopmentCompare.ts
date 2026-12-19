@@ -93,7 +93,7 @@ export function developmentVersionComparison(state: MistState, dev: MistDev, ver
       ? row('qcFacts', 'QC', '面料实测', version => (version.qc?.fabricMeasurements || []).map(item => `${item.property} ${item.actual} ${item.unit}`).join('；'))
       : row('qcFacts', 'QC', '尺寸测量', version => {
         const rows = version.qc?.measurements || []; if (!rows.length) return '';
-        const out = rows.filter(item => Math.abs(item.actual - item.standard) > item.tolerance);
+        const out = rows.filter(item => Math.abs(item.actual - item.standard) - item.tolerance > 1e-9);
         return `${rows.length} 个测量点 · 超出公差 ${out.length}${out.length ? `（${out.map(item => item.point).join('、')}）` : ''}`;
       }),
     row('qcHistory', 'QC', '历次 QC', version => version.qcHistory?.length ? `${version.qcHistory.length} 次，旧报告保留` : '无'),

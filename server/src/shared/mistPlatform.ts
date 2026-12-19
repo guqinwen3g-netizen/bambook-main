@@ -29,7 +29,7 @@ export type PlatformBomLine={description:string;quantity:number;unit:string;wast
 /** Reference cost for one finished unit. Anchored to an order line, a product file or a development version (P1-8); old records only have orderId. */
 export type PlatformBom={id:string;code:string;orderId:string;lineId?:string;productId?:string;devId?:string;versionId?:string;unit?:string;description:string;currency:string;lines:PlatformBomLine[];labor:number;overhead:number;total:number;state:'Draft'|'Confirmed'|'Archived';createdAt:string};
 /** Pricing trial. Source is an order or one quotation line; price is in `currency` (default USD) at `exchangeRate` CNY per unit of it. */
-export type PlatformPricing={id:string;orderId:string;quotationId?:string;lineId?:string;currency?:string;appliedAt?:string;appliedBy?:string;purchaseCostCny:number;refundRate:number;exchangeRate:number;profitMargin:number;commissionRate:number;basis:string;netUsdCost:number;profitAmount:number;commissionAmount:number;finalUnitPrice:number;createdAt:string;
+export type PlatformPricing={id:string;orderId:string;quotationId?:string;lineId?:string;unit?:string;currency?:string;appliedAt?:string;appliedBy?:string;purchaseCostCny:number;refundRate:number;exchangeRate:number;profitMargin:number;commissionRate:number;basis:string;netUsdCost:number;profitAmount:number;commissionAmount:number;finalUnitPrice:number;createdAt:string;
  /** 保存当天按订单类型适用的标准参数版本（冻结）；未设置标准参数时没有。 */
  params?:FrozenPricingParams;
  /** 成本加成率低于标准时必填的偏离理由。 */
@@ -274,7 +274,7 @@ function claimDraftValues(root:Root,v:PlatformClaimDispositionInput):PlatformCla
  return{kind,amount:v.amount,quantity:v.quantity,unit:text(v.unit,'单位',false),returnDisposition:v.returnDisposition,basis:text(v.basis,'处置依据'),fileIds:files(root,v.fileIds),...(sourceLineId!==undefined?{sourceLineId}:{}),...(sourceProductionId!==undefined?{sourceProductionId}:{})};
 }
 export function getPlatformReviews(root:Root):MistReviewTask[]{return[...getClaimReviews(root),...getRiskReviews(root as MistState)];}
-function getClaimReviews(root:Root):MistReviewTask[]{return(root.platform?.claims??[]).flatMap(claim=>claim.dispositions.filter(d=>d.submittedAt&&d.reviewerId&&d.requesterId&&d.snapshot&&!(d.state==='Cancelled'&&!d.reviewDecision)&&!(d.state==='pending'&&['Cancelled','Closed'].includes(claim.state))).map(d=>{const display=claimReviewDisplay(d.snapshot!);return {id:'claim:'+d.id,kind:'claim' as const,entityId:d.id,title:display.title,requesterId:d.requesterId!,reviewerIds:[d.reviewerId!],status:d.state==='pending'?'pending' as const:d.reviewDecision??(d.state==='rejected'||d.state==='Cancelled'?'rejected' as const:'approved' as const),submittedAt:d.submittedAt!,decision:reviewDecision(d.decidedBy,d.decidedAt,d.decisionNote),requiredPermission:'aftersales:approve',fileIds:[...(d.reviewFileIds??d.fileIds)],target:{view:'claims',id:claim.id},details:[...(d.cancelReason?[{label:'\u64a4\u9500\u8bf4\u660e',value:d.cancelReason}]:[]),...display.details]};}));}
+function getClaimReviews(root:Root):MistReviewTask[]{return(root.platform?.claims??[]).flatMap(claim=>claim.dispositions.filter(d=>d.submittedAt&&d.reviewerId&&d.requesterId&&d.snapshot&&!(d.state==='Cancelled'&&!d.reviewDecision)&&!(d.state==='pending'&&['Cancelled','Closed'].includes(claim.state))).map(d=>{const display=claimReviewDisplay(d.snapshot!);return {id:'claim:'+d.id,kind:'claim' as const,entityId:d.id,title:display.title,requesterId:d.requesterId!,reviewerIds:[d.reviewerId!],status:d.state==='pending'?'pending' as const:d.reviewDecision??(d.state==='rejected'||d.state==='Cancelled'?'rejected' as const:'approved' as const),submittedAt:d.submittedAt!,decision:d.state==='pending'?undefined:reviewDecision(d.decidedBy,d.decidedAt,d.decisionNote),requiredPermission:'aftersales:approve',fileIds:[...(d.reviewFileIds??d.fileIds)],target:{view:'claims',id:claim.id},details:[...(d.cancelReason?[{label:'\u64a4\u9500\u8bf4\u660e',value:d.cancelReason}]:[]),...display.details]};}));}
 export function applyPlatformCommand(root:Root,command:PlatformCommand,c:MistContext):MistCommandResult{const p=root.platform??(root.platform=createPlatformState(c,root));platformCommandPermission(command);const v=command.payload;switch(command.type){
 // 旧独立 CI 草稿 / 签发：页面已停用、不向 Agent 登记（scripts/gen-mist-command-catalog.mjs#AGENT_EXCLUDED_COMMANDS），保留以兼容历史草稿与既有开票校验。
 case'platform.invoice.save':{const v=command.payload;const owner=source(root,v.orderId);if(owner.replacementSource)fail('补发订单不生成客户应收');if(owner.governance?.contract.kind==='internal')fail('内部订单不生成销售发票');const row=v.id?item(p.invoiceDrafts,v.id,'发票草稿'):undefined;if(row?.state==='Issued')fail('已签发发票不可修改');const value={id:row?.id??c.id(),orderId:v.orderId,due:day(v.due),amount:money(v.amount,true),note:text(v.note,'说明',false),state:'Draft' as const,createdAt:row?.createdAt??c.now};if(row)Object.assign(row,value);else p.invoiceDrafts.unshift(value);return{id:value.id};}
@@ -302,14 +302,17 @@ case'platform.pricing.save':{const v=command.payload;
  // Source: exactly one approved order or one quotation line. The quotation's family gives the standard parameters.
  const quote=v.quotationId?item(root.market.quotations,v.quotationId,'来源报价'):undefined,qline=quote?(quote.lines.find(l=>l.id===v.lineId)||fail('报价条目不存在')):undefined;
  if(!!v.orderId===!!quote)fail('请选择来源订单或来源报价条目之一');
+ if(quote&&(quote.status!=='Draft'||quote.convertedOrderId))fail('仅未转单的报价草稿可保存定价试算','PRECONDITION');
  const order=v.orderId?source(root,v.orderId):undefined,family:'garment'|'fabric'=order?order.type:(qline!.family==='fabric'?'fabric':'garment');
+ if(order&&isBomOrderTerminated(order))fail(order.governance?.status==='void'||order.state==='已作废'?'来源订单已作废，不能保存定价试算':'来源订单已取消，不能保存定价试算','PRECONDITION');
  const currency=(v.currency?text(v.currency,'报价币种',true,3):quote?.currency||'USD').toUpperCase();if(!/^[A-Z]{3}$/.test(currency)||currency==='CNY')fail('试算币种须为外币三位代码');
  if(quote&&currency!==quote.currency)fail(`报价币种为 ${quote.currency}，试算须按同一币种`);
  const calc=calculatePlatformPricing(v),current=applicablePricingParams(p.pricingParams,family,platformBusinessDate(c.now)),params=current?freezePricingParams(current):undefined,deviation=text(v.deviationReason??'','偏离理由',false,1000);
  const fabricCostSnapshotId=v.fabricCostSnapshotId?text(v.fabricCostSnapshotId,'面料核价快照编号',true,120):undefined;
  if(fabricCostSnapshotId&&!(p.fabricCostSnapshots??[]).some(s=>s.id===fabricCostSnapshotId))fail('关联的面料核价快照不存在','NOT_FOUND');
  if(markupBelowStandard(v.profitMargin,params)&&!deviation)fail(`成本加成率 ${v.profitMargin}% 低于${PRICING_PARAM_FAMILY_LABEL[family]}标准 ${params!.profitMargin}%（V${params!.version}），请填写偏离理由`);
- const row:PlatformPricing={orderId:order?.id||'',...(quote?{quotationId:quote.id,lineId:qline!.id}:{}),...(currency!=='USD'?{currency}:{}),purchaseCostCny:v.purchaseCostCny,refundRate:v.refundRate,exchangeRate:v.exchangeRate,profitMargin:v.profitMargin,commissionRate:v.commissionRate,id:c.id(),basis:text(v.basis,'汇率及退税依据'),...calc,createdAt:c.now,...(params?{params}:{}),...(markupBelowStandard(v.profitMargin,params)?{deviationReason:deviation}:{}),...(fabricCostSnapshotId?{fabricCostSnapshotId}:{})};
+ const frozenUnit=qline?.unit?.trim()||undefined;
+ const row:PlatformPricing={orderId:order?.id||'',...(quote?{quotationId:quote.id,lineId:qline!.id}:{}),...(frozenUnit?{unit:frozenUnit}:{}),...(currency!=='USD'?{currency}:{}),purchaseCostCny:v.purchaseCostCny,refundRate:v.refundRate,exchangeRate:v.exchangeRate,profitMargin:v.profitMargin,commissionRate:v.commissionRate,id:c.id(),basis:text(v.basis,'汇率及退税依据'),...calc,createdAt:c.now,...(params?{params}:{}),...(markupBelowStandard(v.profitMargin,params)?{deviationReason:deviation}:{}),...(fabricCostSnapshotId?{fabricCostSnapshotId}:{})};
  p.pricing.unshift(row);
  const sourceCode=order?.code||`${quote!.code} · ${qline!.style||qline!.name}`;
  if(row.deviationReason)emit(root,c,'pricing',row.id,`定价试算 ${sourceCode} 成本加成 ${v.profitMargin}% 低于标准 ${params!.profitMargin}%（V${params!.version}）；理由：${row.deviationReason}`);
@@ -320,8 +323,10 @@ case'platform.pricing.apply':{
  const q=item(root.market.quotations,row.quotationId,'来源报价'),line=q.lines.find(l=>l.id===row.lineId)||fail('报价条目不存在');
  if(q.status!=='Draft'||q.approval?.status==='pending'||q.convertedOrderId)fail('仅未提交的报价草稿可写入价格','PRECONDITION');
  if((row.currency||'USD')!==q.currency)fail('试算币种与报价不一致','CONFLICT');
+ if(row.unit&&row.unit!==line.unit?.trim())fail(`试算计价单位（${row.unit}）与当前报价条目单位（${line.unit||'未填写'}）不一致`,'CONFLICT');
  // Quote prices carry two decimals; the trial's four-decimal price is rounded half up.
  const price=roundHalfUpToCentsText(row.finalUnitPrice);
+ if(price==='0.00'||price.startsWith('-'))fail('试算单价四舍五入后须大于 0.00，不能写入报价','VALIDATION');
  line.price=price;line.amount=marketLineAmount(line.qty,line.price);line.pricingTrialId=row.id;
  if(typeof row.netUsdCost==='number'&&Number.isFinite(row.netUsdCost)&&row.netUsdCost>=0){
   line.cost=row.netUsdCost.toFixed(4);
@@ -424,6 +429,7 @@ case'platform.claim.submit':{
  const reviewerId=c.authority?.claimReviewerId;if(!c.actorId||!reviewerId)fail('当前未配置可核实的索赔审批人');
  const order=source(root,claim.orderId),invoice=item(root.invoices,claim.invoiceId,'发票');if(!isActiveMistInvoice(invoice)||invoice.orderId!==order.id)fail('来源发票已作废或与订单不一致');
  if(row.kind!=='Allowance')row.goodsSource=freezeGoodsSource(root,claim,row);
+ delete row.reviewDecision;delete row.decisionNote;delete row.decidedById;delete row.decidedBy;delete row.decidedAt;
  row.requesterId=c.actorId;row.reviewerId=reviewerId;row.submittedAt=c.now;row.state='pending';row.reviewFileIds=files(root,[...new Set([...claim.fileIds,...row.fileIds])]);
  row.snapshot=JSON.stringify({case:claim.code,claimId:claim.id,order:order.code,orderId:order.id,customerId:order.customerId,customerName:order.customer,orderApprovedVersion:row.goodsSource?.orderApprovedVersion??order.governance?.effectiveVersion??0,invoice:invoice.code,invoiceId:invoice.id,problem:claim.problem,kind:row.kind,amount:row.amount,currency:invoice.currency,quantity:row.quantity,unit:row.unit,destination:row.returnDisposition,basis:row.basis,...(row.goodsSource?{goodsSource:row.goodsSource}:{}),attachments:row.reviewFileIds.map(id=>item(root.files,id,'审批附件').name)});
  emit(root,c,'claim',claim.id,'提交处置审批');return{id:row.id};

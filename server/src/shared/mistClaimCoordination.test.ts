@@ -212,4 +212,13 @@ describe('Wave 61-Fix-A: 索赔追偿减免审批、浮点小数校验与缺失�
   rec.state='Negotiating';rec.settled=Number.NaN;
   expect(()=>f.run({type:'platform.claim.cancel',payload:{id:f.claimId,reason:'试图撤案'}})).toThrow('金额记录异常');
  });
+ it('Wave 80-Fix-B: rejects huge/over-precision affectedQuantity and sums replacementShipments with BigInt (0.3+0.3+0.3===0.9)',()=>{
+  const f=fixture();notify(f);
+  for(const bad of [1e12+0.00001,1e16,1.00001]){
+   expect(()=>f.run({type:'platform.claim.verify',payload:{id:f.claimId,result:'partial',scope:'批次',affectedQuantity:bad,unit:'米',goodsLocation:'customer',mitigation:'',factoryResponse:'',safety:false,fileIds:[]}},f.qc)).toThrow('影响数量须为非负数');
+  }
+  const claim=f.claim();
+  claim.dispositions.push({id:'rep-d',kind:'Replace',amount:0,quantity:0.9,unit:'米',returnDisposition:'Replace',basis:'补发',fileIds:[],state:'Executed',replacementShipments:[{shipmentId:'s1',code:'S1',quantity:0.3,departedAt:f.ctx.now},{shipmentId:'s2',code:'S2',quantity:0.3,departedAt:f.ctx.now},{shipmentId:'s3',code:'S3',quantity:0.3,departedAt:f.ctx.now}]} as any);
+  expect(claimLedger(f.state,claim as any).customerGoodsOpen).toBe(false);
+ });
 });

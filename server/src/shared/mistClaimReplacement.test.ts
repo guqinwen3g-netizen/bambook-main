@@ -2,7 +2,7 @@ import {getOrderGovernanceReviews} from './mistOrderGovernance';
 import {describe,it,expect} from 'vitest';
 import {applyMistCommand,createMistState,type MistCommand,type MistContext} from './mistWorkspace';
 import {seedIssuedClaimSource,testClaimNumberConsumer} from './mistClaimTestFixtures';
-import {assertClaimReplacementShipped,assertReplacementOrder,replacementDeclaredUnitPrice} from './mistClaimReplacement';
+import {assertClaimReplacementShipped,assertReplacementOrder,replacementDeclaredUnitPrice,syncClaimReplacementShipments} from './mistClaimReplacement';
 import {getPlatformClaimSourceOptions} from './mistPlatform';
 import {claimLedger} from './mistClaimCoordination';
 import {draftCustomsDeclaration} from './mistCustomsDeclaration';
@@ -200,4 +200,30 @@ it('completes end-to-end domestic claim replacement without incoterm or customs 
  // 7) 结案成功
  run({type:'platform.claim.close',payload:{id:claimId}});
  expect(state.platform.claims.find(row=>row.id===claimId)!.state).toBe('Closed');
+});
+
+it('Wave 80-Fix-B: exact 4-decimal validation, fileIds guard, and BigInt 0.3+0.3+0.3===0.9 replacement tracking',()=>{
+ const f=fixture();
+ const id=f.create(),scope=f.declaration(id);
+ // Reject oversized/high-precision unitPrice and invalid fileIds array/cap
+ for(const badPrice of [1e12+0.00001,1e16,1.14001]){
+  expect(()=>f.run({type:'fulfillment.customs.reviewReplacement',payload:{...reviewPayload(scope.id,id),unitPrice:badPrice}})).toThrow(/四位小数|正数/);
+ }
+ expect(()=>f.run({type:'fulfillment.customs.reviewReplacement',payload:{...reviewPayload(scope.id,id),fileIds:'proof' as any}})).toThrow(/出口核对附件/);
+ expect(()=>f.run({type:'fulfillment.customs.reviewReplacement',payload:{...reviewPayload(scope.id,id),fileIds:Array.from({length:51},()=>'proof')}})).toThrow(/出口核对附件/);
+
+ // Configure replacement quantity = 0.9 with three departed shipments of 0.3 each
+ const claim=f.state.platform.claims[0],disp=claim.dispositions[0],line=f.state.orderLines.find(l=>l.orderId===id)!;
+ disp.quantity=0.9;line.qty=0.9;
+ const frozen=JSON.parse(disp.snapshot!);frozen.quantity=0.9;disp.snapshot=JSON.stringify(frozen);
+ disp.replacementShipments=[];
+ f.state.fulfillment.shipments=f.state.fulfillment.shipments.filter(s=>s.id!==scope.shipmentId);
+ for(const idx of [1,2,3]){
+  f.state.fulfillment.shipments.push({id:`rep-s-${idx}`,code:`SHP-${idx}`,customerId:f.state.customers[0].id,customer:'客户',domain:'garment',consignee:'柏林',mode:'sea',portOfLoading:'',portOfDischarge:'',incoterm:'CPT',plannedDate:'2026-10-15',booking:'',lines:[{orderId:id,lineId:line.id,quantity:0.3,productionId:'p'}],note:'',fileIds:[],state:'departed',departedAt:`2026-10-15T1${idx}:00:00Z`,requestedBy:'业务员',requesterId:'business',createdAt:f.c.now});
+ }
+ syncClaimReplacementShipments(f.state,{...f.c,actorId:'logistics',actorName:'后勤经手人'});
+ expect(f.state.notifications.some(n=>n.title==='补发已出运'&&n.target.id===claim.id)).toBe(true);
+ expect(()=>assertClaimReplacementShipped(f.state,disp)).not.toThrow();
+ f.state.platform.claimGoods.forEach(g=>{g.state='Scrapped';});
+ expect(claimLedger(f.state,claim).customerGoodsOpen).toBe(false);
 });

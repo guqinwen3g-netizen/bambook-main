@@ -14,6 +14,27 @@ export type ReplacementExportCommand={type:'fulfillment.customs.reviewReplacemen
 function fail(message:string,code='PRECONDITION'):never{throw new MistCommandError(code,message);}
 function required(value:unknown,label:string){if(typeof value!=='string'||!value.trim()||value.length>4000)fail('请填写'+label,'VALIDATION');return(value as string).trim();}
 function optional(value:unknown,label:string){if(value===undefined||value===null||value==='')return '';if(typeof value!=='string'||value.length>4000)fail('请填写'+label,'VALIDATION');return value.trim();}
+const MAX_QTY4=BigInt(1_000_000_000)*BigInt(10000);
+function dec4Exact(value:unknown,allowZero:boolean):bigint|null{
+ if(typeof value!=='number'||!Number.isFinite(value)||value<0||(!allowZero&&value===0)||value>1e9)return null;
+ const match=/^(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(String(value));
+ if(!match)return null;
+ const fracPart=match[2]??'',exp=match[3]?Number(match[3]):0;
+ if(!Number.isSafeInteger(exp))return null;
+ const digits=(match[1]+fracPart).replace(/^0+/,'')||'0';
+ if(digits==='0')return allowZero?BigInt(0):null;
+ const shift=exp-fracPart.length+4;
+ if(shift>=0){
+  if(shift>14)return null;
+  const scaled=BigInt(digits)*BigInt(10)**BigInt(shift);
+  return scaled<=MAX_QTY4?scaled:null;
+ }
+ const k=-shift;
+ if(k>digits.length||/[^0]/.test(digits.slice(-k)))return null;
+ const scaled=BigInt(digits.slice(0,-k));
+ return scaled<=MAX_QTY4?scaled:null;
+}
+function qty4(value:number):bigint{const exact=dec4Exact(value,true);if(exact!==null)return exact;return BigInt(Math.round(value*10000));}
 function replacementDisposition(root:MistState,id:string){
  const claim=root.platform?.claims.find(row=>row.dispositions.some(d=>d.id===id)),row=claim?.dispositions.find(d=>d.id===id);
  if(!claim||!row||row.kind!=='Replace'||row.state!=='Executed'||row.reviewDecision!=='approved'||!row.goodsSource||!row.goodsId||claim.state==='Cancelled')fail('补发须来自已执行的批准换货处置');
@@ -49,8 +70,8 @@ export function assertClaimReplacementShipped(root:MistState,row:PlatformClaimDi
  if(row.kind!=='Replace')return;
  const orders=root.orders.filter(order=>order.replacementSource?.dispositionId===row.id);if(orders.length!==1)fail('补发订单尚未生成，不能结案');
  const order=orders[0],scope=assertReplacementOrder(root,order)!;
- const shipped=root.fulfillment.shipments.filter(shipment=>shipment.state==='departed').flatMap(shipment=>shipment.lines).filter(line=>line.orderId===order.id&&line.lineId===scope.line.id).reduce((sum,line)=>sum+line.quantity,0);
- if(Math.round(shipped*10000)!==Math.round(row.quantity*10000))fail('补发货物尚未发齐，不能结案');
+ const shipped4=root.fulfillment.shipments.filter(shipment=>shipment.state==='departed').flatMap(shipment=>shipment.lines).filter(line=>line.orderId===order.id&&line.lineId===scope.line.id).reduce((sum,line)=>sum+qty4(line.quantity),BigInt(0));
+ if(shipped4!==qty4(row.quantity))fail('补发货物尚未发齐，不能结案');
 }
 export function recordReplacementExportReview(root:MistState,p:ReplacementExportCommand['payload'],context:MistContext){
  if(!context.can?.('customs:clear')||!context.actorId)fail('补发出口核对须由单证岗位办理','FORBIDDEN');
@@ -58,8 +79,8 @@ export function recordReplacementExportReview(root:MistState,p:ReplacementExport
  if(!declaration||!shipment||!order||!shipment.lines.some(line=>line.orderId===order.id)||declaration.status!=='draft'||['departed','cancelled'].includes(shipment.state))fail('当前出运不能修改补发出口核对');
  const scope=assertReplacementOrder(root,order);if(!scope)fail('该订单不是批准补发');
  if(orderTradeScope(order)==='domestic')fail('纯内销补发订单无需出口补发报关核对','PRECONDITION');
- if(!Number.isFinite(p.unitPrice)||p.unitPrice<=0||Math.abs(Math.round(p.unitPrice*10000)-p.unitPrice*10000)>0.000001)fail('申报单价须为正数，最多四位小数','VALIDATION');
- if(!p.fileIds?.length||p.fileIds.some(id=>!root.files.some(file=>file.id===id)))fail('请选择出口核对附件');
+ if(dec4Exact(p.unitPrice,false)===null)fail('申报单价须为正数，最多四位小数','VALIDATION');
+ if(!Array.isArray(p.fileIds)||!p.fileIds.length||p.fileIds.length>50||p.fileIds.some(id=>typeof id!=='string'||!root.files.some(file=>file.id===id)))fail('请选择出口核对附件');
  if(root.fulfillment.documents.some(d=>d.shipmentId===shipment.id&&d.orderId===order.id&&d.type==='CI'&&d.status==='issued'))fail('请先作废原补发CI，再修改申报货值');
  const review:ReplacementExportReview={schemaVersion:1,orderId:order.id,lineId:scope.line.id,unitPrice:p.unitPrice,originalDeclarationNo:required(p.originalDeclarationNo,'原出口单号'),returnReference:required(p.returnReference,'退运依据'),taxHandling:required(p.taxHandling,'退税处理'),basis:required(p.basis,'估价依据'),fileIds:[...new Set(p.fileIds)],actorId:context.actorId,actor:context.actorName,at:context.now};
  declaration.replacementReviews=[...(declaration.replacementReviews??[]).filter(row=>row.orderId!==order.id),review];
@@ -81,9 +102,9 @@ export function syncClaimReplacementShipments(root:MistState,context:MistContext
  for(const order of root.orders.filter(order=>order.replacementSource)){
   const {claim,row,line}=assertReplacementOrder(root,order)!;
   if(row.replacementOrderId!==order.id)fail('补发订单回程来源不一致');
-  const facts=root.fulfillment.shipments.filter(s=>s.state==='departed'&&s.lines.some(l=>l.orderId===order.id&&l.lineId===line.id)).map(s=>({shipmentId:s.id,code:s.code,quantity:s.lines.filter(l=>l.orderId===order.id&&l.lineId===line.id).reduce((sum,l)=>sum+l.quantity,0),departedAt:s.departedAt!}));
-  const before=(row.replacementShipments??[]).reduce((sum,s)=>sum+s.quantity,0),after=facts.reduce((sum,s)=>sum+s.quantity,0);
+  const facts=root.fulfillment.shipments.filter(s=>s.state==='departed'&&s.lines.some(l=>l.orderId===order.id&&l.lineId===line.id)).map(s=>({shipmentId:s.id,code:s.code,quantity:Number(s.lines.filter(l=>l.orderId===order.id&&l.lineId===line.id).reduce((sum,l)=>sum+qty4(l.quantity),BigInt(0)))/10000,departedAt:s.departedAt!}));
+  const before4=(row.replacementShipments??[]).reduce((sum,s)=>sum+qty4(s.quantity),BigInt(0)),after4=facts.reduce((sum,s)=>sum+qty4(s.quantity),BigInt(0)),target4=qty4(row.quantity);
   row.replacementShipments=facts;
-  if(before<row.quantity&&after>=row.quantity)notifyMist(root,context,{category:'general',title:'补发已出运',detail:order.code,target:{view:'claims',id:claim.id}},notificationOwners(root,'claim',claim.id));
+  if(before4<target4&&after4>=target4)notifyMist(root,context,{category:'general',title:'补发已出运',detail:order.code,target:{view:'claims',id:claim.id}},notificationOwners(root,'claim',claim.id));
  }
 }

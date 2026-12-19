@@ -677,4 +677,66 @@ describe('mistFabricCosting 确定性面料工艺核价引擎', () => {
     expect(drift.finalExFactoryPriceCny).toBe(1.01);
     expect(drift.quoteComparison).toMatchObject({ deviationAmount: 0, deviationPercent: 0, status: 'aligned' });
   });
+
+  it('Wave 80-Fix-B: prototype-safe specialFiberYieldFactors, malformed element validation, supplierId ambiguity, deviation sign, and exact parseDec4', () => {
+    // 1. specialFiberYieldFactors prototype lookup safety ('constructor' falls back to normal yield)
+    const protoRes = calculateFabricCost(makeSyntheticStandard(), SYNTHETIC_MATERIALS, {
+      meterWeightGsm: 400, yarnCount: 10, colorCount: 1, orderMeters: 1000,
+      compositions: [{ fiberKey: 'constructor', ratioPercent: 100, overridePricePerKg: 100 }],
+    });
+    expect(protoRes.rawMaterialLines[0].yieldSource).toBe('normal');
+
+    // 2. malformed array elements / non-plain finishAddonBackingPrices throw FabricCostError (not TypeError)
+    const validStd = normalizeFabricCostStandardInput(makeSyntheticStandard());
+    expect(() => normalizeFabricCostStandardInput({ ...validStd, weightRules: { ...validStd.weightRules, lightWeightStep: [] as any } })).toThrow(FabricCostError);
+    expect(() => normalizeFabricCostStandardInput({ ...validStd, weightRules: { ...validStd.weightRules, lightTiers: [null as any] } })).toThrow(FabricCostError);
+    expect(() => normalizeFabricCostStandardInput({ ...validStd, weightRules: { ...validStd.weightRules, heavyTiers: [null as any] } })).toThrow(FabricCostError);
+    expect(() => normalizeFabricCostStandardInput({ ...validStd, seriesAddons: [null as any] })).toThrow(FabricCostError);
+    expect(() => normalizeFabricCostStandardInput({ ...validStd, specialBlendAddons: [null as any] })).toThrow(FabricCostError);
+    expect(() => normalizeFabricCostStandardInput({ ...validStd, specialBlendAddons: [{ id: 'b1', name: '混纺', primaryFiberKey: 'fiber_a', secondaryFiberKey: 'fiber_b', tiers: [null as any] }] })).toThrow(FabricCostError);
+    expect(() => normalizeFabricCostStandardInput({ ...validStd, finishAddons: [null as any] })).toThrow(FabricCostError);
+    expect(() => calculateFabricCost(makeSyntheticStandard(), SYNTHETIC_MATERIALS, {
+      meterWeightGsm: 400, yarnCount: 10, colorCount: 1, orderMeters: 1000,
+      compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }],
+      finishAddonBackingPrices: [] as any,
+    })).toThrow(FabricCostError);
+
+    // 3. duplicate supplierName with distinct supplierId triggers ambiguity error
+    expect(() => selectActiveFabricCostStandard([
+      makeSyntheticStandard({ id: 'std-1', supplierId: 'sup-1', supplierName: '同名染织厂', version: 1 }),
+      makeSyntheticStandard({ id: 'std-2', supplierId: 'sup-2', supplierName: '同名染织厂', version: 2 }),
+    ], { supplierName: '同名' })).toThrow(/多套不同/);
+
+    // 4. deviation sign-inversion fix: 0.104 vs 0.10 rounds deviationAmount to 0.00 but devAmount4 > 0 => 'higher'
+    const smallStd = makeSyntheticStandard({
+      weightRules: { baseMinGsm: 1, baseMaxGsm: 500 },
+      baseFeeMatrix: {
+        primaryFiberThreshold: 60,
+        primaryFiberKeys: ['fiber_a'],
+        yarnCountTiers: [{ yarnCount: 10, highTierFee: 0, blendTierFee: 0 }],
+      },
+      orderTiers: [{
+        id: 'tier-small', label: '常规', colorCondition: { maxColors: 2 },
+        minMeters: 1, processingAdjustment: 0, normalYieldFactor: 1,
+      }],
+    });
+    const smallCmp = calculateFabricCost(smallStd, SYNTHETIC_MATERIALS, {
+      meterWeightGsm: 100, yarnCount: 10, colorCount: 1, orderMeters: 1000,
+      compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100, overridePricePerKg: 1 }],
+      supplierQuoteCny: 0.104,
+    });
+    expect(smallCmp.finalExFactoryPriceCny).toBe(0.1);
+    expect(smallCmp.quoteComparison).toMatchObject({ deviationAmount: 0, deviationPercent: 4, status: 'higher', label: '偏高 +4.00%' });
+
+    // 5. parseDec4 accepts large exact 4-decimal numbers without IEEE-754 false rejection
+    const largeRes = calculateFabricCost(smallStd, SYNTHETIC_MATERIALS, {
+      meterWeightGsm: 100, yarnCount: 10, colorCount: 1, orderMeters: 10000000.0005,
+      compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100, overridePricePerKg: 100000000.0004 }],
+    });
+    expect(largeRes.rawMaterialLines[0].pricePerKg).toBe(100000000.0004);
+    expect(() => calculateFabricCost(smallStd, SYNTHETIC_MATERIALS, {
+      meterWeightGsm: 100, yarnCount: 10, colorCount: 1, orderMeters: 1000,
+      compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100, overridePricePerKg: 1e-5 }],
+    })).toThrow(/四位小数/);
+  });
 });

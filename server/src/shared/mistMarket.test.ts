@@ -377,3 +377,29 @@ describe('Wave 65-Fix-B P2-8: customer creditLimit optionality and finiteness al
   }
  });
 });
+
+describe('Wave 80-Fix-B: prototype-key guard and exact BigInt conversion totals',()=>{
+ it('rejects prototype keys in market.attachment.set permission and command handler',()=>{
+  const {ctx,s}=setup();
+  for(const kind of ['constructor','toString','__proto__','valueOf']){
+   expect(()=>marketCommandPermission({type:'market.attachment.set',payload:{kind:kind as any,id:'x',fileIds:[]}})).toThrow(/附件对象类型无效/);
+   expect(()=>run(s,{type:'market.attachment.set',payload:{kind:kind as any,id:'x',fileIds:[]}},ctx)).toThrow(/附件对象类型无效/);
+  }
+ });
+ it('sums converted order.qty with exact 4-decimal BigInt and rejects order.amount exceeding 12-digit bounds',()=>{
+  const {ctx,s}=setup();
+  const p=run(s,{type:'market.product.save',payload:{input:productInput}},ctx).id!;
+  const qLines=['0.1','0.2','0.3'].map((qty,i)=>({productId:p,sourceDevId:'',sourceVersionId:'',name:`面料${i+1}`,style:`P-${i+1}`,specification:'150cm',qty,unit:'米',price:'10.00',cost:'1.00'}));
+  const qid=run(s,{type:'market.quotation.save',payload:{input:{customerId:'c',currency:'USD',season:'AW26',validUntil:'2026-11-01',deliveryTerms:'FOB',paymentTerms:'T/T',lines:qLines}}},ctx).id!;
+  run(s,{type:'market.quotation.status',payload:{id:qid,status:'Sent',evidence:'已发'}},ctx);
+  run(s,{type:'market.quotation.status',payload:{id:qid,status:'Accepted',evidence:'客户确认'}},ctx);
+  const res=run(s,{type:'market.quotation.convert',payload:{id:qid,type:'fabric',due:'2026-12-01',ownerId:'sales'}},ctx);
+  expect(s.orders.find(o=>o.id===res.orderId)?.qty).toBe(0.6);
+  expect(s.orders.find(o=>o.id===res.orderId)?.amount).toBe(6);
+
+  // 累计金额超过 mistMoneyMinor 12 位整数上限时，convert 须明确拒绝
+  const overflowLines=Array.from({length:101},(_,i)=>({id:`ov-${i}`,productId:p,sourceDevId:'',sourceVersionId:'',name:`大额${i+1}`,style:`B${i+1}`,specification:'',qty:'1',unit:'米',price:'9999999999.99',cost:'1.00',amount:'9999999999.99',family:'fabric' as const}));
+  s.market.quotations.push({id:'q-overflow',code:'QT-OV',customerId:'c',currency:'USD',season:'AW26',validUntil:'2026-11-01',deliveryTerms:'FOB',paymentTerms:'T/T',status:'Accepted',lines:overflowLines,total:'9999999999.99',deliveryEvidence:'已发',responseEvidence:'确认',approval:null,convertedOrderId:null,createdAt:ctx.now,updatedAt:ctx.now,fileIds:[],note:''});
+  expect(()=>run(s,{type:'market.quotation.convert',payload:{id:'q-overflow',type:'fabric',due:'2026-12-01',ownerId:'sales'}},ctx)).toThrow(/金额/);
+ });
+});

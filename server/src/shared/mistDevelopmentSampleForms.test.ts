@@ -156,3 +156,37 @@ it('Wave 69-Fix-C (P2-10): sampleDispatchBlocker rejects explicit non-existent s
   expect(sampleDispatchBlocker(f.state, dev, f.version(), 'other', 'missing-sample')).toBe('请选择本版的准确实物');
   expect(sampleDispatchBlocker(f.state, dev, f.version(), 'confirmation')).toBeNull();
 });
+
+it('Wave 80-Fix-B: sampleDispatchBlocker checks available balance on explicit sampleId and finds any passing available sample when omitted', () => {
+  const f = fixture();
+  f.record(1, '色样', '份');
+  f.run({ type: 'development.version.addSampleForm', payload: { ...f.at, form: '米样', quantity: 2, unit: '米', location: '架B' } });
+  const [first, second] = f.samples();
+  const dev = f.state.devs.find(d => d.id === f.at.devId)!;
+
+  // 第一份已耗尽且未通过 QC，第二份可用且通过 QC：显式指定第一份报无可用余额；省略 sampleId 应放行（命中第二份）
+  first.available = 0;
+  f.state.fulfillment.qcTasks.find(t => t.sampleId === first.id)!.state = 'pending';
+  const secondTask = f.state.fulfillment.qcTasks.find(t => t.sampleId === second.id)!;
+  f.state.fulfillment.qcReports.push({
+    id: 'rep-second',
+    taskId: secondTask.id,
+    sampleId: second.id,
+    result: 'pass',
+    scopeRevision: second.qualityRevision || 1,
+    reviewer: 'QC',
+    reviewedAt: f.ctx.now,
+    opinion: '通过',
+    fileIds: [],
+  } as any);
+  secondTask.state = 'reported';
+  secondTask.reportIds = ['rep-second'];
+  expect(sampleDispatchBlocker(f.state, dev, f.version(), 'confirmation', first.id)).toBe('所选实物已无可用余额');
+  expect(sampleDispatchBlocker(f.state, dev, f.version(), 'other', first.id)).toBe('所选实物已无可用余额');
+  expect(sampleDispatchBlocker(f.state, dev, f.version(), 'confirmation')).toBeNull();
+
+  // 第一份有余额但未通过 QC，第二份有余额且已通过 QC：省略 sampleId 仍应放行
+  first.available = 1;
+  expect(sampleDispatchBlocker(f.state, dev, f.version(), 'confirmation', first.id)).toMatch(/QC/);
+  expect(sampleDispatchBlocker(f.state, dev, f.version(), 'confirmation')).toBeNull();
+});
