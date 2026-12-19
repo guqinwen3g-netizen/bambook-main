@@ -107,28 +107,33 @@ describe('DevBillingCard row layout polish', () => {
 
     expect(unbilledRow.style.flexWrap).toBe('wrap');
     expect(descWrap.style.flex).toBe('1 1 180px');
+    expect(descWrap.style.display).toBe('flex');
+    expect(descWrap.style.alignItems).toBe('center');
     expect(descWrap.style.minWidth).toBe('0px');
     expect(descWrap.style.overflowWrap).toBe('anywhere');
     expect(metaGroup.contains(unbilledPill)).toBe(true);
     expect(metaGroup.contains(voidBtn)).toBe(true);
     expect(metaGroup.style.display).toBe('flex');
     expect(metaGroup.style.flexShrink).toBe('0');
-    expect(metaGroup.style.whiteSpace).toBe('nowrap');
+    expect(metaGroup.style.maxWidth).toBe('100%');
     expect(metaGroup.style.flexWrap).toBe('wrap');
     expect(unbilledAmount.style.whiteSpace).toBe('nowrap');
     expect(unbilledPill.parentElement!.style.flexShrink).toBe('0');
+    expect(unbilledPill.parentElement!.style.maxWidth).toBe('100%');
 
     // 已开票收费行与开发发票行同样保持金额与状态标签防换行防截断
     const billedRow = getByText(host, '面料色样打样费').closest('.mist-row') as HTMLElement;
     const billedMeta = getByText(billedRow, '80.00 USD').parentElement as HTMLElement;
     expect(billedRow.style.flexWrap).toBe('wrap');
-    expect(billedMeta.style.whiteSpace).toBe('nowrap');
+    expect(billedMeta.style.maxWidth).toBe('100%');
+    expect(getByText(billedRow, '80.00 USD').style.whiteSpace).toBe('nowrap');
     expect(getByText(billedRow, '已开票').closest('.mist-pill')!.parentElement!.style.flexShrink).toBe('0');
 
     const invoiceRow = getByText(host, 'DI-2026-0001').closest('.mist-row') as HTMLElement;
     const invoiceMeta = getByText(invoiceRow, '80.00 USD').parentElement as HTMLElement;
     expect(invoiceRow.style.flexWrap).toBe('wrap');
-    expect(invoiceMeta.style.whiteSpace).toBe('nowrap');
+    expect(invoiceMeta.style.maxWidth).toBe('100%');
+    expect(getByText(invoiceRow, '80.00 USD').style.whiteSpace).toBe('nowrap');
     expect(getByText(invoiceRow, '待财务确认').closest('.mist-pill')!.parentElement!.style.flexShrink).toBe('0');
 
     // 展开本案支出后核对制作费行与额外费用金额不折行
