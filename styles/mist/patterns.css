@@ -374,6 +374,12 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-preview-head { gap: 4px; }
 .mist-preview-title { font-size: 19px; overflow-wrap: anywhere; }
 .mist-preview-desc { font-size: 13px; margin-top: 4px; }
+/* 详情区块：Flat Frost 细线分隔与可读标题，深浅色自动跟随 token。 */
+[data-detail-block] { gap: 10px; min-width: 0; }
+[data-detail-block] > [data-detail-block-h] { gap: 8px; flex-wrap: wrap; }
+[data-detail-block] + [data-detail-block],
+:is(.mist-preview-b, .mist-col) > :is(.mist-facts, .mist-module-actions, .mist-banner) + [data-detail-block] { border-top: 1px solid var(--mist-line); padding-top: 16px; }
+.mist-detail-block-title { margin: 0; font-size: var(--mist-text-sm); font-weight: var(--mist-fw-medium); line-height: 1.4; letter-spacing: 0; color: var(--mist-ink); }
 
 /* ════ 详情页 ════ */
 .mist-idrow { display: flex; align-items: center; gap: 18px; padding: 16px 0 22px; }
@@ -386,6 +392,9 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-idrow-people > div b { font-weight: var(--mist-fw-medium); font-size: var(--mist-text-md); display: flex; align-items: center; gap: 7px; margin-top: 2px; white-space: nowrap; }
 .mist-detail { display: grid; grid-template-columns: 292px minmax(0, 1fr) 296px; gap: var(--mist-gap); align-items: start; }
 .mist-detail[data-layout="main-rail"] { grid-template-columns: minmax(0, 1fr) 320px; }
+/* 财务核销双栏布局（供 FinancePage 替代内联 gridTemplateColumns，窄屏自动单栏）。 */
+.mist-finance-split, .mist-detail[data-layout="main-rail"].mist-finance-split { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: var(--mist-gap); align-items: start; }
+.mist-finance-split > * { min-width: 0; }
 .mist-detail > div { display: flex; flex-direction: column; gap: var(--mist-gap); min-width: 0; }
 .mist-module-actions, [data-module-detail] .mist-row { flex-wrap: wrap; }
 [data-module-detail] { min-width: 0; overflow-wrap: anywhere; }
@@ -613,6 +622,7 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
   .mist-detail { grid-template-columns: 280px minmax(0, 1fr); }
   .mist-detail > .mist-detail-rail { grid-column: 1 / -1; display: grid !important; grid-template-columns: 1fr 1fr; }
   .mist-detail[data-layout="main-rail"] { grid-template-columns: minmax(0, 1fr) 300px; }
+  .mist-finance-split, .mist-detail[data-layout="main-rail"].mist-finance-split { grid-template-columns: minmax(0, 1fr) 320px; }
   .mist-split { grid-template-columns: minmax(0, 1fr) 300px; }
 }
 @media (min-width: 761px) and (max-width: 1180px) {
@@ -634,6 +644,7 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
   .mist-sumbar > div:nth-child(odd) { border-left: 0; }
   .mist-sumbar > div:nth-child(n+3) { border-top: 1px solid var(--mist-line); }
   .mist-detail[data-layout="main-rail"] { grid-template-columns: 1fr; }
+  .mist-finance-split, .mist-detail[data-layout="main-rail"].mist-finance-split { grid-template-columns: 1fr; }
   .mist-wizard { grid-template-columns: 1fr; } .mist-vsteps { position: static; flex-direction: row; flex-wrap: wrap; max-width: 100%; }
   .mist-vsteps > button { flex: 0 1 auto; white-space: nowrap; }
 }

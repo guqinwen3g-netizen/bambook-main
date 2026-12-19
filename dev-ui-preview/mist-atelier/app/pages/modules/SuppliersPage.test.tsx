@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MARKET_PAGES } from './MarketPages';
 import { supplierFlags, supplierPerformance } from './SuppliersPage';
+import { MarketAttachments, MarketHistory } from './marketShared';
 import { fireEvent, getByRole, queryByRole } from '@testing-library/dom';
 import { Nav } from '../../nav';
 import { applyMistCommand, createMistState, type MistContext, type MistState } from '../../../../../server/src/shared/mistWorkspace';
@@ -406,5 +407,142 @@ describe('W37: Supplier 360 payables supplier context & gated purchase/payment d
     expect(button('应付待办')).toBeTruthy();
     expect(getByRole(host, 'button', { name: 'SP-W37-01' })).toBeTruthy();
     expect(queryByRole(getByRole(document.body, 'list', { name: '已完成采购单' }), 'button', { name: completedPo.code })).toBeNull();
+  });
+});
+
+describe('W67-Fix-A: DetailBlock hierarchy, bare attachments/history & SuppliersPage polish', () => {
+  it('renders DetailBlock headings with .mist-detail-block-title instead of .mist-eyebrow', async () => {
+    const supplier = named('华盛毛纺');
+    await mount(supplier.id, 'full');
+    const blocks = [...host.querySelectorAll('[data-supplier-detail] [data-detail-block]')];
+    expect(blocks.length).toBeGreaterThan(3);
+    for (const block of blocks) {
+      expect(block.querySelector('[data-detail-block-h] .mist-detail-block-title')).not.toBeNull();
+      expect(block.querySelector('[data-detail-block-h] .mist-eyebrow')).toBeNull();
+    }
+  });
+
+  it('embeds supplier attachments and history without nested cards or duplicate headings', async () => {
+    const supplier = named('华盛毛纺');
+    await mount(supplier.id, 'full');
+    const detail = host.querySelector('[data-supplier-detail]')!;
+    expect(detail.querySelectorAll('.mist-card')).toHaveLength(0);
+    expect(detail.textContent).not.toContain('附件与凭据');
+    expect(detail.textContent).not.toContain('操作记录');
+    expect(detail.textContent).toContain('附件');
+    expect(detail.textContent).toContain('处理记录');
+  });
+
+  it('keeps outer Card on MarketAttachments/MarketHistory by default and omits it when bare is true', async () => {
+    const supplier = named('华盛毛纺');
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root!.render(
+      <Nav.Provider value={{ route: { view: 'suppliers', id: supplier.id, detail: 'full' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+        <div data-default-wrap><MarketAttachments kind="supplier" row={supplier} locked /><MarketHistory id={supplier.id} /></div>
+        <div data-bare-wrap><MarketAttachments kind="supplier" row={supplier} locked bare /><MarketHistory id={supplier.id} bare /></div>
+      </Nav.Provider>,
+    ));
+    const defaultWrap = host.querySelector('[data-default-wrap]')!;
+    const bareWrap = host.querySelector('[data-bare-wrap]')!;
+    expect(defaultWrap.querySelectorAll('.mist-card')).toHaveLength(2);
+    expect(defaultWrap.textContent).toContain('附件与凭据');
+    expect(defaultWrap.textContent).toContain('操作记录');
+    expect(bareWrap.querySelectorAll('.mist-card')).toHaveLength(0);
+    expect(bareWrap.textContent).not.toContain('附件与凭据');
+    expect(bareWrap.textContent).not.toContain('操作记录');
+  });
+
+  it('shows 未填 for missing/zero capacity, leadDays and empty capabilities', async () => {
+    const row = {
+      ...named('华盛毛纺'),
+      id: 'sup-empty-metrics',
+      code: 'SUP-EMPTY',
+      name: '示例空值供应商',
+      capabilities: '   ',
+      capacity: 0,
+      capacityUnit: '',
+      leadDays: 0,
+      note: '',
+    };
+    state.market.suppliers.push(row);
+
+    await mount(row.id);
+    const previewFacts = [...host.querySelectorAll('aside.mist-preview .mist-facts small')];
+    const previewLead = previewFacts.find(el => el.textContent === '通常交付周期');
+    expect(previewLead?.nextElementSibling?.textContent).toBe('未填');
+
+    await act(async () => root!.unmount()); root = undefined; host.remove();
+    await mount(row.id, 'full');
+    const detailFacts = [...host.querySelectorAll('[data-supplier-detail] .mist-facts small')];
+    expect(detailFacts.find(el => el.textContent === '月产能')?.nextElementSibling?.textContent).toBe('未填');
+    expect(detailFacts.find(el => el.textContent === '通常交付周期')?.nextElementSibling?.textContent).toBe('未填');
+    const capBlock = [...host.querySelectorAll('[data-supplier-detail] [data-detail-block]')].find(el => el.textContent?.includes('产能与工艺'))!;
+    expect(capBlock.querySelector('p')).toBeNull();
+    expect(capBlock.textContent).toContain('未填');
+  });
+
+  it('separates payables/payments/RFQ rows with .mist-quote-line, renders RFQ code in Mono, and wraps long names/SKUs', async () => {
+    const supplier = named('华盛毛纺');
+    const longText = 'EX'.repeat(40);
+    supplier.bankAccounts = [{
+      id: 'bank-long', currency: 'USD', accountName: `示例账户_${longText}`, bankName: `示例银行_${longText}`,
+      accountNo: '000011112222333344445555', swift: 'TESTCNSH', verification: '合同核对',
+      state: 'active', addedAt: '2026-10-10T00:00:00Z', addedBy: '财务',
+    }];
+    supplier.contacts = [{
+      id: 'contact-long', name: `示例联络人_${longText}`, role: '外贸经理',
+      phone: '000-12345678', email: `${longText.toLowerCase()}@example.invalid`, primary: true,
+    }];
+    state.market.products.push({
+      id: 'prod-long', sku: 'SKU-LONG-001', name: `示例面料_${longText}`, category: 'fabric',
+      season: 'AW26', supplierId: supplier.id, supplierCode: `REF_${longText}`, composition: '', specification: '',
+      color: '', unit: '米', cost: '10', currency: 'CNY', sourceDevId: '', sourceVersionId: '', status: 'active',
+      fileIds: [], note: '', createdAt: '', updatedAt: '',
+    });
+    (state as any).payables = {
+      ...((state as any).payables || {}),
+      bills: [{
+        id: 'w67-bill-1', code: 'AP-W67-01', supplierId: supplier.id, supplier: supplier.name,
+        invoiceNo: 'INV-W67-01', invoiceDate: '2026-10-01', currency: 'CNY', amount: 1000, taxAmount: 0, taxRate: '',
+        lines: [], terms: [], due: '2026-11-30', dueBasis: '', fileIds: [], note: '', state: 'open',
+        registeredAt: '2026-10-01T00:00:00Z', registeredBy: '财务',
+      }],
+      payments: [{
+        id: 'w67-sp-1', paymentId: 'pay-w67-1', code: 'SP-W67-01', supplierId: supplier.id, supplier: supplier.name,
+        date: '2026-10-12', amount: 500, currency: 'CNY', reference: 'REF-1', fileIds: [], note: '',
+        createdAt: '2026-10-12T02:00:00Z', actor: '财务',
+      }],
+      allocations: [], plans: [], requests: [], settlements: [], deductions: [], prepaymentMoves: [], reversals: [],
+    };
+    (state as any).rfqs = [{
+      id: 'w67-rfq-1', code: 'RFQ-W67-01', orderId: '', lineId: '', kind: 'fabric', domain: 'fabric',
+      description: `示例询价_${longText}`, quantity: 100, unit: '米', currency: 'CNY',
+      due: '2026-12-01', destination: '上海', deadline: '2026-11-01', supplierIds: [supplier.id], quotes: [],
+      note: '', state: 'open', createdAt: '2026-10-12T00:00:00Z', actor: '采购',
+    }];
+
+    await mount(supplier.id, 'full');
+    const detail = host.querySelector('[data-supplier-detail]')!;
+    expect(detail.querySelector('[data-supplier-payables] .mist-quote-line')).not.toBeNull();
+    expect(detail.querySelector('[data-supplier-payments] .mist-quote-line')).not.toBeNull();
+    const rfqRow = detail.querySelector('[data-supplier-rfqs] .mist-quote-line') as HTMLElement;
+    expect(rfqRow).not.toBeNull();
+    expect(rfqRow.querySelector('.mist-mono')?.textContent).toBe('RFQ-W67-01');
+    expect(rfqRow.style.flexWrap).toBe('wrap');
+
+    const bankStrong = detail.querySelector('[data-supplier-bank] strong') as HTMLElement;
+    expect(bankStrong.style.overflowWrap).toBe('anywhere');
+    expect(bankStrong.style.minWidth).toBe('0px');
+
+    const contactSub = [...detail.querySelectorAll('.mist-cell-sub')].find(el => el.textContent?.includes('@example.invalid')) as HTMLElement;
+    expect(contactSub.style.whiteSpace).toBe('normal');
+    expect(contactSub.style.overflowWrap).toBe('anywhere');
+
+    const prodBtn = detail.querySelector('[data-supplier-products] button') as HTMLButtonElement;
+    expect(prodBtn.style.whiteSpace).toBe('normal');
+    expect(prodBtn.style.maxWidth).toBe('100%');
+    expect(prodBtn.style.height).toBe('auto');
   });
 });

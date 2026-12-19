@@ -108,7 +108,7 @@ export function ActionBar({ actions, busy }: { actions: ReasonedAction[]; busy?:
 /** A titled block inside a detail card. */
 export function DetailBlock({ title, aside, children }: { title: React.ReactNode; aside?: React.ReactNode; children: React.ReactNode }) {
   return <section className="mist-col" data-detail-block>
-    <div className="mist-row"><span className="mist-eyebrow">{uiText(title)}</span><span className="mist-spacer" />{aside}</div>
+    <div className="mist-row" data-detail-block-h><h3 className="mist-detail-block-title">{uiText(title)}</h3><span className="mist-spacer" />{aside}</div>
     {uiText(children)}
   </section>;
 }
