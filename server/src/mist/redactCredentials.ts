@@ -1,18 +1,31 @@
 /**
- * 统一凭据脱敏工具：识别平台任务令牌（bma1_/bmc1_/bmt1_）、Bearer 凭据与 sk- API Key。
+ * 统一凭据脱敏工具：识别平台任务令牌（bma1_/bmc1_/bms1_/bmt1_）、Bearer 凭据与 sk- API Key。
  * 供助手问答、平台任务执行器与实时输出流共用，防止各处正则漂移导致凭据泄露。
  */
 export const CREDENTIAL_PATTERN_SOURCE =
-  '\\b(?:[Bb][Mm][Aa]1|[Bb][Mm][Cc]1|[Bb][Mm][Tt]1)_[A-Za-z0-9_-]+|\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\s+(?=[A-Za-z0-9._~+/=-]*[0-9._~+/=-])[A-Za-z0-9._~+/=-]{12,}|\\bsk-(?:proj-|ant-|live-|test-)?(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{8,}';
+  '\\b(?:[Bb][Mm][Aa]1|[Bb][Mm][Cc]1|[Bb][Mm][Ss]1|[Bb][Mm][Tt]1)_[A-Za-z0-9_-]+|\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\s+(?=[A-Za-z0-9._~+/=-]*[0-9._~+/=-])[A-Za-z0-9._~+/=-]{12,}|\\bsk-(?:proj-|ant-|live-|test-)?(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{8,}';
+
+/**
+ * 面向用户/模型展示文本的令牌检测规则：在真实凭据之外，额外拦截内部附件续读游标（aft1. / aft1_）。
+ * 不并入 CREDENTIAL_PATTERN_SOURCE，避免 platformTaskWorker 对 bambook_file_text 分页 nextCursor 误报拦截。
+ */
+export const DISPLAY_TOKEN_PATTERN_SOURCE =
+  `${CREDENTIAL_PATTERN_SOURCE}|\\b[Aa][Ff][Tt]1[._][A-Za-z0-9_-]+`;
 
 const CREDENTIAL_TEST_RE = new RegExp(CREDENTIAL_PATTERN_SOURCE);
 const CREDENTIAL_REPLACE_RE = new RegExp(CREDENTIAL_PATTERN_SOURCE, 'g');
+export const DISPLAY_TOKEN_RE = new RegExp(DISPLAY_TOKEN_PATTERN_SOURCE);
 const CREDENTIAL_TAIL_RE =
-  /(?:\b(?:[Bb](?:[Mm](?:[AaCcTt](?:1(?:_[A-Za-z0-9_-]*)?)?)?)?|[Bb](?:[Ee](?:[Aa](?:[Rr](?:[Ee](?:[Rr](?:\s+[A-Za-z0-9._~+/=-]*)?)?)?)?)?)?|s(?:k(?:-[A-Za-z0-9_-]*)?)?))$/;
+  /(?:\b(?:[Bb](?:[Mm](?:[AaCcSsTt](?:1(?:_[A-Za-z0-9_-]*)?)?)?)?|[Bb](?:[Ee](?:[Aa](?:[Rr](?:[Ee](?:[Rr](?:\s+[A-Za-z0-9._~+/=-]*)?)?)?)?)?)?|s(?:k(?:-[A-Za-z0-9_-]*)?)?))$/;
 
 export function containsCredential(text: string): boolean {
   if (!text) return false;
   return CREDENTIAL_TEST_RE.test(text);
+}
+
+export function containsDisplayToken(text: string): boolean {
+  if (!text) return false;
+  return DISPLAY_TOKEN_RE.test(text);
 }
 
 export function redactCredentials(text: string): string {
@@ -20,18 +33,41 @@ export function redactCredentials(text: string): string {
   return text.replace(CREDENTIAL_REPLACE_RE, '<redacted>');
 }
 
-/** Recursively redact credential-like substrings in JSON-compatible values without mutating input. */
-export function redactCredentialsDeep<T>(value: T): T {
+/** Recursively redact credential-like substrings in JSON-compatible plain values without mutating input. */
+function redactCredentialsDeepInner<T>(value: T, seen: WeakMap<object, unknown>): T {
   if (typeof value === 'string') return redactCredentials(value) as T;
-  if (Array.isArray(value)) return value.map(item => redactCredentialsDeep(item)) as unknown as T;
-  if (value && typeof value === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-      out[key] = redactCredentialsDeep(item);
-    }
-    return out as T;
+  if (!value || typeof value !== 'object') return value;
+  if (seen.has(value)) return seen.get(value) as T;
+  if (Array.isArray(value)) {
+    const out: unknown[] = [];
+    seen.set(value, out);
+    for (const item of value) out.push(redactCredentialsDeepInner(item, seen));
+    return out as unknown as T;
   }
-  return value;
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return value;
+  const out: Record<string, unknown> = {};
+  seen.set(value, out);
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    const redactedKey = redactCredentials(key);
+    let safeKey = redactedKey;
+    if (safeKey !== key && Object.prototype.hasOwnProperty.call(out, safeKey)) {
+      let suffix = 2;
+      while (Object.prototype.hasOwnProperty.call(out, `${redactedKey}#${suffix}`)) suffix++;
+      safeKey = `${redactedKey}#${suffix}`;
+    }
+    Object.defineProperty(out, safeKey, {
+      value: redactCredentialsDeepInner(item, seen),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return out as T;
+}
+
+export function redactCredentialsDeep<T>(value: T): T {
+  return redactCredentialsDeepInner(value, new WeakMap<object, unknown>());
 }
 
 /** Trailing prefix length that may grow into a credential token in subsequent streaming chunks. */

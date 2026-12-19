@@ -3,6 +3,7 @@ import { extractSingleJsonObjectDetail, stripThinkingBlocks } from '../shared/js
 import type {AgentTaskView} from '../shared/mistAgentTasks';
 import type { MarketQuotation } from '../shared/mistMarket';
 import type{ResponseLocale}from'./responseLanguage';
+import { containsDisplayToken } from './redactCredentials';
 
 export type PlatformTaskPlan={name:string;arguments:Record<string,unknown>;progress?:string};
 export type PlatformTaskPlanBatch={plans:PlatformTaskPlan[];batchMore?:boolean};
@@ -50,11 +51,10 @@ export type ParsePlatformTaskBatchOptions={
   allowPlainTextFinish?:boolean;
 };
 
-const CREDENTIAL_PATTERN=/\b(?:bma1|bmc1|bmt1)_[A-Za-z0-9_-]+|\b(?:Bearer\s+|sk-)[A-Za-z0-9_-]{8,}/i;
 const ANSWER_SHORTHAND_KEYS=new Set(['action','text','answer','result','outcome','progress']);
 
 function sanitizeProgress(raw:unknown):string{
-  return typeof raw==='string'&&!CREDENTIAL_PATTERN.test(raw)
+  return typeof raw==='string'&&!containsDisplayToken(raw)
     ? raw.replace(/[\u0000-\u001f\u007f\s]+/gu,' ').trim().slice(0,240) : '';
 }
 
@@ -81,7 +81,7 @@ function normalizeAnswerShorthand(value:Record<string,unknown>):PlatformTaskPlan
   if(value.outcome!==undefined&&value.outcome!=='succeeded')return null;
   const rawResult=typeof value.result==='string'?value.result:typeof value.text==='string'?value.text:typeof value.answer==='string'?value.answer:'';
   const result=rawResult.trim();
-  if(!result||CREDENTIAL_PATTERN.test(result))return null;
+  if(!result||containsDisplayToken(result))return null;
   const progress=sanitizeProgress(value.progress);
   return{
     name:'bambook_task',
@@ -100,7 +100,7 @@ function parsePlainTextFinishFallback(text:string):PlatformTaskPlanBatch|null{
   if(!cleaned||cleaned.length<12||cleaned.length>20_000)return null;
   if(cleaned.startsWith('{')||cleaned.startsWith('['))return null;
   if(/<\s*\/?\s*think\b/i.test(cleaned))return null;
-  if(/\bbambook_[a-z_]+\b/i.test(cleaned)||/"(?:calls|arguments)"\s*:/.test(cleaned)||CREDENTIAL_PATTERN.test(cleaned))return null;
+  if(/\bbambook_[a-z_]+\b/i.test(cleaned)||/"(?:calls|arguments)"\s*:/.test(cleaned)||containsDisplayToken(cleaned))return null;
   if(!/[\u4e00-\u9fff]|[\n。！？.!?：:；;]|^\s*(?:[-*#]|\d+\.)/m.test(cleaned))return null;
   return{plans:[{name:'bambook_task',arguments:{action:'finish',outcome:'succeeded',result:cleaned}}]};
 }
