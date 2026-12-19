@@ -560,7 +560,7 @@ describe('unsaved draft guard for customer profile and contact drawers',()=>{
     // 1. 列表搜索框不写行内 minWidth/width（由 patterns.css 统一控制桌面与 375px 移动端断点）
     await mount();
     const searchWrap = host.querySelector<HTMLElement>('[data-ai-guide="crm.search"]');
-    expect(searchWrap?.style.minWidth).toBe('0px');
+    expect(searchWrap?.style.minWidth).toBe('');
     expect(searchWrap?.querySelector<HTMLElement>('.mist-search')?.style.width).toBe('');
 
     // 2. 详情页联系人列表行仅为主联系人展示「主联系人」Pill

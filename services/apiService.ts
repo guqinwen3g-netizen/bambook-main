@@ -481,7 +481,7 @@ function cleanDownloadFilenameRaw(raw: string): { stem: string; ext: string } {
   const ext = extMatch ? extMatch[2] : '';
   stem = stem.replace(/^[\s.]+|[\s.]+$/g, '');
   if (!stem || /^_+$/.test(stem)) return { stem: '', ext };
-  if (DOWNLOAD_RESERVED_WINDOWS_NAME.test(stem)) stem = `_${stem}`;
+  if (DOWNLOAD_RESERVED_WINDOWS_NAME.test(stem.split('.')[0])) stem = `_${stem}`;
   return { stem, ext };
 }
 

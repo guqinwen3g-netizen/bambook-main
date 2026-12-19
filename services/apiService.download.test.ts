@@ -129,6 +129,11 @@ describe('W103 apiService downloadAuthenticatedBlob & requestJson body timeout',
       )
       .mockResolvedValueOnce(
         fakeBlobResponse({
+          disposition: 'attachment; filename="CON.tar.gz"',
+        }),
+      )
+      .mockResolvedValueOnce(
+        fakeBlobResponse({
           disposition: 'attachment; x-filename="evil.exe"',
         }),
       )
@@ -143,6 +148,7 @@ describe('W103 apiService downloadAuthenticatedBlob & requestJson body timeout',
     await apiService.exportEntityAuditLogsCsv('Order', 'O-1', 'https://test.example.com');
     await apiService.renderInvoicePdf('INV-BIDI', 'https://test.example.com');
     await apiService.renderInvoicePdf('INV-WIN', 'https://test.example.com');
+    await apiService.renderInvoicePdf('INV-WIN-MULTI', 'https://test.example.com');
     await apiService.renderInvoicePdf('INV-PREFIX-1', 'https://test.example.com');
     await apiService.renderInvoicePdf('INV-PREFIX-2', 'https://test.example.com');
 
@@ -154,10 +160,11 @@ describe('W103 apiService downloadAuthenticatedBlob & requestJson body timeout',
     expect(anchors[3].download).toBe('reportfdp.exe');
     expect(anchors[3].download).not.toContain('\u202E');
     expect(anchors[4].download).toBe('_CON.pdf');
-    expect(anchors[5].download).toBe('invoice-INV-PREFIX-1.pdf');
-    expect(anchors[6].download).toBe('real.pdf');
+    expect(anchors[5].download).toBe('_CON.tar.gz');
+    expect(anchors[6].download).toBe('invoice-INV-PREFIX-1.pdf');
+    expect(anchors[7].download).toBe('real.pdf');
     vi.advanceTimersByTime(1000);
-    expect((URL as any).revokeObjectURL).toHaveBeenCalledTimes(7);
+    expect((URL as any).revokeObjectURL).toHaveBeenCalledTimes(8);
   });
 
   it('immediately revokes objectURL and removes anchor when anchor.click throws', async () => {
