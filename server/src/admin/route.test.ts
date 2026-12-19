@@ -245,7 +245,7 @@ describe('admin user status management', () => {
       agentSession: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
       userRole: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
       auditLog: { create: vi.fn().mockResolvedValue({}) },
-      $transaction: vi.fn(async (ops: Promise<unknown>[]) => Promise.all(ops)),
+      $transaction: vi.fn(async (fnOrOps: any) => typeof fnOrOps === 'function' ? fnOrOps(prisma) : Promise.all(fnOrOps)),
     };
 
     const res = await request(makeApp(prisma))
@@ -686,10 +686,17 @@ describe('F2 后台安全加固：erase-personal-data、权限目录写禁令、
       permissions: ['users:admin'],
       departmentIds: [],
     } as any);
+    const events: string[] = [];
     const prisma: any = {
+      $queryRaw: vi.fn(async (strings: TemplateStringsArray) => {
+        const sql = strings.join('?');
+        if (sql.includes('FROM "Company"') && sql.includes('FOR UPDATE')) events.push('lock:company');
+        if (sql.includes('FROM "UserAccount"') && sql.includes('FOR UPDATE')) events.push('lock:user');
+        return [];
+      }),
       companyMember: {
         findMany: vi.fn().mockResolvedValue([{ companyId }]),
-        count: vi.fn().mockResolvedValue(0),
+        count: vi.fn(async () => { events.push('count:members'); return 0; }),
         updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       },
       company: {
@@ -708,7 +715,7 @@ describe('F2 后台安全加固：erase-personal-data、权限目录写禁令、
       agentMessage: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
       agentSession: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
       auditLog: { create: vi.fn().mockResolvedValue({}) },
-      $transaction: vi.fn(async (ops: Promise<unknown>[]) => Promise.all(ops)),
+      $transaction: vi.fn(async (fnOrOps: any) => typeof fnOrOps === 'function' ? fnOrOps(prisma) : Promise.all(fnOrOps)),
     };
 
     const blocked = await request(makeApp(prisma))
@@ -716,7 +723,9 @@ describe('F2 后台安全加固：erase-personal-data、权限目录写禁令、
       .set('Authorization', `Bearer ${companyOwnerToken}`);
     expect(blocked.status).toBe(409);
     expect(blocked.body.error).toBe('LAST_OWNER');
-    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(events[0]).toBe('lock:company');
+    expect(events.indexOf('lock:company')).toBeLessThan(events.indexOf('count:members'));
+    expect(prisma.userAccount.update).not.toHaveBeenCalled();
 
     // 当存在其他总经理/管理员且目标为普通员工时，放行并写入 revokeAllSessions + 停用公司成员
     prisma.userRole.findMany.mockResolvedValue([{ role: { id: `role-sales@${companyId}`, name: '业务员' } }]);
@@ -845,6 +854,7 @@ describe('F2 后台安全加固：erase-personal-data、权限目录写禁令、
     const prisma: any = {
       auditLog: {
         findMany: vi.fn().mockResolvedValue([]),
+        create: vi.fn().mockResolvedValue({}),
       },
     };
     const app = express();

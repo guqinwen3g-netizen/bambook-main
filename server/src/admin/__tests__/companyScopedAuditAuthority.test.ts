@@ -18,7 +18,7 @@ function app(prisma: any) {
 }
 
 describe('company-scoped admin audit log', () => {
-  const prisma = () => ({ auditLog: { findMany: vi.fn().mockResolvedValue([]), count: vi.fn().mockResolvedValue(0) } });
+  const prisma = () => ({ auditLog: { findMany: vi.fn().mockResolvedValue([]), count: vi.fn().mockResolvedValue(0), create: vi.fn().mockResolvedValue({}) } });
   it('company account is no longer blocked and only queries its own company', async () => {
     const db = prisma();
     const r = await request(app(db)).get('/admin/audit-logs?targetType=Order').set('Authorization', 'Bearer ' + token(A));

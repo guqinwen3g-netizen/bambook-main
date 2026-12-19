@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { getDefaultAgentApiKeyActors } from './agentPrincipal';
 import { extractActorFromRequest } from './middleware';
-import { runWithCompanyContext } from './requestCompanyContext';
+import { currentCompanyId, runWithCompanyContext } from './requestCompanyContext';
 import type { TokenPayload } from './service';
 
 export interface ModuleAuthGuardOptions {
@@ -35,8 +35,15 @@ export function createModuleAuthGuard(opts: ModuleAuthGuardOptions) {
   return (req: Request, res: Response, next: NextFunction) => {
     // 把会话所属公司写进请求上下文：后续任何权限重载都只按这家公司计算。
     // 平台人员进入公司后台时一并保留所进入的公司（platformCompany），不能被模块守卫覆盖掉。
-    const proceed = (companyId: string | null | undefined, platformCompany?: { companyId: string; companyName: string; startedAt: string }) =>
-      runWithCompanyContext(companyId ?? platformCompany?.companyId ?? null, () => next(), platformCompany);
+    const proceed = (companyId: string | null | undefined, platformCompany?: { companyId: string; companyName: string; startedAt: string }, platformOnly?: boolean) => {
+      const resolved = platformOnly
+        ? null
+        : companyId !== undefined
+          ? (companyId === '' ? null : companyId)
+          : (platformCompany?.companyId ?? (currentCompanyId() === undefined ? undefined : null));
+      if (resolved === undefined) return next();
+      return runWithCompanyContext(resolved, () => next(), platformCompany);
+    };
     if (!opts.requireAuth) {
       // Even in dev mode, a real JWT principal always wins over a synthesized dev actor
       // (prevents spoofed body roles from overriding an authenticated session).
@@ -44,18 +51,18 @@ export function createModuleAuthGuard(opts: ModuleAuthGuardOptions) {
       if (actor) {
         (req as any).actor = actor;
         (req as any).authSource = 'user-session';
-        return proceed(actor.companyId, actor.platformCompany);
+        return proceed(actor.companyId, actor.platformCompany, actor.platformOnly);
       }
       if (opts.devActorFactory) {
         (req as any).actor = opts.devActorFactory(req);
         (req as any).authSource = 'dev';
-        return proceed((req as any).actor?.companyId);
+        return proceed((req as any).actor?.companyId, (req as any).actor?.platformCompany, (req as any).actor?.platformOnly);
       }
       // 无 actor 也要打上 dev 标记：否则下游 requirePermission 会因拿不到 actor 返回 401，
       // 出现「dev 模式 guard 放行、scope 守卫却拒绝」的自相矛盾（且写操作走
       // requireJwtForWrite 在 dev 是放行的，读反而更严）。dev 即不鉴权，全链路一致。
       (req as any).authSource = 'dev';
-      return proceed(null);
+      return proceed(undefined);
     }
 
     // Priority 1: JWT (cookie or Bearer)
@@ -63,7 +70,7 @@ export function createModuleAuthGuard(opts: ModuleAuthGuardOptions) {
     if (actor) {
       (req as any).actor = actor;
       (req as any).authSource = 'user-session';
-      return proceed(actor.companyId, actor.platformCompany);
+      return proceed(actor.companyId, actor.platformCompany, actor.platformOnly);
     }
 
     // Priority 2: API key (header-only; never accept URL query ?apiKey= to prevent access log / Referer leakage)
@@ -104,7 +111,7 @@ export function createModuleAuthGuard(opts: ModuleAuthGuardOptions) {
         && hydrated?.authorizationLoaded === true && hydrated.userId === apiKeyActor.userId
         ? hydrated : apiKeyActor;
       (req as any).authSource = 'api-key';
-      return proceed((req as any).actor?.companyId);
+      return proceed((req as any).actor?.companyId, (req as any).actor?.platformCompany, (req as any).actor?.platformOnly);
     }
 
     proceed((req as any).actor?.companyId ?? null);

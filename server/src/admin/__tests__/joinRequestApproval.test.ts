@@ -34,6 +34,7 @@ beforeEach(() => {
     userAccount: {
       findUnique: vi.fn(async () => ({ id: 'applicant', status: 'pending', primaryDeptId: null, metadata: {}, email: 'staff@example.test', displayName: '林澈' })),
       update: vi.fn(async ({ data }: any) => data),
+      updateMany: vi.fn(async () => ({ count: 1 })),
     },
     role: { findUnique: vi.fn(async () => salesRole), findFirst: vi.fn(async () => salesRole) },
     userRole: { deleteMany: vi.fn(), create: vi.fn() },
@@ -77,7 +78,33 @@ describe('company admin handling of join requests', () => {
   it('closes the pending membership when the request is rejected', async () => {
     const res = await request(app()).post('/admin/users/applicant/reject').set('Authorization', `Bearer ${token()}`).send({ reason: '不是本公司员工' });
     expect(res.status).toBe(200);
+    expect(prisma.userAccount.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'applicant', status: 'pending' }, data: expect.objectContaining({ status: 'rejected' }) }));
     expect(prisma.companyMember.updateMany.mock.calls[0][0]).toEqual({ where: { companyId: COMPANY, userId: 'applicant', status: 'pending' }, data: { status: 'left' } });
     expect(member.status).toBe('left');
+  });
+
+  it('restores a suspended membership on approve and enforces seat limit', async () => {
+    const originalJoinedAt = new Date('2026-01-01T00:00:00.000Z');
+    member = { id: 'm-1', companyId: COMPANY, userId: 'applicant', status: 'suspended', joinedAt: originalJoinedAt };
+    prisma.company.findUnique.mockResolvedValue({ seatLimit: 3 });
+    const full = await request(app()).post('/admin/users/applicant/approve').set('Authorization', `Bearer ${token()}`).send({ roles: [`role-sales@${COMPANY}`], departmentId: 'dept-sales' });
+    expect(full.status).toBe(409);
+    expect(full.body.error).toBe('SEAT_LIMIT_REACHED');
+    expect(member.status).toBe('suspended');
+
+    prisma.company.findUnique.mockResolvedValue({ seatLimit: 10 });
+    const ok = await request(app()).post('/admin/users/applicant/approve').set('Authorization', `Bearer ${token()}`).send({ roles: [`role-sales@${COMPANY}`], departmentId: 'dept-sales' });
+    expect(ok.status).toBe(200);
+    expect(member.status).toBe('active');
+    expect(member.joinedAt).toEqual(originalJoinedAt);
+  });
+
+  it('rejects atomically with 409 when the account status changed concurrently', async () => {
+    prisma.userAccount.updateMany.mockResolvedValue({ count: 0 });
+    const res = await request(app()).post('/admin/users/applicant/reject').set('Authorization', `Bearer ${token()}`).send({ reason: '并发审批冲突' });
+    expect(res.status).toBe(409);
+    expect(res.body.error).toBe('INVALID_STATUS');
+    expect(prisma.companyMember.updateMany).not.toHaveBeenCalled();
+    expect(prisma.auditLog.create).not.toHaveBeenCalled();
   });
 });

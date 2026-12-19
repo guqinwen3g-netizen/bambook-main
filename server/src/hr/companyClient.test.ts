@@ -1,0 +1,110 @@
+import { describe, expect, it, vi } from 'vitest';
+import { companyHrClient } from './companyClient';
+import { runWithCompanyContext } from '../auth/requestCompanyContext';
+
+function makeDb() {
+  const db: any = {
+    companyMember: { count: vi.fn(async () => 0) },
+    department: {
+      findFirst: vi.fn(async ({ where }: any) => where.id === 'dept-a' && where.companyId === 'co-a' ? { id: 'dept-a' } : null),
+      findMany: vi.fn(async () => []),
+      create: vi.fn(async (args: any) => args),
+      upsert: vi.fn(async (args: any) => args),
+      update: vi.fn(async (args: any) => args),
+    },
+    employeeProfile: {
+      findMany: vi.fn(async () => []),
+      create: vi.fn(async (args: any) => args),
+      upsert: vi.fn(async (args: any) => args),
+      update: vi.fn(async (args: any) => args),
+    },
+    team: { findFirst: vi.fn(async () => null), findMany: vi.fn(async () => []) },
+    role: { findMany: vi.fn(async () => []) },
+    userAccount: { findFirst: vi.fn(async ({ where }: any) => (where.id === 'shared' || where.id === 'u-1') ? { id: where.id } : null), findMany: vi.fn(async () => []) },
+    userRole: { findMany: vi.fn(async () => []) },
+    teamMember: { findMany: vi.fn(async () => []) },
+    jobPosition: { findFirst: vi.fn(async ({ where }: any) => where.id === 'pos-a' ? { id: 'pos-a' } : null), findMany: vi.fn(async () => []) },
+    teamDataGrant: { findMany: vi.fn(async () => []) },
+    auditLog: { create: vi.fn(async (args: any) => args) },
+  };
+  return db;
+}
+
+describe('W65-Fix-A companyHrClient tenant hardening', () => {
+  it.each(['department', 'role', 'userAccount', 'userRole', 'team', 'teamMember', 'jobPosition', 'teamDataGrant', 'employeeProfile'])(
+    'fails closed on %s when companyId is explicitly null',
+    async (model) => {
+      const db = makeDb();
+      const client: any = companyHrClient(db);
+      await expect(runWithCompanyContext(null, () => client[model].findMany({}))).rejects.toMatchObject({
+        code: 'TENANT_ROUTE_UNAVAILABLE',
+        status: 403,
+      });
+      expect(db[model].findMany).not.toHaveBeenCalled();
+    },
+  );
+
+  it('still allows non-org auditLog.create under null context and passes through when context is undefined', async () => {
+    const db = makeDb();
+    const client: any = companyHrClient(db);
+    await runWithCompanyContext(null, () => client.auditLog.create({ data: { action: 'noop' } }));
+    expect(db.auditLog.create).toHaveBeenCalledTimes(1);
+
+    await client.employeeProfile.findMany({});
+    expect(db.employeeProfile.findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('injects companyId on department.create and employeeProfile.create when omitted', async () => {
+    const db = makeDb();
+    const client = companyHrClient(db);
+    const dept = await runWithCompanyContext('co-a', () => client.department.create({ data: { name: 'Sales' } as any }));
+    expect((dept as any).data.companyId).toBe('co-a');
+    const emp = await runWithCompanyContext('co-a', () => client.employeeProfile.create({ data: { userId: 'u-1', employeeNo: 'E001', hireDate: '2026-01-01' } as any }));
+    expect((emp as any).data.companyId).toBe('co-a');
+  });
+
+  it('rejects explicit companyId: null and foreign companyId on create/update/upsert', async () => {
+    const db = makeDb();
+    const client = companyHrClient(db);
+    await expect(runWithCompanyContext('co-a', () =>
+      client.department.create({ data: { name: 'X', companyId: null } as any }),
+    )).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
+    await expect(runWithCompanyContext('co-a', () =>
+      client.employeeProfile.create({ data: { userId: 'u-1', companyId: null } as any }),
+    )).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
+    await expect(runWithCompanyContext('co-a', () =>
+      client.department.update({ where: { id: 'dept-a' }, data: { companyId: null } as any }),
+    )).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
+    await expect(runWithCompanyContext('co-a', () =>
+      client.department.upsert({
+        where: { id: 'dept-a' },
+        create: { name: 'OK' } as any,
+        update: { companyId: null } as any,
+      }),
+    )).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
+    await expect(runWithCompanyContext('co-a', () =>
+      client.department.upsert({
+        where: { id: 'dept-a' },
+        create: { name: 'OK' } as any,
+        update: { parentId: 'foreign-dept' } as any,
+      }),
+    )).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
+    expect(db.department.create).not.toHaveBeenCalled();
+    expect(db.department.update).not.toHaveBeenCalled();
+    expect(db.department.upsert).not.toHaveBeenCalled();
+  });
+
+  it('validates cross-company employeeProfile userId on upsert.update as well as upsert.create', async () => {
+    const db = makeDb();
+    db.companyMember.count.mockResolvedValue(1);
+    const client = companyHrClient(db);
+    await expect(runWithCompanyContext('co-a', () =>
+      client.employeeProfile.upsert({
+        where: { id: 'ep-1' },
+        create: { userId: 'shared', positionId: 'pos-a' } as any,
+        update: { userId: 'shared' } as any,
+      }),
+    )).rejects.toMatchObject({ code: 'COMPANY_POSITION_REQUIRED' });
+    expect(db.employeeProfile.upsert).not.toHaveBeenCalled();
+  });
+});

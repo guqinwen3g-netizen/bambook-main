@@ -342,7 +342,8 @@ export function createAuthRouter(options: AuthRouterOptions) {
   async function issueSession(req: Request, res: Response, user: any, session: SessionClaims, company: { id: string; name: string; slug: string } | null = null) {
     let tokenPayload;
     try {
-      tokenPayload = await buildLoadedAuthTokenPayload(options.prisma, user, company?.id ?? null);
+      const sessionCompanyId = company?.id ?? (typeof (options.prisma as any).companyMember?.findFirst === 'function' ? null : undefined);
+      tokenPayload = await buildLoadedAuthTokenPayload(options.prisma, user, sessionCompanyId);
     } catch (error) {
       if (error instanceof CompanyAccessError) return res.status(error.status).json({ ok: false, error: error.code, message: error.message });
       logger.error('[auth] current authorization load failed', { userId: user.id, error: (error as Error).message });
@@ -573,7 +574,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
         clearSessionCookie(res);
         return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
       }
-      const tokenPayload = await buildLoadedAuthTokenPayload(options.prisma, user, payload.companyId ?? null, payload.platformCompany);
+      const tokenPayload = await buildLoadedAuthTokenPayload(options.prisma, user, payload.companyId === '' ? null : payload.companyId, payload.platformCompany);
       const { roles, permissions, departmentIds, roleIds: newRoleIds } = tokenPayload;
       const shownUser = tokenPayload.platformCompany ? await platformCompanyUser(options.prisma, user, tokenPayload.platformCompany, tokenPayload.platformCompany.companyId) : user;
       let company: { id: string; name: string; slug: string } | null = null;
@@ -780,7 +781,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
         data,
         include: { roles: { include: { department: true, role: { include: { permissions: { include: { permission: true } } } } } }, primaryDepartment: true },
       });
-      const tokenPayload = await buildLoadedAuthTokenPayload(options.prisma, user, payload.companyId ?? null, payload.platformCompany);
+      const tokenPayload = await buildLoadedAuthTokenPayload(options.prisma, user, payload.companyId === '' ? null : payload.companyId, payload.platformCompany);
       const { roles, permissions, departmentIds, roleIds: newRoleIds } = tokenPayload;
       const shownUser = tokenPayload.platformCompany ? await platformCompanyUser(options.prisma, user, tokenPayload.platformCompany, tokenPayload.platformCompany.companyId) : user;
       await options.prisma.auditLog.create({
@@ -836,7 +837,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
       }
       // Re-authentication boundary: never re-sign stale role/grant claims from
       // the old JWT, even if every current role permission has been revoked.
-      const current = await buildLoadedAuthTokenPayload(options.prisma, user, prior.companyId ?? null, prior.platformCompany);
+      const current = await buildLoadedAuthTokenPayload(options.prisma, user, prior.companyId === '' ? null : prior.companyId, prior.platformCompany);
       if (prior.permissionCeiling !== undefined) current.permissionCeiling = [...prior.permissionCeiling];
       const refreshed = writeSession(res, auth, current, sessionOf(prior, token));
       const payload = auth.verifyToken(refreshed);
@@ -923,7 +924,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
       try {
         const loaded = await loadUserWithRoles(options.prisma, payload.userId);
         if (loaded) {
-          const current = await buildLoadedAuthTokenPayload(options.prisma, loaded, payload.companyId ?? null, payload.platformCompany);
+          const current = await buildLoadedAuthTokenPayload(options.prisma, loaded, payload.companyId === '' ? null : payload.companyId, payload.platformCompany);
           if (payload.permissionCeiling !== undefined) current.permissionCeiling = [...payload.permissionCeiling];
           refreshedToken = writeSession(res, auth, current, sessionOf(payload,token));
         }
@@ -1012,14 +1013,19 @@ export function createAuthRouter(options: AuthRouterOptions) {
               ...(oldEmail ? [{ email: oldEmail, purpose: { in: ['account-access-invite', 'account-access-recovery'] } }] : []),
             ],
           },
-        }).catch(() => undefined);
+        }).catch((err: unknown) => {
+          logger.warn('[auth] change-email access code cleanup failed', {
+            userId: payload.userId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        });
       }
       invalidateAccountStatusCache(payload.userId);
       let refreshedToken: string | undefined;
       try {
         const loaded = await loadUserWithRoles(options.prisma, payload.userId);
         if (loaded) {
-          const current = await buildLoadedAuthTokenPayload(options.prisma, loaded, payload.companyId ?? null, payload.platformCompany);
+          const current = await buildLoadedAuthTokenPayload(options.prisma, loaded, payload.companyId === '' ? null : payload.companyId, payload.platformCompany);
           if (payload.permissionCeiling !== undefined) current.permissionCeiling = [...payload.permissionCeiling];
           refreshedToken = writeSession(res, auth, current, sessionOf(payload, token));
         }
