@@ -676,3 +676,34 @@ it('W82-Fix-C redteam: exactProductMinor handles >4 decimals accurately and retu
   expect(exactProductMinor(1e12, 1)).toBeNull();
   expect(exactProductMinor(0.00001, 1_000_000)).toBe(1000);
 });
+
+it('W103: paginates inventory batch list at 20 rows per page and resets to page 1 on filter change', async () => {
+  store.state!.fulfillment.stock = Array.from({ length: 24 }, (_, i) =>
+    stock(`stk-pg-${i + 1}`, {
+      name: `批次-${String(i + 1).padStart(3, '0')}`,
+      batchNumber: `LOT-${String(i + 1).padStart(3, '0')}`,
+      createdAt: `2026-10-${String(24 - i).padStart(2, '0')}T08:00:00Z`,
+    }),
+  );
+  render();
+
+  const table = () => getByRole(host, 'table', { name: '库存批次列表' });
+  expect(getAllByRole(table(), 'row').slice(1)).toHaveLength(20);
+  expect(table().textContent).toContain('1 / 2');
+  expect(table().textContent).not.toContain('批次-024');
+
+  // 翻到第 2 页显示余下 4 条
+  await click(getByRole(table(), 'button', { name: '下一页' }));
+  expect(getAllByRole(table(), 'row').slice(1)).toHaveLength(4);
+  expect(table().textContent).toContain('批次-024');
+  expect(table().textContent).toContain('2 / 2');
+
+  // 搜索筛选重置回第 1 页并隐藏分页器；清空搜索恢复 >20 条后页码必须仍是 1 / 2
+  const search = host.querySelector<HTMLInputElement>('input[placeholder*="批号"]')!;
+  typeInto(search, 'LOT-024');
+  expect(getAllByRole(table(), 'row').slice(1)).toHaveLength(1);
+  expect(queryByRole(table(), 'button', { name: '下一页' })).toBeNull();
+  typeInto(search, '');
+  expect(getAllByRole(table(), 'row').slice(1)).toHaveLength(20);
+  expect(table().textContent).toContain('1 / 2');
+});

@@ -1882,3 +1882,34 @@ it('W85-Fix-A RT: hides domestic invoice button on fully invoiced, returned, or 
   expect((getByRole(dialog, 'combobox', { name: '内销订单' }) as HTMLSelectElement).value).toBe('o-room');
   expect((getByRole(dialog, 'combobox', { name: '关联内销发运' }) as HTMLSelectElement).value).toBe('shp-multi');
 });
+
+it('W103: paginates shipment list at 20 rows per page and resets to page 1 on search', async () => {
+  const s = store.state!;
+  s.fulfillment.shipments = Array.from({ length: 23 }, (_, i) =>
+    shipment(`shp-pg-${i + 1}`, {
+      code: `SHP-${String(i + 1).padStart(3, '0')}`,
+      plannedDate: `2099-01-${String((i % 28) + 1).padStart(2, '0')}`,
+    }),
+  );
+  render();
+
+  const table = () => getByRole(host, 'table', { name: '出运列表' });
+  expect(getAllByRole(table(), 'row').slice(1)).toHaveLength(20);
+  expect(table().textContent).toContain('1 / 2');
+  expect(table().textContent).not.toContain('SHP-023');
+
+  // 翻到第 2 页显示余下 3 条
+  await click(getByRole(table(), 'button', { name: '下一页' }));
+  expect(getAllByRole(table(), 'row').slice(1)).toHaveLength(3);
+  expect(table().textContent).toContain('SHP-023');
+  expect(table().textContent).toContain('2 / 2');
+
+  // 搜索筛选重置回第 1 页并隐藏分页器；清空搜索恢复 >20 条后页码必须仍是 1 / 2
+  const search = host.querySelector<HTMLInputElement>('input[placeholder*="出运号"]')!;
+  typeInto(search, 'SHP-023');
+  expect(getAllByRole(table(), 'row').slice(1)).toHaveLength(1);
+  expect(queryByRole(table(), 'button', { name: '下一页' })).toBeNull();
+  typeInto(search, '');
+  expect(getAllByRole(table(), 'row').slice(1)).toHaveLength(20);
+  expect(table().textContent).toContain('1 / 2');
+});

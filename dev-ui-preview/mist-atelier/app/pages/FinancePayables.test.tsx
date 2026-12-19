@@ -1553,3 +1553,62 @@ it('W90-Fix-Polish: disables confirm for pending dataError settlement without Na
     URL.revokeObjectURL = origRevokeObjectURL;
   }
 });
+
+it('W103: paginates payable bills at 20 rows per page, keeps page when opening detail, and resets on filter change', async () => {
+  const s = store.value.state;
+  s.payables.bills = Array.from({ length: 24 }, (_, i) => ({
+    id: `b-pg-${i + 1}`,
+    code: `AP-PG-${String(i + 1).padStart(3, '0')}`,
+    supplierId: po.supplierId,
+    supplier: po.supplier,
+    invoiceNo: i === 23 ? 'INV-PG-SPECIAL' : `INV-PG-${String(i + 1).padStart(3, '0')}`,
+    invoiceDate: day,
+    currency: 'CNY',
+    amount: 100,
+    taxAmount: 0,
+    taxRate: '0%',
+    lines: [{ purchaseId: po.id, purchaseCode: po.code, kind: po.kind, amount: 100 }],
+    terms: [],
+    due: day,
+    dueBasis: '月结',
+    fileIds: [],
+    note: '',
+    state: 'open',
+    registeredAt: ctx.now,
+    registeredBy: '财务',
+  }));
+  render();
+
+  const table = () => getByRole(host, 'table', { name: '应付票据' });
+  expect(getAllByRole(table(), 'row').slice(1)).toHaveLength(20);
+  expect(table().textContent).toContain('1 / 2');
+  expect(table().textContent).not.toContain('AP-PG-024');
+
+  // 翻到第 2 页显示余下 4 条
+  await act(async () => getByRole(table(), 'button', { name: '下一页' }).click());
+  expect(getAllByRole(table(), 'row').slice(1)).toHaveLength(4);
+  expect(table().textContent).toContain('AP-PG-024');
+  expect(table().textContent).toContain('2 / 2');
+
+  // 点击第 2 页行打开详情（route.id 变化）不应跳回第 1 页
+  await act(async () => getAllByRole(table(), 'row')[4].click());
+  route = { view: 'payment-vouchers', section: 'payables', id: 'b-pg-24' };
+  render();
+  expect(table().textContent).toContain('2 / 2');
+  expect(host.querySelector('[data-payable-bill="b-pg-24"]')).toBeTruthy();
+
+  // 搜索筛选重置回第 1 页并隐藏分页器；清空搜索恢复 >20 条后页码必须仍是 1 / 2
+  const search = host.querySelector<HTMLInputElement>('input[placeholder*="发票号"]')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'INV-PG-SPECIAL');
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(getAllByRole(table(), 'row').slice(1)).toHaveLength(1);
+  expect(queryByRole(table(), 'button', { name: '下一页' })).toBeNull();
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, '');
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(getAllByRole(table(), 'row').slice(1)).toHaveLength(20);
+  expect(table().textContent).toContain('1 / 2');
+});
