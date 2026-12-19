@@ -6848,4 +6848,5 @@ export const reviewedEnglish: Record<string, string> = {
   "登记发货": "Record dispatch",
   "已有出运不能在出口与纯内销之间切换贸易类型": "An existing shipment cannot switch between export and domestic trade",
   "纯内销发运不适用出口单据": "Export documents do not apply to domestic shipments",
+  "发货准备": "Prepare dispatch",
 };
