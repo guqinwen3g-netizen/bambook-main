@@ -327,4 +327,22 @@ describe('W38-3.4: HomePage receivable KPI integer-cent sum and dialog filter pa
     expect(dialog.textContent).not.toContain('INV-REJECTED');
     expect(dialog.textContent).not.toContain('INV-VOID');
   });
+
+  it('W67-Fix-C: shows clear invalid-rate notice when cross-currency invoice amount is entered without a valid FX rate', () => {
+    const receipt = { id: 'rc-fx', code: 'RC-FX', date: '2026-10-12', payer: 'Alpha', amount: 100, remaining: 100, currency: 'USD', ref: 'TT', state: 'unmatched' as const };
+    const inv = { id: 'inv-cny', code: 'INV-CNY-FX', orderId: '', order: 'SO-1', customer: 'Alpha', due: '2026-11-01', amount: 700, open: 700, currency: 'CNY' };
+    act(() => root.render(
+      <MistRoot><ToastProvider>
+        <FinanceMultiAllocate receipt={receipt} invoices={[inv]} busy={false} onClose={vi.fn()} onSubmit={vi.fn()} />
+      </ToastProvider></MistRoot>,
+    ));
+    const dlg = getByRole(document.body, 'dialog', { name: /RC-FX/ });
+    const amtInput = getByLabelText(dlg, 'INV-CNY-FX 核销金额') as HTMLInputElement;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(amtInput, '100');
+      amtInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(dlg.textContent).toContain('存在未填或无效汇率');
+    expect(dlg.textContent).not.toContain('NaN');
+  });
 });

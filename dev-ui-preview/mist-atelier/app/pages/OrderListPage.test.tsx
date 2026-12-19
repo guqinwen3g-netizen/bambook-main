@@ -314,3 +314,28 @@ it('exports safe CSV via downloadMistCsv without mangling negative amounts and i
     document.removeEventListener(GENERATED_EXPORT_EVENT, listener);
   }
 });
+
+it('W67-Fix-C: excludes unconfirmed/rejected/voided invoices from overdue, guards non-date due labels, and orders USD first', () => {
+  const govApproved = { ...createOrderGovernance({ now: '2026-10-13T00:00:00.000Z', actorName: 'Tester', id: () => 't' }), status: 'approved' as const };
+  store.state!.orders = [
+    { ...store.state!.orders[0], id: 'o-eur', code: 'SO-EUR', currency: 'EUR', amount: 500, due: '待确认', state: '生产中', governance: govApproved },
+    { ...store.state!.orders[0], id: 'o-usd', code: 'SO-USD', currency: 'USD', amount: 200, due: '2026-12-05', state: '生产中', governance: govApproved },
+  ];
+  store.state!.orderLines = [
+    { id: 'l-eur', orderId: 'o-eur', name: 'A', style: 'S-1', img: 'coat', qty: 10, unit: '件', price: 50, made: 0, qc: 0 },
+    { id: 'l-usd', orderId: 'o-usd', name: 'B', style: 'S-2', img: 'coat', qty: 10, unit: '件', price: 20, made: 0, qc: 0 },
+  ];
+  store.state!.invoices = [
+    { id: 'i-ok', code: 'INV-OK', orderId: 'o-usd', order: 'SO-USD', customer: '客户甲', due: '2020-01-01', amount: 100, open: 100, currency: 'USD' },
+    { id: 'i-pending', code: 'INV-P', orderId: 'o-usd', order: 'SO-USD', customer: '客户甲', due: '2020-01-01', amount: 100, open: 100, currency: 'USD', financeStatus: 'pending' },
+    { id: 'i-rejected', code: 'INV-R', orderId: 'o-usd', order: 'SO-USD', customer: '客户甲', due: '2020-01-01', amount: 100, open: 100, currency: 'USD', financeStatus: 'rejected' },
+    { id: 'i-void', code: 'INV-V', orderId: 'o-usd', order: 'SO-USD', customer: '客户甲', due: '2020-01-01', amount: 100, open: 100, currency: 'USD', voidedAt: '2026-01-01T00:00:00.000Z' },
+  ];
+  localStorage.setItem('bambook.device.locale', '"zh-CN"');
+  render(<OrderListPage />, { view: 'orders', section: 'garment' });
+  const statValues = Array.from(host.querySelectorAll('.mist-stat-v')).map(el => el.textContent);
+  expect(statValues).toContain('200.00USD');
+  expect(statValues).toContain('1笔');
+  expect(host.textContent).toContain('待确认');
+  expect(host.textContent).toContain('12/05');
+});

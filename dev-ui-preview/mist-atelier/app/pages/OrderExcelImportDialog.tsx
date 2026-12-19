@@ -21,6 +21,7 @@ import { useNav } from '../nav';
 import { useOptionalMistSession } from '../runtime/auth';
 import { defaultMemberId, workspaceMembers } from '../runtime/members';
 import { useMistWorkspace } from '../runtime/workspace';
+import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import {
   downloadOrderImportTemplate,
   parseOrderImportRows,
@@ -79,9 +80,20 @@ export function OrderExcelImportDialog({
   const [readError, setReadError] = React.useState('');
   const [parsed, setParsed] = React.useState<OrderImportParseResult | null>(null);
   const [viewTab, setViewTab] = React.useState<'orders' | 'rows'>('orders');
+  const [parsing, setParsing] = React.useState(false);
   const [importing, setImporting] = React.useState(false);
   const [progress, setProgress] = React.useState<{ current: number; total: number; label: string } | null>(null);
   const [results, setResults] = React.useState<ImportExecutionRow[] | null>(null);
+
+  const hasStagedRows = open && !results && !importing && !!(parsed && (parsed.groups.length > 0 || parsed.rows.length > 0));
+  const unsaved = useUnsavedGuard({
+    dirty: hasStagedRows,
+    title: '关闭导入窗口？',
+    body: '已解析的导入预览将会清空',
+  });
+  const requestClose = React.useCallback(() => {
+    if (!importing && !parsing) unsaved.guard(onClose);
+  }, [importing, parsing, unsaved.guard, onClose]);
 
   const alive = React.useRef(true);
   const runningRef = React.useRef(false);
@@ -99,6 +111,7 @@ export function OrderExcelImportDialog({
     setReadError('');
     setParsed(null);
     setViewTab('orders');
+    setParsing(false);
     setProgress(null);
     setResults(null);
     setPickerKey(k => k + 1);
@@ -131,7 +144,8 @@ export function OrderExcelImportDialog({
 
   const handleFiles = async (files: File[]) => {
     const file = files[0];
-    if (!file || !workspace.state || importing) return;
+    if (!file || !workspace.state || importing || parsing) return;
+    setParsing(true);
     setFileName(file.name);
     setWorkbook(null);
     setActiveSheet('');
@@ -154,12 +168,15 @@ export function OrderExcelImportDialog({
         problem instanceof Error ? uiText(problem.message) : uiText('文件解析失败，请确认格式为 .xlsx / .xls / .csv'),
       );
     } finally {
-      if (alive.current) setPickerKey(k => k + 1);
+      if (alive.current) {
+        setParsing(false);
+        setPickerKey(k => k + 1);
+      }
     }
   };
 
   const handleSheetChange = (nextSheet: string) => {
-    if (!workbook || importing || nextSheet === activeSheet) return;
+    if (!workbook || importing || parsing || nextSheet === activeSheet) return;
     try {
       const matrix = workbook.selectSheet(nextSheet);
       setActiveSheet(nextSheet);
@@ -242,6 +259,7 @@ export function OrderExcelImportDialog({
         }
       }
       if (!alive.current) return;
+      unsaved.release();
       setResults(out);
       const okCount = out.filter(r => r.status === 'success').length;
       const failCount = out.length - okCount;
@@ -367,6 +385,7 @@ export function OrderExcelImportDialog({
                   variant="quiet"
                   iconRight={ExternalLink}
                   onClick={() => {
+                    unsaved.release();
                     onClose();
                     go('orders/detail', existing.id, { section: existing.type });
                   }}
@@ -385,6 +404,7 @@ export function OrderExcelImportDialog({
               iconRight={ExternalLink}
               style={{ alignSelf: 'flex-start' }}
               onClick={() => {
+                unsaved.release();
                 onClose();
                 go('crm');
               }}
@@ -448,6 +468,7 @@ export function OrderExcelImportDialog({
                 iconRight={ExternalLink}
                 style={{ alignSelf: 'flex-start' }}
                 onClick={() => {
+                  unsaved.release();
                   onClose();
                   go('crm');
                 }}
@@ -585,14 +606,14 @@ export function OrderExcelImportDialog({
         {uiText('下载标准模板')}
       </Button>
       <span className="mist-spacer" />
-      <Button disabled={importing} onClick={onClose}>
+      <Button disabled={importing || parsing} onClick={requestClose}>
         {uiText('取消')}
       </Button>
       <Button
         variant="primary"
         icon={Upload}
         loading={importing}
-        disabled={!canWrite || !parsed || !parsed.validGroups.length || importing || !!workspace.pending}
+        disabled={!canWrite || !parsed || !parsed.validGroups.length || importing || parsing || !!workspace.pending}
         data-ai-guide="order-import.submit"
         data-ai-guide-label={uiText('开始导入')}
         data-ai-guide-disabled-reason={
@@ -614,11 +635,10 @@ export function OrderExcelImportDialog({
   );
 
   return (
+    <>
     <Dialog
       open={open}
-      onClose={() => {
-        if (!importing) onClose();
-      }}
+      onClose={requestClose}
       title={uiText('批量导入订单')}
       width={960}
       footer={footer}
@@ -635,6 +655,11 @@ export function OrderExcelImportDialog({
           </Banner>
         )}
         {readError && <Banner tone="bad" title={uiText('表格无法解析')}>{readError}</Banner>}
+        {parsing && (
+          <div className="mist-row" role="status" aria-live="polite" style={{ gap: 8 }} data-order-import-parsing>
+            <span className="mist-muted">{uiText('正在解析表格…')}</span>
+          </div>
+        )}
 
         {workbook && workbook.sheetNames.length >= 2 && !parsed && !results && (
           <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }} data-order-import-sheet-picker>
@@ -676,13 +701,14 @@ export function OrderExcelImportDialog({
             </div>
             <div
               role="progressbar"
+              aria-label={uiText('订单导入进度')}
               aria-valuenow={progress.current}
               aria-valuemin={0}
               aria-valuemax={progress.total}
               style={{
                 width: '100%',
                 height: 6,
-                background: 'var(--mist-surface-2)',
+                background: 'var(--mist-sunken)',
                 borderRadius: 'var(--mist-r-pill)',
                 overflow: 'hidden',
               }}
@@ -806,6 +832,7 @@ export function OrderExcelImportDialog({
               <DataTable
                 ariaLabel={uiText('批量导入结果')}
                 density="compact"
+                minWidth={780}
                 columns={resultColumns}
                 rows={results}
                 rowKey={r => r.groupKey}
@@ -816,5 +843,7 @@ export function OrderExcelImportDialog({
         )}
       </div>
     </Dialog>
+    {unsaved.dialog}
+    </>
   );
 }

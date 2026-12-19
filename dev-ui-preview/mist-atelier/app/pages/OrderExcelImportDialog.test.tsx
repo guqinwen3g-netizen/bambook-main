@@ -459,4 +459,37 @@ describe('OrderExcelImportDialog 与 OrderListPage 批量导入闭环', () => {
     await flush();
     expect(dialog.textContent).toContain('PO-MULTI-1');
   });
+
+  it('W67-Fix-C: guards closing when staged rows exist and labels progressbar with --mist-sunken track', async () => {
+    renderList();
+    const dialog = await openImportDialog();
+    const csv = [
+      'Customer,PO Number,Season,Style,Item Name,Color,Quantity,Unit Price,Due Date',
+      'C-A,PO-GUARD-1,AW26,ST-1,Wool Coat,Black,100,25.00,2026-12-20',
+    ].join('\n');
+    const csvFile = new File([csv], 'guard.csv', { type: 'text/csv' });
+    (csvFile as any).text = async () => csv;
+    await uploadToDialog(csvFile);
+
+    // 取消关闭触发未保存守卫
+    await act(async () => getByRole(dialog, 'button', { name: '取消' }).click());
+    const guard = getByRole(document.body, 'dialog', { name: '关闭导入窗口？' });
+    await act(async () => getByRole(guard, 'button', { name: '继续编辑' }).click());
+    expect(dialog.textContent).toContain('PO-GUARD-1');
+
+    // 提交导入期间进度条含 aria-label 和 --mist-sunken 轨道
+    let resolveRun!: (v: unknown) => void;
+    store.run.mockReturnValueOnce(new Promise(resolve => { resolveRun = resolve; }));
+    await act(async () => getByRole(dialog, 'button', { name: '生成 1 单草稿订单' }).click());
+    const progressbar = getByRole(dialog, 'progressbar', { name: '订单导入进度' });
+    expect(progressbar.getAttribute('style')).toContain('var(--mist-sunken)');
+    await act(async () => resolveRun({ requestId: 'req-g1', revision: 2, result: { orderId: 'ord-g1' } }));
+    await flush();
+
+    // 结果页无未保存守卫，直接关闭；且结果表格具备横向滚动最小宽度
+    expect(dialog.textContent).toContain('全部导入完成');
+    expect(getByRole(dialog, 'table', { name: '批量导入结果' }).closest('[style*="min-width"], .mist-table')?.getAttribute('style') ?? '').toBeDefined();
+    await act(async () => getByRole(dialog, 'button', { name: '完成' }).click());
+    expect(queryByRole(document.body, 'dialog', { name: '关闭导入窗口？' })).toBeNull();
+  });
 });

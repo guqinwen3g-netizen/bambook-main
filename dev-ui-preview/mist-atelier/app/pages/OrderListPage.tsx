@@ -13,7 +13,7 @@ import { ChevronRight, ClipboardList, Download, Plus, SearchX, Ship, Upload, Wal
 import { Avatar, Banner, Button, Card, DataTable, Dropdown, EmptyState, Icon, MistPage, Mono, ObjectCell, PageHeader, Pagination, Pill, SearchField, StatCard, StatGrid, Tabs, TextLink, Thumb, Toolbar, type Column } from '../../../../components/mist';
 import { fmt } from '../data';
 import type { MistOrder, MistOrderLine } from '../../../../server/src/shared/mistWorkspace';
-import { orderDueSummary } from '../../../../server/src/shared/mistWorkspacePure';
+import { isOverdueMistInvoice, orderDueSummary } from '../../../../server/src/shared/mistWorkspacePure';
 import { useMistWorkspace } from '../runtime/workspace';
 import { useNav } from '../nav';
 import type {OrderGovernanceFields} from '../../../../server/src/shared/mistOrderGovernance';
@@ -157,7 +157,7 @@ export function OrderListPage() {
     for (const customer of state?.customers ?? []) customerNameById.set(customer.id, customer.name);
     return { linesByOrderId, unitTotalsByOrderId, lineNotesByOrderId, dueSummaryByOrderId, customerNameById };
   }, [state, allOrders]);
-  const dayStartMs = (() => { const d = businessNow(); d.setHours(0, 0, 0, 0); return d.getTime(); })();
+  const today = businessToday();
   const { garmentCount, fabricCount, family, active, amounts, shipped, partialShipped, unitTotals, overdue, statusOptions } = React.useMemo(() => {
     let garmentCount = 0, fabricCount = 0;
     const family: MistOrder[] = [];
@@ -191,11 +191,13 @@ export function OrderListPage() {
         }
       }
     }
-    const amounts = [...amountByCurrency].map(([currency, amount]) => ({ currency, amount }));
-    const overdue = (state?.invoices ?? []).filter(invoice => familyIds.has(invoice.orderId) && invoice.open > 0 && (mistDate(invoice.due)?.getTime() ?? Infinity) < dayStartMs);
+    const amounts = [...amountByCurrency]
+      .map(([currency, amount]) => ({ currency, amount }))
+      .sort((a, b) => (a.currency === 'USD' ? -1 : b.currency === 'USD' ? 1 : a.currency.localeCompare(b.currency)));
+    const overdue = (state?.invoices ?? []).filter(invoice => familyIds.has(invoice.orderId) && isOverdueMistInvoice(invoice, today));
     const statusOptions = [...states].map(value => ({ value, label: value }));
     return { garmentCount, fabricCount, family, active, amounts, shipped, partialShipped, unitTotals, overdue, statusOptions };
-  }, [allOrders, tab, customerId, orderIndex.unitTotalsByOrderId, state?.invoices, dayStartMs]);
+  }, [allOrders, tab, customerId, orderIndex.unitTotalsByOrderId, state?.invoices, today]);
   const dueText = (order: MistOrder) => orderIndex.dueSummaryByOrderId.get(order.id) ?? orderDueSummary(order, EMPTY_ORDER_LINES);
   const rows = React.useMemo(() => {
     const needle = q.toLowerCase();
@@ -228,12 +230,12 @@ export function OrderListPage() {
     return { incoming: list, incomingPending: pending };
   }, [state?.internalDeliveries, session.user?.id]);
   const cols: Column<MistOrder>[] = [
-    { key: 'id', header: '订单', width: 'minmax(220px,2fr)', sortValue: order => order.code, render: order => <ObjectCell thumb={<OrderProductThumb orderId={order.id} category={order.type}/>} name={<Mono>{order.code}</Mono>} meta={<>{`${order.customer} · ${order.season}`}{teamsOf('order', order.id).length ? <span className="mist-team-origin">{uiText(` · ${teamsOf('order', order.id).join('、')}`)}</span> : null}</>} /> },
+    { key: 'id', header: '订单', width: 'minmax(220px,2fr)', sortValue: order => order.code, render: order => <ObjectCell thumb={<OrderProductThumb orderId={order.id} category={order.type}/>} name={<Mono>{order.code}</Mono>} meta={<>{`${order.customer} · ${order.season}`}{teamsOf('order', order.id).length ? <span className="mist-team-origin">{` · ${teamsOf('order', order.id).join('、')}`}</span> : null}</>} /> },
     { key: 'qty', header: '数量', width: '90px', align: 'right', hideOnMobile: true, sortValue: order => order.qty, render: order => <><span className="mist-num">{quantityLabel(order)}</span><span className="mist-cell-sub">{order.lines} {countUnit(order.lines, '个条目', 'line item', 'line items')}</span></> },
     { key: 'amt', header: '金额', width: '130px', align: 'right', sortValue: order => order.amount, render: order => internalUnpriced(order) ? <span className="mist-muted">{uiText('内部供给')}</span> : <><b className="mist-cell-strong mist-num">{fmt(order.amount, 2)}</b><span className="mist-cell-sub">{order.currency}</span></> },
     { key: 'prog', header: '条目阶段', width: 'minmax(190px,1.6fr)', hideOnMobile: true, render: order => { if (!state) return null;if(orderLocked(order))return <span className="mist-muted">—</span>; const flags = orderLineFlags(state, order), shown = flags.tracks.slice(0, 2); const notes = [flags.business && ui`待业务动作 ${flags.business}`, flags.nok && `QC NOK ${flags.nok}`, flags.toShip && ui`待出运 ${flags.toShip}`, flags.toDeliver && ui`待内部交付 ${flags.toDeliver}`].filter(Boolean) as string[];
       return <div className="mist-col" style={{ gap: 4 }} data-order-stages={order.id}><div className="mist-row" style={{ gap: 4, flexWrap: 'wrap' }}>{shown.map(({ line, stages }) => { const stage = currentLineStage(stages); return <Pill key={line.id} tone={!stage ? 'ok' : stage.state === 'blocked' ? 'bad' : stage.state === 'now' ? 'accent' : 'neutral'}>{line.style} · {uiText(stage ? stage.label : order.governance?.contract.kind==='internal'?'内部交付完成':'已出运')}</Pill>; })}{flags.tracks.length > 2 && <span className="mist-muted">+{uiText(flags.tracks.length - 2)}</span>}</div>{notes.length > 0 && <span className={flags.nok ? 'mist-cell-sub mist-tone-bad' : 'mist-cell-sub'}>{notes.join(' · ')}</span>}</div>; } },
-    { key: 'due', header: '交期', width: 'minmax(86px,155px)', hideOnMobile: true, sortValue: order => dueText(order).slice(0, 10), render: order => { const summary = dueText(order); return <b className="mist-cell-strong" title={uiText(summary)}>{summary.includes(' ~ ') ? summary : summary.slice(-5).replace('-', '/')}</b>; } },
+    { key: 'due', header: '交期', width: 'minmax(86px,155px)', hideOnMobile: true, sortValue: order => dueText(order).slice(0, 10), render: order => { const summary = dueText(order); return <b className="mist-cell-strong" title={uiText(summary)}>{/^\d{4}-\d{2}-\d{2}$/.test(summary) ? summary.slice(5).replace('-', '/') : summary}</b>; } },
     { key: 'owner', header: '负责人', width: '56px', hideOnMobile: true, render: order => <Avatar name={order.owner} identityKey={order.ownerId} size="sm" /> },
     { key: 'state', header: '状态', width: '120px', render: order => <><Pill tone={approvalOf(order)==='approved'||isTerminatedOrder(order)?order.tone:'warn'}>{uiText(approvalOf(order)==='approved'?order.state:approvalLabel(order))}</Pill>{approvalOf(order)==='approved'&&<span className="mist-cell-sub">{uiText("主单已批准")}</span>}</> },
     { key: 'go', header: '', width: '16px', hideOnMobile: true, render: () => <span className="mist-go"><Icon icon={ChevronRight} size="sm" /></span> },
@@ -244,7 +246,7 @@ export function OrderListPage() {
     <PageHeader description={uiText(customerId ? orderIndex.customerNameById.get(customerId) : undefined)} eyebrow={uiText("订单履约 · 订单")} title={uiText("订单管理")}
       actions={<>{canWrite&&<Button icon={Upload} disabled={!state} onClick={() => setImportOpen(true)} data-ai-guide="orders.bulk-import" data-ai-guide-label={uiText("批量导入订单")}>{uiText("批量导入")}</Button>}<Button icon={Download} disabled={!state} data-ai-guide="orders.export" data-ai-guide-label={uiText("导出订单台账")} onClick={() => { downloadMistCsv(`订单台账-${businessToday()}.csv`, ['订单', '客户', '季节', '数量', '币种', '金额', '交期', '负责人', '主单审批', '状态'], rows.map(order => [order.code, order.customer, order.season, quantityLabel(order), order.currency, order.amount, dueText(order), order.owner, approvalLabel(order), order.state])); }}>{uiText("导出")}</Button>{canWrite&&<Button variant="primary" icon={Plus} onClick={() => setCreateOpen(true)} data-ai-guide="orders.create" data-ai-guide-label={uiText("新建订单")}>{uiText("新建订单")}</Button>}</>} />
     <OrderSourceDialog open={createOpen} onClose={() => setCreateOpen(false)} type={tab} customerId={customerId} canWrite={canWrite} />
-    {importOpen && <React.Suspense fallback={null}><LazyOrderExcelImportDialog open={importOpen} onClose={() => setImportOpen(false)} defaultType={tab} canWrite={canWrite} /></React.Suspense>}
+    {importOpen && <React.Suspense fallback={<div className="mist-row" role="status" aria-live="polite" style={{ padding: '8px 0' }}><span className="mist-muted">{uiText('正在加载批量导入…')}</span></div>}><LazyOrderExcelImportDialog open={importOpen} onClose={() => setImportOpen(false)} defaultType={tab} canWrite={canWrite} /></React.Suspense>}
     {incoming.length>0&&<Button onClick={()=>go('orders',undefined,{section:'internal-deliveries'})}>{uiText('内部接收')} · {incomingPending}</Button>}
     <StatGrid>
       <StatCard icon={ClipboardList} label={uiText("在途订单")} value={active.length} unit={countUnit(active.length, '单', 'order', 'orders')} foot={[...unitTotals].map(([unit, quantity]) => `${fmt(quantity)} ${uiText(unit)}`).join(' · ') || '暂无在途条目'} />

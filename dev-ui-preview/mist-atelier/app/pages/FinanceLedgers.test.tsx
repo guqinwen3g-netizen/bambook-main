@@ -11,13 +11,14 @@ import { FinanceLedgers, supplierStatementFilename } from './FinanceLedgers';
 const bridge = vi.hoisted(() => ({
   state: null as MistState | null,
   xlsx: vi.fn(),
+  allowVouchers: true,
 }));
 
 vi.mock('../runtime/workspace', () => ({
   useMistWorkspace: () => ({ state: bridge.state }),
 }));
 vi.mock('../runtime/auth', () => ({
-  useMistSession: () => ({ hasPermission: () => true }),
+  useMistSession: () => ({ hasPermission: () => bridge.allowVouchers }),
 }));
 vi.mock('./modules/ModuleWorkbench', () => ({
   downloadModuleXlsx: (...args: unknown[]) => bridge.xlsx(...args),
@@ -28,6 +29,7 @@ let host: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
+  bridge.allowVouchers = true;
   bridge.xlsx.mockReset();
   const state = createMistState({ actorName: '财务', now: '2026-10-13T00:00:00.000Z', id: () => 'id-1' }, 'empty');
   state.payables = {
@@ -164,5 +166,23 @@ describe('FinanceLedgers export filenames', () => {
     const filename = bridge.xlsx.mock.calls[0][0] as string;
     expect(filename).not.toContain('undefined');
     expect(filename).toMatch(/^供应商对账单-供应商-EUR-/);
+  });
+
+  it('W67-Fix-C: includes payment-only suppliers in statement filter and renders no-permission empty state without permission code', () => {
+    bridge.state!.payables!.payments.push({
+      id: 'pay-only', code: 'SP-1', supplierId: 'sup-pay-only', supplier: '仅付款供应商', currency: 'USD',
+      date: '2026-06-15', amount: 300, reference: 'REF-1', actor: '财务', createdAt: '2026-06-15T00:00:00.000Z', fileIds: [],
+    } as any);
+    renderLedgers();
+    act(() => {
+      getByRole(host, 'tab', { name: '供应商对账单' }).click();
+    });
+    const supplierSelect = getByLabelText(host, '对账供应商') as HTMLSelectElement;
+    expect(Array.from(supplierSelect.options).some(o => o.value === 'sup-pay-only' && o.textContent === '仅付款供应商')).toBe(true);
+
+    bridge.allowVouchers = false;
+    renderLedgers();
+    expect(host.textContent).toContain('当前账号无权查看应付与账务');
+    expect(host.textContent).not.toContain('vouchers:read');
   });
 });

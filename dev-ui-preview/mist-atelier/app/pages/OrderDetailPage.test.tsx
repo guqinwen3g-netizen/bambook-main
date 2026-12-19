@@ -1793,3 +1793,51 @@ it('W37: gates direct-purchase procurementDone/allDirectReceived/readyToShip per
     permissions.shippingRead = true;
   }
 });
+
+it('W67-Fix-C: uses --mist-card-2, moves discard button to Banner actions, divides rounds, and formats non-finite costing values safely', async () => {
+  const order = store.state!.orders.find(o => o.id === orderId)!;
+  const line = store.state!.orderLines.find(l => l.orderId === orderId)!;
+  const g = (order as any).governance;
+  g.status = 'approved';
+  g.changeDraft = { status: 'draft', reason: '交期微调', orderPatch: { due: '2026-12-20' }, lines: [line], contract: g.contract };
+  g.rounds = [
+    { id: 'r1', kind: 'initial', status: 'approved', submittedAt: '2026-10-01T00:00:00.000Z', decidedName: '主管', note: '通过' },
+    { id: 'r2', kind: 'change', status: 'pending', submittedAt: '2026-10-02T00:00:00.000Z', reason: '变更复审' },
+  ];
+  (line as any).sourceQuotationId = 'qt-bad';
+  (line as any).sourceQuotationLineId = 'ql-1';
+  store.state!.market.quotations = [{
+    id: 'qt-bad', code: 'QT-BAD', customerId: order.customerId, currency: 'USD', season: 'AW26', validUntil: '2026-12-31',
+    deliveryTerms: '', paymentTerms: '', status: 'Accepted', total: 'NaN', revision: 1, lines: [{ id: 'ql-1', pricingTrialId: 'pt-1' }],
+    deliveryEvidence: '', responseEvidence: '', approval: null, convertedOrderId: order.id, fileIds: [], createdAt: '', updatedAt: '',
+    costingSnapshots: [{
+      id: 'cs-bad', quotationId: 'qt-bad', lineId: 'ql-1', createdAt: '2026-10-02T00:00:00.000Z', actor: '核价员',
+      input: { mode: 'supplier', basis: '测试' },
+      result: { cost: 'Infinity', approvalCost: 'NaN', suggestedPrice: '10.00', suggestedQuotePrice: '10.00', proposedPrice: 'Infinity', unitDifference: '0.00', marginPercent: 'NaN', components: [] },
+      target: { currency: 'USD', line: { unit: '件' } },
+    }],
+  } as any];
+  store.state!.platform.pricing = [{
+    id: 'pt-1', orderId: '', quotationId: 'qt-bad', lineId: 'ql-1',
+    purchaseCostCny: 50, refundRate: 13, exchangeRate: 7.1, profitMargin: 20, commissionRate: 0, finalUnitPrice: 10, currency: 'USD',
+  } as any];
+  permissions.quotationsRead = true;
+  permissions.pricingRead = true;
+  render();
+
+  const discardBtn = getByRole(host, 'button', { name: '放弃变更草稿' });
+  expect(discardBtn.closest('.mist-banner')).toBeTruthy();
+  const roundDivs = host.querySelectorAll('.mist-card-body.mist-form-section');
+  expect(roundDivs.length).toBe(2);
+
+  await act(async () => getByRole(host, 'button', { name: '展开核价追溯' }).click());
+  const costSnap = host.querySelector('[data-quote-costing-snapshot="cs-bad"]') as HTMLElement;
+  const pricingCard = host.querySelector('[data-pricing-trial="pt-1"]') as HTMLElement;
+  expect(costSnap.getAttribute('style')).toContain('var(--mist-card-2)');
+  expect(pricingCard.getAttribute('style')).toContain('var(--mist-card-2)');
+  expect(host.innerHTML).not.toContain('--mist-surface-2');
+  expect(costSnap.textContent).toContain('—');
+  expect(costSnap.textContent).not.toContain('NaN');
+  expect(costSnap.textContent).not.toContain('Infinity');
+  expect(host.querySelector('[data-quotation-trace-entry="qt-bad"]')?.textContent).toContain('USD —');
+});

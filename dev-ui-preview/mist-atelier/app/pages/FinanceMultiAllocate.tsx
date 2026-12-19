@@ -146,6 +146,7 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, 
     return invoice ? [{ line, invoice }] : [];
   });
   const hasUnavailable = selected.length !== chosen.length;
+  const hasInvalidRate = selected.some(({ line, invoice }) => invoice.currency !== receipt.currency && !isValidFxRate(line.rate));
   const receiptUse = selected.reduce((sum, { line, invoice }) => sum + lineReceiptUse(line, invoice), 0);
   const cross = selected.some(({ invoice }) => invoice.currency !== receipt.currency);
   const needsPayerBasis = selected.some(({ invoice }) =>
@@ -355,9 +356,10 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, 
   ];
   return <>
     <Dialog open title={ui`核销到多张发票 · ${receipt.code}`} width={920} onClose={requestClose}
-      footer={<><span className="mist-note">{receiptBalanceInvalid ? uiText('余额资料无效，请刷新核对') : hasUnavailable || !Number.isFinite(left) ? <>{uiText('到账未分配')} {fmt(receipt.remaining, 2)} {receipt.currency}</> : ui`到账未分配 ${fmt(receipt.remaining, 2)} → ${fmt(Math.max(0, left) / 100, 2)} ${receipt.currency}`}</span><span className="mist-spacer" /><Button disabled={busy} onClick={requestClose}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={busy || hasUnavailable || receiptBalanceInvalid || !chosen.length} onClick={submit}>{uiText(`核销 ${chosen.length} 张`)}</Button></>}>
+      footer={<><span className="mist-note">{receiptBalanceInvalid ? uiText('余额资料无效，请刷新核对') : hasInvalidRate ? uiText('存在未填或无效汇率，请先填写有效的跨币种汇率') : hasUnavailable || !Number.isFinite(left) ? <>{uiText('到账未分配')} {fmt(receipt.remaining, 2)} {receipt.currency}</> : ui`到账未分配 ${fmt(receipt.remaining, 2)} → ${fmt(Math.max(0, left) / 100, 2)} ${receipt.currency}`}</span><span className="mist-spacer" /><Button disabled={busy} onClick={requestClose}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={busy || hasUnavailable || receiptBalanceInvalid || !chosen.length} onClick={submit}>{ui`核销 ${chosen.length} 张`}</Button></>}>
       <div className="mist-col" style={{ gap: 12 }}>
         {receiptBalanceInvalid && <Banner tone="bad" title={uiText('余额资料无效，请刷新核对')} />}
+        {hasInvalidRate && <Banner tone="warn" title={uiText('存在未填或无效汇率')} >{uiText('请为所选跨币种发票填写大于零的有效汇率后再核销。')}</Banner>}
         {hasUnavailable && <Banner tone="warn" title={uiText('所选发票已无法核销')} actions={<Button disabled={busy} onClick={() => {
           restoreAfterEdit();
           setLines(current => Object.fromEntries(Object.entries(current).filter(([id]) => available.has(id))));

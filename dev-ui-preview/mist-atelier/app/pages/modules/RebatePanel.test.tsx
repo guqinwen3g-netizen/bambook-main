@@ -108,3 +108,26 @@ it('marks multi-item rateIds as used in RebateRatesCard and excludes LC/customer
   const values = (receiptField.options || []).map(o => o.value).filter(Boolean);
   expect(values).toEqual(['r-cny-released', 'r-cny-tax']);
 });
+
+it('W67-Fix-C: omits trailing separators when batchRef/approved.ref are empty and aligns rebate column cleanly', () => {
+  const state = buildState();
+  state.exportRebate!.claims[0].batchRef = '';
+  state.exportRebate!.claims[0].approved!.ref = '';
+  state.exportRebate!.claims[0].lines = [{
+    billId: 'b-1', invoiceNo: 'FP-001', supplier: '供应商甲', taxable: 1000, rebate: 130, inputTaxCap: 130, taxLimited: true,
+  } as any];
+  act(() => {
+    root.render(
+      <MistRoot><ToastProvider>
+        <RebateClaimBlock state={state} customs={state.fulfillment.customs[0]} canWrite canApprove canReconcile locked={false} open={vi.fn()} run={vi.fn()} />
+      </ToastProvider></MistRoot>,
+    );
+  });
+  expect(host.textContent).not.toContain('RB-2026-0001 · ');
+  expect(host.textContent).not.toContain('13,000.00 CNY · ');
+  const table = getByRole(host, 'table', { name: 'RB-2026-0001 配单专票' });
+  const scrollWrap = table.closest('.mist-table-scroll') as HTMLElement;
+  expect(scrollWrap?.getAttribute('style') ?? '').toContain('--mist-table-min: 760px');
+  const pillParent = Array.from(table.querySelectorAll('.mist-col')).find(el => el.textContent?.includes('进项封顶')) as HTMLElement;
+  expect(pillParent.getAttribute('style')).toContain('align-items: flex-end');
+});

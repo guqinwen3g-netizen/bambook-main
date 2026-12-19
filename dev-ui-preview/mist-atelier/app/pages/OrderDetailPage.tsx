@@ -215,6 +215,15 @@ function orderChangeRows(governance:OrderGovernanceFields|undefined,files:Readon
  return rows;
 }
 
+const safeDecimalText = (value: string | number | null | undefined, minDecimals = 2, maxDecimals = 4): string => {
+  if (value === null || value === undefined || value === '') return '—';
+  const n = Number(value);
+  if (!Number.isFinite(n)) return '—';
+  const rawFrac = typeof value === 'string' && value.includes('.') ? (value.split('.')[1]?.length ?? 0) : minDecimals;
+  const d = Math.max(minDecimals, Math.min(maxDecimals, rawFrac));
+  return n.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+};
+
 export function OrderDetailPage() {
   const attachFiles=useRecordAttachment();
   const presentedError=React.useContext(MistPresentedErrorContext);
@@ -224,8 +233,8 @@ export function OrderDetailPage() {
   usePendingRecoveryClaim(!!pending);
   const session = useOptionalMistSession(),members=workspaceMembers(workspace.workspace,state,session?.user);
   const canWriteOrders=!!session?.hasPermission('orders:write');
-  const canOpenView=(view:View)=>session?.canAccessView?session.canAccessView(view):true;
-  const canReadShipping=!!session?.canAccessView?.('shipments' as View);
+  const canOpenView=(view:View)=>!!session?.canAccessView?.(view);
+  const canReadShipping=canOpenView('shipments' as View);
   const canReadDocumentCenter=canOpenView('document-center' as View);
   const canReadProcurement=canOpenView('procurement' as View);
   const canReadProduction=canOpenView('production-board' as View);
@@ -495,7 +504,7 @@ export function OrderDetailPage() {
         hint: locked ? undefined : lateDays > 0 ? ui`已过交期 ${lateDays} 天` : internal ? governance?.contract.deliveryPlace||uiText('内部交接') : order.handoffAt ? ui`交接于 ${new Date(order.handoffAt).toLocaleString(interfaceLocale(),{timeZone:'Asia/Shanghai',hour12:false})}` : undefined,
       },
       { label: '当前状态', value: <Pill tone={order.tone}>{uiText(order.state)}</Pill> }]} />
-    <Card className="mist-section"><CardHeader title={uiText("合同与主单审批")} tools={<Pill tone={approved?'ok':approvalPending?'warn':'neutral'}>{uiText(approvalLabel)}</Pill>}/><KeyValue items={[{label:internal?'内部用途':'PO / 合同号',value:(internal?governance?.contract.internalPurpose:governance?.contract.poNumber)||uiText('待填写')},...(internal?[{label:'接收负责人',value:governance?.contract.receiver||uiText('待确认')},{label:'交接约定',value:governance?.contract.paymentNote||uiText('待填写')}]:replacement?[{label:'客户收款',value:uiText('无需收款')},{label:'补发约定',value:governance?.contract.paymentNote||uiText('待填写')}]:[{label:'付款方式',value:paymentMethodLabel(governance?.contract.paymentMethod)?uiText(paymentMethodLabel(governance?.contract.paymentMethod)!):uiText('待填写')},{label:'定金比例',value:governance?.contract.depositPercent==null?uiText('未配置'):governance.contract.depositPercent+'%'},...(governance?.contract.paymentMethod==='TT'?[{label:'出运前累计收款',value:governance.contract.preShipmentPercent==null?uiText('待核对'):governance.contract.preShipmentPercent+'%'}]:[]),{label:'合同付款条款',value:governance?.contract.paymentNote||uiText('待填写')}]),{label:internal?'交付方式 / 地点':isDomesticOrder(order)?'国内交付方式 / 地点':'贸易术语 / 地点',value:(governance?.contract.incoterm?uiText(governance.contract.incoterm):uiText('待填写'))+' / '+(governance?.contract.deliveryPlace?uiText(governance.contract.deliveryPlace):uiText('待填写'))},{label:'溢短装',value:order.replacementSource?uiText('按批准数量'):uiText(toleranceText(governance?.contract))},...(order.type==='garment'?[{label:'数量口径',value:uiText(governance?.contract.quantityBasis==='size'?'按尺码':governance?.contract.quantityBasis==='total'?'按总量':'待核对')},{label:'数量依据',value:governance?.contract.quantityBasisNote||uiText('待核对')}]:[]),...(governance?.contract.confirmationEmailIds?.length?[{label:'确认邮件',value:<ConfirmationEmailList state={state} ids={governance.contract.confirmationEmailIds} onOpenEmail={session?.hasPermission('emails:read')?id=>go('emails',id):undefined}/>}]:[])]}/>{governance?.changeDraft&&<><Banner tone="warn" title={uiText("存在尚未生效的变更")}>{governance.changeDraft.reason}{canWriteOrders&&governance.changeDraft.status!=='pending'&&<Button onClick={()=>setDiscardOpen(true)}>{uiText("放弃变更草稿")}</Button>}</Banner>{governance.approvedSnapshot?(changeRows.length?<DataTable ariaLabel={uiText("订单变更前后差异")} rows={changeRows} rowKey={row=>row.id} columns={[{key:'label',header:'变更项',render:row=>row.label},{key:'before',header:'当前生效',render:row=>row.before},{key:'after',header:'拟议变更',render:row=>row.after}]}/>:<p className="mist-note">{uiText("没有改变当前生效条款。")}</p>):<p className="mist-note">{uiText("原批准快照不可用，暂不能列出变更差异。")}</p>}{state&&<OrderChangeImpactList state={state} order={order} lines={governance.changeDraft.lines} due={governance.changeDraft.orderPatch?.due} go={go}/>}</>}{governance?.rounds.map((round,index)=><div className="mist-card-body" key={round.id}><b>{round.kind==='change'?ui`第 ${index+1} 轮变更审批`:ui`第 ${index+1} 轮主单审批`}</b><p>{uiText(round.status==='pending'?'待审批':round.status==='approved'?'已批准':'已退回')} · {round.decidedName||round.decidedBy||uiText('尚未决定')} · {round.note||round.reason||new Date(round.submittedAt).toLocaleString(interfaceLocale(),{timeZone:'Asia/Shanghai',hour12:false})}</p><Button variant="quiet" size="sm" onClick={()=>setReviewRoundId(round.id)}>{uiText("查看提交快照")}</Button></div>)}</Card>
+    <Card className="mist-section"><CardHeader title={uiText("合同与主单审批")} tools={<Pill tone={approved?'ok':approvalPending?'warn':'neutral'}>{uiText(approvalLabel)}</Pill>}/><KeyValue items={[{label:internal?'内部用途':'PO / 合同号',value:(internal?governance?.contract.internalPurpose:governance?.contract.poNumber)||uiText('待填写')},...(internal?[{label:'接收负责人',value:governance?.contract.receiver||uiText('待确认')},{label:'交接约定',value:governance?.contract.paymentNote||uiText('待填写')}]:replacement?[{label:'客户收款',value:uiText('无需收款')},{label:'补发约定',value:governance?.contract.paymentNote||uiText('待填写')}]:[{label:'付款方式',value:paymentMethodLabel(governance?.contract.paymentMethod)?uiText(paymentMethodLabel(governance?.contract.paymentMethod)!):uiText('待填写')},{label:'定金比例',value:governance?.contract.depositPercent==null?uiText('未配置'):governance.contract.depositPercent+'%'},...(governance?.contract.paymentMethod==='TT'?[{label:'出运前累计收款',value:governance.contract.preShipmentPercent==null?uiText('待核对'):governance.contract.preShipmentPercent+'%'}]:[]),{label:'合同付款条款',value:governance?.contract.paymentNote||uiText('待填写')}]),{label:internal?'交付方式 / 地点':isDomesticOrder(order)?'国内交付方式 / 地点':'贸易术语 / 地点',value:(governance?.contract.incoterm?uiText(governance.contract.incoterm):uiText('待填写'))+' / '+(governance?.contract.deliveryPlace?uiText(governance.contract.deliveryPlace):uiText('待填写'))},{label:'溢短装',value:order.replacementSource?uiText('按批准数量'):uiText(toleranceText(governance?.contract))},...(order.type==='garment'?[{label:'数量口径',value:uiText(governance?.contract.quantityBasis==='size'?'按尺码':governance?.contract.quantityBasis==='total'?'按总量':'待核对')},{label:'数量依据',value:governance?.contract.quantityBasisNote||uiText('待核对')}]:[]),...(governance?.contract.confirmationEmailIds?.length?[{label:'确认邮件',value:<ConfirmationEmailList state={state} ids={governance.contract.confirmationEmailIds} onOpenEmail={session?.hasPermission('emails:read')?id=>go('emails',id):undefined}/>}]:[])]}/>{governance?.changeDraft&&<><Banner tone="warn" title={uiText("存在尚未生效的变更")} actions={canWriteOrders&&governance.changeDraft.status!=='pending'?<Button onClick={()=>setDiscardOpen(true)}>{uiText("放弃变更草稿")}</Button>:undefined}>{governance.changeDraft.reason}</Banner>{governance.approvedSnapshot?(changeRows.length?<DataTable ariaLabel={uiText("订单变更前后差异")} rows={changeRows} rowKey={row=>row.id} columns={[{key:'label',header:'变更项',render:row=>row.label},{key:'before',header:'当前生效',render:row=>row.before},{key:'after',header:'拟议变更',render:row=>row.after}]}/>:<p className="mist-note">{uiText("没有改变当前生效条款。")}</p>):<p className="mist-note">{uiText("原批准快照不可用，暂不能列出变更差异。")}</p>}{state&&<OrderChangeImpactList state={state} order={order} lines={governance.changeDraft.lines} due={governance.changeDraft.orderPatch?.due} go={go}/>}</>}{governance?.rounds.map((round,index)=><div className="mist-card-body mist-form-section" key={round.id}><b>{round.kind==='change'?ui`第 ${index+1} 轮变更审批`:ui`第 ${index+1} 轮主单审批`}</b><p>{uiText(round.status==='pending'?'待审批':round.status==='approved'?'已批准':'已退回')} · {round.decidedName||round.decidedBy||uiText('尚未决定')} · {round.note||round.reason||new Date(round.submittedAt).toLocaleString(interfaceLocale(),{timeZone:'Asia/Shanghai',hour12:false})}</p><Button variant="quiet" size="sm" onClick={()=>setReviewRoundId(round.id)}>{uiText("查看提交快照")}</Button></div>)}</Card>
     <Card as="section" className="mist-section"><CardHeader title={uiText("订单资料")} /><RecordFiles key={scope} ids={order.fileIds||[]} onAttach={canWriteOrders?async ids=>{if(!alive.current||activeScope.current!==scope)throw new Error('订单已切换，请重新选择文件');return attachFiles(root=>root.orders.find(row=>row.id===order.id),(current,fileIds)=>({type:'order.files.add',payload:{orderId:current.id,fileIds}}),ids);}:undefined}/>{!order.fileIds?.length&&!canWriteOrders&&<EmptyState compact title={uiText("还没有订单资料")}/>}</Card>
     {quotationTrace&&<Card as="section" className="mist-section" data-order-quotation-cost-trace>
       <CardHeader
@@ -514,22 +523,22 @@ export function OrderDetailPage() {
             <div className="mist-row" style={{gap:8,flexWrap:'wrap'}}>
               <b><Mono>{entry.quote?.code||entry.quotationId}</Mono></b>
               {entry.quote&&<Pill tone="neutral">V{entry.quote.revision||1}</Pill>}
-              {entry.quote&&<span className="mist-num mist-muted">{entry.quote.currency} {entry.quote.total}</span>}
+              {entry.quote&&<span className="mist-num mist-muted">{entry.quote.currency} {safeDecimalText(entry.quote.total,2,2)}</span>}
               {entry.quote?.fxRate&&entry.quote.currency!=='CNY'&&<span className="mist-num mist-muted">{ui`报价汇率 ${entry.quote.fxRate}`}</span>}
               <span className="mist-spacer"/>
               <Button size="sm" variant="quiet" iconRight={ArrowRight} onClick={()=>go('quotations',entry.quotationId)}>{uiText('查看来源报价')}</Button>
             </div>
             <span className="mist-note">{ui`关联条目：${entry.orderLines.map(line=>`${line.style} · ${line.name}`).join('、')}`}</span>
-            {entry.costingSnapshots.map(snap=><div key={snap.id} className="mist-col" style={{gap:4,padding:'8px 10px',borderRadius:'var(--mist-r-md)',background:'var(--mist-surface-2)'}} data-quote-costing-snapshot={snap.id}>
+            {entry.costingSnapshots.map(snap=><div key={snap.id} className="mist-col" style={{gap:4,padding:'8px 10px',borderRadius:'var(--mist-r-md)',background:'var(--mist-card-2)'}} data-quote-costing-snapshot={snap.id}>
               <div className="mist-row" style={{gap:8,flexWrap:'wrap'}}>
                 <Mono>{snap.id}</Mono>
                 <Pill tone="neutral">{uiText(snap.input.mode==='supplier'?'供应商直报':'分项成本拆解')}</Pill>
                 <span className="mist-muted">{snap.actor} · {snap.createdAt.slice(0,10)}</span>
               </div>
               <KeyValue items={[
-                {label:'核定成本',value:<span className="mist-num">{snap.result.approvalCost} {snap.target.currency}/{snap.target.line.unit}</span>},
-                {label:'人工拟报价',value:<span className="mist-num">{snap.result.proposedPrice} {snap.target.currency}/{snap.target.line.unit}</span>},
-                ...(snap.result.marginPercent!==null?[{label:'预计毛利率',value:<span className="mist-num">{snap.result.marginPercent}%</span>}]:[]),
+                {label:'核定成本',value:<span className="mist-num">{safeDecimalText(snap.result.approvalCost,2,4)} {snap.target.currency}/{snap.target.line.unit}</span>},
+                {label:'人工拟报价',value:<span className="mist-num">{safeDecimalText(snap.result.proposedPrice,2,4)} {snap.target.currency}/{snap.target.line.unit}</span>},
+                ...(snap.result.marginPercent!==null?[{label:'预计毛利率',value:<span className="mist-num">{safeDecimalText(snap.result.marginPercent,2,4)}%</span>}]:[]),
                 ...(snap.supplier?[{label:'参考供应商',value:snap.supplier.name}]:[]),
                 ...(snap.input.basis?[{label:'核算依据',value:snap.input.basis}]:[]),
               ]}/>
@@ -538,7 +547,7 @@ export function OrderDetailPage() {
           {canReadPricing&&entry.pricingTrials.length>0&&<div className="mist-col" style={{gap:6}} data-order-pricing-trials>
             {entry.pricingTrials.map(trial=>{
               const trialCurrency=trial.currency||'USD';
-              return <div key={trial.id} className="mist-col" style={{gap:4,padding:'8px 10px',borderRadius:'var(--mist-r-md)',background:'var(--mist-surface-2)'}} data-pricing-trial={trial.id}>
+              return <div key={trial.id} className="mist-col" style={{gap:4,padding:'8px 10px',borderRadius:'var(--mist-r-md)',background:'var(--mist-card-2)'}} data-pricing-trial={trial.id}>
                 <div className="mist-row" style={{gap:8,flexWrap:'wrap'}}>
                   <b>{uiText('退税定价快照')}</b>
                   <Mono>{trial.id}</Mono>
