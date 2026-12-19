@@ -1643,7 +1643,6 @@ export function ShipmentsPage() {
       />
     ) : <>
     <div data-shipments-pipeline>
-      <style>{`[data-shipments-pipeline] .mist-pipeline button small { text-wrap: balance; }`}</style>
       <Pipeline<StageFilter> value={stageFilter} onChange={setStageFilter} items={[
         { value: 'all', label: '进行中与已出运', count: stageCounts.all, color: 'var(--mist-ink-2)' },
         { value: 'intake', label: '待物流接手', count: stageCounts.intake, color: 'var(--mist-warn)' },

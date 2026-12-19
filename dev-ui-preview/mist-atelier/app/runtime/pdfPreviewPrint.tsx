@@ -131,7 +131,7 @@ export function PdfPreviewDialog({ open, blobUrl, title, filename, onClose }: Pd
               border:0,
               display: 'block',
               borderRadius: 'var(--mist-r-sm)',
-              background: 'var(--mist-surface-2)',
+              background: 'var(--mist-sunken)',
             }}
           />
         )}

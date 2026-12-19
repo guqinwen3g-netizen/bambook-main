@@ -1017,6 +1017,7 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-pipeline > button { min-width: 0; }
 .mist-pipeline small { white-space: normal; align-items: flex-start; line-height: 1.3; overflow-wrap: anywhere; }
 .mist-pipeline small i { margin-top: 4px; }
+[data-shipments-pipeline] .mist-pipeline button small { text-wrap: balance; }
 .mist-crumbs > * { flex: 0 4 auto; min-width: 2.5em; overflow: hidden; text-overflow: ellipsis; }
 .mist-crumbs > .mist-crumb-sep { flex: none; min-width: 0; overflow: visible; }
 .mist-crumbs > b { flex-shrink: 1; min-width: 0; }
