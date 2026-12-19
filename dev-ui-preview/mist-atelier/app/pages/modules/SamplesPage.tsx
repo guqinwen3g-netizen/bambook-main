@@ -245,6 +245,18 @@ export function SamplesPage() {
   const [basisError,setBasisError]=useRouteDraft('');
   const [query, setQuery] = React.useState(''), [form, setForm] = React.useState('all'), [origin, setOrigin] = React.useState('all'), [statusFilter, setStatusFilter] = React.useState<StatusFilter>('all');
   const [page, setPage] = React.useState(1), [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
+  const [shelfChoice, setShelf] = React.useState<Shelf | null>(null);
+  const currentWorkspaceRef = React.useRef(workspace?.id);
+  currentWorkspaceRef.current = workspace?.id;
+  const prevWorkspaceRef = React.useRef(workspace?.id);
+  const pickedRef = React.useRef(picked);
+  pickedRef.current = picked;
+  React.useEffect(() => {
+    if (prevWorkspaceRef.current && workspace?.id && prevWorkspaceRef.current !== workspace?.id) {
+      setQuery(''); setForm('all'); setOrigin('all'); setStatusFilter('all'); setPage(1); setShelf(null); setPicked(null); setDrawer(false);
+    }
+    prevWorkspaceRef.current = workspace?.id;
+  }, [workspace?.id]);
   React.useEffect(() => { setPicked(route.id || null); setDrawer(!!route.id); }, [route.id]);
   const day = today(), can = session.hasPermission('products:write'), locked = saving || !!pending || loading || !state;
 
@@ -340,7 +352,6 @@ export function SamplesPage() {
     for (const row of allRows) next[row.shelf]++;
     return next;
   }, [allRows]);
-  const [shelfChoice, setShelf] = React.useState<Shelf | null>(null);
   React.useEffect(() => { setShelf(null); }, [route.productionId, route.section]);
   const shelf: Shelf = shelfChoice || routedRow?.shelf || contextShelf || preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || (counts.fabric || !counts.garment ? (counts.fabric || counts.other === 0 ? 'fabric' : 'other') : 'garment');
   const shelfRows = React.useMemo(() => allRows.filter(row => row.shelf === shelf), [allRows, shelf]);
@@ -590,7 +601,8 @@ export function SamplesPage() {
     if(!state)return;setBasisError('');
     let snapshot:ReturnType<typeof shippingSampleSourceSnapshot>;
     try{snapshot=shippingSampleSourceSnapshot(state,sample);}catch(error){setBasisError(error instanceof Error?error.message:String(error));return;}
-    const shipment=state.fulfillment.shipments.find(s=>s.id===sample.shipmentId)!;
+    const shipment=state.fulfillment.shipments.find(s=>s.id===sample.shipmentId);
+    if(!shipment){setBasisError('出运批次不存在或已不可用');return;}
     setDialog({title:shipmentHasDeparted(shipment)?'补记样品数量口径':'确认样品数量口径',fields:[
       {...field('batch','出运批次','text',false),readonly:true},{...field('quantity','实物数量','text',false),readonly:true},
       field('kind','数量口径','select',true,[{value:'included',label:'大货内随本批出运'},{value:'independent',label:'独立实物（不占本批大货）'}]),
@@ -628,6 +640,7 @@ export function SamplesPage() {
         ...(text(values, 'loanId') ? { loanId: text(values, 'loanId') } : {}), ...(text(values, 'expectedReturn') ? { expectedReturn: text(values, 'expectedReturn') } : {}), ...(text(values, 'sourceLocation') !== '__choose__' ? { sourceLocation: text(values, 'sourceLocation') } : {}) } }) });
   };
   const removeSample = (sample: FulfillmentSample) => {
+    const startWorkspaceId = currentWorkspaceRef.current;
     setDialog({
       title: `删除样品 · ${sample.code}`,
       fields: [field('reason', '删除原因', 'text', false)],
@@ -636,7 +649,7 @@ export function SamplesPage() {
       submitVariant: 'danger',
       submit: async values => {
         await run({ type: 'fulfillment.samples.delete', payload: { id: sample.id, reason: text(values, 'reason') } });
-        if (liveRef.current && picked === sample.id) { setPicked(null); setDrawer(false); }
+        if (liveRef.current && currentWorkspaceRef.current === startWorkspaceId && pickedRef.current === sample.id) { setPicked(null); setDrawer(false); }
       },
     });
   };

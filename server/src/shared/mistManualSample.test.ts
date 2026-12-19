@@ -32,4 +32,14 @@ describe('explicit manual sample identity',()=>{
     f.state.market.products[0].category='fabric';f.state.market.products[0].status='archived';expect(()=>f.add({productId:f.product})).toThrow();
     expect(f.state.fulfillment.samples).toEqual([]);
   });
+  it('aligns supplier availability with supplierStatusOn business day',()=>{
+    const f=fixture();
+    f.state.market.suppliers.push(
+      {id:'sup-future',code:'S1',name:'未来暂停厂',type:'面料工厂',capabilities:'',country:'CN',address:'',capacity:0,capacityUnit:'',leadDays:7,status:'paused',statusFrom:'2026-11-19',contacts:[],certificates:[],ratings:[],fileIds:[],note:'',createdAt:f.ctx.now,updatedAt:f.ctx.now},
+      {id:'sup-effective',code:'S2',name:'已暂停厂',type:'面料工厂',capabilities:'',country:'CN',address:'',capacity:0,capacityUnit:'',leadDays:7,status:'paused',statusFrom:'2026-11-18',contacts:[],certificates:[],ratings:[],fileIds:[],note:'',createdAt:f.ctx.now,updatedAt:f.ctx.now},
+    );
+    const id=f.add({supplierId:'sup-future'});
+    expect(f.state.fulfillment.samples.find(s=>s.id===id)?.manualLinks?.supplierId).toBe('sup-future');
+    expect(()=>f.add({supplierId:'sup-effective'})).toThrow('所选供应商不可用');
+  });
 });

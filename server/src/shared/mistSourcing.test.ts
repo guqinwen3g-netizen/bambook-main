@@ -176,3 +176,55 @@ describe('mar41 开发阶段询价', () => {
   });
 });
 
+describe('S6: assertRfqSourceOpen & rfq.unaward audit trail', () => {
+  it('blocks invite, quote, award, update and unaward when source order is cancelled or dev is closed', () => {
+    const f = fixture();
+    const { id } = f.run({ type: 'rfq.save', payload: { input: input(f) } } as MistCommand);
+    const q1 = f.run(quote(id, f.sup('江南成衣'), { price: '86' })).quoteId!;
+    f.run(quote(id, f.sup('远山服装'), { price: '95' }));
+    const order = f.state.orders.find(o => o.id === 'SO-G-2026-018')!;
+    order.governance = { ...(order.governance as any), status: 'cancelled', termination: { kind: 'cancelled', reason: '客户取消', at: '2026-10-18T03:00:00Z', byId: 'u1', byName: '主管' } } as any;
+    expect(() => f.run({ type: 'rfq.invite', payload: { id, supplierIds: [f.sup('华盛毛纺')] } } as MistCommand)).toThrow('已取消');
+    expect(() => f.run(quote(id, f.sup('江南成衣'), { price: '80' }))).toThrow('已取消');
+    expect(() => f.run({ type: 'rfq.award', payload: { id, quoteId: q1 } } as MistCommand)).toThrow('已取消');
+    expect(() => f.run({ type: 'rfq.update', payload: { id, quantity: '1500', due: '2026-11-25', deadline: '2026-10-24', reason: '变更' } } as MistCommand)).toThrow('已取消');
+
+    const f2 = fixture();
+    const dev = { id: 'dev-s6', code: 'DV-S6', name: '开发款', values: { domain: 'fabric' }, closure: undefined } as any;
+    (f2.state.devs as any[]).push(dev);
+    const devRfq = f2.run({ type: 'rfq.save', payload: { input: { devId: 'dev-s6', orderId: '', lineId: '', kind: 'material', materialKind: 'greige', description: '坯布', quantity: 50, unit: '米', currency: 'CNY', due: '2026-11-20', destination: '嘉兴', deadline: '2026-10-25', supplierIds: [f2.sup('华盛毛纺'), f2.sup('江南成衣')] } } } as MistCommand).id;
+    const dq = f2.run(quote(devRfq, f2.sup('华盛毛纺'), { price: '20', moq: '10' })).quoteId!;
+    f2.run(quote(devRfq, f2.sup('江南成衣'), { price: '22', moq: '10' }));
+    f2.run({ type: 'rfq.award', payload: { id: devRfq, quoteId: dq } } as MistCommand);
+    (f2.state.devs.find(d => d.id === 'dev-s6') as any).closure = { kind: 'dropped', reason: '停止开发', at: '2026-10-18T03:00:00Z', actor: '主管' };
+    expect(() => f2.run({ type: 'rfq.unaward', payload: { id: devRfq, reason: '撤销' } } as MistCommand)).toThrow('已结案');
+  });
+
+  it('writes a procurement cancellation event for the voided draft PO on rfq.unaward', () => {
+    const f = fixture();
+    const { id } = f.run({ type: 'rfq.save', payload: { input: input(f) } } as MistCommand);
+    const q1 = f.run(quote(id, f.sup('江南成衣'), { price: '86' })).quoteId!;
+    f.run(quote(id, f.sup('远山服装'), { price: '95' }));
+    const { purchaseId } = f.run({ type: 'rfq.award', payload: { id, quoteId: q1 } } as MistCommand);
+    f.run({ type: 'rfq.unaward', payload: { id, reason: '交期重排' } } as MistCommand);
+    const po = f.state.fulfillment.purchases.find(p => p.id === purchaseId)!;
+    expect(po.state).toBe('cancelled');
+    expect(po.cancellation?.reason).toContain('交期重排');
+    expect(f.state.events.some(e => e.entityType === 'procurement' && e.entityId === purchaseId && e.text.includes('作废未生效采购单') && e.text.includes('交期重排'))).toBe(true);
+  });
+
+  it('SF-3: accepts a 1000-char unaward reason without overflowing payable.purchase.cancel', () => {
+    const f = fixture();
+    const { id } = f.run({ type: 'rfq.save', payload: { input: input(f) } } as MistCommand);
+    const q1 = f.run(quote(id, f.sup('江南成衣'), { price: '86' })).quoteId!;
+    f.run(quote(id, f.sup('远山服装'), { price: '95' }));
+    const { purchaseId } = f.run({ type: 'rfq.award', payload: { id, quoteId: q1 } } as MistCommand);
+    const longReason = '原'.repeat(1000);
+    f.run({ type: 'rfq.unaward', payload: { id, reason: longReason } } as MistCommand);
+    const po = f.state.fulfillment.purchases.find(p => p.id === purchaseId)!;
+    expect(po.state).toBe('cancelled');
+    expect(po.cancellation?.reason.length).toBe(1000);
+    expect(f.rfq.state).toBe('open');
+  });
+});
+

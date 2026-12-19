@@ -44,7 +44,7 @@ export type RfqCommand =
   | { type: 'rfq.cancel'; payload: { id: string; reason: string } }
   | { type: 'rfq.update'; payload: { id: string; quantity: string | number; due: string; deadline: string; reason: string } }
   | { type: 'rfq.unaward'; payload: { id: string; reason: string } }
-  | { type: 'rfq.reopen'; payload: { id: string; reason: string; deadline: string } }
+  | { type: 'rfq.reopen'; payload: { id: string; reason: string; deadline: string; due?: string } }
   | { type: 'sourcing.purchase.transfer'; payload: { purchaseId: string; supplierId: string; price: string | number; currency: string; due: string; terms?: string; reason: string } };
 type Root = MistState & { rfqs?: MistRfq[] };
 export const RFQ_STATE_LABEL: Record<MistRfq['state'], string> = { open: '询价中', awarded: '已定标', cancelled: '已取消' };
@@ -70,6 +70,13 @@ export function purchaseTransferBlocker(root: MistState, po: FulfillmentPurchase
 }
 const find = (root: Root, id: unknown) => readRfqs(root).find(r => r.id === id) || fail('询价单不存在', 'NOT_FOUND');
 const open = (r: MistRfq) => { if (r.state !== 'open') fail(`询价单${RFQ_STATE_LABEL[r.state]}，不能再操作`, 'PRECONDITION'); };
+function assertRfqSourceOpen(root: Root, r: MistRfq) {
+  if (r.devId) {
+    const dev = root.devs.find(d => d.id === r.devId) || fail('开发案不存在', 'NOT_FOUND');
+    if (dev.closure) fail('开发案已结案，不能再询价', 'PRECONDITION');
+  }
+  if (r.orderId) assertMistOrderOpen(root, r.orderId);
+}
 function supplierOk(root: Root, id: string, today: string) {
   const s = root.market.suppliers.find(x => x.id === id) || fail('供应商不存在', 'NOT_FOUND');
   const blocked = productionSupplierUnavailableReason(s, today) || relationHoldReason(root, { supplierId: s.id });
@@ -133,7 +140,7 @@ export function applyRfqCommand(root: Root, command: RfqCommand, c: MistContext)
       return { id: r.id };
     }
     case 'rfq.invite': {
-      const r = find(root, p.id); open(r);
+      const r = find(root, p.id); open(r); assertRfqSourceOpen(root, r);
       const ids = [...new Set((Array.isArray(p.supplierIds) ? p.supplierIds as unknown[] : []).map(String))].filter(id => !r.supplierIds.includes(id));
       if (!ids.length) fail('请选择尚未邀请的供应商');
       const names = ids.map(id => supplierOk(root, id, today).name);
@@ -141,7 +148,7 @@ export function applyRfqCommand(root: Root, command: RfqCommand, c: MistContext)
       return { id: r.id };
     }
     case 'rfq.quote': {
-      const r = find(root, p.id); open(r);
+      const r = find(root, p.id); open(r); assertRfqSourceOpen(root, r);
       const supplierId = String(p.supplierId || ''); if (!r.supplierIds.includes(supplierId)) fail('该供应商不在本次询价邀请名单中');
       const s = root.market.suppliers.find(x => x.id === supplierId) || fail('供应商不存在', 'NOT_FOUND');
       const declined = p.declined === true;
@@ -162,7 +169,7 @@ export function applyRfqCommand(root: Root, command: RfqCommand, c: MistContext)
       return { id: r.id, quoteId: q.id };
     }
     case 'rfq.award': {
-      const r = find(root, p.id); open(r);
+      const r = find(root, p.id); open(r); assertRfqSourceOpen(root, r);
       const q = rfqCurrentQuotes(r).find(x => x.id === p.quoteId) || fail('报价不存在或已被更新', 'NOT_FOUND');
       if (q.declined) fail('供应商已谢绝，不能定标');
       if (q.validUntil < today) fail('报价已过有效期，请供应商重新报价');
@@ -191,7 +198,7 @@ export function applyRfqCommand(root: Root, command: RfqCommand, c: MistContext)
     }
     case 'rfq.update': {
       // mar42：询价中可改数量、需求交期与报价截止日，写原因；已收到的报价保留，供应商可按新需求重新报价。
-      const r = find(root, p.id); open(r);
+      const r = find(root, p.id); open(r); assertRfqSourceOpen(root, r);
       const quantity = positive(p.quantity, '需求数量'), due = day(p.due, '需求交期'), deadline = day(p.deadline, '报价截止日'), reason = text(p.reason, '修改原因', true, 1000);
       if (deadline < today) fail('报价截止日不能早于今天');
       if (deadline > due) fail('报价截止日不能晚于需求交期');
@@ -206,10 +213,13 @@ export function applyRfqCommand(root: Root, command: RfqCommand, c: MistContext)
       // 定标后生成的采购草稿尚未提交审批时可撤销定标：草稿作废，询价回到询价中。
       const r = find(root, p.id);
       if (r.state !== 'awarded' || !r.award) fail('询价单未定标', 'PRECONDITION');
+      assertRfqSourceOpen(root, r);
       const po = root.fulfillment.purchases.find(x => x.id === r.award!.purchaseId);
       if (po && po.state !== 'draft' && po.state !== 'rejected' && po.state !== 'cancelled') fail(`采购单 ${po.code} 已提交审批或已批准，不能撤销定标`, 'PRECONDITION');
       const reason = text(p.reason, '撤销原因', true, 1000);
-      if (po && po.state !== 'cancelled') { po.state = 'cancelled'; po.cancellation = { at: c.now, actor: c.actorName, reason: `撤销询价 ${r.code} 定标：${reason}`, prepaid: 0 }; }
+      if (po && po.state !== 'cancelled') {
+        applyPayablesCommand(root, { type: 'payable.purchase.cancel', payload: { purchaseId: po.id, reason: `撤销询价 ${r.code} 定标：${reason}`.slice(0, 1000) } }, c);
+      }
       (r.changes ||= []).push({ kind: 'unaward', note: `撤销定标 ${r.award!.supplier}：${reason}`, at: c.now, actor: c.actorName });
       delete r.award; r.state = 'open';
       event(root, c, r, `撤销定标：${reason}`);
@@ -223,11 +233,7 @@ export function applyRfqCommand(root: Root, command: RfqCommand, c: MistContext)
       const due = hasDue ? day(p.due, '需求交期') : r.due;
       if (deadline < today) fail('报价截止日不能早于今天');
       if (deadline > due) fail('报价截止日不能晚于需求交期');
-      if (r.devId) {
-        const dev = root.devs.find(d => d.id === r.devId) || fail('开发案不存在', 'NOT_FOUND');
-        if (dev.closure) fail('开发案已结案，不能再询价', 'PRECONDITION');
-      }
-      if (r.orderId) assertMistOrderOpen(root, r.orderId);
+      assertRfqSourceOpen(root, r);
       const dueNote = due !== r.due ? `；交期 ${r.due} → ${due}` : '';
       (r.changes ||= []).push({ kind: 'reopen', note: `${reason}${dueNote}（原取消原因：${r.cancelled?.reason || ''}）`, at: c.now, actor: c.actorName });
       delete r.cancelled; r.state = 'open'; r.deadline = deadline; r.due = due;
