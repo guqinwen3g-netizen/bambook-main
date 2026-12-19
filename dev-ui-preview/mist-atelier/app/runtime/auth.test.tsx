@@ -340,4 +340,63 @@ describe('Mist session adapter with production auth service', () => {
     expect(session.user).toBeNull();
     expect(requests.slice(req4).map(r => r.path)).toEqual(['/api/auth/me']);
   });
+
+  it('drops stored signatures on failed logout, authenticated->anonymous transition, and blocks Tab B on AUTH_SIGNED_OUT_KEY', async () => {
+    const pendingKey = 'bambook.mist.pending:user-1';
+    const seedSignature = () => {
+      localStorage.setItem(pendingKey, JSON.stringify({ requestId: 'req-sig', signature: { svg: '<svg/>' } }));
+    };
+    actor = user('user-1');
+    await auth.login('user-1', 'password');
+    await mount();
+    await waitFor(() => expect(session.status).toBe('authenticated'));
+
+    // 1. logout() failure still clears stored signatures in finally
+    seedSignature();
+    override = url => url.pathname.endsWith('/auth/logout') ? Promise.resolve(json({ message: '服务异常' }, 500)) : null;
+    await act(async () => {
+      await expect(session.logout()).rejects.toThrow();
+    });
+    expect(JSON.parse(localStorage.getItem(pendingKey) || '{}')).not.toHaveProperty('signature');
+
+    // Re-authenticate for cross-tab signed-out marker check
+    override = undefined;
+    actor = user('user-1');
+    await act(async () => { await session.login('user-1', 'password'); });
+    await waitFor(() => expect(session.status).toBe('authenticated'));
+
+    // 2. AUTH_SIGNED_OUT_KEY pending immediately clears signature, bumps sessionKey, and blocks previous user
+    seedSignature();
+    const keyBefore = session.sessionKey;
+    const holdMe = deferred<Response>();
+    override = url => url.pathname.endsWith('/auth/me') ? holdMe.promise : null;
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', {
+        key: 'bambook_auth_signed_out',
+        newValue: JSON.stringify({ [auth.getAuthApiBase()]: 'pending' }),
+      }));
+    });
+    expect(JSON.parse(localStorage.getItem(pendingKey) || '{}')).not.toHaveProperty('signature');
+    expect(session.sessionKey).not.toBe(keyBefore);
+    expect(session.status).not.toBe('authenticated');
+    expect(session.user).toBeNull();
+    actor = null;
+    await act(async () => { holdMe.resolve(json({ message: '未登录' }, 401)); });
+    await waitFor(() => expect(session.status).toBe('anonymous'));
+
+    // 3. authenticated -> loading -> anonymous (e.g. token revoked externally) clears signatures
+    override = undefined;
+    actor = user('user-1');
+    await act(async () => { await session.login('user-1', 'password'); });
+    await waitFor(() => expect(session.status).toBe('authenticated'));
+    seedSignature();
+    actor = null;
+    localStorage.removeItem('bambook_auth_token');
+    sessionStorage.removeItem('bambook_auth_token');
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'bambook_auth_token', oldValue: 'old', newValue: null }));
+    });
+    await waitFor(() => expect(session.status).toBe('anonymous'));
+    expect(JSON.parse(localStorage.getItem(pendingKey) || '{}')).not.toHaveProperty('signature');
+  });
 });

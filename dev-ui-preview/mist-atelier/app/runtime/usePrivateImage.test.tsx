@@ -121,3 +121,37 @@ it('shows the original fallback while AI cutout is pending, then replaces it aft
  try{await act(async()=>root.render(<Image/>));expect(host.querySelector('img')?.src).toContain('blob:original');await act(async()=>{await vi.advanceTimersByTimeAsync(3000);});expect(fetcher).toHaveBeenCalledTimes(2);expect(host.querySelector('img')?.src).toContain('blob:cutout');}
  finally{await act(async()=>root.unmount());vi.useRealTimers();}
 });
+
+it('does not revoke a pending cutout blob URL while sibling images still use it during retry', async () => {
+ (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+ vi.useFakeTimers();
+ let finishReady!: (response: Response) => void;
+ const fetcher = vi.fn()
+  .mockResolvedValueOnce({ ok: true, headers: { get: () => 'pending' }, blob: async () => new Blob(['original']) })
+  .mockImplementationOnce(() => new Promise(resolve => { finishReady = resolve; }));
+ vi.stubGlobal('fetch', fetcher);
+ URL.createObjectURL = vi.fn().mockReturnValueOnce('blob:original-shared').mockReturnValueOnce('blob:cutout-shared');
+ const revokeSpy = vi.fn();
+ URL.revokeObjectURL = revokeSpy;
+ login.sessionKey = 'sibling-cutout';
+ const host = document.createElement('div'), root = createRoot(host);
+ function Image() { const src = usePrivateImage('/private/cutout-shared', 'workspace-a'); return src ? <img src={src} /> : null; }
+ try {
+  await act(async () => root.render(<><Image /><Image /></>));
+  expect(host.querySelectorAll('img')).toHaveLength(2);
+  expect(Array.from(host.querySelectorAll('img')).map(el => el.getAttribute('src'))).toEqual(['blob:original-shared', 'blob:original-shared']);
+
+  // Timer fires while refetch is still in flight: blob URL must NOT be revoked while users > 0
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(revokeSpy).not.toHaveBeenCalledWith('blob:original-shared');
+
+  // Once the replacement finishes and both siblings switch over, the stale blob URL is revoked cleanly
+  await act(async () => { finishReady({ ok: true, headers: { get: () => 'ready' }, blob: async () => new Blob(['cutout']) } as Response); });
+  expect(Array.from(host.querySelectorAll('img')).map(el => el.getAttribute('src'))).toEqual(['blob:cutout-shared', 'blob:cutout-shared']);
+  expect(revokeSpy).toHaveBeenCalledWith('blob:original-shared');
+ } finally {
+  await act(async () => root.unmount());
+  vi.useRealTimers();
+ }
+});

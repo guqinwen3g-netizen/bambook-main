@@ -132,6 +132,23 @@ function identityOf(state: AuthState) {
   ]);
 }
 
+function isSignedOutMarker(raw: string | null): boolean {
+  if (!raw) return false;
+  if (raw === 'pending' || raw === 'confirmed') return true;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    const base = getAuthApiBase();
+    if (Object.prototype.hasOwnProperty.call(parsed, base)) {
+      const state = (parsed as Record<string, unknown>)[base];
+      return state === 'pending' || state === 'confirmed';
+    }
+    return Object.values(parsed as Record<string, unknown>).some(state => state === 'pending' || state === 'confirmed');
+  } catch {
+    return false;
+  }
+}
+
 /** Reuses the production auth service. No demo identity or automatic dev login. */
 function ProductionMistSessionProvider({ children }: { children: React.ReactNode }) {
   const instanceId = React.useId();
@@ -150,6 +167,7 @@ function ProductionMistSessionProvider({ children }: { children: React.ReactNode
   const refreshSequence = React.useRef(0);
   const commandSequence = React.useRef(0);
   const publicStatus = React.useRef<MistSessionStatus>('loading');
+  const wasAuthenticated = React.useRef(false);
 
   const publish = React.useCallback((next: AuthState) => {
     if (!mounted.current) return;
@@ -197,7 +215,21 @@ function ProductionMistSessionProvider({ children }: { children: React.ReactNode
     void revalidate(true);
     const onStorage = (event: StorageEvent) => {
       if (event.key !== null && !SESSION_STORAGE_KEYS.has(event.key)) return;
-      if(event.key===AUTH_SIGNED_OUT_KEY){verificationBaseline.current=undefined;void revalidate(false);return;}
+      if (event.key === AUTH_SIGNED_OUT_KEY) {
+        dropStoredSignatures();
+        if (isSignedOutMarker(event.newValue)) {
+          setRevision(value => value + 1);
+          commandSequence.current += 1; setSigningIn(false); setSigningOut(false);
+          verificationBaseline.current = getAuthState().user;
+          setContextUnverified(true);
+          setError('');
+          void revalidate(true);
+        } else {
+          verificationBaseline.current = undefined;
+          void revalidate(false);
+        }
+        return;
+      }
       if (event.key === AUTH_TOKEN_KEY) {
         const oldSession = sessionIdentityOfToken(event.oldValue);
         const newSession = sessionIdentityOfToken(event.newValue);
@@ -282,11 +314,12 @@ function ProductionMistSessionProvider({ children }: { children: React.ReactNode
     const sequence = ++commandSequence.current;
     setError(''); setSigningOut(true); setSigningIn(false);
     refreshSequence.current += 1; setInitializing(false); setRefreshing(false);
-    try { await authLogout(); dropStoredSignatures(); }
+    try { await authLogout(); }
     catch (failure) {
       if (mounted.current && sequence === commandSequence.current) setError(mapAuthErrorMessage(failure, '退出登录失败，请重试'));
       throw failure;
     } finally {
+      dropStoredSignatures();
       if (mounted.current && sequence === commandSequence.current) { publish(getAuthState()); setSigningOut(false); }
     }
   }, [publish]);
@@ -294,6 +327,14 @@ function ProductionMistSessionProvider({ children }: { children: React.ReactNode
   const clearError = React.useCallback(() => setError(''), []);
   const status: MistSessionStatus = initializing || auth.isLoading ? 'loading' : !contextUnverified && auth.isAuthenticated && auth.user && typeof auth.user.id === 'string' && !!auth.user.id.trim() ? 'authenticated' : 'anonymous';
   publicStatus.current = status;
+  React.useEffect(() => {
+    if (status === 'authenticated') {
+      wasAuthenticated.current = true;
+    } else if (status === 'anonymous' && wasAuthenticated.current) {
+      wasAuthenticated.current = false;
+      dropStoredSignatures();
+    }
+  }, [status]);
   const canAccessView = React.useCallback((view: View) => publicStatus.current === 'authenticated' && authCanAccessView(view), []);
   const hasPermission = React.useCallback((...permissions: string[]) => publicStatus.current === 'authenticated' && authHasPermission(...permissions), []);
   const hasRole = React.useCallback((...roles: AgentRole[]) => publicStatus.current === 'authenticated' && authHasRole(...roles), []);

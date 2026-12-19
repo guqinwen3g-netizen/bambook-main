@@ -374,4 +374,96 @@ describe('Wave 23 Track 1: SSE-aware foreground polling and waiting_* load reduc
   await act(async () => { await vi.advanceTimersByTimeAsync(100); });
   expect(taskPolls).toBe(2);
  });
+
+ it.each([401, 403, 404])('stops SSE retries and fallback polling on terminal HTTP %s', async (status) => {
+  vi.useFakeTimers();
+  const running = {
+   id: `fg-term-${status}`, identityId: 'personal', executor: 'platform', conversationId: 'conv-term', state: 'running',
+   instructions: '终止状态测试', result: '', version: 1, createdAt: '2026-12-12T00:00:00Z', updatedAt: '2026-12-12T00:00:00Z',
+  };
+  const fetchSpy = vi.fn().mockResolvedValue({ ok: false, status, headers: { get: () => null } });
+  vi.stubGlobal('fetch', fetchSpy);
+  let taskPolls = 0;
+  api.mockImplementation(async (url: string) => {
+   if (url.includes('/agent-identities')) return { items: [{ id: 'personal', kind: 'personal', state: 'active' }] };
+   if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+   if (url.endsWith('/agent-tasks')) return { items: [running], nextCursor: null };
+   if (url.endsWith(`/agent-tasks/fg-term-${status}`)) { taskPolls++; return { item: running }; }
+   if (url.includes('/personal-agent/task-access')) return { restrictedIds: [] };
+   throw new Error('unexpected url: ' + url);
+  });
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root!.render(React.createElement(Probe, { conversationId: 'conv-term' })));
+  await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
+  expect(fetchSpy).toHaveBeenCalledTimes(1);
+  expect(taskPolls).toBe(0);
+ });
+
+ it('cancels active SSE reader on unmount, clears streamed state on scope change, accepts server-assigned conversationId, and compares updatedAt via Date.parse', async () => {
+  const running = {
+   id: 'fg-clean', identityId: 'personal', executor: 'platform', conversationId: 'conv-clean', state: 'running',
+   instructions: '流清理测试', result: '', version: 1, createdAt: '2026-12-19T10:00:00.000Z', updatedAt: '2026-12-19T10:00:00.000Z',
+  };
+  let currentScopeTasks: any[] = [running];
+  let pushDelta: ((chunk: string) => void) | undefined;
+  const cancelSpy = vi.fn().mockResolvedValue(undefined);
+  const sse = {
+   ok: true,
+   status: 200,
+   headers: { get: (k: string) => k.toLowerCase() === 'content-type' ? 'text/event-stream; charset=utf-8' : null },
+   body: {
+    getReader: () => ({
+     cancel: cancelSpy,
+     read: () => new Promise<{ done: boolean; value?: Uint8Array }>(resolve => {
+      pushDelta = (chunk: string) => resolve({ done: false, value: encoder.encode(chunk) });
+     }),
+    }),
+   },
+  };
+  const fetchSpy = vi.fn().mockResolvedValue(sse);
+  vi.stubGlobal('fetch', fetchSpy);
+  api.mockImplementation(async (url: string, init?: RequestInit) => {
+   if (url.includes('/agent-identities')) return { items: [{ id: 'personal', kind: 'personal', state: 'active' }] };
+   if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+   if (url.endsWith('/agent-tasks')) return { items: currentScopeTasks, nextCursor: null };
+   if (url.includes('/personal-agent/task-access')) return { restrictedIds: [] };
+   if (url.endsWith('/personal-agent/tasks') && init?.method === 'POST') {
+    return { item: { id: 'created-srv', identityId: 'personal', executor: 'platform', conversationId: 'c_srv_assigned', state: 'queued', instructions: '新会话', result: '', version: 1, createdAt: '2026-12-19T10:01:00.000Z', updatedAt: '2026-12-19T10:01:00.000Z' } };
+   }
+   throw new Error('unexpected url: ' + url);
+  });
+
+  function ScopedProbe({ scope, conversationId }: { scope: string; conversationId?: string }) {
+   cowork = useXiaozhuCowork('workspace', scope, true, conversationId);
+   return null;
+  }
+
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root!.render(React.createElement(ScopedProbe, { scope: 'user-a:ws', conversationId: 'conv-clean' })));
+  await act(async () => { pushDelta?.('event: delta\ndata: {"chunk":"流式草稿"}\n\n'); });
+  expect(cowork.tasks.find(t => t.id === 'fg-clean')?.streamingResult).toBe('流式草稿');
+
+  // Sending without conversationId accepts the server-assigned conversationId
+  let sent: any;
+  await act(async () => { sent = await cowork.send('无预设会话测试'); });
+  expect(sent?.id).toBe('created-srv');
+  expect(sent?.conversationId).toBe('c_srv_assigned');
+
+  // Timezone-offset timestamp 09:59:59-01:00 (10:59:59Z) is LATER than 10:00:00.000Z
+  await act(async () => {
+   cowork.applyTaskUpdate({ ...running, result: '时区较新结果', updatedAt: '2026-12-19T09:59:59-01:00' });
+  });
+  expect(cowork.tasks.find(t => t.id === 'fg-clean')?.result).toBe('时区较新结果');
+
+  // Scope switch cancels active SSE reader cleanly with zero spurious cross-scope SSE fetch
+  currentScopeTasks = [];
+  await act(async () => root!.render(React.createElement(ScopedProbe, { scope: 'user-b:ws', conversationId: 'conv-clean' })));
+  expect(cancelSpy).toHaveBeenCalledTimes(1);
+  expect(fetchSpy).toHaveBeenCalledTimes(1);
+  expect(cowork.tasks).toEqual([]);
+ });
 });

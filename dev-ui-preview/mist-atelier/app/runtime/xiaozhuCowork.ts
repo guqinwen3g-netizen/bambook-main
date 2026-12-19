@@ -12,6 +12,7 @@ import { readPendingSubmissions, savePendingSubmissions, submissionDraftKey, sub
 import { normalizeAgentTaskIntentRefs, TASK_ACCESS_BATCH_LIMIT, type AgentTaskIntentRef } from '../../../../server/src/shared/mistAgentTasks';
 import { interfaceLocale } from '../../../../services/interfaceLanguage';
 import { mistApiRequest } from './workspace';
+import { useOptionalMistSession } from './auth';
 import { getAuthHeaders } from '../../../../services/authHeaders';
 import { splitTaskRequest as splitRequest, TASK_HISTORY_TURNS, TASK_INSTRUCTION_LIMIT } from '../../../../server/src/shared/mistTaskHistoryText';
 export { splitRequest, TASK_INSTRUCTION_LIMIT };
@@ -119,15 +120,25 @@ async function readCoworkHistory(base: string, signal: AbortSignal) {
   return { items, cursor };
 }
 
+function isEarlierTimestamp(nextAt: string, previousAt: string): boolean {
+  const nextMs = Date.parse(nextAt);
+  const prevMs = Date.parse(previousAt);
+  if (Number.isFinite(nextMs) && Number.isFinite(prevMs)) return nextMs < prevMs;
+  return nextAt < previousAt;
+}
+
 function mergeTaskUpdate(previous: AgentTaskView, next: AgentTaskView): AgentTaskView {
   if (previous.id !== next.id || previous.identityId !== next.identityId || previous.executor !== next.executor
-    || next.version < previous.version || next.updatedAt < previous.updatedAt) return previous;
+    || next.version < previous.version || isEarlierTimestamp(next.updatedAt, previous.updatedAt)) return previous;
   return previous.conversationId && !next.conversationId ? { ...next, conversationId: previous.conversationId } : next;
 }
 
 export type TaskControlState = { busy: boolean; error?: string };
 
 export function useXiaozhuCowork(workspaceId: string | undefined, scope: string, enabled: boolean, visibleConversationId?: string) {
+  const session = useOptionalMistSession();
+  const sessionRefreshRef = React.useRef(session?.refresh);
+  sessionRefreshRef.current = session?.refresh;
   const base = workspaceId ? '/api/mist/workspaces/' + encodeURIComponent(workspaceId) : '';
   const [available, setAvailable] = React.useState(false), [cachedTasks, setTasks] = React.useState<AgentTaskView[]>([]);
   const [reportAccess, setReportAccess] = React.useState<{scope:string; restricted:Set<string>}>();
@@ -141,7 +152,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
   const [staleTask, setStaleTask] = React.useState<{ scope: string; id: string }>();
   const [streamedResults, setStreamedResults] = React.useState<Record<string, string>>({});
   const [streamedStatuses, setStreamedStatuses] = React.useState<Record<string, string>>({});
-  const [sseState, setSseState] = React.useState<{ taskId: string; status: 'healthy' | 'degraded' } | null>(null);
+  const [sseState, setSseState] = React.useState<{ taskId: string; status: 'healthy' | 'degraded' | 'stopped' } | null>(null);
   const localDispatching = React.useRef(false);
   const emitTaskUpdate = React.useCallback(() => {
     localDispatching.current = true;
@@ -178,7 +189,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       const replies = await withRequestDeadline(controller, HISTORY_READ_TIMEOUT_MS, '提交结果暂时无法核对', signal =>
         Promise.allSettled(missing.map(async ([fingerprint,entry]) => {
           const {item:task} = await mistApiRequest(base + '/personal-agent/tasks/receipt/' + encodeURIComponent(entry.requestId), {signal,cache:'no-store'}) as {item:AgentTaskView};
-          if (!task?.id || task.executor !== 'platform' || task.conversationId !== entry.conversationId)
+          if (!task?.id || task.executor !== 'platform' || (entry.conversationId !== undefined && task.conversationId !== entry.conversationId))
             throw new Error('提交结果暂时无法核对');
           if (signal.aborted || !current() || pending.current.get(fingerprint)!==entry) return;
           pending.current.delete(fingerprint);
@@ -265,7 +276,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       if (current()) { setLoading(false); setCheckingAvailability(false); }
     }
   }, [base, enabled, scope, checkReceipts]);
-  React.useEffect(() => { restrictedReports.current = new Set(); setReportAccess(undefined); setTasks([]); setMore(undefined); setAvailable(false); setLoading(true);personalIdentity.current=undefined;lastAvailability.current=null; pending.current=readPendingSubmissions(scope); setRecoveredSubmissions([]); setCheckingReceipt(false); setControls({}); controlKeys.current.clear(); setBusy(false); setSendFailure(undefined); void load(); return () => { version.current++; historyRead.current?.abort(); capabilityRead.current?.abort(); moreRead.current?.abort(); receiptRead.current?.abort(); receiptRead.current=undefined; sendRequest.current?.abort(); sendRequest.current=undefined; for(const controller of controlRequests.current.values())controller.abort(); controlRequests.current.clear(); }; }, [load,scope]);
+  React.useEffect(() => { restrictedReports.current = new Set(); setReportAccess(undefined); setTasks([]); setMore(undefined); setAvailable(false); setLoading(true);personalIdentity.current=undefined;lastAvailability.current=null; pending.current=readPendingSubmissions(scope); setRecoveredSubmissions([]); setCheckingReceipt(false); setControls({}); controlKeys.current.clear(); setBusy(false); setSendFailure(undefined); setStreamedResults({}); setStreamedStatuses({}); setSseState(null); void load(); return () => { version.current++; historyRead.current?.abort(); capabilityRead.current?.abort(); moreRead.current?.abort(); receiptRead.current?.abort(); receiptRead.current=undefined; sendRequest.current?.abort(); sendRequest.current=undefined; for(const controller of controlRequests.current.values())controller.abort(); controlRequests.current.clear(); }; }, [load,scope]);
   const openReportIds = React.useMemo(() => {
     if (!visibleConversationId) return '';
     const personal = cachedTasks.filter(task => !task.automationId);
@@ -312,18 +323,23 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       }
       // Reopen a restricted report only after a fresh full read under the new authority.
       const toRestore = currentTasks.current.filter(task => readable.has(task.id) && task.contentRestricted).slice(0, 4);
-      const restored = await Promise.allSettled(toRestore.map(task => readCoworkTask(base, task.id, controller.signal)));
-      if (!current()) return;
-      const confirmed = new Map(restored.flatMap(reply => reply.status === 'fulfilled' && !reply.value.contentRestricted
-        ? [[reply.value.id, reply.value] as const] : []));
-      if (confirmed.size) {
-        const remaining = new Set([...restrictedReports.current].filter(id => !confirmed.has(id)));
-        restrictedReports.current = remaining;
-        setTasks(old => old.map(item => {
-          const next = confirmed.get(item.id);
-          return next ? mergeTaskUpdate(item, next) : item;
-        }));
-        setReportAccess({ scope, restricted: remaining });
+      if (toRestore.length) {
+        const restoreController = new AbortController();
+        request = restoreController;
+        const isRestoreCurrent = () => request === restoreController && live.current === scope;
+        const restored = await Promise.allSettled(toRestore.map(task => readCoworkTask(base, task.id, restoreController.signal)));
+        if (!isRestoreCurrent()) return;
+        const confirmed = new Map(restored.flatMap(reply => reply.status === 'fulfilled' && !reply.value.contentRestricted
+          ? [[reply.value.id, reply.value] as const] : []));
+        if (confirmed.size) {
+          const remaining = new Set([...restrictedReports.current].filter(id => !confirmed.has(id)));
+          restrictedReports.current = remaining;
+          setTasks(old => old.map(item => {
+            const next = confirmed.get(item.id);
+            return next ? mergeTaskUpdate(item, next) : item;
+          }));
+          setReportAccess({ scope, restricted: remaining });
+        }
       }
       request = undefined;
     };
@@ -357,7 +373,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     }
     return earliest;
   }, undefined);
-  const foregroundSseStatus: 'none' | 'connecting' | 'healthy' | 'degraded' = !foregroundId
+  const foregroundSseStatus: 'none' | 'connecting' | 'healthy' | 'degraded' | 'stopped' = !foregroundId
     ? 'none'
     : typeof fetch !== 'function'
       ? 'degraded'
@@ -365,14 +381,14 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
         ? sseState.status
         : 'connecting';
   React.useEffect(() => {
-    if (!foregroundId || !base || !available || typeof fetch !== 'function') {
+    if (!foregroundId || !base || !available || lastAvailability.current?.scope !== scope || typeof fetch !== 'function') {
       setSseState(old => (old ? null : old));
       return;
     }
     const controller = new AbortController();
     const taskId = foregroundId;
     const url = base + '/agent-tasks/' + encodeURIComponent(taskId) + '/stream';
-    const markSse = (status: 'healthy' | 'degraded') => {
+    const markSse = (status: 'healthy' | 'degraded' | 'stopped') => {
       if (controller.signal.aborted || live.current !== scope) return;
       setSseState(old => (old?.taskId === taskId && old.status === status ? old : { taskId, status }));
     };
@@ -389,13 +405,19 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
         if (controller.signal.aborted || live.current !== scope) return;
         const attemptController = new AbortController();
         let activeCancelDeltaFrame: (() => void) | undefined;
+        let activeReader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+        const cancelActiveReader = () => {
+          const reader = activeReader;
+          activeReader = undefined;
+          void reader?.cancel?.().catch(() => {});
+        };
         const onOuterAbort = () => {
           activeCancelDeltaFrame?.();
           attemptController.abort(controller.signal.reason);
+          cancelActiveReader();
         };
         controller.signal.addEventListener('abort', onOuterAbort, { once: true });
         let idleTimer: number | undefined;
-        let activeReader: ReadableStreamDefaultReader<Uint8Array> | undefined;
         const clearIdleTimer = () => {
           if (idleTimer !== undefined) {
             window.clearTimeout(idleTimer);
@@ -406,7 +428,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
           clearIdleTimer();
           idleTimer = window.setTimeout(() => {
             attemptController.abort(new Error('sse idle timeout'));
-            void activeReader?.cancel?.().catch(() => {});
+            cancelActiveReader();
           }, SSE_IDLE_TIMEOUT_MS);
         };
         const readChunkWithAbort = (reader: ReadableStreamDefaultReader<Uint8Array>) => new Promise<ReadableStreamReadResult<Uint8Array>>((resolve, reject) => {
@@ -425,7 +447,15 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
             headers: { ...getAuthHeaders(), Accept: 'text/event-stream' },
             credentials: 'include',
           });
-          if ([401, 403, 404].includes(res.status)) { markSse('degraded'); return; }
+          if ([401, 403, 404].includes(res.status)) {
+            streamDone = true;
+            markSse('stopped');
+            if (res.status === 401) {
+              const refresh = sessionRefreshRef.current;
+              if (typeof refresh === 'function') void Promise.resolve(refresh()).catch(() => undefined);
+            }
+            return;
+          }
           if (!res.ok || !res.body?.getReader || !res.headers?.get?.('content-type')?.includes('text/event-stream')) {
             markSse('degraded');
             continue;
@@ -549,6 +579,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
           activeCancelDeltaFrame?.();
           activeCancelDeltaFrame = undefined;
           clearIdleTimer();
+          cancelActiveReader();
           controller.signal.removeEventListener('abort', onOuterAbort);
         }
       }
@@ -573,7 +604,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
   }, [foregroundId, base, available, scope, emitTaskUpdate]);
   // 前台 queued/running 兜底轮询：SSE 健康连接期间暂停，仅在断流/重连/不支持 SSE 或握手超时时以 >= 3000ms 兜底。
   React.useEffect(() => {
-    if (!foregroundId || foregroundSseStatus === 'healthy' || !base || !available) return;
+    if (!foregroundId || foregroundSseStatus === 'healthy' || foregroundSseStatus === 'stopped' || !base || !available) return;
     const controller = new AbortController();
     const taskId = foregroundId;
     let inFlight = false;
@@ -739,7 +770,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       const result = await withRequestDeadline(controller, TASK_SEND_TIMEOUT_MS + uploadSeconds * 1000, '提交结果待核对', signal =>
         mistApiRequest(base + '/personal-agent/tasks', { ...submission, signal }) as Promise<{item: AgentTaskView}>);
       if (!isCurrent()) return null;
-      if (!result.item?.id || result.item.conversationId && result.item.conversationId !== target)
+      if (!result.item?.id || (target !== undefined && result.item.conversationId && result.item.conversationId !== target))
         throw new Error('提交结果待核对');
 
       pending.current.delete(fingerprint);
