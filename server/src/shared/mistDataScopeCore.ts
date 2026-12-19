@@ -208,10 +208,20 @@ export function scopedVisibility(state: MistState, scope: MistDataScope, include
 /** 目标（待办、通知、日历）指向的业务记录；无法对应到受限集合的目标不在此裁剪。 */
 const VIEW_COLLECTION: Record<string, ScopedCollection> = {
   'orders/detail': 'orders', 'development': 'devs', 'development/detail': 'devs', 'quotations': 'market.quotations', 'procurement': 'fulfillment.purchases', 'production-board': 'productions',
-  'qc-workbench': 'fulfillment.qcTasks', 'shipments': 'fulfillment.shipments', 'claims': 'platform.claims', 'invoices': 'invoices', 'risks': 'platform.risks',
+  'qc-workbench': 'fulfillment.qcTasks', 'shipments': 'fulfillment.shipments', 'shipping': 'fulfillment.shipments', 'packing': 'fulfillment.packing', 'claims': 'platform.claims', 'invoices': 'invoices', 'risks': 'platform.risks',
   'pricing': 'platform.pricing', 'bom': 'platform.boms',
   'orders': 'orders', 'orders/list': 'orders', 'development/list': 'devs', 'production': 'productions', 'customs': 'fulfillment.customs', 'document-center': 'fulfillment.documents', 'documents': 'fulfillment.documents',
+  'payables': 'payables.bills', 'receipts': 'receipts', 'funding': 'orderFunding.assignments', 'mes': 'fulfillment.purchases',
 };
+const NON_SCOPED_TARGET_VIEWS = new Set([
+  'cockpit', 'approvals', 'assistant', 'emails', 'reports', 'dashboard', 'calendar', 'business-tools', 'data-center', 'search', 'products', 'suppliers', 'seasons', 'trends', 'shows', 'marketing',
+]);
+const PARTIAL_SHIPMENT_SAFE_KEYS = [
+  'id', 'code', 'customerId', 'customer', 'domain', 'tradeScope', 'consignee', 'mode',
+  'portOfLoading', 'portOfDischarge', 'incoterm', 'plannedDate', 'booking', 'state',
+  'requestedBy', 'requesterId', 'createdAt', 'departedAt',
+] as const;
+const PARTIAL_SHIPMENT_TRANSPORT_KEYS = ['vessel', 'voyage', 'forwarder', 'etd', 'eta', 'cutoff'] as const;
 const ENTITY_COLLECTION: Record<string, ScopedCollection> = {
   order: 'orders', development: 'devs', dev: 'devs', quotation: 'market.quotations', opportunity: 'crm.opportunities', procurement: 'fulfillment.purchases', purchase: 'fulfillment.purchases', rfq: 'rfqs',
   production: 'productions', qc: 'fulfillment.qcTasks', shipment: 'fulfillment.shipments', shippingPlan: 'fulfillment.shippingPlans', customs: 'fulfillment.customs', claim: 'platform.claims', credit: 'platform.credits', invoice: 'invoices', risk: 'platform.risks', pricing: 'platform.pricing', bom: 'platform.boms',
@@ -349,7 +359,17 @@ export function applyDataScope(state: MistState, scope: MistDataScope, actorId: 
       hideFiles(row);
       for (const document of state.fulfillment?.documents ?? []) if ((document as any).shipmentId === row.id) hideFiles(document);
       for (const customs of state.fulfillment?.customs ?? []) if ((customs as any).shipmentId === row.id) hideFiles(customs);
-      const { departureEvidence: _evidence, cancelReason: _reason, packingDetailEvidence: _packingEvidence, ...safe } = row;
+      const safe: Record<string, any> = {};
+      for (const key of PARTIAL_SHIPMENT_SAFE_KEYS) {
+        if (row[key] !== undefined) safe[key] = row[key];
+      }
+      if (row.transport && typeof row.transport === 'object' && !Array.isArray(row.transport)) {
+        const transport: Record<string, any> = {};
+        for (const key of PARTIAL_SHIPMENT_TRANSPORT_KEYS) {
+          if (row.transport[key] !== undefined) transport[key] = row.transport[key];
+        }
+        if (Object.keys(transport).length > 0) safe.transport = transport;
+      }
       return { ...safe, lines: visibleLines, hiddenCount: 1, note: '', fileIds: [], documentDispatches: [] };
     });
     next.fulfillment = { ...next.fulfillment, shipments,
@@ -389,7 +409,8 @@ export function applyDataScope(state: MistState, scope: MistDataScope, actorId: 
   }
   const hasAny = (id: string, paths: string[]) => paths.some(path => visible.get(path)?.has(id));
   const safeReceiptIds = new Set((next.receipts ?? []).map((row: any) => row.id));
-  const financePaths = ['invoices', 'allocations', 'payments', 'financeReversals', 'payables.bills', 'payables.payments', 'payables.requests', 'payables.settlements', 'payables.plans', 'payables.allocations', 'payables.reversals', 'payables.prepaymentMoves'];
+  const payablePaths = ['payables.bills', 'payables.payments', 'payables.requests', 'payables.settlements', 'payables.plans', 'payables.allocations', 'payables.reversals', 'payables.prepaymentMoves'];
+  const financePaths = ['invoices', 'allocations', 'payments', 'financeReversals', ...payablePaths];
   const actualDocuments = new Set((next.fulfillment?.documents ?? []).map((row: any) => row.id));
   const actualCustoms = new Set((next.fulfillment?.customs ?? []).map((row: any) => row.id));
   const actualLetterOfCredits = new Set((next.letterOfCredits ?? []).map((row: any) => row.id));
@@ -412,7 +433,7 @@ export function applyDataScope(state: MistState, scope: MistDataScope, actorId: 
     next.market = {
       ...next.market,
       relations: next.market.relations.map((rel: any) =>
-        rel?.category === 'Customer' && rel.customerId && !scopedCustomerIds.has(rel.customerId)
+        rel?.customerId && !scopedCustomerIds.has(rel.customerId)
           ? { ...rel, contacts: [] }
           : rel,
       ),
@@ -422,12 +443,25 @@ export function applyDataScope(state: MistState, scope: MistDataScope, actorId: 
     // Sample-request notices use the samples route, not an order/development target.
     if (target?.view === 'samples') return !!target.id && hasAny(target.id, target.section === 'requests' ? ['sampleRequests'] : ['fulfillment.samples']);
     if(target?.section==='internal-deliveries'&&['orders','orders/list'].includes(target.view||''))return !!target.id&&hasAny(target.id,['internalDeliveries']);
-    if (!target?.id) return !target?.view || !(target.view in VIEW_COLLECTION || ['payment-vouchers', 'finance', 'crm', 'inventory'].includes(target.view));
+    if (!target?.view) return !target?.id;
+    if (!target?.id) return NON_SCOPED_TARGET_VIEWS.has(target.view);
     if (target.view === 'payment-vouchers' || target.view === 'finance') return safeReceiptIds.has(target.id) || hasAny(target.id, financePaths);
+    if (target.view === 'payables') return hasAny(target.id, payablePaths);
+    if (target.view === 'receipts') return safeReceiptIds.has(target.id);
+    if (target.view === 'funding') return hasAny(target.id, ['orderFunding.assignments']);
     if (target.view === 'crm') return ownedCustomerIds.has(target.id) || hasAny(target.id, ['crm.opportunities', 'crm.followUps']);
+    if (target.view === 'customers') return ownedCustomerIds.has(target.id);
+    if (target.view === 'relations') {
+      return ownedCustomerIds.has(target.id)
+        || (state.market?.relations ?? []).some(rel => rel.id === target.id && !!rel.customerId && ownedCustomerIds.has(rel.customerId));
+    }
     if (target.view === 'inventory') return hasAny(target.id, ['fulfillment.stock', 'fulfillment.returnReceipts', 'fulfillment.stockCounts', 'fulfillment.stockTransfers']);
-    if (target.view === 'shipments' && target.section === 'plans') return hasAny(target.id, ['fulfillment.shippingPlans']);
-    if (target.view === 'shipments' && partialShipmentIds.has(target.id)) return false;
+    if (target.view === 'shipments' || target.view === 'shipping') {
+      if (target.section === 'plans') return hasAny(target.id, ['fulfillment.shippingPlans']);
+      if (partialShipmentIds.has(target.id)) return false;
+      return visible.get('fulfillment.shipments')!.has(target.id);
+    }
+    if (target.view === 'packing') return visible.get('fulfillment.packing')!.has(target.id);
     if (target.view === 'document-center' || target.view === 'documents') return actualDocuments.has(target.id);
     if (target.view === 'customs') {
       if (target.section === 'lc') return actualLetterOfCredits.has(target.id);
@@ -437,8 +471,10 @@ export function applyDataScope(state: MistState, scope: MistDataScope, actorId: 
     if (target.view === 'pricing') return hasAny(target.id, ['platform.pricing', 'platform.fabricCostSnapshots']);
     if (target.view === 'procurement') return hasAny(target.id, target.section === 'rfq' ? ['rfqs'] : ['fulfillment.purchases', 'rfqs']);
     if (target.view === 'development' && target.section === 'sourcing') return (state.fabrics ?? []).some(f => f.id === target.id);
-    const path = target.view ? VIEW_COLLECTION[target.view] : undefined;
-    return !path || visible.get(path)!.has(target.id);
+    const path = VIEW_COLLECTION[target.view];
+    if (path) return visible.get(path)!.has(target.id);
+    // Fail-closed for unknown target views.
+    return NON_SCOPED_TARGET_VIEWS.has(target.view);
   };
   next.tasks = (state.tasks ?? []).filter(task => task.kind === 'personal' ? !!task.assigneeIds?.includes(actorId) : (task.assigneeIds?.includes(actorId) || targetOk(task.target)));
   const actualTasks = new Set(next.tasks.map((task: any) => task.id));

@@ -1,4 +1,7 @@
 /** 平台任务实时输出流（内存中转，不落库）：用于在模型生成 finish.result 时向前端逐字推送。 */
+import { containsCredential, credentialTailHoldLength, redactCredentials } from './redactCredentials';
+
+export const MAX_STREAM_BUFFER_CHARS = 64 * 1024;
 
 export type PlatformTaskAbortReason = 'paused' | 'cancelled';
 
@@ -32,7 +35,7 @@ class PlatformTaskStreamHub {
   }
 
   setStatus(key: string, label: string) {
-    const clean = label.replace(/[\u0000-\u001f\u007f\s]+/gu, ' ').trim().slice(0, 120);
+    const clean = redactCredentials(label).replace(/[\u0000-\u001f\u007f\s]+/gu, ' ').trim().slice(0, 120);
     if (!clean || this.statuses.get(key) === clean) return;
     this.statuses.set(key, clean);
     this.emit(key, { type: 'status', label: clean });
@@ -41,8 +44,16 @@ class PlatformTaskStreamHub {
   append(key: string, chunk: string) {
     if (!chunk) return;
     this.statuses.delete(key);
-    this.buffers.set(key, (this.buffers.get(key) ?? '') + chunk);
-    this.emit(key, { type: 'delta', chunk });
+    const safeChunk = redactCredentials(chunk);
+    const prev = this.buffers.get(key) ?? '';
+    if (prev.length < MAX_STREAM_BUFFER_CHARS) {
+      const remaining = MAX_STREAM_BUFFER_CHARS - prev.length;
+      const sliceEnd = safeChunk.length > remaining && remaining > 0 && /[\uD800-\uDBFF]/.test(safeChunk[remaining - 1])
+        ? remaining - 1
+        : remaining;
+      this.buffers.set(key, prev + safeChunk.slice(0, Math.max(0, sliceEnd)));
+    }
+    this.emit(key, { type: 'delta', chunk: safeChunk });
   }
 
   clear(key: string) {
@@ -153,13 +164,11 @@ export type FinishResultStreamerOptions = {
   allowPlainTextFinish?: boolean;
 };
 
-const STREAM_CREDENTIAL_RE = /\b(?:bma1|bmc1|bmt1)_[A-Za-z0-9_-]+|\b(?:Bearer\s+|sk-)[A-Za-z0-9_-]{8,}/i;
-
 /**
  * 增量扫描平台任务工具计划 JSON（完整 {"name":"bambook_task","arguments":{"action":"finish","result":"..."}}
  * 或简写 {"action":"finish","result":"..."}），以及可选的纯文本问路快路径，
  * 一旦进入可安全展示的正文即逐字解码并回调 onDelta。
- * 严禁泄露工具调用 JSON 或 <think> 内部推理；若最终确认不是 bambook_task + finish，调用 onDiscard 撤销已推送的预览。
+ * 严禁泄露工具调用 JSON、<think> 内部推理或连接凭据；若最终确认不是 bambook_task + finish 或命中凭据，调用 onDiscard 撤销已推送的预览。
  */
 export function createFinishResultStreamer(
   onDelta: (chunk: string) => void,
@@ -173,6 +182,8 @@ export function createFinishResultStreamer(
   let mode: 'undecided' | 'json' | 'plain' = allowPlainTextFinish ? 'undecided' : 'json';
   let inMarkdownFence = false;
   let plainPending = '';
+  let decodedResult = '';
+  let jsonPending = '';
   let insideResult = false;
   let finishedResult = false;
   let discarded = false;
@@ -259,8 +270,9 @@ export function createFinishResultStreamer(
       /<\s*\/?\s*think\b/i.test(buf)
       || /\bbambook_[a-z_]+\b/i.test(fullPlain)
       || /"(?:calls|arguments)"\s*:/.test(fullPlain)
-      || STREAM_CREDENTIAL_RE.test(fullPlain)
+      || containsCredential(fullPlain)
     ) {
+      plainPending = '';
       discarded = true;
       onDiscard();
       return;
@@ -270,13 +282,13 @@ export function createFinishResultStreamer(
       const closeIdx = buf.search(/\r?\n```/);
       if (closeIdx >= 0) {
         const before = buf.slice(0, closeIdx);
-        if (before) onDelta(before);
+        if (before) onDelta(redactCredentials(before));
         finishedResult = true;
         return;
       }
     }
 
-    let hold = 0;
+    let hold = credentialTailHoldLength(buf);
     const thinkTail = buf.match(/<\s*(?:\/?\s*(?:t(?:h(?:i(?:n(?:k)?)?)?)?)?)?$/i);
     if (thinkTail) hold = Math.max(hold, thinkTail[0].length);
     const toolTail = buf.match(/\bb(?:a(?:m(?:b(?:o(?:o(?:k(?:_)?)?)?)?)?)?)?$/i);
@@ -288,6 +300,27 @@ export function createFinishResultStreamer(
 
     const safe = hold > 0 ? buf.slice(0, buf.length - hold) : buf;
     plainPending = hold > 0 ? buf.slice(buf.length - hold) : '';
+    if (safe) onDelta(redactCredentials(safe));
+  };
+
+  const flushJsonDecoded = (added: string, force = false) => {
+    if (discarded || (!added && !jsonPending)) return;
+    if (added) decodedResult += added;
+    if (containsCredential(decodedResult)) {
+      jsonPending = '';
+      discarded = true;
+      onDiscard();
+      return;
+    }
+    const buf = jsonPending + added;
+    jsonPending = '';
+    if (force) {
+      if (buf) onDelta(redactCredentials(buf));
+      return;
+    }
+    const hold = credentialTailHoldLength(buf);
+    const safe = hold > 0 ? buf.slice(0, buf.length - hold) : buf;
+    jsonPending = hold > 0 ? buf.slice(buf.length - hold) : '';
     if (safe) onDelta(safe);
   };
 
@@ -387,7 +420,7 @@ export function createFinishResultStreamer(
         }
         out += ch;
       }
-      if (out) onDelta(out);
+      flushJsonDecoded(out, finishedResult);
     },
     verifyFinal(planOrBatch: { name: string; arguments: Record<string, unknown> } | ReadonlyArray<{ name: string; arguments: Record<string, unknown> }>) {
       if (discarded) return;
@@ -398,9 +431,17 @@ export function createFinishResultStreamer(
         return;
       }
       if (mode === 'plain' && !finishedResult && plainPending) {
+        if (containsCredential(raw.slice(leadingPos))) {
+          plainPending = '';
+          discarded = true;
+          onDiscard();
+          return;
+        }
         const tail = inMarkdownFence ? plainPending.replace(/\r?\n?```[ \t]*$/, '') : plainPending;
         plainPending = '';
-        if (tail) onDelta(tail);
+        if (tail) onDelta(redactCredentials(tail));
+      } else if (mode === 'json' && jsonPending) {
+        flushJsonDecoded('', true);
       }
     },
     reset() {
@@ -410,6 +451,8 @@ export function createFinishResultStreamer(
       mode = allowPlainTextFinish ? 'undecided' : 'json';
       inMarkdownFence = false;
       plainPending = '';
+      decodedResult = '';
+      jsonPending = '';
       insideResult = false;
       finishedResult = false;
       discarded = false;

@@ -742,3 +742,208 @@ it('P1-4 fixes targetOk route/section mapping: blocks cross-group document-cente
   expect(viewA.notifications.map((n: any) => n.id)).toEqual(['n-lc-a', 'n-reb-a']);
   expect(viewA.calendar.map((c: any) => c.id)).toEqual(['cal-lc-a', 'cal-rt-a']);
 });
+
+it('P1-2 uses an explicit field allowlist for partial shipments so cross-team histories and evidence cannot leak', () => {
+  const state: any = {
+    customers: [{ id: 'mine', ownerId: 'member' }, { id: 'other', ownerId: 'another' }],
+    crm: { opportunities: [], followUps: [] },
+    devs: [],
+    market: { quotations: [], suppliers: [] },
+    orders: [
+      { id: 'order-mine', customerId: 'mine', ownerId: 'member', type: 'garment' },
+      { id: 'order-other', customerId: 'other', ownerId: 'another', type: 'garment' },
+    ],
+    orderLines: [
+      { id: 'line-mine', orderId: 'order-mine' },
+      { id: 'line-other', orderId: 'order-other' },
+    ],
+    fulfillment: {
+      shipments: [{
+        id: 'shp-shared',
+        code: 'SHP-SHARED',
+        customerId: 'mine',
+        customer: 'Demo Buyer',
+        domain: 'garment',
+        tradeScope: 'export',
+        consignee: 'Demo Consignee',
+        mode: 'sea',
+        portOfLoading: 'Shanghai',
+        portOfDischarge: 'Rotterdam',
+        incoterm: 'FOB',
+        plannedDate: '2026-12-28',
+        booking: 'BK-99',
+        state: 'ready',
+        requestedBy: 'Member',
+        requesterId: 'member',
+        createdAt: '2026-12-01T00:00:00Z',
+        departedAt: '2026-12-29T00:00:00Z',
+        shippingPlanId: 'secret-other-plan',
+        lines: [
+          { orderId: 'order-mine', lineId: 'line-mine', quantity: 5, factoryConfirmedAt: '2026-12-02' },
+          { orderId: 'order-other', lineId: 'line-other', quantity: 10, factoryConfirmedAt: '2026-12-02' },
+        ],
+        note: 'private cross-team note',
+        fileIds: ['secret-file'],
+        documentDispatches: [{ id: 'd-1', evidence: 'secret-dispatch' }],
+        returned: { at: '2026-12-03', actor: 'Logistics', reason: 'SECRET-RETURN-REASON' },
+        returnHistory: [{ at: '2026-12-03', actor: 'Logistics', reason: 'SECRET-RETURN-HIST' }],
+        factoryHandover: { at: '2026-12-04', actor: 'Logistics', evidence: 'SECRET-FACTORY-EV' },
+        factoryHandoverHistory: [{ at: '2026-12-04', actor: 'Logistics', evidence: 'SECRET-FACTORY-HIST', reversed: { at: '2026-12-05', actor: 'L', evidence: 'REV' } }],
+        warehouseIssues: [{ stockId: 'SECRET-OTHER-STOCK-ID', at: '2026-12-04', actor: 'W', actorId: 'w', evidence: 'SECRET-WH-EV' }],
+        bookingChanges: [{ from: 'BK-0', to: 'BK-99', reason: 'SECRET-BOOKING-REASON', fee: { amount: 999, currency: 'USD' }, at: '2026-12-05', actor: 'L' }],
+        arrival: { at: '2027-01-10', evidence: 'SECRET-ARRIVAL-EV', actor: 'L' },
+        reversedArrivals: [{ at: '2027-01-09', evidence: 'SECRET-REV-ARRIVAL', actor: 'L', reversedAt: '2027-01-10', reversedBy: 'L', reason: 'typo' }],
+        delivered: { at: '2027-01-12', receiver: 'SECRET-RECEIVER', evidence: 'SECRET-POD-EV', fileIds: ['secret-pod-file'], actor: 'L' },
+        reversedDeliveries: [{ at: '2027-01-11', receiver: 'SECRET-REV-RECEIVER', evidence: 'SECRET-REV-POD', fileIds: ['secret-rev-pod'], actor: 'L', reversedAt: '2027-01-12', reversedBy: 'L', reason: 'fix' }],
+        departureEvidence: 'SECRET-DEP-EV',
+        cancelReason: 'SECRET-CANCEL',
+        packingDetailEvidence: { at: '2026-12-02', actor: 'L', evidence: 'SECRET-PACK', documentIds: ['secret-pack-doc'] },
+        handoff: { at: '2026-12-02', actor: 'OtherActor', scope: true, terms: true, payment: true },
+        accepted: { at: '2026-12-02', actor: 'Logistics' },
+        futureUnlistedField: 'SECRET-FUTURE-FIELD',
+        transport: {
+          vessel: 'MV Demo',
+          voyage: 'V12',
+          forwarder: 'Demo Forwarder',
+          forwarderRelationId: 'secret-rel-id',
+          etd: '2026-12-28',
+          eta: '2027-01-10',
+          cutoff: '2026-12-26',
+          containers: [{ type: '40HQ', number: 'SECRET-CNTR', seal: 'SECRET-SEAL' }],
+          mainMark: 'SECRET-OTHER-CUSTOMER-PO',
+          sideMark: 'SECRET-SIDE-MARK',
+        },
+      }],
+      documents: [{ id: 'doc-1', shipmentId: 'shp-shared', fileIds: ['secret-doc-file'] }],
+      customs: [{ id: 'cus-1', shipmentId: 'shp-shared', fileIds: ['secret-cus-file'] }],
+    },
+    files: [{ id: 'secret-pod-file' }, { id: 'secret-doc-file' }],
+    platform: {}, events: [], tasks: [], notifications: [], calendar: [],
+  };
+  const projected: any = applyDataScope(state, { userIds: ['member'], teamIds: [] }, 'member');
+  const shp = projected.fulfillment.shipments[0];
+  expect(shp).toMatchObject({
+    id: 'shp-shared',
+    code: 'SHP-SHARED',
+    customerId: 'mine',
+    customer: 'Demo Buyer',
+    domain: 'garment',
+    tradeScope: 'export',
+    consignee: 'Demo Consignee',
+    mode: 'sea',
+    portOfLoading: 'Shanghai',
+    portOfDischarge: 'Rotterdam',
+    incoterm: 'FOB',
+    plannedDate: '2026-12-28',
+    booking: 'BK-99',
+    state: 'ready',
+    requestedBy: 'Member',
+    requesterId: 'member',
+    createdAt: '2026-12-01T00:00:00Z',
+    departedAt: '2026-12-29T00:00:00Z',
+    transport: { vessel: 'MV Demo', voyage: 'V12', forwarder: 'Demo Forwarder', etd: '2026-12-28', eta: '2027-01-10', cutoff: '2026-12-26' },
+    hiddenCount: 1,
+    note: '',
+    fileIds: [],
+    documentDispatches: [],
+  });
+  expect(shp.lines.map((l: any) => l.orderId)).toEqual(['order-mine']);
+  for (const forbiddenKey of [
+    'returned', 'returnHistory', 'factoryHandover', 'factoryHandoverHistory',
+    'warehouseIssues', 'bookingChanges', 'arrival', 'reversedArrivals',
+    'delivered', 'reversedDeliveries', 'departureEvidence', 'cancelReason',
+    'packingDetailEvidence', 'shippingPlanId', 'handoff', 'accepted', 'futureUnlistedField',
+  ]) {
+    expect(shp, forbiddenKey).not.toHaveProperty(forbiddenKey);
+  }
+  const serialized = JSON.stringify(shp);
+  expect(serialized).not.toMatch(/SECRET-/);
+});
+
+it('P2-8 maps missing target views and fails closed on unknown target.view values', () => {
+  const state: any = {
+    customers: [{ id: 'cust-a', ownerId: 'rep-a' }, { id: 'cust-b', ownerId: 'rep-b' }],
+    crm: { opportunities: [], followUps: [] },
+    devs: [],
+    market: {
+      quotations: [],
+      suppliers: [],
+      relations: [
+        { id: 'rel-a', customerId: 'cust-a' },
+        { id: 'rel-b', customerId: 'cust-b' },
+      ],
+    },
+    orders: [
+      { id: 'o-a', customerId: 'cust-a', ownerId: 'rep-a', type: 'garment' },
+      { id: 'o-b', customerId: 'cust-b', ownerId: 'rep-b', type: 'garment' },
+    ],
+    orderLines: [{ id: 'l-a', orderId: 'o-a' }, { id: 'l-b', orderId: 'o-b' }],
+    invoices: [],
+    allocations: [],
+    receipts: [
+      { id: 'rc-a', payer: 'A', amount: 100, remaining: 0, currency: 'USD' },
+      { id: 'rc-b', payer: 'B', amount: 100, remaining: 0, currency: 'USD' },
+    ],
+    orderFunding: {
+      assignments: [
+        { id: 'fund-a', receiptId: 'rc-a', orderId: 'o-a', state: 'active' },
+        { id: 'fund-b', receiptId: 'rc-b', orderId: 'o-b', state: 'active' },
+      ],
+    },
+    payables: {
+      bills: [
+        { id: 'bill-a', lines: [{ purchaseId: 'po-a' }] },
+        { id: 'bill-b', lines: [{ purchaseId: 'po-b' }] },
+      ],
+    },
+    fulfillment: {
+      purchases: [
+        { id: 'po-a', orderId: 'o-a' },
+        { id: 'po-b', orderId: 'o-b' },
+      ],
+      shipments: [
+        { id: 'shp-a', lines: [{ orderId: 'o-a', lineId: 'l-a', quantity: 1 }] },
+        { id: 'shp-shared', lines: [{ orderId: 'o-a', lineId: 'l-a', quantity: 1 }, { orderId: 'o-b', lineId: 'l-b', quantity: 1 }] },
+        { id: 'shp-b', lines: [{ orderId: 'o-b', lineId: 'l-b', quantity: 1 }] },
+      ],
+      packing: [
+        { id: 'pk-a', shipmentId: 'shp-a', lineId: 'l-a' },
+        { id: 'pk-b', shipmentId: 'shp-b', lineId: 'l-b' },
+      ],
+    },
+    platform: {},
+    events: [],
+    tasks: [],
+    calendar: [],
+    notifications: [
+      { id: 'ok-pay', title: 'A', target: { view: 'payables', id: 'bill-a' } },
+      { id: 'no-pay', title: 'B', target: { view: 'payables', id: 'bill-b' } },
+      { id: 'no-pay-noid', title: 'B', target: { view: 'payables' } },
+      { id: 'ok-rc', title: 'A', target: { view: 'receipts', id: 'rc-a' } },
+      { id: 'no-rc', title: 'B', target: { view: 'receipts', id: 'rc-b' } },
+      { id: 'ok-fund', title: 'A', target: { view: 'funding', id: 'fund-a' } },
+      { id: 'no-fund', title: 'B', target: { view: 'funding', id: 'fund-b' } },
+      { id: 'ok-cust', title: 'A', target: { view: 'customers', id: 'cust-a' } },
+      { id: 'no-cust', title: 'B', target: { view: 'customers', id: 'cust-b' } },
+      { id: 'ok-rel', title: 'A', target: { view: 'relations', id: 'rel-a' } },
+      { id: 'no-rel', title: 'B', target: { view: 'relations', id: 'rel-b' } },
+      { id: 'ok-ship', title: 'A', target: { view: 'shipping', id: 'shp-a' } },
+      { id: 'no-ship-shared', title: 'S', target: { view: 'shipping', id: 'shp-shared' } },
+      { id: 'no-ship', title: 'B', target: { view: 'shipping', id: 'shp-b' } },
+      { id: 'ok-pack', title: 'A', target: { view: 'packing', id: 'pk-a' } },
+      { id: 'no-pack', title: 'B', target: { view: 'packing', id: 'pk-b' } },
+      { id: 'ok-cockpit', title: 'C', target: { view: 'cockpit' } },
+      { id: 'no-unknown', title: 'U', target: { view: 'synthetic-unmapped-view', id: 'any' } },
+      { id: 'no-unknown-noid', title: 'U', target: { view: 'synthetic-unmapped-view' } },
+    ],
+  };
+  // Set allocations linking receipts to visible/hidden invoices so rc-a is complete-visible.
+  state.invoices = [{ id: 'inv-a', orderId: 'o-a' }, { id: 'inv-b', orderId: 'o-b' }];
+  state.allocations = [{ id: 'al-a', receiptId: 'rc-a', invoiceId: 'inv-a', amount: 100 }, { id: 'al-b', receiptId: 'rc-b', invoiceId: 'inv-b', amount: 100 }];
+  state.fulfillment.packing = [{ id: 'pk-a', shipmentId: 'shp-a', lineId: 'l-a' }, { id: 'pk-b', shipmentId: 'shp-b', lineId: 'l-b' }];
+  // Explicitly mark packing visible via teamScope record or owned shipment — note teamScope graph derives fulfillment.packing via shipments/orders!
+  const viewA: any = applyDataScope(state, { actorId: 'rep-a', userIds: ['rep-a'], teamIds: [] }, 'rep-a');
+  expect(viewA.notifications.map((n: any) => n.id)).toEqual([
+    'ok-pay', 'ok-rc', 'ok-fund', 'ok-cust', 'ok-rel', 'ok-ship', 'ok-pack', 'ok-cockpit',
+  ]);
+});

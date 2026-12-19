@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createFinishResultStreamer, platformTaskStream } from './platformTaskStream';
+import { createFinishResultStreamer, MAX_STREAM_BUFFER_CHARS, platformTaskStream } from './platformTaskStream';
 
 describe('createFinishResultStreamer', () => {
   it('streams finish.result incrementally across arbitrary chunk boundaries and decodes JSON escapes', () => {
@@ -215,5 +215,46 @@ describe('createFinishResultStreamer', () => {
     leakStreamer.push('好的，正在调用 ');
     leakStreamer.push('bambook_query 查询订单');
     expect(leakDiscarded).toBe(true);
+  });
+
+  it('P1-6 discards JSON finish.result stream when credentials (bma1_/Bearer/sk-) are split across chunks', () => {
+    for (const token of ['bma1_secret_token_99', 'Bearer eyJhbGciOiJIUzI1NiJ9.abc_def', 'sk-proj-secret123456']) {
+      const chunks: string[] = [];
+      let discarded = false;
+      const streamer = createFinishResultStreamer(
+        chunk => chunks.push(chunk),
+        () => { discarded = true; },
+      );
+      const payload = `{"name":"bambook_task","arguments":{"action":"finish","outcome":"succeeded","result":"结果：${token} 完成"}}`;
+      for (let i = 0; i < payload.length; i += 3) {
+        streamer.push(payload.slice(i, i + 3));
+      }
+      streamer.verifyFinal({ name: 'bambook_task', arguments: { action: 'finish', outcome: 'succeeded' } });
+      expect(discarded, token).toBe(true);
+      expect(chunks.join(''), token).not.toContain(token);
+    }
+  });
+
+  it('P2-13 caps per-task stream buffer size at MAX_STREAM_BUFFER_CHARS without splitting surrogate pairs and redacts append/setStatus', () => {
+    const key = 'ws-cap:task-cap';
+    try {
+      platformTaskStream.reset(key);
+      platformTaskStream.setStatus(key, '校验 sk-statuskey123456');
+      expect(platformTaskStream.statusSnapshot(key)).not.toContain('sk-statuskey123456');
+      expect(platformTaskStream.statusSnapshot(key)).toContain('<redacted>');
+
+      platformTaskStream.append(key, 'A'.repeat(MAX_STREAM_BUFFER_CHARS - 1));
+      platformTaskStream.append(key, '✨EXTRA');
+      const snap = platformTaskStream.snapshot(key);
+      expect(snap.length).toBeLessThanOrEqual(MAX_STREAM_BUFFER_CHARS);
+      // Must not end with an unpaired UTF-16 high surrogate
+      expect(/[\uD800-\uDBFF]$/.test(snap)).toBe(false);
+
+      platformTaskStream.reset(key);
+      platformTaskStream.append(key, 'token Bearer direct_secret_999');
+      expect(platformTaskStream.snapshot(key)).toBe('token <redacted>');
+    } finally {
+      platformTaskStream.complete(key);
+    }
   });
 });
