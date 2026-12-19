@@ -730,9 +730,18 @@ export class MistMailService {
                 rows=await wait(session.fetch(batch));
               }catch(fetchError:any){
                 check();
-                if(fetchError?.code!=='MAIL_MESSAGE_TOO_LARGE'||batch.length<=1)throw fetchError;
-                // Lied RFC822.SIZE destroyed the multi-UID socket; reconnect and fetch individually so healthy mail advances past the oversized item.
-                await session.close(true).catch(()=>undefined);session=undefined;
+                const fetchCode=fetchError?.code;
+                const isDefiniteMissingSize=(err:any)=>err?.code==='MAIL_MESSAGE_SIZE_UNKNOWN'&&err?.missingSize===true;
+                if(fetchCode==='MAIL_MESSAGE_SIZE_UNKNOWN'&&!isDefiniteMissingSize(fetchError)){
+                  await session.close(true).catch(()=>undefined);session=undefined;
+                  throw fetchError;
+                }
+                const canIsolateSingle=isDefiniteMissingSize(fetchError);
+                if((fetchCode!=='MAIL_MESSAGE_TOO_LARGE'&&!canIsolateSingle)||(batch.length<=1&&!canIsolateSingle))throw fetchError;
+                // Multi-UID failure (lied RFC822.SIZE or confirmed missing RFC822.SIZE): isolate per UID so healthy mail advances past poison items.
+                if(fetchCode==='MAIL_MESSAGE_TOO_LARGE'){
+                  await session.close(true).catch(()=>undefined);session=undefined;
+                }
                 rows=[];let totalRawBytes=0;
                 for(const uid of batch){
                   await assertCurrent();
@@ -742,18 +751,24 @@ export class MistMailService {
                     single=await wait(session.fetch([uid]));
                   }catch(singleError:any){
                     check();
-                    if(singleError?.code!=='MAIL_MESSAGE_TOO_LARGE'){
-                      if(rows.length)break;
-                      throw singleError;
+                    if(singleError?.code==='MAIL_MESSAGE_TOO_LARGE'){
+                      await session.close(true).catch(()=>undefined);session=undefined;
+                      rows.push({uid,seen:false,starred:false,raw:Buffer.alloc(0),size:MAIL_FETCH_MAX_BYTES+1,omitted:'邮件原件超过 64MiB 上限，未下载正文与附件，请在原邮箱中查看',omittedReason:'oversized'});
+                      continue;
                     }
-                    await session.close(true).catch(()=>undefined);session=undefined;
-                    rows.push({uid,seen:false,starred:false,raw:Buffer.alloc(0),size:MAIL_FETCH_MAX_BYTES+1,omitted:'邮件原件超过 64MiB 上限，未下载正文与附件，请在原邮箱中查看'});
-                    continue;
+                    if(isDefiniteMissingSize(singleError)){
+                      rows.push({uid,seen:Boolean(singleError?.seen),starred:Boolean(singleError?.starred),raw:Buffer.alloc(0),size:0,omitted:'收信服务器未提供有效的邮件大小，未下载正文与附件，请在原邮箱中查看',omittedReason:'size_unknown'});
+                      continue;
+                    }
+                    if(rows.length)break;
+                    throw singleError;
                   }
                   const item=single[0];
                   if(!item)continue;
                   if(item.omitted){
-                    await session.close(true).catch(()=>undefined);session=undefined;
+                    if(!item.omittedReason||item.omittedReason==='oversized'){
+                      await session.close(true).catch(()=>undefined);session=undefined;
+                    }
                     rows.push(item);
                     continue;
                   }
@@ -763,7 +778,13 @@ export class MistMailService {
                 }
               }
               remaining+=Math.max(0,uids.length-rows.length);await assertCurrent();let lastUid=after;
-              for(const row of rows){check();messages.push(await this.parse(workspaceId,row,target,box.uidValidity,files));check();lastUid=Math.max(lastUid,row.uid);}
+              for(const row of rows){
+                check();
+                try{messages.push(await this.parse(workspaceId,row,target,box.uidValidity,files));}
+                finally{row.raw=Buffer.alloc(0);}
+                check();
+                lastUid=Math.max(lastUid,row.uid);
+              }
               folders.push({remote:target.remote,folder:target.folder,uidValidity:box.uidValidity,lastUid,lastSyncAt:at});
             }catch(error){check();const reason=describeMailError(error,'imap');folders.push({remote:target.remote,folder:target.folder,uidValidity:known?.uidValidity||0,lastUid:known?.lastUid||0,lastSyncAt:known?.lastSyncAt||null,error:reason.message});}
           }
@@ -800,11 +821,26 @@ export class MistMailService {
   }
   private async parse(workspaceId: string, row: MailFetched, target: { remote: string; folder: EmailMessageFolder }, uidValidity: number, files: MistStoredFile[]): Promise<EmailSyncedMessage> {
     if (row.omitted) {
+      const reason = row.omittedReason ?? 'oversized';
+      const subject =
+        reason === 'size_unknown'
+          ? '（邮件大小未知，未下载）'
+          : reason === 'empty_body'
+            ? '（邮件内容为空，未下载）'
+            : '（邮件原件超过 64MiB，未下载）';
+      const attachmentName =
+        reason === 'size_unknown'
+          ? '大小未知未下载'
+          : reason === 'empty_body'
+            ? '正文为空未下载'
+            : '原件超大未下载';
+      const attachmentSize =
+        reason === 'oversized' ? (row.size || MAIL_FETCH_MAX_BYTES) : Math.max(0, row.size || 0);
       return {
         remote: { folder: target.remote, uid: row.uid, uidValidity }, folder: target.folder, read: row.seen, starred: !!row.starred,
         messageId: '', inReplyTo: '', references: [], from: { name: '', address: '' }, to: [], cc: [],
-        subject: '（邮件原件超过 64MiB，未下载）', body: row.omitted, at: this.now().toISOString(),
-        attachments: [{ id: randomUUID(), name: '原件超大未下载', size: row.size || MAIL_FETCH_MAX_BYTES, contentType: 'message/rfc822', omitted: row.omitted }],
+        subject, body: row.omitted, at: this.now().toISOString(),
+        attachments: [{ id: randomUUID(), name: attachmentName, size: attachmentSize, contentType: 'message/rfc822', omitted: row.omitted }],
       };
     }
     let mail: ParsedMail | undefined;
@@ -908,8 +944,8 @@ export class MistMailService {
           logger.error('[mist/mail] deliver prepare failed', {
             workspaceId,
             sendId,
-            code: error?.code,
-            error: error instanceof Error ? error.message : String(error),
+            code: typeof error?.code === 'string' || typeof error?.code === 'number' ? String(error.code) : undefined,
+            errorName: error instanceof Error ? error.name : typeof error,
           });
         }
         const safeCode = safe ? error.code : 'MAIL_PREPARE_FAILED';

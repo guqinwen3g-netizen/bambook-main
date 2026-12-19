@@ -170,18 +170,64 @@ function supplierReadRecord(row:any){
     }),
   };
 }
+const SENSITIVE_PAYEE_LABEL_RE=/账户|账号|SWIFT/i;
+const SENSITIVE_PAYEE_VALUE_RE=/SWIFT[:：\s]+[A-Za-z0-9-]+/i;
+const MIN_SUBSTRING_SECRET_LEN=6;
+const MAX_COMPACT_SECRET_LEN=128;
+function escapeRegExp(s:string){return s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');}
+function maskWithOptionalSpaces(text:string,compactSecret:string,replacement:string){
+  if(!compactSecret||compactSecret.length>MAX_COMPACT_SECRET_LEN||/^\*+$/.test(compactSecret))return text;
+  return text.replace(new RegExp([...compactSecret].map(escapeRegExp).join('\\s*'),'gi'),replacement);
+}
+/** Linear-time split for a trailing single-level parenthetical note (CN or ASCII) without regex backtracking. */
+function splitTrailingNote(value:string):[string,string]{
+  let end=value.length;
+  while(end>0&&/\s/.test(value[end-1]))end--;
+  if(end===0)return[value,''];
+  const close=value[end-1];
+  const open=close==='）'?'（':close===')'?'(':'';
+  if(!open)return[value,''];
+  for(let idx=end-2;idx>=0;idx--){
+    const ch=value[idx];
+    if(ch===close)return[value,''];
+    if(ch===open)return[value.slice(0,idx),value.slice(idx)];
+  }
+  return[value,''];
+}
+/** Linear-time extraction of prefix before a trailing `SWIFT[:：\s]+[A-Za-z0-9-]+` token without `(.*?)\s+` backtracking. */
+function splitInlineSwift(seg:string):string|null{
+  let i=seg.length-1;
+  if(i<0||!/[A-Za-z0-9-]/.test(seg[i]))return null;
+  while(i>=0&&/[A-Za-z0-9-]/.test(seg[i]))i--;
+  const codeEnd=i;
+  while(i>=0&&/[:：\s]/.test(seg[i]))i--;
+  if(i===codeEnd||i<4)return null;
+  const kwStart=i-4;
+  if(seg.slice(kwStart,i+1).toUpperCase()!=='SWIFT')return null;
+  if(kwStart<=0||!/\s/.test(seg[kwStart-1]))return null;
+  return seg.slice(0,kwStart).trim();
+}
 function maskPayeeSnapshotValue(value:string,payee?:{accountName?:unknown;bankName?:unknown;accountNo?:unknown;swift?:unknown}){
-  const noteMatch=/(（[^）]*）|\([^)]*\))\s*$/.exec(value);
-  const note=noteMatch?noteMatch[0]:'';
-  const body=noteMatch?value.slice(0,noteMatch.index):value;
+  const [body,note]=splitTrailingNote(value);
   const acctCompact=typeof payee?.accountNo==='string'?payee.accountNo.replace(/\s+/g,''):'';
   const swiftCompact=typeof payee?.swift==='string'?payee.swift.replace(/\s+/g,''):'';
+  const maskUnsegmented=(text:string)=>{
+    let next=text.replace(/SWIFT[:：\s]+[A-Za-z0-9-]+/gi,'SWIFT ****');
+    if(acctCompact.length>=MIN_SUBSTRING_SECRET_LEN&&!/^\*+$/.test(acctCompact)){
+      next=maskWithOptionalSpaces(next,acctCompact,maskAccountNo(acctCompact));
+    }
+    if(swiftCompact.length>=MIN_SUBSTRING_SECRET_LEN&&!/^\*+$/.test(swiftCompact)){
+      next=maskWithOptionalSpaces(next,swiftCompact,'****');
+    }
+    return next;
+  };
+  const maskedNote=note?maskUnsegmented(note):'';
   if(!body.includes('·')){
     const trimmed=body.trim(),compact=trimmed.replace(/\s+/g,'');
-    if(acctCompact&&compact===acctCompact)return maskAccountNo(trimmed)+note;
-    return value.replace(/\s*·\s*SWIFT[:：\s]+[A-Za-z0-9-]+/gi,' · SWIFT ****');
+    if(acctCompact&&compact===acctCompact)return maskAccountNo(trimmed)+maskedNote;
+    return maskUnsegmented(trimmed)+maskedNote;
   }
-  const rawSegments=body.split(/\s*·\s*/);
+  const rawSegments=body.split('·');
   const outSegments:string[]=[];
   const nonSwiftIndices:number[]=[];
   for(const rawSeg of rawSegments){
@@ -191,10 +237,10 @@ function maskPayeeSnapshotValue(value:string,payee?:{accountName?:unknown;bankNa
       outSegments.push('SWIFT ****');
       continue;
     }
-    const inlineSwift=/^(.*?)\s+SWIFT[:：\s]+[A-Za-z0-9-]+$/i.exec(seg);
-    if(inlineSwift){
+    const inlinePrefix=splitInlineSwift(seg);
+    if(inlinePrefix!==null){
       nonSwiftIndices.push(outSegments.length);
-      outSegments.push(inlineSwift[1].trim());
+      outSegments.push(inlinePrefix);
       outSegments.push('SWIFT ****');
       continue;
     }
@@ -220,7 +266,7 @@ function maskPayeeSnapshotValue(value:string,payee?:{accountName?:unknown;bankNa
       outSegments[targetIdx]=maskAccountNo(outSegments[targetIdx]);
     }
   }
-  return outSegments.join(' · ')+note;
+  return outSegments.join(' · ')+maskedNote;
 }
 function paymentRequestReadRecord(row:any){
   let next=row;
@@ -237,13 +283,39 @@ function paymentRequestReadRecord(row:any){
     };
   }
   if(Array.isArray(row.snapshot)){
+    const acctCompact=typeof rawPayee?.accountNo==='string'?rawPayee.accountNo.replace(/\s+/g,''):'';
+    const swiftCompact=typeof rawPayee?.swift==='string'?rawPayee.swift.replace(/\s+/g,''):'';
     next={
       ...next,
-      snapshot:row.snapshot.map((entry:any)=>
-        entry&&typeof entry==='object'&&entry.label==='收款账户'&&typeof entry.value==='string'
-          ?{...entry,value:maskPayeeSnapshotValue(entry.value,rawPayee)}
-          :entry,
-      ),
+      snapshot:row.snapshot.map((entry:any)=>{
+        if(!entry||typeof entry!=='object'||typeof entry.value!=='string')return entry;
+        const label=typeof entry.label==='string'?entry.label:'';
+        const valueCompact=entry.value.replace(/\s+/g,'');
+        const labelMatches=SENSITIVE_PAYEE_LABEL_RE.test(label);
+        const valueMatches=
+          SENSITIVE_PAYEE_VALUE_RE.test(entry.value)||
+          (acctCompact.length>=MIN_SUBSTRING_SECRET_LEN&&!/^\*+$/.test(acctCompact)&&valueCompact.includes(acctCompact))||
+          (swiftCompact.length>=MIN_SUBSTRING_SECRET_LEN&&!/^\*+$/.test(swiftCompact)&&valueCompact.toUpperCase().includes(swiftCompact.toUpperCase()));
+        if(!labelMatches&&!valueMatches)return entry;
+        let masked=maskPayeeSnapshotValue(entry.value,rawPayee);
+        if(/账户|账号/.test(label)&&!masked.includes('·')){
+          const trimmed=masked.trim();
+          const digitsOnly=trimmed.replace(/[\s-]/g,'');
+          if(!/^\*+$/.test(trimmed)&&!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)&&/^\d[\d\s-]{5,}$/.test(trimmed)&&digitsOnly.length>=8){
+            masked=maskAccountNo(digitsOnly);
+          }else{
+            masked=masked.replace(/(?<![A-Za-z0-9-])\d[\d -]{6,}\d(?![A-Za-z0-9-])/g,match=>{
+              if(/^\d{4}-\d{2}-\d{2}$/.test(match))return match;
+              const digits=match.replace(/[\s-]/g,'');
+              return digits.length>=8?maskAccountNo(digits):match;
+            });
+          }
+        }
+        if(/SWIFT/i.test(label)&&!masked.includes('****')&&/^[A-Za-z0-9\s-]+$/.test(masked.trim())&&masked.trim()){
+          masked='****';
+        }
+        return{...entry,value:masked};
+      }),
     };
   }
   return next;
@@ -742,8 +814,8 @@ export function agentQuery(state: MistState, actor: TokenPayload, input: { type?
     : types;
   const countsByType: Record<string, number> = {};
   const matches: Array<ReturnType<typeof ref> & { summary: Record<string, unknown> }> = [];
-  let total = 0, size = 0, budgetFull = false;
-  for (const type of scanTypes) {
+  let total = 0, size = 0, budgetFull = false, totalApproximate = false;
+  outer: for (const type of scanTypes) {
     const list = rows(state, type);
     if (overview && list.length > 0) countsByType[type.type] = list.length;
     for (const row of list) {
@@ -762,12 +834,18 @@ export function agentQuery(state: MistState, actor: TokenPayload, input: { type?
         if (size + length <= QUERY_RESULT_MAX) { matches.push(result); size += length; }
         else { budgetFull = true; }
       }
+      // Once terms are present and we know truncation happened (budget full or one overflow match past limit), stop scanning summaries; terms.length === 0 preserves exact totals.
+      if (terms.length > 0 && (budgetFull || total > matches.length)) {
+        totalApproximate = true;
+        break outer;
+      }
     }
   }
   return {
     results: matches,
     total,
     truncated: total > matches.length,
+    ...(totalApproximate ? { totalApproximate: true } : {}),
     readableTypes: types.map(t => t.type),
     ...(overview ? { countsByType } : {}),
     ...(overview && total === 0 ? { coldStartHint: buildColdStartHint(state, actor, types) } : {}),
@@ -827,7 +905,7 @@ export function agentGet(state: MistState, actor: TokenPayload, typeName: unknow
   let effectiveFiles: AgentFiles = files;
   let filesTrimmed = false;
   let metadata={...existing,...commandSources},metadataIncomplete=false;
-  if(JSON.stringify({data:{id:row.id},...metadata,...effectiveFiles}).length>GET_LIMIT){metadata={...existing,...unavailableCommandSources(commandSources)};metadataIncomplete=true;}
+  if(!fitsMinEnvelope(metadata,effectiveFiles)){metadata={...existing,...unavailableCommandSources(commandSources)};metadataIncomplete=true;}
   if(!fitsMinEnvelope(metadata,effectiveFiles)&&effectiveFiles.attachments?.length){
     const kept=[...effectiveFiles.attachments];
     while(kept.length>0&&!fitsMinEnvelope(metadata,{attachments:kept,attachmentsTotal:totalAttachments}))kept.pop();
@@ -836,10 +914,7 @@ export function agentGet(state: MistState, actor: TokenPayload, typeName: unknow
     filesTrimmed=true;
     metadataIncomplete=true;
   }
-  const hasFiles = Object.keys(effectiveFiles).length > 0;
-  const dataLimit=Math.max(0,filesTrimmed
-    ?GET_LIMIT-(JSON.stringify({...baseRef,...metadata,data:null,truncated:true,readHint:trimHint,...effectiveFiles}).length-4)
-    :Object.keys(metadata).length||hasFiles?GET_LIMIT-(JSON.stringify({data:null,...metadata,...effectiveFiles}).length-4):GET_LIMIT);
+  const dataLimit=Math.max(0,GET_LIMIT-(JSON.stringify({...baseRef,...metadata,data:null,truncated:true,readHint:trimHint,...effectiveFiles}).length-4));
   const complete=completeDataWithinLimit(row,dataLimit);
   if(complete)return{...baseRef,...metadata,data:complete,truncated:metadataIncomplete,...(metadataIncomplete?{readHint:filesTrimmed?trimHint:'命令来源资料超出单次读取范围；当前结果不完整，请交本人核对。'}:{}),...effectiveFiles};
   const mail=['email','email_draft','email_send'].includes(type.type);

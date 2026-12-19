@@ -98,13 +98,16 @@ export class MistPrivateFiles {
     try{const handle=await fs.open(target,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);try{await handle.writeFile(JSON.stringify({workspaceId,file})+'\n');}finally{await handle.close();}}
     catch(error:any){if(error?.code!=='EEXIST')throw error;}
   }
+  private async checkDirectoryRealpath(workspaceId: string, target: { root: string; directory: string }) {
+    const realRoot = await fs.realpath(target.root), realDirectory = await fs.realpath(target.directory);
+    return realDirectory === path.join(realRoot, workspaceId);
+  }
   private async originalHandle(workspaceId: string, file: MistStoredFile) {
     if (file.storageKey !== `${workspaceId}/${file.id}`) fail('INVALID_FILE_PATH', '附件不属于本公司', 404);
     const target = this.checked(workspaceId, file.id);
     let handle;
     try {
-      const realRoot = await fs.realpath(target.root), realDirectory = await fs.realpath(target.directory);
-      if (realDirectory !== path.join(realRoot, workspaceId)) fail('INVALID_FILE_PATH', '附件目录无效', 404);
+      if (!(await this.checkDirectoryRealpath(workspaceId, target))) fail('INVALID_FILE_PATH', '附件目录无效', 404);
       handle = await fs.open(target.file, constants.O_RDONLY | constants.O_NOFOLLOW);
     }
     catch { fail('FILE_NOT_FOUND', '附件原文件不存在', 404); }
@@ -126,19 +129,38 @@ export class MistPrivateFiles {
     if (file.storageKey !== `${workspaceId}/${file.id}`) fail('INVALID_FILE_PATH', '附件不属于本公司', 404);
     const target = this.checked(workspaceId, file.id), derivative = this.previewPath(target.file, mode);
     try {
+      if (!(await this.checkDirectoryRealpath(workspaceId, target))) fail('INVALID_FILE_PATH', '附件目录无效', 404);
+    } catch (error: any) {
+      if (error instanceof MistApiError) throw error;
+      fail('FILE_NOT_FOUND', '附件原文件不存在', 404);
+    }
+    const readDerivative = async () => {
       const handle = await fs.open(derivative, constants.O_RDONLY | constants.O_NOFOLLOW);
-      try { const stat = await handle.stat(); if (stat.isFile() && stat.size > 0) return await handle.readFile(); }
-      finally { await handle.close(); }
+      try {
+        const stat = await handle.stat();
+        if (!stat.isFile() || stat.size <= 0) return undefined;
+        return await handle.readFile();
+      } finally {
+        await handle.close();
+      }
+    };
+    try {
+      const existing = await readDerivative();
+      if (existing) return existing;
     } catch (error: any) { if (error?.code !== 'ENOENT') throw error; }
     if(mode.startsWith('cutout-')){await this.enqueueCutout(workspaceId,file);return this.readPreview(workspaceId,file,mode.endsWith('thumb')?'thumb':'display');}
     const original = await this.read(workspaceId, file);
     try { return await this.writePreview(target.file, original, file.mimeType, mode); }
     catch (error: any) {
-      if (error?.code === 'EEXIST') return fs.readFile(derivative);
+      if (error?.code === 'EEXIST') {
+        const existing = await readDerivative();
+        if (existing) return existing;
+        fail('FILE_NOT_FOUND', '附件预览文件无效', 404);
+      }
       throw error;
     }
   }
-  async previewReady(workspaceId:string,file:MistStoredFile,mode:ImagePreviewMode){if(file.storageKey!==`${workspaceId}/${file.id}`)return false;try{const info=await fs.stat(this.previewPath(this.checked(workspaceId,file.id).file,mode));return info.isFile()&&info.size>0;}catch{return false;}}
+  async previewReady(workspaceId:string,file:MistStoredFile,mode:ImagePreviewMode){if(file.storageKey!==`${workspaceId}/${file.id}`)return false;try{const target=this.checked(workspaceId,file.id);if(!(await this.checkDirectoryRealpath(workspaceId,target)))return false;const info=await fs.lstat(this.previewPath(target.file,mode));return info.isFile()&&info.size>0;}catch{return false;}}
   async generateCutouts(workspaceId:string,file:MistStoredFile){
     const original=await this.read(workspaceId,file),cutout=await automaticCutout(original);if(!cutout)throw new Error('背景移除模型未生成有效蒙版');
     const target=this.checked(workspaceId,file.id).file;

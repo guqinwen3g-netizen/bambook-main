@@ -1,5 +1,5 @@
 import {beforeEach,afterEach,it,expect} from 'vitest';
-import {mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {mkdtemp,rm,symlink,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
@@ -75,4 +75,35 @@ it('does not fail open when a needed original cannot be verified, and does not d
  await files.remove(workspaceId,f.original);const cold=new MistPrivateFiles(directory),privacy=await prepareFilePrivacy(cold,workspaceId,f.state),denied=restrictedSensitiveFiles(f.state,actor(),'owner',privacy);
  expect(privacy.unavailable.has(f.original.id)).toBe(true);expect(denied.has(f.copy.id)).toBe(true);expect(denied.has(f.ordinary.id)).toBe(true);
  const small=await cold.write(workspaceId,{bytes:Buffer.from('ordinary'),name:'other.txt',mimeType:'text/plain'},now);f.state.files.push(small);expect(restrictedSensitiveFiles(f.state,actor(),'owner',privacy).has(small.id)).toBe(false);
+});
+it('W89 P2#11: previewReady and readPreview EEXIST branch refuse symlinks',async()=>{
+ const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==','base64');
+ const file=await files.write(workspaceId,{bytes:png,name:'dot.png',mimeType:'image/png'},now,{previews:false});
+ const secretPath=path.join(directory,'secret.txt');
+ await writeFile(secretPath,'DO-NOT-LEAK-SYMLINK-TARGET');
+ const previewFile=path.join(directory,workspaceId,`${file.id}.preview-thumb.webp`);
+ await symlink(secretPath,previewFile);
+
+ expect(await files.previewReady(workspaceId,file,'thumb')).toBe(false);
+ await expect(files.readPreview(workspaceId,file,'thumb')).rejects.toMatchObject({code:'ELOOP'});
+
+ // Also verify EEXIST branch directly when writePreview loses a race to a symlink
+ const file2=await files.write(workspaceId,{bytes:png,name:'dot2.png',mimeType:'image/png'},now,{previews:false});
+ const previewFile2=path.join(directory,workspaceId,`${file2.id}.preview-thumb.webp`);
+ (files as any).writePreview=async()=>{await symlink(secretPath,previewFile2);throw Object.assign(new Error('exists'),{code:'EEXIST'});};
+ await expect(files.readPreview(workspaceId,file2,'thumb')).rejects.toMatchObject({code:'ELOOP'});
+
+ // Also verify realpath parent-directory check in previewReady and readPreview
+ const outsideDir=await mkdtemp(path.join(tmpdir(),'mist-file-outside-'));
+ const escapedWs=randomUUID();
+ const escapedFile={...file,id:randomUUID(),storageKey:`${escapedWs}/${file.id}`};
+ escapedFile.storageKey=`${escapedWs}/${escapedFile.id}`;
+ await writeFile(path.join(outsideDir,`${escapedFile.id}.preview-thumb.webp`),'outside-preview');
+ await symlink(outsideDir,path.join(directory,escapedWs));
+ try{
+  expect(await files.previewReady(escapedWs,escapedFile,'thumb')).toBe(false);
+  await expect(files.readPreview(escapedWs,escapedFile,'thumb')).rejects.toMatchObject({code:'INVALID_FILE_PATH',status:404});
+ }finally{
+  await rm(outsideDir,{recursive:true,force:true});
+ }
 });

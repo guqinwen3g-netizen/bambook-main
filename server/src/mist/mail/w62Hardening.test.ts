@@ -761,4 +761,138 @@ describe('Wave 62-C2 mail hardening regressions', () => {
     } as any);
     await expect(f.service.verify(f.actor, f.wsId, sendId)).rejects.toMatchObject({ code: 'PRECONDITION', message: '该邮箱已移除' });
   });
+
+  it('W89 P1#2: isolates definite MAIL_MESSAGE_SIZE_UNKNOWN poison mails (batch and single) without wedging lastUid, while retrying incomplete/unflagged/transient failures', async () => {
+    let mode: 'batch_missing' | 'single_missing' | 'single_incomplete' | 'batch_unflagged' | 'single_network' = 'batch_missing';
+    let closeCount = 0;
+    const transport: MailTransport = {
+      imap: async () => ({
+        folders: async () => [{ path: 'INBOX', attribs: [] }],
+        open: async () => ({ uidValidity: 21, uidNext: 10 }),
+        uidsAfter: async after => (
+          mode === 'batch_missing' ? [1, 2]
+            : mode === 'single_missing' ? [3]
+              : mode === 'single_incomplete' ? [4]
+                : mode === 'batch_unflagged' ? [4, 5]
+                  : [5]
+        ).filter(uid => uid > after),
+        fetch: async (uids: number[]) => {
+          if (mode === 'batch_missing') {
+            if (uids.length > 1 || uids[0] === 1) {
+              throw Object.assign(new Error('Missing RFC822.SIZE'), { code: 'MAIL_MESSAGE_SIZE_UNKNOWN', missingSize: true, uid: 1, seen: true, starred: false });
+            }
+            return [{ uid: 2, seen: false, starred: false, raw: minimalRaw('Healthy after unknown size', 'uid-2-w89') }];
+          }
+          if (mode === 'single_missing') {
+            throw Object.assign(new Error('Missing RFC822.SIZE'), { code: 'MAIL_MESSAGE_SIZE_UNKNOWN', missingSize: true, uid: 3, seen: false, starred: true });
+          }
+          if (mode === 'single_incomplete') {
+            throw Object.assign(new Error('Incomplete IMAP size metadata'), { code: 'MAIL_MESSAGE_SIZE_UNKNOWN', missingSize: false });
+          }
+          if (mode === 'batch_unflagged') {
+            throw Object.assign(new Error('Ambiguous missing size'), { code: 'MAIL_MESSAGE_SIZE_UNKNOWN' });
+          }
+          throw Object.assign(new Error('socket reset'), { code: 'ECONNRESET' });
+        },
+        hasMessageId: async () => false,
+        append: async () => undefined,
+        close: async () => { closeCount++; },
+      }),
+      smtpVerify: async () => undefined,
+      smtpSend: async (_c, _s, _i, e) => ({ response: '250 OK', accepted: e.to, rejected: [] }),
+    };
+    const f = await makeFixture(transport);
+    dirs.push(f.directory);
+
+    const syncedBatch = await f.service.sync(f.actor, f.wsId, f.accountId);
+    const inboxAfterBatch = syncedBatch.workspace!.state.email.accounts.find(a => a.id === f.accountId)!.folders!.find(x => x.remote === 'INBOX')!;
+    expect(inboxAfterBatch.lastUid).toBe(2);
+    const msgsBatch = syncedBatch.workspace!.state.email.messages;
+    expect(msgsBatch.some(m => m.subject === 'Healthy after unknown size')).toBe(true);
+    const placeholder1 = msgsBatch.find(m => m.remote?.uid === 1)!;
+    expect(placeholder1.subject).toBe('（邮件大小未知，未下载）');
+    expect(placeholder1.read).toBe(true);
+    expect(placeholder1.attachments[0].name).toBe('大小未知未下载');
+    expect(placeholder1.attachments[0].size).toBe(0);
+
+    mode = 'single_missing';
+    const syncedSingle = await f.service.sync(f.actor, f.wsId, f.accountId);
+    expect(syncedSingle.workspace!.state.email.accounts.find(a => a.id === f.accountId)!.folders!.find(x => x.remote === 'INBOX')!.lastUid).toBe(3);
+    const placeholder3 = syncedSingle.workspace!.state.email.messages.find(m => m.remote?.uid === 3)!;
+    expect(placeholder3.subject).toBe('（邮件大小未知，未下载）');
+    expect(placeholder3.starred).toBe(true);
+
+    mode = 'single_incomplete';
+    const syncedIncomplete = await f.service.sync(f.actor, f.wsId, f.accountId);
+    expect(syncedIncomplete.workspace!.state.email.accounts.find(a => a.id === f.accountId)!.folders!.find(x => x.remote === 'INBOX')!.lastUid).toBe(3);
+    expect(syncedIncomplete.sync.failedFolders).toContain('INBOX');
+
+    const closeBefore = closeCount;
+    mode = 'batch_unflagged';
+    const syncedUnflagged = await f.service.sync(f.actor, f.wsId, f.accountId);
+    expect(syncedUnflagged.workspace!.state.email.accounts.find(a => a.id === f.accountId)!.folders!.find(x => x.remote === 'INBOX')!.lastUid).toBe(3);
+    expect(syncedUnflagged.sync.failedFolders).toContain('INBOX');
+    expect(closeCount).toBeGreaterThan(closeBefore);
+
+    mode = 'single_network';
+    const syncedNet = await f.service.sync(f.actor, f.wsId, f.accountId);
+    expect(syncedNet.workspace!.state.email.accounts.find(a => a.id === f.accountId)!.folders!.find(x => x.remote === 'INBOX')!.lastUid).toBe(3);
+    expect(syncedNet.sync.failedFolders).toContain('INBOX');
+  });
+
+  it('W89 P1#3 & P2#10: parses empty_body placeholder, frees row.raw after parse, and logs only code/errorName on deliver prepare failure', async () => {
+    const rawBuf = minimalRaw('Memory release test', 'mem-w89');
+    const fetchedRow = { uid: 2, seen: false, starred: false, raw: rawBuf };
+    const transport: MailTransport = {
+      imap: async () => ({
+        folders: async () => [{ path: 'INBOX', attribs: [] }],
+        open: async () => ({ uidValidity: 31, uidNext: 3 }),
+        uidsAfter: async () => [1, 2],
+        fetch: async () => [
+          { uid: 1, seen: false, starred: false, raw: Buffer.alloc(0), size: 88, omitted: '收信服务器未返回邮件正文内容，请在原邮箱中查看', omittedReason: 'empty_body' },
+          fetchedRow,
+        ],
+        hasMessageId: async () => false,
+        append: async () => undefined,
+        close: async () => undefined,
+      }),
+      smtpVerify: async () => undefined,
+      smtpSend: async (_c, _s, _i, e) => ({ response: '250 OK', accepted: e.to, rejected: [] }),
+    };
+    const f = await makeFixture(transport);
+    dirs.push(f.directory);
+
+    const synced = await f.service.sync(f.actor, f.wsId, f.accountId);
+    expect(fetchedRow.raw.length).toBe(0);
+    const emptyMsg = synced.workspace!.state.email.messages.find(m => m.remote?.uid === 1)!;
+    expect(emptyMsg.subject).toBe('（邮件内容为空，未下载）');
+    expect(emptyMsg.attachments[0]).toMatchObject({ name: '正文为空未下载', size: 88 });
+    expect(synced.workspace!.state.email.accounts.find(a => a.id === f.accountId)!.folders!.find(x => x.remote === 'INBOX')!.lastUid).toBe(2);
+
+    const errSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+    vi.spyOn(f.service as any, 'compose').mockRejectedValueOnce(Object.assign(new TypeError('ENOENT: /secret/local/path/token.key'), { code: 'ENOENT' }));
+    const sendRes = await f.service.send(f.actor, f.wsId, {
+      requestKey: 'w89-prepare-fail-log',
+      input: {
+        accountId: f.accountId,
+        from: 'sales@example.test',
+        to: 'buyer@example.org',
+        cc: '',
+        bcc: '',
+        subject: 'Log Sanitize',
+        body: 'Hi',
+        template: '',
+        links: [],
+        fileIds: [],
+      },
+    });
+    expect(sendRes.send.status).toBe('failed');
+    expect(errSpy).toHaveBeenCalledWith('[mist/mail] deliver prepare failed', expect.objectContaining({
+      workspaceId: f.wsId,
+      code: 'ENOENT',
+      errorName: 'TypeError',
+    }));
+    expect(JSON.stringify(errSpy.mock.calls)).not.toContain('/secret/local/path');
+    expect(JSON.stringify(errSpy.mock.calls)).not.toContain('token.key');
+  });
 });

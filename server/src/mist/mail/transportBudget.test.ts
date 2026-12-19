@@ -143,7 +143,46 @@ describe('IMAP raw receive resource budget', () => {
   it('skips concurrently deleted UIDs but rejects missing size metadata for an existing UID', async () => {
     connection({ 2: Number.NaN });
     const session = await imapSmtpTransport.imap(config, { password: 'test' } as any, false);
-    await expect(session.fetch([1, 2])).rejects.toMatchObject({ code: 'MAIL_MESSAGE_SIZE_UNKNOWN' });
+    await expect(session.fetch([1, 2])).rejects.toMatchObject({ code: 'MAIL_MESSAGE_SIZE_UNKNOWN', missingSize: true, uid: 2 });
+  });
+  it('marks incomplete IMAP size metadata as missingSize: false so service does not skip healthy mail', async () => {
+    const imap = {
+      fetch() {
+        const f = new EventEmitter();
+        queueMicrotask(() => {
+          f.emit('message', new EventEmitter());
+          f.emit('end');
+        });
+        return f;
+      },
+    };
+    connect.mockResolvedValue({ imap });
+    const session = await imapSmtpTransport.imap(config, { password: 'test' } as any, false);
+    await expect(session.fetch([1])).rejects.toMatchObject({ code: 'MAIL_MESSAGE_SIZE_UNKNOWN', missingSize: false });
+  });
+  it('emits an empty_body omitted placeholder only when expectedSize === 0, and rejects unexpected empty bodies when expectedSize > 0', async () => {
+    const f0 = connection({ 1: 0, 2: 0 }, 0);
+    const session0 = await imapSmtpTransport.imap(config, { password: 'test' } as any, false);
+    const rows = await session0.fetch([1, 2]);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({
+      uid: 1,
+      raw: Buffer.alloc(0),
+      size: 0,
+      omittedReason: 'empty_body',
+      omitted: expect.stringContaining('未返回邮件正文'),
+    });
+    expect(rows[1]).toMatchObject({ uid: 2, size: 0, omittedReason: 'empty_body' });
+    expect(f0.calls).toHaveLength(2);
+
+    const fPos = connection({ 1: 120 }, 0);
+    const sessionPos = await imapSmtpTransport.imap(config, { password: 'test' } as any, false);
+    await expect(sessionPos.fetch([1])).rejects.toMatchObject({
+      code: 'MAIL_EMPTY_BODY_UNEXPECTED',
+      uid: 1,
+      expectedSize: 120,
+    });
+    expect(fPos.destroy).toHaveBeenCalledOnce();
   });
   it('force-closes a cancelled connection instead of waiting for protocol logout', async () => {
     const f = connection({});
