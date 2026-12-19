@@ -224,3 +224,37 @@ it('W58 P0-5 & Dim-3 P1: maps device/network voice errors to clear Chinese and k
   expect(socket.close).not.toHaveBeenCalled();
   expect(tracks[0].stop).not.toHaveBeenCalled();
 });
+
+it('W75-Fix-A: clears provider conversationId when explicitly set to undefined without bleeding the prior conversation', async () => {
+  let setConv!: (id: string | undefined) => void;
+  function AssistantChild({ conversationId }: { conversationId?: string }) {
+    const voice = useSharedPersonalAgentVoice('u1:ws1:true', 'ws1', () => {}, conversationId);
+    return <button type="button" onClick={() => void voice.start()}>start shared</button>;
+  }
+  function Shell() {
+    const [conversationId, setConversationId] = React.useState<string | undefined>('conv-1');
+    setConv = setConversationId;
+    return (
+      <PersonalAgentVoiceProvider scope="u1:ws1:true" workspaceId="ws1">
+        <AssistantChild conversationId={conversationId} />
+      </PersonalAgentVoiceProvider>
+    );
+  }
+  await act(async () => { root.render(<Shell />); });
+  await click('start shared');
+  const firstSocket = Socket.instances[0];
+  act(() => firstSocket.event({ type: 'ready' }));
+  await flush();
+
+  // Transition mounted consumer to undefined -> clears provider conversationId and closes previous socket
+  await act(async () => { setConv(undefined); });
+  await flush();
+  expect(firstSocket.close).toHaveBeenCalled();
+  expect(tracks[0].stop).toHaveBeenCalledTimes(1);
+
+  await click('start shared');
+  const posts = seam.api.mock.calls.filter(([, init]) => init?.method === 'POST').map(([, init]) => JSON.parse(init.body));
+  expect(posts).toHaveLength(2);
+  expect(posts[0]).toMatchObject({ conversationId: 'conv-1' });
+  expect(posts[1]).not.toHaveProperty('conversationId');
+});

@@ -1,4 +1,5 @@
 import {mistActivityTitle} from './activityLabels';
+import {isRecognizedMistInvoice,mistMoneyMinor} from '../../../../server/src/shared/mistWorkspacePure';
 import type {MistNotification,MistState,MistTarget} from '../../../../server/src/shared/mistWorkspace';
 
 type CanRead=(view:string)=>boolean;
@@ -34,7 +35,7 @@ export function mistDailyDigest(state:MistState|null|undefined,today:string,canR
   if(canRead('shipments'))for(const shipment of state.fulfillment.shipments.filter(s=>s.plannedDate===today&&!['departed','cancelled'].includes(s.state)))items.push({id:'shipment:'+shipment.id,label:'今日计划出运 · '+shipment.code,detail:'以实际出运登记为准',target:{view:'shipments',id:shipment.id}});
   if(canRead('invoices')){
     const groups=new Map<string,{amount:number;count:number}>();
-    for(const invoice of state.invoices.filter(i=>i.open>0)){const group=groups.get(invoice.currency)??{amount:0,count:0};group.amount+=Math.round(invoice.open*100);group.count++;groups.set(invoice.currency,group);}
+    for(const invoice of state.invoices.filter(i=>isRecognizedMistInvoice(i)&&typeof i.open==='number'&&Number.isFinite(i.open)&&i.open>0)){const group=groups.get(invoice.currency)??{amount:0,count:0};group.amount+=mistMoneyMinor(invoice.open);group.count++;groups.set(invoice.currency,group);}
     for(const [currency,group] of groups)items.push({id:'receivable:'+currency,label:'应收待核销 · '+currency,detail:`${(group.amount/100).toFixed(2)} ${currency} · ${group.count} 张发票`,target:{view:'invoices'}});
   }
   return items;

@@ -466,4 +466,81 @@ describe('Wave 23 Track 1: SSE-aware foreground polling and waiting_* load reduc
   expect(fetchSpy).toHaveBeenCalledTimes(1);
   expect(cowork.tasks).toEqual([]);
  });
+
+ it('W75-Fix-A: hides and evicts streamedResult/streamedStatus on permission revocation and blocks late SSE chunks', async () => {
+  const running = {
+   id: 'fg-perm', identityId: 'personal', executor: 'platform', conversationId: 'conv-perm', state: 'running',
+   instructions: '机密任务', result: '', version: 1, createdAt: '2026-12-19T11:00:00.000Z', updatedAt: '2026-12-19T11:00:00.000Z',
+  };
+  let restricted = false;
+  let pushSse: ((chunk: string) => void) | undefined;
+  let resolveNextRead: ((res: { done: boolean; value?: Uint8Array }) => void) | undefined;
+  const sse = {
+   ok: true,
+   status: 200,
+   headers: { get: (k: string) => k.toLowerCase() === 'content-type' ? 'text/event-stream; charset=utf-8' : null },
+   body: {
+    getReader: () => ({
+     cancel: vi.fn().mockResolvedValue(undefined),
+     read: () => new Promise<{ done: boolean; value?: Uint8Array }>(resolve => {
+      resolveNextRead = resolve;
+      pushSse = (chunk: string) => resolve({ done: false, value: encoder.encode(chunk) });
+     }),
+    }),
+   },
+  };
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(sse));
+  api.mockImplementation(async (url: string) => {
+   if (url.includes('/agent-identities')) return { items: [{ id: 'personal', kind: 'personal', state: 'active' }] };
+   if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+   if (url.endsWith('/agent-tasks')) return { items: [running], nextCursor: null };
+   if (url.endsWith('/agent-tasks/fg-perm')) return { item: { ...running, result: '', updatedAt: '2026-12-19T11:01:00.000Z' } };
+   if (url.includes('/personal-agent/task-access')) return { restrictedIds: restricted ? ['fg-perm'] : [] };
+   throw new Error('unexpected url: ' + url);
+  });
+
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root!.render(React.createElement(Probe, { conversationId: 'conv-perm' })));
+
+  // Receive status and delta while authorized
+  await act(async () => { pushSse?.('event: status\ndata: {"label":"机密阶段"}\n\n'); });
+  expect(cowork.tasks.find(t => t.id === 'fg-perm')?.streamingStatus).toBe('机密阶段');
+  await act(async () => { pushSse?.('event: delta\ndata: {"chunk":"机密草稿"}\n\n'); });
+  expect(cowork.tasks.find(t => t.id === 'fg-perm')?.streamingResult).toBe('机密草稿');
+
+  // Revoke permission via task-access poll
+  restricted = true;
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  const masked = cowork.tasks.find(t => t.id === 'fg-perm');
+  expect(masked?.contentRestricted).toBe(true);
+  expect(masked?.streamingResult).toBeUndefined();
+  expect(masked?.streamingStatus).toBeUndefined();
+
+  // Late SSE status/delta after revocation must not surface
+  await act(async () => { pushSse?.('event: status\ndata: {"label":"迟到阶段"}\n\n'); });
+  await act(async () => { pushSse?.('event: delta\ndata: {"chunk":"迟到机密正文"}\n\n'); });
+  expect(cowork.tasks.find(t => t.id === 'fg-perm')?.streamingResult).toBeUndefined();
+  expect(cowork.tasks.find(t => t.id === 'fg-perm')?.streamingStatus).toBeUndefined();
+
+  // Even after access is restored with empty result, prior streamed buffers stay evicted
+  restricted = false;
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  const restored = cowork.tasks.find(t => t.id === 'fg-perm');
+  expect(restored?.contentRestricted).toBeUndefined();
+  expect(restored?.streamingResult).toBeUndefined();
+  expect(restored?.streamingStatus).toBeUndefined();
+
+  // Also ensure direct contentRestricted update via applyTaskUpdate suppresses any cached stream overlay
+  await act(async () => { pushSse?.('event: delta\ndata: {"chunk":"新草稿"}\n\n'); });
+  expect(cowork.tasks.find(t => t.id === 'fg-perm')?.streamingResult).toBe('新草稿');
+  await act(async () => {
+   cowork.applyTaskUpdate({ ...running, contentRestricted: true, updatedAt: '2026-12-19T11:02:00.000Z' });
+  });
+  const directMasked = cowork.tasks.find(t => t.id === 'fg-perm');
+  expect(directMasked?.contentRestricted).toBe(true);
+  expect(directMasked?.streamingResult).toBeUndefined();
+  await act(async () => { resolveNextRead?.({ done: true }); });
+ });
 });
