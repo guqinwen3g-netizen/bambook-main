@@ -1,0 +1,317 @@
+{
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 55,
+        "y": 621,
+        "width": 64,
+        "height": 20
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 280,
+        "y": 187,
+        "width": 553,
+        "height": 128
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 393,
+        "y": 333,
+        "width": 83,
+        "height": 42
+      }
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 290,
+        "y": 611,
+        "width": 1098,
+        "height": 69
+      }
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 1078,
+        "y": 762,
+        "width": 300,
+        "height": 40
+      }
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 300,
+        "y": 762,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 300,
+        "y": 762,
+        "width": 174,
+        "height": 40
+      }
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 302,
+        "y": 320,
+        "width": 361,
+        "height": 42
+      },
+      "value": "不通过"
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 689,
+        "y": 321,
+        "width": 337,
+        "height": 40
+      },
+      "value": "QC-F-2612-R1"
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 314,
+        "y": 480,
+        "width": 712,
+        "height": 81
+      },
+      "value": "抽检 100 码检出多处纬斜与跳纱，四分制折算 44.69 分/100 平方码，超出允收线 40 分，判定不通过并阻断生产，须返工修织后复验。"
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 314,
+        "y": 693,
+        "width": 337,
+        "height": 40
+      },
+      "value": "58"
+    },
+    {
+      "image": "12.webp",
+      "target": {
+        "x": 314,
+        "y": 693,
+        "width": 337,
+        "height": 40
+      },
+      "value": "R-01"
+    },
+    {
+      "image": "13.webp",
+      "target": {
+        "x": 314,
+        "y": 693,
+        "width": 337,
+        "height": 40
+      },
+      "value": "100"
+    },
+    {
+      "image": "14.webp",
+      "target": {
+        "x": 689,
+        "y": 693,
+        "width": 337,
+        "height": 40
+      },
+      "value": "72"
+    },
+    {
+      "image": "15.webp",
+      "target": {
+        "x": 1312,
+        "y": 836,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "16.webp",
+      "target": {
+        "x": 872,
+        "y": 551,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "17.webp",
+      "target": {
+        "x": 300,
+        "y": 762,
+        "width": 113,
+        "height": 40
+      }
+    },
+    {
+      "image": "18.webp",
+      "target": {
+        "x": 434,
+        "y": 434,
+        "width": 572,
+        "height": 81
+      },
+      "value": "已通知华盛毛纺将 R-01 所在超分卷隔离并安排返工修织，完成后通知我方 QC 重新验布复检。"
+    },
+    {
+      "image": "19.webp",
+      "target": {
+        "x": 959,
+        "y": 665,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "20.webp",
+      "target": {
+        "x": 300,
+        "y": 762,
+        "width": 174,
+        "height": 40
+      }
+    },
+    {
+      "image": "21.webp",
+      "target": {
+        "x": 302,
+        "y": 320,
+        "width": 361,
+        "height": 42
+      },
+      "value": "通过"
+    },
+    {
+      "image": "22.webp",
+      "target": {
+        "x": 689,
+        "y": 321,
+        "width": 337,
+        "height": 40
+      },
+      "value": "QC-F-2612-R2"
+    },
+    {
+      "image": "23.webp",
+      "target": {
+        "x": 314,
+        "y": 480,
+        "width": 712,
+        "height": 81
+      },
+      "value": "返工修织后复验 120 码，纬斜与跳纱已消除，四分制折算 4.14 分/100 平方码，低于允收线 40 分，准予业务确认恢复生产。"
+    },
+    {
+      "image": "24.webp",
+      "target": {
+        "x": 314,
+        "y": 693,
+        "width": 337,
+        "height": 40
+      },
+      "value": "58"
+    },
+    {
+      "image": "25.webp",
+      "target": {
+        "x": 314,
+        "y": 693,
+        "width": 337,
+        "height": 40
+      },
+      "value": "R-01R"
+    },
+    {
+      "image": "26.webp",
+      "target": {
+        "x": 314,
+        "y": 693,
+        "width": 337,
+        "height": 40
+      },
+      "value": "120"
+    },
+    {
+      "image": "27.webp",
+      "target": {
+        "x": 689,
+        "y": 693,
+        "width": 337,
+        "height": 40
+      },
+      "value": "8"
+    },
+    {
+      "image": "28.webp",
+      "target": {
+        "x": 1312,
+        "y": 836,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "29.webp",
+      "target": {
+        "x": 872,
+        "y": 533,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "30.webp",
+      "target": {
+        "x": 300,
+        "y": 762,
+        "width": 113,
+        "height": 40
+      }
+    },
+    {
+      "image": "31.webp",
+      "target": {
+        "x": 374,
+        "y": 400,
+        "width": 692,
+        "height": 101
+      },
+      "value": "已核对复验报告 QC-F-2612-R2（4.14 分/100 平方码，允收），返工问题已闭环，同意恢复并继续生产。"
+    },
+    {
+      "image": "32.webp",
+      "target": {
+        "x": 965,
+        "y": 531,
+        "width": 113,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "1ff0b563af98a36d982f6986c158d1d990938fce",
+    "capturedAt": "2026-12-19T19:04:35.081Z"
+  }
+}

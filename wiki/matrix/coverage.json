@@ -1924,8 +1924,10 @@
         "fulfillment.qc.continue"
       ],
       "impl": "walked",
-      "lessons": [],
-      "note": "2026-11-04 本机走查：面料生产 QC 四分制 NOK → 整改 → 复验通过 → 业务确认继续（成衣分支缺生产尺码时已改为提交前阻断）"
+      "lessons": [
+        "tutorial-qc-nok"
+      ],
+      "note": "独立承接 tutorial-qc-nok 课程：面料生产 QC 四分制 NOK（44.69 拒收 · 质量阻断）→ 业务登记返工处置 → 复验通过（4.14 允收 · 待业务恢复）→ 业务确认继续生产（成衣分支缺生产尺码时已改为提交前阻断）"
     },
     {
       "id": "fabric-allocate",

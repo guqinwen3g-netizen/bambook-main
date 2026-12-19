@@ -69,6 +69,7 @@ describe('manual-embeds declarative mapping & handoff topology', () => {
       'tutorial-pps-report',
       'tutorial-qc-patrol-workbench',
       'tutorial-qc-bulk-final-inspection',
+      'tutorial-qc-nok',
     ]);
     expect(ROLE_VISUAL_CONFIG.logistics.lessons).toEqual([
       'tutorial-logistics-shipment-accept-pack',
