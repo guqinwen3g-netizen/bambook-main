@@ -1050,23 +1050,32 @@ describe('Wave 1 supply chain & QC hardening',()=>{
   expect(narrowed[0]).toMatchObject({id:`procurement:${g2}`,entityId:g2,status:'pending'});
  });
 
- it('rejects invalid calendar dates and pre-2000 instants while keeping valid formats accepted',()=>{
+ it('rejects invalid calendar dates, non-whitelisted formats, non-strings and pre-2000-Shanghai instants while normalizing valid formats',()=>{
   const f=setup(),id=purchase(f);
   f.run({type:'fulfillment.procurement.submit',payload:{id}});
   f.run({type:'fulfillment.procurement.decide',payload:{id,decision:'approved',note:'已核对'}},{...f.ctx,actorId:'reviewer',actorName:'批准人'});
-  for(const badAt of ['2026-02-31','2026-02-31T10:00:00Z','1999-12-31T00:00:00Z','0001-01-01']){
+  for(const badAt of ['2026-02-31','2026-02-31T10:00:00Z','2026-2-31','2026/02/31','+002026-02-31','2026-10-12 10:00:00 GMT+9900','2026-10-12T24:00:00Z','2026-10-12T00:00:00+23:59','2026',' 2026-2-31','1999-12-31T15:59:59Z','1999-12-30','0001-01-01']){
    expect(()=>f.run({type:'fulfillment.procurement.send',payload:{id,at:badAt,evidence:'边界测试',fileIds:[]}}),badAt).toThrow('实际线下发出时间格式无效');
   }
+  for(const nonString of [null,undefined,12345,{}]){
+   expect(()=>f.run({type:'fulfillment.procurement.send',payload:{id,at:nonString as any,evidence:'非字符串测试',fileIds:[]}}),String(nonString)).toThrow('实际线下发出时间未填写或格式无效');
+  }
+  expect(()=>f.run({type:'fulfillment.procurement.send',payload:{id,at:'a'.repeat(41),evidence:'超长测试',fileIds:[]}})).toThrow('不能超过 40 字');
   expect(()=>f.run({type:'fulfillment.procurement.send',payload:{id,at:'2026-10-13T10:02:00Z',evidence:'未来时间',fileIds:[]}})).toThrow('必须是已发生的实际时间');
-  // Valid plain date YYYY-MM-DD, space timestamp, and ISO timestamp all remain accepted
-  const p2=purchase(f),p3=purchase(f);
-  for(const [pid,validAt] of [[id,'2026-10-12'],[p2,'2026-10-12 08:30:00Z'],[p3,'2026-10-13T09:00:00Z']] as const){
+  // Valid plain date YYYY-MM-DD, space timestamp, Shanghai 2000-01-01 lower bound, and ISO timestamp normalize cleanly
+  const p2=purchase(f),p3=purchase(f),p4=purchase(f);
+  for(const [pid,validAt,expected] of [
+   [id,'2026-10-12','2026-10-12T00:00:00.000Z'],
+   [p2,'2026-10-12 08:30:00Z','2026-10-12T08:30:00.000Z'],
+   [p3,'2000-01-01T00:00:00+08:00','1999-12-31T16:00:00.000Z'],
+   [p4,'2026-10-13T09:00:00Z','2026-10-13T09:00:00.000Z'],
+  ] as const){
    if(pid!==id){
     f.run({type:'fulfillment.procurement.submit',payload:{id:pid}});
     f.run({type:'fulfillment.procurement.decide',payload:{id:pid,decision:'approved',note:'已核对'}},{...f.ctx,actorId:'reviewer',actorName:'批准人'});
    }
    f.run({type:'fulfillment.procurement.send',payload:{id:pid,at:validAt,evidence:'合法格式发出',fileIds:[]}});
-   expect(f.root.fulfillment.purchases.find(p=>p.id===pid)?.offlineSend?.at).toBeTruthy();
+   expect(f.root.fulfillment.purchases.find(p=>p.id===pid)?.offlineSend?.at).toBe(expected);
   }
  });
 });
