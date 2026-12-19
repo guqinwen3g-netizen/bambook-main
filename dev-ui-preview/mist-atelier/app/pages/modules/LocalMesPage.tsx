@@ -81,7 +81,7 @@ export function LocalMesPage() {
   ];
   const empty = error ? <EmptyState icon={History} title={uiText('加工记录暂不可读')} description={uiText('请稍后重新读取')} /> : inDomain.length
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的加工记录")} action={<Button onClick={() => { setQuery(''); setSupplier('all'); setYear('all'); setStage('all'); }}>{uiText("清除筛选")}</Button>} />
-    : <EmptyState icon={History} title={uiText("暂无加工记录")} action={<Button onClick={() => go('procurement')}>{uiText("前往采购管理")}</Button>} />;
+    : <EmptyState icon={History} title={uiText("暂无加工记录")} action={session.canAccessView(View.Procurement) ? <Button onClick={() => go('procurement')}>{uiText("前往采购管理")}</Button> : undefined} />;
   const detail = selected && state ? <LocalMesDetail purchase={selected} state={state} orderCode={orderCode} go={go} />
     : <EmptyState icon={History} title={uiText("加工记录详情")} description={uiText(loading ? '正在读取加工记录' : '从列表选择一份加工合同，查看实际交付与来源')} compact />;
   return <MistPage width="wide">
@@ -138,7 +138,7 @@ function LocalMesDetail({ purchase: p, state, orderCode, go }: { purchase: Fulfi
       ]} /> : <span className="mist-note">{uiText("还没有登记实际交付。")}</span>}
     </DetailBlock>
     <div className="mist-row mist-module-actions" style={{ flexWrap: 'wrap' }}>
-      <Button onClick={() => go('procurement', p.id)}>{uiText("打开加工合同")}</Button>
+      {session.canAccessView(View.Procurement) && <Button onClick={() => go('procurement', p.id)}>{uiText("打开加工合同")}</Button>}
       {session.canAccessView(View.Orders) && state.orders.some(order=>order.id===p.orderId) && <Button onClick={() => go('orders/detail', p.orderId, { orderLineId: p.lineId, productionId: production?.id })}>{uiText("返回来源条目")}</Button>}
       {session.canAccessView(View.ProductionBoard) && production && <Button onClick={() => go('production-board', undefined, { productionId: production.id })}>{uiText("查看生产跟单")}</Button>}
     </div>

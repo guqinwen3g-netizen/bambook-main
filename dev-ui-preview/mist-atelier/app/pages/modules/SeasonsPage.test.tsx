@@ -224,4 +224,28 @@ describe('季节性与趋势', () => {
       window.matchMedia = originalMatchMedia;
     }
   });
+
+  it('W95 NICE/S10: avoids NaN day counts for invalid dates and translates season timing and trend types in en-US', async () => {
+    state.market.seasons.push({
+      id: 'bad-detail', code: 'SS98', name: 'Bad Detail', startDate: 'invalid', endDate: 'invalid',
+      status: 'Active', milestones: [{ label: '样衣', date: 'invalid' }], note: '', fileIds: [], createdAt: '', updatedAt: '',
+    } as any);
+    await mount('bad-detail', undefined, 'full');
+    expect(host.textContent).not.toContain('NaN');
+
+    await act(async () => root!.unmount()); host.remove();
+    await act(async () => { setInterfaceLanguage('en-US'); await ensureEnglishCatalogue(); });
+    try {
+      await mount(season('AW27').id, undefined, 'full');
+      expect(host.textContent).toContain('days left');
+      expect(host.textContent).not.toContain('还剩 ');
+      await act(async () => root!.unmount()); host.remove();
+      const trend = state.market.trends.find(t => t.type === 'fabric')!;
+      await mount(trend.id, 'trends', 'full');
+      expect(host.textContent).toContain('Fabric');
+      expect(host.textContent).not.toContain('面料 ·');
+    } finally {
+      act(() => { setInterfaceLanguage('zh-CN'); });
+    }
+  });
 });

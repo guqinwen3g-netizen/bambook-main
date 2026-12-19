@@ -24,7 +24,7 @@ const SEASON_STATUS: Record<MarketSeason['status'], { label: string; tone: Tone 
 const SHOW_STATUS: Record<MarketShow['status'], { label: string; tone: Tone }> = { Planned: { label: '计划中', tone: 'neutral' }, Ongoing: { label: '展会中', tone: 'accent' }, Completed: { label: '已结束', tone: 'ok' }, Cancelled: { label: '已取消', tone: 'neutral' } };
 const LEAD_STATUS: Record<MarketLead['status'], { label: string; tone: Tone }> = { New: { label: '新线索', tone: 'accent' }, Contacted: { label: '已联系', tone: 'neutral' }, Qualified: { label: '已确认需求', tone: 'neutral' }, Following: { label: '跟进中', tone: 'neutral' }, Converted: { label: '已转 CRM', tone: 'ok' }, Lost: { label: '已流失', tone: 'neutral' } };
 const TREND_TYPE: Record<MarketTrend['type'], string> = { fabric: '面料', color: '颜色', craft: '工艺', composition: '成分' };
-const daysBetween = (from: string, to: string) => Math.round((Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / 86400000);
+const daysBetween = (from: string, to: string): number | null => { const a = Date.parse(from + 'T00:00:00Z'), b = Date.parse(to + 'T00:00:00Z'); return Number.isFinite(a) && Number.isFinite(b) ? Math.round((b - a) / 86400000) : null; };
 const dayNum = (d: string) => Date.parse(d + 'T00:00:00Z');
 
 /** 本季实时业务（按季节编码匹配）：订单按币种分别合计、开发、数字档案、未关闭报价、趋势与展会。 */
@@ -60,7 +60,7 @@ export function SeasonTimeline({ seasons, day, selected, onPick }: { seasons: Ma
     {rows.map(s => <button key={s.id} type="button" className="mist-season-row" aria-pressed={s.id === selected} onClick={() => onPick(s)}>
       <span className="mist-season-label"><Mono>{s.code}</Mono><small className="mist-muted">{uiText(SEASON_STATUS[s.status].label)}</small></span>
       <span className="mist-season-track"><span className="mist-season-bar" data-status={s.status} style={{ left: pos(s.startDate), width: `calc(${pos(s.endDate)} - ${pos(s.startDate)})` }} />
-        {s.milestones.filter(m => Number.isFinite(dayNum(m.date))).map(m => <span key={m.label + m.date} className="mist-season-dot" data-done={m.date < day || undefined} style={{ left: pos(m.date) }} title={uiText(`${m.label} · ${m.date}`)} />)}
+        {s.milestones.filter(m => Number.isFinite(dayNum(m.date))).map(m => <span key={m.label + m.date} className="mist-season-dot" data-done={m.date < day || undefined} style={{ left: pos(m.date) }} title={`${uiText(m.label)} · ${m.date}`} />)}
         <i className="mist-season-today" style={{ left: pos(day) }} /></span>
     </button>)}
   </div></Card>;
@@ -156,13 +156,13 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
   const selSeason = tab === 'seasons' ? seasons.find(s => s.id === picked) : undefined, selTrend = tab === 'trends' ? trends.find(t => t.id === picked) : undefined, selShow = tab === 'shows' ? shows.find(s => s.id === picked) : undefined;
   const seasonCols: Column<MarketSeason>[] = [
     { key: 'code', header: '季节', width: 'minmax(150px,1fr)', render: s => <ObjectCell name={<><Mono>{s.code}</Mono> {s.name}</>} meta={`${s.startDate} — ${s.endDate}`} /> },
-    { key: 'next', header: '下一个里程碑', width: 'minmax(130px,1fr)', hideOnMobile: true, render: s => { const n = [...s.milestones].sort((a, b) => a.date.localeCompare(b.date)).find(x => x.date >= day); return n ? <span className="mist-col" style={{ gap: 2 }}><span>{uiText(n.label)}</span><small className={daysBetween(day, n.date) <= 7 ? 'mist-tone-warn' : 'mist-muted'}>{uiText(daysBetween(day, n.date) === 0 ? '今天' : `${daysBetween(day, n.date)} 天后`)} · {n.date.slice(5)}</small></span> : <span className="mist-muted">—</span>; } },
+    { key: 'next', header: '下一个里程碑', width: 'minmax(130px,1fr)', hideOnMobile: true, render: s => { const n = [...s.milestones].sort((a, b) => a.date.localeCompare(b.date)).find(x => x.date >= day); if (!n) return <span className="mist-muted">—</span>; const delta = daysBetween(day, n.date); return <span className="mist-col" style={{ gap: 2 }}><span>{uiText(n.label)}</span><small className={delta !== null && delta <= 7 ? 'mist-tone-warn' : 'mist-muted'}>{delta === null ? n.date.slice(5) : <>{delta === 0 ? uiText('今天') : ui`${delta} 天后`} · {n.date.slice(5)}</>}</small></span>; } },
     { key: 'biz', header: '订单 / 开发', width: '96px', align: 'right', render: s => { const b = seasonBusiness(state, s); return <span className="mist-num">{b.orders.length} / {b.devs.length}</span>; } },
     { key: 'status', header: '状态', width: '84px', render: s => <Pill tone={SEASON_STATUS[s.status].tone}>{uiText(SEASON_STATUS[s.status].label)}</Pill> },
   ];
   const trendCols: Column<MarketTrend>[] = [
     { key: 'name', header: '趋势', width: 'minmax(170px,1.3fr)', render: t => <ObjectCell name={t.name} meta={t.source} /> },
-    { key: 'type', header: '类别', width: '72px', render: t => <Pill>{TREND_TYPE[t.type]}</Pill> },
+    { key: 'type', header: '类别', width: '72px', render: t => <Pill>{uiText(TREND_TYPE[t.type])}</Pill> },
     { key: 'season', header: '季节', width: '64px', render: t => <Mono>{seasonName(t.seasonId)}</Mono> },
     { key: 'links', header: '档案 / 客户', width: '96px', align: 'right', render: t => <span className="mist-num">{t.productIds.length} / {trendCustomers(state, t).length}</span> },
   ];
@@ -186,7 +186,7 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
     const b = seasonBusiness(state, selSeason), next = [...selSeason.milestones].sort((a, b) => a.date.localeCompare(b.date)).find(x => x.date >= day);
     return <PreviewSummary openLabel="打开季节详情" onOpen={() => full.open(selSeason.id)} data={{ code: selSeason.code, status: <Pill tone={SEASON_STATUS[selSeason.status].tone}>{uiText(SEASON_STATUS[selSeason.status].label)}</Pill>, title: selSeason.name, description: `${selSeason.startDate} — ${selSeason.endDate}`,
       facts: [{ label: '订单', value: ui`${b.orders.length} 单` }, { label: '开发', value: ui`${b.devs.length} 个` }, { label: '里程碑', value: ui`${selSeason.milestones.length} 个` }, { label: '下一个里程碑', value: next ? `${uiText(next.label)} · ${next.date.slice(5)}` : uiText('无') }] }} />;
-  })() : selTrend ? <PreviewSummary openLabel="打开趋势详情" onOpen={() => full.open(selTrend.id)} data={{ code: seasonName(selTrend.seasonId), status: <Pill>{TREND_TYPE[selTrend.type]}</Pill>, title: selTrend.name, description: selTrend.source,
+  })() : selTrend ? <PreviewSummary openLabel="打开趋势详情" onOpen={() => full.open(selTrend.id)} data={{ code: seasonName(selTrend.seasonId), status: <Pill>{uiText(TREND_TYPE[selTrend.type])}</Pill>, title: selTrend.name, description: selTrend.source,
       facts: [{ label: '关联面料档案', value: ui`${selTrend.productIds.length} 个` }, { label: '关联客户', value: ui`${trendCustomers(state, selTrend).length} 个` }] }} />
     : selShow ? (() => { const ls = showLeads(selShow); return <PreviewSummary openLabel="打开展会与线索" onOpen={() => full.open(selShow.id)} data={{ code: seasonName(selShow.seasonId), status: <Pill tone={SHOW_STATUS[selShow.status].tone}>{uiText(SHOW_STATUS[selShow.status].label)}</Pill>, title: selShow.name, description: `${selShow.location}${selShow.booth ? ' · ' + selShow.booth : ''}`,
       facts: [{ label: '日期', value: `${selShow.startDate} — ${selShow.endDate}` }, { label: '费用', value: `${selShow.currency} ${selShow.cost}` }, { label: '线索', value: ui`${ls.length} 条` }, { label: '已转入 CRM', value: ui`${ls.filter(l => l.status === 'Converted').length} 条` }] }} />; })() : null;
@@ -211,17 +211,18 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
 
 function SeasonDetail({ s, state, day, can, canReviewReports, canReadOrders, locked, onEdit, onReview, onOpen, onTab, attachments, history }: { s: MarketSeason; state: MistState | null; day: string; can: boolean; canReviewReports: boolean; canReadOrders: boolean; locked: boolean; onEdit: () => void; onReview: () => void; onOpen: (view: string, id?: string, extra?: Record<string, string | undefined>) => void; onTab: (t: Tab, id: string) => void; attachments: React.ReactNode; history: React.ReactNode }) {
   const b = seasonBusiness(state, s), left = daysBetween(day, s.endDate), toStart = daysBetween(day, s.startDate);
+  const seasonTiming = toStart !== null && toStart > 0 ? ui`${toStart} 天后开始` : left !== null && left >= 0 ? ui`还剩 ${left} 天` : left !== null ? ui`已结束 ${-left} 天` : null;
   const writeReason = !can ? '没有季节写权限' : false;
   const reviewReason = !can ? '没有季节写权限' : !canReviewReports ? '需要报表管理权限' : !canReadOrders ? '需要订单查看权限' : false;
   return <DetailBody data-season-detail={s.id} heading={<div><span className="mist-mono mist-muted">{s.code}</span><div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{s.name}</div></div>}>
-    <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={SEASON_STATUS[s.status].tone}>{uiText(SEASON_STATUS[s.status].label)}</Pill><Pill>{uiText(toStart > 0 ? `${toStart} 天后开始` : left >= 0 ? `还剩 ${left} 天` : `已结束 ${-left} 天`)}</Pill></div>
-    {s.status === 'Active' && left < 0 && <Banner tone="warn" title={uiText("季节已过结束日")}>{uiText("状态仍为进行中；确认收尾后改为已结束，并生成季末回顾。")}</Banner>}
+    <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={SEASON_STATUS[s.status].tone}>{uiText(SEASON_STATUS[s.status].label)}</Pill>{seasonTiming && <Pill>{seasonTiming}</Pill>}</div>
+    {s.status === 'Active' && left !== null && left < 0 && <Banner tone="warn" title={uiText("季节已过结束日")}>{uiText("状态仍为进行中；确认收尾后改为已结束，并生成季末回顾。")}</Banner>}
     <ActionBar busy={locked} actions={[{ label: '编辑季节', icon: Pencil, onClick: onEdit, reason: writeReason }, { label: s.review ? '更新回顾' : '生成回顾', icon: RefreshCw, onClick: onReview, reason: reviewReason, primary: s.status === 'Closed' && !s.review }]} />
     <Facts items={[{ label: '期间', value: `${s.startDate} — ${s.endDate}` }, { label: '订单（进行中 + 已完成）', value: <span className="mist-num">{b.orders.length}{uiText(" 单")}</span> },
-      { label: '订单金额（原币）', value: <span className="mist-num">{uiText(b.amounts.length ? b.amounts.map(([c, v]) => `${c} ${v.toLocaleString('en-US', { minimumFractionDigits: 2 })}`).join(' · ') : '—')}</span> },
+      { label: '订单金额（原币）', value: <span className="mist-num">{b.amounts.length ? b.amounts.map(([c, v]) => `${c} ${v.toLocaleString('en-US', { minimumFractionDigits: 2 })}`).join(' · ') : '—'}</span> },
       { label: '开发 / 数字档案', value: <span className="mist-num">{b.devs.length} / {b.products.length}</span> }, { label: '未关闭报价', value: <span className="mist-num">{b.quotations.length}</span> }, { label: '趋势 / 展会', value: <span className="mist-num">{b.trends.length} / {b.shows.length}</span> }]} />
     {s.note && <p className="mist-sub">{s.note}</p>}
-    <DetailBlock title={uiText("里程碑")}>{s.milestones.length ? <Checklist items={[...s.milestones].sort((a, c) => a.date.localeCompare(c.date)).map(x => ({ label: x.label, done: x.date < day, note: x.date < day ? x.date : `${x.date} · ${daysBetween(day, x.date) === 0 ? '今天' : daysBetween(day, x.date) + ' 天后'}` }))} /> : <span className="mist-muted">{uiText("未设里程碑。")}</span>}</DetailBlock>
+    <DetailBlock title={uiText("里程碑")}>{s.milestones.length ? <Checklist items={[...s.milestones].sort((a, c) => a.date.localeCompare(c.date)).map(x => { const delta = daysBetween(day, x.date); return { label: x.label, done: x.date < day, note: x.date < day || delta === null ? x.date : `${x.date} · ${delta === 0 ? uiText('今天') : ui`${delta} 天后`}` }; })} /> : <span className="mist-muted">{uiText("未设里程碑。")}</span>}</DetailBlock>
     {!!(b.orders.length || b.quotations.length) && <DetailBlock title={uiText("本季业务")}>
       <div className="mist-col" style={{ gap: 0 }} data-season-business>
         {b.orders.slice(0, 6).map(o => <div key={o.id} className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0' }}><Pill tone="accent">{uiText("订单")}</Pill><Mono>{o.code}</Mono><span style={{ flex: '1 1 8em', minWidth: 0 }} className="mist-muted">{o.customer} · {o.state}</span><Button variant="quiet" onClick={() => onOpen('orders/detail', o.id)}>{uiText("打开")}</Button></div>)}
@@ -241,7 +242,7 @@ function SeasonDetail({ s, state, day, can, canReviewReports, canReadOrders, loc
 function TrendDetail({ t, state, season, can, locked, onEdit, onOpen, attachments, history }: { t: MarketTrend; state: MistState | null; season: string; can: boolean; locked: boolean; onEdit: () => void; onOpen: (view: string, id?: string, extra?: Record<string, string | undefined>) => void; attachments: React.ReactNode; history: React.ReactNode }) {
   const products = t.productIds.map(id => state?.market.products.find(p => p.id === id)).filter(Boolean) as NonNullable<MistState['market']['products'][number]>[];
   const customers = trendCustomers(state, t);
-  return <DetailBody data-trend-detail={t.id} heading={<div><span className="mist-muted">{TREND_TYPE[t.type]} · {season}</span><div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{t.name}</div></div>}>
+  return <DetailBody data-trend-detail={t.id} heading={<div><span className="mist-muted">{uiText(TREND_TYPE[t.type])} · {season}</span><div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{t.name}</div></div>}>
     <ActionBar busy={locked} actions={[{ label: '编辑趋势', icon: Pencil, onClick: onEdit, reason: !can ? '没有季节写权限' : false }]} />
     <Facts items={[{ label: '来源依据', value: t.source }, { label: '季节', value: season }]} />
     {t.note && <p className="mist-sub">{t.note}</p>}
@@ -262,10 +263,10 @@ function ShowDetail({ x, leads, day, season, can, canCrm, canMarketing, locked, 
     <Facts items={[{ label: '日期', value: `${x.startDate} — ${x.endDate}` }, { label: '展位', value: x.booth || '—' }, { label: '参与人', value: x.attendees || '—' }, { label: '费用', value: <span className="mist-num">{x.currency} {x.cost}</span> }, { label: '线索 / 已转 CRM', value: <span className="mist-num">{leads.length} / {converted}</span> }, { label: '转化率', value: leads.length ? `${Math.round(converted / leads.length * 100)}%` : '—' }]} />
     {x.note && <p className="mist-sub">{x.note}</p>}
     <DetailBlock title={ui`展会线索 · ${leads.length}`}>
-      {leads.length ? <div className="mist-col" style={{ gap: 0 }} role="list" aria-label={uiText("展会线索")} data-show-leads>{[...leads].sort((a, b) => order[a.status] - order[b.status] || (a.followUpDate || '9').localeCompare(b.followUpDate || '9')).map(l => { const late = l.status !== 'Converted' && l.status !== 'Lost' && l.followUpDate && l.followUpDate < day; const open = l.status !== 'Converted' && l.status !== 'Lost'; return <div key={l.id} role="listitem" className="mist-col mist-quote-line" style={{ gap: 4, padding: '10px 0' }}>
+      {leads.length ? <div className="mist-col" style={{ gap: 0 }} role="list" aria-label={uiText("展会线索")} data-show-leads>{[...leads].sort((a, b) => order[a.status] - order[b.status] || (a.followUpDate || '9').localeCompare(b.followUpDate || '9')).map(l => { const late = l.status !== 'Converted' && l.status !== 'Lost' && l.followUpDate && l.followUpDate < day; const overdueDays = late ? daysBetween(l.followUpDate, day) : null; const open = l.status !== 'Converted' && l.status !== 'Lost'; return <div key={l.id} role="listitem" className="mist-col mist-quote-line" style={{ gap: 4, padding: '10px 0' }}>
         <div className="mist-row" style={{ gap: 8 }}><strong>{l.name}</strong><span className="mist-muted">{l.company}</span><span className="mist-spacer" /><Pill tone={LEAD_STATUS[l.status].tone}>{uiText(LEAD_STATUS[l.status].label)}</Pill></div>
-        <small className="mist-muted">{l.demand}{uiText(" · 预计 ")}<span className="mist-num">{l.currency} {l.estimatedValue}</span>{uiText(l.email ? ' · ' + l.email : '')}</small>
-        {open && <small className={late ? 'mist-tone-warn' : 'mist-muted'}>{uiText(l.followUpDate ? `下次跟进 ${l.followUpDate}${late ? `（逾期 ${daysBetween(l.followUpDate, day)} 天）` : ''}` : '未计划跟进')}</small>}
+        <small className="mist-muted">{l.demand}{uiText(" · 预计 ")}<span className="mist-num">{l.currency} {l.estimatedValue}</span>{l.email ? ' · ' + l.email : ''}</small>
+        {open && <small className={late ? 'mist-tone-warn' : 'mist-muted'}>{l.followUpDate ? <>{ui`下次跟进 ${l.followUpDate}`}{overdueDays !== null && overdueDays > 0 ? ui`（逾期 ${overdueDays} 天）` : ''}</> : uiText('未计划跟进')}</small>}
         <div className="mist-row" style={{ gap: 4, flexWrap: 'wrap' }}>
           {open && <Button variant="secondary" icon={UserCheck} disabled={locked || !!convertReason} title={uiText(convertReason || undefined)} data-ai-guide="seasons.convert-lead" data-ai-guide-label={uiText("转入 CRM")} onClick={() => onConvert(l)}>{uiText("转入 CRM")}</Button>}
           {open && can && <Button variant="quiet" icon={Flag} disabled={locked} onClick={() => onProgress(l, 'Following')}>{uiText("记录跟进")}</Button>}

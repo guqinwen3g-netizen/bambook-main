@@ -61,7 +61,11 @@ export function CalendarPage() {
   const [selected,setSelected]=React.useState(()=>dayKey(businessNow()));
   const [mode,setMode]=React.useState<'week'|'month'>('week'),[mineOnly,setMineOnly]=React.useState(false),[personal,setPersonal]=React.useState(false);
   const me=session.user?.id||'';
+  const userAdjustedRef=React.useRef(false);
+  const clockAt=state?.settings.businessClock?.at;
+  const prevClockAtRef=React.useRef<string|undefined>(clockAt);
   React.useEffect(()=>{
+    userAdjustedRef.current=false;
     const position=route.sourcePosition;
     if(position?.view==='calendar'&&position.scope===scopeKey){
       setSelected(position.date);setMode(position.mode);setMineOnly(position.mineOnly);
@@ -69,7 +73,16 @@ export function CalendarPage() {
       setSelected(route.section&&!calendarFormError({title:'日期',date:route.section,time:'09:00'})?route.section:dayKey(businessNow()));
       setMode('week');setMineOnly(false);
     }
-  },[scopeKey,state?.settings.businessClock?.at,route.section,route.sourcePosition]);
+  },[scopeKey,route.section,route.sourcePosition]);
+  React.useEffect(()=>{
+    const prev=prevClockAtRef.current;
+    prevClockAtRef.current=clockAt;
+    if(prev!==undefined||clockAt===undefined||userAdjustedRef.current)return;
+    const position=route.sourcePosition;
+    if(position?.view==='calendar'&&position.scope===scopeKey)return;
+    if(route.section&&!calendarFormError({title:'日期',date:route.section,time:'09:00'}))return;
+    setSelected(dayKey(businessNow()));
+  },[clockAt,scopeKey,route.section,route.sourcePosition]);
   const [editing,setEditing]=React.useState<string|null|undefined>(undefined);
   const [deleteId,setDeleteId]=React.useState<string|null>(null);
   const [form,setForm]=React.useState({title:'',date:selected,time:'09:00',note:'',targetKey:''});
@@ -159,18 +172,18 @@ export function CalendarPage() {
   return <MistPage>
     <PageHeader eyebrow={uiText("我的事务 · 日历")} title={uiText("日历")} actions={<Button variant={activeEditing===undefined?'primary':'quiet'} icon={Plus} disabled={!state||loading||saving||!!pending||busy||activeEditing!==undefined} data-ai-guide="calendar.create" data-ai-guide-label={uiText("新建日程")} onClick={()=>open()}>{uiText("新建日程")}</Button>} />
     <Toolbar right={<Button icon={RefreshCw} loading={loading} disabled={busy||saving} data-ai-guide="calendar.refresh" data-ai-guide-label={uiText("刷新")} onClick={()=>void retry()}>{uiText("刷新")}</Button>}>
-      <Button icon={ChevronLeft} onClick={()=>setSelected(date=>mode==='month'?addCalendarMonths(date,-1):shiftDay(date,-7))}>{mode==='month'?uiText("上个月"):uiText("上一周")}</Button>
-      <Button data-ai-guide="calendar.today" data-ai-guide-label={uiText("今天")} onClick={()=>setSelected(dayKey(businessNow()))}>{uiText("今天")}</Button>
-      <Button iconRight={ChevronRight} onClick={()=>setSelected(date=>mode==='month'?addCalendarMonths(date,1):shiftDay(date,7))}>{mode==='month'?uiText("下个月"):uiText("下一周")}</Button>
-      <Segmented ariaLabel={uiText('视图')} value={mode} onChange={v=>setMode(v as 'week'|'month')} options={[{value:'week',label:'周',guideKey:'calendar.view.week',guideLabel:uiText('周')},{value:'month',label:'月',guideKey:'calendar.view.month',guideLabel:uiText('月')}]} />
-      <span data-ai-guide="calendar.mine-only" data-ai-guide-label={uiText('只看我的')} style={{ display: 'inline-flex' }}><Checkbox label={uiText('只看我的')} checked={mineOnly} onChange={setMineOnly} /></span>
+      <Button icon={ChevronLeft} onClick={()=>{userAdjustedRef.current=true;setSelected(date=>mode==='month'?addCalendarMonths(date,-1):shiftDay(date,-7));}}>{mode==='month'?uiText("上个月"):uiText("上一周")}</Button>
+      <Button data-ai-guide="calendar.today" data-ai-guide-label={uiText("今天")} onClick={()=>{userAdjustedRef.current=true;setSelected(dayKey(businessNow()));}}>{uiText("今天")}</Button>
+      <Button iconRight={ChevronRight} onClick={()=>{userAdjustedRef.current=true;setSelected(date=>mode==='month'?addCalendarMonths(date,1):shiftDay(date,7));}}>{mode==='month'?uiText("下个月"):uiText("下一周")}</Button>
+      <Segmented ariaLabel={uiText('视图')} value={mode} onChange={v=>{userAdjustedRef.current=true;setMode(v as 'week'|'month');}} options={[{value:'week',label:'周',guideKey:'calendar.view.week',guideLabel:uiText('周')},{value:'month',label:'月',guideKey:'calendar.view.month',guideLabel:uiText('月')}]} />
+      <span data-ai-guide="calendar.mine-only" data-ai-guide-label={uiText('只看我的')} style={{ display: 'inline-flex' }}><Checkbox label={uiText('只看我的')} checked={mineOnly} onChange={v=>{userAdjustedRef.current=true;setMineOnly(v);}} /></span>
     </Toolbar>
     {!pending&&activeEditing===undefined&&(visibleFailure||error)&&<FailureNotice title={"日程操作未完成"} detail={visibleFailure||error} retry={()=>void retry()} retryLabel="重试读取" />}
     {pending&&!saving&&<div className="mist-section"><Banner tone="warn" title={uiText("原操作结果尚待核对")} actions={recovery}>{uiText("核对原请求后再继续保存。")}</Banner></div>}
     <Card>
-      <CardHeader title={uiText(parseDay(selected).toLocaleDateString(interfaceLocale(),{timeZone:'UTC',year:'numeric',month:'long',day:'numeric',weekday:'long'}))} tools={<span className="mist-muted"><span className="mist-num">{events.length}</span>{uiText(" 项安排")}</span>} />
-      {mode==='week'?<WeekStrip days={week} value={selected} onChange={setSelected} />:<MonthGrid selected={selected} today={dayKey(businessNow())} counts={allEvents.reduce((m,e)=>m.set(e.date,(m.get(e.date)||0)+1),new Map<string,number>())} onPick={setSelected} />}
-      {loading?<div className="mist-card-body"><Skeleton height={56} /><Skeleton height={56} /></div>:events.length?<Agenda events={events.map(event=>({time:event.time,title:isDerivedCalendarEvent(event)?<TextLink onClick={()=>event.target&&link(event.target)}>{event.title}</TextLink>:<TextLink disabled={activeEditing!==undefined||saving||!!pending} onClick={()=>open(event)}>{event.title}</TextLink>,meta:<><span>{event.note}</span>{event.target&&<TextLink iconRight={ArrowUpRight} onClick={()=>link(event.target!)}>{uiText("打开关联业务")}</TextLink>}</>}))} />:<EmptyState icon={CalendarDays} title={uiText("当天暂无日程")} action={<Button disabled={!state||loading||saving||!!pending||activeEditing!==undefined} onClick={()=>open()}>{uiText("添加日程")}</Button>} />}
+      <CardHeader title={parseDay(selected).toLocaleDateString(interfaceLocale(),{timeZone:'UTC',year:'numeric',month:'long',day:'numeric',weekday:'long'})} tools={<span className="mist-muted"><span className="mist-num">{events.length}</span>{uiText(" 项安排")}</span>} />
+      {mode==='week'?<WeekStrip days={week} value={selected} onChange={d=>{userAdjustedRef.current=true;setSelected(d);}} />:<MonthGrid selected={selected} today={dayKey(businessNow())} counts={allEvents.reduce((m,e)=>m.set(e.date,(m.get(e.date)||0)+1),new Map<string,number>())} onPick={d=>{userAdjustedRef.current=true;setSelected(d);}} />}
+      {loading?<div className="mist-card-body"><Skeleton height={56} /><Skeleton height={56} /></div>:events.length?<Agenda events={events.map(event=>({time:event.time,title:isDerivedCalendarEvent(event)?(event.target?<TextLink onClick={()=>link(event.target!)}>{event.title}</TextLink>:<span>{event.title}</span>):<TextLink disabled={activeEditing!==undefined||saving||!!pending} onClick={()=>open(event)}>{event.title}</TextLink>,meta:<><span>{event.note}</span>{event.target&&<TextLink iconRight={ArrowUpRight} onClick={()=>link(event.target!)}>{uiText("打开关联业务")}</TextLink>}</>}))} />:<EmptyState icon={CalendarDays} title={uiText("当天暂无日程")} action={<Button disabled={!state||loading||saving||!!pending||activeEditing!==undefined} onClick={()=>open()}>{uiText("添加日程")}</Button>} />}
     </Card>
     {activeEditing!==undefined&&<Card as="section" id="mist-calendar-editor" className="mist-section" aria-label={uiText(editing?'编辑日程':'新建日程')} data-calendar-editor>
       <CardHeader title={uiText(editing?'编辑日程':'新建日程')} />

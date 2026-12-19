@@ -1,7 +1,7 @@
 import React from 'react';
 import { Download, FileText, Send } from 'lucide-react';
 import { LeadPool } from './LeadPool';
-import { uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
+import { ui, uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { businessNow } from '../../runtime/businessClock';
 import { useRouteDraft, useRouteScope } from './useRouteDraft';
 import { BackLink, Banner, KeyValue, MistPage, Mono, ObjectCell, PageHeader, Skeleton, Tabs } from '../../../../../components/mist';
@@ -116,14 +116,14 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
     {!parent && <Banner tone="warn" title={uiText("来源活动不存在")}>{uiText("请返回列表选择有效活动，不可在未知来源下新建线索。")}</Banner>}
     {!can && <Banner variant="status" tone="neutral" title={uiText("只读查看")}>{uiText("没有此来源的线索写权限。")}</Banner>}
     <ModuleWorkbench
-      title={(parent?.name || uiText('来源未找到')) + ' · 线索'}
+      title={ui`${parent?.name || uiText('来源未找到')} · 线索`}
       rows={rows}
       create={can && parent ? leadInput(w, source, parentId) : undefined}
       edit={can ? r => r.status !== 'Converted' ? leadInput(w, source, parentId, r) : undefined : undefined}
       columns={[
         { key: 'name', header: '联系人', width: 'minmax(180px,1fr)', render: r => <ObjectCell name={r.name} meta={r.company} /> },
         { key: 'demand', header: '需求', width: 'minmax(150px,1fr)', render: r => r.demand },
-        { key: 'follow', header: '下次跟进', width: '120px', sortValue: r => r.followUpDate, render: r => <span className={leadOverdue(r, day) ? 'mist-tone-bad' : ''}>{r.followUpDate || '未计划'}{leadOverdue(r, day) && ' · 逾期'}</span> },
+        { key: 'follow', header: '下次跟进', width: '120px', sortValue: r => r.followUpDate, render: r => <span className={leadOverdue(r, day) ? 'mist-tone-bad' : ''}>{r.followUpDate || uiText('未计划')}{leadOverdue(r, day) ? ` · ${uiText('逾期')}` : ''}</span> },
         { key: 'status', header: '状态', width: '100px', render: r => marketStatus(r.status) },
       ]}
       exportRows={filtered => marketCsv('线索', ['联系人', '公司', '邮箱', '电话', '需求', '状态', '预计金额', '实际金额', '币种'], filtered.map(r => [r.name, r.company, r.email, r.phone, r.demand, marketLabels[r.status], r.estimatedValue, r.actualValue, r.currency]))}
@@ -132,11 +132,11 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
         <MarketDetailCard>
           <KeyValue items={[
             { label: '公司', value: r.company },
-            { label: '来源活动', value: parent?.name || '来源未找到' },
-            { label: '邮箱 / 电话', value: [r.email, r.phone].filter(Boolean).join(' / ') || '未填写' },
+            { label: '来源活动', value: parent?.name || uiText('来源未找到') },
+            { label: '邮箱 / 电话', value: [r.email, r.phone].filter(Boolean).join(' / ') || uiText('未填写') },
             { label: '需求', value: r.demand },
             { label: '预计金额', value: r.currency + ' ' + r.estimatedValue },
-            { label: '录入说明', value: r.note || '未填写' },
+            { label: '录入说明', value: r.note || uiText('未填写') },
             ...(r.followUps?.length ? [{ label: '跟进记录', value: <div className="mist-col" style={{ gap: 2 }} data-lead-followups>{r.followUps.map((f, i) => <span key={i}>{f.actor} · {businessWhen(f.at)} · {uiText(marketLabels[f.status as MarketLead['status']] || f.status)}{f.note ? ' · ' + f.note : ''}</span>)}</div> }] : []),
           ]} />
           <ActionBar busy={w.saving || !!w.pending} actions={[
@@ -253,8 +253,8 @@ export function MarketingPage() {
     create={can ? lookbookInput() : undefined}
     edit={can ? r => r.status === 'Draft' ? lookbookInput(r) : undefined : undefined}
     columns={[
-      { key: 'name', header: '画册', width: 'minmax(170px,1fr)', sortValue: r => r.name, render: r => <ObjectCell name={r.name} meta={r.productIds.length + ' 个产品'} /> },
-      { key: 'customer', header: '目标客户', width: '140px', render: r => w.state?.customers.find(c => c.id === r.customerId)?.name || '通用资料' },
+      { key: 'name', header: '画册', width: 'minmax(170px,1fr)', sortValue: r => r.name, render: r => <ObjectCell name={r.name} meta={ui`${r.productIds.length} 个产品`} /> },
+      { key: 'customer', header: '目标客户', width: '140px', render: r => w.state?.customers.find(c => c.id === r.customerId)?.name || uiText('通用资料') },
       { key: 'status', header: '状态', width: '120px', render: r => marketStatus(r.status) },
     ]}
     rowActions={[
@@ -270,21 +270,21 @@ export function MarketingPage() {
       status: marketStatus(r.status),
       description: r.note || undefined,
       facts: [
-        { label: '目标客户', value: w.state?.customers.find(c => c.id === r.customerId)?.name || '通用资料' },
-        { label: '产品', value: (r.status === 'Draft' ? r.productIds.length : r.snapshots.length) + ' 个' },
-        { label: '准备时间', value: r.preparedAt ? businessWhen(r.preparedAt) : '尚未准备' },
-        { label: '附件', value: r.fileIds.length + ' 个' },
+        { label: '目标客户', value: w.state?.customers.find(c => c.id === r.customerId)?.name || uiText('通用资料') },
+        { label: '产品', value: ui`${r.status === 'Draft' ? r.productIds.length : r.snapshots.length} 个` },
+        { label: '准备时间', value: r.preparedAt ? businessWhen(r.preparedAt) : uiText('尚未准备') },
+        { label: '附件', value: ui`${r.fileIds.length} 个` },
       ],
     })}
     openLabel="打开画册"
     detailSurface="sections"
     detail={r => <>
       <MarketDetailCard preview>
-        <KeyValue items={[{ label: '状态', value: marketStatus(r.status) }, { label: '介绍与说明', value: r.note || '—' }, { label: '准备时间', value: r.preparedAt ? businessWhen(r.preparedAt) : '尚未准备' }]} />
+        <KeyValue items={[{ label: '状态', value: marketStatus(r.status) }, { label: '介绍与说明', value: r.note || '—' }, { label: '准备时间', value: r.preparedAt ? businessWhen(r.preparedAt) : uiText('尚未准备') }]} />
         <MarketProductLinks kind="lookbook" row={r} canWrite={can && r.status === 'Draft'} />
         <DetailBlock title={uiText(r.status === 'Draft' ? '资料预览 · 未冻结' : '资料预览 · 已冻结快照')}>
           {(r.status === 'Draft' ? r.productIds.map(id => w.market.products.find(p => p.id === id)).filter((p): p is MarketProduct => !!p).map(p => lookbookSnapshot(p, r.customerId)) : r.snapshots).map(p => (
-            <div key={p.id} className="mist-col"><Mono>{[p.sku, p.customerCode].filter(Boolean).join(' · ')}</Mono><b>{p.name}</b><span className="mist-note">{[p.composition, p.color, p.specification].filter(Boolean).join(' · ') || '规格未填写'}</span></div>
+            <div key={p.id} className="mist-col"><Mono>{[p.sku, p.customerCode].filter(Boolean).join(' · ')}</Mono><b>{p.name}</b><span className="mist-note">{[p.composition, p.color, p.specification].filter(Boolean).join(' · ') || uiText('规格未填写')}</span></div>
           ))}
           {!(r.status === 'Draft' ? r.productIds : r.snapshots).length && <span className="mist-note">{uiText("尚未选择产品。")}</span>}
         </DetailBlock>

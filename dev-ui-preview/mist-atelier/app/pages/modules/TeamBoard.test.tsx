@@ -6,7 +6,8 @@ import {getByRole,queryByRole} from '@testing-library/dom';
 import {MistRoot,ToastProvider} from '../../../../../components/mist';
 import {createMistState,type MistState} from '../../../../../server/src/shared/mistWorkspace';
 import {MIST_DEMO_ACCOUNTS} from '../../../../../server/src/shared/mistAccounts';
-const store=vi.hoisted(()=>({state:null as any,loading:false,error:'',saving:false,pending:null,run:vi.fn(),refresh:vi.fn(),uploadFile:vi.fn(),downloadFile:vi.fn()}));
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../../services/interfaceLanguage';
+const store=vi.hoisted(()=>({state:null as any,workspace:undefined as {id:string}|undefined,loading:false,error:'',saving:false,pending:null,run:vi.fn(),refresh:vi.fn(),uploadFile:vi.fn(),downloadFile:vi.fn()}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
 import {TeamBoard} from './TeamBoard';
 import {addBusinessDays,teamWeeklyReport,weekStartOf} from '../../../../../server/src/shared/mistTeam';
@@ -17,7 +18,7 @@ const members=MIST_DEMO_ACCOUNTS.map(a=>({id:a.id,name:a.name,groups:a.groups,ow
 function render(can=true,viewer={id:'demo-reviewer',owner:true}){act(()=>root.render(<MistRoot><ToastProvider><TeamBoard state={state} members={members} viewer={viewer} can={can} busy={false} run={run} go={go}/></ToastProvider></MistRoot>));}
 async function click(node:Element){await act(async()=>(node as HTMLElement).click());}
 const rowOf=(name:string)=>[...host.querySelectorAll('[role="row"]')].find(r=>r.textContent?.includes(name))!;
-beforeEach(()=>{let i=0;state=createMistState({id:()=>'t'+(++i),now:'2026-10-18T02:00:00Z',actorName:'周敏',actorId:'demo-reviewer'} as any,'demo');store.state=state;run.mockReset();run.mockResolvedValue({result:{id:'n1'}});go.mockReset();host=document.createElement('div');document.body.append(host);root=createRoot(host);});
+beforeEach(()=>{let i=0;state=createMistState({id:()=>'t'+(++i),now:'2026-10-18T02:00:00Z',actorName:'周敏',actorId:'demo-reviewer'} as any,'demo');store.state=state;store.workspace={id:'ws-1'};run.mockReset();run.mockResolvedValue({result:{id:'n1'}});go.mockReset();host=document.createElement('div');document.body.append(host);root=createRoot(host);});
 afterEach(()=>{act(()=>root.unmount());host.remove();});
 
 it('lists every member with what they hold, and nudges a member on a specific order',async()=>{
@@ -151,5 +152,55 @@ it('shows clear phrase instead of isolated zero or punctuation on weekly stat ca
     expect(text).not.toBe('0');
     expect(text).not.toBe('。');
     expect(text.length).toBeGreaterThan(1);
+  }
+});
+
+it('W95 S6/S10: resets drawer and weekly selection on workspace/viewer switch without clearing on cold start, and translates stat foots in en-US',async()=>{
+  store.workspace=undefined;
+  render();
+  await click(rowOf('顾言'));
+  expect(document.querySelector('[data-team-member="demo-sales"]')).not.toBeNull();
+
+  // 冷启动 undefined -> ws-1 不误清抽屉
+  store.workspace={id:'ws-1'};
+  render();
+  expect(document.querySelector('[data-team-member="demo-sales"]')).not.toBeNull();
+
+  // 切换 workspace ws-1 -> ws-2 清空抽屉
+  store.workspace={id:'ws-2'};
+  render();
+  expect(document.querySelector('[data-team-member="demo-sales"]')).toBeNull();
+
+  // 切到周报并翻到上周后，切换 viewer.id 重置 TeamBoard 回 initialMode('now')
+  const today=platformBusinessDate(new Date()),current=weekStartOf(today);
+  await click(getByRole(getByRole(host,'group',{name:'团队视图'}),'button',{name:/周报/}));
+  await click(getByRole(host,'button',{name:'上一周'}));
+  expect(host.querySelector('[data-team-weekly]')!.getAttribute('data-team-weekly')).toBe(addBusinessDays(current,-7));
+  render(true,{id:'demo-buyer',owner:false});
+  expect(host.querySelector('[data-team-weekly]')).toBeNull();
+  expect(getByRole(host,'table',{name:'团队在手'})).toBeTruthy();
+
+  // initialMode="week" 时，切换 viewer.id 重置 TeamWeekly 回当前周（且忽略非法 initialWeek）
+  const renderWeekly=(viewer={id:'demo-reviewer',owner:true})=>act(()=>root.render(<MistRoot><ToastProvider><TeamBoard state={state} members={members} viewer={viewer} can busy={false} run={run} go={go} initialMode="week" initialWeek="2026-02-30"/></ToastProvider></MistRoot>));
+  renderWeekly();
+  expect(host.querySelector('[data-team-weekly]')!.getAttribute('data-team-weekly')).toBe(current);
+  await click(getByRole(host,'button',{name:'上一周'}));
+  expect(host.querySelector('[data-team-weekly]')!.getAttribute('data-team-weekly')).toBe(addBusinessDays(current,-7));
+  renderWeekly({id:'demo-sales',owner:false});
+  expect(host.querySelector('[data-team-weekly]')!.getAttribute('data-team-weekly')).toBe(current);
+
+  // en-US 翻译团队在手 StatCard foot 文案（render() 已重置回 now 模式）
+  await ensureEnglishCatalogue();
+  act(()=>setInterfaceLanguage('en-US'));
+  try{
+    render();
+    const text=host.textContent??'';
+    expect(text).toContain('Total');
+    expect(text).toContain('Due within 7 days');
+    expect(text).toContain('Under supervision');
+    expect(text).not.toContain('共 ');
+    expect(text).not.toContain('按订单负责人归属');
+  }finally{
+    act(()=>setInterfaceLanguage('zh-CN'));
   }
 });

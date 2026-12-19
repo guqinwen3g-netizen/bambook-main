@@ -107,4 +107,66 @@ describe('主管团队视角', () => {
     expect(pendingWeeklyArchive(r.state, 'demo-buyer', '2026-10-19')).toBe('2026-10-12');
     expect(() => applyMistCommand(r.state, { type: 'team.weekly.archive', payload: { weekStart: '2026-10-12' } } as MistCommand, { id: () => 'wr-2', now: '2026-10-19T02:00:00Z', actorName: '周敏', actorId: 'demo-reviewer', members: MIST_DEMO_ACCOUNTS } as unknown as MistContext)).toThrow('已于');
   });
+  it('S6: 周报存档拒绝非法日历日，冲突提示用上海业务日，并按作者独立上限避免互挤删除他人存档', () => {
+    const f = fixture();
+    expect(() => applyMistCommand(f.state, { type: 'team.weekly.archive', payload: { weekStart: '2026-02-30' } } as MistCommand, { id: () => 'wr-bad', now: '2026-10-19T01:00:00Z', actorName: '周敏', actorId: 'demo-reviewer', members: MIST_DEMO_ACCOUNTS } as unknown as MistContext)).toThrow('周一');
+    // generatedAt = 2026-10-18T18:00:00Z -> 上海 2026-10-19
+    const first = applyMistCommand(f.state, { type: 'team.weekly.archive', payload: { weekStart: '2026-10-12' } } as MistCommand, { id: () => 'wr-tz', now: '2026-10-18T18:00:00Z', actorName: '周敏', actorId: 'demo-reviewer', members: MIST_DEMO_ACCOUNTS } as unknown as MistContext);
+    expect(() => applyMistCommand(first.state, { type: 'team.weekly.archive', payload: { weekStart: '2026-10-12' } } as MistCommand, { id: () => 'wr-tz-2', now: '2026-10-19T02:00:00Z', actorName: '周敏', actorId: 'demo-reviewer', members: MIST_DEMO_ACCOUNTS } as unknown as MistContext)).toThrow('已于 2026-10-19 存档');
+    // 预置甲 520 条 + 乙 2 条：甲再存 1 条仅裁剪甲最早 1 条，乙的存档全部保留
+    const seeded = {
+      ...f.state,
+      teamReports: [
+        { id: 'other-1', weekStart: '2020-01-06', weekEnd: '2020-01-12', generatedAt: '2020-01-13T00:00:00Z', generatedById: 'demo-buyer', generatedBy: '沈禾', scope: '全部成员', report: {} as any, text: '' },
+        ...Array.from({ length: 520 }, (_, i) => ({
+          id: `mine-${i}`, weekStart: `2000-01-${String((i % 28) + 1).padStart(2, '0')}`, weekEnd: '2000-01-07',
+          generatedAt: '2000-01-08T00:00:00Z', generatedById: 'demo-reviewer', generatedBy: '周敏', scope: '全部成员', report: {} as any, text: '',
+        })),
+        { id: 'other-2', weekStart: '2020-01-13', weekEnd: '2020-01-19', generatedAt: '2020-01-20T00:00:00Z', generatedById: 'demo-buyer', generatedBy: '沈禾', scope: '全部成员', report: {} as any, text: '' },
+      ],
+    } as MistState;
+    const afterMine = applyMistCommand(seeded, { type: 'team.weekly.archive', payload: { weekStart: '2026-10-12' } } as MistCommand, { id: () => 'mine-new', now: '2026-10-19T02:00:00Z', actorName: '周敏', actorId: 'demo-reviewer', members: MIST_DEMO_ACCOUNTS } as unknown as MistContext);
+    const reports = teamReports(afterMine.state);
+    expect(reports.filter(r => r.generatedById === 'demo-buyer').map(r => r.id)).toEqual(['other-1', 'other-2']);
+    const mine = reports.filter(r => r.generatedById === 'demo-reviewer');
+    expect(mine).toHaveLength(520);
+    expect(mine.some(r => r.id === 'mine-0')).toBe(false);
+    expect(mine.at(-1)?.id).toBe('mine-new');
+  });
+  it('R2 S6: 倒序补存按 weekStart 升序淘汰最旧周而不误删最新周，并强制全局 2000 条硬上限', () => {
+    const f = fixture();
+    const wk = (n: number) => new Date(Date.UTC(2015, 0, 5 + n * 7)).toISOString().slice(0, 10);
+    // 数组头部是较新周（2026-10-05），尾部是最旧周（2015-...）
+    const descMine = Array.from({ length: 520 }, (_, i) => ({
+      id: `desc-${i}`, weekStart: i === 0 ? '2026-10-05' : wk(518 - i), weekEnd: '2026-10-11',
+      generatedAt: '2026-10-06T00:00:00Z', generatedById: 'demo-reviewer', generatedBy: '周敏', scope: '全部成员', report: {} as any, text: '',
+    }));
+    const res1 = applyMistCommand(
+      { ...f.state, teamReports: descMine } as MistState,
+      { type: 'team.weekly.archive', payload: { weekStart: '2026-10-12' } } as MistCommand,
+      { id: () => 'newest', now: '2026-10-19T02:00:00Z', actorName: '周敏', actorId: 'demo-reviewer', members: MIST_DEMO_ACCOUNTS } as unknown as MistContext,
+    );
+    const mine1 = teamReports(res1.state);
+    expect(mine1).toHaveLength(520);
+    // 头部最新周 desc-0 (2026-10-05) 必须保留，最旧 weekStart desc-519 必须被淘汰
+    expect(mine1.some(r => r.id === 'desc-0')).toBe(true);
+    expect(mine1.some(r => r.id === 'desc-519')).toBe(false);
+    expect(mine1.some(r => r.id === 'newest')).toBe(true);
+
+    // 全局硬上限 2000：多作者共 2000 条时再存 1 条，总数封顶 2000 且淘汰全局最旧 weekStart
+    const globalSeed = Array.from({ length: 2000 }, (_, i) => ({
+      id: `g-${i}`, weekStart: i === 0 ? '2026-10-05' : i === 1500 ? '1999-01-04' : wk(i % 400), weekEnd: '2026-10-11',
+      generatedAt: '2020-01-01T00:00:00Z', generatedById: `author-${i % 10}`, generatedBy: `主管${i % 10}`, scope: '全部成员', report: {} as any, text: '',
+    }));
+    const res2 = applyMistCommand(
+      { ...f.state, teamReports: globalSeed } as MistState,
+      { type: 'team.weekly.archive', payload: { weekStart: '2026-10-12' } } as MistCommand,
+      { id: () => 'g-new', now: '2026-10-19T02:00:00Z', actorName: '周敏', actorId: 'demo-reviewer', members: MIST_DEMO_ACCOUNTS } as unknown as MistContext,
+    );
+    const all2 = teamReports(res2.state);
+    expect(all2).toHaveLength(2000);
+    expect(all2.some(r => r.id === 'g-1500')).toBe(false);
+    expect(all2.some(r => r.id === 'g-0')).toBe(true);
+    expect(all2.some(r => r.id === 'g-new')).toBe(true);
+  });
 });

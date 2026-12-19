@@ -1,6 +1,6 @@
 import React from 'react';
 import { ArrowRight, Building2, Database, Download, RefreshCw, ShieldCheck, Upload } from 'lucide-react';
-import { uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
+import { ui, uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { Button, Card, CardBody, CardHeader, DataTable, EmptyState, MistPage, Mono, PageHeader, Pill, StatCard, StatGrid, Switch, Tabs, useToast } from '../../../../../components/mist';
 import { isOpeningInvoice, mistInvoiceCustomerId } from '../../../../../server/src/shared/mistOpeningBalance';
 import { isDomesticShipment } from '../../../../../server/src/shared/mistDomesticTrade';
@@ -137,16 +137,23 @@ export function DataCenterPage() {
     { step: '05', kind: 'openingPayable', name: '期初应付', buttonLabel: '导入期初应付', count: openingPayableCount, canWrite: w.session.hasPermission(mistImportPermission('openingPayable')), view: 'payment-vouchers' as View, target: { section: 'payables' } },
   ];
 
+  const hiddenSections = new Set(issueScope.hidden ?? []);
+  const openingLedgerHidden = hiddenSections.has('receivables') || hiddenSections.has('payables');
+  const openingLedgerIncomplete = !w.state || Boolean(issueScope.rowScoped) || openingLedgerHidden;
   const firstWritableImportKind = importSteps.find(step => step.canWrite)?.kind;
-  const noOpeningDisabled = !workspaceId || !userId || hasOpeningLedger || !canConfirmNoOpening;
-  const noOpeningDisabledReason = hasOpeningLedger
-    ? uiText('已有账款记录')
-    : !canConfirmNoOpening
-      ? uiText('需要管理员或开票权限')
-      : undefined;
+  const noOpeningDisabled = !workspaceId || !userId || openingLedgerIncomplete || hasOpeningLedger || !canConfirmNoOpening;
+  const noOpeningDisabledReason = !w.state
+    ? uiText('数据尚未读取')
+    : hasOpeningLedger
+      ? uiText('已有账款记录')
+      : issueScope.rowScoped || openingLedgerHidden
+        ? uiText('应收或应付数据当前不可见')
+        : !canConfirmNoOpening
+          ? uiText('需要管理员或开票权限')
+          : undefined;
 
   const toggleNoOpening = (confirmed: boolean) => {
-    if (!workspaceId || !userId || hasOpeningLedger || !canConfirmNoOpening) return;
+    if (!workspaceId || !userId || openingLedgerIncomplete || hasOpeningLedger || !canConfirmNoOpening) return;
     writeNoOpeningBalanceConfirmed(workspaceId, confirmed, userId);
     setNoOpeningConfirmed(confirmed);
     toast(uiText(confirmed ? '已确认无历史未结旧账' : '已取消无旧账确认'));
@@ -229,7 +236,8 @@ export function DataCenterPage() {
                   onChange={toggleNoOpening}
                 />
               </span>
-              {!canConfirmNoOpening && !hasOpeningLedger && <span className="mist-note">{uiText("需要管理员或开票权限")}</span>}
+              {(openingLedgerHidden || issueScope.rowScoped) && !hasOpeningLedger && w.state && <span className="mist-note">{uiText("应收或应付数据当前不可见")}</span>}
+              {!(openingLedgerHidden || issueScope.rowScoped) && !canConfirmNoOpening && !hasOpeningLedger && w.state && <span className="mist-note">{uiText("需要管理员或开票权限")}</span>}
               {noOpeningConfirmed && !hasOpeningLedger && <Button variant="quiet" size="sm" onClick={() => w.go('cockpit')}>{uiText("返回工作台")}</Button>}
             </div>
           </CardBody>
@@ -248,11 +256,11 @@ export function DataCenterPage() {
       <section className="mist-section mist-grid">
         <Card className="mist-col-6">
           <CardHeader title={uiText("业务数据")} />
-          <DataTable loading={w.loading} ariaLabel={uiText('业务数据')} rows={rows} rowKey={r => r.id} columns={[{ key: 'name', header: '对象', width: 'minmax(120px, 1fr)', render: r => uiText(r.name) }, { key: 'count', header: '记录数', align: 'right', width: '96px', render: r => <span className="mist-num">{r.count}</span> }, { key: 'view', header: '来源', align: 'right', width: '104px', render: r => r.view ? <Button variant="quiet" size="sm" onClick={() => w.go(r.view)}>{uiText("查看")}<ArrowRight size={14} /></Button> : null }]} />
+          <DataTable loading={w.loading} ariaLabel={uiText('业务数据')} rows={rows} rowKey={r => r.id} columns={[{ key: 'name', header: '对象', width: 'minmax(120px, 1fr)', render: r => uiText(r.name) }, { key: 'count', header: '记录数', align: 'right', width: '96px', render: r => <span className="mist-num">{r.count}</span> }, { key: 'view', header: '来源', align: 'right', width: '104px', render: r => r.view && w.session.canAccessView?.(r.view as View) ? <Button variant="quiet" size="sm" onClick={() => w.go(r.view)}>{uiText("查看")}<ArrowRight size={14} /></Button> : null }]} />
         </Card>
         <Card className="mist-col-6">
           <CardHeader title={uiText("关联完整性")} tools={<Button size="sm" icon={Download} data-ai-guide="data-center.export-issues" data-ai-guide-label={uiText("导出问题清单")} disabled={!issues.length} title={!issues.length ? uiText('当前无关联问题可导出') : undefined} onClick={() => downloadModuleCsv(sanitizeExportFilename(`${uiText('数据关联问题')}-${w.workspace?.revision ?? ''}.csv`, `${uiText('数据关联问题')}.csv`), ['对象', '标识', '问题'].map(uiText), issues.map(r => [uiText(r.kind), r.code, uiText(r.detail)]))}>{uiText('导出问题清单')}</Button>} />
-          <DataTable loading={w.loading} ariaLabel={uiText('关联完整性')} rows={issues} rowKey={r => r.id} columns={[{ key: 'kind', header: '对象', render: r => uiText(r.kind) }, { key: 'code', header: '标识', render: r => <Mono>{r.code}</Mono> }, { key: 'detail', header: '问题', render: r => uiText(r.detail) }]} empty={w.state ? <EmptyState title={uiText(`已检查 ${checked.length} 类关联，未发现问题`)} description={checked.map(c => uiText(c)).join(locale === 'en-US' ? ', ' : '、')} compact /> : <EmptyState title={uiText(w.loading ? '正在读取数据' : '数据尚未读取')} compact />} />
+          <DataTable loading={w.loading} ariaLabel={uiText('关联完整性')} rows={issues} rowKey={r => r.id} columns={[{ key: 'kind', header: '对象', render: r => uiText(r.kind) }, { key: 'code', header: '标识', render: r => <Mono>{r.code}</Mono> }, { key: 'detail', header: '问题', render: r => uiText(r.detail) }]} empty={w.state ? <EmptyState title={ui`已检查 ${checked.length} 类关联，未发现问题`} description={checked.map(c => uiText(c)).join(locale === 'en-US' ? ', ' : '、')} compact /> : <EmptyState title={uiText(w.loading ? '正在读取数据' : '数据尚未读取')} compact />} />
         </Card>
       </section>
       <section className="mist-section">

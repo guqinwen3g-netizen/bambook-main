@@ -301,15 +301,17 @@ export function pendingWeeklyArchive(root: MistState, viewerId: string, today: s
   const active = (root.events || []).some(e => inWeek(e.at)) || (root.tasks || []).some(t => t.done && inWeek(t.doneAt));
   return viewerId && active && !myTeamReport(root, viewerId, last) ? last : null;
 }
+export const MAX_TEAM_REPORTS_PER_AUTHOR = 520;
+export const MAX_TEAM_REPORTS_GLOBAL = 2000;
 function archiveWeekly(root: MistState, p: { weekStart?: unknown }, c: MistContext): { id: string } {
   const weekStart = typeof p?.weekStart === 'string' ? p.weekStart : '';
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(weekStart) || weekStartOf(weekStart) !== weekStart) fail('周报须从周一开始');
+  if (!isCalendarDay(weekStart) || weekStartOf(weekStart) !== weekStart) fail('周报须从周一开始');
   const today = platformBusinessDate(c.now), weekEnd = addBusinessDays(weekStart, 6);
   if (weekEnd >= today) fail('这一周还没结束，结束后才能存档');
   if (!c.actorId) fail('无法确认生成人', 'PRECONDITION');
   if (!c.members) fail('无法核对团队成员，请刷新后重试', 'PRECONDITION');
   const old = myTeamReport(root, c.actorId!, weekStart);
-  if (old) fail(`${weekStart} 这周的周报已于 ${old.generatedAt.slice(0, 10)} 存档`, 'CONFLICT');
+  if (old) fail(`${weekStart} 这周的周报已于 ${platformBusinessDate(old.generatedAt)} 存档`, 'CONFLICT');
   const directory = c.members!.filter(m => m.active).map(m => ({ id: m.id, name: m.name, groups: m.groups, owner: m.owner }));
   const me = c.members!.find(m => m.id === c.actorId);
   const viewer = { id: c.actorId!, owner: !!me?.owner };
@@ -320,6 +322,21 @@ function archiveWeekly(root: MistState, p: { weekStart?: unknown }, c: MistConte
   const row: TeamWeeklyArchive = { id, weekStart, weekEnd, generatedAt: c.now, generatedById: c.actorId!, generatedBy: c.actorName, scope, report, text: teamWeeklyText(report, `团队周报 · ${scope}`) };
   if (input) row.readProof = { version: 1, workspaceId: input.workspaceId, companyId: input.companyId, generatedById: c.actorId!, weekStart, permissions: [...input.permissions], sources: [...sources.values()] };
   const all = root as MistState & { teamReports?: TeamWeeklyArchive[] };
-  all.teamReports = [...((root as MistState & {teamReports?:TeamWeeklyArchive[]}).teamReports || []), row].slice(-520);
+  const existing = all.teamReports || [];
+  const next = [...existing, row];
+  const byOldestWeek = (a: TeamWeeklyArchive, b: TeamWeeklyArchive) => a.weekStart.localeCompare(b.weekStart) || a.generatedAt.localeCompare(b.generatedAt);
+  const dropped = new Set<TeamWeeklyArchive>();
+  const mine = next.filter(r => r.generatedById === c.actorId);
+  if (mine.length > MAX_TEAM_REPORTS_PER_AUTHOR) {
+    const sortedMine = [...mine].sort(byOldestWeek);
+    for (let i = 0; i < sortedMine.length - MAX_TEAM_REPORTS_PER_AUTHOR; i++) dropped.add(sortedMine[i]);
+  }
+  let kept = dropped.size ? next.filter(r => !dropped.has(r)) : next;
+  if (kept.length > MAX_TEAM_REPORTS_GLOBAL) {
+    const sortedAll = [...kept].sort(byOldestWeek);
+    for (let i = 0; i < sortedAll.length - MAX_TEAM_REPORTS_GLOBAL; i++) dropped.add(sortedAll[i]);
+    kept = kept.filter(r => !dropped.has(r));
+  }
+  all.teamReports = kept;
   return { id };
 }

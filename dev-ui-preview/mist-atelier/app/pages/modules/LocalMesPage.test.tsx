@@ -8,12 +8,12 @@ import {createMistState} from '../../../../../server/src/shared/mistWorkspace';
 import {Nav} from '../../nav';
 import {LocalMesPage} from './LocalMesPage';
 import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
-const state=vi.hoisted(()=>({workspace:null as any}));
-vi.mock('../../runtime/auth',()=>{const useMistSession=()=>({canAccessView:()=>true});return{useMistSession,useOptionalMistSession:useMistSession};});
+const state=vi.hoisted(()=>({workspace:null as any,denyViews:new Set<string>()}));
+vi.mock('../../runtime/auth',()=>{const useMistSession=()=>({canAccessView:(v:string)=>!state.denyViews.has(v)});return{useMistSession,useOptionalMistSession:useMistSession};});
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>state.workspace}));
 let host:HTMLElement,root:Root;const go=vi.fn();
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
-beforeEach(()=>{const workspace=createMistState({id:()=>crypto.randomUUID(),now:'2026-10-13T00:00:00Z',actorName:'业务'},'empty');state.workspace={state:workspace,loading:false,saving:false,pending:null,error:'',refresh:vi.fn()};go.mockReset();host=document.createElement('div');document.body.append(host);root=createRoot(host);});
+beforeEach(()=>{state.denyViews.clear();const workspace=createMistState({id:()=>crypto.randomUUID(),now:'2026-10-13T00:00:00Z',actorName:'业务'},'empty');state.workspace={state:workspace,loading:false,saving:false,pending:null,error:'',refresh:vi.fn()};go.mockReset();host=document.createElement('div');document.body.append(host);root=createRoot(host);});
 afterEach(()=>{act(()=>root.unmount());host.remove();});
 function render(id?:string){act(()=>root.render(<MistRoot><ToastProvider><Nav.Provider value={{route:{view:'mes',id},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><LocalMesPage/></Nav.Provider></ToastProvider></MistRoot>));}
 it('shows empty local history from workspace without calling legacy services',()=>{render();expect(host.textContent).toContain('暂无加工记录');expect(host.textContent).not.toContain('读取失败');});
@@ -88,4 +88,14 @@ it('W72: renders FailureNotice even when cached rows exist, resets filters/selec
   act(()=>{setInterfaceLanguage('zh-CN');});
   localStorage.removeItem('bambook.device.locale');
  }
+});
+
+it('W95 S9: hides procurement navigation buttons when procurement view is inaccessible',()=>{
+ state.denyViews.add('procurement');
+ render();
+ expect(host.textContent).not.toContain('前往采购管理');
+ state.workspace.state.fulfillment.purchases.push(contract('p-no-proc',100,50));
+ render('p-no-proc');
+ expect(host.querySelector('[data-mes-detail="p-no-proc"]')).not.toBeNull();
+ expect(host.textContent).not.toContain('打开加工合同');
 });

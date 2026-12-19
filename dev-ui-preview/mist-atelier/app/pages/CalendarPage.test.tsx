@@ -273,3 +273,37 @@ it('W72-Fix-C: exposes MonthGrid grid semantics, strips raw Error prefix in retr
   await act(async () => { finishRecover(null); await new Promise(r => setTimeout(r, 0)); });
   expect(cancelBtn.disabled).toBe(false);
 });
+
+it('W95 S8/NICE: keeps month view, mine-only and browsed date across background businessClock refreshes, and renders targetless derived events as plain text', async () => {
+  bridge.current.state.settings.businessClock = { mode: 'fixed', at: '2026-10-14T04:00:00.000Z', timezone: 'Asia/Shanghai' };
+  bridge.current.state.calendar.push({ id: 'derived:plain-1', title: '无跳转派生事项', date: today(), time: '16:00', note: '' });
+  await mount();
+  const plainItem = [...host.querySelectorAll('.mist-agenda-item, li, div')].find(el => el.textContent?.includes('无跳转派生事项') && el.querySelector('span'));
+  expect(plainItem).toBeTruthy();
+  expect([...host.querySelectorAll('button')].some(b => b.textContent?.includes('无跳转派生事项'))).toBe(false);
+
+  await click('月');
+  const monthBeforeNext = host.querySelector('.mist-h2')?.textContent;
+  await click('下个月');
+  const mineOnly = host.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  await act(async () => { mineOnly.click(); });
+  expect(mineOnly.checked).toBe(true);
+  const browsedTitleBefore = host.querySelector('.mist-h2')?.textContent;
+  const browsedDaysBefore = host.querySelectorAll('.mist-week button').length;
+  expect(browsedTitleBefore).not.toBe(monthBeforeNext);
+  const browsedDayBefore = host.querySelector('.mist-week [aria-pressed="true"] b')?.textContent;
+
+  // Background clock tick must NOT reset mode / mineOnly / browsed date
+  bridge.current.state = {
+    ...bridge.current.state,
+    settings: {
+      ...bridge.current.state.settings,
+      businessClock: { mode: 'fixed', at: '2026-10-15T04:00:00.000Z', timezone: 'Asia/Shanghai' },
+    },
+  };
+  await act(async () => root!.render(view()));
+  expect(host.querySelector('.mist-h2')?.textContent).toBe(browsedTitleBefore);
+  expect(host.querySelectorAll('.mist-week button')).toHaveLength(browsedDaysBefore);
+  expect(host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked).toBe(true);
+  expect(host.querySelector('.mist-week [aria-pressed="true"] b')?.textContent).toBe(browsedDayBefore);
+});

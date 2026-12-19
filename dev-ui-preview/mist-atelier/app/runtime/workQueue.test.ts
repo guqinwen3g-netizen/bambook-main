@@ -670,3 +670,20 @@ it('Wave 80 Red Team SF4: omits 单据待补交 for departed domestic shipments 
  expect(logQueue.find(t=>t.id==='shipping:shp-dom-prep')?.title).toContain('发货准备');
  expect(logQueue.find(t=>t.id==='shipping:shp-dom-ready')).toMatchObject({title:expect.stringContaining('待发货'),when:'待发货'});
 });
+
+it('W95 R2: omits ghost due reminders for cash/margin report schedules when lacking reports:admin',()=>{
+ const state=base();
+ (state as any).reportSchedules=[
+  {id:'rs-cash',ownerId:'u-1',owner:'林舒',kind:'cash',every:'week',day:1,to:'cfo@example.com',note:'',active:true,createdAt:'2026-11-01T00:00:00Z'},
+  {id:'rs-margin',ownerId:'u-1',owner:'林舒',kind:'margin',every:'week',day:1,to:'cfo@example.com',note:'',active:true,createdAt:'2026-11-01T00:00:00Z'},
+  {id:'rs-sales',ownerId:'u-1',owner:'林舒',kind:'sales',every:'week',day:1,to:'sales@example.com',note:'',active:true,createdAt:'2026-11-01T00:00:00Z'},
+ ];
+ const demoted=mistWorkQueue(state,{canRead:all,can:p=>p==='reports:read',me:'u-1',today:'2026-11-09'});
+ expect(demoted.filter(t=>t.id.startsWith('report-schedule:')).map(t=>t.id)).toEqual(['report-schedule:rs-sales:2026-11-09']);
+ const admin=mistWorkQueue(state,{canRead:all,can:p=>p==='reports:read'||p==='reports:admin',me:'u-1',today:'2026-11-09'});
+ expect(admin.filter(t=>t.id.startsWith('report-schedule:')).map(t=>t.id).sort()).toEqual([
+  'report-schedule:rs-cash:2026-11-09',
+  'report-schedule:rs-margin:2026-11-09',
+  'report-schedule:rs-sales:2026-11-09',
+ ]);
+});
