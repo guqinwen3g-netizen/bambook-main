@@ -165,3 +165,55 @@ it('shows recovery independently of the model stage and returns to live model wa
  await paint([task({executionStage:'model'})]);
  expect(getByRole(host,'status').textContent).toBe('正在等待模型');
 });
+
+it('W81-Fix-B: uses workspace state for dynamic proposal risk, blocks stale mail quick-confirm, and exposes thread-card guide selector', async () => {
+  const onDecide = vi.fn(async () => {});
+  const onProposal = vi.fn();
+  const state: any = {
+    customers: [{ id: 'c1', creditLimit: 5000, currency: 'USD' }],
+    email: { messages: [] },
+  };
+  const escalated = proposal({
+    id: 'p-esc',
+    risk: 'medium',
+    command: { type: 'market.customer.update', payload: { id: 'c1', patch: { creditLimit: 8000 } } },
+    summary: ['调整客户信用额度'],
+  });
+  const staleMail = proposal({
+    id: 'p-mail',
+    risk: 'low',
+    command: { type: 'email.extraction.review', payload: { id: 'missing-mail' } },
+    summary: ['复核邮件提取'],
+  });
+  const pendingTask = task({ state: 'waiting_human', waitingProposalIds: ['p-esc', 'p-mail'] });
+  await act(async () => root.render(
+    <MistRoot>
+      <XiaozhuThread tasks={[pendingTask]} index={index} proposals={[escalated, staleMail]} state={state} {...fns()} onDecide={onDecide} onProposal={onProposal} />
+    </MistRoot>,
+  ));
+  const cards = host.querySelectorAll('[data-ai-guide="agent-proposal.thread-card"]');
+  expect(cards).toHaveLength(2);
+  expect(cards[0].textContent).toContain('高风险');
+  expect(cards[1].textContent).toContain('邮件或整理版本已变化');
+  expect(cards[1].textContent).toContain('查看详情');
+  expect(queryByRole(host, 'button', { name: '确认执行' })).toBeNull();
+});
+
+it('W81-Fix-B red-team: fails closed on email extraction proposal when workspace state is missing', async () => {
+  const staleMail = proposal({
+    id: 'p-mail-no-state',
+    risk: 'low',
+    command: { type: 'email.extraction.review', payload: { id: 'mail-1' } },
+    summary: ['复核邮件提取'],
+  });
+  const pendingTask = task({ state: 'waiting_human', waitingProposalIds: ['p-mail-no-state'] });
+  await act(async () => root.render(
+    <MistRoot>
+      <XiaozhuThread tasks={[pendingTask]} index={index} proposals={[staleMail]} {...fns()} onDecide={vi.fn(async () => {})} />
+    </MistRoot>,
+  ));
+  const card = host.querySelector('[data-ai-guide="agent-proposal.thread-card"]')!;
+  expect(card.textContent).toContain('邮件或整理版本已变化');
+  expect(card.textContent).toContain('查看详情');
+  expect(queryByRole(host, 'button', { name: '确认执行' })).toBeNull();
+});

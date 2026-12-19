@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
 import { MistRoot } from '../../../../components/mist';
 import { createMistState } from '../../../../server/src/shared/mistWorkspace';
-import { AgentProposalDialog, proposalFieldChanges } from './AgentProposalDialog';
+import { AgentProposalDialog, BatchProposalConfirmDialog, isBatchConfirmableDraftProposal, pendingProposalConfirmMatches, proposalFieldChanges } from './AgentProposalDialog';
 
 function reopenProposalFixture(){
  const state=createMistState({id:()=>crypto.randomUUID(),now:'2026-11-18T04:00:00Z',actorName:'业务员'},'empty');
@@ -747,4 +747,156 @@ it('Wave 80 Red Team SF5: formats domestic and land transport modes in proposal 
   expect(sea.rows.find(r => r.path === 'mode')?.value).toBe('海运');
   const air = proposalFieldChanges({ type: 'fulfillment.shipments.sourceTerms', payload: { orderId: 'o1', mode: 'air' } } as any);
   expect(air.rows.find(r => r.path === 'mode')?.value).toBe('空运');
+});
+
+it('W81-Fix-B: supports in-place recovery on uncertain batch confirm failure, P3 source checks, and data-ai-guide selectors', async () => {
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  const state = createMistState({ id: () => 'id', now: '2026-12-11T00:00:00Z', actorName: 'Tester' }, 'empty');
+  state.customers.push({
+    id: 'cust-1', code: 'C01', name: 'Nordic Loom', ownerId: 'u', country: 'UK', city: 'Leeds',
+    industry: 'Apparel', owner: '林舒', grade: 'A', currency: 'USD', terms: 'T/T 30%',
+    incoterm: 'FOB Shanghai', categories: 'Fabric', creditLimit: 50000, since: '2026-01-01',
+  });
+  state.orders.push({ id: 'o-1', code: 'SO-1', type: 'fabric', customerId: 'cust-1', season: '2026AW', currency: 'USD', due: '2026-12-30', ownerId: 'u', owner: '林舒', stage: 0, state: 'active' } as any);
+  state.orderLines.push({ id: 'l-1', orderId: 'o-1', style: 'ST-1', name: 'Linen', qty: 100, unit: '米', price: 10, made: 0, qc: 0 } as any);
+  state.orderLines.push({ id: 'l-2', orderId: 'o-1', style: 'ST-2', name: 'Wool', qty: 100, unit: '米', price: 12, made: 0, qc: 0 } as any);
+  state.market.suppliers.push({ id: 'sup-1', code: 'SUP-1', name: 'Mill One', type: '面料厂', country: 'CN', status: 'active', contacts: [] } as any);
+  state.email.accounts.push({ id: 'acc-real', label: 'Sales', address: 'sales@example.com', connection: 'imap' } as any);
+  state.email.accounts.push({ id: 'acc-demo', label: 'Demo', address: 'demo@example.com', connection: 'example', example: true } as any);
+  state.email.messages.push({ id: 'mail-real', accountId: 'acc-real', subject: 'PO confirm', example: false } as any);
+  state.email.messages.push({ id: 'mail-ex', accountId: 'acc-demo', subject: 'Demo PO', example: true } as any);
+
+  const mk = (id: string, type: string, payload: Record<string, unknown>) => ({
+    id, ownerId: 'u', owner: '林舒', summary: [id], state: 'pending' as const, createdAt: '2026-12-11T00:00:00Z',
+    command: { type, payload },
+  });
+
+  // P3 source-missing prechecks
+  expect(isBatchConfirmableDraftProposal(mk('po-ok', 'fulfillment.procurement.save', { orderId: 'o-1', lineId: 'l-1', supplierId: 'sup-1' }), 'u', state)).toBe(true);
+  expect(isBatchConfirmableDraftProposal(mk('po-bad-sup', 'fulfillment.procurement.save', { orderId: 'o-1', lineId: 'l-1', supplierId: 'missing' }), 'u', state)).toBe(false);
+  expect(isBatchConfirmableDraftProposal(mk('po-bad-line', 'fulfillment.procurement.save', { orderId: 'o-1', lineId: 'missing', supplierId: 'sup-1' }), 'u', state)).toBe(false);
+  expect(isBatchConfirmableDraftProposal(mk('batch-ok', 'fulfillment.procurement.saveBatch', { supplierId: 'sup-1', items: [{ orderId: 'o-1', lineId: 'l-1' }, { orderId: 'o-1', lineId: 'l-2' }] }), 'u', state)).toBe(true);
+  expect(isBatchConfirmableDraftProposal(mk('batch-bad', 'fulfillment.procurement.saveBatch', { supplierId: 'sup-1', items: [{ orderId: 'o-1', lineId: 'l-1' }] }), 'u', state)).toBe(false);
+  expect(isBatchConfirmableDraftProposal(mk('sup-new', 'market.supplier.save', { input: { name: 'New Mill', type: '面料厂' } }), 'u', state)).toBe(true);
+  expect(isBatchConfirmableDraftProposal(mk('sup-missing', 'market.supplier.save', { id: 'missing', input: { name: 'New Mill', type: '面料厂' } }), 'u', state)).toBe(false);
+  expect(isBatchConfirmableDraftProposal(mk('plan-ok', 'fulfillment.shippingPlans.save', { lines: [{ orderId: 'o-1', lineId: 'l-1', quantity: 10 }] }), 'u', state)).toBe(true);
+  expect(isBatchConfirmableDraftProposal(mk('plan-bad-id', 'fulfillment.shippingPlans.save', { id: 'missing-plan', lines: [{ orderId: 'o-1', lineId: 'l-1', quantity: 10 }] }), 'u', state)).toBe(false);
+  expect(isBatchConfirmableDraftProposal(mk('ord-mail-ok', 'order.create', { customerId: 'cust-1', currency: 'USD', governance: { confirmationEmailIds: ['mail-real'] }, lines: [{ qty: 10, price: 5 }] }), 'u', state)).toBe(true);
+  expect(isBatchConfirmableDraftProposal(mk('ord-mail-missing', 'order.create', { customerId: 'cust-1', currency: 'USD', governance: { confirmationEmailIds: ['no-mail'] }, lines: [{ qty: 10, price: 5 }] }), 'u', state)).toBe(false);
+  expect(isBatchConfirmableDraftProposal(mk('ord-mail-ex', 'order.create', { customerId: 'cust-1', currency: 'USD', governance: { confirmationEmailIds: ['mail-ex'] }, lines: [{ qty: 10, price: 5 }] }), 'u', state)).toBe(false);
+
+  // Batch uncertain recovery + data-ai-guide selectors
+  const p1 = mk('b1', 'development.saveDraft', { values: { name: '样衣1' }, fileIds: [] });
+  const p2 = mk('b2', 'development.saveDraft', { values: { name: '样衣2' }, fileIds: [] });
+  const uncertainErr = Object.assign(new Error('回执未收到'), { mistPendingCommand: { requestId: 'req-b2' } });
+  const run = vi.fn(async (cmd: any) => {
+    if (cmd.payload.id === 'b2') throw uncertainErr;
+    return { revision: 2 };
+  });
+  const onRecoverOriginal = vi.fn(async () => true);
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    act(() => root.render(
+      <MistRoot>
+        <BatchProposalConfirmDialog
+          open
+          proposals={[p1, p2] as any}
+          state={state}
+          onClose={() => {}}
+          run={run}
+          onDone={() => {}}
+          onRecoverOriginal={onRecoverOriginal}
+        />
+      </MistRoot>,
+    ));
+    expect(document.body.querySelector('[data-ai-guide="agent-proposal.batch-dialog"]')).not.toBeNull();
+    const confirmBtn = document.body.querySelector<HTMLButtonElement>('[data-ai-guide="agent-proposal.batch-confirm"]')!;
+    expect(confirmBtn).not.toBeNull();
+    await act(async () => { confirmBtn.click(); });
+    expect(document.body.textContent).toContain('结果待核对');
+    expect(confirmBtn.disabled).toBe(true);
+    const recoverBtn = Array.from(document.body.querySelectorAll('button')).find(b => b.textContent?.includes('核对原请求'))!;
+    expect(recoverBtn).toBeTruthy();
+    await act(async () => { recoverBtn.click(); });
+    expect(onRecoverOriginal).toHaveBeenCalledTimes(1);
+    expect(document.body.querySelector('[data-batch-proposal-row="b2"]')?.getAttribute('data-batch-proposal-status')).toBe('confirmed');
+
+    // Single dialog data-ai-guide selectors (high risk with password)
+    const highProposal = mk('h1', 'finance.account.save', { name: '主账户', bankName: 'Test Bank', accountNo: '123456', currency: 'USD', openingDate: '2026-12-01', openingBalance: 0 });
+    act(() => root.render(<MistRoot><AgentProposalDialog proposal={highProposal as any} state={state} run={vi.fn()} onClose={() => {}} onDone={() => {}} /></MistRoot>));
+    expect(document.body.querySelector('[data-ai-guide="agent-proposal.dialog"]')).not.toBeNull();
+    expect(document.body.querySelector('[data-ai-guide="agent-proposal.risk"]')).not.toBeNull();
+    expect(document.body.querySelector('[data-ai-guide="agent-proposal.password"]')).not.toBeNull();
+    expect(document.body.querySelector('[data-ai-guide="agent-proposal.confirm"]')).not.toBeNull();
+    expect(document.body.querySelector('[data-ai-guide="agent-proposal.reject"]')).not.toBeNull();
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});
+
+it('W81-Fix-B red-team: clears uncertain deadlock on false/deterministic recovery error, closes when last recovered, and validates pending match', async () => {
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  expect(pendingProposalConfirmMatches({ kind: 'command', command: { type: 'agent.proposal.confirm', payload: { id: 'p1' } } }, 'p1')).toBe(true);
+  expect(pendingProposalConfirmMatches({ kind: 'command', command: { type: 'agent.proposal.confirm', payload: { id: 'p2' } } }, 'p1')).toBe(false);
+  expect(pendingProposalConfirmMatches({ kind: 'command', command: { type: 'order.create', payload: { id: 'p1' } } }, 'p1')).toBe(false);
+
+  const mk = (id: string) => ({
+    id, ownerId: 'u', owner: '林舒', summary: [id], state: 'pending' as const, createdAt: '2026-12-11T00:00:00Z',
+    command: { type: 'development.saveDraft', payload: { values: { name: id }, fileIds: [] } },
+  });
+  const uncertainErr = Object.assign(new Error('回执丢失'), { mistPendingCommand: { requestId: 'req-1' } });
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    // 1. recovered === false clears uncertain deadlock and advises refresh
+    const runFalse = vi.fn().mockRejectedValueOnce(uncertainErr);
+    const recoverFalse = vi.fn(async () => false);
+    act(() => root.render(<MistRoot><BatchProposalConfirmDialog open proposals={[mk('p1')] as any} onClose={() => {}} run={runFalse} onDone={() => {}} onRecoverOriginal={recoverFalse} /></MistRoot>));
+    const confirmBtn1 = document.body.querySelector<HTMLButtonElement>('[data-ai-guide="agent-proposal.batch-confirm"]')!;
+    await act(async () => { confirmBtn1.click(); });
+    expect(confirmBtn1.disabled).toBe(true);
+    const recoverBtn1 = Array.from(document.body.querySelectorAll('button')).find(b => b.textContent?.includes('核对原请求'))!;
+    await act(async () => { recoverBtn1.click(); });
+    expect(recoverFalse).toHaveBeenCalledWith('p1');
+    expect(document.body.textContent).toContain('暂未查到原回执，请刷新核对当前提议状态后再处理');
+    expect(document.body.textContent).toContain('批量确认已中止');
+    expect(confirmBtn1.disabled).toBe(false);
+
+    // 2. Deterministic error on recover clears uncertain; Escape/onClose blocked while recovering
+    act(() => root.render(<MistRoot><BatchProposalConfirmDialog open={false} proposals={[]} onClose={() => {}} run={vi.fn()} onDone={() => {}} /></MistRoot>));
+    let rejectRecover!: (e: Error) => void;
+    const onClose = vi.fn();
+    const runDet = vi.fn().mockRejectedValueOnce(uncertainErr);
+    const recoverDet = vi.fn(() => new Promise<boolean>((_, rej) => { rejectRecover = rej; }));
+    act(() => root.render(<MistRoot><BatchProposalConfirmDialog open proposals={[mk('p2')] as any} onClose={onClose} run={runDet} onDone={() => {}} onRecoverOriginal={recoverDet} /></MistRoot>));
+    await act(async () => { document.body.querySelector<HTMLButtonElement>('[data-ai-guide="agent-proposal.batch-confirm"]')!.click(); });
+    await act(async () => { Array.from(document.body.querySelectorAll('button')).find(b => b.textContent?.includes('核对原请求'))!.click(); });
+    const cancelWhileRecovering = Array.from(document.body.querySelectorAll('button')).find(b => b.textContent === '取消') as HTMLButtonElement;
+    expect(cancelWhileRecovering.disabled).toBe(true);
+    act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    expect(onClose).not.toHaveBeenCalled();
+    await act(async () => { rejectRecover(new Error('业务校验未通过')); });
+    expect(document.body.textContent).toContain('批量确认已中止');
+    expect(document.body.textContent).toContain('业务校验未通过');
+    expect(document.body.querySelector<HTMLButtonElement>('[data-ai-guide="agent-proposal.batch-confirm"]')!.disabled).toBe(false);
+
+    // 3. Recovering the final item calls onDone and onClose
+    act(() => root.render(<MistRoot><BatchProposalConfirmDialog open={false} proposals={[]} onClose={() => {}} run={vi.fn()} onDone={() => {}} /></MistRoot>));
+    const onDone = vi.fn();
+    const onCloseDone = vi.fn();
+    const runLast = vi.fn().mockRejectedValueOnce(uncertainErr);
+    const recoverLast = vi.fn(async () => true);
+    act(() => root.render(<MistRoot><BatchProposalConfirmDialog open proposals={[mk('p3')] as any} onClose={onCloseDone} run={runLast} onDone={onDone} onRecoverOriginal={recoverLast} /></MistRoot>));
+    await act(async () => { document.body.querySelector<HTMLButtonElement>('[data-ai-guide="agent-proposal.batch-confirm"]')!.click(); });
+    await act(async () => { Array.from(document.body.querySelectorAll('button')).find(b => b.textContent?.includes('核对原请求'))!.click(); });
+    expect(onDone).toHaveBeenCalledWith(expect.stringContaining('已核对并确认 1 条草稿提议'), ['p3']);
+    expect(onCloseDone).toHaveBeenCalledTimes(1);
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
 });

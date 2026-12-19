@@ -26,7 +26,7 @@ import { dedupeProposalSummary, formatProposalDisplay, proposalCategoryLabel, su
 export function mailProposalDetails(proposal: AgentProposal, state?: MistState | null) {
   const { type, payload: p } = proposal.command;
   if (!type.startsWith('email.extraction.')) return null;
-  const m = state?.email.messages.find(m => m.id === p.id);
+  const m = state?.email?.messages?.find(m => m.id === p.id);
   const missing = { reason: '邮件或整理版本已变化，请重新核对', subject: '', fields: [] as Array<{ label: string; value: string; quote?: string }>, note: '' };
   if (!m) return missing;
   if (type === 'email.extraction.review') {
@@ -83,8 +83,16 @@ function orderSourceMissing(command:AgentProposal['command'],state?:MistState|nu
   const memberMissing=(id:unknown)=>typeof id==='string'&&!!id&&!state.members?.some(m=>m.userId===id);
   // Governance proposals can introduce new line IDs. Missing from the active
   // order is therefore not enough to reject one; known cross-order IDs are invalid.
+  const emailMissing = !contractDraft && Array.isArray(contract?.confirmationEmailIds) && contract.confirmationEmailIds.some(id => {
+    if (typeof id !== 'string' || !id) return true;
+    const msg = state.email?.messages?.find(m => m.id === id);
+    if (!msg || msg.example) return true;
+    const account = state.email?.accounts?.find(a => a.id === msg.accountId);
+    return !account || !!account.example || account.connection === 'example' || account.id === 'demo';
+  });
   return missing(p.customerId,state.customers)||memberMissing(contractDraft?patch?.ownerId:p.ownerId)||memberMissing(contract?.internalSupply?.receiverId)
     ||Array.isArray(contract?.confirmationFileIds)&&contract.confirmationFileIds.some(id=>missing(id,state.files))
+    ||emailMissing
     ||Array.isArray(p.lines)&&p.lines.some(line=>line&&typeof line==='object'&&((contractDraft&&typeof line.id==='string'&&state.orderLines.some(row=>row.id===line.id&&row.orderId!==p.orderId))||missing(line.sourceProductId,state.market.products)||missing(line.sourceDevId,state.devs)||missing(line.sourceVersionId,state.versions)||missing(line.sourceQuotationId,state.market.quotations)
       ||typeof line.sourceQuotationLineId==='string'&&!!line.sourceQuotationLineId&&!state.market.quotations.find(q=>q.id===line.sourceQuotationId)?.lines.some(l=>l.id===line.sourceQuotationLineId)));
 }
@@ -417,9 +425,9 @@ export function AgentProposalDialog({ proposal, state, incomingAccess, reference
     footer={<><Button disabled={busy} onClick={onClose}>{uiText('稍后')}</Button>
       {pendingRequestId&&onRecoverOriginal&&<Button loading={busy} disabled={busy} onClick={()=>void recoverOriginal()}>{uiText('核对原请求')}</Button>}
       {canReplay&&<Button variant="primary" disabled={busy} onClick={()=>void recoverOriginal(true)}>{uiText('重试原操作')}</Button>}
-      <Button disabled={busy||awaitingReceipt} onClick={() => void decide({ type: 'agent.proposal.reject', payload: { id: proposal.id, ...(note.trim() ? { note: note.trim() } : {}) } }, '已拒绝提议')}>{uiText('拒绝')}</Button>
-      <Button variant={canReplay?'quiet':'primary'} loading={busy&&!awaitingReceipt} disabled={busy||awaitingReceipt||confirmBlocked} onClick={() => void decide({ type: 'agent.proposal.confirm', payload: { id: proposal.id } }, '已确认并执行', risk === 'high' ? { password } : undefined, signing && signature ? { svg: signature.svg } : undefined)}>{uiText('确认执行')}</Button></>}>
-    <div className="mist-col" data-agent-proposal-dialog>
+      <Button data-ai-guide="agent-proposal.reject" data-ai-guide-label={uiText('拒绝')} disabled={busy||awaitingReceipt} onClick={() => void decide({ type: 'agent.proposal.reject', payload: { id: proposal.id, ...(note.trim() ? { note: note.trim() } : {}) } }, '已拒绝提议')}>{uiText('拒绝')}</Button>
+      <Button data-ai-guide="agent-proposal.confirm" data-ai-guide-label={uiText('确认执行')} variant={canReplay?'quiet':'primary'} loading={busy&&!awaitingReceipt} disabled={busy||awaitingReceipt||confirmBlocked} onClick={() => void decide({ type: 'agent.proposal.confirm', payload: { id: proposal.id } }, '已确认并执行', risk === 'high' ? { password } : undefined, signing && signature ? { svg: signature.svg } : undefined)}>{uiText('确认执行')}</Button></>}>
+    <div className="mist-col" data-agent-proposal-dialog data-ai-guide="agent-proposal.dialog" data-ai-guide-label={uiText('确认 Agent 提议')}>
       {(failure||awaitingReceipt) && <div ref={failureRef}><Banner tone={awaitingReceipt?'warn':'bad'} title={uiText(awaitingReceipt?'结果待核对':'没有执行')}>{uiText(failure)}</Banner></div>}
       {draftSourceMissing&&<Banner tone="warn" title={uiText('草稿或附件已不可见，请重新核对')} />}
       {quoteSourceMissing&&<Banner tone="warn" title={uiText('报价或来源资料已不可见，请重新核对')} />}
@@ -431,7 +439,7 @@ export function AgentProposalDialog({ proposal, state, incomingAccess, reference
       {proposal.taskBlocked && <Banner tone="warn" title={uiText(proposal.taskBlocked)} />}
       <div className="mist-col" data-agent-proposal-summary>{(incoming?[incoming.title]:sourceReview?[sourceReview.title]:reopening?['恢复开发案']:dedupeProposalSummary(proposal.summary)).map((line, i) => <span key={i}>{incoming||sourceReview||reopening?uiText(line):line}</span>)}</div>
       <KeyValue items={[{ label: uiText('提出'), value: `${proposal.agentIdentity?.name || 'Agent'} · ${businessDate(proposal.createdAt)}` }, { label: uiText('执行身份'), value: proposal.owner }]} />
-      <div className="mist-row" data-agent-proposal-risk={risk}><Pill tone={risk === 'high' ? 'bad' : risk === 'medium' ? 'warn' : 'neutral'}>{uiText(AGENT_RISK_LABEL[risk])}</Pill></div>
+      <div className="mist-row" data-agent-proposal-risk={risk} data-ai-guide="agent-proposal.risk" data-ai-guide-label={uiText('风险等级')}><Pill tone={risk === 'high' ? 'bad' : risk === 'medium' ? 'warn' : 'neutral'}>{uiText(AGENT_RISK_LABEL[risk])}</Pill></div>
       {account && <div className="mist-col" data-agent-proposal-account><span className="mist-cell-strong">{uiText('收款账户')}</span>
         <KeyValue items={account.map(r => {
           const show = (v: string) => r.mono && v ? <span className="mist-mono">{v}</span> : v || '—';
@@ -449,8 +457,8 @@ export function AgentProposalDialog({ proposal, state, incomingAccess, reference
           {mail.note && <span className="mist-sub">{mail.note}</span>}
         </>}
       </div>}
-      {risk === 'high' && <Field label={uiText('本人登录密码')} required><PasswordInput aria-label={uiText('本人登录密码')} autoComplete="current-password" value={password} disabled={busy} onChange={event => setPassword(event.target.value)} /></Field>}
-      {signing && <Field label={uiText('确认签字')} required><SignaturePad key={scopeKey + ':' + proposal.id} ariaLabel="确认签字" disabled={busy} onChange={setSignature} /></Field>}
+      {risk === 'high' && <Field label={uiText('本人登录密码')} required><PasswordInput data-ai-guide="agent-proposal.password" data-ai-guide-label={uiText('本人登录密码')} aria-label={uiText('本人登录密码')} autoComplete="current-password" value={password} disabled={busy} onChange={event => setPassword(event.target.value)} /></Field>}
+      {signing && <Field label={uiText('确认签字')} required><div data-ai-guide="agent-proposal.signature" data-ai-guide-label={uiText('确认签字')}><SignaturePad key={scopeKey + ':' + proposal.id} ariaLabel="确认签字" disabled={busy} onChange={setSignature} /></div></Field>}
       <Field label={uiText('拒绝原因')}><TextArea aria-label={uiText('拒绝原因')} rows={2} value={note} disabled={busy} onChange={event => setNote(event.target.value)} /></Field>
     </div>
   </Dialog>;
@@ -475,6 +483,60 @@ function draftSaveSourceMissing(command: AgentProposal['command'], state?: MistS
   );
 }
 
+function procurementSourceMissing(command: AgentProposal['command'], state?: MistState | null): boolean {
+  if (command.type !== 'fulfillment.procurement.save' || !state) return false;
+  const p = command.payload;
+  const missing = (id: unknown, rows: Array<{ id: string }> | undefined) => typeof id === 'string' && !!id && !rows?.some(r => r.id === id);
+  return missing(p.id, state.fulfillment?.purchases)
+    || missing(p.orderId, state.orders)
+    || (typeof p.lineId === 'string' && !!p.lineId && !state.orderLines?.some(l => l.id === p.lineId && (!p.orderId || l.orderId === p.orderId)))
+    || missing(p.supplierId, state.market?.suppliers)
+    || (Array.isArray(p.fileIds) && p.fileIds.some(id => missing(id, state.files)));
+}
+
+function procurementBatchSourceMissing(command: AgentProposal['command'], state?: MistState | null): boolean {
+  if (command.type !== 'fulfillment.procurement.saveBatch' || !state) return false;
+  const p = command.payload;
+  const missing = (id: unknown, rows: Array<{ id: string }> | undefined) => typeof id === 'string' && !!id && !rows?.some(r => r.id === id);
+  if (missing(p.supplierId, state.market?.suppliers)) return true;
+  if (Array.isArray(p.fileIds) && p.fileIds.some(id => missing(id, state.files))) return true;
+  if (Array.isArray(p.items)) {
+    if (p.items.length < 2) return true;
+    if (p.items.some(item => {
+      if (!item || typeof item !== 'object') return false;
+      const row = item as Record<string, unknown>;
+      return missing(row.orderId, state.orders)
+        || (typeof row.lineId === 'string' && !!row.lineId && !state.orderLines?.some(l => l.id === row.lineId && (!row.orderId || l.orderId === row.orderId)));
+    })) return true;
+  }
+  return false;
+}
+
+function supplierSourceMissing(command: AgentProposal['command'], state?: MistState | null): boolean {
+  if (command.type !== 'market.supplier.save' || !state) return false;
+  const p = command.payload;
+  return typeof p.id === 'string' && !!p.id && !state.market?.suppliers?.some(s => s.id === p.id);
+}
+
+function shippingPlanSourceMissing(command: AgentProposal['command'], state?: MistState | null): boolean {
+  if (command.type !== 'fulfillment.shippingPlans.save' || !state) return false;
+  const p = command.payload;
+  const missing = (id: unknown, rows: Array<{ id: string }> | undefined) => typeof id === 'string' && !!id && !rows?.some(r => r.id === id);
+  const plans = (state.fulfillment as typeof state.fulfillment & { shippingPlans?: Array<{ id: string }> })?.shippingPlans;
+  if (missing(p.id, plans)) return true;
+  if (Array.isArray(p.lines)) {
+    if (!p.lines.length) return true;
+    if (p.lines.some(raw => {
+      if (!raw || typeof raw !== 'object') return false;
+      const line = raw as Record<string, unknown>;
+      return missing(line.orderId, state.orders)
+        || (typeof line.lineId === 'string' && !!line.lineId && !state.orderLines?.some(l => l.id === line.lineId && (!line.orderId || l.orderId === line.orderId)))
+        || (typeof line.productionId === 'string' && !!line.productionId && !state.productions?.some(prod => prod.id === line.productionId && (!line.orderId || prod.orderId === line.orderId) && (!line.lineId || prod.lineId === line.lineId) && !prod.closed));
+    })) return true;
+  }
+  return false;
+}
+
 /** 判定提议是否属于本人可批量确认的安全草稿提议；任何高风险、需签字、来源缺失或非白名单提议一律禁止批量勾选。 */
 export function isBatchConfirmableDraftProposal(
   proposal: AgentProposal,
@@ -491,6 +553,10 @@ export function isBatchConfirmableDraftProposal(
     if (draftSaveSourceMissing(proposal.command, state)) return false;
     if (quotationSourceMissing(proposal.command, state)) return false;
     if (orderSourceMissing(proposal.command, state)) return false;
+    if (procurementSourceMissing(proposal.command, state)) return false;
+    if (procurementBatchSourceMissing(proposal.command, state)) return false;
+    if (supplierSourceMissing(proposal.command, state)) return false;
+    if (shippingPlanSourceMissing(proposal.command, state)) return false;
   }
   return true;
 }
@@ -505,7 +571,7 @@ export type BatchProposalConfirmProgress = {
 
 export type BatchProposalConfirmResult =
   | { ok: true; confirmed: number; confirmedIds: string[] }
-  | { ok: false; confirmed: number; confirmedIds: string[]; failedIndex: number; failedProposal: AgentProposal; reason: string; message: string };
+  | { ok: false; confirmed: number; confirmedIds: string[]; failedIndex: number; failedProposal: AgentProposal; reason: string; message: string; uncertain?: boolean };
 
 /** 按顺序逐条执行 agent.proposal.confirm；每次请求使用实时最新 revision，中途任一条失败立即中止并汇报。 */
 export async function executeBatchProposalConfirm(
@@ -543,13 +609,25 @@ export async function executeBatchProposalConfirm(
       }
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
+      const uncertain = !!(error as { mistPendingCommand?: unknown })?.mistPendingCommand;
       const confirmed = confirmedIds.length;
       const failedIndex = index + 1;
-      const message = ui`已确认 ${confirmed} 条，第 ${failedIndex} 条失败：${reason}`;
-      return { ok: false, confirmed, confirmedIds, failedIndex, failedProposal: proposal, reason, message };
+      const message = uncertain
+        ? ui`已确认 ${confirmed} 条，第 ${failedIndex} 条结果待核对：${reason}`
+        : ui`已确认 ${confirmed} 条，第 ${failedIndex} 条失败：${reason}`;
+      return { ok: false, confirmed, confirmedIds, failedIndex, failedProposal: proposal, reason, message, ...(uncertain ? { uncertain: true } : {}) };
     }
   }
   return { ok: true, confirmed: confirmedIds.length, confirmedIds };
+}
+
+export function pendingProposalConfirmMatches(
+  pending: { kind?: string; command?: { type?: string; payload?: Record<string, unknown> } } | null | undefined,
+  proposalId: string,
+): boolean {
+  return pending?.kind === 'command'
+    && pending.command?.type === 'agent.proposal.confirm'
+    && pending.command?.payload?.id === proposalId;
 }
 
 /** 批量确认草稿提议的汇总核对弹窗：支持大列表全选、按类型计数、实时进度、按序逐条确认与遇错精准定位。 */
@@ -563,6 +641,7 @@ export function BatchProposalConfirmDialog({
   getRevision,
   onDone,
   onPartialFailure,
+  onRecoverOriginal,
 }: {
   open: boolean;
   proposals: AgentProposal[];
@@ -573,15 +652,17 @@ export function BatchProposalConfirmDialog({
   getRevision?: () => number | undefined;
   onDone: (message: string, confirmedIds: string[]) => void;
   onPartialFailure?: (confirmedIds: string[], message: string) => void;
+  onRecoverOriginal?: (proposalId: string) => Promise<boolean>;
 }) {
   const [running, setRunning] = React.useState(false);
+  const [recovering, setRecovering] = React.useState(false);
   const [failure, setFailure] = React.useState('');
   const [sessionProposals, setSessionProposals] = React.useState<AgentProposal[]>(() => (open ? proposals : []));
   const [selectedIds, setSelectedIds] = React.useState<string[]>(() => (open ? proposals.map(p => p.id) : []));
   const [confirmedSet, setConfirmedSet] = React.useState<Set<string>>(() => new Set());
   const [activeId, setActiveId] = React.useState<string>('');
   const [progress, setProgress] = React.useState<{ completed: number; total: number } | null>(null);
-  const [failedState, setFailedState] = React.useState<{ id: string; reason: string; index: number } | null>(null);
+  const [failedState, setFailedState] = React.useState<{ id: string; reason: string; index: number; uncertain?: boolean } | null>(null);
   const rowRefs = React.useRef<Map<string, HTMLDivElement>>(new Map());
   const wasOpenRef = React.useRef(open);
   const runningRef = React.useRef(false);
@@ -678,7 +759,7 @@ export function BatchProposalConfirmDialog({
         });
         setSelectedIds(prev => prev.filter(id => !doneSet.has(id)));
         setProgress({ completed: result.confirmed, total: selectedProposals.length });
-        setFailedState({ id: result.failedProposal.id, reason: result.reason, index: result.failedIndex });
+        setFailedState({ id: result.failedProposal.id, reason: result.reason, index: result.failedIndex, ...(result.uncertain ? { uncertain: true } : {}) });
         setFailure(result.message);
         onPartialFailure?.(result.confirmedIds, result.message);
       }
@@ -688,18 +769,59 @@ export function BatchProposalConfirmDialog({
     }
   };
 
+  const recoverOriginal = async () => {
+    if (!onRecoverOriginal || !failedState?.uncertain || recovering || running) return;
+    const failedId = failedState.id;
+    setRecovering(true);
+    try {
+      const recovered = await onRecoverOriginal(failedId);
+      if (!alive.current) return;
+      if (recovered === true) {
+        const nextConfirmed = new Set(confirmedSet);
+        nextConfirmed.add(failedId);
+        setConfirmedSet(nextConfirmed);
+        const remainingIds = selectedIds.filter(id => id !== failedId && !nextConfirmed.has(id));
+        setSelectedIds(remainingIds);
+        const completedCount = Math.min(progress?.total ?? nextConfirmed.size, (progress?.completed ?? 0) + 1);
+        setProgress(prev => (prev ? { ...prev, completed: completedCount } : prev));
+        setFailedState(null);
+        setFailure('');
+        const allDone = displayProposals.every(p => nextConfirmed.has(p.id))
+          || (remainingIds.length === 0 && !!progress && completedCount >= progress.total);
+        if (allDone) {
+          onDone(ui`已核对并确认 ${nextConfirmed.size} 条草稿提议`, [...nextConfirmed]);
+          onClose();
+          return;
+        }
+        onPartialFailure?.([failedId], uiText('已核对原请求'));
+      } else {
+        setFailedState(prev => (prev ? { ...prev, uncertain: false } : null));
+        setFailure(uiText('暂未查到原回执，请刷新核对当前提议状态后再处理'));
+      }
+    } catch (problem) {
+      if (!alive.current) return;
+      const stillUncertain = !!(problem as { mistPendingCommand?: unknown })?.mistPendingCommand;
+      if (!stillUncertain) {
+        setFailedState(prev => (prev ? { ...prev, uncertain: false } : null));
+      }
+      setFailure(problem instanceof Error ? problem.message : uiText('原请求仍待核对'));
+    } finally {
+      if (alive.current) setRecovering(false);
+    }
+  };
+
   const meterPercent = progress && progress.total > 0 ? Math.round((progress.completed / progress.total) * 100) : 0;
 
   return (
     <Dialog
       open={open}
-      onClose={() => { if (!runningRef.current && !running) onClose(); }}
+      onClose={() => { if (!runningRef.current && !running && !recovering) onClose(); }}
       width={largeList ? 640 : 560}
       title={uiText('批量确认草稿提议')}
       footer={
         <>
-          <Button disabled={running} onClick={onClose}>{uiText('取消')}</Button>
-          <Button variant="primary" loading={running} disabled={running || busy || !selectedProposals.length} onClick={() => void confirmAll()}>
+          <Button disabled={running || recovering} onClick={onClose}>{uiText('取消')}</Button>
+          <Button data-ai-guide="agent-proposal.batch-confirm" data-ai-guide-label={uiText('确认执行')} variant="primary" loading={running} disabled={running || recovering || busy || !!failedState?.uncertain || !selectedProposals.length} onClick={() => void confirmAll()}>
             {selectedProposals.length > 0 && selectedProposals.length !== displayProposals.length
               ? ui`确认执行（${selectedProposals.length}）`
               : uiText('确认执行')}
@@ -707,12 +829,21 @@ export function BatchProposalConfirmDialog({
         </>
       }
     >
-      <div className="mist-col" style={{ gap: 12 }} data-batch-proposal-dialog>
+      <div className="mist-col" style={{ gap: 12 }} data-batch-proposal-dialog data-ai-guide="agent-proposal.batch-dialog" data-ai-guide-label={uiText('批量确认草稿提议')}>
         {failure && (
           <Banner
-            tone="bad"
-            title={uiText('批量确认已中止')}
-            actions={failedState ? <Button size="sm" onClick={scrollToFailed}>{uiText('定位失败项')}</Button> : undefined}
+            tone={failedState?.uncertain ? 'warn' : 'bad'}
+            title={uiText(failedState?.uncertain ? '结果待核对' : '批量确认已中止')}
+            actions={failedState ? (
+              <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                {failedState.uncertain && onRecoverOriginal && (
+                  <Button size="sm" loading={recovering} disabled={recovering || running} onClick={() => void recoverOriginal()}>
+                    {uiText('核对原请求')}
+                  </Button>
+                )}
+                <Button size="sm" onClick={scrollToFailed}>{uiText('定位失败项')}</Button>
+              </div>
+            ) : undefined}
           >
             {failure}
           </Banner>
@@ -745,7 +876,9 @@ export function BatchProposalConfirmDialog({
                 running
                   ? ui`正在确认 ${progress.completed} / ${progress.total}`
                   : failedState
-                    ? ui`已确认 ${progress.completed} / ${progress.total}，第 ${failedState.index} 条失败`
+                    ? failedState.uncertain
+                      ? ui`已确认 ${progress.completed} / ${progress.total}，第 ${failedState.index} 条结果待核对`
+                      : ui`已确认 ${progress.completed} / ${progress.total}，第 ${failedState.index} 条失败`
                     : ui`已确认 ${progress.completed} / ${progress.total}`
               }
             />

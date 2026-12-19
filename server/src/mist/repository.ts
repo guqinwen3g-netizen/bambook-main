@@ -41,7 +41,8 @@ import { hasScope } from '../auth/permissionService';
 import {readFileTextWindow} from './agentFileWindow';
 import { isMember, isOwner, memberIds, members, MEMBER_PERSONAL_COMMANDS, projectState, projectShipmentReleaseGates, canReadTarget, canHandleTask, isTaxBaseCommand, maskTaxBaseText, type MistWorkspaceAccess, type MistMemberLog } from './access';
 import { prepareFilePrivacy, restrictedSensitiveFiles, restrictedUploadContent, type FilePrivacyContext } from './filePrivacy';
-import { payablesCommandPermissions, financialDisposalViews, effectivePaymentRequestReviewers } from '../shared/mistPayables';
+import { payablesCommandPermissions, financialDisposalViews, effectivePaymentRequestReviewers, type PaymentTierAuthority } from '../shared/mistPayables';
+import { MIST_FINANCE_SCOPES } from '../shared/mistFinancePermissions';
 import { marketCommandExtraPermissions } from '../shared/mistMarket';
 import { sampleRequestCommandExtraPermissions } from '../shared/mistSampleRequests';
 import { exportRebateExtraPermissions } from '../shared/mistExportRebate';
@@ -66,7 +67,7 @@ import { orphanedEmailFiles } from './mail/service';
 import type { MailStateObservation } from '../shared/mistMailState';
 import { AGENT_AUDIT_FIELD, AGENT_AUDIT_HASH, AGENT_AUDIT_PREFIX, agentAuditReceiptId, createAgentCommandAudit, publicCommandReceiptResult } from './agentAudit';
 import { auditFromReceipt, auditMatchesParent, auditEntry, projectAgentAudit, readableCommand } from './agentAuditRead';
-import { markAgentProposalConfirmed, agentCommandRisk, effectiveAgentCommandRisk, AI_WRITE_SCOPES, AGENT_RISK_LABEL } from '../shared/mistAgentProposals';
+import { markAgentProposalConfirmed, agentCommandRisk, agentProposalRisk, effectiveAgentCommandRisk, AI_WRITE_SCOPES, AGENT_RISK_LABEL } from '../shared/mistAgentProposals';
 import { listConversationMeta, saveConversationMeta } from './agentConversations';
 import { AUTOMATION_FAILURE_LIMIT, AUTOMATION_FAILURE_SPAN_MS, automationInstructions, automationRecord, automationView, dueAutomations, evaluateAutomation, listAutomations, recordAutomationRun, removeAutomation, saveAutomation, setAutomationEnabled, shouldCommitAutomation, writeAutomation } from './agentAutomations';
 
@@ -77,7 +78,7 @@ import { buildTeamScopeGraph, resolveTeamScope, normalizeTeamScopeInput, preview
 import { accountOwnedObjects, buildMemberDirectory, MIST_MEMBER_DIRECTORY_COMMANDS } from '../shared/mistAccounts';
 import { riskBusinessOwner, riskSource, type RiskRecord } from '../shared/mistRisk';
 import { mistInvoiceCustomerId } from '../shared/mistOpeningBalance';
-import { buildLoadedAuthTokenPayload, loadUserWithRoles } from '../auth/tokenHelpers';
+import { buildAuthTokenPayload, buildLoadedAuthTokenPayload, loadUserWithRoles } from '../auth/tokenHelpers';
 import { createLoginRateLimiter, type LoginRateLimiter } from '../auth/loginRateLimiter';
 import { primaryImageIds } from '../shared/mistPrimaryImage';
 import { MistPrivateFiles, MistFileIntegrityError, validateFileInput, type MistFileInput, type MistStoredFile } from './files';
@@ -1848,7 +1849,7 @@ export class MistRepository {
       if(SEAL_COMMANDS.includes(proposal!.command.type)||requestsSeal(proposal!.command))fail('FORBIDDEN','印章须由本人在系统中操作，不能经 Agent 提议',403);
       const proposalSignature = decisionSignature(prior, proposal!.command, input.signature);
       // 高风险：在取工作区行锁之前复验密码（bcrypt 不占用锁）；复验只对这一条提议的这一份命令有效，锁内按最新状态再核。
-      const grant = proposal!.state === 'pending' && (proposal!.risk ?? effectiveAgentCommandRisk(proposal!.command,workspace.state)) === 'high' ? await this.reauthenticate(prior, workspaceId, id, proposal!.command, input.reauth) : undefined;
+      const grant = proposal!.state === 'pending' && agentProposalRisk(proposal!, workspace.state) === 'high' ? await this.reauthenticate(prior, workspaceId, id, proposal!.command, input.reauth) : undefined;
       return this.executeInternal(prior, workspaceId, { ...input, command: proposal!.command }, { command: input.command, ...(proposalSignature ? { signature: proposalSignature } : {}) }, undefined, false, id, grant, proposalSignature);
     }
     const signature = decisionSignature(prior, input.command, input.signature);
@@ -1856,6 +1857,86 @@ export class MistRepository {
   }
   private async authorizeAiWrite(db: any, prior: TokenPayload, risk: ReturnType<typeof agentCommandRisk>) {
     try { await this.authorize(db, prior, AI_WRITE_SCOPES[risk]); } catch (error) { if (error instanceof MistApiError && error.status === 403) fail('FORBIDDEN', `确认${AGENT_RISK_LABEL[risk]}的 AI 提议需要「${AI_WRITE_SCOPES[risk]}」权限`, 403); throw error; }
+  }
+  /**
+   * 结算待财务复核通知接收人：仅查本公司当前在职且持有核销权限（invoices:reconcile）的成员，严格排除提交人与跨租户账号。
+   * 使用批量查询（无 N+1），由调用方在 FOR UPDATE 行锁之外预查，锁内仅与最新 candidateIds 取交集。
+   */
+  private async settlementReviewerIds(db: any, row: MistWorkspaceRow, actor: TokenPayload): Promise<string[]> {
+    const candidates = [...new Set(candidateIds(row))].filter(id => !!id && id !== actor.userId);
+    if (!candidates.length) return [];
+    if ((actor as TokenPayload & { mistLocal?: boolean }).mistLocal === true && process.env.MIST_LOCAL_WORKSPACE === '1' && process.env.NODE_ENV !== 'production') {
+      const groupPrefix = actor.userId.startsWith('demo-') ? 'demo-' : 'local-';
+      const allowed = new Set(candidates);
+      return MIST_LOCAL_PROFILES
+        .filter(profile => profile.id !== actor.userId && profile.id.startsWith(groupPrefix) && allowed.has(profile.id))
+        .filter(profile => {
+          const user = mistLocalPublicUser(profile.id);
+          return hasScope({ ...user, userId: profile.id, roles: user.roles.includes('owner') ? ['owner'] : [], authorizationLoaded: true }, MIST_FINANCE_SCOPES.reconcile);
+        })
+        .map(profile => profile.id);
+    }
+    const tenantCompanyId = row.companyId ?? actor.companyId ?? null;
+    if (companyRow(row) && !tenantCompanyId) return [];
+    let activeIds = candidates;
+    if (tenantCompanyId && typeof db.companyMember?.findMany === 'function') {
+      const memberships: Array<{ userId: string }> = await db.companyMember.findMany({
+        where: { companyId: tenantCompanyId, userId: { in: candidates }, status: 'active' },
+        select: { userId: true },
+      });
+      const activeSet = new Set(memberships.map(m => m.userId));
+      activeIds = candidates.filter(id => activeSet.has(id));
+    } else if (tenantCompanyId && typeof db.companyMember?.findFirst === 'function') {
+      const activeSet = new Set<string>();
+      for (const id of candidates) {
+        if (await db.companyMember.findFirst({ where: { companyId: tenantCompanyId, userId: id, status: 'active' } })) activeSet.add(id);
+      }
+      activeIds = candidates.filter(id => activeSet.has(id));
+    }
+    if (!activeIds.length) return [];
+    if (typeof db.userAccount?.findMany === 'function') {
+      const users: any[] = await db.userAccount.findMany({
+        where: { id: { in: activeIds }, status: 'active', deletedAt: null },
+        include: {
+          roles: { include: { department: true, role: { include: { permissions: { include: { permission: true } } } } } },
+          primaryDepartment: true,
+        },
+      });
+      const directGranted = new Set<string>();
+      if (typeof db.userPermissionOverrides?.findMany === 'function') {
+        const overrides: Array<{ userId: string }> = await db.userPermissionOverrides.findMany({
+          where: {
+            userId: { in: activeIds },
+            isActive: true,
+            deletedAt: null,
+            scope: MIST_FINANCE_SCOPES.reconcile,
+            ...(tenantCompanyId !== undefined ? { companyId: tenantCompanyId } : {}),
+            OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+          },
+          select: { userId: true },
+        });
+        for (const rowItem of overrides) if (rowItem.userId) directGranted.add(rowItem.userId);
+      }
+      const userById = new Map(users.map(u => [u.id, u]));
+      return activeIds.filter(id => {
+        const user = userById.get(id);
+        if (!user || user.status !== 'active' || user.deletedAt || user.platformRole === 'platform_admin') return false;
+        const payload: TokenPayload = { ...buildAuthTokenPayload(user, tenantCompanyId), authorizationLoaded: true };
+        if (tenantCompanyId && payload.companyId !== tenantCompanyId) return false;
+        return directGranted.has(id) || hasScope(payload, MIST_FINANCE_SCOPES.reconcile);
+      });
+    }
+    const recipients: string[] = [];
+    for (const id of activeIds) {
+      const user = await loadUserWithRoles(db, id);
+      if (!user || user.status !== 'active' || user.deletedAt) continue;
+      let fresh: TokenPayload;
+      try { fresh = await buildLoadedAuthTokenPayload(db, user, tenantCompanyId); }
+      catch (error) { if (error instanceof CompanyAccessError) continue; throw error; }
+      if (tenantCompanyId && fresh.companyId !== tenantCompanyId) continue;
+      if (hasScope(fresh, MIST_FINANCE_SCOPES.reconcile)) recipients.push(id);
+    }
+    return recipients;
   }
   /**
    * 高风险提议的本人密码复验（锁外执行）。先核 ai:write:high，再查限流：锁定期间不做密码比对，直接返回 403 REAUTH_LOCKED（确定拒绝，提示几分钟后再试）。
@@ -1894,6 +1975,19 @@ export class MistRepository {
     requestIdentifier(input.requestId); revision(input.expectedRevision);
     const hash = createHash('sha256').update(canonical({ actorId: prior.userId, expectedRevision: input.expectedRevision, ...hashPayload })).digest('hex');
     const permissionFor = async (db: any) => upload&&input.claimId!==undefined?'aftersales:write':!input.command&&upload?await this.uploadPermission(db, prior):this.contract.mistCommandPermission(input.command ?? { type: 'files.add', payload: {} });
+    // 结算提交通知接收人在取 FOR UPDATE 行锁之前通过批量只读查询预筛，避免锁内串行 N+1 SQL；锁内仅与最新 candidateIds 取交集。
+    const precomputedSettlementReviewers = !dryRun && input.command?.type === 'payable.settlement.submit'
+      ? await (async () => {
+          const readDb = this.prisma;
+          const preRow = await readDb.mistWorkspace?.findUnique({ where: { id: workspaceId } });
+          if (!preRow) return [];
+          const typedRow = preRow as MistWorkspaceRow;
+          const rowCompanyId = typedRow.companyId ?? null;
+          if (companyRow(typedRow) && (prior.companyId ?? null) !== rowCompanyId) return [];
+          if (!candidateIds(typedRow).includes(prior.userId)) return [];
+          return this.settlementReviewerIds(readDb, typedRow, prior);
+        })()
+      : undefined;
     // 每次尝试都是一笔全新事务：重新读取最新状态并重新核验账号、成员、权限与业务门禁；不复用旧整份状态。
     for (let attempt = 1; ; attempt++) {
       const storedBlobs: MistStoredFile[] = [];
@@ -2204,6 +2298,11 @@ export class MistRepository {
           }
         }
         if(input.command && (MIST_MEMBER_DIRECTORY_COMMANDS.includes(input.command.type) || input.command.type === 'seal.save')) context.members = await this.memberDirectory(db,row,actor);
+        if (!isProposalCreate && !dryRun && input.command?.type === 'payable.settlement.submit') {
+          const lockedAllowed = new Set(candidateIds(row));
+          const settlementReviewerIds = (precomputedSettlementReviewers ?? []).filter(id => id !== actor.userId && lockedAllowed.has(id));
+          context.authority = { ...(context.authority ?? { supplier: {} }), settlementReviewerIds } as PaymentTierAuthority;
+        }
         if (input.command?.type === 'seal.save') {
           const payload = input.command.payload as { fileId?: unknown } | undefined;
           const fileId = typeof payload?.fileId === 'string' ? payload.fileId : '';

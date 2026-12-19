@@ -5,12 +5,23 @@ import { AIBadge, AssistantEyes, Button, Icon, IconButton, Pill, type Tone } fro
 import type { AgentTaskTrailItem, AgentTaskView } from '../../../../../server/src/shared/mistAgentTasks';
 import type { TaskAttachment } from '../../../../../server/src/shared/mistTaskAttachments';
 import { agentProposalRisk, AGENT_RISK_LABEL, type AgentProposal } from '../../../../../server/src/shared/mistAgentProposals';
+import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { ui, uiText, interfaceLocale } from '../../../../../services/interfaceLanguage';
 import { COWORK_ACTIVE, splitRequest, type TaskControlState } from '../../runtime/xiaozhuCowork';
 import type { RecordRef } from '../../runtime/xiaozhuRecords';
 import { commandRequiresSignature } from '../../runtime/signatureRules';
+import { useMistWorkspace } from '../../runtime/workspace';
+import { mailProposalDetails } from '../AgentProposalDialog';
 import { XiaozhuMarkdown } from './XiaozhuMarkdown';
 import { useTypewriterText } from '../../runtime/useTypewriterText';
+
+function useOptionalMistWorkspaceState(): MistState | null {
+  try {
+    return useMistWorkspace().state;
+  } catch {
+    return null;
+  }
+}
 
 function XiaozhuResultMarkdown({
   text, active, animate, index, onOpen, attachments, onOpenAttachment,
@@ -116,12 +127,13 @@ function Question({ task, onAnswer, busy }: { task: AgentTaskView; onAnswer: (ta
       <Button size="sm" variant="ai" loading={busy} disabled={busy||!text.trim()} onClick={send}>{uiText('回答')}</Button></div></div>;
 }
 
-function ProposalCard({ proposal, onOpen, onDecide, onRecover, blocked }: {
-  proposal: AgentProposal; onOpen: (id: string) => void; onDecide?: (id: string, confirm: boolean) => Promise<void>;
+function ProposalCard({ proposal, state, onOpen, onDecide, onRecover, blocked }: {
+  proposal: AgentProposal; state?: MistState | null; onOpen: (id: string) => void; onDecide?: (id: string, confirm: boolean) => Promise<void>;
   onRecover?: (id:string)=>Promise<void>; blocked?: boolean;
 }) {
-  const risk = agentProposalRisk(proposal);
-  const unavailable = !!proposal.taskBlocked || !!proposal.unavailable;
+  const risk = agentProposalRisk(proposal, state);
+  const mail = mailProposalDetails(proposal, state);
+  const unavailable = !!proposal.taskBlocked || !!proposal.unavailable || !!mail?.reason;
   const quick = !!onDecide && risk === 'low' && !unavailable && !commandRequiresSignature(proposal.command);
   const [busy, setBusy] = React.useState(false);
   const decide = async (confirm:boolean) => {
@@ -134,9 +146,9 @@ function ProposalCard({ proposal, onOpen, onDecide, onRecover, blocked }: {
     setBusy(true);
     try { await onRecover(proposal.id); } finally { setBusy(false); }
   };
-  return <div className="mist-xz-card"><div className="mist-xz-card-h"><Icon icon={ShieldCheck} size="sm" /><b>{uiText('需要你确认')}</b><Pill tone={RISK_TONE[risk]}>{uiText(AGENT_RISK_LABEL[risk])}</Pill></div>
+  return <div className="mist-xz-card" data-ai-guide="agent-proposal.thread-card" data-ai-guide-label={uiText('需要你确认')}><div className="mist-xz-card-h"><Icon icon={ShieldCheck} size="sm" /><b>{uiText('需要你确认')}</b><Pill tone={RISK_TONE[risk]}>{uiText(AGENT_RISK_LABEL[risk])}</Pill></div>
     <ul>{proposal.summary.slice(0, 5).map((line, i) => <li key={i}>{line}</li>)}</ul>
-    {unavailable&&<p role="status">{uiText(proposal.taskBlocked||'提议暂不可执行')}</p>}
+    {unavailable&&<p role="status">{uiText(proposal.taskBlocked||mail?.reason||'提议暂不可执行')}</p>}
     {onRecover?<div className="mist-row">
       <Pill tone="warn">{uiText('结果待核对')}</Pill>
       <Button size="sm" variant="quiet" loading={busy} disabled={busy} onClick={()=>void recover()}>{uiText('核对原请求')}</Button>
@@ -192,7 +204,9 @@ export function XiaozhuTurnShell({ children, status }: { children: React.ReactNo
   return <div className="mist-xz-ai"><span className="mist-xz-avatar" aria-label={uiText('小竹')}><AIBadge icon={AssistantEyes} /></span><div className="mist-xz-ai-b">{status && <div className="mist-xz-ai-meta">{status}</div>}{children}</div></div>;
 }
 
-export function XiaozhuThread({ tasks, index, proposals, ...actions }: { tasks: AgentTaskView[]; index: RecordRef[]; proposals: AgentProposal[] } & ThreadActions) {
+export function XiaozhuThread({ tasks, index, proposals, state: stateProp, ...actions }: { tasks: AgentTaskView[]; index: RecordRef[]; proposals: AgentProposal[]; state?: MistState | null } & ThreadActions) {
+  const workspaceState = useOptionalMistWorkspaceState();
+  const state = stateProp !== undefined ? stateProp : workspaceState;
   const convKey = tasks[0]?.conversationId ?? '';
   const seenConvRef = React.useRef<string | null>(null);
   const initialCompletedIdsRef = React.useRef<Set<string>>(new Set());
@@ -247,7 +261,7 @@ export function XiaozhuThread({ tasks, index, proposals, ...actions }: { tasks: 
         {!!produced.length && actions.onOpenFile && <ProducedFiles proposals={produced} onOpen={actions.onOpenFile} />}
         {asking && <Question key={openQuestion?.id} task={t} onAnswer={actions.onAnswer} busy={control?.busy}/>}
         {control?.error&&(active||t.state==='paused')&&<p className="mist-xz-note" role="status">{uiText(control.error)}</p>}
-        {pending.map(p => <ProposalCard key={p.id} proposal={p} onOpen={actions.onProposal} onDecide={actions.onDecide}
+        {pending.map(p => <ProposalCard key={p.id} proposal={p} state={state} onOpen={actions.onProposal} onDecide={actions.onDecide}
           blocked={actions.proposalsBlocked} onRecover={actions.pendingProposalId===p.id?actions.onRecoverProposal:undefined}/>)}
         <div className="mist-xz-acts">
           {t.state === 'paused' && t.canControl && actions.onResume &&

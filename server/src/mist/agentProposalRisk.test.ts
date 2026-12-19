@@ -1,4 +1,4 @@
-import {afterEach,beforeEach,describe,expect,it} from 'vitest';
+import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {mkdtemp,rm} from 'node:fs/promises';import {tmpdir} from 'node:os';import path from 'node:path';import {randomUUID} from 'node:crypto';
 import {createMistState,applyMistCommand,mistCommandPermission} from '../shared/mistWorkspace';
 import {agentCommandRisk,agentProposalRisk,AGENT_COMMAND_RISK,HIGH_RISK_COMMANDS,HIGH_RISK_PREFIXES,HIGH_RISK_VERB,type AgentCommandRisk} from '../shared/mistAgentProposals';
@@ -169,3 +169,100 @@ it('treats changing a nonzero credit denomination as a high-risk change',async()
 it('does not let high-risk credit import hide behind an ordinary archive command',async()=>{creditCustomer();propose({type:'market.import',payload:{kind:'customer',rows:[{name:'New',code:'NEW',currency:'GBP',creditLimit:'500'}]}});await expect(confirm()).rejects.toMatchObject({status:403,code:'REAUTH_REQUIRED'});expect(db.workspaces.get(workspaceId).state.customers).toHaveLength(1);});
 
 it('keeps an executed medium-risk history stable after a later credit change',async()=>{creditCustomer();propose({type:'market.customer.update',payload:{id:'customer',patch:{city:'York',creditLimit:1000,currency:'GBP'}}});await confirm();const state=db.workspaces.get(workspaceId).state,p=state.agentProposals[0];expect(p.risk).toBe('medium');state.customers[0].creditLimit=3000;expect(agentProposalRisk(p,state)).toBe('medium');expect((await repo.getForAgent(actor,workspaceId)).workspace.state.agentProposals[0].risk).toBe('medium');});
+it('W81-Fix-B: reauthenticates outside the lock when a pending medium-risk proposal dynamically escalates to high risk',async()=>{
+  creditCustomer();
+  propose({type:'market.customer.update',payload:{id:'customer',patch:{city:'York',creditLimit:1000,currency:'GBP'}}});
+  const state=db.workspaces.get(workspaceId).state;
+  // Simulate server-persisted risk snapshot recorded as 'medium' at creation time.
+  state.agentProposals[0].risk='medium';
+  // Customer credit changes after proposal creation: snapshot is stale 'medium', effective risk is now 'high'.
+  state.customers[0].creditLimit=3000;
+  await expect(confirm({password:'wrong-pass'})).rejects.toMatchObject({status:403,code:'REAUTH_FAILED'});
+  expect(checked).toEqual(['staff']);
+  expect(proposalState()).toBe('pending');
+  await confirm({password:PASSWORD});
+  expect(checked).toEqual(['staff','staff']);
+  expect(proposalState()).toBe('confirmed');
+  const updated=db.workspaces.get(workspaceId).state;
+  expect(updated.customers[0].creditLimit).toBe(1000);
+  expect(updated.agentProposals[0].risk).toBe('high');
+});
+
+it('W81-Fix-B red-team: resolves settlementReviewerIds with single batch queries (no N+1) and isolates mistLocal demo vs local groups', async () => {
+  const companyId = 'company-1';
+  const row: any = {
+    id: 'ws-batch',
+    companyId,
+    ownerId: 'owner-1',
+    state: { memberIds: ['buyer', 'fin-role', 'fin-override', 'fin-revoked', 'platform-admin-member', 'inactive-fin', 'other-tenant-fin'] },
+  };
+  const companyMemberFindMany = vi.fn(async () => [
+    { userId: 'buyer' },
+    { userId: 'fin-role' },
+    { userId: 'fin-override' },
+    { userId: 'fin-revoked' },
+    { userId: 'platform-admin-member' },
+    { userId: 'inactive-fin' },
+  ]);
+  const userAccountFindMany = vi.fn(async () => [
+    {
+      id: 'buyer', status: 'active', deletedAt: null, displayName: 'Buyer', primaryDeptId: 'd1',
+      roles: [{ roleId: 'r-buyer', role: { id: 'r-buyer', companyId, code: 'sales', permissions: [{ permission: { scope: 'procurement:write' } }] } }],
+    },
+    {
+      id: 'fin-role', status: 'active', deletedAt: null, displayName: 'FinRole', primaryDeptId: 'd1',
+      roles: [{ roleId: 'r-fin', role: { id: 'r-fin', companyId, code: 'finance', permissions: [{ permission: { scope: 'invoices:reconcile' } }] } }],
+    },
+    {
+      id: 'fin-override', status: 'active', deletedAt: null, displayName: 'FinOverride', primaryDeptId: 'd1',
+      roles: [{ roleId: 'r-staff', role: { id: 'r-staff', companyId, code: 'staff', permissions: [] } }],
+    },
+    {
+      id: 'fin-revoked', status: 'active', deletedAt: null, displayName: 'FinRevoked', primaryDeptId: 'd1',
+      roles: [{ roleId: 'r-fin-revoked', role: { id: 'r-fin-revoked', companyId, code: 'finance', permissions: [] } }],
+    },
+    {
+      id: 'platform-admin-member', status: 'active', deletedAt: null, platformRole: 'platform_admin', displayName: 'PlatformAdmin', primaryDeptId: 'd1',
+      roles: [{ roleId: 'r-fin-pa', role: { id: 'r-fin-pa', companyId, code: 'finance', permissions: [{ permission: { scope: 'invoices:reconcile' } }] } }],
+    },
+    {
+      id: 'inactive-fin', status: 'disabled', deletedAt: null, displayName: 'DisabledFin', primaryDeptId: 'd1',
+      roles: [{ roleId: 'r-fin', role: { id: 'r-fin', companyId, code: 'finance', permissions: [{ permission: { scope: 'invoices:reconcile' } }] } }],
+    },
+    {
+      id: 'other-tenant-fin', status: 'active', deletedAt: null, displayName: 'OtherTenant', primaryDeptId: 'd2',
+      roles: [{ roleId: 'r-other', role: { id: 'r-other', companyId: 'company-2', code: 'finance', permissions: [{ permission: { scope: 'invoices:reconcile' } }] } }],
+    },
+  ]);
+  const userPermissionOverridesFindMany = vi.fn(async () => [{ userId: 'fin-override' }]);
+  const batchDb = {
+    companyMember: { findMany: companyMemberFindMany, findFirst: vi.fn(() => { throw new Error('must not use N+1 findFirst'); }) },
+    userAccount: { findMany: userAccountFindMany, findFirst: vi.fn(() => { throw new Error('must not use N+1 findFirst'); }) },
+    userPermissionOverrides: { findMany: userPermissionOverridesFindMany },
+  };
+  const resolved = await (repo as any).settlementReviewerIds(batchDb, row, { userId: 'buyer', companyId, roles: [], permissions: [] });
+  expect(companyMemberFindMany).toHaveBeenCalledTimes(1);
+  expect(userAccountFindMany).toHaveBeenCalledTimes(1);
+  expect(userPermissionOverridesFindMany).toHaveBeenCalledTimes(1);
+  expect(resolved).toEqual(['fin-role', 'fin-override']);
+
+  // mistLocal group isolation: demo-sales must never notify local-* accounts
+  const prevLocal = process.env.MIST_LOCAL_WORKSPACE;
+  const prevEnv = process.env.NODE_ENV;
+  process.env.MIST_LOCAL_WORKSPACE = '1';
+  process.env.NODE_ENV = 'test';
+  try {
+    const demoRow: any = {
+      id: 'ws-demo',
+      ownerId: 'demo-admin',
+      state: { memberIds: ['demo-admin', 'demo-sales', 'demo-finance', 'local-reviewer'] },
+    };
+    const demoRecipients: string[] = await (repo as any).settlementReviewerIds({}, demoRow, { userId: 'demo-sales', mistLocal: true, roles: [], permissions: [] });
+    expect(demoRecipients.every(id => id.startsWith('demo-'))).toBe(true);
+    expect(demoRecipients).not.toContain('demo-sales');
+    expect(demoRecipients).not.toContain('local-reviewer');
+  } finally {
+    if (prevLocal === undefined) delete process.env.MIST_LOCAL_WORKSPACE; else process.env.MIST_LOCAL_WORKSPACE = prevLocal;
+    if (prevEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = prevEnv;
+  }
+});

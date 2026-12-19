@@ -8,7 +8,7 @@ import { ui, uiText } from '../../../../../services/interfaceLanguage';
 import { mistApiRequest, useMistWorkspace, type MistWorkspaceContext } from '../../runtime/workspace';
 import { useOptionalMistSession } from '../../runtime/auth';
 import type { XiaozhuConversation } from '../../runtime/xiaozhuCowork';
-import { BatchProposalConfirmDialog, isBatchConfirmableDraftProposal } from '../AgentProposalDialog';
+import { BatchProposalConfirmDialog, isBatchConfirmableDraftProposal, pendingProposalConfirmMatches } from '../AgentProposalDialog';
 import { formatProposalDisplay } from '../../runtime/agentProposalDisplay';
 
 export type AutomationRule = { id: string; name: string; trigger: 'new_mail' | 'new_receipt' | 'due_soon' | 'daily'; time: string; instructions: string; enabled: boolean; version: number; runs: Array<{ at: string; taskId: string; detail: string }>; halted?: { message: string } };
@@ -202,7 +202,7 @@ export function XiaozhuProposalList({
   return (
     <div className="mist-col" style={{ gap: 10 }}>
       {batchEnabled && (
-        <div className="mist-row" style={{ gap: 8, alignItems: 'center', justifyContent: 'space-between' }} data-xiaozhu-batch-bar>
+        <div className="mist-row" style={{ gap: 8, alignItems: 'center', justifyContent: 'space-between' }} data-xiaozhu-batch-bar data-ai-guide="agent-proposal.batch-bar" data-ai-guide-label={uiText('批量确认草稿')}>
           <Checkbox checked={allSelected} onChange={toggleAll} label={uiText('全选草稿')} />
           <Button
             size="sm"
@@ -258,6 +258,12 @@ export function XiaozhuProposalList({
             const doneSet = new Set(confirmedIds);
             setSelectedIds(prev => prev.filter(id => !doneSet.has(id)));
           }}
+          onRecoverOriginal={workspace?.recover ? async (proposalId: string) => {
+            if (!pendingProposalConfirmMatches(workspace.pending, proposalId)) return false;
+            const pendingRequestId = workspace.pending?.requestId;
+            const receipt = await workspace.recover();
+            return !!receipt && (!pendingRequestId || receipt.requestId === pendingRequestId);
+          } : undefined}
         />
       )}
     </div>

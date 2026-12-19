@@ -1490,4 +1490,32 @@ describe('Wave 61-Fix-A: 应付防静默超付、专票税额、短交上限、�
     propState.payables!.payments[0].amount = 999999999.99;
     expect(settlementSuggestedPrepaymentMinor(propState, { id: 'st-big', purchaseId: po1.id, quantity: 3333, amount: 666600000, final: false })).toBe(33330000000);
   });
+
+  it('W81-Fix-B: payable.settlement.submit notifies deduplicated finance reconcile reviewers and excludes submitter', () => {
+    const { receive, prepaid } = mkHelpers();
+    const { s, po1 } = prepaid();
+    const r1 = receive(s, po1.id, 300);
+    const submitCtx = {
+      ...ctx('采购-陈'),
+      authority: { supplier: {}, settlementReviewerIds: ['财务-林', '财务-林', '采购-陈', '财务-周'] },
+    } as MistContext;
+    const submitted = applyMistCommand(s, {
+      type: 'payable.settlement.submit',
+      payload: { purchaseId: po1.id, receiptIds: [r1], note: '首批核对' },
+    } as any, submitCtx);
+    const stId = String(submitted.result.id);
+    const notices = submitted.state.notifications.filter(n => n.target.id === stId);
+    expect(notices).toHaveLength(1);
+    expect(notices[0].recipientIds).toEqual(['财务-林', '财务-周']);
+    expect(notices[0].title).toContain('待财务复核');
+    expect(notices[0].target).toEqual({ view: 'payment-vouchers', section: 'payables', id: stId });
+
+    // Without authorized reviewers, no empty notification is emitted
+    const r2 = receive(s, po1.id, 200);
+    const submittedNoRev = applyMistCommand(s, {
+      type: 'payable.settlement.submit',
+      payload: { purchaseId: po1.id, receiptIds: [r2] },
+    } as any, ctx('采购-陈'));
+    expect(submittedNoRev.state.notifications.filter(n => n.target.id === String(submittedNoRev.result.id))).toHaveLength(0);
+  });
 });

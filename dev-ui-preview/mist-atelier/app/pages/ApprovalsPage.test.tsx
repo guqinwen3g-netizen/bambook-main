@@ -540,4 +540,45 @@ describe('Batch draft proposal confirmation (ApprovalsPage & XiaozhuProposalList
     expect(bridge.reviews.escalate).toHaveBeenCalledOnce();
     expect(go).toHaveBeenLastCalledWith('approvals', undefined, { section: 'mine' }, { keepScroll: true });
   });
+
+  it('W81-Fix-B red-team: wires onRecoverOriginal on ApprovalsPage batch confirm dialog with strict pending command binding', async () => {
+    const uncertainErr = Object.assign(new Error('回执未收到'), { mistPendingCommand: { requestId: 'req-p1' } });
+    const recover = vi.fn(async () => ({ requestId: 'req-p1', revision: 2, result: {} }));
+    (bridge.workspace as any).recover = recover;
+    bridge.workspace.pending = null;
+    bridge.workspace.run = vi.fn(async () => {
+      bridge.workspace.pending = { kind: 'command', requestId: 'req-other', command: { type: 'agent.proposal.confirm', payload: { id: 'p-other' } } };
+      throw uncertainErr;
+    });
+    bridge.workspace.state.agentProposals = [
+      makeProposal('p1', 'fulfillment.procurement.save', '采购草稿 A'),
+      makeProposal('p2', 'fulfillment.shippingPlans.save', '出运计划 B'),
+    ];
+    mount({ view: 'approvals', section: 'mine' });
+    await act(async () => getByRole(host, 'checkbox', { name: '全选草稿' }).click());
+    await act(async () => getByRole(host, 'button', { name: '批量确认所选草稿 (2)' }).click());
+    await act(async () => document.body.querySelector<HTMLButtonElement>('[data-ai-guide="agent-proposal.batch-confirm"]')!.click());
+
+    // Mismatched pending command must NOT call workspace.recover()
+    const recoverBtn = Array.from(document.body.querySelectorAll('button')).find(b => b.textContent?.includes('核对原请求'))!;
+    await act(async () => recoverBtn.click());
+    expect(recover).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain('暂未查到原回执，请刷新核对当前提议状态后再处理');
+
+    // Re-trigger uncertain failure with matching pending command and confirm recovery binds requestId + proposalId
+    bridge.workspace.pending = null;
+    bridge.workspace.run = vi.fn(async () => {
+      bridge.workspace.pending = { kind: 'command', requestId: 'req-p1', command: { type: 'agent.proposal.confirm', payload: { id: 'p1' } } };
+      throw uncertainErr;
+    });
+    mount({ view: 'approvals', section: 'mine' });
+    await act(async () => document.body.querySelector<HTMLButtonElement>('[data-ai-guide="agent-proposal.batch-confirm"]')!.click());
+    mount({ view: 'approvals', section: 'mine' });
+    const recoverBtn2 = Array.from(document.body.querySelectorAll('button')).find(b => b.textContent?.includes('核对原请求'))!;
+    await act(async () => recoverBtn2.click());
+    expect(recover).toHaveBeenCalledTimes(1);
+    expect(document.body.querySelector('[data-batch-proposal-row="p1"]')?.getAttribute('data-batch-proposal-status')).toBe('confirmed');
+    delete (bridge.workspace as any).recover;
+    bridge.workspace.pending = null;
+  });
 });
