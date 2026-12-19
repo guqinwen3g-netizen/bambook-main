@@ -316,14 +316,16 @@ describe('invoicing headroom uses the actual amounts of issued invoices',()=>{
   const f=thousand();
   const order=f.state.orders[0];
   order.governance!.contract.overPercent=0;
-  f.state.orderLines[0].qty=900000000;
-  f.state.orderLines[0].price=100000;
-  f.state.orderLines.push({...structuredClone(f.state.orderLines[0]),id:'line-2',qty:900000000,price:100000});
+  f.state.orderLines[0].qty=999999999;
+  f.state.orderLines[0].price=999;
+  for(let k=2;k<=92;k++){
+   f.state.orderLines.push({...structuredClone(f.state.orderLines[0]),id:`line-${k}`,qty:999999999,price:999});
+  }
   for(let k=0;k<91;k++){
    f.state.invoices.push({id:`inv-big-${k}`,code:`INV-${k}`,orderId:'order',order:'SO-1',customer:'客户',due:'2026-12-01',amount:999999999999,open:1,currency:'USD',financeStatus:'confirmed'} as any);
   }
-  expect(orderInvoiceCapProblem(f.state,order,{lines:[{lineId:'line',quantity:1}],amount:100000})).toBe('total');
+  expect(orderInvoiceCapProblem(f.state,order,{lines:[{lineId:'line',quantity:1}],amount:999})).toBe('total');
   f.state.invoices=f.state.invoices.slice(0,90);
-  expect(orderInvoiceCapProblem(f.state,order,{lines:[{lineId:'line',quantity:1}],amount:100000})).toBeNull();
+  expect(orderInvoiceCapProblem(f.state,order,{lines:[{lineId:'line',quantity:1}],amount:999})).toBeNull();
  });
 });
