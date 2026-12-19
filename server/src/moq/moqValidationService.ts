@@ -18,7 +18,8 @@ import { compareMoqQuantity } from './moqQuantityBasis';
 import { hashMoqBasis, findCurrentMoqApproval } from './moqApprovalBasis';
 import type { PrismaClient } from '@prisma/client';
 import { logger } from '../lib/logger';
-import type { ApprovalCreateService } from '../approvals/approvalCreateService';
+import { SYSTEM_AUDIT_ACTOR, writeRouteAuditLog } from '../audit/routeAudit';
+import type { ApprovalCreateService, ApprovalDbClient } from '../approvals/approvalCreateService';
 import {
   MOQ_SCOPE_DENIED,
   moqActorHasScope,
@@ -123,6 +124,8 @@ export interface ValidateCreateOptions {
   targetType?: 'Order' | 'Quotation';
   targetId?: string | null;
   approvalReason?: 'below_moq_on_save' | 'qty_change_below_moq';
+  companyId?: string | null;
+  client?: ApprovalDbClient | null;
 }
 
 export interface ValidatePatchInput {
@@ -130,6 +133,7 @@ export interface ValidatePatchInput {
   beforeQty: number;
   afterQty: number;
   actorId: string;
+  companyId?: string | null;
 }
 
 export interface MoqPatchValidation {
@@ -195,6 +199,8 @@ export function createMoqValidationService(opts: MoqValidationServiceOptions) {
     reason: string;
     risk: string;
     payload: Record<string, unknown>;
+    companyId?: string | null;
+    client?: ApprovalDbClient | null;
   }): Promise<{ approvalRequestId?: string; approvalError?: string }> {
     if (!approvalCreateService) {
       logger.warn('[MoqValidation] approvalCreateService 未注入，跳过豁免审批单创建', { reason: params.reason });
@@ -208,13 +214,21 @@ export function createMoqValidationService(opts: MoqValidationServiceOptions) {
         targetId: params.targetId ?? null,
         risk: params.risk,
         payload: { policyKey: 'moq_exemption', ...params.payload },
+        ...(params.companyId !== undefined ? { companyId: params.companyId } : {}),
+        ...(params.client ? { client: params.client } : {}),
       });
       logger.info('[MoqValidation] MOQ 豁免审批单已创建', { approvalId: created.id, reason: params.reason });
       return { approvalRequestId: created.id };
     } catch (e: any) {
-      // §6 #1 异常分支：审批创建失败不静默放行，由调用方保持 blocked / 记录 approvalError
+      // §6 #1 异常分支：审批创建失败不静默放行，由调用方保持 blocked / 记录脱敏 approvalError
       logger.error('[MoqValidation] MOQ 豁免审批单创建失败（fail-closed）', { error: e?.message, code: e?.code });
-      return { approvalError: e?.message ?? String(e) };
+      if (e?.code === 'NO_REVIEWER_RESOLVED') {
+        return { approvalError: 'NO_REVIEWER_RESOLVED: 无法解析豁免审批人，请联系管理员' };
+      }
+      if (e?.code === 'APPROVAL_PENDING_CONTENT_CHANGED') {
+        return { approvalError: 'APPROVAL_PENDING_CONTENT_CHANGED: 已有未决豁免审批单内容变化，请先处理原单' };
+      }
+      return { approvalError: 'MOQ 豁免审批单创建失败，请稍后重试或联系管理员' };
     }
   }
 
@@ -309,12 +323,16 @@ export function createMoqValidationService(opts: MoqValidationServiceOptions) {
         (acc, v) => (v.severity === 'high' ? 'high' : v.severity === 'medium' && acc !== 'high' ? 'medium' : acc),
         'none',
       );
+      const resolvedCompanyId = options.companyId !== undefined ? options.companyId : (actor.companyId ?? undefined);
+      const resolvedClient = options.client ?? (typeof db.$transaction !== 'function' ? db : undefined);
       const { approvalRequestId, approvalError } = await createExemptionApproval({
         actorId: actor.userId,
         targetType: options.targetType ?? 'Order',
         targetId: options.targetId ?? null,
         reason: options.approvalReason ?? 'below_moq_on_save',
         risk: worst === 'high' ? 'high' : 'medium',
+        companyId: resolvedCompanyId,
+        client: resolvedClient,
         payload: {
           reason: options.approvalReason ?? 'below_moq_on_save',
           moqBasisVersion: 1, moqBasis: basis, moqBasisHash: result.basisHash, contentFingerprint: result.basisHash,
@@ -359,9 +377,13 @@ export function createMoqValidationService(opts: MoqValidationServiceOptions) {
     const { buildActualMoqLines, actualMoqFamily } = await import('./moqApprovalBasis');
     const { loadUserWithRoles, buildLoadedAuthTokenPayload } = await import('../auth/tokenHelpers');
     const user = await loadUserWithRoles(db, actorId);
-    const actor = user ? await buildLoadedAuthTokenPayload(db, user) : null;
-    const check = await validateCreate({ type: order.type, businessLine: order.businessLine, capsuleExemption: order.capsuleExemption, customerRelationId: order.customerRelationId, snapshot: order.moqSnapshot, lines: await buildActualMoqLines(db, lines, actualMoqFamily(order)) }, { actor, autoCreateApproval: true, targetType: 'Order', targetId: orderId, approvalReason: 'qty_change_below_moq' });
-    if (check.ok) return { blocked: false, cancelledCount: await cancelPendingMoqExemptionIfAny(orderId), reason: 'restored_compliance' };
+    if (!user || user.status !== 'active' || user.deletedAt != null) {
+      throw moqError(MOQ_SCOPE_DENIED, '当前账号已停用、删除或不存在，无法执行 MOQ 校验');
+    }
+    const actor = await buildLoadedAuthTokenPayload(db, user, input.companyId);
+    const resolvedCompanyId = input.companyId !== undefined ? input.companyId : (actor.companyId ?? undefined);
+    const check = await validateCreate({ type: order.type, businessLine: order.businessLine, capsuleExemption: order.capsuleExemption, customerRelationId: order.customerRelationId, snapshot: order.moqSnapshot, lines: await buildActualMoqLines(db, lines, actualMoqFamily(order)) }, { actor, autoCreateApproval: true, targetType: 'Order', targetId: orderId, approvalReason: 'qty_change_below_moq', companyId: resolvedCompanyId });
+    if (check.ok) return { blocked: false, cancelledCount: await cancelPendingMoqExemptionIfAny(orderId, { actorId, companyId: resolvedCompanyId ?? null }), reason: 'restored_compliance' };
     const approved = await findCurrentMoqApproval(db, 'Order', orderId, check);
     const worst = check.lines.find(line => !line.compliant);
     return { blocked: !approved, approvalRequestId: check.approvalRequestId, approvalError: check.approvalError ?? worst?.unresolvedReason, effectiveMoq: worst?.effectiveMoq, source: worst?.source, capsuleActive: check.capsuleActive, reason: beforeQty >= (worst?.effectiveMoq ?? Infinity) ? 'below_threshold' : 'still_below_threshold' };
@@ -373,26 +395,50 @@ export function createMoqValidationService(opts: MoqValidationServiceOptions) {
   // 已 Approved 不回退（审计轨迹不逆向删除）。
   // ApprovalRequest 没有 deletedAt；只取消仍 pending 的请求，保持已批准事实。
   // ══════════════════════════════════════════════════════════════════
-  async function cancelPendingMoqExemptionIfAny(orderId: string): Promise<number> {
-    const pendings = await db.approvalRequest.findMany({
-      where: {
-        targetType: 'Order',
-        targetId: orderId,
-        actionType: 'order:moq-exemption',
-        status: 'pending',
-      },
-      select: { id: true, payload: true },
-    });
-    const ids = (pendings ?? [])
-      .filter((p: any) => p?.payload && (p.payload as any).reason === 'qty_change_below_moq')
-      .map((p: any) => p.id);
-    if (ids.length === 0) return 0;
-    const r = await db.approvalRequest.updateMany({
-      where: { id: { in: ids }, status: 'pending' },
-      data: { status: 'cancelled' },
-    });
-    logger.info('[MoqValidation] 数量回升合规，自动取消挂起 MOQ 豁免单', { orderId, cancelledCount: r?.count ?? ids.length });
-    return r?.count ?? ids.length;
+  async function cancelPendingMoqExemptionIfAny(
+    orderId: string,
+    cancelOpts: { actorId?: string; companyId?: string | null; decisionNote?: string } = {},
+  ): Promise<number> {
+    const run = async (tx: any): Promise<number> => {
+      const pendings = await tx.approvalRequest.findMany({
+        where: {
+          targetType: 'Order',
+          targetId: orderId,
+          actionType: 'order:moq-exemption',
+          status: 'pending',
+        },
+        select: { id: true, payload: true },
+      });
+      const ids = (pendings ?? [])
+        .filter((p: any) => p?.payload && (p.payload as any).reason === 'qty_change_below_moq')
+        .map((p: any) => p.id);
+      if (ids.length === 0) return 0;
+      const decidedAt = new Date();
+      const decisionNote = cancelOpts.decisionNote ?? '数量回升至 MOQ 合规范围，系统自动取消挂起豁免单';
+      const r = await tx.approvalRequest.updateMany({
+        where: { id: { in: ids }, status: 'pending' },
+        data: { status: 'cancelled', decidedAt, decisionNote },
+      });
+      const count = r?.count ?? ids.length;
+      if (count > 0) {
+        await writeRouteAuditLog({
+          prisma: tx,
+          actorId: cancelOpts.actorId || SYSTEM_AUDIT_ACTOR,
+          source: 'moq:validation',
+          operation: 'cancel_pending_moq_exemption',
+          targetType: 'Order',
+          targetId: orderId,
+          operationType: 'transition',
+          fieldPath: 'status',
+          before: { status: 'pending', approvalRequestIds: ids },
+          after: { status: 'cancelled', cancelledCount: count, decidedAt: decidedAt.toISOString(), decisionNote },
+          ...(cancelOpts.companyId !== undefined ? { companyId: cancelOpts.companyId } : {}),
+        });
+      }
+      logger.info('[MoqValidation] 数量回升合规，自动取消挂起 MOQ 豁免单', { orderId, cancelledCount: count });
+      return count;
+    };
+    return typeof db.$transaction === 'function' ? db.$transaction(run) : run(db);
   }
 
   return { validateCreate, validatePatch, cancelPendingMoqExemptionIfAny };

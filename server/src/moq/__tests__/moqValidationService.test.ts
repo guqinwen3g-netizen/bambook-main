@@ -34,26 +34,29 @@ function makeConfigSvc(): MoqConfigService {
   } as unknown as MoqConfigService;
 }
 
-function makeApprovalSvc(opts: { fail?: boolean } = {}): ApprovalCreateService {
+function makeApprovalSvc(opts: { fail?: boolean; failError?: Error } = {}): ApprovalCreateService {
   return {
     createBusinessApproval: opts.fail
-      ? vi.fn().mockRejectedValue(new Error('NO_REVIEWER_RESOLVED'))
+      ? vi.fn().mockRejectedValue(opts.failError ?? Object.assign(new Error('NO_REVIEWER_RESOLVED'), { code: 'NO_REVIEWER_RESOLVED' }))
       : vi.fn().mockResolvedValue({ id: 'AR-MOQ-1' }),
   } as unknown as ApprovalCreateService;
 }
 
 function makeSvc(opts: {
-  order?: any; orderLines?: any[]; orderLines?: any[];
+  order?: any; orderLines?: any[];
   approvalFail?: boolean;
+  approvalFailError?: Error;
   pendingApprovals?: any[];
+  userAccount?: any;
 } = {}) {
   const configService = makeConfigSvc();
   const prisma: any = {
     orderLine: { findMany: vi.fn().mockResolvedValue(opts.orderLines ?? []) },
     quotation: { findFirst: vi.fn().mockResolvedValue(null) },
     productAsset: { findMany: vi.fn().mockResolvedValue([]) },
-    userAccount: { findFirst: vi.fn().mockImplementation(async ({where}: any) => ({id: where.id, status: 'active', deletedAt: null, roles: [], primaryDepartment: null})) },
+    userAccount: { findFirst: vi.fn().mockImplementation(async ({where}: any) => 'userAccount' in opts ? opts.userAccount : ({id: where.id, status: 'active', deletedAt: null, roles: [], primaryDepartment: null})) },
     userPermissionOverrides: { findMany: vi.fn().mockResolvedValue([]) },
+    auditLog: { create: vi.fn().mockResolvedValue({ id: 'AL-1' }) },
     order: {
       findUnique: vi.fn().mockResolvedValue(opts.order ?? null),
     },
@@ -62,6 +65,7 @@ function makeSvc(opts: {
       // 模拟真实 updateMany：count 按 where.id.in 命中数返回
       updateMany: vi.fn().mockImplementation(async ({ where }: any) => ({ count: where?.id?.in?.length ?? 0 })),
     },
+    $transaction: vi.fn().mockImplementation(async (fn: any) => fn(prisma)),
     // resolution 依赖的档案查询：默认全部未命中（落系统配置档）
     fabricProfile: { findUnique: vi.fn().mockResolvedValue(null) },
     garmentProfile: { findUnique: vi.fn().mockResolvedValue(null), findFirst: vi.fn().mockResolvedValue(null) },
@@ -69,7 +73,7 @@ function makeSvc(opts: {
     customerTier: { findFirst: vi.fn().mockResolvedValue(null) },
   };
   const resolutionService = createMoqResolutionService({ prisma, configService });
-  const approvalCreateService = makeApprovalSvc({ fail: opts.approvalFail });
+  const approvalCreateService = makeApprovalSvc({ fail: opts.approvalFail, failError: opts.approvalFailError });
   const validationService = createMoqValidationService({
     prisma, configService, resolutionService, approvalCreateService,
   });
@@ -228,11 +232,11 @@ describe('validateCreate — 逐行缺口判定（§15.2 缺口分级）', () =>
 });
 
 describe('validateCreate — 豁免审批链（DR-007，autoCreateApproval）', () => {
-  it('低于 MOQ + autoCreateApproval → 经 approvalCreateService 建单（policyKey=moq_exemption + hitConditions）', async () => {
+  it('低于 MOQ + autoCreateApproval → 透传 companyId 且经 approvalCreateService 建单', async () => {
     const { validationService, approvalCreateService } = makeSvc();
     const r = await validationService.validateCreate(
       { businessLine: 'fabric', snapshot: SNAP, lines: [{ quantity: 100 , unit: 'M' }] },
-      { actor: { userId: 'u_sales', roles: ['sales'] }, autoCreateApproval: true, targetType: 'Order', targetId: 'O-1' },
+      { actor: { userId: 'u_sales', roles: ['sales'], companyId: 'co-1' }, autoCreateApproval: true, targetType: 'Order', targetId: 'O-1', companyId: 'co-1' },
     );
     expect(approvalCreateService.createBusinessApproval).toHaveBeenCalledTimes(1);
     const call = (approvalCreateService.createBusinessApproval as any).mock.calls[0][0];
@@ -242,12 +246,24 @@ describe('validateCreate — 豁免审批链（DR-007，autoCreateApproval）', 
       targetType: 'Order',
       targetId: 'O-1',
       risk: 'high', // gap 87.5% > 80%
+      companyId: 'co-1',
     });
     expect(call.payload.policyKey).toBe('moq_exemption');
     expect(call.payload.reason).toBe('below_moq_on_save');
     expect(call.payload.hitConditions).toContain('fabric_default_moq');
     expect(call.payload.hitConditions).toContain('gap_gt80pct');
     expect(r.approvalRequestId).toBe('AR-MOQ-1');
+  });
+
+  it('审批创建失败（未编码内部异常）脱敏，不泄露原始 DB 异常文本', async () => {
+    const { validationService } = makeSvc({ approvalFail: true, approvalFailError: new Error('prisma_secret_sql_error') });
+    const r = await validationService.validateCreate(
+      { businessLine: 'fabric', snapshot: SNAP, lines: [{ quantity: 100, unit: 'M' }] },
+      { actor: { userId: 'u1' }, autoCreateApproval: true },
+    );
+    expect(r.ok).toBe(false);
+    expect(r.approvalError).not.toContain('prisma_secret_sql_error');
+    expect(r.approvalError).toContain('MOQ 豁免审批单创建失败');
   });
 
   it('报价单豁免 → actionType=quotation:moq-exemption', async () => {
@@ -327,10 +343,40 @@ describe('validatePatch — §X 变更门禁（Confirmed+ fail-closed）', () =>
     expect(r.blocked).toBe(false);
     expect(r.reason).toBe('restored_compliance');
     expect(r.cancelledCount).toBe(1);
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     expect(prisma.approvalRequest.updateMany).toHaveBeenCalledWith({
       where: { id: { in: ['AR-1'] }, status: 'pending' },
-      data: { status: 'cancelled' },
+      data: {
+        status: 'cancelled',
+        decidedAt: expect.any(Date),
+        decisionNote: expect.any(String),
+      },
     });
+    expect(prisma.auditLog.create).toHaveBeenCalledTimes(1);
+    expect(prisma.auditLog.create.mock.calls[0][0].data).toMatchObject({
+      actorId: 'u1',
+      action: 'cancel_pending_moq_exemption',
+      targetType: 'Order',
+      targetId: 'O-1',
+    });
+  });
+
+  it('停用或已删除账号调用 validatePatch → fail-closed 抛 SCOPE_DENIED', async () => {
+    const inactive = makeSvc({
+      order: confirmedOrder,
+      orderLines: [{ id: 'actual-test-line', quantity: '100', unit: 'M' }],
+      userAccount: { id: 'u-inactive', status: 'inactive', deletedAt: null, roles: [], primaryDepartment: null },
+    });
+    await expect(inactive.validationService.validatePatch({ orderId: 'O-1', beforeQty: 900, afterQty: 100, actorId: 'u-inactive' }))
+      .rejects.toMatchObject({ code: MOQ_SCOPE_DENIED });
+
+    const deleted = makeSvc({
+      order: confirmedOrder,
+      orderLines: [{ id: 'actual-test-line', quantity: '100', unit: 'M' }],
+      userAccount: { id: 'u-deleted', status: 'active', deletedAt: new Date(), roles: [], primaryDepartment: null },
+    });
+    await expect(deleted.validationService.validatePatch({ orderId: 'O-1', beforeQty: 900, afterQty: 100, actorId: 'u-deleted' }))
+      .rejects.toMatchObject({ code: MOQ_SCOPE_DENIED });
   });
 
   it('变更前后均低于 MOQ（100→50）→ still_below_threshold，不能沿用其他数量的批准依据', async () => {

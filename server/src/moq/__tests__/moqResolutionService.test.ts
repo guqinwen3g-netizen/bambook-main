@@ -233,4 +233,32 @@ describe('MOQ authoritative profile dependency failures', () => {
     const service = createMoqResolutionService({ prisma, configService });
     await expect(service.resolveEffectiveMoq({ businessLine: 'fabric', productAssetId: 'actual-product' })).rejects.toMatchObject({ code: 'MOQ_SOURCE_UNAVAILABLE', message: 'MOQ 产品档案暂时无法核验' });
   });
+
+  it('styleNo 查询过滤已软删行并使用确定性排序', async () => {
+    const prisma = makePrisma({ garmentProfile: { moqValue: 120, moqUnit: 'PCS' } });
+    const svc = createMoqResolutionService({ prisma, configService: makeConfigSvc() });
+    const r = await svc.resolveEffectiveMoq({ businessLine: 'garment', styleNo: 'ST-001', snapshot: SNAP });
+    expect(r.effectiveMoq).toBe(120);
+    expect(prisma.garmentProfile.findFirst).toHaveBeenCalledWith({
+      where: { styleNo: 'ST-001', deletedAt: null },
+      orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
+      select: { moqValue: true, moqUnit: true },
+    });
+  });
+
+  it('极小 CustomerTier.moqOverrideRatio 不得四舍五入归零', async () => {
+    const tinySnap: MoqSnapshot = { ...SNAP, fabricDefaultMoq: 10, garmentDefaultMoq: 20, capsuleMoq: 1 };
+    const prisma = makePrisma({ customerTier: { level: 'Pilot', moqOverrideRatio: '0.0001' } });
+    const svc = createMoqResolutionService({ prisma, configService: makeConfigSvc(tinySnap) });
+    const r = await svc.resolveEffectiveMoq({ businessLine: 'fabric', customerRelationId: 'REL-1', snapshot: tinySnap });
+    expect(r.source).toBe('customer_tier');
+    expect(r.effectiveMoq).toBe(0.001);
+    expect(r.effectiveMoq).toBeGreaterThan(0);
+
+    const microPrisma = makePrisma({ customerTier: { level: 'Micro', moqOverrideRatio: '0.00000001' } });
+    const r2 = await createMoqResolutionService({ prisma: microPrisma, configService: makeConfigSvc(tinySnap) })
+      .resolveEffectiveMoq({ businessLine: 'garment', customerRelationId: 'REL-1', snapshot: tinySnap });
+    expect(r2.effectiveMoq).toBeCloseTo(2e-7, 12);
+    expect(r2.effectiveMoq).toBeGreaterThan(0);
+  });
 });

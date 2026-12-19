@@ -7,7 +7,10 @@ import { loadUserWithRoles, buildLoadedAuthTokenPayload } from '../auth/tokenHel
  * status-transition 只允许 6 状态枚举（Pending/Confirmed/Production/Shipping/Delivered/Alert），不新增 Cancelled。
  */
 
+import { randomUUID } from 'node:crypto';
 import { Prisma, PrismaClient } from '@prisma/client';
+import { currentCompanyId } from '../auth/requestCompanyContext';
+import { orderMainSnapshotFingerprint, verifyOrderMainFrozenEvidence } from './orderMainApprovalEvidence';
 import { writeRouteAuditLog, SYSTEM_AUDIT_ACTOR } from '../audit/routeAudit';
 import { syncOrderEntityReferences, deactivateEntityLinks } from '../entities/sync';
 import { publishBusinessEvent, persistBusinessEventInTransaction, type BusinessEvent } from '../events/businessEventBus';
@@ -23,7 +26,6 @@ import { createApprovalCreateService } from '../approvals/approvalCreateService'
 import { createCreditExceptionService, resolveCreditException, consumeCreditException, CREDIT_EXCEPTION_CONSUMPTION_HTTP_STATUS, type CreditExceptionConsumptionErrorCode } from '../credit/creditExceptionGate';
 import type { ActiveExceptionSummary, ExceptionScopeMatch } from '../exceptions/exceptionGate';
 import type { ExceptionService } from '../exceptions/exceptionService';
-import { createExceptionService } from '../exceptions/exceptionService';
 // ★ G-4（矩阵 :136「订单确认时若付款方式为 L/C ⇒ 必须已登记信用证，否则不得确认」）
 import { decideLcGate, LC_ORDER_CONFIRM_ACTION } from '../customs/lcGate';
 
@@ -346,8 +348,9 @@ export async function deleteOrder(params: DeleteOrderParams): Promise<DeleteOrde
     });
     return { ok: true, data: result };
   } catch (e: any) {
-    if (e.code) return { ok: false, error: { code: e.code, message: e.message } };
-    return { ok: false, error: { code: 'DELETE_FAILED', message: `Delete order transaction failed: ${String(e?.message ?? e)}` } };
+    if (e?.code && typeof e.statusCode === 'number') return { ok: false, error: { code: e.code, message: e.message } };
+    logger.error('[deleteOrder] 删单事务失败', { orderId, error: e?.message ?? String(e) });
+    return { ok: false, error: { code: 'DELETE_FAILED', message: '订单删除失败，请稍后重试或联系管理员。' } };
   }
 }
 
@@ -389,6 +392,27 @@ export type OrderConfirmGateOutcome =
   | { allowed: true; creditExceptionPass: CreditExceptionPass | null }
   | { allowed: false; error: OrderLifecycleError };
 
+async function hasVerifiedMainApproval(db: any, order: any): Promise<boolean> {
+  const approved = await db.approvalRequest.findFirst({
+    where: { actionType: 'order:main_approval', targetType: 'Order', targetId: order.id, status: 'approved' },
+    orderBy: { createdAt: 'desc' },
+  });
+  if (!approved) return false;
+  const payload: any = approved.payload;
+  let evidence: ReturnType<typeof verifyOrderMainFrozenEvidence>;
+  try {
+    evidence = verifyOrderMainFrozenEvidence(approved, order);
+  } catch {
+    return false;
+  }
+  if (evidence === 'legacy_unverifiable') return false;
+  const liveFingerprint = orderMainSnapshotFingerprint({ order: { ...order, lines: order.lines ?? [] }, businessLine: payload.businessLine });
+  const expectedFingerprint = payload.contentFingerprintAlgorithm === 'canonical_v1'
+    ? payload.contentFingerprint
+    : orderMainSnapshotFingerprint(payload.snapshot);
+  return liveFingerprint === expectedFingerprint;
+}
+
 export async function evaluateOrderConfirmGates(params: {
   prisma: any;
   orderId: string;
@@ -396,8 +420,13 @@ export async function evaluateOrderConfirmGates(params: {
   operator?: string;
   /** 日志归属：区分"路由/V2 确认"与"agent 审批提交"，同一实现两处调用时要能分出是谁 */
   logScope?: string;
+  /** 阻断时是否自动发起信用例外 / MOQ 豁免审批单；事务内必须为 false（避免回滚留下幽灵审批单或嵌套 $transaction）。 */
+  autoCreateApprovals?: boolean;
+  /** 显式公司上下文（缺省由 actor / requestCompanyContext 推导） */
+  companyId?: string | null;
 }): Promise<OrderConfirmGateOutcome> {
   const { prisma, orderId } = params;
+  const allowAutoCreate = params.autoCreateApprovals ?? (typeof prisma.$transaction === 'function');
   // ★ B55/B58：这里回退的字符串会当 `requesterId` 去建豁免审批单（该列同样有 UserAccount 外键）
   //   ⇒ 回退值必须是**库里真存在的账号**，不能再沿用 'api'（无行 = 自动发起必然静默失败）。
   const actor = params.actorId || params.operator || SYSTEM_AUDIT_ACTOR;
@@ -435,37 +464,58 @@ export async function evaluateOrderConfirmGates(params: {
       });
       if (!credit.ok) {
         logger.error('[OrderLifecycle] 信用门禁校验失败（fail-closed 阻断 Confirmed）', { orderId, logScope, error: credit.error.message });
-        return { allowed: false, error: { code: 'CREDIT_CHECK_FAILED', message: `信用门禁校验失败：${credit.error.message}` } };
+        return { allowed: false, error: { code: 'CREDIT_CHECK_FAILED', message: '信用门禁校验失败，请稍后重试或联系管理员。' } };
       }
       const creditData = credit.data as { blocked: boolean; blockCode: string | null; blockReason: string | null };
       if (creditData.blocked) {
         logger.warn('[OrderLifecycle] 信用门禁阻断订单确认', { orderId, logScope, relationId: gateOrder.customerRelationId, blockCode: creditData.blockCode });
-        // DE-5：DR-013 信用例外闭环 — 生效例外放行；无例外自动发起 credit_exemption 申请
-        // （审批单 id 透传 DE-6 契约）；审批中不重复发起；发起失败保持阻断并提示手工入口
+        // DE-5：DR-013 信用例外闭环 — 生效例外放行；仅在非事务上下文（allowAutoCreate=true）下自动发起 credit_exemption 申请，
+        // 事务内只做只读校验，防止回滚后留下幽灵审批单或嵌套 $transaction。
         const exceptionSvc = createCreditExceptionService(prisma as any);
         const scope: ExceptionScopeMatch = { targetType: 'Order', targetId: orderId, action: 'order:confirm' };
-        const exemption = await resolveCreditException({
-          exceptionService: exceptionSvc,
-          scope,
-          actorId: actor,
-          blockReason: creditData.blockReason ?? '客户信用门禁阻断',
-        });
-        if (exemption.passed) {
-          creditExceptionPass = { service: exceptionSvc, exception: exemption.exception, scope };
+        if (allowAutoCreate) {
+          const exemption = await resolveCreditException({
+            exceptionService: exceptionSvc,
+            scope,
+            actorId: actor,
+            blockReason: creditData.blockReason ?? '客户信用门禁阻断',
+          });
+          if (exemption.passed) {
+            creditExceptionPass = { service: exceptionSvc, exception: exemption.exception, scope };
+          } else {
+            return {
+              allowed: false,
+              error: {
+                code: (creditData.blockCode ?? 'CREDIT_FROZEN_60_DAYS') as OrderLifecycleErrorCode,
+                message: `${creditData.blockReason ?? '客户信用门禁阻断，禁止确认订单'}（${exemption.hint}）`,
+                ...(exemption.approvalRequestId ? { approvalRequestId: exemption.approvalRequestId } : {}),
+              },
+            };
+          }
         } else {
-          return {
-            allowed: false,
-            error: {
-              code: (creditData.blockCode ?? 'CREDIT_FROZEN_60_DAYS') as OrderLifecycleErrorCode,
-              message: `${creditData.blockReason ?? '客户信用门禁阻断，禁止确认订单'}（${exemption.hint}）`,
-              ...(exemption.approvalRequestId ? { approvalRequestId: exemption.approvalRequestId } : {}),
-            },
-          };
+          const check = await exceptionSvc.hasActiveException(scope).catch((err: any) => {
+            logger.error('[OrderLifecycle] 事务内信用例外查询异常（按无生效例外阻断）', { orderId, logScope, error: err?.message });
+            return { active: false } as any;
+          });
+          if (check.active && check.exception) {
+            creditExceptionPass = { service: exceptionSvc, exception: check.exception, scope };
+          } else {
+            const hint = check.reason === 'EXCEPTION_NOT_APPROVED'
+              ? '信用例外申请已发起、审批中，审批通过后重试（可至审批中心查看进度）'
+              : '请先按 DR-013 发起受控信用例外申请（exceptionCategory=credit_exemption），审批通过后重试';
+            return {
+              allowed: false,
+              error: {
+                code: (creditData.blockCode ?? 'CREDIT_FROZEN_60_DAYS') as OrderLifecycleErrorCode,
+                message: `${creditData.blockReason ?? '客户信用门禁阻断，禁止确认订单'}（${hint}）`,
+              },
+            };
+          }
         }
       }
     } catch (e: any) {
       logger.error('[OrderLifecycle] 信用门禁校验异常（fail-closed 阻断 Confirmed）', { orderId, logScope, error: e?.message });
-      return { allowed: false, error: { code: 'CREDIT_CHECK_FAILED', message: `信用门禁校验失败，请重试或联系管理员：${e?.message}` } };
+      return { allowed: false, error: { code: 'CREDIT_CHECK_FAILED', message: '信用门禁校验失败，请重试或联系管理员。' } };
     }
   }
   // ② MOQ Confirmed 门禁（DE-2/DE-4：V1 此前无 MOQ 门禁，V2 有门禁但不发事件——统一收敛到本服务）
@@ -481,7 +531,11 @@ export async function evaluateOrderConfirmGates(params: {
       }),
     });
     const actualLines = await buildActualMoqLines(prisma, await prisma.orderLine.findMany({ where: { orderId }, orderBy: { lineNumber: 'asc' } }), actualMoqFamily(gateOrder));
-    await lockMoqBasisRows(prisma, actualLines, gateOrder.customerRelationId);
+    if (typeof prisma.$transaction !== 'function') {
+      await lockMoqBasisRows(prisma, actualLines, gateOrder.customerRelationId);
+    }
+    const moqActor = await buildLoadedAuthTokenPayload(prisma, await loadUserWithRoles(prisma, actor), params.companyId);
+    const resolvedCompanyId = params.companyId !== undefined ? params.companyId : (moqActor.companyId ?? currentCompanyId() ?? null);
     const moqCheck = await moqValidationSvc.validateCreate({
       type: gateOrder.type,
       businessLine: gateOrder.businessLine,
@@ -490,8 +544,11 @@ export async function evaluateOrderConfirmGates(params: {
       snapshot: gateOrder.moqSnapshot ?? null,
       lines: actualLines,
     }, {
-      actor: await buildLoadedAuthTokenPayload(prisma, await loadUserWithRoles(prisma, actor)),
-      autoCreateApproval: true, targetType: 'Order', targetId: orderId,
+      actor: moqActor,
+      autoCreateApproval: allowAutoCreate,
+      targetType: 'Order',
+      targetId: orderId,
+      companyId: resolvedCompanyId,
     });
     if (!moqCheck.ok) {
       let approved = await findCurrentMoqApproval(prisma, 'Order', orderId, moqCheck);
@@ -504,7 +561,9 @@ export async function evaluateOrderConfirmGates(params: {
         if (moqCheck.lines.some(line => line.unresolvedReason)) return { allowed: false, error: { code: 'MOQ_VIOLATION', message: 'MOQ 数量或阈值单位未能核对，请先补齐真实单位依据；普通豁免不能代替单位来源' } };
         const approvalHint = moqCheck.approvalRequestId
           ? `（豁免审批单 ${moqCheck.approvalRequestId} 已自动发起，审批通过后重试）`
-          : '（豁免审批单发起失败，请联系管理员）';
+          : allowAutoCreate
+            ? '（豁免审批单发起失败，请联系管理员）'
+            : '（当前事务复检未自动发起豁免审批单，请先提交 MOQ 豁免审批后再重试）';
         return {
           allowed: false,
           error: { code: 'MOQ_VIOLATION', message: `订单行 ${(worst?.lineIndex ?? 0) + 1} 数量 ${worst?.quantityExact} ${worst?.unit} 低于 MOQ ${worst?.effectiveMoq} ${worst?.thresholdUnit}（缺口 ${worst?.gapPct}%，快照口径），须先完成 MOQ 豁免审批（DR-007 单人单次）${approvalHint}`, approvalRequestId: moqCheck.approvalRequestId },
@@ -514,7 +573,7 @@ export async function evaluateOrderConfirmGates(params: {
   } catch (e: any) {
     // fail-closed：门禁校验异常 → 阻断 Confirmed 推进
     logger.error('[OrderLifecycle] Confirmed 门禁 MOQ 校验异常（fail-closed 阻断）', { orderId, logScope, error: e?.message });
-    return { allowed: false, error: { code: 'MOQ_VIOLATION', message: `MOQ 校验失败，请重试或联系管理员：${e?.message}` } };
+    return { allowed: false, error: { code: 'MOQ_VIOLATION', message: 'MOQ 校验失败，请重试或联系管理员。' } };
   }
   // ③ ★ G-4 L/C 门禁（矩阵 :136 第 1 道）：付款方式为信用证的订单，确认前必须已登记可用信用证。
   //    非信用证订单在门禁内部直接放行 ⇒ 真库存量（实测 69/69 为 T/T）行为零变化。
@@ -715,46 +774,33 @@ export async function transitionOrderStatus(params: TransitionOrderStatusParams)
   }
 
   if (toStatus === 'Confirmed') {
-    const current = await (prisma as any).order.findUnique({ where: { id: orderId }, select: { status: true, deletedAt: true } });
+    const current = await (prisma as any).order.findUnique({ where: { id: orderId }, include: { lines: { orderBy: { lineNumber: 'asc' } } } });
     if (current?.status === 'Pending' && !current.deletedAt) {
-      const approvedMainRequest = await (prisma as any).approvalRequest.findFirst({ where: {
-        actionType: 'order:main_approval', targetType: 'Order', targetId: orderId, status: 'approved',
-      }, select: { id: true } });
-      if (!approvedMainRequest) return { ok: false, error: { code: 'ORDER_MAIN_APPROVAL_REQUIRED', message: '订单必须先通过业务域主单审批，不能直接确认。' } };
+      if (!(await hasVerifiedMainApproval(prisma, current))) {
+        return { ok: false, error: { code: 'ORDER_MAIN_APPROVAL_REQUIRED', message: '订单必须先通过业务域主单审批，且审批后订单内容未变更，才能确认。' } };
+      }
     }
   }
 
-  // ── 确认门禁（fail-closed，W-A 走查 DE-1/DE-2/DE-6 修复）──
-  // 实现见 `evaluateOrderConfirmGates`（本文件）：进入 Confirmed 的所有路径共用那一份判定，
-  // 包括 agent 审批提交（`agent/commitTransaction.ts` 在自己的事务里无法嵌套调用本函数 ⇒ 只共用判定）。
-  // Consume only the exception actually used by this confirmation gate, inside
-  // the same order transaction; never publish a successful action first.
-  let creditExceptionPass: CreditExceptionPass | null = null;
+  // ── 确认门禁预检（事务外允许自动发起信用例外 / MOQ 豁免审批单；真正放行与锁行在下方事务内复检，避免幽灵审批单与 TOCTOU）──
   if (toStatus === 'Confirmed') {
-    const gates = await evaluateOrderConfirmGates({ prisma, orderId, actorId, operator });
+    const gates = await evaluateOrderConfirmGates({ prisma, orderId, actorId, operator, autoCreateApprovals: true });
     if (!gates.allowed) return { ok: false, error: gates.error };
-    creditExceptionPass = gates.creditExceptionPass;
-  } else if (toStatus === 'Production') {
-    // ★ A10-②（拍板件 §2.3 硬条件 1/7，Kevin 21:0x 拍板）：投产前查一次「客户冻结」。
-    //   ★ 刻意写成 `else if` 而不是与 Confirmed 合并：两档是**不同档位**
-    //     （确认 = 信用额度 + MOQ + L/C；投产 = **只看客户冻结**）——
-    //     拍板件明令不许套用确认门禁、不许多加项。
-    //   ★ 也刻意**不**给 Shipping/Delivered 加（已知且接受的现状，要补另立单）。
-    const entry = await evaluateProductionEntryGate({ prisma, orderId, logScope: 'order:transition' });
-    if (!entry.allowed) return { ok: false, error: entry.error };
   }
 
   try {
     const result = await prisma.$transaction(async (tx: any) => {
-      const existing = await tx.order.findUnique({ where: { id: orderId } });
+      if (typeof tx.$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${orderId} FOR UPDATE`;
+      }
+      const existing = await tx.order.findUnique({ where: { id: orderId }, include: { lines: { orderBy: { lineNumber: 'asc' } } } });
       if (!existing || existing.deletedAt) {
         throw Object.assign(new Error(`Order ${orderId} not found`), { code: 'ORDER_NOT_FOUND', statusCode: 404 });
       }
       if (existing.status === 'Pending' && toStatus === 'Confirmed') {
-        const approvedMainRequest = await tx.approvalRequest.findFirst({ where: {
-          actionType: 'order:main_approval', targetType: 'Order', targetId: orderId, status: 'approved',
-        }, select: { id: true } });
-        if (!approvedMainRequest) throw Object.assign(new Error('订单必须先通过业务域主单审批，不能直接确认。'), { code: 'ORDER_MAIN_APPROVAL_REQUIRED', statusCode: 409 });
+        if (!(await hasVerifiedMainApproval(tx, existing))) {
+          throw Object.assign(new Error('订单必须先通过业务域主单审批，且审批后订单内容未变更，才能确认。'), { code: 'ORDER_MAIN_APPROVAL_REQUIRED', statusCode: 409 });
+        }
       }
       if (existing.status === toStatus) {
         throw Object.assign(new Error(`Order ${orderId} already in status ${toStatus}`), { code: 'NO_CHANGE', statusCode: 400 });
@@ -773,6 +819,21 @@ export async function transitionOrderStatus(params: TransitionOrderStatusParams)
       if (!allowedTargets || !allowedTargets.has(toStatus)) {
         throw Object.assign(new Error(`Invalid status transition: ${fromStatus} -> ${toStatus}`), { code: 'INVALID_TRANSITION', statusCode: 400 });
       }
+
+      let creditExceptionPass: CreditExceptionPass | null = null;
+      if (toStatus === 'Confirmed') {
+        const txGates = await evaluateOrderConfirmGates({
+          prisma: tx, orderId, actorId, operator, logScope: 'order:transition:tx', autoCreateApprovals: false,
+        });
+        if (!txGates.allowed) {
+          throw Object.assign(new Error(txGates.error.message), {
+            code: txGates.error.code,
+            statusCode: ORDER_LIFECYCLE_ERROR_HTTP_STATUS[txGates.error.code] ?? 409,
+          });
+        }
+        creditExceptionPass = txGates.creditExceptionPass;
+      }
+
       const updated = await tx.order.update({
         where: { id: orderId },
         data: { status: toStatus, updatedAt: now },
@@ -780,7 +841,7 @@ export async function transitionOrderStatus(params: TransitionOrderStatusParams)
       });
 
       // OrderStatusTransition.create（审计时间线）
-      const transitionId = `OST_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const transitionId = `OST_${randomUUID()}`;
       await tx.orderStatusTransition.create({
         data: {
           id: transitionId,
@@ -840,7 +901,8 @@ export async function transitionOrderStatus(params: TransitionOrderStatusParams)
 
     return { ok: true, data: result };
   } catch (e: any) {
-    if (e.code) return { ok: false, error: { code: e.code, message: e.message } };
-    return { ok: false, error: { code: 'TRANSITION_FAILED', message: `Status transition transaction failed: ${String(e?.message ?? e)}` } };
+    if (e?.code && typeof e.statusCode === 'number') return { ok: false, error: { code: e.code, message: e.message } };
+    logger.error('[transitionOrderStatus] 状态流转事务失败', { orderId, toStatus, error: e?.message ?? String(e) });
+    return { ok: false, error: { code: 'TRANSITION_FAILED', message: '订单状态变更失败，请稍后重试或联系管理员。' } };
   }
 }

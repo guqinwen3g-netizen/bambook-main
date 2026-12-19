@@ -72,7 +72,8 @@ vi.mock('../../approvals/approvalCreateService', () => ({
   })),
 }));
 
-import { transitionOrderStatus } from '../orderLifecycleService';
+import { evaluateOrderConfirmGates, transitionOrderStatus } from '../orderLifecycleService';
+import { orderMainSnapshotFingerprint } from '../orderMainApprovalEvidence';
 import { publishBusinessEvent } from '../../events/businessEventBus';
 
 // ── helpers ──
@@ -119,10 +120,31 @@ function makeCreditLimit(overrides: any = {}) {
   };
 }
 
-// 待确认订单须先通过业务域主单审批；本文件只测确认门禁，主单审批视为已通过。
+// 待确认订单须先通过业务域主单审批；本文件只测确认门禁，主单审批构造真实快照指纹。
 const GATE_ACTOR = { id: 'user_1', status: 'active', deletedAt: null, displayName: '业务员', metadata: {}, primaryDepartment: null, roles: [] };
-const mainApprovalOr = (other: unknown) => async ({ where }: any = {}) =>
-  where?.actionType === 'order:main_approval' ? { id: 'ar_main_approved' } : other;
+function makeVerifiedMainApproval(order: any) {
+  if (!order) return null;
+  const businessLine = String(order.businessLine || order.type || 'fabric').toLowerCase() === 'garment' ? 'garment' : 'fabric';
+  const rawSnapshot = { order: { ...order, lines: order.lines ?? [] }, businessLine };
+  const snapshot = JSON.parse(JSON.stringify(rawSnapshot, (_k, v) => typeof v === 'bigint' ? v.toString() : v));
+  return {
+    id: 'ar_main_approved',
+    actionType: 'order:main_approval',
+    targetType: 'Order',
+    targetId: order.id,
+    status: 'approved',
+    payload: {
+      schemaVersion: 1,
+      round: 1,
+      businessLine,
+      contentFingerprintAlgorithm: 'canonical_v1',
+      contentFingerprint: orderMainSnapshotFingerprint(rawSnapshot),
+      snapshot,
+    },
+  };
+}
+const mainApprovalOr = (order: any, other: unknown, override?: any) => async ({ where }: any = {}) =>
+  where?.actionType === 'order:main_approval' ? (override !== undefined ? override : makeVerifiedMainApproval(order)) : other;
 
 function makePrisma(opts: {
   order?: any;
@@ -130,6 +152,7 @@ function makePrisma(opts: {
   invoices?: any[];
   approvedMoqExemption?: any;
   exceptions?: any[];
+  mainApprovalOverride?: any;
 } = {}) {
   const order = 'order' in opts ? opts.order : makeOrder();
   // DE-5：信用例外流程读写 Dr013ExceptionRequest（hasActiveException 查询 / 自动发起落库）
@@ -139,16 +162,35 @@ function makePrisma(opts: {
     create: vi.fn().mockImplementation(async ({ data }: any) => ({ ...data })),
     update: vi.fn().mockImplementation(async ({ where, data }: any) => ({ id: where.id, ...data })),
   };
+  const creditLimit = { findFirst: vi.fn().mockResolvedValue(opts.creditLimit ?? null), findMany: vi.fn().mockResolvedValue([]) };
+  const invoice = { findMany: vi.fn().mockResolvedValue(opts.invoices ?? []), count: vi.fn().mockResolvedValue(0) };
+  const letterOfCredit = { findMany: vi.fn().mockResolvedValue([]) };
+  const orderLine = { findMany: vi.fn().mockResolvedValue(order?.lines ?? []) };
+  const userAccount = { findFirst: vi.fn().mockResolvedValue(GATE_ACTOR), findUnique: vi.fn().mockResolvedValue(GATE_ACTOR) };
+  const userPermissionOverrides = { findMany: vi.fn().mockResolvedValue([]) };
+  const approvalFindFirst = vi.fn().mockImplementation(mainApprovalOr(order, opts.approvedMoqExemption ?? null, opts.mainApprovalOverride));
+  const approvalRequest = {
+    findFirst: approvalFindFirst,
+    findUnique: vi.fn().mockResolvedValue(null),
+    findMany: vi.fn().mockResolvedValue([]),
+  };
   const tx = {
     agentJob: { create: vi.fn().mockResolvedValue({}) },
     order: {
       findUnique: vi.fn().mockResolvedValue(order),
       update: vi.fn().mockImplementation(async ({ where, data }: any) => ({ ...order, ...data, id: where.id })),
     },
-    approvalRequest: { findFirst: vi.fn().mockImplementation(mainApprovalOr(null)) },
+    approvalRequest,
     orderStatusTransition: { create: vi.fn().mockResolvedValue({}) },
     auditLog: { create: vi.fn().mockResolvedValue({}) },
     dr013ExceptionRequest,
+    creditLimit,
+    invoice,
+    letterOfCredit,
+    orderLine,
+    userAccount,
+    userPermissionOverrides,
+    $queryRaw: vi.fn().mockResolvedValue([]),
     entityLink: { upsert: vi.fn().mockResolvedValue({}), findMany: vi.fn().mockResolvedValue([]), update: vi.fn().mockResolvedValue({}) },
     entityReference: { upsert: vi.fn().mockResolvedValue({}), findMany: vi.fn().mockResolvedValue([]), update: vi.fn().mockResolvedValue({}) },
   };
@@ -163,22 +205,15 @@ function makePrisma(opts: {
     },
     orderStatusTransition: { create: tx.orderStatusTransition.create },
     auditLog: { create: vi.fn().mockResolvedValue({}) },
-    creditLimit: { findFirst: vi.fn().mockResolvedValue(opts.creditLimit ?? null), findMany: vi.fn().mockResolvedValue([]) },
-    invoice: { findMany: vi.fn().mockResolvedValue(opts.invoices ?? []), count: vi.fn().mockResolvedValue(0) },
-    approvalRequest: {
-      findFirst: vi.fn().mockImplementation(mainApprovalOr(opts.approvedMoqExemption ?? null)),
-      findUnique: vi.fn().mockResolvedValue(null),
-      findMany: vi.fn().mockResolvedValue([]),
-    },
+    creditLimit,
+    invoice,
+    approvalRequest,
     dr013ExceptionRequest,
-    // G-4：L/C 门禁要查信用证表。默认给空表（本文件其余用例都是非信用证订单，不会走到这里）。
-    //   ⚠️ 不是"缺 delegate"：缺了会被 lcGate 内部的 catch 兜成 LC_QUERY_FAILED，测试会**为错误的原因变绿**。
-    letterOfCredit: { findMany: vi.fn().mockResolvedValue([]) },
-    // MOQ 门禁读取实际订单行与经办人当前授权；本文件订单无条目，经办人为在职业务员。
-    orderLine: { findMany: vi.fn().mockResolvedValue([]) },
+    letterOfCredit,
+    orderLine,
     $queryRaw: vi.fn().mockResolvedValue([]),
-    userAccount: { findFirst: vi.fn().mockResolvedValue(GATE_ACTOR), findUnique: vi.fn().mockResolvedValue(GATE_ACTOR) },
-    userPermissionOverrides: { findMany: vi.fn().mockResolvedValue([]) },
+    userAccount,
+    userPermissionOverrides,
     entityLink: tx.entityLink,
     entityReference: tx.entityReference,
     $transaction: vi.fn(async (fn: any) => fn(tx)),
@@ -238,8 +273,37 @@ describe('P0-1 信用门禁：Confirmed 流转 fail-closed', () => {
     expect(r.ok).toBe(true);
     expect(tx.order.update).toHaveBeenCalledTimes(1);
     expect(tx.orderStatusTransition.create).toHaveBeenCalledTimes(1);
+    expect(tx.$queryRaw).toHaveBeenCalled();
     const eventTypes = (publishBusinessEvent as any).mock.calls.map((c: any[]) => c[0]?.type);
     expect(eventTypes).toContain('OrderStatusChanged');
     expect(eventTypes).toContain('OrderConfirmed');
+  });
+
+  it('裸 status=approved 缺少有效快照指纹时拒绝确认（ORDER_MAIN_APPROVAL_REQUIRED）', async () => {
+    const { prisma, tx } = makePrisma({
+      order: makeOrder({ customerRelationId: 'REL__A' }),
+      creditLimit: makeCreditLimit({ relationId: 'REL__A', status: 'Active' }),
+      mainApprovalOverride: { id: 'ar_bare_approved', actionType: 'order:main_approval', targetType: 'Order', targetId: 'ORD__1', status: 'approved' },
+    });
+    const r = await transitionOrderStatus({ prisma, orderId: 'ORD__1', toStatus: 'Confirmed', actorId: 'user_1' });
+    expect(r.ok).toBe(false);
+    expect(r.error?.code).toBe('ORDER_MAIN_APPROVAL_REQUIRED');
+    expect(tx.order.update).not.toHaveBeenCalled();
+  });
+
+  it('事务内 evaluateOrderConfirmGates(autoCreateApprovals: false) 不创建幽灵信用例外单且不触发嵌套 $transaction', async () => {
+    const { tx, dr013ExceptionRequest } = makePrisma({
+      order: makeOrder({ customerRelationId: 'REL__F' }),
+      creditLimit: makeCreditLimit({ relationId: 'REL__F', status: 'Frozen', frozenBy: 'system_credit_scan', frozenAt: new Date() }),
+    });
+    const outcome = await evaluateOrderConfirmGates({
+      prisma: tx, orderId: 'ORD__1', actorId: 'user_1', logScope: 'order:main-approval', autoCreateApprovals: false,
+    });
+    expect(outcome.allowed).toBe(false);
+    if (!outcome.allowed) {
+      expect(outcome.error.code).toBe('CREDIT_FROZEN_60_DAYS');
+      expect(outcome.error.approvalRequestId).toBeUndefined();
+    }
+    expect(dr013ExceptionRequest.create).not.toHaveBeenCalled();
   });
 });

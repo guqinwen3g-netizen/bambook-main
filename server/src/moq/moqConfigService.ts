@@ -16,6 +16,7 @@
 import type { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { logger } from '../lib/logger';
+import { currentCompanyId } from '../auth/requestCompanyContext';
 import { hasPermission, SYSTEM_ROLE_IDS } from '../_shared/rolePermissionMatrix';
 
 // ───────────────────────────────────────────────────────────────────
@@ -33,9 +34,11 @@ export const MOQ_SCOPE_DENIED = 'SCOPE_DENIED';
 export const MOQ_INVALID_REASON = 'MOQ_INVALID_REASON';
 export const MOQ_INVALID_VALUE = 'MOQ_INVALID_VALUE';
 export const MOQ_UPDATE_FAILED = 'MOQ_UPDATE_FAILED';
+export const MOQ_CONFIG_UNAVAILABLE = 'MOQ_CONFIG_UNAVAILABLE';
 
 export const MOQ_CONFIG_WRITE_SCOPE = 'settings:moq:write' as const;
 const CHANGE_REASON_MIN = 5;
+const PG_INT4_MAX = 2147483647;
 
 // ───────────────────────────────────────────────────────────────────
 // 类型
@@ -46,6 +49,10 @@ export interface MoqActor {
   roles?: string[];
   roleIds?: string[];
   permissions?: string[];
+  permissionCeiling?: string[];
+  authorizationLoaded?: boolean;
+  companyId?: string | null;
+  departmentIds?: string[];
 }
 
 export interface MoqConfigRecord {
@@ -92,18 +99,36 @@ const LEGACY_TO_ROLE_ID: Record<string, string[]> = {
   logistics: [SYSTEM_ROLE_IDS.LOGISTICS],
 };
 
-/** scope 判定：JWT.permissions 直查 → SUPER_ADMIN 全通 → legacy 角色映射走默认矩阵 */
+/** scope 判定：强制收敛 permissionCeiling 与公司上下文；已加载权限集不再回退 legacy 角色字符串。 */
 export function moqActorHasScope(actor: MoqActor, scope: typeof MOQ_CONFIG_WRITE_SCOPE | string): boolean {
   if (!actor) return false;
-  if (actor.permissions?.includes(scope)) return true;
-  const roles = actor.roles ?? [];
-  if (roles.includes('owner') || roles.includes('role-super-admin')) return true;
-  const roleIds: string[] = [...(actor.roleIds ?? [])];
-  for (const r of roles) {
+  if (actor.permissionCeiling && !actor.permissionCeiling.includes('*') && !actor.permissionCeiling.includes(scope)) {
+    return false;
+  }
+  const reqCompany = currentCompanyId();
+  if (reqCompany && actor.companyId !== reqCompany) return false;
+  const effectiveCompany = actor.companyId ?? reqCompany ?? null;
+  if (actor.authorizationLoaded === true || (actor.permissions?.length ?? 0) > 0) {
+    return actor.permissions?.includes(scope) ?? false;
+  }
+  const roleIds: string[] = [];
+  for (const r of actor.roleIds ?? []) {
+    if (!r) continue;
+    const at = r.indexOf('@');
+    if (at > 0) {
+      if (!effectiveCompany || r.slice(at + 1) !== effectiveCompany) continue;
+    }
+    roleIds.push(r);
+  }
+  for (const r of actor.roles ?? []) {
+    if (r === 'role-super-admin') {
+      roleIds.push(SYSTEM_ROLE_IDS.SUPER_ADMIN);
+      continue;
+    }
     const mapped = LEGACY_TO_ROLE_ID[r];
     if (mapped) roleIds.push(...mapped);
   }
-  return hasPermission(roleIds, scope as any, null);
+  return hasPermission(roleIds, scope as any, new Set<string>());
 }
 
 function moqError(code: string, message: string): Error & { code: string } {
@@ -112,7 +137,7 @@ function moqError(code: string, message: string): Error & { code: string } {
   return err;
 }
 
-const shortId = () => `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+const shortId = () => randomUUID();
 // Releasing an earlier PG savepoint also removes later savepoints. Keep optional
 // SQL sections on the same transaction sequential, including across factories.
 const optionalSqlTurns = new WeakMap<object, Promise<void>>();
@@ -169,18 +194,24 @@ export function createMoqConfigService(opts: MoqConfigServiceOptions) {
     }
   }
 
-  // ── 读当前生效配置：无 active / DB 故障 → null（调用方走兜底常量，A5） ──
+  // ── 读当前生效配置：区分「无 active 配置行 → null」与「DB 查询异常 → fail-closed 抛 MOQ_CONFIG_UNAVAILABLE」 ──
   async function getActiveConfig(): Promise<MoqConfigRecord | null> {
-    return optionalSql(async () => {
-      const row = await db.moqThresholdConfig.findFirst({
+    let queryError: unknown = null;
+    const row = await optionalSql(async () => {
+      const found = await db.moqThresholdConfig.findFirst({
         where: { isActive: true },
         orderBy: { effectiveFrom: 'desc' },
       });
-      return row ?? null;
+      return found ?? null;
     }, (e: any) => {
-      logger.error('[MoqConfig] 查询 active 配置失败（返回 null 走兜底常量）', { error: e?.message });
+      queryError = e;
+      logger.error('[MoqConfig] 查询 active 配置失败（fail-closed，不静默回落兜底常量）', { error: e?.message, code: e?.code });
       return null;
     });
+    if (queryError) {
+      throw moqError(MOQ_CONFIG_UNAVAILABLE, 'MOQ 配置暂时无法读取，请稍后重试');
+    }
+    return row;
   }
 
   /**
@@ -200,11 +231,11 @@ export function createMoqConfigService(opts: MoqConfigServiceOptions) {
         source: 'moq_config',
       };
     }
-    logger.error('[MoqConfig] MOQ 配置缺失/加载失败，使用兜底常量 800/200/20（last resort，需管理员介入）');
+    logger.error('[MoqConfig] MOQ 配置缺失，使用兜底常量 800/200/20（last resort，需管理员介入）');
     await optionalSql(async () => {
       await db.auditLog?.create?.({
         data: {
-          id: `alog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          id: `alog_${randomUUID()}`,
           actorId: 'system',
           action: 'MOQ_FALLBACK_CONSTANT_USED',
           targetType: 'MoqThresholdConfig',
@@ -248,54 +279,60 @@ export function createMoqConfigService(opts: MoqConfigServiceOptions) {
       ['capsuleMoq', input.capsuleMoq],
     ];
     for (const [name, v] of values) {
-      if (!Number.isInteger(v) || v <= 0) {
-        throw moqError(MOQ_INVALID_VALUE, `${name} 必须为正整数（当前: ${String(v)}）`);
+      if (!Number.isSafeInteger(v) || v <= 0 || v > PG_INT4_MAX) {
+        throw moqError(MOQ_INVALID_VALUE, `${name} 必须为 1 到 ${PG_INT4_MAX} 之间的正整数`);
       }
     }
 
-    const current = await getActiveConfig();
     const now = new Date();
     const newId = `MOQCFG__${shortId()}`;
     const histId = `MOQHIST__${shortId()}`;
-    const before = current ?? { ...MOQ_FALLBACK_CONSTANTS };
 
     try {
-      const ops: any[] = [];
-      if (current) {
-        ops.push(db.moqThresholdConfig.update({
-          where: { id: current.id },
-          data: { isActive: false, effectiveTo: now },
-        }));
-      }
-      ops.push(db.moqThresholdConfig.create({
-        data: {
-          id: newId,
-          fabricDefaultMoq: input.fabricDefaultMoq,
-          garmentDefaultMoq: input.garmentDefaultMoq,
-          capsuleMoq: input.capsuleMoq,
-          isActive: true,
-          effectiveFrom: now,
-          changedBy: actor.userId,
-          changeReason: reason,
-        },
-      }));
-      ops.push(db.moqThresholdConfigHistory.create({
-        data: {
-          id: histId,
-          configId: newId,
-          beforeFabricDefaultMoq: before.fabricDefaultMoq,
-          beforeGarmentDefaultMoq: before.garmentDefaultMoq,
-          beforeCapsuleMoq: before.capsuleMoq,
-          afterFabricDefaultMoq: input.fabricDefaultMoq,
-          afterGarmentDefaultMoq: input.garmentDefaultMoq,
-          afterCapsuleMoq: input.capsuleMoq,
-          changedBy: actor.userId,
-          changeReason: reason,
-          changedAt: now,
-        },
-      }));
-      const results = await db.$transaction(ops);
-      const created = results[current ? 1 : 0] as MoqConfigRecord;
+      const { created, before } = await db.$transaction(async (tx: any) => {
+        if (typeof tx.$queryRaw === 'function') {
+          await tx.$queryRaw`SELECT "id" FROM "MoqThresholdConfig" WHERE "isActive" = true FOR UPDATE`;
+        }
+        const current = await tx.moqThresholdConfig.findFirst({
+          where: { isActive: true },
+          orderBy: { effectiveFrom: 'desc' },
+        });
+        const prev = current ?? { ...MOQ_FALLBACK_CONSTANTS };
+        if (current) {
+          await tx.moqThresholdConfig.update({
+            where: { id: current.id },
+            data: { isActive: false, effectiveTo: now },
+          });
+        }
+        const row = await tx.moqThresholdConfig.create({
+          data: {
+            id: newId,
+            fabricDefaultMoq: input.fabricDefaultMoq,
+            garmentDefaultMoq: input.garmentDefaultMoq,
+            capsuleMoq: input.capsuleMoq,
+            isActive: true,
+            effectiveFrom: now,
+            changedBy: actor.userId,
+            changeReason: reason,
+          },
+        });
+        await tx.moqThresholdConfigHistory.create({
+          data: {
+            id: histId,
+            configId: newId,
+            beforeFabricDefaultMoq: prev.fabricDefaultMoq,
+            beforeGarmentDefaultMoq: prev.garmentDefaultMoq,
+            beforeCapsuleMoq: prev.capsuleMoq,
+            afterFabricDefaultMoq: input.fabricDefaultMoq,
+            afterGarmentDefaultMoq: input.garmentDefaultMoq,
+            afterCapsuleMoq: input.capsuleMoq,
+            changedBy: actor.userId,
+            changeReason: reason,
+            changedAt: now,
+          },
+        });
+        return { created: row as MoqConfigRecord, before: prev };
+      });
       logger.info('[MoqConfig] MOQ 阈值已更新（不追溯已 Confirmed 单据）', {
         newId, changedBy: actor.userId,
         before: { fabric: before.fabricDefaultMoq, garment: before.garmentDefaultMoq, capsule: before.capsuleMoq },
@@ -304,7 +341,7 @@ export function createMoqConfigService(opts: MoqConfigServiceOptions) {
       return created;
     } catch (e: any) {
       logger.error('[MoqConfig] updateConfig 失败（并发由 DB 唯一索引兜底）', { error: e?.message, code: e?.code });
-      throw moqError(MOQ_UPDATE_FAILED, e?.message ?? String(e));
+      throw moqError(MOQ_UPDATE_FAILED, e?.code === 'P2002' ? '存在并发 MOQ 配置更新，请刷新后重试' : 'MOQ 配置更新失败，请稍后重试');
     }
   }
 

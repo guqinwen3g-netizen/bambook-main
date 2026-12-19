@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { Prisma } from '@prisma/client';
 import { compareMoqQuantity } from '../moqQuantityBasis';
 describe('MOQ exact unit basis', () => {
   it.each([
@@ -7,6 +8,11 @@ describe('MOQ exact unit basis', () => {
     ['914.3999','M','1000','YD',false],['0.0003','M','0.0002','M',true],
     ['200','PCS','200','PC',true],['2','SET','2','SET',true],
     ['1','KG','2','KG',false],
+    [new Prisma.Decimal('0.0000001'),'M',new Prisma.Decimal('0.0000001'),'M',true],
+    [new Prisma.Decimal('0.0000001'),'M',new Prisma.Decimal('0.0000002'),'M',false],
+    ['1e-7','M','0.0000001','M',true],
+    [1e-7,'M','2.5E-7','M',false],
+    ['1.5e3','M','1500','M',true],
   ])('compares %s %s to %s %s precisely', (q,u,m,mu,compliant) => {
     expect(compareMoqQuantity(q,u,m,mu)).toMatchObject({resolved:true,compliant});
   });
@@ -14,6 +20,7 @@ describe('MOQ exact unit basis', () => {
     ['200','SET','200','PC'],['800',null,'800','M'],['800','BOX','800','M'],
     ['800','KG','800','M'],['800','M','800',null],['0','M','800','M'],
     [{toString:()=> '800'},'M','800','M'],['NaN','M','800','M'],
+    ['1e1000','M','800','M'],['1e-1000','M','800','M'],
   ])('does not invent unresolved unit or quantity basis', (q,u,m,mu) => {
     expect(compareMoqQuantity(q,u,m,mu)).toMatchObject({resolved:false});
   });
