@@ -1607,4 +1607,36 @@ describe('W58 Track B: drawer attachment handoff, offline status banner, expande
       vi.useRealTimers();
     }
   });
+
+  it('formats assistant error notices cleanly across empty, punctuated, zh-CN, and en-US fallback cases', async () => {
+    const i18n = await import('../../../../../services/interfaceLanguage');
+    const { formatAssistantErrorNotice } = await import('./AssistantPage');
+    const localeSpy = vi.spyOn(i18n, 'interfaceLocale');
+    const textSpy = vi.spyOn(i18n, 'uiText');
+    try {
+      localeSpy.mockReturnValue('zh-CN');
+      textSpy.mockImplementation((s: any) => s);
+      expect(formatAssistantErrorNotice('模型调用失败')).toBe('模型调用失败。问题已保留，可直接重试。');
+      expect(formatAssistantErrorNotice('请重试。')).toBe('请重试。问题已保留，可直接重试。');
+      expect(formatAssistantErrorNotice('   ')).toBe('问题已保留，可直接重试。');
+
+      localeSpy.mockReturnValue('en-US');
+      // Only legacy leading-period key loaded
+      textSpy.mockImplementation((s: any) => {
+        if (s === '模型调用失败') return 'Model request failed.';
+        if (s === '。问题已保留，可直接重试。') return 'The question has been saved, you can retry directly.';
+        return s;
+      });
+      expect(formatAssistantErrorNotice('模型调用失败')).toBe('Model request failed. The question has been saved, you can retry directly.');
+      expect(formatAssistantErrorNotice('')).toBe('The question has been saved, you can retry directly.');
+
+      // Neither EN key loaded yet -> never inject leading Chinese period
+      textSpy.mockImplementation((s: any) => (s === '模型调用失败' ? 'Model request failed.' : s));
+      expect(formatAssistantErrorNotice('模型调用失败')).toBe('Model request failed. 问题已保留，可直接重试。');
+      expect(formatAssistantErrorNotice('  ')).toBe('问题已保留，可直接重试。');
+    } finally {
+      localeSpy.mockRestore();
+      textSpy.mockRestore();
+    }
+  });
 });

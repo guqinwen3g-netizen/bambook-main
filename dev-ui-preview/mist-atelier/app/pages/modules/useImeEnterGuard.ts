@@ -22,11 +22,12 @@ export function useImeEnterGuard() {
 
   const isImeEvent = React.useCallback((event: React.KeyboardEvent<HTMLElement>) => {
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const elapsed = compositionEndAtRef.current !== null ? now - compositionEndAtRef.current : -1;
     return Boolean(
       event.nativeEvent?.isComposing
       || event.keyCode === 229
       || composingRef.current
-      || (compositionEndAtRef.current !== null && now - compositionEndAtRef.current < IME_END_GUARD_MS),
+      || (elapsed >= 0 && elapsed < IME_END_GUARD_MS),
     );
   }, []);
 

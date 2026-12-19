@@ -87,16 +87,17 @@ function xiaozhuSuggestions(state: ReturnType<typeof useMistWorkspace>['state'],
 
 const XIAOZHU_PROMPTS = ['哪些订单交期临近，需要优先跟进？', '总结引用订单的当前进展和风险', '列出未收款发票，按金额从高到低', '起草一段给客户的出运进度说明'];
 
-function formatAssistantErrorNotice(error: string): string {
-  const localizedError = uiText(error);
+export function formatAssistantErrorNotice(error: string): string {
+  const localizedError = uiText(error).trim();
   const rawSuffix = uiText('问题已保留，可直接重试。');
-  if (rawSuffix !== '问题已保留，可直接重试。' || interfaceLocale() !== 'en-US') {
-    const sep = /[。.!！?？]$/.test(localizedError) ? '' : interfaceLocale() === 'en-US' ? '. ' : '。';
-    return `${localizedError}${sep}${rawSuffix}`;
-  }
-  const fallbackSuffix = uiText('。问题已保留，可直接重试。');
-  const sep = /[。.!！?？]$/.test(localizedError) ? '' : '. ';
-  return `${localizedError}${sep}${fallbackSuffix}`;
+  const en = interfaceLocale() === 'en-US';
+  const fallbackSuffix = en && rawSuffix === '问题已保留，可直接重试。' ? uiText('。问题已保留，可直接重试。') : undefined;
+  const suffix = fallbackSuffix && fallbackSuffix !== '。问题已保留，可直接重试。' ? fallbackSuffix : rawSuffix;
+  if (!localizedError) return suffix;
+  const sep = en
+    ? (/[.!?。！？]$/.test(localizedError) ? ' ' : '. ')
+    : (/[。.!！?？]$/.test(localizedError) ? '' : '。');
+  return `${localizedError}${sep}${suffix}`;
 }
 
 export function AssistantPage() {
@@ -418,16 +419,17 @@ export function AssistantPage() {
   const canAsk = !hasRestrictedAttachment && !cowork.checkingReceipt && !cowork.checkingAvailability && (!(files.length || attachmentRefs.length) || cowork.available) && !taskThreadOffline && !cowork.error && (cowork.available || !!configuration?.configured);
   const ready = !busy && !cowork.loading && canChat && !!question.trim() && (!!statusTask || ambiguousStatus || canAsk);
   const checkCurrentTask = async (taskId: string, named = false) => {
+    if (sendLock.current) return;
     const bound = scope, controller = new AbortController(), token = Symbol('check');
     active.current = controller; sendLock.current = token; setBusy(true); setError('');
     try {
       const checked = await cowork.refreshTask(taskId, controller.signal);
-      if (checked && live.current === bound && liveConversation.current === conversationId) {
+      if (checked && live.current === bound && sendLock.current === token && liveConversation.current === conversationId) {
         setStatusCheck({ scope: attachmentScope, taskId, named }); setQuestion('');
         setStatusChoices(undefined);
       }
     } catch {
-      if (!controller.signal.aborted && live.current === bound && liveConversation.current === conversationId) setError('任务暂时无法核对');
+      if (!controller.signal.aborted && live.current === bound && sendLock.current === token && liveConversation.current === conversationId) setError('任务暂时无法核对');
     } finally {
       if (active.current === controller) active.current = null;
       if (live.current === bound && sendLock.current === token) { sendLock.current = null; setBusy(false); }
@@ -456,9 +458,9 @@ export function AssistantPage() {
         setError('');
         try {
           await cowork.resume(pausedControllable[0]);
-          if (live.current === boundScope) clearDraft(conversationId, liveConversation.current);
+          if (live.current === boundScope && sendLock.current === token) clearDraft(conversationId, liveConversation.current);
         } catch (problem) {
-          if (live.current === boundScope) setError(problem instanceof Error ? problem.message : '任务暂无法恢复，请重试');
+          if (live.current === boundScope && sendLock.current === token) setError(problem instanceof Error ? problem.message : '任务暂无法恢复，请重试');
         } finally {
           if (live.current === boundScope && sendLock.current === token) {
             sendLock.current = null;
@@ -482,15 +484,17 @@ export function AssistantPage() {
         }
         atBottomRef.current = true;
         const sent = await cowork.send(text, visibleTasks, target, selectedTaskIntentRefs(filterTaskIntentSources(selected)), files, refs);
-        if (sent && live.current === boundScope) {
-          if (messages.length && liveConversation.current === conversationId) setMessages([]);
-          setInterruptedReplies({});
+        if (sent && live.current === boundScope && sendLock.current === token) {
+          if (liveConversation.current === conversationId) {
+            if (messages.length) setMessages([]);
+            setInterruptedReplies({});
+          }
           voice.followTask(sent);
           clearDraft(conversationId, liveConversation.current);
           if (sent.conversationId && sent.conversationId !== conversationId && liveConversation.current === conversationId) openConversation(sent.conversationId);
         }
       } catch (problem) {
-        if (live.current === boundScope) setError(problem instanceof Error ? problem.message : '任务引用格式无效');
+        if (live.current === boundScope && sendLock.current === token) setError(problem instanceof Error ? problem.message : '任务引用格式无效');
       } finally {
         if (live.current === boundScope && sendLock.current === token) {
           sendLock.current = null;

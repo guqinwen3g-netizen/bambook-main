@@ -12,3 +12,12 @@ it('conservatively skips unclosed brackets, unclosed backticks, and bare URL seg
  expect(linkRecords('未闭合 `SO-1001',i)).toBe('未闭合 `SO-1001');
  expect(linkRecords('查看 https://example.com/SO-1001 结束 SO-1001',i)).toBe(`查看 https://example.com/SO-1001 结束 [SO-1001](bambook://r/${at('SO-1001')})`);
 });
+it('avoids catastrophic backtracking on repeated open brackets and stops bare URLs before Chinese punctuation',()=>{
+ const extState:any={...state,orders:[...state.orders,{id:'o3',code:'SO-2026-001'}]};
+ const i=recordIndex(extState),at=(t:string)=>i.findIndex(r=>r.text===t);
+ const start=performance.now();
+ const evil='['.repeat(50_000)+']';
+ expect(linkRecords(evil,i)).toBe(evil);
+ expect(performance.now()-start).toBeLessThan(100);
+ expect(linkRecords('详见https://example.com/a，请核对SO-2026-001',i)).toBe(`详见https://example.com/a，请核对[SO-2026-001](bambook://r/${at('SO-2026-001')})`);
+});

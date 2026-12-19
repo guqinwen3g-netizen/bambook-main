@@ -84,7 +84,7 @@ function resolveCompiledRecordLinks(index: readonly RecordRef[], attachmentNames
   return compiled;
 }
 
-const PROTECTED_SEGMENT = /(`[^`]*`|`[^`]*$|\[[^\]]*\]\([^)]*\)|\[[^\]]*\]\([^)]*$|\[[^\]]*$|https?:\/\/\S+)/;
+const PROTECTED_SEGMENT = /(`[^`]*(?:`|$)|\[[^[\]]*(?:\]\([^)]*(?:\)|$)|$)|https?:\/\/[^\s<>()[\]{}"'，。！？；：、（）【】《》\u4e00-\u9fff]+)/;
 
 /** 把已知编号改写成 bambook://r/<序号> 链接；代码片段、已有链接、未闭合括号及 URL 段保守跳过。 */
 export function linkRecords(text: string, index: RecordRef[], attachmentNames: readonly string[] = []): string {

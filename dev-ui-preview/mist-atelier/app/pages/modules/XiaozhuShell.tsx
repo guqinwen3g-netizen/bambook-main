@@ -36,11 +36,11 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, working,
       dragDepth.current = 0;
       setDragging(false);
     };
-    window.addEventListener('dragend', resetDrag);
-    window.addEventListener('drop', resetDrag);
+    window.addEventListener('dragend', resetDrag, { capture: true });
+    window.addEventListener('drop', resetDrag, { capture: true });
     return () => {
-      window.removeEventListener('dragend', resetDrag);
-      window.removeEventListener('drop', resetDrag);
+      window.removeEventListener('dragend', resetDrag, { capture: true });
+      window.removeEventListener('drop', resetDrag, { capture: true });
     };
   }, []);
   const attachments = [

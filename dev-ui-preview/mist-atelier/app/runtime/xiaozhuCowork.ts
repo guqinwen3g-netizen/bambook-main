@@ -69,14 +69,46 @@ export function conversationsOf(tasks: AgentTaskView[], meta: ConversationMeta[]
 export function useConversationMeta(workspaceId: string | undefined, enabled: boolean) {
   const base = workspaceId ? '/api/mist/workspaces/' + encodeURIComponent(workspaceId) + '/agent-conversations' : '';
   const liveBaseRef = React.useRef(base);
+  const epochRef = React.useRef(0);
+  const latestOpRef = React.useRef(new Map<string, symbol>());
   liveBaseRef.current = base;
   const [items, setItems] = React.useState<ConversationMeta[]>([]);
-  React.useEffect(() => { setItems([]); if (!base || !enabled) return; let live = true; void (mistApiRequest(base) as Promise<{ items: ConversationMeta[] }>).then(r => { if (live) setItems(r.items); }, () => { /* 读不到时按默认标题显示 */ }); return () => { live = false; }; }, [base, enabled]);
+  React.useEffect(() => {
+    const epoch = ++epochRef.current;
+    latestOpRef.current.clear();
+    setItems([]);
+    if (!base || !enabled) return () => { epochRef.current++; latestOpRef.current.clear(); };
+    let live = true;
+    void (mistApiRequest(base) as Promise<{ items: ConversationMeta[] }>).then(r => {
+      if (live && epochRef.current === epoch) setItems(r.items);
+    }, () => { /* 读不到时按默认标题显示 */ });
+    return () => { live = false; epochRef.current++; latestOpRef.current.clear(); };
+  }, [base, enabled]);
   const save = async (id: string, change: { title?: string | null; hidden?: boolean }) => {
     const capturedBase = base;
-    const before = items;
-    setItems(list => { const old = list.find(m => m.id === id), title = change.title === undefined ? old?.title : change.title || undefined, hidden = (change.hidden ?? old?.hidden) || undefined; const rest = list.filter(m => m.id !== id); return title || hidden ? [...rest, { id, ...(title ? { title } : {}), ...(hidden ? { hidden: true as const } : {}) }] : rest; });
-    try { await mistApiRequest(capturedBase + '/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(change) }); } catch (e) { if (liveBaseRef.current === capturedBase) setItems(before); throw e; }
+    const capturedEpoch = epochRef.current;
+    const capturedOp = Symbol('meta-save');
+    let prevEntry: ConversationMeta | undefined;
+    latestOpRef.current.set(id, capturedOp);
+    setItems(list => {
+      const old = list.find(m => m.id === id);
+      prevEntry = old;
+      const title = change.title === undefined ? old?.title : change.title || undefined;
+      const hidden = (change.hidden ?? old?.hidden) || undefined;
+      const rest = list.filter(m => m.id !== id);
+      return title || hidden ? [...rest, { id, ...(title ? { title } : {}), ...(hidden ? { hidden: true as const } : {}) }] : rest;
+    });
+    try {
+      await mistApiRequest(capturedBase + '/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(change) });
+    } catch (e) {
+      if (liveBaseRef.current === capturedBase && epochRef.current === capturedEpoch && latestOpRef.current.get(id) === capturedOp) {
+        setItems(list => {
+          const rest = list.filter(m => m.id !== id);
+          return prevEntry ? [...rest, prevEntry] : rest;
+        });
+      }
+      throw e;
+    }
   };
   return { items, save };
 }

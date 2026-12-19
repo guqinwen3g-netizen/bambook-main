@@ -206,3 +206,59 @@ it('guards useConversationMeta.save rollback against cross-workspace switch', as
   // ws-b state must NOT be overwritten by ws-a rollback!
   expect(meta.items).toEqual([{ id: 'conv-b', title: '乙标题' }]);
 });
+
+it('guards useConversationMeta.save across A->B->A epoch change and rolls back only the failed id on concurrent saves', async () => {
+  let meta!: ReturnType<typeof useConversationMeta>;
+  function MetaView({ workspace }: { workspace: string }) {
+    meta = useConversationMeta(workspace, true);
+    return <div />;
+  }
+  let rejectOldA!: (err: Error) => void;
+  let rejectConv1!: (err: Error) => void;
+  let resolveConv2!: (v: unknown) => void;
+  let loadACount = 0;
+  api.mockImplementation((url: string, init?: RequestInit) => {
+    if (init?.method === 'PUT' && url.includes('/conv-a')) {
+      return new Promise((_, reject) => { rejectOldA = reject; });
+    }
+    if (init?.method === 'PUT' && url.includes('/conv-1')) {
+      return new Promise((_, reject) => { rejectConv1 = reject; });
+    }
+    if (init?.method === 'PUT' && url.includes('/conv-2')) {
+      return new Promise(resolve => { resolveConv2 = resolve; });
+    }
+    if (url.includes('/ws-a/')) {
+      loadACount++;
+      return Promise.resolve({
+        items: loadACount === 1
+          ? [{ id: 'conv-a', title: '旧A' }]
+          : [{ id: 'conv-a', title: '新A服务端' }, { id: 'conv-1', title: '原1' }, { id: 'conv-2', title: '原2' }],
+      });
+    }
+    if (url.includes('/ws-b/')) return Promise.resolve({ items: [{ id: 'conv-b', title: 'B' }] });
+    return Promise.resolve({ items: [] });
+  });
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root!.render(<MetaView workspace="ws-a" />));
+  let staleSaveA!: Promise<void>;
+  await act(async () => { staleSaveA = meta.save('conv-a', { title: '乐观A' }).catch(() => undefined); });
+  // A -> B -> A
+  await act(async () => root!.render(<MetaView workspace="ws-b" />));
+  await act(async () => root!.render(<MetaView workspace="ws-a" />));
+  expect(meta.items.find(m => m.id === 'conv-a')?.title).toBe('新A服务端');
+  await act(async () => { rejectOldA(new Error('late fail')); await staleSaveA; });
+  expect(meta.items.find(m => m.id === 'conv-a')?.title).toBe('新A服务端');
+
+  // Concurrent saves on same workspace: conv-1 fails, conv-2 keeps its update
+  let save1!: Promise<void>;
+  let save2!: Promise<void>;
+  await act(async () => { save1 = meta.save('conv-1', { title: '改1' }).catch(() => undefined); });
+  await act(async () => { save2 = meta.save('conv-2', { title: '改2' }); });
+  await act(async () => { rejectConv1(new Error('conv-1 fail')); await save1; });
+  expect(meta.items.find(m => m.id === 'conv-1')?.title).toBe('原1');
+  expect(meta.items.find(m => m.id === 'conv-2')?.title).toBe('改2');
+  await act(async () => { resolveConv2({}); await save2; });
+  expect(meta.items.find(m => m.id === 'conv-2')?.title).toBe('改2');
+});
