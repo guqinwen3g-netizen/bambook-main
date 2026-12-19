@@ -708,13 +708,6 @@ export function AiGuideOverlay({
     };
   }, []);
 
-  React.useEffect(() => {
-    if (agentStatus !== 'waiting_confirm' && confirmGateTimerRef.current !== null) {
-      window.clearTimeout(confirmGateTimerRef.current);
-      confirmGateTimerRef.current = null;
-    }
-  }, [agentStatus]);
-
   const [modalRelay, setModalRelay] = React.useState<ModalRelayState | null>(null);
   const modalRelayRef = React.useRef<ModalRelayState | null>(null);
   modalRelayRef.current = modalRelay;
@@ -907,6 +900,25 @@ export function AiGuideOverlay({
   const agentFinished = Boolean(
     agentMode && (agentStatus === 'completed' || agentStatus === 'taken_over' || agentStatus === 'idle'),
   );
+
+  const stepTargetKey = step?.target ?? '';
+  const stepViewKey = step?.view ?? '';
+  const stepActionKey = step?.action ?? '';
+  const stepTitleKey = step?.title ?? '';
+  React.useEffect(() => {
+    if (agentStatus !== 'waiting_confirm' && confirmGateTimerRef.current !== null) {
+      window.clearTimeout(confirmGateTimerRef.current);
+      confirmGateTimerRef.current = null;
+    }
+    return () => {
+      // Clear pending confirm-gate callback only on semantic step/status transitions,
+      // not when the clicked target unmounts or parent passes a new inline steps literal (W55 + W66 P1-8).
+      if (confirmGateTimerRef.current !== null) {
+        window.clearTimeout(confirmGateTimerRef.current);
+        confirmGateTimerRef.current = null;
+      }
+    };
+  }, [agentStatus, agentFinished, effectiveIndex, stepTargetKey, stepViewKey, stepActionKey, stepTitleKey]);
 
   // 关闭、结束、更换步骤集或从后往前重新开启同一 steps 引用时重置已关闭防重入标记
   const prevStepsRef = React.useRef<readonly AiGuideStep[]>(steps);
@@ -1239,10 +1251,6 @@ export function AiGuideOverlay({
       if (waitTimer !== null) window.clearTimeout(waitTimer);
       for (const timerId of revealTimers) window.clearTimeout(timerId);
       clearAdvanceTimer();
-      if (confirmGateTimerRef.current !== null) {
-        window.clearTimeout(confirmGateTimerRef.current);
-        confirmGateTimerRef.current = null;
-      }
       detachInteract?.();
       detachTransition?.();
       resizeObserver?.disconnect();
