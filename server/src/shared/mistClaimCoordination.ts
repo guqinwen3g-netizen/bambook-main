@@ -79,6 +79,27 @@ function task(root: MistState, c: MistContext, claimId: string, kind: string, ti
 function done(root: MistState, claimId: string, kind: string) { for (const t of root.tasks) if (t.kind === kind && t.target.view === 'claims' && t.target.id === claimId) t.done = true; }
 function notify(root: MistState, c: MistContext, claimId: string, title: string, detail: string, recipientIds: string[] = []) { notifyMist(root,c,{ title, detail, target: { view: 'claims', id: claimId }, category: 'general' },recipientIds); }
 function claimFiles(root: MistState, ids: unknown) { if (!Array.isArray(ids) || ids.length > 50) fail('附件无效'); for (const id of ids) if (!root.files.some(f => f.id === id)) fail('附件不存在', 'NOT_FOUND'); return [...new Set(ids as string[])]; }
+const MAX_QTY4 = BigInt(1_000_000_000) * BigInt(10000);
+function dec4Exact(value: unknown, allowZero: boolean): bigint | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || (!allowZero && value === 0) || value > 1e9) return null;
+  const match = /^(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(String(value));
+  if (!match) return null;
+  const fracPart = match[2] ?? '', exp = match[3] ? Number(match[3]) : 0;
+  if (!Number.isSafeInteger(exp)) return null;
+  const digits = (match[1] + fracPart).replace(/^0+/, '') || '0';
+  if (digits === '0') return allowZero ? BigInt(0) : null;
+  const shift = exp - fracPart.length + 4;
+  if (shift >= 0) {
+    if (shift > 14) return null;
+    const scaled = BigInt(digits) * BigInt(10) ** BigInt(shift);
+    return scaled <= MAX_QTY4 ? scaled : null;
+  }
+  const k = -shift;
+  if (k > digits.length || /[^0]/.test(digits.slice(-k))) return null;
+  const scaled = BigInt(digits.slice(0, -k));
+  return scaled <= MAX_QTY4 ? scaled : null;
+}
+function qty4(value: number): bigint { const exact = dec4Exact(value, true); if (exact !== null) return exact; return BigInt(Math.round(value * 10000)); }
 
 /** 当前质检结论（最新一次核实）；未核实返回 null。 */
 export function currentClaimVerification(claim: { coordination?: ClaimCoordination }) { const rows = claim.coordination?.verifications ?? []; return rows.length ? rows[rows.length - 1] : null; }
@@ -119,7 +140,12 @@ export function claimLedger(root: MistState, claim: ClaimLike, opts: { creditsOp
     }, 0);
   const requestedMinor = recoveries.filter(r => r.state !== 'Waived').reduce((s, r) => s + mistMoneyMinor(r.requested), 0);
   const customerOpen = claim.dispositions.some(d => ['Draft', 'pending', 'approved'].includes(d.state) && !d.supersededById);
-  const customerGoodsOpen=(root.platform?.claimGoods??[]).some(goods=>goods.claimId===claim.id&&!['Scrapped','Dispatched','HandedBack'].includes(goods.state))||claim.dispositions.some(d=>d.kind==='Replace'&&d.state==='Executed'&&(d.replacementShipments??[]).reduce((sum,s)=>sum+s.quantity,0)<(d.quantity??Infinity));
+  const replacementOpen = claim.dispositions.some(d => {
+    if (d.kind !== 'Replace' || d.state !== 'Executed') return false;
+    if (typeof d.quantity !== 'number' || !Number.isFinite(d.quantity) || d.quantity < 0) return true;
+    return (d.replacementShipments ?? []).reduce((sum, s) => sum + qty4(s.quantity), BigInt(0)) < qty4(d.quantity);
+  });
+  const customerGoodsOpen=(root.platform?.claimGoods??[]).some(goods=>goods.claimId===claim.id&&!['Scrapped','Dispatched','HandedBack'].includes(goods.state))||replacementOpen;
   const recoveryOpen = recoveries.some(r => OPEN_RECOVERY.includes(r.state));
   return {
     currency, customer: customerMinor / 100, customerPending: pendingMinor / 100, recoveryRequested: sameCurrency ? requestedMinor / 100 : null,
@@ -166,7 +192,7 @@ export function applyClaimCoordinationCommand(root: MistState, claims: ClaimLike
     case 'platform.claim.verify': {
       const v = command.payload, claim = claimOf(claims, v.id); active(claim); const byId = actor(c);
       if (!canVerifyClaim(root, claim, c.can)) throw new MistCommandError('FORBIDDEN', '仅对应业务线QC可核实客诉', 403);
-      const qty = v.affectedQuantity; if (typeof qty !== 'number' || !Number.isFinite(qty) || qty < 0 || Math.abs(qty * 10000 - Math.round(qty * 10000)) >= 1e-6) fail('影响数量须为非负数');
+      const qty = v.affectedQuantity; if (dec4Exact(qty, true) === null) fail('影响数量须为非负数');
       const row: ClaimVerification = { id: c.id(), at: c.now, by: c.actorName, byId, result: enumOf(v.result, ['confirmed', 'partial', 'notConfirmed'] as const, '核实结论'), scope: text(v.scope, '影响范围（款式 / 批次）'), affectedQuantity: qty, unit: text(v.unit, '数量单位', qty > 0, 20), goodsLocation: enumOf(v.goodsLocation, CLAIM_GOODS_LOCATIONS, '货物现在的位置'), mitigation: text(v.mitigation, '减少损失的办法', false), factoryResponse: text(v.factoryResponse, '工厂回复', false), safety: v.safety === true, fileIds: claimFiles(root, v.fileIds ?? []) };
       const first = !coordination(claim).verifications.length; coordination(claim).verifications.push(row);
       done(root, claim.id, 'claim-verify:' + claim.id); if (row.factoryResponse) done(root, claim.id, 'claim-factory:' + claim.id);

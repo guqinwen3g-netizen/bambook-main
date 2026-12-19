@@ -53,10 +53,17 @@ export function sampleDispatchBlocker(state:MistState,dev:MistDev,version:MistVe
   if (sampleId) {
     const selected = samples.find(sample => sample.id === sampleId);
     if (!selected) return '请选择本版的准确实物';
+    if (selected.available <= 0) return '所选实物已无可用余额';
     if (purpose === 'confirmation') return sampleConfirmationBlocker(state, selected);
   } else if (purpose === 'confirmation') {
-    const selected = samples.find(sample => sample.available > 0);
-    if (selected) return sampleConfirmationBlocker(state, selected);
+    let firstBlocker: string | null = null;
+    for (const sample of samples) {
+      if (sample.available <= 0) continue;
+      const blocker = sampleConfirmationBlocker(state, sample);
+      if (!blocker) return null;
+      if (!firstBlocker) firstBlocker = blocker;
+    }
+    return firstBlocker;
   }
   return null;
 }

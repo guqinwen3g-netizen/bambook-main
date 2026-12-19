@@ -108,4 +108,14 @@ describe('BB-DEV-11 对比时间按上海业务时区显示（回修 PR118）',(
     const c=developmentVersionComparison(state,state.devs.find(d=>d.id===f.dev().id)!,[a.id]),row=(key:string)=>c.rows.find(r=>r.key===key)!.values[0];
     expect(row('qcReview')).toBe('许言');expect(row('confirmResult')).toBe('认可 · Anna（合成客户） · 时间无效');
   });
+  it('Wave 80-Fix-B: compares measurement tolerance without IEEE-754 boundary drift',()=>{
+    const f=timed(),state=structuredClone(f.state),a=state.versions.find(v=>v.id===f.id('R1-A-1'))!;
+    a.qc!.measurements=[
+      {point:'衣长',standard:10.1,actual:10.3,tolerance:0.2},
+      {point:'袖长',standard:10.1,actual:10.4,tolerance:0.3},
+      {point:'肩宽',standard:10.1,actual:10.41,tolerance:0.3},
+    ];
+    const c=developmentVersionComparison(state,state.devs.find(d=>d.id===f.dev().id)!,[a.id]);
+    expect(c.rows.find(r=>r.key==='qcFacts')!.values[0]).toBe('3 个测量点 · 超出公差 1（肩宽）');
+  });
 });

@@ -327,11 +327,29 @@ function parseDec4(
   if (!allowNegative && v < 0) fail(`${label}不能为负数`);
   if (!allowZero && v === 0) fail(`${label}必须大于零`);
   if (Math.abs(v) > max) fail(`${label}超出允许范围`);
-  const scaled = Math.round(v * 10000);
-  if (Math.abs(v * 10000 - scaled) > 1e-5) {
-    fail(`${label}最多支持四位小数`);
+  const raw = String(v);
+  const match = /^([+-]?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(raw);
+  if (!match) fail(`${label}须为有效数字`);
+  const negative = match[1] === '-';
+  const intPart = match[2];
+  const fracPart = match[3] ?? '';
+  const exp = match[4] ? Number(match[4]) : 0;
+  if (!Number.isSafeInteger(exp)) fail(`${label}超出允许范围`);
+  const digits = (intPart + fracPart).replace(/^0+/, '') || '0';
+  if (digits === '0') return BigInt(0);
+  const shift = exp - fracPart.length + 4;
+  let scaled: bigint;
+  if (shift >= 0) {
+    if (shift > 100) fail(`${label}超出允许范围`);
+    scaled = BigInt(digits) * BigInt(10) ** BigInt(shift);
+  } else {
+    const k = -shift;
+    if (k > digits.length || /[^0]/.test(digits.slice(-k))) {
+      fail(`${label}最多支持四位小数`);
+    }
+    scaled = BigInt(digits.slice(0, -k));
   }
-  return BigInt(scaled);
+  return negative ? -scaled : scaled;
 }
 
 function parsePositiveInt(v: unknown, label: string, max = 1_000_000): number {
@@ -487,6 +505,7 @@ export function normalizeFabricCostStandardInput(raw: FabricCostStandardInput): 
   let lightWeightStep: FabricCostLightWeightStep | undefined;
   if (raw.weightRules.lightWeightStep) {
     const s = raw.weightRules.lightWeightStep;
+    if (typeof s !== 'object' || Array.isArray(s)) fail('轻克重步长配置格式无效');
     const stepGsm4 = parseDec4(s.stepGsm, '轻克重步长', { allowNegative: false, allowZero: false });
     const deltaPerStep4 = parseDec4(s.deltaPerStep, '轻克重每档调价', { allowNegative: true, allowZero: true });
     if (deltaPerStep4 > BigInt(0)) fail('轻克重每档调价须小于或等于 0（负数表示减费）');
@@ -507,6 +526,7 @@ export function normalizeFabricCostStandardInput(raw: FabricCostStandardInput): 
   if (Array.isArray(raw.weightRules.lightTiers) && raw.weightRules.lightTiers.length) {
     assertMaxLength(raw.weightRules.lightTiers.length, MAX_WEIGHT_TIERS, '轻克重档位');
     lightTiers = raw.weightRules.lightTiers.map((t, idx) => {
+      if (!t || typeof t !== 'object' || Array.isArray(t)) fail(`轻克重第 ${idx + 1} 档格式无效`);
       const maxGsm4 = parseDec4(t.maxGsm, `轻克重第 ${idx + 1} 档上限`, { allowNegative: false, allowZero: false });
       let minGsm: number | undefined;
       if (t.minGsm !== undefined && t.minGsm !== null) {
@@ -525,6 +545,7 @@ export function normalizeFabricCostStandardInput(raw: FabricCostStandardInput): 
   const rawHeavyTiers = Array.isArray(raw.weightRules.heavyTiers) ? raw.weightRules.heavyTiers : [];
   assertMaxLength(rawHeavyTiers.length, MAX_WEIGHT_TIERS, '重克重档位');
   const heavyTiers: FabricCostHeavyTier[] = rawHeavyTiers.map((t, idx) => {
+    if (!t || typeof t !== 'object' || Array.isArray(t)) fail(`重克重第 ${idx + 1} 档格式无效`);
     const minGsm4 = parseDec4(t.minGsm, `重克重第 ${idx + 1} 档下限`, { allowNegative: false, allowZero: false });
     let maxGsm: number | undefined;
     if (t.maxGsm !== undefined && t.maxGsm !== null) {
@@ -551,6 +572,7 @@ export function normalizeFabricCostStandardInput(raw: FabricCostStandardInput): 
   assertMaxLength(rawSeriesAddons.length, MAX_SERIES_ADDONS, '系列加价项');
   const seenSeriesIds = new Set<string>();
   const seriesAddons: FabricCostSeriesAddon[] = rawSeriesAddons.map((s, idx) => {
+    if (!s || typeof s !== 'object' || Array.isArray(s)) fail(`第 ${idx + 1} 项系列加价格式无效`);
     const id = cleanText(s.id || `series-${idx + 1}`, '系列加价编号', true, 80);
     if (seenSeriesIds.has(id)) fail(`系列加价编号 ${id} 重复`);
     seenSeriesIds.add(id);
@@ -568,6 +590,7 @@ export function normalizeFabricCostStandardInput(raw: FabricCostStandardInput): 
   assertMaxLength(rawSpecialBlendAddons.length, MAX_SPECIAL_BLEND_ADDONS, '特种混纺规则');
   const seenBlendIds = new Set<string>();
   const specialBlendAddons: FabricCostSpecialBlendRule[] = rawSpecialBlendAddons.map((r, idx) => {
+    if (!r || typeof r !== 'object' || Array.isArray(r)) fail(`第 ${idx + 1} 条特种混纺规则格式无效`);
     const id = cleanText(r.id || `blend-${idx + 1}`, '特种混纺规则编号', true, 80);
     if (seenBlendIds.has(id)) fail(`特种混纺规则编号 ${id} 重复`);
     seenBlendIds.add(id);
@@ -577,10 +600,13 @@ export function normalizeFabricCostStandardInput(raw: FabricCostStandardInput): 
     if (primaryFiberKey === secondaryFiberKey) fail(`特种混纺「${name}」主次纤维键不能相同`);
     if (!Array.isArray(r.tiers) || !r.tiers.length) fail(`特种混纺「${name}」至少配置 1 档比例`);
     assertMaxLength(r.tiers.length, MAX_SPECIAL_BLEND_TIERS, `特种混纺「${name}」比例档位`);
-    const tiers = r.tiers.map((t, ti) => ({
-      ratioPercent: fromDec4(parseDec4(t.ratioPercent, `特种混纺「${name}」第 ${ti + 1} 档比例`, { allowNegative: false, allowZero: false, max: 100 })),
-      feeDelta: fromDec4(parseDec4(t.feeDelta, `特种混纺「${name}」第 ${ti + 1} 档加价`, { allowNegative: false, allowZero: true })),
-    })).sort((a, b) => a.ratioPercent - b.ratioPercent);
+    const tiers = r.tiers.map((t, ti) => {
+      if (!t || typeof t !== 'object' || Array.isArray(t)) fail(`特种混纺「${name}」第 ${ti + 1} 档格式无效`);
+      return {
+        ratioPercent: fromDec4(parseDec4(t.ratioPercent, `特种混纺「${name}」第 ${ti + 1} 档比例`, { allowNegative: false, allowZero: false, max: 100 })),
+        feeDelta: fromDec4(parseDec4(t.feeDelta, `特种混纺「${name}」第 ${ti + 1} 档加价`, { allowNegative: false, allowZero: true })),
+      };
+    }).sort((a, b) => a.ratioPercent - b.ratioPercent);
     for (let i = 1; i < tiers.length; i++) {
       if (tiers[i].ratioPercent === tiers[i - 1].ratioPercent) fail(`特种混纺「${name}」比例档位 ${tiers[i].ratioPercent}% 重复`);
     }
@@ -594,6 +620,7 @@ export function normalizeFabricCostStandardInput(raw: FabricCostStandardInput): 
   assertMaxLength(rawFinishAddons.length, MAX_FINISH_ADDONS, '后整理项目');
   const seenFinishIds = new Set<string>();
   const finishAddons: FabricCostFinishAddon[] = rawFinishAddons.map((f, idx) => {
+    if (!f || typeof f !== 'object' || Array.isArray(f)) fail(`第 ${idx + 1} 项后整理格式无效`);
     const id = cleanText(f.id || `finish-${idx + 1}`, '后整理项目编号', true, 80);
     if (seenFinishIds.has(id)) fail(`后整理项目编号 ${id} 重复`);
     seenFinishIds.add(id);
@@ -673,7 +700,7 @@ export function selectActiveFabricCostStandard(
       .filter(s => s.supplierName.toLowerCase().includes(needle))
       .sort((a, b) => b.version - a.version);
     if (!matched.length) fail(`未找到匹配「${selector.supplierName}」的启用核价标准`, 'NOT_FOUND');
-    if (matched.length > 1 && new Set(matched.map(s => s.supplierName)).size > 1) {
+    if (matched.length > 1 && new Set(matched.map(s => s.supplierId || s.supplierName)).size > 1) {
       fail('匹配到多套不同的启用核价标准，请指定准确的 standardId');
     }
     return matched[0];
@@ -743,6 +770,13 @@ export function calculateFabricCost(
     fail('其它特殊加工格式无效');
   }
   assertMaxLength(rawInput.customSpecialAddons?.length ?? 0, MAX_CUSTOM_SPECIAL_ADDONS, '其它特殊加工');
+  if (
+    rawInput.finishAddonBackingPrices !== undefined &&
+    rawInput.finishAddonBackingPrices !== null &&
+    (typeof rawInput.finishAddonBackingPrices !== 'object' || Array.isArray(rawInput.finishAddonBackingPrices))
+  ) {
+    fail('后整理复合材料价配置格式无效');
+  }
 
   const notices: string[] = [];
   const reviewReasons: string[] = [];
@@ -834,7 +868,13 @@ export function calculateFabricCost(
   // 3. 计算原料含税成本（元/米）= (meterWeightGsm / 1000) × Σ(ratio / 100 × pricePerKg × yieldFactor)
   let rawMaterialTotal4 = BigInt(0);
   const rawMaterialLines: FabricCostRawMaterialLine[] = normalizedCompositions.map(comp => {
-    const specialMapVal = orderTier.specialFiberYieldFactors?.[comp.fiberKey];
+    const specialMapVal =
+      orderTier.specialFiberYieldFactors &&
+      typeof orderTier.specialFiberYieldFactors === 'object' &&
+      !Array.isArray(orderTier.specialFiberYieldFactors) &&
+      Object.prototype.hasOwnProperty.call(orderTier.specialFiberYieldFactors, comp.fiberKey)
+        ? orderTier.specialFiberYieldFactors[comp.fiberKey]
+        : undefined;
     let yield4: bigint;
     let yieldSource: 'special_key' | 'special_default' | 'normal';
     if (specialMapVal !== undefined) {
@@ -1103,7 +1143,7 @@ export function calculateFabricCost(
       label = deviationPercent === 0
         ? '基本一致（0.00%）'
         : `基本一致（${deviationPercent > 0 ? '+' : ''}${deviationPercent.toFixed(2)}%）`;
-    } else if (deviationAmount > 0) {
+    } else if (devAmount4 > BigInt(0)) {
       status = 'higher';
       label = `偏高 +${deviationPercent.toFixed(2)}%`;
     } else {
