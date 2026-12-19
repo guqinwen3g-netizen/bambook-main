@@ -1,0 +1,115 @@
+{
+  "viewport": {
+    "width": 1280,
+    "height": 800
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 55,
+        "y": 652,
+        "width": 64,
+        "height": 20
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 393,
+        "y": 333,
+        "width": 86,
+        "height": 42
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 290,
+        "y": 611,
+        "width": 938,
+        "height": 69
+      }
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 958,
+        "y": 531,
+        "width": 260,
+        "height": 40
+      }
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 300,
+        "y": 662,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 300,
+        "y": 662,
+        "width": 174,
+        "height": 40
+      }
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 302,
+        "y": 281,
+        "width": 291,
+        "height": 42
+      },
+      "value": "通过（OK）"
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 314,
+        "y": 441,
+        "width": 572,
+        "height": 81
+      },
+      "value": "本批 1200 件双面羊毛大衣按 AQL II 正常一次抽检 80 件，致命/严重/轻微缺陷均为 0，尺码、车缝、洗水标与装箱唛头全部合格，准予出运。"
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 619,
+        "y": 333,
+        "width": 267,
+        "height": 40
+      },
+      "value": "80"
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 1152,
+        "y": 736,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 792,
+        "y": 479,
+        "width": 86,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "d15a3e6abdd1e28beeb25547ec37c73331611803",
+    "capturedAt": "2026-12-19T08:14:09.459Z"
+  }
+}
