@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import fs from 'node:fs';
+import path from 'node:path';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -198,4 +200,132 @@ it('W66 P2-19: clamps negative Donut values and filters non-finite Sparkline poi
 
   act(() => root.render(<MistRoot><Sparkline points={[Number.NaN, 1, Number.NEGATIVE_INFINITY]} /></MistRoot>));
   expect(host.querySelector('.mist-spark')).toBeNull();
+});
+
+it('W76 P1-5: uses data-selected instead of aria-selected, wraps loading and empty rows with role="cell", and keeps non-finite/null sort values at the bottom', () => {
+  const rows: Array<{ id: string; score: number | null | undefined }> = [
+    { id: 'nan', score: Number.NaN },
+    { id: 'b', score: 20 },
+    { id: 'inf', score: Number.POSITIVE_INFINITY },
+    { id: 'nil', score: null },
+    { id: 'a', score: 10 },
+    { id: 'undef', score: undefined },
+  ];
+  const columns = [
+    { key: 'id', header: '编号', render: (r: typeof rows[number]) => r.id },
+    { key: 'score', header: '分值', render: (r: typeof rows[number]) => String(r.score ?? '—'), sortValue: (r: typeof rows[number]) => r.score },
+  ];
+
+  act(() => root.render(<MistRoot><DataTable ariaLabel="scores" rows={rows} rowKey={r => r.id} selectedKey="b" columns={columns} /></MistRoot>));
+  const dataRows = Array.from(host.querySelectorAll<HTMLElement>('.mist-tr'));
+  expect(dataRows.every(r => r.getAttribute('aria-selected') === null)).toBe(true);
+  expect(host.querySelector('.mist-tr[data-selected="true"]')?.textContent).toContain('b');
+
+  const sortHeader = host.querySelectorAll<HTMLElement>('[role="columnheader"]')[1];
+  const ids = () => Array.from(host.querySelectorAll<HTMLElement>('.mist-tr')).map(r => r.querySelector('[role="cell"]')?.textContent);
+  act(() => sortHeader.click());
+  expect(ids()).toEqual(['a', 'b', 'nan', 'inf', 'nil', 'undef']);
+  act(() => sortHeader.click());
+  expect(ids()).toEqual(['b', 'a', 'nan', 'inf', 'nil', 'undef']);
+
+  // Mobile sort selector & direction button stay in sync outside role="table"
+  const sortGroup = host.querySelector('.mist-table-sort');
+  expect(sortGroup).not.toBeNull();
+  expect(host.querySelector('[role="table"] .mist-table-sort')).toBeNull();
+  const sortSelect = host.querySelector<HTMLSelectElement>('.mist-table-sort-select')!;
+  act(() => { sortSelect.value = ''; sortSelect.dispatchEvent(new Event('change', { bubbles: true })); });
+  expect(ids()[0]).toBe('nan');
+  act(() => { sortSelect.value = 'score'; sortSelect.dispatchEvent(new Event('change', { bubbles: true })); });
+  expect(ids()).toEqual(['a', 'b', 'nan', 'inf', 'nil', 'undef']);
+  const dirBtn = host.querySelector<HTMLButtonElement>('.mist-table-sort-dir')!;
+  act(() => dirBtn.click());
+  expect(ids()).toEqual(['b', 'a', 'nan', 'inf', 'nil', 'undef']);
+
+  // Loading rows have role="cell" children
+  act(() => root.render(<MistRoot><DataTable ariaLabel="scores" loading rows={rows} rowKey={r => r.id} columns={columns} /></MistRoot>));
+  const skelRows = Array.from(host.querySelectorAll('[role="table"] .mist-tr[role="row"]'));
+  expect(skelRows).toHaveLength(4);
+  for (const r of skelRows) expect(r.querySelectorAll('[role="cell"]')).toHaveLength(2);
+
+  // Empty state is wrapped in role="row" > role="cell"
+  act(() => root.render(<MistRoot><DataTable ariaLabel="scores" rows={[]} rowKey={r => r.id} columns={columns} /></MistRoot>));
+  const emptyRow = host.querySelector('[role="table"] .mist-tr-empty[role="row"]');
+  expect(emptyRow?.querySelector('[role="cell"]')?.textContent).toContain('暂无数据');
+});
+
+it('W76 P1-4: stacks >=3 visible columns on <=760px viewport and recomputes fit() when content changes at identical width', () => {
+  const originalMatchMedia = window.matchMedia;
+  const originalRO = globalThis.ResizeObserver;
+  let mobile = true;
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches: query.includes('760px') ? mobile : false,
+    media: query,
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  })) as typeof window.matchMedia;
+  class MockRO {
+    observe() {}
+    disconnect() {}
+    unobserve() {}
+  }
+  (globalThis as any).ResizeObserver = MockRO;
+  const clientWidthDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+  Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 358 });
+  try {
+    const cols = [
+      { key: 'a', header: '编号', render: (r: { id: string; text: string }) => r.id },
+      { key: 'b', header: '内容', render: (r: { id: string; text: string }) => r.text },
+      { key: 'c', header: '状态', render: () => '正常' },
+    ];
+    act(() => root.render(<MistRoot><DataTable ariaLabel="mobile-stack" rows={[{ id: '1', text: '短' }]} rowKey={r => r.id} columns={cols} /></MistRoot>));
+    const table = host.querySelector<HTMLElement>('.mist-table')!;
+    expect(table.dataset.fit).toBe('stack');
+
+    // Switch to desktop and test content-change refit at identical clientWidth
+    mobile = false;
+    act(() => root.render(<MistRoot><DataTable ariaLabel="mobile-stack" rows={[{ id: '1', text: '短内容' }]} rowKey={r => r.id} columns={cols} /></MistRoot>));
+    expect(table.dataset.fit).toBe('full');
+  } finally {
+    window.matchMedia = originalMatchMedia;
+    (globalThis as any).ResizeObserver = originalRO;
+    if (clientWidthDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', clientWidthDesc);
+    else delete (HTMLElement.prototype as any).clientWidth;
+  }
+});
+
+it('W76 P1-14: renders em dash for non-finite Donut legend values', () => {
+  act(() =>
+    root.render(
+      <MistRoot>
+        <Donut
+          centerLabel="完成"
+          slices={[
+            { label: '异常', value: Number.NaN, color: 'var(--mist-bad)' },
+            { label: '无穷', value: Number.POSITIVE_INFINITY, color: 'var(--mist-warn)' },
+            { label: '正常', value: 25, color: 'var(--mist-ok)' },
+          ]}
+        />
+      </MistRoot>,
+    ),
+  );
+  const values = Array.from(host.querySelectorAll('.mist-legend b')).map(b => b.textContent);
+  expect(values).toEqual(['—', '—', '25']);
+});
+
+it('W76 P0-1/P1-4/P1-15: verifies mobile toast-region dodge selectors, mobile grid override removal, and accessible contrast tokens', () => {
+  const patternsCss = fs.readFileSync(path.resolve(__dirname, '../../styles/mist/patterns.css'), 'utf8');
+  const tokensCss = fs.readFileSync(path.resolve(__dirname, '../../styles/mist/tokens.css'), 'utf8');
+
+  expect(patternsCss).toContain('> .mist-toast-region > .mist-toast');
+  expect(patternsCss).not.toMatch(/not\(:has\(> \.mist-dialog, > \.mist-drawer\)\)\s*>\s*\.mist-toast\s*\{/);
+  expect(patternsCss).not.toContain('grid-template-columns: minmax(0, 1fr) auto !important;');
+  expect(patternsCss).toContain('.mist-tr[data-selected="true"]');
+  expect(patternsCss).not.toContain('.mist-tr[aria-selected="true"]');
+  expect(patternsCss).toMatch(/\.mist-xz-time\s*\{[^}]*color:\s*var\(--mist-ink-3\)/);
+  expect(patternsCss).toMatch(/\.mist-ai-cursor-tag\s*\{[^}]*var\(--mist-ai-ink\)/);
+  expect(tokensCss).toContain('--mist-ink-3: rgba(14,26,33,.64);');
 });

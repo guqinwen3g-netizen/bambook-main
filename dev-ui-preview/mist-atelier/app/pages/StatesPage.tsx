@@ -23,7 +23,7 @@ export function StatesPage() {
       <PageHeader eyebrow={uiText("交付 · 规范")} title={uiText("空 / 加载 / 错误")} />
       <section className="mist-grid">
         <Card className="mist-col-6"><CardHeader title={uiText(loading ? '加载中 · 表格' : '加载完成 · 表格')} sub={uiText("点击下方重试，查看从骨架到示例结果的变化")} />
-          <DataTable loading={loading} rows={EXAMPLE_ROWS} rowKey={row => row.id} columns={COLUMNS} /></Card>
+          <DataTable ariaLabel={uiText(loading ? '加载中 · 表格' : '加载完成 · 表格')} loading={loading} rows={EXAMPLE_ROWS} rowKey={row => row.id} columns={COLUMNS} /></Card>
         <Card className="mist-col-6"><CardHeader title={uiText("加载中 · 卡片")} sub={uiText("Skeleton：按真实内容的形状排布")} />
           <div className="mist-card-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <div className="mist-row"><Skeleton width={48} height={56} radius={12} /><div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 8 }}><Skeleton width="60%" height={14} /><Skeleton width="40%" /></div></div>
@@ -31,7 +31,7 @@ export function StatesPage() {
           </div></Card>
         <Card className="mist-col-4"><EmptyState icon={FolderOpen} title={uiText("还没有开发案")} description={uiText("点击进入真实的新建开发案页面。")} action={<Button variant="primary" size="sm" onClick={() => go('development/new')}>{uiText("新建开发案")}</Button>} /></Card>
         <Card className="mist-col-4"><CardBody><SearchField value={query} onChange={setQuery} placeholder={uiText("筛选示例订单")} /></CardBody>
-          {filtered.length ? <DataTable rows={filtered} rowKey={row => row.id} columns={COLUMNS} /> : <EmptyState icon={SearchX} title={uiText("没有符合条件的结果")} description={uiText("清除筛选后显示两条示例结果")} action={<TextLink onClick={() => setQuery('')}>{uiText("清除筛选")}</TextLink>} />}</Card>
+          {filtered.length ? <DataTable ariaLabel={uiText("筛选示例订单")} rows={filtered} rowKey={row => row.id} columns={COLUMNS} /> : <EmptyState icon={SearchX} title={uiText("没有符合条件的结果")} description={uiText("清除筛选后显示两条示例结果")} action={<TextLink onClick={() => setQuery('')}>{uiText("清除筛选")}</TextLink>} />}</Card>
         <Card className="mist-col-4"><EmptyState icon={Lock} title={uiText("没有查看权限")} description={uiText("权限状态示例。这里不会更改账号权限。")} action={<Button size="sm" onClick={() => setPermissionInfo(true)}>{uiText("申请权限")}</Button>} /></Card>
         <div className="mist-col-12 mist-col">
           <Banner tone={phase === 'ready' ? 'ok' : phase === 'loading' ? 'accent' : 'bad'} icon={phase === 'ready' ? undefined : TriangleAlert}

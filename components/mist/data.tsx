@@ -1,4 +1,4 @@
-import { uiText, ui } from '../../services/interfaceLanguage';
+import { uiText, ui, interfaceLocale } from '../../services/interfaceLanguage';
 import React from 'react';
 import type { LucideIcon } from 'lucide-react';
 import { ArrowDown, ArrowUp, ChevronsUpDown } from 'lucide-react';
@@ -16,7 +16,7 @@ export type Column<T> = {
   align?: 'left' | 'right';
   render: (row: T, index: number) => React.ReactNode;
   /** 提供则表头可点击排序 */
-  sortValue?: (row: T) => string | number;
+  sortValue?: (row: T) => string | number | null | undefined;
   /** 窄屏(≤760)或表格自身放不下全部列时优先隐藏该列（次要列） */
   hideOnMobile?: boolean;
 };
@@ -43,9 +43,18 @@ export function rowEventFromControl(event: React.SyntheticEvent<HTMLElement>): b
   const control = target.closest?.(ROW_CONTROLS);
   return !!control && control !== row && row.contains(control);
 }
-function compareSortValues(x: string | number, y: string | number): number {
-  if (typeof x === 'number' && typeof y === 'number') return x > y ? 1 : x < y ? -1 : 0;
-  return String(x).localeCompare(String(y), 'zh-Hans-CN', { numeric: true, sensitivity: 'base' });
+function isMissingSortValue(v: string | number | null | undefined): v is null | undefined | number {
+  return v == null || (typeof v === 'number' && !Number.isFinite(v));
+}
+function compareSortValues(x: string | number | null | undefined, y: string | number | null | undefined, dir: 1 | -1): number {
+  const xMissing = isMissingSortValue(x);
+  const yMissing = isMissingSortValue(y);
+  if (xMissing || yMissing) return xMissing === yMissing ? 0 : xMissing ? 1 : -1;
+  if (typeof x === 'number' && typeof y === 'number') return (x > y ? 1 : x < y ? -1 : 0) * dir;
+  return String(x).localeCompare(String(y), 'zh-Hans-CN', { numeric: true, sensitivity: 'base' }) * dir;
+}
+function isMobileViewport(): boolean {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 760px)').matches;
 }
 /**
  * 通用数据表（div grid 实现，行可整行点击）。
@@ -55,6 +64,8 @@ function compareSortValues(x: string | number, y: string | number): number {
 export function DataTable<T>({ columns, rows, rowKey, selectedKey, onRowClick, onRowDoubleClick, density: explicitDensity, empty, footer, loading, minWidth, ariaLabel }: DataTableProps<T>) {
   const inheritedDensity = React.useContext(MistDensityContext);
   const density = explicitDensity ?? inheritedDensity;
+  const locale = interfaceLocale();
+  const sortSelectId = React.useId();
   const [sort, setSort] = React.useState<{ key: string; dir: 1 | -1 } | null>(null);
   React.useEffect(() => {
     if (sort && !columns.some(c => c.key === sort.key && c.sortValue)) setSort(null);
@@ -64,21 +75,26 @@ export function DataTable<T>({ columns, rows, rowKey, selectedKey, onRowClick, o
   const columnsRef = React.useRef(columns);
   columnsRef.current = columns;
   const tableRef = React.useRef<HTMLDivElement>(null);
+  const fitRef = React.useRef<((force?: boolean) => void) | null>(null);
+  const lastFitContentRef = React.useRef('');
+  const fitDepsKey = `${colFitSignature}|${rows.length}|${loading ? 1 : 0}|${density}|${locale}`;
   // 自适应：按表格自身宽度（而非视口）判断能否放下全部列。放不下 → 先隐藏次要列 → 仍放不下 → 卡片式堆叠。
   // 只改 data-fit 属性，不触发 React 重渲染；minWidth 表格是设计好的表内横向滚动，不参与。
   React.useLayoutEffect(() => {
     const el = tableRef.current;
     if (!el || minWidth) return;
     let lastWidth = -1;
-    const fit = () => {
+    const fit = (force = false) => {
       const width = el.clientWidth;
-      if (width === lastWidth) return;
+      if (!force && width === lastWidth) return;
       lastWidth = width;
       el.dataset.fit = 'full';
+      el.style.removeProperty('--mist-cols-fit');
       markHidden(el, new Set());
-      if (!tableOverflows(el)) return;
-      // 次要列从右往左逐列隐藏，放得下就停：尽量保留信息，而不是一次隐藏全部次要列。
       const currentCols = columnsRef.current;
+      const mobileStackCheck = (visibleCount: number) => width > 0 && isMobileViewport() && visibleCount >= 3;
+      if (!tableOverflows(el) && !mobileStackCheck(currentCols.length)) return;
+      // 次要列从右往左逐列隐藏，放得下就停：尽量保留信息，而不是一次隐藏全部次要列。
       const hideable = currentCols.map((c, i) => c.hideOnMobile ? i : -1).filter(i => i >= 0).reverse();
       const hidden = new Set<number>();
       if (hideable.length) el.dataset.fit = 'compact';
@@ -86,23 +102,66 @@ export function DataTable<T>({ columns, rows, rowKey, selectedKey, onRowClick, o
         hidden.add(index);
         el.style.setProperty('--mist-cols-fit', currentCols.filter((_, i) => !hidden.has(i)).map(c => fitTrack(c.width)).join(' '));
         markHidden(el, hidden);
-        if (!tableOverflows(el)) return;
+        if (!tableOverflows(el) && !mobileStackCheck(currentCols.length - hidden.size)) return;
       }
       el.dataset.fit = 'stack';
     };
-    fit();
-    if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => fit());
+    fitRef.current = fit;
+    lastFitContentRef.current = `${fitDepsKey}|${el.textContent ?? ''}`;
+    fit(true);
+    if (typeof ResizeObserver === 'undefined') return () => { fitRef.current = null; };
+    const ro = new ResizeObserver(() => fit(false));
     ro.observe(el);
-    return () => ro.disconnect();
-  }, [minWidth, colFitSignature, rows.length, loading, density]);
+    return () => { fitRef.current = null; ro.disconnect(); };
+  }, [minWidth]);
+  React.useLayoutEffect(() => {
+    const el = tableRef.current;
+    if (!el || minWidth) return;
+    const key = `${fitDepsKey}|${el.textContent ?? ''}`;
+    if (key === lastFitContentRef.current) return;
+    lastFitContentRef.current = key;
+    fitRef.current?.(true);
+  });
   const sorted = React.useMemo(() => {
     if (!sort) return rows;
     const col = columns.find(c => c.key === sort.key);
     if (!col?.sortValue) return rows;
-    return [...rows].sort((a, b) => compareSortValues(col.sortValue!(a), col.sortValue!(b)) * sort.dir);
+    return [...rows].sort((a, b) => compareSortValues(col.sortValue!(a), col.sortValue!(b), sort.dir));
   }, [rows, sort, columns]);
+  const sortableColumns = columns.filter(c => !!c.sortValue);
+  const activeSortCol = sort ? sortableColumns.find(c => c.key === sort.key) : undefined;
+  const activeSortLabel = activeSortCol ? (typeof activeSortCol.header === 'string' ? uiText(activeSortCol.header) : activeSortCol.key) : '';
   const style = { ['--mist-cols' as string]: cols } as React.CSSProperties;
+  const sortBar = !minWidth && sortableColumns.length > 0 ? (
+    <div className="mist-table-sort" role="group" aria-label={uiText('排序')}>
+      <label htmlFor={sortSelectId} className="mist-table-sort-label">{uiText('排序')}</label>
+      <select
+        id={sortSelectId}
+        className="mist-table-sort-select"
+        value={sort?.key ?? ''}
+        onChange={e => {
+          const key = e.target.value;
+          setSort(key ? { key, dir: 1 } : null);
+        }}
+      >
+        <option value="">—</option>
+        {sortableColumns.map(c => (
+          <option key={c.key} value={c.key}>{typeof c.header === 'string' ? uiText(c.header) : c.key}</option>
+        ))}
+      </select>
+      {sort && (
+        <button
+          type="button"
+          className="mist-table-sort-dir"
+          aria-label={`${uiText('排序')}: ${activeSortLabel} ${sort.dir === 1 ? '↑' : '↓'}`}
+          aria-pressed={sort.dir === -1}
+          onClick={() => setSort(s => s ? { key: s.key, dir: s.dir === 1 ? -1 : 1 } : null)}
+        >
+          <Icon icon={sort.dir === 1 ? ArrowUp : ArrowDown} size="xs" />
+        </button>
+      )}
+    </div>
+  ) : null;
   const body = (
     <div ref={tableRef} className="mist-table" role="table" aria-label={uiText(ariaLabel)} aria-busy={loading || undefined} style={style}>
       <div className="mist-thead" role="row">
@@ -114,12 +173,14 @@ export function DataTable<T>({ columns, rows, rowKey, selectedKey, onRowClick, o
           : <span key={c.key} role="columnheader" className={c.align === 'right' ? 'mist-cell-r' : undefined} data-hide-sm={c.hideOnMobile || undefined} data-col={ci}>{uiText(c.header)}</span>)}
       </div>
       {loading ? Array.from({ length: 4 }, (_, i) => (
-        <div key={i} className="mist-tr" role="row">{columns.map((c, ci) => <span key={c.key} data-hide-sm={c.hideOnMobile || undefined} data-col={ci}><span className="mist-skel" style={{ width: '70%' }} /></span>)}</div>
-      )) : sorted.length === 0 ? (empty ?? <EmptyState title={uiText("暂无数据")} compact />) : sorted.map((r, i) => {
+        <div key={i} className="mist-tr" role="row">{columns.map((c, ci) => <span key={c.key} role="cell" data-hide-sm={c.hideOnMobile || undefined} data-col={ci}><span className="mist-skel" style={{ width: '70%' }} /></span>)}</div>
+      )) : sorted.length === 0 ? (
+        <div className="mist-tr mist-tr-empty" role="row"><div role="cell">{empty ?? <EmptyState title={uiText("暂无数据")} compact />}</div></div>
+      ) : sorted.map((r, i) => {
         const k = rowKey(r);
         return (
           <div key={k} className="mist-tr" role="row" data-density={density === 'default' ? undefined : density}
-            data-clickable={onRowClick ? true : undefined} aria-selected={selectedKey != null ? k === selectedKey : undefined}
+            data-clickable={onRowClick ? true : undefined} data-selected={selectedKey != null && k === selectedKey ? 'true' : undefined}
             tabIndex={onRowClick ? 0 : undefined}
             onClick={onRowClick ? e => { if (!rowEventFromControl(e)) onRowClick(r); } : undefined}
             onDoubleClick={onRowDoubleClick ? e => { if (!rowEventFromControl(e)) onRowDoubleClick(r); } : undefined}
@@ -137,7 +198,7 @@ export function DataTable<T>({ columns, rows, rowKey, selectedKey, onRowClick, o
       {footer && <div className="mist-tfoot">{footer}</div>}
     </div>
   );
-  return minWidth ? <div className="mist-table-scroll" data-mist-scroll="x" style={{ ['--mist-table-min' as string]: `${minWidth}px` }}>{body}</div> : body;
+  return minWidth ? <div className="mist-table-scroll" data-mist-scroll="x" style={{ ['--mist-table-min' as string]: `${minWidth}px` }}>{body}</div> : <>{sortBar}{body}</>;
 }
 
 /** 列宽 → grid 轨道。fr 列允许收缩但保留可读的最小宽度（放不下时由 DataTable 降级为隐藏次要列/堆叠，而不是撑宽页面）。 */
@@ -228,7 +289,7 @@ export function Donut({ slices, centerLabel, caption }: { slices: DonutSlice[]; 
         {centerLabel && <text x="21" y="28" textAnchor="middle" fontSize="2.8" fill="var(--mist-ink-3)">{centerLabel}</text>}
       </svg>
       <div className="mist-legend">
-        {slices.map((s, i) => <div key={i}><i style={{ background: s.color === 'transparent' ? 'var(--mist-fill-2)' : s.color }} />{uiText(s.label)}<b>{s.display ?? s.value.toLocaleString()}</b></div>)}
+        {slices.map((s, i) => <div key={i}><i style={{ background: s.color === 'transparent' ? 'var(--mist-fill-2)' : s.color }} />{uiText(s.label)}<b>{s.display ?? (Number.isFinite(s.value) ? s.value.toLocaleString() : '—')}</b></div>)}
         {caption && <div className="mist-muted" style={{ fontSize: 12 }}>{uiText(caption)}</div>}
       </div>
     </div>

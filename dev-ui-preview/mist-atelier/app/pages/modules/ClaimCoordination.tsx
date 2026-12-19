@@ -145,7 +145,7 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
           { label: '工厂同意承担', value: ledger.hasRecovery ? money(ledger.recoveryAgreed, ledger.currency) + (ledger.recoverySettled ? ' · 已落实 ' + money(ledger.recoverySettled, ledger.currency) : '') : '尚未提出' },
           { label: '公司自担', value: money(ledger.companyLoss, ledger.currency) },
         ]} />}
-        {recoveries.length > 0 && <DataTable rows={recoveries} rowKey={r => r.id} columns={[
+        {recoveries.length > 0 && <DataTable ariaLabel={uiText("工厂追偿")} rows={recoveries} rowKey={r => r.id} columns={[
           { key: 'supplier', header: '工厂', render: r => r.supplierName },
           { key: 'requested', header: '提出', align: 'right', render: r => money(r.requested, r.currency) },
           { key: 'agreed', header: '工厂同意', align: 'right', render: r => r.agreed === undefined ? '—' : money(r.agreed, r.currency) + (r.method ? ' · ' + CLAIM_METHOD_LABEL[r.method] : '') },
