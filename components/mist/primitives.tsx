@@ -62,10 +62,22 @@ function DisabledTip({ tip, tipId, block, children }: { tip: string; tipId: stri
   React.useEffect(() => {
     if (!pos) return;
     const outside = (e: PointerEvent) => { if (!wrapRef.current?.contains(e.target as Node)) hide(); };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      hide();
+    };
     window.addEventListener('scroll', hide, true);
     window.addEventListener('resize', hide);
     document.addEventListener('pointerdown', outside);
-    return () => { window.removeEventListener('scroll', hide, true); window.removeEventListener('resize', hide); document.removeEventListener('pointerdown', outside); };
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('scroll', hide, true);
+      window.removeEventListener('resize', hide);
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
   }, [!!pos]);
   return (
     <span
@@ -197,7 +209,13 @@ export function Tabs<V extends string>({ options, value, onChange }: { options: 
       const el = activeRef.current;
       const list = el?.parentElement;
       if (!el || !list || list.scrollWidth <= list.clientWidth) return;
-      el.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+      const item = el.getBoundingClientRect();
+      const box = list.getBoundingClientRect();
+      let nextScrollLeft = list.scrollLeft;
+      if (item.left < box.left) nextScrollLeft += item.left - box.left;
+      else if (item.right > box.right) nextScrollLeft += item.right - box.right;
+      else return;
+      list.scrollLeft = Math.max(0, Math.min(list.scrollWidth - list.clientWidth, nextScrollLeft));
     };
     reveal();
     window.addEventListener('resize', reveal);
@@ -345,13 +363,20 @@ export function Skeleton({ width = '100%', height = 12, radius }: { width?: numb
  * - notice：动手前必须看清的阻断或风险，白底、左侧细色条，保留在原位。
  */
 export type BannerVariant = 'inline' | 'status' | 'notice';
-export function Banner({ tone = 'accent', icon, title, children, actions, variant: requested }: { tone?: Tone; icon?: LucideIcon; title: React.ReactNode; children?: React.ReactNode; actions?: React.ReactNode; variant?: BannerVariant }) {
+export function Banner({ tone = 'accent', icon, title, children, actions, variant: requested, live }: { tone?: Tone; icon?: LucideIcon; title: React.ReactNode; children?: React.ReactNode; actions?: React.ReactNode; variant?: BannerVariant; live?: boolean }) {
   // Unmarked banners read as notices; AI suggestions keep their own surface; 'inline' stays for the shell's floating card.
   const variant = requested ?? (tone === 'ai' ? 'inline' : 'notice');
-  if (variant === 'status') return <div className="mist-status-line" data-tone={toneAttr(tone)} role="status"><span className="mist-status-dot" aria-hidden="true" /><b>{uiText(title)}</b>{children && <span className="mist-status-text">{uiText(children)}</span>}{actions && <span className="mist-status-act">{actions}</span>}</div>;
+  const role = live === true
+    ? (tone === 'bad' ? 'alert' : 'status')
+    : live === false
+      ? 'note'
+      : tone === 'bad'
+        ? 'alert'
+        : 'note';
+  if (variant === 'status') return <div className="mist-status-line" data-tone={toneAttr(tone)} role={role}><span className="mist-status-dot" aria-hidden="true" /><b>{uiText(title)}</b>{children && <span className="mist-status-text">{uiText(children)}</span>}{actions && <span className="mist-status-act">{actions}</span>}</div>;
   // Notices always lead with an icon so every blocker reads the same: a warning triangle for warn/bad, info otherwise.
   const lead = icon ?? (variant === 'notice' ? (tone === 'warn' || tone === 'bad' ? AlertTriangle : Info) : undefined);
-  return <div className="mist-banner" data-variant={variant === 'notice' ? 'notice' : undefined} data-tone={toneAttr(tone)} role={tone === 'bad' ? 'alert' : 'status'}>{lead && <Icon icon={lead} />}<div><b>{uiText(title)}</b>{children && <p>{uiText(children)}</p>}</div>{actions && <div className="mist-banner-act">{actions}</div>}</div>;
+  return <div className="mist-banner" data-variant={variant === 'notice' ? 'notice' : undefined} data-tone={toneAttr(tone)} role={role}>{lead && <Icon icon={lead} />}<div><b>{uiText(title)}</b>{children && <p>{uiText(children)}</p>}</div>{actions && <div className="mist-banner-act">{actions}</div>}</div>;
 }
 
 /* ───────────── Pagination ───────────── */

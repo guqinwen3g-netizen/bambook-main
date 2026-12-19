@@ -30,21 +30,58 @@ export const AutocompleteInput = React.forwardRef<HTMLInputElement, Props>(funct
     if (typeof MutationObserver === 'undefined') return;
     const target = document.getElementById(list);
     let observer: MutationObserver | null = null;
-    if (target) {
+    let rafId: number | null = null;
+    let timerId: number | null = null;
+    let checks = 0;
+    let disposed = false;
+    const MAX_BODY_CHECKS = 30;
+    const cancelScheduled = () => {
+      if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafId);
+      }
+      rafId = null;
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+        timerId = null;
+      }
+    };
+    const observeDatalist = (node: HTMLElement) => {
+      observer?.disconnect();
       observer = new MutationObserver(() => setDatalistVersion(v => v + 1));
-      observer.observe(target, { childList: true, subtree: true, attributes: true, characterData: true });
+      observer.observe(node, { childList: true, subtree: true, attributes: true, characterData: true });
+    };
+    if (target) {
+      observeDatalist(target);
     } else if (open && document.body) {
-      observer = new MutationObserver(() => {
+      const checkForDatalist = () => {
+        rafId = null;
+        timerId = null;
+        if (disposed) return;
+        checks += 1;
         const mounted = document.getElementById(list);
-        if (!mounted) return;
-        setDatalistVersion(v => v + 1);
-        observer?.disconnect();
-        observer = new MutationObserver(() => setDatalistVersion(v => v + 1));
-        observer.observe(mounted, { childList: true, subtree: true, attributes: true, characterData: true });
+        if (mounted) {
+          setDatalistVersion(v => v + 1);
+          observeDatalist(mounted);
+          return;
+        }
+        if (checks >= MAX_BODY_CHECKS) {
+          observer?.disconnect();
+          observer = null;
+        }
+      };
+      observer = new MutationObserver(() => {
+        if (disposed || rafId !== null || timerId !== null) return;
+        if (typeof requestAnimationFrame === 'function') rafId = requestAnimationFrame(checkForDatalist);
+        else timerId = window.setTimeout(checkForDatalist, 16);
       });
       observer.observe(document.body, { childList: true, subtree: true });
     }
-    return () => observer?.disconnect();
+    return () => {
+      disposed = true;
+      cancelScheduled();
+      observer?.disconnect();
+      observer = null;
+    };
   }, [list, open]);
   void datalistVersion;
   const allOptions = readDatalistOptions();

@@ -16,24 +16,54 @@ function monthFor(value: string) {
 function inRange(day: string, min?: string | number, max?: string | number) { return (!min || day >= String(min).slice(0, 10)) && (!max || day <= String(max).slice(0, 10)); }
 function monthInRange(value: string, min?: string | number, max?: string | number) { return (!min || value >= String(min).slice(0, 7)) && (!max || value <= String(max).slice(0, 7)); }
 function validTime(value: string) { const match = /^(\d{2}):(\d{2})$/.exec(value); return !!match && Number(match[1]) < 24 && Number(match[2]) < 60; }
+function normalizeTime(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const colon = /^(\d{1,2}):(\d{2})$/.exec(trimmed);
+  if (colon) {
+    const h = Number(colon[1]), m = Number(colon[2]);
+    if (h < 24 && m < 60) return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+    return trimmed;
+  }
+  const digits = trimmed.replace(/\D/g, '');
+  if (digits.length === 3) {
+    const h = Number(digits[0]), m = Number(digits.slice(1));
+    if (h < 24 && m < 60) return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+  } else if (digits.length === 4) {
+    const h = Number(digits.slice(0, 2)), m = Number(digits.slice(2));
+    if (h < 24 && m < 60) return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+  }
+  return trimmed;
+}
 
 /** A themed calendar while the real input remains responsible for form validation. */
-export const DateInput = React.forwardRef<HTMLInputElement, Props>(function DateInput({ type = 'date', icon, suffix, className, disabled, readOnly, onPointerDown, onClick, onKeyDown, ...rest }, forwardedRef) {
+export const DateInput = React.forwardRef<HTMLInputElement, Props>(function DateInput({ type = 'date', icon, suffix, className, disabled, readOnly, onPointerDown, onPointerMove, onPointerCancel, onClick, onChange, onKeyDown, ...rest }, forwardedRef) {
   const input = React.useRef<HTMLInputElement>(null), picker = React.useRef<HTMLDivElement>(null), portal = useMistPortalTarget();
   const id = React.useId(), pickerId = `${id}-calendar`, triggerId = rest.id ?? `${id}-input`;
   const [open, setOpen] = React.useState(false), [month, setMonth] = React.useState(() => monthFor(''));
   const [selected, setSelected] = React.useState(''), [active, setActive] = React.useState(''), [time, setTime] = React.useState('');
+  const [internalValue, setInternalValue] = React.useState(() => String(rest.value ?? rest.defaultValue ?? ''));
   const [position, setPosition] = React.useState<React.CSSProperties>({ left: 0, top: 0 });
+  const wasOpenRef = React.useRef(false);
+  const pendingFocusRef = React.useRef<string | null>(null);
+  const activeRef = React.useRef(active);
+  activeRef.current = active;
+  const pointerStartRef = React.useRef<{ x: number; y: number; pointerType: string; moved: boolean } | null>(null);
+  const displayValue = rest.value !== undefined ? String(rest.value) : internalValue;
   const setInput = React.useCallback((node: HTMLInputElement | null) => { input.current = node; if (typeof forwardedRef === 'function') forwardedRef(node); else if (forwardedRef) forwardedRef.current = node; }, [forwardedRef]);
   const close = (restore = true) => { setOpen(false); if (restore) input.current?.focus(); };
   const show = () => {
     if (disabled || readOnly) return;
-    const current = input.current?.value ?? '', today = isoDay(new Date()), precision = type === 'month' ? 7 : 10, reference = today.slice(0, precision);
+    const current = rest.value !== undefined ? String(rest.value) : (input.current?.value ?? internalValue);
+    setInternalValue(current);
+    const today = isoDay(new Date()), precision = type === 'month' ? 7 : 10, reference = today.slice(0, precision);
     const initial = type === 'time' ? '' : current || (rest.min && reference < String(rest.min).slice(0, precision) ? String(rest.min) : rest.max && reference > String(rest.max).slice(0, precision) ? String(rest.max) : '');
     setMonth(monthFor(initial)); setSelected(current.slice(0, precision)); setActive((initial || today).slice(0, precision)); setTime(type === 'time' ? current.slice(0, 5) : current.match(/T(\d{2}:\d{2})/)?.[1] ?? ''); setOpen(true);
   };
   const setNativeValue = (value: string) => {
-    const node = input.current; if (!node || node.value === value) return;
+    const node = input.current; if (!node) return;
+    setInternalValue(value);
+    if (node.value === value) return;
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(node, value);
     node.dispatchEvent(new Event('input', { bubbles: true })); node.dispatchEvent(new Event('change', { bubbles: true }));
   };
@@ -47,10 +77,29 @@ export const DateInput = React.forwardRef<HTMLInputElement, Props>(function Date
       setPosition({ left: Math.max(8, Math.min(anchor.left, window.innerWidth - width - 8)), top: below + height <= window.innerHeight - 8 ? below : Math.max(8, anchor.top - height - 6), width, minWidth: 0, maxHeight: 'calc(100vh - 16px)', overflowY: 'auto' });
     };
     place(); window.addEventListener('resize', place); window.addEventListener('scroll', place, true);
-    const chosen = Array.from(picker.current?.querySelectorAll<HTMLButtonElement>('[data-date]:not(:disabled), [data-month]:not(:disabled)') ?? []).find(item => (item.dataset.date || item.dataset.month) === active);
-    (chosen ?? picker.current?.querySelector<HTMLButtonElement>('[data-date]:not(:disabled), [data-month]:not(:disabled)') ?? picker.current?.querySelector<HTMLInputElement>('[data-time-entry]') ?? picker.current)?.focus();
     return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); };
-  }, [open, portal, month, active]);
+  }, [open, portal, month]);
+  React.useLayoutEffect(() => {
+    if (!open) {
+      wasOpenRef.current = false;
+      pendingFocusRef.current = null;
+      return;
+    }
+    const focusTarget = (targetValue: string | null) => {
+      const buttons = Array.from(picker.current?.querySelectorAll<HTMLButtonElement>('[data-date]:not(:disabled), [data-month]:not(:disabled)') ?? []);
+      const chosen = targetValue ? buttons.find(item => (item.dataset.date || item.dataset.month) === targetValue) : undefined;
+      (chosen ?? buttons[0] ?? picker.current?.querySelector<HTMLInputElement>('[data-time-entry]') ?? picker.current)?.focus();
+    };
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      pendingFocusRef.current = null;
+      focusTarget(activeRef.current);
+    } else if (pendingFocusRef.current) {
+      const targetValue = pendingFocusRef.current;
+      pendingFocusRef.current = null;
+      focusTarget(targetValue);
+    }
+  }, [open, portal, month]);
   React.useEffect(() => {
     if (!open) return;
     const outside = (event: PointerEvent) => { if (!input.current?.closest('.mist-input')?.contains(event.target as Node) && !picker.current?.contains(event.target as Node)) close(false); };
@@ -61,8 +110,10 @@ export const DateInput = React.forwardRef<HTMLInputElement, Props>(function Date
   const days = Array.from({ length: count }, (_, index) => isoDay(new Date(month.getFullYear(), month.getMonth(), index + 1)));
   const monthLabel = new Intl.DateTimeFormat(interfaceLocale(), type === 'month' ? { year: 'numeric' } : { year: 'numeric', month: 'long' }).format(first);
   const weekdays = interfaceLocale() === 'en-US' ? ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] : ['一', '二', '三', '四', '五', '六', '日'];
-  const candidate = validTime(time) ? type === 'time' ? time : selected ? `${selected}T${time}` : '' : '';
+  const normalizedTime = normalizeTime(time);
+  const candidate = validTime(normalizedTime) ? type === 'time' ? normalizedTime : selected ? `${selected}T${normalizedTime}` : '' : '';
   const validCandidate = !!candidate && (!rest.min || candidate >= String(rest.min)) && (!rest.max || candidate <= String(rest.max));
+  const hasValue = !!displayValue;
   const activeInMonth = days.includes(active) && inRange(active, rest.min, rest.max) ? active : days.find(day => inRange(day, rest.min, rest.max));
   const months = Array.from({ length: 12 }, (_, index) => `${String(month.getFullYear()).padStart(4, '0')}-${String(index + 1).padStart(2, '0')}`);
   const activeMonth = months.includes(active) && monthInRange(active, rest.min, rest.max) ? active : months.find(value => monthInRange(value, rest.min, rest.max));
@@ -77,7 +128,7 @@ export const DateInput = React.forwardRef<HTMLInputElement, Props>(function Date
       event.preventDefault(); const [year, monthNumber, date] = day.split('-').map(Number), next = new Date(year, monthNumber - 1, date + offsets[event.key]), nextDay = isoDay(next);
       if (!inRange(nextDay, rest.min, rest.max)) return;
       setActive(nextDay);
-      if (next.getMonth() !== month.getMonth() || next.getFullYear() !== month.getFullYear()) setMonth(new Date(next.getFullYear(), next.getMonth(), 1));
+      if (next.getMonth() !== month.getMonth() || next.getFullYear() !== month.getFullYear()) { pendingFocusRef.current = nextDay; setMonth(new Date(next.getFullYear(), next.getMonth(), 1)); }
       else Array.from(picker.current?.querySelectorAll<HTMLButtonElement>('[data-date]') ?? []).find(item => item.dataset.date === nextDay)?.focus();
       return;
     }
@@ -87,7 +138,7 @@ export const DateInput = React.forwardRef<HTMLInputElement, Props>(function Date
       event.preventDefault(); const [year, number] = monthValue.split('-').map(Number), next = new Date(year, number - 1 + monthOffsets[event.key], 1), value = isoDay(next).slice(0, 7);
       if (!monthInRange(value, rest.min, rest.max)) return;
       setActive(value);
-      if (next.getFullYear() !== month.getFullYear()) setMonth(next);
+      if (next.getFullYear() !== month.getFullYear()) { pendingFocusRef.current = value; setMonth(next); }
       else Array.from(picker.current?.querySelectorAll<HTMLButtonElement>('[data-month]') ?? []).find(item => item.dataset.month === value)?.focus();
       return;
     }
@@ -108,8 +159,37 @@ export const DateInput = React.forwardRef<HTMLInputElement, Props>(function Date
   return <span className={cx('mist-input', className)} data-disabled={disabled || undefined}>
     {icon && <Icon icon={icon} size="sm" />}
     <input {...rest} id={triggerId} type={type} ref={setInput} disabled={disabled} readOnly={readOnly} aria-expanded={open} aria-controls={open ? pickerId : undefined}
-      onPointerDown={event => { onPointerDown?.(event); if (event.defaultPrevented || disabled || readOnly || event.button !== 0) return; event.preventDefault(); input.current?.focus(); if (!open) show(); }}
-      onClick={event => { onClick?.(event); if (!disabled && !readOnly) { event.preventDefault(); if (event.detail === 0 && !open) show(); } }}
+      onChange={event => { setInternalValue(event.target.value); onChange?.(event); }}
+      onPointerDown={event => {
+        onPointerDown?.(event);
+        if (event.defaultPrevented || disabled || readOnly || event.button !== 0) return;
+        pointerStartRef.current = { x: event.clientX, y: event.clientY, pointerType: event.pointerType || 'mouse', moved: false };
+        if (event.pointerType !== 'touch') {
+          event.preventDefault();
+          input.current?.focus();
+        }
+      }}
+      onPointerMove={event => {
+        onPointerMove?.(event);
+        const start = pointerStartRef.current;
+        if (start && !start.moved && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 8) {
+          start.moved = true;
+        }
+      }}
+      onPointerCancel={event => {
+        onPointerCancel?.(event);
+        pointerStartRef.current = null;
+      }}
+      onClick={event => {
+        onClick?.(event);
+        const start = pointerStartRef.current;
+        pointerStartRef.current = null;
+        if (disabled || readOnly) return;
+        if (start?.moved) return;
+        event.preventDefault();
+        if (start?.pointerType === 'touch') input.current?.focus();
+        if (!open) show();
+      }}
       onKeyDown={event => { onKeyDown?.(event); if (!event.defaultPrevented && event.altKey && event.key === 'ArrowDown') { event.preventDefault(); show(); } }} />
     {suffix && <span className="mist-input-suffix">{suffix}</span>}
     <button type="button" className="mist-date-trigger" data-ai-guide-ignore="true" aria-label={uiText(pickerLabel)} disabled={disabled || readOnly} onClick={() => open ? close() : show()}><Icon icon={type === 'time' ? Clock : CalendarDays} size="sm" /></button>
@@ -117,8 +197,33 @@ export const DateInput = React.forwardRef<HTMLInputElement, Props>(function Date
       {type !== 'time' && <div className="mist-date-head"><button type="button" aria-label={uiText(type === 'month' ? '上一年' : '上个月')} onClick={() => setMonth(value => new Date(value.getFullYear() - (type === 'month' ? 1 : 0), value.getMonth() - (type === 'month' ? 0 : 1), 1))}><Icon icon={ChevronLeft} size="sm" /></button><b>{monthLabel}</b><button type="button" aria-label={uiText(type === 'month' ? '下一年' : '下个月')} onClick={() => setMonth(value => new Date(value.getFullYear() + (type === 'month' ? 1 : 0), value.getMonth() + (type === 'month' ? 0 : 1), 1))}><Icon icon={ChevronRight} size="sm" /></button></div>}
       {(type === 'date' || type === 'datetime-local') && <div className="mist-date-grid" role="group" aria-label={uiText('日期')}>{weekdays.map(day => <span key={day} aria-hidden="true">{day}</span>)}{Array.from({ length: firstOffset }, (_, index) => <span key={`empty-${index}`} />)}{days.map(day => <button key={day} type="button" data-date={day} aria-label={day} aria-pressed={day === selected} tabIndex={day === activeInMonth ? 0 : -1} disabled={!inRange(day, rest.min, rest.max)} onFocus={() => setActive(day)} onClick={() => type === 'date' ? apply(day) : setSelected(day)}>{Number(day.slice(-2))}</button>)}</div>}
       {type === 'month' && <div className="mist-date-grid mist-month-grid" role="group" aria-label={uiText('月份')}>{months.map((value, index) => <button key={value} type="button" data-month={value} aria-label={value} aria-pressed={value === selected} tabIndex={value === activeMonth ? 0 : -1} disabled={!monthInRange(value, rest.min, rest.max)} onFocus={() => setActive(value)} onClick={() => apply(value)}>{new Intl.DateTimeFormat(interfaceLocale(), { month: 'short' }).format(new Date(month.getFullYear(), index, 1))}</button>)}</div>}
-      {(type === 'datetime-local' || type === 'time') && <div className="mist-date-time"><span className="mist-input"><input data-time-entry aria-label={uiText('时间')} placeholder="HH:mm" inputMode="numeric" value={time} onChange={event => { const digits = event.target.value.replace(/\D/g, '').slice(0, 4); setTime(digits.length > 2 ? `${digits.slice(0, 2)}:${digits.slice(2)}` : digits); }} /></span><button type="button" className="mist-btn" data-date-apply disabled={!validCandidate} onClick={() => apply(candidate)}>{uiText('确定')}</button></div>}
-      {(canPickToday || !!input.current?.value) && <div className="mist-date-clear">{canPickToday && <button type="button" className="mist-btn mist-date-today" data-variant="quiet" onClick={() => apply(today)}>{uiText('今天')}</button>}{!!input.current?.value && <button type="button" className="mist-btn" data-variant="quiet" onClick={() => apply('')}>{uiText('清除')}</button>}</div>}
+      {(type === 'datetime-local' || type === 'time') && <div className="mist-date-time"><span className="mist-input"><input data-time-entry aria-label={uiText('时间')} placeholder="HH:mm" inputMode="numeric" value={time}
+        onChange={event => {
+          const raw = event.target.value;
+          if (raw.includes(':')) {
+            const [hPart = '', ...restParts] = raw.split(':');
+            const h = hPart.replace(/\D/g, '').slice(0, 2);
+            const m = restParts.join('').replace(/\D/g, '').slice(0, 2);
+            setTime(`${h}:${m}`);
+          } else {
+            const digits = raw.replace(/\D/g, '').slice(0, 4);
+            setTime(digits.length === 4 ? `${digits.slice(0, 2)}:${digits.slice(2)}` : digits);
+          }
+        }}
+        onBlur={() => {
+          const next = normalizeTime(time);
+          if (next !== time) setTime(next);
+        }}
+        onKeyDown={event => {
+          if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.keyCode === 229) return;
+          event.preventDefault();
+          const next = normalizeTime(time);
+          if (next !== time) setTime(next);
+          const nextCandidate = validTime(next) ? (type === 'time' ? next : selected ? `${selected}T${next}` : '') : '';
+          const nextValid = !!nextCandidate && (!rest.min || nextCandidate >= String(rest.min)) && (!rest.max || nextCandidate <= String(rest.max));
+          if (nextValid) apply(nextCandidate);
+        }} /></span><button type="button" className="mist-btn" data-date-apply disabled={!validCandidate} onClick={() => apply(candidate)}>{uiText('确定')}</button></div>}
+      {(canPickToday || hasValue) && <div className="mist-date-clear">{canPickToday && <button type="button" className="mist-btn mist-date-today" data-variant="quiet" onClick={() => apply(today)}>{uiText('今天')}</button>}{hasValue && <button type="button" className="mist-btn" data-variant="quiet" onClick={() => apply('')}>{uiText('清除')}</button>}</div>}
     </div>, portal ?? document.body)}
   </span>;
 });

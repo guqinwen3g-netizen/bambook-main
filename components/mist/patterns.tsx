@@ -160,7 +160,7 @@ export type Measurement = { point: string; standard: number; actual: number; tol
 /** QC 测量事实：标准 / 实测 / 公差条 / 偏差；超半公差提示关注，超出提示偏差。支持零公差和逐行不同公差；不推导总体 QC 结论。 */
 export function MeasurementTable({ rows, unit = 'cm' }: { rows: Measurement[]; unit?: string }) {
   const tol = rows[0]?.tolerance;
-  const sameTolerance = tol !== undefined && rows.every(row => row.tolerance === tol);
+  const sameTolerance = Number.isFinite(tol) && tol >= 0 && rows.every(row => Number.isFinite(row.tolerance) && row.tolerance === tol);
   const tolHeader = sameTolerance
     ? ui`公差 ±${Number.isInteger(tol) ? tol.toFixed(1) : String(tol)}${unit}`
     : unit
@@ -171,20 +171,25 @@ export function MeasurementTable({ rows, unit = 'cm' }: { rows: Measurement[]; u
       <div className="mist-measure-row" data-head><span>{uiText("部位")}</span><span>{uiText("标准")}</span><span>{uiText("实测")}</span><span>{tolHeader}</span><span style={{ textAlign: 'right' }}>{uiText("偏差")}</span></div>
       {!rows.length && <div className="mist-measure-row"><span className="mist-muted" style={{ gridColumn: '1 / -1' }}>{uiText("暂无测量记录")}</span></div>}
       {rows.map((r, index) => {
-        const raw = r.actual - r.standard, epsilon = r.tolerance === 0 ? 0 : Number.EPSILON * Math.max(1, Math.abs(r.standard), Math.abs(r.actual), r.tolerance) * 4;
-        const dv = Math.abs(raw) <= epsilon ? 0 : raw;
-        const tone = Math.abs(dv) > r.tolerance + epsilon ? 'bad' : Math.abs(dv) > r.tolerance * .5 + epsilon ? 'warn' : undefined;
-        const offset = r.tolerance === 0 ? (dv === 0 ? 0 : Math.sign(dv) * 48) : (dv / r.tolerance) * 20;
-        const pos = Math.max(2, Math.min(98, 50 + offset));
-        const toleranceLabel = ui`${r.point} 公差 ±${r.tolerance}${unit}`;
+        const hasStd = Number.isFinite(r.standard);
+        const hasAct = Number.isFinite(r.actual);
+        const hasTol = Number.isFinite(r.tolerance) && r.tolerance >= 0;
+        const canCompare = hasStd && hasAct && hasTol;
+        const raw = canCompare ? r.actual - r.standard : NaN;
+        const epsilon = canCompare ? (r.tolerance === 0 ? 0 : Number.EPSILON * Math.max(1, Math.abs(r.standard), Math.abs(r.actual), r.tolerance) * 4) : 0;
+        const dv = canCompare ? (Math.abs(raw) <= epsilon ? 0 : raw) : NaN;
+        const tone = canCompare ? (Math.abs(dv) > r.tolerance + epsilon ? 'bad' : Math.abs(dv) > r.tolerance * .5 + epsilon ? 'warn' : undefined) : undefined;
+        const offset = canCompare ? (r.tolerance === 0 ? (dv === 0 ? 0 : Math.sign(dv) * 48) : (dv / r.tolerance) * 20) : 0;
+        const pos = canCompare && Number.isFinite(offset) ? Math.max(2, Math.min(98, 50 + offset)) : null;
+        const toleranceLabel = hasTol ? ui`${r.point} 公差 ±${r.tolerance}${unit}` : ui`${r.point} 公差 —`;
         return (
           <div key={`${r.point}-${index}`} className="mist-measure-row">
-            <span>{r.point}</span><span className="mist-muted mist-num">{r.standard.toFixed(1)}</span><span className="mist-num">{r.actual.toFixed(1)}</span>
-            <span className="mist-tol" data-tone={tone} data-centered={dv === 0 || undefined} data-negative={dv < 0 || undefined} title={toleranceLabel} aria-label={toleranceLabel}>
-              <span className="mist-tol-fill" style={{ left: `${Math.min(50, pos)}%`, width: `${Math.abs(pos - 50)}%` }} />
-              <i data-tone={tone} style={{ left: `${pos}%` }} />
+            <span>{r.point}</span><span className="mist-muted mist-num">{hasStd ? r.standard.toFixed(1) : '—'}</span><span className="mist-num">{hasAct ? r.actual.toFixed(1) : '—'}</span>
+            <span className="mist-tol" data-tone={tone} data-centered={pos !== null && dv === 0 || undefined} data-negative={pos !== null && dv < 0 || undefined} title={toleranceLabel} aria-label={toleranceLabel}>
+              {pos !== null && <><span className="mist-tol-fill" style={{ left: `${Math.min(50, pos)}%`, width: `${Math.abs(pos - 50)}%` }} />
+              <i data-tone={tone} style={{ left: `${pos}%` }} /></>}
             </span>
-            <span className={`mist-measure-dv mist-num ${tone ? `mist-tone-${tone}` : ''}`}>{uiText((dv > 0 ? '+' : '') + dv.toFixed(1))}</span>
+            <span className={`mist-measure-dv mist-num ${tone ? `mist-tone-${tone}` : ''}`}>{canCompare && Number.isFinite(dv) ? uiText((dv > 0 ? '+' : '') + dv.toFixed(1)) : '—'}</span>
           </div>
         );
       })}
@@ -224,8 +229,20 @@ export type KanbanColumn<T> = { id: string; title: string; color: string; items:
 /** 看板：支持拖拽改列（onMove）。renderCard 只渲染卡片内部内容。 */
 export function Kanban<T>({ columns, itemKey, renderCard, onMove, canMove, onOpen }: { columns: KanbanColumn<T>[]; itemKey: (t: T) => string; renderCard: (t: T) => React.ReactNode; onMove?: (key: string, toColumn: string) => void; canMove?: (t: T) => boolean; onOpen?: (t: T) => void }) {
   const [drag, setDrag] = React.useState<string | null>(null);
-  const dragRef = React.useRef<string | null>(null);
+  const dragRef = React.useRef<{ key: string; fromColumn: string } | null>(null);
+  const cardRefs = React.useRef<Map<string, HTMLElement>>(new Map());
+  const pendingFocusRef = React.useRef<{ key: string; toColumn: string } | null>(null);
   const [over, setOver] = React.useState<string | null>(null);
+  React.useLayoutEffect(() => {
+    const pending = pendingFocusRef.current;
+    if (!pending) return;
+    const targetCol = columns.find(col => col.id === pending.toColumn);
+    if (targetCol?.items.some(item => itemKey(item) === pending.key)) {
+      const node = cardRefs.current.get(`${pending.toColumn}\0${pending.key}`);
+      pendingFocusRef.current = null;
+      if (node?.isConnected) node.focus();
+    }
+  }, [columns, itemKey]);
   return (
     <div className="mist-kanban" data-mist-scroll="x" style={{ ['--mist-kb-cols' as string]: columns.length }}>
       {columns.map((c, colIndex) => {
@@ -235,24 +252,29 @@ export function Kanban<T>({ columns, itemKey, renderCard, onMove, canMove, onOpe
           <section key={c.id} className="mist-kb-col" data-over={over === c.id || undefined}
             onDragOver={e => { if (onMove) { e.preventDefault(); setOver(c.id); } }}
             onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(null); }}
-            onDrop={() => { const key = dragRef.current; dragRef.current = null; setDrag(null); setOver(null); if (key && onMove) onMove(key, c.id); }}>
+            onDrop={() => { const current = dragRef.current; dragRef.current = null; setDrag(null); setOver(null); if (current && current.fromColumn !== c.id && onMove) onMove(current.key, c.id); }}>
             <div className="mist-kb-h"><i style={{ background: c.color }} />{c.title}<span>{c.items.length}</span></div>
             {c.items.map(t => {
               const k = itemKey(t), movable = !!onMove && (canMove?.(t) ?? true);
               const showMoveControls = movable && columns.length > 1;
-              const onDragStart = (e: React.DragEvent) => { if (!movable) { e.preventDefault(); return; } dragRef.current = k; setDrag(k); };
+              const refKey = `${c.id}\0${k}`;
+              const setCardRef = (el: HTMLElement | null) => {
+                if (el) cardRefs.current.set(refKey, el);
+                else cardRefs.current.delete(refKey);
+              };
+              const onDragStart = (e: React.DragEvent) => { if (!movable) { e.preventDefault(); return; } dragRef.current = { key: k, fromColumn: c.id }; setDrag(k); };
               const onDragEnd = () => { dragRef.current = null; setDrag(null); setOver(null); };
               const onKeyDown = showMoveControls ? (e: React.KeyboardEvent) => {
                 if (e.target !== e.currentTarget || !e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return;
-                if (e.key === 'ArrowLeft' && prevCol) { e.preventDefault(); onMove!(k, prevCol.id); }
-                else if (e.key === 'ArrowRight' && nextCol) { e.preventDefault(); onMove!(k, nextCol.id); }
+                if (e.key === 'ArrowLeft' && prevCol) { e.preventDefault(); pendingFocusRef.current = { key: k, toColumn: prevCol.id }; onMove!(k, prevCol.id); }
+                else if (e.key === 'ArrowRight' && nextCol) { e.preventDefault(); pendingFocusRef.current = { key: k, toColumn: nextCol.id }; onMove!(k, nextCol.id); }
               } : undefined;
               const cardNode = onOpen ? (
-                <button key={showMoveControls ? undefined : k} type="button" className="mist-kb-card" draggable={movable} data-dragging={drag === k || undefined}
+                <button key={showMoveControls ? undefined : k} ref={setCardRef} type="button" className="mist-kb-card" draggable={movable} data-dragging={drag === k || undefined}
                   aria-keyshortcuts={showMoveControls ? 'Shift+ArrowLeft Shift+ArrowRight' : undefined}
                   onDragStart={onDragStart} onDragEnd={onDragEnd} onKeyDown={onKeyDown} onClick={() => onOpen(t)}>{renderCard(t)}</button>
               ) : (
-                <div key={showMoveControls ? undefined : k} className="mist-kb-card" draggable={movable} data-dragging={drag === k || undefined}
+                <div key={showMoveControls ? undefined : k} ref={setCardRef} className="mist-kb-card" draggable={movable} data-dragging={drag === k || undefined}
                   tabIndex={showMoveControls ? 0 : undefined}
                   aria-keyshortcuts={showMoveControls ? 'Shift+ArrowLeft Shift+ArrowRight' : undefined}
                   onDragStart={onDragStart} onDragEnd={onDragEnd} onKeyDown={onKeyDown}>{renderCard(t)}</div>

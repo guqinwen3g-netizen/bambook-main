@@ -5,6 +5,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  AiFloatingTrigger,
   AiGuideOverlay,
   AssistantDrawer,
   Button,
@@ -1303,5 +1304,117 @@ describe('Floating AI Copilot (AssistantDrawer) & Tabs/Segmented guideKey pass-t
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: originalClipboard });
       removeSpy.mockRestore();
     }
+  });
+
+  it('W76 P1-11: does not let static inline role="listbox"/role="menu" block Escape while floating portals still do', () => {
+    const onGuideClose = vi.fn();
+    const onDrawerClose = vi.fn();
+
+    function StaticListboxDemo() {
+      const btnRef = React.useRef<HTMLButtonElement>(null);
+      React.useLayoutEffect(() => {
+        if (btnRef.current) mockRect(btnRef.current, { left: 80, top: 80, width: 120, height: 36 });
+      });
+      return (
+        <MistRoot>
+          <button ref={btnRef} type="button" data-ai-guide="register.company">公司名称</button>
+          <div className="mist-register-results" role="listbox" aria-label="匹配的公司">
+            <button type="button" role="option" aria-selected="false">竹影纺织</button>
+          </div>
+          <AiGuideOverlay
+            steps={[{ target: 'register.company', title: '公司', tip: '选择公司' }]}
+            activeIndex={0}
+            onStepChange={() => {}}
+            onClose={onGuideClose}
+            agentMode
+            agentStatus="running"
+            agentStatusText="演示中"
+          />
+        </MistRoot>
+      );
+    }
+
+    const host1 = render(<StaticListboxDemo />);
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(onGuideClose).toHaveBeenCalledTimes(1);
+    host1.remove();
+    cleanups.pop()?.();
+
+    function DrawerWithInlineAndPortal() {
+      const [showPortal, setShowPortal] = React.useState(true);
+      return (
+        <MistRoot>
+          <div className="mist-register-results" role="listbox" aria-label="匹配的公司">
+            <button type="button" role="option" aria-selected="false">竹影纺织</button>
+          </div>
+          {showPortal && (
+            <div className="mist-menu mist-select-menu" role="listbox" aria-label="下拉">
+              <button type="button" role="option" aria-selected="false">选项</button>
+            </div>
+          )}
+          <button type="button" data-testid="hide-portal" onClick={() => setShowPortal(false)}>关菜单</button>
+          <AssistantDrawer open onClose={onDrawerClose} messages={[]} onSend={() => {}} />
+        </MistRoot>
+      );
+    }
+
+    const host2 = render(<DrawerWithInlineAndPortal />);
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(onDrawerClose).not.toHaveBeenCalled();
+
+    const staticOpt = host2.querySelector<HTMLButtonElement>('.mist-register-results [role="option"]')!;
+    act(() => {
+      host2.querySelector<HTMLButtonElement>('[data-testid="hide-portal"]')!.click();
+    });
+    act(() => {
+      staticOpt.focus();
+      staticOpt.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(onDrawerClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('W76 P1-10: tracks .mist-form-dock height even when the dock mounts after AiFloatingTrigger', async () => {
+    let setShowDock!: React.Dispatch<React.SetStateAction<boolean>>;
+    function LateDockDemo() {
+      const [showDock, _setShowDock] = React.useState(false);
+      setShowDock = _setShowDock;
+      return (
+        <MistRoot>
+          <AiFloatingTrigger onClick={() => {}} />
+          {showDock && (
+            <div
+              className="mist-form-dock"
+              ref={el => {
+                if (el) mockRect(el, { left: 0, top: 800, width: 1200, height: 64 });
+              }}
+            >
+              <button type="button">保存</button>
+            </div>
+          )}
+        </MistRoot>
+      );
+    }
+
+    const host = render(<LateDockDemo />);
+    const rootEl = host.querySelector<HTMLElement>('.mist-root')!;
+    expect(rootEl.style.getPropertyValue('--mist-form-footer-height')).toBe('');
+
+    act(() => { setShowDock(true); });
+    expect(rootEl.querySelector('.mist-form-dock')).not.toBeNull();
+    await act(async () => {
+      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    });
+    expect(rootEl.style.getPropertyValue('--mist-form-footer-height')).toBe('64px');
+
+    act(() => { setShowDock(false); });
+    expect(rootEl.querySelector('.mist-form-dock')).toBeNull();
+    await act(async () => {
+      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    });
+    expect(rootEl.style.getPropertyValue('--mist-form-footer-height')).toBe('');
   });
 });

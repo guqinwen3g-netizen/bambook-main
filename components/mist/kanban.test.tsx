@@ -63,3 +63,35 @@ it('renders non-button cards without onOpen and button cards without nested cont
  act(()=>{second.a.focus();second.a.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',shiftKey:true,bubbles:true,cancelable:true}));});
  expect(onMove).toHaveBeenCalledExactlyOnceWith('a','done');
 });
+
+it('W76 P1-13: skips same-column drops and restores focus to the moved card after Shift+ArrowLeft/Right',()=>{
+ const onMove=vi.fn(),{a}=mount(onMove);
+ const sourceCol=host.querySelectorAll<HTMLElement>('.mist-kb-col')[0];
+ act(()=>{event(a,'dragstart');event(sourceCol,'dragover');event(sourceCol,'drop');});
+ expect(onMove).not.toHaveBeenCalled();
+ expect(a.hasAttribute('data-dragging')).toBe(false);
+ expect(sourceCol.hasAttribute('data-over')).toBe(false);
+
+ act(()=>root?.unmount());host.remove();
+ function StatefulBoard(){
+  const [cols,setCols]=React.useState([{id:'working',title:'制作中',color:'var(--mist-accent)',items:[{id:'a',name:'任务A'}]},{id:'done',title:'待出运',color:'var(--mist-ok)',items:[] as Array<{id:string;name:string}>}]);
+  const move=(key:string,to:string)=>setCols(prev=>{
+   const found=prev.flatMap(c=>c.items).find(item=>item.id===key);
+   if(!found)return prev;
+   return prev.map(c=>c.id===to?{...c,items:[...c.items,found]}:{...c,items:c.items.filter(item=>item.id!==key)});
+  });
+  return <Kanban columns={cols} itemKey={item=>item.id} renderCard={item=>item.name} onMove={move} onOpen={()=>{}}/>;
+ }
+ host=document.createElement('div');document.body.append(host);root=createRoot(host);
+ act(()=>root!.render(<StatefulBoard/>));
+ const cardInFirst=host.querySelectorAll<HTMLElement>('.mist-kb-col')[0].querySelector<HTMLButtonElement>('.mist-kb-card')!;
+ act(()=>{cardInFirst.focus();cardInFirst.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',shiftKey:true,bubbles:true,cancelable:true}));});
+ const cardInSecond=host.querySelectorAll<HTMLElement>('.mist-kb-col')[1].querySelector<HTMLButtonElement>('.mist-kb-card')!;
+ expect(cardInSecond.textContent).toBe('任务A');
+ expect(document.activeElement).toBe(cardInSecond);
+
+ act(()=>{cardInSecond.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',shiftKey:true,bubbles:true,cancelable:true}));});
+ const cardBackInFirst=host.querySelectorAll<HTMLElement>('.mist-kb-col')[0].querySelector<HTMLButtonElement>('.mist-kb-card')!;
+ expect(cardBackInFirst.textContent).toBe('任务A');
+ expect(document.activeElement).toBe(cardBackInFirst);
+});

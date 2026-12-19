@@ -62,3 +62,16 @@ it('does not round an entered tolerance to a different value', () => {
   expect(host.querySelector('[data-head]')?.textContent).toContain('公差 ±0.05cm');
   expect(host.querySelector('.mist-tol i')?.getAttribute('data-tone')).not.toBe('bad');
 });
+
+it('W76 P1-14: renders dash and omits invalid marker positioning for non-finite or negative-tolerance values', () => {
+  render([
+    { point: '缺标准', standard: Number.NaN, actual: 10, tolerance: 1 },
+    { point: '缺实测', standard: 10, actual: Number.POSITIVE_INFINITY, tolerance: 1 },
+    { point: '负公差', standard: 10, actual: 10.5, tolerance: -1 },
+  ]);
+  expect(host.innerHTML).not.toMatch(/NaN|Infinity/);
+  expect(host.querySelectorAll('.mist-tol i')).toHaveLength(0);
+  expect(host.querySelectorAll('.mist-tol-fill')).toHaveLength(0);
+  expect([...host.querySelectorAll('.mist-measure-dv')].map(el => el.textContent)).toEqual(['—', '—', '—']);
+  expect(host.querySelector('[data-head]')?.textContent).not.toContain('±-1');
+});

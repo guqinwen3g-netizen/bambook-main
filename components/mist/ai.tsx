@@ -173,32 +173,74 @@ function useFormDockHeight(enabled = true): number {
   React.useLayoutEffect(() => {
     if (!enabled || typeof document === 'undefined') return;
     const scope: ParentNode = portalTarget ?? document;
-    const dock = scope.querySelector<HTMLElement>('.mist-form-dock');
+    const observeRoot = portalTarget ?? document.body;
     const syncRootVar = (px: number) => {
       if (!portalTarget) return;
       if (px > 0) portalTarget.style.setProperty('--mist-form-footer-height', `${px}px`);
       else portalTarget.style.removeProperty('--mist-form-footer-height');
     };
-    if (!dock) {
-      setHeight(0);
-      syncRootVar(0);
-      return;
-    }
+    let currentDock: HTMLElement | null = null;
+    let disposed = false;
+    let rafId: number | null = null;
+    let timerId: number | null = null;
     const measure = () => {
-      const next = dock.childElementCount > 0 ? Math.ceil(dock.getBoundingClientRect().height) : 0;
+      if (disposed) return;
+      if (!currentDock || !currentDock.isConnected) {
+        syncRootVar(0);
+        setHeight(prev => (prev === 0 ? prev : 0));
+        return;
+      }
+      const next = currentDock.childElementCount > 0 ? Math.ceil(currentDock.getBoundingClientRect().height) : 0;
       syncRootVar(next);
       setHeight(prev => (prev === next ? prev : next));
     };
-    measure();
     const resizeObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
-    resizeObserver?.observe(dock);
-    const mutationObserver = typeof MutationObserver !== 'undefined' ? new MutationObserver(measure) : null;
-    mutationObserver?.observe(dock, { childList: true });
-    window.addEventListener('resize', measure);
-    return () => {
+    const dockMutationObserver = typeof MutationObserver !== 'undefined' ? new MutationObserver(measure) : null;
+    const attachDock = (nextDock: HTMLElement | null) => {
+      if (nextDock === currentDock) return;
       resizeObserver?.disconnect();
-      mutationObserver?.disconnect();
-      window.removeEventListener('resize', measure);
+      dockMutationObserver?.disconnect();
+      currentDock = nextDock;
+      if (!currentDock) {
+        measure();
+        return;
+      }
+      measure();
+      resizeObserver?.observe(currentDock);
+      dockMutationObserver?.observe(currentDock, { childList: true });
+    };
+    const syncDock = () => {
+      rafId = null;
+      timerId = null;
+      if (disposed) return;
+      attachDock(scope.querySelector<HTMLElement>('.mist-form-dock'));
+    };
+    const scheduleSync = () => {
+      if (disposed || rafId !== null || timerId !== null) return;
+      if (typeof requestAnimationFrame === 'function') rafId = requestAnimationFrame(syncDock);
+      else timerId = window.setTimeout(syncDock, 16);
+    };
+    syncDock();
+    const scopeObserver = typeof MutationObserver !== 'undefined' && observeRoot
+      ? new MutationObserver(() => {
+          if (currentDock?.isConnected) return;
+          scheduleSync();
+        })
+      : null;
+    scopeObserver?.observe(observeRoot, { childList: true, subtree: true });
+    const onResize = () => {
+      if (currentDock?.isConnected) measure();
+      else syncDock();
+    };
+    window.addEventListener('resize', onResize);
+    return () => {
+      disposed = true;
+      if (rafId !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
+      if (timerId !== null) window.clearTimeout(timerId);
+      scopeObserver?.disconnect();
+      resizeObserver?.disconnect();
+      dockMutationObserver?.disconnect();
+      window.removeEventListener('resize', onResize);
       syncRootVar(0);
     };
   }, [enabled, portalTarget]);
@@ -486,11 +528,18 @@ export function AssistantDrawer({
       }
       return true;
     };
+    const FLOATING_DROPDOWN_SELECTOR =
+      '.mist-menu, .mist-palette, .mist-date-picker, .mist-autocomplete-menu, .mist-select-menu, .mist-select-pop, .mist-dropdown-menu, .mist-date-pop';
     const hasOpenDropdown = (): boolean => {
-      const overlays = document.querySelectorAll<HTMLElement>(
-        '[role="listbox"], [role="menu"], .mist-select-pop, .mist-dropdown-menu, .mist-date-pop, .mist-date-picker, .mist-autocomplete-menu',
-      );
+      const overlays = document.querySelectorAll<HTMLElement>(FLOATING_DROPDOWN_SELECTOR);
       for (const node of overlays) {
+        if (isNodeVisible(node)) return true;
+      }
+      return false;
+    };
+    const hasVisibleTooltip = (): boolean => {
+      const tips = document.querySelectorAll<HTMLElement>('.mist-tip');
+      for (const node of tips) {
         if (isNodeVisible(node)) return true;
       }
       return false;
@@ -506,12 +555,12 @@ export function AssistantDrawer({
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       const target = event.target instanceof Element ? event.target : null;
       if (target?.closest('.mist-guide-card')) return;
-      if (hasOpenDropdown()) return;
+      if (hasVisibleTooltip() || hasOpenDropdown()) return;
       const panel = panelRef.current;
       const targetInsidePanel = Boolean(panel && target && panel.contains(target));
       if (!targetInsidePanel && hasOpenModal()) return;
       const active = document.activeElement instanceof Element ? document.activeElement : null;
-      const outsideOverlaySelector = '[role="dialog"], [role="menu"], [role="listbox"], .mist-menu, .mist-guide-card';
+      const outsideOverlaySelector = `[role="dialog"], ${FLOATING_DROPDOWN_SELECTOR}, .mist-guide-card`;
       if (target && panel && !panel.contains(target) && target.closest(outsideOverlaySelector)) return;
       if (active && panel && !panel.contains(active) && active.closest(outsideOverlaySelector)) return;
       event.preventDefault();

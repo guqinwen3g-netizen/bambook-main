@@ -244,3 +244,53 @@ it('labels the listbox from the associated label instead of self-referencing inp
   expect(list.getAttribute('aria-labelledby')).not.toBe(input.id);
   expect(list.style.maxHeight).toContain('100dvh');
 });
+
+it('W76 P1-9: coalesces and bounds the document.body MutationObserver when datalist is absent', async () => {
+  const rafQueue: FrameRequestCallback[] = [];
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCancelRaf = globalThis.cancelAnimationFrame;
+  const getByIdSpy = vi.spyOn(document, 'getElementById');
+  globalThis.requestAnimationFrame = vi.fn((cb: FrameRequestCallback) => {
+    rafQueue.push(cb);
+    return rafQueue.length;
+  });
+  globalThis.cancelAnimationFrame = vi.fn();
+  try {
+    const host = render(
+      <MistRoot>
+        <AutocompleteInput aria-label="缺失列表" list="missing-datalist-xyz" />
+      </MistRoot>,
+    );
+    const input = host.querySelector<HTMLInputElement>('input')!;
+    act(() => input.focus());
+    getByIdSpy.mockClear();
+
+    const noise = document.createElement('div');
+    document.body.append(noise);
+    for (let i = 0; i < 10; i++) {
+      noise.append(document.createElement('span'));
+    }
+    await act(async () => { await Promise.resolve(); });
+    // Burst of 10 mutations coalesced into a single scheduled rAF check
+    expect(rafQueue.length).toBe(1);
+    expect(getByIdSpy).not.toHaveBeenCalled();
+
+    // Flush 30 rAF-coalesced checks; observer must disconnect after MAX_BODY_CHECKS
+    for (let i = 0; i < 35; i++) {
+      noise.append(document.createElement('span'));
+      await act(async () => { await Promise.resolve(); });
+      const cb = rafQueue.shift();
+      if (cb) act(() => cb(i * 16));
+    }
+    const callsAfterBound = getByIdSpy.mock.calls.filter(([id]) => id === 'missing-datalist-xyz').length;
+    expect(callsAfterBound).toBe(30);
+
+    noise.append(document.createElement('span'));
+    await act(async () => { await Promise.resolve(); });
+    expect(rafQueue.length).toBe(0);
+    noise.remove();
+  } finally {
+    globalThis.requestAnimationFrame = origRaf;
+    globalThis.cancelAnimationFrame = origCancelRaf;
+  }
+});

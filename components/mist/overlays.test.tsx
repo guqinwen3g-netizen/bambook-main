@@ -551,3 +551,41 @@ it('W66 P2-19: guards empty ActionMenu arrow navigation and avoids duplicate lab
     errorSpy.mockRestore();
   }
 });
+
+it('W76 P1-7: does not re-bind Dropdown resize/scroll listeners when navigating options with arrow keys', () => {
+  const addSpy = vi.spyOn(window, 'addEventListener');
+  const removeSpy = vi.spyOn(window, 'removeEventListener');
+  try {
+    const host = render(
+      <MistRoot>
+        <Dropdown
+          label="状态"
+          value="a"
+          options={[
+            { value: 'a', label: '甲' },
+            { value: 'b', label: '乙' },
+            { value: 'c', label: '丙' },
+          ]}
+          onChange={() => {}}
+        />
+      </MistRoot>,
+    );
+    const trigger = host.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!;
+    click(trigger);
+    const initialAdds = addSpy.mock.calls.filter(([name]) => name === 'resize' || name === 'scroll').length;
+    const initialRemoves = removeSpy.mock.calls.filter(([name]) => name === 'resize' || name === 'scroll').length;
+    expect(initialAdds).toBe(2);
+    expect(initialRemoves).toBe(0);
+
+    key(document.activeElement!, 'ArrowDown');
+    expect(document.activeElement?.textContent).toBe('乙');
+    key(document.activeElement!, 'ArrowDown');
+    expect(document.activeElement?.textContent).toBe('丙');
+
+    expect(addSpy.mock.calls.filter(([name]) => name === 'resize' || name === 'scroll').length).toBe(2);
+    expect(removeSpy.mock.calls.filter(([name]) => name === 'resize' || name === 'scroll').length).toBe(0);
+  } finally {
+    addSpy.mockRestore();
+    removeSpy.mockRestore();
+  }
+});
