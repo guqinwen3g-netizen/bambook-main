@@ -13,7 +13,7 @@ import { Nav } from '../nav';
 const store = vi.hoisted(() => ({ state: null as MistState | null, canWrite:true, loading: false, error: '', workspace: { id: 'w', ownerId: 'test-user', revision: 0, state: null as MistState|null }, run: vi.fn(), refresh: vi.fn(), downloadFile: vi.fn(), uploadFile: vi.fn() }));
 vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => store }));
 vi.mock('../runtime/auth', () => { const useMistSession = () => ({ status:'authenticated', sessionKey:'order-test', user:{id:'test-user',displayName:'负责人'}, hasPermission:(scope:string)=>scope.endsWith(':read')||store.canWrite,canAccessView:()=>true }); return { useMistSession, useOptionalMistSession: useMistSession }; });
-import { OrderListPage, downloadMistCsv } from './OrderListPage';
+import { OrderListPage, downloadMistCsv, formatOrderDueLabel } from './OrderListPage';
 import { GENERATED_EXPORT_EVENT, type GeneratedExportRequest } from '../runtime/exportRequests';
 import { OrderDetailPage } from './OrderDetailPage';
 import { OrderCreatePage } from './OrderCreatePage';
@@ -338,4 +338,39 @@ it('W67-Fix-C: excludes unconfirmed/rejected/voided invoices from overdue, guard
   expect(statValues).toContain('1笔');
   expect(host.textContent).toContain('待确认');
   expect(host.textContent).toContain('12/05');
+});
+
+it('W92-S11: formats due date ranges compactly without wrapping and keeps full ISO range in title', () => {
+  expect(formatOrderDueLabel('2026-12-05')).toBe('12/05');
+  expect(formatOrderDueLabel('2026-10-20 ~ 2026-11-30')).toBe('10/20 ~ 11/30');
+  expect(formatOrderDueLabel('2026-12-15 ~ 2027-01-20')).toBe('26/12/15 ~ 27/01/20');
+  expect(formatOrderDueLabel('待确认')).toBe('待确认');
+
+  const govApproved = { ...createOrderGovernance({ now: '2026-10-13T00:00:00.000Z', actorName: 'Tester', id: () => 't' }), status: 'approved' as const };
+  store.state!.orders = [
+    { ...store.state!.orders[0], id: 'o-single', code: 'SO-SINGLE', due: '2026-12-05', state: '生产中', governance: govApproved },
+    { ...store.state!.orders[0], id: 'o-same-yr', code: 'SO-SAME-YR', due: '2026-10-20', state: '生产中', governance: govApproved },
+    { ...store.state!.orders[0], id: 'o-cross-yr', code: 'SO-CROSS-YR', due: '2026-12-15', state: '生产中', governance: govApproved },
+  ];
+  store.state!.orderLines = [
+    { id: 'l-single', orderId: 'o-single', name: 'A', style: 'S-1', img: 'coat', qty: 10, unit: '件', price: 10, made: 0, qc: 0, due: '2026-12-05' },
+    { id: 'l-sy-1', orderId: 'o-same-yr', name: 'B1', style: 'S-2', img: 'coat', qty: 5, unit: '件', price: 10, made: 0, qc: 0, due: '2026-10-20' },
+    { id: 'l-sy-2', orderId: 'o-same-yr', name: 'B2', style: 'S-3', img: 'coat', qty: 5, unit: '件', price: 10, made: 0, qc: 0, due: '2026-11-30' },
+    { id: 'l-cy-1', orderId: 'o-cross-yr', name: 'C1', style: 'S-4', img: 'coat', qty: 5, unit: '件', price: 10, made: 0, qc: 0, due: '2026-12-15' },
+    { id: 'l-cy-2', orderId: 'o-cross-yr', name: 'C2', style: 'S-5', img: 'coat', qty: 5, unit: '件', price: 10, made: 0, qc: 0, due: '2027-01-20' },
+  ];
+  localStorage.setItem('bambook.device.locale', '"zh-CN"');
+  render(<OrderListPage />, { view: 'orders', section: 'garment' });
+
+  const single = host.querySelector('b[title="2026-12-05"]') as HTMLElement;
+  expect(single?.textContent).toBe('12/05');
+  expect(single?.style.whiteSpace).toBe('nowrap');
+
+  const sameYr = host.querySelector('b[title="2026-10-20 ~ 2026-11-30"]') as HTMLElement;
+  expect(sameYr?.textContent).toBe('10/20 ~ 11/30');
+  expect(sameYr?.style.whiteSpace).toBe('nowrap');
+
+  const crossYr = host.querySelector('b[title="2026-12-15 ~ 2027-01-20"]') as HTMLElement;
+  expect(crossYr?.textContent).toBe('26/12/15 ~ 27/01/20');
+  expect(crossYr?.style.whiteSpace).toBe('nowrap');
 });
