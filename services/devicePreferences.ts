@@ -5,20 +5,60 @@ export type DeviceValues = { theme: 'light' | 'dark' | 'system'; density: 'compa
 const DEFAULTS: DeviceValues = { theme: 'system', density: 'default', reducedMotion: false, locale: 'zh-CN' };
 const PREFIX = 'bambook.device.', EVENT = 'bambook-device-preference';
 const transient: Partial<DeviceValues> = {};
+const cache = new Map<DeviceKey, { raw: string | null; value: DeviceValues[DeviceKey] }>();
 const valid = (key: DeviceKey, value: unknown) => key === 'locale' ? ['system', 'zh-CN', 'en-US'].includes(String(value)) : key === 'theme' ? ['light', 'dark', 'system'].includes(String(value)) : key === 'density' ? ['compact', 'default', 'comfy'].includes(String(value)) : typeof value === 'boolean';
+
+function invalidateFromStorage(event: StorageEvent) {
+  if (event.key === null) {
+    cache.clear();
+    for (const k of Object.keys(DEFAULTS) as DeviceKey[]) delete transient[k];
+    return;
+  }
+  if (event.key.startsWith(PREFIX)) {
+    const key = event.key.slice(PREFIX.length) as DeviceKey;
+    if (key in DEFAULTS) {
+      cache.delete(key);
+      delete transient[key];
+    }
+  }
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('storage', invalidateFromStorage);
+}
 
 export function readDevice<K extends DeviceKey>(key: K): DeviceValues[K] {
   if (transient[key] !== undefined) return transient[key] as DeviceValues[K];
+  let raw: string | null;
   try {
-    const raw = localStorage.getItem(PREFIX + key);
-    if (raw !== null) { const value = JSON.parse(raw); if (valid(key, value)) return value; }
-  } catch { /* 隐私模式或禁用存储：用默认值 */ }
-  return DEFAULTS[key];
+    raw = localStorage.getItem(PREFIX + key);
+  } catch { /* 隐私模式或禁用存储：用默认值 */
+    return DEFAULTS[key];
+  }
+  const cached = cache.get(key);
+  if (cached && cached.raw === raw) return cached.value as DeviceValues[K];
+  let value: DeviceValues[K] = DEFAULTS[key];
+  if (raw !== null) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (valid(key, parsed)) value = parsed;
+    } catch { /* 损坏值：用默认值 */ }
+  }
+  cache.set(key, { raw, value });
+  return value;
 }
 export function writeDevice<K extends DeviceKey>(key: K, value: DeviceValues[K]) {
   if (!valid(key, value)) return;
-  try { localStorage.setItem(PREFIX + key, JSON.stringify(value)); delete transient[key]; } catch { transient[key] = value; }
-  window.dispatchEvent(new CustomEvent(EVENT, { detail: key }));
+  const raw = JSON.stringify(value);
+  try {
+    localStorage.setItem(PREFIX + key, raw);
+    delete transient[key];
+    cache.set(key, { raw, value });
+  } catch {
+    cache.delete(key);
+    transient[key] = value;
+  }
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(EVENT, { detail: key }));
 }
 export function useDevice<K extends DeviceKey>(key: K): DeviceValues[K] {
   const [value, setValue] = React.useState<DeviceValues[K]>(() => readDevice(key));

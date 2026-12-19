@@ -406,3 +406,126 @@ it('W78 S4: recomputes stack mode when fixed-width container crosses 760px and s
     else delete (HTMLElement.prototype as any).clientWidth;
   }
 });
+
+it('W102: toggles data-hidden-cols without stamping cells for <24 cols, supports >=24 fallback, samples overflow reads, and reuses translated headers & sortValue', async () => {
+  const originalRO = globalThis.ResizeObserver;
+  const originalMatchMedia = window.matchMedia;
+  const offsetParentDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetParent');
+  const clientWidthDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+  const scrollWidthDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollWidth');
+  let roCallback: (() => void) | null = null;
+  class MockRO {
+    constructor(cb: () => void) { roCallback = cb; }
+    observe() {}
+    disconnect() {}
+    unobserve() {}
+  }
+  (globalThis as any).ResizeObserver = MockRO;
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  })) as typeof window.matchMedia;
+
+  let width = 800;
+  let overflowWhileColCountAtLeast = 3;
+  let scrollWidthReads = 0;
+  Object.defineProperty(HTMLElement.prototype, 'offsetParent', { configurable: true, get() { return document.body; } });
+  Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get() { return width; } });
+  Object.defineProperty(HTMLElement.prototype, 'scrollWidth', {
+    configurable: true,
+    get() {
+      scrollWidthReads++;
+      const table = this.closest('.mist-table') as HTMLElement | null;
+      const hiddenCount = (table?.getAttribute('data-hidden-cols')?.split(' ').filter(Boolean).length ?? 0)
+        + (this.querySelectorAll('[data-fit-hidden]').length);
+      const totalCols = this.querySelectorAll('[data-col]').length;
+      return totalCols - hiddenCount >= overflowWhileColCountAtLeast ? width + 40 : width;
+    },
+  });
+
+  try {
+    // 1. Compact mode hides secondary cols from right to left via data-hidden-cols (zero cell data-fit-hidden)
+    const rows = Array.from({ length: 80 }, (_, i) => ({ id: `r-${i}`, c1: `A${i}`, c2: `B${i}`, c3: `C${i}` }));
+    const sortValueCalls = vi.fn((r: typeof rows[number]) => r.id);
+    const cols = [
+      { key: 'id', header: '编号', render: (r: typeof rows[number]) => r.id, sortValue: sortValueCalls },
+      { key: 'c1', header: '名称', render: (r: typeof rows[number]) => r.c1 },
+      { key: 'c2', header: '金额', render: (r: typeof rows[number]) => r.c2, hideOnMobile: true },
+      { key: 'c3', header: '状态', render: (r: typeof rows[number]) => r.c3, hideOnMobile: true },
+    ];
+    overflowWhileColCountAtLeast = 4; // Hide only rightmost hideable col (index 3)
+    scrollWidthReads = 0;
+    act(() => root.render(<MistRoot><DataTable ariaLabel="compact-test" rows={rows} rowKey={r => r.id} columns={cols} /></MistRoot>));
+    const table = host.querySelector<HTMLElement>('.mist-table')!;
+    expect(table.dataset.fit).toBe('compact');
+    expect(table.getAttribute('data-hidden-cols')).toBe('3');
+    expect(table.querySelectorAll('[data-fit-hidden]')).toHaveLength(0);
+    // Overflow check sampled rows instead of reading scrollWidth on all 81 rows per step
+    expect(scrollWidthReads).toBeLessThan(81);
+
+    // Expanding fits all columns again and clears data-hidden-cols
+    overflowWhileColCountAtLeast = 99;
+    width = 1200;
+    act(() => { roCallback?.(); });
+    expect(table.dataset.fit).toBe('full');
+    expect(table.getAttribute('data-hidden-cols')).toBeNull();
+
+    // Sort computes sortValue once per row (Schwartzian transform)
+    sortValueCalls.mockClear();
+    const idHeader = table.querySelectorAll<HTMLElement>('[role="columnheader"]')[0];
+    act(() => idHeader.click());
+    expect(sortValueCalls).toHaveBeenCalledTimes(rows.length);
+
+    // 2. Fallback path for column indices >= 24 stamps data-fit-hidden only on those columns
+    const wideCols = Array.from({ length: 26 }, (_, i) => ({
+      key: `k${i}`,
+      header: `列${i}`,
+      render: () => `${i}`,
+      hideOnMobile: i === 25,
+    }));
+    overflowWhileColCountAtLeast = 26;
+    act(() => root.render(<MistRoot><DataTable ariaLabel="wide-test" rows={[{ id: 'w1' }]} rowKey={r => r.id} columns={wideCols} /></MistRoot>));
+    const wideTable = host.querySelector<HTMLElement>('.mist-table')!;
+    expect(wideTable.dataset.fit).toBe('compact');
+    expect(wideTable.getAttribute('data-hidden-cols')).toBeNull();
+    expect(wideTable.querySelectorAll('[data-col="25"][data-fit-hidden]')).toHaveLength(2); // header + 1 row
+
+    // Removing 2 leading columns shifts k25 from index 25 -> 23 (< 24); no stale data-fit-hidden may remain
+    const shrunkCols = wideCols.slice(2);
+    overflowWhileColCountAtLeast = 24;
+    act(() => root.render(<MistRoot><DataTable ariaLabel="wide-test" rows={[{ id: 'w1' }]} rowKey={r => r.id} columns={shrunkCols} /></MistRoot>));
+    expect(wideTable.dataset.fit).toBe('compact');
+    expect(wideTable.getAttribute('data-hidden-cols')).toBe('23');
+    expect(wideTable.querySelectorAll('[data-fit-hidden]')).toHaveLength(0);
+
+    // 3. Reuses uiText(header) instead of calling it once per cell data-label
+    const langMod = await import('../../services/interfaceLanguage');
+    const uiTextSpy = vi.spyOn(langMod, 'uiText');
+    const reuseRows = Array.from({ length: 30 }, (_, i) => ({ id: `x-${i}` }));
+    const reuseCols = [
+      { key: 'id', header: '唯一表头标题', render: (r: typeof reuseRows[number]) => r.id },
+      { key: 'val', header: '第二个表头', render: () => 'v' },
+    ];
+    act(() => root.render(<MistRoot><DataTable ariaLabel="reuse-test" rows={reuseRows} rowKey={r => r.id} columns={reuseCols} /></MistRoot>));
+    const headerCalls = uiTextSpy.mock.calls.filter(call => call[0] === '唯一表头标题').length;
+    expect(headerCalls).toBe(1);
+    const cellLabels = Array.from(host.querySelectorAll('[role="cell"][data-col="0"]')).map(el => el.getAttribute('data-label'));
+    expect(cellLabels.every(label => label === '唯一表头标题')).toBe(true);
+    uiTextSpy.mockRestore();
+  } finally {
+    window.matchMedia = originalMatchMedia;
+    (globalThis as any).ResizeObserver = originalRO;
+    if (offsetParentDesc) Object.defineProperty(HTMLElement.prototype, 'offsetParent', offsetParentDesc);
+    else delete (HTMLElement.prototype as any).offsetParent;
+    if (clientWidthDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', clientWidthDesc);
+    else delete (HTMLElement.prototype as any).clientWidth;
+    if (scrollWidthDesc) Object.defineProperty(HTMLElement.prototype, 'scrollWidth', scrollWidthDesc);
+    else delete (HTMLElement.prototype as any).scrollWidth;
+  }
+});
