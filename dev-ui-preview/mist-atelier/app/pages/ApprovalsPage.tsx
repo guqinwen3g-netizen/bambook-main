@@ -128,14 +128,26 @@ export function ApprovalsPage() {
       ?? all.find(r => r.id === route.id)
       ?? null
     : null;
-  const selectedResetKey = selected ? `${rowKey(selected)}|${selected.roundNumber ?? ''}` : (route.id ?? '');
-  const [prevResetKey, setPrevResetKey] = React.useState(selectedResetKey);
+  const liveResetKey = selected
+    ? `${rowKey(selected)}|${selected.roundNumber ?? ''}`
+    : (ready ? (route.id ?? '') : undefined);
+  const [prevResetKey, setPrevResetKey] = React.useState(() => liveResetKey ?? (route.id ?? ''));
+  const [prevReady, setPrevReady] = React.useState(ready);
+  const selectedResetKey = liveResetKey ?? prevResetKey;
   if (prevResetKey !== selectedResetKey) {
     setPrevResetKey(selectedResetKey);
+    setPrevReady(ready);
     setNote('');
     setLocal('');
     setSignature(null);
     setSignKey(k => k + 1);
+  } else if (prevReady !== ready) {
+    setPrevReady(ready);
+    if (!ready) {
+      // SignaturePad is uncontrolled and unmounts while !ready; drop cached ink so a blank pad cannot submit stale strokes.
+      setSignature(null);
+      setSignKey(k => k + 1);
+    }
   }
   const mountedRef = React.useRef(true);
   React.useEffect(() => {

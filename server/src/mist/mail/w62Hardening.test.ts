@@ -863,7 +863,8 @@ describe('Wave 62-C2 mail hardening regressions', () => {
     dirs.push(f.directory);
 
     const synced = await f.service.sync(f.actor, f.wsId, f.accountId);
-    expect(fetchedRow.raw.length).toBe(0);
+    // W89 closure: service.ts releases its rows[i] slot for GC without mutating caller-owned fetch objects.
+    expect(fetchedRow.raw.length).toBeGreaterThan(0);
     const emptyMsg = synced.workspace!.state.email.messages.find(m => m.remote?.uid === 1)!;
     expect(emptyMsg.subject).toBe('（邮件内容为空，未下载）');
     expect(emptyMsg.attachments[0]).toMatchObject({ name: '正文为空未下载', size: 88 });
