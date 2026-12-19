@@ -714,10 +714,18 @@ export function createCreditService(opts: CreditServiceOptions) {
       blockReason = `该客户存在 ≥60 天逾期未结清应收（最大逾期 ${status.maxOverdueDays} 天），请财务解冻后再下单`;
     }
     const amount = params.amount;
-    const wouldExceedLimit =
-      status.hasCreditLimit && Number.isFinite(amount) && (amount ?? 0) > 0
-        ? (status.usedAmount ?? 0) + (amount as number) > (status.totalLimit ?? 0)
-        : null;
+    let wouldExceedLimit: boolean | null = null;
+    if (status.hasCreditLimit) {
+      const used = status.usedAmount;
+      const total = status.totalLimit;
+      if (typeof used !== 'number' || !Number.isFinite(used) || typeof total !== 'number' || !Number.isFinite(total)) {
+        blocked = true;
+        blockCode = 'CREDIT_STATUS_INVALID';
+        blockReason = '该客户信用额度数据异常，请联系财务核对后再下单';
+      } else if (Number.isFinite(amount) && (amount ?? 0) > 0) {
+        wouldExceedLimit = used + (amount as number) > total;
+      }
+    }
     return {
       ok: true as const,
       data: {

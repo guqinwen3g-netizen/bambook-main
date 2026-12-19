@@ -553,4 +553,11 @@ describe('financial write amount keeps the canonical precedence with native prec
     for (const order of [null, {}, { totalNet: '', quoteAmount: 'Infinity' }, { lines: [{ netValue: null }] }])
       expect(orderAmountDecimalOrNull(order, Prisma.Decimal)).toBeNull();
   });
+
+  it('Wave 61-Fix-A: findOrderAmountConflict sets lineSum=null and records conflict when any line netValue is invalid', () => {
+    const r = findOrderAmountConflict({ totalNet: 100, lines: [{ netValue: 100 }, { netValue: 'abc' }] });
+    expect(r).not.toBeNull();
+    expect(r!.lineSum).toBeNull();
+    expect(r!.conflicts.some((c) => c.includes('缺失或无效'))).toBe(true);
+  });
 });

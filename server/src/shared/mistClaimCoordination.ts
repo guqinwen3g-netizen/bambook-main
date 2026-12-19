@@ -94,6 +94,10 @@ export function canVerifyClaim(root: Pick<MistState, 'orders'>, claim: Pick<Clai
   return !!permission && !!can?.('qc:inspect') && !!can?.(permission);
 }
 
+function requireRecoveryAmountMinor(value: unknown, label: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) fail(label + '缺失或无效', 'DATA_INVALID');
+  return mistMoneyMinor(value);
+}
 /** 两笔账（creditsOpen：贷项通知单仍有未结清余额，客户这边尚未真正处理完）：对客户已批准 / 已执行的金额、工厂已同意 / 已落实的金额、公司自担（同币种才计算）。 */
 export function claimLedger(root: MistState, claim: ClaimLike, opts: { creditsOpen?: boolean } = {}) {
   const currency = root.invoices.find(i => i.id === claim.invoiceId)?.currency ?? root.orders.find(order => order.id === claim.orderId)?.currency ?? '';
@@ -101,8 +105,18 @@ export function claimLedger(root: MistState, claim: ClaimLike, opts: { creditsOp
   const pendingMinor = claim.dispositions.filter(d => ['Draft', 'pending'].includes(d.state) && !d.supersededById).reduce((s, d) => s + mistMoneyMinor(d.amount || 0), 0);
   const recoveries = (claim.coordination?.recoveries ?? []).filter(r => r.state !== 'Withdrawn');
   const sameCurrency = recoveries.every(r => r.currency === currency);
-  const agreedMinor = recoveries.filter(r => r.state === 'Agreed' || r.state === 'Settled' || r.state === 'Waived' && (r.settled??0)>0).reduce((s, r) => s + mistMoneyMinor(r.state==='Waived'?(r.settled??0):(r.agreed??0)), 0);
-  const settledMinor = recoveries.filter(r => r.state !== 'Withdrawn').reduce((s, r) => s + mistMoneyMinor(r.settled ?? 0), 0);
+  const agreedMinor = recoveries
+    .filter(r => r.state === 'Agreed' || r.state === 'Settled' || (r.state === 'Waived' && (r.settled ?? 0) > 0))
+    .reduce((s, r) => s + (r.state === 'Waived'
+      ? requireRecoveryAmountMinor(r.settled, `追偿 ${r.id} 已落实金额`)
+      : requireRecoveryAmountMinor(r.agreed, `追偿 ${r.id} 同意金额`)), 0);
+  const settledMinor = recoveries
+    .filter(r => r.state !== 'Withdrawn')
+    .reduce((s, r) => {
+      if (r.state === 'Settled') return s + requireRecoveryAmountMinor(r.settled, `追偿 ${r.id} 已落实金额`);
+      if (r.settled === undefined) return s;
+      return s + requireRecoveryAmountMinor(r.settled, `追偿 ${r.id} 已落实金额`);
+    }, 0);
   const requestedMinor = recoveries.filter(r => r.state !== 'Waived').reduce((s, r) => s + mistMoneyMinor(r.requested), 0);
   const customerOpen = claim.dispositions.some(d => ['Draft', 'pending', 'approved'].includes(d.state) && !d.supersededById);
   const customerGoodsOpen=(root.platform?.claimGoods??[]).some(goods=>goods.claimId===claim.id&&!['Scrapped','Dispatched','HandedBack'].includes(goods.state))||claim.dispositions.some(d=>d.kind==='Replace'&&d.state==='Executed'&&(d.replacementShipments??[]).reduce((sum,s)=>sum+s.quantity,0)<(d.quantity??Infinity));
@@ -117,14 +131,22 @@ export function claimLedger(root: MistState, claim: ClaimLike, opts: { creditsOp
 
 /** 关闭前置：工厂追偿必须已落实、已批准放弃或已撤回。 */
 export function assertClaimRecoveriesSettled(claim: ClaimLike) {
-  const open = (claim.coordination?.recoveries ?? []).filter(r => OPEN_RECOVERY.includes(r.state)||r.state==='Settled'&&mistMoneyMinor(r.settled??0)!==mistMoneyMinor(r.agreed??0));
+  const rows = claim.coordination?.recoveries ?? [];
+  for (const r of rows) {
+    if (r.state === 'Agreed') requireRecoveryAmountMinor(r.agreed, `追偿 ${r.id} 同意金额`);
+    else if (r.state === 'Settled') {
+      requireRecoveryAmountMinor(r.agreed, `追偿 ${r.id} 同意金额`);
+      requireRecoveryAmountMinor(r.settled, `追偿 ${r.id} 已落实金额`);
+    }
+  }
+  const open = rows.filter(r => OPEN_RECOVERY.includes(r.state) || (r.state === 'Settled' && mistMoneyMinor(r.settled!) !== mistMoneyMinor(r.agreed!)));
   if (open.length) fail('客户这边已处理，但还有 ' + open.length + ' 笔工厂补偿未落实；落实或经负责人批准放弃后才能关闭', 'PRECONDITION');
 }
 
 /** 撤销案件：已落实的工厂补偿不能随案撤销；协商中 / 已同意的追偿一并撤回并留痕。 */
 export function withdrawClaimRecoveries(claim: ClaimLike, reason: string, c: MistContext) {
   const rows = claim.coordination?.recoveries ?? [];
-  if (rows.some(r => r.state === 'Settled'||(r.settled??0)>0||recoveryOtherFulfilledMinor(r)>0)) fail('工厂补偿已落实，不能直接撤销案件；请人工核对退回工厂款项', 'PRECONDITION');
+  if (rows.some(r => r.state === 'Settled' || (r.settled !== undefined && (typeof r.settled !== 'number' || !Number.isFinite(r.settled) || r.settled > 0)) || recoveryOtherFulfilledMinor(r) > 0)) fail('工厂补偿已落实或金额记录异常，不能直接撤销案件；请人工核对退回工厂款项', 'PRECONDITION');
   for (const r of rows) if (OPEN_RECOVERY.includes(r.state)) { r.state = 'Withdrawn'; r.events.push({ at: c.now, by: c.actorName, action: 'withdraw', note: '随案撤销：' + reason }); }
 }
 
@@ -144,7 +166,7 @@ export function applyClaimCoordinationCommand(root: MistState, claims: ClaimLike
     case 'platform.claim.verify': {
       const v = command.payload, claim = claimOf(claims, v.id); active(claim); const byId = actor(c);
       if (!canVerifyClaim(root, claim, c.can)) throw new MistCommandError('FORBIDDEN', '仅对应业务线QC可核实客诉', 403);
-      const qty = v.affectedQuantity; if (typeof qty !== 'number' || !Number.isFinite(qty) || qty < 0 || !Number.isInteger(qty * 10000)) fail('影响数量须为非负数');
+      const qty = v.affectedQuantity; if (typeof qty !== 'number' || !Number.isFinite(qty) || qty < 0 || Math.abs(qty * 10000 - Math.round(qty * 10000)) >= 1e-6) fail('影响数量须为非负数');
       const row: ClaimVerification = { id: c.id(), at: c.now, by: c.actorName, byId, result: enumOf(v.result, ['confirmed', 'partial', 'notConfirmed'] as const, '核实结论'), scope: text(v.scope, '影响范围（款式 / 批次）'), affectedQuantity: qty, unit: text(v.unit, '数量单位', qty > 0, 20), goodsLocation: enumOf(v.goodsLocation, CLAIM_GOODS_LOCATIONS, '货物现在的位置'), mitigation: text(v.mitigation, '减少损失的办法', false), factoryResponse: text(v.factoryResponse, '工厂回复', false), safety: v.safety === true, fileIds: claimFiles(root, v.fileIds ?? []) };
       const first = !coordination(claim).verifications.length; coordination(claim).verifications.push(row);
       done(root, claim.id, 'claim-verify:' + claim.id); if (row.factoryResponse) done(root, claim.id, 'claim-factory:' + claim.id);
@@ -163,9 +185,14 @@ export function applyClaimCoordinationCommand(root: MistState, claims: ClaimLike
       return { id: row.id, claimId: claim.id };
     }
     case 'platform.claim.recovery.agree': {
-      const v = command.payload, { claim, row } = recoveryOf(claims, v.id); active(claim); actor(c);
+      const v = command.payload, { claim, row } = recoveryOf(claims, v.id); active(claim); const byId = actor(c);
       if (row.state !== 'Negotiating') fail('只有协商中的追偿可以记录工厂同意结果');
-      row.agreed = amount(v.agreed, '工厂同意承担的金额'); row.method = enumOf(v.method, CLAIM_RECOVERY_METHODS, '补偿方式'); row.agreedNote = text(v.note, '工厂确认依据（邮件 / 签字等）'); row.state = 'Agreed';
+      const agreed = amount(v.agreed, '工厂同意承担的金额');
+      if (mistMoneyMinor(agreed) < mistMoneyMinor(row.requested)) {
+        if (!c.can?.('aftersales:approve')) throw new MistCommandError('FORBIDDEN', '减免工厂追偿金额须由具备售后审批权限的负责人确认', 403);
+        if (byId === row.createdById) throw new MistCommandError('FORBIDDEN', '提出追偿的人不能自行减免追偿金额，请由负责人确认', 403);
+      }
+      row.agreed = agreed; row.method = enumOf(v.method, CLAIM_RECOVERY_METHODS, '补偿方式'); row.agreedNote = text(v.note, '工厂确认依据（邮件 / 签字等）'); row.state = 'Agreed';
       task(root,c,claim.id,'claim-recovery:'+row.id,'工厂补偿 · '+claim.code,{assigneeIds:[row.createdById],permission:'invoices:reconcile'});
       row.events.push({ at: c.now, by: c.actorName, action: 'agree', note: '工厂同意 ' + row.currency + ' ' + row.agreed + ' · ' + CLAIM_METHOD_LABEL[row.method] + ' · ' + row.agreedNote });
       emit(root, c, claim.id, '工厂 ' + row.supplierName + ' 同意承担 ' + row.currency + ' ' + row.agreed + '（' + CLAIM_METHOD_LABEL[row.method] + '）');

@@ -46,7 +46,7 @@ import { assertOrderLineOpen, assertShipmentWithinTolerance, isLineClosed, order
 import {applyCustomsDeclarationCommand,customsItemsStale,CUSTOMS_DECLARATION_COMMANDS,type CustomsClassification,type CustomsDeclarationCommand,type CustomsDeclarationItem} from './mistCustomsDeclaration';
 import {applyClaimInventoryCommand,claimInventoryPermission,type ClaimInventoryCommand,type ClaimInventoryWarehouse,type ClaimReturnReceipt,type ClaimReceivedRecord} from './mistClaimInventory';
 import { normalizeManualSampleLinks, type ManualSampleLinks, type ManualSampleLinkEdit } from './mistManualSample';
-import { applyShippingPlanCommand, markShippingPlanConverted, releaseShippingPlansForShipment, validateShipmentPlanLink, SHIPPING_PLAN_COMMANDS, type FulfillmentShippingPlan, type ShippingPlanCommand, type ShippingPlanLine } from './mistShippingPlan';
+import { applyShippingPlanCommand, markShippingPlanConverted, reconcileConvertedShippingPlan, releaseShippingPlansForShipment, validateShipmentPlanLink, SHIPPING_PLAN_COMMANDS, type FulfillmentShippingPlan, type ShippingPlanCommand, type ShippingPlanLine } from './mistShippingPlan';
 export type { FulfillmentShippingPlan, ShippingPlanCommand, ShippingPlanLine };
 export type FulfillmentSource = {
     kind: 'version';
@@ -3366,6 +3366,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 delete old.accepted;
                 delete old.returned;
                 replaceWarehouseShipmentReservations(root, old, ctx);
+                if (linkedPlan) reconcileConvertedShippingPlan(root, linkedPlan, lines, ctx, old.code);
             } else {
                 f.shipments.push(row);
                 if (explicitHandoff) replaceWarehouseShipmentReservations(root, row, ctx);

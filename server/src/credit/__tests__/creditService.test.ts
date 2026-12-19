@@ -423,6 +423,16 @@ describe('checkCreditAvailable 订单门禁', () => {
     expect(res.data.blocked).toBe(false);
     expect(res.data.creditFrozen).toBe(false);
   });
+
+  it('Wave 61-Fix-A: hasCreditLimit 且 usedAmount/totalLimit 非有限数时阻断并返回 CREDIT_STATUS_INVALID', async () => {
+    const { prisma } = makePrisma({ creditLimits: [makeCreditLimit({ totalLimit: Number.NaN })] });
+    const svc = createCreditService({ prisma });
+    const res = await svc.checkCreditAvailable({ relationId: 'REL_A', amount: 100, today: TODAY });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.data.blocked).toBe(true);
+    expect(res.data.blockCode).toBe('CREDIT_STATUS_INVALID');
+  });
 });
 
 // ══════════════════════════════════════════════════════════════════

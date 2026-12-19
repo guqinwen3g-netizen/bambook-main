@@ -974,7 +974,14 @@ export function createHrService(prisma: PrismaClient) {
 
   async function recalcRunTotals(runId: string) {
     const items = await db.payrollItem.findMany({ where: { runId } });
-    const totalNet = Math.round(items.reduce((s: number, i: any) => s + (i.net ?? 0), 0) * 100) / 100;
+    let totalNetCents = 0;
+    for (const i of items) {
+      if (typeof i?.net !== 'number' || !Number.isFinite(i.net)) {
+        throw new HrError('VALIDATION_FAILED', `工资明细 ${i?.id || ''} 实发金额缺失或无效，无法汇总工资单`);
+      }
+      totalNetCents += Math.round(i.net * 100);
+    }
+    const totalNet = totalNetCents / 100;
     await db.payrollRun.update({ where: { id: runId }, data: { totalNet, headcount: items.length } });
     return { totalNet, headcount: items.length };
   }

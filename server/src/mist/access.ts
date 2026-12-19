@@ -321,12 +321,12 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
   if (next.platform?.assistantDrafts) next.platform = { ...next.platform,
     assistantDrafts: next.platform.assistantDrafts.filter(draft => draft.orderId || !draft.ownerId || draft.ownerId === actor.userId) };
 
-  // fin63：报表订阅只给订阅人本人（收件人与发送节奏属个人安排）；2026-12-09 定案：事件文本含收件人邮箱，同样只给本人与总经理/管理员。
+  // fin63：报表订阅只给订阅人本人（收件人与发送节奏属个人安排）；事件文本含收件人邮箱，仅本人或具备 reports:admin 者可见（无 reports:admin 的普通 admin 不可见）。
   if (next.reportSchedules) {
     const ownSchedules = new Set(next.reportSchedules.filter(row => row.ownerId === actor.userId).map(row => row.id));
     next.reportSchedules = next.reportSchedules.filter(row => row.ownerId === actor.userId);
-    const isAdminOrOwner = actor.userId === ownerId || (actor.roles || []).some(r => r === 'owner' || r === 'admin' || String(r) === 'role-super-admin');
-    if (!isAdminOrOwner && next.events) {
+    const canSeeAllReportSchedules = actor.userId === ownerId || hasScope(actor, 'reports:admin' as PermissionScope);
+    if (!canSeeAllReportSchedules && next.events) {
       next.events = next.events.filter(event => event.entityType !== 'reportSchedule' || ownSchedules.has(event.entityId));
     }
   }

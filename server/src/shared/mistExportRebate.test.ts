@@ -11,6 +11,8 @@ function setup() {
   const order = state.orders.find(o => o.code === 'SO-G-2026-017')!, line = state.orderLines.find(l => l.orderId === order.id)!;
   const customs = state.fulfillment.customs.find(c => state.fulfillment.shipments.find(s => s.id === c.shipmentId)?.state === 'departed')!;
   const po = { ...state.fulfillment.purchases[0], id: 'po-017', code: 'PC-017', orderId: order.id, lineId: line.id, kind: 'finished' as const, state: 'approved' as const, quantity: 500 };
+  // 本组用例以 po-017 为该条目的唯一采购合同，避免与演示种子合同共享同一 lineId 触发多合同歧义阻断
+  state.fulfillment.purchases = state.fulfillment.purchases.filter(p => p.lineId !== line.id);
   state.fulfillment.purchases.push(po);
   const bill = (id: string, invoiceNo: string, amount: number, taxAmount: number, extra: Partial<SupplierBill> = {}): SupplierBill => ({ invoiceType:'vat-special',id, code: 'AP-' + id, supplierId: po.supplierId, supplier: po.supplier, invoiceNo, invoiceDate: '2026-10-10', currency: 'CNY', amount, taxAmount, taxRate: '13%', lines: [{ purchaseId: po.id, purchaseCode: po.code, kind: 'finished', amount }], terms: [], due: '2026-11-10', dueBasis: '月结', fileIds: ['vat-original'], note: '', state: 'open', registeredAt: ctx.now, registeredBy: '林舒', ...extra });
   state.files.push({id:'vat-original',name:'supplier-invoice.pdf',mimeType:'application/pdf',size:10,storageKey:'test/vat-original',createdAt:ctx.now});
@@ -166,6 +168,8 @@ describe('出口退税', () => {
   it('多商品项按各自进项税额封顶，未出口行与零退税率行不能抬高其他商品的可退额度',()=>{
     const f=setup(),bill=f.state.payables!.bills[0],purchase=f.state.fulfillment.purchases.find(p=>p.id===bill.lines[0].purchaseId)!;
     const other={...purchase,id:'other-purchase',lineId:'other-line',code:'PC-OTHER'};f.state.fulfillment.purchases.push(other);
+    const shipment=f.state.fulfillment.shipments.find(s=>s.id===f.customs.shipmentId)!;
+    shipment.lines.push({lineId:other.lineId,orderId:other.orderId,quantity:500,factoryConfirmedAt:'2026-10-10'});
     bill.amount=10300;bill.taxAmount=300;bill.taxRate='3%';bill.lines=[{...bill.lines[0],amount:5150},{purchaseId:other.id,purchaseCode:other.code,kind:'finished',amount:5150}];
     f.customs.items=[{no:1,hsCode:'620331',lineKeys:[purchase.lineId+':one']},{no:2,hsCode:'620432',lineKeys:[other.lineId+':two']}] as any;
     for(const[hsCode,rate]of[['620331','13'],['620432','0']])f.run({type:'rebate.rate.save',payload:{hsCode,rate,effectiveFrom:'2020-01-01',basis:'文库'}});
@@ -273,6 +277,8 @@ describe('出口退税', () => {
     const po2 = { ...state.fulfillment.purchases.find(p => p.id === 'po-017')!, id: 'po-lining', code: 'PC-LINING', lineId: line.id + '-x' };
     const po3 = { ...po2, id: 'po-other', code: 'PC-OTHER', lineId: other.id, orderId: other.orderId };
     state.fulfillment.purchases.push(po2, po3);
+    const shipment = state.fulfillment.shipments.find(s => s.id === customs.shipmentId)!;
+    shipment.lines.push({ lineId: po2.lineId, orderId: po2.orderId, quantity: 500, factoryConfirmedAt: '2026-10-10' });
     const item = (no: number, hsCode: string, key: string) => ({ no, classificationId: 'c' + no, lineKeys: [key], styles: [], hsCode, declaredName: 'x', elements: '', quantity: 1, unit: '件', legalQty: 1, legalUnit: '件', secondQty: null, secondUnit: '', unitPrice: 1, amount: 1, currency: 'USD', origin: 'CN', destination: 'US' });
     customs.items = [item(1, '6203.3100', `${line.id}:`), item(2, '6204.6200', `${line.id}-x:p1`)] as never;
     const bill = state.payables!.bills.find(b => b.id === 'b1')!;
@@ -513,4 +519,75 @@ it('Wave 29 Track 2 (P1-2): 退税率生效日与退税申报/核准日严格拒
   for (const bad of invalidDays) {
     expect(() => f.run({ type: 'rebate.claim.approve', payload: { id: claimId, date: bad, amount: 13000, ref: '批复' } })).toThrow('核准日格式无效');
   }
+});
+
+describe('Wave 61-Fix-A: 退税防未出口行整票退税、异常退货数量阻断与多合同分支拆配', () => {
+  it('P0-2: 表头模式合并专票含未出口/内销行时强制拆配并排除该行计税额与进项税', () => {
+    const f = setup();
+    const orderA = f.order;
+    const orderB = f.state.orders.find(o => o.id !== orderA.id)!;
+    const lineB = f.state.orderLines.find(l => l.orderId === orderB.id)!;
+    const poA = f.state.fulfillment.purchases.find(p => p.id === 'po-017')!;
+    const poB = { ...poA, id: 'po-dom-b', code: 'PC-DOM-B', orderId: orderB.id, lineId: lineB.id, quantity: 500 };
+    f.state.fulfillment.purchases.push(poB);
+    const bill = f.state.payables!.bills.find(b => b.id === 'b1')!;
+    bill.amount = 113000;
+    bill.taxAmount = 13000;
+    bill.lines = [
+      { purchaseId: poA.id, purchaseCode: poA.code, kind: 'finished', amount: 56500 },
+      { purchaseId: poB.id, purchaseCode: poB.code, kind: 'finished', amount: 56500 },
+    ];
+    delete f.customs.items;
+    f.run({ type: 'rebate.rate.save', payload: { hsCode: f.customs.hsCode, rate: '13', effectiveFrom: '2020-01-01', basis: '文库' } });
+    const plan = rebatePlan(f.state, f.customs, '2026-10-13', [bill]);
+    expect(plan.bills[0].isSplit).toBe(true);
+    expect(plan.taxable).toBe(5000000);
+    expect(plan.rebate).toBe(650000);
+    expect(plan.bills[0].excluded).toBe(5000000);
+  });
+
+  it('P0 Fail-Open: 售后实物退货数量缺失/非有限/非正时标 unattributed 阻断申报，NaN 出运数量抛 DATA_INVALID', () => {
+    const f = setup();
+    f.run({ type: 'rebate.rate.save', payload: { hsCode: f.customs.hsCode, rate: '13', effectiveFrom: '2020-01-01', basis: '文库' } });
+    const shipment = f.state.fulfillment.shipments.find(s => s.id === f.customs.shipmentId)!;
+    const lineId = shipment.lines[0].lineId;
+    f.state.platform.claims.push({ id: 'cl-ret-bad', code: 'CLM-RET', orderId: f.order.id, invoiceId: '', state: 'Open', dispositions: [{ id: 'd-ret', kind: 'ReturnRefund', state: 'Executed', amount: 100 }], fileIds: [], createdAt: '2026-10-14T00:00:00Z' } as any);
+    (f.state.platform as any).claimGoods = [{ id: 'cg-bad', claimId: 'cl-ret-bad', dispositionId: 'd-ret', destination: 'Return', source: { shipmentId: shipment.id, lineId }, quantity: 0, receivedQuantity: Number.NaN }];
+    const blockedPlan = rebatePlan(f.state, f.customs, '2026-10-13', [f.state.payables!.bills[0]]);
+    expect(blockedPlan.blockers.some(b => b.includes('数量缺失/无效'))).toBe(true);
+    (f.state.platform as any).claimGoods = [];
+    shipment.lines[0].quantity = Number.NaN;
+    expect(() => rebatePlan(f.state, f.customs, '2026-10-13', [f.state.payables!.bills[0]])).toThrow('数量缺失或无效');
+  });
+
+  it('P1-1: 同条目多张有效采购合同拆批时，无分支关联阻断比例拆配，有分支关联按各自分支出运量归集', () => {
+    const f = setup();
+    const po1 = f.state.fulfillment.purchases.find(p => p.id === 'po-017')!;
+    po1.quantity = 200;
+    const po2 = { ...po1, id: 'po-017-b', code: 'PC-017-B', quantity: 300 };
+    f.state.fulfillment.purchases.push(po2);
+    const s1 = f.state.fulfillment.shipments.find(s => s.id === f.customs.shipmentId)!;
+    // 移除演示种子里同条目的其他未关联分支出运单，仅保留本用例的两批分运
+    f.state.fulfillment.shipments = [s1];
+    s1.lines = [{ ...s1.lines[0], lineId: po1.lineId, orderId: po1.orderId, quantity: 200 }];
+    const s2 = { ...s1, id: 'shp-p1-2', code: 'SHP-P1-2', lines: [{ ...s1.lines[0], lineId: po1.lineId, orderId: po1.orderId, quantity: 300 }] };
+    f.state.fulfillment.shipments.push(s2);
+    delete f.customs.items;
+    f.run({ type: 'rebate.rate.save', payload: { hsCode: f.customs.hsCode, rate: '13', effectiveFrom: '2020-01-01', basis: '文库' } });
+    // 无分支关联时必须阻断
+    const ambig = rebatePlan(f.state, f.customs, '2026-10-13', [f.state.payables!.bills[0]]);
+    expect(ambig.blockers.some(b => b.includes('缺少出运分支关联'))).toBe(true);
+    // 补齐 sourcePurchaseId 与 shipment.productionId 后按分支精准归集：s1 仅对应 po1(200/200=100%)
+    const curS1 = f.state.fulfillment.shipments.find(s => s.id === f.customs.shipmentId)!;
+    const curS2 = f.state.fulfillment.shipments.find(s => s.id === 'shp-p1-2')!;
+    f.state.productions.push(
+      { id: 'br-po1', sourcePurchaseId: po1.id, code: 'BR-1', orderId: po1.orderId, lineId: po1.lineId, order: f.order.code, name: 'x', factory: 'F', qty: 200, due: '2026-10-10', pct: 100, img: '', col: 'done' },
+      { id: 'br-po2', sourcePurchaseId: po2.id, code: 'BR-2', orderId: po2.orderId, lineId: po2.lineId, order: f.order.code, name: 'x', factory: 'F', qty: 300, due: '2026-10-10', pct: 100, img: '', col: 'done' },
+    );
+    curS1.lines[0].productionId = 'br-po1';
+    curS2.lines[0].productionId = 'br-po2';
+    const okPlan = rebatePlan(f.state, f.customs, '2026-10-13', [f.state.payables!.bills[0]]);
+    expect(okPlan.blockers).toEqual([]);
+    expect(okPlan.rebate).toBe(1300000);
+  });
 });

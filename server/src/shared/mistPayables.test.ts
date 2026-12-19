@@ -558,8 +558,15 @@ describe('结算确认、预付抵扣与票据关联', () => {
     let { s, po1 } = prepaid();
     s = run(s, bill(po1.supplierId, [{ purchaseId: po1.id, amount: 30000, awaitingSettlement: true } as any], { invoiceNo: 'VAT-H2' })).state;
     const billId = payableBills(s, today)[0].id;
-    const st = submit(s, po1.id, [receive(s, po1.id, 500)], { final: true }); s = st.state; s = confirm(s, String(st.result.id), 23250).state;
-    expect(err(() => as('财务-林', s, { type: 'payable.bill.link', payload: { id: billId, links: [{ purchaseId: po1.id, settlementId: st.result.id }] } }))).toContain('分行重新登记');
+    const partial = submit(s, po1.id, [receive(s, po1.id, 500)], { final: false });
+    const partialState = confirm(partial.state, String(partial.result.id), 23250, { adjustReason: '按合同预付先行全额抵扣' }).state;
+    expect(err(() => as('财务-林', partialState, { type: 'payable.bill.link', payload: { id: billId, links: [{ purchaseId: po1.id, settlementId: partial.result.id }] } }))).toContain('分行重新登记');
+    // P1-2: 存在高于拟确认最终结算净额的已登记票据时，禁止确认短交最终结算
+    const fin = submit(s, po1.id, [receive(s, po1.id, 500)], { final: true });
+    expect(err(() => confirm(fin.state, String(fin.result.id), 23250))).toContain('超过最终结算净额');
+    // 作废超额暂挂票据后，最终结算可正常确认，此后不能再登记暂挂票据
+    const voidedState = as('财务-林', fin.state, { type: 'payable.bill.void', payload: { id: billId, reason: '票面超出最终实收结算，退回重开' } }).state;
+    s = confirm(voidedState, String(fin.result.id), 23250).state;
     expect(err(() => run(s, bill(po1.supplierId, [{ purchaseId: po1.id, amount: 100, awaitingSettlement: true } as any], { invoiceNo: 'VAT-H3' })))).toContain('已完成最终结算');
   });
 
@@ -1365,5 +1372,93 @@ describe('Wave 29 Track 2 (P1-2): 应付模块公历日期严格校验', () => {
     // 闰日 2024-02-29 合法放行
     const ok = run(state, bill(po1.supplierId, [{ purchaseId: po1.id, amount: 100 }], { invoiceNo: 'LEAP-OK', invoiceDate: '2024-02-29', due: '2024-03-31' }));
     expect(ok.state.payables!.bills.find(b => b.id === ok.result.id)?.invoiceDate).toBe('2024-02-29');
+  });
+});
+
+describe('Wave 61-Fix-A: 应付防静默超付、专票税额、短交上限、退款账户与冲回一致性', () => {
+  const mkHelpers = () => {
+    let rc = 0;
+    const receive = (st: MistState, purchaseId: string, quantity: number, rejected = 0) => { const id = 'w61-rcpt-' + (++rc); st.fulfillment.receipts.push({ id, purchaseId, quantity, rejected, destination: 'warehouse', location: '嘉兴仓', date: '2026-10-13', evidence: '收货单', fileIds: [], actor: '仓库', createdAt: '2026-10-13T02:00:00.000Z' } as any); return id; };
+    const prepaid = () => {
+      const { state, po1, po2 } = demo();
+      let s = run(state, { type: 'payable.plan.register', payload: { purchaseId: po1.id, amount: 33480, trigger: '合同签订后 7 天内', basis: '合同第 5 条' } }).state;
+      const planId = prepaymentPlans(s)[0].id;
+      const req = as('业务-王', s, { type: 'payable.request.submit', payload: { purpose: 'prepayment', planId, amount: 33480, reason: '按合同申请预付' } }); s = req.state;
+      s = review(s, String(req.result.id)).state;
+      const paid = as('财务-林', s, { type: 'payable.payment.register', payload: { requestId: req.result.id, date: '2026-10-14', amount: 33480, reference: 'BANK-PP' } }); s = paid.state;
+      return { s, po1, po2, prepaymentId: String(paid.result.id) };
+    };
+    const submit = (st: MistState, purchaseId: string, receiptIds: string[], extra: Record<string, unknown> = {}, actor = '业务-王') => as(actor, st, { type: 'payable.settlement.submit', payload: { purchaseId, receiptIds, ...extra } });
+    const confirm = (st: MistState, id: string, prepaymentApplied: number, extra: Record<string, unknown> = {}, actor = '财务-林') => as(actor, st, { type: 'payable.settlement.confirm', payload: { id, prepaymentApplied, ...extra } });
+    return { receive, prepaid, submit, confirm };
+  };
+  it('P0-1: 作废票据若会导致同结算其他票据抵扣溢出超付则拦截，并在读模型暴露 overpaidMinor/overpaid', () => {
+    const { receive, prepaid, submit, confirm } = mkHelpers();
+    let { s, po1 } = prepaid();
+    const r1 = receive(s, po1.id, 1000);
+    const st = submit(s, po1.id, [r1], { final: true }); s = st.state;
+    const settlementId = String(st.result.id);
+    // 确认结算净额 46500，预付抵扣 13950（写明调整原因）
+    s = confirm(s, settlementId, 13950, { adjustReason: '分期抵扣验证' }).state;
+    // 开两张票覆盖该结算：B1=20000，B2=26500
+    const b1Res = run(s, bill(po1.supplierId, [{ purchaseId: po1.id, amount: 20000, settlementId } as any], { invoiceNo: 'VOID-B1' })); s = b1Res.state;
+    const b2Res = run(s, bill(po1.supplierId, [{ purchaseId: po1.id, amount: 26500, settlementId } as any], { invoiceNo: 'VOID-B2' })); s = b2Res.state;
+    const b1Id = String(b1Res.result.id), b2Id = String(b2Res.result.id);
+    // 注入一笔已付按结算先付款（advance=14000）：目前全部抵在登记较早的 B1 上；B2 申请付清剩余未付
+    s.payables!.payments.push({ id: 'adv-1', paymentId: 'p-adv-1', code: 'SP-ADV-1', supplierId: po1.supplierId, supplier: po1.supplier, date: today, amount: 14000, currency: 'CNY', reference: 'ADV-REF', fileIds: [], note: '', createdAt: today + 'T00:00:00Z', actor: '财务-林', purpose: 'settlement', purchaseId: po1.id, settlementId });
+    const b2View = payableBills(s, today).find(x => x.id === b2Id)!;
+    expect(b2View).toMatchObject({ overpaidMinor: 0, overpaid: false, advanceCredit: 0 });
+    s = as('业务-王', s, { type: 'payable.request.submit', payload: { purpose: 'bill', supplierId: po1.supplierId, currency: 'CNY', lines: [{ billId: b2Id, amount: b2View.open }], reason: '付 B2' } }).state;
+    // 作废 B1 会把 14000 先付款抵扣转至 B2，导致 B2 承诺总额 > 26500，必须阻断
+    expect(err(() => as('财务-林', s, { type: 'payable.bill.void', payload: { id: b1Id, reason: '试图作废' } }))).toContain('超付');
+    // 若直接构造超付脏状态，payableBills 读模型必须暴露 overpaidMinor 与 overpaid
+    s.payables!.allocations.push({ id: 'alloc-over', supplierPaymentId: 'pay-over', billId: b2Id, amount: 30000, currency: 'CNY', at: s.payables!.bills[0].registeredAt, actor: '测试' });
+    const b2Corrupt = payableBills(s, today).find(x => x.id === b2Id)!;
+    expect(b2Corrupt.overpaid).toBe(true);
+    expect(b2Corrupt.overpaidMinor).toBeGreaterThan(0);
+  });
+
+  it('P0/P1-3/P2: 专票强制显式税额、退款绑定可选银行账户、付款冲回带 reversalOf、追偿缺 agreed 抛 DATA_INVALID、混合追偿冲回刷新引用日期、确认结算拒吞损坏 prepaymentApplied', () => {
+    const { receive, prepaid, submit, confirm } = mkHelpers();
+    let { s, po1 } = prepaid();
+    s.files.push({ id: 'vat-pdf', name: 'vat.pdf', mimeType: 'application/pdf', size: 10, storageKey: 'k/vat', createdAt: today + 'T00:00:00Z' });
+    // 专票缺 taxAmount / null / NaN 拒绝；显式 0 放行
+    for (const badTax of [undefined, null, Number.NaN]) {
+      expect(err(() => run(s, bill(po1.supplierId, [{ purchaseId: po1.id, amount: 100 }], { invoiceType: 'vat-special', invoiceNo: `VAT-BAD-${String(badTax)}`, taxAmount: badTax, fileIds: ['vat-pdf'] })))).toContain('明确填写税额');
+    }
+    expect(run(s, bill(po1.supplierId, [{ purchaseId: po1.id, amount: 100, awaitingSettlement: true } as any], { invoiceType: 'vat-special', invoiceNo: 'VAT-ZERO-EXPLICIT', taxAmount: 0, fileIds: ['vat-pdf'] })).result.id).toBeTruthy();
+
+    // P1-3: 预付退款传入 accountId 写入付款凭证并计入银行账户余额
+    s = as('财务-林', s, { type: 'finance.account.save', payload: { name: '退款账户', bankName: '测试行', accountNo: 'ACC-REFUND', currency: 'CNY', openingDate: '2026-01-01', openingBalance: 1000 } } as any).state;
+    const accId = s.bankAccounts!.at(-1)!.id;
+    const fin = submit(s, po1.id, [receive(s, po1.id, 500)], { final: true });
+    s = confirm(fin.state, String(fin.result.id), 23250).state;
+    s = as('财务-林', s, { type: 'payable.prepayment.refund', payload: { purchaseId: po1.id, amount: 1000, date: today, reference: 'TT-ACC-1', reason: '退款', accountId: accId } }).state;
+    expect(s.payments.at(-1)).toMatchObject({ accountId: accId, amount: -1000 });
+
+    // P2: 付款冲回补 reversalOf
+    const pp = prepaid().s;
+    const origPay = pp.payables!.payments[0];
+    const payRevState = as('财务-林', pp, { type: 'payable.payment.reverse', payload: { supplierPaymentId: origPay.id, reason: '冲回原付款' } }).state;
+    expect(payRevState.payments.at(-1)?.reversalOf).toBe(origPay.paymentId);
+
+    // P0: 扣款登记缺 agreed 抛 DATA_INVALID
+    const ds = s;
+    ds.payables!.bills.push({ id: 'b-ded', code: 'AP-DED', supplierId: po1.supplierId, supplier: po1.supplier, invoiceNo: 'DED-1', invoiceDate: today, currency: 'CNY', amount: 500, taxAmount: 0, taxRate: '0%', lines: [{ purchaseId: po1.id, purchaseCode: po1.code, kind: 'material', amount: 500 }], terms: [], due: today, dueBasis: '月结', fileIds: [], note: '', state: 'open', registeredAt: today + 'T00:00:00Z', registeredBy: '财务-林' });
+    (ds as any).platform = { claims: [{ id: 'cl-bad', code: 'CLM-BAD', state: 'Open', coordination: { recoveries: [{ id: 'rec-bad', supplierId: po1.supplierId, supplierName: po1.supplier, currency: 'CNY', state: 'Agreed', method: 'deduction', events: [] }, { id: 'rec-mix', supplierId: po1.supplierId, supplierName: po1.supplier, currency: 'CNY', state: 'Agreed', method: 'mixed', agreed: 100, settlements: [{ id: 'st-r1', kind: 'receipt', amount: 40, currency: 'CNY', date: '2026-10-08', reference: 'REC-REF-40', at: '2026-10-08T00:00:00Z', by: '财务', byId: 'fin' }], events: [] }] } }] };
+    expect(err(() => as('财务-林', ds, { type: 'payable.deduction.register', payload: { recoveryId: 'rec-bad', billId: 'b-ded', amount: 10, reference: 'DD-BAD' } }))).toContain('缺失或无效');
+
+    // P2: mixed 追偿扣款冲回后刷新 settledRef/settledDate，不残留失效扣款编号
+    const mixDed = as('财务-林', ds, { type: 'payable.deduction.register', payload: { recoveryId: 'rec-mix', billId: 'b-ded', amount: 60, reference: 'DD-MIX-60' } });
+    const afterRev = as('财务-林', mixDed.state, { type: 'payable.deduction.reverse', payload: { id: String(mixDed.result.id), reason: '改按收款' } }).state;
+    const mixRec = (afterRev as any).platform.claims[0].coordination.recoveries.find((r: any) => r.id === 'rec-mix');
+    expect(mixRec).toMatchObject({ state: 'Agreed', settled: 40, settledRef: 'REC-REF-40', settledDate: '2026-10-08' });
+
+    // P2: 已确认结算损坏 prepaymentApplied 抛 DATA_INVALID
+    const corrupt = structuredClone(s);
+    const cst = corrupt.payables!.settlements.find(x => x.state === 'confirmed')!;
+    (cst.confirmation as any).prepaymentApplied = Number.NaN;
+    corrupt.payables!.bills.push({ id: 'b-corrupt-st', code: 'AP-CS', supplierId: po1.supplierId, supplier: po1.supplier, invoiceNo: 'CS-1', invoiceDate: today, currency: 'CNY', amount: 100, taxAmount: 0, taxRate: '0%', lines: [{ purchaseId: po1.id, purchaseCode: po1.code, kind: 'material', amount: 100, settlementId: cst.id }], terms: [], due: today, dueBasis: '月结', fileIds: [], note: '', state: 'open', registeredAt: today + 'T00:00:00Z', registeredBy: '财务-林' });
+    expect(err(() => payableBills(corrupt, today))).toContain('预付抵扣');
   });
 });

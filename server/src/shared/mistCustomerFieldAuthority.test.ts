@@ -1,6 +1,7 @@
 import {describe,it,expect} from 'vitest';
 import {randomUUID} from 'node:crypto';
 import {applyMistCommand,createMistState,type MistContext,type MistCustomer} from './mistWorkspace';
+import {customerCommandChangesCredit} from './mistCustomerFieldAuthority';
 const initial:MistCustomer={id:'customer',code:'BCS',name:'Birchline',ownerId:'staff',owner:'Staff',country:'英国',city:'Leeds',industry:'品牌',grade:'B',currency:'GBP',terms:'OA30',incoterm:'FCA上海',categories:'成衣',creditLimit:1000,since:'2026-11-18'};
 function fixture(scopes:string[]=[]){const ctx:MistContext={id:randomUUID,actorId:'staff',actorName:'Staff',now:'2026-11-18T04:00:00Z',members:[{id:'staff',name:'Staff',active:true,groups:['fabric','garment']}],can:s=>scopes.includes(s)};const state=createMistState(ctx,'empty');state.customers=[{...initial}];return{ctx,state};}
 function forbidden(fn:()=>unknown){try{fn();throw Error('Unexpected success');}catch(error){expect(error).toMatchObject({code:'FORBIDDEN',status:403});}}
@@ -16,4 +17,11 @@ describe('Customer field authority',()=>{
  it('does not bypass the guard through the old customer.update alias',()=>{const{state,ctx}=fixture(['relations:write']);forbidden(()=>applyMistCommand(state,{type:'customer.update',payload:{id:'customer',patch:{grade:'A',creditLimit:2000}}},ctx));});
  it('rolls back the entire customer import when a later row attempts a grade or credit grant',()=>{for(const protectedRow of [{grade:'A',creditLimit:'0'},{grade:'',creditLimit:'10'}]){const{state,ctx}=fixture(['relations:write']),before=structuredClone(state);const row={name:'Allowed first',code:'FIRST',currency:'GBP',owner:'',grade:'',creditLimit:'0'};expect(()=>applyMistCommand(state,{type:'market.import',payload:{kind:'customer',rows:[row,{...row,name:'Forbidden second',code:'SECOND',...protectedRow}]}},ctx)).toThrow(/第 3 行.*权限/);expect(state).toEqual(before);}});
  it.each([-1,0.001])('preserves amount validation before mutation for %s',creditLimit=>{const{state,ctx}=fixture(['relations:write','risk:admin']);expect(()=>applyMistCommand(state,{type:'market.customer.update',payload:{id:'customer',patch:{creditLimit}}},ctx)).toThrow(/非负|两位/);});
+ it('treats only undefined or strict 0 as non-credit on customer import and create',()=>{
+  expect(customerCommandChangesCredit({type:'market.import',payload:{kind:'customer',rows:[{name:'A',creditLimit:undefined},{name:'B',creditLimit:0}]}})).toBe(false);
+  for(const bad of [null,'','0','abc',Number.NaN,100]){
+   expect(customerCommandChangesCredit({type:'market.import',payload:{kind:'customer',rows:[{name:'A',creditLimit:bad}]}})).toBe(true);
+   expect(customerCommandChangesCredit({type:'market.customer.create',payload:{input:{creditLimit:bad}}})).toBe(true);
+  }
+ });
 });

@@ -851,7 +851,7 @@ describe('G. 上游模型与网络错误中文映射防泄露', () => {
       .mockRejectedValueOnce(timedOut));
 
     await expect(testLlmProvider(provider, BASE_INPUT.signal)).rejects.toThrow('无法连接到模型服务，请检查服务地址与网络设置');
-    await expect(testLlmProvider(provider, BASE_INPUT.signal)).rejects.toThrow('无法连接到模型服务，请检查服务地址与网络设置');
+    await expect(testLlmProvider(provider, BASE_INPUT.signal)).rejects.toThrow('无法解析接口域名，请检查接口地址是否正确');
     await expect(testLlmProvider(provider, BASE_INPUT.signal)).rejects.toThrow('连接模型服务超时，请检查网络或服务地址');
   });
 });

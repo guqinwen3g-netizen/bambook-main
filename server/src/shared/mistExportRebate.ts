@@ -226,10 +226,16 @@ function splitByWeight(total: number, weights: number[]) {
   return out;
 }
 
-const sumQty = (nums: number[]) => Math.round(nums.reduce((n, v) => n + Math.max(0, v || 0), 0) * 1e6) / 1e6;
-const subQty = (a: number, b: number) => Math.max(0, Math.round((Math.max(0, a || 0) - Math.max(0, b || 0)) * 1e6) / 1e6);
-const shipmentLineQty = (shipment: FulfillmentShipment | undefined, lineId: string) =>
-  shipment ? sumQty(shipment.lines.filter(sl => sl.lineId === lineId).map(sl => sl.quantity)) : 0;
+const requireNonNegativeFinite = (v: unknown, label: string): number => {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) {
+    fail(`${label}缺失或无效`, 'DATA_INVALID');
+  }
+  return v;
+};
+const sumQty = (nums: number[]) => Math.round(nums.reduce((n, v) => n + requireNonNegativeFinite(v, '数量'), 0) * 1e6) / 1e6;
+const subQty = (a: number, b: number) => Math.max(0, Math.round((requireNonNegativeFinite(a, '数量') - requireNonNegativeFinite(b, '扣减数量')) * 1e6) / 1e6);
+const shipmentLineQty = (shipment: FulfillmentShipment | undefined, lineId: string, branchIds?: ReadonlySet<string>) =>
+  shipment ? sumQty(shipment.lines.filter(sl => sl.lineId === lineId && (!branchIds || (!!sl.productionId && branchIds.has(sl.productionId)))).map(sl => sl.quantity)) : 0;
 
 /**
  * 统计指定出运单（及可选订单条目）上未取消的售后实物退货数量（ReturnRefund / Replace 等永久实物退回，不含返修交还 Repair）。
@@ -254,8 +260,13 @@ export function shipmentPhysicalReturnQty(
       ? disp.kind === 'ReturnRefund' || disp.kind === 'Replace'
       : goods.destination !== 'Repair';
     if (!isExportReturn) continue;
-    const qty = Math.max(0, goods.quantity || 0, goods.receivedQuantity || 0);
-    if (!(qty > 0)) continue;
+    const hasValidQty = typeof goods.quantity === 'number' && Number.isFinite(goods.quantity) && goods.quantity > 0;
+    const hasValidReceivedQty = typeof goods.receivedQuantity === 'number' && Number.isFinite(goods.receivedQuantity) && goods.receivedQuantity > 0;
+    if (!hasValidQty && !hasValidReceivedQty) {
+      unattributed = true;
+      continue;
+    }
+    const qty = Math.max(hasValidQty ? goods.quantity! : 0, hasValidReceivedQty ? goods.receivedQuantity! : 0);
     const goodsLineId = typeof goods.source?.lineId === 'string' ? goods.source.lineId.trim() : '';
     if (!goodsLineId) {
       unattributed = true;
@@ -274,9 +285,10 @@ export function netShipmentLineQty(
   root: Pick<Root, 'platform'>,
   shipment: FulfillmentShipment | undefined,
   lineId: string,
+  branchIds?: ReadonlySet<string>,
 ): number {
   if (!shipment) return 0;
-  const gross = shipmentLineQty(shipment, lineId);
+  const gross = shipmentLineQty(shipment, lineId, branchIds);
   if (!(gross > 0)) return 0;
   const ret = shipmentPhysicalReturnQty(root, shipment.id, lineId).returned;
   return subQty(gross, ret);
@@ -291,6 +303,7 @@ export function netShipmentLineQty(
  */
 function allocateBillLinesForShipment(root: Root, customs: FulfillmentCustoms, bill: SupplierBill) {
   const purchases = root.fulfillment?.purchases || [];
+  const productions = root.productions || [];
   const activeShipments = (root.fulfillment?.shipments || []).filter(s => s.state !== 'cancelled');
   const currentShipment = activeShipments.find(s => s.id === customs.shipmentId);
   const remaining = rebateBillRemainingMinor(root, bill, customs.id);
@@ -303,33 +316,60 @@ function allocateBillLinesForShipment(root: Root, customs: FulfillmentCustoms, b
     if (!purchase) return 0;
     const mine = confirmedSettlements.filter(st => st.purchaseId === purchase.id);
     if (mine.some(st => st.final)) return sumQty(mine.map(st => st.quantity));
-    return Math.max(0, purchase.quantity || 0);
+    return requireNonNegativeFinite(purchase.quantity ?? 0, '采购数量');
   };
 
   let hasOtherShipment = false;
   let hasPartialPurchaseShipment = false;
   let hasReturnDeduction = false;
+  let hasExcludedBillLine = false;
+  const blockers: string[] = [];
   const lineInfos = bill.lines.map((line, i) => {
     const purchase = purchases.find(p => p.id === line.purchaseId);
     const lineId = purchase?.lineId || '';
+    const linkedBranches = purchase ? productions.filter(pr => pr.sourcePurchaseId === purchase.id) : [];
+    const linkedBranchIds = new Set(linkedBranches.map(pr => pr.id));
+    const allLineShipments = lineId
+      ? activeShipments.filter(s => s.lines.some(sl => sl.lineId === lineId))
+      : [];
+    const allLineShipmentLines = allLineShipments.flatMap(s => s.lines.filter(sl => sl.lineId === lineId));
+    const hasExplicitBranchLinks = linkedBranchIds.size > 0
+      && allLineShipmentLines.length > 0
+      && allLineShipmentLines.every(sl => !!sl.productionId)
+      && allLineShipmentLines.some(sl => linkedBranchIds.has(sl.productionId!));
+    const branchFilter = hasExplicitBranchLinks ? linkedBranchIds : undefined;
+    const activePurchasesOnLine = lineId
+      ? purchases.filter(p => p.lineId === lineId && p.state === 'approved' && !p.cancellation)
+      : [];
+    const hasAmbiguousMultiContract = activePurchasesOnLine.length > 1 && !branchFilter;
     const batchShipments = lineId
-      ? activeShipments.filter(s => s.lines.some(sl => sl.lineId === lineId)).sort((a, b) => a.id.localeCompare(b.id))
+      ? activeShipments.filter(s => s.lines.some(sl => sl.lineId === lineId && (!branchFilter || (!!sl.productionId && branchFilter.has(sl.productionId))))).sort((a, b) => a.id.localeCompare(b.id))
       : [];
     const others = batchShipments.filter(s => s.id !== customs.shipmentId);
     if (others.length > 0) hasOtherShipment = true;
-    const curGrossQty = lineId ? shipmentLineQty(currentShipment, lineId) : 0;
-    const curQty = lineId ? netShipmentLineQty(root, currentShipment, lineId) : 0;
+    const curGrossQty = lineId ? shipmentLineQty(currentShipment, lineId, branchFilter) : 0;
+    const curQty = lineId ? netShipmentLineQty(root, currentShipment, lineId, branchFilter) : 0;
     const curReturnedQty = subQty(curGrossQty, curQty);
     if (curReturnedQty > 0) hasReturnDeduction = true;
+    if (curQty <= 0) hasExcludedBillLine = true;
     const effectivePurchaseQty = effectivePurchaseQtyOf(purchase);
     if (curQty > 0 && effectivePurchaseQty > 0 && curQty < effectivePurchaseQty) {
       hasPartialPurchaseShipment = true;
     }
-    return { line, index: i, purchase, lineId, batchShipments, others, curGrossQty, curQty, curReturnedQty, effectivePurchaseQty };
+    return { line, index: i, purchase, lineId, branchFilter, hasAmbiguousMultiContract, batchShipments, others, curGrossQty, curQty, curReturnedQty, effectivePurchaseQty };
   });
 
-  const isSplit = hasOtherShipment || remaining.alreadyClaimedTaxable > 0 || hasPartialPurchaseShipment || hasReturnDeduction;
-  const seenLineIds = new Set<string>();
+  const isSplit = hasOtherShipment || remaining.alreadyClaimedTaxable > 0 || hasPartialPurchaseShipment || hasReturnDeduction || hasExcludedBillLine;
+  const needsSplitRatio = hasOtherShipment || remaining.alreadyClaimedTaxable > 0 || hasPartialPurchaseShipment || hasReturnDeduction;
+  if (needsSplitRatio) {
+    for (const info of lineInfos) {
+      if (info.hasAmbiguousMultiContract && info.curQty > 0) {
+        blockers.push(`专票 ${bill.invoiceNo}：订单条目存在多张有效采购合同且缺少出运分支关联，无法自动按比例拆配，请补齐分支关联或人工核定`);
+        break;
+      }
+    }
+  }
+  const seenLineKeys = new Set<string>();
   let allocatedQuantity = 0;
   let totalQuantity = 0;
   let returnedQuantity = 0;
@@ -338,10 +378,11 @@ function allocateBillLinesForShipment(root: Root, customs: FulfillmentCustoms, b
     const fullTaxable = fullLineTaxables[info.index];
     const fullInputTax = fullLineInputTaxes[info.index];
     const curQty = info.curQty;
+    const lineKey = info.branchFilter ? `${info.lineId}:${info.line.purchaseId}` : info.lineId;
 
     if (!isSplit) {
-      if (info.lineId && !seenLineIds.has(info.lineId)) {
-        seenLineIds.add(info.lineId);
+      if (lineKey && !seenLineKeys.has(lineKey)) {
+        seenLineKeys.add(lineKey);
         allocatedQuantity = sumQty([allocatedQuantity, curQty]);
         totalQuantity = sumQty([totalQuantity, curQty]);
       }
@@ -353,14 +394,14 @@ function allocateBillLinesForShipment(root: Root, customs: FulfillmentCustoms, b
       };
     }
 
-    const allGrossShippedQty = sumQty(info.batchShipments.map(s => shipmentLineQty(s, info.lineId)));
-    const batchNetQtys = info.batchShipments.map(s => netShipmentLineQty(root, s, info.lineId));
+    const allGrossShippedQty = sumQty(info.batchShipments.map(s => shipmentLineQty(s, info.lineId, info.branchFilter)));
+    const batchNetQtys = info.batchShipments.map(s => netShipmentLineQty(root, s, info.lineId, info.branchFilter));
     const allNetShippedQty = sumQty(batchNetQtys);
     const purchaseQty = info.effectivePurchaseQty;
     const denominator = Math.max(purchaseQty, allGrossShippedQty);
 
-    if (info.lineId && !seenLineIds.has(info.lineId)) {
-      seenLineIds.add(info.lineId);
+    if (lineKey && !seenLineKeys.has(lineKey)) {
+      seenLineKeys.add(lineKey);
       allocatedQuantity = sumQty([allocatedQuantity, curQty]);
       totalQuantity = sumQty([totalQuantity, denominator]);
       returnedQuantity = sumQty([returnedQuantity, info.curReturnedQty]);
@@ -404,6 +445,7 @@ function allocateBillLinesForShipment(root: Root, customs: FulfillmentCustoms, b
     returnedQuantity,
     perLine,
     remaining,
+    blockers,
   };
 }
 
@@ -457,7 +499,7 @@ export function rebatePlan(root: Root, customs: FulfillmentCustoms, exportDate: 
   const shipmentReturnedQty = subQty(shipmentGrossQty, shipmentNetQty);
   const shipmentReturnBlockers: string[] = [];
   if (currentShipment && shipmentReturnInfo.unattributed) {
-    shipmentReturnBlockers.push(`出运 ${currentShipment.code} 存在未关联订单条目的售后实物退货记录，请先核对退货明细后再申报出口退税`);
+    shipmentReturnBlockers.push(`出运 ${currentShipment.code} 存在未关联订单条目或数量缺失/无效的售后实物退货记录，请先核对退货明细后再申报出口退税`);
   } else if (currentShipment && shipmentGrossQty > 0 && shipmentReturnedQty > 0 && shipmentNetQty <= 0) {
     shipmentReturnBlockers.push(`出运 ${currentShipment.code} 对应货物已全额发生售后实物退货（净出口数量为 0），不能申报出口退税`);
   }
@@ -468,7 +510,7 @@ export function rebatePlan(root: Root, customs: FulfillmentCustoms, exportDate: 
     const rows: RebateBillPlan[] = bills.map(bill => {
       const alloc = allocateBillLinesForShipment(root, customs, bill);
       const rem = alloc.remaining;
-      const own: string[] = [];
+      const own: string[] = [...alloc.blockers];
       let taxable = 0;
       let inputTaxCap = 0;
       let excluded = 0;
@@ -535,7 +577,7 @@ export function rebatePlan(root: Root, customs: FulfillmentCustoms, exportDate: 
   const rows: RebateBillPlan[] = bills.map(bill => {
     const alloc = allocateBillLinesForShipment(root, customs, bill);
     const rem = alloc.remaining;
-    const parts: RebateLinePart[] = [], own: string[] = [];
+    const parts: RebateLinePart[] = [], own: string[] = [...alloc.blockers];
     let excluded = 0, inputTaxCap = 0;
 
     if (rem.remainingTaxable <= 0 || rem.remainingInputTax <= 0) {
@@ -584,14 +626,20 @@ export function rebatePlan(root: Root, customs: FulfillmentCustoms, exportDate: 
     }
 
     // 跨报关单守恒封顶：若本票拆配汇总超出该专票在其他申报扣减后的剩余计税额或进项税额，按各 part 权重精确回缩。
+    const requirePartInputTaxMinor = (part: RebateLinePart) => {
+      if (typeof part.inputTaxShare !== 'number' || !Number.isFinite(part.inputTaxShare)) {
+        fail('退税明细进项税分摊缺失或无效', 'DATA_INVALID');
+      }
+      return mistMoneyMinor(part.inputTaxShare);
+    };
     const rawPartsTaxable = parts.reduce((sum, part) => sum + mistMoneyMinor(part.taxable), 0);
-    const rawPartsInputTax = parts.reduce((sum, part) => sum + mistMoneyMinor(part.inputTaxShare || 0), 0);
+    const rawPartsInputTax = parts.reduce((sum, part) => sum + requirePartInputTaxMinor(part), 0);
     if (parts.length && rawPartsTaxable > rem.remainingTaxable) {
       const scaled = splitByWeight(rem.remainingTaxable, parts.map(part => mistMoneyMinor(part.taxable)));
       parts.forEach((part, idx) => { part.taxable = major(scaled[idx]); });
     }
     if (parts.length && rawPartsInputTax > rem.remainingInputTax) {
-      const scaled = splitByWeight(rem.remainingInputTax, parts.map(part => mistMoneyMinor(part.inputTaxShare || 0)));
+      const scaled = splitByWeight(rem.remainingInputTax, parts.map(part => requirePartInputTaxMinor(part)));
       parts.forEach((part, idx) => { part.inputTaxShare = major(scaled[idx]); });
       inputTaxCap = rem.remainingInputTax;
     } else if (inputTaxCap > rem.remainingInputTax) {
@@ -609,7 +657,7 @@ export function rebatePlan(root: Root, customs: FulfillmentCustoms, exportDate: 
     }
     for (const group of groups.values()) {
       const taxable = group.reduce((sum, part) => sum + mistMoneyMinor(part.taxable), 0);
-      const cap = group.reduce((sum, part) => sum + mistMoneyMinor(part.inputTaxShare || 0), 0);
+      const cap = group.reduce((sum, part) => sum + requirePartInputTaxMinor(part), 0);
       const calculated = rebateFor(taxable, group[0].rate);
       const allocated = splitByWeight(Math.min(calculated, cap), group.map(part => mistMoneyMinor(part.taxable)));
       group.forEach((part, index) => {

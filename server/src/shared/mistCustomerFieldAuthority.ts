@@ -16,8 +16,9 @@ export function assertCustomerFieldAuthority(context:MistContext,before:Fields|u
 /** Runtime risk uses the actual changed credit, not the generic archive-write command name. */
 export function customerCommandChangesCredit(command:{type?:string;payload?:any},state?:Pick<MistState,'customers'>|null):boolean{
  const p=command.payload;
- if(command.type==='market.customer.create')return p?.input?.creditLimit!==undefined&&Number(p.input.creditLimit)!==0;
- if(command.type==='market.import'&&p?.kind==='customer')return !Array.isArray(p.rows)||p.rows.some((row:any)=>Number(row?.creditLimit||0)!==0);
+ const setsCredit=(value:unknown)=>value!==undefined&&(typeof value!=='number'||!Number.isFinite(value)||value!==0);
+ if(command.type==='market.customer.create')return setsCredit(p?.input?.creditLimit);
+ if(command.type==='market.import'&&p?.kind==='customer')return !Array.isArray(p.rows)||p.rows.some((row:any)=>setsCredit(row?.creditLimit));
  if(!['market.customer.update','customer.update'].includes(command.type||''))return false;
  const patch=p?.patch;if(!patch||typeof patch!=='object')return false;
  const before=state?.customers.find(c=>c.id===p.id);

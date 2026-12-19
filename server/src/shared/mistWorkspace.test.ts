@@ -449,3 +449,14 @@ it('clears stale escalation when multi-stage payment advances with the same prim
   expect(state.reviewEscalations?.[qReviewId2]).toBeUndefined();
   expect(state.reviewEscalations?.[qReviewId1]).toBeTruthy();
 });
+
+it('Wave 61-Fix-A: finance.fx.reverse throws DATA_INVALID when target account balance is non-finite', () => {
+  const ctx: MistContext = { id: () => 'fx-1', now: '2026-10-15T08:00:00Z', actorId: 'fin', actorName: '财务' };
+  const state = createMistState(ctx, 'empty');
+  state.bankAccounts = [
+    { id: 'acc-usd', code: 'USD-1', name: '美元户', bankName: '测试行', accountNo: 'U1', currency: 'USD', openingDate: '2026-01-01', openingBalance: 1000 } as any,
+    { id: 'acc-cny', code: 'CNY-1', name: '人行户', bankName: '测试行', accountNo: 'C1', currency: 'CNY', openingDate: '2026-01-01', openingBalance: Number.NaN } as any,
+  ];
+  state.fxRecords = [{ id: 'fx-s1', code: 'FX-1', kind: 'settlement', date: '2026-10-10', currency: 'USD', amount: 100, localCurrency: 'CNY', localAmount: 700, rate: '7', fromAccountId: 'acc-usd', toAccountId: 'acc-cny', receipts: [], createdAt: '2026-10-10T00:00:00Z', actor: '财务' } as any];
+  expect(() => applyMistCommand(state, { type: 'finance.fx.reverse', payload: { id: 'fx-s1', reason: '冲回' } }, ctx)).toThrow('余额数据缺失或无效');
+});

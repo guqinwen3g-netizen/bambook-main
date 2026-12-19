@@ -139,14 +139,18 @@ export async function loadEffectivePermissionScopes(
     const membership = await prisma.companyMember.findFirst({where:{companyId,userId,status:'active'},include:{company:true}});
     if (membership?.companyId === companyId && membership.company?.id === companyId && isCompanyAdministrator(membership,userId)) for (const scope of COMPANY_ADMINISTRATION_SCOPES) scopes.add(scope);
   }
-  if (companyId && typeof prisma.department?.findFirst === 'function') {
-    const ledDept = await prisma.department.findFirst({ where: { companyId, headId: userId, status: 'active', parentId: { not: null } }, select: { id: true, metadata: true } });
-    if (ledDept) {
-      const attrs = Array.isArray((ledDept.metadata as { businessAttributes?: unknown } | null)?.businessAttributes)
-        ? ((ledDept.metadata as { businessAttributes: unknown[] }).businessAttributes.filter((v): v is string => typeof v === 'string'))
-        : [];
-      // 2026-12-09 用户定案：仅业务部门主管派生 reports:admin（看本部门毛利），后勤/QC/人事等非业务部门主管不派生 reports:admin。
-      const isBusinessDept = attrs.length === 0 || attrs.includes('fabric_business') || attrs.includes('garment_business');
+  if (companyId && (typeof prisma.department?.findMany === 'function' || typeof prisma.department?.findFirst === 'function')) {
+    const ledDepts = typeof prisma.department?.findMany === 'function'
+      ? await prisma.department.findMany({ where: { companyId, headId: userId, status: 'active', parentId: { not: null } }, select: { id: true, metadata: true } })
+      : await prisma.department.findFirst({ where: { companyId, headId: userId, status: 'active', parentId: { not: null } }, select: { id: true, metadata: true } }).then(d => d ? [d] : []);
+    if (ledDepts.length > 0) {
+      // 2026-12-09 用户定案：仅明确标注为业务部门的主管派生 reports:admin（看本部门毛利），未标注或非业务部门主管不派生 reports:admin。
+      const isBusinessDept = ledDepts.some(dept => {
+        const attrs = Array.isArray((dept.metadata as { businessAttributes?: unknown } | null)?.businessAttributes)
+          ? ((dept.metadata as { businessAttributes: unknown[] }).businessAttributes.filter((v): v is string => typeof v === 'string'))
+          : [];
+        return attrs.includes('fabric_business') || attrs.includes('garment_business');
+      });
       for (const scope of DEPARTMENT_HEAD_DERIVED_SCOPES) {
         if (scope === 'reports:admin' && !isBusinessDept) continue;
         scopes.add(scope);
@@ -320,8 +324,9 @@ export function createPermissionService(opts: PermissionServiceOptions) {
   /** 本人在册的小组 id（小组本身未软删）。模型缺失/查询失败一律视为无组，绝不放大视野。 */
   async function resolveActiveTeamIds(userId: string): Promise<string[]> {
     try {
+      const companyId = currentCompanyId();
       const rows = await (prisma as any).teamMember.findMany({
-        where: { userId, leftAt: null, team: { deletedAt: null } },
+        where: { userId, leftAt: null, team: { deletedAt: null, ...(companyId ? { companyId } : {}) } },
         select: { teamId: true },
       });
       return Array.from(new Set((rows ?? []).map((r: any) => r.teamId).filter(Boolean)));
@@ -333,8 +338,9 @@ export function createPermissionService(opts: PermissionServiceOptions) {
   /** 小组在册成员 id ∪ 本人（去重、去空） */
   async function resolveTeamMemberIds(teamIds: string[], selfUserId: string): Promise<string[]> {
     try {
+      const companyId = currentCompanyId();
       const rows = await (prisma as any).teamMember.findMany({
-        where: { teamId: { in: teamIds }, leftAt: null },
+        where: { teamId: { in: teamIds }, leftAt: null, ...(companyId ? { team: { deletedAt: null, companyId } } : {}) },
         select: { userId: true },
       });
       return Array.from(new Set([...(rows ?? []).map((r: any) => r.userId), selfUserId].filter(Boolean)));
@@ -363,15 +369,26 @@ export function createPermissionService(opts: PermissionServiceOptions) {
     // Real stored legacy role IDs keep their existing explicit mapping. Custom
     // IDs retain the matrix's self default; arbitrary Role.name is not authority.
     const roleIdsFromLegacy = current.roleIds.flatMap(roleId => LEGACY_TO_ROLE_ID[roleId] || [roleId]);
-    // 以最高权限角色的 rule 为准（SuperAdmin=all 优先）— 取第一个非 self 的角色
+    // 多角色按明确权重合并：all > team > self（hr 豁免模块保留 department > team > self），避免 department 覆盖吞掉 team；多个 all 规则取更宽的 write。
+    const isDeptExempt = DEPT_SCOPE_EXEMPT_MODULES.has(moduleName);
+    const scopeWeight = (r: DataScopeRule): number => {
+      if (r.kind === 'all') return 4;
+      if (r.kind === 'team') return isDeptExempt ? 2 : 3;
+      if (r.kind === 'department') return isDeptExempt ? 3 : 2;
+      return 1;
+    };
+    const writeWeight = (w?: 'all' | 'department' | 'self') => (!w || w === 'all') ? 3 : w === 'department' ? 2 : 1;
     let rule: DataScopeRule = { kind: 'self' };
     if (roleIdsFromLegacy.some((rid) => systemRoleCode(rid) === SYSTEM_ROLE_IDS.SUPER_ADMIN)) {
       rule = { kind: 'all' };
     } else {
       for (const rid of roleIdsFromLegacy) {
         const r = getDataScopeRule(rid, moduleName);
-        if (r.kind === 'all') { rule = r; break; }
-        if (r.kind !== 'self') rule = r; // 取第一个非 self 的更宽规则
+        if (r.kind === 'all') {
+          if (rule.kind !== 'all' || writeWeight(r.write) > writeWeight(rule.write)) rule = r;
+          continue;
+        }
+        if (scopeWeight(r) > scopeWeight(rule)) rule = r;
       }
     }
 
@@ -409,10 +426,16 @@ export function createPermissionService(opts: PermissionServiceOptions) {
     if (rule.kind === 'department' && rule.includeDescendantDepartments && deptIds.length > 0) {
       deptIds = await collectSubtreeDeptIds(Array.from(new Set(deptIds)));
     }
-    // 然后查这些部门的 userId（active 状态）
+    // 然后查这些部门的 userId（active 状态，限定当前公司租户）
+    const companyId = currentCompanyId();
     const usersInDept = deptIds.length > 0
       ? await prisma.userAccount.findMany({
-          where: { deletedAt: null, status: 'active', primaryDeptId: { in: deptIds } },
+          where: {
+            deletedAt: null,
+            status: 'active',
+            primaryDeptId: { in: deptIds },
+            ...(companyId ? { companyMembers: { some: { companyId, status: 'active' } } } : {}),
+          },
           select: { id: true },
         })
       : [];
