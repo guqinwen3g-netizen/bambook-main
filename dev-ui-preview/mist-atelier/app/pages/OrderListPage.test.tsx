@@ -11,7 +11,7 @@ import { MistRoot, ToastProvider } from '../../../../components/mist';
 import type { MistState } from '../../../../server/src/shared/mistWorkspace';
 import { Nav } from '../nav';
 const store = vi.hoisted(() => ({ state: null as MistState | null, canWrite:true, loading: false, error: '', workspace: { id: 'w', ownerId: 'test-user', revision: 0, state: null as MistState|null }, run: vi.fn(), refresh: vi.fn(), downloadFile: vi.fn(), uploadFile: vi.fn() }));
-vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => store }));
+vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => store, useOptionalMistWorkspace: () => store }));
 vi.mock('../runtime/auth', () => { const useMistSession = () => ({ status:'authenticated', sessionKey:'order-test', user:{id:'test-user',displayName:'负责人'}, hasPermission:(scope:string)=>scope.endsWith(':read')||store.canWrite,canAccessView:()=>true }); return { useMistSession, useOptionalMistSession: useMistSession }; });
 import { OrderListPage, downloadMistCsv, formatOrderDueLabel } from './OrderListPage';
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';

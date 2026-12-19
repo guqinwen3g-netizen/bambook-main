@@ -37,6 +37,7 @@ const PAGE_SIZE = 20;
 const STATUS_LABEL: Record<MarketSupplier['status'], string> = { active: '合作中', paused: '已暂停', blocked: '已停用' };
 const STATUS_TONE: Record<MarketSupplier['status'], Tone> = { active: 'ok', paused: 'warn', blocked: 'bad' };
 const GRADE_TONE: Record<string, Tone> = { A: 'ok', B: 'accent', C: 'warn', D: 'bad' };
+const gradeTone = (grade: string): Tone => (Object.hasOwn(GRADE_TONE, grade) ? GRADE_TONE[grade] : 'neutral');
 const daysBetween = (from: string, to: string) => Math.round((Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / 86400000);
 
 export function certificateState(c: SupplierCertificate, day: string): { tone: Tone; label: string; key: 'expired' | 'expiring' | 'valid' } {
@@ -237,7 +238,7 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
   };
   const columns: Column<MarketSupplier>[] = [
     { key: 'name', header: '供应商', width: 'minmax(170px,1.3fr)', render: s => <ObjectCell name={s.name} meta={<><Mono>{s.code}</Mono> · {s.type}</>} /> },
-    { key: 'grade', header: '评级', width: '64px', render: s => { const g = supplierGrade(s); return g ? <Pill tone={GRADE_TONE[g.grade]}>{g.grade}</Pill> : <span className="mist-muted">—</span>; } },
+    { key: 'grade', header: '评级', width: '64px', render: s => { const g = supplierGrade(s); return g ? <Pill tone={gradeTone(g.grade)}>{g.grade}</Pill> : <span className="mist-muted">—</span>; } },
     { key: 'certs', header: '认证', width: 'minmax(120px,1fr)', hideOnMobile: true, render: s => { const certs = s.certificates || [], worst = certs.map(c => certificateState(c, day)).sort((a, b) => ['expired', 'expiring', 'valid'].indexOf(a.key) - ['expired', 'expiring', 'valid'].indexOf(b.key))[0]; return certs.length ? <span className="mist-col" style={{ gap: 2 }}><span>{certs.map(c => c.name.split(' ')[0]).join(' · ')}</span>{worst && worst.key !== 'valid' && <small className={worst.tone === 'bad' ? 'mist-tone-bad' : 'mist-tone-warn'}>{uiText(worst.label)}</small>}</span> : <span className="mist-muted">{uiText("未登记")}</span>; } },
     { key: 'open', header: '在手', width: '64px', align: 'right', render: s => <span className="mist-num">{perf.get(s.id)?.open.length || 0}</span> },
     { key: 'ontime', header: '准交率', width: '80px', align: 'right', hideOnMobile: true, render: s => { const p = perf.get(s.id); return p?.completed.length ? <span className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span className="mist-num">{rate(p.onTime, p.completed.length)}</span><small className="mist-muted">{p.onTime}/{p.completed.length}{uiText(" 单")}</small></span> : <span className="mist-muted">—</span>; } },
@@ -335,7 +336,7 @@ function SupplierDetail({ s, state, day, can, canAdmin, canContacts, canProcure,
     <div className="mist-row" style={{ flexWrap: 'wrap' }}>
       <Pill tone={STATUS_TONE[now]}>{STATUS_LABEL[now]}</Pill>
       <Pill>{s.type}</Pill>
-      {grade ? <Pill tone={GRADE_TONE[grade.grade]}>{uiText("评级 ")}{grade.grade}</Pill> : <Pill>{uiText("未评级")}</Pill>}
+      {grade ? <Pill tone={gradeTone(grade.grade)}>{uiText("评级 ")}{grade.grade}</Pill> : <Pill>{uiText("未评级")}</Pill>}
       {flags.filter(f => f.key === 'certExpired' || f.key === 'certExpiring').map(f => <Pill key={f.key} tone={f.tone}>{uiText(f.label)}</Pill>)}
     </div>
     {banner && <Banner tone={banner.tone} title={uiText(banner.title)}>{banner.text}</Banner>}
@@ -407,7 +408,7 @@ function SupplierDetail({ s, state, day, can, canAdmin, canContacts, canProcure,
     <DetailBlock title={uiText("评级历史")}>
       {s.ratings?.length ? <div className="mist-timeline" data-supplier-ratings>{[...s.ratings].reverse().map(r => <div key={r.id} className="mist-tl">
         <Avatar name={r.actor?.trim() || `${r.grade} · ${r.period}`} size="sm" />
-        <div><span className="mist-row" style={{ display: 'inline-flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}><Pill tone={GRADE_TONE[r.grade]}>{r.grade}</Pill>{' '}<b>· {r.period}</b></span> <small>· {shortWhen(r.at)} · {r.actor}</small><div className="mist-tl-text">{r.note}</div></div>
+        <div><span className="mist-row" style={{ display: 'inline-flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}><Pill tone={gradeTone(r.grade)}>{r.grade}</Pill>{' '}<b>· {r.period}</b> <small>· {shortWhen(r.at)} · {r.actor}</small></span><div className="mist-tl-text">{r.note}</div></div>
       </div>)}</div> : <span className="mist-muted">{uiText("尚未评级。")}</span>}
     </DetailBlock>
     {!!s.statusHistory?.length && <DetailBlock title={uiText("合作状态记录")}>
