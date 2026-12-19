@@ -548,3 +548,91 @@ it('W91: renders approval timeline avatars with real person initials, semantic o
   expect(items[2].textContent).toContain('已退回 · 周敏');
   expect(items[2].textContent).toContain('金额 USD 70,300.00');
 });
+
+it('W91 R2: handles formatDisplayAmount edge cases linearly and falls back timeline avatars cleanly when names are missing', async () => {
+  const { formatDisplayAmount } = await import('./pageKit');
+  expect(formatDisplayAmount('-73000.00')).toBe('-73,000.00');
+  expect(formatDisplayAmount('USD -73000.00')).toBe('USD -73,000.00');
+  expect(formatDisplayAmount('0')).toBe('0');
+  expect(formatDisplayAmount('73000')).toBe('73,000');
+  expect(formatDisplayAmount('USD 1234.567')).toBe('USD 1,234.567');
+  expect(formatDisplayAmount('USD 1234.5678')).toBe('USD 1,234.5678');
+  expect(formatDisplayAmount('73000.00 USD')).toBe('73,000.00 USD');
+  expect(formatDisplayAmount('USD 73,000.00')).toBe('USD 73,000.00');
+  expect(formatDisplayAmount('USD 999999999999999999999999999999.00')).toBe('USD 999,999,999,999,999,999,999,999,999,999.00');
+  expect(formatDisplayAmount('USD 73000.00 EUR')).toBe('USD 73000.00 EUR');
+  expect(formatDisplayAmount(null as unknown as string)).toBe('');
+  expect(formatDisplayAmount(undefined as unknown as string)).toBe('');
+  expect(formatDisplayAmount(123 as unknown as string)).toBe('');
+
+  const longLeadingZeros = '0'.repeat(50_000) + '1';
+  const t0 = performance.now();
+  expect(formatDisplayAmount(longLeadingZeros)).toBe(longLeadingZeros);
+  expect(performance.now() - t0).toBeLessThan(50);
+
+  const q = bridge.current.state.market.quotations[0];
+  q.status = 'Draft';
+  q.currency = 'USD';
+  q.lines = [{ ...q.lines[0], qty: '100', price: '123.00', amount: '12300.00' }];
+  q.total = '12300.00';
+  q.approvalHistory = [
+    {
+      id: 'ap-rej-noname',
+      requesterId: 'unknown-user',
+      reviewerId: 'demo-leader',
+      reviewerIds: ['demo-leader'],
+      status: 'rejected',
+      submittedAt: '2026-11-10T02:00:00.000Z',
+      decidedAt: '2026-11-10T03:00:00.000Z',
+      note: '无姓名退回',
+      fileIds: [],
+      details: [{ label: '金额', value: 'USD 70300.00' }],
+    },
+    {
+      id: 'ap-ok-noname',
+      requesterId: 'unknown-user',
+      reviewerId: 'demo-leader',
+      reviewerIds: ['demo-leader'],
+      status: 'approved',
+      submittedAt: '2026-11-11T02:00:00.000Z',
+      decidedAt: '2026-11-11T03:00:00.000Z',
+      note: '无姓名批准',
+      fileIds: [],
+      details: [{ label: '金额', value: 'USD 73000.00' }],
+    },
+  ];
+  q.approval = {
+    id: 'ap-pen-noname',
+    requesterId: 'missing-requester',
+    reviewerId: 'demo-leader',
+    reviewerIds: ['demo-leader'],
+    status: 'pending',
+    submittedAt: '2026-11-12T02:00:00.000Z',
+    fileIds: [],
+    details: [{ label: '金额', value: 'USD 12300.00' }],
+  };
+  bridge.current.state.members = [];
+  await mount(q.id);
+
+  const lineListText = host.querySelector('[role="list"]')?.textContent || '';
+  expect(lineListText).toContain('USD 12,300.00');
+  expect(lineListText).not.toContain('USD 12300.00');
+
+  const items = host.querySelectorAll('[data-ai-guide="quotations.approval-history"] .mist-tl');
+  expect(items.length).toBe(3);
+
+  const pendingAvatar = items[0].querySelector<HTMLElement>('.mist-avatar')!;
+  expect(pendingAvatar.getAttribute('data-tone')).toBe('accent');
+  expect(pendingAvatar.textContent).toBe('等');
+  expect(pendingAvatar.style.backgroundColor).toBe('');
+
+  const approvedAvatar = items[1].querySelector<HTMLElement>('.mist-avatar')!;
+  expect(approvedAvatar.getAttribute('data-tone')).toBe('ok');
+  expect(approvedAvatar.textContent).toBe('已');
+  expect(approvedAvatar.style.backgroundColor).toBe('');
+
+  const rejectedAvatar = items[2].querySelector<HTMLElement>('.mist-avatar')!;
+  expect(rejectedAvatar.getAttribute('data-tone')).toBe('bad');
+  expect(rejectedAvatar.textContent).toBe('已');
+  expect(rejectedAvatar.style.backgroundColor).toBe('');
+});

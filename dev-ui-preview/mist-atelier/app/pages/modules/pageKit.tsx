@@ -131,15 +131,22 @@ export const businessWhen = (value: string) => { const at = new Date(value); ret
 export const shortWhen = (value: string) => { const day = businessDay(value); return /^\d{4}-\d{2}-\d{2}$/.test(day) ? day.slice(5).replace('-', '/') : '—'; };
 /** 为金额文本的整数部分补千分位（兼容纯数字、"USD 73000.00" 及 "73000.00 USD" 形式），保留原有小数精度且不改写非法值。 */
 export function formatDisplayAmount(value: string): string {
+  if (typeof value !== 'string') return '';
   const trimmed = value.trim();
-  if (!trimmed) return value;
+  if (!trimmed || trimmed.length > 64) return value;
   const m = /^([A-Z]{3}\s+)?(-?\d+(?:\.\d+)?)(\s+[A-Z]{3})?$/.exec(trimmed);
   if (!m || (m[1] && m[3])) return value;
   const num = Number(m[2]);
   if (!Number.isFinite(num)) return value;
   const [intPart, fracPart] = m[2].split('.');
-  const formattedInt = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  return `${m[1] || ''}${formattedInt}${fracPart !== undefined ? `.${fracPart}` : ''}${m[3] || ''}`;
+  const negative = intPart.startsWith('-');
+  const digits = negative ? intPart.slice(1) : intPart;
+  let formattedInt = '';
+  for (let i = digits.length; i > 0; i -= 3) {
+    const start = Math.max(0, i - 3);
+    formattedInt = formattedInt ? `${digits.slice(start, i)},${formattedInt}` : digits.slice(start, i);
+  }
+  return `${m[1] || ''}${negative ? '-' : ''}${formattedInt}${fracPart !== undefined ? `.${fracPart}` : ''}${m[3] || ''}`;
 }
 
 /** Detailed specifications and history are available without dominating the current task. */
