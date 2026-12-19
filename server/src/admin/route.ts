@@ -38,8 +38,11 @@ type AdminRouterOptions = {
 };
 
 function auditId(): string {
-  return `alog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  return `alog_${crypto.randomUUID()}`;
 }
+
+const PERMISSION_SCOPE_RE = /^[a-z][a-z0-9_.-]*(?::[a-z0-9_.-]+)+$/;
+const LEGACY_UNSCOPED_ADMIN_RE = /^\/(suggestions|knowledge-acl|tool-permissions|knowledge-documents)(?:\/|$)/;
 
 function deletionStamp(): bigint {
   return BigInt(Date.now());
@@ -86,12 +89,12 @@ async function generateUserAccountId(prisma: PrismaClient, email: string, displa
     .replace(/^-+|-+$/g, '')
     .slice(0, 24) || 'user';
   for (let attempt = 0; attempt < 6; attempt += 1) {
-    const suffix = Math.random().toString(36).slice(2, 7);
+    const suffix = crypto.randomBytes(6).toString('hex');
     const id = `user_${slug}_${suffix}`;
     const existing = await prisma.userAccount.findUnique({ where: { id } });
     if (!existing) return id;
   }
-  return `user_${slug}_${Date.now().toString(36)}`;
+  return `user_${slug}_${crypto.randomUUID()}`;
 }
 
 /**
@@ -297,6 +300,18 @@ export function createAdminRouter(options: AdminRouterOptions) {
       return requirePermission('users:admin')(req, res, next);
     });
   }
+
+  // 纵深防御：以下旧接口底层表无 companyId，未支持公司隔离；即使绕过 tenantSurfaceGuard 也在此直接拒绝公司会话。
+  router.use((req: Request, res: Response, next) => {
+    if (LEGACY_UNSCOPED_ADMIN_RE.test(normalizeGuardPath(req.path)) && actorCompanyId(req)) {
+      return res.status(403).json({
+        ok: false,
+        error: 'TENANT_ROUTE_UNAVAILABLE',
+        message: '此旧接口尚未支持公司隔离，请使用公司业务页面。',
+      });
+    }
+    return next();
+  });
 
   /**
    * 公司边界：/users/:id 下的所有操作只允许本公司成员。
@@ -561,7 +576,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     }
     const actor = (req as any).actor;
     if (!initialAppointment) await options.prisma.auditLog.create({
-      data: { id: `alog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, actorId: actor?.userId || 'system', action: existing ? 'reactivate_user' : 'create_user', targetType: 'UserAccount', targetId: user.id, ip: req.ip },
+      data: { id: auditId(), actorId: actor?.userId || 'system', action: existing ? 'reactivate_user' : 'create_user', targetType: 'UserAccount', targetId: user.id, ip: req.ip },
     });
     if (existing) invalidateAccountStatusCache(user.id);
     let invitation: Delivery | undefined;
@@ -637,7 +652,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     if (status !== undefined) invalidateAccountStatusCache(id);
     const actor = (req as any).actor;
     await options.prisma.auditLog.create({
-      data: { id: `alog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, actorId: actor?.userId || 'system', action: 'update_user', targetType: 'UserAccount', targetId: id, ip: req.ip },
+      data: { id: auditId(), actorId: actor?.userId || 'system', action: 'update_user', targetType: 'UserAccount', targetId: id, ip: req.ip },
     });
     res.json({ ok: true });
   }));
@@ -654,30 +669,47 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const weak = generated ? null : passwordProblem(finalPassword);
     if (weak) return res.status(400).json({ ok: false, error: 'WEAK_PASSWORD', message: weak });
     const passwordHash = await auth.hashPassword(finalPassword);
-    const target = await options.prisma.userAccount.findUnique({ where: { id }, select: { metadata: true, email: true } });
-    if (!target) {
+    let targetEmail: string | null | undefined;
+    let notFound = false;
+    const runReset = async (tx: any) => {
+      if (typeof tx.$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR UPDATE`;
+      }
+      const current = await tx.userAccount.findUnique({ where: { id }, select: { metadata: true, email: true } });
+      if (!current) {
+        notFound = true;
+        return;
+      }
+      targetEmail = current.email;
+      const nowIso = new Date().toISOString();
+      await tx.userAccount.update({
+        where: { id },
+        data: {
+          passwordHash,
+          metadata: {
+            ...(current.metadata as any || {}),
+            forceChangePassword: true,
+            forceChangeReason: 'reset',
+            passwordResetAt: nowIso,
+            passwordChangedAt: nowIso,
+            // 新凭据代次：重置前签发的所有令牌（含同一秒签发的）一律失效。
+            credentialVersion: crypto.randomUUID(),
+            // 重置即视为账号可能外泄：该账号已登录的所有会话随之失效。
+            sessionsRevokedAt: nowIso,
+          },
+        },
+      });
+    };
+    if (typeof options.prisma.$transaction === 'function') {
+      await options.prisma.$transaction(runReset);
+    } else {
+      await runReset(options.prisma);
+    }
+    if (notFound) {
       return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '用户不存在。' });
     }
-    const nowIso = new Date().toISOString();
-    await options.prisma.userAccount.update({
-      where: { id },
-      data: {
-        passwordHash,
-        metadata: {
-          ...(target.metadata as any || {}),
-          forceChangePassword: true,
-          forceChangeReason: 'reset',
-          passwordResetAt: nowIso,
-          passwordChangedAt: nowIso,
-          // 新凭据代次：重置前签发的所有令牌（含同一秒签发的）一律失效。
-          credentialVersion: crypto.randomUUID(),
-          // 重置即视为账号可能外泄：该账号已登录的所有会话随之失效。
-          sessionsRevokedAt: nowIso,
-        },
-      },
-    });
     if (typeof (options.prisma as any).userVerificationCode?.deleteMany === 'function') {
-      const normalizedEmail = target.email?.trim().toLowerCase();
+      const normalizedEmail = targetEmail?.trim().toLowerCase();
       await (options.prisma as any).userVerificationCode.deleteMany({
         where: {
           OR: [
@@ -690,7 +722,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     invalidateAccountStatusCache(id);
     const actor = (req as any).actor;
     await options.prisma.auditLog.create({
-      data: { id: `alog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, actorId: actor?.userId || 'system', action: 'reset_password', targetType: 'UserAccount', targetId: id, ip: req.ip },
+      data: { id: auditId(), actorId: actor?.userId || 'system', action: 'reset_password', targetType: 'UserAccount', targetId: id, ip: req.ip },
     });
     res.json({
       ok: true,
@@ -773,6 +805,19 @@ export function createAdminRouter(options: AdminRouterOptions) {
         }
         // 公司最后管理员 / 总经理保护：锁定 Company 行后再计数，防并发抹除最后一位总经理或管理员账号
         if (companyId) {
+          // 事务内复核多公司归属（防中间件竞态或守卫漂移）：严禁公司会话抹除仍在他司有效/待审/暂停的账号。
+          if (typeof tx.companyMember?.findMany === 'function') {
+            const memberships = await tx.companyMember.findMany({
+              where: { userId: id, status: { in: ['active', 'pending', 'suspended'] } },
+              select: { companyId: true },
+            });
+            if (memberships.some((m: { companyId: string }) => m.companyId !== companyId)) {
+              throw new RoleWriteRejectedError('跨公司账号的身份资料由本人或平台管理员维护。', 403, 'PLATFORM_ACCOUNT_REQUIRED');
+            }
+            if (!memberships.some((m: { companyId: string }) => m.companyId === companyId)) {
+              throw new RoleWriteRejectedError('账号不存在。', 404, 'NOT_FOUND');
+            }
+          }
           const targetRoles = typeof tx.userRole?.findMany === 'function'
             ? await tx.userRole.findMany({ where: { userId: id, role: { companyId } }, include: { role: true } })
             : [];
@@ -916,6 +961,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
 
   router.post('/users/:id/approve', withRouteErrorGuard(async (req: Request, res: Response) => {
     const { id } = req.params;
+    if (await rejectIfSuperAdminTarget(req, res, id)) return;
     const { roles, departmentId } = req.body || {};
     const target = await options.prisma.userAccount.findUnique({ where: { id } });
     if (!target) {
@@ -986,7 +1032,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     for (const role of resolvedApproveRoles) {
       await tx.userRole.create({
         data: {
-          id: `ur_${id}_${role.id}_${Date.now()}`,
+          id: `ur_${id}_${role.id}_${crypto.randomUUID()}`,
           userId: id,
           roleId: role.id,
           departmentId: finalDeptId,
@@ -1027,7 +1073,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const actor = (req as any).actor;
     await options.prisma.auditLog.create({
       data: {
-        id: `alog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        id: auditId(),
         actorId: actor?.userId || 'system',
         action: 'approve_register',
         targetType: 'UserAccount',
@@ -1042,6 +1088,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
 
   router.post('/users/:id/reject', withRouteErrorGuard(async (req: Request, res: Response) => {
     const { id } = req.params;
+    if (await rejectIfSuperAdminTarget(req, res, id)) return;
     const { reason } = req.body || {};
     const target = await options.prisma.userAccount.findUnique({ where: { id } });
     if (!target) {
@@ -1056,12 +1103,18 @@ export function createAdminRouter(options: AdminRouterOptions) {
       if (typeof tx.$queryRaw === 'function') {
         await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR UPDATE`;
       }
+      const current = typeof tx.userAccount?.findUnique === 'function'
+        ? await tx.userAccount.findUnique({ where: { id } })
+        : target;
+      if (current?.status !== 'pending') {
+        throw Object.assign(new Error('该用户不在待审批状态。'), { status: 409, statusCode: 409, code: 'INVALID_STATUS' });
+      }
       const updated = await tx.userAccount.updateMany({
         where: { id, status: 'pending' },
         data: {
           status: 'rejected',
           metadata: {
-            ...(target.metadata as any || {}),
+            ...(current.metadata as any || {}),
             rejectedAt: new Date().toISOString(),
             rejectReason: typeof reason === 'string' ? reason : null,
           },
@@ -1083,7 +1136,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const actor = (req as any).actor;
     await options.prisma.auditLog.create({
       data: {
-        id: `alog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        id: auditId(),
         actorId: actor?.userId || 'system',
         action: 'reject_register',
         targetType: 'UserAccount',
@@ -1098,6 +1151,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
 
   router.patch('/users/:id/roles', withRouteErrorGuard(async (req: Request, res: Response) => {
     const { id } = req.params;
+    if (await rejectIfSuperAdminTarget(req, res, id)) return;
     const companyId = actorCompanyId(req);
     if (companyId) {
       await saveCompanyAccountAssignment(options.prisma, { companyId, userId: id, actorId: (req as any).actor.userId, actorIsOwner: actorIsOwner(req), actorIsPlatform: !!extractActorFromRequest(req)?.platformCompany,
@@ -1136,7 +1190,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
         const resolved = Array.from(resolvedMap.values());
         await tx.userRole.deleteMany({ where: { userId: id, ...(companyId ? { role: { companyId } } : {}) } });
         for (const role of resolved) {
-          await tx.userRole.create({ data: { id: `ur_${id}_${role.id}_${Date.now()}`, userId: id, roleId: role.id, departmentId: departmentId || null } });
+          await tx.userRole.create({ data: { id: `ur_${id}_${role.id}_${crypto.randomUUID()}`, userId: id, roleId: role.id, departmentId: departmentId || null } });
         }
       });
     } catch (e: any) {
@@ -1148,7 +1202,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     }
     const actor = (req as any).actor;
     await options.prisma.auditLog.create({
-      data: { id: `alog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, actorId: actor?.userId || 'system', action: 'update_roles', targetType: 'UserAccount', targetId: id, detail: { roles: Array.isArray(roles) ? [...new Set(roles)] : roles }, ip: req.ip },
+      data: { id: auditId(), actorId: actor?.userId || 'system', action: 'update_roles', targetType: 'UserAccount', targetId: id, detail: { roles: Array.isArray(roles) ? [...new Set(roles)] : roles }, ip: req.ip },
     });
     res.json({ ok: true });
   }));
@@ -1217,8 +1271,8 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const role = await roleInCompany(req, req.params.id);
     if (!role) return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '岗位不存在。' });
     if (isSystemRole(role)) return res.status(409).json({ ok: false, error: 'SYSTEM_ROLE', message: '系统岗位不能改名或删除，只能调整权限。' });
-    // 仍有在用 / 待审批账号持有该角色时不得删除：先在“账号”中改派角色，避免账号静默失去权限。
-    const holders = await options.prisma.userRole.findMany({ where: { roleId: role.id, user: { deletedAt: null, status: { in: ['active', 'pending'] } } }, include: { user: { select: { displayName: true } } } });
+    // 仍有在用 / 待审批 / 暂停账号持有该角色时不得删除：先在“账号”中改派角色，避免账号静默失去权限。
+    const holders = await options.prisma.userRole.findMany({ where: { roleId: role.id, user: { deletedAt: null, status: { in: ['active', 'pending', 'suspended'] } } }, include: { user: { select: { displayName: true } } } });
     if (holders.length) {
       const names = [...new Set(holders.map((h: any) => h.user?.displayName).filter(Boolean))];
       return res.status(409).json({ ok: false, error: 'ROLE_IN_USE', message: `还有 ${names.length || holders.length} 个账号使用此角色（${names.slice(0, 5).join('、')}${names.length > 5 ? ' 等' : ''}），请先在“账号”中改派角色。` });
@@ -1256,7 +1310,6 @@ export function createAdminRouter(options: AdminRouterOptions) {
       where: { id },
       data: { status, decidedBy, decidedAt: new Date() },
     });
-    const companyId = actorCompanyId(req);
     await options.prisma.auditLog.create({
       data: {
         id: auditId(),
@@ -1264,7 +1317,6 @@ export function createAdminRouter(options: AdminRouterOptions) {
         action: 'decide_suggestion',
         targetType: 'AgentSuggestion',
         targetId: id,
-        ...(companyId ? { companyId } : {}),
         detail: { status, decidedBy },
         ip: req.ip,
       },
@@ -1380,14 +1432,16 @@ export function createAdminRouter(options: AdminRouterOptions) {
       return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: 'documentId and scope are required.' });
     }
     const validAccess = ['read', 'write', 'admin', 'none'];
-    const finalAccess = validAccess.includes(access) ? access : 'read';
-    const id = `kacl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    if (typeof access !== 'string' || !validAccess.includes(access)) {
+      return res.status(400).json({ ok: false, error: 'INVALID_ACCESS', message: 'access 须为 read、write、admin 或 none。' });
+    }
+    const id = `kacl_${crypto.randomUUID()}`;
     await options.prisma.knowledgeAcl.create({
-      data: { id, documentId, roleId: roleId || null, departmentId: departmentId || null, scope, access: finalAccess },
+      data: { id, documentId, roleId: roleId || null, departmentId: departmentId || null, scope, access },
     });
     const actor = (req as any).actor;
     await options.prisma.auditLog.create({
-      data: { id: auditId(), actorId: actor?.userId || 'system', action: 'create_knowledge_acl', targetType: 'KnowledgeAcl', targetId: id, detail: { documentId, roleId, departmentId, scope, access: finalAccess }, ip: req.ip },
+      data: { id: auditId(), actorId: actor?.userId || 'system', action: 'create_knowledge_acl', targetType: 'KnowledgeAcl', targetId: id, detail: { documentId, roleId, departmentId, scope, access }, ip: req.ip },
     });
     res.json({ ok: true, id });
   }));
@@ -1401,7 +1455,10 @@ export function createAdminRouter(options: AdminRouterOptions) {
     if (scope !== undefined) data.scope = scope;
     if (access !== undefined) {
       const validAccess = ['read', 'write', 'admin', 'none'];
-      data.access = validAccess.includes(access) ? access : 'read';
+      if (typeof access !== 'string' || !validAccess.includes(access)) {
+        return res.status(400).json({ ok: false, error: 'INVALID_ACCESS', message: 'access 须为 read、write、admin 或 none。' });
+      }
+      data.access = access;
     }
     await options.prisma.knowledgeAcl.update({ where: { id }, data });
     const actor = (req as any).actor;
@@ -1437,15 +1494,16 @@ export function createAdminRouter(options: AdminRouterOptions) {
       return res.status(403).json({ ok: false, error: 'FORBIDDEN', message: '仅平台或最高管理员可新增权限项。' });
     }
     const { scope, description } = req.body || {};
-    if (!scope) {
-      return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: 'scope is required.' });
+    const normalizedScope = typeof scope === 'string' ? scope.trim() : '';
+    if (!normalizedScope || normalizedScope.length > 100 || !PERMISSION_SCOPE_RE.test(normalizedScope)) {
+      return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: 'scope 须为有效的权限代码（如 orders:read）。' });
     }
-    const existing = await options.prisma.permission.findUnique({ where: { scope } });
+    const existing = await options.prisma.permission.findUnique({ where: { scope: normalizedScope } });
     if (existing) {
       return res.status(409).json({ ok: false, error: 'DUPLICATE', message: 'Permission scope already exists.' });
     }
-    const id = `perm_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    await options.prisma.permission.create({ data: { id, scope, description: description || null } });
+    const id = `perm_${crypto.randomUUID()}`;
+    await options.prisma.permission.create({ data: { id, scope: normalizedScope, description: description || null } });
     await options.prisma.auditLog.create({
       data: {
         id: auditId(),
@@ -1453,7 +1511,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
         action: 'create_permission',
         targetType: 'Permission',
         targetId: id,
-        detail: { scope, description: description || null },
+        detail: { scope: normalizedScope, description: description || null },
         ip: req.ip,
       },
     });
@@ -1551,19 +1609,24 @@ export function createAdminRouter(options: AdminRouterOptions) {
     }
     const validAccess = ['execute', 'read', 'admin', 'none'];
     const validRiskMode = ['direct', 'approval', 'disabled'];
-    const finalAccess = validAccess.includes(access) ? access : 'execute';
-    const finalRiskMode = validRiskMode.includes(riskMode) ? riskMode : 'direct';
-    const id = `tp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    await options.prisma.agentToolPermission.upsert({
+    if (typeof access !== 'string' || !validAccess.includes(access)) {
+      return res.status(400).json({ ok: false, error: 'INVALID_ACCESS', message: 'access 须为 execute、read、admin 或 none。' });
+    }
+    if (typeof riskMode !== 'string' || !validRiskMode.includes(riskMode)) {
+      return res.status(400).json({ ok: false, error: 'INVALID_RISK_MODE', message: 'riskMode 须为 direct、approval 或 disabled。' });
+    }
+    const candidateId = `tp_${crypto.randomUUID()}`;
+    const saved = await options.prisma.agentToolPermission.upsert({
       where: { toolId_roleId: { toolId, roleId } },
-      create: { id, toolId, roleId, access: finalAccess, riskMode: finalRiskMode },
-      update: { access: finalAccess, riskMode: finalRiskMode },
+      create: { id: candidateId, toolId, roleId, access, riskMode },
+      update: { access, riskMode },
     });
+    const savedId = typeof saved?.id === 'string' && saved.id ? saved.id : candidateId;
     const actor = (req as any).actor;
     await options.prisma.auditLog.create({
-      data: { id: auditId(), actorId: actor?.userId || 'system', action: 'upsert_tool_permission', targetType: 'AgentToolPermission', targetId: id, detail: { toolId, roleId, access: finalAccess, riskMode: finalRiskMode }, ip: req.ip },
+      data: { id: auditId(), actorId: actor?.userId || 'system', action: 'upsert_tool_permission', targetType: 'AgentToolPermission', targetId: savedId, detail: { toolId, roleId, access, riskMode }, ip: req.ip },
     });
-    res.json({ ok: true, id });
+    res.json({ ok: true, id: savedId });
   }));
 
   router.patch('/tool-permissions/:id', withRouteErrorGuard(async (req: Request, res: Response) => {
@@ -1572,8 +1635,18 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const data: any = {};
     const validAccess = ['execute', 'read', 'admin', 'none'];
     const validRiskMode = ['direct', 'approval', 'disabled'];
-    if (access !== undefined) data.access = validAccess.includes(access) ? access : 'execute';
-    if (riskMode !== undefined) data.riskMode = validRiskMode.includes(riskMode) ? riskMode : 'direct';
+    if (access !== undefined) {
+      if (typeof access !== 'string' || !validAccess.includes(access)) {
+        return res.status(400).json({ ok: false, error: 'INVALID_ACCESS', message: 'access 须为 execute、read、admin 或 none。' });
+      }
+      data.access = access;
+    }
+    if (riskMode !== undefined) {
+      if (typeof riskMode !== 'string' || !validRiskMode.includes(riskMode)) {
+        return res.status(400).json({ ok: false, error: 'INVALID_RISK_MODE', message: 'riskMode 须为 direct、approval 或 disabled。' });
+      }
+      data.riskMode = riskMode;
+    }
     await options.prisma.agentToolPermission.update({ where: { id }, data });
     const actor = (req as any).actor;
     await options.prisma.auditLog.create({

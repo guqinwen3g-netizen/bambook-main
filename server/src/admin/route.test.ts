@@ -385,7 +385,7 @@ describe('admin route error guard（P1 DoS 面：假 ID P2025 → 404，异常 �
       department: { findUnique: vi.fn().mockResolvedValue({ id: 'dept-1', parentId: 'company', status: 'active' }), findFirst: vi.fn().mockResolvedValue({ id: 'dept-1', parentId: 'company', status: 'active' }) },
       userAccount: { findFirst: vi.fn().mockResolvedValue(null), findUnique: vi.fn().mockResolvedValue({ id: 'pending-1', status: 'pending', primaryDeptId: 'dept-1', metadata: {} }), create: vi.fn(), update: vi.fn() },
       role: { findUnique: vi.fn().mockResolvedValue(superRole), findFirst: vi.fn().mockResolvedValue(superRole) },
-      userRole: { deleteMany: vi.fn(), create: vi.fn() },
+      userRole: { findMany: vi.fn().mockResolvedValue([]), deleteMany: vi.fn(), create: vi.fn() },
       auditLog: { create: vi.fn() },
       $transaction: vi.fn(async (fn: any) => fn(prisma)),
     };
@@ -402,6 +402,7 @@ describe('admin route error guard（P1 DoS 面：假 ID P2025 → 404，异常 �
 
   it('PATCH /users/:id/roles admin（非 owner）授予 SuperAdmin 角色 → 403（自我提权防线）', async () => {
     const userRole = {
+      findMany: vi.fn().mockResolvedValue([]),
       deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
       create: vi.fn(),
     };
