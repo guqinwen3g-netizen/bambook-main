@@ -247,9 +247,13 @@ export function b37Sites(src) {
  * 或实参列表带**尾逗号**（`{…},\n)`），`[^}]*` / `\s*\)` 就整类失配。
  * 这里做**括号配对扫描**：跳过字符串（含模板串与转义）、按顶层逗号切实参、忽略空实参。
  * 判据仍可被满足（这是它成立的前提）：补上 `statusCode: 400` 即从计数里消失。
+ * 标准 Web/Node 中止信号 `Object.assign(new Error(...), { name: 'AbortError' })`（仅含 `name`、无 `code` 等属性）
+ * 不属业务错误抛点，予以排除；一旦附带 `code` 或其他属性仍照常计入。
  * ⚠️ 盲区：`httpStatus` 等别名**照样计入** —— 这是对的，`isBusinessError` 只认 `statusCode`；
  *    自定义 Error 子类（非 `Object.assign` 形状）认不到。
  */
+const PURE_ABORT_ERROR_PROPS_RE = /^\{\s*name\s*:\s*(['"`])AbortError\1\s*,?\s*\}$/;
+
 export function b34Sites(src) {
   const hits = [];
   let i = 0;
@@ -260,7 +264,8 @@ export function b34Sites(src) {
     const real = (args ?? []).filter((a) => a.trim().length > 0);
     if (real.length >= 2 && /new\s+Error\s*\(/.test(real[0])) {
       const props = real[real.length - 1];
-      if (!/\bstatusCode\b/.test(props)) hits.push({ match: props, index: j });
+      const isPureAbortError = real.length === 2 && PURE_ABORT_ERROR_PROPS_RE.test(props.trim());
+      if (!isPureAbortError && !/\bstatusCode\b/.test(props)) hits.push({ match: props, index: j });
     }
     i = j + 1;
   }

@@ -209,10 +209,10 @@ describe('B29 兜底码必须已登记注册表 · 逐文件棘轮（只许减�
 
   it('★ 已收敛的域必须真的干净（hr 是本条的成品样本）', () => {
     const read = (rel: string) => stripComments(fs.readFileSync(path.join(SERVER, 'src', rel), 'utf8'));
-    expect(countDebt(read('hr/route.ts')), 'hr 域 36 处出口应全部登记在案').toBe(0);
+    expect(countDebt(read('hr/route.ts')), 'hr 域 26 处出口应全部登记在案（9b6288cd 移除 11 条被遮蔽旧路由）').toBe(0);
     // 且 hr 用的兜底码档位确实都是 500（未归因才走兜底码，业务码自己带状态）
     const codes = [...read('hr/route.ts').matchAll(FALLBACK_CODE_RE)].map((m) => m[1]);
-    expect(new Set(codes).size, '兜底码种类数应含新的人事权限核对码').toBe(36);
+    expect(new Set(codes).size, '兜底码种类数（9b6288cd 移除 11 条被遮蔽旧路由后：26 处 / 25 种）').toBe(25);
     for (const c of new Set(codes)) {
       expect(ERROR_CODES[c].status, `${c} 的档位不再是 500 ⇒ 未预期异常会被答成 4xx`).toBe(500);
     }
