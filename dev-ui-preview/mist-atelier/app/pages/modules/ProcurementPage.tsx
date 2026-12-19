@@ -923,7 +923,14 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
     { label: '拒收退换', done: rejectedQty > 0 && openRejected <= 0, note: rejectedQty ? `已拒收 ${rejectedQty} ${p.unit}${replaceQty ? ` · 供应商补发 ${replaceQty}` : ''}${noReplaceQty ? ` · 不再补发 ${noReplaceQty}` : ''}${openRejected > 0 ? ` · ${openRejected} 待登记退换` : ''}` : '没有拒收', noteTone: openRejected > 0 ? 'bad' as const : undefined },
     ...(prepay.plans.length || prepay.transferredIn ? [{ label: '合同预付款', done: prepay.paid >= prepay.planned && prepay.available <= 0, note: canSeePrice ? `计划 ${amt(prepay.planned)} · 已付 ${amt(prepay.paid)}${prepay.transferredIn ? ` · 转入 ${amt(prepay.transferredIn)}` : ''} · 已抵扣 ${amt(prepay.applied)}${prepay.refunded ? ` · 已退款 ${amt(prepay.refunded)}` : ''}${prepay.transferredOut ? ` · 已转出 ${amt(prepay.transferredOut)}` : ''} ${p.currency}${prepay.residualAfterFinal > 0 ? ` · 最终结算后剩余 ${amt(prepay.residualAfterFinal)} 待退款或转抵（财务在结算详情登记）` : prepay.available > 0 ? ` · 待抵扣 ${amt(prepay.available)}` : ''}` : prepay.paid >= prepay.planned && prepay.available <= 0 ? '已结清' : '已登记', noteTone: prepay.residualAfterFinal > 0 ? 'bad' as const : undefined }] : []),
     { label: '结算确认', done: finalSt, note: settled.length ? `已确认 ${settledQty} / ${p.quantity} ${p.unit}${pendingSt ? ` · ${pendingSt} 笔待财务复核` : ''}${finalSt ? ' · 已最终结算' : ''}` : '待提交' },
-    { label: '票据与付款', done: billed.length > 0 && invoicedMinor !== null && contractMinor !== null && invoicedMinor >= contractMinor && billed.every(r => r.bill.open <= 0), note: billed.length ? canSeePrice ? `已登记票据 ${formatSafeMinor(invoicedMinor)} / 合同 ${formatSafeMinor(contractMinor)} ${p.currency} · ${billed.filter(r => r.bill.open > 0).length ? billed.filter(r => r.bill.open > 0).length + ' 张未付清' : '已付清'}` : `${billed.length} 张票据 · ${billed.filter(r => r.bill.open > 0).length ? billed.filter(r => r.bill.open > 0).length + ' 张未付清' : '已付清'}` : '待登记' },
+    { label: '票据与付款', done: billed.length > 0 && invoicedMinor !== null && contractMinor !== null && invoicedMinor >= contractMinor && billed.every(r => !r.bill.dataError && !r.bill.held && r.bill.open <= 0), note: (() => {
+      if (!billed.length) return '待登记';
+      const errCount = billed.filter(r => r.bill.dataError).length;
+      const heldCount = billed.filter(r => !r.bill.dataError && r.bill.held).length;
+      const openCount = billed.filter(r => !r.bill.dataError && !r.bill.held && r.bill.open > 0).length;
+      const statusText = [errCount ? `${errCount} 张数据待核对` : '', openCount ? `${openCount} 张未付清` : '', heldCount ? `${heldCount} 张待关联结算` : ''].filter(Boolean).join(' · ') || '已付清';
+      return canSeePrice ? `已登记票据 ${formatSafeMinor(invoicedMinor)} / 合同 ${formatSafeMinor(contractMinor)} ${p.currency} · ${statusText}` : `${billed.length} 张票据 · ${statusText}`;
+    })(), noteTone: billed.some(r => r.bill.dataError) ? 'bad' as const : undefined },
   ];
   return <DetailBody data-purchase-detail={p.id} heading={<div>
       <span className="mist-mono mist-muted">{p.code}</span>

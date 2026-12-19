@@ -1400,3 +1400,87 @@ it('W81-Fix-B: shows returned settlement count/filter, safely prefills resubmit 
   expect((getByLabelText(dlg, '争议金额 1') as HTMLInputElement).value).toBe('20');
   expect(dlg.querySelector('input[aria-label="争议说明 2"]')).toBeNull();
 });
+
+it('W88-Fix-B: handles dataError/dataErrorCount in summary, bills, payments, settlements, and tightens plan dropdown to every', async () => {
+  const s = store.value.state;
+  const poB = { ...po, id: 'po-w88-ui-b', code: 'PO-W88-UI-B', quantity: 100, price: 100, received: 100 };
+  s.fulfillment.purchases.push(poB);
+  s.fulfillment.receipts.push({ id: 'rc-w88-ui', purchaseId: po.id, quantity: 10, rejected: 0, destination: 'warehouse', location: '主仓', date: day, evidence: '收货', fileIds: [], actor: '仓库', createdAt: ctx.now });
+  // 构造一条损坏的已确认结算（deductionAmount: NaN）
+  s.payables.settlements = [{
+    id: 'st-w88-err', code: 'ST-W88-ERR', purchaseId: po.id, purchaseCode: po.code, supplierId: po.supplierId, supplier: po.supplier,
+    currency: 'CNY', price: 100, unit: '米', quantity: 10, rejected: 0, amount: 1000, receiptIds: ['rc-w88-ui'], disputes: [], final: false,
+    state: 'confirmed', submittedAt: ctx.now, submittedBy: '经办人', submitterId: 'buyer', note: '',
+    confirmation: { actorId: 'fin', actor: '财务', at: ctx.now, prepaymentApplied: 0, suggestedPrepayment: 0, deductionAmount: Number.NaN as any, adjustReason: '', note: '' },
+  }];
+  // 一条关联损坏结算的票据（应触发 dataError，留在默认“未付清”视图且不误标待关联结算）
+  // 一条跨合同合并票据 + 一条单合同票据（用于测试付款计划下拉收紧为 every）
+  s.payables.bills = [
+    { id: 'b-w88-err', code: 'AP-W88-ERR', supplierId: po.supplierId, supplier: po.supplier, invoiceNo: 'INV-ERR', invoiceDate: day, currency: 'CNY', amount: 500, taxAmount: 0, taxRate: '0%', lines: [{ purchaseId: po.id, purchaseCode: po.code, kind: po.kind, amount: 500, settlementId: 'st-w88-err' }], terms: [], due: day, dueBasis: '月结', fileIds: [], note: '', state: 'open', registeredAt: ctx.now, registeredBy: '财务' },
+    { id: 'b-w88-merge', code: 'AP-W88-M', supplierId: po.supplierId, supplier: po.supplier, invoiceNo: 'INV-M', invoiceDate: day, currency: 'CNY', amount: 600, taxAmount: 0, taxRate: '0%', lines: [{ purchaseId: po.id, purchaseCode: po.code, kind: po.kind, amount: 300 }, { purchaseId: poB.id, purchaseCode: poB.code, kind: poB.kind, amount: 300 }], terms: [], due: day, dueBasis: '月结', fileIds: [], note: '', state: 'open', registeredAt: ctx.now, registeredBy: '财务' },
+    { id: 'b-w88-only1', code: 'AP-W88-1', supplierId: po.supplierId, supplier: po.supplier, invoiceNo: 'INV-1', invoiceDate: day, currency: 'CNY', amount: 400, taxAmount: 0, taxRate: '0%', lines: [{ purchaseId: po.id, purchaseCode: po.code, kind: po.kind, amount: 400 }], terms: [], due: day, dueBasis: '月结', fileIds: [], note: '', state: 'open', registeredAt: ctx.now, registeredBy: '财务' },
+  ];
+  // 一条按结算先付且关联损坏结算的付款（禁止误显示绿灯“已随票抵扣”或“已分完”）
+  s.payables.payments = [
+    { id: 'p-w88-err', paymentId: 'vp-w88-err', code: 'PAY-W88-ERR', purpose: 'settlement', settlementId: 'st-w88-err', purchaseId: po.id, supplierId: po.supplierId, supplier: po.supplier, currency: 'CNY', amount: 200, date: day, reference: 'REF-ERR', fileIds: [], note: '', createdAt: ctx.now, actor: '财务' },
+  ];
+  // 一条缺币种（UNKNOWN）转入预付记录
+  s.payables.prepaymentMoves = [
+    { id: 'pm-w88-unk', code: 'PM-UNK', kind: 'transfer', purchaseId: 'po-gone', purchaseCode: 'PO-GONE', targetPurchaseId: 'po-dst-gone', targetPurchaseCode: 'PO-DST', supplierId: 'sup-unk', supplier: '待核对测试厂', currency: '' as any, amount: 88, date: day, reference: '', reason: '缺币种', at: ctx.now, actor: '财务' },
+  ];
+  s.payables.plans = [
+    { id: 'pl-w88-po1', code: 'PP-PO1', stage: 'progress', purchaseId: po.id, purchaseCode: po.code, supplierId: po.supplierId, supplier: po.supplier, currency: 'CNY', amount: 500, trigger: '验收', basis: '合同', state: 'active', registeredAt: ctx.now, registeredBy: '财务', note: '' },
+  ];
+
+  // 1) 票据列表默认“未付清”保留 b-w88-err；汇总表显示异常警示且 UNKNOWN 显示“待核对”
+  route = { view: 'payment-vouchers', section: 'payables', id: 'b-w88-err' };
+  render();
+  const summaryTable = getByRole(host, 'table', { name: '供应商应付汇总' });
+  expect(summaryTable.textContent).toContain('项数据待核对');
+  expect(summaryTable.textContent).not.toContain('无未付票据');
+  expect(summaryTable.textContent).toContain('88.00 待核对');
+  expect(summaryTable.textContent).not.toContain('UNKNOWN');
+
+  const billDetail = host.querySelector('[data-payable-bill="b-w88-err"]')!;
+  expect(billDetail.textContent).toContain('数据待核对');
+  expect(billDetail.textContent).toContain('— / —');
+  expect(billDetail.textContent).not.toContain('待关联结算');
+  expect(queryByRole(billDetail as HTMLElement, 'button', { name: '关联结算' })).toBeNull();
+
+  // 2) 付款列表与详情遇到 dataError 不显示“已分完”或“已随票抵扣”
+  route = { view: 'payment-vouchers', section: 'payables', id: 'p-w88-err' };
+  render();
+  await click(/供应商付款/);
+  const payTable = getByRole(host, 'table', { name: '供应商付款' });
+  expect(payTable.textContent).toContain('数据待核对');
+  expect(payTable.textContent).not.toContain('已随票抵扣');
+  expect(payTable.textContent).not.toContain('已分完');
+  await act(async () => [...payTable.querySelectorAll<HTMLElement>('[role="row"][tabindex]')].find(r => r.textContent?.includes('PAY-W88-ERR'))!.click());
+  const payDetail = host.querySelector('[data-supplier-payment="p-w88-err"]')!;
+  expect(payDetail.textContent).toContain('数据待核对');
+  expect(payDetail.textContent).not.toContain('已随票抵扣');
+
+  // 3) 结算详情遇到 dataError 展示 Banner 与 '—'、无 NaN、禁用“冲回结算”
+  route = { view: 'payment-vouchers', section: 'payables', id: 'st-w88-err' };
+  render();
+  const stDetail = host.querySelector('[data-settlement="st-w88-err"]')!;
+  expect(stDetail.textContent).toContain('数据待核对');
+  expect(stDetail.textContent).not.toContain('NaN');
+  expect((getByRole(stDetail as HTMLElement, 'button', { name: '冲回结算' }) as HTMLButtonElement).disabled).toBe(true);
+
+  // 3b) 待登记来源合同遇到损坏结算显示“数据待核对”而非“已收齐”
+  await click(/待登记来源/);
+  const srcTable = getByRole(host, 'table', { name: '待登记来源合同' });
+  expect(srcTable.textContent).toContain('数据待核对');
+  expect(srcTable.textContent).not.toContain('已收齐');
+
+  // 4) 付款计划下拉口径：选单合同票据可见 PP-PO1；选跨合同合并票据则不可见
+  await click('申请票据付款');
+  const reqDlg = getByRole(document.body, 'dialog', { name: '申请票据付款' });
+  select('收款供应商', po.supplierId, reqDlg);
+  await click('AP-W88-1 全额', reqDlg);
+  expect(reqDlg.textContent).toContain('对应付款计划');
+  expect(reqDlg.textContent).toContain('PP-PO1');
+  await click('AP-W88-M 全额', reqDlg);
+  expect(reqDlg.textContent).not.toContain('对应付款计划');
+});

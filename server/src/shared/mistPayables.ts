@@ -238,16 +238,24 @@ const minor = (value: unknown, label: string, allowZero = false) => {
 const major = (m: number) => m / 100;
 const key = (v: string) => v.trim().toLocaleLowerCase();
 const MAX_SAFE_BIG = BigInt(Number.MAX_SAFE_INTEGER);
+function assertSafeMinorInt(value: unknown, label: string): asserts value is number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) fail(`${label}无效`, 'DATA_INVALID');
+}
 function toSafeMinor(value: bigint, label = '金额汇总'): number {
   if (value < BigInt(0) || value > MAX_SAFE_BIG) fail(`${label}超出安全整数范围`, 'DATA_INVALID');
   return Number(value);
 }
 function safeAddMinor(a: number, b: number, label = '金额汇总'): number {
+  assertSafeMinorInt(a, label);
+  assertSafeMinorInt(b, label);
   return toSafeMinor(BigInt(a) + BigInt(b), label);
 }
 function safeSumMinor(values: Iterable<number>, label = '金额汇总'): number {
   let total = BigInt(0);
-  for (const v of values) total += BigInt(v);
+  for (const v of values) {
+    assertSafeMinorInt(v, label);
+    total += BigInt(v);
+  }
   return toSafeMinor(total, label);
 }
 const errMessage = (err: unknown) => err instanceof Error && err.message ? err.message : '数据异常，请核对原始单据';
@@ -493,18 +501,21 @@ export function settlementAdvanceRoomMinor(root: Root, settlementId: string, exc
 }
 /** 结算有在途或已付的不等票付款申请（冲回结算前须先撤回 / 冲回）。 */
 export function settlementHasLiveAdvance(root: Root, settlementId: string) { return read(root).requests.some(r => r.purpose === 'settlement' && r.settlementId === settlementId && LIVE_REQUEST.includes(r.state)); }
-/** 旧付款（无申请、非补登、未冲回）可对应的计划：同供应商同币种的有效计划，预付计划须同合同预付款，进度款 / 尾款须已分配到该合同票据，且额度足够。 */
+const billAllForPurchase = (bill: Pick<SupplierBill, 'lines'> | undefined, purchaseId: string) =>
+  !!bill && bill.lines.length > 0 && bill.lines.every(l => l.purchaseId === purchaseId);
+/** 旧付款（无申请、非补登、未冲回）可对应的计划：同供应商同币种的有效计划，预付计划须同合同预付款，进度款 / 尾款须所分配票据全部属于该合同，且额度足够。 */
 export function legacyPaymentPlanOptions(root: Root, payment: SupplierPayment) {
   const s = read(root);
   if (payment.requestId || payment.backfill || payment.planId || paymentReversed(root, payment.id)) return [];
+  const allocs = activeAllocations(root).filter(a => a.supplierPaymentId === payment.id);
   return s.plans.filter(plan => plan.state === 'active' && plan.supplierId === payment.supplierId && plan.currency === payment.currency
-    && (planStage(plan) === 'prepayment' ? payment.purpose === 'prepayment' && payment.purchaseId === plan.purchaseId : payment.purpose !== 'prepayment' && activeAllocations(root).some(a => a.supplierPaymentId === payment.id && s.bills.find(b => b.id === a.billId)?.lines.some(l => l.purchaseId === plan.purchaseId)))
-    && planRequestedMinor(root, plan.id) + mistMoneyMinor(payment.amount) <= mistMoneyMinor(plan.amount));
+    && (planStage(plan) === 'prepayment' ? payment.purpose === 'prepayment' && payment.purchaseId === plan.purchaseId : payment.purpose !== 'prepayment' && allocs.length > 0 && allocs.every(a => billAllForPurchase(s.bills.find(b => b.id === a.billId), plan.purchaseId)))
+    && BigInt(planRequestedMinor(root, plan.id)) + BigInt(mistMoneyMinor(payment.amount)) <= BigInt(mistMoneyMinor(plan.amount)));
 }
-/** 进度款 / 尾款补登可对应的票据：含该合同、未作废、未暂挂、还有可付余额。 */
+/** 进度款 / 尾款补登可对应的票据：同供应商同币种、全部属于该合同、未作废、未暂挂、无数据异常、还有可付余额。 */
 export function backfillBillOptions(root: Root, planId: string) {
   const plan = read(root).plans.find(x => x.id === planId);
-  return plan ? payableBills(root, '').filter(b => b.status !== 'void' && !b.held && b.lines.some(l => l.purchaseId === plan.purchaseId)).map(b => ({ bill: b, room: major(Math.max(0, billOpenMinor(root, b) - billRequestedUnpaidMinor(root, b.id))) })).filter(x => x.room > 0) : [];
+  return plan ? payableBills(root, '').filter(b => b.status !== 'void' && !b.held && !b.dataError && b.supplierId === plan.supplierId && b.currency === plan.currency && billAllForPurchase(b, plan.purchaseId)).map(b => ({ bill: b, room: major(Math.max(0, billOpenMinor(root, b) - billRequestedUnpaidMinor(root, b.id))) })).filter(x => x.room > 0) : [];
 }
 /** 每笔先付款还没收到票的部分：按付款先后由已抵到票据的金额依次冲减。 */
 function advanceOpenByPayment(root: Root) {
@@ -722,7 +733,7 @@ export function supplierPayableSummary(root: Root, today: string) {
         if (po?.state === 'cancelled' && po.cancellation?.prepayment === 'refund') r.refundDue = safeAddMinor(r.refundDue, left, '待退回预付合计');
         else r.prepaid = safeAddMinor(r.prepaid, left, '待抵扣预付合计');
       } else {
-        const r = g(`unreconciled:${purchaseId}`, `待核对（${purchaseId}）`, 'UNKNOWN');
+        const r = g(supplierId || `unreconciled:${purchaseId}`, supplier || `待核对（${purchaseId}）`, currency || 'UNKNOWN');
         r.prepaid = safeAddMinor(r.prepaid, left, '待核对预付合计');
         r.dataErrorCount++;
       }
@@ -731,11 +742,15 @@ export function supplierPayableSummary(root: Root, today: string) {
   return [...groups.values()].map(({ dataErrorCount, ...r }) => ({ ...r, billed: major(r.billed), paid: major(r.paid), open: major(r.open), unallocated: major(r.unallocated), prepaid: major(r.prepaid), held: major(r.held), ahead: major(r.ahead), refundDue: major(r.refundDue), ...(dataErrorCount ? { dataErrorCount } : {}) })).sort((a, b) => a.supplier.localeCompare(b.supplier) || a.currency.localeCompare(b.currency));
 }
 /** 已批准合同里还没登记票据的部分 = 财务待登记来源（不是应付）。 */
-export function payableSources(root: Root) {
+export function payableSources(root: Root): Array<{ purchase: NonNullable<MistState['fulfillment']>['purchases'][number]; contract: number; invoiced: number; uninvoiced: number; accepted?: number; acceptedUninvoiced?: number; dataError?: string }> {
   return (root.fulfillment?.purchases || []).filter(p => p.state === 'approved').map(p => {
-    const contract = purchaseContractMinor(p), ceiling = purchaseBillingLimitMinor(root, p), invoiced = purchaseInvoicedMinor(root, p.id), accepted = purchaseAcceptedMinor(root, p);
-    return { purchase: p, contract: major(contract), invoiced: major(invoiced), uninvoiced: major(Math.max(0, ceiling - invoiced)),
-      ...(accepted === null ? {} : { accepted: major(accepted), acceptedUninvoiced: major(Math.max(0, Math.min(ceiling, accepted) - invoiced)) }) };
+    try {
+      const contract = purchaseContractMinor(p), ceiling = purchaseBillingLimitMinor(root, p), invoiced = purchaseInvoicedMinor(root, p.id), accepted = purchaseAcceptedMinor(root, p);
+      return { purchase: p, contract: major(contract), invoiced: major(invoiced), uninvoiced: major(Math.max(0, ceiling - invoiced)),
+        ...(accepted === null ? {} : { accepted: major(accepted), acceptedUninvoiced: major(Math.max(0, Math.min(ceiling, accepted) - invoiced)) }) };
+    } catch (err) {
+      return { purchase: p, contract: 0, invoiced: 0, uninvoiced: 0, dataError: errMessage(err) };
+    }
   });
 }
 /** 采购 / 加工页回读：这张合同登记了哪些票据、各自付了多少。 */
@@ -856,8 +871,10 @@ export function paymentTierDetails(r: PaymentRequest): Array<{ label: string; va
 }
 /** 外币（分）× 汇率字符串 → 人民币（分），四舍五入。 */
 function cnyMinorAt(amountMinor: number, rate: string) {
-  if (!/^\d+(\.\d{1,6})?$/.test(rate)) fail('折算汇率格式无效', 'DATA_INVALID');
+  assertSafeMinorInt(amountMinor, '折算金额');
+  if (typeof rate !== 'string' || !/^\d+(\.\d{1,6})?$/.test(rate)) fail('折算汇率格式无效', 'DATA_INVALID');
   const [w, f = ''] = rate.split('.'), scaled = BigInt(w) * BigInt(1000000) + BigInt(f.padEnd(6, '0').slice(0, 6));
+  if (scaled <= BigInt(0)) fail('折算汇率无效', 'DATA_INVALID');
   const result = (BigInt(amountMinor) * scaled + BigInt(500000)) / BigInt(1000000);
   if (result < BigInt(0) || result > MAX_MONEY_MINOR_BIG || result > MAX_SAFE_BIG) fail('折合人民币金额超出支持范围', 'DATA_INVALID');
   return Number(result);
@@ -1238,7 +1255,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
           if (plan.state !== 'active' || planStage(plan) === 'prepayment') fail(`${plan.code} 不是有效的进度款 / 尾款计划`, 'PRECONDITION');
           if (plan.supplierId !== supplierId || plan.currency !== currency) fail(`${plan.code} 与本次申请的供应商或币种不同`);
           const selectedBills = lines.map(l => s.bills.find(b => b.id === l.billId)!);
-          if (!selectedBills.every(b => b.lines.length > 0 && b.lines.every(x => x.purchaseId === plan!.purchaseId))) fail('绑定付款计划时，申请票据须全部属于该采购合同');
+          if (!selectedBills.every(b => billAllForPurchase(b, plan!.purchaseId))) fail('绑定付款计划时，申请票据须全部属于该采购合同');
           const used = planRequestedMinor(root, plan.id);
           if (BigInt(used) + BigInt(total) > BigInt(mistMoneyMinor(plan.amount))) fail(`${plan.code} 剩余可申请 ${money(mistMoneyMinor(plan.amount) - used, plan.currency)}，本次申请超出`);
         }
@@ -1274,15 +1291,13 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
         const held = relationHoldReason(root, { supplierId: request.supplierId });
         if (held) fail(held, 'PRECONDITION');
       }
-      // 分档规则前提交的申请没有冻结档位：按提交日汇率与当前审批人名单补算，同样缺汇率或审批人冲突即拒绝。
-      if (!request.tier) {
-        const tier = paymentTier(root, request, platformBusinessDate(request.submittedAt), c);
-        assertDistinctReviewers(root, tier, c);
-        request.tier = tier;
-        request.approvals = [];
-      }
-      const left = pendingLevels(request);
-      const signed = signerIds(request);
+      // 分档规则前提交的申请没有冻结档位：按提交日汇率与当前审批人名单补算，先用局部变量完成校验，全部通过后再一次性落盘。
+      const legacyTier = !request.tier ? paymentTier(root, request, platformBusinessDate(request.submittedAt), c) : undefined;
+      if (legacyTier && p.decision === 'approved') assertDistinctReviewers(root, legacyTier, c);
+      const effectiveTier = request.tier || legacyTier!;
+      const probeRequest = request.tier ? request : { ...request, tier: effectiveTier, approvals: [] };
+      const left = pendingLevels(probeRequest);
+      const signed = signerIds(probeRequest);
       if (signed.has(c.actorId)) fail(`你已签过本次付款申请的一级审批，另一级须由其他审批人签；还差：${left.map(l => PAYMENT_APPROVAL_LABEL[l.level]).join('、')}`, 'FORBIDDEN');
       // 审批人须在提交时冻结的该级名单且此刻仍有效；仅当该级冻结名单（排除申请人与已签人后）全员失活时，启用该级实时有效接替审批人（严禁自审与重复签）。
       const effectiveByLevel = new Map(left.map(l => [l, resolveEffectiveReviewers(l.reviewerIds, currentTierReviewers(c, l.level), { excludedIds: [request.requesterId, ...signed] })]));
@@ -1294,6 +1309,11 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       const level = (safeEligible.length ? safeEligible : eligible).slice().sort((a, b) => validCount(a) - validCount(b))[0];
       if (!level) fail(`当前账号不是本次付款申请的有效审批主管；还差：${left.map(l => PAYMENT_APPROVAL_LABEL[l.level]).join('、')}`, 'FORBIDDEN');
       const note = text(p.note, '审批意见', true, 4000);
+      if (legacyTier) {
+        request.tier = legacyTier;
+        request.approvals = [];
+        request.reviewerIds = [...new Set(legacyTier.levels.flatMap(l => l.reviewerIds))];
+      }
       if (effectiveByLevel.get(level!)!.fallbackActive) {
         const storedLevel = request.tier?.levels.find(x => x.level === level!.level);
         if (storedLevel && !storedLevel.reviewerIds.includes(c.actorId)) storedLevel.reviewerIds = [...storedLevel.reviewerIds, c.actorId];
@@ -1634,7 +1654,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       else {
         bill = s.bills.find(b => b.id === text(p.billId, '对应票据（进度款 / 尾款须对应已登记的供应商票据）')) || fail('应付票据不存在', 'NOT_FOUND');
         assertBillAllocatable(bill, plan.supplierId, plan.currency);
-        if (!bill.lines.some(l => l.purchaseId === po.id)) fail(`${bill.code} 不含合同 ${po.code}`);
+        if (!billAllForPurchase(bill, po.id)) fail(`${bill.code} 须全部属于合同 ${po.code}，才能对应付款计划补登`);
         const room = billOpenMinor(root, bill) - billRequestedUnpaidMinor(root, bill.id);
         if (amount > room) fail(`${bill.code} 可补登 ${fx(major(Math.max(0, room)))} ${bill.currency}（未付扣除待付申请），本次超出`);
       }
@@ -1665,7 +1685,12 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       if (plan.state !== 'active') fail(`${plan.code} 已取消`, 'PRECONDITION');
       if (plan.supplierId !== payment.supplierId || plan.currency !== payment.currency) fail(`${plan.code} 与这笔付款的供应商或币种不同`);
       if (planStage(plan) === 'prepayment') { if (payment.purpose !== 'prepayment' || payment.purchaseId !== plan.purchaseId) fail(`${payment.code} 不是合同 ${plan.purchaseCode} 的预付款`); }
-      else if (payment.purpose === 'prepayment' || !activeAllocations(root).some(a => a.supplierPaymentId === payment.id && s.bills.find(b => b.id === a.billId)?.lines.some(l => l.purchaseId === plan.purchaseId))) fail(`${payment.code} 没有分配到合同 ${plan.purchaseCode} 的票据，不能对应${PLAN_STAGE_LABEL[planStage(plan)]}计划`);
+      else if (payment.purpose === 'prepayment') fail(`${payment.code} 没有分配到合同 ${plan.purchaseCode} 的票据，不能对应${PLAN_STAGE_LABEL[planStage(plan)]}计划`);
+      else {
+        const paymentAllocs = activeAllocations(root).filter(a => a.supplierPaymentId === payment.id);
+        if (!paymentAllocs.length) fail(`${payment.code} 没有分配到合同 ${plan.purchaseCode} 的票据，不能对应${PLAN_STAGE_LABEL[planStage(plan)]}计划`);
+        if (!paymentAllocs.every(a => billAllForPurchase(s.bills.find(b => b.id === a.billId), plan.purchaseId))) fail(`${payment.code} 所分配票据须全部属于合同 ${plan.purchaseCode}，不能对应${PLAN_STAGE_LABEL[planStage(plan)]}计划`);
+      }
       const used = planRequestedMinor(root, plan.id);
       if (BigInt(used) + BigInt(mistMoneyMinor(payment.amount)) > BigInt(mistMoneyMinor(plan.amount))) fail(`${plan.code} 剩余 ${fx(major(mistMoneyMinor(plan.amount) - used))} ${plan.currency}，这笔付款 ${fx(payment.amount)} 超出`);
       payment.planId = plan.id; payment.planLinked = { at: c.now, actor: c.actorName, note: text(p.note, '对应说明', false, 500) };

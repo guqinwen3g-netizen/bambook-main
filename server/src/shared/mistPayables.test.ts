@@ -1,9 +1,9 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { applyMistCommand, createMistState, lineAmount, lineAmountMinor, mistBankAccountBalances, mistCommandPermission, type MistContext, type MistState } from './mistWorkspace';
 import { shortClosureBlocker, supplierSettlements, invoiceableSettlements, payablesCommandPermission, payableBills, payableSources, supplierPayableSummary, supplierPayments, purchasePayableReadback, prepaymentPlans, paymentRequests, purchasePrepaymentReadback, getPayableReviews, payablesCommandPermissions, supplierDeductions, deductibleRecoveries, prepaymentMoves, prepaymentTransferTargets, purchaseContractMinor, purchaseAcceptedMinor } from './mistPayables';
 import { getMistReviewTasks } from './mistWorkspace';
 import { payablesAging, paymentOutlook, supplierStatement } from './mistPayableViews';
-import { settlementAdvanceRoomMinor, payablesFxPositions, billRecognizedDate, settlementSuggestedPrepaymentMinor, settlementCreditsMinor, roundHalfUpDivBig, settlementDeductionMinor, settlementNetMinor, purchaseInvoicedMinor, billPaidMinor, billDeductedMinor, billOpenMinor, settlementInvoicedMinor, planRequestedMinor } from './mistPayables';
+import { settlementAdvanceRoomMinor, payablesFxPositions, billRecognizedDate, settlementSuggestedPrepaymentMinor, settlementCreditsMinor, roundHalfUpDivBig, settlementDeductionMinor, settlementNetMinor, purchaseInvoicedMinor, billPaidMinor, billDeductedMinor, billOpenMinor, settlementInvoicedMinor, planRequestedMinor, legacyPaymentPlanOptions, backfillBillOptions } from './mistPayables';
 import { orderActualCost } from './mistOrderCost';
 import { assertClosedPeriodsUntouched } from './mistPeriodClose';
 import { ACCOUNTS, monthlyVouchers } from './mistVoucherExport';
@@ -1910,5 +1910,143 @@ describe('W88-Fix-B: 应付安全与计算修复', () => {
       type: 'payable.payment.backfill',
       payload: { planId: bfPlanId, date: today, amount: 1000, reference: 'BF-HELD', billId: heldBillId },
     }))).toContain('等待关联已确认结算');
+  });
+
+  it('Neon 审查补齐：旧申请双审闭环与退回、超耗扣款校验、unreconciled 保留已知字段、跨供应商/币种与计划 every 口径', async () => {
+    const { state, po1 } = demo();
+    addPayee(state, po1.supplierId, 'CNY');
+    const poB = makePurchase(state, po1, 'po-w88-n-b', 'PO-W88-N-B', 100, 100);
+    makeReceipt(state, poB.id, 'w88-n-rcpt-b', 100);
+    const poOtherSup = { ...structuredClone(po1), id: 'po-w88-other-sup', code: 'PO-OTHER-SUP', supplierId: 'sup-other-w88', supplier: '其他供应商', currency: 'USD', state: 'approved', quantity: 50, price: 10, received: 50 };
+    state.fulfillment.purchases.push(poOtherSup);
+
+    // 1) 旧申请无 tier：单人配置批准被拒且 reviewerIds/tier 均未改动；单人可合法退回；双人配置可一级签核（同人复签被拒）→ 二级签核闭环 approved 且 reviewerIds 同步
+    let s = run(state, bill(po1.supplierId, [{ purchaseId: po1.id, amount: 5000 }], { invoiceNo: 'VAT-N-LEG' })).state;
+    const legBillId = payableBills(s, today)[0].id;
+    const dualAuth = { supplier: {}, paymentTierReviewerIds: { pay_lt5: ['主管'], pay_gt5: ['总监'], pay_new_supplier: ['总经理'] } };
+    const legReq = asUser('业务-王', s, {
+      type: 'payable.request.submit',
+      payload: { purpose: 'bill', supplierId: po1.supplierId, currency: 'CNY', lines: [{ billId: legBillId, amount: 5000 }], reason: '旧申请闭环' },
+    }, { authority: dualAuth });
+    const legId = String(legReq.result.id);
+    const makeLegacy = (base: MistState) => {
+      const cloned = structuredClone(base);
+      const row = cloned.payables!.requests!.find(r => r.id === legId)!;
+      delete row.tier; delete row.approvals; row.reviewerIds = ['旧主管'];
+      return cloned;
+    };
+    const singleAuth = { supplier: {}, paymentTierReviewerIds: { pay_lt5: ['同一人'], pay_gt5: ['同一人'], pay_new_supplier: ['同一人'] } };
+    // 单人退回不受双人独立签核阻塞，且落盘新 reviewerIds
+    const sRej = asUser('同一人', makeLegacy(legReq.state), {
+      type: 'payable.request.decide',
+      payload: { id: legId, decision: 'rejected', note: '单据有误退回' },
+    }, { authority: singleAuth }).state;
+    expect(sRej.payables!.requests!.find(r => r.id === legId)).toMatchObject({ state: 'rejected', reviewerIds: ['同一人'] });
+
+    // 空意见校验失败不得半写入 legacyTier
+    const sBadNote = makeLegacy(legReq.state);
+    expect(errOf(() => asUser('主管', sBadNote, {
+      type: 'payable.request.decide',
+      payload: { id: legId, decision: 'approved', note: '   ' },
+    }, { authority: dualAuth }))).toContain('审批意见');
+    expect(sBadNote.payables!.requests!.find(r => r.id === legId)!.tier).toBeUndefined();
+    expect(sBadNote.payables!.requests!.find(r => r.id === legId)!.reviewerIds).toEqual(['旧主管']);
+
+    // 双人闭环：一级批准 -> 同人复签被拒 -> 二级批准 -> approved
+    const s1 = asUser('主管', makeLegacy(legReq.state), {
+      type: 'payable.request.decide',
+      payload: { id: legId, decision: 'approved', note: '一级通过' },
+    }, { authority: dualAuth }).state;
+    expect(s1.payables!.requests!.find(r => r.id === legId)!.state).toBe('pending');
+    expect(s1.payables!.requests!.find(r => r.id === legId)!.reviewerIds.sort()).toEqual(['主管', '总经理'].sort());
+    expect(errOf(() => asUser('主管', s1, {
+      type: 'payable.request.decide',
+      payload: { id: legId, decision: 'approved', note: '重复签' },
+    }, { authority: dualAuth }))).toContain('已签过');
+    const s2 = asUser('总经理', s1, {
+      type: 'payable.request.decide',
+      payload: { id: legId, decision: 'approved', note: '二级通过' },
+    }, { authority: dualAuth }).state;
+    expect(s2.payables!.requests!.find(r => r.id === legId)!.state).toBe('approved');
+
+    // 2) fabricStageBalance 超耗扣款金额非法时在提交阶段立即拦截并指出合同编号
+    const fabricMod = await import('./mistFabricStage');
+    const spy = vi.spyOn(fabricMod, 'fabricStageBalance').mockReturnValue({
+      unit: '米', lossPercent: 12, agreedLossPercent: 5,
+      lossCost: { currency: po1.currency, amount: 500, overAmount: 12.345, overQuantity: 10 },
+    } as any);
+    try {
+      const rcptOver = makeReceipt(state, po1.id, 'w88-n-rcpt-over', 100);
+      expect(errOf(() => asUser('业务-王', state, {
+        type: 'payable.settlement.submit',
+        payload: { purchaseId: po1.id, receiptIds: [rcptOver] },
+      }))).toContain(`超耗扣款（${po1.code}）金额`);
+    } finally {
+      spy.mockRestore();
+    }
+
+    // 3) unreconciled 保留已知 supplierId / supplier，缺 currency 才填 UNKNOWN 并计入 dataErrorCount
+    const sUnrec = structuredClone(state);
+    sUnrec.payables!.prepaymentMoves = [{
+      id: 'pm-partial', code: 'PM-P', kind: 'transfer', purchaseId: 'po-src', purchaseCode: 'PO-SRC',
+      targetPurchaseId: 'po-dst-partial', targetPurchaseCode: 'PO-DST', supplierId: 'sup-partial', supplier: '缺币种供应商',
+      currency: '' as any, amount: 123, date: today, reference: '', reason: '缺币种', at: today + 'T00:00:00Z', actor: '财务-林',
+    }];
+    expect(supplierPayableSummary(sUnrec, today).find(x => x.supplierId === 'sup-partial')).toMatchObject({
+      supplierId: 'sup-partial', supplier: '缺币种供应商', currency: 'UNKNOWN', prepaid: 123, dataErrorCount: 1,
+    });
+
+    // 4) plan.supplierId / plan.currency 不匹配与无合同行票据绑定计划被拒
+    let sPlan = run(state, { type: 'payable.plan.register', payload: { purchaseId: po1.id, stage: 'progress', amount: 5000, trigger: '进度', basis: '合同' } }).state;
+    const planId = prepaymentPlans(sPlan, po1.id)[0].id;
+    sPlan.payables!.bills.push({
+      id: 'b-opening-empty', code: 'AP-OPEN-EMPTY', supplierId: po1.supplierId, supplier: po1.supplier, invoiceNo: 'OPEN-1',
+      invoiceDate: today, currency: 'CNY', amount: 1000, taxAmount: 0, taxRate: '0%', lines: [], terms: [], due: today, dueBasis: '期初',
+      fileIds: [], note: '', state: 'open', registeredAt: today + 'T00:00:00Z', registeredBy: '财务-林', opening: { originalAmount: 1000 },
+    });
+    expect(errOf(() => asUser('业务-王', sPlan, {
+      type: 'payable.request.submit',
+      payload: { purpose: 'bill', supplierId: po1.supplierId, currency: 'CNY', lines: [{ billId: 'b-opening-empty', amount: 1000 }], planId, reason: '空合同行绑计划' },
+    }))).toContain('绑定付款计划时，申请票据须全部属于该采购合同');
+    sPlan.payables!.bills.push({
+      id: 'b-other-sup', code: 'AP-OTHER-SUP', supplierId: 'sup-other-w88', supplier: '其他供应商', invoiceNo: 'OS-1',
+      invoiceDate: today, currency: 'USD', amount: 200, taxAmount: 0, taxRate: '0%', lines: [{ purchaseId: poOtherSup.id, purchaseCode: poOtherSup.code, kind: 'material', amount: 200 }], terms: [], due: today, dueBasis: '月结',
+      fileIds: [], note: '', state: 'open', registeredAt: today + 'T00:00:00Z', registeredBy: '财务-林',
+    });
+    expect(errOf(() => asUser('业务-王', sPlan, {
+      type: 'payable.request.submit',
+      payload: { purpose: 'bill', supplierId: 'sup-other-w88', currency: 'USD', lines: [{ billId: 'b-other-sup', amount: 200 }], planId, reason: '跨供应商币种绑计划' },
+    }))).toContain('与本次申请的供应商或币种不同');
+
+    // 5) backfill 跨供应商 / 跨币种 / 跨合同合并票据被拒；legacyPaymentPlanOptions 与 payable.payment.plan 收紧至 every
+    sPlan = run(sPlan, bill(po1.supplierId, [{ purchaseId: po1.id, amount: 500 }, { purchaseId: poB.id, amount: 500 }], { invoiceNo: 'VAT-MERGE-BF' })).state;
+    const mergeBfId = payableBills(sPlan, today).find(b => b.invoiceNo === 'VAT-MERGE-BF')!.id;
+    expect(backfillBillOptions(sPlan, planId).some(o => o.bill.id === mergeBfId)).toBe(false);
+    expect(errOf(() => asUser('财务-林', sPlan, {
+      type: 'payable.payment.backfill',
+      payload: { planId, date: today, amount: 500, reference: 'BF-OTHER-SUP', billId: 'b-other-sup' },
+    }))).toContain('不是该供应商的票据');
+    sPlan.payables!.bills.push({
+      id: 'b-same-sup-usd', code: 'AP-SAME-USD', supplierId: po1.supplierId, supplier: po1.supplier, invoiceNo: 'SU-1',
+      invoiceDate: today, currency: 'USD', amount: 200, taxAmount: 0, taxRate: '0%', lines: [{ purchaseId: po1.id, purchaseCode: po1.code, kind: 'material', amount: 200 }], terms: [], due: today, dueBasis: '月结',
+      fileIds: [], note: '', state: 'open', registeredAt: today + 'T00:00:00Z', registeredBy: '财务-林',
+    });
+    expect(errOf(() => asUser('财务-林', sPlan, {
+      type: 'payable.payment.backfill',
+      payload: { planId, date: today, amount: 200, reference: 'BF-OTHER-CUR', billId: 'b-same-sup-usd' },
+    }))).toContain('币种为 USD');
+    expect(errOf(() => asUser('财务-林', sPlan, {
+      type: 'payable.payment.backfill',
+      payload: { planId, date: today, amount: 500, reference: 'BF-MERGE', billId: mergeBfId },
+    }))).toContain(`须全部属于合同 ${po1.code}`);
+
+    const legacyPay = { id: 'leg-merge-pay', paymentId: 'lp-m', code: 'PAY-LEG-M', supplierId: po1.supplierId, supplier: po1.supplier, date: '2026-09-01', amount: 500, currency: 'CNY', reference: 'LM-1', fileIds: [], note: '', createdAt: '2026-09-01T00:00:00Z', actor: '旧系统' };
+    sPlan.payables!.payments.push(legacyPay);
+    sPlan.payables!.allocations.push({ id: 'la-m', supplierPaymentId: 'leg-merge-pay', billId: mergeBfId, amount: 500, currency: 'CNY', at: '2026-09-01T00:00:00Z', actor: '旧系统' });
+    expect(legacyPaymentPlanOptions(sPlan, legacyPay)).toEqual([]);
+    expect(errOf(() => asUser('财务-林', sPlan, {
+      type: 'payable.payment.plan',
+      payload: { supplierPaymentId: 'leg-merge-pay', planId, note: '合并票据旧付款' },
+    }))).toContain(`须全部属于合同 ${po1.code}`);
   });
 });
