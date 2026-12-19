@@ -515,9 +515,9 @@ it('translates space-joined approval title suffixes without mutating record code
     expect(localizedPageTitle('QC-009 让步接收')).toBe('QC-009 QC concession');
     expect(localizedPageTitle('SC-001 盘点调整')).toBe('SC-001 Count adjustment');
     expect(localizedPageTitle('PO-100 · Acme 合同变更')).toBe('PO-100 · Acme Contract amendment');
-    expect(localizedPageTitle('SO-G-2026-001 订单变更审批')).toBe('SO-G-2026-001 订单变更审批');
-    expect(localizedPageTitle('SO-G-2026-001 取消订单审批')).toBe('SO-G-2026-001 取消订单审批');
-    expect(localizedPageTitle('Q-2026-001 报价审批')).toBe('Q-2026-001 报价审批');
+    expect(localizedPageTitle('SO-G-2026-001 订单变更审批')).toBe('SO-G-2026-001 Order change approval');
+    expect(localizedPageTitle('SO-G-2026-001 取消订单审批')).toBe('SO-G-2026-001 Order cancellation approval');
+    expect(localizedPageTitle('Q-2026-001 报价审批')).toBe('Q-2026-001 Quotation approval');
   } finally {
     setInterfaceLanguage('zh-CN');
   }

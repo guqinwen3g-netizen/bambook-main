@@ -6997,4 +6997,10 @@ export const reviewedEnglish: Record<string, string> = {
   "数据位置": "Data location",
   "审批资格保存失败": "Failed to save approval authorities",
   "请填写配置理由": "Enter a reason for this change",
+  "订单变更审批": "Order change approval",
+  "订单主单审批": "Master order approval",
+  "取消订单审批": "Order cancellation approval",
+  "条目结案审批": "Line closure approval",
+  "超量出运审批": "Overage shipment approval",
+  "报价审批": "Quotation approval",
 };
