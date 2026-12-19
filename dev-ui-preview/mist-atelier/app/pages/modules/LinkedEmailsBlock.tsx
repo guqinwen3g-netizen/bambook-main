@@ -36,6 +36,7 @@ export function LinkedEmailsBlock({ state, link, defaultTo = '', defaultSubject 
   if (!session.hasPermission('emails:read')) return null;
   const allRows = allLinkedEmailsOf(state, link);
   const rows = allRows.slice(0, 20);
+  const truncated = allRows.length > rows.length;
   const canCompose = session.hasPermission('emails:write') && (state.email?.accounts || []).some(a => !a.removed);
   const composeLinks = [link, ...extraLinks]
     .filter((item, index, list) => list.findIndex(x => x.kind === item.kind && x.id === item.id) === index)
@@ -61,6 +62,7 @@ export function LinkedEmailsBlock({ state, link, defaultTo = '', defaultSubject 
           </div>
         );
       })}
+      {truncated && <small className="mist-muted" data-linked-emails-truncated={`${link.kind}:${link.id}`}>{ui`仅显示最近 ${rows.length} 封`}</small>}
     </div>
   ) : (
     <span className="mist-muted" data-linked-emails-empty={`${link.kind}:${link.id}`}>{uiText('暂无关联邮件')}</span>

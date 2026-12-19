@@ -244,3 +244,110 @@ it('W28: filters inactive and relation-held suppliers from payable conversion dr
   expect(optionValues).toEqual(['sup-active', 'sup-future-paused']);
   expect(select.value).toBe('');
 });
+
+it('W96: renders — for empty ok totals, rejects non-positive/non-finite expense amounts, disables cancel when busy, guards onDone after unmount, and enforces sync double-click locks', async () => {
+  // 1) Empty ok set (remove FX rates) renders — instead of 0.00
+  (state as any).fxPeriodRates = [];
+  render();
+  const revCard = [...host.querySelectorAll('.mist-stat')].find(n => n.textContent?.includes('收入 CNY'))!;
+  expect(revCard.textContent).toContain('—');
+  expect(revCard.textContent).not.toContain('0.00');
+  const marginCard = [...host.querySelectorAll('.mist-stat')].find(n => n.textContent?.includes('实际毛利'))!;
+  expect(marginCard.textContent).toContain('—');
+
+  // Restore rates
+  (state as any).fxPeriodRates = [{ id: 'fx', currency: 'USD', month: '2026-10', rate: '7.100000' }, { id: 'fx2', currency: 'EUR', month: '2026-10', rate: '7.800000' }];
+
+  // 2) Client-side amount guard blocks 0, -5, NaN, Infinity
+  render();
+  await click(getByRole(host, 'button', { name: '登记费用' }));
+  const dlg = getByRole(document.body, 'dialog', { name: '登记费用' });
+  type(getByRole(dlg, 'combobox', { name: '出运' }), state.fulfillment.shipments[0].id);
+  for (const bad of ['0', '-5', 'NaN', 'Infinity', 'abc']) {
+    type(getByRole(dlg, 'textbox', { name: '费用金额' }), bad);
+    await click(getByRole(dlg, 'button', { name: '登记并分摊' }));
+    expect(getByRole(dlg, 'alert').textContent).toContain('费用金额须大于 0');
+    expect(run).not.toHaveBeenCalled();
+  }
+
+  // 3) Sync double-click lock on RegisterExpense.submit
+  let resolveRun!: (v: unknown) => void;
+  run.mockImplementationOnce(() => new Promise(resolve => { resolveRun = resolve; }));
+  type(getByRole(dlg, 'textbox', { name: '费用金额' }), '100');
+  const submitBtn = getByRole(dlg, 'button', { name: '登记并分摊' });
+  await act(async () => { submitBtn.click(); submitBtn.click(); });
+  expect(run).toHaveBeenCalledTimes(1);
+
+  // 4) Unmount before resolve does not trigger toast/onDone error
+  act(() => root.render(<div>已卸载</div>));
+  await act(async () => { resolveRun({ result: { id: 'late-ok' } }); });
+
+  // 5) Cancel button disabled while busy={true}
+  root.unmount();
+  root = createRoot(host);
+  act(() => root.render(<MistRoot><ToastProvider><OrderActualCostPanel state={state} asOf="2026-10-18" canWrite busy={false} run={run} /></ToastProvider></MistRoot>));
+  await click(getByRole(host, 'button', { name: '登记费用' }));
+  act(() => root.render(<MistRoot><ToastProvider><OrderActualCostPanel state={state} asOf="2026-10-18" canWrite busy={true} run={run} /></ToastProvider></MistRoot>));
+  const busyDlg = getByRole(document.body, 'dialog', { name: '登记费用' });
+  expect((getByRole(busyDlg, 'button', { name: '取消' }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it('W96: guards doPayable and doVoid against synchronous double clicks and resets state on workspace switch', async () => {
+  const { MistWorkspaceScope } = await import('../../runtime/workspace');
+  const supplier = state.market.suppliers[0];
+  state = applyMistCommand(state, {
+    type: 'cost.expense.register',
+    payload: { category: 'freight', vendor: supplier.name, ref: 'FW-LOCK-1', date: '2026-10-15', currency: 'USD', amount: 200, scope: 'shipment', shipmentId: state.fulfillment.shipments[0].id, basis: 'volume' },
+  } as MistCommand, ctx).state;
+
+  const makeWs = (id: string) => ({ workspace: { id } } as any);
+  const paint = (wsId: string) => act(() => root.render(
+    <MistRoot><ToastProvider><MistWorkspaceScope value={makeWs(wsId)}><OrderActualCostPanel state={state} asOf="2026-10-18" canWrite busy={false} run={run} /></MistWorkspaceScope></ToastProvider></MistRoot>,
+  ));
+
+  let resolveVoid!: (v: unknown) => void;
+  run.mockImplementationOnce(() => new Promise(resolve => { resolveVoid = resolve; }));
+  paint('ws-1');
+  await click(getByRole(host, 'button', { name: '作废 FY-2026-0001' }));
+  const voidDlg = getByRole(document.body, 'dialog', { name: /作废 FY-2026-0001/ });
+  type(getByRole(voidDlg, 'textbox', { name: '作废原因' }), '重复');
+  const voidBtn = getByRole(voidDlg, 'button', { name: '作废' });
+  await act(async () => { voidBtn.click(); voidBtn.click(); });
+  expect(run).toHaveBeenCalledTimes(1);
+
+  // Switch workspace while void is in flight -> dialog closes and late resolve does not toast/throw
+  paint('ws-2');
+  expect(queryByRole(document.body, 'dialog', { name: /作废 FY-2026-0001/ })).toBeNull();
+  await act(async () => { resolveVoid({ result: { id: 'voided' } }); });
+
+  // Double-click lock on doPayable
+  run.mockClear();
+  let resolvePay!: (v: unknown) => void;
+  run.mockImplementationOnce(() => new Promise(resolve => { resolvePay = resolve; }));
+  await click(getByRole(host, 'button', { name: '转应付 FY-2026-0001' }));
+  const payDlg = getByRole(document.body, 'dialog', { name: '转应付 FY-2026-0001' });
+  type(payDlg.querySelector('input[aria-label="付款到期日"]')!, '2026-11-15');
+  const payBtn = getByRole(payDlg, 'button', { name: '转应付' });
+  await act(async () => { payBtn.click(); payBtn.click(); });
+  expect(run).toHaveBeenCalledTimes(1);
+  await act(async () => { resolvePay({ result: { id: 'ap-1' } }); });
+});
+
+it('W96: localizes OrderActualCostPanel labels and separators in en-US', async () => {
+  const { setInterfaceLanguage, ensureEnglishCatalogue } = await import('../../../../../services/interfaceLanguage');
+  try {
+    setInterfaceLanguage('en-US');
+    await ensureEnglishCatalogue();
+    state = applyMistCommand(state, {
+      type: 'cost.expense.register',
+      payload: { category: 'freight', vendor: 'DHL', ref: 'FW-EN-1', date: '2026-10-15', currency: 'USD', amount: 300, scope: 'orders', orderIds: [state.orders[0].id, state.orders[1].id], basis: 'equal' },
+    } as MistCommand, ctx).state;
+    render();
+    const expTable = getByRole(host, 'table', { name: /expense ledger/i });
+    expect(expTable.textContent).toContain('; ');
+    expect(expTable.textContent).not.toContain('；');
+    expect(host.textContent).not.toContain('人民币 · ');
+  } finally {
+    setInterfaceLanguage('zh-CN');
+  }
+});

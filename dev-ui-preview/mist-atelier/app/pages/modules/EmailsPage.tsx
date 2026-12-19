@@ -2,7 +2,7 @@ import { LoadingRows } from '../../PageLoading';
 import { MailReviewPanel } from './MailReviewPanel';
 import { MailStateStatus } from './MailStateStatus';
 import {useMailReceiving,MailReceivingControl,MailReceivingNotice} from './MailReceiving';
-import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
+import { interfaceLocale, uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 /** 智能邮箱：三栏收件箱（邮箱与文件夹 / 邮件列表 / 阅读区）。真实邮箱经 IMAP 增量同步、SMTP 发送；发送结果分为已接受 / 失败 / 不确定，不确定时不自动重发。示例邮箱只用合成数据。 */
 import React from 'react';
 import { AlertTriangle, Archive, ArchiveRestore, CalendarPlus, Download, Forward, Inbox, KeyRound, Link2, Mail, MailOpen, Paperclip, PenLine, Plus, Reply, ReplyAll, RotateCcw, SearchCheck, SearchX, Send, Settings2, Sparkles, Star, Trash2, Unlink, Upload, X } from 'lucide-react';
@@ -141,9 +141,22 @@ const MAIL_COMPACT_QUERY = '(max-width: 900px)';
 
 export function EmailsPage() {
   const locale = useInterfaceLanguage();
+  const listSep = locale === 'en-US' ? ', ' : '、';
   const { state, workspace, run, error, refresh, recover, loading, saving, pending, mail: mailAction, closeMailReview, downloadFile } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), toast = useToast();
   const can = session.hasPermission('emails:write'), canAdmin = session.hasPermission('emails:admin'), locked = saving || !!pending;
   const me = session.user?.id != null ? String(session.user.id) : '';
+  const wsId = workspace?.id != null ? String(workspace.id) : '';
+  const intentScope = `${me}:${wsId}`;
+  const intentScopeRef = React.useRef(intentScope);
+  intentScopeRef.current = intentScope;
+  const scopeEpochRef = React.useRef(0);
+  const prevScopeRef = React.useRef({ userId: me, wsId });
+  const retryLockRef = React.useRef<symbol | null>(null);
+  const verifyLockRef = React.useRef<symbol | null>(null);
+  const syncLockRef = React.useRef<symbol | null>(null);
+  const deleteDraftLockRef = React.useRef<symbol | null>(null);
+  const followUpLockRef = React.useRef<symbol | null>(null);
+  const confirmSendingTokenRef = React.useRef<symbol | null>(null);
   const email = state?.email || { accounts: [], messages: [], drafts: [], sends: [] };
   const mail: Mail = mailAction || (async () => { throw new Error('邮件收发服务不可用'); });
   const [accountId, setAccountId] = React.useState<string>('all'), [scope, setScope] = React.useState<MailScope>({ kind: 'folder', value: 'inbox' });
@@ -231,7 +244,19 @@ export function EmailsPage() {
     const sent = (email.sends || []).find(row => row.id === id); return sent ? { kind: 'send', id: sent.id, send: sent } : undefined;
   };
   const selected = rows.find(row => row.id === picked) || find(picked);
-  const exec: Exec = async (command, done) => { setFailure(''); try { const receipt = await run(command); if (done) toast(receipt.result?.remoteQueued ? ui`${uiText(done)}，待同步原邮箱` : done); return receipt; } catch (problem) { setFailure(problemText(problem, '操作未保存，请重试')); return null; } };
+  const exec: Exec = async (command, done) => {
+    const epoch = scopeEpochRef.current;
+    setFailure('');
+    try {
+      const receipt = await run(command);
+      if (epoch !== scopeEpochRef.current) return null;
+      if (done) toast(receipt.result?.remoteQueued ? ui`${uiText(done)}，待同步原邮箱` : done);
+      return receipt;
+    } catch (problem) {
+      if (epoch === scopeEpochRef.current) setFailure(problemText(problem, '操作未保存，请重试'));
+      return null;
+    }
+  };
   const pick = (row: Row) => {
     pickedFromList.current = row.id; setPicked(row.id); setDrawer(true); go('emails', row.id, undefined, { keepScroll: true });
     if (row.kind === 'message' && !row.message.read && can && !locked) void exec({ type: 'email.flag', payload: { id: row.id, flag: 'read', value: true } });
@@ -246,38 +271,47 @@ export function EmailsPage() {
   const changeScope = (next: MailScope) => leaveCompose(() => applyScope(next));
   const changeAccount = (id: string) => leaveCompose(() => applyAccount(id));
   /** 调用收发服务：服务端错误原样提示；返回结果供调用方区分已发送 / 失败 / 不确定。 */
-  const callMail = async (action: MistMailAction): Promise<MistMailResult | null> => { setFailure(''); try { return await mail(action); } catch (problem) { setFailure(problemText(problem, '操作未完成，请重试')); return null; } };
+  const callMail = async (action: MistMailAction, expectedEpoch = scopeEpochRef.current): Promise<MistMailResult | null> => {
+    setFailure('');
+    try {
+      const result = await mail(action);
+      return expectedEpoch === scopeEpochRef.current ? result : null;
+    } catch (problem) {
+      if (expectedEpoch === scopeEpochRef.current) setFailure(problemText(problem, '操作未完成，请重试'));
+      return null;
+    }
+  };
   const reportSend = (result: MistMailResult | null, again = false) => {
     const sent = result?.send; if (!sent) return false;
     if (sent.replayed && sent.recoveredFor && sent.status === 'sent') {
-      setNotice({ tone: 'neutral', title: '已有发送记录，未重复投递', text: '服务端确认这次发送请求对应原发送记录（已发送），没有再次投递。已打开原记录。' });
+      setNotice({ tone: 'neutral', title: '已有发送记录，未重复投递', text: uiText('服务端确认这次发送请求对应原发送记录（已发送），没有再次投递。已打开原记录。') });
       openSend(sent.id); return true;
     }
     if (sent.replayed && sent.status !== 'sent') {
-      setNotice({ tone: 'warn', title: '已有发送记录，未重复投递', text: sent.recovered
+      setNotice({ tone: 'warn', title: '已有发送记录，未重复投递', text: uiText(sent.recovered
         ? '这封邮件（同一草稿或相同内容）上次的发送还没有确定结果，已回到原发送记录，没有再次投递。请在待发送中核对或处理原记录。'
-        : '这次发送此前已登记，已回到原发送记录，没有再次投递。请在待发送中查看结果。' });
+        : '这次发送此前已登记，已回到原发送记录，没有再次投递。请在待发送中查看结果。') });
       openSend(sent.id); return true;
     }
     if (sent.status === 'sent') { setNotice(null); toast(sent.replayed ? '该邮件此前已发送，未重复投递' : again ? '已核对：邮件已在本邮箱中找到' : '邮件已发送：发信服务器已接受全部收件人'); return true; }
     const missing = (sent.recipients || []).filter(item => item.status !== 'accepted').map(item => item.address);
-    if (sent.status === 'partial') setNotice({ tone: 'warn', title: '部分收件人未被接收', text: `发信服务器接受了其余收件人，${missing.length ? `以下收件人未被接收：${missing.join('、')}` : '部分收件人被拒'}。已接受的收件人不会再收到第二封；可在待发送中查看拒收原因，修正后仅对未接收的收件人重发。` });
-    else if (sent.status === 'failed') setNotice({ tone: 'bad', title: '发送失败', text: `${sent.message || '服务器拒绝了这封邮件'}。邮件保留在待发送，可修正后重发。` });
+    if (sent.status === 'partial') setNotice({ tone: 'warn', title: '部分收件人未被接收', text: missing.length ? ui`发信服务器接受了其余收件人，以下收件人未被接收：${missing.join(listSep)}。已接受的收件人不会再收到第二封；可在待发送中查看拒收原因，修正后仅对未接收的收件人重发。` : uiText('发信服务器接受了其余收件人，部分收件人被拒。已接受的收件人不会再收到第二封；可在待发送中查看拒收原因，修正后仅对未接收的收件人重发。') });
+    else if (sent.status === 'failed') setNotice({ tone: 'bad', title: '发送失败', text: ui`${sent.message || uiText('服务器拒绝了这封邮件')}。邮件保留在待发送，可修正后重发。` });
     else if (sent.status === 'unknown') setNotice(again && sent.found && !(sent.foundIn || []).includes('inbox')
-      ? { tone: 'warn', title: '只在已发送 / 归档中找到副本', text: '这封邮件只出现在本邮箱的已发送或归档中（可能是发件时保存的副本），不能证明任何收件人已收到。系统不会自动重发；请向收件人确认后再决定是否重发。' }
+      ? { tone: 'warn', title: '只在已发送 / 归档中找到副本', text: uiText('这封邮件只出现在本邮箱的已发送或归档中（可能是发件时保存的副本），不能证明任何收件人已收到。系统不会自动重发；请向收件人确认后再决定是否重发。') }
       : again && sent.found
-      ? { tone: 'warn', title: '本邮箱有副本，其他收件人仍无法确认', text: '在本邮箱中找到了这封邮件，但这只能说明本邮箱收到，不能证明其他收件人收到。系统不会自动重发；请向收件人确认后再决定是否重发。' }
+      ? { tone: 'warn', title: '本邮箱有副本，其他收件人仍无法确认', text: uiText('在本邮箱中找到了这封邮件，但这只能说明本邮箱收到，不能证明其他收件人收到。系统不会自动重发；请向收件人确认后再决定是否重发。') }
       : again
-      ? { tone: 'warn', title: '仍无法确认是否送达', text: '本邮箱的收件箱、已发送和归档中都没有找到这封邮件。系统不会自动重发；请向收件人确认未收到后，再选择“确认未送达后重发”。' }
-      : { tone: 'warn', title: '发送结果不确定', text: `${sent.message || '连接在投递过程中中断'}。系统不会自动重发；请在待发送中核对，确认未送达后再重发。` });
-    else setNotice({ tone: 'neutral', title: '正在发送', text: '这封邮件正在投递，稍后在待发送或已发送中查看结果。' });
+      ? { tone: 'warn', title: '仍无法确认是否送达', text: uiText('本邮箱的收件箱、已发送和归档中都没有找到这封邮件。系统不会自动重发；请向收件人确认未收到后，再选择“确认未送达后重发”。') }
+      : { tone: 'warn', title: '发送结果不确定', text: ui`${sent.message || uiText('连接在投递过程中中断')}。系统不会自动重发；请在待发送中核对，确认未送达后再重发。` });
+    else setNotice({ tone: 'neutral', title: '正在发送', text: uiText('这封邮件正在投递，稍后在待发送或已发送中查看结果。') });
     return true;
   };
   // 不改路由：页面按路由重建，改路由会丢掉刚给出的“未重复投递”说明。
   const openSend = (id: string) => { setScope({ kind: 'folder', value: 'outbox' }); setCategory('all'); setPicked(id); setDrawer(true); };
-  const sendInput = async (input: EmailDraftInput, requestKey: string, draftId?: string, forwardOfId?: string) => {
-    const result = await callMail({ kind: 'send', requestKey, ...(draftId ? { draftId } : {}), input: input as unknown as Record<string, unknown>, ...(forwardOfId ? { forwardOfId } : {}) });
-    if (!result) return null;
+  const sendInput = async (input: EmailDraftInput, requestKey: string, draftId?: string, forwardOfId?: string, expectedEpoch = scopeEpochRef.current) => {
+    const result = await callMail({ kind: 'send', requestKey, ...(draftId ? { draftId } : {}), input: input as unknown as Record<string, unknown>, ...(forwardOfId ? { forwardOfId } : {}) }, expectedEpoch);
+    if (!result || expectedEpoch !== scopeEpochRef.current) return null;
     reportSend(result);
     if (result.send?.status !== 'sent' && !result.send?.replayed) applyScope({ kind: 'folder', value: 'outbox' });
     return result;
@@ -288,11 +322,15 @@ export function EmailsPage() {
   const [confirmSending, setConfirmSending] = React.useState(false);
   const confirmSend = async () => {
     const p = pendingSend; if (!p || confirmSendingRef.current) return;
+    const token = Symbol('confirmSend');
+    const epoch = scopeEpochRef.current;
     confirmSendingRef.current = true;
+    confirmSendingTokenRef.current = token;
     setConfirmSending(true);
     if (p.source === 'compose') composeGuardRef.current?.release();
     try {
-      const result = await sendInput(p.input, p.requestKey, p.draftId, p.forwardOfId);
+      const result = await sendInput(p.input, p.requestKey, p.draftId, p.forwardOfId, epoch);
+      if (epoch !== scopeEpochRef.current) return;
       setPendingSend(null);
       if (!result && p.source === 'compose') {
         unsettledCompose.current = p.requestKey;
@@ -302,14 +340,18 @@ export function EmailsPage() {
       if (!result) return;
       // fin63 等：邮件被服务器接受后才做业务登记；登记失败只提示，不影响已发出的邮件。
       if (p.afterSent && result.send?.status === 'sent') await exec(p.afterSent, '已登记');
+      if (epoch !== scopeEpochRef.current) return;
       if (p.source === 'compose') closeCompose();
       else if (!result.send?.replayed) { setPicked(null); setDrawer(false); }
     } catch (problem) {
-      if (p.source === 'compose') composeGuardRef.current?.restore();
+      if (epoch === scopeEpochRef.current && p.source === 'compose') composeGuardRef.current?.restore();
       throw problem;
     } finally {
-      confirmSendingRef.current = false;
-      setConfirmSending(false);
+      if (confirmSendingTokenRef.current === token) {
+        confirmSendingTokenRef.current = null;
+        confirmSendingRef.current = false;
+        setConfirmSending(false);
+      }
     }
   };
   /** 草稿发送的请求编号由草稿与其最后修改时间确定：刷新或重开后再点发送仍是同一发送意图，不会另建发送记录。 */
@@ -320,44 +362,94 @@ export function EmailsPage() {
   /** 丢失回执的发送意图：用本机保存的原 requestKey 与原内容核对；服务端已登记只回原记录，不重复投递。 */
   const mailPending = pending?.kind === 'mail-send' && pending.mail ? pending.mail : null;
   const checkPendingSend = async () => {
-    const key = mailPending?.requestKey; setFailure('');
+    const key = mailPending?.requestKey;
+    const epoch = scopeEpochRef.current;
+    setFailure('');
     try {
-      const receipt = await recover(); const sent = (receipt?.result as { send?: NonNullable<MistMailResult['send']> } | undefined)?.send;
+      const receipt = await recover();
+      if (epoch !== scopeEpochRef.current) return;
+      const sent = (receipt?.result as { send?: NonNullable<MistMailResult['send']> } | undefined)?.send;
       if (!sent) return;
       if (key && unsettledCompose.current === key) { unsettledCompose.current = null; closeCompose(); }
       reportSend({ send: sent });
       if (sent.status !== 'sent' && !sent.replayed) openSend(sent.id);
-    } catch (problem) { setFailure(problemText(problem, '发送结果仍待核对，请稍后再试')); }
+    } catch (problem) { if (epoch === scopeEpochRef.current) setFailure(problemText(problem, '发送结果仍待核对，请稍后再试')); }
   };
   /** 待人工核对的发送：只关闭本机记录，不发送；关闭前由本人在已发送 / 待发送中核对。 */
-  const closeReview = async () => { setFailure(''); try { await closeMailReview?.(); toast('已关闭待人工核对记录，未发送任何邮件'); } catch (problem) { setFailure(problemText(problem, '记录未关闭，请重试')); } };
-  const retrySend = async (row: EmailSend, confirmUnknown = false) => { const result = await callMail({ kind: 'retry', sendId: row.id, ...(confirmUnknown ? { confirmUnknown: true } : {}) }); if (result) reportSend(result); setConfirmResend(null); };
-  const verifySend = async (row: EmailSend) => { const result = await callMail({ kind: 'verify', sendId: row.id }); if (result) reportSend(result, true); };
+  const closeReview = async () => {
+    const epoch = scopeEpochRef.current;
+    setFailure('');
+    try {
+      await closeMailReview?.();
+      if (epoch === scopeEpochRef.current) toast('已关闭待人工核对记录，未发送任何邮件');
+    } catch (problem) {
+      if (epoch === scopeEpochRef.current) setFailure(problemText(problem, '记录未关闭，请重试'));
+    }
+  };
+  const retrySend = async (row: EmailSend, confirmUnknown = false) => {
+    if (retryLockRef.current || locked) return;
+    const token = Symbol('retrySend');
+    const epoch = scopeEpochRef.current;
+    retryLockRef.current = token;
+    try {
+      const result = await callMail({ kind: 'retry', sendId: row.id, ...(confirmUnknown ? { confirmUnknown: true } : {}) }, epoch);
+      if (epoch !== scopeEpochRef.current) return;
+      if (result) reportSend(result);
+      setConfirmResend(null);
+    } finally {
+      if (retryLockRef.current === token) retryLockRef.current = null;
+    }
+  };
+  const verifySend = async (row: EmailSend) => {
+    if (verifyLockRef.current || locked) return;
+    const token = Symbol('verifySend');
+    const epoch = scopeEpochRef.current;
+    verifyLockRef.current = token;
+    try {
+      const result = await callMail({ kind: 'verify', sendId: row.id }, epoch);
+      if (epoch !== scopeEpochRef.current) return;
+      if (result) reportSend(result, true);
+    } finally {
+      if (verifyLockRef.current === token) verifyLockRef.current = null;
+    }
+  };
   const activeAccounts = accounts.filter(a => !a.removed);
   const syncable = activeAccounts.filter(a => isReal(a) && a.credentialSet && a.connection !== 'not_connected' && inAccount(a.id));
   const syncNow = async () => {
+    if (syncLockRef.current || locked || !syncable.length) return;
+    const token = Symbol('syncNow');
+    const epoch = scopeEpochRef.current;
+    const startScope = intentScopeRef.current;
+    syncLockRef.current = token;
     setFailure(''); setNotice(null); const problems: string[] = []; let remaining = 0; let succeeded = 0;
-    for (const a of syncable) {
-      try {
-        const result = await mail({ kind: 'sync', accountId: a.id });
-        if (result.sync?.error || result.sync?.failedFolders?.length) {
-          const failedFoldersText = (result.sync.failedFolders || []).map(folder => uiText(folder)).join(locale === 'en-US' ? ', ' : '、');
-          problems.push(result.sync.error ? ui`${a.displayName}：${uiText(result.sync.error)}` : ui`${a.displayName}：${failedFoldersText}未能同步`);
+    try {
+      for (const a of syncable) {
+        if (epoch !== scopeEpochRef.current || intentScopeRef.current !== startScope) return;
+        try {
+          const result = await mail({ kind: 'sync', accountId: a.id });
+          if (epoch !== scopeEpochRef.current || intentScopeRef.current !== startScope) return;
+          if (result.sync?.error || result.sync?.failedFolders?.length) {
+            const failedFoldersText = (result.sync.failedFolders || []).map(folder => uiText(folder)).join(listSep);
+            problems.push(result.sync.error ? ui`${a.displayName}：${uiText(result.sync.error)}` : ui`${a.displayName}：${failedFoldersText}未能同步`);
+          }
+          else succeeded++;
+          remaining += Number(result.sync?.remaining || 0);
+        } catch (problem) {
+          if (epoch !== scopeEpochRef.current || intentScopeRef.current !== startScope) return;
+          problems.push(ui`${a.displayName}：${uiText(problemText(problem, '同步失败'))}`);
         }
-        else succeeded++;
-        remaining += Number(result.sync?.remaining || 0);
-      } catch (problem) {
-        problems.push(ui`${a.displayName}：${uiText(problemText(problem, '同步失败'))}`);
       }
+      if (epoch !== scopeEpochRef.current || intentScopeRef.current !== startScope) return;
+      if (problems.length) setNotice({ tone: succeeded ? 'warn' : 'bad', title: succeeded ? '部分邮箱未完成同步' : '邮箱同步失败', text: problems.join(locale === 'en-US' ? '; ' : '；') });
+      else toast(remaining ? ui`已同步一批，还有约 ${remaining} 封待同步，可再次同步` : uiText('同步完成'));
+    } finally {
+      if (syncLockRef.current === token) syncLockRef.current = null;
     }
-    if (problems.length) setNotice({ tone: succeeded ? 'warn' : 'bad', title: succeeded ? '部分邮箱未完成同步' : '邮箱同步失败', text: problems.join(locale === 'en-US' ? '; ' : '；') });
-    else toast(remaining ? `已同步一批，还有约 ${remaining} 封待同步，可再次同步` : '同步完成');
   };
   const downloadAttachment = async (fileId: string) => { const file = state?.files.find(row => row.id === fileId); if (!file) { setFailure('附件文件不可用，请重新同步'); return; } setFailure(''); try { await downloadFile(file); } catch (problem) { setFailure(problemText(problem, '附件下载失败，请重试')); } };
   const blankInput = (account?: EmailAccount): EmailDraftInput => ({ accountId: account?.id || '', from: account?.address || '', to: '', cc: '', bcc: '', subject: '', body: account?.signature ? `\n\n--\n${account.signature}` : '', template: '', links: [], fileIds: [] });
   const defaultAccount = activeAccounts.find(a => a.id === accountId) || activeAccounts.find(a => a.kind === 'personal') || activeAccounts[0];
   // A business page asked to send something (quote, lookbook, statement): start one draft from it.
-  const intentScope = `${session.user?.id || ''}:${workspace?.id || ''}`;
   React.useEffect(() => {
     if (!state || !can || compose) return;
     const intent = takeComposeIntent(intentScope); if (!intent) return;
@@ -387,7 +479,7 @@ export function EmailsPage() {
   const itemOf = (row: Row) => {
     if (row.kind === 'send') { const status = SEND_STATUS[emailSendEffectiveStatus(row.send)]; return { who: row.send.to || row.send.cc || '密送收件人', subject: row.send.subject || '（无主题）', snippet: row.send.body.replace(/\s+/g, ' ').slice(0, 120), unread: false, starred: false, tags: <Pill tone={status.tone}>{uiText(status.label)}</Pill>, files: row.send.fileIds.length }; }
     if (row.kind === 'draft') return { who: row.draft.to || '未填写收件人', subject: row.draft.subject || '（无主题）', snippet: row.draft.body.replace(/\s+/g, ' ').slice(0, 120) || '正文为空', unread: false, starred: false, tags: <Pill tone="warn">{uiText("草稿")}</Pill>, files: row.draft.fileIds.length };
-    const m = row.message, who = m.folder === 'sent' ? `致 ${m.to.map(item => item.name || item.address).join('、') || '—'}` : m.from.name || m.from.address;
+    const m = row.message, who = m.folder === 'sent' ? `致 ${m.to.map(item => item.name || item.address).join(listSep) || '—'}` : m.from.name || m.from.address;
     const category = m.category.label ? <Pill tone={SOURCE_LABEL[m.category.source].tone}>{uiText(m.category.label)}</Pill> : m.category.source === 'failed' ? <Pill tone="warn">{uiText("分类失败")}</Pill> : null;
     const follow = state && isFollowUp(state, m) ? <Pill tone="accent">{uiText("待跟进")}</Pill> : null;
     return { who, subject: m.subject || '（无主题）', snippet: m.body.replace(/\s+/g, ' ').slice(0, 120), unread: !m.read, starred: m.starred, tags: <>{m.important && <Pill tone="warn">{uiText("重要")}</Pill>}{category}{follow}</>, files: m.attachments.length };
@@ -438,8 +530,68 @@ export function EmailsPage() {
 
   const editDraft = (d: EmailDraft) => { const { id, createdAt: _c, updatedAt: _u, updatedBy: _b, ...input } = d; openCompose({ id, input }); };
   const [draftDeleting, setDraftDeleting] = React.useState<string | null>(null);
+  React.useEffect(() => {
+    const prev = prevScopeRef.current;
+    prevScopeRef.current = { userId: me, wsId };
+    // Cold start hydration (empty -> id) must not wipe an incoming deep link.
+    const switched = (prev.userId && prev.userId !== me) || (prev.wsId && prev.wsId !== wsId);
+    if (!switched) return;
+    scopeEpochRef.current += 1;
+    composeGenRef.current += 1;
+    retryLockRef.current = null;
+    verifyLockRef.current = null;
+    syncLockRef.current = null;
+    deleteDraftLockRef.current = null;
+    followUpLockRef.current = null;
+    confirmSendingTokenRef.current = null;
+    confirmSendingRef.current = false;
+    pickedFromList.current = null;
+    unsettledCompose.current = null;
+    composeGuardRef.current = null;
+    setAccountId('all');
+    setScope({ kind: 'folder', value: 'inbox' });
+    setQuery('');
+    setCategory('all');
+    setPicked(null);
+    setDrawer(false);
+    setCompose(null);
+    setFollowUp(null);
+    setSelecting(false);
+    setChosen([]);
+    setPurging(false);
+    setFailure('');
+    setNotice(null);
+    setAccountsOpen(false);
+    setConfirmResend(null);
+    setPendingSend(null);
+    setDraftDeleting(null);
+    setConfirmSending(false);
+  }, [me, wsId]);
+  React.useEffect(() => () => {
+    scopeEpochRef.current += 1;
+    retryLockRef.current = null;
+    verifyLockRef.current = null;
+    syncLockRef.current = null;
+    deleteDraftLockRef.current = null;
+    followUpLockRef.current = null;
+    confirmSendingTokenRef.current = null;
+    confirmSendingRef.current = false;
+  }, []);
   const deleteDraft = async (id: string) => setDraftDeleting(id);
-  const confirmDeleteDraft = async () => { const id = draftDeleting; if (!id) return; setDraftDeleting(null); if (await exec({ type: 'email.draft.delete', payload: { id } }, '草稿已删除')) { setPicked(null); setDrawer(false); } };
+  const confirmDeleteDraft = async () => {
+    const id = draftDeleting;
+    if (!id || deleteDraftLockRef.current || locked) return;
+    const token = Symbol('confirmDeleteDraft');
+    const epoch = scopeEpochRef.current;
+    deleteDraftLockRef.current = token;
+    setDraftDeleting(null);
+    try {
+      const ok = await exec({ type: 'email.draft.delete', payload: { id } }, '草稿已删除');
+      if (epoch === scopeEpochRef.current && ok) { setPicked(null); setDrawer(false); }
+    } finally {
+      if (deleteDraftLockRef.current === token) deleteDraftLockRef.current = null;
+    }
+  };
   const detail = selected && state
     ? selected.kind === 'draft'
       ? <DraftDetail draft={selected.draft} state={state} can={can} locked={locked} onEdit={() => editDraft(selected.draft)} onDelete={() => void deleteDraft(selected.id)} onSend={() => sendDraft(selected.draft)} />
@@ -449,9 +601,11 @@ export function EmailsPage() {
     : <div className="mist-mail-read-empty"><EmptyState icon={MailOpen} title={uiText(rows.length ? '选择一封邮件阅读' : '没有可阅读的邮件')} description={loading ? uiText('正在读取邮箱') : undefined} compact /></div>;
   const sendCompose = async (input: EmailDraftInput, requestKey: string) => { if (compose) setPendingSend({ input, requestKey, ...(compose.id ? { draftId: compose.id } : {}), ...(compose.forwardOfId ? { forwardOfId: compose.forwardOfId } : {}), ...(compose.afterSent ? { afterSent: compose.afterSent } : {}), source: 'compose' }); };
   const saveDraft = async (input: EmailDraftInput, id?: string, expectedCompose?: Compose) => {
+    const epoch = scopeEpochRef.current;
     const expectedGen = composeGenRef.current;
     const expectedId = id ?? expectedCompose?.id;
     const receipt = await exec({ type: 'email.draft.save', payload: { ...(id ? { id } : {}), input } }, '草稿已保存');
+    if (epoch !== scopeEpochRef.current) return false;
     if (receipt) {
       if (composeGenRef.current === expectedGen) {
         composeGenRef.current += 1;
@@ -461,7 +615,19 @@ export function EmailsPage() {
     }
     return false;
   };
-  const createFollowUp = async (ownerId: string, due: string, note: string) => { if (followUp && await exec({ type: 'email.followUp', payload: { id: followUp.id, ownerId, due, note } }, '已生成跟进待办，并写入日历')) setFollowUp(null); };
+  const createFollowUp = async (ownerId: string, due: string, note: string) => {
+    if (!followUp || followUpLockRef.current || locked) return;
+    const token = Symbol('createFollowUp');
+    const epoch = scopeEpochRef.current;
+    const messageId = followUp.id;
+    followUpLockRef.current = token;
+    try {
+      const ok = await exec({ type: 'email.followUp', payload: { id: messageId, ownerId, due, note } }, '已生成跟进待办，并写入日历');
+      if (epoch === scopeEpochRef.current && ok) setFollowUp(null);
+    } finally {
+      if (followUpLockRef.current === token) followUpLockRef.current = null;
+    }
+  };
   const selectedTitle = selected ? (selected.kind === 'draft' ? selected.draft.subject || '（无主题草稿）' : selected.kind === 'send' ? selected.send.subject : selected.message.subject) : '邮件';
   const selectedSub = selected?.kind === 'message' ? addressText([selected.message.from]) : selected?.kind === 'send' ? '待发送' : selected ? '草稿' : undefined;
 
@@ -473,10 +639,10 @@ export function EmailsPage() {
       {mailPending.review}{uiText("。系统不会自动重发，请先在待发送或已发送中核对后再关闭记录。")}</Banner>}
     {mailPending && !mailPending.review && <Banner tone="warn" icon={AlertTriangle} title={ui`上次发送「${String(mailPending.input.subject || uiText('（无主题）'))}」未收到服务器回执`} actions={<Button size="sm" variant="primary" loading={saving} disabled={saving} onClick={() => void checkPendingSend()}>{uiText("核对发送结果")}</Button>}>{uiText("收件人：")}{[mailPending.input.to, mailPending.input.cc, mailPending.input.bcc].map(value => String(value || '').trim()).filter(Boolean).join('；') || uiText('未填写')}{uiText("。核对沿用原请求，已登记不会重复投递；完成前暂不发起新操作。")}</Banner>}
     {failure && <FailureNotice title={"操作未完成"} detail={failure} />}
-    {notice && <Banner tone={notice.tone} title={uiText(notice.title)} actions={<Button size="sm" onClick={() => setNotice(null)}>{uiText("知道了")}</Button>}>{notice.text}</Banner>}
+    {notice && <Banner tone={notice.tone} title={uiText(notice.title)} actions={<Button size="sm" onClick={() => setNotice(null)}>{uiText("知道了")}</Button>}>{uiText(notice.text)}</Banner>}
     <div className="mist-mail" data-compact={compact || undefined}>
       {nav}
-      {compose && state ? <ComposePane key={`${compose.id || 'new'}:${composeKey}`} state={state} initial={compose} locked={locked} guardRef={composeGuardRef} onClose={closeCompose} onSave={(input, id) => saveDraft(input, id, compose)} onSend={sendCompose} /> : <>
+      {compose && state ? <ComposePane key={`${intentScope}:${compose.id || 'new'}:${composeKey}`} state={state} initial={compose} locked={locked} guardRef={composeGuardRef} onClose={closeCompose} onSave={(input, id) => saveDraft(input, id, compose)} onSend={sendCompose} /> : <>
       <section className="mist-mail-listpane" aria-label={uiText("邮件列表")}>
         <div className="mist-mail-listhead">
           <h2 className="mist-mail-listtitle">{uiText(scopeLabel)}</h2><small className="mist-muted">{rows.length}{uiText(" 封")}</small><span className="mist-spacer" />
@@ -510,7 +676,7 @@ export function EmailsPage() {
     {accountsOpen && state && <AccountsDrawer state={state} me={me} can={can} canAdmin={canAdmin} locked={locked} run={run} mail={mail} onClose={() => setAccountsOpen(false)} />}
     {confirmResend && <Dialog open onClose={() => setConfirmResend(null)} title={uiText("确认未送达后重发")} icon={AlertTriangle} tone="warn" description={ui`「${confirmResend.subject}」上次发送结果不确定。`}
       footer={<><Button onClick={() => setConfirmResend(null)}>{uiText("取消")}</Button><Button variant="primary" disabled={locked} onClick={() => void retrySend(confirmResend, true)}>{uiText("确认未送达，重新发送")}</Button></>}>
-      <p className="mist-sub">{uiText("请先点“核对”在本邮箱的已发送中查找，或向收件人确认未收到。只会发给尚未被服务器接受的收件人（")}{emailSendRetryTargets(confirmResend).map(item => item.address).join('、')}{uiText("）；若对方其实已收到，会收到两封相同邮件。")}</p>
+      <p className="mist-sub">{uiText("请先点“核对”在本邮箱的已发送中查找，或向收件人确认未收到。只会发给尚未被服务器接受的收件人（")}{emailSendRetryTargets(confirmResend).map(item => item.address).join(listSep)}{uiText("）；若对方其实已收到，会收到两封相同邮件。")}</p>
     </Dialog>}
     <Dialog open={!!draftDeleting} title={uiText('删除草稿')} onClose={() => setDraftDeleting(null)} footer={<><Button onClick={() => setDraftDeleting(null)}>{uiText('取消')}</Button><Button variant="danger" disabled={locked} onClick={() => void confirmDeleteDraft()}>{uiText('删除')}</Button></>}>{uiText('草稿删除后不能恢复。')}</Dialog>
     <Dialog open={purging && activeChosen.length > 0} title={uiText('彻底删除')} onClose={() => setPurging(false)} footer={<><Button onClick={() => setPurging(false)}>{uiText('取消')}</Button><Button variant="danger" disabled={locked || !activeChosen.length} onClick={() => { if (!activeChosen.length) return; void exec({ type: 'email.purge', payload: { ids: activeChosen } }, '已彻底删除').then(r => { setPurging(false); if (r) setChosen([]); }); }}>{ui`彻底删除 ${activeChosen.length} 封`}</Button></>}>{uiText('删除后不能恢复。')}</Dialog>
@@ -522,6 +688,8 @@ export function EmailsPage() {
 function MessageDetail({ message: m, state, can, locked, exec, onOpen, onRespond, onFollowUp, onDownload }: {
   message: EmailMessage; state: MistState; can: boolean; locked: boolean; exec: Exec; onOpen: (view: string, id: string) => void; onRespond: (mode: 'reply' | 'all' | 'forward') => void; onFollowUp: () => void; onDownload: (fileId: string) => void;
 }) {
+  const locale = useInterfaceLanguage();
+  const listSep = locale === 'en-US' ? ', ' : '、';
   const record = m.sendId ? (state.email.sends || []).find(row => row.id === m.sendId) : undefined;
   const account = state.email.accounts.find(a => a.id === m.accountId), suggestion = contactSuggestion(state, m), docSuggestions = documentLinkSuggestions(state, m), source = SOURCE_LABEL[m.category.source];
   const noWrite = can ? false : '需要邮件编辑权限';
@@ -569,7 +737,7 @@ function MessageDetail({ message: m, state, can, locked, exec, onOpen, onRespond
         <span className="mist-mail-avatar" data-size="lg" aria-hidden="true">{initialOf(sender)}</span>
         <div className="mist-mail-sender-main">
           <div className="mist-mail-sender-line"><strong>{sender}</strong>{m.from.name && <small className="mist-muted">&lt;{m.from.address}&gt;</small>}</div>
-          <small className="mist-muted mist-mail-recipients">{uiText("发给 ")}{m.to.length ? m.to.map(row => row.name || row.address).join('、') : '—'}{m.cc.length ? <> {ui`· 抄送 ${m.cc.map(row => row.name || row.address).join('、')}`}</> : ''}</small>
+          <small className="mist-muted mist-mail-recipients">{uiText("发给 ")}{m.to.length ? m.to.map(row => row.name || row.address).join(listSep) : '—'}{m.cc.length ? <> {ui`· 抄送 ${m.cc.map(row => row.name || row.address).join(listSep)}`}</> : ''}</small>
         </div>
         <time className="mist-muted mist-mail-time">{when(m.at)}</time>
       </div>
@@ -578,10 +746,10 @@ function MessageDetail({ message: m, state, can, locked, exec, onOpen, onRespond
         ...(m.cc.length ? [{ label: '抄送', value: <Addresses rows={m.cc} /> }] : []), { label: '时间', value: when(m.at) },
       ]} /></details>
     </header>
-    {m.folder === 'sent' && <Banner variant="status" tone={record ? (emailSendEffectiveStatus(record) === 'sent' ? 'ok' : 'warn') : 'neutral'} title={uiText("发送记录")}>{uiText(m.example ? '示例已发送邮件，没有真实投递或回执记录。'
-      : record && emailSendEffectiveStatus(record) !== 'sent' ? sentPartialText(record)
-      : record ? `${record.createdBy} 于 ${when(record.updatedAt)} 发送，发件服务器已接受全部收件人${record.response ? `（${record.response}）` : ''}。`
-      : '从邮箱服务器的已发送文件夹同步，不是经本系统发出，没有投递回执。')}</Banner>}
+    {m.folder === 'sent' && <Banner variant="status" tone={record ? (emailSendEffectiveStatus(record) === 'sent' ? 'ok' : 'warn') : 'neutral'} title={uiText("发送记录")}>{m.example ? uiText('示例已发送邮件，没有真实投递或回执记录。')
+      : record && emailSendEffectiveStatus(record) !== 'sent' ? sentPartialText(record, locale)
+      : record ? ui`${record.createdBy} 于 ${when(record.updatedAt)} 发送，发件服务器已接受全部收件人${record.response ? (locale === 'en-US' ? ` (${record.response})` : `（${record.response}）`) : ''}。`
+      : uiText('从邮箱服务器的已发送文件夹同步，不是经本系统发出，没有投递回执。')}</Banner>}
     <div className="mist-mail-body">{m.body}</div>
     {m.attachments.length > 0 && <DetailBlock title={ui`附件（${m.attachments.length}）`}>
       {m.attachments.map(file => { const stored = !!file.fileId && state.files.some(row => row.id === file.fileId);
@@ -638,15 +806,18 @@ function DraftDetail({ draft: d, state, can, locked, onEdit, onDelete, onSend }:
 }
 
 /** 已发送副本如实说明：只有部分收件人被服务器接受时，列出未接收者并指向待发送。 */
-function sentPartialText(record: EmailSend) {
+function sentPartialText(record: EmailSend, locale = interfaceLocale()) {
+  const sep = locale === 'en-US' ? ', ' : '、';
   const rows = emailSendRecipients(record), ok = rows.filter(item => item.status === 'accepted').map(item => item.address), open = rows.filter(item => item.status !== 'accepted');
-  return `${record.createdBy} 于 ${when(record.updatedAt)} 发送。发件服务器已接受：${ok.join('、') || '无'}；未接收或无法确认：${open.map(item => `${item.address}（${RECIPIENT_STATUS[item.status].label}）`).join('、')}。未接收的收件人可在待发送中处理。`;
+  const okText = ok.join(sep) || uiText('无');
+  const openText = open.map(item => locale === 'en-US' ? `${item.address} (${uiText(RECIPIENT_STATUS[item.status].label)})` : `${item.address}（${uiText(RECIPIENT_STATUS[item.status].label)}）`).join(sep);
+  return ui`${record.createdBy} 于 ${when(record.updatedAt)} 发送。发件服务器已接受：${okText}；未接收或无法确认：${openText}。未接收的收件人可在待发送中处理。`;
 }
 
 function SendDetail({ send: row, state, can, me, locked, onRetry, onVerify, onConfirmResend }: { send: EmailSend; state: MistState; can: boolean; me: string; locked: boolean; onRetry: (row: EmailSend) => void; onVerify: (row: EmailSend) => void; onConfirmResend: (row: EmailSend) => void }) {
   const account = state.email.accounts.find(a => a.id === row.accountId), status = emailSendEffectiveStatus(row), tone = SEND_STATUS[status];
   const recipients = emailSendRecipients(row), accepted = recipients.filter(item => item.status === 'accepted'), open = recipients.filter(item => item.status !== 'accepted');
-  const mine = !me || row.createdById === me, noWrite = !can ? '需要邮件编辑权限' : !mine ? '只有发起人可以重发或核对' : false;
+  const mine = !!me && row.createdById === me, noWrite = !can ? '需要邮件编辑权限' : !mine ? '只有发起人可以重发或核对' : false;
   const actions: ReasonedAction[] = [
     { label: '重发', icon: Send, onClick: () => onRetry(row), primary: true, reason: noWrite, hidden: status !== 'failed' },
     { label: '仅重发未接收的收件人', icon: Send, onClick: () => onRetry(row), primary: true, reason: noWrite, hidden: status !== 'partial' },
@@ -707,16 +878,26 @@ function ComposePane({ state, initial, locked, guardRef, onClose, onSave, onSend
     guardRef.current = { guard: unsaved.guard, release: unsaved.release, restore: unsaved.restore };
     return () => { guardRef.current = null; };
   }, [guardRef, unsaved.guard, unsaved.release, unsaved.restore]);
+  const saveDraftLockRef = React.useRef<symbol | null>(null);
+  const composeAliveRef = React.useRef(true);
+  React.useEffect(() => {
+    composeAliveRef.current = true;
+    return () => { composeAliveRef.current = false; saveDraftLockRef.current = null; };
+  }, []);
   const handleSaveDraft = async () => {
-    if (uploadingRef.current) return false;
+    if (uploadingRef.current || saveDraftLockRef.current || locked) return false;
+    const token = Symbol('saveDraft');
+    saveDraftLockRef.current = token;
     unsaved.release();
     try {
       const ok = await onSave(v, initial.id);
-      if (!ok) unsaved.restore();
+      if (!ok && composeAliveRef.current) unsaved.restore();
       return ok;
     } catch (problem) {
-      unsaved.restore();
+      if (composeAliveRef.current) unsaved.restore();
       throw problem;
+    } finally {
+      if (saveDraftLockRef.current === token) saveDraftLockRef.current = null;
     }
   };
   const set = <K extends keyof EmailDraftInput>(key: K, value: EmailDraftInput[K]) => setV(prev => ({ ...prev, [key]: value }));
@@ -1001,15 +1182,15 @@ function AccountsDrawer({ state, me, can, canAdmin, locked, run, mail, onClose }
   const validAddress = !!f && EMAIL_ADDR_RE.test(f.address.trim());
   const validImapPort = f ? parsePort(f.imapPortText) : null;
   const validSmtpPort = f ? parsePort(f.smtpPortText) : null;
-  const addressError = f && f.address.trim() && !validAddress ? '邮箱地址格式无效' : undefined;
-  const imapPortError = f && validImapPort === null ? '端口无效（1–65535）' : undefined;
-  const smtpPortError = f && validSmtpPort === null ? '端口无效（1–65535）' : undefined;
+  const addressError = f && f.address.trim() && !validAddress ? uiText('邮箱地址格式无效') : undefined;
+  const imapPortError = f && validImapPort === null ? uiText('端口无效（1–65535）') : undefined;
+  const smtpPortError = f && validSmtpPort === null ? uiText('端口无效（1–65535）') : undefined;
   const canSubmit = !!f && validAddress && !!resolvedName && !!f.transport.imapHost.trim() && !!f.transport.smtpHost.trim() && validImapPort !== null && validSmtpPort !== null && (!!editing?.id || !!f.password);
   return <Drawer open onClose={requestCloseDrawer} title={uiText(editing ? (editing.id ? '修改邮箱设置' : '接入邮箱') : '邮箱账号')} sub={uiText(editing ? undefined : '个人邮箱仅本人可见；共享邮箱对接入人与所选成员可见')} size="lg"
     footer={editing ? <div className="mist-row" style={{ width: '100%' }}><span className="mist-spacer" /><Button disabled={savingNow} onClick={requestCancelEdit}>{uiText("返回")}</Button><Button variant="primary" disabled={savingNow || !canSubmit} onClick={() => void save()}>{uiText(f!.password ? '保存并验证登录' : '保存设置')}</Button></div>
       : <div className="mist-row" style={{ width: '100%' }}><span className="mist-spacer" /><Button disabled={savingNow} onClick={requestCloseDrawer}>{uiText("关闭")}</Button>{can && <Button variant="primary" icon={Plus} disabled={savingNow} onClick={openNew}>{uiText("接入邮箱")}</Button>}</div>}>
     <MailReceivingNotice control={receiving}/>
-    {problem && <Banner tone="bad" title={uiText("未完成")}>{problem}</Banner>}
+    {problem && <Banner tone="bad" title={uiText("未完成")}>{uiText(problem)}</Banner>}
     {editing && f ? <FormGrid>
       <Field label={uiText("邮箱服务商")} full>
         <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }}>
@@ -1041,7 +1222,7 @@ function AccountsDrawer({ state, me, can, canAdmin, locked, run, mail, onClose }
       </>}
     </FormGrid>
     : state.email.accounts.length ? <div className="mist-col" style={{ gap: 12 }}>{state.email.accounts.map(a => {
-      const c = connectionLabel(a), isOwner = !a.example && (!me || a.ownerId === me), canManage = !a.example && !a.removed && (isOwner || (a.kind === 'shared' && canAdmin));
+      const c = connectionLabel(a), isOwner = !a.example && !!me && a.ownerId === me, canManage = !a.example && !a.removed && (isOwner || (a.kind === 'shared' && canAdmin));
       return <Card key={a.id} className="mist-col" style={{ gap: 8 }} data-email-account={a.id}>
         <div className="mist-row" style={{ flexWrap: 'wrap' }}><b>{a.displayName}</b><small className="mist-muted">{a.address}</small><span className="mist-spacer" /><Pill>{uiText(a.kind === 'shared' ? '共享邮箱' : '个人邮箱')}</Pill><Pill tone={c.tone}>{uiText(c.label)}</Pill></div>
         {a.lastError && <span className="mist-note" data-tone="bad">{a.lastError.message}（{when(a.lastError.at)}）</span>}
@@ -1070,8 +1251,29 @@ function AccountsDrawer({ state, me, can, canAdmin, locked, run, mail, onClose }
 /** Company mail templates (emails:admin). Placeholders: {客户} {订单号} {款号} {交期} {报价号} {出运号}. */
 function TemplateManager({ state, locked, run }: { state: MistState; locked: boolean; run: (command: MistCommand) => Promise<{ result: { id?: string } }> }) {
   const toast = useToast(), [edit, setEdit] = React.useState<{ id?: string; name: string; subject: string; body: string } | null>(null), [problem, setProblem] = React.useState('');
+  const saveLockRef = React.useRef<symbol | null>(null);
+  const aliveRef = React.useRef(true);
+  React.useEffect(() => {
+    aliveRef.current = true;
+    return () => { aliveRef.current = false; saveLockRef.current = null; };
+  }, []);
   const list = (state.email.templates || []).filter(t => !t.archived);
-  const save = async (archived = false) => { if (!edit) return; setProblem(''); try { await run({ type: 'email.template.save', payload: { ...(edit.id ? { id: edit.id } : {}), name: edit.name, subject: edit.subject, body: edit.body, ...(archived ? { archived: true } : {}) } }); toast(archived ? '模板已停用' : '模板已保存'); setEdit(null); } catch (e) { setProblem(problemText(e, '模板未保存')); } };
+  const save = async (archived = false) => {
+    if (!edit || saveLockRef.current || locked) return;
+    const token = Symbol('templateSave');
+    saveLockRef.current = token;
+    setProblem('');
+    try {
+      await run({ type: 'email.template.save', payload: { ...(edit.id ? { id: edit.id } : {}), name: edit.name, subject: edit.subject, body: edit.body, ...(archived ? { archived: true } : {}) } });
+      if (!aliveRef.current) return;
+      toast(archived ? '模板已停用' : '模板已保存');
+      setEdit(null);
+    } catch (e) {
+      if (aliveRef.current) setProblem(problemText(e, '模板未保存'));
+    } finally {
+      if (saveLockRef.current === token) saveLockRef.current = null;
+    }
+  };
   return <Card className="mist-col" style={{ gap: 8, marginTop: 12 }} data-mail-templates>
     <div className="mist-row"><b>{uiText('公司邮件模板')}</b><span className="mist-spacer" />{!edit && <Button size="sm" icon={Plus} disabled={locked} onClick={() => setEdit({ name: '', subject: '', body: '' })}>{uiText('新增模板')}</Button>}</div>
     {problem && <FailureNotice title={'未能保存'} detail={problem} />}
@@ -1096,17 +1298,19 @@ function FollowUpDialog({ message: m, me, members, locked, onClose, onSubmit }: 
   </Dialog>;
 }
 function SendConfirmDialog({ pending, state, locked, sending, onCancel, onConfirm }: { pending: PendingSend; state: MistState; locked: boolean; sending: boolean; onCancel: () => void; onConfirm: () => void }) {
+  const locale = useInterfaceLanguage();
+  const sep = locale === 'en-US' ? ', ' : '、';
   const v = pending.input, account = state.email.accounts.find(a => a.id === v.accountId);
   const files = v.fileIds.map(id => state.files.find(file => file.id === id)).filter((file): file is NonNullable<typeof file> => !!file);
   const groups = ([['收件人', v.to], ['抄送', v.cc], ['密送', v.bcc]] as const).map(([label, value]) => [label, parseAddresses(value)] as const).filter(([, list]) => list.length);
   const total = groups.reduce((sum, [, list]) => sum + list.length, 0), size = files.reduce((sum, file) => sum + (file.size === undefined ? 0 : file.size), 0);
-  return <Dialog open onClose={() => { if (!sending) onCancel(); }} title={uiText("确认发送")} icon={Send} width={560} description={ui`「${v.subject || '（无主题）'}」将由发件服务器投递给 ${total} 位收件人。发出后无法撤回。`}
+  return <Dialog open onClose={() => { if (!sending) onCancel(); }} title={uiText("确认发送")} icon={Send} width={560} description={ui`「${v.subject || uiText('（无主题）')}」将由发件服务器投递给 ${total} 位收件人。发出后无法撤回。`}
     footer={<><Button disabled={sending} onClick={onCancel}>{uiText("取消")}</Button><Button variant="primary" icon={Send} loading={sending} disabled={locked || sending} onClick={onConfirm}>{uiText("确认发送")}</Button></>}>
     <Facts items={[
-      { label: '发件邮箱', value: account ? `${account.displayName} · ${account.address}` : '邮箱不可用' },
+      { label: '发件邮箱', value: account ? `${account.displayName} · ${account.address}` : uiText('邮箱不可用') },
       { label: '发件身份', value: v.from },
-      ...groups.map(([label, list]) => ({ label: `${label}（${list.length}）`, value: list.join('、') })),
-      { label: `附件（${files.length}）`, value: files.length ? `${files.map(file => `${file.name}（${sizeText(file.size || 0)}）`).join('、')}，共 ${sizeText(size)}` : '无附件' },
+      ...groups.map(([label, list]) => ({ label: locale === 'en-US' ? `${uiText(label)} (${list.length})` : `${label}（${list.length}）`, value: list.join(sep) })),
+      { label: ui`附件（${files.length}）`, value: files.length ? ui`${files.map(file => locale === 'en-US' ? `${file.name} (${sizeText(file.size || 0)})` : `${file.name}（${sizeText(file.size || 0)}）`).join(sep)}，共 ${sizeText(size)}` : uiText('无附件') },
     ]} />
     <p className="mist-note" style={{ marginTop: 10 }}>{uiText("结果不确定时留待发送，不自动重发；取消不丢失草稿。")}</p>
   </Dialog>;
