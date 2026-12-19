@@ -2,7 +2,7 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getByLabelText, getByRole } from '@testing-library/dom';
+import { getAllByRole, getByLabelText, getByRole, queryByRole } from '@testing-library/dom';
 import { MistRoot } from '../../../../components/mist';
 import { createMistState, type MistState } from '../../../../server/src/shared/mistWorkspace';
 import { Nav } from '../nav';
@@ -184,5 +184,101 @@ describe('FinanceLedgers export filenames', () => {
     renderLedgers();
     expect(host.textContent).toContain('当前账号无权查看应付与账务');
     expect(host.textContent).not.toContain('vouchers:read');
+  });
+});
+
+describe('W105 FinanceLedgers pagination', () => {
+  it('paginates supplier statement and voucher preview at 20 rows, resets on filter change, and clamps 22->20->21 to 1/2', () => {
+    const makeBill = (i: number, supplierId: string, supplier: string, date: string) => ({
+      id: `b-${supplierId}-${i}`,
+      code: `AP-${supplierId}-${String(i).padStart(3, '0')}`,
+      supplierId,
+      supplier,
+      invoiceNo: `INV-${supplierId}-${i}`,
+      invoiceDate: date,
+      due: date,
+      currency: 'USD',
+      amount: 100,
+      taxAmount: 0,
+      lines: [],
+      fileIds: [],
+      note: '',
+      createdAt: `${date}T00:00:00.000Z`,
+      actor: '财务',
+    } as any);
+    const billsA = Array.from({ length: 42 }, (_, i) => makeBill(i + 1, 'sup-a', '供应商甲', i < 22 ? '2026-06-15' : '2026-05-15'));
+    const billsB = Array.from({ length: 22 }, (_, i) => makeBill(i + 1, 'sup-b', '供应商乙', '2026-06-15'));
+    const baseState = bridge.state!;
+    bridge.state = { ...baseState, payables: { ...baseState.payables!, bills: [...billsA, ...billsB] } };
+
+    renderLedgers();
+    act(() => { getByRole(host, 'tab', { name: '供应商对账单' }).click(); });
+    const supplierSelect = getByLabelText(host, '对账供应商') as HTMLSelectElement;
+    act(() => {
+      supplierSelect.value = 'sup-a';
+      supplierSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const stmtTable = () => getByRole(host, 'table', { name: '供应商对账 USD' });
+    expect(getAllByRole(stmtTable(), 'row').slice(1)).toHaveLength(20);
+    expect(stmtTable().textContent).toContain('1 / 3');
+
+    // Go to 3/3 (2 rows)
+    act(() => { getByRole(stmtTable(), 'button', { name: '下一页' }).click(); });
+    act(() => { getByRole(stmtTable(), 'button', { name: '下一页' }).click(); });
+    expect(getAllByRole(stmtTable(), 'row').slice(1)).toHaveLength(2);
+    expect(stmtTable().textContent).toContain('3 / 3');
+
+    // Change date filter from -> 2026-06-01 (42 -> 22): must reset to 1/2
+    const fromInput = getByLabelText(host, '对账起始日') as HTMLInputElement;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(fromInput, '2026-06-01');
+      fromInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(getAllByRole(stmtTable(), 'row').slice(1)).toHaveLength(20);
+    expect(stmtTable().textContent).toContain('1 / 2');
+
+    // Without changing filter: go to 2/2, shrink 22 -> 20 (clamps to 1), grow back to 21 (stays on 1/2)
+    act(() => { getByRole(stmtTable(), 'button', { name: '下一页' }).click(); });
+    expect(stmtTable().textContent).toContain('2 / 2');
+    bridge.state = { ...baseState, payables: { ...baseState.payables!, bills: [...billsA.slice(0, 20), ...billsB] } };
+    renderLedgers();
+    expect(queryByRole(stmtTable(), 'button', { name: '下一页' })).toBeNull();
+    bridge.state = { ...baseState, payables: { ...baseState.payables!, bills: [...billsA.slice(0, 21), ...billsB] } };
+    renderLedgers();
+    expect(getAllByRole(stmtTable(), 'row').slice(1)).toHaveLength(20);
+    expect(stmtTable().textContent).toContain('1 / 2');
+
+    // Voucher preview tab: 21 bills (sup-a in 2026-06) + 22 bills (sup-b in 2026-06) = 43 bills * 2 lines = 86 rows -> 5 pages (20*4 + 6)
+    act(() => { getByRole(host, 'tab', { name: '凭证导出' }).click(); });
+    const monthInput = getByLabelText(host, '凭证月份') as HTMLInputElement;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(monthInput, '2026-06');
+      monthInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const voucherTable = () => getByRole(host, 'table', { name: '凭证分录预览' });
+    expect(getAllByRole(voucherTable(), 'row').slice(1)).toHaveLength(20);
+    expect(voucherTable().textContent).toContain('1 / 5');
+    // Go to page 5/5 (6 rows remaining)
+    for (let k = 0; k < 4; k++) act(() => { getByRole(voucherTable(), 'button', { name: '下一页' }).click(); });
+    expect(getAllByRole(voucherTable(), 'row').slice(1)).toHaveLength(6);
+    expect(voucherTable().textContent).toContain('5 / 5');
+    // Switch month to 2026-07 (0 rows) then back to 2026-06 (86 rows -> resets to 1/5)
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(monthInput, '2026-07');
+      monthInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(queryByRole(host, 'table', { name: '凭证分录预览' })).toBeNull();
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(monthInput, '2026-06');
+      monthInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(getAllByRole(voucherTable(), 'row').slice(1)).toHaveLength(20);
+    expect(voucherTable().textContent).toContain('1 / 5');
+    // Summary still reflects full voucher line count (86)
+    expect(host.querySelector('[data-voucher-summary]')?.textContent).toContain('共 86 条分录');
+    // Export Excel still exports all 86 rows (not just 20 on page 1)
+    act(() => { getByRole(host, 'button', { name: '导出凭证 Excel' }).click(); });
+    expect(bridge.xlsx).toHaveBeenCalledTimes(1);
+    expect(bridge.xlsx.mock.calls[0][1][0].rows).toHaveLength(86);
   });
 });

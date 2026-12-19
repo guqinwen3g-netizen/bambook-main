@@ -1,7 +1,7 @@
 import { addToMapRounded } from '../../../../server/src/shared/numericMap';
 /** Finance overviews: payment outlook, payables aging, supplier statement and the monthly voucher export. Read-only. */
 import React from 'react';
-import { Button, Card, CardHeader, DataTable, EmptyState, Field, FormGrid, Pill, Select, Tabs, TextInput } from '../../../../components/mist';
+import { Button, Card, CardHeader, DataTable, EmptyState, Field, FormGrid, Pagination, Pill, Select, Tabs, TextInput } from '../../../../components/mist';
 import { ui, uiText } from '../../../../services/interfaceLanguage';
 import { useMistWorkspace } from '../runtime/workspace';
 import { useMistSession } from '../runtime/auth';
@@ -25,8 +25,99 @@ export function supplierStatementFilename(supplierName: string | undefined, curr
 }
 
 type Tab = 'outlook' | 'aging' | 'statement' | 'vouchers';
+const PAGE_SIZE = 20;
+
+function useTablePagination(rowCount: number, pageFilterKey: string) {
+  const [page, setPage] = React.useState(1);
+  const pages = Math.max(1, Math.ceil(rowCount / PAGE_SIZE));
+  const prevKeyRef = React.useRef(pageFilterKey);
+  const currentPage = prevKeyRef.current !== pageFilterKey ? 1 : Math.min(page, pages);
+  React.useEffect(() => {
+    if (prevKeyRef.current !== pageFilterKey) {
+      prevKeyRef.current = pageFilterKey;
+      setPage(1);
+    } else if (page > pages) {
+      setPage(pages);
+    }
+  }, [pageFilterKey, page, pages]);
+  const start = (currentPage - 1) * PAGE_SIZE;
+  return { currentPage, pages, setPage, start, end: start + PAGE_SIZE };
+}
+
+function StatementTableSection({ sec, supplierName, from, to, today, scopeKey }: {
+  sec: ReturnType<typeof supplierStatement>[number];
+  supplierName: string | undefined;
+  from: string;
+  to: string;
+  today: string;
+  scopeKey: string;
+}) {
+  const rows = sec.lines.map((l, i) => ({ ...l, id: `${i}:${l.ref}` }));
+  const { currentPage, pages, setPage, start, end } = useTablePagination(rows.length, JSON.stringify([scopeKey, sec.currency, supplierName ?? '', from, to]));
+  return <div className="mist-col">
+    <DataTable ariaLabel={ui`供应商对账 ${sec.currency}`} rows={rows.slice(start, end)} rowKey={l => l.id} density="comfy" columns={[
+      { key: 'd', header: '日期', render: l => l.date }, { key: 'k', header: '类型', render: l => ({ bill: '票据', payment: '付款', deduction: '扣款' }[l.kind]) }, { key: 'r', header: '单据', render: l => l.ref },
+      { key: 'cr', header: '应付增加', align: 'right', render: l => l.credit ? fmt(l.credit, 2) : '' }, { key: 'dr', header: '支付 / 扣减', align: 'right', render: l => l.debit ? fmt(l.debit, 2) : '' }, { key: 'b', header: '余额', align: 'right', render: l => fmt(l.balance, 2) },
+    ]} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} />
+    <div className="mist-row"><span className="mist-note">{ui`${sec.currency} 期初 ${fmt(sec.opening, 2)} · 期末 ${fmt(sec.closing, 2)}`}</span><span className="mist-spacer" /><Button size="sm" onClick={() => downloadModuleXlsx(supplierStatementFilename(supplierName, sec.currency, from, to, today), [{ name: '对账单', headers: ['日期', '类型', '单据', '应付增加', '支付/扣减', '余额'], rows: [['', '期初', '', '', '', sec.opening], ...sec.lines.map(l => [l.date, ({ bill: '票据', payment: '付款', deduction: '扣款' })[l.kind], l.ref, l.credit || '', l.debit || '', l.balance]), ['', '期末', '', '', '', sec.closing]] }])}>{uiText('导出 Excel')}</Button></div>
+  </div>;
+}
+
+function VoucherPreviewSection({ lines, month, onMonthChange, today, scopeKey }: {
+  lines: ReturnType<typeof monthlyVouchers>;
+  month: string;
+  onMonthChange: (next: string) => void;
+  today: string;
+  scopeKey: string;
+}) {
+  const rows = lines.map((l, i) => ({ ...l, id: `${i}:${l.no}:${l.account}` }));
+  const { currentPage, pages, setPage, start, end } = useTablePagination(rows.length, JSON.stringify([scopeKey, month]));
+  let hasInvalidAmount = false;
+  let debitMinor = 0;
+  let creditMinor = 0;
+  for (const l of lines) {
+    if (l.debit != null) {
+      const minor = exactSignedMinor(l.debit);
+      if (minor === null) hasInvalidAmount = true;
+      else debitMinor += minor;
+    }
+    if (l.credit != null) {
+      const minor = exactSignedMinor(l.credit);
+      if (minor === null) hasInvalidAmount = true;
+      else creditMinor += minor;
+    }
+  }
+  if (!Number.isSafeInteger(debitMinor) || !Number.isSafeInteger(creditMinor)) hasInvalidAmount = true;
+  const missingRate = lines.filter(l => l.rate == null).length;
+  const balanced = !hasInvalidAmount && debitMinor === creditMinor;
+  return <div className="mist-col">
+    <div className="mist-row" style={{ flexWrap: 'wrap', gap: 12 }}>
+      <Field label={uiText('月份')}><TextInput aria-label={uiText('凭证月份')} type="month" value={month} onChange={e => onMonthChange(e.target.value)} /></Field>
+      <span className="mist-spacer" />
+      <Button variant="primary" disabled={!lines.length} title={uiText(!lines.length ? '当月暂无可导出的财务分录' : undefined)} onClick={() => downloadModuleXlsx(sanitizeExportFilename(month ? `凭证-${month}-${today}.xlsx` : `凭证-${today}.xlsx`, `凭证-${today}.xlsx`), [{ name: '凭证', headers: VOUCHER_HEADERS, rows: lines.map(voucherRow) }])}>{uiText('导出凭证 Excel')}</Button>
+    </div>
+    {lines.length ? <>
+      <div className="mist-row" style={{ flexWrap: 'wrap', gap: 8 }} data-voucher-summary>
+        <span className="mist-note">{ui`${month} 共 ${lines.length} 条分录 · 借方合计 ${hasInvalidAmount ? '—' : fmt(debitMinor / 100, 2)} CNY · 贷方合计 ${hasInvalidAmount ? '—' : fmt(creditMinor / 100, 2)} CNY`}</span>
+        <Pill tone={balanced ? 'ok' : 'bad'}>{uiText(hasInvalidAmount ? '存在无效金额' : balanced ? '借贷平衡' : '存在借贷差额')}</Pill>
+        {missingRate > 0 && <Pill tone="warn">{ui`${missingRate} 条外币分录缺当月月末汇率`}</Pill>}
+      </div>
+      <DataTable ariaLabel={uiText('凭证分录预览')} rows={rows.slice(start, end)} rowKey={l => l.id} density="comfy" columns={[
+        { key: 'd', header: '日期', width: '96px', render: l => l.date },
+        { key: 'n', header: '凭证号', width: '88px', render: l => l.no },
+        { key: 's', header: '摘要', width: 'minmax(160px,2fr)', render: l => l.summary },
+        { key: 'a', header: '科目', width: 'minmax(140px,1.4fr)', render: l => `${l.account} ${l.accountName}` },
+        { key: 'o', header: '原币', width: '120px', align: 'right', hideOnMobile: true, render: l => `${fmt(l.amount, 2)} ${l.currency}${l.currency !== 'CNY' && l.rate != null ? ` @${l.rate}` : ''}` },
+        { key: 'dr', header: '借方（CNY）', width: '112px', align: 'right', render: l => l.debit != null ? fmt(l.debit, 2) : '' },
+        { key: 'cr', header: '贷方（CNY）', width: '112px', align: 'right', render: l => l.credit != null ? fmt(l.credit, 2) : '' },
+      ]} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} />
+    </> : <EmptyState compact title={ui`${month} 暂无可导出的财务分录`} />}
+  </div>;
+}
+
 export function FinanceLedgers() {
-  const { state } = useMistWorkspace(), session = useMistSession(), { route } = useNav();
+  const { state, workspace } = useMistWorkspace(), session = useMistSession(), { route } = useNav();
+  const scopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${workspace?.id ?? ''}`;
   const today = platformBusinessDate(businessNow()), [tab, setTab] = React.useState<Tab>(() => route.id === 'vouchers' ? 'vouchers' : 'outlook');
   React.useEffect(() => { if (route.id === 'vouchers') setTab('vouchers'); }, [route.id]);
   const supplierMap = new Map<string, string>();
@@ -69,59 +160,10 @@ export function FinanceLedgers() {
       ]} /> : <EmptyState compact title={uiText('没有未付票据')} />)}
       {tab === 'statement' && <>
         <FormGrid><Field label={uiText('供应商')}><Select aria-label={uiText('对账供应商')} value={supplierId} onChange={e => setSupplierId(e.target.value)} options={[{ value: '', label: '请选择' }, ...suppliers.map(([id, name]) => ({ value: id, label: name }))]} /></Field><Field label={uiText('起')}><TextInput aria-label={uiText('对账起始日')} type="date" value={from} onChange={e => setFrom(e.target.value)} /></Field><Field label={uiText('止')}><TextInput aria-label={uiText('对账截止日')} type="date" value={to} onChange={e => setTo(e.target.value)} /></Field></FormGrid>
-        {statement.map(sec => <div key={sec.currency} className="mist-col">
-          <DataTable ariaLabel={ui`供应商对账 ${sec.currency}`} rows={sec.lines.map((l, i) => ({ ...l, id: `${i}:${l.ref}` }))} rowKey={l => l.id} density="comfy" columns={[
-            { key: 'd', header: '日期', render: l => l.date }, { key: 'k', header: '类型', render: l => ({ bill: '票据', payment: '付款', deduction: '扣款' }[l.kind]) }, { key: 'r', header: '单据', render: l => l.ref },
-            { key: 'cr', header: '应付增加', align: 'right', render: l => l.credit ? fmt(l.credit, 2) : '' }, { key: 'dr', header: '支付 / 扣减', align: 'right', render: l => l.debit ? fmt(l.debit, 2) : '' }, { key: 'b', header: '余额', align: 'right', render: l => fmt(l.balance, 2) },
-          ]} />
-          <div className="mist-row"><span className="mist-note">{ui`${sec.currency} 期初 ${fmt(sec.opening, 2)} · 期末 ${fmt(sec.closing, 2)}`}</span><span className="mist-spacer" /><Button size="sm" onClick={() => downloadModuleXlsx(supplierStatementFilename(suppliers.find(([id]) => id === supplierId)?.[1], sec.currency, from, to, today), [{ name: '对账单', headers: ['日期', '类型', '单据', '应付增加', '支付/扣减', '余额'], rows: [['', '期初', '', '', '', sec.opening], ...sec.lines.map(l => [l.date, ({ bill: '票据', payment: '付款', deduction: '扣款' })[l.kind], l.ref, l.credit || '', l.debit || '', l.balance]), ['', '期末', '', '', '', sec.closing]] }])}>{uiText('导出 Excel')}</Button></div>
-        </div>)}
+        {statement.map(sec => <StatementTableSection key={sec.currency} sec={sec} supplierName={suppliers.find(([id]) => id === supplierId)?.[1]} from={from} to={to} today={today} scopeKey={`${scopeKey}\0${supplierId}`} />)}
         {supplierId && !statement.length && <EmptyState compact title={uiText('该期间没有往来')} />}
       </>}
-      {tab === 'vouchers' && (() => {
-        const lines = monthlyVouchers(state, month);
-        let hasInvalidAmount = false;
-        let debitMinor = 0;
-        let creditMinor = 0;
-        for (const l of lines) {
-          if (l.debit != null) {
-            const minor = exactSignedMinor(l.debit);
-            if (minor === null) hasInvalidAmount = true;
-            else debitMinor += minor;
-          }
-          if (l.credit != null) {
-            const minor = exactSignedMinor(l.credit);
-            if (minor === null) hasInvalidAmount = true;
-            else creditMinor += minor;
-          }
-        }
-        if (!Number.isSafeInteger(debitMinor) || !Number.isSafeInteger(creditMinor)) hasInvalidAmount = true;
-        const missingRate = lines.filter(l => l.rate == null).length;
-        const balanced = !hasInvalidAmount && debitMinor === creditMinor;
-        return <div className="mist-col">
-          <div className="mist-row" style={{ flexWrap: 'wrap', gap: 12 }}>
-            <Field label={uiText('月份')}><TextInput aria-label={uiText('凭证月份')} type="month" value={month} onChange={e => setMonth(e.target.value)} /></Field>
-            <span className="mist-spacer" />
-            <Button variant="primary" disabled={!lines.length} title={uiText(!lines.length ? '当月暂无可导出的财务分录' : undefined)} onClick={() => downloadModuleXlsx(sanitizeExportFilename(month ? `凭证-${month}-${today}.xlsx` : `凭证-${today}.xlsx`, `凭证-${today}.xlsx`), [{ name: '凭证', headers: VOUCHER_HEADERS, rows: lines.map(voucherRow) }])}>{uiText('导出凭证 Excel')}</Button>
-          </div>
-          {lines.length ? <>
-            <div className="mist-row" style={{ flexWrap: 'wrap', gap: 8 }} data-voucher-summary>
-              <span className="mist-note">{ui`${month} 共 ${lines.length} 条分录 · 借方合计 ${hasInvalidAmount ? '—' : fmt(debitMinor / 100, 2)} CNY · 贷方合计 ${hasInvalidAmount ? '—' : fmt(creditMinor / 100, 2)} CNY`}</span>
-              <Pill tone={balanced ? 'ok' : 'bad'}>{uiText(hasInvalidAmount ? '存在无效金额' : balanced ? '借贷平衡' : '存在借贷差额')}</Pill>
-              {missingRate > 0 && <Pill tone="warn">{ui`${missingRate} 条外币分录缺当月月末汇率`}</Pill>}
-            </div>
-            <DataTable ariaLabel={uiText('凭证分录预览')} rows={lines.map((l, i) => ({ ...l, id: `${i}:${l.no}:${l.account}` }))} rowKey={l => l.id} density="comfy" columns={[
-              { key: 'd', header: '日期', width: '96px', render: l => l.date },
-              { key: 'n', header: '凭证号', width: '88px', render: l => l.no },
-              { key: 's', header: '摘要', width: 'minmax(160px,2fr)', render: l => l.summary },
-              { key: 'a', header: '科目', width: 'minmax(140px,1.4fr)', render: l => `${l.account} ${l.accountName}` },
-              { key: 'o', header: '原币', width: '120px', align: 'right', hideOnMobile: true, render: l => `${fmt(l.amount, 2)} ${l.currency}${l.currency !== 'CNY' && l.rate != null ? ` @${l.rate}` : ''}` },
-              { key: 'dr', header: '借方（CNY）', width: '112px', align: 'right', render: l => l.debit != null ? fmt(l.debit, 2) : '' },
-              { key: 'cr', header: '贷方（CNY）', width: '112px', align: 'right', render: l => l.credit != null ? fmt(l.credit, 2) : '' },
-            ]} />
-          </> : <EmptyState compact title={ui`${month} 暂无可导出的财务分录`} />}
-        </div>;
-      })()}
+      {tab === 'vouchers' && <VoucherPreviewSection lines={monthlyVouchers(state, month)} month={month} onMonthChange={setMonth} today={today} scopeKey={scopeKey} />}
     </div>
   </Card>;
 }

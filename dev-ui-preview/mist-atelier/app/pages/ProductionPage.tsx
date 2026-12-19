@@ -11,7 +11,7 @@ import {businessNow,businessToday} from '../runtime/businessClock';
 /** T8 生产看板：沿用原 Mist 卡片和布局，拖动保存到公司共享数据。 */
 import React from 'react';
 import { ArrowRight, BadgeCheck, CalendarClock, CalendarRange, Factory, Layers, Package, Ship } from 'lucide-react';
-import { Banner, Button, Card, CardHeader, Checklist, DataTable, Dialog, Drawer, Dropdown, EmptyState, Facts, Field, FormGrid, Kanban, KeyValue, Meter, MistPage, Mono, ObjectCell, PageHeader, Pill, SearchField, Segmented, Select, SummaryBar, Tabs, TextArea, TextInput, Thumb, Toolbar, useToast, type Tone } from '../../../../components/mist';
+import { Banner, Button, Card, CardHeader, Checklist, DataTable, Dialog, Drawer, Dropdown, EmptyState, Facts, Field, FormGrid, Kanban, KeyValue, Meter, MistPage, Mono, ObjectCell, PageHeader, Pagination, Pill, SearchField, Segmented, Select, SummaryBar, Tabs, TextArea, TextInput, Thumb, Toolbar, useToast, type Tone } from '../../../../components/mist';
 import type { MistOrderLine, MistProduction, MistQc, MistState } from '../../../../server/src/shared/mistWorkspace';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
 import { stableJson } from '../../../../server/src/shared/stableJson';
@@ -38,6 +38,7 @@ import { COMMON_COLORS, FABRIC_SAMPLE_FORMS, GARMENT_SAMPLE_FORMS, GARMENT_SINGL
 export function parseProductionSizes(value:string):FulfillmentSizeQuantity[] { if(!value.trim())return []; return value.split(/\n+/).map(line=>{ const match=line.trim().match(/^(.+?)[:：]\s*(\d+(?:\.\d{1,4})?)$/);if(!match)throw new Error('尺码数量请逐行填写，例如 M:10');return {size:match[1].trim(),quantity:Number(match[2])}; }); }
 export type ProductionRange = 'week' | 'month' | 'all';
 type ProductionDomainFilter = 'garment' | 'fabric';
+const PAGE_SIZE = 20;
 export function productionWindow(range: ProductionRange, now = businessNow(), items: Pick<MistProduction,'startDate'|'due'>[] = []): {start:Date;end:Date} {
   if (range === 'all') {
     const dates = items.flatMap(item => [item.startDate ? mistDate(item.startDate) : null, mistDate(item.due)]).filter((date):date is Date=>!!date);
@@ -93,6 +94,7 @@ export function ProductionPage() {
   const { state, workspace, loading, error, run, refresh } = useMistWorkspace();
   const [q, setQ] = React.useState(''), [orderId, setOrderId] = React.useState('all'), [domainChoice, setDomainChoice] = React.useState<ProductionDomainFilter | null>(null);
   const [range, setRange] = React.useState<ProductionRange>('all'), [gantt, setGantt] = React.useState(false);
+  const [page, setPage] = React.useState(1);
   const [selectedId, setSelectedId] = React.useState<string | null>(route.productionId ?? route.id ?? null);
   const [draftState, setDraftState] = React.useState<{ value: { pct: number | ''; risk: string; note: string; startDate: string; due: string }; initialSnapshot: string | null }>({ value: { pct: 0, risk: '', note: '', startDate: '', due: '' }, initialSnapshot: null });
   const draft = draftState.value;
@@ -476,6 +478,24 @@ export function ProductionPage() {
       } });
   };
   const position = (date: string) => productionGanttPosition(date, window);
+  const activeTableCount = gantt ? shown.length : offlineShown.length;
+  const pages = Math.max(1, Math.ceil(activeTableCount / PAGE_SIZE));
+  const pageFilterKey = JSON.stringify([scopeKey, session.sessionKey ?? '', domain, range, orderId, q, gantt]);
+  const prevPageFilterKeyRef = React.useRef(pageFilterKey);
+  const currentPage = prevPageFilterKeyRef.current !== pageFilterKey ? 1 : Math.min(page, pages);
+  React.useEffect(() => {
+    if (prevPageFilterKeyRef.current !== pageFilterKey) {
+      prevPageFilterKeyRef.current = pageFilterKey;
+      setPage(1);
+    } else if (page > pages) {
+      setPage(pages);
+    }
+  }, [pageFilterKey, page, pages]);
+  const pageStart = (currentPage - 1) * PAGE_SIZE;
+  const pageEnd = pageStart + PAGE_SIZE;
+  const pagedShown = shown.slice(pageStart, pageEnd);
+  const pagedOfflineShown = offlineShown.slice(pageStart, pageEnd);
+  const paginationFooter = pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined;
   if(!state)return <MistPage width="wide"><PageHeader eyebrow={uiText('订单履约 · 生产')} title={uiText('生产进度')}/><Card>{!loading&&error?<Banner variant="status" tone="bad" title={uiText('生产资料未读取')} actions={<Button size="sm" onClick={()=>{void refresh();}}>{uiText('重试')}</Button>}>{uiText(error)}</Banner>:<EmptyState title={uiText(loading?'正在读取生产资料':'生产资料未读取')} action={!loading?<Button onClick={()=>{void refresh();}}>{uiText('重试')}</Button>:undefined}/>}</Card></MistPage>;
   if(intakeMode&&selected)return <ProductionIntakeEditor key={`${workspace?.id}|${session.user?.id}|${selected.id}|${intakeMode}`} productionId={selected.id} initial={intakeMode==='initial'} onClose={()=>setIntakeMode(null)}/>;
   if(operation&&operation.fields.length>3)return <ModuleEditorPage spec={operation} onClose={()=>setOperation(null)}/>;
@@ -489,7 +509,7 @@ export function ProductionPage() {
       <SearchField value={q} onChange={setQ} placeholder={uiText(domain === 'fabric' ? "品名/品号、生产单或染整/织造厂" : "款式、生产单或工厂")} />
       <Dropdown label={uiText("订单")} value={orderId} onChange={setOrderId} options={domainOrderOptions} />
     </Toolbar>
-    {!shown.length && !loading ? <Card><EmptyState title={uiText(q || orderId !== 'all' ? '没有匹配的生产单' : range==='all'?`暂无${domain==='fabric'?'面料':'成衣'}生产单`:`本${range === 'week' ? '周' : '月'}没有计划中的${domain==='fabric'?'面料':'成衣'}生产单`)} action={range!=='all'||q||orderId!=='all'?<Button onClick={() => { setQ(''); setOrderId('all'); setRange('all'); }}>{uiText("查看全部生产单")}</Button>:undefined} /></Card> : gantt ? <Card><CardHeader title={uiText("生产计划")} sub={`${window.start.toLocaleDateString(interfaceLocale(), { timeZone: 'Asia/Shanghai' })} — ${new Date(window.end.getTime() - 1).toLocaleDateString(interfaceLocale(), { timeZone: 'Asia/Shanghai' })}`} /><DataTable density={density} ariaLabel={uiText("生产甘特图")} rows={shown} loading={loading} rowKey={item => item.id} onRowClick={item => setSelectedId(item.id)} columns={[
+    {!shown.length && !loading ? <Card><EmptyState title={uiText(q || orderId !== 'all' ? '没有匹配的生产单' : range==='all'?`暂无${domain==='fabric'?'面料':'成衣'}生产单`:`本${range === 'week' ? '周' : '月'}没有计划中的${domain==='fabric'?'面料':'成衣'}生产单`)} action={range!=='all'||q||orderId!=='all'?<Button onClick={() => { setQ(''); setOrderId('all'); setRange('all'); }}>{uiText("查看全部生产单")}</Button>:undefined} /></Card> : gantt ? <Card><CardHeader title={uiText("生产计划")} sub={`${window.start.toLocaleDateString(interfaceLocale(), { timeZone: 'Asia/Shanghai' })} — ${new Date(window.end.getTime() - 1).toLocaleDateString(interfaceLocale(), { timeZone: 'Asia/Shanghai' })}`} /><DataTable density={density} ariaLabel={uiText("生产甘特图")} rows={pagedShown} loading={loading} rowKey={item => item.id} onRowClick={item => setSelectedId(item.id)} footer={paginationFooter} columns={[
       { key: 'object', header: '生产单', width: 'minmax(180px,1fr)', render: item => <ObjectCell name={item.name} meta={<Mono>{item.code}</Mono>} /> },
       { key: 'factory', header: '工厂', width: '120px', render: item => item.factory },
       { key: 'schedule', header: '计划时间', width: 'minmax(220px,2fr)', render: item => <><svg width="100%" height="28" viewBox="0 0 100 12" role="img" aria-label={uiText(item.startDate ? `${item.startDate} 至 ${item.due}` : `交期 ${item.due}，未记录开始日`)}>
@@ -518,7 +538,7 @@ export function ProductionPage() {
         <div className="mist-row"><Thumb src={IMG[item.img]} icon={Layers} size="sm" /><div style={{ minWidth: 0 }}><b>{item.name}</b><div className="mist-obj-meta" title={`${displayCode} · ${item.order} · ${lineStyle}`}><Mono>{displayCode}</Mono> · {item.order} · {lineStyle}</div></div></div>
         {itemFact?.completion?<div className="mist-cell-sub">{uiText('已完工')} · {itemFact.completion.quantity} {uiText(productionUnit(item))}</div>:itemFact?.intakes?.length?<div className="mist-cell-sub">{uiText(itemObs ? (itemObs.percent === null ? '进度待核' : `${itemObs.percent}%`) : `${item.pct}%`)} · {uiText(itemObs?.stage?observedProductionStages(prodIndex.orderById.get(item.orderId)?.type)[itemObs.stage]: '工序待核')} · {item.qty} {uiText(productionUnit(item))}</div>:<Meter segments={[{ value: item.pct, tone: item.pct === 100 ? 'ok' : 'accent' }]} caption={`${item.pct}% · ${item.qty.toLocaleString(interfaceLocale(), { maximumFractionDigits: 4 })} ${uiText(productionUnit(item))}`} />}
         <div className="mist-kb-card-foot"><Factory className="mist-icon" data-size="xs" />{item.factory}<span className="mist-spacer" />{prodIndex.nokByProductionId.has(item.id) ? <Pill tone="bad">QC NOK</Pill> : prodIndex.awaitingBusinessByProductionId.has(item.id) ? <Pill tone="warn">{uiText("待业务确认")}</Pill> : prodIndex.conditionalQcByProductionId.has(item.id) ? <Pill tone="warn">{uiText("QC 有保留")}</Pill> : itemRisk ? <Pill tone="warn">{uiText(itemRisk.length>14?itemRisk.slice(0,14)+'…':itemRisk)}</Pill> : !itemFact?.release ? <Pill tone="neutral">{uiText("待放行")}</Pill> : <span>{item.due}</span>}</div>
-      </>; }} /></div>}{offlineShown.length>0&&<Card className="mist-section"><CardHeader title={ui`线下在制 · ${offlineShown.length}`} sub={uiText('已登记线下承接、尚未完工的分支')} /><DataTable density={density} ariaLabel={uiText('线下在制生产')} rows={offlineShown} rowKey={item=>item.id} onRowClick={item=>setSelectedId(item.id)} columns={[
+      </>; }} /></div>}{offlineShown.length>0&&<Card className="mist-section"><CardHeader title={ui`线下在制 · ${offlineShown.length}`} sub={uiText('已登记线下承接、尚未完工的分支')} /><DataTable density={density} ariaLabel={uiText('线下在制生产')} rows={pagedOfflineShown} rowKey={item=>item.id} onRowClick={item=>setSelectedId(item.id)} footer={paginationFooter} columns={[
       {key:'object',header:'生产单',width:'minmax(140px,1fr)',render:item=><ObjectCell name={item.name} meta={<><Mono>{item.code}</Mono> · {item.qty} {uiText(productionUnit(item))}</>}/>},
       {key:'factory',header:'工厂',width:'140px',hideOnMobile:true,render:item=>item.factory},
       {key:'observed',header:'工厂进度',width:'120px',render:item=>{const row=prodIndex.factByProductionId.get(item.id)?.observations?.at(-1);return <>{uiText(row ? (row.percent === null ? '进度待核' : `${row.percent}%`) : `${item.pct}%`)}<span className="mist-cell-sub">{uiText(row?.stage?observedProductionStages(prodIndex.orderById.get(item.orderId)?.type)[row.stage]:'工序待核')}</span></>;}},

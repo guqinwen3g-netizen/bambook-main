@@ -2,13 +2,15 @@ import { addToMap } from '../../../../server/src/shared/numericMap';
 /** mar17：客户列表（按国家、等级、客户经理、最近下单筛选排序，可导出）。点行进入原客户详情。 */
 import React from 'react';
 import { Download, Target } from 'lucide-react';
-import { Button, Card, DataTable, Dropdown, EmptyState, MistPage, Mono, ObjectCell, PageHeader, Pill, SearchField, StatCard, StatGrid, Tabs, Toolbar, type Column } from '../../../../components/mist';
+import { Button, Card, DataTable, Dropdown, EmptyState, MistPage, Mono, ObjectCell, PageHeader, Pagination, Pill, SearchField, sortTableRows, StatCard, StatGrid, Tabs, Toolbar, type Column, type DataTableSort } from '../../../../components/mist';
 import { CRM_STAGE_LABEL, type CrmOpportunity, type CrmStage } from '../../../../server/src/shared/mistCrm';
 import { uiText, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import type { MistCustomer, MistState } from '../../../../server/src/shared/mistWorkspace';
 import { downloadModuleCsv } from './modules/ModuleWorkbench';
 import { businessToday } from '../runtime/businessClock';
 import { sanitizeExportFilename } from '../runtime/exportRequests';
+import { useOptionalMistSession } from '../runtime/auth';
+import { useOptionalMistWorkspace } from '../runtime/workspace';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
 
 type Row = MistCustomer & { lastOrder: string; openOrders: number; archived: boolean };
@@ -37,13 +39,40 @@ export function customerRows(state: MistState): Row[] {
   }));
 }
 
+const PAGE_SIZE = 20;
 const CRM_STAGES: CrmStage[] = ['intent', 'sampling', 'quoting', 'won', 'lost'];
+const OPPORTUNITY_SORT_COLS: Pick<Column<CrmOpportunity>, 'key' | 'sortValue'>[] = [
+  { key: 't', sortValue: o => o.title },
+  { key: 's', sortValue: o => o.stage },
+  { key: 'a', sortValue: o => { const amount = Number(o.amount); return Number.isFinite(amount) ? amount : Number.NEGATIVE_INFINITY; } },
+  { key: 'd', sortValue: o => o.expectedDate },
+  { key: 'o', sortValue: o => o.owner },
+];
+const CUSTOMER_SORT_COLS: Pick<Column<Row>, 'key' | 'sortValue'>[] = [
+  { key: 'name', sortValue: c => c.name },
+  { key: 'country', sortValue: c => c.country },
+  { key: 'grade', sortValue: c => c.grade },
+  { key: 'owner', sortValue: c => c.owner },
+  { key: 'open', sortValue: c => c.openOrders },
+  { key: 'last', sortValue: c => c.lastOrder },
+];
 const opts = (values: string[]) => [{ value: 'all', label: '全部' }, ...[...new Set(values.filter(Boolean))].sort().map(v => ({ value: v, label: v }))];
 
 /** mar22：全公司商机漏斗，按阶段、负责人、预计成交月看；金额按币种分开，不合计。 */
-function OpportunityBoard({ state, onOpen }: { state: MistState; onOpen: (customerId: string) => void }) {
+function OpportunityBoard({ state, scopeKey, onOpen }: { state: MistState; scopeKey?: string; onOpen: (customerId: string) => void }) {
   useInterfaceLanguage();
   const [owner, setOwner] = React.useState('all'), [month, setMonth] = React.useState('all'), [stage, setStage] = React.useState<'open' | CrmStage>('open');
+  const [page, setPage] = React.useState(1);
+  const [sort, setSort] = React.useState<DataTableSort | null>(null);
+  const nextScope = scopeKey ?? '';
+  const prevScopeRef = React.useRef(nextScope);
+  const effectiveSort = prevScopeRef.current !== nextScope ? null : sort;
+  React.useEffect(() => {
+    if (prevScopeRef.current !== nextScope) {
+      prevScopeRef.current = nextScope;
+      setSort(null);
+    }
+  }, [nextScope]);
   const all = state.crm?.opportunities || [];
   const customerNameById = React.useMemo(() => {
     const map = new Map<string, string>();
@@ -59,6 +88,20 @@ function OpportunityBoard({ state, onOpen }: { state: MistState; onOpen: (custom
     () => all.filter(o => (owner === 'all' || o.ownerId === owner) && (month === 'all' || o.expectedDate.slice(0, 7) === month) && (stage === 'open' ? !['won', 'lost'].includes(o.stage) : o.stage === stage)),
     [all, owner, month, stage],
   );
+  const sortedRows = React.useMemo(() => sortTableRows(rows, OPPORTUNITY_SORT_COLS, effectiveSort), [rows, effectiveSort]);
+  const pages = Math.max(1, Math.ceil(sortedRows.length / PAGE_SIZE));
+  const pageFilterKey = JSON.stringify([scopeKey ?? '', owner, month, stage]);
+  const prevPageFilterKeyRef = React.useRef(pageFilterKey);
+  const currentPage = prevPageFilterKeyRef.current !== pageFilterKey ? 1 : Math.min(page, pages);
+  React.useEffect(() => {
+    if (prevPageFilterKeyRef.current !== pageFilterKey) {
+      prevPageFilterKeyRef.current = pageFilterKey;
+      setPage(1);
+    } else if (page > pages) {
+      setPage(pages);
+    }
+  }, [pageFilterKey, page, pages]);
+  const pagedRows = sortedRows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
   const funnel = React.useMemo(() => {
     const byStage = new Map<CrmStage, { count: number; currencySums: Map<string, number> }>(
       CRM_STAGES.map(st => [st, { count: 0, currencySums: new Map<string, number>() }]),
@@ -82,11 +125,11 @@ function OpportunityBoard({ state, onOpen }: { state: MistState; onOpen: (custom
     months: [...new Set(all.map(o => o.expectedDate.slice(0, 7)))].sort(),
   }), [all]);
   const columns: Column<CrmOpportunity>[] = [
-    { key: 't', header: '商机', width: 'minmax(180px,2fr)', render: o => <ObjectCell name={o.title} meta={name(o.customerId)} />, sortValue: o => o.title },
-    { key: 's', header: '阶段', width: '90px', render: o => <Pill>{CRM_STAGE_LABEL[o.stage]}</Pill>, sortValue: o => o.stage },
-    { key: 'a', header: '预计金额', width: '140px', align: 'right', render: o => { const amount = Number(o.amount); return Number.isFinite(amount) ? `${amount.toLocaleString()} ${o.currency}` : '—'; }, sortValue: o => { const amount = Number(o.amount); return Number.isFinite(amount) ? amount : Number.NEGATIVE_INFINITY; } },
-    { key: 'd', header: '预计成交', width: '110px', render: o => o.expectedDate, sortValue: o => o.expectedDate },
-    { key: 'o', header: '负责人', width: '100px', render: o => o.owner, sortValue: o => o.owner },
+    { key: 't', header: '商机', width: 'minmax(180px,2fr)', render: o => <ObjectCell name={o.title} meta={name(o.customerId)} />, sortValue: OPPORTUNITY_SORT_COLS[0].sortValue },
+    { key: 's', header: '阶段', width: '90px', render: o => <Pill>{CRM_STAGE_LABEL[o.stage]}</Pill>, sortValue: OPPORTUNITY_SORT_COLS[1].sortValue },
+    { key: 'a', header: '预计金额', width: '140px', align: 'right', render: o => { const amount = Number(o.amount); return Number.isFinite(amount) ? `${amount.toLocaleString()} ${o.currency}` : '—'; }, sortValue: OPPORTUNITY_SORT_COLS[2].sortValue },
+    { key: 'd', header: '预计成交', width: '110px', render: o => o.expectedDate, sortValue: OPPORTUNITY_SORT_COLS[3].sortValue },
+    { key: 'o', header: '负责人', width: '100px', render: o => o.owner, sortValue: OPPORTUNITY_SORT_COLS[4].sortValue },
   ];
   return <>
     <StatGrid>{funnel.map(f => <StatCard key={f.st} icon={Target} label={uiText(CRM_STAGE_LABEL[f.st])} value={String(f.count)} foot={f.sums || undefined} onClick={() => setStage(f.st)} />)}</StatGrid>
@@ -95,14 +138,27 @@ function OpportunityBoard({ state, onOpen }: { state: MistState; onOpen: (custom
       <Dropdown label={uiText('负责人')} value={owner} onChange={setOwner} options={[{ value: 'all', label: '全部' }, ...owners.map(([id, n]) => ({ value: id, label: n }))]} />
       <Dropdown label={uiText('预计成交月')} value={month} onChange={setMonth} options={[{ value: 'all', label: '全部' }, ...months.map(m => ({ value: m, label: m }))]} />
     </Toolbar>
-    <Card><DataTable ariaLabel={uiText('商机总览')} rows={rows} rowKey={o => o.id} columns={columns} onRowClick={o => onOpen(o.customerId)} empty={<EmptyState title={uiText('没有符合条件的商机')} action={filtered && <Button variant="quiet" onClick={clearFilters}>{uiText('清除筛选')}</Button>} />} /></Card>
+    <Card><DataTable ariaLabel={uiText('商机总览')} rows={pagedRows} rowKey={o => o.id} columns={columns} sort={effectiveSort} onSortChange={next => { setSort(next); setPage(1); }} sortRowsExternally onRowClick={o => onOpen(o.customerId)} empty={<EmptyState title={uiText('没有符合条件的商机')} action={filtered && <Button variant="quiet" onClick={clearFilters}>{uiText('清除筛选')}</Button>} />} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>
   </>;
 }
 
 export function CustomerList({ state, actions, currentUserId, onOpen }: { state: MistState; actions: React.ReactNode; currentUserId?: string; onOpen: (id: string) => void }) {
   useInterfaceLanguage();
+  const workspace = useOptionalMistWorkspace();
+  const session = useOptionalMistSession();
+  const scopeKey = `${session?.sessionKey ?? session?.user?.id ?? currentUserId ?? ''}\0${workspace?.workspace?.id ?? ''}`;
   const [view, setView] = React.useState<'customers' | 'opportunities'>('customers');
   const [query, setQuery] = React.useState(''), [country, setCountry] = React.useState('all'), [grade, setGrade] = React.useState('all'), [owner, setOwner] = React.useState('all'), [status, setStatus] = React.useState('active');
+  const [page, setPage] = React.useState(1);
+  const [sort, setSort] = React.useState<DataTableSort | null>(null);
+  const prevScopeRef = React.useRef(scopeKey);
+  const effectiveSort = prevScopeRef.current !== scopeKey ? null : sort;
+  React.useEffect(() => {
+    if (prevScopeRef.current !== scopeKey) {
+      prevScopeRef.current = scopeKey;
+      setSort(null);
+    }
+  }, [scopeKey]);
   const all = React.useMemo(() => customerRows(state), [state]);
   const searchTextById = React.useMemo(() => {
     const map = new Map<string, string>();
@@ -118,6 +174,20 @@ export function CustomerList({ state, actions, currentUserId, onOpen }: { state:
       .filter(c => (!needle || (searchTextById.get(c.id) || '').includes(needle)) && (country === 'all' || c.country === country) && (grade === 'all' || c.grade === grade) && ownerMatches(c) && (status === 'all' || (status === 'archived') === c.archived))
       .sort((a, b) => Number(!!currentUserId && b.ownerId === currentUserId) - Number(!!currentUserId && a.ownerId === currentUserId) || b.lastOrder.localeCompare(a.lastOrder) || a.name.localeCompare(b.name, 'zh-CN'));
   }, [all, searchTextById, needle, country, grade, owner, status, currentUserId]);
+  const sortedRows = React.useMemo(() => sortTableRows(rows, CUSTOMER_SORT_COLS, effectiveSort), [rows, effectiveSort]);
+  const pages = Math.max(1, Math.ceil(sortedRows.length / PAGE_SIZE));
+  const pageFilterKey = JSON.stringify([scopeKey, view, query, country, grade, owner, status]);
+  const prevPageFilterKeyRef = React.useRef(pageFilterKey);
+  const currentPage = prevPageFilterKeyRef.current !== pageFilterKey ? 1 : Math.min(page, pages);
+  React.useEffect(() => {
+    if (prevPageFilterKeyRef.current !== pageFilterKey) {
+      prevPageFilterKeyRef.current = pageFilterKey;
+      setPage(1);
+    } else if (page > pages) {
+      setPage(pages);
+    }
+  }, [pageFilterKey, page, pages]);
+  const pagedRows = sortedRows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
   const countryOptions = React.useMemo(() => opts(all.map(c => c.country)), [all]);
   const gradeOptions = React.useMemo(() => opts(all.map(c => c.grade)), [all]);
   const ownerOptions = React.useMemo(() => {
@@ -129,12 +199,12 @@ export function CustomerList({ state, actions, currentUserId, onOpen }: { state:
     [state],
   );
   const columns: Column<Row>[] = [
-    { key: 'name', header: '客户', width: 'minmax(200px,2fr)', render: c => <ObjectCell name={c.name} meta={<Mono>{c.code}</Mono>} />, sortValue: c => c.name },
-    { key: 'country', header: '国家 / 城市', width: '140px', hideOnMobile: true, render: c => [c.country, c.city].filter(Boolean).join(' · ') || '—', sortValue: c => c.country },
-    { key: 'grade', header: '等级', width: '72px', hideOnMobile: true, render: c => c.grade || uiText('未评级'), sortValue: c => c.grade },
-    { key: 'owner', header: '客户经理', width: '110px', hideOnMobile: true, render: c => c.owner || '—', sortValue: c => c.owner },
-    { key: 'open', header: '在手订单', width: '88px', align: 'right', hideOnMobile: true, render: c => c.openOrders || '—', sortValue: c => c.openOrders },
-    { key: 'last', header: '最近下单', width: '110px', hideOnMobile: true, render: c => c.lastOrder || '—', sortValue: c => c.lastOrder },
+    { key: 'name', header: '客户', width: 'minmax(200px,2fr)', render: c => <ObjectCell name={c.name} meta={<Mono>{c.code}</Mono>} />, sortValue: CUSTOMER_SORT_COLS[0].sortValue },
+    { key: 'country', header: '国家 / 城市', width: '140px', hideOnMobile: true, render: c => [c.country, c.city].filter(Boolean).join(' · ') || '—', sortValue: CUSTOMER_SORT_COLS[1].sortValue },
+    { key: 'grade', header: '等级', width: '72px', hideOnMobile: true, render: c => c.grade || uiText('未评级'), sortValue: CUSTOMER_SORT_COLS[2].sortValue },
+    { key: 'owner', header: '客户经理', width: '110px', hideOnMobile: true, render: c => c.owner || '—', sortValue: CUSTOMER_SORT_COLS[3].sortValue },
+    { key: 'open', header: '在手订单', width: '88px', align: 'right', hideOnMobile: true, render: c => c.openOrders || '—', sortValue: CUSTOMER_SORT_COLS[4].sortValue },
+    { key: 'last', header: '最近下单', width: '110px', hideOnMobile: true, render: c => c.lastOrder || '—', sortValue: CUSTOMER_SORT_COLS[5].sortValue },
     { key: 'st', header: '状态', width: '80px', render: c => c.archived ? <Pill>{uiText('已停用')}</Pill> : <Pill tone="ok">{uiText('合作中')}</Pill> },
   ];
   const emptyNode = !all.length
@@ -144,8 +214,8 @@ export function CustomerList({ state, actions, currentUserId, onOpen }: { state:
       : <EmptyState title={uiText('没有符合条件的客户')} action={filtered && <Button variant="quiet" onClick={clearFilters}>{uiText('清除筛选')}</Button>} />;
   return <MistPage>
     <PageHeader title={uiText('客户管理')} actions={<>{actions}<Button icon={Download} onClick={() => downloadModuleCsv(sanitizeExportFilename(`客户清单-${businessToday()}.csv`, '客户清单.csv'), ['编码', '客户', '国家', '城市', '行业', '等级', '客户经理', '币种', '付款条款', '在手订单', '最近下单', '状态'], rows.map(c => [c.code, c.name, c.country, c.city, c.industry, c.grade, c.owner, c.currency, c.terms, c.openOrders, c.lastOrder, c.archived ? '已停用' : '合作中']))}>{uiText('导出')}</Button></>} />
-    <Tabs<'customers' | 'opportunities'> value={view} onChange={setView} options={[{ value: 'customers', label: '客户' }, { value: 'opportunities', label: '商机总览', count: openOpportunityCount || undefined, guideKey: 'crm.tab.opportunities', guideLabel: uiText('商机总览') }]} />
-    {view === 'opportunities' ? <OpportunityBoard state={state} onOpen={onOpen} /> : <>
+    <Tabs<'customers' | 'opportunities'> value={view} onChange={next => { setView(next); setSort(null); setPage(1); }} options={[{ value: 'customers', label: '客户' }, { value: 'opportunities', label: '商机总览', count: openOpportunityCount || undefined, guideKey: 'crm.tab.opportunities', guideLabel: uiText('商机总览') }]} />
+    {view === 'opportunities' ? <OpportunityBoard state={state} scopeKey={scopeKey} onOpen={onOpen} /> : <>
     <Toolbar>
       <span data-ai-guide="crm.search" data-ai-guide-label={uiText('搜索客户')} style={{ display: 'inline-flex', maxWidth: '100%' }}><SearchField value={query} onChange={setQuery} placeholder={uiText('搜索客户、编码、城市、行业或品类')} /></span>
       <Dropdown label={uiText('国家')} value={country} onChange={setCountry} options={countryOptions} />
@@ -153,7 +223,7 @@ export function CustomerList({ state, actions, currentUserId, onOpen }: { state:
       <Dropdown label={uiText('客户经理')} value={owner} onChange={setOwner} options={ownerOptions} />
       <Dropdown label={uiText('状态')} value={status} onChange={setStatus} options={[{ value: 'active', label: '合作中' }, { value: 'archived', label: '已停用' }, { value: 'all', label: '全部' }]} />
     </Toolbar>
-    <Card><DataTable ariaLabel={uiText('客户清单')} rows={rows} rowKey={c => c.id} columns={columns} onRowClick={c => onOpen(c.id)} empty={emptyNode} /></Card>
+    <Card><DataTable ariaLabel={uiText('客户清单')} rows={pagedRows} rowKey={c => c.id} columns={columns} sort={effectiveSort} onSortChange={next => { setSort(next); setPage(1); }} sortRowsExternally onRowClick={c => onOpen(c.id)} empty={emptyNode} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>
     </>}
   </MistPage>;
 }

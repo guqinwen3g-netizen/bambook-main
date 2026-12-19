@@ -2,12 +2,13 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getByLabelText, getByRole, queryByLabelText, queryByRole, within } from '@testing-library/dom';
+import { getAllByRole, getByLabelText, getByRole, queryByLabelText, queryByRole, within } from '@testing-library/dom';
 import { MistRoot, ToastProvider } from '../../../../components/mist';
 import { PageNavigationGuardContext, usePageNavigationController } from '../../../../components/mist/pageNavigation';
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import { applyMistCommand, createMistState, mistBankAccountBalances, type MistContext, type MistState } from '../../../../server/src/shared/mistWorkspace';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
+import { fxPrevMonth } from '../../../../server/src/shared/mistFxRates';
 import { BankAccountDialog, FxDialog, FxPeriodRatesCard, FxRevaluationCard, accountLabel, editAccountDraft, newAccountDraft, newFxDraft, type FxDraft } from './FinanceBankAccounts';
 
 const store = vi.hoisted(() => ({
@@ -459,5 +460,145 @@ describe('W28 BankAccountDialog & FxDialog locking, useUnsavedGuard & EN i18n', 
     expect(host.textContent).not.toContain('偏高');
     expect(host.textContent).not.toContain('recorded rate 高');
     expect(host.textContent).not.toContain('recorded rate 低');
+  });
+
+  it('W105: paginates RevalLinesTable preview at 20 rows and clamps 22->20->21 to 1/2 without changing month', () => {
+    const curMonth = today().slice(0, 7);
+    const prevMonth = fxPrevMonth(curMonth);
+    const makeAcct = (i: number) => ({
+      id: `ba-reval-${i}`,
+      code: `BA-${String(i).padStart(3, '0')}`,
+      name: `美元户-${String(i).padStart(3, '0')}`,
+      bankName: 'BOC',
+      accountNo: `62220000${String(i).padStart(4, '0')}`,
+      currency: 'USD',
+      openingDate: '2025-01-01',
+      openingBalance: 1000,
+    });
+    const baseState = store.state!;
+    const accts = Array.from({ length: 22 }, (_, i) => makeAcct(i + 1));
+    const fxRates = [
+      { id: 'fx-prev', currency: 'USD', month: fxPrevMonth(prevMonth), rate: '7.100000', source: '中国人民银行中间价', actor: '财务', createdAt: '2026-01-01T00:00:00Z' },
+      { id: 'fx-cur', currency: 'USD', month: prevMonth, rate: '7.200000', source: '中国人民银行中间价', actor: '财务', createdAt: '2026-01-01T00:00:00Z' },
+    ];
+    store.state = {
+      ...baseState,
+      bankAccounts: accts as any,
+      invoices: [],
+      receipts: [],
+      fxRecords: [],
+      fxPeriodRates: fxRates as any,
+      payables: { ...baseState.payables!, bills: [], payments: [] },
+    };
+    const renderCard = () =>
+      act(() =>
+        root.render(
+          <MistRoot>
+            <ToastProvider>
+              <FxRevaluationCard />
+            </ToastProvider>
+          </MistRoot>,
+        ),
+      );
+    renderCard();
+    const revalTable = () => getByRole(host, 'table', { name: `${prevMonth} 期末调汇预览` });
+    expect(getAllByRole(revalTable(), 'row').slice(1)).toHaveLength(20);
+    expect(revalTable().textContent).toContain('1 / 2');
+
+    // Go to 2/2 (2 rows)
+    act(() => { getByRole(revalTable(), 'button', { name: '下一页' }).click(); });
+    expect(getAllByRole(revalTable(), 'row').slice(1)).toHaveLength(2);
+    expect(revalTable().textContent).toContain('2 / 2');
+
+    // Without changing month: shrink 22 -> 20 (clamps to 1, hides pagination), grow back to 21 (stays on 1/2)
+    store.state = { ...store.state!, bankAccounts: accts.slice(0, 20) as any };
+    renderCard();
+    expect(queryByRole(revalTable(), 'button', { name: '下一页' })).toBeNull();
+    store.state = { ...store.state!, bankAccounts: accts.slice(0, 21) as any };
+    renderCard();
+    expect(getAllByRole(revalTable(), 'row').slice(1)).toHaveLength(20);
+    expect(revalTable().textContent).toContain('1 / 2');
+
+    // Month switch reset check: add 22 accounts + 20 invoices in prevMonth (42 lines -> 3 pages) vs 22 lines in twoMonthsAgo (2 pages)
+    const twoMonthsAgo = fxPrevMonth(prevMonth);
+    const threeMonthsAgo = fxPrevMonth(twoMonthsAgo);
+    const prevMonthInvoices = Array.from({ length: 20 }, (_, i) => ({
+      id: `inv-rv-${i + 1}`,
+      code: `INV-RV-${String(i + 1).padStart(3, '0')}`,
+      customerId: 'c-rv',
+      customer: 'RV客户',
+      currency: 'USD',
+      amount: 500,
+      open: 500,
+      issuedAt: `${prevMonth}-15T00:00:00Z`,
+      due: `${prevMonth}-28`,
+    }));
+    const makePostedReval = (id: string, m: string, count: number) => ({
+      id,
+      code: `RV-${id.toUpperCase()}`,
+      month: m,
+      monthEnd: `${m}-28`,
+      unrealized: count * 10,
+      realized: 0,
+      total: count * 10,
+      currencies: [],
+      lines: Array.from({ length: count }, (_, i) => ({
+        kind: 'bank',
+        refId: `${id}-l-${i + 1}`,
+        ref: `${id}-行-${String(i + 1).padStart(3, '0')}`,
+        currency: 'USD',
+        amount: 1000,
+        bookRate: '7.100000',
+        closingRate: '7.200000',
+        bookCny: 7100,
+        closingCny: 7200,
+        diff: 100,
+      })),
+      note: '',
+      actor: '财务',
+      createdAt: `${m}-28T00:00:00Z`,
+    });
+    store.state = {
+      ...store.state!,
+      bankAccounts: accts as any,
+      invoices: prevMonthInvoices as any,
+      fxPeriodRates: [
+        { id: 'fx-3', currency: 'USD', month: threeMonthsAgo, rate: '7.000000', source: '中国人民银行中间价', actor: '财务', createdAt: '2026-01-01T00:00:00Z' },
+        { id: 'fx-2', currency: 'USD', month: twoMonthsAgo, rate: '7.100000', source: '中国人民银行中间价', actor: '财务', createdAt: '2026-01-01T00:00:00Z' },
+        { id: 'fx-1', currency: 'USD', month: prevMonth, rate: '7.200000', source: '中国人民银行中间价', actor: '财务', createdAt: '2026-01-01T00:00:00Z' },
+      ] as any,
+      fxRevaluations: [
+        makePostedReval('rev-a', prevMonth, 25),
+        makePostedReval('rev-b', twoMonthsAgo, 22),
+      ] as any,
+    };
+    renderCard();
+    expect(revalTable().textContent).toContain('1 / 3');
+    act(() => { getByRole(revalTable(), 'button', { name: '下一页' }).click(); });
+    act(() => { getByRole(revalTable(), 'button', { name: '下一页' }).click(); });
+    expect(revalTable().textContent).toContain('3 / 3');
+    const monthSelect = getByLabelText(host, '调汇月份') as HTMLSelectElement;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(monthSelect, twoMonthsAgo);
+      monthSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const twoMonthTable = () => getByRole(host, 'table', { name: `${twoMonthsAgo} 期末调汇预览` });
+    expect(getAllByRole(twoMonthTable(), 'row').slice(1)).toHaveLength(20);
+    expect(twoMonthTable().textContent).toContain('1 / 2');
+
+    // Posted revaluation detail <Dialog> RevalLinesTable pagination + reset on switching detail.id
+    const historyTable = getByRole(host, 'table', { name: '已登记期末调汇' });
+    act(() => { getAllByRole(historyTable, 'row')[1].click(); });
+    const dialogTable = () => getByRole(getByRole(document.body, 'dialog', { name: /RV-REV-A/ }), 'table', { name: '期末调汇明细' });
+    expect(getAllByRole(dialogTable(), 'row').slice(1)).toHaveLength(20);
+    expect(dialogTable().textContent).toContain('1 / 2');
+    act(() => { getByRole(dialogTable(), 'button', { name: '下一页' }).click(); });
+    expect(getAllByRole(dialogTable(), 'row').slice(1)).toHaveLength(5);
+    expect(dialogTable().textContent).toContain('2 / 2');
+    act(() => { getByRole(getByRole(document.body, 'dialog', { name: /RV-REV-A/ }), 'button', { name: /关闭|Close/ }).click(); });
+    act(() => { getAllByRole(historyTable, 'row')[2].click(); });
+    const dialogTableB = () => getByRole(getByRole(document.body, 'dialog', { name: /RV-REV-B/ }), 'table', { name: '期末调汇明细' });
+    expect(getAllByRole(dialogTableB(), 'row').slice(1)).toHaveLength(20);
+    expect(dialogTableB().textContent).toContain('1 / 2');
   });
 });
