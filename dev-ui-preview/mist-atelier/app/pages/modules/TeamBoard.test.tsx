@@ -204,3 +204,87 @@ it('W95 S6/S10: resets drawer and weekly selection on workspace/viewer switch wi
     act(()=>setInterfaceLanguage('zh-CN'));
   }
 });
+
+it('W109: sets minWidth on drawer child tables and caps devs/fabrics/dormant/opportunities previews at 20 with remaining count hints',async()=>{
+  const salesOrder=state.orders.find(o=>o.ownerId==='demo-sales')!;
+  // Ensure at least one overdue receivable for 顾言 so the 逾期应收 child table renders
+  state.invoices.push({
+    id:'inv-overdue-w109',code:'INV-OVERDUE-W109',orderId:salesOrder.id,customer:salesOrder.customer,
+    currency:'USD',amount:500,open:500,due:'2026-09-01',status:'issued',
+  }as any);
+  // Populate >20 items in devs (23), fabrics (22), dormant customers (24), opportunities (21)
+  for(let i=1;i<=23;i++){
+    state.devs.push({id:`dev-w109-${i}`,code:`DV-${i}`,name:`开发样-${i}`,ownerId:'demo-sales',owner:'顾言',stage:1,due:'2026-12-01'}as any);
+  }
+  for(let i=1;i<=22;i++){
+    state.fabrics.push({id:`fab-w109-${i}`,code:`FB-${i}`,name:`寻样-${i}`,ownerId:'demo-sales',owner:'顾言',confirmed:false,due:'2026-12-01'}as any);
+  }
+  for(let i=1;i<=24;i++){
+    state.customers.push({id:`cust-dorm-${i}`,code:`CD-${i}`,name:`久未客户-${i}`,ownerId:'demo-sales',owner:'顾言',since:'2025-01-01'}as any);
+  }
+  state.crm.opportunities=state.crm.opportunities||[];
+  for(let i=1;i<=21;i++){
+    state.crm.opportunities.push({id:`opp-w109-${i}`,title:`商机-${i}`,ownerId:'demo-sales',owner:'顾言',stage:'qualified',expectedDate:'2026-12-15'}as any);
+  }
+
+  render();
+  await click(rowOf('顾言'));
+  const drawer=document.querySelector('[data-team-member="demo-sales"]') as HTMLElement;
+  expect(drawer).not.toBeNull();
+
+  // Child table minWidth assertions
+  const ordersScroll=getByRole(drawer,'table',{name:'顾言 在手订单'}).closest('.mist-table-scroll') as HTMLElement|null;
+  expect(ordersScroll?.style.getPropertyValue('--mist-table-min')).toBe('600px');
+  const arScroll=getByRole(drawer,'table',{name:'顾言 逾期应收'}).closest('.mist-table-scroll') as HTMLElement|null;
+  expect(arScroll?.style.getPropertyValue('--mist-table-min')).toBe('520px');
+
+  // Preview cap at 20 + remaining counts for all 4 lists (accounting for any demo seed items owned by demo-sales)
+  const expectedRow=rowOf('顾言');
+  expect(expectedRow).toBeTruthy();
+  const baseDevs=state.devs.filter(d=>d.ownerId==='demo-sales'&&d.stage<4).length;
+  const baseFabrics=state.fabrics.filter(f=>f.ownerId==='demo-sales'&&!f.confirmed).length;
+  const baseDormantCount=Number(drawer.textContent?.match(/久未跟进客户 · (\d+)/)?.[1]??0);
+  const baseOpps=state.crm.opportunities.filter(o=>o.ownerId==='demo-sales'&&o.stage!=='won'&&o.stage!=='lost').length;
+  expect(baseDevs).toBeGreaterThan(20);
+  expect(baseFabrics).toBeGreaterThan(20);
+  expect(baseDormantCount).toBeGreaterThan(20);
+  expect(baseOpps).toBeGreaterThan(20);
+
+  const text=drawer.textContent??'';
+  expect(text).toContain(`在途开发其余 ${baseDevs-20} 条未显示`);
+  expect(text).toContain(`寻样其余 ${baseFabrics-20} 条未显示`);
+  expect(text).toContain(`其余 ${baseDormantCount-20} 条未显示`);
+  expect(text).toContain(`其余 ${baseOpps-20} 条未显示`);
+  // Verify exact DOM item caps per list (last pushed items past 20 are hidden; use codes/full text to avoid matching `寻样-2` + `2026`)
+  expect(text).not.toContain('DV-23');
+  expect(text).not.toContain('FB-22');
+  expect(text).not.toContain('CD-24');
+  expect(text).not.toContain('商机-21');
+});
+
+it('W109: guards TeamWeekly archive against rapid double clicks and releases lock in finally',async()=>{
+  const today=platformBusinessDate(new Date()),last=addBusinessDays(weekStartOf(today),-7);
+  let resolveArchive!: (v:unknown)=>void;
+  run.mockImplementationOnce(()=>new Promise(res=>{resolveArchive=res;}));
+
+  act(()=>root.render(<MistRoot><ToastProvider><TeamBoard state={state} members={members} viewer={{id:'demo-reviewer',owner:true}} can busy={false} run={run} go={go} initialMode="week" initialWeek={last}/></ToastProvider></MistRoot>));
+  const archiveBtn=getByRole(host,'button',{name:'生成并存档'});
+  await act(async()=>{
+    archiveBtn.click();
+    archiveBtn.click();
+  });
+  expect(run).toHaveBeenCalledTimes(1);
+
+  await act(async()=>{
+    resolveArchive(undefined);
+  });
+
+  // Lock must be released in finally after first promise settles
+  let secondResolved=false;
+  run.mockImplementationOnce(async()=>{secondResolved=true;return {result:{id:'wr-2'}};});
+  await act(async()=>{
+    archiveBtn.click();
+  });
+  expect(run).toHaveBeenCalledTimes(2);
+  expect(secondResolved).toBe(true);
+});
