@@ -59,6 +59,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-order-manual-create',
       'tutorial-crm-customer-create',
       'tutorial-quote-create-submit',
+      'tutorial-quote-return-resubmit',
       'tutorial-shipment-handover-submit',
       'tutorial-email-workspace-ai-extract',
       'tutorial-product-archive-create',
@@ -126,6 +127,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-approvals-center',
       'tutorial-manager-inline-handwritten-approve',
       'tutorial-quote-approve',
+      'tutorial-quote-return-resubmit',
       'tutorial-order-approve',
       'tutorial-order-change',
       'tutorial-purchase-approve',
@@ -366,6 +368,7 @@ export const CHAPTER_LESSONS = {
   ],
   '50-报价版本与订单变更': [
     'tutorial-quote-create-submit',
+    'tutorial-quote-return-resubmit',
     'tutorial-order-manual-create',
     'tutorial-order-change',
     'tutorial-order-excel-import',
@@ -405,6 +408,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-fabric-costing-calc',
     'tutorial-quote-create-submit',
     'tutorial-quote-approve',
+    'tutorial-quote-return-resubmit',
     'tutorial-quote-send',
   ],
   '72-财务核销结账与报表': [
