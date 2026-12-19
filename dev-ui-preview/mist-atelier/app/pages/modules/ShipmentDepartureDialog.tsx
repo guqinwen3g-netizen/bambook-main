@@ -39,12 +39,12 @@ export function ShipmentDepartureDialog({ shipment, domestic, onClose }: { shipm
   const fileHint = isDomestic ? '上传发货凭证或物流单据' : shipment.mode === 'air' ? '上传起飞通知或承运人凭据' : '上传离港通知或承运人凭据';
   const unconfirmedTitle = isDomestic ? '发货结果待核对' : '离港结果待核对';
   const failedTitle = isDomestic ? '发货记录未保存' : '离港记录未保存';
-  return <Dialog open title={uiText(titleText)} onClose={() => { if (!blocked) onClose(); }} footer={<><Button disabled={blocked} onClick={onClose}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={blocked || !at || !evidence.trim()} onClick={() => void submit()}>{uiText(submitLabel)}</Button></>}>
+  return <Dialog open title={uiText(titleText)} onClose={() => { if (!blocked) onClose(); }} footer={<><Button disabled={blocked} onClick={onClose}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={blocked || !at || !evidence.trim()} data-ai-guide="shipment-departure.submit" data-ai-guide-label={uiText(submitLabel)} onClick={() => void submit()}>{uiText(submitLabel)}</Button></>}>
     {failure && <Banner tone={unconfirmed ? 'warn' : 'bad'} title={uiText(unconfirmed ? unconfirmedTitle : failedTitle)}>{failure}</Banner>}
     <FormGrid>
-      <Field label={uiText(timeLabel)} required><TextInput aria-label={uiText(timeLabel)} type="datetime-local" value={at} disabled={blocked} onChange={event => setAt(event.target.value)} /></Field>
-      <Field label={uiText(evidenceLabel)} required full><TextArea aria-label={uiText(evidenceLabel)} value={evidence} disabled={blocked} onChange={event => setEvidence(event.target.value)} /></Field>
-      <Field label={uiText(fileLabel)} full><DraftFiles ids={fileIds} onChange={setFileIds} onBusyChange={setUploading} disabled={busy || workspace.saving || !!workspace.pending} hint={fileHint} /></Field>
+      <Field label={uiText(timeLabel)} required><TextInput aria-label={uiText(timeLabel)} type="datetime-local" value={at} disabled={blocked} data-ai-guide="shipment-departure.time" data-ai-guide-label={uiText(timeLabel)} onChange={event => setAt(event.target.value)} /></Field>
+      <Field label={uiText(evidenceLabel)} required full><TextArea aria-label={uiText(evidenceLabel)} value={evidence} disabled={blocked} data-ai-guide="shipment-departure.basis" data-ai-guide-label={uiText(evidenceLabel)} onChange={event => setEvidence(event.target.value)} /></Field>
+      <Field label={uiText(fileLabel)} full><div data-ai-guide="shipment-departure.evidence" data-ai-guide-label={uiText(fileLabel)}><DraftFiles ids={fileIds} onChange={setFileIds} onBusyChange={setUploading} disabled={busy || workspace.saving || !!workspace.pending} hint={fileHint} /></div></Field>
     </FormGrid>
   </Dialog>;
 }

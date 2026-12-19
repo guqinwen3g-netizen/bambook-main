@@ -284,8 +284,12 @@ export function EmailsPage() {
   };
   /** 上次发送未收到回执时，写信抽屉保持打开；核对出结果后再关闭对应写信。 */
   const unsettledCompose = React.useRef<string | null>(null);
+  const confirmSendingRef = React.useRef(false);
+  const [confirmSending, setConfirmSending] = React.useState(false);
   const confirmSend = async () => {
-    const p = pendingSend; if (!p) return;
+    const p = pendingSend; if (!p || confirmSendingRef.current) return;
+    confirmSendingRef.current = true;
+    setConfirmSending(true);
     if (p.source === 'compose') composeGuardRef.current?.release();
     try {
       const result = await sendInput(p.input, p.requestKey, p.draftId, p.forwardOfId);
@@ -303,6 +307,9 @@ export function EmailsPage() {
     } catch (problem) {
       if (p.source === 'compose') composeGuardRef.current?.restore();
       throw problem;
+    } finally {
+      confirmSendingRef.current = false;
+      setConfirmSending(false);
     }
   };
   /** 草稿发送的请求编号由草稿与其最后修改时间确定：刷新或重开后再点发送仍是同一发送意图，不会另建发送记录。 */
@@ -507,7 +514,7 @@ export function EmailsPage() {
     </Dialog>}
     <Dialog open={!!draftDeleting} title={uiText('删除草稿')} onClose={() => setDraftDeleting(null)} footer={<><Button onClick={() => setDraftDeleting(null)}>{uiText('取消')}</Button><Button variant="danger" disabled={locked} onClick={() => void confirmDeleteDraft()}>{uiText('删除')}</Button></>}>{uiText('草稿删除后不能恢复。')}</Dialog>
     <Dialog open={purging && activeChosen.length > 0} title={uiText('彻底删除')} onClose={() => setPurging(false)} footer={<><Button onClick={() => setPurging(false)}>{uiText('取消')}</Button><Button variant="danger" disabled={locked || !activeChosen.length} onClick={() => { if (!activeChosen.length) return; void exec({ type: 'email.purge', payload: { ids: activeChosen } }, '已彻底删除').then(r => { setPurging(false); if (r) setChosen([]); }); }}>{ui`彻底删除 ${activeChosen.length} 封`}</Button></>}>{uiText('删除后不能恢复。')}</Dialog>
-    {pendingSend && state && <SendConfirmDialog pending={pendingSend} state={state} locked={locked} onCancel={() => setPendingSend(null)} onConfirm={() => void confirmSend()} />}
+    {pendingSend && state && <SendConfirmDialog pending={pendingSend} state={state} locked={locked || confirmSending} onCancel={() => setPendingSend(null)} onConfirm={() => void confirmSend()} />}
     {followUp && state && <FollowUpDialog message={followUp} me={me} members={(state.members || []).filter(m => { const a = state.email.accounts.find(x => x.id === followUp.accountId); return !a?.ownerId || a.ownerId === m.userId || (a.memberIds || []).includes(m.userId); }).map(m => ({ value: m.userId, label: m.name }))} locked={locked} onClose={() => setFollowUp(null)} onSubmit={createFollowUp} />}
   </div>;
 }
@@ -1093,8 +1100,8 @@ function SendConfirmDialog({ pending, state, locked, onCancel, onConfirm }: { pe
   const files = v.fileIds.map(id => state.files.find(file => file.id === id)).filter((file): file is NonNullable<typeof file> => !!file);
   const groups = ([['收件人', v.to], ['抄送', v.cc], ['密送', v.bcc]] as const).map(([label, value]) => [label, parseAddresses(value)] as const).filter(([, list]) => list.length);
   const total = groups.reduce((sum, [, list]) => sum + list.length, 0), size = files.reduce((sum, file) => sum + (file.size === undefined ? 0 : file.size), 0);
-  return <Dialog open onClose={onCancel} title={uiText("确认发送")} icon={Send} width={560} description={ui`「${v.subject || '（无主题）'}」将由发件服务器投递给 ${total} 位收件人。发出后无法撤回。`}
-    footer={<><Button onClick={onCancel}>{uiText("取消")}</Button><Button variant="primary" icon={Send} disabled={locked} onClick={onConfirm}>{uiText("确认发送")}</Button></>}>
+  return <Dialog open onClose={() => { if (!locked) onCancel(); }} title={uiText("确认发送")} icon={Send} width={560} description={ui`「${v.subject || '（无主题）'}」将由发件服务器投递给 ${total} 位收件人。发出后无法撤回。`}
+    footer={<><Button disabled={locked} onClick={onCancel}>{uiText("取消")}</Button><Button variant="primary" icon={Send} disabled={locked} onClick={onConfirm}>{uiText("确认发送")}</Button></>}>
     <Facts items={[
       { label: '发件邮箱', value: account ? `${account.displayName} · ${account.address}` : '邮箱不可用' },
       { label: '发件身份', value: v.from },

@@ -34,3 +34,16 @@ it('does not claim success before the status read and discards a previous accoun
 it('does not call a server for synthetic example messages',async()=>{
   act(()=>paint({...m,example:true}));await flush();expect(seam.api).not.toHaveBeenCalled();expect(host.textContent).toBe('');
 });
+it('W82-Fix-B: guards retry against synchronous double-clicks and catches rejected retries',async()=>{
+  seam.api.mockResolvedValue({serviceAvailable:true,items:[{messageId:'mail',state:'failed',fields:['folder'],canRetry:true,error:'移动失败'}]});
+  let rejectRetry!:(e:Error)=>void;
+  retry.mockImplementationOnce(()=>new Promise((_resolve,reject)=>{rejectRetry=reject;}));
+  act(()=>paint());await flush();
+  const retryBtn=getByRole(host,'button',{name:'重试同步'}) as HTMLButtonElement;
+  await act(async()=>{retryBtn.click();retryBtn.click();});
+  expect(retry).toHaveBeenCalledTimes(1);
+  expect(retryBtn.disabled).toBe(true);
+  await act(async()=>{rejectRetry(new Error('重试通道暂不可用'));await Promise.resolve();});
+  expect(host.textContent).toContain('重试通道暂不可用');
+  expect((getByRole(host,'button',{name:'重试同步'}) as HTMLButtonElement).disabled).toBe(false);
+});

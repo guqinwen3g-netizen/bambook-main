@@ -8,13 +8,14 @@ import { Banner, Button, Facts, Field, FormGrid, Mono, Pill, Select, TextArea, T
 import type { MistState } from '../../../../server/src/shared/mistWorkspace';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
 import { billRequestedUnpaidMinor, deductibleRecoveries, invoiceableSettlements, prepaymentTransferTargets, purchasePrepaymentReadback, type PayableBillView, type PayablesCommand, type PrepaymentMove, type SupplierDeduction } from '../../../../server/src/shared/mistPayables';
+import { parseMoneyMinor } from '../../../../server/src/shared/mistReconcileMath';
 import { stableJson } from '../../../../server/src/shared/stableJson';
 import { DetailBlock } from './modules/pageKit';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { FieldGroup } from './FinanceSettlements';
 
 const money = (amount: number, currency: string) => `${Number.isFinite(amount) ? amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—'} ${currency}`;
-const cents = (value: string) => { const n = Number(value); return value.trim() && Number.isFinite(n) ? Math.round(n * 100) : NaN; };
+const cents = (value: string) => parseMoneyMinor(value) ?? NaN;
 const fmtDay = (at?: string) => at ? platformBusinessDate(at) : '';
 type Execute = (command: PayablesCommand, done: (result: Record<string, unknown>) => void) => void;
 type Common = { state: MistState; busy: boolean; allowed: boolean; failure: string; onClose: () => void; execute: Execute; onDone: () => void };

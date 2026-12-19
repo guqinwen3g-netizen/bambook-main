@@ -372,6 +372,7 @@ describe('W31 DataCenterPage one-stop onboarding import and no-opening-balance c
     const zeroExportBtn = integrityCard?.querySelector<HTMLButtonElement>('[data-ai-guide="data-center.export-issues"]');
     expect(zeroExportBtn).toBeTruthy();
     expect(zeroExportBtn!.disabled).toBe(true);
+    expect(zeroExportBtn!.getAttribute('title')).toBe('当前无关联问题可导出');
     const companyCard = [...host.querySelectorAll('.mist-stat')].find(el => el.textContent?.includes('本公司'));
     const companySpan = companyCard?.querySelector('.mist-stat-v span') as HTMLElement | null;
     expect(companySpan?.style.overflowWrap).toBe('anywhere');

@@ -36,3 +36,15 @@ it('skips forbidden supplier authority fetches when the current actor lacks supp
  const supplier=getByRole(host,'row',{name:/面料采购合同/});
  expect(supplier.textContent).toContain('仅老板或持数据字典写入权限的管理员可查看和调整');
 });
+it('W82-Fix-B: adds disabled title on unavailable row and aria-label on supplier reason textarea',async()=>{
+ bridge.supplierWriter=false;await mount();
+ const supplier=getByRole(host,'row',{name:/面料采购合同/});
+ const btn=getByRole(supplier,'button',{name:'调整面料采购合同审批人'}) as HTMLButtonElement;
+ expect(btn.disabled).toBe(true);
+ expect(btn.getAttribute('title')).toBe('仅老板或持数据字典写入权限的管理员可查看和调整');
+
+ bridge.supplierWriter=true;await mount();
+ const editableRow=getByRole(host,'row',{name:/成衣采购合同/});
+ await act(async()=>getByRole(editableRow,'button',{name:'调整成衣采购合同审批人'}).click());
+ expect(getByRole(document.body,'textbox',{name:'配置理由'})).toBeTruthy();
+});

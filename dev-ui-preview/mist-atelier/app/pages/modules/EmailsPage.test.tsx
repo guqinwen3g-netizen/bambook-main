@@ -921,3 +921,73 @@ it('W68-Fix-B: MailReviewPanel enforces busyRef lock, unsaved guard, and stale g
   await act(async () => { finishExec({ result: {} }); });
   expect((document.querySelector('[aria-label="提交到业务对象"]') as HTMLSelectElement).value).toBe('order:ord-1');
 });
+
+it('W82-Fix-B: guards MailReviewPanel save/submit/resolve against double-clicks and sets disabled titles', async () => {
+  const s = realState() as any;
+  s.orders = [{ id: 'ord-1', code: 'SO-1', customerId: 'c-1', customer: 'Nordic' }];
+  s.tasks = [{ id: 'task-1', assigneeIds: ['sales'], title: '处理邮件', status: 'open' }];
+  const m1: any = {
+    ...s.email.messages[0],
+    id: 'm-w82-1', links: [{ kind: 'order', id: 'ord-1' }],
+    analysis: { id: 'an-w82', at: ctx.now, actor: '顾言', sourceHash: 'h1', category: '订单往来', summary: '摘要', fields: [{ id: 'f1', field: '数量', value: '100', source: 'body', quote: '100' }], warnings: [], truncated: false, attachmentCount: 0 },
+    extractionReview: { id: 'rv-w82', analysisId: 'an-w82', actor: '顾言', at: ctx.now, category: '订单往来', fields: [{ id: 'f1', field: '数量', value: '100', source: 'body', quote: '100', corrected: false }], note: '' },
+    extracted: [{ field: '数量', value: '100' }],
+    submissions: [],
+  };
+  let finish!: (v: unknown) => void;
+  const exec = vi.fn(() => new Promise(resolve => { finish = resolve; }));
+  const paintPanel = (message: any, locked = false) => act(() => root.render(
+    <MistRoot><ToastProvider><Nav.Provider value={{route:{view:'emails',id:message.id},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><MailReviewPanel message={message} state={s} can locked={locked} exec={exec} onOpen={vi.fn()} /></Nav.Provider></ToastProvider></MistRoot>
+  ));
+
+  // Disabled title reasons when locked or target empty
+  paintPanel(m1, true);
+  expect(button('修改复核')!.getAttribute('title')).toBe('操作暂不可用，请稍候');
+  expect(button('提交到业务对象')!.getAttribute('title')).toBe('操作暂不可用，请稍候');
+  paintPanel(m1, false);
+  expect(button('提交到业务对象')!.getAttribute('title')).toBe('请先选择已关联对象');
+
+  // Synchronous double-click lock on submit
+  type('提交到业务对象', 'order:ord-1');
+  const submitBtn = button('提交到业务对象')!;
+  await act(async () => { submitBtn.click(); submitBtn.click(); });
+  expect(exec).toHaveBeenCalledTimes(1);
+  await act(async () => { finish({ result: {} }); });
+
+  // Synchronous double-click lock on save
+  exec.mockClear();
+  await click(button('修改复核')!);
+  const saveBtn = button('保存复核')!;
+  await act(async () => { saveBtn.click(); saveBtn.click(); });
+  expect(exec).toHaveBeenCalledTimes(1);
+  await act(async () => { finish({ result: {} }); });
+
+  // Synchronous double-click lock on resolve
+  exec.mockClear();
+  paintPanel({ ...m1, submissions: [{ at: ctx.now, actor: '顾言', link: { kind: 'order', id: 'ord-1' }, taskId: 'task-1' }] }, false);
+  await click(button('记录处理结果')!);
+  type('处理说明', '已核对');
+  const resolveBtn = button('保存结果')!;
+  await act(async () => { resolveBtn.click(); resolveBtn.click(); });
+  expect(exec).toHaveBeenCalledTimes(1);
+  await act(async () => { finish({ result: {} }); });
+});
+
+it('W82-Fix-B: disables SendConfirmDialog cancel button while locked and guards confirmSend double-click', async () => {
+  store.state = realState();
+  let finishSend!: (v: any) => void;
+  store.mail.mockImplementationOnce(() => new Promise(resolve => { finishSend = resolve; }));
+  render();
+  await click(host.querySelector('[data-ai-guide="emails.compose"]')!);
+  type('主题', '双击测试');
+  type('收件人', 'buyer@example.invalid');
+  type('正文', '正文内容');
+  await click([...document.querySelectorAll('button')].filter(b => b.textContent?.trim() === '发送').at(-1)!);
+  const confirmDialog = [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].find(el => el.textContent?.includes('确认发送'))!;
+  const confirmBtn = [...confirmDialog.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === '确认发送')!;
+  const cancelBtn = [...confirmDialog.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === '取消')!;
+  await act(async () => { confirmBtn.click(); confirmBtn.click(); });
+  expect(store.mail).toHaveBeenCalledTimes(1);
+  expect(cancelBtn.disabled).toBe(true);
+  await act(async () => { finishSend({ send: { id: 'send-w82', status: 'sent', replayed: false } }); });
+});

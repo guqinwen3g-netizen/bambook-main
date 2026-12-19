@@ -477,3 +477,19 @@ it('W61-Fix-B P0-3: surfaces a warning banner in AdminAuditLog when loading oper
   expect(host.textContent).toContain('操作人名单读取失败，暂显示编号');
   expect(host.textContent).toContain('uuid-actor-1');
 });
+
+it('W82-Fix-B: uses own-property lookup for AUDIT_ACTIONS and AUDIT_TARGETS', async () => {
+  act(() => root.unmount());
+  const { AdminAuditLog } = await import('./AdminAccounts');
+  api.listAccounts.mockResolvedValue({ users: [], departments: [] });
+  api.auditLogs = vi.fn().mockResolvedValue({
+    logs: [{ id: 'log-proto', actorId: 'uuid-actor-1', action: 'toString', targetType: 'constructor', targetId: 't-1', createdAt: '2026-12-10T01:00:00Z' }],
+    total: 1,
+  });
+  root = createRoot(host);
+  await act(async () => root.render(<MistRoot><ToastProvider><AdminAuditLog /></ToastProvider></MistRoot>));
+  expect(host.textContent).toContain('toString');
+  expect(host.textContent).toContain('constructor');
+  expect(host.textContent).not.toContain('function toString');
+  expect(host.textContent).not.toContain('function Object');
+});

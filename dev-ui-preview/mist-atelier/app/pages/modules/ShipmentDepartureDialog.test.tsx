@@ -40,4 +40,8 @@ it('W80-Fix-A B2: renders domestic dispatch wording when domestic prop is true',
  expect(document.body.textContent).not.toContain('离港');
  expect(document.body.textContent).not.toContain('起飞');
  expect(getByRole(document.body,'button',{name:'登记发货'})).toBeTruthy();
+ expect(document.body.querySelector('[data-ai-guide="shipment-departure.time"]')).toBeTruthy();
+ expect(document.body.querySelector('[data-ai-guide="shipment-departure.basis"]')).toBeTruthy();
+ expect(document.body.querySelector('[data-ai-guide="shipment-departure.evidence"]')).toBeTruthy();
+ expect(document.body.querySelector('[data-ai-guide="shipment-departure.submit"]')).toBeTruthy();
 });

@@ -8,8 +8,8 @@ import { createMistState } from '../../../../../server/src/shared/mistWorkspace'
 import { usableSeals } from './CompanySeals';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-const store = vi.hoisted(() => ({ state: null as any, loading: false, run: vi.fn(), uploadFile: vi.fn(), readFile: vi.fn() }));
-vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => ({ state: store.state, loading: store.loading, workspace: { id: 'ws', ownerId: 'owner', access: { companyLibrary: true } }, run: store.run, uploadFile: store.uploadFile, readFile: store.readFile, saving: false, pending: null }) }));
+const store = vi.hoisted(() => ({ workspaceId: 'ws', state: null as any, loading: false, run: vi.fn(), uploadFile: vi.fn(), readFile: vi.fn() }));
+vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => ({ state: store.state, loading: store.loading, workspace: { id: store.workspaceId, ownerId: 'owner', access: { companyLibrary: true } }, run: store.run, uploadFile: store.uploadFile, readFile: store.readFile, saving: false, pending: null }) }));
 vi.mock('../../runtime/auth', () => ({ useOptionalMistSession: () => ({ user: { id: 'owner', displayName: '陆衡' } }) }));
 import { CompanySealsSection } from './CompanySeals';
 
@@ -21,7 +21,7 @@ beforeEach(() => {
   state.files.push({ id: 'seal-file', name: '公章.png', mimeType: 'image/png', size: 10, storageKey: 'k', createdAt: '' });
   state.seals = [seal, { ...seal, id: 'seal-2', name: '旧合同章', kind: 'contract', status: 'disabled', userIds: ['u-gu'] }];
   state.sealUses = [{ id: 'use-1', sealId: 'seal-1', sealName: '雾织贸易公章', documentKind: 'CI', documentId: 'd', documentNumber: 'CI-2026-1110', fileId: 'f', actorId: 'u-li', actor: '陈晓', at: '2026-11-05T06:00:00Z', reason: 'CI 对外签发' }];
-  store.state = state; store.loading = false; store.run.mockReset().mockResolvedValue({ result: {} }); store.readFile.mockReset().mockResolvedValue(new Blob(['x'], { type: 'image/png' }));
+  store.workspaceId = 'ws'; store.state = state; store.loading = false; store.run.mockReset().mockResolvedValue({ result: {} }); store.readFile.mockReset().mockResolvedValue(new Blob(['x'], { type: 'image/png' }));
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
 });
 afterEach(async () => { if (root) await act(async () => root!.unmount()); host.remove(); document.body.innerHTML = ''; });
@@ -141,4 +141,40 @@ it('closes the archived-file preview and removes its entry while company data is
 it('exposes admin.seals-register anchor when canManage is true',async()=>{
  await render(true);
  expect(host.querySelector('[data-ai-guide="admin.seals-register"]')).toBeTruthy();
+});
+
+it('W82-Fix-B: guards seal save/disable against synchronous double-clicks and resets dialogs on workspace switch', async () => {
+  const restore = mockImageUrls();
+  try {
+    let finishRun!: (v: unknown) => void;
+    store.run.mockImplementation(() => new Promise(resolve => { finishRun = resolve; }));
+    await render(true);
+
+    // Double-click save
+    await click(getByRole(host, 'button', { name: '编辑', exact: true }));
+    const editDialog = getByRole(document.body, 'dialog', { name: '编辑印章' });
+    const saveBtn = getByRole(editDialog, 'button', { name: '保存' });
+    await act(async () => { saveBtn.click(); saveBtn.click(); });
+    expect(store.run).toHaveBeenCalledTimes(1);
+
+    // Switching workspace closes dialog and resets state
+    store.workspaceId = 'ws-other';
+    await render(true);
+    expect(queryByRole(document.body, 'dialog')).toBeNull();
+    await act(async () => { finishRun({ result: {} }); });
+
+    // Double-click disable
+    store.run.mockClear();
+    store.run.mockImplementation(() => new Promise(resolve => { finishRun = resolve; }));
+    await click(getByRole(host, 'button', { name: '停用', exact: true }));
+    const disableDialog = getByRole(document.body, 'dialog', { name: '停用印章' });
+    const area = getByRole(disableDialog, 'textbox', { name: '停用原因' }) as HTMLTextAreaElement;
+    await act(async () => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(area, '作废测试'); area.dispatchEvent(new Event('input', { bubbles: true })); });
+    const confirmBtn = getByRole(disableDialog, 'button', { name: '停用' });
+    await act(async () => { confirmBtn.click(); confirmBtn.click(); });
+    expect(store.run).toHaveBeenCalledTimes(1);
+    await act(async () => { finishRun({ result: {} }); });
+  } finally {
+    restore();
+  }
 });

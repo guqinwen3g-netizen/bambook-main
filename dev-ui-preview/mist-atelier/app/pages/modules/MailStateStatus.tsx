@@ -12,6 +12,8 @@ export function MailStateStatus({ message, locked, retry }: { message: EmailMess
   const scope = `${session.sessionKey}:${workspace?.id}:${message.id}`;
   const current = React.useRef(scope); current.current = scope;
   const serial = React.useRef(0), abort = React.useRef<AbortController | null>(null);
+  const retryRef = React.useRef(false);
+  const [retrying, setRetrying] = React.useState(false);
   const [status, setStatus] = React.useState<{ scope: string; row?: MailStateView; available: boolean; error: string; loaded: boolean }>({ scope, available: true, error: '', loaded: false });
   const load = React.useCallback(async () => {
     if (!enabled) return;
@@ -25,9 +27,28 @@ export function MailStateStatus({ message, locked, retry }: { message: EmailMess
     }
   }, [enabled, scope, workspace?.id, message.id]);
   React.useEffect(() => {
+    retryRef.current = false;
+    setRetrying(false);
     void load(); const timer = setInterval(() => { if (document.visibilityState !== 'hidden') void load(); }, 5000);
-    return () => { serial.current++; clearInterval(timer); abort.current?.abort(); };
+    return () => { serial.current++; retryRef.current = false; clearInterval(timer); abort.current?.abort(); };
   }, [load, workspace?.revision]);
+  const handleRetry = React.useCallback(async (acceptRemote: boolean) => {
+    if (locked || retryRef.current) return;
+    const reqScope = scope;
+    retryRef.current = true;
+    setRetrying(true);
+    try {
+      await retry(acceptRemote);
+      if (current.current === reqScope) await load();
+    } catch (e) {
+      if (current.current === reqScope) setStatus(previous => ({ ...previous, scope: reqScope, error: e instanceof Error && e.message ? e.message : '无法核对原邮箱同步状态', loaded: true }));
+    } finally {
+      if (current.current === reqScope) {
+        retryRef.current = false;
+        setRetrying(false);
+      }
+    }
+  }, [locked, scope, retry, load]);
   if (!enabled) return null;
   const view = status.scope === scope ? status : undefined, row = view?.row;
   const label = view?.error ? '状态待核对' : !view?.loaded ? '正在核对原邮箱' : row ? !view.available ? '等待同步服务' : ({ pending: '待同步原邮箱', running: '同步原邮箱中', failed: '原邮箱同步失败', unknown: '移动结果待核对', blocked: '同步已暂停' } as const)[row.state]
@@ -35,8 +56,8 @@ export function MailStateStatus({ message, locked, retry }: { message: EmailMess
   const warning = !!view?.error || !!row?.error || !!message.remoteMissing;
   return <div className="mist-col" data-gap="sm">
     <div className="mist-row" data-wrap><Pill tone={warning ? 'warn' : 'neutral'}>{uiText(label)}</Pill>
-      {row?.canRetry && <><Button size="sm" disabled={locked} onClick={() => void retry(false).then(load)}>{uiText('重试同步')}</Button><Button size="sm" variant="quiet" disabled={locked} onClick={() => void retry(true).then(load)}>{uiText('以原邮箱为准')}</Button></>}
-      {view?.error && <Button size="sm" disabled={locked} onClick={() => void load()}>{uiText('核对状态')}</Button>}
+      {row?.canRetry && <><Button size="sm" disabled={locked || retrying} onClick={() => void handleRetry(false)}>{uiText('重试同步')}</Button><Button size="sm" variant="quiet" disabled={locked || retrying} onClick={() => void handleRetry(true)}>{uiText('以原邮箱为准')}</Button></>}
+      {view?.error && <Button size="sm" disabled={locked || retrying} onClick={() => void load()}>{uiText('核对状态')}</Button>}
     </div>
     {(view?.error || row?.error || message.remoteMissing) && <span className="mist-note" data-tone="warn">{uiText(view?.error || row?.error || '已保留本地副本，请核对原邮箱')}</span>}
   </div>;
