@@ -1,7 +1,7 @@
 {
   "id": "tutorial-dev-create-sample",
   "track": "02 客户、开发与核价报价",
-  "order": 3,
+  "order": 4,
   "title": "【业务员】建立开发案、发厂打样与登记返样",
   "role": "业务员",
   "handoff": "专业 QC（样品评审）→ 业务员（记录需求方确认）",
@@ -163,8 +163,8 @@
     }
   ],
   "nextLesson": {
-    "id": "tutorial-dev-confirm",
-    "title": "【业务员】记录需求方认可"
+    "id": "tutorial-qc-dev-sample-review",
+    "title": "【QC】认领开发返样任务并提交评审报告（回传业务）"
   },
   "verification": {
     "playback": {

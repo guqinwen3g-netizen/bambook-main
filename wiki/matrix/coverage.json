@@ -78,8 +78,10 @@
         "payable.request.decide",
         "fulfillment.stock.count.decide"
       ],
-      "impl": "source",
-      "lessons": [],
+      "impl": "walked",
+      "lessons": [
+        "tutorial-manager-inline-handwritten-approve"
+      ],
       "pages": [
         "20-我的工作审批与日程.md",
         "47-库存批次调拨盘点与预留.md",
@@ -208,7 +210,9 @@
         "email.followUp"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-email-workspace-ai-extract"
+      ],
       "note": "2026-11-05 本机独立数据副本界面走查（示例邮箱，非真实收发）：打开来信 → 星标 → 关联订单 SO-G-2026-018 → 生成跟进（写入负责人待办与日历）→ 回复并保存草稿（收件人、Re: 主题、引用原文自动带出）。发现示例签名仍为旧名“竹衍服饰”，已改为雾织贸易。"
     },
     {
@@ -509,7 +513,9 @@
         "development.qc.decide"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-qc-dev-sample-review"
+      ],
       "note": "2026-11-05 本机走查：QC 判不通过 / 通过 / 放弃本版；2026-11-09 复走判不通过，已有结论后不再显示确认表单"
     },
     {
@@ -1815,7 +1821,9 @@
         "fulfillment.qc.confirm"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-qc-bulk-final-inspection"
+      ],
       "note": "撤销原误挂的巡检课（已拆归 qc-patrol）；大货 QC 认领、AQL/四分制报告与业务确认完整实景课待后续批次录制"
     },
     {
@@ -1918,7 +1926,9 @@
         "fulfillment.materials.confirm"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-fabric-subcontract-greige-dye"
+      ],
       "pages": [
         "45-内部面料发料与点收.md"
       ],
@@ -1969,7 +1979,9 @@
         "fulfillment.inventory.quarantine.dispose"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-fabric-subcontract-greige-dye"
+      ],
       "pages": [
         "65-退料处置与财务核对.md"
       ],
@@ -2021,7 +2033,9 @@
         "fulfillment.inventory.shipment.correct"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-inventory-stock-transfer-count"
+      ],
       "note": "2026-11-05 本机独立数据副本界面走查：纽扣 6600 粒部分移位 2400 粒到 A-02，总数不变、批次显示两处库位；离港自动出库关联「更正」为暂未确认（保留待核对、记录原因与依据），再「关联出运」回到 SHP-2026-00004。教学课未录。"
     },
     {
@@ -2043,7 +2057,9 @@
         "fulfillment.shipments.pack"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-logistics-shipment-accept-pack"
+      ],
       "note": "2026-11-04 后勤岗走查 SHP-2026-00002：面料 60 卷按码单装箱，毛净重与体积汇总进 CI / PL / 报关"
     },
     {
@@ -2068,7 +2084,8 @@
       ],
       "impl": "walked",
       "lessons": [
-        "tutorial-shipment-docs-issue"
+        "tutorial-shipment-docs-issue",
+        "tutorial-sales-shipment-docs-send"
       ],
       "note": "现有课程 tutorial-shipment-docs-issue 覆盖出运详情、逐箱明细与原地单证预览核对；完整盖章签发 CI/PL 并交回业务发客闭环待后续批次补录"
     },
@@ -2278,7 +2295,9 @@
         "finance.receivable.reject"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-finance-ci-confirm-reconcile"
+      ],
       "note": "2026-11-04 财务岗走查：CI 签发后「我的工作」出现待确认，确认后计入应收与账龄"
     },
     {
@@ -2380,7 +2399,9 @@
         "finance.fx.reverse"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-finance-fx-period-close"
+      ],
       "note": "2026-11-04 本机走查：锁汇交割与结汇，凭证跨月核对"
     },
     {
@@ -2406,7 +2427,9 @@
         "rebate.rate.save"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-finance-export-rebate-claim"
+      ],
       "pages": [
         "72-财务核销结账与报表.md"
       ],
@@ -2548,7 +2571,9 @@
         "platform.claim.recovery.open"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-risk-claim-coordination"
+      ],
       "note": "2026-11-04 本机走查：登记→判定折让→追偿协商与撤回（#651 修复来源发票随订单筛选、补撤回追偿）"
     },
     {

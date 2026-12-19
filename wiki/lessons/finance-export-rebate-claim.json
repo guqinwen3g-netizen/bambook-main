@@ -1,7 +1,7 @@
 {
   "id": "tutorial-finance-export-rebate-claim",
   "track": "07 客户收汇与出口退税",
-  "order": 20,
+  "order": 4,
   "title": "【财务】出口退税申报：关联放行报关单与进项专票",
   "role": "财务",
   "handoff": "总经理 / 管理员（税务核准手写签字）→ 财务（退税到账勾稽）",

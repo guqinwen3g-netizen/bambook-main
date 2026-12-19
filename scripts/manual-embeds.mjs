@@ -60,6 +60,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-crm-customer-create',
       'tutorial-quote-create-submit',
       'tutorial-shipment-handover-submit',
+      'tutorial-email-workspace-ai-extract',
       'tutorial-product-archive-create',
       'tutorial-dev-create-sample',
       'tutorial-dev-confirm',
@@ -75,6 +76,8 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-purchase-submit',
       'tutorial-purchase-send',
       'tutorial-procurement-receive',
+      'tutorial-fabric-subcontract-greige-dye',
+      'tutorial-inventory-stock-transfer-count',
       'tutorial-production-sizes',
       'tutorial-pps-send',
       'tutorial-pps-confirm',
@@ -82,11 +85,13 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-production-progress',
       'tutorial-production-complete',
       'tutorial-shipping-plan-create',
+      'tutorial-sales-shipment-docs-send',
       'tutorial-prepay-request',
       'tutorial-settlement',
       'tutorial-balance-request',
       'tutorial-no-resupply',
       'tutorial-short-close',
+      'tutorial-risk-claim-coordination',
       'tutorial-xiaozhu-ui-copilot',
     ],
   },
@@ -115,6 +120,7 @@ export const ROLE_VISUAL_CONFIG = {
     },
     showcaseLimit: 4,
     lessons: [
+      'tutorial-manager-inline-handwritten-approve',
       'tutorial-quote-approve',
       'tutorial-order-approve',
       'tutorial-purchase-approve',
@@ -143,10 +149,12 @@ export const ROLE_VISUAL_CONFIG = {
         { roleKey: 'finance', role: '财务与会计', note: '提供客观不良与退料复检结论作为结算扣款依据' },
       ],
     },
-    showcaseLimit: 2,
+    showcaseLimit: 4,
     lessons: [
-      'tutorial-qc-patrol-workbench',
+      'tutorial-qc-dev-sample-review',
       'tutorial-pps-report',
+      'tutorial-qc-patrol-workbench',
+      'tutorial-qc-bulk-final-inspection',
     ],
   },
   logistics: {
@@ -203,6 +211,8 @@ export const ROLE_VISUAL_CONFIG = {
     showcaseLimit: 4,
     lessons: [
       'tutorial-finance-ci-confirm-reconcile',
+      'tutorial-finance-export-rebate-claim',
+      'tutorial-finance-fx-period-close',
       'tutorial-finance-receipt-voucher',
       'tutorial-deposit-link',
       'tutorial-payee-account',
@@ -242,6 +252,7 @@ export const ROLE_VISUAL_CONFIG = {
     lessons: [
       'tutorial-company-profile-seals',
       'tutorial-admin-org-accounts-auth',
+      'tutorial-manager-inline-handwritten-approve',
       'tutorial-xiaozhu-ui-copilot',
       'tutorial-quote-approve',
       'tutorial-order-approve',
@@ -258,23 +269,7 @@ export const ROLE_VISUAL_CONFIG = {
 export const CHAPTER_SHOWCASE_META = {
   '45-内部面料发料与点收': {
     kicker: '配套相关衔接演示',
-    title: '配套相关衔接演示 · 文字 + 画面（发料与点收专属实操课待后续批次补录）',
-  },
-  '46-面料分段委外-坯布送染厂': {
-    kicker: '配套相关衔接演示',
-    title: '配套相关衔接演示 · 文字 + 画面（分段委外专属实操课待后续批次补录）',
-  },
-  '47-库存批次调拨盘点与预留': {
-    kicker: '配套相关衔接演示',
-    title: '配套相关衔接演示 · 文字 + 画面（库存调拨盘点专属实操课待后续批次补录）',
-  },
-  '49-邮件与业务往来': {
-    kicker: '配套相关衔接演示',
-    title: '配套相关衔接演示 · 文字 + 画面（智能邮箱收发专属实操课待后续批次补录）',
-  },
-  '75-风险合规与售后索赔': {
-    kicker: '配套相关衔接演示',
-    title: '配套相关衔接演示 · 文字 + 画面（风险预警与售后索赔专属实操课待后续批次补录）',
+    title: '配套相关衔接演示 · 文字 + 画面（内部面料跨组发料专属实操课待后续批次补录）',
   },
 };
 
@@ -303,6 +298,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-payment-approve',
   ],
   '20-我的工作审批与日程': [
+    'tutorial-manager-inline-handwritten-approve',
     'tutorial-quote-approve',
     'tutorial-order-approve',
     'tutorial-purchase-approve',
@@ -321,41 +317,45 @@ export const CHAPTER_LESSONS = {
   ],
   '41-开发返样与QC评审': [
     'tutorial-dev-create-sample',
+    'tutorial-qc-dev-sample-review',
     'tutorial-dev-confirm',
     'tutorial-pps-report',
-    'tutorial-pps-confirm',
   ],
   '42-QC抽样来料检验与巡检': [
+    'tutorial-qc-bulk-final-inspection',
     'tutorial-qc-patrol-workbench',
+    'tutorial-qc-dev-sample-review',
     'tutorial-pps-report',
   ],
   '45-内部面料发料与点收': [
+    'tutorial-fabric-subcontract-greige-dye',
     'tutorial-order-lines',
     'tutorial-purchase-draft',
     'tutorial-production-release',
   ],
   '46-面料分段委外-坯布送染厂': [
+    'tutorial-fabric-subcontract-greige-dye',
+    'tutorial-procurement-receive',
     'tutorial-order-lines',
-    'tutorial-purchase-draft',
-    'tutorial-purchase-submit',
     'tutorial-purchase-send',
   ],
   '47-库存批次调拨盘点与预留': [
+    'tutorial-inventory-stock-transfer-count',
     'tutorial-procurement-receive',
-    'tutorial-order-lines',
-    'tutorial-production-complete',
+    'tutorial-fabric-subcontract-greige-dye',
     'tutorial-short-close',
   ],
   '48-单据生成与发送': [
     'tutorial-shipment-docs-issue',
+    'tutorial-sales-shipment-docs-send',
     'tutorial-quote-send',
     'tutorial-purchase-send',
-    'tutorial-order-contract',
   ],
   '49-邮件与业务往来': [
+    'tutorial-email-workspace-ai-extract',
     'tutorial-quote-send',
     'tutorial-purchase-send',
-    'tutorial-quote-accept',
+    'tutorial-sales-shipment-docs-send',
   ],
   '50-报价版本与订单变更': [
     'tutorial-quote-create-submit',
@@ -378,7 +378,7 @@ export const CHAPTER_LESSONS = {
   '60-装箱出运报关与信用证': [
     'tutorial-shipment-handover-submit',
     'tutorial-logistics-shipment-accept-pack',
-    'tutorial-shipment-docs-issue',
+    'tutorial-sales-shipment-docs-send',
     'tutorial-logistics-customs-depart',
   ],
   '65-退料处置与财务核对': [
@@ -401,16 +401,15 @@ export const CHAPTER_LESSONS = {
   ],
   '72-财务核销结账与报表': [
     'tutorial-finance-ci-confirm-reconcile',
+    'tutorial-finance-export-rebate-claim',
+    'tutorial-finance-fx-period-close',
     'tutorial-finance-receipt-voucher',
-    'tutorial-deposit-link',
-    'tutorial-balance-pay',
-    'tutorial-prepay-refund',
   ],
   '75-风险合规与售后索赔': [
+    'tutorial-risk-claim-coordination',
+    'tutorial-manager-inline-handwritten-approve',
     'tutorial-no-resupply',
     'tutorial-short-close',
-    'tutorial-prepay-refund',
-    'tutorial-order-approve',
   ],
 };
 
@@ -420,16 +419,16 @@ export const CHAPTER_LESSONS = {
  */
 export const SOP_LESSONS = {
   'signatures-and-seals': [
+    'tutorial-manager-inline-handwritten-approve',
     'tutorial-company-profile-seals',
-    'tutorial-quote-approve',
     'tutorial-order-approve',
-    'tutorial-purchase-approve',
     'tutorial-payment-approve',
   ],
   'mail-receiving': [
+    'tutorial-email-workspace-ai-extract',
     'tutorial-quote-send',
     'tutorial-purchase-send',
-    'tutorial-quote-accept',
+    'tutorial-sales-shipment-docs-send',
   ],
   'platform-ai': [
     'tutorial-xiaozhu-ui-copilot',

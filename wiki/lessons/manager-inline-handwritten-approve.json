@@ -1,7 +1,7 @@
 {
   "id": "tutorial-manager-inline-handwritten-approve",
   "track": "03 接单、变更与主单审批",
-  "order": 20,
+  "order": 7,
   "title": "【主管】审批中心与单据顶部原地手写签字审批（含退回说明）",
   "role": "部门主管",
   "handoff": "业务员（审批通过推进履约，退回则按意见修改重提）",
@@ -115,7 +115,7 @@
     }
   ],
   "nextLesson": {
-    "id": "tutorial-purchase-draft",
-    "title": "【业务员】准备成品采购草稿"
+    "id": "tutorial-order-approve",
+    "title": "【主管】审批订单"
   }
 }

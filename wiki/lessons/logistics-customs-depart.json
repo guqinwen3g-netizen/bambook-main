@@ -1,7 +1,7 @@
 {
   "id": "tutorial-logistics-customs-depart",
   "track": "06 出运计划、单证与报关离港",
-  "order": 5,
+  "order": 6,
   "title": "【后勤】报关申报、海关放行与登记实际离港",
   "role": "后勤单证",
   "handoff": "财务（出口退税申报与收汇核销）",

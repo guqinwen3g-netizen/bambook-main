@@ -1,7 +1,7 @@
 {
   "id": "tutorial-quote-accept",
   "track": "02 客户、开发与核价报价",
-  "order": 9,
+  "order": 11,
   "title": "【业务员】登记客户接受报价",
   "role": "业务员",
   "handoff": "业务员（需求方认可、转订单）",

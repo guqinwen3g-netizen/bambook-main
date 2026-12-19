@@ -36,6 +36,7 @@
 
 ### 引导课程（手把手演练）
 
+- 原地手写签字审批（推荐先看）：[【主管】审批中心与单据顶部原地手写签字审批（含退回说明）](#tutorial-manager-inline-handwritten-approve)
 - 核心四类主管审批：[【主管】审批报价](#tutorial-quote-approve) → [【主管】审批订单](#tutorial-order-approve) → [【主管】审批采购](#tutorial-purchase-approve) → [【主管】审批付款申请](#tutorial-payment-approve)
 - 上游发起对照（了解下属提单前核对项）：[【业务员】提交订单主单审批（交主管）](#tutorial-order-submit) · [【业务员】提交采购合同审批（交主管）](#tutorial-purchase-submit) · [【业务员】申请预付款（交主管审批）](#tutorial-prepay-request) · [【业务员】申请票据余款（交主管审批）](#tutorial-balance-request)
 - AI 协同加速：[【全员】用小竹界面协同与完整版任务加速办公](#tutorial-xiaozhu-ui-copilot)

@@ -58,8 +58,8 @@
     }
   ],
   "nextLesson": {
-    "id": "tutorial-order-approve",
-    "title": "【主管】审批订单"
+    "id": "tutorial-manager-inline-handwritten-approve",
+    "title": "【主管】审批中心与单据顶部原地手写签字审批（含退回说明）"
   },
   "verification": {
     "playback": {

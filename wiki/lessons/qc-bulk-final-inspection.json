@@ -1,7 +1,7 @@
 {
   "id": "tutorial-qc-bulk-final-inspection",
   "track": "05 产前样、开产与 QC 检验",
-  "order": 20,
+  "order": 9,
   "title": "【QC】大货完工尾检认领与提交 AQL / 四分制报告",
   "role": "QC",
   "handoff": "业务员（确认检验结论后安排按票出运交接）",

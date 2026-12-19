@@ -108,5 +108,9 @@
       "softwareCommit": "2e8f4bed1cf54b2931a9d05248903245dbbaa734",
       "contentSha256": "c8cf75755ee52479bd5b9cac7140a52722df15531ea4edb252d67e716f8e7021"
     }
+  },
+  "nextLesson": {
+    "id": "tutorial-qc-bulk-final-inspection",
+    "title": "【QC】大货完工尾检认领与提交 AQL / 四分制报告"
   }
 }

@@ -1,7 +1,7 @@
 {
   "id": "tutorial-qc-dev-sample-review",
   "track": "02 客户、开发与核价报价",
-  "order": 20,
+  "order": 5,
   "title": "【QC】认领开发返样任务并提交评审报告（回传业务）",
   "role": "QC",
   "handoff": "业务员（记录需求方认可并推进报价或转档）",
@@ -120,6 +120,6 @@
   ],
   "nextLesson": {
     "id": "tutorial-dev-confirm",
-    "title": "【业务员】记录需求方认可开发样"
+    "title": "【业务员】记录需求方认可"
   }
 }

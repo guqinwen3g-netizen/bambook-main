@@ -35,10 +35,10 @@
 
 ### 引导课程（手把手演练）
 
-- 客户收汇与应收核销：[【财务】登记客户银行到账与收款核销准备](#tutorial-finance-receipt-voucher) → [【财务】登记定金到账并归属订单](#tutorial-deposit-link) → [【财务】确认 CI 应收发票并核销客户到账](#tutorial-finance-ci-confirm-reconcile)
+- 客户收汇、应收核销与退税：[【财务】登记客户银行到账与收款核销准备](#tutorial-finance-receipt-voucher) → [【财务】登记定金到账并归属订单](#tutorial-deposit-link) → [【财务】确认 CI 应收发票并核销客户到账](#tutorial-finance-ci-confirm-reconcile) → [【财务】出口退税申报：关联放行报关单与进项专票](#tutorial-finance-export-rebate-claim)
 - 预付建档与打款：[【财务】登记供应商收款账户](#tutorial-payee-account) → [【财务】登记预付款计划](#tutorial-payment-plan) → [【财务】登记预付款实付](#tutorial-prepay-pay)
 - 结算复核、登票与付余款：[【财务】复核确认一笔结算](#tutorial-settlement-confirm) → [【财务】按结算登记供应商票据](#tutorial-bill-register) → [【财务】登记余款实付](#tutorial-balance-pay)
-- 剩余预付收尾：[【财务】登记剩余预付退款](#tutorial-prepay-refund)
+- 结汇、退款与月末结账：[【财务】登记剩余预付退款](#tutorial-prepay-refund) → [【财务】月末汇率维护、银行结汇与顺序执行月末结账](#tutorial-finance-fx-period-close)
 - AI 协同加速：[【全员】用小竹界面协同与完整版任务加速办公](#tutorial-xiaozhu-ui-copilot)
 
 ### 业务参考与专项 SOP

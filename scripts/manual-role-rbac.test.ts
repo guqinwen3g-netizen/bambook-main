@@ -57,7 +57,7 @@ interface LessonPermissionSpec {
 }
 
 /**
- * 全部 53 节真实界面互动课的权限真源声明。
+ * 全部 63 节真实界面互动课的权限真源声明。
  * 新增课程必须补齐此表，否则门禁直接失败。
  */
 const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
@@ -80,6 +80,10 @@ const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
     requiredScopes: ['relations:write'],
     command: { type: 'market.customer.create', payload: {} },
   },
+  'tutorial-email-workspace-ai-extract': {
+    requiredScopes: ['emails:read', 'emails:write'],
+    command: { type: 'email.draft.save', payload: {} },
+  },
   'tutorial-product-archive-create': {
     requiredScopes: ['products:write'],
     command: { type: 'market.product.save', payload: {} },
@@ -87,6 +91,10 @@ const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
   'tutorial-dev-create-sample': {
     requiredScopes: ['products:write'],
     command: { type: 'development.recordSample', payload: {} },
+  },
+  'tutorial-qc-dev-sample-review': {
+    requiredScopes: ['qc:inspect', 'qc:garment_chain:write'],
+    command: { type: 'fulfillment.qc.report', payload: { domain: 'garment' } },
   },
   'tutorial-fabric-costing-calc': {
     requiredScopes: ['pricing:write'],
@@ -142,6 +150,10 @@ const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
     requiredScopes: ['orders:approve:change_delivery'],
     basis: 'B1 订单主单/变更审批资格标签：销售主管与管理员/总经理持有，一线业务/QC/后勤/财务均不持有',
   },
+  'tutorial-manager-inline-handwritten-approve': {
+    requiredScopes: ['orders:approve:change_delivery'],
+    basis: '单据顶部原地手写签字审批（订单主单/采购/付款审批资格归主管与总经理/管理员，一线业务/QC/后勤/财务均不持有）',
+  },
 
   // 04 采购、委外与库存发料
   'tutorial-purchase-draft': {
@@ -163,6 +175,14 @@ const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
   'tutorial-procurement-receive': {
     requiredScopes: ['procurement:write'],
     command: { type: 'fulfillment.procurement.receive', payload: {} },
+  },
+  'tutorial-fabric-subcontract-greige-dye': {
+    requiredScopes: ['procurement:write'],
+    command: { type: 'fulfillment.procurement.receive', payload: {} },
+  },
+  'tutorial-inventory-stock-transfer-count': {
+    requiredScopes: ['inventory:write'],
+    command: { type: 'fulfillment.inventory.move', payload: {} },
   },
 
   // 05 产前样、开产与 QC 检验
@@ -198,6 +218,10 @@ const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
     requiredScopes: ['orders:write'],
     command: { type: 'fulfillment.production.acceptCompletion', payload: {} },
   },
+  'tutorial-qc-bulk-final-inspection': {
+    requiredScopes: ['qc:inspect', 'qc:garment_chain:write'],
+    command: { type: 'fulfillment.qc.report', payload: { domain: 'garment' } },
+  },
 
   // 06 出运计划、单证与报关离港
   'tutorial-shipping-plan-create': {
@@ -217,6 +241,10 @@ const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
     requiredScopes: ['shipments:write', 'customs:write', 'customs:clear', 'logistics:handle'],
     command: { type: 'fulfillment.documents.issue', payload: {} },
   },
+  'tutorial-sales-shipment-docs-send': {
+    requiredScopes: ['orders:write'],
+    command: { type: 'fulfillment.shipments.sent', payload: {} },
+  },
   'tutorial-logistics-customs-depart': {
     requiredScopes: ['logistics:handle', 'shipments:write', 'customs:clear'],
     command: { type: 'fulfillment.shipments.depart', payload: {} },
@@ -234,6 +262,10 @@ const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
   'tutorial-finance-ci-confirm-reconcile': {
     requiredScopes: ['invoices:write', 'invoices:reconcile'],
     command: { type: 'finance.receivable.confirm', payload: {} },
+  },
+  'tutorial-finance-export-rebate-claim': {
+    requiredScopes: ['tax:write'],
+    command: { type: 'rebate.claim.file', payload: {} },
   },
 
   // 08 采购结算、票据与付款结账
@@ -289,6 +321,14 @@ const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
     requiredScopes: ['vouchers:write', 'invoices:reconcile'],
     command: { type: 'payable.prepayment.refund', payload: {} },
   },
+  'tutorial-finance-fx-period-close': {
+    requiredScopes: ['vouchers:write'],
+    command: { type: 'finance.period.close', payload: {} },
+  },
+  'tutorial-risk-claim-coordination': {
+    requiredScopes: ['aftersales:write'],
+    command: { type: 'platform.claim.create', payload: {} },
+  },
 };
 
 function readMarkdownFiles(relativeDir: string): Array<{ relPath: string; content: string }> {
@@ -324,12 +364,12 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     }
   });
 
-  it('全部 53 节课均有权限声明、与后端 mistCommandPermission 对齐，且各岗位手册零超权课程', () => {
+  it('全部 63 节课均有权限声明、与后端 mistCommandPermission 对齐，且各岗位手册零超权课程', () => {
     const catalog = readLessonCatalog({ git: false });
     expect(catalog.issues).toEqual([]);
-    expect(catalog.lessons).toHaveLength(53);
+    expect(catalog.lessons).toHaveLength(63);
 
-    // 1. 全量覆盖全部 53 课，并双向核对声明的后端命令权限
+    // 1. 全量覆盖全部 63 课，并双向核对声明的后端命令权限
     const catalogIds = new Set(catalog.lessons.map(row => row.id));
     expect(new Set(Object.keys(LESSON_PERMISSION_SPECS))).toEqual(catalogIds);
 
@@ -444,10 +484,10 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     }
   });
 
-  it('全部 53 份 wiki/lessons/*.json 显式声明合法 8 轨道且同轨无重复 order 碰撞', () => {
+  it('全部 63 份 wiki/lessons/*.json 显式声明合法 8 轨道且同轨无重复 order 碰撞', () => {
     const lessonDir = path.join(WIKI, 'lessons');
     const files = fs.readdirSync(lessonDir).filter(f => f.endsWith('.json')).sort();
-    expect(files).toHaveLength(53);
+    expect(files).toHaveLength(63);
     expect(MANUAL_TRACKS).toHaveLength(8);
 
     const validTracks = new Set<string>(MANUAL_TRACKS);

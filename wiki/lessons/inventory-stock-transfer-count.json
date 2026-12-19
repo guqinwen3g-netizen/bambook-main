@@ -1,7 +1,7 @@
 {
   "id": "tutorial-inventory-stock-transfer-count",
   "track": "04 采购、委外与库存发料",
-  "order": 21,
+  "order": 7,
   "title": "【业务员】库存批次查看、跨仓调拨移库与盘点登记",
   "role": "业务员",
   "handoff": "主管（盘点有差异时手写审批差异调整）",

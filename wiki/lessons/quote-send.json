@@ -1,7 +1,7 @@
 {
   "id": "tutorial-quote-send",
   "track": "02 客户、开发与核价报价",
-  "order": 8,
+  "order": 10,
   "title": "【业务员】生成并发送正式报价单",
   "role": "业务员",
   "handoff": "客户",

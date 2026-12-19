@@ -1,7 +1,7 @@
 {
   "id": "tutorial-email-workspace-ai-extract",
   "track": "02 客户、开发与核价报价",
-  "order": 21,
+  "order": 2,
   "title": "【业务员】智能邮箱查看客户来信、AI 整理复核与关联业务",
   "role": "业务员",
   "handoff": "业务主线（邮件原文作为报价、订单或变更确认依据）",
@@ -117,7 +117,7 @@
     }
   ],
   "nextLesson": {
-    "id": "tutorial-order-contract",
-    "title": "【业务员】补齐订单合同与审批资料"
+    "id": "tutorial-product-archive-create",
+    "title": "【业务员】新建产品数字档案与规格维护"
   }
 }
