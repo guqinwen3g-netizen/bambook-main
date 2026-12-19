@@ -741,10 +741,12 @@ it('W104: resets page 3 -> 1/2 instead of clamp-overriding to 2/2 when filtering
   // 不改筛选：翻到 2 / 2 后数据从 22 缩至 20（clamp 到 1），再涨回 21 仍留 1 / 2
   await click(getByRole(table(), 'button', { name: '下一页' }));
   expect(table().textContent).toContain('2 / 2');
-  store.state!.fulfillment.stock = [...grp.slice(0, 20), ...oth];
+  const sShrink = store.state!;
+  store.state = { ...sShrink, fulfillment: { ...sShrink.fulfillment, stock: [...grp.slice(0, 20), ...oth] } };
   render();
   expect(queryByRole(table(), 'button', { name: '下一页' })).toBeNull();
-  store.state!.fulfillment.stock = [...grp.slice(0, 21), ...oth];
+  const sGrow = store.state!;
+  store.state = { ...sGrow, fulfillment: { ...sGrow.fulfillment, stock: [...grp.slice(0, 21), ...oth] } };
   render();
   expect(getAllByRole(table(), 'row').slice(1)).toHaveLength(20);
   expect(table().textContent).toContain('1 / 2');
