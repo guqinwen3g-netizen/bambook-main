@@ -291,3 +291,92 @@ it('W87: chooseSource clears stale fabricCostSnapshotId when switching from an e
  field('来源订单 / 报价','o:order-2');
  expect(host.textContent).not.toContain('已关联面料核价 FC-001');
 });
+
+it('W107: paginates pricing snapshots and order cost evidence independently at 20/page with filter reset and immutable clamp', async () => {
+ const baseSnap = snapshot();
+ const makeSnaps = (count: number, prefix: string) =>
+  Array.from({ length: count }, (_, i) => {
+   const n = String(i + 1).padStart(2, '0');
+   return { ...baseSnap, id: `pg-snap-${prefix}-${n}`, basis: `依据-${prefix}-${n}` };
+  });
+ const makeOrders = (count: number, prefix: string) =>
+  Array.from({ length: count }, (_, i) => {
+   const n = String(i + 1).padStart(2, '0');
+   return { id: `pg-ord-${prefix}-${n}`, code: `ORD-${prefix}-${n}`, customerId: 'customer', customer: '客户', amount: 300, currency: 'USD' } as any;
+  });
+ const setData = (pricing: any[], orders: any[]) => {
+  const prev = store.value.state;
+  store.value = { ...store.value, state: { ...prev, orders, platform: { ...prev.platform, pricing } } };
+ };
+
+ // 1) Snapshots tab
+ setData([...makeSnaps(22, 'KEEP'), ...makeSnaps(20, 'DROP')], makeOrders(1, 'BASE'));
+ route = { view: 'pricing', section: 'snapshots' };
+ render();
+ const snapTable = () => getByRole(host, 'table', { name: '定价参数快照' });
+ const rowsOf = (el: HTMLElement) => [...el.querySelectorAll('.mist-tr')];
+ expect(rowsOf(snapTable())).toHaveLength(20);
+ expect(host.textContent).toContain('1 / 3');
+
+ await click('下一页');
+ await click('下一页');
+ expect(host.textContent).toContain('3 / 3');
+ expect(rowsOf(snapTable())).toHaveLength(2);
+
+ const snapSearch = host.querySelector('input[placeholder*="搜索订单、客户、依据或记录编号"]') as HTMLInputElement;
+ act(() => {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(snapSearch, '依据-KEEP-');
+  snapSearch.dispatchEvent(new Event('input', { bubbles: true }));
+ });
+ expect(host.textContent).toContain('1 / 2');
+ expect(rowsOf(snapTable())).toHaveLength(20);
+ await click('导出记录');
+ expect(store.csv.mock.calls.at(-1)![2]).toHaveLength(22);
+
+ await click('下一页');
+ expect(host.textContent).toContain('2 / 2');
+ expect(rowsOf(snapTable())).toHaveLength(2);
+
+ setData([...makeSnaps(20, 'KEEP'), ...makeSnaps(20, 'DROP')], store.value.state.orders);
+ render();
+ expect(host.querySelector('.mist-tfoot-pg')).toBeNull();
+ expect(rowsOf(snapTable())).toHaveLength(20);
+
+ setData([...makeSnaps(21, 'KEEP'), ...makeSnaps(20, 'DROP')], store.value.state.orders);
+ render();
+ expect(host.textContent).toContain('1 / 2');
+ expect(rowsOf(snapTable())).toHaveLength(20);
+
+ // 2) Orders cost evidence tab
+ setData(store.value.state.platform.pricing, [...makeOrders(22, 'KEEP'), ...makeOrders(20, 'DROP')]);
+ route = { view: 'pricing', section: 'orders' };
+ render();
+ const evTable = () => getByRole(host, 'table', { name: '订单成本来源' });
+ expect(rowsOf(evTable())).toHaveLength(20);
+ expect(host.textContent).toContain('1 / 3');
+
+ await click('下一页');
+ await click('下一页');
+ expect(host.textContent).toContain('3 / 3');
+ expect(rowsOf(evTable())).toHaveLength(2);
+
+ const ordSearch = host.querySelector('input[placeholder*="搜索订单或客户"]') as HTMLInputElement;
+ act(() => {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(ordSearch, 'ORD-KEEP-');
+  ordSearch.dispatchEvent(new Event('input', { bubbles: true }));
+ });
+ expect(host.textContent).toContain('1 / 2');
+ expect(rowsOf(evTable())).toHaveLength(20);
+
+ await click('下一页');
+ expect(host.textContent).toContain('2 / 2');
+ setData(store.value.state.platform.pricing, [...makeOrders(20, 'KEEP'), ...makeOrders(20, 'DROP')]);
+ render();
+ expect(host.querySelector('.mist-tfoot-pg')).toBeNull();
+ expect(rowsOf(evTable())).toHaveLength(20);
+
+ setData(store.value.state.platform.pricing, [...makeOrders(21, 'KEEP'), ...makeOrders(20, 'DROP')]);
+ render();
+ expect(host.textContent).toContain('1 / 2');
+ expect(rowsOf(evTable())).toHaveLength(20);
+});

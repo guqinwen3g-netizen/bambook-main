@@ -387,3 +387,68 @@ it('W81: adds status aria-label, resets filters on workspace switch, gates missi
   expect(devBtn.disabled).toBe(true);
   expect(devBtn.title).toContain('来源开发案不可见');
 });
+
+it('W107: paginates receivable invoices at 20/page, resets on filter, clamps on immutable shrink, and keeps full-list KPI/export', async () => {
+  const makeInvoices = (count: number, prefix: string) =>
+    Array.from({ length: count }, (_, idx) => {
+      const n = String(idx + 1).padStart(2, '0');
+      return {
+        id: `pg-inv-${prefix}-${n}`,
+        code: `CI-${prefix}-${n}`,
+        orderId: 'o',
+        order: 'ORDER',
+        customer: '客户',
+        due: `2099-01-${String((idx % 28) + 1).padStart(2, '0')}`,
+        amount: 100,
+        open: 100,
+        currency: 'USD',
+        financeStatus: 'confirmed' as const,
+      };
+    });
+  const setInvoices = (invoices: any[]) => {
+    store.value = { ...store.value, state: { ...store.value.state, invoices, platform: { ...store.value.state.platform, invoiceDrafts: [] } } };
+  };
+  const inv42 = [...makeInvoices(22, 'KEEP'), ...makeInvoices(20, 'DROP')];
+  setInvoices(inv42);
+  render();
+  const table = () => getByRole(host, 'table', { name: '应收票据台账' });
+  const dataRows = () => [...table().querySelectorAll('.mist-tr')];
+  expect(dataRows()).toHaveLength(20);
+  expect(host.textContent).toContain('1 / 3');
+  expect(table().textContent).toContain('42 / 42 笔');
+  expect(getByText(host, '未结票据').parentElement?.parentElement?.textContent).toContain('42');
+
+  await act(async () => getByRole(host, 'button', { name: '下一页' }).click());
+  expect(host.textContent).toContain('2 / 3');
+  expect(dataRows()).toHaveLength(20);
+  await act(async () => getByRole(host, 'button', { name: '下一页' }).click());
+  expect(host.textContent).toContain('3 / 3');
+  expect(dataRows()).toHaveLength(2);
+
+  // Filter 42 -> 22 => resets immediately to 1 / 2
+  const search = host.querySelector('input[placeholder*="搜索票据"]') as HTMLInputElement;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'CI-KEEP-');
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(host.textContent).toContain('1 / 2');
+  expect(dataRows()).toHaveLength(20);
+  expect(table().textContent).toContain('22 / 42 笔');
+  await click('导出当前台账 CSV');
+  expect(store.csv.mock.calls.at(-1)![2]).toHaveLength(22);
+
+  // Move to page 2/2 then immutably shrink without changing filter: 22 -> 20 -> 21
+  await act(async () => getByRole(host, 'button', { name: '下一页' }).click());
+  expect(host.textContent).toContain('2 / 2');
+  expect(dataRows()).toHaveLength(2);
+
+  setInvoices([...makeInvoices(20, 'KEEP'), ...makeInvoices(20, 'DROP')]);
+  render();
+  expect(host.querySelector('.mist-tfoot-pg')).toBeNull();
+  expect(dataRows()).toHaveLength(20);
+
+  setInvoices([...makeInvoices(21, 'KEEP'), ...makeInvoices(20, 'DROP')]);
+  render();
+  expect(host.textContent).toContain('1 / 2');
+  expect(dataRows()).toHaveLength(20);
+});

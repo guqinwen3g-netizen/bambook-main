@@ -248,4 +248,59 @@ describe('季节性与趋势', () => {
       act(() => { setInterfaceLanguage('zh-CN'); });
     }
   });
+  it('W107: paginates seasons, trends, and shows at 20/page with tab reset and immutable clamp', async () => {
+    const baseSeason = state.market.seasons[0];
+    const baseTrend = state.market.trends[0];
+    const baseShow = state.market.shows[0];
+    const makeSeasons = (count: number) => Array.from({ length: count }, (_, i) => ({ ...baseSeason, id: `pg-s-${i}`, code: `SS${String(i + 1).padStart(2, '0')}`, name: `季节-${i + 1}`, startDate: `2026-01-${String((i % 28) + 1).padStart(2, '0')}`, endDate: `2026-06-${String((i % 28) + 1).padStart(2, '0')}`, status: 'Active' as const }));
+    const makeTrends = (count: number) => Array.from({ length: count }, (_, i) => ({ ...baseTrend, id: `pg-t-${i}`, name: `趋势-${i + 1}` }));
+    const makeShows = (count: number) => Array.from({ length: count }, (_, i) => ({ ...baseShow, id: `pg-sh-${i}`, name: `展会-${i + 1}`, startDate: `2026-03-${String((i % 28) + 1).padStart(2, '0')}`, endDate: `2026-03-${String((i % 28) + 1).padStart(2, '0')}` }));
+    const setMarket = (seasons: typeof state.market.seasons, trends: typeof state.market.trends, shows: typeof state.market.shows) => {
+      state = { ...state, market: { ...state.market, seasons, trends, shows } };
+      bridge.current = { ...bridge.current, workspace: { id: 'ws-seasons', revision: 1 }, state };
+    };
+    const rerender = async (section?: string) => {
+      const Page = MARKET_PAGES.seasons;
+      await act(async () => root!.render(<Nav.Provider value={{ route: { view: 'seasons', section }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><Page /></Nav.Provider>));
+    };
+    setMarket(makeSeasons(22), makeTrends(22), makeShows(22));
+    await mount();
+    const rowsOf = (label: string) => [...host.querySelector(`[aria-label="${label}"]`)!.querySelectorAll('.mist-tr')];
+
+    // Seasons: 22 => 1/2 -> 2/2 (2 rows) -> clamp 20 (no pg) -> 21 (1/2)
+    expect(rowsOf('季节列表')).toHaveLength(20);
+    expect(host.textContent).toContain('1 / 2');
+    expect(host.querySelectorAll('[data-season-timeline] .mist-season-row')).toHaveLength(22);
+    await click(host.querySelector('button[aria-label="下一页"]') as HTMLButtonElement);
+    expect(host.textContent).toContain('2 / 2');
+    expect(rowsOf('季节列表')).toHaveLength(2);
+
+    setMarket(makeSeasons(20), state.market.trends, state.market.shows);
+    await rerender('seasons');
+    expect(host.querySelector('.mist-tfoot-pg')).toBeNull();
+    expect(rowsOf('季节列表')).toHaveLength(20);
+
+    setMarket(makeSeasons(21), state.market.trends, state.market.shows);
+    await rerender('seasons');
+    expect(host.textContent).toContain('1 / 2');
+    expect(rowsOf('季节列表')).toHaveLength(20);
+
+    // Move to page 2 then switch to trends -> resets immediately to 1/2
+    await click(host.querySelector('button[aria-label="下一页"]') as HTMLButtonElement);
+    expect(host.textContent).toContain('2 / 2');
+    await rerender('trends');
+    expect(host.textContent).toContain('1 / 2');
+    expect(rowsOf('趋势列表')).toHaveLength(20);
+    await click(host.querySelector('button[aria-label="下一页"]') as HTMLButtonElement);
+    expect(host.textContent).toContain('2 / 2');
+    expect(rowsOf('趋势列表')).toHaveLength(2);
+
+    // Shows: 22 => 1/2 -> 2/2 (2 rows)
+    await rerender('shows');
+    expect(host.textContent).toContain('1 / 2');
+    expect(rowsOf('展会列表')).toHaveLength(20);
+    await click(host.querySelector('button[aria-label="下一页"]') as HTMLButtonElement);
+    expect(host.textContent).toContain('2 / 2');
+    expect(rowsOf('展会列表')).toHaveLength(2);
+  });
 });

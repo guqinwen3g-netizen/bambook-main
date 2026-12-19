@@ -146,4 +146,56 @@ describe('营销推广工作台', () => {
     expect(campaignReminder(c, state.market.leads, '2026-10-14').overBudget).toBe(false);
     expect(campaignReminder({ ...c, actualCost: '2000', budget: 'bad' }, state.market.leads, '2026-10-14').overBudget).toBe(false);
   });
+  it('W107: paginates campaign list at 20/page, resets on filter, and clamps on immutable shrink', async () => {
+    const base = state.market.campaigns[0];
+    const makeCampaigns = (count: number, prefix: string) =>
+      Array.from({ length: count }, (_, i) => {
+        const n = String(i + 1).padStart(2, '0');
+        return { ...base, id: `pg-camp-${prefix}-${n}`, code: `CMP-${prefix}-${n}`, name: `活动-${prefix}-${n}`, endDate: `2026-12-${String((i % 28) + 1).padStart(2, '0')}`, status: 'Draft' as const };
+      });
+    const setCampaigns = (campaigns: typeof state.market.campaigns) => {
+      state = { ...state, market: { ...state.market, campaigns } };
+      bridge.current = { ...bridge.current, state };
+    };
+    const rerender = async () => {
+      const Page = MARKET_PAGES.marketing;
+      await act(async () => root!.render(<Nav.Provider value={{ route: { view: 'marketing' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><Page /></Nav.Provider>));
+    };
+    setCampaigns([...makeCampaigns(22, 'KEEP'), ...makeCampaigns(20, 'DROP')]);
+    await mount();
+    const table = () => host.querySelector('[aria-label="营销活动列表"]')!;
+    const rowsOf = () => [...table().querySelectorAll('.mist-tr')];
+    expect(rowsOf()).toHaveLength(20);
+    expect(host.textContent).toContain('1 / 3');
+    expect(host.textContent).toContain('全部 · 42');
+
+    await act(async () => (host.querySelector('button[aria-label="下一页"]') as HTMLButtonElement).click());
+    await act(async () => (host.querySelector('button[aria-label="下一页"]') as HTMLButtonElement).click());
+    expect(host.textContent).toContain('3 / 3');
+    expect(rowsOf()).toHaveLength(2);
+
+    // Filter 42 -> 22 => resets immediately to 1 / 2
+    const search = host.querySelector('input[placeholder="搜索活动、编号、负责人或目标群体"]') as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'CMP-KEEP-');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(host.textContent).toContain('1 / 2');
+    expect(rowsOf()).toHaveLength(20);
+
+    // Move to 2/2 then immutably shrink 22 -> 20 -> 21 without changing filter
+    await act(async () => (host.querySelector('button[aria-label="下一页"]') as HTMLButtonElement).click());
+    expect(host.textContent).toContain('2 / 2');
+    expect(rowsOf()).toHaveLength(2);
+
+    setCampaigns([...makeCampaigns(20, 'KEEP'), ...makeCampaigns(20, 'DROP')]);
+    await rerender();
+    expect(host.querySelector('.mist-tfoot-pg')).toBeNull();
+    expect(rowsOf()).toHaveLength(20);
+
+    setCampaigns([...makeCampaigns(21, 'KEEP'), ...makeCampaigns(20, 'DROP')]);
+    await rerender();
+    expect(host.textContent).toContain('1 / 2');
+    expect(rowsOf()).toHaveLength(20);
+  });
 });

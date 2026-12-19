@@ -5,7 +5,7 @@ import { View } from '../../../../../types';
 import { useMistSession } from '../../runtime/auth';
 import { preferredDomain, rememberPreferredDomain } from '../../runtime/domainPreference';
 import { Download, Factory, History, SearchX } from 'lucide-react';
-import { Banner, Button, Card, DataTable, Dropdown, EmptyState, Facts, MistPage, Mono, PageHeader, Pill, Pipeline, SearchField, Segmented, Toolbar, type Column, type Tone } from '../../../../../components/mist';
+import { Banner, Button, Card, DataTable, Dropdown, EmptyState, Facts, MistPage, Mono, PageHeader, Pagination, Pill, Pipeline, SearchField, Segmented, Toolbar, type Column, type Tone } from '../../../../../components/mist';
 import type { FulfillmentPurchase } from '../../../../../server/src/shared/mistFulfillment';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useNav } from '../../nav';
@@ -17,6 +17,7 @@ import { DetailBlock, DetailBody, ListDetail } from './pageKit';
 import { platformBusinessDate } from '../../../../../server/src/shared/mistPlatform';
 import { fabricStageBalance } from '../../../../../server/src/shared/mistFabricStage';
 
+const PAGE_SIZE = 20;
 type Domain = FulfillmentPurchase['domain'];
 type Stage = 'open' | 'done' | 'variance';
 type StageFilter = 'all' | Stage;
@@ -68,6 +69,21 @@ export function LocalMesPage() {
   const count = (value: StageFilter) => value === 'all' ? searched.length : searched.filter(p => stageOf(p) === value).length;
   const order: Record<Stage, number> = { variance: 0, open: 1, done: 2 };
   const rows = searched.filter(p => stage === 'all' || stageOf(p) === stage).sort((a, b) => order[stageOf(a)] - order[stageOf(b)] || (b.due || '').localeCompare(a.due || ''));
+  const [page, setPage] = React.useState(1);
+  const scopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${workspace?.id ?? ''}`;
+  const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+  const pageFilterKey = JSON.stringify([scopeKey, domain, stage, supplier, year, query]);
+  const prevPageFilterKeyRef = React.useRef(pageFilterKey);
+  const currentPage = prevPageFilterKeyRef.current !== pageFilterKey ? 1 : Math.min(page, pages);
+  React.useEffect(() => {
+    if (prevPageFilterKeyRef.current !== pageFilterKey) {
+      prevPageFilterKeyRef.current = pageFilterKey;
+      setPage(1);
+    } else if (page > pages) {
+      setPage(pages);
+    }
+  }, [pageFilterKey, page, pages]);
+  const pagedRows = rows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
   const selected = rows.find(p => p.id === picked) || (picked ? all.find(p => p.id === picked) : undefined);
   const pick = (p: FulfillmentPurchase) => { setPicked(p.id); setDrawer(true); go('mes', p.id, undefined, { keepScroll: true }); };
   const overdue = (p: FulfillmentPurchase) => stageOf(p) === 'open' && !!p.due && p.due < day;
@@ -105,7 +121,7 @@ export function LocalMesPage() {
     ]} />}
     {route.id && !selected && !loading && !error && <Banner tone="bad" title={uiText('加工合同不存在或无权查看')} actions={<Button onClick={()=>go('mes')}>{uiText('返回列表')}</Button>}/> }
     <ListDetail drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.code} · ${selected.supplier}` : uiText('加工记录详情')} drawerSub={selected?.description}
-      list={<Card><DataTable ariaLabel={uiText("历史加工记录")} loading={loading} rows={rows} rowKey={p => p.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} /></Card>}
+      list={<Card><DataTable ariaLabel={uiText("历史加工记录")} loading={loading} rows={pagedRows} rowKey={p => p.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>}
       detail={detail} />
   </MistPage>;
 }

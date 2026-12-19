@@ -939,3 +939,74 @@ it('W85-Fix-C: keeps mixed/empty untagged shipments export-scoped, handles missi
     { expectedRevision: 4 },
   );
 });
+
+it('W107: paginates customs declarations and rebate ledger at 20/page with filter reset and immutable clamp', async () => {
+  const makeBatch = (count: number, prefix: string, status: FulfillmentCustoms['status'] = 'cleared') => {
+    const shipments: FulfillmentShipment[] = [];
+    const records: FulfillmentCustoms[] = [];
+    for (let i = 0; i < count; i++) {
+      const n = String(i + 1).padStart(2, '0');
+      const sid = `pg-${prefix}-${n}`;
+      shipments.push(shipment(sid, { plannedDate: `2099-02-${String((i % 28) + 1).padStart(2, '0')}` }));
+      records.push(customs(sid, status, {
+        code: `CUS-${prefix}-${n}`,
+        declarationNo: `D-${prefix}-${n}`,
+        clearedAt: status === 'cleared' ? `2026-10-${String((i % 28) + 1).padStart(2, '0')}` : '',
+      }));
+    }
+    return { shipments, records };
+  };
+  const setBatch = (shipments: FulfillmentShipment[], records: FulfillmentCustoms[]) => {
+    const prev = store.state!;
+    store.state = { ...prev, fulfillment: { ...prev.fulfillment, shipments, customs: records } };
+  };
+  const keep22 = makeBatch(22, 'KEEP', 'cleared');
+  const drop20 = makeBatch(20, 'DROP', 'cleared');
+  setBatch([...keep22.shipments, ...drop20.shipments], [...keep22.records, ...drop20.records]);
+  render();
+
+  const declTable = () => getByRole(host, 'table', { name: '报关列表' });
+  const rowsOf = (el: HTMLElement) => [...el.querySelectorAll('.mist-tr')];
+  expect(rowsOf(declTable())).toHaveLength(20);
+  expect(host.textContent).toContain('1 / 3');
+
+  await click(getByRole(host, 'button', { name: '下一页' }));
+  expect(host.textContent).toContain('2 / 3');
+  await click(getByRole(host, 'button', { name: '下一页' }));
+  expect(host.textContent).toContain('3 / 3');
+  expect(rowsOf(declTable())).toHaveLength(2);
+
+  // Filter 42 -> 22 => resets immediately to 1 / 2
+  const search = host.querySelector('input[placeholder*="搜索报关单号"]') as HTMLInputElement;
+  typeInto(search, 'D-KEEP-');
+  expect(host.textContent).toContain('1 / 2');
+  expect(rowsOf(declTable())).toHaveLength(20);
+
+  // Move to 2/2 then immutably shrink 22 -> 20 -> 21 without changing filter
+  await click(getByRole(host, 'button', { name: '下一页' }));
+  expect(host.textContent).toContain('2 / 2');
+  expect(rowsOf(declTable())).toHaveLength(2);
+
+  const keep20 = makeBatch(20, 'KEEP', 'cleared');
+  setBatch([...keep20.shipments, ...drop20.shipments], [...keep20.records, ...drop20.records]);
+  render();
+  expect(host.querySelector('.mist-tfoot-pg')).toBeNull();
+  expect(rowsOf(declTable())).toHaveLength(20);
+
+  const keep21 = makeBatch(21, 'KEEP', 'cleared');
+  setBatch([...keep21.shipments, ...drop20.shipments], [...keep21.records, ...drop20.records]);
+  render();
+  expect(host.textContent).toContain('1 / 2');
+  expect(rowsOf(declTable())).toHaveLength(20);
+
+  // Clear filter and switch to rebate tab: 41 records => 1/3 -> 3/3 (1 row)
+  typeInto(search, '');
+  await click(getByRole(host, 'tab', { name: /退税/ }));
+  const rebateTable = () => getByRole(host, 'table', { name: '退税资料核对' });
+  expect(rowsOf(rebateTable())).toHaveLength(20);
+  expect(host.textContent).toContain('1 / 3');
+  await click(getByRole(host, 'button', { name: '下一页' }));
+  await click(getByRole(host, 'button', { name: '下一页' }));
+  expect(host.textContent).toContain('3 / 3');
+  expect(rowsOf(rebateTable())).toHaveLength(1);
+});

@@ -4,7 +4,7 @@ import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interf
 /** 外贸与报关：后勤单证按出运登记外部申报与放行事实（本系统不代替海关 / 单一窗口申报）；退税由财务按退税率版本配单申报、登记核准与到账勾稽；信用证由单证员按来证登记条款、修改书、交单与银行审单结果。 */
 import React from 'react';
 import { Download, FileText, Pencil, Plus, Receipt, SearchX, Stamp } from 'lucide-react';
-import { Button, Card, CardHeader, Checklist, DataTable, Dropdown, EmptyState, Facts, MistPage, Mono, PageHeader, Pill, Pipeline, SearchField, Segmented, Tabs, TextLink, Toolbar, type Column } from '../../../../../components/mist';
+import { Button, Card, CardHeader, Checklist, DataTable, Dropdown, EmptyState, Facts, MistPage, Mono, PageHeader, Pagination, Pill, Pipeline, SearchField, Segmented, Tabs, TextLink, Toolbar, type Column } from '../../../../../components/mist';
 import type { MistCommand, MistInvoice, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { isRecognizedMistInvoice } from '../../../../../server/src/shared/mistWorkspacePure';
 import type { FulfillmentCustoms, FulfillmentShipment } from '../../../../../server/src/shared/mistFulfillment';
@@ -33,6 +33,7 @@ import { FailureNotice } from '../../runtime/FailureNotice';
 import { platformBusinessDate } from '../../../../../server/src/shared/mistPlatform';
 import { buildSafeCsv, downloadGeneratedBlob, requestGeneratedExport, sanitizeExportFilename } from '../../runtime/exportRequests';
 
+const PAGE_SIZE = 20;
 type Tab = 'declarations' | 'lc' | 'rebate' | 'hs';
 type Domain = FulfillmentShipment['domain'];
 type CustomsStatus = FulfillmentCustoms['status'];
@@ -320,6 +321,21 @@ export function CustomsPage() {
     [f?.shipments, customsIndex, hasContext, route.section],
   );
   const rows = tab === 'rebate' ? rebateRows : declarationRows;
+  const [page, setPage] = React.useState(1);
+  const scopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${curWorkspaceId}`;
+  const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+  const pageFilterKey = JSON.stringify([scopeKey, tab, domain, contextShipmentId || '', statusFilter, flagFilter, query]);
+  const prevPageFilterKeyRef = React.useRef(pageFilterKey);
+  const currentPage = prevPageFilterKeyRef.current !== pageFilterKey ? 1 : Math.min(page, pages);
+  React.useEffect(() => {
+    if (prevPageFilterKeyRef.current !== pageFilterKey) {
+      prevPageFilterKeyRef.current = pageFilterKey;
+      setPage(1);
+    } else if (page > pages) {
+      setPage(pages);
+    }
+  }, [pageFilterKey, page, pages]);
+  const pagedRows = rows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
   const selected = tab === 'lc' ? undefined : rows.find(c => c.id === picked) || (picked ? records.find(c => c.id === picked) : undefined);
 
   const pick = (c: FulfillmentCustoms) => { setPicked(c.id); setDrawer(true); const { view, id: _id, ...target } = route; go(view, c.id, target, { keepScroll: true }); };
@@ -483,7 +499,7 @@ export function CustomsPage() {
       </>
       : tab === 'hs' ? (state ? <CustomsClassificationLedger state={state} domain={domain} needle={needle} can={can} locked={locked} open={setDialog} run={scopedRunner()} onSwitchDomain={changeDomain} /> : null)
       : <ListDetail freezeLayout={!!dialog} drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.declarationNo || selected.code} · ${shipmentOf(selected)?.customer || ''}` : uiText('报关详情')} drawerSub={selected ? `${shipmentOf(selected)?.code || ''} · ${uiText(CUSTOMS_LABEL[selected.status])}` : undefined}
-          list={<Card><DataTable ariaLabel={uiText(tab === 'rebate' ? '退税资料核对' : '报关列表')} loading={loading} rows={rows} rowKey={c => c.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={tab === 'rebate' ? rebateColumns : declarationColumns} empty={empty} /></Card>}
+          list={<Card><DataTable ariaLabel={uiText(tab === 'rebate' ? '退税资料核对' : '报关列表')} loading={loading} rows={pagedRows} rowKey={c => c.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={tab === 'rebate' ? rebateColumns : declarationColumns} empty={empty} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>}
           detail={detail} />}
     <ModuleEditorDialog spec={tab==='lc'&&!can?null:dialog} onClose={() => setDialog(null)} />
     <ModuleEditorDialog spec={tab==='lc'&&canReconcile?lcLinkDialog:null} onClose={() => setLcLinkDialog(null)} />

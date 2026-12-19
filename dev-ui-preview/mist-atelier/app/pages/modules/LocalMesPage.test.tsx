@@ -99,3 +99,59 @@ it('W95 S9: hides procurement navigation buttons when procurement view is inacce
  expect(host.querySelector('[data-mes-detail="p-no-proc"]')).not.toBeNull();
  expect(host.textContent).not.toContain('打开加工合同');
 });
+
+it('W107: paginates local MES processing records at 20/page with filter reset and immutable clamp', async () => {
+ const makeBatch = (count: number, prefix: string) =>
+  Array.from({ length: count }, (_, i) => {
+   const n = String(i + 1).padStart(2, '0');
+   return contract(`pg-${prefix}-${n}`, 100, 50, {
+    domain: 'garment',
+    code: `PO-${prefix}-${n}`,
+    due: `2026-12-${String((i % 28) + 1).padStart(2, '0')}`,
+   });
+  });
+ const setPurchases = (purchases: any[]) => {
+  const prev = state.workspace.state;
+  state.workspace = {
+   ...state.workspace,
+   workspace: { id: 'ws-mes' },
+   state: { ...prev, fulfillment: { ...prev.fulfillment, purchases } },
+  };
+ };
+ setPurchases([...makeBatch(22, 'KEEP'), ...makeBatch(20, 'DROP')]);
+ render();
+ const table = () => getByRole(host, 'table', { name: '历史加工记录' });
+ const rowsOf = () => [...table().querySelectorAll('.mist-tr')];
+ expect(rowsOf()).toHaveLength(20);
+ expect(host.textContent).toContain('1 / 3');
+ expect(stageCount('全部合同')).toBe(42);
+
+ await act(async () => getByRole(host, 'button', { name: '下一页' }).click());
+ await act(async () => getByRole(host, 'button', { name: '下一页' }).click());
+ expect(host.textContent).toContain('3 / 3');
+ expect(rowsOf()).toHaveLength(2);
+
+ // Filter 42 -> 22 => resets immediately to 1 / 2
+ const search = host.querySelector('input[placeholder*="搜索加工合同"]') as HTMLInputElement;
+ await act(async () => {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'PO-KEEP-');
+  search.dispatchEvent(new Event('input', { bubbles: true }));
+ });
+ expect(host.textContent).toContain('1 / 2');
+ expect(rowsOf()).toHaveLength(20);
+
+ // Move to 2/2 then immutably shrink 22 -> 20 -> 21 without changing filter
+ await act(async () => getByRole(host, 'button', { name: '下一页' }).click());
+ expect(host.textContent).toContain('2 / 2');
+ expect(rowsOf()).toHaveLength(2);
+
+ setPurchases([...makeBatch(20, 'KEEP'), ...makeBatch(20, 'DROP')]);
+ render();
+ expect(host.querySelector('.mist-tfoot-pg')).toBeNull();
+ expect(rowsOf()).toHaveLength(20);
+
+ setPurchases([...makeBatch(21, 'KEEP'), ...makeBatch(20, 'DROP')]);
+ render();
+ expect(host.textContent).toContain('1 / 2');
+ expect(rowsOf()).toHaveLength(20);
+});

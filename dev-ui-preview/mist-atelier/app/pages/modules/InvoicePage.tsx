@@ -9,7 +9,7 @@ import { AccessHiddenNotice } from '../AccessHiddenNotice';
 import { MIST_FINANCE_WRITE_PERMISSIONS } from '../../../../../server/src/shared/mistFinancePermissions';
 import React from 'react';
 import { Download, RefreshCw, ArrowLeft, Receipt, Clock, FileText, ArrowUpRight, ShieldCheck } from 'lucide-react';
-import { Banner, Button, Card, DataTable, EmptyState, Facts, MistPage, Mono, ObjectCell, PageHeader, Pill, SearchField, Segmented, Select, StatCard, StatGrid, Tabs, Toolbar, type Column } from '../../../../../components/mist';
+import { Banner, Button, Card, DataTable, EmptyState, Facts, MistPage, Mono, ObjectCell, PageHeader, Pagination, Pill, SearchField, Segmented, Select, StatCard, StatGrid, Tabs, Toolbar, type Column } from '../../../../../components/mist';
 import type { MistCommand, MistInvoice, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { MIST_BANK_CHARGE_LIMIT, MIST_WRITEOFF_DIFFERENCE_LIMIT, WRITEOFF_LABEL, isActiveMistInvoice, isPendingFinanceMistInvoice, mistInvoiceWriteoffMinor } from '../../../../../server/src/shared/mistWorkspacePure';
 import { CRM_COLLECTION_LEVEL_LABEL, CRM_METHOD_LABEL, invoiceCollectionStatus, type CrmCollectionLevel, type CrmFollowUp } from '../../../../../server/src/shared/mistCrm';
@@ -28,6 +28,7 @@ import { RecordFiles } from './fulfillmentKit';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { LinkedEmailsBlock } from './LinkedEmailsBlock';
 
+const PAGE_SIZE = 20;
 type Age = 'unknown' | 'not-due' | '1-30' | '31-60' | '61-90' | '90+';
 type Status = 'all' | 'pending' | 'open' | 'overdue' | 'settled' | 'void' | 'draft';
 export type InvoiceLedgerRow = MistInvoice & { draft: boolean; note?: string; state: Exclude<Status, 'all' | 'overdue'> };
@@ -107,6 +108,21 @@ export function InvoicePage() {
   React.useEffect(() => { setTab(route.section === 'payables' ? 'ap' : 'ar'); if (route.section === 'open') setStatus('open'); else if (route.section === 'overdue') setStatus('overdue'); else if (route.section === 'pending') setStatus('pending'); else setStatus('all'); }, [route.section]);
   const currencies = [...new Set(rows.filter(r => r.currency).map(r => r.currency))].sort(), today = todayIso();
   const shown = rows.filter(r => { const a = invoiceAge(r.due, today), source = invoiceSource(w.state, r); return (currency === 'all' || r.currency === currency) && (status === 'all' || status === 'overdue' ? status !== 'overdue' || r.state === 'open' && (a.days || 0) > 0 : r.state === status) && (age === 'all' || r.state === 'open' && a.group === age) && (!query.trim() || `${r.code} ${invoiceExternalRef(r)} ${r.order} ${r.customer} ${r.currency} ${source.document?.number || ''}`.toLowerCase().includes(query.trim().toLowerCase())); }).sort((a, b) => Number(a.state !== 'pending') - Number(b.state !== 'pending') || Number(a.state !== 'open') - Number(b.state !== 'open') || (a.due || '9999').localeCompare(b.due || '9999') || a.code.localeCompare(b.code));
+  const [page, setPage] = React.useState(1);
+  const scopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${workspaceId}`;
+  const pages = Math.max(1, Math.ceil(shown.length / PAGE_SIZE));
+  const pageFilterKey = JSON.stringify([scopeKey, route.customerId || '', route.section || '', query, currency, status, age]);
+  const prevPageFilterKeyRef = React.useRef(pageFilterKey);
+  const currentPage = prevPageFilterKeyRef.current !== pageFilterKey ? 1 : Math.min(page, pages);
+  React.useEffect(() => {
+    if (prevPageFilterKeyRef.current !== pageFilterKey) {
+      prevPageFilterKeyRef.current = pageFilterKey;
+      setPage(1);
+    } else if (page > pages) {
+      setPage(pages);
+    }
+  }, [pageFilterKey, page, pages]);
+  const pagedShown = shown.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
   const current = rows.find(r => r.id === selected), missing = !!selected && !current && !w.loading;
   const pendingRows = rows.filter(r => r.state === 'pending'), open = rows.filter(r => r.state === 'open'), overdue = open.filter(r => { const days = invoiceAge(r.due, today).days; return typeof days === 'number' && days > 0; }), totals = financeCurrencyTotals(open.map(r => ({ currency: r.currency, amount: r.open }))), overdueTotals = financeCurrencyTotals(overdue.map(r => ({ currency: r.currency, amount: r.open })));
   const payableOpen = w.state ? supplierPayableSummary(w.state, platformBusinessDate(businessNow())).filter(r => r.open > 0) : [];
@@ -249,7 +265,7 @@ export function InvoicePage() {
       {tab === 'ap' ? <div className="mist-col"><ActionBar actions={[{ label: '打开应付台账', primary: true, guideKey: 'invoices.open-payables', onClick: () => go('payment-vouchers', undefined, { section: 'payables' }) }, { label: '查看采购来源', onClick: () => go('procurement') }]} /></div> : <div className="mist-col">
         <Toolbar><span data-ai-guide="invoices.search" data-ai-guide-label={uiText("搜索票据")} style={{ display: 'inline-flex', minWidth: 0, maxWidth: '100%' }}><SearchField value={query} onChange={setQuery} placeholder={uiText("搜索票据、外部发票号、对方、来源订单或币种")} /></span><Select aria-label={uiText("票据币种")} value={currency} onChange={e => setCurrency(e.target.value)} options={[{ value: 'all', label: '全部币种' }, ...currencies.map(c => ({ value: c, label: c }))]} /><Select aria-label={uiText("票据账龄")} value={age} onChange={e => setAge(e.target.value)} options={[{ value: 'all', label: '全部账龄' }, ...Object.entries(ageLabels).map(([value, label]) => ({ value, label }))]} /></Toolbar>
         <Segmented<Status> ariaLabel={uiText("票据状态")} value={status} onChange={setStatus} options={[{ value: 'all', label: '全部' }, { value: 'pending', label: '待财务确认', guideKey: 'invoices.filter.pending', guideLabel: uiText('待财务确认') }, { value: 'open', label: '未结' }, { value: 'overdue', label: '逾期', guideKey: 'invoices.filter.overdue', guideLabel: uiText('逾期') }, { value: 'settled', label: '已结清' }, { value: 'void', label: '已作废' }, { value: 'draft', label: '历史草稿' }]} />
-        <Card><DataTable ariaLabel={uiText("应收票据台账")} rows={shown} columns={columns} rowKey={r => r.id} loading={w.loading} onRowClick={r => pick(r.id)} empty={<EmptyState title={uiText(rows.length ? '没有符合条件的票据' : '暂无应收票据')} action={rows.length ? <Button onClick={() => { setQuery(''); setCurrency('all'); setAge('all'); setStatus('all'); if (route.customerId) go('invoices'); }}>{uiText("清除筛选")}</Button> : <Button onClick={() => go('document-center')}>{uiText("查看来源单据")}</Button>} />} footer={<span>{shown.length} / {rows.length}{uiText(" 笔")}</span>} /></Card>
+        <Card><DataTable ariaLabel={uiText("应收票据台账")} rows={pagedShown} columns={columns} rowKey={r => r.id} loading={w.loading} onRowClick={r => pick(r.id)} empty={<EmptyState title={uiText(rows.length ? '没有符合条件的票据' : '暂无应收票据')} action={rows.length ? <Button onClick={() => { setQuery(''); setCurrency('all'); setAge('all'); setStatus('all'); if (route.customerId) go('invoices'); }}>{uiText("清除筛选")}</Button> : <Button onClick={() => go('document-center')}>{uiText("查看来源单据")}</Button>} />} footer={<><span>{shown.length} / {rows.length}{uiText(" 笔")}</span>{pages > 1 && <Pagination page={currentPage} pages={pages} onChange={setPage} />}</>} /></Card>
         <CustomerStatementCard customerId={route.customerId} />
       </div>}
     </>}

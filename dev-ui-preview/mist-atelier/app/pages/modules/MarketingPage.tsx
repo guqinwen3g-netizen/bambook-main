@@ -4,7 +4,7 @@ import {businessNow} from '../../runtime/businessClock';
 /** Marketing workbench: existing workspace commands, reasoned transitions and source-preserving CRM handoff. */
 import React from 'react';
 import { Download, Pencil, Plus, RefreshCw, Users } from 'lucide-react';
-import { Banner, Button, Card, DataTable, EmptyState, Facts, Kanban, MistPage, Mono, ObjectCell, PageHeader, Pill, SearchField, Segmented, Toolbar, type Column, type Tone } from '../../../../../components/mist';
+import { Banner, Button, Card, DataTable, EmptyState, Facts, Kanban, MistPage, Mono, ObjectCell, PageHeader, Pagination, Pill, SearchField, Segmented, Toolbar, type Column, type Tone } from '../../../../../components/mist';
 import type { MarketCampaign, MarketLead } from '../../../../../server/src/shared/mistMarket';
 import { marketBusinessDate } from '../../../../../server/src/shared/mistMarket';
 import { useMistWorkspace } from '../../runtime/workspace';
@@ -16,6 +16,7 @@ import { useRouteDraft } from './useRouteDraft';
 import { ActionBar, DetailBlock, DetailBody, ListDetail } from './pageKit';
 import { FailureNotice } from '../../runtime/FailureNotice';
 
+const PAGE_SIZE = 20;
 export const CAMPAIGN_STATUS: Record<MarketCampaign['status'], { label: string; tone: Tone }> = {
   Draft: { label: '策划中', tone: 'neutral' }, Active: { label: '进行中', tone: 'accent' }, Paused: { label: '已暂停', tone: 'warn' }, Completed: { label: '已完成', tone: 'ok' }, Cancelled: { label: '已取消', tone: 'neutral' },
 };
@@ -53,6 +54,21 @@ export function CampaignWorkbench({ tabs, input, onEdit, products, attachments, 
     return (stage === 'all' || c.status === stage) && (reminder === 'all' || (reminder === 'overdue' ? r.overdue > 0 : reminder === 'ended' ? r.ended : r.overBudget)) &&
       (!query.trim() || `${c.name} ${c.code} ${c.target} ${c.owner}`.toLowerCase().includes(query.trim().toLowerCase()));
   }).sort((a, b) => campaignReminder(b, leads, day).overdue - campaignReminder(a, leads, day).overdue || a.endDate.localeCompare(b.endDate));
+  const [page, setPage] = React.useState(1);
+  const scopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${w.workspace?.id ?? ''}`;
+  const pages = Math.max(1, Math.ceil(shown.length / PAGE_SIZE));
+  const pageFilterKey = JSON.stringify([scopeKey, query, stage, reminder]);
+  const prevPageFilterKeyRef = React.useRef(pageFilterKey);
+  const currentPage = prevPageFilterKeyRef.current !== pageFilterKey ? 1 : Math.min(page, pages);
+  React.useEffect(() => {
+    if (prevPageFilterKeyRef.current !== pageFilterKey) {
+      prevPageFilterKeyRef.current = pageFilterKey;
+      setPage(1);
+    } else if (page > pages) {
+      setPage(pages);
+    }
+  }, [pageFilterKey, page, pages]);
+  const pagedShown = shown.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
   const pick = (c: MarketCampaign) => { setDrawer(true); go('marketing', c.id, { section: 'campaigns' }, { keepScroll: true }); };
   const reset = () => { setQuery(''); setStage('all'); setReminder('all'); };
   const stageOptions = React.useMemo(
@@ -77,7 +93,7 @@ export function CampaignWorkbench({ tabs, input, onEdit, products, attachments, 
     { key: 'status', header: '状态与提醒', width: '130px', render: c => { const r = campaignReminder(c, leads, day); return <span className="mist-col"><Pill tone={CAMPAIGN_STATUS[c.status].tone}>{uiText(CAMPAIGN_STATUS[c.status].label)}</Pill>{r.overdue > 0 && <small className="mist-tone-bad">{r.overdue}{uiText(" 条跟进逾期")}</small>}{r.overBudget && <small className="mist-tone-warn">{uiText("费用超预算")}</small>}</span>; } },
   ];
   const empty = <EmptyState title={uiText(campaigns.length ? '没有符合条件的活动' : '尚无营销活动')} description={uiText(campaigns.length ? '调整搜索、状态或提醒筛选。' : '创建活动，登记实际预算、负责人和来源线索。')} action={campaigns.length ? <Button onClick={reset}>{uiText("清除筛选")}</Button> : can ? <Button onClick={() => onEdit(input())}>{uiText("创建活动")}</Button> : undefined} />;
-  const table = <Card><DataTable ariaLabel={uiText("营销活动列表")} loading={w.loading} rows={shown} columns={columns} rowKey={c => c.id} selectedKey={current?.id} onRowClick={pick} empty={empty} /></Card>;
+  const table = <Card><DataTable ariaLabel={uiText("营销活动列表")} loading={w.loading} rows={pagedShown} columns={columns} rowKey={c => c.id} selectedKey={current?.id} onRowClick={pick} empty={empty} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>;
   const board = <Card>{shown.length ? <Kanban<MarketCampaign> columns={(Object.keys(CAMPAIGN_STATUS) as MarketCampaign['status'][]).map(s => ({ id: s, title: uiText(CAMPAIGN_STATUS[s].label), color: s === 'Active' ? 'var(--mist-accent)' : s === 'Completed' ? 'var(--mist-ok)' : 'var(--mist-ink-3)', items: shown.filter(c => c.status === s) }))} itemKey={c => c.id} onOpen={pick}
     renderCard={c => { const r = campaignReminder(c, leads, day); return <><b>{c.name}</b><div className="mist-obj-meta"><Mono>{c.code}</Mono> · {c.owner}</div><p>{c.target}</p><div className="mist-kb-card-foot">{c.endDate} · {campaignLeads(leads, c.id).length}{uiText(" 条线索")}</div>{r.overdue > 0 && <small className="mist-tone-bad">{r.overdue}{uiText(" 条跟进逾期")}</small>}</>; }} /> : empty}</Card>;
   const detail = current ? <DetailBody data-campaign-detail={current.id} heading={<div className="mist-col"><span className="mist-eyebrow">{current.code}</span><h2 className="mist-h2">{current.name}</h2></div>}>
