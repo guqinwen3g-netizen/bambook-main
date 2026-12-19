@@ -17,6 +17,7 @@ export function useMailReceiving(accounts: EmailAccount[]) {
   const signature = JSON.stringify(accounts.filter(a => !a.example).map(a => [a.id, a.ownerId, a.sourceGeneration, a.credentialSet]));
   const [page, setPage] = React.useState<MailReceivingPage>(empty), [error, setError] = React.useState('');
   const [pending, setPending] = React.useState<Plan | null>(null), [busy, setBusy] = React.useState(false);
+  const busyRef = React.useRef(false);
   const live = React.useRef(scope), mounted = React.useRef(false), reads = React.useRef(0), writes = React.useRef(0);
   const readAbort = React.useRef<AbortController | null>(null), writeAbort = React.useRef<AbortController | null>(null), pendingRef = React.useRef(pending);
   const readFailure = React.useRef(false);
@@ -39,12 +40,13 @@ export function useMailReceiving(accounts: EmailAccount[]) {
     }
   }, [scope, workspaceId]);
   React.useEffect(() => {
-    mounted.current = true; setPage(empty()); setPending(null); setBusy(false); setError(''); void load();
+    mounted.current = true; busyRef.current = false; setPage(empty()); setPending(null); setBusy(false); setError(''); void load();
     const timer = setInterval(() => { if (document.visibilityState !== 'hidden') void load(); }, 15_000);
     return () => { mounted.current = false; reads.current++; writes.current++; clearInterval(timer); readAbort.current?.abort(); writeAbort.current?.abort(); };
   }, [load, signature]);
   const submit = async (plan: Plan): Promise<boolean> => {
-    if (!workspaceId || busy) return false;
+    if (!workspaceId || busy || busyRef.current) return false;
+    busyRef.current = true;
     const serial = ++writes.current, abort = new AbortController(); writeAbort.current = abort;
     readFailure.current = false; setPending(plan); setBusy(true); setError('');
     try {
@@ -62,7 +64,7 @@ export function useMailReceiving(accounts: EmailAccount[]) {
         void load();
       }
       return false;
-    } finally { if (mounted.current && live.current === scope && serial === writes.current) setBusy(false); }
+    } finally { if (mounted.current && live.current === scope && serial === writes.current) { busyRef.current = false; setBusy(false); } }
   };
   /** 绑定新邮箱后先刷新列表拿到最新 version，再开启自动收件，避免新账号尚未出现在 page.items 或与立即同步抢锁。 */
   const ensureEnabled = async (account: Pick<EmailAccount, 'id' | 'displayName' | 'sourceGeneration'>): Promise<boolean> => {

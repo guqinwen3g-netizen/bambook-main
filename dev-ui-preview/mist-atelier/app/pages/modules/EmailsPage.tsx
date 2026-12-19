@@ -150,8 +150,10 @@ export function EmailsPage() {
   const [query, setQuery] = React.useState(''), [category, setCategory] = React.useState('all');
   const [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
   const [compose, setCompose] = React.useState<Compose | null>(null), [composeKey, setComposeKey] = React.useState(0), [followUp, setFollowUp] = React.useState<EmailMessage | null>(null);
+  const composeGenRef = React.useRef(0);
   const composeGuardRef = React.useRef<{ guard: (proceed: () => void) => void; release: () => void; restore: () => void } | null>(null);
-  const openCompose = (next: Compose) => { setComposeKey(k => k + 1); setCompose(next); };
+  const openCompose = (next: Compose) => { composeGenRef.current += 1; setComposeKey(k => k + 1); setCompose(next); };
+  const closeCompose = () => { composeGenRef.current += 1; setCompose(null); };
   const [selecting, setSelecting] = React.useState(false), [chosen, setChosen] = React.useState<string[]>([]), [purging, setPurging] = React.useState(false);
   const [failure, setFailure] = React.useState(''), [notice, setNotice] = React.useState<{ tone: Tone; title: string; text: string } | null>(null);
   const [accountsOpen, setAccountsOpen] = React.useState(false), [confirmResend, setConfirmResend] = React.useState<EmailSend | null>(null);
@@ -165,7 +167,7 @@ export function EmailsPage() {
   const outbox = (email.sends || []).filter(row => inAccount(row.accountId) && !row.supersededById && emailSendEffectiveStatus(row) !== 'sent');
   const count = (s: MailScope) => s.kind === 'folder' && s.value === 'drafts' ? drafts.length : s.kind === 'folder' && s.value === 'outbox' ? outbox.length : state ? messages.filter(m => mailMatches(state, m, s)).length : 0;
   const needle = query.trim().toLowerCase();
-  const categories = [...new Set(email.messages.map(m => m.category.label).filter(Boolean))];
+  const categories = [...new Set(messages.map(m => m.category.label).filter(Boolean))];
   const isDrafts = scope.kind === 'folder' && scope.value === 'drafts', isOutbox = scope.kind === 'folder' && scope.value === 'outbox';
   const scoped: Row[] = isDrafts ? drafts.map(d => ({ kind: 'draft' as const, id: d.id, draft: d }))
     : isOutbox ? outbox.map(row => ({ kind: 'send' as const, id: row.id, send: row })) : !state ? [] : messages.filter(m => mailMatches(state, m, scope)).map(m => ({ kind: 'message' as const, id: m.id, message: m }));
@@ -235,7 +237,7 @@ export function EmailsPage() {
     if (row.kind === 'message' && !row.message.read && can && !locked) void exec({ type: 'email.flag', payload: { id: row.id, flag: 'read', value: true } });
   };
   const leaveCompose = (proceed: () => void) => {
-    const finish = () => { setCompose(null); proceed(); };
+    const finish = () => { closeCompose(); proceed(); };
     if (compose && composeGuardRef.current) composeGuardRef.current.guard(finish);
     else finish();
   };
@@ -296,7 +298,7 @@ export function EmailsPage() {
       if (!result) return;
       // fin63 等：邮件被服务器接受后才做业务登记；登记失败只提示，不影响已发出的邮件。
       if (p.afterSent && result.send?.status === 'sent') await exec(p.afterSent, '已登记');
-      if (p.source === 'compose') setCompose(null);
+      if (p.source === 'compose') closeCompose();
       else if (!result.send?.replayed) { setPicked(null); setDrawer(false); }
     } catch (problem) {
       if (p.source === 'compose') composeGuardRef.current?.restore();
@@ -315,7 +317,7 @@ export function EmailsPage() {
     try {
       const receipt = await recover(); const sent = (receipt?.result as { send?: NonNullable<MistMailResult['send']> } | undefined)?.send;
       if (!sent) return;
-      if (key && unsettledCompose.current === key) { unsettledCompose.current = null; setCompose(null); }
+      if (key && unsettledCompose.current === key) { unsettledCompose.current = null; closeCompose(); }
       reportSend({ send: sent });
       if (sent.status !== 'sent' && !sent.replayed) openSend(sent.id);
     } catch (problem) { setFailure(problemText(problem, '发送结果仍待核对，请稍后再试')); }
@@ -438,7 +440,19 @@ export function EmailsPage() {
         : <MessageDetail message={selected.message} state={state} can={can} locked={locked} exec={exec} onOpen={(view, id) => go(view, id)} onRespond={mode => respond(selected.message, mode)} onFollowUp={() => setFollowUp(selected.message)} onDownload={id => void downloadAttachment(id)} />
     : <div className="mist-mail-read-empty"><EmptyState icon={MailOpen} title={uiText(rows.length ? '选择一封邮件阅读' : '没有可阅读的邮件')} description={loading ? uiText('正在读取邮箱') : undefined} compact /></div>;
   const sendCompose = async (input: EmailDraftInput, requestKey: string) => { if (compose) setPendingSend({ input, requestKey, ...(compose.id ? { draftId: compose.id } : {}), ...(compose.forwardOfId ? { forwardOfId: compose.forwardOfId } : {}), ...(compose.afterSent ? { afterSent: compose.afterSent } : {}), source: 'compose' }); };
-  const saveDraft = async (input: EmailDraftInput, id?: string) => { const receipt = await exec({ type: 'email.draft.save', payload: { ...(id ? { id } : {}), input } }, '草稿已保存'); if (receipt) { setCompose(null); return true; } return false; };
+  const saveDraft = async (input: EmailDraftInput, id?: string, expectedCompose?: Compose) => {
+    const expectedGen = composeGenRef.current;
+    const expectedId = id ?? expectedCompose?.id;
+    const receipt = await exec({ type: 'email.draft.save', payload: { ...(id ? { id } : {}), input } }, '草稿已保存');
+    if (receipt) {
+      if (composeGenRef.current === expectedGen) {
+        composeGenRef.current += 1;
+        setCompose(current => (current && (!expectedCompose || current === expectedCompose) && current.id === expectedId ? null : current));
+      }
+      return true;
+    }
+    return false;
+  };
   const createFollowUp = async (ownerId: string, due: string, note: string) => { if (followUp && await exec({ type: 'email.followUp', payload: { id: followUp.id, ownerId, due, note } }, '已生成跟进待办，并写入日历')) setFollowUp(null); };
   const selectedTitle = selected ? (selected.kind === 'draft' ? selected.draft.subject || '（无主题草稿）' : selected.kind === 'send' ? selected.send.subject : selected.message.subject) : '邮件';
   const selectedSub = selected?.kind === 'message' ? addressText([selected.message.from]) : selected?.kind === 'send' ? '待发送' : selected ? '草稿' : undefined;
@@ -454,7 +468,7 @@ export function EmailsPage() {
     {notice && <Banner tone={notice.tone} title={uiText(notice.title)} actions={<Button size="sm" onClick={() => setNotice(null)}>{uiText("知道了")}</Button>}>{notice.text}</Banner>}
     <div className="mist-mail" data-compact={compact || undefined}>
       {nav}
-      {compose && state ? <ComposePane key={`${compose.id || 'new'}:${composeKey}`} state={state} initial={compose} locked={locked} guardRef={composeGuardRef} onClose={() => setCompose(null)} onSave={saveDraft} onSend={sendCompose} /> : <>
+      {compose && state ? <ComposePane key={`${compose.id || 'new'}:${composeKey}`} state={state} initial={compose} locked={locked} guardRef={composeGuardRef} onClose={closeCompose} onSave={(input, id) => saveDraft(input, id, compose)} onSend={sendCompose} /> : <>
       <section className="mist-mail-listpane" aria-label={uiText("邮件列表")}>
         <div className="mist-mail-listhead">
           <h2 className="mist-mail-listtitle">{uiText(scopeLabel)}</h2><small className="mist-muted">{rows.length}{uiText(" 封")}</small><span className="mist-spacer" />
@@ -547,7 +561,7 @@ function MessageDetail({ message: m, state, can, locked, exec, onOpen, onRespond
         <span className="mist-mail-avatar" data-size="lg" aria-hidden="true">{initialOf(sender)}</span>
         <div className="mist-mail-sender-main">
           <div className="mist-mail-sender-line"><strong>{sender}</strong>{m.from.name && <small className="mist-muted">&lt;{m.from.address}&gt;</small>}</div>
-          <small className="mist-muted mist-mail-recipients">{uiText("发给 ")}{uiText(m.to.length ? m.to.map(row => row.name || row.address).join('、') : '—')}{uiText(m.cc.length ? ` · 抄送 ${m.cc.map(row => row.name || row.address).join('、')}` : '')}</small>
+          <small className="mist-muted mist-mail-recipients">{uiText("发给 ")}{m.to.length ? m.to.map(row => row.name || row.address).join('、') : '—'}{m.cc.length ? <> {ui`· 抄送 ${m.cc.map(row => row.name || row.address).join('、')}`}</> : ''}</small>
         </div>
         <time className="mist-muted mist-mail-time">{when(m.at)}</time>
       </div>
@@ -563,13 +577,13 @@ function MessageDetail({ message: m, state, can, locked, exec, onOpen, onRespond
     <div className="mist-mail-body">{m.body}</div>
     {m.attachments.length > 0 && <DetailBlock title={ui`附件（${m.attachments.length}）`}>
       {m.attachments.map(file => { const stored = !!file.fileId && state.files.some(row => row.id === file.fileId);
-        return <div key={file.id} className="mist-row mist-mail-attachment"><Paperclip size={14} />{stored ? <FileName file={state.files.find(row => row.id === file.fileId)!} files={m.attachments.map(a => a.fileId ? state.files.find(row => row.id === a.fileId) : undefined)} label={uiText(file.name)} /> : <span className="mist-mail-ellipsis">{file.name}</span>}<small className="mist-muted">{sizeText(file.size)}</small><span className="mist-spacer" />
+        return <div key={file.id} className="mist-row mist-mail-attachment"><Paperclip size={14} />{stored ? <FileName file={state.files.find(row => row.id === file.fileId)!} files={m.attachments.map(a => a.fileId ? state.files.find(row => row.id === a.fileId) : undefined)} label={file.name} /> : <span className="mist-mail-ellipsis">{file.name}</span>}<small className="mist-muted">{sizeText(file.size)}</small><span className="mist-spacer" />
           <Button size="sm" icon={Download} disabled={!stored} title={uiText(stored ? undefined : m.example ? '示例附件没有文件内容' : file.omitted || '附件内容未保存，请重新同步')} onClick={() => stored && onDownload(file.fileId!)}>{uiText("下载")}</Button></div>; })}
       {m.example ? <span className="mist-note">{uiText("示例附件无文件，不能下载。")}</span> : m.attachments.filter(file => file.omitted).map(file => <span key={file.id} className="mist-note">{file.name}：{file.omitted}</span>)}
     </DetailBlock>}
     <div className="mist-mail-assist-title"><Sparkles size={14} />{uiText("业务关联与智能整理")}</div>
     <DetailBlock title={uiText("业务关联")}>
-      {suggestion && <Banner tone="accent" icon={Link2} title={ui`建议关联${uiText(EMAIL_LINK_LABEL[suggestion.kind])}`} actions={can ? <Button size="sm" disabled={locked} onClick={() => void link({ kind: suggestion.kind, id: suggestion.id }, ui`已关联${uiText(EMAIL_LINK_LABEL[suggestion.kind])} ${suggestion.name}`)}>{uiText("确认关联")}</Button> : undefined}>{uiText(`${suggestion.role} `)}{suggestion.address}{uiText(" 是 ")}{suggestion.name}{uiText(" 的联系人 ")}{suggestion.contact.name}</Banner>}
+      {suggestion && <Banner tone="accent" icon={Link2} title={ui`建议关联${uiText(EMAIL_LINK_LABEL[suggestion.kind])}`} actions={can ? <Button size="sm" disabled={locked} onClick={() => void link({ kind: suggestion.kind, id: suggestion.id }, ui`已关联${uiText(EMAIL_LINK_LABEL[suggestion.kind])} ${suggestion.name}`)}>{uiText("确认关联")}</Button> : undefined}>{ui`${uiText(suggestion.role)} `}{suggestion.address}{uiText(" 是 ")}{suggestion.name}{uiText(" 的联系人 ")}{suggestion.contact.name}</Banner>}
       {can && docSuggestions.length > 0 && <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }} data-doc-suggestions>{docSuggestions.map(s => (
         <Button key={`${s.kind}:${s.id}`} size="sm" variant="quiet" icon={Link2} disabled={locked} onClick={() => void link({ kind: s.kind, id: s.id }, ui`已关联${uiText(EMAIL_LINK_LABEL[s.kind])} ${s.code}`)}>{ui`关联 ${uiText(EMAIL_LINK_LABEL[s.kind])} ${s.code}`}</Button>
       ))}</div>}
@@ -582,7 +596,7 @@ function MessageDetail({ message: m, state, can, locked, exec, onOpen, onRespond
       })}</div> : <span className="mist-note">{uiText("尚未关联业务对象。")}</span>}
       {can && <div className="mist-row mist-mail-picker">
         <Select aria-label={uiText("关联类型")} value={kind} onChange={event => { setKind(event.target.value as EmailLinkKind); setTarget(''); }} options={(Object.keys(EMAIL_LINK_LABEL) as EmailLinkKind[]).map(value => ({ value, label: EMAIL_LINK_LABEL[value] }))} />
-        <Select aria-label={uiText("关联对象")} value={target} onChange={event => setTarget(event.target.value)} placeholder={uiText(options[kind].length ? `选择${EMAIL_LINK_LABEL[kind]}` : `没有可关联的${EMAIL_LINK_LABEL[kind]}`)} options={options[kind].filter(option => !m.links.some(row => row.kind === kind && row.id === option.value))} />
+        <Select aria-label={uiText("关联对象")} value={target} onChange={event => setTarget(event.target.value)} placeholder={options[kind].length ? ui`选择${uiText(EMAIL_LINK_LABEL[kind])}` : ui`没有可关联的${uiText(EMAIL_LINK_LABEL[kind])}`} options={options[kind].filter(option => !m.links.some(row => row.kind === kind && row.id === option.value))} />
         <Button icon={Link2} disabled={locked || !target} onClick={() => void link({ kind, id: target }, '已关联')}>{uiText("关联")}</Button>
       </div>}
     </DetailBlock>
@@ -686,10 +700,12 @@ function ComposePane({ state, initial, locked, guardRef, onClose, onSave, onSend
     return () => { guardRef.current = null; };
   }, [guardRef, unsaved.guard, unsaved.release, unsaved.restore]);
   const handleSaveDraft = async () => {
+    if (uploadingRef.current) return false;
     unsaved.release();
     try {
       const ok = await onSave(v, initial.id);
       if (!ok) unsaved.restore();
+      return ok;
     } catch (problem) {
       unsaved.restore();
       throw problem;
@@ -700,8 +716,24 @@ function ComposePane({ state, initial, locked, guardRef, onClose, onSave, onSend
   const senders = state.email.accounts.filter(a => !a.removed).flatMap(a => [a.address, ...a.aliases].map(address => ({ value: `${a.id}\n${address}`, label: `${a.displayName} <${address}>` })));
   const contacts = [...state.contacts.filter(c => c.email).map(c => ({ email: c.email, label: `${c.name} · ${state.customers.find(row => row.id === c.customerId)?.name || ''}` })), ...state.market.suppliers.flatMap(sup => sup.contacts.filter(c => c.email).map(c => ({ email: c.email, label: `${c.name} · ${sup.name}` })))].filter((c, i, all) => all.findIndex(x => x.email.toLowerCase() === c.email.toLowerCase()) === i);
   const templates = [...(state.email.templates || []).filter(t => !t.archived).map(t => ({ value: 'c:' + t.id, label: t.name, subject: fillEmailTemplate(state, t.subject, v.links), body: fillEmailTemplate(state, t.body, v.links) })), ...EMAIL_TEMPLATES];
-  const { uploadFile } = useMistWorkspace(), [uploading, setUploading] = React.useState(''), uploadRef = React.useRef<HTMLInputElement>(null);
-  const upload = async (list: FileList | null) => { if (!list?.length) return; setUploading('…'); try { const added: string[] = []; for (const file of Array.from(list)) added.push((await uploadFile(file)).id); setV(prev => ({ ...prev, fileIds: [...new Set([...prev.fileIds, ...added])] })); setUploading(''); } catch (problem) { setUploading(problemText(problem, '附件上传未完成')); } finally { if (uploadRef.current) uploadRef.current.value = ''; } };
+  const { uploadFile } = useMistWorkspace(), [uploading, setUploading] = React.useState(''), uploadingRef = React.useRef(false), uploadRef = React.useRef<HTMLInputElement>(null);
+  const isUploading = uploading === '…';
+  const upload = async (list: FileList | null) => {
+    if (!list?.length || uploadingRef.current) return;
+    uploadingRef.current = true;
+    setUploading('…');
+    try {
+      const added: string[] = [];
+      for (const file of Array.from(list)) added.push((await uploadFile(file)).id);
+      setV(prev => ({ ...prev, fileIds: [...new Set([...prev.fileIds, ...added])] }));
+      setUploading('');
+    } catch (problem) {
+      setUploading(problemText(problem, '附件上传未完成'));
+    } finally {
+      uploadingRef.current = false;
+      if (uploadRef.current) uploadRef.current.value = '';
+    }
+  };
   const applyTemplate = (value: string) => {
     const t = templates.find(row => row.value === value);
     if (!t) { set('template', ''); return; }
@@ -736,9 +768,9 @@ function ComposePane({ state, initial, locked, guardRef, onClose, onSave, onSend
     <datalist id="mist-mail-contacts">{contacts.map(c => <option key={c.email} value={c.email}>{uiText(c.label)}</option>)}</datalist>
     {v.fileIds.length > 0 && <div className="mist-mail-cchips" aria-label={uiText("已添加的附件")}>{state.files.filter(file => v.fileIds.includes(file.id)).map(file => <span key={file.id} className="mist-mail-cchip"><Paperclip size={13} aria-hidden="true" /><span>{file.name}</span><button type="button" aria-label={ui`移除附件 ${file.name}`} onClick={() => toggleFile(file.id, false)}><X size={13} /></button></span>)}</div>}
     {picking && <div className="mist-mail-cpicker mist-mail-cfiles">
-      <div className="mist-row"><span className="mist-eyebrow">{uiText("从公司文件添加附件")}{uiText(v.fileIds.length ? ` · 已选 ${v.fileIds.length}` : '')}</span><span className="mist-spacer" /><TextLink onClick={() => setPicking(false)}>{uiText("完成")}</TextLink></div>
+      <div className="mist-row"><span className="mist-eyebrow">{uiText("从公司文件添加附件")}{v.fileIds.length ? <> {ui`· 已选 ${v.fileIds.length}`}</> : ''}</span><span className="mist-spacer" /><TextLink onClick={() => setPicking(false)}>{uiText("完成")}</TextLink></div>
       <SearchField value={fileQuery} onChange={setFileQuery} placeholder={uiText('搜索文件名')} />
-      {files.length ? <div className="mist-col mist-mail-files">{files.map(file => <Checkbox key={file.id} checked={v.fileIds.includes(file.id)} onChange={on => toggleFile(file.id, on)} label={uiText(file.name)} />)}</div> : <span className="mist-note">{uiText("公司还没有文件；请先在业务对象中上传。")}</span>}
+      {files.length ? <div className="mist-col mist-mail-files">{files.map(file => <Checkbox key={file.id} checked={v.fileIds.includes(file.id)} onChange={on => toggleFile(file.id, on)} label={<span>{file.name}</span>} />)}</div> : <span className="mist-note">{uiText("公司还没有文件；请先在业务对象中上传。")}</span>}
     </div>}
     {v.links.length > 0 && <div className="mist-col" style={{ gap: 6, marginTop: 16 }}>
       <span className="mist-eyebrow">{uiText("关联业务（随原邮件）")}</span>
@@ -746,13 +778,13 @@ function ComposePane({ state, initial, locked, guardRef, onClose, onSave, onSend
     </div>}
     </div>
     <footer className="mist-mail-composer-foot">
-      <div className="mist-mail-cbar"><Button variant="primary" icon={Send} disabled={locked || !!blocked} title={uiText(blocked || undefined)} onClick={() => void onSend(v, requestKey)}>{uiText("发送")}</Button><Button icon={PenLine} disabled={locked || !account} onClick={() => void handleSaveDraft()}>{uiText("保存草稿")}</Button>
-        <Button variant="quiet" icon={Paperclip} aria-expanded={picking} onClick={() => setPicking(open => !open)}>{uiText(v.fileIds.length ? `附件 ${v.fileIds.length}` : '公司文件')}</Button>
-        <Button variant="quiet" icon={Upload} disabled={locked || uploading === '…'} onClick={() => uploadRef.current?.click()}>{uiText('上传附件')}</Button><input ref={uploadRef} type="file" multiple hidden aria-label={uiText('上传附件')} onChange={event => void upload(event.target.files)} />
+      <div className="mist-mail-cbar"><Button variant="primary" icon={Send} disabled={locked || isUploading || !!blocked} title={uiText(isUploading ? '附件上传中，请稍候' : blocked || undefined)} onClick={() => { if (!uploadingRef.current) void onSend(v, requestKey); }}>{uiText("发送")}</Button><Button icon={PenLine} disabled={locked || isUploading || !account} title={uiText(isUploading ? '附件上传中，请稍候' : undefined)} onClick={() => void handleSaveDraft()}>{uiText("保存草稿")}</Button>
+        <Button variant="quiet" icon={Paperclip} aria-expanded={picking} onClick={() => setPicking(open => !open)}>{v.fileIds.length ? ui`附件 ${v.fileIds.length}` : uiText('公司文件')}</Button>
+        <Button variant="quiet" icon={Upload} disabled={locked || isUploading} onClick={() => uploadRef.current?.click()}>{uiText('上传附件')}</Button><input ref={uploadRef} type="file" multiple hidden aria-label={uiText('上传附件')} onChange={event => void upload(event.target.files)} />
         <Select aria-label={uiText("模板")} title={uiText("【】处替换为实际内容；签名取自邮箱账号设置")} value={v.template} onChange={event => applyTemplate(event.target.value)} placeholder={uiText("不使用模板")} options={templates.map(t => ({ value: t.value, label: t.label }))} />
         <span className="mist-spacer" /><Button variant="quiet" onClick={() => unsaved.guard(onClose)}>{uiText("取消")}</Button></div>
       {uploading && uploading !== '…' && <span className="mist-note mist-tone-bad">{uiText(uploading)}</span>}
-      <span className="mist-note">{uiText(blocked ? `发送：${blocked}` : '发送后由发件服务器投递；结果不确定时会留在待发送，不会自动重发。')}</span>
+      <span className="mist-note">{blocked ? ui`发送：${uiText(blocked)}` : uiText('发送后由发件服务器投递；结果不确定时会留在待发送，不会自动重发。')}</span>
     </footer>
     {unsaved.dialog}
   </section>;
@@ -781,20 +813,57 @@ const detectProviderByTransport = (transport?: EmailAccountInput['transport']): 
   const hit = MAIL_PROVIDERS.find(p => p.id !== 'custom' && p.transport.imapHost === host);
   return hit ? hit.id : 'custom';
 };
-type AccountForm = EmailAccountInput & { password: string; aliasText: string };
-const blankAccount = (): AccountForm => ({ address: '', displayName: '', kind: 'personal', memberIds: [], aliases: [], aliasText: '', signature: '', password: '', transport: { imapHost: '', imapPort: 993, imapSecure: true, smtpHost: '', smtpPort: 587, smtpSecure: false, username: '' } });
-const accountForm = (a: EmailAccount): AccountForm => ({ address: a.address, displayName: a.displayName, kind: a.kind, ...(a.ownerId ? { ownerId: a.ownerId } : {}), memberIds: a.memberIds || [], aliases: a.aliases, aliasText: a.aliases.join(', '), signature: a.signature, password: '', transport: a.transport || blankAccount().transport });
+const EMAIL_ADDR_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+const parsePort = (raw: string | number): number | null => {
+  const value = String(raw ?? '').trim();
+  if (!/^\d+$/.test(value)) return null;
+  const n = Number(value);
+  return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : null;
+};
+type AccountForm = EmailAccountInput & { password: string; aliasText: string; imapPortText: string; smtpPortText: string };
+const blankAccount = (): AccountForm => ({ address: '', displayName: '', kind: 'personal', memberIds: [], aliases: [], aliasText: '', signature: '', password: '', imapPortText: '993', smtpPortText: '587', transport: { imapHost: '', imapPort: 993, imapSecure: true, smtpHost: '', smtpPort: 587, smtpSecure: false, username: '' } });
+const accountForm = (a: EmailAccount): AccountForm => {
+  const transport = a.transport || blankAccount().transport;
+  return { address: a.address, displayName: a.displayName, kind: a.kind, ...(a.ownerId ? { ownerId: a.ownerId } : {}), memberIds: a.memberIds || [], aliases: a.aliases, aliasText: a.aliases.join(', '), signature: a.signature, password: '', imapPortText: String(transport.imapPort), smtpPortText: String(transport.smtpPort), transport };
+};
 
 /** 邮箱账号：本人接入个人邮箱、有权限者接入共享邮箱并选择成员；密码只提交给服务端校验并加密保存，不回显、不进入公司数据。 */
 function AccountsDrawer({ state, me, can, canAdmin, locked, run, mail, onClose }: { state: MistState; me: string; can: boolean; canAdmin: boolean; locked: boolean; run: (command: MistCommand) => Promise<{ result: { id?: string } }>; mail: Mail; onClose: () => void }) {
+  const locale = useInterfaceLanguage();
   const toast = useToast(), [editing, setEditing] = React.useState<{ id?: string; form: AccountForm } | null>(null), [problem, setProblem] = React.useState(''), [binding, setBinding] = React.useState<{ id: string; password: string } | null>(null);
   const [provider, setProvider] = React.useState<MailProviderId>('custom'), [showAdvanced, setShowAdvanced] = React.useState(false), [nameTouched, setNameTouched] = React.useState(false);
   const [confirming, setConfirming] = React.useState<{ kind: 'disconnect' | 'remove'; id: string; name: string } | null>(null), [removeReason, setRemoveReason] = React.useState('');
+  const [busy, setBusy] = React.useState(false);
+  const busyRef = React.useRef(false);
+  const savingNow = locked || busy;
+  const initialFormRef = React.useRef<string | null>(null);
+  const editingSnapshot = React.useMemo(() => (editing ? stableJson(editing.form) : null), [editing]);
+  const editingDirty = !!editing && initialFormRef.current !== null && editingSnapshot !== initialFormRef.current;
+  const unsaved = useUnsavedGuard({ dirty: editingDirty });
   const receiving=useMailReceiving(state.email.accounts);
   const allMembers = ((state as MistState & { members?: Array<{ userId: string; name: string }> }).members || []);
   const activeOwnerId = editing?.form.ownerId || me;
   const members = allMembers.filter(row => row.userId !== activeOwnerId);
-  const attempt = async (work: () => Promise<unknown>, done: string) => { setProblem(''); try { await work(); toast(done); return true; } catch (failure) { setProblem(problemText(failure, '操作未完成，请重试')); return false; } };
+  const attempt = async (work: () => Promise<unknown>, done: string) => {
+    if (busyRef.current) return false;
+    busyRef.current = true;
+    setBusy(true);
+    setProblem('');
+    try {
+      await work();
+      toast(done);
+      return true;
+    } catch (failure) {
+      setProblem(problemText(failure, '操作未完成，请重试'));
+      return false;
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
+  const closeConfirm = () => { setConfirming(null); setRemoveReason(''); };
+  const requestCloseDrawer = () => { if (savingNow || busyRef.current) return; unsaved.guard(onClose); };
+  const requestCancelEdit = () => { if (savingNow || busyRef.current) return; unsaved.guard(() => { initialFormRef.current = null; setEditing(null); }); };
   const chooseProvider = (id: MailProviderId) => {
     const preset = MAIL_PROVIDERS.find(p => p.id === id)!;
     setProvider(id);
@@ -802,12 +871,15 @@ function AccountsDrawer({ state, me, can, canAdmin, locked, run, mail, onClose }
     setEditing(prev => {
       if (!prev) return prev;
       const wasPreset = MAIL_PROVIDERS.some(p => p.id !== 'custom' && p.transport.imapHost === prev.form.transport.imapHost);
+      const usePrev = id === 'custom' && !wasPreset;
       return {
         ...prev,
         form: {
           ...prev.form,
-          transport: id === 'custom'
-            ? (wasPreset ? { ...preset.transport, username: prev.form.transport.username } : { ...prev.form.transport })
+          imapPortText: usePrev ? prev.form.imapPortText : String(preset.transport.imapPort),
+          smtpPortText: usePrev ? prev.form.smtpPortText : String(preset.transport.smtpPort),
+          transport: usePrev
+            ? { ...prev.form.transport }
             : { ...preset.transport, username: prev.form.transport.username },
         },
       };
@@ -826,6 +898,8 @@ function AccountsDrawer({ state, me, can, canAdmin, locked, run, mail, onClose }
           ...prev.form,
           address: value,
           displayName: nameTouched ? prev.form.displayName : (localPart || prev.form.displayName),
+          imapPortText: String(preset.transport.imapPort),
+          smtpPortText: String(preset.transport.smtpPort),
           transport: { ...preset.transport, username: prev.form.transport.username },
         },
       } : prev);
@@ -846,7 +920,14 @@ function AccountsDrawer({ state, me, can, canAdmin, locked, run, mail, onClose }
     setShowAdvanced(false);
     setNameTouched(false);
     const aliyun = MAIL_PROVIDERS[0];
-    setEditing({ form: { ...blankAccount(), transport: { ...aliyun.transport, username: '' } } });
+    const form: AccountForm = {
+      ...blankAccount(),
+      imapPortText: String(aliyun.transport.imapPort),
+      smtpPortText: String(aliyun.transport.smtpPort),
+      transport: { ...aliyun.transport, username: '' },
+    };
+    initialFormRef.current = stableJson(form);
+    setEditing({ form });
   };
   const openEdit = (a: EmailAccount) => {
     setProblem('');
@@ -854,12 +935,21 @@ function AccountsDrawer({ state, me, can, canAdmin, locked, run, mail, onClose }
     setProvider(p);
     setShowAdvanced(p === 'custom');
     setNameTouched(true);
-    setEditing({ id: a.id, form: accountForm(a) });
+    const form = accountForm(a);
+    initialFormRef.current = stableJson(form);
+    setEditing({ id: a.id, form });
   };
   const save = async () => {
-    if (!editing) return; const { password, aliasText, ownerId, ...input } = editing.form;
-    const displayName = input.displayName.trim() || input.address.trim().split('@')[0] || input.address.trim();
-    const transport = { ...input.transport, username: input.transport.username.trim() || input.address.trim() };
+    if (!editing || busyRef.current || locked) return;
+    const { password, aliasText, ownerId, imapPortText, smtpPortText, ...input } = editing.form;
+    const trimmedAddress = input.address.trim();
+    if (!EMAIL_ADDR_RE.test(trimmedAddress)) { setProblem('邮箱地址格式无效'); return; }
+    const imapPort = parsePort(imapPortText);
+    const smtpPort = parsePort(smtpPortText);
+    if (imapPort === null) { setProblem('收信端口无效（1–65535）'); return; }
+    if (smtpPort === null) { setProblem('发信端口无效（1–65535）'); return; }
+    const displayName = input.displayName.trim() || trimmedAddress.split('@')[0] || trimmedAddress;
+    const transport = { ...input.transport, imapPort, smtpPort, username: input.transport.username.trim() || trimmedAddress };
     const payload = {
       ...input,
       displayName,
@@ -878,6 +968,7 @@ function AccountsDrawer({ state, me, can, canAdmin, locked, run, mail, onClose }
       existing.transport?.username?.toLowerCase() !== transport.username.toLowerCase()
     );
     const nextSourceGeneration = existing ? (existing.sourceGeneration || 1) + (imapChanged ? 1 : 0) : 1;
+    unsaved.release();
     const saved = await attempt(async () => {
       const receipt = await run({ type: 'email.account.save', payload: { ...(id ? { id } : {}), input: payload } } as MistCommand);
       id = String(receipt.result.id || id || '');
@@ -888,46 +979,57 @@ function AccountsDrawer({ state, me, can, canAdmin, locked, run, mail, onClose }
         void mail({ kind: 'sync', accountId: id }).catch(() => {});
       }
     }, password ? '邮箱已连接，正在同步邮件' : '邮箱设置已保存');
-    if (saved) setEditing(null); else if (id && !editing.id) setEditing(prev => prev ? { ...prev, id } : prev);
+    if (saved) { initialFormRef.current = null; setEditing(null); }
+    else {
+      unsaved.restore();
+      if (id && !editing.id) setEditing(prev => prev ? { ...prev, id } : prev);
+    }
   };
   const set = <K extends keyof AccountForm>(key: K, value: AccountForm[K]) => setEditing(prev => prev ? { ...prev, form: { ...prev.form, [key]: value } } : prev);
   const setT = <K extends keyof AccountForm['transport']>(key: K, value: AccountForm['transport'][K]) => setEditing(prev => prev ? { ...prev, form: { ...prev.form, transport: { ...prev.form.transport, [key]: value } } } : prev);
   const f = editing?.form;
   const activePreset = MAIL_PROVIDERS.find(p => p.id === provider) || MAIL_PROVIDERS[MAIL_PROVIDERS.length - 1];
   const resolvedName = (f?.displayName || '').trim() || (f?.address || '').trim().split('@')[0] || '';
-  return <Drawer open onClose={onClose} title={uiText(editing ? (editing.id ? '修改邮箱设置' : '接入邮箱') : '邮箱账号')} sub={uiText(editing ? undefined : '个人邮箱仅本人可见；共享邮箱对接入人与所选成员可见')} size="lg"
-    footer={editing ? <div className="mist-row" style={{ width: '100%' }}><span className="mist-spacer" /><Button onClick={() => setEditing(null)}>{uiText("返回")}</Button><Button variant="primary" disabled={locked || !f!.address.trim() || !resolvedName || !f!.transport.imapHost.trim() || !f!.transport.smtpHost.trim() || (!editing.id && !f!.password)} onClick={() => void save()}>{uiText(f!.password ? '保存并验证登录' : '保存设置')}</Button></div>
-      : <div className="mist-row" style={{ width: '100%' }}><span className="mist-spacer" /><Button onClick={onClose}>{uiText("关闭")}</Button>{can && <Button variant="primary" icon={Plus} disabled={locked} onClick={openNew}>{uiText("接入邮箱")}</Button>}</div>}>
+  const validAddress = !!f && EMAIL_ADDR_RE.test(f.address.trim());
+  const validImapPort = f ? parsePort(f.imapPortText) : null;
+  const validSmtpPort = f ? parsePort(f.smtpPortText) : null;
+  const addressError = f && f.address.trim() && !validAddress ? '邮箱地址格式无效' : undefined;
+  const imapPortError = f && validImapPort === null ? '端口无效（1–65535）' : undefined;
+  const smtpPortError = f && validSmtpPort === null ? '端口无效（1–65535）' : undefined;
+  const canSubmit = !!f && validAddress && !!resolvedName && !!f.transport.imapHost.trim() && !!f.transport.smtpHost.trim() && validImapPort !== null && validSmtpPort !== null && (!!editing?.id || !!f.password);
+  return <Drawer open onClose={requestCloseDrawer} title={uiText(editing ? (editing.id ? '修改邮箱设置' : '接入邮箱') : '邮箱账号')} sub={uiText(editing ? undefined : '个人邮箱仅本人可见；共享邮箱对接入人与所选成员可见')} size="lg"
+    footer={editing ? <div className="mist-row" style={{ width: '100%' }}><span className="mist-spacer" /><Button disabled={savingNow} onClick={requestCancelEdit}>{uiText("返回")}</Button><Button variant="primary" disabled={savingNow || !canSubmit} onClick={() => void save()}>{uiText(f!.password ? '保存并验证登录' : '保存设置')}</Button></div>
+      : <div className="mist-row" style={{ width: '100%' }}><span className="mist-spacer" /><Button disabled={savingNow} onClick={requestCloseDrawer}>{uiText("关闭")}</Button>{can && <Button variant="primary" icon={Plus} disabled={savingNow} onClick={openNew}>{uiText("接入邮箱")}</Button>}</div>}>
     <MailReceivingNotice control={receiving}/>
     {problem && <Banner tone="bad" title={uiText("未完成")}>{problem}</Banner>}
     {editing && f ? <FormGrid>
       <Field label={uiText("邮箱服务商")} full>
         <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }}>
           {MAIL_PROVIDERS.map(item => (
-            <Button key={item.id} size="sm" variant={provider === item.id ? undefined : 'quiet'} aria-pressed={provider === item.id} onClick={() => chooseProvider(item.id)}>{uiText(item.label)}</Button>
+            <Button key={item.id} size="sm" disabled={savingNow} variant={provider === item.id ? undefined : 'quiet'} aria-pressed={provider === item.id} onClick={() => chooseProvider(item.id)}>{uiText(item.label)}</Button>
           ))}
         </div>
       </Field>
-      <Field label={uiText("邮箱地址")} required full={provider !== 'custom' && !showAdvanced}><TextInput aria-label={uiText("邮箱地址")} type="email" value={f.address} onChange={event => onAddressChange(event.target.value)} placeholder="name@company.com" /></Field>
-      <Field label={uiText(editing.id ? '密码 / 授权码（重新绑定时填写）' : '密码 / 授权码')} required={!editing.id} full={provider !== 'custom' && !showAdvanced} hint={uiText(activePreset.passwordHint)}><TextInput aria-label={uiText("密码或授权码")} type="password" value={f.password} onChange={event => set('password', event.target.value)} autoComplete="new-password" /></Field>
+      <Field label={uiText("邮箱地址")} required error={addressError} full={provider !== 'custom' && !showAdvanced}><TextInput aria-label={uiText("邮箱地址")} type="email" disabled={savingNow} value={f.address} onChange={event => onAddressChange(event.target.value)} placeholder="name@company.com" /></Field>
+      <Field label={uiText(editing.id ? '密码 / 授权码（重新绑定时填写）' : '密码 / 授权码')} required={!editing.id} full={provider !== 'custom' && !showAdvanced} hint={uiText(activePreset.passwordHint)}><TextInput aria-label={uiText("密码或授权码")} type="password" disabled={savingNow} value={f.password} onChange={event => set('password', event.target.value)} autoComplete="new-password" /></Field>
       {provider !== 'custom' && (
         <div style={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
           <small className="mist-muted">{ui`已自动匹配 ${uiText(activePreset.label)} 安全连接`}</small>
-          <Button size="sm" variant="quiet" onClick={() => setShowAdvanced(v => !v)}>{uiText(showAdvanced ? '收起更多设置' : '更多设置')}</Button>
+          <Button size="sm" variant="quiet" disabled={savingNow} onClick={() => setShowAdvanced(v => !v)}>{uiText(showAdvanced ? '收起更多设置' : '更多设置')}</Button>
         </div>
       )}
       {(provider === 'custom' || showAdvanced) && <>
-        <Field label={uiText("显示名称")} required><TextInput aria-label={uiText("显示名称")} value={f.displayName} onChange={event => { setNameTouched(true); set('displayName', event.target.value); }} /></Field>
-        <Field label={uiText("类型")} required hint={uiText(canAdmin ? '共享邮箱对所选成员可见' : '接入共享邮箱需要邮件账户管理权限')}><Select aria-label={uiText("邮箱类型")} value={f.kind} onChange={event => set('kind', event.target.value as AccountForm['kind'])} options={[{ value: 'personal', label: '个人邮箱' }, ...(canAdmin || f.kind === 'shared' ? [{ value: 'shared', label: '共享邮箱' }] : [])]} /></Field>
-        <Field label={uiText("别名")} hint={uiText("可用作发件身份的其他地址，逗号分隔")}><TextInput aria-label={uiText("别名")} value={f.aliasText} onChange={event => set('aliasText', event.target.value)} /></Field>
-        {editing.id && f.kind === 'shared' && canAdmin && allMembers.length > 0 && <Field label={uiText("接入人")} full><Select aria-label={uiText("接入人")} value={f.ownerId || me} onChange={event => { const nextOwner = event.target.value; setEditing(prev => prev ? { ...prev, form: { ...prev.form, ownerId: nextOwner, memberIds: prev.form.memberIds.filter(mid => mid !== nextOwner) } } : prev); }} options={[...(f.ownerId && !allMembers.some(m => m.userId === f.ownerId) ? [{ value: f.ownerId, label: state.email.accounts.find(a => a.id === editing.id)?.ownerName || f.ownerId }] : []), ...allMembers.map(row => ({ value: row.userId, label: row.name }))]} /></Field>}
-        {f.kind === 'shared' && <Field label={uiText("共享成员")} full hint={uiText("只能选择本公司已授权的账号")}>{members.length ? <div className="mist-col">{members.map(row => <Checkbox key={row.userId} checked={f.memberIds.includes(row.userId)} onChange={on => set('memberIds', on ? [...f.memberIds, row.userId] : f.memberIds.filter(id => id !== row.userId))} label={uiText(row.name)} />)}</div> : <span className="mist-note">{uiText("本公司还没有其他成员。")}</span>}</Field>}
-        <Field label={uiText("收信服务器（IMAP）")} required><TextInput aria-label={uiText("IMAP 服务器")} value={f.transport.imapHost} onChange={event => setT('imapHost', event.target.value)} placeholder="imap.company.com" /></Field>
-        <Field label={uiText("IMAP 端口与加密")}><span style={PORT_ROW}><TextInput aria-label={uiText("IMAP 端口")} type="number" value={String(f.transport.imapPort)} onChange={event => setT('imapPort', Number(event.target.value))} /><Select aria-label={uiText("IMAP 加密")} value={f.transport.imapSecure ? 'ssl' : 'starttls'} onChange={event => setT('imapSecure', event.target.value === 'ssl')} options={[{ value: 'ssl', label: 'SSL/TLS' }, { value: 'starttls', label: 'STARTTLS' }]} /></span></Field>
-        <Field label={uiText("发信服务器（SMTP）")} required><TextInput aria-label={uiText("SMTP 服务器")} value={f.transport.smtpHost} onChange={event => setT('smtpHost', event.target.value)} placeholder="smtp.company.com" /></Field>
-        <Field label={uiText("SMTP 端口与加密")}><span style={PORT_ROW}><TextInput aria-label={uiText("SMTP 端口")} type="number" value={String(f.transport.smtpPort)} onChange={event => setT('smtpPort', Number(event.target.value))} /><Select aria-label={uiText("SMTP 加密")} value={f.transport.smtpSecure ? 'ssl' : 'starttls'} onChange={event => setT('smtpSecure', event.target.value === 'ssl')} options={[{ value: 'starttls', label: 'STARTTLS' }, { value: 'ssl', label: 'SSL/TLS' }]} /></span></Field>
-        <Field label={uiText("登录用户名")} hint={uiText("留空则使用邮箱地址")}><TextInput aria-label={uiText("登录用户名")} value={f.transport.username} onChange={event => setT('username', event.target.value)} autoComplete="off" /></Field>
-        <Field label={uiText("签名")} full><TextArea aria-label={uiText("签名")} rows={3} value={f.signature} onChange={event => set('signature', event.target.value)} /></Field>
+        <Field label={uiText("显示名称")} required><TextInput aria-label={uiText("显示名称")} disabled={savingNow} value={f.displayName} onChange={event => { setNameTouched(true); set('displayName', event.target.value); }} /></Field>
+        <Field label={uiText("类型")} required hint={uiText(canAdmin ? '共享邮箱对所选成员可见' : '接入共享邮箱需要邮件账户管理权限')}><Select aria-label={uiText("邮箱类型")} disabled={savingNow} value={f.kind} onChange={event => set('kind', event.target.value as AccountForm['kind'])} options={[{ value: 'personal', label: '个人邮箱' }, ...(canAdmin || f.kind === 'shared' ? [{ value: 'shared', label: '共享邮箱' }] : [])]} /></Field>
+        <Field label={uiText("别名")} hint={uiText("可用作发件身份的其他地址，逗号分隔")}><TextInput aria-label={uiText("别名")} disabled={savingNow} value={f.aliasText} onChange={event => set('aliasText', event.target.value)} /></Field>
+        {editing.id && f.kind === 'shared' && canAdmin && allMembers.length > 0 && <Field label={uiText("接入人")} full><Select aria-label={uiText("接入人")} disabled={savingNow} value={f.ownerId || me} onChange={event => { const nextOwner = event.target.value; setEditing(prev => prev ? { ...prev, form: { ...prev.form, ownerId: nextOwner, memberIds: prev.form.memberIds.filter(mid => mid !== nextOwner) } } : prev); }} options={[...(f.ownerId && !allMembers.some(m => m.userId === f.ownerId) ? [{ value: f.ownerId, label: state.email.accounts.find(a => a.id === editing.id)?.ownerName || f.ownerId }] : []), ...allMembers.map(row => ({ value: row.userId, label: row.name }))]} /></Field>}
+        {f.kind === 'shared' && <Field label={uiText("共享成员")} full hint={uiText("只能选择本公司已授权的账号")}>{members.length ? <div className="mist-col">{members.map(row => <Checkbox key={row.userId} disabled={savingNow} checked={f.memberIds.includes(row.userId)} onChange={on => set('memberIds', on ? [...f.memberIds, row.userId] : f.memberIds.filter(id => id !== row.userId))} label={uiText(row.name)} />)}</div> : <span className="mist-note">{uiText("本公司还没有其他成员。")}</span>}</Field>}
+        <Field label={uiText("收信服务器（IMAP）")} required><TextInput aria-label={uiText("IMAP 服务器")} disabled={savingNow} value={f.transport.imapHost} onChange={event => setT('imapHost', event.target.value)} placeholder="imap.company.com" /></Field>
+        <Field label={uiText("IMAP 端口与加密")} error={imapPortError}><span style={PORT_ROW}><TextInput aria-label={uiText("IMAP 端口")} type="number" min={1} max={65535} step={1} disabled={savingNow} value={f.imapPortText} onChange={event => { const raw = event.target.value; setEditing(prev => prev ? { ...prev, form: { ...prev.form, imapPortText: raw, transport: { ...prev.form.transport, imapPort: parsePort(raw) ?? 0 } } } : prev); }} /><Select aria-label={uiText("IMAP 加密")} disabled={savingNow} value={f.transport.imapSecure ? 'ssl' : 'starttls'} onChange={event => setT('imapSecure', event.target.value === 'ssl')} options={[{ value: 'ssl', label: 'SSL/TLS' }, { value: 'starttls', label: 'STARTTLS' }]} /></span></Field>
+        <Field label={uiText("发信服务器（SMTP）")} required><TextInput aria-label={uiText("SMTP 服务器")} disabled={savingNow} value={f.transport.smtpHost} onChange={event => setT('smtpHost', event.target.value)} placeholder="smtp.company.com" /></Field>
+        <Field label={uiText("SMTP 端口与加密")} error={smtpPortError}><span style={PORT_ROW}><TextInput aria-label={uiText("SMTP 端口")} type="number" min={1} max={65535} step={1} disabled={savingNow} value={f.smtpPortText} onChange={event => { const raw = event.target.value; setEditing(prev => prev ? { ...prev, form: { ...prev.form, smtpPortText: raw, transport: { ...prev.form.transport, smtpPort: parsePort(raw) ?? 0 } } } : prev); }} /><Select aria-label={uiText("SMTP 加密")} disabled={savingNow} value={f.transport.smtpSecure ? 'ssl' : 'starttls'} onChange={event => setT('smtpSecure', event.target.value === 'ssl')} options={[{ value: 'starttls', label: 'STARTTLS' }, { value: 'ssl', label: 'SSL/TLS' }]} /></span></Field>
+        <Field label={uiText("登录用户名")} hint={uiText("留空则使用邮箱地址")}><TextInput aria-label={uiText("登录用户名")} disabled={savingNow} value={f.transport.username} onChange={event => setT('username', event.target.value)} autoComplete="off" /></Field>
+        <Field label={uiText("签名")} full><TextArea aria-label={uiText("签名")} rows={3} disabled={savingNow} value={f.signature} onChange={event => set('signature', event.target.value)} /></Field>
       </>}
     </FormGrid>
     : state.email.accounts.length ? <div className="mist-col" style={{ gap: 12 }}>{state.email.accounts.map(a => {
@@ -936,23 +1038,24 @@ function AccountsDrawer({ state, me, can, canAdmin, locked, run, mail, onClose }
         <div className="mist-row" style={{ flexWrap: 'wrap' }}><b>{a.displayName}</b><small className="mist-muted">{a.address}</small><span className="mist-spacer" /><Pill>{uiText(a.kind === 'shared' ? '共享邮箱' : '个人邮箱')}</Pill><Pill tone={c.tone}>{uiText(c.label)}</Pill></div>
         {a.lastError && <span className="mist-note" data-tone="bad">{a.lastError.message}（{when(a.lastError.at)}）</span>}
         {(a.folders || []).filter(row => row.error).map(row => <span key={row.remote} className="mist-note">{row.remote}：{row.error}</span>)}
-        <small className="mist-muted">{uiText(a.example ? '演示公司合成数据，不连接服务器' : `接入人 ${a.ownerName}${a.kind === 'shared' ? ` · 成员 ${a.memberNames.join('、') || '无'}` : ''}${a.transport ? ` · ${a.transport.imapHost}:${a.transport.imapPort} / ${a.transport.smtpHost}:${a.transport.smtpPort}` : ''}`)}</small>
-        {a.removed ? <span className="mist-note">{ui`已移除：${a.removed.reason}`}</span> : <MailReceivingControl account={a} control={receiving} locked={locked}/>}
+        <small className="mist-muted">{a.example ? uiText('演示公司合成数据，不连接服务器') : <>{ui`接入人 ${a.ownerName}`}{a.kind === 'shared' ? <> {ui`· 成员 ${a.memberNames.join(locale === 'en-US' ? ', ' : '、') || uiText('无')}`}</> : null}{a.transport ? ` · ${a.transport.imapHost}:${a.transport.imapPort} / ${a.transport.smtpHost}:${a.transport.smtpPort}` : ''}</>}</small>
+        {a.removed ? <span className="mist-note">{ui`已移除：${a.removed.reason}`}</span> : <MailReceivingControl account={a} control={receiving} locked={savingNow}/>}
         {canManage && can && (binding?.id === a.id
-          ? <div className="mist-row" style={{ flexWrap: 'wrap' }}><TextInput aria-label={ui`${a.displayName} 密码或授权码`} type="password" autoComplete="new-password" value={binding.password} onChange={event => setBinding({ id: a.id, password: event.target.value })} /><Button onClick={() => setBinding(null)}>{uiText("取消")}</Button><Button variant="primary" disabled={locked || !binding.password} onClick={() => void attempt(() => mail({ kind: 'bind', accountId: a.id, password: binding.password }), '凭据验证通过，已绑定').then(ok => { if (ok) { setBinding(null); void receiving.refresh(); } })}>{uiText("验证并绑定")}</Button></div>
+          ? <div className="mist-row" style={{ flexWrap: 'wrap' }}><TextInput aria-label={ui`${a.displayName} 密码或授权码`} type="password" autoComplete="new-password" disabled={savingNow} value={binding.password} onChange={event => setBinding({ id: a.id, password: event.target.value })} /><Button disabled={savingNow} onClick={() => setBinding(null)}>{uiText("取消")}</Button><Button variant="primary" disabled={savingNow || !binding.password} onClick={() => void attempt(() => mail({ kind: 'bind', accountId: a.id, password: binding.password }), '凭据验证通过，已绑定').then(ok => { if (ok) { setBinding(null); void receiving.refresh(); } })}>{uiText("验证并绑定")}</Button></div>
           : <div className="mist-row" style={{ flexWrap: 'wrap' }}>
-            <Button size="sm" icon={Settings2} disabled={locked||a.kind==='shared'&&!canAdmin} title={uiText(a.kind==='shared'&&!canAdmin?'需要邮件账户管理权限':undefined)} onClick={() => openEdit(a)}>{uiText("修改设置")}</Button>
-            <Button size="sm" icon={KeyRound} disabled={locked || !a.transport} onClick={() => setBinding({ id: a.id, password: '' })}>{uiText(a.credentialSet ? '重新绑定凭据' : '绑定凭据')}</Button>
-            {a.credentialSet && <Button size="sm" icon={Unlink} disabled={locked} onClick={() => setConfirming({ kind: 'disconnect', id: a.id, name: a.address })}>{uiText("断开")}</Button>}
-            {!a.credentialSet && !a.example && <Button size="sm" variant="quiet" disabled={locked} onClick={() => setConfirming({ kind: 'remove', id: a.id, name: a.address })}>{uiText("移除邮箱")}</Button>}
+            <Button size="sm" icon={Settings2} disabled={savingNow||a.kind==='shared'&&!canAdmin} title={uiText(a.kind==='shared'&&!canAdmin?'需要邮件账户管理权限':undefined)} onClick={() => openEdit(a)}>{uiText("修改设置")}</Button>
+            <Button size="sm" icon={KeyRound} disabled={savingNow || !a.transport} onClick={() => setBinding({ id: a.id, password: '' })}>{uiText(a.credentialSet ? '重新绑定凭据' : '绑定凭据')}</Button>
+            {a.credentialSet && <Button size="sm" icon={Unlink} disabled={savingNow} onClick={() => { setRemoveReason(''); setConfirming({ kind: 'disconnect', id: a.id, name: a.address }); }}>{uiText("断开")}</Button>}
+            {!a.credentialSet && !a.example && <Button size="sm" variant="quiet" disabled={savingNow} onClick={() => { setRemoveReason(''); setConfirming({ kind: 'remove', id: a.id, name: a.address }); }}>{uiText("移除邮箱")}</Button>}
           </div>)}
         {!canManage && !a.example && !a.removed && <span className="mist-note">{uiText("由 ")}{a.ownerName}{uiText(" 接入；只有接入人可以修改设置或凭据。")}</span>}
       </Card>; })}</div>
     : <EmptyState icon={Mail} title={uiText("还没有邮箱")} description={can ? undefined : uiText('你的账号没有邮件编辑权限，不能接入邮箱。')} compact />}
-    {canAdmin && !editing && <TemplateManager state={state} locked={locked} run={run} />}
-    <Dialog open={!!confirming} title={uiText(confirming?.kind === 'remove' ? '移除邮箱' : '断开邮箱')} onClose={() => setConfirming(null)} footer={<><Button onClick={() => setConfirming(null)}>{uiText('取消')}</Button><Button variant="danger" disabled={locked || confirming?.kind === 'remove' && !removeReason.trim()} onClick={() => { const c = confirming!; setConfirming(null); void (c.kind === 'disconnect' ? attempt(() => mail({ kind: 'disconnect', accountId: c.id }), '已断开，凭据已删除') : attempt(() => run({ type: 'email.account.remove', payload: { id: c.id, reason: removeReason.trim() } }), '邮箱已移除')); setRemoveReason(''); }}>{uiText(confirming?.kind === 'remove' ? '移除' : '断开')}</Button></>}>
-      {confirming?.kind === 'remove' ? <><p className="mist-sub">{uiText(`${confirming.name} 移除后不再收发，已有邮件保留。`)}</p><Field label={uiText('移除原因')} required><TextInput aria-label={uiText('移除原因')} value={removeReason} onChange={e => setRemoveReason(e.target.value)} /></Field></> : <p className="mist-sub">{uiText(`${confirming?.name || ''} 断开后立即停止同步与发信，需重新绑定凭据。`)}</p>}
+    {canAdmin && !editing && <TemplateManager state={state} locked={savingNow} run={run} />}
+    <Dialog open={!!confirming} title={uiText(confirming?.kind === 'remove' ? '移除邮箱' : '断开邮箱')} onClose={closeConfirm} footer={<><Button disabled={savingNow} onClick={closeConfirm}>{uiText('取消')}</Button><Button variant="danger" disabled={savingNow || confirming?.kind === 'remove' && !removeReason.trim()} onClick={() => { const c = confirming; if (!c || busyRef.current || locked) return; const reason = removeReason.trim(); closeConfirm(); void (c.kind === 'disconnect' ? attempt(() => mail({ kind: 'disconnect', accountId: c.id }), '已断开，凭据已删除') : attempt(() => run({ type: 'email.account.remove', payload: { id: c.id, reason } }), '邮箱已移除')); }}>{uiText(confirming?.kind === 'remove' ? '移除' : '断开')}</Button></>}>
+      {confirming?.kind === 'remove' ? <><p className="mist-sub">{ui`${confirming.name} 移除后不再收发，已有邮件保留。`}</p><Field label={uiText('移除原因')} required><TextInput aria-label={uiText('移除原因')} value={removeReason} onChange={e => setRemoveReason(e.target.value)} /></Field></> : <p className="mist-sub">{ui`${confirming?.name || ''} 断开后立即停止同步与发信，需重新绑定凭据。`}</p>}
     </Dialog>
+    {unsaved.dialog}
   </Drawer>;
 }
 

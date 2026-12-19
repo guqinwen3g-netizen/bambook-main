@@ -10,7 +10,9 @@ const session=vi.hoisted(()=>({denied:new Set<string>()}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:'sales',displayName:'顾言'},sessionKey:'s',hasPermission:(p:string)=>!session.denied.has(p),canAccessView:()=>true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 import {EmailsPage,EMAIL_TEMPLATES,applyEmailTemplateBody,contactSuggestion,documentLinkSuggestions} from './EmailsPage';
+import {MailReviewPanel} from './MailReviewPanel';
 import {PageNavigationGuardContext,usePageNavigationController} from '../../../../../components/mist/pageNavigation';
+import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
 let host:HTMLElement,root:Root;const go=vi.fn();let n=0;
 const ctx={id:()=>'id-'+(++n),now:'2026-10-14T02:00:00Z',actorName:'顾言'} as any;
@@ -18,8 +20,8 @@ function render(id?:string){act(()=>root.render(<MistRoot><ToastProvider><Nav.Pr
 const button=(label:string)=>[...document.querySelectorAll('button')].find(b=>b.textContent?.trim()===label) as HTMLButtonElement|undefined;
 function analysisMail() { const m=store.state!.email.messages[0];m.example=false;m.analysis={id:'analysis-1',at:ctx.now,actor:'顾言',sourceHash:'test',category:'订单往来',summary:'待确认的订单需求',fields:[{id:'field-1',field:'数量',value:'1,200 件',source:'body',quote:'双面羊毛城市大衣 1,200 件'}],warnings:[],truncated:false,attachmentCount:1};return m; }
 async function click(node:HTMLElement){await act(async()=>node.click());}
-beforeEach(()=>{session.denied=new Set();store.state=createMistState(ctx,'demo');store.run.mockReset();store.run.mockResolvedValue({result:{}});store.mail.mockReset();store.recover.mockReset();store.closeMailReview.mockReset();store.pending=null;store.saving=false;store.downloadFile.mockReset();go.mockReset();host=document.createElement('div');document.body.append(host);root=createRoot(host);});
-afterEach(()=>{act(()=>root.unmount());host.remove();});
+beforeEach(()=>{session.denied=new Set();setInterfaceLanguage('zh-CN');store.state=createMistState(ctx,'demo');store.run.mockReset();store.run.mockResolvedValue({result:{}});store.mail.mockReset();store.recover.mockReset();store.uploadFile.mockReset();store.closeMailReview.mockReset();store.pending=null;store.saving=false;store.downloadFile.mockReset();go.mockReset();host=document.createElement('div');document.body.append(host);root=createRoot(host);});
+afterEach(()=>{setInterfaceLanguage('zh-CN');act(()=>root.unmount());host.remove();});
 
 it('requires explicit AI consent and does not call the model when cancelled',async()=>{
   const m=store.state!.email.messages[0];m.example=false;render(m.id);await click(button('AI 整理')!);
@@ -668,4 +670,254 @@ it('W46 Track C: applying a template in ComposePane preserves custom user input 
   const noSigReply = '手写补充内容\n\n--\n\n\n——— 原邮件 ———\n发件人：buyer@partner.test';
   const mergedNoSig = applyEmailTemplateBody(noSigReply, '模板正文', '');
   expect(mergedNoSig).toBe('手写补充内容\n\n模板正文\n\n——— 原邮件 ———\n发件人：buyer@partner.test');
+});
+
+it('W68-Fix-B: disables send and save draft while attachment upload is in progress', async () => {
+  store.state = realState();
+  let finishUpload!: (file: { id: string; name: string }) => void;
+  store.uploadFile.mockImplementation(() => new Promise(resolve => { finishUpload = resolve; }));
+  render();
+  await click(button('写邮件')!);
+  type('收件人', 'buyer@partner.test');
+  type('主题', '带附件报价');
+
+  const sendBtn = () => [...document.querySelectorAll('button')].filter(b => b.textContent?.trim() === '发送').at(-1) as HTMLButtonElement;
+  const saveBtn = () => button('保存草稿')!;
+  expect(sendBtn().disabled).toBe(false);
+  expect(saveBtn().disabled).toBe(false);
+
+  const fileInput = document.querySelector('input[type="file"][aria-label="上传附件"]') as HTMLInputElement;
+  const sampleFile = new File(['hello'], 'spec.pdf', { type: 'application/pdf' });
+  await act(async () => {
+    Object.defineProperty(fileInput, 'files', { configurable: true, value: [sampleFile] });
+    fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+
+  expect(sendBtn().disabled).toBe(true);
+  expect(saveBtn().disabled).toBe(true);
+  expect(button('上传附件')!.disabled).toBe(true);
+
+  await act(async () => { finishUpload({ id: 'file-uploaded', name: 'spec.pdf' }); });
+  expect(sendBtn().disabled).toBe(false);
+  expect(saveBtn().disabled).toBe(false);
+  expect(button('上传附件')!.disabled).toBe(false);
+});
+
+it('W68-Fix-B: stale saveDraft completion never closes a newly opened compose window', async () => {
+  store.state = realState();
+  let finishFirstSave!: (value: unknown) => void;
+  store.run.mockImplementationOnce(() => new Promise(resolve => { finishFirstSave = resolve; }));
+  render();
+
+  await click(button('写邮件')!);
+  type('主题', '草稿 A');
+  await click(button('保存草稿')!);
+  expect(store.run).toHaveBeenCalledTimes(1);
+
+  // Close compose A and open compose B while draft A save is still pending.
+  await click(button('关闭')!);
+  await click(button('写邮件')!);
+  type('主题', '草稿 B');
+
+  await act(async () => { finishFirstSave({ result: { id: 'draft-a' } }); });
+  expect(document.querySelector('.mist-mail-composer')).not.toBeNull();
+  expect((document.querySelector('[aria-label="主题"]') as HTMLInputElement).value).toBe('草稿 B');
+});
+
+it('W68-Fix-B: AccountsDrawer validates email and ports, resets removeReason on cancel, guards unsaved edits, and enforces busyRef lock', async () => {
+  const s = realState() as any;
+  s.email.accounts.push({
+    ...s.email.accounts[0],
+    id: 'acc-unbound',
+    address: 'unbound@sylway.cloud',
+    displayName: '待绑定邮箱',
+    credentialSet: false,
+    connection: 'not_connected',
+  });
+  store.state = s;
+  let finishSave!: (value: unknown) => void;
+  store.run.mockImplementationOnce(() => new Promise(resolve => { finishSave = resolve; }));
+  render();
+
+  await click(button('邮箱账号')!);
+  // 1) removeReason resets when cancelling dialog
+  const removeButtons = () => [...document.querySelectorAll('button')].filter(b => b.textContent?.trim() === '移除邮箱') as HTMLButtonElement[];
+  await click(removeButtons()[0]);
+  type('移除原因', '停用旧账号');
+  await click([...document.querySelectorAll('[role="dialog"] button')].find(b => b.textContent?.trim() === '取消')!);
+  await click(removeButtons()[0]);
+  expect((document.querySelector('[aria-label="移除原因"]') as HTMLInputElement).value).toBe('');
+  await click([...document.querySelectorAll('[role="dialog"] button')].find(b => b.textContent?.trim() === '取消')!);
+
+  // 2) Email and port validation (0 / '' / 65536 rejected)
+  await click(button('接入邮箱')!);
+  await click(button('其他邮箱')!);
+  type('邮箱地址', 'bad-address');
+  type('显示名称', '测试邮箱');
+  type('IMAP 服务器', 'imap.test.invalid');
+  type('SMTP 服务器', 'smtp.test.invalid');
+  type('密码或授权码', 'pass-123');
+  const saveBtn = () => button('保存并验证登录')!;
+  expect(saveBtn().disabled).toBe(true);
+  expect(document.body.textContent).toContain('邮箱地址格式无效');
+
+  type('邮箱地址', 'ok@test.invalid');
+  expect(saveBtn().disabled).toBe(false);
+
+  for (const invalidPort of ['0', '', '65536']) {
+    type('IMAP 端口', invalidPort);
+    expect(saveBtn().disabled).toBe(true);
+  }
+  type('IMAP 端口', '993');
+  expect(saveBtn().disabled).toBe(false);
+
+  for (const invalidPort of ['0', '', '65536']) {
+    type('SMTP 端口', invalidPort);
+    expect(saveBtn().disabled).toBe(true);
+  }
+  type('SMTP 端口', '587');
+  expect(saveBtn().disabled).toBe(false);
+
+  // 3) useUnsavedGuard blocks cancelling dirty edit form
+  await click(button('返回')!);
+  expect(document.body.textContent).toContain('离开此页面？');
+  await click(button('继续编辑')!);
+
+  // 4) Synchronous busyRef double-click lock & disabled inputs/close while saving
+  await act(async () => {
+    saveBtn().click();
+    saveBtn().click();
+  });
+  expect(store.run).toHaveBeenCalledTimes(1);
+  expect((document.querySelector('[aria-label="邮箱地址"]') as HTMLInputElement).disabled).toBe(true);
+  expect(button('返回')!.disabled).toBe(true);
+
+  store.mail.mockResolvedValueOnce({});
+  await act(async () => { finishSave({ result: { id: 'acc-new' } }); });
+  expect(store.mail).toHaveBeenCalledWith({ kind: 'bind', accountId: 'acc-new', password: 'pass-123' });
+});
+
+it('W68-Fix-B: scopes category dropdown options to currently filtered mailbox messages', async () => {
+  const s = realState() as any;
+  s.email.accounts.push({ ...s.email.accounts[0], id: 'acc-2', address: 'second@sylway.cloud', displayName: '第二邮箱' });
+  s.email.messages = [
+    { ...s.email.messages[0], id: 'm-1', accountId: 'acc-real', subject: 'A', category: { label: '订单往来', source: 'rule', detail: '' } },
+    { ...s.email.messages[0], id: 'm-2', accountId: 'acc-2', subject: 'B', category: { label: '财务对账', source: 'rule', detail: '' } },
+  ];
+  store.state = s;
+  render();
+
+  const nav = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('.mist-mail-navitem')].find(b => b.querySelector('.mist-mail-navlabel')?.textContent?.startsWith(label))!;
+  await click(nav('第二邮箱'));
+  const categoryBtn = [...document.querySelectorAll('button')].find(b => b.textContent?.includes('分类'))!;
+  await click(categoryBtn);
+  const options = [...document.querySelectorAll('[role="menuitemradio"]')].map(el => el.textContent?.trim());
+  expect(options).toContain('财务对账');
+  expect(options).not.toContain('订单往来');
+});
+
+it('W68-Fix-B: renders raw file.name untranslated in en-US locale for attachments and file picker', async () => {
+  setInterfaceLanguage('en-US');
+  await ensureEnglishCatalogue();
+  const s = realState() as any;
+  // Use a real Chinese UI catalogue key as a filename so uiText() would have turned it into "Inbox".
+  s.files = [{ id: 'file-zh', name: '收件箱', mimeType: 'application/pdf', size: 2048, storageKey: 'k', createdAt: ctx.now }];
+  s.email.messages[0].attachments = [{ id: 'att-zh', name: '收件箱', size: 2048, contentType: 'application/pdf', fileId: 'file-zh' }];
+  store.state = s;
+  render('mail-real-1');
+
+  const attachmentEl = host.querySelector('[data-file-name="file-zh"]');
+  expect(attachmentEl?.textContent).toContain('收件箱');
+  expect(attachmentEl?.textContent).not.toContain('Inbox');
+
+  await click(host.querySelector('[data-ai-guide="emails.compose"]')!);
+  const pickerToggle = [...document.querySelectorAll('button')].find(b => b.hasAttribute('aria-expanded')) as HTMLButtonElement;
+  await click(pickerToggle);
+  const fileListText = host.querySelector('.mist-mail-files')?.textContent || '';
+  expect(fileListText).toContain('收件箱');
+  expect(fileListText).not.toContain('Inbox');
+});
+
+it('W68-Fix-B: MailReviewPanel enforces busyRef lock, unsaved guard, and stale generation guards across save/submit/resolve', async () => {
+  const s = realState() as any;
+  const order = { id: 'ord-1', code: 'SO-2026-01', customer: '测试客户' };
+  s.orders = [order];
+  s.tasks = [{ id: 'task-1', title: '核对', done: false, assigneeIds: ['sales'], due: '2026-10-20' }];
+  const m1 = {
+    ...s.email.messages[0],
+    id: 'm-rev-1',
+    links: [{ kind: 'order', id: 'ord-1' }],
+    analysis: { id: 'an-1', at: ctx.now, actor: '顾言', sourceHash: 'h1', category: '订单往来', summary: '摘要一', fields: [{ id: 'f1', field: '数量', value: '100', source: 'body', quote: '100' }], warnings: [], truncated: false, attachmentCount: 2 },
+    extractionReview: { id: 'rv-1', analysisId: 'an-1', actor: '顾言', at: ctx.now, category: '订单往来', fields: [{ id: 'f1', field: '数量', value: '100', source: 'body', quote: '100', corrected: false }], note: '' },
+    extracted: [{ field: '数量', value: '100' }],
+    submissions: [{ at: ctx.now, actor: '顾言', link: { kind: 'order', id: 'ord-1' }, taskId: 'task-1' }],
+  };
+  const m2 = {
+    ...m1,
+    id: 'm-rev-2',
+    analysis: { ...m1.analysis, id: 'an-2', summary: '摘要二' },
+    extractionReview: { ...m1.extractionReview, id: 'rv-2', analysisId: 'an-2' },
+    submissions: [{ at: ctx.now, actor: '顾言', link: { kind: 'order', id: 'ord-1' }, taskId: 'task-1' }],
+  };
+
+  let finishExec!: (v: unknown) => void;
+  const exec = vi.fn(() => new Promise(resolve => { finishExec = resolve; }));
+  let finishAnalyze!: (v: unknown) => void;
+  store.mail.mockImplementation(() => new Promise(resolve => { finishAnalyze = resolve; }));
+
+  const paintPanel = (message: any) => act(() => root.render(
+    <MistRoot><ToastProvider><Nav.Provider value={{route:{view:'emails',id:message.id},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><MailReviewPanel message={message} state={s} can locked={false} exec={exec} onOpen={vi.fn()} /></Nav.Provider></ToastProvider></MistRoot>
+  ));
+
+  // 1) Synchronous busyRef lock on analyze
+  paintPanel(m1);
+  await click(button('重新整理')!);
+  const startBtn = button('开始整理')!;
+  await act(async () => {
+    startBtn.click();
+    startBtn.click();
+  });
+  expect(store.mail).toHaveBeenCalledTimes(1);
+  await act(async () => { finishAnalyze({ ok: true }); });
+
+  // 2) useUnsavedGuard on dirty review drawer
+  await click(button('修改复核')!);
+  type('复核备注', '需要再核对交期');
+  await click(button('取消')!);
+  expect(document.body.textContent).toContain('离开此页面？');
+  await click(button('继续编辑')!);
+
+  // 3) Stale save completion from m1 does not close m2's review drawer
+  await click(button('保存复核')!);
+  expect(exec).toHaveBeenCalledTimes(1);
+  paintPanel(m2);
+  await click(button('修改复核')!);
+  expect(document.body.textContent).toContain('复核邮件资料');
+  await act(async () => { finishExec({ result: {} }); });
+  expect(document.body.textContent).toContain('复核邮件资料');
+  await click(button('取消')!);
+
+  // 4) Stale resolve completion from m1 does not close m2's handling dialog
+  exec.mockImplementationOnce(() => new Promise(resolve => { finishExec = resolve; }));
+  paintPanel(m1);
+  await click(button('记录处理结果')!);
+  type('处理说明', '已处理一');
+  await click(button('保存结果')!);
+  paintPanel(m2);
+  await click(button('记录处理结果')!);
+  expect(document.body.querySelector('[aria-label="处理说明"]')).not.toBeNull();
+  await act(async () => { finishExec({ result: {} }); });
+  expect(document.body.querySelector('[aria-label="处理说明"]')).not.toBeNull();
+
+  // 5) Stale submit completion from m1 does not clear m2's selected target
+  const m1Sub = { ...m1, submissions: [] };
+  const m2Sub = { ...m2, submissions: [] };
+  exec.mockImplementationOnce(() => new Promise(resolve => { finishExec = resolve; }));
+  paintPanel(m1Sub);
+  type('提交到业务对象', 'order:ord-1');
+  await click(button('提交到业务对象')!);
+  paintPanel(m2Sub);
+  type('提交到业务对象', 'order:ord-1');
+  await act(async () => { finishExec({ result: {} }); });
+  expect((document.querySelector('[aria-label="提交到业务对象"]') as HTMLSelectElement).value).toBe('order:ord-1');
 });
