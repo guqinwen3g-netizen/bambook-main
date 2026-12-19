@@ -1424,8 +1424,14 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   router.get('/workspaces/:id/email/states',run(async(req,res)=>{exactBody(req.query,[]);res.setHeader('Cache-Control','private, no-store');res.json({serviceAvailable:options.mailReceiver?.running===true,items:await repository.mailStateViews(actor(req),req.params.id)});}));
   router.get('/workspaces/:id/email/receiving',run(async(req,res)=>{exactBody(req.query,[]);res.setHeader('Cache-Control','private, no-store');res.json({serviceAvailable:options.mailReceiver?.running===true,items:await mail.receivingViews(actor(req),req.params.id)});}));
   router.put('/workspaces/:id/email/accounts/:accountId/receiving',run(async(req,res)=>{const body=exactBody(req.body??{},['enabled','requestId','version','sourceGeneration']);if(body.enabled===true&&!options.mailReceiver?.running)fail('MAIL_RECEIVER_UNAVAILABLE','自动收件服务未运行，请稍后重试',503);res.setHeader('Cache-Control','private, no-store');res.json({item:await mail.setReceiving(actor(req),req.params.id,req.params.accountId,body)});}));
-  router.put('/workspaces/:id/email/accounts/:accountId/credential', mailCall(req => mail.bindCredential(actor(req), req.params.id, req.params.accountId, exactBody(req.body, ['password']).password)));
-  router.delete('/workspaces/:id/email/accounts/:accountId/credential', mailCall(req => mail.disconnect(actor(req), req.params.id, req.params.accountId)));
+  router.put('/workspaces/:id/email/accounts/:accountId/credential', mailCall(req => {
+    checkMailSyncRateLimit(actor(req).userId);
+    return mail.bindCredential(actor(req), req.params.id, req.params.accountId, exactBody(req.body, ['password']).password);
+  }));
+  router.delete('/workspaces/:id/email/accounts/:accountId/credential', mailCall(req => {
+    checkMailSyncRateLimit(actor(req).userId);
+    return mail.disconnect(actor(req), req.params.id, req.params.accountId);
+  }));
   router.post('/workspaces/:id/email/accounts/:accountId/sync', mailCall(req => {
     checkMailSyncRateLimit(actor(req).userId);
     exactBody(req.body ?? {}, []);
@@ -1440,8 +1446,15 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     checkMailSendRateLimit(actor(req).userId);
     return mail.send(actor(req), req.params.id, exactBody(req.body, ['requestKey', 'draftId', 'input', 'forwardOfId']));
   }));
-  router.post('/workspaces/:id/email/sends/:sendId/retry', mailCall(req => mail.retry(actor(req), req.params.id, req.params.sendId, exactBody(req.body ?? {}, ['confirmUnknown']).confirmUnknown)));
-  router.post('/workspaces/:id/email/sends/:sendId/verify', mailCall(req => { exactBody(req.body ?? {}, []); return mail.verify(actor(req), req.params.id, req.params.sendId); }));
+  router.post('/workspaces/:id/email/sends/:sendId/retry', mailCall(req => {
+    checkMailSendRateLimit(actor(req).userId);
+    return mail.retry(actor(req), req.params.id, req.params.sendId, exactBody(req.body ?? {}, ['confirmUnknown']).confirmUnknown);
+  }));
+  router.post('/workspaces/:id/email/sends/:sendId/verify', mailCall(req => {
+    checkMailSyncRateLimit(actor(req).userId);
+    exactBody(req.body ?? {}, []);
+    return mail.verify(actor(req), req.params.id, req.params.sendId);
+  }));
   router.get('/workspaces/:id/receipts/:requestId', run(async (req, res) => { res.json({ receipt: await repository.receipt(actor(req), req.params.id, req.params.requestId) }); }));
   router.get('/workspaces/:id/agent-audits', run(async(req,res)=>{res.setHeader('Cache-Control','private, no-store');res.json(await repository.agentAudits(actor(req),req.params.id,req.query as any));}));
   router.get('/workspaces/:id/agent-audits/:requestId', run(async(req,res)=>{res.setHeader('Cache-Control','private, no-store');res.json(await repository.agentAudit(actor(req),req.params.id,req.params.requestId,req.query as any));}));

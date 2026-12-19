@@ -161,8 +161,8 @@ function formatMcpReply(step:PlatformTaskStep,reply:any,beforeWrite:boolean){
     return{ok:true,data:rest,raw:safeData};
   }
   if(step.plan.name==='bambook_execute'&&safeData&&typeof safeData==='object'&&!Array.isArray(safeData)&&(safeData as any).status==='awaiting_confirmation'){
-    const d=safeData as Record<string,any>;
-    const slim={status:d.status,message:d.message,summary:d.summary,replayed:d.replayed,receipt:d.receipt?{requestId:d.receipt.requestId,revision:d.receipt.revision,result:{id:d.receipt.result?.id}}:undefined};
+    const {status,message,summary,replayed,receipt}=safeData as Record<string,any>;
+    const slim={status,message,summary,replayed,receipt:receipt?{requestId:receipt.requestId,revision:receipt.revision,result:{id:receipt.result?.id}}:undefined};
     return{ok:true,data:slim,raw:safeData};
   }
   if(beforeWrite&&(safeData as any)?.truncated===true&&step.plan.name!=='bambook_execute')return{ok:true,data:{...(safeData as object),readHint:'结果未列全，不算回源读取；用bambook_get读取要核对的具体对象。'},raw:safeData};

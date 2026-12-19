@@ -211,7 +211,7 @@ describe('Wave 62-C2 mail hardening regressions', () => {
     expect(warn).toHaveBeenCalled();
   });
 
-  it('P1-4: transient decrypt/key/IO credential errors do NOT permanently block auto-receiving', async () => {
+  it('P1-4 / W70: transient key/IO credential errors keep retrying, while permanent decrypt/corrupt/plain-forbidden errors block immediately', async () => {
     const transport: MailTransport = {
       imap: async () => ({
         folders: async () => [{ path: 'INBOX', attribs: [] }],
@@ -229,8 +229,8 @@ describe('Wave 62-C2 mail hardening regressions', () => {
     dirs.push(f.directory);
 
     for (const err of [
-      new MailCredentialError('MAIL_CREDENTIAL_DECRYPT_FAILED', 'decrypt fail'),
       new MailCredentialError('MAIL_CREDENTIAL_KEY_MISSING', 'key missing'),
+      new MailCredentialError('MAIL_CREDENTIAL_STORE_UNAVAILABLE', 'store unavailable'),
       Object.assign(new Error('io error'), { code: 'EACCES' }),
     ]) {
       vi.spyOn(f.creds, 'load').mockRejectedValueOnce(err);
@@ -241,21 +241,47 @@ describe('Wave 62-C2 mail hardening regressions', () => {
       finishSpy.mockRestore();
     }
 
+    for (const err of [
+      new MailCredentialError('MAIL_CREDENTIAL_DECRYPT_FAILED', 'decrypt fail'),
+      new MailCredentialError('MAIL_CREDENTIAL_CORRUPT', 'corrupt'),
+      new MailCredentialError('MAIL_CREDENTIAL_PLAIN_FORBIDDEN', 'plain forbidden'),
+    ]) {
+      vi.spyOn(f.creds, 'load').mockRejectedValueOnce(err);
+      const finishSpy = vi.spyOn(f.repo, 'finishMailSync');
+      await expect(f.service.sync(f.actor, f.wsId, f.accountId)).rejects.toMatchObject({ code: err.code });
+      expect(finishSpy).toHaveBeenCalled();
+      expect(finishSpy.mock.calls.at(-1)![1].block).toBe(true);
+      finishSpy.mockRestore();
+    }
+
     const blockSpy = vi.spyOn(f.repo, 'blockMailReceiving');
     const onError = vi.fn();
-    const receiver = new MistMailReceiver(
+    const transientReceiver = new MistMailReceiver(
       f.repo,
       {
-        sync: vi.fn().mockRejectedValue(Object.assign(new MailCredentialError('MAIL_CREDENTIAL_DECRYPT_FAILED', 'bad key'), { status: 500 })),
+        sync: vi.fn().mockRejectedValue(Object.assign(new MailCredentialError('MAIL_CREDENTIAL_KEY_MISSING', 'missing key'), { status: 500 })),
       } as any,
       { onError },
     );
-    await (receiver as any).perform(
+    await (transientReceiver as any).perform(
       { workspaceId: f.wsId, accountId: f.accountId, version: 1, authority: { ownerId: f.actor.userId, issuedAt: Date.now(), ceiling: ['emails:read', 'emails:write'] } },
       new AbortController().signal,
     );
     expect(blockSpy).not.toHaveBeenCalled();
     expect(onError).toHaveBeenCalledWith('MAIL_RECEIVING_RUN_FAILED');
+
+    const permanentReceiver = new MistMailReceiver(
+      f.repo,
+      {
+        sync: vi.fn().mockRejectedValue(new MailCredentialError('MAIL_CREDENTIAL_DECRYPT_FAILED', 'bad key')),
+      } as any,
+      { onError },
+    );
+    await (permanentReceiver as any).perform(
+      { workspaceId: f.wsId, accountId: f.accountId, version: 1, authority: { ownerId: f.actor.userId, issuedAt: Date.now(), ceiling: ['emails:read', 'emails:write'] } },
+      new AbortController().signal,
+    );
+    expect(blockSpy).toHaveBeenCalledOnce();
   });
 
   it('P2-10: lied RFC822.SIZE multi-UID fetch falls back to per-UID fetch, skips oversized item, and advances lastUid', async () => {
@@ -427,5 +453,312 @@ describe('Wave 62-C2 mail hardening regressions', () => {
     // Raw fetches across all reset messages must stay capped <= 10 (at most 2 batches of 4 = 8).
     const totalFetched = fetchSpy.mock.calls.reduce((sum, [ids]) => sum + ids.length, 0);
     expect(totalFetched).toBeLessThanOrEqual(10);
+  });
+
+  it('W70: observeMailState enforces cumulative rawBudget byte cap (64 MiB)', async () => {
+    const chunk33MiB = Buffer.alloc(33 * 1024 * 1024, 0x61);
+    const fetchSpy = vi.fn(async (ids: number[]) => ids.map(uid => ({ uid, seen: true, starred: false, raw: chunk33MiB })));
+    const session = {
+      folders: async () => [{ path: 'INBOX', attribs: [] }],
+      open: async () => ({ uidValidity: 99, uidNext: 20 }),
+      uidsAfter: async () => [],
+      fetch: fetchSpy,
+      hasMessageId: async () => false,
+      append: async () => undefined,
+      close: async () => undefined,
+      metadata: async () => [],
+      searchMessageId: async () => [1],
+    };
+    const messages = Array.from({ length: 6 }, (_, i) => ({
+      id: `big-${i}`,
+      accountId: 'a',
+      folder: 'inbox',
+      messageId: `<b-${i}@example.org>`,
+      remote: { folder: 'INBOX', uid: 10 + i, uidValidity: 1, hash: 'a'.repeat(64) },
+    })) as any;
+    const res = await observeMailState(
+      session,
+      messages,
+      [{ remote: 'INBOX', folder: 'inbox' }],
+      0,
+      async () => undefined,
+    );
+    // Fetch 1 = 33 MiB (< 64 MiB), Fetch 2 = 66 MiB (> 64 MiB -> throws MAIL_OBSERVE_BUDGET, no Fetch 3+).
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(res.observations.filter(o => o.id === 'big-1')).toEqual([]);
+  });
+
+  it('W70: disconnect serializes with bindCredential and uses invalidateMailReceiving for admin shared disconnect', async () => {
+    let holdBind = false;
+    let releaseBind!: () => void;
+    let bindEntered!: () => void;
+    const bindReady = new Promise<void>(resolve => { bindEntered = resolve; });
+    const transport: MailTransport = {
+      imap: async () => ({
+        folders: async () => {
+          if (holdBind) {
+            bindEntered();
+            await new Promise<void>(resolve => { releaseBind = resolve; });
+          }
+          return [{ path: 'INBOX', attribs: [] }];
+        },
+        open: async () => ({ uidValidity: 1, uidNext: 1 }),
+        uidsAfter: async () => [],
+        fetch: async () => [],
+        hasMessageId: async () => false,
+        append: async () => undefined,
+        close: async () => undefined,
+      }),
+      smtpVerify: async () => undefined,
+      smtpSend: async (_c, _s, _i, e) => ({ response: '250 OK', accepted: e.to, rejected: [] }),
+    };
+    const f = await makeFixture(transport);
+    dirs.push(f.directory);
+
+    // Concurrent disconnect during bindCredential returns 409 MAIL_BUSY
+    holdBind = true;
+    const pendingBind = f.service.bindCredential(f.actor, f.wsId, f.accountId, 'pw-2');
+    await bindReady;
+    await expect(f.service.disconnect(f.actor, f.wsId, f.accountId)).rejects.toMatchObject({ code: 'MAIL_BUSY', status: 409 });
+    releaseBind();
+    holdBind = false;
+    await pendingBind;
+
+    // Admin disconnecting shared mailbox calls invalidateMailReceiving (never setMailReceiving), preserving ownerId and clearing non-background lease
+    const operator = await f.local.actorForProfile('local-operator');
+    const admin = await f.local.actorForProfile('local-reviewer');
+    let sharedWs = await f.repo.create(operator, { name: 'Shared Disconnect Test', seed: 'demo' });
+    sharedWs = (await f.repo.changeMember(operator, sharedWs.id, { requestId: randomUUID(), expectedRevision: sharedWs.revision, action: 'add', account: 'local-reviewer' })).workspace;
+    const savedShared = await f.repo.execute(operator, sharedWs.id, {
+      requestId: randomUUID(),
+      expectedRevision: sharedWs.revision,
+      command: {
+        type: 'email.account.save',
+        payload: {
+          input: {
+            address: 'shared-w70@example.test',
+            displayName: 'Shared W70',
+            kind: 'shared',
+            memberIds: [admin.userId],
+            aliases: [],
+            signature: '',
+            transport: {
+              imapHost: 'mail.example.test',
+              imapPort: 993,
+              imapSecure: true,
+              smtpHost: 'mail.example.test',
+              smtpPort: 587,
+              smtpSecure: false,
+              username: 'shared-w70@example.test',
+            },
+          },
+        },
+      },
+    });
+    const sharedId = (savedShared.receipt as any).result.id as string;
+    await f.service.bindCredential(operator, sharedWs.id, sharedId, 'shared-pw');
+    const claim = await f.repo.claimMailSync(operator, sharedWs.id, sharedId, false, undefined, 60_000, Date.now());
+    expect(claim.mailSyncLease?.background).toBe(false);
+
+    const invalidateSpy = vi.spyOn(f.repo, 'invalidateMailReceiving');
+    const setSpy = vi.spyOn(f.repo, 'setMailReceiving');
+    await f.service.disconnect(admin, sharedWs.id, sharedId);
+    expect(invalidateSpy).toHaveBeenCalledOnce();
+    expect(setSpy).not.toHaveBeenCalled();
+
+    const row = await f.local.database.mistCommandReceipt.findUnique({
+      where: { workspaceId_requestId: { workspaceId: sharedWs.id, requestId: RECEIVING_PREFIX + sharedId } },
+    });
+    expect(row.result[RECEIVING_FIELD].ownerId).toBe(operator.userId);
+    expect(row.result[RECEIVING_FIELD].lease).toBeUndefined();
+    expect(row.result[RECEIVING_FIELD].enabled).toBe(false);
+  });
+
+  it('W70: bindCredential cleans up orphaned credential on initial write failure and keeps existing file on rebind failure', async () => {
+    const transport: MailTransport = {
+      imap: async () => ({
+        folders: async () => [{ path: 'INBOX', attribs: [] }],
+        open: async () => ({ uidValidity: 1, uidNext: 1 }),
+        uidsAfter: async () => [],
+        fetch: async () => [],
+        hasMessageId: async () => false,
+        append: async () => undefined,
+        close: async () => undefined,
+      }),
+      smtpVerify: async () => undefined,
+      smtpSend: async (_c, _s, _i, e) => ({ response: '250 OK', accepted: e.to, rejected: [] }),
+    };
+    const f = await makeFixture(transport);
+    dirs.push(f.directory);
+
+    // Create fresh unbound account (credentialSet: false)
+    const ws = await f.repo.get(f.actor, f.wsId);
+    const created = await f.repo.execute(f.actor, f.wsId, {
+      requestId: randomUUID(),
+      expectedRevision: ws.revision,
+      command: {
+        type: 'email.account.save',
+        payload: {
+          input: {
+            address: 'fresh-w70@example.test',
+            displayName: 'Fresh',
+            kind: 'personal',
+            memberIds: [],
+            aliases: [],
+            signature: '',
+            transport: {
+              imapHost: 'mail.example.test',
+              imapPort: 993,
+              imapSecure: true,
+              smtpHost: 'mail.example.test',
+              smtpPort: 587,
+              smtpSecure: false,
+              username: 'fresh-w70@example.test',
+            },
+          },
+        },
+      },
+    });
+    const freshId = (created.receipt as any).result.id as string;
+    const origExec = f.repo.executeMail.bind(f.repo);
+    vi.spyOn(f.repo, 'executeMail').mockRejectedValueOnce(new Error('db write boom'));
+    await expect(f.service.bindCredential(f.actor, f.wsId, freshId, 'orphan-pw')).rejects.toThrow('db write boom');
+    expect(await f.creds.load(f.wsId, freshId)).toBeNull();
+
+    // Re-bind on already connected account keeps existing credential file if write fails
+    vi.spyOn(f.repo, 'executeMail').mockRejectedValueOnce(new Error('db write boom 2'));
+    await expect(f.service.bindCredential(f.actor, f.wsId, f.accountId, 'rotated-pw')).rejects.toThrow('db write boom 2');
+    expect(await f.creds.load(f.wsId, f.accountId)).not.toBeNull();
+    vi.spyOn(f.repo, 'executeMail').mockImplementation(origExec);
+  });
+
+  it('W70: checkHosts trims allowedHosts, verify rejects removed accounts, and parse stores sanitized mimeType & warns on write error', async () => {
+    const rawWithBadMime = Buffer.from([
+      'From: Buyer <buyer@example.org>',
+      'To: sales@example.test',
+      'Subject: Mime Test',
+      'Message-ID: <mime-w70@example.org>',
+      'Date: Mon, 01 Dec 2026 08:00:00 +0000',
+      'MIME-Version: 1.0',
+      'Content-Type: multipart/mixed; boundary="b1"',
+      '',
+      '--b1',
+      'Content-Type: text/plain; charset=utf-8',
+      '',
+      'Body',
+      '--b1',
+      'Content-Type: text/plain; charset=utf-8; name="good.txt"',
+      'Content-Disposition: attachment; filename="good.txt"',
+      '',
+      'hello',
+      '--b1',
+      'Content-Type: application/pdf; name="bad.pdf"',
+      'Content-Disposition: attachment; filename="bad.pdf"',
+      '',
+      'failme',
+      '--b1--',
+      '',
+    ].join('\r\n'));
+
+    const transport: MailTransport = {
+      imap: async () => ({
+        folders: async () => [{ path: 'INBOX', attribs: [] }],
+        open: async () => ({ uidValidity: 1, uidNext: 2 }),
+        uidsAfter: async () => [1],
+        fetch: async () => [{ uid: 1, seen: false, starred: false, raw: rawWithBadMime }],
+        hasMessageId: async () => false,
+        append: async () => undefined,
+        close: async () => undefined,
+      }),
+      smtpVerify: async () => undefined,
+      smtpSend: async (_c, _s, _i, e) => ({ response: '250 OK', accepted: e.to, rejected: [] }),
+    };
+    const f = await makeFixture(transport, { NODE_ENV: 'test', MIST_MAIL_ALLOWED_HOSTS: 'mail.example.test' });
+    dirs.push(f.directory);
+
+    // 1. checkHosts trims host when matching allowedHosts
+    const target = await (f.service as any).checkHosts({
+      transport: {
+        imapHost: '  mail.example.test  ',
+        imapPort: 993,
+        imapSecure: true,
+        smtpHost: ' mail.example.test ',
+        smtpPort: 587,
+        smtpSecure: false,
+        username: 'u',
+      },
+    });
+    expect(target.imapHost).toBe('mail.example.test');
+    expect(target.imapServername).toBe('mail.example.test');
+    expect(target.smtpHost).toBe('mail.example.test');
+    expect(target.smtpServername).toBe('mail.example.test');
+
+    // 2. parse stores stored.mimeType (sanitized) and warns on attachment write failure
+    const mailFiles = f.repo.mailFiles();
+    const origWrite = mailFiles.write;
+    let calls = 0;
+    vi.spyOn(f.repo, 'mailFiles').mockReturnValue({
+      ...mailFiles,
+      write: async (wsId, input, now) => {
+        calls++;
+        if (calls === 1) {
+          const saved = await origWrite(wsId, input, now);
+          return { ...saved, mimeType: 'application/octet-stream' };
+        }
+        throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+      },
+    });
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const synced = await f.service.sync(f.actor, f.wsId, f.accountId);
+    const msg = synced.workspace!.state.email.messages.find((m: any) => m.messageId === '<mime-w70@example.org>');
+    expect(msg?.attachments[0].contentType).toBe('application/octet-stream');
+    expect(msg?.attachments[1].omitted).toContain('附件保存失败');
+    expect(warnSpy).toHaveBeenCalledWith('[mist/mail] attachment save failed', { workspaceId: f.wsId, code: 'ENOSPC' });
+
+    // 3. verify rejects removed account explicitly
+    const ws = await f.repo.get(f.actor, f.wsId);
+    const begun = await f.repo.executeMail(f.actor, f.wsId, {
+      type: 'email.server.send.begin',
+      payload: {
+        mode: 'new',
+        requestKey: 'verify-removed-01',
+        input: {
+          accountId: f.accountId,
+          from: 'sales@example.test',
+          to: 'buyer@example.org',
+          cc: '',
+          bcc: '',
+          subject: 'Verify Removed',
+          body: 'Hi',
+          template: '',
+          links: [],
+          fileIds: [],
+        },
+        messageId: '<verify-removed@example.test>',
+      },
+    });
+    const sendId = (begun.receipt as any).result.id as string;
+    await f.repo.executeMail(f.actor, f.wsId, {
+      type: 'email.server.send.finish',
+      payload: { id: sendId, outcome: 'unknown', code: 'SEND_RESULT_UNCERTAIN', message: 'unknown' },
+    });
+    await f.repo.execute(f.actor, f.wsId, {
+      requestId: randomUUID(),
+      expectedRevision: (await f.repo.get(f.actor, f.wsId)).revision,
+      command: { type: 'email.account.remove', payload: { id: f.accountId, reason: '停用' } },
+    }).catch(() => undefined);
+    // Simulate removed state directly on snapshot to assert verify()'s explicit account.removed branch
+    const snap = await f.repo.mailSnapshot(f.actor, f.wsId);
+    vi.spyOn(f.repo, 'mailSnapshot').mockResolvedValueOnce({
+      ...snap,
+      state: {
+        ...snap.state,
+        email: {
+          ...snap.state.email,
+          accounts: snap.state.email.accounts.map(a => a.id === f.accountId ? { ...a, removed: { at: ws.createdAt, by: 'owner', reason: '停用' } } : a),
+        },
+      },
+    } as any);
+    await expect(f.service.verify(f.actor, f.wsId, sendId)).rejects.toMatchObject({ code: 'PRECONDITION', message: '该邮箱已移除' });
   });
 });

@@ -42,6 +42,11 @@ describe('IMAP raw receive resource budget', () => {
   it('rejects control characters before issuing a Message-ID search', async () => {
     const search=vi.fn();connect.mockResolvedValue({imap:{search}});const session=await imapSmtpTransport.imap(config,{password:'test'} as any,false);
     await expect(session.searchMessageId!('mail\r\nUID MOVE')).rejects.toMatchObject({code:'MAIL_STATE_AMBIGUOUS'});expect(search).not.toHaveBeenCalled();
+    await expect(session.hasMessageId('mail\r\nUID MOVE')).rejects.toMatchObject({code:'MAIL_STATE_AMBIGUOUS'});
+    await expect(session.hasMessageId('mail\0id')).rejects.toMatchObject({code:'MAIL_STATE_AMBIGUOUS'});
+    await expect(session.hasMessageId('')).rejects.toMatchObject({code:'MAIL_STATE_AMBIGUOUS'});
+    await expect(session.hasMessageId('a'.repeat(301))).rejects.toMatchObject({code:'MAIL_STATE_AMBIGUOUS'});
+    expect(search).not.toHaveBeenCalled();
   });
   it('refuses unsafe fallback when MOVE is not advertised', async () => {
     const imap = Object.assign(new EventEmitter(), { serverSupports: () => false, move: vi.fn() });

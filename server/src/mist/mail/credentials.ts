@@ -32,6 +32,26 @@ export class MailCredentialError extends Error {
   }
 }
 
+/** 暂时性凭据或 I/O 错误：不立即阻断自动收件，允许在配置或系统恢复后重试。 */
+export const TRANSIENT_CREDENTIAL_CODES = new Set([
+  'MAIL_CREDENTIAL_KEY_MISSING',
+  'MAIL_CREDENTIAL_STORE_UNAVAILABLE',
+  'EACCES',
+  'EIO',
+  'EPERM',
+  'EMFILE',
+  'ENFILE',
+]);
+
+/** 不可自愈的凭据失效/损坏/明文禁用错误：立即阻断自动收件并提示重新绑定。 */
+export const PERMANENT_CREDENTIAL_CODES = new Set([
+  'MAIL_CREDENTIAL_MISSING',
+  'MAIL_AUTH_FAILED',
+  'MAIL_CREDENTIAL_PLAIN_FORBIDDEN',
+  'MAIL_CREDENTIAL_CORRUPT',
+  'MAIL_CREDENTIAL_DECRYPT_FAILED',
+]);
+
 function credentialAad(workspaceId: string, accountId: string): Buffer {
   return Buffer.from(`${workspaceId}:${accountId}`, 'utf8');
 }
