@@ -47,3 +47,37 @@ it('W82-Fix-B: guards retry against synchronous double-clicks and catches reject
   expect(host.textContent).toContain('重试通道暂不可用');
   expect((getByRole(host,'button',{name:'重试同步'}) as HTMLButtonElement).disabled).toBe(false);
 });
+it('W82-RT BLOCKER-1: keeps retry locked across workspace revision bumps and isolates m1->m2->m1 ABA',async()=>{
+  seam.api.mockImplementation(async()=>({serviceAvailable:true,items:[
+    {messageId:'mail',state:'failed',fields:['folder'],canRetry:true,error:'同步失败'},
+    {messageId:'mail-2',state:'failed',fields:['folder'],canRetry:true,error:'同步失败2'},
+  ]}));
+  let resolveOld!:(v:unknown)=>void;
+  let resolveNew!:(v:unknown)=>void;
+  retry.mockImplementationOnce(()=>new Promise(r=>{resolveOld=r;}))
+       .mockImplementationOnce(()=>new Promise(r=>{resolveNew=r;}));
+  act(()=>paint(m));await flush();
+
+  // Revision bump mid-retry must NOT unlock retryRef / retrying
+  await act(async()=>{getByRole(host,'button',{name:'重试同步'}).click();});
+  expect((getByRole(host,'button',{name:'重试同步'}) as HTMLButtonElement).disabled).toBe(true);
+  seam.revision=2;
+  act(()=>paint(m));await flush();
+  expect((getByRole(host,'button',{name:'重试同步'}) as HTMLButtonElement).disabled).toBe(true);
+  await act(async()=>{getByRole(host,'button',{name:'重试同步'}).click();});
+  expect(retry).toHaveBeenCalledTimes(1);
+
+  // Switch m1 -> m2 -> m1 (ABA) and start a new retry on m1
+  act(()=>paint({...m,id:'mail-2'}));await flush();
+  act(()=>paint(m));await flush();
+  expect((getByRole(host,'button',{name:'重试同步'}) as HTMLButtonElement).disabled).toBe(false);
+  await act(async()=>{getByRole(host,'button',{name:'重试同步'}).click();});
+  expect(retry).toHaveBeenCalledTimes(2);
+
+  // Old m1 retry finishing must NOT unlock the new m1 retry
+  await act(async()=>{resolveOld({});await Promise.resolve();});
+  expect((getByRole(host,'button',{name:'重试同步'}) as HTMLButtonElement).disabled).toBe(true);
+  await act(async()=>{resolveNew({});await Promise.resolve();});
+  await flush();
+  expect((getByRole(host,'button',{name:'重试同步'}) as HTMLButtonElement).disabled).toBe(false);
+});

@@ -230,11 +230,13 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
   const [busy, setBusy] = React.useState(false), [downloading, setDownloading] = React.useState(false), [error, setError] = React.useState(''), [doneCount, setDoneCount] = React.useState<number | null>(null);
   const input = React.useRef<HTMLInputElement>(null);
   const submitRef = React.useRef(false);
+  const opEpochRef = React.useRef(0);
   const workspaceId = workspace.workspace?.id;
   const workspaceIdRef = React.useRef(workspaceId);
   React.useEffect(() => {
     if (workspaceIdRef.current === workspaceId) return;
     workspaceIdRef.current = workspaceId;
+    opEpochRef.current++;
     submitRef.current = false;
     setOpen(false);
     setParsed(null);
@@ -242,6 +244,7 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
     setDoneCount(null);
     setBusy(false);
   }, [workspaceId]);
+  React.useEffect(() => () => { opEpochRef.current++; submitRef.current = false; }, []);
   const label = MIST_IMPORT_KIND_LABEL[kind], fields = MIST_IMPORT_FIELDS[kind];
   const close = () => { if (busy || submitRef.current) return; setOpen(false); setParsed(null); setError(''); setDoneCount(null); };
   const handleDownloadTemplate = async () => {
@@ -275,18 +278,18 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
               : '';
   const submit = async () => {
     if (submitRef.current || blocked || !parsed) return;
-    const scope = workspaceIdRef.current;
+    const token = ++opEpochRef.current;
     submitRef.current = true;
     setBusy(true); setError('');
     try {
       const receipt = await workspace.run(kind === 'openingReceivable' ? { type: 'opening.receivable.import', payload: { rows: parsed.rows } } : kind === 'openingPayable' ? { type: 'opening.payable.import', payload: { rows: parsed.rows } } : { type: 'market.import', payload: { kind, rows: parsed.rows } });
-      if (workspaceIdRef.current !== scope) return;
+      if (opEpochRef.current !== token) return;
       const count = (receipt as { result?: { imported?: number } })?.result?.imported ?? parsed.rows.length;
       setDoneCount(count); setParsed(null);
     } catch (problem) {
-      if (workspaceIdRef.current === scope) setError(problem instanceof Error ? problem.message : '导入未完成');
+      if (opEpochRef.current === token) setError(problem instanceof Error ? problem.message : '导入未完成');
     } finally {
-      if (workspaceIdRef.current === scope) { submitRef.current = false; setBusy(false); }
+      if (opEpochRef.current === token) { submitRef.current = false; setBusy(false); }
     }
   };
   const invalidDateLines = parsed?.invalidDates.slice(0, 30).map(item => {

@@ -1,6 +1,6 @@
 import React from 'react';
 import { Sparkles } from 'lucide-react';
-import { Banner, Button, Checkbox, Dialog, Drawer, Field, FormGrid, Pill, Select, TextArea, TextInput, TextLink } from '../../../../../components/mist';
+import { Banner, Button, Checkbox, Dialog, Drawer, Field, FormGrid, Pill, Select, TextArea, TextInput, TextLink, useToast } from '../../../../../components/mist';
 import { EMAIL_CATEGORIES, type EmailAnalysis } from '../../../../../server/src/shared/mistEmailReview';
 import { EMAIL_LINK_LABEL, emailLinkTarget, type EmailMessage, type EmailLink } from '../../../../../server/src/shared/mistEmail';
 import type { MistCommand, MistState } from '../../../../../server/src/shared/mistWorkspace';
@@ -16,7 +16,7 @@ import { useUnsavedGuard } from './useUnsavedGuard';
 type Exec = (command: MistCommand, done?: string) => Promise<unknown>;
 const keyOf = (l: EmailLink) => l.kind + ':' + l.id;
 export function MailReviewPanel({ message: m, state, can, locked, exec, onOpen }: { message: EmailMessage; state: MistState; can: boolean; locked: boolean; exec: Exec; onOpen: (view: string, id: string) => void }) {
-  const { mail } = useMistWorkspace(), session = useMistSession();
+  const { mail } = useMistWorkspace(), session = useMistSession(), toast = useToast();
   const [consent, setConsent] = React.useState(false), [editing, setEditing] = React.useState(false), [busy, setBusy] = React.useState(false), [failure, setFailure] = React.useState('');
   const [editingAnalysis, setEditingAnalysis] = React.useState<EmailAnalysis | null>(null);
   const [category, setCategory] = React.useState('其他'), [values, setValues] = React.useState<Record<string, string>>({}), [picked, setPicked] = React.useState<string[]>([]), [note, setNote] = React.useState(''), [target, setTarget] = React.useState('');
@@ -68,8 +68,7 @@ export function MailReviewPanel({ message: m, state, can, locked, exec, onOpen }
       if (result) { initialReviewRef.current = null; setEditing(false); }
       else unsaved.restore();
     } catch (problem) {
-      if (epoch === generation.current) unsaved.restore();
-      throw problem;
+      if (epoch === generation.current) { unsaved.restore(); toast(problem instanceof Error ? problem.message : '复核结果未保存', 'bad'); }
     } finally {
       if (epoch === generation.current) { busyRef.current = false; setBusy(false); }
     }
@@ -84,6 +83,8 @@ export function MailReviewPanel({ message: m, state, can, locked, exec, onOpen }
     try {
       const result = await exec({ type: 'email.submitExtraction', payload: { id: m.id, link } }, '已交业务负责人处理');
       if (epoch === generation.current && result) setTarget('');
+    } catch (problem) {
+      if (epoch === generation.current) toast(problem instanceof Error ? problem.message : '提交未完成，请重试', 'bad');
     } finally {
       if (epoch === generation.current) { busyRef.current = false; setBusy(false); }
     }
@@ -96,6 +97,8 @@ export function MailReviewPanel({ message: m, state, can, locked, exec, onOpen }
     try {
       const result = await exec({ type: 'email.extraction.resolve', payload: { id: m.id, taskId: handling, outcome, note: handlingNote } }, '已记录处理结果');
       if (epoch === generation.current && result) setHandling(null);
+    } catch (problem) {
+      if (epoch === generation.current) toast(problem instanceof Error ? problem.message : '处理结果未保存', 'bad');
     } finally {
       if (epoch === generation.current) { busyRef.current = false; setBusy(false); }
     }

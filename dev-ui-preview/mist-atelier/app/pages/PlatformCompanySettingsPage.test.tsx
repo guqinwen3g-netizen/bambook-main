@@ -49,3 +49,40 @@ it('W82-Fix-B: guards run against synchronous double submissions', async () => {
   await act(async () => { finishSave({ snapshot: { ...snapshot('c1', '新名称'), revision: 4 }, receipt: { requestId: capturedInput.requestId, revision: 4, result: {} } }); });
   expect(host.textContent).toContain('新名称');
 });
+it('W82-RT BLOCKER-2: isolates c1 -> c2 -> c1 ABA so stale save cannot unlock new save or overwrite newer snapshot', async () => {
+  let finishOld!: (v: any) => void;
+  let finishNew!: (v: any) => void;
+  let oldInput: any;
+  let newInput: any;
+  m.read.mockImplementation(async (companyId: string) => ({ snapshot: snapshot(companyId, companyId === 'c1' ? '公司一' : '公司二') }));
+  m.save
+    .mockImplementationOnce((_id, input) => { oldInput = input; return new Promise(resolve => { finishOld = resolve; }); })
+    .mockImplementationOnce((_id, input) => { newInput = input; return new Promise(resolve => { finishNew = resolve; }); });
+
+  await paint(); await settle();
+  await act(async () => { host.querySelector('button')!.click(); });
+  expect(m.save).toHaveBeenCalledTimes(1);
+
+  // c1 -> c2 -> c1
+  m.session = { ...m.session, user: { ...m.session.user, platformCompany: { companyId: 'c2' } } };
+  await paint(); await settle();
+  m.session = { ...m.session, user: { ...m.session.user, platformCompany: { companyId: 'c1' } } };
+  await paint(); await settle();
+
+  const btn = host.querySelector('button')!;
+  await act(async () => { btn.click(); });
+  expect(m.save).toHaveBeenCalledTimes(2);
+
+  // Old c1 save finishes: must NOT unlock savingRef or overwrite snapshot
+  await act(async () => {
+    finishOld({ snapshot: { ...snapshot('c1', '过期名称'), revision: 4 }, receipt: { requestId: oldInput.requestId, revision: 4, result: {} } });
+  });
+  expect(host.textContent).not.toContain('过期名称');
+  await act(async () => { btn.click(); });
+  expect(m.save).toHaveBeenCalledTimes(2);
+
+  await act(async () => {
+    finishNew({ snapshot: { ...snapshot('c1', '最新名称'), revision: 4 }, receipt: { requestId: newInput.requestId, revision: 4, result: {} } });
+  });
+  expect(host.textContent).toContain('最新名称');
+});

@@ -991,3 +991,26 @@ it('W82-Fix-B: disables SendConfirmDialog cancel button while locked and guards 
   expect(cancelBtn.disabled).toBe(true);
   await act(async () => { finishSend({ send: { id: 'send-w82', status: 'sent', replayed: false } }); });
 });
+
+it('W82-RT SHOULD_FIX-1: keeps SendConfirmDialog cancelable when locked=true but sending=false', async () => {
+  store.state = realState();
+  store.saving = false;
+  render();
+  await click(host.querySelector('[data-ai-guide="emails.compose"]')!);
+  type('主题', '取消不死锁');
+  type('收件人', 'buyer@example.invalid');
+  type('正文', '正文内容');
+  await click([...document.querySelectorAll('button')].filter(b => b.textContent?.trim() === '发送').at(-1)!);
+
+  // Simulate background pending/saving while dialog is open (sending=false)
+  store.saving = true;
+  render();
+  const confirmDialog = [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].find(el => el.textContent?.includes('确认发送'))!;
+  const confirmBtn = [...confirmDialog.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === '确认发送')!;
+  const cancelBtn = [...confirmDialog.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === '取消')!;
+  expect(confirmBtn.disabled).toBe(true);
+  expect(cancelBtn.disabled).toBe(false);
+  await click(cancelBtn);
+  expect([...document.querySelectorAll<HTMLElement>('[role="dialog"]')].find(el => el.textContent?.includes('确认发送'))).toBeUndefined();
+  expect(store.mail).not.toHaveBeenCalled();
+});

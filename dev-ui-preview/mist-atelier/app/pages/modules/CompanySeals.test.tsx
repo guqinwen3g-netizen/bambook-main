@@ -178,3 +178,42 @@ it('W82-Fix-B: guards seal save/disable against synchronous double-clicks and re
     restore();
   }
 });
+
+it('W82-RT BLOCKER-2: isolates ws-a -> ws-b -> ws-a ABA so stale seal save cannot release new save lock or close new dialog', async () => {
+  const restore = mockImageUrls();
+  try {
+    let finishOld!: (v: unknown) => void;
+    let finishNew!: (v: unknown) => void;
+    store.run
+      .mockImplementationOnce(() => new Promise(r => { finishOld = r; }))
+      .mockImplementationOnce(() => new Promise(r => { finishNew = r; }));
+    await render(true);
+
+    await click(getByRole(host, 'button', { name: '编辑', exact: true }));
+    await click(getByRole(getByRole(document.body, 'dialog', { name: '编辑印章' }), 'button', { name: '保存' }));
+    expect(store.run).toHaveBeenCalledTimes(1);
+
+    // A -> B -> A
+    store.workspaceId = 'ws-b';
+    await render(true);
+    store.workspaceId = 'ws';
+    await render(true);
+
+    await click(getByRole(host, 'button', { name: '编辑', exact: true }));
+    const newDialog = getByRole(document.body, 'dialog', { name: '编辑印章' });
+    const newSaveBtn = getByRole(newDialog, 'button', { name: '保存' });
+    await act(async () => { newSaveBtn.click(); });
+    expect(store.run).toHaveBeenCalledTimes(2);
+
+    // Stale save finishes: must NOT close new dialog or unlock busyRef
+    await act(async () => { finishOld({ result: {} }); });
+    expect(getByRole(document.body, 'dialog', { name: '编辑印章' })).toBeTruthy();
+    await act(async () => { newSaveBtn.click(); });
+    expect(store.run).toHaveBeenCalledTimes(2);
+
+    await act(async () => { finishNew({ result: {} }); });
+    expect(queryByRole(document.body, 'dialog', { name: '编辑印章' })).toBeNull();
+  } finally {
+    restore();
+  }
+});

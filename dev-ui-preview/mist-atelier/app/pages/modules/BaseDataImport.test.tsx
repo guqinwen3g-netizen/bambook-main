@@ -332,4 +332,70 @@ describe('BaseDataImport 并发与工作区切换', () => {
       host.remove();
     }
   });
+
+  it('W82-RT BLOCKER-2: isolates ws-a -> ws-b -> ws-a ABA so stale import cannot unlock new import', async () => {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ['客户名称*', '结算币种*'],
+      ['示例客户', 'USD'],
+    ]), '客户');
+    const bytes = new Uint8Array(XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer);
+    const makeFile = () => {
+      const f = new File([bytes as unknown as BlobPart], 'customers.xlsx', { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+      (f as any).arrayBuffer = async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+      return f;
+    };
+
+    let finishOld!: (v: unknown) => void;
+    let finishNew!: (v: unknown) => void;
+    workspaceMock.run
+      .mockImplementationOnce(() => new Promise(r => { finishOld = r; }))
+      .mockImplementationOnce(() => new Promise(r => { finishNew = r; }));
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root: Root = createRoot(host);
+    const renderBtn = () => act(() => {
+      root.render(<MistRoot><ToastProvider><BaseDataImportButton kind="customer" /></ToastProvider></MistRoot>);
+    });
+    const loadFile = async (drawer: HTMLElement) => {
+      const input = drawer.querySelector('input[type="file"]') as HTMLInputElement;
+      Object.defineProperty(input, 'files', { configurable: true, value: [makeFile()] });
+      await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
+      for (let i = 0; i < 6; i++) await act(async () => { await new Promise(r => setTimeout(r, 0)); });
+    };
+    try {
+      renderBtn();
+      await act(async () => { getByRole(host, 'button', { name: '批量导入' }).click(); });
+      let drawer = getByRole(document.body, 'dialog');
+      await loadFile(drawer);
+      await act(async () => { getByRole(drawer, 'button', { name: '导入 1 行' }).click(); });
+      expect(workspaceMock.run).toHaveBeenCalledTimes(1);
+
+      // A -> B -> A
+      workspaceMock.workspace = { id: 'ws-b' };
+      renderBtn();
+      workspaceMock.workspace = { id: 'ws-a' };
+      renderBtn();
+
+      await act(async () => { getByRole(host, 'button', { name: '批量导入' }).click(); });
+      drawer = getByRole(document.body, 'dialog');
+      await loadFile(drawer);
+      const newImportBtn = getByRole(drawer, 'button', { name: '导入 1 行' }) as HTMLButtonElement;
+      await act(async () => { newImportBtn.click(); });
+      expect(workspaceMock.run).toHaveBeenCalledTimes(2);
+
+      // Stale A import resolves; must NOT unlock new A import or clear preview
+      await act(async () => { finishOld({ result: { imported: 1 } }); });
+      const activeBtn = getByRole(drawer, 'button', { name: '导入 1 行' }) as HTMLButtonElement;
+      expect(activeBtn.disabled).toBe(true);
+      await act(async () => { activeBtn.click(); });
+      expect(workspaceMock.run).toHaveBeenCalledTimes(2);
+
+      await act(async () => { finishNew({ result: { imported: 1 } }); });
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
+  });
 });

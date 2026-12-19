@@ -47,9 +47,11 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
   const workspaceId = workspace.workspace?.id;
   const scopeRef = React.useRef(workspaceId);
   const busyRef = React.useRef(false);
+  const opEpochRef = React.useRef(0);
   React.useEffect(() => {
     if (scopeRef.current === workspaceId) return;
     scopeRef.current = workspaceId;
+    opEpochRef.current++;
     busyRef.current = false;
     setDraft(null);
     setDisable(null);
@@ -57,6 +59,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     setFailure('');
     setUploading(false);
   }, [workspaceId]);
+  React.useEffect(() => () => { opEpochRef.current++; busyRef.current = false; }, []);
   if (!state) return null;
   // 与负责人选择同一份公司名册（含公司库创建人），只能从在册成员中指定用印人。
   const seals = sealsOf(state), uses = sealUsesOf(state), members = workspaceMembers(workspace.workspace, state, session?.user);
@@ -65,34 +68,34 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
   const upload = async (files: File[]) => {
     const file = files[0]; if (!file || !draft || busyRef.current || busy) return;
     if (file.type !== 'image/png') { setFailure('印章图片须为透明底 PNG'); return; }
-    const scope = scopeRef.current;
+    const token = ++opEpochRef.current;
     busyRef.current = true;
     setUploading(true); setFailure('');
-    try { const stored = await uploadFile(file); if (scopeRef.current === scope) setDraft(d => d && { ...d, fileId: stored.id }); }
-    catch (e) { if (scopeRef.current === scope) setFailure(e instanceof Error ? e.message : '印章图片上传失败'); }
-    finally { if (scopeRef.current === scope) { busyRef.current = false; setUploading(false); } }
+    try { const stored = await uploadFile(file); if (opEpochRef.current === token) setDraft(d => d && { ...d, fileId: stored.id }); }
+    catch (e) { if (opEpochRef.current === token) setFailure(e instanceof Error ? e.message : '印章图片上传失败'); }
+    finally { if (opEpochRef.current === token) { busyRef.current = false; setUploading(false); } }
   };
   const save = async () => {
     if (!draft || busyRef.current || busy) return;
     if (!draft.name.trim()) return setFailure('请填写印章名称');
     if (!draft.fileId) return setFailure('请上传印章图片');
     if (!draft.userIds.length) return setFailure('请至少指定一名用印人');
-    const scope = scopeRef.current;
+    const token = ++opEpochRef.current;
     busyRef.current = true;
     setFailure('');
-    try { await run({ type: 'seal.save', payload: { ...(draft.id ? { id: draft.id } : {}), name: draft.name.trim(), kind: draft.kind, fileId: draft.fileId, userIds: draft.userIds } } as never); if (scopeRef.current === scope) { setDraft(null); toast('印章已保存'); } }
-    catch (e) { if (scopeRef.current === scope) setFailure(e instanceof Error ? e.message : '印章保存失败'); }
-    finally { if (scopeRef.current === scope) busyRef.current = false; }
+    try { await run({ type: 'seal.save', payload: { ...(draft.id ? { id: draft.id } : {}), name: draft.name.trim(), kind: draft.kind, fileId: draft.fileId, userIds: draft.userIds } } as never); if (opEpochRef.current === token) { setDraft(null); toast('印章已保存'); } }
+    catch (e) { if (opEpochRef.current === token) setFailure(e instanceof Error ? e.message : '印章保存失败'); }
+    finally { if (opEpochRef.current === token) busyRef.current = false; }
   };
   const confirmDisable = async () => {
     if (!disable || busyRef.current || busy) return;
     if (!reason.trim()) return setFailure('请填写停用原因');
-    const scope = scopeRef.current;
+    const token = ++opEpochRef.current;
     busyRef.current = true;
     setFailure('');
-    try { await run({ type: 'seal.disable', payload: { id: disable.id, reason: reason.trim() } } as never); if (scopeRef.current === scope) { setDisable(null); setReason(''); toast('印章已停用'); } }
-    catch (e) { if (scopeRef.current === scope) setFailure(e instanceof Error ? e.message : '印章停用失败'); }
-    finally { if (scopeRef.current === scope) busyRef.current = false; }
+    try { await run({ type: 'seal.disable', payload: { id: disable.id, reason: reason.trim() } } as never); if (opEpochRef.current === token) { setDisable(null); setReason(''); toast('印章已停用'); } }
+    catch (e) { if (opEpochRef.current === token) setFailure(e instanceof Error ? e.message : '印章停用失败'); }
+    finally { if (opEpochRef.current === token) busyRef.current = false; }
   };
   const columns: Column<MistSealView>[] = [
     { key: 'seal', header: '印章', width: 'minmax(220px,2fr)', render: s => <span className="mist-row" style={{ gap: 12 }}><SealImage fileId={s.fileId} state={state} /><span className="mist-col" style={{ gap: 2 }}><span>{s.name}</span><span className="mist-note">{uiText(SEAL_KIND_LABEL[s.kind])}</span></span></span> },
