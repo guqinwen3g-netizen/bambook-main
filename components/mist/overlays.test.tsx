@@ -601,6 +601,7 @@ function extractMediaBlocks(css: string, mediaQuery: string): string {
     if (idx === -1) break;
     const braceStart = css.indexOf('{', idx + target.length);
     if (braceStart === -1) break;
+    if (css.slice(idx + target.length, braceStart).trim() !== '') { cursor = braceStart; continue; }
     let depth = 0;
     let end = braceStart;
     for (; end < css.length; end++) {
@@ -634,6 +635,12 @@ it('W91: lifts Toast above visible Xiaozhu capsule and form dock on desktop/tabl
 
   // Scoped @media (min-width: 761px): dodge visible capsule (excluding hidden palette state) & form dock
   const min761 = extractMediaBlocks(patternsCss, '(min-width: 761px)');
+  const desktopFormDockCapsuleRule = '.mist-root:has(.mist-form-dock:not(:empty)) > .mist-ai-capsule { bottom: calc(var(--mist-form-footer-height, 76px) + 20px); }';
+  expect(min761).toContain(desktopFormDockCapsuleRule);
+  // Ensure the unscoped top-level file does not leak the desktop form-dock capsule rule into <=760px mobile
+  const strippedTopLevel = patternsCss.replace(desktopFormDockCapsuleRule, '');
+  expect(strippedTopLevel).not.toContain(desktopFormDockCapsuleRule);
+  expect(patternsCss).not.toMatch(/^\.mist-root:has\(\.mist-form-dock:not\(:empty\)\)\s*>\s*\.mist-ai-capsule\s*\{/m);
   expect(min761).toContain('.mist-root:has(> .mist-ai-capsule):not(:has(> .mist-palette)) > .mist-toast-region > .mist-toast { bottom: calc(var(--mist-form-footer-height, 0px) + 76px + env(safe-area-inset-bottom)); }');
   expect(min761).toContain('.mist-root:has(.mist-form-dock:not(:empty)):has(> .mist-ai-capsule):not(:has(> .mist-palette)) > .mist-toast-region > .mist-toast { bottom: calc(var(--mist-form-footer-height, 76px) + 76px + env(safe-area-inset-bottom)); }');
   expect(min761).toContain('.mist-root:has(.mist-form-dock:not(:empty)) > .mist-toast-region > .mist-toast { bottom: calc(var(--mist-form-footer-height, 76px) + 20px); }');
@@ -644,6 +651,7 @@ it('W91: lifts Toast above visible Xiaozhu capsule and form dock on desktop/tabl
 
   // Scoped @media (max-width: 760px): form-dock excludes drawer so drawer capsule stays pinned at 80px and Toast at 132px
   const mobile760 = extractMediaBlocks(patternsCss, '(max-width: 760px)');
+  expect(mobile760).toContain('.mist-root:has(> .mist-drawer) .mist-ai-capsule { bottom: calc(80px + env(safe-area-inset-bottom)); }');
   expect(mobile760).toContain('.mist-root:has(.mist-form-dock:not(:empty)):not(:has(> .mist-drawer)) > .mist-ai-capsule { bottom: calc(var(--mist-form-footer-height, 72px) + 12px + env(safe-area-inset-bottom)); }');
   expect(mobile760).toContain('.mist-root:has(> .mist-ai-capsule):not(:has(> .mist-palette, > .mist-drawer)) > .mist-toast-region > .mist-toast { bottom: calc(var(--mist-form-footer-height, 0px) + 68px + env(safe-area-inset-bottom)); }');
   expect(mobile760).toContain('.mist-root:has(.mist-form-dock:not(:empty)):has(> .mist-ai-capsule):not(:has(> .mist-palette, > .mist-drawer)) > .mist-toast-region > .mist-toast { bottom: calc(var(--mist-form-footer-height, 72px) + 68px + env(safe-area-inset-bottom)); }');
