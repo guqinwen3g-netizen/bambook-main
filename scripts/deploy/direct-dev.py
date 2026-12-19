@@ -4,6 +4,7 @@ import argparse
 from datetime import datetime, timezone
 import gzip
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -27,12 +28,15 @@ MAX_ENTRIES = 15000
 FONT_FILES = ('BambookDocumentSans-Regular.woff2', 'BambookDocumentSans-Bold.woff2')
 MANUAL_LESSONS_PREFIX = 'web/manual/assets/lessons/'
 MANUAL_GIT_PREFIX = 'wiki/assets/lessons'
+LESSONS_GIT_PREFIX = 'wiki/lessons'
 FONTS_PREFIX = 'server/assets/fonts/'
 FONTS_GIT_PREFIX = 'server/assets/fonts'
 SHARED_ASSETS_MANIFEST = 'web/.shared-assets.json'
 SHA256_HEX_RE = re.compile(r'^[0-9a-f]{64}$')
 COMMIT_SHA_RE = re.compile(r'^[0-9a-f]{40}$')
 MANUAL_BLOB_RE = re.compile(r'^[0-9a-f]{64}(\.[a-z0-9]+)?$')
+CAPTURE_ID_RE = re.compile(r'^[a-zA-Z0-9_-]+$')
+LESSON_IMAGE_NAME_RE = re.compile(r'^[\w-][\w.-]*\.(?:webp|png|jpe?g)$', re.I)
 VERIFY = ['npm', 'run', 'verify:mist']
 CHECKS = [[sys.executable, 'scripts/deploy/test_direct_dev.py'],
           [sys.executable, 'scripts/deploy/test_bambook_dev_receiver.py'],
@@ -203,13 +207,15 @@ def read_git_blobs(object_ids):
             raise ValueError('Truncated git cat-file payload for ' + oid)
         blobs[oid] = data[start:end]
         pos = end + 1
+    if pos != len(data):
+        raise ValueError('Trailing data in git cat-file output.')
     return blobs
 
 def combined_font_digest(entries):
     return hashlib.sha256(''.join(f'{name}\0{digest}\n' for name, digest in entries).encode()).hexdigest()
 
 def supports_shared_asset_warmup(base_commit):
-    """Only reuse assets from a live commit whose release script already warmed Stage 1."""
+    """Only reuse assets from a live commit whose release script defines and invokes Stage 1."""
     result = subprocess.run(
         ['git', 'show', base_commit + ':scripts/deploy/bambook-dev-release.sh'],
         cwd=ROOT,
@@ -220,7 +226,13 @@ def supports_shared_asset_warmup(base_commit):
     )
     if result.returncode != 0:
         return False
-    return 'warm_manual_assets' in result.stdout and 'warm_fonts' in result.stdout
+    required_patterns = (
+        r'^def warm_manual_assets\(',
+        r'^def warm_fonts\(',
+        r'^(?!\s*#)(?!\s*def\b).*warm_manual_assets\(release,\s*root\)',
+        r'^(?!\s*#)(?!\s*def\b).*warm_fonts\(release,\s*root\)',
+    )
+    return all(re.search(pattern, result.stdout, re.MULTILINE) for pattern in required_patterns)
 
 def fetch_live_manual_commit(revision):
     """Return a validated local 40-hex commit whose Stage 1 warm-up is live, or None."""
@@ -229,7 +241,7 @@ def fetch_live_manual_commit(revision):
         request = urllib.request.Request(url, headers=PUBLIC_HEADERS)
         with urllib.request.urlopen(request, timeout=5) as response:
             value = json.load(response)
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, http.client.HTTPException) as error:
         print(f'Shared asset baseline unavailable ({error}); packing full assets.', flush=True)
         return None
     if not isinstance(value, dict):
@@ -243,8 +255,9 @@ def fetch_live_manual_commit(revision):
     if not isinstance(commit, str) or not COMMIT_SHA_RE.fullmatch(commit):
         print('Shared asset baseline commit is invalid; packing full assets.', flush=True)
         return None
-    if build.get('localChanges') not in (None, 0):
-        print('Live manual build has local changes; packing full assets.', flush=True)
+    local_changes = build.get('localChanges')
+    if type(local_changes) is not int or local_changes != 0:
+        print('Live manual build has invalid or non-zero localChanges; packing full assets.', flush=True)
         return None
     exists = subprocess.run(
         ['git', 'cat-file', '-e', commit + '^{commit}'],
@@ -261,9 +274,31 @@ def fetch_live_manual_commit(revision):
         return None
     return commit
 
-def shared_asset_baseline(base_commit):
-    """Compute Stage 1 shared manual blob keys and font manifest from base_commit."""
-    manual_entries = []
+def referenced_manual_entries(base_commit):
+    """Return [(path, oid)] only for images referenced by wiki/lessons/*.json -> capture.json."""
+    lesson_entries = {}
+    lessons_raw = subprocess.check_output(
+        ['git', 'ls-tree', '-z', base_commit, '--', LESSONS_GIT_PREFIX + '/'],
+        cwd=ROOT,
+    ).decode()
+    for line in lessons_raw.split('\0'):
+        if not line:
+            continue
+        meta, name = line.split('\t', 1)
+        parts = meta.split()
+        if (
+            len(parts) == 3
+            and parts[0] == '100644'
+            and parts[1] == 'blob'
+            and os.path.dirname(name) == LESSONS_GIT_PREFIX
+            and name.endswith('.json')
+        ):
+            lesson_entries[name] = parts[2]
+    if not lesson_entries:
+        print(f'Shared asset baseline {base_commit[:12]} has no wiki/lessons/*.json; skipping manual deduplication.', flush=True)
+        return []
+
+    asset_blobs = {}
     manual_raw = subprocess.check_output(
         ['git', 'ls-tree', '-rz', base_commit, '--', MANUAL_GIT_PREFIX],
         cwd=ROOT,
@@ -274,7 +309,63 @@ def shared_asset_baseline(base_commit):
         meta, name = line.split('\t', 1)
         parts = meta.split()
         if len(parts) == 3 and parts[0] == '100644' and parts[1] == 'blob':
-            manual_entries.append((name, parts[2]))
+            asset_blobs[name] = parts[2]
+
+    lesson_blobs = read_git_blobs(lesson_entries.values())
+    capture_oids = {}
+    for lesson_path in sorted(lesson_entries):
+        try:
+            lesson_data = json.loads(lesson_blobs[lesson_entries[lesson_path]].decode('utf-8'))
+        except (UnicodeDecodeError, ValueError):
+            print(f'Shared asset baseline has unreadable lesson {lesson_path}; skipping manual deduplication.', flush=True)
+            return []
+        if not isinstance(lesson_data, dict):
+            print(f'Shared asset baseline has invalid lesson shape {lesson_path}; skipping manual deduplication.', flush=True)
+            return []
+        capture_id = lesson_data.get('capture')
+        if not isinstance(capture_id, str) or not CAPTURE_ID_RE.fullmatch(capture_id):
+            print(f'Shared asset baseline has invalid capture id in {lesson_path}; skipping manual deduplication.', flush=True)
+            return []
+        capture_path = f'{MANUAL_GIT_PREFIX}/{capture_id}/capture.json'
+        cap_oid = asset_blobs.get(capture_path)
+        if cap_oid is None:
+            print(f'Shared asset baseline missing {capture_path}; skipping manual deduplication.', flush=True)
+            return []
+        capture_oids[capture_id] = (capture_path, cap_oid)
+
+    capture_blobs = read_git_blobs([oid for _, oid in capture_oids.values()])
+    referenced = {}
+    for capture_id in sorted(capture_oids):
+        capture_path, cap_oid = capture_oids[capture_id]
+        try:
+            capture_data = json.loads(capture_blobs[cap_oid].decode('utf-8'))
+        except (UnicodeDecodeError, ValueError):
+            print(f'Shared asset baseline has unreadable {capture_path}; skipping manual deduplication.', flush=True)
+            return []
+        if not isinstance(capture_data, dict):
+            print(f'Shared asset baseline has invalid capture shape {capture_path}; skipping manual deduplication.', flush=True)
+            return []
+        frames = capture_data.get('frames')
+        if not isinstance(frames, list):
+            print(f'Shared asset baseline has invalid frames in {capture_path}; skipping manual deduplication.', flush=True)
+            return []
+        candidates = [frame.get('image') if isinstance(frame, dict) else None for frame in frames]
+        candidates.append(capture_data.get('result'))
+        for image_name in candidates:
+            if not isinstance(image_name, str) or not LESSON_IMAGE_NAME_RE.fullmatch(image_name) or '..' in image_name:
+                print(f'Shared asset baseline has invalid image reference in {capture_path}; skipping manual deduplication.', flush=True)
+                return []
+            image_path = f'{MANUAL_GIT_PREFIX}/{capture_id}/{image_name}'
+            img_oid = asset_blobs.get(image_path)
+            if img_oid is None:
+                print(f'Shared asset baseline missing referenced image {image_path}; skipping manual deduplication.', flush=True)
+                return []
+            referenced[image_path] = img_oid
+    return sorted(referenced.items())
+
+def shared_asset_baseline(base_commit):
+    """Compute Stage 1 shared manual blob keys and font manifest from base_commit."""
+    manual_entries = referenced_manual_entries(base_commit)
 
     font_entries = {}
     fonts_raw = subprocess.check_output(
@@ -295,6 +386,8 @@ def shared_asset_baseline(base_commit):
     known_manual_blobs = set()
     for name, oid in manual_entries:
         blob_bytes = blobs[oid]
+        if not blob_bytes:
+            continue
         ext = os.path.splitext(name)[1].lower()
         key = hashlib.sha256(blob_bytes).hexdigest() + ext
         if MANUAL_BLOB_RE.fullmatch(key):
@@ -433,8 +526,16 @@ def package(revision, tree, full_assets=False):
                 f'manual={len(manual_manifest)} fonts={font_count}.',
                 flush=True,
             )
-    archive_files(files, bundle)
-    validate_bundle(bundle)
+    fd, temp_name = tempfile.mkstemp(dir=directory, prefix='bundle.', suffix='.tar.gz.tmp')
+    os.close(fd)
+    temp_bundle = Path(temp_name)
+    try:
+        archive_files(files, temp_bundle)
+        validate_bundle(temp_bundle)
+        os.replace(temp_bundle, bundle)
+    except BaseException:
+        temp_bundle.unlink(missing_ok=True)
+        raise
     save_json(
         manifest,
         {

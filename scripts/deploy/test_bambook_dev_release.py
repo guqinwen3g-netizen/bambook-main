@@ -560,6 +560,7 @@ class ReleaseSchemaGateTests(unittest.TestCase):
             lessons={
                 'web/manual/assets/lessons/lesson-01/step1.webp': (old_webp, 0o640),
                 'web/manual/assets/lessons/lesson-01/step2.PNG': (old_png, 0o644),
+                'web/manual/assets/lessons/lesson-01/step3.WEBP': (b'upper-webp-bytes', 0o644),
             },
             fonts={
                 'BambookDocumentSans-Regular.woff2': (font_reg, 0o644),
@@ -567,6 +568,7 @@ class ReleaseSchemaGateTests(unittest.TestCase):
             },
         )
         release_tree(self.new, self.base)
+        (self.new / 'server').chmod(0o750)
         self._populate_assets(self.new, lessons={'lesson-76/step1.webp': new_webp})
         manifest_path = self._write_manifest({
             'schemaVersion': 1,
@@ -579,10 +581,13 @@ class ReleaseSchemaGateTests(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(self.current(), str(self.new))
         self.assertFalse(manifest_path.exists())
+        # Must not relax existing $release/server permissions when hydrating fonts.
+        self.assertEqual(stat.S_IMODE((self.new / 'server').stat().st_mode), 0o750)
 
         for rel, expected in (
             ('web/manual/assets/lessons/lesson-01/step1.webp', old_webp),
             ('web/manual/assets/lessons/lesson-01/step2.PNG', old_png),
+            ('web/manual/assets/lessons/lesson-01/step3.WEBP', b'upper-webp-bytes'),
             ('web/manual/assets/lessons/lesson-76/step1.webp', new_webp),
             ('server/assets/fonts/BambookDocumentSans-Regular.woff2', font_reg),
             ('server/assets/fonts/BambookDocumentSans-Bold.woff2', font_bold),
@@ -640,6 +645,127 @@ class ReleaseSchemaGateTests(unittest.TestCase):
         self.assertFalse(manifest_path.exists())
         self.assertEqual(list(dst.parent.glob('.hydrate-*')), [])
 
+    def test_hydrate_eperm_and_unreadable_non_owner_fallback_to_public_copy(self):
+        script_text = SCRIPT.read_text()
+        snippet = script_text.split("hydrate_shared_assets=$(cat <<'PY'\n", 1)[1].split('\nPY\n', 1)[0]
+        payload = b'fallback-copy-bytes'
+
+        # 1) EPERM on os.link -> atomic copy with mode 0644.
+        manual_meta, fonts_meta = self._seed_shared_store(
+            lessons={'web/manual/assets/lessons/lesson-01/step1.webp': (payload, 0o644)},
+        )
+        release_tree(self.new, self.base)
+        self._write_manifest({'schemaVersion': 1, 'baseCommit': OLD, 'manualAssets': manual_meta, 'fonts': fonts_meta})
+        eperm_harness = (
+            'import errno, os\n'
+            '_real_link = os.link\n'
+            'def _eperm(src, dst):\n'
+            '    if ".hydrate-" not in os.path.basename(src):\n'
+            '        raise OSError(errno.EPERM, "protected hardlink")\n'
+            '    return _real_link(src, dst)\n'
+            'os.link = _eperm\n'
+            + snippet
+        )
+        result = subprocess.run(['/usr/bin/python3', '-I', '-c', eperm_harness, str(self.new), str(self.root)], capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        dst = self.new / 'web/manual/assets/lessons/lesson-01/step1.webp'
+        shared_src = self.root / 'shared/manual-assets/sha256' / next(iter(manual_meta.values()))
+        self.assertEqual(dst.read_bytes(), payload)
+        self.assertEqual(stat.S_IMODE(dst.stat().st_mode), 0o644)
+        self.assertNotEqual(dst.stat().st_ino, shared_src.stat().st_ino)
+
+        # 2) Non-owner 0o640 file that chmod cannot fix -> unlink hardlink and copy as 0o644.
+        shutil.rmtree(self.new)
+        shutil.rmtree(self.root / 'shared/manual-assets')
+        manual_meta, fonts_meta = self._seed_shared_store(
+            lessons={'web/manual/assets/lessons/lesson-01/step1.webp': (payload, 0o640)},
+        )
+        release_tree(self.new, self.base)
+        self._write_manifest({'schemaVersion': 1, 'baseCommit': OLD, 'manualAssets': manual_meta, 'fonts': fonts_meta})
+        non_owner_harness = (
+            'import os\n'
+            '_real_chmod = os.chmod\n'
+            'def _no_file_chmod(path, mode):\n'
+            '    if path.endswith("step1.webp"):\n'
+            '        return None\n'
+            '    return _real_chmod(path, mode)\n'
+            '_real_geteuid = os.geteuid\n'
+            'os.geteuid = lambda: _real_geteuid() + 1\n'
+            'os.chmod = _no_file_chmod\n'
+            + snippet
+        )
+        result = subprocess.run(['/usr/bin/python3', '-I', '-c', non_owner_harness, str(self.new), str(self.root)], capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        dst = self.new / 'web/manual/assets/lessons/lesson-01/step1.webp'
+        shared_src = self.root / 'shared/manual-assets/sha256' / next(iter(manual_meta.values()))
+        self.assertEqual(dst.read_bytes(), payload)
+        self.assertEqual(stat.S_IMODE(dst.stat().st_mode), 0o644)
+        self.assertNotEqual(dst.stat().st_ino, shared_src.stat().st_ino)
+
+    def test_hydrate_phase2_failure_rolls_back_partial_files_and_keeps_manifest(self):
+        script_text = SCRIPT.read_text()
+        snippet = script_text.split("hydrate_shared_assets=$(cat <<'PY'\n", 1)[1].split('\nPY\n', 1)[0]
+        a_bytes, b_bytes = b'phase2-alpha', b'phase2-beta'
+        manual_meta, fonts_meta = self._seed_shared_store(
+            lessons={
+                'web/manual/assets/lessons/a-lesson/01.webp': (a_bytes, 0o644),
+                'web/manual/assets/lessons/b-lesson/02.webp': (b_bytes, 0o644),
+            },
+        )
+        release_tree(self.new, self.base)
+        manifest_path = self._write_manifest({
+            'schemaVersion': 1,
+            'baseCommit': OLD,
+            'manualAssets': manual_meta,
+            'fonts': fonts_meta,
+        })
+        harness = (
+            'import os\n'
+            '_real_link = os.link\n'
+            '_count = [0]\n'
+            'def _fail_second(src, dst):\n'
+            '    _count[0] += 1\n'
+            '    if _count[0] == 2:\n'
+            '        raise RuntimeError("injected phase2 failure")\n'
+            '    return _real_link(src, dst)\n'
+            'os.link = _fail_second\n'
+            + snippet
+        )
+        result = subprocess.run(['/usr/bin/python3', '-I', '-c', harness, str(self.new), str(self.root)], capture_output=True, text=True, timeout=15)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('injected phase2 failure', result.stderr)
+        self.assertTrue(manifest_path.is_file())
+        self.assertFalse((self.new / 'web/manual/assets/lessons/a-lesson/01.webp').exists())
+        self.assertFalse((self.new / 'web/manual/assets/lessons/b-lesson/02.webp').exists())
+        self.assertFalse((self.new / 'web/manual').exists())
+
+    def test_hydrate_fsync_failure_rolls_back_and_preserves_manifest(self):
+        script_text = SCRIPT.read_text()
+        snippet = script_text.split("hydrate_shared_assets=$(cat <<'PY'\n", 1)[1].split('\nPY\n', 1)[0]
+        manual_meta, fonts_meta = self._seed_shared_store(
+            lessons={'web/manual/assets/lessons/a-lesson/01.webp': (b'fsync-test', 0o644)},
+        )
+        release_tree(self.new, self.base)
+        manifest_path = self._write_manifest({
+            'schemaVersion': 1,
+            'baseCommit': OLD,
+            'manualAssets': manual_meta,
+            'fonts': fonts_meta,
+        })
+        harness = (
+            'import os\n'
+            'def _boom(fd):\n'
+            '    raise OSError("injected fsync failure")\n'
+            'os.fsync = _boom\n'
+            + snippet
+        )
+        result = subprocess.run(['/usr/bin/python3', '-I', '-c', harness, str(self.new), str(self.root)], capture_output=True, text=True, timeout=15)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('injected fsync failure', result.stderr)
+        self.assertTrue(manifest_path.is_file())
+        self.assertFalse((self.new / 'web/manual/assets/lessons/a-lesson/01.webp').exists())
+        self.assertFalse((self.new / 'web/manual').exists())
+
     def test_hydrate_rejects_invalid_paths_symlinks_corruption_and_leaves_no_partial_output(self):
         good_webp = b'good-lesson-bytes'
         good_blob = hashlib.sha256(good_webp).hexdigest() + '.webp'
@@ -676,6 +802,8 @@ class ReleaseSchemaGateTests(unittest.TestCase):
             ('backslash', {'web/manual/assets/lessons/a\\b.webp': good_blob}, None, 'invalid manual asset path'),
             ('dot segment', {'web/manual/assets/lessons/./a.webp': good_blob}, None, 'unsafe'),
             ('bad blob key', {'web/manual/assets/lessons/good/b.webp': '../etc/passwd'}, None, 'invalid manual asset blob key'),
+            ('segment over 255 bytes', {'web/manual/assets/lessons/good/' + ('a' * 252) + '.webp': good_blob}, None, 'exceeds 255 bytes'),
+            ('path over 1024 bytes', {'web/manual/assets/lessons/' + '/'.join(['d' * 200] * 5) + '/a.webp': good_blob}, None, 'exceeds byte limit'),
             ('missing blob', {'web/manual/assets/lessons/good/b.webp': bad_blob}, None, 'missing shared manual asset blob'),
             ('font allowlist', {}, {'combined': '0' * 64, 'files': {'evil.woff2': font_sha}}, 'allowlist'),
             ('font combined mismatch', {}, {'combined': '0' * 64, 'files': {'BambookDocumentSans-Regular.woff2': font_sha}}, 'combined digest mismatch'),
@@ -698,14 +826,44 @@ class ReleaseSchemaGateTests(unittest.TestCase):
 
         with self.subTest('unknown key and bad schema'):
             for payload, msg in (
+                ({}, 'schemaVersion'),
                 ({'schemaVersion': 1, 'baseCommit': OLD, 'manualAssets': {}, 'extra': 1}, 'unknown'),
                 ({'schemaVersion': True, 'baseCommit': OLD, 'manualAssets': {}}, 'schemaVersion'),
+                ({'schemaVersion': 1.0, 'baseCommit': OLD, 'manualAssets': {}}, 'schemaVersion'),
                 ({'schemaVersion': 2, 'baseCommit': OLD, 'manualAssets': {}}, 'schemaVersion'),
                 ({'schemaVersion': 1, 'baseCommit': 'bad', 'manualAssets': {}}, 'baseCommit'),
             ):
                 reset_case()
                 self._write_manifest(payload)
                 assert_failed_cleanly(msg, msg)
+
+        with self.subTest('strict json rejects duplicate keys and constants'):
+            for raw, msg in (
+                (f'{{"schemaVersion":1,"schemaVersion":1,"baseCommit":"{OLD}","manualAssets":{{}}}}', 'duplicate JSON key'),
+                (f'{{"schemaVersion":1,"baseCommit":"{OLD}","manualAssets":{{}},"fonts":NaN}}', 'invalid JSON constant'),
+                (f'{{"schemaVersion":1,"baseCommit":"{OLD}","manualAssets":{{}},"fonts":Infinity}}', 'invalid JSON constant'),
+            ):
+                reset_case()
+                target = self.new / 'web/.shared-assets.json'
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(raw, encoding='utf-8')
+                assert_failed_cleanly(msg, msg)
+
+        with self.subTest('symlink root shared dir'):
+            reset_case()
+            external_shared = self.tmp / 'ext-shared'
+            external_shared.mkdir(exist_ok=True)
+            real_shared = self.root / 'shared'
+            backup_shared = self.tmp / 'shared-backup'
+            shutil.move(str(real_shared), str(backup_shared))
+            try:
+                real_shared.symlink_to(external_shared)
+                self._write_manifest({'schemaVersion': 1, 'baseCommit': OLD, 'manualAssets': {}})
+                assert_failed_cleanly('symlink shared root', 'shared path is not a directory')
+            finally:
+                if real_shared.is_symlink():
+                    real_shared.unlink()
+                shutil.move(str(backup_shared), str(real_shared))
 
         with self.subTest('corrupt blob checksum'):
             reset_case()

@@ -201,7 +201,20 @@ ALLOWED_KEYS = {'schemaVersion', 'baseCommit', 'manualAssets', 'fonts'}
 COMMIT_RE = re.compile(r'^[0-9a-f]{40}$')
 SHA256_RE = re.compile(r'^[0-9a-f]{64}$')
 BLOB_RE = re.compile(r'^[0-9a-f]{64}(\.[a-z0-9]+)?$')
+MAX_REL_PATH_BYTES = 1024
+MAX_SEGMENT_BYTES = 255
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+
+def reject_duplicate_keys(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f'duplicate JSON key: {key}')
+        obj[key] = value
+    return obj
+
+def reject_json_constant(token):
+    raise ValueError(f'invalid JSON constant: {token}')
 
 def fsync_dir(path):
     fd = os.open(path, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
@@ -220,6 +233,19 @@ def ensure_public_dir(path, created_dirs):
         raise RuntimeError(f'shared asset path is not a directory: {path}')
     if stat.S_IMODE(info.st_mode) != 0o755:
         os.chmod(path, 0o755)
+    if not existed:
+        parent = os.path.dirname(path)
+        if parent and os.path.isdir(parent):
+            fsync_dir(parent)
+
+def ensure_dir_without_chmod(path, created_dirs):
+    existed = os.path.lexists(path)
+    if not existed:
+        os.mkdir(path, 0o755)
+        created_dirs.append(path)
+    info = os.lstat(path)
+    if not stat.S_ISDIR(info.st_mode):
+        raise RuntimeError(f'hydration parent path is not a directory: {path}')
     if not existed:
         parent = os.path.dirname(path)
         if parent and os.path.isdir(parent):
@@ -255,41 +281,63 @@ def assert_existing_parents_real(release, rel_parts):
 def validate_rel_manual_path(rel_path):
     if not isinstance(rel_path, str) or '\0' in rel_path or '\\' in rel_path:
         raise RuntimeError('invalid manual asset path in manifest')
+    if len(rel_path.encode('utf-8')) > MAX_REL_PATH_BYTES:
+        raise RuntimeError(f'manual asset path exceeds byte limit: {rel_path[:64]}')
     if not rel_path.startswith(MANUAL_PREFIX):
         raise RuntimeError(f'manual asset path outside allowed prefix: {rel_path}')
     parts = rel_path.split('/')
     if len(parts) <= 4 or any(p in ('', '.', '..') for p in parts):
         raise RuntimeError(f'unsafe manual asset path in manifest: {rel_path}')
+    if any(len(p.encode('utf-8')) > MAX_SEGMENT_BYTES for p in parts):
+        raise RuntimeError(f'manual asset path segment exceeds {MAX_SEGMENT_BYTES} bytes')
     return parts
 
-def link_immutable(src, dst, created_files):
+def copy_atomic(src, dst, created_files):
+    parent = os.path.dirname(dst)
+    fd, tmp_path = tempfile.mkstemp(dir=parent, prefix='.hydrate-')
+    try:
+        with open(src, 'rb') as reader, os.fdopen(fd, 'wb') as writer:
+            fd = -1
+            shutil.copyfileobj(reader, writer, length=1 << 20)
+            writer.flush()
+            os.fsync(writer.fileno())
+            os.fchmod(writer.fileno(), 0o644)
+        os.link(tmp_path, dst)
+        created_files.append(dst)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        try:
+            os.unlink(tmp_path)
+        except FileNotFoundError:
+            pass
+
+def link_immutable(src, dst, created_files, require_public_read):
+    linked = False
     try:
         os.link(src, dst)
         created_files.append(dst)
+        linked = True
     except OSError as exc:
-        if exc.errno != errno.EXDEV:
+        if exc.errno not in (errno.EXDEV, errno.EPERM):
             raise
-        parent = os.path.dirname(dst)
-        fd, tmp_path = tempfile.mkstemp(dir=parent, prefix='.hydrate-')
-        try:
-            with open(src, 'rb') as reader, os.fdopen(fd, 'wb') as writer:
-                fd = -1
-                shutil.copyfileobj(reader, writer, length=1 << 20)
-                writer.flush()
-                os.fsync(writer.fileno())
-                os.fchmod(writer.fileno(), 0o644)
-            os.link(tmp_path, dst)
-            created_files.append(dst)
-        finally:
-            if fd >= 0:
-                os.close(fd)
-            try:
-                os.unlink(tmp_path)
-            except FileNotFoundError:
-                pass
-    ensure_file_mode(dst, os.lstat(dst))
+        copy_atomic(src, dst, created_files)
+    info = os.lstat(dst)
+    ensure_file_mode(dst, info)
+    if require_public_read:
+        info = os.lstat(dst)
+        if stat.S_IMODE(info.st_mode) & 0o444 != 0o444:
+            if not linked:
+                raise RuntimeError(f'hydrated web asset is not publicly readable: {dst}')
+            os.unlink(dst)
+            created_files.remove(dst)
+            copy_atomic(src, dst, created_files)
+            if stat.S_IMODE(os.lstat(dst).st_mode) & 0o444 != 0o444:
+                raise RuntimeError(f'hydrated web asset is not publicly readable: {dst}')
 
 def hydrate(release, root):
+    assert_real_dir(release, 'release')
+    assert_real_dir(os.path.join(root, 'shared'), 'shared')
     web_dir = os.path.join(release, 'web')
     manifest_path = os.path.join(release, MANIFEST_REL)
     if os.path.lexists(web_dir) and not stat.S_ISDIR(os.lstat(web_dir).st_mode):
@@ -302,9 +350,9 @@ def hydrate(release, root):
         raise RuntimeError('shared asset manifest is not a regular file')
     try:
         with open(manifest_path, 'r', encoding='utf-8') as f:
-            manifest = json.load(f)
-    except (OSError, ValueError):
-        raise RuntimeError('shared asset manifest is unreadable or invalid JSON')
+            manifest = json.load(f, object_pairs_hook=reject_duplicate_keys, parse_constant=reject_json_constant)
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f'shared asset manifest is unreadable or invalid JSON: {exc}')
     if not isinstance(manifest, dict):
         raise RuntimeError('shared asset manifest must be a JSON object')
     unknown = sorted(set(manifest.keys()) - ALLOWED_KEYS)
@@ -350,7 +398,7 @@ def hydrate(release, root):
             dst = os.path.join(release, *parts)
             if os.path.lexists(dst):
                 raise RuntimeError(f'hydration target already exists: {rel_path}')
-            plan.append((src, parts, dst))
+            plan.append((src, parts, dst, True))
         manual_count = len(manual_assets)
 
     font_count = 0
@@ -389,7 +437,7 @@ def hydrate(release, root):
             dst = os.path.join(release, *parts)
             if os.path.lexists(dst):
                 raise RuntimeError(f'hydration target already exists: {"/".join(parts)}')
-            plan.append((src, parts, dst))
+            plan.append((src, parts, dst, False))
         font_count = len(present)
 
     # Phase 2: link validated files atomically; roll back partial output on unexpected error.
@@ -397,22 +445,23 @@ def hydrate(release, root):
     created_files = []
     dirty_dirs = set()
     try:
-        for src, parts, dst in plan:
+        for src, parts, dst, is_public_web in plan:
             current = release
             for part in parts[:-1]:
                 current = os.path.join(current, part)
-                ensure_public_dir(current, created_dirs)
-            link_immutable(src, dst, created_files)
+                if is_public_web:
+                    ensure_public_dir(current, created_dirs)
+                else:
+                    ensure_dir_without_chmod(current, created_dirs)
+            link_immutable(src, dst, created_files, is_public_web)
             dirty_dirs.add(current)
         for directory in sorted(dirty_dirs):
             fsync_dir(directory)
-        os.unlink(manifest_path)
-        fsync_dir(os.path.dirname(manifest_path))
     except BaseException:
         for path in reversed(created_files):
             try:
                 os.unlink(path)
-            except FileNotFoundError:
+            except OSError:
                 pass
         for path in reversed(created_dirs):
             try:
@@ -420,6 +469,9 @@ def hydrate(release, root):
             except OSError:
                 pass
         raise
+    # Only remove the manifest after every hydrated file and directory is durably fsync'd.
+    os.unlink(manifest_path)
+    fsync_dir(os.path.dirname(manifest_path))
     print(f'hydrated manual={manual_count} fonts={font_count} base={base_commit[:12]}')
 
 try:
