@@ -1,0 +1,159 @@
+{
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 280,
+        "y": 506,
+        "width": 1118,
+        "height": 92
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 1262,
+        "y": 183,
+        "width": 136,
+        "height": 40
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 997,
+        "y": 297,
+        "width": 61,
+        "height": 32
+      }
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 393,
+        "y": 347,
+        "width": 86,
+        "height": 42
+      }
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 280,
+        "y": 692,
+        "width": 1118,
+        "height": 64
+      }
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 1262,
+        "y": 183,
+        "width": 136,
+        "height": 40
+      }
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 394,
+        "y": 505,
+        "width": 652,
+        "height": 80
+      },
+      "value": "客户秋冬系列调整，书面通知取消本面料订单（定金已释放回客户余额）。"
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 945,
+        "y": 615,
+        "width": 113,
+        "height": 40
+      }
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 1200,
+        "y": 23,
+        "width": 38,
+        "height": 38
+      }
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 280,
+        "y": 346,
+        "width": 760,
+        "height": 64
+      }
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 814,
+        "y": 726,
+        "width": 552,
+        "height": 81
+      },
+      "value": "已核实客户书面撤单邮件，本单无在途采购、生产或开票且定金已释放，同意取消订单。"
+    },
+    {
+      "image": "12.webp",
+      "target": {
+        "x": 802,
+        "y": 478,
+        "width": 576,
+        "height": 202
+      }
+    },
+    {
+      "image": "13.webp",
+      "target": {
+        "x": 802,
+        "y": 694,
+        "width": 82,
+        "height": 40
+      }
+    },
+    {
+      "image": "14.webp",
+      "target": {
+        "x": 626,
+        "y": 408,
+        "width": 153,
+        "height": 38
+      }
+    },
+    {
+      "image": "15.webp",
+      "target": {
+        "x": 632,
+        "y": 676,
+        "width": 188,
+        "height": 36
+      }
+    },
+    {
+      "image": "16.webp",
+      "target": {
+        "x": 280,
+        "y": 506,
+        "width": 1118,
+        "height": 64
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "2c3067e21525cb030a7cfbbd2afd1584b9f02736",
+    "capturedAt": "2026-12-19T17:41:44.395Z"
+  }
+}

@@ -58,6 +58,7 @@ describe('manual-embeds declarative mapping & handoff topology', () => {
       'tutorial-quote-return-resubmit',
       'tutorial-order-approve',
       'tutorial-order-change',
+      'tutorial-order-cancel',
       'tutorial-purchase-approve',
       'tutorial-purchase-fabric',
       'tutorial-payment-approve',
