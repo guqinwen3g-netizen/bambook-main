@@ -1,6 +1,7 @@
 import {describe,it,expect} from 'vitest';
 import {applyMistCommand,createMistState,type MistContext,type MistState} from './mistWorkspace';
-import {createMarketState,applyMarketCommand,marketCommandPermission,marketCommandExtraPermissions,marketLineAmount,marketSum,getMarketReviews,quotationVersions,type MarketState,type MarketCommand} from './mistMarket';
+import {MistCommandError} from './mistWorkspacePure';
+import {createMarketState,applyMarketCommand,marketCommandPermission,marketCommandExtraPermissions,marketLineAmount,marketSum,getMarketReviews,prepareQuotationDocumentSnapshot,quotationVersions,type MarketState,type MarketCommand} from './mistMarket';
 const setup=()=>{let n=0;const ctx:MistContext={id:()=>`m-${++n}`,now:'2026-10-13T08:00:00.000Z',actorName:'业务员',actorId:'sales',can:()=>true,members:[{id:'sales',name:'业务员',active:true,groups:['fabric','garment']}],authority:{supplier:{},businessReviewerId:'leader'}};const s=createMistState(ctx,'empty') as MistState&{market:MarketState};s.market=createMarketState(ctx,s);s.customers.push({id:'c',name:'客户',code:'C',country:'CN',city:'',industry:'',owner:'业务员',ownerId:'sales',grade:'',currency:'USD',terms:'',incoterm:'',categories:'',creditLimit:0,since:'2026-01-01'});return {ctx,s};};
 const productInput={sku:'P1',name:'面料',category:'fabric' as const,season:'AW26',supplierId:'',supplierCode:'',composition:'棉',specification:'150cm',color:'蓝',unit:'米',cost:'0.10',currency:'USD',sourceDevId:'',sourceVersionId:''};
 const quoteInput=(productId:string)=>({customerId:'c',currency:'USD',season:'AW26',validUntil:'2026-11-01',deliveryTerms:'FOB',paymentTerms:'T/T',lines:[{productId,sourceDevId:'',sourceVersionId:'',name:'面料',style:'P1',specification:'150cm',qty:'3',unit:'米',price:'0.10',cost:'0.20'}]});
@@ -437,7 +438,7 @@ describe('Wave 95 B1/S5: lead conversion guard and season review/save hardening'
   const snap=structuredClone({followUps:s.crm.followUps,tasks:s.tasks,events:s.events,leads:s.market.leads});
   const mktOnly={...ctx,can:(scope:string)=>scope==='marketing:write'||scope==='seasons:write'};
   expect(()=>run(s,{type:'market.lead.transition',payload:{id:campLeadId,status:'Converted',customerId:'c',actualValue:'500',note:'越权直转'}},mktOnly)).toThrow(/转入 CRM/);
-  expect(()=>run(s,{type:'market.lead.transition',payload:null as any},mktOnly)).toThrow(/线索不存在/);
+  expect(()=>run(s,{type:'market.lead.transition',payload:null as any},mktOnly)).toThrow(/操作参数格式无效/);
   expect(()=>run(s,{type:'market.showLead.transition',payload:{id:showLeadId,status:'Converted',customerId:'c',actualValue:'800',note:'越权直转'}},mktOnly)).toThrow(/转入 CRM/);
   expect(()=>applyMistCommand(s,{type:'market.lead.transition',payload:{id:campLeadId,status:'Converted',customerId:'c',actualValue:'500',note:'经统一入口越权直转'}},mktOnly)).toThrow(/转入 CRM/);
   expect(()=>applyMistCommand(s,{type:'market.showLead.transition',payload:{id:showLeadId,status:'Converted',customerId:'c',actualValue:'800',note:'经统一入口越权直转'}},mktOnly)).toThrow(/转入 CRM/);
@@ -495,5 +496,56 @@ describe('Wave 95 B1/S5: lead conversion guard and season review/save hardening'
    {currency:'CNY',amount:'30000000000.75'},
    {currency:'EUR',amount:'1000000000001.00'},
   ]);
+ });
+});
+
+describe('W110: null/missing/non-object payload guard for market commands',()=>{
+ const expectValidation=(fn:()=>unknown)=>{
+  let caught:unknown;
+  try{fn();}catch(err){caught=err;}
+  expect(caught).toBeInstanceOf(MistCommandError);
+  expect(caught).not.toBeInstanceOf(TypeError);
+  expect(caught).toMatchObject({code:'VALIDATION',status:422});
+ };
+
+ it('rejects undefined, null, array, string, and missing/invalid nested input/patch without mutating state',()=>{
+  const {ctx,s}=setup();
+  const snap=structuredClone(s);
+  const badValues:unknown[]=[undefined,null,[],'bad'];
+  const commands=[
+   'market.season.save',
+   'market.show.save',
+   'market.showLead.save',
+   'market.trend.save',
+   'market.campaign.save',
+   'market.customer.create',
+   'market.customer.update',
+   'market.lead.save',
+   'market.lookbook.save',
+   'market.product.save',
+   'market.quotation.save',
+   'market.relation.save',
+   'market.supplier.save',
+  ] as const;
+
+  for(const type of commands){
+   for(const payload of badValues){
+    expectValidation(()=>run(s,{type,payload} as unknown as MarketCommand,ctx));
+   }
+   expectValidation(()=>run(s,{type,payload:{}} as unknown as MarketCommand,ctx));
+   const nestedKey=type==='market.customer.update'?'patch':'input';
+   for(const nested of badValues){
+    expectValidation(()=>run(s,{type,payload:{...(type==='market.customer.update'?{id:'c'}:{}),[nestedKey]:nested}} as unknown as MarketCommand,ctx));
+   }
+  }
+
+  for(const badLine of badValues){
+   expectValidation(()=>run(s,{type:'market.quotation.save',payload:{input:{customerId:'c',currency:'USD',season:'AW26',validUntil:'2026-11-01',deliveryTerms:'FOB',paymentTerms:'T/T',lines:[badLine]}}} as unknown as MarketCommand,ctx));
+  }
+
+  expectValidation(()=>prepareQuotationDocumentSnapshot(s,[] as unknown as {id:unknown;draft:unknown},ctx));
+  expectValidation(()=>prepareQuotationDocumentSnapshot(s,null as unknown as {id:unknown;draft:unknown},ctx));
+
+  expect(s).toEqual(snap);
  });
 });
