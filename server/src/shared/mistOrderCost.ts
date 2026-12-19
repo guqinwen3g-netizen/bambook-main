@@ -12,7 +12,7 @@
  *   费用 = 分摊到本单的费用；退税 = 本单分摊的出口退税（已核准按核准额，否则按应退额）。
  *   全部按所选汇率口径折人民币；缺任何币种汇率不出结果，不猜。
  */
-import { MistCommandError, WRITEOFF_LABEL, isRecognizedMistInvoice, lineAmountMinor, mistMoneyMinor, purchaseLineAmountMinor } from './mistWorkspacePure';
+import { MistCommandError, WRITEOFF_LABEL, isRecord, isRecognizedMistInvoice, lineAmountMinor, mistMoneyMinor, purchaseLineAmountMinor } from './mistWorkspacePure';
 import type { MistContext, MistState } from './mistWorkspace';
 import { domesticInvoiceTaxSplit, isDomesticOrder, isDomesticVatInvoice } from './mistDomesticTrade';
 import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
@@ -183,7 +183,9 @@ function orderBases(root: MistState, orderIds: string[]) {
 }
 
 function allocate(root: MistState, p: OrderCostCommand & { type: 'cost.expense.register' } extends { payload: infer P } ? P : never, totalMinor: number, basis: AllocationBasis) {
-  const bases = p.scope === 'shipment' ? shipmentOrderBases(root, String(p.shipmentId || '')).rows : orderBases(root, [...new Set((p.orderIds || []).map(String))]);
+  if (p.orderIds !== undefined && (!Array.isArray(p.orderIds) || p.orderIds.some(id => typeof id !== 'string' || !id.trim()))) fail('订单列表格式无效');
+  if (p.manual !== undefined && (!Array.isArray(p.manual) || p.manual.some(m => !isRecord(m) || typeof m.orderId !== 'string' || !m.orderId.trim()))) fail('手工分摊明细格式无效');
+  const bases = p.scope === 'shipment' ? shipmentOrderBases(root, String(p.shipmentId || '')).rows : orderBases(root, [...new Set(p.orderIds || [])]);
   if (!bases.length) fail(p.scope === 'shipment' ? '这票出运没有订单明细' : '请至少选择一个订单');
   if (p.scope === 'orders' && (basis === 'volume' || basis === 'weight')) fail('按订单登记时不能按体积或毛重分摊，请改按出运登记');
   if (basis === 'value' && new Set(bases.map(b => b.currency)).size > 1) fail('所涉订单币种不同，不能按货值分摊，请改按体积、件数或手工指定');
@@ -191,7 +193,7 @@ function allocate(root: MistState, p: OrderCostCommand & { type: 'cost.expense.r
   if (basis === 'manual') {
     const manual = new Map<string, number | string>();
     for (const m of p.manual || []) {
-      const oid = String(m.orderId);
+      const oid = m.orderId;
       if (manual.has(oid)) fail('手工分摊中存在重复订单，请合并为一行');
       manual.set(oid, m.amount);
     }
@@ -210,18 +212,21 @@ function allocate(root: MistState, p: OrderCostCommand & { type: 'cost.expense.r
 const text = (v: unknown, label: string, max = 200, required = false) => { const s = typeof v === 'string' ? v.trim() : ''; if (required && !s) fail(`请填写${label}`); if (s.length > max) fail(`${label}最多 ${max} 字`); return s; };
 
 export function applyOrderCostCommand(root: MistState, command: OrderCostCommand, c: MistContext): { id: string } {
-  const r = root as Root; r.orderCosts = r.orderCosts || { expenses: [] };
+  if (!command || typeof command.type !== 'string' || !isRecord(command.payload)) fail('操作格式无效');
+  const r = root as Root;
+  const expenses = r.orderCosts?.expenses || [];
   if (command.type === 'cost.expense.void') {
-    const e = r.orderCosts.expenses.find(x => x.id === command.payload?.id); if (!e) return fail('费用记录不存在', 'NOT_FOUND');
+    const p = command.payload as { id: string; reason: string };
+    const e = expenses.find(x => x.id === p.id); if (!e) return fail('费用记录不存在', 'NOT_FOUND');
     if (e!.voided) fail('这笔费用已作废', 'CONFLICT');
     const bill = expensePayableBill(root, e!);
     if (bill) fail(`这笔费用已转应付票据 ${bill.code}，请先在应付待办作废该票据`, 'PRECONDITION');
-    e!.voided = { at: c.now, actor: c.actorName, reason: text(command.payload.reason, '作废原因', 500, true) };
+    e!.voided = { at: c.now, actor: c.actorName, reason: text(p.reason, '作废原因', 500, true) };
     return { id: e!.id };
   }
   if (command.type === 'cost.expense.payable') {
-    const p = command.payload || ({} as never);
-    const e = r.orderCosts.expenses.find(x => x.id === p.id); if (!e) return fail('费用记录不存在', 'NOT_FOUND');
+    const p = command.payload as { id: string; supplierId: string; invoiceNo?: string; due: string; taxAmount?: number | string; note?: string };
+    const e = expenses.find(x => x.id === p.id); if (!e) return fail('费用记录不存在', 'NOT_FOUND');
     if (e!.voided) fail('已作废的费用不能转应付', 'PRECONDITION');
     const linked = expensePayableBill(root, e!); if (linked) fail(`这笔费用已转应付票据 ${linked.code}`, 'CONFLICT');
     const supplier = (root.market?.suppliers || []).find(x => x.id === p.supplierId); if (!supplier) fail('请选择已建档的供应商（货代、报关行等先在供应商管理建档）');
@@ -245,7 +250,7 @@ export function applyOrderCostCommand(root: MistState, command: OrderCostCommand
     return { id };
   }
   if (command.type !== 'cost.expense.register') return fail('未知操作');
-  const p = command.payload || ({} as never);
+  const p = command.payload as OrderCostCommand & { type: 'cost.expense.register' } extends { payload: infer P } ? P : never;
   const category = String(p.category) as ExpenseCategory; if (!Object.prototype.hasOwnProperty.call(EXPENSE_CATEGORIES, category)) fail('请选择费用类别');
   const basis = String(p.basis) as AllocationBasis; if (!Object.prototype.hasOwnProperty.call(ALLOCATION_BASES, basis)) fail('请选择分摊口径');
   if (p.scope !== 'shipment' && p.scope !== 'orders') fail('请选择按出运或按订单登记');
@@ -257,8 +262,9 @@ export function applyOrderCostCommand(root: MistState, command: OrderCostCommand
   const totalMinor = mistMoneyMinor(p.amount as number); if (!(totalMinor > 0)) fail('费用金额须大于 0');
   const shares = allocate(root, p, totalMinor, basis);
   let shipmentCode: string | undefined;
-  if (p.scope === 'shipment') { const s = root.fulfillment.shipments.find(x => x.id === p.shipmentId)!; if (s.state === 'cancelled') fail('已取消的出运不能登记费用'); shipmentCode = s.code; }
+  if (p.scope === 'shipment') { const s = root.fulfillment.shipments.find(x => x.id === p.shipmentId) || fail('出运不存在或不可见', 'NOT_FOUND'); if (s.state === 'cancelled') fail('已取消的出运不能登记费用'); shipmentCode = s.code; }
   const year = date.slice(0, 4);
+  r.orderCosts = r.orderCosts || { expenses: [] };
   const row: OrderExpense = { id: c.id(), code: nextSerialCode(`FY-${year}-`, r.orderCosts.expenses.map(e => e.code), 4), category, vendor: text(p.vendor, '收款方'), ref: text(p.ref, '发票/单据号', 80), date, currency, amount: major(totalMinor), note: text(p.note, '备注', 500),
     scope: p.scope, ...(p.scope === 'shipment' ? { shipmentId: p.shipmentId, shipmentCode } : {}), basis, shares, createdAt: c.now, createdBy: c.actorName, createdById: c.actorId || '' };
   r.orderCosts.expenses.unshift(row);

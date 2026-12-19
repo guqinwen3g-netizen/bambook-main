@@ -228,6 +228,7 @@ export function applyOrderGovernanceCommand(root:MistState,command:OrderGovernan
  if(command.type==='order.governance.void')return voidOrder(root,command.payload,context);
  if(command.type==='order.governance.requestCancel')return requestCancel(root,command.payload,context);
  if(command.type==='order.governance.saveDraft'&&!isRecord(command.payload.input))fail('合同资料格式无效');
+ if(command.type==='order.governance.saveDraft'&&command.payload.orderPatch!==undefined&&!isRecord(command.payload.orderPatch))fail('订单修改资料格式无效');
  const id=command.type==='order.governance.decide'?command.payload.id:command.payload.orderId,order=getOrder(root,id);if(!order.governance&&command.type==='order.governance.saveDraft')order.governance=createOrderGovernance(context);const g=governance(order);orderGovernancePermission(command);assertOrderWritable(order);
  if(command.type==='order.governance.saveDraft'){
   if(g.status==='pending'||g.changeDraft?.status==='pending')fail('审批中订单内容已锁定');const p=command.payload,contract=normalizeInternalSupply(normalize(p.input),{type:order.type,ownerId:p.orderPatch?.ownerId??order.ownerId},context);assertOrderPurposeChangeAllowed(root,order,contract);const existingEmailIds=new Set([...(g.contract.confirmationEmailIds||[]),...(g.changeDraft?.contract.confirmationEmailIds||[])]);idsExist(root,contract,context,existingEmailIds);

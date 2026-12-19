@@ -6,7 +6,7 @@
  * 交单金额不得超过可用余额（金额 ×（1 + 溢装%）− 未被拒付的交单）。银行审单结果：相符、不符（列明不符点，等待申请人接受/拒绝）、
  * 承付（登记承付日与金额，到账另由财务按银行流水核销）、拒付。不代替银行审单，不做 SWIFT 报文。
  */
-import { MistCommandError, mistAllocationReceiptMinor, mistMoneyMinor, rebateReceiptUsedMinor } from './mistWorkspacePure';
+import { MistCommandError, isRecord, mistAllocationReceiptMinor, mistMoneyMinor, rebateReceiptUsedMinor } from './mistWorkspacePure';
 import type { MistContext, MistState } from './mistWorkspace';
 import { isCalendarDay, shiftCalendarDay } from './mistBusinessClock';
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
@@ -194,10 +194,13 @@ function orderSet(root: Root, raw: unknown, currency: string) {
 function event(root: Root, c: MistContext, lc: MistLetterOfCredit, value: string) { root.events.unshift({ id: c.id(), entityType: 'letterOfCredit', entityId: lc.id, actor: c.actorName, at: c.now, text: value, fileIds: [] }); }
 
 export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): { id: string; presentationId?: string } {
-  const list = root.letterOfCredits ||= [], today = platformBusinessDate(c.now), p = command.payload as Record<string, unknown>;
+  if (!command || typeof command.type !== 'string' || !isRecord(command.payload)) fail('操作格式无效');
+  const list = root.letterOfCredits || [], today = platformBusinessDate(c.now), p = command.payload as Record<string, unknown>;
   switch (command.type) {
     case 'lc.save': {
+      if (p.input !== undefined && !isRecord(p.input)) fail('信用证资料格式无效');
       const i = (p.input || {}) as LcInput;
+      if (i.fileIds !== undefined && !Array.isArray(i.fileIds)) fail('附件列表无效');
       const lcNo = text(i.lcNo, '信用证号', true, 40).toUpperCase(), issuingBank = text(i.issuingBank, '开证行', true, 200), currency = text(i.currency, '币种', true, 3).toUpperCase();
       if (!/^[A-Z]{3}$/.test(currency)) fail('币种无效');
       if (list.some(l => l.lcNo === lcNo && l.issuingBank.toLowerCase() === issuingBank.toLowerCase())) fail(`信用证 ${lcNo} 已登记`, 'CONFLICT');
@@ -216,7 +219,7 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
         presentationDays: int(i.presentationDays, '交单期', 1, 365, 21), partialShipment: i.partialShipment === true, transhipment: i.transhipment === true, documentsRequired: text(i.documentsRequired, '单据要求', false, 4000), note: text(i.note, '备注', false, 2000),
         fileIds: [...new Set((i.fileIds || []).map(String))].filter(id => root.files.some(f => f.id === id) || fail('附件不存在', 'NOT_FOUND')), amendments: [], presentations: [], createdAt: c.now, actor: c.actorName,
       };
-      list.unshift(lc); event(root, c, lc, `登记信用证 ${lc.lcNo}（${lc.issuingBank}，${fmt(lc.amount)} ${lc.currency}，最晚装运 ${lc.latestShipmentDate}，有效期 ${lc.expiryDate}）`);
+      (root.letterOfCredits ||= []).unshift(lc); event(root, c, lc, `登记信用证 ${lc.lcNo}（${lc.issuingBank}，${fmt(lc.amount)} ${lc.currency}，最晚装运 ${lc.latestShipmentDate}，有效期 ${lc.expiryDate}）`);
       return { id: lc.id };
     }
     case 'lc.amend': {
@@ -224,6 +227,7 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
       const date = day(p.date, '修改书日期'); if (date > today || date < lc.issueDate) fail('修改书日期须在开证日与今天之间');
       const prevAmendDate = lc.amendments.reduce((latest, a) => (a.date > latest ? a.date : latest), '');
       if (prevAmendDate && date < prevAmendDate) fail(`修改书日期不能早于前次修改书日期 ${prevAmendDate}`);
+      if (p.changes !== undefined && !isRecord(p.changes)) fail('修改内容格式无效');
       const raw = (p.changes || {}) as Record<string, unknown>, keys = Object.keys(raw).filter(k => raw[k] !== undefined) as LcAmendField[];
       if (!keys.length) fail('请至少填写一项修改');
       const next = { ...lc }, changes: LcAmendChange[] = [];

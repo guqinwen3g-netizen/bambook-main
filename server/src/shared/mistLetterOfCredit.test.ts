@@ -1,6 +1,7 @@
 import {describe,it,expect} from 'vitest';
 import {applyMistCommand,createMistState,mistCommandPermission,type MistContext,type MistCommand,type MistState} from './mistWorkspace';
-import {lcAlerts,lcAvailableMinor,lcCeilingMinor,lcLinkedReceiptIds,lcReceiptLinkedTo,lcStatus,readLetterOfCredits,lcPresentationDeadline,lcAutoDiscrepancies} from './mistLetterOfCredit';
+import {applyLcCommand,lcAlerts,lcAvailableMinor,lcCeilingMinor,lcLinkedReceiptIds,lcReceiptLinkedTo,lcStatus,readLetterOfCredits,lcPresentationDeadline,lcAutoDiscrepancies,type LcCommand} from './mistLetterOfCredit';
+import {MistCommandError} from './mistWorkspacePure';
 
 function fixture(){
   let id=0;const ctx={id:()=>`lc-${++id}`,now:'2026-10-18T02:00:00Z',actorId:'docs',actorName:'单证 林'} as MistContext;
@@ -351,6 +352,41 @@ describe('信用证不符点处理与承付到账',()=>{
       expect(() => f.run(save({ availableBy: 'usance', usanceDays: bad as unknown as number }))).toThrow(/远期天数须为 1–360 的整数/);
       expect(() => f.run(save({ tolerancePct: bad as unknown as number }))).toThrow(/金额容差比例须为 0–10 的整数/);
       expect(() => f.run(save({ presentationDays: bad as unknown as number }))).toThrow(/交单期须为 1–365 的整数/);
+    }
+  });
+
+  it('W112: rejects invalid command, non-record payload, and malformed input/fileIds/changes without mutating state', () => {
+    const f = fixture();
+    const ctx = { id: () => 'lc-guard', now: '2026-10-18T02:00:00Z', actorId: 'docs', actorName: '单证 林' } as MistContext;
+    const rawState = createMistState(ctx, 'demo');
+    delete (rawState as unknown as { letterOfCredits?: unknown }).letterOfCredits;
+    const rawBefore = structuredClone(rawState);
+    const expectValidation = (state: MistState, cmd: unknown, before: MistState) => {
+      try {
+        applyLcCommand(state, cmd as LcCommand, ctx);
+        throw new Error('expected VALIDATION error');
+      } catch (err) {
+        expect(err).toBeInstanceOf(MistCommandError);
+        expect(err).not.toBeInstanceOf(TypeError);
+        expect((err as MistCommandError).code).toBe('VALIDATION');
+      }
+      expect(state).toEqual(before);
+    };
+
+    for (const cmd of [undefined, null, {}, { type: 123, payload: {} }, { type: 'lc.save', payload: undefined }, { type: 'lc.save', payload: null }, { type: 'lc.save', payload: [] }, { type: 'lc.save', payload: 'bad' }]) {
+      expectValidation(rawState, cmd, rawBefore);
+    }
+    for (const badInput of ['bad', null, [], 123, true]) {
+      expectValidation(rawState, { type: 'lc.save', payload: { input: badInput } }, rawBefore);
+    }
+    for (const badFileIds of ['f1', null, {}, 123, true]) {
+      expectValidation(rawState, { type: 'lc.save', payload: { input: input({ fileIds: badFileIds }) } }, rawBefore);
+    }
+
+    const { id } = f.run(save());
+    const afterSave = structuredClone(f.state);
+    for (const badChanges of [[], 'bad', null, 123, true]) {
+      expectValidation(f.state, { type: 'lc.amend', payload: { id, date: '2026-10-10', changes: badChanges } }, afterSave);
     }
   });
 });

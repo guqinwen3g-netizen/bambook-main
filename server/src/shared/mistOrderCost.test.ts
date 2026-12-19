@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { applyMistCommand, createMistState, mistCommandPermission, type MistCommand, type MistContext, type MistState } from './mistWorkspace';
-import { activeExpenses, orderActualCost, orderRevenueSplit, shipmentOrderBases, splitMinor } from './mistOrderCost';
+import { activeExpenses, applyOrderCostCommand, orderActualCost, orderRevenueSplit, shipmentOrderBases, splitMinor, type OrderCostCommand } from './mistOrderCost';
+import { MistCommandError } from './mistWorkspacePure';
 import { financialClaimCostBasis, orderClaimCostLines } from './mistClaimCost';
 import {frozenCreditDocumentFixture,appendFrozenCreditDocumentV2,CREDIT_DOCUMENT_IDS} from '../mist/__tests__/creditDocumentsFixture';
 
@@ -767,5 +768,38 @@ describe('订单实际成本与费用分摊', () => {
     expect(garCost.purchases.find(p => p.key === 'mk:po-int-trap')?.amount).toBe(0.15);
     const fabCost = orderActualCost(state, 'o-fab-trap', 'period', '2026-10', '2026-10-24', basis);
     expect(fabCost.internalSale).toEqual({ revenueCny: 50.15, profitCny: 0.15, markupPercent: 0.29 });
+  });
+
+  it('W112: rejects invalid command, non-record payload, and malformed orderIds/manual without mutating state', () => {
+    let i = 0;
+    const ctx = { id: () => `oc-g-${++i}`, now: '2026-10-18T02:00:00Z', actorName: '财务李', actorId: 'demo-reviewer' } as unknown as MistContext;
+    const state = createMistState(ctx, 'demo') as MistState & Record<string, any>;
+    delete state.orderCosts;
+    const o17 = state.orders.find(o => o.code === 'SO-G-2026-017')!;
+    const before = structuredClone(state);
+    const expectValidation = (cmd: unknown) => {
+      try {
+        applyOrderCostCommand(state, cmd as OrderCostCommand, ctx);
+        throw new Error('expected VALIDATION error');
+      } catch (err) {
+        expect(err).toBeInstanceOf(MistCommandError);
+        expect(err).not.toBeInstanceOf(TypeError);
+        expect((err as MistCommandError).code).toBe('VALIDATION');
+      }
+      expect(state).toEqual(before);
+    };
+
+    for (const cmd of [undefined, null, {}, { type: 123, payload: {} }, { type: 'cost.expense.void', payload: undefined }, { type: 'cost.expense.void', payload: null }, { type: 'cost.expense.void', payload: [] }, { type: 'cost.expense.void', payload: 'bad' }]) {
+      expectValidation(cmd);
+    }
+
+    const base = { category: 'freight', date: '2026-10-15', currency: 'CNY', amount: 100, scope: 'orders', basis: 'equal' };
+    for (const orderIds of ['o1', null, 123, {}, [123], [null], ['  ']]) {
+      expectValidation({ type: 'cost.expense.register', payload: { ...base, orderIds } });
+    }
+    for (const manual of ['bad', null, {}, [null], ['x'], [[]], [{ orderId: 123, amount: 100 }], [{ orderId: ' ', amount: 100 }]]) {
+      expectValidation({ type: 'cost.expense.register', payload: { ...base, orderIds: [o17.id], basis: 'manual', manual } });
+      expectValidation({ type: 'cost.expense.register', payload: { ...base, orderIds: [o17.id], basis: 'equal', manual } });
+    }
   });
 });

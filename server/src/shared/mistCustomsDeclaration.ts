@@ -12,7 +12,7 @@ import {convertLength} from '../lib/unitConversion';
  *   重新生成时，某项的某个字段若自动生成值没变，保留手工调整；自动值变了（归类、出运或装箱改了）则以新值为准、需要再调。
  * - 本系统只准备申报资料、交给报关行或在单一窗口录入，不代替海关申报；已放行的报关记录不再改动。
  */
-import { MistCommandError, declaredLineAmountMinor, lineAmountMinor, mistMoneyMinor } from './mistWorkspacePure';
+import { MistCommandError, declaredLineAmountMinor, isRecord, lineAmountMinor, mistMoneyMinor } from './mistWorkspacePure';
 import type { MistContext, MistState } from './mistWorkspace';
 import type { FulfillmentCustoms, FulfillmentShipment } from './mistFulfillment';
 import { stableJson } from './stableJson';
@@ -190,8 +190,9 @@ function carryAdjustments(previous: CustomsDeclarationItem[], next: CustomsDecla
 }
 
 export function applyCustomsDeclarationCommand(root: MistState, command: CustomsDeclarationCommand, ctx: MistContext): { id: string } {
+  if (!command || typeof command.type !== 'string' || !isRecord(command.payload)) fail('操作格式无效');
   const f = root.fulfillment as Root['fulfillment'];
-  const list = f.customsClassifications ||= [];
+  const list = f.customsClassifications || [];
   const event = (id: string, text: string) => root.events.unshift({ id: ctx.id(), entityType: 'customs', entityId: id, actor: ctx.actorName, at: ctx.now, text, fileIds: [] });
   if (command.type === 'fulfillment.customs.classify.save') {
     const p = command.payload || ({} as never);
@@ -218,7 +219,7 @@ export function applyCustomsDeclarationCommand(root: MistState, command: Customs
     if(family!=='fabric'&&colors.length)fail('按颜色限定仅适用于面料归类');
     for (const s of styles) { const other = list.find(c => !c.voided && c.id !== old?.id && c.styles.some(x => styleKey(x) === styleKey(s)) && (!colors.length || !c.colors?.length || colors.some(color=>c.colors!.some(value=>colorKey(value)===colorKey(color))))); if (other) fail(`款号 ${s} 已在归类 ${other.code}（${other.declaredName}）中`); }
     const row: CustomsClassification = { id: old?.id || ctx.id(), code: old?.code || nextSerialCode('HSC-', list.map(x => x.code)), family, hsCode: hs, declaredName, brandType, preference, elements, legalUnit, secondUnit, styles, ...(colors.length||old?.colors?.length?{colors}:{}), note: str(p.note, '备注', false, 500), createdAt: old?.createdAt || ctx.now, actor: old?.actor || ctx.actorName, ...(old ? { updatedAt: ctx.now } : {}) };
-    if (old) Object.assign(old, row); else list.push(row);
+    if (old) Object.assign(old, row); else (f.customsClassifications ||= []).push(row);
     event(row.id, `${old ? '修改' : '建立'}商品归类 ${row.code}：${hs} ${declaredName}（款号 ${styles.join('、')}）`);
     return { id: row.id };
   }
@@ -252,7 +253,7 @@ export function applyCustomsDeclarationCommand(root: MistState, command: Customs
     const item = (c.items || []).find(i => i.no === p.no) || fail('申报商品项不存在，请先生成', 'NOT_FOUND');
     const declaredName = str(p.declaredName, '申报品名', true, 50);
     const elements = str(p.elements, '申报要素', true, 255);
-    const qty = (v: unknown, label: string, unit: string) => { const n = typeof v === 'number' ? v : Number(v), problem = customsQuantityProblem(n, unit, label); if (problem) fail(problem); return customsQuantityStep(unit) === 1 ? n : round(n, 4); };
+    const qty = (v: unknown, label: string, unit: string) => { const n = typeof v === 'number' ? v : typeof v === 'string' && /^\d+(?:\.\d+)?$/.test(v.trim()) ? Number(v.trim()) : NaN, problem = customsQuantityProblem(n, unit, label); if (problem) fail(problem); return customsQuantityStep(unit) === 1 ? n : round(n, 4); };
     const legalQty = qty(p.legalQty, '法定数量', item.legalUnit);
     const secondQty = item.secondUnit ? qty(p.secondQty, '第二数量', item.secondUnit) : null;
     const reason = str(p.reason, '调整原因', true, 200);
