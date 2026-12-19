@@ -109,5 +109,13 @@
   "nextLesson": {
     "id": "tutorial-logistics-customs-depart",
     "title": "【后勤】报关申报、海关放行与登记实际离港"
+  },
+  "verification": {
+    "playback": {
+      "status": "passed",
+      "checkedAt": "2026-12-19T13:33:07.109Z",
+      "softwareCommit": "5eecac9de94c64a172b77b433a0e89d125cb9957",
+      "contentSha256": "100350738ef5e9fee1a658f9870c2f0843915ea49689b12cfd96c4a6b27774c5"
+    }
   }
 }

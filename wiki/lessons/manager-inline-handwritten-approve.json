@@ -117,5 +117,13 @@
   "nextLesson": {
     "id": "tutorial-order-approve",
     "title": "【主管】审批订单"
+  },
+  "verification": {
+    "playback": {
+      "status": "passed",
+      "checkedAt": "2026-12-19T13:33:07.109Z",
+      "softwareCommit": "5eecac9de94c64a172b77b433a0e89d125cb9957",
+      "contentSha256": "cc1a5cb657bd13495ea4467cf31b2f196aa16acf7ae2a5cf51f8a40bd4fd2c2c"
+    }
   }
 }

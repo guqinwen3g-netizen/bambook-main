@@ -81,5 +81,13 @@
       "title": "安全门禁红线",
       "text": "任何保存、提交、审批、收付款、删除或对外发信动作一律停在确认门禁，由本人核对后执行。"
     }
-  ]
+  ],
+  "verification": {
+    "playback": {
+      "status": "passed",
+      "checkedAt": "2026-12-19T13:33:07.109Z",
+      "softwareCommit": "5eecac9de94c64a172b77b433a0e89d125cb9957",
+      "contentSha256": "19a6a2ab11f87a0ad86819fa7c289b86df07ee07f94713492a5ae8401eaaa697"
+    }
+  }
 }

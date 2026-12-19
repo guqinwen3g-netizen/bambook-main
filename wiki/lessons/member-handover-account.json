@@ -105,5 +105,13 @@
       "title": "交接后闭环核对",
       "text": "交接完成后核对「交接记录」中的对象数量与待办条数，并通知新负责人查看「接手业务」待办；离职人员还应在账号中心及时停用账号释放席位。"
     }
-  ]
+  ],
+  "verification": {
+    "playback": {
+      "status": "passed",
+      "checkedAt": "2026-12-19T13:33:07.109Z",
+      "softwareCommit": "5eecac9de94c64a172b77b433a0e89d125cb9957",
+      "contentSha256": "2607edf0e7aa3f7e15f85cc487b88a6a788b37c59f73e86e4e44b892ee23ce04"
+    }
+  }
 }

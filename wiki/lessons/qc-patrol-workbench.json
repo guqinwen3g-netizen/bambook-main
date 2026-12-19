@@ -116,5 +116,13 @@
       "title": "跨岗位权限边界",
       "text": "质检视角聚焦技术规格、工艺单与抽检标准，自动隔离无关采购单价与合同金额。"
     }
-  ]
+  ],
+  "verification": {
+    "playback": {
+      "status": "passed",
+      "checkedAt": "2026-12-19T13:33:07.109Z",
+      "softwareCommit": "5eecac9de94c64a172b77b433a0e89d125cb9957",
+      "contentSha256": "385b0b7163f34d2f5eccded0b8cba1888fa9c74c5a0f189d1cff341ffd6a1516"
+    }
+  }
 }

@@ -120,5 +120,13 @@
   "nextLesson": {
     "id": "tutorial-shipment-handover-submit",
     "title": "【业务员】按票发起正式出运交接（交后勤）"
+  },
+  "verification": {
+    "playback": {
+      "status": "passed",
+      "checkedAt": "2026-12-19T13:33:07.109Z",
+      "softwareCommit": "5eecac9de94c64a172b77b433a0e89d125cb9957",
+      "contentSha256": "c9e1a628276c08e7ef2770650ee3fe7486b538f7d476c4a2b971bcc9c7addc49"
+    }
   }
 }

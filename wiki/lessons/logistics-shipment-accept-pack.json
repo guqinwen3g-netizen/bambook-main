@@ -142,5 +142,13 @@
   "nextLesson": {
     "id": "tutorial-shipment-docs-issue",
     "title": "【后勤】正式出运单证核对、用印签发与回传业务"
+  },
+  "verification": {
+    "playback": {
+      "status": "passed",
+      "checkedAt": "2026-12-19T13:33:07.109Z",
+      "softwareCommit": "5eecac9de94c64a172b77b433a0e89d125cb9957",
+      "contentSha256": "88f49a818b5b7c730e1b273b73e688b0ef5ea992acceaaf79f1f5471a9c51964"
+    }
   }
 }

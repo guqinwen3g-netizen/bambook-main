@@ -231,5 +231,13 @@
       "title": "不合格处置与复验",
       "text": "若检验结论为「不通过」，仓库只能执行「登记来料拒收」并隔离退料；工厂返工整改后可由 QC 追加复验报告，历史报告永久保留。"
     }
-  ]
+  ],
+  "verification": {
+    "playback": {
+      "status": "passed",
+      "checkedAt": "2026-12-19T13:33:07.109Z",
+      "softwareCommit": "5eecac9de94c64a172b77b433a0e89d125cb9957",
+      "contentSha256": "517312e509f543b8ea280d6ad43f2dfdef973fd391ce2bb771a6df130667ae60"
+    }
+  }
 }

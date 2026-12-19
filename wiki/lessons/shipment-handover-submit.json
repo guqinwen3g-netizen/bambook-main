@@ -139,5 +139,13 @@
   "nextLesson": {
     "id": "tutorial-logistics-shipment-accept-pack",
     "title": "【后勤】接手本票出运（或退回业务）与分配装箱"
+  },
+  "verification": {
+    "playback": {
+      "status": "passed",
+      "checkedAt": "2026-12-19T13:33:07.109Z",
+      "softwareCommit": "5eecac9de94c64a172b77b433a0e89d125cb9957",
+      "contentSha256": "35029e48570578e5104bd8d1b59820ee15e7c07a931aea611248ba4f97a2d7f3"
+    }
   }
 }

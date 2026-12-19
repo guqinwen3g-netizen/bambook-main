@@ -106,5 +106,13 @@
   "nextLesson": {
     "id": "tutorial-deposit-link",
     "title": "【财务】登记定金到账并归属订单"
+  },
+  "verification": {
+    "playback": {
+      "status": "passed",
+      "checkedAt": "2026-12-19T13:33:07.109Z",
+      "softwareCommit": "5eecac9de94c64a172b77b433a0e89d125cb9957",
+      "contentSha256": "caa457bef332d8b22c1a64bd911a62933e40e3af626c7298168c1c4e569b042d"
+    }
   }
 }

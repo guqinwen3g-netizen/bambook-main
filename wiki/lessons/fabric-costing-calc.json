@@ -136,5 +136,13 @@
   "nextLesson": {
     "id": "tutorial-quote-create-submit",
     "title": "【业务员】新建报价单、录入条目并提交审批"
+  },
+  "verification": {
+    "playback": {
+      "status": "passed",
+      "checkedAt": "2026-12-19T13:33:07.109Z",
+      "softwareCommit": "5eecac9de94c64a172b77b433a0e89d125cb9957",
+      "contentSha256": "828e43f5d1a6ae1d3f8e93706e1e385c9341abc84b3b01fb121f99478d63ed23"
+    }
   }
 }

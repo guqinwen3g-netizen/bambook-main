@@ -105,5 +105,13 @@
   "nextLesson": {
     "id": "tutorial-finance-export-rebate-claim",
     "title": "【财务】出口退税申报：关联放行报关单与进项专票"
+  },
+  "verification": {
+    "playback": {
+      "status": "passed",
+      "checkedAt": "2026-12-19T13:33:07.109Z",
+      "softwareCommit": "5eecac9de94c64a172b77b433a0e89d125cb9957",
+      "contentSha256": "76707deb8e23d2b602f58805709d2b99bbc95695bf5ac90b3366f1b1bc4b930a"
+    }
   }
 }

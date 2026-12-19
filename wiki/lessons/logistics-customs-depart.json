@@ -139,5 +139,13 @@
   "nextLesson": {
     "id": "tutorial-finance-ci-confirm-reconcile",
     "title": "【财务】确认 CI 应收发票并核销客户到账"
+  },
+  "verification": {
+    "playback": {
+      "status": "passed",
+      "checkedAt": "2026-12-19T13:33:07.109Z",
+      "softwareCommit": "5eecac9de94c64a172b77b433a0e89d125cb9957",
+      "contentSha256": "bd4720dc469f1fb954546ed06cec0ff40dc02bb02351a18e538e682b158da1e1"
+    }
   }
 }

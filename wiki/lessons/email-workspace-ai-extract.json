@@ -119,5 +119,13 @@
   "nextLesson": {
     "id": "tutorial-product-archive-create",
     "title": "【业务员】新建产品数字档案与规格维护"
+  },
+  "verification": {
+    "playback": {
+      "status": "passed",
+      "checkedAt": "2026-12-19T13:33:07.109Z",
+      "softwareCommit": "5eecac9de94c64a172b77b433a0e89d125cb9957",
+      "contentSha256": "eb24a7b204cd3cb3103cdd66fa1fb786662ce98fa6430615aa14d8024d11abeb"
+    }
   }
 }

@@ -134,5 +134,13 @@
   "nextLesson": {
     "id": "tutorial-email-workspace-ai-extract",
     "title": "【业务员】智能邮箱查看客户来信、AI 整理复核与关联业务"
+  },
+  "verification": {
+    "playback": {
+      "status": "passed",
+      "checkedAt": "2026-12-19T13:33:07.109Z",
+      "softwareCommit": "5eecac9de94c64a172b77b433a0e89d125cb9957",
+      "contentSha256": "a27596bb85175267da734fe83c0959159561c286975837793339ca42222e5df0"
+    }
   }
 }

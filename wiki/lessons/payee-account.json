@@ -131,9 +131,9 @@
   "verification": {
     "playback": {
       "status": "passed",
-      "checkedAt": "2026-10-31T13:15:40.850Z",
-      "softwareCommit": "a03bb5ffb305668488369a38597d640023aedcf1",
-      "contentSha256": "91795ff37d47eac3cf0b7c4a6f38d8395a212402575504c420928afd2341a32e"
+      "checkedAt": "2026-12-19T13:33:07.109Z",
+      "softwareCommit": "5eecac9de94c64a172b77b433a0e89d125cb9957",
+      "contentSha256": "2a1c623f99f8315ffe4c27527dabe05f3ec10d7946a001795a05caa9cc380abd"
     }
   }
 }

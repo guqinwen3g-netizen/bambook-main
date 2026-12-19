@@ -140,9 +140,9 @@
   "verification": {
     "playback": {
       "status": "passed",
-      "checkedAt": "2026-10-31T13:38:53.702Z",
-      "softwareCommit": "95973c03d38576dbd01ff3a692951da4d1a14edd",
-      "contentSha256": "7f0423230174099b9c4e6e91c84f371776f012ae70a0e5cfaa494397ae1d241a"
+      "checkedAt": "2026-12-19T13:33:07.109Z",
+      "softwareCommit": "5eecac9de94c64a172b77b433a0e89d125cb9957",
+      "contentSha256": "4030e3d9b1c22a8312903cda05c86f37373bcb767acf06d71bbf545570684769"
     }
   }
 }

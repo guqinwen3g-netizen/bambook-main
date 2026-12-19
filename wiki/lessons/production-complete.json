@@ -104,9 +104,9 @@
   "verification": {
     "playback": {
       "status": "passed",
-      "checkedAt": "2026-10-31T13:25:03.001Z",
-      "softwareCommit": "2e8f4bed1cf54b2931a9d05248903245dbbaa734",
-      "contentSha256": "c8cf75755ee52479bd5b9cac7140a52722df15531ea4edb252d67e716f8e7021"
+      "checkedAt": "2026-12-19T13:33:07.109Z",
+      "softwareCommit": "5eecac9de94c64a172b77b433a0e89d125cb9957",
+      "contentSha256": "6f2241cdac750646d6ec28d1edbf91c9265880846dc745ff7664642ba986c5b1"
     }
   },
   "nextLesson": {

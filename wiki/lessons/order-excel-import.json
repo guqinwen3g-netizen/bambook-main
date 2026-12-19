@@ -86,5 +86,13 @@
   "nextLesson": {
     "id": "tutorial-order-contract",
     "title": "【业务员】补齐订单合同与审批资料"
+  },
+  "verification": {
+    "playback": {
+      "status": "passed",
+      "checkedAt": "2026-12-19T13:33:07.109Z",
+      "softwareCommit": "5eecac9de94c64a172b77b433a0e89d125cb9957",
+      "contentSha256": "b4abaf9fdbccb5b04d63513ce001576eba455a8db246f06213166f598a338c61"
+    }
   }
 }

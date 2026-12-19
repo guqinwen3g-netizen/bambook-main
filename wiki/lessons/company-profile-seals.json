@@ -79,5 +79,13 @@
   "nextLesson": {
     "id": "tutorial-admin-org-accounts-auth",
     "title": "【管理员】搭建部门小组、建员工账号与审批资格"
+  },
+  "verification": {
+    "playback": {
+      "status": "passed",
+      "checkedAt": "2026-12-19T13:33:07.109Z",
+      "softwareCommit": "5eecac9de94c64a172b77b433a0e89d125cb9957",
+      "contentSha256": "aa177f1d53be30d03d6ea878a0a7f4df8bc3fa3e32de0a9f9701f0f7f19cfb34"
+    }
   }
 }
