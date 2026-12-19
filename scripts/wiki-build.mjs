@@ -393,11 +393,11 @@ pre code{background:none;padding:0}
 .back-to-top:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 
 /* 布局 */
-.layout{display:grid;grid-template-columns:264px minmax(0,1fr);max-width:1260px;margin:0 auto}
+.layout{display:grid;grid-template-columns:276px minmax(0,1fr);max-width:1260px;margin:0 auto}
 nav.toc{position:sticky;top:64px;height:calc(100vh - 64px);overflow:auto;padding:28px 14px 60px 24px;border-right:1px solid var(--line)}
 .nav-part{margin-bottom:16px}
 .nav-part-title{font-size:11px;letter-spacing:.12em;color:var(--ink-3);text-transform:uppercase;margin:0 0 6px 8px}
-.nav-item{display:block;padding:5px 10px;border-radius:6px;color:var(--ink-2);font-size:13.5px;position:relative}
+.nav-item{display:block;padding:5px 10px;border-radius:6px;color:var(--ink-2);font-size:13.5px;line-height:1.45;text-wrap:pretty;position:relative}
 .nav-item:hover{background:var(--bg-2);color:var(--ink)}
 .nav-item:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .nav-item.active{background:#edf2f4;color:#34566b;font-weight:600}

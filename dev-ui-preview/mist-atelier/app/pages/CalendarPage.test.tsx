@@ -15,7 +15,7 @@ let root:Root|undefined,host:HTMLDivElement;const go=vi.fn();
 const today=()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;};
 const originalTarget={view:'development/detail',id:'dev-a',versionId:'original-version'};
 beforeEach(()=>{
-  (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;go.mockReset();bridge.sessionKey='session-a';bridge.userId='owner';let sequence=0;
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;go.mockReset();bridge.sessionKey='session-a';bridge.userId='owner';sessionStorage.clear();let sequence=0;
   const context={id:()=>`calendar-${++sequence}`,now:new Date().toISOString(),actorName:'日程创建人'};
   const state=createMistState(context,'empty');state.calendar=[{id:'event-a',title:'已保存的评审',date:today(),time:'14:00',note:'原始说明',target:originalTarget}];
   bridge.current={state,workspace:{id:'workspace-a',revision:0},loading:false,saving:false,error:'',pending:null,refresh:vi.fn(async()=>{}),recover:vi.fn(),run:vi.fn(async(command:MistCommand)=>{const result=applyMistCommand(bridge.current.state,command,context);bridge.current.state=result.state;return{requestId:'request-a',revision:1,result:result.result};})};
@@ -60,8 +60,8 @@ describe('Mist calendar',()=>{
     expect(bridge.current.run).toHaveBeenCalledWith({type:'calendar.save',payload:{id:'event-a',title:'评审调整',date:today(),time:'14:00',note:'原始说明',target:originalTarget}},{expectedRevision:0});
     expect(bridge.current.state.calendar).toHaveLength(1);expect(host.textContent).toContain('评审调整');
   });
-  it('opens the linked business object with every exact target field',async()=>{
-    await mount();await click('打开关联业务');expect(go).toHaveBeenCalledWith('development/detail','dev-a',originalTarget);
+  it('opens the linked business object with every exact target field and calendar return source',async()=>{
+    await mount();await click('打开关联业务');expect(go).toHaveBeenCalledWith('development/detail','dev-a',{...originalTarget,sourcePosition:{view:'calendar',scope:'session-a:workspace-a',date:today(),mode:'week',mineOnly:false}});
   });
   it('retains form input after a rejected save rather than closing or claiming success',async()=>{
     bridge.current.run.mockRejectedValueOnce(new Error('服务器拒绝保存'));await mount();await click('已保存的评审');await fill('日程名称','未保存修改');await click('保存日程');
@@ -306,4 +306,90 @@ it('W95 S8/NICE: keeps month view, mine-only and browsed date across background 
   expect(host.querySelectorAll('.mist-week button')).toHaveLength(browsedDaysBefore);
   expect(host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked).toBe(true);
   expect(host.querySelector('.mist-week [aria-pressed="true"] b')?.textContent).toBe(browsedDayBefore);
+});
+
+it('W105: echoes real business order/customer targets when editing, falls back to original label for historical/missing targets, and persists mineOnly per scope across sidebar navigation', async () => {
+  const st = bridge.current.state;
+  st.customers.push({ id: 'cust-1', code: 'C-01', name: '云雀纺织', country: 'CN', city: '上海', industry: '面料', owner: '陆衡', grade: 'A', currency: 'USD', terms: 'T/T', incoterm: 'FOB', categories: '', creditLimit: 0, since: '2026-01-01' });
+  st.orders.push({ id: 'ord-1', code: 'SO-2612-001', customerId: 'cust-1', customer: '云雀纺织', type: 'garment', season: 'AW26', currency: 'USD', amount: 1000, due: today(), createdAt: new Date().toISOString(), state: '生产中', ownerId: 'owner', owner: '陆衡', progress: 0 });
+  st.devs.push({ id: 'dev-a', code: 'DEV-009', name: '羊绒大衣', customerId: 'cust-1', customer: '云雀纺织', stage: '开发', currentVersionId: 'current-version' } as any);
+  st.calendar.push(
+    { id: 'event-order', title: '订单跟进', date: today(), time: '10:00', note: '', target: { view: 'orders/detail', id: 'ord-1' } },
+    { id: 'event-customer', title: '客户回访', date: today(), time: '11:00', note: '', target: { view: 'crm', id: 'cust-1' } },
+    { id: 'event-deleted', title: '旧目标日程', date: today(), time: '12:00', note: '', target: { view: 'orders/detail', id: 'ord-removed' } },
+  );
+
+  await mount();
+  // 1. 已有订单日程回显真实单号与客户名
+  await click('订单跟进');
+  let select = document.querySelector<HTMLSelectElement>('[data-calendar-editor] select')!;
+  expect(select.value).toBe('order:ord-1');
+  expect(select.selectedOptions[0]?.textContent).toBe('SO-2612-001 · 云雀纺织');
+  await click('取消');
+
+  // 2. 已有客户日程回显真实客户名（兼容历史 target 缺 customerId）
+  await click('客户回访');
+  select = document.querySelector<HTMLSelectElement>('[data-calendar-editor] select')!;
+  expect(select.value).toBe('customer:cust-1');
+  expect(select.selectedOptions[0]?.textContent).toBe('客户 · 云雀纺织');
+  await click('取消');
+
+  // 3. 历史开发案版本不同时兜底 original，展示可读标签且保存保留精确 versionId
+  await click('已保存的评审');
+  select = document.querySelector<HTMLSelectElement>('[data-calendar-editor] select')!;
+  expect(select.value).toBe('original');
+  expect(select.selectedOptions[0]?.textContent).toContain('DEV-009 · 羊绒大衣');
+  await click('保存日程');
+  expect(bridge.current.run).toHaveBeenCalledWith(
+    { type: 'calendar.save', payload: { id: 'event-a', title: '已保存的评审', date: today(), time: '14:00', note: '原始说明', target: originalTarget } },
+    { expectedRevision: 0 },
+  );
+
+  // 4. 已删除历史关联目标兜底 original 并带目标 ID 摘要
+  await click('旧目标日程');
+  select = document.querySelector<HTMLSelectElement>('[data-calendar-editor] select')!;
+  expect(select.value).toBe('original');
+  expect(select.selectedOptions[0]?.textContent).toContain('ord-removed');
+  await click('取消');
+
+  // 5. 侧栏往返（无 sourcePosition）按 scopeKey 保留 mineOnly，跨 session/workspace 隔离
+  const checkbox = host.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+  expect(checkbox.checked).toBe(false);
+  await act(async () => { checkbox.click(); });
+  expect(sessionStorage.getItem('bambook.mist.calendar.mineOnly.session-a:workspace-a')).toBe('1');
+
+  await act(async () => root!.unmount());
+  host.remove();
+  await mount();
+  expect(host.querySelector<HTMLInputElement>('input[type=checkbox]')!.checked).toBe(true);
+
+  // sourcePosition 优先于 sessionStorage 偏好
+  await act(async () => root!.render(view(today(), { view: 'calendar', scope: 'session-a:workspace-a', date: today(), mode: 'week', mineOnly: false })));
+  expect(host.querySelector<HTMLInputElement>('input[type=checkbox]')!.checked).toBe(false);
+
+  // 切账号 / 切工作区天然隔离
+  bridge.sessionKey = 'session-b';
+  await act(async () => root!.render(view()));
+  expect(host.querySelector<HTMLInputElement>('input[type=checkbox]')!.checked).toBe(false);
+
+  bridge.sessionKey = 'session-a';
+  bridge.current.workspace = { id: 'workspace-b', revision: 0 };
+  await act(async () => root!.render(view()));
+  expect(host.querySelector<HTMLInputElement>('input[type=checkbox]')!.checked).toBe(false);
+
+  // 回到原 scope 仍保留
+  bridge.current.workspace = { id: 'workspace-a', revision: 0 };
+  await act(async () => root!.render(view()));
+  expect(host.querySelector<HTMLInputElement>('input[type=checkbox]')!.checked).toBe(true);
+
+  // sessionStorage 抛错时安全降级
+  const spy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('quota'); });
+  try {
+    await act(async () => root!.unmount());
+    host.remove();
+    await mount();
+    expect(host.querySelector<HTMLInputElement>('input[type=checkbox]')!.checked).toBe(false);
+  } finally {
+    spy.mockRestore();
+  }
 });

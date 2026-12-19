@@ -9,11 +9,11 @@ import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../services/
 import {PageNavigationGuardContext,usePageNavigationController} from '../../../../components/mist/pageNavigation';
 import {Nav,type Route} from '../nav';
 import {createMistState} from '../../../../server/src/shared/mistWorkspace';
-const bridge=vi.hoisted(()=>({current:null as any,canCreate:true,canAdmin:true,canCredit:true,canShipments:true,localMode:true}));
+const bridge=vi.hoisted(()=>({current:null as any,canCreate:true,canAdmin:true,canCredit:true,canShipments:true,localMode:true,sessionKey:undefined as string|undefined}));
 vi.mock('../runtime/workspace',()=>({useMistWorkspace:()=>bridge.current}));
-vi.mock('../runtime/auth', () => { const useMistSession = ()=>({user:{id:'local',displayName:'本地操作员'},localMode:bridge.localMode,hasPermission:(scope:string)=>scope==='relations:admin'?bridge.canAdmin:scope==='risk:admin'?bridge.canCredit:scope==='shipments:read'?bridge.canShipments:scope.endsWith(':read')||bridge.canCreate,canAccessView:()=>true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
+vi.mock('../runtime/auth', () => { const useMistSession = ()=>({sessionKey:bridge.sessionKey,user:{id:'local',displayName:'本地操作员'},localMode:bridge.localMode,hasPermission:(scope:string)=>scope==='relations:admin'?bridge.canAdmin:scope==='risk:admin'?bridge.canCredit:scope==='shipments:read'?bridge.canShipments:scope.endsWith(':read')||bridge.canCreate,canAccessView:()=>true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 let host:HTMLDivElement,root:Root|undefined;const go=vi.fn(),openAI=vi.fn();
-beforeEach(()=>{(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;go.mockReset();openAI.mockReset();bridge.canCreate=true;bridge.canAdmin=true;bridge.canCredit=true;bridge.canShipments=true;bridge.localMode=true;const state=createMistState({id:()=>crypto.randomUUID(),now:'2026-10-13T08:00:00Z',actorName:'本地操作员'},'empty');bridge.current={state,workspace:{id:'w',ownerId:'local',revision:0,state},loading:false,saving:false,pending:null,pendingCreate:null,error:'',run:vi.fn(async()=>({requestId:'saved',revision:1,result:{id:'created-customer',customerId:'created-customer'}})),refresh:vi.fn(),downloadFile:vi.fn()};});
+beforeEach(()=>{(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;go.mockReset();openAI.mockReset();bridge.canCreate=true;bridge.canAdmin=true;bridge.canCredit=true;bridge.canShipments=true;bridge.localMode=true;bridge.sessionKey=undefined;const state=createMistState({id:()=>crypto.randomUUID(),now:'2026-10-13T08:00:00Z',actorName:'本地操作员'},'empty');bridge.current={state,workspace:{id:'w',ownerId:'local',revision:0,state},loading:false,saving:false,pending:null,pendingCreate:null,error:'',run:vi.fn(async()=>({requestId:'saved',revision:1,result:{id:'created-customer',customerId:'created-customer'}})),refresh:vi.fn(),downloadFile:vi.fn()};});
 afterEach(async()=>{if(root)await act(async()=>root!.unmount());root=undefined;host?.remove();});
 async function mount(id?:string,sourcePosition?:Route['sourcePosition'],section?:string){host=document.createElement('div');document.body.append(host);root=createRoot(host);await act(async()=>root!.render(<Nav.Provider value={{route:{view:'crm',id,sourcePosition,section},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI}}><CustomerPage/></Nav.Provider>));}
 async function click(label:string){await act(async()=>getByRole(host,'button',{name:label}).click());}
@@ -592,5 +592,23 @@ describe('unsaved draft guard for customer profile and contact drawers',()=>{
     await act(async () => (primaryBtn as HTMLButtonElement).click());
     const editDrawer = getByRole(document.body, 'dialog', { name: '编辑联系人' });
     expect(queryByRole(editDrawer, 'button', { name: '写邮件' })).not.toBeNull();
+  });
+
+  it('W105: returns to calendar preserving filters when opened from calendar in the same scope', async () => {
+    bridge.sessionKey = 'session-cal';
+    bridge.current.state.customers = [customer('a')];
+    const sourcePosition = { view: 'calendar' as const, scope: 'session-cal:w', date: '2026-10-20', mode: 'month' as const, mineOnly: true };
+    await mount('a', sourcePosition);
+    const back = getByRole(host, 'button', { name: '返回日历' });
+    await act(async () => back.click());
+    expect(go).toHaveBeenCalledWith('calendar', undefined, { sourcePosition });
+
+    go.mockClear();
+    const foreignSource = { view: 'calendar' as const, scope: 'other-session:w', date: '2026-10-20', mode: 'month' as const, mineOnly: true };
+    await act(async () => root!.render(<Nav.Provider value={{ route: { view: 'crm', id: 'a', sourcePosition: foreignSource }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI }}><CustomerPage /></Nav.Provider>));
+    expect(queryByRole(host, 'button', { name: '返回日历' })).toBeNull();
+    const listBack = getByRole(host, 'button', { name: '客户列表' });
+    await act(async () => listBack.click());
+    expect(go).toHaveBeenCalledWith('crm');
   });
 });
