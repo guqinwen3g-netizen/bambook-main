@@ -24,6 +24,25 @@ describe('客户关系：跟进与商机',()=>{
     expect(row).toMatchObject({method:'meeting',nextDate:'2026-10-20',actor:'顾言'});
     expect(f.state.tasks.find(t=>t.id===row.nextTaskId)).toMatchObject({kind:'crm-follow-up',due:'2026-10-20'});
   });
+  it('跟进时间拦截无效日历日、非白名单格式与上海 2000-01-01 之前时间，放行合法格式并归一化',()=>{
+    const f=fixture(),before=f.state.crm.followUps.length;
+    for(const badAt of ['2026-02-31','2026-02-31T10:00:00Z','2026-2-31','2026/02/31','+002026-02-31','2026-10-12 10:00:00 GMT+9900','2026-10-12T24:00:00Z','2026-10-12T00:00:00+23:59','2026',' 2026-2-31','1999-12-31T15:59:59Z','1999-12-30','0001-01-01','2026-02-29T00:00:00Z','not-a-date']){
+      expect(()=>f.run({type:'crm.followUp.save',payload:{customerId:f.customer.id,method:'call',content:'日期边界校验',at:badAt,nextDate:'',link:null}}),badAt).toThrow('跟进时间格式无效');
+    }
+    expect(()=>f.run({type:'crm.followUp.save',payload:{customerId:f.customer.id,method:'call',content:'空时间',at:'',nextDate:'',link:null}})).toThrow('请填写跟进时间');
+    for(const nonString of [null,undefined,12345,{}]){
+      expect(()=>f.run({type:'crm.followUp.save',payload:{customerId:f.customer.id,method:'call',content:'非字符串时间',at:nonString as any,nextDate:'',link:null}}),String(nonString)).toThrow('请填写跟进时间');
+    }
+    // 下界按上海业务日 2000-01-01 00:00:00+08:00（= 1999-12-31T16:00:00.000Z）对齐
+    f.run({type:'crm.followUp.save',payload:{customerId:f.customer.id,method:'call',content:'上海下界合法',at:'2000-01-01T00:00:00+08:00',nextDate:'',link:null}});
+    expect(f.state.crm.followUps[0].at).toBe('1999-12-31T16:00:00.000Z');
+    f.run({type:'crm.followUp.save',payload:{customerId:f.customer.id,method:'call',content:'空格时间合法',at:'2026-10-12 08:30:00Z',nextDate:'',link:null}});
+    expect(f.state.crm.followUps[0].at).toBe('2026-10-12T08:30:00.000Z');
+    f.run({type:'crm.followUp.save',payload:{customerId:f.customer.id,method:'call',content:'纯日期合法',at:'2026-10-14',nextDate:'',link:null}});
+    expect(f.state.crm.followUps[0].at).toBe('2026-10-14T00:00:00.000Z');
+    f.run({type:'crm.followUp.save',payload:{customerId:f.customer.id,method:'call',content:'当前 ISO 合法',at:'2026-10-14T02:00:00Z',nextDate:'',link:null}});
+    expect(f.state.crm.followUps).toHaveLength(before+4);
+  });
   it('商机按原币种保存；下单须关联实际订单；流失须写原因且结束后不可修改',()=>{
     const f=fixture();
     const {id}=f.run({type:'crm.opportunity.save',payload:{input:opp(f.customer.id)}});

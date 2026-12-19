@@ -12,6 +12,33 @@ export function isCalendarDay(value: unknown): value is string {
  const [y, m, d] = value.split('-').map(Number), t = new Date(Date.UTC(y, m - 1, d));
  return t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === d;
 }
+/** 业务时间下界：上海业务日 2000-01-01 00:00:00+08:00（= 1999-12-31T16:00:00.000Z）。 */
+export const MIN_MIST_BUSINESS_TIMESTAMP = Date.UTC(1999, 11, 31, 16, 0, 0);
+const STRICT_BUSINESS_INSTANT_RE = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|[+-](\d{2}):(\d{2}))?)?$/;
+/**
+ * 严格白名单解析业务时间，拦截 V8 `Date.parse` 的静默滚日、非标准前缀与异常时区偏移。
+ * - 纯 `YYYY-MM-DD` 按 UTC 零点解析；无时区后缀的 `YYYY-MM-DD[T ]HH:mm...` 维持原 `Date.parse`（空格转 `T`）语义。
+ * - 下界对齐上海业务日 `2000-01-01 00:00+08:00`（`1999-12-31T16:00:00.000Z`）。
+ */
+export function parseStrictBusinessInstant(value: unknown): number | null {
+ if (typeof value !== 'string') return null;
+ const match = STRICT_BUSINESS_INSTANT_RE.exec(value);
+ if (!match) return null;
+ const [, day, hh, mm, ss, , tz, tzH, tzM] = match;
+ if (!isCalendarDay(day)) return null;
+ if (hh !== undefined) {
+  const hour = Number(hh), minute = Number(mm), second = ss === undefined ? 0 : Number(ss);
+  if (hour > 23 || minute > 59 || second > 59) return null;
+ }
+ if (tz && tz !== 'Z') {
+  const offsetHour = Number(tzH), offsetMinute = Number(tzM);
+  if (offsetMinute > 59) return null;
+  const totalMinutes = (tz[0] === '-' ? -1 : 1) * (offsetHour * 60 + offsetMinute);
+  if (totalMinutes < -720 || totalMinutes > 840) return null;
+ }
+ const stamp = Date.parse(value.includes(' ') ? value.replace(' ', 'T') : value);
+ return Number.isFinite(stamp) && stamp >= MIN_MIST_BUSINESS_TIMESTAMP ? stamp : null;
+}
 /** Calendar arithmetic on a plain day; the result is still a plain day, not an instant. */
 export function shiftCalendarDay(day: string, days: number): string {
  const [y, m, d] = day.split('-').map(Number), t = new Date(Date.UTC(y, m - 1, d + days));

@@ -4,7 +4,7 @@ import {promises as fs} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
-import {MistLocalDatabase,createMistLocalRuntime,assertMistLocalMode,mistLocalRequested} from './local';
+import {MistLocalDatabase,createMistLocalRuntime,assertMistLocalMode,mistLocalRequested,hasLocalQueue} from './local';
 import {createMistServer} from './server';
 let directory:string;
 beforeEach(async()=>{directory=await fs.mkdtemp(path.join(os.tmpdir(),'mist-local-test-'));vi.stubEnv('MIST_LOCAL_WORKSPACE','1');vi.stubEnv('NODE_ENV','test');});
@@ -25,6 +25,38 @@ describe('atomic local Mist storage',()=>{
  it('serializes concurrent updates even across two local facade instances',async()=>{const db=new MistLocalDatabase(directory),other=new MistLocalDatabase(directory),original=row();await db.mistWorkspace.create({data:original});await Promise.all(Array.from({length:20},(_,i)=>(i%2?db:other).$transaction(async tx=>{const current=await tx.mistWorkspace.findUnique({where:{id:original.id}});await tx.mistWorkspace.update({where:{id:original.id},data:{revision:{increment:1},state:{...current.state,value:current.state.value+1}}});})));expect(await db.mistWorkspace.findUnique({where:{id:original.id}})).toMatchObject({revision:20,state:{value:20}});});
  it('enforces unique business keys and rejects arbitrary SQL',async()=>{const db=new MistLocalDatabase(directory),original=row();await db.mistWorkspace.create({data:original});await expect(db.mistWorkspace.create({data:{...original,id:randomUUID()}})).rejects.toMatchObject({code:'P2002'});await expect(db.$queryRawUnsafe('DELETE FROM old_business_database')).rejects.toThrow('不执行SQL');});
  it('does not reset a malformed existing store',async()=>{await fs.writeFile(path.join(directory,'store.json'),'not-json');const db=new MistLocalDatabase(directory);await expect(db.ready).rejects.toThrow('无法读取');expect(await fs.readFile(path.join(directory,'store.json'),'utf8')).toBe('not-json');});
+ it('releases the queue entry after success and failure without deleting a newer tail',async()=>{
+  const db=new MistLocalDatabase(directory),key=db.directory;
+  await db.ready;
+  const flush=()=>new Promise<void>(resolve=>setImmediate(resolve));
+  const deferred=()=>{let resolve!:()=>void;const promise=new Promise<void>(r=>{resolve=r;});return{promise,resolve};};
+  const order:string[]=[];
+  const startedA=deferred(),gateA=deferred(),startedB=deferred(),gateB=deferred();
+  const taskA=db.$transaction(async()=>{order.push('A-start');startedA.resolve();await gateA.promise;order.push('A-end');});
+  const taskB=db.$transaction(async()=>{order.push('B-start');startedB.resolve();await gateB.promise;order.push('B-end');throw new Error('boom-b');});
+  await startedA.promise;
+  expect(hasLocalQueue(key)).toBe(true);
+  expect(order).toEqual(['A-start']);
+  gateA.resolve();
+  await taskA;
+  await startedB.promise;
+  await flush();
+  // Task A's finally must NOT delete Task B's newer tail
+  expect(hasLocalQueue(key)).toBe(true);
+  const taskC=db.$transaction(async()=>{order.push('C-start');order.push('C-end');});
+  await flush();
+  expect(order).toEqual(['A-start','A-end','B-start']);
+  gateB.resolve();
+  await expect(taskB).rejects.toThrow('boom-b');
+  await taskC;
+  await flush();
+  expect(order).toEqual(['A-start','A-end','B-start','B-end','C-start','C-end']);
+  expect(hasLocalQueue(key)).toBe(false);
+  // Single failing transaction also cleans up
+  await expect(db.$transaction(async()=>{throw new Error('boom-single');})).rejects.toThrow('boom-single');
+  await flush();
+  expect(hasLocalQueue(key)).toBe(false);
+ });
 });
 describe('isolated signed local work identities',()=>{
  it('returns byte-identical multipart file downloads through the local store and after restart',async()=>{const local=createMistLocalRuntime({directory}),app=createMistServer(undefined,{local}),client=request.agent(app);const session=await client.get('/api/mist/session').expect(200),cookie=session.headers['set-cookie'][0].split(';')[0];const workspace=(await client.get('/api/mist/workspaces/default').expect(200)).body.workspace;const bytes=Buffer.concat([Buffer.from([0,255,128,13,10,0]),Buffer.from(Array.from({length:256},(_,i)=>i))]);const upload=await client.post('/api/mist/workspaces/'+workspace.id+'/files').field('requestId',randomUUID()).field('expectedRevision',String(workspace.revision)).attach('file',bytes,{filename:'proof.bin',contentType:'application/octet-stream'}).expect(201);const fileId=upload.body.receipt.result.fileId??upload.body.receipt.result.id;expect(upload.body.workspace.state.files.find((file:any)=>file.id===fileId).size).toBe(bytes.length);const url='/api/mist/workspaces/'+workspace.id+'/files/'+fileId;const download=await client.get(url).buffer(true).parse(binaryResponse).expect(200).expect('Content-Type',/application\/octet-stream/);expect(download.body).toEqual(bytes);expect(digest(download.body)).toBe(digest(bytes));const restarted=createMistServer(undefined,{local:createMistLocalRuntime({directory})});const persisted=await request(restarted).get(url).set('Cookie',cookie).buffer(true).parse(binaryResponse).expect(200).expect('Content-Type',/application\/octet-stream/);expect(digest(persisted.body)).toBe(digest(bytes));expect(persisted.body.length).toBe(bytes.length);});

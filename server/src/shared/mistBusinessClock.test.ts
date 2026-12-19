@@ -1,6 +1,17 @@
 import {expect,it} from 'vitest';
-import {alignMistScenarioTime,mistBusinessInstant} from './mistBusinessClock';
+import {alignMistScenarioTime,mistBusinessInstant,parseStrictBusinessInstant} from './mistBusinessClock';
 const fixed='2026-10-08T00:18:00.000Z';
+it('strictly parses whitelisted business instants and enforces Shanghai 2000-01-01 lower bound',()=>{
+ for(const bad of [null,undefined,12345,{},'','2026-02-31','2026-02-31T10:00:00Z','2026-2-31','2026/02/31','+002026-02-31','2026-10-12 10:00:00 GMT+9900','2026-10-12T24:00:00Z','2026-10-12T00:00:00+23:59','2026-10-12T00:00:00-12:01','2026-10-12T00:00:00+05:60','2026',' 2026-2-31',' 2026-10-12','1999-12-31T15:59:59Z','1999-12-31T15:59:59.999Z','1999-12-30','0001-01-01']){
+  expect(parseStrictBusinessInstant(bad),String(bad)).toBeNull();
+ }
+ expect(new Date(parseStrictBusinessInstant('2026-10-12 08:30:00Z')!).toISOString()).toBe('2026-10-12T08:30:00.000Z');
+ // 上海 2000-01-01 00:00:00+08:00 === 1999-12-31T16:00:00.000Z
+ expect(new Date(parseStrictBusinessInstant('2000-01-01T00:00:00+08:00')!).toISOString()).toBe('1999-12-31T16:00:00.000Z');
+ expect(new Date(parseStrictBusinessInstant('2026-10-12')!).toISOString()).toBe('2026-10-12T00:00:00.000Z');
+ expect(new Date(parseStrictBusinessInstant('2026-10-12T00:00:00+14:00')!).toISOString()).toBe('2026-10-11T10:00:00.000Z');
+ expect(new Date(parseStrictBusinessInstant('2026-10-12T00:00:00-12:00')!).toISOString()).toBe('2026-10-12T12:00:00.000Z');
+});
 it('uses a fixed instant only when supplied by valid internal metadata',()=>{
  const actual='2027-01-01T00:00:00.000Z';expect(mistBusinessInstant({settings:{}},actual)).toBe(actual);
  expect(mistBusinessInstant({settings:{businessClock:{mode:'fixed',at:fixed,timezone:'Asia/Shanghai'}}},actual)).toBe(fixed);
