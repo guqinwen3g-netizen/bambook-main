@@ -169,6 +169,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-pps-report',
       'tutorial-qc-patrol-workbench',
       'tutorial-qc-bulk-final-inspection',
+      'tutorial-qc-nok',
     ],
   },
   logistics: {
@@ -342,6 +343,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-qc-bulk-final-inspection',
     'tutorial-qc-patrol-workbench',
     'tutorial-qc-dev-sample-review',
+    'tutorial-qc-nok',
   ],
   '45-内部面料发料与点收': [
     'tutorial-internal-fabric-allocate-receive',
@@ -395,6 +397,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-production-release',
     'tutorial-production-progress',
     'tutorial-production-complete',
+    'tutorial-qc-nok',
   ],
   '60-装箱出运报关与信用证': [
     'tutorial-shipment-handover-submit',
