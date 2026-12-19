@@ -72,7 +72,7 @@ it('uses the same manual navigation for existing domain cards without changing t
   await act(async () => host.querySelector('input')!.focus()); expect(buttons().map(b => b.tabIndex)).toEqual([-1, 0]);
 });
 
-it('scrolls the active tab into view when the tablist overflows horizontally', async () => {
+it('scrolls only horizontally via scrollLeft without calling scrollIntoView when the tablist overflows', async () => {
   const scrollIntoView = vi.fn();
   const orig = HTMLElement.prototype.scrollIntoView;
   HTMLElement.prototype.scrollIntoView = scrollIntoView;
@@ -81,9 +81,17 @@ it('scrolls the active tab into view when the tablist overflows horizontally', a
     const list = host.querySelector<HTMLElement>('[role="tablist"]')!;
     Object.defineProperty(list, 'scrollWidth', { configurable: true, value: 600 });
     Object.defineProperty(list, 'clientWidth', { configurable: true, value: 320 });
+    list.scrollLeft = 0;
+    vi.spyOn(list, 'getBoundingClientRect').mockReturnValue({ left: 0, right: 320, top: 0, bottom: 40, width: 320, height: 40, x: 0, y: 0, toJSON: () => ({}) });
+    vi.spyOn(buttons()[2], 'getBoundingClientRect').mockReturnValue({ left: 360, right: 480, top: 0, bottom: 40, width: 120, height: 40, x: 360, y: 0, toJSON: () => ({}) });
     await act(async () => root.render(<Tabs options={options} value="history" onChange={() => {}} />));
-    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' });
-    expect(scrollIntoView.mock.instances[0]).toBe(buttons()[2]);
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    expect(list.scrollLeft).toBe(160);
+
+    vi.spyOn(buttons()[0], 'getBoundingClientRect').mockReturnValue({ left: -40, right: 60, top: 0, bottom: 40, width: 100, height: 40, x: -40, y: 0, toJSON: () => ({}) });
+    await act(async () => root.render(<Tabs options={options} value="orders" onChange={() => {}} />));
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    expect(list.scrollLeft).toBe(120);
   } finally {
     HTMLElement.prototype.scrollIntoView = orig;
   }

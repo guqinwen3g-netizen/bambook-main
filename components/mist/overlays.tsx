@@ -49,6 +49,16 @@ function hasExpandedAiFloat(): boolean {
   return false;
 }
 
+function hasVisibleTooltip(): boolean {
+  const tips = document.querySelectorAll<HTMLElement>('.mist-tip');
+  for (const el of tips) {
+    if (!el.isConnected || el.closest('[hidden], [inert]')) continue;
+    const style = window.getComputedStyle(el);
+    if (style.display !== 'none' && style.visibility !== 'hidden') return true;
+  }
+  return false;
+}
+
 /** 顶层浮层独占 Esc/焦点，关闭后回到触发器；允许自身的 portal 菜单与顶层悬浮小竹/引导浮卡。 */
 export function useModalFocus(open: boolean, onClose: () => void, ref: React.RefObject<HTMLElement | null>) {
   const target = useMistPortalTarget();
@@ -64,7 +74,7 @@ export function useModalFocus(open: boolean, onClose: () => void, ref: React.Ref
     const h = (e: KeyboardEvent) => {
       if (!isTop() || ownedMenu(node, e.target as Node)) return;
       if (e.key === 'Escape') {
-        if (e.defaultPrevented) return;
+        if (e.defaultPrevented || hasVisibleTooltip()) return;
         const topModal = modalStack.at(-1);
         if (hasExpandedAiFloat() && (inFloatingCopilot(e.target as Node) || !topModal || topModal.classList.contains('mist-ai-float'))) return;
         e.preventDefault(); e.stopImmediatePropagation(); cb.current(); return;
@@ -266,6 +276,9 @@ export function Dropdown<V extends string>({ label, value, options, onChange }: 
   const close = (restoreFocus = true) => { setOpen(false); if (restoreFocus) trigger.current?.focus(); };
   const show = () => { setActive(Math.max(0, options.findIndex(o => o.value === value))); setOpen(true); };
   const moveTo = (index: number) => { setActive(index); menu.current?.querySelectorAll<HTMLButtonElement>('button')[index]?.focus(); };
+  const activeRef = React.useRef(active);
+  activeRef.current = active;
+  const wasOpenRef = React.useRef(false);
   React.useLayoutEffect(() => {
     if (!open) return;
     const place = () => {
@@ -278,9 +291,18 @@ export function Dropdown<V extends string>({ label, value, options, onChange }: 
     };
     place();
     window.addEventListener('resize', place); window.addEventListener('scroll', place, true);
-    menu.current?.querySelectorAll<HTMLButtonElement>('button')[active]?.focus();
     return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); };
-  }, [open, target, active]);
+  }, [open, target]);
+  React.useLayoutEffect(() => {
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      menu.current?.querySelectorAll<HTMLButtonElement>('button')[activeRef.current]?.focus();
+    }
+  }, [open, target]);
   React.useEffect(() => {
     if (!open) return;
     const h = (e: MouseEvent) => { if (!trigger.current?.contains(e.target as Node) && !menu.current?.contains(e.target as Node)) setOpen(false); };

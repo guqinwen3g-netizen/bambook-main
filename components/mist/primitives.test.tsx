@@ -2,7 +2,8 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Button, Mono, ObjectCell } from './primitives';
+import { Banner, Button, Mono, ObjectCell } from './primitives';
+import { Dialog } from './overlays';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -78,5 +79,46 @@ describe('Button', () => {
 
     await act(async () => btn.click());
     expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it('W76 P0-3: consumes the first Escape on DisabledTip inside a Dialog and closes the Dialog on the second Escape', async () => {
+    const onClose = vi.fn();
+    await renderCell(
+      <Dialog open onClose={onClose} title="提交确认">
+        <Button disabled title="缺少必填字段">确认提交</Button>
+      </Dialog>,
+    );
+    const wrap = document.body.querySelector('.mist-tip-wrap') as HTMLElement;
+    expect(wrap).not.toBeNull();
+    await act(async () => { wrap.focus(); });
+    expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe('缺少必填字段');
+
+    await act(async () => {
+      wrap.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+
+    await act(async () => {
+      wrap.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Banner', () => {
+  it('W76 P1-12: defaults static banners to role="note", preserves alert for bad tone, and honors explicit live', async () => {
+    const el = await renderCell(
+      <>
+        <Banner title="说明" />
+        <Banner variant="status" tone="warn" title="待确认" />
+        <Banner tone="ai" title="小竹建议" />
+        <Banner tone="bad" title="保存失败" />
+        <Banner tone="bad" live={false} title="历史失败记录" />
+        <Banner tone="ok" live title="已保存" />
+      </>,
+    );
+    const nodes = Array.from(el.querySelectorAll('.mist-banner, .mist-status-line'));
+    expect(nodes.map(n => n.getAttribute('role'))).toEqual(['note', 'note', 'note', 'alert', 'note', 'status']);
   });
 });

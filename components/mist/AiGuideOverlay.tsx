@@ -190,7 +190,7 @@ function isGuideIgnored(el: HTMLElement): boolean {
 function hasVisiblePageDropdown(): boolean {
   if (typeof document === 'undefined') return false;
   const overlays = document.querySelectorAll<HTMLElement>(
-    '[role="listbox"], [role="menu"], .mist-select-pop, .mist-dropdown-menu, .mist-date-pop, .mist-date-picker, .mist-autocomplete-menu',
+    '.mist-menu, .mist-palette, .mist-date-picker, .mist-autocomplete-menu, .mist-select-menu, .mist-select-pop, .mist-dropdown-menu, .mist-date-pop',
   );
   for (const node of overlays) {
     if (!node.isConnected || node.closest('[hidden], [inert], .mist-guide-card, .mist-ui-agent-bar')) continue;

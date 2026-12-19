@@ -155,3 +155,78 @@ it('closes the calendar on outside pointerdown and skips opening on readOnly inp
   expect(down.defaultPrevented).toBe(false);
   expect(host.querySelector('[data-mist-date-picker]')).toBeNull();
 });
+
+it('W76 P1-6: keeps focus on month nav button when flipping months while still focusing the target day on arrow crossing', () => {
+  const host = render(<MistRoot><TextInput aria-label="交期" type="date" value="2026-02-28" onChange={() => {}} /></MistRoot>);
+  click(host.querySelector('[aria-label="选择日期"]')!);
+  const picker = host.querySelector<HTMLElement>('[data-mist-date-picker]')!;
+  const nextMonth = picker.querySelector<HTMLButtonElement>('[aria-label="下个月"]')!;
+  act(() => { nextMonth.focus(); nextMonth.click(); });
+  expect(document.activeElement).toBe(nextMonth);
+  expect(picker.querySelector('[data-date="2026-03-01"]')).not.toBeNull();
+
+  const prevMonth = picker.querySelector<HTMLButtonElement>('[aria-label="上个月"]')!;
+  act(() => { prevMonth.focus(); prevMonth.click(); });
+  expect(document.activeElement).toBe(prevMonth);
+
+  const feb28 = picker.querySelector<HTMLButtonElement>('[data-date="2026-02-28"]')!;
+  act(() => feb28.focus());
+  key(feb28, 'ArrowRight');
+  expect(document.activeElement?.getAttribute('data-date')).toBe('2026-03-01');
+});
+
+it('W76 P1-6: normalizes compact time input like 930 to 09:30 on blur and submits on Enter', () => {
+  const changed = vi.fn();
+  function Example() {
+    const [value, setValue] = React.useState('');
+    return <MistRoot><TextInput aria-label="时间" type="time" value={value} onChange={e => { changed(e.target.value); setValue(e.target.value); }} /></MistRoot>;
+  }
+  const host = render(<Example />);
+  click(host.querySelector('[aria-label="选择时间"]')!);
+  const timeInput = host.querySelector<HTMLInputElement>('input[data-time-entry]')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(timeInput, '930');
+    timeInput.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(timeInput.value).toBe('930');
+  act(() => { timeInput.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); });
+  expect(timeInput.value).toBe('09:30');
+  key(timeInput, 'Enter');
+  expect(changed).toHaveBeenCalledExactlyOnceWith('09:30');
+  expect(host.querySelector('[data-mist-date-picker]')).toBeNull();
+});
+
+it('W76 P1-6: skips opening on touch scroll/drag and drives Clear button from controlled value', () => {
+  function Example() {
+    const [value, setValue] = React.useState('2026-05-01');
+    return (
+      <MistRoot>
+        <TextInput aria-label="交期" type="date" value={value} onChange={e => setValue(e.target.value)} />
+        <button type="button" onClick={() => setValue('')}>外部清空</button>
+      </MistRoot>
+    );
+  }
+  const host = render(<Example />);
+  const input = host.querySelector<HTMLInputElement>('input[type="date"]')!;
+
+  const touchDown = new Event('pointerdown', { bubbles: true, cancelable: true });
+  Object.assign(touchDown, { button: 0, pointerType: 'touch', clientX: 10, clientY: 10 });
+  act(() => { input.dispatchEvent(touchDown); });
+  expect(touchDown.defaultPrevented).toBe(false);
+  expect(host.querySelector('[data-mist-date-picker]')).toBeNull();
+
+  const touchMove = new Event('pointermove', { bubbles: true, cancelable: true });
+  Object.assign(touchMove, { pointerType: 'touch', clientX: 10, clientY: 40 });
+  act(() => { input.dispatchEvent(touchMove); input.click(); });
+  expect(host.querySelector('[data-mist-date-picker]')).toBeNull();
+
+  const tapDown = new Event('pointerdown', { bubbles: true, cancelable: true });
+  Object.assign(tapDown, { button: 0, pointerType: 'touch', clientX: 10, clientY: 10 });
+  act(() => { input.dispatchEvent(tapDown); input.click(); });
+  expect(host.querySelector('[data-mist-date-picker]')).not.toBeNull();
+  const clearBtn = () => Array.from(host.querySelectorAll<HTMLButtonElement>('[data-mist-date-picker] button')).find(b => b.textContent === '清除');
+  expect(clearBtn()).toBeDefined();
+
+  click(Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent === '外部清空')!);
+  expect(clearBtn()).toBeUndefined();
+});

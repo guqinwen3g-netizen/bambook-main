@@ -136,20 +136,50 @@ export const PasswordInput = React.forwardRef<HTMLInputElement, Omit<React.Input
 export function CodeInput({ length = 6, value, onChange, onComplete, disabled, autoFocus, ariaLabel = '验证码' }: { length?: number; value: string; onChange: (value: string) => void; onComplete?: (value: string) => void; disabled?: boolean; autoFocus?: boolean; ariaLabel?: string }) {
   const refs = React.useRef<Array<HTMLInputElement | null>>([]);
   React.useEffect(() => { if (autoFocus) refs.current[Math.min(value.length, length - 1)]?.focus(); }, [autoFocus]);
-  const update = (next: string) => {
+  const update = (next: string, focusIndex?: number) => {
     const clean = next.replace(/\D/g, '').slice(0, length);
     onChange(clean);
-    refs.current[Math.min(clean.length, length - 1)]?.focus();
+    refs.current[Math.min(Math.max(focusIndex ?? clean.length, 0), length - 1)]?.focus();
     if (clean.length === length) onComplete?.(clean);
   };
   const key = (index: number, event: React.KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'Backspace') { event.preventDefault(); update(value.slice(0, value[index] ? index : Math.max(0, index - 1))); }
-    else if (event.key === 'ArrowLeft' && index > 0) { event.preventDefault(); refs.current[index - 1]?.focus(); }
-    else if (event.key === 'ArrowRight' && index < length - 1) { event.preventDefault(); refs.current[index + 1]?.focus(); }
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Backspace') {
+      event.preventDefault();
+      if (value[index]) update(value.slice(0, index) + value.slice(index + 1), index);
+      else if (index > 0) update(value.slice(0, index - 1) + value.slice(index), index - 1);
+    } else if (event.key === 'Delete') {
+      event.preventDefault();
+      if (value[index]) update(value.slice(0, index) + value.slice(index + 1), index);
+    } else if (event.key === 'ArrowLeft' && index > 0) {
+      event.preventDefault();
+      refs.current[index - 1]?.focus();
+    } else if (event.key === 'ArrowRight' && index < length - 1) {
+      event.preventDefault();
+      refs.current[index + 1]?.focus();
+    }
   };
   return <div className="mist-code" role="group" aria-label={uiText(ariaLabel)}>
     {Array.from({ length }, (_, index) => <input key={index} ref={element => { refs.current[index] = element; }} value={value[index] ?? ''} inputMode="numeric" autoComplete={index === 0 ? 'one-time-code' : 'off'} aria-label={ui`${ariaLabel}第 ${index + 1} 位`} disabled={disabled}
-      onChange={event => { const typed = event.target.value.replace(/\D/g, ''); if (typed) update(value.slice(0, Math.min(index, value.length)) + typed); }}
+      onChange={event => {
+        const raw = event.target.value;
+        if (raw === '') {
+          if (value[index]) update(value.slice(0, index) + value.slice(index + 1), index);
+          return;
+        }
+        const typed = raw.replace(/\D/g, '');
+        if (!typed) return;
+        const pos = Math.min(index, value.length);
+        const prevChar = value[index] ?? '';
+        if (typed.length === 2 && prevChar && (typed[0] === prevChar || typed[1] === prevChar)) {
+          const replacement = typed[0] === prevChar ? typed[1] : typed[0];
+          update(value.slice(0, index) + replacement + value.slice(index + 1), index + 1);
+        } else if (typed.length === 1 && index < value.length) {
+          update(value.slice(0, index) + typed + value.slice(index + 1), index + 1);
+        } else {
+          update(value.slice(0, pos) + typed, pos + typed.length);
+        }
+      }}
       onPaste={event => { event.preventDefault(); update(value.slice(0, Math.min(index, value.length)) + event.clipboardData.getData('text')); }}
       onKeyDown={event => key(index, event)} onFocus={event => event.target.select()} />)}
   </div>;

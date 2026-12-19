@@ -49,3 +49,35 @@ it('steps back with Backspace from an empty box', async () => {
   expect(boxes.map(b => b.value).join('')).toBe('1');
   expect(document.activeElement).toBe(boxes[1]);
 });
+
+it('W76 P1-8: ignores IME composition keys, handles Delete/empty clear, and replaces a filled slot without wiping tail digits', async () => {
+  const { boxes, onComplete } = await render();
+  await type(boxes[0], '1234');
+  expect(boxes.map(b => b.value).join('')).toBe('1234');
+
+  // IME composing Backspace/Delete must be ignored
+  await act(async () => boxes[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', isComposing: true, bubbles: true, cancelable: true })));
+  await act(async () => boxes[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', keyCode: 229, bubbles: true, cancelable: true })));
+  expect(boxes.map(b => b.value).join('')).toBe('1234');
+
+  // Delete removes current slot without wiping trailing digits
+  await act(async () => boxes[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true })));
+  expect(boxes.map(b => b.value).join('')).toBe('134');
+  expect(document.activeElement).toBe(boxes[1]);
+
+  // Empty string onChange clears current slot cleanly
+  await type(boxes[1], '');
+  expect(boxes.map(b => b.value).join('')).toBe('14');
+  expect(document.activeElement).toBe(boxes[1]);
+
+  // Typing into a filled slot replaces only that slot (both direct replacement and appended digit)
+  await type(boxes[0], '1234');
+  await type(boxes[1], '9');
+  expect(boxes.map(b => b.value).join('')).toBe('1934');
+  expect(document.activeElement).toBe(boxes[2]);
+
+  await type(boxes[2], '38');
+  expect(boxes.map(b => b.value).join('')).toBe('1984');
+  expect(document.activeElement).toBe(boxes[3]);
+  expect(onComplete).not.toHaveBeenCalled();
+});
