@@ -403,7 +403,7 @@ div.mist-note, p.mist-note { display: flex; flex-wrap: wrap; margin-top: 2px; }
 .mist-dialog-h { display: flex; flex: none; gap: 14px; padding: 22px 22px 0; align-items: flex-start; min-width: 0; }
 .mist-dialog-h > div { min-width: 0; overflow-wrap: anywhere; }
 .mist-dialog-h .mist-h2 + p { color: var(--mist-ink-2); font-size: var(--mist-text-md); margin-top: 6px; }
-.mist-dialog-body { min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 16px 22px 4px; }
+.mist-dialog-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 16px 22px 12px; scroll-padding-bottom: 16px; }
 .mist-dialog-body:last-child { padding-bottom: var(--mist-card-pad-y); }
 /* 内容区叠放间距：Mist 组件不带外边距，块与块之间的距离由容器给出。抽屉 / 弹窗 / 卡片内容区是普通块级排版
    （里面可能直接放行内文字，不能改成 flex），用相邻块的上边距补齐；已经自带 flex / grid 排布的卡片内容区

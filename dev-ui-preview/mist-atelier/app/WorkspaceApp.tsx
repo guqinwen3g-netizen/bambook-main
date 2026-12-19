@@ -1298,8 +1298,8 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   if (publicMode) return <PublicEntry mode={publicMode} nav={nav} previousIdentity={previousIdentity.current} />;
   const base = routeBase, module = currentModule;
   // 空间设置只处理本公司；不能为此授予系统设置/后台管理权限。
-  // Search owns query synchronization; remounting on every submit would discard its input focus.
-  const stablePageRoute = MODULE_VIEW_SET.has(route.view)||route.view==='emails'||route.view==='search'||(COMPANY_ADMIN_VIEWS.has(route.view)&&!personalSection);
+  // Search and approvals keep input focus / filters when the selected item changes in place.
+  const stablePageRoute = MODULE_VIEW_SET.has(route.view)||route.view==='emails'||route.view==='search'||route.view==='approvals'||(COMPANY_ADMIN_VIEWS.has(route.view)&&!personalSection);
   const permitted = !!personalSection || canOpenMistView(route, { canAccessView: session.canAccessView, hasPermission: session.hasPermission, platformOperator: session.user?.platformRole === 'platform_admin' }, REFERENCE_PREVIEW) || platformOnly && ['system-settings','settings'].includes(route.view), live = LIVE_VIEWS.has(route.view) || MODULE_VIEW_SET.has(route.view) || COMPANY_ADMIN_VIEWS.has(route.view);
   const Page = personalSection ? AccountPage : platformCompany && COMPANY_ADMIN_VIEWS.has(route.view) ? PlatformCompanySettingsPage : platformOnly && ['system-settings','settings'].includes(route.view) ? PlatformSettingsPage
     : PAGES[route.view] ?? null;

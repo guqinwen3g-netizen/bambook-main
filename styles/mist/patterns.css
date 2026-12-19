@@ -375,6 +375,42 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 @media (min-width: 1181px) and (max-width: 1320px) {
   .mist-split[data-list-detail]:not([data-preview-summary]):has(> .mist-preview > .mist-preview-b) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 }
+/* 审批中心双栏：桌面宽屏下左侧列表吸顶并独立滚动，右侧长详情底部留足避让「小竹」浮标的安全区。 */
+.mist-page:has(.mist-approvals-list) { padding-bottom: 48px; }
+.mist-page:has(.mist-approvals-list) [data-approval] { scroll-margin-bottom: 96px; }
+@media (min-width: 1181px) {
+  .mist-split > .mist-approvals-list {
+    position: sticky;
+    top: 8px;
+    max-height: calc(100dvh - var(--mist-topbar-h) - var(--mist-canvas-inset) * 2 - 28px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--mist-line-2) transparent;
+  }
+  .mist-split > .mist-approvals-list::-webkit-scrollbar { width: 6px; }
+  .mist-split > .mist-approvals-list::-webkit-scrollbar-thumb { background: var(--mist-line-2); border-radius: var(--mist-r-pill); }
+  .mist-split > .mist-approvals-list::-webkit-scrollbar-track { background: transparent; }
+  .mist-split > .mist-approvals-list .mist-thead {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--mist-card);
+    border-top-left-radius: var(--mist-r-card);
+    border-top-right-radius: var(--mist-r-card);
+  }
+}
+/* 编辑订单条目长表单弹窗：正文弹性滚动并留足底部安全区，避免「变更原因」贴靠或被 footer 遮挡。 */
+.mist-dialog:has(.mist-order-line-dialog) .mist-dialog-body {
+  flex: 1 1 auto;
+  padding-bottom: 20px;
+  scroll-padding-bottom: 24px;
+}
+.mist-dialog:has(.mist-order-line-dialog) .mist-dialog-foot {
+  border-top: 1px solid var(--mist-line);
+  padding-top: 16px;
+}
+.mist-order-line-dialog :is(input, select, textarea) { scroll-margin-bottom: 24px; }
 /* 快速预览同样自然展开；完整内容仍可进入详情页。 */
 .mist-preview-code { font-size: 12px; }
 .mist-preview-head { gap: 4px; }

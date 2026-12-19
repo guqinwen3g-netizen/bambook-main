@@ -581,4 +581,58 @@ describe('Batch draft proposal confirmation (ApprovalsPage & XiaozhuProposalList
     delete (bridge.workspace as any).recover;
     bridge.workspace.pending = null;
   });
+
+  it('W90: preserves kind/query filters when opening a review row without remounting, resets approval note on switch, and marks sticky list container', async () => {
+    bridge.reviews.rows = [
+      pendingRow('r-o1', 'SO-1 订单审批', { kind: 'order' }),
+      pendingRow('r-q1', 'QT-1 报价偏差审批', { kind: 'quotation', target: { view: 'quotations', id: 'q-1' } }),
+      pendingRow('r-q2', 'QT-2 报价偏差审批', { kind: 'quotation', target: { view: 'quotations', id: 'q-2' } }),
+    ];
+
+    mount({ view: 'approvals', section: 'mine' });
+
+    // Sticky list & safe-area anchor class exists inside desktop list-detail split
+    const listCard = host.querySelector('.mist-approvals-list');
+    expect(listCard).not.toBeNull();
+
+    // Filter by 报价偏差 and type search keyword
+    const kindBtn = getByRole(host, 'button', { name: '报价偏差' });
+    await act(async () => kindBtn.click());
+    expect(kindBtn.getAttribute('aria-pressed')).toBe('true');
+
+    const search = getByRole(host, 'textbox', { name: '搜索单号、供应商、客户或公司' }) as HTMLInputElement;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'QT-');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(queryByRole(host, 'button', { name: '清除筛选' })).not.toBeNull();
+    expect(host.textContent).not.toContain('SO-1 订单审批');
+    expect(host.textContent).toContain('QT-1 报价偏差审批');
+
+    // Click QT-1 -> navigates with id while stablePageRoute keeps ApprovalsPage mounted
+    await act(async () => getByRole(host, 'row', { name: /QT-1 报价偏差审批/ }).click());
+    expect(go).toHaveBeenLastCalledWith('approvals', 'ws-1|r-q1', { section: 'mine' });
+
+    mount({ view: 'approvals', id: 'ws-1|r-q1', section: 'mine' });
+    expect(getByRole(host, 'button', { name: '报价偏差' }).getAttribute('aria-pressed')).toBe('true');
+    expect((getByRole(host, 'textbox', { name: '搜索单号、供应商、客户或公司' }) as HTMLInputElement).value).toBe('QT-');
+    expect(queryByRole(host, 'button', { name: '清除筛选' })).not.toBeNull();
+    expect(host.textContent).not.toContain('SO-1 订单审批');
+
+    // Typing a note on QT-1 and switching to QT-2 clears the note while keeping filters
+    typeNote('QT-1 意见');
+    expect((getByLabelText(document.body, '审批意见') as HTMLTextAreaElement).value).toBe('QT-1 意见');
+    mount({ view: 'approvals', id: 'ws-1|r-q2', section: 'mine' });
+    expect((getByLabelText(document.body, '审批意见') as HTMLTextAreaElement).value).toBe('');
+    expect(getByRole(host, 'button', { name: '报价偏差' }).getAttribute('aria-pressed')).toBe('true');
+    expect(queryByRole(host, 'button', { name: '清除筛选' })).not.toBeNull();
+
+    // Unmount and remount (simulating leaving approvals or switching workspace/account) resets filters cleanly
+    act(() => root.unmount());
+    root = createRoot(host);
+    mount({ view: 'approvals', section: 'mine' });
+    expect(getByRole(host, 'button', { name: '全部' }).getAttribute('aria-pressed')).toBe('true');
+    expect((getByRole(host, 'textbox', { name: '搜索单号、供应商、客户或公司' }) as HTMLInputElement).value).toBe('');
+    expect(queryByRole(host, 'button', { name: '清除筛选' })).toBeNull();
+  });
 });

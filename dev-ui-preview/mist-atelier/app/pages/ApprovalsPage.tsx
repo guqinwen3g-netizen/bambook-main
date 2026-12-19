@@ -73,8 +73,9 @@ export function ApprovalsPage() {
   const tab: ApprovalTab = (['mine', 'standby', 'sent', 'done', 'others'] as const).find(t => t === route.section) ?? 'mine';
   const [kind, setKind] = React.useState<'all' | Kind>('all'), [query, setQuery] = React.useState('');
   const [proposalId, setProposalId] = React.useState(''), [selectedProposalIds, setSelectedProposalIds] = React.useState<string[]>([]), [batchOpen, setBatchOpen] = React.useState(false);
-  // The shell remounts this page when a review link changes; keep the compact detail reachable.
+  // Keep the compact detail drawer synced when route.id changes without remounting the page.
   const [drawer, setDrawer] = React.useState(() => !!route.id);
+  React.useEffect(() => { setDrawer(!!route.id); }, [route.id]);
   const [note, setNote] = React.useState(''), [local, setLocal] = React.useState(''), [signature, setSignature] = React.useState<SignatureValue | null>(null), [signKey, setSignKey] = React.useState(0);
   const pendingProposals = React.useMemo(
     () => (state?.agentProposals ?? []).filter(p => p.state === 'pending' && (!me || !p.ownerId || p.ownerId === me)),
@@ -146,7 +147,7 @@ export function ApprovalsPage() {
     void reviewSignatureImage(selected, abort.signal).then(next => { if (abort.signal.aborted) { if (next) URL.revokeObjectURL(next); return; } url = next; setSignatureUrl(next); }).catch(() => undefined);
     return () => { abort.abort(); if (url) URL.revokeObjectURL(url); };
   }, [signatureKey]);
-  React.useEffect(() => { if (kind !== 'all' && !kinds.includes(kind)) setKind('all'); }, [tab, kinds.join(',')]);
+  React.useEffect(() => { if (ready && kind !== 'all' && !kinds.includes(kind)) setKind('all'); }, [ready, tab, kinds.join(',')]);
   const open = (r: Row) => { setDrawer(true); go('approvals', rowKey(r), { section: tab }); };
   const requester = (r: Row) => r.requesterId === me ? '我' : state?.members?.find(m => m.userId === r.requesterId)?.name ?? (current && r.workspaceId === current.id && current.ownerId === r.requesterId ? '公司所有者' : '其他成员');
   const advanceAfterAction = (acted: Row) => {
@@ -362,7 +363,7 @@ export function ApprovalsPage() {
           {(query.trim().length > 0 || kind !== 'all') && <Button size="sm" variant="quiet" onClick={() => { setQuery(''); setKind('all'); }}>{uiText("清除筛选")}</Button>}
         </Toolbar>
         <ListDetail drawerOpen={drawer && !!selected} drawerTitle={selected ? localizedPageTitle(selected.title) : '审批详情'} onDrawerClose={() => setDrawer(false)} detail={detail}
-          list={<Card><DataTable ariaLabel={uiText("审批事项")} rows={shown} columns={columns} loading={!ready} rowKey={rowKey} selectedKey={selected ? rowKey(selected) : undefined} onRowClick={open}
+          list={<Card className="mist-approvals-list"><DataTable ariaLabel={uiText("审批事项")} rows={shown} columns={columns} loading={!ready} rowKey={rowKey} selectedKey={selected ? rowKey(selected) : undefined} onRowClick={open}
             empty={<EmptyState title={uiText(inTab.length ? '没有符合条件的审批' : tab === 'mine' ? '没有待你审批的事项' : tab === 'standby' ? '没有下级待审事项' : tab === 'sent' ? '你还没有发起审批' : tab === 'done' ? '暂无已处理的审批' : '没有其他待审事项')} action={inTab.length ? <Button onClick={() => { setQuery(''); setKind('all'); }}>{uiText("清除筛选")}</Button> : undefined} />} /></Card>} />
       </>}
   </MistPage>;
