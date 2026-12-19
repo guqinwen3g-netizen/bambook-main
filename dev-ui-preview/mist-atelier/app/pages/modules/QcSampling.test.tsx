@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import React, { act } from 'react';
+import fs from 'node:fs';
+import path from 'node:path';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MistRoot } from '../../../../../components/mist';
@@ -49,6 +51,11 @@ describe('QcSampling fabric four-point inspection', () => {
     expect([...widthSelect.options].map(o => o.textContent)).toEqual(['门幅：英寸', '门幅：cm']);
     expect([...lenSelect.options].map(o => o.textContent)).toEqual(['长度：码', '长度：米']);
     expect((widthSelect.closest('.mist-row') as HTMLElement).style.flexWrap).toBe('wrap');
+    expect((widthSelect.closest('.mist-row') as HTMLElement).classList.contains('mist-qc-unit-tools')).toBe(true);
+    const patternsCss = fs.readFileSync(path.resolve(process.cwd(), 'styles/mist/patterns.css'), 'utf8');
+    expect(patternsCss).toMatch(/\.mist-qc-unit-tools\s*>\s*\.mist-select-field\s*\{[^}]*flex:\s*0 0 auto;[^}]*max-width:\s*100%;/);
+    expect(patternsCss).toMatch(/\.mist-page:has\(\[data-qc-detail\]\)\s*\{\s*padding-bottom:\s*72px;\s*\}/);
+    expect(patternsCss).toMatch(/\[data-qc-detail\]\s+\[data-qc-report\]\s*\{\s*scroll-margin-bottom:\s*112px;\s*\}/);
     expect(host.textContent).toContain('请填写扣分');
     expect(host.textContent).not.toContain('验布判定');
   });

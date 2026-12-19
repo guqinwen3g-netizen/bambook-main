@@ -1,5 +1,4 @@
 import { addToMap, mapNumber } from './numericMap';
-import {claimRecoveryReceiptUsedMinor} from './mistClaimRecoveryReceipts';
 import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
 import { lcReceiptLinkedTo, type MistLcPresentation, type MistLetterOfCredit } from './mistLetterOfCredit';
 import { mistInvoiceCustomerId } from './mistOpeningBalance';
@@ -12,7 +11,6 @@ import {
   mistInvoiceWriteoffMinor,
   mistMoneyMinor,
   platformCreditAppliedMinor,
-  rebateReceiptUsedMinor,
 } from './mistWorkspacePure';
 import type { MistState, MistContext, MistCommandResult } from './mistWorkspace';
 
@@ -49,7 +47,7 @@ export interface OrderFundingIndex {
   readonly rebateReceiptsByReceipt: ReadonlyMap<string, Array<{ amount: number }>>;
   readonly claimRecoveryByReceipt: ReadonlyMap<string, Array<{ amount: number }>>;
   readonly lcLinkByReceipt: ReadonlyMap<string, { lc: MistLetterOfCredit; presentation: MistLcPresentation }>;
-  readonly lcPresentationNonLcCache: Map<string, { maxNonLc: number; totalNonLc: number }>;
+  readonly lcPresentationNonLcCache: Map<string, { maxNonLc: bigint; totalNonLc: bigint }>;
   readonly receiptUseCache: Map<string, { customers: Map<string, CustomerFundingUse>; reserved: bigint }>;
   readonly orderCoveredCache: Map<string, number>;
   readonly orderCollectibleCache: Map<string, number>;
@@ -332,14 +330,14 @@ function lookupLcLink(root: Root, receiptId: string, index?: OrderFundingIndex) 
   return index ? index.lcLinkByReceipt.get(receiptId) : lcReceiptLinkedTo(root, receiptId);
 }
 
-/** 统计单笔已关联 L/C 交单的到账流水中，被非本信用证订单/非订单应收/其他用途占用的金额（单位：分）。 */
+/** 统计单笔已关联 L/C 交单的到账流水中，被非本信用证订单/非订单应收/其他用途占用的金额（单位：分，BigInt 精确累加）。 */
 function lcReceiptNonLcUsage(
   root: Root,
   receipt: Root['receipts'][number],
   lcCustomerId: string,
   lcOrders: ReadonlySet<string>,
   index?: OrderFundingIndex,
-): { nonLcUsed: number; nonLcOrders: Map<string, { assigned: number; allocated: number }> } {
+): { nonLcUsed: bigint; nonLcOrders: Map<string, { assigned: bigint; allocated: bigint }> } {
   const receiptAssignments = index
     ? (index.activeAssignmentsByReceipt.get(receipt.id) ?? [])
     : active(root).filter(row => row.receiptId === receipt.id);
@@ -347,19 +345,19 @@ function lcReceiptNonLcUsage(
     ? (index.allocationsByReceipt.get(receipt.id) ?? [])
     : root.allocations.filter(a => a.receiptId === receipt.id);
 
-  let nonOrderOrForeign = 0;
-  const nonLcOrders = new Map<string, { assigned: number; allocated: number }>();
+  let nonOrderOrForeign = BigInt(0);
+  const nonLcOrders = new Map<string, { assigned: bigint; allocated: bigint }>();
   const bucket = (orderId: string) => {
     let entry = nonLcOrders.get(orderId);
     if (!entry) {
-      entry = { assigned: 0, allocated: 0 };
+      entry = { assigned: BigInt(0), allocated: BigInt(0) };
       nonLcOrders.set(orderId, entry);
     }
     return entry;
   };
 
   for (const row of receiptAssignments) {
-    const amount = mistMoneyMinor(row.amount);
+    const amount = BigInt(mistMoneyMinor(row.amount));
     if (row.customerId !== lcCustomerId) {
       nonOrderOrForeign += amount;
       continue;
@@ -376,7 +374,7 @@ function lcReceiptNonLcUsage(
     const customerId = invoice
       ? (index ? indexedInvoiceCustomerId(index, invoice) : mistInvoiceCustomerId(root, invoice))
       : undefined;
-    const used = mistAllocationReceiptMinor(allocation);
+    const used = BigInt(mistAllocationReceiptMinor(allocation));
     if (customerId !== lcCustomerId) {
       nonOrderOrForeign += used;
       continue;
@@ -390,42 +388,42 @@ function lcReceiptNonLcUsage(
   }
 
   const rebateUsed = index
-    ? (index.rebateReceiptsByReceipt.get(receipt.id) ?? []).reduce((sum, row) => sum + mistMoneyMinor(row.amount), 0)
-    : rebateReceiptUsedMinor(root, receipt.id);
+    ? (index.rebateReceiptsByReceipt.get(receipt.id) ?? []).reduce((sum, row) => sum + BigInt(mistMoneyMinor(row.amount)), BigInt(0))
+    : rebateReceiptUsedMinorBig(root, receipt.id);
   const claimRecoveryUsed = index
-    ? (index.claimRecoveryByReceipt.get(receipt.id) ?? []).reduce((sum, row) => sum + mistMoneyMinor(row.amount), 0)
-    : claimRecoveryReceiptUsedMinor(root, receipt.id);
+    ? (index.claimRecoveryByReceipt.get(receipt.id) ?? []).reduce((sum, row) => sum + BigInt(mistMoneyMinor(row.amount)), BigInt(0))
+    : claimRecoveryReceiptUsedMinorBig(root, receipt.id);
 
   let nonLcUsed = nonOrderOrForeign + rebateUsed + claimRecoveryUsed;
   for (const entry of nonLcOrders.values()) {
-    nonLcUsed += Math.max(entry.assigned, entry.allocated);
+    nonLcUsed += entry.assigned > entry.allocated ? entry.assigned : entry.allocated;
   }
   return { nonLcUsed, nonLcOrders };
 }
 
-/** 计算单次 L/C 交单关联的全部到账流水中，超出承付承诺额的可供非本证使用的上限与当前非本证占用。 */
+/** 计算单次 L/C 交单关联的全部到账流水中，超出承付承诺额的可供非本证使用的上限与当前非本证占用（BigInt 精确累加）。 */
 function lcPresentationNonLcBudget(
   root: Root,
   lc: MistLetterOfCredit,
   presentation: MistLcPresentation,
   index?: OrderFundingIndex,
-): { maxNonLc: number; totalNonLc: number } {
+): { maxNonLc: bigint; totalNonLc: bigint } {
   const cacheKey = `${lc.id}\0${presentation.id}`;
   if (index) {
     const cached = index.lcPresentationNonLcCache.get(cacheKey);
     if (cached) return cached;
   }
   const lcOrders = new Set(lc.orderIds);
-  const honouredMinor = mistMoneyMinor(presentation.honouredAmount ?? presentation.amount);
-  let totalLinkedMinor = 0;
-  let totalNonLc = 0;
+  const honouredMinor = BigInt(mistMoneyMinor(presentation.honouredAmount ?? presentation.amount));
+  let totalLinkedMinor = BigInt(0);
+  let totalNonLc = BigInt(0);
   for (const rid of new Set(presentation.receiptIds || [])) {
     const receipt = index ? index.receiptById.get(rid) : root.receipts.find(r => r.id === rid);
     if (!receipt || currencyConflicts(lc.currency, receipt.currency)) continue;
-    totalLinkedMinor += mistMoneyMinor(receipt.amount);
+    totalLinkedMinor += BigInt(mistMoneyMinor(receipt.amount));
     totalNonLc += lcReceiptNonLcUsage(root, receipt, lc.customerId, lcOrders, index).nonLcUsed;
   }
-  const result = { maxNonLc: Math.max(0, totalLinkedMinor - honouredMinor), totalNonLc };
+  const result = { maxNonLc: totalLinkedMinor > honouredMinor ? totalLinkedMinor - honouredMinor : BigInt(0), totalNonLc };
   if (index) index.lcPresentationNonLcCache.set(cacheKey, result);
   return result;
 }
@@ -450,16 +448,21 @@ export function lcReceiptReconciliationProblem(
   }
   if (invoice.orderId && lc.orderIds.includes(invoice.orderId)) return null;
   if (receiptCents === undefined) return null;
+  if (!Number.isSafeInteger(receiptCents) || receiptCents < 0) {
+    fail('核销金额须为非负整数分', 'VALIDATION');
+  }
   const receipt = index ? index.receiptById.get(receiptId) : root.receipts.find(r => r.id === receiptId);
   if (!receipt) return null;
   const lcOrders = new Set(lc.orderIds);
+  const receiptCentsBig = BigInt(receiptCents);
   const { maxNonLc, totalNonLc } = lcPresentationNonLcBudget(root, lc, presentation, index);
-  let delta = receiptCents;
+  let delta = receiptCentsBig;
   if (invoice.orderId) {
     const { nonLcOrders } = lcReceiptNonLcUsage(root, receipt, lc.customerId, lcOrders, index);
     const bucket = nonLcOrders.get(invoice.orderId);
-    const before = bucket ? Math.max(bucket.assigned, bucket.allocated) : 0;
-    const after = bucket ? Math.max(bucket.assigned, bucket.allocated + receiptCents) : receiptCents;
+    const before = bucket ? (bucket.assigned > bucket.allocated ? bucket.assigned : bucket.allocated) : BigInt(0);
+    const afterAlloc = (bucket ? bucket.allocated : BigInt(0)) + receiptCentsBig;
+    const after = bucket ? (bucket.assigned > afterAlloc ? bucket.assigned : afterAlloc) : receiptCentsBig;
     delta = after - before;
   }
   if (totalNonLc + delta > maxNonLc) {
@@ -587,12 +590,11 @@ export function orderFundingReconciliationLimit(root:Root,receiptId:string,invoi
   if(!(invoice.orderId&&lc.orderIds.includes(invoice.orderId))){
    const {maxNonLc,totalNonLc}=lcPresentationNonLcBudget(root,lc,presentation,index);
    if(totalNonLc>maxNonLc)return 0;
-   let lcAllowed=maxNonLc-totalNonLc;
+   let lcAllowedBig=maxNonLc-totalNonLc;
    if(invoice.orderId){
     const bucket=lcReceiptNonLcUsage(root,receipt,lc.customerId,new Set(lc.orderIds),index).nonLcOrders.get(invoice.orderId);
-    if(bucket)lcAllowed+=Math.max(0,bucket.assigned-bucket.allocated);
+    if(bucket&&bucket.assigned>bucket.allocated)lcAllowedBig+=bucket.assigned-bucket.allocated;
    }
-   const lcAllowedBig=BigInt(lcAllowed);
    if(lcAllowedBig<allowed)allowed=lcAllowedBig;
   }
  }
@@ -738,7 +740,7 @@ export function assertOrderShipmentPaymentCovered(root:Root,orderId:string){
   const p=command.payload,receipt=root.receipts.find(r=>r.id===p.receiptId);if(!receipt)fail('到账来源不存在','NOT_FOUND');
   targetReceipt=receipt;
   // 已勾稽到退税申报的国库到账：金额即退税到账额。不持计税依据时返回不带金额的通用错误，不能借超额提示取数。
-  if(!context.can?.('sensitive:tax_base')&&rebateReceiptUsedMinor(root,receipt!.id)>0)fail('该到账不能用于客户资金归属','PRECONDITION');
+  if(!context.can?.('sensitive:tax_base')&&rebateReceiptUsedMinorBig(root,receipt!.id)>BigInt(0))fail('该到账不能用于客户资金归属','PRECONDITION');
   if(!root.customers.some(c=>c.id===p.customerId))fail('归属客户不存在','NOT_FOUND');cents(p.amount);const note=text(p.note,'资金归属依据');
   const orderId=p.orderId||null,order=orderId?root.orders.find(o=>o.id===orderId):null;if(orderId&&(!order||order.customerId!==p.customerId||order.currency!==receipt!.currency))fail('请选择同客户同币种订单');
   targetOrder=order||null;
