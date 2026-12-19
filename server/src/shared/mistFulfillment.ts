@@ -442,7 +442,7 @@ export type FulfillmentShipment = {
     /** 贸易类型：缺省为外贸出口；纯内销订单生成的发运自动标记为 domestic。 */
     tradeScope?: 'export' | 'domestic';
     consignee: string;
-    mode: 'sea' | 'air';
+    mode: 'sea' | 'air' | 'land' | 'domestic';
     portOfLoading: string;
     portOfDischarge: string;
     incoterm: string;
@@ -558,7 +558,7 @@ export type FulfillmentShippingTerms = {
     consigneePerShipment?: boolean;
     partialAllowed: boolean;
     partialScope?: 'line' | 'order';
-    mode: 'sea' | 'air';
+    mode: 'sea' | 'air' | 'land' | 'domestic';
     confirmedAt: string;
     evidence: string;
 };
@@ -3227,15 +3227,17 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
         }
         case 'fulfillment.shipments.sourceTerms': {
             const order = get(root.orders, p.orderId, '订单');
+            const domesticOrder = isDomesticOrder(order);
             if (f.shipments.some(s => s.lines.some(l => l.orderId === order.id) && s.state !== 'cancelled'))
                 fail('已有有效出运，合同收货条款不能覆盖');
-            if (typeof p.partialAllowed !== 'boolean' || !['sea', 'air'].includes(p.mode))
-                fail('请明确分批与运输条款');
+            const rawMode = domesticOrder && (p.mode === undefined || p.mode === '') ? 'domestic' : p.mode;
+            if (typeof p.partialAllowed !== 'boolean' || !(domesticOrder ? ['sea', 'air', 'land', 'domestic'] : ['sea', 'air']).includes(rawMode))
+                fail(domesticOrder ? '请明确分批与交付方式' : '请明确分批与运输条款');
             if (p.partialScope !== undefined && (p.partialAllowed || !['line', 'order'].includes(p.partialScope)))
                 fail('分批限制范围无效');
             if (p.consigneePerShipment !== undefined && typeof p.consigneePerShipment !== 'boolean')
                 fail('每票独立收货方选项无效');
-            const row: FulfillmentShippingTerms = { orderId: order.id, consignee: text(p.consignee, '合同收货方'), ...(p.consigneePerShipment ? { consigneePerShipment: true } : {}), partialAllowed: p.partialAllowed, ...(!p.partialAllowed && p.partialScope ? { partialScope: p.partialScope } : {}), mode: p.mode, confirmedAt: day(p.confirmedAt, '条款确认日'), evidence: text(p.evidence, '合同/信用证确认依据') };
+            const row: FulfillmentShippingTerms = { orderId: order.id, consignee: text(p.consignee, '合同收货方'), ...(p.consigneePerShipment ? { consigneePerShipment: true } : {}), partialAllowed: p.partialAllowed, ...(!p.partialAllowed && p.partialScope ? { partialScope: p.partialScope } : {}), mode: rawMode, confirmedAt: day(p.confirmedAt, '条款确认日'), evidence: text(p.evidence, domesticOrder ? '合同 / 订单依据' : '合同/信用证确认依据') };
             if (row.confirmedAt > platformBusinessDate(ctx.now))
                 fail('条款确认日期不能在未来');
             const old = f.shippingTerms.find(t => t.orderId === order.id);
@@ -3267,11 +3269,13 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 if (p.lines.some((l: any) => l?.sources !== undefined)) fail('明确发货来源的出运须完成本票交接核对');
             }
             const first = get(root.orders, p.lines[0].orderId, '订单'), firstTerms = f.shippingTerms.find(t => t.orderId === first.id);
+            const domestic = isDomesticOrder(first);
             if (!firstTerms)
                 fail('请先在来源订单登记合同收货方与分批条款');
             const shipmentConsignee = text(p.consignee, '收货方');
-            if (p.mode !== firstTerms!.mode || (!firstTerms!.consigneePerShipment && shipmentConsignee !== firstTerms!.consignee))
-                fail('收货方或运输方式与来源合同不符');
+            const resolvedMode = domestic && (p.mode === undefined || p.mode === '') ? firstTerms!.mode : p.mode;
+            if (resolvedMode !== firstTerms!.mode || (!firstTerms!.consigneePerShipment && shipmentConsignee !== firstTerms!.consignee))
+                fail(domestic ? '收货方或交付方式与来源合同不符' : '收货方或运输方式与来源合同不符');
             const lines: ShipmentLine[] = p.lines.map((l: any) => {
                 source(root, { kind: 'orderLine', orderId: l.orderId, lineId: l.lineId, productionId: l.productionId });
                 const order = assertMistOrderApproved(root, l.orderId), line = get(root.orderLines, l.lineId, '条目'), branches = root.productions.filter(job => job.lineId === line.id && !job.closed);
@@ -3341,8 +3345,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                     if (reserved > 0 || total !== finalTotal) fail(terms.partialScope === 'order' ? '来源合同禁止整单分批，须一票覆盖全部条目最终已确认数量' : '来源合同禁止分批，须一票覆盖整条最终已确认数量');
                 }
             }
-            if (!['sea', 'air'].includes(p.mode))
-                fail('运输方式仅支持海运或空运');
+            if (!(domestic ? ['sea', 'air', 'land', 'domestic'] : ['sea', 'air']).includes(resolvedMode))
+                fail(domestic ? '国内交付方式无效' : '运输方式仅支持海运或空运');
             const id = old?.id || ctx.id();
             if(p.packingDetailVersion!==undefined&&p.packingDetailVersion!==2)fail('装箱明细版本无效');
             if(p.packingColorVersion!==undefined&&p.packingColorVersion!==1)fail('面料颜色明细版本无效');
@@ -3355,9 +3359,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 : existingLinkedPlanId
                     ? validateShipmentPlanLink(root, existingLinkedPlanId, first.customerId, first.type, old?.id, lines)
                     : undefined;
-            const domestic = isDomesticOrder(first);
             const handoff: ShipmentHandoff | undefined = explicitHandoff ? { at: ctx.now, actor: ctx.actorName, ...(ctx.actorId ? { actorId: ctx.actorId } : {}), scope: true, terms: true, payment: true } : undefined;
-            const row: FulfillmentShipment = { ...(old?.packingDetailVersion===2||p.packingDetailVersion===2?{packingDetailVersion:2 as const}:{}), ...(old?.packingColorVersion===1||p.packingColorVersion===1?{packingColorVersion:1 as const}:{}), ...(handoff ? { handoff } : {}), ...(domestic ? { tradeScope: 'domestic' as const } : {}), ...(linkedPlan ? { shippingPlanId: linkedPlan.id } : old?.shippingPlanId ? { shippingPlanId: old.shippingPlanId } : {}), id, code: old?.code || code('SHP', f.shipments, ctx), customerId: first.customerId, customer: first.customer, domain: first.type, consignee: shipmentConsignee, mode: p.mode, portOfLoading: text(p.portOfLoading, '起运港', !domestic), portOfDischarge: text(p.portOfDischarge, '目的港', !domestic), incoterm: text(p.incoterm, '贸易术语', !domestic), plannedDate: day(p.plannedDate, '计划出运日', false), booking: text(p.booking, '订舱号', false), lines, note: text(p.note, '备注', false), fileIds: files(root, p.fileIds), state: 'preparing', requestedBy: old?.requestedBy || ctx.actorName, requesterId: old?.requesterId || ctx.actorId || '', createdAt: old?.createdAt || ctx.now };
+            const row: FulfillmentShipment = { ...(old?.packingDetailVersion===2||p.packingDetailVersion===2?{packingDetailVersion:2 as const}:{}), ...(old?.packingColorVersion===1||p.packingColorVersion===1?{packingColorVersion:1 as const}:{}), ...(handoff ? { handoff } : {}), ...(domestic ? { tradeScope: 'domestic' as const } : {}), ...(linkedPlan ? { shippingPlanId: linkedPlan.id } : old?.shippingPlanId ? { shippingPlanId: old.shippingPlanId } : {}), id, code: old?.code || code('SHP', f.shipments, ctx), customerId: first.customerId, customer: first.customer, domain: first.type, consignee: shipmentConsignee, mode: resolvedMode, portOfLoading: text(p.portOfLoading, '起运港', !domestic), portOfDischarge: text(p.portOfDischarge, '目的港', !domestic), incoterm: text(p.incoterm, '贸易术语', !domestic), plannedDate: day(p.plannedDate, '计划出运日', false), booking: text(p.booking, '订舱号', false), lines, note: text(p.note, '备注', false), fileIds: files(root, p.fileIds), state: 'preparing', requestedBy: old?.requestedBy || ctx.actorName, requesterId: old?.requesterId || ctx.actorId || '', createdAt: old?.createdAt || ctx.now };
             if (old) {
                 if (old.factoryHandover || old.warehouseIssues?.some(issue => !issue.reversed)) fail('已有工厂交运或仓库出库记录，请先撤回后再修改出运');
                 if (f.stockMovements.some(m => m.shipmentLink?.shipmentId === id && stockIssueRemaining(root, m.id) > 0)) fail('已有库存出库关联，请先解除关联再修改出运');
@@ -3520,13 +3523,14 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
         }
         case 'fulfillment.shipments.arrive': {
             const s = get(f.shipments, p.id, '出运');
-            if (s.state !== 'departed') fail('出运尚未离港');
-            if (s.arrival) fail('已登记到港');
-            const at = instant(p.at, ctx, '实际到港时间');
-            if (s.departedAt && at < s.departedAt) fail('到港不得早于离港');
-            if (s.delivered && at > s.delivered.at) fail('到港不得晚于客户签收');
-            s.arrival = { at, evidence: text(p.evidence, '到港依据'), actor: ctx.actorName };
-            audit(root,ctx,'shipment',s.id,'已登记到港',{ view: 'shipments', id: s.id },notificationOwners(root,'shipment',s.id));
+            const dom = isDomesticShipment(root, s);
+            if (s.state !== 'departed') fail(dom ? '发运尚未登记发货' : '出运尚未离港');
+            if (s.arrival) fail(dom ? '已登记到达目的地' : '已登记到港');
+            const at = instant(p.at, ctx, dom ? '实际到达时间' : '实际到港时间');
+            if (s.departedAt && at < s.departedAt) fail(dom ? '到达不得早于发货' : '到港不得早于离港');
+            if (s.delivered && at > s.delivered.at) fail(dom ? '到达不得晚于客户签收' : '到港不得晚于客户签收');
+            s.arrival = { at, evidence: text(p.evidence, dom ? '到达依据' : '到港依据'), actor: ctx.actorName };
+            audit(root,ctx,'shipment',s.id,dom ? '已登记到达目的地' : '已登记到港',{ view: 'shipments', id: s.id },notificationOwners(root,'shipment',s.id));
             return { id: s.id };
         }
         case 'fulfillment.shipments.arrive.reverse': {
@@ -3541,10 +3545,11 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
         }
         case 'fulfillment.shipments.deliver': {
             const s = get(f.shipments, p.id, '出运');
-            if (s.state !== 'departed') fail('出运尚未离港');
+            const dom = isDomesticShipment(root, s);
+            if (s.state !== 'departed') fail(dom ? '发运尚未登记发货' : '出运尚未离港');
             if (s.delivered) fail('已登记客户签收');
             const at = instant(p.at, ctx, '签收时间');
-            if ((s.arrival?.at || s.departedAt || '') > at) fail('签收不得早于到港 / 离港');
+            if ((s.arrival?.at || s.departedAt || '') > at) fail(dom ? '签收不得早于到达 / 发货' : '签收不得早于到港 / 离港');
             s.delivered = { at, receiver: text(p.receiver, '签收人'), evidence: text(p.evidence, '签收依据（POD）'), fileIds: files(root, p.fileIds), actor: ctx.actorName };
             audit(root,ctx,'shipment',s.id,`客户已签收：${s.delivered.receiver}`,{ view: 'shipments', id: s.id },notificationOwners(root,'shipment',s.id));
             return { id: s.id };
@@ -3585,6 +3590,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
         }
         case 'fulfillment.shipments.sent': {
             const s = get(f.shipments, p.id, '出运');
+            if (isDomesticShipment(root, s)) fail('纯内销发运无需登记对客发送 CI/PL', 'PRECONDITION');
             if (s.state !== 'ready')
                 fail('请先完成后勤单据准备');
             const documents = requiredShipmentDocuments(root, s);
@@ -3603,7 +3609,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
         }
         case 'fulfillment.shipments.depart': {
             const s = get(f.shipments, p.id, '出运');
-            if(shipmentHasDeparted(s))fail('本批已登记实际出运','PRECONDITION');
+            const dom = isDomesticShipment(root, s);
+            if(shipmentHasDeparted(s))fail(dom ? '本批已登记实际发货' : '本批已登记实际出运','PRECONDITION');
             const departReq = domesticShipmentDepartureRequirements(root, s);
             if (s.state !== 'ready' || (departReq.requiresExportCiPl && !s.documentsSentAt))
                 fail(departReq.requiresExportCiPl ? '需完成单据准备并由业务登记对客发送' : '请先完成内销发货准备');
@@ -3623,20 +3630,20 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             assertCurrentShipmentTolerance(root, s);
             if (departReq.requiresExportCiPl) requiredShipmentDocuments(root, s);
             const sampleCustodyBlocker=shipmentSampleCustodyBlocker(root as MistState,s);if(sampleCustodyBlocker)fail(sampleCustodyBlocker,'PRECONDITION');
-            const at = instant(p.at, ctx, '实际离港/起飞时间');
+            const at = instant(p.at, ctx, dom ? '实际发货时间' : '实际离港/起飞时间');
             if (departReq.requiresExportCiPl && at < s.documentsSentAt!)
                 fail('实际出运不得早于单据发送');
             const hold = heldShipmentRelease(root as any, s.customerId);
             if (hold.held && !hold.risk)
                 fail(hold.held + '。冻结期间出运须由部门主管批准「带风险放行」（风险管理 → 申请审批），每次批准放行一票', 'PRECONDITION');
-            s.departureEvidence = text(p.evidence, '实际离港/起飞依据');
+            s.departureEvidence = text(p.evidence, dom ? '实际发货依据' : '实际离港/起飞依据');
             s.fileIds = [...new Set([...s.fileIds, ...files(root, p.fileIds)])];
             s.departedAt = at;
             s.state = 'departed';
             // Finished goods held in our warehouse for these lines leave stock with the shipment.
             autoIssueForDeparture(root, s, ctx);
             consumeShipmentSamples(root as MistState,s,ctx);
-            audit(root,ctx,'shipment',s.id,'已登记实际出运',{ view: 'orders/detail', id: s.lines[0].orderId, orderLineId: s.lines[0].lineId },notificationOwners(root,'shipment',s.id));
+            audit(root,ctx,'shipment',s.id,dom ? '已登记实际发货' : '已登记实际出运',{ view: 'orders/detail', id: s.lines[0].orderId, orderLineId: s.lines[0].lineId },notificationOwners(root,'shipment',s.id));
             if (hold.risk?.release) { Object.assign(hold.risk.release, { shipmentId: s.id, shipmentCode: s.code, usedAt: ctx.now }); audit(root,ctx,'risk',hold.risk.id,`带风险放行已用于 ${s.code}（往来冻结中，下一票须重新申请）`,{ view: 'risks', id: hold.risk.id },notificationOwners(root,'risk',hold.risk.id)); }
             return { id: s.id };
         }
@@ -3762,6 +3769,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
         }
         case 'fulfillment.documents.save': {
             const s = get(f.shipments, p.shipmentId, '出运');
+            if (isDomesticShipment(root, s)) fail('纯内销发运无需登记出口单据，请走国内含税开票', 'PRECONDITION');
             if (!(DOCUMENT_TYPES as readonly string[]).includes(p.type))
                 fail('单据类型无效');
             if (isOwnDocumentType(p.type) && !POST_DEPARTURE_TYPES.includes(p.type)) requireEditableShipment(s);
@@ -3807,6 +3815,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if(d.type==='CI'&&get(root.orders,d.orderId,'订单').governance?.contract.kind==='internal')fail('内部订单不生成销售发票');
             if(d.type==='DFT'){const dftOrder=get(root.orders,d.orderId,'订单');if(dftOrder.governance?.contract.kind==='internal'||dftOrder.replacementSource)fail('内部或免费补发订单不生成汇票');}
             const s = get(f.shipments, d.shipmentId, '出运');
+            if (isDomesticShipment(root, s)) fail('纯内销发运不签发出口单据，请走国内含税开票', 'PRECONDITION');
             if (POST_DEPARTURE_TYPES.includes(d.type) || !isOwnDocumentType(d.type)) { if (s.state === 'cancelled') fail('出运已取消'); } else requireEditableShipment(s);
             if (!d.fileIds.length)
                 fail('请生成或上传核对后的正式单据文件');

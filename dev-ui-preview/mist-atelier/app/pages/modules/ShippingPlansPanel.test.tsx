@@ -550,4 +550,34 @@ describe('ShippingPlansPanel pre-indexing and ShippingPlanEditorDialog useUnsave
     expect(host.textContent).toContain('条目已全部排完');
     expect(host.textContent).toContain('SP-FULL-01');
   });
+
+  it('W80-Fix-A B7: replaces FOB/目的港/目标船期 labels for domestic shipping plans in the list table', () => {
+    const s = store.state!;
+    (s.orders[0] as any).tradeScope = 'domestic';
+    (s.fulfillment as any).shippingPlans = [{
+      id: 'sp-dom-1',
+      code: 'SP-DOM-01',
+      domain: 'garment',
+      customerId: 'c1',
+      customer: 'Cedar',
+      lines: [{ orderId: 'o1', lineId: 'l1', productionId: 'p1', quantity: 20 }],
+      targetDate: '2026-12-28',
+      consignee: '上海青浦仓',
+      portOfDischarge: '',
+      state: 'planned',
+      ownerId: 'sales-1',
+      ownerName: '业务',
+      createdAt: '2026-12-10T10:00:00Z',
+      updatedAt: '2026-12-10T10:00:00Z',
+    }];
+    store.state = { ...s };
+    renderPanel();
+    const planTable = getByRole(host, 'table', { name: '出运计划列表' });
+    expect(planTable.textContent).toContain('目标发货日');
+    expect(planTable.textContent).toContain('目的地');
+    expect(planTable.textContent).toContain('国内物流');
+    expect(planTable.textContent).not.toContain('FOB 待定');
+    expect(planTable.textContent).not.toContain('目标船期');
+    expect(planTable.textContent).not.toContain('目的港');
+  });
 });

@@ -208,6 +208,7 @@ type PlanDerived = {
   factories: string[];
   factorySet: Set<string>;
   orderIds: string[];
+  domestic: boolean;
   qtyText: string;
   poCodes: string[];
   searchText: string;
@@ -346,10 +347,12 @@ export function ShippingPlansPanel({
         })
         .filter(Boolean);
       const searchText = `${plan.code} ${plan.customer} ${plan.consignee || ''} ${plan.portOfDischarge || ''} ${factories.join(' ')} ${orderTextParts.join(' ')}`.toLowerCase();
+      const domestic = plan.lines.some(l => isDomesticOrder(planIndex.ordersById.get(l.orderId)));
       planDerivedById.set(plan.id, {
         factories,
         factorySet,
         orderIds,
+        domestic,
         qtyText,
         poCodes,
         searchText,
@@ -552,6 +555,8 @@ export function ShippingPlansPanel({
   };
 
   const firstPlannedId = filteredPlans.find(p => p.state === 'planned')?.id;
+  const allFilteredDomestic = filteredPlans.length > 0 && filteredPlans.every(p => !!planMeta.planDerivedById.get(p.id)?.domestic);
+  const hasDomesticPlan = filteredPlans.some(p => !!planMeta.planDerivedById.get(p.id)?.domestic);
   const planColumns: Column<FulfillmentShippingPlan>[] = [
     {
       key: 'code',
@@ -572,21 +577,26 @@ export function ShippingPlansPanel({
     },
     {
       key: 'targetDate',
-      header: '目标船期',
+      header: allFilteredDomestic ? '目标发货日' : hasDomesticPlan ? '目标发货 / 船期' : '目标船期',
       width: '112px',
       render: plan => <Mono>{plan.targetDate}</Mono>,
     },
     {
       key: 'port',
-      header: '目的港',
+      header: allFilteredDomestic ? '目的地' : hasDomesticPlan ? '目的地 / 目的港' : '目的港',
       width: 'minmax(120px,1fr)',
       hideOnMobile: true,
-      render: plan => (
-        <div className="mist-col" style={{ gap: 2 }}>
-          <span>{plan.portOfDischarge || uiText('FOB 待定')}</span>
-          {plan.mode && <small className="mist-muted">{uiText(plan.mode === 'air' ? '空运' : '海运')}</small>}
-        </div>
-      ),
+      render: plan => {
+        const isDom = !!planMeta.planDerivedById.get(plan.id)?.domestic;
+        return (
+          <div className="mist-col" style={{ gap: 2 }}>
+            <span>{plan.portOfDischarge || uiText(isDom ? '待定' : 'FOB 待定')}</span>
+            {isDom
+              ? <small className="mist-muted">{uiText('国内物流')}</small>
+              : plan.mode && <small className="mist-muted">{uiText(plan.mode === 'air' ? '空运' : '海运')}</small>}
+          </div>
+        );
+      },
     },
     {
       key: 'factories',

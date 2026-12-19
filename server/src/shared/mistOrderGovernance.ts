@@ -138,6 +138,7 @@ function snapshot(root:MistState,order:GovernedOrder,proposal?:OrderGovernancePr
 /** The customer id is contractual identity; its display name remains frozen only for historical presentation. */
 function sameCommercialSnapshot(a:OrderGovernanceSnapshot,b:OrderGovernanceSnapshot){return stableJson({...a,customer:undefined})===stableJson({...b,customer:undefined});}
 function assertOrderPurposeChangeAllowed(root:MistState,order:GovernedOrder,contract:OrderGovernanceInput){
+ if(order.tradeScope==='domestic'&&contract.kind==='internal')fail('纯内销订单不能更改为内部用途');
  const previous=order.governance?.approvedSnapshot?.contract.kind||order.governance?.contract.kind;
  if(!previous||previous===contract.kind)return;
  if(root.invoices.some(invoice=>invoice.orderId===order.id&&isActiveMistInvoice(invoice))||(root.orderFunding?.assignments||[]).some(row=>row.orderId===order.id&&row.state==='active'))fail('已有销售发票或资金归属，不能更改订单用途');

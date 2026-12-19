@@ -105,6 +105,9 @@ export function createMistOrderRecords(state: MistState, p: MistOrderInput, cont
   const code = nextYearCode('SO-' + (p.type === 'fabric' ? 'F' : 'G'), state.orders.map(o => o.code), context.now, 3);
   const currency = text(p.currency, '币种', true, 3).toUpperCase();
   if (!/^[A-Z]{3}$/.test(currency)) throw new MistCommandError('VALIDATION', '币种格式无效');
+  if (p.tradeScope === 'domestic' && currency !== 'CNY') {
+    throw new MistCommandError('VALIDATION', '纯内销订单币种须为人民币（CNY）');
+  }
   const orderDate = normalizeOptionalOrderDate(p.orderDate, '下单日期');
   const order: MistOrder = {
     id,

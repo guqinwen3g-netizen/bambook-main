@@ -24,6 +24,7 @@ import { readLetterOfCredits } from './mistLetterOfCredit';
 import { replacementDeclaredUnitPrice } from './mistClaimReplacement';
 import { amountInWords, generatedDocContent, generatedDocFingerprint, GENERATED_DOCUMENT_TEMPLATE_VERSION, issuerOf, money2, qtyText, type Bilingual, type GeneratedDocArtifact, type GeneratedDocRecord, type GeneratedDocSnapshot } from './mistGeneratedDocument';
 import { DOCUMENT_TYPE_LABEL, isOwnDocumentType, PER_ORDER_TYPES, POST_DEPARTURE_TYPES, BL_KIND_LABEL, type BillOfLadingDetails, type BillOfLadingKind, type OwnDocumentType } from './mistDocumentTypes';
+import { isDomesticOrder, isDomesticShipment } from './mistDomesticTrade';
 import type { MarketLookbook } from './mistMarket';
 
 export type DocumentGenerationCommand =
@@ -50,7 +51,7 @@ const exact = (payload: unknown, keys: string[]) => { if (!payload || typeof pay
 const EN_TITLE: Record<OwnDocumentType, string> = { CI: 'COMMERCIAL INVOICE', PL: 'PACKING LIST', SO: 'BOOKING REQUEST', SI: 'SHIPPING INSTRUCTIONS', DN: 'SHIPMENT NOTICE', SA: 'SHIPPING ADVICE', BC: "BENEFICIARY'S CERTIFICATE", DFT: 'BILL OF EXCHANGE', CD: 'EXPORT DECLARATION DRAFT', CDA: 'CUSTOMS POWER OF ATTORNEY' };
 const ZH_TITLE: Record<OwnDocumentType, string> = { CI: '商业发票', PL: '装箱单', SO: '订舱委托书', SI: '提单补料', DN: '出货通知', SA: '装船通知', BC: '受益人证明', DFT: '汇票', CD: '报关单草稿', CDA: '报关委托书' };
 const PREFIX: Record<OwnDocumentType, string> = { CI: 'CI', PL: 'PL', SO: 'SO', SI: 'SI', DN: 'DN', SA: 'SA', BC: 'BC', DFT: 'DFT', CD: 'CD', CDA: 'CDA' };
-const MODE = { sea: { zh: '海运', en: 'By sea' }, air: { zh: '空运', en: 'By air' } } as const;
+const MODE: Record<FulfillmentShipment['mode'], { readonly zh: string; readonly en: string }> = { sea: { zh: '海运', en: 'By sea' }, air: { zh: '空运', en: 'By air' }, land: { zh: '汽运 / 陆运', en: 'By land' }, domestic: { zh: '国内物流', en: 'Domestic delivery' } };
 
 const lineOf = (root: MistState, id: string) => root.orderLines.find(l => l.id === id) as (MistOrderLine & { breakdown?: OrderLineBreakdown }) | undefined;
 const shipmentOrders = (root: MistState, s: FulfillmentShipment) => [...new Set(s.lines.map(l => l.orderId))].map(id => root.orders.find(o => o.id === id)).filter(Boolean) as MistOrder[];
@@ -319,6 +320,7 @@ export function documentGenerationBlocker(root: MistState, s: FulfillmentShipmen
   if (!isOwnDocumentType(type)) return '该类单据由外部机构签发，只能归档原件';
   if (!root.settings.companyProfile?.legalName) return '请先补全公司抬头';
   if (s.state === 'cancelled') return '出运已取消';
+  if (isDomesticShipment(root, s)) return '纯内销发运不生成出口单据，请走国内含税开票';
   if (s.state === 'departed' && !POST_DEPARTURE_TYPES.includes(type)) return '出运已离港';
   if (type === 'SA' && s.state !== 'departed') return '离港后才能出装船通知';
   if (PER_ORDER_TYPES.includes(type) && (!orderId || !s.lines.some(l => l.orderId === orderId))) return '请选择本票的准确订单';
@@ -414,6 +416,7 @@ export function prepareOrderDocumentSnapshot(root: MistState, payload: unknown, 
   const g = order.governance, snap = g?.approvedSnapshot;
   if (g?.status !== 'approved' || !snap) fail('订单审批通过后才能生成' + ORDER_DOCUMENT_LABEL[p.kind].zh);
   if (snap!.contract.kind === 'internal' || order.replacementSource) fail('内部或补发订单不出具对客单据');
+  if (isDomesticOrder(order)) fail('纯内销订单不生成外贸 PI/SC，请以国内销售合同为准');
   const issuer = issuerOf(root.settings.companyProfile) || fail('请先补全公司抬头');
   if (!ctx.actorId) fail('缺少真实生成人');
   const customer = root.customers.find(c => c.id === snap!.customerId), contract = snap!.contract;

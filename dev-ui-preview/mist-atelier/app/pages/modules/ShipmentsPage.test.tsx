@@ -1533,3 +1533,66 @@ it('W78-Fix-R2 SF1: derives fabric domain when opening section plans with a fabr
     localStorage.clear();
   }
 });
+
+it('W80-Fix-A B8 & B9: distinguishes domestic invoice statuses (已作废/已驳回/已确认应收/待财务确认), shows 计划发货日已过, and exposes shipment handoff guide selectors', async () => {
+  const s = store.state!;
+  (s.orders[0] as any).tradeScope = 'domestic';
+  s.orders[0].currency = 'CNY';
+  s.orders[0].governance = { status: 'approved', contract: { kind: 'external', poNumber: 'DOM-B8', tradeScope: 'domestic' } } as any;
+  s.fulfillment.shipments.push(shipment('shp-dom-b8', {
+    code: 'SHP-DOM-B8',
+    tradeScope: 'domestic',
+    mode: 'domestic',
+    portOfLoading: '',
+    portOfDischarge: '',
+    incoterm: '',
+    plannedDate: '2026-10-01', // overdue relative to test clock 2026-10-13
+    state: 'preparing',
+    handoff: { at: '2026-10-10T08:00:00Z', actor: '业务', scope: true, terms: true, payment: true },
+  }));
+  s.invoices.push(
+    { id: 'dvi-pending', code: 'DVI-001', orderId: 'o', order: 'SO-1', customer: 'Cedar', currency: 'CNY', amount: 100, open: 0, due: '2026-11-01', invoiceKind: 'domestic_vat', vatRate: 13, financeStatus: 'pending', domesticShipmentId: 'shp-dom-b8' } as any,
+    { id: 'dvi-confirmed', code: 'DVI-002', orderId: 'o', order: 'SO-1', customer: 'Cedar', currency: 'CNY', amount: 100, open: 100, due: '2026-11-01', invoiceKind: 'domestic_vat', vatRate: 13, financeStatus: 'confirmed', domesticShipmentId: 'shp-dom-b8' } as any,
+    { id: 'dvi-rejected', code: 'DVI-003', orderId: 'o', order: 'SO-1', customer: 'Cedar', currency: 'CNY', amount: 100, open: 0, due: '2026-11-01', invoiceKind: 'domestic_vat', vatRate: 13, financeStatus: 'rejected', domesticShipmentId: 'shp-dom-b8' } as any,
+    { id: 'dvi-voided', code: 'DVI-004', orderId: 'o', order: 'SO-1', customer: 'Cedar', currency: 'CNY', amount: 100, open: 0, due: '2026-11-01', invoiceKind: 'domestic_vat', vatRate: 13, financeStatus: 'confirmed', voidedAt: '2026-10-12T00:00:00Z', domesticShipmentId: 'shp-dom-b8' } as any,
+  );
+  store.state = { ...s };
+
+  render('shp-dom-b8');
+  const detail = host.querySelector('[data-shipment-detail="shp-dom-b8"]') as HTMLElement;
+  expect(detail.textContent).toContain('计划发货日已过');
+  expect(detail.textContent).not.toContain('计划出运日已过');
+
+  const invTable = getByRole(detail, 'table', { name: 'SHP-DOM-B8 国内发票' });
+  expect(invTable.textContent).toContain('待财务确认');
+  expect(invTable.textContent).toContain('已确认应收');
+  expect(invTable.textContent).toContain('已驳回');
+  expect(invTable.textContent).toContain('已作废');
+
+  // Verify data-ai-guide selectors on key handoff buttons
+  expect(detail.querySelector('[data-ai-guide="shipment-detail.accept"]')).toBeTruthy();
+  expect(detail.querySelector('[data-ai-guide="shipment-detail.pack"]')).toBeTruthy();
+  expect(detail.querySelector('[data-ai-guide="shipment-detail.logistics"]')).toBeTruthy();
+  expect(detail.querySelector('[data-ai-guide="shipment-detail.ready"]')).toBeTruthy();
+  expect(detail.querySelector('[data-ai-guide="shipment-detail.domestic-invoice"]')).toBeTruthy();
+  // List header button
+  render();
+  expect(host.querySelector('[data-ai-guide="shipments.check-terms"]')).toBeTruthy();
+});
+
+it('W80-Fix-A B6: uses domestic delivery mode options and labels in 核对合同收货条款 for domestic orders', async () => {
+  const s = store.state!;
+  (s.orders[0] as any).tradeScope = 'domestic';
+  s.orders[0].governance = { status: 'approved', contract: { kind: 'external', poNumber: 'DOM-PO-B6' } } as any;
+  store.state = { ...s };
+
+  render();
+  await click(getByRole(host, 'button', { name: '核对合同收货条款' }));
+  const orderSelect = getByRole(host, 'combobox', { name: '来源订单' }) as HTMLSelectElement;
+  act(() => { orderSelect.value = 'o'; orderSelect.dispatchEvent(new Event('change', { bubbles: true })); });
+  const modeSelect = getByRole(host, 'combobox', { name: '约定运输方式' }) as HTMLSelectElement;
+  const optionValues = [...modeSelect.options].map(o => o.value);
+  expect(optionValues).toContain('domestic');
+  expect(optionValues).toContain('land');
+  expect(modeSelect.value).toBe('domestic');
+});

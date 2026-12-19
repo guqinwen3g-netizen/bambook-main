@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { applyMistCommand, createMistState, mistCommandPermission, type MistCommand, type MistContext, type MistState } from './mistWorkspace';
+import { documentGenerationBlocker, prepareOrderDocumentSnapshot } from './mistDocumentGeneration';
 import {
   domesticInvoiceBadgeText,
   domesticInvoiceEligibleOrders,
@@ -624,5 +625,110 @@ describe('纯内销 / 国内贸易轻路径', () => {
       type: 'finance.domesticInvoice.issue',
       payload: { orderId: 'ord-dom', amount: 20000, vatRate: 13, due: '2026-11-30', vatInvoiceNo: '310026-dup-a' },
     })).not.toThrow();
+  });
+
+  it('W80-Fix-A B1/B3/B4/B5/B6/B7/B9: enforces domestic guards across documents, orders, shipping terms, shipments.sent, shipping plans, and dispatch wording', () => {
+    const f = setupDomestic();
+    f.state.settings.companyProfile = { legalName: '竹语服饰', englishName: 'Bamboo Apparel', address: '上海', englishAddress: 'Shanghai', phone: '', email: '', taxId: 'TAX-1', customsCode: 'CUS-1', bankName: 'Bank', bankAccount: '123', swift: 'SWIFT', defaultCurrency: 'CNY' };
+    f.state.files.push({ id: 'po-dom-b', name: 'po.pdf', mime: 'application/pdf', size: 100, uploadedAt: f.ctx.now, uploadedBy: '林舒', url: '/files/po-dom-b' });
+    f.ctx.authority = { orderReviewerIds: { garment: ['mgr-1'], fabric: ['mgr-1'] } };
+
+    // B5: domestic order creation requires CNY
+    expect(() => f.run({
+      type: 'order.create',
+      payload: {
+        type: 'garment', tradeScope: 'domestic', customerId: 'cust-cn', season: '26AW', currency: 'USD', due: '2026-11-30', ownerId: 'demo-finance',
+        governance: { kind: 'external', poNumber: 'PO-USD-DOM', confirmationFileIds: ['po-dom-b'], internalPurpose: '', receiver: '', paymentMethod: 'OA', depositPercent: null, paymentNote: '月结', incoterm: '', deliveryPlace: '上海仓' },
+        lines: [{ fulfillmentMode: 'full_package', cmtIncludedItems: [], name: '内销大衣', style: 'CN-USD-1', img: 'coat', qty: 10, unit: '件', price: 100 }],
+      },
+    })).toThrow(/纯内销订单币种须为人民币（CNY）/);
+
+    // Valid domestic order creation
+    const domOrderId = String(f.run({
+      type: 'order.create',
+      payload: {
+        type: 'fabric', tradeScope: 'domestic', customerId: 'cust-cn', season: '26AW', currency: 'CNY', due: '2026-11-30', ownerId: 'demo-finance',
+        governance: { kind: 'external', poNumber: 'PO-CN-B80', confirmationFileIds: ['po-dom-b'], internalPurpose: '', receiver: '', paymentMethod: 'OA', depositPercent: 0, paymentNote: '月结30天', incoterm: '', deliveryPlace: '上海青浦仓' },
+        lines: [{ name: '精纺呢料', style: 'CN-FAB-80', img: 'fabric', qty: 100, unit: '米', price: 100, sampleGate: { pioneerRequired: false } }],
+      },
+    }).orderId);
+
+    // B4: domestic order cannot switch governance.contract.kind to 'internal'
+    expect(() => f.run({
+      type: 'order.governance.saveDraft',
+      payload: {
+        orderId: domOrderId,
+        input: { kind: 'internal', poNumber: '', confirmationFileIds: [], internalPurpose: '测试内部', receiver: '内部团队', paymentMethod: 'OTHER', depositPercent: 0, paymentNote: '内部交接', incoterm: '内部交接', deliveryPlace: '' },
+      },
+    })).toThrow(/纯内销订单不能更改为内部用途/);
+
+    // Approve domestic order
+    f.run({ type: 'order.governance.submit', payload: { orderId: domOrderId } });
+    f.run({ type: 'order.governance.decide', payload: { id: domOrderId, decision: 'approved', note: '批准' } }, { ...f.ctx, actorId: 'mgr-1', actorName: '周敏' });
+
+    // B1: domestic order cannot generate export PI / SC
+    expect(() => prepareOrderDocumentSnapshot(f.state, { orderId: domOrderId, kind: 'PI' }, f.ctx)).toThrow(/纯内销订单不生成外贸 PI\/SC/);
+    expect(() => prepareOrderDocumentSnapshot(f.state, { orderId: domOrderId, kind: 'SC' }, f.ctx)).toThrow(/纯内销订单不生成外贸 PI\/SC/);
+
+    // B6: domestic sourceTerms accepts 'domestic' and 'land' without forcing sea/air
+    f.run({
+      type: 'fulfillment.shipments.sourceTerms',
+      payload: { orderId: domOrderId, consignee: '上海青浦仓', partialAllowed: true, mode: 'land', confirmedAt: '2026-10-15', evidence: '国内合同汽运直发' },
+    });
+    expect(f.state.fulfillment.shippingTerms.find(t => t.orderId === domOrderId)?.mode).toBe('land');
+
+    // Prepare stock for domestic shipment
+    const lineId = f.state.orderLines.find(l => l.orderId === domOrderId)!.id;
+    f.state.orders.find(o => o.id === domOrderId)!.handoffAt = '2026-10-15T02:00:00Z';
+    f.state.fulfillment.purchases.push({ id: 'po-b80', code: 'CG-B80', orderId: domOrderId, lineId, kind: 'material', materialKind: 'fabric', supplierId: 'sup-1', supplier: '华鹿面料厂', description: '精纺呢料', quantity: 100, unit: '米', price: 60, currency: 'CNY', due: '2026-10-15', terms: '月结', destination: 'warehouse', note: '', fileIds: [], state: 'approved', requesterId: 'demo-finance', createdBy: '林舒', createdAt: '2026-10-10T00:00:00Z', reviewerIds: [], configVersions: {}, received: 100 } as any);
+    f.state.fulfillment.receipts.push({ id: 'rec-b80', purchaseId: 'po-b80', orderId: domOrderId, lineId, quantity: 100, unit: '米', destination: 'warehouse', receivedAt: '2026-10-15', actor: '林舒', at: '2026-10-15T00:00:00Z', note: '' } as any);
+    f.state.fulfillment.stock.push({ id: 'stk-b80', orderId: domOrderId, lineId, purchaseId: 'po-b80', receiptId: 'rec-b80', domain: 'fabric', name: '精纺呢料', batchNumber: 'LOT-B80', unit: '米', quantity: 100, onHand: 100, available: 100, reserved: 0, locked: 0, location: 'A01', warehouseId: 'wh-1' } as any);
+
+    // Save domestic shipment with mode omitted -> inherits 'land' from shippingTerms
+    const shipmentId = String(f.run({
+      type: 'fulfillment.shipments.save',
+      payload: {
+        consignee: '上海青浦仓', mode: '', portOfLoading: '', portOfDischarge: '', incoterm: '',
+        plannedDate: '2026-10-18', booking: 'SF-B80', note: '汽运', fileIds: [],
+        lines: [{ orderId: domOrderId, lineId, quantity: 100, factoryConfirmedAt: '2026-10-15' }],
+      },
+    }).id);
+    const shp = f.state.fulfillment.shipments.find(s => s.id === shipmentId)!;
+    expect(shp.mode).toBe('land');
+
+    // B1: block documentGenerationBlocker, fulfillment.documents.save & issue for domestic shipments
+    expect(documentGenerationBlocker(f.state, shp, 'CI', domOrderId)).toContain('纯内销发运不生成出口单据');
+    expect(documentGenerationBlocker(f.state, shp, 'PL')).toContain('纯内销发运不生成出口单据');
+    expect(documentGenerationBlocker(f.state, shp, 'CD')).toContain('纯内销发运不生成出口单据');
+    expect(() => f.run({
+      type: 'fulfillment.documents.save',
+      payload: { shipmentId, orderId: domOrderId, type: 'CI', number: 'CI-DOM-1', title: '商业发票', dueDate: '2026-11-30', content: '不应允许', fileIds: ['po-dom-b'] },
+    })).toThrow(/纯内销发运无需登记出口单据/);
+
+    // Direct tampered draft document cannot be issued either
+    f.state.fulfillment.documents.push({ id: 'doc-dom-tampered', shipmentId, orderId: domOrderId, type: 'CI', number: 'CI-TAMP', version: 1, title: 'CI', dueDate: '2026-11-30', content: 'tampered', fileIds: ['po-dom-b'], status: 'draft', createdAt: f.ctx.now, actor: '林舒' });
+    expect(() => f.run({ type: 'fulfillment.documents.issue', payload: { id: 'doc-dom-tampered' } })).toThrow(/纯内销发运不签发出口单据/);
+
+    // B9: domestic arrive/deliver error wording
+    expect(() => f.run({ type: 'fulfillment.shipments.arrive', payload: { id: shipmentId, at: '2026-10-16T08:00:00Z', evidence: '已到' } })).toThrow(/发运尚未登记发货/);
+    expect(() => f.run({ type: 'fulfillment.shipments.deliver', payload: { id: shipmentId, at: '2026-10-16T08:00:00Z', receiver: '张三', evidence: '签收', fileIds: [] } })).toThrow(/发运尚未登记发货/);
+
+    // B3: fulfillment.shipments.sent rejects domestic shipments
+    f.state.fulfillment.packing.push({ id: 'pkg-b80', shipmentId, lineId, carton: 'R01', quantity: 100, netWeight: 30, grossWeight: 31, volume: 0.2, assortment: [] });
+    f.run({ type: 'fulfillment.shipments.ready', payload: { id: shipmentId } });
+    expect(() => f.run({
+      type: 'fulfillment.shipments.sent',
+      payload: { id: shipmentId, at: '2026-10-16T08:00:00Z', channel: 'email', recipient: 'a@b.cn', evidence: 'sent' },
+    })).toThrow(/纯内销发运无需登记对客发送 CI\/PL/);
+
+    // B7: shippingPlans.save uses domestic wording on invalid targetDate/mode
+    expect(() => f.run({
+      type: 'fulfillment.shippingPlans.save',
+      payload: { targetDate: 'bad-date', lines: [{ orderId: domOrderId, lineId, quantity: 10 }] },
+    })).toThrow(/目标发货日/);
+    expect(() => f.run({
+      type: 'fulfillment.shippingPlans.save',
+      payload: { targetDate: '2026-10-20', mode: 'road' as any, lines: [{ orderId: domOrderId, lineId, quantity: 10 }] },
+    })).toThrow(/国内发运计划无需指定海运或空运/);
   });
 });
