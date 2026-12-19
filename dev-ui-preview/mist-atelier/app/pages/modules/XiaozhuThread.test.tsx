@@ -260,3 +260,120 @@ it('W98: renders XiaozhuThread with pending proposals safely outside MistWorkspa
   expect(host.textContent).toContain('需要你确认');
   expect(host.textContent).toContain('归档邮件 PO 确认');
 });
+
+it('W109: guards Question.send against double clicks and handles empty task name on voice continuation aria-label', async () => {
+  let resolveAnswer!: () => void;
+  const onAnswer = vi.fn<() => Promise<void> | void>(() => undefined);
+  onAnswer.mockImplementationOnce(() => new Promise<void>(resolve => { resolveAnswer = resolve; }));
+  const onVoiceTask = vi.fn();
+  const asking = task({
+    id: 't-q',
+    name: '',
+    executor: 'platform',
+    conversationId: 'c_w109',
+    state: 'waiting_human',
+    questions: [{ id: 'q1', question: '确认交期？', askedAt: '2026-12-01T01:00:00Z' }],
+  });
+  await paint([asking], { ...fns(), onAnswer, onVoiceTask });
+
+  // Empty task name -> clean aria-label without trailing 'undefined' or space
+  const voiceBtn = getByRole(host, 'button', { name: '语音接续' });
+  expect(voiceBtn.getAttribute('aria-label')).toBe('语音接续');
+
+  const input = getByLabelText(host, '回答小竹') as HTMLInputElement;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '12月20日');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const answerBtn = getByRole(host, 'button', { name: '回答' });
+  await act(async () => {
+    answerBtn.click();
+    answerBtn.click();
+  });
+  expect(onAnswer).toHaveBeenCalledTimes(1);
+
+  // While async promise is still unresolved, another click is still blocked
+  await act(async () => { answerBtn.click(); });
+  expect(onAnswer).toHaveBeenCalledTimes(1);
+
+  await act(async () => { resolveAnswer(); });
+  await act(async () => { answerBtn.click(); });
+  expect(onAnswer).toHaveBeenCalledTimes(2);
+
+  // Rejecting async onAnswer releases lock after settling
+  let rejectAnswer!: (err: Error) => void;
+  onAnswer.mockImplementationOnce(() => new Promise<void>((_, reject) => { rejectAnswer = reject; }));
+  await act(async () => { answerBtn.click(); });
+  expect(onAnswer).toHaveBeenCalledTimes(3);
+  await act(async () => { rejectAnswer(new Error('network error')); });
+  await act(async () => { answerBtn.click(); });
+  expect(onAnswer).toHaveBeenCalledTimes(4);
+
+  // Synchronous throw releases lock immediately
+  const windowErrors: string[] = [];
+  const onWindowError = (event: ErrorEvent) => {
+    windowErrors.push(event.error instanceof Error ? event.error.message : String(event.message));
+    event.preventDefault();
+  };
+  window.addEventListener('error', onWindowError);
+  try {
+    onAnswer.mockImplementationOnce(() => { throw new Error('sync fail'); });
+    await act(async () => { answerBtn.click(); });
+    expect(windowErrors).toContain('sync fail');
+    expect(onAnswer).toHaveBeenCalledTimes(5);
+    await act(async () => { answerBtn.click(); });
+    expect(onAnswer).toHaveBeenCalledTimes(6);
+  } finally {
+    window.removeEventListener('error', onWindowError);
+  }
+});
+
+it('W109: keeps completed tasks snapshot stable under StrictMode with real typewriter animation semantics', async () => {
+  const uaSpy = vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0');
+  const origRaf = window.requestAnimationFrame;
+  const origCancelRaf = window.cancelAnimationFrame;
+  let rafQueue: FrameRequestCallback[] = [];
+  window.requestAnimationFrame = (cb: FrameRequestCallback) => { rafQueue.push(cb); return rafQueue.length; };
+  window.cancelAnimationFrame = () => {};
+  const renderStrict = (tasks: any[]) => act(async () => root.render(
+    <React.StrictMode>
+      <MistRoot>
+        <XiaozhuThread tasks={tasks} index={index} proposals={[]} {...fns()} />
+      </MistRoot>
+    </React.StrictMode>,
+  ));
+  try {
+    const a1Done = task({ id: 'a1', conversationId: 'c_a', state: 'succeeded', result: '初始已完成内容A' });
+    const a2Running = task({ id: 'a2', conversationId: 'c_a', state: 'running', result: '' });
+    await renderStrict([a1Done, a2Running]);
+    // Initial completed task in conv A must render full text immediately (animate=false)
+    expect(host.textContent).toContain('初始已完成内容A');
+
+    // Newly completed task in the SAME conv A should animate (not full text on frame 1)
+    const a2Done = task({ id: 'a2', conversationId: 'c_a', state: 'succeeded', result: '这是一段新完成的长回复需要逐字动画播放验证。' });
+    await renderStrict([a1Done, a2Done]);
+    expect(host.textContent).toContain('初始已完成内容A');
+    expect(host.textContent).not.toContain('这是一段新完成的长回复需要逐字动画播放验证。');
+    // Flush rAF frames until typewriter finishes
+    for (let i = 0; i < 40 && rafQueue.length; i++) {
+      const batch = rafQueue;
+      rafQueue = [];
+      await act(async () => { for (const cb of batch) cb(performance.now()); });
+    }
+    expect(host.textContent).toContain('这是一段新完成的长回复需要逐字动画播放验证。');
+
+    // Switch to conv B -> initial completed task in conv B renders immediately without blank flash
+    const b1Done = task({ id: 'b1', conversationId: 'c_b', state: 'succeeded', result: '会话B已完成的完整历史结果' });
+    await renderStrict([b1Done]);
+    expect(host.textContent).toContain('会话B已完成的完整历史结果');
+
+    // Switch back to conv A -> initial completed tasks render immediately without re-animating
+    await renderStrict([a1Done, a2Done]);
+    expect(host.textContent).toContain('初始已完成内容A');
+    expect(host.textContent).toContain('这是一段新完成的长回复需要逐字动画播放验证。');
+  } finally {
+    uaSpy.mockRestore();
+    window.requestAnimationFrame = origRaf;
+    window.cancelAnimationFrame = origCancelRaf;
+  }
+});

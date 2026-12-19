@@ -109,12 +109,33 @@ function Trail({ task, items, active, activeLabel, since, recovering, onOpen, on
   </div>;
 }
 
-function Question({ task, onAnswer, busy }: { task: AgentTaskView; onAnswer: (task: AgentTaskView, id: string, text: string) => void; busy?: boolean }) {
+function Question({ task, onAnswer, busy }: { task: AgentTaskView; onAnswer: (task: AgentTaskView, id: string, text: string) => void | Promise<unknown>; busy?: boolean }) {
   const [text, setText] = React.useState('');
   const ime = useImeEnterGuard();
+  const sendingRef = React.useRef(false);
+  const busyRef = React.useRef(Boolean(busy));
+  busyRef.current = Boolean(busy);
   const open = (task.questions ?? []).find(q => !q.answeredAt);
+  React.useEffect(() => {
+    if (!busy) sendingRef.current = false;
+  }, [busy, open?.id]);
   if (!open || !task.canControl) return null;
-  const send = () => { if (text.trim()&&!busy) onAnswer(task, open.id, text); };
+  const send = () => {
+    if (!text.trim() || busy || sendingRef.current) return;
+    sendingRef.current = true;
+    const release = () => { sendingRef.current = false; };
+    try {
+      const result: unknown = onAnswer(task, open.id, text);
+      if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+        void Promise.resolve(result).then(release, release);
+      } else {
+        queueMicrotask(() => { if (!busyRef.current) release(); });
+      }
+    } catch (err) {
+      release();
+      throw err;
+    }
+  };
   return <div className="mist-xz-card" data-tone="ask"><div className="mist-xz-card-h"><Icon icon={HelpCircle} size="sm" /><b>{uiText('小竹想先确认')}</b></div>
     <p>{open.question}</p>
     <div className="mist-xz-answer"><input aria-label={uiText('回答小竹')} value={text} maxLength={2000} disabled={busy} placeholder={uiText('输入回答')} onChange={e => setText(e.target.value)} onCompositionStart={ime.onCompositionStart} onCompositionEnd={ime.onCompositionEnd} onKeyDown={e => { if (e.key === 'Enter' && !ime.isImeEvent(e)) { e.preventDefault(); send(); } }} />
@@ -151,7 +172,7 @@ function ProposalCard({ proposal, state, onOpen, onDecide, onRecover, blocked }:
 }
 
 export type ThreadActions = {
-  onAnswer: (task: AgentTaskView, id: string, text: string) => void;
+  onAnswer: (task: AgentTaskView, id: string, text: string) => void | Promise<unknown>;
   onCancel: (task: AgentTaskView) => void;
   onResume?: (task: AgentTaskView) => void;
   onVoiceTask?: (task: AgentTaskView, questionId?: string) => void;
@@ -202,14 +223,20 @@ export function XiaozhuThread({ tasks, index, proposals, state: stateProp, ...ac
   const workspaceState = useOptionalMistWorkspace()?.state ?? null;
   const state = stateProp !== undefined ? stateProp : workspaceState;
   const convKey = tasks[0]?.conversationId ?? '';
-  const seenConvRef = React.useRef<string | null>(null);
-  const initialCompletedIdsRef = React.useRef<Set<string>>(new Set());
-  if (seenConvRef.current !== convKey) {
-    seenConvRef.current = convKey;
-    initialCompletedIdsRef.current = new Set(
-      tasks.filter(t => Boolean(t.result) && !COWORK_ACTIVE.includes(t.state)).map(t => t.id),
-    );
-  }
+  const [initialSnapshot, setInitialSnapshot] = React.useState<{ convKey: string; ids: Set<string> }>(() => ({
+    convKey,
+    ids: new Set(tasks.filter(t => Boolean(t.result) && !COWORK_ACTIVE.includes(t.state)).map(t => t.id)),
+  }));
+  const isNewConv = initialSnapshot.convKey !== convKey;
+  const initialCompletedIds = React.useMemo(
+    () => (isNewConv
+      ? new Set(tasks.filter(t => Boolean(t.result) && !COWORK_ACTIVE.includes(t.state)).map(t => t.id))
+      : initialSnapshot.ids),
+    [isNewConv, initialSnapshot.ids, tasks],
+  );
+  React.useEffect(() => {
+    if (isNewConv) setInitialSnapshot({ convKey, ids: initialCompletedIds });
+  }, [isNewConv, convKey, initialCompletedIds]);
   let lastDay = '';
   // 对话跨天时才分日期；单日对话的日期已在左栏分组里。
   const multiDay = new Set(tasks.map(t => dayKey(t.createdAt))).size > 1;
@@ -248,7 +275,7 @@ export function XiaozhuThread({ tasks, index, proposals, state: stateProp, ...ac
       </div>
       <XiaozhuTurnShell status={status}>
         {(!!t.trail?.length || (working && !shownResult)) && <Trail task={t} items={t.trail ?? []} active={working} activeLabel={activeLabel} recovering={!!t.runnerStatus} since={t.runnerStatus==='heartbeat_stale'?t.lastHeartbeatAt??undefined:t.executionStageSince} onOpen={actions.onOpenRecord} onPreviewAttachment={actions.onPreviewAttachment} />}
-        {shownResult && <XiaozhuResultMarkdown text={shownResult} active={active} animate={!initialCompletedIdsRef.current.has(t.id)} index={index} onOpen={actions.onOpenRecord} attachments={t.attachments}
+        {shownResult && <XiaozhuResultMarkdown text={shownResult} active={active} animate={!initialCompletedIds.has(t.id)} index={index} onOpen={actions.onOpenRecord} attachments={t.attachments}
           onOpenAttachment={actions.onPreviewAttachment ? file => actions.onPreviewAttachment?.(t, file) : undefined} />}
         {active && t.checkpoint && !shownResult && !working && <p className="mist-xz-note">{t.checkpoint}</p>}
         {!active && t.state !== 'succeeded' && !shownResult && t.checkpoint && <p className="mist-xz-note">{t.checkpoint}</p>}
@@ -263,7 +290,7 @@ export function XiaozhuThread({ tasks, index, proposals, state: stateProp, ...ac
               aria-label={t.name ? uiText('继续办理')+' '+t.name : uiText('继续办理')}
               disabled={control?.busy} loading={control?.busy} onClick={() => actions.onResume?.(t)}>{uiText('继续办理')}</Button>}
           {actions.onVoiceTask && t.executor==='platform' && t.conversationId && t.canControl && (active || t.state==='paused') &&
-            <Button size="sm" variant="quiet" icon={Mic} aria-label={uiText('语音接续')+' '+t.name}
+            <Button size="sm" variant="quiet" icon={Mic} aria-label={t.name ? uiText('语音接续')+' '+t.name : uiText('语音接续')}
               disabled={control?.busy} onClick={() => actions.onVoiceTask?.(t,openQuestion?.id)}>{uiText('语音接续')}</Button>}
           {active && t.canControl && actions.composerStopTaskId!==t.id && <Button size="sm" variant="quiet" icon={Square}
             aria-label={t.name ? uiText('停止任务')+' '+t.name : undefined}

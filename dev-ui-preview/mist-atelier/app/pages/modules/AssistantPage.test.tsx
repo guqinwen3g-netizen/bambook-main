@@ -1639,4 +1639,284 @@ describe('W58 Track B: drawer attachment handoff, offline status banner, expande
       textSpy.mockRestore();
     }
   });
+
+  it('W109: aborts in-flight SSE on openConversation, blocks true same-ID A->B->A stale rAF/done writes', async () => {
+    const encoder = new TextEncoder();
+    const convA = 'c_w109_sse_a';
+    const convB = 'c_w109_sse_b';
+    const storageKey = 'mist.xiaozhu.conversation:actor:workspace';
+    sessionStorage.setItem(storageKey, convA);
+    const taskB = {
+      id: 'task-w109-b', identityId: 'personal', executor: 'platform', conversationId: convB,
+      name: '会话B', instructions: '会话B内容', result: '会话B历史结果', state: 'succeeded',
+      canControl: false, waitingProposalIds: [],
+      createdAt: '2026-12-01T02:00:00Z', updatedAt: '2026-12-01T02:01:00Z',
+    };
+    const originTaskA = {
+      id: 'task-origin-a', identityId: 'personal', executor: 'platform', conversationId: convA,
+      name: '原会话A', instructions: '原会话A内容', result: '原会话A历史结果', state: 'succeeded',
+      canControl: false, waitingProposalIds: [],
+      createdAt: '2026-12-01T01:00:00Z', updatedAt: '2026-12-01T01:01:00Z',
+    };
+
+    const abortedSignals: boolean[] = [];
+    let pushDone!: () => void;
+    let finishStream!: () => void;
+    let streamCount = 0;
+
+    mock.api.mockImplementation(async (url: string) => {
+      if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: false };
+      if (url.endsWith('/agent-tasks/task-origin-a')) return { item: originTaskA };
+      if (url.endsWith('/agent-tasks')) return { items: [taskB], nextCursor: null };
+      return { items: [], nextCursor: null };
+    });
+
+    mock.fetch.mockImplementation((url: string, init?: RequestInit) => {
+      if (String(url).includes('/assistant/status')) return Promise.resolve(response({ configured: true, models: ['test-model'] }));
+      const idx = streamCount++;
+      const signal = init?.signal;
+      abortedSignals[idx] = false;
+      signal?.addEventListener('abort', () => { abortedSignals[idx] = true; }, { once: true });
+      let step = 0;
+      return Promise.resolve({
+        ok: true,
+        headers: { get: (k: string) => k.toLowerCase() === 'content-type' ? 'text/event-stream; charset=utf-8' : null },
+        body: {
+          getReader: () => ({
+            cancel: vi.fn().mockResolvedValue(undefined),
+            read: () => {
+              if (step === 0) {
+                step = 1;
+                return Promise.resolve({ done: false, value: encoder.encode('event: delta\ndata: {"chunk":"旧会话流式片段"}\n\n') });
+              }
+              if (step === 1) {
+                step = 2;
+                return new Promise<ReadableStreamReadResult<Uint8Array>>(resolve => {
+                  pushDone = () => resolve({
+                    done: false,
+                    value: encoder.encode('event: done\ndata: {"text":"旧流迟到的最终回复","mode":"read_only","revision":1,"sources":[]}\n\n'),
+                  });
+                });
+              }
+              return new Promise<ReadableStreamReadResult<Uint8Array>>(resolve => {
+                finishStream = () => resolve({ done: true, value: undefined });
+              });
+            },
+          }),
+        },
+      });
+    });
+
+    const rafCallbacks: FrameRequestCallback[] = [];
+    const origRaf = window.requestAnimationFrame;
+    const origCancelRaf = window.cancelAnimationFrame;
+    window.requestAnimationFrame = (cb: FrameRequestCallback) => { rafCallbacks.push(cb); return rafCallbacks.length; };
+    window.cancelAnimationFrame = () => {};
+
+    try {
+      await mount();
+      // Start SSE in exact convA (no tasks in convA -> direct SSE path)
+      expect(sessionStorage.getItem(storageKey)).toBe(convA);
+      await question('触发ABA旧流');
+      await click('发送');
+      expect(host.textContent).toContain('旧会话流式片段');
+      const capturedRafs = [...rafCallbacks];
+
+      // A -> B: aborts stream and clears active controller
+      const convBButton = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('会话B'));
+      expect(convBButton).toBeTruthy();
+      await act(async () => { convBButton!.click(); });
+      expect(abortedSignals[0]).toBe(true);
+      expect(sessionStorage.getItem(storageKey)).toBe(convB);
+
+      // B -> A (TRUE same conversation ID via task-origin)
+      await act(async () => root!.render(view(true, 'task-origin-a', 'task-origin')));
+      expect(sessionStorage.getItem(storageKey)).toBe(convA);
+      expect(host.textContent).toContain('原会话A历史结果');
+
+      // Fire stale rAF frames + stale done + close while back on convA
+      await act(async () => {
+        for (const cb of capturedRafs) cb(performance.now());
+        pushDone?.();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        finishStream?.();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(host.textContent).not.toContain('旧流迟到的最终回复');
+      expect(host.querySelector('textarea')?.disabled).toBe(false);
+    } finally {
+      window.requestAnimationFrame = origRaf;
+      window.cancelAnimationFrame = origCancelRaf;
+    }
+  });
+
+  it('W109: handles already-mounted drawerExpand by clearing old messages/draft and preserving incoming drawer draft/files', async () => {
+    const convOld = 'c_w109_drawer_old';
+    sessionStorage.setItem('mist.xiaozhu.conversation:actor:workspace', convOld);
+    sessionStorage.setItem('mist.assistant.conversation:actor:workspace', JSON.stringify({
+      question: '旧会话草稿',
+      selected: [],
+      messages: [{ role: 'user', content: '旧会话消息内容' }, { role: 'assistant', content: '旧会话回复内容' }],
+    }));
+    mock.fetch.mockResolvedValue(response({ configured: true, models: ['test-model'] }));
+    mock.api.mockImplementation(async (url: string) => {
+      if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: false };
+      return { items: [], nextCursor: null };
+    });
+
+    let captured!: ReturnType<typeof useAssistantConversation>;
+    const Probe = () => {
+      captured = useAssistantConversation(mock.sessionKey + ':' + (mock.workspace.workspace?.id ?? ''), mock.userId + ':' + (mock.workspace.workspace?.id ?? ''));
+      return null;
+    };
+    const renderRoute = (section?: string) => (
+      <Nav.Provider value={{ route: { view: 'assistant', ...(section ? { section } : {}) }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+        <AssistantConversationProvider scope={mock.sessionKey + ':' + (mock.workspace.workspace?.id ?? '')} storageScope={mock.userId + ':' + (mock.workspace.workspace?.id ?? '')}>
+          <Probe />
+          <AssistantPage />
+        </AssistantConversationProvider>
+      </Nav.Provider>
+    );
+
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root!.render(renderRoute()));
+    expect(host.textContent).toContain('旧会话消息内容');
+    expect((host.querySelector('textarea') as HTMLTextAreaElement).value).toBe('旧会话草稿');
+
+    // Subcase A: drawerExpand without new draft -> clears old messages and moves old draft away
+    await act(async () => root!.render(renderRoute('drawer')));
+    expect(host.textContent).not.toContain('旧会话消息内容');
+    expect((host.querySelector('textarea') as HTMLTextAreaElement).value).toBe('');
+    expect(go).toHaveBeenCalledWith('assistant');
+
+    // Reset back to non-drawer with old message + old draft
+    await act(async () => {
+      captured.setMessages([{ role: 'user', content: '上一轮旧消息' }]);
+      captured.setQuestion('上一轮旧草稿');
+      root!.render(renderRoute());
+    });
+    expect(host.textContent).toContain('上一轮旧消息');
+
+    // Subcase B: drawerExpand with newly attached file & draft text in the same commit -> clears old messages, preserves incoming file + draft
+    const incomingFile = new File(['pdf-bytes'], '浮窗刚附带.pdf', { type: 'application/pdf' });
+    await act(async () => {
+      captured.setFiles([incomingFile]);
+      captured.setQuestion('浮窗刚输入的问题');
+      root!.render(renderRoute('drawer'));
+    });
+    expect(host.textContent).not.toContain('上一轮旧消息');
+    expect((host.querySelector('textarea') as HTMLTextAreaElement).value).toBe('浮窗刚输入的问题');
+    expect(host.textContent).toContain('浮窗刚附带.pdf');
+
+    // Subcase C: drawerExpand appends drawer message onto existing prefix -> strips old prefix and keeps drawer message
+    await act(async () => {
+      captured.setMessages([{ role: 'user', content: '更早旧消息' }]);
+      root!.render(renderRoute());
+    });
+    await act(async () => {
+      captured.setMessages(old => [...old, { role: 'user', content: '悬浮窗新追问' }]);
+      root!.render(renderRoute('drawer'));
+    });
+    expect(host.textContent).not.toContain('更早旧消息');
+    expect(host.textContent).toContain('悬浮窗新追问');
+
+    // Subcase D: 40-message .slice(-40) truncation on drawerExpand -> strips all 38 remaining old messages, keeps only drawer messages
+    const fortyOld = Array.from({ length: 40 }, (_, i) => ({ role: 'user' as const, content: `截断前旧消息-${i}` }));
+    await act(async () => {
+      captured.setMessages(fortyOld);
+      captured.setSelected([{ id: 'orders:stale-1', label: '旧引用订单' }]);
+      captured.setAttachmentRefs([{ taskId: 't-old', fileId: 'f-old', name: '旧附件引用.pdf', size: 1234 }]);
+      root!.render(renderRoute());
+    });
+    expect(host.textContent).toContain('截断前旧消息-39');
+    expect(host.textContent).toContain('旧引用订单');
+    const drawerPdf = new File(['new-pdf'], '新浮窗附件.pdf', { type: 'application/pdf' });
+    await act(async () => {
+      captured.setFiles([drawerPdf]);
+      captured.setMessages(old => [...old, { role: 'user', content: '截断后新消息-A' }, { role: 'assistant', content: '截断后新回复-B' }]);
+      root!.render(renderRoute('drawer'));
+    });
+    expect(host.textContent).not.toContain('截断前旧消息-2');
+    expect(host.textContent).not.toContain('截断前旧消息-39');
+    expect(host.textContent).toContain('截断后新消息-A');
+    expect(host.textContent).toContain('截断后新回复-B');
+    // Unchanged stale selected / attachmentRefs cleared while new drawer file is kept
+    expect(host.textContent).toContain('新浮窗附件.pdf');
+    expect(host.textContent).not.toContain('旧引用订单');
+    expect(host.textContent).not.toContain('旧附件引用.pdf');
+  });
+
+  it('W109: resets atBottom when switching conversations after scrolling up', async () => {
+    const convA = 'c_w109_scroll_a';
+    const convB = 'c_w109_scroll_b';
+    sessionStorage.setItem('mist.xiaozhu.conversation:actor:workspace', convA);
+    const taskA = {
+      id: 'task-scroll-a', identityId: 'personal', executor: 'platform', conversationId: convA,
+      name: '滚动会话A', instructions: '滚动会话A', result: '内容A', state: 'succeeded',
+      canControl: false, waitingProposalIds: [],
+      createdAt: '2026-12-01T01:00:00Z', updatedAt: '2026-12-01T01:01:00Z',
+    };
+    const taskB = {
+      id: 'task-scroll-b', identityId: 'personal', executor: 'platform', conversationId: convB,
+      name: '滚动会话B', instructions: '滚动会话B', result: '内容B', state: 'succeeded',
+      canControl: false, waitingProposalIds: [],
+      createdAt: '2026-12-01T02:00:00Z', updatedAt: '2026-12-01T02:01:00Z',
+    };
+    mock.fetch.mockResolvedValue(response({ configured: true, models: ['test-model'] }));
+    mock.api.mockImplementation(async (url: string) => {
+      if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+      if (url.endsWith('/agent-tasks')) return { items: [taskA, taskB], nextCursor: null };
+      return { items: [], nextCursor: null };
+    });
+
+    await mount();
+    const scrollEl = host.querySelector('.mist-xz-scroll') as HTMLDivElement;
+    Object.defineProperty(scrollEl, 'scrollHeight', { configurable: true, value: 1200 });
+    Object.defineProperty(scrollEl, 'clientHeight', { configurable: true, value: 400 });
+    Object.defineProperty(scrollEl, 'scrollTop', { configurable: true, writable: true, value: 100 });
+    await act(async () => { scrollEl.dispatchEvent(new Event('scroll')); });
+    expect(button('回到最新')).toBeTruthy();
+
+    const convBButton = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('滚动会话B'));
+    expect(convBButton).toBeTruthy();
+    await act(async () => { convBButton!.click(); });
+    expect(button('回到最新')).toBeFalsy();
+  });
+
+  it('W109: shows attachment validation errors separately without appending the retry suffix', async () => {
+    mock.fetch.mockResolvedValue(response({ configured: true, models: ['test-model'] }));
+    mock.api.mockImplementation(async (url: string) => {
+      if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+      return { items: [], nextCursor: null };
+    });
+    await mount();
+    const fileInput = host.querySelector('input[type="file"]') as HTMLInputElement;
+
+    // Unsupported extension
+    const badFile = new File(['exe'], 'virus.exe', { type: 'application/octet-stream' });
+    Object.defineProperty(fileInput, 'files', { configurable: true, value: [badFile] });
+    await act(async () => { fileInput.dispatchEvent(new Event('change', { bubbles: true })); });
+    expect(host.textContent).toContain('请选择图片、PDF、Excel 或其他受支持的文档');
+    expect(host.textContent).not.toContain('问题已保留，可直接重试。');
+
+    // Too many files clears previous type error and shows limit message cleanly
+    const sevenFiles = Array.from({ length: 7 }, (_, i) => new File(['ok'], `doc-${i}.pdf`, { type: 'application/pdf' }));
+    Object.defineProperty(fileInput, 'files', { configurable: true, value: sevenFiles });
+    await act(async () => { fileInput.dispatchEvent(new Event('change', { bubbles: true })); });
+    expect(host.textContent).toContain('最多 6 个附件，单个不超过 8 MiB，总计不超过 24 MiB');
+    expect(host.textContent).not.toContain('问题已保留，可直接重试。');
+
+    // Valid file clears attachment error
+    const goodFile = new File(['ok'], 'valid.pdf', { type: 'application/pdf' });
+    Object.defineProperty(fileInput, 'files', { configurable: true, value: [goodFile] });
+    await act(async () => { fileInput.dispatchEvent(new Event('change', { bubbles: true })); });
+    expect(host.textContent).not.toContain('最多 6 个附件，单个不超过 8 MiB，总计不超过 24 MiB');
+    expect(host.textContent).toContain('valid.pdf');
+  });
 });
