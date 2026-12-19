@@ -105,6 +105,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-calendar',
       'tutorial-notifications',
       'tutorial-dev-rounds',
+      'tutorial-dev-billing',
     ],
   },
   sales_manager: {
@@ -342,6 +343,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-dev-create-sample',
     'tutorial-dev-confirm',
     'tutorial-dev-rounds',
+    'tutorial-dev-billing',
   ],
   '41-开发返样与QC评审': [
     'tutorial-dev-create-sample',

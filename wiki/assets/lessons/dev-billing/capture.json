@@ -1,0 +1,190 @@
+{
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 16,
+        "y": 453,
+        "width": 216,
+        "height": 38
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 280,
+        "y": 520,
+        "width": 760,
+        "height": 78
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 1078,
+        "y": 762,
+        "width": 300,
+        "height": 40
+      }
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 612,
+        "y": 418,
+        "width": 97,
+        "height": 40
+      }
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 976,
+        "y": 476,
+        "width": 86,
+        "height": 32
+      }
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 739,
+        "y": 390,
+        "width": 207,
+        "height": 40
+      },
+      "value": "320"
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 899,
+        "y": 541,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 963,
+        "y": 266,
+        "width": 99,
+        "height": 40
+      }
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 739,
+        "y": 331,
+        "width": 207,
+        "height": 40
+      },
+      "value": "打样费（炭灰细格 Blazer R2-A-2）"
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 494,
+        "y": 411,
+        "width": 207,
+        "height": 40
+      },
+      "value": "150"
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 494,
+        "y": 490,
+        "width": 452,
+        "height": 80
+      },
+      "value": "客户邮件确认承担本轮开发打样费 150 USD"
+    },
+    {
+      "image": "12.webp",
+      "target": {
+        "x": 899,
+        "y": 600,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "13.webp",
+      "target": {
+        "x": 612,
+        "y": 325,
+        "width": 230,
+        "height": 40
+      }
+    },
+    {
+      "image": "14.webp",
+      "target": {
+        "x": 612,
+        "y": 384,
+        "width": 450,
+        "height": 40
+      }
+    },
+    {
+      "image": "15.webp",
+      "target": {
+        "x": 739,
+        "y": 347,
+        "width": 171,
+        "height": 40
+      },
+      "value": "2027-01-20"
+    },
+    {
+      "image": "16.webp",
+      "target": {
+        "x": 482,
+        "y": 426,
+        "width": 476,
+        "height": 129
+      },
+      "value": "DI-2026-0001-sample-invoice.pdf"
+    },
+    {
+      "image": "17.webp",
+      "target": {
+        "x": 872,
+        "y": 597,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "18.webp",
+      "target": {
+        "x": 16,
+        "y": 609,
+        "width": 216,
+        "height": 38
+      }
+    },
+    {
+      "image": "19.webp",
+      "target": {
+        "x": 1290,
+        "y": 682,
+        "width": 86,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "c82cdaace124bc0237d53baefabd871371d74389",
+    "capturedAt": "2026-12-19T21:10:33.707Z"
+  }
+}
