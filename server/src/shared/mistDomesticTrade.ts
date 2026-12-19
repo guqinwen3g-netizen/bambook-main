@@ -168,7 +168,8 @@ export function normalizeDomesticVatRate(value: unknown): number {
   if (!/^\d{1,3}(\.\d{1,2})?$/.test(String(value))) {
     fail('增值税率最多两位小数');
   }
-  return Math.round(value * 100) / 100;
+  const rounded = Math.round(value * 100) / 100;
+  return rounded === 0 ? 0 : rounded;
 }
 
 /**
@@ -252,6 +253,18 @@ export function applyDomesticTradeCommand(root: MistState, command: DomesticTrad
   const issuedAt = p.issuedAt ? day(p.issuedAt, '开票日期') : today;
   if (issuedAt > today) fail('开票日期不能在未来');
   const vatInvoiceNo = text(p.vatInvoiceNo, '税务发票号', false, 120);
+  if (vatInvoiceNo) {
+    const normalizedVatNo = vatInvoiceNo.toUpperCase();
+    const duplicate = root.invoices.find(
+      i => !i.voidedAt
+        && i.financeStatus !== 'rejected'
+        && typeof i.vatInvoiceNo === 'string'
+        && i.vatInvoiceNo.trim().toUpperCase() === normalizedVatNo,
+    );
+    if (duplicate) {
+      fail(`税务发票号 ${vatInvoiceNo} 已被有效发票 ${duplicate.code} 使用，请勿重复开具`, 'CONFLICT');
+    }
+  }
   const note = text(p.note, '开票备注', false, 1000);
   let fileIds: string[] = [];
   if (p.fileIds !== undefined) {

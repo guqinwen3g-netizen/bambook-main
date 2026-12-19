@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createMistState } from './mistWorkspace';
-import { ACCOUNTS, monthlyVouchers } from './mistVoucherExport';
+import { ACCOUNTS, monthlyVouchers, voucherRow } from './mistVoucherExport';
 
 const ctx = { id: () => 'v-test', now: '2026-10-15T04:00:00Z', actorId: 'fin', actorName: '林舒' };
 
@@ -839,5 +839,83 @@ describe('Wave 61-Fix-A: 预付退款冲回科目与严格金额/税率校验', 
     const billBad = createMistState(ctx, 'empty');
     billBad.payables = { bills: [{ id: 'b-1', code: 'AP-1', supplierId: 's1', supplier: '供应商', invoiceNo: 'V1', invoiceDate: '2026-10-10', currency: 'CNY', amount: 113, taxAmount: undefined as any, invoiceType: 'vat-special', lines: [], terms: [], due: '2026-10-30', dueBasis: '月结', fileIds: [], note: '', state: 'open', registeredAt: '2026-10-10T00:00:00Z', registeredBy: '财务' }], payments: [], allocations: [], plans: [], requests: [], reversals: [], settlements: [], deductions: [], prepaymentMoves: [] };
     expect(() => monthlyVouchers(billBad, '2026-10')).toThrow('缺少有效税额');
+  });
+
+  it('P2-8: voucherRow 防公式注入并保留数值/合法负数；拦阻非有限调汇原币金额、非 CNY 国内增值税发票及核准超应退退税', () => {
+    // 1) voucherRow 公式注入转义 + 保留数值与合法负数
+    const row = voucherRow({
+      date: '2026-10-15',
+      no: '记-0001',
+      summary: '  =HYPERLINK("http://example.invalid","x")',
+      account: '+1002',
+      accountName: '-1+1',
+      currency: '@USD',
+      amount: -123.45,
+      rate: 7.15,
+      debit: null,
+      credit: 882.67,
+      source: '\t=CMD|\'calc\'',
+    });
+    expect(row[2]).toBe('\'  =HYPERLINK("http://example.invalid","x")');
+    expect(row[3]).toBe('\'+1002');
+    expect(row[4]).toBe('\'-1+1');
+    expect(row[5]).toBe('\'@USD');
+    expect(row[6]).toBe(-123.45);
+    expect(row[7]).toBe(7.15);
+    expect(row[8]).toBe('');
+    expect(row[9]).toBe(882.67);
+    expect(row[10]).toBe('\'\t=CMD|\'calc\'');
+
+    // 字符串形式合法负数保持不转义，CR 前缀需转义
+    const row2 = voucherRow({
+      date: '2026-10-15', no: '记-0002', summary: '-123.45', account: '1002',
+      accountName: '\r=1+1', currency: 'CNY', amount: 100, rate: 1, debit: 100, credit: null, source: 'SRC-1',
+    });
+    expect(row2[2]).toBe('-123.45');
+    expect(row2[4]).toBe('\'\r=1+1');
+
+    // 2) 期末调汇 l.amount 非有限值显式抛 DATA_INVALID
+    const badRevalAmount = createMistState(ctx, 'empty');
+    badRevalAmount.fxRevaluations = [{
+      id: 'rv-amt', code: 'RV-AMT', month: '2026-10', monthEnd: '2026-10-31',
+      lines: [{ kind: 'bank', ref: 'ACC-1', currency: 'USD', amount: Number.NaN, bookRate: '7', closingRate: '7.1', diff: 10 }],
+      currencies: [], unrealized: 10, realized: 0, total: 10, note: '', createdAt: '2026-10-31T00:00:00Z', actor: '财务',
+    }] as any;
+    expect(() => monthlyVouchers(badRevalAmount, '2026-10')).toThrow('原币金额缺失或无效');
+
+    // 3) domestic_vat 发票币种非 CNY 显式抛 DATA_INVALID
+    const badDomCurrency = createMistState(ctx, 'empty');
+    badDomCurrency.invoices = [{
+      id: 'dvi-usd', code: 'DVI-USD', orderId: 'o1', order: 'SO-1', customer: '测试客户',
+      currency: 'USD', amount: 113, open: 113, due: '2026-11-30', issuedAt: '2026-10-10',
+      financeStatus: 'confirmed', invoiceKind: 'domestic_vat', vatRate: 13, taxAmount: 13,
+    } as any];
+    expect(() => monthlyVouchers(badDomCurrency, '2026-10')).toThrow('币种必须为 CNY');
+
+    // 4) domestic_vat 贷项抵扣币种非 CNY 同样拦阻
+    const badDomCredit = createMistState(ctx, 'empty');
+    badDomCredit.invoices = [{
+      id: 'dvi-usd-2', code: 'DVI-USD-2', orderId: 'o1', order: 'SO-1', customer: '测试客户',
+      currency: 'USD', amount: 113, open: 113, due: '2026-11-30', issuedAt: '2026-09-10',
+      financeStatus: 'confirmed', invoiceKind: 'domestic_vat', vatRate: 13, taxAmount: 13,
+    } as any];
+    badDomCredit.platform.creditApplications.push({
+      id: 'ca-bad', creditId: 'cn-bad', invoiceId: 'dvi-usd-2', amount: 10, at: '2026-10-12T02:00:00Z', actor: '财务',
+    } as any);
+    expect(() => monthlyVouchers(badDomCredit, '2026-10')).toThrow('币种必须为 CNY');
+
+    // 5) 出口退税核准金额超过应退税额时显式抛 DATA_INVALID
+    const badRebate = createMistState(ctx, 'empty');
+    badRebate.exportRebate = {
+      rates: [],
+      claims: [{
+        id: 'rb-over', code: 'RB-OVER', customsId: 'c1', customsCode: 'C1', declarationNo: 'D1',
+        shipmentId: 's1', shipmentCode: 'S1', orderIds: [], hsCode: '6203', exportDate: '2026-10-01',
+        rateId: 'r1', rate: '13', lines: [], taxable: 1000, expected: 130, filedAt: '2026-10-05',
+        approved: { date: '2026-10-12', amount: 150, ref: 'APPR-OVER', reason: '超额异常', at: '2026-10-12T02:00:00Z', actor: '财务' },
+        batchRef: 'B1', fileIds: [], note: '', state: 'approved', receipts: [], createdAt: '2026-10-05T00:00:00Z', actor: '财务',
+      }],
+    };
+    expect(() => monthlyVouchers(badRebate, '2026-10')).toThrow('核准金额超过应退税额');
   });
 });

@@ -9,6 +9,7 @@ import {
   isDomesticOrder,
   isDomesticShipment,
   isDomesticVatInvoice,
+  normalizeDomesticVatRate,
   orderTradeScope,
   shipmentTradeScopeConflict,
 } from './mistDomesticTrade';
@@ -598,6 +599,30 @@ describe('纯内销 / 国内贸易轻路径', () => {
     expect(() => f.run({
       type: 'finance.domesticInvoice.issue',
       payload: { orderId: 'ord-dom', amount: 1130, vatRate: 13, due: '2026-11-30' },
+    })).not.toThrow();
+  });
+
+  it('P2-11: 拒绝同一工作空间内重复的有效税务发票号（驳回/作废后可复用），并将 -0 税率归一化为 0', () => {
+    expect(Object.is(normalizeDomesticVatRate(-0), 0)).toBe(true);
+    expect(Object.is(normalizeDomesticVatRate(0), 0)).toBe(true);
+
+    const f = setupDomestic();
+    const first = f.run({
+      type: 'finance.domesticInvoice.issue',
+      payload: { orderId: 'ord-dom', amount: 20000, vatRate: 13, due: '2026-11-30', vatInvoiceNo: '310026-dup-a' },
+    });
+
+    // 同号（忽略大小写与首尾空白）重复开具被 CONFLICT 拦阻
+    expect(() => f.run({
+      type: 'finance.domesticInvoice.issue',
+      payload: { orderId: 'ord-dom', amount: 10000, vatRate: 13, due: '2026-11-30', vatInvoiceNo: '  310026-DUP-A  ' },
+    })).toThrow(/已被有效发票/);
+
+    // 驳回作废原发票后，同一税务发票号允许重新开具
+    f.run({ type: 'finance.receivable.reject', payload: { invoiceId: first.invoiceId!, reason: '开票信息有误重开' } });
+    expect(() => f.run({
+      type: 'finance.domesticInvoice.issue',
+      payload: { orderId: 'ord-dom', amount: 20000, vatRate: 13, due: '2026-11-30', vatInvoiceNo: '310026-dup-a' },
     })).not.toThrow();
   });
 });

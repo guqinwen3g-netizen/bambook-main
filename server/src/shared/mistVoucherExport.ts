@@ -99,6 +99,9 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
     const totalMinor = mistMoneyMinor(i.amount);
     let taxMinor = 0;
     if (i.invoiceKind === 'domestic_vat') {
+      if (i.currency !== 'CNY') {
+        throw new MistCommandError('DATA_INVALID', `国内增值税发票 ${i.code} 币种必须为 CNY，当前为 ${i.currency || '空'}`);
+      }
       if (typeof i.taxAmount !== 'number' || !Number.isFinite(i.taxAmount) || i.taxAmount < 0) {
         throw new MistCommandError('DATA_INVALID', `国内增值税发票 ${i.code} 缺少有效税额`);
       }
@@ -186,6 +189,9 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
   ) => {
     const grossMinor = mistMoneyMinor(amount);
     if (invoice?.invoiceKind === 'domestic_vat') {
+      if (currency !== 'CNY') {
+        throw new MistCommandError('DATA_INVALID', `国内增值税发票 ${invoice.code} 币种必须为 CNY，当前为 ${currency || '空'}`);
+      }
       if (typeof invoice.vatRate !== 'number' || !Number.isFinite(invoice.vatRate) || invoice.vatRate < 0) {
         throw new MistCommandError('DATA_INVALID', `国内增值税发票 ${invoice.code} 缺少有效税率`);
       }
@@ -390,6 +396,9 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
     if (expected && inMonth(c.filedAt)) cnyPair(c.filedAt, `确认应收出口退税 ${c.code} 报关单 ${c.declarationNo}`, expected, ACCOUNTS.rebateReceivable, ACCOUNTS.rebateTax, c.code);
     const approved = c.approved;
     const approvedMinor = approved ? requireMinor(approved.amount, `退税申报 ${c.code} 核准金额`) : 0;
+    if (approved && approvedMinor > expected) {
+      throw new MistCommandError('DATA_INVALID', `退税申报 ${c.code} 核准金额超过应退税额，请核对申报与核准数据或撤回后重新申报`);
+    }
     const cut = approved ? expected - approvedMinor : 0;
     if (approved && cut > 0 && inMonth(approved.date)) cnyPair(approved.date, `退税核准调减 ${c.code}（${approved.ref}）`, cut, ACCOUNTS.rebateTax, ACCOUNTS.rebateReceivable, c.code);
     const withdrawBasis = approved ? approvedMinor : expected;
@@ -413,6 +422,9 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
       if (typeof l.diff !== 'number' || !Number.isFinite(l.diff)) {
         throw new MistCommandError('DATA_INVALID', `凭证导出数据异常：期末调汇 ${rv.code} 汇兑差缺失或无效`);
       }
+      if (typeof l.amount !== 'number' || !Number.isFinite(l.amount)) {
+        throw new MistCommandError('DATA_INVALID', `凭证导出数据异常：期末调汇 ${rv.code} 原币金额缺失或无效`);
+      }
       const diff = l.diff < 0 ? -requireMinor(-l.diff, `期末调汇 ${rv.code} 汇兑差`) : requireMinor(l.diff, `期末调汇 ${rv.code} 汇兑差`);
       const account = REVAL_ACCOUNT[l.kind];
       total += diff;
@@ -430,5 +442,28 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
   }
   return out.sort((a, b) => a.date.localeCompare(b.date) || a.no.localeCompare(b.no));
 }
+const VOUCHER_FORMULA_TRIGGER = /^\s*[=+\-@\t\r]/;
+const VOUCHER_SAFE_NEGATIVE_NUMBER = /^-(?:\d+(?:\.\d+)?|\d{1,3}(?:,\d{3})+(?:\.\d+)?)$/;
+
+function escapeVoucherCell(value: string | number | null | undefined): string | number {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'number') return Number.isFinite(value) ? value : '';
+  return VOUCHER_FORMULA_TRIGGER.test(value) && !VOUCHER_SAFE_NEGATIVE_NUMBER.test(value)
+    ? `'${value}`
+    : value;
+}
+
 export const VOUCHER_HEADERS = ['日期', '凭证字号', '摘要', '科目编码', '科目名称', '币种', '原币金额', '汇率', '借方金额', '贷方金额', '来源单据'];
-export const voucherRow = (l: VoucherLine) => [l.date, l.no, l.summary, l.account, l.accountName, l.currency, l.amount, l.rate ?? '', l.debit ?? '', l.credit ?? '', l.source];
+export const voucherRow = (l: VoucherLine) => [
+  escapeVoucherCell(l.date),
+  escapeVoucherCell(l.no),
+  escapeVoucherCell(l.summary),
+  escapeVoucherCell(l.account),
+  escapeVoucherCell(l.accountName),
+  escapeVoucherCell(l.currency),
+  escapeVoucherCell(l.amount),
+  escapeVoucherCell(l.rate ?? ''),
+  escapeVoucherCell(l.debit ?? ''),
+  escapeVoucherCell(l.credit ?? ''),
+  escapeVoucherCell(l.source),
+];

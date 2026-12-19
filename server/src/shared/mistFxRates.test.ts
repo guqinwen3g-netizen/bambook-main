@@ -242,4 +242,51 @@ describe('月末汇率与报表折算口径', () => {
       expect(() => run({ type: 'fxrate.period.void', payload: { id: eurAugRateId, reason: '尝试作废' } })).toThrow(/已被期末调汇/);
     }
   });
+
+  it('P1-6: fxOrderActual 过滤零额/异币种结汇，使用 BigInt 精确折算并避免超收扭曲汇率；fxCnyMinor 校验汇率与安全整数边界', async () => {
+    const { fxCnyMinor, fxOrderActual } = await import('./mistFxRates');
+    const ctx: MistContext = { id: () => 'fx-p16', now: '2026-10-17T04:00:00Z', actorName: '测试财务', actorId: 'fin-test' };
+    const state = createMistState(ctx, 'empty');
+    state.orders.push({ id: 'o-p16', code: 'SO-P16', customer: 'Synthetic Buyer', currency: 'USD', amount: 1000 } as any);
+    state.invoices.push({ id: 'i-p16', code: 'INV-P16', orderId: 'o-p16', order: 'SO-P16', customer: 'Synthetic Buyer', due: '2026-11-01', amount: 1200, open: 0, currency: 'USD', financeStatus: 'confirmed' } as any);
+    state.receipts.push({ id: 'r-p16', code: 'BR-P16', date: '2026-10-05', payer: 'Synthetic Buyer', amount: 1200, remaining: 0, currency: 'USD', ref: 'TT-P16', state: 'matched' } as any);
+    state.allocations = [{ id: 'a-p16', receiptId: 'r-p16', invoiceId: 'i-p16', amount: 1200, currency: 'USD', createdAt: '2026-10-05T00:00:00Z', actor: '测试财务' }];
+    state.fxRecords = [
+      // 异常零金额结汇与异币种结汇均不得造成除零或污染 USD 折算
+      { id: 'fx-zero', code: 'FX-Z', kind: 'settlement', date: '2026-10-06', bankName: '', currency: 'USD', amount: 0, localCurrency: 'CNY', localAmount: 100, rate: '0', ref: '', note: '', receipts: [{ receiptId: 'r-p16', amount: 100 }] } as any,
+      { id: 'fx-eur', code: 'FX-E', kind: 'settlement', date: '2026-10-06', bankName: '', currency: 'EUR', amount: 500, localCurrency: 'CNY', localAmount: 4000, rate: '8.000000', ref: '', note: '', receipts: [{ receiptId: 'r-p16', amount: 500 }] } as any,
+      // 正常 USD 结汇 1200 @ 7.10（超收 200 USD），折算订单收入 1000 时 rate 必须保持 7.10 而非被拉高至 8.52
+      { id: 'fx-ok', code: 'FX-OK', kind: 'settlement', date: '2026-10-07', bankName: '', currency: 'USD', amount: 1200, localCurrency: 'CNY', localAmount: 8520, rate: '7.100000', ref: '', note: '', receipts: [{ receiptId: 'r-p16', amount: 1200 }] } as any,
+    ];
+    const actual = fxOrderActual(state, { id: 'o-p16', currency: 'USD', amount: 1000 }, '2026-10', '2026-10-17')!;
+    expect(Number.isFinite(actual.rate)).toBe(true);
+    expect(actual).toMatchObject({
+      rate: 7.1,
+      settledRate: '7.1000',
+      settledMinor: 100000,
+      settledCnyMinor: 710000,
+      cnyMinor: 710000,
+      estimatedMinor: 0,
+      estimated: false,
+    });
+
+    // BigInt 精确半进位验证：0.01 USD * 7.15 => 7 分（5.10 * 7.15 => 3647 分，非浮点 3646）
+    const driftState = createMistState(ctx, 'empty');
+    driftState.orders.push({ id: 'o-d', code: 'SO-D', customer: 'Synthetic Buyer', currency: 'USD', amount: 5.10 } as any);
+    driftState.invoices.push({ id: 'i-d', code: 'INV-D', orderId: 'o-d', order: 'SO-D', customer: 'Synthetic Buyer', due: '2026-11-01', amount: 5.10, open: 0, currency: 'USD', financeStatus: 'confirmed' } as any);
+    driftState.receipts.push({ id: 'r-d', code: 'BR-D', date: '2026-10-05', payer: 'Synthetic Buyer', amount: 5.10, remaining: 0, currency: 'USD', ref: 'TT-D', state: 'matched' } as any);
+    driftState.allocations = [{ id: 'a-d', receiptId: 'r-d', invoiceId: 'i-d', amount: 5.10, currency: 'USD', createdAt: '2026-10-05T00:00:00Z', actor: '测试财务' }];
+    driftState.fxPeriodRates = [{ id: 'p-d', code: 'FXM-D', month: '2026-10', currency: 'USD', rate: '7.15', source: '测试汇率', createdAt: ctx.now, actor: '测试财务' }];
+    expect(fxOrderActual(driftState, { id: 'o-d', currency: 'USD', amount: 5.10 }, '2026-10', '2026-10-17')?.cnyMinor).toBe(3647);
+
+    // fxCnyMinor 格式与安全整数边界校验
+    expect(fxCnyMinor(-1, '0.000001')).toBe(0);
+    expect(Object.is(fxCnyMinor(-1, '0.000001'), -0)).toBe(false);
+    expect(() => fxCnyMinor(100, '')).toThrow(/汇率格式无效/);
+    expect(() => fxCnyMinor(100, '-7.1')).toThrow(/汇率格式无效/);
+    expect(() => fxCnyMinor(100, '7.1234567')).toThrow(/汇率格式无效/);
+    expect(() => fxCnyMinor(100, '0.000000')).toThrow(/汇率必须大于零/);
+    expect(() => fxCnyMinor(1.5, '7.1')).toThrow(/安全整数/);
+    expect(() => fxCnyMinor(Number.MAX_SAFE_INTEGER, '2')).toThrow(/超出安全整数范围/);
+  });
 });
