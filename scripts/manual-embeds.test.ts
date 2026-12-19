@@ -55,6 +55,7 @@ describe('manual-embeds declarative mapping & handoff topology', () => {
       'tutorial-manager-inline-handwritten-approve',
       'tutorial-quote-approve',
       'tutorial-order-approve',
+      'tutorial-order-change',
       'tutorial-purchase-approve',
       'tutorial-payment-approve',
     ]);

@@ -1,0 +1,151 @@
+{
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 280,
+        "y": 436,
+        "width": 1118,
+        "height": 92
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 796,
+        "y": 183,
+        "width": 82,
+        "height": 40
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 888,
+        "y": 481,
+        "width": 524,
+        "height": 40
+      }
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 494,
+        "y": 286,
+        "width": 207,
+        "height": 40
+      },
+      "value": "1260"
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 494,
+        "y": 673,
+        "width": 452,
+        "height": 81
+      },
+      "value": "客户追加双面羊毛城市大衣 60 件（1200→1260），整单交期同步顺延至 2026-11-15。"
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 872,
+        "y": 775,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 280,
+        "y": 311,
+        "width": 1118,
+        "height": 343
+      }
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 1020,
+        "y": 239,
+        "width": 113,
+        "height": 40
+      }
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 1326,
+        "y": 303,
+        "width": 72,
+        "height": 32
+      }
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 1249,
+        "y": 418,
+        "width": 113,
+        "height": 40
+      }
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 494,
+        "y": 673,
+        "width": 452,
+        "height": 81
+      },
+      "value": "已与工厂确认：追加 60 件大衣面料库存充足，PO-L-0418 排产可于 2026-11-15 前完工交货，附主管要求补核说明。"
+    },
+    {
+      "image": "12.webp",
+      "target": {
+        "x": 1020,
+        "y": 239,
+        "width": 113,
+        "height": 40
+      }
+    },
+    {
+      "image": "13.webp",
+      "target": {
+        "x": 1248,
+        "y": 303,
+        "width": 72,
+        "height": 32
+      }
+    },
+    {
+      "image": "14.webp",
+      "target": {
+        "x": 462,
+        "y": 568,
+        "width": 516,
+        "height": 181
+      }
+    },
+    {
+      "image": "15.webp",
+      "target": {
+        "x": 892,
+        "y": 771,
+        "width": 86,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "bea695474b36c2ccfa3e0e9117950438f55e394c",
+    "capturedAt": "2026-12-19T15:43:10.342Z"
+  }
+}

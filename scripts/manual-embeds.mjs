@@ -70,6 +70,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-quote-convert',
       'tutorial-order-excel-import',
       'tutorial-order-contract',
+      'tutorial-order-change',
       'tutorial-order-lines',
       'tutorial-order-submit',
       'tutorial-purchase-draft',
@@ -125,6 +126,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-manager-inline-handwritten-approve',
       'tutorial-quote-approve',
       'tutorial-order-approve',
+      'tutorial-order-change',
       'tutorial-purchase-approve',
       'tutorial-payment-approve',
     ],
@@ -362,6 +364,7 @@ export const CHAPTER_LESSONS = {
   '50-报价版本与订单变更': [
     'tutorial-quote-create-submit',
     'tutorial-order-manual-create',
+    'tutorial-order-change',
     'tutorial-order-excel-import',
     'tutorial-quote-convert',
     'tutorial-order-contract',
