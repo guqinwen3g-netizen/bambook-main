@@ -505,7 +505,9 @@
         "development.sample.dispatch"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-dev-rounds"
+      ],
       "note": "2026-11-05 本机走查：三轮打样、寄样，库存扣减正确"
     },
     {

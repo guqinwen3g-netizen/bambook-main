@@ -130,14 +130,14 @@ describe('wiki-build full-site visual animation integration', () => {
     try {
       buildWiki(['--out-dir', outDir]);
       const html = fs.readFileSync(path.join(outDir, 'index.html'), 'utf8');
-      expect(html.match(/data-lesson data-frames=/g)).toHaveLength(82);
+      expect(html.match(/data-lesson data-frames=/g)).toHaveLength(83);
 
       const dom = new JSDOM(html);
       const doc = dom.window.document;
 
-      // 1. Start page upgrades all 82 course cards into 16:10 thumbnail media cards.
+      // 1. Start page upgrades all 83 course cards into 16:10 thumbnail media cards.
       const startCards = [...doc.querySelectorAll('#start .learning-card.lesson-media-card')];
-      expect(startCards).toHaveLength(82);
+      expect(startCards).toHaveLength(83);
       for (const card of startCards) {
         expect(card.querySelector('img')?.getAttribute('src')).toMatch(/^assets\/lessons\/[\w-]+\/[a-f0-9]{64}\/\d+\.webp$/);
         expect(card.querySelector('.lesson-media-badge')?.textContent).toBe('▶ 动画课');
@@ -207,8 +207,8 @@ describe('wiki-build full-site visual animation integration', () => {
       const backToTop = doc.querySelector('button.back-to-top[data-back-to-top]');
       expect(backToTop).not.toBeNull();
       expect(backToTop?.hasAttribute('hidden')).toBe(true);
-      expect(doc.querySelectorAll('[data-lesson] .lesson-bar [data-speed]')).toHaveLength(82);
-      expect(doc.querySelectorAll('[data-lesson] .lesson-bar [data-lightbox-open]')).toHaveLength(82);
+      expect(doc.querySelectorAll('[data-lesson] .lesson-bar [data-speed]')).toHaveLength(83);
+      expect(doc.querySelectorAll('[data-lesson] .lesson-bar [data-lightbox-open]')).toHaveLength(83);
       expect(doc.querySelectorAll('[data-lesson-showcase] .showcase-head [data-speed]').length).toBeGreaterThanOrEqual(32);
       expect(doc.querySelectorAll('[data-showcase-pane] [data-lightbox-open]').length).toBeGreaterThanOrEqual(32);
       expect(doc.querySelectorAll('.chapter.role-manual [data-role-flow-toggle]')).toHaveLength(6);
