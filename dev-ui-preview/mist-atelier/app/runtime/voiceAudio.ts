@@ -129,6 +129,7 @@ export class RealtimePcmPlayer {
     if (this.nextStartTime - this.context.currentTime > 90) throw new Error('语音播放缓冲已满');
     await this.ensureRunning();
     if (epoch !== this.playbackEpoch || this.currentState() === 'closed') return;
+    if (this.nextStartTime - this.context.currentTime > 90) throw new Error('语音播放缓冲已满');
 
     const buffer = this.context.createBuffer(1, samples.length, this.sourceSampleRate);
     buffer.copyToChannel(samples, 0);

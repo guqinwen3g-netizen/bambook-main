@@ -163,9 +163,10 @@ function tableOverflows(el: HTMLElement) {
 /* ───────────── Sparkline ───────────── */
 export function Sparkline({ points, width = 96, height = 28, tone = 'accent' }: { points: number[]; width?: number; height?: number; tone?: 'accent' | 'ok' | 'warn' | 'bad' }) {
   const id = React.useId().replace(/:/g, '');
-  if (points.length < 2) return null;
-  const max = Math.max(...points), min = Math.min(...points);
-  const xy = points.map((p, i) => [i * (width / (points.length - 1)), height - 3 - ((p - min) / (max - min || 1)) * (height - 8)]);
+  const finitePoints = points.filter(p => Number.isFinite(p));
+  if (finitePoints.length < 2) return null;
+  const max = Math.max(...finitePoints), min = Math.min(...finitePoints);
+  const xy = finitePoints.map((p, i) => [i * (width / (finitePoints.length - 1)), height - 3 - ((p - min) / (max - min || 1)) * (height - 8)]);
   const d = xy.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join(' ');
   const color = `var(--mist-${tone})`;
   return (
@@ -208,16 +209,17 @@ export function Pipeline<V extends string | number>({ items, value, onChange }: 
 export type DonutSlice = { label: React.ReactNode; value: number; color: string; display?: React.ReactNode };
 /** 环形占比图 + 图例。第一段为主值，中心显示其百分比。 */
 export function Donut({ slices, centerLabel, caption }: { slices: DonutSlice[]; centerLabel?: string; caption?: React.ReactNode }) {
-  const total = slices.reduce((s, x) => s + x.value, 0) || 1;
+  const safeValues = slices.map(x => (Number.isFinite(x.value) ? Math.max(0, x.value) : 0));
+  const total = safeValues.reduce((s, v) => s + v, 0) || 1;
   let offset = 25;
-  const firstValue = slices.length > 0 ? slices[0].value : 0;
+  const firstValue = safeValues.length > 0 ? safeValues[0] : 0;
   const main = Math.round(firstValue / total * 100);
   return (
     <div className="mist-donut">
       <svg viewBox="0 0 42 42" role="img" aria-label={uiText(`${centerLabel ?? ''} ${main}%`)}>
         <circle cx="21" cy="21" r="15.9" fill="none" stroke="var(--mist-sunken)" strokeWidth="5" />
         {slices.map((s, i) => {
-          const pct = s.value / total * 100;
+          const pct = safeValues[i] / total * 100;
           const el = <circle key={i} cx="21" cy="21" r="15.9" fill="none" stroke={s.color} strokeWidth="5" strokeDasharray={`${pct} ${100 - pct}`} strokeDashoffset={offset} strokeLinecap={i === 0 ? 'round' : undefined} />;
           offset -= pct;
           return s.color === 'transparent' ? null : el;

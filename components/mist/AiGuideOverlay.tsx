@@ -716,6 +716,8 @@ export function AiGuideOverlay({
   }, [agentStatus]);
 
   const [modalRelay, setModalRelay] = React.useState<ModalRelayState | null>(null);
+  const modalRelayRef = React.useRef<ModalRelayState | null>(null);
+  modalRelayRef.current = modalRelay;
   const [suspendedByModal, setSuspendedByModal] = React.useState(false);
   const [spotlight, setSpotlight] = React.useState<(AiGuideRect & { radius: number }) | null>(null);
   const [cardPos, setCardPos] = React.useState<AiGuideCardPosition | null>(null);
@@ -754,7 +756,8 @@ export function AiGuideOverlay({
       }
 
       // 弹窗已经打开，取消底层按钮点击残留的自动步进定时器，避免底层偷偷跳步或误关
-      if (advanceTimerRef.current !== null) {
+      // 若已在同一弹窗接力中，保留弹窗内当前步骤自身的自动步进定时器
+      if (modalRelayRef.current?.modal !== topModal && advanceTimerRef.current !== null) {
         window.clearTimeout(advanceTimerRef.current);
         advanceTimerRef.current = null;
       }
@@ -786,10 +789,22 @@ export function AiGuideOverlay({
     syncModalState();
 
     let observer: MutationObserver | null = null;
+    let modalRafId = 0;
+    const scheduleSyncModalState = () => {
+      if (disposed || modalRafId) return;
+      if (typeof window.requestAnimationFrame === 'function') {
+        modalRafId = window.requestAnimationFrame(() => {
+          modalRafId = 0;
+          syncModalState();
+        });
+      } else {
+        syncModalState();
+      }
+    };
     if (typeof MutationObserver !== 'undefined') {
       const observeRoot = root instanceof HTMLElement ? root : document.body;
       if (observeRoot) {
-        observer = new MutationObserver(() => syncModalState());
+        observer = new MutationObserver(() => scheduleSyncModalState());
         observer.observe(observeRoot, {
           childList: true,
           subtree: true,
@@ -801,6 +816,10 @@ export function AiGuideOverlay({
 
     return () => {
       disposed = true;
+      if (modalRafId && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(modalRafId);
+        modalRafId = 0;
+      }
       observer?.disconnect();
     };
   }, [propStep, portalTarget, agentMode]);
@@ -888,6 +907,18 @@ export function AiGuideOverlay({
   const agentFinished = Boolean(
     agentMode && (agentStatus === 'completed' || agentStatus === 'taken_over' || agentStatus === 'idle'),
   );
+
+  // 关闭、结束、更换步骤集或从后往前重新开启同一 steps 引用时重置已关闭防重入标记
+  const prevStepsRef = React.useRef<readonly AiGuideStep[]>(steps);
+  const prevActiveIndexRef = React.useRef(activeIndex);
+  React.useEffect(() => {
+    const restartedSameSteps = prevStepsRef.current === steps && activeIndex < prevActiveIndexRef.current;
+    if (!propStep || agentFinished || prevStepsRef.current !== steps || restartedSameSteps) {
+      closedForStepsRef.current = null;
+    }
+    prevStepsRef.current = steps;
+    prevActiveIndexRef.current = activeIndex;
+  }, [steps, activeIndex, propStep, agentFinished]);
 
   // 目标追踪、滚动进视口、点击自动推进与目标消失容错跳过
   React.useEffect(() => {
@@ -1083,7 +1114,17 @@ export function AiGuideOverlay({
       }
 
       const onKeyInteract = (event: KeyboardEvent) => {
-        if (event.key === 'Enter' || event.key === ' ') handleTargetInteraction();
+        if (event.isComposing || event.keyCode === 229) return;
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        const target = event.target instanceof Element ? event.target : null;
+        if (target) {
+          const tag = target.tagName;
+          if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+          if (target instanceof HTMLElement && target.isContentEditable) return;
+          const editableHost = target.closest('[contenteditable]');
+          if (editableHost && editableHost.getAttribute('contenteditable') !== 'false') return;
+        }
+        handleTargetInteraction();
       };
       el.addEventListener('click', handleTargetInteraction, true);
       el.addEventListener('change', handleTargetInteraction, true);
@@ -1160,10 +1201,12 @@ export function AiGuideOverlay({
     window.addEventListener('resize', onViewportChange);
     window.addEventListener('scroll', onViewportChange, true);
 
+    let mutationRafId = 0;
     if (typeof MutationObserver !== 'undefined') {
       const observeRoot = searchRoot instanceof HTMLElement ? searchRoot : document.body;
       if (observeRoot) {
-        mutationObserver = new MutationObserver(() => {
+        const runMutationCheck = () => {
+          mutationRafId = 0;
           if (disposed) return;
           if (!currentEl) {
             const appeared = findVisibleGuideElement(step.target, searchRoot);
@@ -1171,6 +1214,14 @@ export function AiGuideOverlay({
             return;
           }
           scheduleMeasure();
+        };
+        mutationObserver = new MutationObserver(() => {
+          if (disposed || mutationRafId) return;
+          if (typeof window.requestAnimationFrame === 'function') {
+            mutationRafId = window.requestAnimationFrame(runMutationCheck);
+          } else {
+            runMutationCheck();
+          }
         });
         mutationObserver.observe(observeRoot, {
           childList: true,
@@ -1184,9 +1235,14 @@ export function AiGuideOverlay({
     return () => {
       disposed = true;
       if (rafId && typeof window.cancelAnimationFrame === 'function') window.cancelAnimationFrame(rafId);
+      if (mutationRafId && typeof window.cancelAnimationFrame === 'function') window.cancelAnimationFrame(mutationRafId);
       if (waitTimer !== null) window.clearTimeout(waitTimer);
       for (const timerId of revealTimers) window.clearTimeout(timerId);
       clearAdvanceTimer();
+      if (confirmGateTimerRef.current !== null) {
+        window.clearTimeout(confirmGateTimerRef.current);
+        confirmGateTimerRef.current = null;
+      }
       detachInteract?.();
       detachTransition?.();
       resizeObserver?.disconnect();

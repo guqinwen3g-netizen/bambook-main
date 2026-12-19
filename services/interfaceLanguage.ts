@@ -15,11 +15,22 @@ export function interfaceLocale(): InterfaceLocale {
   return preference === 'system' ? systemLocale() : preference;
 }
 
+const BUNDLE_RETRY_COOLDOWN_MS = 30_000;
+const BUNDLE_MAX_RETRIES = 3;
+
 let englishBundle: EnglishBundle | null = null;
 let pendingLoad: Promise<void> | null = null;
+let lastLoadFailureAt = 0;
+let loadFailureCount = 0;
+let lastLoadError: unknown = null;
 let bundleVersion = 0;
 const listeners = new Set<() => void>();
 const cache = new Map<string, string>();
+
+function isBundleLoadBlocked(): boolean {
+  return loadFailureCount >= BUNDLE_MAX_RETRIES
+    || (loadFailureCount > 0 && Date.now() - lastLoadFailureAt < BUNDLE_RETRY_COOLDOWN_MS);
+}
 
 const subscribeBundle = (listener: () => void) => {
   listeners.add(listener);
@@ -34,25 +45,36 @@ export function isEnglishCatalogueLoaded(): boolean {
 /** Single-flight idempotent loader for the English UI catalogue; zero cost in zh-CN mode. */
 export function ensureEnglishCatalogue(): Promise<void> {
   if (englishBundle) return Promise.resolve();
-  if (!pendingLoad) {
-    pendingLoad = import('./locales/en-US-bundle')
-      .then(mod => {
-        englishBundle = mod.getEnglishBundle();
-        cache.clear();
-        bundleVersion += 1;
-        for (const notify of listeners) notify();
-      })
-      .catch(error => {
-        pendingLoad = null;
-        throw error;
-      });
+  if (pendingLoad) return pendingLoad;
+  if (isBundleLoadBlocked()) {
+    return Promise.reject(lastLoadError ?? new Error('Failed to load English UI catalogue'));
   }
+  pendingLoad = import('./locales/en-US-bundle')
+    .then(mod => {
+      englishBundle = mod.getEnglishBundle();
+      lastLoadFailureAt = 0;
+      loadFailureCount = 0;
+      lastLoadError = null;
+      cache.clear();
+      bundleVersion += 1;
+      for (const notify of listeners) notify();
+    })
+    .catch(error => {
+      pendingLoad = null;
+      lastLoadFailureAt = Date.now();
+      loadFailureCount += 1;
+      lastLoadError = error;
+      throw error;
+    });
   return pendingLoad;
 }
 
 /** Update device locale preference and kick off English bundle loading if needed. */
 export function setInterfaceLanguage(preference: 'system' | InterfaceLocale): void {
   writeDevice('locale', preference);
+  lastLoadFailureAt = 0;
+  loadFailureCount = 0;
+  lastLoadError = null;
   if (interfaceLocale() === 'en-US') void ensureEnglishCatalogue().catch(() => {});
 }
 
@@ -64,7 +86,7 @@ export function localizedPageTitle(title: string): string {
 export function uiText<T>(source: T): T {
   if (typeof source !== 'string' || interfaceLocale() !== 'en-US') return source;
   if (!englishBundle) {
-    void ensureEnglishCatalogue().catch(() => {});
+    if (!isBundleLoadBlocked()) void ensureEnglishCatalogue().catch(() => {});
     return source;
   }
   const { catalogue, patterns } = englishBundle;
@@ -88,7 +110,7 @@ export function ui(strings: TemplateStringsArray, ...values: unknown[]): string 
   let translated = key;
   if (interfaceLocale() === 'en-US') {
     if (englishBundle) translated = englishBundle.catalogue[key] ?? key;
-    else void ensureEnglishCatalogue().catch(() => {});
+    else if (!isBundleLoadBlocked()) void ensureEnglishCatalogue().catch(() => {});
   }
   return translated.replace(/\{(\d+)\}/g, (_, index) => String(values[Number(index)] ?? ''));
 }
@@ -105,7 +127,7 @@ export function useInterfaceLanguage() {
   const locale = preference === 'system' ? deviceLocale : preference;
   React.useEffect(() => {
     document.documentElement.lang = locale;
-    if (locale === 'en-US' && !englishBundle) void ensureEnglishCatalogue().catch(() => {});
+    if (locale === 'en-US' && !englishBundle && !isBundleLoadBlocked()) void ensureEnglishCatalogue().catch(() => {});
   }, [locale]);
   return locale;
 }

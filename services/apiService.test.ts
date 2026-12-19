@@ -47,7 +47,7 @@ describe('apiService product reads', () => {
 
     const { apiService } = await import('./apiService');
 
-    await expect(apiService.listProducts('https://jiangsupanda.com/bambook')).rejects.toThrow('upstream timeout');
+    await expect(apiService.listProducts('https://bambook.sylway.cloud')).rejects.toThrow('upstream timeout');
   });
 
   it('requests a bounded product page for the global product snapshot', async () => {
@@ -57,7 +57,7 @@ describe('apiService product reads', () => {
     }));
     vi.stubGlobal('fetch', fetchMock);
 
-    await apiService.listProducts('https://jiangsupanda.com/bambook');
+    await apiService.listProducts('https://bambook.sylway.cloud');
 
     expect(fetchMock).toHaveBeenCalledWith(
       expect.stringContaining('/api/v1/products/assets?limit=500'),
@@ -294,7 +294,7 @@ describe('apiService getStoredConfig 默认端点（DEV 闭环本地 / PROD 生�
   });
 
   it('DEV 下默认 cloudEndpoint 落本地后端，即使 env 存在生产 VITE_CLOUD_ENDPOINT 也不采用', async () => {
-    vi.stubEnv('VITE_CLOUD_ENDPOINT', 'https://jiangsupanda.com/bambook');
+    vi.stubEnv('VITE_CLOUD_ENDPOINT', 'https://bambook.sylway.cloud');
 
     const { apiService } = await import('./apiService');
 
@@ -306,7 +306,7 @@ describe('apiService getStoredConfig 默认端点（DEV 闭环本地 / PROD 生�
 
     const { apiService } = await import('./apiService');
 
-    expect(apiService.getStoredConfig().cloudEndpoint).toBe('https://jiangsupanda.com/bambook');
+    expect(apiService.getStoredConfig().cloudEndpoint).toBe('https://bambook.sylway.cloud');
   });
 });
 
@@ -338,5 +338,61 @@ describe('order main approval client contract', () => {
   it('rejects an invalid submit acknowledgement instead of showing a false submission', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 201, json: async () => ({ ok: true, item: { id: 'OAP_1', actionType: 'order:confirmation_sign' } }) })));
     await expect(apiService.submitOrderMainApproval('ORD_1', 'http://local/api')).rejects.toThrow('提交回执无效');
+  });
+});
+
+describe('W66 P2-17: apiService storage, timeout, and probe cleanup', () => {
+  beforeEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it('handles throwing localStorage gracefully in getStoredConfig and saveConfig', () => {
+    const blocked = {
+      getItem: vi.fn(() => { throw new Error('SecurityError'); }),
+      setItem: vi.fn(() => { throw new Error('QuotaExceededError'); }),
+      removeItem: vi.fn(),
+      clear: vi.fn(),
+    };
+    vi.stubGlobal('localStorage', blocked);
+    vi.stubGlobal('sessionStorage', blocked);
+
+    const cfg = apiService.getStoredConfig();
+    expect(cfg.databaseId).toBe('panda-node-v1');
+    expect(() => apiService.saveConfig(cfg)).not.toThrow();
+  });
+
+  it('clears timeoutId in testConnection finally', async () => {
+    const clearSpy = vi.spyOn(globalThis, 'clearTimeout');
+    vi.stubGlobal('window', { location: { protocol: 'https:' } });
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ status: 'ok' }) })));
+
+    const res = await apiService.testConnection('https://bambook.sylway.cloud');
+    expect(res.ok).toBe(true);
+    expect(clearSpy).toHaveBeenCalled();
+    clearSpy.mockRestore();
+  });
+
+  it('clears img.onload and img.onerror when probePhysicalLink times out', async () => {
+    vi.useFakeTimers();
+    let createdImg: { onload: (() => void) | null; onerror: (() => void) | null; src: string } | null = null;
+    class MockImage {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      src = '';
+      constructor() {
+        createdImg = this;
+      }
+    }
+    vi.stubGlobal('Image', MockImage);
+
+    const promise = apiService.probePhysicalLink('127.0.0.1');
+    expect(createdImg?.onload).toBeTypeOf('function');
+    expect(createdImg?.onerror).toBeTypeOf('function');
+    vi.advanceTimersByTime(2500);
+    await expect(promise).resolves.toBe(false);
+    expect(createdImg?.onload).toBeNull();
+    expect(createdImg?.onerror).toBeNull();
+    vi.useRealTimers();
   });
 });

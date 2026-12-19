@@ -2,7 +2,7 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { DataTable, MistRoot } from '.';
+import { DataTable, Donut, MistRoot, Sparkline } from '.';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 let host: HTMLElement, root: Root;
 beforeEach(() => { host = document.createElement('div'); document.body.append(host); root = createRoot(host); });
@@ -165,4 +165,37 @@ it('sorts strings naturally with zh-Hans-CN numeric collation and clears stale s
   const remainingHeader = host.querySelectorAll<HTMLElement>('[role="columnheader"]')[0];
   expect(remainingHeader.getAttribute('aria-sort')).toBe('none');
   expect(firstColValues()).toEqual(['森马', '安踏', '波司登']);
+});
+
+it('W66 P2-19: clamps negative Donut values and filters non-finite Sparkline points', () => {
+  act(() =>
+    root.render(
+      <MistRoot>
+        <Donut
+          centerLabel="完成"
+          slices={[
+            { label: '正常', value: 40, color: 'var(--mist-ok)' },
+            { label: '负数', value: -10, color: 'var(--mist-bad)' },
+          ]}
+        />
+        <Sparkline points={[10, Number.NaN, 20, Number.POSITIVE_INFINITY, 30]} />
+      </MistRoot>,
+    ),
+  );
+  const arcs = Array.from(host.querySelectorAll<SVGCircleElement>('.mist-donut circle[stroke-dasharray]'));
+  expect(arcs).toHaveLength(2);
+  for (const arc of arcs) {
+    const dash = arc.getAttribute('stroke-dasharray') ?? '';
+    expect(dash).not.toMatch(/-/);
+    expect(dash).not.toMatch(/NaN/);
+  }
+  const sparkPaths = Array.from(host.querySelectorAll<SVGPathElement>('.mist-spark path'));
+  expect(sparkPaths.length).toBeGreaterThan(0);
+  for (const p of sparkPaths) {
+    const d = p.getAttribute('d') ?? '';
+    expect(d).not.toMatch(/NaN|Infinity/);
+  }
+
+  act(() => root.render(<MistRoot><Sparkline points={[Number.NaN, 1, Number.NEGATIVE_INFINITY]} /></MistRoot>));
+  expect(host.querySelector('.mist-spark')).toBeNull();
 });

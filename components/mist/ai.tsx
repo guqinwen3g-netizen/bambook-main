@@ -298,6 +298,7 @@ export function AssistantDrawer({
   const composingRef = React.useRef(false);
   const compositionEndAtRef = React.useRef(0);
   const copyTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dragCleanupRef = React.useRef<((resetState?: boolean) => void) | null>(null);
   const recognitionRef = React.useRef<BrowserSpeechRecognition | null>(null);
   const voiceNoticeTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const voiceBaseDraftRef = React.useRef('');
@@ -352,6 +353,7 @@ export function AssistantDrawer({
   React.useEffect(() => () => {
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     if (voiceNoticeTimerRef.current) clearTimeout(voiceNoticeTimerRef.current);
+    dragCleanupRef.current?.(false);
     stopVoiceSession(true);
   }, [stopVoiceSession]);
 
@@ -376,9 +378,14 @@ export function AssistantDrawer({
       return;
     }
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(text).then(() => markCopied(index), () => {});
+      void navigator.clipboard.writeText(text).then(
+        () => markCopied(index),
+        () => showVoiceNotice(uiText('复制失败，请手动选中复制')),
+      );
+    } else {
+      showVoiceNotice(uiText('复制失败，请手动选中复制'));
     }
-  }, [onCopy, markCopied]);
+  }, [onCopy, markCopied, showVoiceNotice]);
 
   const isMinimized = controlledMinimized ?? internalMinimized;
   isMinimizedRef.current = isMinimized;
@@ -418,6 +425,7 @@ export function AssistantDrawer({
       }
     }
     if (!expanded) {
+      dragCleanupRef.current?.(true);
       stopVoiceSession(true);
       if (wasExpandedRef.current) {
         const previous = restoreFocusRef.current;
@@ -546,6 +554,8 @@ export function AssistantDrawer({
     const panelHeight = rect.height || 560;
     let moved = false;
 
+    dragCleanupRef.current?.(true);
+
     const onMove = (moveEvent: PointerEvent) => {
       const dx = moveEvent.clientX - startX;
       const dy = moveEvent.clientY - startY;
@@ -562,13 +572,17 @@ export function AssistantDrawer({
       ));
     };
 
-    const onUp = () => {
-      setDragging(false);
+    const cleanupDrag = (resetState = true) => {
+      if (resetState) setDragging(false);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      if (dragCleanupRef.current === cleanupDrag) dragCleanupRef.current = null;
     };
 
+    const onUp = () => cleanupDrag(true);
+
+    dragCleanupRef.current = cleanupDrag;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);

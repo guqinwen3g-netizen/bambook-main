@@ -516,3 +516,38 @@ it('W58: closes an upper-layer Dialog or CommandPalette on Escape even when an e
   key(modalInput, 'Escape');
   expect(onDialogClose).toHaveBeenCalledTimes(1);
 });
+
+it('W66 P2-19: guards empty ActionMenu arrow navigation and avoids duplicate label key warnings', () => {
+  const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const emptyHost = render(
+      <MistRoot>
+        <ActionMenu label="空菜单" icon={MoreHorizontal} items={[]} />
+      </MistRoot>,
+    );
+    const emptyTrigger = emptyHost.querySelector<HTMLButtonElement>('button[aria-label="空菜单"]')!;
+    act(() => emptyTrigger.click());
+    const emptyMenu = emptyHost.querySelector<HTMLElement>('[role="menu"]')!;
+    expect(() => key(emptyMenu, 'ArrowDown')).not.toThrow();
+    expect(() => key(emptyMenu, 'ArrowUp')).not.toThrow();
+
+    const dupHost = render(
+      <MistRoot>
+        <ActionMenu
+          label="重复菜单"
+          icon={MoreHorizontal}
+          items={[
+            { label: '查看', onSelect: () => {} },
+            { label: '查看', onSelect: () => {} },
+          ]}
+        />
+      </MistRoot>,
+    );
+    const dupTrigger = dupHost.querySelector<HTMLButtonElement>('button[aria-label="重复菜单"]')!;
+    act(() => dupTrigger.click());
+    expect(dupHost.querySelectorAll('[role="menuitem"]')).toHaveLength(2);
+    expect(errorSpy.mock.calls.flat().join(' ')).not.toMatch(/same key/i);
+  } finally {
+    errorSpy.mockRestore();
+  }
+});
