@@ -798,4 +798,40 @@ describe('Wave 32 Track 2: P0-2 八岗位审批提级/Agent 通知读投影白�
     expect(canReadFile(state, actor(['products:read']), 'f-prod', empty, 'owner', undefined, undefined, 'ws-report-1')).toBe(true);
     expect(canReadFile(state, actor(['orders:read']), 'f-prod', empty, 'owner', undefined, undefined, 'ws-report-1')).toBe(false);
   });
+
+  it('W74-Fix-B: masks procurement and RFQ agentProposals.command.payload without mutating persisted state', () => {
+    const state = empty();
+    state.agentProposals = [
+      {
+        id: 'prop-rfq',
+        ownerId: 'qc-reader',
+        owner: '质检员',
+        createdAt: context.now,
+        state: 'pending',
+        command: { type: 'rfq.quote', payload: { id: 'rfq-1', supplierId: 'sup-1', price: 88.5, currency: 'CNY', note: '报价 ¥88.5/米' } },
+        summary: ['登记询价报价 ¥88.5/米'],
+      },
+      {
+        id: 'prop-po',
+        ownerId: 'qc-reader',
+        owner: '质检员',
+        createdAt: context.now,
+        state: 'pending',
+        command: { type: 'fulfillment.procurement.save', payload: { supplierId: 'sup-1', lines: [{ sku: 'A', price: 120 }], note: '单价 120 元/件' } },
+        summary: ['保存采购单 单价 120 元/件'],
+      },
+    ] as any;
+    const before = structuredClone(state.agentProposals);
+
+    const masked = projectState(state, actor(['procurement:read', 'qc:read'], 'qc-reader'), empty, 'owner').state.agentProposals!;
+    expect(masked[0].command.payload).toEqual({ id: 'rfq-1', supplierId: 'sup-1', currency: 'CNY', note: '报价 已隐藏' });
+    expect(masked[0].summary).toEqual(['登记询价报价 已隐藏']);
+    expect(masked[1].command.payload).toEqual({ supplierId: 'sup-1', lines: [{ sku: 'A' }], note: '已隐藏' });
+    expect(masked[1].summary).toEqual(['保存采购单 已隐藏']);
+    expect(state.agentProposals).toEqual(before);
+
+    const buyer = projectState(state, actor(['procurement:read', 'procurement:write'], 'qc-reader'), empty, 'owner').state.agentProposals!;
+    expect(buyer[0].command.payload).toMatchObject({ price: 88.5, note: '报价 ¥88.5/米' });
+    expect(buyer[1].command.payload).toMatchObject({ lines: [{ sku: 'A', price: 120 }] });
+  });
 });

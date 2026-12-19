@@ -9,8 +9,10 @@ import multer from 'multer';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { requireAuth, pickRequestToken } from '../auth/middleware';
+import { CompanyAccessError } from '../auth/companyAccess';
 import { isCurrentSessionRevoked } from '../auth/currentSessionRevocation';
 import type { TokenPayload } from '../auth/service';
+import { MistCommandError } from '../shared/mistWorkspacePure';
 import { MistRepository, type MistContract } from './repository';
 import { MistPrivateFiles, MIST_FILE_MAX_BYTES } from './files';
 import type { ImagePreviewMode } from './imagePreview';
@@ -24,7 +26,7 @@ import { hasScope } from '../auth/permissionService';
 import { codexSubscriptions, CodexSubscriptionError, PLATFORM_SUBJECT, personalSubject, type CodexSubscriptionService } from '../ai/codexSubscription';
 import { platformProfileList } from '../ai/platformModel';
 import { Semaphore } from '../ai/runtime';
-import { platformProviders, type PlatformProviderStore } from '../ai/platformProviders';
+import { platformProviders, PlatformProviderError, type PlatformProviderStore } from '../ai/platformProviders';
 import type { MarketStore } from '../ai/marketQuotes';
 import { resolveEnvProviderChain, testLlmProvider } from '../ai/llmProviders';
 import { SYSTEM_ROLE_IDS } from '../_shared/rolePermissionMatrix';
@@ -61,8 +63,37 @@ function exactBody(body: unknown, allowed: string[]) {
   if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => !allowed.includes(key))) fail('INVALID_INPUT', '请求字段无效；身份只能来自登录会话', 400);
   return body as Record<string, any>;
 }
+const KNOWN_SAFE_PROVIDER_TEST_MESSAGES = new Set([
+  '模型服务认证失败，请检查密钥配置',
+  '模型接口地址或模型标识不可用，请检查接口地址与模型配置',
+  '模型服务请求频率受限或额度不足，请稍后重试',
+  '请求内容超出模型上下文长度限制',
+  '模型服务拒绝了请求参数，请检查模型配置',
+  '连接模型服务超时，请检查网络或服务地址',
+  '模型服务暂时不可用，请稍后重试',
+  '模型服务请求失败，请检查服务配置或稍后重试',
+  '无法解析接口域名，请检查接口地址是否正确',
+  '无法连接到模型服务，请检查服务地址与网络设置',
+  '模型服务返回内容过大，请缩小输入后重试',
+  '模型服务未返回有效内容，请稍后重试',
+  '接口地址不是有效网址',
+  '生产环境接口地址须使用 https',
+  '生产环境禁止配置内网或本机地址作为 AI 接口地址',
+  '无法解析 AI 接口域名',
+]);
+function isTrustedPublicError(error: unknown): error is { code: string; status: number; message: string; retryAfterSeconds?: number } {
+  if (error instanceof MistApiError) return true;
+  const trustedClientClass =
+    error instanceof MistCommandError ||
+    error instanceof CompanyAccessError ||
+    error instanceof CodexSubscriptionError ||
+    error instanceof PlatformProviderError;
+  if (!trustedClientClass) return false;
+  const status = Number(error.status);
+  return typeof error.code === 'string' && Number.isInteger(status) && status >= 400 && status < 500;
+}
 function publicError(res: Response, error: any) {
-  const known = error instanceof MistApiError || (typeof error?.code === 'string' && Number(error?.status) >= 400 && Number(error?.status) < 500);
+  const known = isTrustedPublicError(error);
   const status = known ? Number(error.status) : 500;
   const retryAfter = Number(error?.retryAfterSeconds);
   if (status === 429 && Number.isFinite(retryAfter) && retryAfter > 0) {
@@ -949,7 +980,23 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   const subscriptions = () => options.subscriptions ?? codexSubscriptions();
   // 个人订阅与其他 Mist 路由同一实时授权：重载账号，拒绝停用、已撤销、待改密的会话，再按当前权限判定 ai:chat。
   const aiActor = async (req: Request) => { const a = actor(req); if (!a?.userId || isAgentActor(a)) fail('FORBIDDEN', '当前账号无助手使用权限', 403); return repository.currentActor(a, 'ai:chat'); };
-  const platformAdmin = async (req: Request) => { const a = actor(req); if (options.prisma) { if (!a?.userId || isAgentActor(a)) fail('FORBIDDEN', '仅平台管理员可配置平台模型', 403); const current = await options.prisma.userAccount.findUnique({ where: { id: a.userId }, select: { platformRole: true, status: true, deletedAt: true, metadata: true } }); assertCurrentAccount(current, a); if (current.platformRole !== 'platform_admin') fail('FORBIDDEN', '仅平台管理员可配置平台模型', 403); } else if (!a?.userId || !(a.roles ?? []).some(role => role === 'owner' || role === (SYSTEM_ROLE_IDS.SUPER_ADMIN as unknown))) fail('FORBIDDEN', '仅管理员可配置平台模型', 403); return a; };
+  const platformAdmin = async (req: Request) => {
+    const a = actor(req);
+    if (options.prisma) {
+      if (!a?.userId || isAgentActor(a)) fail('FORBIDDEN', '仅平台管理员可配置平台模型', 403);
+      let revoked = false;
+      try {
+        revoked = await checkSessionRevoked(a, req, pickRequestToken(req));
+      } catch {
+        fail('SESSION_STATUS_UNAVAILABLE', '暂时无法核验登录状态，请稍后重试', 503);
+      }
+      if (revoked) fail('SESSION_REVOKED', '当前设备已退出，请重新登录', 401);
+      const current = await options.prisma.userAccount.findUnique({ where: { id: a.userId }, select: { platformRole: true, status: true, deletedAt: true, metadata: true } });
+      assertCurrentAccount(current, a);
+      if (current.platformRole !== 'platform_admin') fail('FORBIDDEN', '仅平台管理员可配置平台模型', 403);
+    } else if (!a?.userId || !(a.roles ?? []).some(role => role === 'owner' || role === (SYSTEM_ROLE_IDS.SUPER_ADMIN as unknown))) fail('FORBIDDEN', '仅管理员可配置平台模型', 403);
+    return a;
+  };
   const subscriptionCall = (handler: (req: Request, res: Response) => Promise<void> | void) => run(async (req, res) => {
     res.setHeader('Cache-Control', 'private, no-store');
     try { await handler(req, res); } catch (error) {
@@ -1022,16 +1069,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       res.json({ ok: true, latencyMs: Date.now() - started });
     } catch (error: any) {
       const cause = typeof error?.cause?.code === 'string' ? error.cause.code.toUpperCase() : '';
-      const redactApiKey = (text: string, key: string) => {
-        if (!key) return text;
-        let out = text.split(key).join('••••');
-        const encoded = encodeURIComponent(key);
-        if (encoded && encoded !== key) out = out.split(encoded).join('••••');
-        const lowerEncoded = encoded.replace(/%[0-9A-F]{2}/g, m => m.toLowerCase());
-        if (lowerEncoded && lowerEncoded !== encoded && lowerEncoded !== key) out = out.split(lowerEncoded).join('••••');
-        return out;
-      };
-      const rawMessage = redactApiKey(String(error?.message || error || ''), provider.apiKey);
+      const rawMessage = String(error?.message || error || '');
       const status = typeof error?.status === 'number' ? error.status : Number(/\b(?:HTTP|status)\s*(\d{3})\b/i.exec(rawMessage)?.[1] || 0);
       const isNetworkCode = /^(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|EPIPE|UND_ERR_)/i.test(cause)
         || /\b(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH)\b/i.test(rawMessage);
@@ -1055,8 +1093,10 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
         message = '接口调用已达限流或额度上限，请稍后重试或核对账号额度';
       } else if (status >= 500 && status < 600) {
         message = '上游模型服务暂时异常，请稍后重试';
-      } else if (/[\u4e00-\u9fff]/.test(rawMessage) && !/[{}[\]]/.test(rawMessage) && !/\b[A-Z]{2,}_[A-Z0-9_]+\b/.test(rawMessage)) {
-        message = rawMessage.slice(0, 160);
+      } else if (status === 400 || status === 422) {
+        message = '模型服务拒绝了请求参数，请检查模型配置';
+      } else if (KNOWN_SAFE_PROVIDER_TEST_MESSAGES.has(rawMessage)) {
+        message = rawMessage;
       } else {
         message = '模型连接测试失败，请检查接口地址、模型名称与 API Key 配置';
       }
@@ -1099,7 +1139,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   router.post('/mcp', run(async (req, res) => {
     const currentActor = applyMcpRateLimit(req);
     checkMcpProtocol(req, res);
-    const describe = (error: any) => error instanceof MistApiError || (typeof error?.code === 'string' && Number(error?.status) >= 400 && Number(error?.status) < 500) ? String(error.message) : '操作未完成，请稍后重试';
+    const describe = (error: any) => isTrustedPublicError(error) ? String(error.message) : '操作未完成，请稍后重试';
     const reply = await handleMcpMessage(repository as unknown as McpRepository, currentActor, req.body, describe);
     if (reply === null) { res.status(202).end(); return; }
     const paired: Array<{ request: Record<string, any> | undefined; response: Record<string, any> }> = Array.isArray(reply)

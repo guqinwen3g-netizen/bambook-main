@@ -264,4 +264,20 @@ describe('4. 成员交接档案按办理资格和当前可见范围下发', () =
     const to = projectState(state, reader('demo-new'), empty, undefined, { userIds: ['demo-new'], teamIds: [] }).state;
     expect(to.tasks.some(t => t.kind === 'account-handover')).toBe(true);
   });
+
+  it('W74-Fix-B: 非公司/本机工作区的非所有者同样执行成员交接裁剪，公司全局视角与本机所有者保持完整', () => {
+    const localMember = projectState(state, reader('demo-sales'), empty, 'owner').state;
+    expect(accountHandovers(localMember)).toEqual([]);
+    expect(workspaceEvents(localMember).map(e => e.text)).toEqual(['成员交接：沈禾→林舟']);
+    expect(JSON.stringify(localMember)).not.toContain('PRIVATE-REASON');
+    expect(localMember.tasks.some(t => t.kind === 'account-handover')).toBe(false);
+
+    const localOwner = projectState(state, reader('owner'), empty, 'owner').state;
+    expect(accountHandovers(localOwner)).toHaveLength(1);
+    expect(JSON.stringify(localOwner)).toContain('PRIVATE-REASON');
+
+    const companyGlobal = projectState(state, reader('finance'), empty).state;
+    expect(accountHandovers(companyGlobal)).toHaveLength(1);
+    expect(JSON.stringify(companyGlobal)).toContain('PRIVATE-REASON');
+  });
 });

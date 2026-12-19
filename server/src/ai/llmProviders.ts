@@ -153,8 +153,19 @@ const ARK_DEEPSEEK_FLASH = 'deepseek-v4.1-flash';
 export const LLM_CIRCUIT_FAILURE_THRESHOLD = 3;
 export const LLM_CIRCUIT_COOLDOWN_MS = 60_000;
 
+const NON_RETRYABLE_JSON_OBJECT_PATTERN = /InvalidParameter\.Model|model[_ ](?:not[_ ]found|unavailable|not[_ ]available)|model.{0,80}(?:does not exist|not found|not supported)|context[_ ]length|maximum context/i;
+
+function isRetryableWithoutJsonObject(status: number, diagnostic: string): boolean {
+  if (status !== 400 && status !== 422) return false;
+  return !NON_RETRYABLE_JSON_OBJECT_PATTERN.test(diagnostic);
+}
+
 class ProviderHttpError extends Error {
-  constructor(message: string, readonly status: number, readonly rawDetail = '') {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly retryableWithoutJsonObject = false,
+  ) {
     super(message);
     this.name = 'ProviderHttpError';
   }
@@ -298,12 +309,7 @@ function supportsNativeJsonMode(baseUrl: string, model: string): boolean {
 
 function shouldRetryWithoutJsonObject(err: unknown, usedJsonObject: boolean): boolean {
   if (!usedJsonObject || !(err instanceof ProviderHttpError)) return false;
-  if (err.status !== 400 && err.status !== 422) return false;
-  const diagnostic = err.rawDetail || err.message;
-  if (/InvalidParameter\.Model|model[_ ](?:not[_ ]found|unavailable|not[_ ]available)|model.{0,80}(?:does not exist|not found|not supported)|context[_ ]length|maximum context/i.test(diagnostic)) {
-    return false;
-  }
-  return true;
+  return err.retryableWithoutJsonObject;
 }
 
 type ProviderStep = { kind: 'subscription' } | { kind: 'api'; provider: LlmProviderConfig };
@@ -571,7 +577,8 @@ async function completeWithProvider(
       } catch {
         if (res.status === 400 || res.status === 422) parsedMsg = rawErr.trim().slice(0, 300);
       }
-      throw new ProviderHttpError(mapProviderHttpErrorMessage(res.status, parsedMsg), res.status, parsedMsg);
+      const safeMessage = mapProviderHttpErrorMessage(res.status, parsedMsg);
+      throw new ProviderHttpError(safeMessage, res.status, isRetryableWithoutJsonObject(res.status, parsedMsg || safeMessage));
     }
     let rawBody: string;
     try {
@@ -695,7 +702,8 @@ async function streamChatCompletion(params: {
     } else {
       void res.body?.cancel().catch(() => {});
     }
-    throw new ProviderHttpError(mapProviderHttpErrorMessage(res.status, detail), res.status, detail);
+    const safeMessage = mapProviderHttpErrorMessage(res.status, detail);
+    throw new ProviderHttpError(safeMessage, res.status, isRetryableWithoutJsonObject(res.status, detail || safeMessage));
   }
   if (!res.body) {
     clearTimeout(timer);

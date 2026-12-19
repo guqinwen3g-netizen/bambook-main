@@ -516,15 +516,25 @@ export class MistRepository {
     }
     throw lastForbidden ?? new MistApiError('FORBIDDEN', '当前账号没有执行此操作的权限', 403);
   }
-  private async authorizeCompoundCommand(db: any, prior: TokenPayload, command?: MistCommand) {
+  private async authorizeCompoundCommand(db: any, prior: TokenPayload, command?: MistCommand, row?: MistWorkspaceRow) {
     if(command?.type.startsWith('development.incoming.'))await this.authorize(db,prior,'products:read');
     if(command?.type.startsWith('development.reference.'))await this.authorize(db,prior,'products:read');
     if(command?.type.startsWith('development.task.')||command?.type==='development.close')await this.authorize(db,prior,'products:read');
     if(command?.type==='agent.proposal.create'){
       const original=command.payload?.command;
       if(original&&typeof original.type==='string'&&!original.type.startsWith('agent.')&&original.payload&&typeof original.payload==='object'&&!Array.isArray(original.payload)){
-        await this.authorizePermission(db,prior,this.contract.mistCommandPermission(original as MistCommand));
-        await this.authorizeCompoundCommand(db,prior,original as MistCommand);
+        if(SEAL_COMMANDS.includes(original.type)||requestsSeal(original)){
+          fail('FORBIDDEN','印章须由本人在系统中操作，不能经 Agent 提议',403);
+        }
+        const originalPermission=this.contract.mistCommandPermission(original as MistCommand);
+        const authorizedActor=await this.authorizePermission(db,prior,originalPermission);
+        if(originalPermission===null&&!MEMBER_PERSONAL_COMMANDS.includes(original.type)){
+          const isCompany=row?companyRow(row):false;
+          if(!row||!(isCompany?canMaintainCompany(authorizedActor):isOwner(row,authorizedActor))){
+            fail('FORBIDDEN',isCompany?'公司设置只能由公司管理员修改':'公司设置只能由所有者修改',403);
+          }
+        }
+        await this.authorizeCompoundCommand(db,prior,original as MistCommand,row);
       }
     }
     if (command?.type === 'email.server.analysis') await this.authorize(db, prior, 'ai:chat');
@@ -1853,7 +1863,7 @@ export class MistRepository {
    */
   private async reauthenticate(prior: TokenPayload, workspaceId: string, proposalId: string, command: unknown, reauth?: { password: string }): Promise<ReauthGrant> {
     // 不加锁读取：先核原命令业务权限与 ai:write:high，缺权限的人不进入密码比对。
-    const actor = await this.transact(async db => { const { actor } = await this.own(db, prior, workspaceId, this.contract.mistCommandPermission(command as MistCommand)); await this.authorizeCompoundCommand(db, prior, command as MistCommand); await this.authorizeAiWrite(db, prior, 'high'); return actor; });
+    const actor = await this.transact(async db => { const { actor, row } = await this.own(db, prior, workspaceId, this.contract.mistCommandPermission(command as MistCommand)); await this.authorizeCompoundCommand(db, prior, command as MistCommand, row); await this.authorizeAiWrite(db, prior, 'high'); return actor; });
     const password = reauth?.password;
     if (typeof password !== 'string' || !password) fail('REAUTH_REQUIRED', '确认高风险 AI 提议须输入本人当前登录密码', 403);
     const limiter = this.reauthLimiter ??= createReauthRateLimiter(), key = `reauth|${actor.userId}`;
@@ -1903,7 +1913,7 @@ export class MistRepository {
           return cachedReadView.view;
         };
         if(input.command?.type==='email.account.save'){const existing=row.state.email?.accounts.find(a=>a.id===input.command.payload?.id);if(existing?.kind==='shared'&&emailAccountAccessible(existing,actor.userId))await this.authorize(db,prior,'emails:admin');}
-        await this.authorizeCompoundCommand(db, prior, input.command);
+        await this.authorizeCompoundCommand(db, prior, input.command, row);
         if (input.command?.type === 'email.server.analysis' || input.command?.type === 'email.extraction.review') {
           const visible = readView().state;
           const message = visible.email.messages.find(m => m.id === input.command!.payload.id);
@@ -2316,8 +2326,9 @@ export class MistRepository {
             submittedAt: escalateResolution.task.submittedAt,
             ...(escalateResolution.promotedPrimary ? { promotedPrimary: true } : {}),
           };
-          const message = `审批提级上报：${escalateResolution.task.title}（${reason}）`;
-          nextState.events.unshift({ id: context.id(), entityType: 'approval', entityId: escalateResolution.task.entityId, actor: context.actorName, at: context.now, text: message, fileIds: [] });
+          const eventText = `审批提级上报：${escalateResolution.task.title}`;
+          const message = `${eventText}（${reason}）`;
+          nextState.events.unshift({ id: context.id(), entityType: 'approval', entityId: escalateResolution.task.entityId, actor: context.actorName, at: context.now, text: eventText, fileIds: [] });
           notifyMist(nextState, context, { title: message, detail: context.actorName, target: { view: 'approvals', id: escalateResolution.task.id }, category: 'general' }, escalateResolution.higherIds);
           applied = { state: nextState, result: { id: escalateResolution.task.id, targetReviewerIds: escalateResolution.higherIds } };
         } else {
@@ -2457,7 +2468,7 @@ export class MistRepository {
         // 同事务记下本版本写入的位置，供之后落后版本的保存判断能否安全合并；原请求回执保持原样。
         await this.markRevision(db, workspaceId, actor.userId, row.revision, nextRevision, changeKeys);
         await this.authorizePermission(db, prior, permission);
-        await this.authorizeCompoundCommand(db, prior, input.command);
+        await this.authorizeCompoundCommand(db, prior, input.command, row);
         for(const scope of customerPermissions)await this.authorize(db,prior,scope);
         if(isAgentActor(prior)&&prior.agentTaskLease){
           if(command.type==='agent.proposal.create'){
@@ -2507,7 +2518,7 @@ export class MistRepository {
         // serializable transaction rolled back. Resolve its durable receipt.
         const replay = await this.transact(async db => {
           const { row, actor } = await this.own(db, prior, workspaceId, await permissionFor(db));
-          await this.authorizeCompoundCommand(db, prior, input.command);
+          await this.authorizeCompoundCommand(db, prior, input.command, row);
           const receipt = await db.mistCommandReceipt.findUnique({ where: { workspaceId_requestId: { workspaceId, requestId: input.requestId } } });
           if (!receipt) return undefined;
           if (receipt.actorId !== prior.userId || receipt.inputHash !== hash) fail('REQUEST_CONFLICT', '此请求编号已用于另一项操作', 409);

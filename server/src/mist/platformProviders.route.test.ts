@@ -73,7 +73,7 @@ describe('platform API provider routes', () => {
     expect(res.body.error).not.toContain('{');
   });
 
-  it('Wave 63-Fix-1 P2-9: redacts URL-encoded provider apiKey in Chinese error messages', async () => {
+  it('W74-Fix-B: refuses heuristic Chinese error passthrough and never leaks encoded keys in provider test errors', async () => {
     const server = app();
     const specialKey = 'sk-live/key+with=chars';
     const { body: { provider } } = await request(server).post('/api/mist/ai/platform-model/providers').set('x-test-user', 'platform').send({ ...body, apiKey: specialKey });
@@ -82,11 +82,86 @@ describe('platform API provider routes', () => {
       throw new Error(`上游校验失败 ${encodeURIComponent(specialKey)} 与 ${encodedLower}`);
     }));
     const res = await request(server).post(`/api/mist/ai/platform-model/providers/${provider.id}/test`).set('x-test-user', 'platform').send({});
-    expect(res.body.ok).toBe(false);
+    expect(res.body).toEqual({ ok: false, error: '模型连接测试失败，请检查接口地址、模型名称与 API Key 配置' });
     expect(res.body.error).not.toContain(specialKey);
     expect(res.body.error).not.toContain(encodeURIComponent(specialKey));
     expect(res.body.error).not.toContain(encodedLower);
-    expect(res.body.error).toContain('••••');
+    expect(res.body.error).not.toContain('上游校验失败');
+
+    // 已知安全提示仍可准确透出
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('模型服务未返回有效内容，请稍后重试'); }));
+    const knownRes = await request(server).post(`/api/mist/ai/platform-model/providers/${provider.id}/test`).set('x-test-user', 'platform').send({});
+    expect(knownRes.body).toEqual({ ok: false, error: '模型服务未返回有效内容，请稍后重试' });
+  });
+
+  it('W74-Fix-B: rejects single-device revoked platform admin JWTs and fails closed when revocation check errors', async () => {
+    let mode: 'revoked' | 'error' | 'ok' = 'revoked';
+    const prisma = {
+      userAccount: { findUnique: async () => ({ platformRole: 'platform_admin', status: 'active', deletedAt: null }) },
+      authSessionRevocation: { findUnique: async () => { if (mode === 'error') throw new Error('db down'); return mode === 'revoked' ? { expiresAt: new Date(Date.now() + 60_000) } : null; } },
+      auditLog: { create: vi.fn(async () => ({})) },
+    };
+    const a = express();
+    a.use(express.json());
+    a.use('/api/mist', createMistRouter({
+      prisma,
+      repository: {} as any,
+      subscriptions: new CodexSubscriptionService({ dir, enabled: false }),
+      platformProviders: createPlatformProviderStore({ dir }),
+      authenticate: (req, _res, next) => { (req as any).actor = { userId: 'platform', sessionId: 'sess-1', roles: [], permissions: [] }; next(); },
+    }));
+    expect((await request(a).get('/api/mist/ai/platform-model')).status).toBe(401);
+    mode = 'error';
+    expect((await request(a).get('/api/mist/ai/platform-model')).status).toBe(503);
+    mode = 'ok';
+    expect((await request(a).get('/api/mist/ai/platform-model')).status).toBe(200);
+  });
+
+  it('W74-Fix-B: whitelists trusted 4xx error classes in publicError and MCP describe while masking duck-typed fake 4xx errors', async () => {
+    const { MistCommandError } = await import('../shared/mistWorkspacePure');
+    const { CompanyAccessError } = await import('../auth/companyAccess');
+    const { MistApiError } = await import('./errors');
+    let nextErr: unknown = new MistCommandError('VALIDATION', '可信业务校验失败', 422);
+    const repo = {
+      get: async () => { throw nextErr; },
+      getForAgent: async () => { throw nextErr; },
+    } as any;
+    const a = express();
+    a.use(express.json());
+    a.use('/api/mist', createMistRouter({
+      repository: repo,
+      authenticate: (req, _res, next) => { (req as any).actor = { userId: 'u1', roles: ['owner'], permissions: ['*'] }; next(); },
+    }));
+
+    const cmdRes = await request(a).get('/api/mist/workspaces/w1');
+    expect(cmdRes.status).toBe(422);
+    expect(cmdRes.body.error.message).toBe('可信业务校验失败');
+
+    nextErr = new CompanyAccessError('COMPANY_ACCESS_DENIED', '公司已停用', 403);
+    const accessRes = await request(a).get('/api/mist/workspaces/w1');
+    expect(accessRes.status).toBe(403);
+    expect(accessRes.body.error.message).toBe('公司已停用');
+
+    nextErr = new MistApiError('CUSTOM_API_ERR', '接口参数错误', 400);
+    const apiRes = await request(a).get('/api/mist/workspaces/w1');
+    expect(apiRes.status).toBe(400);
+    expect(apiRes.body.error.message).toBe('接口参数错误');
+
+    // 鸭子类型伪造的 4xx 对象与普通 Error 挂属性都必须降级为 500 通用文案
+    nextErr = Object.assign(new Error('INTERNAL_SQL_SECRET'), { code: 'FAKE_CLIENT', status: 400 });
+    const fakeRes = await request(a).get('/api/mist/workspaces/w1');
+    expect(fakeRes.status).toBe(500);
+    expect(fakeRes.body.error.code).toBe('MIST_REQUEST_FAILED');
+    expect(fakeRes.body.error.message).not.toContain('INTERNAL_SQL_SECRET');
+
+    // MCP describe 同样只透出可信错误类
+    const mcpFake = await request(a).post('/api/mist/mcp').send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'bambook_query', arguments: { workspaceId: 'w1', type: 'order' } } });
+    expect(JSON.stringify(mcpFake.body)).not.toContain('INTERNAL_SQL_SECRET');
+    expect(JSON.stringify(mcpFake.body)).toContain('操作未完成，请稍后重试');
+
+    nextErr = new MistCommandError('VALIDATION', '可信MCP校验', 422);
+    const mcpTrusted = await request(a).post('/api/mist/mcp').send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'bambook_query', arguments: { workspaceId: 'w1', type: 'order' } } });
+    expect(JSON.stringify(mcpTrusted.body)).toContain('可信MCP校验');
   });
 
   it('explains unreachable addresses in plain Chinese without leaking raw ENOTFOUND or ECONNREFUSED codes', async () => {

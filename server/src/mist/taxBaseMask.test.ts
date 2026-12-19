@@ -122,13 +122,27 @@ describe('M1 计税依据掩码：逐条出口', () => {
     expect(attempt(['sensitive:tax_base'])).toContain('12000.00 CNY');
   });
 
-  it('读投影中已入库的退税提议说明脱敏，其他提议不动', () => {
+  it('读投影中已入库的退税提议说明与命令参数均脱敏（不改写原状态），其他提议不动', () => {
     const s1 = structuredClone(state);
-    s1.agentProposals = [{ id: 'p1', ownerId: 'reader', state: 'pending', command: { type: 'rebate.claim.reverseReceipt', payload: {} }, summary: ['冲回退税到账勾稽：11800.00 CNY'] } as any, { id: 'p2', ownerId: 'reader', state: 'pending', command: { type: 'payable.settlement.confirm', payload: {} }, summary: ['确认结算 110670.00 CNY'] } as any];
+    s1.agentProposals = [
+      { id: 'p1', ownerId: 'reader', state: 'pending', command: { type: 'rebate.claim.reverseReceipt', payload: { id: 'c-1', entryId: 'e-1', reason: '冲回 11800.00 CNY' } }, summary: ['冲回退税到账勾稽：11800.00 CNY'] } as any,
+      { id: 'p-recv', ownerId: 'reader', state: 'pending', command: { type: 'rebate.claim.receive', payload: { id: 'c-1', receiptId: 'r-tax', amount: 11800, taxAmount: 13000, taxRate: '13%', reason: '到账 11800.00 CNY' } }, summary: ['退税到账：11800.00 CNY'] } as any,
+      { id: 'p2', ownerId: 'reader', state: 'pending', command: { type: 'payable.settlement.confirm', payload: { amount: 110670 } }, summary: ['确认结算 110670.00 CNY'] } as any,
+    ];
+    const originalSnapshot = structuredClone(s1.agentProposals);
     const out = projectState(s1, actor(FIN), empty).state.agentProposals!;
     expect(out.find(p => p.id === 'p1')!.summary).toEqual(['冲回退税到账勾稽：已隐藏']);
+    expect(out.find(p => p.id === 'p1')!.command.payload).toEqual({ id: 'c-1', entryId: 'e-1', reason: '冲回 已隐藏' });
+    expect(out.find(p => p.id === 'p-recv')!.command.payload).toEqual({ id: 'c-1', reason: '到账 已隐藏' });
+    expect(leaks(out.find(p => p.id === 'p-recv'))).toEqual([]);
     expect(out.find(p => p.id === 'p2')!.summary).toEqual(['确认结算 110670.00 CNY']);
-    expect(projectState(s1, actor([...FIN, 'sensitive:tax_base']), empty).state.agentProposals!.find(p => p.id === 'p1')!.summary[0]).toContain('11800.00 CNY');
+    expect(out.find(p => p.id === 'p2')!.command.payload).toEqual({ amount: 110670 });
+    // 原状态绝不被改写
+    expect(s1.agentProposals).toEqual(originalSnapshot);
+    // 持码人仍能拿到完整提议说明与参数
+    const fullProposals = projectState(s1, actor([...FIN, 'sensitive:tax_base']), empty).state.agentProposals!;
+    expect(fullProposals.find(p => p.id === 'p1')!.summary[0]).toContain('11800.00 CNY');
+    expect(fullProposals.find(p => p.id === 'p-recv')!.command.payload).toMatchObject({ receiptId: 'r-tax', amount: 11800 });
   });
 
   it('默认岗位中能申报、核准或勾稽退税的岗位都持有 sensitive:tax_base', async () => {

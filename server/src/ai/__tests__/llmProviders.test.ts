@@ -923,6 +923,38 @@ describe('H. 响应体上限、超时信号、json_object 重试鉴权与熔断�
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it('W74-Fix-B: never exposes raw 400/422 upstream bodies on ProviderHttpError while preserving json_object retry classification', async () => {
+    const { inspect } = await import('node:util');
+    const sentinel = 'UPSTREAM_400_SECRET_SENTINEL';
+    const provider = { id: 'probe', baseUrl: 'https://api.example.test/v1', model: 'demo-model', apiKey: 'sk-test-secret' };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: `InvalidParameter.Model ${sentinel}` } }), { status: 400 })));
+    let directErr: unknown;
+    try {
+      await testLlmProvider(provider, BASE_INPUT.signal);
+    } catch (err) {
+      directErr = err;
+    }
+    expect(directErr).toBeInstanceOf(Error);
+    expect(JSON.stringify(directErr)).not.toContain(sentinel);
+    expect(inspect(directErr, { showHidden: true, depth: 5 })).not.toContain(sentinel);
+    expect(Object.keys(directErr as object)).not.toContain('rawDetail');
+    expect(Object.getOwnPropertyNames(directErr as object)).not.toContain('rawDetail');
+    expect((directErr as any).retryableWithoutJsonObject).toBe(false);
+
+    // InvalidParameter.Model must NOT trigger a retry without json_object
+    process.env.ARK_API_KEY = 'k-no-raw-detail';
+    const fetchMock = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: `InvalidParameter.Model ${sentinel}` } }), { status: 400 }));
+    vi.stubGlobal('fetch', fetchMock);
+    let wrappedErr: unknown;
+    try {
+      await createLlmCompleter()({ ...BASE_INPUT, jsonMode: true });
+    } catch (err) {
+      wrappedErr = err;
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String((wrappedErr as Error)?.message)).not.toContain(sentinel);
+  });
+
   it('bounds providerCircuits growth across many distinct failing provider keys', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('down', { status: 503 })));
     const complete = createLlmCompleter();

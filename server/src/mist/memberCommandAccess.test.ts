@@ -250,9 +250,99 @@ it('非管理员的直管审批人可调用 review.escalate 主动提级上报�
     requestId: 'esc-higher', expectedRevision: row.revision, reason: '越级测试',
   })).rejects.toThrow(/直管审批人/);
   // 非管理员直管审批人（other）可顺利提级上报给高层（owner）
+  const reason = '涉及特殊毛利条款，请总经理审批';
   const escalated = await repo.escalateReview({ ...actor('other'), companyId: 'company-1' }, workspaceId, reviewId, {
-    requestId: 'esc-supervisor', expectedRevision: row.revision, reason: '涉及特殊毛利条款，请总经理审批',
+    requestId: 'esc-supervisor', expectedRevision: row.revision, reason,
   });
   expect(escalated.receipt.result).toMatchObject({ id: reviewId, targetReviewerIds: ['owner'] });
-  expect(db.workspaces.get(workspaceId).state.reviewEscalations?.[reviewId]?.escalatedBy).toBe('other');
+  const stored = db.workspaces.get(workspaceId).state;
+  expect(stored.reviewEscalations?.[reviewId]?.escalatedBy).toBe('other');
+  expect(stored.reviewEscalations?.[reviewId]?.reason).toBe(reason);
+  // events 不携带明文提级原因，原因仅保留在 reviewEscalations 和发给更高层的通知中
+  const escEvents = stored.events.filter((e: any) => e.entityType === 'approval' && e.entityId === 'q-esc');
+  expect(escEvents.length).toBeGreaterThan(0);
+  expect(escEvents[0].text).not.toContain(reason);
+  expect(escEvents[0].text).toContain('审批提级上报：');
+  const escNotice = stored.notifications.find((n: any) => n.recipientIds?.includes('owner') && n.target?.id === reviewId);
+  expect(escNotice?.title).toContain(reason);
+});
+
+it('W74-Fix-B: applyMistCommand 的 review.escalate 事件同样不包含明文提级原因，原因仅留存 reviewEscalations 与通知', () => {
+  const state = contract.createMistState({ id: () => 'ev-init', now, actorName: 'owner', actorId: 'owner' }, 'empty');
+  state.market.quotations.push({
+    id: 'q-direct', code: 'QT-26-100', customerId: 'c-1', customer: 'Nordic Wool', style: '大衣', currency: 'USD',
+    total: 8000, status: 'pending-approval', validUntil: '2026-12-31', lines: [], createdAt: now, updatedAt: now,
+    approval: {
+      id: 'quotation:q-direct', status: 'pending', submittedAt: now, requesterId: 'sales-1', reviewerId: 'mgr',
+      reviewerIds: ['mgr', 'gm'], details: [], fileIds: [],
+    },
+  } as any);
+  const reason = '特殊账期需高层拍板-SENTINEL';
+  const out = contract.applyMistCommand(state, { type: 'review.escalate', payload: { reviewId: 'quotation:q-direct', reason } }, { id: () => 'esc-1', now, actorName: '主管', actorId: 'mgr' });
+  expect(out.state.reviewEscalations?.['quotation:q-direct']?.reason).toBe(reason);
+  expect(out.state.events[0].text).toContain('审批提级上报：');
+  expect(out.state.events[0].text).not.toContain(reason);
+  expect(out.state.notifications[0].title).toContain(reason);
+  expect(out.state.notifications[0].recipientIds).toEqual(['gm']);
+});
+
+it('W74-Fix-B: agent.proposal.create 对 null 权限非个人命令强制管理员/所有者门禁，且一律拒绝印章命令', async () => {
+  const row = db.workspaces.get(workspaceId);
+  row.companyId = 'company-1';
+  db.companyMembers.push(
+    { companyId: 'company-1', userId: 'owner', status: 'active' },
+    { companyId: 'company-1', userId: 'other', status: 'active' },
+  );
+  auth.users.get('other')!.permissions = ['ai:chat'];
+  auth.users.get('other')!.companyId = 'company-1';
+  auth.users.get('owner')!.permissions = [...auth.users.get('owner')!.permissions, 'ai:chat', 'users:write'];
+  auth.users.get('owner')!.companyId = 'company-1';
+  row.state.memberIds = ['owner', 'other'];
+
+  const nonAdmin = { ...actor('other'), companyId: 'company-1' };
+  const admin = { ...actor('owner'), companyId: 'company-1' };
+  const before = structuredClone(row.state);
+
+  // 非管理员（即使持有 ai:chat）不能经 agent.proposal.create 提交 settings.update / member.groups.set
+  for (const wrapped of [
+    { type: 'settings.update', payload: { patch: { workspaceName: '篡改名称' } } },
+    { type: 'member.groups.set', payload: { userId: 'other', groups: ['garment'] } },
+  ]) {
+    await expect(repo.execute(nonAdmin, workspaceId, {
+      requestId: `prop-null-deny-${wrapped.type}`,
+      expectedRevision: row.revision,
+      command: { type: 'agent.proposal.create', payload: { command: wrapped, summary: ['test'] } } as any,
+    })).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+  }
+  // 即使是公司管理员本人也不能经 agent.proposal.create 提交印章命令或带用印的文档命令
+  await expect(repo.execute(admin, workspaceId, {
+    requestId: 'prop-seal-cmd-deny',
+    expectedRevision: row.revision,
+    command: { type: 'agent.proposal.create', payload: { command: { type: 'seal.disable', payload: { id: 'seal-1', reason: 'test' } }, summary: ['seal'] } } as any,
+  })).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+  await expect(repo.execute(admin, workspaceId, {
+    requestId: 'prop-seal-req-deny',
+    expectedRevision: row.revision,
+    command: { type: 'agent.proposal.create', payload: { command: { type: 'market.quotation.document', payload: { id: 'q-1', sealId: 'seal-1', sealReason: '盖章' } }, summary: ['stamp'] } } as any,
+  })).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+  expect(db.workspaces.get(workspaceId).state).toEqual(before);
+
+  // 非公司/本机工作区的非所有者同样不能提交 settings.update 提议
+  const localId = (await repo.create(actor('owner'), { name: 'Local Seal Gate', seed: 'empty' })).id;
+  const localRow = db.workspaces.get(localId);
+  localRow.state.memberIds = ['other'];
+  await expect(repo.execute(actor('other'), localId, {
+    requestId: 'local-prop-null-deny',
+    expectedRevision: localRow.revision,
+    command: { type: 'agent.proposal.create', payload: { command: { type: 'settings.update', payload: { patch: { workspaceName: 'hack' } } }, summary: ['hack'] } } as any,
+  })).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+
+  // 公司管理员经 Agent 委托可提交合法的 null 权限公司设置提议
+  const adminAgent = { ...admin, actorKind: 'agent', agentMode: 'operate', agentSessionId: 'ext-admin' } as any;
+  const allowed = await repo.execute(adminAgent, workspaceId, {
+    requestId: 'prop-admin-ok',
+    expectedRevision: row.revision,
+    command: { type: 'agent.proposal.create', payload: { command: { type: 'settings.update', payload: { patch: { workspaceName: '合法更新' } } }, summary: ['更新名称'] } } as any,
+  });
+  expect(allowed.receipt.result.id).toBeTruthy();
 });
