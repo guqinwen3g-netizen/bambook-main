@@ -2728,7 +2728,7 @@
       "commands": [],
       "impl": "walked",
       "lessons": [],
-      "note": "2026-12-11 对齐主线 874e2061：当前实装 14 个 MCP 工具（agentMcp.ts，含 bambook_fabric_cost_calc）、421 条业务命令（agentCommandCatalog.ts）、62 类读取对象（agentRead.ts，含 shipping_plan）；支持单轮并行只读调用、7 类安全草稿单轮至多 10 条连续入队、SSE 15s 保活心跳与保持登录 30 天 Cookie 503 防误清。历史记录（2026-11-05 公司模式 PostgreSQL 独立库走查）：只读连接 MCP initialize/tools/list、查询客户与审计可用，预演与执行被拒；可办理连接预演 task.save 后执行记为提议，本人确认后写入。"
+      "note": "2026-12-11 对齐主线 874e2061：当前实装 14 个 MCP 工具（agentMcp.ts，含 bambook_fabric_cost_calc）、421 条业务命令（agentCommandCatalog.ts）、62 类读取对象（agentRead.ts，含 shipping_plan）；支持单轮并行只读调用、7 类安全草稿单轮至多 25 条连续入队、SSE 15s 保活心跳与保持登录 30 天 Cookie 503 防误清。历史记录（2026-11-05 公司模式 PostgreSQL 独立库走查）：只读连接 MCP initialize/tools/list、查询客户与审计可用，预演与执行被拒；可办理连接预演 task.save 后执行记为提议，本人确认后写入。"
     },
     {
       "id": "agent-audit-query",
