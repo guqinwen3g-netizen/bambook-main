@@ -286,3 +286,27 @@ it('W69-Fix-B P2-6 compacts oversized step histories incrementally in linear tim
   expect(compacted.at(-1)?.compacted).toBeUndefined();
   expect(JSON.stringify(compacted).length).toBeLessThanOrEqual(600_000);
 });
+
+it('W88-Fix-A blocks bms1_/BMS1_ and aft1./AFT1. in progress/answer/plain-text outputs while keeping SK-/Bearer trade terms', () => {
+  const blocked = [
+    'bms1_00000000-0000-0000-0000-000000000000_secret999',
+    'BMS1_11111111-1111-1111-1111-111111111111_SECRET999',
+    'aft1.eyJ2IjoxLCJwYWdlIjoxfQ',
+    'AFT1.eyJ2IjoxLCJwYWdlIjoxfQ',
+  ];
+  for (const token of blocked) {
+    expect(parsePlatformTaskPlan(JSON.stringify({ name: 'bambook_query', arguments: {}, progress: `进度 ${token}` })), token).not.toHaveProperty('progress');
+    expect(() => parsePlatformTaskBatch(JSON.stringify({ action: 'answer', text: `结果含 ${token}` })), token).toThrow('MODEL_PLAN_INVALID');
+    expect(() => parsePlatformTaskBatch(`这里是说明文本，包含 ${token} 不应放行。`, { allowPlainTextFinish: true }), token).toThrow('MODEL_PLAN_INVALID');
+  }
+
+  // W87-Fix-A regression guard: trade style codes and documentary terms pass through intact.
+  const tradeText = '核对款号 SK-20261107 与 SK-PO2026001，条款涉及 Bearer instrument 及 Bearer document。';
+  expect(parsePlatformTaskPlan(JSON.stringify({ name: 'bambook_query', arguments: {}, progress: tradeText })).progress).toBe(tradeText);
+  expect(parsePlatformTaskBatch(JSON.stringify({ action: 'answer', text: tradeText }))).toEqual({
+    plans: [{ name: 'bambook_task', arguments: { action: 'finish', outcome: 'succeeded', result: tradeText } }],
+  });
+  expect(parsePlatformTaskBatch(tradeText, { allowPlainTextFinish: true })).toEqual({
+    plans: [{ name: 'bambook_task', arguments: { action: 'finish', outcome: 'succeeded', result: tradeText } }],
+  });
+});

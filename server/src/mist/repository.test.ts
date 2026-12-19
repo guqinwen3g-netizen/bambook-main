@@ -674,4 +674,204 @@ describe('Wave 23 Track 1: getAgentTask 轻量读取与权限等价性 + 种子�
       englishName: 'Bilingual Mill Ltd.',
     });
   });
+
+  it('W88-Fix-A isolates non-company sessions with explicit companyId: null filters and in-memory checks', async () => {
+    const companyId = randomUUID();
+    const userId = 'dual-user';
+    const localDb = new MemoryMistDatabase();
+    localDb.companyMembers.push({ companyId, userId, status: 'active' });
+    localDb.accounts.set(userId, { displayName: '双身份账号' });
+
+    const localAuth = testAuthority();
+    localAuth.users.set(userId, { active: true, permissions: ['products:write', 'finance:write'] });
+
+    const seenWheres: any[] = [];
+    const ignoringWhereDb: any = {
+      $transaction: (run: (tx: any) => Promise<any>) =>
+        localDb.$transaction(tx => run({
+          ...tx,
+          mistWorkspace: {
+            ...tx.mistWorkspace,
+            // Record incoming where clauses AND intentionally return all rows from the tx snapshot to prove in-memory guards hold too.
+            findMany: async (args: any = {}) => {
+              seenWheres.push(args.where);
+              return tx.mistWorkspace.findMany({});
+            },
+          },
+        })),
+    };
+
+    const reviewContract = {
+      ...testContract,
+      getMistReviewTasks: (state: any) =>
+        Array.isArray(state.reviews) ? state.reviews : [],
+    };
+    const isolatedRepo = new MistRepository(ignoringWhereDb, reviewContract, new MistPrivateFiles(path.join(root, 'files-w88-iso')), localAuth.authorize);
+
+    const companyActor: TokenPayload = { ...testActor(userId), companyId, displayName: '双身份账号' };
+    const personalActor: TokenPayload = { ...testActor(userId), displayName: '双身份账号' };
+
+    const companyWs = await isolatedRepo.create(companyActor, { name: '公司空间', seed: 'empty' }, true);
+    const companyRow = localDb.workspaces.get(companyWs.id)!;
+    companyRow.ownerId = userId;
+    companyRow.state.memberIds = [userId];
+    companyRow.state.reviewerIds = [userId];
+    companyRow.state.reviews = [{ id: 'co-rev-1', kind: 'order', status: 'pending', reviewerIds: [userId], requesterId: 'other', requiredPermission: 'products:write', submittedAt: '2026-12-19T00:00:00Z' }];
+
+    // Add an archived company workspace owned by the same userId (simulated legacy row) to test listArchived.
+    const archivedCompanyId = randomUUID();
+    localDb.workspaces.set(archivedCompanyId, {
+      ...structuredClone(companyRow),
+      id: archivedCompanyId,
+      name: '已归档公司空间',
+      slug: 'archived-company',
+      state: { ...structuredClone(companyRow.state), workspaceArchive: { at: '2026-12-19T00:00:00Z', actorId: userId } },
+    });
+
+    const personalWs = await isolatedRepo.create(personalActor, { name: '个人空间', slug: 'personal-one', seed: 'empty' });
+    const personalRow = localDb.workspaces.get(personalWs.id)!;
+    personalRow.state.reviewerIds = [userId];
+    personalRow.state.reviews = [{ id: 'p-rev-1', kind: 'order', status: 'pending', reviewerIds: [userId], requesterId: 'other', requiredPermission: 'products:write', submittedAt: '2026-12-19T00:00:00Z' }];
+
+    seenWheres.length = 0;
+    const listed = await isolatedRepo.list(personalActor);
+    expect(listed.map(w => w.id)).toEqual([personalWs.id]);
+    expect(seenWheres[0]).toMatchObject({ companyId: null });
+
+    seenWheres.length = 0;
+    const summaries = await isolatedRepo.listSummaries(personalActor);
+    expect(summaries.map(w => w.id)).toEqual([personalWs.id]);
+    expect(seenWheres[0]).toMatchObject({ companyId: null });
+
+    seenWheres.length = 0;
+    const archived = await isolatedRepo.listArchived(personalActor);
+    expect(archived).toEqual([]);
+    expect(seenWheres[0]).toMatchObject({ ownerId: userId, companyId: null });
+
+    seenWheres.length = 0;
+    const defaultPersonal = await isolatedRepo.create(personalActor, { name: '默认空间', seed: 'empty' }, true);
+    expect(defaultPersonal.id).toBe(personalWs.id);
+    expect(seenWheres[0]).toMatchObject({ ownerId: userId, companyId: null });
+
+    // When personal user owns NO workspace, default lookup must not join the company workspace via memberIds.
+    const memberOnlyUser = 'member-only-dual';
+    localAuth.users.set(memberOnlyUser, { active: true, permissions: ['products:write'] });
+    companyRow.state.memberIds = [userId, memberOnlyUser];
+    const memberOnlyActor: TokenPayload = { ...testActor(memberOnlyUser), displayName: '成员账号' };
+    seenWheres.length = 0;
+    const memberDefault = await isolatedRepo.create(memberOnlyActor, { name: '个人默认', seed: 'empty' }, true);
+    expect(memberDefault.id).not.toBe(companyWs.id);
+    expect(memberDefault.companyId ?? null).toBeNull();
+    expect(seenWheres.every(w => w.companyId === null)).toBe(true);
+
+    // listReviews must never return the company workspace's reviews for a non-company session.
+    seenWheres.length = 0;
+    const reviews = await isolatedRepo.listReviews(personalActor);
+    expect(reviews.map((r: any) => r.id)).toEqual(['p-rev-1']);
+    expect(seenWheres[0]).toMatchObject({ companyId: null });
+
+    // Direct access to the company workspace via non-company session returns 404.
+    await expect(isolatedRepo.get(personalActor, companyWs.id)).rejects.toMatchObject({ status: 404 });
+
+    // Archiving the last personal workspace must create a new personal continuation, never selecting the company workspace.
+    localDb.workspaces.get(personalWs.id)!.state.reviews[0].status = 'approved';
+    seenWheres.length = 0;
+    const archiveRes = await isolatedRepo.changeArchive(personalActor, personalWs.id, { requestId: 'archive-personal-w88', expectedRevision: 0 }, 'archive');
+    expect(archiveRes.workspace.id).not.toBe(companyWs.id);
+    expect(archiveRes.workspace.id).not.toBe(personalWs.id);
+    expect(seenWheres[0]).toMatchObject({ ownerId: userId, companyId: null });
+
+    // If a colliding row under (ownerId, slug='default') has a non-null companyId, fail closed instead of returning it.
+    localDb.workspaces.get(companyWs.id)!.slug = 'default';
+    await expect(isolatedRepo.create(personalActor, { name: '撞名测试', seed: 'empty' }, true)).rejects.toMatchObject({ code: 'WORKSPACE_STATE_CONFLICT', status: 409 });
+  });
+
+  it('W88-Fix-A scopes FOR UPDATE row locks by companyId to avoid cross-tenant lock contention', async () => {
+    const companyA = randomUUID();
+    const companyB = randomUUID();
+    const userId = 'lock-tester';
+    const localDb = new MemoryMistDatabase();
+    localDb.companyMembers.push(
+      { companyId: companyA, userId, status: 'active' },
+      { companyId: companyB, userId, status: 'active' },
+    );
+    localDb.accounts.set(userId, { displayName: '锁测试' });
+    const localAuth = testAuthority();
+    localAuth.users.set(userId, { active: true, permissions: ['products:write', 'finance:write'] });
+
+    const lockCalls: Array<{ sql: string; params: unknown[] }> = [];
+    const spyDb: any = {
+      $transaction: (run: (tx: any) => Promise<any>) =>
+        localDb.$transaction(tx => run({
+          ...tx,
+          $queryRawUnsafe: async (sql: string, ...params: unknown[]) => {
+            lockCalls.push({ sql, params });
+            return [];
+          },
+        })),
+    };
+
+    const lockedRepo = new MistRepository(spyDb, testContract, new MistPrivateFiles(path.join(root, 'files-w88-lock')), localAuth.authorize);
+    const actorA: TokenPayload = { ...testActor(userId), companyId: companyA };
+    const actorB: TokenPayload = { ...testActor(userId), companyId: companyB };
+    const personalActor: TokenPayload = { ...testActor(userId) };
+
+    const wsA = await lockedRepo.create(actorA, { name: 'A公司库', seed: 'empty' }, true);
+    const wsPersonal = await lockedRepo.create(personalActor, { name: '个人库', slug: 'personal-lock', seed: 'empty' });
+
+    // Cross-tenant execute (own lock=true): company B targeting company A's workspace.
+    lockCalls.length = 0;
+    await expect(lockedRepo.execute(actorB, wsA.id, command('cross-exec', 0, 10))).rejects.toMatchObject({ status: 404 });
+    expect(lockCalls).toEqual([{
+      sql: 'SELECT "id" FROM "MistWorkspace" WHERE "id" = $1::uuid AND "companyId" = $2::uuid FOR UPDATE',
+      params: [wsA.id, companyB],
+    }]);
+
+    // Cross-tenant execute (own lock=true): non-company session targeting company A's workspace.
+    lockCalls.length = 0;
+    await expect(lockedRepo.execute(personalActor, wsA.id, command('personal-exec-co', 0, 10))).rejects.toMatchObject({ status: 404 });
+    expect(lockCalls).toEqual([{
+      sql: 'SELECT "id" FROM "MistWorkspace" WHERE "id" = $1::uuid AND "companyId" IS NULL FOR UPDATE',
+      params: [wsA.id],
+    }]);
+
+    // Cross-tenant decideReview: company B targeting company A's workspace.
+    lockCalls.length = 0;
+    await expect(lockedRepo.decideReview(actorB, wsA.id, 'rev-1', { requestId: 'cross-rev', expectedRevision: 0, decision: 'approved', note: 'nope' })).rejects.toMatchObject({ status: 404 });
+    expect(lockCalls).toEqual([{
+      sql: 'SELECT "id" FROM "MistWorkspace" WHERE "id" = $1::uuid AND "companyId" = $2::uuid FOR UPDATE',
+      params: [wsA.id, companyB],
+    }]);
+
+    // Cross-tenant decideReview: company A targeting a non-company workspace.
+    lockCalls.length = 0;
+    await expect(lockedRepo.decideReview(actorA, wsPersonal.id, 'rev-1', { requestId: 'co-rev-personal', expectedRevision: 0, decision: 'approved', note: 'nope' })).rejects.toMatchObject({ status: 404 });
+    expect(lockCalls).toEqual([{
+      sql: 'SELECT "id" FROM "MistWorkspace" WHERE "id" = $1::uuid AND "companyId" = $2::uuid FOR UPDATE',
+      params: [wsPersonal.id, companyA],
+    }]);
+
+    // Cross-tenant decideReview: non-company session targeting company A's workspace.
+    lockCalls.length = 0;
+    await expect(lockedRepo.decideReview(personalActor, wsA.id, 'rev-1', { requestId: 'personal-rev-co', expectedRevision: 0, decision: 'approved', note: 'nope' })).rejects.toMatchObject({ status: 404 });
+    expect(lockCalls).toEqual([{
+      sql: 'SELECT "id" FROM "MistWorkspace" WHERE "id" = $1::uuid AND "companyId" IS NULL FOR UPDATE',
+      params: [wsA.id],
+    }]);
+
+    // Same-tenant localMode preserves the MistLocalDatabase-compatible FOR UPDATE SQL shape.
+    vi.stubEnv('MIST_LOCAL_WORKSPACE', '1');
+    vi.stubEnv('NODE_ENV', 'test');
+    try {
+      const localActor: TokenPayload = { ...testActor(userId), mistLocal: true } as any;
+      lockCalls.length = 0;
+      await lockedRepo.execute(localActor, wsPersonal.id, command('local-exec', 0, 5));
+      expect(lockCalls).toEqual([{
+        sql: 'SELECT "id" FROM "MistWorkspace" WHERE "id" = $1::uuid FOR UPDATE',
+        params: [wsPersonal.id],
+      }]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
