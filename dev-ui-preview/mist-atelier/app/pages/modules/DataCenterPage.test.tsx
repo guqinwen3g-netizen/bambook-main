@@ -128,15 +128,16 @@ describe('W31 DataCenterPage one-stop onboarding import and no-opening-balance c
     const toggle = host.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
     expect(toggle).toBeTruthy();
     expect(toggle.checked).toBe(false);
-    expect(setupItems(state, bridge.workspace.workspace, () => true).find(i => i.id === 'opening')?.done).toBe(false);
+    expect(setupItems(state, bridge.workspace.workspace, () => true, { userId: 'admin-1' }).find(i => i.id === 'opening')?.done).toBe(false);
 
     await act(async () => {
       toggle.click();
     });
 
     expect(toggle.checked).toBe(true);
-    expect(readNoOpeningBalanceConfirmed('ws-day1')).toBe(true);
-    expect(setupItems(state, bridge.workspace.workspace, () => true).find(i => i.id === 'opening')?.done).toBe(true);
+    expect(readNoOpeningBalanceConfirmed('ws-day1', 'admin-1')).toBe(true);
+    expect(readNoOpeningBalanceConfirmed('ws-day1', 'other-user')).toBe(false);
+    expect(setupItems(state, bridge.workspace.workspace, () => true, { userId: 'admin-1' }).find(i => i.id === 'opening')?.done).toBe(true);
     expect(host.textContent).toContain('已确认无旧账');
   });
 
@@ -361,6 +362,19 @@ describe('W31 DataCenterPage one-stop onboarding import and no-opening-balance c
     await renderPage({ view: 'data-center' });
     expect(host.textContent).toContain('数据尚未读取');
     expect(host.textContent).not.toContain('已检查 0 类关联，未发现问题');
+
+    bridge.workspace = { ...bridge.workspace, state, workspace: { id: 'ws-day1', name: '雾织新公司长名称测试 Limited', revision: 1 }, loading: false };
+    await renderPage({ view: 'data-center' });
+    const cards = [...host.querySelectorAll('.mist-card')];
+    const businessCard = cards.find(c => c.textContent?.includes('业务数据') && c.querySelector('[aria-label="业务数据"]'));
+    const integrityCard = cards.find(c => c.textContent?.includes('关联完整性') && c.querySelector('[aria-label="关联完整性"]'));
+    expect(businessCard?.querySelector('[data-ai-guide="data-center.export-issues"]')).toBeNull();
+    const zeroExportBtn = integrityCard?.querySelector<HTMLButtonElement>('[data-ai-guide="data-center.export-issues"]');
+    expect(zeroExportBtn).toBeTruthy();
+    expect(zeroExportBtn!.disabled).toBe(true);
+    const companyCard = [...host.querySelectorAll('.mist-stat')].find(el => el.textContent?.includes('本公司'));
+    const companySpan = companyCard?.querySelector('.mist-stat-v span') as HTMLElement | null;
+    expect(companySpan?.style.overflowWrap).toBe('anywhere');
 
     bridge.workspace = { ...bridge.workspace, state, workspace: { id: 'ws-day1', name: '雾织新公司', revision: 1 }, loading: false };
     await renderPage({ view: 'data-center', section: 'import' });

@@ -15,7 +15,7 @@ beforeEach(() => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true; go.mockReset(); bridge.permissions = true;
   vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-10-14T04:00:00Z'));
   let n = 0; state = createMistState({ id: () => `marketing-test-${++n}`, now: '2026-10-14T02:00:00.000Z', actorName: '演示' }, 'demo');
-  bridge.current = { state, loading: false, saving: false, error: '', pending: null, run: vi.fn(async () => ({ result: { id: 'saved' } })), refresh: vi.fn(), uploadFile: vi.fn(), downloadFile: vi.fn() };
+  bridge.current = { state, workspace: { id: 'ws-marketing', revision: 1 }, loading: false, saving: false, error: '', pending: null, run: vi.fn(async () => ({ result: { id: 'saved' } })), refresh: vi.fn(), uploadFile: vi.fn(), downloadFile: vi.fn() };
 });
 afterEach(async () => { if (root) await act(async () => root!.unmount()); root = undefined; host?.remove(); vi.useRealTimers(); });
 async function mount(id?: string, section?: string, detail?: 'full') {
@@ -99,7 +99,7 @@ describe('营销推广工作台', () => {
     { status: 'Prepared', current: true, allowed: true },
     { status: 'Archived', current: true, allowed: true },
   ] as const)('画册 $status 当前文件=$current，邮箱交接=$allowed', async ({ status, current, allowed }) => {
-    takeComposeIntent();
+    takeComposeIntent('sales:ws-marketing');
     const b = state.market.lookbooks[0] as any;
     b.status = status; b.documents = [{ id: 'print-current', kind: 'LOOKBOOK', fileId: 'book-pdf', number: 'LB-1' }];
     b.currentDocumentId = current ? 'print-current' : undefined;
@@ -108,7 +108,7 @@ describe('营销推广工作台', () => {
     expect(button('用邮箱发送')!.disabled).toBe(!allowed);
     if (allowed) {
       await click('用邮箱发送');
-      expect(takeComposeIntent()?.fileIds).toEqual(['book-pdf']);
+      expect(takeComposeIntent('sales:ws-marketing')?.fileIds).toEqual(['book-pdf']);
       expect(go).toHaveBeenCalledWith('emails');
     } else {
       expect(button('下载历史 PDF')).toBeTruthy();

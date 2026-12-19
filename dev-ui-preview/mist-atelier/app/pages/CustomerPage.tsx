@@ -21,7 +21,7 @@ import { useMistWorkspace } from '../runtime/workspace';
 import { useMistSession } from '../runtime/auth';
 import { defaultMemberId, memberSelectOptions, workspaceMembers } from '../runtime/members';
 import { ModuleEditorPage, type ModuleEditorSpec } from './modules/ModuleWorkbench';
-import { CustomerMailPanel, FollowUpPanel, OpportunityPanel } from './CustomerRelations';
+import { CustomerMailPanel, FollowUpPanel, OpportunityPanel, quoteOriginStorageKey } from './CustomerRelations';
 import { useFilePreview } from '../runtime/files';
 import { useDevice } from '../runtime/devicePreferences';
 import { IncotermPlaceInput, OptionInput } from './OptionInput';
@@ -226,9 +226,10 @@ export function CustomerPage() {
   const emailValid = (email?:string):email is string => !!email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
   const customerEmail = contacts.find(item=>emailValid(item.email))?.email;
   // Mail goes out through the smart mailbox so it stays with the customer; the mailbox opens a draft linked to this customer.
-  const writeMail = (email?: string) => { if (!emailValid(email)) { setFailure('请先为联系人填写有效邮箱'); return; } setComposeIntent({ to: email!, subject: '', links: customer ? [{ kind: 'customer', id: customer.id }] : [] }); go('emails'); };
+  const writeMail = (email?: string) => { if (!emailValid(email)) { setFailure('请先为联系人填写有效邮箱'); return; } setComposeIntent({ to: email!, subject: '', links: customer ? [{ kind: 'customer', id: customer.id }] : [] }, `${session.user?.id || ''}:${workspace?.id || ''}`); go('emails'); };
   const openNewQuoteForCustomer = (customerId: string) => {
-    try { if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem('bambook:mist:quote-origin'); } catch { /* ignore */ }
+    const key = quoteOriginStorageKey(session.user?.id, workspace?.id);
+    try { if (key && typeof sessionStorage !== 'undefined') sessionStorage.removeItem(key); } catch { /* ignore */ }
     go('quotations', undefined, { customerId, section: 'new-for-customer' });
   };
   if (!customer) return <MistPage><PageHeader title={uiText("客户管理")} actions={customerActions}/><EmptyState title={uiText(!state ? loading ? '正在读取客户' : '客户资料未读取' : requestedId ? '没有找到指定客户' : '还没有客户档案')} action={!error && requestedId && state ? <Button onClick={() => void refresh()}>{uiText("重新读取")}</Button> : undefined} />{error && <FailureNotice title="客户资料未读取" detail={error} retry={() => void refresh()} retryLabel="重新读取" />}</MistPage>;

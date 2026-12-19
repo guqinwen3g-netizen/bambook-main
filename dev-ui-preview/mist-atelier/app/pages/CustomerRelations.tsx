@@ -18,7 +18,11 @@ import { useNav } from '../nav';
 import { fmt } from '../data';
 import { CURRENCIES, withCurrent } from '../runtime/tradeOptions';
 
-const QUOTE_ORIGIN_KEY = 'bambook:mist:quote-origin';
+export function quoteOriginStorageKey(userId: string | null | undefined, workspaceId: string | null | undefined): string | null {
+  const uid = typeof userId === 'string' ? userId.trim() : '';
+  const wid = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+  return uid && wid ? `bambook:mist:quote-origin:${uid}:${wid}` : null;
+}
 const STAGE_TONE: Record<CrmStage, Tone> = { intent: 'neutral', sampling: 'accent', quoting: 'ai', won: 'ok', lost: 'bad' };
 const OPEN: CrmStage[] = ['intent', 'sampling', 'quoting'];
 const when = (at: string) => { const d = new Date(at); return Number.isFinite(d.getTime()) ? d.toLocaleString(interfaceLocale(), {timeZone:'Asia/Shanghai',  month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—'; };
@@ -138,9 +142,10 @@ export function OpportunityPanel({ customer, state, can }: { customer: MistCusto
         onQuote={() => {
           const approved = approvedVersionFor(selected);
           const nextSection = approved ? 'version:' + approved.id : 'new-for-customer';
+          const originKey = quoteOriginStorageKey(session?.user?.id, workspace?.id);
           try {
-            if (typeof sessionStorage !== 'undefined') {
-              sessionStorage.setItem(QUOTE_ORIGIN_KEY, JSON.stringify({ kind: 'crm-opportunity', customerId: customer.id, section: nextSection }));
+            if (originKey && typeof sessionStorage !== 'undefined') {
+              sessionStorage.setItem(originKey, JSON.stringify({ kind: 'crm-opportunity', customerId: customer.id, section: nextSection }));
             }
           } catch { /* ignore storage errors */ }
           go('quotations', undefined, { customerId: customer.id, section: nextSection });

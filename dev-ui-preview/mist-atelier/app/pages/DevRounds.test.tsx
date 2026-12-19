@@ -3,6 +3,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DevDetailPage } from './DevDetailPage';
+import { compareStorageKey } from './DevCompare';
 import { newRoundError, previewRoundLabels, roundTasks } from './DevRounds';
 import { applyMistCommand, createMistState, type MistCommand, type MistContext, type MistState } from '../../../../server/src/shared/mistWorkspace';
 import { Nav } from '../nav';
@@ -232,9 +233,13 @@ describe('BB-DEV-11 round timeline and multi-version comparison',()=>{
   it('never mixes another case’s version into the comparison, even from stale saved selection',async()=>{
     const other=apply({type:'development.submit',payload:{values:{name:'另一案',customer:'c',style:'ST2',season:'AW',category:'大衣',kind:'new',fabric:'羊毛',color:'灰',target:'',sizeBase:'M',goal:'x',factories:['A厂'],due:'2026-10-30',collaborators:[],sampleQuantity:1},fileIds:[]}}).result.devId!;
     const foreign=state.devs.find(dev=>dev.id===other)!.versionIds[0];
-    sessionStorage.setItem(`mist.dev.compare.${devId}`,JSON.stringify([id('R1-A-1'),foreign,id('R1-B-1')]));
+    const foreignScopeKey = compareStorageKey(devId, 'other-user:test')!;
+    sessionStorage.setItem(foreignScopeKey, JSON.stringify([id('R1-C-1')]));
+    sessionStorage.setItem(compareStorageKey(devId, 'sales:test')!, JSON.stringify([id('R1-A-1'), foreign, id('R1-B-1')]));
     await act(async()=>root!.unmount());root=createRoot(host);await refresh();
     expect(document.querySelector('.mist-rtl-bar')!.textContent).toContain('已选 2 个版本：R1-A-1、R1-B-1');
+    expect(document.querySelector('.mist-rtl-bar')!.textContent).not.toContain('R1-C-1');
+    sessionStorage.removeItem(foreignScopeKey);
     await click('并排对比');
     expect([...document.querySelectorAll('#mist-dev-compare thead th[data-version]')].map(item=>item.getAttribute('data-version'))).toEqual(['R1-A-1','R1-B-1']);
     expect(document.querySelector('#mist-dev-compare')!.textContent).not.toContain('另一案');

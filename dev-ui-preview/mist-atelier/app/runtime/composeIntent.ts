@@ -7,6 +7,35 @@ import type { EmailLink } from '../../../../server/src/shared/mistEmail';
 import type { MistCommand } from '../../../../server/src/shared/mistWorkspace';
 /** afterSent：邮件被服务器接受后由邮箱执行的业务登记（如报表订阅本期已发）；放弃或发送失败时不执行。 */
 export type ComposeIntent = { to?: string; bcc?: string; subject: string; body?: string; fileIds?: string[]; links?: EmailLink[]; afterSent?: MistCommand };
-let pending: ComposeIntent | null = null;
-export function setComposeIntent(intent: ComposeIntent) { pending = { ...intent, fileIds: [...(intent.fileIds || [])], links: [...(intent.links || [])] }; }
-export function takeComposeIntent(): ComposeIntent | null { const value = pending; pending = null; return value; }
+let pending: { scope: string; intent: ComposeIntent } | null = null;
+
+function normalizeScope(scope: string | null | undefined): string {
+  if (typeof scope !== 'string') return '';
+  const trimmed = scope.trim();
+  const sep = trimmed.indexOf(':');
+  if (sep <= 0 || sep >= trimmed.length - 1) return '';
+  const userPart = trimmed.slice(0, sep).trim();
+  const workspacePart = trimmed.slice(sep + 1).trim();
+  return userPart && workspacePart ? `${userPart}:${workspacePart}` : '';
+}
+
+export function setComposeIntent(intent: ComposeIntent, scope: string) {
+  const valid = normalizeScope(scope);
+  if (!valid) {
+    pending = null;
+    return;
+  }
+  pending = { scope: valid, intent: { ...intent, fileIds: [...(intent.fileIds || [])], links: [...(intent.links || [])] } };
+}
+
+export function takeComposeIntent(expectedScope: string): ComposeIntent | null {
+  const entry = pending;
+  pending = null;
+  const valid = normalizeScope(expectedScope);
+  if (!entry || !valid || entry.scope !== valid) return null;
+  return entry.intent;
+}
+
+export function clearComposeIntent() {
+  pending = null;
+}

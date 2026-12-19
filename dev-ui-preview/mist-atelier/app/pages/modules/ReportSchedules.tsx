@@ -28,7 +28,7 @@ export function reportSheet(state: MistState, kind: ReportScheduleKind, asOf: st
 }
 
 export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; canAdmin: boolean; asOf: string }) {
-  const { run, uploadFile, saving, pending } = useMistWorkspace(), session = useMistSession(), { go } = useNav();
+  const { workspace, run, uploadFile, saving, pending } = useMistWorkspace(), session = useMistSession(), { go } = useNav();
   const [dialog, setDialog] = React.useState<ModuleEditorSpec | null>(null), [busy, setBusy] = React.useState(''), [error, setError] = React.useState('');
   const me = session.user?.id || '', rows = readReportSchedules(state).filter(s => s.ownerId === me && s.active);
   const due = new Map(dueReportSchedules(state, me, asOf).map(d => [d.schedule.id, d]));
@@ -47,7 +47,7 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
     try {
       const period = reportSchedulePeriod(s, asOf).period, sheet = reportSheet(state, s.kind, asOf);
       const file = await uploadFile(await buildModuleXlsxFile(`${sheet.name}-${period}.xlsx`, [sheet]));
-      setComposeIntent({ to: s.to, subject: `${sheet.name} · ${period}`, body: `${s.note ? s.note + '\n\n' : ''}附件为截至 ${asOf} 的${sheet.name}。\n`, fileIds: [file.id], afterSent: { type: 'report.schedule.sent', payload: { id: s.id, period } } });
+      setComposeIntent({ to: s.to, subject: `${sheet.name} · ${period}`, body: `${s.note ? s.note + '\n\n' : ''}附件为截至 ${asOf} 的${sheet.name}。\n`, fileIds: [file.id], afterSent: { type: 'report.schedule.sent', payload: { id: s.id, period } } }, `${session.user?.id || ''}:${workspace?.id || ''}`);
       go('emails');
     } catch (e) { setError(e instanceof Error ? e.message : '未能生成报表'); } finally { setBusy(''); }
   };

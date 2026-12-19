@@ -7,6 +7,7 @@ import { createMistState } from '../../../../server/src/shared/mistWorkspace';
 import { organizationApi } from '../runtime/organization';
 import {
   SetupChecklist,
+  clearNoOpeningBalanceMemory,
   hasConfiguredBusinessDepartment,
   readNoOpeningBalanceConfirmed,
   setupItems,
@@ -21,6 +22,7 @@ describe('SetupChecklist permission filtering and department onboarding', () => 
 
   beforeEach(() => {
     localStorage.clear();
+    clearNoOpeningBalanceMemory();
     vi.restoreAllMocks();
   });
 
@@ -30,6 +32,7 @@ describe('SetupChecklist permission filtering and department onboarding', () => 
     host?.remove();
     host = undefined;
     localStorage.clear();
+    clearNoOpeningBalanceMemory();
   });
 
   const emptyState = () => {
@@ -97,16 +100,32 @@ describe('SetupChecklist permission filtering and department onboarding', () => 
     ])).toBe(false);
   });
 
-  it('clears the opening-balance item when no-historical-opening-balance is confirmed per workspace', () => {
+  it('clears the opening-balance item when no-historical-opening-balance is confirmed per user and workspace', () => {
     const state = emptyState();
-    expect(setupItems(state, { id: 'ws-a' }, () => true).find(i => i.id === 'opening')?.done).toBe(false);
+    expect(setupItems(state, { id: 'ws-a' }, () => true, { userId: 'u-a' }).find(i => i.id === 'opening')?.done).toBe(false);
 
-    writeNoOpeningBalanceConfirmed('ws-a', true);
-    expect(readNoOpeningBalanceConfirmed('ws-a')).toBe(true);
-    expect(readNoOpeningBalanceConfirmed('ws-b')).toBe(false);
+    writeNoOpeningBalanceConfirmed('ws-a', true, 'u-a');
+    expect(readNoOpeningBalanceConfirmed('ws-a', 'u-a')).toBe(true);
+    expect(readNoOpeningBalanceConfirmed('ws-b', 'u-a')).toBe(false);
+    expect(readNoOpeningBalanceConfirmed('ws-a', 'u-b')).toBe(false);
+    expect(readNoOpeningBalanceConfirmed('ws-a')).toBe(false);
 
-    expect(setupItems(state, { id: 'ws-a' }, () => true).find(i => i.id === 'opening')?.done).toBe(true);
-    expect(setupItems(state, { id: 'ws-b' }, () => true).find(i => i.id === 'opening')?.done).toBe(false);
+    expect(setupItems(state, { id: 'ws-a' }, () => true, { userId: 'u-a' }).find(i => i.id === 'opening')?.done).toBe(true);
+    expect(setupItems(state, { id: 'ws-b' }, () => true, { userId: 'u-a' }).find(i => i.id === 'opening')?.done).toBe(false);
+    expect(setupItems(state, { id: 'ws-a' }, () => true, { userId: 'u-b' }).find(i => i.id === 'opening')?.done).toBe(false);
+  });
+
+  it('falls back to in-memory map when localStorage.setItem throws and clears memory on logout', () => {
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('QuotaExceededError');
+    });
+    expect(writeNoOpeningBalanceConfirmed('ws-quota', true, 'u-a')).toBe(false);
+    expect(localStorage.getItem('bambook.mist.no-opening-balance:u-a:ws-quota')).toBeNull();
+    expect(readNoOpeningBalanceConfirmed('ws-quota', 'u-a')).toBe(true);
+    expect(readNoOpeningBalanceConfirmed('ws-quota', 'u-b')).toBe(false);
+
+    clearNoOpeningBalanceMemory();
+    expect(readNoOpeningBalanceConfirmed('ws-quota', 'u-a')).toBe(false);
   });
 
   it('loads org departments and reacts live to no-opening-balance confirmation in rendered SetupChecklist', async () => {
@@ -134,7 +153,7 @@ describe('SetupChecklist permission filtering and department onboarding', () => 
     await act(async () => {
       root!.render(
         <MistRoot>
-          <SetupChecklist state={state} workspace={{ id: 'ws-clean' }} canAdmin canAccessView={() => true} go={go} />
+          <SetupChecklist state={state} workspace={{ id: 'ws-clean' }} userId="u-clean" canAdmin canAccessView={() => true} go={go} />
         </MistRoot>,
       );
     });
@@ -147,7 +166,7 @@ describe('SetupChecklist permission filtering and department onboarding', () => 
 
     // Confirm no historical opening balance -> checklist disappears completely!
     await act(async () => {
-      writeNoOpeningBalanceConfirmed('ws-clean', true);
+      writeNoOpeningBalanceConfirmed('ws-clean', true, 'u-clean');
     });
     expect(host.textContent).toBe('');
   });
