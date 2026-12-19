@@ -120,29 +120,45 @@ export function renderRoleSwitcher(activeKey = '', roles = ROLE_MANUALS) {
   }).join('')}<a class="role-pill role-pill-all" href="#sop-overview">岗位 SOP 总览</a></nav>`;
 }
 
-/** 渲染岗位的「上下游交接流程链」三栏可视化拓扑。 */
-export function renderRoleHandoffFlow(flow, availableRoleKeys = new Set()) {
+/** 渲染岗位的「上下游交接流程链」三栏可视化拓扑（窄屏默认收起为简洁摘要条，可一键展开）。 */
+export function renderRoleHandoffFlow(flow, availableRoleKeys = new Set(), roleKey = '') {
   if (!flow) return '';
   const nodeChip = item => item.roleKey && availableRoleKeys.has(item.roleKey)
     ? `<a class="role-flow-chip" href="#${esc(roleManualId(item.roleKey))}">${esc(item.role)}</a>`
     : `<span class="role-flow-chip role-flow-chip-static">${esc(item.role)}</span>`;
   const sideList = items => `<ul class="role-flow-list">${(items || []).map(item => `<li>${nodeChip(item)}<span class="role-flow-note">${esc(item.note)}</span></li>`).join('')}</ul>`;
   const actions = (flow.current?.actions || []).map((act, idx) => `<li><span class="role-flow-step-n">${idx + 1}</span><span>${esc(act)}</span></li>`).join('');
-  return `<div class="role-flow" data-role-flow aria-label="上下游交接流程链">
-   <div class="role-flow-col role-flow-up">
-    <span class="role-flow-kicker">上游交给我</span>
-    ${sideList(flow.upstream)}
-   </div>
-   <div class="role-flow-arrow" aria-hidden="true">→</div>
-   <div class="role-flow-col role-flow-core">
-    <span class="role-flow-kicker">本岗位核心闭环</span>
-    <strong class="role-flow-headline">${esc(flow.current?.headline || flow.current?.role || '')}</strong>
-    <ol class="role-flow-actions">${actions}</ol>
-   </div>
-   <div class="role-flow-arrow" aria-hidden="true">→</div>
-   <div class="role-flow-col role-flow-down">
-    <span class="role-flow-kicker">交付给下游</span>
-    ${sideList(flow.downstream)}
+  const upCount = (flow.upstream || []).length;
+  const actCount = (flow.current?.actions || []).length;
+  const downCount = (flow.downstream || []).length;
+  const summaryText = `上游 ${upCount} 岗 → 本岗 ${actCount} 项 → 下游 ${downCount} 岗`;
+  const flowId = roleKey ? `role-flow-${slugify(roleKey)}` : '';
+  const controlsAttr = flowId ? ` aria-controls="${esc(flowId)}"` : '';
+  const idAttr = flowId ? ` id="${esc(flowId)}"` : '';
+  return `<div class="role-flow-wrap" data-role-flow-wrap>
+   <button type="button" class="role-flow-toggle" data-role-flow-toggle aria-expanded="false"${controlsAttr}>
+    <span class="role-flow-toggle-main">
+     <span class="role-flow-toggle-kicker">上下游交接</span>
+     <span class="role-flow-toggle-summary">${esc(summaryText)}</span>
+    </span>
+    <span class="role-flow-toggle-action" data-role-flow-action>展开 ▾</span>
+   </button>
+   <div${idAttr} class="role-flow" data-role-flow aria-label="上下游交接流程链">
+    <div class="role-flow-col role-flow-up">
+     <span class="role-flow-kicker">上游交给我</span>
+     ${sideList(flow.upstream)}
+    </div>
+    <div class="role-flow-arrow" aria-hidden="true">→</div>
+    <div class="role-flow-col role-flow-core">
+     <span class="role-flow-kicker">本岗位核心闭环</span>
+     <strong class="role-flow-headline">${esc(flow.current?.headline || flow.current?.role || '')}</strong>
+     <ol class="role-flow-actions">${actions}</ol>
+    </div>
+    <div class="role-flow-arrow" aria-hidden="true">→</div>
+    <div class="role-flow-col role-flow-down">
+     <span class="role-flow-kicker">交付给下游</span>
+     ${sideList(flow.downstream)}
+    </div>
    </div>
   </div>`;
 }
@@ -154,7 +170,7 @@ export function renderRoleManuals(roleManuals, options = {}) {
   const availableKeys = new Set(roleManuals.map(role => role.key));
   return roleManuals.map(role => {
     const { flow, showcaseLessons, galleryLessons } = getRoleVisualData(role.key, catalogLessons);
-    const flowHtml = renderRoleHandoffFlow(flow, availableKeys);
+    const flowHtml = renderRoleHandoffFlow(flow, availableKeys, role.key);
     const showcaseHtml = showcaseLessons.length
       ? renderLessonShowcase(showcaseLessons, {
           title: `${role.label}核心界面图示动画 · 文字 + 画面`,
@@ -303,7 +319,18 @@ export const sopStyles = `
 :root[data-theme=dark] .role-flow-step-n{background:#3b7b92;color:#fff}
 :root[data-theme=dark] .role-flow-arrow{color:#6d97aa}
 @media(max-width:960px){.role-flow{grid-template-columns:1fr}.role-flow-arrow{transform:rotate(90deg);padding:2px 0}}
-@media(max-width:700px){.sop-card{padding:18px 16px;margin-left:-4px;margin-right:-4px}.sop-grid{grid-template-columns:1fr;gap:2px}.sop-grid>dd{margin-bottom:12px}.role-cards{grid-template-columns:1fr}.role-switcher{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;padding:10px 12px;gap:6px;margin:10px 0 14px}.role-switcher-label,.role-pill{flex:0 0 auto;white-space:nowrap}.role-pill-all{margin-left:0}}
+.role-flow-wrap{margin:16px 0 22px}
+.role-flow-wrap .role-flow{margin:0}
+.role-flow-toggle{display:none;align-items:center;justify-content:space-between;gap:10px;width:100%;min-height:44px;padding:10px 12px;border-radius:12px;border:1px solid var(--line);background:var(--bg-2);color:var(--ink);font:inherit;text-align:left;cursor:pointer;transition:border-color .15s,background .15s}
+.role-flow-toggle:hover{border-color:var(--accent)}
+.role-flow-toggle:focus-visible{outline:3px solid #2f9bd0;outline-offset:2px}
+.role-flow-toggle-main{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-width:0}
+.role-flow-toggle-kicker{font-size:11.5px;font-weight:600;color:var(--accent);white-space:nowrap}
+.role-flow-toggle-summary{font-size:13px;font-weight:500;color:var(--ink);line-height:1.35}
+.role-flow-toggle-action{flex-shrink:0;font-size:12px;font-weight:600;color:var(--accent);background:var(--bg);border:1px solid var(--line);padding:3px 9px;border-radius:999px;white-space:nowrap}
+:root[data-theme=dark] .role-flow-toggle{background:#1a242b;border-color:#2b3a44;color:var(--ink)}
+:root[data-theme=dark] .role-flow-toggle-action{background:#22303a;border-color:#344a58;color:#cfe1ec}
+@media(max-width:700px){.sop-card{padding:18px 16px;margin-left:-4px;margin-right:-4px}.sop-grid{grid-template-columns:1fr;gap:2px}.sop-grid>dd{margin-bottom:12px}.role-cards{grid-template-columns:1fr}.role-switcher{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;padding:10px 12px;gap:6px;margin:10px 0 14px}.role-switcher-label,.role-pill{flex:0 0 auto;white-space:nowrap}.role-pill-all{margin-left:0}.role-flow-wrap{margin:10px 0 14px}.role-flow-toggle{display:flex}.role-flow-wrap:not([data-expanded="true"]) .role-flow{display:none}.role-flow-wrap[data-expanded="true"] .role-flow{display:grid;margin:10px 0 6px}}
 @media screen and (max-width:700px){.sop-table{min-width:760px}.sop-steps{min-width:600px}}
-@media print{body[data-print-sop] .chapter:not([data-print-selected]){display:none!important}.mobile-nav,.lesson-rail,.lesson-work,.lesson-footer,.lesson-done,.sop-print,.lesson-review-note,.role-switcher,.role-footer,.role-gallery{display:none!important}.sop-card{padding:0}.table-wrap{overflow:visible}}
+@media print{body[data-print-sop] .chapter:not([data-print-selected]){display:none!important}.mobile-nav,.lesson-rail,.lesson-work,.lesson-footer,.lesson-done,.sop-print,.lesson-review-note,.role-switcher,.role-footer,.role-gallery,.role-flow-toggle{display:none!important}.role-flow-wrap .role-flow{display:grid!important}.sop-card{padding:0}.table-wrap{overflow:visible}}
 `;

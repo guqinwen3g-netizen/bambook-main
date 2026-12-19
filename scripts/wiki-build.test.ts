@@ -199,6 +199,20 @@ describe('wiki-build full-site visual animation integration', () => {
       expect(ch20Links).toContain('#sop-signatures-and-seals');
       expect(doc.getElementById('sop-signatures-and-seals')).not.toBeNull();
 
+      // 8. Flagship UX upgrades: topbar theme toggle, back-to-top button, speed/zoom controls, and mobile collapsible role handoff flows.
+      const themeToggle = doc.querySelector('.topbar button.theme-toggle[data-theme-toggle]');
+      expect(themeToggle).not.toBeNull();
+      expect(themeToggle?.getAttribute('aria-label')).toBe('切换浅色/深色主题');
+      expect(themeToggle?.getAttribute('aria-pressed')).toBe('false');
+      const backToTop = doc.querySelector('button.back-to-top[data-back-to-top]');
+      expect(backToTop).not.toBeNull();
+      expect(backToTop?.hasAttribute('hidden')).toBe(true);
+      expect(doc.querySelectorAll('[data-lesson] .lesson-bar [data-speed]')).toHaveLength(53);
+      expect(doc.querySelectorAll('[data-lesson] .lesson-bar [data-lightbox-open]')).toHaveLength(53);
+      expect(doc.querySelectorAll('[data-lesson-showcase] .showcase-head [data-speed]').length).toBeGreaterThanOrEqual(32);
+      expect(doc.querySelectorAll('[data-showcase-pane] [data-lightbox-open]').length).toBeGreaterThanOrEqual(32);
+      expect(doc.querySelectorAll('.chapter.role-manual [data-role-flow-toggle]')).toHaveLength(6);
+
       dom.window.close();
     } finally {
       fs.rmSync(outDir, { recursive: true, force: true });

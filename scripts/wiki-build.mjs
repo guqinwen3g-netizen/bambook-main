@@ -325,7 +325,7 @@ const html = `<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta name="color-scheme" content="light dark">
-<script>/* 跟随应用里本机选择的深浅色（bambook.device.theme），未选时跟随系统。 */(()=>{const root=document.documentElement,media=matchMedia('(prefers-color-scheme: dark)');const pick=()=>{let theme='system';try{theme=JSON.parse(localStorage.getItem('bambook.device.theme')||'"system"');}catch{}root.dataset.theme=theme==='dark'||(theme!=='light'&&media.matches)?'dark':'light';};pick();media.addEventListener('change',pick);addEventListener('storage',event=>{if(event.key==='bambook.device.theme')pick();});})();</script>
+<script>/* 跟随应用里本机选择的深浅色（bambook.device.theme），未选时跟随系统。 */(()=>{const root=document.documentElement,media=matchMedia('(prefers-color-scheme: dark)');const pick=()=>{let theme='system';try{theme=JSON.parse(localStorage.getItem('bambook.device.theme')||'"system"');}catch{}root.dataset.theme=theme==='dark'||(theme!=='light'&&media.matches)?'dark':'light';};pick();media.addEventListener('change',pick);addEventListener('storage',event=>{if(event.key==='bambook.device.theme'||event.key===null)pick();});})();</script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Bambook 员工使用手册 · v${esc(version)}</title>
@@ -352,11 +352,19 @@ pre code{background:none;padding:0}
 /* 顶栏 */
 .topbar{position:sticky;top:0;z-index:30;display:flex;align-items:center;gap:14px;height:64px;padding:0 28px;
   background:rgba(255,255,255,.92);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
-.topbar .brand{font-weight:650;letter-spacing:.02em}
+.topbar .brand{font-weight:650;letter-spacing:.02em;white-space:nowrap;flex-shrink:0}
 .topbar .ver{font-family:var(--mono);font-size:12px;color:var(--ink-3);padding:3px 8px;background:var(--bg-2);border-radius:6px}
-.topbar .spacer{flex:1}
+.topbar .spacer{flex:1;min-width:0}
 .topbar .search{width:260px;padding:8px 14px;border:1px solid var(--line);border-radius:10px;font:inherit;font-size:13px;background:var(--bg-2);color:var(--ink)}
 .topbar .search:focus{outline:2px solid rgba(52,118,141,.4);outline-offset:1px;border-color:var(--accent);background:#fff}
+.theme-toggle{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:36px;padding:0 11px;border-radius:10px;border:1px solid var(--line);background:var(--bg-2);color:var(--ink-2);font:inherit;font-size:13px;font-weight:500;cursor:pointer;flex-shrink:0;white-space:nowrap;transition:border-color .15s,color .15s,background .15s}
+.theme-toggle:hover{border-color:var(--accent);color:var(--ink)}
+.theme-toggle:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.theme-icon-moon,.theme-icon-sun{display:inline-flex;align-items:center;justify-content:center}
+.theme-icon-sun{display:none}
+.back-to-top{position:fixed;right:24px;bottom:28px;z-index:25;display:inline-flex;align-items:center;justify-content:center;gap:5px;height:42px;padding:0 14px;border-radius:999px;border:1px solid var(--line);background:rgba(255,255,255,.94);color:var(--ink);font:inherit;font-size:13px;font-weight:500;cursor:pointer;box-shadow:0 6px 20px rgba(16,42,58,.12);backdrop-filter:blur(8px);transition:border-color .15s,transform .15s,background .15s}
+.back-to-top:hover{border-color:var(--accent);transform:translateY(-1px)}
+.back-to-top:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 
 /* 布局 */
 .layout{display:grid;grid-template-columns:264px minmax(0,1fr);max-width:1260px;margin:0 auto}
@@ -409,6 +417,11 @@ ${sopStyles}
 :root[data-theme=dark] code{color:var(--ink)}
 :root[data-theme=dark] .topbar{background:rgba(20,25,29,.92)}
 :root[data-theme=dark] .topbar .search:focus{background:var(--bg);border-color:var(--accent);outline:2px solid rgba(143,179,203,.6);outline-offset:1px}
+:root[data-theme=dark] .theme-toggle{background:var(--bg-2);border-color:var(--line);color:var(--ink-2)}
+:root[data-theme=dark] .theme-toggle:hover{border-color:var(--accent);color:var(--ink)}
+:root[data-theme=dark] .theme-icon-moon{display:none}
+:root[data-theme=dark] .theme-icon-sun{display:inline-flex}
+:root[data-theme=dark] .back-to-top{background:rgba(28,35,40,.94);border-color:#35434e;color:var(--ink);box-shadow:0 6px 22px rgba(0,0,0,.42)}
 :root[data-theme=dark] .nav-item.active{background:#22303a;color:#cfe1ec}
 :root[data-theme=dark] .badge.ok{border-color:#2f5a44;background:#1a2a22}
 :root[data-theme=dark] .badge.warn{border-color:#5a4a2c;background:#2a2419}
@@ -440,12 +453,26 @@ ${sopStyles}
   .mobile-nav summary{cursor:pointer;color:var(--ink-2);font-weight:600}
   .mobile-nav .nav-part{margin-top:12px}
   main{padding:28px 20px 80px}
-  .topbar{padding:0 16px;gap:8px}
-  .topbar .search{width:min(36vw,180px)}
+  .topbar{padding:0 12px;gap:8px}
+  .topbar .brand{font-size:14.5px}
+  .topbar .search{width:min(35vw,160px);min-width:0;height:40px;padding:6px 10px}
+  .theme-toggle{min-width:40px;min-height:40px;height:40px;padding:0 10px}
   .reference-cards,.learning-grid{grid-template-columns:1fr}
 }
+@media (max-width:700px){
+  .topbar .brand{font-size:14px}
+  .topbar .search{width:min(34vw,138px)}
+  .theme-toggle{width:40px;padding:0}
+  .theme-toggle-label{display:none}
+  .back-to-top{right:14px;bottom:72px;width:44px;height:44px;padding:0}
+  .back-to-top-text{display:none}
+}
+@media (prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  .back-to-top:hover{transform:none}
+}
 @media print{
-  .topbar,nav.toc{display:none}
+  .topbar,nav.toc,.back-to-top{display:none}
   .layout{display:block;max-width:none}
   main{padding:0}
   .chapter{page-break-after:always;border-bottom:0;margin:0;padding-bottom:0}
@@ -459,6 +486,7 @@ ${sopStyles}
   <span class="brand">Bambook 员工使用手册</span>
   <span class="spacer"></span>
   <input class="search" id="q" type="search" aria-label="搜索手册" placeholder="搜索操作…" autocomplete="off">
+  <button type="button" class="theme-toggle" id="theme-toggle" data-theme-toggle aria-label="切换浅色/深色主题" aria-pressed="false" title="切换浅色/深色主题"><span class="theme-icon-moon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 20 20" fill="none"><path d="M16.5 11.7A6.8 6.8 0 0 1 8.3 3.5a6.8 6.8 0 1 0 8.2 8.2Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg></span><span class="theme-icon-sun" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="3.6" stroke="currentColor" stroke-width="1.6"/><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></span><span class="theme-toggle-label" data-theme-label>深色</span></button>
 </header>
 <details class="mobile-nav"><summary>查看目录</summary>${nav}</details>
 <div class="layout">
@@ -472,6 +500,7 @@ ${sopStyles}
     ${sections}
   </main>
 </div>
+<button type="button" class="back-to-top" id="back-to-top" data-back-to-top aria-label="返回顶部" title="返回顶部" hidden><span aria-hidden="true">↑</span><span class="back-to-top-text">顶部</span></button>
 <script>
 ${manualNavigationRuntime}
 ${lessonRuntime}

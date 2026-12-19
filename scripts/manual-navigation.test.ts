@@ -82,3 +82,94 @@ it('redirects legacy role hashes and query params (#role-procurement -> #role-sa
   d.window.close();
  }
 });
+
+it('toggles light/dark theme via topbar button, persists to bambook.device.theme, and syncs across storage events',()=>{
+ const html='<input id="q"><button type="button" class="theme-toggle" data-theme-toggle aria-label="切换浅色/深色主题" aria-pressed="false"><span data-theme-label>深色</span></button><main id="content"><section id="start" class="chapter">首页</section></main>';
+ const d=new JSDOM(html,{runScripts:'outside-only',url:'https://manual.example/'});
+ d.window.scrollTo=vi.fn();
+ d.window.matchMedia=(query:string)=>({matches:false,media:query,addEventListener:()=>{},removeEventListener:()=>{}} as any);
+ d.window.eval(manualNavigationRuntime);
+ const doc=d.window.document;
+ const btn=doc.querySelector('[data-theme-toggle]') as HTMLButtonElement;
+ expect(doc.documentElement.dataset.theme).toBe('light');
+ expect(btn.getAttribute('aria-pressed')).toBe('false');
+ expect(btn.querySelector('[data-theme-label]')?.textContent).toBe('深色');
+
+ btn.click();
+ expect(doc.documentElement.dataset.theme).toBe('dark');
+ expect(btn.getAttribute('aria-pressed')).toBe('true');
+ expect(btn.querySelector('[data-theme-label]')?.textContent).toBe('浅色');
+ expect(d.window.localStorage.getItem('bambook.device.theme')).toBe('"dark"');
+
+ btn.click();
+ expect(doc.documentElement.dataset.theme).toBe('light');
+ expect(btn.getAttribute('aria-pressed')).toBe('false');
+ expect(d.window.localStorage.getItem('bambook.device.theme')).toBe('"light"');
+
+ // Cross-tab storage sync updates dataset.theme and button aria-pressed.
+ d.window.localStorage.setItem('bambook.device.theme','"dark"');
+ d.window.dispatchEvent(new d.window.StorageEvent('storage',{key:'bambook.device.theme',newValue:'"dark"'}));
+ expect(doc.documentElement.dataset.theme).toBe('dark');
+ expect(btn.getAttribute('aria-pressed')).toBe('true');
+ d.window.close();
+});
+
+it('shows back-to-top button after 420px scroll and respects prefers-reduced-motion',()=>{
+ const html='<input id="q"><main id="content"><section id="start" class="chapter">首页</section></main><button type="button" class="back-to-top" data-back-to-top hidden>顶部</button>';
+ const d=new JSDOM(html,{runScripts:'outside-only',url:'https://manual.example/'});
+ let y=0,reduced=false;
+ Object.defineProperty(d.window,'scrollY',{configurable:true,get:()=>y});
+ const scrollTo=vi.fn();
+ d.window.scrollTo=scrollTo;
+ d.window.matchMedia=(query:string)=>({matches:query.includes('prefers-reduced-motion')?reduced:false,media:query,addEventListener:()=>{},removeEventListener:()=>{}} as any);
+ d.window.eval(manualNavigationRuntime);
+ const btn=d.window.document.querySelector('[data-back-to-top]') as HTMLButtonElement;
+ expect(btn.hidden).toBe(true);
+
+ y=420;
+ d.window.dispatchEvent(new d.window.Event('scroll'));
+ expect(btn.hidden).toBe(true);
+
+ y=421;
+ d.window.dispatchEvent(new d.window.Event('scroll'));
+ expect(btn.hidden).toBe(false);
+
+ btn.click();
+ expect(scrollTo).toHaveBeenLastCalledWith({top:0,behavior:'smooth'});
+
+ reduced=true;
+ btn.click();
+ expect(scrollTo).toHaveBeenLastCalledWith({top:0,behavior:'instant'});
+ d.window.close();
+});
+
+it('collapses role handoff flow by default on narrow screens and expands/collapses on click',()=>{
+ const html='<input id="q"><main id="content"><section id="start" class="chapter"><div class="role-flow-wrap" data-role-flow-wrap><button type="button" class="role-flow-toggle" data-role-flow-toggle aria-expanded="false"><span data-role-flow-action>展开 ▾</span></button><div class="role-flow" data-role-flow>内容</div></div></section></main>';
+ const d=new JSDOM(html,{runScripts:'outside-only',url:'https://manual.example/'});
+ let narrow=true;
+ d.window.scrollTo=vi.fn();
+ d.window.matchMedia=(query:string)=>({matches:query.includes('700px')?narrow:false,media:query,addEventListener:()=>{},removeEventListener:()=>{}} as any);
+ d.window.eval(manualNavigationRuntime);
+ const doc=d.window.document;
+ const wrap=doc.querySelector('[data-role-flow-wrap]') as HTMLElement;
+ const btn=doc.querySelector('[data-role-flow-toggle]') as HTMLButtonElement;
+ const action=doc.querySelector('[data-role-flow-action]') as HTMLElement;
+
+ expect(btn.getAttribute('aria-expanded')).toBe('false');
+ expect(action.textContent).toContain('展开');
+
+ btn.click();
+ expect(wrap.dataset.expanded).toBe('true');
+ expect(btn.getAttribute('aria-expanded')).toBe('true');
+ expect(action.textContent).toContain('收起');
+
+ btn.click();
+ expect(wrap.dataset.expanded).toBe('false');
+ expect(btn.getAttribute('aria-expanded')).toBe('false');
+ expect(action.textContent).toContain('展开');
+
+ narrow=false;
+ d.window.dispatchEvent(new d.window.Event('resize'));
+ expect(btn.getAttribute('aria-expanded')).toBe('true');
+ d.window.close();
+});
