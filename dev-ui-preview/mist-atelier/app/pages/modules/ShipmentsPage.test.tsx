@@ -1506,3 +1506,30 @@ it('W78-Fix-B: warns on accepted edits, draft packing return, ownership hints, w
   await click(getByRole(host, 'button', { name: '查看出运单' }));
   expect(go).toHaveBeenCalledWith('shipments', 'ready-go', {}, { keepScroll: true });
 });
+
+it('W78-Fix-R2 SF1: derives fabric domain when opening section plans with a fabric orderLineId even for a garment-preferring user', async () => {
+  const s = store.state!;
+  s.orders.push({ id: 'o-fab', code: 'SO-FAB-1', type: 'fabric', customerId: 'c-fab', customer: 'FabCo', currency: 'USD', amount: 200, governance: { status: 'approved', contract: { preShipmentPercent: 0 } } } as any);
+  s.orderLines.push({ id: 'l-fab', orderId: 'o-fab', name: '棉斜纹', style: 'TW-1', img: 'coat', qty: 50, unit: '米', price: 4, made: 50, qc: 50 });
+  s.fulfillment.shipments.push(shipment('g-1', { domain: 'garment' }), shipment('g-2', { domain: 'garment' }));
+  (s.fulfillment as any).shippingPlans = [{
+    id: 'sp-fab', code: 'SP-FAB-1', domain: 'fabric', customerId: 'c-fab', customer: 'FabCo',
+    lines: [{ orderId: 'o-fab', lineId: 'l-fab', quantity: 50 }],
+    targetDate: '2026-12-22', mode: 'sea', state: 'planned',
+    ownerId: 'biz', ownerName: '经办人', createdAt: '2026-10-10T08:00:00Z', updatedAt: '2026-10-10T08:00:00Z',
+  }];
+  store.state = { ...s };
+  localStorage.setItem('bambook.mist.domain-pref:biz:w', JSON.stringify({ last: 'garment', counts: { garment: 1, fabric: 0 }, updatedAt: Date.now() }));
+  try {
+    act(() => root.render(
+      <MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'shipments', section: 'plans', orderLineId: 'l-fab' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><MistPresentedErrorContext.Provider value={presentedError}><ShipmentsPage /></MistPresentedErrorContext.Provider></Nav.Provider></ToastProvider></MistRoot>,
+    ));
+    const fabricTab = getByRole(host, 'tab', { name: /面料业务/ });
+    expect(fabricTab.getAttribute('aria-selected')).toBe('true');
+    expect(host.textContent).toContain('SP-FAB-1');
+    await click(getByRole(host, 'button', { name: '返回来源订单' }));
+    expect(go).toHaveBeenCalledWith('orders/detail', 'o-fab', { customerId: 'c-fab', section: 'fabric', orderLineId: 'l-fab' });
+  } finally {
+    localStorage.clear();
+  }
+});

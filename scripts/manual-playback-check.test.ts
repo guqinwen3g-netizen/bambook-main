@@ -8,6 +8,7 @@ import {
   STALE_PLAYBACK_STATUSES,
   assertServedBuildMatchesHead,
   buildBatchReport,
+  buildFinalPlaybackReport,
   parsePlaybackArgs,
   registerBatchResults,
   resolveManualServeDir,
@@ -83,24 +84,19 @@ describe('manual-playback-check arg parsing', () => {
       doRegister: true,
     });
     expect(parsePlaybackArgs(['--batch', '--concurrency', '0'])).toMatchObject({ concurrency: 1 });
-    expect(parsePlaybackArgs(['--batch', '--serve', 'dist/manual', '--base', 'http://127.0.0.1:3001/manual/'])).toMatchObject({
-      serve: false,
-      serveDir: '',
-      base: 'http://127.0.0.1:3001/manual/',
-    });
-    expect(parsePlaybackArgs(['--batch', '--base', 'http://127.0.0.1:3001/manual/', '--serve', 'dist/manual'])).toMatchObject({
-      serve: false,
-      serveDir: '',
-      base: 'http://127.0.0.1:3001/manual/',
-    });
+    expect(() => parsePlaybackArgs(['--batch', '--serve', 'dist/manual', '--base', 'http://127.0.0.1:3001/manual/'])).toThrow(/--serve 与 --base/);
+    expect(() => parsePlaybackArgs(['--batch', '--base', 'http://127.0.0.1:3001/manual/', '--serve', 'dist/manual'])).toThrow(/--serve 与 --base/);
   });
 
-  it('rejects invalid flag combinations', () => {
+  it('rejects invalid flag combinations and path traversal slugs', () => {
     expect(() => parsePlaybackArgs(['--filter-stale', 'tutorial-a'])).toThrow(/--batch/);
     expect(() => parsePlaybackArgs(['tutorial-a', '--batch'])).toThrow(/--batch/);
     expect(() => parsePlaybackArgs(['--batch', '--showcase'])).toThrow(/--batch/);
     expect(() => parsePlaybackArgs(['--batch', '--concurrency', 'abc'])).toThrow(/数字/);
     expect(() => parsePlaybackArgs(['--showcase', '--register'])).toThrow(/--register/);
+    expect(() => parsePlaybackArgs(['../escape'])).toThrow(/无效的课程 ID/);
+    expect(() => parsePlaybackArgs(['a/b'])).toThrow(/无效的课程 ID/);
+    expect(() => parsePlaybackArgs(['--showcase', '../escape'])).toThrow(/无效的章节 ID/);
   });
 });
 
@@ -164,10 +160,32 @@ describe('static manual HTTP server & build commit guard', () => {
     expect(() => assertServedBuildMatchesHead(dir, head)).toThrow(/缺少 manual-version.json/);
     fs.writeFileSync(path.join(dir, 'manual-version.json'), '{bad json');
     expect(() => assertServedBuildMatchesHead(dir, head)).toThrow(/无效/);
-    fs.writeFileSync(path.join(dir, 'manual-version.json'), JSON.stringify({ build: { commit: 'c'.repeat(40) } }));
+    fs.writeFileSync(path.join(dir, 'manual-version.json'), JSON.stringify({ build: { commit: 'c'.repeat(40), localChanges: 0 } }));
     expect(() => assertServedBuildMatchesHead(dir, head)).toThrow(/不一致/);
     fs.writeFileSync(path.join(dir, 'manual-version.json'), JSON.stringify({ build: { commit: head } }));
+    expect(() => assertServedBuildMatchesHead(dir, head)).toThrow(/localChanges/);
+    fs.writeFileSync(path.join(dir, 'manual-version.json'), JSON.stringify({ build: { commit: head, localChanges: 2 } }));
+    expect(() => assertServedBuildMatchesHead(dir, head)).toThrow(/localChanges/);
+    fs.writeFileSync(path.join(dir, 'manual-version.json'), JSON.stringify({ build: { commit: head, localChanges: 0 } }));
     expect(assertServedBuildMatchesHead(dir, head)).toBe(head);
+  });
+
+  it('preserves durationMs and error in final single-lesson report', () => {
+    const single = buildFinalPlaybackReport({
+      lessonId: 'tutorial-a',
+      showcaseTarget: '',
+      base: 'http://127.0.0.1:3001/manual/',
+      timingMode: 'realtime',
+      checkedAt: '2026-12-19T13:00:00.000Z',
+      singleStartedAt: Date.now() - 5000,
+      lessonFailed: true,
+      lessonDurationMs: 1234,
+      lessonError: 'page crashed',
+      results: [{ name: '执行异常', ok: false, detail: 'page crashed' }],
+    });
+    expect(single.durationMs).toBe(1234);
+    expect(single.error).toBe('page crashed');
+    expect(single.passed).toBe(false);
   });
 });
 

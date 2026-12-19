@@ -1298,3 +1298,41 @@ it('W78-Fix-A: hides 排入出运计划 for delivered raw-material/trim PO and k
   await click(getAllByRole(host, 'button', { name: '排入出运计划' })[0]);
   expect(go).toHaveBeenCalledWith('shipments', undefined, { section: 'plans', customerId: 'c1', orderLineId: 'l-fab' });
 });
+
+it('W78-Fix-R2 SF2: isolates incoming IQC tasks per PO receipts so sibling POs on the same line never cross-contaminate', () => {
+  const s = createMistState({ id: () => crypto.randomUUID(), now: '2026-10-13T10:00:00Z', actorName: '经办人' }, 'empty');
+  s.orders.push({ id: 'o-sib', code: 'SO-SIB', type: 'fabric', customerId: 'c1', customer: 'C1', currency: 'USD', amount: 200, governance: { status: 'approved', contract: { kind: 'external', poNumber: 'PO-S' } } } as any);
+  s.orderLines.push({ id: 'l-sib', orderId: 'o-sib', name: '棉布', style: 'FB-S', img: 'coat', qty: 200, unit: '米', price: 1, made: 0, qc: 0 });
+  const sent = { offlineSend: { at: '2026-10-04T00:00:00Z', actor: '经办人', evidence: '微信' }, supplierConfirmation: { at: '2026-10-05T00:00:00Z', actor: '经办人', confirmedDue: '2026-10-25', evidence: '回签' } };
+  s.fulfillment.purchases.push(
+    purchase('po-1', { ...approved(), ...sent, orderId: 'o-sib', lineId: 'l-sib', domain: 'fabric', kind: 'material', materialKind: 'fabric', unit: '米', quantity: 100, received: 100, iqcRequired: true }),
+    purchase('po-2', { ...approved(), ...sent, orderId: 'o-sib', lineId: 'l-sib', domain: 'fabric', kind: 'material', materialKind: 'fabric', unit: '米', quantity: 100, received: 100, iqcRequired: true }),
+  );
+  s.fulfillment.receipts.push(
+    { id: 'rec-po1', purchaseId: 'po-1', quantity: 100, rejected: 0, destination: 'warehouse', location: '主仓', date: '2026-10-11', evidence: '收1', fileIds: [] } as any,
+    { id: 'rec-po2', purchaseId: 'po-2', quantity: 100, rejected: 0, destination: 'warehouse', location: '主仓', date: '2026-10-11', evidence: '收2', fileIds: [] } as any,
+  );
+  // (a) PO-1 has passed & released IQC; PO-2 has no IQC task yet -> PO-2 must NOT be unblocked by PO-1
+  s.fulfillment.qcReports.push({ id: 'rep-po1', taskId: 'iqc-po1', result: 'pass', report: 'OK', opinion: 'OK', measurements: [], fileIds: [], reviewer: 'QC', reviewedAt: '2026-10-12T00:00:00Z' } as any);
+  s.fulfillment.qcTasks.push(
+    { id: 'iqc-po1', code: 'QC-PO1', source: { kind: 'orderLine', orderId: 'o-sib', lineId: 'l-sib' }, domain: 'fabric', kind: 'incoming', incoming: { receiptId: 'rec-po1', stockId: 'stk-po1', quantity: 100, unit: '米', name: '棉布', releasedAt: '2026-10-12T09:00:00Z' }, factory: '华茂', location: '主仓', contact: '', due: '2026-10-12', requestedBy: '仓管', assignee: 'QC', state: 'reported', reportIds: ['rep-po1'], createdAt: '2026-10-11T00:00:00Z' } as any,
+  );
+  store.state = s;
+  render('po-1');
+  expect(getAllByRole(host, 'button', { name: '排入出运计划' }).length).toBeGreaterThan(0);
+  render('po-2');
+  expect(queryByRole(host, 'button', { name: '排入出运计划' })).toBeNull();
+  expect(queryByRole(host, 'button', { name: '查看来料 QC' })).toBeNull();
+
+  // (b) PO-1 has pending IQC; PO-2 is exempt (iqcRequired=false) -> PO-1 pending IQC must NOT show on PO-2
+  s.fulfillment.purchases[1].iqcRequired = false;
+  s.fulfillment.qcTasks[0].state = 'pending';
+  s.fulfillment.qcTasks[0].reportIds = [];
+  delete s.fulfillment.qcTasks[0].incoming!.releasedAt;
+  store.state = { ...s };
+  render('po-1');
+  expect(getAllByRole(host, 'button', { name: '查看来料 QC' }).length).toBeGreaterThan(0);
+  render('po-2');
+  expect(queryByRole(host, 'button', { name: '查看来料 QC' })).toBeNull();
+  expect(getAllByRole(host, 'button', { name: '排入出运计划' }).length).toBeGreaterThan(0);
+});

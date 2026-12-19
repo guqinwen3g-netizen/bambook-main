@@ -87,6 +87,15 @@ export function hasExecutableAgentSteps(steps: readonly AiGuideStep[]): boolean 
   return steps.some(step => Boolean(step.requiresConfirm || (step.action && EXECUTABLE_ACTIONS.has(step.action))));
 }
 
+function isBenignOpenerTarget(raw?: string | null): boolean {
+  return BENIGN_OPENER_TARGET_RE.test(String(raw ?? '').trim());
+}
+
+function isBenignOpenerElement(el?: HTMLElement | null): boolean {
+  if (!el || isExplicitlySensitiveElement(el) || isSubmitElement(el)) return false;
+  return isBenignOpenerTarget(el.dataset?.aiGuide);
+}
+
 /**
  * 硬性安全拦截：判断 DOM 元素是否属于高风险/写库/资金/审批/发送类动作。
  * 同时检查显式 data-ai-sensitive="true"、type="submit" 与中英文敏感词正则。
@@ -96,6 +105,7 @@ export function isSensitiveElement(el?: HTMLElement | null): boolean {
   if (isExplicitlySensitiveElement(el)) return true;
   if (isSubmitElement(el)) return true;
   if (isExemptReadOnlyElement(el)) return false;
+  if (isBenignOpenerElement(el)) return false;
 
   const candidates = [
     el.dataset?.aiGuide ?? '',
@@ -117,6 +127,7 @@ export function isSensitiveActionTarget(step: AiGuideStep, el?: HTMLElement | nu
   if (isExplicitlySensitiveElement(el)) return true;
   if (isExemptReadOnlyElement(el)) return false;
   if (isSensitiveElement(el)) return true;
+  if (isBenignOpenerTarget(step.target) && (!el || isBenignOpenerElement(el))) return false;
   return isSensitiveText(step.target) || isSensitiveText(step.title);
 }
 

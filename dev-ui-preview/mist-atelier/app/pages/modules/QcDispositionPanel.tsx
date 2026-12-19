@@ -120,7 +120,7 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
       <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}><b style={{ fontWeight: 500 }}>{uiText(QC_DISPOSITION_LABEL[d.kind])}</b><Pill tone={STATUS[d.status].tone}>{uiText(STATUS[d.status].label)}</Pill><span className="mist-note">{d.requester} · {shortWhen(d.at)}</span></div>
       <span className="mist-note">{detail(d)}</span><p className="mist-sub">{d.note}</p>
       {d.kind === 'rework' && d.status === 'open' && task.state === 'blocked' && <span className="mist-note">{uiText('已登记返工，待复验报告')}</span>}
-      {d.kind === 'concession' && d.status === 'pending' && <>
+      {d === current && d.kind === 'concession' && d.status === 'pending' && <>
         <span className="mist-note">{uiText('让步接收待审批')}</span>
         <InlineReviewBar entityId={d.id} kinds={['qcConcession']} compact />
       </>}

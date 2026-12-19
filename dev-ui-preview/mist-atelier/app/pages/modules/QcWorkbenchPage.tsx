@@ -74,6 +74,12 @@ function qcGate(task: FulfillmentQcTask, state?: MistState | null): { tone: Tone
       if (task.kind === 'incoming' && task.incoming && !task.incoming.releasedAt) {
         return { tone: 'bad', title: 'QC未通过', text: uiText('待仓库拒收或复验') };
       }
+      if (task.kind === 'quarantine') {
+        return { tone: 'bad', title: 'QC未通过', text: uiText('待仓库退供应商或报废') };
+      }
+      if (task.kind === 'sample') {
+        return { tone: 'bad', title: 'QC未通过', text: uiText('待重新送样或复验') };
+      }
       const currentDisp = currentQcDisposition(task);
       if (currentDisp?.kind === 'rework' && currentDisp.status !== 'rejected') {
         return { tone: 'bad', title: 'QC未通过', text: uiText('已登记返工，待复验报告') };

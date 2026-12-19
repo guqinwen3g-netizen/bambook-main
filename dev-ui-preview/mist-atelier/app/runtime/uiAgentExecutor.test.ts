@@ -1509,6 +1509,10 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
       ['finance.voucher-export', '凭证导出', '凭证导出'],
       ['orders.bulk-import', '批量导入订单', '批量导入'],
       ['pricing.fabric.import-materials', '批量导入原料参考价', '批量导入原料参考价'],
+      ['dev-detail.order', 'Place order directly', 'Place order directly'],
+      ['finance.voucher-export', 'Voucher export', 'Export vouchers'],
+      ['orders.bulk-import', 'Bulk import orders', 'Bulk import'],
+      ['pricing.fabric.import-materials', 'Bulk import material reference prices', 'Import material reference prices'],
     ];
     for (const [guide, title, text] of openers) {
       const btn = document.createElement('button');
@@ -1518,6 +1522,11 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
       btn.textContent = text;
       expect(isSensitiveElement(btn), `${guide} / ${title}`).toBe(false);
       expect(isSensitiveActionTarget({ target: guide, title, tip: '打开', action: 'click' }, btn), `${guide} action`).toBe(false);
+      btn.setAttribute('data-ai-sensitive', 'true');
+      expect(isSensitiveElement(btn), `${guide} explicit sensitive`).toBe(true);
+      btn.removeAttribute('data-ai-sensitive');
+      btn.type = 'submit';
+      expect(isSensitiveElement(btn), `${guide} submit`).toBe(true);
     }
 
     // 3) Explicit data-ai-sensitive="true" or type="submit" ALWAYS overrides exemptions
