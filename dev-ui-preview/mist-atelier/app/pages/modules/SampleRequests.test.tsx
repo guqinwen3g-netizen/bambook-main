@@ -68,6 +68,46 @@ it('allows the business handler to issue the sent sample fee and reopen its exac
   render();
   expect(queryByRole(host, 'button', { name: '查看应收' })).toBeNull();
 });
+it('B2: re-enables sample fee invoicing and replaces the green pill when the original invoice is voided', async () => {
+  const request = store.state!.sampleRequests![0];
+  request.state = 'sent';
+  request.fee = { amount: 12, currency: 'USD', invoiceId: 'fee-voided', invoiceCode: 'INV-VOID-1' };
+  store.state!.invoices.push({ id: 'fee-voided', code: 'INV-VOID-1', sampleRequestId: request.id, voidedAt: '2026-11-19T01:00:00Z' } as any);
+  render();
+  expect(host.textContent).not.toContain('样品费已开票');
+  expect(host.textContent).toContain('收样品费 12 USD');
+  expect(host.textContent).toContain('已作废');
+  expect(host.textContent).toContain('INV-VOID-1');
+  expect((getByRole(host, 'button', { name: '开具样品费' }) as HTMLButtonElement).disabled).toBe(false);
+});
+it('keeps invoiced state conservatively when invoices are outside the user scope', () => {
+  const prevPerms = store.permissions;
+  store.permissions = ['products:read', 'products:write'];
+  try {
+    const request = store.state!.sampleRequests![0];
+    request.state = 'sent';
+    request.fee = { amount: 12, currency: 'USD', invoiceId: 'hidden-fee', invoiceCode: 'INV-HIDDEN' };
+    store.state!.invoices = [];
+    render();
+    expect(host.textContent).toContain('样品费已开票 INV-HIDDEN');
+    expect(queryByRole(host, 'button', { name: '开具样品费' })).toBeNull();
+  } finally {
+    store.permissions = prevPerms;
+  }
+});
+it('resets local search and filter when switching workspaces', () => {
+  const prevWorkspace = store.workspace;
+  try {
+    const search = host.querySelector('input[placeholder*="搜索单号"]') as HTMLInputElement;
+    act(() => fireEvent.change(search, { target: { value: 'SR-1' } }));
+    expect(search.value).toBe('SR-1');
+    store.workspace = { id: 'workspace-b', revision: 1 };
+    render();
+    expect((host.querySelector('input[placeholder*="搜索单号"]') as HTMLInputElement).value).toBe('');
+  } finally {
+    store.workspace = prevWorkspace;
+  }
+});
 it('keeps an unavailable request from selecting the first unrelated record', () => {
   store.state!.sampleRequests![0].id = 'unrelated';
   render();

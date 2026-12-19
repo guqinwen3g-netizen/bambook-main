@@ -68,3 +68,33 @@ it('shows a clear-filter action in empty search state and triggers onClearFilter
  await act(async()=>btn.click());
  expect(clear).toHaveBeenCalledTimes(1);
 });
+it('S7: requires a new due date when reopening an RFQ whose original due date has passed, and omits unchanged due',async()=>{
+ const r=store.state!.rfqs[0];r.state='cancelled';r.cancelled={reason:'paused',at:now,actor:'Buyer'};r.due='2026-11-01';
+ await render();const expiredSpec=await action('重开询价');
+ const dueField=expiredSpec.fields.find(f=>f.key==='due')!;
+ expect(dueField.required).toBe(true);
+ expect(expiredSpec.initialValues.due).toBe('');
+ await expiredSpec.submit({deadline:'2026-11-20',due:'2026-11-30',reason:'revived'});
+ expect(run.mock.calls.at(-1)![0]).toEqual({type:'rfq.reopen',payload:{id:'rfq',deadline:'2026-11-20',due:'2026-11-30',reason:'revived'}});
+
+ r.due='2099-01-31';
+ await render();const futureSpec=await action('重开询价');
+ expect(futureSpec.fields.find(f=>f.key==='due')!.required).toBe(false);
+ expect(futureSpec.initialValues.due).toBe('2099-01-31');
+ await futureSpec.submit({deadline:'2099-01-10',due:'2099-01-31',reason:'revived'});
+ expect(run.mock.calls.at(-1)![0]).toEqual({type:'rfq.reopen',payload:{id:'rfq',deadline:'2099-01-10',reason:'revived'}});
+});
+it('formats dev award price and guards email compose when no pending recipients have emails',async()=>{
+ const r=store.state!.rfqs[0];r.devId='dev-1';r.orderId='';r.lineId='';r.state='awarded';
+ r.award={quoteId:'current',supplierId:'supplier',supplier:'Factory',reason:'ok',flags:[],purchaseId:'',purchaseCode:'',at:now,actor:'Buyer',price:1234.5,currency:'CNY'};
+ await render();
+ expect(document.body.textContent).toContain('1,234.50 CNY/件');
+ const emailBtn=getByRole(document.body,'button',{name:'用邮箱发询价函'}) as HTMLButtonElement;
+ expect(emailBtn.disabled).toBe(true);
+
+ r.state='open';delete r.award;r.quotes=[];
+ await render();
+ const pendingNoEmailBtn=getByRole(document.body,'button',{name:'用邮箱发询价函'}) as HTMLButtonElement;
+ expect(pendingNoEmailBtn.disabled).toBe(true);
+ expect(pendingNoEmailBtn.getAttribute('title')).toContain('未填邮箱');
+});

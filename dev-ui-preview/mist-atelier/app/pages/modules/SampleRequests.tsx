@@ -22,15 +22,26 @@ type Filter = 'all' | MistSampleRequest['state'];
 const TONE = { open: 'warn', sent: 'ok', cancelled: 'neutral' } as const;
 
 export function SampleRequests() {
-  const { state, loading, run, saving, pending } = useMistWorkspace(), session = useMistSession(), { route, go } = useNav(), editor = useEditor();
+  const { state, loading, run, saving, pending, workspace } = useMistWorkspace(), session = useMistSession(), { route, go } = useNav(), editor = useEditor();
   const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null);
   const [query, setQuery] = React.useState(''), [filter, setFilter] = React.useState<Filter>('open'), [drawer, setDrawer] = React.useState(!!route.id);
+  const prevWorkspaceRef = React.useRef(workspace?.id);
+  React.useEffect(() => {
+    if (prevWorkspaceRef.current !== workspace?.id) {
+      prevWorkspaceRef.current = workspace?.id;
+      setQuery(''); setFilter('open'); setDrawer(false);
+    }
+  }, [workspace?.id]);
   const can = session.hasPermission('products:write'), room = can && session.hasPermission('sample:room:write'), locked = saving || !!pending;
   const rows = state ? readSampleRequests(state) : [];
   const shown = rows.filter(r => (filter === 'all' || r.state === filter) && (!query || [r.code, r.customer, r.description, r.recipient].join(' ').toLowerCase().includes(query.toLowerCase())));
   const selected = route.id ? rows.find(r => r.id === route.id) : shown[0];
   React.useEffect(() => { setDrawer(!!route.id); }, [route.id]);
-  const invoice = selected?.fee?.invoiceId && state?.invoices.find(i => i.id === selected.fee?.invoiceId && i.sampleRequestId === selected.id);
+  const invoice = selected?.fee?.invoiceId ? state?.invoices.find(i => i.id === selected.fee?.invoiceId && i.sampleRequestId === selected.id) : undefined;
+  const activeInvoice = invoice && !invoice.voidedAt ? invoice : undefined;
+  const voidedInvoice = invoice?.voidedAt ? invoice : undefined;
+  // 若发票不在当前可见范围内（无 invoices:read 或跨范围），仍按 fee.invoiceId 保守视为已开票，避免误引导重复开票。
+  const hasActiveInvoice = !!activeInvoice || (!!selected?.fee?.invoiceId && !voidedInvoice);
   const count = (f: Filter) => rows.filter(r => f === 'all' || r.state === f).length;
   const pick = (r: MistSampleRequest) => { setDrawer(true); go('samples', r.id, { section: 'requests' }, { keepScroll: true }); };
 
@@ -73,16 +84,21 @@ export function SampleRequests() {
     { key: 'state', header: '状态', width: '96px', render: r => <Pill tone={TONE[r.state]}>{uiText(SAMPLE_REQUEST_STATE_LABEL[r.state])}</Pill> },
   ];
   const detail = selected && state ? <DetailBody data-sample-request={selected.id} heading={<div><span className="mist-mono mist-muted">{selected.code}</span><div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{selected.customer}</div></div>}>
-    <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={TONE[selected.state]}>{uiText(SAMPLE_REQUEST_STATE_LABEL[selected.state])}</Pill>{selected.fee && <Pill tone={selected.fee.invoiceId ? 'ok' : 'accent'}>{selected.fee.invoiceId ? ui`样品费已开票 ${selected.fee.invoiceCode || ''}` : ui`收样品费 ${selected.fee.amount} ${selected.fee.currency}`}</Pill>}</div>
+    <div className="mist-row" style={{ flexWrap: 'wrap' }}>
+      <Pill tone={TONE[selected.state]}>{uiText(SAMPLE_REQUEST_STATE_LABEL[selected.state])}</Pill>
+      {selected.fee && (hasActiveInvoice
+        ? <Pill tone="ok">{ui`样品费已开票 ${activeInvoice?.code || selected.fee.invoiceCode || ''}`}</Pill>
+        : <><Pill tone="accent">{ui`收样品费 ${selected.fee.amount} ${selected.fee.currency}`}</Pill>{voidedInvoice && <Pill tone="neutral">{uiText('已作废')} · {voidedInvoice.code || selected.fee.invoiceCode || ''}</Pill>}</>)}
+    </div>
     <ActionBar busy={locked} actions={[
       { label: '据单寄出', icon: Send, primary: true, onClick: () => setDialog(fulfillSpec(selected, state)), reason: room ? false : '需要样品间权限', hidden: selected.state !== 'open' },
-      { label: '开具样品费', icon: Receipt, primary: true, onClick: () => setDialog(invoiceSpec(selected)), reason: can ? false : '需要样品办理权限', hidden: selected.state !== 'sent' || !selected.fee || !!selected.fee.invoiceId },
+      { label: '开具样品费', icon: Receipt, primary: true, onClick: () => setDialog(invoiceSpec(selected)), reason: can ? false : '需要样品办理权限', hidden: selected.state !== 'sent' || !selected.fee || hasActiveInvoice },
       { label: '查看应收', icon: Receipt, onClick: () => invoice && go('invoices', invoice.id), hidden: !invoice || !session.hasPermission('invoices:read') },
       { label: '修改', icon: Pencil, onClick: () => editor.open(saveSpec(selected)), hidden: !can || selected.state !== 'open' || !!selected.shipments.length },
       { label: '取消申请', icon: Ban, onClick: () => setDialog(cancelSpec(selected)), hidden: !can || selected.state !== 'open' || !!selected.shipments.length },
     ]} />
     <Facts items={[
-      { label: '样品要求', value: selected.description }, { label: '数量', value: `${sampleRequestSent(selected)} / ${selected.quantity} ${selected.unit}` },
+      { label: '样品要求', value: selected.description }, { label: '数量', value: `${sampleRequestSent(selected)} / ${selected.quantity} ${uiText(selected.unit)}` },
       { label: '收件人', value: selected.recipient }, { label: '寄送地址', value: selected.address }, { label: '需要日期', value: selected.neededBy },
       ...(selected.orderId ? [{ label: '关联订单', value: state.orders.find(o => o.id === selected.orderId)?.code || '—' }] : []),
       { label: '申请人', value: `${selected.requester} · ${shortWhen(selected.createdAt)}` },
@@ -100,7 +116,7 @@ export function SampleRequests() {
       { value: 'open', label: '待寄出', count: count('open'), color: 'var(--mist-warn)' }, { value: 'sent', label: '已寄出', count: count('sent'), color: 'var(--mist-ok)' },
       { value: 'cancelled', label: '已取消', count: count('cancelled'), color: 'var(--mist-ink-3)' }, { value: 'all', label: '全部', count: count('all'), color: 'var(--mist-ink-2)' },
     ]} />
-    <ListDetail freezeLayout={!!dialog} drawerOpen={drawer && (!!selected || !!route.id)} onDrawerClose={() => setDrawer(false)} drawerTitle={selected?.customer || '索样申请'} drawerSub={selected?.code}
+    <ListDetail freezeLayout={!!dialog} drawerOpen={drawer && (!!selected || !!route.id)} onDrawerClose={() => setDrawer(false)} drawerTitle={selected?.customer || uiText('索样申请')} drawerSub={selected?.code}
       list={<Card><DataTable ariaLabel={uiText('索样申请')} loading={loading} rows={shown} rowKey={r => r.id} selectedKey={selected?.id} onRowClick={pick} columns={columns}
         empty={<EmptyState title={uiText(rows.length ? '没有符合条件的申请' : '还没有索样申请')} action={rows.length && (query || filter !== 'all') ? <Button onClick={() => { setQuery(''); setFilter('all'); }}>{uiText('清除筛选')}</Button> : undefined} />} /></Card>}
       detail={detail} />

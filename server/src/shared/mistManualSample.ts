@@ -1,6 +1,7 @@
 import { MistCommandError } from './mistWorkspacePure';
 import type { MistContext, MistState } from './mistWorkspace';
 import type {FulfillmentSample} from './mistFulfillment';
+import { supplierBusinessDay, supplierStatusOn } from './mistSupplierStatus';
 
 /** A free-text origin is retained on the physical record. These links are explicit selections. */
 export type ManualSampleLinks={archiveId?:string;productId?:string;customerId?:string;supplierId?:string};
@@ -31,7 +32,7 @@ export function normalizeManualSampleLinks(root:MistState, ctx:MistContext, reco
         if(!product||product.category!==expected)return fail('所选产品档案不可用或类别不符');
       }else if(field==='customerId'){
         if(!root.customers.some(c=>c.id===raw)||root.market.relations.some(r=>r.customerId===raw&&r.status==='archived'))return fail('所选客户不可用');
-      }else if(!root.market.suppliers.some(s=>s.id===raw&&s.status==='active'))return fail('所选供应商不可用');
+      }else if(!root.market.suppliers.some(s=>s.id===raw&&supplierStatusOn(s,supplierBusinessDay(ctx.now))==='active'))return fail('所选供应商不可用');
       out[field]=raw;
     }
   }
