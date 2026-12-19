@@ -1113,4 +1113,38 @@ describe('Wave 1 supply chain & QC hardening',()=>{
   f.run({type:'fulfillment.qc.confirm',payload:{id:sampleTaskId,result:'approved',note:'客户确认'}},follower);
   expect(f.root.notifications[0].detail).toBe(`跟单员 · ${sampleTask.code} · ${fulfillmentSourceLabel(f.root,sampleTask.source)}`);
  });
+
+ it('guards fulfillment.procurement.return.reverse against reversed receipts and unapproved purchases',()=>{
+  const expectPrecondition=(fn:()=>unknown,snippet:string)=>{
+   let caught:any;
+   try{fn();}catch(err){caught=err;}
+   expect(caught).toBeTruthy();
+   expect(caught.code).toBe('PRECONDITION');
+   expect(caught.message).toContain(snippet);
+  };
+  const f=setup(),id=purchase(f);
+  approve(f,id);
+  const rid=f.run({type:'fulfillment.procurement.receive',payload:{id,quantity:8,rejected:3,destination:'warehouse',location:'上海仓',date:'2026-10-13',evidence:'收货单',fileIds:[]}}).id!;
+  const r1=f.run({type:'fulfillment.procurement.return',payload:{receiptId:rid,quantity:1,disposition:'replace',date:'2026-10-13',evidence:'退货单 RT-A'}}).id!;
+  const r2=f.run({type:'fulfillment.procurement.return',payload:{receiptId:rid,quantity:1,disposition:'noReplace',date:'2026-10-13',evidence:'退货单 RT-B'}}).id!;
+
+  // Happy path: approved purchase and active receipt can reverse return.
+  f.run({type:'fulfillment.procurement.return.reverse',payload:{receiptId:rid,returnId:r1,reason:'录错数量'}});
+  expect(f.root.fulfillment.receipts.find(r=>r.id===rid)!.returns!.find(x=>x.id===r1)!.reversed?.reason).toBe('录错数量');
+
+  // Reversed receipt rejects return reversal with PRECONDITION.
+  const receipt=f.root.fulfillment.receipts.find(r=>r.id===rid)!;
+  receipt.reversed={at:'2026-10-14T10:00:00Z',actor:'经办人',reason:'误登记收货'};
+  expectPrecondition(()=>f.run({type:'fulfillment.procurement.return.reverse',payload:{receiptId:rid,returnId:r2,reason:'尝试冲回'}}),'该收货记录已冲回');
+  expect(f.root.fulfillment.receipts.find(r=>r.id===rid)!.returns!.find(x=>x.id===r2)!.reversed).toBeUndefined();
+
+  // Unapproved purchase rejects return reversal with PRECONDITION.
+  delete receipt.reversed;
+  const p=f.root.fulfillment.purchases.find(x=>x.id===id)!;
+  for(const badState of ['draft','pending','rejected','cancelled'] as const){
+   p.state=badState;
+   expectPrecondition(()=>f.run({type:'fulfillment.procurement.return.reverse',payload:{receiptId:rid,returnId:r2,reason:'非批准冲回'}}),'仅已批准采购可冲回退换');
+   expect(f.root.fulfillment.receipts.find(r=>r.id===rid)!.returns!.find(x=>x.id===r2)!.reversed).toBeUndefined();
+  }
+ });
 });
