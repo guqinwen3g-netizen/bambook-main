@@ -854,4 +854,55 @@ describe('W67-Fix-A: DetailBlock hierarchy, bare attachments/history & Suppliers
     expect([...table().querySelectorAll('[role="row"][tabindex]')]).toHaveLength(20);
     expect(table().textContent).toContain('1 / 2');
   });
+
+  it('W106: reserves bottom safe clearance for supplier detail in patterns.css', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const css = fs.readFileSync(path.resolve(__dirname, '../../../../../styles/mist/patterns.css'), 'utf8');
+    expect(css).toContain('.mist-page:has([data-supplier-detail]) { padding-bottom: 84px; }');
+    expect(css).toContain('[data-supplier-detail] [data-detail-block] { scroll-margin-bottom: 112px; }');
+    await mount(named('华盛毛纺').id, 'full');
+    const detail = host.querySelector('[data-supplier-detail]');
+    expect(detail).not.toBeNull();
+    expect(detail!.querySelectorAll('[data-detail-block]').length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('W106: rating dialog omits empty 请选择 option and unifies 来料无退货 unit to 批', async () => {
+    const supplier = named('华盛毛纺');
+    await mount(supplier.id, 'full');
+    const detail = host.querySelector('[data-supplier-detail]')!;
+    expect(detail.textContent).toContain('0/1 批');
+
+    await click('评级');
+    const dialog = getByRole(document.body, 'dialog');
+    const gradeSelect = getByRole(dialog, 'combobox', { name: '评级' }) as HTMLSelectElement;
+    expect(gradeSelect.value).toBe('B');
+    expect([...gradeSelect.options].map(o => o.value)).toEqual(['A', 'B', 'C', 'D']);
+    expect(queryByRole(gradeSelect, 'option', { name: '请选择' })).toBeNull();
+
+    const noteInput = getByRole(dialog, 'textbox', { name: '评级依据' }) as HTMLTextAreaElement;
+    expect(noteInput.value).toContain('来料无退货 0%（0/1 批）');
+    expect(noteInput.value).not.toContain('0/1 次');
+  });
+
+  it('W106: rating history timeline renders semantic Pill badges for grades A/B/C/D', async () => {
+    const supplier = named('江南成衣');
+    supplier.ratings = [
+      { id: 'r-d', grade: 'D', period: '2026 Q1', note: '停线', at: '2026-03-01T02:00:00Z', actor: '王五' },
+      { id: 'r-c', grade: 'C', period: '2026 Q2', note: '待整改', at: '2026-06-01T02:00:00Z', actor: '李四' },
+      { id: 'r-b', grade: 'B', period: '2026 Q3', note: '稳定', at: '2026-09-01T02:00:00Z', actor: '张三' },
+      { id: 'r-a', grade: 'A', period: '2026 Q4', note: '优秀', at: '2026-10-14T02:00:00Z', actor: '顾言' },
+    ];
+    await mount(supplier.id, 'full');
+    const ratings = host.querySelector('[data-supplier-ratings]')!;
+    expect(ratings).not.toBeNull();
+    const pills = [...ratings.querySelectorAll('.mist-pill')] as HTMLElement[];
+    expect(pills.map(p => [p.textContent, p.getAttribute('data-tone')])).toEqual([
+      ['A', 'ok'],
+      ['B', 'accent'],
+      ['C', 'warn'],
+      ['D', 'bad'],
+    ]);
+    expect(ratings.textContent).toMatch(/A · 2026 Q4.*B · 2026 Q3.*C · 2026 Q2.*D · 2026 Q1/);
+  });
 });

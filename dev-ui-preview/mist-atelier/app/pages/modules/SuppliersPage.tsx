@@ -10,7 +10,7 @@ import { BaseDataImportButton } from './BaseDataImport';
 import React from 'react';
 import { View } from '../../../../../types';
 import { Award, Ban, Building2, Download, FileBadge, Mail, Pause, Pencil, Play, Plus, Scale, SearchX, UserPlus } from 'lucide-react';
-import { Banner, Button, Card, DataTable, Dropdown, EmptyState, Facts, MistPage, Mono, ObjectCell, PageHeader, Pagination, Pill, Pipeline, SearchField, TextLink, Timeline, Toolbar, type Column, type Tone } from '../../../../../components/mist';
+import { Avatar, Banner, Button, Card, DataTable, Dropdown, EmptyState, Facts, MistPage, Mono, ObjectCell, PageHeader, Pagination, Pill, Pipeline, SearchField, TextLink, Timeline, Toolbar, type Column, type Tone } from '../../../../../components/mist';
 import type { MistState, MistFile } from '../../../../../server/src/shared/mistWorkspace';
 import { stableJson } from '../../../../../server/src/shared/stableJson';
 import type { FulfillmentPurchase } from '../../../../../server/src/shared/mistFulfillment';
@@ -207,7 +207,7 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
   const deleteCertSpec = (s: MarketSupplier, c: SupplierCertificate): ModuleEditorSpec => certSpec(s,c,true);
   const rateSpec = (s: MarketSupplier): ModuleEditorSpec => ({
     title: `评级 ${s.name}`, submitLabel: '保存评级', description: '每次评级单独记录，历史评级保留。',
-    initialValues: { grade: supplierGrade(s)?.grade || 'B', period: '', note: (() => { const p = perf.get(s.id); return p ? [p.completed.length ? `准交 ${rate(p.onTime, p.completed.length)}（${p.onTime}/${p.completed.length} 单）` : '', p.receipts ? `来料无退货 ${rate(p.clean, p.receipts)}（${p.clean}/${p.receipts} 次）` : ''].filter(Boolean).join('；') : ''; })() },
+    initialValues: { grade: supplierGrade(s)?.grade || 'B', period: '', note: (() => { const p = perf.get(s.id); return p ? [p.completed.length ? `准交 ${rate(p.onTime, p.completed.length)}（${p.onTime}/${p.completed.length} 单）` : '', p.receipts ? `来料无退货 ${rate(p.clean, p.receipts)}（${p.clean}/${p.receipts} 批）` : ''].filter(Boolean).join('；') : ''; })() },
     fields: [{ key: 'grade', label: '评级', type: 'select', required: true, options: SUPPLIER_GRADES.map(g => ({ value: g, label: g })) }, { key: 'period', label: '评级周期', required: true, hint: '例如 2026 Q3' }, { key: 'note', label: '评级依据', type: 'textarea', required: true, hint: '准交、品质、响应等事实依据' }],
     submit: v => run({ type: 'market.supplier.rate', payload: { supplierId: s.id, grade: String(v.grade) as typeof SUPPLIER_GRADES[number], period: String(v.period ?? ''), note: String(v.note ?? '') } }),
   });
@@ -405,7 +405,10 @@ function SupplierDetail({ s, state, day, can, canAdmin, canContacts, canProcure,
       <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }} data-supplier-products>{products.map(p => <Button key={p.id} variant="quiet" style={{ maxWidth: '100%', height: 'auto', minHeight: 'var(--mist-control-h-sm)', paddingBlock: 6, whiteSpace: 'normal', textAlign: 'left', overflowWrap: 'anywhere' }} onClick={() => onOpen('products', p.id)}><span style={{ minWidth: 0, overflowWrap: 'anywhere' }}><Mono>{p.sku}</Mono> {p.name}{uiText(p.supplierCode ? ` · ${p.supplierCode}` : '')}</span></Button>)}</div>
     </DetailBlock>}
     <DetailBlock title={uiText("评级历史")}>
-      {s.ratings?.length ? <Timeline events={[...s.ratings].reverse().map(r => ({ avatar: r.actor?.trim() || undefined, who: `${r.grade} · ${r.period}`, when: `${shortWhen(r.at)} · ${r.actor}`, text: r.note }))} /> : <span className="mist-muted">{uiText("尚未评级。")}</span>}
+      {s.ratings?.length ? <div className="mist-timeline" data-supplier-ratings>{[...s.ratings].reverse().map(r => <div key={r.id} className="mist-tl">
+        <Avatar name={r.actor?.trim() || `${r.grade} · ${r.period}`} size="sm" />
+        <div><span className="mist-row" style={{ display: 'inline-flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}><Pill tone={GRADE_TONE[r.grade]}>{r.grade}</Pill>{' '}<b>· {r.period}</b></span> <small>· {shortWhen(r.at)} · {r.actor}</small><div className="mist-tl-text">{r.note}</div></div>
+      </div>)}</div> : <span className="mist-muted">{uiText("尚未评级。")}</span>}
     </DetailBlock>
     {!!s.statusHistory?.length && <DetailBlock title={uiText("合作状态记录")}>
       <Timeline events={[...s.statusHistory].reverse().map(h => ({ avatar: h.actor?.trim() || undefined, who: `${uiText(STATUS_LABEL[h.status])} · ${ui`${h.effectiveDate} 生效`}`, when: `${shortWhen(h.at)} · ${h.actor}`, text: h.reason || '—' }))} />

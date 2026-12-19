@@ -287,8 +287,16 @@ describe.each(['dialog','page'] as const)('ModuleWorkbench %s select decisions',
   const spec=decisionSpec('rejected');await mount(spec);await click('新建');
   const select=getByRole(document.body,'combobox',{name:'需求方决定'}) as HTMLSelectElement;
   expect(select.value).toBe('rejected');expect(select.selectedOptions[0].textContent).toBe('退回修改');
+  expect([...select.options].map(o=>o.value)).toEqual(['approved','rejected']);
+  expect(queryByRole(select,'option',{name:'请选择'})).toBeNull();
   if(mode==='page')await click('下一步');await click('保存决定');
   expect(spec.submit).toHaveBeenCalledWith(expect.objectContaining({result:'rejected'}));
+ });
+ it('keeps the empty placeholder on an optional select even when preselected',async()=>{
+  const spec=decisionSpec('rejected',false);await mount(spec);await click('新建');
+  const select=getByRole(document.body,'combobox',{name:'需求方决定'}) as HTMLSelectElement;
+  expect(select.value).toBe('rejected');
+  expect(queryByRole(select,'option',{name:'请选择'})).not.toBeNull();
  });
  it('rejects an unmatched optional value instead of forwarding a stale decision',async()=>{
   const spec=decisionSpec('removed-option',false);await mount(spec);await click('新建');
