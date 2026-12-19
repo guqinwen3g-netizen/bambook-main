@@ -73,8 +73,9 @@ export function ApprovalsPage() {
   const tab: ApprovalTab = (['mine', 'standby', 'sent', 'done', 'others'] as const).find(t => t === route.section) ?? 'mine';
   const [kind, setKind] = React.useState<'all' | Kind>('all'), [query, setQuery] = React.useState('');
   const [proposalId, setProposalId] = React.useState(''), [selectedProposalIds, setSelectedProposalIds] = React.useState<string[]>([]), [batchOpen, setBatchOpen] = React.useState(false);
-  // The shell remounts this page when a review link changes; keep the compact detail reachable.
+  // Keep the compact detail drawer synced when route.id changes without remounting the page.
   const [drawer, setDrawer] = React.useState(() => !!route.id);
+  React.useEffect(() => { setDrawer(!!route.id); }, [route.id]);
   const [note, setNote] = React.useState(''), [local, setLocal] = React.useState(''), [signature, setSignature] = React.useState<SignatureValue | null>(null), [signKey, setSignKey] = React.useState(0);
   const pendingProposals = React.useMemo(
     () => (state?.agentProposals ?? []).filter(p => p.state === 'pending' && (!me || !p.ownerId || p.ownerId === me)),
@@ -127,6 +128,15 @@ export function ApprovalsPage() {
       ?? all.find(r => r.id === route.id)
       ?? null
     : null;
+  const selectedResetKey = selected ? `${rowKey(selected)}|${selected.roundNumber ?? ''}` : (route.id ?? '');
+  const [prevResetKey, setPrevResetKey] = React.useState(selectedResetKey);
+  if (prevResetKey !== selectedResetKey) {
+    setPrevResetKey(selectedResetKey);
+    setNote('');
+    setLocal('');
+    setSignature(null);
+    setSignKey(k => k + 1);
+  }
   const mountedRef = React.useRef(true);
   React.useEffect(() => {
     mountedRef.current = true;
@@ -136,17 +146,30 @@ export function ApprovalsPage() {
   activeRouteIdRef.current = route.id;
   const activeSelectedIdRef = React.useRef<string | undefined>(selected?.id);
   activeSelectedIdRef.current = selected?.id;
-  React.useEffect(() => { setNote(''); setLocal(''); setSignature(null); setSignKey(k => k + 1); }, [route.id]);
-  const [signatureUrl, setSignatureUrl] = React.useState<string | null>(null);
+  const lastErrorKeyRef = React.useRef(selectedResetKey);
+  const reviewsIntentRef = React.useRef(reviews.intent);
+  reviewsIntentRef.current = reviews.intent;
+  const clearReviewsErrorRef = React.useRef(reviews.clearError);
+  clearReviewsErrorRef.current = reviews.clearError;
+  const hideStaleError = !reviews.intent && lastErrorKeyRef.current !== selectedResetKey;
+  const effectiveReviewsError = reviews.error && !hideStaleError ? reviews.error : '';
+  React.useEffect(() => {
+    if (lastErrorKeyRef.current !== selectedResetKey) {
+      lastErrorKeyRef.current = selectedResetKey;
+      if (!reviewsIntentRef.current) clearReviewsErrorRef.current();
+    }
+  }, [selectedResetKey]);
+  const [signatureState, setSignatureState] = React.useState<{ key: string; url: string } | null>(null);
   const signatureKey = selected ? selected.workspaceId + '|' + selected.id + '|' + (selected.local ? 'company' : 'review') + '|' + (selected.signatureFileId || '') : '';
   React.useEffect(() => {
-    setSignatureUrl(null);
+    setSignatureState(null);
     if (!selected?.signatureFileId) return;
     const abort = new AbortController(); let url: string | null = null;
-    void reviewSignatureImage(selected, abort.signal).then(next => { if (abort.signal.aborted) { if (next) URL.revokeObjectURL(next); return; } url = next; setSignatureUrl(next); }).catch(() => undefined);
+    void reviewSignatureImage(selected, abort.signal).then(next => { if (abort.signal.aborted) { if (next) URL.revokeObjectURL(next); return; } url = next; setSignatureState(next ? { key: signatureKey, url: next } : null); }).catch(() => undefined);
     return () => { abort.abort(); if (url) URL.revokeObjectURL(url); };
   }, [signatureKey]);
-  React.useEffect(() => { if (kind !== 'all' && !kinds.includes(kind)) setKind('all'); }, [tab, kinds.join(',')]);
+  const signatureUrl = signatureState && signatureState.key === signatureKey ? signatureState.url : null;
+  React.useEffect(() => { if (ready && kind !== 'all' && !kinds.includes(kind)) setKind('all'); }, [ready, tab, kinds.join(',')]);
   const open = (r: Row) => { setDrawer(true); go('approvals', rowKey(r), { section: tab }); };
   const requester = (r: Row) => r.requesterId === me ? '我' : state?.members?.find(m => m.userId === r.requesterId)?.name ?? (current && r.workspaceId === current.id && current.ownerId === r.requesterId ? '公司所有者' : '其他成员');
   const advanceAfterAction = (acted: Row) => {
@@ -240,9 +263,9 @@ export function ApprovalsPage() {
         ))}
       </div>
     </Field>}
-    {selected.status === 'pending' && !decideReason && selected.signatureRequired && <Field label={uiText("批准签字")} required><div data-ai-guide="approvals.signature" data-ai-guide-label={uiText("批准签字")}><SignaturePad key={signKey} ariaLabel="批准签字" disabled={reviews.busy} onChange={next => { setSignature(next); if (local) setLocal(''); }} /></div></Field>}
+    {selected.status === 'pending' && !decideReason && selected.signatureRequired && <Field label={uiText("批准签字")} required><div data-ai-guide="approvals.signature" data-ai-guide-label={uiText("批准签字")}><SignaturePad key={`${selectedResetKey}|${signKey}`} ariaLabel="批准签字" disabled={reviews.busy} onChange={next => { setSignature(next); if (local) setLocal(''); }} /></div></Field>}
     {local && <Banner variant="notice" tone="bad" title={uiText("还不能保存决定")}>{local}</Banner>}
-    {!local && reviews.error && <div data-approval-error><Banner variant="notice" tone="bad" title={uiText("审批未完成")} actions={<Button size="sm" variant="quiet" onClick={reviews.clearError}>{uiText("知道了")}</Button>}>{reviews.error}</Banner></div>}
+    {!local && effectiveReviewsError && <div data-approval-error><Banner variant="notice" tone="bad" title={uiText("审批未完成")} actions={<Button size="sm" variant="quiet" onClick={reviews.clearError}>{uiText("知道了")}</Button>}>{effectiveReviewsError}</Banner></div>}
     <ActionBar busy={reviews.busy} actions={[
       { label: '批准', icon: Check, primary: true, onClick: () => void decide('approved'), reason: decideReason, hidden: selected.status !== 'pending'||!selected.canDecide, guideKey: 'approvals.approve', guideLabel: '批准' },
       { label: '退回', icon: CornerUpLeft, danger: true, onClick: () => void decide('rejected'), reason: decideReason, hidden: selected.status !== 'pending'||!selected.canDecide },
@@ -253,7 +276,7 @@ export function ApprovalsPage() {
   const errorShownInDetail = !!selected && !local && (!compact || drawer);
   return <MistPage>
     <PageHeader eyebrow={uiText("我的事务 · 审批与放行")} title={uiText("审批与放行")} actions={<Button icon={RefreshCw} disabled={reviews.busy} onClick={() => void reviews.refresh()}>{uiText("刷新")}</Button>} />
-    {reviews.error && !errorShownInDetail && <FailureNotice title="审批未完成" detail={reviews.error} retry={reviews.clearError} retryLabel="知道了" />}
+    {effectiveReviewsError && !errorShownInDetail && <FailureNotice title="审批未完成" detail={effectiveReviewsError} retry={reviews.clearError} retryLabel="知道了" />}
     {reviews.intent&&!reviews.busy && <Banner tone="warn" title={uiText("有审批结果待核对")} actions={<Button size="sm" loading={reviews.busy} onClick={() => void reviews.recover()}>{uiText("核对原请求")}</Button>}>{uiText("审批结果未确认，请核对。")}</Banner>}
     {pendingProposals.length > 0 && (
       <Card data-approvals-agent-proposals>
@@ -362,7 +385,7 @@ export function ApprovalsPage() {
           {(query.trim().length > 0 || kind !== 'all') && <Button size="sm" variant="quiet" onClick={() => { setQuery(''); setKind('all'); }}>{uiText("清除筛选")}</Button>}
         </Toolbar>
         <ListDetail drawerOpen={drawer && !!selected} drawerTitle={selected ? localizedPageTitle(selected.title) : '审批详情'} onDrawerClose={() => setDrawer(false)} detail={detail}
-          list={<Card><DataTable ariaLabel={uiText("审批事项")} rows={shown} columns={columns} loading={!ready} rowKey={rowKey} selectedKey={selected ? rowKey(selected) : undefined} onRowClick={open}
+          list={<Card className="mist-approvals-list"><DataTable ariaLabel={uiText("审批事项")} rows={shown} columns={columns} loading={!ready} rowKey={rowKey} selectedKey={selected ? rowKey(selected) : undefined} onRowClick={open}
             empty={<EmptyState title={uiText(inTab.length ? '没有符合条件的审批' : tab === 'mine' ? '没有待你审批的事项' : tab === 'standby' ? '没有下级待审事项' : tab === 'sent' ? '你还没有发起审批' : tab === 'done' ? '暂无已处理的审批' : '没有其他待审事项')} action={inTab.length ? <Button onClick={() => { setQuery(''); setKind('all'); }}>{uiText("清除筛选")}</Button> : undefined} />} /></Card>} />
       </>}
   </MistPage>;

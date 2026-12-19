@@ -2076,3 +2076,20 @@ it('W81-Fix-A: renders active shippingPlans in change impact list, shows rejecte
   expect(approvalCardPill()?.textContent).toBe('已作废');
   expect(approvalCardPill()?.getAttribute('data-tone') ?? 'neutral').toBe('neutral');
 });
+
+it('W90: wraps approved order line editor body in .mist-order-line-dialog separate from dialog footer', async () => {
+  lineEditorFixture('approved', 20, 12);
+  render();
+  await openLineEditor();
+  const dialog = getByRole(document.body, 'dialog', { name: '编辑订单条目' });
+  const body = dialog.querySelector('.mist-dialog-body');
+  const foot = dialog.querySelector('.mist-dialog-foot');
+  const reason = getByLabelText(dialog, '变更原因');
+  const saveBtn = getByRole(dialog, 'button', { name: '保存条目' });
+  expect(body).not.toBeNull();
+  expect(foot).not.toBeNull();
+  expect(body!.querySelector('.mist-order-line-dialog')).not.toBeNull();
+  expect(body!.contains(reason)).toBe(true);
+  expect(foot!.contains(saveBtn)).toBe(true);
+  expect(foot!.contains(reason)).toBe(false);
+});
