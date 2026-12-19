@@ -12,7 +12,7 @@ import type { MistCalendarEvent, MistTarget } from '../../../../server/src/share
 import { stableJson } from '../../../../server/src/shared/stableJson';
 import { useMistWorkspace } from '../runtime/workspace';
 import { useMistSession } from '../runtime/auth';
-import { rememberMistSource, useNav } from '../nav';
+import { rememberMistSource, useNav, type SourcePosition } from '../nav';
 import { FailureNotice } from '../runtime/FailureNotice';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 
@@ -54,10 +54,48 @@ const calendarDraftSnapshot=(
   extra:{participantIds:string[];remind:string;repeat:''|'week'|'month';until:string},
   personal:boolean,
 )=>stableJson({form,extra:{...extra,participantIds:[...extra.participantIds].sort()},personal});
+const MINE_ONLY_PREFIX = 'bambook.mist.calendar.mineOnly.';
+const mineOnlyStorageKey = (sessionKey?: string | null, userId?: string | null, workspaceId?: string | null): string | null => {
+  const s = typeof sessionKey === 'string' ? sessionKey.trim() : '';
+  const u = typeof userId === 'string' ? userId.trim() : '';
+  const w = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+  return s && u && w ? `${MINE_ONLY_PREFIX}${s}:${u}:${w}` : null;
+};
+const readMineOnlyPref = (key: string | null) => {
+  if (!key) return false;
+  try { return typeof sessionStorage !== 'undefined' && sessionStorage.getItem(key) === '1'; } catch { return false; }
+};
+const writeMineOnlyPref = (key: string | null, value: boolean) => {
+  if (!key) return;
+  try { if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(key, value ? '1' : '0'); } catch { /* ignore storage errors */ }
+};
+const clearCalendarMineOnlyPrefs = () => {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    const keys: string[] = [];
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const k = sessionStorage.key(i);
+      if (k && k.startsWith(MINE_ONLY_PREFIX)) keys.push(k);
+    }
+    for (const k of keys) sessionStorage.removeItem(k);
+  } catch { /* ignore storage errors */ }
+};
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('bambook:mist:session-cleared', clearCalendarMineOnlyPrefs);
+}
+const matchesCalendarTarget = (a: MistTarget, b: MistTarget) =>
+  a.view === b.view
+  && a.id === b.id
+  && (a.versionId || undefined) === (b.versionId || undefined)
+  && (a.section || undefined) === (b.section || undefined)
+  && ((a.view === 'crm' ? (a.customerId || a.id) : a.customerId) || undefined) === ((b.view === 'crm' ? (b.customerId || b.id) : b.customerId) || undefined)
+  && (a.orderLineId || undefined) === (b.orderLineId || undefined)
+  && (a.productionId || undefined) === (b.productionId || undefined);
 export function CalendarPage() {
   useInterfaceLanguage();
   const {go,route}=useNav();const {state,workspace,loading,error,run,refresh,pending,recover,saving,dismissError}=useMistWorkspace();const session=useMistSession();const toast=useToast();
   const scopeKey=`${session.sessionKey}:${workspace?.id||''}`;
+  const mineOnlyKey=mineOnlyStorageKey(session.sessionKey,session.user?.id,workspace?.id);
   const [selected,setSelected]=React.useState(()=>dayKey(businessNow()));
   const [mode,setMode]=React.useState<'week'|'month'>('week'),[mineOnly,setMineOnly]=React.useState(false),[personal,setPersonal]=React.useState(false);
   const me=session.user?.id||'';
@@ -65,24 +103,29 @@ export function CalendarPage() {
   const clockAt=state?.settings.businessClock?.at;
   const prevClockAtRef=React.useRef<string|undefined>(clockAt);
   React.useEffect(()=>{
+    const onSessionCleared=()=>{clearCalendarMineOnlyPrefs();setMineOnly(false);};
+    window.addEventListener('bambook:mist:session-cleared',onSessionCleared);
+    return()=>window.removeEventListener('bambook:mist:session-cleared',onSessionCleared);
+  },[]);
+  React.useEffect(()=>{
     userAdjustedRef.current=false;
     const position=route.sourcePosition;
-    if(position?.view==='calendar'&&position.scope===scopeKey){
+    if(position?.view==='calendar'&&!!session.sessionKey&&position.scope===scopeKey){
       setSelected(position.date);setMode(position.mode);setMineOnly(position.mineOnly);
     }else{
       setSelected(route.section&&!calendarFormError({title:'日期',date:route.section,time:'09:00'})?route.section:dayKey(businessNow()));
-      setMode('week');setMineOnly(false);
+      setMode('week');setMineOnly(readMineOnlyPref(mineOnlyKey));
     }
-  },[scopeKey,route.section,route.sourcePosition]);
+  },[scopeKey,mineOnlyKey,session.sessionKey,route.section,route.sourcePosition]);
   React.useEffect(()=>{
     const prev=prevClockAtRef.current;
     prevClockAtRef.current=clockAt;
     if(prev!==undefined||clockAt===undefined||userAdjustedRef.current)return;
     const position=route.sourcePosition;
-    if(position?.view==='calendar'&&position.scope===scopeKey)return;
+    if(position?.view==='calendar'&&!!session.sessionKey&&position.scope===scopeKey)return;
     if(route.section&&!calendarFormError({title:'日期',date:route.section,time:'09:00'}))return;
     setSelected(dayKey(businessNow()));
-  },[clockAt,scopeKey,route.section,route.sourcePosition]);
+  },[clockAt,scopeKey,session.sessionKey,route.section,route.sourcePosition]);
   const [editing,setEditing]=React.useState<string|null|undefined>(undefined);
   const [deleteId,setDeleteId]=React.useState<string|null>(null);
   const [form,setForm]=React.useState({title:'',date:selected,time:'09:00',note:'',targetKey:''});
@@ -121,8 +164,9 @@ export function CalendarPage() {
   ];
   const open = (event?: MistCalendarEvent) => {
     if(locked.current||submitLock.current||activeEditing!==undefined||loading||saving||pending||!state)return;
-    const targetKey=event?.target ? 'original' : '';
     const original=event?state?.calendar.find(e=>e.id===calendarSourceId(event.id))||event:undefined;
+    const exactMatch=original?.target?targets.find(choice=>matchesCalendarTarget(original.target!,choice.target)):undefined;
+    const targetKey=exactMatch?exactMatch.value:(original?.target?'original':'');
     source.current=original?stableJson(original):'';
     const nextForm={title:original?.title||'',date:original?.date||selected,time:original?.time||'09:00',note:original?.note||'',targetKey};
     const nextPersonal=!!original?.ownerId;
@@ -137,10 +181,18 @@ export function CalendarPage() {
   };
   const link = (target:MistTarget) => {
     unsaved.guard(()=>{
-      rememberMistSource(route,{view:'calendar',scope:scopeKey,date:selected,mode,mineOnly});
-      go(target.view,target.id,target);
+      const sourcePosition:SourcePosition={view:'calendar',scope:scopeKey,date:selected,mode,mineOnly};
+      rememberMistSource(route,sourcePosition);
+      const {view:_view,id:_id,...targetRest}=target;
+      go(target.view,target.id,{...targetRest,sourcePosition});
     });
   };
+  const originalTargetLabel = React.useMemo(()=>{
+    if(!originalTarget)return uiText('保留原业务关联');
+    const matched=targets.find(choice=>choice.target.view===originalTarget.view&&choice.target.id===originalTarget.id);
+    if(matched)return `${uiText('保留原业务关联')} · ${matched.label}`;
+    return originalTarget.id?`${uiText('保留原业务关联')} · ${originalTarget.id}`:uiText('保留原业务关联');
+  },[originalTarget,targets]);
   const save = async () => {
     if(locked.current||submitLock.current||!state||loading||saving||pending||formScope!==scopeKey)return;const invalid=calendarFormError({...form,repeat:extra.repeat,until:extra.until});if(invalid){setFailure(invalid);return;}
     const target=form.targetKey==='original'?originalTarget:targets.find(choice=>choice.value===form.targetKey)?.target;
@@ -176,7 +228,7 @@ export function CalendarPage() {
       <Button data-ai-guide="calendar.today" data-ai-guide-label={uiText("今天")} onClick={()=>{userAdjustedRef.current=true;setSelected(dayKey(businessNow()));}}>{uiText("今天")}</Button>
       <Button iconRight={ChevronRight} onClick={()=>{userAdjustedRef.current=true;setSelected(date=>mode==='month'?addCalendarMonths(date,1):shiftDay(date,7));}}>{mode==='month'?uiText("下个月"):uiText("下一周")}</Button>
       <Segmented ariaLabel={uiText('视图')} value={mode} onChange={v=>{userAdjustedRef.current=true;setMode(v as 'week'|'month');}} options={[{value:'week',label:'周',guideKey:'calendar.view.week',guideLabel:uiText('周')},{value:'month',label:'月',guideKey:'calendar.view.month',guideLabel:uiText('月')}]} />
-      <span data-ai-guide="calendar.mine-only" data-ai-guide-label={uiText('只看我的')} style={{ display: 'inline-flex' }}><Checkbox label={uiText('只看我的')} checked={mineOnly} onChange={v=>{userAdjustedRef.current=true;setMineOnly(v);}} /></span>
+      <span data-ai-guide="calendar.mine-only" data-ai-guide-label={uiText('只看我的')} style={{ display: 'inline-flex' }}><Checkbox label={uiText('只看我的')} checked={mineOnly} onChange={v=>{userAdjustedRef.current=true;setMineOnly(v);writeMineOnlyPref(mineOnlyKey,v);}} /></span>
     </Toolbar>
     {!pending&&activeEditing===undefined&&(visibleFailure||error)&&<FailureNotice title={"日程操作未完成"} detail={visibleFailure||error} retry={()=>void retry()} retryLabel="重试读取" />}
     {pending&&!saving&&<div className="mist-section"><Banner tone="warn" title={uiText("原操作结果尚待核对")} actions={recovery}>{uiText("核对原请求后再继续保存。")}</Banner></div>}
@@ -193,7 +245,7 @@ export function CalendarPage() {
         <Field label={uiText("日程名称")} required full><TextInput aria-label={uiText("日程名称")} value={form.title} onChange={event=>setForm(previous=>({...previous,title:event.target.value}))} /></Field>
         <Field label={uiText("日期")} required><TextInput aria-label={uiText("日期")} type="date" value={form.date} onChange={event=>setForm(previous=>({...previous,date:event.target.value}))} /></Field>
         <Field label={uiText("时间")} required><TextInput aria-label={uiText("时间")} type="time" value={form.time} onChange={event=>setForm(previous=>({...previous,time:event.target.value}))} /></Field>
-        <Field label={uiText("关联业务")} full><Select aria-label={uiText("关联业务")} value={form.targetKey} onChange={event=>setForm(previous=>({...previous,targetKey:event.target.value}))} options={[{value:'',label:'不关联业务'},...(form.targetKey==='original'?[{value:'original',label:'保留原业务关联'}]:[]),...targets.map(({value,label})=>({value,label}))]} /></Field>
+        <Field label={uiText("关联业务")} full><Select aria-label={uiText("关联业务")} value={form.targetKey} onChange={event=>setForm(previous=>({...previous,targetKey:event.target.value}))} options={[{value:'',label:'不关联业务'},...(form.targetKey==='original'?[{value:'original',label:originalTargetLabel}]:[]),...targets.map(({value,label})=>({value,label}))]} /></Field>
         <Field label={uiText("安排说明")} full><TextArea aria-label={uiText("安排说明")} value={form.note} onChange={event=>setForm(previous=>({...previous,note:event.target.value}))} /></Field>
         <Field label={uiText("提醒")}><Select aria-label={uiText("提醒")} value={extra.remind} onChange={event=>setExtra(x=>({...x,remind:event.target.value}))} options={[{value:'',label:uiText('不提醒')},{value:'15',label:uiText('提前 15 分钟')},{value:'60',label:uiText('提前 1 小时')},{value:'1440',label:uiText('提前 1 天')}]} /></Field>
         <Field label={uiText("重复")}><Select aria-label={uiText("重复")} value={extra.repeat} onChange={event=>setExtra(x=>({...x,repeat:event.target.value as ''|'week'|'month'}))} options={[{value:'',label:uiText('不重复')},{value:'week',label:uiText('每周')},{value:'month',label:uiText('每月')}]} /></Field>

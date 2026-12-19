@@ -2093,3 +2093,19 @@ it('W90: wraps approved order line editor body in .mist-order-line-dialog separa
   expect(foot!.contains(saveBtn)).toBe(true);
   expect(foot!.contains(reason)).toBe(false);
 });
+
+it('W105: returns to calendar preserving filters when opened from calendar in the same scope', async () => {
+  const sourcePosition = { view: 'calendar' as const, scope: 'detail-session:workspace', date: '2026-10-20', mode: 'month' as const, mineOnly: true };
+  act(() => root.render(<MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'orders/detail', id: orderId, sourcePosition }, go, openAI: vi.fn(), theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn() }}><MistPresentedErrorContext.Provider value={presentedError}><OrderDetailPage /></MistPresentedErrorContext.Provider></Nav.Provider></ToastProvider></MistRoot>));
+  const back = getByRole(host, 'button', { name: '返回日历' });
+  await act(async () => back.click());
+  expect(go).toHaveBeenCalledWith('calendar', undefined, { sourcePosition });
+
+  go.mockClear();
+  const foreignSource = { view: 'calendar' as const, scope: 'other-session:workspace', date: '2026-10-20', mode: 'month' as const, mineOnly: true };
+  act(() => root.render(<MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'orders/detail', id: orderId, sourcePosition: foreignSource }, go, openAI: vi.fn(), theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn() }}><MistPresentedErrorContext.Provider value={presentedError}><OrderDetailPage /></MistPresentedErrorContext.Provider></Nav.Provider></ToastProvider></MistRoot>));
+  expect(queryByRole(host, 'button', { name: '返回日历' })).toBeNull();
+  const ordersBack = getByRole(host, 'button', { name: '订单管理' });
+  await act(async () => ordersBack.click());
+  expect(go).toHaveBeenCalledWith('orders', undefined, { customerId: undefined, section: 'garment' });
+});
