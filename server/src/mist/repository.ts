@@ -2129,13 +2129,26 @@ export class MistRepository {
           const customer = row.state.customers.find(item => item.id === customerId);
           if (customer && !earlyScope.userIds.includes(customer.ownerId)) fail('NOT_FOUND', '客户不在当前可维护范围内', 404);
         }
-        if (earlyScope && effectiveCommand?.type === 'market.lead.convertToCrm') {
+        if (earlyScope && (['market.lead.convertToCrm', 'market.lead.transition', 'market.showLead.transition', 'market.lead.save', 'market.showLead.save'].includes(effectiveCommand?.type) || effectiveCommand?.type === 'market.attachment.set' && ['lead', 'showLead'].includes(effectiveCommand?.payload?.kind))) {
           const payload = effectiveCommand.payload;
           const lead = row.state.market.leads.find(item => item.id === payload?.id);
           if (lead?.ownerId && !earlyScope.userIds.includes(lead.ownerId)) fail('NOT_FOUND', '线索不在当前可维护范围内', 404);
-          const customerId = payload?.customerId || lead?.customerId;
-          const customer = customerId ? row.state.customers.find(item => item.id === customerId) : undefined;
-          if (customer && !earlyScope.userIds.includes(customer.ownerId)) fail('NOT_FOUND', '客户不在当前可维护范围内', 404);
+          if (['market.lead.save', 'market.showLead.save'].includes(effectiveCommand.type)) {
+            const rawOwnerId = payload?.input?.ownerId;
+            if (typeof rawOwnerId === 'string' && rawOwnerId.trim() && !earlyScope.userIds.includes(rawOwnerId.trim())) {
+              fail('FORBIDDEN', '只能将本人或可管理范围内的成员设为线索负责人', 403);
+            }
+            const nextCustomerId = typeof payload?.input?.customerId === 'string' ? payload.input.customerId.trim() : '';
+            if (nextCustomerId && nextCustomerId !== lead?.customerId) {
+              const customer = row.state.customers.find(item => item.id === nextCustomerId);
+              if (customer && !earlyScope.userIds.includes(customer.ownerId)) fail('NOT_FOUND', '客户不在当前可维护范围内', 404);
+            }
+          }
+          if (effectiveCommand.type === 'market.lead.convertToCrm') {
+            const customerId = payload?.customerId || lead?.customerId;
+            const customer = customerId ? row.state.customers.find(item => item.id === customerId) : undefined;
+            if (customer && !earlyScope.userIds.includes(customer.ownerId)) fail('NOT_FOUND', '客户不在当前可维护范围内', 404);
+          }
         }
         if (earlyScope && effectiveCommand?.type === 'handover.customer') {
           const customer = row.state.customers.find(item => item.id === effectiveCommand.payload?.customerId);

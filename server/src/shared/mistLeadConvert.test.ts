@@ -52,7 +52,7 @@ describe('线索跟进接续', () => {
     const { c, s } = demo(), lead = s.market.leads.find(l => l.source === 'campaign' && l.status !== 'Converted')!;
     delete lead.followUps;
     lead.followUpDate = ''; lead.note = '展后已电话沟通';
-    const { state } = run(s, { type: 'market.lead.transition', payload: { id: lead.id, status: 'Converted', customerId: s.customers[0].id, note: '已转客户' } }, c);
+    const { state } = run(s, { type: 'market.lead.convertToCrm', payload: { id: lead.id, customerId: s.customers[0].id } }, c);
     const record = state.crm.followUps[0];
     expect(record).toMatchObject({ customerId: s.customers[0].id, content: '展后已电话沟通', nextTaskId: '', nextDate: '' });
     expect(state.tasks.some(t => t.id === record.nextTaskId)).toBe(false);
