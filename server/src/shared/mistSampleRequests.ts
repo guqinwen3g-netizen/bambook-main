@@ -150,7 +150,13 @@ export function applySampleRequestCommand(root: Root, command: SampleRequestComm
       if (r.fee!.invoiceId && root.invoices.some(i => i.id === r.fee!.invoiceId && !i.voidedAt)) fail('样品费已开票', 'CONFLICT');
       const number = text(p.number, '发票编号', true, 60), due = day(p.due, '到期日');
       if (root.invoices.some(i => i.code === number)) fail('发票编号已使用', 'CONFLICT');
-      const fileIds = Array.isArray(p.fileIds) ? [...new Set(p.fileIds.map(id => { const f = root.files.find(x => x.id === id) || fail('附件不存在', 'NOT_FOUND'); return f.id; }))] : [];
+      if (!Array.isArray(p.fileIds) || p.fileIds.length > 50) throw new MistCommandError('VALIDATION', '附件格式无效');
+      const fileIds = [...new Set((p.fileIds as unknown[]).map(id => {
+        if (typeof id !== 'string' || !id.trim() || id.length > 200) throw new MistCommandError('VALIDATION', '附件格式无效');
+        const value = id.trim();
+        const f = root.files.find(x => x.id === value) || fail('附件不存在', 'NOT_FOUND');
+        return f.id;
+      }))];
       if (!fileIds.length) fail('请上传核对后的发票原件', 'PRECONDITION');
       const id = c.id();
       const invoice: MistInvoice = { id, code: number, orderId: '', order: r.code, customer: r.customer, customerId: r.customerId, due, amount: r.fee!.amount, open: 0, currency: r.fee!.currency, fileIds, issuedById: c.actorId, issuedAt: platformBusinessDate(c.now), financeStatus: 'pending', sampleRequestId: r.id };

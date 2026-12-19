@@ -956,3 +956,107 @@ describe('Wave 28 Track 1: PATCH /admin/users/:id 邮箱大小写查重、P2002�
     });
   });
 });
+
+describe('W114: admin findMany take bounds and audit export quota', () => {
+  it('bounds role, permission, department, knowledgeDocument, agentTool and userRole findMany calls', async () => {
+    const prisma: any = {
+      role: {
+        findMany: vi.fn().mockResolvedValue([]),
+        findUnique: vi.fn().mockResolvedValue({ id: 'role-custom-1', name: '临时岗', isSystem: false, companyId: null }),
+        delete: vi.fn().mockResolvedValue({}),
+      },
+      userRole: { findMany: vi.fn().mockResolvedValue([]) },
+      knowledgeAcl: { findMany: vi.fn().mockResolvedValue([]), deleteMany: vi.fn().mockResolvedValue({}) },
+      knowledgeDocument: { findMany: vi.fn().mockResolvedValue([]) },
+      department: { findMany: vi.fn().mockResolvedValue([]) },
+      permission: { findMany: vi.fn().mockResolvedValue([]) },
+      agentTool: { findMany: vi.fn().mockResolvedValue([]) },
+      agentPolicy: { deleteMany: vi.fn().mockResolvedValue({}) },
+      auditLog: { create: vi.fn().mockResolvedValue({}) },
+      $transaction: vi.fn(async (fn: any) => fn(prisma)),
+    };
+    const app = makeApp(prisma);
+    const ownerAuth = `Bearer ${createAuthService().signToken({
+      userId: 'owner-1',
+      displayName: 'Owner',
+      roles: ['owner'],
+      permissions: ['users:admin', 'knowledge:admin'],
+      departmentIds: [],
+    } as any)}`;
+
+    expect((await request(app).get('/admin/roles').set('Authorization', ownerAuth)).status).toBe(200);
+    expect(prisma.role.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 500, orderBy: { id: 'asc' } }));
+
+    expect((await request(app).delete('/admin/roles/role-custom-1').set('Authorization', ownerAuth)).status).toBe(200);
+    expect(prisma.userRole.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 500, orderBy: { id: 'asc' } }));
+
+    expect((await request(app).get('/admin/knowledge-acl').set('Authorization', ownerAuth)).status).toBe(200);
+    expect(prisma.knowledgeDocument.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 500, orderBy: { createdAt: 'desc' } }));
+    expect(prisma.role.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 500, orderBy: { id: 'asc' } }));
+    expect(prisma.department.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 1000, orderBy: { name: 'asc' } }));
+
+    expect((await request(app).get('/admin/permissions').set('Authorization', ownerAuth)).status).toBe(200);
+    expect(prisma.permission.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 1000, orderBy: { scope: 'asc' } }));
+
+    expect((await request(app).get('/admin/tool-permissions').set('Authorization', ownerAuth)).status).toBe(200);
+    expect(prisma.agentTool.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 500, orderBy: { id: 'asc' } }));
+    expect(prisma.role.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 500, orderBy: { id: 'asc' } }));
+
+    expect((await request(app).get('/admin/knowledge-documents').set('Authorization', ownerAuth)).status).toBe(200);
+    expect(prisma.knowledgeDocument.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 500, orderBy: { createdAt: 'desc' } }));
+  });
+
+  it('GET /audit-logs/export stops at MAX without over-fetching a full extra page', async () => {
+    const makeDataset = (count: number) => Array.from({ length: count }, (_, i) => ({
+      id: `log-${i}`,
+      actorId: 'u1',
+      action: 'test_action',
+      targetType: 'Order',
+      targetId: `o-${i}`,
+      detail: {},
+      createdAt: new Date('2026-10-18T00:00:00Z'),
+      actor: { id: 'u1', displayName: 'U1', email: 'u1@example.test' },
+    }));
+
+    const runCase = async (totalRows: number) => {
+      const dataset = makeDataset(totalRows);
+      const takes: number[] = [];
+      let totalFetched = 0;
+      const create = vi.fn().mockResolvedValue({});
+      const prisma: any = {
+        auditLog: {
+          findMany: vi.fn(async ({ take, skip }: { take: number; skip: number }) => {
+            takes.push(take);
+            const slice = dataset.slice(skip, skip + take);
+            totalFetched += slice.length;
+            return slice;
+          }),
+          create,
+        },
+      };
+      const app = express();
+      app.use(express.json());
+      app.use('/admin', createAdminRouter({ prisma, auditExportRateLimit: false }));
+      const auth = `Bearer ${createAuthService().signToken({
+        userId: 'exporter',
+        displayName: 'Exporter',
+        roles: ['owner'],
+        permissions: ['users:admin', 'audit:export'],
+        departmentIds: [],
+      } as any)}`;
+      const res = await request(app).get('/admin/audit-logs/export').set('Authorization', auth);
+      expect(res.status).toBe(200);
+      return { takes, totalFetched, detail: create.mock.calls[0][0].data.detail };
+    };
+
+    const exact = await runCase(5000);
+    expect(exact.detail).toMatchObject({ rowCount: 5000, truncated: false });
+    expect(exact.totalFetched).toBe(5000);
+    expect(exact.takes).toEqual([...Array(10).fill(500), 1]);
+
+    const over = await runCase(5600);
+    expect(over.detail).toMatchObject({ rowCount: 5000, truncated: true });
+    expect(over.totalFetched).toBe(5001);
+    expect(over.takes).toEqual([...Array(10).fill(500), 1]);
+  });
+});

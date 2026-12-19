@@ -68,6 +68,7 @@ function flatten(boxes: Record<string, any>, prefix = '', out: MailFolderInfo[] 
   return out;
 }
 export const MAIL_FETCH_MAX_BYTES=64*1024*1024;
+export const MAIL_SEARCH_MAX_UIDS=500;
 const SEEN = '\\Seen';
 const OVERSIZED_OMITTED = '邮件原件超过 64MiB 上限，未下载正文与附件，请在原邮箱中查看';
 const EMPTY_BODY_OMITTED = '收信服务器未返回邮件正文内容，请在原邮箱中查看';
@@ -170,10 +171,10 @@ class ImapSimpleSession implements MailImapSession {
   }
   searchMessageId(messageId: string): Promise<number[]> {
     if (!this.isValidMessageId(messageId)) return Promise.reject(Object.assign(new Error('邮件标识无效，请在原邮箱核对'), { code: 'MAIL_STATE_AMBIGUOUS' }));
-    return this.operation<number[]>(finish => this.connection.imap.search([['HEADER', 'MESSAGE-ID', messageId]], (error: unknown, ids: number[]) => error ? finish(error) : finish(undefined, (ids || []).map(Number))));
+    return this.operation<number[]>(finish => this.connection.imap.search([['HEADER', 'MESSAGE-ID', messageId]], (error: unknown, ids: number[]) => error ? finish(error) : finish(undefined, [...new Set((ids || []).map(Number).filter(uid => Number.isSafeInteger(uid) && uid > 0))].sort((a, b) => a - b).slice(0, MAIL_SEARCH_MAX_UIDS))));
   }
   uidsAfter(afterUid: number): Promise<number[]> {
-    return this.operation<number[]>(finish => this.connection.imap.search([['UID', `${afterUid + 1}:*`]], (error: Error | null, uids: number[]) => error ? finish(error) : finish(undefined, (uids || []).map(Number).filter(uid => uid > afterUid).sort((a, b) => a - b))));
+    return this.operation<number[]>(finish => this.connection.imap.search([['UID', `${afterUid + 1}:*`]], (error: Error | null, uids: number[]) => error ? finish(error) : finish(undefined, [...new Set((uids || []).map(Number).filter(uid => Number.isSafeInteger(uid) && uid > afterUid))].sort((a, b) => a - b).slice(0, MAIL_SEARCH_MAX_UIDS))));
   }
   /** Query sizes first; messages exceeding 64MiB become omitted placeholders (advancing lastUid without wedging), and normal messages fetch within the per-request raw-byte budget. */
   async fetch(uids: number[]): Promise<MailFetched[]> {
@@ -215,33 +216,61 @@ class ImapSimpleSession implements MailImapSession {
     }
     if (!chosen.length) return oversized.sort((a, b) => a.uid - b.uid);
     const buffers: Buffer[][] = [];
+    const messageCleanups: Array<(keepStreamError?: boolean) => void> = [];
+    const cleanupAllMessages = (keepStreamError = false) => {
+      while (messageCleanups.length) {
+        try { messageCleanups.pop()!(keepStreamError); } catch { /* ignore */ }
+      }
+    };
     const fetched = await this.operation<MailFetched[]>(finish => {
       const rows: MailFetched[] = [], pending: Promise<void>[] = []; let received = 0, failed = false;
       const clearBuffers = () => { for (const chunks of buffers) chunks.length = 0; rows.length = 0; };
-      const stop = (error: unknown) => { if (failed) return; failed = true; clearBuffers(); this.connection.imap.destroy?.(); finish(error); };
+      const stop = (error: unknown) => { if (failed) return; failed = true; cleanupAllMessages(true); clearBuffers(); this.connection.imap.destroy?.(); finish(error); };
       const fetch = this.connection.imap.fetch(chosen, { bodies: '', markSeen: false });
       fetch.on('message', (message: any) => {
         const chunks: Buffer[] = []; buffers.push(chunks); let uid = 0, flags: string[] = [];
-        pending.push(new Promise<void>(done => {
-          message.on('body', (stream: any) => {
-            stream.on('error', stop);
-            stream.on('data', (chunk: Buffer) => {
-              if (failed) return; received += chunk.length;
-              if (received > MAIL_FETCH_MAX_BYTES) {
-                if (chosen.length === 1) {
-                  failed = true; clearBuffers(); this.connection.imap.destroy?.();
-                  const info = sizes.get(chosen[0]);
-                  finish(undefined, [{ uid: chosen[0], seen: info?.seen ?? false, starred: info?.starred ?? false, raw: Buffer.alloc(0), size: received, omitted: OVERSIZED_OMITTED, omittedReason: 'oversized' }]);
-                  return;
-                }
-                stop(Object.assign(new Error('Raw fetch budget exceeded'), { code: 'MAIL_MESSAGE_TOO_LARGE', liedSize: true }));
+        let activeStreamCleanup: ((keepError?: boolean) => void) | undefined;
+        const onBody = (stream: any) => {
+          const cleanupStream = (keepError = false) => {
+            stream.removeListener?.('data', onData);
+            stream.removeListener?.('end', onStreamEnd);
+            stream.removeListener?.('close', onStreamEnd);
+            if (!keepError) stream.removeListener?.('error', onStreamError);
+            if (activeStreamCleanup === cleanupStream) activeStreamCleanup = undefined;
+          };
+          const onStreamEnd = () => { cleanupStream(false); };
+          const onStreamError = (error: unknown) => { cleanupStream(true); stop(error); };
+          const onData = (chunk: Buffer) => {
+            if (failed) return; received += chunk.length;
+            if (received > MAIL_FETCH_MAX_BYTES) {
+              if (chosen.length === 1) {
+                failed = true; cleanupAllMessages(true); clearBuffers(); this.connection.imap.destroy?.();
+                const info = sizes.get(chosen[0]);
+                finish(undefined, [{ uid: chosen[0], seen: info?.seen ?? false, starred: info?.starred ?? false, raw: Buffer.alloc(0), size: received, omitted: OVERSIZED_OMITTED, omittedReason: 'oversized' }]);
                 return;
               }
-              chunks.push(Buffer.from(chunk));
-            });
-          });
+              stop(Object.assign(new Error('Raw fetch budget exceeded'), { code: 'MAIL_MESSAGE_TOO_LARGE', liedSize: true }));
+              return;
+            }
+            chunks.push(Buffer.from(chunk));
+          };
+          activeStreamCleanup = cleanupStream;
+          stream.once?.('end', onStreamEnd);
+          stream.once?.('close', onStreamEnd);
+          stream.on?.('error', onStreamError);
+          stream.on?.('data', onData);
+        };
+        const cleanupMessage = (keepStreamError = false) => {
+          message.removeListener?.('body', onBody);
+          activeStreamCleanup?.(keepStreamError);
+        };
+        messageCleanups.push(cleanupMessage);
+        pending.push(new Promise<void>(done => {
+          // Request specifies { bodies: '' }, so node-imap emits at most one matching 'body' event per message.
+          message.once('body', onBody);
           message.once('attributes', (attrs: any) => { uid = Number(attrs?.uid); flags = Array.isArray(attrs?.flags) ? attrs.flags : []; });
           message.once('end', () => {
+            cleanupMessage(failed);
             if (!failed && Number.isSafeInteger(uid) && uid > 0) {
               const raw = chunks.length ? Buffer.concat(chunks) : Buffer.alloc(0);
               chunks.length = 0;
@@ -273,13 +302,13 @@ class ImapSimpleSession implements MailImapSession {
         }));
       });
       fetch.once('error', stop);
-      fetch.once('end', () => { void Promise.all(pending).then(() => { if (!failed) finish(undefined, rows); }); });
-    }, () => { for (const chunks of buffers) chunks.length = 0; });
+      fetch.once('end', () => { void Promise.all(pending).then(() => { if (!failed) { cleanupAllMessages(false); finish(undefined, rows); } }); });
+    }, () => { cleanupAllMessages(true); for (const chunks of buffers) chunks.length = 0; });
     return [...oversized, ...fetched].sort((a, b) => a.uid - b.uid);
   }
   hasMessageId(messageId: string): Promise<boolean> {
     if (!this.isValidMessageId(messageId)) return Promise.reject(Object.assign(new Error('邮件标识无效，请在原邮箱核对'), { code: 'MAIL_STATE_AMBIGUOUS' }));
-    return this.operation<boolean>(finish => this.connection.imap.search([['HEADER', 'MESSAGE-ID', messageId]], (error: Error | null, uids: number[]) => error ? finish(error) : finish(undefined, (uids || []).length > 0)));
+    return this.operation<boolean>(finish => this.connection.imap.search([['HEADER', 'MESSAGE-ID', messageId]], (error: Error | null, uids: number[]) => error ? finish(error) : finish(undefined, Array.isArray(uids) && uids.length > 0)));
   }
   append(path: string, raw: Buffer) {
     return this.operation<void>(finish => {

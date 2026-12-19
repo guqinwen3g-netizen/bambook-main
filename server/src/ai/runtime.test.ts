@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createAiRuntime, Semaphore } from './runtime';
+import { bindAbort, createAiRuntime, Semaphore } from './runtime';
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -79,5 +79,39 @@ describe('AI runtime concurrency', () => {
 
     await Promise.all([first, second]);
     expect(semaphore.snapshot()).toMatchObject({ running: 0, queued: 0, completed: 2, failed: 0 });
+  });
+
+  it('bindAbort returns early without addEventListener when external signal is already aborted', () => {
+    const reason = new Error('already cancelled');
+    const addEventListener = vi.fn();
+    const removeEventListener = vi.fn();
+    const preAborted = { aborted: true, reason, addEventListener, removeEventListener } as unknown as AbortSignal;
+    const controller = new AbortController();
+
+    const cleanup = bindAbort(preAborted, controller);
+    expect(controller.signal.aborted).toBe(true);
+    expect(controller.signal.reason).toBe(reason);
+    expect(addEventListener).not.toHaveBeenCalled();
+    expect(() => cleanup()).not.toThrow();
+    expect(removeEventListener).not.toHaveBeenCalled();
+  });
+
+  it('bindAbort forwards abort reason once and removes listener on cleanup', () => {
+    const external = new AbortController();
+    const controller = new AbortController();
+    const addSpy = vi.spyOn(external.signal, 'addEventListener');
+    const removeSpy = vi.spyOn(external.signal, 'removeEventListener');
+
+    const cleanup = bindAbort(external.signal, controller);
+    expect(addSpy).toHaveBeenCalledWith('abort', expect.any(Function), { once: true });
+    expect(controller.signal.aborted).toBe(false);
+
+    const reason = new Error('cancelled later');
+    external.abort(reason);
+    expect(controller.signal.aborted).toBe(true);
+    expect(controller.signal.reason).toBe(reason);
+
+    cleanup();
+    expect(removeSpy).toHaveBeenCalledWith('abort', expect.any(Function));
   });
 });

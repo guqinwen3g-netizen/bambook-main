@@ -43,6 +43,12 @@ function auditId(): string {
 
 const PERMISSION_SCOPE_RE = /^[a-z][a-z0-9_.-]*(?::[a-z0-9_.-]+)+$/;
 const LEGACY_UNSCOPED_ADMIN_RE = /^\/(suggestions|knowledge-acl|tool-permissions|knowledge-documents)(?:\/|$)/;
+const ADMIN_ROLE_TAKE_LIMIT = 500;
+const ADMIN_PERMISSION_TAKE_LIMIT = 1000;
+const ADMIN_DEPARTMENT_TAKE_LIMIT = 1000;
+const ADMIN_KNOWLEDGE_DOC_TAKE_LIMIT = 500;
+const ADMIN_AGENT_TOOL_TAKE_LIMIT = 500;
+const ADMIN_ROLE_HOLDER_TAKE_LIMIT = 500;
 
 function deletionStamp(): bigint {
   return BigInt(Date.now());
@@ -1219,6 +1225,8 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const roles = await options.prisma.role.findMany({
       where: companyId ? { companyId } : {},
       include: { permissions: { include: { permission: true } } },
+      orderBy: { id: 'asc' },
+      take: ADMIN_ROLE_TAKE_LIMIT,
     });
     const rows = roles.map(r => ({
       id: r.id, name: r.name, description: r.description, isSystem: isSystemRole(r),
@@ -1277,7 +1285,12 @@ export function createAdminRouter(options: AdminRouterOptions) {
     if (!role) return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '岗位不存在。' });
     if (isSystemRole(role)) return res.status(409).json({ ok: false, error: 'SYSTEM_ROLE', message: '系统岗位不能改名或删除，只能调整权限。' });
     // 仍有在用 / 待审批 / 暂停账号持有该角色时不得删除：先在“账号”中改派角色，避免账号静默失去权限。
-    const holders = await options.prisma.userRole.findMany({ where: { roleId: role.id, user: { deletedAt: null, status: { in: ['active', 'pending', 'suspended'] } } }, include: { user: { select: { displayName: true } } } });
+    const holders = await options.prisma.userRole.findMany({
+      where: { roleId: role.id, user: { deletedAt: null, status: { in: ['active', 'pending', 'suspended'] } } },
+      include: { user: { select: { displayName: true } } },
+      orderBy: { id: 'asc' },
+      take: ADMIN_ROLE_HOLDER_TAKE_LIMIT,
+    });
     if (holders.length) {
       const names = [...new Set(holders.map((h: any) => h.user?.displayName).filter(Boolean))];
       return res.status(409).json({ ok: false, error: 'ROLE_IN_USE', message: `还有 ${names.length || holders.length} 个账号使用此角色（${names.slice(0, 5).join('、')}${names.length > 5 ? ' 等' : ''}），请先在“账号”中改派角色。` });
@@ -1368,15 +1381,25 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const PAGE = 500, MAX = 5000;
     const rows: any[] = [];
     let truncated = false;
-    for (let offset = 0; ; offset += PAGE) {
-      const built = buildAuditLogQuery({ ...(req.query as any), limit: String(PAGE), offset: String(offset) });
+    while (true) {
+      const remaining = MAX - rows.length;
+      const take = remaining > 0 ? Math.min(PAGE, remaining) : 1;
+      const offset = rows.length;
+      const built = buildAuditLogQuery({ ...(req.query as any), limit: String(take), offset: String(offset) });
       if (!built.ok) return res.status(built.status).json({ ok: false, error: built.error, message: built.message });
-      const page = await options.prisma.auditLog.findMany({ where: companyAuditWhere(req, built.where), orderBy: { createdAt: 'desc' }, take: PAGE, skip: offset, include: { actor: { select: { id: true, displayName: true, email: true } } } });
+      const page = await options.prisma.auditLog.findMany({ where: companyAuditWhere(req, built.where), orderBy: { createdAt: 'desc' }, take, skip: offset, include: { actor: { select: { id: true, displayName: true, email: true } } } });
+      if (remaining <= 0) {
+        if (page.length > 0) truncated = true;
+        break;
+      }
+      if (page.length > remaining) {
+        rows.push(...page.slice(0, remaining));
+        truncated = true;
+        break;
+      }
       rows.push(...page);
-      if (page.length < PAGE) break;
-      if (rows.length > MAX) { truncated = true; break; }
+      if (page.length < take) break;
     }
-    if (rows.length > MAX) { rows.length = MAX; truncated = true; }
     const actor = (req as any).actor;
     const companyId = actorCompanyId(req);
     await options.prisma.auditLog.create({
@@ -1410,9 +1433,9 @@ export function createAdminRouter(options: AdminRouterOptions) {
         include: { role: true, department: true, document: true },
         take: 200,
       }),
-      options.prisma.knowledgeDocument.findMany({ where: { deletedAt: null }, select: { id: true, title: true } }),
-      options.prisma.role.findMany({ select: { id: true, name: true } }),
-      options.prisma.department.findMany({ where: { status: 'active' }, select: { id: true, name: true, parentId: true } }),
+      options.prisma.knowledgeDocument.findMany({ where: { deletedAt: null }, select: { id: true, title: true }, orderBy: { createdAt: 'desc' }, take: ADMIN_KNOWLEDGE_DOC_TAKE_LIMIT }),
+      options.prisma.role.findMany({ select: { id: true, name: true }, orderBy: { id: 'asc' }, take: ADMIN_ROLE_TAKE_LIMIT }),
+      options.prisma.department.findMany({ where: { status: 'active' }, select: { id: true, name: true, parentId: true }, orderBy: { name: 'asc' }, take: ADMIN_DEPARTMENT_TAKE_LIMIT }),
     ]);
     res.json({
       ok: true,
@@ -1487,7 +1510,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
 
   // ---- Role Permissions ----
   router.get('/permissions', withRouteErrorGuard(async (_req: Request, res: Response) => {
-    const permissions = await options.prisma.permission.findMany({ orderBy: { scope: 'asc' } });
+    const permissions = await options.prisma.permission.findMany({ orderBy: { scope: 'asc' }, take: ADMIN_PERMISSION_TAKE_LIMIT });
     res.json({ ok: true, permissions });
   }));
 
@@ -1596,8 +1619,10 @@ export function createAdminRouter(options: AdminRouterOptions) {
       options.prisma.agentTool.findMany({
         where: { status: 'active' },
         include: { permissions: { include: { role: true } } },
+        orderBy: { id: 'asc' },
+        take: ADMIN_AGENT_TOOL_TAKE_LIMIT,
       }),
-      options.prisma.role.findMany({ select: { id: true, name: true } }),
+      options.prisma.role.findMany({ select: { id: true, name: true }, orderBy: { id: 'asc' }, take: ADMIN_ROLE_TAKE_LIMIT }),
     ]);
     res.json({
       ok: true,
@@ -1678,6 +1703,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
       where: { deletedAt: null },
       select: { id: true, title: true, sourceType: true, status: true },
       orderBy: { createdAt: 'desc' },
+      take: ADMIN_KNOWLEDGE_DOC_TAKE_LIMIT,
     });
     res.json({ ok: true, documents });
   }));

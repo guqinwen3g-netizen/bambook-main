@@ -55,9 +55,11 @@ export function createClaimReplacementOrder(root:MistState,p:ClaimReplacementOrd
  if(root.orders.some(order=>order.replacementSource?.dispositionId===row.id))fail('该处置已生成补发订单','CONFLICT');
  const old=root.orders.find(order=>order.id===source.orderId),line=root.orderLines.find(line=>line.id===source.lineId);
  if(!old||!line)fail('来源订单或条目不存在','NOT_FOUND');
- if(!Array.isArray(p.confirmationFileIds)||!p.confirmationFileIds.length||p.confirmationFileIds.some(id=>!root.files.some(file=>file.id===id)||![...claim.fileIds,...row.fileIds].includes(id)))fail('请选择案件中的补发确认附件');
+ if(!Array.isArray(p.confirmationFileIds)||p.confirmationFileIds.length>50||p.confirmationFileIds.some(id=>typeof id!=='string'||!id.trim()))fail('补发确认附件格式无效','VALIDATION');
+ const confirmationFileIds=[...new Set(p.confirmationFileIds.map(id=>id.trim()))];
+ if(!confirmationFileIds.length||confirmationFileIds.some(id=>!root.files.some(file=>file.id===id)||![...claim.fileIds,...row.fileIds].includes(id)))fail('请选择案件中的补发确认附件');
  const domestic=orderTradeScope(old)==='domestic';
- const governance:OrderGovernanceInput={kind:'external',poNumber:claim.code,confirmationFileIds:[...new Set(p.confirmationFileIds)],internalPurpose:'',receiver:'',paymentMethod:'OTHER',depositPercent:0,preShipmentPercent:0,paymentNote:'批准换货补发，无需客户付款',incoterm:domestic?optional(p.incoterm,'贸易术语'):required(p.incoterm,'贸易术语'),deliveryPlace:required(p.deliveryPlace,domestic?'交货地点':'指定地点'),overPercent:0,shortPercent:0};
+ const governance:OrderGovernanceInput={kind:'external',poNumber:claim.code,confirmationFileIds,internalPurpose:'',receiver:'',paymentMethod:'OTHER',depositPercent:0,preShipmentPercent:0,paymentNote:'批准换货补发，无需客户付款',incoterm:domestic?optional(p.incoterm,'贸易术语'):required(p.incoterm,'贸易术语'),deliveryPlace:required(p.deliveryPlace,domestic?'交货地点':'指定地点'),overPercent:0,shortPercent:0};
  const sourceIds=line as typeof line&{sourceProductId?:string;sourceDevId?:string;sourceVersionId?:string};
  const values:MistOrderInput={type:old.type,...(old.tradeScope?{tradeScope:old.tradeScope}:{}),customerId:source.customerId,season:old.season,currency:source.currency,due:p.due,ownerId:context.actorId,governance,lines:[{name:source.name,style:source.style,img:line.img,qty:row.quantity,unit:source.unit,price:0,...(old.type==='garment'?{fulfillmentMode:'full_package',cmtIncludedItems:[]}:{}),...(sourceIds.sourceProductId?{sourceProductId:sourceIds.sourceProductId}:{}),...(sourceIds.sourceDevId?{sourceDevId:sourceIds.sourceDevId}:{}),...(sourceIds.sourceVersionId?{sourceVersionId:sourceIds.sourceVersionId}:{})}]};
  const result=createMistOrderRecords(root,values,context),order=root.orders.find(o=>o.id===result.orderId)!;

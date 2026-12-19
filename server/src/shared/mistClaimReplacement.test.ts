@@ -340,3 +340,13 @@ it('W92 S4: qty4 throws controlled DATA_INVALID instead of RangeError in assertC
  expect(()=>assertClaimReplacementShipped(f.state,disp)).toThrow(expect.objectContaining({code:'DATA_INVALID'}));
  expect(()=>syncClaimReplacementShipments(f.state,f.c)).toThrow(expect.objectContaining({code:'DATA_INVALID'}));
 });
+
+it('W114: createClaimReplacementOrder rejects non-array, oversized, non-string or blank confirmationFileIds with VALIDATION',()=>{
+ const f=fixture(),before=structuredClone(f.state);
+ for(const bad of ['proof',123,null,{},Array(51).fill('proof'),[123],[''],['   ']]){
+  expect(()=>f.run({...f.createCommand,payload:{...f.createCommand.payload,confirmationFileIds:bad as any}})).toThrow(expect.objectContaining({code:'VALIDATION'}));
+ }
+ expect(f.state).toEqual(before);
+ const orderId=f.run({...f.createCommand,payload:{...f.createCommand.payload,confirmationFileIds:[' proof ','proof']}}).orderId!;
+ expect(f.state.orders.find(o=>o.id===orderId)?.governance?.contract.confirmationFileIds).toEqual(['proof']);
+});
