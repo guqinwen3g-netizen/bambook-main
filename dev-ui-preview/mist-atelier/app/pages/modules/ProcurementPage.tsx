@@ -987,7 +987,7 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
       return canSeePrice ? `已登记票据 ${formatSafeMinor(invoicedMinor)} / 合同 ${formatSafeMinor(contractMinor)} ${p.currency} · ${statusText}` : `${billed.length} 张票据 · ${statusText}`;
     })(), noteTone: billed.some(r => r.bill.dataError) ? 'bad' as const : undefined },
   ];
-  return <DetailBody data-purchase-detail={p.id} heading={<div>
+  return <DetailBody data-purchase-detail={p.id} style={{ paddingBottom: 84, scrollMarginBottom: 96 }} heading={<div>
       <span className="mist-mono mist-muted">{p.code}</span>
       <div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{purchaseName(state, p)}</div>
     </div>}>
@@ -1133,7 +1133,17 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
     {receipts.some(r => r.postReceiptRejections?.length) && <DetailBlock title={uiText('收货后拒收记录')}><Timeline events={receipts.flatMap(r => (r.postReceiptRejections || []).map(row => ({ who: row.actor, when: shortWhen(row.at), text: `${row.quantity} ${p.unit} · ${row.location} · ${row.evidence}` })))} /></DetailBlock>}
     {rejectedQty > 0 && <DetailBlock title={uiText("拒收退换")}>{activeReceipts.filter(r => r.rejected > 0).map(r => { const left = round(r.rejected - receiptReturnedQuantity(r)); return <div className="mist-col" key={r.id} data-receipt-returns={r.id} style={{ gap: 4 }}>
       <div className="mist-row mist-module-actions"><span>{r.date}{uiText(" 收货拒收 ")}{r.rejected} {uiText(p.unit)}</span><span className="mist-spacer" />{left > 0 ? <Pill tone="warn">{left} {uiText(p.unit)}{uiText(" 待登记退换")}</Pill> : <Pill tone="ok">{uiText("已登记退换")}</Pill>}{left > 0 && can && !locked && p.state === 'approved' && <Button size="sm" onClick={() => onReturn(r)}>{uiText("登记退货 / 换货")}</Button>}</div>
-      {(r.returns || []).map(row => <div className="mist-row mist-module-actions" key={row.id} data-receipt-return={row.id}><span className="mist-note">{row.date}{uiText(" 退回 ")}{row.quantity} {uiText(p.unit)} · {uiText(row.disposition === 'replace' ? '供应商补发' : '不再补发')}{row.returnNo ? ` · ${row.returnNo}` : ''}{row.freight ? ` · ${uiText('运费')} ${row.freight} ${p.currency}（${uiText(row.freightBy === 'supplier' ? '供应商承担' : '我方承担')}）` : ''}{row.deduction ? ` · ${uiText('扣款')} ${row.deduction} ${p.currency}` : ''} · {row.evidence}</span><span className="mist-spacer" />{row.reversed ? <Pill>{uiText("已冲回")}</Pill> : can && !locked && <Button size="sm" variant="quiet" onClick={() => onReturnReverse(r, row)}>{uiText("冲回")}</Button>}</div>)}
+      {(r.returns || []).map(row => {
+        const carriedBy = (state.payables?.settlements || []).find(s => (s.state === 'pending' || s.state === 'confirmed') && (s.disputes || []).some(d => d.returnId === row.id));
+        const returnReverseReason = p.state !== 'approved'
+          ? uiText('当前状态不能办理该变动。')
+          : carriedBy
+            ? `${uiText('请先撤回或冲回对应结算')} · ${carriedBy.code}`
+            : locked
+              ? uiText('正在处理')
+              : undefined;
+        return <div className="mist-row mist-module-actions" key={row.id} data-receipt-return={row.id}><span className="mist-note">{row.date}{uiText(" 退回 ")}{row.quantity} {uiText(p.unit)} · {uiText(row.disposition === 'replace' ? '供应商补发' : '不再补发')}{row.returnNo ? ` · ${row.returnNo}` : ''}{row.freight ? ` · ${uiText('运费')} ${row.freight} ${p.currency}（${uiText(row.freightBy === 'supplier' ? '供应商承担' : '我方承担')}）` : ''}{row.deduction ? ` · ${uiText('扣款')} ${row.deduction} ${p.currency}` : ''} · {row.evidence}</span><span className="mist-spacer" />{row.reversed ? <Pill>{uiText("已冲回")}</Pill> : can && <Button size="sm" variant="quiet" disabled={!!returnReverseReason} title={returnReverseReason} onClick={() => { if (!returnReverseReason) onReturnReverse(r, row); }}>{uiText("冲回")}</Button>}</div>;
+      })}
     </div>; })}</DetailBlock>}
     <div className="mist-row mist-module-actions" style={{ flexWrap: 'wrap' }}>
       {activeBranch && onProduction && <Button icon={Factory} onClick={() => onProduction(activeBranch.id, p.lineId)}>{uiText('进入生产进度')}</Button>}

@@ -24,7 +24,7 @@ import {shipmentSampleCustodyBlocker,shipmentHasDeparted,shippingSampleSourceSna
 import { isDomesticOrder, isDomesticShipment, isDomesticVatInvoice, domesticInvoiceBadgeText } from '../../../../../server/src/shared/mistDomesticTrade';
 import { isOrderTerminated } from '../../../../../server/src/shared/mistOrderGovernance';
 import { DomesticInvoiceDialog, orderRemainingMinor } from './DomesticInvoiceDialog';
-import { OVER_SHIP_REQUIRED, SHORT_SHIP_HINT, pendingOverShip, shipmentToleranceCheck } from '../../../../../server/src/shared/mistOrderClosure';
+import { OVER_SHIP_REQUIRED, SHORT_SHIP_HINT, lineShipLimit, pendingOverShip, shipmentToleranceCheck } from '../../../../../server/src/shared/mistOrderClosure';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
 import { preferredDomain, rememberPreferredDomain } from '../../runtime/domainPreference';
@@ -159,7 +159,7 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
         const departedByLineId = new Map<string, number>();
         const scheduledByLineProd = new Map<string, number>();
         const departedByLineProd = new Map<string, number>();
-        const lineScheduleInfoById = new Map<string, { ordered: number; scheduled: number; departed: number; remaining: number; unit: string }>();
+        const lineScheduleInfoById = new Map<string, { ordered: number; scheduled: number; departed: number; remaining: number; unit: string; approvedLimit?: number }>();
         const sourceOptionLabelByValue = new Map<string, string>();
         const factoryAvailableCache = new Map<string, number | null>();
         if (!state) {
@@ -211,30 +211,41 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
             }
         }
         for (const l of state.orderLines) {
+            const order = orderById.get(l.orderId);
             const scheduled = round(mapNumber(scheduledByLineId, l.id));
             const departed = round(mapNumber(departedByLineId, l.id));
             const ordered = l.qty;
+            const limitInfo = lineShipLimit(l, order?.governance?.contract);
+            const approvedLimit = limitInfo.approved > limitInfo.max ? limitInfo.limit : undefined;
             lineScheduleInfoById.set('line:' + l.id, {
                 ordered,
                 scheduled,
                 departed,
-                remaining: Math.max(0, round(ordered - scheduled)),
+                remaining: Math.max(0, round((approvedLimit ?? ordered) - scheduled)),
                 unit: l.unit || '',
+                approvedLimit,
             });
         }
         for (const p of state.productions) {
             const orderLine = orderLineById.get(p.lineId);
             if (!orderLine) continue;
+            const order = orderById.get(orderLine.orderId);
             const lpKey = `${p.lineId}\0${p.id}`;
             const scheduled = round(mapNumber(scheduledByLineProd, lpKey));
             const departed = round(mapNumber(departedByLineProd, lpKey));
             const ordered = p.qty ?? orderLine.qty;
+            const limitInfo = lineShipLimit(orderLine, order?.governance?.contract);
+            const approvedLimit = limitInfo.approved > limitInfo.max ? limitInfo.limit : undefined;
+            const lineScheduled = round(mapNumber(scheduledByLineId, p.lineId));
             lineScheduleInfoById.set('production:' + p.id, {
                 ordered,
                 scheduled,
                 departed,
-                remaining: Math.max(0, round(ordered - scheduled)),
+                remaining: approvedLimit !== undefined
+                    ? Math.max(0, round(approvedLimit - lineScheduled))
+                    : Math.max(0, round(ordered - scheduled)),
                 unit: orderLine.unit || '',
+                approvedLimit,
             });
         }
         const sourceOptionsForShipment = sourceOptions(state, false).filter(option => {
@@ -289,7 +300,7 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
     const explicit = !shipment || !!shipment.handoff;
     const heldSources = editorIndex.heldSources;
     const sourceOptionsForShipment = editorIndex.sourceOptionsForShipment;
-    const [step, setStep] = React.useState(initialDraft?.step??0), [failure, setFailure] = useRouteDraft(''), [busy, setBusy] = React.useState(false);
+    const [step, setStep] = React.useState(initialDraft?.step??0), [failure, setFailure] = useRouteDraft(''), [failureTitle, setFailureTitle] = React.useState<'save' | 'validate'>('save'), [busy, setBusy] = React.useState(false);
     const busyRef = React.useRef(false);
     const stepRef=useEditorStepFocus(step);
     const stepName=step===0?'来源与数量':step===1?'运输信息':'确认请求';
@@ -475,7 +486,7 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
     const requestOverShip = async (item: typeof toleranceChecks[number]) => { if (!canRequestOverShip || blocked || busyRef.current) return; busyRef.current = true; setFailure(''); setOverNotice(''); setBusy(true); try {
         await run({ type: 'order.governance.requestOverShip', payload: { orderId: item.order.id, lineId: item.line.id, quantity: item.check.cumulative, reason: (overReason[item.line.id] || '').trim() } });
         setOverNotice(`已发起超量出运申请：${item.line.style} 累计 ${item.check.cumulative} ${item.line.unit}，等待订单审批人在审批中心决定。`);
-    } catch (e) { setFailure(e instanceof Error ? e.message : '超量出运申请未提交'); } finally { busyRef.current = false; setBusy(false); } };
+    } catch (e) { setFailureTitle('validate'); setFailure(e instanceof Error ? e.message : '超量出运申请未提交'); } finally { busyRef.current = false; setBusy(false); } };
     const toleranceNotices = toleranceChecks.filter(t => t.check.verdict !== 'within').map(({ line, check, pending: waiting, reserved }) => check.verdict === 'over'
         ? <section key={line.id} data-over-ship={line.id}><Banner tone="bad" title={uiText(OVER_SHIP_REQUIRED)}>{line.style} · {line.name}{uiText("：累计出运 ")}{check.cumulative} {uiText(line.unit)}{uiText("（本票 ")}{uiText(Math.round((check.cumulative - reserved) * 10000) / 10000)}{uiText("，其他出运 ")}{reserved}），{uiText(check.approved > check.max ? `已批准上限 ${check.limit}` : `溢装上限 ${check.max}`)}{uiText("，超出 ")}{check.excess} {uiText(line.unit)}。</Banner>{waiting ? <p className="mist-note">{uiText("超量出运申请审批中（拟出 ")}{waiting.quantity} {uiText(line.unit)}{uiText("），批准后才能保存。")}</p> : <><Field label={uiText("超量原因")} required><TextArea aria-label={ui`超量原因 ${line.style}`} value={overReason[line.id] || ''} onChange={e => setOverReason(r => ({ ...r, [line.id]: e.target.value }))}/></Field>{!canRequestOverShip && <p className="mist-note" data-over-ship-permission-hint={line.id}>{uiText("当前账号没有订单写权限。")}</p>}<Button disabled={!canRequestOverShip || blocked || !(overReason[line.id] || '').trim()} title={!canRequestOverShip ? uiText("当前账号没有订单写权限。") : undefined} onClick={() => { const item = toleranceChecks.find(t => t.line.id === line.id); if (item) void requestOverShip(item); }}>{uiText("发起超量出运申请")}</Button></>}</section>
         : <Banner key={line.id} tone="warn" title={uiText(SHORT_SHIP_HINT)}><span data-short-ship={line.id}>{line.style} · {line.name}{uiText("：累计出运 ")}{check.cumulative} {uiText(line.unit)}{uiText("，低于短装下限 ")}{check.min}{uiText("；可继续保存，尾数请在订单条目处理。")}</span></Banner>);
@@ -518,6 +529,7 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
     }
     catch (e) {
         if (released) unsaved.restore();
+        setFailureTitle('save');
         setFailure(e instanceof Error ? e.message : '出运请求未保存');
     }
     finally {
@@ -537,7 +549,7 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
       <BackLink onClick={() => unsaved.guard(onClose)}>{uiText("返回货运管理")}</BackLink>
       <PageHeader description={uiText(invalidSource ? '订单来源不匹配' : sourceOrder ? `${sourceOrder.code} · ${sourceOrder.customer}` : undefined)} title={uiText(shipment ? '编辑出运请求' : '创建出运请求')}/>
       {shipment?.accepted && <Banner variant="status" tone="warn" title={uiText('保存后将重置后勤接手状态')} />}
-      {failure && <FailureNotice title="出运请求未保存" detail={failure} />}
+      {failure && <FailureNotice title={failureTitle === 'validate' ? '操作未完成' : '出运请求未保存'} detail={failure} />}
       <div ref={stepRef} className="mist-wizard" role="group" aria-label={uiText(stepName)} tabIndex={-1}>
         <VerticalSteps current={String(step)} onSelect={value => { if (Number(value) < step) changeStep(Number(value)); }} steps={[
           { id:'0', label:'来源与数量', done:step > 0 }, { id:'1', label:'运输信息', done:step > 1 }, { id:'2', label:'确认请求', done:false },
@@ -551,7 +563,15 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
                 </Field>
                 {(() => {
                   const info = lineScheduleInfo(line.source);
-                  const hint = info ? ui`总量 ${info.ordered} · 已排 ${info.scheduled} · 已出 ${info.departed} · 剩余可排 ${info.remaining} ${info.unit}` : undefined;
+                  const hint = info
+                    ? (() => {
+                        const unit = uiText(info.unit);
+                        const base = ui`总量 ${info.ordered} · 已排 ${info.scheduled} · 已出 ${info.departed} · 剩余可排 ${info.approvedLimit !== undefined ? info.remaining.toLocaleString('en-US') : info.remaining} ${unit}`;
+                        return info.approvedLimit !== undefined
+                          ? `${base} · ${ui`已批准上限 ${info.approvedLimit.toLocaleString('en-US')}`} ${unit}`
+                          : base;
+                      })()
+                    : undefined;
                   return <Field label={uiText("本次计划数量")} required hint={hint}>
                     <TextInput type="number" min={0.0001} step="0.0001" value={line.quantity} onChange={event => updateLine(index,{quantity:event.target.value === '' ? '' : Number(event.target.value)})}/>
                   </Field>;
@@ -634,10 +654,12 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
             throw new Error('请填写本票实际收货方');
         if (step === 1 && !isDomesticOrder(sourceAnchor) && (!form.portOfLoading.trim() || !form.portOfDischarge.trim() || !form.incoterm.trim()))
             throw new Error('请填写起运港、目的港与贸易术语');
+        setFailureTitle('save');
         setFailure('');
         changeStep(step + 1);
     }
     catch (e) {
+        setFailureTitle('validate');
         setFailure(e instanceof Error ? e.message : '请核对出运信息');
     } }}>{uiText(step === 2 ? explicit ? '提交后勤' : '保存出运请求' : '下一步')}</Button></FormFooter>
         </Card>

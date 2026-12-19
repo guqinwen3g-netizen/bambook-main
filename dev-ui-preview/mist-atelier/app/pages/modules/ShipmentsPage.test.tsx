@@ -2032,3 +2032,65 @@ it('W109: gates over-ship approval request on orders:write (disabled button, fai
   });
   expect(host.textContent).toContain('已发起超量出运申请');
 });
+
+it('W111-Fix: step-1 over-ship validation notice does not claim unsaved request, and hint reflects approved over-ship limit', async () => {
+  const s = store.state!;
+  s.orderLines[0].qty = 1200;
+  s.orderLines[0].unit = '件';
+  (s.orders[0] as any).governance = { status: 'approved', contract: { overPercent: 0, shortPercent: 0, incoterm: 'FOB' } };
+  s.productions.push({ id: 'p-ov', code: 'PR-OV', orderId: 'o', lineId: 'l', order: 'SO-1', name: '大衣', factory: '工厂', qty: 1200, due: '2026-11-01', pct: 100, img: 'coat', col: 'done' });
+  s.fulfillment.shippingTerms.push({ orderId: 'o', consignee: 'Cedar DC', partialAllowed: true, mode: 'sea', confirmedAt: '2026-10-12', evidence: '合同' } as any);
+
+  // 1) Step-1 over-ship interception must NOT display "出运请求未保存"
+  render();
+  await click(host.querySelector('[data-ai-guide="shipments.create"]') as HTMLElement);
+  const select = getByRole(host, 'combobox', { name: '来源条目 1' }) as HTMLSelectElement;
+  act(() => { select.value = 'production:p-ov'; select.dispatchEvent(new Event('change', { bubbles: true })); });
+  typeInto(host.querySelector('input[type="number"]') as HTMLInputElement, '1240');
+  await click(getByRole(host, 'button', { name: '下一步' }));
+  expect(host.textContent).toContain('操作未完成');
+  expect(host.textContent).not.toContain('出运请求未保存');
+  expect(host.textContent).toContain('请先发起超量出运申请并等待批准');
+
+  try {
+    await act(async () => { setInterfaceLanguage('en-US'); await ensureEnglishCatalogue(); });
+    render();
+    expect(host.textContent).toContain('Action could not be completed');
+    expect(host.textContent).not.toContain('Shipment request not saved');
+  } finally {
+    await act(async () => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
+
+  // 2) After manager approves over-ship limit 1,240, quantity hint reflects 1,240 limit in zh-CN and en-US
+  (s.orderLines[0] as any).overShips = [{ id: 'os-1', status: 'approved', quantity: 1240, max: 1200, excess: 40, reason: '加单', requester: 'biz', requestedAt: '2026-10-12T00:00:00Z' }];
+  store.state = { ...s };
+  render();
+  expect(host.textContent).toContain('剩余可排 1,240 件');
+  expect(host.textContent).toContain('已批准上限 1,240 件');
+
+  try {
+    await act(async () => { setInterfaceLanguage('en-US'); await ensureEnglishCatalogue(); });
+    render();
+    const qtyHint = host.querySelector('.mist-field-hint, .mist-hint') || host;
+    expect(qtyHint.textContent).toContain('Remaining 1,240 pcs · Approved Limit 1,240 pcs');
+    expect(qtyHint.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+  } finally {
+    await act(async () => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
+
+  // 3) Actual save failure on step 2 still shows "出运请求未保存"
+  await click(getByRole(host, 'button', { name: '下一步' }));
+  for (const [name, value] of [['起运港', '上海'], ['目的港', '鹿特丹'], ['贸易术语', 'FOB']]) {
+    act(() => fireEvent.change(getByRole(host, 'combobox', { name }), { target: { value } }));
+  }
+  await click(getByRole(host, 'button', { name: '下一步' }));
+  for (const box of host.querySelectorAll('input[type="checkbox"]')) {
+    await click(box as HTMLElement);
+  }
+  store.run.mockRejectedValueOnce(new Error('保存失败测试'));
+  await click(getByRole(host, 'button', { name: '提交后勤' }));
+  expect(host.textContent).toContain('出运请求未保存');
+  expect(host.textContent).toContain('保存失败测试');
+});
