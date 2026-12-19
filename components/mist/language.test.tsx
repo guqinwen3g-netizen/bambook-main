@@ -4497,3 +4497,25 @@ describe('Wave 70-Fix-A i18n EN coverage & hijack closure', () => {
     }
   });
 });
+
+describe('W116 global EN traps and customs search placeholder', () => {
+  it('restores 已关闭 to Closed globally, maps 自动收件已关闭 to Off, and covers compact customs search placeholder', async () => {
+    try {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+      expect(uiText('已关闭')).toBe('Closed');
+      expect(uiText('自动收件已关闭')).toBe('Off');
+      expect(uiText('搜索报关单号、出运号、客户或 HS 编码')).toBe('Search customs no., shipment, customer, or HS code');
+      expect(uiText('原文依据')).toBe('Original evidence');
+      expect(uiText('本人确认')).toBe('Confirmed by owner');
+      expect(uiText('本人拒绝')).toBe('Rejected by owner');
+      expect(uiText('操作记录读取失败')).toBe('Could not load operation history');
+      expect(uiText('更多记录')).toBe('More records');
+      expect(uiText('暂无操作记录')).toBe('No activity');
+      expect(uiText('生产进度')).toBe('Production');
+      expect(uiText('待核对')).toBe('Pending review');
+    } finally {
+      setInterfaceLanguage('zh-CN');
+    }
+  });
+});

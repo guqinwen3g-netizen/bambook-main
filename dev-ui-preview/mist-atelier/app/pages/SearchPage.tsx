@@ -26,7 +26,7 @@ export function SearchPage() {
   return <MistPage>
     <PageHeader title={uiText("搜索结果")} />
     <form onSubmit={submit}><Toolbar right={<Button type="submit" variant="primary" icon={Search}>{uiText("搜索")}</Button>}>
-      <TextInput aria-label={uiText("搜索关键词")} icon={Search} placeholder={uiText("名称、编号、客户、供应商… 多个词用空格分开")} value={draft} onChange={e => setDraft(e.target.value)} />
+      <TextInput data-search-page-input aria-label={uiText("搜索关键词")} icon={Search} placeholder={uiText("名称、编号、客户、供应商… 多个词用空格分开")} value={draft} onChange={e => setDraft(e.target.value)} />
     </Toolbar></form>
     {!state ? <Banner tone="neutral" title={uiText("还没有打开公司")}>{uiText("进入一个公司后再搜索。")}</Banner>
       : !query.trim() ? <EmptyState icon={Search} title={uiText("输入关键词开始搜索")} />

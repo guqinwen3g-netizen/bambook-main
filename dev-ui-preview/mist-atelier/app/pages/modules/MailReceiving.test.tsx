@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getByRole, queryByText } from '@testing-library/dom';
 import { MistRoot } from '../../../../../components/mist';
+import { ensureEnglishCatalogue, setInterfaceLanguage, uiText } from '../../../../../services/interfaceLanguage';
 import type { EmailAccount } from '../../../../../server/src/shared/mistEmail';
 const seam = vi.hoisted(() => ({ api: vi.fn(), session: 'owner-a', workspace: 'company-a', source: 1 }));
 vi.mock('../../runtime/auth', () => ({ useMistSession: () => ({ sessionKey: seam.session }) }));
@@ -129,4 +130,20 @@ it('W68-Fix-B: blocks synchronous double submit with busyRef before React re-ren
   });
   await flush();
   expect(latestControl.page.items.find(r => r.accountId === 'account-sync')?.enabled).toBe(true);
+});
+it('W116: renders off state as 已关闭 in zh-CN and Off in en-US without overriding global 已关闭', async () => {
+  seam.api.mockResolvedValue({ serviceAvailable: true, items: [row(false)] });
+  try {
+    setInterfaceLanguage('zh-CN');
+    act(paint); await flush();
+    expect(queryByText(host, '已关闭')).not.toBeNull();
+    setInterfaceLanguage('en-US');
+    await ensureEnglishCatalogue();
+    act(paint); await flush();
+    expect(queryByText(host, 'Off')).not.toBeNull();
+    expect(queryByText(host, 'Closed')).toBeNull();
+    expect(uiText('已关闭')).toBe('Closed');
+  } finally {
+    setInterfaceLanguage('zh-CN');
+  }
 });
