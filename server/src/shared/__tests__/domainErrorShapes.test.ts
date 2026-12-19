@@ -746,7 +746,7 @@ describe('★ 全仓 error class 普查：所有类逐个核定，新增类必�
     'MistPreviewOutcome', 'OfficeLimit', 'ToolInputError', // 模块内控制流：同文件 instanceof 捕获，不出 HTTP 边界。
     // 2026-12-19（W74-Fix-C）新增核定（9 个内部/传输/领域校验类）：
     'ResponseBodyTooLargeError', // AI HTTP 响应字节上限内部错，由 llmProviders/marketQuotes 按 instanceof 捕获转安全文案。
-    'ProviderHttpError', // LLM 提供方 HTTP 错（内部未导出，含映射后中文 message；后续上游 detail 改为非枚举/布尔标记，不直出 HTTP 边界）。
+    'ProviderHttpError', // LLM 提供方 HTTP 错（内部未导出，含映射后中文 message；W74-Fix-B 已移除 rawDetail 仅留预计算布尔 retryableWithoutJsonObject，不直出 HTTP 边界）。
     'ProviderNetworkError', // LLM 提供方网络/超时错（内部未导出，携带映射后中文 message 与 cause.code，不出 HTTP 原始细节）。
     'StreamTimeoutError', // LLM 流式首包/空闲超时控制错（内部未导出，固定枚举消息，同文件 instanceof 处理）。
     'ExceptionAbortError', // exceptionService 事务内回滚控制错（内部未导出，携带结构化 ExceptionResult，同文件捕获返回）。

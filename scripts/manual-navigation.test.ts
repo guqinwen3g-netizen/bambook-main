@@ -2,12 +2,16 @@ import {expect,it,vi} from 'vitest';
 import {JSDOM} from 'jsdom';
 import {manualNavigationRuntime} from './manual-navigation.mjs';
 it('shows one learning page and restores the full navigation after an empty search',()=>{
+ vi.useFakeTimers();
  const d=new JSDOM('<input id="q"><nav class="nav-part"><a class="nav-item" data-target="start"></a><a class="nav-item" data-target="lesson"></a></nav><main id="content"><section id="start" class="chapter">首页</section><section id="lesson" class="chapter">结算</section></main>',{runScripts:'outside-only',url:'https://manual.example/#lesson'});
- d.window.eval(manualNavigationRuntime);const doc=d.window.document;
- expect((doc.getElementById('start') as HTMLElement).hidden).toBe(true);expect((doc.getElementById('lesson') as HTMLElement).hidden).toBe(false);
- const query=doc.getElementById('q') as HTMLInputElement;query.value='不存在';query.dispatchEvent(new d.window.Event('input'));
- expect((doc.querySelector('.nav-part') as HTMLElement).hidden).toBe(true);
- query.value='';query.dispatchEvent(new d.window.Event('input'));expect((doc.querySelector('.nav-part') as HTMLElement).hidden).toBe(false);expect(doc.getElementById('no-hit')).toBeNull();d.window.close();
+ try{
+  d.window.eval(manualNavigationRuntime);const doc=d.window.document;
+  expect((doc.getElementById('start') as HTMLElement).hidden).toBe(true);expect((doc.getElementById('lesson') as HTMLElement).hidden).toBe(false);
+  const query=doc.getElementById('q') as HTMLInputElement;query.value='不存在';query.dispatchEvent(new d.window.Event('input'));
+  vi.advanceTimersByTime(120);
+  expect((doc.querySelector('.nav-part') as HTMLElement).hidden).toBe(true);
+  query.value='';query.dispatchEvent(new d.window.Event('input'));expect((doc.querySelector('.nav-part') as HTMLElement).hidden).toBe(false);expect(doc.getElementById('no-hit')).toBeNull();
+ }finally{d.window.close();vi.useRealTimers();}
 });
 
 it('opens and scrolls directly to a role heading, including after a search is cleared',()=>{
@@ -20,13 +24,17 @@ it('opens and scrolls directly to a role heading, including after a search is cl
 });
 
 it('prints only the requested course when a search exposes several courses and restores the reading state',()=>{
+ vi.useFakeTimers();
  const d=new JSDOM('<input id="q"><nav class="nav-part"></nav><main id="content"><section id="start" class="chapter">首页</section><section id="first" class="chapter">结算<button data-print>打印本课 SOP</button></section><section id="second" class="chapter">结算</section></main>',{runScripts:'outside-only',url:'https://manual.example/'});
- const doc=d.window.document;d.window.scrollTo=vi.fn();d.window.print=vi.fn(()=>{
-  expect(doc.body.hasAttribute('data-print-sop')).toBe(true);expect([...doc.querySelectorAll('[data-print-selected]')].map(node=>node.id)).toEqual(['first']);
- });
- d.window.eval(manualNavigationRuntime);const query=doc.getElementById('q') as HTMLInputElement;query.value='结算';query.dispatchEvent(new d.window.Event('input'));
- expect((doc.getElementById('second') as HTMLElement).hidden).toBe(false);(doc.querySelector('[data-print]') as HTMLButtonElement).click();
- expect(d.window.print).toHaveBeenCalledOnce();expect(doc.body.hasAttribute('data-print-sop')).toBe(false);expect(doc.querySelector('[data-print-selected]')).toBeNull();expect(query.value).toBe('结算');expect((doc.getElementById('second') as HTMLElement).hidden).toBe(false);d.window.close();
+ try{
+  const doc=d.window.document;d.window.scrollTo=vi.fn();d.window.print=vi.fn(()=>{
+   expect(doc.body.hasAttribute('data-print-sop')).toBe(true);expect([...doc.querySelectorAll('[data-print-selected]')].map(node=>node.id)).toEqual(['first']);
+  });
+  d.window.eval(manualNavigationRuntime);const query=doc.getElementById('q') as HTMLInputElement;query.value='结算';query.dispatchEvent(new d.window.Event('input'));
+  vi.advanceTimersByTime(120);
+  expect((doc.getElementById('second') as HTMLElement).hidden).toBe(false);(doc.querySelector('[data-print]') as HTMLButtonElement).click();
+  expect(d.window.print).toHaveBeenCalledOnce();expect(doc.body.hasAttribute('data-print-sop')).toBe(false);expect(doc.querySelector('[data-print-selected]')).toBeNull();expect(query.value).toBe('结算');expect((doc.getElementById('second') as HTMLElement).hidden).toBe(false);
+ }finally{d.window.close();vi.useRealTimers();}
 });
 
 it('injects role navigation and opens the matching role page directly from ?role= or #role-',()=>{
@@ -49,18 +57,22 @@ it('injects role navigation and opens the matching role page directly from ?role
 });
 
 it('shows animation course counts on start role cards and dispatches manual-pagechange on navigation/search',()=>{
+ vi.useFakeTimers();
  const d=new JSDOM('<input id="q"><nav class="toc"><div class="nav-part"><a class="nav-item" data-target="start">学习首页</a></div></nav><main id="content"><section id="start" class="chapter"><p class="start-intro">概览</p></section><section id="role-sales" class="chapter role-manual" data-role="sales" data-role-label="业务员" data-role-summary="报价与接单" data-role-lessons="10">业务员内容</section></main>',{runScripts:'outside-only',url:'https://manual.example/'});
- const onChange=vi.fn();
- d.window.addEventListener('manual-pagechange',onChange);
- d.window.scrollTo=vi.fn();
- d.window.eval(manualNavigationRuntime);
- const doc=d.window.document;
- expect(doc.querySelector('#start .role-card[data-role-card="sales"] .role-card-count')?.textContent).toBe('含 10 节图示动画课');
- expect(onChange).toHaveBeenCalledTimes(1);
- const query=doc.getElementById('q') as HTMLInputElement;
- query.value='业务员';query.dispatchEvent(new d.window.Event('input'));
- expect(onChange).toHaveBeenCalledTimes(2);
- d.window.close();
+ try{
+  const onChange=vi.fn();
+  d.window.addEventListener('manual-pagechange',onChange);
+  d.window.scrollTo=vi.fn();
+  d.window.eval(manualNavigationRuntime);
+  const doc=d.window.document;
+  expect(doc.querySelector('#start .role-card[data-role-card="sales"] .role-card-count')?.textContent).toBe('含 10 节图示动画课');
+  expect(onChange).toHaveBeenCalledTimes(1);
+  const query=doc.getElementById('q') as HTMLInputElement;
+  query.value='业务员';query.dispatchEvent(new d.window.Event('input'));
+  expect(onChange).toHaveBeenCalledTimes(1);
+  vi.advanceTimersByTime(120);
+  expect(onChange).toHaveBeenCalledTimes(2);
+ }finally{d.window.close();vi.useRealTimers();}
 });
 
 it('redirects legacy role hashes and query params (#role-procurement -> #role-sales, #role-production_qc -> #role-qc) without 404',()=>{

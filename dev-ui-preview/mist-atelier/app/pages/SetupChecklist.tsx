@@ -41,6 +41,10 @@ export function clearNoOpeningBalanceMemory(): void {
   memoryNoOpeningBalance.clear();
 }
 
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('bambook:mist:session-cleared', () => { clearNoOpeningBalanceMemory(); });
+}
+
 function workspaceIdOf(workspace: Workspace): string | undefined {
   if (!workspace || typeof workspace !== 'object') return undefined;
   const id = (workspace as { id?: unknown }).id;

@@ -9,6 +9,7 @@ import {
 import type { View } from '../../../../types';
 import { getViewPermissionDefinition } from '../../../../lib/modulePermissions';
 import { publicEntryForHost } from '../../../../server/src/shared/bambookPublicOrigins';
+import { clearComposeIntent } from './composeIntent';
 
 export type MistSessionStatus = 'loading' | 'authenticated' | 'anonymous';
 export type MistLoginOptions = { remember?: boolean; companyId?: string; entry?: 'company' | 'platform' };
@@ -470,12 +471,18 @@ export function dropStoredSignatures(storage: Storage = localStorage) {
 }
 /** 退出登录后清理本标签页 sessionStorage 里的小竹对话草稿、未确认提交与自动规则草稿，避免共享设备残留。 */
 export function clearSessionAssistantDrafts(storage?: Storage) {
+  clearComposeIntent();
+  try {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new Event('bambook:mist:session-cleared'));
+    }
+  } catch { /* ignore listener/event failures during teardown */ }
   try {
     const target = storage ?? (typeof sessionStorage !== 'undefined' ? sessionStorage : undefined);
     if (!target) return;
     for (let i = target.length - 1; i >= 0; i--) {
       const key = target.key(i);
-      if (!key || !/^(mist\.assistant\.conversation|mist\.xiaozhu\.(submissions|rule-submission|conversation)):/.test(key)) continue;
+      if (!key || !/^(?:(?:mist\.assistant\.conversation|mist\.xiaozhu\.(?:submissions|rule-submission|conversation)|bambook:mist:quote-origin):|mist\.dev\.compare\.)/.test(key)) continue;
       target.removeItem(key);
     }
   } catch { /* storage unavailable: nothing persisted to clean */ }
