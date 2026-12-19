@@ -223,6 +223,7 @@ describe('mistFabricCosting 确定性面料工艺核价引擎', () => {
       fee: 40,
     });
     expect(mid.notices.some(n => n.includes('就高一档'))).toBe(true);
+    expect(mid.needsManualReview).toBe(false);
 
     const capped = calculateFabricCost(std, SYNTHETIC_MATERIALS, {
       meterWeightGsm: 450,
@@ -238,7 +239,8 @@ describe('mistFabricCosting 确定性面料工艺核价引擎', () => {
       cappedAtMax: true,
       fee: 40,
     });
-    expect(capped.notices.some(n => n.includes('顶档封顶'))).toBe(true);
+    expect(capped.needsManualReview).toBe(true);
+    expect(capped.reviewReasons.some(n => n.includes('顶档封顶'))).toBe(true);
   });
 
   it('applies special fiber yield factors, special default yield fallback, and special blend round-up notices', () => {
@@ -274,8 +276,24 @@ describe('mistFabricCosting 确定性面料工艺核价引擎', () => {
       exactMatch: false,
       feePerMeter: 10,
     });
-    expect(res.notices.some(n => n.includes('特种纤维比例落于中间区间，已按就高一档核算，请复核'))).toBe(true);
+    expect(res.needsManualReview).toBe(true);
+    expect(res.reviewReasons.some(n => n.includes('特种纤维比例落于中间区间，已按就高一档核算，请复核'))).toBe(true);
     expect(res.finalExFactoryPriceCny).toBe(128.5);
+
+    // 超过最高档（30%）时按顶档核算并联动 needsManualReview
+    const overBlend = calculateFabricCost(std, SYNTHETIC_MATERIALS, {
+      meterWeightGsm: 400,
+      yarnCount: 10,
+      colorCount: 1,
+      orderMeters: 1000,
+      compositions: [
+        { fiberKey: 'fiber_a', ratioPercent: 60 },
+        { fiberKey: 'fiber_s', ratioPercent: 40 },
+      ],
+    });
+    expect(overBlend.specialBlendFee).toBe(15);
+    expect(overBlend.needsManualReview).toBe(true);
+    expect(overBlend.reviewReasons.some(n => n.includes('超过最高档') && n.includes('请复核'))).toBe(true);
   });
 
   it('handles light weight step cap, light tiers, heavy tiers, and manual review above heavy threshold', () => {
@@ -628,10 +646,29 @@ describe('mistFabricCosting 确定性面料工艺核价引擎', () => {
       ...baseCalc,
       compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }],
     })).toThrow(/明确指定原料/);
-    expect(() => calculateFabricCost(std, dupMaterials, {
+    // 提供 overridePricePerKg 时跳过同 fiberKey 多条原料的歧义报错，直接使用覆盖单价
+    const overrideDup = calculateFabricCost(std, dupMaterials, {
       ...baseCalc,
       compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100, overridePricePerKg: 150 }],
-    })).toThrow(/明确指定原料/);
+    });
+    expect(overrideDup.rawMaterialLines[0]).toMatchObject({
+      fiberKey: 'fiber_a',
+      pricePerKg: 150,
+      priceSource: 'override',
+    });
+    expect(overrideDup.rawMaterialLines[0].materialId).toBeUndefined();
+
+    // 只有 1 条同 fiberKey 原料且使用 overridePricePerKg 时仍继承原料元数据（isSpecialFiber/materialId）
+    const overrideSingle = calculateFabricCost(std, SYNTHETIC_MATERIALS, {
+      ...baseCalc,
+      compositions: [{ fiberKey: 'fiber_s', ratioPercent: 100, overridePricePerKg: 600 }],
+    });
+    expect(overrideSingle.rawMaterialLines[0]).toMatchObject({
+      materialId: 'mat-special-s',
+      pricePerKg: 600,
+      priceSource: 'override',
+      yieldSource: 'special_key',
+    });
 
     // 显式指定 materialId 可正常选中对应原料
     const picked = calculateFabricCost(std, dupMaterials, {
@@ -679,12 +716,11 @@ describe('mistFabricCosting 确定性面料工艺核价引擎', () => {
   });
 
   it('Wave 80-Fix-B: prototype-safe specialFiberYieldFactors, malformed element validation, supplierId ambiguity, deviation sign, and exact parseDec4', () => {
-    // 1. specialFiberYieldFactors prototype lookup safety ('constructor' falls back to normal yield)
-    const protoRes = calculateFabricCost(makeSyntheticStandard(), SYNTHETIC_MATERIALS, {
+    // 1. cleanFiberKey rejects reserved prototype keys ('constructor' etc.)
+    expect(() => calculateFabricCost(makeSyntheticStandard(), SYNTHETIC_MATERIALS, {
       meterWeightGsm: 400, yarnCount: 10, colorCount: 1, orderMeters: 1000,
       compositions: [{ fiberKey: 'constructor', ratioPercent: 100, overridePricePerKg: 100 }],
-    });
-    expect(protoRes.rawMaterialLines[0].yieldSource).toBe('normal');
+    })).toThrow(/保留关键字/);
 
     // 2. malformed array elements / non-plain finishAddonBackingPrices throw FabricCostError (not TypeError)
     const validStd = normalizeFabricCostStandardInput(makeSyntheticStandard());
@@ -756,5 +792,422 @@ describe('mistFabricCosting 确定性面料工艺核价引擎', () => {
     // Same supplierName without supplierId deduplicates case-insensitively with trimmed name: key
     const stdE = makeSyntheticStandard({ id: 'std-e', supplierId: undefined, supplierName: '  alpha  ', version: 3 });
     expect(selectActiveFabricCostStandard([stdB, stdE], { supplierName: 'Alpha' }).id).toBe('std-e');
+  });
+
+  it('Wave 88-Fix-D: safe specialBlendAddons, lightTiers bounds/gaps/signs, BigInt overflow guard, reserved fiber keys, orderTier/standard ambiguity, JSON null, and finishAddonIds validation', () => {
+    const std = makeSyntheticStandard();
+    const baseStdInput = {
+      supplierName: std.supplierName,
+      supplierId: std.supplierId,
+      active: true,
+      effectiveFrom: '2026-10-01',
+      orderTiers: std.orderTiers,
+      baseFeeMatrix: std.baseFeeMatrix,
+      weightRules: std.weightRules,
+      selvedgeTextFee: std.selvedgeTextFee,
+      seriesAddons: std.seriesAddons,
+      specialBlendAddons: std.specialBlendAddons,
+      finishAddons: std.finishAddons,
+    };
+    const baseCalc = {
+      meterWeightGsm: 400,
+      yarnCount: 10,
+      colorCount: 1,
+      orderMeters: 1000,
+      compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }],
+    };
+
+    // 1. Non-array specialBlendAddons does not throw TypeError
+    for (const badAddons of [{}, 'bad', 123] as any[]) {
+      const safeRes = calculateFabricCost(
+        makeSyntheticStandard({ specialBlendAddons: badAddons }),
+        SYNTHETIC_MATERIALS,
+        baseCalc,
+      );
+      expect(safeRes.specialBlendFee).toBe(0);
+      expect(safeRes.specialBlendDetails).toEqual([]);
+    }
+
+    // 2. lightTiers gap / below-lowest / below-base (without lightWeightStep) -> conservative adjustment + reviewReasons
+    const lightGapStd = makeSyntheticStandard({
+      weightRules: {
+        baseMinGsm: 400,
+        baseMaxGsm: 500,
+        lightTiers: [
+          { minGsm: 150, maxGsm: 200, feeDelta: -5 },
+          { minGsm: 300, maxGsm: 350, feeDelta: -2 },
+        ],
+        heavyTiers: [],
+      },
+    });
+    const belowLowest = calculateFabricCost(lightGapStd, SYNTHETIC_MATERIALS, { ...baseCalc, meterWeightGsm: 100 });
+    expect(belowLowest.weightAdjustment).toBe(-5);
+    expect(belowLowest.needsManualReview).toBe(true);
+    expect(belowLowest.reviewReasons.some(r => r.includes('低于轻克重最低配置档位'))).toBe(true);
+
+    const midGap = calculateFabricCost(lightGapStd, SYNTHETIC_MATERIALS, { ...baseCalc, meterWeightGsm: 250 });
+    expect(midGap.weightAdjustment).toBe(-2);
+    expect(midGap.needsManualReview).toBe(true);
+    expect(midGap.reviewReasons.some(r => r.includes('轻克重档位空隙'))).toBe(true);
+
+    const belowBaseGap = calculateFabricCost(lightGapStd, SYNTHETIC_MATERIALS, { ...baseCalc, meterWeightGsm: 380 });
+    expect(belowBaseGap.weightAdjustment).toBe(0);
+    expect(belowBaseGap.needsManualReview).toBe(true);
+    expect(belowBaseGap.reviewReasons.some(r => r.includes('未命中轻克重档位'))).toBe(true);
+
+    // Positive lightTiers feeDelta and lightWeightStep deltaPerStep rejected in both normalize and calculate
+    expect(() => normalizeFabricCostStandardInput({
+      ...baseStdInput,
+      weightRules: { baseMinGsm: 400, baseMaxGsm: 500, lightTiers: [{ maxGsm: 399, feeDelta: 3 }], heavyTiers: [] },
+    })).toThrow(/小于或等于 0/);
+    expect(() => calculateFabricCost(
+      makeSyntheticStandard({
+        weightRules: { baseMinGsm: 400, baseMaxGsm: 500, lightTiers: [{ maxGsm: 399, feeDelta: 3 }], heavyTiers: [] },
+      }),
+      SYNTHETIC_MATERIALS,
+      { ...baseCalc, meterWeightGsm: 350 },
+    )).toThrow(/小于或等于 0/);
+    expect(() => calculateFabricCost(
+      makeSyntheticStandard({
+        weightRules: { baseMinGsm: 400, baseMaxGsm: 500, lightWeightStep: { stepGsm: 50, deltaPerStep: 2 }, heavyTiers: [] },
+      }),
+      SYNTHETIC_MATERIALS,
+      { ...baseCalc, meterWeightGsm: 350 },
+    )).toThrow(/小于或等于 0/);
+
+    // Overlapping & out-of-bounds lightTiers / heavyTiers rejected; exact boundary equality allowed
+    expect(() => normalizeFabricCostStandardInput({
+      ...baseStdInput,
+      weightRules: {
+        baseMinGsm: 400, baseMaxGsm: 500, heavyTiers: [],
+        lightTiers: [{ minGsm: 200, maxGsm: 300, feeDelta: -2 }, { minGsm: 300, maxGsm: 399, feeDelta: -1 }],
+      },
+    })).toThrow(/轻克重档位区间存在重叠/);
+    expect(() => normalizeFabricCostStandardInput({
+      ...baseStdInput,
+      weightRules: {
+        baseMinGsm: 400, baseMaxGsm: 500, heavyTiers: [],
+        lightTiers: [{ maxGsm: 401, feeDelta: -1 }],
+      },
+    })).toThrow(/不能大于基准最小米克重/);
+    expect(() => normalizeFabricCostStandardInput({
+      ...baseStdInput,
+      weightRules: {
+        baseMinGsm: 400, baseMaxGsm: 500,
+        heavyTiers: [{ minGsm: 501, maxGsm: 600, feeDelta: 2 }, { minGsm: 600, maxGsm: 700, feeDelta: 5 }],
+      },
+    })).toThrow(/重克重档位区间存在重叠/);
+    expect(() => normalizeFabricCostStandardInput({
+      ...baseStdInput,
+      weightRules: {
+        baseMinGsm: 400, baseMaxGsm: 500,
+        heavyTiers: [{ minGsm: 499, maxGsm: 600, feeDelta: 2 }],
+      },
+    })).toThrow(/不能小于基准最大米克重/);
+    expect(() => normalizeFabricCostStandardInput({
+      ...baseStdInput,
+      weightRules: {
+        baseMinGsm: 400, baseMaxGsm: 500,
+        lightTiers: [{ maxGsm: 400, feeDelta: -1 }],
+        heavyTiers: [{ minGsm: 500, maxGsm: 600, feeDelta: 2 }],
+      },
+    })).not.toThrow();
+
+    // 4. BigInt -> JS number safe integer guard
+    const overflowStd = makeSyntheticStandard({
+      weightRules: { baseMinGsm: 1, baseMaxGsm: 1_000_000_000, heavyTiers: [] },
+      orderTiers: [{
+        id: 'tier-ov', label: '常规', colorCondition: { maxColors: 2 },
+        minMeters: 1, processingAdjustment: 0, normalYieldFactor: 10,
+      }],
+    });
+    expect(() => calculateFabricCost(overflowStd, SYNTHETIC_MATERIALS, {
+      meterWeightGsm: 1_000_000_000,
+      yarnCount: 10,
+      colorCount: 1,
+      orderMeters: 1000,
+      compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100, overridePricePerKg: 1_000_000_000 }],
+    })).toThrow(/超出安全数值范围/);
+
+    // 5. Reserved prototype fiber keys rejected everywhere; normal fiber names accepted
+    for (const reserved of ['constructor', 'prototype', '__proto__', 'toString', 'valueOf', 'hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable', 'toLocaleString']) {
+      expect(() => normalizeFabricCostMaterialInput({ name: '测试', fiberKey: reserved, pricePerKg: 100 })).toThrow(/保留关键字/);
+      expect(() => normalizeFabricCostStandardInput({
+        ...baseStdInput,
+        orderTiers: [{ ...std.orderTiers[0], specialFiberYieldFactors: { [reserved]: 1.2 } }],
+      })).toThrow(/保留关键字/);
+    }
+    expect(normalizeFabricCostMaterialInput({ name: '美利奴羊毛', fiberKey: 'merino_wool', pricePerKg: 100 }).fiberKey).toBe('merino_wool');
+
+    // 6a. Empty exclusive order tier & overlapping order tiers rejected
+    expect(() => normalizeFabricCostStandardInput({
+      ...baseStdInput,
+      orderTiers: [{
+        id: 't-empty', label: '空档', colorCondition: { maxColors: 2 },
+        minMeters: 500, maxMeters: 500, maxMetersExclusive: true,
+        processingAdjustment: 0, normalYieldFactor: 1.1,
+      }],
+    })).toThrow(/空区间/);
+    expect(() => normalizeFabricCostStandardInput({
+      ...baseStdInput,
+      orderTiers: [
+        {
+          id: 't-ov-1', label: '档一', colorCondition: { maxColors: 2 },
+          minMeters: 100, maxMeters: 500,
+          processingAdjustment: 0, normalYieldFactor: 1.1,
+        },
+        {
+          id: 't-ov-2', label: '档二', colorCondition: { minColors: 2, maxColors: 4 },
+          minMeters: 500, maxMeters: 1000,
+          processingAdjustment: 0, normalYieldFactor: 1.1,
+        },
+      ],
+    })).toThrow(/区间存在重叠/);
+
+    // 6b. Same supplierId with multiple active standards sharing the highest version is rejected as ambiguous
+    const v2a = makeSyntheticStandard({ id: 'std-v2-a', supplierId: 'sup-dup', version: 2 });
+    const v2b = makeSyntheticStandard({ id: 'std-v2-b', supplierId: 'sup-dup', version: 2 });
+    expect(() => selectActiveFabricCostStandard([v2a, v2b], { supplierId: 'sup-dup' })).toThrow(/多套同版本/);
+    expect(() => selectActiveFabricCostStandard([v2a, v2b], { supplierName: '合成测试染织厂' })).toThrow(/多套同版本/);
+
+    // 6c. JSON null compatibility for optional numeric fields
+    const nullNorm = normalizeFabricCostStandardInput({
+      ...baseStdInput,
+      orderTiers: [{ ...std.orderTiers[0], specialDefaultYieldFactor: null as any }],
+      weightRules: {
+        baseMinGsm: 400,
+        baseMaxGsm: 500,
+        lightWeightStep: { stepGsm: 50, deltaPerStep: -2, maxDiscount: null as any },
+        heavyTiers: [],
+        manualReviewAboveGsm: null as any,
+      },
+    });
+    expect(nullNorm.orderTiers[0].specialDefaultYieldFactor).toBeUndefined();
+    expect(nullNorm.weightRules.lightWeightStep?.maxDiscount).toBeUndefined();
+    expect(nullNorm.weightRules.manualReviewAboveGsm).toBeUndefined();
+    expect(() => calculateFabricCost(
+      makeSyntheticStandard({
+        orderTiers: [{ ...std.orderTiers[0], specialDefaultYieldFactor: null as any }],
+        weightRules: {
+          baseMinGsm: 400,
+          baseMaxGsm: 500,
+          lightWeightStep: { stepGsm: 50, deltaPerStep: -2, maxDiscount: null as any },
+          heavyTiers: [],
+          manualReviewAboveGsm: null as any,
+        },
+      }),
+      SYNTHETIC_MATERIALS,
+      { ...baseCalc, orderMeters: 300, meterWeightGsm: 300 },
+    )).not.toThrow();
+
+    // 6d. Exact ratio sum error message beyond 0.01% tolerance
+    expect(() => calculateFabricCost(std, SYNTHETIC_MATERIALS, {
+      ...baseCalc,
+      compositions: [
+        { fiberKey: 'fiber_a', ratioPercent: 50 },
+        { fiberKey: 'fiber_b', ratioPercent: 49.9899 },
+      ],
+    })).toThrow(/99\.9899%/);
+
+    // 6e. finishAddonIds rejects non-string and blank elements explicitly
+    expect(() => calculateFabricCost(std, SYNTHETIC_MATERIALS, {
+      ...baseCalc,
+      finishAddonIds: [123 as any],
+    })).toThrow(/须为字符串/);
+    expect(() => calculateFabricCost(std, SYNTHETIC_MATERIALS, {
+      ...baseCalc,
+      finishAddonIds: ['   '],
+    })).toThrow(/不能为空/);
+  });
+
+  it('Wave 88-Fix-D Red Team: overridePricePerKg isSpecialFiber consistency, heavyTiers/array guards, colorCondition null, selector trim, and JSON null fields', () => {
+    const std = makeSyntheticStandard();
+    const baseStdInput = {
+      supplierName: std.supplierName,
+      supplierId: std.supplierId,
+      active: true,
+      effectiveFrom: '2026-10-01',
+      orderTiers: std.orderTiers,
+      baseFeeMatrix: std.baseFeeMatrix,
+      weightRules: std.weightRules,
+      selvedgeTextFee: std.selvedgeTextFee,
+      seriesAddons: std.seriesAddons,
+      specialBlendAddons: std.specialBlendAddons,
+      finishAddons: std.finishAddons,
+    };
+    const baseCalc = {
+      meterWeightGsm: 400,
+      yarnCount: 10,
+      colorCount: 1,
+      orderMeters: 1000,
+    };
+
+    // BLOCKER: duplicate fiberKey with overridePricePerKg infers isSpecialFiber when consistent, rejects when mixed
+    const allSpecialMats: FabricCostMaterial[] = [
+      ...SYNTHETIC_MATERIALS,
+      {
+        id: 'mat-special-x-alt',
+        name: '特种纤维 X（备选）',
+        fiberKey: 'fiber_x',
+        isSpecialFiber: true,
+        pricePerKg: 450,
+        currency: 'CNY',
+        updatedAt: '2026-10-01T00:00:00Z',
+        updatedBy: '系统测试',
+      },
+    ];
+    const resAllSpecial = calculateFabricCost(std, allSpecialMats, {
+      ...baseCalc,
+      compositions: [{ fiberKey: 'fiber_x', ratioPercent: 100, overridePricePerKg: 420 }],
+    });
+    expect(resAllSpecial.rawMaterialLines[0]).toMatchObject({
+      fiberKey: 'fiber_x',
+      priceSource: 'override',
+      pricePerKg: 420,
+      yieldSource: 'special_default',
+      yieldFactor: 1.2,
+    });
+    expect(resAllSpecial.rawMaterialLines[0].materialId).toBeUndefined();
+
+    const allNormalMats: FabricCostMaterial[] = [
+      ...SYNTHETIC_MATERIALS,
+      {
+        id: 'mat-primary-a-alt',
+        name: '主纤维 A（备选）',
+        fiberKey: 'fiber_a',
+        isSpecialFiber: false,
+        pricePerKg: 130,
+        currency: 'CNY',
+        updatedAt: '2026-10-01T00:00:00Z',
+        updatedBy: '系统测试',
+      },
+    ];
+    const resAllNormal = calculateFabricCost(std, allNormalMats, {
+      ...baseCalc,
+      compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100, overridePricePerKg: 120 }],
+    });
+    expect(resAllNormal.rawMaterialLines[0]).toMatchObject({
+      fiberKey: 'fiber_a',
+      priceSource: 'override',
+      pricePerKg: 120,
+      yieldSource: 'normal',
+      yieldFactor: 1.15,
+    });
+
+    const mixedMats: FabricCostMaterial[] = [
+      ...SYNTHETIC_MATERIALS,
+      {
+        id: 'mat-special-x-normal',
+        name: '特种纤维 X（普通标记）',
+        fiberKey: 'fiber_x',
+        isSpecialFiber: false,
+        pricePerKg: 200,
+        currency: 'CNY',
+        updatedAt: '2026-10-01T00:00:00Z',
+        updatedBy: '系统测试',
+      },
+    ];
+    expect(() => calculateFabricCost(std, mixedMats, {
+      ...baseCalc,
+      compositions: [{ fiberKey: 'fiber_x', ratioPercent: 100, overridePricePerKg: 300 }],
+    })).toThrow(/特种标记不一致/);
+
+    // Explicit isSpecialFiber resolves mixed conflict cleanly
+    const resMixedExplicit = calculateFabricCost(std, mixedMats, {
+      ...baseCalc,
+      compositions: [{ fiberKey: 'fiber_x', ratioPercent: 100, overridePricePerKg: 300, isSpecialFiber: true }],
+    });
+    expect(resMixedExplicit.rawMaterialLines[0].yieldSource).toBe('special_default');
+
+    // SHOULD_FIX #1: non-array / malformed heavyTiers, orderTiers, seriesAddons, finishAddons throw FabricCostError (not TypeError)
+    const heavyInvalid = makeSyntheticStandard({
+      weightRules: { baseMinGsm: 400, baseMaxGsm: 500, heavyTiers: [null as any] },
+    });
+    expect(() => calculateFabricCost(heavyInvalid, SYNTHETIC_MATERIALS, {
+      ...baseCalc, meterWeightGsm: 550, compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }],
+    })).toThrow(FabricCostError);
+    expect(() => calculateFabricCost(
+      makeSyntheticStandard({ orderTiers: 'bad' as any }),
+      SYNTHETIC_MATERIALS,
+      { ...baseCalc, compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }] },
+    )).toThrow(FabricCostError);
+    expect(() => calculateFabricCost(
+      makeSyntheticStandard({ seriesAddons: {} as any }),
+      SYNTHETIC_MATERIALS,
+      { ...baseCalc, seriesAddonId: 'ser-1', compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }] },
+    )).toThrow(FabricCostError);
+    expect(() => calculateFabricCost(
+      makeSyntheticStandard({ finishAddons: 'bad' as any }),
+      SYNTHETIC_MATERIALS,
+      { ...baseCalc, finishAddonIds: ['fin-brush'], compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }] },
+    )).toThrow(FabricCostError);
+
+    // heavyTiers exceeding top tier triggers reviewReasons & needsManualReview = true
+    const heavyTopStd = makeSyntheticStandard({
+      weightRules: {
+        baseMinGsm: 400,
+        baseMaxGsm: 500,
+        heavyTiers: [{ minGsm: 501, maxGsm: 700, feeDelta: 5 }],
+      },
+    });
+    const heavyTopRes = calculateFabricCost(heavyTopStd, SYNTHETIC_MATERIALS, {
+      ...baseCalc, meterWeightGsm: 850, compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }],
+    });
+    expect(heavyTopRes.weightAdjustment).toBe(5);
+    expect(heavyTopRes.needsManualReview).toBe(true);
+    expect(heavyTopRes.reviewReasons.some(r => r.includes('超过重克重最高配置档位') && r.includes('请人工核对'))).toBe(true);
+
+    // SHOULD_FIX #2: colorCondition JSON null treated as unbounded in both normalize and calculate
+    const nullColorNorm = normalizeFabricCostStandardInput({
+      ...baseStdInput,
+      orderTiers: [{
+        id: 't-null-color',
+        label: '全色数',
+        colorCondition: { minColors: null as any, maxColors: null as any },
+        minMeters: 100,
+        processingAdjustment: 0,
+        normalYieldFactor: 1.15,
+      }],
+    });
+    expect(nullColorNorm.orderTiers[0].colorCondition).toEqual({});
+    const nullColorRes = calculateFabricCost(
+      makeSyntheticStandard({
+        orderTiers: [{
+          id: 't-null-color',
+          label: '全色数',
+          colorCondition: { minColors: null as any, maxColors: null as any },
+          minMeters: 100,
+          processingAdjustment: 0,
+          normalYieldFactor: 1.15,
+        }],
+      }),
+      SYNTHETIC_MATERIALS,
+      { ...baseCalc, colorCount: 5, compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }] },
+    );
+    expect(nullColorRes.matchedOrderTier.id).toBe('t-null-color');
+
+    // NOTE: selectActiveFabricCostStandard trims standardId & supplierId
+    expect(selectActiveFabricCostStandard([std], { standardId: `  ${std.id}  ` }).id).toBe(std.id);
+    expect(selectActiveFabricCostStandard([std], { supplierId: `  ${std.supplierId}  ` }).id).toBe(std.id);
+    expect(selectActiveFabricCostStandard([std], { standardId: '   ', supplierId: '   ' }).id).toBe(std.id);
+
+    // NOTE: JSON null accepted for material spec/note, standard note, calc finishAddonIds/customSpecialAddons
+    const matNull = normalizeFabricCostMaterialInput({
+      name: '主纤维 A',
+      fiberKey: 'fiber_a',
+      pricePerKg: 100,
+      spec: null as any,
+      note: null as any,
+    });
+    expect(matNull.spec).toBeUndefined();
+    expect(matNull.note).toBeUndefined();
+    const stdNullNote = normalizeFabricCostStandardInput({ ...baseStdInput, note: null as any });
+    expect(stdNullNote.note).toBeUndefined();
+    expect(() => calculateFabricCost(std, SYNTHETIC_MATERIALS, {
+      ...baseCalc,
+      compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }],
+      finishAddonIds: null as any,
+      customSpecialAddons: null as any,
+    })).not.toThrow();
   });
 });
