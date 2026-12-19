@@ -28,7 +28,7 @@ type Common = { state: MistState; busy: boolean; allowed: boolean; failure: stri
 
 /** 结算详情里的“不等票付款”：可申请额度、已付未收票，以及发起申请。 */
 export function SettlementAdvance({ state, settlement: st, busy, canRequest, onRequest }: { state: MistState; settlement: SettlementView; busy: boolean; canRequest: boolean; onRequest: () => void }) {
-  if (st.state !== 'confirmed') return null;
+  if (st.state !== 'confirmed' || st.dataError) return null;
   const room = settlementAdvanceRoomMinor(state, st.id) / 100, paid = settlementAdvancePaidMinor(state, st.id) / 100, open = settlementAdvanceOpenMinor(state, st.id) / 100;
   const pendingAdvanceIds = (state.payables?.requests || []).filter(r => r.state === 'pending' && r.purpose === 'settlement' && r.settlementId === st.id).map(r => r.id);
   if (room <= 0 && paid <= 0 && !settlementHasLiveAdvance(state, st.id)) return null;
@@ -113,5 +113,6 @@ export function PlanLinkDialog({ state, payment, busy, allowed, failure, onClose
 
 /** 付款列表“分配情况”列：先付款显示是否已收票。 */
 export function advancePill(p: SupplierPaymentView) {
+  if (p.dataError) return <Pill tone="bad">{uiText('数据待核对')}</Pill>;
   return p.aheadOpen > 0 ? <Pill tone={p.aheadOverdue ? 'bad' : 'warn'}>{uiText(p.aheadOverdue ? `超 ${ADVANCE_INVOICE_REMIND_DAYS} 天未收票` : '已付未收票')}</Pill> : <span className="mist-note">{uiText("已随票抵扣")}</span>;
 }

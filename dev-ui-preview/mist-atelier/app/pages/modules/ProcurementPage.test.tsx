@@ -1469,3 +1469,24 @@ it('W83-Fix-C B2 & SF4: preserves deep-link on cold hydrate and throws (no fake 
   expect(document.body.textContent).not.toContain('已删除 PO-HYD');
   await act(async () => { resolveFirst({ result: {} }); });
 });
+
+it('W88-Fix-B: purchase track excludes dataError and held bills from done/已付清 and labels 数据待核对', () => {
+  store.state!.fulfillment.purchases.push(purchase('po-err-track', approved({ quantity: 10, price: 100, received: 10 })));
+  store.state!.fulfillment.receipts.push({ id: 'rc-err-track', purchaseId: 'po-err-track', quantity: 10, rejected: 0, destination: 'warehouse', location: '主仓', date: '2026-10-12', evidence: '收货单', fileIds: [], actor: '仓库', createdAt: '2026-10-12T02:00:00Z' } as any);
+  store.state!.payables!.settlements!.push({
+    id: 'st-err-track', code: 'ST-ERR-T', purchaseId: 'po-err-track', purchaseCode: 'PO-ERR-TRACK', supplierId: 's', supplier: '青禾辅料',
+    currency: 'CNY', unit: '个', price: 100, receiptIds: ['rc-err-track'], quantity: 10, rejected: 0, amount: 1000, final: true, disputes: [],
+    note: '', fileIds: [], state: 'confirmed', submitterId: 'buyer', submittedBy: '经办人', submittedAt: '2026-10-12T03:00:00Z',
+    confirmation: { actorId: 'fin', actor: '财务', at: '2026-10-12T04:00:00Z', suggestedPrepayment: 0, prepaymentApplied: 0, deductionAmount: Number.NaN as any, adjustReason: '', note: '' },
+  });
+  store.state!.payables!.bills.push({
+    id: 'b-err-track', code: 'AP-ERR-T', supplierId: 's', supplier: '青禾辅料', invoiceNo: 'INV-ERR-T', invoiceDate: '2026-10-12',
+    currency: 'CNY', amount: 1000, taxAmount: 0, taxRate: '0%',
+    lines: [{ purchaseId: 'po-err-track', purchaseCode: 'PO-ERR-TRACK', kind: 'material', amount: 1000, settlementId: 'st-err-track' }],
+    terms: [], due: '2026-11-12', dueBasis: '月结', fileIds: [], note: '', state: 'open', registeredAt: '2026-10-12T05:00:00Z', registeredBy: '财务',
+  });
+  render('po-err-track');
+  const detail = host.querySelector('[data-purchase-detail="po-err-track"]')!;
+  expect(detail.textContent).toContain('1 张数据待核对');
+  expect(detail.textContent).not.toContain('已付清');
+});
