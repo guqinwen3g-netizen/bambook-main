@@ -428,4 +428,54 @@ it('W81-Fix-A: exposes returned quote flag in list/filter/detail, shows specific
   expect(returnBtn).toBeTruthy();
   expect(approveBtn.disabled).toBe(false);
   expect(returnBtn.disabled).toBe(false);
+  await act(async () => root!.unmount()); root = undefined; host.remove();
+
+  // Red-team: stale prior-round review task with same entityId must NOT grant decision rights
+  bridge.reviews = {
+    loaded: true,
+    readError: '',
+    rows: [{
+      id: 'stale-old-round-id',
+      kind: 'quotation',
+      entityId: pendingQuote.id,
+      workspaceId: '',
+      status: 'pending',
+      canDecide: true,
+      local: false,
+    }],
+  };
+  await mount(pendingQuote.id);
+  expect((host.querySelector('[data-ai-guide="quotations.approve"]') as HTMLButtonElement).disabled).toBe(true);
+  expect((host.querySelector('[data-ai-guide="quotations.return"]') as HTMLButtonElement).disabled).toBe(true);
+  await act(async () => root!.unmount()); root = undefined; host.remove();
+
+  // Red-team: requester self-approval is always blocked even if review queue claims canDecide: true
+  bridge.actorId = pendingQuote.approval!.requesterId;
+  bridge.reviews = {
+    loaded: true,
+    readError: '',
+    rows: [{
+      id: pendingQuote.approval!.id,
+      kind: 'quotation',
+      entityId: pendingQuote.id,
+      workspaceId: '',
+      status: 'pending',
+      canDecide: true,
+      local: false,
+    }],
+  };
+  await mount(pendingQuote.id);
+  expect((host.querySelector('[data-ai-guide="quotations.approve"]') as HTMLButtonElement).disabled).toBe(true);
+  expect((host.querySelector('[data-ai-guide="quotations.return"]') as HTMLButtonElement).disabled).toBe(true);
+  await act(async () => root!.unmount()); root = undefined; host.remove();
+
+  // Red-team NOTE-3: whitespace-only decidedByName omits trailing separator
+  q.approval!.decidedByName = '   ';
+  bridge.actorId = 'demo-sales';
+  bridge.reviews = null;
+  await mount(q.id);
+  const historyText = host.querySelector('[data-ai-guide="quotations.approval-history"]')?.textContent || '';
+  expect(historyText).toContain('已退回');
+  expect(historyText).toMatch(/已退回\s*·\s*2026\//);
+  expect(historyText).not.toMatch(/已退回\s*·\s*·/);
 });

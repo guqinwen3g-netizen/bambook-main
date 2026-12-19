@@ -1994,7 +1994,7 @@ it('W81-Fix-A: renders active shippingPlans in change impact list, shows rejecte
   const planBtn = [...impact.querySelectorAll('button')].find(b => b.textContent?.includes('SP-26-001')) as HTMLButtonElement;
   expect(planBtn).toBeTruthy();
   await act(async () => planBtn.click());
-  expect(go).toHaveBeenCalledWith('shipments', 'sp-active-1', { section: 'plans', orderLineId: line.id });
+  expect(go).toHaveBeenCalledWith('shipments', undefined, { section: 'plans', customerId: order.customerId, orderLineId: line.id });
 
   const lineRow = [...host.querySelectorAll('table[aria-label="订单条目"] tbody tr, [aria-label="订单条目"] [role="row"]')].find(el => el.textContent?.includes(line.name)) as HTMLElement | undefined;
   expect(lineRow).toBeTruthy();
@@ -2018,4 +2018,39 @@ it('W81-Fix-A: renders active shippingPlans in change impact list, shows rejecte
   render();
   expect(host.textContent).toContain('变更待审批');
   expect(document.body.querySelector('[data-module-detail]')?.textContent).toContain('本条目变更待审批');
+
+  // Red-team: normalized equality avoids false positive when only cmtIncludedItems order or default sampleGate differs
+  g.approvedSnapshot.lines[0].cmtIncludedItems = ['buttons', 'packaging'];
+  g.approvedSnapshot.lines[0].sampleGate = { ppRequired: true };
+  g.changeDraft.lines[0] = {
+    ...structuredClone(g.approvedSnapshot.lines[0]),
+    cmtIncludedItems: ['packaging', 'buttons'],
+    sampleGate: undefined,
+  };
+  render();
+  const diffTable = host.querySelector('[aria-label="订单变更前后差异"]');
+  expect(diffTable?.textContent).not.toContain('CMT 包含');
+  expect(document.body.querySelector('[data-module-detail]')?.textContent).not.toContain('本条目变更待审批');
+
+  // Red-team: approvalTone matches approvalLabel branch order for void/cancelled/pending-cancel + changeDraftRejected
+  g.changeDraft.status = 'rejected';
+  g.cancellation = { status: 'pending', reason: '取消申请', id: 'c-1', requesterId: 'sales', requesterName: '业务员甲', requestedAt: '2026-10-06T00:00:00.000Z', reviewerIds: ['leader'] };
+  render();
+  const approvalCardPill = () => {
+    const heading = getByText(host, '合同与主单审批');
+    return heading.parentElement?.parentElement?.querySelector('.mist-pill') as HTMLElement | null;
+  };
+  expect(approvalCardPill()?.textContent).toBe('取消审批中');
+  expect(approvalCardPill()?.getAttribute('data-tone')).toBe('warn');
+
+  g.status = 'cancelled';
+  g.cancellation = undefined;
+  render();
+  expect(approvalCardPill()?.textContent).toBe('已取消');
+  expect(approvalCardPill()?.getAttribute('data-tone')).toBe('bad');
+
+  g.status = 'void';
+  render();
+  expect(approvalCardPill()?.textContent).toBe('已作废');
+  expect(approvalCardPill()?.getAttribute('data-tone') ?? 'neutral').toBe('neutral');
 });

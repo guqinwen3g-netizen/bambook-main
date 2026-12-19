@@ -527,10 +527,10 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
   const writeReason = !can ? '没有报价写权限' : false;
   const sendReason = writeReason || (q.approval?.status === 'pending' ? '审批中，等待业务负责人决定' : q.approval?.status === 'rejected' ? '审批已退回，请修订并重提审批' : needsApproval && !approved ? '低于成本、低于最低毛利率或成本待核，须先取得业务审批' : expired ? '已过有效期，请修改有效期后再发送' : false);
   const reviewTask = q.approval?.status === 'pending' && reviews?.loaded && !reviews.readError
-    ? reviews.rows.find(r => r.kind === 'quotation' && !r.local && r.status === 'pending' && (!workspace?.id || r.workspaceId === workspace.id) && (r.id === q.approval!.id || r.entityId === q.id))
+    ? reviews.rows.find(r => r.kind === 'quotation' && !r.local && r.status === 'pending' && (!workspace?.id || r.workspaceId === workspace.id) && r.id === q.approval!.id && r.entityId === q.id)
     : undefined;
-  const fallbackReviewer = q.approval?.status === 'pending' && q.approval.requesterId !== me && (q.approval.reviewerIds?.length ? q.approval.reviewerIds.includes(me) : q.approval.reviewerId === me);
-  const reviewer = reviewTask ? !!reviewTask.canDecide : fallbackReviewer;
+  const fallbackReviewer = q.approval?.status === 'pending' && (q.approval.reviewerIds?.length ? q.approval.reviewerIds.includes(me) : q.approval.reviewerId === me);
+  const reviewer = q.approval?.status === 'pending' && q.approval.requesterId !== me && (reviewTask ? !!reviewTask.canDecide : fallbackReviewer);
   const pending = quotationPendingLines(q), started = quotationConversionStarted(q), orders = quotationConvertedOrders(q, state.orders);
   const blockers = stage === 'accepted' ? quotationConversionBlockers(state, { lines: pending }) : [];
   const allBlocked = blockers.length > 0 && blockers.length >= pending.length;
@@ -640,7 +640,7 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
     <DetailBlock title={uiText("客户反馈记录")}><span>{q.feedback?.length||0} {uiText("条")}</span><Button onClick={()=>onOpen('quotations',q.id,{section:'feedback'})}>{uiText("查看客户反馈")}</Button></DetailBlock>
     <DetailBlock title={uiText("进度")}><Checklist items={track} /></DetailBlock>
     {!!(q.approvalHistory?.length || q.approval) && <div data-ai-guide="quotations.approval-history" data-ai-guide-label={uiText("审批记录")}><DetailBlock title={uiText("审批记录")}>
-      <Timeline events={[...(q.approvalHistory || []), ...(q.approval ? [q.approval] : [])].reverse().map(a => { const statusLabel = uiText(a.status === 'pending' ? '等待审批' : a.status === 'approved' ? '已批准' : '已退回'); return { who: a.decidedByName ? `${statusLabel} · ${a.decidedByName}` : statusLabel, when: businessWhen(a.decidedAt || a.submittedAt), text: <>{a.note || (a.status === 'pending' ? '已提交，待指定审批人决定' : '—')}<br /><span className="mist-note">{a.details.filter(d => d.label === '金额' || d.label === '有效期').map(d => d.label + ' ' + d.value).join(' · ')}</span></> }; })} />
+      <Timeline events={[...(q.approvalHistory || []), ...(q.approval ? [q.approval] : [])].reverse().map(a => { const statusLabel = uiText(a.status === 'pending' ? '等待审批' : a.status === 'approved' ? '已批准' : '已退回'), decidedByName = a.decidedByName?.trim(); return { who: decidedByName ? `${statusLabel} · ${decidedByName}` : statusLabel, when: businessWhen(a.decidedAt || a.submittedAt), text: <>{a.note || (a.status === 'pending' ? '已提交，待指定审批人决定' : '—')}<br /><span className="mist-note">{a.details.filter(d => d.label === '金额' || d.label === '有效期').map(d => d.label + ' ' + d.value).join(' · ')}</span></> }; })} />
     </DetailBlock></div>}
     <DetailBlock title={uiText("报价单文件")}>
       {missingIssuer && <div className="mist-col" style={{ gap: 8 }} data-quote-company-missing><Banner tone="warn" title={uiText("缺少公司抬头，暂不能生成报价单")}>{uiText(canMaintainCompany ? '在系统设置 → 公司资料中填写公司中文抬头并保存，回到本报价后即可生成；已生成的报价单不受影响。' : '公司资料由公司所有者维护，请联系所有者在系统设置 → 公司资料中补全。')}</Banner>{canMaintainCompany && <div className="mist-row"><Button size="sm" icon={Building2} onClick={() => onOpen('settings', q.id, { section: 'company' })}>{uiText("去维护公司资料")}</Button></div>}</div>}

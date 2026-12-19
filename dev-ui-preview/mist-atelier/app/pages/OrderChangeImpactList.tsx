@@ -9,7 +9,7 @@ import { formatOrderQuantity as q } from './orderAmounts';
 
 type Go = (view: string, id?: string, target?: Record<string, string | undefined>) => void;
 
-export function OrderChangeImpactList({ state, order, lines, go, note, due }: { state: MistState; order: MistOrder; lines: OrderGovernanceLine[]; go: Go; note?: string; /** 拟议交期；与当前交期不同时提示交期核对 */ due?: string }) {
+export function OrderChangeImpactList({ state, order, lines, go, note, due, guideKey }: { state: MistState; order: MistOrder; lines: OrderGovernanceLine[]; go: Go; note?: string; /** 拟议交期；与当前交期不同时提示交期核对 */ due?: string; guideKey?: string }) {
   const impact = orderChangeImpact(state, order, lines);
   if (!impact.hasFacts) return null;
   // 与 createOrderChangeTasks 一致：数量 / 分码变化通知采购与生产（减量低于已排出运与活跃计划合计时通知出运计划）；交期变化通知未关闭的采购、生产、未离港出运与活跃出运计划。
@@ -17,7 +17,7 @@ export function OrderChangeImpactList({ state, order, lines, go, note, due }: { 
   const defaultNote = [qtyChanged && '新数量生效后，给受影响的采购、生产各生成一条核对待办（低于已排出运与活跃计划合计时通知活跃出运计划）', dueChanged && `交期 ${order.due} → ${due} 生效后，给该单未关闭的采购、生产、未离港出运与活跃出运计划各生成一条核对待办`].filter(Boolean).join('；') || '审批通过后给下列相关记录生成核对待办';
   const shown = impact.lines.filter(line => line.purchases.length || line.productions.length || line.shipments.length || line.shippingPlans.length);
   const link = (label: React.ReactNode, onClick: () => void) => <Button size="sm" variant="quiet" onClick={onClick}>{uiText(label)}</Button>;
-  return <section className="mist-col" style={{ gap: 8 }} aria-label={uiText("影响清单")} data-change-impact data-ai-guide="order-detail.change-impact" data-ai-guide-label={uiText("影响清单")}>
+  return <section className="mist-col" style={{ gap: 8 }} aria-label={uiText("影响清单")} data-change-impact data-ai-guide={guideKey} data-ai-guide-label={guideKey ? uiText("影响清单") : undefined}>
     <b className="mist-h3">{uiText("影响清单")}</b>
     <span className="mist-note">{note || `${defaultNote}；不会自动改采购、生产或出运数据。`}</span>
     {shown.map(line => <div key={line.lineId} className="mist-col" style={{ gap: 4 }} data-impact-line={line.lineId}>
@@ -27,7 +27,7 @@ export function OrderChangeImpactList({ state, order, lines, go, note, due }: { 
         {line.purchases.map(p => <React.Fragment key={p.id}>{link(<>{uiText("采购 ")}<Mono>{p.code}</Mono> · {impactStateLabel(p.state)} · {q(p.quantity)} {uiText(p.unit)}</>, () => go('procurement', p.id, { orderLineId: line.lineId }))}</React.Fragment>)}
         {line.productions.map(p => <React.Fragment key={p.id}>{link(<>{uiText("生产 ")}<Mono>{p.code}</Mono> · {p.factory} · {impactStateLabel(p.col)}{uiText(" · 分配 ")}{q(p.qty)}{uiText(" · 已完工 ")}{q(p.completed)}</>, () => go('production-board', undefined, { productionId: p.id, orderLineId: line.lineId }))}</React.Fragment>)}
         {line.shipments.map(s => <React.Fragment key={s.id}>{link(<>{uiText("出运 ")}<Mono>{s.code}</Mono> · {impactStateLabel(s.state)} · {q(s.quantity)} {uiText(line.unit)}</>, () => go('shipments', s.id))}</React.Fragment>)}
-        {line.shippingPlans.map(p => <React.Fragment key={p.id}>{link(<>{uiText("出运计划 ")}<Mono>{p.code}</Mono> · {impactStateLabel(p.state)}{p.targetDate ? ` · ${p.targetDate}` : ''} · {q(p.quantity)} {uiText(line.unit)}</>, () => go('shipments', p.id, { section: 'plans', orderLineId: line.lineId }))}</React.Fragment>)}
+        {line.shippingPlans.map(p => <React.Fragment key={p.id}>{link(<>{uiText("出运计划 ")}<Mono>{p.code}</Mono> · {impactStateLabel(p.state)}{p.targetDate ? ` · ${p.targetDate}` : ''} · {q(p.quantity)} {uiText(line.unit)}</>, () => go('shipments', undefined, { section: 'plans', customerId: order.customerId, orderLineId: line.lineId }))}</React.Fragment>)}
       </div>
     </div>)}
     {impact.invoices.length > 0 && <div className="mist-row" style={{ gap: 4, flexWrap: 'wrap' }} data-impact-invoices><b>{uiText("发票")}</b>{impact.invoices.map(i => <React.Fragment key={i.id}>{link(<>{uiText("发票 ")}<Mono>{i.code}</Mono> · {uiText(i.voided ? '已作废' : '有效')} · {i.amount} {i.currency}{uiText(" · 未收 ")}{i.open}</>, () => go('invoices', i.id))}</React.Fragment>)}</div>}
