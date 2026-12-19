@@ -1487,3 +1487,69 @@ it('W88-Fix-B: handles dataError/dataErrorCount in summary, bills, payments, set
   await click('AP-W88-M 全额', reqDlg);
   expect(reqDlg.textContent).not.toContain('对应付款计划');
 });
+
+it('W90-Fix-Polish: disables confirm for pending dataError settlement without NaN and blanks dataError bill columns in CSV', async () => {
+  const s = store.value.state;
+  s.fulfillment.receipts.push({ id: 'rc-w90-err', purchaseId: po.id, quantity: 10, rejected: 0, destination: 'warehouse', location: '主仓', date: day, evidence: '收货', fileIds: [], actor: '仓库', createdAt: ctx.now });
+  // pending 且 amount: NaN -> dataError，不得渲染 NaN，且「确认结算」禁用
+  // confirmed 且 deductionAmount: NaN -> 关联票据 AP-W90-ERR 触发 dataError
+  s.payables.settlements = [
+    {
+      id: 'st-w90-pending-err', code: 'ST-W90-ERR', purchaseId: po.id, purchaseCode: po.code, supplierId: po.supplierId, supplier: po.supplier,
+      currency: 'CNY', price: Number.NaN as any, unit: '米', quantity: 10, rejected: 0, amount: Number.NaN as any, receiptIds: ['rc-w90-err'], disputes: [], final: false,
+      state: 'pending', submittedAt: ctx.now, submittedBy: '经办人', submitterId: 'buyer', note: '',
+    },
+    {
+      id: 'st-w90-confirmed-err', code: 'ST-W90-CERR', purchaseId: po.id, purchaseCode: po.code, supplierId: po.supplierId, supplier: po.supplier,
+      currency: 'CNY', price: 100, unit: '米', quantity: 10, rejected: 0, amount: 1000, receiptIds: ['rc-w90-err'], disputes: [], final: false,
+      state: 'confirmed', submittedAt: ctx.now, submittedBy: '经办人', submitterId: 'buyer', note: '',
+      confirmation: { actorId: 'fin', actor: '财务', at: ctx.now, prepaymentApplied: 0, suggestedPrepayment: 0, deductionAmount: Number.NaN as any, adjustReason: '', note: '' },
+    },
+  ];
+  // 一条关联损坏已确认结算的票据，导出 CSV 时已结清/未付/状态应输出 '' / '' / '数据待核对'
+  s.payables.bills = [
+    { id: 'b-w90-err', code: 'AP-W90-ERR', supplierId: po.supplierId, supplier: po.supplier, invoiceNo: 'INV-W90', invoiceDate: day, currency: 'CNY', amount: 500, taxAmount: 0, taxRate: '0%', lines: [{ purchaseId: po.id, purchaseCode: po.code, kind: po.kind, amount: 500, settlementId: 'st-w90-confirmed-err' }], terms: [], due: day, dueBasis: '月结', fileIds: [], note: '', state: 'open', registeredAt: ctx.now, registeredBy: '财务' },
+  ];
+  route = { view: 'payment-vouchers', section: 'payables', id: 'st-w90-pending-err' };
+  render();
+  const stDetail = host.querySelector('[data-settlement="st-w90-pending-err"]')!;
+  expect(stDetail.textContent).toContain('数据待核对');
+  expect(stDetail.textContent).not.toContain('NaN');
+  expect((getByRole(stDetail as HTMLElement, 'button', { name: '确认结算' }) as HTMLButtonElement).disabled).toBe(true);
+
+  const origCreateObjectURL = URL.createObjectURL;
+  const origRevokeObjectURL = URL.revokeObjectURL;
+  let capturedBlob: Blob | undefined;
+  URL.createObjectURL = vi.fn((b: Blob) => { capturedBlob = b; return 'blob:w90-csv'; }) as any;
+  URL.revokeObjectURL = vi.fn();
+  const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+  const captureListener = (event: Event) => {
+    event.preventDefault();
+    const detail = (event as CustomEvent<{ run: () => void | Promise<void> }>).detail;
+    void detail?.run?.();
+  };
+  document.addEventListener('bambook:confirm-generated-export', captureListener);
+  try {
+    route = { view: 'payment-vouchers', section: 'payables', id: 'b-w90-err' };
+    render();
+    await click(/应付票据/);
+    await click('导出当前票据');
+    expect(capturedBlob).toBeTruthy();
+    const csv = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(capturedBlob!, 'utf-8');
+    });
+    const row = csv.split(/\r?\n/).find(line => line.includes('AP-W90-ERR'))!;
+    expect(row).toBeDefined();
+    // 列顺序: 应付号,供应商,发票号,发票日期,币种,价税合计,税额,已结清,未付,到期日,状态,来源合同
+    expect(row).toContain(`"500","0","","","${day}","数据待核对"`);
+    expect(row).not.toContain('待关联结算');
+  } finally {
+    document.removeEventListener('bambook:confirm-generated-export', captureListener);
+    clickSpy.mockRestore();
+    URL.createObjectURL = origCreateObjectURL;
+    URL.revokeObjectURL = origRevokeObjectURL;
+  }
+});

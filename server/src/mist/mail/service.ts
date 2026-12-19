@@ -760,7 +760,13 @@ export class MistMailService {
                       rows.push({uid,seen:Boolean(singleError?.seen),starred:Boolean(singleError?.starred),raw:Buffer.alloc(0),size:0,omitted:'收信服务器未提供有效的邮件大小，未下载正文与附件，请在原邮箱中查看',omittedReason:'size_unknown'});
                       continue;
                     }
-                    if(rows.length)break;
+                    if(rows.length){
+                      await session.close(true).catch(()=>undefined);session=undefined;
+                      break;
+                    }
+                    if(singleError?.code==='MAIL_MESSAGE_SIZE_UNKNOWN'){
+                      await session.close(true).catch(()=>undefined);session=undefined;
+                    }
                     throw singleError;
                   }
                   const item=single[0];
