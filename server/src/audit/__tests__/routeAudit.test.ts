@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import fs from 'fs';
 import path from 'path';
-import { writeRouteAuditLog, actorIdFromRequest } from '../routeAudit';
+import { writeRouteAuditLog, writeFieldAuditDiff, deepAuditEqual, actorIdFromRequest } from '../routeAudit';
 
 describe('task_mqxxxu1g: writeRouteAuditLog（fail closed，支持事务内调用）', () => {
   it('成功写入 AuditLog（含 source/before/after）', async () => {
@@ -222,5 +222,54 @@ describe('task_mqxxxu1g: syncInvoiceReferences(tx) 真实分支', () => {
 
     await expect(syncInvoiceReferences({} as any, invoice, { source: 'route:test' }, tx))
       .rejects.toThrow('SYNC_FAIL');
+  });
+});
+
+describe('routeAudit UUID and deepAuditEqual safety', () => {
+  it('generates UUID-based alog_ IDs', async () => {
+    const auditLogCreate = vi.fn().mockResolvedValue({});
+    const id = await writeRouteAuditLog({
+      prisma: { auditLog: { create: auditLogCreate } },
+      actorId: 'u1',
+      source: 'test',
+      operation: 'op',
+      targetType: 'Order',
+      targetId: 'o1',
+    });
+    expect(id).toMatch(/^alog_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    expect(auditLogCreate.mock.calls[0][0].data.id).toBe(id);
+  });
+
+  it('compares nested objects regardless of key order, BigInt, Date, RegExp, NaN, and circular refs', async () => {
+    expect(deepAuditEqual({ a: 1, b: { c: 2, d: undefined } }, { b: { c: 2 }, a: 1 })).toBe(true);
+    expect(deepAuditEqual({ n: 100n }, { n: 100n })).toBe(true);
+    expect(deepAuditEqual({ n: 100n }, { n: 101n })).toBe(false);
+    expect(deepAuditEqual({ n: 100n }, { n: 100 })).toBe(false);
+    expect(deepAuditEqual(new Date('2026-01-01T00:00:00Z'), new Date('2026-01-01T00:00:00Z'))).toBe(true);
+    expect(deepAuditEqual(/abc/gi, /abc/gi)).toBe(true);
+    expect(deepAuditEqual(NaN, NaN)).toBe(true);
+
+    const a: any = { v: 1 };
+    a.self = a;
+    const b: any = { v: 1 };
+    b.self = b;
+    const c: any = { v: 2 };
+    c.self = c;
+    expect(deepAuditEqual(a, b)).toBe(true);
+    expect(deepAuditEqual(a, c)).toBe(false);
+
+    const auditLogCreate = vi.fn().mockResolvedValue({});
+    const ids = await writeFieldAuditDiff({
+      prisma: { auditLog: { create: auditLogCreate } },
+      actorId: 'u1',
+      source: 'test',
+      operation: 'patch',
+      targetType: 'Order',
+      targetId: 'o1',
+      before: { meta: { x: 1, y: 2 }, qty: 50n, loop: a, changed: 1 },
+      after: { meta: { y: 2, x: 1 }, qty: 50n, loop: b, changed: 2 },
+    });
+    expect(ids).toHaveLength(1);
+    expect(auditLogCreate.mock.calls[0][0].data.fieldPath).toBe('changed');
   });
 });

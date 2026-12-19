@@ -19,6 +19,8 @@
  *   - transactionId: 关联 OrderStatusTransition / BusinessEvent id，串联同一业务操作
  */
 
+import { randomUUID } from 'node:crypto';
+
 export interface RouteAuditInput {
   prisma: any;  // PrismaClient 或 $transaction tx（支持事务内审计）
   actorId: string;
@@ -50,7 +52,7 @@ export interface RouteAuditInput {
  * 向后兼容：新字段全部 optional，已有调用方无需修改。
  */
 export async function writeRouteAuditLog(input: RouteAuditInput): Promise<string> {
-  const id = `alog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const id = `alog_${randomUUID()}`;
   const detail: Record<string, unknown> = { source: input.source };
   if (input.before != null) detail.before = input.before;
   if (input.after != null) detail.after = input.after;
@@ -141,6 +143,59 @@ export async function writeFieldAuditLog(input: FieldAuditInput): Promise<string
  *
  * @returns 写入的审计日志 ID 数组（每个变更字段一条）
  */
+/**
+ * 审计 diff 专用深度相等：忽略对象键顺序与 undefined 自有键，安全处理 BigInt / Date / RegExp / 循环引用。
+ */
+export function deepAuditEqual(
+  left: unknown,
+  right: unknown,
+  seen: WeakMap<object, WeakSet<object>> = new WeakMap(),
+): boolean {
+  if (left === right) return true;
+  if (typeof left === 'number' && typeof right === 'number' && Number.isNaN(left) && Number.isNaN(right)) return true;
+  if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object') return false;
+
+  if (left instanceof Date || right instanceof Date) {
+    if (!(left instanceof Date && right instanceof Date)) return false;
+    return Object.is(left.getTime(), right.getTime());
+  }
+  if (left instanceof RegExp || right instanceof RegExp) {
+    if (!(left instanceof RegExp && right instanceof RegExp)) return false;
+    return left.source === right.source && left.flags === right.flags;
+  }
+
+  let pairSet = seen.get(left);
+  if (pairSet?.has(right)) return true;
+  if (!pairSet) {
+    pairSet = new WeakSet();
+    seen.set(left, pairSet);
+  }
+  pairSet.add(right);
+  try {
+    if (Array.isArray(left) || Array.isArray(right)) {
+      if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
+      for (let i = 0; i < left.length; i++) {
+        if (!deepAuditEqual(left[i], right[i], seen)) return false;
+      }
+      return true;
+    }
+
+    const leftObj = left as Record<string, unknown>;
+    const rightObj = right as Record<string, unknown>;
+    const leftKeys = Object.keys(leftObj).filter(key => leftObj[key] !== undefined).sort();
+    const rightKeys = Object.keys(rightObj).filter(key => rightObj[key] !== undefined).sort();
+    if (leftKeys.length !== rightKeys.length) return false;
+    for (let i = 0; i < leftKeys.length; i++) {
+      const key = leftKeys[i];
+      if (key !== rightKeys[i]) return false;
+      if (!deepAuditEqual(leftObj[key], rightObj[key], seen)) return false;
+    }
+    return true;
+  } finally {
+    pairSet.delete(right);
+  }
+}
+
 export async function writeFieldAuditDiff(params: {
   prisma: any;
   actorId: string;
@@ -166,8 +221,8 @@ export async function writeFieldAuditDiff(params: {
     if (trackedFields && !trackedFields.includes(key)) continue;
     const b = before[key];
     const a = after[key];
-    // 跳过未变更字段（浅比较）
-    if (JSON.stringify(b) === JSON.stringify(a)) continue;
+    // 跳过未变更字段（键序无关、BigInt/循环引用安全）
+    if (deepAuditEqual(b, a)) continue;
 
     const id = await writeFieldAuditLog({
       prisma,
