@@ -620,6 +620,7 @@ export function ProcurementPage() {
       submit: values => {const quantity=number(values,'quantity'),problem=garmentDeliveryQuantityProblem({type:p.domain},p.kind,quantity,'转拒收数量');if(problem)throw new Error(problem);return run({ type: 'fulfillment.procurement.rejectReceived', payload: { receiptId: r.id, quantity, location: text(values, 'location'), evidence: text(values, 'evidence'), ...(positions.length > 1 ? { sourceLocation: text(values, 'sourceLocation') } : {}) } });} };
   };
   const returnSpec = (p: FulfillmentPurchase, r: FulfillmentReceipt): ModuleEditorSpec => {
+    const baseline = stableJson({ purchaseState: p.state, receipt: r });
     const freightPositive = (values: ModuleValues) => {
       const raw = String(values.freight ?? '').trim();
       const n = raw === '' ? 0 : Number(raw);
@@ -638,15 +639,13 @@ export function ProcurementPage() {
         field('evidence', '供应商确认依据', 'textarea'),
       ],
       initialValues: { quantity: round(r.rejected - receiptReturnedQuantity(r)), disposition: 'replace', date: today(), returnNo: '', freight: '', freightBy: '', deduction: '', evidence: '' },
-      derive: (key, value) => {
-        if (key === 'freight') {
-          const raw = String(value ?? '').trim();
-          const n = raw === '' ? 0 : Number(raw);
-          if (!Number.isFinite(n) || n <= 0) return { freightBy: '' };
-        }
-        return {};
-      },
       submit: values => {
+        const checked = liveSource.current;
+        const currentPurchase = checked.state?.fulfillment.purchases.find(row => row.id === p.id);
+        const currentReceipt = checked.state?.fulfillment.receipts.find(row => row.id === r.id);
+        if (!currentPurchase || !currentReceipt || stableJson({ purchaseState: currentPurchase.state, receipt: currentReceipt }) !== baseline) {
+          throw new Error('单据已更新，请重新打开后核对');
+        }
         const quantity = number(values, 'quantity'), problem = garmentDeliveryQuantityProblem({ type: p.domain }, p.kind, quantity, '退换数量');
         if (problem) throw new Error(problem);
         const freightRaw = String(values.freight ?? '').trim(), deductionRaw = String(values.deduction ?? '').trim();
@@ -655,9 +654,8 @@ export function ProcurementPage() {
         if (!Number.isFinite(freight) || freight < 0) throw new Error('退货运费不能为负数');
         if (!Number.isFinite(deduction) || deduction < 0) throw new Error('扣款金额不能为负数');
         const freightBy = text(values, 'freightBy');
-        if (freight > 0 && freightBy !== 'supplier' && freightBy !== 'us') throw new Error('请选择退货运费由谁承担');
+        if (freight > 0 && freightBy !== 'supplier' && freightBy !== 'us') throw new Error('请填写运费承担');
         const returnNo = text(values, 'returnNo').trim();
-        const checked = liveSource.current;
         const command: MistCommand = {
           type: 'fulfillment.procurement.return',
           payload: {

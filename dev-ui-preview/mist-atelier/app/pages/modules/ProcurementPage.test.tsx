@@ -1554,21 +1554,27 @@ it('W104: paginates procurement list at 20 rows per page, keeps page across deta
 });
 
 it('passes expectedRevision and enforces freight/freightBy linkage in return dialog', async () => {
-  store.workspace = { id: 'ws-ret', revision: 12 };
-  store.state!.fulfillment.purchases.push(purchase('recv', approved({
-    offlineSend: { at: '2026-10-04T08:00:00Z', actor: '经办人', evidence: '邮件', fileIds: [], revision: 1 },
-    supplierConfirmation: { at: '2026-10-05T08:00:00Z', actor: '经办人', evidence: '回签', confirmedDue: '2026-10-30', fileIds: [], revision: 1 } as any,
-    received: 90,
-  })));
-  store.state!.fulfillment.receipts.push({
-    id: 'r1', purchaseId: 'recv', quantity: 90, rejected: 10, destination: 'warehouse', location: '上海仓',
-    date: '2026-10-12', evidence: '收货单', fileIds: [], actor: '仓库', createdAt: '2026-10-12T02:00:00Z',
-  });
+  const seed = () => {
+    store.state!.fulfillment.purchases = [purchase('recv', approved({
+      offlineSend: { at: '2026-10-04T08:00:00Z', actor: '经办人', evidence: '邮件', fileIds: [], revision: 1 },
+      supplierConfirmation: { at: '2026-10-05T08:00:00Z', actor: '经办人', evidence: '回签', confirmedDue: '2026-10-30', fileIds: [], revision: 1 } as any,
+      received: 90,
+    }))];
+    store.state!.fulfillment.receipts = [{
+      id: 'r1', purchaseId: 'recv', quantity: 90, rejected: 10, destination: 'warehouse', location: '上海仓',
+      date: '2026-10-12', evidence: '收货单', fileIds: [], actor: '仓库', createdAt: '2026-10-12T02:00:00Z',
+    }];
+  };
+  const openDialog = async () => {
+    render('recv');
+    const detail = host.querySelector('[data-purchase-detail="recv"]') as HTMLElement;
+    await click(getByRole(detail, 'button', { name: '登记退货 / 换货' }));
+    return getByRole(document.body, 'dialog');
+  };
 
-  render('recv');
-  const detail = host.querySelector('[data-purchase-detail="recv"]') as HTMLElement;
-  await click(getByRole(detail, 'button', { name: '登记退货 / 换货' }));
-  let dialog = getByRole(document.body, 'dialog');
+  store.workspace = { id: 'ws-ret', revision: 12 };
+  seed();
+  let dialog = await openDialog();
   const freightInput = getByRole(dialog, 'spinbutton', { name: /退货运费/ }) as HTMLInputElement;
   const freightBySelect = getByRole(dialog, 'combobox', { name: '运费承担' }) as HTMLSelectElement;
   expect(freightBySelect.value).toBe('');
@@ -1580,52 +1586,113 @@ it('passes expectedRevision and enforces freight/freightBy linkage in return dia
   expect(store.run).not.toHaveBeenCalled();
   expect(dialog.textContent).toContain('运费承担');
 
-  // Selecting valid freightBy submits with freight, freightBy, and expectedRevision.
+  // Transitional freight values ('0', '0.', '0.5', '', '80') must NOT wipe selected freightBy.
+  act(() => { freightBySelect.value = 'supplier'; freightBySelect.dispatchEvent(new Event('change', { bubbles: true })); });
+  for (const step of ['0', '0.', '0.5', '50', '', '80']) {
+    typeInto(freightInput, step);
+    expect(freightBySelect.value).toBe('supplier');
+  }
+
+  // Negative freight / deduction must be rejected client-side.
+  typeInto(freightInput, '-5');
+  await click(getByRole(dialog, 'button', { name: '登记退换' }));
+  expect(store.run).not.toHaveBeenCalled();
+  typeInto(freightInput, '80');
+  const deductionInput = getByRole(dialog, 'spinbutton', { name: /扣款金额/ }) as HTMLInputElement;
+  typeInto(deductionInput, '-1');
+  await click(getByRole(dialog, 'button', { name: '登记退换' }));
+  expect(store.run).not.toHaveBeenCalled();
+  typeInto(deductionInput, '0');
+
+  // Selecting valid freightBy submits with freight, freightBy, and expectedRevision; blank returnNo & zero deduction omitted.
+  typeInto(getByRole(dialog, 'textbox', { name: '退货单号' }) as HTMLInputElement, '   ');
   act(() => { freightBySelect.value = 'us'; freightBySelect.dispatchEvent(new Event('change', { bubbles: true })); });
   await click(getByRole(dialog, 'button', { name: '登记退换' }));
   expect(store.run).toHaveBeenCalledTimes(1);
-  expect(store.run).toHaveBeenLastCalledWith(
-    expect.objectContaining({
-      type: 'fulfillment.procurement.return',
-      payload: expect.objectContaining({ receiptId: 'r1', quantity: 10, freight: 50, freightBy: 'us', evidence: '退货单 RT-10' }),
-    }),
-    { expectedRevision: 12 },
-  );
+  const [posCmd, posOpts] = store.run.mock.calls[0];
+  expect(posCmd.type).toBe('fulfillment.procurement.return');
+  expect(posCmd.payload).toMatchObject({ receiptId: 'r1', quantity: 10, freight: 80, freightBy: 'us', evidence: '退货单 RT-10' });
+  expect(posCmd.payload.returnNo).toBeUndefined();
+  expect(posCmd.payload.deduction).toBeUndefined();
+  expect(posOpts).toEqual({ expectedRevision: 12 });
 
-  // freight === 0 / cleared omits both freight and freightBy while forwarding latest expectedRevision.
+  // '0.00' omits both freight and freightBy even when freightBy was selected, and keeps freightBy intact in the control.
   store.run.mockReset();
   store.run.mockResolvedValue({ result: {} });
   store.workspace = { id: 'ws-ret', revision: 15 };
-  render('recv');
-  await click(getByRole(detail, 'button', { name: '登记退货 / 换货' }));
-  dialog = getByRole(document.body, 'dialog');
+  dialog = await openDialog();
   const freight2 = getByRole(dialog, 'spinbutton', { name: /退货运费/ }) as HTMLInputElement;
   const freightBy2 = getByRole(dialog, 'combobox', { name: '运费承担' }) as HTMLSelectElement;
-  typeInto(freight2, '20');
   act(() => { freightBy2.value = 'supplier'; freightBy2.dispatchEvent(new Event('change', { bubbles: true })); });
-  typeInto(freight2, '0');
-  expect(freightBy2.value).toBe('');
+  typeInto(freight2, '0.00');
+  expect(freightBy2.value).toBe('supplier');
   typeInto(getByRole(dialog, 'textbox', { name: '供应商确认依据' }) as HTMLTextAreaElement, '无运费退货');
   await click(getByRole(dialog, 'button', { name: '登记退换' }));
   expect(store.run).toHaveBeenCalledTimes(1);
-  const [cmd, opts] = store.run.mock.calls[0];
-  expect(cmd.type).toBe('fulfillment.procurement.return');
-  expect(cmd.payload.freight).toBeUndefined();
-  expect(cmd.payload.freightBy).toBeUndefined();
-  expect(opts).toEqual({ expectedRevision: 15 });
+  const [zeroCmd, zeroOpts] = store.run.mock.calls[0];
+  expect(zeroCmd.payload.freight).toBeUndefined();
+  expect(zeroCmd.payload.freightBy).toBeUndefined();
+  expect(zeroOpts).toEqual({ expectedRevision: 15 });
 
-  // Empty freight also submits cleanly without freight / freightBy.
+  // Empty freight and empty deduction/returnNo also submit cleanly.
   store.run.mockReset();
   store.run.mockResolvedValue({ result: {} });
   store.workspace = { id: 'ws-ret', revision: 16 };
-  render('recv');
-  await click(getByRole(detail, 'button', { name: '登记退货 / 换货' }));
-  dialog = getByRole(document.body, 'dialog');
+  dialog = await openDialog();
   typeInto(getByRole(dialog, 'textbox', { name: '供应商确认依据' }) as HTMLTextAreaElement, '空运费退货');
   await click(getByRole(dialog, 'button', { name: '登记退换' }));
   expect(store.run).toHaveBeenCalledTimes(1);
   const [emptyCmd, emptyOpts] = store.run.mock.calls[0];
   expect(emptyCmd.payload.freight).toBeUndefined();
   expect(emptyCmd.payload.freightBy).toBeUndefined();
+  expect(emptyCmd.payload.deduction).toBeUndefined();
+  expect(emptyCmd.payload.returnNo).toBeUndefined();
   expect(emptyOpts).toEqual({ expectedRevision: 16 });
+
+  // Concurrent change to receipt (new return added) must reject submit instead of forwarding newer revision.
+  for (const mutate of [
+    (s: MistState) => {
+      s.fulfillment.receipts[0].returns = [{ id: 'ret-other', quantity: 2, disposition: 'noReplace', date: '2026-10-12', evidence: '并发退货', actor: '同事', at: '2026-10-12T04:00:00Z' }];
+    },
+    (s: MistState) => {
+      s.fulfillment.receipts[0].reversed = { at: '2026-10-12T05:00:00Z', actor: '同事', reason: '误登记' };
+    },
+    (s: MistState) => {
+      s.fulfillment.purchases[0].state = 'cancelled';
+    },
+  ]) {
+    store.run.mockReset();
+    store.run.mockResolvedValue({ result: {} });
+    seed();
+    store.workspace = { id: 'ws-ret', revision: 20 };
+    dialog = await openDialog();
+    typeInto(getByRole(dialog, 'textbox', { name: '供应商确认依据' }) as HTMLTextAreaElement, '并发核对');
+    const nextState = structuredClone(store.state!);
+    mutate(nextState);
+    store.state = nextState;
+    store.workspace = { id: 'ws-ret', revision: 21 };
+    render('recv');
+    await click(getByRole(dialog, 'button', { name: '登记退换' }));
+    expect(store.run).not.toHaveBeenCalled();
+    expect(dialog.textContent).toContain('单据已更新，请重新打开后核对');
+    await click(getByRole(dialog, 'button', { name: '取消' }));
+    const confirmDiscard = queryByRole(document.body, 'button', { name: /放弃/ });
+    if (confirmDiscard) await click(confirmDiscard);
+  }
+
+  // Unrelated revision bump keeps baseline intact and proceeds with latest expectedRevision.
+  store.run.mockReset();
+  store.run.mockResolvedValue({ result: {} });
+  seed();
+  store.workspace = { id: 'ws-ret', revision: 30 };
+  dialog = await openDialog();
+  typeInto(getByRole(dialog, 'textbox', { name: '供应商确认依据' }) as HTMLTextAreaElement, '无关更新');
+  const unrelatedState = structuredClone(store.state!);
+  unrelatedState.orders[0].season = 'SS27';
+  store.state = unrelatedState;
+  store.workspace = { id: 'ws-ret', revision: 31 };
+  render('recv');
+  await click(getByRole(dialog, 'button', { name: '登记退换' }));
+  expect(store.run).toHaveBeenCalledTimes(1);
+  expect(store.run.mock.calls[0][1]).toEqual({ expectedRevision: 31 });
 });
