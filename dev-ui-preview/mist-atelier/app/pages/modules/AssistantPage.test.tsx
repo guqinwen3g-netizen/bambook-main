@@ -1640,22 +1640,23 @@ describe('W58 Track B: drawer attachment handoff, offline status banner, expande
     }
   });
 
-  it('W109: aborts in-flight SSE on newConversation/openConversation and blocks A->B->A stale done writes', async () => {
+  it('W109: aborts in-flight SSE on openConversation, blocks true same-ID A->B->A stale rAF/done writes', async () => {
     const encoder = new TextEncoder();
     const convA = 'c_w109_sse_a';
     const convB = 'c_w109_sse_b';
-    sessionStorage.setItem('mist.xiaozhu.conversation:actor:workspace', convA);
-    const taskA = {
-      id: 'task-w109-a', identityId: 'personal', executor: 'platform', conversationId: convA,
-      name: '会话A', instructions: '会话A内容', result: '会话A历史结果', state: 'succeeded',
-      canControl: false, waitingProposalIds: [],
-      createdAt: '2026-12-01T01:00:00Z', updatedAt: '2026-12-01T01:01:00Z',
-    };
+    const storageKey = 'mist.xiaozhu.conversation:actor:workspace';
+    sessionStorage.setItem(storageKey, convA);
     const taskB = {
       id: 'task-w109-b', identityId: 'personal', executor: 'platform', conversationId: convB,
       name: '会话B', instructions: '会话B内容', result: '会话B历史结果', state: 'succeeded',
       canControl: false, waitingProposalIds: [],
       createdAt: '2026-12-01T02:00:00Z', updatedAt: '2026-12-01T02:01:00Z',
+    };
+    const originTaskA = {
+      id: 'task-origin-a', identityId: 'personal', executor: 'platform', conversationId: convA,
+      name: '原会话A', instructions: '原会话A内容', result: '原会话A历史结果', state: 'succeeded',
+      canControl: false, waitingProposalIds: [],
+      createdAt: '2026-12-01T01:00:00Z', updatedAt: '2026-12-01T01:01:00Z',
     };
 
     const abortedSignals: boolean[] = [];
@@ -1665,7 +1666,8 @@ describe('W58 Track B: drawer attachment handoff, offline status banner, expande
 
     mock.api.mockImplementation(async (url: string) => {
       if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: false };
-      if (url.endsWith('/agent-tasks')) return { items: [taskA, taskB], nextCursor: null };
+      if (url.endsWith('/agent-tasks/task-origin-a')) return { item: originTaskA };
+      if (url.endsWith('/agent-tasks')) return { items: [taskB], nextCursor: null };
       return { items: [], nextCursor: null };
     });
 
@@ -1705,35 +1707,51 @@ describe('W58 Track B: drawer attachment handoff, offline status banner, expande
       });
     });
 
-    await mount();
-    // Switch to a clean conversation without tasks so SSE fallback message thread renders directly.
-    await click('新对话');
-    await question('触发旧流');
-    await click('发送');
-    expect(host.textContent).toContain('旧会话流式片段');
+    const rafCallbacks: FrameRequestCallback[] = [];
+    const origRaf = window.requestAnimationFrame;
+    const origCancelRaf = window.cancelAnimationFrame;
+    window.requestAnimationFrame = (cb: FrameRequestCallback) => { rafCallbacks.push(cb); return rafCallbacks.length; };
+    window.cancelAnimationFrame = () => {};
 
-    // Switch to taskA (new conv -> A)
-    const convAButton = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('会话A'));
-    expect(convAButton).toBeTruthy();
-    await act(async () => { convAButton!.click(); });
-    expect(abortedSignals[0]).toBe(true);
-    expect(host.textContent).not.toContain('旧流迟到的最终回复');
+    try {
+      await mount();
+      // Start SSE in exact convA (no tasks in convA -> direct SSE path)
+      expect(sessionStorage.getItem(storageKey)).toBe(convA);
+      await question('触发ABA旧流');
+      await click('发送');
+      expect(host.textContent).toContain('旧会话流式片段');
+      const capturedRafs = [...rafCallbacks];
 
-    // Test ABA: start new SSE stream on a fresh conv, switch to B, switch back to fresh conv, then resolve stale done
-    await click('新对话');
-    await question('ABA测试提问');
-    await click('发送');
-    expect(host.textContent).toContain('旧会话流式片段');
-    const convBButton = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('会话B'));
-    await act(async () => { convBButton!.click(); });
-    expect(abortedSignals[1]).toBe(true);
+      // A -> B: aborts stream and clears active controller
+      const convBButton = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('会话B'));
+      expect(convBButton).toBeTruthy();
+      await act(async () => { convBButton!.click(); });
+      expect(abortedSignals[0]).toBe(true);
+      expect(sessionStorage.getItem(storageKey)).toBe(convB);
 
-    // Switch back to the unsubmitted draft / new conversation and flush stale stream done/close
-    await click('新对话');
-    await act(async () => { pushDone?.(); await Promise.resolve(); await Promise.resolve(); });
-    await act(async () => { finishStream?.(); await Promise.resolve(); await Promise.resolve(); });
-    expect(host.textContent).not.toContain('旧流迟到的最终回复');
-    expect(host.querySelector('textarea')?.disabled).toBe(false);
+      // B -> A (TRUE same conversation ID via task-origin)
+      await act(async () => root!.render(view(true, 'task-origin-a', 'task-origin')));
+      expect(sessionStorage.getItem(storageKey)).toBe(convA);
+      expect(host.textContent).toContain('原会话A历史结果');
+
+      // Fire stale rAF frames + stale done + close while back on convA
+      await act(async () => {
+        for (const cb of capturedRafs) cb(performance.now());
+        pushDone?.();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        finishStream?.();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(host.textContent).not.toContain('旧流迟到的最终回复');
+      expect(host.querySelector('textarea')?.disabled).toBe(false);
+    } finally {
+      window.requestAnimationFrame = origRaf;
+      window.cancelAnimationFrame = origCancelRaf;
+    }
   });
 
   it('W109: handles already-mounted drawerExpand by clearing old messages/draft and preserving incoming drawer draft/files', async () => {
@@ -1807,6 +1825,31 @@ describe('W58 Track B: drawer attachment handoff, offline status banner, expande
     });
     expect(host.textContent).not.toContain('更早旧消息');
     expect(host.textContent).toContain('悬浮窗新追问');
+
+    // Subcase D: 40-message .slice(-40) truncation on drawerExpand -> strips all 38 remaining old messages, keeps only drawer messages
+    const fortyOld = Array.from({ length: 40 }, (_, i) => ({ role: 'user' as const, content: `截断前旧消息-${i}` }));
+    await act(async () => {
+      captured.setMessages(fortyOld);
+      captured.setSelected([{ id: 'orders:stale-1', label: '旧引用订单' }]);
+      captured.setAttachmentRefs([{ taskId: 't-old', fileId: 'f-old', name: '旧附件引用.pdf', size: 1234 }]);
+      root!.render(renderRoute());
+    });
+    expect(host.textContent).toContain('截断前旧消息-39');
+    expect(host.textContent).toContain('旧引用订单');
+    const drawerPdf = new File(['new-pdf'], '新浮窗附件.pdf', { type: 'application/pdf' });
+    await act(async () => {
+      captured.setFiles([drawerPdf]);
+      captured.setMessages(old => [...old, { role: 'user', content: '截断后新消息-A' }, { role: 'assistant', content: '截断后新回复-B' }]);
+      root!.render(renderRoute('drawer'));
+    });
+    expect(host.textContent).not.toContain('截断前旧消息-2');
+    expect(host.textContent).not.toContain('截断前旧消息-39');
+    expect(host.textContent).toContain('截断后新消息-A');
+    expect(host.textContent).toContain('截断后新回复-B');
+    // Unchanged stale selected / attachmentRefs cleared while new drawer file is kept
+    expect(host.textContent).toContain('新浮窗附件.pdf');
+    expect(host.textContent).not.toContain('旧引用订单');
+    expect(host.textContent).not.toContain('旧附件引用.pdf');
   });
 
   it('W109: resets atBottom when switching conversations after scrolling up', async () => {

@@ -205,6 +205,9 @@ export function AssistantPage() {
     attachmentRefs,
     messages,
     switchDraft,
+    setFiles,
+    setSelected,
+    setAttachmentRefs,
   });
   drawerExpandRef.current = {
     convKey,
@@ -216,6 +219,9 @@ export function AssistantPage() {
     attachmentRefs,
     messages,
     switchDraft,
+    setFiles,
+    setSelected,
+    setAttachmentRefs,
   };
   const lastNonDrawerSnapshotRef = React.useRef({
     question,
@@ -254,12 +260,32 @@ export function AssistantPage() {
       (cur.attachmentRefs !== prev.attachmentRefs && cur.attachmentRefs.length > 0);
     if (!draftChangedFromDrawer) {
       cur.switchDraft(cur.conversationId, fresh);
+    } else {
+      // 无 sessionStorage 时上游未能调用 switchDraft 归档，清理引用未变化的旧草稿字段，避免跨会话残留。
+      if (cur.files === prev.files && cur.files.length > 0) cur.setFiles([]);
+      if (cur.selected === prev.selected && cur.selected.length > 0) cur.setSelected([]);
+      if (cur.attachmentRefs === prev.attachmentRefs && cur.attachmentRefs.length > 0) cur.setAttachmentRefs([]);
     }
     if (cur.messages.length > 0) {
-      if (prev.messages.length > 0 && cur.messages.length > prev.messages.length && prev.messages.every((m, i) => cur.messages[i] === m)) {
-        setMessages(cur.messages.slice(prev.messages.length));
-      } else if (cur.messages === prev.messages) {
+      if (cur.messages === prev.messages) {
         setMessages([]);
+      } else if (prev.messages.length > 0) {
+        // 兼容 assistantConversation 的 .slice(-40) 头部截断：从 cur 末尾回找 prev 尾段的最长精确重叠。
+        const lastPrev = prev.messages[prev.messages.length - 1];
+        for (let idx = cur.messages.length - 1; idx >= 0; idx--) {
+          if (cur.messages[idx] !== lastPrev) continue;
+          const overlap = idx + 1;
+          if (overlap > prev.messages.length) continue;
+          const prevStart = prev.messages.length - overlap;
+          let matches = true;
+          for (let i = 0; i < overlap; i++) {
+            if (cur.messages[i] !== prev.messages[prevStart + i]) { matches = false; break; }
+          }
+          if (matches) {
+            setMessages(cur.messages.slice(overlap));
+            break;
+          }
+        }
       }
     }
     if (cur.convKey) {
@@ -987,7 +1013,7 @@ export function AssistantPage() {
         {canChat && cowork.loading && !hasThread ? <div className="mist-xz-scroll"><div className="mist-xz-col mist-xz-loading" role="status" aria-label={uiText('正在读取对话')}><i /><i /><i /><i /></div></div> : hasThread ? <>
           <div className="mist-xz-scroll" ref={scrollRef} onScroll={e => { const el = e.currentTarget, near = el.scrollHeight - el.scrollTop - el.clientHeight < 96; atBottomRef.current = near; setAtBottom(near); }}>
             <div className="mist-xz-col">
-              {useTaskThread ? <XiaozhuThread tasks={visibleTasks} onVoiceTask={canStartTaskVoice ? (task, questionId) => void voice.start(task.id, questionId) : undefined} onPreviewAttachment={previewAttachment} onDownloadAttachment={downloadAttachment} controls={cowork.controls} composerStopTaskId={composerStopTask?.id} onReuseAttachment={cowork.available && !busy && !inCall ? reuseAttachment : undefined} index={index} proposals={w.state?.agentProposals ?? []} onOpenFile={fileId => { const file = w.state?.files.find(f => f.id === fileId); if (!file) { toast(uiText('文件已不可见'), 'bad'); return; } void w.downloadFile(file).catch((e: Error) => toast(e.message, 'bad')); }} onAnswer={(t, id, text) => void cowork.answer(t, id, text)} onCancel={t => void cowork.cancel(t)} onResume={t => void cowork.resume(t)} onRetry={cowork.available ? retryTask : undefined} retryBlocked={retryBlocked} onCopy={text => { void navigator.clipboard?.writeText(text).then(() => toast(uiText('已复制')), () => toast(uiText('复制失败，请手动选择文字'), 'bad')); }} onDraft={text => draft(text)} onAutomate={text => { setAutomationSeed(text); setAutomations(true); }} onOpenRecord={(view, id, target) => { if (view) w.go(view, id, target); }} onProposal={setProposalId} onDecide={decide} proposalsBlocked={w.saving || !!w.pending || !!w.pendingCreate} pendingProposalId={pendingProposalId} onRecoverProposal={recoverProposal} />
+              {useTaskThread ? <XiaozhuThread tasks={visibleTasks} onVoiceTask={canStartTaskVoice ? (task, questionId) => void voice.start(task.id, questionId) : undefined} onPreviewAttachment={previewAttachment} onDownloadAttachment={downloadAttachment} controls={cowork.controls} composerStopTaskId={composerStopTask?.id} onReuseAttachment={cowork.available && !busy && !inCall ? reuseAttachment : undefined} index={index} proposals={w.state?.agentProposals ?? []} onOpenFile={fileId => { const file = w.state?.files.find(f => f.id === fileId); if (!file) { toast(uiText('文件已不可见'), 'bad'); return; } void w.downloadFile(file).catch((e: Error) => toast(e.message, 'bad')); }} onAnswer={(t, id, text) => cowork.answer(t, id, text)} onCancel={t => void cowork.cancel(t)} onResume={t => void cowork.resume(t)} onRetry={cowork.available ? retryTask : undefined} retryBlocked={retryBlocked} onCopy={text => { void navigator.clipboard?.writeText(text).then(() => toast(uiText('已复制')), () => toast(uiText('复制失败，请手动选择文字'), 'bad')); }} onDraft={text => draft(text)} onAutomate={text => { setAutomationSeed(text); setAutomations(true); }} onOpenRecord={(view, id, target) => { if (view) w.go(view, id, target); }} onProposal={setProposalId} onDecide={decide} proposalsBlocked={w.saving || !!w.pending || !!w.pendingCreate} pendingProposalId={pendingProposalId} onRecoverProposal={recoverProposal} />
                 : <div className="mist-xz-thread">{messages.map(m => {
                     const msgKey = getMsgKey(m);
                     if (m.role === 'user') return <div key={msgKey} className="mist-xz-turn"><div className="mist-xz-user">{m.content}</div></div>;

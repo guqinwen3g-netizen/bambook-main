@@ -107,7 +107,8 @@ it('W109: shows readable attachment sizes, preserves DOM identity on removal, an
   const file1 = new File([new Uint8Array(12 * 1024)], 'first.pdf', { type: 'application/pdf', lastModified: 100 });
   const file2 = new File([new Uint8Array(Math.round(1.5 * 1024 * 1024))], 'second.xlsx', { type: 'application/octet-stream', lastModified: 200 });
   let resolveVoice!: () => void;
-  const start = vi.fn(() => new Promise<void>(resolve => { resolveVoice = resolve; }));
+  const start = vi.fn<() => Promise<void> | void>(() => undefined);
+  start.mockImplementationOnce(() => new Promise<void>(resolve => { resolveVoice = resolve; }));
   const render = (files: File[], voiceAvailable = false) => (
     <XiaozhuComposer value="" onChange={() => {}} onSend={() => {}}
       ready={false} busy={false} sources={[]} onRemoveSource={() => {}} onAttach={() => {}}
@@ -145,6 +146,35 @@ it('W109: shows readable attachment sizes, preserves DOM identity on removal, an
     await act(async () => { resolveVoice(); });
     await act(async () => { voiceBtn.click(); });
     expect(start).toHaveBeenCalledTimes(2);
+
+    // Rejecting async voice.start releases lock after settling
+    let rejectVoice!: (err: Error) => void;
+    start.mockImplementationOnce(() => new Promise<void>((_, reject) => { rejectVoice = reject; }));
+    await act(async () => { voiceBtn.click(); });
+    expect(start).toHaveBeenCalledTimes(3);
+    await act(async () => { voiceBtn.click(); });
+    expect(start).toHaveBeenCalledTimes(3);
+    await act(async () => { rejectVoice(new Error('mic denied')); });
+    await act(async () => { voiceBtn.click(); });
+    expect(start).toHaveBeenCalledTimes(4);
+
+    // Synchronous throw releases lock immediately
+    const windowErrors: string[] = [];
+    const onWindowError = (event: ErrorEvent) => {
+      windowErrors.push(event.error instanceof Error ? event.error.message : String(event.message));
+      event.preventDefault();
+    };
+    window.addEventListener('error', onWindowError);
+    try {
+      start.mockImplementationOnce(() => { throw new Error('voice unavailable'); });
+      await act(async () => { voiceBtn.click(); });
+      expect(windowErrors).toContain('voice unavailable');
+      expect(start).toHaveBeenCalledTimes(5);
+      await act(async () => { voiceBtn.click(); });
+      expect(start).toHaveBeenCalledTimes(6);
+    } finally {
+      window.removeEventListener('error', onWindowError);
+    }
   } finally {
     errorSpy.mockRestore();
     await act(async () => root.unmount());

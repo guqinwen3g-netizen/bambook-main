@@ -109,7 +109,7 @@ function Trail({ task, items, active, activeLabel, since, recovering, onOpen, on
   </div>;
 }
 
-function Question({ task, onAnswer, busy }: { task: AgentTaskView; onAnswer: (task: AgentTaskView, id: string, text: string) => void; busy?: boolean }) {
+function Question({ task, onAnswer, busy }: { task: AgentTaskView; onAnswer: (task: AgentTaskView, id: string, text: string) => void | Promise<unknown>; busy?: boolean }) {
   const [text, setText] = React.useState('');
   const ime = useImeEnterGuard();
   const sendingRef = React.useRef(false);
@@ -172,7 +172,7 @@ function ProposalCard({ proposal, state, onOpen, onDecide, onRecover, blocked }:
 }
 
 export type ThreadActions = {
-  onAnswer: (task: AgentTaskView, id: string, text: string) => void;
+  onAnswer: (task: AgentTaskView, id: string, text: string) => void | Promise<unknown>;
   onCancel: (task: AgentTaskView) => void;
   onResume?: (task: AgentTaskView) => void;
   onVoiceTask?: (task: AgentTaskView, questionId?: string) => void;
