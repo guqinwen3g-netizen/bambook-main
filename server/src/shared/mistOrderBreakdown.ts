@@ -16,25 +16,35 @@ const n=(value:number)=>String(round(value));
 function fail(message:string):never{throw new MistCommandError('VALIDATION',message,422);}
 function label(value:unknown,what:string,at:string){if(typeof value!=='string'||!value.trim()||value.length>60)fail(`${at}${what}未填写或过长`);return value.trim();}
 function unique(values:string[],what:string,at:string){const seen=new Set<string>();for(const value of values){const key=value.toLowerCase();if(seen.has(key))fail(`${at}${what}「${value}」重复`);seen.add(key);}}
-function measure(value:unknown,what:string,at:string){if(value===null||value===undefined||value==='')return null;const v=Number(value);if(!Number.isFinite(v)||v<=0||v>100000)fail(`${at}${what}须为正数`);return round(v);}
+function strictNumber(value:unknown):number|null{
+  if(typeof value==='number')return Number.isFinite(value)?value:null;
+  if(typeof value==='string'){
+    const s=value.trim();
+    if(!/^-?(?:\d+\.?\d*|\.\d+)$/.test(s))return null;
+    const v=Number(s);
+    return Number.isFinite(v)?v:null;
+  }
+  return null;
+}
+function measure(value:unknown,what:string,at:string){if(value===null||value===undefined||value==='')return null;const v=strictNumber(value);if(v===null||v<=0||v>100000)fail(`${at}${what}须为正数`);return round(v);}
 
 /** 规范化并校验明细；没有明细返回 undefined。at 是错误信息前缀（如"条目「大衣」"）。 */
 export function normalizeOrderBreakdown(type:MistOrder['type'],raw:unknown,at=''):OrderLineBreakdown|undefined{
   if(raw===undefined||raw===null)return undefined;
   const input=raw as {kind?:string;sizes?:unknown[];rows?:unknown[];composition?:unknown;width?:unknown;weight?:unknown};
-  if(typeof raw!=='object'||input.kind!==type)fail(`${at}规格明细与订单类型不一致`);
+  if(typeof raw!=='object'||Array.isArray(raw)||input.kind!==type)fail(`${at}规格明细与订单类型不一致`);
   if(!Array.isArray(input.rows)||!input.rows.length)fail(`${at}至少需要一个颜色`);
   if(input.rows.length>MAX_COLORS)fail(`${at}颜色不能超过 ${MAX_COLORS} 个`);
   if(type==='garment'){
     if(!Array.isArray(input.sizes)||!input.sizes.length)fail(`${at}至少需要一个尺码`);
     if(input.sizes.length>MAX_SIZES)fail(`${at}尺码不能超过 ${MAX_SIZES} 个`);
     const sizes=input.sizes.map((size:unknown)=>label(size,'尺码',at));unique(sizes,'尺码',at);
-    const rows=(input.rows as GarmentBreakdown['rows']).map(row=>{const color=label(row?.color,'颜色',at);if(!Array.isArray(row.quantities)||row.quantities.length!==sizes.length)fail(`${at}颜色「${color}」的尺码数量与尺码列不一致`);return {color,quantities:row.quantities.map((q,index)=>{const v=Number(q);if(!Number.isInteger(v)||v<0||v>10000000)fail(`${at}${color} · ${sizes[index]} 须为非负整数`);return v;})};});
+    const rows=(input.rows as GarmentBreakdown['rows']).map(row=>{if(!row||typeof row!=='object'||Array.isArray(row))fail(`${at}颜色行格式无效`);const color=label(row.color,'颜色',at);if(!Array.isArray(row.quantities)||row.quantities.length!==sizes.length)fail(`${at}颜色「${color}」的尺码数量与尺码列不一致`);return {color,quantities:row.quantities.map((q,index)=>{const v=strictNumber(q);if(v===null||!Number.isInteger(v)||v<0||v>10000000)fail(`${at}${color} · ${sizes[index]} 须为非负整数`);return v;})};});
     unique(rows.map(row=>row.color),'颜色',at);
     if(!rows.some(row=>row.quantities.some(q=>q>0)))fail(`${at}分色分码至少一格大于 0`);
     return {kind:'garment',sizes,rows};
   }
-  const rows=(input.rows as FabricBreakdown['rows']).map(row=>{const color=label(row?.color,'颜色 / 色号',at),v=Number(row?.quantity);if(!Number.isFinite(v)||v<0||v>100000000)fail(`${at}颜色「${color}」数量须为非负数`);return {color,quantity:round(v)};});
+  const rows=(input.rows as FabricBreakdown['rows']).map(row=>{if(!row||typeof row!=='object'||Array.isArray(row))fail(`${at}颜色行格式无效`);const color=label(row.color,'颜色 / 色号',at),v=strictNumber(row.quantity);if(v===null||v<0||v>100000000)fail(`${at}颜色「${color}」数量须为非负数`);return {color,quantity:round(v)};});
   unique(rows.map(row=>row.color),'颜色',at);
   if(!rows.some(row=>row.quantity>0))fail(`${at}至少一个颜色数量大于 0`);
   const composition=typeof input.composition==='string'?input.composition.trim().slice(0,200):'';
@@ -47,7 +57,7 @@ export function breakdownTotal(b:OrderLineBreakdown){return b.kind==='garment'?b
 export function lineQuantityFromBreakdown(type:MistOrder['type'],row:{qty?:unknown;breakdown?:unknown},at:string):{qty?:number;breakdown?:OrderLineBreakdown}{
   const breakdown=normalizeOrderBreakdown(type,row.breakdown,at);if(!breakdown)return {};
   const total=breakdownTotal(breakdown);
-  if(row.qty!==undefined&&row.qty!==null&&Math.abs(Number(row.qty)-total)>1e-9)fail(`${at}数量 ${String(row.qty)} 与分色分码合计 ${n(total)} 不一致`);
+  if(row.qty!==undefined&&row.qty!==null){const q=strictNumber(row.qty);if(q===null||Math.abs(q-total)>1e-9)fail(`${at}数量 ${String(row.qty)} 与分色分码合计 ${n(total)} 不一致`);}
   return {qty:total,breakdown};
 }
 

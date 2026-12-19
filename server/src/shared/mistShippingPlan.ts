@@ -106,8 +106,18 @@ function str(value: unknown, label: string, required = true, max = 200): string 
 }
 
 function qty(value: unknown, label = '计划数量'): number {
-  const n = Number(value);
+  let n: number;
+  if (typeof value === 'number') {
+    n = value;
+  } else if (typeof value === 'string') {
+    const s = value.trim();
+    if (!/^\d+(?:\.\d+)?$/.test(s)) fail(`${label}须为有效数字`);
+    n = Number(s);
+  } else {
+    fail(`${label}须为有效数字`);
+  }
   if (!Number.isFinite(n) || n <= 0) fail(`${label}须大于 0`);
+  if (n > 1e9) fail(`${label}超出上限`);
   const rounded = r4(n);
   if (rounded <= 0) fail(`${label}须大于 0`);
   return rounded;
@@ -126,21 +136,24 @@ export function readShippingPlans(root: Pick<MistState, 'fulfillment'> | null | 
 
 /** 计算订单条目的正式出运已占量、其他有效出运计划已占量与剩余可排量。 */
 export function shippingPlanLineStats(root: MistState, lineId: string, excludePlanId?: string) {
+  if (!lineId || typeof lineId !== 'string') {
+    return { ordered: 0, limit: 0, shipped: 0, departed: 0, planned: 0, remaining: 0, remainingOrdered: 0 };
+  }
   const line = root.orderLines.find(row => row.id === lineId);
   const order = line ? root.orders.find(row => row.id === line.orderId) : undefined;
   const ordered = line ? r4(line.qty) : 0;
   const limit = line ? r4(lineShipLimit(line, order?.governance?.contract).limit) : 0;
   const activeShipments = (root.fulfillment?.shipments || []).filter(s => s.state !== 'cancelled');
-  const shipped = sum(activeShipments.flatMap(s => s.lines.filter(l => l.lineId === lineId).map(l => l.quantity)));
+  const shipped = sum(activeShipments.flatMap(s => s.lines.filter(l => typeof l.lineId === 'string' && l.lineId === lineId).map(l => l.quantity)));
   const departed = sum(
     activeShipments
       .filter(s => s.state === 'departed')
-      .flatMap(s => s.lines.filter(l => l.lineId === lineId).map(l => l.quantity)),
+      .flatMap(s => s.lines.filter(l => typeof l.lineId === 'string' && l.lineId === lineId).map(l => l.quantity)),
   );
   const planned = sum(
     readShippingPlans(root)
       .filter(p => p.state === 'planned' && p.id !== excludePlanId)
-      .flatMap(p => p.lines.filter(l => l.lineId === lineId).map(l => l.quantity)),
+      .flatMap(p => p.lines.filter(l => typeof l.lineId === 'string' && l.lineId === lineId).map(l => l.quantity)),
   );
   const remaining = r4(Math.max(0, limit - shipped - planned));
   const remainingOrdered = r4(Math.max(0, ordered - shipped - planned));
@@ -278,6 +291,7 @@ export function shippingPlanLineAvailableQty(
   productionId?: string,
   index?: ShippingPlanAvailabilityIndex,
 ): number {
+  if (!lineId || typeof lineId !== 'string') return 0;
   if (index) {
     if (!index.hasFulfillment) return 0;
     const activeLineBranches = index.activeProductionsByLineId.get(lineId) || [];
@@ -320,7 +334,7 @@ export function shippingPlanLineAvailableQty(
   const f = root.fulfillment;
   if (!f) return 0;
   const branches = root.productions.filter(
-    p => p.lineId === lineId && !p.closed && (!productionId || p.id === productionId),
+    p => typeof p.lineId === 'string' && p.lineId === lineId && !p.closed && (!productionId || p.id === productionId),
   );
   const completedFromBranches = sum(
     branches.map(branch => {
@@ -332,7 +346,7 @@ export function shippingPlanLineAvailableQty(
   const otherBranchPurchaseIds = productionId
     ? new Set(
         root.productions
-          .filter(p => p.lineId === lineId && p.id !== productionId && p.sourcePurchaseId)
+          .filter(p => typeof p.lineId === 'string' && p.lineId === lineId && p.id !== productionId && p.sourcePurchaseId)
           .map(p => p.sourcePurchaseId!),
       )
     : EMPTY_STRING_SET;
@@ -343,6 +357,7 @@ export function shippingPlanLineAvailableQty(
     (f.stock || [])
       .filter(
         st =>
+          typeof st.lineId === 'string' &&
           st.lineId === lineId &&
           st.sourceKind !== 'claimReturn' &&
           stockMatchesProductionBranch(st, productionId, targetBranch, otherBranchPurchaseIds),
@@ -350,13 +365,13 @@ export function shippingPlanLineAvailableQty(
       .map(st => stockUsableQtyForPlan(st, reversedReceiptIds)),
   );
   const stockedReceiptIds = new Set(
-    (f.stock || []).filter(st => st.lineId === lineId && st.receiptId).map(st => st.receiptId!),
+    (f.stock || []).filter(st => typeof st.lineId === 'string' && st.lineId === lineId && st.receiptId).map(st => st.receiptId!),
   );
   const directFinished =
     !branches.length && !productionId
       ? sum(
           (f.purchases || [])
-            .filter(p => p.lineId === lineId && p.kind === 'finished' && p.state === 'approved')
+            .filter(p => typeof p.lineId === 'string' && p.lineId === lineId && p.kind === 'finished' && p.state === 'approved')
             .flatMap(p =>
               (f.receipts || [])
                 .filter(
@@ -430,6 +445,11 @@ export function computeShipmentPlanConversion(
     } else if (sl.productionId) {
       // 未指定生产分支的历史/待产计划行允许由同条目具体分支承接
       pendingWildcard.push({ sl, remainingUnits: slUnits, alreadyMatched: false });
+    } else if (
+      options?.rejectUnmatchedBranch &&
+      plan.lines.some(pl => pl.orderId === sl.orderId && pl.lineId === sl.lineId && Boolean(pl.productionId))
+    ) {
+      fail('出运明细包含与出运计划不匹配的生产分支，请核对计划明细或先取消原计划');
     }
   }
 
@@ -549,6 +569,7 @@ export function validateShipmentPlanLink(
     fail('出运计划与本票出运的客户或业务板块不匹配');
   }
   if (shipmentLines) {
+    // Preserve W36 contract: new conversions allow co-shipping another branch alongside a matched line (remainder capped by stats.remaining).
     computeShipmentPlanConversion(plan, shipmentLines);
   }
   return plan;
@@ -756,6 +777,11 @@ export function applyShippingPlanCommand(
     if (!Array.isArray(p.lines) || !p.lines.length) fail('请至少选择一条订单条目');
     if (p.lines.length > 200) fail('单份出运计划明细数量超出上限');
 
+    for (const line of p.lines) {
+      if (!line || typeof line !== 'object' || Array.isArray(line)) {
+        fail('出运计划明细格式无效');
+      }
+    }
     const orderIds = p.lines.map(l => l.orderId);
     for (const orderId of orderIds) {
       const o = root.orders.find(row => row.id === orderId);

@@ -82,7 +82,7 @@ export function orderInvoicedByLine(root:MistState,orderId:string){
   for(const l of shipment?.lines.filter(l=>l.orderId===orderId)||[]){
    const row=root.orderLines.find(x=>x.id===l.lineId);if(!row)continue;
    addToMapRounded(qty,l.lineId,l.quantity,4);
-   const price=invoice.issuedLinePrices?.[l.lineId]??row.price;
+   const price=(invoice.issuedLinePrices&&Object.prototype.hasOwnProperty.call(invoice.issuedLinePrices,l.lineId)?invoice.issuedLinePrices[l.lineId]:undefined)??row.price;
    weights.set(l.lineId,(weights.get(l.lineId)||BigInt(0))+BigInt(mistMoneyMinor(lineAmount(l.quantity,price))));
   }
   const weight=[...weights.values()].reduce((n,v)=>n+v,BigInt(0));

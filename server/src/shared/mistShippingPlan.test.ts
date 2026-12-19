@@ -5,7 +5,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { applyMistCommand, createMistState, mistCommandPermission, type MistCommand, type MistContext, type MistState } from './mistWorkspace';
 import { fulfillmentCommandPermission } from './mistFulfillment';
-import { shippingPlanLineAvailableQty, shippingPlanLineStats, shippingPlanReadiness } from './mistShippingPlan';
+import { computeShipmentPlanConversion, shippingPlanLineAvailableQty, shippingPlanLineStats, shippingPlanReadiness } from './mistShippingPlan';
 import { applyDataScope, scopedTargetViolation } from './mistDataScopeCore';
 import { projectState } from '../mist/access';
 import { MistRepository } from '../mist/repository';
@@ -1082,5 +1082,62 @@ describe('Wave 61-Fix-A (P1-7): 退回修改出运单与余量计划联动及分
       payload: { targetDate: '2027-01-15', lines: [{ orderId: f.o1.orderId, lineId: f.o1.lineId, productionId: 'p1', quantity: 100 }] },
     });
     expect(f.state.fulfillment.shippingPlans!.find(p => p.id === ok.id)?.mode).toBeUndefined();
+  });
+
+  it('W85-Fix-B: rejects missing production branch under rejectUnmatchedBranch, guards undefined lineId, malformed lines and invalid qty', () => {
+    const f = makeFixture();
+    const plan = f.run({ type: 'fulfillment.shippingPlans.save', payload: { targetDate: '2027-01-15', consignee: 'PT. DAESE', mode: 'sea', lines: [{ orderId: f.o1.orderId, lineId: f.o1.lineId, productionId: 'p1', quantity: 300 }] } });
+    const planObj = f.state.fulfillment.shippingPlans!.find(p => p.id === plan.id)!;
+
+    // 当计划存在指定分支行而 sl.productionId 缺失时，在 rejectUnmatchedBranch: true 下报错（不绕过）
+    expect(() =>
+      computeShipmentPlanConversion(
+        planObj,
+        [
+          { orderId: f.o1.orderId, lineId: f.o1.lineId, productionId: 'p1', quantity: 100 },
+          { orderId: f.o1.orderId, lineId: f.o1.lineId, quantity: 50 },
+        ],
+        { rejectUnmatchedBranch: true },
+      ),
+    ).toThrow(/不匹配的生产分支/);
+    expect(() =>
+      computeShipmentPlanConversion(
+        planObj,
+        [{ orderId: f.o1.orderId, lineId: f.o1.lineId, quantity: 100 }],
+        { rejectUnmatchedBranch: true },
+      ),
+    ).toThrow(/不匹配的生产分支/);
+    // 若计划本身是未指定分支（wildcard），缺 productionId 仍可精确命中
+    expect(
+      computeShipmentPlanConversion(
+        { lines: [{ orderId: f.o1.orderId, lineId: f.o1.lineId, quantity: 300 }] },
+        [{ orderId: f.o1.orderId, lineId: f.o1.lineId, quantity: 100 }],
+        { rejectUnmatchedBranch: true },
+      ).convertedLines,
+    ).toEqual([{ orderId: f.o1.orderId, lineId: f.o1.lineId, quantity: 100 }]);
+
+    // undefined / '' lineId 不会命中无绑定的自由库存或采购单
+    (f.state.fulfillment as any).stock = [{ id: 'st-free', quantity: 500, reserved: 0, available: 500, sourceKind: 'manual' }];
+    (f.state.fulfillment as any).purchases = [{ id: 'pu-free', kind: 'finished', state: 'approved' }];
+    (f.state.fulfillment as any).receipts = [{ id: 'rc-free', purchaseId: 'pu-free', quantity: 300, destination: 'warehouse', reversed: false }];
+    (f.state.productions as any).push({ id: 'p-free', code: 'PF', orderId: f.o1.orderId, qty: 100, closed: false });
+    expect(shippingPlanLineAvailableQty(f.state, undefined as unknown as string)).toBe(0);
+    expect(shippingPlanLineAvailableQty(f.state, '')).toBe(0);
+    expect(shippingPlanLineStats(f.state, undefined as unknown as string)).toEqual({ ordered: 0, limit: 0, shipped: 0, departed: 0, planned: 0, remaining: 0, remainingOrdered: 0 });
+    expect(shippingPlanLineStats(f.state, '')).toEqual({ ordered: 0, limit: 0, shipped: 0, departed: 0, planned: 0, remaining: 0, remainingOrdered: 0 });
+
+    // 畸形 lines 与非法 qty
+    for (const badLine of [null, undefined, [], 'bad']) {
+      expect(() => f.run({
+        type: 'fulfillment.shippingPlans.save',
+        payload: { targetDate: '2027-01-15', lines: [badLine as any] },
+      })).toThrow('出运计划明细格式无效');
+    }
+    for (const badQty of [true, false, '', '  ', 'abc', [], {}, 1e9 + 1]) {
+      expect(() => f.run({
+        type: 'fulfillment.shippingPlans.save',
+        payload: { targetDate: '2027-01-15', lines: [{ orderId: f.o1.orderId, lineId: f.o1.lineId, quantity: badQty as any }] },
+      })).toThrow(/计划数量/);
+    }
   });
 });

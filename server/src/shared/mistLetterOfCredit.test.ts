@@ -344,4 +344,13 @@ describe('信用证不符点处理与承付到账',()=>{
     expect(() => lcCeilingMinor({ amount: 100, tolerancePct: 1.5 })).toThrow('金额容差比例无效');
     expect(() => lcCeilingMinor({ amount: 100, tolerancePct: -1 })).toThrow('金额容差比例无效');
   });
+
+  it('W85-Fix-B P2-14: lc.save rejects boolean/object/non-integer values for usanceDays, tolerancePct and presentationDays', () => {
+    const f = fixture();
+    for (const bad of [true, false, [], {}, '1.5', 'abc']) {
+      expect(() => f.run(save({ availableBy: 'usance', usanceDays: bad as unknown as number }))).toThrow(/远期天数须为 1–360 的整数/);
+      expect(() => f.run(save({ tolerancePct: bad as unknown as number }))).toThrow(/金额容差比例须为 0–10 的整数/);
+      expect(() => f.run(save({ presentationDays: bad as unknown as number }))).toThrow(/交单期须为 1–365 的整数/);
+    }
+  });
 });

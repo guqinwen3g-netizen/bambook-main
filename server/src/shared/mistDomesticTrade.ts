@@ -91,7 +91,7 @@ export function isDomesticOrder(order?: Pick<MistOrder, 'tradeScope'> | null): b
 /**
  * 是否纯内销出运：
  * - 若出运自身显式标记 tradeScope（'domestic' | 'export'），优先以该标记为准；
- * - 否则回溯其关联订单：存在关联订单且关联订单为纯内销时返回 true（混装由 shipmentTradeScopeConflict 拦阻）。
+ * - 否则回溯其关联订单：所有关联订单均存在且均为纯内销时返回 true（混装或订单缺失时按出口门禁 fail-closed 处理）。
  */
 export function isDomesticShipment(
   state: Pick<MistState, 'orders'>,
@@ -102,7 +102,7 @@ export function isDomesticShipment(
   if (shipment.tradeScope === 'export') return false;
   const lines = shipment.lines || [];
   if (!lines.length) return false;
-  return lines.some(line => isDomesticOrder(state.orders.find(o => o.id === line.orderId)));
+  return lines.every(line => isDomesticOrder(state.orders.find(o => o.id === line.orderId)));
 }
 
 /**

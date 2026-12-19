@@ -328,4 +328,14 @@ describe('invoicing headroom uses the actual amounts of issued invoices',()=>{
   f.state.invoices=f.state.invoices.slice(0,90);
   expect(orderInvoiceCapProblem(f.state,order,{lines:[{lineId:'line',quantity:1}],amount:999})).toBeNull();
  });
+
+ it('W85-Fix-B P3-17: ignores prototype-chain keys in issuedLinePrices via hasOwnProperty',()=>{
+  const f=approved([{id:'toString',style:'P',name:'原型测试',qty:10,price:12}]);
+  f.state.fulfillment.shipments.push({id:'s-proto',code:'S-PROTO',customerId:'customer',customer:'客户',domain:'garment',consignee:'客户',mode:'sea',portOfLoading:'上海',portOfDischarge:'汉堡',incoterm:'FOB',plannedDate:'2026-11-25',booking:'',lines:[{lineId:'toString',orderId:'order',quantity:2,factoryConfirmedAt:f.c.now}],note:'',fileIds:[],state:'preparing',requestedBy:'单证',requesterId:'docs',createdAt:f.c.now} as never);
+  f.state.fulfillment.documents.push({id:'doc-proto',shipmentId:'s-proto',orderId:'order',type:'CI',number:'CI-PROTO',version:1,title:'CI',dueDate:'2026-11-25',content:'',fileIds:[],status:'issued',issuedAt:f.c.now,createdAt:f.c.now,actor:'单证'} as never);
+  f.state.invoices.push({id:'inv-proto',code:'INV-PROTO',orderId:'order',order:'SO-1',customer:'客户',due:'2026-12-01',amount:24,open:24,currency:'USD',financeStatus:'confirmed',sourceDocumentId:'doc-proto',issuedLinePrices:{}} as never);
+  const split=orderInvoicedByLine(f.state,'order');
+  expect(split.qty).toEqual(new Map([['toString',2]]));
+  expect(split.amount).toEqual(new Map([['toString',2400]]));
+ });
 });
