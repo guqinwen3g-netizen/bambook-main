@@ -340,5 +340,13 @@
       "title": "加工记录导出以当前筛选页签为准",
       "text": "导出前先在「全部合同 / 履行中 / 已交付 / 数量差异」及加工方、年份筛选中确认范围，在确认弹窗核对文件名与条数后再下载 CSV。"
     }
-  ]
+  ],
+  "verification": {
+    "playback": {
+      "status": "passed",
+      "checkedAt": "2026-12-20T05:01:35.852Z",
+      "softwareCommit": "7cb52dd3221b6ffb05f2f862c858299f4aefcea8",
+      "contentSha256": "d750af11ab30b2534bd6d2bb6bdebe3050850c47cfbf4478f21b1a15f07c1bcd"
+    }
+  }
 }
