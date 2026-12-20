@@ -75,6 +75,10 @@ const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
     command: { type: 'teamScope.save', payload: {} },
     basis: '组织小组维护、员工档案与在职变动（hr:write）、小组数据范围配置（teamScope.save / hr:write）与成员管理业务线（member.groups.set）均归公司管理员/总经理；财务仅具 hr:read 只读查看权，部门主管、业务员、QC 与后勤无权限（403）',
   },
+  'tutorial-settings-admin-account': {
+    requiredScopes: ['users:admin', 'users:write', 'settings:system:read', 'audit:read'],
+    basis: '我的账号对全部已登录岗位开放；停启用账号、重置密码、自定义岗位增删改权与公司审计日志均需 users:admin，公司基本设置与通知变更（settings.update 在 mistCommandPermission 中返回 null，由仓储层限定公司管理员/所有者办理，其余 5 岗位后端 403 且隐藏管理入口）；本机设置仅适用于独立运行的本机版',
+  },
   'tutorial-supplier-profile': {
     requiredScopes: ['suppliers:write'],
     command: { type: 'market.supplier.save', payload: {} },
@@ -546,12 +550,12 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     }
   });
 
-  it('全部 101 节课均有权限声明、与后端 mistCommandPermission 对齐，且各岗位手册零超权课程', () => {
+  it('全部 102 节课均有权限声明、与后端 mistCommandPermission 对齐，且各岗位手册零超权课程', () => {
     const catalog = readLessonCatalog({ git: false });
     expect(catalog.issues).toEqual([]);
-    expect(catalog.lessons).toHaveLength(101);
+    expect(catalog.lessons).toHaveLength(102);
 
-    // 1. 全量覆盖全部 101 课，并双向核对声明的后端命令权限
+    // 1. 全量覆盖全部 102 课，并双向核对声明的后端命令权限
     const catalogIds = new Set(catalog.lessons.map(row => row.id));
     expect(new Set(Object.keys(LESSON_PERMISSION_SPECS))).toEqual(catalogIds);
 
@@ -745,6 +749,13 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     for (const nonHrAdmin of ['sales', 'sales_manager', 'qc', 'logistics', 'finance'] as const) {
       expect(ROLE_VISUAL_CONFIG[nonHrAdmin].lessons).not.toContain('tutorial-hr-and-org');
     }
+    // 账号安全、自定义岗位、审计日志与公司/本机设置：仅挂入管理员/总经理（其余 5 岗位无 users:admin / users:write）
+    expect(ROLE_VISUAL_CONFIG.admin.lessons).toContain('tutorial-settings-admin-account');
+    for (const nonAdmin of ['sales', 'sales_manager', 'qc', 'logistics', 'finance'] as const) {
+      expect(ROLE_VISUAL_CONFIG[nonAdmin].lessons).not.toContain('tutorial-settings-admin-account');
+      expect(hasPermission(ROLE_KEY_TO_SYSTEM_ROLE[nonAdmin], 'users:admin')).toBe(false);
+      expect(hasPermission(ROLE_KEY_TO_SYSTEM_ROLE[nonAdmin], 'users:write')).toBe(false);
+    }
     expect(hasPermission(SYSTEM_ROLE_IDS.ADMIN, 'hr:write')).toBe(true);
     expect(hasPermission(SYSTEM_ROLE_IDS.ADMIN, 'users:admin')).toBe(true);
     expect(hasPermission(SYSTEM_ROLE_IDS.FINANCE, 'hr:read')).toBe(true);
@@ -855,10 +866,10 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     }
   });
 
-  it('全部 101 份 wiki/lessons/*.json 显式声明合法 8 轨道且同轨无重复 order 碰撞', () => {
+  it('全部 102 份 wiki/lessons/*.json 显式声明合法 8 轨道且同轨无重复 order 碰撞', () => {
     const lessonDir = path.join(WIKI, 'lessons');
     const files = fs.readdirSync(lessonDir).filter(f => f.endsWith('.json')).sort();
-    expect(files).toHaveLength(101);
+    expect(files).toHaveLength(102);
     expect(MANUAL_TRACKS).toHaveLength(8);
 
     const validTracks = new Set<string>(MANUAL_TRACKS);

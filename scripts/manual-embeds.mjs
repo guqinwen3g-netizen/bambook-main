@@ -309,6 +309,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-dashboard-and-datacenter',
       'tutorial-agent-and-mcp',
       'tutorial-hr-and-org',
+      'tutorial-settings-admin-account',
     ],
   },
 };
@@ -345,6 +346,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-season-crm',
     'tutorial-dashboard-and-datacenter',
     'tutorial-hr-and-org',
+    'tutorial-settings-admin-account',
     'tutorial-platform-admin',
   ],
   '20-我的工作审批与日程': [
