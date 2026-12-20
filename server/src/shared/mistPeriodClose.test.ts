@@ -305,7 +305,7 @@ describe('monthly voucher export', () => {
     const f = rebateSetup();
     const code = f.state.exportRebate!.claims[0].code;
     f.run({ type: 'rebate.claim.approve', payload: { id: f.claimId, date: '2026-10-19', amount: 12000, ref: '沪税批 02', reason: '审核调减 1000' } }, { actorId: 'fin-approver', actorName: '周敏' });
-    f.run({ type: 'rebate.claim.withdraw', payload: { id: f.claimId, reason: '核准后发现单证需重报' } });
+    f.run({ type: 'rebate.claim.withdraw', payload: { id: f.claimId, reason: '核准后发现单证需重报' } }, { can: scope => scope === 'tax:approve' || scope === 'sensitive:tax_base' });
     const rows = monthlyVouchers(f.state, '2026-10').filter(l => l.source === code);
     expect(rows.map(l => [l.date, l.account, l.debit, l.credit])).toEqual([
       ['2026-10-16', '1221.01', 13000, null], ['2026-10-16', '2221.01.06', null, 13000],
@@ -934,7 +934,7 @@ describe('Wave 97 Track D: orderFunding 按创建核心与历史操作月锁定 
     expect(state.exportRebate!.claims[0].state).toBe('received');
     run({ type: 'rebate.claim.reverseReceipt', payload: { id: claimId, entryId, reason: '勾错重勾' } });
     expect(state.exportRebate!.claims[0].state).toBe('approved');
-    run({ type: 'rebate.claim.withdraw', payload: { id: claimId, reason: '十月撤回重报' } });
+    run({ type: 'rebate.claim.withdraw', payload: { id: claimId, reason: '十月撤回重报' } }, { can: scope => scope === 'tax:approve' || scope === 'sensitive:tax_base' });
     expect(state.exportRebate!.claims[0].state).toBe('withdrawn');
   });
 
