@@ -67,7 +67,7 @@ describe('BB-DEV-2 round card and new-round dialog',()=>{
     await click('建立 R2-C-2、R2-D-1');
     expect(bridge.current.run).toHaveBeenCalledWith(expect.objectContaining({type:'development.round.create',payload:expect.objectContaining({devId,factories:['C厂','D厂'],requirements:'收腰 2cm',targetDate:'2026-11-10',factoryTasks:[
       {factory:'C厂',extraRequirements:'',sampleForm:'样衣',sampleQuantity:1,sampleUnit:'件',dueDate:'2026-11-10'},
-      {factory:'D厂',extraRequirements:'D 厂另改领型',sampleForm:'样衣',sampleQuantity:2,sampleUnit:'件',dueDate:'2026-11-05'}]})}));
+      {factory:'D厂',extraRequirements:'D 厂另改领型',sampleForm:'样衣',sampleQuantity:2,sampleUnit:'件',dueDate:'2026-11-05'}]})}),{expectedRevision:1});
     expect(taskText('R2-D-1')).toContain('样衣 2 件 · 要求 2026-11-05');expect(taskText('R2-D-1')).toContain('差异：D 厂另改领型');
     expect(versionCard(2,'R2-C-2')).toContain('C厂');expect(versionCard(2,'R2-D-1')).toContain('D厂');expect(roundText(2)).toContain('参考 R1-C-1');expect(roundText(2)).toContain('收腰 2cm');
     expect(roundText(1)).toBe(r1);
@@ -91,7 +91,7 @@ describe('BB-DEV-3 修改共同要求后逐厂同步',()=>{
     for(const label of ['R1-A-1','R1-B-1','R1-C-1'])expect(taskText(label)).toContain('与共同要求不一致，可同步');
     expect(state.versions.find(v=>v.label==='R1-A-1')!.task!.commonRequirements).toBe('首轮');
     await click('同步 R1-A-1');
-    expect(bridge.current.run).toHaveBeenCalledWith(expect.objectContaining({type:'development.version.syncRequirements',payload:{devId,versionId:state.versions.find(v=>v.label==='R1-A-1')!.id}}));
+    expect(bridge.current.run).toHaveBeenCalledWith(expect.objectContaining({type:'development.version.syncRequirements',payload:{devId,versionId:state.versions.find(v=>v.label==='R1-A-1')!.id}}),{expectedRevision:2});
     expect(state.versions.find(v=>v.label==='R1-A-1')!.task!.commonRequirements).toBe('首轮：收腰 1cm');
     expect(taskText('R1-A-1')).not.toContain('与共同要求不一致');expect(taskText('R1-B-1')).toContain('与共同要求不一致，可同步');
   });
@@ -117,7 +117,7 @@ describe('BB-DEV-4 试样通知单卡片',()=>{
     const generate=[...card().querySelectorAll('button')].find(b=>b.textContent?.trim()==='生成通知单')!;expect(generate.disabled).toBe(true);expect(card().textContent).toContain('公司抬头');
     state.settings.companyProfile={...company};await rerender(a.id);
     await act(async()=>[...card().querySelectorAll('button')].find(b=>b.textContent?.trim()==='生成通知单')!.click());
-    expect(bridge.current.run).toHaveBeenCalledWith({type:'development.notice.generate',payload:{devId,versionId:a.id}});
+    expect(bridge.current.run).toHaveBeenCalledWith({type:'development.notice.generate',payload:{devId,versionId:a.id}},{expectedRevision:1});
   });
   it('lists the latest notice first with old ones kept, and flags 工厂任务已更新 after a sync until regenerated',async()=>{
     state.settings.companyProfile={...company};const a=state.versions.find(v=>v.label==='R1-A-1')!;
@@ -162,7 +162,7 @@ describe('BB-DEV-5 服装小版本',()=>{
     await act(async()=>{bridge.current={...bridge.current,state};render(a);});
     await more();await click('记录小调整');expect(document.body.textContent).toContain('生成 R1-A-1.1');
     expect(button('生成小版本')!.disabled).toBe(true);await fill('改了什么','领口改小 0.5cm');await click('生成小版本');
-    expect(bridge.current.run).toHaveBeenCalledWith({type:'development.version.recordMinor',payload:{devId,versionId:a,change:'领口改小 0.5cm'}});
+    expect(bridge.current.run).toHaveBeenCalledWith({type:'development.version.recordMinor',payload:{devId,versionId:a,change:'领口改小 0.5cm'}},{expectedRevision:1});
     expect(state.devs[0].currentVersionId).toBe(state.versions.find(v=>v.label==='R1-A-1.1')!.id);
     expect(document.querySelector('[data-minor="R1-A-1.1"]')!.textContent).toContain('沿用 R1-A-1 实物与 QC 结论');
     expect(document.querySelector('[data-minor="R1-A-1.1"]')!.textContent).toContain('不继承 R1-A-1 的确认');

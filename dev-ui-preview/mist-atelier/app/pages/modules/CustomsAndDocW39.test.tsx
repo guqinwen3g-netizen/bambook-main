@@ -825,29 +825,33 @@ describe('W39-2.2: CustomsDeclarationPanel 已申报锁、同步防双击锁与�
       await expect(adjustSpec.submit(adjustSpec.initialValues)).rejects.toThrow('报关资料已更新');
 
       // 2b. [N3] CD / CDA generation via executeAction carry opened expectedRevision (incl. 0)
-      runMock.mockClear();
-      store.workspace = { id: 'ws-c1', revision: 0 };
-      renderNode(
-        <CustomsItemsBlock record={rec} state={st} can locked={false} run={runMock} open={openMock} onClassify={vi.fn()} />,
-        { view: 'customs' },
-      );
-      const cdBtn = getByRole(host, 'button', { name: '生成报关单草稿' }) as HTMLButtonElement;
-      const cdaBtn = getByRole(host, 'button', { name: '生成报关委托书' }) as HTMLButtonElement;
-      if (!cdBtn.disabled) {
+      const prevCompanyProfile = st.settings.companyProfile;
+      st.settings.companyProfile = { legalName: '测试出口公司' } as any;
+      try {
+        runMock.mockClear();
+        store.workspace = { id: 'ws-c1', revision: 0 };
+        renderNode(
+          <CustomsItemsBlock record={rec} state={st} can locked={false} run={runMock} open={openMock} onClassify={vi.fn()} />,
+          { view: 'customs' },
+        );
+        const cdBtn = getByRole(host, 'button', { name: '生成报关单草稿' }) as HTMLButtonElement;
+        const cdaBtn = getByRole(host, 'button', { name: '生成报关委托书' }) as HTMLButtonElement;
+        expect(cdBtn.disabled).toBe(false);
+        expect(cdaBtn.disabled).toBe(false);
         runMock.mockResolvedValueOnce({ result: {}, revision: 1 });
         await act(async () => { cdBtn.click(); });
         expect(runMock).toHaveBeenLastCalledWith(
           { type: 'fulfillment.documents.generate', payload: { shipmentId: 's-1', type: 'CD' } },
           { expectedRevision: 0 },
         );
-      }
-      if (!cdaBtn.disabled) {
         runMock.mockResolvedValueOnce({ result: {}, revision: 2 });
         await act(async () => { cdaBtn.click(); });
         expect(runMock).toHaveBeenLastCalledWith(
           { type: 'fulfillment.documents.generate', payload: { shipmentId: 's-1', type: 'CDA' } },
           { expectedRevision: 1 },
         );
+      } finally {
+        st.settings.companyProfile = prevCompanyProfile;
       }
 
       // 3. CustomsClassificationLedger create + void dialogs lock opened expectedRevision and [S2] react to sessionKey switch
