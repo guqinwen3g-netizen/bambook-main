@@ -38,12 +38,13 @@ function platformDataIssueScan(state: NonNullable<ReturnType<typeof useMistWorks
   const issues: Array<{ id: string; kind: string; code: string; detail: string }> = [];
   const checks: string[] = [];
   const hidden = new Set(scope?.hidden ?? []), visible = (key: string) => !hidden.has(key), whole = scope?.rowScoped !== true;
-  const purchases = state.fulfillment?.purchases ?? [], shipments = state.fulfillment?.shipments ?? [], documents = state.fulfillment?.documents ?? [], productions = state.productions ?? [], customers = state.customers ?? [], suppliers = state.market?.suppliers ?? [];
+  const purchases = state.fulfillment?.purchases ?? [], shipments = state.fulfillment?.shipments ?? [], documents = state.fulfillment?.documents ?? [], productions = state.productions ?? [], customers = state.customers ?? [], suppliers = state.market?.suppliers ?? [], quotations = state.market?.quotations ?? [], payableBills = state.payables?.bills ?? [];
   const ordersById = firstById(state.orders);
   const devsById = firstById(state.devs);
   const sampleRequestIds = new Set((state.sampleRequests ?? []).map(r => r.id));
   const invoiceIds = new Set(state.invoices.map(i => i.id));
   const receiptIds = new Set(state.receipts.map(r => r.id));
+  const bankAccountIds = new Set((state.bankAccounts ?? []).map(a => a.id));
   const purchaseIds = new Set(purchases.map(p => p.id));
   const shipmentIds = new Set(shipments.map(x => x.id));
   const issuedCiShipmentIds = new Set<string>();
@@ -95,7 +96,14 @@ function platformDataIssueScan(state: NonNullable<ReturnType<typeof useMistWorks
   }
   if (whole && visible('receipts') && visible('bankAccounts')) {
     checks.push('到账流水→公司账户');
-    if ((state.bankAccounts ?? []).length) for (const r of state.receipts) if (!r.accountId) issues.push({ id: 'receipt:' + r.id, kind: '到账流水', code: r.code, detail: '未归属公司银行账户' });
+    const hasBankAccounts = bankAccountIds.size > 0;
+    for (const r of state.receipts) {
+      if (!r.accountId) {
+        if (hasBankAccounts) issues.push({ id: 'receipt:' + r.id, kind: '到账流水', code: r.code, detail: '未归属公司银行账户' });
+      } else if (!bankAccountIds.has(r.accountId)) {
+        issues.push({ id: 'receipt-account:' + r.id, kind: '到账流水', code: r.code, detail: '关联银行账户不可见或不存在' });
+      }
+    }
   }
   // 扩展关系：目标集合可能因读权限或行级范围不可见，只在来源与目标均确定可见时判定。客户与供应商档案全公司共享，不受行级范围裁剪。
   if (whole && visible('production') && visible('orders')) { checks.push('生产→订单'); for (const job of productions) if (!ordersById.has(job.orderId)) issues.push({ id: 'production-order:' + job.id, kind: '生产', code: job.code, detail: '关联订单不可见或不存在' }); }
@@ -117,6 +125,19 @@ function platformDataIssueScan(state: NonNullable<ReturnType<typeof useMistWorks
         : !ordersById.has(s.orderId) || !orderLinesByOrderId.get(s.orderId)?.has(s.lineId) || (!!s.productionId && !productionIds.has(s.productionId));
       if (missing) issues.push({ id: 'qc-source:' + t.id, kind: '质检任务', code: t.code, detail: '关联来源对象不可见或不存在' });
     }
+  }
+  // 核实无合法空值/外部值的扩展关联：供应商与客户档案全公司共享（mistDataScopeCore.ts），不受行级范围裁剪；采购合同受行级裁剪故须 whole。
+  if (visible('payables') && visible('suppliers')) {
+    checks.push('供应商票据→供应商');
+    for (const b of payableBills) if (b.state !== 'void' && b.supplierId && !supplierIds.has(b.supplierId)) issues.push({ id: 'bill-supplier:' + b.id, kind: '供应商票据', code: b.code, detail: '关联供应商不可见或不存在' });
+  }
+  if (whole && visible('payables') && visible('procurement')) {
+    checks.push('供应商票据→采购合同');
+    for (const b of payableBills) if (b.state !== 'void' && (b.lines ?? []).some(l => l.purchaseId && !purchaseIds.has(l.purchaseId))) issues.push({ id: 'bill-purchase:' + b.id, kind: '供应商票据', code: b.code, detail: '关联采购合同不可见或不存在' });
+  }
+  if (visible('quotations') && visible('relations')) {
+    checks.push('报价→客户');
+    for (const q of quotations) if (q.status !== 'Voided' && q.customerId && !customerIds.has(q.customerId)) issues.push({ id: 'quotation-customer:' + q.id, kind: '报价', code: q.code, detail: '关联客户不可见或不存在' });
   }
   return { issues, checks };
 }
@@ -169,26 +190,7 @@ export function DataCenterPage() {
   );
   const issueScan = React.useMemo(
     () => w.state ? platformDataIssueScan(w.state, issueScope) : { issues: [], checks: [] },
-    [
-      w.state,
-      w.state?.orders,
-      w.state?.orderLines,
-      w.state?.invoices,
-      w.state?.receipts,
-      w.state?.allocations,
-      w.state?.devs,
-      w.state?.versions,
-      w.state?.sampleRequests,
-      w.state?.bankAccounts,
-      w.state?.customers,
-      w.state?.productions,
-      w.state?.market?.suppliers,
-      w.state?.fulfillment?.purchases,
-      w.state?.fulfillment?.shipments,
-      w.state?.fulfillment?.documents,
-      w.state?.fulfillment?.qcTasks,
-      issueScope,
-    ],
+    [w.state, issueScope],
   );
   const issues = issueScan.issues;
   const checked = issueScan.checks;
@@ -224,7 +226,12 @@ export function DataCenterPage() {
 
   const openingReceivableCount = (w.state?.invoices ?? []).filter(i => isOpeningInvoice(i)).length;
   const openingPayableCount = (w.state?.payables?.bills ?? []).filter(b => Boolean((b as { opening?: unknown }).opening)).length;
-  const hasOpeningLedger = Boolean(w.state && (w.state.invoices.length > 0 || (w.state.payables?.bills && w.state.payables.bills.length > 0)));
+  const hasOpeningLedger = Boolean(w.state && (
+    w.state.invoices.length > 0
+    || w.state.receipts.length > 0
+    || (w.state.payables?.bills?.length ?? 0) > 0
+    || (w.state.payables?.payments?.length ?? 0) > 0
+  ));
   const canConfirmNoOpening = w.session.hasPermission('users:admin') || w.session.hasPermission('invoices:write');
   const importBusy = w.loading || w.saving || !!w.pending || !w.state;
 
@@ -354,7 +361,7 @@ export function DataCenterPage() {
       </StatGrid>
       <section className="mist-section mist-grid">
         <Card className="mist-col-6">
-          <CardHeader title={uiText("业务数据")} />
+          <CardHeader title={uiText("业务数据")} tools={rowScoped ? <Pill tone="neutral">{uiText('仅当前可见范围')}</Pill> : undefined} />
           <DataTable loading={w.loading} ariaLabel={uiText('业务数据')} minWidth={400} rows={rows} rowKey={r => r.id} columns={[{ key: 'name', header: '对象', width: 'minmax(120px, 1fr)', render: r => uiText(r.name) }, { key: 'count', header: '记录数', align: 'right', width: '96px', render: r => <span className="mist-num">{r.count}</span> }, { key: 'view', header: '来源', align: 'right', width: '104px', render: r => r.view && w.session.canAccessView?.(r.view as View) ? <Button variant="quiet" size="sm" onClick={() => w.go(r.view)}>{uiText("查看")}<ArrowRight size={14} /></Button> : null }]} />
         </Card>
         <Card className="mist-col-6">

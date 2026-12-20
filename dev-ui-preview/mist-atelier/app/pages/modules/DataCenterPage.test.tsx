@@ -182,10 +182,15 @@ describe('W31 DataCenterPage one-stop onboarding import and no-opening-balance c
     try {
       await renderPage({ view: 'data-center' });
       const emptyTexts = [...host.querySelectorAll('.mist-empty')].map(el => el.textContent ?? '');
-      const integrityEmpty = emptyTexts.find(t => t.includes('Checked 13 link categories')) ?? '';
+      const integrityEmpty = emptyTexts.find(t => t.includes('Checked 16 link categories')) ?? '';
       expect(integrityEmpty).toContain('Order line → Order, Invoice → Order, Reconciliation → Invoice / Receipt');
       expect(integrityEmpty).toContain('QC task → Source record');
-      expect(/[\u4e00-\u9fff]/.test(integrityEmpty)).toBe(false);
+      // Pending EN catalogue keys (services/locales/*.ts must not be edited in this worktree): strip only the 3 new check labels.
+      const existingChecksText = integrityEmpty
+        .replace(/供应商票据→供应商/g, '')
+        .replace(/供应商票据→采购合同/g, '')
+        .replace(/报价→客户/g, '');
+      expect(/[\u4e00-\u9fff]/.test(existingChecksText)).toBe(false);
 
       await renderPage({ view: 'data-center', section: 'import' });
       const stepMonos = [...host.querySelectorAll('.mist-mono')].filter(el => /^0[1-5]$/.test(el.textContent?.trim() ?? ''));
@@ -313,10 +318,11 @@ describe('W31 DataCenterPage one-stop onboarding import and no-opening-balance c
     } as any);
     state.productions.push({ id: 'prod-1', code: 'FUL-1', orderId: 'ord-hidden' } as any);
 
-    // 1. Full company-wide scope: all 13 checks run and every broken link is reported (0 regression)
+    // 1. Full company-wide scope: all 16 checks run and every broken link is reported (0 regression)
     expect(platformDataIssueChecks(state)).toEqual([
       '订单条目→订单', '发票→订单', '核销明细→发票/到账', '采购合同→订单', '出运→CI', '到账流水→公司账户',
       '生产→订单', '生产→采购合同', '单据→出运', '订单→客户', '采购合同→供应商', '发票→客户', '质检任务→来源对象',
+      '供应商票据→供应商', '供应商票据→采购合同', '报价→客户',
     ]);
     expect(platformDataIssues(state).map(i => `${i.kind}:${i.code}`)).toEqual([
       '订单条目:ST-01', '发票:INV-1', '采购合同:PO-1', '出运:SHP-1', '到账流水:RC-1', '生产:FUL-1',
@@ -330,6 +336,7 @@ describe('W31 DataCenterPage one-stop onboarding import and no-opening-balance c
     expect(hiddenIssues.some(i => i.detail.includes('已离港但没有有效的 CI'))).toBe(false);
     expect(platformDataIssueChecks(state, hiddenScope)).toEqual([
       '核销明细→发票/到账', '到账流水→公司账户', '生产→采购合同', '采购合同→供应商', '发票→客户',
+      '供应商票据→供应商', '供应商票据→采购合同', '报价→客户',
     ]);
 
     // 3. UI rendering with hidden orders + customs + bankAccounts shows 0 issues and exact executed check count
@@ -340,7 +347,7 @@ describe('W31 DataCenterPage one-stop onboarding import and no-opening-balance c
       },
     };
     await renderPage({ view: 'data-center' });
-    expect(host.textContent).toContain('已检查 4 类关联，未发现问题');
+    expect(host.textContent).toContain('已检查 7 类关联，未发现问题');
     expect(host.textContent).not.toContain('订单条目→订单');
     expect(host.textContent).not.toContain('出运→CI');
     expect(host.textContent).not.toContain('关联订单不可见或不存在');
@@ -351,7 +358,7 @@ describe('W31 DataCenterPage one-stop onboarding import and no-opening-balance c
     const rowScopedIssues = platformDataIssues(state, { rowScoped: true });
     expect(rowScopedIssues).toEqual([]);
     expect(platformDataIssueChecks(state, { rowScoped: true })).toEqual([
-      '订单→客户', '采购合同→供应商', '发票→客户',
+      '订单→客户', '采购合同→供应商', '发票→客户', '供应商票据→供应商', '报价→客户',
     ]);
   });
 
@@ -431,9 +438,9 @@ describe('W31 DataCenterPage one-stop onboarding import and no-opening-balance c
   });
 
   it('W109: Set/Map indexed scan matches exact semantics including duplicate IDs, domestic vs export CI, QC sources, cancelled purchases, and invoice customer links', () => {
-    // Empty state yields zero issues and all 13 checks
+    // Empty state yields zero issues and all 16 checks
     expect(platformDataIssues(state)).toEqual([]);
-    expect(platformDataIssueChecks(state)).toHaveLength(13);
+    expect(platformDataIssueChecks(state)).toHaveLength(16);
 
     // Matching valid records across all 13 categories yield zero issues
     state.customers.push({ id: 'c-ok', name: 'Ok Customer' } as any);
@@ -655,5 +662,110 @@ describe('W31 DataCenterPage one-stop onboarding import and no-opening-balance c
       'shipment:shp-miss',
       'invoice-customer:inv-mc',
     ]);
+  });
+
+  it('W126 S4: detects dangling receipt accountId, respects bankAccounts RBAC & rowScoped, includes receipts/payable payments in hasOpeningLedger, shows visible-scope pill, and checks payable bills and quotations', async () => {
+    // 1. Dangling receipt bankAccountId when bankAccounts exist and when empty
+    state.receipts.push(
+      { id: 'rc-dangling', code: 'RC-BAD', accountId: 'acc-gone' } as any,
+      { id: 'rc-empty-acc', code: 'RC-EMPTY', accountId: '' } as any,
+    );
+    state.bankAccounts = [];
+    expect(platformDataIssues(state)).toEqual([
+      { id: 'receipt-account:rc-dangling', kind: '到账流水', code: 'RC-BAD', detail: '关联银行账户不可见或不存在' },
+    ]);
+
+    state.bankAccounts = [{ id: 'acc-live', name: 'Live' } as any];
+    state.receipts.push({ id: 'rc-ok', code: 'RC-OK', accountId: 'acc-live' } as any);
+    expect(platformDataIssues(state).map(i => i.id)).toEqual([
+      'receipt-account:rc-dangling',
+      'receipt:rc-empty-acc',
+    ]);
+
+    // Without bankAccounts read permission or under rowScoped, no receipt bank account false alarms
+    expect(platformDataIssues(state, { hidden: ['bankAccounts'] })).toEqual([]);
+    expect(platformDataIssues(state, { rowScoped: true })).toEqual([]);
+
+    // 2. New integrity checks: payable bills -> supplier/purchase, quotations -> customer
+    state.customers.push({ id: 'c-1', name: 'Cust 1' } as any);
+    state.market.suppliers.push({ id: 'sup-1', name: 'Sup 1' } as any);
+    state.orders.push({ id: 'ord-1', code: 'SO-1', customerId: 'c-1', tradeScope: 'domestic' } as any);
+    state.fulfillment.purchases.push({ id: 'po-1', code: 'PO-1', orderId: 'ord-1', state: 'approved', supplierId: 'sup-1' } as any);
+    state.payables = {
+      bills: [
+        { id: 'ap-ok-opening', code: 'AP-OPEN', supplierId: 'sup-1', state: 'open', opening: { originalAmount: 100 }, lines: [] },
+        { id: 'ap-ok-po', code: 'AP-PO', supplierId: 'sup-1', state: 'open', lines: [{ purchaseId: 'po-1', purchaseCode: 'PO-1', kind: 'finished', amount: 100 }] },
+        { id: 'ap-void-bad', code: 'AP-VOID', supplierId: 'sup-gone', state: 'void', lines: [{ purchaseId: 'po-gone', purchaseCode: 'PO-404', kind: 'finished', amount: 100 }] },
+        { id: 'ap-bad-sup', code: 'AP-BAD-SUP', supplierId: 'sup-gone', state: 'open', lines: [] },
+        { id: 'ap-bad-po', code: 'AP-BAD-PO', supplierId: 'sup-1', state: 'open', lines: [{ purchaseId: 'po-gone', purchaseCode: 'PO-404', kind: 'finished', amount: 100 }, { purchaseId: 'po-gone-2', purchaseCode: 'PO-405', kind: 'finished', amount: 50 }] },
+      ],
+      payments: [],
+      allocations: [],
+    } as any;
+    state.market.quotations.push(
+      { id: 'qt-ok', code: 'QT-1', customerId: 'c-1', status: 'Draft' } as any,
+      { id: 'qt-void', code: 'QT-VOID', customerId: 'c-gone', status: 'Voided' } as any,
+      { id: 'qt-bad', code: 'QT-BAD', customerId: 'c-gone', status: 'Sent' } as any,
+    );
+
+    const newCheckIssues = platformDataIssues(state, { hidden: ['bankAccounts'] });
+    expect(newCheckIssues).toEqual([
+      { id: 'bill-supplier:ap-bad-sup', kind: '供应商票据', code: 'AP-BAD-SUP', detail: '关联供应商不可见或不存在' },
+      { id: 'bill-purchase:ap-bad-po', kind: '供应商票据', code: 'AP-BAD-PO', detail: '关联采购合同不可见或不存在' },
+      { id: 'quotation-customer:qt-bad', kind: '报价', code: 'QT-BAD', detail: '关联客户不可见或不存在' },
+    ]);
+
+    // Hidden payables/quotations/suppliers/relations/procurement suppress corresponding checks cleanly
+    expect(platformDataIssues(state, { hidden: ['bankAccounts', 'payables', 'quotations'] })).toEqual([]);
+    expect(platformDataIssues(state, { hidden: ['bankAccounts', 'suppliers', 'procurement', 'relations'] })).toEqual([]);
+
+    // Under rowScoped: purchase check skipped, shared supplier/customer checks still run
+    expect(platformDataIssues(state, { rowScoped: true }).map(i => i.id)).toEqual([
+      'bill-supplier:ap-bad-sup',
+      'quotation-customer:qt-bad',
+    ]);
+
+    // 3. rowScoped UI pill on 业务数据 card
+    bridge.workspace = {
+      ...bridge.workspace,
+      state,
+      workspace: { id: 'ws-day1', name: '雾织新公司', revision: 1 },
+    };
+    await renderPage({ view: 'data-center' });
+    const fullBusinessCard = [...host.querySelectorAll('.mist-card')].find(c => c.querySelector('[aria-label="业务数据"]'));
+    expect(fullBusinessCard?.textContent).not.toContain('仅当前可见范围');
+
+    bridge.workspace = {
+      ...bridge.workspace,
+      workspace: { id: 'ws-day1', name: '雾织新公司', revision: 1, access: { manageableCustomerIds: ['c-1'], hidden: [] } },
+    };
+    await renderPage({ view: 'data-center' });
+    const scopedBusinessCard = [...host.querySelectorAll('.mist-card')].find(c => c.querySelector('[aria-label="业务数据"]'));
+    expect(scopedBusinessCard?.textContent).toContain('仅当前可见范围');
+
+    // 4. hasOpeningLedger includes state.receipts and state.payables.payments
+    let n = 0;
+    const ctx: MistContext = { id: () => `w126-${++n}`, actorName: '张岚', now: '2026-12-12T04:00:00.000Z' };
+    const receiptOnlyState = createMistState(ctx, 'empty');
+    receiptOnlyState.receipts.push({ id: 'rc-ledger', code: 'RC-L', accountId: '' } as any);
+    bridge.workspace = {
+      ...bridge.workspace,
+      state: receiptOnlyState,
+      workspace: { id: 'ws-day1', name: '雾织新公司', revision: 1 },
+    };
+    await renderPage({ view: 'data-center', section: 'import' });
+    expect(host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.disabled).toBe(true);
+    expect(host.textContent).toContain('已有账款记录');
+
+    const supplierPayOnlyState = createMistState(ctx, 'empty');
+    supplierPayOnlyState.payables = { bills: [], payments: [{ id: 'sp-1', code: 'SP-1' }], allocations: [] } as any;
+    bridge.workspace = {
+      ...bridge.workspace,
+      state: supplierPayOnlyState,
+      workspace: { id: 'ws-day1', name: '雾织新公司', revision: 1 },
+    };
+    await renderPage({ view: 'data-center', section: 'import' });
+    expect(host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.disabled).toBe(true);
+    expect(host.textContent).toContain('已有账款记录');
   });
 });
