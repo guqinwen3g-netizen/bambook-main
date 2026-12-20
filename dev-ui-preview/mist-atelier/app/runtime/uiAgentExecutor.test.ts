@@ -1545,4 +1545,197 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
     expect(isSensitiveElement(sensitiveDateApply)).toBe(true);
     expect(isSensitiveActionTarget({ target: 'date.apply', title: '确定', tip: '提交', action: 'click' }, sensitiveDateApply)).toBe(true);
   });
+
+  it('W151 P1-10/11: self-cleans cleanupWaiters Set, pauses on unsaved guard dialog or stalled view change, fails cleanly when nav entry missing, escapes unmatched custom combobox, and blocks free-text in strict combobox with no options', async () => {
+    // 1) cleanupWaiters Set 在多步运行结束后归零
+    const root = document.createElement('div');
+    root.className = 'mist-root';
+    const input = document.createElement('input');
+    input.name = 'plainNote';
+    setBox(input, 160, 32, 20, 20);
+    root.append(input);
+    document.body.append(root);
+    try {
+      const executor = new UiAgentExecutor({ stepDelayMs: 0, waitTimeoutMs: 300, getRoot: () => root });
+      await act(async () => {
+        executor.start([
+          { target: 'field:plainNote', title: '填写备注', tip: '填值', action: 'fill', value: 'A' },
+          { target: 'field:plainNote', title: '修改备注', tip: '填值', action: 'fill', value: 'B' },
+        ]);
+        await new Promise(resolve => setTimeout(resolve, 40));
+      });
+      expect(executor.getState().status).toBe('completed');
+      expect((executor as unknown as { cleanupWaiters: Set<() => void> }).cleanupWaiters.size).toBe(0);
+
+      // 2) navigate 遇 useUnsavedGuard 未保存确认弹窗 -> 立即转为 waiting_confirm，不在旧页盲续跑
+      const guardDialog = document.createElement('div');
+      guardDialog.setAttribute('role', 'dialog');
+      guardDialog.textContent = '离开此页面？当前未保存的填写内容将会丢失';
+      setBox(guardDialog, 320, 160, 100, 100);
+      const navExec = new UiAgentExecutor({
+        stepDelayMs: 0,
+        waitTimeoutMs: 200,
+        getRoot: () => root,
+        onNavigate: () => {
+          document.body.append(guardDialog);
+        },
+      });
+      await act(async () => {
+        navExec.start([
+          { target: 'nav.crm', title: '客户管理', tip: '跳转', action: 'navigate', value: 'crm' },
+          { target: 'field:plainNote', title: '旧页字段', tip: '不应被盲填', action: 'fill', value: 'STALE' },
+        ]);
+        await new Promise(resolve => setTimeout(resolve, 40));
+      });
+      expect(navExec.getState().status).toBe('waiting_confirm');
+      expect(navExec.getState().statusText).toContain('未保存');
+      expect(input.value).toBe('B');
+      navExec.stop();
+      guardDialog.remove();
+
+      // 3) 无 onNavigate 降级且找不到导航入口 -> 明确报 error 停止而非静默继续
+      const missingNavExec = new UiAgentExecutor({ stepDelayMs: 0, waitTimeoutMs: 80, getRoot: () => root });
+      await act(async () => {
+        missingNavExec.start([
+          { target: 'nav.nonexistent-route', title: '不存在菜单', tip: '点击菜单', action: 'navigate' },
+        ]);
+        await new Promise(resolve => setTimeout(resolve, 140));
+      });
+      expect(missingNavExec.getState().status).toBe('error');
+      expect(missingNavExec.getState().statusText).toContain('未找到目标导航入口');
+
+      // 4) navigate 预取 nextStep 后复用结果，不重复等待第二次 waitTimeoutMs
+      let waitCalls = 0;
+      const origWait = (UiAgentExecutor.prototype as unknown as { waitForElement: (...args: unknown[]) => Promise<HTMLElement | null> }).waitForElement;
+      const spyWait = vi.spyOn(UiAgentExecutor.prototype as unknown as { waitForElement: (...args: unknown[]) => Promise<HTMLElement | null> }, 'waitForElement').mockImplementation(function (this: UiAgentExecutor, ...args: unknown[]) {
+        if (args[0] === 'field:plainNote') waitCalls += 1;
+        return origWait.apply(this, args);
+      });
+      try {
+        const reuseExec = new UiAgentExecutor({
+          stepDelayMs: 0,
+          waitTimeoutMs: 200,
+          getRoot: () => root,
+          onNavigate: () => {},
+        });
+        await act(async () => {
+          reuseExec.start([
+            { target: 'nav.orders', title: '订单', tip: '跳转', action: 'navigate', value: 'orders' },
+            { target: 'field:plainNote', title: '备注', tip: '填入', action: 'fill', value: 'REUSED' },
+          ]);
+          await new Promise(resolve => setTimeout(resolve, 60));
+        });
+        expect(reuseExec.getState().status).toBe('completed');
+        expect(input.value).toBe('REUSED');
+        expect(waitCalls).toBe(1);
+      } finally {
+        spyWait.mockRestore();
+      }
+
+      // 5) navigate 前后 URL ?view= 明确未变化 -> 转 waiting_confirm 暂停
+      const prevUrl = window.location.pathname + window.location.search;
+      window.history.replaceState(null, '', '/?view=orders');
+      try {
+        const stuckNavExec = new UiAgentExecutor({
+          stepDelayMs: 0,
+          waitTimeoutMs: 120,
+          getRoot: () => root,
+          onNavigate: () => { /* 模拟守卫拦截导致未切页 */ },
+        });
+        await act(async () => {
+          stuckNavExec.start([
+            { target: 'nav.crm', title: '客户', tip: '切到客户', action: 'navigate', value: 'crm' },
+            { target: 'field:plainNote', title: '旧页字段', tip: '不应被改写', action: 'fill', value: 'BAD' },
+          ]);
+          await new Promise(resolve => setTimeout(resolve, 50));
+        });
+        expect(stuckNavExec.getState().status).toBe('waiting_confirm');
+        expect(stuckNavExec.getState().statusText).toContain('未能自动切换');
+        expect(input.value).toBe('REUSED');
+        stuckNavExec.stop();
+      } finally {
+        window.history.replaceState(null, '', prevUrl);
+      }
+
+      // 6) 自定义 button[role="combobox"] 遇 unmatched 时派发 Escape 收起弹层
+      const comboBtn = document.createElement('button');
+      comboBtn.type = 'button';
+      comboBtn.setAttribute('role', 'combobox');
+      comboBtn.setAttribute('aria-expanded', 'false');
+      comboBtn.setAttribute('aria-controls', 'w151-listbox');
+      comboBtn.dataset.aiGuide = 'w151.combo';
+      comboBtn.textContent = '请选择';
+      setBox(comboBtn, 160, 32, 20, 80);
+      const listbox = document.createElement('div');
+      listbox.id = 'w151-listbox';
+      listbox.setAttribute('role', 'listbox');
+      const opt1 = document.createElement('div');
+      opt1.setAttribute('role', 'option');
+      opt1.textContent = '选项甲';
+      setBox(opt1, 160, 28, 20, 120);
+      listbox.append(opt1);
+      setBox(listbox, 160, 60, 20, 116);
+      let escaped = false;
+      comboBtn.addEventListener('click', () => {
+        comboBtn.setAttribute('aria-expanded', 'true');
+        document.body.append(listbox);
+      });
+      comboBtn.addEventListener('keydown', (e: KeyboardEvent) => {
+        if (e.key === 'Escape') {
+          escaped = true;
+          comboBtn.setAttribute('aria-expanded', 'false');
+          listbox.remove();
+        }
+      });
+      root.append(comboBtn);
+      const comboExec = new UiAgentExecutor({ stepDelayMs: 0, waitTimeoutMs: 200, getRoot: () => root });
+      await act(async () => {
+        comboExec.start([
+          { target: 'w151.combo', title: '选选项', tip: '选不存在项', action: 'select', value: '完全不存在' },
+        ]);
+        await new Promise(resolve => setTimeout(resolve, 60));
+      });
+      expect(comboExec.getState().status).toBe('waiting_confirm');
+      expect(escaped).toBe(true);
+      comboExec.stop();
+      listbox.remove();
+
+      // 7) 严格选择模式下完全无候选项 -> 转 waiting_confirm 而非强填自由文本；非严格模式仍允许自由输入
+      const strictInput = document.createElement('input');
+      strictInput.setAttribute('role', 'combobox');
+      strictInput.setAttribute('data-strict', 'true');
+      strictInput.name = 'strictCustomer';
+      strictInput.value = '';
+      setBox(strictInput, 180, 32, 20, 140);
+      root.append(strictInput);
+      const strictExec = new UiAgentExecutor({ stepDelayMs: 0, waitTimeoutMs: 200, getRoot: () => root });
+      await act(async () => {
+        strictExec.start([
+          { target: 'field:strictCustomer', title: '选客户', tip: '无候选时应暂停', action: 'fill', value: '自由瞎填公司' },
+        ]);
+        await new Promise(resolve => setTimeout(resolve, 140));
+      });
+      expect(strictExec.getState().status).toBe('waiting_confirm');
+      expect(strictInput.value).toBe('');
+      strictExec.stop();
+
+      const freeInput = document.createElement('input');
+      freeInput.setAttribute('role', 'combobox');
+      freeInput.name = 'freeRemark';
+      freeInput.value = '';
+      setBox(freeInput, 180, 32, 20, 180);
+      root.append(freeInput);
+      const freeExec = new UiAgentExecutor({ stepDelayMs: 0, waitTimeoutMs: 200, getRoot: () => root });
+      await act(async () => {
+        freeExec.start([
+          { target: 'field:freeRemark', title: '自由输入', tip: '非严格允许自由文本', action: 'fill', value: '允许自由值' },
+        ]);
+        await new Promise(resolve => setTimeout(resolve, 80));
+      });
+      expect(freeExec.getState().status).toBe('completed');
+      expect(freeInput.value).toBe('允许自由值');
+    } finally {
+      root.remove();
+    }
+  });
 });

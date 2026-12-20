@@ -17,7 +17,7 @@ import { isTaskAttachment, TASK_ATTACHMENT_ACCEPT, TASK_ATTACHMENT_BYTES, TASK_A
 import { stableAssistantStorageScope, useAssistantConversation } from './runtime/assistantConversation';
 import { hasExecutableGuideActions, isValidAssistantResult, parseAssistantGuideSteps, type AssistantGuideStep } from './runtime/assistantResponse';
 import { AiGuideProvider, buildLocalPageGuideSteps, filterCurrentPageGuideSteps, filterCurrentPageGuideTargets, resolveGuideSectionLabel, resolveGuideViewKey, scanVisibleGuideTargets, useAiGuide, type AiGuideContinuationContext, type AiGuideStep } from './runtime/aiGuide';
-import { newConversationId } from './runtime/xiaozhuCowork';
+import { newConversationId, SSE_IDLE_TIMEOUT_MS } from './runtime/xiaozhuCowork';
 import { PersonalAgentVoiceProvider, useOptionalSharedPersonalAgentVoice } from './runtime/personalAgentVoice';
 import { useXiaozhuActivity, xiaozhuActivityLabel } from './runtime/xiaozhuActivity';
 import { recordIndex } from './runtime/xiaozhuRecords';
@@ -947,6 +947,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       if(response.ok&&contentType.includes('text/event-stream')&&response.body?.getReader){
         streamed=true;
         let donePayload:unknown=null,streamErr='';
+        let idleTimedOut=false;
         if(available()&&aiRun.current===token)setMsgs(items=>[...items,{role:'assistant',content:<p>{uiText('正在整理回复…')}</p>}]);
         const reader=response.body.getReader(),decoder=new TextDecoder();
         const hasRaf=typeof requestAnimationFrame==='function'&&typeof cancelAnimationFrame==='function';
@@ -999,9 +1000,35 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
           }else if(eventName==='done'){cancelDeltaFrame();donePayload=parsed;}
           else if(eventName==='error'){cancelDeltaFrame();streamErr=typeof parsed?.message==='string'?parsed.message:'模型服务暂不可用，请重试';}
         };
+        let idleTimer:ReturnType<typeof setTimeout>|undefined;
+        const clearIdleTimer=()=>{
+          if(idleTimer!==undefined){
+            clearTimeout(idleTimer);
+            idleTimer=undefined;
+          }
+        };
+        const resetIdleTimer=()=>{
+          clearIdleTimer();
+          idleTimer=setTimeout(()=>{
+            idleTimedOut=true;
+            controller.abort(new Error('连接中断，回复未完成'));
+            cancelReader();
+          },SSE_IDLE_TIMEOUT_MS);
+        };
+        const readChunkWithAbort=()=>new Promise<ReadableStreamReadResult<Uint8Array>>((resolve,reject)=>{
+          if(controller.signal.aborted){reject(controller.signal.reason??new Error('aborted'));return;}
+          const onAbort=()=>reject(controller.signal.reason??new Error('aborted'));
+          controller.signal.addEventListener('abort',onAbort,{once:true});
+          void reader.read().then(
+            result=>{controller.signal.removeEventListener('abort',onAbort);resolve(result);},
+            err=>{controller.signal.removeEventListener('abort',onAbort);reject(err);},
+          );
+        });
         try{
+          resetIdleTimer();
           while(true){
-            const {done,value}=await reader.read();
+            const {done,value}=await readChunkWithAbort();
+            if(!done)resetIdleTimer();
             const chunk=(value?decoder.decode(value,{stream:!done}):'')+(done&&!value?decoder.decode():'');
             const combined=buf+chunk;
             const holdTrailingCr=!done&&combined.endsWith('\r');
@@ -1012,9 +1039,11 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
             buf=holdTrailingCr?normalized+'\r':normalized;
           }
         }finally{
+          clearIdleTimer();
           cancelDeltaFrame();
           controller.signal.removeEventListener('abort',cancelReader);
         }
+        if(idleTimedOut)throw new Error(uiText('连接中断，回复未完成'));
         if(controller.signal.aborted)throw Object.assign(new Error('aborted'),{name:'AbortError'});
         if(streamErr)throw new Error(streamErr);
         if(donePayload===null)throw new Error(uiText('连接中断，回复未完成'));
@@ -1146,29 +1175,67 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       ? `用户原始需求：${intentText}\n上一步已完成页面跳转、开窗或翻页（已完成 ${ctx.completedSteps} 步，第 ${ctx.round} 轮续接）。请检查当前最新 pageTargets：若目标表单/抽屉尚未打开，请优先输出安全开窗 click 并标 continueAfterMount: true；若在多步向导中填完本页且用户还要填后续步骤的字段并存在「下一步」按钮，可直接输出安全 click「下一步」并标 continueAfterMount: true 进入下一页续填；若所有字段已齐请最后停在 confirm_gate 确认按钮，不要重复已完成步骤。`
       : `上一步已完成页面跳转、开窗或翻页（已完成 ${ctx.completedSteps} 步，第 ${ctx.round} 轮续接）。请检查当前最新 pageTargets 并继续完成用户需求。`;
 
+    const CONTINUATION_REQUEST_TIMEOUT_MS = 35_000;
+    const CONTINUATION_RETRY_DELAY_MS = 900;
+    let timedOut = false;
+    const requestPayload = JSON.stringify({
+      message: continuationPrompt,
+      history: aiHistory.current.slice(-8).map(m => ({ ...m, content: m.content.slice(0, 2000) })),
+      sourceIds: [],
+      currentView: latestGuideView,
+      pageTargets,
+      pageContext: latestPageContext,
+      continuationMode: true,
+    });
+    const waitRetryDelay = (ms: number) => new Promise<boolean>(resolve => {
+      if (controller.signal.aborted) { resolve(false); return; }
+      const onAbort = () => { clearTimeout(timer); resolve(false); };
+      const timer = setTimeout(() => {
+        controller.signal.removeEventListener('abort', onAbort);
+        resolve(!controller.signal.aborted);
+      }, ms);
+      controller.signal.addEventListener('abort', onAbort, { once: true });
+    });
+
     try {
-      const response = await fetch('/api/mist/workspaces/' + encodeURIComponent(workspace.workspace.id) + '/assistant', {
-        method: 'POST',
-        headers: {
-          ...getAuthHeaders(),
-          'Content-Type': 'application/json',
-          'Accept': 'application/json',
-          'X-Bambook-Locale': interfaceLocale(),
-        },
-        credentials: 'include',
-        signal: controller.signal,
-        body: JSON.stringify({
-          message: continuationPrompt,
-          history: aiHistory.current.slice(-8).map(m => ({ ...m, content: m.content.slice(0, 2000) })),
-          sourceIds: [],
-          currentView: latestGuideView,
-          pageTargets,
-          pageContext: latestPageContext,
-          continuationMode: true,
-        }),
-      });
-      const result = await response.json().catch(() => null);
-      if (!aiMounted.current || aiCurrent.current !== scopeAtStart || controller.signal.aborted) return null;
+      let response: Response | null = null;
+      let result: any = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        timedOut = false;
+        const attemptController = new AbortController();
+        const onOuterAbort = () => attemptController.abort(controller.signal.reason);
+        controller.signal.addEventListener('abort', onOuterAbort, { once: true });
+        const timeoutTimer = setTimeout(() => {
+          timedOut = true;
+          attemptController.abort(new Error('continuation timeout'));
+        }, CONTINUATION_REQUEST_TIMEOUT_MS);
+        try {
+          response = await fetch('/api/mist/workspaces/' + encodeURIComponent(workspace.workspace.id) + '/assistant', {
+            method: 'POST',
+            headers: {
+              ...getAuthHeaders(),
+              'Content-Type': 'application/json',
+              'Accept': 'application/json',
+              'X-Bambook-Locale': interfaceLocale(),
+            },
+            credentials: 'include',
+            signal: attemptController.signal,
+            body: requestPayload,
+          });
+          result = await response.json().catch(() => null);
+        } finally {
+          clearTimeout(timeoutTimer);
+          controller.signal.removeEventListener('abort', onOuterAbort);
+        }
+        if (!aiMounted.current || aiCurrent.current !== scopeAtStart || controller.signal.aborted) return null;
+        if (response.status === 429 && attempt === 0) {
+          const canRetry = await waitRetryDelay(CONTINUATION_RETRY_DELAY_MS);
+          if (!canRetry || !aiMounted.current || aiCurrent.current !== scopeAtStart) return null;
+          continue;
+        }
+        break;
+      }
+      if (!response) return null;
       if (!response.ok) {
         throw new Error(formatAssistantErrorMessage(result?.error?.message, '界面续接请求未完成，请重试'));
       }
@@ -1191,6 +1258,9 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       return null;
     } catch (error) {
       if (controller.signal.aborted || !aiMounted.current || aiCurrent.current !== scopeAtStart) return null;
+      if (timedOut) {
+        throw new Error(formatAssistantErrorMessage(new Error('界面续接请求超时，请重试'), '界面续接请求未完成，请重试'));
+      }
       throw new Error(formatAssistantErrorMessage(error, '界面续接请求失败，请检查网络或重试'));
     } finally {
       if (continuationControllerRef.current === controller) {

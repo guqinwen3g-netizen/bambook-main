@@ -1,5 +1,13 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { isValidAssistantResult, parseAssistantGuideSteps } from './assistantResponse';
+import {
+  GUIDE_TARGET_KEY_RE,
+  isValidAssistantResult,
+  isValidAssistantSource,
+  parseAssistantGuideSteps,
+  VIEW_ALLOWED_PREFIXES,
+} from './assistantResponse';
 
 describe('isValidAssistantResult', () => {
   it('accepts all valid read-only assistant source views emitted by the backend', () => {
@@ -133,5 +141,76 @@ describe('isValidAssistantResult', () => {
         ],
       }),
     ).toEqual([]);
+  });
+
+  it('W151 P0-1: accepts all 6 newly aligned business source views and matches backend assistant.ts source definitions', () => {
+    const sixNewSources = [
+      { id: 'suppliers:sup-1', entityId: 'sup-1', label: '某面料厂', view: 'suppliers' },
+      { id: 'products:prd-1', entityId: 'prd-1', label: 'SKU-1 府绸', view: 'products' },
+      { id: 'shippingPlans:sp-1', entityId: 'sp-1', label: 'SP-1', view: 'shipments' },
+      { id: 'qcTasks:qc-1', entityId: 'qc-1', label: 'QC-1', view: 'qc-workbench' },
+      { id: 'stock:st-1', entityId: 'st-1', label: 'B-1 坯布', view: 'inventory' },
+      { id: 'fabricCostStandards:fcs-1', entityId: 'fcs-1', label: '标准 v1', view: 'pricing' },
+    ];
+    for (const src of sixNewSources) {
+      expect(isValidAssistantSource(src, []), `${src.view} (${src.id})`).toBe(true);
+    }
+    expect(isValidAssistantResult({
+      mode: 'read_only',
+      text: '已核对 6 类补充业务来源。',
+      revision: 9,
+      sources: sixNewSources,
+    }, [])).toBe(true);
+
+    // 直接核对后端 server/src/mist/assistant.ts 全部 source: { id: '<prefix>:' + ..., view: '<view>' }，防未来漂移
+    const backendPath = path.resolve(__dirname, '../../../../server/src/mist/assistant.ts');
+    const backendSrc = fs.readFileSync(backendPath, 'utf8');
+    const sourcePattern = /source:\s*\{\s*id:\s*'([a-zA-Z0-9]+):'\s*\+[^\n]*?view:\s*'([a-z0-9/_:-]+)'/g;
+    const discovered = new Map<string, Set<string>>();
+    for (const match of backendSrc.matchAll(sourcePattern)) {
+      const [, prefix, view] = match;
+      if (!discovered.has(view)) discovered.set(view, new Set());
+      discovered.get(view)!.add(prefix);
+    }
+    expect(discovered.size).toBeGreaterThanOrEqual(18);
+    for (const [view, prefixes] of discovered.entries()) {
+      const allowed = VIEW_ALLOWED_PREFIXES[view];
+      expect(allowed, `Missing view "${view}" in VIEW_ALLOWED_PREFIXES`).toBeDefined();
+      for (const prefix of prefixes) {
+        expect(allowed, `Missing prefix "${prefix}" for view "${view}"`).toContain(prefix);
+      }
+    }
+  });
+
+  it('W151 P0-2: aligns GUIDE_TARGET_KEY_RE with backend PAGE_TARGET_KEY_RE for multi-row field suffixes', () => {
+    const backendPath = path.resolve(__dirname, '../../../../server/src/mist/assistant.ts');
+    const backendSrc = fs.readFileSync(backendPath, 'utf8');
+    const match = backendSrc.match(/const PAGE_TARGET_KEY_RE = (\/.*\/[a-z]*);/);
+    expect(match, 'PAGE_TARGET_KEY_RE must exist in server/src/mist/assistant.ts').not.toBeNull();
+    const backendLiteral = `/${GUIDE_TARGET_KEY_RE.source}/${GUIDE_TARGET_KEY_RE.flags}`;
+    expect(backendLiteral).toBe(match![1]);
+
+    // 正例：多行表单下标后缀 #1..#999
+    expect(isValidAssistantResult({
+      mode: 'read_only',
+      text: 'ok',
+      revision: 1,
+      sources: [],
+      guideSteps: [
+        { target: 'field:单价#2', title: '填写第 2 行单价', tip: '输入报价单价', action: 'fill', value: '18.5' },
+        { target: 'field:unitPrice#100', title: '填写第 100 行', tip: '输入单价', action: 'fill', value: '9' },
+      ],
+    }, [])).toBe(true);
+
+    // 负例：超界（4 位）、空下标、非 field 前缀（字符串拼接避免 mist:check no-hex 将 #1234 误判为颜色）
+    for (const badTarget of [`field:单价${'#'}1234`, 'field:单价#', 'orders.create#2']) {
+      expect(isValidAssistantResult({
+        mode: 'read_only',
+        text: 'ok',
+        revision: 1,
+        sources: [],
+        guideSteps: [{ target: badTarget, title: '异常', tip: '应拒绝' }],
+      }, []), `Should reject ${badTarget}`).toBe(false);
+    }
   });
 });

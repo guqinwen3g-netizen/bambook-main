@@ -579,12 +579,27 @@ it('W50 voice input: renders wave indicator, streams interimResults, auto-sends 
     expect(bridge.fetch).toHaveBeenCalledTimes(1);
     expect(field.value).toBe('查订单 SO-ONE');
 
-    // 3. 权限被拒时显示可恢复提示且不抛异常
-    await click(getByRole(drawer, 'button', { name: uiText('语音输入') }));
-    await act(async () => {
-      instances[3].onerror?.({ error: 'not-allowed' });
-    });
-    expect(drawer.textContent).toContain('请允许麦克风权限后重试');
+    // 3. 权限被拒时显示可恢复持久 alert 提示且不抛异常，4.5s 后仍不自动消失，用户编辑或重试时清除
+    vi.useFakeTimers();
+    try {
+      await click(getByRole(drawer, 'button', { name: uiText('语音输入') }));
+      await act(async () => {
+        instances[3].onerror?.({ error: 'not-allowed' });
+      });
+      const alertNode = drawer.querySelector('[role="alert"]');
+      expect(alertNode?.textContent).toContain('请允许麦克风权限后重试');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      expect(drawer.querySelector('[role="alert"]')?.textContent).toContain('请允许麦克风权限后重试');
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, '改为打字');
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      expect(drawer.querySelector('[role="alert"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   } finally {
     if (originalSpeech === undefined) delete (window as any).SpeechRecognition;
     else (window as any).SpeechRecognition = originalSpeech;
@@ -956,6 +971,89 @@ it('W58 P0-3/P0-4/P0-5/Dim-3: renders non-blank continuation fallback bubble, pr
     const activeDrawer = document.body.querySelector<HTMLElement>('.mist-ai-float');
     expect(activeDrawer?.textContent).toContain('当前没有下一步可自动执行的控件，请人工核对后继续。');
     openBtn.remove();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('W151 P1-8: aborts stalled drawer SSE streams after SSE_IDLE_TIMEOUT_MS and retries guide continuation once on 429', async () => {
+  vi.useFakeTimers();
+  try {
+    await mount();
+    const drawer = await open();
+
+    // 1) SSE 半开连接：先发一段 delta，随后挂起不再返回 -> 达到 SSE_IDLE_TIMEOUT_MS 后自动中断、保留部分文本、释放 aiBusy
+    const encoder = new TextEncoder();
+    const stalledStream = new ReadableStream<Uint8Array>({
+      start(streamController) {
+        streamController.enqueue(encoder.encode('event: delta\ndata: {"chunk":"半截流式内容"}\n\n'));
+      },
+    });
+    bridge.fetch.mockResolvedValueOnce(new Response(stalledStream, {
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+    }));
+
+    await send('帮我查一下半开流');
+    expect(drawer.textContent).toContain('半截流式内容');
+    // 生成中，发送按钮应切换为停止生成
+    expect(queryByRole(drawer, 'button', { name: uiText('停止生成') })).not.toBeNull();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(45_100);
+    });
+    expect(drawer.textContent).toContain('半截流式内容');
+    expect(drawer.textContent).toContain('连接中断');
+    expect(queryByRole(drawer, 'button', { name: uiText('停止生成') })).toBeNull();
+    expect(queryByRole(drawer, 'button', { name: uiText('重试此问题') })).not.toBeNull();
+
+    // 2) requestGuideContinuation 遇 429 忙拒 -> 短延迟重试 1 次并成功续接执行
+    const rootEl = host.querySelector('.mist-root')!;
+    const canvasEl = rootEl.querySelector('.mist-canvas') ?? rootEl;
+    const triggerBtn = document.createElement('button');
+    triggerBtn.dataset.aiGuide = 'w151.open-429';
+    triggerBtn.dataset.aiGuideLabel = '打开测试表单';
+    triggerBtn.textContent = '打开测试表单';
+    triggerBtn.getBoundingClientRect = () => ({ x: 100, y: 100, left: 100, top: 100, width: 140, height: 34, right: 240, bottom: 134, toJSON: () => ({}) });
+    canvasEl.append(triggerBtn);
+
+    const contTarget = document.createElement('input');
+    contTarget.name = 'w151RetryNote';
+    contTarget.getBoundingClientRect = () => ({ x: 100, y: 180, left: 100, top: 180, width: 180, height: 34, right: 280, bottom: 214, toJSON: () => ({}) });
+    canvasEl.append(contTarget);
+
+    bridge.fetch.mockResolvedValueOnce(response({
+      mode: 'read_only',
+      text: '先打开表单。',
+      revision: 3,
+      sources: [],
+      guideSteps: [
+        { target: 'w151.open-429', title: '打开表单', tip: '点击开窗', action: 'click', continueAfterMount: true },
+      ],
+    }));
+    bridge.fetch.mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: '系统繁忙' } }), {
+      status: 429,
+      headers: { 'Content-Type': 'application/json' },
+    }));
+    bridge.fetch.mockResolvedValueOnce(response({
+      mode: 'read_only',
+      text: '重试成功，继续填写。',
+      revision: 3,
+      sources: [],
+      guideSteps: [
+        { target: 'field:w151RetryNote', title: '填写说明', tip: '填入文本', action: 'fill', value: '重试填好了' },
+      ],
+    }));
+
+    const callsBefore = bridge.fetch.mock.calls.length;
+    await send('帮我打开测试表单并填写说明');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2200);
+    });
+    expect(bridge.fetch.mock.calls.length).toBe(callsBefore + 3);
+    expect(contTarget.value).toBe('重试填好了');
+    triggerBtn.remove();
+    contTarget.remove();
   } finally {
     vi.useRealTimers();
   }

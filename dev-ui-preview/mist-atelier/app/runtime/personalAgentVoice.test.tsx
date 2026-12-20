@@ -7,6 +7,7 @@ const seam = vi.hoisted(() => ({ api: vi.fn(), media: vi.fn(), close: vi.fn(), s
 vi.mock('./workspace', () => ({ mistApiRequest: (...args: any[]) => seam.api(...args) }));
 const context = { audioWorklet: { addModule: vi.fn(async () => undefined) }, createMediaStreamSource: vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() })), createGain: vi.fn(() => ({ gain: { value: 0 }, connect: vi.fn(), disconnect: vi.fn() })), destination: {} };
 vi.mock('./voiceAudio', () => ({ RealtimePcmPlayer: { create: () => ({ getAudioContext: () => context, isPlaying: () => false, stop: seam.stopAudio, close: seam.close, enqueue: vi.fn(async () => undefined) }) } }));
+import { formatVoiceErrorMessage as sharedFormatVoiceErrorMessage, isPermissionDeniedVoiceError } from '../../../../components/mist/ai';
 import { formatVoiceErrorMessage, PersonalAgentVoiceProvider, usePersonalAgentVoice, useSharedPersonalAgentVoice } from './personalAgentVoice';
 let root: Root, host: HTMLDivElement;
 let latestVoice: ReturnType<typeof usePersonalAgentVoice>;
@@ -257,4 +258,61 @@ it('W75-Fix-A: clears provider conversationId when explicitly set to undefined w
   expect(posts).toHaveLength(2);
   expect(posts[0]).toMatchObject({ conversationId: 'conv-1' });
   expect(posts[1]).not.toHaveProperty('conversationId');
+});
+
+it('W151 P2-12/13: re-checks voice status after initial false, guards setTaskListener cleanup by identity, and shares formatVoiceErrorMessage', async () => {
+  expect(formatVoiceErrorMessage).toBe(sharedFormatVoiceErrorMessage);
+  expect(isPermissionDeniedVoiceError('not-allowed')).toBe(true);
+  expect(isPermissionDeniedVoiceError('service-not-allowed')).toBe(true);
+  expect(isPermissionDeniedVoiceError(new DOMException('denied', 'NotAllowedError'))).toBe(true);
+  expect(isPermissionDeniedVoiceError('no-speech')).toBe(false);
+  expect(formatVoiceErrorMessage('not-allowed', 'speech')).toBe('请允许麦克风权限后重试');
+  expect(formatVoiceErrorMessage('not-allowed', 'realtime')).toContain('网站设置中将麦克风改为允许');
+
+  // 1) 初始预检返回 configured: false，随后后台新开启语音 -> 点击 start 仍发起实查并成功建连
+  let configured = false;
+  seam.api.mockImplementation(async (url: string, init: any) => {
+    if (init?.method === 'POST') return { id: 'call-recheck', ticket: 'ticket-recheck' };
+    return { configured };
+  });
+  await act(async () => { root.render(<Harness workspaceId="ws-toggle" />); });
+  await flush();
+  configured = true;
+  await click('start');
+  expect(Socket.instances).toHaveLength(1);
+  expect(seam.media).toHaveBeenCalledTimes(1);
+
+  // 2) 双挂载切换时，旧消费者 unmount 调用 setTaskListener(null, listener) 不误清新消费者的 listener
+  const taskFromOld = vi.fn();
+  const taskFromNew = vi.fn();
+  function ConsumerA() {
+    useSharedPersonalAgentVoice('u1:ws-dual', 'ws-dual', taskFromOld, 'conv-dual');
+    return <span>consumer-a</span>;
+  }
+  function ConsumerB() {
+    const voice = useSharedPersonalAgentVoice('u1:ws-dual', 'ws-dual', taskFromNew, 'conv-dual');
+    return <button type="button" onClick={() => void voice.start()}>start dual</button>;
+  }
+  let setMode!: (m: 'a' | 'both' | 'b') => void;
+  function DualShell() {
+    const [mode, updateMode] = React.useState<'a' | 'both' | 'b'>('a');
+    setMode = updateMode;
+    return (
+      <PersonalAgentVoiceProvider scope="u1:ws-dual" workspaceId="ws-dual">
+        {(mode === 'a' || mode === 'both') && <ConsumerA />}
+        {(mode === 'both' || mode === 'b') && <ConsumerB />}
+      </PersonalAgentVoiceProvider>
+    );
+  }
+  Socket.instances = [];
+  await act(async () => { root.render(<DualShell />); });
+  await act(async () => { setMode('both'); });
+  await act(async () => { setMode('b'); });
+  await click('start dual');
+  const dualSocket = Socket.instances[0];
+  act(() => dualSocket.event({ type: 'ready' }));
+  act(() => dualSocket.event({ type: 'task', item: { id: 'task-dual', conversationId: 'conv-dual' } }));
+  await flush();
+  expect(taskFromOld).not.toHaveBeenCalled();
+  expect(taskFromNew).toHaveBeenCalledWith(expect.objectContaining({ id: 'task-dual' }));
 });
