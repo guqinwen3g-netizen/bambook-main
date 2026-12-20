@@ -711,4 +711,34 @@ describe('W169: FX settle/reverse finite & BigInt minor guards', () => {
     const bigReversed = applyMistCommand(bigSettled.state, { type: 'finance.fx.reverse', payload: { id: bigSettled.result.id as string, reason: '大额账户正常冲回' } }, ctx);
     expect(bigReversed.state.fxRecords!.find(r => r.id === bigSettled.result.id)!.reversed).toBeTruthy();
   });
+
+  it('R3: allows negative payment reversal vouchers when computing bank balance for FX settle and reverse', () => {
+    const ctx = context();
+    let state = createMistState(ctx, 'empty');
+    const run = (command: MistCommand) => {
+      const res = applyMistCommand(state, command, ctx);
+      state = res.state;
+      return res.result as Record<string, any>;
+    };
+    const usd = run({ type: 'finance.account.save', payload: { name: 'USD户', bankName: '测试行', accountNo: 'USD-2001', currency: 'USD', openingDate: '2026-01-01', openingBalance: 500 } }).id as string;
+    const cny = run({ type: 'finance.account.save', payload: { name: 'CNY户', bankName: '测试行', accountNo: 'CNY-2001', currency: 'CNY', openingDate: '2026-01-01', openingBalance: 0 } }).id as string;
+
+    // USD 账户发生付款 400 + 冲回（产生 -400 的 reversalOf 负额凭证），余额恢复 500
+    const usdPayId = run({ type: 'finance.payment.save', payload: { date: '2026-04-01', payee: '供应商A', amount: 400, currency: 'USD', ref: 'PAY-USD-1', accountId: usd } }).id as string;
+    run({ type: 'finance.payment.reverse', payload: { paymentId: usdPayId, reason: '重复付款冲回' } });
+    expect(state.payments.some(p => p.accountId === usd && p.amount === -400)).toBe(true);
+
+    // 结汇 500 USD -> 3550 CNY（若误拦负额凭证会抛 DATA_INVALID 或余额仅 100）
+    const settleId = run({ type: 'finance.fx.settle', payload: { date: '2026-04-02', fromAccountId: usd, toAccountId: cny, amount: 500, localAmount: 3550, ref: 'S-REV-OK' } }).id as string;
+    expect(settleId).toBeTruthy();
+
+    // CNY 账户发生付款 3000 + 冲回（产生 -3000 的 reversalOf 负额凭证），余额恢复 3550
+    const cnyPayId = run({ type: 'finance.payment.save', payload: { date: '2026-04-02', payee: '供应商B', amount: 3000, currency: 'CNY', ref: 'PAY-CNY-1', accountId: cny } }).id as string;
+    run({ type: 'finance.payment.reverse', payload: { paymentId: cnyPayId, reason: '退票冲回' } });
+    expect(state.payments.some(p => p.accountId === cny && p.amount === -3000)).toBe(true);
+
+    // 冲回结汇需 CNY 余额 >= 3550，正常通过且不误报 DATA_INVALID
+    run({ type: 'finance.fx.reverse', payload: { id: settleId, reason: '核对后冲回结汇' } });
+    expect(state.fxRecords!.find(r => r.id === settleId)!.reversed).toBeTruthy();
+  });
 });

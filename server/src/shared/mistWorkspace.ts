@@ -1015,7 +1015,7 @@ function strictAccountBalanceMinorBigInt(state: MistState, account: NonNullable<
     if (r.accountId === account.id) balance += strictStoredMinorBigInt(r.amount, `账户 ${account.code} 到账 ${r.code} 金额`);
   }
   for (const x of state.payments) {
-    if (x.accountId === account.id) balance -= strictStoredMinorBigInt(x.amount, `账户 ${account.code} 付款 ${x.code} 金额`);
+    if (x.accountId === account.id) balance -= strictStoredMinorBigInt(x.amount, `账户 ${account.code} 付款 ${x.code} 金额`, true);
   }
   for (const row of state.fxRecords || []) {
     if (row.kind !== 'settlement' || row.reversed) continue;
