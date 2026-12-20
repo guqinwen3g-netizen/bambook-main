@@ -1204,6 +1204,25 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-stat { container-type: inline-size; min-width: 0; }
 .mist-stat-v { flex-wrap: wrap; row-gap: 4px; min-width: 0; overflow-wrap: break-word; font-size: clamp(20px, 21cqi, var(--mist-stat-max, var(--mist-text-stat))); }
 .mist-sumbar-big { white-space: normal; overflow-wrap: break-word; }
+.mist-calc-summary { min-width: 0; }
+.mist-calc-summary .mist-sumbar { grid-template-columns: repeat(var(--mist-sum-cols, 1), minmax(0, 1fr)); overflow: hidden; }
+.mist-calc-summary[data-cols="1"] .mist-sumbar { grid-template-columns: minmax(0, 1fr); }
+.mist-calc-summary[data-cols="2"] .mist-sumbar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.mist-calc-summary[data-cols="3"] .mist-sumbar { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.mist-calc-summary .mist-sumbar > div { padding: 16px 18px; min-width: 0; }
+.mist-calc-summary .mist-sumbar-big { font-size: clamp(20px, 1.8vw, 26px); font-variant-numeric: tabular-nums; }
+.mist-calc-summary .mist-calc-num { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.mist-calc-summary[data-cols="2"] .mist-sumbar > div:nth-child(odd) { border-left: 0; }
+.mist-calc-summary[data-cols="2"] .mist-sumbar > div:nth-child(n+3) { border-top: 1px solid var(--mist-line); }
+.mist-calc-summary[data-cols="3"] .mist-sumbar > div + div { border-left: 1px solid var(--mist-line); border-top: 0; }
+@media (max-width: 760px) {
+  .mist-calc-summary .mist-sumbar,
+  .mist-calc-summary[data-cols="2"] .mist-sumbar,
+  .mist-calc-summary[data-cols="3"] .mist-sumbar { grid-template-columns: minmax(0, 1fr); }
+  .mist-calc-summary .mist-sumbar > div + div,
+  .mist-calc-summary[data-cols="2"] .mist-sumbar > div + div,
+  .mist-calc-summary[data-cols="3"] .mist-sumbar > div + div { border-left: 0; border-top: 1px solid var(--mist-line); }
+}
 .mist-pipeline > button { min-width: 0; }
 .mist-pipeline small { white-space: normal; align-items: flex-start; line-height: 1.3; overflow-wrap: anywhere; }
 .mist-pipeline small i { margin-top: 4px; }

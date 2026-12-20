@@ -19,6 +19,7 @@ export function cartonVolume(l: number, w: number, h: number, cartons: number, g
 export const YARN_UNITS = { Ne: { label: '英支 Ne', toTex: (v: number) => 590.5 / v, fromTex: (t: number) => 590.5 / t }, Nm: { label: '公支 Nm', toTex: (v: number) => 1000 / v, fromTex: (t: number) => 1000 / t }, D: { label: '旦尼尔 D', toTex: (v: number) => v / 9, fromTex: (t: number) => t * 9 }, tex: { label: 'tex', toTex: (v: number) => v, fromTex: (t: number) => t } } as const;
 type YarnUnit = keyof typeof YARN_UNITS;
 type Rate = { currency: string; month: string; rate: string };
+const numValue = (text: string) => <span className="mist-calc-num" style={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>{text}</span>;
 export function BusinessCalculators({ rates = [] }: { rates?: Rate[] }) {
   const locale = useInterfaceLanguage();
   const englishReady = isEnglishCatalogueLoaded();
@@ -46,16 +47,26 @@ export function BusinessCalculators({ rates = [] }: { rates?: Rate[] }) {
     () =>
       v
         ? [
-            { label: '单箱体积', value: fmt(v.cartonCbm, 4) + ' m³' },
-            { label: '总体积', value: fmt(v.totalCbm, 3) + ' m³' },
-            { label: '总毛重', value: v.totalGross === null ? '—' : fmt(v.totalGross, 2) + ' kg' },
-            { label: '空运体积重（÷6000）', value: fmt(v.airChargeableKg, 2) + ' kg' },
+            { label: '单箱体积', value: numValue(fmt(v.cartonCbm, 4) + ' m³') },
+            { label: '总体积', value: numValue(fmt(v.totalCbm, 3) + ' m³') },
+            { label: '总毛重', value: v.totalGross === null ? '—' : numValue(fmt(v.totalGross, 2) + ' kg') },
+            { label: '空运体积重（÷6000）', value: numValue(fmt(v.airChargeableKg, 2) + ' kg') },
           ]
         : [{ label: '结果', value: uiText('填写长宽高与整数箱数') }],
     [v?.cartonCbm, v?.totalCbm, v?.totalGross, v?.airChargeableKg, locale, englishReady],
   );
   const weightSummary = React.useMemo(
-    () => [{ label: '换算结果', value: g !== null && o !== null ? `${fmt(g, 1)} g/m² ≈ ${fmt(o, 2)} oz/yd²` : uiText('输入任一克重') }],
+    () => [
+      {
+        label: '换算结果',
+        value:
+          g !== null && o !== null ? (
+            <>{numValue(`${fmt(g, 1)} g/m²`)} ≈ {numValue(`${fmt(o, 2)} oz/yd²`)}</>
+          ) : (
+            uiText('输入任一克重')
+          ),
+      },
+    ],
     [g, o, locale, englishReady],
   );
   const yarnOptions = React.useMemo(
@@ -67,22 +78,22 @@ export function BusinessCalculators({ rates = [] }: { rates?: Rate[] }) {
       tex
         ? (Object.keys(YARN_UNITS) as YarnUnit[])
             .filter(k => k !== yarnUnit)
-            .map(k => ({ label: uiText(YARN_UNITS[k].label), value: fmt(YARN_UNITS[k].fromTex(tex), k === 'D' ? 0 : 1) }))
+            .map(k => ({ label: uiText(YARN_UNITS[k].label), value: numValue(fmt(YARN_UNITS[k].fromTex(tex), k === 'D' ? 0 : 1)) }))
         : [{ label: '结果', value: uiText('输入大于零的细度') }],
     [tex, yarnUnit, locale, englishReady],
   );
+  const fxRateNum = pick ? Number(pick.rate) : NaN;
+  const fxConverted = fa !== null && Number.isFinite(fxRateNum) && fxRateNum > 0 ? fa * fxRateNum : NaN;
+  const fxReady = Boolean(pick && fa !== null && Number.isFinite(fxConverted));
   const fxSummary = React.useMemo(
-    () => {
-      const rate = pick ? Number(pick.rate) : NaN;
-      const converted = fa !== null && Number.isFinite(rate) && rate > 0 ? fa * rate : NaN;
-      return pick && fa !== null && Number.isFinite(converted)
+    () =>
+      fxReady && pick
         ? [
-            { label: uiText('折人民币'), value: fmt(converted === 0 ? 0 : converted, 2) + ' CNY' },
+            { label: uiText('折人民币'), value: numValue(fmt(fxConverted === 0 ? 0 : fxConverted, 2) + ' CNY') },
             { label: '汇率', value: ui`${pick.rate}（${pick.month} 月末）` },
           ]
-        : [{ label: '结果', value: uiText('输入金额') }];
-    },
-    [pick?.rate, pick?.month, fa, locale, englishReady],
+        : [{ label: '结果', value: uiText('输入金额') }],
+    [fxReady, fxConverted, pick?.rate, pick?.month, locale, englishReady],
   );
   return <>
     <Card className="mist-col-6"><CardHeader title={uiText("装箱体积")} sub={uiText("外箱尺寸按厘米；结果仅供订舱和报价参考。")} /><div className="mist-card-body">
@@ -93,28 +104,28 @@ export function BusinessCalculators({ rates = [] }: { rates?: Rate[] }) {
         <Field label={uiText("箱数")}><TextInput type="number" min={0} step={1} value={box.cartons} onChange={set('cartons')} /></Field>
         <Field label={uiText("单箱毛重 kg")} hint={uiText("可不填")}><TextInput type="number" min={0} value={box.gross} onChange={set('gross')} /></Field>
       </FormGrid>
-      <SummaryBar items={boxSummary} />
+      <div className="mist-calc-summary" data-cols={v ? '2' : '1'}><SummaryBar items={boxSummary} /></div>
     </div></Card>
     <Card className="mist-col-6"><CardHeader title={uiText("面料克重换算")} sub={uiText("g/m² 与 oz/yd² 互换（1 oz/yd² ≈ 33.906 g/m²）。")} /><div className="mist-card-body">
       <FormGrid>
         <Field label={uiText("克重 g/m²")}><TextInput type="number" min={0} value={gsm} onChange={e => { setGsm(e.target.value); const n = num(e.target.value); setOz(n === null ? '' : String(Math.round(n / GSM_PER_OZ_YD2 * 100) / 100)); }} /></Field>
         <Field label={uiText("克重 oz/yd²")}><TextInput type="number" min={0} value={oz} onChange={e => { setOz(e.target.value); const n = num(e.target.value); setGsm(n === null ? '' : String(Math.round(n * GSM_PER_OZ_YD2 * 10) / 10)); }} /></Field>
       </FormGrid>
-      <SummaryBar items={weightSummary} />
+      <div className="mist-calc-summary" data-cols="1"><SummaryBar items={weightSummary} /></div>
     </div></Card>
     <Card className="mist-col-6"><CardHeader title={uiText("纱线细度换算")} /><div className="mist-card-body">
       <FormGrid>
         <Field label={uiText("细度")}><TextInput aria-label={uiText("纱线细度")} type="number" min={0} value={yarn} onChange={e => setYarn(e.target.value)} /></Field>
         <Field label={uiText("单位")}><Select aria-label={uiText("纱线细度单位")} value={yarnUnit} options={yarnOptions} onChange={e => setYarnUnit(e.target.value as YarnUnit)} /></Field>
       </FormGrid>
-      <SummaryBar items={yarnSummary} />
+      <div className="mist-calc-summary" data-cols={tex ? '3' : '1'}><SummaryBar items={yarnSummary} /></div>
     </div></Card>
     {latest.length > 0 && <Card className="mist-col-6"><CardHeader title={uiText("汇率换算")} /><div className="mist-card-body">
       <FormGrid>
         <Field label={uiText("金额")}><TextInput aria-label={uiText("外币金额")} type="number" min={0} value={fxAmount} onChange={e => setFxAmount(e.target.value)} /></Field>
         <Field label={uiText("币种")}><Select aria-label={uiText("外币币种")} value={pick?.currency || ''} options={latest.map(r => ({ value: r.currency, label: r.currency }))} onChange={e => setFxCurrency(e.target.value)} /></Field>
       </FormGrid>
-      <SummaryBar items={fxSummary} />
+      <div className="mist-calc-summary" data-cols={fxReady ? '2' : '1'}><SummaryBar items={fxSummary} /></div>
     </div></Card>}
   </>;
 }

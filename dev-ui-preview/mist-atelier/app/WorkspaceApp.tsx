@@ -739,6 +739,8 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   const canManageCompany = workspace.workspace?.access?.canManageCompany ?? workspace.workspace?.access?.role === 'owner';
   const canTeamDashboard = !platformOnly && !platformCompany && session.canAccessView(View.Dashboard) && (canManageCompany || session.hasPermission('relations:admin'));
   const sections = useSections(activeLocale, canTeamDashboard);
+  const mesModule = getModuleByView(View.MES);
+  const canMes = !platformOnly && !platformCompany && !!mesModule && session.canAccessView(View.MES) && !sections.some(section => section.items.some(item => item.id === mesModule.id));
   // 侧栏「开发与寻样」回到本次会话最近查看的页签；未查看过时为「成衣开发」。
   const lastDevelopmentTab = React.useRef<DevelopmentListTab | null>(null);
   if (route.view === 'development') lastDevelopmentTab.current = developmentListTab(route.section);
@@ -1263,6 +1265,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       ...(state ? workspaceSearchRecords(state, canView, { canCreateDevelopment }).map(r => ({ id: r.view + '-' + r.id, group: r.group, label: r.label, hint: r.hint, keywords: r.keywords, preserveLabel: true, preserveHint: true, icon: SEARCH_ICONS[r.group], run: () => go(r.view, r.id, r.target) })) : []),
       ...sections.flatMap(section => section.items.map(item => ({ id: 'go-' + item.id, group: '跳转', label: item.label, hint: section.label, ...(item.id === 'customs' ? { keywords: '出口退税 退税 退税率 信用证 LC 报关 清关' } : item.id === 'dashboard' ? { keywords: '全景看板 业务全景 团队 团队在手 周报 督办 dashboard team' } : {}), icon: item.icon, run: () => navigateModule(item.id) }))),
       ...(canTeamDashboard ? [{ id: 'go-dashboard-team', group: '跳转', label: '团队看板', hint: '业务全景', keywords: '团队 团队在手 周报 督办 业务全景 team nudge', icon: Users, run: () => go('dashboard', undefined, { section: 'team' }) }] : []),
+      ...(canMes && mesModule ? [{ id: 'go-' + mesModule.id, group: '跳转', label: mesModule.productLabel, hint: '管理与工具', keywords: '历史加工记录 加工履行记录 委外加工 MES mes processing history', icon: mesModule.icon, run: () => navigateModule(mesModule.id) }] : []),
       ...(canDevelopment ? DEVELOPMENT_LIST_TABS.flatMap(tab => {
         const list = developmentListTarget(tab.value), create = developmentCreateTarget(tab.value);
         return [
@@ -1278,7 +1281,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       { id: 'theme', group: '操作', label: '切换深浅色', icon: Moon, run: toggleTheme },
       ...(canAI && routeBase !== 'assistant' ? [{ id: 'ai', group: '操作', label: '问小竹', hint: '⌘ J', icon: Sparkles, run: () => openAIRef.current() }] : []),
     ];
-  }, [palette, state, session.canAccessView, sections, canTeamDashboard, canDevelopment, canCreateDevelopment, platformOnly, platformCompany, toggleTheme, canAI, routeBase, go, navigateModule]);
+  }, [palette, state, session.canAccessView, sections, canTeamDashboard, canMes, mesModule, canDevelopment, canCreateDevelopment, platformOnly, platformCompany, toggleTheme, canAI, routeBase, go, navigateModule]);
   const commands = React.useMemo<CommandItem[]>(() => {
     if (!palette) return [];
     const trimmed = query.trim();
