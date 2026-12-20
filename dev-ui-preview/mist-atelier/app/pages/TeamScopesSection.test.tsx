@@ -472,3 +472,69 @@ it('W148-R2 BLOCKER-3: captures editRevisionRef on edit(row) across rev 1 -> 5 b
   await act(async () => ([...host.querySelectorAll('button')].find(b => b.textContent === '保存范围') as HTMLButtonElement).click());
   expect(api.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'teamScope.save' }), { expectedRevision: 6 });
 });
+
+it('W165 P1-1: displays saveError Banner even when 300ms preview is loaded, keeps unsaved guard active, and avoids duplicate conflict banners', async () => {
+  vi.useFakeTimers();
+  let n = 0;
+  api.state = createMistState({ id: () => `w165-save-err-${++n}`, now: '2026-10-13T00:00:00Z', actorName: 'boss' } as any, 'empty');
+  let serverScope: any = { conditions: [{ id: 'c1', line: 'fabric', season: 'SS26' }], picks: [], exclusions: [], updatedAt: '2026-10-13T01:00:00Z', updatedById: 'u1', updatedBy: '甲', history: [] };
+  const teams = [
+    { id: 't1', name: '面料一组', scope: serverScope, counts },
+    { id: 't2', name: '成衣二组', scope: { conditions: [{ id: 'c2', line: 'garment', season: 'AW26' }], picks: [], exclusions: [], history: [] }, counts },
+  ];
+  api.request.mockImplementation(async (path: string) => path.endsWith('/team-scopes')
+    ? { teams }
+    : { preview: { counts, readonlyCounts: { order: 0, quotation: 0, development: 0, opportunity: 0 }, byLine: {}, records: {}, items: [{ kind: 'order', id: 'SO-W165', code: 'SO-W165', name: '', access: 'collaborate' }], warnings: [] } });
+  const host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  try {
+    await act(async () => root.render(<MistRoot><TeamScopesSection canEdit /></MistRoot>));
+    const teamButtons = () => [...host.querySelectorAll('button')].filter(b => b.textContent?.trim() === '调整范围') as HTMLButtonElement[];
+    await act(async () => teamButtons()[0].click());
+
+    // Wait for 300ms preview response so preview !== null
+    await act(async () => { vi.advanceTimersByTime(350); });
+    expect(host.textContent).toContain('订单 SO-W165');
+
+    // Dirty the draft so unsaved guard applies
+    const note = host.querySelector('input[aria-label="调整说明"]') as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(note, '测试草稿');
+      note.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    // Save rejects while preview is loaded -> error MUST be visible in its own Banner
+    api.run.mockRejectedValueOnce(new Error('网络波动未保存'));
+    await act(async () => ([...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '保存范围') as HTMLButtonElement).click());
+    expect(host.textContent).toContain('网络波动未保存');
+    expect(host.textContent).toContain('订单 SO-W165');
+    expect(host.querySelectorAll('.mist-banner').length).toBe(1);
+    expect(host.querySelector('.mist-banner')?.textContent).toContain('网络波动未保存');
+
+    // Unsaved guard must still be active after save failure
+    await act(async () => teamButtons()[1].click());
+    const guardDialog = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+    await act(async () => getByRole(guardDialog, 'button', { name: '继续编辑' }).click());
+    expect(host.textContent).toContain('面料一组 · 范围条件');
+    expect(host.textContent).toContain('网络波动未保存');
+
+    // Switching teams (discarding changes) clears saveError
+    await act(async () => teamButtons()[1].click());
+    const discardDialog = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+    await act(async () => getByRole(discardDialog, 'button', { name: '放弃更改离开' }).click());
+    expect(host.textContent).toContain('成衣二组 · 范围条件');
+    expect(host.textContent).not.toContain('网络波动未保存');
+
+    // Conflict path shows only the warn conflict Banner, never duplicate banners
+    await act(async () => teamButtons()[0].click());
+    await act(async () => { vi.advanceTimersByTime(350); });
+    teams[0] = { ...teams[0], scope: { ...serverScope, updatedAt: '2026-10-13T02:00:00Z', updatedById: 'u2', updatedBy: '乙' } };
+    await act(async () => ([...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '保存范围') as HTMLButtonElement).click());
+    expect(api.run).toHaveBeenCalledTimes(1);
+    expect(host.querySelectorAll('.mist-banner').length).toBe(1);
+    expect(host.querySelector('.mist-banner')?.textContent).toContain('规则已更新，请核对后重试');
+  } finally {
+    host.remove();
+  }
+});

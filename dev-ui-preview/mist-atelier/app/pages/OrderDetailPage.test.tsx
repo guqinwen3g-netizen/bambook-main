@@ -2770,3 +2770,183 @@ it('W138-Pack-C R2: handles sealed PI->SC advance, retry-safe sealPick/discard/i
     expect(store.run).toHaveBeenCalledWith({ type: 'order.governance.submit', payload: { orderId } });
   }
 });
+
+it('W165 P2-1: localizes orderChangeRows labels and known enum values in en-US without rewriting style, item name, or breakdown business values', async () => {
+  await ensureEnglishCatalogue();
+  setInterfaceLanguage('en-US');
+  try {
+    const order = store.state!.orders[0];
+    const line = store.state!.orderLines[0];
+    store.state!.files.push(
+      { id: 'file-a', name: 'po-a.pdf', mime: 'application/pdf', size: 100, at: context.now, by: 'sales' } as any,
+      { id: 'file-b', name: 'po-b.pdf', mime: 'application/pdf', size: 120, at: context.now, by: 'sales' } as any,
+    );
+    store.state!.email = {
+      ...(store.state!.email || { accounts: [], threads: [], drafts: [], messages: [] }),
+      messages: [
+        {
+          id: 'mail-empty-subj',
+          folder: 'inbox',
+          subject: '',
+          from: { name: 'Alice', address: 'alice@example.com' },
+          to: [],
+          cc: [],
+          at: '2026-10-01T00:00:00Z',
+          links: [],
+        } as any,
+        {
+          id: 'mail-real-subj',
+          folder: 'inbox',
+          subject: '订单',
+          from: { name: '数量', address: 'buyer@example.com' },
+          to: [],
+          cc: [],
+          at: '2026-10-02T00:00:00Z',
+          links: [],
+        } as any,
+      ],
+    } as any;
+    order.governance!.status = 'approved';
+    const baseContract = structuredClone(order.governance!.contract);
+    order.governance!.approvedSnapshot = {
+      type: 'garment',
+      customerId: order.customerId,
+      currency: 'USD',
+      season: 'SS26',
+      due: '2026-10-30',
+      orderDate: '2026-09-01',
+      contract: {
+        ...baseContract,
+        kind: 'external',
+        poNumber: 'PO-OLD',
+        incoterm: '内部交接',
+        confirmationFileIds: ['file-a', 'file-b'],
+        confirmationEmailIds: ['mail-empty-subj'],
+        depositPercent: null,
+        preShipmentPercent: null,
+        quantityBasis: 'total',
+        quantityBasisNote: 'Old basis',
+      },
+      lines: [
+        {
+          id: line.id,
+          style: '数量',
+          name: '单价测试外套',
+          nameEn: 'Old Coat',
+          qty: 10,
+          unit: '件',
+          price: 20,
+          due: '2026-10-20',
+          note: 'Old note',
+          fulfillmentMode: 'cmt',
+          cmtIncludedItems: [],
+          sampleGate: { ppRequired: true },
+          img: 'coat',
+        },
+      ],
+    };
+    order.governance!.changeDraft = {
+      status: 'draft',
+      reason: 'W165 diff i18n check',
+      contract: {
+        ...baseContract,
+        kind: 'internal',
+        internalPurpose: 'Showroom',
+        receiver: 'Team Alpha',
+        poNumber: 'PO-NEW',
+        incoterm: '订单',
+        confirmationFileIds: ['file-a'],
+        confirmationEmailIds: ['mail-real-subj'],
+        depositPercent: 30,
+        preShipmentPercent: 70,
+        quantityBasis: 'size',
+        quantityBasisNote: 'New basis',
+      },
+      orderPatch: {
+        season: 'AW26',
+        due: '2026-11-15',
+        orderDate: '2026-09-05',
+        currency: 'USD',
+        ownerId: order.ownerId,
+      },
+      lines: [
+        {
+          id: line.id,
+          style: '订单',
+          name: '品名保留原文',
+          nameEn: 'New Coat',
+          qty: 12,
+          unit: '件',
+          price: 25,
+          due: '2026-10-25',
+          note: 'New note',
+          fulfillmentMode: 'full_package',
+          cmtIncludedItems: ['packaging'],
+          sampleGate: { ppRequired: false },
+          breakdown: { kind: 'garment', sizes: ['M'], rows: [{ color: '颜色甲', quantities: [12] }] },
+          img: 'coat',
+        },
+      ],
+      updatedAt: context.now,
+      updatedById: 'sales',
+      updatedByName: '业务员甲',
+    };
+    render();
+    const diffTable = getByRole(host, 'table', { name: 'Differences before and after order changes' });
+    // Line-level diff labels localized, style ('订单') kept verbatim without translating to 'Order'/'Orders'
+    expect(within(diffTable).getByText('订单 · Item Name')).toBeTruthy();
+    expect(within(diffTable).getByText('单价测试外套')).toBeTruthy();
+    expect(within(diffTable).getByText('品名保留原文')).toBeTruthy();
+    const styleRow = within(diffTable).getByText('订单 · Style number').closest('[role="row"]') as HTMLElement;
+    expect(within(styleRow).getByText('数量')).toBeTruthy();
+    expect(within(styleRow).getByText('订单')).toBeTruthy();
+    expect(within(diffTable).getByText('订单 · English product name')).toBeTruthy();
+    expect(within(diffTable).getByText('订单 · Line due date')).toBeTruthy();
+    expect(within(diffTable).getByText('订单 · Line note')).toBeTruthy();
+    expect(within(diffTable).getByText('订单 · Fulfillment mode')).toBeTruthy();
+    expect(within(diffTable).getByText('CMT only')).toBeTruthy();
+    expect(within(diffTable).getByText('Full package')).toBeTruthy();
+    expect(within(diffTable).getByText('订单 · Included in CMT')).toBeTruthy();
+    expect(within(diffTable).getByText('None')).toBeTruthy();
+    expect(within(diffTable).getByText('Packaging')).toBeTruthy();
+    expect(within(diffTable).getByText('订单 · Sample requirements')).toBeTruthy();
+    expect(within(diffTable).getByText('订单 · Quantity')).toBeTruthy();
+    expect(within(diffTable).getByText('订单 · Unit Price')).toBeTruthy();
+    // Breakdown diff row: '未分色分码' -> 'No color/size split', real color/size breakdown summary stays verbatim
+    expect(within(diffTable).getByText('订单 · Color and Size Split')).toBeTruthy();
+    expect(within(diffTable).getByText('No color/size split')).toBeTruthy();
+    expect(within(diffTable).getByText(/颜色甲：M 12/)).toBeTruthy();
+    // Files separator in en-US uses ', '
+    expect(within(diffTable).getByText('po-a.pdf, po-b.pdf')).toBeTruthy();
+    // Confirmation emails: missing subject localizes to '(No subject)'; real subject/from kept verbatim
+    expect(within(diffTable).getByText('(No subject) · Alice <alice@example.com> · 2026-10-01')).toBeTruthy();
+    expect(within(diffTable).getByText('订单 · 数量 <buyer@example.com> · 2026-10-02')).toBeTruthy();
+    // Incoterm preset '内部交接' localizes to 'Internal handover'; custom text '订单' kept verbatim
+    expect(within(diffTable).getByText('Trade Terms')).toBeTruthy();
+    expect(within(diffTable).getByText('Internal handover')).toBeTruthy();
+    const tradeTermsRow = within(diffTable).getByText('Trade Terms').closest('[role="row"]')!;
+    expect(tradeTermsRow.textContent).toContain('Internal handover');
+    expect(tradeTermsRow.textContent).toContain('订单');
+    expect(tradeTermsRow.textContent).not.toContain('Orders');
+    // Order-level labels and enum values localized
+    expect(within(diffTable).getByText('Order purpose')).toBeTruthy();
+    expect(within(diffTable).getByText('External customer order')).toBeTruthy();
+    expect(within(diffTable).getByText('Internal use order')).toBeTruthy();
+    expect(within(diffTable).getByText('Internal Use')).toBeTruthy();
+    expect(within(diffTable).getByText('Receiving Team / Person in Charge')).toBeTruthy();
+    expect(within(diffTable).getByText('PO / Contract number')).toBeTruthy();
+    expect(within(diffTable).getByText('Deposit ratio')).toBeTruthy();
+    expect(within(diffTable).getByText('Not configured')).toBeTruthy();
+    expect(within(diffTable).getByText('Payment before shipment')).toBeTruthy();
+    expect(within(diffTable).getByText('Pending review')).toBeTruthy();
+    expect(within(diffTable).getByText('Quantity basis')).toBeTruthy();
+    expect(within(diffTable).getByText('By total quantity')).toBeTruthy();
+    expect(within(diffTable).getByText('By size')).toBeTruthy();
+    expect(within(diffTable).getByText('Quantity evidence')).toBeTruthy();
+    expect(within(diffTable).getByText('PO date')).toBeTruthy();
+    expect(within(diffTable).getByText('Delivery date')).toBeTruthy();
+    expect(within(diffTable).getByText('Season')).toBeTruthy();
+  } finally {
+    setInterfaceLanguage('zh-CN');
+  }
+});
