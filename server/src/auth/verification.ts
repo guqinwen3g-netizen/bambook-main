@@ -44,10 +44,15 @@ function hashCode(code: string): string {
   return crypto.createHash('sha256').update(code).digest('hex');
 }
 
+function hashesEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 function generateCode(): string {
-  const buf = crypto.randomBytes(4);
-  const num = buf.readUInt32BE(0) % 1_000_000;
-  return num.toString().padStart(6, '0');
+  return crypto.randomInt(0, 1_000_000).toString().padStart(6, '0');
 }
 
 export function createVerificationStore(options: StoreOptions = {}): VerificationStore {
@@ -136,7 +141,7 @@ export function createVerificationStore(options: StoreOptions = {}): Verificatio
         return { ok: false, error: 'TOO_MANY_ATTEMPTS', message: '验证码错误次数过多，请重新发送。' };
       }
       entry.attempts += 1;
-      if (entry.codeHash !== hashCode(code.trim())) {
+      if (!hashesEqual(entry.codeHash, hashCode(code.trim()))) {
         return { ok: false, error: 'CODE_MISMATCH', message: `验证码错误（剩余 ${maxAttempts - entry.attempts} 次机会）。` };
       }
       entry.consumedAt = now;

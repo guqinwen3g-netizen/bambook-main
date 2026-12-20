@@ -7,6 +7,7 @@ import { normalizeGuardPath } from '../normalizeGuardPath';
 import { createPublicEntryHostGuard } from '../publicEntryHostGuard';
 import { tenantSurfaceGuard } from '../tenantSurfaceGuard';
 import { createAuthorizationSnapshotGuard } from '../authorizationSnapshotGuard';
+import { isPublicSessionPath } from '../publicSessionPaths';
 import { createPermissionService, loadEffectivePermissionScopes } from '../permissionService';
 import { buildAuthTokenPayload, companyScopedUser, serializeAuthUser } from '../tokenHelpers';
 import { runWithCompanyContext } from '../requestCompanyContext';
@@ -74,6 +75,42 @@ describe('W65-Fix-A normalizeGuardPath and guard parity', () => {
 
     const platRes = await request(app).get('/api/Platform//Companies/').set('Authorization', `Bearer ${token}`).expect(200);
     expect(platRes.body.actor).toMatchObject({ platformOnly: true, permissions: [], roles: [] });
+  });
+
+  it('P2-8 allows self-registration subroutes through publicSessionPaths and authorizationSnapshotGuard even with revoked cookies', async () => {
+    for (const p of [
+      '/api/auth/register',
+      '/api/auth/register/company',
+      '/api/auth/register/join',
+      '/api/auth/register/companies',
+      '/bambook/api/auth/register/company/',
+    ]) {
+      expect(isPublicSessionPath(p), p).toBe(true);
+    }
+    expect(isPublicSessionPath('/api/auth/register/other')).toBe(false);
+
+    const revokedUser = {
+      id: 'rev-1',
+      status: 'active',
+      deletedAt: null,
+      platformRole: null,
+      metadata: { sessionsRevokedAt: new Date(Date.now() + 60_000).toISOString() },
+      roles: [],
+    };
+    const prisma: any = {
+      userAccount: { findFirst: vi.fn(async () => revokedUser) },
+      companyMember: { findFirst: vi.fn(async () => null) },
+      userPermissionOverrides: { findMany: vi.fn(async () => []) },
+    };
+    const token = createAuthService().signToken({ userId: 'rev-1', roles: [], permissions: [], departmentIds: [] } as any);
+    const app = express();
+    app.use('/api', createAuthorizationSnapshotGuard({ prisma }));
+    app.use((_req, res) => res.json({ ok: true }));
+
+    for (const sub of ['/api/auth/register/company', '/api/auth/register/join', '/api/auth/register/companies']) {
+      await request(app).post(sub).set('Authorization', `Bearer ${token}`).expect(200);
+    }
+    expect(prisma.userAccount.findFirst).not.toHaveBeenCalled();
   });
 });
 

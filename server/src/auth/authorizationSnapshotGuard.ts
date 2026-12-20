@@ -24,7 +24,7 @@ export function createAuthorizationSnapshotGuard(options: {
 }) {
   return async (req: Request, res: Response, next: NextFunction) => {
     const path = normalizeGuardPath(req.path);
-    if (/^\/auth\/(login(?:\/mfa)?|logout|companies|switch-company|send-code|register|account-access\/(?:request|complete))$/.test(path)) return next();
+    if (/^\/auth\/(login(?:\/mfa)?|logout|companies|switch-company|send-code|register(?:\/(?:company|join|companies))?|account-access\/(?:request|complete))$/.test(path)) return next();
     const jwt = extractActorFromRequest(req);
     const key = req.headers['x-bambook-api-key'] || req.headers['x-api-key'];
     const bound = !jwt && typeof key === 'string' && options.apiKeys?.has(key)

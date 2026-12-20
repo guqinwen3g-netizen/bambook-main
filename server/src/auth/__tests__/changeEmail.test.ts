@@ -42,6 +42,7 @@ function createApp(initialEmail = 'old@panda.test') {
       }),
     },
     userVerificationCode: { deleteMany: vi.fn(async () => ({ count: 1 })) },
+    auditLog: { create: vi.fn(async ({ data }: any) => data) },
     userRole: { findMany: vi.fn(async () => []) },
     department: { findMany: vi.fn(async () => []) },
     companyMember: { findFirst: vi.fn(async () => null) },
@@ -129,6 +130,21 @@ describe('self-service change email (/auth/change-email)', () => {
         ]),
       },
     }));
+    expect(f.prisma.auditLog.create).toHaveBeenCalledTimes(1);
+    const auditData = f.prisma.auditLog.create.mock.calls[0][0].data;
+    expect(auditData).toMatchObject({
+      actorId: 'user-1',
+      action: 'change_email',
+      targetType: 'UserAccount',
+      targetId: 'user-1',
+      operationType: 'update',
+      fieldPath: 'email',
+    });
+    const auditJson = JSON.stringify(auditData);
+    expect(auditJson).not.toContain('Pass123456');
+    expect(auditJson).not.toContain(code);
+    expect(auditJson).not.toContain('new@panda.test');
+    expect(auditJson).not.toContain('old@panda.test');
   });
 
   it('maps concurrent P2002 unique email conflict to 409 DUPLICATE instead of 500', async () => {

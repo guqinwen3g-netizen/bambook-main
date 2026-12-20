@@ -444,7 +444,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
 
       // 凭证类邮件（注册验证码 / 重置密码）不允许静默降级：通道没配好时必须显式失败，
       // 不能回「已发送」却永远送不到。本地联调可显式设 AUTH_ALLOW_DEV_EMAIL_FALLBACK=1 放行（生产环境始终禁止）。
-      const devFallback = process.env.NODE_ENV !== 'production' && isDevEmailFallbackAllowed();
+      const devFallback = process.env.NODE_ENV !== 'production' && !email.isReal && isDevEmailFallbackAllowed();
       if (!email.isReal && !devFallback) {
         logger.error('[send-code] 邮件通道未配置，验证码无法送达', {
           to: normalizedEmail,
@@ -679,6 +679,14 @@ export function createAuthRouter(options: AuthRouterOptions) {
       clearSessionCookie(res);
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
     }
+    const user = await loadUserWithRoles(options.prisma, prior.userId);
+    if (!user || user.status !== 'active' || user.deletedAt != null) {
+      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '账号已被停用或不可用，请联系管理员。' });
+    }
+    if (isTokenRevoked(user.metadata, tokenIssuedAtSec(prior as any), prior.credentialVersion)) {
+      return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
+    }
+    if ((user as any).platformRole) return res.status(403).json({ ok: false, error: 'PLATFORM_IDENTITY_ONLY', message: '平台人员不能切换进入客户公司业务。' });
     const prisma: any = options.prisma;
     const membership = typeof prisma?.companyMember?.findFirst === 'function'
       ? await prisma.companyMember.findFirst({
@@ -689,14 +697,8 @@ export function createAuthRouter(options: AuthRouterOptions) {
     if (!membership || membership.company.status !== 'active') {
       return res.status(403).json({ ok: false, error: 'COMPANY_ACCESS_DENIED', message: '当前账号不属于该公司。' });
     }
-    const user = await loadUserWithRoles(options.prisma, prior.userId);
-    if (!user || user.status !== 'active' || user.deletedAt != null) {
-      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '账号已被停用或不可用，请联系管理员。' });
-    }
-    if ((user as any).platformRole) return res.status(403).json({ ok: false, error: 'PLATFORM_IDENTITY_ONLY', message: '平台人员不能切换进入客户公司业务。' });
     const current = await buildLoadedAuthTokenPayload(options.prisma, user, companyId);
     if (prior.permissionCeiling !== undefined) current.permissionCeiling = [...prior.permissionCeiling];
-    if (isTokenRevoked(user.metadata, tokenIssuedAtSec(prior as any), prior.credentialVersion)) return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
     let next: string;
     try { next = writeSession(res, auth, current, sessionOf(prior,token)); }
     catch { clearSessionCookie(res); return res.status(401).json({ ok: false, error: 'SESSION_EXPIRED', message: '登录已超过 90 天，请重新登录。' }); }
@@ -928,6 +930,12 @@ export function createAuthRouter(options: AuthRouterOptions) {
     if (!token) {
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '请先登录。' });
     }
+    let payload: ReturnType<typeof auth.verifyToken>;
+    try { payload = auth.verifyToken(token); } catch { return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' }); }
+    if (!payload || typeof payload.userId !== 'string' || !payload.userId || (payload as any).kind === 'customer') {
+      clearSessionCookie(res);
+      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
+    }
     const { currentPassword, newPassword } = req.body || {};
     if (!currentPassword || !newPassword) {
       return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请填写当前密码和新密码。' });
@@ -935,12 +943,6 @@ export function createAuthRouter(options: AuthRouterOptions) {
     const weakNew = passwordProblem(newPassword);
     if (weakNew) return res.status(400).json({ ok: false, error: 'WEAK_PASSWORD', message: weakNew });
     if (newPassword === currentPassword) return res.status(400).json({ ok: false, error: 'SAME_PASSWORD', message: '新密码不能与当前密码相同。' });
-    let payload: ReturnType<typeof auth.verifyToken>;
-    try { payload = auth.verifyToken(token); } catch { return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' }); }
-    if (!payload || typeof payload.userId !== 'string' || !payload.userId || (payload as any).kind === 'customer') {
-      clearSessionCookie(res);
-      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
-    }
     try {
       const user = await options.prisma.userAccount.findUnique({ where: { id: payload.userId } });
       if (!user || user.status !== 'active' || user.deletedAt != null) {
@@ -1009,6 +1011,28 @@ export function createAuthRouter(options: AuthRouterOptions) {
         return res.status(txResult.status).json({ ok: false, error: txResult.error, message: txResult.message });
       }
       invalidateAccountStatusCache(payload.userId);
+      if (typeof options.prisma.auditLog?.create === 'function') {
+        await options.prisma.auditLog.create({
+          data: {
+            id: `alog_${randomUUID()}`,
+            actorId: payload.userId,
+            action: 'change_password',
+            targetType: 'UserAccount',
+            targetId: payload.userId,
+            operationType: 'update',
+            fieldPath: 'passwordHash',
+            ip: req.ip || null,
+            companyId: payload.companyId && payload.companyId !== '' ? payload.companyId : null,
+            detail: { otherSessionsRevoked: true },
+          },
+        }).catch((err: unknown) => {
+          logger.warn('[auth] change-password auditLog create failed', {
+            userId: payload.userId,
+            action: 'change_password',
+            error: err instanceof Error ? err.message : String(err),
+          });
+        });
+      }
       let refreshedToken: string | undefined;
       try {
         const loaded = await loadUserWithRoles(options.prisma, payload.userId);
@@ -1093,6 +1117,27 @@ export function createAuthRouter(options: AuthRouterOptions) {
         return res.status(400).json({ ok: false, error: verifyResult.error, message: verifyResult.message });
       }
       await options.prisma.userAccount.update({ where: { id: payload.userId }, data: { email: normalizedEmail } });
+      if (typeof options.prisma.auditLog?.create === 'function') {
+        await options.prisma.auditLog.create({
+          data: {
+            id: `alog_${randomUUID()}`,
+            actorId: payload.userId,
+            action: 'change_email',
+            targetType: 'UserAccount',
+            targetId: payload.userId,
+            operationType: 'update',
+            fieldPath: 'email',
+            ip: req.ip || null,
+            companyId: payload.companyId && payload.companyId !== '' ? payload.companyId : null,
+          },
+        }).catch((err: unknown) => {
+          logger.warn('[auth] change-email auditLog create failed', {
+            userId: payload.userId,
+            action: 'change_email',
+            error: err instanceof Error ? err.message : String(err),
+          });
+        });
+      }
       if (typeof (options.prisma as any).userVerificationCode?.deleteMany === 'function') {
         const oldEmail = user.email?.trim().toLowerCase();
         await (options.prisma as any).userVerificationCode.deleteMany({

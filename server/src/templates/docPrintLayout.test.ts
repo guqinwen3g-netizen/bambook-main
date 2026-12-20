@@ -448,4 +448,30 @@ describe('server PDF document print templates layout regressions (B4)', () => {
     expect(safeDataImageUrl('data:image/png;base64,')).toBe('');
     expect(safeDataImageUrl('data:image/png;base64, \n\t ')).toBe('');
   });
+
+  it('NIT-3 ignores inherited prototype keys in generatedDocument options.images via own-property check', () => {
+    const proto = { inherited: 'data:image/png;base64,iVBORw0KGgo=' };
+    const images = Object.create(proto) as Record<string, string>;
+    images.own = 'data:image/png;base64,iVBORw0KGgo=';
+    const html = renderGeneratedDocumentHtml(
+      {
+        kind: 'LOOKBOOK',
+        number: 'LB-2026-001',
+        templateVersion: 1,
+        date: '2026-10-15',
+        title: { zh: '样本画册', en: 'LOOKBOOK' },
+        issuer: { legalName: '示例公司', englishName: '', address: '', englishAddress: '', phone: '', email: '' },
+        parties: [],
+        facts: [],
+        table: {
+          columns: [{ key: 'img', label: { zh: '图', en: 'Image' }, image: true }],
+          rows: [{ img: 'inherited' }, { img: 'own' }],
+        },
+        paragraphs: [],
+        signatures: [],
+      } as any,
+      { images },
+    );
+    expect(html.match(/class="doc-thumb"/g)).toHaveLength(1);
+  });
 });

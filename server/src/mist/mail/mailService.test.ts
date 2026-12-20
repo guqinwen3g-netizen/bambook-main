@@ -1164,4 +1164,69 @@ describe('智能邮箱真实收发（服务端）', () => {
       }),
     );
   });
+
+  it('P2-11 外发附件文件名经 sanitizeMailAttachmentName 清洗（拦截路径遍历与控制字符）', async () => {
+    let sentRaw = '';
+    let smtpCalled = false;
+    const spyTransport: MailTransport = {
+      async imap() {
+        return {
+          async folders() { return []; },
+          async open() { return { uidValidity: 1, uidNext: 1 }; },
+          async uidsAfter() { return []; },
+          async fetch() { return []; },
+          async hasMessageId() { return false; },
+          async append() {},
+          async close() {},
+        };
+      },
+      async smtpVerify() {},
+      async smtpSend(_c, _s, _i, envelope, raw) {
+        smtpCalled = true;
+        sentRaw = raw.toString('utf8');
+        return { response: '250 OK', accepted: envelope.to, rejected: [], rejectedReplies: [] };
+      },
+    };
+    const file = { id: 'f-1', name: '../../evil/\u0000\r\nquote.pdf', mimeType: 'application/pdf', size: 5 };
+    const state: any = {
+      email: {
+        accounts: [{
+          id: 'acc-1', address: 'sales@sylway.cloud', displayName: '销售邮箱', kind: 'personal',
+          ownerId: 'u1', memberIds: [], aliases: [], signature: '', connection: 'connected',
+          credentialSet: true, removed: false, example: false,
+          transport: { ...transport(), username: 'sales@sylway.cloud' },
+        }],
+        messages: [],
+        sends: [{
+          id: 'send-p211', requestKey: 'rk-p211', accountId: 'acc-1', from: 'sales@sylway.cloud',
+          to: 'buyer@partner.test', cc: '', bcc: '', subject: 'Attachment test', body: 'Body', links: [], fileIds: ['f-1'],
+          messageId: '<p211@sylway.cloud>', response: '', status: 'failed',
+          recipients: [{ address: 'buyer@partner.test', role: 'to', status: 'failed', reply: '' }],
+          attempts: [{ at: '2026-10-16T08:00:00Z', actor: 'u1', outcome: 'failed', code: 'X', message: 'm' }],
+          createdBy: 'u1', createdById: 'u1', createdAt: '2026-10-16T08:00:00Z', updatedAt: '2026-10-16T08:00:00Z',
+        }],
+      },
+      files: [file],
+    };
+    const repo: any = {
+      mailSnapshot: vi.fn(async () => ({ actor: { userId: 'u1' }, state })),
+      executeMail: vi.fn(async (_prior: any, _ws: string, cmd: { type: string; payload: any }) => {
+        if (cmd.type === 'email.server.send.begin') {
+          state.email.sends[0].status = 'sending';
+          state.email.sends[0].recipients[0].status = 'pending';
+          return { receipt: { result: { id: 'send-p211', status: 'sending' } } };
+        }
+        return { receipt: { result: { status: cmd.payload?.outcome === 'accepted' ? 'sent' : 'failed', recipients: [] } } };
+      }),
+      mailFiles: () => ({ read: vi.fn(async () => Buffer.from('%PDF-')), write: vi.fn(), remove: vi.fn() }),
+    };
+    const creds: any = { load: vi.fn(async () => ({ username: 'sales@sylway.cloud', password: SECRET })) };
+    const svc = new MistMailService(repo, creds, spyTransport, { MIST_MAIL_ALLOWED_HOSTS: '127.0.0.1' });
+    const res = await svc.retry({} as any, 'ws-1', 'send-p211', false);
+    expect(smtpCalled).toBe(true);
+    expect(res.send.status).toBe('sent');
+    expect(sentRaw).toContain('filename=quote.pdf');
+    expect(sentRaw).not.toContain('../');
+    expect(sentRaw).not.toContain('evil');
+  });
 });

@@ -113,7 +113,7 @@ export function createAccountAccessService(db:PrismaClient, options:AccountAcces
   const weak=passwordProblem(input.password);if(weak)return{ok:false,message:weak};
   const emailAddress=input.email.trim().toLowerCase(), passwordHash=await auth.hashPassword(input.password);
   const result=await db.$transaction(async tx=>{
-   const found=await tx.userAccount.findFirst({where:{email:{equals:emailAddress,mode:'insensitive'}}});if(!found)return{ok:false,code:'ACCESS_LINK_INVALID',message:'链接已失效，请重新申请。'};
+   const found=await tx.userAccount.findFirst({where:{email:{equals:emailAddress,mode:'insensitive'},deletedAt:null}});if(!found)return{ok:false,code:'ACCESS_LINK_INVALID',message:'链接已失效，请重新申请。'};
    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${found.id}, 84))`;
    const user=await tx.userAccount.findUnique({where:{id:found.id},include:accountInclude});
    const record=await tx.userVerificationCode.findUnique({where:{email_purpose:{email:emailAddress,purpose:purpose(input.kind)}}});
@@ -141,7 +141,7 @@ export function accountAccessRouter(db:PrismaClient,options:AccountAccessOptions
   if(trafficLimit.blocked||addressLimit.blocked){const retryAfterSeconds=Math.ceil(Math.max(trafficLimit.blocked?trafficLimit.retryAfterMs:0,addressLimit.blocked?addressLimit.retryAfterMs:0)/1000);return res.set('Retry-After',String(retryAfterSeconds)).status(429).json({ok:false,code:'RATE_LIMITED',retryAfterSeconds,message:'操作频繁，请稍后重试。'});}
   if(!service.available())return res.status(503).json({ok:false,message:'邮件服务暂不可用，请稍后重试。'});
   const startedAt=performance.now();
-  const user=await db.userAccount.findFirst({where:{email:{equals:address,mode:'insensitive'}},include:accountInclude});
+  const user=await db.userAccount.findFirst({where:{email:{equals:address,mode:'insensitive'},deletedAt:null},include:accountInclude});
   if(eligible(user)){
    const deliveryTask=service.deliver(user!.id,'recovery').catch(err=>{
     logger.warn('[account-access] background recovery delivery failed',{userId:user!.id,error:err instanceof Error?err.message:String(err)});

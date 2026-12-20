@@ -205,3 +205,39 @@ it('改密事务锁内检测到会话已撤销时返回 401 SESSION_REVOKED 并�
   expect(String(res.headers['set-cookie'] ?? '')).toContain('Expires=Thu, 01 Jan 1970');
   expect(tx.userAccount.update).not.toHaveBeenCalled();
 });
+
+it('NIT-5 改密先验 JWT 再验密码策略；P2-6 改密写入不含明文秘密的 AuditLog', async () => {
+  const invalid = await request(app())
+    .post('/auth/change-password')
+    .set('Authorization', 'Bearer invalid.jwt.token')
+    .send({ currentPassword: 'x', newPassword: '123' });
+  expect(invalid.status).toBe(401);
+  expect(invalid.body.error).toBe('UNAUTHORIZED');
+
+  const auditLogs: any[] = [];
+  const prisma = {
+    authSessionRevocation: sessionRevocationStore(),
+    userAccount: {
+      findUnique: async ({ where }: any) => (where.id === user.id ? structuredClone(user) : null),
+      update: async ({ data }: any) => { Object.assign(user, data); return structuredClone(user); },
+    },
+    auditLog: { create: vi.fn(async ({ data }: any) => { auditLogs.push(data); return data; }) },
+  };
+  const a = express(); a.use(cookieParser()); a.use(express.json());
+  a.use('/auth', createAuthRouter({ prisma: prisma as any, loginRateLimit: false, requireEmailVerification: false }));
+  const res = await request(a).post('/auth/change-password').set('Authorization', `Bearer ${token()}`).send({ currentPassword: 'Temp-pass-1', newPassword: 'New-pass-22' });
+  expect(res.status).toBe(200);
+  expect(auditLogs).toHaveLength(1);
+  expect(auditLogs[0]).toMatchObject({
+    actorId: 'u1',
+    action: 'change_password',
+    targetType: 'UserAccount',
+    targetId: 'u1',
+    operationType: 'update',
+    fieldPath: 'passwordHash',
+  });
+  const serialized = JSON.stringify(auditLogs[0]);
+  expect(serialized).not.toContain('Temp-pass-1');
+  expect(serialized).not.toContain('New-pass-22');
+  expect(serialized).not.toContain(user.passwordHash);
+});

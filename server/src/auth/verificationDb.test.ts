@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import crypto from 'node:crypto';
+import { describe, expect, it, vi } from 'vitest';
 import { createDbVerificationStore } from './verificationDb';
+import { createVerificationStore } from './verification';
 
 type StoredRow = {
   id: string;
@@ -505,5 +507,34 @@ describe('createDbVerificationStore 小时发送上限与防绕过', () => {
 
     expect(results.filter((r) => !r.ok && r.error === 'CODE_MISMATCH')).toHaveLength(5);
     expect(results.filter((r) => !r.ok && r.error === 'TOO_MANY_ATTEMPTS')).toHaveLength(5);
+  });
+
+  it('P2-7 内存版与落库版均使用 crypto.randomInt 生成验证码，内存版使用 crypto.timingSafeEqual 比较哈希', async () => {
+    const randomIntSpy = vi.spyOn(crypto, 'randomInt');
+    const timingSafeSpy = vi.spyOn(crypto, 'timingSafeEqual');
+    try {
+      const mem = createVerificationStore();
+      const memIssued = await mem.issueCode('timing@example.com', 'register');
+      expect(memIssued.ok).toBe(true);
+      expect(randomIntSpy).toHaveBeenCalledWith(0, 1_000_000);
+      if (!memIssued.ok) return;
+
+      const mismatch = await mem.verifyCode('timing@example.com', memIssued.code === '000000' ? '111111' : '000000', 'register');
+      expect(mismatch).toMatchObject({ ok: false, error: 'CODE_MISMATCH' });
+      expect(timingSafeSpy).toHaveBeenCalledTimes(1);
+
+      const ok = await mem.verifyCode('timing@example.com', memIssued.code, 'register');
+      expect(ok).toEqual({ ok: true });
+      expect(timingSafeSpy).toHaveBeenCalledTimes(2);
+
+      randomIntSpy.mockClear();
+      const dbStore = createDbVerificationStore({ prisma: makeMockPrisma() as any });
+      const dbIssued = await dbStore.issueCode('db-rand@example.com', 'register');
+      expect(dbIssued.ok).toBe(true);
+      expect(randomIntSpy).toHaveBeenCalledWith(0, 1_000_000);
+    } finally {
+      randomIntSpy.mockRestore();
+      timingSafeSpy.mockRestore();
+    }
   });
 });

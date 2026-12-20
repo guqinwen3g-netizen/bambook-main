@@ -1066,7 +1066,7 @@ export class MistMailService {
       const content = await storage.read(workspaceId, file as MistStoredFile);
       totalBytes += content.length;
       if (totalBytes > maxBytes) fail('MAIL_ATTACHMENT_LIMIT', `外发邮件附件总大小超过 ${Math.round(maxBytes / (1024 * 1024))}MiB 上限，邮件未发出`, 422);
-      attachments.push({ filename: file!.name, contentType: file!.mimeType, content });
+      attachments.push({ filename: sanitizeMailAttachmentName(file!.name), contentType: file!.mimeType, content });
     }
     const parent = record.replyToId ? state.email.messages.find(row => row.id === record.replyToId) : undefined;
     void prior;

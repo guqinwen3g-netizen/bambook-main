@@ -17,7 +17,7 @@ export function renderGeneratedDocumentHtml(s: GeneratedDocSnapshot, options: { 
   const table = tb ? `<table class="doc-table"><thead><tr>${tb.columns.map(col => `<th${col.num ? ' class="num"' : ''}>${t(col.label)}</th>`).join('')}</tr></thead>
 <tbody>${tb.rows.map(row => `<tr>${tb.columns.map(col => {
     if (!col.image) return `<td${col.num ? ' class="num"' : ''}>${br(row[col.key] ?? '')}</td>`;
-    const safeImg = row[col.key] ? safeDataImageUrl(options.images?.[row[col.key]]) : '';
+    const safeImg = row[col.key] && options.images && Object.prototype.hasOwnProperty.call(options.images, row[col.key]) ? safeDataImageUrl(options.images[row[col.key]]) : '';
     return `<td class="img">${safeImg ? `<img class="doc-thumb" src="${esc(safeImg)}" alt="">` : ''}</td>`;
   }).join('')}</tr>`).join('')}</tbody>
 ${tb.totals ? `<tfoot><tr>${tb.columns.map((col, i) => `<td${col.num ? ' class="num"' : ''}>${i === 0 && !tb.totals![col.key] ? t({ zh: '合计', en: 'Total' }) : br(tb.totals![col.key] ?? '')}</td>`).join('')}</tr></tfoot>` : ''}</table>` : '';
