@@ -305,3 +305,39 @@ it('W150: protects historical vat-special originals after classify to non-vat-sp
   expect(fallbackIds.has(id)).toBe(true);
  }
 });
+
+it('Wave 151 Pack A R2: protects byte-identical copies of product quoteTerms/materialUses offer terms and costingSnapshot files',async()=>{
+ const state=empty();
+ const offerBytes=Buffer.from('supplier-trim-offer-terms-secret');
+ const costBytes=Buffer.from('internal-costing-workbook-secret');
+ const pubBytes=Buffer.from('public-quote-attachment-visible!');
+ const offerOrig=await files.write(workspaceId,{bytes:offerBytes,name:'offer.txt',mimeType:'text/plain'},now);
+ const offerCopy=await files.write(workspaceId,{bytes:offerBytes,name:'renamed-offer.txt',mimeType:'text/plain'},now);
+ const costOrig=await files.write(workspaceId,{bytes:costBytes,name:'cost.txt',mimeType:'text/plain'},now);
+ const costCopy=await files.write(workspaceId,{bytes:costBytes,name:'renamed-cost.txt',mimeType:'text/plain'},now);
+ const pubFile=await files.write(workspaceId,{bytes:pubBytes,name:'quote.txt',mimeType:'text/plain'},now);
+ state.files=[offerOrig,{...offerCopy,uploadedBy:'qc'},costOrig,{...costCopy,uploadedBy:'qc'},pubFile];
+ state.market.suppliers=[{id:'sup-1',code:'S1',name:'S1'} as any];
+ state.market.products=[{
+  id:'p-1',fileIds:[offerCopy.id,costCopy.id,pubFile.id],
+  sources:[{supplierId:'sup-1',quoteTerms:{date:'2026-11-01',unit:'米',fileIds:[offerOrig.id]}}],
+  materialUses:[{offer:{supplierId:'sup-1',terms:{date:'2026-11-01',unit:'米',fileIds:[offerOrig.id]}}}],
+ } as any];
+ state.market.quotations=[{
+  id:'q-1',fileIds:[pubFile.id],
+  costingSnapshots:[{id:'cs-1',input:{fileIds:[costOrig.id,pubFile.id]}}],
+ } as any];
+ const privacy=await prepareFilePrivacy(files,workspaceId,state);
+ const qc:TokenPayload={userId:'qc',displayName:'qc',roles:[],departmentIds:[],permissions:['products:read','suppliers:read','quotations:read','qc:read']} as TokenPayload;
+ const denied=restrictedSensitiveFiles(state,qc,'owner',privacy);
+ expect(denied.has(offerOrig.id)).toBe(true);
+ expect(denied.has(offerCopy.id)).toBe(true);
+ expect(denied.has(costOrig.id)).toBe(true);
+ expect(denied.has(costCopy.id)).toBe(true);
+ // 挂载在 q.fileIds 上的公开报价附件不被误封
+ expect(denied.has(pubFile.id)).toBe(false);
+ const sales:TokenPayload={userId:'sales',displayName:'sales',roles:[],departmentIds:[],permissions:['products:read','suppliers:read','quotations:read','pricing:read']} as TokenPayload;
+ const salesDenied=restrictedSensitiveFiles(state,sales,'owner',privacy);
+ expect(salesDenied.has(offerCopy.id)).toBe(false);
+ expect(salesDenied.has(costCopy.id)).toBe(false);
+});

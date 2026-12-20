@@ -1,4 +1,5 @@
 import { addToRecord } from '../shared/numericMap';
+import { quotationNeedsApproval } from '../shared/mistMarket';
 import {projectGarmentMaterials} from '../shared/mistGarmentMaterials';
 import {projectTrimCatalog} from '../shared/mistTrimCatalog';
 import { projectManualSampleLinks } from '../shared/mistManualSample';
@@ -236,12 +237,14 @@ export const maskSupplierPayeeSnapshot = (value: string, payee?: { accountName?:
 };
 export const PROCUREMENT_PRICE_MASKED_TEXT = '已隐藏';
 const ALLOWED_QUOTE_APPROVAL_DETAIL_LABELS = new Set(['报价', '客户', '金额', '贸易与付款', '有效期', '低于 MOQ']);
+const QUOTE_COST_TEXT = /(?:参考成本|单位成本|采购成本|核算成本|目标(?:销售)?毛利(?:率)?|成本加成(?:率)?|毛利(?:率)?|加成(?:率)?|底价(?:线)?|底线|成本)\s*(?:[:：=]|为|是|降至|涨至|调整为)?\s*-?\d[\d,]*(?:\.\d+)?\s*%?/gi;
 export const canReadProcurementPrice = (actor: TokenPayload) => hasScope(actor, 'procurement:write') || hasScope(actor, 'reports:admin');
 export const canReadProductCost = (actor: TokenPayload) => canReadProcurementPrice(actor) || hasScope(actor, 'pricing:read') || hasScope(actor, 'sensitive:cost');
 export const canReadProductSourcePrice = (actor: TokenPayload) => hasScope(actor, 'suppliers:read') && canReadProductCost(actor);
 export const canReadQuotationCost = (actor: TokenPayload) => hasScope(actor, 'pricing:read') || hasScope(actor, 'reports:admin') || hasScope(actor, 'quotations:approve') || hasScope(actor, 'sensitive:cost');
 export const isProcurementPriceCommand = (type?: string) => typeof type === 'string' && (type.startsWith('fulfillment.procurement.') || type.startsWith('rfq.') || type === 'sourcing.purchase.transfer');
 export const maskProcurementPriceText = (text: string) => text.replace(PROCUREMENT_PRICE_TEXT, PROCUREMENT_PRICE_MASKED_TEXT);
+export const maskQuotationCostText = (text: string) => maskProcurementPriceText(text).replace(QUOTE_COST_TEXT, PROCUREMENT_PRICE_MASKED_TEXT);
 const PROCUREMENT_PRICE_KEYS = new Set(['price', 'prepaid', 'unitPrice', 'targetPrice', 'amount', 'total']);
 const PROCUREMENT_RETURN_PRICE_KEYS = new Set([...PROCUREMENT_PRICE_KEYS, 'freight', 'deduction']);
 export function maskProcurementPriceInput(type: string, payload: Record<string, unknown>): Record<string, unknown> {
@@ -796,6 +799,9 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
       })) as typeof next.market.products,
     };
   }
+  if (!productSourcePriceVisible && next.events?.some(e => e.entityType === 'product')) {
+    next.events = next.events.map(e => e.entityType === 'product' ? { ...e, text: maskProcurementPriceText(e.text) } : e);
+  }
   // 报价成本、核算快照与审批成本详情脱敏：仅向持有 pricing:read / reports:admin / quotations:approve / sensitive:cost 之一者开放；保留 requiresApproval 等状态所需最小字段。
   const quotationCostVisible = canReadQuotationCost(actor);
   if (!quotationCostVisible && next.market?.quotations?.length) {
@@ -803,10 +809,14 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
       const { costingRefs: _costingRefs, pricingTrialRefs: _trialRefs, ...rest } = approval;
       return {
         ...rest,
-        ...(rest.note ? { note: maskProcurementPriceText(rest.note) } : {}),
+        ...(rest.note ? { note: maskQuotationCostText(rest.note) } : {}),
         details: (rest.details || []).filter(d => ALLOWED_QUOTE_APPROVAL_DETAIL_LABELS.has(d.label)),
         fileIds: (rest.fileIds || []).filter(id => quoteFileIds.has(id)),
       };
+    };
+    const safeNeedsApproval = (q: MistState['market']['quotations'][number]) => {
+      if (q.requiresApproval === true) return true;
+      try { return quotationNeedsApproval(q); } catch { return false; }
     };
     next.market = {
       ...next.market,
@@ -814,7 +824,9 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         const quoteFileIds = new Set(q.fileIds || []);
         return {
           ...q,
-          lines: (q.lines || []).map(l => ({ ...l, cost: '' })),
+          requiresApproval: safeNeedsApproval(q),
+          costMasked: true,
+          lines: (q.lines || []).map(({ marginFloor: _mf, pricingTrialId: _pt, ...l }) => ({ ...l, cost: '', costMasked: true })),
           ...(q.costingSnapshots !== undefined ? { costingSnapshots: [] } : {}),
           ...(q.approval ? { approval: maskApproval(q.approval, quoteFileIds) } : {}),
           ...(q.approvalHistory?.length ? { approvalHistory: q.approvalHistory.map(a => maskApproval(a, quoteFileIds)) } : {}),
@@ -823,7 +835,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
               ...fb,
               target: {
                 ...fb.target,
-                lines: (fb.target.lines || []).map(l => ({ ...l, cost: '' })),
+                lines: (fb.target.lines || []).map(({ marginFloor: _mf, pricingTrialId: _pt, ...l }) => ({ ...l, cost: '', costMasked: true })),
                 costingSnapshotIds: [],
               },
             })),
@@ -832,11 +844,16 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
       }),
     };
   }
+  if (!quotationCostVisible && next.notifications?.some(n => (n.target as { view?: string } | undefined)?.view === 'quotations')) {
+    next.notifications = next.notifications.map(n => (n.target as { view?: string } | undefined)?.view === 'quotations'
+      ? { ...n, title: maskQuotationCostText(n.title), ...(n.detail ? { detail: maskQuotationCostText(n.detail) } : {}) }
+      : n);
+  }
   const restrictedFiles = new Set(scopedHiddenFiles(next));
   // 印章图片只给公司管理员（本机空间为所有者）与该章用印人，Agent 一律不给；用印与签字记录按所涉业务记录裁剪（见 mistSeals）。
   const maintainer = fileMaintainer(actor, ownerId);
   projectTrimCatalog(next, { hideSupplierTerms: !productSourcePriceVisible });
-  projectGarmentMaterials(next);
+  projectGarmentMaterials(next, { hideSupplierOffers: !productSourcePriceVisible });
   for (const id of projectSeals(state, next, actor.userId, maintainer, (actor as { actorKind?: unknown }).actorKind === 'agent')) restrictedFiles.add(id);
   // Re-uploading identical bytes does not remove an existing source restriction.
   for (const id of restrictedSensitiveFiles(state, actor, ownerId, privacy)) restrictedFiles.add(id);

@@ -757,7 +757,14 @@ describe('Wave 32 Track 2: P0-2 八岗位审批提级/Agent 通知读投影白�
     expect(qcView.events[0].text).toContain('MOQ 500');
     expect(state).toEqual(before);
 
-    const buyerView = projectState(state, actor(['procurement:read', 'procurement:write', 'products:read']), empty, 'owner').state;
+    // 无 suppliers:read 的 buyer：虽有 procurement:write 可看 PO 单价，但 product 供应来源报价事件必须脱敏。
+    const buyerNoSupView = projectState(state, actor(['procurement:read', 'procurement:write', 'products:read']), empty, 'owner').state;
+    expect(buyerNoSupView.fulfillment.purchases[0].note).toContain('¥85.5 → ¥88/米');
+    expect(buyerNoSupView.events[0].text).not.toContain('85.5');
+    expect(buyerNoSupView.events[0].text).toContain('已隐藏');
+
+    // 持有 suppliers:read + procurement:write 的 buyer：完整保留 PO 单价与 product 供应来源报价事件。
+    const buyerView = projectState(state, actor(['procurement:read', 'procurement:write', 'products:read', 'suppliers:read']), empty, 'owner').state;
     expect(buyerView.fulfillment.purchases[0].note).toContain('¥85.5 → ¥88/米');
     expect(buyerView.events[0].text).toContain('85.5 元/米');
   });
@@ -1288,9 +1295,9 @@ describe('Wave 32 Track 2: P0-2 八岗位审批提级/Agent 通知读投影白�
   it('Wave 151 Pack A P1-5: masks market product costs, supplier source prices, and quotation costing/approval details by RBAC without mutating source state', () => {
     const state = empty();
     state.files = [
-      file('quote-pub-file', 'owner'),
-      file('cost-secret-file', 'owner'),
-      file('trim-terms-file', 'owner'),
+      { ...file('quote-pub-file', 'owner'), sha256: 'a'.repeat(64) },
+      { ...file('cost-secret-file', 'owner'), sha256: 'b'.repeat(64) },
+      { ...file('trim-terms-file', 'owner'), sha256: 'c'.repeat(64) },
     ];
     state.market.suppliers = [{ id: 'sup-1', code: 'S1', name: '秘密工厂' } as any];
     state.market.products = [{
@@ -1431,13 +1438,15 @@ describe('Wave 32 Track 2: P0-2 八岗位审批提级/Agent 通知读投影白�
     expect(qcView.files.map(f => f.id)).toEqual(['quote-pub-file']);
     expect(JSON.stringify(qcView)).not.toMatch(/42\.50|38\.00|35\.00|7\.55|cost-secret-file|trim-terms-file/);
 
-    // 2) 有 procurement:write + products:read 但无 suppliers:read：可读 product.cost（及既有 W65 product 事件契约），但屏蔽 sources/priceHistory 报价与 quoteTerms
+    // 2) 有 procurement:write + products:read 但无 suppliers:read：可读 product.cost，但屏蔽 sources/priceHistory 报价与 quoteTerms 及 product 事件报价
     const noSupView = projectState(state, actor(['products:read', 'procurement:write', 'procurement:read'], 'buyer-nosup'), empty, 'owner').state;
     const noSupProd: any = noSupView.market.products[0];
     expect(noSupProd.cost).toBe('42.50');
     expect(noSupProd.sources[0].price).toBe('');
     expect(noSupProd.sources[0].quoteTerms).toBeUndefined();
     expect(noSupProd.priceHistory[1]).toMatchObject({ from: '已隐藏', to: '已隐藏' });
+    expect(noSupView.events[0].text).not.toContain('38.00');
+    expect(noSupView.events[0].text).toContain('已隐藏');
 
     // 3) 仅有 quotations:read + quotations:write（无 pricing:read / reports:admin / quotations:approve / sensitive:cost）：报价成本仍脱敏
     const quoteWriterView = projectState(state, actor(['quotations:read', 'quotations:write'], 'qw-user'), empty, 'owner').state;
@@ -1464,6 +1473,106 @@ describe('Wave 32 Track 2: P0-2 八岗位审批提级/Agent 通知读投影白�
       expect(okView.market.quotations[0].approval?.details).toHaveLength(12);
     }
 
+    // 原始状态零污染
+    expect(state).toEqual(snapshot);
+  });
+
+  it('Wave 151 Pack A R2: blocks materialUses[].offer/terms.fileIds, marginFloor/pricingTrialId, currency-less cost notes & notifications, and preserves quotationNeedsApproval', async () => {
+    const { quotationNeedsApproval } = await import('../shared/mistMarket');
+    const state = empty();
+    state.files = [
+      { ...file('quote-pub', 'owner'), sha256: '1'.repeat(64) },
+      { ...file('offer-terms-secret', 'owner'), sha256: '2'.repeat(64) },
+      { ...file('cost-snap-secret', 'owner'), sha256: '3'.repeat(64) },
+    ];
+    state.market.suppliers = [{ id: 'sup-1', code: 'S1', name: '隐秘工厂' } as any];
+    const matUse = {
+      id: 'mu-1', nature: 'existing', position: '门襟', specification: '18mm', color: '黑', perPiece: '5', unit: '个',
+      provider: 'company', colorMode: 'specified', colorReference: '', selectedAt: context.now, selectedBy: 'sales',
+      catalog: { id: 'tr-1', sku: 'TR-1', name: '四孔扣', supplierCode: 'SC', composition: '', specification: '', color: '黑', unit: '个', specs: {}, fileIds: [] },
+      offer: { supplierId: 'sup-1', supplierName: '隐秘工厂', supplierCode: 'SC', price: '3.60', currency: 'CNY', moq: '50', leadDays: 10, terms: { date: '2026-11-01', unit: '打', fileIds: ['offer-terms-secret'] } },
+    };
+    state.market.products = [{
+      id: 'garment-1', sku: 'G-1', name: '羊毛大衣', category: 'garment', status: 'active', season: 'AW26',
+      supplierId: 'sup-1', supplierCode: '', composition: '', specification: '', color: '', unit: '件', cost: '95.00', currency: 'USD',
+      sourceDevId: '', sourceVersionId: '', fileIds: [], note: '', createdAt: context.now, updatedAt: context.now,
+      materialUses: [matUse],
+    } as any];
+    state.versions = [{
+      id: 'ver-1', devId: 'dev-1', label: 'R1-A', factoryId: 'sup-1', factory: '隐秘工厂', sample: 'S1', sampleQuantity: 1,
+      size: 'M', fabric: '', img: 'coat', fileIds: [], returnedAt: null, qc: null, confirmations: [], archivedAt: null, note: '',
+      materialUses: [structuredClone(matUse)],
+    } as any];
+    // 一张原本无需审批的健康报价（price 20 > cost 10, costBasis: 'product', 未破底价线）
+    state.market.quotations = [{
+      id: 'qt-ok', code: 'QT-26-002', customerId: 'c1', currency: 'USD', season: 'AW26', validUntil: '2026-12-31',
+      deliveryTerms: 'FOB', paymentTerms: 'T/T', status: 'Draft', total: '200.00', deliveryEvidence: '', responseEvidence: '',
+      requiresApproval: false, convertedOrderId: null, fileIds: ['quote-pub'], note: '', createdAt: context.now, updatedAt: context.now,
+      lines: [{
+        id: 'ql-ok', productId: 'garment-1', sourceDevId: '', sourceVersionId: '', name: '羊毛大衣', style: 'G-1',
+        specification: '', qty: '10', unit: '件', price: '20.00', cost: '10.00', amount: '200.00', costBasis: 'product',
+        pricingTrialId: 'trial-secret-1',
+        marginFloor: { id: 'mf-1', family: 'garment', version: 2, minMarginPercent: '18.5', effectiveFrom: '2026-11-01' },
+      }],
+      costingSnapshots: [{ id: 'cs-2', quotationId: 'qt-ok', lineId: 'ql-ok', modelVersion: '1', createdAt: context.now, actorId: 'sales', actor: 'sales', input: { fileIds: ['cost-snap-secret'] } as any, result: {} as any, appliedPrice: false, target: {} as any, supplier: null, files: [] }],
+      approval: {
+        id: 'ap-plain', requesterId: 'qc-user', reviewerId: 'leader', status: 'rejected', submittedAt: context.now,
+        note: '毛利率 12.5% 低于底线 18.5%，成本 10.00，底价 15.00，加成率 20%',
+        fileIds: ['quote-pub', 'cost-snap-secret'],
+        details: [{ label: '金额', value: 'USD 200.00' }],
+      },
+      approvalHistory: [{
+        id: 'ap-h-plain', requesterId: 'qc-user', reviewerId: 'leader', status: 'rejected', submittedAt: context.now,
+        note: '请核实成本 9.80 与毛利 15%',
+        fileIds: ['quote-pub', 'cost-snap-secret'],
+        details: [{ label: '金额', value: 'USD 200.00' }],
+      }],
+      feedback: [{
+        id: 'fb-plain', quotationId: 'qt-ok', createdAt: context.now, actorId: 'sales', actor: 'sales',
+        input: { kind: 'considering' } as any,
+        target: {
+          code: 'QT-26-002', revision: 1, customerId: 'c1', customerName: 'C', status: 'Sent', convertedOrderId: null,
+          currency: 'USD', total: '200.00', validUntil: '2026-12-31', deliveryTerms: 'FOB', paymentTerms: 'T/T',
+          lines: [{
+            id: 'ql-ok', productId: 'garment-1', sourceDevId: '', sourceVersionId: '', name: '羊毛大衣', style: 'G-1',
+            specification: '', qty: '10', unit: '件', price: '20.00', cost: '10.00', amount: '200.00', costBasis: 'product',
+            pricingTrialId: 'trial-secret-1',
+            marginFloor: { id: 'mf-1', family: 'garment', version: 2, minMarginPercent: '18.5', effectiveFrom: '2026-11-01' },
+          }],
+          costingSnapshotIds: ['cs-2'],
+        },
+        files: [],
+      }],
+    } as any];
+    state.notifications = [{
+      id: 'nt-1', title: 'QT-26-002 报价审批已退回', detail: '领导：成本 10.00，毛利率 12.5% 低于底线 18.5%',
+      recipientIds: ['qc-user'], target: { view: 'quotations', id: 'qt-ok' }, createdAt: context.now, category: 'general',
+    } as any];
+    const snapshot = structuredClone(state);
+
+    const qcView = projectState(state, actor(['products:read', 'suppliers:read', 'quotations:read', 'qc:read'], 'qc-user'), empty, 'owner').state;
+    // 1) materialUses[].offer 及 terms.fileIds 对 QC 彻底隐藏
+    expect(qcView.market.products[0].materialUses?.[0].offer).toBeUndefined();
+    expect(qcView.versions[0].materialUses?.[0].offer).toBeUndefined();
+    expect(qcView.files.map(f => f.id)).toEqual(['quote-pub']);
+    // 2) marginFloor / pricingTrialId 彻底剥离
+    const qcLine = qcView.market.quotations[0].lines[0];
+    expect(qcLine.cost).toBe('');
+    expect(qcLine.costMasked).toBe(true);
+    expect(qcLine.marginFloor).toBeUndefined();
+    expect(qcLine.pricingTrialId).toBeUndefined();
+    const qcFbLine = qcView.market.quotations[0].feedback?.[0].target.lines[0];
+    expect(qcFbLine?.marginFloor).toBeUndefined();
+    expect(qcFbLine?.pricingTrialId).toBeUndefined();
+    expect(qcFbLine?.costMasked).toBe(true);
+    // 3) 健康报价脱敏后 requiresApproval 仍为 false，quotationNeedsApproval 不误判
+    expect(qcView.market.quotations[0].costMasked).toBe(true);
+    expect(qcView.market.quotations[0].requiresApproval).toBe(false);
+    expect(quotationNeedsApproval(qcView.market.quotations[0])).toBe(false);
+    // 4) 无货币符号的成本/毛利/底价/加成文本在 note 和通知里全部脱敏
+    const serialized = JSON.stringify(qcView);
+    expect(serialized).not.toMatch(/3\.60|10\.00|12\.5|18\.5|15\.00|9\.80|20%|trial-secret-1|offer-terms-secret|cost-snap-secret/);
+    expect(qcView.notifications[0].detail).toContain('已隐藏');
     // 原始状态零污染
     expect(state).toEqual(snapshot);
   });

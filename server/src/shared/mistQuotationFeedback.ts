@@ -87,6 +87,22 @@ const date = (v: unknown, label: string, optional = false) => {
   return value;
 };
 export function quotationFeedbackTarget(q: MarketQuotation) {
+  const commercialLines = (q.lines || []).map((l) => ({
+    id: l.id,
+    productId: l.productId,
+    sourceDevId: l.sourceDevId,
+    sourceVersionId: l.sourceVersionId,
+    name: l.name,
+    style: l.style,
+    specification: l.specification,
+    qty: l.qty,
+    unit: l.unit,
+    price: l.price,
+    amount: l.amount,
+    ...(l.specs ? { specs: l.specs } : {}),
+    ...(l.conversion ? { conversion: l.conversion } : {}),
+    ...(l.skipped ? { skipped: l.skipped } : {}),
+  }));
   return JSON.stringify([
     q.id,
     q.customerId,
@@ -98,7 +114,7 @@ export function quotationFeedbackTarget(q: MarketQuotation) {
     q.deliveryTerms,
     q.paymentTerms,
     q.feedback?.length || 0,
-    q.lines,
+    commercialLines,
     q.fileIds,
     q.responseEvidence,
   ]);

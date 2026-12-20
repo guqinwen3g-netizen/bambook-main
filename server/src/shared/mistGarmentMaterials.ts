@@ -100,11 +100,12 @@ export function applyGarmentMaterial(state:MistState,command:GarmentMaterialComm
   return {id:use.id,devId:dev.id,versionId:version.id};
 }
 /** Only commercial details visible on the current source directory can appear in a projected frozen copy. */
-export function projectGarmentMaterials(state:MistState):void{
+export function projectGarmentMaterials(state:MistState,options?:{hideSupplierOffers?:boolean}):void{
   const visibleMakers=new Set(state.market?.relations?.map(r=>r.id)||[]),visibleSuppliers=new Set(state.market?.suppliers?.map(s=>s.id)||[]);
+  const hideAllOffers=options?.hideSupplierOffers===true;
   const project=(use:GarmentMaterialUse)=>{
     const maker=use.catalog.profile?.manufacturerRelationId;
-    const hideMaker=!!maker&&!visibleMakers.has(maker),hideOffer=!!use.offer&&!visibleSuppliers.has(use.offer.supplierId);
+    const hideMaker=!!maker&&!visibleMakers.has(maker),hideOffer=!!use.offer&&(hideAllOffers||!visibleSuppliers.has(use.offer.supplierId));
     if(!hideMaker&&!hideOffer)return use;
     const out={...use};
     if(hideMaker){out.catalog={...use.catalog,profile:{...use.catalog.profile!}};delete out.catalog.profile!.manufacturerRelationId;delete out.catalog.manufacturerName;}

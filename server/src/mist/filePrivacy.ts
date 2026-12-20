@@ -78,16 +78,51 @@ export function procurementDocumentFileIds(state: MistState): Set<string> {
     ...(state.rfqs || []).flatMap(r => (r.quotes || []).flatMap(q => q.fileIds || []).filter(Boolean)),
   ]);
 }
+export function productSourceTermFileIds(state: MistState): Set<string> {
+  return new Set([
+    ...(state.market?.products || []).flatMap(p => [
+      ...(p.sources || []).flatMap(s => s.quoteTerms?.fileIds || []),
+      ...(p.priceHistory || []).flatMap(h => [...(h.previousTerms?.fileIds || []), ...(h.newTerms?.fileIds || [])]),
+      ...(p.materialUses || []).flatMap(u => u.offer?.terms?.fileIds || []),
+    ]).filter(Boolean),
+    ...(state.versions || []).flatMap(v => (v.materialUses || []).flatMap(u => u.offer?.terms?.fileIds || [])).filter(Boolean),
+  ]);
+}
+export function quotationCostFileIds(state: MistState): Set<string> {
+  return new Set(
+    (state.market?.quotations || []).flatMap(q => {
+      const publicIds = new Set((q.fileIds || []).filter(Boolean));
+      return (q.costingSnapshots || [])
+        .flatMap(snap => snap.input?.fileIds || [])
+        .filter(id => Boolean(id) && !publicIds.has(id));
+    }),
+  );
+}
 export function sensitiveOriginalFileIds(state: MistState): Set<string> {
-  return new Set([...taxOriginalFileIds(state), ...procurementDocumentFileIds(state), ...(state.seals || []).flatMap(seal => seal.fileId ? [seal.fileId] : [])]);
+  return new Set([
+    ...taxOriginalFileIds(state),
+    ...procurementDocumentFileIds(state),
+    ...productSourceTermFileIds(state),
+    ...quotationCostFileIds(state),
+    ...(state.seals || []).flatMap(seal => seal.fileId ? [seal.fileId] : []),
+  ]);
 }
 export function fileMaintainer(actor: TokenPayload, ownerId?: string): boolean {
   return hasScope(actor, COMPANY_MAINTAIN_SCOPE as PermissionScope) || !!ownerId && ownerId === actor.userId;
 }
 function deniedOriginals(state: MistState, actor: TokenPayload, ownerId: string | undefined, review: boolean): Set<string> {
   const denied = hasScope(actor, 'sensitive:tax_base') ? new Set<string>() : taxOriginalFileIds(state);
-  if (!hasScope(actor, 'procurement:write') && !hasScope(actor, 'reports:admin')) {
+  const canProcurementPrice = hasScope(actor, 'procurement:write') || hasScope(actor, 'reports:admin');
+  if (!canProcurementPrice) {
     for (const fileId of procurementDocumentFileIds(state)) denied.add(fileId);
+  }
+  const canProductSourceTerms = hasScope(actor, 'suppliers:read') && (canProcurementPrice || hasScope(actor, 'pricing:read') || hasScope(actor, 'sensitive:cost'));
+  if (!canProductSourceTerms) {
+    for (const fileId of productSourceTermFileIds(state)) denied.add(fileId);
+  }
+  const canQuotationCost = hasScope(actor, 'pricing:read') || hasScope(actor, 'reports:admin') || hasScope(actor, 'quotations:approve') || hasScope(actor, 'sensitive:cost');
+  if (!canQuotationCost) {
+    for (const fileId of quotationCostFileIds(state)) denied.add(fileId);
   }
   const maintainer = fileMaintainer(actor, ownerId), agent = (actor as { actorKind?: string }).actorKind === 'agent';
   for (const seal of state.seals || []) if (seal.fileId && (review || !sealImageAllowed(seal, actor.userId, maintainer, agent))) denied.add(seal.fileId);

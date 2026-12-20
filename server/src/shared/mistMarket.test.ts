@@ -702,4 +702,41 @@ describe('Wave 151 BE Pack A regressions (P0-2, P1-6, P2-12)',()=>{
    if(q().lines[0].specs&&fb.target.lines[0].specs)expect(fb.target.lines[0].specs).not.toBe(q().lines[0].specs);
   });
  });
+
+ it('Wave 151 Pack A R2: prevents restricted writers from overwriting hidden product/quotation costs and keeps feedback target cost-agnostic',async()=>{
+  const {quotationFeedbackTarget}=await import('./mistQuotationFeedback');
+  const {s,ctx}=setup();
+  const restrictedCtx:MistContext={...ctx,can:scope=>['products:read','products:write','quotations:read','quotations:write'].includes(scope)};
+
+  // 1) 产品：成本 42.50，无成本权限的编辑员传 cost:'' 保留原成本，试图篡改则 403
+  const pid=run(s,{type:'market.product.save',payload:{input:{...productInput,cost:'42.50'}}},ctx).id!;
+  run(s,{type:'market.product.save',payload:{id:pid,input:{...productInput,name:'改名不改成本',cost:''}}},restrictedCtx);
+  expect(s.market.products.find(p=>p.id===pid)!.cost).toBe('42.50');
+  expect(()=>run(s,{type:'market.product.save',payload:{id:pid,input:{...productInput,cost:'1.00'}}},restrictedCtx)).toThrowError(expect.objectContaining({code:'FORBIDDEN'}));
+
+  // 2) 报价：无成本权限的报价编辑员编辑时传 cost:'' 保留原成本与 costBasis，试图篡改则 403
+  const qi={...quoteInput(pid),currency:'EUR',lines:[{productId:pid,sourceDevId:'',sourceVersionId:'',name:'面料',style:'P1',specification:'150cm',qty:'3',unit:'米',price:'60.00',cost:'40.00'}]};
+  const qid=run(s,{type:'market.quotation.save',payload:{input:qi}},ctx).id!;
+  const origCost=s.market.quotations.find(q=>q.id===qid)!.lines[0].cost;
+  expect(origCost).toBe('40.00');
+  run(s,{type:'market.quotation.save',payload:{id:qid,input:{...qi,season:'SS27',lines:[{...qi.lines[0],cost:''}]}}},restrictedCtx);
+  const afterLine=s.market.quotations.find(q=>q.id===qid)!.lines[0];
+  expect(afterLine.cost).toBe('40.00');
+  expect(afterLine.costBasis).toBe('unverified');
+  expect(()=>run(s,{type:'market.quotation.save',payload:{id:qid,input:{...qi,lines:[{...qi.lines[0],cost:'5.00'}]}}},restrictedCtx)).toThrowError(expect.objectContaining({code:'FORBIDDEN'}));
+
+  // 3) 脱敏视图算出的 quotationFeedbackTarget 与服务端完整对象完全一致，登记反馈不会 409
+  run(s,{type:'market.quotation.submit',payload:{id:qid}},ctx);
+  run(s,{type:'market.quotation.decide',payload:{id:qid,decision:'approved',note:'同意'}},{...ctx,actorId:'leader'});
+  run(s,{type:'market.quotation.status',payload:{id:qid,status:'Sent',evidence:'已发送'}},ctx);
+  const fullQuote=s.market.quotations.find(q=>q.id===qid)!;
+  const maskedQuote=structuredClone(fullQuote);
+  maskedQuote.costMasked=true;
+  maskedQuote.lines=maskedQuote.lines.map(({marginFloor:_mf,pricingTrialId:_pt,...l})=>({...l,cost:'',costMasked:true}));
+  const targetFromMasked=quotationFeedbackTarget(maskedQuote);
+  expect(targetFromMasked).toBe(quotationFeedbackTarget(fullQuote));
+  const fbInput={kind:'considering' as const,receivedOn:'2026-10-13',channel:'邮件',contact:'采购',evidence:'客户考虑中',reasonOrigin:'unknown' as const,reasons:['unknown' as const],reasonDetail:'未说明',nextAction:'继续跟进',followUpOn:'2026-10-20',requestedTerms:'',lines:[],fileIds:[] as string[],correctionOfId:'',correctionReason:''};
+  const fbRes=run(s,{type:'market.quotation.feedback.add',payload:{quotationId:qid,expectedTarget:targetFromMasked,input:fbInput}},restrictedCtx);
+  expect(fbRes.feedbackId).toBeTruthy();
+ });
 });
