@@ -1014,5 +1014,19 @@ describe('W156 Pack6 MarketP2 regressions (B3.2, B3.6, B3.7, B3.9)',()=>{
   const [legitA,legitB]=getQ(qLegit).lines.map(l=>l.id);
   run(s,{type:'market.quotation.save',payload:{id:qLegit,input:{customerId:'c',currency:'EUR',season:'AW26',validUntil:'2026-11-01',deliveryTerms:'FOB',paymentTerms:'T/T',lines:[{...lineA,id:legitA,qty:'5',price:'105.00',cost:''},{...lineB,id:legitB,cost:''}]}}},restrictedCtx);
   expect(getQ(qLegit).lines.map(l=>[l.id,l.cost])).toEqual([[legitA,'50.00'],[legitB,'10.00']]);
+
+  // R2 residual: even if the product later gets a same-currency productCost (10.00), mismatched id with distinct-cost siblings skips productCost fallback and stays unverified
+  const pNoCost=run(s,{type:'market.product.save',payload:{input:{...productInput,sku:'P-R2',currency:'USD',cost:'0'}}},ctx).id!;
+  const r2A={productId:pNoCost,sourceDevId:'',sourceVersionId:'',name:'A款',style:'ST-A',specification:'厚款',qty:'2',unit:'米',price:'100.00',cost:'50.00'};
+  const r2B={productId:pNoCost,sourceDevId:'',sourceVersionId:'',name:'B款',style:'ST-B',specification:'薄款',qty:'3',unit:'米',price:'25.00',cost:'10.00'};
+  const qR2=run(s,{type:'market.quotation.save',payload:{input:{customerId:'c',currency:'USD',season:'AW26',validUntil:'2026-11-01',deliveryTerms:'FOB',paymentTerms:'T/T',lines:[r2A,r2B]}}},ctx).id!;
+  const r2IdB=getQ(qR2).lines[1].id;
+  run(s,{type:'market.product.save',payload:{id:pNoCost,input:{...productInput,sku:'P-R2',currency:'USD',cost:'10.00'}}},ctx);
+  run(s,{type:'market.quotation.save',payload:{id:qR2,input:{customerId:'c',currency:'USD',season:'AW26',validUntil:'2026-11-01',deliveryTerms:'FOB',paymentTerms:'T/T',lines:[{...r2A,id:r2IdB,price:'15.00',cost:''}]}}},restrictedCtx);
+  const r2Line=getQ(qR2).lines[0];
+  expect(r2Line.id).not.toBe(r2IdB);
+  expect(r2Line.cost).toBe('');
+  expect(r2Line.costBasis).toBe('unverified');
+  expect(quotationNeedsApproval(getQ(qR2))).toBe(true);
  });
 });
