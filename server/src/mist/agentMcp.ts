@@ -18,7 +18,7 @@ import { calculateFabricCost, FabricCostError, selectActiveFabricCostStandard, t
 import { isAgentActor } from './agentDelegation';
 import { MIST_COMMAND_CATALOG } from './agentCommandCatalog';
 import { searchManualGuides } from './manualKnowledge';
-import { AGENT_OBJECT_TYPES, agentGet, agentGetQuotationForOrder, agentQuery, agentRelated } from './agentRead';
+import { AGENT_OBJECT_TYPES, agentGet, agentGetQuotationForOrder, agentQuery, agentRelated, maskFabricCostCalcResult } from './agentRead';
 import { agentCommandRisk } from '../shared/mistAgentProposals';
 import { stableJson } from '../shared/stableJson';
 import { FILE_PRODUCING_COMMANDS, fileCommandSummary, proposalFallbackSummary } from './agentCommandLabel';
@@ -418,7 +418,7 @@ function cachedToolsForActor(actor: TokenPayload): { mcp: readonly ToolDef[]; ta
   const allowExecute = canOperate(actor);
   const allowedTypes = AGENT_OBJECT_TYPES.filter(t => objectTypeAllowed(actor, t)).map(t => t.type);
   const allowedTypeSet = new Set(allowedTypes);
-  const allowPricing = allowedTypeSet.has('fabric_cost_standard');
+  const allowPricing = hasScope(actor, 'pricing:read');
   const allowOrders = allowedTypeSet.has('order');
   const allowEmails = allowedTypeSet.has('email');
   const fullEnum = allowedTypes.length === AGENT_OBJECT_TYPES.length;
@@ -836,16 +836,23 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
       try {
         const standard = selectActiveFabricCostStandard(standards, selector);
         const result = calculateFabricCost(standard, materials, calcInput);
+        const canViewCost = hasScope(current, 'sensitive:cost');
         return {
           revision: workspace.revision,
-          standard: {
-            id: standard.id,
-            supplierId: standard.supplierId,
-            supplierName: standard.supplierName,
-            version: standard.version,
-            effectiveFrom: standard.effectiveFrom,
-          },
-          result,
+          standard: canViewCost
+            ? {
+                id: standard.id,
+                supplierId: standard.supplierId,
+                supplierName: standard.supplierName,
+                version: standard.version,
+                effectiveFrom: standard.effectiveFrom,
+              }
+            : {
+                id: standard.id,
+                version: standard.version,
+                effectiveFrom: standard.effectiveFrom,
+              },
+          result: canViewCost ? result : maskFabricCostCalcResult(result),
         };
       } catch (error) {
         if (error instanceof FabricCostError) {

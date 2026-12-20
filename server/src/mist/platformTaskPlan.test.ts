@@ -49,10 +49,10 @@ it('sends identical read bodies once while keeping each operation and changed re
   const changed={...newPlatformTaskStep(plan,3000),result:{...result,revision:64}};
   const history=platformTaskHistory([first,repeated,changed]);
   expect(history.recent.map(step=>step.operationId)).toEqual([first.id,repeated.id,changed.id]);
-  expect(history.recent[0].result).toMatchObject({duplicateOf:repeated.id});
-  expect(history.recent[1].result).toEqual(result);
+  expect(history.recent[0].result).toEqual(result);
+  expect(history.recent[1].result).toMatchObject({duplicateOf:first.id});
   expect(history.recent[2].result).toEqual({...result,revision:64});
-  expect(first.result).toEqual(result);
+  expect(repeated.result).toEqual(result);
 });
 
 
@@ -100,11 +100,12 @@ it('identifies the full quotation amount and the exact converted line amounts in
   const incomplete={...newPlatformTaskStep(plan,2),result:{revision:4,object:{...object,truncated:true}}};
   const compacted={...newPlatformTaskStep(plan,3),result:complete.result,compacted:true};
   const recent=platformTaskHistory([complete,duplicate,incomplete,compacted]).recent;
-  expect(recent[0]).not.toHaveProperty('quotationAmountScope');
-  expect(recent[1]).toMatchObject({quotationAmountScope:{currency:'EUR',fullQuotationTotal:'28158.00',convertedLines:[
+  expect(recent[0]).toMatchObject({quotationAmountScope:{currency:'EUR',fullQuotationTotal:'28158.00',convertedLines:[
     {lineNumber:1,orderCode:'SO-A',quotationLineAmount:'78.00'},
     {lineNumber:2,orderCode:'SO-B',quotationLineAmount:'28080.00'},
   ]}});
+  expect(recent[1]).not.toHaveProperty('quotationAmountScope');
+  expect(recent[1].result).toMatchObject({duplicateOf:complete.id});
   expect(recent[2]).not.toHaveProperty('quotationAmountScope');
   expect(recent[3]).not.toHaveProperty('quotationAmountScope');
   expect(complete.result.object.data).toEqual(object.data);
@@ -367,4 +368,35 @@ it('W118 bounds history at 120k while keeping the latest step and folds earlier 
   expect(oversizedHistory.recent).toHaveLength(1);
   expect(oversizedHistory.recent[0].operationId).toBe(singleOversized.id);
   expect(oversizedHistory.omitted).toBe(1);
+});
+
+it('W151-P1-4: forward dedup keeps prefix KV-cache bytes stable and repairs dangling duplicateOf after budget trimming', () => {
+  const readPlan = { name: 'bambook_get', arguments: { type: 'order', id: 'so-kv' } };
+  const body = { revision: 12, object: { data: { id: 'so-kv', text: '条款'.repeat(1500) } } };
+  const s1 = { ...newPlatformTaskStep(readPlan, 1000), result: body };
+  const s2 = { ...newPlatformTaskStep({ name: 'bambook_query', arguments: { type: 'customer' } }, 2000), result: { revision: 12, results: [{ id: 'c-1' }] } };
+  const s3Dup = { ...newPlatformTaskStep(readPlan, 3000), result: structuredClone(body) };
+
+  const before = platformTaskHistory([s1, s2]);
+  const after = platformTaskHistory([s1, s2, s3Dup]);
+  // Prefix entries stay byte-for-byte identical when a later duplicate arrives
+  expect(JSON.stringify(after.recent.slice(0, 2))).toBe(JSON.stringify(before.recent));
+  expect(after.recent[2].result).toMatchObject({ duplicateOf: s1.id });
+
+  // When S_old is pushed out of PLATFORM_TASK_HISTORY_BUDGET, the earliest kept duplicate is promoted back to full payload (no dangling duplicateOf)
+  const filler = { ...newPlatformTaskStep({ name: 'bambook_query', arguments: { type: 'order', q: 'pad' } }, 2500), result: { revision: 12, blob: 'z'.repeat(119_500) } };
+  const s4Dup = { ...newPlatformTaskStep(readPlan, 4000), result: structuredClone(body) };
+  const trimmed = platformTaskHistory([s1, filler, s3Dup, s4Dup]);
+  const keptIds = new Set(trimmed.recent.map(r => r.operationId));
+  expect(keptIds.has(s1.id)).toBe(false);
+  expect(keptIds.has(s3Dup.id)).toBe(true);
+  expect(keptIds.has(s4Dup.id)).toBe(true);
+  const s3Entry = trimmed.recent.find(r => r.operationId === s3Dup.id)!;
+  const s4Entry = trimmed.recent.find(r => r.operationId === s4Dup.id)!;
+  expect(s3Entry.result).toEqual(body);
+  expect(s4Entry.result).toMatchObject({ duplicateOf: s3Dup.id });
+  for (const entry of trimmed.recent) {
+    const dup = (entry.result as { duplicateOf?: string } | undefined)?.duplicateOf;
+    if (dup) expect(keptIds.has(dup)).toBe(true);
+  }
 });

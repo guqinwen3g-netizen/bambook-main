@@ -302,43 +302,188 @@ function compactHistoryStepView(
   return { args, result: displayedResult };
 }
 
+const READ_DEDUP_TOOLS = new Set([
+  'bambook_get',
+  'bambook_get_orders',
+  'bambook_query',
+  'bambook_related',
+  'bambook_file_text',
+  'bambook_commands',
+  'bambook_manual',
+  'bambook_fabric_cost_calc',
+]);
+
+type CachedStepReadMeta = {
+  name: string;
+  compacted: boolean;
+  argsRef: Record<string, unknown>;
+  resultRef: unknown;
+  readKey?: string;
+  argsLen?: number;
+  resultLen?: number;
+};
+const STEP_READ_META_CACHE = new WeakMap<PlatformTaskStep, CachedStepReadMeta>();
+
+function cachedStepReadMeta(step: PlatformTaskStep): CachedStepReadMeta {
+  const existing = STEP_READ_META_CACHE.get(step);
+  const compacted = step.compacted === true;
+  if (
+    existing
+    && existing.name === step.plan.name
+    && existing.compacted === compacted
+    && existing.argsRef === step.plan.arguments
+    && existing.resultRef === step.result
+  ) {
+    return existing;
+  }
+  const readKey = READ_DEDUP_TOOLS.has(step.plan.name) && !compacted
+    ? createHash('sha256').update(JSON.stringify([step.plan.name, step.plan.arguments, step.result])).digest('hex')
+    : undefined;
+  const meta: CachedStepReadMeta = {
+    name: step.plan.name,
+    compacted,
+    argsRef: step.plan.arguments,
+    resultRef: step.result,
+    readKey,
+  };
+  STEP_READ_META_CACHE.set(step, meta);
+  return meta;
+}
+
 /** Model context is explicit about omitted history; it cannot silently become full-read evidence. */
 export function platformTaskHistory(steps:PlatformTaskStep[]){
-  let remaining=PLATFORM_TASK_HISTORY_BUDGET;const recent:Array<{operationId:string;name:string;arguments:unknown;result:unknown;compacted?:boolean;quotationAmountScope?:ReturnType<typeof quotationAmountScope>}>=[];
-  const readResults = new Map<string,string>();
   const completedSteps = steps.filter(s => s.result !== undefined);
   const completedTotal = completedSteps.length;
   // Advance the folding boundary in fixed step-index chunks (always keeping at least the latest 4 completed steps unfolded)
   // so earlier serialized history stays byte-stable for prefix KV caching across turns.
   const frozenBefore = Math.floor(Math.max(0, completedTotal - PLATFORM_TASK_FOLD_CHUNK_SIZE) / PLATFORM_TASK_FOLD_CHUNK_SIZE) * PLATFORM_TASK_FOLD_CHUNK_SIZE;
-  let seenCompleted = 0;
-  let seenCommandsAfter = false;
-  let seenExecuteAfter = false;
-  for(const step of [...steps].reverse()){
-    if(step.result===undefined)continue;
-    const distanceFromLatest = seenCompleted++;
-    const completedIndex = completedTotal - 1 - distanceFromLatest;
-    const inFrozenChunk = completedIndex < frozenBefore;
-    const read = ['bambook_get','bambook_get_orders','bambook_query','bambook_related','bambook_file_text','bambook_commands','bambook_manual','bambook_fabric_cost_calc'].includes(step.plan.name);
-    const key=read&&!step.compacted
-      ? createHash('sha256').update(JSON.stringify([step.plan.name,step.plan.arguments,step.result])).digest('hex')
-      : undefined;
-    const duplicateOf=key&&readResults.get(key);
-    const compact = compactHistoryStepView(step, inFrozenChunk, {
-      canFoldCommands: seenCommandsAfter || seenExecuteAfter,
-    });
-    if (step.plan.name === 'bambook_commands') seenCommandsAfter = true;
-    if (step.plan.name === 'bambook_execute') seenExecuteAfter = true;
-    const result=duplicateOf?{duplicateOf,readHint:'此读取的参数和完整结果与所引用步骤相同，请查看该步骤回执。'}:compact.result;
-    const amounts = !duplicateOf && !step.compacted && step.plan.name === 'bambook_get' && step.plan.arguments.type === 'quotation'
-      ? quotationAmountScope(step.result) : undefined;
-    const item={operationId:step.id,name:step.plan.name,arguments:compact.args,result,compacted:step.compacted,...(amounts ? { quotationAmountScope: amounts } : {})},size=JSON.stringify(item).length;
-    // Always retain the very latest completed tool result (within PLATFORM_TASK_RESULT_LIMIT) so the model cannot loop re-reading it.
-    if(size>remaining && recent.length>0)break;
-    recent.unshift(item);remaining=Math.max(0,remaining-size);
-    if(key&&!duplicateOf)readResults.set(key,step.id);
+  let lastFoldTriggerIndex = -1;
+  for (let i = completedTotal - 1; i >= 0; i--) {
+    const name = completedSteps[i].plan.name;
+    if (name === 'bambook_commands' || name === 'bambook_execute') {
+      lastFoldTriggerIndex = i;
+      break;
+    }
   }
-  return{recent,omitted:completedTotal-recent.length,operations:steps.map(s=>({operationId:s.id,name:s.plan.name,completed:s.result!==undefined}))};
+
+  type HistoryEntry = {
+    operationId: string;
+    name: string;
+    arguments: unknown;
+    result: unknown;
+    compacted?: boolean;
+    quotationAmountScope?: ReturnType<typeof quotationAmountScope>;
+  };
+  type BuiltEntry = {
+    item: HistoryEntry;
+    size: number;
+    readKey?: string;
+    duplicateOf?: string;
+    fullItem: HistoryEntry;
+    fullSize: number;
+  };
+
+  // Forward pass: preserve the FIRST occurrence (S_old) intact for prefix KV-cache stability,
+  // and fold only subsequent duplicates (S_new) to `{ duplicateOf: S_old.id }`.
+  const firstByKey = new Map<string, string>();
+  const built: BuiltEntry[] = new Array(completedTotal);
+  for (let completedIndex = 0; completedIndex < completedTotal; completedIndex++) {
+    const step = completedSteps[completedIndex];
+    const inFrozenChunk = completedIndex < frozenBefore;
+    const meta = cachedStepReadMeta(step);
+    const key = meta.readKey;
+    const duplicateOf = key ? firstByKey.get(key) : undefined;
+    const compact = compactHistoryStepView(step, inFrozenChunk, {
+      canFoldCommands: completedIndex < lastFoldTriggerIndex,
+    });
+    const amounts = !step.compacted && step.plan.name === 'bambook_get' && step.plan.arguments.type === 'quotation'
+      ? quotationAmountScope(step.result) : undefined;
+    const fullItem: HistoryEntry = {
+      operationId: step.id,
+      name: step.plan.name,
+      arguments: compact.args,
+      result: compact.result,
+      compacted: step.compacted,
+      ...(amounts ? { quotationAmountScope: amounts } : {}),
+    };
+    const fullSize = JSON.stringify(fullItem).length;
+    if (duplicateOf) {
+      const stubItem: HistoryEntry = {
+        operationId: step.id,
+        name: step.plan.name,
+        arguments: compact.args,
+        result: { duplicateOf, readHint: '此读取的参数和完整结果与所引用步骤相同，请查看该步骤回执。' },
+        compacted: step.compacted,
+      };
+      built[completedIndex] = {
+        item: stubItem,
+        size: JSON.stringify(stubItem).length,
+        readKey: key,
+        duplicateOf,
+        fullItem,
+        fullSize,
+      };
+    } else {
+      if (key) firstByKey.set(key, step.id);
+      built[completedIndex] = {
+        item: fullItem,
+        size: fullSize,
+        readKey: key,
+        fullItem,
+        fullSize,
+      };
+    }
+  }
+
+  // Backward budget pass: retain the newest steps within PLATFORM_TASK_HISTORY_BUDGET (always keeping at least the very latest step).
+  let remaining = PLATFORM_TASK_HISTORY_BUDGET;
+  const kept: BuiltEntry[] = [];
+  for (let i = built.length - 1; i >= 0; i--) {
+    const entry = built[i];
+    if (entry.size > remaining && kept.length > 0) break;
+    kept.unshift(entry);
+    remaining = Math.max(0, remaining - entry.size);
+  }
+
+  // Repair any dangling duplicateOf caused when S_old fell outside the budget window:
+  // promote the earliest kept copy of that readKey back to its full payload and retarget later duplicates.
+  const keptIds = new Set(kept.map(e => e.item.operationId));
+  const promotedByKey = new Map<string, string>();
+  for (let i = 0; i < kept.length; i++) {
+    const entry = kept[i];
+    if (!entry.duplicateOf || !entry.readKey || keptIds.has(entry.duplicateOf)) continue;
+    const promotedId = promotedByKey.get(entry.readKey);
+    if (promotedId) {
+      const nextItem: HistoryEntry = {
+        ...entry.item,
+        result: { duplicateOf: promotedId, readHint: '此读取的参数和完整结果与所引用步骤相同，请查看该步骤回执。' },
+      };
+      const nextSize = JSON.stringify(nextItem).length;
+      remaining = Math.max(0, remaining + entry.size - nextSize);
+      kept[i] = { ...entry, item: nextItem, size: nextSize, duplicateOf: promotedId };
+      continue;
+    }
+    const extra = entry.fullSize - entry.size;
+    // Drop oldest unrelated entries if needed to fit the promoted full payload (never drop the sole latest entry).
+    while (extra > remaining && kept.length > 1 && i > 0) {
+      const dropped = kept.shift()!;
+      keptIds.delete(dropped.item.operationId);
+      remaining += dropped.size;
+      i--;
+    }
+    if (extra <= remaining || kept.length === 1) {
+      remaining = Math.max(0, remaining - extra);
+      kept[i] = { ...entry, item: entry.fullItem, size: entry.fullSize, duplicateOf: undefined };
+      promotedByKey.set(entry.readKey, entry.item.operationId);
+    }
+  }
+
+  const recent = kept.map(e => e.item);
+  return {
+    recent,
+    omitted: completedTotal - recent.length,
+    operations: steps.map(s => ({ operationId: s.id, name: s.plan.name, completed: s.result !== undefined })),
+  };
 }
 /** Keep durable completed-operation references, while bounding the registry and future prompts. */
 export function compactPlatformTaskSteps(input:PlatformTaskStep[]):PlatformTaskStep[]{

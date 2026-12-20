@@ -1095,6 +1095,7 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
       expect(getActiveStreamCount()).toBe(0);
       // Confirm heartbeat (: ping) does not write after destruction/backpressure
       expect(r2.writes.some(w => w.includes(': ping'))).toBe(false);
+      await new Promise<void>(resolve => setImmediate(resolve));
 
       // Case 3: buffer overflow (> MAX_STREAM_BUFFER_CHARS) destroys res and aborts immediately
       // Keep assertions OUTSIDE currentComplete so try/catch in runMistAssistant cannot swallow them!
@@ -1122,6 +1123,7 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
       expect(r3.isDestroyed()).toBe(true);
       expect(overflowSignal?.aborted).toBe(true);
       expect(getActiveStreamCount()).toBe(0);
+      await new Promise<void>(resolve => setImmediate(resolve));
 
       // Case 4: req 'aborted' destroys res, aborts controller, and cleans up listeners/timers
       let abortedSignal: AbortSignal | undefined;
@@ -1146,6 +1148,7 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
       expect(abortedSignal?.aborted).toBe(true);
       expect(req4.listenerCount('aborted')).toBe(0);
       expect(getActiveStreamCount()).toBe(0);
+      await new Promise<void>(resolve => setImmediate(resolve));
 
       // Case 5: error thrown while backpressured is queued and flushed cleanly on drain
       let stallErr = true;
@@ -1959,5 +1962,77 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
     expect((await ping('u-a')).status).toBe(429); // LRU refresh -> map: [u-b, u-a]
     await ping('u-c').expect(200); // evicts u-b (oldest), keeps u-a -> map: [u-a, u-c]
     expect((await ping('u-a')).status).toBe(429); // active offender u-a remains throttled
+  });
+
+  it('W151-P1-7: rejects concurrent /assistant with 429 BEFORE DB reads, uses lightweight auth+revision for fast continuation, and always releases slot', async () => {
+    const repo = new MistRepository(new MemoryMistDatabase(), mistContract as MistContract, new MistPrivateFiles(root), auth.authorize);
+    auth.users.get('owner')!.permissions.push('ai:chat');
+    const getForAssistantSpy = vi.spyOn(repo, 'getForAssistant');
+    const authStatusSpy = vi.spyOn(repo, 'authorizeAssistantStatus');
+    const revisionOfSpy = vi.spyOn(repo, 'revisionOf');
+    let releaseFirst!: () => void;
+    let firstEntered!: () => void;
+    const enteredPromise = new Promise<void>(resolve => { firstEntered = resolve; });
+    const holdPromise = new Promise<void>(resolve => { releaseFirst = resolve; });
+    const completeMock = vi.fn(async () => {
+      firstEntered();
+      await holdPromise;
+      return '已完成回答。';
+    });
+
+    const app = express();
+    app.use(express.json());
+    app.use('/api/mist', createMistRouter({
+      repository: repo,
+      assistantDeps: {
+        providers: () => [{ id: 'mock', baseUrl: 'https://mock.invalid/v1', apiKey: 'test', model: 'mock' }],
+        subscription: () => null,
+        complete: completeMock,
+      },
+      authenticate: (req, res, next) => {
+        const id = req.headers['x-test-user'];
+        if (typeof id !== 'string') { res.status(401).json({ error: 'UNAUTHORIZED' }); return; }
+        (req as any).actor = testActor(id);
+        next();
+      },
+    }));
+    const ws = (await request(app).get('/api/mist/workspaces/default').set('x-test-user', 'owner').expect(200)).body.workspace;
+    getForAssistantSpy.mockClear();
+    authStatusSpy.mockClear();
+    revisionOfSpy.mockClear();
+
+    // 1) Start first in-flight request; second concurrent request hits 429 BEFORE getForAssistant / authorizeAssistantStatus
+    const firstReq = request(app).post(`/api/mist/workspaces/${ws.id}/assistant`).set('x-test-user', 'owner').send({ message: '第一问' }).then(r => r);
+    await enteredPromise;
+    expect(getForAssistantSpy).toHaveBeenCalledTimes(1);
+
+    const busyRes = await request(app).post(`/api/mist/workspaces/${ws.id}/assistant`).set('x-test-user', 'owner').send({ message: '并发第二问' });
+    expect(busyRes.status).toBe(429);
+    expect(busyRes.body.error.code).toBe('MIST_ASSISTANT_BUSY');
+    expect(getForAssistantSpy).toHaveBeenCalledTimes(1);
+    expect(authStatusSpy).toHaveBeenCalledTimes(0);
+
+    releaseFirst();
+    const firstRes = await firstReq;
+    expect(firstRes.status).toBe(200);
+
+    // 2) Fast continuation skips getForAssistant completely and uses authorizeAssistantStatus + revisionOf
+    completeMock.mockResolvedValueOnce('继续操作。\n```bambook-guide\n[{"target":"orders.create","title":"新建订单","tip":"点击"}]\n```');
+    const contRes = await request(app).post(`/api/mist/workspaces/${ws.id}/assistant`).set('x-test-user', 'owner').send({
+      message: '继续下一步',
+      continuationMode: true,
+      pageTargets: [{ key: 'orders.create', label: '新建订单' }],
+    });
+    expect(contRes.status).toBe(200);
+    expect(contRes.body.revision).toBe(ws.revision);
+    expect(getForAssistantSpy).toHaveBeenCalledTimes(1);
+    expect(authStatusSpy).toHaveBeenCalledTimes(1);
+    expect(revisionOfSpy).toHaveBeenCalledTimes(1);
+
+    // 3) Slot is released even when complete throws; next call succeeds
+    completeMock.mockRejectedValueOnce(new Error('model boom'));
+    await request(app).post(`/api/mist/workspaces/${ws.id}/assistant`).set('x-test-user', 'owner').send({ message: '报错测试' }).expect(502);
+    completeMock.mockResolvedValueOnce('恢复正常。');
+    await request(app).post(`/api/mist/workspaces/${ws.id}/assistant`).set('x-test-user', 'owner').send({ message: '恢复测试' }).expect(200);
   });
 });

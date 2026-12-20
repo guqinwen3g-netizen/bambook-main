@@ -151,6 +151,54 @@ function shouldRetryInvalidModelPlan(text: string): boolean {
   return text.trim().length > 0;
 }
 
+/** 生成不含原始模型文本与业务数据的脱敏校验失败分类提示，仅用于单次自修复重试。 */
+function buildModelPlanRepairPrompt(errorCode: string, invalidReply: string): string {
+  if (errorCode === 'MODEL_PLAN_SCOPE') {
+    const badFields: string[] = [];
+    if (/"workspaceId"\s*:/.test(invalidReply)) badFields.push('workspaceId');
+    if (/"taskId"\s*:/.test(invalidReply)) badFields.push('taskId');
+    const detail = badFields.length ? `检测到禁用参数：${badFields.join('、')}` : 'arguments 中包含禁用作用域参数';
+    return `上一次输出未通过作用域校验（错误类别：MODEL_PLAN_SCOPE；${detail}）。这些标识由服务端自动注入，严禁由模型传入。请移除禁用参数后，严格只输出一条合法 JSON 对象（例如 {"name":"bambook_task","arguments":{"action":"finish","outcome":"succeeded","result":"..."}}），不要附加多余文字或私有推理。`;
+  }
+  let category = 'JSON 工具计划结构不符合约定';
+  const trimmed = invalidReply.trim();
+  if (/<\s*think\b/i.test(trimmed) && !/<\s*\/\s*think\s*>/i.test(trimmed)) {
+    category = '包含未闭合思考标签';
+  } else {
+    let parsed: unknown;
+    let parseOk = false;
+    try {
+      parsed = JSON.parse(trimmed);
+      parseOk = true;
+    } catch {
+      const openBrace = trimmed.indexOf('{');
+      const closeBrace = trimmed.lastIndexOf('}');
+      if (openBrace < 0 || closeBrace < openBrace) category = '未输出合法 JSON 对象';
+      else if (openBrace > 0 || closeBrace < trimmed.length - 1) category = 'JSON 对象前后存在多余文字或包含多个 JSON 对象';
+      else category = 'JSON 语法无法解析';
+    }
+    if (parseOk) {
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        category = '顶层必须为 JSON 对象';
+      } else {
+        const obj = parsed as Record<string, unknown>;
+        if ('calls' in obj) {
+          category = 'calls 批量字段格式无效、为空、超限或包含禁止并行的结束动作';
+        } else if (typeof obj.name !== 'string') {
+          category = '缺少合法字符串字段 name';
+        } else if (!obj.arguments || typeof obj.arguments !== 'object' || Array.isArray(obj.arguments)) {
+          category = '缺少合法对象字段 arguments';
+        } else if (obj.name === 'bambook_task') {
+          category = 'bambook_task 的 arguments.action 无效（仅允许 status/checkpoint/question/wait/finish）';
+        } else {
+          category = '包含未允许的顶层字段或工具名不在当前任务清单中';
+        }
+      }
+    }
+  }
+  return `上一次输出未通过 JSON 工具计划校验（错误类别：MODEL_PLAN_INVALID；问题类型：${category}）。请严格只输出一条合法 JSON 对象（例如 {"name":"bambook_task","arguments":{"action":"finish","outcome":"succeeded","result":"..."}}），不要附加代码围栏之外的多余文字或私有推理。`;
+}
+
 function platformTaskImageFailureMessage(error: unknown): string | null {
   if (error instanceof MistApiError) {
     if (error.code === 'INVALID_IMAGE_PIXELS' || error.code === 'INVALID_IMAGE') return error.message;
@@ -681,7 +729,9 @@ export class MistPlatformTaskWorker{
                 if(abort.signal.aborted||isTaskControlAbort(turnErr))return;
                 streamer.discard();
                 const invalidReply=typeof response==='string'?response:typeof turnErr?.[LLM_INVALID_RESPONSE_REPLY]==='string'?turnErr[LLM_INVALID_RESPONSE_REPLY]:undefined;
-                if(turnErr?.message==='MODEL_PLAN_INVALID'&&typeof invalidReply==='string'&&shouldRetryInvalidModelPlan(invalidReply)){
+                const errorCode = turnErr?.message;
+                const retryablePlanError = errorCode === 'MODEL_PLAN_INVALID' || errorCode === 'MODEL_PLAN_SCOPE';
+                if(retryablePlanError&&typeof invalidReply==='string'&&shouldRetryInvalidModelPlan(invalidReply)){
                   if(!await this.repository.platformTaskDailyRoom(actor)){issue='daily_limit';return;}
                   if(abort.signal.aborted)return;
                   platformTaskStream.reset(streamKey);
@@ -694,7 +744,7 @@ export class MistPlatformTaskWorker{
                       images,beforeFallback,onDelta:chunk=>{if(!abort.signal.aborted)retryStreamer.push(chunk);},onAttemptReset:resetRetryStreamAttempt,validateResponse:validatePlan,disableThinking:true,systemPrompt,
                       messages:[
                         {role:'user',content:userContent},
-                        {role:'user',content:'上一次输出未通过 JSON 工具计划校验。请严格只输出一条合法 JSON 对象（例如 {"name":"bambook_task","arguments":{"action":"finish","outcome":"succeeded","result":"..."}}），不要附加代码围栏之外的多余文字或私有推理。'},
+                        {role:'user',content:buildModelPlanRepairPrompt(errorCode,invalidReply)},
                       ],
                       temperature:0,jsonMode:true,
                     },abort.signal);

@@ -2319,4 +2319,55 @@ describe('Wave 31 MCP Streamable HTTP 协议兼容、批量请求、会话关闭
     expect(compatPreview.mock.calls[1][2].expectedRevision).toBe(10);
     expect(compatExecute.mock.calls[0][2].expectedRevision).toBe(10);
   });
+
+  it('W151-P1-3: masks internal cost breakdown in bambook_fabric_cost_calc when caller has pricing:read without sensitive:cost', async () => {
+    const std = {
+      id: 'std-mask-1',
+      supplierId: 'sup-mask-1',
+      supplierName: '合成私密染织厂',
+      version: 2,
+      active: true,
+      effectiveFrom: '2026-10-01',
+      orderTiers: [{ id: 'tier-1', label: '≤2色', colorCondition: { maxColors: 2 }, minMeters: 500, processingAdjustment: 3, normalYieldFactor: 1.15 }],
+      baseFeeMatrix: { primaryFiberThreshold: 60, primaryFiberKeys: ['fiber_a'], yarnCountTiers: [{ yarnCount: 20, highTierFee: 30, blendTierFee: 25 }] },
+      weightRules: { baseMinGsm: 400, baseMaxGsm: 500, heavyTiers: [{ minGsm: 501, maxGsm: 900, feeDelta: 8 }] },
+      selvedgeTextFee: 2,
+      seriesAddons: [],
+      specialBlendAddons: [],
+      finishAddons: [{ id: 'fin-1', name: '固定整理', kind: 'fixed' as const, feePerMeter: 4 }],
+      updatedAt: '2026-10-01T00:00:00Z',
+      updatedBy: '管理员',
+    };
+    const mats = [{ id: 'mat-a', name: '主纤维 A', fiberKey: 'fiber_a', pricePerKg: 100, currency: 'CNY' as const, updatedAt: '2026-10-01T00:00:00Z', updatedBy: '管理员' }];
+    const repo = {
+      getForAgent: vi.fn(async (actor: any) => ({
+        workspace: { id: 'ws-mask', name: '核价租户', revision: 9, state: { platform: { fabricCostStandards: [std], fabricCostMaterials: mats } } },
+        actor,
+      })),
+    } as unknown as McpRepository;
+    const args = {
+      workspaceId: 'ws-mask', meterWeightGsm: 500, yarnCount: 20, colorCount: 1, orderMeters: 1000,
+      compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }], hasSelvedgeText: true, finishAddonIds: ['fin-1'], supplierQuoteCny: 106.5,
+    };
+    const salesCaller = { userId: 'u-sales', permissions: ['pricing:read'], actorKind: 'agent', agentMode: 'read', agentTaskLease: { workspaceId: 'ws-mask', taskId: 't1', runId: 'r1' } } as any;
+    expect(taskMcpTools(salesCaller).map(t => t.name)).toContain('bambook_fabric_cost_calc');
+
+    const salesRes = await handleMcpMessage(repo, salesCaller, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'bambook_fabric_cost_calc', arguments: args } }, e => String(e)) as any;
+    expect(salesRes.result.isError).toBeUndefined();
+    expect(salesRes.result.structuredContent.standard).toEqual({ id: 'std-mask-1', version: 2, effectiveFrom: '2026-10-01' });
+    const masked = salesRes.result.structuredContent.result;
+    // 0.5*100*1.15 = 57.5; + 30 + 3 + 2 + 4 = 96.5
+    expect(masked.finalExFactoryPriceCny).toBe(96.5);
+    expect(masked.costBreakdownMasked).toBe(true);
+    expect(masked.quoteComparison.deviationAmount).toBe(10);
+    for (const secretField of ['rawMaterialLines', 'rawMaterialCostCny', 'baseProcessingFee', 'orderTierAdjustment', 'weightAdjustment', 'matchedOrderTier', 'matchedYarnTier', 'selvedgeFee', 'fixedFinishFees', 'totalProcessingFeeCny', 'baseExFactoryPriceCny']) {
+      expect(masked[secretField]).toBeUndefined();
+    }
+
+    const adminCaller = { userId: 'u-admin', permissions: ['pricing:read', 'sensitive:cost'] } as any;
+    const adminRes = await handleMcpMessage(repo, adminCaller, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'bambook_fabric_cost_calc', arguments: args } }, e => String(e)) as any;
+    expect(adminRes.result.structuredContent.standard.supplierName).toBe('合成私密染织厂');
+    expect(adminRes.result.structuredContent.result.rawMaterialLines[0].pricePerKg).toBe(100);
+    expect(adminRes.result.structuredContent.result.baseProcessingFee).toBe(30);
+  });
 });

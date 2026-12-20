@@ -4,6 +4,7 @@ import {describe,it,expect,vi,afterEach} from 'vitest';
 import {createMistState,type MistWorkspaceEnvelope} from '../shared/mistWorkspace';
 import type {TokenPayload} from '../auth/service';
 import {
+  acquireAssistantUserSlot,
   createGuideBlockDeltaFilter,
   extractGuideSteps,
   getMistAssistantStatus,
@@ -1739,5 +1740,56 @@ describe('runMistScopedCompletion direct lane', () => {
     await expect(
       runMistAssistant({ workspace: f.workspace, actor: fullActor, body: { message: '超时测试' } }, f.deps),
     ).rejects.toMatchObject({ code: 'MIST_ASSISTANT_TIMEOUT', status: 504 });
+  });
+
+  it('W151-P1-6: repairs trailing commas and simple truncated JSON in bambook-guide while preserving validation and 4-backtick delta filtering', () => {
+    const allowed = new Set(['orders.create', 'orders.save', 'orders.filter']);
+    const trailing = extractGuideSteps(
+      '步骤如下。\n```bambook-guide\n[{"target":"orders.create","title":"新建订单","tip":"包含逗号,]",},]\n```',
+      allowed,
+    );
+    expect(trailing.text).toBe('步骤如下。');
+    expect(trailing.guideSteps).toEqual([{ target: 'orders.create', title: '新建订单', tip: '包含逗号,]' }]);
+
+    const truncatedArr = extractGuideSteps(
+      '点击创建。\n```bambook-guide\n[{"target":"orders.create","title":"新建订单","tip":"开始录单"}\n```',
+      allowed,
+    );
+    expect(truncatedArr.guideSteps).toEqual([{ target: 'orders.create', title: '新建订单', tip: '开始录单' }]);
+
+    const truncatedObj = extractGuideSteps(
+      '点击保存。\n```bambook-guide\n{"steps":[{"target":"orders.save","title":"保存订单","tip":"确认保存","action":"click"},\n```',
+      allowed,
+    );
+    // Sensitive click must still downgrade to confirm_gate after repair
+    expect(truncatedObj.guideSteps).toEqual([
+      { target: 'orders.save', title: '保存订单', tip: '确认保存', action: 'confirm_gate', requiresConfirm: true },
+    ]);
+
+    const invalid = extractGuideSteps('正文。\n```bambook-guide\n{bad json\n```', allowed);
+    expect(invalid.guideSteps).toEqual([]);
+
+    const out: string[] = [];
+    const filter = createGuideBlockDeltaFilter(c => out.push(c));
+    for (const chunk of ['请按引导操作。\n`', '```   bam', 'book-guide\n[{"target":"orders.create"}]\n````']) {
+      filter.push(chunk);
+    }
+    filter.flush();
+    expect(out.join('').trim()).toBe('请按引导操作。');
+    expect(out.join('')).not.toContain('`');
+    expect(out.join('')).not.toContain('bambook-guide');
+  });
+
+  it('W151-P1-7: acquireAssistantUserSlot rejects concurrent calls with 429 and idempotent release prevents leaks/double-decrements', async () => {
+    const release1 = acquireAssistantUserSlot('slot-user-test');
+    expect(() => acquireAssistantUserSlot('slot-user-test')).toThrow(/已有进行中的小竹问答/);
+    release1();
+    release1(); // idempotent double release
+    const release2 = acquireAssistantUserSlot('slot-user-test');
+    release1(); // calling old handle must NOT free release2's slot
+    expect(() => acquireAssistantUserSlot('slot-user-test')).toThrow(/已有进行中的小竹问答/);
+    release2();
+    const release3 = acquireAssistantUserSlot('slot-user-test');
+    release3();
   });
 });
