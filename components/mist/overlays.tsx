@@ -265,7 +265,7 @@ export function CommandPalette({ open, onClose, items, query, onQueryChange, pla
 
 /* ───────────── Dropdown (Chip + Menu) ───────────── */
 /** 筛选下拉：portal 菜单；方向键/Home/End 导航，Esc 回到触发器，Tab 接续下一控件。 */
-export function Dropdown<V extends string>({ label, value, options, onChange }: { label: React.ReactNode; value: V; options: Array<{ value: V; label: string }>; onChange: (v: V) => void }) {
+export function Dropdown<V extends string>({ label, value, options, onChange }: { label: React.ReactNode; value: V; options: Array<{ value: V; label: string; preserveLabel?: boolean }>; onChange: (v: V) => void }) {
   const [open, setOpen] = React.useState(false);
   const [active, setActive] = React.useState(0);
   const [position, setPosition] = React.useState<React.CSSProperties>({ left: 0, top: 0 });
@@ -309,14 +309,15 @@ export function Dropdown<V extends string>({ label, value, options, onChange }: 
     document.addEventListener('mousedown', h);
     return () => document.removeEventListener('mousedown', h);
   }, [open]);
+  const optionLabel = (option: { label: string; preserveLabel?: boolean }) => option.preserveLabel ? option.label : uiText(option.label);
   const current = options.find(o => o.value === value);
-  const aiGuideOptions = serializeAiGuideOptions(options.map(o => uiText(o.label)));
-  const aiGuideValue = current ? uiText(current.label).replace(/\s+/g, ' ').trim() || undefined : undefined;
+  const aiGuideOptions = serializeAiGuideOptions(options.map(optionLabel));
+  const aiGuideValue = current ? optionLabel(current).replace(/\s+/g, ' ').trim() || undefined : undefined;
   return (
     <div className="mist-menu-wrap">
       <button ref={trigger} id={`${id}-trigger`} type="button" className="mist-chip" aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined}
         data-ai-guide-options={aiGuideOptions} data-ai-guide-value={aiGuideValue}
-        onClick={() => open ? close() : show()} onKeyDown={e => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); show(); } }}>{uiText(label)}<b>{uiText(current?.label)}</b><Icon icon={ChevronDown} size="xs" /></button>
+        onClick={() => open ? close() : show()} onKeyDown={e => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); show(); } }}>{uiText(label)}<b>{current ? optionLabel(current) : undefined}</b><Icon icon={ChevronDown} size="xs" /></button>
       {open && <Portal><div ref={menu} id={id} className="mist-menu" role="menu" aria-labelledby={`${id}-trigger`} style={position}
         data-mist-owner={trigger.current?.closest('[role="dialog"]')?.id || undefined}
         onKeyDown={e => {
@@ -336,7 +337,7 @@ export function Dropdown<V extends string>({ label, value, options, onChange }: 
           }
         }}>
         {options.map((o, index) => <button key={o.value} type="button" role="menuitemradio" tabIndex={index === active ? 0 : -1} aria-checked={o.value === value}
-          onFocus={() => setActive(index)} onClick={() => { onChange(o.value); close(); }}>{uiText(o.label)}</button>)}
+          onFocus={() => setActive(index)} onClick={() => { onChange(o.value); close(); }}>{optionLabel(o)}</button>)}
       </div></Portal>}
     </div>
   );

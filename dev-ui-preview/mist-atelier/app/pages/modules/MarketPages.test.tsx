@@ -4,6 +4,7 @@ import {createRoot,type Root} from 'react-dom/client';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {getByRole} from '@testing-library/dom';
 import {MARKET_PAGES} from './MarketPages';
+import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
 import {Nav} from '../../nav';
 import {ExportConfirmHost} from '../../runtime/ExportConfirmHost';
 import {createMistState,type MistContext} from '../../../../../server/src/shared/mistWorkspace';
@@ -295,5 +296,48 @@ describe('quotation editor source concurrency',()=>{
   await mount('quotations');
   await click('新建报价');
   expect(host.querySelector('[data-ai-guide="quotation-editor.next"]')).not.toBeNull();
+ });
+ it('W129: resets product list pagination when switching between active filter states and preserves dynamic supplier names in en-US',async()=>{
+  const state=bridge.current.state,base=state.market.products[0];
+  state.market.suppliers=[
+   {id:'sup-a',code:'SA',name:'确认关闭',type:'面料',country:'CN',address:'',capabilities:'',capacity:10,capacityUnit:'米',leadDays:7,status:'active',blockReason:'',contacts:[],fileIds:[],note:'',createdAt:'',updatedAt:''},
+   {id:'sup-b',code:'SB',name:'财务报表',type:'成衣',country:'CN',address:'',capabilities:'',capacity:10,capacityUnit:'件',leadDays:7,status:'active',blockReason:'',contacts:[],fileIds:[],note:'',createdAt:'',updatedAt:''},
+  ];
+  state.market.products=[
+   ...Array.from({length:15},(_,i)=>({...base,id:`fab-${i}`,sku:`FAB-${i}`,name:`面料-${i}`,category:'fabric' as const,supplierId:'sup-a',season:'AW26',status:'active' as const})),
+   ...Array.from({length:15},(_,i)=>({...base,id:`gar-${i}`,sku:`GAR-${i}`,name:`成衣-${i}`,category:'garment' as const,supplierId:'sup-b',season:'SS27',status:'active' as const})),
+  ];
+  await mount('products');
+  const tab=(name:string)=>{const b=[...host.querySelectorAll('[role="tab"]')].find(el=>el.textContent?.includes(name)) as HTMLButtonElement;expect(b,name).toBeTruthy();return b;};
+  await act(async()=>tab('面料').click());
+  expect(host.textContent).toContain('1 / 2');
+  await act(async()=>(host.querySelector('button[aria-label="下一页"]') as HTMLButtonElement).click());
+  expect(host.textContent).toContain('2 / 2');
+  await act(async()=>tab('成衣').click());
+  expect(host.textContent).toContain('1 / 2');
+  await act(async()=>tab('全部').click());
+  const supplierTrigger=host.querySelector('[data-ai-guide="products.filter-supplier"] button') as HTMLButtonElement;
+  await act(async()=>supplierTrigger.click());
+  const pickSupplier=async(name:string)=>{const opt=[...document.body.querySelectorAll('[role="menuitemradio"]')].find(el=>el.textContent?.trim()===name) as HTMLButtonElement;expect(opt,name).toBeTruthy();await act(async()=>opt.click());};
+  await pickSupplier('确认关闭');
+  expect(host.textContent).toContain('1 / 2');
+  await act(async()=>(host.querySelector('button[aria-label="下一页"]') as HTMLButtonElement).click());
+  expect(host.textContent).toContain('2 / 2');
+  await act(async()=>supplierTrigger.click());
+  await pickSupplier('财务报表');
+  expect(host.textContent).toContain('1 / 2');
+  await act(async()=>{setInterfaceLanguage('en-US');await ensureEnglishCatalogue();});
+  try{
+   await reroute('products');
+   const enSupplierTrigger=host.querySelector('[data-ai-guide="products.filter-supplier"] button') as HTMLButtonElement;
+   expect(enSupplierTrigger.textContent).toContain('财务报表');
+   await act(async()=>enSupplierTrigger.click());
+   const menuItems=[...document.body.querySelectorAll('[role="menuitemradio"]')].map(el=>el.textContent?.trim());
+   expect(menuItems).toEqual(expect.arrayContaining(['All','确认关闭','财务报表']));
+   expect(menuItems).not.toContain('全部');
+  }finally{
+   act(()=>{setInterfaceLanguage('zh-CN');});
+   localStorage.removeItem('bambook.device.locale');
+  }
  });
 });

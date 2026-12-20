@@ -3,6 +3,7 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Dialog, Field, MistRoot, Select } from './index';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../services/interfaceLanguage';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 const cleanups: Array<() => void> = [];
@@ -77,4 +78,45 @@ it('derives aria-selected from React value, closes on outside pointerdown, and f
   expect(options[1].getAttribute('aria-selected')).toBe('true');
   act(() => { document.body.dispatchEvent(new Event('pointerdown', { bubbles: true, cancelable: true })); });
   expect(host.querySelector('[role="listbox"]')).toBeNull();
+});
+
+it('W129: translates static Select options and placeholder in en-US while keeping preserveLabel business text verbatim', async () => {
+  await act(async () => {
+    setInterfaceLanguage('en-US');
+    await ensureEnglishCatalogue();
+  });
+  try {
+    const host = render(
+      <MistRoot>
+        <Select
+          aria-label="Supplier"
+          placeholder="请选择"
+          value="custom-1"
+          options={[
+            { value: 'all', label: '全部' },
+            { value: 'custom-1', label: '确认关闭', preserveLabel: true },
+            { value: 'custom-2', label: '财务报表', preserveLabel: true },
+            '订单管理',
+          ]}
+          onChange={() => {}}
+        />
+      </MistRoot>,
+    );
+    expect(host.querySelector('.mist-select-value')?.textContent).toBe('确认关闭');
+    const nativeOptions = Array.from(host.querySelectorAll('select option')).map(el => el.textContent);
+    expect(nativeOptions).toContain('All');
+    expect(nativeOptions).toContain('Orders');
+    expect(nativeOptions).toContain('确认关闭');
+    expect(nativeOptions).toContain('财务报表');
+    expect(nativeOptions).not.toContain('请选择');
+    expect(nativeOptions).not.toContain('全部');
+    expect(nativeOptions).not.toContain('订单管理');
+
+    pointer(host.querySelector('select')!);
+    const portalOptions = Array.from(host.querySelectorAll('[role="option"]')).map(el => el.textContent);
+    expect(portalOptions).toEqual(nativeOptions);
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
 });
