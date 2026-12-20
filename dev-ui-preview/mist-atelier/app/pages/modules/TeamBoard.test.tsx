@@ -584,3 +584,33 @@ it('W148: locks expectedRevision for TeamBoard nudge and TeamWeekly archive acro
   await click(getByRole(host, 'button', { name: '生成并存档' }));
   expect(run).toHaveBeenLastCalledWith({ type: 'team.weekly.archive', payload: { weekStart: lastWeek } }, { expectedRevision: 4 });
 });
+
+it('W159: shows em-dash instead of bare 0.00 when overdue AR or collections are empty, and offers company settings link to owner when team is empty', async () => {
+  const emptyState = createMistState({ id: () => 'e1', now: '2026-10-18T02:00:00Z', actorName: '周敏', actorId: 'demo-reviewer' } as any, 'empty');
+  store.state = emptyState;
+  const renderEmpty = (owner: boolean) =>
+    act(() =>
+      root.render(
+        <MistRoot>
+          <ToastProvider>
+            <TeamBoard state={emptyState} members={[]} viewer={{ id: 'demo-reviewer', owner }} can={owner} busy={false} run={run} go={go} />
+          </ToastProvider>
+        </MistRoot>,
+      ),
+    );
+  renderEmpty(true);
+  const arStat = [...host.querySelectorAll('.mist-stat')].find(el => el.textContent?.includes('逾期应收'))!;
+  expect(arStat.textContent).toContain('—');
+  expect(arStat.textContent).not.toContain('0.00');
+  const settingsBtn = getByRole(host, 'button', { name: '前往公司设置' });
+  await click(settingsBtn);
+  expect(go).toHaveBeenCalledWith('settings', undefined, { section: 'workspace' });
+
+  renderEmpty(false);
+  expect(queryByRole(host, 'button', { name: '前往公司设置' })).toBeNull();
+
+  await click(getByRole(getByRole(host, 'group', { name: '团队视图' }), 'button', { name: /周报/ }));
+  const collectedStat = [...host.querySelectorAll('[data-team-weekly] .mist-stat')].find(el => el.textContent?.includes('回款'))!;
+  expect(collectedStat.textContent).toContain('—');
+  expect(collectedStat.textContent).not.toContain('0.00');
+});

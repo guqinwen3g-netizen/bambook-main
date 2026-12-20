@@ -174,7 +174,7 @@ export function ModuleWorkbench<T extends {id:string}>({title,eyebrow,descriptio
   if(editor&&editor.fields.length>3)return <ModuleEditorPage spec={editor} onClose={()=>setEditor(null)} />;
   if(fullDetail)return <MistPage>
     <BackLink onClick={returnToList}>{ui`返回${uiText(title)}`}</BackLink>
-    <PageHeader description={uiText(publicName?String(publicName):undefined)} eyebrow={publicCode?<Mono>{String(publicCode)}</Mono>:eyebrow} title={uiText(title+'详情')} actions={controls}/>
+    <PageHeader description={uiText(publicName?String(publicName):undefined)} eyebrow={publicCode?<Mono>{String(publicCode)}</Mono>:uiText(eyebrow)} title={uiText(title+'详情')} actions={controls}/>
     {failure&&!workspace.error?.startsWith(failure)&&<FailureNotice title={"操作未完成"} detail={failure} />}
     {showWorkspaceError&&workspace.error&&workspace.error!==presentedError&&<FailureNotice title="读取失败" detail={workspace.error} retry={()=>void workspace.refresh()} retryLabel="重新读取" />}
     {detailSurface==='sections'&&current?<div className="mist-col" data-module-detail data-detail-surface="sections">{recordDetail}</div>:<Card><div className="mist-card-body mist-col" data-module-detail>{recordDetail}</div></Card>}

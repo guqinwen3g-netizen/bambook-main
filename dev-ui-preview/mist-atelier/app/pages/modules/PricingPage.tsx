@@ -237,7 +237,7 @@ export function PricingPage(){
   proceed();
  };
  const save=async()=>{
-  if(disabled||lock.current||!canWrite)return;const problem=validatePlatformPricingDraft(input);if(problem){setError(problem);return;}if(!order&&!quoteSource){setError('准确来源不可见，请重新选择');return;}if(below&&!input.deviationReason.trim()){setError(`成本加成率低于${pricingParamsText(standard!)}，请填写偏离理由`);return;}
+  if(disabled||lock.current||!canWrite)return;const problem=validatePlatformPricingDraft(input);if(problem){setError(problem);return;}if(!order&&!quoteSource){setError('准确来源不可见，请重新选择');return;}if(below&&!input.deviationReason.trim()){setError(ui`成本加成率低于${uiText(pricingParamsText(standard!))}，请填写偏离理由`);return;}
   const token=Symbol('pricing'),bound=workspaceKey,savedSnap=inputSnapshot,rev=validRevision(draftRevisionRef.current??w.workspace?.revision);
   const command={type:'platform.pricing.save' as const,payload:{...(input.source.startsWith('q:')?{quotationId:input.source.split(':')[1],lineId:input.source.split(':')[2]}:{orderId:input.orderId}),currency:input.currency,basis:input.basis,purchaseCostCny:Number(input.purchaseCostCny),refundRate:Number(input.refundRate),exchangeRate:Number(input.exchangeRate),profitMargin:Number(input.profitMargin),commissionRate:Number(input.commissionRate),...(below?{deviationReason:input.deviationReason.trim()}:{}),...(input.fabricCostSnapshotId?{fabricCostSnapshotId:input.fabricCostSnapshotId}:{})}};
   lock.current=token;setBusy(true);setError('');calcUnsaved.release();

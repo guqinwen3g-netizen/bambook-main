@@ -6734,5 +6734,16 @@
   "小竹语音即将开始界面演示": "Xiaozhu voice is about to start a UI demo",
   "立即演示": "Start now",
   "检测到未保存草稿，已改为待确认演示": "Unsaved draft detected; switched to manual confirmation demo",
-  "检测到未保存草稿，已暂停自动演示，请先保存或放弃更改后再试": "Unsaved draft detected; auto demo paused. Save or discard changes and try again."
+  "检测到未保存草稿，已暂停自动演示，请先保存或放弃更改后再试": "Unsaved draft detected; auto demo paused. Save or discard changes and try again.",
+  "前往公司设置": "Go to company settings",
+  "查看报关单": "View declarations",
+  "查看应收待办": "View receivables",
+  "报关单已申报或放行后，在此核对收汇、专票并登记退税。": "Once declarations are submitted or cleared, reconcile receipts, VAT invoices, and tax rebates here.",
+  "登录在 OpenAI 完成，凭据仅存服务器": "Sign in on OpenAI; credentials stay on the server only",
+  "个人账号调用，登录凭据仅存服务器": "Uses your personal account; credentials stay on the server only",
+  "期初未收客户欠款 · 整批校验": "Opening unpaid customer invoices · batch validated",
+  "期初未付供应商票据 · 整批校验": "Opening unpaid supplier bills · batch validated",
+  "整批校验，全部通过才导入": "Batch validated; imports only when all rows pass",
+  "请确认退款到账后登记，或转抵其他合同。": "Record the refund once received, or transfer it to another contract.",
+  "成本加成率低于{0}，请填写偏离理由": "Markup rate is below {0}. Please provide a deviation reason."
 }
