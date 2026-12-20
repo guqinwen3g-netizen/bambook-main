@@ -759,3 +759,58 @@ it('W147: locks expectedRevision on dirty edit (incl. 0), re-syncs when reverted
   await act(async () => getByRole(host, 'button', { name: '创建订单草稿' }).click());
   expect(store.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'order.create' }), { expectedRevision: 0 });
 });
+
+it('W147 S2: on a single mounted instance omits expectedRevision while consumed, resumes strictly above consumed, and does not regress when a stale receipt arrives after external bump', async () => {
+  const paint = (rev?: number, customerId = 'customer-a') => {
+    store.workspace = { id: 'a', ownerId: 'sales', ...(rev === undefined ? {} : { revision: rev }) };
+    act(() => root.render(
+      <MistRoot><ToastProvider>
+        <Nav.Provider value={{ route: { view: 'orders/new', customerId }, go, openAI: vi.fn(), theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn() }}>
+          <OrderCreatePage />
+        </Nav.Provider>
+      </ToastProvider></MistRoot>,
+    ));
+  };
+
+  paint(0);
+  await enterLine('2', '50');
+  await next();
+  input('交期', '2099-05-10'); input('出运前累计收款（%）', '0');
+  await next(); await next();
+
+  // 1) Missing receipt.revision + missing orderId keeps same instance mounted and marks consumed=0
+  store.run.mockClear();
+  store.run.mockResolvedValueOnce({ result: {} });
+  await act(async () => getByRole(host, 'button', { name: '创建订单草稿' }).click());
+  expect(store.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'order.create' }), { expectedRevision: 0 });
+  expect(go).not.toHaveBeenCalled();
+
+  // 2) Retry while revision stays 0 (consumed) -> omits expectedRevision (single-arg call)
+  store.run.mockResolvedValueOnce({ result: {} });
+  await act(async () => getByRole(host, 'button', { name: '创建订单草稿' }).click());
+  expect(store.run.mock.calls.at(-1)).toHaveLength(1);
+
+  // 3) Strictly greater revision (1 > 0) clears consumedRevisionRef -> locked revision 0 resumes as 2-arg call
+  paint(1);
+  let resolveSubmit!: (v: unknown) => void;
+  store.run.mockImplementationOnce(() => new Promise(res => { resolveSubmit = res; }));
+  await act(async () => getByRole(host, 'button', { name: '创建订单草稿' }).click());
+  expect(store.run.mock.calls.at(-1)).toHaveLength(2);
+  expect(store.run.mock.calls.at(-1)![1]).toEqual({ expectedRevision: 0 });
+
+  // 4) In-flight external bump to 12, then stale receipt revision=10 arrives -> must NOT regress below 12
+  paint(12);
+  await act(async () => { resolveSubmit({ revision: 10, result: {} }); });
+
+  // Reset draft via route change within same scope/instance (keeps ack/consumed refs intact, re-locks live rev)
+  store.state!.customers.push({ id: 'customer-b', code: 'C-B', name: '客户乙', country: '', city: '', industry: '', owner: '业务员甲', grade: 'A', currency: 'USD', terms: '', incoterm: '', categories: '', creditLimit: 0, since: '2026-01-01' });
+  paint(12, 'customer-b');
+  await enterLine('3', '60');
+  await next();
+  input('交期', '2099-06-10'); input('出运前累计收款（%）', '0');
+  await next(); await next();
+  store.run.mockResolvedValueOnce({ revision: 13, result: { orderId: 'ord-w147-no-regress' } });
+  await act(async () => getByRole(host, 'button', { name: '创建订单草稿' }).click());
+  expect(store.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'order.create' }), { expectedRevision: 12 });
+  expect(go).toHaveBeenCalledWith('orders/detail', 'ord-w147-no-regress', { customerId: 'customer-b', section: 'garment' });
+});

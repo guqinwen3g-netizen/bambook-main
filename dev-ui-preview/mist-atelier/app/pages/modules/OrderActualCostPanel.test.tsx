@@ -623,3 +623,91 @@ it('W147: guards RegisterExpense, voiding, and paying dialogs with useUnsavedGua
   expect(queryByRole(document.body, 'dialog', { name: '转应付 FY-2026-0001' })).toBeNull();
   expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
 });
+
+it('W147 N2: resets RegisterExpense picked/manual and voiding/paying fields back to clean on revert, and ignores double-click in-flight without mis-restoring guard', async () => {
+  const supplier = state.market.suppliers[0];
+  state = applyMistCommand(state, {
+    type: 'cost.expense.register',
+    payload: { category: 'freight', vendor: supplier.name, ref: 'FW-N2', date: '2026-10-15', currency: 'USD', amount: 180, scope: 'shipment', shipmentId: state.fulfillment.shipments[0].id, basis: 'volume' },
+  } as MistCommand, ctx).state;
+  const pressEsc = async () => {
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+  };
+  render();
+
+  // 1) RegisterExpense: picked check/uncheck reverts to clean (within orders scope)
+  await click(getByRole(host, 'button', { name: '登记费用' }));
+  let regDlg = getByRole(document.body, 'dialog', { name: '登记费用' });
+  type(getByRole(regDlg, 'combobox', { name: '分摊范围' }), 'orders');
+  const firstBox = getByRole(regDlg, 'group', { name: '选择订单' }).querySelector('input[type="checkbox"]')!;
+  await click(firstBox);
+  await click(firstBox);
+  // Switch scope & basis back to initial shipment/volume -> clean
+  type(getByRole(regDlg, 'combobox', { name: '分摊范围' }), 'shipment');
+  await click(getByRole(regDlg, 'button', { name: '取消' }));
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+  expect(queryByRole(document.body, 'dialog', { name: '登记费用' })).toBeNull();
+
+  // 2) RegisterExpense: manual input fill then clear reverts to clean (keep basis=manual? switch back or check manual filter)
+  await click(getByRole(host, 'button', { name: '登记费用' }));
+  regDlg = getByRole(document.body, 'dialog', { name: '登记费用' });
+  type(getByRole(regDlg, 'combobox', { name: '出运' }), state.fulfillment.shipments[0].id);
+  type(getByRole(regDlg, 'combobox', { name: '分摊口径' }), 'manual');
+  const manualInput = regDlg.querySelector('input[aria-label$="分摊金额"]') as HTMLInputElement;
+  type(manualInput, '50');
+  type(manualInput, '');
+  type(getByRole(regDlg, 'combobox', { name: '分摊口径' }), 'volume');
+  type(getByRole(regDlg, 'combobox', { name: '出运' }), '');
+  await click(getByRole(regDlg, 'button', { name: '取消' }));
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+  expect(queryByRole(document.body, 'dialog', { name: '登记费用' })).toBeNull();
+
+  // 3) voiding: type then clear reverts to clean; double-click in-flight does not restore guard prematurely
+  await click(getByRole(host, 'button', { name: '作废 FY-2026-0001' }));
+  let voidDlg = getByRole(document.body, 'dialog', { name: /作废 FY-2026-0001/ });
+  type(getByRole(voidDlg, 'textbox', { name: '作废原因' }), '临时');
+  type(getByRole(voidDlg, 'textbox', { name: '作废原因' }), '');
+  await click(getByRole(voidDlg, 'button', { name: '取消' }));
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+
+  await click(getByRole(host, 'button', { name: '作废 FY-2026-0001' }));
+  voidDlg = getByRole(document.body, 'dialog', { name: /作废 FY-2026-0001/ });
+  type(getByRole(voidDlg, 'textbox', { name: '作废原因' }), '双击锁');
+  let resolveVoid!: (v: unknown) => void;
+  run.mockImplementationOnce(() => new Promise(res => { resolveVoid = res; }));
+  const voidBtn = getByRole(voidDlg, 'button', { name: '作废' });
+  await act(async () => { voidBtn.click(); voidBtn.click(); });
+  expect(run).toHaveBeenCalledTimes(1);
+  await pressEsc();
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+  expect(getByRole(document.body, 'dialog', { name: /作废 FY-2026-0001/ })).toBeTruthy();
+  await act(async () => { resolveVoid({ revision: 2, result: { id: 'void-n2' } }); });
+  expect(queryByRole(document.body, 'dialog', { name: /作废 FY-2026-0001/ })).toBeNull();
+
+  // 4) paying: edit invoiceNo then revert back to original reverts to clean; double-click in-flight keeps guard released on success
+  await click(getByRole(host, 'button', { name: '转应付 FY-2026-0001' }));
+  let payDlg = getByRole(document.body, 'dialog', { name: '转应付 FY-2026-0001' });
+  const invInput = getByRole(payDlg, 'textbox', { name: '发票号' }) as HTMLInputElement;
+  const origInv = invInput.value;
+  type(invInput, 'FW-CHANGED');
+  type(invInput, origInv);
+  await click(getByRole(payDlg, 'button', { name: '取消' }));
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+
+  await click(getByRole(host, 'button', { name: '转应付 FY-2026-0001' }));
+  payDlg = getByRole(document.body, 'dialog', { name: '转应付 FY-2026-0001' });
+  type(payDlg.querySelector('input[aria-label="付款到期日"]')!, '2026-12-10');
+  let resolvePay!: (v: unknown) => void;
+  run.mockReset();
+  run.mockImplementationOnce(() => new Promise(res => { resolvePay = res; }));
+  const payBtn = getByRole(payDlg, 'button', { name: '转应付' });
+  await act(async () => { payBtn.click(); payBtn.click(); });
+  expect(run).toHaveBeenCalledTimes(1);
+  await pressEsc();
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+  expect(getByRole(document.body, 'dialog', { name: '转应付 FY-2026-0001' })).toBeTruthy();
+  await act(async () => { resolvePay({ revision: 3, result: { id: 'pay-n2' } }); });
+  expect(queryByRole(document.body, 'dialog', { name: '转应付 FY-2026-0001' })).toBeNull();
+});

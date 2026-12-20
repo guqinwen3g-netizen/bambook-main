@@ -112,7 +112,15 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, w
       ackRevisionRef.current = undefined;
     }
     if (openChanged) {
-      openedRevisionRef.current = open ? captureRevision() : undefined;
+      if (open) {
+        openedRevisionRef.current = captureRevision();
+      } else {
+        epochRef.current += 1;
+        lock.current = null;
+        openedRevisionRef.current = undefined;
+        setBusy(false);
+        setFailure('');
+      }
     }
   }, [scopeKey, renderedRevision, open]);
   React.useEffect(() => { alive.current = true; return () => { alive.current = false; epochRef.current += 1; lock.current = null; }; }, []);

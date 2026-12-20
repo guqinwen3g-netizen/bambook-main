@@ -618,4 +618,102 @@ describe('OrderExcelImportDialog 与 OrderListPage 批量导入闭环', () => {
       expect(call).toHaveLength(1);
     }
   });
+
+  it('W147 B1/B2/S2: aborts in-flight batch on scope switch and dialog close without wedging importing, and recaptures latest revision on 继续导入', async () => {
+    const csv = [
+      ORDER_TEMPLATE_HEADERS.join(','),
+      'C-A,PO-AB-1,成衣,外贸出口,AW26,USD,,2026-12-20,大衣,,ST-AB1,10,件,50,,,',
+      'C-A,PO-AB-2,成衣,外贸出口,AW26,USD,,2026-12-21,风衣,,ST-AB2,20,件,60,,,',
+    ].join('\n');
+    const makeFile = () => {
+      const f = new File([csv], 'abort.csv', { type: 'text/csv' });
+      (f as any).arrayBuffer = undefined;
+      (f as any).text = async () => csv;
+      return f;
+    };
+    const { OrderExcelImportDialog } = await import('./OrderExcelImportDialog');
+    const renderDlg = (open: boolean, wsId: string, rev?: number) => {
+      store.workspace = { id: wsId, ownerId: 'u-1', ...(rev === undefined ? {} : { revision: rev }), state: store.state } as any;
+      act(() => {
+        root!.render(
+          <MistRoot><ToastProvider>
+            <Nav.Provider value={{ route: { view: 'orders' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() } as any}>
+              <OrderExcelImportDialog open={open} onClose={vi.fn()} defaultType="garment" canWrite workspaceRevision={rev} />
+            </Nav.Provider>
+          </ToastProvider></MistRoot>,
+        );
+      });
+    };
+    const uploadCsv = async () => {
+      const input = document.body.querySelector('input[type="file"]') as HTMLInputElement;
+      Object.defineProperty(input, 'files', { configurable: true, value: [makeFile()] });
+      await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
+      await flush();
+    };
+
+    // 1) B1: scope switch during order #1 in-flight aborts order #2, resets importing/UI, allows closing and fresh import
+    let resolveFirst!: (v: unknown) => void;
+    store.run.mockReset();
+    store.run.mockImplementationOnce(() => new Promise(res => { resolveFirst = res; }));
+    renderDlg(true, 'ws-a', 1);
+    await uploadCsv();
+    await act(async () => getByRole(document.body, 'button', { name: /生成 2 单草稿订单/ }).click());
+    expect(store.run).toHaveBeenCalledTimes(1);
+
+    renderDlg(true, 'ws-b', 4);
+    expect(document.body.textContent).not.toContain('PO-AB-1');
+    expect((getByRole(document.body, 'button', { name: '取消' }) as HTMLButtonElement).disabled).toBe(false);
+    await act(async () => { resolveFirst({ revision: 2, result: { orderId: 'ord-stale-a' } }); });
+    await flush();
+    expect(store.run).toHaveBeenCalledTimes(1); // never started #2
+
+    // Fresh import in ws-b is not wedged
+    await uploadCsv();
+    store.run.mockResolvedValue({ revision: 5, result: { orderId: 'ord-b-ok' } });
+    await act(async () => getByRole(document.body, 'button', { name: /生成 2 单草稿订单/ }).click());
+    await flush();
+    expect(store.run).toHaveBeenCalledTimes(3); // 1 stale + 2 fresh
+    expect(store.run.mock.calls[1][1]).toEqual({ expectedRevision: 4 });
+
+    // 2) B2: closing dialog (open=false) while order #1 is in-flight aborts order #2, resets importing, suppresses late toast
+    let resolveCloseFlight!: (v: unknown) => void;
+    store.run.mockReset();
+    store.run.mockImplementationOnce(() => new Promise(res => { resolveCloseFlight = res; }));
+    renderDlg(true, 'ws-c', 0);
+    await uploadCsv();
+    await act(async () => getByRole(document.body, 'button', { name: /生成 2 单草稿订单/ }).click());
+    expect(store.run).toHaveBeenCalledTimes(1);
+
+    renderDlg(false, 'ws-c', 0);
+    await act(async () => { resolveCloseFlight({ revision: 1, result: { orderId: 'ord-closed-1' } }); });
+    await flush();
+    expect(store.run).toHaveBeenCalledTimes(1); // never started #2
+    expect(document.body.textContent).not.toContain('已导入 1 单订单草稿');
+
+    // Reopen is clean and not wedged
+    renderDlg(true, 'ws-c', 1);
+    expect((getByRole(document.body, 'button', { name: '取消' }) as HTMLButtonElement).disabled).toBe(false);
+
+    // 3) S2: clicking 继续导入 calls reset(true) and recaptures latest effective revision (3, not stale opened 1)
+    await uploadCsv();
+    store.run.mockReset();
+    store.run
+      .mockResolvedValueOnce({ revision: 2, result: { orderId: 'ord-c1' } })
+      .mockResolvedValueOnce({ revision: 3, result: { orderId: 'ord-c2' } });
+    await act(async () => getByRole(document.body, 'button', { name: /生成 2 单草稿订单/ }).click());
+    await flush();
+    expect(store.run.mock.calls[0][1]).toEqual({ expectedRevision: 1 });
+    expect(store.run.mock.calls[1][1]).toEqual({ expectedRevision: 2 });
+
+    await act(async () => getByRole(document.body, 'button', { name: '继续导入' }).click());
+    await uploadCsv();
+    store.run.mockReset();
+    store.run
+      .mockResolvedValueOnce({ revision: 4, result: { orderId: 'ord-c3' } })
+      .mockResolvedValueOnce({ revision: 5, result: { orderId: 'ord-c4' } });
+    await act(async () => getByRole(document.body, 'button', { name: /生成 2 单草稿订单/ }).click());
+    await flush();
+    expect(store.run.mock.calls[0][1]).toEqual({ expectedRevision: 3 });
+    expect(store.run.mock.calls[1][1]).toEqual({ expectedRevision: 4 });
+  });
 });

@@ -182,3 +182,46 @@ it('W147: closes dialog and ignores late response when order or workspace switch
   await act(async () => { resolveSplit({ revision: 9, result: { id: 'ord-late' } }); });
   expect(go).not.toHaveBeenCalled();
 });
+
+it('W147 N1: reads and clears ackRevision strictly from MistWorkspaceScope context when workspaceRevision prop is omitted', async () => {
+  const renderFromCtx = (rev: number) => {
+    act(() => root.render(
+      <MistRoot><ToastProvider>
+        <MistWorkspaceScope value={{ workspace: { id: 'ws-ctx', revision: rev } } as any}>
+          <OrderSplitMerge state={state} order={orderA} busy={false} run={run} go={go} />
+        </MistWorkspaceScope>
+      </ToastProvider></MistRoot>,
+    ));
+  };
+
+  // Context rev=1 -> receipt.revision=5 sets ackRevision=5
+  renderFromCtx(1);
+  await click(getByRole(host, 'button', { name: '拆分订单' }));
+  let dlg = getByRole(document.body, 'dialog', { name: '拆分 SO-A' });
+  type(dlg.querySelector('input[type="number"]')!, '10');
+  type(getByRole(dlg, 'textbox', { name: '拆分原因' }), 'ctx ack 1');
+  run.mockResolvedValueOnce({ revision: 5, result: { id: 'ord-ctx-1' } });
+  await click(getByRole(dlg, 'button', { name: '拆分' }));
+  expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'order.split' }), { expectedRevision: 1 });
+
+  // Stale context rev=3 (<5) still sends monotonic ackRevision 5
+  renderFromCtx(3);
+  await click(getByRole(host, 'button', { name: '拆分订单' }));
+  dlg = getByRole(document.body, 'dialog', { name: '拆分 SO-A' });
+  type(dlg.querySelector('input[type="number"]')!, '10');
+  type(getByRole(dlg, 'textbox', { name: '拆分原因' }), 'ctx ack 2');
+  run.mockResolvedValueOnce({ revision: 6, result: { id: 'ord-ctx-2' } });
+  await click(getByRole(dlg, 'button', { name: '拆分' }));
+  expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'order.split' }), { expectedRevision: 5 });
+
+  // Context catches up to 6 (clears ackRevision=6) then advances to 8 -> sends 8
+  renderFromCtx(6);
+  renderFromCtx(8);
+  await click(getByRole(host, 'button', { name: '拆分订单' }));
+  dlg = getByRole(document.body, 'dialog', { name: '拆分 SO-A' });
+  type(dlg.querySelector('input[type="number"]')!, '10');
+  type(getByRole(dlg, 'textbox', { name: '拆分原因' }), 'ctx ack 3');
+  run.mockResolvedValueOnce({ revision: 9, result: { id: 'ord-ctx-3' } });
+  await click(getByRole(dlg, 'button', { name: '拆分' }));
+  expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'order.split' }), { expectedRevision: 8 });
+});

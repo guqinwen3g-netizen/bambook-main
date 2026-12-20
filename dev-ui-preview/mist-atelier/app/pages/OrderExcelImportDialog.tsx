@@ -106,7 +106,7 @@ export function OrderExcelImportDialog({
   }, [importing, parsing, unsaved.guard, onClose]);
 
   const alive = React.useRef(true);
-  const runningRef = React.useRef(false);
+  const runningRef = React.useRef<symbol | null>(null);
   const parsingRef = React.useRef(false);
   const parseSeqRef = React.useRef(0);
   const activeScopeRef = React.useRef(scopeKey);
@@ -117,6 +117,10 @@ export function OrderExcelImportDialog({
   const ackRevisionRef = React.useRef<number | undefined>(undefined);
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const openedRevisionRef = React.useRef<number | undefined>(undefined);
+  const unsavedReleaseRef = React.useRef(unsaved.release);
+  React.useLayoutEffect(() => {
+    unsavedReleaseRef.current = unsaved.release;
+  }, [unsaved.release]);
   const captureRevision = (): number | undefined => {
     const live = renderedRevisionRef.current;
     const consumed = consumedRevisionRef.current;
@@ -159,9 +163,24 @@ export function OrderExcelImportDialog({
     renderedRevisionRef.current = renderedRevision;
     if (scopeChanged) {
       epochRef.current += 1;
+      runningRef.current = null;
+      parseSeqRef.current += 1;
+      parsingRef.current = false;
       ackRevisionRef.current = undefined;
       consumedRevisionRef.current = undefined;
       openedRevisionRef.current = open ? validRevision(renderedRevision) : undefined;
+      unsavedReleaseRef.current();
+      setImporting(false);
+      setProgress(null);
+      setFileName('');
+      setWorkbook(null);
+      setActiveSheet('');
+      setReadError('');
+      setParsed(null);
+      setViewTab('orders');
+      setParsing(false);
+      setResults(null);
+      setPickerKey(k => k + 1);
       return;
     }
     if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
@@ -171,7 +190,17 @@ export function OrderExcelImportDialog({
       ackRevisionRef.current = undefined;
     }
     if (openChanged) {
-      openedRevisionRef.current = open ? captureRevision() : undefined;
+      if (open) {
+        openedRevisionRef.current = captureRevision();
+      } else {
+        epochRef.current += 1;
+        runningRef.current = null;
+        parseSeqRef.current += 1;
+        parsingRef.current = false;
+        openedRevisionRef.current = undefined;
+        setImporting(false);
+        setProgress(null);
+      }
     }
   }, [scopeKey, renderedRevision, open]);
   React.useEffect(() => {
@@ -287,10 +316,11 @@ export function OrderExcelImportDialog({
       return;
     }
     const queue = parsed.validGroups;
+    const token = Symbol('orderImport');
     const boundScope = activeScopeRef.current;
     const boundEpoch = epochRef.current;
     let batchRevision = resolveSubmitRevision(openedRevisionRef.current);
-    runningRef.current = true;
+    runningRef.current = token;
     setImporting(true);
     setResults(null);
     const out: ImportExecutionRow[] = [];
@@ -377,7 +407,7 @@ export function OrderExcelImportDialog({
         toast(ui`成功 ${okCount} 单，失败 ${failCount} 单`);
       }
     } finally {
-      runningRef.current = false;
+      if (runningRef.current === token) runningRef.current = null;
       if (alive.current && activeScopeRef.current === boundScope && epochRef.current === boundEpoch) {
         setImporting(false);
         setProgress(null);

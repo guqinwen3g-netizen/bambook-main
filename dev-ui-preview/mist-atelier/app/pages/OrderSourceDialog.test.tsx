@@ -142,3 +142,49 @@ it('W147: locks opened expectedRevision (incl. 0), retries with original version
   expect(wsMock.run).toHaveBeenCalledTimes(1);
   expect(wsMock.run.mock.calls[0]).toHaveLength(1);
 });
+
+it('W147 S1: ignores late convert response and resets busy/failure when parent forces dialog closed (open=false)', async () => {
+  wsMock.run.mockReset();
+  wsMock.go.mockReset();
+  const onClose = vi.fn();
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  const renderDlg = (open: boolean, rev = 3) => {
+    wsMock.workspace = { id: 'w-s1', revision: rev };
+    act(() => root.render(
+      <MistRoot><ToastProvider>
+        <OrderSourceDialog open={open} onClose={onClose} type="garment" canWrite workspaceRevision={rev} />
+      </ToastProvider></MistRoot>,
+    ));
+  };
+  let resolveConvert!: (v: unknown) => void;
+  wsMock.run.mockImplementationOnce(() => new Promise(res => { resolveConvert = res; }));
+
+  renderDlg(true, 3);
+  const quoteBtn = [...document.querySelectorAll('button')].find(b => b.textContent?.includes('从报价转单'))!;
+  await act(async () => quoteBtn.click());
+  await act(async () => getByRole(document.body, 'radio').click());
+  const dueInput = getByRole(document.body, 'dialog').querySelector('input[aria-label="订单交期"]') as HTMLInputElement;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(dueInput, '2026-12-30');
+    dueInput.dispatchEvent(new Event('input', { bubbles: true }));
+    dueInput.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await act(async () => getByRole(document.body, 'button', { name: '转为订单草稿' }).click());
+  expect(wsMock.run).toHaveBeenCalledTimes(1);
+
+  // Force close while convert is in flight
+  renderDlg(false, 3);
+  await act(async () => { resolveConvert({ revision: 4, result: { orderId: 'ord-late' } }); });
+  expect(onClose).not.toHaveBeenCalled();
+  expect(wsMock.go).not.toHaveBeenCalled();
+  expect(document.body.textContent).not.toContain('已从报价生成订单草稿');
+
+  // Reopen is not stuck in busy state
+  renderDlg(true, 4);
+  const quoteBtn2 = [...document.querySelectorAll('button')].find(b => b.textContent?.includes('从报价转单'))!;
+  await act(async () => quoteBtn2.click());
+  await act(async () => getByRole(document.body, 'radio').click());
+  expect((getByRole(document.body, 'button', { name: '转为订单草稿' }) as HTMLButtonElement).disabled).toBe(false);
+});
