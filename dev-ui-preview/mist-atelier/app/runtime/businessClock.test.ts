@@ -19,6 +19,12 @@ it('safeBusinessDate guards empty, invalid, pure calendar dates and UTC midnight
  expect(safeBusinessDate('2026-12-20T15:59:59Z')).toBe('2026-12-20');
  expect(safeBusinessDate('2026-12-20T16:00:00Z')).toBe('2026-12-21');
  expect(safeBusinessDate('2026-12-20T00:00:00+08:00')).toBe('2026-12-20');
+ expect(safeBusinessDate('2026-12-20T01:30:00+08:00')).toBe('2026-12-20');
+ expect(safeBusinessDate(' 2026-12-20 ')).toBe('2026-12-20');
+ expect(safeBusinessDate(' 2026-12-20T18:00:00Z ')).toBe('2026-12-21');
+ expect(safeBusinessDate(' 2026-01-bad ')).toBe('2026-01-ba');
+ expect(safeBusinessDate(Object.create(null) as any)).toBe('');
+ expect(safeBusinessDate({} as any)).toBe('');
  expect(safeBusinessDate(new Date('2026-12-20T18:00:00Z'))).toBe('2026-12-21');
  expect(safeBusinessDate(new Date('invalid'))).toBe('');
 });
