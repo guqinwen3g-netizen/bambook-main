@@ -1,5 +1,7 @@
+import net from 'node:net';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AGENT_DELEGATION_HEADER } from './agentDelegation';
 import { createMistServer } from './server';
 import { sessionRevocationStore } from '../auth/__tests__/sessionRevocationStore';
 import { logger } from '../lib/logger';
@@ -322,6 +324,105 @@ describe('Mist server production hardening: trust proxy, CORS & security headers
       expect(joined).not.toContain('bearer_health_secret_456');
     } finally {
       consoleErrSpy.mockRestore();
+    }
+  });
+
+  it('W177: runs /bambook prefix strip and Host/Origin prechecks before express.json parsing', async () => {
+    process.env.NODE_ENV = 'production';
+    process.env.JWT_SECRET = 's'.repeat(48);
+    const app = createMistServer(makeDb(), { build: 'precheck-build' });
+
+    // Oversized / malformed JSON on platform host hitting company Mist route (via /bambook prefix) -> 403 before 400/413
+    const crossEntry = await request(app)
+      .post('/bambook/api/mist/mcp')
+      .set('Host', 'bambook-admin.sylway.cloud')
+      .set('Content-Type', 'application/json')
+      .send('{"broken":' + 'x'.repeat(5 * 1024 * 1024));
+    expect(crossEntry.status).toBe(403);
+    expect(crossEntry.body.error).toBe('COMPANY_ENTRY_ONLY');
+
+    // Disallowed Origin on platform host -> 403 before JSON parse
+    const badOrigin = await request(app)
+      .post('/api/mist/ai/platform-model/providers')
+      .set('Host', 'bambook-admin.sylway.cloud')
+      .set('Origin', 'https://evil.test')
+      .set('Content-Type', 'application/json')
+      .send('{"broken":');
+    expect(badOrigin.status).toBe(403);
+    expect(badOrigin.body.error).toBe('PUBLIC_ORIGIN_DENIED');
+
+    // Agent credential header on platform host -> 403 before JSON parse
+    const agentOnPlatform = await request(app)
+      .post('/api/mist/ai/platform-model/providers')
+      .set('Host', 'bambook-admin.sylway.cloud')
+      .set('Origin', 'https://bambook-admin.sylway.cloud')
+      .set(AGENT_DELEGATION_HEADER, 'fake-token')
+      .set('Content-Type', 'application/json')
+      .send('{"broken":');
+    expect(agentOnPlatform.status).toBe(403);
+    expect(agentOnPlatform.body.error).toBe('COMPANY_ENTRY_ONLY');
+
+    // Company host hitting /api/platform -> 403 before JSON parse
+    const platformOnCompany = await request(app)
+      .post('/api/platform/companies')
+      .set('Host', 'bambook.sylway.cloud')
+      .set('Content-Type', 'application/json')
+      .send('{"broken":');
+    expect(platformOnCompany.status).toBe(403);
+    expect(platformOnCompany.body.error).toBe('PLATFORM_ENTRY_ONLY');
+
+    // Valid platform host + origin still reaches express.json (returns 400 INVALID_REQUEST on malformed JSON)
+    const validTarget = await request(app)
+      .post('/api/mist/ai/platform-model/providers')
+      .set('Host', 'bambook-admin.sylway.cloud')
+      .set('Origin', 'https://bambook-admin.sylway.cloud')
+      .set('Content-Type', 'application/json')
+      .send('{"broken":');
+    expect(validTarget.status).toBe(400);
+    expect(validTarget.body.error.code).toBe('INVALID_REQUEST');
+
+    // Malformed Host header rejected with 400 INVALID_HOST before JSON parsing
+    const server = app.listen(0, '127.0.0.1');
+    try {
+      await new Promise<void>((resolve) => server.once('listening', resolve));
+      const addr = server.address() as net.AddressInfo;
+      const rawResponse = await new Promise<string>((resolve, reject) => {
+        const socket = net.createConnection({ host: '127.0.0.1', port: addr.port });
+        let data = '';
+        socket.on('connect', () => {
+          socket.write(
+            'POST /api/health HTTP/1.1\r\n'
+            + 'Host: evil.example/bad\r\n'
+            + 'Content-Type: application/json\r\n'
+            + 'Content-Length: 10\r\n'
+            + 'Connection: close\r\n\r\n'
+            + '{"broken":',
+          );
+        });
+        socket.on('data', (chunk) => { data += chunk.toString('utf8'); });
+        socket.on('end', () => resolve(data));
+        socket.on('error', reject);
+      });
+      expect(rawResponse.split('\r\n')[0]).toContain('400');
+      expect(rawResponse).toContain('INVALID_HOST');
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('W177: sets strict CSP only on API paths and never on non-API static/HTML routes', async () => {
+    const app = createMistServer(makeDb(), { build: 'csp-build' });
+    app.get('/index.html', (_req, res) => { res.type('text/html').send('<html><body>spa</body></html>'); });
+    app.get('/bambook/api2', (_req, res) => { res.json({ ok: true }); });
+
+    for (const apiPath of ['/api/health', '/bambook/api/health', '/API/Health']) {
+      const res = await request(app).get(apiPath).set('Host', 'bambook.sylway.cloud');
+      expect(res.headers['content-security-policy'], apiPath).toBe("default-src 'none'; frame-ancestors 'none'");
+    }
+    for (const nonApiPath of ['/index.html', '/bambook/api2']) {
+      const res = await request(app).get(nonApiPath).set('Host', 'bambook.sylway.cloud');
+      expect(res.status, nonApiPath).toBe(200);
+      expect(res.headers['content-security-policy'], nonApiPath).toBeUndefined();
     }
   });
 });

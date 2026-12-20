@@ -6,6 +6,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createHealthHandler,
+  createSecurityHeadersMiddleware,
   resolveTrustProxy,
   createGracefulShutdown,
 } from '../healthRoute';
@@ -178,5 +179,29 @@ describe('createGracefulShutdown', () => {
     await new Promise((r) => setTimeout(r, 70));
     expect(exit).toHaveBeenCalledWith(1);
     expect(logError.mock.calls.flat().join(' ')).toContain('timed out');
+  });
+});
+
+describe('createSecurityHeadersMiddleware', () => {
+  it('sets CSP default-src none only on API paths and skips non-API HTML/static paths', async () => {
+    const app = express();
+    app.use(createSecurityHeadersMiddleware());
+    app.get('/api/health', (_req, res) => res.json({ ok: true }));
+    app.get('/bambook/api/health', (_req, res) => res.json({ ok: true }));
+    app.get('/index.html', (_req, res) => res.type('text/html').send('<html></html>'));
+    app.get('/assets/app.js', (_req, res) => res.type('application/javascript').send('export {}'));
+
+    for (const p of ['/api/health', '/bambook/api/health', '/API/Health']) {
+      const res = await request(app).get(p);
+      expect(res.headers['content-security-policy'], p).toBe("default-src 'none'; frame-ancestors 'none'");
+      expect(res.headers['x-content-type-options']).toBe('nosniff');
+      expect(res.headers['x-frame-options']).toBe('DENY');
+    }
+    for (const p of ['/index.html', '/assets/app.js']) {
+      const res = await request(app).get(p);
+      expect(res.headers['content-security-policy'], p).toBeUndefined();
+      expect(res.headers['x-content-type-options']).toBe('nosniff');
+      expect(res.headers['x-frame-options']).toBe('DENY');
+    }
   });
 });
