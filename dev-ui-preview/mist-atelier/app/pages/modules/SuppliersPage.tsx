@@ -39,9 +39,9 @@ const STATUS_TONE: Record<MarketSupplier['status'], Tone> = { active: 'ok', paus
 const GRADE_TONE: Record<string, Tone> = { A: 'ok', B: 'accent', C: 'warn', D: 'bad' };
 const gradeTone = (grade: string): Tone => (Object.hasOwn(GRADE_TONE, grade) ? GRADE_TONE[grade] : 'neutral');
 const daysBetween = (from: string, to: string) => Math.round((Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / 86400000);
-/** 与服务端 access.ts / agentRead.ts 口径一致：未授权账号仅显示账号末 4 位，短号或已脱敏号统一折叠为 ****。 */
+/** 与服务端 access.ts / agentRead.ts 口径一致：未授权账号仅显示账号末 4 位，忽略空格与连字符后短号或已脱敏号统一折叠为 ****。 */
 function maskBankAccountNo(accountNo: string): string {
-  const compact = typeof accountNo === 'string' ? accountNo.replace(/\s+/g, '') : '';
+  const compact = typeof accountNo === 'string' ? accountNo.replace(/[\s-]+/g, '') : '';
   if (!compact) return '';
   if (/^\*+$/.test(compact) || /^•+$/.test(compact)) return '****';
   return compact.length <= 4 ? '****' : `****${compact.slice(-4)}`;
@@ -337,7 +337,7 @@ function SupplierDetail({ s, state, day, can, canAdmin, canContacts, canProcure,
   const writeReason = !can ? '没有供应商写权限' : false, adminReason = !canAdmin ? '评级与合作状态须由主管（供应商管理权限）办理' : false;
   const primary = s.contacts.find(c => c.primary);
   const banner: { tone: Tone; title: string; text: string } | null =
-    now !== 'active' ? { tone: now === 'paused' ? 'warn' : 'bad', title: `${uiText(STATUS_LABEL[now])} · ${ui`${s.statusFrom} 起`}`, text: `${s.blockReason}${uiText('。不能新建采购单或引用建档；')}${perf.open.length ? ui`在手业务 ${perf.open.length} 单继续执行。` : uiText('当前没有在手业务。')}` }
+    now !== 'active' ? { tone: now === 'paused' ? 'warn' : 'bad', title: ui`${uiText(STATUS_LABEL[now])} · ${s.statusFrom} 起`, text: `${s.blockReason}${uiText('。不能新建采购单或引用建档；')}${perf.open.length ? ui`在手业务 ${perf.open.length} 单继续执行。` : uiText('当前没有在手业务。')}` }
     : s.status !== 'active' ? { tone: 'warn', title: ui`将于 ${s.statusFrom} ${uiText(s.status === 'paused' ? '暂停合作' : '停用')}`, text: `${s.blockReason}${uiText('。生效前仍可正常下单。')}` }
     : flags.some(f => f.key === 'certExpired') ? { tone: 'warn', title: uiText('有认证已过期'), text: uiText('请向供应商索取新证书并更新有效期；客户要求该认证的订单下单前须核对。') } : null;
   return <DetailBody data-supplier-detail={s.id} heading={<div><span className="mist-mono mist-muted">{s.code}</span><div className="mist-h2" style={{ fontSize: 19, marginTop: 4, overflowWrap: 'anywhere' }}>{s.name}</div></div>}>

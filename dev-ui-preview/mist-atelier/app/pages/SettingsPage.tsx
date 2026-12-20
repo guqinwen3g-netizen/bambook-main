@@ -5,7 +5,7 @@ import { interfaceLocale, uiText, ui, useInterfaceLanguage } from '../../../../s
  */
 import React from 'react';
 import { Bell, Bot, Briefcase, History, Landmark, Laptop, ScrollText, ShieldCheck, Stamp, Users, UsersRound } from 'lucide-react';
-import { Banner, Card, DataTable, EmptyState, Field, FormGrid, FormSection, MistPage, PageHeader, Pagination, Select, SettingRow, Skeleton, Switch, TextInput, VerticalSteps, useToast } from '../../../../components/mist';
+import { Banner, Button, Card, DataTable, Dialog, EmptyState, Field, FormGrid, FormSection, MistPage, PageHeader, Pagination, Select, SettingRow, Skeleton, Switch, TextInput, VerticalSteps, useToast } from '../../../../components/mist';
 import { PageNavigationGuardContext } from '../../../../components/mist/pageNavigation';
 import type { MistCommand, MistSettings } from '../../../../server/src/shared/mistWorkspace';
 import { View } from '../../../../types';
@@ -92,7 +92,10 @@ export function SettingsPage() {
         if (key in dirty.current) {
           const textKey = key as TextKey;
           const expected = patch[textKey];
-          if (typeof expected === 'string' && latest.current?.values[textKey]?.trim() === expected.trim()) delete dirty.current[textKey];
+          const currentVal = latest.current?.values[textKey];
+          if (typeof expected === 'string' && typeof currentVal === 'string' && currentVal.trim() === expected.trim()) {
+            delete dirty.current[textKey];
+          }
         }
       }
       if (success) toast(success);
@@ -130,24 +133,76 @@ export function SettingsPage() {
     local && { id: 'local', label: '本机设置', icon: Laptop },
   ].filter(Boolean)) as Array<{ id: CompanySection; label: string; icon: typeof Users; guideKey?: string; guideLabel?: string }>;
   const parentRegisterGuard = React.useContext(PageNavigationGuardContext);
-  const activeGuardsRef = React.useRef<Array<{ guard: (proceed: () => void) => void; group?: 'profile' }>>([]);
+  const activeGuardsRef = React.useRef<Array<{ guard: (proceed: () => void) => void; onConfirmedLeave?: () => void }>>([]);
+  const unregisterParentRef = React.useRef<(() => void) | null>(null);
+  const bypassParentOnceRef = React.useRef(false);
+  const pendingLeaveRef = React.useRef<(() => void) | null>(null);
+  const [leaveDialogOpen, setLeaveDialogOpen] = React.useState(false);
   const [profileResetKey, setProfileResetKey] = React.useState(0);
-  const profileConfirmedLeaveRef = React.useRef<(() => void) | null>(null);
-  const makeGuardRegistrar = React.useCallback((onConfirmedLeave?: () => void, group?: 'profile') => (guard: (proceed: () => void) => void) => {
-    const wrapped = (proceed: () => void) => {
-      guard(() => {
-        onConfirmedLeave?.();
-        proceed();
-      });
+  const aggregatedGuard = React.useCallback((proceed: () => void) => {
+    if (bypassParentOnceRef.current || activeGuardsRef.current.length === 0) {
+      proceed();
+      return;
+    }
+    pendingLeaveRef.current = proceed;
+    setLeaveDialogOpen(true);
+  }, []);
+  const syncParentGuard = React.useCallback(() => {
+    if (activeGuardsRef.current.length > 0) {
+      if (!unregisterParentRef.current && parentRegisterGuard) {
+        unregisterParentRef.current = parentRegisterGuard(aggregatedGuard);
+      }
+    } else if (unregisterParentRef.current) {
+      unregisterParentRef.current();
+      unregisterParentRef.current = null;
+      pendingLeaveRef.current = null;
+      setLeaveDialogOpen(false);
+    }
+  }, [parentRegisterGuard, aggregatedGuard]);
+  React.useEffect(() => {
+    if (unregisterParentRef.current) {
+      unregisterParentRef.current();
+      unregisterParentRef.current = null;
+    }
+    if (activeGuardsRef.current.length > 0 && parentRegisterGuard) {
+      unregisterParentRef.current = parentRegisterGuard(aggregatedGuard);
+    }
+    return () => {
+      if (unregisterParentRef.current) {
+        unregisterParentRef.current();
+        unregisterParentRef.current = null;
+      }
     };
-    const entry = { guard: wrapped, group };
+  }, [parentRegisterGuard, aggregatedGuard]);
+  const stayLeave = React.useCallback(() => {
+    pendingLeaveRef.current = null;
+    setLeaveDialogOpen(false);
+  }, []);
+  const confirmLeave = React.useCallback(() => {
+    const proceed = pendingLeaveRef.current;
+    pendingLeaveRef.current = null;
+    setLeaveDialogOpen(false);
+    const leaves = new Set<() => void>();
+    for (const entry of activeGuardsRef.current) {
+      if (entry.onConfirmedLeave) leaves.add(entry.onConfirmedLeave);
+    }
+    for (const fn of leaves) fn();
+    bypassParentOnceRef.current = true;
+    try {
+      proceed?.();
+    } finally {
+      bypassParentOnceRef.current = false;
+    }
+  }, []);
+  const makeGuardRegistrar = React.useCallback((onConfirmedLeave?: () => void) => (guard: (proceed: () => void) => void) => {
+    const entry = { guard, onConfirmedLeave };
     activeGuardsRef.current.push(entry);
-    const unregisterParent = parentRegisterGuard?.(wrapped);
+    syncParentGuard();
     return () => {
       activeGuardsRef.current = activeGuardsRef.current.filter(item => item !== entry);
-      unregisterParent?.();
+      syncParentGuard();
     };
-  }, [parentRegisterGuard]);
+  }, [syncParentGuard]);
   const registerSectionGuard = React.useMemo(() => makeGuardRegistrar(), [makeGuardRegistrar]);
   const settingsRef = React.useRef(state?.settings);
   settingsRef.current = state?.settings;
@@ -158,10 +213,9 @@ export function SettingsPage() {
   }, []);
   const registerProfileGuard = React.useMemo(
     () => makeGuardRegistrar(() => {
-      profileConfirmedLeaveRef.current?.();
       setProfileResetKey(key => key + 1);
       resetWorkspaceName();
-    }, 'profile'),
+    }),
     [makeGuardRegistrar, resetWorkspaceName],
   );
   const requested = companySection(nav?.route?.view ?? '', nav?.route?.section, nav?.route?.id);
@@ -181,28 +235,16 @@ export function SettingsPage() {
       setChosen(next);
       if (nav?.go) nav.go(nav.route?.view || 'company-settings', undefined, { section: next });
     };
-    const guards = [...activeGuardsRef.current];
-    let profileReset = false;
-    profileConfirmedLeaveRef.current = () => { profileReset = true; };
-    const runGuards = (index: number) => {
-      if (index >= guards.length) {
-        profileConfirmedLeaveRef.current = null;
-        apply();
-        return;
-      }
-      const entry = guards[index];
-      if (profileReset && entry.group === 'profile') {
-        runGuards(index + 1);
-        return;
-      }
-      entry.guard(() => runGuards(index + 1));
-    };
-    runGuards(0);
+    if (activeGuardsRef.current.length > 0) {
+      aggregatedGuard(apply);
+      return;
+    }
+    apply();
   };
   const workspaceSection = sec === 'profile' || sec === 'access' || sec === 'teams' || sec === 'notify' || sec === 'activity';
   const showsWorkspaceError = workspaceSection || sec === 'seals' || sec === 'accounts' || sec === 'agents' || sec === 'local';
   const displayError = (workspaceSection ? error : '') || (showsWorkspaceError ? workspace.error : '');
-  const workspaceNameDirty = !member && !!settings && draft?.scope === scope && draft.values.workspaceName.trim() !== settings.workspaceName.trim();
+  const workspaceNameDirty = !member && !!settings && draft?.scope === scope && (draft.values.workspaceName ?? '').trim() !== (settings.workspaceName ?? '').trim();
   const activityEvents = React.useMemo(
     () => (sec === 'activity' ? state?.events.filter(item => item.entityType === 'settings') ?? [] : []),
     [sec, state?.events],
@@ -247,6 +289,18 @@ export function SettingsPage() {
           </Card>}
         </div>
       </div></PageNavigationGuardContext.Provider>}
+      <Dialog
+        open={leaveDialogOpen}
+        onClose={stayLeave}
+        title={uiText('离开此页面？')}
+        description={uiText('当前未保存的填写内容将会丢失')}
+        footer={
+          <>
+            <Button variant="quiet" onClick={stayLeave}>{uiText('继续编辑')}</Button>
+            <Button variant="danger" onClick={confirmLeave}>{uiText('放弃更改离开')}</Button>
+          </>
+        }
+      />
     </MistPage>
   );
 }

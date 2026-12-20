@@ -34,8 +34,12 @@ it('W123-S12: translates jobSummary counts and department gate names without tra
     expect(enSummary).not.toContain('审批');
     expect(enSummary).not.toContain('查看');
 
-    act(() => root.render(<MistRoot><JobPermissionEditor value={['procurement:write']} onChange={() => {}} catalog={Object.keys(PERMISSION_SCOPES)} /></MistRoot>));
-    expect(host.textContent).not.toContain('with "采购"');
+    act(() => root.render(<MistRoot><JobPermissionEditor value={['orders:write', 'invoices:write']} onChange={() => {}} catalog={Object.keys(PERMISSION_SCOPES)} /></MistRoot>));
+    const ordersSeg = host.querySelector('[aria-label="Orders permissions"]');
+    expect(ordersSeg).not.toBeNull();
+    expect(host.querySelector('[aria-label="订单 permissions"]')).toBeNull();
+    expect(host.textContent).toContain('Requires department with "Finance"');
+    expect(host.textContent).not.toContain('with "财务"');
   } finally {
     act(() => root.unmount());
     host.remove();

@@ -730,22 +730,35 @@ describe('W67-Fix-D: SettingsPage workspaceName guard, workspace.error visibilit
     expect(document.body.textContent).not.toContain('离开此页面？');
     expect(currentRoute.section).toBe('notify');
 
-    // Return to profile, dirty BOTH workspaceName (SettingsUnsavedBridge) and companyProfile legalName
+    // Return to profile, dirty BOTH workspaceName (SettingsUnsavedBridge) and companyProfile legalName (公司中文抬头)
     await click(button('公司资料与单据抬头'));
     input('公司显示名称', '未保存名称');
-    const legalInput = host.querySelector<HTMLInputElement>('input[aria-label="公司全称"]');
-    if (legalInput) {
-      await act(async () => {
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(legalInput, '未保存全称');
-        legalInput.dispatchEvent(new Event('input', { bubbles: true }));
-      });
-    }
+    const legalInput = host.querySelector<HTMLInputElement>('input[aria-label="公司中文抬头"]');
+    expect(legalInput).not.toBeNull();
+    input('公司中文抬头', '未保存抬头');
+    expect(navCtrl.hasGuard()).toBe(true);
+
+    // Clicking another section opens the single aggregated dialog; canceling preserves BOTH drafts and keeps guard active
     await click(button('通知'));
     expect(document.body.textContent).toContain('离开此页面？');
-    // Confirming leave once must navigate directly without triggering a second dialog
+    expect(currentRoute.section).toBe('profile');
+    const stayBtn = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(b => b.textContent?.trim() === '继续编辑')!;
+    await click(stayBtn);
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="公司显示名称"]')?.value).toBe('未保存名称');
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="公司中文抬头"]')?.value).toBe('未保存抬头');
+    expect(navCtrl.hasGuard()).toBe(true);
+
+    // Attempting to leave again MUST still intercept (no stale suppressedRef)
+    await click(button('通知'));
+    expect(document.body.textContent).toContain('离开此页面？');
     const leaveBtn = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(b => b.textContent?.trim() === '放弃更改离开')!;
     await click(leaveBtn);
+
+    // Confirming leave once must navigate directly without secondary interception; route and UI agree
     expect(currentRoute.section).toBe('notify');
     expect(document.body.textContent).not.toContain('离开此页面？');
+    await click(button('公司资料与单据抬头'));
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="公司显示名称"]')?.value).toBe('修剪后名称');
+    expect(navCtrl.hasGuard()).toBe(false);
   });
 });

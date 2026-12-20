@@ -25,16 +25,18 @@ it('totals open opportunities per currency without mixing currencies or closed d
   expect(s.crm.opportunities).toEqual([]);
 });
 
-it('W72: parses negative opportunity amounts accurately and skips malformed or scientific strings without throwing',()=>{
+it('W72: aligns opportunity amount parsing with server contract (non-negative, 1-12 int digits, <=2 decimals) and skips malformed strings',()=>{
   expect(openOpportunityTotals([
-    opp('neg',{amount:'-10.50'}),
-    opp('neg-small',{amount:'-0.50'}),
+    opp('zero',{amount:'0'}),
     opp('pos',{amount:'20.25'}),
+    opp('neg',{amount:'-10.50'}),
+    opp('plus',{amount:'+10.50'}),
+    opp('too-many-int',{amount:'1000000000000.00'}),
     opp('sci',{amount:'1e5'}),
     opp('bad',{amount:'not-a-number'}),
     opp('empty',{amount:''}),
     opp('commas',{amount:'1,000.00'}),
-  ])).toEqual([{currency:'USD',amount:9.25,count:3}]);
+  ])).toEqual([{currency:'USD',amount:20.25,count:2}]);
 });
 
 it('W72: guards non-finite opportunity amounts in list/detail and avoids translating proper nouns',async()=>{
@@ -147,26 +149,40 @@ it('W92-S11: uses follow-up actor for timeline avatar and translates CRM labels 
   }
 });
 
-it('W123-S10: rejects >2 decimal amounts strictly, warns on invalid open opportunities, and translates stage action in EN mode', async () => {
+it('W123-S10: rejects >2 decimal, negative, signed, and >12-digit amounts strictly, shows — consistently in list/detail, and translates stage action in EN mode', async () => {
   expect(openOpportunityTotals([
     opp('valid', { amount: '10.25' }),
+    opp('zero', { amount: '0' }),
     opp('three-dec', { amount: '10.123' }),
     opp('four-dec', { amount: '0.9999' }),
-  ])).toEqual([{ currency: 'USD', amount: 10.25, count: 1 }]);
+    opp('neg', { amount: '-1.00' }),
+    opp('plus', { amount: '+1.00' }),
+    opp('overflow-int', { amount: '1000000000000.00' }),
+    opp('sci', { amount: '1e5' }),
+    opp('empty', { amount: '' }),
+  ])).toEqual([{ currency: 'USD', amount: 10.25, count: 2 }]);
 
   const s = store.state!;
   s.crm.opportunities.push(
     opp('bad-dec', { title: '三位小数商机', stage: 'intent', amount: '10.123' }),
     opp('ok-quoting', { title: '正常报价商机', stage: 'quoting', amount: '20.00' }),
   );
+  // zh-CN asserts Chinese warning banner text and — in detail
+  wrap(<OpportunityPanel customer={s.customers[0]} state={s} can />);
+  expect(host.textContent).toContain('三位小数商机');
+  expect(host.textContent).toContain('1 个进行中商机金额格式无效，未计入合计');
+  await act(async () => { [...host.querySelectorAll('.mist-table *')].find(el => el.textContent === '三位小数商机')?.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+  const badDrawer = document.querySelector('[role="dialog"]')!;
+  expect(badDrawer.textContent).toContain('—');
+  expect(badDrawer.textContent).not.toContain('10.123 USD');
+
+  // Close drawer and check en-US stage button translation cleanly via ui template
+  await act(async () => root.unmount());
+  root = createRoot(host);
   try {
     await ensureEnglishCatalogue();
     act(() => setInterfaceLanguage('en-US'));
     wrap(<OpportunityPanel customer={s.customers[0]} state={s} can />);
-    expect(host.textContent).toContain('三位小数商机');
-    expect(host.textContent).toContain('1 个进行中商机金额格式无效，未计入合计');
-
-    // Open normal quoting opportunity and confirm the stage advance button translates cleanly via ui template
     await act(async () => { [...host.querySelectorAll('*')].find(el => el.textContent === '正常报价商机')?.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
     const drawer = document.querySelector('[role="dialog"]')!;
     expect(drawer.textContent).toContain('Move to Ordered');
@@ -176,7 +192,7 @@ it('W123-S10: rejects >2 decimal amounts strictly, warns on invalid open opportu
     localStorage.removeItem('bambook.device.locale');
   }
 
-  // Attempting to create an opportunity with 3 decimals shows an inline error and never dispatches
+  // Attempting to create an opportunity with 3 decimals shows the server-aligned inline error and never dispatches
   const prevMembers = s.members;
   s.members = [{ userId: 'u1', name: '顾言' } as any];
   await act(async () => root.unmount());
@@ -198,7 +214,7 @@ it('W123-S10: rejects >2 decimal amounts strictly, warns on invalid open opportu
     await setVal('预计成交日', '2026-12-31');
     await act(async () => button('建立商机')!.click());
     expect(store.run).not.toHaveBeenCalled();
-    expect(dialog.textContent).toContain('预计金额须为最多两位小数的数字');
+    expect(dialog.textContent).toContain('预计金额须为最多两位小数的非负数');
   } finally {
     s.members = prevMembers;
   }
