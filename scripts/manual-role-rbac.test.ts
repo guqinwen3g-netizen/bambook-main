@@ -57,7 +57,7 @@ interface LessonPermissionSpec {
 }
 
 /**
- * 全部 92 节真实界面互动课的权限真源声明。
+ * 全部 93 节真实界面互动课的权限真源声明。
  * 新增课程必须补齐此表，否则门禁直接失败。
  */
 const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
@@ -430,6 +430,11 @@ const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
     command: { type: 'payable.settlement.return', payload: {} },
     basis: '跨岗协同（SoD）：财务凭 invoices:reconcile 退回结算并复核确认（禁止自审）；中间修正重提由业务员（采购经办）凭 procurement:write 完成',
   },
+  'tutorial-settlement-deduction': {
+    requiredScopes: ['invoices:reconcile'],
+    command: { type: 'payable.deduction.register', payload: {} },
+    basis: '索赔追偿转应付票据扣款与冲回均归属财务核销权限（invoices:reconcile），业务员、部门主管、QC、后勤与管理员无此权限不得挂载',
+  },
   'tutorial-bill-register': {
     requiredScopes: ['invoices:write'],
     command: { type: 'payable.bill.register', payload: {} },
@@ -502,12 +507,12 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     }
   });
 
-  it('全部 92 节课均有权限声明、与后端 mistCommandPermission 对齐，且各岗位手册零超权课程', () => {
+  it('全部 93 节课均有权限声明、与后端 mistCommandPermission 对齐，且各岗位手册零超权课程', () => {
     const catalog = readLessonCatalog({ git: false });
     expect(catalog.issues).toEqual([]);
-    expect(catalog.lessons).toHaveLength(92);
+    expect(catalog.lessons).toHaveLength(93);
 
-    // 1. 全量覆盖全部 92 课，并双向核对声明的后端命令权限
+    // 1. 全量覆盖全部 93 课，并双向核对声明的后端命令权限
     const catalogIds = new Set(catalog.lessons.map(row => row.id));
     expect(new Set(Object.keys(LESSON_PERMISSION_SPECS))).toEqual(catalogIds);
 
@@ -645,6 +650,22 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
       expect(ROLE_VISUAL_CONFIG[nonProcWriter].lessons).not.toContain('tutorial-receive-return');
     }
 
+    // 索赔追偿转应付票据扣款与冲回需 invoices:reconcile，仅财务岗位可挂载；其余 5 岗不得挂载
+    for (const nonReconciler of ['sales', 'sales_manager', 'qc', 'logistics', 'admin'] as const) {
+      expect(ROLE_VISUAL_CONFIG[nonReconciler].lessons).not.toContain('tutorial-settlement-deduction');
+    }
+    expect(ROLE_VISUAL_CONFIG.finance.lessons).toContain('tutorial-settlement-deduction');
+    expect(hasPermission(SYSTEM_ROLE_IDS.FINANCE, 'invoices:reconcile')).toBe(true);
+    for (const roleId of [
+      SYSTEM_ROLE_IDS.SALES,
+      SYSTEM_ROLE_IDS.SALES_MANAGER,
+      SYSTEM_ROLE_IDS.QC,
+      SYSTEM_ROLE_IDS.LOGISTICS,
+      SYSTEM_ROLE_IDS.ADMIN,
+    ]) {
+      expect(hasPermission(roleId, 'invoices:reconcile')).toBe(false);
+    }
+
     // 团队督办与周报归档需 relations:admin，业务员/QC/后勤/财务不得挂载
     for (const nonTeamAdmin of ['sales', 'qc', 'logistics', 'finance'] as const) {
       expect(ROLE_VISUAL_CONFIG[nonTeamAdmin].lessons).not.toContain('tutorial-team-nudge');
@@ -699,10 +720,10 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     }
   });
 
-  it('全部 92 份 wiki/lessons/*.json 显式声明合法 8 轨道且同轨无重复 order 碰撞', () => {
+  it('全部 93 份 wiki/lessons/*.json 显式声明合法 8 轨道且同轨无重复 order 碰撞', () => {
     const lessonDir = path.join(WIKI, 'lessons');
     const files = fs.readdirSync(lessonDir).filter(f => f.endsWith('.json')).sort();
-    expect(files).toHaveLength(92);
+    expect(files).toHaveLength(93);
     expect(MANUAL_TRACKS).toHaveLength(8);
 
     const validTracks = new Set<string>(MANUAL_TRACKS);

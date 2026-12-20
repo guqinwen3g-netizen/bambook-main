@@ -1,0 +1,274 @@
+{
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 55,
+        "y": 617,
+        "width": 54,
+        "height": 20
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 364,
+        "y": 345,
+        "width": 58,
+        "height": 42
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 280,
+        "y": 554,
+        "width": 760,
+        "height": 64
+      }
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 994,
+        "y": 418,
+        "width": 113,
+        "height": 40
+      }
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 422,
+        "y": 342,
+        "width": 596,
+        "height": 42
+      }
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 434,
+        "y": 427,
+        "width": 267,
+        "height": 40
+      }
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 739,
+        "y": 427,
+        "width": 267,
+        "height": 40
+      }
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 434,
+        "y": 533,
+        "width": 572,
+        "height": 64
+      }
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 932,
+        "y": 627,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 1304,
+        "y": 572,
+        "width": 74,
+        "height": 32
+      }
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 494,
+        "y": 429,
+        "width": 452,
+        "height": 81
+      }
+    },
+    {
+      "image": "12.webp",
+      "target": {
+        "x": 872,
+        "y": 540,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "13.webp",
+      "target": {
+        "x": 994,
+        "y": 418,
+        "width": 113,
+        "height": 40
+      }
+    },
+    {
+      "image": "14.webp",
+      "target": {
+        "x": 422,
+        "y": 342,
+        "width": 596,
+        "height": 42
+      }
+    },
+    {
+      "image": "15.webp",
+      "target": {
+        "x": 739,
+        "y": 427,
+        "width": 267,
+        "height": 40
+      }
+    },
+    {
+      "image": "16.webp",
+      "target": {
+        "x": 434,
+        "y": 533,
+        "width": 572,
+        "height": 64
+      }
+    },
+    {
+      "image": "17.webp",
+      "target": {
+        "x": 932,
+        "y": 627,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "18.webp",
+      "target": {
+        "x": 802,
+        "y": 538,
+        "width": 74,
+        "height": 32
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "4aaec339e92bdb9a3edf2370305c11c99ce930ce",
+    "capturedAt": "2026-12-20T00:08:12.838Z"
+  },
+  "observed": {
+    "today": "2026-12-20",
+    "billId": "238a16c7-cbba-414b-99e7-554385987ded",
+    "billCode": "AP-2612-001",
+    "billAmount": 226000,
+    "billCurrency": "CNY",
+    "supplierName": "江南成衣",
+    "claimId": "2af08f89-dba7-4187-b9bb-7d7b1f7bde0d",
+    "claimCode": "CLM-2026-0001",
+    "recoveryId": "cf4b4591-f31a-4aee-a468-fc716c64e5e7",
+    "agreedAmount": 2400,
+    "taskDoneBefore": false,
+    "firstDeductionId": "997c5187-8090-42b1-85cf-e762b3915b38",
+    "firstDeductionCode": "DD-2612-001",
+    "openAfterPartial": 224500,
+    "reversedVerified": true,
+    "openAfterReverse": 226000,
+    "fullDeductionId": "80215ed4-531d-4cfa-b4db-30f59fd98693",
+    "fullDeductionCode": "DD-2612-002",
+    "openAfterFull": 223600,
+    "recoveryStateAfterFull": "Settled",
+    "recoverySettledRef": "应付扣款 DD-2612-002",
+    "taskDoneAfterFull": true,
+    "claimRoundTripUrl": "http://127.0.0.1:52031/?view=claims&id=2af08f89-dba7-4187-b9bb-7d7b1f7bde0d",
+    "claimRoundTripShowsSettled": true,
+    "claimRoundTripShowsDeductionCode": true,
+    "deniedRoles": {
+      "demo-sales": {
+        "hasReconcile": false,
+        "registerStatus": 403,
+        "reverseStatus": 403
+      },
+      "demo-buyer": {
+        "hasReconcile": false,
+        "registerStatus": 403,
+        "reverseStatus": 403
+      },
+      "demo-reviewer": {
+        "hasReconcile": false,
+        "registerStatus": 403,
+        "reverseStatus": 403
+      },
+      "demo-qc": {
+        "hasReconcile": false,
+        "registerStatus": 403,
+        "reverseStatus": 403
+      },
+      "demo-warehouse": {
+        "hasReconcile": false,
+        "registerStatus": 403,
+        "reverseStatus": 403
+      },
+      "demo-admin": {
+        "hasReconcile": false,
+        "registerStatus": 403,
+        "reverseStatus": 403
+      }
+    },
+    "allowedRoles": {
+      "demo-finance": {
+        "hasReconcile": true
+      }
+    },
+    "doubleReverseGuard": {
+      "status": 422,
+      "code": "PRECONDITION",
+      "message": "DD-2612-001 已冲回"
+    },
+    "voidBillWithDeductionGuard": {
+      "status": 422,
+      "code": "PRECONDITION",
+      "message": "该票据已登记索赔扣款，请先冲回扣款再作废"
+    },
+    "currencyMismatchGuard": {
+      "status": 422,
+      "code": "VALIDATION",
+      "message": "AP-2612-001 币种为 CNY，与追偿币种 USD 不同；当前不做汇率换算"
+    },
+    "mixedDirectSettleGuard": {
+      "status": 422,
+      "code": "PRECONDITION",
+      "message": "请使用对应到账办理工厂付款"
+    },
+    "mixedReverseKeepsReceipt": {
+      "recoveryState": "Agreed",
+      "recoverySettled": 300,
+      "receiptRemaining": 0
+    },
+    "cancelledClaimRegisterGuard": {
+      "status": 422,
+      "code": "PRECONDITION",
+      "message": "索赔案件已结束"
+    },
+    "closedClaimReverseGuard": {
+      "status": 422,
+      "code": "PRECONDITION",
+      "message": "索赔案件已结束，不能冲回扣款；请人工核对与工厂的往来"
+    }
+  }
+}
