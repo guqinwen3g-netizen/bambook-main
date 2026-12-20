@@ -76,6 +76,8 @@ export type AiGuideOverlayProps = {
   awaitingTarget?: boolean;
   /** 可选：当前所在页面/分区视图标识（支持 view:section），用于切页等待时识别并抑制旧页残留气泡。 */
   currentView?: string;
+  /** 可选：由宿主注入的统一视图归一化函数（如 `normalizeGuideView`），确保别名与 `view:section` 对比遵循单一真源。 */
+  normalizeView?: (view: string) => string;
   /** 为 true 时在跨页/加载过渡期间保持引导存活，除非用户主动点结束或按 Esc。 */
   keepAliveOnMissing?: boolean;
   /** 用户真实点击高亮目标后自动推进的过渡延迟（毫秒），默认 220ms。 */
@@ -646,20 +648,31 @@ type ModalRelayState = {
   activeIndex: number;
 };
 
-function normalizeOverlayView(view?: string): string {
+function normalizeOverlayView(view?: string, normalizeView?: (view: string) => string): string {
   const trimmed = (view ?? '').trim();
   if (!trimmed) return '';
-  const [rawPath, rawSection] = trimmed.split(':');
-  const normalizedPath = rawPath === 'cockpit' ? 'home' : rawPath;
-  return rawSection ? `${normalizedPath}:${rawSection}` : normalizedPath;
+  if (normalizeView) return normalizeView(trimmed);
+  if (trimmed.includes('://')) return '';
+  const lower = trimmed.toLowerCase();
+  const colonIdx = lower.indexOf(':');
+  const rawPath = (colonIdx >= 0 ? lower.slice(0, colonIdx) : lower).trim().replace(/^\/+|\/+$/g, '');
+  if (!rawPath) return '';
+  const rawSection = colonIdx >= 0 ? lower.slice(colonIdx + 1).trim() : '';
+  return rawSection ? `${rawPath}:${rawSection}` : rawPath;
 }
 
-function isStepViewMismatched(stepView?: string, currentView?: string): boolean {
-  const sv = normalizeOverlayView(stepView);
-  const cv = normalizeOverlayView(currentView);
+export function isStepViewMismatched(
+  stepView?: string,
+  currentView?: string,
+  normalizeView?: (view: string) => string,
+): boolean {
+  const sv = normalizeOverlayView(stepView, normalizeView);
+  const cv = normalizeOverlayView(currentView, normalizeView);
   if (!sv || !cv) return false;
   if (sv === cv) return false;
-  if (!sv.includes(':') && cv.includes(':') && cv.split(':')[0] === sv) return false;
+  const svColon = sv.indexOf(':');
+  const cvColon = cv.indexOf(':');
+  if (svColon < 0 && cvColon >= 0 && cv.slice(0, cvColon) === sv) return false;
   return true;
 }
 
@@ -675,6 +688,7 @@ export function AiGuideOverlay({
   contextBanner,
   awaitingTarget = false,
   currentView,
+  normalizeView,
   keepAliveOnMissing = false,
   advanceDelayMs = 220,
   waitTimeoutMs = 2500,
@@ -868,7 +882,7 @@ export function AiGuideOverlay({
     && !modalRelay
     && (
       step.target.startsWith('nav.')
-      || isStepViewMismatched(step.view, currentView)
+      || isStepViewMismatched(step.view, currentView, normalizeView)
       || (stepIdentityKey !== null && lastShownStepKeyRef.current === stepIdentityKey)
     ),
   );

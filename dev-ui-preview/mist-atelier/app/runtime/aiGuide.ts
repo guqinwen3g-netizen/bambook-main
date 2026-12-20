@@ -1199,9 +1199,11 @@ function normalizeGuideSection(base: string, rawSection: string, rawBase: string
 
 export function normalizeGuideView(view: string): string {
   const cleaned = view.trim().toLowerCase();
+  if (cleaned.includes('://')) return 'cockpit';
   const colonIdx = cleaned.indexOf(':');
   if (colonIdx < 0) return normalizeBaseGuideView(cleaned);
-  const rawBase = cleaned.slice(0, colonIdx).trim().replace(/\/+$/, '');
+  const rawBase = cleaned.slice(0, colonIdx).trim().replace(/^\/+|\/+$/g, '');
+  if (!rawBase) return 'cockpit';
   const rawSub = cleaned.slice(colonIdx + 1);
   const personalSec = resolvePersonalSettingsSection(rawBase, rawSub);
   if (personalSec) return `account:${personalSec}`;
@@ -2151,6 +2153,7 @@ export function AiGuideProvider({
           steps: visibleActiveGuide.steps,
           activeIndex: visibleActiveGuide.activeIndex,
           currentView,
+          normalizeView: normalizeGuideView,
           contextBanner: visibleActiveGuide.contextBanner,
           awaitingTarget: !visibleActiveGuide.agentMode && (Boolean(visibleActiveGuide.awaitingViewMount) || viewChanging),
           keepAliveOnMissing: Boolean(visibleActiveGuide.agentMode),

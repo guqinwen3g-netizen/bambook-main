@@ -72,30 +72,46 @@ export const VIEW_EQUIVALENCE_ALIASES: Readonly<Record<string, string>> = {
   ...GUIDE_LEGACY_VIEW_ALIASES,
 };
 
-/** 拆分 `view` 或 `view:section`，保留子路径并去除首尾空白与路径末尾斜杠。 */
+function lookupAlias(aliasMap: Readonly<Record<string, string>>, key: string): string | undefined {
+  return Object.prototype.hasOwnProperty.call(aliasMap, key) ? aliasMap[key] : undefined;
+}
+
+/**
+ * 拆分 `view` 或 `view:section`：
+ * - 拒绝含 `://` 的协议 URL（返回 `null`）。
+ * - 去除路径首尾空白及前后连续斜杠（如 `/home`、`//orders`、`documents/`）。
+ * - 路径部分为空（如 `""`、`"   "`、`":plans"`、`"///"`）时返回 `null`。
+ */
 export function splitViewAndSection(rawView: string): ParsedViewPath | null {
   const trimmed = String(rawView ?? '').trim();
-  if (!trimmed) return null;
+  if (!trimmed || trimmed.includes('://')) return null;
   const colonIdx = trimmed.indexOf(':');
-  const rawPath = (colonIdx >= 0 ? trimmed.slice(0, colonIdx) : trimmed).trim().replace(/\/+$/, '');
+  const rawPath = (colonIdx >= 0 ? trimmed.slice(0, colonIdx) : trimmed).trim().replace(/^\/+|\/+$/g, '');
   const section = colonIdx >= 0 ? trimmed.slice(colonIdx + 1).trim() || undefined : undefined;
   if (!rawPath) return null;
   return section ? { view: rawPath, section } : { view: rawPath };
 }
 
+/**
+ * 按「先精确子路径别名（如 `orders/create`、`development/create`），再首段别名」映射路径。
+ * 使用 own-property 查找避免命中 `constructor` / `__proto__` / `toString` 等原型属性。
+ * 大小写策略：
+ * - `lowercaseTail: false`（用于导航）仅将匹配到的别名或首段转小写，保留尾段原大小写（如 `orders/ORD-100`）；
+ * - `lowercaseTail: true`（用于到达对比与引导归一化）将首段与全部尾段统一转小写。
+ */
 function mapViewPath(
   rawPath: string,
   aliasMap: Readonly<Record<string, string>>,
   options: { lowercaseTail?: boolean } = {},
 ): string {
-  const cleaned = rawPath.trim().replace(/\/+$/, '');
+  const cleaned = rawPath.trim().replace(/^\/+|\/+$/g, '');
   if (!cleaned) return '';
   const lower = cleaned.toLowerCase();
-  const exact = aliasMap[lower];
+  const exact = lookupAlias(aliasMap, lower);
   if (exact) return exact;
   const segments = cleaned.split('/');
   const lowerHead = segments[0].toLowerCase();
-  const mappedHead = aliasMap[lowerHead] ?? lowerHead;
+  const mappedHead = lookupAlias(aliasMap, lowerHead) ?? lowerHead;
   if (segments.length <= 1) return mappedHead;
   const tail = options.lowercaseTail
     ? segments.slice(1).map(seg => seg.toLowerCase())
@@ -103,7 +119,10 @@ function mapViewPath(
   return [mappedHead, ...tail].join('/');
 }
 
-/** 将视图字符串（可含 `foo/bar` 子路径与 `:section` 后缀）归一化为前端规范导航路由字符串。 */
+/**
+ * 将视图字符串（可含 `foo/bar` 子路径与 `:section` 后缀）归一化为前端规范导航路由字符串。
+ * 精确子路径别名优先于首段别名；尾段与 `:section` 保留原大小写。
+ */
 export function resolveCanonicalViewAlias(
   rawView: string,
   aliasMap: Readonly<Record<string, string>> = AGENT_NAVIGATE_VIEW_ALIASES,
@@ -114,7 +133,10 @@ export function resolveCanonicalViewAlias(
   return parsed.section ? `${mapped}:${parsed.section}` : mapped;
 }
 
-/** 解析导航目标 `{ view, section? }`；仅应用 `AGENT_NAVIGATE_VIEW_ALIASES`，保留子路径与 `:section`。 */
+/**
+ * 解析导航目标 `{ view, section? }`；仅应用 `AGENT_NAVIGATE_VIEW_ALIASES`。
+ * 精确子路径别名优先于首段别名；保留子路径尾段与 `:section` 原大小写；无效/协议输入返回 `null`。
+ */
 export function resolveAgentNavigateTarget(rawView: string): ParsedViewPath | null {
   const parsed = splitViewAndSection(rawView);
   if (!parsed) return null;
@@ -123,16 +145,23 @@ export function resolveAgentNavigateTarget(rawView: string): ParsedViewPath | nu
   return parsed.section ? { view, section: parsed.section } : { view };
 }
 
-/** 归一化视图路径用于导航前后到达对比（剥离 `:section`，折叠别名与历史设置页路由）。 */
+/**
+ * 归一化视图路径用于导航前后到达对比（剥离 `:section`，折叠全部等价别名，首尾段统一小写）。
+ */
 export function normalizeCompareViewPath(rawView: string): string {
   const parsed = splitViewAndSection(rawView);
   if (!parsed) return '';
   return mapViewPath(parsed.view, VIEW_EQUIVALENCE_ALIASES, { lowercaseTail: true });
 }
 
-/** 归一化基础视图键用于 AI 引导（空值默认 `cockpit`，折叠全部等价别名，保留未知子路径）。 */
+/**
+ * 归一化基础视图键用于 AI 引导：
+ * - 通过 `splitViewAndSection` 剥离 `:section` 并拒绝协议 URL；
+ * - 空值、`:plans`、`///` 或协议 URL 均回退为 `'cockpit'`；
+ * - 折叠全部等价别名并统一小写，保留未知子路径。
+ */
 export function normalizeGuideAliasBase(rawBase: string): string {
-  const cleaned = String(rawBase ?? '').trim().toLowerCase().replace(/\/+$/, '');
-  if (!cleaned) return 'cockpit';
-  return mapViewPath(cleaned, VIEW_EQUIVALENCE_ALIASES, { lowercaseTail: true });
+  const parsed = splitViewAndSection(rawBase);
+  if (!parsed) return 'cockpit';
+  return mapViewPath(parsed.view, VIEW_EQUIVALENCE_ALIASES, { lowercaseTail: true });
 }

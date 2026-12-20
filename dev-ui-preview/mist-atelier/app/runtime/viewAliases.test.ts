@@ -117,4 +117,38 @@ describe('viewAliases registry invariants', () => {
     expect(normalizeCompareViewPath('orders/detail:items')).toBe('orders/detail');
     expect(normalizeCompareViewPath(':plans')).toBe('');
   });
+
+  it('guards against Object.prototype keys without crashing or leaking inherited properties', () => {
+    const protoKeys = ['constructor', '__proto__', 'toString', 'valueOf', 'constructor/foo', '__proto__/bar'];
+    for (const key of protoKeys) {
+      const expectedLower = key.toLowerCase();
+      expect(normalizeGuideAliasBase(key), `normalizeGuideAliasBase(${key})`).toBe(expectedLower);
+      expect(normalizeCompareViewPath(key), `normalizeCompareViewPath(${key})`).toBe(expectedLower);
+      const segments = key.split('/');
+      const expectedNavView = [segments[0].toLowerCase(), ...segments.slice(1)].join('/');
+      expect(resolveAgentNavigateTarget(key), `resolveAgentNavigateTarget(${key})`).toEqual({ view: expectedNavView });
+    }
+  });
+
+  it('rejects protocol URLs, strips leading/trailing slashes, and strips :section in normalizeGuideAliasBase', () => {
+    expect(splitViewAndSection('https://evil.com')).toBeNull();
+    expect(splitViewAndSection('http://evil.com/orders')).toBeNull();
+    expect(splitViewAndSection('javascript://comment')).toBeNull();
+    expect(splitViewAndSection('///')).toBeNull();
+    expect(resolveAgentNavigateTarget('https://evil.com')).toBeNull();
+    expect(resolveAgentNavigateTarget('orders:https://evil.com')).toBeNull();
+    expect(normalizeCompareViewPath('https://evil.com')).toBe('');
+    expect(normalizeGuideAliasBase('https://evil.com')).toBe('cockpit');
+
+    expect(splitViewAndSection('/home')).toEqual({ view: 'home' });
+    expect(splitViewAndSection('//orders')).toEqual({ view: 'orders' });
+    expect(resolveAgentNavigateTarget('/home')).toEqual({ view: 'cockpit' });
+    expect(resolveAgentNavigateTarget('//orders')).toEqual({ view: 'orders' });
+    expect(resolveAgentNavigateTarget('//documents/archive/')).toEqual({ view: 'document-center/archive' });
+    expect(normalizeCompareViewPath('/DOCUMENTS/')).toBe('document-center');
+    expect(normalizeGuideAliasBase('/home')).toBe('cockpit');
+
+    expect(normalizeGuideAliasBase(':plans')).toBe('cockpit');
+    expect(normalizeGuideAliasBase('orders/ORD-100:lines')).toBe('orders/ord-100');
+  });
 });

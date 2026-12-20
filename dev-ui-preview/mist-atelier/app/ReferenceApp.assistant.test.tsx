@@ -790,7 +790,7 @@ it('W49 role copilot: renders role-specific cockpit suggestions and forwards pag
   expect(bridge.fetch).toHaveBeenCalledTimes(1);
   const body = JSON.parse(bridge.fetch.mock.calls[0][1].body);
   expect(body.message).toBe('财务今日工作从哪开始');
-  expect(body.pageContext).toMatchObject({ view: 'home', role: 'finance', roleLabel: '财务' });
+  expect(body.pageContext).toMatchObject({ view: 'cockpit', role: 'finance', roleLabel: '财务' });
 });
 
 it('W55 continuation fast-lane waits for .mist-canvas .mist-skeleton to vanish and sends continuationMode: true immediately once ready', async () => {
