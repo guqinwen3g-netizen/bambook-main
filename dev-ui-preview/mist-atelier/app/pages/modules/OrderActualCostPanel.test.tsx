@@ -116,6 +116,11 @@ it('shows an internal order as cost only and keeps it out of the business revenu
   const internalCount=state.orders.filter(o=>(o as any).governance?.contract?.kind==='internal'&&(!o.governance||o.governance.status==='approved')).length;
   expect(internalCount).toBeGreaterThan(1);expect(host.textContent).toContain(`内部订单成本 · ${internalCount} 单`);
   expect((host.querySelector('.mist-stats') as HTMLElement).style.getPropertyValue('--mist-stat-cols')).toBe('5');
+  const fiveCardSpans = [...host.querySelectorAll('.mist-stat-v > span')] as HTMLElement[];
+  expect(fiveCardSpans.length).toBeGreaterThan(0);
+  for (const sp of fiveCardSpans) {
+    expect(sp.style.whiteSpace).toBe('nowrap');
+  }
   expect(getStatValue()).toBe(external);
   await click(row);
   const detail=document.querySelector('[data-order-cost-detail="int-order"]') as HTMLElement;
@@ -383,13 +388,17 @@ it('W123 polish: keeps actual cost table, expense ledger, and drawer CostBlock t
   expect((host.querySelector('.mist-stats') as HTMLElement).style.getPropertyValue('--mist-stat-cols')).toBe('4');
 
   const actualTable = getByRole(host, 'table', { name: '订单实际核算' });
+  const actualScroll = actualTable.closest('.mist-table-scroll') as HTMLElement;
+  expect(Number.parseFloat(actualScroll.style.getPropertyValue('--mist-table-min'))).toBeLessThanOrEqual(940);
   const actualTracks = parseMinTracks(actualTable);
-  expect(actualTracks.mins[7]).toBeGreaterThanOrEqual(160);
-  expect(actualTracks.sum).toBeLessThanOrEqual(1000);
+  expect(actualTracks.mins[7]).toBeGreaterThanOrEqual(150);
+  expect(actualTracks.sum).toBeLessThanOrEqual(940);
 
   const expTable = getByRole(host, 'table', { name: '费用台账' });
   const expTracks = parseMinTracks(expTable);
   expect(expTracks.mins[1]).toBeGreaterThanOrEqual(100);
+  expect(expTracks.mins[5]).toBeGreaterThanOrEqual(110);
+  expect(expTracks.mins[6]).toBeGreaterThanOrEqual(80);
   expect(expTracks.sum).toBeLessThanOrEqual(900);
 
   const firstRow = getAllByRole(actualTable, 'row')[1];

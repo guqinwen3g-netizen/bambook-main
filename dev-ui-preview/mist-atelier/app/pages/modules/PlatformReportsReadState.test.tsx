@@ -229,7 +229,7 @@ it('W84 P3 #6: hides zero-order currency KPI cards in original-currency margin m
   expect(mixedStats.querySelector('.mist-stat-v')?.textContent).toBe('400.00');
   expect(mixedStats.querySelector('.mist-stat-foot')?.textContent).toContain('毛利率 40.0%');
   expect(mixedStats.textContent).not.toContain('USD 毛利 · 0 单');
-  expect(mixedStats.textContent).not.toContain('0.00（—）');
+  expect(mixedStats.textContent).not.toContain('毛利率 —');
 });
 
 it('W92-S10: renders FailureNotice instead of crashing when monthlyFinanceSummary throws DATA_INVALID and disables cash export', () => {
@@ -562,8 +562,9 @@ it('W123 polish: aligns link cells left with TextLink, keeps single-currency tot
     fxPeriodRates: [{ id: 'fx-usd-11', currency: 'USD', month: '2026-11', rate: '7.00' }],
   } as any;
 
-  // sales: TextLink + flex-start + single-currency nowrap
+  // sales: 3-column symmetric grid + TextLink + flex-start + single-currency nowrap
   render('sales');
+  expect((host.querySelector('.mist-stats') as HTMLElement).style.getPropertyValue('--mist-stat-cols')).toBe('3');
   const salesBtn = getByRole(host, 'button', { name: 'Polaris Apparel' });
   expect(salesBtn.classList.contains('mist-link')).toBe(true);
   expect((salesBtn.parentElement as HTMLElement).style.alignItems).toBe('flex-start');
@@ -606,4 +607,39 @@ it('W123 polish: aligns link cells left with TextLink, keeps single-currency tot
   const agingBtn = getByRole(host, 'button', { name: 'Polaris Apparel' });
   expect(agingBtn.classList.contains('mist-link')).toBe(true);
   expect((agingBtn.parentElement as HTMLElement).style.alignItems).toBe('flex-start');
+
+  // orders: TextLink left-aligned
+  render('orders');
+  const ordersBtn = getByRole(host, 'button', { name: 'SO-W123-01' });
+  expect(ordersBtn.classList.contains('mist-link')).toBe(true);
+  expect(ordersBtn.style.textAlign).toBe('left');
+
+  // en-US: StatCard foot uses localized Gross margin with zero Chinese
+  try {
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    render('margin');
+    const fxBasisEn = getByRole(host, 'combobox', { name: 'Conversion Standard' }) as HTMLSelectElement;
+    // Currently on 'none' (original currency) from the previous step
+    const origCardEn = host.querySelector('.mist-stat')!;
+    expect(origCardEn.querySelector('.mist-stat-foot')?.textContent).toContain('Gross margin 40.0%');
+    expect(origCardEn.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+
+    await act(async () => {
+      fxBasisEn.value = 'period';
+      fxBasisEn.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const cnyStatsEn = [...host.querySelectorAll('.mist-stat')];
+    const exCardEn = cnyStatsEn.find(el => el.textContent?.includes('Gross Profit · Excluding Tax Refund'))!;
+    expect(exCardEn.querySelector('.mist-stat-foot')?.textContent).toContain('Gross margin 40.0%');
+    expect(exCardEn.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+    const inCardEn = cnyStatsEn.find(el => el.textContent?.includes('Gross Profit · Including Tax Refund'))!;
+    expect(inCardEn.querySelector('.mist-stat-foot')?.textContent).toContain('Gross margin 40.0%');
+    expect(inCardEn.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
 });
