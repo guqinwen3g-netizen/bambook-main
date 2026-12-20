@@ -268,13 +268,24 @@ describe('W71-Fix-B admin/route.ts security and fail-closed hardening', () => {
 
   it('DELETE /roles/:id blocks deleting a role held by suspended accounts', async () => {
     const role = { id: 'role-custom-1', name: '临时岗', description: null, isSystem: false, companyId: null };
-    const prisma: any = {
-      role: { findUnique: vi.fn().mockResolvedValue(role) },
+    const tx: any = {
+      $queryRaw: vi.fn().mockResolvedValue([{ id: 'role-custom-1' }]),
+      role: {
+        findUnique: vi.fn().mockResolvedValue(role),
+        delete: vi.fn(),
+      },
       userRole: {
         count: vi.fn().mockResolvedValue(1),
         findMany: vi.fn().mockResolvedValue([{ user: { displayName: '暂停账号甲' } }]),
       },
-      $transaction: vi.fn(),
+      knowledgeAcl: { deleteMany: vi.fn() },
+      agentPolicy: { deleteMany: vi.fn() },
+      auditLog: { create: vi.fn() },
+    };
+    const prisma: any = {
+      role: { findUnique: vi.fn().mockResolvedValue(role) },
+      userRole: tx.userRole,
+      $transaction: vi.fn(async (fn: any) => fn(tx)),
     };
     const res = await request(makeApp(prisma))
       .delete('/admin/roles/role-custom-1')
@@ -283,10 +294,14 @@ describe('W71-Fix-B admin/route.ts security and fail-closed hardening', () => {
     expect(res.status).toBe(409);
     expect(res.body.error).toBe('ROLE_IN_USE');
     expect(res.body.message).toContain('暂停账号甲');
-    expect(prisma.userRole.findMany).toHaveBeenCalledWith(expect.objectContaining({
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(tx.userRole.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: { roleId: 'role-custom-1', user: { deletedAt: null, status: { in: ['active', 'pending', 'suspended'] } } },
     }));
-    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(tx.role.delete).not.toHaveBeenCalled();
+    expect(tx.knowledgeAcl.deleteMany).not.toHaveBeenCalled();
+    expect(tx.agentPolicy.deleteMany).not.toHaveBeenCalled();
+    expect(tx.auditLog.create).not.toHaveBeenCalled();
   });
 
   it('POST /permissions validates scope format and generates UUID IDs', async () => {
