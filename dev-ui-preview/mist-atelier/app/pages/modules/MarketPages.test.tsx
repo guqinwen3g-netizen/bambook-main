@@ -387,4 +387,54 @@ describe('quotation editor source concurrency',()=>{
    localStorage.removeItem('bambook.device.locale');
   }
  });
+
+ it('W146: ProductsPage confirmTitle captures open-moment expectedRevision, retries old revision on failure, handles 0 boundary, and consumes monotonically', async () => {
+  const product = bridge.current.state.market.products[0];
+  bridge.current.workspace = { id: 'ws-p1', revision: 5 };
+  await mount('products', product.id, undefined, 'full');
+
+  // Open archive confirm dialog at rev 5
+  await click('归档');
+  // Advance background revision to 7 while confirm dialog is open
+  bridge.current.workspace = { id: 'ws-p1', revision: 7 };
+  await reroute('products', product.id, undefined, 'full');
+
+  const confirmDialog = () => document.body.querySelector('[role="dialog"]')!;
+  const clickConfirm = async () => {
+   const btn = [...confirmDialog().querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === '归档')!;
+   await act(async () => btn.click());
+  };
+
+  // First confirm fails -> STILL sends 5, dialog stays open
+  bridge.current.run.mockRejectedValueOnce(new Error('conflict'));
+  await clickConfirm();
+  expect(bridge.current.run).toHaveBeenLastCalledWith(
+   expect.objectContaining({ type: 'market.product.status', payload: { id: product.id, status: 'archived' } }),
+   { expectedRevision: 5 },
+  );
+  expect(confirmDialog()).not.toBeNull();
+
+  // Retry succeeds -> STILL sends 5 (receipt has no revision -> consumes 5)
+  bridge.current.run.mockResolvedValueOnce({ requestId: 'ok', result: { id: product.id } });
+  await clickConfirm();
+  expect(bridge.current.run).toHaveBeenLastCalledWith(
+   expect.objectContaining({ type: 'market.product.status', payload: { id: product.id, status: 'archived' } }),
+   { expectedRevision: 5 },
+  );
+
+  // Fresh workspace at revision 0 -> sends { expectedRevision: 0 }, then consumed 0 omits on same rev 0
+  bridge.current.workspace = { id: 'ws-p0', revision: 0 };
+  await reroute('products', product.id, undefined, 'full');
+  await click('归档');
+  bridge.current.run.mockResolvedValueOnce({ requestId: 'z0', result: { id: product.id } });
+  await clickConfirm();
+  expect(bridge.current.run).toHaveBeenLastCalledWith(
+   expect.objectContaining({ type: 'market.product.status' }),
+   { expectedRevision: 0 },
+  );
+  await click('归档');
+  bridge.current.run.mockResolvedValueOnce({ requestId: 'z1', result: { id: product.id } });
+  await clickConfirm();
+  expect(bridge.current.run.mock.calls.at(-1)).toHaveLength(1);
+ });
 });

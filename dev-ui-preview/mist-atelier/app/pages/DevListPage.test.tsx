@@ -608,3 +608,57 @@ describe('DevListPage fabricOpen unsaved guard, memoized cover/counts and langua
     }
   });
 });
+
+it('W146: locks fabric dialog expectedRevision at open moment, retries on failure, handles 0 boundary, monotonic consumption, and closes on workspace switch', async () => {
+  const fabric = {
+    id: 'fab-1', code: 'FAB-01', name: 'Merino Twill', request: '320gsm', ownerId: 'user-a', owner: '甲',
+    due: '2026-12-30', answer: 'Sample ready', note: '', fileIds: [], candidates: [], confirmed: false,
+    tone: 'neutral' as const, state: '寻样中', sub: '',
+  };
+  bridge.current.state.fabrics = [fabric];
+  bridge.current.state.market = { suppliers: [], products: [] };
+  bridge.current.workspace = { id: 'ws-1', revision: 0 };
+  bridge.current.run.mockResolvedValue({ requestId: 'r0', result: {} });
+  await mount({ view: 'development', section: 'sourcing' });
+
+  // 1) revision === 0 boundary + consumed 0 stays undefined until > 0
+  await act(async () => getByRole(host, 'row', { name: /Merino Twill/ }).click());
+  await act(async () => getByRole(getByRole(document.body, 'dialog'), 'button', { name: '保存需求修改' }).click());
+  expect(bridge.current.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'fabric.update' }),
+    { expectedRevision: 0 },
+  );
+  // Still revision 0 -> consumed, single-arg call
+  await act(async () => getByRole(host, 'row', { name: /Merino Twill/ }).click());
+  await act(async () => getByRole(getByRole(document.body, 'dialog'), 'button', { name: '保存需求修改' }).click());
+  expect(bridge.current.run.mock.calls.at(-1)).toHaveLength(1);
+
+  // 2) Open at revision 5, background advances to 6 -> failed attempt & retry still send 5
+  bridge.current.workspace = { id: 'ws-1', revision: 5 };
+  await act(async () => root!.render(<Harness initial={{ view: 'development', section: 'sourcing' }} />));
+  await act(async () => getByRole(host, 'row', { name: /Merino Twill/ }).click());
+  bridge.current.workspace = { id: 'ws-1', revision: 6 };
+  await act(async () => root!.render(<Harness initial={{ view: 'development', section: 'sourcing' }} />));
+  bridge.current.run.mockRejectedValueOnce(new Error('save failed'));
+  await act(async () => getByRole(getByRole(document.body, 'dialog'), 'button', { name: '保存需求修改' }).click());
+  expect(bridge.current.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'fabric.update' }),
+    { expectedRevision: 5 },
+  );
+  expect(queryByRole(document.body, 'dialog')).not.toBeNull();
+  bridge.current.run.mockResolvedValueOnce({ requestId: 'r2', revision: 6, result: {} });
+  await act(async () => getByRole(getByRole(document.body, 'dialog'), 'button', { name: '保存需求修改' }).click());
+  expect(bridge.current.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'fabric.update' }),
+    { expectedRevision: 5 },
+  );
+
+  // 3) Workspace switch closes open fabric dialog
+  bridge.current.workspace = { id: 'ws-1', revision: 6 };
+  await act(async () => root!.render(<Harness initial={{ view: 'development', section: 'sourcing' }} />));
+  await act(async () => getByRole(host, 'row', { name: /Merino Twill/ }).click());
+  expect(queryByRole(document.body, 'dialog')).not.toBeNull();
+  bridge.current.workspace = { id: 'ws-2', revision: 1 };
+  await act(async () => root!.render(<Harness initial={{ view: 'development', section: 'sourcing' }} />));
+  expect(queryByRole(document.body, 'dialog')).toBeNull();
+});

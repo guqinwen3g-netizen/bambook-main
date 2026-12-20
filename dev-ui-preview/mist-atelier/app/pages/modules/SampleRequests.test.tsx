@@ -6,7 +6,7 @@ import {fireEvent,getAllByRole,getByRole,queryByRole} from '@testing-library/dom
 import {MistRoot,ToastProvider} from '../../../../../components/mist';
 import {createMistState,type MistState} from '../../../../../server/src/shared/mistWorkspace';
 import {Nav} from '../../nav';
-const store=vi.hoisted(()=>({permissions:['products:read','products:write','sample:room:write','invoices:read'],state:null as MistState|null,workspace:{id:'workspace',revision:1},loading:false,saving:false,pending:null,run:vi.fn()}));
+const store=vi.hoisted(()=>({permissions:['products:read','products:write','sample:room:write','invoices:read'],state:null as MistState|null,workspace:{id:'workspace',revision:1} as {id:string;revision?:number},loading:false,saving:false,pending:null,run:vi.fn()}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
 vi.mock('../../runtime/auth',()=>{const useMistSession=()=>({user:{id:'sales',displayName:'业务员'},sessionKey:'s',hasPermission:(p:string)=>store.permissions.includes(p)});return{useMistSession,useOptionalMistSession:useMistSession};});
 import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
@@ -29,7 +29,7 @@ async function submit(){await act(async()=>getByRole(document.body,'button',{nam
 it('requires an exact positive stock position, shows its unit and available balance, and sends it with the request',async()=>{
  await open();const location=getByRole(document.body,'combobox',{name:'本次出库位置',exact:true})as HTMLSelectElement;
  expect([...location.options].map(o=>o.textContent)).toEqual(['请选择位置','B02 · 可用 2 米','C03 · 可用 0.75 米']);await submit();expect(store.run).not.toHaveBeenCalled();
- change('本次出库位置','1');amount('0.25');await submit();expect(store.run).toHaveBeenCalledWith({type:'sample.request.fulfill',payload:{id:'request',sampleId:'twill',sourceLocation:'C03',quantity:.25,carrier:'',trackingNo:'',complete:true}});expect(go).toHaveBeenCalledWith('samples','request',{section:'requests'});
+ change('本次出库位置','1');amount('0.25');await submit();expect(store.run).toHaveBeenCalledWith({type:'sample.request.fulfill',payload:{id:'request',sampleId:'twill',sourceLocation:'C03',quantity:.25,carrier:'',trackingNo:'',complete:true}},{expectedRevision:1});expect(go).toHaveBeenCalledWith('samples','request',{section:'requests'});
 });
 it('excludes a development incoming original from ordinary customer sample dispatch choices',async()=>{
  store.state!.fulfillment.samples.push({...store.state!.fulfillment.samples[0],id:'incoming-original',code:'SMP-INCOMING',source:{kind:'developmentIncoming',devId:'development',receiptId:'receipt'}});await open();const select=getByRole(document.body,'combobox',{name:'寄出样品',exact:true})as HTMLSelectElement;expect([...select.options].map(option=>option.value)).not.toContain('incoming-original');expect([...select.options].map(option=>option.value)).toContain('twill');expect(store.run).not.toHaveBeenCalled();
@@ -347,5 +347,72 @@ it('W115: renders SampleRequests detail unit as pcs for 个 and translates pendi
   } finally {
     act(() => { setInterfaceLanguage('zh-CN'); });
     localStorage.removeItem('bambook.device.locale');
+  }
+});
+
+it('W146: locks open-moment expectedRevision on cancel/fulfill dialogs across background advances, retries, 0 boundary, monotonic consumption, and workspace switch', async () => {
+  try {
+    // 1) Open cancel dialog at rev 5, background advances to 6 -> failed attempt & retry still send 5
+    store.workspace = { id: 'workspace', revision: 5 };
+    render();
+    await act(async () => getByRole(host, 'button', { name: '取消申请', exact: true }).click());
+    const dlg = () => getByRole(document.body, 'dialog', { name: /取消索样 SR-1/ });
+    await act(async () => fireEvent.change(dlg().querySelector('textarea')!, { target: { value: 'no longer needed' } }));
+    store.workspace = { id: 'workspace', revision: 6 };
+    render();
+    store.run.mockRejectedValueOnce(new Error('conflict'));
+    await act(async () => getByRole(dlg(), 'button', { name: '取消申请', exact: true }).click());
+    expect(store.run.mock.calls.at(-1)).toEqual([
+      expect.objectContaining({ type: 'sample.request.cancel' }),
+      { expectedRevision: 5 },
+    ]);
+    expect(queryByRole(document.body, 'dialog', { name: /取消索样 SR-1/ })).not.toBeNull();
+    store.run.mockResolvedValueOnce({ revision: 6, result: { id: 'request' } });
+    await act(async () => getByRole(dlg(), 'button', { name: '取消申请', exact: true }).click());
+    expect(store.run.mock.calls.at(-1)).toEqual([
+      expect.objectContaining({ type: 'sample.request.cancel' }),
+      { expectedRevision: 5 },
+    ]);
+
+    // 2) Rollback to 4 still keeps monotonic receipt revision 6
+    store.workspace = { id: 'workspace', revision: 4 };
+    render();
+    await act(async () => getByRole(host, 'button', { name: '取消申请', exact: true }).click());
+    await act(async () => fireEvent.change(dlg().querySelector('textarea')!, { target: { value: 'mono' } }));
+    store.run.mockResolvedValueOnce({ result: { id: 'request' } });
+    await act(async () => getByRole(dlg(), 'button', { name: '取消申请', exact: true }).click());
+    expect(store.run.mock.calls.at(-1)).toEqual([
+      expect.objectContaining({ type: 'sample.request.cancel' }),
+      { expectedRevision: 6 },
+    ]);
+
+    // 3) revision === 0 boundary on fresh workspace + consumed 0 omitted on same rev 0
+    store.workspace = { id: 'ws-zero', revision: 0 };
+    render();
+    await act(async () => getByRole(host, 'button', { name: '取消申请', exact: true }).click());
+    await act(async () => fireEvent.change(dlg().querySelector('textarea')!, { target: { value: 'zero' } }));
+    store.run.mockResolvedValueOnce({ result: { id: 'request' } });
+    await act(async () => getByRole(dlg(), 'button', { name: '取消申请', exact: true }).click());
+    expect(store.run.mock.calls.at(-1)).toEqual([
+      expect.objectContaining({ type: 'sample.request.cancel' }),
+      { expectedRevision: 0 },
+    ]);
+
+    await act(async () => getByRole(host, 'button', { name: '取消申请', exact: true }).click());
+    await act(async () => fireEvent.change(dlg().querySelector('textarea')!, { target: { value: 'after-zero' } }));
+    store.run.mockResolvedValueOnce({ result: { id: 'request' } });
+    await act(async () => getByRole(dlg(), 'button', { name: '取消申请', exact: true }).click());
+    expect(store.run.mock.calls.at(-1)).toHaveLength(1);
+
+    // 4) Workspace switch closes open dialog
+    store.workspace = { id: 'ws-open', revision: 2 };
+    render();
+    await act(async () => getByRole(host, 'button', { name: '取消申请', exact: true }).click());
+    expect(queryByRole(document.body, 'dialog', { name: /取消索样 SR-1/ })).not.toBeNull();
+    store.workspace = { id: 'ws-other', revision: 9 };
+    render();
+    expect(queryByRole(document.body, 'dialog', { name: /取消索样 SR-1/ })).toBeNull();
+  } finally {
+    store.workspace = { id: 'workspace', revision: 1 };
   }
 });

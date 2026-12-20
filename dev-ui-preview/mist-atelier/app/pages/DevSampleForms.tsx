@@ -10,8 +10,44 @@ import { fulfillmentPositions } from '../../../../server/src/shared/mistFulfillm
 import type { MistCommand, MistDev, MistState, MistVersion } from '../../../../server/src/shared/mistWorkspace';
 import { OptionInput } from './OptionInput';
 import { CURRENCIES, FABRIC_SAMPLE_FORMS } from '../runtime/tradeOptions';
+import * as workspaceRuntime from '../runtime/workspace';
+import * as authRuntime from '../runtime/auth';
 
-type Props = { state: MistState; dev: MistDev; version: MistVersion; disabled?: boolean; run: (command: MistCommand) => Promise<unknown> };
+const readOptionalFn = <T,>(mod: object, key: string): (() => T) | undefined => {
+  try {
+    return Object.prototype.hasOwnProperty.call(mod, key)
+      ? ((mod as Record<string, unknown>)[key] as (() => T) | undefined)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+};
+const useSafeOptionalWorkspace = (): workspaceRuntime.MistWorkspaceContext | undefined => {
+  const opt = readOptionalFn<workspaceRuntime.MistWorkspaceContext | undefined>(workspaceRuntime, 'useOptionalMistWorkspace');
+  if (opt) return opt();
+  const req = readOptionalFn<workspaceRuntime.MistWorkspaceContext>(workspaceRuntime, 'useMistWorkspace');
+  if (!req) return undefined;
+  try {
+    return req();
+  } catch {
+    return undefined;
+  }
+};
+const useSafeOptionalSession = (): authRuntime.MistSession | null => {
+  const opt = readOptionalFn<authRuntime.MistSession | null>(authRuntime, 'useOptionalMistSession');
+  if (opt) return opt();
+  const req = readOptionalFn<authRuntime.MistSession>(authRuntime, 'useMistSession');
+  if (!req) return null;
+  try {
+    return req();
+  } catch {
+    return null;
+  }
+};
+
+type Props = { state: MistState; dev: MistDev; version: MistVersion; disabled?: boolean; run: (command: MistCommand, options?: { expectedRevision?: number }) => Promise<unknown> };
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
 const FORMS = FABRIC_SAMPLE_FORMS.map(option => option.value);
 const emptyForm = () => ({ form: '米样', quantity: '', unit: '米', location: '', color: '' });
 const emptyDispatch = () => ({ purpose:'confirmation' as SampleSendPurpose,sampleId: '', sourceLocation: '__choose__', quantity: '', recipient: '', trackingNo: '', feeAmount: '', feeCurrency: 'CNY', note: '' });
@@ -40,6 +76,13 @@ export function dispatchFormError(sample: { unit: string; available: number } | 
 export function DevSampleFormsCard({ state, dev, version, disabled, run }: Props) {
   useInterfaceLanguage();
   const toast = useToast();
+  const ws = useSafeOptionalWorkspace();
+  const session = useSafeOptionalSession();
+  const workspaceScopeKey = JSON.stringify([session?.sessionKey ?? '', session?.user?.id ?? '', session?.user?.companyId ?? '', ws?.workspace?.id ?? '']);
+  const scopeKey = JSON.stringify([workspaceScopeKey, dev.id, version.id]);
+  const workspaceRevision = validRevision(ws?.workspace?.revision);
+  const workspaceRevisionRef = React.useRef(workspaceRevision);
+  workspaceRevisionRef.current = workspaceRevision;
   const fabric = developmentDomain(dev.values) === 'fabric';
   const samples = developmentVersionSamples(state, version);
   const dispatches = version.dispatches || [];
@@ -48,7 +91,77 @@ export function DevSampleFormsCard({ state, dev, version, disabled, run }: Props
   const [dialog, setDialog] = React.useState<'form' | 'dispatch' | 'fee' | 'receipt' | null>(null), [busy, setBusy] = React.useState(false), [failure, setFailure] = React.useState('');
   const [form, setForm] = React.useState(emptyForm), [dispatch, setDispatch] = React.useState(emptyDispatch), [fee, setFee] = React.useState<{ row: MistSampleDispatch | null; amount: string; currency: string }>({ row: null, amount: '', currency: 'CNY' });
   const [receipt, setReceipt] = React.useState<{ row: MistSampleDispatch | null; date: string; feedback: string }>({ row: null, date: '', feedback: '' });
-  React.useEffect(() => { setDialog(null); setFailure(''); }, [version.id]);
+  const mountedRef = React.useRef(true);
+  const busyRef = React.useRef(false);
+  const scopeEpochRef = React.useRef(0);
+  const activeWorkspaceScopeRef = React.useRef(workspaceScopeKey);
+  const activeScopeRef = React.useRef(scopeKey);
+  const prevLayoutScopeRef = React.useRef(scopeKey);
+  const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const dialogRevisionRef = React.useRef<number | undefined>(undefined);
+  if (activeWorkspaceScopeRef.current !== workspaceScopeKey) {
+    activeWorkspaceScopeRef.current = workspaceScopeKey;
+    lastReceiptRevisionRef.current = undefined;
+    consumedRevisionRef.current = undefined;
+  }
+  if (activeScopeRef.current !== scopeKey) {
+    activeScopeRef.current = scopeKey;
+    scopeEpochRef.current += 1;
+    dialogRevisionRef.current = undefined;
+  }
+  if (workspaceRevision !== undefined && consumedRevisionRef.current !== undefined && workspaceRevision > consumedRevisionRef.current) {
+    consumedRevisionRef.current = undefined;
+  }
+  const computeLiveRevision = () => {
+    const fromWorkspace = workspaceRevisionRef.current;
+    const fromReceipt = lastReceiptRevisionRef.current;
+    const candidate = fromWorkspace !== undefined && fromReceipt !== undefined ? Math.max(fromWorkspace, fromReceipt) : (fromReceipt ?? fromWorkspace);
+    const consumed = consumedRevisionRef.current;
+    if (candidate !== undefined && consumed !== undefined && candidate <= consumed) return undefined;
+    return candidate;
+  };
+  const noteReceiptRevision = (result: unknown, usedRevision: number | undefined) => {
+    if (usedRevision === undefined && workspaceRevisionRef.current === undefined) return;
+    const rev = validRevision((result as { revision?: unknown } | null)?.revision);
+    if (rev !== undefined) {
+      lastReceiptRevisionRef.current = lastReceiptRevisionRef.current === undefined ? rev : Math.max(lastReceiptRevisionRef.current, rev);
+      if (consumedRevisionRef.current !== undefined && rev > consumedRevisionRef.current) consumedRevisionRef.current = undefined;
+      return;
+    }
+    if (usedRevision !== undefined) {
+      consumedRevisionRef.current = consumedRevisionRef.current === undefined ? usedRevision : Math.max(consumedRevisionRef.current, usedRevision);
+    }
+  };
+  const runWithRevision = (command: MistCommand, expectedRevision: number | undefined) =>
+    expectedRevision !== undefined ? run(command, { expectedRevision }) : run(command);
+  const openDialog = (next: 'form' | 'dispatch' | 'fee' | 'receipt') => {
+    dialogRevisionRef.current = computeLiveRevision();
+    setFailure('');
+    setDialog(next);
+  };
+  const closeDialog = () => {
+    dialogRevisionRef.current = undefined;
+    setDialog(null);
+    setFailure('');
+  };
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+    };
+  }, []);
+  React.useLayoutEffect(() => {
+    if (prevLayoutScopeRef.current !== scopeKey) {
+      prevLayoutScopeRef.current = scopeKey;
+      dialogRevisionRef.current = undefined;
+      busyRef.current = false;
+      setBusy(false);
+      setDialog(null);
+      setFailure('');
+    }
+  }, [scopeKey]);
   const picked = samples.find(sample => sample.id === dispatch.sampleId);
   const positions = picked ? fulfillmentPositions(picked) : [];
   const position = positions.find(item => item.location === dispatch.sourceLocation);
@@ -66,29 +179,47 @@ export function DevSampleFormsCard({ state, dev, version, disabled, run }: Props
     || (dispatch.purpose !== 'confirmation' && !dispatch.note.trim() ? uiText('请填写本次寄送用途说明') : null);
   const formError = !validFabricSample(Number(form.quantity), form.form, form.unit) ? uiText('请填写形态、数量和单位：米样按米或码，按份 / 张 / 个 / 色位计须为整数') : null;
   const submit = async (kind: 'form' | 'dispatch' | 'fee' | 'receipt') => {
-    if (busy) return; setBusy(true); setFailure('');
+    if (busyRef.current || busy) return;
+    const capturedRevision = dialogRevisionRef.current;
+    const capturedEpoch = scopeEpochRef.current;
+    const capturedScope = activeScopeRef.current;
+    const isSameScope = () => mountedRef.current && scopeEpochRef.current === capturedEpoch && activeScopeRef.current === capturedScope;
+    busyRef.current = true; setBusy(true); setFailure('');
     try {
+      let res: unknown;
+      let toastMessage = '';
       if (kind === 'form') {
         if (formError) throw Error(formError);
-        await run({ type: 'development.version.addSampleForm', payload: { devId: dev.id, versionId: version.id, form: form.form.trim(), quantity: Number(form.quantity), unit: form.unit.trim(), location: form.location, color: form.color } });
+        res = await runWithRevision({ type: 'development.version.addSampleForm', payload: { devId: dev.id, versionId: version.id, form: form.form.trim(), quantity: Number(form.quantity), unit: form.unit.trim(), location: form.location, color: form.color } }, capturedRevision);
         const fUnit = uiUnit(form.unit);
-        toast(fUnit ? ui`已追加 ${uiText(form.form)} ${form.quantity} ${fUnit}，样品仓库同一档案新增一行` : ui`已追加 ${uiText(form.form)} ${form.quantity}，样品仓库同一档案新增一行`);
+        toastMessage = fUnit ? ui`已追加 ${uiText(form.form)} ${form.quantity} ${fUnit}，样品仓库同一档案新增一行` : ui`已追加 ${uiText(form.form)} ${form.quantity}，样品仓库同一档案新增一行`;
       } else if (kind === 'dispatch') {
         if (dispatchError) throw Error(dispatchError);
-        await run({ type: 'development.sample.dispatch', payload: { devId: dev.id, versionId: version.id, purpose:dispatch.purpose,sampleId: dispatch.sampleId, quantity: Number(dispatch.quantity), recipient: dispatch.recipient, trackingNo: dispatch.trackingNo, note: dispatch.note, fee: dispatch.feeAmount.trim() ? { amount: Number(dispatch.feeAmount), currency: dispatch.feeCurrency.trim().toUpperCase() } : null, ...(positions.length > 1 ? { sourceLocation: dispatch.sourceLocation } : {}) } });
+        res = await runWithRevision({ type: 'development.sample.dispatch', payload: { devId: dev.id, versionId: version.id, purpose:dispatch.purpose,sampleId: dispatch.sampleId, quantity: Number(dispatch.quantity), recipient: dispatch.recipient, trackingNo: dispatch.trackingNo, note: dispatch.note, fee: dispatch.feeAmount.trim() ? { amount: Number(dispatch.feeAmount), currency: dispatch.feeCurrency.trim().toUpperCase() } : null, ...(positions.length > 1 ? { sourceLocation: dispatch.sourceLocation } : {}) } }, capturedRevision);
         const dUnit = uiUnit(picked!.unit);
-        toast(dUnit ? ui`已寄出 ${dispatch.quantity} ${dUnit}，样品仓库已出库并扣减余额` : ui`已寄出 ${dispatch.quantity}，样品仓库已出库并扣减余额`);
+        toastMessage = dUnit ? ui`已寄出 ${dispatch.quantity} ${dUnit}，样品仓库已出库并扣减余额` : ui`已寄出 ${dispatch.quantity}，样品仓库已出库并扣减余额`;
       } else if (kind === 'receipt') {
         if (!receipt.row) throw Error(uiText('请选择寄样记录'));
-        await run({ type: 'development.sample.dispatchReceived', payload: { devId: dev.id, versionId: version.id, dispatchId: receipt.row.id, date: receipt.date, feedback: receipt.feedback } });
-        toast(uiText('已登记签收'));
+        res = await runWithRevision({ type: 'development.sample.dispatchReceived', payload: { devId: dev.id, versionId: version.id, dispatchId: receipt.row.id, date: receipt.date, feedback: receipt.feedback } }, capturedRevision);
+        toastMessage = uiText('已登记签收');
       } else {
         if (!fee.row || !/^\d{1,12}(\.\d{1,2})?$/.test(fee.amount.trim()) || !/^[A-Za-z]{3}$/.test(fee.currency.trim())) throw Error(uiText('请填写最多两位小数的金额和三位币种代码'));
-        await run({ type: 'development.sample.dispatchFee', payload: { devId: dev.id, versionId: version.id, dispatchId: fee.row.id, fee: { amount: Number(fee.amount), currency: fee.currency.trim().toUpperCase() } } });
-        toast(uiText('已补登寄样费'));
+        res = await runWithRevision({ type: 'development.sample.dispatchFee', payload: { devId: dev.id, versionId: version.id, dispatchId: fee.row.id, fee: { amount: Number(fee.amount), currency: fee.currency.trim().toUpperCase() } } }, capturedRevision);
+        toastMessage = uiText('已补登寄样费');
       }
-      setDialog(null);
-    } catch (cause) { setFailure(cause instanceof Error ? cause.message : uiText('操作失败，原内容已保留')); } finally { setBusy(false); }
+      if (isSameScope()) {
+        noteReceiptRevision(res, capturedRevision);
+        toast(toastMessage);
+        closeDialog();
+      }
+    } catch (cause) {
+      if (isSameScope()) setFailure(cause instanceof Error ? cause.message : uiText('操作失败，原内容已保留'));
+    } finally {
+      if (scopeEpochRef.current === capturedEpoch) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
+    }
   };
   const off = disabled || busy;
   return <Card id="mist-dev-physical">
@@ -106,10 +237,10 @@ export function DevSampleFormsCard({ state, dev, version, disabled, run }: Props
         {key:'purpose',header:'用途',render:row=>row.purpose?uiText(SAMPLE_SEND_PURPOSES[row.purpose]):uiText('未注明')},
         { key: 'recipient', header: '收件方', render: row => row.recipient },
         { key: 'tracking', header: '运单号', render: row => row.trackingNo || '—' },
-        { key: 'fee', header: '寄样费', render: row => row.fee ? `${row.fee.amount} ${row.fee.currency}` : <TextLink disabled={off} onClick={() => { setFailure(''); setFee({ row, amount: '', currency: 'CNY' }); setDialog('fee'); }}>{uiText("补登费用")}</TextLink> },
-        { key: 'receipt', header: '客户签收', render: row => row.receipt ? <span title={row.receipt.feedback || undefined}>{row.receipt.date}{row.receipt.feedback ? ` · ${row.receipt.feedback}` : ''}</span> : <TextLink disabled={off} onClick={() => { setFailure(''); setReceipt({ row, date: '', feedback: '' }); setDialog('receipt'); }}>{uiText("登记签收")}</TextLink> },
+        { key: 'fee', header: '寄样费', render: row => row.fee ? `${row.fee.amount} ${row.fee.currency}` : <TextLink disabled={off} onClick={() => { setFee({ row, amount: '', currency: 'CNY' }); openDialog('fee'); }}>{uiText("补登费用")}</TextLink> },
+        { key: 'receipt', header: '客户签收', render: row => row.receipt ? <span title={row.receipt.feedback || undefined}>{row.receipt.date}{row.receipt.feedback ? ` · ${row.receipt.feedback}` : ''}</span> : <TextLink disabled={off} onClick={() => { setReceipt({ row, date: '', feedback: '' }); openDialog('receipt'); }}>{uiText("登记签收")}</TextLink> },
       ]} /></div>}
-    <Dialog open={dialog === 'receipt'} onClose={() => !busy && setDialog(null)} title={uiText("登记客户签收")} footer={<><Button variant="quiet" disabled={busy} onClick={() => setDialog(null)}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={!receipt.date} onClick={() => void submit('receipt')}>{uiText("保存")}</Button></>}>
+    <Dialog open={dialog === 'receipt'} onClose={() => !busy && !busyRef.current && closeDialog()} title={uiText("登记客户签收")} footer={<><Button variant="quiet" disabled={busy} onClick={() => !busyRef.current && closeDialog()}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={!receipt.date} onClick={() => void submit('receipt')}>{uiText("保存")}</Button></>}>
       {failure && dialog === 'receipt' && <Banner tone="bad" title={uiText("尚未保存")}>{uiText(failure)}</Banner>}
       <FormGrid>
         <Field label={uiText("签收日期")} required><TextInput type="date" value={receipt.date} onChange={event => setReceipt(previous => ({ ...previous, date: event.target.value }))} /></Field>
@@ -118,10 +249,10 @@ export function DevSampleFormsCard({ state, dev, version, disabled, run }: Props
     </Dialog>
     <CardFooter>
       {(dispatchBlocker || formBlocker) && <span className="mist-note">{uiText(dispatchBlocker || formBlocker)}</span>}<span className="mist-spacer" />
-      {fabric && <Button size="sm" icon={PackagePlus} disabled={off || !!formBlocker} title={uiText(formBlocker || undefined)} onClick={() => { setForm(emptyForm()); setFailure(''); setDialog('form'); }}>{uiText("追加形态")}</Button>}
-      <Button size="sm" icon={Send} disabled={off || !!dispatchBlocker} title={uiText(dispatchBlocker || undefined)} onClick={() => { setDispatch({ ...emptyDispatch(), sampleId: samples.find(sample => sample.available > 0)?.id || '' }); setFailure(''); setDialog('dispatch'); }}>{uiText("寄样")}</Button>
+      {fabric && <Button size="sm" icon={PackagePlus} disabled={off || !!formBlocker} title={uiText(formBlocker || undefined)} onClick={() => { setForm(emptyForm()); openDialog('form'); }}>{uiText("追加形态")}</Button>}
+      <Button size="sm" icon={Send} disabled={off || !!dispatchBlocker} title={uiText(dispatchBlocker || undefined)} onClick={() => { setDispatch({ ...emptyDispatch(), sampleId: samples.find(sample => sample.available > 0)?.id || '' }); openDialog('dispatch'); }}>{uiText("寄样")}</Button>
     </CardFooter>
-    <Dialog open={dialog === 'form'} onClose={() => !busy && setDialog(null)} title={ui`为 ${version.label} 追加实物形态`} footer={<><Button variant="quiet" disabled={busy} onClick={() => setDialog(null)}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={!!formError} onClick={() => void submit('form')}>{uiText("保存形态")}</Button></>}>
+    <Dialog open={dialog === 'form'} onClose={() => !busy && !busyRef.current && closeDialog()} title={ui`为 ${version.label} 追加实物形态`} footer={<><Button variant="quiet" disabled={busy} onClick={() => !busyRef.current && closeDialog()}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={!!formError} onClick={() => void submit('form')}>{uiText("保存形态")}</Button></>}>
       {failure && dialog === 'form' && <Banner tone="bad" title={uiText("形态尚未保存")}>{uiText(failure)}</Banner>}
       <FormGrid>
         <Field label={uiText("实物形态")} required><Select value={FORMS.includes(form.form) ? form.form : ''} options={FORMS.map(value => ({ value, label: uiText(value) }))} onChange={event => { const value = event.target.value; setForm(previous => ({ ...previous, form: value, unit: value === '米样' ? '米' : '份' })); }} /></Field>
@@ -131,7 +262,7 @@ export function DevSampleFormsCard({ state, dev, version, disabled, run }: Props
         <Field label={uiText("颜色")}><TextInput value={form.color} placeholder={uiText(version.sampleColor || dev.values.color || '')} onChange={event => setForm(previous => ({ ...previous, color: event.target.value }))} /></Field>
       </FormGrid>
     </Dialog>
-    <Dialog open={dialog === 'dispatch'} onClose={() => !busy && setDialog(null)} title={ui`从 ${version.label} 寄样`} description={uiText("确认后扣减库存")} footer={<><Button variant="quiet" disabled={busy} onClick={() => setDialog(null)}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={!!dispatchError} onClick={() => void submit('dispatch')}>{uiText("确认寄出")}</Button></>}>
+    <Dialog open={dialog === 'dispatch'} onClose={() => !busy && !busyRef.current && closeDialog()} title={ui`从 ${version.label} 寄样`} description={uiText("确认后扣减库存")} footer={<><Button variant="quiet" disabled={busy} onClick={() => !busyRef.current && closeDialog()}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={!!dispatchError} onClick={() => void submit('dispatch')}>{uiText("确认寄出")}</Button></>}>
       {qualityBlocker&&dialog==='dispatch'&&<Banner tone="warn" title={uiText(qualityBlocker)}/>}
       {failure && dialog === 'dispatch' && <Banner tone="bad" title={uiText("尚未寄出")}>{uiText(failure)}</Banner>}
       <FormGrid>
@@ -146,7 +277,7 @@ export function DevSampleFormsCard({ state, dev, version, disabled, run }: Props
         <Field label={uiText("用途说明")} required={dispatch.purpose!=='confirmation'} full><TextInput value={dispatch.note} onChange={event => setDispatch(previous => ({ ...previous, note: event.target.value }))} /></Field>
       </FormGrid>
     </Dialog>
-    <Dialog open={dialog === 'fee'} onClose={() => !busy && setDialog(null)} title={uiText("补登寄样费")} description={fee.row ? (uiUnit(fee.row.unit) ? ui`${uiText(fee.row.form)} ${fee.row.sampleCode} · ${fee.row.quantity} ${uiUnit(fee.row.unit)} → ${fee.row.recipient}；只补费用，不改寄出数量。` : ui`${uiText(fee.row.form)} ${fee.row.sampleCode} · ${fee.row.quantity} → ${fee.row.recipient}；只补费用，不改寄出数量。`) : undefined} footer={<><Button variant="quiet" disabled={busy} onClick={() => setDialog(null)}>{uiText("取消")}</Button><Button variant="primary" loading={busy} onClick={() => void submit('fee')}>{uiText("保存费用")}</Button></>}>
+    <Dialog open={dialog === 'fee'} onClose={() => !busy && !busyRef.current && closeDialog()} title={uiText("补登寄样费")} description={fee.row ? (uiUnit(fee.row.unit) ? ui`${uiText(fee.row.form)} ${fee.row.sampleCode} · ${fee.row.quantity} ${uiUnit(fee.row.unit)} → ${fee.row.recipient}；只补费用，不改寄出数量。` : ui`${uiText(fee.row.form)} ${fee.row.sampleCode} · ${fee.row.quantity} → ${fee.row.recipient}；只补费用，不改寄出数量。`) : undefined} footer={<><Button variant="quiet" disabled={busy} onClick={() => !busyRef.current && closeDialog()}>{uiText("取消")}</Button><Button variant="primary" loading={busy} onClick={() => void submit('fee')}>{uiText("保存费用")}</Button></>}>
       {failure && dialog === 'fee' && <Banner tone="bad" title={uiText("费用尚未保存")}>{uiText(failure)}</Banner>}
       <FormGrid>
         <Field label={uiText("寄样费")} required><TextInput inputMode="decimal" value={fee.amount} onChange={event => setFee(previous => ({ ...previous, amount: event.target.value }))} /></Field>
