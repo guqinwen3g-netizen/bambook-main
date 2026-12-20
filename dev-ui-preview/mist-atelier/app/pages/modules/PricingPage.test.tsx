@@ -528,3 +528,192 @@ it('W166: aligns calculator numeric input bounds and pricing params effective da
  render();
  expect((getByLabelText(host, /^参数生效日/) as HTMLInputElement).getAttribute('min')).toBe(today());
 });
+
+it('W178: formats snapshot createdAt and BOC FX publishedAt using Asia/Shanghai business date across UTC midnight', async () => {
+ store.value.state.platform.pricing = [{ ...snapshot(), createdAt: '2026-12-20T18:00:00Z' }];
+ route = { view: 'pricing', section: 'snapshots' };
+ render();
+ const table = getByRole(host, 'table', { name: '定价参数快照' });
+ expect(table.textContent).toContain('2026-12-21');
+ expect(table.textContent).not.toContain('2026-12-20');
+
+ const searchInput = host.querySelector('input[type="search"], input[placeholder*="搜索"]') as HTMLInputElement;
+ act(() => {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(searchInput, '2026-12-21');
+  searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+ });
+ expect(getByRole(host, 'table', { name: '定价参数快照' }).textContent).toContain('2026-12-21');
+
+ store.market = {
+  fetchedAt: '2026-12-20T18:05:00Z',
+  fx: [{ currency: 'USD', settlementBuy: 7.1234, centralReference: 7.1, source: 'BOC', publishedAt: '2026-12-20T18:00:00Z' }],
+  materials: [],
+  missing: [],
+ };
+ route = { view: 'pricing', section: 'calculator' };
+ render();
+ field('来源订单 / 报价', 'o:order');
+ await click('填入中行结汇价 7.1234');
+ const basisInput = getByLabelText(host, /^汇率、税率和成本依据/) as HTMLTextAreaElement;
+ expect(basisInput.value).toContain('2026-12-21');
+ expect(basisInput.value).not.toContain('2026-12-20');
+});
+
+it('W178: ignores stale PricingApplyCard completion after A→B→A workspace switch', async () => {
+ const state = store.value.state;
+ state.market.quotations = [{
+  id: 'q-aba', code: 'QT-ABA-1', customerId: 'customer', currency: 'USD', status: 'Draft',
+  lines: [{ id: 'l-aba', style: 'ST-ABA', name: '往返样衣', qty: '5', unit: '件', price: '10', amount: '50' }],
+ }];
+ state.platform.pricing = [{
+  ...snapshot(), id: 'pr-aba-1', quotationId: 'q-aba', lineId: 'l-aba', orderId: '', appliedAt: undefined,
+ }];
+ let rejectOld!: (e: Error) => void;
+ let resolveOld!: (v: any) => void;
+ store.value.run
+  .mockImplementationOnce(() => new Promise((_, r) => { rejectOld = r; }))
+  .mockImplementationOnce(() => new Promise(r => { resolveOld = r; }));
+
+ // 1) Start in A, switch A -> B -> A, reject stale A
+ render();
+ field('待带回的试算', 'pr-aba-1');
+ field('写入说明', '首次A说明');
+ await click('写入报价');
+
+ store.value = { ...store.value, workspace: { id: 'space-b', revision: 2 } };
+ render();
+ store.value = { ...store.value, workspace: { id: 'space-a', revision: 3 } };
+ render();
+
+ field('待带回的试算', 'pr-aba-1');
+ field('写入说明', '新A说明');
+ await act(async () => { rejectOld(new Error('旧请求A失败')); });
+ expect(host.textContent).not.toContain('旧请求A失败');
+ expect((getByLabelText(host, /^写入说明/) as HTMLInputElement).value).toBe('新A说明');
+
+ // 2) Start in A again, switch A -> B -> A, resolve stale A (must not wipe fresh draft or toast)
+ await click('写入报价');
+ store.value = { ...store.value, workspace: { id: 'space-b', revision: 4 } };
+ render();
+ store.value = { ...store.value, workspace: { id: 'space-a', revision: 5 } };
+ render();
+ field('待带回的试算', 'pr-aba-1');
+ field('写入说明', '第二次A说明');
+ await act(async () => { resolveOld({ result: { id: 'pr-aba-1' }, requestId: 'stale-ok', revision: 5 }); });
+ expect(document.body.textContent).not.toContain('已写入报价单价');
+ expect((getByLabelText(host, /^写入说明/) as HTMLInputElement).value).toBe('第二次A说明');
+});
+
+it('W178-R1: under React.StrictMode, A1(in-flight) → B → A2(in-flight) keeps A2 locked and intact when A1 settles', async () => {
+ const state = store.value.state;
+ state.market.quotations = [{
+  id: 'q-sm', code: 'QT-SM-1', customerId: 'customer', currency: 'USD', status: 'Draft',
+  lines: [{ id: 'l-sm', style: 'ST-SM', name: '严格模式样衣', qty: '3', unit: '件', price: '12', amount: '36' }],
+ }];
+ state.platform.pricing = [{
+  ...snapshot(), id: 'pr-sm-1', quotationId: 'q-sm', lineId: 'l-sm', orderId: '', appliedAt: undefined,
+ }];
+ let rejectA1!: (e: Error) => void;
+ let resolveA2!: (v: any) => void;
+ store.value.run
+  .mockImplementationOnce(() => new Promise((_, r) => { rejectA1 = r; }))
+  .mockImplementationOnce(() => new Promise(r => { resolveA2 = r; }));
+
+ const renderStrict = () => act(() => root.render(
+  <React.StrictMode>
+   <MistRoot>
+    <ToastProvider>
+     <Nav.Provider value={{ route, go, theme: 'light', toggleTheme: vi.fn(), openAI: vi.fn(), openPalette: vi.fn() }}>
+      <PricingPage />
+     </Nav.Provider>
+    </ToastProvider>
+   </MistRoot>
+  </React.StrictMode>,
+ ));
+
+ renderStrict();
+ field('待带回的试算', 'pr-sm-1');
+ field('写入说明', 'A1说明');
+ await act(async () => { getAllByRole(document.body, 'button', { name: '写入报价', exact: true })[0].click(); });
+ expect(store.value.run).toHaveBeenCalledTimes(1);
+
+ store.value = { ...store.value, workspace: { id: 'space-b', revision: 2 } };
+ renderStrict();
+ store.value = { ...store.value, workspace: { id: 'space-a', revision: 3 } };
+ renderStrict();
+
+ field('待带回的试算', 'pr-sm-1');
+ field('写入说明', 'A2说明');
+ await act(async () => { getAllByRole(document.body, 'button', { name: '写入报价', exact: true })[0].click(); });
+ expect(store.value.run).toHaveBeenCalledTimes(2);
+ expect((getByRole(host, 'button', { name: '写入报价' }) as HTMLButtonElement).disabled).toBe(true);
+
+ // A1 rejects while A2 is still in flight: must NOT surface error, clear lock, or reset A2 draft
+ await act(async () => { rejectA1(new Error('过期A1错误')); });
+ expect(host.textContent).not.toContain('过期A1错误');
+ expect((getByRole(host, 'button', { name: '写入报价' }) as HTMLButtonElement).disabled).toBe(true);
+ expect((getByLabelText(host, /^写入说明/) as HTMLInputElement).value).toBe('A2说明');
+
+ // A2 resolves cleanly: clears lock, resets draft, and shows toast
+ await act(async () => { resolveA2({ result: { id: 'pr-sm-1' }, requestId: 'a2-ok', revision: 4 }); });
+ expect(document.body.textContent).toContain('已写入报价单价');
+ expect((getByLabelText(host, /^写入说明/) as HTMLInputElement).value).toBe('');
+});
+
+it('W178: preserves dynamic Select option labels and wraps Banner reviewReasons in span under en-US', async () => {
+ const state = store.value.state;
+ state.orders = [{ id: 'ord-dyn', code: '保存', customerId: 'customer', customer: '客户', amount: 100, currency: 'USD' }] as any;
+ state.market.quotations = [{
+  id: 'q-rev-lbl', code: '确认', customerId: 'customer', currency: 'USD', status: 'Draft',
+  lines: [{ id: 'l-rev-lbl', style: 'ST-R', name: '样衣', qty: '2', unit: '件', price: '10', amount: '20' }],
+ }];
+ state.platform.fabricCostSnapshots = [{
+  id: 'fc-warn-1',
+  code: 'FC-WARN-1',
+  standardId: 'std-1',
+  standardName: 'Mill A',
+  standardVersion: 1,
+  createdAt: '2026-12-20T00:00:00Z',
+  result: { finalExFactoryPriceCny: 88, needsManualReview: true, reviewReasons: ['保存'] },
+ }] as any;
+ state.platform.pricing = [{
+  ...snapshot(), id: 'pr-warn-1', quotationId: 'q-rev-lbl', lineId: 'l-rev-lbl', orderId: '', fabricCostSnapshotId: 'fc-warn-1', appliedAt: undefined,
+ }];
+ try {
+  await act(async () => {
+   setInterfaceLanguage('en-US');
+   await ensureEnglishCatalogue();
+  });
+  route = { view: 'pricing', section: 'calculator' };
+  render();
+  const applySelect = [...host.querySelectorAll('select')].find(s => [...s.options].some(o => o.value === 'pr-warn-1')) as HTMLSelectElement;
+  expect(applySelect).toBeTruthy();
+  const applyOptions = [...applySelect.options].map(o => o.textContent || '');
+  expect(applyOptions[0]).not.toBe('请选择');
+  expect(applyOptions.some(t => t.includes('确认'))).toBe(true);
+
+  act(() => {
+   Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(applySelect, 'pr-warn-1');
+   applySelect.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  const banners = [...host.querySelectorAll('.mist-banner')];
+  const reviewBanner = banners.find(b => b.textContent?.includes('FC-WARN-1'));
+  expect(reviewBanner).toBeTruthy();
+  expect(reviewBanner?.querySelector('p > span')?.textContent).toBe('保存');
+
+  route = { view: 'pricing', section: 'snapshots' };
+  render();
+  const allOptions = [...host.querySelectorAll('option')].map(o => o.textContent || '');
+  expect(allOptions).toContain('保存');
+  expect(allOptions).not.toContain('全部订单');
+
+  route = { view: 'pricing', section: 'orders' };
+  render();
+  const orderOptions = [...host.querySelectorAll('option')].map(o => o.textContent || '');
+  expect(orderOptions).toContain('保存');
+  expect(orderOptions).not.toContain('全部订单');
+ } finally {
+  act(() => { setInterfaceLanguage('zh-CN'); });
+  localStorage.removeItem('bambook.device.locale');
+ }
+});
