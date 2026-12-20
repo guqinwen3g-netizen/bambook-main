@@ -31,7 +31,7 @@ export function LeadPool({ state, today, scopeKey = '', onOpen }: { state: MistS
     <Toolbar>
       <SearchField value={query} onChange={setQuery} placeholder={uiText('搜索联系人、公司、邮箱或需求')} />
       <Dropdown label={uiText('状态')} value={status} onChange={setStatus} options={[{ value: 'open', label: uiText('进行中') }, ...Object.entries(STATUS).map(([value, label]) => ({ value, label: uiText(label) })), { value: 'all', label: uiText('全部') }]} />
-      <Dropdown label={uiText('负责人')} value={owner} onChange={setOwner} options={[{ value: 'all', label: uiText('全部') }, ...owners.map(o => ({ value: o, label: o }))]} />
+      <Dropdown label={uiText('负责人')} value={owner} onChange={setOwner} options={[{ value: 'all', label: uiText('全部') }, ...owners.map(o => ({ value: o, label: o, preserveLabel: true }))]} />
       <Dropdown label={uiText('跟进')} value={late} onChange={setLate} options={[{ value: 'all', label: uiText('全部') }, { value: 'overdue', label: uiText('已逾期') }]} />
     </Toolbar>
     <Card><DataTable ariaLabel={uiText('全部线索')} rows={pagedRows} rowKey={l => l.id} columns={columns} onRowClick={onOpen} empty={<EmptyState title={uiText('没有符合条件的线索')} />} footer={pagination.pages > 1 ? <Pagination page={pagination.page} pages={pagination.pages} onChange={pagination.setPage} /> : undefined} /></Card>

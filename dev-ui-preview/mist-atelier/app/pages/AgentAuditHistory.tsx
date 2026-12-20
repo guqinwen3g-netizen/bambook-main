@@ -98,7 +98,7 @@ export function AuditHistoryView({workspaceId,members=[]}:{workspaceId:string;me
     <div className="mist-row" data-wrap>
       <Field label={uiText('范围')}><Select aria-label={uiText('操作记录范围')} value={scope} onChange={e=>{setPerson('');setScope(e.target.value);}} options={[{value:'mine',label:uiText('本人操作')},...(canCompany||scope==='company'?[{value:'company',label:uiText('公司操作')}]:[])]}/></Field>
       <Field label={uiText('操作类型')}><Select aria-label={uiText('操作类型')} value={phase} onChange={e=>setPhase(e.target.value)} options={[{value:'',label:uiText('全部')},{value:'executed',label:uiText('Agent 办理')},{value:'proposed',label:uiText('提交提议')},{value:'confirmed',label:uiText('人工确认')},{value:'rejected',label:uiText('人工拒绝')}]}/></Field>
-      {scope==='company'&&<Field label={uiText('经办人')}><Select aria-label={uiText('经办人')} value={person} onChange={e=>setPerson(e.target.value)} options={[{value:'',label:uiText('全部经办人')},...[...people].map(([value,label])=>({value,label:personLabel(value,label)}))]}/></Field>}
+      {scope==='company'&&<Field label={uiText('经办人')}><Select aria-label={uiText('经办人')} value={person} onChange={e=>setPerson(e.target.value)} options={[{value:'',label:uiText('全部经办人')},...[...people].map(([value,label])=>({value,label:personLabel(value,label),preserveLabel:true}))]}/></Field>}
       <Button icon={RefreshCw} disabled={loading} onClick={()=>void load()}>{uiText('刷新')}</Button>
       {related&&<><Pill>{uiText(related.key==='proposalId'?'同一提议':'同一会话')}</Pill><Button onClick={()=>setRelated(null)}>{uiText('清除关联')}</Button></>}
     </div>

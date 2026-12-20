@@ -554,7 +554,7 @@ function QuotationConvertDialog({
           <TextInput aria-label={uiText('本次订单交期')} type="date" value={due} disabled={disabled} onChange={e => setDue(e.target.value)} />
         </Field>
         <Field label={uiText('业务负责人')} required>
-          <Select aria-label={uiText('业务负责人')} value={ownerId} disabled={disabled} options={memberSelectOptions(members)} onChange={e => setOwnerId(e.target.value)} />
+          <Select aria-label={uiText('业务负责人')} value={ownerId} disabled={disabled} options={memberSelectOptions(members).map(o => ({ ...o, preserveLabel: true }))} onChange={e => setOwnerId(e.target.value)} />
         </Field>
         <Field label={uiText('季节')}>
           <OptionInput ariaLabel="季节" options={seasonOptions(businessNow().getFullYear(), state?.market?.seasons)} value={season} disabled={disabled} onChange={setSeason} />

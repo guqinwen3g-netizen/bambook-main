@@ -494,7 +494,7 @@ export function ShippingPlansPanel({
     }
     return [
       { value: 'all', label: '全部客户' },
-      ...[...map.entries()].sort((a, b) => a[1].localeCompare(b[1])).map(([value, label]) => ({ value, label })),
+      ...[...map.entries()].sort((a, b) => a[1].localeCompare(b[1])).map(([value, label]) => ({ value, label, preserveLabel: true })),
     ];
   }, [allPlans, allPoolRows, initialCustomerId, planIndex.customersById]);
 
@@ -507,7 +507,7 @@ export function ShippingPlansPanel({
     for (const r of allPoolRows) for (const f of r.factories) names.add(f);
     return [
       { value: 'all', label: '全部工厂' },
-      ...[...names].sort().map(name => ({ value: name, label: name })),
+      ...[...names].sort().map(name => ({ value: name, label: name, preserveLabel: true })),
     ];
   }, [allPlans, allPoolRows, planMeta.planDerivedById]);
 
@@ -1253,7 +1253,7 @@ function ShippingPlanEditorDialog({
       return true;
     });
     const baseValueSet = new Set(filtered.map(item => item.value));
-    const baseOptions = [emptyOption, ...filtered.map(item => ({ value: item.value, label: item.label }))];
+    const baseOptions = [emptyOption, ...filtered.map(item => ({ value: item.value, label: item.label, preserveLabel: true }))];
     return { baseValueSet, baseOptions };
   }, [eligibleData.eligibleCandidates, anchorOrder, defaultCustomerId, plan]);
 
@@ -1272,7 +1272,7 @@ function ShippingPlanEditorDialog({
         emptyOption,
         ...eligibleData.eligibleCandidates
           .filter(item => item.value === currentValue || baseOptionData.baseValueSet.has(item.value))
-          .map(item => ({ value: item.value, label: item.label })),
+          .map(item => ({ value: item.value, label: item.label, preserveLabel: true })),
       ];
     }
     // 兼容历史计划：同一订单条目存在多个活跃生产分支且原计划行未绑定 productionId 时，保留当前值以便回显，但不向其它行重复扩散
@@ -1287,6 +1287,7 @@ function ShippingPlanEditorDialog({
       {
         value: currentValue,
         label: [order.customer, po || order.code, `${line.style} · ${line.name}`, branch?.factory || '', ui`可排 ${stats.remaining} ${line.unit}`].filter(Boolean).join(' · '),
+        preserveLabel: true,
       },
     ];
   };

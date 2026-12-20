@@ -626,7 +626,7 @@ export function QuotationFeedbackPage() {
                     title={uiText("客户提出的还价与条件")}
                     description={uiText("空价格表示客户未提出价格；跨币种 / 单位的请求写入条件。")}
                   >
-                    {q.lines.map((line) => {
+                    {q.lines.map((line, lineIndex) => {
                       const r = input.lines.find((x) => x.lineId === line.id);
                       return (
                         <div className="mist-card-body mist-col" key={line.id}>
@@ -677,7 +677,7 @@ export function QuotationFeedbackPage() {
                                   }
                                 >
                                   <TextInput
-                                    aria-label={ui`条目${q.lines.indexOf(line) + 1}${uiText(
+                                    aria-label={ui`条目${lineIndex + 1}${uiText(
                                       [
                                         "客户提出单价",
                                         "客户提出数量",

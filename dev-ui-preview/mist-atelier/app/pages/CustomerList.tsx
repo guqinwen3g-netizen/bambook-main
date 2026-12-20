@@ -135,8 +135,8 @@ function OpportunityBoard({ state, scopeKey, onOpen }: { state: MistState; scope
     <StatGrid>{funnel.map(f => <StatCard key={f.st} icon={Target} label={uiText(CRM_STAGE_LABEL[f.st])} value={String(f.count)} foot={f.sums || undefined} onClick={() => setStage(f.st)} />)}</StatGrid>
     <Toolbar>
       <Dropdown label={uiText('阶段')} value={stage} onChange={v => setStage(v as 'open' | CrmStage)} options={[{ value: 'open', label: '进行中' }, ...CRM_STAGES.map(v => ({ value: v, label: CRM_STAGE_LABEL[v] }))]} />
-      <Dropdown label={uiText('负责人')} value={owner} onChange={setOwner} options={[{ value: 'all', label: '全部' }, ...owners.map(([id, n]) => ({ value: id, label: n }))]} />
-      <Dropdown label={uiText('预计成交月')} value={month} onChange={setMonth} options={[{ value: 'all', label: '全部' }, ...months.map(m => ({ value: m, label: m }))]} />
+      <Dropdown label={uiText('负责人')} value={owner} onChange={setOwner} options={[{ value: 'all', label: '全部' }, ...owners.map(([id, n]) => ({ value: id, label: n, preserveLabel: true }))]} />
+      <Dropdown label={uiText('预计成交月')} value={month} onChange={setMonth} options={[{ value: 'all', label: '全部' }, ...months.map(m => ({ value: m, label: m, preserveLabel: true }))]} />
     </Toolbar>
     <Card><DataTable ariaLabel={uiText('商机总览')} rows={pagedRows} rowKey={o => o.id} columns={columns} sort={effectiveSort} onSortChange={next => { setSort(next); setPage(1); }} sortRowsExternally onRowClick={o => onOpen(o.customerId)} empty={<EmptyState title={uiText('没有符合条件的商机')} action={filtered && <Button variant="quiet" onClick={clearFilters}>{uiText('清除筛选')}</Button>} />} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>
   </>;
@@ -192,7 +192,7 @@ export function CustomerList({ state, actions, currentUserId, onOpen }: { state:
   const gradeOptions = React.useMemo(() => opts(all.map(c => c.grade)), [all]);
   const ownerOptions = React.useMemo(() => {
     const owners = [...new Map(all.filter(c => c.ownerId).map(c => [c.ownerId, c.owner])).entries()];
-    return [{ value: 'all', label: '全部' }, ...(currentUserId ? [{ value: '__mine__', label: '我负责的' }] : []), ...owners.map(([id, name]) => ({ value: id, label: name }))];
+    return [{ value: 'all', label: '全部' }, ...(currentUserId ? [{ value: '__mine__', label: '我负责的' }] : []), ...owners.map(([id, name]) => ({ value: id, label: name, preserveLabel: true }))];
   }, [all, currentUserId]);
   const openOpportunityCount = React.useMemo(
     () => (state.crm?.opportunities || []).filter(o => !['won', 'lost'].includes(o.stage)).length,

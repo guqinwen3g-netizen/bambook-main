@@ -201,7 +201,7 @@ export function BatchPurchaseEditor({
   );
 
   const suppliers = React.useMemo(
-    () => state.market.suppliers.filter(s => !productionSupplierUnavailableReason(s, day)).map(s => ({ value: s.id, label: s.name })),
+    () => state.market.suppliers.filter(s => !productionSupplierUnavailableReason(s, day)).map(s => ({ value: s.id, label: s.name, preserveLabel: true })),
     [state.market.suppliers, day],
   );
   const orderScopedRows = orderFilter === 'all' ? rows : rows.filter(r => r.orderId === orderFilter);
@@ -658,7 +658,7 @@ export function BatchPurchaseEditor({
                   label={uiText('订单')}
                   value={orderFilter}
                   onChange={setOrderFilter}
-                  options={[{ value: 'all', label: '全部可用订单' }, ...eligibleOrders.map(o => ({ value: o.id, label: o.code }))]}
+                  options={[{ value: 'all', label: '全部可用订单' }, ...eligibleOrders.map(o => ({ value: o.id, label: o.code, preserveLabel: true }))]}
                 />
                 <div className="mist-row" style={{ gap: 6, alignItems: 'center' }}>
                   <TextInput
