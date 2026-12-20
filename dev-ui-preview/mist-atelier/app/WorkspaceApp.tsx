@@ -668,7 +668,8 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   React.useEffect(() => {
     const workspaceId = workspace.workspace?.id;
     if (!workspaceId || !state?.market?.products?.length || workspace.loading) return;
-    const scope = `${session.sessionKey}:${session.user?.id || ''}:${workspaceId}`;
+    const sessionScope = `${session.sessionKey}:${session.user?.id || ''}`;
+    const scope = `${sessionScope}:${workspaceId}`;
     const files = new Map(state.files.map(file => [file.id, file]));
     // 只预取主图的抠图派生；补充图在用户切换到它时才按普通预览读取。
     const productPaths = state.market.products.flatMap(product => {
@@ -678,7 +679,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     const developmentIds=[...state.devs,...state.versions].flatMap(owner=>{const id=primaryImageId(files,owner.fileIds);return id?[id]:[];});
     const developmentPaths=[...new Set(developmentIds)].flatMap(id=>{const file=files.get(id);return file?[`${workspace.fileUrl(file)}?preview=cutout-display`]:[];});
     const paths=[...productPaths,...developmentPaths];
-    return schedulePrivateImagePrefetch(scope, paths);
+    return schedulePrivateImagePrefetch(scope, paths, sessionScope);
   }, [session.sessionKey, session.user?.id, workspace.workspace?.id, workspace.loading, workspace.workspace?.revision]);
   React.useEffect(() => () => clearPrivateImages(), [session.sessionKey, workspace.workspace?.id]);
   const aiCurrent=React.useRef(aiScope);aiCurrent.current=aiScope;

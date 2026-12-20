@@ -261,3 +261,26 @@ it('W165: handles missing cancelIdleCallback cleanly when stopping scheduled pre
   vi.useRealTimers();
  }
 });
+
+it('W165-R2: honors explicit sessionScope in prefetchPrivateImages even when scopeHint contains colons', async () => {
+ (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+ const fetcher = vi.fn().mockResolvedValue({ ok: true, blob: async () => new Blob(['img']) });
+ vi.stubGlobal('fetch', fetcher);
+ URL.createObjectURL = vi.fn(() => 'blob:explicit');
+ URL.revokeObjectURL = vi.fn();
+ login.sessionKey = 'inst:local:2';
+ login.user.id = 'actor-explicit';
+ const sessionScope = `${login.sessionKey}:${login.user.id}`;
+ const path = '/private/colon-hint';
+ await prefetchPrivateImages(`${sessionScope}:ws:sub`, [path], 1, undefined, sessionScope);
+ expect(fetcher).toHaveBeenCalledTimes(1);
+ const host = document.createElement('div'), root = createRoot(host);
+ function View() { const src = usePrivateImage(path, 'ws:sub'); return src ? <img src={src} /> : null; }
+ try {
+  await act(async () => root.render(<View />));
+  expect(host.querySelector('img')?.getAttribute('src')).toBe('blob:explicit');
+  expect(fetcher).toHaveBeenCalledTimes(1);
+ } finally {
+  await act(async () => root.unmount());
+ }
+});

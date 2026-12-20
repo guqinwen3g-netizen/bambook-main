@@ -198,7 +198,7 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
     } catch (e: any) {
       if (identity === ref.current) {
         recheckSessionOnUnauthorized(e);
-        const settled = e.status >= 400 && e.status < 500 && ![408, 429].includes(e.status) && e.code !== 'REQUEST_CONFLICT';
+        const settled = e?.status >= 400 && e?.status < 500 && ![408, 429].includes(e?.status) && e?.code !== 'REQUEST_CONFLICT';
         if (settled) persist(null);
         setError((e instanceof Error ? e.message : '操作未完成') + (settled ? '' : '；请核对原审批请求'));
       }

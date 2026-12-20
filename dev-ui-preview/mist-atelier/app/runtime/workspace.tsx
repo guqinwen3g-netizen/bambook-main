@@ -234,7 +234,8 @@ function validateReceiptState(value: MistWorkspaceEnvelope, acknowledged: MistRu
 /** 本机发送结案登记：每个发送意图（原 requestKey）核实后记下它认领的回执（send.id）。只存编号，不含正文与凭据。 */
 type MailClaim = { workspaceId: string; requestKey: string; sendId: string; accountId: string; closedAt: string; alias?: boolean };
 const MAIL_CLAIMS = 'bambook.mist.mail-receipts:';
-const mailClaimsKey = (userId: string, workspaceId: string) => MAIL_CLAIMS + userId + ':' + workspaceId;
+const MAIL_CLAIMS_V2 = 'bambook.mist.mail-receipts.v2:';
+const mailClaimsKey = (userId: string, workspaceId: string) => MAIL_CLAIMS_V2 + encodeURIComponent(userId) + ':' + encodeURIComponent(workspaceId);
 const legacyMailClaimsKey = (userId: string) => MAIL_CLAIMS + userId;
 const MAIL_REVIEW = 'MAIL_RECEIPT_MISMATCH', MAIL_MANUAL = 'MAIL_MANUAL_REVIEW';
 function parseMailClaims(raw: string | null): MailClaim[] {
@@ -251,7 +252,7 @@ function readMailClaims(userId: string, workspaceId: string): MailClaim[] {
     scopedRaw = localStorage.getItem(mailClaimsKey(userId, workspaceId));
     legacyRaw = localStorage.getItem(legacyMailClaimsKey(userId));
   } catch { throw new RequestError('发送回执与原请求不符：本机发送结案记录不可读，无法确认回执是否已被其他发送意图认领；不算已发送，也不会重发，已停在待人工核对', 409, MAIL_REVIEW); }
-  const scopedRows = parseMailClaims(scopedRaw);
+  const scopedRows = parseMailClaims(scopedRaw).filter(row => row.workspaceId === workspaceId);
   const legacyRows = parseMailClaims(legacyRaw).filter(row => row.workspaceId === workspaceId);
   if (!legacyRows.length) return scopedRows;
   const seen = new Set(scopedRows.map(row => `${row.workspaceId}\u0000${row.requestKey}`));

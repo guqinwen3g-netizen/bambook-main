@@ -9,5 +9,6 @@ export function useWorkspaceImage(file:MistFile|undefined,mode:WorkspaceImageMod
  const workspace=useMistWorkspace(),session=useOptionalMistSession();let path:string|undefined;
  if(file&&!workspace.loading){try{path=workspace.fileUrl(file)+'?preview='+mode;}catch{/* The changing workspace must not expose its previous image. */}}
  const workspaceId=workspace.workspace?.id??'';
- return usePrivateImageResourceForScope(path,session?`${session.sessionKey}:${session.user?.id||''}:${workspaceId}`:`test:${workspaceId}`);
+ const sessionScope=session?`${session.sessionKey}:${session.user?.id||''}`:'test';
+ return usePrivateImageResourceForScope(path,`${sessionScope}:${workspaceId}`,sessionScope);
 }
