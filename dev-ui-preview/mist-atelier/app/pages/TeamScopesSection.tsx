@@ -282,7 +282,7 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
   const customers = [{ value: '', label: '不限客户' }, ...state.customers.map(c => ({ value: c.id, label: `${c.code ? c.code + ' · ' : ''}${c.name}` }))];
   const suppliers = [{ value: '', label: '不限供应商/工厂' }, ...(state.market?.suppliers ?? []).map(s => ({ value: s.id, label: `${s.code} · ${s.name}` }))];
   const records: Array<TeamScopeRef & { label: string }> = [
-    ...state.orders.map(o => ({ kind: 'order' as const, id: o.id, label: `订单 ${o.code} · ${o.customer}` })),
+    ...state.orders.map(o => ({ kind: 'order' as const, id: o.id, label: `${ui`订单 ${o.code}`} · ${o.customer}` })),
     ...(state.market?.quotations ?? []).map(q => ({ kind: 'quotation' as const, id: q.id, label: `报价 ${q.code || q.id}` })),
     ...(state.devs ?? []).map(d => ({ kind: 'development' as const, id: d.id, label: `开发 ${d.code} · ${d.name}` })),
     ...(state.crm?.opportunities ?? []).map(o => ({ kind: 'opportunity' as const, id: o.id, label: `商机 ${o.title}` })),
@@ -290,8 +290,8 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
   const refKey = (r: TeamScopeRef) => `${r.kind}:${r.id}`, labelOf = (r: TeamScopeRef) => records.find(x => refKey(x) === refKey(r))?.label ?? `${KIND_LABEL[r.kind]} ${r.id}`;
   const refPicker = (label: string, list: TeamScopeRef[], set: (next: TeamScopeRef[]) => void) => <Field label={uiText(label)}>
     <div className="mist-col" style={{ gap: 6 }}>
-      {list.map(r => <span key={refKey(r)} className="mist-row"><span>{uiText(labelOf(r))}</span>{canEdit && <Button size="sm" variant="quiet" icon={Trash2} disabled={busy} aria-label={uiText(`移出 ${labelOf(r)}`)} onClick={() => { ensureEditRevision(); set(list.filter(x => refKey(x) !== refKey(r))); }} />}</span>)}
-      {canEdit && <Select aria-label={uiText(`添加${label}`)} value="" disabled={busy} placeholder={uiText(`添加${label}`)} options={records.filter(r => !list.some(x => refKey(x) === refKey(r))).map(r => ({ value: refKey(r), label: r.label }))}
+      {list.map(r => <span key={refKey(r)} className="mist-row"><span>{r.kind === 'order' ? labelOf(r) : uiText(labelOf(r))}</span>{canEdit && <Button size="sm" variant="quiet" icon={Trash2} disabled={busy} aria-label={ui`移出 ${labelOf(r)}`} onClick={() => { ensureEditRevision(); set(list.filter(x => refKey(x) !== refKey(r))); }} />}</span>)}
+      {canEdit && <Select aria-label={ui`添加${uiText(label)}`} value="" disabled={busy} placeholder={ui`添加${uiText(label)}`} options={records.filter(r => !list.some(x => refKey(x) === refKey(r))).map(r => ({ value: refKey(r), label: r.label, preserveLabel: r.kind === 'order' }))}
         onChange={event => { const r = records.find(x => refKey(x) === event.target.value); if (r) { ensureEditRevision(); set([...list, { kind: r.kind, id: r.id }]); } }} />}
     </div>
   </Field>;

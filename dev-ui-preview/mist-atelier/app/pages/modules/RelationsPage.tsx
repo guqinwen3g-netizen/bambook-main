@@ -285,7 +285,7 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
       initialValues: { toUserId: '', reason: '', ...Object.fromEntries(movable.map(o => ['order:' + o.id, true])), ...Object.fromEntries(scope.opportunities.map(o => ['opp:' + o.id, true])) },
       fields: [
         { key: 'toUserId', label: '新负责人', type: 'select', required: true, options: [{ value: '', label: '选择成员' }, ...memberSelectOptions(members).filter(o => o.value !== c.ownerId || movable.some(order=>order.ownerId!==c.ownerId) || scope.opportunities.some(opportunity=>opportunity.ownerId!==c.ownerId))] },
-        ...movable.map(o => ({ key: 'order:' + o.id, label: `订单 ${o.code}`, hint: o.ownerId!==c.ownerId?ui`负责人 ${o.owner||'未指定'}`:undefined, type: 'checkbox' as const })),
+        ...movable.map(o => ({ key: 'order:' + o.id, label: ui`订单 ${o.code}`, hint: o.ownerId!==c.ownerId?ui`负责人 ${o.owner||'未指定'}`:undefined, type: 'checkbox' as const })),
         ...scope.opportunities.map(o => ({ key: 'opp:' + o.id, label: `商机 ${o.title} · 负责人 ${o.owner || '未指定'}`, type: 'checkbox' as const })),
         { key: 'reason', label: '交接原因', type: 'textarea', required: true },
       ],

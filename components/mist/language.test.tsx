@@ -5177,4 +5177,197 @@ describe('W126 regex safety guards & B2 reconciliation/collection terminology', 
       setInterfaceLanguage('zh-CN');
     }
   });
+
+  it('W163: guards broad template patterns from hijacking unrelated copy and covers missing calendar/settings/team copy', async () => {
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    const { patterns } = getEnglishBundle();
+    const toRegexSource = (key: string) =>
+      '^' +
+      key
+        .split(/(\{\d+\})/)
+        .map(part => (/^\{\d+\}$/.test(part) ? '([\\s\\S]*?)' : part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+        .join('') +
+      '$';
+    const compiledSources = new Set(patterns.map(p => p.expression.source));
+    const guarded = [
+      '{0}邮件',
+      '{0}规格',
+      '{0}的订单',
+      '新建{0}',
+      '客户 {0}',
+      '适用{0}',
+      '选择{0}',
+      '{0}不能超过{1}字',
+      '{0}成分',
+      '订单 {0}{1}',
+      '{0} 至 {1}',
+      '{0}列表',
+      '没有可关联的{0}',
+      '{0}为空',
+      '{0}倾向',
+      '{0}经手人',
+      '{0}同步失败',
+      '寄出数量{0}',
+      '入账本币金额{0}',
+      '联系人 {0}',
+      '放行 {0}',
+      '{0} 张发票',
+      '批量导入{0}',
+      '还没有{0}',
+      '还没有{0}{1}',
+      '{0} · 待放行',
+      '{0} 报价条目',
+      '{0}供应商 {1}',
+      '{0}{1} 数量',
+      '发送{0}',
+      '添加{0}',
+      '返回{0}',
+      '默认{0}',
+      '{0}审批人',
+      '订单 {0}',
+      '来源订单 {0}',
+      '{0} 数量',
+      '{0} 项安排',
+      '另有 {0} 条。',
+      '{0} 督办',
+      '本周 · 统计到 {0}',
+      '由 {0} 于 {1}',
+      '客户 · {0}',
+      '供应商 · {0}',
+      '报价 · {0}',
+      '出运 · {0} · {1}',
+    ];
+    for (const key of guarded) {
+      expect(TEMPLATE_ONLY_PATTERN_KEYS.has(key), `missing W163 guard: ${key}`).toBe(true);
+      expect(compiledSources.has(toRegexSource(key)), `W163 pattern leaked: ${key}`).toBe(false);
+    }
+
+    // Verify new en-US.json keys have zero conflict with reviewedEnglish / opsW118English
+    const addedStatic = [
+      '请填写日程名称',
+      '请选择有效时间',
+      '共享日程不能改为个人日程',
+      '仅创建人可改可见范围',
+      '关联业务已不可用，请重新选择或取消关联',
+      '日程已更新，请重新打开后核对',
+      '日程资料不可用，请重新读取后核对',
+      '日程已更新',
+      '日程已创建',
+      '日程保存失败，请重试',
+      '日程已删除',
+      '日程删除失败',
+      '操作失败',
+      '公司显示名称须为1至120字',
+      '设置保存失败',
+      '公司设置已保存',
+      '当前设置已同步',
+      '已全部标为已读',
+      '工作区已切换，请重新打开后核对',
+      '设置分区',
+      '还没有面料出运',
+      '还没有成衣出运',
+      '新建成衣订单',
+      '面料经手人',
+      '成衣经手人',
+    ];
+    const addedTemplates = [
+      '{0} 项安排',
+      '另有 {0} 条。',
+      '{0} 督办',
+      '本周 · 统计到 {0}',
+      '由 {0} 于 {1}',
+      '客户 · {0}',
+      '供应商 · {0}',
+      '出运 · {0} · {1}',
+    ];
+    for (const key of [...addedStatic, ...addedTemplates]) {
+      expect(Object.prototype.hasOwnProperty.call(english, key), `missing in en-US.json: ${key}`).toBe(true);
+      expect(Object.prototype.hasOwnProperty.call(reviewedEnglish, key), `conflicts with reviewedEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(opsW118English, key), `conflicts with opsW118English: ${key}`).toBe(false);
+      expect(HAS_ZH.test(english[key]), `CJK left in en-US value for ${key}`).toBe(false);
+    }
+
+    try {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+
+      // Anti-hijack regression assertions: must NOT become mixed Chinese-English
+      const mustNotHijack = [
+        '客户确认邮件',
+        '最终规格',
+        '并入的订单',
+        '新建内部草稿',
+        '新建印章失败',
+        '客户 PO 号',
+        '适用核算快照',
+        '选择下方码段，或直接输入',
+        '银行信息变更原因不能超过500字',
+        '材质与成分',
+        '订单 / 款号',
+        '样品编号须为 1 至 200 个唯一有效编号',
+        'T3 宽表列表',
+        '没有可关联的供应商',
+        '样品照片内容为空',
+        '业务经手人',
+        '同步失败',
+        '寄出数量必须为有效正数',
+        '入账本币金额请按银行水单填写。',
+        '联系人 / 公司',
+        '放行 / 拒收依据',
+        '一次最多核销 50 张发票',
+        '批量导入基础资料',
+        '还没有已确认的结算；未交货的合同请走合同取消',
+        '来料 QC 已通过 · 待放行',
+        '来源订单 / 报价条目',
+        '供应商 / 他人推荐',
+        '· 数量',
+        '发送邀请邮件',
+        '添加公司成员',
+        '返回内容过大',
+        '默认特种纤维用毛率',
+        '同一位审批人',
+      ];
+      for (const s of mustNotHijack) {
+        expect(uiText(s), `unexpected hijack for ${s}`).toBe(s);
+      }
+
+      // Exact entries win over guarded templates; action verb 停用 fixed from Deactivated
+      expect(uiText('新建任务')).toBe('New task');
+      expect(uiText('订单 / 款式')).toBe('Order / style');
+      expect(uiText('停用')).toBe('Disable');
+
+      // Explicit tagged-template ui`` lookups still work
+      expect(ui`${3} 项安排`).toBe('3 events');
+      expect(ui`另有 ${5} 条。`).toBe('5 more.');
+      expect(ui`${'Alice'} 督办`).toBe('Nudged by Alice');
+      expect(ui`本周 · 统计到 ${'2026-12-20'}`).toBe('This week · as of 2026-12-20');
+      expect(ui`由 ${'Alice'} 于 ${'2026-12-20'}`).toBe('By Alice on 2026-12-20');
+      expect(ui`客户 · ${'Acme'}`).toBe('Customer · Acme');
+      expect(ui`供应商 · ${'Mill A'}`).toBe('Supplier · Mill A');
+      expect(ui`报价 · ${'QT-1'}`).toBe('Quote · QT-1');
+      expect(ui`出运 · ${'SH-1'} · ${'Acme'}`).toBe('Shipment · SH-1 · Acme');
+      expect(ui`${'收件箱'}邮件`).toBe('收件箱 emails');
+      expect(ui`新建${'PO'}`).toBe('Create New PO');
+      expect(ui`客户 ${'Acme'}`).toBe('Client Acme');
+      expect(ui`${3} 张发票`).toBe('3 invoices');
+      expect(ui`订单 ${'SO-1'}`).toBe('Order SO-1');
+      expect(ui`${'2026-12-01'} 至 ${'2026-12-10'}`).toBe('2026-12-01 to 2026-12-10');
+      expect(uiText('在用')).toBe('Active');
+      expect(uiText('已启用')).toBe('Active');
+      expect(uiText('已停用')).toBe('Disabled');
+      expect(uiText('新建面料订单')).toBe('New fabric order');
+
+      // Existing uiText('逾期 58 天') remains intact
+      expect(uiText('逾期 58 天')).toBe('Overdue by 58 days');
+
+      // New static keys resolve cleanly with zero Chinese remnants
+      for (const key of addedStatic) {
+        const translated = uiText(key);
+        expect(HAS_ZH.test(translated), `${key} -> ${translated}`).toBe(false);
+        expect(translated.trim().length, `empty translation: ${key}`).toBeGreaterThan(0);
+      }
+    } finally {
+      setInterfaceLanguage('zh-CN');
+    }
+  });
 });
