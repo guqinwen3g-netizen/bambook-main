@@ -9,6 +9,7 @@ import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
 import { businessWhen } from './pageKit';
 import { FailureNotice } from '../../runtime/FailureNotice';
+import { useUnsavedGuard } from './useUnsavedGuard';
 
 const FAMILIES: MarginFloorFamily[] = ['garment', 'fabric'];
 export function marginFloorDraftProblem(input: { minMarginPercent: string; effectiveFrom: string; reason: string }, today: string) {
@@ -36,6 +37,7 @@ export function QuoteMarginFloorPanel() {
   const workspaceKey = `${session.sessionKey || session.user?.id || ''}\0${w.workspace?.id ?? ''}`;
   const renderedRevision = validRevision(w.workspace?.revision);
   const dirty = !sameMarginFloorInput(input, baseline);
+  const unsaved = useUnsavedGuard({ dirty });
   const activeKeyRef = React.useRef(workspaceKey);
   const prevKeyRef = React.useRef(workspaceKey);
   const scopeEpochRef = React.useRef(0);
@@ -45,6 +47,8 @@ export function QuoteMarginFloorPanel() {
   const lockedRevisionRef = React.useRef<number | undefined>(undefined);
   const wasDirtyRef = React.useRef(false);
   const dirtyRef = React.useRef(dirty);
+  const unsavedReleaseRef = React.useRef(unsaved.release);
+  const unsavedRestoreRef = React.useRef(unsaved.restore);
   const mountedRef = React.useRef(true);
   const lockRef = React.useRef<symbol | null>(null);
   const opEpochRef = React.useRef(0);
@@ -66,8 +70,11 @@ export function QuoteMarginFloorPanel() {
     };
   }, []);
   React.useLayoutEffect(() => {
-    dirtyRef.current = dirty;
+    unsavedReleaseRef.current = unsaved.release;
+    unsavedRestoreRef.current = unsaved.restore;
     if (prevKeyRef.current !== workspaceKey) {
+      if (dirty) unsavedReleaseRef.current();
+      dirtyRef.current = false;
       prevKeyRef.current = workspaceKey;
       activeKeyRef.current = workspaceKey;
       scopeEpochRef.current += 1;
@@ -85,6 +92,7 @@ export function QuoteMarginFloorPanel() {
       setBaseline(fresh);
       return;
     }
+    dirtyRef.current = dirty;
     renderedRevisionRef.current = renderedRevision;
     if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
       consumedRevisionRef.current = undefined;
@@ -95,7 +103,7 @@ export function QuoteMarginFloorPanel() {
       lockedRevisionRef.current = undefined;
     }
     wasDirtyRef.current = dirty;
-  }, [workspaceKey, renderedRevision, dirty]);
+  }, [workspaceKey, renderedRevision, dirty, unsaved.release, unsaved.restore]);
 
   const recordReceipt = (sentRevision: number | undefined, receipt: unknown, boundKey: string, boundScopeEpoch: number) => {
     if (!mountedRef.current || activeKeyRef.current !== boundKey || scopeEpochRef.current !== boundScopeEpoch) return;
@@ -140,6 +148,7 @@ export function QuoteMarginFloorPanel() {
         : await w.run(command as never);
       recordReceipt(expectedRevision, receipt, bound, boundScopeEpoch);
       if (!mountedRef.current || activeKeyRef.current !== bound || scopeEpochRef.current !== boundScopeEpoch || opEpochRef.current !== opEpoch) return;
+      if (dirtyRef.current) { unsavedReleaseRef.current(); dirtyRef.current = false; }
       const nextInput = { ...submitted, minMarginPercent: '', reason: '' };
       lockedRevisionRef.current = undefined;
       wasDirtyRef.current = false;
@@ -148,6 +157,7 @@ export function QuoteMarginFloorPanel() {
       setBaseline(nextInput);
     } catch (e) {
       if (!mountedRef.current || activeKeyRef.current !== bound || scopeEpochRef.current !== boundScopeEpoch || opEpochRef.current !== opEpoch) return;
+      unsavedRestoreRef.current();
       setError(e instanceof Error ? e.message : '未能保存最低毛利率');
     } finally {
       if (lockRef.current === token) {
@@ -180,5 +190,6 @@ export function QuoteMarginFloorPanel() {
       <div className="mist-row"><span className="mist-note" data-floor-reason>{blocked || '保存后，新保存的报价按此版本判断'}</span><span className="mist-spacer" /><Button variant="primary" loading={busy} disabled={!!blocked} title={uiText(blocked || undefined)} onClick={() => void save()}>{uiText("保存新版本")}</Button></div>
     </div></Card>
     <Card><CardHeader title={uiText("版本记录")} sub={ui`${floors.length} 个版本`} /><DataTable ariaLabel={uiText("最低毛利率版本记录")} rowKey={r => r.id} rows={[...floors].sort((a, b) => a.family.localeCompare(b.family) || b.version - a.version)} columns={cols} empty="尚未设置最低毛利率" /></Card>
+    {unsaved.dialog}
   </div>;
 }

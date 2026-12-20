@@ -23,6 +23,7 @@ import { businessNow } from '../runtime/businessClock';
 import { COMMON_COLORS, CURRENCIES, DEV_SIZE_BASES, FABRIC_CATEGORIES, FABRIC_HANDLES, FABRIC_PRICE_UNITS, FABRIC_SAMPLE_FORMS, FABRIC_WEIGHT_PRESETS, FABRIC_WIDTH_PRESETS, FINISHES, GARMENT_CATEGORIES, WEAVES, WEIGHT_UNITS, WIDTH_UNITS, YARN_COUNTS, sampleFormUnit, seasonOptions } from '../runtime/tradeOptions';
 import { FailureNotice } from '../runtime/FailureNotice';
 import { stableJson } from '../../../../server/src/shared/stableJson';
+import { useUnsavedGuard } from './modules/useUnsavedGuard';
 
 const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
@@ -86,10 +87,16 @@ export function developmentFactoryOptions(state:MistState|null,selected:string[]
 }
 /** 工厂供应商 ID → 当前显示名。 */
 export const developmentFactoryName=(state:MistState|null|undefined,id:string)=>state?.market?.suppliers.find(s=>s.id===id)?.name||id;
+const EMPTY_FACTORY_FORM = { code: '', name: '', capabilities: '' };
+const factoryFormSnapshot = (form: typeof EMPTY_FACTORY_FORM) => stableJson(form);
 export function InlineDevelopmentFactoryDialog({open,onClose,onCreated,domain='garment'}:{open:boolean;onClose:()=>void;onCreated:(name:string,id:string)=>void;domain?:DevelopmentDomain}){
   const {run,saving,pending,recover,workspace}=useMistWorkspace();
   const session=useOptionalMistSession();
-  const [form,setForm]=React.useState({code:'',name:'',capabilities:''}),[error,setError]=React.useState(''),[busy,setBusy]=React.useState(false);
+  const [form,setForm]=React.useState(EMPTY_FACTORY_FORM),[error,setError]=React.useState(''),[busy,setBusy]=React.useState(false);
+  const [initialSnapshot,setInitialSnapshot]=React.useState<string|null>(null);
+  const dirty=open&&initialSnapshot!==null&&factoryFormSnapshot(form)!==initialSnapshot;
+  const unsaved=useUnsavedGuard({dirty});
+  const dirtyRef=React.useRef(dirty),unsavedReleaseRef=React.useRef(unsaved.release),unsavedRestoreRef=React.useRef(unsaved.restore);
   const active=React.useRef(false),lock=React.useRef(false),onCloseRef=React.useRef(onClose);
   const workspaceScopeKey=JSON.stringify([session?.sessionKey??'',session?.user?.id??'',session?.user?.companyId??'',workspace?.id??'']);
   const scopeKey=JSON.stringify([workspaceScopeKey,domain]);
@@ -122,6 +129,8 @@ export function InlineDevelopmentFactoryDialog({open,onClose,onCreated,domain='g
   React.useEffect(()=>{active.current=true;return()=>{active.current=false;scopeEpochRef.current+=1;};},[]);
   React.useLayoutEffect(()=>{
     active.current=true;
+    unsavedReleaseRef.current=unsaved.release;
+    unsavedRestoreRef.current=unsaved.restore;
     workspaceRevisionRef.current=workspaceRevision;
     if(activeWorkspaceScopeRef.current!==workspaceScopeKey){
       activeWorkspaceScopeRef.current=workspaceScopeKey;
@@ -133,12 +142,15 @@ export function InlineDevelopmentFactoryDialog({open,onClose,onCreated,domain='g
     }
     const scopeChanged=activeScopeRef.current!==scopeKey;
     if(scopeChanged){
+      if(dirty)unsavedReleaseRef.current();
+      dirtyRef.current=false;
       activeScopeRef.current=scopeKey;
       scopeEpochRef.current+=1;
       lock.current=false;
       setBusy(false);
       setError('');
-      setForm({code:'',name:'',capabilities:''});
+      setInitialSnapshot(null);
+      setForm(EMPTY_FACTORY_FORM);
       dialogRevisionRef.current=undefined;
       wasOpenRef.current=false;
       if(open)onCloseRef.current();
@@ -146,26 +158,34 @@ export function InlineDevelopmentFactoryDialog({open,onClose,onCreated,domain='g
     }
     if(open&&!wasOpenRef.current){
       wasOpenRef.current=true;
+      unsavedRestoreRef.current();
       dialogRevisionRef.current=computeLiveRevision();
-      setForm({code:'',name:'',capabilities:''});
+      setInitialSnapshot(factoryFormSnapshot(EMPTY_FACTORY_FORM));
+      setForm(EMPTY_FACTORY_FORM);
       setError('');
     }else if(!open&&wasOpenRef.current){
+      dirtyRef.current=false;
       wasOpenRef.current=false;
       dialogRevisionRef.current=undefined;
+      setInitialSnapshot(null);
+    }else{
+      dirtyRef.current=dirty;
     }
-  },[open,workspaceScopeKey,workspaceRevision,scopeKey]);
+  },[open,workspaceScopeKey,workspaceRevision,scopeKey,dirty,unsaved.release,unsaved.restore]);
+  const closeNow=()=>{if(busy||lock.current){unsavedRestoreRef.current();return;}if(dirtyRef.current){unsavedReleaseRef.current();dirtyRef.current=false;}setInitialSnapshot(null);dialogRevisionRef.current=undefined;onClose();};
+  const requestClose=()=>{if(!busy&&!lock.current)unsaved.guard(closeNow);};
   const save=async()=>{if(lock.current||saving||pending)return;if(!form.code.trim()||!form.name.trim()||!form.capabilities.trim()){setError('请填写供应商编码、名称与实际制作能力');return;}
     const capturedRevision=dialogRevisionRef.current,capturedEpoch=scopeEpochRef.current,capturedScope=activeScopeRef.current,isSameScope=()=>active.current&&scopeEpochRef.current===capturedEpoch&&activeScopeRef.current===capturedScope;
-    lock.current=true;setBusy(true);setError('');try{const receipt=await runWithRevision({type:'market.supplier.save',payload:{input:{code:form.code.trim(),name:form.name.trim(),type:domain==='fabric'?'面料工厂':'成衣加工',capabilities:form.capabilities.trim(),country:'',address:'',capacity:0,capacityUnit:domain==='fabric'?'米':'件',leadDays:0,note:'从开发计划建立，其他供应商资料待补充'}}},capturedRevision);const id=receipt.result.id;if(typeof id!=='string'||!id)throw new Error('保存回执没有供应商编号，请核对原操作');if(isSameScope()){noteReceiptRevision(receipt,capturedRevision);dialogRevisionRef.current=undefined;onCreated(form.name.trim(),id);onClose();}}catch(problem){if(isSameScope())setError(problem instanceof Error?problem.message:'供应商未保存');}finally{if(scopeEpochRef.current===capturedEpoch){lock.current=false;if(active.current)setBusy(false);}}
+    lock.current=true;setBusy(true);setError('');try{const receipt=await runWithRevision({type:'market.supplier.save',payload:{input:{code:form.code.trim(),name:form.name.trim(),type:domain==='fabric'?'面料工厂':'成衣加工',capabilities:form.capabilities.trim(),country:'',address:'',capacity:0,capacityUnit:domain==='fabric'?'米':'件',leadDays:0,note:'从开发计划建立，其他供应商资料待补充'}}},capturedRevision);const id=receipt.result.id;if(typeof id!=='string'||!id)throw new Error('保存回执没有供应商编号，请核对原操作');if(isSameScope()){if(dirtyRef.current){unsavedReleaseRef.current();dirtyRef.current=false;}setInitialSnapshot(null);noteReceiptRevision(receipt,capturedRevision);dialogRevisionRef.current=undefined;onCreated(form.name.trim(),id);onClose();}}catch(problem){if(isSameScope()){unsavedRestoreRef.current();setError(problem instanceof Error?problem.message:'供应商未保存');}}finally{if(scopeEpochRef.current===capturedEpoch){lock.current=false;if(active.current)setBusy(false);}}
   };
-  const recoverFactory=async()=>{if(lock.current||pending?.command?.type!=='market.supplier.save')return;const name=pending.command.payload.input.name,expectedRevision=validRevision(pending.expectedRevision),capturedEpoch=scopeEpochRef.current,capturedScope=activeScopeRef.current,isSameScope=()=>active.current&&scopeEpochRef.current===capturedEpoch&&activeScopeRef.current===capturedScope;lock.current=true;setBusy(true);setError('');try{const receipt=await recover();const id=receipt?.result.id;if(typeof id!=='string'||!id)throw new Error('尚未取得原工厂保存回执');if(isSameScope()){noteReceiptRevision(receipt,expectedRevision);dialogRevisionRef.current=undefined;onCreated(name,id);onClose();}}catch(problem){if(isSameScope())setError(problem instanceof Error?problem.message:'原保存结果仍待核对');}finally{if(scopeEpochRef.current===capturedEpoch){lock.current=false;if(active.current)setBusy(false);}}};
-  return <Dialog open={open} onClose={()=>{if(!busy&&!lock.current){dialogRevisionRef.current=undefined;onClose();}}} title={uiText(domain==='fabric'?'新增面料工厂':'新增成衣加工供应商')} footer={<>{pending?.command?.type==='market.supplier.save'&&<Button loading={busy} onClick={()=>void recoverFactory()}>{uiText("核对工厂保存结果")}</Button>}<Button disabled={busy} onClick={()=>{if(!lock.current){dialogRevisionRef.current=undefined;onClose();}}}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={saving||!!pending} onClick={()=>void save()}>{uiText("保存并选择")}</Button></>}>
+  const recoverFactory=async()=>{if(lock.current||pending?.command?.type!=='market.supplier.save')return;const name=pending.command.payload.input.name,expectedRevision=validRevision(pending.expectedRevision),capturedEpoch=scopeEpochRef.current,capturedScope=activeScopeRef.current,isSameScope=()=>active.current&&scopeEpochRef.current===capturedEpoch&&activeScopeRef.current===capturedScope;lock.current=true;setBusy(true);setError('');try{const receipt=await recover();const id=receipt?.result.id;if(typeof id!=='string'||!id)throw new Error('尚未取得原工厂保存回执');if(isSameScope()){if(dirtyRef.current){unsavedReleaseRef.current();dirtyRef.current=false;}setInitialSnapshot(null);noteReceiptRevision(receipt,expectedRevision);dialogRevisionRef.current=undefined;onCreated(name,id);onClose();}}catch(problem){if(isSameScope()){unsavedRestoreRef.current();setError(problem instanceof Error?problem.message:'原保存结果仍待核对');}}finally{if(scopeEpochRef.current===capturedEpoch){lock.current=false;if(active.current)setBusy(false);}}};
+  return <><Dialog open={open} onClose={requestClose} title={uiText(domain==='fabric'?'新增面料工厂':'新增成衣加工供应商')} footer={<>{pending?.command?.type==='market.supplier.save'&&<Button loading={busy} onClick={()=>void recoverFactory()}>{uiText("核对工厂保存结果")}</Button>}<Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={saving||!!pending} onClick={()=>void save()}>{uiText("保存并选择")}</Button></>}>
     {error&&<Banner tone="bad" title={uiText("供应商未保存")}>{uiText(error)}</Banner>}<FormGrid cols={1}>
       <Field label={uiText("供应商编码")} required><TextInput aria-label={uiText("供应商编码")} value={form.code} onChange={e=>setForm(v=>({...v,code:e.target.value}))}/></Field>
       <Field label={uiText("供应商名称")} required><TextInput aria-label={uiText("供应商名称")} value={form.name} onChange={e=>setForm(v=>({...v,name:e.target.value}))}/></Field>
       <Field label={uiText("实际制作能力")} required><TextInput aria-label={uiText("实际制作能力")} placeholder={uiText(domain==='fabric'?'例如：织造、染整、面料试样':'例如：大衣缝制、样衣制作')} value={form.capabilities} onChange={e=>setForm(v=>({...v,capabilities:e.target.value}))}/></Field>
     </FormGrid><p className="mist-note">{uiText("产能、交期及联系资料可随后在供应商档案补充。")}</p>
-  </Dialog>;
+  </Dialog>{unsaved.dialog}</>;
 }
 
 export function DevCreatePage(){

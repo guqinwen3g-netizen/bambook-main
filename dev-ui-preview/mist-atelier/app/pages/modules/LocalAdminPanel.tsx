@@ -13,6 +13,7 @@ import { useMistWorkspace } from '../../runtime/workspace';
 import { AiSubscriptionPanel } from './AiSubscriptionPanel';
 import { PlatformAiProvidersPanel } from './PlatformAiProviders';
 import { FailureNotice } from '../../runtime/FailureNotice';
+import { useUnsavedGuard } from './useUnsavedGuard';
 
 /** 与系统设置共用同一份 Mist 公司资料字段定义。 */
 export type LocalCompanyProfile = MistCompanyProfile;
@@ -71,6 +72,12 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
   const recoveringRef = React.useRef(false);
   const recoverSeq = React.useRef(0);
   const dirty = React.useRef(new Set<DraftKey>());
+  const [isDirty, setIsDirty] = React.useState(false);
+  const hasDirty = localMode && isDirty;
+  const unsaved = useUnsavedGuard({ dirty: hasDirty });
+  const dirtyRef = React.useRef(hasDirty);
+  const unsavedReleaseRef = React.useRef(unsaved.release);
+  const unsavedRestoreRef = React.useRef(unsaved.restore);
   const [section, setSection] = React.useState('company');
   const [error, setError] = React.useState('');
   const [busy, setBusy] = React.useState(false);
@@ -86,7 +93,11 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
     };
   }, []);
   React.useLayoutEffect(() => {
+    unsavedReleaseRef.current = unsaved.release;
+    unsavedRestoreRef.current = unsaved.restore;
     if (currentScope.current !== scope) {
+      if (hasDirty) unsavedReleaseRef.current();
+      dirtyRef.current = false;
       currentScope.current = scope;
       scopeEpochRef.current += 1;
       ackRevisionRef.current = undefined;
@@ -94,6 +105,7 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
       draftRevisionRef.current = null;
       renderedRevisionRef.current = renderedRevision;
       dirty.current.clear();
+      setIsDirty(false);
       savingRef.current = false;
       recoverSeq.current += 1;
       recoveringRef.current = false;
@@ -102,6 +114,7 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
       setDraft({ scope, values: readDraft(workspace.state?.settings) });
       return;
     }
+    dirtyRef.current = hasDirty;
     renderedRevisionRef.current = renderedRevision;
     if (ackRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision >= ackRevisionRef.current) {
       ackRevisionRef.current = undefined;
@@ -109,7 +122,7 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
     if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
       consumedRevisionRef.current = undefined;
     }
-  }, [scope, renderedRevision]);
+  }, [scope, renderedRevision, hasDirty, unsaved.release, unsaved.restore]);
   const captureRevision = (): RevisionToken => {
     const live = renderedRevisionRef.current;
     const ack = ackRevisionRef.current;
@@ -180,6 +193,7 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
     if (dirty.current.size === 0) {
       draftRevisionRef.current = null;
     }
+    setIsDirty(dirty.current.size > 0);
     setDraft(previous => ({ scope, values: { ...(previous.scope === scope ? previous.values : baseline), [key]: value } }));
     setError('');
   };
@@ -203,11 +217,12 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
     try {
       await runWithLock({ type: 'settings.update', payload }, token);
       if (!isTokenCurrent(token)) return;
+      if (dirtyRef.current) { unsavedReleaseRef.current(); dirtyRef.current = false; }
       draftRevisionRef.current = null;
-      dirty.current.clear(); setDraft({ scope: boundScope, values: normalized });
+      dirty.current.clear(); setIsDirty(false); setDraft({ scope: boundScope, values: normalized });
       toast(uiText('本地公司资料已保存'));
     } catch (failure) {
-      if (isTokenCurrent(token)) setError(failure instanceof Error ? failure.message : uiText('本地资料保存失败'));
+      if (isTokenCurrent(token)) { unsavedRestoreRef.current(); setError(failure instanceof Error ? failure.message : uiText('本地资料保存失败')); }
     } finally {
       if (isTokenCurrent(token)) { savingRef.current = false; setBusy(false); }
     }
@@ -245,6 +260,7 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
       {footer}
     </Card>
     {session.hasRole?.('owner') && <Card><PlatformAiProvidersPanel sessionKey={session.sessionKey} /></Card>}
+    {unsaved.dialog}
   </>;
   const fields = section === 'company' ? COMPANY_FIELDS : EXPORT_FIELDS;
   return <MistPage>
@@ -288,5 +304,6 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
         {section !== 'ai' && <FormFooter><span className="mist-note">{uiText(busy || workspace.saving ? '正在保存本地资料…' : '保存后应用于本机演示公司')}</span><span className="mist-spacer" /><Button variant="primary" loading={busy} disabled={blocked} onClick={() => void save()}>{uiText("保存资料")}</Button></FormFooter>}
       </Card>
     </div>
+    {unsaved.dialog}
   </MistPage>;
 }

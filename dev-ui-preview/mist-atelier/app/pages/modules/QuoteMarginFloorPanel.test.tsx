@@ -3,6 +3,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MistRoot, ToastProvider } from '../../../../../components/mist';
+import { PageNavigationGuardContext, usePageNavigationController } from '../../../../../components/mist/pageNavigation';
 import { createMistState, type MistContext, type MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { MARKET_PAGES } from './MarketPages';
 import { Nav } from '../../nav';
@@ -255,5 +256,99 @@ describe('BB-QUO-3 定价参数 · 报价底价线', () => {
     await fill('参数调整原因', '旧版');
     await act(async () => button('保存参数版本').click());
     expect(bridge.current.run.mock.calls.at(-1)).toHaveLength(1);
+  });
+
+  it.each([
+    {
+      name: 'PricingParamsPanel',
+      renderNode: () => <PricingParamsPanel />,
+      field: '标准成本加成率',
+      reasonField: '参数调整原因',
+      val: '19',
+      saveLabel: '保存参数版本',
+    },
+    {
+      name: 'QuoteMarginFloorPanel',
+      renderNode: () => <QuoteMarginFloorPanel />,
+      field: '最低毛利率',
+      reasonField: '底价线调整原因',
+      val: '16',
+      saveLabel: '保存新版本',
+    },
+  ])('W152: $name guards dirty navigation, retains on failure, releases on revert/save/scope-switch, and re-arms on edit', async (item) => {
+    const navSpy = vi.fn();
+    function Guarded() {
+      const controller = usePageNavigationController();
+      return (
+        <MistRoot>
+          <ToastProvider>
+            <PageNavigationGuardContext.Provider value={controller.register}>
+              <button onClick={() => controller.attempt(() => navSpy('leave'))}>离开测试</button>
+              {item.renderNode()}
+            </PageNavigationGuardContext.Provider>
+          </ToastProvider>
+        </MistRoot>
+      );
+    }
+    bridge.current = { ...bridge.current, workspace: { id: 'ws-guard-a', revision: 1 }, run: vi.fn() };
+    host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+    const draw = () => act(async () => root!.render(<Guarded />));
+    await draw();
+
+    // Clean leave
+    await act(async () => button('离开测试').click());
+    expect(navSpy).toHaveBeenCalledTimes(1);
+
+    // Dirty -> revert -> clean leave
+    await fill(item.field, item.val);
+    await fill(item.field, '');
+    await act(async () => button('离开测试').click());
+    expect(navSpy).toHaveBeenCalledTimes(2);
+
+    // Dirty -> intercept -> stay keeps value
+    await fill(item.field, item.val);
+    await fill(item.reasonField, '季度调整');
+    await act(async () => button('离开测试').click());
+    expect(navSpy).toHaveBeenCalledTimes(2);
+    expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('离开此页面？');
+    await act(async () => button('继续编辑').click());
+    expect(el(item.field).value).toBe(item.val);
+
+    // Failed save keeps guard active
+    bridge.current.run.mockRejectedValueOnce(new Error('后端拒收'));
+    await act(async () => button(item.saveLabel).click());
+    await act(async () => button('离开测试').click());
+    expect(navSpy).toHaveBeenCalledTimes(2);
+    expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('离开此页面？');
+    await act(async () => button('继续编辑').click());
+
+    // Successful save releases guard immediately
+    bridge.current.run.mockResolvedValueOnce({ revision: 2, result: { id: 'saved' } });
+    await act(async () => button(item.saveLabel).click());
+    await act(async () => button('离开测试').click());
+    expect(navSpy).toHaveBeenCalledTimes(3);
+
+    // Edit again re-arms guard; discard proceeds
+    await fill(item.field, '22');
+    await act(async () => button('离开测试').click());
+    expect(navSpy).toHaveBeenCalledTimes(3);
+    expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('离开此页面？');
+    await act(async () => button('放弃更改离开').click());
+    expect(navSpy).toHaveBeenCalledTimes(4);
+
+    // Workspace switch releases an actively armed guard
+    await act(async () => root!.unmount());
+    root = createRoot(host);
+    await draw();
+    await fill(item.field, '25');
+    await act(async () => button('离开测试').click());
+    expect(navSpy).toHaveBeenCalledTimes(4);
+    expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('离开此页面？');
+    await act(async () => button('继续编辑').click());
+    bridge.current = { ...bridge.current, workspace: { id: 'ws-guard-b', revision: 0 } };
+    await draw();
+    await act(async () => button('离开测试').click());
+    expect(navSpy).toHaveBeenCalledTimes(5);
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
   });
 });

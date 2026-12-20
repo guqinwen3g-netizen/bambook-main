@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getByRole, queryByRole } from '@testing-library/dom';
 import { MistRoot, ToastProvider } from '../../../../../components/mist';
+import { PageNavigationGuardContext, usePageNavigationController } from '../../../../../components/mist/pageNavigation';
 import { applyMistCommand,createMistState } from '../../../../../server/src/shared/mistWorkspace';
 import { LocalAdminPanel, type LocalCompanyProfile } from './LocalAdminPanel';
 
@@ -161,4 +162,119 @@ it('W148-R2 BLOCKER-1: captures draftRevisionRef on first dirty edit, keeps it a
   });
   expect(legalEl.value).toBe('同批公司名');
   expect(emailEl.value).toBe('batch@example.com');
+});
+
+it('W152: guards navigation and beforeunload when dirty, allows clean/reverted/saved leave, retains on failure, and re-arms on subsequent edit', async () => {
+  const navSpy = vi.fn();
+  function Guarded({ embedded = false }: { embedded?: boolean }) {
+    const controller = usePageNavigationController();
+    return (
+      <MistRoot>
+        <ToastProvider>
+          <PageNavigationGuardContext.Provider value={controller.register}>
+            <button onClick={() => controller.attempt(() => navSpy('leave'))}>离开测试</button>
+            <LocalAdminPanel embedded={embedded} />
+          </PageNavigationGuardContext.Provider>
+        </ToastProvider>
+      </MistRoot>
+    );
+  }
+  const renderGuarded = (embedded = false) => act(async () => root.render(<Guarded embedded={embedded} />));
+
+  // Clean state leaves immediately
+  await renderGuarded();
+  await click('离开测试');
+  expect(navSpy).toHaveBeenCalledTimes(1);
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+
+  // Dirty -> revert to baseline -> clean leave
+  input('公司中文抬头', '临时修改名称');
+  input('公司中文抬头', '实际公司');
+  await click('离开测试');
+  expect(navSpy).toHaveBeenCalledTimes(2);
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+
+  // Dirty -> intercepted -> stay preserves value
+  input('公司中文抬头', '未保存的公司名');
+  const beforeUnload = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(beforeUnload);
+  expect(beforeUnload.defaultPrevented).toBe(true);
+  await click('离开测试');
+  expect(navSpy).toHaveBeenCalledTimes(2);
+  expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+  await click('继续编辑');
+  expect((getByRole(host, 'textbox', { name: '公司中文抬头' }) as HTMLInputElement).value).toBe('未保存的公司名');
+
+  // Failed save keeps guard active
+  bridge.run.mockRejectedValueOnce(new Error('写入失败'));
+  await click('保存资料');
+  await click('离开测试');
+  expect(navSpy).toHaveBeenCalledTimes(2);
+  expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+  await click('继续编辑');
+
+  // Successful save releases guard immediately
+  bridge.run.mockResolvedValueOnce({ result: {} });
+  await click('保存资料');
+  await click('离开测试');
+  expect(navSpy).toHaveBeenCalledTimes(3);
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+
+  // Editing again re-arms guard; confirming discard proceeds
+  input('公司中文抬头', '再次修改');
+  await click('离开测试');
+  expect(navSpy).toHaveBeenCalledTimes(3);
+  expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+  await click('放弃更改离开');
+  expect(navSpy).toHaveBeenCalledTimes(4);
+
+  // Scope switch releases an actively armed guard cleanly
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  await renderGuarded();
+  input('公司中文抬头', '切换前修改');
+  await click('离开测试');
+  expect(navSpy).toHaveBeenCalledTimes(4);
+  expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+  await click('继续编辑');
+  bridge.workspace = {
+    ...bridge.workspace,
+    workspace: { id: 'workspace-b', name: '另一家公司' },
+    state: { ...bridge.workspace.state, settings: { ...bridge.workspace.state.settings, workspaceName: '另一家公司', companyProfile: { ...profile, legalName: '另一公司' } } },
+  };
+  await renderGuarded();
+  await click('离开测试');
+  expect(navSpy).toHaveBeenCalledTimes(5);
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+
+  // localMode true -> false -> true regression: disabled while non-local, re-arms on return
+  input('公司中文抬头', '本地切模式前修改');
+  await click('离开测试');
+  expect(navSpy).toHaveBeenCalledTimes(5);
+  expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+  await click('继续编辑');
+  bridge.localMode = false;
+  await renderGuarded();
+  await click('离开测试');
+  expect(navSpy).toHaveBeenCalledTimes(6);
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+  bridge.localMode = true;
+  await renderGuarded();
+  input('公司中文抬头', '回到本地后再改');
+  await click('离开测试');
+  expect(navSpy).toHaveBeenCalledTimes(6);
+  expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+  await click('放弃更改离开');
+  expect(navSpy).toHaveBeenCalledTimes(7);
+
+  // Embedded mode also renders guard dialog when dirty
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  await renderGuarded(true);
+  input('显示姓名', '嵌入式新姓名');
+  await click('离开测试');
+  expect(navSpy).toHaveBeenCalledTimes(7);
+  expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+  await click('放弃更改离开');
+  expect(navSpy).toHaveBeenCalledTimes(8);
 });

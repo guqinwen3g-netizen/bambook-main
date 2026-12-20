@@ -482,4 +482,93 @@ describe('explicit fabric development form',()=>{
    { expectedRevision: 12 },
   );
  });
+
+ it('W152: InlineDevelopmentFactoryDialog guards dirty close/Escape, allows clean/reverted close, retains on failure, releases on save/scope-switch, and re-arms on reopen', async () => {
+  bridge.current.workspace = { id: 'ws-fg', revision: 3 };
+  bridge.current.state.market.suppliers = [];
+  await mountGuarded();
+  await act(async () => [...host.querySelectorAll('button')].find(b => b.textContent?.endsWith('工厂与计划'))!.click());
+
+  // 1) Clean close works immediately
+  await click('新增工厂');
+  await click('取消');
+  expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+
+  // 2) Dirty -> revert -> clean close
+  await click('新增工厂');
+  await fill('供应商编码', 'TMP');
+  await fill('供应商编码', '');
+  await click('取消');
+  expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+
+  // 3) Dirty -> Escape intercepted -> Escape on confirm keeps factory dialog and value
+  await click('新增工厂');
+  await fill('供应商编码', 'FAC-G1');
+  await fill('供应商名称', '守卫测试厂');
+  await fill('实际制作能力', '大衣缝制');
+  await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+  expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+  await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+  expect(document.body.querySelector('[aria-label="供应商名称"]')).toBeTruthy();
+  expect((document.body.querySelector('[aria-label="供应商名称"]') as HTMLInputElement).value).toBe('守卫测试厂');
+
+  // 4) Failed save keeps guard active
+  bridge.current.run.mockRejectedValueOnce(new Error('后端拒收'));
+  await click('保存并选择');
+  await click('取消');
+  expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+  await click('继续编辑');
+
+  // 5) Successful save closes smoothly and releases guard
+  bridge.current.run.mockResolvedValueOnce({ requestId: 'fg-ok', revision: 4, result: { id: 'fac-g1' } });
+  await click('保存并选择');
+  expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+
+  // 6) Reopen re-arms guard; discarding closes dialog
+  await click('新增工厂');
+  await fill('供应商编码', 'FAC-G2');
+  await click('取消');
+  expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+  await click('放弃更改离开');
+  expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+
+  // 7) Scope switch closes dirty factory dialog and releases its guard
+  await click('新增工厂');
+  await fill('供应商编码', 'FAC-G3');
+  bridge.current.workspace = { id: 'ws-fg-other', revision: 1 };
+  await act(async () => root!.render(<GuardedDevelopment />));
+  expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+  await click('查看库存测试入口');
+  expect(go).toHaveBeenCalledWith('inventory');
+ });
+
+ it('W152: keeps outer DevCreatePage unsaved guard active after opening and saving/closing InlineDevelopmentFactoryDialog', async () => {
+  bridge.current.workspace = { id: 'ws-nested', revision: 1 };
+  bridge.current.state.market.suppliers = [];
+  await mountGuarded();
+  // Dirty the outer DevCreatePage form
+  await fill('开发对象名称', '外层未保存开发案');
+  await act(async () => [...host.querySelectorAll('button')].find(b => b.textContent?.endsWith('工厂与计划'))!.click());
+
+  // Open factory dialog, close clean -> outer guard still active
+  await click('新增工厂');
+  await click('取消');
+  expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+  await click('查看库存测试入口');
+  expect(getByRole(document.body, 'dialog', { name: '离开未保存的开发案？' })).toBeTruthy();
+  expect(go).not.toHaveBeenCalled();
+  await click('继续编辑');
+
+  // Open factory dialog, save a new factory -> outer guard still active
+  await click('新增工厂');
+  await fill('供应商编码', 'FAC-NEST');
+  await fill('供应商名称', '嵌套测试厂');
+  await fill('实际制作能力', '外套缝制');
+  bridge.current.run.mockResolvedValueOnce({ requestId: 'nest-ok', revision: 2, result: { id: 'fac-nest' } });
+  await click('保存并选择');
+  expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+  await click('查看库存测试入口');
+  expect(getByRole(document.body, 'dialog', { name: '离开未保存的开发案？' })).toBeTruthy();
+  expect(go).not.toHaveBeenCalled();
+ });
 });

@@ -5,12 +5,14 @@ import React from 'react';
 import { Ban, Plus, Stamp } from 'lucide-react';
 import type { MistFile, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { SEAL_IMAGE_MAX_BYTES } from '../../../../../server/src/shared/mistSeals';
+import { stableJson } from '../../../../../server/src/shared/stableJson';
 import { Banner, Button, Checkbox, DataTable, Dialog, EmptyState, Field, FormGrid, FormSection, Mono, Pill, Select, TextArea, TextInput, UploadZone, useToast, type Column } from '../../../../../components/mist';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useOptionalMistSession } from '../../runtime/auth';
 import { workspaceMembers } from '../../runtime/members';
 import { FileName } from '../../runtime/files';
 import { businessWhen } from './pageKit';
+import { useUnsavedGuard } from './useUnsavedGuard';
 
 export type SealKind = 'company' | 'contract' | 'finance' | 'customs' | 'other';
 /** fileId 只下发给公司管理员和该章用印人；其他成员看到的行没有 fileId。 */
@@ -26,6 +28,7 @@ export const usableSeals = (state: MistState | null | undefined, userId: string 
 // 只收 PNG：SVG 可携带脚本，印章会进入对外 PDF。
 const ACCEPT = 'image/png';
 type Draft = { id?: string; name: string; kind: SealKind; fileId: string; userIds: string[] };
+const sealDraftSnapshot = (d: Draft) => stableJson({ id: d.id ?? '', name: d.name, kind: d.kind, fileId: d.fileId, userIds: d.userIds });
 type RevisionToken = { scope: string; epoch: number; expectedRevision: number | undefined };
 const validRevision = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
@@ -47,7 +50,16 @@ function SealImage({ fileId, state }: { fileId?: string; state: MistState }) {
 export function CompanySealsSection({ canManage }: { canManage: boolean }) {
   const workspace = useMistWorkspace(), { state, run, uploadFile, saving, pending } = workspace, toast = useToast(), session = useOptionalMistSession();
   const [draft, setDraft] = React.useState<Draft | null>(null), [disable, setDisable] = React.useState<MistSealView | null>(null), [reason, setReason] = React.useState('');
+  const [initialDraftSnapshot, setInitialDraftSnapshot] = React.useState<string | null>(null);
+  const [initialDisableSnapshot, setInitialDisableSnapshot] = React.useState<string | null>(null);
   const [failure, setFailure] = React.useState(''), [uploading, setUploading] = React.useState(false);
+  const draftDirty = !!draft && (uploading || (initialDraftSnapshot !== null && sealDraftSnapshot(draft) !== initialDraftSnapshot));
+  const disableDirty = !!disable && initialDisableSnapshot !== null && reason !== initialDisableSnapshot;
+  const dirty = draftDirty || disableDirty;
+  const unsaved = useUnsavedGuard({ dirty });
+  const dirtyRef = React.useRef(dirty);
+  const unsavedReleaseRef = React.useRef(unsaved.release);
+  const unsavedRestoreRef = React.useRef(unsaved.restore);
   const scopeKey = `${session?.sessionKey || session?.user?.id || ''}\0${workspace.workspace?.id ?? ''}`;
   const renderedRevision = validRevision(workspace.workspace?.revision);
   const scopeRef = React.useRef(scopeKey);
@@ -69,7 +81,11 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     };
   }, []);
   React.useLayoutEffect(() => {
+    unsavedReleaseRef.current = unsaved.release;
+    unsavedRestoreRef.current = unsaved.restore;
     if (scopeRef.current !== scopeKey) {
+      if (draftDirty || disableDirty) unsavedReleaseRef.current();
+      dirtyRef.current = false;
       scopeRef.current = scopeKey;
       scopeEpochRef.current += 1;
       opEpochRef.current += 1;
@@ -79,6 +95,8 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
       disableRevisionRef.current = null;
       renderedRevisionRef.current = renderedRevision;
       busyRef.current = false;
+      setInitialDraftSnapshot(null);
+      setInitialDisableSnapshot(null);
       setDraft(null);
       setDisable(null);
       setReason('');
@@ -86,6 +104,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
       setUploading(false);
       return;
     }
+    dirtyRef.current = dirty;
     renderedRevisionRef.current = renderedRevision;
     if (ackRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision >= ackRevisionRef.current) {
       ackRevisionRef.current = undefined;
@@ -93,7 +112,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
       consumedRevisionRef.current = undefined;
     }
-  }, [scopeKey, renderedRevision]);
+  }, [scopeKey, renderedRevision, dirty, unsaved.release, unsaved.restore]);
   const captureRevision = (): RevisionToken => {
     const live = renderedRevisionRef.current;
     const ack = ackRevisionRef.current;
@@ -151,33 +170,53 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     return knownName ? ui`${knownName}（已移除）` : uiText('已移除成员');
   };
   const openCreateDraft = () => {
+    const next: Draft = { name: '', kind: 'company', fileId: '', userIds: [] };
+    unsavedRestoreRef.current();
     draftRevisionRef.current = captureRevision();
+    setInitialDraftSnapshot(sealDraftSnapshot(next));
     setFailure('');
-    setDraft({ name: '', kind: 'company', fileId: '', userIds: [] });
+    setDraft(next);
   };
   const openEditDraft = (s: MistSealView) => {
+    const next: Draft = { id: s.id, name: s.name, kind: s.kind, fileId: s.fileId ?? '', userIds: [...s.userIds] };
+    unsavedRestoreRef.current();
     draftRevisionRef.current = captureRevision();
+    setInitialDraftSnapshot(sealDraftSnapshot(next));
     setFailure('');
-    setDraft({ id: s.id, name: s.name, kind: s.kind, fileId: s.fileId ?? '', userIds: [...s.userIds] });
+    setDraft(next);
   };
-  const closeDraft = () => {
-    if (busy || busyRef.current) return;
+  const closeDraftNow = () => {
+    if (busy || busyRef.current) { unsavedRestoreRef.current(); return; }
+    if (dirtyRef.current) { unsavedReleaseRef.current(); dirtyRef.current = false; }
     draftRevisionRef.current = null;
+    setInitialDraftSnapshot(null);
     setDraft(null);
     setFailure('');
   };
+  const closeDraft = () => {
+    if (busy || busyRef.current) return;
+    unsaved.guard(closeDraftNow);
+  };
   const openDisableDialog = (s: MistSealView) => {
+    unsavedRestoreRef.current();
     disableRevisionRef.current = captureRevision();
+    setInitialDisableSnapshot('');
     setFailure('');
     setReason('');
     setDisable(s);
   };
-  const closeDisableDialog = () => {
-    if (busy || busyRef.current) return;
+  const closeDisableNow = () => {
+    if (busy || busyRef.current) { unsavedRestoreRef.current(); return; }
+    if (dirtyRef.current) { unsavedReleaseRef.current(); dirtyRef.current = false; }
     disableRevisionRef.current = null;
+    setInitialDisableSnapshot(null);
     setDisable(null);
     setReason('');
     setFailure('');
+  };
+  const closeDisableDialog = () => {
+    if (busy || busyRef.current) return;
+    unsaved.guard(closeDisableNow);
   };
   const upload = async (files: File[]) => {
     const file = files[0]; if (!file || !draft || busyRef.current || busy) return;
@@ -203,9 +242,9 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     setFailure('');
     try {
       await runWithLock({ type: 'seal.save', payload: { ...(draft.id ? { id: draft.id } : {}), name: draft.name.trim(), kind: draft.kind, fileId: draft.fileId, userIds: draft.userIds } } as never, lockToken);
-      if (isTokenCurrent(lockToken) && opEpochRef.current === token) { draftRevisionRef.current = null; setDraft(null); toast('印章已保存'); }
+      if (isTokenCurrent(lockToken) && opEpochRef.current === token) { if (dirtyRef.current) { unsavedReleaseRef.current(); dirtyRef.current = false; } draftRevisionRef.current = null; setInitialDraftSnapshot(null); setDraft(null); toast('印章已保存'); }
     }
-    catch (e) { if (isTokenCurrent(lockToken) && opEpochRef.current === token) setFailure(e instanceof Error ? e.message : '印章保存失败'); }
+    catch (e) { if (isTokenCurrent(lockToken) && opEpochRef.current === token) { unsavedRestoreRef.current(); setFailure(e instanceof Error ? e.message : '印章保存失败'); } }
     finally { if (isTokenCurrent(lockToken) && opEpochRef.current === token) busyRef.current = false; }
   };
   const confirmDisable = async () => {
@@ -217,9 +256,9 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     setFailure('');
     try {
       await runWithLock({ type: 'seal.disable', payload: { id: disable.id, reason: reason.trim() } } as never, lockToken);
-      if (isTokenCurrent(lockToken) && opEpochRef.current === token) { disableRevisionRef.current = null; setDisable(null); setReason(''); toast('印章已停用'); }
+      if (isTokenCurrent(lockToken) && opEpochRef.current === token) { if (dirtyRef.current) { unsavedReleaseRef.current(); dirtyRef.current = false; } disableRevisionRef.current = null; setInitialDisableSnapshot(null); setDisable(null); setReason(''); toast('印章已停用'); }
     }
-    catch (e) { if (isTokenCurrent(lockToken) && opEpochRef.current === token) setFailure(e instanceof Error ? e.message : '印章停用失败'); }
+    catch (e) { if (isTokenCurrent(lockToken) && opEpochRef.current === token) { unsavedRestoreRef.current(); setFailure(e instanceof Error ? e.message : '印章停用失败'); } }
     finally { if (isTokenCurrent(lockToken) && opEpochRef.current === token) busyRef.current = false; }
   };
   const columns: Column<MistSealView>[] = [
@@ -280,5 +319,6 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
         <Field label={uiText('停用原因')} required><TextArea aria-label={uiText('停用原因')} rows={3} maxLength={200} value={reason} disabled={busy} onChange={e => setReason(e.target.value)} /></Field>
       </div>}
     </Dialog>
+    {unsaved.dialog}
   </>;
 }
