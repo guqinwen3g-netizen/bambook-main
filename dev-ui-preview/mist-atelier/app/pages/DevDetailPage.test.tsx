@@ -602,4 +602,93 @@ describe('W68-Fix-E modal failure visibility, busy locks, pending guard, handove
       localStorage.removeItem('bambook.device.locale');
     }
   });
+
+  it('W122: guards dirty edit/revise/minor/sample/qc dialogs on close while keeping submit close paths direct',async()=>{
+    const closeByHeader=async(modal:HTMLElement)=>{
+      const closeBtn=getByRole(modal,'button',{name:'关闭'});
+      await act(async()=>closeBtn.click());
+    };
+    const assertDirtyGuard=async(titleMatch:RegExp)=>{
+      const modal=getByRole(document.body,'dialog',{name:titleMatch});
+      await closeByHeader(modal);
+      const guardDlg=getByRole(document.body,'dialog',{name:'离开此页面？'});
+      await act(async()=>getByRole(guardDlg,'button',{name:'继续编辑'}).click());
+      // Original dialog remains open
+      expect(getByRole(document.body,'dialog',{name:titleMatch})).toBeTruthy();
+      // Discard closes both
+      await closeByHeader(getByRole(document.body,'dialog',{name:titleMatch}));
+      await act(async()=>getByRole(getByRole(document.body,'dialog',{name:'离开此页面？'}),'button',{name:'放弃更改离开'}).click());
+      expect(queryByRole(document.body,'dialog',{name:titleMatch})).toBeNull();
+    };
+
+    // edit
+    bridge.current.state.devs=[{...record,values:{...record.values,domain:'garment'}}];
+    bridge.current.state.versions[0]={...bridge.current.state.versions[0],returnedAt:'2026-10-12T00:00:00Z',minor:undefined};
+    await mount();
+    await openMore();await click('编辑开发计划');await fill('开发目标','未保存目标');
+    await assertDirtyGuard(/编辑开发计划/);
+
+    // revise
+    await openMore();await click('基于本版发起修改');await fill('本次修改要求','未保存改版');
+    await assertDirtyGuard(/发起新一版/);
+
+    // minor
+    await openMore();await click('记录小调整');await fill('改了什么','未保存小调');
+    await assertDirtyGuard(/记录小调整/);
+
+    // sample
+    await click('登记返样');await fill('实物编号','未保存样品');
+    await assertDirtyGuard(/返样实物/);
+
+    // qc
+    await click('更新报告');await fill('评审意见','未保存意见');
+    await assertDirtyGuard(/QC 报告/);
+
+    // Confirm form dirty + clean dialog closes without prompt; discarding a dirty dialog preserves confirmDirty guard
+    await fill('实际确认人','暂存确认人');
+    await openMore();await click('编辑开发计划');
+    await closeByHeader(getByRole(document.body,'dialog',{name:/编辑开发计划/}));
+    expect(queryByRole(document.body,'dialog',{name:'离开此页面？'})).toBeNull();
+    await openMore();await click('编辑开发计划');await fill('开发目标','要放弃的目标');
+    await assertDirtyGuard(/编辑开发计划/);
+    const unload=new Event('beforeunload',{cancelable:true});
+    window.dispatchEvent(unload);
+    expect(unload.defaultPrevented).toBe(true);
+
+    // Submit close path still closes directly without prompting
+    await openMore();await click('编辑开发计划');await fill('开发目标','已提交目标');
+    await click('保存计划');
+    expect(queryByRole(document.body,'dialog',{name:/编辑开发计划/})).toBeNull();
+    expect(queryByRole(document.body,'dialog',{name:'离开此页面？'})).toBeNull();
+  });
+
+  it('W122: renders sample unit options with uiUnit in en-US and falls back safely when crypto.randomUUID is absent',async()=>{
+    const originalCrypto=globalThis.crypto;
+    try{
+      await act(async()=>{
+        setInterfaceLanguage('en-US');
+        await ensureEnglishCatalogue();
+      });
+      bridge.current.state.devs=[{...record,values:{...record.values,domain:'fabric',sampleForm:'色样',sampleUnit:'个'}}];
+      bridge.current.state.versions=[{...version('va','R1-A-1','评审 A'),qc:null,returnedAt:'2026-10-13T00:00:00Z',size:'',sampleForm:'色样',sampleUnit:'个'}];
+
+      Object.defineProperty(globalThis,'crypto',{value:{},configurable:true});
+      await mount('va');
+      await click('Register sample');
+      const unitSelect=getByRole(document.body,'combobox',{name:'Actual unit'}) as HTMLSelectElement;
+      const optionTexts=[...unitSelect.options].map(o=>({value:o.value,text:o.textContent}));
+      expect(optionTexts).toContainEqual({value:'个',text:'pcs'});
+      expect(optionTexts).toContainEqual({value:'米',text:'m'});
+      await act(async()=>getByRole(getByRole(document.body,'dialog'),'button',{name:'Cancel'}).click());
+
+      // Adding fabric measurement works without crypto.randomUUID
+      await click('Enter report');
+      await click('Add Fabric Measurement');
+      expect(document.body.textContent).toContain('Measurement Item 1');
+    }finally{
+      Object.defineProperty(globalThis,'crypto',{value:originalCrypto,configurable:true});
+      act(()=>{setInterfaceLanguage('zh-CN');});
+      localStorage.removeItem('bambook.device.locale');
+    }
+  });
 });

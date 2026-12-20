@@ -9,6 +9,7 @@ import {
   type MistContext,
 } from "../../../../../server/src/shared/mistWorkspace";
 import { MistRoot } from "../../../../../components/mist";
+import { ensureEnglishCatalogue, setInterfaceLanguage } from "../../../../../services/interfaceLanguage";
 import { PageNavigationGuardContext, usePageNavigationController } from "../../../../../components/mist/pageNavigation";
 import { Nav } from "../../nav";
 const bridge = vi.hoisted(() => ({
@@ -801,4 +802,98 @@ it("W68: renders step indicator cleanly without calling uiText on a number and g
   field("目标百分比", "abc");
   expect(host.textContent).not.toContain("undefined USD");
   expect(host.textContent).not.toContain("undefined%");
+});
+
+it("W122: resets busy lock across route switches and workspace switches so buttons never stay permanently disabled", async () => {
+  let resolve!: (v: any) => void;
+  bridge.w.run.mockImplementation(() => new Promise((r) => (resolve = r)));
+  render();
+  await fill();
+  await click("下一步");
+
+  const originalRoute = { ...route };
+  const saveBtn = () => getByRole(host, "button", { name: "保存核算" }) as HTMLButtonElement;
+  expect(saveBtn().disabled).toBe(false);
+  act(() => {
+    saveBtn().click();
+  });
+  expect(saveBtn().disabled).toBe(true);
+
+  // Switch away to cost-history while save is still in flight, then switch back to the exact costing route
+  route = { ...originalRoute, section: "cost-history" };
+  render();
+  route = originalRoute;
+  render();
+
+  // After returning, form resets and buttons are NOT locked by stale route-draft busy state
+  expect((getByRole(host, "button", { name: "下一步" }) as HTMLButtonElement).disabled).toBe(false);
+
+  // Even after the old in-flight promise settles, nothing locks
+  await act(async () =>
+    resolve({
+      result: { id: route.id, lineId: q().lines[0].id, snapshotId: "late-snap" },
+    }),
+  );
+  expect((getByRole(host, "button", { name: "下一步" }) as HTMLButtonElement).disabled).toBe(false);
+
+  // Workspace switch while save is still in flight also clears busy
+  let resolveWs!: (v: any) => void;
+  bridge.w.run.mockImplementation(() => new Promise((r) => (resolveWs = r)));
+  await fill();
+  await click("下一步");
+  act(() => {
+    saveBtn().click();
+  });
+  expect(saveBtn().disabled).toBe(true);
+  bridge.w = { ...bridge.w, workspace: { id: "other-workspace" } };
+  render();
+  expect((getByRole(host, "button", { name: "下一步" }) as HTMLButtonElement).disabled).toBe(false);
+  await act(async () => resolveWs({ result: { id: route.id, lineId: q().lines[0].id, snapshotId: "ws-snap" } }));
+});
+
+it("W122: re-renders QuotationCostingPage and Snapshot immediately when switching to en-US", async () => {
+  try {
+    render();
+    await click("增加成本项");
+    field("成本1计入范围", "per_line");
+    field("成本1名称", "本行运费");
+    field("成本1用量", "1");
+    field("成本1单位", "票");
+    field("成本1单价", "100");
+    field("成本1依据", "仅本行");
+    act(() =>
+      getByRole(host, "checkbox", {
+        name: "已确认第1项不包含在供应商成品价中",
+      }).click(),
+    );
+    act(() =>
+      getByRole(host, "checkbox", {
+        name: "已确认第1项整笔费用仅归属本报价行，未重复计入其他行",
+      }).click(),
+    );
+    await fill();
+    await click("下一步");
+    await click("保存核算");
+    expect(host.textContent).toContain("核算记录");
+    expect(host.textContent).toContain("整笔合计");
+
+    await act(async () => {
+      setInterfaceLanguage("en-US");
+      await ensureEnglishCatalogue();
+    });
+
+    // Live re-render without remounting translates both page and Snapshot
+    expect(host.textContent).toContain("Quotation Entry Accounting");
+    expect(host.textContent).toContain("Costing record");
+    expect(host.textContent).toContain("Total sum");
+    expect(host.textContent).toContain("÷ Quoted quantity for this line");
+    expect(host.textContent).toContain("= Unit allocation");
+    expect(host.textContent).toContain("Source Date / Validity");
+    expect(host.textContent).toContain("Source Supplier");
+  } finally {
+    act(() => {
+      setInterfaceLanguage("zh-CN");
+    });
+    localStorage.removeItem("bambook.device.locale");
+  }
 });
