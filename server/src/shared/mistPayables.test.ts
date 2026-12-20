@@ -751,6 +751,29 @@ describe('索赔工厂扣款抵应付', () => {
     const open=payableBills(s,today).find(b=>b.id===billId)!.open;s=as('财务-林',s,{type:'payable.deduction.reverse',payload:{id:d.result.id,reason:'扣款对应有误'}}).state;expect(recOf(s)).toMatchObject({state:'Agreed',settled:2000});expect(payableBills(s,today).find(b=>b.id===billId)!.open).toBe(open+1000);expect(s.receipts.find(r=>r.id===bank.receiptId)?.remaining).toBe(0);
   });
 
+  it('组合方式守卫：手工自定义 settledRef 且存在其他落实金额时，单独冲回扣款严格拦截且不覆写状态', () => {
+    let { s, billId } = withClaim('mixed', 3000);
+    const d = deduct(s, billId, 1000); s = d.state;
+    const bank = factoryBankReceipt(s, 2000, 'TT-MANUAL'); s = bank.s;
+    s = as('财务-林', s, { type: 'platform.claim.recovery.receipt.allocate', payload: { id: 'rec-1', receiptId: bank.receiptId, amount: 2000 } }).state;
+    expect(recOf(s).state).toBe('Settled');
+    // 模拟协调人手工结清覆写了自定义 settledRef（非系统“应付扣款 ”前缀，亦非 active receipt reference）
+    for (const customRef of ['协调人手工核定结清-2026-10', '应付扣款手工核定', '']) {
+      const tampered = structuredClone(s);
+      recOf(tampered).settledRef = customRef;
+      const before = structuredClone(tampered);
+      expect(err(() => as('财务-林', tampered, { type: 'payable.deduction.reverse', payload: { id: d.result.id, reason: '尝试绕过' } }))).toContain('不能单独冲回扣款');
+      expect(tampered).toEqual(before);
+    }
+    // noncash 落实（非 receipt 自动格式）同样拦截
+    const noncash = structuredClone(s);
+    recOf(noncash).settlements = [{ id: 'nc-1', kind: 'noncash', amount: 2000, currency: 'CNY', date: today, reference: '抵货折让单-1', at: today + 'T00:00:00Z', by: '协调人', byId: 'coord' }];
+    recOf(noncash).settledRef = '抵货折让单-1';
+    const beforeNoncash = structuredClone(noncash);
+    expect(err(() => as('财务-林', noncash, { type: 'payable.deduction.reverse', payload: { id: d.result.id, reason: '尝试冲回' } }))).toContain('不能单独冲回扣款');
+    expect(noncash).toEqual(beforeNoncash);
+  });
+
   it('货款已付清没地方扣：经工厂确认改为工厂付款，已扣部分保留，落实时合计不超过同意金额', () => {
     let { s, billId } = withClaim('deduction', 3000);
     expect(mistCommandPermission({ type: 'platform.claim.recovery.method', payload: {} } as any)).toBe('aftersales:write');

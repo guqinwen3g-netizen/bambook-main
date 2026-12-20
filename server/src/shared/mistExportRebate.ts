@@ -19,8 +19,9 @@ import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import type { FulfillmentCustoms, FulfillmentShipment } from './mistFulfillment';
 import { billHeld, type SupplierBill } from './mistPayables';
-import { MistCommandError, isRecord, mistMoneyMinor, isDomesticShipmentPure as isDomesticShipment } from './mistWorkspacePure';
+import { MistCommandError, isRecord, mistAllocationReceiptMinor, mistMoneyMinor, isDomesticShipmentPure as isDomesticShipment } from './mistWorkspacePure';
 import type { MistContext, MistState } from './mistWorkspace';
+import { claimRecoveryReceiptUsedMinor } from './mistClaimRecoveryReceipts';
 import { lcReceiptLinkedTo } from './mistLetterOfCredit';
 import { orderFundingNonCustomerReceiptLimit } from './mistOrderFunding';
 
@@ -97,6 +98,14 @@ const safeBigIntToNumber = (value: bigint, label = '金额'): number => {
 const safeIntBigInt = (value: number, label = '金额'): bigint => {
   if (!Number.isSafeInteger(value)) fail(`${label}无效或超出安全范围`, 'DATA_INVALID');
   return BigInt(value);
+};
+const safeSumMinor = (values: Iterable<number>, label = '金额汇总'): number => {
+  let total = ZERO;
+  for (const v of values) {
+    if (!Number.isSafeInteger(v) || v < 0) fail(`${label}无效`, 'DATA_INVALID');
+    total += BigInt(v);
+  }
+  return safeBigIntToNumber(total, label);
 };
 /** BigInt 定点 half-up 舍入：避免浮点乘除精度丢失与舍入漂移。 */
 const divRoundHalfUp = (num: bigint, denom: bigint): bigint => {
@@ -962,7 +971,7 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
           ...(r.returnedQuantity ? { returnedQuantity: r.returnedQuantity } : {}),
         } : {}),
       }));
-      const taxable = lines.reduce((n, l) => n + mistMoneyMinor(l.taxable), 0), expected = lines.reduce((n, l) => n + mistMoneyMinor(l.rebate), 0);
+      const taxable = safeSumMinor(lines.map(l => mistMoneyMinor(l.taxable)), '计税金额合计'), expected = safeSumMinor(lines.map(l => mistMoneyMinor(l.rebate)), '应退税额合计');
       const batchRef = text(p.batchRef, '申报批次号 / 受理回执号', true, 120);
       const id = c.id(), code = nextCode('RB', s.claims, c.now);
       const filerId = typeof c.actorId === 'string' ? c.actorId.trim() : '';
@@ -1024,7 +1033,18 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
       entry.reversed = { at: c.now, actor: c.actorName, reason: text(p.reason, '冲回原因', true, 500) };
       delete claim.settled; settleState(claim);
       const receipt = root.receipts.find(r => r.id === entry.receiptId);
-      if (receipt && receipt.state === 'matched') receipt.state = 'unmatched';
+      if (receipt) {
+        // 与 mistWorkspace.recalculate 同口径重算流水余量与状态（MistReceipt.state 仅含 unmatched | suggested | matched，部分占用由 remaining 体现）。
+        const totalMinor = safeIntBigInt(mistMoneyMinor(receipt.amount), '流水金额');
+        const allocUsed = safeSumMinor(root.allocations.filter(a => a.receiptId === receipt.id).map(a => mistAllocationReceiptMinor(a)), '核销占用金额');
+        const rebateUsed = rebateReceiptUsedMinor(root, receipt.id);
+        const recoveryUsed = claimRecoveryReceiptUsedMinor(root, receipt.id);
+        const usedMinor = safeIntBigInt(allocUsed, '核销占用金额') + safeIntBigInt(rebateUsed, '退税占用金额') + safeIntBigInt(recoveryUsed, '追偿占用金额');
+        const remainingMinor = totalMinor > usedMinor ? safeBigIntToNumber(totalMinor - usedMinor, '流水余额') : 0;
+        receipt.remaining = major(remainingMinor);
+        if (receipt.remaining === 0) receipt.state = 'matched';
+        else if (receipt.state === 'matched') receipt.state = receipt.suggest ? 'suggested' : 'unmatched';
+      }
       event(root, c, claim.id, `冲回退税到账勾稽 ${claim.code}：流水 ${entry.receiptCode} · ${entry.amount.toFixed(2)} CNY（${entry.reversed.reason}）`);
       return { id: entry.id };
     }

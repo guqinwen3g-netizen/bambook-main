@@ -1554,7 +1554,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       if (amount > room) fail(`${bill.code} 可扣金额 ${fx(major(Math.max(0, room)))} ${bill.currency}（未付扣除待付申请），本次扣款超出`);
       const id = c.id(), code = nextCode('DD', s.deductions, c.now), reference = text(p.reference, '扣款依据（扣款通知 / 对账单）', true, 200);
       s.deductions.push({ id, code, supplierId: bill.supplierId, supplier: bill.supplier, currency: bill.currency, amount: major(amount), claimId: claim.id, claimCode: claim.code, recoveryId: recovery.id, billId: bill.id, billCode: bill.code, reference, note: text(p.note, '备注', false, 500), at: c.now, actor: c.actorName });
-      recovery.settled=(recoveryDeductedMinor(root,recovery.id)+recoveryOtherFulfilledMinor(recovery))/100;
+      recovery.settled = major(recoveryDeductedMinor(root, recovery.id) + recoveryOtherFulfilledMinor(recovery));
       const done = amount === left;
       if (done) {
         const codes = s.deductions.filter(d => !d.reversed && d.recoveryId === recovery!.id).map(d => d.code);
@@ -1572,14 +1572,29 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       const claim = claimsOf(root).find(x => x.id === d.claimId), recovery = claim?.coordination?.recoveries.find(r => r.id === d.recoveryId);
       if (claim && (claim.state === 'Closed' || claim.state === 'Cancelled')) fail('索赔案件已结束，不能冲回扣款；请人工核对与工厂的往来', 'PRECONDITION');
       if(recovery?.state==='Waived'||recovery?.state==='Withdrawn')fail('追偿已结束，请核对原决定','PRECONDITION');
-      if (recovery?.state === 'Settled' && !(recovery.settledRef || '').startsWith('应付扣款')&&!recoveryOtherFulfilledMinor(recovery)) fail('该追偿已由协调人登记实际落实（含本笔扣款），不能单独冲回扣款；请人工核对与工厂的往来', 'PRECONDITION');
+      if (recovery?.state === 'Settled') {
+        const settledRef = (recovery.settledRef || '').trim();
+        const activeReceiptRefs = (recovery.settlements || [])
+          .filter(x => !x.reversed && x.kind === 'receipt')
+          .map(x => (x.reference || '').trim())
+          .filter(Boolean);
+        const isDeductionRef = settledRef.startsWith('应付扣款 ');
+        const isAutoReceiptRef = Boolean(
+          settledRef &&
+          activeReceiptRefs.length > 0 &&
+          (activeReceiptRefs.includes(settledRef) || settledRef === activeReceiptRefs.join('、'))
+        );
+        if (!isDeductionRef && !isAutoReceiptRef) {
+          fail('该追偿已由协调人登记实际落实（含本笔扣款），不能单独冲回扣款；请人工核对与工厂的往来', 'PRECONDITION');
+        }
+      }
       const reason = text(p.reason, '冲回原因', true, 500);
       d.reversed = { at: c.now, actor: c.actorName, reason };
       if (recovery) {
         recovery.state = 'Agreed';
         const remaining = recoveryDeductedMinor(root, recovery.id) + recoveryOtherFulfilledMinor(recovery);
         if (remaining) {
-          recovery.settled = remaining / 100;
+          recovery.settled = major(remaining);
           const remDeductions = s.deductions.filter(x => !x.reversed && x.recoveryId === recovery.id);
           const remSettlements = (recovery.settlements || []).filter(x => !x.reversed);
           const refParts: string[] = [];

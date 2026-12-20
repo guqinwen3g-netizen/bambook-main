@@ -822,4 +822,84 @@ describe('Wave 97 Track D: rebate.claim.receive 防泄露客户归属总额 & re
       expect('exportRebate' in state).toBe(false);
     }
   });
+
+  it('rebate.claim.reverseReceipt 直调按剩余占用重算流水 remaining 与 state（无 partial 枚举）', () => {
+    const c: MistContext = { id: (() => { let n = 0; return () => `rb-rev-${++n}`; })(), now: '2026-10-17T04:00:00Z', actorName: '林舒', actorId: 'demo-finance' };
+    const mkBase = (receiptAmount: number, suggest?: string) => {
+      const f = setup();
+      const receipt = f.state.receipts.find(r => r.id === 'r-tax')!;
+      receipt.amount = receiptAmount;
+      receipt.remaining = 0;
+      receipt.state = 'matched';
+      if (suggest) receipt.suggest = suggest;
+      f.state.exportRebate = {
+        rates: [],
+        claims: [
+          {
+            id: 'cl-rev-1', code: 'RB-1', customsId: 'c1', customsCode: 'CU-1', declarationNo: 'D1', shipmentId: 's1', shipmentCode: 'SH-1',
+            orderIds: [], hsCode: '620331', exportDate: '2026-10-10', rateId: 'rt-1', rate: '13',
+            lines: [], taxable: 10000, expected: 1300, filedAt: '2026-10-12', batchRef: 'B1', fileIds: [], note: '', state: 'received',
+            receipts: [{ id: 'ent-1', receiptId: 'r-tax', receiptCode: receipt.code, amount: 500, date: '2026-10-15', at: c.now, actor: c.actorName }],
+            createdAt: c.now, actor: c.actorName,
+          },
+        ],
+      };
+      return f;
+    };
+
+    // 1) 无任何其他占用 -> remaining 恢复全额，state 落为 unmatched
+    const free = mkBase(500);
+    applyExportRebateCommand(free.state, { type: 'rebate.claim.reverseReceipt', payload: { id: 'cl-rev-1', entryId: 'ent-1', reason: '冲回测试' } }, c);
+    expect(free.state.receipts.find(r => r.id === 'r-tax')).toMatchObject({ remaining: 500, state: 'unmatched' });
+
+    // 2) 流水仍被另一笔退税/客户核销/追偿完全占满 -> remaining=0，state 保持 matched（绝不盲设 unmatched）
+    const full = mkBase(1500);
+    full.state.allocations.push({ id: 'al-1', receiptId: 'r-tax', invoiceId: 'inv-1', amount: 400, currency: 'CNY', createdAt: c.now, actor: c.actorName });
+    full.state.exportRebate!.claims.push({
+      ...full.state.exportRebate!.claims[0],
+      id: 'cl-rev-2', code: 'RB-2',
+      receipts: [{ id: 'ent-2', receiptId: 'r-tax', receiptCode: 'R-TAX', amount: 300, date: '2026-10-15', at: c.now, actor: c.actorName }],
+    });
+    (full.state as any).platform = {
+      claims: [{
+        id: 'pc-1', code: 'CLM-1', state: 'Open',
+        coordination: {
+          recoveries: [{
+            id: 'rec-1', supplierId: 'sup-1', supplierName: '工厂', currency: 'CNY', state: 'Agreed', events: [],
+            settlements: [{ id: 'rs-1', kind: 'receipt', receiptId: 'r-tax', receiptCode: 'R-TAX', amount: 300, currency: 'CNY', date: '2026-10-15', reference: 'TAX', at: c.now, by: '财务', byId: 'fin' }],
+          }],
+        },
+      }],
+    };
+    applyExportRebateCommand(full.state, { type: 'rebate.claim.reverseReceipt', payload: { id: 'cl-rev-1', entryId: 'ent-1', reason: '部分冲回' } }, c);
+    // 冲回 500 后仍占用 400(核销)+300(另一退税)+300(追偿)=1000，剩余 500 -> remaining=500，state=unmatched
+    expect(full.state.receipts.find(r => r.id === 'r-tax')).toMatchObject({ remaining: 500, state: 'unmatched' });
+
+    // 若总额恰好为 1000（其他三项占用合计 1000，或冲回后仍满额）则保持 matched
+    const fullTight = mkBase(1000);
+    fullTight.state.allocations.push({ id: 'al-2', receiptId: 'r-tax', invoiceId: 'inv-1', amount: 400, currency: 'CNY', createdAt: c.now, actor: c.actorName });
+    fullTight.state.exportRebate!.claims.push({
+      ...fullTight.state.exportRebate!.claims[0],
+      id: 'cl-rev-3', code: 'RB-3',
+      receipts: [{ id: 'ent-3', receiptId: 'r-tax', receiptCode: 'R-TAX', amount: 300, date: '2026-10-15', at: c.now, actor: c.actorName }],
+    });
+    (fullTight.state as any).platform = {
+      claims: [{
+        id: 'pc-2', code: 'CLM-2', state: 'Open',
+        coordination: {
+          recoveries: [{
+            id: 'rec-2', supplierId: 'sup-1', supplierName: '工厂', currency: 'CNY', state: 'Agreed', events: [],
+            settlements: [{ id: 'rs-2', kind: 'receipt', receiptId: 'r-tax', receiptCode: 'R-TAX', amount: 300, currency: 'CNY', date: '2026-10-15', reference: 'TAX', at: c.now, by: '财务', byId: 'fin' }],
+          }],
+        },
+      }],
+    };
+    applyExportRebateCommand(fullTight.state, { type: 'rebate.claim.reverseReceipt', payload: { id: 'cl-rev-1', entryId: 'ent-1', reason: '仍有满额其他占用' } }, c);
+    expect(fullTight.state.receipts.find(r => r.id === 'r-tax')).toMatchObject({ remaining: 0, state: 'matched' });
+
+    // 3) 存在 suggest 且 remaining > 0 -> 恢复为 suggested
+    const suggested = mkBase(800, 'inv-suggest');
+    applyExportRebateCommand(suggested.state, { type: 'rebate.claim.reverseReceipt', payload: { id: 'cl-rev-1', entryId: 'ent-1', reason: '恢复推荐' } }, c);
+    expect(suggested.state.receipts.find(r => r.id === 'r-tax')).toMatchObject({ remaining: 800, state: 'suggested' });
+  });
 });
