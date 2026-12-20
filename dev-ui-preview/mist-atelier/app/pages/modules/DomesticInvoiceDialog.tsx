@@ -344,7 +344,7 @@ export function DomesticInvoiceDialog({
                   { value: '', label: '不指定发运 · 按订单直接开票' },
                   ...orderShipments.map(s => ({
                     value: s.id,
-                    label: `${s.code} · ${s.plannedDate || businessDate(s.createdAt)}`,
+                    label: `${s.code} · ${s.plannedDate || (Number.isFinite(Date.parse(s.createdAt)) ? businessDate(s.createdAt) : s.createdAt.slice(0, 10))}`,
                     preserveLabel: true,
                   })),
                 ]}

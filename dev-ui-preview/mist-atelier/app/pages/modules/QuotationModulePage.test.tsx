@@ -354,12 +354,28 @@ describe('W27 QuotationModulePage cold deep-link hydration (state=null -> loaded
   });
 
   it('W178: renders raw quotation line name verbatim in step 2 DataTable under en-US', async () => {
-    const { setInterfaceLanguage, ensureEnglishCatalogue } = await import('../../../../../services/interfaceLanguage');
+    const { setInterfaceLanguage, ensureEnglishCatalogue, uiText } = await import('../../../../../services/interfaceLanguage');
     bridge.current = { ...bridge.current, state: loadedState, loading: false };
     const customer = loadedState.customers[0];
+    customer.name = '客户';
     const product = loadedState.market.products.find(p => p.status === 'active')!;
-    product.name = '确认关闭';
+    product.name = '权限';
+    const dev = loadedState.devs[0];
+    const version = dev ? loadedState.versions.find(v => v.devId === dev.id) : undefined;
+    if (dev && version) version.factory = '待放行';
     try {
+      await renderRoute({ view: 'quotations', section: 'new-for-customer', customerId: customer.id });
+      await act(async () => {
+        setInterfaceLanguage('en-US');
+        await ensureEnglishCatalogue();
+      });
+      await renderRoute({ view: 'quotations', section: 'new-for-customer', customerId: customer.id });
+      expect(uiText('客户')).not.toBe('客户');
+      expect(uiText(`${product.sku} · 权限`)).not.toBe(`${product.sku} · 权限`);
+      const custOption = [...host.querySelectorAll('option')].find(o => o.value === customer.id)!;
+      expect(custOption.textContent).toBe('客户');
+
+      await act(async () => { setInterfaceLanguage('zh-CN'); });
       await renderRoute({ view: 'quotations', section: 'new-for-customer', customerId: customer.id });
       await fillControl('贸易术语', 'FOB');
       await fillControl('贸易术语指定地点', '上海');
@@ -374,10 +390,19 @@ describe('W27 QuotationModulePage cold deep-link hydration (state=null -> loaded
         await ensureEnglishCatalogue();
       });
       await renderRoute({ view: 'quotations', section: 'new-for-customer', customerId: customer.id });
+      const placeholderOption = [...host.querySelectorAll('option')].find(o => o.value === '')!;
+      expect(placeholderOption.textContent).not.toBe('选择产品或准确开发版本');
+      const prodOption = [...host.querySelectorAll('option')].find(o => o.value === 'p:' + product.id)!;
+      expect(prodOption.textContent).toBe(`${product.sku} · 权限`);
+      if (dev && version) {
+        const verOption = [...host.querySelectorAll('option')].find(o => o.value === 'v:' + version.id);
+        if (verOption) expect(verOption.textContent).toBe(`${dev.code} / ${version.label} / 待放行`);
+      }
+
       await act(async () => getByRole(host, 'button', { name: 'Next' }).click());
 
       const table = getByRole(host, 'table', { name: 'Quote items to be saved' });
-      expect(table.textContent).toContain('确认关闭');
+      expect(table.textContent).toContain('权限');
     } finally {
       act(() => { setInterfaceLanguage('zh-CN'); });
       localStorage.removeItem('bambook.device.locale');

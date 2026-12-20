@@ -736,4 +736,12 @@ it('W178: rejects invalid collection follow-up time without submitting command',
 
   expect(store.value.run).not.toHaveBeenCalled();
   expect(document.body.textContent).toContain('请填写实际时间');
+
+  const input = getByLabelText(document.body, '实际时间') as HTMLInputElement;
+  input.type = 'text';
+  fillForm('实际时间', 'not-a-date');
+  await click('保存催收');
+
+  expect(store.value.run).not.toHaveBeenCalled();
+  expect(document.body.textContent).toContain('请填写有效的跟进时间');
 });

@@ -514,13 +514,13 @@ describe('W28 DomesticInvoiceDialog overflow cap alignment & useUnsavedGuard', (
     }
   });
 
-  it('W178: formats shipment createdAt with Shanghai businessDate and preserves option label in en-US', async () => {
-    const { setInterfaceLanguage, ensureEnglishCatalogue } = await import('../../../../../services/interfaceLanguage');
+  it('W178: formats shipment createdAt with Shanghai businessDate and preserves colliding option label in en-US', async () => {
+    const { setInterfaceLanguage, ensureEnglishCatalogue, uiText } = await import('../../../../../services/interfaceLanguage');
     const { state, order } = makeDomesticState({ qty: 10, price: 100 });
     const line = state.orderLines[0];
     state.fulfillment.shipments.push({
       id: 'ship-w178',
-      code: '确认关闭',
+      code: '待归属',
       tradeScope: 'domestic',
       state: 'departed',
       customerId: order.customerId,
@@ -535,6 +535,7 @@ describe('W28 DomesticInvoiceDialog overflow cap alignment & useUnsavedGuard', (
         setInterfaceLanguage('en-US');
         await ensureEnglishCatalogue();
       });
+      expect(uiText('待归属 · 2026-10-02')).toBe('Unassigned · 2026-10-02');
       act(() => {
         root.render(
           <MistRoot>
@@ -546,7 +547,7 @@ describe('W28 DomesticInvoiceDialog overflow cap alignment & useUnsavedGuard', (
       });
       const dialog = getByRole(document.body, 'dialog', { name: 'Issue domestic VAT invoice' });
       const option = [...dialog.querySelectorAll('option')].find(el => el.value === 'ship-w178')!;
-      expect(option.textContent).toBe('确认关闭 · 2026-10-02');
+      expect(option.textContent).toBe('待归属 · 2026-10-02');
     } finally {
       act(() => { setInterfaceLanguage('zh-CN'); });
       localStorage.removeItem('bambook.device.locale');

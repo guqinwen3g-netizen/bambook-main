@@ -1112,10 +1112,17 @@ it('W178: locks act() against double-click, drops A->B->A stale failures, and ab
   const run = vi.fn(() => new Promise(resolve => { resolveGen = () => resolve({ result: { id: q.id } }); }));
   let rejectDl!: (e: Error) => void;
   const downloadFile = vi.fn(() => new Promise<void>((_, reject) => { rejectDl = reject; }));
+  let resolveNewDl!: () => void;
   const capturedSignals: AbortSignal[] = [];
   const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((_url: any, init?: any) => {
-    if (init?.signal) capturedSignals.push(init.signal);
-    return new Promise(() => {});
+    const signal: AbortSignal | undefined = init?.signal;
+    if (signal) capturedSignals.push(signal);
+    return new Promise((_resolve, reject) => {
+      if (!signal) return;
+      const onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+    });
   });
   const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
 
@@ -1153,7 +1160,7 @@ it('W178: locks act() against double-click, drops A->B->A stale failures, and ab
     expect(run).toHaveBeenCalledTimes(1);
     await act(async () => { resolveGen(); });
 
-    // 2) Double-click downloadDocument fires downloadFile only once; A->B->A stale rejection does not surface
+    // 2) Double-click downloadDocument fires downloadFile only once; A->B->A stale rejection does not surface or unlock new action
     const dlBtn = button('下载')!;
     expect(dlBtn).toBeTruthy();
     await act(async () => { dlBtn.click(); dlBtn.click(); });
@@ -1162,10 +1169,16 @@ it('W178: locks act() against double-click, drops A->B->A stale failures, and ab
     await renderWb();
     bridge.current = { ...bridge.current, workspace: { id: 'ws-a', revision: 3 } };
     await renderWb();
+    downloadFile.mockImplementationOnce(() => new Promise<void>(resolve => { resolveNewDl = resolve; }));
+    await act(async () => { dlBtn.click(); });
+    expect(downloadFile).toHaveBeenCalledTimes(2);
     await act(async () => { rejectDl(new Error('公司A迟到下载失败')); });
     expect(document.body.textContent).not.toContain('公司A迟到下载失败');
+    await act(async () => { dlBtn.click(); });
+    expect(downloadFile).toHaveBeenCalledTimes(2);
+    await act(async () => { resolveNewDl(); });
 
-    // 3) printDocument passes AbortSignal and aborts on scope switch
+    // 3) printDocument passes AbortSignal and aborts with AbortError on scope switch without showing error
     const printBtn = button('打印')!;
     expect(printBtn).toBeTruthy();
     await act(async () => { printBtn.click(); });
@@ -1174,6 +1187,8 @@ it('W178: locks act() against double-click, drops A->B->A stale failures, and ab
     bridge.current = { ...bridge.current, workspace: { id: 'ws-b', revision: 4 } };
     await renderWb();
     expect(capturedSignals[0].aborted).toBe(true);
+    expect(document.body.textContent).not.toContain('Aborted');
+    expect(document.body.textContent).not.toContain('报价操作未完成');
 
     // 4) printDocument aborts on unmount
     await act(async () => { printBtn.click(); });
@@ -1182,6 +1197,7 @@ it('W178: locks act() against double-click, drops A->B->A stale failures, and ab
     await act(async () => { root!.unmount(); });
     root = undefined;
     expect(capturedSignals[1].aborted).toBe(true);
+    expect(document.body.textContent).not.toContain('Aborted');
   } finally {
     fetchSpy.mockRestore();
     openSpy.mockRestore();
