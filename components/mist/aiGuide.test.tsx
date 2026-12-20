@@ -1428,4 +1428,64 @@ describe('Floating AI Copilot (AssistantDrawer) & Tabs/Segmented guideKey pass-t
     });
     expect(rootEl.style.getPropertyValue('--mist-form-footer-height')).toBe('');
   });
+
+  it('W122 NIT-3: disables suggestion and guide triggers while busy, and disables guide triggers while guideBusy', () => {
+    const onSend = vi.fn();
+    const onStartGuide = vi.fn();
+    const onGuideCurrentPage = vi.fn();
+    const steps: AiGuideStep[] = [{ target: 'orders.create', title: '新建订单', tip: '点击按钮' }];
+    const messages = [{ role: 'assistant' as const, content: '可以这样办理', guideSteps: steps }];
+
+    const busyHost = render(
+      <MistRoot>
+        <AssistantDrawer
+          open
+          onClose={() => {}}
+          messages={messages}
+          onSend={onSend}
+          suggestions={['哪些订单逾期']}
+          onStartGuide={onStartGuide}
+          onGuideCurrentPage={onGuideCurrentPage}
+          busy
+        />
+      </MistRoot>,
+    );
+    const suggBtnBusy = busyHost.querySelector<HTMLButtonElement>('.mist-sugg button')!;
+    const guidePageBtnBusy = busyHost.querySelector<HTMLButtonElement>('.mist-ai-guide-trigger')!;
+    const msgGuideBtnBusy = Array.from(busyHost.querySelectorAll<HTMLButtonElement>('.mist-msg-acts button'))
+      .find(b => b.textContent?.includes('开启原地光晕引导'))!;
+    expect(suggBtnBusy.disabled).toBe(true);
+    expect(guidePageBtnBusy.disabled).toBe(true);
+    expect(msgGuideBtnBusy.disabled).toBe(true);
+    act(() => {
+      suggBtnBusy.click();
+      guidePageBtnBusy.click();
+      msgGuideBtnBusy.click();
+    });
+    expect(onSend).not.toHaveBeenCalled();
+    expect(onGuideCurrentPage).not.toHaveBeenCalled();
+    expect(onStartGuide).not.toHaveBeenCalled();
+
+    const guideBusyHost = render(
+      <MistRoot>
+        <AssistantDrawer
+          open
+          onClose={() => {}}
+          messages={messages}
+          onSend={onSend}
+          suggestions={['哪些订单逾期']}
+          onStartGuide={onStartGuide}
+          onGuideCurrentPage={onGuideCurrentPage}
+          guideBusy
+        />
+      </MistRoot>,
+    );
+    const suggBtnIdle = guideBusyHost.querySelector<HTMLButtonElement>('.mist-sugg button')!;
+    const guidePageBtnGuideBusy = guideBusyHost.querySelector<HTMLButtonElement>('.mist-ai-guide-trigger')!;
+    const msgGuideBtnGuideBusy = Array.from(guideBusyHost.querySelectorAll<HTMLButtonElement>('.mist-msg-acts button'))
+      .find(b => b.textContent?.includes('开启原地光晕引导'))!;
+    expect(suggBtnIdle.disabled).toBe(false);
+    expect(guidePageBtnGuideBusy.disabled).toBe(true);
+    expect(msgGuideBtnGuideBusy.disabled).toBe(true);
+  });
 });

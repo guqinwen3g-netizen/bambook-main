@@ -184,7 +184,8 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
   const currentTasks = React.useRef(tasks);
   currentTasks.current = tasks;
   const [checkingAvailability, setCheckingAvailability] = React.useState(true);
-  const [loading, setLoading] = React.useState(true), [error, setError] = React.useState(''), [busy, setBusy] = React.useState(false), [more, setMore] = React.useState<string | undefined>(undefined);
+  const [loading, setLoading] = React.useState(true), [error, setError] = React.useState(''), [sendingConversations, setSendingConversations] = React.useState<Set<string>>(() => new Set()), [more, setMore] = React.useState<string | undefined>(undefined);
+  const busy = visibleConversationId ? sendingConversations.has(visibleConversationId) : sendingConversations.size > 0;
   const [staleTask, setStaleTask] = React.useState<{ scope: string; id: string }>();
   const [streamedResults, setStreamedResults] = React.useState<Record<string, string>>({});
   const [streamedStatuses, setStreamedStatuses] = React.useState<Record<string, string>>({});
@@ -227,7 +228,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
   const [recoveredSubmissions, setRecoveredSubmissions] = React.useState<Array<PendingSubmission&{fingerprint:string}>>([]);
   const receiptRead = React.useRef<AbortController|undefined>(undefined);
   const [checkingReceipt,setCheckingReceipt] = React.useState(false);
-  const sendRequest = React.useRef<AbortController | undefined>(undefined);
+  const sendRequests = React.useRef(new Map<string, AbortController>());
   const controlRequests = React.useRef(new Map<string,AbortController>());
   const controlKeys = React.useRef(new Map<string,{ key:string; requestId:string }>());
   const [controls,setControls] = React.useState<Record<string,TaskControlState>>({});
@@ -240,7 +241,8 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
   const personalIdentity = React.useRef<string | undefined>(undefined);
   const lastAvailability=React.useRef<{scope:string;available:boolean}|null>(null);
   const checkReceipts = React.useCallback(async (automatic: boolean, conversation?: string) => {
-    if (!base || !enabled || receiptRead.current || sendRequest.current) return;
+    const hasSending = conversation ? sendRequests.current.has(conversation) : sendRequests.current.size > 0;
+    if (!base || !enabled || receiptRead.current || hasSending) return;
     const missing = [...pending.current].filter(([,entry]) => automatic ? entry.recoveredFromStorage
       : (entry.sourceConversationId??entry.conversationId) === conversation);
     if (!missing.length) return;
@@ -340,7 +342,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       if (current()) { setLoading(false); setCheckingAvailability(false); }
     }
   }, [base, enabled, scope, checkReceipts]);
-  React.useEffect(() => { restrictedReports.current = new Set(); setReportAccess(undefined); setTasks([]); setMore(undefined); setAvailable(false); setLoading(true);personalIdentity.current=undefined;lastAvailability.current=null; pending.current=readPendingSubmissions(scope); setRecoveredSubmissions([]); setCheckingReceipt(false); setControls({}); controlKeys.current.clear(); setBusy(false); setSendFailure(undefined); setStreamedResults({}); setStreamedStatuses({}); setSseState(null); void load(); return () => { version.current++; historyRead.current?.abort(); capabilityRead.current?.abort(); moreRead.current?.abort(); receiptRead.current?.abort(); receiptRead.current=undefined; sendRequest.current?.abort(); sendRequest.current=undefined; for(const controller of controlRequests.current.values())controller.abort(); controlRequests.current.clear(); }; }, [load,scope]);
+  React.useEffect(() => { restrictedReports.current = new Set(); setReportAccess(undefined); setTasks([]); setMore(undefined); setAvailable(false); setLoading(true);personalIdentity.current=undefined;lastAvailability.current=null; pending.current=readPendingSubmissions(scope); setRecoveredSubmissions([]); setCheckingReceipt(false); setControls({}); controlKeys.current.clear(); setSendingConversations(new Set()); setSendFailure(undefined); setStreamedResults({}); setStreamedStatuses({}); setSseState(null); void load(); return () => { version.current++; historyRead.current?.abort(); capabilityRead.current?.abort(); moreRead.current?.abort(); receiptRead.current?.abort(); receiptRead.current=undefined; for(const controller of sendRequests.current.values())controller.abort(); sendRequests.current.clear(); for(const controller of controlRequests.current.values())controller.abort(); controlRequests.current.clear(); }; }, [load,scope]);
   const openReportIds = React.useMemo(() => {
     if (!visibleConversationId) return '';
     const personal = cachedTasks.filter(task => !task.automationId);
@@ -802,12 +804,13 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
   }, [waitingIds, nextWaitingWakeAt, progressId, base, available, scope]);
   const send = async (text: string, history: AgentTaskView[] = [], conversationId?: string, intentRefs:AgentTaskIntentRef[]=[], files:File[]=[], attachmentRefs:ReadonlyArray<TaskAttachmentRef>=[]): Promise<AgentTaskView | null> => {
     const message = text.trim();
-    if (!message || sendRequest.current || receiptRead.current || !base || loading || checkingAvailability || error || !available) return null;
+    const slotKey = visibleConversationId ?? conversationId ?? '__default__';
+    if (!message || sendRequests.current.has(slotKey) || receiptRead.current || !base || loading || checkingAvailability || error || !available) return null;
     const bound = scope, controller = new AbortController();
-    sendRequest.current = controller;
-    const isCurrent = () => live.current === bound && sendRequest.current === controller;
-    setBusy(true);
-    setSendFailure(undefined);
+    sendRequests.current.set(slotKey, controller);
+    const isCurrent = () => live.current === bound && sendRequests.current.get(slotKey) === controller;
+    setSendingConversations(old => { if (old.has(slotKey)) return old; const next = new Set(old); next.add(slotKey); return next; });
+    setSendFailure(old => old && (!old.conversationId || old.conversationId === (visibleConversationId ?? conversationId)) ? undefined : old);
     setRecoveredSubmissions(old=>old.filter(entry=>(entry.sourceConversationId??entry.conversationId)!==(visibleConversationId??conversationId)));
     let firstAttempt: string | undefined, attemptedFingerprint: string | undefined;
     try {
@@ -874,8 +877,13 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       return null;
     } finally {
       if (isCurrent()) {
-        sendRequest.current = undefined;
-        setBusy(false);
+        sendRequests.current.delete(slotKey);
+        setSendingConversations(old => {
+          if (!old.has(slotKey)) return old;
+          const next = new Set(old);
+          next.delete(slotKey);
+          return next;
+        });
       }
     }
   };
@@ -919,8 +927,8 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       }
     }
   };
-  const controlTask = async (task:AgentTaskView, action:'answer'|'cancel'|'resume', details:Record<string,string>, confirmed:(item:AgentTaskView)=>boolean) => {
-    if (!base || !enabled || controlRequests.current.has(task.id)) return;
+  const controlTask = async (task:AgentTaskView, action:'answer'|'cancel'|'resume', details:Record<string,string>, confirmed:(item:AgentTaskView)=>boolean): Promise<boolean> => {
+    if (!base || !enabled || controlRequests.current.has(task.id)) return false;
     let controller = new AbortController();
     const isCurrent = () => live.current===scope && controlRequests.current.get(task.id)===controller;
     controlRequests.current.set(task.id,controller);
@@ -933,8 +941,10 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     controlKeys.current.set(task.id,{key,requestId});
     const failure = action==='cancel'?'停止结果未确认，可重试':action==='resume'?'恢复结果未确认，可重试':'回答未确认，可重试';
     let error = '';
+    let succeeded = false;
     const accept = (item:AgentTaskView) => {
       if (!isCurrent()) return;
+      succeeded = true;
       applyTaskUpdate(item);
       controlKeys.current.delete(task.id);
       emitTaskUpdate();
@@ -948,7 +958,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       if (result.item?.id!==task.id) throw new Error(failure);
       accept(result.item);
     } catch (problem) {
-      if (!isCurrent()) return;
+      if (!isCurrent()) return false;
       error = (problem as {status?:number})?.status===0 ? failure
         : problem instanceof Error ? problem.message : failure;
       // A timeout has already aborted the write signal. The read has its own deadline.
@@ -956,9 +966,10 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       controlRequests.current.set(task.id,controller);
       try {
         const latest = await readCoworkTask(base,task.id,controller.signal);
-        if (!isCurrent()) return;
+        if (!isCurrent()) return false;
         applyTaskUpdate(latest);
         if (confirmed(latest)) {
+          succeeded = true;
           controlKeys.current.delete(task.id);
           error = '';
           emitTaskUpdate();
@@ -970,6 +981,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
         setControls(old=>({...old,[task.id]:{busy:false,error}}));
       }
     }
+    return succeeded;
   };
   const answer = (task:AgentTaskView,questionId:string,text:string) => {
     const answer = text.trim();

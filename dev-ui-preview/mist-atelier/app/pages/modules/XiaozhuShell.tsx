@@ -7,6 +7,7 @@ import { TASK_ATTACHMENT_ACCEPT } from '../../../../../server/src/shared/mistTas
 import type { usePersonalAgentVoice } from '../../runtime/personalAgentVoice';
 import type { AssistantAttachmentRef } from '../../runtime/assistantConversation';
 import { TASK_INSTRUCTION_LIMIT } from '../../runtime/xiaozhuCowork';
+import { businessNow } from '../../runtime/businessClock';
 import { useImeEnterGuard } from './useImeEnterGuard';
 
 type Voice = ReturnType<typeof usePersonalAgentVoice>;
@@ -115,7 +116,7 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, working,
       onKeyDown={e => {
       if (ime.isImeEvent(e)) return;
       const before=value.slice(0,e.currentTarget.selectionStart);
-      if (e.key === '@' && (!before || /[\s，。；、：]$/.test(before))) { e.preventDefault(); onAttach(); }
+      if (e.key === '@' && (!before || (/[\s，。；、：,;:]$/.test(before) && !/https?:\/\/[^\s]*:$/.test(before)))) { e.preventDefault(); onAttach(); }
       if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (ready) onSend(); }
     }} />
     <div className="mist-xz-tools">
@@ -135,7 +136,7 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, working,
 }
 
 const TILE_ICON = [CalendarClock, Landmark, Mail, ListTodo];
-export function greeting(name: string | undefined, now = new Date()) {
+export function greeting(name: string | undefined, now = businessNow()) {
   const h = (now.getUTCHours() + 8) % 24, part = h < 5 ? '夜深了' : h < 11 ? '早上好' : h < 13 ? '中午好' : h < 18 ? '下午好' : '晚上好';
   const localizedPart = uiText(part);
   if (!name) return localizedPart;
@@ -144,9 +145,9 @@ export function greeting(name: string | undefined, now = new Date()) {
   return `${localizedPart}${sep}${localizedName}`;
 }
 export function XiaozhuEmpty({ name, suggestions, onPick, children }: { name?: string; suggestions: string[]; onPick: (text: string) => void; children: React.ReactNode }) {
-  const locale = useInterfaceLanguage();
-  const englishReady = isEnglishCatalogueLoaded();
-  const heading = React.useMemo(() => greeting(name), [name, locale, englishReady]);
+  useInterfaceLanguage();
+  isEnglishCatalogueLoaded();
+  const heading = greeting(name);
   return <div className="mist-xz-empty">
     <AIBadge icon={AssistantEyes} size="lg" />
     <h2>{heading}</h2>

@@ -2,7 +2,7 @@ import React from 'react';
 import { ArrowRight, ChevronDown, FileText, PanelLeftClose, PanelLeftOpen, PenLine, RefreshCw, SquarePen, Trash2 } from 'lucide-react';
 import { isTaskAttachment, TASK_ATTACHMENT_BYTES, TASK_ATTACHMENT_COUNT, TASK_ATTACHMENT_TOTAL_BYTES, type TaskAttachment } from '../../../../../server/src/shared/mistTaskAttachments';
 import { AGENT_TASK_INTENT_KINDS, type AgentTaskView } from '../../../../../server/src/shared/mistAgentTasks';
-import { interfaceLocale, ui, uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
+import { interfaceLocale, ui, uiText, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { businessToday } from '../../runtime/businessClock';
 import { shiftCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
 import { resolveManualRole, type ManualRoleKey } from '../../runtime/manual';
@@ -26,6 +26,10 @@ import { XiaozhuMarkdown } from './XiaozhuMarkdown';
 import { COWORK_ACTIVE, conversationsOf, formatTaskQuestion, isCurrentTaskStatusQuestion, newConversationId, selectedTaskIntentRefs, splitRequest, SSE_IDLE_TIMEOUT_MS, useConversationMeta, useXiaozhuCowork } from '../../runtime/xiaozhuCowork';
 import { useSharedPersonalAgentVoice } from '../../runtime/personalAgentVoice';
 import { businessWhen } from './pageKit';
+import { status as fulfillmentStatus } from './fulfillmentKit';
+import { QC_STATE_LABEL } from './QcWorkbenchPage';
+import { quotationStageLabel } from './QuotationsPage';
+import { PLAN_STATE_LABEL } from './ShippingPlansPanel';
 import { PlatformErrorNotice, platformField, platformLabel, platformMoney, platformOrderOptions, PlatformSourceOrder, platformStr, usePlatform } from './platformShared';
 
 const ORDER_FINISHED_STATES = ['已出运', '履约完成', '已完成', '已取消', '已作废', '待收尾款', '内部交付完成', '已交接'];
@@ -165,9 +169,9 @@ export function AssistantPage() {
     if (active.current) {
       active.current.abort();
       active.current = null;
-      sendLock.current = null;
-      setBusy(false);
     }
+    sendLock.current = null;
+    setBusy(false);
     setInterruptedReplies({});
   };
   const openConversation = (id: string, fromTaskOrigin = false) => {
@@ -306,15 +310,17 @@ export function AssistantPage() {
   const liveConversation = React.useRef(conversationId); liveConversation.current = conversationId;
   const legacyTargets = React.useRef(new Map<string, string>());
   React.useEffect(() => { legacyTargets.current.clear(); }, [scope]);
-  const attachmentLimitMessage = '最多 6 个附件，单个不超过 8 MiB，总计不超过 24 MiB';
+  const attachmentLimitKey = '最多 6 个附件，单个不超过 8 MiB，总计不超过 24 MiB';
+  const attachmentLimitMessage = uiText(attachmentLimitKey);
   const withinAttachmentLimits = (attachments: ReadonlyArray<{ size: number }>) => {
     if (attachments.length <= TASK_ATTACHMENT_COUNT && attachments.every(file => file.size > 0 && file.size <= TASK_ATTACHMENT_BYTES)
       && attachments.reduce((sum, file) => sum + file.size, 0) <= TASK_ATTACHMENT_TOTAL_BYTES) return true;
-    setAttachmentError(attachmentLimitMessage);
+    setAttachmentError(attachmentLimitKey);
     return false;
   };
+  const attachmentTypeKey = '请选择图片、PDF、Excel 或其他受支持的文档';
   const addFiles = (incoming: File[]) => {
-    if (incoming.some(file => !isTaskAttachment(file.name))) { setAttachmentError('请选择图片、PDF、Excel 或其他受支持的文档'); return; }
+    if (incoming.some(file => !isTaskAttachment(file.name))) { setAttachmentError(attachmentTypeKey); return; }
     const next = [...files, ...incoming];
     if (!withinAttachmentLimits([...next, ...attachmentRefs])) return;
     setAttachmentError(''); setFiles(next);
@@ -473,25 +479,25 @@ export function AssistantPage() {
   const canReadSource = w.session.hasPermission(SOURCE_SCOPE[kind] || 'risk:read');
   const data = (
     kind === 'customers' ? (w.state?.customers ?? []).map(c => ({ id: 'customers:' + c.id, entityId: c.id, label: c.name, detail: [c.country, c.grade].filter(Boolean).join(' · '), view: 'crm' }))
-      : kind === 'suppliers' ? (w.state?.market.suppliers ?? []).map(s => ({ id: 'suppliers:' + s.id, entityId: s.id, label: s.name, detail: [s.code, s.type, s.country].filter(Boolean).join(' · '), view: 'suppliers' }))
+      : kind === 'suppliers' ? (w.state?.market.suppliers ?? []).map(s => ({ id: 'suppliers:' + s.id, entityId: s.id, label: s.name, detail: [s.code, uiText(s.type), s.country].filter(Boolean).join(' · '), view: 'suppliers' }))
       : kind === 'products' ? (w.state?.market.products ?? []).map(p => ({ id: 'products:' + p.id, entityId: p.id, label: `${p.sku} · ${p.name}`, detail: [p.composition, p.color].filter(Boolean).join(' · '), view: 'products' }))
       : kind === 'quotations' ? (w.state?.market.quotations ?? []).map(q => {
           const hasTotal = q.total !== null && q.total !== undefined && q.total !== '';
           const amount = hasTotal ? Number(q.total) : NaN;
           const totalText = Number.isFinite(amount) ? `${platformMoney(amount)} ${q.currency}` : '—';
-          return { id: 'quotations:' + q.id, entityId: q.id, label: q.code, detail: `${q.status} · ${totalText}`, view: 'quotations' };
+          return { id: 'quotations:' + q.id, entityId: q.id, label: q.code, detail: `${uiText(quotationStageLabel(Array.isArray(q.lines) ? q : { ...q, lines: [] }))} · ${totalText}`, view: 'quotations' };
         })
       : kind === 'purchases' ? (w.state?.fulfillment.purchases ?? []).filter(p => p.state !== 'cancelled').map(p => ({ id: 'purchases:' + p.id, entityId: p.id, label: p.code + ' · ' + p.supplier, detail: p.description, view: 'procurement' }))
       : kind === 'productions' ? (w.state?.productions ?? []).filter(p => !p.closed).map(p => ({ id: 'productions:' + p.id, entityId: p.id, label: p.code + ' · ' + p.name, detail: `${p.factory} · ${p.pct}%`, view: 'production-board' }))
-      : kind === 'qcTasks' ? (w.state?.fulfillment.qcTasks ?? []).map(t => ({ id: 'qcTasks:' + t.id, entityId: t.id, label: t.code, detail: [t.factory, t.state, t.due].filter(Boolean).join(' · '), view: 'qc-workbench' }))
-      : kind === 'stock' ? (w.state?.fulfillment.stock ?? []).map(st => ({ id: 'stock:' + st.id, entityId: st.id, label: st.batchNumber ? `${st.batchNumber} · ${st.name}` : st.name, detail: `${st.available}/${st.quantity} ${st.unit} · ${st.location}`, view: 'inventory' }))
-      : kind === 'shipments' ? (w.state?.fulfillment.shipments ?? []).filter(x => x.state !== 'cancelled').map(x => ({ id: 'shipments:' + x.id, entityId: x.id, label: x.code + ' · ' + x.customer, detail: x.state, view: 'shipments' }))
-      : kind === 'shippingPlans' ? (w.state?.fulfillment.shippingPlans ?? []).filter(p => p.state !== 'cancelled').map(p => ({ id: 'shippingPlans:' + p.id, entityId: p.id, label: p.code + ' · ' + p.customer, detail: [p.targetDate, p.state].filter(Boolean).join(' · '), view: 'shipments' }))
-      : kind === 'developments' ? (w.state?.devs ?? []).map(d => ({ id: 'developments:' + d.id, entityId: d.id, label: d.code + ' · ' + d.name, detail: d.state, view: 'development/detail' }))
+      : kind === 'qcTasks' ? (w.state?.fulfillment.qcTasks ?? []).map(t => ({ id: 'qcTasks:' + t.id, entityId: t.id, label: t.code, detail: [t.factory, uiText(QC_STATE_LABEL[t.state] ?? t.state), t.due].filter(Boolean).join(' · '), view: 'qc-workbench' }))
+      : kind === 'stock' ? (w.state?.fulfillment.stock ?? []).map(st => ({ id: 'stock:' + st.id, entityId: st.id, label: st.batchNumber ? `${st.batchNumber} · ${st.name}` : st.name, detail: `${st.available}/${st.quantity} ${uiUnit(st.unit)} · ${st.location}`, view: 'inventory' }))
+      : kind === 'shipments' ? (w.state?.fulfillment.shipments ?? []).filter(x => x.state !== 'cancelled').map(x => ({ id: 'shipments:' + x.id, entityId: x.id, label: x.code + ' · ' + x.customer, detail: uiText(fulfillmentStatus[x.state] ?? x.state), view: 'shipments' }))
+      : kind === 'shippingPlans' ? (w.state?.fulfillment.shippingPlans ?? []).filter(p => p.state !== 'cancelled').map(p => ({ id: 'shippingPlans:' + p.id, entityId: p.id, label: p.code + ' · ' + p.customer, detail: [p.targetDate, uiText(PLAN_STATE_LABEL[p.state] ?? p.state)].filter(Boolean).join(' · '), view: 'shipments' }))
+      : kind === 'developments' ? (w.state?.devs ?? []).map(d => ({ id: 'developments:' + d.id, entityId: d.id, label: d.code + ' · ' + d.name, detail: uiText(d.state), view: 'development/detail' }))
       : kind === 'fabricCostStandards' ? (w.state?.platform?.fabricCostStandards ?? []).map(std => ({ id: 'fabricCostStandards:' + std.id, entityId: std.id, label: `${std.supplierName} v${std.version}`, detail: [std.effectiveFrom, std.active ? uiText('启用') : uiText('停用')].filter(Boolean).join(' · '), view: 'pricing' }))
-      : kind === 'orders' ? (w.state?.orders ?? []).map(o => ({ id: 'orders:' + o.id, entityId: o.id, label: o.code + ' · ' + o.customer, detail: o.state + ' · ' + platformMoney(o.amount) + ' ' + o.currency, view: 'orders/detail' }))
+      : kind === 'orders' ? (w.state?.orders ?? []).map(o => ({ id: 'orders:' + o.id, entityId: o.id, label: o.code + ' · ' + o.customer, detail: uiText(o.state) + ' · ' + platformMoney(o.amount) + ' ' + o.currency, view: 'orders/detail' }))
       : kind === 'invoices' ? (w.state?.invoices ?? []).map(i => ({ id: 'invoices:' + i.id, entityId: i.id, label: i.code + ' · ' + i.customer, detail: uiText('未收') + ' ' + platformMoney(i.open) + ' ' + i.currency, view: 'invoices' }))
-      : (w.platform?.risks ?? []).map(r => ({ id: 'risks:' + r.id, entityId: r.id, label: r.title, detail: platformLabel[r.state], view: 'risks' }))
+      : (w.platform?.risks ?? []).map(r => ({ id: 'risks:' + r.id, entityId: r.id, label: r.title, detail: uiText(platformLabel[r.state] ?? r.state), view: 'risks' }))
   ).filter(r => canReadSource && (!query || (r.label + ' ' + r.detail).toLowerCase().includes(query.toLowerCase())));
   const toggle = (r: { id: string; label: string }) => setSelected(list => list.some(s => s.id === r.id) ? list.filter(s => s.id !== r.id) : list.length >= 12 ? list : [...list, { id: r.id, label: r.label }]);
   // 早期无编号的对话继续提问时换一个新编号，避免新提问因时间间隔被归到别处而从眼前消失。
@@ -517,7 +523,8 @@ export function AssistantPage() {
   const activeStatusChoices = statusChoices?.scope === attachmentScope ? statusChoices : undefined;
   const checkedTask = statusCheck?.scope === attachmentScope ? visibleTasks.find(task => task.id === statusCheck.taskId) : undefined;
   const canAsk = !hasRestrictedAttachment && !cowork.checkingReceipt && !cowork.checkingAvailability && (!(files.length || attachmentRefs.length) || cowork.available) && !taskThreadOffline && !cowork.error && (cowork.available || !!configuration?.configured);
-  const ready = !busy && !cowork.loading && canChat && !!question.trim() && (!!statusTask || ambiguousStatus || canAsk);
+  const viewBusy = busy || cowork.busy;
+  const ready = !viewBusy && !cowork.loading && canChat && !!question.trim() && (!!statusTask || ambiguousStatus || canAsk);
   const checkCurrentTask = async (taskId: string, named = false) => {
     if (sendLock.current) return;
     const bound = scope, controller = new AbortController(), token = Symbol('check');
@@ -546,10 +553,18 @@ export function AssistantPage() {
       return;
     }
     if (!retry && cowork.available && canChat) {
-      if (sendLock.current || busy || !question.trim()) return;
+      if (sendLock.current || viewBusy || !question.trim()) return;
       setAttachmentError('');
       const boundScope = scope;
+      const boundConversationId = conversationId;
+      const streamGen = ++streamGenRef.current;
       const token = Symbol('cowork');
+      const submittedDraft = { question, selected, files, attachmentRefs };
+      const isCoworkCurrent = () =>
+        live.current === boundScope
+        && liveConversation.current === boundConversationId
+        && streamGenRef.current === streamGen
+        && sendLock.current === token;
       sendLock.current = token;
       setBusy(true);
       const trimmedQuestion = question.trim();
@@ -559,12 +574,12 @@ export function AssistantPage() {
       if (isShortResumeIntent && pausedControllable.length === 1) {
         setError('');
         try {
-          await cowork.resume(pausedControllable[0]);
-          if (live.current === boundScope && sendLock.current === token) clearDraft(conversationId, liveConversation.current);
+          const resumed = await cowork.resume(pausedControllable[0]);
+          if (isCoworkCurrent() && resumed) clearDraft(boundConversationId, liveConversation.current, submittedDraft);
         } catch (problem) {
-          if (live.current === boundScope && sendLock.current === token) setError(problem instanceof Error ? problem.message : '任务暂无法恢复，请重试');
+          if (isCoworkCurrent()) setError(problem instanceof Error ? problem.message : '任务暂无法恢复，请重试');
         } finally {
-          if (live.current === boundScope && sendLock.current === token) {
+          if (live.current === boundScope && streamGenRef.current === streamGen && sendLock.current === token) {
             sendLock.current = null;
             setBusy(false);
           }
@@ -576,9 +591,9 @@ export function AssistantPage() {
         const target = sendTarget();
         let refs = attachmentRefs.map(({ taskId, fileId }) => ({ taskId, fileId }));
         // 同一对话追问未新传文件时，自动沿用本对话最近一轮可访问附件，避免小竹丢失上文文件。
-        if (!files.length && !refs.length && target === conversationId) {
+        if (!files.length && !refs.length && target === boundConversationId) {
           const priorWithFiles = [...visibleTasks].reverse().find(
-            t => t.conversationId === conversationId && !t.contentRestricted && (t.attachments?.length ?? 0) > 0,
+            t => t.conversationId === boundConversationId && !t.contentRestricted && (t.attachments?.length ?? 0) > 0,
           );
           if (priorWithFiles?.attachments?.length) {
             refs = priorWithFiles.attachments.slice(0, TASK_ATTACHMENT_COUNT).map(file => ({ taskId: priorWithFiles.id, fileId: file.id }));
@@ -586,19 +601,21 @@ export function AssistantPage() {
         }
         atBottomRef.current = true;
         const sent = await cowork.send(text, visibleTasks, target, selectedTaskIntentRefs(filterTaskIntentSources(selected)), files, refs);
-        if (sent && live.current === boundScope && sendLock.current === token) {
-          if (liveConversation.current === conversationId) {
+        if (sent && live.current === boundScope) {
+          if (isCoworkCurrent()) {
             if (messages.length) setMessages([]);
             setInterruptedReplies({});
+            voice.followTask(sent);
+            clearDraft(boundConversationId, liveConversation.current, submittedDraft);
+            if (sent.conversationId && sent.conversationId !== boundConversationId) openConversation(sent.conversationId);
+          } else {
+            clearDraft(boundConversationId, liveConversation.current, submittedDraft);
           }
-          voice.followTask(sent);
-          clearDraft(conversationId, liveConversation.current);
-          if (sent.conversationId && sent.conversationId !== conversationId && liveConversation.current === conversationId) openConversation(sent.conversationId);
         }
       } catch (problem) {
-        if (live.current === boundScope && sendLock.current === token) setError(problem instanceof Error ? problem.message : '任务引用格式无效');
+        if (isCoworkCurrent()) setError(problem instanceof Error ? problem.message : '任务引用格式无效');
       } finally {
-        if (live.current === boundScope && sendLock.current === token) {
+        if (live.current === boundScope && streamGenRef.current === streamGen && sendLock.current === token) {
           sendLock.current = null;
           setBusy(false);
         }
@@ -792,7 +809,7 @@ export function AssistantPage() {
       }
     } finally { if (active.current === controller) active.current = null; if (live.current === bound && streamGenRef.current === streamGen && sendLock.current === token) { sendLock.current = null; setBusy(false); } }
   };
-  const retryBlocked = busy || cowork.loading || !!cowork.error || inCall || !!(question.trim() || selected.length || files.length || attachmentRefs.length);
+  const retryBlocked = viewBusy || cowork.loading || !!cowork.error || inCall || !!(question.trim() || selected.length || files.length || attachmentRefs.length);
   const retryTask = (task: AgentTaskView) => {
     if (retryBlocked || sendLock.current || !cowork.available) return;
     if (task.attachments?.length && task.conversationId !== conversationId) return;
@@ -970,9 +987,9 @@ export function AssistantPage() {
     };
   }, [hasThread]);
   const runningTasks = visibleTasks.filter(t => ['queued', 'running'].includes(t.state) && t.canControl);
-  const canStartTaskVoice = canChat && cowork.available && !cowork.loading && !cowork.error && !busy && !inCall;
+  const canStartTaskVoice = canChat && cowork.available && !cowork.loading && !cowork.error && !viewBusy && !inCall;
   // The composer stop button is only unambiguous for one running task while the composer is idle.
-  const composerStopTask = runningTasks.length === 1 && cowork.available && !busy && !inCall && !question.trim() ? runningTasks[0] : undefined;
+  const composerStopTask = runningTasks.length === 1 && cowork.available && !viewBusy && !inCall && !question.trim() ? runningTasks[0] : undefined;
   const coworkOfflineNotice = !cowork.checkingAvailability && !cowork.available && !cowork.error
     ? (files.length > 0 || attachmentRefs.length > 0)
       ? uiText('任务服务暂不可用，暂不支持发送附件；移除附件后可继续文字提问。')
@@ -982,7 +999,7 @@ export function AssistantPage() {
           ? uiText('任务服务暂不可用，当前仅支持文字问答（附件与语音暂不可用）。')
           : ''
     : '';
-  const composer = <XiaozhuComposer value={question} onChange={setQuestion} onSend={() => void send()} onLatest={hasThread && !atBottom ? returnToLatest : undefined} ready={ready} busy={busy} working={!!composerStopTask} stopping={!!composerStopTask && cowork.controls[composerStopTask.id]?.busy} onStop={active.current ? () => active.current?.abort() : composerStopTask ? () => void cowork.cancel(composerStopTask) : undefined} sources={selected} onRemoveSource={toggle} onAttach={() => setPicker(true)} files={files} onAddFiles={cowork.available ? addFiles : undefined} onRemoveFile={index => { setFiles(files.filter((_, i) => i !== index)); setAttachmentError(''); }} attachmentRefs={attachmentRefs.map(ref => restrictedTaskIds.has(ref.taskId) ? { ...ref, name: uiText('原件读取权限已变化') } : ref)} onRemoveAttachmentRef={fileId => { setAttachmentRefs(refs => refs.filter(ref => ref.fileId !== fileId)); setAttachmentError(''); }} voice={voice} voiceAvailable={cowork.available && (!cowork.loading && !cowork.error || inCall)} field={field} placeholder={uiText(canChat ? '问小竹，或交代一件事' : '当前账号无模型助手权限')} disabled={!canChat} />;
+  const composer = <XiaozhuComposer value={question} onChange={setQuestion} onSend={() => void send()} onLatest={hasThread && !atBottom ? returnToLatest : undefined} ready={ready} busy={viewBusy} working={!!composerStopTask} stopping={!!composerStopTask && cowork.controls[composerStopTask.id]?.busy} onStop={active.current ? () => active.current?.abort() : composerStopTask ? () => void cowork.cancel(composerStopTask) : undefined} sources={selected} onRemoveSource={toggle} onAttach={() => setPicker(true)} files={files} onAddFiles={cowork.available ? addFiles : undefined} onRemoveFile={index => { setFiles(files.filter((_, i) => i !== index)); setAttachmentError(''); }} attachmentRefs={attachmentRefs.map(ref => restrictedTaskIds.has(ref.taskId) ? { ...ref, name: uiText('原件读取权限已变化') } : ref)} onRemoveAttachmentRef={fileId => { setAttachmentRefs(refs => refs.filter(ref => ref.fileId !== fileId)); setAttachmentError(''); }} voice={voice} voiceAvailable={cowork.available && (!cowork.loading && !cowork.error || inCall)} field={field} placeholder={uiText(canChat ? '问小竹，或交代一件事' : '当前账号无模型助手权限')} disabled={!canChat} />;
   const leftNav = <XiaozhuNav conversations={conversations} activeId={conversationId} onSelect={openConversation} onNew={newConversation} confirmCount={proposals.length} runningCount={running} ruleCount={automationRules.rules.filter(r => r.enabled).length} draftCount={saved.length} onOpenConfirm={() => { setNavDrawer(false); setConfirmOpen(true); }} onOpenTasks={() => { setNavDrawer(false); nav.go('assistant', undefined, { section: 'tasks' }); }} onOpenRules={() => { setNavDrawer(false); setAutomations(true); }} onOpenDrafts={() => { setNavDrawer(false); setDrafts(true); }} unread={unread} renaming={renaming?.startsWith('nav:') ? renaming.slice(4) : undefined} setRenaming={id => setRenaming(id ? 'nav:' + id : undefined)} onRename={rename} onRemove={id => { setRemoveError(''); setRemoving(id); }} hasMore={cowork.hasMore} loadingMore={cowork.loadingMore} moreError={cowork.moreError} onLoadMore={() => void cowork.loadMore()} />;
   return <MistPage><PlatformErrorNotice inlinePending={pendingProposalVisible} /><XiaozhuAutomations key={scope} scopeKey={scope} storageScope={storageScope} open={rulesOpen} onClose={() => { setAutomations(false); setAutomationSeed(''); if (rulesRoute) nav.go('assistant'); }} workspaceId={w.workspace?.id} seed={automationSeed} newRule={newRule} returnRuleId={rulesRoute ? nav.route.id : undefined} canChat={canChat} /><XiaozhuTasks refreshSignal={cowork.tasks.length} open={tasksOpen} onClose={() => nav.go('assistant')} onTaskUpdate={cowork.applyTaskUpdate} /><AgentProposalDialog incomingAccess={w.workspace?.developmentIncomingAccess} referenceAccess={w.workspace?.developmentReferenceAccess} taskClosePlans={w.workspace?.developmentTaskClosePlans} commercialSampleLoanSources={w.workspace?.commercialSampleLoanSources} canConfirmShippingBasis={w.session.hasPermission('products:write')} state={w.state} scopeKey={attachmentScope} onRejection={w.dismissError} proposal={proposals.find(p => p.id === proposalId)} onClose={() => setProposalId('')} run={(command, options) => w.run(command, options)} pendingRequestId={pendingProposalId === proposalId ? w.pending?.requestId : undefined} pendingDecision={pendingProposalId !== proposalId ? undefined : pendingCommand?.type === 'agent.proposal.reject' ? 'reject' : 'confirm'}
     onReplayOriginal={async requestId => !!await w.recover({ requestId })}
@@ -1008,12 +1025,12 @@ export function AssistantPage() {
               <Button variant="quiet" onClick={() => nav.go('assistant', originTaskId, { section: 'tasks' })}>{uiText('打开任务详情')}</Button></> : undefined} />
         </div>}
         {cowork.error && <div className="mist-xz-col mist-xz-banner"><Banner tone="warn" title={uiText("小竹操作未完成")} actions={<Button disabled={cowork.loading} onClick={() => void cowork.reload()}>{uiText("重新读取任务")}</Button>}>{uiText(cowork.error)}</Banner></div>}
-        {(cowork.sendError || cowork.hasPendingSubmission && !cowork.loading) && <div className="mist-xz-col mist-xz-banner"><Banner live variant="status" tone="warn" title={uiText(cowork.sendError || '提交结果待核对')} actions={cowork.hasPendingSubmission ? <Button disabled={busy || cowork.checkingReceipt} loading={cowork.checkingReceipt} onClick={() => void cowork.checkSubmission()}>{uiText('核对提交结果')}</Button> : undefined} /></div>}
+        {(cowork.sendError || cowork.hasPendingSubmission && !cowork.loading) && <div className="mist-xz-col mist-xz-banner"><Banner live variant="status" tone="warn" title={uiText(cowork.sendError || '提交结果待核对')} actions={cowork.hasPendingSubmission ? <Button disabled={viewBusy || cowork.checkingReceipt} loading={cowork.checkingReceipt} onClick={() => void cowork.checkSubmission()}>{uiText('核对提交结果')}</Button> : undefined} /></div>}
         {recoveredSubmission && <div className="mist-xz-col mist-xz-banner"><Banner live variant="status" tone="ok" title={uiText('已找回提交的任务')} /></div>}
         {canChat && cowork.loading && !hasThread ? <div className="mist-xz-scroll"><div className="mist-xz-col mist-xz-loading" role="status" aria-label={uiText('正在读取对话')}><i /><i /><i /><i /></div></div> : hasThread ? <>
           <div className="mist-xz-scroll" ref={scrollRef} onScroll={e => { const el = e.currentTarget, near = el.scrollHeight - el.scrollTop - el.clientHeight < 96; atBottomRef.current = near; setAtBottom(near); }}>
             <div className="mist-xz-col">
-              {useTaskThread ? <XiaozhuThread tasks={visibleTasks} onVoiceTask={canStartTaskVoice ? (task, questionId) => void voice.start(task.id, questionId) : undefined} onPreviewAttachment={previewAttachment} onDownloadAttachment={downloadAttachment} controls={cowork.controls} composerStopTaskId={composerStopTask?.id} onReuseAttachment={cowork.available && !busy && !inCall ? reuseAttachment : undefined} index={index} proposals={w.state?.agentProposals ?? []} onOpenFile={fileId => { const file = w.state?.files.find(f => f.id === fileId); if (!file) { toast(uiText('文件已不可见'), 'bad'); return; } void w.downloadFile(file).catch((e: Error) => toast(e.message, 'bad')); }} onAnswer={(t, id, text) => cowork.answer(t, id, text)} onCancel={t => void cowork.cancel(t)} onResume={t => void cowork.resume(t)} onRetry={cowork.available ? retryTask : undefined} retryBlocked={retryBlocked} onCopy={text => { void navigator.clipboard?.writeText(text).then(() => toast(uiText('已复制')), () => toast(uiText('复制失败，请手动选择文字'), 'bad')); }} onDraft={text => draft(text)} onAutomate={text => { setAutomationSeed(text); setAutomations(true); }} onOpenRecord={(view, id, target) => { if (view) w.go(view, id, target); }} onProposal={setProposalId} onDecide={decide} proposalsBlocked={w.saving || !!w.pending || !!w.pendingCreate} pendingProposalId={pendingProposalId} onRecoverProposal={recoverProposal} />
+              {useTaskThread ? <XiaozhuThread tasks={visibleTasks} onVoiceTask={canStartTaskVoice ? (task, questionId) => void voice.start(task.id, questionId) : undefined} onPreviewAttachment={previewAttachment} onDownloadAttachment={downloadAttachment} controls={cowork.controls} composerStopTaskId={composerStopTask?.id} onReuseAttachment={cowork.available && !viewBusy && !inCall ? reuseAttachment : undefined} index={index} proposals={w.state?.agentProposals ?? []} onOpenFile={fileId => { const file = w.state?.files.find(f => f.id === fileId); if (!file) { toast(uiText('文件已不可见'), 'bad'); return; } void w.downloadFile(file).catch((e: Error) => toast(e.message, 'bad')); }} onAnswer={(t, id, text) => cowork.answer(t, id, text)} onCancel={t => void cowork.cancel(t)} onResume={t => void cowork.resume(t)} onRetry={cowork.available ? retryTask : undefined} retryBlocked={retryBlocked} onCopy={text => { void navigator.clipboard?.writeText(text).then(() => toast(uiText('已复制')), () => toast(uiText('复制失败，请手动选择文字'), 'bad')); }} onDraft={text => draft(text)} onAutomate={text => { setAutomationSeed(text); setAutomations(true); }} onOpenRecord={(view, id, target) => { if (view) w.go(view, id, target); }} onProposal={setProposalId} onDecide={decide} proposalsBlocked={w.saving || !!w.pending || !!w.pendingCreate} pendingProposalId={pendingProposalId} onRecoverProposal={recoverProposal} />
                 : <div className="mist-xz-thread">{messages.map(m => {
                     const msgKey = getMsgKey(m);
                     if (m.role === 'user') return <div key={msgKey} className="mist-xz-turn"><div className="mist-xz-user">{m.content}</div></div>;
@@ -1035,7 +1052,7 @@ export function AssistantPage() {
         <div key={task.id} className="mist-chat-pick">
           <div className="mist-chat-pick-t"><b>{task.name}</b><span>{businessWhen(task.createdAt)}</span></div>
           <Pill>{uiText(xiaozhuTaskStatusLabel(task))}</Pill>
-          <Button size="sm" variant="quiet" aria-label={uiText('核对状态') + ' ' + task.name} disabled={busy}
+          <Button size="sm" variant="quiet" aria-label={uiText('核对状态') + ' ' + task.name} disabled={viewBusy}
             onClick={() => void checkCurrentTask(task.id, true)}>{uiText('核对状态')}</Button>
         </div>
       ))}</div>
@@ -1062,20 +1079,20 @@ export function AssistantPage() {
         ]} onChange={e => { setKind(e.target.value); setQuery(''); }} />
         <TextInput aria-label={uiText(pickingAttachments ? '附件文件名' : '业务关键词')} placeholder={uiText(pickingAttachments ? '附件文件名' : '编号、客户或状态')} value={query} onChange={e => setQuery(e.target.value)} />
       </Toolbar>
-      {pickingAttachments && attachmentError === attachmentLimitMessage && <Banner tone="warn" title={uiText(attachmentLimitMessage)} />}
+      {pickingAttachments && attachmentError === attachmentLimitKey && <Banner tone="warn" title={attachmentLimitMessage} />}
       {pickingAttachments ? <>{attachmentChoices.size ? <div className="mist-chat-picks">{[...attachmentChoices.values()].map(({ task, file }) => {
         const on = attachmentRefs.some(ref => ref.fileId === file.id);
         return <div key={file.id} className="mist-chat-pick" data-on={on || undefined}>
           <div className="mist-chat-pick-t"><b>{file.name}</b><span>{task.name}</span></div>
           <PreviewOriginal name={file.name} onPreview={() => previewAttachment(task, file)} />
           <DownloadOriginal name={file.name} onDownload={() => downloadAttachment(task, file)} />
-          <Button size="sm" variant={on ? 'secondary' : 'ai'} aria-pressed={on} aria-label={ui`${on ? '移除附件' : '引用附件'} ${file.name}`} disabled={busy || !on && !cowork.available}
+          <Button size="sm" variant={on ? 'secondary' : 'ai'} aria-pressed={on} aria-label={ui`${on ? '移除附件' : '引用附件'} ${file.name}`} disabled={viewBusy || !on && !cowork.available}
             onClick={() => { if (on) { setAttachmentRefs(refs => refs.filter(ref => ref.fileId !== file.id)); setAttachmentError(''); } else reuseAttachment(task, file); }}>{uiText(on ? '移除附件' : '加入问题')}</Button>
         </div>;
       })}</div> : <EmptyState title={uiText(cowork.loading ? '正在读取对话' : cowork.hasMore ? '已加载的对话中没有匹配附件' : query.trim() ? '没有匹配的附件' : '此对话暂无附件')} compact />}
         {cowork.hasMore && <XiaozhuMoreHistory loading={cowork.loadingMore} error={cowork.moreError} onLoad={() => void cowork.loadMore()} />}
       </>
-        : w.loading ? <EmptyState title={uiText("正在读取业务记录")} compact /> : data.length ? <div className="mist-chat-picks">{data.map(r => { const on = ids.includes(r.id); return <div key={r.id} className="mist-chat-pick" data-on={on || undefined}><div className="mist-chat-pick-t"><b>{uiText(r.label)}</b><span>{r.detail}</span></div><Button size="sm" variant="quiet" onClick={() => w.go(r.view, r.entityId)}>{uiText("打开来源")}</Button><Button size="sm" variant={on ? 'secondary' : 'ai'} aria-pressed={on} aria-label={ui`${on ? '移除来源' : '加入问题'} ${r.label}`} disabled={busy || (!on && selected.length >= 12)} onClick={() => toggle(r)}>{uiText(on ? '移除来源' : '加入问题')}</Button></div>; })}</div> : <EmptyState title={uiText(canReadSource ? '没有匹配的记录' : '无权查看此类记录')} description={uiText(canReadSource ? '调整检索对象或关键词后再试。' : '请切换检索对象，或联系管理员开通查看权限。')} compact />}
+        : w.loading ? <EmptyState title={uiText("正在读取业务记录")} compact /> : data.length ? <div className="mist-chat-picks">{data.map(r => { const on = ids.includes(r.id); return <div key={r.id} className="mist-chat-pick" data-on={on || undefined}><div className="mist-chat-pick-t"><b>{uiText(r.label)}</b><span>{r.detail}</span></div><Button size="sm" variant="quiet" onClick={() => w.go(r.view, r.entityId)}>{uiText("打开来源")}</Button><Button size="sm" variant={on ? 'secondary' : 'ai'} aria-pressed={on} aria-label={ui`${on ? '移除来源' : '加入问题'} ${r.label}`} disabled={viewBusy || (!on && selected.length >= 12)} onClick={() => toggle(r)}>{uiText(on ? '移除来源' : '加入问题')}</Button></div>; })}</div> : <EmptyState title={uiText(canReadSource ? '没有匹配的记录' : '无权查看此类记录')} description={uiText(canReadSource ? '调整检索对象或关键词后再试。' : '请切换检索对象，或联系管理员开通查看权限。')} compact />}
     </Drawer>
     <Drawer open={drafts} onClose={() => setDrafts(false)} title={uiText("已保存草稿")} sub={uiText("审阅后保存的回复，尚未执行任何业务操作。")} footer={canChat ? <Button icon={FileText} onClick={() => { setDrafts(false); draft(''); }}>{uiText("新建草稿")}</Button> : undefined}>
       {saved.length ? <div className="mist-chat-picks">{saved.map(d => <div key={d.id} className="mist-chat-draft"><b>{d.title}</b><p className="mist-chat-text">{d.content}</p><div className="mist-row">{d.orderId && <PlatformSourceOrder id={d.orderId} />}<span className="mist-note">{d.createdAt.slice(0, 10)}{uiText(" · 尚未执行")}</span></div></div>)}</div> : <EmptyState title={uiText("尚无草稿")} description={uiText("在小竹的回复下点“保存草稿”即可留存。")} compact />}

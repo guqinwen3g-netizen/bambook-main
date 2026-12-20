@@ -757,12 +757,12 @@ export function AssistantDrawer({
   };
 
   const triggerGuideCurrentPage = () => {
-    if (!onGuideCurrentPage) return;
+    if (!onGuideCurrentPage || busy || guideBusy) return;
     if (onGuideCurrentPage() !== false) setMinimized(true);
   };
 
   const triggerMessageGuide = (steps: readonly AssistantChatGuideStep[]) => {
-    if (!onStartGuide) return;
+    if (!onStartGuide || busy || guideBusy) return;
     if (onStartGuide(steps) !== false) setMinimized(true);
   };
 
@@ -922,7 +922,7 @@ export function AssistantDrawer({
                       {hasFooter && (
                         <div className="mist-msg-acts">
                           {m.guideSteps?.length && onStartGuide && (
-                            <Button size="sm" variant="ai" icon={Sparkles} onClick={() => triggerMessageGuide(m.guideSteps!)}>
+                            <Button size="sm" variant="ai" icon={Sparkles} disabled={busy || guideBusy} onClick={() => triggerMessageGuide(m.guideSteps!)}>
                               {hasExecutableUiActions(m.guideSteps)
                                 ? ui`让小竹在界面上帮我操作（${m.guideSteps.length} 步）`
                                 : ui`开启原地光晕引导（${m.guideSteps.length} 步）`}
@@ -952,7 +952,7 @@ export function AssistantDrawer({
             <button
               type="button"
               className="mist-ai-guide-trigger"
-              disabled={guideBusy}
+              disabled={busy || guideBusy}
               onClick={triggerGuideCurrentPage}
             >
               <Icon icon={Sparkles} size="xs" />
@@ -964,7 +964,7 @@ export function AssistantDrawer({
         {suggestions.length > 0 && (
           <div className="mist-sugg">
             {suggestions.map(s => (
-              <button key={s} type="button" onClick={() => send(uiText(s))}>
+              <button key={s} type="button" disabled={busy} onClick={() => send(uiText(s))}>
                 {uiText(s)}
               </button>
             ))}

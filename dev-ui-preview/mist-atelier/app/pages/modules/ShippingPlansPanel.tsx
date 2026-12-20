@@ -278,7 +278,7 @@ type PoolRow = {
   remainingOrdered: number;
 };
 
-const PLAN_STATE_LABEL: Record<FulfillmentShippingPlan['state'], string> = {
+export const PLAN_STATE_LABEL: Record<FulfillmentShippingPlan['state'], string> = {
   planned: '计划中',
   converted: '已转出运',
   cancelled: '已取消',
