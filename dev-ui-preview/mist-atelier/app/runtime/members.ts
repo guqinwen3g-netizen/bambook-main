@@ -1,6 +1,7 @@
 /** 负责人 / 经手人选择：公司库以当前公司名册为准；本机旧空间兼容所有者与被授权成员。服务端仍按账号 ID 校验。 */
 import type { MistState } from '../../../../server/src/shared/mistWorkspace';
 import { accountOwnedObjects, type MistBusinessGroup } from '../../../../server/src/shared/mistAccounts';
+import { uiText } from '../../../../services/interfaceLanguage';
 
 export type MistMemberOption = { id: string; name: string; groups: MistBusinessGroup[]; owner: boolean };
 type Envelope = { ownerId?: string; access?: { companyLibrary?: boolean } } | null | undefined;
@@ -31,11 +32,16 @@ export function workspaceMembers(envelope: Envelope, state: MistState | null | u
 export function memberSelectOptions(members: MistMemberOption[], options: { group?: MistBusinessGroup; current?: { id?: string; name?: string } } = {}) {
   const list = members;
   const dup = (name: string) => members.filter(m => m.name === name).length > 1;
-  const rows = list.map(m => ({ value: m.id, label: dup(m.name) ? `${m.name} · ${m.id}` : m.name }));
+  const rows = list.map(m => ({ value: m.id, label: dup(m.name) ? `${m.name} · ${m.id}` : m.name, preserveLabel: true }));
   const current = options.current;
   if (current?.id && !rows.some(r => r.value === current.id)) {
     const member = members.find(m => m.id === current.id);
-    rows.unshift({ value: current.id, label: `${current.name || member?.name || current.id}（已不在本公司成员中）` });
+    const suffix = uiText('（已不在本公司）');
+    rows.unshift({
+      value: current.id,
+      label: `${current.name || member?.name || current.id}${suffix.startsWith('(') ? ' ' : ''}${suffix}`,
+      preserveLabel: true,
+    });
   }
   return rows;
 }
