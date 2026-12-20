@@ -10,7 +10,7 @@ import {ClaimReplacementWork} from './ClaimReplacementWork';
 import {ReplacementExportReviewBlock,parseReplacementUnitPrice} from './ReplacementExportReviewBlock';
 const bridge=vi.hoisted(()=>({value:null as any}));
 vi.mock('../../nav',()=>({useNav:()=>({route:{view:'claims',id:'case'}})}));
-vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>bridge.value}));
+vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>bridge.value,useOptionalMistWorkspace:()=>bridge.value??undefined}));
 let host:HTMLDivElement,root:Root;
 beforeEach(()=>{localStorage.clear();(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;const state=createMistState({id:()=>'',now:'2026-10-13T08:00:00Z',actorName:'Test'},'empty');state.files.push({id:'proof',name:'补发确认.pdf'} as any);state.orders.push({id:'old',code:'SO-OLD',governance:{contract:{incoterm:'CPT',deliveryPlace:'柏林'}}} as any);state.platform.claims.push({id:'case',code:'CLM',orderId:'old',state:'Processing',fileIds:['proof'],dispositions:[{id:'approved-replace',kind:'Replace',state:'Executed',quantity:1,unit:'件',fileIds:['proof'],goodsSource:{name:'羊毛大衣'}}]} as any);bridge.value={state,workspace:{id:'space'},saving:false,pending:null,downloadFile:vi.fn()};host=document.createElement('div');document.body.append(host);root=createRoot(host);});
 afterEach(()=>{act(()=>root.unmount());host.remove();localStorage.clear();});
@@ -96,6 +96,47 @@ it('W87-Fix-C: aligns unitPrice validation with backend 4-decimal contract and i
  await expect(spec.submit({unitPrice:'1.23456',originalDeclarationNo:'OLD',returnReference:'RT1',taxHandling:'t',basis:'b',fileId:'proof'})).rejects.toThrow('申报单价须为正数，最多四位小数');
  await expect(spec.submit({unitPrice:1e9+0.01,originalDeclarationNo:'OLD',returnReference:'RT1',taxHandling:'t',basis:'b',fileId:'proof'})).rejects.toThrow('申报单价不能超过 1000000000');
  expect(a.command).not.toHaveBeenCalled();
+});
+
+it('W144: locks expectedRevision on attach and create, preserves on retry, handles 0, advances monotonically and consumes missing receipt revision',async()=>{
+ const state=bridge.value.state;
+ state.platform.claims[0].fileIds=[];
+ state.platform.claims[0].dispositions[0].fileIds=[];
+ bridge.value={...bridge.value,workspace:{id:'space',revision:0}};
+ const open=vi.fn(),onOrder=vi.fn();
+ const command=vi.fn()
+  .mockRejectedValueOnce(new Error('409'))
+  .mockResolvedValueOnce({revision:2})
+  .mockResolvedValueOnce({})
+  .mockResolvedValueOnce({});
+ const mountComp=()=>act(()=>root.render(<MistRoot><ToastProvider><ClaimReplacementWork state={state} claim={state.platform.claims[0]} canCreate={true} busy={false} open={open} command={command} onOrder={onOrder}/></ToastProvider></MistRoot>));
+ mountComp();
+ await act(async()=>getByRole(host,'button',{name:'上传案件事实附件'}).click());
+ const attachSpec=open.mock.calls[0][0];
+ // Background advances workspace revision to 5 before submit
+ bridge.value={...bridge.value,workspace:{id:'space',revision:5}};
+ mountComp();
+ await expect(attachSpec.submit({fileIds:'proof'})).rejects.toThrow('409');
+ expect(command).toHaveBeenLastCalledWith({type:'platform.claim.attachFiles',payload:{id:'case',fileIds:['proof']}},{expectedRevision:0});
+ await attachSpec.submit({fileIds:'proof'});
+ expect(command).toHaveBeenLastCalledWith({type:'platform.claim.attachFiles',payload:{id:'case',fileIds:['proof']}},{expectedRevision:0});
+
+ // Unlock create with stale workspace revision 1; receipt revision 2 must win (no regression)
+ state.platform.claims[0].fileIds=['proof'];
+ bridge.value={...bridge.value,workspace:{id:'space',revision:1}};
+ mountComp();
+ await act(async()=>getByRole(host,'button',{name:'生成补发订单'}).click());
+ const createSpec=open.mock.calls[1][0];
+ await createSpec.submit({due:'2026-11-01',incoterm:'CPT',deliveryPlace:'柏林',fileId:'proof'});
+ expect(command).toHaveBeenLastCalledWith({type:'platform.claim.replacement.createOrder',payload:{id:'approved-replace',due:'2026-11-01',incoterm:'CPT',deliveryPlace:'柏林',confirmationFileIds:['proof']}},{expectedRevision:2});
+
+ // Last call returned {} without revision -> consumed revision 2 prevents re-capturing stale 2
+ bridge.value={...bridge.value,workspace:{id:'space',revision:2}};
+ mountComp();
+ await act(async()=>getByRole(host,'button',{name:'生成补发订单'}).click());
+ const afterConsumed=open.mock.calls[2][0];
+ await afterConsumed.submit({due:'2026-11-01',incoterm:'CPT',deliveryPlace:'柏林',fileId:'proof'});
+ expect(command.mock.calls.at(-1)).toHaveLength(1);
 });
 
 it('W92 S1: makes incoterm optional for domestic orders and required for export orders',async()=>{

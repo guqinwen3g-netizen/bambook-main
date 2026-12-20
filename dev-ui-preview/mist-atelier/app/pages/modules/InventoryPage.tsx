@@ -465,12 +465,14 @@ export function InventoryPage() {
   const repairSpec = (stock:FulfillmentStock,handback=false):ModuleEditorSpec|null => {
     const record=f?.receivedRecords.find(row=>row.stockId===stock.id),goods=state?.platform.claimGoods.find(row=>row.id===stock.goodsId);
     if(!state||!record||!goods)return null;const job=latestClaimRepair(goods,record.id);
-    return handback&&job?repairHandbackSpec(state,goods,job,run):repairRecordSpec(state,goods,record,run);
+    const openedRevision=validRevision(liveSource.current.revision);
+    return handback&&job?repairHandbackSpec(state,goods,job,run,openedRevision):repairRecordSpec(state,goods,record,run,openedRevision);
   };
   const custodySpec=(stock:FulfillmentStock,returning=false):ModuleEditorSpec|null=>{
     const record=f?.receivedRecords.find(row=>row.stockId===stock.id),goods=state?.platform.claimGoods.find(row=>row.id===stock.goodsId);
     if(!state||!record||!goods)return null;const trip=pendingRepairDispatch(goods,record.id);
-    return returning?(trip?repairReturnSpec(state,goods,record,trip,run):null):repairDispatchSpec(state,goods,record,run);
+    const openedRevision=validRevision(liveSource.current.revision);
+    return returning?(trip?repairReturnSpec(state,goods,record,trip,run,openedRevision):null):repairDispatchSpec(state,goods,record,run,openedRevision);
   };
   const canStockWrite = (_stock: FulfillmentStock) => {
     return can;
