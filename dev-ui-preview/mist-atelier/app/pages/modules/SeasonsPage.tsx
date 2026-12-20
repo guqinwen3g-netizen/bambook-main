@@ -18,6 +18,7 @@ import { ActionBar, DetailBlock, DetailBody, ListDetail, ListDetailPage, Preview
 import { quotationStage } from './QuotationsPage';
 import { CURRENCIES } from '../../runtime/tradeOptions';
 import { FailureNotice } from '../../runtime/FailureNotice';
+import { isMarketRevisionConflict } from './marketShared';
 
 const PAGE_SIZE = 20;
 type Tab = 'seasons' | 'trends' | 'shows';
@@ -147,7 +148,12 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
         { key: 'amount', label: '预计金额' }, { key: 'currency', label: '币种', type: 'choice', options: CURRENCIES, strict: true }, { key: 'expectedDate', label: '预计成交日', type: 'date' }],
       submit: async v => { const opp = v.withOpportunity ? { title: String(v.title ?? '').trim(), domain: String(v.domain) as 'garment' | 'fabric', amount: String(v.amount ?? ''), currency: String(v.currency ?? '').toUpperCase(), expectedDate: String(v.expectedDate ?? '') } : null;
         if (opp && (!opp.title || !opp.expectedDate)) throw new Error('建立商机须填写商机名称与预计成交日');
-        await run({ type: 'market.lead.convertToCrm', payload: { id: l.id, customerId: String(v.customerId ?? '') || undefined, opportunity: opp } }, expectedRevision === undefined ? undefined : { expectedRevision }); } };
+        try {
+          await run({ type: 'market.lead.convertToCrm', payload: { id: l.id, customerId: String(v.customerId ?? '') || undefined, opportunity: opp } }, expectedRevision === undefined ? undefined : { expectedRevision });
+        } catch (err) {
+          if (isMarketRevisionConflict(err)) throw new Error('资料已刷新，请关闭后重新打开。');
+          throw err;
+        } } };
   };
   const progressSpec = (l: MarketLead, next: 'Following' | 'Lost'): ModuleEditorSpec => ({ title: next === 'Lost' ? `标记 ${l.name} 已流失` : `记录 ${l.name} 跟进`, submitLabel: '保存', initialValues: { note: '', followUpDate: next === 'Lost' ? '' : nextFollowUpDefault() }, fields: [{ key: 'note', label: next === 'Lost' ? '流失原因' : '跟进内容', type: 'textarea', required: true }, ...(next === 'Lost' ? [] : [{ key: 'followUpDate', label: '下次跟进', type: 'date' as const, required: true }])], submit: v => run({ type: 'market.showLead.transition', payload: { id: l.id, status: next, note: String(v.note ?? ''), ...(next === 'Lost' ? {} : { followUpDate: String(v.followUpDate ?? '') }) } }) });
 
@@ -193,9 +199,9 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
     { key: 'leads', header: '线索 / 转化', width: '96px', align: 'right', render: x => { const ls = showLeads(x); return <span className="mist-num">{ls.length} / {ls.filter(l => l.status === 'Converted').length}</span>; } },
     { key: 'status', header: '状态', width: '84px', render: x => <Pill tone={SHOW_STATUS[x.status].tone}>{uiText(SHOW_STATUS[x.status].label)}</Pill> },
   ];
-  const detail = tab === 'seasons' ? (selSeason && <SeasonDetail s={selSeason} state={state} day={day} can={can} canReviewReports={canReviewReports} canReadOrders={canReadOrders} locked={locked} onEdit={() => setDialog(seasonSpec(selSeason))} onReview={() => setDialog({ title: selSeason.review ? `更新 ${selSeason.name} 回顾` : `生成 ${selSeason.name} 回顾`, submitLabel: selSeason.review ? '更新回顾' : '生成回顾', description: selSeason.review ? `将替换 ${selSeason.review.at.slice(0, 10)} 的回顾快照。` : undefined, fields: [], initialValues: {}, submit: () => run({ type: 'market.season.review', payload: { id: selSeason.id } }) })} onOpen={(view, id, extra) => go(view, id, extra)} onTab={(t, id) => { go('seasons', id, { section: t }); setPicked(id); }} attachments={attachments('season', selSeason, !can)} history={history(selSeason.id)} />)
+  const detail = tab === 'seasons' ? (selSeason && <SeasonDetail s={selSeason} workspaceId={workspace?.id ?? ''} state={state} day={day} can={can} canReviewReports={canReviewReports} canReadOrders={canReadOrders} locked={locked} onEdit={() => setDialog(seasonSpec(selSeason))} onReview={() => setDialog({ title: selSeason.review ? `更新 ${selSeason.name} 回顾` : `生成 ${selSeason.name} 回顾`, submitLabel: selSeason.review ? '更新回顾' : '生成回顾', description: selSeason.review ? `将替换 ${selSeason.review.at.slice(0, 10)} 的回顾快照。` : undefined, fields: [], initialValues: {}, submit: () => run({ type: 'market.season.review', payload: { id: selSeason.id } }) })} onOpen={(view, id, extra) => go(view, id, extra)} onTab={(t, id) => { go('seasons', id, { section: t }); setPicked(id); }} attachments={attachments('season', selSeason, !can)} history={history(selSeason.id)} />)
     : tab === 'trends' ? (selTrend && <TrendDetail t={selTrend} state={state} season={seasonName(selTrend.seasonId)} can={can} locked={locked} onEdit={() => setDialog(trendSpec(selTrend))} onOpen={(view, id, extra) => go(view, id, extra)} attachments={attachments('trend', selTrend, !can)} history={history(selTrend.id)} />)
-    : (selShow && <ShowDetail x={selShow} leads={showLeads(selShow)} day={day} season={seasonName(selShow.seasonId)} can={can} canCrm={canCrm} canMarketing={canMarketing} locked={locked} onEdit={() => setDialog(showSpec(selShow))} onLead={l => setDialog(leadSpec(selShow, l))} onConvert={l => setDialog(convertSpec(l))} onProgress={(l, n) => setDialog(progressSpec(l, n))} onOpen={(view, id, extra) => go(view, id, extra)} attachments={attachments('show', selShow, !can)} history={history(selShow.id)} />);
+    : (selShow && <ShowDetail x={selShow} workspaceId={workspace?.id ?? ''} leads={showLeads(selShow)} day={day} season={seasonName(selShow.seasonId)} can={can} canCrm={canCrm} canMarketing={canMarketing} locked={locked} onEdit={() => setDialog(showSpec(selShow))} onLead={l => setDialog(leadSpec(selShow, l))} onConvert={l => setDialog(convertSpec(l))} onProgress={(l, n) => setDialog(progressSpec(l, n))} onOpen={(view, id, extra) => go(view, id, extra)} attachments={attachments('show', selShow, !can)} history={history(selShow.id)} />);
   // mar49：未被引用的季节、趋势、展会可作废（服务端校验引用）。
   const voidTarget = tab === 'seasons' ? selSeason && { kind: 'season' as const, id: selSeason.id, name: selSeason.name } : tab === 'trends' ? selTrend && { kind: 'trend' as const, id: selTrend.id, name: selTrend.name } : selShow && { kind: 'show' as const, id: selShow.id, name: selShow.name };
   const voidBar = can && voidTarget ? <div className="mist-row mist-module-actions"><Button variant="quiet" disabled={locked} onClick={() => setDialog({ title: `作废 ${voidTarget.name}`, submitLabel: '作废', submitVariant: 'danger', fields: [{ key: 'reason', label: '作废原因（录入错误等）', type: 'textarea', required: true }], initialValues: { reason: '' }, submit: async v => { await run({ type: 'market.season.void', payload: { kind: voidTarget.kind, id: voidTarget.id, reason: String(v.reason || '') } }); if (scope.isCurrent()) { setPicked(null); setDrawer(false); go('seasons', undefined, { section: tab }); } } })}>{uiText('作废')}</Button></div> : null;
@@ -230,9 +236,11 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
   </MistPage>;
 }
 
-function SeasonDetail({ s, state, day, can, canReviewReports, canReadOrders, locked, onEdit, onReview, onOpen, onTab, attachments, history }: { s: MarketSeason; state: MistState | null; day: string; can: boolean; canReviewReports: boolean; canReadOrders: boolean; locked: boolean; onEdit: () => void; onReview: () => void; onOpen: (view: string, id?: string, extra?: Record<string, string | undefined>) => void; onTab: (t: Tab, id: string) => void; attachments: React.ReactNode; history: React.ReactNode }) {
+function SeasonDetail({ s, workspaceId, state, day, can, canReviewReports, canReadOrders, locked, onEdit, onReview, onOpen, onTab, attachments, history }: { s: MarketSeason; workspaceId: string; state: MistState | null; day: string; can: boolean; canReviewReports: boolean; canReadOrders: boolean; locked: boolean; onEdit: () => void; onReview: () => void; onOpen: (view: string, id?: string, extra?: Record<string, string | undefined>) => void; onTab: (t: Tab, id: string) => void; attachments: React.ReactNode; history: React.ReactNode }) {
   const b = seasonBusiness(state, s), left = daysBetween(day, s.endDate), toStart = daysBetween(day, s.startDate);
-  const quotesPagination = useTablePagination(b.quotations.length, s.id, PAGE_SIZE);
+  const ordersPagination = useTablePagination(b.orders.length, `${workspaceId}\0orders\0${s.id}`, 6);
+  const pagedOrders = b.orders.slice(ordersPagination.start, ordersPagination.end);
+  const quotesPagination = useTablePagination(b.quotations.length, `${workspaceId}\0quotations\0${s.id}`, PAGE_SIZE);
   const pagedQuotations = b.quotations.slice(quotesPagination.start, quotesPagination.end);
   const seasonTiming = toStart !== null && toStart > 0 ? ui`${toStart} 天后开始` : left !== null && left >= 0 ? ui`还剩 ${left} 天` : left !== null ? ui`已结束 ${-left} 天` : null;
   const writeReason = !can ? '没有季节写权限' : false;
@@ -247,12 +255,18 @@ function SeasonDetail({ s, state, day, can, canReviewReports, canReadOrders, loc
     {s.note && <p className="mist-sub">{s.note}</p>}
     <DetailBlock title={uiText("里程碑")}>{s.milestones.length ? <Checklist items={[...s.milestones].sort((a, c) => a.date.localeCompare(c.date)).map(x => { const delta = daysBetween(day, x.date); return { label: x.label, done: x.date < day, note: x.date < day || delta === null ? x.date : `${x.date} · ${delta === 0 ? uiText('今天') : ui`${delta} 天后`}` }; })} /> : <span className="mist-muted">{uiText("未设里程碑。")}</span>}</DetailBlock>
     {!!(b.orders.length || b.quotations.length) && <DetailBlock title={uiText("本季业务")}>
-      <div className="mist-col" style={{ gap: 0 }} data-season-business>
-        {b.orders.slice(0, 6).map(o => <div key={o.id} className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0' }}><Pill tone="accent">{uiText("订单")}</Pill><Mono>{o.code}</Mono><span style={{ flex: '1 1 8em', minWidth: 0 }} className="mist-muted">{o.customer} · {o.state}</span><Button variant="quiet" onClick={() => onOpen('orders/detail', o.id)}>{uiText("打开")}</Button></div>)}
-        {b.orders.length > 6 && <div className="mist-row" style={{ gap: 8, padding: '6px 0' }} data-season-orders-more><span className="mist-note">{ui`另有 ${b.orders.length - 6} 单未显示`}</span><span className="mist-spacer" /><Button variant="quiet" onClick={() => onOpen('orders')}>{uiText("查看全部")}</Button></div>}
-        {pagedQuotations.map(q => <div key={q.id} className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0' }}><Pill>{uiText("报价")}</Pill><Mono>{q.code}</Mono><span style={{ flex: '1 1 8em', minWidth: 0 }} className="mist-muted mist-num">{q.currency} {q.total}</span><Button variant="quiet" onClick={() => onOpen('quotations', q.id)}>{uiText("打开")}</Button></div>)}
+      <div className="mist-col" style={{ gap: 12 }} data-season-business>
+        {!!b.orders.length && <div className="mist-col" style={{ gap: 0 }} data-season-orders>
+          <span className="mist-note" style={{ paddingBottom: 4 }}>{uiText("订单")} · {b.orders.length}</span>
+          {pagedOrders.map(o => <div key={o.id} className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0' }}><Pill tone="accent">{uiText("订单")}</Pill><Mono>{o.code}</Mono><span style={{ flex: '1 1 8em', minWidth: 0 }} className="mist-muted">{o.customer} · {o.state}</span><Button variant="quiet" onClick={() => onOpen('orders/detail', o.id)}>{uiText("打开")}</Button></div>)}
+          {ordersPagination.pages > 1 && <div className="mist-row" style={{ paddingTop: 8 }}><Pagination page={ordersPagination.page} pages={ordersPagination.pages} onChange={ordersPagination.setPage} /></div>}
+        </div>}
+        {!!b.quotations.length && <div className="mist-col" style={{ gap: 0 }} data-season-quotations>
+          <span className="mist-note" style={{ paddingBottom: 4 }}>{uiText("报价")} · {b.quotations.length}</span>
+          {pagedQuotations.map(q => <div key={q.id} className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0' }}><Pill>{uiText("报价")}</Pill><Mono>{q.code}</Mono><span style={{ flex: '1 1 8em', minWidth: 0 }} className="mist-muted mist-num">{q.currency} {q.total}</span><Button variant="quiet" onClick={() => onOpen('quotations', q.id)}>{uiText("打开")}</Button></div>)}
+          {quotesPagination.pages > 1 && <div className="mist-row" style={{ paddingTop: 8 }}><Pagination page={quotesPagination.page} pages={quotesPagination.pages} onChange={quotesPagination.setPage} /></div>}
+        </div>}
       </div>
-      {quotesPagination.pages > 1 && <div className="mist-row" style={{ paddingTop: 8 }}><Pagination page={quotesPagination.page} pages={quotesPagination.pages} onChange={quotesPagination.setPage} /></div>}
     </DetailBlock>}
     {!!(b.trends.length || b.shows.length) && <DetailBlock title={uiText("趋势与展会")}><div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}>
       {b.trends.map(t => <Button key={t.id} variant="quiet" icon={Sparkles} onClick={() => onTab('trends', t.id)}>{t.name}</Button>)}
@@ -278,12 +292,12 @@ function TrendDetail({ t, state, season, can, locked, onEdit, onOpen, attachment
   </DetailBody>;
 }
 
-function ShowDetail({ x, leads, day, season, can, canCrm, canMarketing, locked, onEdit, onLead, onConvert, onProgress, onOpen, attachments, history }: { x: MarketShow; leads: MarketLead[]; day: string; season: string; can: boolean; canCrm: boolean; canMarketing: boolean; locked: boolean; onEdit: () => void; onLead: (l?: MarketLead) => void; onConvert: (l: MarketLead) => void; onProgress: (l: MarketLead, n: 'Following' | 'Lost') => void; onOpen: (view: string, id?: string, extra?: Record<string, string | undefined>) => void; attachments: React.ReactNode; history: React.ReactNode }) {
+function ShowDetail({ x, workspaceId, leads, day, season, can, canCrm, canMarketing, locked, onEdit, onLead, onConvert, onProgress, onOpen, attachments, history }: { x: MarketShow; workspaceId: string; leads: MarketLead[]; day: string; season: string; can: boolean; canCrm: boolean; canMarketing: boolean; locked: boolean; onEdit: () => void; onLead: (l?: MarketLead) => void; onConvert: (l: MarketLead) => void; onProgress: (l: MarketLead, n: 'Following' | 'Lost') => void; onOpen: (view: string, id?: string, extra?: Record<string, string | undefined>) => void; attachments: React.ReactNode; history: React.ReactNode }) {
   const converted = leads.filter(l => l.status === 'Converted').length, overdue = leads.filter(l => l.status !== 'Converted' && l.status !== 'Lost' && l.followUpDate && l.followUpDate < day).length;
   const writeReason = !can ? '没有季节写权限' : false, convertReason = !canCrm ? '没有客户关系写权限' : !canMarketing ? '需要营销写权限' : false;
   const order: Record<MarketLead['status'], number> = { New: 0, Following: 1, Contacted: 1, Qualified: 1, Converted: 2, Lost: 3 };
   const sortedLeads = [...leads].sort((a, b) => order[a.status] - order[b.status] || (a.followUpDate || '9').localeCompare(b.followUpDate || '9'));
-  const leadsPagination = useTablePagination(sortedLeads.length, x.id, PAGE_SIZE);
+  const leadsPagination = useTablePagination(sortedLeads.length, `${workspaceId}\0leads\0${x.id}`, PAGE_SIZE);
   const pagedLeads = sortedLeads.slice(leadsPagination.start, leadsPagination.end);
   return <DetailBody data-show-detail={x.id} heading={<div><span className="mist-muted">{x.location}</span><div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{x.name}</div></div>}>
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={SHOW_STATUS[x.status].tone}>{uiText(SHOW_STATUS[x.status].label)}</Pill><Pill>{season}</Pill>{overdue > 0 && <Pill tone="warn">{overdue}{uiText(" 条线索跟进逾期")}</Pill>}</div>
@@ -308,6 +322,7 @@ function ShowDetail({ x, leads, day, season, can, canCrm, canMarketing, locked, 
       </div>; })}</div> : <span className="mist-muted">{uiText("还没有线索。展会现场交换的名片可在这里录入。")}</span>}
       {leadsPagination.pages > 1 && <div className="mist-row" style={{ paddingTop: 8 }}><Pagination page={leadsPagination.page} pages={leadsPagination.pages} onChange={leadsPagination.setPage} /></div>}
       {!canCrm && <span className="mist-note">{uiText("转入 CRM 需要客户关系写权限。")}</span>}
+      {canCrm && !canMarketing && <span className="mist-note">{uiText("需要营销写权限")}</span>}
     </DetailBlock>
     <DetailBlock title={uiText("附件")}>{attachments}</DetailBlock>
     <DetailBlock title={uiText("处理记录")}>{history}</DetailBlock>

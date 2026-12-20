@@ -834,6 +834,10 @@ describe('contact.delete and market.lead.convertToCrm enforce customer and lead 
     try {
       // 仅持 relations:write + marketing:write + seasons:write（模拟受限业务员）
       auth.users.get('demo-sales')!.permissions = [...new Set([...prevGrants, 'marketing:write', 'seasons:write', 'relations:write'])];
+      const snapshotBefore = structuredClone({
+        leads: db.workspaces.get(workspaceId)!.state.market.leads,
+        customers: db.workspaces.get(workspaceId)!.state.customers,
+      });
       // 1) 无主线索仍不可指派给范围外成员（403）
       await expect(repo.execute(actor('demo-sales'), workspaceId, {
         requestId: randomUUID(), expectedRevision: 0,
@@ -844,6 +848,11 @@ describe('contact.delete and market.lead.convertToCrm enforce customer and lead 
         requestId: randomUUID(), expectedRevision: 0,
         command: { type: 'market.lead.convertToCrm', payload: { id: 'lead-w126-unowned-other-cust', opportunity: null } },
       })).rejects.toMatchObject({ status: 404 });
+      // 失败的 403/404 请求不得产生任何副作用
+      expect({
+        leads: db.workspaces.get(workspaceId)!.state.market.leads,
+        customers: db.workspaces.get(workspaceId)!.state.customers,
+      }).toEqual(snapshotBefore);
       // 3) 无主且未绑定他人客户的线索可正常转入 CRM，新客户归属当前操作人（保留 L97 流程）
       const ok = await repo.execute(actor('demo-sales'), workspaceId, {
         requestId: randomUUID(), expectedRevision: 0,
@@ -851,6 +860,22 @@ describe('contact.delete and market.lead.convertToCrm enforce customer and lead 
       });
       const newCustId = ok.receipt.result.customerId;
       expect(db.workspaces.get(workspaceId)!.state.customers.find((c: any) => c.id === newCustId).ownerId).toBe('demo-sales');
+
+      // 4) 过期 expectedRevision 在同一线索被并发更新后必须返回 409 REVISION_CONFLICT 且无新建客户副作用
+      (db.workspaces.get(workspaceId)!.state as any).market.leads.push(
+        { id: 'lead-w126-race', name: 'Eva', company: 'Race Co', email: 'eva@race.test', phone: '', demand: '色卡', source: 'show', parentId: 'show-w126', customerId: '', followUpDate: '2026-11-01', estimatedValue: '300', actualValue: '0', currency: 'USD', status: 'New', convertedAt: null, ownerId: 'demo-sales', owner: 'demo-sales', note: '', fileIds: [], createdAt: '2026-10-13T00:00:00.000Z', updatedAt: '2026-10-13T00:00:00.000Z' },
+      );
+      const revBeforeRace = db.workspaces.get(workspaceId)!.revision;
+      await repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: revBeforeRace,
+        command: { type: 'market.showLead.transition', payload: { id: 'lead-w126-race', status: 'Following', note: '并发跟进更新' } },
+      });
+      const customersBeforeConflict = db.workspaces.get(workspaceId)!.state.customers.length;
+      await expect(repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: revBeforeRace,
+        command: { type: 'market.lead.convertToCrm', payload: { id: 'lead-w126-race', opportunity: null } },
+      })).rejects.toMatchObject({ status: 409, code: 'REVISION_CONFLICT' });
+      expect(db.workspaces.get(workspaceId)!.state.customers.length).toBe(customersBeforeConflict);
     } finally {
       auth.users.get('demo-sales')!.permissions = prevGrants;
     }

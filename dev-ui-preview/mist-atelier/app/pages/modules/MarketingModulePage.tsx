@@ -18,6 +18,7 @@ import {
   MarketDetailCard,
   MarketHistory,
   MarketProductLinks,
+  isMarketRevisionConflict,
   marketCsv,
   marketField,
   marketFormValues,
@@ -85,14 +86,19 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
       ],
       submit: async v => {
         if (v.withOpportunity && (!marketText(v, 'title').trim() || !['garment', 'fabric'].includes(marketText(v, 'domain')) || !marketText(v, 'expectedDate'))) throw new Error('请填写商机名称、业务板块与预计成交日');
-        return w.command({
-          type: 'market.lead.convertToCrm',
-          payload: {
-            id: r.id,
-            customerId: marketText(v, 'customerId') || undefined,
-            opportunity: v.withOpportunity ? { title: marketText(v, 'title'), domain: marketText(v, 'domain') as 'garment' | 'fabric', amount: marketText(v, 'amount'), currency: marketText(v, 'currency'), expectedDate: marketText(v, 'expectedDate') } : null,
-          },
-        }, expectedRevision === undefined ? undefined : { expectedRevision });
+        try {
+          return await w.command({
+            type: 'market.lead.convertToCrm',
+            payload: {
+              id: r.id,
+              customerId: marketText(v, 'customerId') || undefined,
+              opportunity: v.withOpportunity ? { title: marketText(v, 'title'), domain: marketText(v, 'domain') as 'garment' | 'fabric', amount: marketText(v, 'amount'), currency: marketText(v, 'currency'), expectedDate: marketText(v, 'expectedDate') } : null,
+            },
+          }, expectedRevision === undefined ? undefined : { expectedRevision });
+        } catch (err) {
+          if (isMarketRevisionConflict(err)) throw new Error('资料已刷新，请关闭后重新打开。');
+          throw err;
+        }
       },
     };
   };
@@ -245,7 +251,7 @@ export function MarketingPage() {
     {w.error && <FailureNotice title="数据未加载" detail={w.error} retry={() => void w.refresh()} />}
     {w.loading && <div className="mist-col" style={{ gap: 12, padding: '16px 0', maxWidth: 680 }} role="status" aria-busy="true" aria-label={uiText('正在加载…')}><Skeleton height={18} width="36%" /><Skeleton height={12} /><Skeleton height={12} width="72%" /></div>}
   </MistPage>;
-  if (tab === 'leads') return <MistPage><PageHeader eyebrow={uiText('客户与市场 · 线索')} title={uiText('营销推广')} />{tabs}<LeadPool state={w.state} today={marketBusinessDate(businessNow())} onOpen={l => l.source === 'campaign' ? w.go('marketing', undefined, { section: 'campaign-leads:' + l.parentId }) : w.go('seasons', l.parentId, { section: 'shows' })} /></MistPage>;
+  if (tab === 'leads') return <MistPage><PageHeader eyebrow={uiText('客户与市场 · 线索')} title={uiText('营销推广')} />{tabs}<LeadPool state={w.state} today={marketBusinessDate(businessNow())} scopeKey={w.workspace?.id ?? ''} onOpen={l => l.source === 'campaign' ? w.go('marketing', undefined, { section: 'campaign-leads:' + l.parentId }) : w.go('seasons', l.parentId, { section: 'shows' })} /></MistPage>;
   if (tab === 'lookbooks') return <ModuleWorkbench
     title="营销推广"
     eyebrow={uiText("客户与市场 · 产品画册")}

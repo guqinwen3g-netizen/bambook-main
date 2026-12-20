@@ -305,7 +305,7 @@ describe('季节性与趋势', () => {
     expect(rowsOf('展会列表')).toHaveLength(2);
   });
 
-  it('W126: 季节详情订单超 6 单显示剩余提示且报价按 20 条/页分页，展会详情线索按 20 条/页分页', async () => {
+  it('W126: 季节详情订单与报价各自独立分页，展会详情线索按 20 条/页分页', async () => {
     const s = season('AW27');
     const orderTpl = state.orders[0];
     state.orders = Array.from({ length: 8 }, (_, i) => ({
@@ -325,19 +325,23 @@ describe('季节性与趋势', () => {
     }));
     await mount(s.id, undefined, 'full');
     const sd = host.querySelector(`[data-season-detail="${s.id}"]`)!;
-    const biz = sd.querySelector('[data-season-business]')!;
-    expect(biz.textContent).toContain('SO-AW27-6');
-    expect(biz.textContent).not.toContain('SO-AW27-7');
-    const more = sd.querySelector('[data-season-orders-more]')!;
-    expect(more.textContent).toContain('另有 2 单未显示');
-    await click(button('查看全部', more));
-    expect(go).toHaveBeenCalledWith('orders', undefined, undefined);
+    const ordersBox = sd.querySelector('[data-season-orders]')!;
+    expect(ordersBox.textContent).toContain('SO-AW27-6');
+    expect(ordersBox.textContent).not.toContain('SO-AW27-7');
+    expect(sd.textContent).not.toContain('未显示');
+    await click(ordersBox.querySelector('button[aria-label="下一页"]') as HTMLButtonElement);
+    expect(sd.querySelector('[data-season-orders]')!.textContent).toContain('SO-AW27-7');
+    expect(sd.querySelector('[data-season-orders]')!.textContent).toContain('SO-AW27-8');
+    expect(go).not.toHaveBeenCalled();
 
-    expect(biz.querySelectorAll('.mist-quote-line').length).toBe(6 + 20);
-    expect(sd.textContent).toContain('1 / 2');
-    await click(sd.querySelector('button[aria-label="下一页"]') as HTMLButtonElement);
-    expect(sd.textContent).toContain('2 / 2');
-    expect(sd.querySelector('[data-season-business]')!.querySelectorAll('.mist-quote-line').length).toBe(6 + 2);
+    const quotesBox = sd.querySelector('[data-season-quotations]')!;
+    expect(quotesBox.querySelectorAll('.mist-quote-line')).toHaveLength(20);
+    expect(quotesBox.textContent).toContain('1 / 2');
+    await click(quotesBox.querySelector('button[aria-label="下一页"]') as HTMLButtonElement);
+    expect(sd.querySelector('[data-season-quotations]')!.textContent).toContain('2 / 2');
+    expect(sd.querySelector('[data-season-quotations]')!.querySelectorAll('.mist-quote-line')).toHaveLength(2);
+    // 订单分页保持在第 2 页，互不干扰
+    expect(sd.querySelector('[data-season-orders]')!.textContent).toContain('2 / 2');
 
     await act(async () => root!.unmount());
     host.remove();
@@ -358,5 +362,48 @@ describe('季节性与趋势', () => {
     await click(xd.querySelector('button[aria-label="下一页"]') as HTMLButtonElement);
     expect(xd.textContent).toContain('2 / 2');
     expect(xd.querySelectorAll('[data-show-leads] [role="listitem"]')).toHaveLength(3);
+  });
+
+  it('W126-R2: 展会转 CRM 锁定开窗 revision（含 0）、409 提示关闭重开、且缺少 marketing:write 显示行内说明', async () => {
+    const pv = show('Première Vision');
+    const lead = state.market.leads.find(l => l.name === 'Anna Rossi')!;
+
+    // 1) revision === 0
+    bridge.current.workspace = { id: 'ws-seasons', revision: 0 };
+    await mount(pv.id, 'shows', 'full');
+    const rossi0 = [...host.querySelectorAll('[data-show-leads] [role="listitem"]')].find(r => r.textContent?.includes('Anna Rossi'))!;
+    await click(button('转入 CRM', rossi0));
+    const dlg0 = document.body.querySelector('[role="dialog"]')!;
+    await click(button('转入 CRM', dlg0 as HTMLElement));
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'market.lead.convertToCrm', payload: expect.objectContaining({ id: lead.id }) }),
+      { expectedRevision: 0 },
+    );
+    await act(async () => root!.unmount());
+    host.remove();
+
+    // 2) 开窗后 revision 递增仍锁定旧值；409 提示关闭重开
+    bridge.current.workspace = { id: 'ws-seasons', revision: 5 };
+    await mount(pv.id, 'shows', 'full');
+    const rossi = [...host.querySelectorAll('[data-show-leads] [role="listitem"]')].find(r => r.textContent?.includes('Anna Rossi'))!;
+    await click(button('转入 CRM', rossi));
+    bridge.current.workspace = { id: 'ws-seasons', revision: 6 };
+    const Page = MARKET_PAGES.seasons;
+    await act(async () => root!.render(<Nav.Provider value={{ route: { view: 'seasons', id: pv.id, section: 'shows', detail: 'full' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><Page /></Nav.Provider>));
+    bridge.current.run.mockRejectedValueOnce(Object.assign(new Error('conflict'), { status: 409, code: 'REVISION_CONFLICT' }));
+    const dlg = document.body.querySelector('[role="dialog"]')!;
+    await click(button('转入 CRM', dlg as HTMLElement));
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'market.lead.convertToCrm', payload: expect.objectContaining({ id: lead.id }) }),
+      { expectedRevision: 5 },
+    );
+    expect(dlg.textContent).toContain('资料已刷新，请关闭后重新打开。');
+    await act(async () => root!.unmount());
+    host.remove();
+
+    // 3) 仅缺 marketing:write 时显示行内说明
+    perms.deny.add('marketing:write');
+    await mount(pv.id, 'shows', 'full');
+    expect(host.querySelector(`[data-show-detail="${pv.id}"]`)!.textContent).toContain('需要营销写权限');
   });
 });

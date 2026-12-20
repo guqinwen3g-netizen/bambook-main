@@ -236,4 +236,65 @@ describe('营销推广工作台', () => {
     expect(host.textContent).toContain('2 / 2');
     expect(host.querySelectorAll('.mist-tr')).toHaveLength(2);
   });
+
+  it('W126-R2: LeadPool 按 20 条/页分页并响应筛选重置；转 CRM 锁定开窗 revision（含 0）且 409 提示关闭重开', async () => {
+    // 1) LeadPool 22 条进行中线索 -> 1/2 (20 行) -> 2/2 (2 行) -> 搜索重置回 1/1
+    const c = state.market.campaigns.find(x => x.name.startsWith('AW27'))!;
+    const leadTpl = state.market.leads.find(x => x.source === 'campaign' && x.parentId === c.id)!;
+    state.market.leads = Array.from({ length: 22 }, (_, i) => ({
+      ...leadTpl,
+      id: `pool-${i + 1}`,
+      name: `PoolLead-${String(i + 1).padStart(2, '0')}`,
+      company: i === 21 ? 'SpecialTargetCo' : `PoolCo-${i + 1}`,
+      status: 'New',
+      followUpDate: `2026-11-${String(Math.min(28, i + 1)).padStart(2, '0')}`,
+    }));
+    await mount(undefined, 'leads');
+    expect(host.querySelectorAll('.mist-tr')).toHaveLength(20);
+    expect(host.textContent).toContain('1 / 2');
+    await act(async () => (host.querySelector('button[aria-label="下一页"]') as HTMLButtonElement).click());
+    expect(host.textContent).toContain('2 / 2');
+    expect(host.querySelectorAll('.mist-tr')).toHaveLength(2);
+    const search = host.querySelector('input[placeholder="搜索联系人、公司、邮箱或需求"]') as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'SpecialTargetCo');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(host.querySelectorAll('.mist-tr')).toHaveLength(1);
+    expect(host.textContent).toContain('SpecialTargetCo');
+    await act(async () => root!.unmount());
+    root = undefined;
+    host.remove();
+
+    // 2) revision === 0 也必须携带 expectedRevision: 0
+    bridge.current.workspace = { id: 'ws-marketing', revision: 0 };
+    const lead0 = state.market.leads[0];
+    await mount(lead0.id, `campaign-leads:${c.id}`);
+    await click('转入 CRM');
+    const dlg0 = document.querySelector('[role="dialog"]')!;
+    await click('转入 CRM', dlg0);
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'market.lead.convertToCrm', payload: { id: lead0.id, customerId: undefined, opportunity: null } },
+      { expectedRevision: 0 },
+    );
+    await act(async () => root!.unmount());
+    root = undefined;
+    host.remove();
+
+    // 3) 开窗后 workspace.revision 递增仍锁定旧 expectedRevision；409 提示关闭重开
+    bridge.current.workspace = { id: 'ws-marketing', revision: 3 };
+    await mount(lead0.id, `campaign-leads:${c.id}`);
+    await click('转入 CRM');
+    bridge.current.workspace = { id: 'ws-marketing', revision: 4 };
+    const Page = MARKET_PAGES.marketing;
+    await act(async () => root!.render(<Nav.Provider value={{ route: { view: 'marketing', id: lead0.id, section: `campaign-leads:${c.id}` }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><Page /></Nav.Provider>));
+    bridge.current.run.mockRejectedValueOnce(Object.assign(new Error('conflict'), { status: 409, code: 'REVISION_CONFLICT' }));
+    const dlg = document.querySelector('[role="dialog"]')!;
+    await click('转入 CRM', dlg);
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'market.lead.convertToCrm', payload: { id: lead0.id, customerId: undefined, opportunity: null } },
+      { expectedRevision: 3 },
+    );
+    expect(dlg.textContent).toContain('资料已刷新，请关闭后重新打开。');
+  });
 });
