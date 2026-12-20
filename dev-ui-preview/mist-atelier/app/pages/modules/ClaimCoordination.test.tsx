@@ -352,7 +352,7 @@ it('W166 SHOULD_FIX #3: renders whole-sentence pending disposition summary witho
       await ensureEnglishCatalogue();
     });
     await mount(pendingClaim, { write: true, qc: false, finance: false, approve: false }, 'me');
-    expect(host.textContent).toContain('另有 50.00 USD 待批');
+    expect(host.textContent).toContain('50.00 USD more pending');
     expect(host.textContent).not.toContain('Others');
   } finally {
     act(() => { setInterfaceLanguage('zh-CN'); });

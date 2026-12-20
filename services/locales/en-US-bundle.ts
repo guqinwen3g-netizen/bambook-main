@@ -88,6 +88,12 @@ export const TEMPLATE_ONLY_PATTERN_KEYS: ReadonlySet<string> = new Set([
   '供应商 · {0}',
   '报价 · {0}',
   '出运 · {0} · {1}',
+  // W165-166 Finance / Claims template keys (avoid new hijack vectors)
+  '分配合计不能超过未对应金额 {0}。',
+  '{0} 已补登对应到账',
+  '{0} 已冲回，原记录保留',
+  '另有 {0} 待批',
+  '关闭案件 {0}',
 ]);
 
 /** Build and cache the English dictionary + interpolation regex table on first demand. */
