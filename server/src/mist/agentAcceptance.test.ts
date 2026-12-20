@@ -249,6 +249,13 @@ it('rejects stale automation changes and pauses only the live rule at the confir
   await c.human.patch(endpoint).send({ enabled: false }).expect(400);
   await c.human.patch(endpoint).send({ enabled: false, expectedVersion: updated.version, name: '不能顺带改名' }).expect(400);
   await c.human.delete(endpoint).query({ expectedVersion: '1.0' }).expect(400);
+  for (const invalid of ['', '0', '-1', '01', 'abc', ' 1', '9007199254740992']) {
+    const res = await c.human.delete(endpoint).query({ expectedVersion: invalid }).expect(400);
+    expect(res.body.error.code).toBe('INVALID_INPUT');
+  }
+  const dup = await c.human.delete(endpoint + '?expectedVersion=1&expectedVersion=2').expect(400);
+  expect(dup.body.error.code).toBe('INVALID_INPUT');
+  expect(await rules(c)).toEqual([updated]);
   const paused = (await c.human.patch(endpoint)
     .send({ enabled: false, expectedVersion: updated.version }).expect(200)).body.item;
   expect(paused).toMatchObject({ ...newerFields, enabled: false, runs: beforeEdit.runs, version: updated.version + 1 });

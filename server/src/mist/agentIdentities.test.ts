@@ -301,3 +301,87 @@ describe('W108 personal identity concurrency race and lease company isolation',(
   }
  });
 });
+
+describe('W138 revokeServiceKey optional optimistic version lock',()=>{
+ it('supports omitted version, rejects invalid values with 400, blocks stale/raced revokes with 409 without revoking rotated keys, and allows matching version + idempotent retry',async()=>{
+  const app=createMistServer(undefined,{local:createMistLocalRuntime({directory})});
+  const admin=await human(app,'demo-admin'),finance=await human(app,'demo-finance'),buyer=await human(app,'demo-buyer'),id=randomUUID();
+  await admin.client.post(admin.base).send({id,name:'财务值守',ownerId:'demo-finance',mode:'read'}).expect(201);
+  // v1 -> v2 (first key)
+  const first=(await finance.client.post(admin.base+'/'+id+'/issue').send({requestId:randomUUID(),version:1}).expect(200)).body;
+  expect(first.identity.version).toBe(2);
+  // v2 -> v3 (rotated key)
+  const rotated=(await finance.client.post(admin.base+'/'+id+'/issue').send({requestId:randomUUID(),version:2}).expect(200)).body;
+  expect(rotated.identity.version).toBe(3);
+
+  // 非法 version -> 400，且密钥未被撤销
+  for(const badVersion of [0,-1,1.5,'3',null,true,{},[],Number.MAX_SAFE_INTEGER+1]){
+   const res=await finance.client.post(admin.base+'/'+id+'/revoke').send({requestId:randomUUID(),version:badVersion}).expect(400);
+   expect(res.body.error.code).toBe('INVALID_INPUT');
+  }
+  await initialize(app,rotated.token).expect(200);
+
+  // 无权限调用方携带有效 version -> 403（不可探测版本）
+  await buyer.client.post(admin.base+'/'+id+'/revoke').send({requestId:randomUUID(),version:2}).expect(403);
+
+  // 过期 version（轮换前的 v2）-> 409，刚轮换的新密钥仍有效
+  const stale=await finance.client.post(admin.base+'/'+id+'/revoke').send({requestId:randomUUID(),version:2}).expect(409);
+  expect(stale.body.error.code).toBe('AGENT_IDENTITY_CHANGED');
+  await initialize(app,rotated.token).expect(200);
+
+  // 匹配 version（v3）-> 200，密钥立即失效；同 requestId + 同 version 幂等重试 -> 200
+  const revokeRid=randomUUID();
+  const revoked=await finance.client.post(admin.base+'/'+id+'/revoke').send({requestId:revokeRid,version:3}).expect(200);
+  expect(revoked.body).toMatchObject({state:'revoked',version:4});
+  await initialize(app,rotated.token).expect(401);
+  const retrySame=await finance.client.post(admin.base+'/'+id+'/revoke').send({requestId:revokeRid,version:3}).expect(200);
+  expect(retrySame.body).toMatchObject({state:'revoked',version:4});
+
+  // 不同 requestId + 过期 version -> 409
+  const staleAfterRevoke=await finance.client.post(admin.base+'/'+id+'/revoke').send({requestId:randomUUID(),version:3}).expect(409);
+  expect(staleAfterRevoke.body.error.code).toBe('AGENT_IDENTITY_CHANGED');
+
+  // 停用后携带旧 version -> 409（不静默返回 200）
+  await admin.client.post(admin.base+'/'+id+'/configure').send({requestId:randomUUID(),version:4,name:'财务值守',ownerId:'demo-finance',mode:'read',enabled:false}).expect(200);
+  const staleDisabled=await admin.client.post(admin.base+'/'+id+'/revoke').send({requestId:randomUUID(),version:4}).expect(409);
+  expect(staleDisabled.body.error.code).toBe('AGENT_IDENTITY_CHANGED');
+
+  // 省略 version 保持向后兼容（新身份直接不传 version 即可撤销）
+  const id2=randomUUID();
+  await admin.client.post(admin.base).send({id:id2,name:'兼容核对',ownerId:'demo-finance',mode:'read'}).expect(201);
+  const issued2=(await finance.client.post(admin.base+'/'+id2+'/issue').send({requestId:randomUUID(),version:1}).expect(200)).body;
+  const revokedCompat=await finance.client.post(admin.base+'/'+id2+'/revoke').send({requestId:randomUUID()}).expect(200);
+  expect(revokedCompat.body.state).toBe('revoked');
+  await initialize(app,issued2.token).expect(401);
+ });
+
+ it('fails closed with 409 and writes no revoke event when a concurrent rotation wins the CAS race in revokeServiceKey',async()=>{
+  const make=(workspace:string,id:string,generation:string)=>'bma1_'+workspace+'_'+id+'_'+createHash('sha256').update(generation).digest('base64url');
+  const db=new MemoryMistDatabase(),workspaceId=randomUUID(),id=randomUUID(),now=Date.now();
+  const manager:any={userId:'admin-1',displayName:'管理员',roles:[],permissions:['users:write','ai:chat'],authorizationLoaded:true,credentialVersion:'v1'};
+  await createIdentity(db,manager,workspaceId,{id,name:'并发核对',ownerId:'admin-1',mode:'read'},{id:'admin-1',name:'管理员'},now);
+  await issueServiceKey(db,manager,workspaceId,id,{requestId:randomUUID(),version:1},make,now);
+
+  let rotatedOnRace=false;
+  const createdEvents:any[]=[];
+  const racingDb:any={
+   mistCommandReceipt:{
+    findUnique:(args:any)=>db.mistCommandReceipt.findUnique(args),
+    create:(args:any)=>{if(String(args?.data?.requestId??'').includes('agent-identity-event:'))createdEvents.push(args.data);return db.mistCommandReceipt.create(args);},
+    updateMany:async(args:any)=>{
+     if(!rotatedOnRace&&args?.where?.inputHash===SERVICE_HASH){
+      rotatedOnRace=true;
+      await issueServiceKey(db,manager,workspaceId,id,{requestId:randomUUID(),version:2},make,now+1000);
+     }
+     return db.mistCommandReceipt.updateMany(args);
+    },
+   },
+  };
+  await expect(revokeServiceKey(racingDb,manager,workspaceId,id,{requestId:randomUUID(),version:2},now+2000)).rejects.toMatchObject({code:'AGENT_IDENTITY_CHANGED',status:409});
+  expect(rotatedOnRace).toBe(true);
+  expect(createdEvents).toHaveLength(0);
+  const current=(await db.mistCommandReceipt.findUnique({where:{workspaceId_requestId:{workspaceId,requestId:SERVICE_PREFIX+id}}})).result[SERVICE_FIELD];
+  expect(current.version).toBe(3);
+  expect(current.key?.revokedAt).toBeUndefined();
+ });
+});
