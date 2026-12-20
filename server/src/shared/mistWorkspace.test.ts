@@ -547,3 +547,37 @@ describe('command payload guards (W111)', () => {
     expect(mistCommandPermission({ type: 'development.recordQc', payload: {} } as unknown as MistCommand)).toBe('qc:garment_chain:write');
   });
 });
+
+describe('Wave 150 BE Pack B: reconcile dedupe and order.qty precision', () => {
+  it('blocks mixed invoice id/code duplicates in batch finance.reconcile atomically', () => {
+    const f = approvedOrderFixture(100);
+    const draft = f.run({ type: 'platform.invoice.save', payload: { orderId: f.orderId, due: '2026-10-13', amount: 100, note: 'batch' } }).id!;
+    const invoiceId = f.run({ type: 'platform.invoice.issue', payload: { id: draft } }).invoiceId as string;
+    const invoiceCode = f.state.invoices.find(i => i.id === invoiceId)!.code;
+    f.run({ type: 'finance.importReceipts', payload: { receipts: [{ date: '2026-10-13', payer: '客户公司', amount: 100, currency: 'USD', ref: 'BATCH-DEDUPE' }] } });
+    const receiptId = f.state.receipts[0].id;
+    const before = structuredClone(f.state);
+    expect(() => applyMistCommand(f.state, {
+      type: 'finance.reconcile',
+      payload: { receiptId, lines: [{ invoiceId, amount: 30 }, { invoiceId: invoiceCode, amount: 20 }] },
+    }, f.ctx)).toThrow('同一张发票只能列一次');
+    expect(f.state).toEqual(before);
+    // Missing invoice keeps the original validation error message.
+    expect(() => applyMistCommand(f.state, {
+      type: 'finance.reconcile',
+      payload: { receiptId, lines: [{ invoiceId: 'non-existent', amount: 10 }] },
+    }, f.ctx)).toThrow('请选择发票');
+  });
+
+  it('accumulates order.qty with 4-decimal integer scaling without IEEE-754 drift', () => {
+    const ctx = context();
+    const state = createMistState(ctx, 'empty');
+    state.orders.push({ id: 'o-qty', code: 'SO-QTY', type: 'fabric', customer: '客户', due: '2026-12-01', lines: 0, qty: 0, amount: 0, progress: 0, state: '订单草稿', tone: 'neutral', img: 'fabric', owner: '业务', ownerId: 'sales', season: 'AW27', checklist: [], createdAt: ctx.now, updatedAt: ctx.now } as any);
+    state.orderLines.push(
+      { id: 'l-1', orderId: 'o-qty', name: '面料A', style: 'F-1', img: 'fabric', qty: 0.1, unit: '米', price: 10, made: 0, qc: 0 },
+      { id: 'l-2', orderId: 'o-qty', name: '面料B', style: 'F-2', img: 'fabric', qty: 0.2, unit: '米', price: 10, made: 0, qc: 0 },
+    );
+    const res = applyMistCommand(state, { type: 'finance.importReceipts', payload: { receipts: [{ date: '2026-10-13', payer: '客户', amount: 1, currency: 'USD', ref: 'TRIG' }] } }, ctx);
+    expect(res.state.orders.find(o => o.id === 'o-qty')!.qty).toBe(0.3);
+  });
+});
