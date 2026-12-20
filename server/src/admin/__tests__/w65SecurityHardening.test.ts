@@ -125,6 +125,7 @@ describe('W65-Fix-A admin security hardening', () => {
   it('PATCH /users/:id/roles deduplicates repeated roles and aliases', async () => {
     const salesRole = { id: 'role-sales', name: '业务员', isSystem: true };
     const userRole = { deleteMany: vi.fn().mockResolvedValue({ count: 0 }), create: vi.fn().mockResolvedValue({}) };
+    const auditLog = { create: vi.fn().mockResolvedValue({}) };
     const prisma: any = {
       userAccount: { findUnique: vi.fn().mockResolvedValue({ id: 'u-1', status: 'active' }) },
       role: {
@@ -132,8 +133,8 @@ describe('W65-Fix-A admin security hardening', () => {
         findFirst: vi.fn(async ({ where }: any) => where.name === '业务员' ? salesRole : null),
       },
       userRole,
-      auditLog: { create: vi.fn().mockResolvedValue({}) },
-      $transaction: vi.fn(async (fn: any) => fn({ userRole })),
+      auditLog,
+      $transaction: vi.fn(async (fn: any) => fn({ userRole, auditLog })),
     };
     const res = await request(makeApp(prisma))
       .patch('/admin/users/u-1/roles')

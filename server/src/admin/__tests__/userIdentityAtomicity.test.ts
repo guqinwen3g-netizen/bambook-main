@@ -5,7 +5,7 @@ import { createAdminRouter } from '../route';
 import { createAuthService } from '../../auth/service';
 const token = createAuthService().signToken({ userId:'owner', roles:['owner'], permissions:['users:write'], departmentIds:[] });
 function fixture() {
- const tx = { $queryRaw: vi.fn().mockResolvedValue([]), userAccount: { findUnique: vi.fn().mockResolvedValue({ id:'pending',status:'pending' }), create: vi.fn().mockResolvedValue({ id:'new' }), update: vi.fn().mockResolvedValue({id:'pending'}) }, userRole: { deleteMany: vi.fn(), create: vi.fn() } };
+ const tx = { $queryRaw: vi.fn().mockResolvedValue([]), userAccount: { findUnique: vi.fn().mockResolvedValue({ id:'pending',status:'pending' }), create: vi.fn().mockResolvedValue({ id:'new' }), update: vi.fn().mockResolvedValue({id:'pending'}) }, userRole: { deleteMany: vi.fn(), create: vi.fn() }, auditLog: { create: vi.fn() } };
  const prisma:any = { userAccount: { findFirst: vi.fn().mockResolvedValue(null), findUnique: vi.fn().mockResolvedValue({ id:'pending',status:'pending',email:null }) }, role: { findUnique: vi.fn().mockResolvedValue(null), findFirst: vi.fn().mockResolvedValue(null) }, department: { findUnique: vi.fn().mockResolvedValue({id:'dept',parentId:'company',status:'active'}) }, auditLog: { create:vi.fn() }, $transaction:vi.fn(async (fn:any)=>fn(tx)) };
  const app=express(); app.use(express.json());app.use('/admin',createAdminRouter({prisma}));return {app,prisma,tx};
 }

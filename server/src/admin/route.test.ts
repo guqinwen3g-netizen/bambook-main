@@ -74,7 +74,8 @@ describe('admin user status management', () => {
 
     expect(res.status).toBe(200);
     expect(prisma.userAccount.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { OR: [{ deletedAt: null }, { status: 'disabled' }] },
+      where: { AND: [{ OR: [{ deletedAt: null }, { status: 'disabled' }] }, { id: { not: 'system' } }] },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     }));
     expect(res.body.users).toHaveLength(1);
     expect(res.body.users[0]).toMatchObject({ id: 'user-disabled', status: 'disabled' });
@@ -83,6 +84,242 @@ describe('admin user status management', () => {
       { id: 'dept-sales', name: '业务部', parentId: 'dept-company' },
       { id: 'dept-finance', name: '财务部', parentId: 'dept-company' },
     ]);
+  });
+
+  it('W157 P2-1: GET /admin/users strictly whitelist-projects metadata and strips internal secrets/hashes', async () => {
+    const prisma = {
+      userAccount: {
+        findMany: vi.fn().mockResolvedValue([
+          {
+            id: 'u-sensitive',
+            displayName: '敏感字段测试',
+            email: 'u@example.test',
+            status: 'active',
+            roles: [],
+            primaryDeptId: null,
+            primaryDepartment: null,
+            metadata: {
+              mfa: { enabled: true, secret: 'JBSWY3DPEHPK3PXP', recoveryCodes: ['hash1'] },
+              credentialVersion: 'cv-secret-123',
+              sessionsRevokedAt: '2026-12-01T00:00:00.000Z',
+              registeredIp: '203.0.113.9',
+              accountMailWindow: { startedAt: 1000, lastAt: 2000, count: 3 },
+              joinCompanyId: '00000000-0000-4000-8000-000000000099',
+              disabledBy: 'platform-admin-1',
+              internalNote: 'should-not-leak',
+              accountInvitation: { status: 'sending', at: '2026-12-01T01:00:00.000Z', requestId: 'a'.repeat(64) },
+              forceChangePassword: true,
+              forceChangeReason: 'invite',
+              requestedRole: 'role-sales',
+              emailVerified: false,
+              registeredAt: '2026-11-30T00:00:00.000Z',
+              selfRegistration: 'join',
+            },
+            lastLoginAt: null,
+            lastLoginIp: null,
+            createdAt: new Date('2026-11-30T00:00:00Z'),
+            updatedAt: new Date('2026-12-01T00:00:00Z'),
+            deletedAt: null,
+          },
+          {
+            id: 'u-null-meta',
+            displayName: '空元数据',
+            email: 'null@example.test',
+            status: 'active',
+            roles: [],
+            primaryDeptId: null,
+            primaryDepartment: null,
+            metadata: ['unexpected-array'],
+            lastLoginAt: null,
+            lastLoginIp: null,
+            createdAt: new Date('2026-11-30T00:00:00Z'),
+            updatedAt: new Date('2026-12-01T00:00:00Z'),
+            deletedAt: null,
+          },
+        ]),
+      },
+      department: { findMany: vi.fn().mockResolvedValue([]) },
+    };
+
+    const res = await request(makeApp(prisma))
+      .get('/admin/users')
+      .set('Authorization', `Bearer ${adminToken()}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.users[0].metadata).toEqual({
+      forceChangePassword: true,
+      forceChangeReason: 'invite',
+      requestedRole: 'role-sales',
+      emailVerified: false,
+      registeredAt: '2026-11-30T00:00:00.000Z',
+      selfRegistration: 'join',
+      accountInvitation: { status: 'sending', at: '2026-12-01T01:00:00.000Z' },
+    });
+    expect(JSON.stringify(res.body.users[0])).not.toMatch(/JBSWY3DPEHPK3PXP|cv-secret-123|sessionsRevokedAt|203\.0\.113\.9|accountMailWindow|joinCompanyId|platform-admin-1|disabledBy|should-not-leak|requestId/);
+    expect(res.body.users[1].metadata).toBeNull();
+  });
+
+  it('W157 P2-6: GET /admin/users enforces take+1 lookahead, caps take=1000 & skip<=100000, adds id tie-breaker, and pushes down status filters', async () => {
+    const prisma = {
+      userAccount: { findMany: vi.fn().mockResolvedValue([]) },
+      department: { findMany: vi.fn().mockResolvedValue([]) },
+      companyMember: { findUnique: vi.fn().mockResolvedValue(null) },
+    };
+    const app = makeApp(prisma);
+    const auth = `Bearer ${adminToken()}`;
+
+    const def = await request(app).get('/admin/users').set('Authorization', auth);
+    expect(def.status).toBe(200);
+    expect(def.body).toMatchObject({ hasMore: false, pagination: { take: 500, skip: 0, hasMore: false } });
+    expect(prisma.userAccount.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      take: 501,
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    }));
+    expect(prisma.userAccount.findMany.mock.calls.at(-1)![0]).not.toHaveProperty('skip');
+
+    const paged = await request(app).get('/admin/users?take=25&skip=50').set('Authorization', auth);
+    expect(paged.status).toBe(200);
+    expect(prisma.userAccount.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 26, skip: 50 }));
+
+    const maxSkip = await request(app).get('/admin/users?skip=100000').set('Authorization', auth);
+    expect(maxSkip.status).toBe(200);
+    expect(prisma.userAccount.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 501, skip: 100_000 }));
+
+    const capped = await request(app).get('/admin/users?take=5000').set('Authorization', auth);
+    expect(capped.status).toBe(200);
+    expect(prisma.userAccount.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 1001 }));
+
+    for (const bad of ['take=0', 'take=-1', 'take=abc', 'take=1.5', 'skip=-1', 'skip=xyz', 'skip=100001', 'skip=2147483648']) {
+      const res = await request(app).get(`/admin/users?${bad}`).set('Authorization', auth);
+      expect(res.status).toBe(400);
+      expect(res.body.error).toBe('INVALID_PAGINATION');
+    }
+
+    // take=2 且查询返回 3 行 → 截取前 2 行并标记 hasMore=true
+    const mkUser = (id: string, status = 'active') => ({
+      id,
+      displayName: id,
+      email: `${id}@example.test`,
+      status,
+      roles: [],
+      primaryDeptId: null,
+      primaryDepartment: null,
+      metadata: {},
+      lastLoginAt: null,
+      lastLoginIp: null,
+      createdAt: new Date('2026-12-01T00:00:00Z'),
+      updatedAt: new Date('2026-12-01T00:00:00Z'),
+      deletedAt: null,
+    });
+    prisma.userAccount.findMany.mockResolvedValueOnce([mkUser('u1'), mkUser('u2'), mkUser('u3')]);
+    const more = await request(app).get('/admin/users?take=2&skip=0').set('Authorization', auth);
+    expect(more.status).toBe(200);
+    expect(more.body.users.map((u: any) => u.id)).toEqual(['u1', 'u2']);
+    expect(more.body.hasMore).toBe(true);
+    expect(more.body.pagination).toEqual({ take: 2, skip: 0, hasMore: true });
+
+    // ?status=pending&take=20&skip=0 在 SQL 层按 status=pending 过滤，不被前 20 条 active 挤掉
+    prisma.userAccount.findMany.mockResolvedValueOnce([mkUser('p1', 'pending')]);
+    const pending = await request(app).get('/admin/users?status=pending&take=20&skip=0').set('Authorization', auth);
+    expect(pending.status).toBe(200);
+    expect(prisma.userAccount.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: { AND: [{ status: 'pending' }, { id: { not: 'system' } }] },
+      take: 21,
+      skip: 0,
+    }));
+    expect(pending.body.users.map((u: any) => u.id)).toEqual(['p1']);
+    expect(pending.body.hasMore).toBe(false);
+
+    // 公司会话下 ?status=disabled 映射到 member.status='suspended' OR user.status='disabled'；
+    // ?status=pending 映射到 user.status='pending' AND member.status IN ['active', 'pending']。
+    const companyId = '00000000-0000-4000-8000-000000000011';
+    const companyAuth = `Bearer ${createAuthService().signToken({ userId: 'owner-1', roles: ['owner'], permissions: ['users:admin'], departmentIds: [], companyId })}`;
+    prisma.userAccount.findMany.mockResolvedValueOnce([]);
+    expect((await request(app).get('/admin/users?status=disabled&take=20&skip=0').set('Authorization', companyAuth)).status).toBe(200);
+    expect(prisma.userAccount.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: {
+        AND: [
+          { OR: [{ deletedAt: null }, { status: 'disabled' }] },
+          { id: { not: 'system' } },
+          { companyMembers: { some: { companyId, status: { in: ['active', 'pending', 'suspended'] } } } },
+          { OR: [{ companyMembers: { some: { companyId, status: 'suspended' } } }, { status: 'disabled' }] },
+        ],
+      },
+      take: 21,
+      skip: 0,
+    }));
+    prisma.userAccount.findMany.mockResolvedValueOnce([]);
+    expect((await request(app).get('/admin/users?status=pending&take=20&skip=0').set('Authorization', companyAuth)).status).toBe(200);
+    expect(prisma.userAccount.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: {
+        AND: [
+          { OR: [{ deletedAt: null }, { status: 'disabled' }] },
+          { id: { not: 'system' } },
+          { companyMembers: { some: { companyId, status: { in: ['active', 'pending', 'suspended'] } } } },
+          { AND: [{ status: 'pending' }, { companyMembers: { some: { companyId, status: { in: ['active', 'pending'] } } } }] },
+        ],
+      },
+      take: 21,
+      skip: 0,
+    }));
+  });
+
+  it('W157 P2-4: sensitive account mutations write audit logs through tx inside the same transaction', async () => {
+    const txAuditCreate = vi.fn().mockResolvedValue({});
+    const outerAuditCreate = vi.fn().mockResolvedValue({});
+    const makeTxPrisma = (overrides: Record<string, any> = {}) => {
+      const tx: any = {
+        $queryRaw: vi.fn().mockResolvedValue([]),
+        userAccount: {
+          findUnique: vi.fn().mockResolvedValue({ id: 'u-1', displayName: '员工', email: 'u1@example.test', status: 'active', metadata: {} }),
+          update: vi.fn().mockResolvedValue({ id: 'u-1' }),
+          updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+          create: vi.fn().mockResolvedValue({ id: 'u-new' }),
+        },
+        userVerificationCode: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
+        userRole: { findMany: vi.fn().mockResolvedValue([]), deleteMany: vi.fn().mockResolvedValue({ count: 0 }), create: vi.fn().mockResolvedValue({}) },
+        agentToolRun: { deleteMany: vi.fn().mockResolvedValue({}) },
+        agentMemory: { deleteMany: vi.fn().mockResolvedValue({}) },
+        agentMessage: { deleteMany: vi.fn().mockResolvedValue({}) },
+        agentSession: { deleteMany: vi.fn().mockResolvedValue({}) },
+        auditLog: { create: txAuditCreate },
+        ...overrides,
+      };
+      return {
+        ...tx,
+        department: { findUnique: vi.fn().mockResolvedValue({ id: 'dept-1', name: '业务部', parentId: 'root', status: 'active' }) },
+        role: { findUnique: vi.fn().mockResolvedValue({ id: 'role-sales', name: '业务员' }), findFirst: vi.fn().mockResolvedValue(null) },
+        auditLog: { create: outerAuditCreate },
+        $transaction: vi.fn(async (fn: any) => fn(tx)),
+      };
+    };
+    const auth = `Bearer ${adminToken()}`;
+
+    await request(makeApp(makeTxPrisma())).patch('/admin/users/u-1').set('Authorization', auth).send({ displayName: '新名' }).expect(200);
+    await request(makeApp(makeTxPrisma())).post('/admin/users/u-1/reset-password').set('Authorization', auth).send({}).expect(200);
+    await request(makeApp(makeTxPrisma())).post('/admin/users/u-1/disable-account').set('Authorization', auth).send({}).expect(200);
+    await request(makeApp(makeTxPrisma())).post('/admin/users/u-1/erase-personal-data').set('Authorization', auth).send({}).expect(200);
+    await request(makeApp(makeTxPrisma())).patch('/admin/users/u-1/roles').set('Authorization', auth).send({ roles: ['role-sales'] }).expect(200);
+    const pendingPrisma = makeTxPrisma({
+      userAccount: {
+        findUnique: vi.fn().mockResolvedValue({ id: 'u-p', displayName: '待审', email: null, status: 'pending', primaryDeptId: 'dept-1', metadata: {} }),
+        update: vi.fn().mockResolvedValue({ id: 'u-p' }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+    });
+    await request(makeApp(pendingPrisma)).post('/admin/users/u-p/approve').set('Authorization', auth).send({ roles: ['role-sales'], departmentId: 'dept-1' }).expect(200);
+    await request(makeApp(pendingPrisma)).post('/admin/users/u-p/reject').set('Authorization', auth).send({ reason: '不符合' }).expect(200);
+
+    expect(txAuditCreate.mock.calls.map(c => c[0].data.action)).toEqual([
+      'update_user',
+      'reset_password',
+      'disable_account',
+      'erase_personal_data',
+      'update_roles',
+      'approve_register',
+      'reject_register',
+    ]);
+    expect(outerAuditCreate).not.toHaveBeenCalled();
   });
 
   it('rejects user writes referencing a non-existent department', async () => {
@@ -331,11 +568,12 @@ describe('admin route error guard（P1 DoS 面：假 ID P2025 → 404，异常 �
       deleteMany: vi.fn().mockResolvedValue({ count: 2 }),
       create: vi.fn(),
     };
+    const auditLog = { create: vi.fn().mockResolvedValue({}) };
     const prisma = {
       userAccount: { findUnique: vi.fn().mockResolvedValue({ id: 'user-1', status: 'active' }) },
       userRole,
-      auditLog: { create: vi.fn().mockResolvedValue({}) },
-      $transaction: vi.fn(async (fn: any) => fn({ userRole })),
+      auditLog,
+      $transaction: vi.fn(async (fn: any) => fn({ userRole, auditLog })),
     };
 
     const res = await request(makeApp(prisma))
@@ -406,14 +644,15 @@ describe('admin route error guard（P1 DoS 面：假 ID P2025 → 404，异常 �
       deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
       create: vi.fn(),
     };
+    const auditLog = { create: vi.fn().mockResolvedValue({}) };
     const prisma = {
       userAccount: { findUnique: vi.fn().mockResolvedValue({ id: 'user-1', status: 'active' }) },
       role: {
         findFirst: vi.fn().mockResolvedValue({ id: 'role-super-admin', name: '超级管理员', isSystem: true }),
       },
       userRole,
-      auditLog: { create: vi.fn().mockResolvedValue({}) },
-      $transaction: vi.fn(async (fn: any) => fn({ userRole })),
+      auditLog,
+      $transaction: vi.fn(async (fn: any) => fn({ userRole, auditLog })),
     };
 
     const res = await request(makeApp(prisma))
@@ -432,14 +671,15 @@ describe('admin route error guard（P1 DoS 面：假 ID P2025 → 404，异常 �
       deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
       create: vi.fn().mockResolvedValue({}),
     };
+    const auditLog = { create: vi.fn().mockResolvedValue({}) };
     const prisma = {
       userAccount: { findUnique: vi.fn().mockResolvedValue({ id: 'user-1', status: 'active' }) },
       role: {
         findFirst: vi.fn().mockResolvedValue({ id: 'role-super-admin', name: '超级管理员', isSystem: true }),
       },
       userRole,
-      auditLog: { create: vi.fn().mockResolvedValue({}) },
-      $transaction: vi.fn(async (fn: any) => fn({ userRole })),
+      auditLog,
+      $transaction: vi.fn(async (fn: any) => fn({ userRole, auditLog })),
     };
 
     const res = await request(makeApp(prisma))

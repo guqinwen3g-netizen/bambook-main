@@ -16,9 +16,10 @@ import { logger } from '../lib/logger';
 import { CompanyAccessError } from '../auth/companyAccess';
 import { buildLoadedAuthTokenPayload, loadUserWithRoles, serializeAuthUser, platformCompanyUser } from '../auth/tokenHelpers';
 import { createPlatformCompanySettings } from './companySettings';
-import { clearSessionCookie, SessionExpiredError, sessionOf, writeSession } from '../auth/sessionLifetime';
+import { clearSessionCookie, SessionExpiredError, sessionLifetime, sessionOf, type SessionClaims, writeSession } from '../auth/sessionLifetime';
 import {issueLogoutTicket} from '../auth/currentSessionRevocation';
 import { asyncHandler } from '../lib/asyncHandler';
+import { DEFAULT_LIST_TAKE, MAX_LIST_TAKE, parseListPagination, slicePaginatedRows } from '../shared/pagination';
 
 type PlatformRouterOptions = AccountAccessOptions & {
   prisma: PrismaClient;
@@ -27,6 +28,8 @@ type PlatformRouterOptions = AccountAccessOptions & {
 const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{1,48}[a-z0-9]$/;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PLATFORM_LIST_DEFAULT_TAKE = DEFAULT_LIST_TAKE;
+const PLATFORM_LIST_MAX_TAKE = MAX_LIST_TAKE;
 /** 已退役系统岗位：新开通公司时不得再赋予负责人。 */
 const RETIRED_PROVISIONING_ROLE_CODES = new Set<string>([
   SYSTEM_ROLE_IDS.ADMIN,
@@ -118,14 +121,24 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
     });
   }
 
-  function auditBestEffort(actorId: string, action: string, targetId: string, detail?: unknown) {
-    return writeCompanyAudit(options.prisma, actorId, action, targetId, detail).catch((error) => {
-      logger.error('[platform] session audit write failed', {
-        action,
-        targetId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    });
+  // 进出公司会话审计与 authorizationSnapshotGuard 对齐：fail-closed，写入失败则返回 503 且不签发会话切换 cookie/token。
+  async function recordSessionAudit(res: Response, actorId: string, action: string, targetId: string, detail?: unknown): Promise<boolean> {
+    const recorded = await writeCompanyAudit(options.prisma, actorId, action, targetId, detail).then(
+      () => true,
+      (error) => {
+        logger.error('[platform] session audit write failed', {
+          action,
+          targetId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return false;
+      },
+    );
+    if (!recorded) {
+      res.status(503).json({ ok: false, error: 'AUDIT_UNAVAILABLE', message: '暂时无法记录管理操作，请稍后重试。' });
+      return false;
+    }
+    return true;
   }
 
   router.use(platformSettingsRouter(options.prisma, requirePlatformAdmin, options));
@@ -140,10 +153,19 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
 
   // 平台身份选择公司范围，不成为该公司成员，也不依赖公司的角色配置。
   // 进出公司后台沿用本次登录会话（保持登录与否、90 天上限不变）。
-  const managementSession = (req: Request, res: Response, payload: Parameters<typeof auth.signToken>[0]): string | null => {
+  const resolveManagementSession = (req: Request, res: Response): SessionClaims | null => {
+    const raw = pickRequestToken(req)!;
+    const claims = sessionOf(auth.verifyToken(raw), raw);
+    if (sessionLifetime(claims) <= 0) {
+      clearSessionCookie(res);
+      res.status(401).json({ ok: false, error: 'SESSION_EXPIRED', message: '登录已超过 90 天，请重新登录。' });
+      return null;
+    }
+    return claims;
+  };
+  const managementSession = (res: Response, payload: Parameters<typeof auth.signToken>[0], claims: SessionClaims): string | null => {
     try {
-      const raw = pickRequestToken(req)!;
-      return writeSession(res, auth, payload, sessionOf(auth.verifyToken(raw), raw));
+      return writeSession(res, auth, payload, claims);
     } catch (error) {
       if (error instanceof SessionExpiredError) {
         clearSessionCookie(res);
@@ -171,10 +193,12 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
     let current;
     try { current = await buildLoadedAuthTokenPayload(options.prisma, user, company.id, platformCompany); }
     catch (error) { if (error instanceof CompanyAccessError) return res.status(error.status).json({ ok: false, error: error.code, message: error.message }); throw error; }
-    const token = managementSession(req, res, current);
-    if (!token) return;
-    await auditBestEffort(admin.userId, 'platform_company_enter', company.id, {});
+    const claims = resolveManagementSession(req, res);
+    if (!claims) return;
     const acting = await platformCompanyUser(options.prisma, user, platformCompany, company.id);
+    if (!await recordSessionAudit(res, admin.userId, 'platform_company_enter', company.id, {})) return;
+    const token = managementSession(res, current, claims);
+    if (!token) return;
     return res.json({ ok: true, token,logoutTicket:issueLogoutTicket(auth,auth.verifyToken(token),token), company, platformCompany, user: { ...serializeAuthUser(acting, current.roles, current.permissions, current.departmentIds, { companyId: company.id, newRoleIds: current.roleIds, authorizationLoaded: true }), platformCompany } });
   }));
 
@@ -185,9 +209,11 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
     const user = await loadUserWithRoles(options.prisma, admin.userId);
     if (!user) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '账号不可用。' });
     const current = await buildLoadedAuthTokenPayload(options.prisma, user, null);
-    const token = managementSession(req, res, current);
+    const claims = resolveManagementSession(req, res);
+    if (!claims) return;
+    if (prior.platformCompany && !await recordSessionAudit(res, admin.userId, 'platform_company_exit', prior.platformCompany.companyId, { startedAt: prior.platformCompany.startedAt })) return;
+    const token = managementSession(res, current, claims);
     if (!token) return;
-    if (prior.platformCompany) await auditBestEffort(admin.userId, 'platform_company_exit', prior.platformCompany.companyId, { startedAt: prior.platformCompany.startedAt });
     return res.json({ ok: true, token,logoutTicket:issueLogoutTicket(auth,auth.verifyToken(token),token), user: serializeAuthUser(user, current.roles, current.permissions, current.departmentIds, { companyId: null, newRoleIds: current.roleIds, authorizationLoaded: true }) });
   }));
 
@@ -207,14 +233,23 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
   router.get('/companies', asyncHandler(async (req: Request, res: Response) => {
     const admin = await requirePlatformAdmin(req, res);
     if (!admin) return;
+    const pagination = parseListPagination(req.query as Record<string, unknown>, PLATFORM_LIST_DEFAULT_TAKE, PLATFORM_LIST_MAX_TAKE);
+    if (!pagination.ok) {
+      return res.status(400).json({ ok: false, error: 'INVALID_PAGINATION', message: pagination.message });
+    }
     try {
       const rows = await options.prisma.company.findMany({
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: pagination.take + 1,
+        ...(pagination.skip !== undefined ? { skip: pagination.skip } : {}),
         include: { _count: { select: { members: { where: { status: 'active', user: { status: 'active', deletedAt: null } } }, workspaces: true } } },
       });
+      const paged = slicePaginatedRows(rows, pagination.take, pagination.skip);
       return res.json({
         ok: true,
-        companies: rows.map((row) => ({
+        hasMore: paged.hasMore,
+        pagination: paged.pagination,
+        companies: paged.items.map((row) => ({
           id: row.id,
           slug: row.slug,
           name: row.name,
@@ -417,17 +452,26 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
     if (!UUID_PATTERN.test(req.params.id)) {
       return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '公司不存在。' });
     }
+    const pagination = parseListPagination(req.query as Record<string, unknown>, PLATFORM_LIST_DEFAULT_TAKE, PLATFORM_LIST_MAX_TAKE);
+    if (!pagination.ok) {
+      return res.status(400).json({ ok: false, error: 'INVALID_PAGINATION', message: pagination.message });
+    }
     try {
       const rows = await options.prisma.companyMember.findMany({
         where: { companyId: req.params.id },
         include: { user: { select: { id: true, displayName: true, email: true, status: true, metadata:true,roles:{where:{role:{companyId:req.params.id}},include:{role:{select:{name:true}}}} } } },
-        orderBy: { createdAt: 'asc' },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        take: pagination.take + 1,
+        ...(pagination.skip !== undefined ? { skip: pagination.skip } : {}),
       });
+      const paged = slicePaginatedRows(rows, pagination.take, pagination.skip);
       const company = await options.prisma.company.findUnique({where:{id:req.params.id},select:{settings:true}});
       const administrators = companyAdministratorIds(company?.settings);
       return res.json({
         ok: true,
-        members: rows.map((row) => ({
+        hasMore: paged.hasMore,
+        pagination: paged.pagination,
+        members: paged.items.map((row) => ({
           userId: row.userId,
           displayName: row.user.displayName,
           email: row.user.email,
