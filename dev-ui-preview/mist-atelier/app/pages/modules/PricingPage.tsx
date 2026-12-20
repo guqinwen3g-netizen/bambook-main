@@ -52,7 +52,7 @@ export const beijingMinute=(instant:string)=>{
  const part=(type:string)=>parts.find(v=>v.type===type)?.value||'';
  return `${part('year')}-${part('month')}-${part('day')} ${part('hour')}:${part('minute')}`;
 };
-const businessDate=(instant:string)=>{try{return Number.isFinite(Date.parse(instant))?platformBusinessDate(instant):instant.slice(0,10);}catch{return instant.slice(0,10);}};
+const businessDate=(instant:string)=>{if(/^\d{4}-\d{2}-\d{2}$/.test(instant))return instant;try{return Number.isFinite(Date.parse(instant))?platformBusinessDate(instant):instant.slice(0,10);}catch{return instant.slice(0,10);}};
 function pricingOrigin(state:MistState|null,row:PlatformPricing){
  if(!state)return;
  if(row.quotationId){
@@ -102,9 +102,8 @@ function PricingApplyCard({rows,canWrite,disabled}:{rows:PlatformPricing[];canWr
  useInterfaceLanguage();
  const w=useMistWorkspace(),session=useMistSession(),toast=useToast(),[error,setError]=React.useState(''),[note,setNote]=React.useState(''),[picked,setPicked]=React.useState(''),[busy,setBusy]=React.useState(false);
  const workspaceKey=`${session.user?.id||''}:${w.workspace?.id||''}`,activeKeyRef=React.useRef(workspaceKey),scopeEpochRef=React.useRef(0),mountedRef=React.useRef(true),lockRef=React.useRef<symbol|null>(null),pickedRevisionRef=React.useRef<number|undefined>(undefined);
- if(activeKeyRef.current!==workspaceKey){activeKeyRef.current=workspaceKey;scopeEpochRef.current+=1;}
  React.useEffect(()=>{mountedRef.current=true;return()=>{mountedRef.current=false;scopeEpochRef.current+=1;};},[]);
- React.useEffect(()=>{lockRef.current=null;pickedRevisionRef.current=undefined;setBusy(false);setPicked('');setNote('');setError('');},[workspaceKey]);
+ React.useLayoutEffect(()=>{activeKeyRef.current=workspaceKey;scopeEpochRef.current+=1;lockRef.current=null;pickedRevisionRef.current=undefined;setBusy(false);setPicked('');setNote('');setError('');},[workspaceKey]);
  const quotes=w.state?.market.quotations||[],open=rows.filter(r=>r.quotationId&&!r.appliedAt&&quotes.some(q=>q.id===r.quotationId&&q.status==='Draft'&&q.approval?.status!=='pending'&&!q.convertedOrderId&&q.lines.some(l=>l.id===r.lineId)));
  if(!open.length)return null;
  const label=(r:PlatformPricing)=>{const source=pricingOrigin(w.state,r);return `${source?.label||uiText('来源不可见')} · ${money(r.finalUnitPrice,r.currency||'USD',2)}`;};
@@ -200,7 +199,7 @@ export function PricingPage(){
  },[w.state,w.state?.orders,w.state?.orders.length,w.state?.platform.pricing,w.state?.platform.pricing.length,w.state?.market?.quotations,w.state?.market?.quotations.length,w.state?.customers,w.state?.customers.length,locale,englishReady]);
  const needle=query.trim().toLowerCase();
  const shown=React.useMemo(()=>rows.filter(r=>{const source=origins.get(r.id);return (orderFilter==='all'||r.orderId===orderFilter)&&(!route.customerId||source?.customerId===route.customerId)&&
-  (!needle||`${r.id} ${source?.label||''} ${source?.customer||''} ${r.basis} ${r.createdAt}`.toLowerCase().includes(needle));}),[rows,origins,orderFilter,route.customerId,needle]);
+  (!needle||`${r.id} ${source?.label||''} ${source?.customer||''} ${r.basis} ${r.createdAt} ${businessDate(r.createdAt)}`.toLowerCase().includes(needle));}),[rows,origins,orderFilter,route.customerId,needle]);
  const scopeKey=`${session.sessionKey??session.user?.id??''}\0${w.workspace?.id??''}`;
  const [snapshotPage,setSnapshotPage]=React.useState(1);
  const snapshotPages=Math.max(1,Math.ceil(shown.length/PAGE_SIZE));

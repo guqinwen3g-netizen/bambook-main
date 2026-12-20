@@ -537,6 +537,13 @@ it('W178: formats snapshot createdAt and BOC FX publishedAt using Asia/Shanghai 
  expect(table.textContent).toContain('2026-12-21');
  expect(table.textContent).not.toContain('2026-12-20');
 
+ const searchInput = host.querySelector('input[type="search"], input[placeholder*="搜索"]') as HTMLInputElement;
+ act(() => {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(searchInput, '2026-12-21');
+  searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+ });
+ expect(getByRole(host, 'table', { name: '定价参数快照' }).textContent).toContain('2026-12-21');
+
  store.market = {
   fetchedAt: '2026-12-20T18:05:00Z',
   fx: [{ currency: 'USD', settlementBuy: 7.1234, centralReference: 7.1, source: 'BOC', publishedAt: '2026-12-20T18:00:00Z' }],
@@ -595,6 +602,62 @@ it('W178: ignores stale PricingApplyCard completion after A→B→A workspace sw
  await act(async () => { resolveOld({ result: { id: 'pr-aba-1' }, requestId: 'stale-ok', revision: 5 }); });
  expect(document.body.textContent).not.toContain('已写入报价单价');
  expect((getByLabelText(host, /^写入说明/) as HTMLInputElement).value).toBe('第二次A说明');
+});
+
+it('W178-R1: under React.StrictMode, A1(in-flight) → B → A2(in-flight) keeps A2 locked and intact when A1 settles', async () => {
+ const state = store.value.state;
+ state.market.quotations = [{
+  id: 'q-sm', code: 'QT-SM-1', customerId: 'customer', currency: 'USD', status: 'Draft',
+  lines: [{ id: 'l-sm', style: 'ST-SM', name: '严格模式样衣', qty: '3', unit: '件', price: '12', amount: '36' }],
+ }];
+ state.platform.pricing = [{
+  ...snapshot(), id: 'pr-sm-1', quotationId: 'q-sm', lineId: 'l-sm', orderId: '', appliedAt: undefined,
+ }];
+ let rejectA1!: (e: Error) => void;
+ let resolveA2!: (v: any) => void;
+ store.value.run
+  .mockImplementationOnce(() => new Promise((_, r) => { rejectA1 = r; }))
+  .mockImplementationOnce(() => new Promise(r => { resolveA2 = r; }));
+
+ const renderStrict = () => act(() => root.render(
+  <React.StrictMode>
+   <MistRoot>
+    <ToastProvider>
+     <Nav.Provider value={{ route, go, theme: 'light', toggleTheme: vi.fn(), openAI: vi.fn(), openPalette: vi.fn() }}>
+      <PricingPage />
+     </Nav.Provider>
+    </ToastProvider>
+   </MistRoot>
+  </React.StrictMode>,
+ ));
+
+ renderStrict();
+ field('待带回的试算', 'pr-sm-1');
+ field('写入说明', 'A1说明');
+ await act(async () => { getAllByRole(document.body, 'button', { name: '写入报价', exact: true })[0].click(); });
+ expect(store.value.run).toHaveBeenCalledTimes(1);
+
+ store.value = { ...store.value, workspace: { id: 'space-b', revision: 2 } };
+ renderStrict();
+ store.value = { ...store.value, workspace: { id: 'space-a', revision: 3 } };
+ renderStrict();
+
+ field('待带回的试算', 'pr-sm-1');
+ field('写入说明', 'A2说明');
+ await act(async () => { getAllByRole(document.body, 'button', { name: '写入报价', exact: true })[0].click(); });
+ expect(store.value.run).toHaveBeenCalledTimes(2);
+ expect((getByRole(host, 'button', { name: '写入报价' }) as HTMLButtonElement).disabled).toBe(true);
+
+ // A1 rejects while A2 is still in flight: must NOT surface error, clear lock, or reset A2 draft
+ await act(async () => { rejectA1(new Error('过期A1错误')); });
+ expect(host.textContent).not.toContain('过期A1错误');
+ expect((getByRole(host, 'button', { name: '写入报价' }) as HTMLButtonElement).disabled).toBe(true);
+ expect((getByLabelText(host, /^写入说明/) as HTMLInputElement).value).toBe('A2说明');
+
+ // A2 resolves cleanly: clears lock, resets draft, and shows toast
+ await act(async () => { resolveA2({ result: { id: 'pr-sm-1' }, requestId: 'a2-ok', revision: 4 }); });
+ expect(document.body.textContent).toContain('已写入报价单价');
+ expect((getByLabelText(host, /^写入说明/) as HTMLInputElement).value).toBe('');
 });
 
 it('W178: preserves dynamic Select option labels and wraps Banner reviewReasons in span under en-US', async () => {

@@ -131,7 +131,7 @@ export function FabricCostSnapshotDetailCard({
       {result.needsManualReview && (
         <Banner tone="warn" title={uiText('需人工复核')}>
           {result.reviewReasons.map((reason, idx) => (
-            <span key={idx} style={{ display: 'block' }}>{uiText(reason)}</span>
+            <span key={idx} style={{ display: 'block' }}>{reason}</span>
           ))}
         </Banner>
       )}
@@ -1151,14 +1151,14 @@ export function FabricCostCalculatorPanel({
             {preview.result?.needsManualReview && (
               <Banner tone="warn" title={uiText('需人工复核')}>
                 {preview.result.reviewReasons.map((r, i) => (
-                  <span key={i} style={{ display: 'block' }}>{uiText(r)}</span>
+                  <span key={i} style={{ display: 'block' }}>{r}</span>
                 ))}
               </Banner>
             )}
             {preview.result && preview.result.notices.length > 0 && (
               <Banner title={uiText('核算提示')}>
                 {preview.result.notices.map((n, i) => (
-                  <span key={i} style={{ display: 'block' }}>{uiText(n)}</span>
+                  <span key={i} style={{ display: 'block' }}>{n}</span>
                 ))}
               </Banner>
             )}
@@ -2438,7 +2438,7 @@ export function FabricCostStandardsPanel() {
                                 className="mist-cell-sub mist-tone-bad"
                                 style={{ color: 'var(--mist-bad-ink)' }}
                               >
-                                {uiText(err)}
+                                {err}
                               </span>
                             ))}
                           </div>

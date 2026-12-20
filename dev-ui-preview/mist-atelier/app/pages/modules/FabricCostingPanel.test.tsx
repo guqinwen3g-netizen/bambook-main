@@ -10,6 +10,7 @@ import { buildQuotationDocumentSnapshot } from '../../../../../server/src/shared
 import { renderQuotationDocumentHtml } from '../../../../../server/src/templates/quotationDocument';
 import { Nav } from '../../nav';
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../../services/interfaceLanguage';
+import * as mistFabricCosting from '../../../../../server/src/shared/mistFabricCosting';
 import { calculateFabricCost } from '../../../../../server/src/shared/mistFabricCosting';
 import { FabricCostCalculatorPanel, FabricCostSnapshotDetailCard, FabricCostStandardsPanel, parseKeyValMap } from './FabricCostingPanel';
 
@@ -1767,6 +1768,105 @@ describe('面料工艺核价 · 定价联动 · 报价只读依据与 PDF 零泄
       const errSpan = impDialog.querySelector('.mist-tone-bad');
       expect(errSpan?.textContent).toBe('保存');
     } finally {
+      act(() => { setInterfaceLanguage('zh-CN'); });
+      localStorage.removeItem('bambook.device.locale');
+    }
+  });
+
+  it('W178-R1: renders colliding reviewReasons and notices verbatim without uiText translation under en-US', async () => {
+    const ctx = { id: (() => { let n = 0; return () => `w178r1-${++n}`; })(), actorName: 'Admin', actorId: 'admin', now: '2026-10-14T00:00:00Z' };
+    const state = seedSyntheticPricingSetup(createMistState(ctx, 'empty'));
+    store.value = { ...store.value, workspace: { id: 'ws-w178r1', revision: 1 }, state };
+    store.permissions = ['pricing:read', 'pricing:write', 'pricing:admin'];
+
+    const fakeResult = {
+      rawMaterialLines: [],
+      rawMaterialCostCny: 50,
+      baseProcessingFee: 20,
+      baseFeeTierKind: 'high' as const,
+      matchedYarnTier: { maxYarnCount: 40, matchedYarnCount: 40, highTierFee: 20, blendTierFee: 18 },
+      orderTierAdjustment: 0,
+      matchedOrderTier: { label: '1000m+', minMeters: 1000, deltaCny: 0 },
+      weightAdjustment: 0,
+      selvedgeFee: 0,
+      seriesFee: 0,
+      specialBlendFee: 0,
+      fixedFinishFees: [],
+      fixedFinishTotal: 0,
+      customSpecialFees: [],
+      customSpecialTotal: 0,
+      percentFinishFees: [],
+      percentFinishTotal: 0,
+      totalProcessingFeeCny: 20,
+      finalExFactoryPriceCny: 70,
+      finalExFactoryPriceCnyExact: 70,
+      needsManualReview: true,
+      reviewReasons: ['保存'],
+      notices: ['取消'],
+    } as any;
+    const calcSpy = vi.spyOn(mistFabricCosting, 'calculateFabricCost').mockReturnValue(fakeResult);
+    try {
+      await act(async () => {
+        setInterfaceLanguage('en-US');
+        await ensureEnglishCatalogue();
+      });
+
+      const snapshot = {
+        id: 'snap-raw-1',
+        code: 'FC-RAW-1',
+        standardId: 'std-1',
+        standardName: 'Mill A',
+        standardVersion: 1,
+        createdAt: '2026-10-14T00:00:00Z',
+        createdBy: 'Tester',
+        input: { meterWeightGsm: 400, yarnCount: 40, colorCount: 1, orderMeters: 1000, compositions: [{ fiberKey: 'wool', ratioPercent: 100 }] },
+        result: fakeResult,
+      } as any;
+
+      await act(async () => {
+        root.render(
+          <MistRoot>
+            <ToastProvider>
+              <Nav.Provider value={{ route, go, theme: 'light', toggleTheme: vi.fn(), openAI: vi.fn(), openPalette: vi.fn() }}>
+                <FabricCostSnapshotDetailCard snapshot={snapshot} />
+                <FabricCostCalculatorPanel onApplyToPricing={vi.fn()} />
+              </Nav.Provider>
+            </ToastProvider>
+          </MistRoot>,
+        );
+      });
+
+      // Detail card renders reviewReasons verbatim
+      const detailEl = host.querySelector('[data-fabric-cost-snapshot-detail="snap-raw-1"]')!;
+      const detailSpans = [...detailEl.querySelectorAll('.mist-banner p span')].map(s => s.textContent);
+      expect(detailSpans).toContain('保存');
+      expect(detailSpans).not.toContain('Save');
+
+      // Trigger calculator preview and verify reviewReasons & notices render verbatim
+      const numInputs = [...host.querySelectorAll('[data-fabric-cost-calculator] .mist-form input[type="number"]')] as HTMLInputElement[];
+      const setEl = (el: HTMLInputElement, value: string) => {
+        act(() => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, value);
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+      };
+      setEl(numInputs[0], '400');
+      setEl(numInputs[1], '40');
+      setEl(numInputs[2], '1');
+      setEl(numInputs[3], '1000');
+      const keyInput = host.querySelector('[data-composition-row="0"] input[type="text"], [data-composition-row="0"] input:not([type])') as HTMLInputElement;
+      const ratioInput = host.querySelector('[data-composition-row="0"] input[type="number"]') as HTMLInputElement;
+      setEl(keyInput, 'wool');
+      setEl(ratioInput, '100');
+
+      const resultEl = host.querySelector('[data-fabric-cost-result]')!;
+      const resultSpans = [...resultEl.querySelectorAll('.mist-banner p span')].map(s => s.textContent);
+      expect(resultSpans).toContain('保存');
+      expect(resultSpans).toContain('取消');
+      expect(resultSpans).not.toContain('Save');
+      expect(resultSpans).not.toContain('Cancel');
+    } finally {
+      calcSpy.mockRestore();
       act(() => { setInterfaceLanguage('zh-CN'); });
       localStorage.removeItem('bambook.device.locale');
     }
