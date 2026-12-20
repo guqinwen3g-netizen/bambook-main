@@ -184,10 +184,14 @@ export function parseAutomationInput(input: Record<string, unknown>) {
   if (input.enabled !== undefined && typeof input.enabled !== 'boolean') fail('INVALID_INPUT', '启用状态无效', 400);
   return { name: text(input.name, '规则名称', 40), trigger, time: time as string, instructions: text(input.instructions, '要做什么', 2000), enabled: input.enabled !== false };
 }
-function guardAutomationVersion(rule: AutomationRecord, expectedVersion: unknown, required = false) {
-  if (expectedVersion === undefined && !required) return 'CONFLICT';
+function validateAutomationVersion(expectedVersion: unknown, required = false) {
+  if (expectedVersion === undefined && !required) return;
   if (typeof expectedVersion !== 'number' || !Number.isSafeInteger(expectedVersion) || expectedVersion < 1)
     fail('INVALID_INPUT', '规则版本无效', 400);
+}
+function guardAutomationVersion(rule: AutomationRecord, expectedVersion: unknown, required = false) {
+  if (expectedVersion === undefined && !required) return 'CONFLICT';
+  validateAutomationVersion(expectedVersion, required);
   if (rule.version !== expectedVersion) fail('REVISION_CONFLICT', '规则已变化，请刷新后重试', 409);
   return 'REVISION_CONFLICT';
 }
@@ -273,6 +277,7 @@ export async function saveAutomation(db: any, actor: TokenPayload, workspaceId: 
   return c;
 }
 export async function removeAutomation(db: any, actor: TokenPayload, workspaceId: string, id: string, expectedVersion?: number, now = Date.now()) {
+  validateAutomationVersion(expectedVersion);
   // 回执记录不物理删除：标记移除、清空大字段并移出活跃 inputHash，避免软删规则膨胀拖慢扫描或引发 OOM。
   const { row, value: c } = await ownAutomation(db, actor, workspaceId, id);
   const conflict = guardAutomationVersion(c, expectedVersion);

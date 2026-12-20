@@ -171,8 +171,15 @@ export async function issueServiceKey(db:any,actor:TokenPayload,workspaceId:stri
   return{identity:identityView(next,actor,now),token};
 }
 export async function revokeServiceKey(db:any,actor:TokenPayload,workspaceId:string,id:string,input:Record<string,unknown>,now:number){
-  if(!isPlainObject(input)||Object.keys(input).some(k=>k!=='requestId'))fail('INVALID_INPUT','密钥字段无效',400);const rid=requestId(input.requestId),{row,value:c}=await identityRecord(db,workspaceId,id);
+  if(!isPlainObject(input)||Object.keys(input).some(k=>k!=='requestId'&&k!=='version'))fail('INVALID_INPUT','密钥字段无效',400);
+  const rid=requestId(input.requestId);
+  if(input.version!==undefined&&(typeof input.version!=='number'||!Number.isSafeInteger(input.version)||input.version<1))fail('INVALID_INPUT','Agent身份版本无效',400);
+  const {row,value:c}=await identityRecord(db,workspaceId,id);
   if(c.ownerId!==actor.userId&&!serviceCanManage(actor))fail('FORBIDDEN','没有Agent身份管理权限',403);
+  if(input.version!==undefined&&input.version!==c.version){
+    if(c.lastRequestId===rid&&c.lastAction==='revoked'&&input.version===c.lastExpectedVersion)return identityView(c,actor,now);
+    fail('AGENT_IDENTITY_CHANGED','Agent身份已更新，请刷新重试',409);
+  }
   if(!c.key||c.key.revokedAt)return identityView(c,actor,now);
   await unusedOperation(db,c,rid);
   const next:AgentIdentity={...c,key:{...c.key,revokedAt:new Date(now).toISOString()},version:c.version+1,lastRequestId:rid,lastExpectedVersion:c.version,lastAction:'revoked'};await save(db,row,c,next);await appendEvent(db,next,actor,'revoked',rid,now);return identityView(next,actor,now);

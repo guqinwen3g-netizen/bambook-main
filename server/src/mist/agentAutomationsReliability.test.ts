@@ -844,3 +844,59 @@ it('W116-R2 cancels active timeout wait immediately on worker.stop() without emi
     vi.useRealTimers();
   }
 });
+
+it('W138: removeAutomation validates expectedVersion strictly (400), rejects stale/raced versions atomically (409), and keeps omission compatible', async () => {
+  for (const bad of [0, -1, 1.5, '1', null, true, {}, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    await expect(removeAutomation(db, clerk(), workspaceId, 'non-existent-id', bad as any, now)).rejects.toMatchObject({ code: 'INVALID_INPUT', status: 400 });
+  }
+
+  const created = await saveAutomation(db, clerk(), workspaceId, undefined, {
+    name: '删除并发验证', trigger: 'daily', time: '09:00', instructions: '核对待办',
+  }, now);
+  const updated = await saveAutomation(db, clerk(), workspaceId, created.id, {
+    name: '删除并发验证-v2', trigger: 'daily', time: '10:00', instructions: '核对新待办', expectedVersion: created.version,
+  }, now + 1000);
+  expect(updated.version).toBe(2);
+
+  // 过期版本 -> 409 REVISION_CONFLICT，规则未被软删
+  await expect(removeAutomation(db, clerk(), workspaceId, created.id, created.version, now + 2000)).rejects.toMatchObject({ code: 'REVISION_CONFLICT', status: 409 });
+  expect((await automationRecord(db, workspaceId, created.id)).row.inputHash).toBe(AUTOMATION_HASH);
+
+  // 并发 CAS 竞态 -> 409 REVISION_CONFLICT，新版本规则完好无损
+  let bumpedOnRace = false;
+  const racingDb: any = {
+    mistCommandReceipt: {
+      findUnique: (args: any) => db.mistCommandReceipt.findUnique(args),
+      updateMany: async (args: any) => {
+        if (!bumpedOnRace && args?.where?.inputHash === AUTOMATION_HASH) {
+          bumpedOnRace = true;
+          await saveAutomation(db, clerk(), workspaceId, created.id, {
+            name: '删除并发验证-v3', trigger: 'daily', time: '11:00', instructions: '并发更新内容', expectedVersion: updated.version,
+          }, now + 3000);
+        }
+        return db.mistCommandReceipt.updateMany(args);
+      },
+    },
+  };
+  await expect(removeAutomation(racingDb, clerk(), workspaceId, created.id, updated.version, now + 4000)).rejects.toMatchObject({ code: 'REVISION_CONFLICT', status: 409 });
+  expect(bumpedOnRace).toBe(true);
+  const afterRace = await automationRecord(db, workspaceId, created.id);
+  expect(afterRace.row.inputHash).toBe(AUTOMATION_HASH);
+  expect(afterRace.value).toMatchObject({ version: 3, name: '删除并发验证-v3' });
+  expect(afterRace.value.removed).toBeUndefined();
+
+  // 匹配版本 -> 成功软删
+  await removeAutomation(db, clerk(), workspaceId, created.id, 3, now + 5000);
+  const afterMatch = await automationRecord(db, workspaceId, created.id);
+  expect(afterMatch.row.inputHash).toBe(AUTOMATION_REMOVED_HASH);
+  expect(afterMatch.value.removed).toBe(true);
+
+  // 省略 expectedVersion -> 向后兼容可删除
+  const compat = await saveAutomation(db, clerk(), workspaceId, undefined, {
+    name: '兼容无版本删除', trigger: 'daily', time: '09:00', instructions: '核对',
+  }, now + 6000);
+  await removeAutomation(db, clerk(), workspaceId, compat.id, undefined, now + 7000);
+  const afterCompat = await automationRecord(db, workspaceId, compat.id);
+  expect(afterCompat.row.inputHash).toBe(AUTOMATION_REMOVED_HASH);
+  expect(afterCompat.value.removed).toBe(true);
+});
