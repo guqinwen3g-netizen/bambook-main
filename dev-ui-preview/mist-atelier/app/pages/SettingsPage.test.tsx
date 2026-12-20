@@ -1154,4 +1154,117 @@ describe('W138-Pack-F: SettingsPage settings.update expectedRevision optimistic 
       { expectedRevision: 0 },
     );
   });
+
+  it('prevents older receipt revision from regressing past in-flight bump when clean, and pins receipt revision when still dirty', async () => {
+    // Subcase A: clean after save -> in-flight push to 12 beats older receipt 10
+    seam.value = {
+      ...seam.value,
+      workspace: { ...seam.value.workspace, revision: 9 },
+    };
+    render();
+    let resolveFirst!: (value: unknown) => void;
+    seam.value.run.mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve; }));
+    const field = input('公司显示名称', '飞行中名称');
+    await blur(field);
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { workspaceName: '飞行中名称' } },
+      { expectedRevision: 9 },
+    );
+
+    // Background pushes workspace.revision to 12 while save is in flight
+    seam.value = {
+      ...seam.value,
+      workspace: { ...seam.value.workspace, revision: 12 },
+    };
+    await act(async () => paint());
+
+    // Older receipt 10 returns -> clean state keeps Math.max(10, 12) = 12
+    await act(async () => {
+      seam.value = {
+        ...seam.value,
+        state: applyMistCommand(seam.value.state, { type: 'settings.update', payload: { workspaceName: '飞行中名称' } }, ctx()).state,
+      };
+      resolveFirst({ requestId: 'r-old', revision: 10, result: {} });
+    });
+    await act(async () => paint());
+    await click(button('通知'));
+    const controls = host.querySelectorAll<HTMLInputElement>('input[role="switch"]');
+    await click(controls[0]);
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { notifications: { qc: false } } },
+      { expectedRevision: 12 },
+    );
+
+    // Subcase B: user continues typing while save is in flight -> remains dirty and pins receipt revision 10
+    act(() => root!.unmount());
+    host.remove();
+    seam.value = {
+      ...seam.value,
+      state: createMistState(ctx(), 'empty'),
+      workspace: { id: 'workspace-one', name: '第一公司', ownerId: 'owner', revision: 9 },
+    };
+    seam.value.run.mockClear();
+    render();
+    let resolveSecond!: (value: unknown) => void;
+    seam.value.run.mockImplementationOnce(() => new Promise(resolve => { resolveSecond = resolve; }));
+    const dirtyField = input('公司显示名称', '第一次输入');
+    await blur(dirtyField);
+
+    // While in flight, background pushes to 12 AND user types a newer value
+    seam.value = {
+      ...seam.value,
+      workspace: { ...seam.value.workspace, revision: 12 },
+    };
+    await act(async () => paint());
+    input('公司显示名称', '飞行中继续输入');
+
+    // Receipt 10 returns -> dirty state remains anchored at 10 (not bumped to 12)
+    await act(async () => {
+      resolveSecond({ requestId: 'r-dirty', revision: 10, result: {} });
+    });
+    await blur(host.querySelector<HTMLInputElement>('input[aria-label="公司显示名称"]')!);
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { workspaceName: '飞行中继续输入' } },
+      { expectedRevision: 10 },
+    );
+  });
+
+  it('omits expectedRevision when clean revision transitions 9 -> undefined, then recaptures 0 on undefined -> 0', async () => {
+    seam.value = {
+      ...seam.value,
+      workspace: { ...seam.value.workspace, revision: 9 },
+    };
+    render();
+
+    // 9 -> undefined: clean sync clears lock and omits expectedRevision
+    seam.value = {
+      ...seam.value,
+      workspace: { ...seam.value.workspace, revision: undefined },
+    };
+    await act(async () => paint());
+    await click(button('通知'));
+    const controls = host.querySelectorAll<HTMLInputElement>('input[role="switch"]');
+    seam.value.run.mockImplementationOnce(async (command: MistCommand) => {
+      seam.value.state = applyMistCommand(seam.value.state, command, ctx()).state;
+      return { result: {} };
+    });
+    await click(controls[0]);
+    expect(seam.value.run.mock.calls[0]).toHaveLength(1);
+    expect(seam.value.run.mock.calls[0][0]).toEqual({
+      type: 'settings.update',
+      payload: { notifications: { qc: false } },
+    });
+
+    // undefined -> 0: recaptures 0 and sends { expectedRevision: 0 }
+    seam.value = {
+      ...seam.value,
+      workspace: { ...seam.value.workspace, revision: 0 },
+    };
+    await act(async () => paint());
+    await click(controls[1]);
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { notifications: { shipping: false } } },
+      { expectedRevision: 0 },
+    );
+  });
 });

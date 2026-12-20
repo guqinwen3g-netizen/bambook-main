@@ -119,8 +119,6 @@ export function SettingsPage() {
         ? await workspace.run({ type: 'settings.update', payload: patch }, { expectedRevision })
         : await workspace.run({ type: 'settings.update', payload: patch });
       if (activeScope.current !== current) return false;
-      // 保留服务端回执返回的有效 revision（即使本次请求前 expectedRevision 为 undefined），避免滞留旧版本。
-      expectedRevisionRef.current = validRevision(receipt?.revision) ? receipt.revision : undefined;
       for (const key of Object.keys(patch) as Array<keyof SettingsPatch>) {
         if (key in dirty.current) {
           const textKey = key as TextKey;
@@ -130,6 +128,20 @@ export function SettingsPage() {
             delete dirty.current[textKey];
           }
         }
+      }
+      // 在清理 dirty.current 之后按当前状态更新锁版本：
+      // - 回到 clean 态时取 receiptRevision 与最新已知版本的较大值，防飞行期后台推进被旧回执倒退覆盖；
+      // - 飞行期继续键入仍处 dirty 态时锚定 receiptRevision，保留并发冲突检测。
+      const receiptRevision = validRevision(receipt?.revision) ? receipt.revision : undefined;
+      if (!hasDirtyText()) {
+        const latestRevision = currentRevisionRef.current;
+        if (receiptRevision !== undefined && latestRevision !== undefined) {
+          expectedRevisionRef.current = Math.max(receiptRevision, latestRevision);
+        } else {
+          expectedRevisionRef.current = receiptRevision ?? latestRevision;
+        }
+      } else {
+        expectedRevisionRef.current = receiptRevision;
       }
       if (success) toast(success);
       return true;
