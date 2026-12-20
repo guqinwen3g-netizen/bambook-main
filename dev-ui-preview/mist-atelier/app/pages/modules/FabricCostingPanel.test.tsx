@@ -796,17 +796,17 @@ describe('面料工艺核价 · 定价联动 · 报价只读依据与 PDF 零泄
     expect(host.textContent).toContain('普通加成整理 5%');
   });
 
-  it('W58: enforces min="0" & positive validation on material pricePerKg and arms unsaved guard in fabric cost calculator', async () => {
+  it('W58: enforces min="0.01" & positive validation on material pricePerKg and arms unsaved guard in fabric cost calculator', async () => {
     store.value.state = seedSyntheticPricingSetup(store.value.state);
     store.permissions = ['pricing:read', 'pricing:write', 'pricing:admin'];
     route = { view: 'pricing', section: 'fabric-standards' };
     renderPricing();
 
-    // 1. 原料单价弹窗 min="0" 与负数/空值拦截
+    // 1. 原料单价弹窗 min="0.01" 与负数/空值拦截
     await clickButton('新增原料单价');
     const dialog = getByRole(document.body, 'dialog');
     const priceInput = getByLabelText(dialog, '含税单价（CNY/kg）') as HTMLInputElement;
-    expect(priceInput.getAttribute('min')).toBe('0');
+    expect(priceInput.getAttribute('min')).toBe('0.01');
     setField('原料名称', '测试纤维 Z', dialog);
     setField('纤维归类键', 'fiber_z', dialog);
     setField('含税单价（CNY/kg）', '-5', dialog);
@@ -815,9 +815,14 @@ describe('面料工艺核价 · 定价联动 · 报价只读依据与 PDF 零泄
     expect(store.value.run).not.toHaveBeenCalled();
     expect(document.body.textContent).toContain('含税单价须为大于 0 的数字');
 
-    // 2. 主核价计算器未保存保护：修改后触发 beforeunload，保存快照后立即释放
+    // 2. 主核价计算器数值下界 & 未保存保护：修改后触发 beforeunload，保存快照后立即释放
     route = { view: 'pricing', section: 'fabric-cost' };
     renderPricing();
+    expect((getByLabelText(host, '米克重（g/m）') as HTMLInputElement).getAttribute('min')).toBe('0.01');
+    expect((getByLabelText(host, '纱支') as HTMLInputElement).getAttribute('min')).toBe('0.1');
+    expect((getByLabelText(host, '颜色数') as HTMLInputElement).getAttribute('min')).toBe('1');
+    expect((getByLabelText(host, '起订米数（米）') as HTMLInputElement).getAttribute('min')).toBe('1');
+    expect((getByLabelText(host, '供应商实报价（CNY/米）') as HTMLInputElement).getAttribute('min')).toBe('0.01');
     const cleanUnload = new Event('beforeunload', { cancelable: true });
     window.dispatchEvent(cleanUnload);
     expect(cleanUnload.defaultPrevented).toBe(false);

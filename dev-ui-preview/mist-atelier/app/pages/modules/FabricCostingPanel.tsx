@@ -776,6 +776,7 @@ export function FabricCostCalculatorPanel({
                 <TextInput
                   aria-label={uiText('米克重（g/m）')}
                   type="number"
+                  min="0.01"
                   step="0.01"
                   value={meterWeightGsm}
                   disabled={disabled}
@@ -790,6 +791,7 @@ export function FabricCostCalculatorPanel({
                 <TextInput
                   aria-label={uiText('纱支')}
                   type="number"
+                  min="0.1"
                   step="0.1"
                   value={yarnCount}
                   disabled={disabled}
@@ -804,6 +806,7 @@ export function FabricCostCalculatorPanel({
                 <TextInput
                   aria-label={uiText('颜色数')}
                   type="number"
+                  min="1"
                   step="1"
                   value={colorCount}
                   disabled={disabled}
@@ -817,6 +820,7 @@ export function FabricCostCalculatorPanel({
                 <TextInput
                   aria-label={uiText('起订米数（米）')}
                   type="number"
+                  min="1"
                   step="1"
                   value={orderMeters}
                   disabled={disabled}
@@ -831,6 +835,7 @@ export function FabricCostCalculatorPanel({
                 <TextInput
                   aria-label={uiText('供应商实报价（CNY/米）')}
                   type="number"
+                  min="0.01"
                   step="0.01"
                   value={supplierQuoteCny}
                   disabled={disabled}
@@ -2187,7 +2192,7 @@ export function FabricCostStandardsPanel() {
                 aria-label={uiText('含税单价（CNY/kg）')}
                 disabled={busy}
                 type="number"
-                min="0"
+                min="0.01"
                 step="0.01"
                 value={matDraft.pricePerKg}
                 onChange={e => setMatDraft(d => ({ ...d, pricePerKg: e.target.value }))}
