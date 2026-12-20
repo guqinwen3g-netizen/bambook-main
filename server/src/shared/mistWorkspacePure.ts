@@ -40,6 +40,22 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 
 /** 单笔金额 / 行小计统一上限（分）：12 位整数元 + 2 位小数 = 999,999,999,999.99 元。 */
 export const MAX_MONEY_MINOR_BIG = BigInt('99999999999999');
+const MAX_SAFE_MINOR_BIG = BigInt(Number.MAX_SAFE_INTEGER);
+
+/** 使用 BigInt 累加非负整数分，防止超过 Number.MAX_SAFE_INTEGER 时静默失真。 */
+export function safeSumMinor(values: Iterable<number>, label = '金额汇总'): number {
+  let total = BigInt(0);
+  for (const v of values) {
+    if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0) {
+      throw new MistCommandError('DATA_INVALID', `${label}无效`);
+    }
+    total += BigInt(v);
+  }
+  if (total > MAX_SAFE_MINOR_BIG) {
+    throw new MistCommandError('DATA_INVALID', `${label}超出安全整数范围`);
+  }
+  return Number(total);
+}
 
 export function mistMoneyMinor(value: number | string): number {
   const source = String(value);
@@ -425,9 +441,9 @@ export function isDomesticShipmentPure(
 
 /** 某笔到账流水被退税勾稽占用的金额（与 mistExportRebate.rebateReceiptUsedMinor 同口径）。 */
 export function rebateReceiptUsedMinor(root: Pick<MistState, 'exportRebate'>, receiptId: string): number {
-  return (root.exportRebate?.claims || []).reduce(
-    (n, c) => n + c.receipts.filter(r => !r.reversed && r.receiptId === receiptId).reduce((m, r) => m + mistMoneyMinor(r.amount), 0),
-    0,
+  return safeSumMinor(
+    (root.exportRebate?.claims || []).flatMap(c => c.receipts.filter(r => !r.reversed && r.receiptId === receiptId).map(r => mistMoneyMinor(r.amount))),
+    '退税占用金额',
   );
 }
 

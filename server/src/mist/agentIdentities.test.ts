@@ -1,6 +1,6 @@
 import {afterEach,beforeEach,describe,it,expect,vi} from 'vitest';
 import request from 'supertest';import {mkdtemp,rm} from 'node:fs/promises';import {tmpdir} from 'node:os';import path from 'node:path';import {randomUUID} from 'node:crypto';
-import {createMistLocalRuntime} from './local';import {createMistServer} from './server';import {SERVICE_FIELD,SERVICE_HASH,SERVICE_KEY_HEADER,SERVICE_PREFIX,assertServiceLease,createIdentity,ensurePersonalIdentity,personalIdentityId,serviceActorFromIdentity} from './agentIdentities';
+import {createMistLocalRuntime} from './local';import {createMistServer} from './server';import {SERVICE_FIELD,SERVICE_HASH,SERVICE_KEY_HEADER,SERVICE_PREFIX,assertServiceLease,createIdentity,ensurePersonalIdentity,personalIdentityId,sameScopeSet,serviceActorFromIdentity} from './agentIdentities';
 import {AGENT_OPERATE_CEILING} from './agentDelegation';
 import {MemoryMistDatabase} from './__tests__/support';
 import {createHash} from 'node:crypto';
@@ -259,5 +259,37 @@ describe('W108 personal identity concurrency race and lease company isolation',(
   expect(rotated.version).toBe(3);
   const afterRotate=(await db.mistCommandReceipt.findUnique({where:{workspaceId_requestId:{workspaceId,requestId:SERVICE_PREFIX+id}}})).result[SERVICE_FIELD];
   expect(afterRotate.key.generation).not.toBe('gen-reordered');
+ });
+
+ it('fails closed in sameScopeSet for non-array or non-string entries and rotates corrupted stored ceiling',async()=>{
+  expect(sameScopeSet([],[])).toBe(true);
+  expect(sameScopeSet(['b','a','a'],['a','b'])).toBe(true);
+  expect(sameScopeSet(['a'],['a','b'])).toBe(false);
+  expect(sameScopeSet(null as any,['a'])).toBe(false);
+  expect(sameScopeSet(['a'],undefined as any)).toBe(false);
+  expect(sameScopeSet('ab' as any,['a','b'])).toBe(false);
+  expect(sameScopeSet([1 as any],[1 as any])).toBe(false);
+  expect(sameScopeSet(['a',null as any],['a',null as any])).toBe(false);
+
+  const db=new MemoryMistDatabase(),workspaceId=randomUUID(),companyId=randomUUID(),now=Date.now(),actor=staff(companyId);
+  const id=personalIdentityId(workspaceId,actor.userId),token=make(workspaceId,id,'gen-corrupt');
+  await db.mistCommandReceipt.create({
+   data:{
+    id:randomUUID(),workspaceId,requestId:SERVICE_PREFIX+id,actorId:actor.userId,inputHash:SERVICE_HASH,expectedRevision:0,createdAt:new Date(now),
+    result:{revision:0,[SERVICE_FIELD]:{schemaVersion:1,id,workspaceId,companyId,kind:'personal',name:'模拟员工的 Agent',ownerId:actor.userId,ownerName:'模拟员工',mode:'operate',version:2,enabled:true,createdAt:new Date(now).toISOString(),createdBy:actor.userId,lastRequestId:'personal-issue:gen-corrupt',lastAction:'issued',key:{generation:'gen-corrupt',hash:createHash('sha256').update(token).digest('hex'),issuedAt:now,expiresAt:now+90*86400_000,mode:'operate',ceiling:'corrupted-non-array' as any,credentialVersion:'v1'}}},
+   },
+  });
+  const view=await ensurePersonalIdentity(db,actor,workspaceId,make,now,companyId);
+  expect(view).toMatchObject({id,version:3,state:'active'});
+  const stored=(await db.mistCommandReceipt.findUnique({where:{workspaceId_requestId:{workspaceId,requestId:SERVICE_PREFIX+id}}})).result[SERVICE_FIELD];
+  expect(stored.key.generation).not.toBe('gen-corrupt');
+  expect(Array.isArray(stored.key.ceiling)).toBe(true);
+ });
+
+ it('rejects non-object input in createIdentity cleanly with 400 INVALID_INPUT',async()=>{
+  const db=new MemoryMistDatabase(),workspaceId=randomUUID(),now=Date.now();
+  const manager:any={userId:'admin-1',displayName:'管理员',roles:[],permissions:['users:write'],authorizationLoaded:true,credentialVersion:'v1'};
+  await expect(createIdentity(db,manager,workspaceId,null as any,{id:'owner-1',name:'负责人'},now)).rejects.toMatchObject({code:'INVALID_INPUT',status:400});
+  await expect(createIdentity(db,manager,workspaceId,[] as any,{id:'owner-1',name:'负责人'},now)).rejects.toMatchObject({code:'INVALID_INPUT',status:400});
  });
 });

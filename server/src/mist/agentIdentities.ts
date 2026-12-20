@@ -20,7 +20,7 @@ export type MakeServiceCredential=(workspaceId:string,id:string,generation:strin
 const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v);
 const hash=(text:string)=>createHash('sha256').update(text).digest('hex');
 const equal=(a:string,b:string)=>a.length===b.length&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
-const sameScopeSet=(a:readonly string[],b:readonly string[])=>{const sa=[...new Set(a)].sort(),sb=[...new Set(b)].sort();return sa.length===sb.length&&sa.every((scope,i)=>scope===sb[i]);};
+export const sameScopeSet=(a:readonly string[],b:readonly string[])=>{if(!Array.isArray(a)||!Array.isArray(b)||!a.every(s=>typeof s==='string')||!b.every(s=>typeof s==='string'))return false;const sa=[...new Set(a)].sort(),sb=[...new Set(b)].sort();return sa.length===sb.length&&sa.every((scope,i)=>scope===sb[i]);};
 function identifier(v:unknown):string{if(!uuid(v))fail('INVALID_INPUT','Agent身份编号无效',400);return v;}
 function requestId(v:unknown):string{if(typeof v!=='string'||!v||v.trim()!==v||v.length>116)fail('INVALID_INPUT','操作编号无效',400);return v;}
 const eventRequest=(id:string,rid:string)=>EVENT_PREFIX+id+':'+hash(rid).slice(0,32);
@@ -54,6 +54,7 @@ export async function listIdentities(db:any,actor:TokenPayload,workspaceId:strin
 }
 export async function createIdentity(db:any,actor:TokenPayload,workspaceId:string,input:Record<string,unknown>,owner:{id:string;name:string},now:number,companyId?:string){
   if(!serviceCanManage(actor))fail('FORBIDDEN','没有Agent身份管理权限',403);
+  if(!input||typeof input!=='object'||Array.isArray(input))fail('INVALID_INPUT','请填写Agent名称、责任人和权限',400);
   const id=identifier(input.id),name=typeof input.name==='string'?input.name.trim():'';
   if(Object.keys(input).some(k=>!['id','name','ownerId','mode'].includes(k))||!name||name.length>60||/[\u0000-\u001f\u007f]/.test(name)||!['read','operate'].includes(input.mode as string))fail('INVALID_INPUT','请填写Agent名称、责任人和权限',400);
   const actorCompanyId=actor.companyId??null;
