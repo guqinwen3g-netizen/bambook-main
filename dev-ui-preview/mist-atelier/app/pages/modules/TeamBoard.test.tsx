@@ -309,10 +309,10 @@ it('W109: sets minWidth on drawer child tables and caps devs/fabrics/dormant/opp
     const enDrawer=document.querySelector('[data-team-member="demo-sales"]') as HTMLElement;
     const enNotes=[...enDrawer.querySelectorAll('.mist-note')].map(el=>el.textContent?.trim()??'').filter(Boolean);
     expect(enNotes).toEqual([
-      `Active developments · Others ${baseDevs-20} Items.`,
-      `Fabric sourcing · Others ${baseFabrics-20} Items.`,
-      `Others ${baseDormantCount-20} Items.`,
-      `Others ${baseOpps-20} Items.`,
+      `Active developments · ${baseDevs-20} more.`,
+      `Fabric sourcing · ${baseFabrics-20} more.`,
+      `${baseDormantCount-20} more.`,
+      `${baseOpps-20} more.`,
     ]);
     for(const note of enNotes)expect(/[\u4e00-\u9fff]/.test(note)).toBe(false);
   }finally{

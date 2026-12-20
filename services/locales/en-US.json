@@ -6785,5 +6785,6 @@
   "还没有成衣出运": "No garment shipments yet",
   "新建成衣订单": "New garment order",
   "面料经手人": "Fabric handler",
-  "成衣经手人": "Garment handler"
+  "成衣经手人": "Garment handler",
+  "每月日期须为 1–28 号": "Day of month must be 1–28"
 }
