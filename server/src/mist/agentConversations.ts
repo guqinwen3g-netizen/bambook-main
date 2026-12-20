@@ -8,7 +8,7 @@ import { fail } from './errors';
 
 export const CONVERSATION_PREFIX = 'mist-revision:agent-conversation:';
 export const CONVERSATION_HASH = 'mist-agent-conversation:v1';
-const FIELD = '__agentConversations', LIMIT = 300, TITLE_LIMIT = 60;
+const FIELD = '__agentConversations', LIMIT = 300, HIDDEN_LIMIT = 1000, TITLE_LIMIT = 60;
 export type ConversationMeta = { title?: string; hidden?: true; at: string };
 type Record_ = { schemaVersion: 1; workspaceId: string; ownerId: string; version: number; items: Record<string, ConversationMeta> };
 export type ConversationMetaView = { id: string; title?: string; hidden?: true };
@@ -45,7 +45,11 @@ export async function saveConversationMeta(db: any, actor: TokenPayload, workspa
   const nextMeta: ConversationMeta = { at, ...(prev?.title && title === undefined ? { title: prev.title } : {}), ...(title ? { title } : {}), ...((input.hidden ?? prev?.hidden) ? { hidden: true as const } : {}) };
   const items = { ...value.items };
   if (!nextMeta.title && !nextMeta.hidden) delete items[id]; else items[id] = nextMeta;
-  const kept = Object.entries(items).sort((a, b) => b[1].at.localeCompare(a[1].at)).slice(0, LIMIT);
+  // hidden 记录与仅 title 记录分开管控，避免超过 300 条重命名后把已隐藏对话挤出滑窗静默复活。
+  const sorted = Object.entries(items).sort((a, b) => b[1].at.localeCompare(a[1].at));
+  const hiddenKept = sorted.filter(([, meta]) => meta.hidden).slice(0, HIDDEN_LIMIT);
+  const titleOnlyKept = sorted.filter(([, meta]) => !meta.hidden).slice(0, LIMIT);
+  const kept = [...hiddenKept, ...titleOnlyKept].sort((a, b) => b[1].at.localeCompare(a[1].at));
   const next: Record_ = { ...value, version: value.version + 1, items: Object.fromEntries(kept) };
   if (!row) {
     // Do not catch inside a transaction: swallowing P2002 puts PostgreSQL into 25P02 aborted state.

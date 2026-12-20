@@ -1186,7 +1186,7 @@ it('W164-NIT-2: stop() unblocks active wait, isolates throwing abort calls, abor
     let stopResolved = false;
     const stopPromise = worker.stop().then(() => { stopResolved = true; });
     await Promise.resolve();
-    // Active wait was unblocked before abort threw, and both subsequent entries were processed.
+    // Active wait was unblocked even though abort threw, no AUTOMATION_SCAN_FAILED, and both subsequent entries were processed.
     expect(activeAbortSpy).toHaveBeenCalled();
     expect(throwingAbortSpy).toHaveBeenCalledTimes(1);
     expect(healthyCtrl.signal.aborted).toBe(true);
@@ -1198,6 +1198,44 @@ it('W164-NIT-2: stop() unblocks active wait, isolates throwing abort calls, abor
     await Promise.all([stopPromise, tickPromise]);
     expect(stopResolved).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('W165 NIT-1: guards duplicate abandonWait calls and does not emit AUTOMATION_SCAN_FAILED when abort throws during stop()', async () => {
+  vi.useFakeTimers();
+  const onError = vi.fn();
+  try {
+    let releaseActive!: () => void;
+    const worker = new MistAutomationWorker({
+      dueAutomations: vi.fn(async () => ({
+        jobs: [{ workspaceId: 'ws-nit1', id: 'j-nit1', version: 1, authority: { ownerId: 'u-1', issuedAt: now, credentialVersion: 'cv' } }],
+      })),
+      runAutomation: vi.fn(async () => {
+        await new Promise<void>(resolve => { releaseActive = resolve; });
+        return { fired: false };
+      }),
+    } as unknown as MistRepository, {
+      make: () => 'bma1_test',
+      jobTimeoutMs: 10_000,
+      stopDrainMs: 25,
+      onError,
+    });
+    const tickPromise = worker.tick();
+    await Promise.resolve();
+    await Promise.resolve();
+    const activeEntry = (worker as any).inFlight.get(JSON.stringify(['ws-nit1', 'j-nit1']));
+    const abortSpy = vi.spyOn(activeEntry.controller, 'abort').mockImplementation(() => {
+      throw new Error('abort mock boom');
+    });
+    const stopPromise = worker.stop();
+    await Promise.resolve();
+    releaseActive();
+    await Promise.all([stopPromise, tickPromise]);
+    expect(onError).not.toHaveBeenCalledWith('AUTOMATION_SCAN_FAILED');
+    // cancelActiveWait called abort once (throwing before signal.aborted flipped); stop loop called it once more; tick's abandonWait('stop') skipped.
+    expect(abortSpy).toHaveBeenCalledTimes(2);
   } finally {
     vi.useRealTimers();
   }

@@ -150,3 +150,57 @@ it('fails fast with 409 CONFLICT when updateMany affects 0 rows instead of re-re
  expect(findUnique).toHaveBeenCalledTimes(1);
  expect(updateMany).toHaveBeenCalledTimes(1);
 });
+
+it('W165 P2-7: retains hidden conversations separately from the 300-item title-only sliding window',async()=>{
+ const actor=testActor();
+ const workspaceId='00000000-0000-4000-8000-000000000002';
+ const workspaceRow={id:workspaceId,ownerId:actor.userId,companyId:null,slug:'default',name:'测试公司',revision:0,state:testContract.createMistState({now:'2026-11-01T00:00:00.000Z',actorName:actor.displayName!,id:()=>'id-1'},'empty'),createdAt:new Date('2026-11-01T00:00:00.000Z'),updatedAt:new Date('2026-11-01T00:00:00.000Z')};
+ const receipts=new Map<string,any>();
+ const fakeDb={
+  $transaction:async(fn:(tx:any)=>Promise<any>)=>fn({
+   $queryRawUnsafe:async()=>[],
+   mistWorkspace:{findUnique:async()=>structuredClone(workspaceRow),findFirst:async()=>structuredClone(workspaceRow)},
+   mistCommandReceipt:{
+    findUnique:async({where}:any)=>{
+     const k=`${where.workspaceId_requestId.workspaceId}:${where.workspaceId_requestId.requestId}`;
+     return receipts.has(k)?structuredClone(receipts.get(k)):null;
+    },
+    create:async({data}:any)=>{
+     receipts.set(`${data.workspaceId}:${data.requestId}`,structuredClone(data));
+     return structuredClone(data);
+    },
+    updateMany:async({where,data}:any)=>{
+     for(const [k,row] of receipts.entries()){
+      if(row.id===where.id&&row.workspaceId===where.workspaceId&&row.inputHash===where.inputHash&&row.result?.__agentConversations?.version===where.result?.path?.reduce((o:any,p:string)=>o?.[p],row.result)){
+       receipts.set(k,{...row,result:structuredClone(data.result)});
+       return{count:1};
+      }
+      if(row.id===where.id&&row.workspaceId===where.workspaceId&&row.inputHash===where.inputHash&&row.result?.__agentConversations?.version===where.result?.equals){
+       receipts.set(k,{...row,result:structuredClone(data.result)});
+       return{count:1};
+      }
+     }
+     return{count:0};
+    },
+   },
+  }),
+ };
+ const repo=new MistRepository(fakeDb as any,testContract,new MistPrivateFiles(path.join(directory,'files-hidden')),async(_db,a)=>a);
+ vi.useFakeTimers();
+ try{
+  const base=Date.parse('2026-11-01T00:00:00.000Z');
+  vi.setSystemTime(base);
+  await repo.saveConversation(actor,workspaceId,'conv_hidden_01',{hidden:true});
+  for(let i=0;i<310;i++){
+   vi.setSystemTime(base+(i+1)*1000);
+   await repo.saveConversation(actor,workspaceId,`conv_title_${String(i).padStart(3,'0')}`,{title:`标题${i}`});
+  }
+ }finally{
+  vi.useRealTimers();
+ }
+ const {items}=await repo.listConversations(actor,workspaceId);
+ expect(items.find(item=>item.id==='conv_hidden_01')).toEqual({id:'conv_hidden_01',hidden:true});
+ expect(items.filter(item=>!item.hidden)).toHaveLength(300);
+ expect(items.find(item=>item.id==='conv_title_000')).toBeUndefined();
+ expect(items.find(item=>item.id==='conv_title_309')).toEqual({id:'conv_title_309',title:'标题309'});
+});

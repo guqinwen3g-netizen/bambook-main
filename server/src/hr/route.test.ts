@@ -1343,6 +1343,7 @@ describe('W142 Pack C: HR team PATCH / DELETE / dissolve optimistic locking', ()
       .get('/hr/teams/t-inactive/overview')
       .set('Authorization', `Bearer ${owner}`);
     expect(overviewRes.status).toBe(404);
+    expect(overviewRes.body.message).toBe('小组不存在、已停用或已解散');
     expect(prisma.team.findFirst).toHaveBeenLastCalledWith(expect.objectContaining({
       where: expect.objectContaining({ id: 't-inactive', status: 'active', deletedAt: null }),
     }));

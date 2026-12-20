@@ -2549,3 +2549,49 @@ it('W163-P2-1: recordAgentTaskReadsBatch acquires FOR UPDATE lock before reading
     ),
   ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 });
+
+it('W165 P2-9 & NIT-12: pauses draft batch before non-draft step and matches taskId exactly when aborting runs containing colons', async () => {
+  const baseValues = {
+    name: '连续草稿校验', customer: 'Cedar & Crown', style: 'ST-PAUSE-1', season: '', category: '',
+    spec: '', fabric: '', size: '', color: '', qty: '', unit: 'm', targetPrice: '', leadTime: '', notes: '',
+  };
+  let turn = 0;
+  let customerId = '';
+  const complete = vi.fn(async () => {
+    turn++;
+    if (turn === 1) {
+      return JSON.stringify({
+        progress: '草稿后夹杂读取动作',
+        calls: [
+          { name: 'bambook_execute', arguments: { command: { type: 'development.saveDraft', payload: { values: baseValues, fileIds: [] } } } },
+          { name: 'bambook_get', arguments: { type: 'customer', id: customerId } },
+          { name: 'bambook_execute', arguments: { command: { type: 'development.saveDraft', payload: { values: { ...baseValues, style: 'ST-PAUSE-2' }, fileIds: [] } } } },
+        ],
+      });
+    }
+    return tool('bambook_task', { action: 'finish', outcome: 'succeeded', result: 'ok' });
+  });
+  const f = await fixture(complete);
+  customerId = f.workspace.state.customers[0].id;
+  f.worker.start(3_600_000);
+  const task = await f.create('platform');
+  await f.drain();
+  const afterPause = await f.current(task.id);
+  expect(afterPause.state).toBe('waiting_human');
+  expect(afterPause.waitingProposalIds).toHaveLength(1);
+  expect(complete).toHaveBeenCalledTimes(1);
+
+  // NIT-12: abortTaskById must match exact taskId after the workspace separator instead of suffix matching across colons
+  const ctrlColon = new AbortController();
+  const ctrlExact = new AbortController();
+  const runsMap: Map<string, any> = (f.worker as any).runs;
+  runsMap.set('ws-1:foo:bar', { abort: ctrlColon, done: Promise.resolve() });
+  runsMap.set('ws-2:bar', { abort: ctrlExact, done: Promise.resolve() });
+  expect(f.worker.abortTaskById('bar')).toBe(1);
+  expect(ctrlColon.signal.aborted).toBe(false);
+  expect(ctrlExact.signal.aborted).toBe(true);
+  expect(f.worker.abortTaskById('foo:bar')).toBe(1);
+  expect(ctrlColon.signal.aborted).toBe(true);
+  runsMap.delete('ws-1:foo:bar');
+  runsMap.delete('ws-2:bar');
+});
