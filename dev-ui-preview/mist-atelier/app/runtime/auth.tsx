@@ -172,7 +172,9 @@ function ProductionMistSessionProvider({ children }: { children: React.ReactNode
   const commandSequence = React.useRef(0);
   const publicStatus = React.useRef<MistSessionStatus>('loading');
   const wasAuthenticated = React.useRef(false);
-  const lastAuthenticatedUserId = React.useRef<string | null>(null);
+  const lastAuthenticatedUserId = React.useRef<string | null>(
+    auth.isAuthenticated && auth.user && typeof auth.user.id === 'string' && auth.user.id.trim() ? auth.user.id : null,
+  );
 
   const publish = React.useCallback((next: AuthState) => {
     if (!mounted.current) return;
@@ -181,6 +183,19 @@ function ProductionMistSessionProvider({ children }: { children: React.ReactNode
     // endpoint changes, an old cached identity cannot authorize the new context.
     if (verificationBaseline.current !== undefined && (!next.isAuthenticated || next.user !== verificationBaseline.current)) {
       verificationBaseline.current = undefined; setContextUnverified(false);
+    }
+    // 在 setAuth(next) 之前同步完成跨账号/退出清理，确保新账号子树挂载与子组件 useEffect 运行前不会误杀新请求或误删新会话键。
+    const nextUserId = next.isAuthenticated && next.user && typeof next.user.id === 'string' && next.user.id.trim() ? next.user.id : null;
+    if (nextUserId) {
+      if (lastAuthenticatedUserId.current && lastAuthenticatedUserId.current !== nextUserId) {
+        dropStoredSignatures();
+        clearSessionAssistantDrafts();
+      }
+      lastAuthenticatedUserId.current = nextUserId;
+    } else if (!next.isLoading && lastAuthenticatedUserId.current) {
+      lastAuthenticatedUserId.current = null;
+      dropStoredSignatures();
+      clearSessionAssistantDrafts();
     }
     const nextIdentity = identityOf(next);
     activeSessionId.current = next.isAuthenticated ? sessionIdentityOfToken(readStoredToken()) : '';
@@ -241,9 +256,6 @@ function ProductionMistSessionProvider({ children }: { children: React.ReactNode
         return;
       }
       if (event.key === AUTH_TOKEN_KEY) {
-        if (event.newValue === null) {
-          clearSessionToken();
-        }
         const oldSession = sessionIdentityOfToken(event.oldValue);
         const newSession = sessionIdentityOfToken(event.newValue);
         const currentAuth = getAuthState();
@@ -258,6 +270,8 @@ function ProductionMistSessionProvider({ children }: { children: React.ReactNode
         ) {
           return;
         }
+        // 非同会话续期（含退出置空与他页 remember=true 直接覆盖为新令牌）：清掉本页残留的旧 sessionStorage 令牌。
+        clearSessionToken();
       }
       // Even A→B→A storage events retire the previous page's requests.
       setRevision(value => value + 1);
@@ -343,20 +357,16 @@ function ProductionMistSessionProvider({ children }: { children: React.ReactNode
   publicStatus.current = status;
   React.useEffect(() => {
     if (status === 'authenticated') {
-      const nextUserId = auth.user?.id ?? null;
-      if (lastAuthenticatedUserId.current && nextUserId && lastAuthenticatedUserId.current !== nextUserId) {
+      wasAuthenticated.current = true;
+    } else if (status === 'anonymous' && wasAuthenticated.current) {
+      wasAuthenticated.current = false;
+      if (lastAuthenticatedUserId.current !== null) {
+        lastAuthenticatedUserId.current = null;
         dropStoredSignatures();
         clearSessionAssistantDrafts();
       }
-      wasAuthenticated.current = true;
-      lastAuthenticatedUserId.current = nextUserId;
-    } else if (status === 'anonymous' && wasAuthenticated.current) {
-      wasAuthenticated.current = false;
-      lastAuthenticatedUserId.current = null;
-      dropStoredSignatures();
-      clearSessionAssistantDrafts();
     }
-  }, [status, auth.user?.id]);
+  }, [status]);
   const canAccessView = React.useCallback((view: View) => publicStatus.current === 'authenticated' && authCanAccessView(view), []);
   const hasPermission = React.useCallback((...permissions: string[]) => publicStatus.current === 'authenticated' && authHasPermission(...permissions), []);
   const hasRole = React.useCallback((...roles: AgentRole[]) => publicStatus.current === 'authenticated' && authHasRole(...roles), []);
