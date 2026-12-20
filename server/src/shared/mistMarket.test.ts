@@ -1029,4 +1029,36 @@ describe('W156 Pack6 MarketP2 regressions (B3.2, B3.6, B3.7, B3.9)',()=>{
   expect(r2Line.costBasis).toBe('unverified');
   expect(quotationNeedsApproval(getQ(qR2))).toBe(true);
  });
+
+ it('W169: validates attachmentIds before clearing approval, pickQuoteLines before responseEvidence, strict leadDays and boolean frozen',()=>{
+  const {ctx,s}=setup();
+  const p=run(s,{type:'market.product.save',payload:{input:productInput}},ctx).id!;
+  const sup=run(s,{type:'market.supplier.save',payload:{input:{code:'S-W169',name:'校验工厂',type:'工厂',country:'CN',address:'',capabilities:'',capacity:100,capacityUnit:'米',leadDays:10}}},ctx).id!;
+  // 1) leadDays rejects null / '' / false / true
+  for(const bad of [null,'',false,true]){
+   expect(()=>run(s,{type:'market.product.source.save',payload:{productId:p,supplierId:sup,price:'10.00',currency:'USD',leadDays:bad as any}},ctx)).toThrow('交期天数无效');
+  }
+  run(s,{type:'market.product.source.save',payload:{productId:p,supplierId:sup,price:'10.00',currency:'USD',leadDays:15}},ctx);
+  expect(s.market.products.find(x=>x.id===p)!.sources![0].leadDays).toBe(15);
+
+  // 2) market.relation.hold requires boolean frozen
+  const rel=s.market.relations[0];
+  for(const bad of ['true',1,0,null,undefined]){
+   expect(()=>run(s,{type:'market.relation.hold',payload:{id:rel.id,frozen:bad as any,reason:'原因'}},ctx)).toThrow('冻结状态无效');
+  }
+
+  // 3) market.attachment.set validates fileIds BEFORE clearing q.approval
+  const q=run(s,{type:'market.quotation.save',payload:{input:{customerId:'c',currency:'USD',season:'AW26',validUntil:'2026-11-01',deliveryTerms:'FOB',paymentTerms:'T/T',lines:[{productId:p,sourceDevId:'',sourceVersionId:'',name:'面料',style:'S1',specification:'常规',qty:'1',unit:'米',price:'20.00',cost:'10.00'}]}}},ctx).id!;
+  const quot=s.market.quotations.find(x=>x.id===q)!;
+  quot.approval={id:'ap-1',status:'approved',requesterId:'u1',requesterName:'业务',reviewerId:'r1',reviewerName:'负责人',reason:'测试',submittedAt:ctx.now,decidedAt:ctx.now,decidedBy:'r1',decidedByName:'负责人',note:'同意',snapshot:[]} as any;
+  const prevApproval=structuredClone(quot.approval);
+  expect(()=>run(s,{type:'market.attachment.set',payload:{kind:'quotation',id:q,fileIds:['missing-file-id']}},ctx)).toThrow('附件不存在');
+  expect(quot.approval).toEqual(prevApproval);
+
+  // 4) market.quotation.status validates acceptLineIds BEFORE mutating responseEvidence
+  run(s,{type:'market.quotation.status',payload:{id:q,status:'Sent',evidence:'已发送'}},ctx);
+  expect(()=>run(s,{type:'market.quotation.status',payload:{id:q,status:'Accepted',evidence:'误填证据',acceptLineIds:['missing-line']}},ctx)).toThrow('不在此报价中');
+  expect(quot.responseEvidence).toBeFalsy();
+  expect(quot.status).toBe('Sent');
+ });
 });

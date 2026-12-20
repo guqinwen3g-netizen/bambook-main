@@ -840,7 +840,7 @@ describe('索赔工厂扣款抵应付', () => {
       m.s = as('财务-林', m.s, { type: 'platform.claim.recovery.receipt.allocate', payload: { id: 'rec-1', receiptId: b.receiptId, amount: 1200 } }).state;
       const md = deduct(m.s, m.billId, 1800, 'DN-FILL'); m.s = md.state;
       expect(recOf(m.s).state).toBe('Settled');
-      expect(recOf(m.s).settledRef).toBe('应付扣款 ' + m.s.payables!.deductions!.find(x => x.id === md.result.id)!.code);
+      expect(recOf(m.s).settledRef).toBe('应付扣款 ' + m.s.payables!.deductions!.find(x => x.id === md.result.id)!.code + '；TT-FIRST');
       const after = as('财务-林', m.s, { type: 'payable.deduction.reverse', payload: { id: md.result.id, reason: '改按电汇' } }).state;
       expect(recOf(after)).toMatchObject({ state: 'Agreed', settled: 1200, settledRef: 'TT-FIRST' });
       expect(after.receipts.find(r => r.id === b.receiptId)?.remaining).toBe(0);
@@ -2589,5 +2589,67 @@ describe('Wave 154 BE Pack A: 应付资金守恒、跨月关联保护与状态�
     cancelTargetState.fulfillment.purchases.push(srcPo);
     cancelTargetState.payables!.payments.push({ id: 'pp-src', paymentId: 'v-src', code: 'PAY-SRC', supplierId: po1.supplierId, supplier: po1.supplier, date: today, amount: 500, currency: po1.currency, reference: 'PP-SRC', fileIds: [], note: '', createdAt: today + 'T00:00:00.000Z', actor: '财务-林', purpose: 'prepayment', purchaseId: srcPo.id });
     expect(() => applyPayablesCommand(cancelTargetState, { type: 'payable.purchase.cancel', payload: { purchaseId: draft.id, reason: '尝试取消待转抵目标' } }, ctx('业务-王'))).toThrow('待转抵目标');
+  });
+
+  it('W169: preserves mixed receipt refs on deduction settle, avoids ghost payments on failed register allocation, clarifies zero-gross dispute error, and tolerates malformed alloc.at in FxPositions', () => {
+    const { state, po1 } = demo();
+    // 1) mixed recovery: deduction finishes recovery -> settledRef keeps active receipt reference and deduction.reverse recognizes mixedAutoRef
+    let sMix = run(state, bill(po1.supplierId, [{ purchaseId: po1.id, amount: 1000 }], { invoiceNo: 'MIX-DD-1' })).state;
+    const bMix = payableBills(sMix, today)[0];
+    (sMix as any).platform = {
+      claims: [{
+        id: 'cl-mix', code: 'CLM-MIX', state: 'Processing',
+        coordination: {
+          recoveries: [{
+            id: 'rec-mix', supplierId: po1.supplierId, supplierName: po1.supplier, currency: 'CNY',
+            state: 'Agreed', method: 'mixed', agreed: 100, settled: 60, settledRef: 'BANK-REF-1', settledDate: today,
+            settlements: [{ id: 'rs-1', kind: 'receipt', receiptId: 'r-1', receiptCode: 'BR-1', amount: 60, currency: 'CNY', date: today, reference: 'BANK-REF-1', at: today + 'T00:00:00.000Z', by: '财务-林', byId: 'fin' }],
+            events: [],
+          }],
+        },
+      }],
+    };
+    const ddRes = as('财务-林', sMix, { type: 'payable.deduction.register', payload: { recoveryId: 'rec-mix', billId: bMix.id, amount: 40, reference: 'DN-MIX' } });
+    sMix = ddRes.state;
+    const rec = (sMix as any).platform.claims[0].coordination.recoveries[0];
+    const ddCode = sMix.payables!.deductions!.find(d => d.id === ddRes.result.id)!.code;
+    expect(rec.state).toBe('Settled');
+    expect(rec.settledRef).toBe(`应付扣款 ${ddCode}；BANK-REF-1`);
+    // Subsequent reversal must succeed because mixedAutoRef matches
+    const revRes = as('财务-林', sMix, { type: 'payable.deduction.reverse', payload: { id: ddRes.result.id, reason: '核对冲回' } });
+    expect((revRes.state as any).platform.claims[0].coordination.recoveries[0].settledRef).toBe('BANK-REF-1');
+
+    // 2) payable.payment.register direct in-memory call: failing allocation must NOT push ghost payment into root.payments / s.payments
+    let sGhost = run(state, bill(po1.supplierId, [{ purchaseId: po1.id, amount: 600 }], { invoiceNo: 'GHOST-1' })).state;
+    const bGhost = payableBills(sGhost, today)[0];
+    const rq = as('业务-王', sGhost, { type: 'payable.request.submit', payload: { purpose: 'bill', supplierId: po1.supplierId, currency: 'CNY', lines: [{ billId: bGhost.id, amount: 500 }], reason: '付500' } });
+    sGhost = review(rq.state, String(rq.result.id)).state;
+    sGhost.payables!.deductions!.push({ id: 'dd-g', code: 'DD-G', supplierId: po1.supplierId, supplier: po1.supplier, currency: 'CNY', amount: 200, claimId: 'cl', claimCode: 'CL', recoveryId: 'rc', billId: bGhost.id, billCode: bGhost.code, reference: 'DN', note: '', at: today + 'T00:00:00.000Z', actor: '财务-林' });
+    const rootPayBefore = sGhost.payments.length;
+    const spPayBefore = sGhost.payables!.payments.length;
+    expect(() => applyPayablesCommand(sGhost, { type: 'payable.payment.register', payload: { requestId: rq.result.id, date: today, amount: 500, reference: 'PAY-GHOST', allocations: [{ billId: bGhost.id, amount: 500 }] } }, ctx('财务-林'))).toThrow('超过未付余额');
+    expect(sGhost.payments.length).toBe(rootPayBefore);
+    expect(sGhost.payables!.payments.length).toBe(spPayBefore);
+
+    // 3) zero-gross settlement with adopted dispute gives actionable decline-and-recover error message
+    const sZero = structuredClone(state);
+    sZero.payables!.settlements!.push({
+      id: 'st-zero', code: 'ST-ZERO', purchaseId: po1.id, purchaseCode: po1.code, supplierId: po1.supplierId, supplier: po1.supplier,
+      currency: po1.currency, unit: po1.unit, price: po1.price, receiptIds: [], quantity: 0, rejected: 1, amount: 0, final: false,
+      disputes: [{ id: 'dsp-1', kind: 'shortage', amount: 50, reason: '短装索赔', evidence: '验货单' }],
+      note: '', fileIds: [], state: 'pending', submitterId: 's', submittedBy: 's', submittedAt: today + 'T00:00:00.000Z',
+    } as any);
+    expect(() => applyPayablesCommand(sZero, {
+      type: 'payable.settlement.confirm',
+      payload: { id: 'st-zero', prepaymentApplied: 0, deductionAmount: 0, disputeDecisions: [{ disputeId: 'dsp-1', decision: 'adopted', reason: '' }], note: '尝试采纳' },
+    }, ctx('财务-林'))).toThrow('原结算金额为 0');
+
+    // 4) payablesFxPositions tolerates malformed allocation.at without throwing
+    const sFx = run(state, bill(po1.supplierId, [{ purchaseId: po1.id, amount: 300 }], { invoiceNo: 'FX-AT-1' })).state;
+    const bFx = payableBills(sFx, today)[0];
+    sFx.payables!.payments.push({ id: 'sp-fx', paymentId: 'p-fx', code: 'PAY-FX', supplierId: po1.supplierId, supplier: po1.supplier, date: today, amount: 100, currency: 'CNY', reference: 'REF-FX', fileIds: [], note: '', createdAt: today + 'T00:00:00.000Z', actor: '财务-林' });
+    sFx.payables!.allocations.push({ id: 'al-bad-at', supplierPaymentId: 'sp-fx', billId: bFx.id, amount: 100, currency: 'CNY', at: 'invalid-date', actor: '财务-林' });
+    expect(() => payablesFxPositions(sFx, today)).not.toThrow();
+    expect(payablesFxPositions(sFx, today).find(p => p.refId === bFx.id)?.amount).toBe(-200);
   });
 });

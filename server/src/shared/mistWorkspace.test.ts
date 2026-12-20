@@ -617,3 +617,40 @@ describe('Wave 150 BE Pack B: reconcile dedupe and order.qty precision', () => {
     expect(batch.invoices.find(i => i.id === 'inv-active-new')!.open).toBe(0);
   });
 });
+
+describe('W169: FX settle/reverse finite & BigInt minor guards', () => {
+  it('fails closed on NaN lock remaining, NaN fromBalance, and NaN localAmount during FX settle/reverse', () => {
+    const ctx = context();
+    let state = createMistState(ctx, 'empty');
+    const run = (command: MistCommand) => {
+      const res = applyMistCommand(state, command, ctx);
+      state = res.state;
+      return res.result as Record<string, any>;
+    };
+    const usd = run({ type: 'finance.account.save', payload: { name: 'USD户', bankName: '测试行', accountNo: 'USD-0001', currency: 'USD', openingDate: '2026-01-01', openingBalance: 1000 } }).id as string;
+    const cny = run({ type: 'finance.account.save', payload: { name: 'CNY户', bankName: '测试行', accountNo: 'CNY-0001', currency: 'CNY', openingDate: '2026-01-01', openingBalance: 0 } }).id as string;
+    const lockId = run({ type: 'finance.fx.lock', payload: { date: '2026-04-01', bankName: '测试行', currency: 'USD', localCurrency: 'CNY', amount: 500, rate: '7.10', settleBy: '2026-12-31', ref: 'LK-1' } }).id as string;
+
+    // NaN remaining on lock must fail closed (DATA_INVALID)
+    const badLockState = structuredClone(state);
+    badLockState.fxRecords!.find(r => r.id === lockId)!.amount = Number.NaN;
+    expect(() => applyMistCommand(badLockState, { type: 'finance.fx.settle', payload: { date: '2026-04-01', fromAccountId: usd, toAccountId: cny, amount: 100, localAmount: 710, ref: 'S-BAD-LOCK', lockId } }, ctx)).toThrow(
+      expect.objectContaining({ code: 'DATA_INVALID' }),
+    );
+
+    // NaN balance on fromAccount must fail closed (DATA_INVALID)
+    const badFromState = structuredClone(state);
+    badFromState.bankAccounts!.find(a => a.id === usd)!.openingBalance = Number.NaN;
+    expect(() => applyMistCommand(badFromState, { type: 'finance.fx.settle', payload: { date: '2026-04-01', fromAccountId: usd, toAccountId: cny, amount: 100, localAmount: 710, ref: 'S-BAD-FROM' } }, ctx)).toThrow(
+      expect.objectContaining({ code: 'DATA_INVALID' }),
+    );
+
+    // Valid settle then NaN localAmount on reverse must fail closed (DATA_INVALID)
+    const settleId = run({ type: 'finance.fx.settle', payload: { date: '2026-04-01', fromAccountId: usd, toAccountId: cny, amount: 100, localAmount: 710, ref: 'S-OK', lockId } }).id as string;
+    const badRevState = structuredClone(state);
+    badRevState.fxRecords!.find(r => r.id === settleId)!.localAmount = Number.NaN;
+    expect(() => applyMistCommand(badRevState, { type: 'finance.fx.reverse', payload: { id: settleId, reason: '测试冲回' } }, ctx)).toThrow(
+      expect.objectContaining({ code: 'DATA_INVALID' }),
+    );
+  });
+});

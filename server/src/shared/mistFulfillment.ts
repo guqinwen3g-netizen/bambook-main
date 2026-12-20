@@ -1084,7 +1084,22 @@ export function fulfillmentCommandPermission(command: FulfillmentCommand): strin
 }
 const fail = (message: string, code = 'VALIDATION'): never => { throw new MistCommandError(code, message); };
 const text = (v: unknown, label: string, required = true, max = 8000): string => typeof v === 'string' && v.length > max ? fail(`${label}不能超过 ${max} 字`) : typeof v === 'string' && (!required || v.trim()) ? v.trim() : fail(`${label}未填写或格式无效`);
-const qty = (v: unknown, label = '数量', zero = false): number => typeof v === 'number' && Number.isFinite(v) && v >= (zero ? 0 : 0.0001) && v <= 1e9 && Math.abs(v * 10000 - Math.round(v * 10000)) < 0.00001 ? v : fail(`${label}须为${zero ? '非负' : '正'}数，最多四位小数`);
+const qty = (v: unknown, label = '数量', zero = false): number => {
+    const msg = `${label}须为${zero ? '非负' : '正'}数，最多四位小数`;
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < (zero ? 0 : 0.0001) || v > 1e9) return fail(msg);
+    const match = /^([+]?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(String(v));
+    if (!match) return fail(msg);
+    const intPart = match[2], fracPart = match[3] ?? '', exp = match[4] ? Number(match[4]) : 0;
+    if (!Number.isSafeInteger(exp)) return fail(msg);
+    const digits = (intPart + fracPart).replace(/^0+/, '') || '0';
+    if (digits === '0') return zero ? 0 : fail(msg);
+    const shift = exp - fracPart.length + 4;
+    if (shift < 0) {
+        const k = -shift;
+        if (k > digits.length || /[^0]/.test(digits.slice(-k))) return fail(msg);
+    }
+    return v;
+};
 const positiveMoney = (v: unknown, label: string): number => {
     if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) return fail(`${label}须为最多两位小数的正数`);
     return mistMoneyMinor(v) / 100;
@@ -3005,6 +3020,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 materialDelivery = prepareMaterialDelivery(root, purchase.id, p.targetProductionId, quantity, ctx, p.targetPurchaseId);
                 materialQualityProof(root, purchase, materialDelivery);
             } else if (p.targetProductionId !== undefined || p.targetPurchaseId !== undefined) fail('仅直送加工方时指定接收加工单');
+            if (p.destination !== 'warehouse' && (p.warehouseId !== undefined || p.rolls !== undefined || p.dyeLot !== undefined)) fail('仅入我方仓库时登记仓库、缸号与码单');
+            const lot = p.destination === 'warehouse' && quantity > 0 ? receiptLot(root, p, quantity, purchase.unit) : undefined;
             const id = ctx.id();
             f.receipts.push({ id, purchaseId: purchase.id, ...(factoryTransferId ? { factoryTransferId } : {}), quantity, rejected, destination: p.destination, location, date, evidence, fileIds, actor: ctx.actorName, createdAt: ctx.now, ...(materialDelivery ? { materialDelivery } : {}) });
             purchase.received = sum([purchase.received, quantity]);
@@ -3015,7 +3032,6 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 branch.col = 'qc';
                 for (const task of f.qcTasks) if (task.kind === 'production' && task.source.kind === 'orderLine' && task.source.productionId === branch.id && task.state === 'reported') task.state = 'working';
             }
-            if (p.destination !== 'warehouse' && (p.warehouseId !== undefined || p.rolls !== undefined || p.dyeLot !== undefined)) fail('仅入我方仓库时登记仓库、缸号与码单');
             if (p.destination === 'warehouse' && quantity > 0) {
                 const stockId = ctx.id();
                 // A processing return is the processed fabric itself, not the service description.
@@ -3025,7 +3041,6 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 // H8：委外加工回交入我方仓库的成品锁定到该生产分支终期 QC 通过为止；没有生产分支的前道加工不在此列（其产出交下一道工厂）。
                 const branchQcHold = !iqc && purchase.kind === 'processing' && !!branch && !fulfillmentProductionQcPassed(root, branch);
                 const held = iqc || branchQcHold;
-                const lot = receiptLot(root, p, quantity, purchase.unit);
                 f.stock.push({ id: stockId, purchaseId: purchase.id, receiptId: id, orderId: purchase.orderId, lineId: purchase.lineId, name: stockName, unit: purchase.unit, quantity, available: held ? 0 : quantity, ...(held ? { locked: quantity, positions: [{ location, available: 0 }] } : {}), ...(branchQcHold ? { pendingBranchQc: true } : {}), ...lot, location, owner: '公司', createdAt: ctx.now });
                 f.stockMovements.push({ id: ctx.id(), stockId, kind: 'receive', quantity, location, person: purchase.supplier, note: evidence, at: ctx.now, actor: ctx.actorName });
                 if (iqc) {
@@ -3113,7 +3128,11 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if (date < receipt.date) fail('退换日期不能早于收货日期');
             const left = sum([receipt.rejected, -receiptReturnedQuantity(receipt)]);
             if (quantity > left) fail(`该次收货拒收 ${receipt.rejected} ${purchase.unit}，尚可登记退换 ${left} ${purchase.unit}`);
-            const optMoney = (v: unknown, label: string) => { if (v === undefined || v === null || v === '' || v === 0) return undefined; if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 1e9 || Math.abs(v * 100 - Math.round(v * 100)) > 1e-6) fail(`${label}须为不小于零的金额，最多两位小数`); return Math.round((v as number) * 100) / 100; };
+            const optMoney = (v: unknown, label: string) => {
+                if (v === undefined || v === null || v === '' || v === 0) return undefined;
+                if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 1e9) return fail(`${label}须为不小于零的金额，最多两位小数`);
+                return mistMoneyMinor(v) / 100;
+            };
             const returnNo = typeof p.returnNo === 'string' && p.returnNo.trim() ? p.returnNo.trim().slice(0, 80) : undefined;
             const freight = optMoney(p.freight, '退货运费'), deduction = optMoney(p.deduction, '扣款金额');
             if (freight && p.freightBy !== 'supplier' && p.freightBy !== 'us') fail('请选择退货运费由谁承担');

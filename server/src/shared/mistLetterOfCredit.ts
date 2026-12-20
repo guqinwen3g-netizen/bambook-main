@@ -323,7 +323,7 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
         }
         fail('该到账已关联其他信用证交单，不能重复关联', 'CONFLICT');
       }
-      if (receipt.currency !== lc.currency) fail('到账币种与信用证不同');
+      if ((receipt.currency || '').toUpperCase() !== (lc.currency || '').toUpperCase()) fail('到账币种与信用证不同');
       const lcOrders = new Set(lc.orderIds);
       const allocs = (root.allocations || []).filter(a => a.receiptId === receipt.id);
       if (allocs.length) {
@@ -356,21 +356,21 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
           }
         }
       }
-      const receiptAppliedForLcMinor = (receiptId: string) => {
+      const receiptAppliedForLcMinor = (receiptId: string): bigint => {
         const r = root.receipts.find(x => x.id === receiptId);
-        if (!r) return 0;
+        if (!r) return BigInt(0);
         const rAllocs = (root.allocations || []).filter(a => a.receiptId === receiptId);
         const lcOrderAllocs = rAllocs.filter(a => {
           const inv = root.invoices.find(x => x.id === a.invoiceId);
           return !!inv && !!inv.orderId && lcOrders.has(inv.orderId);
         });
-        if (lcOrderAllocs.length) return lcOrderAllocs.reduce((sum, a) => sum + mistAllocationReceiptMinor(a), 0);
-        return mistMoneyMinor(r.amount);
+        if (lcOrderAllocs.length) return lcOrderAllocs.reduce((sum, a) => sum + BigInt(mistAllocationReceiptMinor(a)), BigInt(0));
+        return BigInt(mistMoneyMinor(r.amount));
       };
       const honouredMinor = mistMoneyMinor(row.honouredAmount ?? row.amount);
-      const existingLinkedMinor = (row.receiptIds || []).reduce((sum, rid) => sum + receiptAppliedForLcMinor(rid), 0);
+      const existingLinkedMinor = (row.receiptIds || []).reduce((sum, rid) => sum + receiptAppliedForLcMinor(rid), BigInt(0));
       const addingMinor = receiptAppliedForLcMinor(receipt.id);
-      if (existingLinkedMinor + addingMinor > honouredMinor) fail(`关联到账累计金额超过承付金额 ${fmt(honouredMinor / 100)} ${lc.currency}`);
+      if (!(existingLinkedMinor + addingMinor <= BigInt(honouredMinor))) fail(`关联到账累计金额超过承付金额 ${fmt(honouredMinor / 100)} ${lc.currency}`);
       const candidateReceiptIds = [...(row.receiptIds || []), receipt.id];
       const beforeBudget = lcPresentationNonLcBudget(root, lc, row);
       const afterBudget = lcPresentationNonLcBudget(root, lc, { ...row, receiptIds: candidateReceiptIds });

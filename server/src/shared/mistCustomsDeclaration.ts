@@ -161,11 +161,19 @@ export function draftCustomsDeclaration(root: MistState, shipment: FulfillmentSh
   for (const g of groups.values()) {
     const quantity = round(g.lines.reduce((s, l) => s + l.quantity, 0)), net = round(g.lines.reduce((s, l) => s + l.net, 0), 2), amountMinor = g.lines.reduce((s, l) => s + l.amountMinor, 0);
     const styles = [...new Set(g.lines.map(l => l.style).filter(Boolean))];
+    const legalIsKg = normalizeUnit(g.cls.legalUnit) === '千克', secondIsKg = normalizeUnit(g.cls.secondUnit) === '千克';
+    if ((legalIsKg || secondIsKg) && g.unit !== '千克' && packing.length && net > 0) {
+      const missingWeight = g.lines.filter(l => !(l.net > 0));
+      if (missingWeight.length) {
+        const missingStyles = [...new Set(missingWeight.map(l => l.style || '（未填写）'))];
+        blockers.push(`${g.cls.declaredName}（${missingStyles.join('/')}）：存在未登记装箱净重的出运明细，无法汇总${legalIsKg ? '法定数量' : '第二数量'}（千克）`);
+      }
+    }
     const convert = (target: string): number | null => { const t = normalizeUnit(target); if (!t) return null; if (t === g.unit) return quantity; if (t === '千克') return net > 0 ? net : null; return convertLength(quantity,g.unit,t); };
     const legalQty = convert(g.cls.legalUnit), secondQty = g.cls.secondUnit ? convert(g.cls.secondUnit) : null;
-    if (legalQty === null && (normalizeUnit(g.cls.legalUnit) !== '千克' || packing.length)) blockers.push(`${g.cls.declaredName}（${styles.join('/')}）：成交单位“${g.unit}”无法换算为法定单位“${g.cls.legalUnit}”，请核对归类档案的法定单位`);
+    if (legalQty === null && (!legalIsKg || packing.length)) blockers.push(`${g.cls.declaredName}（${styles.join('/')}）：成交单位“${g.unit}”无法换算为法定单位“${g.cls.legalUnit}”，请核对归类档案的法定单位`);
     if (g.cls.secondUnit && secondQty === null) {
-      if (normalizeUnit(g.cls.secondUnit) !== '千克') blockers.push(`${g.cls.declaredName}（${styles.join('/')}）：成交单位“${g.unit}”无法换算为第二单位“${g.cls.secondUnit}”，请核对归类档案的法定单位`);
+      if (!secondIsKg) blockers.push(`${g.cls.declaredName}（${styles.join('/')}）：成交单位“${g.unit}”无法换算为第二单位“${g.cls.secondUnit}”，请核对归类档案的法定单位`);
       else if (packing.length) blockers.push(`${g.cls.declaredName}（${styles.join('/')}）：第二单位“${g.cls.secondUnit}”取不到装箱净重`);
     }
     for (const [value, unit, label] of [[legalQty, g.cls.legalUnit, '法定数量'], [secondQty, g.cls.secondUnit, '第二数量']] as const) {

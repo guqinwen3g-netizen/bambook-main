@@ -254,4 +254,13 @@ describe('Wave 61-Fix-A: 索赔追偿减免审批、浮点小数校验与缺失�
   expect(getRec().settlements![0]).toMatchObject({kind:'receipt',amount:60,byId:'fin-1'});
   expect(()=>assertClaimRecoveriesSettled(f.claim())).not.toThrow();
  });
+ it('W169: withdrawClaimRecoveries blocks cancel when active payable deduction exists even if recovery.settled is missing',()=>{
+  const f=fixture();
+  const rid=f.run({type:'platform.claim.recovery.open',payload:{claimId:f.claimId,supplierId:f.supplierId,currency:'USD',requested:50,basis:'质量扣款'}}).id;
+  f.run({type:'platform.claim.recovery.agree',payload:{id:rid,agreed:50,method:'deduction',note:'同意扣款'}});
+  (f.state as any).payables={bills:[],payments:[],allocations:[],deductions:[{id:'dd-w169',code:'DD-W169',supplierId:f.supplierId,supplier:'江南成衣',currency:'USD',amount:20,claimId:f.claimId,claimCode:'CLM-1',recoveryId:rid,billId:'b-1',billCode:'B-1',reference:'DN',note:'',at:'2026-10-14T01:00:00Z',actor:'财务'}]};
+  // 模拟 recovery.settled 缺失
+  delete f.claim().coordination!.recoveries.find(r=>r.id===rid)!.settled;
+  expect(()=>f.run({type:'platform.claim.cancel',payload:{id:f.claimId,reason:'试图撤案'}})).toThrow('已落实');
+ });
 });

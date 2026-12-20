@@ -1828,12 +1828,20 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
           if(lock.kind!=='lock'||lock.reversed)throw new MistCommandError('PRECONDITION','锁汇合同无效或已冲回');
           if(lock.currency!==from.currency||lock.localCurrency!==to.currency)throw new MistCommandError('VALIDATION','币种与锁汇合同不一致');
           if(day<lock.date)throw new MistCommandError('VALIDATION','结汇日期早于锁汇日期');
-          if(amountMinor>Math.round(mistFxLockUsage(state,lock.id).remaining*100))throw new MistCommandError('PRECONDITION','超过锁汇合同剩余可交割金额');
+          if(typeof lock.amount!=='number'||!Number.isFinite(lock.amount)||lock.amount<0)throw new MistCommandError('DATA_INVALID','锁汇合同金额数据缺失或无效，无法登记结汇');
+          const remaining=mistFxLockUsage(state,lock.id).remaining;
+          if(typeof remaining!=='number'||!Number.isFinite(remaining))throw new MistCommandError('DATA_INVALID','锁汇合同剩余金额数据缺失或无效，无法登记结汇');
+          const remainingMinor=remaining<0?BigInt(-mistMoneyMinor(Math.abs(remaining))):BigInt(mistMoneyMinor(remaining));
+          if(!(BigInt(amountMinor)<=remainingMinor))throw new MistCommandError('PRECONDITION','超过锁汇合同剩余可交割金额');
           const lockedMinor=mistFxLocalMinor(amountMinor,lock.rate);
           if(Math.abs(mistMoneyMinor(localAmount)-lockedMinor)>1&&!note)throw new MistCommandError('VALIDATION','按锁汇 '+lock.code+' 交割，锁定汇率应入账 '+(lockedMinor/100).toFixed(2)+' '+to.currency+'（'+amount+' × '+lock.rate+'）；与水单不符时请在备注写明原因（如提前交割、展期点差）');
           lockId=lock.id;}
-        const fromBalance=mistBankAccountBalances(state).accounts.find(x=>x.account.id===from.id)?.balance??0;
-        if(amountMinor>Math.round(fromBalance*100))throw new MistCommandError('PRECONDITION','账户 '+from.code+' 余额只有 '+fromBalance.toFixed(2)+' '+from.currency+'，不能卖出 '+amount+' '+from.currency+'；请先把对应到账归属到该账户');
+        if(typeof from.openingBalance!=='number'||!Number.isFinite(from.openingBalance))throw new MistCommandError('DATA_INVALID','账户 '+from.code+' 余额数据缺失或无效，无法登记结汇');
+        const fromEntry=mistBankAccountBalances(state).accounts.find(x=>x.account.id===from.id);
+        const fromBalance=fromEntry?.balance;
+        if(typeof fromBalance!=='number'||!Number.isFinite(fromBalance))throw new MistCommandError('DATA_INVALID','账户 '+from.code+' 余额数据缺失或无效，无法登记结汇');
+        const fromBalanceMinor=fromBalance<0?BigInt(-mistMoneyMinor(Math.abs(fromBalance))):BigInt(mistMoneyMinor(fromBalance));
+        if(!(BigInt(amountMinor)<=fromBalanceMinor))throw new MistCommandError('PRECONDITION','账户 '+from.code+' 余额只有 '+fromBalance.toFixed(2)+' '+from.currency+'，不能卖出 '+amount+' '+from.currency+'；请先把对应到账归属到该账户');
         const links=p.receipts===undefined?[]:settlementLinks(state,from,day,p.receipts,amountMinor,[]);
         records.push({...base,kind:'settlement',bankName:from.bankName,currency:from.currency,localCurrency:to.currency,localAmount,rate:mistFxRate(amount,localAmount),fromAccountId:from.id,toAccountId:to.id,...(lockId?{lockId}:{}),...(links.length?{receipts:links}:{})});
         event(state,context,'finance',id,'登记结汇 '+code+'：'+from.code+' 卖出 '+amount+' '+from.currency+' → '+to.code+' 入账 '+localAmount+' '+to.currency+'，成交汇率 '+mistFxRate(amount,localAmount)+(lockId?'（交割 '+amount+' '+from.currency+'，锁汇合同 '+records.find(r=>r.id===lockId)!.ref+' / '+records.find(r=>r.id===lockId)!.code+'）':'')+(links.length?'，对应到账 '+links.map(l=>state.receipts.find(x=>x.id===l.receiptId)!.code).join('、'):''));
@@ -1862,10 +1870,13 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
         for(const acc of [fromAccount,toAccount])if(acc?.closed)throw new MistCommandError('PRECONDITION',`账户 ${acc.code} 已销户，不能冲回结汇；如确需冲回请先恢复该账户`);
         if(toAccount){
           if(typeof toAccount.openingBalance!=='number'||!Number.isFinite(toAccount.openingBalance))throw new MistCommandError('DATA_INVALID',`入账账户 ${toAccount.code} 余额数据缺失或无效，无法冲回结汇`);
+          if(typeof r.localAmount!=='number'||!Number.isFinite(r.localAmount)||r.localAmount<0)throw new MistCommandError('DATA_INVALID',`结汇 ${r.code} 入账本币金额数据缺失或无效，无法冲回结汇`);
           const toEntry=mistBankAccountBalances(state).accounts.find(x=>x.account.id===toAccount.id);
           if(!toEntry||typeof toEntry.balance!=='number'||!Number.isFinite(toEntry.balance))throw new MistCommandError('DATA_INVALID',`入账账户 ${toAccount.code} 余额数据缺失或无效，无法冲回结汇`);
           const toBalance=toEntry.balance;
-          if(Math.round(toBalance*100)<Math.round(r.localAmount*100))throw new MistCommandError('PRECONDITION',`入账账户 ${toAccount.code} 当前可用余额只有 ${toBalance.toFixed(2)} ${toAccount.currency}，不足以冲回 ${r.localAmount.toFixed(2)} ${r.localCurrency}；请先处理相关支出或调拨`);
+          const toBalanceMinor=toBalance<0?BigInt(-mistMoneyMinor(Math.abs(toBalance))):BigInt(mistMoneyMinor(toBalance));
+          const localMinor=BigInt(mistMoneyMinor(r.localAmount));
+          if(!(localMinor<=toBalanceMinor))throw new MistCommandError('PRECONDITION',`入账账户 ${toAccount.code} 当前可用余额只有 ${toBalance.toFixed(2)} ${toAccount.currency}，不足以冲回 ${r.localAmount.toFixed(2)} ${r.localCurrency}；请先处理相关支出或调拨`);
         }
       }
       r.reversed={at:context.now,actor:context.actorName,reason};

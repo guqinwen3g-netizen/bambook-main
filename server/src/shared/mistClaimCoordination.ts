@@ -170,9 +170,9 @@ export function assertClaimRecoveriesSettled(claim: ClaimLike) {
 }
 
 /** 撤销案件：已落实的工厂补偿不能随案撤销；协商中 / 已同意的追偿一并撤回并留痕。 */
-export function withdrawClaimRecoveries(claim: ClaimLike, reason: string, c: MistContext) {
+export function withdrawClaimRecoveries(root: MistState, claim: ClaimLike, reason: string, c: MistContext) {
   const rows = claim.coordination?.recoveries ?? [];
-  if (rows.some(r => r.state === 'Settled' || (r.settled !== undefined && (typeof r.settled !== 'number' || !Number.isFinite(r.settled) || r.settled > 0)) || recoveryOtherFulfilledMinor(r) > 0)) fail('工厂补偿已落实或金额记录异常，不能直接撤销案件；请人工核对退回工厂款项', 'PRECONDITION');
+  if (rows.some(r => r.state === 'Settled' || (r.settled !== undefined && (typeof r.settled !== 'number' || !Number.isFinite(r.settled) || r.settled > 0)) || recoveryDeductedMinor(root, r.id) > 0 || recoveryOtherFulfilledMinor(r) > 0)) fail('工厂补偿已落实或金额记录异常，不能直接撤销案件；请人工核对退回工厂款项', 'PRECONDITION');
   for (const r of rows) if (OPEN_RECOVERY.includes(r.state)) { r.state = 'Withdrawn'; r.events.push({ at: c.now, by: c.actorName, action: 'withdraw', note: '随案撤销：' + reason }); }
 }
 

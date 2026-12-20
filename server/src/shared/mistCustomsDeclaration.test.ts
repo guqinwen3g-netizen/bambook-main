@@ -292,4 +292,32 @@ describe('报关申报资料',()=>{
     shipment.lines[0].quantity = 0.0001;
     expect(() => draftCustomsDeclaration(s, shipment)).toThrow(expect.objectContaining({ code: 'DATA_INVALID' }));
   });
+
+  it('W169: blocks grouped HS item when one line has packing netWeight = 0 even if sibling line has netWeight > 0', () => {
+    const f = fixture();
+    const s = f.state;
+    const ship = s.fulfillment.shipments[0];
+    const line1 = s.orderLines.find(l => l.id === ship.lines[0].lineId)!;
+    const line2 = { ...structuredClone(line1), id: 'ol-2', style: 'cc-aw27-suit-103' };
+    s.orderLines.push(line2);
+    ship.lines.push({ ...structuredClone(ship.lines[0]), lineId: line2.id, productionId: 'prod-2', quantity: 100 });
+    s.fulfillment.packing.push({
+      id: 'pk-zero', shipmentId: ship.id, lineId: line2.id, productionId: 'prod-2',
+      carton: 'C-ZERO', quantity: 100, netWeight: 0, grossWeight: 10, volume: 0.5, note: '',
+    });
+
+    // secondUnit = 千克
+    f.run('fulfillment.customs.classify.save', { ...suit, styles: [line1.style, line2.style], legalUnit: '件', secondUnit: '千克' });
+    const draftSecond = draftCustomsDeclaration(f.state, f.state.fulfillment.shipments[0]);
+    expect(draftSecond.blockers.join('；')).toContain(line2.style);
+    expect(draftSecond.blockers.join('；')).toContain('未登记装箱净重');
+
+    // legalUnit = 千克
+    const cls = f.state.fulfillment.customsClassifications![0];
+    cls.legalUnit = '千克';
+    cls.secondUnit = '';
+    const draftLegal = draftCustomsDeclaration(f.state, f.state.fulfillment.shipments[0]);
+    expect(draftLegal.blockers.join('；')).toContain(line2.style);
+    expect(draftLegal.blockers.join('；')).toContain('未登记装箱净重');
+  });
 });
