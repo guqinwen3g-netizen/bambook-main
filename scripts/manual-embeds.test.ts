@@ -69,6 +69,7 @@ describe('manual-embeds declarative mapping & handoff topology', () => {
       'tutorial-team-nudge',
       'tutorial-risk-lifecycle',
       'tutorial-receive-return',
+      'tutorial-internal-and-transfer',
     ]);
     expect(ROLE_VISUAL_CONFIG.qc.lessons).toEqual([
       'tutorial-qc-dev-sample-review',

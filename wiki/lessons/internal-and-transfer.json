@@ -437,5 +437,13 @@
   "nextLesson": {
     "id": "tutorial-short-close",
     "title": "【业务员】发起短交结案（最终结算交财务）"
+  },
+  "verification": {
+    "playback": {
+      "status": "passed",
+      "checkedAt": "2026-12-20T02:09:12.158Z",
+      "softwareCommit": "31ae2b4042411d15717d33f0d2c4a466281be956",
+      "contentSha256": "6a73020634f975ac1e01607fda7af3713033b3394d32c3c78f909cd9dca194f9"
+    }
   }
 }

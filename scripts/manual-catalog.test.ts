@@ -69,12 +69,12 @@ it('does not publish unvalidated private strings as optional review metadata',()
 });
 
 it('validates all currently delivered courses and preserves their undeclared verification state',()=>{
-  const c=readLessonCatalog({git:false});expect(c.issues).toEqual([]);expect(c.totals).toEqual({lessons:94,steps:1152,images:1246});
+  const c=readLessonCatalog({git:false});expect(c.issues).toEqual([]);expect(c.totals).toEqual({lessons:95,steps:1200,images:1295});
   expect(c.tracks.map(t=>[t.name,t.lessons])).toEqual([
     ['01 建厂初始化与组织治理',7],
     ['02 客户、开发与核价报价',19],
     ['03 接单、变更与主单审批',13],
-    ['04 采购、委外与库存发料',13],
+    ['04 采购、委外与库存发料',14],
     ['05 产前样、开产与 QC 检验',11],
     ['06 出运计划、单证与报关离港',8],
     ['07 客户收汇与出口退税',5],

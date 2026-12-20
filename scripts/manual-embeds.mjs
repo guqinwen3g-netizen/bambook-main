@@ -264,7 +264,6 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-prepay-refund',
       'tutorial-settlement-return',
       'tutorial-settlement-deduction',
-      'tutorial-internal-and-transfer',
     ],
   },
   admin: {
