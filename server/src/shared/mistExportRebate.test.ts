@@ -470,7 +470,8 @@ it('拒绝使用已关联信用证承付的银行流水勾稽出口退税到账'
     }],
   }];
   const before = structuredClone(f.state);
-  expect(() => f.run({ type: 'rebate.claim.receive', payload: { id: claimId, receiptId: 'r-tax', amount: 6500 } })).toThrow(/已关联信用证 LCCNY001/);
+  expect(() => f.run({ type: 'rebate.claim.receive', payload: { id: claimId, receiptId: 'r-tax', amount: 6500 } })).toThrow(/已关联信用证交单/);
+  expect(() => f.run({ type: 'rebate.claim.receive', payload: { id: claimId, receiptId: 'r-tax', amount: 6500 } })).not.toThrow(/LCCNY001|第 1 次交单/);
   expect(f.state).toEqual(before);
 });
 
@@ -1011,5 +1012,187 @@ describe('Wave 97 Track D: rebate.claim.receive 防泄露客户归属总额 & re
     try { rebateReceiptUsedMinor({ exportRebate: { rates: [], claims: [overflowClaim] } }, 'r-tax'); } catch (err) { usedErr = err; }
     expect(usedErr).toBeInstanceOf(MistCommandError);
     expect((usedErr as MistCommandError).code).toBe('DATA_INVALID');
+  });
+});
+
+describe('Wave 154 Backend Pack B: P0/P1/P2 退税精度、退货分摊与权限收口', () => {
+  it('P0-4: 跳过无退税率行不虚占 inputTaxCap；超剩额时 taxable 与 inputTaxShare 按同一比例同步收敛', () => {
+    const f = setup();
+    const orderA = f.order;
+    const orderB = f.state.orders.find(o => o.id !== orderA.id)!;
+    const lineA = f.state.orderLines.find(l => l.orderId === orderA.id)!;
+    const lineB = f.state.orderLines.find(l => l.orderId === orderB.id)!;
+    const poA = f.state.fulfillment.purchases.find(p => p.id === 'po-017')!;
+    const poB = { ...poA, id: 'po-b-norate', code: 'PC-B', orderId: orderB.id, lineId: lineB.id, quantity: 500 };
+    f.state.fulfillment.purchases.push(poB);
+    const shp = f.state.fulfillment.shipments.find(s => s.id === f.customs.shipmentId)!;
+    shp.lines.push({ lineId: lineB.id, orderId: orderB.id, quantity: 500, factoryConfirmedAt: '2026-10-10' });
+    f.customs.items = [
+      { no: 1, hsCode: '6203.3100', lineKeys: [`${lineA.id}:a`] },
+      { no: 2, hsCode: '9999.9900', lineKeys: [`${lineB.id}:b`] },
+    ] as any;
+    f.run({ type: 'rebate.rate.save', payload: { hsCode: '6203.31', rate: '13', effectiveFrom: '2020-01-01', basis: '公告' } });
+    const bill = f.state.payables!.bills.find(b => b.id === 'b1')!;
+    bill.amount = 113000;
+    bill.taxAmount = 13000;
+    bill.lines = [
+      { purchaseId: poA.id, purchaseCode: poA.code, kind: 'finished', amount: 56500 },
+      { purchaseId: poB.id, purchaseCode: poB.code, kind: 'finished', amount: 56500 },
+    ];
+    // 1) 无退税率的商品项 2 被跳过时，inputTaxCap 只能计入已入列商品项 1（6500 元 = 650000 分），绝不虚占 1300000 分
+    const noRatePlan = rebatePlan(f.state, f.customs, '2026-10-13', [bill]);
+    expect(noRatePlan.blockers.some(b => b.includes('9999.9900'))).toBe(true);
+    expect(noRatePlan.bills[0].parts).toHaveLength(1);
+    expect(noRatePlan.bills[0].inputTaxCap).toBe(650000);
+    expect(noRatePlan.bills[0].taxable).toBe(5000000);
+
+    // 2) 当其他有效申报已占用部分 taxable（仅剩 30000 元）但 remainingInputTax 仍高于 rawPartsInputTax 时，
+    //    taxable 与 inputTaxShare/inputTaxCap 按同一比例 (30000/50000 = 60%) 同步收敛
+    f.run({ type: 'rebate.rate.save', payload: { hsCode: '9999.99', rate: '9', effectiveFrom: '2020-01-01', basis: '补充' } });
+    f.state.exportRebate!.claims.push({
+      id: 'cl-other', code: 'RB-OTHER', customsId: 'cus-other', customsCode: 'DEC-O', declarationNo: 'D-O',
+      shipmentId: 'shp-other', shipmentCode: 'SHP-O', orderIds: [], hsCode: '6203.31', exportDate: '2026-10-12',
+      rateId: 'rt-o', rate: '13', lines: [], billAllocations: [{ billId: bill.id, billCode: bill.code, invoiceNo: bill.invoiceNo, taxable: 70000, inputTaxCap: 1000, rebate: 1000 }],
+      taxable: 70000, expected: 1000, filedAt: '2026-10-12', batchRef: 'O', fileIds: [], note: '', state: 'filed', receipts: [], createdAt: '2026-10-12T00:00:00Z', actor: '财务', actorId: 'fin-o',
+    });
+    // 剩余 taxable = 30000，剩余 inputTax = 12000，本票 rawPartsTaxable = 100000，rawPartsInputTax = 13000
+    // 更紧的比例是 30000/100000 = 0.3 -> inputTaxCap 应同比例收敛为 13000 * 0.3 = 3900 元（390000 分）
+    const cappedTaxPlan = rebatePlan(f.state, f.customs, '2026-10-13', [bill]);
+    expect(cappedTaxPlan.bills[0].taxable).toBe(3000000);
+    expect(cappedTaxPlan.bills[0].inputTaxCap).toBe(390000);
+    expect(cappedTaxPlan.bills[0].parts.map(p => p.inputTaxShare)).toEqual([195000 / 100, 195000 / 100]);
+
+    // 3) 反向：remainingInputTax 更紧（仅剩 2600 元，20%）而 remainingTaxable 仍宽裕（80000 元）
+    f.state.exportRebate!.claims[0].billAllocations = [{ billId: bill.id, billCode: bill.code, invoiceNo: bill.invoiceNo, taxable: 20000, inputTaxCap: 10400, rebate: 2600 }];
+    const cappedInpPlan = rebatePlan(f.state, f.customs, '2026-10-13', [bill]);
+    expect(cappedInpPlan.bills[0].inputTaxCap).toBe(260000);
+    expect(cappedInpPlan.bills[0].taxable).toBe(2000000);
+    expect(cappedInpPlan.bills[0].parts.map(p => p.taxable)).toEqual([10000, 10000]);
+  });
+
+  it('P0-5: 多工厂同票合批出运发生售后实物退货时按分支数量权重分摊，不双重扣减；缺 lineId 退货不重复计入各行', async () => {
+    const { netShipmentLineQty, shipmentPhysicalReturnQty } = await import('./mistExportRebate');
+    const f = setup();
+    const po1 = f.state.fulfillment.purchases.find(p => p.id === 'po-017')!;
+    po1.quantity = 200;
+    const po2 = { ...po1, id: 'po-017-b', code: 'PC-017-B', quantity: 300 };
+    f.state.fulfillment.purchases.push(po2);
+    f.state.productions.push(
+      { id: 'br-a', sourcePurchaseId: po1.id, code: 'BR-A', orderId: po1.orderId, lineId: po1.lineId, order: f.order.code, name: 'x', factory: 'F1', qty: 200, due: '2026-10-10', pct: 100, img: '', col: 'done' },
+      { id: 'br-b', sourcePurchaseId: po2.id, code: 'BR-B', orderId: po2.orderId, lineId: po2.lineId, order: f.order.code, name: 'x', factory: 'F2', qty: 300, due: '2026-10-10', pct: 100, img: '', col: 'done' },
+    );
+    const shp = f.state.fulfillment.shipments.find(s => s.id === f.customs.shipmentId)!;
+    f.state.fulfillment.shipments = [shp];
+    shp.lines = [
+      { lineId: po1.lineId, orderId: po1.orderId, productionId: 'br-a', quantity: 200, factoryConfirmedAt: '2026-10-10' },
+      { lineId: po2.lineId, orderId: po2.orderId, productionId: 'br-b', quantity: 300, factoryConfirmedAt: '2026-10-10' },
+    ];
+    f.state.platform.claims.push({
+      id: 'cl-mf', code: 'CLM-MF', orderId: f.order.id, invoiceId: 'i1', problem: '退货', fileIds: [], state: 'Processing', createdAt: '2026-10-15T00:00:00Z',
+      dispositions: [{ id: 'd-mf', kind: 'ReturnRefund', amount: 1000, quantity: 100, unit: '件', returnDisposition: 'Scrap', basis: '退货', fileIds: [], state: 'Executed', goodsId: 'g-mf' }],
+    } as any);
+    f.state.platform.claimGoods.push({
+      id: 'g-mf', claimId: 'cl-mf', dispositionId: 'd-mf', orderId: f.order.id, quantity: 100, unit: '件', destination: 'Scrap', state: 'Received', receivedQuantity: 100, events: [],
+      source: { shipmentId: shp.id, lineId: po1.lineId, quantity: 100 },
+    } as any);
+    // 按 200:300 权重分摊 100 件退货 -> A 扣 40 得 160，B 扣 60 得 240，合计 400（而非双重扣减成 300）
+    expect(netShipmentLineQty(f.state, shp, po1.lineId, new Set(['br-a']))).toBe(160);
+    expect(netShipmentLineQty(f.state, shp, po1.lineId, new Set(['br-b']))).toBe(240);
+    expect(netShipmentLineQty(f.state, shp, po1.lineId)).toBe(400);
+
+    // 缺失 lineId 的退货记录：整票查询仍标记 unattributed 并计入数量以阻断申报，但按 lineId 查询不重复计入各 lineId
+    f.state.platform.claimGoods.push({
+      id: 'g-noline', claimId: 'cl-mf', dispositionId: 'd-mf', orderId: f.order.id, quantity: 25, unit: '件', destination: 'Scrap', state: 'Received', receivedQuantity: 25, events: [],
+      source: { shipmentId: shp.id, lineId: '', quantity: 25 },
+    } as any);
+    expect(shipmentPhysicalReturnQty(f.state, shp.id)).toEqual({ returned: 125, unattributed: true });
+    expect(shipmentPhysicalReturnQty(f.state, shp.id, po1.lineId)).toEqual({ returned: 100, unattributed: true });
+  });
+
+  it('P1-11: approved 申报撤回要求 tax:approve；approve 落盘 actorId；rate.save/rate.void/reverseReceipt 拒绝缺 actorId', () => {
+    const f = setup();
+    expect(() => f.run({ type: 'rebate.rate.save', payload: { hsCode: '6203.31', rate: '13', effectiveFrom: '2020-01-01', basis: '公告' } }, { actorId: undefined })).toThrow(/需要真实账号/);
+    const rateId = f.run({ type: 'rebate.rate.save', payload: { hsCode: '6203.31', rate: '13', effectiveFrom: '2020-01-01', basis: '公告' } }).id;
+    expect(() => f.run({ type: 'rebate.rate.void', payload: { id: rateId, reason: '测试' } }, { actorId: '   ' })).toThrow(/需要真实账号/);
+
+    const claimId = f.run({ type: 'rebate.claim.file', payload: { customsId: f.customs.id, billIds: ['b2'], filedAt: '2026-10-16', batchRef: 'SB-P1-11' } }).id;
+    f.run({ type: 'rebate.claim.approve', payload: { id: claimId, date: '2026-10-16', amount: 6500, ref: 'AP-1' } }, f.approveCtx);
+    expect(readRebate(f.state).claims.find(c => c.id === claimId)!.approved?.actorId).toBe('demo-tax-approver');
+
+    // 无 tax:approve 不得撤回已核准申报（fail-closed）
+    expect(() => f.run({ type: 'rebate.claim.withdraw', payload: { id: claimId, reason: '尝试越权撤回' } }, { can: scope => scope === 'tax:write' })).toThrow(/tax:approve/);
+    expect(() => f.run({ type: 'rebate.claim.withdraw', payload: { id: claimId, reason: '缺回调也阻断' } }, { can: undefined })).toThrow(/tax:approve/);
+
+    const entryId = f.run({ type: 'rebate.claim.receive', payload: { id: claimId, receiptId: 'r-tax', amount: 6500 } }).id;
+    expect(() => f.run({ type: 'rebate.claim.reverseReceipt', payload: { id: claimId, entryId, reason: '冲回' } }, { actorId: '' })).toThrow(/需要真实账号/);
+    f.run({ type: 'rebate.claim.reverseReceipt', payload: { id: claimId, entryId, reason: '冲回' } });
+
+    // 持 tax:approve 允许撤回已核准且未到账的申报
+    f.run({ type: 'rebate.claim.withdraw', payload: { id: claimId, reason: '主管撤回' } }, { can: scope => scope === 'tax:approve' });
+    expect(readRebate(f.state).claims.find(c => c.id === claimId)!.state).toBe('withdrawn');
+  });
+
+  it('P1-12 & P2-15: filed 禁止 settle:true 手工结清；receipt.date 按上海业务日解析且禁未来日；直调 receive 同步更新流水余额与状态', () => {
+    const f = setup();
+    f.run({ type: 'rebate.rate.save', payload: { hsCode: '6203.31', rate: '13', effectiveFrom: '2020-01-01', basis: '公告' } });
+    const claimId = f.run({ type: 'rebate.claim.file', payload: { customsId: f.customs.id, billIds: ['b2'], filedAt: '2026-10-16', batchRef: 'SB-P1-12' } }).id;
+
+    // filed 禁止 settle: true
+    expect(() => f.run({ type: 'rebate.claim.receive', payload: { id: claimId, receiptId: 'r-tax', amount: 6000, settle: true, reason: '未核准先少收结清' } })).toThrow(/尚未核准/);
+
+    // 未来日 / 非法日期拒绝
+    f.state.receipts.push({ id: 'r-future', code: 'BR-FUT', date: '2026-10-18', payer: '国家金库', amount: 6500, remaining: 6500, currency: 'CNY', ref: '未来', state: 'unmatched' });
+    f.state.receipts.push({ id: 'r-bad', code: 'BR-BAD', date: '2026-02-31', payer: '国家金库', amount: 6500, remaining: 6500, currency: 'CNY', ref: '非法', state: 'unmatched' });
+    // UTC 2026-10-15T20:00:00Z = 上海 2026-10-16 04:00（合法，不得误切 UTC 10-15 报早于申报日！）
+    f.state.receipts.push({ id: 'r-utc-edge', code: 'BR-UTC', date: '2026-10-15T20:00:00Z', payer: '国家金库', amount: 6500, remaining: 6500, currency: 'CNY', ref: '跨日边界', state: 'unmatched' });
+    expect(() => f.run({ type: 'rebate.claim.receive', payload: { id: claimId, receiptId: 'r-future', amount: 6500 } })).toThrow(/不能在未来/);
+    expect(() => f.run({ type: 'rebate.claim.receive', payload: { id: claimId, receiptId: 'r-bad', amount: 6500 } })).toThrow(/日期格式无效/);
+
+    // 直接调用 applyExportRebateCommand 时也必须同步更新 receipt.remaining 与 receipt.state
+    const directCtx: MistContext = { id: () => 'direct-recv-1', now: '2026-10-17T04:00:00Z', actorName: '林舒', actorId: 'demo-finance' };
+    applyExportRebateCommand(f.state, { type: 'rebate.claim.receive', payload: { id: claimId, receiptId: 'r-utc-edge', amount: 6500 } }, directCtx);
+    expect(f.state.receipts.find(r => r.id === 'r-utc-edge')).toMatchObject({ remaining: 0, state: 'matched' });
+    expect(readRebate(f.state).claims.find(c => c.id === claimId)!.receipts[0].date).toBe('2026-10-16');
+  });
+
+  it('P1-13: 非本票出运的 billId 错误消息泛化，不回显他单 invoiceNo 或状态明细', () => {
+    const f = setup();
+    const otherOrder = f.state.orders.find(o => o.id !== f.order.id)!;
+    const otherLine = f.state.orderLines.find(l => l.orderId === otherOrder.id)!;
+    const poOther = { ...f.state.fulfillment.purchases[0], id: 'po-secret', code: 'PC-SEC', orderId: otherOrder.id, lineId: otherLine.id, quantity: 100 };
+    f.state.fulfillment.purchases.push(poOther);
+    f.state.payables!.bills.push({
+      invoiceType: 'vat-general', id: 'b-foreign', code: 'AP-FOR', supplierId: poOther.supplierId, supplier: poOther.supplier,
+      invoiceNo: 'SECRET-INV-8899', invoiceDate: '2026-10-10', currency: 'USD', amount: 1000, taxAmount: 0, taxRate: '0%',
+      lines: [{ purchaseId: poOther.id, purchaseCode: poOther.code, kind: 'finished', amount: 1000 }],
+      terms: [], due: '2026-11-10', dueBasis: '月结', fileIds: [], note: '', state: 'voided', registeredAt: '2026-10-17T04:00:00Z', registeredBy: '财务',
+    } as any);
+    f.run({ type: 'rebate.rate.save', payload: { hsCode: '6203.31', rate: '13', effectiveFrom: '2020-01-01', basis: '公告' } });
+    let errMsg = '';
+    try {
+      f.run({ type: 'rebate.claim.file', payload: { customsId: f.customs.id, billIds: ['b-foreign'], filedAt: '2026-10-16', batchRef: 'PROBE' } });
+    } catch (e: any) {
+      errMsg = String(e.message);
+    }
+    expect(errMsg).toContain('不属于本票出运的订单采购');
+    expect(errMsg).not.toContain('SECRET-INV-8899');
+    expect(errMsg).not.toContain('已作废');
+    expect(errMsg).not.toContain('不是人民币');
+    expect(errMsg).not.toContain('税额为零');
+  });
+
+  it('P2-14: rebateRateBasisPoints 零浮点漂移；splitByWeight 大权重缩放不溢出；rebateRateFor 校验非法日期', async () => {
+    const { rebateRateBasisPoints } = await import('./mistExportRebate');
+    expect(rebateRateBasisPoints('1.15')).toBe(115);
+    expect(rebateRateBasisPoints('13.14')).toBe(1314);
+    expect(rebateRateBasisPoints('10.5')).toBe(1050);
+    expect(() => rebateRateBasisPoints('-1')).toThrowError(expect.objectContaining({ code: 'DATA_INVALID' }));
+    // 大权重带小数：1e12 + 0.5 乘 1e6 会超过 Number.MAX_SAFE_INTEGER，但 BigInt 缩放精确分摊不溢出
+    expect(splitByWeight(100, [1e12 + 0.5, 1e12 + 0.5])).toEqual([50, 50]);
+    const f = setup();
+    f.run({ type: 'rebate.rate.save', payload: { hsCode: '6203.31', rate: '13', effectiveFrom: '2020-01-01', basis: '公告' } });
+    expect(rebateRateFor(f.state, '6203.3100', '2026-02-31')).toBeUndefined();
+    expect(rebateRateFor(f.state, '6203.3100', '2026-10-13 garbage')).toBeUndefined();
+    expect(rebateRateFor(f.state, '6203.3100', '2026-10-13')?.rate).toBe('13');
   });
 });
