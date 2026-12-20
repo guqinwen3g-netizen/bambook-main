@@ -1102,7 +1102,7 @@ export class MistRepository {
           where:{OR:[{id:account},{email:account}],deletedAt:null},
           select:{id:true,displayName:true,status:true,deletedAt:true,platformRole:true},
         });
-        if(!user||user.status!=='active'||user.deletedAt||user.platformRole==='platform_admin')fail('ACCOUNT_NOT_FOUND','没有找到可用的员工账号',404);
+        if(!user||user.status!=='active'||user.deletedAt||Boolean(user.platformRole))fail('ACCOUNT_NOT_FOUND','没有找到可用的员工账号',404);
         const companyMembership=typeof db.companyMember?.findFirst==='function'
           ? await db.companyMember.findFirst({where:{userId:user.id},select:{id:true}})
           : null;

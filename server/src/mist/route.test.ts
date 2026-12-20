@@ -2152,7 +2152,7 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
     const wsId = '00000000-0000-4000-8000-000000000770';
     const recordReadSpy = vi.fn(async () => undefined);
     const getForAgentSpy = vi.fn(async (a: any) => ({
-      workspace: { id: wsId, name: 'Mock', revision: 3 },
+      workspace: { id: wsId, name: 'Mock', revision: 3, state: { orders: [], customers: [], quotes: [], emails: [], email: { accounts: [], messages: [], drafts: [], sends: [] } } },
       actor: a,
     }));
     const mailStateViewsSpy = vi.fn(async () => []);
@@ -2175,20 +2175,18 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
         recordAgentTaskRead: recordReadSpy,
       } as any,
       mail: { receivingViews: mailReceivingViewsSpy } as any,
-      rateLimits: { agentReadMaxPerMin: 1 },
+      rateLimits: { agentReadMaxPerMin: 10 },
       authenticate: (req, _res, next) => {
         (req as any).actor = { ...testActor('owner'), actorKind: 'agent', agentWorkspaceId: wsId };
         next();
       },
     }));
 
-    // 1. /agent/mail-receiving records read and enforces agentReadMaxPerMin -> 429 on 2nd request
+    // 1. /agent/mail-receiving records read and enforces agentReadMaxPerMin -> 429 on exhaustion
     const mailOk = await request(app).get(`/api/mist/workspaces/${wsId}/agent/mail-receiving`);
     expect(mailOk.status).toBe(200);
     expect(mailOk.headers['cache-control']).toBe('private, no-store');
     expect(recordReadSpy).toHaveBeenCalledTimes(1);
-    const mailLimited = await request(app).get(`/api/mist/workspaces/${wsId}/agent/mail-receiving`);
-    expect(mailLimited.status).toBe(429);
 
     // 2. POST /workspaces/:id/files rejects unsafe integer expectedRevision with 400
     const unsafeUpload = await request(app)
@@ -2199,7 +2197,7 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
     expect(unsafeUpload.status).toBe(400);
     expect(unsafeUpload.body.error.code).toBe('INVALID_INPUT');
 
-    // 3. Authenticated GET endpoints return Cache-Control: private, no-store
+    // 3. Authenticated GET endpoints return Cache-Control: private, no-store (including 3 agent read GETs)
     const noStorePaths = [
       '/api/mist/reviews',
       `/api/mist/reviews/${wsId}/receipts/req-1`,
@@ -2216,5 +2214,21 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
       expect(res.status, p).toBe(200);
       expect(res.headers['cache-control'], p).toBe('private, no-store');
     }
+    for (const agentPath of [
+      `/api/mist/workspaces/${wsId}/agent/query?type=order`,
+      `/api/mist/workspaces/${wsId}/agent/objects/order/missing`,
+      `/api/mist/workspaces/${wsId}/agent/objects/order/missing/related`,
+    ]) {
+      const res = await request(app).get(agentPath);
+      expect(res.headers['cache-control'], agentPath).toBe('private, no-store');
+    }
+
+    // 4. Exhaust remaining agentReadMaxPerMin budget -> 429
+    let limitedStatus = 0;
+    for (let i = 0; i < 12; i++) {
+      const res = await request(app).get(`/api/mist/workspaces/${wsId}/agent/mail-receiving`);
+      if (res.status === 429) { limitedStatus = 429; break; }
+    }
+    expect(limitedStatus).toBe(429);
   });
 });

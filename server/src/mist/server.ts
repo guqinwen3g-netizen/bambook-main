@@ -30,6 +30,7 @@ import { MistVoiceService, type VoiceOptions } from './voice/service';
 import { createPlatformVoiceStore } from '../ai/platformVoice';
 import { logger } from '../lib/logger';
 import { redactCredentials } from './redactCredentials';
+import { formatSafeErrorWithUrls } from './redactLogError';
 import {
   resolveTrustProxy,
   createSecurityHeadersMiddleware,
@@ -172,14 +173,6 @@ export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;h
   const filesRoot = local ? path.join(local.database.directory, 'files') : (process.env.MIST_FILES_DIR || path.resolve(__dirname, '../../private/mist-files'));
   const buildId = options.build ?? resolveSafeBuildId();
   const healthDbTimeoutMs = options.healthDbTimeoutMs ?? DEFAULT_HEALTH_DB_TIMEOUT_MS;
-  const formatHealthError = (error: unknown): string => {
-    const raw = error instanceof Error ? error.message : String(error ?? 'unknown error');
-    return redactCredentials(
-      raw
-        .replace(/(:\/\/[^:\s/@]*:)[^@\s/]+@/g, '$1***@')
-        .replace(/(Bearer\s+)[A-Za-z0-9._~+/-]+=*/gi, '$1***'),
-    );
-  };
   app.get('/api/health', async (_req, res) => {
     try {
       const filesWritable = await checkDirectoryWritable(filesRoot);
@@ -192,7 +185,7 @@ export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;h
           await withHealthTimeout((async () => { await local.ready; await local.database.health(); })(), healthDbTimeoutMs, 'mist local storage check');
           storageOk = true;
         } catch (error) {
-          console.error('[mist-health] storage check failed', formatHealthError(error));
+          console.error('[mist-health] storage check failed', formatSafeErrorWithUrls(error));
         }
         const ok = storageOk && filesWritable;
         res.status(ok ? 200 : 503).json({
@@ -210,7 +203,7 @@ export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;h
         await withHealthTimeout(prisma.$queryRawUnsafe('SELECT 1'), healthDbTimeoutMs, 'mist database check');
         dbOk = true;
       } catch (error) {
-        console.error('[mist-health] storage check failed', formatHealthError(error));
+        console.error('[mist-health] storage check failed', formatSafeErrorWithUrls(error));
       }
       const ok = dbOk && filesWritable;
       res.status(ok ? 200 : 503).json({
@@ -221,7 +214,7 @@ export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;h
         filesStorage: filesWritable ? 'ok' : 'unavailable',
       });
     } catch (error) {
-      console.error('[mist-health] unexpected health check error', formatHealthError(error));
+      console.error('[mist-health] unexpected health check error', formatSafeErrorWithUrls(error));
       if (!res.headersSent) {
         res.status(503).json({
           status: 'error',
