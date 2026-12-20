@@ -10,7 +10,7 @@ import {platformBusinessDate} from '../../../../server/src/shared/mistPlatform';
 import {Nav} from '../nav';
 const store=vi.hoisted(()=>({value:null as any}));
 vi.mock('../runtime/workspace',()=>({useMistWorkspace:()=>store.value}));
-vi.mock('../runtime/auth', () => { const useMistSession = ()=>({hasPermission:(p:string)=>store.value?.canWrite!==false&&!store.value?.denied?.has(p)}); return { useMistSession, useOptionalMistSession: useMistSession }; });
+vi.mock('../runtime/auth', () => { const useMistSession = ()=>({sessionKey:store.value?.sessionKey??'fin-session',user:{id:store.value?.userId??'finance'},hasPermission:(p:string)=>store.value?.canWrite!==false&&!store.value?.denied?.has(p)}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 import {FinancePage,parseMistReceiptCsv,financeAllocationAmount} from './FinancePage';
 import {fmt} from '../data';
 import {MistPresentedErrorContext} from '../runtime/errorPresentation';
@@ -956,4 +956,70 @@ it('W149: locks open-time expectedRevision (including 0) for dialogs, retains on
   run.mockResolvedValueOnce({ requestId: 'req-5', result: {} });
   await click('确认核销');
   expect(run.mock.calls.at(-1)?.length).toBe(1);
+});
+
+it('W149-R2: isolates A->B->A in-flight execute, closes drawer on session switch, works under StrictMode, and recaptures previewInvoice on direct invoice switch', async () => {
+  const renderStrict = () => act(() => root.render(
+    <React.StrictMode>
+      <MistRoot><ToastProvider><Nav.Provider value={{ route, go, theme: 'light', toggleTheme: vi.fn(), openAI: vi.fn(), openPalette: vi.fn() }}><FinancePage /></Nav.Provider></ToastProvider></MistRoot>
+    </React.StrictMode>,
+  ));
+  store.value.workspace = { id: 'space-a', ownerId: 'owner-a', revision: 2 };
+  store.value.sessionKey = 'sess-1';
+  store.value.state.invoices.push({
+    ...store.value.state.invoices[0],
+    id: 'invoice-b',
+    code: 'INV-B',
+    financeStatus: 'pending',
+    open: 0,
+  });
+  store.value.state.invoices[0].financeStatus = 'pending';
+  store.value.state.invoices[0].open = 0;
+
+  // 1) StrictMode + session switch closes open receipt drawer
+  renderStrict();
+  await click('登记到账');
+  expect(document.body.querySelector('input[aria-label="付款方"]')).toBeTruthy();
+  store.value.sessionKey = 'sess-2';
+  renderStrict();
+  expect(document.body.querySelector('input[aria-label="付款方"]')).toBeNull();
+
+  // 2) A -> B -> A in-flight execute does not pollute revision or close new dialog
+  let resolveOld!: (v: any) => void;
+  store.value.run.mockImplementationOnce(() => new Promise(r => { resolveOld = r; }));
+  store.value.workspace = { id: 'space-a', ownerId: 'owner-a', revision: 4 };
+  renderStrict();
+  await click('登记到账');
+  input('付款方', '旧会话付款方');
+  input('到账金额', '80');
+  await click('保存收款');
+  store.value.workspace = { id: 'space-b', ownerId: 'owner-b', revision: 1 };
+  renderStrict();
+  store.value.workspace = { id: 'space-a', ownerId: 'owner-a', revision: 4 };
+  renderStrict();
+  await act(async () => { resolveOld({ requestId: 'old-a', revision: 99, result: { imported: 1 } }); });
+  // Next open captures 4 (NOT leaked 99 from discarded A->B->A request)
+  await click('登记到账');
+  input('付款方', '新会话付款方');
+  input('到账金额', '50');
+  store.value.run.mockResolvedValueOnce({ requestId: 'new-a', revision: 5, result: { imported: 0 } });
+  await click('保存收款');
+  expect(store.value.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'finance.importReceipts' }),
+    { expectedRevision: 4 },
+  );
+
+  // 3) previewInvoice direct route switch (invoice -> invoice-b) recaptures opening revision
+  route = { view: 'payment-vouchers', id: 'invoice' };
+  store.value.workspace = { id: 'space-a', ownerId: 'owner-a', revision: 10 };
+  renderStrict();
+  route = { view: 'payment-vouchers', id: 'invoice-b' };
+  store.value.workspace = { id: 'space-a', ownerId: 'owner-a', revision: 15 };
+  renderStrict();
+  store.value.run.mockResolvedValueOnce({ requestId: 'inv-confirm', revision: 16, result: {} });
+  await click('确认应收');
+  expect(store.value.run).toHaveBeenLastCalledWith(
+    { type: 'finance.receivable.confirm', payload: { invoiceId: 'invoice-b' } },
+    { expectedRevision: 15 },
+  );
 });

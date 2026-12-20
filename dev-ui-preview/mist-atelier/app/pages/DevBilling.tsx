@@ -62,6 +62,9 @@ export function DevBillingCard({ state, dev, disabled, run }: Props) {
   const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const dialogRevisionRef = React.useRef<number | undefined>(undefined);
+  const dialogGenRef = React.useRef(0);
+  const fileIdsRef = React.useRef<string[]>([]);
+  const pendingSelfUploadRef = React.useRef<{ expectedBefore: number; addedCount: number; epoch: number; dialogGen: number } | null>(null);
   const computeLiveRevision = () => {
     const fromWorkspace = workspaceRevisionRef.current;
     const fromReceipt = lastReceiptRevisionRef.current;
@@ -97,15 +100,36 @@ export function DevBillingCard({ state, dev, disabled, run }: Props) {
     if (activeScopeRef.current !== scopeKey) {
       activeScopeRef.current = scopeKey;
       scopeEpochRef.current += 1;
+      dialogGenRef.current += 1;
       dialogRevisionRef.current = undefined;
+      fileIdsRef.current = [];
+      pendingSelfUploadRef.current = null;
       lock.current = null;
       setBusy(false);
       setAction(null);
       setSelected([]);
       setFileIds([]);
       setFailure('');
+      return;
     }
-  }, [workspaceScopeKey, scopeKey, workspaceRevision]);
+    fileIdsRef.current = fileIds;
+    const pendingUpload = pendingSelfUploadRef.current;
+    if (
+      pendingUpload
+      && pendingUpload.epoch === scopeEpochRef.current
+      && pendingUpload.dialogGen === dialogGenRef.current
+      && workspaceRevision !== undefined
+    ) {
+      if (workspaceRevision === pendingUpload.expectedBefore + pendingUpload.addedCount) {
+        // 本弹窗自己发起的附件上传推进了精确的 +addedCount 版本：仅此时原子推进打开版本，防止开票自我 409 死锁。
+        dialogRevisionRef.current = workspaceRevision;
+        pendingSelfUploadRef.current = null;
+      } else if (workspaceRevision > pendingUpload.expectedBefore + pendingUpload.addedCount) {
+        // 期间存在他人并发推进：禁止静默覆盖 dialogRevisionRef，交由服务端 NON_REBASABLE 409 拦截。
+        pendingSelfUploadRef.current = null;
+      }
+    }
+  }, [workspaceScopeKey, scopeKey, workspaceRevision, fileIds]);
   const canWrite = !!session?.hasPermission('products:write'), blocked = !!disabled || busy || uploading;
   const charged = developmentCharged(dev.values) && developmentInitiator(dev.values) !== 'internal';
   const summary = developmentFeeSummary(state, dev), invoices = developmentBillingInvoices(state, dev), stage = developmentBillingStage(state, dev);
@@ -113,11 +137,17 @@ export function DevBillingCard({ state, dev, disabled, run }: Props) {
   const samples = developmentSamplesOf(state, dev), unrecorded = samples.filter(row => !makingFeeBlocker(state, dev, row.id));
   const update = (key: keyof typeof form, value: string) => setForm(previous => ({ ...previous, [key]: value }));
   const closeDialog = () => {
+    dialogGenRef.current += 1;
     dialogRevisionRef.current = undefined;
+    fileIdsRef.current = [];
+    pendingSelfUploadRef.current = null;
     setAction(null);
   };
   const open = (kind: Action, sampleId = unrecorded[0]?.id || '') => {
+    dialogGenRef.current += 1;
     dialogRevisionRef.current = computeLiveRevision();
+    fileIdsRef.current = [];
+    pendingSelfUploadRef.current = null;
     const year = today().slice(0, 4), prefix = `DI-${year}-`;
     const next = state.invoices.filter(row => row.code.startsWith(prefix)).reduce((n, row) => {
       const parsed = Number(row.code.slice(prefix.length));
@@ -125,6 +155,25 @@ export function DevBillingCard({ state, dev, disabled, run }: Props) {
     }, 0) + 1;
     setForm({ sampleId, version: '*', amount: '', currency: kind === 'charge' ? 'USD' : 'CNY', description: '', evidence: '', date: today(), number: prefix + String(next).padStart(4, '0') });
     setFileIds([]); setFailure(''); setAction(kind);
+  };
+  const handleInvoiceFilesChange = (nextIds: string[]) => {
+    const prevSet = new Set(fileIdsRef.current);
+    const addedCount = nextIds.filter(id => !prevSet.has(id)).length;
+    fileIdsRef.current = nextIds;
+    if (addedCount > 0 && action === 'invoice' && dialogRevisionRef.current !== undefined) {
+      const existing = pendingSelfUploadRef.current;
+      if (existing && existing.epoch === scopeEpochRef.current && existing.dialogGen === dialogGenRef.current) {
+        existing.addedCount += addedCount;
+      } else {
+        pendingSelfUploadRef.current = {
+          expectedBefore: dialogRevisionRef.current,
+          addedCount,
+          epoch: scopeEpochRef.current,
+          dialogGen: dialogGenRef.current,
+        };
+      }
+    }
+    setFileIds(nextIds);
   };
   const amountValid = /^\d{1,12}(\.\d{1,2})?$/.test(form.amount) && Number(form.amount) > 0 && /^[A-Za-z]{3}$/.test(form.currency);
   const mixed = new Set(chosen.map(row => row.currency)).size > 1;
@@ -148,9 +197,12 @@ export function DevBillingCard({ state, dev, disabled, run }: Props) {
     lock.current = token; setBusy(true); setFailure('');
     try {
       const receipt = await (expectedRevision !== undefined ? run(command, { expectedRevision }) : run(command));
-      if (activeWorkspaceScopeRef.current === boundWsScope) noteReceiptRevision(receipt, expectedRevision);
+      if (activeWorkspaceScopeRef.current === boundWsScope && scopeEpochRef.current === boundEpoch) noteReceiptRevision(receipt, expectedRevision);
       if (live.current && scopeEpochRef.current === boundEpoch) {
+        dialogGenRef.current += 1;
         dialogRevisionRef.current = undefined;
+        fileIdsRef.current = [];
+        pendingSelfUploadRef.current = null;
         setAction(null);
         if (submittedAction === 'invoice') setSelected([]);
       }
@@ -186,7 +238,7 @@ export function DevBillingCard({ state, dev, disabled, run }: Props) {
         {(action === 'charge' || action === 'expense') && <><Field label={uiText('范围')}><Select aria-label={uiText('范围')} value={form.version} options={versionOptions} onChange={e => update('version', e.target.value)} /></Field><Field label={uiText(action === 'charge' ? '收费内容' : '费用说明')} required><TextInput aria-label={uiText(action === 'charge' ? '收费内容' : '费用说明')} value={form.description} onChange={e => update('description', e.target.value)} /></Field></>}
         {(action === 'making' || action === 'expense' || action === 'charge') && <><Field label={uiText('金额')} required><TextInput aria-label={uiText('金额')} inputMode="decimal" value={form.amount} onChange={e => update('amount', e.target.value)} /></Field><Field label={uiText('币种')} required><OptionInput ariaLabel="币种" strict options={CURRENCIES} value={form.currency} onChange={value => update('currency', value)} /></Field></>}
         {(action === 'charge' || action === 'withdraw' || action === 'void') && <Field label={uiText(action === 'charge' ? '收费约定依据' : action === 'void' ? '作废原因' : '撤回原因')} required full><TextArea aria-label={uiText(action === 'charge' ? '收费约定依据' : action === 'void' ? '作废原因' : '撤回原因')} value={form.evidence} onChange={e => update('evidence', e.target.value)} /></Field>}
-        {action === 'invoice' && <><Field label={uiText('发票编号')} required><TextInput aria-label={uiText('发票编号')} value={form.number} onChange={e => update('number', e.target.value)} /></Field><Field label={uiText('到期日')} required><TextInput aria-label={uiText('到期日')} type="date" value={form.date} onChange={e => update('date', e.target.value)} /></Field>{mixed && <Banner tone="warn" title={uiText('不同币种须分别开票')} />}<Field label={uiText('发票原件')} required full><DraftFiles ids={fileIds} onChange={setFileIds} onBusyChange={setUploading} disabled={busy || !!disabled} hint="上传开发发票" /></Field></>}
+        {action === 'invoice' && <><Field label={uiText('发票编号')} required><TextInput aria-label={uiText('发票编号')} value={form.number} onChange={e => update('number', e.target.value)} /></Field><Field label={uiText('到期日')} required><TextInput aria-label={uiText('到期日')} type="date" value={form.date} onChange={e => update('date', e.target.value)} /></Field>{mixed && <Banner tone="warn" title={uiText('不同币种须分别开票')} />}<Field label={uiText('发票原件')} required full><DraftFiles ids={fileIds} onChange={handleInvoiceFilesChange} onBusyChange={setUploading} disabled={busy || !!disabled} hint="上传开发发票" /></Field></>}
         {action === 'expense' && <Field label={uiText('费用日期')} required><TextInput aria-label={uiText('费用日期')} type="date" value={form.date} onChange={e => update('date', e.target.value)} /></Field>}
       </FormGrid>
     </Dialog>

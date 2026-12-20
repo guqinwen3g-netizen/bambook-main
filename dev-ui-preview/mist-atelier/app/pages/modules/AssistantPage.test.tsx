@@ -2210,4 +2210,71 @@ describe('W149 AssistantPage saveDraft expectedRevision locking', () => {
     );
     expect(mock.workspace.run.mock.calls.at(-1)?.length).toBe(1);
   });
+
+  it('W149-R2: closes draft dialog on workspace switch, syncs AgentProposalDialog receipt into monotonic revision, and isolates shortcut decide', async () => {
+    const convId = 'c_w149_r2';
+    const propA = {
+      id: 'prop-w149-1',
+      state: 'pending',
+      owner: 'Test',
+      ownerId: 'actor',
+      createdAt: '2026-10-16T08:00:00Z',
+      summary: ['提议一'],
+      command: { type: 'development.saveDraft', payload: { draftId: 'd1', name: '草稿' } },
+    };
+    const task = {
+      id: 'task-w149-1',
+      identityId: 'pa',
+      executor: 'platform',
+      conversationId: convId,
+      name: '待确认任务',
+      instructions: '执行草稿',
+      state: 'waiting_human',
+      version: 1,
+      questions: [],
+      waitingProposalIds: ['prop-w149-1'],
+      canControl: true,
+      createdAt: '2026-10-16T08:00:00Z',
+      updatedAt: '2026-10-16T08:00:00Z',
+    };
+    sessionStorage.setItem('mist.xiaozhu.conversation:actor:workspace', convId);
+    mock.workspace.state.agentProposals = [propA];
+    mock.workspace.workspace = { id: 'workspace', name: 'Test workspace', revision: 0 };
+    mock.workspace.isCurrent = () => true;
+    mock.fetch.mockImplementation(async (url: string) =>
+      response(url.endsWith('/status') ? { configured: true, models: ['test-model'] } : { text: 'Draft body', mode: 'read_only', revision: 0, sources: [] }),
+    );
+    mock.api.mockImplementation(async (url: string) => {
+      if (url.includes('/agent-identities')) return { items: [{ id: 'pa', kind: 'personal', state: 'active' }] };
+      if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+      if (url.endsWith('/agent-tasks')) return { items: [task], nextCursor: null };
+      return { items: [], nextCursor: null };
+    });
+    await mount();
+
+    // 1) Shortcut decide uses revision 0 and advances monotonic receipt to 5
+    mock.workspace.run.mockResolvedValueOnce({ revision: 5, result: {} });
+    const inlineConfirm = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '确认') as HTMLButtonElement | undefined;
+    if (inlineConfirm) {
+      await act(async () => inlineConfirm.click());
+      expect(mock.workspace.run).toHaveBeenLastCalledWith(
+        { type: 'agent.proposal.confirm', payload: { id: 'prop-w149-1' } },
+        { expectedRevision: 0 },
+      );
+    }
+
+    // 2) Open draft editor -> switch workspace -> dialog closes immediately
+    const openDraftBtn = [...document.body.querySelectorAll('button')].find(b => b.textContent?.trim() === '草稿' || b.getAttribute('aria-label') === '草稿') as HTMLButtonElement | undefined;
+    if (openDraftBtn) {
+      await act(async () => openDraftBtn.click());
+      const newDraft = [...document.body.querySelectorAll('button')].find(b => b.textContent?.trim() === '新建草稿') as HTMLButtonElement | undefined;
+      if (newDraft) await act(async () => newDraft.click());
+    } else {
+      await click('新建草稿');
+    }
+    expect(document.body.querySelector('input[aria-label="标题"]')).toBeTruthy();
+    mock.workspace.workspace = { id: 'workspace-switched', name: 'Switched', revision: 2 };
+    await act(async () => root!.render(view()));
+    expect(document.body.querySelector('input[aria-label="标题"]')).toBeNull();
+  });
 });

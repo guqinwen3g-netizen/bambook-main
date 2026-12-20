@@ -104,6 +104,7 @@ function MarketAttachmentEditor({ kind, row, locked = false, bare = false }: Mar
   const rowFileSig = row.fileIds.join('\0');
   const workspaceRevisionRef = React.useRef<number | undefined>(workspaceRevision);
   const activeWorkspaceScopeRef = React.useRef(workspaceScopeKey);
+  const scopeEpochRef = React.useRef(0);
   const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const listRevisionRef = React.useRef<number | undefined>(workspaceRevision);
@@ -133,6 +134,7 @@ function MarketAttachmentEditor({ kind, row, locked = false, bare = false }: Mar
     const scopeChanged = activeWorkspaceScopeRef.current !== workspaceScopeKey;
     if (scopeChanged) {
       activeWorkspaceScopeRef.current = workspaceScopeKey;
+      scopeEpochRef.current += 1;
       lastReceiptRevisionRef.current = undefined;
       consumedRevisionRef.current = undefined;
     }
@@ -149,12 +151,13 @@ function MarketAttachmentEditor({ kind, row, locked = false, bare = false }: Mar
   // Uploading advances the workspace, but a replacement list belongs to the render that supplied it.
   const save = async (fileIds: string[]) => {
     const boundWsScope = activeWorkspaceScopeRef.current;
+    const boundEpoch = scopeEpochRef.current;
     const expectedRevision = validRevision(listRevisionRef.current ?? computeLiveRevision());
     const receipt = await w.command(
       { type: 'market.attachment.set', payload: { kind, id: row.id, fileIds } },
       expectedRevision === undefined ? undefined : { expectedRevision },
     );
-    if (activeWorkspaceScopeRef.current === boundWsScope) {
+    if (scopeEpochRef.current === boundEpoch && activeWorkspaceScopeRef.current === boundWsScope) {
       noteReceiptRevision(receipt, expectedRevision);
       listRevisionRef.current = computeLiveRevision();
     }
@@ -182,6 +185,7 @@ export function MarketProductLinks({ kind, row, canWrite }: { kind: 'trend' | 'c
   const workspaceRevisionRef = React.useRef<number | undefined>(workspaceRevision);
   const activeWorkspaceScopeRef = React.useRef(workspaceScopeKey);
   const activeScopeRef = React.useRef(scopeKey);
+  const scopeEpochRef = React.useRef(0);
   const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const dialogRevisionRef = React.useRef<number | undefined>(undefined);
@@ -220,6 +224,7 @@ export function MarketProductLinks({ kind, row, canWrite }: { kind: 'trend' | 'c
     }
     if (scopeChanged) {
       activeScopeRef.current = scopeKey;
+      scopeEpochRef.current += 1;
       dialogRevisionRef.current = undefined;
       dialogCapturedRef.current = false;
       setOpen(false);
@@ -248,6 +253,7 @@ export function MarketProductLinks({ kind, row, canWrite }: { kind: 'trend' | 'c
   const save = async () => {
     const boundWsScope = activeWorkspaceScopeRef.current;
     const boundScope = activeScopeRef.current;
+    const boundEpoch = scopeEpochRef.current;
     const expectedRevision = validRevision(dialogRevisionRef.current);
     const opts = expectedRevision !== undefined ? { expectedRevision } : undefined;
     const receipt = kind === 'trend'
@@ -255,8 +261,8 @@ export function MarketProductLinks({ kind, row, canWrite }: { kind: 'trend' | 'c
       : kind === 'campaign'
         ? await w.command({ type: 'market.campaign.save', payload: { id: row.id, input: { ...(row as MarketCampaign), productIds: selected } } }, opts)
         : await w.command({ type: 'market.lookbook.save', payload: { id: row.id, input: { name: row.name, customerId: (row as MarketLookbook).customerId, productIds: selected, note: row.note, fileIds: row.fileIds } } }, opts);
-    if (activeWorkspaceScopeRef.current === boundWsScope) noteReceiptRevision(receipt, expectedRevision);
-    if (activeScopeRef.current === boundScope) closeDialog();
+    if (scopeEpochRef.current === boundEpoch && activeWorkspaceScopeRef.current === boundWsScope) noteReceiptRevision(receipt, expectedRevision);
+    if (scopeEpochRef.current === boundEpoch && activeScopeRef.current === boundScope) closeDialog();
   };
   return <><div className="mist-row mist-module-actions">{row.productIds.map(id => <Button key={id} onClick={() => w.go('products', id)}>{w.market.products.find(p => p.id === id)?.name || '产品档案'}</Button>)}{canWrite && <Button onClick={openDialog}>{uiText("管理关联产品")}</Button>}</div><Dialog open={open} title={uiText("管理关联产品")} onClose={() => { if (!op.busy) closeDialog(); }} footer={<><Button disabled={op.busy} onClick={closeDialog}>{uiText("取消")}</Button><Button variant="primary" loading={op.busy} onClick={() => void op.execute(save)}>{uiText("保存关联")}</Button></>}>{op.error && <Banner tone="bad" title={uiText("关联未保存")}>{op.error}</Banner>}{allowed.length ? <FormGrid cols={1}>{allowed.map(p => <Checkbox key={p.id} label={uiText(`${p.sku} · ${p.name}${p.status === 'archived' ? '（已归档）' : ''}`)} checked={selected.includes(p.id)} disabled={op.busy || p.status === 'archived' && !selected.includes(p.id)} onChange={checked => setSelected(ids => checked ? [...ids, p.id] : ids.filter(id => id !== p.id))} />)}</FormGrid> : <EmptyState title={uiText("没有可关联的产品")} description={uiText("先建立产品档案后再选择。")} />}</Dialog></>;
 }

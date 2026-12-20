@@ -256,4 +256,78 @@ describe('W149 DevBillingCard expectedRevision locking', () => {
     await clickBtn('保存');
     expect(run.mock.calls.at(-1)?.length).toBe(1);
   });
+
+  it('W149-R2: advances invoice dialog expectedRevision only on exact self-upload delta and refuses to swallow concurrent edits', async () => {
+    const { dev, state } = fixture();
+    const run = vi.fn(async () => ({ revision: 7 }));
+    const uploadedFile = (id: string) => ({ id, name: `${id}.pdf`, mimeType: 'application/pdf', size: 12, storageKey: `ws/${id}`, createdAt: '2026-10-16T08:00:00Z' });
+    const uploadInvoice = async (fileName: string) => {
+      const input = document.body.querySelector('input[type="file"]') as HTMLInputElement;
+      expect(input).toBeTruthy();
+      const file = new File(['pdf'], fileName, { type: 'application/pdf' });
+      Object.defineProperty(input, 'files', { configurable: true, value: [file] });
+      await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
+    };
+    const draw = () => act(async () => {
+      root!.render(
+        <React.StrictMode>
+          <Nav.Provider value={{ route: { view: 'development/detail', id: dev.id }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+            <DevBillingCard state={state} dev={dev} run={run} />
+          </Nav.Provider>
+        </React.StrictMode>,
+      );
+    });
+
+    // Case 1: Normal self-upload (5 -> 6) advances expectedRevision from 5 to 6 (no self-409 deadlock)
+    let uploadSeq = 0;
+    const uploadFile = vi.fn(async () => {
+      uploadSeq += 1;
+      const f = uploadedFile(`inv-file-${uploadSeq}`);
+      state.files = [...(state.files || []), f];
+      const nextRev = (workspaceBridge.current.workspace.revision as number) + 1;
+      workspaceBridge.current = { ...workspaceBridge.current, workspace: { ...workspaceBridge.current.workspace, revision: nextRev } };
+      return f;
+    });
+    workspaceBridge.current = { state, workspace: { id: 'ws-inv', revision: 5 }, uploadFile, downloadFile: vi.fn() };
+    await draw();
+    await act(async () => getByRole(host, 'checkbox', { name: '制版及头样加急打样费用（共 2)' }).click());
+    await clickBtn('开具发票');
+    await uploadInvoice('inv-1.pdf');
+    await draw();
+    await clickBtn('确认开票');
+    expect(run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'development.billing.issue', payload: expect.objectContaining({ fileIds: ['inv-file-1'] }) }),
+      { expectedRevision: 6 },
+    );
+
+    // Case 2: External concurrent edit (5 -> 6) BEFORE self-upload (6 -> 7): must NOT advance past 5
+    workspaceBridge.current = { ...workspaceBridge.current, workspace: { id: 'ws-inv-2', revision: 5 } };
+    await draw();
+    await act(async () => getByRole(host, 'checkbox', { name: '制版及头样加急打样费用（共 2)' }).click());
+    await clickBtn('开具发票');
+    workspaceBridge.current = { ...workspaceBridge.current, workspace: { id: 'ws-inv-2', revision: 6 } };
+    await draw();
+    await uploadInvoice('inv-2.pdf');
+    await draw();
+    await clickBtn('确认开票');
+    expect(run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'development.billing.issue', payload: expect.objectContaining({ fileIds: ['inv-file-2'] }) }),
+      { expectedRevision: 5 },
+    );
+
+    // Case 3: Normal self-upload (5 -> 6), THEN external concurrent edit (6 -> 7): sends 6 (not 7)
+    workspaceBridge.current = { ...workspaceBridge.current, workspace: { id: 'ws-inv-3', revision: 5 } };
+    await draw();
+    await act(async () => getByRole(host, 'checkbox', { name: '制版及头样加急打样费用（共 2)' }).click());
+    await clickBtn('开具发票');
+    await uploadInvoice('inv-3.pdf');
+    await draw();
+    workspaceBridge.current = { ...workspaceBridge.current, workspace: { id: 'ws-inv-3', revision: 7 } };
+    await draw();
+    await clickBtn('确认开票');
+    expect(run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'development.billing.issue', payload: expect.objectContaining({ fileIds: ['inv-file-3'] }) }),
+      { expectedRevision: 6 },
+    );
+  });
 });

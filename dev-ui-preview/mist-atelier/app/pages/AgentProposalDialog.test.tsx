@@ -988,4 +988,78 @@ describe('W149 AgentProposalDialog single proposal expectedRevision locking', ()
       host.remove();
     }
   });
+
+  it('W149-R2: handles NaN revision, same proposal.id across scope switch with getRevision, controlled revision prop, and A->B->A in-flight discard', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    const clickBtn = (name: string) => act(async () => {
+      Array.from(document.body.querySelectorAll('button')).find(b => b.textContent?.trim() === name)!.click();
+    });
+    try {
+      // 1) True NaN revision via getRevision stays undefined (omitted)
+      let rev: number | undefined = Number.NaN;
+      const run = vi.fn().mockResolvedValue(undefined);
+      const onDone = vi.fn();
+      const onClose = vi.fn();
+      const renderGetter = (scopeKey: string, id = 'same-id') => act(async () => {
+        root.render(
+          <React.StrictMode>
+            <MistRoot>
+              <AgentProposalDialog proposal={mkProposal(id) as any} scopeKey={scopeKey} run={run} getRevision={() => rev} onDone={onDone} onClose={onClose} />
+            </MistRoot>
+          </React.StrictMode>,
+        );
+      });
+      await renderGetter('ws-nan:u1');
+      await clickBtn('确认执行');
+      expect(run).toHaveBeenLastCalledWith({ type: 'agent.proposal.confirm', payload: { id: 'same-id' } }, undefined);
+
+      // 2) Same proposal.id while scopeKey switches from ws-a (5) to ws-b (1) via getRevision: captures 1, never stale 5
+      rev = 5;
+      await renderGetter('ws-a:u1', 'same-id');
+      rev = 1;
+      await renderGetter('ws-b:u1', 'same-id');
+      await clickBtn('确认执行');
+      expect(run).toHaveBeenLastCalledWith({ type: 'agent.proposal.confirm', payload: { id: 'same-id' } }, { expectedRevision: 1 });
+
+      // 3) Controlled revision prop with explicit undefined stays single-arg (never leaks fallback)
+      await act(async () => {
+        root.render(
+          <React.StrictMode>
+            <MistRoot>
+              <AgentProposalDialog proposal={mkProposal('p-ctrl') as any} scopeKey="ws-ctrl:u1" revision={undefined} run={run} onDone={onDone} onClose={onClose} />
+            </MistRoot>
+          </React.StrictMode>,
+        );
+      });
+      await clickBtn('确认执行');
+      expect(run).toHaveBeenLastCalledWith({ type: 'agent.proposal.confirm', payload: { id: 'p-ctrl' } }, undefined);
+
+      // 4) A -> B -> A in-flight decide is discarded cleanly by scopeEpochRef
+      let resolveOld!: (v: unknown) => void;
+      const runSlow = vi.fn(() => new Promise(r => { resolveOld = r; }));
+      const onDoneEpoch = vi.fn();
+      const onCloseEpoch = vi.fn();
+      const renderEpoch = (scopeKey: string) => act(async () => {
+        root.render(
+          <React.StrictMode>
+            <MistRoot>
+              <AgentProposalDialog proposal={mkProposal('p-epoch') as any} scopeKey={scopeKey} revision={4} run={runSlow} onDone={onDoneEpoch} onClose={onCloseEpoch} />
+            </MistRoot>
+          </React.StrictMode>,
+        );
+      });
+      await renderEpoch('ws-A:u1');
+      await clickBtn('确认执行');
+      await renderEpoch('ws-B:u1');
+      await renderEpoch('ws-A:u1');
+      await act(async () => { resolveOld({ revision: 99 }); });
+      expect(onDoneEpoch).not.toHaveBeenCalled();
+      expect(onCloseEpoch).not.toHaveBeenCalled();
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
+  });
 });

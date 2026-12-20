@@ -75,6 +75,7 @@ describe('DashboardPage overview ACL and hidden section gating', () => {
       state,
       workspace: { id: 'ws-1', access: { role: 'owner', canManageCompany: true, hidden: [] } },
       run: vi.fn(),
+      isCurrent: () => true,
       error: '',
       refresh: vi.fn(),
       loading: false,
@@ -259,5 +260,20 @@ describe('DashboardPage overview ACL and hidden section gating', () => {
 
     await bridge.teamRun!(cmd);
     expect(bridge.workspace.run.mock.calls.at(-1)?.length).toBe(1);
+
+    const callsBeforeStale = bridge.workspace.run.mock.calls.length;
+    const staleTeamRun = bridge.teamRun!;
+    await act(async () => {
+      root!.render(
+        <MistRoot>
+          <Nav.Provider value={{ route: { view: 'dashboard', section: 'overview' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+            <DashboardPage />
+          </Nav.Provider>
+        </MistRoot>,
+      );
+    });
+    const staleResult = await staleTeamRun(cmd, { expectedRevision: 5 });
+    expect(staleResult).toBeUndefined();
+    expect(bridge.workspace.run).toHaveBeenCalledTimes(callsBeforeStale);
   });
 });

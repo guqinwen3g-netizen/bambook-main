@@ -23,6 +23,7 @@ import { orderAmounts } from './orderAmounts';
 import { paymentMethodLabel } from '../runtime/tradeOptions';
 import { dedupeProposalSummary, formatProposalDisplay, proposalCategoryLabel, summarizeProposalGroups } from '../runtime/agentProposalDisplay';
 import * as workspaceRuntime from '../runtime/workspace';
+import * as authRuntime from '../runtime/auth';
 
 const resolveOptionalWorkspaceHook = (): (() => workspaceRuntime.MistWorkspaceContext | undefined) => {
   try {
@@ -39,7 +40,23 @@ const resolveOptionalWorkspaceHook = (): (() => workspaceRuntime.MistWorkspaceCo
   }
   return () => undefined;
 };
+const resolveOptionalSessionHook = (): (() => authRuntime.MistSession | null | undefined) => {
+  try {
+    if (Object.prototype.hasOwnProperty.call(authRuntime, 'useOptionalMistSession')) {
+      const fn = (authRuntime as Record<string, unknown>).useOptionalMistSession;
+      if (typeof fn === 'function') return fn as () => authRuntime.MistSession | null | undefined;
+    }
+    if (Object.prototype.hasOwnProperty.call(authRuntime, 'useMistSession')) {
+      const fn = (authRuntime as Record<string, unknown>).useMistSession;
+      if (typeof fn === 'function') return fn as () => authRuntime.MistSession | null | undefined;
+    }
+  } catch {
+    // Legacy test mocks may omit optional exports behind strict namespace proxies.
+  }
+  return () => undefined;
+};
 const useProposalWorkspaceHook = resolveOptionalWorkspaceHook();
+const useProposalSessionHook = resolveOptionalSessionHook();
 const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
 
@@ -367,24 +384,31 @@ export function proposalAccountRows(command: AgentProposal['command'], state?: M
  * 本人确认 Agent 提议：确认后由服务端按本人身份执行提议里的原命令（完整权限与业务校验），失败时提议保持待确认。
  * 中、高风险都列出将要执行的具体内容；高风险另须本人密码。拒绝只记录结论，不改业务。
  */
-export function AgentProposalDialog({ proposal, state, incomingAccess, referenceAccess, taskClosePlans, commercialSampleLoanSources, canConfirmShippingBasis = false, scopeKey = '', onClose, run, getRevision, onDone, onRejection, pendingRequestId, pendingDecision, onRecoverOriginal, onReplayOriginal }: {
-  proposal: AgentProposal | undefined; state?: MistState | null; incomingAccess?:DevelopmentIncomingAccess; referenceAccess?:DevelopmentReferenceAccess; taskClosePlans?:Record<string,DevelopmentTaskClosePlan>; commercialSampleLoanSources?:MistWorkspaceEnvelope['commercialSampleLoanSources']; canConfirmShippingBasis?:boolean; scopeKey?: string; onClose: () => void; run: (command: MistCommand, options?: { reauth?: { password: string }; signature?: { svg: string }; expectedRevision?: number }) => Promise<unknown>; getRevision?: () => number | undefined; onDone: (message: string) => void; onRejection?: (message: string) => void; pendingRequestId?:string; pendingDecision?:'confirm'|'reject'; onRecoverOriginal?:(requestId:string)=>Promise<boolean>; onReplayOriginal?:(requestId:string)=>Promise<boolean>;
+export function AgentProposalDialog(props: {
+  proposal: AgentProposal | undefined; state?: MistState | null; incomingAccess?:DevelopmentIncomingAccess; referenceAccess?:DevelopmentReferenceAccess; taskClosePlans?:Record<string,DevelopmentTaskClosePlan>; commercialSampleLoanSources?:MistWorkspaceEnvelope['commercialSampleLoanSources']; canConfirmShippingBasis?:boolean; scopeKey?: string; onClose: () => void; run: (command: MistCommand, options?: { reauth?: { password: string }; signature?: { svg: string }; expectedRevision?: number }) => Promise<unknown>; getRevision?: () => number | undefined; revision?: number; onDone: (message: string) => void; onRejection?: (message: string) => void; pendingRequestId?:string; pendingDecision?:'confirm'|'reject'; onRecoverOriginal?:(requestId:string)=>Promise<boolean>; onReplayOriginal?:(requestId:string)=>Promise<boolean>;
 }) {
+  const { proposal, state, incomingAccess, referenceAccess, taskClosePlans, commercialSampleLoanSources, canConfirmShippingBasis = false, scopeKey = '', onClose, run, getRevision, revision, onDone, onRejection, pendingRequestId, pendingDecision, onRecoverOriginal, onReplayOriginal } = props;
   const ws = useProposalWorkspaceHook();
-  const renderedRevision = validRevision(getRevision ? getRevision() : ws?.workspace?.revision);
+  const session = useProposalSessionHook();
+  const effectiveScopeKey = JSON.stringify([scopeKey, session?.sessionKey || session?.user?.id || '', ws?.workspace?.id ?? '']);
+  const hasExplicitRevisionProp = Object.prototype.hasOwnProperty.call(props, 'revision');
+  const renderedRevision = hasExplicitRevisionProp ? validRevision(revision) : validRevision(ws?.workspace?.revision);
+  const hasGetRevision = !hasExplicitRevisionProp && typeof getRevision === 'function';
   const [note, setNote] = React.useState(''), [busy, setBusy] = React.useState(false), [failure, setFailure] = React.useState(''), [password, setPassword] = React.useState(''), [signature, setSignature] = React.useState<SignatureValue | null>(null);
   const [pendingFailure,setPendingFailure]=React.useState(false),failureRef=React.useRef<HTMLDivElement>(null),alive=React.useRef(false),busyLockRef=React.useRef<object|null>(null);
   const [missingReceiptId,setMissingReceiptId]=React.useState<string>();
-  const active=React.useRef({scope:scopeKey,id:proposal?.id});
-  const activeScopeRef=React.useRef(scopeKey);
+  const active=React.useRef({scope:effectiveScopeKey,id:proposal?.id});
+  const activeScopeRef=React.useRef(effectiveScopeKey);
   const activeProposalIdRef=React.useRef(proposal?.id);
+  const scopeEpochRef=React.useRef(0);
   const renderedRevisionRef=React.useRef<number|undefined>(renderedRevision);
+  const getRevisionRef=React.useRef<(() => number | undefined) | undefined>(getRevision);
   const lastReceiptRevisionRef=React.useRef<number|undefined>(undefined);
   const consumedRevisionRef=React.useRef<number|undefined>(undefined);
   const openRevisionRef=React.useRef<number|undefined>(undefined);
   const hasCapturedOpenRef=React.useRef(false);
-  const computeLiveRevision=()=>{
-    const fromProp=renderedRevisionRef.current;
+  const computeLiveRevision=(sourceOverride?: number | undefined)=>{
+    const fromProp=sourceOverride!==undefined?validRevision(sourceOverride):renderedRevisionRef.current;
     const fromReceipt=lastReceiptRevisionRef.current;
     const candidate=fromProp!==undefined&&fromReceipt!==undefined?Math.max(fromProp,fromReceipt):(fromReceipt??fromProp);
     const consumed=consumedRevisionRef.current;
@@ -392,7 +416,6 @@ export function AgentProposalDialog({ proposal, state, incomingAccess, reference
     return candidate;
   };
   const noteReceiptRevision=(receipt:unknown,usedRevision:number|undefined)=>{
-    if(usedRevision===undefined&&renderedRevisionRef.current===undefined)return;
     const nextRev=validRevision((receipt as {revision?:unknown}|null)?.revision);
     if(nextRev!==undefined){
       lastReceiptRevisionRef.current=lastReceiptRevisionRef.current===undefined?nextRev:Math.max(lastReceiptRevisionRef.current,nextRev);
@@ -406,35 +429,48 @@ export function AgentProposalDialog({ proposal, state, incomingAccess, reference
   React.useEffect(()=>{alive.current=true;return()=>{alive.current=false;busyLockRef.current=null;};},[]);
   React.useLayoutEffect(()=>{
     alive.current=true;
+    getRevisionRef.current=getRevision;
     renderedRevisionRef.current=renderedRevision;
-    const scopeChanged=activeScopeRef.current!==scopeKey;
+    const scopeChanged=activeScopeRef.current!==effectiveScopeKey;
     const proposalChanged=activeProposalIdRef.current!==proposal?.id;
     if(scopeChanged){
-      activeScopeRef.current=scopeKey;
+      activeScopeRef.current=effectiveScopeKey;
+      scopeEpochRef.current+=1;
       lastReceiptRevisionRef.current=undefined;
       consumedRevisionRef.current=undefined;
       openRevisionRef.current=undefined;
       hasCapturedOpenRef.current=false;
+      busyLockRef.current=null;
     }
     if(renderedRevision!==undefined&&consumedRevisionRef.current!==undefined&&renderedRevision>consumedRevisionRef.current){
       consumedRevisionRef.current=undefined;
     }
     if(scopeChanged||proposalChanged){
       activeProposalIdRef.current=proposal?.id;
-      active.current={scope:scopeKey,id:proposal?.id};
+      active.current={scope:effectiveScopeKey,id:proposal?.id};
       hasCapturedOpenRef.current=false;
       openRevisionRef.current=undefined;
     }
     if(!proposal?.id){
       openRevisionRef.current=undefined;
       hasCapturedOpenRef.current=false;
-    }else if(!hasCapturedOpenRef.current){
+    }else if(!hasCapturedOpenRef.current&&!hasGetRevision){
       openRevisionRef.current=computeLiveRevision();
       hasCapturedOpenRef.current=true;
     }
     if(failure)failureRef.current?.scrollIntoView?.({block:'nearest'});
-  },[scopeKey,proposal?.id,renderedRevision,failure]);
-  React.useEffect(() => { busyLockRef.current=null; setNote(''); setFailure(''); setPassword(''); setSignature(null);setPendingFailure(false);setMissingReceiptId(undefined);setBusy(false); }, [proposal?.id,scopeKey]);
+  },[effectiveScopeKey,proposal?.id,renderedRevision,hasGetRevision,getRevision,failure]);
+  // 兼容旧 getRevision 回调：不在 render/子 layoutEffect 期读取父 ref，改为父 layoutEffect 提交后的 useEffect 捕获。
+  React.useEffect(()=>{
+    if(!hasGetRevision||!proposal?.id||hasCapturedOpenRef.current)return;
+    const getterRev=validRevision(getRevisionRef.current?.());
+    if(getterRev!==undefined&&consumedRevisionRef.current!==undefined&&getterRev>consumedRevisionRef.current){
+      consumedRevisionRef.current=undefined;
+    }
+    openRevisionRef.current=getterRev!==undefined?computeLiveRevision(getterRev):undefined;
+    hasCapturedOpenRef.current=true;
+  },[effectiveScopeKey,proposal?.id,hasGetRevision,getRevision]);
+  React.useEffect(() => { busyLockRef.current=null; setNote(''); setFailure(''); setPassword(''); setSignature(null);setPendingFailure(false);setMissingReceiptId(undefined);setBusy(false); }, [proposal?.id,effectiveScopeKey]);
   const incoming=proposal?incomingProposalDetails(proposal.command,state,incomingAccess,businessNow().toISOString()):null;
   const sourceReview=proposal?(developmentReferenceProposalDetails(proposal.command,state,referenceAccess,businessNow().toISOString())||commercialSampleProposalDetails(proposal.command,state,commercialSampleLoanSources,canConfirmShippingBasis,businessNow().toISOString())||developmentTaskProposalDetails(proposal.command,state,taskClosePlans)||shippingSampleProposalDetails(proposal.command,state,canConfirmShippingBasis)):null;
   const sourceBasis=React.useRef({key:'',fingerprint:''}),sourceKey=scopeKey+':'+proposal?.id;
@@ -474,9 +510,11 @@ export function AgentProposalDialog({ proposal, state, incomingAccess, reference
     const action=replay?onReplayOriginal:onRecoverOriginal;
     if(!pendingRequestId||!action||busyLockRef.current||busy||replay&&!canReplay)return;
     const operation=active.current;
+    const boundScope=activeScopeRef.current;
+    const boundEpoch=scopeEpochRef.current;
     const token={};
     busyLockRef.current=token;
-    const current=()=>alive.current&&active.current.scope===operation.scope&&(active.current===operation||active.current.id===undefined);
+    const current=()=>alive.current&&scopeEpochRef.current===boundEpoch&&activeScopeRef.current===boundScope&&active.current.scope===operation.scope&&(active.current===operation||active.current.id===undefined);
     setBusy(true);
     setFailure('');
     try {
@@ -489,21 +527,28 @@ export function AgentProposalDialog({ proposal, state, incomingAccess, reference
     } finally { if(busyLockRef.current===token)busyLockRef.current=null; if(current())setBusy(false); }
   };
   const decide = async (command: MistCommand, message: string, reauth?: { password: string }, signed?: { svg: string }) => {
-    if (busyLockRef.current||busy||awaitingReceipt) return; const operation=active.current;const boundScope=activeScopeRef.current;const token={};busyLockRef.current=token;setBusy(true); setFailure('');
+    if (busyLockRef.current||busy||awaitingReceipt) return;
+    const operation=active.current;
+    const boundScope=activeScopeRef.current;
+    const boundEpoch=scopeEpochRef.current;
+    const token={};
+    busyLockRef.current=token;
+    setBusy(true);
+    setFailure('');
     const expectedRevision = validRevision(openRevisionRef.current);
-    const sameScope=()=>alive.current&&active.current.scope===operation.scope&&(active.current===operation||active.current.id===undefined);
+    const sameScope=()=>alive.current&&scopeEpochRef.current===boundEpoch&&activeScopeRef.current===boundScope&&active.current.scope===operation.scope&&(active.current===operation||active.current.id===undefined);
     const options: { reauth?: { password: string }; signature?: { svg: string }; expectedRevision?: number } = {};
     if (reauth) options.reauth = reauth;
     if (signed) options.signature = signed;
     if (expectedRevision !== undefined) options.expectedRevision = expectedRevision;
     try {
       const receipt = await run(command, Object.keys(options).length > 0 ? options : undefined);
-      if (activeScopeRef.current === boundScope) noteReceiptRevision(receipt, expectedRevision);
-      if(!sameScope())return;
+      if (!sameScope()) return;
+      noteReceiptRevision(receipt, expectedRevision);
       openRevisionRef.current=undefined;hasCapturedOpenRef.current=false;
       setPassword(''); setSignature(null); onDone(message); onClose();
     }
-    catch (error) {if(!alive.current||active.current!==operation)return;const text=error instanceof Error?error.message:String(error),uncertain=!!(error as {mistPendingCommand?:unknown})?.mistPendingCommand;
+    catch (error) {if(!alive.current||scopeEpochRef.current!==boundEpoch||activeScopeRef.current!==boundScope||active.current!==operation)return;const text=error instanceof Error?error.message:String(error),uncertain=!!(error as {mistPendingCommand?:unknown})?.mistPendingCommand;
       // The provider checks the synchronous intent and exact message; a rendered pending flag may lag a known rejection.
       if(!uncertain)onRejection?.(text);setPassword('');setPendingFailure(uncertain);if(text===failure)failureRef.current?.scrollIntoView?.({block:'nearest'});setFailure(text);
     }

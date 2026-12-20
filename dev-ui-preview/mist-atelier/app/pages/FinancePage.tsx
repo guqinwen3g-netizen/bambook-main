@@ -195,16 +195,16 @@ const emptyDialogRevisionMap = (): Record<FinanceDialogLockKey, number | undefin
   multi: undefined,
   previewInvoice: undefined,
 });
-const emptyDialogFlagMap = (): Record<FinanceDialogLockKey, boolean> => ({
-  receipt: false,
-  payment: false,
-  import: false,
-  funding: false,
-  reversal: false,
-  suggest: false,
-  domestic: false,
-  multi: false,
-  previewInvoice: false,
+const emptyDialogIdentityMap = (): Record<FinanceDialogLockKey, string> => ({
+  receipt: '',
+  payment: '',
+  import: '',
+  funding: '',
+  reversal: '',
+  suggest: '',
+  domestic: '',
+  multi: '',
+  previewInvoice: '',
 });
 const RECEIPT_SORT_COLUMNS: readonly Pick<Column<MistReceipt>, 'key' | 'sortValue'>[] = [
   { key: 'a', sortValue: item => item.amount },
@@ -229,13 +229,15 @@ export function FinancePage() {
   const workspaceRevision=validRevision(workspace.workspace?.revision);
   const activeScope=React.useRef(scope);
   const activeWorkspaceScopeRef=React.useRef(workspaceScopeKey);
+  const scopeEpochRef=React.useRef(0);
   const workspaceRevisionRef=React.useRef<number|undefined>(workspaceRevision);
   const lastReceiptRevisionRef=React.useRef<number|undefined>(undefined);
   const consumedRevisionRef=React.useRef<number|undefined>(undefined);
   const dialogRevisionsRef=React.useRef<Record<FinanceDialogLockKey,number|undefined>>(emptyDialogRevisionMap());
-  const dialogCapturedRef=React.useRef<Record<FinanceDialogLockKey,boolean>>(emptyDialogFlagMap());
-  const alive=React.useRef(false);React.useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
+  const dialogIdentityRef=React.useRef<Record<FinanceDialogLockKey,string>>(emptyDialogIdentityMap());
+  const dialogCapturedRef=React.useRef<Record<FinanceDialogLockKey,boolean>>({receipt:false,payment:false,import:false,funding:false,reversal:false,suggest:false,domestic:false,multi:false,previewInvoice:false});
   const operation=React.useRef<object|null>(null),fileSequence=React.useRef(0),routed=React.useRef('');
+  const alive=React.useRef(false);React.useEffect(()=>{alive.current=true;return()=>{alive.current=false;operation.current=null;};},[]);
   const computeLiveRevision=React.useCallback(()=>{
     const fromWorkspace=workspaceRevisionRef.current;
     const fromReceipt=lastReceiptRevisionRef.current;
@@ -262,6 +264,7 @@ export function FinancePage() {
   },[computeLiveRevision]);
   const clearDialogRevision=React.useCallback((key:FinanceDialogLockKey)=>{
     dialogRevisionsRef.current[key]=undefined;
+    dialogIdentityRef.current[key]='';
     dialogCapturedRef.current[key]=false;
   },[]);
   const [tab, setTab] = React.useState<'recv' | 'pay' | 'inv'>('recv');
@@ -309,47 +312,71 @@ export function FinancePage() {
   const reversalDirty = !!reversal && reversalReason.trim().length > 0;
   const reversalUnsaved = useUnsavedGuard({ dirty: reversalDirty });
   const importOpen = importRows.length > 0;
-  const fundingOpen = !!fundingDialog;
-  const reversalOpen = !!reversal;
-  const multiOpen = !!multiReceiptId;
-  const previewOpen = !!invoiceId;
+  const fundingIdentity = fundingDialog ? `${fundingDialog.receiptId}:${fundingDialog.id ?? ''}:${fundingDialog.release ? 1 : 0}` : '';
+  const reversalIdentity = reversal ? `${reversal.kind}:${reversal.id}` : '';
+  const multiIdentity = multiReceiptId ?? '';
+  const previewIdentity = invoiceId ?? '';
   React.useLayoutEffect(() => {
     alive.current = true;
     activeScope.current = scope;
     workspaceRevisionRef.current = workspaceRevision;
     if (activeWorkspaceScopeRef.current !== workspaceScopeKey) {
       activeWorkspaceScopeRef.current = workspaceScopeKey;
+      scopeEpochRef.current += 1;
       lastReceiptRevisionRef.current = undefined;
       consumedRevisionRef.current = undefined;
       dialogRevisionsRef.current = emptyDialogRevisionMap();
-      dialogCapturedRef.current = emptyDialogFlagMap();
+      dialogIdentityRef.current = emptyDialogIdentityMap();
+      dialogCapturedRef.current = { receipt: false, payment: false, import: false, funding: false, reversal: false, suggest: false, domestic: false, multi: false, previewInvoice: false };
       operation.current = null;
       fileSequence.current++;
+      routed.current = '';
+      pendingManualReceipt.current = null;
+      setWorking(false); setFailure(''); setImportRows([]); setFileName(''); setPaymentOpen(false); setReceiptOpen(false);
+      setReceiptInitialSnapshot(null); setPaymentInitialSnapshot(null); setFundingInitialSnapshot(null); setFundingDialog(null);
+      setFunding({ customerId: '', orderId: '', amount: '', note: '' }); setReversal(null); setReversalReason('');
+      setSuggestConfirm(false); setDomesticInvoiceOpen(false); setFxSettle(null); setMultiReceiptId(null); setInvoiceId(null);
+      setSel(''); setPick(undefined); setPayerBasis(''); setAllocationInput(''); setInvoiceQuery(''); setCandidateQuery('');
+      setReceiptQuery(''); setReceiptScope('all'); setPaymentQuery(''); setPage(1); setReceiptSort(null); setInvoiceSort(null);
+      setPayment({ date: financeDay(businessNow()), payee: '', amount: '', currency: 'USD', ref: '', accountId: '' });
+      setManualReceipt({ date: financeDay(businessNow()), payer: '', amount: '', currency: 'USD', ref: '', accountId: '' });
+      setImportAccount('');
+      return;
     }
     if (workspaceRevision !== undefined && consumedRevisionRef.current !== undefined && workspaceRevision > consumedRevisionRef.current) {
       consumedRevisionRef.current = undefined;
     }
-    const openStates: Record<FinanceDialogLockKey, boolean> = {
-      receipt: receiptOpen,
-      payment: paymentOpen,
-      import: importOpen,
-      funding: fundingOpen,
-      reversal: reversalOpen,
-      suggest: suggestConfirm,
-      domestic: domesticInvoiceOpen,
-      multi: multiOpen,
-      previewInvoice: previewOpen,
+    const openIdentities: Record<FinanceDialogLockKey, string> = {
+      receipt: receiptOpen ? 'open' : '',
+      payment: paymentOpen ? 'open' : '',
+      import: importOpen ? 'open' : '',
+      funding: fundingIdentity,
+      reversal: reversalIdentity,
+      suggest: suggestConfirm ? 'open' : '',
+      domestic: domesticInvoiceOpen ? 'open' : '',
+      multi: multiIdentity,
+      previewInvoice: previewIdentity,
     };
-    (Object.keys(openStates) as FinanceDialogLockKey[]).forEach(key => {
-      if (!openStates[key]) {
+    (Object.keys(openIdentities) as FinanceDialogLockKey[]).forEach(key => {
+      const nextIdentity = openIdentities[key];
+      if (!nextIdentity) {
         dialogRevisionsRef.current[key] = undefined;
+        dialogIdentityRef.current[key] = '';
         dialogCapturedRef.current[key] = false;
+      } else if (dialogIdentityRef.current[key] !== nextIdentity) {
+        // 首次打开（若点击处理器已先捕获）沿用点击时刻版本；路由直接切换另一对象（如另一张发票）时重新捕获。
+        const hadPrevious = !!dialogIdentityRef.current[key];
+        dialogIdentityRef.current[key] = nextIdentity;
+        if (hadPrevious || !dialogCapturedRef.current[key]) {
+          dialogRevisionsRef.current[key] = computeLiveRevision();
+          dialogCapturedRef.current[key] = true;
+        }
       } else if (!dialogCapturedRef.current[key]) {
         dialogRevisionsRef.current[key] = computeLiveRevision();
         dialogCapturedRef.current[key] = true;
       }
     });
-  }, [scope, workspaceScopeKey, workspaceRevision, receiptOpen, paymentOpen, importOpen, fundingOpen, reversalOpen, suggestConfirm, domesticInvoiceOpen, multiOpen, previewOpen, computeLiveRevision]);
+  }, [scope, workspaceScopeKey, workspaceRevision, receiptOpen, paymentOpen, importOpen, fundingIdentity, reversalIdentity, suggestConfirm, domesticInvoiceOpen, multiIdentity, previewIdentity, computeLiveRevision]);
   const fundingRows=state?.orderFunding?.assignments??EMPTY_FUNDING,canFund=session.hasPermission(MIST_FINANCE_SCOPES.reconcile),canVoucher=session.hasPermission(MIST_FINANCE_SCOPES.voucher),canInvoice=session.hasPermission(MIST_FINANCE_SCOPES.invoice);
   const domesticOrders=React.useMemo(()=>state?domesticInvoiceEligibleOrders(state):[],[state]);
   const fundingIndex=React.useMemo(()=>state?createOrderFundingIndex(state):null,[state]);
@@ -463,7 +490,6 @@ export function FinancePage() {
     const order=stateMaps.orderById.get(invoice.orderId);
     return (!hasInvoiceFilter||isRecognizedMistInvoice(invoice)&&invoice.open>0)&&(!overdueScope||isOverdueMistInvoice(invoice,today))&&(!orderType||order?.type===orderType);
   }),[customerInvoices,stateMaps.orderById,hasInvoiceFilter,overdueScope,today,orderType]);
-  React.useEffect(()=>{operation.current=null;fileSequence.current++;routed.current='';pendingManualReceipt.current=null;setWorking(false);setFailure('');setImportRows([]);setFileName('');setPaymentOpen(false);setReceiptOpen(false);setReceiptInitialSnapshot(null);setPaymentInitialSnapshot(null);setFundingInitialSnapshot(null);setFundingDialog(null);setFunding({customerId:'',orderId:'',amount:'',note:''});setReversal(null);setReversalReason('');setSuggestConfirm(false);setDomesticInvoiceOpen(false);setFxSettle(null);setMultiReceiptId(null);setInvoiceId(null);setSel('');setPick(undefined);setPayerBasis('');setAllocationInput('');setInvoiceQuery('');setCandidateQuery('');setReceiptQuery('');setReceiptScope('all');setPaymentQuery('');setPage(1);setReceiptSort(null);setInvoiceSort(null);setPayment({date:financeDay(businessNow()),payee:'',amount:'',currency:'USD',ref:'',accountId:''});setManualReceipt({date:financeDay(businessNow()),payer:'',amount:'',currency:'USD',ref:'',accountId:''});setImportAccount('');},[scope]);
   React.useEffect(()=>{const key=scope+':'+(route.id||'')+':'+(route.section||'')+':'+(route.customerId||'');if(routed.current===key)return;if(route.id&&stateMaps.invoiceById.has(route.id)){setInvoiceId(route.id);setTab('inv');routed.current=key;}else if(route.id&&stateMaps.receiptById.has(route.id)){setSel(route.id);setTab('recv');routed.current=key;}else if(sourceInvoiceId){setInvoiceId(null);setTab('recv');const target=stateMaps.invoiceById.get(sourceInvoiceId),available=stateMaps.pendingReceipts.filter(item=>item.currency===target?.currency);const linked=available.find(item=>(stateMaps.fundingByReceipt.get(item.id)??EMPTY_FUNDING).some(row=>row.orderId===target?.orderId&&row.state==='active')),suggested=available.find(item=>item.suggest===sourceInvoiceId);setSel((linked||suggested)?.id||'');setPick(sourceInvoiceId);routed.current=key;}else if(sourceOrderId){setTab('recv');routed.current=key;}else if(hasInvoiceFilter){setTab('inv');routed.current=key;}},[route.id,route.section,route.customerId,scope,stateMaps,sourceInvoiceId,sourceOrderId,hasInvoiceFilter]);
   const unknownTarget=!!state&&!!route.id&&!loading&&!(area==='accounts'&&(route.id==='vouchers'||stateMaps.fxRecordIds.has(route.id)))&&!stateMaps.receiptById.has(route.id)&&!stateMaps.invoiceById.has(route.id)&&!(area==='records'&&stateMaps.paymentIds.has(route.id))&&!(area==='payables'&&(stateMaps.payableIds.has(route.id)||(workspace.workspace?.financialDisposals??[]).some(item=>item.returnId===route.id)));
   const receipt = unknownTarget?undefined:stateMaps.receiptById.get(sel) ?? (sourceInvoiceId?undefined:stateMaps.pendingReceipts[0] ?? receipts[0]);
@@ -561,24 +587,26 @@ export function FinancePage() {
   const execute = async (command: MistCommand|OrderFundingCommand, success: (result:Record<string,unknown>) => void, guard?: { dirty: boolean; release: () => void; restore: () => void }, dialogKey?: FinanceDialogLockKey) => {
     const permission=mistFinanceCommandPermission(command);if(permission&&!session.hasPermission(permission as any)){setFailure('没有办理此项财务动作的权限。');return;}
     if (busy||operation.current) return;
-    const bound=scope,boundWsScope=activeWorkspaceScopeRef.current,token={};
+    const bound=scope,boundWsScope=activeWorkspaceScopeRef.current,boundEpoch=scopeEpochRef.current,token={};
     const expectedRevision=dialogKey?validRevision(dialogRevisionsRef.current[dialogKey]):computeLiveRevision();
     operation.current=token;setWorking(true);setFailure('');
     const wasDirty = !!guard?.dirty;
     if (wasDirty) guard!.release();
     try {
       const receipt=await (expectedRevision!==undefined?run(command,{expectedRevision}):run(command));
-      if(activeWorkspaceScopeRef.current===boundWsScope)noteReceiptRevision(receipt,expectedRevision);
+      if(scopeEpochRef.current!==boundEpoch||activeWorkspaceScopeRef.current!==boundWsScope)return;
+      noteReceiptRevision(receipt,expectedRevision);
       if(alive.current&&activeScope.current===bound&&routeScope.isCurrent()){
         if(dialogKey)clearDialogRevision(dialogKey);
         success(receipt.result);
       }
     } catch (problem) {
+      if(scopeEpochRef.current!==boundEpoch||activeWorkspaceScopeRef.current!==boundWsScope)return;
       if (wasDirty) guard!.restore();
       if(alive.current&&activeScope.current===bound&&routeScope.isCurrent())setFailure(problem instanceof Error ? problem.message : '操作失败，请重试');
     } finally {
       if(operation.current===token)operation.current=null;
-      if(alive.current&&activeScope.current===bound)setWorking(false);
+      if(alive.current&&scopeEpochRef.current===boundEpoch&&activeScope.current===bound)setWorking(false);
     }
   };
   const openFunding=(source:MistReceipt,assignment?:OrderFundingAssignment,release=false)=>{
@@ -617,7 +645,7 @@ export function FinancePage() {
     otherMonthAllocations: currencies.filter(currency=>currency!==displayCurrency).map(currency=>({currency,total:cashTotal(monthAllocations.filter(item=>item.currency===currency).map(item=>item.amount))})).filter(item=>item.total>0).map(item=>`${fmt(item.total,2)} ${item.currency}`).join(' · '),
     otherOverdue: currencies.filter(currency=>currency!==displayCurrency).map(currency=>({currency,total:cashTotal(overdueInvoices.filter(item=>item.currency===currency).map(item=>item.open))})).filter(item=>item.total>0).map(item=>`${fmt(item.total,2)} ${item.currency}`).join(' · '),
   }),[pendingReceipts,monthAllocations,overdueInvoices,displayCurrency,currencies]);
-  const resolvePending=async()=>{if(working||saving||loading||operation.current)return;const bound=scope,original=pending,token={};operation.current=token;setWorking(true);setFailure('');try{const receipt=await recover();if(receipt&&alive.current&&activeScope.current===bound&&routeScope.isCurrent()){if(original?.command?.type==='finance.importReceipts')setImportRows([]);if(original?.command?.type==='finance.payment.save')setPaymentOpen(false);toast('原操作结果已核对');}}catch(error){if(alive.current&&activeScope.current===bound&&routeScope.isCurrent())setFailure(error instanceof Error?error.message:'原请求核对失败');}finally{if(operation.current===token)operation.current=null;if(alive.current&&activeScope.current===bound)setWorking(false);}};
+  const resolvePending=async()=>{if(working||saving||loading||operation.current)return;const bound=scope,boundWsScope=activeWorkspaceScopeRef.current,boundEpoch=scopeEpochRef.current,original=pending,token={};operation.current=token;setWorking(true);setFailure('');try{const receipt=await recover();if(scopeEpochRef.current!==boundEpoch||activeWorkspaceScopeRef.current!==boundWsScope)return;if(receipt&&alive.current&&activeScope.current===bound&&routeScope.isCurrent()){if(original?.command?.type==='finance.importReceipts')setImportRows([]);if(original?.command?.type==='finance.payment.save')setPaymentOpen(false);toast('原操作结果已核对');}}catch(error){if(alive.current&&scopeEpochRef.current===boundEpoch&&activeWorkspaceScopeRef.current===boundWsScope&&activeScope.current===bound&&routeScope.isCurrent())setFailure(error instanceof Error?error.message:'原请求核对失败');}finally{if(operation.current===token)operation.current=null;if(alive.current&&scopeEpochRef.current===boundEpoch&&activeScope.current===bound)setWorking(false);}};
   const columns: Column<MistReceipt>[] = [
     { key: 'd', header: '到账', width: '96px', render: item => <b className="mist-cell-strong">{item.date}</b> },
     { key: 'p', header: '付款方 / 附言', width: 'minmax(180px,2fr)', render: item => <><div className="mist-obj-name" style={{ fontSize: 13.5 }}>{item.payer}</div><span className="mist-cell-sub"><Mono>{item.ref}</Mono></span></> },

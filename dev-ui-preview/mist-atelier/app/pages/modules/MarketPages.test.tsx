@@ -545,4 +545,49 @@ describe('quotation editor source concurrency',()=>{
   );
   expect(bridge.current.run.mock.calls.at(-1)?.length).toBe(1);
  });
+
+ it('W149-R2: MarketAttachmentEditor tracks listRevisionRef across failure retry, row.fileIds updates, workspace switch, and A->B->A isolation', async () => {
+  const b = bridge.current;
+  const product = b.state.market.products[0];
+  const file1 = { id: 'att-1', name: '样卡1.txt', mimeType: 'text/plain', size: 3, storageKey: 'w/att-1', createdAt: '2026-10-13' };
+  const file2 = { id: 'att-2', name: '样卡2.txt', mimeType: 'text/plain', size: 3, storageKey: 'w/att-2', createdAt: '2026-10-13' };
+  b.state.files.push(file1, file2);
+  product.fileIds = [file1.id];
+  b.workspace = { id: 'ws-att-a', revision: 10 };
+  await mount('products', product.id, undefined, 'full');
+
+  // 1) Failure retry keeps listRevisionRef (10) even after background workspace bump to 12
+  b.run.mockRejectedValueOnce(new Error('移除失败'));
+  b.workspace = { id: 'ws-att-a', revision: 12 };
+  await reroute('products', product.id, undefined, 'full');
+  await click('移除');
+  expect(b.run).toHaveBeenLastCalledWith(
+   { type: 'market.attachment.set', payload: { kind: 'product', id: product.id, fileIds: [] } },
+   { expectedRevision: 10 },
+  );
+
+  // 2) row.fileIds update recaptures live revision (12)
+  product.fileIds = [file1.id, file2.id];
+  await reroute('products', product.id, undefined, 'full');
+  let resolveOld!: (v: any) => void;
+  b.run.mockImplementationOnce(() => new Promise(r => { resolveOld = r; }));
+  await click('移除');
+  expect(b.run).toHaveBeenLastCalledWith(
+   { type: 'market.attachment.set', payload: { kind: 'product', id: product.id, fileIds: [file2.id] } },
+   { expectedRevision: 12 },
+  );
+
+  // 3) A -> B -> A discards stale receipt revision (99) so next write uses current revision (12)
+  b.workspace = { id: 'ws-att-b', revision: 1 };
+  await reroute('products', product.id, undefined, 'full');
+  b.workspace = { id: 'ws-att-a', revision: 12 };
+  await reroute('products', product.id, undefined, 'full');
+  await act(async () => { resolveOld({ requestId: 'stale-att', revision: 99, result: { id: product.id } }); });
+  b.run.mockResolvedValueOnce({ requestId: 'fresh-att', revision: 13, result: { id: product.id } });
+  await click('移除');
+  expect(b.run).toHaveBeenLastCalledWith(
+   { type: 'market.attachment.set', payload: { kind: 'product', id: product.id, fileIds: [file2.id] } },
+   { expectedRevision: 12 },
+  );
+ });
 });
