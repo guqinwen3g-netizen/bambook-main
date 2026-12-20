@@ -1,7 +1,9 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import fs, { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CodexSubscriptionService } from './codexSubscription';
 import { createPlatformProviderStore, isForbiddenProductionHost, isPrivateOrSpecialIp, keyHint, normalizeBaseUrl, PlatformProviderError, SUBSCRIPTION_SLOT } from './platformProviders';
 
 describe('platformProviders SSRF protection', () => {
@@ -232,5 +234,183 @@ describe('platformProviders store hardening', () => {
     expect(store.restore(null, snap1)).toBe(true);
     expect(store.snapshot()).toBeNull();
     expect(store.list()).toEqual({ providers: [], order: [SUBSCRIPTION_SLOT] });
+  });
+});
+
+describe('platformProviders O_NOFOLLOW and optional encryption envelope', () => {
+  const dirs: string[] = [];
+  const makeDir = () => {
+    const d = mkdtempSync(path.join(tmpdir(), 'platform-providers-crypto-'));
+    dirs.push(d);
+    return d;
+  };
+  const sample = (name: string, apiKey = 'sk-super-secret-platform-key-9876') => ({
+    name,
+    baseUrl: 'https://ark.example.test/api/v3',
+    model: 'demo-model',
+    apiKey,
+  });
+  afterEach(() => {
+    for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it('rejects symlink targets on read, snapshot, and write without touching the linked file', () => {
+    const dir = makeDir();
+    const outside = makeDir();
+    const decoy = path.join(outside, 'decoy.json');
+    const decoyContent = JSON.stringify({ version: 1, providers: [], order: [SUBSCRIPTION_SLOT] });
+    writeFileSync(decoy, decoyContent, 'utf8');
+
+    const file = path.join(dir, 'platform-api-providers.json');
+    symlinkSync(decoy, file);
+    const store = createPlatformProviderStore({ dir });
+
+    expect(() => store.list()).toThrow(PlatformProviderError);
+    try { store.list(); } catch (err) {
+      expect((err as PlatformProviderError).status).toBe(503);
+      expect((err as PlatformProviderError).message).not.toContain(dir);
+      expect((err as PlatformProviderError).message).not.toContain(decoy);
+    }
+    expect(() => store.snapshot()).toThrow(PlatformProviderError);
+    expect(() => store.restore(decoyContent)).toThrowError(expect.objectContaining({ code: 'ELOOP' }));
+    expect(() => store.create(sample('X'))).toThrow(PlatformProviderError);
+    expect(readFileSync(decoy, 'utf8')).toBe(decoyContent);
+  });
+
+  it('encrypts with AES-256-GCM + AAD when MIST_AI_CREDENTIAL_KEY is set (hex and base64) and keeps snapshot/restore working', () => {
+    const hexKey = randomBytes(32).toString('hex');
+    const b64Key = randomBytes(32).toString('base64');
+
+    for (const key of [hexKey, b64Key]) {
+      const dir = makeDir();
+      const file = path.join(dir, 'platform-api-providers.json');
+      vi.stubEnv('MIST_AI_CREDENTIAL_KEY', key);
+      const fsyncSpy = vi.spyOn(fs, 'fsyncSync');
+      const store = createPlatformProviderStore({ dir });
+
+      const apiKey = 'sk-platform-envelope-secret-abcd';
+      const p1 = store.create(sample('P1', apiKey));
+      expect(fsyncSpy).toHaveBeenCalled();
+      expect(statSync(dir).mode & 0o777).toBe(0o700);
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+      expect(readdirSync(dir).filter(f => f.endsWith('.tmp') || f.endsWith('.lock'))).toEqual([]);
+
+      const raw = readFileSync(file, 'utf8');
+      expect(raw).not.toContain(apiKey);
+      const env = JSON.parse(raw);
+      expect(env).toMatchObject({ v: 2, aad: true });
+      expect(typeof env.iv).toBe('string');
+      expect(typeof env.tag).toBe('string');
+      expect(typeof env.data).toBe('string');
+      expect(store.get(p1.id).apiKey).toBe(apiKey);
+
+      const snap1 = store.snapshot();
+      expect(snap1).toBe(raw);
+      store.create(sample('P2', 'sk-second-secret-efgh'));
+      const snap2 = store.snapshot();
+      expect(store.restore(snap1, snap2)).toBe(true);
+      expect(store.list().providers.map(p => p.name)).toEqual(['P1']);
+      fsyncSpy.mockRestore();
+    }
+  });
+
+  it('keeps plaintext JSON compatibility and does not reuse MIST_MAIL_CREDENTIAL_KEY when unset', () => {
+    const dir = makeDir();
+    const file = path.join(dir, 'platform-api-providers.json');
+    vi.stubEnv('MIST_AI_CREDENTIAL_KEY', '');
+    vi.stubEnv('MIST_MAIL_CREDENTIAL_KEY', randomBytes(32).toString('hex'));
+    const fsyncSpy = vi.spyOn(fs, 'fsyncSync');
+    const store = createPlatformProviderStore({ dir });
+    store.create(sample('Plain', 'sk-plain-key-1234'));
+
+    expect(fsyncSpy).toHaveBeenCalled();
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    const parsed = JSON.parse(readFileSync(file, 'utf8'));
+    expect(parsed.version).toBe(1);
+    expect(parsed.providers[0].apiKey).toBe('sk-plain-key-1234');
+  });
+
+  it('reads legacy plaintext JSON with a redacted warning when key is configured without overwriting on read', () => {
+    const dir = makeDir();
+    const file = path.join(dir, 'platform-api-providers.json');
+    const apiKey = 'sk-legacy-api-key-never-log-me';
+    const plainStore = createPlatformProviderStore({ dir, credentialKey: '' });
+    plainStore.create(sample('Legacy', apiKey));
+    const before = readFileSync(file, 'utf8');
+
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubEnv('MIST_AI_CREDENTIAL_KEY', randomBytes(32).toString('hex'));
+    const encStore = createPlatformProviderStore({ dir });
+    expect(encStore.list().providers).toHaveLength(1);
+    expect(encStore.chain().some(s => s.kind === 'api' && s.provider.apiKey === apiKey)).toBe(true);
+    expect(warnSpy).toHaveBeenCalled();
+    const warningText = warnSpy.mock.calls.map(args => args.join(' ')).join('\n');
+    expect(warningText).not.toContain(apiKey);
+    expect(warningText).not.toContain(dir);
+    expect(warningText).not.toContain(file);
+    expect(readFileSync(file, 'utf8')).toBe(before);
+  });
+
+  it('rejects cross-purpose AAD replay, tampered v2 envelopes, missing key for v2, and invalid key format', () => {
+    const dir = makeDir();
+    const file = path.join(dir, 'platform-api-providers.json');
+    const key = randomBytes(32).toString('hex');
+    vi.stubEnv('MIST_AI_CREDENTIAL_KEY', key);
+
+    const store = createPlatformProviderStore({ dir });
+    store.create(sample('P1'));
+    const validRaw = readFileSync(file, 'utf8');
+    const valid = JSON.parse(validRaw);
+
+    // Cross-purpose replay from codexSubscription envelope
+    const codex = new CodexSubscriptionService({ dir, enabled: true });
+    (codex as any).write('platform', {
+      version: 1,
+      provider: 'codex',
+      accessToken: 'tok-x',
+      refreshToken: 'ref-x',
+      accountId: 'acct-x',
+      email: null,
+      plan: 'plus',
+      residency: null,
+      expiresAt: Date.now() + 3600_000,
+      connectedAt: '2026-01-01T00:00:00.000Z',
+    });
+    const codexRaw = readFileSync((codex as any).file('platform'), 'utf8');
+    writeFileSync(file, codexRaw, { mode: 0o600 });
+    expect(() => store.list()).toThrow(PlatformProviderError);
+
+    // Tampered/non-standard v2 envelopes
+    for (const bad of [
+      { ...valid, data: Buffer.from('corrupt-ciphertext').toString('base64') },
+      { ...valid, tag: Buffer.alloc(16, 0x55).toString('base64') },
+      { ...valid, aad: false },
+      { ...valid, v: 9 },
+      { ...valid, extraField: 1 },
+    ]) {
+      writeFileSync(file, JSON.stringify(bad), { mode: 0o600 });
+      expect(() => store.list()).toThrow(PlatformProviderError);
+      try { store.list(); } catch (err) { expect((err as PlatformProviderError).status).toBe(503); }
+    }
+
+    // Valid v2 envelope with missing key fails closed
+    writeFileSync(file, validRaw, { mode: 0o600 });
+    vi.stubEnv('MIST_AI_CREDENTIAL_KEY', '');
+    expect(() => store.list()).toThrow(expect.objectContaining({ code: 'AI_CREDENTIAL_KEY_MISSING', status: 503 }));
+
+    // Invalid key format fails closed without leaking the key
+    const badKey = 'invalid-short-secret-key';
+    vi.stubEnv('MIST_AI_CREDENTIAL_KEY', badKey);
+    try {
+      store.list();
+      expect.unreachable('should throw');
+    } catch (err) {
+      expect(err).toBeInstanceOf(PlatformProviderError);
+      expect((err as PlatformProviderError).code).toBe('INVALID_AI_CREDENTIAL_KEY');
+      expect((err as PlatformProviderError).message).not.toContain(badKey);
+    }
   });
 });

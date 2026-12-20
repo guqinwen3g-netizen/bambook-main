@@ -9,7 +9,7 @@
  *   - 访问令牌、刷新令牌、账户号永不返回前端、不写日志、不进入错误消息；
  *   - 默认关闭，需 BAMBOOK_CODEX_SUBSCRIPTION=1 显式启用（测试期个人账号；正式版每人连接自己的订阅或改用企业 API）。
  */
-import { createHash, randomUUID } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { LlmCompletionInput } from './llmProviders';
@@ -113,6 +113,8 @@ export type CodexSubscriptionOptions = {
   model?: string;
   originator?: string;
   reasoning?: CodexReasoningEffort;
+  /** 可选：显式覆盖 MIST_AI_CREDENTIAL_KEY（32 字节 hex 或 base64；空字符串表示不加密）。 */
+  credentialKey?: string;
   /** 测试注入：轮询等待函数 */
   schedule?: (fn: () => void, ms: number) => NodeJS.Timeout;
 };
@@ -173,11 +175,147 @@ export function stripJsonFence(text: string): string {
   return normalizeJsonModeText(text);
 }
 
+const ENVELOPE_KEYS = new Set(['v', 'aad', 'iv', 'tag', 'data']);
+
+function decodeStrictBase64(value: unknown, expectedBytes?: number): Buffer | null {
+  if (typeof value !== 'string' || !value || value.length % 4 !== 0) return null;
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(value)) return null;
+  const buf = Buffer.from(value, 'base64');
+  if (buf.toString('base64') !== value) return null;
+  if (expectedBytes !== undefined && buf.length !== expectedBytes) return null;
+  return buf;
+}
+
+function parseAiCredentialKey(raw: string | undefined): Buffer | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^[0-9a-fA-F]{64}$/.test(trimmed)) return Buffer.from(trimmed, 'hex');
+  const b64 = decodeStrictBase64(trimmed, 32);
+  if (b64) return b64;
+  throw new CodexSubscriptionError('INVALID_AI_CREDENTIAL_KEY', 'AI 凭据加密密钥格式无效（须为 32 字节 hex 或 base64）', 503);
+}
+
+function isEncryptedEnvelopeCandidate(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const obj = value as Record<string, unknown>;
+  return 'v' in obj || 'aad' in obj || 'iv' in obj || 'tag' in obj || 'data' in obj;
+}
+
+function sealAiPayload(plaintext: string, key: Buffer, aad: Buffer): string {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  cipher.setAAD(aad);
+  const data = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  return JSON.stringify({
+    v: 2,
+    aad: true,
+    iv: iv.toString('base64'),
+    tag: cipher.getAuthTag().toString('base64'),
+    data: data.toString('base64'),
+  });
+}
+
+function openAiEnvelope(obj: Record<string, unknown>, key: Buffer | null, aad: Buffer): string {
+  if (!key) {
+    throw new CodexSubscriptionError('AI_CREDENTIAL_KEY_MISSING', '缺少 AI 凭据解密密钥，无法读取加密凭据', 503);
+  }
+  const iv = decodeStrictBase64(obj.iv, 12);
+  const tag = decodeStrictBase64(obj.tag, 16);
+  const data = decodeStrictBase64(obj.data);
+  if (
+    obj.v !== 2
+    || obj.aad !== true
+    || !iv
+    || !tag
+    || !data
+    || Object.keys(obj).some((k) => !ENVELOPE_KEYS.has(k))
+  ) {
+    throw new CodexSubscriptionError('AI_SUBSCRIPTION_CREDENTIAL_UNAVAILABLE', 'ChatGPT 订阅凭据已损坏或格式无效', 503);
+  }
+  try {
+    const decipher = createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAAD(aad);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+  } catch {
+    throw new CodexSubscriptionError('AI_SUBSCRIPTION_CREDENTIAL_UNAVAILABLE', 'ChatGPT 订阅凭据无法解密，请检查密钥配置', 503);
+  }
+}
+
+function ensurePrivateDir(dir: string) {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const st = fs.lstatSync(dir);
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    const err = new Error('AI credential directory must not be a symlink') as NodeJS.ErrnoException;
+    err.code = 'ELOOP';
+    throw err;
+  }
+  fs.chmodSync(dir, 0o700);
+}
+
+function rejectSymlinkTarget(target: string) {
+  try {
+    if (fs.lstatSync(target).isSymbolicLink()) {
+      const err = new Error('AI credential file must not be a symlink') as NodeJS.ErrnoException;
+      err.code = 'ELOOP';
+      throw err;
+    }
+  } catch (err: any) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+}
+
+function readFileNoFollow(file: string): string {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) {
+      const err = new Error('AI credential path is not a regular file') as NodeJS.ErrnoException;
+      err.code = 'EINVAL';
+      throw err;
+    }
+    return fs.readFileSync(fd, 'utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function writeAtomicNoFollow(dir: string, target: string, content: string) {
+  ensurePrivateDir(dir);
+  rejectSymlinkTarget(target);
+  const temp = `${target}.${randomUUID()}.tmp`;
+  let fd: number | undefined;
+  let renamed = false;
+  try {
+    fd = fs.openSync(
+      temp,
+      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW,
+      0o600,
+    );
+    fs.fchmodSync(fd, 0o600);
+    fs.writeFileSync(fd, content, 'utf8');
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = undefined;
+    fs.renameSync(temp, target);
+    renamed = true;
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch { /* ignore close error */ }
+    }
+    if (!renamed) {
+      try { fs.unlinkSync(temp); } catch { /* Atomic rename already removed the temporary path. */ }
+    }
+  }
+}
+
 export class CodexSubscriptionService {
   private readonly dir: string;
   private readonly fetchImpl: FetchLike;
   private readonly now: () => number;
   private readonly schedule: (fn: () => void, ms: number) => NodeJS.Timeout;
+  private readonly explicitCredentialKey: string | undefined;
   private readonly logins = new Map<string, LoginSession>();
   private readonly refreshing = new Map<string, Promise<CodexCredentials>>();
   private readonly disconnectEpochs = new Map<string, number>();
@@ -191,6 +329,7 @@ export class CodexSubscriptionService {
     this.fetchImpl = options.fetch ?? ((...args) => aiFetch(...args));
     this.now = options.now ?? Date.now;
     this.schedule = options.schedule ?? ((fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; });
+    this.explicitCredentialKey = options.credentialKey;
     this.enabled = options.enabled ?? process.env.BAMBOOK_CODEX_SUBSCRIPTION === '1';
     this.model = (options.model ?? process.env.BAMBOOK_CODEX_MODEL?.trim()) || CODEX_DEFAULT_MODEL;
     const effort = (options.reasoning ?? process.env.BAMBOOK_CODEX_REASONING?.trim()) as CodexReasoningEffort | undefined;
@@ -198,19 +337,69 @@ export class CodexSubscriptionService {
     this.originator = (options.originator ?? process.env.BAMBOOK_CODEX_ORIGINATOR?.trim()) || 'bambook';
   }
 
+  private credentialKey(): Buffer | null {
+    return parseAiCredentialKey(
+      this.explicitCredentialKey !== undefined ? this.explicitCredentialKey : process.env.MIST_AI_CREDENTIAL_KEY,
+    );
+  }
+
   private userAgent() {
     return `Bambook/1.0 (${process.platform}; ${process.arch})`;
   }
 
+  private subjectHash(subject: string) {
+    return createHash('sha256').update(`codex:${subject}`).digest('hex');
+  }
+
   private file(subject: string) {
-    return path.join(this.dir, `${createHash('sha256').update(`codex:${subject}`).digest('hex')}.json`);
+    return path.join(this.dir, `${this.subjectHash(subject)}.json`);
+  }
+
+  private aad(subject: string) {
+    return Buffer.from(`ai-codex-subscription:${this.subjectHash(subject)}`, 'utf8');
   }
 
   private read(subject: string): CodexCredentials | null {
+    const key = this.credentialKey();
+    let raw: string;
     try {
-      const data = JSON.parse(fs.readFileSync(this.file(subject), 'utf8'));
-      if (data?.version === 1 && data.provider === 'codex' && typeof data.accessToken === 'string' && typeof data.refreshToken === 'string') return data;
-    } catch { /* 无凭据或损坏均视为未连接 */ }
+      raw = readFileNoFollow(this.file(subject));
+    } catch (err: any) {
+      if (err?.code === 'ENOENT') return null;
+      if (err?.code === 'ELOOP' || err?.code === 'EINVAL') {
+        throw new CodexSubscriptionError('AI_SUBSCRIPTION_CREDENTIAL_UNAVAILABLE', 'ChatGPT 订阅凭据文件异常，已拒绝读取', 503);
+      }
+      if (key) {
+        throw new CodexSubscriptionError('AI_SUBSCRIPTION_CREDENTIAL_UNAVAILABLE', 'ChatGPT 订阅凭据文件无法读取，请检查服务器配置', 503);
+      }
+      return null;
+    }
+    let parsed: any;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      if (key) {
+        throw new CodexSubscriptionError('AI_SUBSCRIPTION_CREDENTIAL_UNAVAILABLE', 'ChatGPT 订阅凭据已损坏或格式无效', 503);
+      }
+      return null;
+    }
+    let data: any;
+    if (isEncryptedEnvelopeCandidate(parsed)) {
+      const plaintext = openAiEnvelope(parsed, key, this.aad(subject));
+      try {
+        data = JSON.parse(plaintext);
+      } catch {
+        throw new CodexSubscriptionError('AI_SUBSCRIPTION_CREDENTIAL_UNAVAILABLE', 'ChatGPT 订阅凭据内容已损坏', 503);
+      }
+    } else {
+      data = parsed;
+      if (key && data?.version === 1 && data.provider === 'codex' && typeof data.accessToken === 'string' && typeof data.refreshToken === 'string') {
+        console.warn('[codexSubscription] loaded legacy plaintext credential file; re-save with MIST_AI_CREDENTIAL_KEY to encrypt');
+      }
+    }
+    if (data?.version === 1 && data.provider === 'codex' && typeof data.accessToken === 'string' && typeof data.refreshToken === 'string') {
+      return data;
+    }
     return null;
   }
 
@@ -219,16 +408,10 @@ export class CodexSubscriptionService {
   }
 
   private write(subject: string, credentials: CodexCredentials) {
-    fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
-    fs.chmodSync(this.dir, 0o700);
-    const target = this.file(subject);
-    const temp = `${target}.${randomUUID()}.tmp`;
-    try {
-      fs.writeFileSync(temp, JSON.stringify(credentials), { mode: 0o600 });
-      fs.renameSync(temp, target);
-    } finally {
-      try { fs.unlinkSync(temp); } catch { /* Atomic rename already removed the temporary path. */ }
-    }
+    const key = this.credentialKey();
+    const plaintext = JSON.stringify(credentials);
+    const payload = key ? sealAiPayload(plaintext, key, this.aad(subject)) : plaintext;
+    writeAtomicNoFollow(this.dir, this.file(subject), payload);
   }
 
   isConnected(subject: string | undefined | null): boolean {
