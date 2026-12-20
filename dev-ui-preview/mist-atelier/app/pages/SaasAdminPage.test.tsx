@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import React,{act} from 'react';import{createRoot,type Root}from'react-dom/client';import{afterEach,beforeEach,expect,it,vi}from'vitest';import{ToastProvider}from'../../../../components/mist';import{SaasAdminPage,memberState}from'./SaasAdminPage';
+import React,{act} from 'react';import{createRoot,type Root}from'react-dom/client';import{afterEach,beforeEach,expect,it,vi}from'vitest';import{ToastProvider}from'../../../../components/mist';import{SaasAdminPage,memberState,servicePlanLabel}from'./SaasAdminPage';
 const m=vi.hoisted(()=>({session:{sessionKey:'one',user:{platformRole:'platform_admin'} as any},api:{list:vi.fn(),members:vi.fn(),create:vi.fn(),update:vi.fn(),addMember:vi.fn(),removeMember:vi.fn(),resendMember:vi.fn(),companySettings:vi.fn()},enter:vi.fn(),go:vi.fn()}));
 vi.mock('../runtime/auth',()=>({useMistSession:()=>m.session}));vi.mock('../runtime/platformAdmin',()=>({platformAdminApi:m.api,enterCompanyManagement:m.enter}));vi.mock('../nav',()=>({useNav:()=>({go:m.go})}));
 const company={id:'c1',name:'雾织贸易',slug:'mistweave',status:'active',plan:'standard',seatLimit:10,members:1,workspaces:1,createdAt:'2026-10-19T00:00:00Z'};
@@ -159,12 +159,116 @@ it('W67-Fix-D: guards unsaved new-company and service-settings forms and toasts 
  await wait(()=>expect(m.api.addMember).toHaveBeenCalledWith('c1','member@example.invalid'));
  await wait(()=>expect(document.body.textContent).toContain('成员已加入公司'));
 
- await act(async()=>fill('服务方案','enterprise'));
+ const planSelect=document.querySelector('[aria-label="服务方案"]') as HTMLSelectElement;
+ await act(async()=>{Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value')!.set!.call(planSelect,'__custom__');planSelect.dispatchEvent(new Event('change',{bubbles:true}));});
+ await act(async()=>fill('自定义服务方案','enterprise'));
  const closeBtn=document.querySelector<HTMLButtonElement>('aside[role="dialog"] button[aria-label="关闭"]')!;
  await act(async()=>closeBtn.click());
  expect(document.body.textContent).toContain('离开此页面？');
  await act(async()=>text('放弃更改离开').click());
  expect(document.querySelector('aside[role="dialog"]')).toBeNull();
+});
+
+it('W128-Fix: maps standard service plan in both list and drawer select, preserves custom plan strings',async()=>{
+ expect(servicePlanLabel('standard')).toBe('标准服务');
+ expect(servicePlanLabel('enterprise')).toBe('enterprise');
+ const customCompany={...company,id:'c2',name:'云帆纺织',slug:'yunfan',plan:'enterprise'};
+ const standardCompany2={...company,id:'c3',name:'青石布业',slug:'qingshi',plan:'standard'};
+ m.api.list.mockResolvedValue({companies:[company,customCompany,standardCompany2]});
+ m.api.update.mockResolvedValue({ok:true});
+ await render();
+ await wait(()=>expect(document.body.textContent).toContain('雾织贸易'));
+
+ // 公司列表单元格实际渲染中文「标准服务」
+ const companyTable=host.querySelector('[role="table"][aria-label="公司列表"]')!;
+ expect(companyTable.textContent).toContain('标准服务');
+ expect(companyTable.textContent).toContain('enterprise');
+
+ // 默认 standard 公司：抽屉下拉显示「标准服务」而非原始 standard
+ await act(async()=>(document.querySelector('[aria-label="管理 雾织贸易"]') as HTMLButtonElement).click());
+ const planSelect=()=>document.querySelector('[aria-label="服务方案"]') as HTMLSelectElement;
+ expect(planSelect().tagName).toBe('SELECT');
+ expect(planSelect().value).toBe('standard');
+ expect(planSelect().selectedOptions[0]?.textContent?.trim()).toBe('标准服务');
+ expect(document.querySelector('[aria-label="自定义服务方案"]')).toBeNull();
+ // 纯空格自定义方案被拦截；切到另一家 standard 公司时 customPlanMode 重置
+ await act(async()=>{Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value')!.set!.call(planSelect(),'__custom__');planSelect().dispatchEvent(new Event('change',{bubbles:true}));});
+ await act(async()=>fill('自定义服务方案','   '));
+ await act(async()=>text('保存服务设置').click());
+ expect(document.body.textContent).toContain('请填写服务方案。');
+ expect(m.api.update).not.toHaveBeenCalled();
+
+ // 从已切到自定义未保存的 standard 公司切换到另一家 standard 公司，customPlanMode 重置
+ await act(async()=>document.querySelector<HTMLButtonElement>('aside[role="dialog"] button[aria-label="关闭"]')!.click());
+ await act(async()=>text('放弃更改离开').click());
+ await act(async()=>(document.querySelector('[aria-label="管理 青石布业"]') as HTMLButtonElement).click());
+ expect(planSelect().value).toBe('standard');
+ expect(document.querySelector('[aria-label="自定义服务方案"]')).toBeNull();
+
+ // 切到自定义并输入保存
+ await act(async()=>document.querySelector<HTMLButtonElement>('aside[role="dialog"] button[aria-label="关闭"]')!.click());
+ await act(async()=>(document.querySelector('[aria-label="管理 雾织贸易"]') as HTMLButtonElement).click());
+ await act(async()=>{Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value')!.set!.call(planSelect(),'__custom__');planSelect().dispatchEvent(new Event('change',{bubbles:true}));});
+ await act(async()=>fill('自定义服务方案','pro-annual'));
+ await act(async()=>text('保存服务设置').click());
+ await wait(()=>expect(m.api.update).toHaveBeenCalledWith('c1',expect.objectContaining({plan:'pro-annual'})));
+
+ // 切换至已有自定义方案公司：完整兼容保留并展示原值，可切回标准服务
+ await act(async()=>document.querySelector<HTMLButtonElement>('aside[role="dialog"] button[aria-label="关闭"]')!.click());
+ await act(async()=>(document.querySelector('[aria-label="管理 云帆纺织"]') as HTMLButtonElement).click());
+ expect(planSelect().value).toBe('enterprise');
+ expect(planSelect().selectedOptions[0]?.textContent?.trim()).toBe('enterprise');
+ expect(document.querySelector('[aria-label="自定义服务方案"]')).toBeNull();
+ await act(async()=>{Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value')!.set!.call(planSelect(),'standard');planSelect().dispatchEvent(new Event('change',{bubbles:true}));});
+ await act(async()=>text('保存服务设置').click());
+ await wait(()=>expect(m.api.update).toHaveBeenCalledWith('c2',expect.objectContaining({plan:'standard'})));
+
+ // 带首尾空格保存 standard 时自动收起自定义输入框
+ await act(async()=>document.querySelector<HTMLButtonElement>('aside[role="dialog"] button[aria-label="关闭"]')!.click());
+ await act(async()=>(document.querySelector('[aria-label="管理 青石布业"]') as HTMLButtonElement).click());
+ await act(async()=>{Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value')!.set!.call(planSelect(),'__custom__');planSelect().dispatchEvent(new Event('change',{bubbles:true}));});
+ await act(async()=>fill('自定义服务方案','  standard  '));
+ await act(async()=>text('保存服务设置').click());
+ await wait(()=>expect(m.api.update).toHaveBeenCalledWith('c3',expect.objectContaining({plan:'standard'})));
+ expect(document.querySelector('[aria-label="自定义服务方案"]')).toBeNull();
+ expect(planSelect().value).toBe('standard');
+});
+
+it('W128-Fix: shows credentials dialog alone after company creation and opens drawer only after closing dialog',async()=>{
+ const created={...company,id:'c-new',name:'新禾服饰',slug:'xinhe-demo'};
+ m.api.list
+  .mockResolvedValueOnce({companies:[company]})
+  .mockResolvedValueOnce({companies:[company,created]});
+ m.api.create.mockResolvedValueOnce({company:created,owner:{email:'xinhe@example.invalid'},invitation:{status:'manual',message:'账号已开通。'}});
+ m.api.resendMember.mockResolvedValueOnce({invitation:{status:'sent',message:'邀请已重发'}});
+ m.api.members.mockResolvedValue({members:[{userId:'u1',displayName:'林澈',email:'lin@example.invalid',memberStatus:'active'}]});
+ await render();
+ await wait(()=>expect(text('开通公司')).toBeTruthy());
+ await act(async()=>text('开通公司').click());
+ const choose=(label:string,value:string)=>{const e=document.querySelector(`[aria-label="${label}"]`) as HTMLSelectElement;Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value')!.set!.call(e,value);e.dispatchEvent(new Event('change',{bubbles:true}));};
+ await act(async()=>{fill('公司名称','新禾服饰');fill('公司标识','xinhe-demo');fill('公司管理员姓名','顾明');fill('管理员登录邮箱','xinhe@example.invalid');choose('账号开通方式','password');fill('初始密码','DemoPass9!');});
+ await act(async()=>text('确认开通').click());
+
+ // 弹窗单独展示，右侧详情抽屉暂缓展开（零双层叠压）
+ await wait(()=>expect(document.body.textContent).toContain('公司账号已开通'));
+ expect(document.querySelector('aside[role="dialog"]')).toBeNull();
+ expect(document.body.textContent).toContain('xinhe@example.invalid');
+
+ // 关闭弹窗后立即展开新公司详情抽屉
+ await act(async()=>text('关闭').click());
+ await wait(()=>expect(document.querySelector('aside[role="dialog"]')).not.toBeNull());
+ const drawer=document.querySelector('aside[role="dialog"]')!;
+ expect(drawer.textContent).toContain('新禾服饰');
+ expect(drawer.textContent).toContain('xinhe-demo');
+
+ // 抽屉内重发邀请时同样避免双层叠压，且关闭弹窗后保留抽屉与未保存草稿
+ await act(async()=>fill('席位上限','50'));
+ await act(async()=>text('重发邀请').click());
+ await wait(()=>expect(document.body.textContent).toContain('公司账号邀请'));
+ expect(document.querySelector('aside[role="dialog"]')).toBeNull();
+ await act(async()=>text('关闭').click());
+ expect(document.querySelector('aside[role="dialog"]')).not.toBeNull();
+ expect((document.querySelector('[aria-label="席位上限"]') as HTMLInputElement).value).toBe('50');
 });
 
 it('W107: paginates company list and company members at 20 rows, resets on filter change, keeps page on drawer open, and clamps 22->20->21 to 1/2',async()=>{

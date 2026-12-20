@@ -10,6 +10,7 @@ const workspaceMock = vi.hoisted(() => ({
   workspace: { id: 'ws-a' } as { id: string } | undefined,
   pending: null as any,
   run: vi.fn(),
+  dismissError: vi.fn(),
 }));
 vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => workspaceMock }));
 
@@ -273,6 +274,7 @@ afterEach(() => {
   workspaceMock.workspace = { id: 'ws-a' };
   workspaceMock.pending = null;
   workspaceMock.run.mockReset();
+  workspaceMock.dismissError.mockReset();
   vi.restoreAllMocks();
 });
 
@@ -442,6 +444,101 @@ describe('BaseDataImport 并发与工作区切换', () => {
       await act(async () => { pendingWs.resolve(); await new Promise(r => setTimeout(r, 0)); });
       await act(async () => { getByRole(host, 'button', { name: '批量导入' }).click(); });
       expect(getByRole(document.body, 'dialog').textContent).not.toContain('跨公司旧客户');
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
+  });
+
+  it('W128-Fix: 422 校验失败仅在抽屉内报错并清除全局提示，网络/待核对错误保留全局提示；重选修正版文件清错；xl 抽屉与 nowrap 预览表', async () => {
+    const makeProductCsv = (name: string, text: string) => {
+      const bytes = new TextEncoder().encode(text);
+      const file = new File([bytes], name, { type: 'text/csv' });
+      (file as any).arrayBuffer = async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+      return file;
+    };
+    const badFile = makeProductCsv(
+      'products-bad.csv',
+      '公司产品编码*,名称*,类别*,单位*,成本价,参考售价\nSKU-01,全棉府绸,面料,米,20,30\nSKU-02,天丝斜纹,面料,米,-5,35\nSKU-03,亚麻平纹,面料,米,25,40\n',
+    );
+    const fixedFile = makeProductCsv(
+      'products-fixed.csv',
+      '公司产品编码*,名称*,类别*,单位*,成本价,参考售价\nSKU-01,全棉府绸,面料,米,20,30\nSKU-02,天丝斜纹,面料,米,22,35\nSKU-03,亚麻平纹,面料,米,25,40\n',
+    );
+
+    const validationMsg = '导入未执行，共 1 行不通过（行号按表格计，第 1 行为表头）：\n第 3 行：成本价须为非负数字';
+    const validationErr = Object.assign(new Error(validationMsg), { status: 422 });
+    const pendingErr = Object.assign(new Error('网络中断，结果待核对'), { mistPendingCommand: { requestId: 'req-1' } });
+    const serverErr = Object.assign(new Error('服务暂不可用'), { status: 500 });
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root: Root = createRoot(host);
+    const loadCsv = async (drawer: HTMLElement, file: File) => {
+      const input = drawer.querySelector('input[type="file"]') as HTMLInputElement;
+      Object.defineProperty(input, 'files', { configurable: true, value: [file] });
+      await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
+      for (let i = 0; i < 6; i++) await act(async () => { await new Promise(r => setTimeout(r, 0)); });
+    };
+    try {
+      act(() => {
+        root.render(<MistRoot><ToastProvider><BaseDataImportButton kind="product" /></ToastProvider></MistRoot>);
+      });
+      await act(async () => { getByRole(host, 'button', { name: '批量导入' }).click(); });
+      const drawer = getByRole(document.body, 'dialog');
+      expect(drawer.getAttribute('data-size')).toBe('xl');
+
+      await loadCsv(drawer, badFile);
+      const previewTable = getByRole(drawer, 'table', { name: '导入预览' });
+      expect(previewTable.style.minWidth).toBe('max-content');
+      expect(previewTable.parentElement?.style.overflowX).toBe('auto');
+      const headers = [...previewTable.querySelectorAll('thead th')] as HTMLTableCellElement[];
+      expect(headers.length).toBeGreaterThanOrEqual(7);
+      for (const th of headers) {
+        expect(th.style.whiteSpace).toBe('nowrap');
+      }
+      const rowNumCell = previewTable.querySelector('tbody tr td') as HTMLTableCellElement;
+      expect(rowNumCell.style.whiteSpace).toBe('nowrap');
+      expect(drawer.textContent).toContain('共 3 行');
+      const countSpan = [...drawer.querySelectorAll('span')].find(el => el.textContent === '共 3 行');
+      expect(countSpan?.style.whiteSpace).toBe('nowrap');
+
+      // 422 校验失败：抽屉内红框完整呈现，同时调用 dismissError 抑制全局「重新读取」提示
+      workspaceMock.run.mockRejectedValueOnce(validationErr);
+      await act(async () => { getByRole(drawer, 'button', { name: '导入 3 行' }).click(); });
+      expect(drawer.textContent).toContain('导入未执行');
+      expect(drawer.textContent).toContain('成本价须为非负数字');
+      expect(workspaceMock.dismissError).toHaveBeenCalledTimes(1);
+      expect(workspaceMock.dismissError).toHaveBeenCalledWith(validationMsg);
+
+      // 重选修正版文件：清空抽屉错误并再次同步清除可能残留的对应全局错误
+      workspaceMock.dismissError.mockClear();
+      await loadCsv(drawer, fixedFile);
+      expect(drawer.textContent).not.toContain('成本价须为非负数字');
+      expect(workspaceMock.dismissError).toHaveBeenCalledTimes(1);
+      expect(workspaceMock.dismissError).toHaveBeenCalledWith(validationMsg);
+
+      // 真实网络/待核对错误（mistPendingCommand）保留全局提示，不调用 dismissError
+      workspaceMock.dismissError.mockClear();
+      workspaceMock.run.mockRejectedValueOnce(pendingErr);
+      await act(async () => { getByRole(drawer, 'button', { name: '导入 3 行' }).click(); });
+      expect(drawer.textContent).toContain('网络中断，结果待核对');
+      expect(workspaceMock.dismissError).not.toHaveBeenCalled();
+
+      // 5xx / status 0 / 408 / 429 / 无 status TypeError 均保留全局提示，不调用 dismissError
+      for (const nonClientErr of [
+        serverErr,
+        new TypeError('Failed to fetch'),
+        Object.assign(new Error('连接断开'), { status: 0 }),
+        Object.assign(new Error('请求超时'), { status: 408 }),
+        Object.assign(new Error('请求过于频繁'), { status: 429 }),
+      ]) {
+        workspaceMock.dismissError.mockClear();
+        workspaceMock.run.mockRejectedValueOnce(nonClientErr);
+        await act(async () => { getByRole(drawer, 'button', { name: '导入 3 行' }).click(); });
+        expect(drawer.textContent).toContain(nonClientErr.message);
+        expect(workspaceMock.dismissError).not.toHaveBeenCalled();
+      }
     } finally {
       act(() => root.unmount());
       host.remove();

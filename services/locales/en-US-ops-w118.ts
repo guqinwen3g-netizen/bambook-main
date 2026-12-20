@@ -273,4 +273,8 @@ export const opsW118English: Record<string, string> = {
   '供应商票据→供应商': 'Supplier bill → Supplier',
   '供应商票据→采购合同': 'Supplier bill → PO',
   '报价→客户': 'Quote → Customer',
+  // Wave 128 (W128-Fix-ImportAndPlatformUi)
+  '标准服务': 'Standard',
+  '自定义服务方案': 'Custom service plan',
+  '请填写服务方案。': 'Enter a service plan.',
 };

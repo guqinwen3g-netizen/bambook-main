@@ -4717,7 +4717,7 @@ describe('W122 LocalePack closure', () => {
     }
 
     // Also verify AST integrity of en-US-ops-w118.ts
-    expect(Object.keys(opsW118English).length).toBe(258);
+    expect(Object.keys(opsW118English).length).toBe(261);
     for (const k of Object.keys(opsW118English)) {
       expect(k.trim(), `dead key whitespace: ${JSON.stringify(k)}`).toBe(k);
     }
