@@ -1329,3 +1329,23 @@ it("W147-R2: QuotationCostingPage accounts recover() receipt (incl. missing revi
   await act(async () => { rejectLate(new Error("公司A迟到核算错误")); });
   expect(host.textContent).not.toContain("公司A迟到核算错误");
 });
+
+it("W178: preserves colliding supplier option label verbatim in en-US", async () => {
+  const { uiText } = await import("../../../../../services/interfaceLanguage");
+  const supplier = bridge.w.state.market.suppliers[0];
+  supplier.name = "权限";
+  try {
+    await act(async () => {
+      setInterfaceLanguage("en-US");
+      await ensureEnglishCatalogue();
+    });
+    expect(uiText(`${supplier.code} · 权限`)).not.toBe(`${supplier.code} · 权限`);
+    render();
+    const option = [...host.querySelectorAll("option")].find(o => o.value === supplier.id)!;
+    expect(option).toBeTruthy();
+    expect(option.textContent).toBe(`${supplier.code} · 权限`);
+  } finally {
+    act(() => { setInterfaceLanguage("zh-CN"); });
+    localStorage.removeItem("bambook.device.locale");
+  }
+});

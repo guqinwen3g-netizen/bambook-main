@@ -513,4 +513,44 @@ describe('W28 DomesticInvoiceDialog overflow cap alignment & useUnsavedGuard', (
       localStorage.removeItem('bambook.device.locale');
     }
   });
+
+  it('W178: formats shipment createdAt with Shanghai businessDate and preserves colliding option label in en-US', async () => {
+    const { setInterfaceLanguage, ensureEnglishCatalogue, uiText } = await import('../../../../../services/interfaceLanguage');
+    const { state, order } = makeDomesticState({ qty: 10, price: 100 });
+    const line = state.orderLines[0];
+    state.fulfillment.shipments.push({
+      id: 'ship-w178',
+      code: '待归属',
+      tradeScope: 'domestic',
+      state: 'departed',
+      customerId: order.customerId,
+      customer: order.customer,
+      plannedDate: '',
+      createdAt: '2026-10-01T16:30:00.000Z',
+      lines: [{ orderId: order.id, lineId: line.id, quantity: 10 }],
+    } as any);
+    wsMock.workspace = { id: 'ws-w178', revision: 1 };
+    try {
+      await act(async () => {
+        setInterfaceLanguage('en-US');
+        await ensureEnglishCatalogue();
+      });
+      expect(uiText('待归属 · 2026-10-02')).toBe('Unassigned · 2026-10-02');
+      act(() => {
+        root.render(
+          <MistRoot>
+            <ToastProvider>
+              <DomesticInvoiceDialog open state={state} initialOrderId={order.id} onClose={vi.fn()} onSubmit={vi.fn()} />
+            </ToastProvider>
+          </MistRoot>,
+        );
+      });
+      const dialog = getByRole(document.body, 'dialog', { name: 'Issue domestic VAT invoice' });
+      const option = [...dialog.querySelectorAll('option')].find(el => el.value === 'ship-w178')!;
+      expect(option.textContent).toBe('待归属 · 2026-10-02');
+    } finally {
+      act(() => { setInterfaceLanguage('zh-CN'); });
+      localStorage.removeItem('bambook.device.locale');
+    }
+  });
 });

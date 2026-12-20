@@ -123,7 +123,31 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
   const { state, run, error, refresh, loading, saving, pending, uploadFile, downloadFile, fileUrl, workspace: activeWorkspace } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), toast = useToast();
   const quoteScopeKey = `${session.sessionKey}:${activeWorkspace?.id || ''}`;
   const quoteScopeRef = React.useRef(quoteScopeKey);
-  quoteScopeRef.current = quoteScopeKey;
+  const scopeEpochRef = React.useRef(0);
+  const mountedRef = React.useRef(true);
+  const actionLockRef = React.useRef(false);
+  const printAbortRef = React.useRef<Set<AbortController>>(new Set());
+  const abortPendingPrints = React.useCallback(() => {
+    for (const controller of printAbortRef.current) controller.abort();
+    printAbortRef.current.clear();
+  }, []);
+  if (quoteScopeRef.current !== quoteScopeKey) {
+    quoteScopeRef.current = quoteScopeKey;
+    scopeEpochRef.current += 1;
+    actionLockRef.current = false;
+    abortPendingPrints();
+  }
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      actionLockRef.current = false;
+      abortPendingPrints();
+    };
+  }, [abortPendingPrints]);
+  const isScopeCurrent = (boundScope: string, boundEpoch: number) =>
+    mountedRef.current && quoteScopeRef.current === boundScope && scopeEpochRef.current === boundEpoch;
   const pdfPreview = usePdfPreviewPrint(quoteScopeKey);
   const members = workspaceMembers(activeWorkspace, state, session.user);
   const [domainChoice, setDomainChoice] = React.useState<QuoteDomain | null>(null), [stageFilter, setStageFilter] = React.useState<StageFilter>('all'), [flagFilter, setFlagFilter] = React.useState<FlagFilter>('all'), [query, setQuery] = React.useState('');
@@ -227,7 +251,23 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
   const locked = saving || !!pending;
   const pick = (q: MarketQuotation) => { setPicked(q.id); setDrawer(true); const { view, id: _id, ...target } = route; go(view, q.id, target, { keepScroll: true }); };
   const changeDomain = (value: QuoteDomain) => { setDomainChoice(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: activeWorkspace?.id }); setStageFilter('all'); setPicked(null); };
-  const act = async (work: () => Promise<unknown>) => { setFailure(''); try { await work(); } catch (e) { setFailure(e instanceof Error ? e.message : String(e)); } };
+  const act = async (work: () => Promise<unknown>) => {
+    if (!mountedRef.current || actionLockRef.current) return;
+    const boundScope = quoteScopeRef.current;
+    const boundEpoch = scopeEpochRef.current;
+    actionLockRef.current = true;
+    setFailure('');
+    try {
+      await work();
+    } catch (e) {
+      const isAbortError = typeof e === 'object' && e !== null && 'name' in e && (e as { name?: unknown }).name === 'AbortError';
+      if (isScopeCurrent(boundScope, boundEpoch) && !isAbortError) {
+        setFailure(e instanceof Error ? e.message : String(e));
+      }
+    } finally {
+      if (scopeEpochRef.current === boundEpoch) actionLockRef.current = false;
+    }
+  };
   const evidenceSpec = (q: MarketQuotation, next: MarketQuotation['status'], expectedRevision = renderedRevision): ModuleEditorSpec => ({
     title: next === 'Sent' ? `登记 ${q.code} 已发送给客户` : next === 'Accepted' ? `登记客户接受 ${q.code}` : next === 'Rejected' ? `登记客户未接受 ${q.code}` : `标记 ${q.code} 已失效`,
     submitLabel: '登记',
@@ -272,18 +312,30 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
   /** 重新打印：取归档原件，新窗口预览打印；弹窗受限或桌面端自动回退应用内 PDF 预览与打印。 */
   const printDocument = (fileId: string) => {
     const file = docFile(fileId); if (!file) { setFailure('报价单文件不可用或无权读取'); return; }
-    const boundScope = quoteScopeRef.current;
-    const task = pdfPreview.open({
-      title: file.name || '报价单',
-      filename: file.name || 'quotation.pdf',
-      isCurrent: () => quoteScopeRef.current === boundScope,
-      loadBlob: async () => {
-        const response = await fetch(fileUrl(file), { headers: getAuthHeaders(), credentials: 'include' });
-        if (!response.ok) throw new Error('报价单文件读取失败');
-        return new Blob([await response.arrayBuffer()], { type: 'application/pdf' });
-      },
+    void act(async () => {
+      const boundScope = quoteScopeRef.current;
+      const boundEpoch = scopeEpochRef.current;
+      const controller = new AbortController();
+      printAbortRef.current.add(controller);
+      try {
+        await pdfPreview.open({
+          title: file.name || '报价单',
+          filename: file.name || 'quotation.pdf',
+          isCurrent: () => isScopeCurrent(boundScope, boundEpoch),
+          loadBlob: async () => {
+            const response = await fetch(fileUrl(file), {
+              headers: getAuthHeaders(),
+              credentials: 'include',
+              signal: controller.signal,
+            });
+            if (!response.ok) throw new Error('报价单文件读取失败');
+            return new Blob([await response.arrayBuffer()], { type: 'application/pdf' });
+          },
+        });
+      } finally {
+        printAbortRef.current.delete(controller);
+      }
     });
-    void act(() => task);
   };
   const exportQuote = (q: MarketQuotation) => downloadModuleCsv(`${q.code}.csv`, ['产品', '款号 / 编码', '规格', '数量', '单位', '单价', '金额', '币种'], q.lines.map(l => [l.name, l.style, l.specification, l.qty, l.unit, l.price, l.amount, q.currency]));
   const columns: Column<MarketQuotation>[] = [

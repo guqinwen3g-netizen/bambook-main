@@ -679,3 +679,69 @@ it('W166: uses Void in en-US for opening void submit button and enforces max bou
   expect(diffBtn.disabled).toBe(true);
   expect(host.textContent).toContain('该发票累计尾差核销已达上限');
 });
+
+it('W178: parses collection follow-up time as Beijing UTC+8 and renders opening registeredAt in Shanghai business date', async () => {
+  const s = store.value.state;
+  s.invoices.push({
+    id: 'open-w178',
+    code: 'OPEN-W178',
+    orderId: '',
+    order: '',
+    customerId: 'customer',
+    customer: '客户',
+    amount: 88,
+    open: 88,
+    currency: 'USD',
+    due: '2099-01-01',
+    financeStatus: 'confirmed',
+    opening: {
+      originalAmount: 88,
+      registeredBy: '财务',
+      registeredAt: '2026-10-01T16:30:00.000Z',
+    },
+  });
+  store.value.run.mockResolvedValue({ result: { ok: true } });
+  route.id = 'open-w178';
+  render();
+
+  expect(host.textContent).toContain('财务 · 2026-10-02');
+  expect(host.textContent).not.toContain('财务 · 2026-10-01');
+
+  await click('登记催收');
+  fillForm('实际时间', '2026-12-21T09:30');
+  fillForm('沟通内容', '已发催款邮件');
+  await click('保存催收');
+
+  expect(store.value.run).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: 'crm.followUp.save',
+      payload: expect.objectContaining({
+        at: '2026-12-21T01:30:00.000Z',
+        content: '已发催款邮件',
+      }),
+    }),
+    expect.objectContaining({ expectedRevision: 1 }),
+  );
+});
+
+it('W178: rejects invalid collection follow-up time without submitting command', async () => {
+  store.value.run.mockReset();
+  route.id = 'a';
+  render();
+
+  await click('登记催收');
+  fillForm('实际时间', '');
+  fillForm('沟通内容', '已发催款邮件');
+  await click('保存催收');
+
+  expect(store.value.run).not.toHaveBeenCalled();
+  expect(document.body.textContent).toContain('请填写实际时间');
+
+  const input = getByLabelText(document.body, '实际时间') as HTMLInputElement;
+  input.type = 'text';
+  fillForm('实际时间', 'not-a-date');
+  await click('保存催收');
+
+  expect(store.value.run).not.toHaveBeenCalled();
+  expect(document.body.textContent).toContain('请填写有效的跟进时间');
+});
