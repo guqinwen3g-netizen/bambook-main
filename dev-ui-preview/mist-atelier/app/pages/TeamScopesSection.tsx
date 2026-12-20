@@ -291,7 +291,7 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
   const refPicker = (label: string, list: TeamScopeRef[], set: (next: TeamScopeRef[]) => void) => <Field label={uiText(label)}>
     <div className="mist-col" style={{ gap: 6 }}>
       {list.map(r => <span key={refKey(r)} className="mist-row"><span>{r.kind === 'order' ? labelOf(r) : uiText(labelOf(r))}</span>{canEdit && <Button size="sm" variant="quiet" icon={Trash2} disabled={busy} aria-label={ui`移出 ${labelOf(r)}`} onClick={() => { ensureEditRevision(); set(list.filter(x => refKey(x) !== refKey(r))); }} />}</span>)}
-      {canEdit && <Select aria-label={ui`添加${uiText(label)}`} value="" disabled={busy} placeholder={ui`添加${uiText(label)}`} options={records.filter(r => !list.some(x => refKey(x) === refKey(r))).map(r => ({ value: refKey(r), label: r.label, preserveLabel: r.kind === 'order' }))}
+      {canEdit && <Select aria-label={uiText(`添加${label}`)} value="" disabled={busy} placeholder={uiText(`添加${label}`)} options={records.filter(r => !list.some(x => refKey(x) === refKey(r))).map(r => ({ value: refKey(r), label: r.label, preserveLabel: r.kind === 'order' }))}
         onChange={event => { const r = records.find(x => refKey(x) === event.target.value); if (r) { ensureEditRevision(); set([...list, { kind: r.kind, id: r.id }]); } }} />}
     </div>
   </Field>;

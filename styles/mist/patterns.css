@@ -130,9 +130,9 @@
 .mist-root:has(> .mist-drawer) .mist-shell-notices { z-index: calc(var(--mist-z-overlay) + 2); right: 434px; }
 .mist-root:has(> .mist-drawer[data-size="lg"]) .mist-shell-notices { right: 594px; }
 .mist-root:has(> .mist-drawer[data-size="xl"]) .mist-shell-notices { right: 794px; }
-@media (max-width: 1080px) { .mist-root:has(> .mist-drawer) .mist-shell-notices { right: 24px; bottom: auto; top: 20px; } }
-@media (max-width: 1240px) { .mist-root:has(> .mist-drawer[data-size="lg"]) .mist-shell-notices { right: 24px; bottom: auto; top: 20px; } }
-@media (max-width: 1440px) { .mist-root:has(> .mist-drawer[data-size="xl"]) .mist-shell-notices { right: 24px; bottom: auto; top: 20px; } }
+@media (max-width: 1080px) { .mist-root:has(> .mist-drawer) .mist-shell-notices { z-index: calc(var(--mist-z-overlay) + 3); right: 24px; top: calc(env(safe-area-inset-top, 0px) + 74px); bottom: auto; } }
+@media (max-width: 1240px) { .mist-root:has(> .mist-drawer[data-size="lg"]) .mist-shell-notices { z-index: calc(var(--mist-z-overlay) + 3); right: 24px; top: calc(env(safe-area-inset-top, 0px) + 74px); bottom: auto; } }
+@media (max-width: 1440px) { .mist-root:has(> .mist-drawer[data-size="xl"]) .mist-shell-notices { z-index: calc(var(--mist-z-overlay) + 3); right: 24px; top: calc(env(safe-area-inset-top, 0px) + 74px); bottom: auto; } }
 /* 右下角小竹悬浮胶囊 / 浮窗多层防撞：与壳级提示、吸底表单栏、业务弹窗/抽屉互不遮挡。 */
 /* 弹窗与抽屉打开时小竹胶囊仍可见（命令面板打开时隐藏），壳级提示必须同步上抬，避免 z-index:42 压住胶囊（z-index:41）。 */
 .mist-root:has(> .mist-ai-capsule):not(:has(> .mist-palette, > .mist-drawer)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 0px) + 76px); }

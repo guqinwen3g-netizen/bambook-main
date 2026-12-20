@@ -88,6 +88,8 @@ export const TEMPLATE_ONLY_PATTERN_KEYS: ReadonlySet<string> = new Set([
   '供应商 · {0}',
   '报价 · {0}',
   '出运 · {0} · {1}',
+  // W164 template keys
+  ' · 所在小组 {0}',
 ]);
 
 /** Build and cache the English dictionary + interpolation regex table on first demand. */
