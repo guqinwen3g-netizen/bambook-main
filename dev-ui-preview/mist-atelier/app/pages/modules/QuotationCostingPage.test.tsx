@@ -1138,3 +1138,85 @@ it("W124: renders non-empty shipments/pcs labels for CHARGE_UNITS and UNITS drop
     localStorage.removeItem("bambook.device.locale");
   }
 });
+
+it("W147: dirty-locks expectedRevision (incl. 0), retains original on failure, re-syncs when reverted, and enforces monotonic/consumed", async () => {
+  bridge.w.workspace = { id: "space-cost", revision: 0 };
+  bridge.w.run
+    .mockRejectedValueOnce(new Error("409 conflict"))
+    .mockImplementationOnce(async (command: any) => {
+      const r = applyMistCommand(bridge.w.state, command, ctx);
+      bridge.w.state = r.state;
+      return { requestId: "c1", revision: 3, result: r.result };
+    })
+    .mockImplementationOnce(async (command: any) => {
+      const r = applyMistCommand(bridge.w.state, command, ctx);
+      bridge.w.state = r.state;
+      return { requestId: "c2", result: r.result };
+    })
+    .mockImplementationOnce(async (command: any) => {
+      const r = applyMistCommand(bridge.w.state, command, ctx);
+      bridge.w.state = r.state;
+      return { requestId: "c3", revision: 4, result: r.result };
+    })
+    .mockImplementationOnce(async (command: any) => {
+      const r = applyMistCommand(bridge.w.state, command, ctx);
+      bridge.w.state = r.state;
+      return { requestId: "c4", revision: 6, result: r.result };
+    });
+
+  // 1) Start clean at rev 0 -> edit makes form dirty and locks 0 -> background bump to 6 still sends 0
+  render();
+  await fill();
+  bridge.w.workspace = { id: "space-cost", revision: 6 };
+  render();
+  await click("下一步");
+  await click("保存核算");
+  expect(bridge.w.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: "market.quotation.costing.save" }),
+    { expectedRevision: 0 },
+  );
+  // Failure keeps form dirty and retries with 0
+  await click("保存核算");
+  expect(bridge.w.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: "market.quotation.costing.save" }),
+    { expectedRevision: 0 },
+  );
+
+  // 2) Monotonic ack: receipt returned 3 while prop regresses to 1 -> next edit locks 3
+  bridge.w.workspace = { id: "space-cost", revision: 1 };
+  render();
+  await click("新建核算");
+  await fill();
+  await click("下一步");
+  await click("保存核算");
+  expect(bridge.w.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: "market.quotation.costing.save" }),
+    { expectedRevision: 3 },
+  );
+
+  // 3) Previous save returned no revision -> consumed 3 suppresses stale <= 3 (single-arg call)
+  bridge.w.workspace = { id: "space-cost", revision: 3 };
+  render();
+  await click("新建核算");
+  await fill();
+  await click("下一步");
+  await click("保存核算");
+  expect(bridge.w.run.mock.calls.at(-1)).toHaveLength(1);
+
+  // 4) Revert-to-clean then bump strictly > 3 clears consumed and locks 5
+  bridge.w.workspace = { id: "space-cost", revision: 3 };
+  render();
+  await click("新建核算");
+  const origSpec = (getByLabelText(host, "适用规格") as HTMLInputElement).value;
+  field("适用规格", "临时修改");
+  field("适用规格", origSpec);
+  bridge.w.workspace = { id: "space-cost", revision: 5 };
+  render();
+  await fill();
+  await click("下一步");
+  await click("保存核算");
+  expect(bridge.w.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: "market.quotation.costing.save" }),
+    { expectedRevision: 5 },
+  );
+});

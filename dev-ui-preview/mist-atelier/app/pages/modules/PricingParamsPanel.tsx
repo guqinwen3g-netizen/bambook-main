@@ -19,6 +19,13 @@ export function pricingParamsDraftProblem(input: { profitMargin: string; commiss
   if (!input.reason.trim()) return '请填写调整原因';
   return '';
 }
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+type PricingParamsInput = { family: PricingParamFamily; profitMargin: string; commissionRate: string; effectiveFrom: string; reason: string };
+const emptyPricingParamsInput = (today: string): PricingParamsInput => ({ family: 'garment', profitMargin: '', commissionRate: '0', effectiveFrom: today, reason: '' });
+const samePricingParamsInput = (a: PricingParamsInput, b: PricingParamsInput) =>
+  a.family === b.family && a.profitMargin === b.profitMargin && a.commissionRate === b.commissionRate && a.effectiveFrom === b.effectiveFrom && a.reason === b.reason;
+
 export function PricingParamsPanel() {
   const w = useMistWorkspace(), session = useMistSession(), toast = useToast();
   const locale = useInterfaceLanguage();
@@ -26,27 +33,96 @@ export function PricingParamsPanel() {
   const rows: PricingParamVersion[] = w.state?.platform.pricingParams || [];
   const today = platformBusinessDate(businessNow());
   const canAdmin = session.hasPermission('pricing:admin');
-  const [input, setInput] = React.useState({ family: 'garment' as PricingParamFamily, profitMargin: '', commissionRate: '0', effectiveFrom: today, reason: '' });
+  const [input, setInput] = React.useState<PricingParamsInput>(() => emptyPricingParamsInput(today));
+  const [baseline, setBaseline] = React.useState<PricingParamsInput>(() => emptyPricingParamsInput(today));
   const [busy, setBusy] = React.useState(false), [error, setError] = React.useState('');
-  const workspaceKey = `${session.user?.id || ''}:${w.workspace?.id || ''}`;
+  const workspaceKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${w.workspace?.id ?? ''}`;
+  const renderedRevision = validRevision(w.workspace?.revision);
+  const dirty = !samePricingParamsInput(input, baseline);
   const activeKeyRef = React.useRef(workspaceKey);
+  const prevKeyRef = React.useRef(workspaceKey);
+  const scopeEpochRef = React.useRef(0);
+  const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  const ackRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const lockedRevisionRef = React.useRef<number | undefined>(undefined);
+  const wasDirtyRef = React.useRef(false);
+  const dirtyRef = React.useRef(dirty);
   const mountedRef = React.useRef(true);
   const lockRef = React.useRef<symbol | null>(null);
   const opEpochRef = React.useRef(0);
-  activeKeyRef.current = workspaceKey;
-  React.useEffect(() => {
+
+  const resolveRevision = (liveInput: number | undefined): number | undefined => {
+    const live = validRevision(liveInput);
+    const consumed = consumedRevisionRef.current;
+    const activeConsumed = consumed !== undefined && live !== undefined && live > consumed ? undefined : consumed;
+    const ack = ackRevisionRef.current;
+    const candidate = live !== undefined && ack !== undefined ? Math.max(live, ack) : (ack ?? live);
+    if (activeConsumed !== undefined && candidate !== undefined && candidate <= activeConsumed) return undefined;
+    return candidate;
+  };
+
+  React.useLayoutEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
     };
   }, []);
-  React.useEffect(() => {
-    opEpochRef.current += 1;
-    lockRef.current = null;
-    setBusy(false);
-    setError('');
-    setInput({ family: 'garment', profitMargin: '', commissionRate: '0', effectiveFrom: today, reason: '' });
-  }, [workspaceKey]);
+  React.useLayoutEffect(() => {
+    dirtyRef.current = dirty;
+    if (prevKeyRef.current !== workspaceKey) {
+      prevKeyRef.current = workspaceKey;
+      activeKeyRef.current = workspaceKey;
+      scopeEpochRef.current += 1;
+      opEpochRef.current += 1;
+      lockRef.current = null;
+      ackRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+      renderedRevisionRef.current = renderedRevision;
+      lockedRevisionRef.current = undefined;
+      wasDirtyRef.current = false;
+      const fresh = emptyPricingParamsInput(platformBusinessDate(businessNow()));
+      setBusy(false);
+      setError('');
+      setInput(fresh);
+      setBaseline(fresh);
+      return;
+    }
+    renderedRevisionRef.current = renderedRevision;
+    if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+    if (dirty && !wasDirtyRef.current) {
+      lockedRevisionRef.current = resolveRevision(renderedRevision);
+    } else if (!dirty && wasDirtyRef.current) {
+      lockedRevisionRef.current = undefined;
+    }
+    wasDirtyRef.current = dirty;
+  }, [workspaceKey, renderedRevision, dirty]);
+
+  const recordReceipt = (sentRevision: number | undefined, receipt: unknown, boundKey: string, boundScopeEpoch: number) => {
+    if (!mountedRef.current || activeKeyRef.current !== boundKey || scopeEpochRef.current !== boundScopeEpoch) return;
+    const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
+    if (nextRev !== undefined) {
+      const consumed = consumedRevisionRef.current;
+      if (consumed !== undefined) {
+        if (nextRev > consumed) {
+          consumedRevisionRef.current = undefined;
+        } else {
+          return;
+        }
+      }
+      const prevAck = ackRevisionRef.current;
+      ackRevisionRef.current = prevAck !== undefined && prevAck > nextRev ? prevAck : nextRev;
+    } else if (sentRevision !== undefined) {
+      const nextConsumed = consumedRevisionRef.current !== undefined ? Math.max(consumedRevisionRef.current, sentRevision) : sentRevision;
+      consumedRevisionRef.current = nextConsumed;
+      if (ackRevisionRef.current !== undefined && ackRevisionRef.current <= nextConsumed) {
+        ackRevisionRef.current = undefined;
+      }
+    }
+  };
+
   const problem = pricingParamsDraftProblem(input, today);
   const blocked = !canAdmin ? '仅管理层（定价管理权限）可修改标准参数' : busy || w.saving || !!w.pending ? '正在保存，请稍候' : problem;
   const reasonText = React.useMemo(
@@ -57,22 +133,33 @@ export function PricingParamsPanel() {
     if (blocked || lockRef.current) return;
     const token = Symbol('pricing-params-save');
     const bound = workspaceKey;
+    const boundScopeEpoch = scopeEpochRef.current;
     const opEpoch = ++opEpochRef.current;
+    const submitted = input;
+    const expectedRevision = dirtyRef.current ? lockedRevisionRef.current : resolveRevision(renderedRevisionRef.current);
     lockRef.current = token;
     setBusy(true);
     setError('');
     try {
-      await w.run({ type: 'platform.pricingParams.set', payload: { family: input.family, profitMargin: input.profitMargin.trim(), commissionRate: input.commissionRate.trim(), effectiveFrom: input.effectiveFrom, reason: input.reason.trim() } });
-      if (!mountedRef.current || activeKeyRef.current !== bound || opEpochRef.current !== opEpoch) return;
-      toast(ui`已新增${uiText(PRICING_PARAM_FAMILY_LABEL[input.family])}标准参数版本；已保存的定价记录不变`);
-      setInput(v => ({ ...v, profitMargin: '', reason: '' }));
+      const command = { type: 'platform.pricingParams.set' as const, payload: { family: submitted.family, profitMargin: submitted.profitMargin.trim(), commissionRate: submitted.commissionRate.trim(), effectiveFrom: submitted.effectiveFrom, reason: submitted.reason.trim() } };
+      const receipt = expectedRevision !== undefined
+        ? await w.run(command, { expectedRevision })
+        : await w.run(command);
+      recordReceipt(expectedRevision, receipt, bound, boundScopeEpoch);
+      if (!mountedRef.current || activeKeyRef.current !== bound || scopeEpochRef.current !== boundScopeEpoch || opEpochRef.current !== opEpoch) return;
+      const nextInput = { ...submitted, profitMargin: '', reason: '' };
+      lockedRevisionRef.current = undefined;
+      wasDirtyRef.current = false;
+      toast(ui`已新增${uiText(PRICING_PARAM_FAMILY_LABEL[submitted.family])}标准参数版本；已保存的定价记录不变`);
+      setInput(nextInput);
+      setBaseline(nextInput);
     } catch (e) {
-      if (!mountedRef.current || activeKeyRef.current !== bound || opEpochRef.current !== opEpoch) return;
+      if (!mountedRef.current || activeKeyRef.current !== bound || scopeEpochRef.current !== boundScopeEpoch || opEpochRef.current !== opEpoch) return;
       setError(e instanceof Error ? e.message : '未能保存标准参数');
     } finally {
       if (lockRef.current === token) {
         lockRef.current = null;
-        if (mountedRef.current && activeKeyRef.current === bound && opEpochRef.current === opEpoch) setBusy(false);
+        if (mountedRef.current && activeKeyRef.current === bound && scopeEpochRef.current === boundScopeEpoch && opEpochRef.current === opEpoch) setBusy(false);
       }
     }
   };

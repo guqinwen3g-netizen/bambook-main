@@ -6,6 +6,11 @@ import type {FulfillmentCustoms} from '../../../../../server/src/shared/mistFulf
 import {emptyOption,field,RecordFiles,text} from './fulfillmentKit';
 import {DetailBlock} from './pageKit';
 import type {ModuleEditorSpec} from './ModuleWorkbench';
+import {useOptionalMistWorkspace} from '../../runtime/workspace';
+import {useOptionalMistSession} from '../../runtime/auth';
+
+const validRevision=(revision:unknown):number|undefined=>
+ typeof revision==='number'&&Number.isSafeInteger(revision)&&revision>=0?revision:undefined;
 
 const MAX_REPLACEMENT_UNIT_PRICE=1e9;
 const MAX_UNIT_PRICE_SCALED4=BigInt(MAX_REPLACEMENT_UNIT_PRICE)*BigInt(10000);
@@ -37,13 +42,87 @@ function checkReplacementUnitPrice(raw:unknown):{value:number;error:''}|{value:n
 }
 export function parseReplacementUnitPrice(raw:unknown):number|null{return checkReplacementUnitPrice(raw).value;}
 
-export function ReplacementExportReviewBlock({state,customs,can,busy,open,run}:{state:MistState;customs:FulfillmentCustoms;can:boolean;busy:boolean;open:(spec:ModuleEditorSpec)=>void;run:(command:MistCommand)=>Promise<unknown>}){
+export function ReplacementExportReviewBlock({state,customs,can,busy,open,run,scopeKey,workspaceRevision}:{state:MistState;customs:FulfillmentCustoms;can:boolean;busy:boolean;open:(spec:ModuleEditorSpec)=>void;run:(command:MistCommand,options?:{expectedRevision?:number})=>Promise<unknown>;scopeKey?:string;workspaceRevision?:number}){
+ const optionalWorkspace=useOptionalMistWorkspace();
+ const optionalSession=useOptionalMistSession();
+ const effectiveScopeKey=scopeKey??`${optionalSession?.sessionKey??optionalSession?.user?.id??''}\0${optionalWorkspace?.workspace?.id??''}`;
+ const renderedRevision=validRevision(workspaceRevision??optionalWorkspace?.workspace?.revision);
+ const mountedRef=React.useRef(true);
+ const activeScopeRef=React.useRef(effectiveScopeKey);
+ const prevScopeRef=React.useRef(effectiveScopeKey);
+ const scopeEpochRef=React.useRef(0);
+ const renderedRevisionRef=React.useRef<number|undefined>(renderedRevision);
+ const ackRevisionRef=React.useRef<number|undefined>(undefined);
+ const consumedRevisionRef=React.useRef<number|undefined>(undefined);
+
+ React.useLayoutEffect(()=>{
+  mountedRef.current=true;
+  return()=>{mountedRef.current=false;};
+ },[]);
+ React.useLayoutEffect(()=>{
+  if(prevScopeRef.current!==effectiveScopeKey){
+   prevScopeRef.current=effectiveScopeKey;
+   activeScopeRef.current=effectiveScopeKey;
+   scopeEpochRef.current+=1;
+   ackRevisionRef.current=undefined;
+   consumedRevisionRef.current=undefined;
+   renderedRevisionRef.current=renderedRevision;
+   return;
+  }
+  renderedRevisionRef.current=renderedRevision;
+  if(consumedRevisionRef.current!==undefined&&renderedRevision!==undefined&&renderedRevision>consumedRevisionRef.current){
+   consumedRevisionRef.current=undefined;
+  }
+ },[effectiveScopeKey,renderedRevision]);
+
+ const isCurrent=(boundScope:string,boundEpoch:number)=>
+  mountedRef.current&&activeScopeRef.current===boundScope&&scopeEpochRef.current===boundEpoch;
+
+ const resolveRevision=(liveInput:number|undefined):number|undefined=>{
+  const live=validRevision(liveInput);
+  const consumed=consumedRevisionRef.current;
+  const activeConsumed=consumed!==undefined&&live!==undefined&&live>consumed?undefined:consumed;
+  const ack=ackRevisionRef.current;
+  const candidate=live!==undefined&&ack!==undefined?Math.max(live,ack):(ack??live);
+  if(activeConsumed!==undefined&&candidate!==undefined&&candidate<=activeConsumed)return undefined;
+  return candidate;
+ };
+
+ const capture=()=>({
+  scope:activeScopeRef.current,
+  epoch:scopeEpochRef.current,
+  expectedRevision:resolveRevision(renderedRevisionRef.current),
+ });
+
+ const recordReceipt=(sentRevision:number|undefined,receipt:unknown,boundScope:string,boundEpoch:number)=>{
+  if(!isCurrent(boundScope,boundEpoch))return;
+  const nextRev=validRevision((receipt as {revision?:unknown}|undefined)?.revision);
+  if(nextRev!==undefined){
+   const consumed=consumedRevisionRef.current;
+   if(consumed!==undefined){
+    if(nextRev>consumed){
+     consumedRevisionRef.current=undefined;
+    }else{
+     return;
+    }
+   }
+   const prevAck=ackRevisionRef.current;
+   ackRevisionRef.current=prevAck!==undefined&&prevAck>nextRev?prevAck:nextRev;
+  }else if(sentRevision!==undefined){
+   const nextConsumed=consumedRevisionRef.current!==undefined?Math.max(consumedRevisionRef.current,sentRevision):sentRevision;
+   consumedRevisionRef.current=nextConsumed;
+   if(ackRevisionRef.current!==undefined&&ackRevisionRef.current<=nextConsumed){
+    ackRevisionRef.current=undefined;
+   }
+  }
+ };
+
  const shipment=customs.shipmentId?state.fulfillment.shipments.find(s=>s.id===customs.shipmentId):undefined;
  if(!shipment)return null;
  const ids=new Set(shipment.lines.map(line=>line.orderId)),orders=state.orders.filter(order=>ids.has(order.id)&&order.replacementSource);
  if(!orders.length)return null;
  return <>{orders.map(order=>{const review=customs.replacementReviews?.find(row=>row.orderId===order.id),line=state.orderLines.find(line=>line.orderId===order.id),issued=!!shipment&&state.fulfillment.documents.some(d=>d.shipmentId===shipment.id&&d.orderId===order.id&&d.type==='CI'&&d.status==='issued');
- const edit=()=>open({title:'核对补发出口',fields:[{...field('unitPrice',ui`申报单价（${order.currency}/${uiText(line?.unit??'件')}）`,'number'),min:0.0001,step:'0.0001',validate:v=>checkReplacementUnitPrice(v).error},field('originalDeclarationNo','原出口单号'),field('returnReference','退运依据'),field('taxHandling','退税处理','textarea'),field('basis','估价依据','textarea'),field('fileId','核对附件','select',true,[emptyOption,...state.files.map(file=>({value:file.id,label:file.name}))])],initialValues:{unitPrice:review?.unitPrice??'',originalDeclarationNo:review?.originalDeclarationNo??'',returnReference:review?.returnReference??'',taxHandling:review?.taxHandling??'',basis:review?.basis??'',fileId:review?.fileIds[0]??''},submit:v=>{const checked=checkReplacementUnitPrice(v.unitPrice);if(checked.value===null)return Promise.reject(new Error(checked.error));return run({type:'fulfillment.customs.reviewReplacement',payload:{id:customs.id,orderId:order.id,unitPrice:checked.value,originalDeclarationNo:text(v,'originalDeclarationNo'),returnReference:text(v,'returnReference'),taxHandling:text(v,'taxHandling'),basis:text(v,'basis'),fileIds:[text(v,'fileId')]}});}});
+ const edit=()=>{const snap=capture();open({title:'核对补发出口',fields:[{...field('unitPrice',ui`申报单价（${order.currency}/${uiText(line?.unit??'件')}）`,'number'),min:0.0001,step:'0.0001',validate:v=>checkReplacementUnitPrice(v).error},field('originalDeclarationNo','原出口单号'),field('returnReference','退运依据'),field('taxHandling','退税处理','textarea'),field('basis','估价依据','textarea'),field('fileId','核对附件','select',true,[emptyOption,...state.files.map(file=>({value:file.id,label:file.name}))])],initialValues:{unitPrice:review?.unitPrice??'',originalDeclarationNo:review?.originalDeclarationNo??'',returnReference:review?.returnReference??'',taxHandling:review?.taxHandling??'',basis:review?.basis??'',fileId:review?.fileIds[0]??''},submit:v=>{const checked=checkReplacementUnitPrice(v.unitPrice);if(checked.value===null)return Promise.reject(new Error(checked.error));if(!isCurrent(snap.scope,snap.epoch))return Promise.reject(new Error('当前账号或公司已变化，请重新打开核对'));const cmd:MistCommand={type:'fulfillment.customs.reviewReplacement',payload:{id:customs.id,orderId:order.id,unitPrice:checked.value,originalDeclarationNo:text(v,'originalDeclarationNo'),returnReference:text(v,'returnReference'),taxHandling:text(v,'taxHandling'),basis:text(v,'basis'),fileIds:[text(v,'fileId')]}};const pending=snap.expectedRevision!==undefined?run(cmd,{expectedRevision:snap.expectedRevision}):run(cmd);return Promise.resolve(pending).then(result=>{recordReceipt(snap.expectedRevision,result,snap.scope,snap.epoch);return result;});}});};
  return <DetailBlock key={order.id} title={uiText('补发出口')} aside={can&&customs.status==='draft'&&!['departed','cancelled'].includes(shipment.state)?<Button disabled={busy||issued} onClick={edit}>{uiText(review?'修改核对':'核对出口')}</Button>:undefined}><Facts items={[{label:'补发订单',value:order.code},{label:'客户收款',value:uiText('无需收款')},{label:'申报单价',value:review?review.unitPrice+' '+order.currency+'/'+uiText(line?.unit??''):uiText('待核定')},...(review?[{label:'原出口单号',value:review.originalDeclarationNo},{label:'退运依据',value:review.returnReference},{label:'退税处理',value:review.taxHandling},{label:'估价依据',value:review.basis},{label:'核对人',value:review.actor}]:[])]}/>{review&&<RecordFiles ids={review.fileIds}/>}</DetailBlock>;
  })}</>;
 }

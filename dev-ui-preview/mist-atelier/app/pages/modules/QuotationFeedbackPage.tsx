@@ -183,6 +183,9 @@ function Record({
     </Card>
   );
 }
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+
 export function QuotationFeedbackPage() {
   const w = useMistWorkspace(),
     session = useMistSession(),
@@ -228,9 +231,49 @@ export function QuotationFeedbackPage() {
   const stepRef=useEditorStepFocus(step);
   const lock = React.useRef(false),
     lockOwner = React.useRef<symbol | null>(null),
-    key = session.user?.id + ":" + w.workspace?.id,
-    activeKey = React.useRef(key);
-  activeKey.current = key;
+    key = `${session.sessionKey ?? session.user?.id ?? ''}\0${w.workspace?.id ?? ''}`,
+    renderedRevision = validRevision(w.workspace?.revision),
+    activeKey = React.useRef(key),
+    prevKeyRef = React.useRef(key),
+    prevRouteVersionRef = React.useRef(scope.version),
+    scopeEpochRef = React.useRef(0),
+    mountedRef = React.useRef(true),
+    renderedRevisionRef = React.useRef<number | undefined>(renderedRevision),
+    ackRevisionRef = React.useRef<number | undefined>(undefined),
+    consumedRevisionRef = React.useRef<number | undefined>(undefined),
+    lockedRevisionRef = React.useRef<number | undefined>(undefined),
+    wasDirtyRef = React.useRef(false);
+  const resolveRevision = (liveInput: number | undefined): number | undefined => {
+    const live = validRevision(liveInput);
+    const consumed = consumedRevisionRef.current;
+    const activeConsumed = consumed !== undefined && live !== undefined && live > consumed ? undefined : consumed;
+    const ack = ackRevisionRef.current;
+    const candidate = live !== undefined && ack !== undefined ? Math.max(live, ack) : (ack ?? live);
+    if (activeConsumed !== undefined && candidate !== undefined && candidate <= activeConsumed) return undefined;
+    return candidate;
+  };
+  const recordReceipt = (sentRevision: number | undefined, receipt: unknown, boundKey: string, boundScopeEpoch: number) => {
+    if (!mountedRef.current || activeKey.current !== boundKey || scopeEpochRef.current !== boundScopeEpoch) return;
+    const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
+    if (nextRev !== undefined) {
+      const consumed = consumedRevisionRef.current;
+      if (consumed !== undefined) {
+        if (nextRev > consumed) {
+          consumedRevisionRef.current = undefined;
+        } else {
+          return;
+        }
+      }
+      const prevAck = ackRevisionRef.current;
+      ackRevisionRef.current = prevAck !== undefined && prevAck > nextRev ? prevAck : nextRev;
+    } else if (sentRevision !== undefined) {
+      const nextConsumed = consumedRevisionRef.current !== undefined ? Math.max(consumedRevisionRef.current, sentRevision) : sentRevision;
+      consumedRevisionRef.current = nextConsumed;
+      if (ackRevisionRef.current !== undefined && ackRevisionRef.current <= nextConsumed) {
+        ackRevisionRef.current = undefined;
+      }
+    }
+  };
   const can = session.hasPermission("quotations:write"),
     frozen = q?.status === "Draft",
     disabled = busy || w.saving || w.loading || !!w.pending || !can || frozen;
@@ -243,13 +286,55 @@ export function QuotationFeedbackPage() {
   }, [isEditing, initialSnapshot, currentSnapshot, setInitialSnapshot]);
   const dirty = isEditing && initialSnapshot !== null && currentSnapshot !== initialSnapshot;
   const dirtyRef = React.useRef(dirty);
-  dirtyRef.current = dirty;
   const unsaved = useUnsavedGuard({ dirty });
   React.useLayoutEffect(() => {
-    lock.current = false;
-    lockOwner.current = null;
-    unsaved.restore();
-  }, [scope.version, key, unsaved.restore]);
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  React.useLayoutEffect(() => {
+    dirtyRef.current = dirty;
+    if (prevKeyRef.current !== key) {
+      prevKeyRef.current = key;
+      activeKey.current = key;
+      prevRouteVersionRef.current = scope.version;
+      scopeEpochRef.current += 1;
+      ackRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+      renderedRevisionRef.current = renderedRevision;
+      lockedRevisionRef.current = dirty ? renderedRevision : undefined;
+      wasDirtyRef.current = dirty;
+      lock.current = false;
+      lockOwner.current = null;
+      setBusy(false);
+      unsaved.restore();
+      return;
+    }
+    if (prevRouteVersionRef.current !== scope.version) {
+      prevRouteVersionRef.current = scope.version;
+      scopeEpochRef.current += 1;
+      renderedRevisionRef.current = renderedRevision;
+      if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
+        consumedRevisionRef.current = undefined;
+      }
+      lockedRevisionRef.current = dirty ? resolveRevision(renderedRevision) : undefined;
+      wasDirtyRef.current = dirty;
+      lock.current = false;
+      lockOwner.current = null;
+      setBusy(false);
+      unsaved.restore();
+      return;
+    }
+    renderedRevisionRef.current = renderedRevision;
+    if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+    if (dirty && !wasDirtyRef.current) {
+      lockedRevisionRef.current = resolveRevision(renderedRevision);
+    } else if (!dirty && wasDirtyRef.current) {
+      lockedRevisionRef.current = undefined;
+    }
+    wasDirtyRef.current = dirty;
+  }, [key, renderedRevision, dirty, scope.version, unsaved.restore]);
   const patch = <K extends keyof QuoteFeedbackInput>(
     field: K,
     value: QuoteFeedbackInput[K],
@@ -268,6 +353,10 @@ export function QuotationFeedbackPage() {
     if (disabled || lock.current || !q || !scope.isCurrent()) return;
     let token: symbol | null = null;
     let released = false;
+    const boundKey = key;
+    const boundScopeEpoch = scopeEpochRef.current;
+    const isActive = () =>
+      current() && activeKey.current === boundKey && scopeEpochRef.current === boundScopeEpoch && (!token || lockOwner.current === token);
     try {
       const normalized = validate();
       if (target !== quotationFeedbackTarget(q))
@@ -277,26 +366,33 @@ export function QuotationFeedbackPage() {
       lock.current = true;
       setBusy(true);
       setFailure("");
+      const expectedRevision = dirtyRef.current ? lockedRevisionRef.current : resolveRevision(renderedRevisionRef.current);
       if (dirtyRef.current) {
         released = true;
         unsaved.release();
       }
-      const r = await w.run({
-        type: "market.quotation.feedback.add",
+      const command = {
+        type: "market.quotation.feedback.add" as const,
         payload: {
           quotationId: q.id,
           expectedTarget: target,
           input: normalized,
         },
-      });
+      };
+      const r = expectedRevision !== undefined
+        ? await w.run(command, { expectedRevision })
+        : await w.run(command);
+      recordReceipt(expectedRevision, r, boundKey, boundScopeEpoch);
       if (r.result.id !== q.id || !r.result.feedbackId)
         throw Error("回执缺少准确反馈记录，请核对原请求");
-      if (current()) {
+      if (isActive()) {
+        lockedRevisionRef.current = undefined;
+        wasDirtyRef.current = false;
         setInitialSnapshot(null);
         history();
       }
     } catch (e) {
-      if (current()) {
+      if (isActive()) {
         if (released) unsaved.restore();
         setFailure(e instanceof Error ? e.message : "反馈未保存");
       }
@@ -304,9 +400,9 @@ export function QuotationFeedbackPage() {
       if (token && lockOwner.current === token) {
         lockOwner.current = null;
         lock.current = false;
-      }
-      if (current()) {
-        setBusy(false);
+        if (current() && activeKey.current === boundKey && scopeEpochRef.current === boundScopeEpoch) {
+          setBusy(false);
+        }
       }
     }
   };
@@ -318,7 +414,11 @@ export function QuotationFeedbackPage() {
     if (busy || w.saving || lock.current || !canRecover || !scope.isCurrent())
       return;
     const token = Symbol();
+    const boundKey = key;
+    const boundScopeEpoch = scopeEpochRef.current;
     const released = dirtyRef.current;
+    const isActive = () =>
+      current() && activeKey.current === boundKey && scopeEpochRef.current === boundScopeEpoch && lockOwner.current === token;
     lockOwner.current = token;
     lock.current = true;
     setBusy(true);
@@ -326,14 +426,17 @@ export function QuotationFeedbackPage() {
     if (released) unsaved.release();
     try {
       const r = await w.recover();
+      if (r) recordReceipt(undefined, r, boundKey, boundScopeEpoch);
       if (!r || r.result.id !== q?.id || !r.result.feedbackId)
         throw Error("原请求仍待核对或回执不属于当前报价");
-      if (current()) {
+      if (isActive()) {
+        lockedRevisionRef.current = undefined;
+        wasDirtyRef.current = false;
         setInitialSnapshot(null);
         history();
       }
     } catch (e) {
-      if (current()) {
+      if (isActive()) {
         if (released) unsaved.restore();
         setFailure(e instanceof Error ? e.message : "核对未完成");
       }
@@ -341,9 +444,9 @@ export function QuotationFeedbackPage() {
       if (lockOwner.current === token) {
         lockOwner.current = null;
         lock.current = false;
-      }
-      if (current()) {
-        setBusy(false);
+        if (current() && activeKey.current === boundKey && scopeEpochRef.current === boundScopeEpoch) {
+          setBusy(false);
+        }
       }
     }
   };

@@ -149,3 +149,60 @@ it('W92 S1: makes incoterm optional for domestic orders and required for export 
  await act(async()=>getByRole(host,'button',{name:'生成补发订单'}).click());
  expect(dom.open.mock.calls[0][0].fields.find((f:any)=>f.key==='incoterm').required).toBe(false);
 });
+
+it('W147: ReplacementExportReviewBlock falls back to useOptionalMistWorkspace revision, locks at open time (incl. 0), retries original, enforces monotonic/consumed, and blocks stale scope submit',async()=>{
+ exportState();
+ const state=bridge.value.state;
+ bridge.value={...bridge.value,workspace:{id:'space-exp',revision:0}};
+ const open=vi.fn();
+ const run=vi.fn()
+  .mockRejectedValueOnce(new Error('409'))
+  .mockResolvedValueOnce({revision:3})
+  .mockResolvedValueOnce({})
+  .mockResolvedValueOnce({});
+ const mountExport=(props?:{scopeKey?:string;workspaceRevision?:number})=>act(()=>root.render(<MistRoot><ToastProvider><ReplacementExportReviewBlock state={state} customs={state.fulfillment.customs[0]} can={true} busy={false} open={open} run={run} {...props}/></ToastProvider></MistRoot>));
+ const payload={unitPrice:'90',originalDeclarationNo:'OLD',returnReference:'RT1',taxHandling:'原出口税务核对',basis:'同款价格',fileId:'proof'};
+ const expectedCmd={type:'fulfillment.customs.reviewReplacement',payload:{id:'customs',orderId:'new',unitPrice:90,originalDeclarationNo:'OLD',returnReference:'RT1',taxHandling:'原出口税务核对',basis:'同款价格',fileIds:['proof']}};
+
+ // Omit workspaceRevision prop: falls back to context revision 0
+ mountExport();
+ await act(async()=>getByRole(host,'button',{name:'核对出口'}).click());
+ const spec0=open.mock.calls[0][0];
+ // Background advances revision to 5 before submit -> still sends 0
+ bridge.value={...bridge.value,workspace:{id:'space-exp',revision:5}};
+ mountExport();
+ await expect(spec0.submit(payload)).rejects.toThrow('409');
+ expect(run).toHaveBeenLastCalledWith(expectedCmd,{expectedRevision:0});
+ // Retry keeps 0
+ await spec0.submit(payload);
+ expect(run).toHaveBeenLastCalledWith(expectedCmd,{expectedRevision:0});
+
+ // Monotonic ack: receipt returned 3 while context regresses to 1 -> next open locks 3
+ bridge.value={...bridge.value,workspace:{id:'space-exp',revision:1}};
+ mountExport();
+ await act(async()=>getByRole(host,'button',{name:'核对出口'}).click());
+ const spec1=open.mock.calls[1][0];
+ await spec1.submit(payload);
+ expect(run).toHaveBeenLastCalledWith(expectedCmd,{expectedRevision:3});
+
+ // Last call returned {} -> consumed 3 suppresses stale <= 3 (single-arg)
+ bridge.value={...bridge.value,workspace:{id:'space-exp',revision:3}};
+ mountExport();
+ await act(async()=>getByRole(host,'button',{name:'核对出口'}).click());
+ const spec2=open.mock.calls[2][0];
+ await spec2.submit(payload);
+ expect(run.mock.calls.at(-1)).toHaveLength(1);
+
+ // Advance strictly to 4 -> clears consumed and sends 4
+ bridge.value={...bridge.value,workspace:{id:'space-exp',revision:4}};
+ mountExport();
+ await act(async()=>getByRole(host,'button',{name:'核对出口'}).click());
+ const spec3=open.mock.calls[3][0];
+ await spec3.submit(payload);
+ expect(run).toHaveBeenLastCalledWith(expectedCmd,{expectedRevision:4});
+
+ // Scope switch rejects stale modal submit
+ bridge.value={...bridge.value,workspace:{id:'space-exp-other',revision:1}};
+ mountExport();
+ await expect(spec3.submit(payload)).rejects.toThrow('当前账号或公司已变化');
+});

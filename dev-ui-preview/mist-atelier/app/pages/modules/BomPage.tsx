@@ -98,21 +98,161 @@ function BomSourceAnchors({ row }: { row: PlatformBom }) {
   </>;
 }
 
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+
+type BomLockState = { scopeKey: string; ack: number | undefined; consumed: number | undefined; epoch: number };
+
 function ReferenceCostPage() {
-  const w = usePlatform(), [confirm, setConfirm] = useRouteDraft<{ id: string; state: 'Confirmed' | 'Archived' } | null>(null), [error, setError] = useRouteDraft(''), [busy, setBusy] = useRouteDraft(false);
+  const w = usePlatform();
+  const scopeKey = `${w.session.sessionKey ?? w.session.user?.id ?? ''}\0${w.workspace?.id ?? ''}`;
+  const renderedRevision = validRevision(w.workspace?.revision);
+  const [confirm, setConfirm] = useRouteDraft<{ id: string; state: 'Confirmed' | 'Archived'; expectedRevision: number | undefined; scope: string; epoch: number } | null>(null);
+  const [error, setError] = useRouteDraft('');
+  const [busy, setBusy] = useRouteDraft(false);
+  const [lockState, setLockState] = React.useState<BomLockState>({ scopeKey, ack: undefined, consumed: undefined, epoch: 0 });
+  const mountedRef = React.useRef(true);
+  const activeScopeRef = React.useRef(scopeKey);
+  const prevScopeRef = React.useRef(scopeKey);
+  const scopeEpochRef = React.useRef(0);
+  const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  const ackRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const lock = React.useRef(false);
+  const lockOwner = React.useRef<symbol | null>(null);
+  const resetConfirmRef = React.useRef<() => void>(() => {});
+
+  React.useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  React.useLayoutEffect(() => {
+    resetConfirmRef.current = () => {
+      lock.current = false;
+      lockOwner.current = null;
+      setBusy(false);
+      setError('');
+      setConfirm(null);
+    };
+  });
+  React.useLayoutEffect(() => {
+    if (prevScopeRef.current !== scopeKey) {
+      prevScopeRef.current = scopeKey;
+      activeScopeRef.current = scopeKey;
+      scopeEpochRef.current += 1;
+      ackRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+      renderedRevisionRef.current = renderedRevision;
+      const nextEpoch = scopeEpochRef.current;
+      setLockState({ scopeKey, ack: undefined, consumed: undefined, epoch: nextEpoch });
+      resetConfirmRef.current();
+      return;
+    }
+    renderedRevisionRef.current = renderedRevision;
+    if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+      const nextAck = ackRevisionRef.current;
+      const nextEpoch = scopeEpochRef.current;
+      setLockState(prev => prev.scopeKey === scopeKey && prev.consumed === undefined ? prev : { scopeKey, ack: nextAck, consumed: undefined, epoch: nextEpoch });
+    }
+  }, [scopeKey, renderedRevision]);
+
+  const isLockCurrent = (boundScope: string, boundEpoch: number) =>
+    mountedRef.current && activeScopeRef.current === boundScope && scopeEpochRef.current === boundEpoch;
+
+  const resolveRevision = (liveInput: number | undefined): number | undefined => {
+    const live = validRevision(liveInput);
+    const consumed = consumedRevisionRef.current;
+    const activeConsumed = consumed !== undefined && live !== undefined && live > consumed ? undefined : consumed;
+    const ack = ackRevisionRef.current;
+    const candidate = live !== undefined && ack !== undefined ? Math.max(live, ack) : (ack ?? live);
+    if (activeConsumed !== undefined && candidate !== undefined && candidate <= activeConsumed) return undefined;
+    return candidate;
+  };
+
+  const captureRevision = () => ({
+    scope: activeScopeRef.current,
+    epoch: scopeEpochRef.current,
+    expectedRevision: resolveRevision(renderedRevisionRef.current),
+  });
+
+  const recordReceipt = (sentRevision: number | undefined, receipt: unknown, boundScope: string, boundEpoch: number) => {
+    if (!isLockCurrent(boundScope, boundEpoch)) return;
+    const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
+    if (nextRev !== undefined) {
+      const consumed = consumedRevisionRef.current;
+      if (consumed !== undefined) {
+        if (nextRev > consumed) {
+          consumedRevisionRef.current = undefined;
+        } else {
+          return;
+        }
+      }
+      const prevAck = ackRevisionRef.current;
+      const effective = prevAck !== undefined && prevAck > nextRev ? prevAck : nextRev;
+      ackRevisionRef.current = effective;
+      const nextEpoch = scopeEpochRef.current;
+      setLockState({ scopeKey: boundScope, ack: effective, consumed: consumedRevisionRef.current, epoch: nextEpoch });
+    } else if (sentRevision !== undefined) {
+      const nextConsumed = consumedRevisionRef.current !== undefined ? Math.max(consumedRevisionRef.current, sentRevision) : sentRevision;
+      consumedRevisionRef.current = nextConsumed;
+      if (ackRevisionRef.current !== undefined && ackRevisionRef.current <= nextConsumed) {
+        ackRevisionRef.current = undefined;
+      }
+      const nextEpoch = scopeEpochRef.current;
+      setLockState({ scopeKey: boundScope, ack: ackRevisionRef.current, consumed: nextConsumed, epoch: nextEpoch });
+    }
+  };
+
+  const scopeLock = lockState.scopeKey === scopeKey
+    ? lockState
+    : { scopeKey, ack: undefined, consumed: undefined, epoch: lockState.epoch + 1 };
+  const activeRenderConsumed = scopeLock.consumed !== undefined && renderedRevision !== undefined && renderedRevision > scopeLock.consumed
+    ? undefined
+    : scopeLock.consumed;
+  const renderCandidate = renderedRevision !== undefined && scopeLock.ack !== undefined
+    ? Math.max(renderedRevision, scopeLock.ack)
+    : (scopeLock.ack ?? renderedRevision);
+  const currentExpectedRevision = activeRenderConsumed !== undefined && renderCandidate !== undefined && renderCandidate <= activeRenderConsumed
+    ? undefined
+    : renderCandidate;
+
   const transition = async () => {
     if (!confirm || busy || lock.current || w.saving || w.pending || !w.isCurrent() || !w.session.hasPermission('bom:admin')) return;
+    if (!isLockCurrent(confirm.scope, confirm.epoch)) {
+      setError('当前账号或公司已变化，请重新打开操作');
+      return;
+    }
+    const token = Symbol('bom-transition');
+    const target = confirm;
+    lockOwner.current = token;
     lock.current = true; setBusy(true); setError('');
     try {
-      const r = await w.command({ type: 'platform.bom.transition', payload: confirm });
+      const cmd: PlatformCommand = { type: 'platform.bom.transition', payload: { id: target.id, state: target.state } };
+      const r = target.expectedRevision !== undefined
+        ? await w.command(cmd, { expectedRevision: target.expectedRevision })
+        : await w.command(cmd);
+      recordReceipt(target.expectedRevision, r, target.scope, target.epoch);
       if (!r.result.id) throw Error('回执缺少准确参考记录，请核对原请求');
-      if (w.isCurrent()) setConfirm(null);
-    } catch (e) { if (w.isCurrent()) setError(e instanceof Error ? e.message : '操作失败'); }
-    finally { lock.current = false; if (w.isCurrent()) setBusy(false); }
+      if (w.isCurrent() && isLockCurrent(target.scope, target.epoch) && lockOwner.current === token) setConfirm(null);
+    } catch (e) {
+      if (w.isCurrent() && isLockCurrent(target.scope, target.epoch) && lockOwner.current === token) {
+        setError(e instanceof Error ? e.message : '操作失败');
+      }
+    } finally {
+      if (lockOwner.current === token) {
+        lockOwner.current = null;
+        lock.current = false;
+        if (w.isCurrent() && isLockCurrent(target.scope, target.epoch)) setBusy(false);
+      }
+    }
   };
-  const saveReference = async (c: PlatformCommand) => {
-    const result = await w.command(c);
+  const saveReference = async (c: PlatformCommand, openedRevision: number | undefined, boundScope: string, boundEpoch: number) => {
+    if (!isLockCurrent(boundScope, boundEpoch)) throw new Error('当前账号或公司已变化，请重新打开操作');
+    const result = openedRevision !== undefined
+      ? await w.command(c, { expectedRevision: openedRevision })
+      : await w.command(c);
+    recordReceipt(openedRevision, result, boundScope, boundEpoch);
     if (!result.result.id) throw Error('回执缺少准确参考记录，请核对原请求');
     return result;
   };
@@ -150,6 +290,9 @@ function ReferenceCostPage() {
   const form = (r?: PlatformBom): ModuleEditorSpec => {
     const entries = anchorEntriesFor(r);
     const anchorPayloadMap = new Map<string, { orderId?: string; lineId?: string; productId?: string; devId?: string; versionId?: string }>(entries.map(e => [e.value, e.payload]));
+    const openedRevision = currentExpectedRevision;
+    const boundScope = scopeLock.scopeKey;
+    const boundEpoch = scopeLock.epoch;
     return {
     title: r ? '编辑参考成本草稿' : '新建参考成本表',
     fields: [
@@ -174,7 +317,7 @@ function ReferenceCostPage() {
         id: r?.id, ...(anchorPayloadMap.get(platformStr(v, 'anchor')) ?? {}), description: platformStr(v, 'description'), currency: platformStr(v, 'currency'),
         lines: parseBomLines(platformStr(v, 'lines')), labor: costNumber(v, 'labor', '单位人工成本'), overhead: costNumber(v, 'overhead', '单位其他费用'),
       },
-    }),
+    }, openedRevision, boundScope, boundEpoch),
     };
   };
   return <>
@@ -194,8 +337,8 @@ function ReferenceCostPage() {
       create={w.session.hasPermission('bom:write') ? form() : undefined}
       edit={r => r.state === 'Draft' && w.session.hasPermission('bom:write') ? form(r) : undefined}
       rowActions={[
-        { label: '确认成本版本', disabled: r => r.state !== 'Draft' || !w.session.hasPermission('bom:admin'), run: r => { setError(''); setConfirm({ id: r.id, state: 'Confirmed' }); } },
-        { label: '归档', disabled: r => r.state === 'Archived' || !w.session.hasPermission('bom:admin'), run: r => { setError(''); setConfirm({ id: r.id, state: 'Archived' }); } },
+        { label: '确认成本版本', disabled: r => r.state !== 'Draft' || !w.session.hasPermission('bom:admin'), run: r => { const snap = captureRevision(); setError(''); setConfirm({ id: r.id, state: 'Confirmed', expectedRevision: snap.expectedRevision, scope: snap.scope, epoch: snap.epoch }); } },
+        { label: '归档', disabled: r => r.state === 'Archived' || !w.session.hasPermission('bom:admin'), run: r => { const snap = captureRevision(); setError(''); setConfirm({ id: r.id, state: 'Archived', expectedRevision: snap.expectedRevision, scope: snap.scope, epoch: snap.epoch }); } },
       ]}
       exportRows={(filtered = rows) => downloadModuleCsv(sanitizeExportFilename(`${uiText('参考成本')}.csv`, '参考成本.csv'), ['参考记录', '依据', '币种', '单位参考成本', '状态'].map(uiText), filtered.map(r => [r.code, r.description, r.currency, r.total, uiText(platformLabel[r.state])]))}
       detail={r => <>

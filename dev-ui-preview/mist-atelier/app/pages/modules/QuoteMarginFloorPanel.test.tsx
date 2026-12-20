@@ -105,4 +105,114 @@ describe('BB-QUO-3 定价参数 · 报价底价线', () => {
     expect(host.textContent).not.toContain('公司A旧参数错误');
     expect(el('标准成本加成率').value).toBe('');
   });
+
+  it('W147: QuoteMarginFloorPanel dirty-locks expectedRevision (incl. 0), retries original on failure, re-syncs when reverted, and enforces monotonic/consumed', async () => {
+    const rerender = () => act(async () => root!.render(<MistRoot><ToastProvider><QuoteMarginFloorPanel /></ToastProvider></MistRoot>));
+    bridge.current = {
+      ...bridge.current,
+      workspace: { id: 'ws-mf', revision: 0 },
+      run: vi.fn()
+        .mockRejectedValueOnce(new Error('409 conflict'))
+        .mockResolvedValueOnce({ revision: 3, result: { id: 'f1' } })
+        .mockResolvedValueOnce({ result: { id: 'f2' } })
+        .mockResolvedValueOnce({ result: { id: 'f3' } })
+        .mockResolvedValueOnce({ revision: 7, result: { id: 'f4' } }),
+    };
+    await render(<QuoteMarginFloorPanel />);
+
+    // Dirty at rev 0 -> background advances to 5 -> still sends 0
+    await fill('最低毛利率', '15');
+    await fill('底价线调整原因', '初稿');
+    bridge.current = { ...bridge.current, workspace: { id: 'ws-mf', revision: 5 } };
+    await rerender();
+    await act(async () => button('保存新版本').click());
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'market.marginFloor.set', payload: { family: 'garment', minMarginPercent: '15', effectiveFrom: '2026-10-14', reason: '初稿' } },
+      { expectedRevision: 0 },
+    );
+    // Failure keeps form dirty and retries with 0
+    await act(async () => button('保存新版本').click());
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'market.marginFloor.set', payload: { family: 'garment', minMarginPercent: '15', effectiveFrom: '2026-10-14', reason: '初稿' } },
+      { expectedRevision: 0 },
+    );
+
+    // Monotonic ack: receipt returned 3 while prop regresses to 1 -> next edit locks at 3
+    bridge.current = { ...bridge.current, workspace: { id: 'ws-mf', revision: 1 } };
+    await rerender();
+    await fill('最低毛利率', '16');
+    await fill('底价线调整原因', '二稿');
+    await act(async () => button('保存新版本').click());
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'market.marginFloor.set', payload: { family: 'garment', minMarginPercent: '16', effectiveFrom: '2026-10-14', reason: '二稿' } },
+      { expectedRevision: 3 },
+    );
+
+    // Last call returned no revision -> consumed 3 suppresses stale <= 3 (single-arg)
+    bridge.current = { ...bridge.current, workspace: { id: 'ws-mf', revision: 3 } };
+    await rerender();
+    await fill('最低毛利率', '17');
+    await fill('底价线调整原因', '三稿');
+    await act(async () => button('保存新版本').click());
+    expect(bridge.current.run.mock.calls.at(-1)).toHaveLength(1);
+
+    // Revert to clean then advance strictly to 4 -> clears consumed and re-syncs to 4
+    await fill('最低毛利率', '18');
+    await fill('最低毛利率', '');
+    bridge.current = { ...bridge.current, workspace: { id: 'ws-mf', revision: 4 } };
+    await rerender();
+    await fill('最低毛利率', '18');
+    await fill('底价线调整原因', '四稿');
+    bridge.current = { ...bridge.current, workspace: { id: 'ws-mf', revision: 8 } };
+    await rerender();
+    await act(async () => button('保存新版本').click());
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'market.marginFloor.set', payload: { family: 'garment', minMarginPercent: '18', effectiveFrom: '2026-10-14', reason: '四稿' } },
+      { expectedRevision: 4 },
+    );
+  });
+
+  it('W147: PricingParamsPanel dirty-locks expectedRevision (incl. 0), retries original on failure, re-syncs when reverted, and handles legacy mocks', async () => {
+    const rerender = () => act(async () => root!.render(<MistRoot><ToastProvider><PricingParamsPanel /></ToastProvider></MistRoot>));
+    bridge.current = {
+      ...bridge.current,
+      workspace: { id: 'ws-pp', revision: 0 },
+      run: vi.fn()
+        .mockRejectedValueOnce(new Error('409 conflict'))
+        .mockResolvedValueOnce({ revision: 2, result: { id: 'p1' } })
+        .mockResolvedValueOnce({ result: { id: 'p2' } }),
+    };
+    await render(<PricingParamsPanel />);
+
+    // Dirty at rev 0 -> background advances to 6 -> still sends 0
+    await fill('标准成本加成率', '20');
+    await fill('参数调整原因', '初稿');
+    bridge.current = { ...bridge.current, workspace: { id: 'ws-pp', revision: 6 } };
+    await rerender();
+    await act(async () => button('保存参数版本').click());
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'platform.pricingParams.set', payload: { family: 'garment', profitMargin: '20', commissionRate: '0', effectiveFrom: '2026-10-14', reason: '初稿' } },
+      { expectedRevision: 0 },
+    );
+    // Revert to clean -> re-syncs to 6
+    await fill('标准成本加成率', '');
+    await fill('参数调整原因', '');
+    await fill('标准成本加成率', '21');
+    await fill('参数调整原因', '再稿');
+    bridge.current = { ...bridge.current, workspace: { id: 'ws-pp', revision: 9 } };
+    await rerender();
+    await act(async () => button('保存参数版本').click());
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'platform.pricingParams.set', payload: { family: 'garment', profitMargin: '21', commissionRate: '0', effectiveFrom: '2026-10-14', reason: '再稿' } },
+      { expectedRevision: 6 },
+    );
+
+    // Legacy mock without revision sends single-arg call
+    bridge.current = { ...bridge.current, workspace: { id: 'ws-pp-legacy' } };
+    await rerender();
+    await fill('标准成本加成率', '22');
+    await fill('参数调整原因', '旧版');
+    await act(async () => button('保存参数版本').click());
+    expect(bridge.current.run.mock.calls.at(-1)).toHaveLength(1);
+  });
 });
