@@ -8,6 +8,7 @@ import { AiGuideProvider, useAiGuide } from './aiGuide';
 import {
   DEFAULT_AGENT_STEP_DELAY_MS,
   UiAgentExecutor,
+  findComboboxOptions,
   hasExecutableAgentSteps,
   isSensitiveActionTarget,
   isSensitiveElement,
@@ -2043,5 +2044,117 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
     } finally {
       root.remove();
     }
+  });
+
+  it('W76 P1-11: findComboboxOptions ignores static .mist-mail-list[role="listbox"] rows and matches floating fixed/absolute menus', () => {
+    const trigger = document.createElement('button');
+    trigger.type = 'button';
+    trigger.setAttribute('role', 'combobox');
+    document.body.append(trigger);
+
+    // 1) Static .mist-mail-list[role="listbox"] with [role="option"] buttons (even inside a fixed modal)
+    const fixedModal = document.createElement('div');
+    fixedModal.style.position = 'fixed';
+    const mailList = document.createElement('div');
+    mailList.className = 'mist-mail-list';
+    mailList.setAttribute('role', 'listbox');
+    mailList.style.position = 'static';
+    const mailRow = document.createElement('button');
+    mailRow.type = 'button';
+    mailRow.setAttribute('role', 'option');
+    mailRow.textContent = '订单跟进邮件';
+    let mailRowClicked = 0;
+    mailRow.addEventListener('click', () => { mailRowClicked += 1; });
+    mailList.append(mailRow);
+    fixedModal.append(mailList);
+    document.body.append(fixedModal);
+
+    // 2) Bare [role="option"] in static container
+    const staticWrap = document.createElement('div');
+    staticWrap.style.position = 'static';
+    const bareStaticOpt = document.createElement('div');
+    bareStaticOpt.setAttribute('role', 'option');
+    bareStaticOpt.textContent = '静态项';
+    staticWrap.append(bareStaticOpt);
+    document.body.append(staticWrap);
+
+    // Neither static listbox option nor bare static option may be picked
+    expect(findComboboxOptions(trigger)).toEqual([]);
+    expect(setReactControlValue(trigger, '订单跟进邮件')).toBe(false);
+    expect(mailRowClicked).toBe(0);
+
+    // 3) Floating position: fixed listbox matches
+    const fixedMenu = document.createElement('div');
+    fixedMenu.setAttribute('role', 'listbox');
+    fixedMenu.style.position = 'fixed';
+    const fixedOpt = document.createElement('div');
+    fixedOpt.setAttribute('role', 'option');
+    fixedOpt.textContent = '固定浮层选项';
+    fixedMenu.append(fixedOpt);
+    document.body.append(fixedMenu);
+    expect(findComboboxOptions(trigger)).toEqual([fixedOpt]);
+    fixedMenu.remove();
+
+    // 4) Floating position: absolute listbox matches
+    const absMenu = document.createElement('div');
+    absMenu.setAttribute('role', 'listbox');
+    absMenu.style.position = 'absolute';
+    const absOpt = document.createElement('div');
+    absOpt.setAttribute('role', 'option');
+    absOpt.textContent = '绝对浮层选项';
+    absMenu.append(absOpt);
+    document.body.append(absMenu);
+    expect(findComboboxOptions(trigger)).toEqual([absOpt]);
+    absMenu.remove();
+
+    // 5) Floating Mist dropdown class matches even without computed position in jsdom
+    const mistMenu = document.createElement('div');
+    mistMenu.className = 'mist-menu mist-select-menu';
+    mistMenu.setAttribute('role', 'listbox');
+    const mistOpt = document.createElement('div');
+    mistOpt.setAttribute('role', 'option');
+    mistOpt.textContent = '下拉选项';
+    mistMenu.append(mistOpt);
+    document.body.append(mistMenu);
+    expect(findComboboxOptions(trigger)).toEqual([mistOpt]);
+    mistMenu.remove();
+
+    // 6) Guide card / agent bar floating listboxes remain excluded
+    const guideCard = document.createElement('div');
+    guideCard.className = 'mist-guide-card';
+    const guideMenu = document.createElement('div');
+    guideMenu.setAttribute('role', 'listbox');
+    guideMenu.style.position = 'fixed';
+    const guideOpt = document.createElement('div');
+    guideOpt.setAttribute('role', 'option');
+    guideOpt.textContent = '引导浮层选项';
+    guideMenu.append(guideOpt);
+    guideCard.append(guideMenu);
+    document.body.append(guideCard);
+    expect(findComboboxOptions(trigger)).toEqual([]);
+    guideCard.remove();
+
+    // 7) Bare [role="option"] inside a non-dropdown fixed .mist-dialog / [role="dialog"] / .mist-drawer must NOT match
+    const plainDialog = document.createElement('div');
+    plainDialog.className = 'mist-dialog';
+    plainDialog.setAttribute('role', 'dialog');
+    plainDialog.style.position = 'fixed';
+    const dialogRowOpt = document.createElement('div');
+    dialogRowOpt.setAttribute('role', 'option');
+    dialogRowOpt.textContent = '对话框内裸选项';
+    plainDialog.append(dialogRowOpt);
+    document.body.append(plainDialog);
+    expect(findComboboxOptions(trigger)).toEqual([]);
+    // A real floating dropdown portal inside the dialog STILL matches
+    const innerDrop = document.createElement('div');
+    innerDrop.className = 'mist-menu mist-select-menu';
+    innerDrop.style.position = 'fixed';
+    const innerDropOpt = document.createElement('div');
+    innerDropOpt.setAttribute('role', 'option');
+    innerDropOpt.textContent = '对话框内真下拉选项';
+    innerDrop.append(innerDropOpt);
+    plainDialog.append(innerDrop);
+    expect(findComboboxOptions(trigger)).toEqual([innerDropOpt]);
+    plainDialog.remove();
   });
 });

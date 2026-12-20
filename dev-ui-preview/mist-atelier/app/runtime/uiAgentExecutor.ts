@@ -1,4 +1,7 @@
 import {
+  FLOATING_DROPDOWN_SELECTOR,
+  isFloatingRoleOverlay,
+  isOverlayNodeVisible,
   resolveGuideElement,
   type AiGuideAction,
   type AiGuideStep as OverlayAiGuideStep,
@@ -683,10 +686,7 @@ export function setReactControlValue(el: HTMLElement, value: string): boolean {
     if (el.getAttribute('role') === 'combobox') {
       el.focus?.();
       el.click();
-      const listboxId = el.getAttribute('aria-controls') || el.getAttribute('aria-owns');
-      const scope: ParentNode = (listboxId && document.getElementById(listboxId)) || document;
-      const options = Array.from(scope.querySelectorAll<HTMLElement>('[role="option"]'))
-        .filter(opt => !isOptionDisabled(opt));
+      const options = findComboboxOptions(el);
       const matched = matchComboboxOption(options, value, 'fuzzy');
       if (matched) {
         matched.click();
@@ -834,7 +834,24 @@ function isOptionDisabled(opt: HTMLElement): boolean {
     || opt.hasAttribute('data-disabled');
 }
 
-function findComboboxOptions(trigger: HTMLElement): HTMLElement[] {
+const COMBOBOX_OVERLAY_EXCLUDE = '.mist-guide-card, .mist-ui-agent-bar, .mist-ai-float';
+const NON_DROPDOWN_OVERLAY_SELECTOR = '[role="dialog"], [role="alertdialog"], .mist-dialog, .mist-drawer';
+
+function isOptionInFloatingOverlay(opt: HTMLElement): boolean {
+  if (opt.closest(COMBOBOX_OVERLAY_EXCLUDE)) return false;
+  const listbox = opt.closest<HTMLElement>('[role="listbox"]');
+  if (listbox) return isFloatingRoleOverlay(listbox, COMBOBOX_OVERLAY_EXCLUDE);
+  const dropdown = opt.closest<HTMLElement>(FLOATING_DROPDOWN_SELECTOR);
+  if (dropdown) return isFloatingRoleOverlay(dropdown, COMBOBOX_OVERLAY_EXCLUDE);
+  for (let cur: HTMLElement | null = opt; cur; cur = cur.parentElement) {
+    if (cur.matches(NON_DROPDOWN_OVERLAY_SELECTOR) && !cur.matches(FLOATING_DROPDOWN_SELECTOR)) return false;
+    const pos = window.getComputedStyle(cur).position;
+    if (pos === 'fixed' || pos === 'absolute') return isFloatingRoleOverlay(cur, COMBOBOX_OVERLAY_EXCLUDE);
+  }
+  return false;
+}
+
+export function findComboboxOptions(trigger: HTMLElement): HTMLElement[] {
   if (typeof document === 'undefined') return [];
   const listboxId = trigger.getAttribute('aria-controls') || trigger.getAttribute('aria-owns');
   if (listboxId) {
@@ -847,15 +864,15 @@ function findComboboxOptions(trigger: HTMLElement): HTMLElement[] {
   }
 
   const listboxes = Array.from(document.querySelectorAll<HTMLElement>('[role="listbox"]'))
-    .filter(box => isElementVisibleInDoc(box) && !box.closest('.mist-guide-card, .mist-ui-agent-bar, .mist-ai-float'));
+    .filter(box => isFloatingRoleOverlay(box, COMBOBOX_OVERLAY_EXCLUDE));
   for (let i = listboxes.length - 1; i >= 0; i -= 1) {
     const opts = Array.from(listboxes[i].querySelectorAll<HTMLElement>('[role="option"]'))
-      .filter(opt => isElementVisibleInDoc(opt) && !isOptionDisabled(opt));
+      .filter(opt => isOverlayNodeVisible(opt) && !isOptionDisabled(opt));
     if (opts.length) return opts;
   }
 
   return Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
-    .filter(opt => isElementVisibleInDoc(opt) && !isOptionDisabled(opt) && !opt.closest('.mist-guide-card, .mist-ui-agent-bar, .mist-ai-float'));
+    .filter(opt => isOverlayNodeVisible(opt) && !isOptionDisabled(opt) && isOptionInFloatingOverlay(opt));
 }
 
 function normalizeOptionText(raw: string | null | undefined): string {
