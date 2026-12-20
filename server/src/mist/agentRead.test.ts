@@ -1714,6 +1714,7 @@ describe('agentRead Track M extensions', () => {
         deliveryTerms: 'FOB', paymentTerms: 'T/T', status: 'Draft', total: '100', lines: [],
         deliveryEvidence: '', responseEvidence: '', requiresApproval: true, costingSnapshots: [], feedback: [], convertedOrderId: null,
         approval: { id: 'ap-nd', status: 'rejected', note: '毛利率 11.5% 过低' },
+        approvalHistory: [['malformed-entry']],
       } as any,
     );
     const salesActor = actorWith(['quotations:read']);
@@ -1732,16 +1733,19 @@ describe('agentRead Track M extensions', () => {
     const maskedNoDetails = agentGet(state, salesActor, 'quotation', 'qt-note-nodetails').data as any;
     expect(maskedNoDetails.approval.note).not.toContain('11.5');
     expect(maskedNoDetails.approval.note).toContain('已隐藏');
+    expect(Array.isArray(maskedNoDetails.approvalHistory[0])).toBe(true);
+    expect(maskedNoDetails.approvalHistory[0]).toEqual(['malformed-entry']);
 
     const full = agentGet(state, privActor, 'quotation', 'qt-note').data as any;
     expect(full.approval.note).toContain('18.5%');
     expect(full.approvalHistory[0].note).toContain('margin floor 20%');
   });
 
-  it('W174: hides stored fabric_cost_snapshot supplierQuoteCny and quoteComparison without suppliers:read or sensitive:cost', () => {
+  it('W174: hides stored fabric_cost_snapshot note, supplierQuoteCny and quoteComparison appropriately by scope', () => {
     const state = createMistState({ id: () => 'w174-fc', now: '2026-12-20T00:00:00Z', actorName: 'buyer' }, 'empty');
     state.platform.fabricCostSnapshots = [{
       id: 'fcsnap-quote', code: 'FC-Q-1', standardId: 'fcs-1', standardName: '合成染织厂', standardVersion: 1, supplierId: 'sup-1', fabricName: '斜纹毛呢',
+      note: '合成染织厂报 120 元/米，澳毛原料成本 60 元/米',
       input: { meterWeightGsm: 450, yarnCount: 20, colorCount: 1, orderMeters: 1000, compositions: [{ fiberKey: 'wool', ratioPercent: 100 }], supplierQuoteCny: 120 },
       result: {
         standardId: 'fcs-1', standardName: '合成染织厂', standardVersion: 1,
@@ -1756,21 +1760,29 @@ describe('agentRead Track M extensions', () => {
     const pricingWithCost = actorWith(['pricing:read', 'sensitive:cost']);
 
     const maskedSnap = agentGet(state, pricingOnly, 'fabric_cost_snapshot', 'fcsnap-quote').data as any;
+    expect(maskedSnap.note).toBeUndefined();
     expect(maskedSnap.input.supplierQuoteCny).toBeUndefined();
     expect(maskedSnap.result.quoteComparison).toBeUndefined();
     expect(maskedSnap.result.finalExFactoryPriceCny).toBe(100);
     expect(maskedSnap.result.costBreakdownMasked).toBe(true);
     expect(maskedSnap.result.rawMaterialCostCny).toBeUndefined();
+    const maskedQuery = agentQuery(state, pricingOnly, { type: 'fabric_cost_snapshot' });
+    expect(maskedQuery.results[0].summary.note).toBeUndefined();
+    expect(agentQuery(state, pricingOnly, { type: 'fabric_cost_snapshot', q: '澳毛原料成本' }).results).toHaveLength(0);
 
     const supplierSnap = agentGet(state, pricingWithSuppliers, 'fabric_cost_snapshot', 'fcsnap-quote').data as any;
+    expect(supplierSnap.note).toBeUndefined();
     expect(supplierSnap.input.supplierQuoteCny).toBe(120);
     expect(supplierSnap.result.quoteComparison).toMatchObject({ deviationAmount: 20, status: 'higher' });
     expect(supplierSnap.result.costBreakdownMasked).toBe(true);
     expect(supplierSnap.result.rawMaterialCostCny).toBeUndefined();
+    expect(agentQuery(state, pricingWithSuppliers, { type: 'fabric_cost_snapshot' }).results[0].summary.note).toBeUndefined();
 
     const fullSnap = agentGet(state, pricingWithCost, 'fabric_cost_snapshot', 'fcsnap-quote').data as any;
+    expect(fullSnap.note).toBe('合成染织厂报 120 元/米，澳毛原料成本 60 元/米');
     expect(fullSnap.input.supplierQuoteCny).toBe(120);
     expect(fullSnap.result.quoteComparison).toMatchObject({ deviationAmount: 20 });
     expect(fullSnap.result.rawMaterialCostCny).toBe(60);
+    expect(agentQuery(state, pricingWithCost, { type: 'fabric_cost_snapshot' }).results[0].summary.note).toBe('合成染织厂报 120 元/米，澳毛原料成本 60 元/米');
   });
 });

@@ -379,7 +379,7 @@ function fabricCostSnapshotReadRecord(row: any, actor?: TokenPayload) {
         };
       })()
     : undefined;
-  const { supplierId: _sid, standardName: _sn, ...meta } = row;
+  const { supplierId: _sid, standardName: _sn, note: _note, ...meta } = row;
   return {
     ...meta,
     ...(maskedInput !== undefined ? { input: maskedInput } : {}),
@@ -393,7 +393,7 @@ function isSensitiveMarginApprovalDetail(detail: any): boolean {
   return label === '适用最低毛利率' || label === '低于最低毛利率' || label.startsWith('条目毛利率');
 }
 function stripApprovalMarginDetails(approval: any): any {
-  if (!approval || typeof approval !== 'object') return approval;
+  if (!approval || typeof approval !== 'object' || Array.isArray(approval)) return approval;
   let next: any = approval;
   if (Array.isArray(approval.details)) {
     next = { ...next, details: approval.details.filter((d: any) => !isSensitiveMarginApprovalDetail(d)) };
