@@ -7,7 +7,7 @@ import { PlatformCompanySettingsPage } from './PlatformCompanySettingsPage';
 const m = vi.hoisted(() => ({ session: { sessionKey: 'one', user: { id: 'platform', displayName: '平台', platformCompany: { companyId: 'c1' } } }, read: vi.fn(), save: vi.fn() }));
 vi.mock('../runtime/auth', () => ({ useMistSession: () => m.session }));
 vi.mock('../runtime/platformAdmin', () => ({ platformAdminApi: { companySettings: m.read, saveCompanySettings: m.save } }));
-vi.mock('./SettingsPage', () => ({ SettingsPage: () => { const value = useMistWorkspace(); return <div><span>{value.state?.settings.workspaceName}</span><span>{value.error}</span><button onClick={() => void value.run({ type: 'settings.update', payload: { workspaceName: '新名称' } }).catch(() => {})}>保存</button><button onClick={() => void value.run({ type: 'settings.update', payload: { workspaceName: '锁定版本名称' } }, { expectedRevision: 3 }).catch(() => {})}>按旧版本保存</button></div>; } }));
+vi.mock('./SettingsPage', () => ({ SettingsPage: () => { const value = useMistWorkspace(); const [runErr, setRunErr] = React.useState(''); return <div><span>{value.state?.settings.workspaceName}</span><span>{value.error}</span><span data-run-err>{runErr}</span><button onClick={() => void value.run({ type: 'settings.update', payload: { workspaceName: '新名称' } }).catch(() => {})}>保存</button><button onClick={() => void value.run({ type: 'settings.update', payload: { workspaceName: '锁定版本名称' } }, { expectedRevision: 3 }).catch(() => {})}>按旧版本保存</button><button onClick={() => void value.run({ type: 'settings.update', payload: { workspaceName: '无效负版本' } }, { expectedRevision: -1 }).catch(e => setRunErr(e instanceof Error ? e.message : String(e)))}>负版本保存</button><button onClick={() => void value.run({ type: 'settings.update', payload: { workspaceName: '无效小数版本' } }, { expectedRevision: 1.5 }).catch(e => setRunErr(e instanceof Error ? e.message : String(e)))}>小数版本保存</button><button onClick={() => void value.run({ type: 'settings.update', payload: { workspaceName: '无效超前版本' } }, { expectedRevision: 99 }).catch(e => setRunErr(e instanceof Error ? e.message : String(e)))}>超前版本保存</button></div>; } }));
 const snapshot = (companyId: string, name: string) => ({ companyId, workspaceId: 'workspace-'+companyId, ownerId: 'company-owner', revision: 3, settings: { workspaceName: name, notifications: { qc: true, shipping: true, suggestions: false, digest: false } }, events: [] });
 let root: Root, host: HTMLDivElement;
 const paint = () => act(async () => root.render(<MistWorkspaceScope value={{} as any}><PlatformCompanySettingsPage /></MistWorkspaceScope>));
@@ -93,4 +93,11 @@ it('W162 P1-1: preserves caller-supplied options.expectedRevision even after sna
   const lockedBtn = [...host.querySelectorAll('button')].find(b => b.textContent === '按旧版本保存')!;
   await act(async () => { lockedBtn.click(); }); await settle();
   expect(m.save).toHaveBeenCalledWith('c1', expect.objectContaining({ expectedRevision: 3, patch: { workspaceName: '锁定版本名称' } }));
+  m.save.mockClear();
+  for (const label of ['负版本保存', '小数版本保存', '超前版本保存']) {
+    const btn = [...host.querySelectorAll('button')].find(b => b.textContent === label)!;
+    await act(async () => { btn.click(); }); await settle();
+    expect(host.querySelector('[data-run-err]')?.textContent).toBe('编辑版本无效，请重新打开后核对');
+    expect(m.save).not.toHaveBeenCalled();
+  }
 });

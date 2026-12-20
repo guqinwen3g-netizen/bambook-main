@@ -81,7 +81,7 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
   const unsavedReleaseRef = React.useRef(unsaved.release);
   const unsavedRestoreRef = React.useRef(unsaved.restore);
   const [section, setSection] = React.useState('company');
-  const [error, setError] = React.useState('');
+  const [error, setError] = React.useState<{ kind: 'validation' } | { kind: 'message'; text: string } | { kind: 'fallback'; key: string } | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [draft, setDraft] = React.useState<{ scope: string; values: DraftValues }>(() => ({ scope, values: readDraft(workspace.state?.settings) }));
 
@@ -112,7 +112,7 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
       recoverSeq.current += 1;
       recoveringRef.current = false;
       setBusy(false);
-      setError('');
+      setError(null);
       setDraft({ scope, values: readDraft(workspace.state?.settings) });
       return;
     }
@@ -197,12 +197,12 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
     }
     setIsDirty(dirty.current.size > 0);
     setDraft(previous => ({ scope, values: { ...(previous.scope === scope ? previous.values : baseline), [key]: value } }));
-    setError('');
+    setError(null);
   };
   const save = async () => {
     if (blocked || savingRef.current) return;
     const problem = validateLocalCompanyDraft(values);
-    if (problem) { setError(problem); return; }
+    if (problem) { setError({ kind: 'validation' }); return; }
     const token = draftRevisionRef.current ?? captureRevision();
     const boundScope = token.scope;
     const normalized = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, value.trim()])) as DraftValues;
@@ -215,7 +215,7 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
       profileEmail: normalized.profileEmail, companyProfile,
       ...(bankChanged ? { bankChangeReason: '本机演示公司资料维护' } : {}),
     };
-    savingRef.current = true; setBusy(true); setError('');
+    savingRef.current = true; setBusy(true); setError(null);
     try {
       await runWithLock({ type: 'settings.update', payload }, token);
       if (!isTokenCurrent(token)) return;
@@ -224,7 +224,7 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
       dirty.current.clear(); setIsDirty(false); setDraft({ scope: boundScope, values: normalized });
       toast(uiText('本地公司资料已保存'));
     } catch (failure) {
-      if (isTokenCurrent(token)) { unsavedRestoreRef.current(); setError(failure instanceof Error ? failure.message : uiText('本地资料保存失败')); }
+      if (isTokenCurrent(token)) { unsavedRestoreRef.current(); setError(failure instanceof Error ? { kind: 'message', text: failure.message } : { kind: 'fallback', key: '本地资料保存失败' }); }
     } finally {
       if (isTokenCurrent(token)) { savingRef.current = false; setBusy(false); }
     }
@@ -235,17 +235,19 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
     const boundEpoch = scopeEpochRef.current;
     const seq = ++recoverSeq.current;
     recoveringRef.current = true;
-    setError('');
+    setError(null);
     try { await workspace.recover(); }
-    catch (failure) { if (mounted.current && currentScope.current === boundScope && scopeEpochRef.current === boundEpoch && seq === recoverSeq.current) setError(failure instanceof Error ? failure.message : uiText('原请求核对失败')); }
+    catch (failure) { if (mounted.current && currentScope.current === boundScope && scopeEpochRef.current === boundEpoch && seq === recoverSeq.current) setError(failure instanceof Error ? { kind: 'message', text: failure.message } : { kind: 'fallback', key: '原请求核对失败' }); }
     finally { if (currentScope.current === boundScope && scopeEpochRef.current === boundEpoch && seq === recoverSeq.current) recoveringRef.current = false; }
   };
+
+  const errorMessage = error ? error.kind === 'validation' ? validateLocalCompanyDraft(values) : error.kind === 'fallback' ? uiText(error.key) : error.text : '';
 
   if (!localMode) return <MistPage><PageHeader title={uiText("管理后台")} /><Card><EmptyState title={uiText("此资料页仅用于本机演示公司")} description={uiText("当前会话使用服务器账号，请打开对应的服务器管理设置。")} /></Card></MistPage>;
 
   const footer = <FormFooter><span className="mist-note">{uiText(busy || workspace.saving ? '正在保存本地资料…' : '保存后应用于本机演示公司')}</span><span className="mist-spacer" /><Button variant="primary" loading={busy} disabled={blocked} onClick={() => void save()}>{uiText("保存资料")}</Button></FormFooter>;
   if (embedded) return <>
-    {error && <FailureNotice title={uiText("资料尚未保存")} detail={error} />}
+    {errorMessage && <FailureNotice title={uiText("资料尚未保存")} detail={errorMessage} />}
     <Card>
       {!workspace.state ? <div className="mist-col" style={{ gap: 12, padding: '12px 0', maxWidth: 680 }} role="status" aria-busy="true" aria-label={uiText('正在读取本地空间')}><Skeleton height={18} width="36%" /><Skeleton height={12} /><Skeleton height={12} width="72%" /></div> : <>
         <FormSection title={uiText("本机身份")}>
@@ -267,7 +269,7 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
   const fields = section === 'company' ? COMPANY_FIELDS : EXPORT_FIELDS;
   return <MistPage>
     <PageHeader eyebrow={uiText("管理与工具 · 本机演示公司")} title={uiText("管理后台")} actions={<Pill tone="neutral">{uiText("本地开发模式")}</Pill>} />
-    {(error || workspace.error) && <FailureNotice title={uiText("资料尚未保存")} detail={error || workspace.error} retry={workspace.error && !busy ? () => void workspace.refresh() : undefined} retryLabel="重新读取" />}
+    {(errorMessage || workspace.error) && <FailureNotice title={uiText("资料尚未保存")} detail={errorMessage || workspace.error} retry={workspace.error && !busy ? () => void workspace.refresh() : undefined} retryLabel="重新读取" />}
     {workspace.pending && <Banner tone="warn" title={uiText("上一次保存结果待核对")} actions={<Button disabled={busy || workspace.saving} onClick={() => void recover()}>{uiText("核对原请求")}</Button>}>{uiText("输入已保留，核对完成后再继续保存。")}</Banner>}
     <div className="mist-wizard">
       <VerticalSteps mode="page" current={section} onSelect={setSection} steps={[

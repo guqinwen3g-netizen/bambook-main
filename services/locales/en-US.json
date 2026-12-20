@@ -6752,6 +6752,5 @@
   "常用结算币种须为三位英文字母": "Settlement currency must be 3 English letters",
   "小组信息读取失败": "Failed to load team details",
   "小组资料不可用，请重新打开后核对。": "Team details are unavailable. Reopen and verify.",
-  "部门资料不可用，请重新打开后核对。": "Department details are unavailable. Reopen and verify.",
   "周报存档失败": "Failed to archive weekly report"
 }

@@ -296,6 +296,10 @@ it('W162 P2-8: re-renders immediately on language switch and translates validati
     });
     expect(host.textContent).toContain('Save information');
     expect(host.textContent).toContain('Data not yet saved');
+    expect(host.textContent).toContain('Company Contact Email format is invalid');
+    const notice = host.querySelector('.mist-banner');
+    expect(notice?.textContent).toContain('Company Contact Email format is invalid');
+    expect(notice?.textContent).not.toMatch(/[\u4e00-\u9fff]/);
 
     expect(validateLocalCompanyDraft({ workspaceName: '', profileName: 'A', profileEmail: '', ...profile })).toBe('Company name must be 1 to 120 characters');
     expect(validateLocalCompanyDraft({ workspaceName: 'W', profileName: '', profileEmail: '', ...profile })).toBe('Display name must be 1 to 120 characters');

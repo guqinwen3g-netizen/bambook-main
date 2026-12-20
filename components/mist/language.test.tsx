@@ -5165,4 +5165,16 @@ describe('W126 regex safety guards & B2 reconciliation/collection terminology', 
       setInterfaceLanguage('zh-CN');
     }
   });
+
+  it('W162: guards {0}格式不正确 as template-only so uiText never hijacks 邮箱格式不正确', async () => {
+    try {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+      expect(TEMPLATE_ONLY_PATTERN_KEYS.has('{0}格式不正确')).toBe(true);
+      expect(uiText('邮箱格式不正确')).toBe('邮箱格式不正确');
+      expect(uiText('邮箱格式不正确')).not.toBe('邮箱 format is invalid');
+    } finally {
+      setInterfaceLanguage('zh-CN');
+    }
+  });
 });
