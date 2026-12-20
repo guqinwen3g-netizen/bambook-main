@@ -165,7 +165,7 @@ describe('isValidAssistantResult', () => {
     // 直接核对后端 server/src/mist/assistant.ts 全部 source: { id: '<prefix>:' + ..., view: '<view>' }，防未来漂移
     const backendPath = path.resolve(__dirname, '../../../../server/src/mist/assistant.ts');
     const backendSrc = fs.readFileSync(backendPath, 'utf8');
-    const sourcePattern = /source:\s*\{\s*id:\s*'([a-zA-Z0-9]+):'\s*\+[^\n]*?view:\s*'([a-z0-9/_:-]+)'/g;
+    const sourcePattern = /source:\s*\{\s*id:\s*'([a-zA-Z0-9]+):'\s*\+[\s\S]{0,400}?view:\s*'([a-z0-9/_:-]+)'/g;
     const discovered = new Map<string, Set<string>>();
     for (const match of backendSrc.matchAll(sourcePattern)) {
       const [, prefix, view] = match;

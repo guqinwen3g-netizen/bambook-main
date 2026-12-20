@@ -599,7 +599,7 @@ describe('Wave 29 Track 1 P0-2: agent.proposal.create 统一解包（共享产�
             qty: '100',
             unit: '件',
             price: '45.00',
-            cost: '25.00',
+            cost: '',
           }],
         },
       },
