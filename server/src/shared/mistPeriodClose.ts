@@ -39,7 +39,10 @@ function datedFacts(root: Root): Dated[] {
   const paymentDate = new Map((root.payments || []).map(p => [p.id, p.date]));
   for (const r of root.receipts || []) put('receipt:' + r.id, month(r.date), { ...r, state: undefined, suggest: undefined, confidence: undefined, remaining: undefined });
   for (const a of allocationFacts(root)) put('allocation:' + a.id, month(allocationDate(a, receiptDate.get(a.receiptId) || '')), a);
-  for (const r of root.financeReversals || []) if (r.kind === 'allocation') put('allocationReversal:' + r.id, instantMonth(r.at), r);
+  for (const r of root.financeReversals || []) {
+    if (r.kind === 'allocation') put('allocationReversal:' + r.id, instantMonth(r.at), r);
+    else if (r.kind === 'payment') put('paymentReversalRecord:' + r.id, instantMonth(r.at), r);
+  }
   for (const a of root.orderFunding?.assignments || []) {
     // Lock immutable creation core and each history entry by its own operation month so open-month reassignments/releases on closed-month receipts remain allowed.
     const hist = a.history || [];
@@ -114,9 +117,15 @@ function datedFacts(root: Root): Dated[] {
   for (const claim of root.platform?.claims || []) {
     for (const rec of claim.coordination?.recoveries || []) {
       for (const s of rec.settlements || []) {
-        if (s.kind !== 'receipt') continue;
-        // Hooking or reversing a factory recovery receipt reclassifies that bank receipt's month between 1221 and 2203.
-        put(`claimRecoveryReceipt:${claim.id}:${rec.id}:${s.id}`, month(receiptDate.get(s.receiptId || '')) || month(s.date) || instantMonth(s.at), s);
+        if (s.kind === 'receipt') {
+          // Hooking or reversing a factory recovery receipt reclassifies that bank receipt's month between 1221 and 2203.
+          put(`claimRecoveryReceipt:${claim.id}:${rec.id}:${s.id}`, month(receiptDate.get(s.receiptId || '')) || month(s.date) || instantMonth(s.at), s);
+        } else {
+          // Noncash recovery settlements lock their core by settlement date (fallback operation month) and reversals by operation month.
+          const revMonth = s.reversed ? instantMonth(s.reversed.at) : '';
+          put(`claimRecoverySettlement:${claim.id}:${rec.id}:${s.id}`, month(s.date) || instantMonth(s.at), { ...s, reversed: revMonth ? undefined : s.reversed });
+          if (s.reversed) put(`claimRecoverySettlementReversal:${claim.id}:${rec.id}:${s.id}`, revMonth, s.reversed);
+        }
       }
     }
   }

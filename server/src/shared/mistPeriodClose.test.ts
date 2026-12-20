@@ -937,4 +937,41 @@ describe('Wave 97 Track D: orderFunding 按创建核心与历史操作月锁定 
     run({ type: 'rebate.claim.withdraw', payload: { id: claimId, reason: '十月撤回重报' } });
     expect(state.exportRebate!.claims[0].state).toBe('withdrawn');
   });
+
+  it('W123 SHOULD_FIX #9: 锁定已结账月的付款冲回记录与非 receipt 追偿结算核心（允许开放月冲回非 receipt 追偿）', () => {
+    const c: MistContext = { id: (() => { let n = 0; return () => `w123-pc-${++n}`; })(), now: '2026-10-20T02:00:00Z', actorId: 'fin', actorName: '林舒' };
+    const state = createMistState(c, 'empty');
+    state.periodCloses = [{ month: '2026-09', closedAt: '2026-10-05T02:00:00Z', closedBy: '林舒', note: '九月结账' }];
+    state.financeReversals = [{ id: 'frev-pay-sep', kind: 'payment', targetId: 'pay-sep', amount: 100, currency: 'USD', reason: '冲回', at: '2026-09-25T02:00:00Z', actor: '林舒', voucherId: 'v-rev' }];
+    const tamperedPayRev = structuredClone(state);
+    tamperedPayRev.financeReversals![0].reason = '被篡改';
+    expect(() => assertClosedPeriodsUntouched(state, tamperedPayRev)).toThrow('2026-09 已结账');
+    const deletedPayRev = structuredClone(state);
+    deletedPayRev.financeReversals = [];
+    expect(() => assertClosedPeriodsUntouched(state, deletedPayRev)).toThrow('2026-09 已结账');
+
+    state.platform.claims = [{
+      id: 'clm-nc', code: 'CLM-NC', state: 'Open',
+      coordination: {
+        recoveries: [{
+          id: 'rec-nc', supplierId: 'sup-1', supplierName: '甲', currency: 'CNY', state: 'Settled', method: 'noncash', agreed: 500, events: [],
+          settlements: [{ id: 'st-nc-sep', kind: 'noncash', amount: 500, currency: 'CNY', date: '2026-09-18', reference: 'NC-SEP', at: '2026-09-18T02:00:00Z', by: '协调', byId: 'coord' }],
+        }],
+      },
+    }] as any;
+    const tamperedNc = structuredClone(state);
+    tamperedNc.platform.claims[0].coordination!.recoveries[0].settlements![0].amount = 1;
+    expect(() => assertClosedPeriodsUntouched(state, tamperedNc)).toThrow('2026-09 已结账');
+    const backdatedNcRev = structuredClone(state);
+    backdatedNcRev.platform.claims[0].coordination!.recoveries[0].settlements![0].reversed = { at: '2026-09-29T02:00:00Z', by: '协调', byId: 'coord', reason: '倒签冲回' };
+    expect(() => assertClosedPeriodsUntouched(state, backdatedNcRev)).toThrow('2026-09 已结账');
+    const openMonthNcRev = structuredClone(state);
+    openMonthNcRev.platform.claims[0].coordination!.recoveries[0].settlements![0].reversed = { at: '2026-10-12T02:00:00Z', by: '协调', byId: 'coord', reason: '十月冲回' };
+    expect(() => assertClosedPeriodsUntouched(state, openMonthNcRev)).not.toThrow();
+    const tamperedOpenNcRev = structuredClone(openMonthNcRev);
+    tamperedOpenNcRev.periodCloses!.push({ month: '2026-10', closedAt: '2026-11-05T02:00:00Z', closedBy: '林舒', note: '十月结账' });
+    const afterTamperOpen = structuredClone(tamperedOpenNcRev);
+    afterTamperOpen.platform.claims[0].coordination!.recoveries[0].settlements![0].reversed!.reason = '改写';
+    expect(() => assertClosedPeriodsUntouched(tamperedOpenNcRev, afterTamperOpen)).toThrow('2026-10 已结账');
+  });
 });

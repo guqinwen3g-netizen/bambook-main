@@ -523,3 +523,14 @@ it('W118: converges invoice table min widths and localizes CSV export in en-US w
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W123 SHOULD_FIX #8: 仅核销跨币种到账时禁用登记银行扣费并提示币种不一致原因', () => {
+  const s = store.value.state;
+  s.receipts.push({ id: 'r-eur', code: 'BANK-EUR', date: '2026-10-02', payer: '客户', amount: 15, remaining: 0, currency: 'EUR', ref: 'EUR-REF', state: 'matched' });
+  s.allocations = [{ id: 'alloc-eur', receiptId: 'r-eur', invoiceId: 'a', amount: 20, currency: 'USD', createdAt: '2026-10-02', actor: '实际财务' }];
+  route.id = 'a';
+  render();
+  const btn = getByRole(host, 'button', { name: '登记银行扣费' }) as HTMLButtonElement;
+  expect(btn.disabled).toBe(true);
+  expect(host.textContent).toContain('到账和发票币种不同，请先核销同币种（USD）到账');
+});

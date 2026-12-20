@@ -32,7 +32,7 @@ import { hasMaterialAtFactory, materialDeliveryRows } from './mistInternalFabric
  */
 import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
 import { resolveEffectiveReviewers, reviewDecision, type MistReviewTask } from './mistReview';
-import { MistCommandError, MAX_MONEY_MINOR_BIG, isRecord, mistMoneyMinor, purchaseLineAmountMinor, assertAccountUsable } from './mistWorkspacePure';
+import { MistCommandError, MAX_MONEY_MINOR_BIG, isRecord, mistMoneyMinor, purchaseLineAmountMinor, assertAccountUsable, safeSumMinor } from './mistWorkspacePure';
 import type { MistState, MistContext, MistPayment } from './mistWorkspace';
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import { relationHoldReason } from './mistRelationHold';
@@ -57,12 +57,12 @@ export type SupplierBill = {
 };
 export type SupplierPayment = {
   id: string; paymentId: string; code: string; supplierId: string; supplier: string; date: string;
-  amount: number; currency: string; reference: string; fileIds: string[]; note: string; createdAt: string; actor: string;
+  amount: number; currency: string; reference: string; fileIds: string[]; note: string; createdAt: string; actor: string; actorId?: string;
   /** 新付款都来自已批准的付款申请；旧记录没有此字段。 */
   requestId?: string; purpose?: 'prepayment' | 'bill' | 'settlement'; purchaseId?: string; planId?: string;
   /** 按结算不等票付款时的来源结算。 */ settlementId?: string;
   /** 系统上线前已付、无付款申请的历史补登；不走审批，留操作人。 */ backfill?: boolean;
-  /** 旧付款（审批规则前登记、无申请）事后对应到付款计划。 */ planLinked?: { at: string; actor: string; note: string };
+  /** 旧付款（审批规则前登记、无申请）事后对应到付款计划。 */ planLinked?: { at: string; actor: string; actorId?: string; note: string };
 };
 export type SupplierPaymentAllocation = { id: string; supplierPaymentId: string; billId: string; amount: number; currency: string; at: string; actor: string };
 /** 合同预付款计划：财务按合同条款登记触发条件，不是应付，也不代表到期。 */
@@ -144,19 +144,19 @@ export type SupplierSettlement = {
   state: 'pending' | 'confirmed' | 'returned' | 'cancelled' | 'reversed';
   submitterId: string; submittedBy: string; submittedAt: string;
   confirmation?: { actorId: string; actor: string; at: string; suggestedPrepayment: number; prepaymentApplied: number; adjustReason: string; note: string; deductionAmount?: number; deductionFileIds?: string[]; disputeDecisions?: SettlementDisputeDecision[] };
-  returned?: { at: string; actor: string; reason: string }; cancelled?: { at: string; actor: string; reason: string }; reversed?: { at: string; actor: string; reason: string };
+  returned?: { at: string; actor: string; reason: string }; cancelled?: { at: string; actor: string; reason: string }; reversed?: { at: string; actor: string; actorId?: string; reason: string };
 };
 /** 工厂索赔扣款：按售后追偿中工厂同意“从货款中扣”的金额，从指定票据的未付中扣减。冲回保留原记录。 */
 export type SupplierDeduction = {
   id: string; code: string; supplierId: string; supplier: string; currency: string; amount: number;
   claimId: string; claimCode: string; recoveryId: string; billId: string; billCode: string; reference: string; note: string;
-  at: string; actor: string; reversed?: { at: string; actor: string; reason: string };
+  at: string; actor: string; actorId?: string; reversed?: { at: string; actor: string; actorId?: string; reason: string };
 };
 /** 剩余预付处理：短交最终结算后剩余的预付，登记供应商退款或转到同一供应商的其他合同。冲回保留原记录。 */
 export type PrepaymentMove = {
   id: string; code: string; kind: 'refund' | 'transfer'; purchaseId: string; purchaseCode: string; targetPurchaseId?: string; targetPurchaseCode?: string;
   supplierId: string; supplier: string; currency: string; amount: number; date: string; reference: string; reason: string; paymentId?: string;
-  at: string; actor: string; reversed?: { at: string; actor: string; reason: string };
+  at: string; actor: string; actorId?: string; reversed?: { at: string; actor: string; actorId?: string; reason: string };
 };
 /** 反向记录：冲回付款或冲回分配，原记录保留。 */
 export type PayableReversal = { id: string; kind: 'payment' | 'allocation'; targetId: string; parentId?: string; amount: number; currency: string; reason: string; at: string; actor: string };
@@ -250,14 +250,6 @@ function safeAddMinor(a: number, b: number, label = '金额汇总'): number {
   assertSafeMinorInt(b, label);
   return toSafeMinor(BigInt(a) + BigInt(b), label);
 }
-function safeSumMinor(values: Iterable<number>, label = '金额汇总'): number {
-  let total = BigInt(0);
-  for (const v of values) {
-    assertSafeMinorInt(v, label);
-    total += BigInt(v);
-  }
-  return toSafeMinor(total, label);
-}
 const errMessage = (err: unknown) => err instanceof Error && err.message ? err.message : '数据异常，请核对原始单据';
 function strictMinorOrZero(value: unknown, label: string): number {
   if (value === undefined) return 0;
@@ -337,8 +329,10 @@ function purchaseBillingLimitMinor(root: Root, p: { id: string; quantity: number
  */
 export function purchaseAcceptedMinor(root: Root, purchase: { id: string; kind?: string; price: number }) {
   if (purchase.kind !== 'material') return null;
-  const qty4 = settlementReceipts(root, purchase.id).filter(row => !row.pendingReceiver).reduce((n, row) => n + Math.round(Math.max(0, row.receipt.quantity) * 10000), 0);
-  return purchaseLineAmountMinor(qty4 / 10000, purchase.price);
+  const units = settlementReceipts(root, purchase.id)
+    .filter(row => !row.pendingReceiver && row.receipt.quantity > 0)
+    .reduce((n, row) => n + qtyUnits(row.receipt.quantity), BigInt(0));
+  return purchaseLineAmountMinor(qtyFromUnits(units), purchase.price);
 }
 export function purchaseInvoicedMinor(root: Root, purchaseId: string, exceptBillId = '') {
   return safeSumMinor(read(root).bills.filter(b => b.state === 'open' && b.id !== exceptBillId).flatMap(b => b.lines).filter(l => l.purchaseId === purchaseId).map(l => mistMoneyMinor(l.amount)), '合同累计开票金额');
@@ -474,8 +468,13 @@ export function settlementAdvanceCreditsMinor(root: Root, settlementId: string, 
   const s = read(root), out = new Map<string, number>(); let pool = settlementAdvancePaidMinor(root, settlementId, asOf);
   if (!pool) return out;
   const prepay = settlementCreditsMinor(root, settlementId, asOf);
-  for (const b of s.bills.filter(b => b.state === 'open' && (!asOf || (!!billRecognizedDate(b) && billRecognizedDate(b) <= asOf))).sort((a, b) => (a.registeredAt ?? '').localeCompare(b.registeredAt ?? '') || (a.code ?? '').localeCompare(b.code ?? ''))) for (const l of b.lines.filter(l => l.settlementId === settlementId)) {
-    const credit = Math.min(pool, Math.max(0, mistMoneyMinor(l.amount) - mapNumber(prepay, b.id))); if (credit <= 0) continue;
+  for (const b of s.bills.filter(b => b.state === 'open' && (!asOf || (!!billRecognizedDate(b) && billRecognizedDate(b) <= asOf))).sort((a, b) => (a.registeredAt ?? '').localeCompare(b.registeredAt ?? '') || (a.code ?? '').localeCompare(b.code ?? ''))) {
+    if (!pool) break;
+    const lines = b.lines.filter(l => l.settlementId === settlementId);
+    if (!lines.length) continue;
+    const billSettlementMinor = safeSumMinor(lines.map(l => mistMoneyMinor(l.amount)), '票据关联结算金额');
+    const credit = Math.min(pool, Math.max(0, billSettlementMinor - mapNumber(prepay, b.id)));
+    if (credit <= 0) continue;
     addToMap(out, b.id, credit); pool -= credit;
   }
   return out;
@@ -538,12 +537,21 @@ export const ADVANCE_INVOICE_REMIND_DAYS = 30;
 const addDays = (d: string, n: number) => shiftCalendarDay(d, n);
 /** 已进入有效结算（待复核或已确认）的收货记录不能再次结算。 */
 const receiptSettled = (root: Root, receiptId: string, exceptSettlementId = '') => read(root).settlements.some(x => x.id !== exceptSettlementId && (x.state === 'pending' || x.state === 'confirmed') && x.receiptIds.includes(receiptId));
-const settledQuantity = (root: Root, purchaseId: string, exceptSettlementId = '') => Math.round(confirmedSettlements(root, purchaseId).filter(x => x.id !== exceptSettlementId).reduce((n, x) => n + Math.round(x.quantity * 10000), 0)) / 10000;
+const settledQuantityUnits = (root: Root, purchaseId: string, exceptSettlementId = ''): bigint =>
+  confirmedSettlements(root, purchaseId).filter(x => x.id !== exceptSettlementId).reduce((n, x) => n + qtyUnits(x.quantity), BigInt(0));
 const qtyUnits = (q: number): bigint => {
   const s = String(q);
   if (!/^\d{1,9}(\.\d{1,4})?$/.test(s)) fail('数量须为最多四位小数的非负数');
   const [w, f = ''] = s.split('.');
   return BigInt(w) * BigInt(10000) + BigInt(f.padEnd(4, '0'));
+};
+const qtyFromUnits = (units: bigint): number => {
+  if (units < BigInt(0)) fail('数量不能为负数', 'DATA_INVALID');
+  const whole = units / BigInt(10000);
+  const frac = units % BigInt(10000);
+  const value = Number(frac ? `${whole}.${String(frac).padStart(4, '0')}` : String(whole));
+  if (!Number.isFinite(value)) fail('数量汇总超出安全范围', 'DATA_INVALID');
+  return value;
 };
 export const roundHalfUpDivBig = (num: bigint, den: bigint): bigint => {
   if (den <= BigInt(0)) fail('除数必须大于零');
@@ -555,7 +563,7 @@ export function settlementSuggestedPrepaymentMinor(root: Root, settlement: Pick<
   const po = (root.fulfillment?.purchases || []).find(x => x.id === settlement.purchaseId);
   const available = purchasePrepaidMinor(root, settlement.purchaseId) - purchasePrepaymentAppliedMinor(root, settlement.purchaseId, settlement.id) - purchasePrepaymentMovedOutMinor(root, settlement.purchaseId);
   if (!po || available <= 0) return 0;
-  const last = settlement.final || settledQuantity(root, po.id, settlement.id) + settlement.quantity >= po.quantity;
+  const last = settlement.final || settledQuantityUnits(root, po.id, settlement.id) + qtyUnits(settlement.quantity) >= qtyUnits(po.quantity);
   let proportional = 0;
   if (po.quantity > 0 && settlement.quantity > 0) {
     const propBig = roundHalfUpDivBig(BigInt(purchasePrepaidMinor(root, po.id)) * qtyUnits(settlement.quantity), qtyUnits(po.quantity));
@@ -584,7 +592,7 @@ export function shortClosureBlocker(root: Root, purchaseId: string): string {
   if (receipts.some(r => r.quantity > 0 && !receiptSettled(root, r.id))) return '还有未结算的实收，请勾选这些收货做最终结算';
   if (receipts.some(r => r.rejected - receiptReturnedQuantity(r) > 0)) return '还有拒收未登记退换，请先在采购详情登记供应商补发或不再补发';
   if (receipts.some(r => receiptReturnedQuantity(r, 'replace') > 0)) return '有退换登记为供应商补发；补货不再到的，先冲回补发登记、改登不再补发';
-  if (settledQuantity(root, po.id) >= po.quantity) return '累计结算已达合同数量';
+  if (settledQuantityUnits(root, po.id) >= qtyUnits(po.quantity)) return '累计结算已达合同数量';
   return '';
 }
 function assertShortClosure(root: Root, po: { id: string }) { const reason = shortClosureBlocker(root, po.id); if (reason) fail(reason, 'PRECONDITION'); }
@@ -1389,15 +1397,17 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       const receipts = ids.map(id => (root.fulfillment?.receipts || []).find(r => r.id === id) || fail('收货记录不存在', 'NOT_FOUND'));
       for (const r of receipts) { if (r.purchaseId !== po.id) fail('收货记录不属于该合同'); if (r.reversed) fail(`${r.date} 的收货记录已冲回，不能纳入结算`, 'PRECONDITION'); if (receiptSettled(root, r.id)) fail(`${r.date} 的收货记录已在其他结算中`, 'CONFLICT'); }
       assertSettlementReceiptsCounted(root, ids);
-      const quantity = Math.round(receipts.reduce((n, r) => n + Math.round(r.quantity * 10000), 0)) / 10000;
-      const rejected = Math.round(receipts.reduce((n, r) => n + Math.round(r.rejected * 10000), 0)) / 10000;
-      if (!closing && quantity <= 0) fail('所选收货记录没有实收合格数量；拒收数量不计入结算');
+      const quantityUnits = receipts.reduce((n, r) => n + qtyUnits(r.quantity), BigInt(0));
+      const rejectedUnits = receipts.reduce((n, r) => n + qtyUnits(r.rejected), BigInt(0));
+      const quantity = qtyFromUnits(quantityUnits);
+      const rejected = qtyFromUnits(rejectedUnits);
+      if (!closing && quantityUnits <= BigInt(0)) fail('所选收货记录没有实收合格数量；拒收数量不计入结算');
       if (closing) text(p.note, '结案说明（供应商不再交货的依据）', true, 1000);
       const amount = purchaseLineAmountMinor(quantity, po.price);
       const live = s.settlements.filter(x => x.purchaseId === po.id && x.state === 'confirmed').reduce((n, x) => n + BigInt(mistMoneyMinor(x.amount)), BigInt(0));
       if (live + BigInt(amount) > BigInt(purchaseContractMinor(po))) fail(`${po.code} 累计结算金额会超过合同金额；超收部分须先走合同变更`);
       if (p.final !== undefined && typeof p.final !== 'boolean') fail('最终结算标记无效');
-      const final = !!p.final || Math.round(settledQuantity(root, po.id) * 10000) + Math.round(quantity * 10000) >= Math.round(po.quantity * 10000);
+      const final = !!p.final || settledQuantityUnits(root, po.id) + quantityUnits >= qtyUnits(po.quantity);
       if (final) assertFinalSettlementReceipts(root, po.id, ids);
       if (p.disputes !== undefined && (!Array.isArray(p.disputes) || p.disputes.length > 20)) fail('争议 / 扣款格式无效');
       const id = c.id(), code = nextCode('ST', s.settlements, c.now);
@@ -1500,13 +1510,14 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       return { id: st.id };
     }
     case 'payable.settlement.reverse': {
+      if (!c.actorId) fail('需要真实账号', 'FORBIDDEN');
       const st = s.settlements.find(x => x.id === text(p.id, '结算')) || fail('结算不存在', 'NOT_FOUND');
       if (st.state !== 'confirmed') fail('只有已确认的结算可以冲回', 'PRECONDITION');
       if (settlementInvoicedMinor(root, st.id) > 0) fail(`${st.code} 已关联供应商票据，请先作废关联票据再冲回结算`, 'PRECONDITION');
       if (s.requests.some(r => r.purpose === 'settlement' && r.settlementId === st.id && LIVE_REQUEST.includes(r.state))) fail(`${st.code} 有按结算的付款申请或付款，请先撤回申请、冲回付款再冲回结算`, 'PRECONDITION');
       if (st.final && purchasePrepaymentMovedOutMinor(root, st.purchaseId) > 0) fail(`${st.purchaseCode} 的剩余预付已登记退款或转抵，请先冲回这些记录再冲回最终结算`, 'PRECONDITION');
       if (purchasePrepaidMinor(root, st.purchaseId) - purchasePrepaymentAppliedMinor(root, st.purchaseId, st.id) < purchasePrepaymentMovedOutMinor(root, st.purchaseId)) fail('冲回后可抵扣预付会小于已退款 / 转出金额，请先冲回相关记录', 'PRECONDITION');
-      st.state = 'reversed'; st.reversed = { at: c.now, actor: c.actorName, reason: text(p.reason, '冲回原因', true, 500) };
+      st.state = 'reversed'; st.reversed = { at: c.now, actor: c.actorName, actorId: c.actorId, reason: text(p.reason, '冲回原因', true, 500) };
       event(root, c, st.id, `冲回结算 ${st.code}：${st.reversed.reason}；收货记录与预付抵扣释放`);
       return { id: st.id };
     }
@@ -1535,6 +1546,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       return { id: bill.id };
     }
     case 'payable.deduction.register': {
+      if (!c.actorId) fail('需要真实账号', 'FORBIDDEN');
       const recoveryId = text(p.recoveryId, '工厂追偿'), bill = s.bills.find(b => b.id === text(p.billId, '应付票据')) || fail('应付票据不存在', 'NOT_FOUND');
       let claim: ClaimLike | undefined, recovery: NonNullable<ClaimLike['coordination']>['recoveries'][number] | undefined;
       for (const row of claimsOf(root)) { const r = row.coordination?.recoveries.find(x => x.id === recoveryId); if (r) { claim = row; recovery = r; break; } }
@@ -1553,7 +1565,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       const room = billOpenMinor(root, bill) - billRequestedUnpaidMinor(root, bill.id);
       if (amount > room) fail(`${bill.code} 可扣金额 ${fx(major(Math.max(0, room)))} ${bill.currency}（未付扣除待付申请），本次扣款超出`);
       const id = c.id(), code = nextCode('DD', s.deductions, c.now), reference = text(p.reference, '扣款依据（扣款通知 / 对账单）', true, 200);
-      s.deductions.push({ id, code, supplierId: bill.supplierId, supplier: bill.supplier, currency: bill.currency, amount: major(amount), claimId: claim.id, claimCode: claim.code, recoveryId: recovery.id, billId: bill.id, billCode: bill.code, reference, note: text(p.note, '备注', false, 500), at: c.now, actor: c.actorName });
+      s.deductions.push({ id, code, supplierId: bill.supplierId, supplier: bill.supplier, currency: bill.currency, amount: major(amount), claimId: claim.id, claimCode: claim.code, recoveryId: recovery.id, billId: bill.id, billCode: bill.code, reference, note: text(p.note, '备注', false, 500), at: c.now, actor: c.actorName, actorId: c.actorId });
       recovery.settled = major(recoveryDeductedMinor(root, recovery.id) + recoveryOtherFulfilledMinor(recovery));
       const done = amount === left;
       if (done) {
@@ -1567,6 +1579,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       return { id };
     }
     case 'payable.deduction.reverse': {
+      if (!c.actorId) fail('需要真实账号', 'FORBIDDEN');
       const d = s.deductions.find(x => x.id === text(p.id, '索赔扣款')) || fail('索赔扣款不存在', 'NOT_FOUND');
       if (d.reversed) fail(`${d.code} 已冲回`, 'PRECONDITION');
       const claim = claimsOf(root).find(x => x.id === d.claimId), recovery = claim?.coordination?.recoveries.find(r => r.id === d.recoveryId);
@@ -1598,7 +1611,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
         }
       }
       const reason = text(p.reason, '冲回原因', true, 500);
-      d.reversed = { at: c.now, actor: c.actorName, reason };
+      d.reversed = { at: c.now, actor: c.actorName, actorId: c.actorId, reason };
       if (recovery) {
         recovery.state = 'Agreed';
         const remaining = recoveryDeductedMinor(root, recovery.id) + recoveryOtherFulfilledMinor(recovery);
@@ -1632,12 +1645,13 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
     }
     case 'payable.prepayment.refund':
     case 'payable.prepayment.transfer': {
+      if (!c.actorId) fail('需要真实账号', 'FORBIDDEN');
       const po = (root.fulfillment?.purchases || []).find(x => x.id === text(p.purchaseId, '来源合同')) || fail('来源合同不存在', 'NOT_FOUND');
       if (po.state !== 'cancelled' && !confirmedSettlements(root, po.id).some(x => x.final)) fail(`${po.code} 还没有已确认的最终结算，也未取消；剩余预付须在最终结算或合同取消后才能退款或转抵`, 'PRECONDITION');
       const available = purchasePrepaymentAvailableMinor(root, po.id), amount = minor(p.amount, command.type === 'payable.prepayment.refund' ? '退款金额' : '转抵金额');
       if (amount > available) fail(`${po.code} 剩余预付 ${fx(major(available))} ${po.currency}，本次超出`);
       const reason = text(p.reason, command.type === 'payable.prepayment.refund' ? '退款说明' : '转抵依据', true, 500), id = c.id(), code = nextCode('PM', s.prepaymentMoves, c.now);
-      const base = { id, code, purchaseId: po.id, purchaseCode: po.code, supplierId: po.supplierId, supplier: po.supplier, currency: po.currency, amount: major(amount), reason, at: c.now, actor: c.actorName };
+      const base = { id, code, purchaseId: po.id, purchaseCode: po.code, supplierId: po.supplierId, supplier: po.supplier, currency: po.currency, amount: major(amount), reason, at: c.now, actor: c.actorName, actorId: c.actorId };
       if (command.type === 'payable.prepayment.refund') {
         const date = day(p.date, '到账日期'); if (date > today) fail('到账日期不能在未来');
         const reference = text(p.reference, '银行流水号 / 参考号', true, 120);
@@ -1654,11 +1668,12 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       return { id };
     }
     case 'payable.prepayment.reverse': {
+      if (!c.actorId) fail('需要真实账号', 'FORBIDDEN');
       const m = s.prepaymentMoves.find(x => x.id === text(p.id, '剩余预付处理')) || fail('剩余预付处理记录不存在', 'NOT_FOUND');
       if (m.reversed) fail(`${m.code} 已冲回`, 'PRECONDITION');
       if (m.kind === 'transfer' && m.targetPurchaseId && purchasePrepaymentAvailableMinor(root, m.targetPurchaseId) < mistMoneyMinor(m.amount)) fail(`${m.targetPurchaseCode} 已使用转入的预付（结算抵扣、退款或再转出），请先冲回这些记录`, 'PRECONDITION');
       const reason = text(p.reason, '冲回原因', true, 500);
-      m.reversed = { at: c.now, actor: c.actorName, reason };
+      m.reversed = { at: c.now, actor: c.actorName, actorId: c.actorId, reason };
       const refundAccount = root.payments.find(v => v.id === m.paymentId)?.accountId;
       if (m.kind === 'refund') root.payments.push({ id: c.id(), code: nextCode('PAY', root.payments, c.now), date: today, payee: m.supplier, amount: m.amount, currency: m.currency, ref: `冲回退款登记 ${m.code} · ${reason}`, ...(refundAccount ? { accountId: refundAccount } : {}), ...(m.paymentId ? { reversalOf: m.paymentId } : {}) } as MistPayment);
       event(root, c, m.id, `冲回剩余预付${m.kind === 'refund' ? '退款' : '转抵'} ${m.code}：${reason}`);
@@ -1666,6 +1681,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
     }
     case 'payable.payment.backfill': {
       // 系统上线前已付、没有付款申请的款：按凭证补登到付款计划的对应一期，不再补走审批，留操作人记录；错了可冲回付款。
+      if (!c.actorId) fail('需要真实账号', 'FORBIDDEN');
       const plan = s.plans.find(x => x.id === text(p.planId, '付款计划')) || fail('付款计划不存在', 'NOT_FOUND');
       if (plan.state !== 'active') fail(`${plan.code} 已取消`, 'PRECONDITION');
       const po = (root.fulfillment?.purchases || []).find(x => x.id === plan.purchaseId) || fail('来源合同不存在', 'NOT_FOUND');
@@ -1689,7 +1705,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       const note = text(p.note, '补登说明', false, 1000);
       const id = c.id(), paymentId = c.id(), code = nextCode('PAY', root.payments, c.now);
       root.payments.push({ id: paymentId, code, date, payee: plan.supplier, amount: major(amount), currency: plan.currency, ref: reference, ...account } as MistPayment);
-      const payment: SupplierPayment = { id, paymentId, code, supplierId: plan.supplierId, supplier: plan.supplier, date, amount: major(amount), currency: plan.currency, reference, fileIds, note, createdAt: c.now, actor: c.actorName, purpose: stage === 'prepayment' ? 'prepayment' : 'bill', planId: plan.id, backfill: true, ...(stage === 'prepayment' ? { purchaseId: po.id } : {}) };
+      const payment: SupplierPayment = { id, paymentId, code, supplierId: plan.supplierId, supplier: plan.supplier, date, amount: major(amount), currency: plan.currency, reference, fileIds, note, createdAt: c.now, actor: c.actorName, actorId: c.actorId, purpose: stage === 'prepayment' ? 'prepayment' : 'bill', planId: plan.id, backfill: true, ...(stage === 'prepayment' ? { purchaseId: po.id } : {}) };
       s.payments.push(payment);
       if (bill) allocate(root, c, payment, [{ billId: bill.id, amount: major(amount) }]);
       const held = relationHoldReason(root, { supplierId: plan.supplierId });
@@ -1697,6 +1713,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       return { id };
     }
     case 'payable.payment.plan': {
+      if (!c.actorId) fail('需要真实账号', 'FORBIDDEN');
       const payment = s.payments.find(x => x.id === text(p.supplierPaymentId, '供应商付款')) || fail('供应商付款不存在', 'NOT_FOUND');
       if (payment.requestId || payment.backfill) fail('按申请付款或历史补登的付款已随申请 / 补登对应计划', 'PRECONDITION');
       if (paymentReversed(root, payment.id)) fail(`${payment.code} 已冲回`, 'PRECONDITION');
@@ -1719,18 +1736,19 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       }
       const used = planRequestedMinor(root, plan.id);
       if (BigInt(used) + BigInt(mistMoneyMinor(payment.amount)) > BigInt(mistMoneyMinor(plan.amount))) fail(`${plan.code} 剩余 ${fx(major(mistMoneyMinor(plan.amount) - used))} ${plan.currency}，这笔付款 ${fx(payment.amount)} 超出`);
-      payment.planId = plan.id; payment.planLinked = { at: c.now, actor: c.actorName, note: text(p.note, '对应说明', false, 500) };
+      payment.planId = plan.id; payment.planLinked = { at: c.now, actor: c.actorName, actorId: c.actorId, note: text(p.note, '对应说明', false, 500) };
       event(root, c, payment.id, `旧付款 ${payment.code} 对应到${PLAN_STAGE_LABEL[planStage(plan)]}计划 ${plan.code}`);
       return { id: payment.id };
     }
     case 'payable.purchase.cancel': {
       // 合同未执行即取消：没有收货、结算、票据和在途付款申请；已付预付须选择让工厂退款或转抵到其他合同。
+      if (!c.actorId) fail('需要真实账号', 'FORBIDDEN');
       const po = (root.fulfillment?.purchases || []).find(x => x.id === text(p.purchaseId, '采购合同')) || fail('采购合同不存在', 'NOT_FOUND');
       if (hasMaterialAtFactory(root, po.id)) fail('已有物料交给该加工分支，请先按原交接退回', 'PRECONDITION');
       if (po.state === 'draft' || po.state === 'rejected') {
         // 未生效的草稿 / 被退回单据（重复起草、不再采购）：直接作废留痕，不涉及收货与资金。
         const reason = text(p.reason, '作废原因', true, 1000);
-        po.state = 'cancelled'; po.cancellation = { at: c.now, actor: c.actorName, reason, prepaid: 0 };
+        po.state = 'cancelled'; po.cancellation = { at: c.now, actor: c.actorName, actorId: c.actorId, reason, prepaid: 0 };
         root.events.unshift({ id: c.id(), entityType: 'procurement', entityId: po.id, at: c.now, actor: c.actorName, text: `${po.code} 作废未生效采购单：${reason}`, fileIds: [] });
         return { id: po.id };
       }
@@ -1751,7 +1769,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
           disposition = { prepayment: 'transfer', targetPurchaseId: target.id, targetPurchaseCode: target.code };
         } else disposition = { prepayment: 'refund' };
       }
-      po.state = 'cancelled'; po.cancellation = { at: c.now, actor: c.actorName, reason, prepaid: major(prepaid), ...disposition };
+      po.state = 'cancelled'; po.cancellation = { at: c.now, actor: c.actorName, actorId: c.actorId, reason, prepaid: major(prepaid), ...disposition };
       for (const branch of root.productions.filter(x => x.sourcePurchaseId === po.id && !x.closed)) { branch.closed = { at: c.now, actor: c.actorName, reason: `合同 ${po.code} 取消：${reason}` }; branch.risk = '合同已取消，生产分支关闭'; }
       for (const plan of s.plans.filter(x => x.purchaseId === po.id && x.state === 'active')) { plan.state = 'cancelled'; plan.cancelled = { at: c.now, actor: c.actorName, reason: '合同取消：' + reason }; }
       const tail = prepaid <= 0 ? '' : disposition.prepayment === 'refund' ? `；已付预付 ${fx(major(prepaid))} ${po.currency} 待工厂退回，到账后由财务登记` : `；已付预付 ${fx(major(prepaid))} ${po.currency} 待财务转抵到 ${disposition.targetPurchaseCode}`;
