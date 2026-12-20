@@ -38,9 +38,7 @@ function hashesEqual(a: string, b: string): boolean {
 }
 
 function generateCode(): string {
-  const buf = crypto.randomBytes(4);
-  const num = buf.readUInt32BE(0) % 1_000_000;
-  return num.toString().padStart(6, '0');
+  return crypto.randomInt(0, 1_000_000).toString().padStart(6, '0');
 }
 
 export function createDbVerificationStore(options: DbVerificationStoreOptions): VerificationStore {

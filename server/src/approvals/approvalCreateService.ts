@@ -88,6 +88,7 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
       resolvedReviewerId: string;
       route: string;
       existingPendingHit: boolean;
+      companyId?: string | null;
     },
   ) {
     const detail: Record<string, unknown> = {
@@ -110,6 +111,7 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
         fieldPath: 'reviewerId',
         afterValue: params.resolvedReviewerId,
         transactionId: null,
+        companyId: params.companyId ?? null,
       },
     });
     logger.warn(
@@ -146,10 +148,14 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
         const claimAction = actionType === CLAIM_APPROVAL_ACTION;
         const claimTarget = targetType === CLAIM_APPROVAL_TARGET;
         if (claimAction !== claimTarget) throw new Error('索赔审批 actionType/targetType 必须准确匹配');
+        const quotationTotalAction = actionType === 'quotation:total_approve';
+        if (quotationTotalAction && (targetType !== 'Quotation' || !targetId)) {
+          throw new Error('报价总价审批 actionType/targetType/targetId 必须准确匹配');
+        }
         const resolve = claimAction ? routingService.resolveClaimLeader : routingService.resolveReviewerByDepartment;
         const callResolve = () => (useExplicitTxClient ? resolve(requesterId, db) : resolve(requesterId));
         const platformCtx = currentPlatformCompanyContext();
-        resolution = actionType === 'quotation:total_approve' && targetType === 'Quotation' && targetId
+        resolution = quotationTotalAction && targetId
           ? await resolveQuotationBusinessLeader(db, targetId, effectiveCompanyId !== undefined ? { companyId: effectiveCompanyId } : undefined)
           : companyId !== undefined
             ? await runWithCompanyContext(
@@ -183,7 +189,11 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
             status: 'pending',
             ...(effectiveCompanyId ? {
               ...(resolution.departmentSnapshotId ? { departmentSnapshotId: resolution.departmentSnapshotId } : {}),
-              reviewer: { companyMembers: { some: { companyId: effectiveCompanyId } } },
+              reviewer: {
+                status: 'active',
+                deletedAt: null,
+                companyMembers: { some: { companyId: effectiveCompanyId, status: 'active' } },
+              },
             } : {}),
           },
           orderBy: { createdAt: 'desc' },
@@ -198,6 +208,7 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
                 resolvedReviewerId: existing.reviewerId ?? resolution.reviewerId,
                 route: existing.reviewerResolverRoute ?? resolution.route,
                 existingPendingHit: true,
+                companyId: effectiveCompanyId ?? null,
               });
             }
             return existing;
@@ -233,6 +244,7 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
             resolvedReviewerId: resolution.reviewerId,
             route: resolution.route,
             existingPendingHit: false,
+            companyId: effectiveCompanyId ?? null,
           });
         }
 

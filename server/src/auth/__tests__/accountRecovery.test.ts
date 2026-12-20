@@ -250,4 +250,20 @@ describe('company employee password recovery',()=>{
   expect(await service.complete({email:inviteUrl.searchParams.get('email')!,kind:'invite',token:inviteUrl.hash.slice(1),password})).toMatchObject({ok:true,platform:false});
  });
 
+ it('filters out soft-deleted accounts in both request and complete email lookups (P1-2)',async()=>{
+  const service=createAccountAccessService(db,options());
+  const endpoint=app();
+  await request(endpoint).post('/access/request').send({email:user.email}).expect(200);
+  expect(db.userAccount.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+   where:expect.objectContaining({email:{equals:user.email,mode:'insensitive'},deletedAt:null}),
+  }));
+
+  db.userAccount.findFirst.mockClear();
+  const input=completeInput();
+  expect(await service.complete(input)).toMatchObject({ok:true,platform:false});
+  expect(db.userAccount.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+   where:expect.objectContaining({email:{equals:user.email,mode:'insensitive'},deletedAt:null}),
+  }));
+ });
+
 });

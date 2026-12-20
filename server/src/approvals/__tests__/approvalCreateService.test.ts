@@ -299,11 +299,57 @@ describe('approvalCreateService: DR-007 单人单次防重', () => {
     expect(seenLocks[0]).not.toBe(seenLocks[1]);
     expect(findFirst.mock.calls[0][0].where).toMatchObject({
       departmentSnapshotId: `dept_${COMPANY_A}`,
-      reviewer: { companyMembers: { some: { companyId: COMPANY_A } } },
+      reviewer: { status: 'active', deletedAt: null, companyMembers: { some: { companyId: COMPANY_A, status: 'active' } } },
     });
     expect(findFirst.mock.calls[1][0].where).toMatchObject({
       departmentSnapshotId: `dept_${COMPANY_B}`,
-      reviewer: { companyMembers: { some: { companyId: COMPANY_B } } },
+      reviewer: { status: 'active', deletedAt: null, companyMembers: { some: { companyId: COMPANY_B, status: 'active' } } },
     });
+  });
+
+  it('P2-1 quotation:total_approve 错配 targetType 或缺少 targetId 时 fail-closed', async () => {
+    const { prisma, routingService, approvalCreate } = makeDeps();
+    const svc = createApprovalCreateService({ prisma, routingService: routingService as any });
+    await expect(svc.createBusinessApproval({
+      ...baseInput,
+      actionType: 'quotation:total_approve',
+      targetType: 'Order',
+      targetId: 'QT-1',
+    })).rejects.toMatchObject({ code: APPROVAL_CREATE_FAILED });
+    await expect(svc.createBusinessApproval({
+      ...baseInput,
+      actionType: 'quotation:total_approve',
+      targetType: 'Quotation',
+      targetId: null,
+    })).rejects.toMatchObject({ code: APPROVAL_CREATE_FAILED });
+    expect(approvalCreate).not.toHaveBeenCalled();
+  });
+
+  it('P2-2 忽略前端传入 reviewerId 的审计记录写入 effectiveCompanyId', async () => {
+    const COMPANY_A = '00000000-0000-4000-8000-00000000000a';
+    const { prisma, auditCreate, routingService } = makeDeps();
+    const svc = createApprovalCreateService({ prisma, routingService: routingService as any });
+    await svc.createBusinessApproval({
+      ...baseInput,
+      companyId: COMPANY_A,
+      clientSuppliedReviewerId: 'u_spoof',
+    });
+    expect(auditCreate.mock.calls[0][0].data.companyId).toBe(COMPANY_A);
+
+    const existing = {
+      id: 'ar_existing_co',
+      status: 'pending',
+      reviewerId: 'u_li',
+      reviewerResolverRoute: 'DEPT_HEAD',
+      payload: baseInput.payload,
+    };
+    const deps2 = makeDeps({ existingPending: existing });
+    const svc2 = createApprovalCreateService({ prisma: deps2.prisma, routingService: deps2.routingService as any });
+    await svc2.createBusinessApproval({
+      ...baseInput,
+      companyId: COMPANY_A,
+      clientSuppliedReviewerId: 'u_spoof',
+    });
+    expect(deps2.auditCreate.mock.calls[0][0].data.companyId).toBe(COMPANY_A);
   });
 });

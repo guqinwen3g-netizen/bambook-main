@@ -297,7 +297,7 @@ export async function renderHtmlToPdf(
         style.textContent = css;
         (document.head || document.documentElement).appendChild(style);
         const faces = await Promise.all([400, 700].map(weight =>
-          document.fonts.load(`${weight} 12px "Bambook Document CJK"`, '长至禾辰')));
+          document.fonts.load(`${weight} 12px "Bambook Document CJK"`, '样本单据')));
         await document.fonts.ready;
         return faces.every(group => group.length > 0 && group.every(face => face.status === 'loaded'));
       }, fontStyles)),

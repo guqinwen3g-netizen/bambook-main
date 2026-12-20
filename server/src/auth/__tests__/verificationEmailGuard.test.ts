@@ -94,14 +94,29 @@ describe('send-code 邮件通道守卫', () => {
     expect(res.body.error).toBe('EMAIL_FAILED');
   });
 
-  it('真实通道发送失败 + 已开降级 → 仅告警放行', async () => {
+  it('真实通道发送成功 + 已开降级 → 200 且绝不回显 devCode (P1-3)', async () => {
+    setFallback('1');
+    const email = makeEmail({ isReal: true });
+    const res = await request(buildApp(email))
+      .post('/auth/send-code')
+      .send({ email: 'someone@example.com', purpose: 'reset_password' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.devCode).toBeUndefined();
+    expect(res.body.transport).toBeUndefined();
+    expect(email.sent).toHaveLength(1);
+  });
+
+  it('真实通道发送失败 + 已开降级 → 仍返回 502 且绝不回显 devCode (P1-3)', async () => {
     setFallback('1');
     const email = makeEmail({ isReal: true, fail: true });
     const res = await request(buildApp(email))
       .post('/auth/send-code')
       .send({ email: 'someone@example.com', purpose: 'reset_password' });
 
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(502);
+    expect(res.body.error).toBe('EMAIL_FAILED');
+    expect(res.body.devCode).toBeUndefined();
   });
 
   it('邮箱格式非法 → 400（回归）', async () => {
