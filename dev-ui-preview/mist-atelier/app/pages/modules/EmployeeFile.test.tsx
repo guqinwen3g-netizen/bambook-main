@@ -455,10 +455,10 @@ describe('EmployeeFile double-submit lock, useUnsavedGuard & EN i18n (W29 P1-6b/
     expect(items[0].querySelector('.mist-mono')?.textContent).toBe('2026-06-01');
     expect(items[0].textContent).toContain('调岗');
     expect(items[0].textContent).toContain('Sales → （已删除岗位）');
-    expect(items[0].textContent).toContain('部门：Fabric Dept → 公司顶层');
+    expect(items[0].textContent).toContain('部门 Fabric Dept → 公司顶层');
+    expect(items[0].textContent).not.toContain('：');
     expect(items[0].textContent).toContain('Annual org adjustment');
-    expect(items[0].textContent).toContain('办理人');
-    expect(items[0].textContent).toContain('HR Admin');
+    expect(items[0].textContent).toContain('办理人 HR Admin');
     expect(items[1].querySelector('.mist-mono')?.textContent).toBe('2025-01-01');
     expect(items[1].textContent).toContain('入职');
 
@@ -471,9 +471,10 @@ describe('EmployeeFile double-submit lock, useUnsavedGuard & EN i18n (W29 P1-6b/
     await mount();
     const enList = getByRole(host, 'list', { name: 'Job Change Records' });
     expect(enList.querySelectorAll('[role="listitem"]')).toHaveLength(2);
-    expect(enList.textContent).toContain('Handler');
-    expect(enList.textContent).toContain('HR Admin');
-    expect(enList.textContent).toContain('Department:');
+    expect(enList.textContent).toContain('Handler HR Admin');
+    expect(enList.textContent).toContain('Department Fabric Dept → Company level');
+    expect(enList.textContent).not.toContain('Department:');
+    expect(enList.textContent).not.toContain('：');
     expect(enList.textContent).not.toMatch(/[\u4e00-\u9fff]/);
   });
 });

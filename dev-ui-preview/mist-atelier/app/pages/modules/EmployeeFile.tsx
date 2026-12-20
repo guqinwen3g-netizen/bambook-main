@@ -189,10 +189,10 @@ export function EmployeeFile({ person, departments, jobs, positionNames, nameOf,
                 <span className="mist-mono mist-muted">{e.effectiveDate}</span>
               </div>
               {hasPosition && <div style={{ fontSize: 'var(--mist-text-sm)', overflowWrap: 'anywhere' }}>{positionTitle(e.fromPositionId)} → {positionTitle(e.toPositionId)}</div>}
-              {hasDeptChange && <div style={{ fontSize: 'var(--mist-text-sm)', overflowWrap: 'anywhere' }}>{uiText("部门：")}{hasPosition ? deptLabel(e.fromDeptId) : deptName(e.fromDeptId)} → {hasPosition ? deptLabel(e.toDeptId) : deptName(e.toDeptId)}</div>}
+              {hasDeptChange && <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap', fontSize: 'var(--mist-text-sm)', overflowWrap: 'anywhere' }}><span>{uiText("部门")}</span>{' '}<span>{hasPosition ? deptLabel(e.fromDeptId) : deptName(e.fromDeptId)} → {hasPosition ? deptLabel(e.toDeptId) : deptName(e.toDeptId)}</span></div>}
               {e.reason && <div className="mist-note" style={{ overflowWrap: 'anywhere' }}>{e.reason}</div>}
-              <div className="mist-note" style={{ gap: 6 }}>
-                <span>{uiText("办理人")}</span>
+              <div className="mist-note">
+                <span>{uiText("办理人")}</span>{' '}
                 <span className="mist-secondary" style={{ overflowWrap: 'anywhere' }}>{operator}</span>
               </div>
             </div>

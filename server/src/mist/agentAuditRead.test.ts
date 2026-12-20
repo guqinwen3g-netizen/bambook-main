@@ -398,5 +398,24 @@ describe('Audit deltas use current section, field and row visibility',()=>{
     const detail = view(record, after, actor(['relations:read', 'audit:read'], 'sales'));
     expect(detail.changes.some(c => c.label === '其他信息')).toBe(false);
     expect(detail.changes.map(c => c.label)).toEqual(expect.arrayContaining(['角色', '状态色']));
+
+    // Real market.contact.save diff projection on market.relations[].contacts (role + primary: false -> true)
+    const beforeRel = empty();
+    beforeRel.customers = [{ id: 'cus-1', name: 'Alpha', code: 'C-1', ownerId: 'sales' } as any];
+    beforeRel.market.relations = [{
+      id: 'rel-1', name: 'Alpha', category: 'Customer', customerId: 'cus-1', supplierId: '',
+      contacts: [{ id: 'mc-1', name: 'Li', role: 'Buyer', email: 'li@example.com', phone: '', primary: false }],
+    } as any];
+    const afterRel = structuredClone(beforeRel);
+    afterRel.market.relations[0].contacts[0].role = 'VP Procurement';
+    afterRel.market.relations[0].contacts[0].primary = true;
+    const relRecord = audit(beforeRel, afterRel, {
+      type: 'market.contact.save',
+      payload: { kind: 'relation', parentId: 'rel-1', id: 'mc-1', name: 'Li', role: 'VP Procurement', email: 'li@example.com', phone: '', primary: true },
+    }, 'sales');
+    const relDetail = view(relRecord, afterRel, actor(['relations:read', 'audit:read'], 'sales'));
+    expect(relDetail.changes.some(c => c.label === '其他信息')).toBe(false);
+    expect(relDetail.changes.map(c => c.label)).toEqual(expect.arrayContaining(['角色', '主联系人']));
+    expect(relDetail.changes.find(c => c.label === '主联系人')).toMatchObject({ before: false, after: true });
   });
 });
