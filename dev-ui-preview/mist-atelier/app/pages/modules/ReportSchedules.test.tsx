@@ -351,7 +351,7 @@ describe('W118 ReportSchedules', () => {
     expect(seam.run.mock.calls.at(-1)).toHaveLength(1);
   });
 
-  it('W163: caps monthly schedule day input at max=31 and widens action column to 260px', async () => {
+  it('W163: caps monthly schedule day input at max=28 (matching server 1–28 rule) and widens action column to 260px', async () => {
     const state = buildFixture();
     (state as any).reportSchedules = [
       { id: 'rs-m1', ownerId: 'u-1', kind: 'sales', every: 'month', day: 15, to: 'ops@example.com', note: '', active: true, createdAt: '2026-11-01T00:00:00Z' },
@@ -374,14 +374,26 @@ describe('W118 ReportSchedules', () => {
     const dialog = getByRole(document.body, 'dialog', { name: '修改报表订阅' });
     const monthDayInput = dialog.querySelector<HTMLInputElement>('input[type="number"]')!;
     expect(monthDayInput.min).toBe('1');
-    expect(monthDayInput.max).toBe('31');
+    expect(monthDayInput.max).toBe('28');
+
+    for (const bad of ['29', '31', '1.5']) {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(monthDayInput, bad);
+        monthDayInput.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await act(async () => getByRole(dialog, 'button', { name: '保存' }).click());
+      expect(seam.run).not.toHaveBeenCalled();
+      expect(dialog.textContent).toContain('每月日期须为 1–28 号');
+    }
 
     await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(monthDayInput, '32');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(monthDayInput, '28');
       monthDayInput.dispatchEvent(new Event('input', { bubbles: true }));
     });
     await act(async () => getByRole(dialog, 'button', { name: '保存' }).click());
-    expect(seam.run).not.toHaveBeenCalled();
-    expect(dialog.textContent).toContain('每月几号无效');
+    expect(seam.run).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'report.schedule.save', payload: expect.objectContaining({ every: 'month', day: 28 }) }),
+      { expectedRevision: 1 },
+    );
   });
 });

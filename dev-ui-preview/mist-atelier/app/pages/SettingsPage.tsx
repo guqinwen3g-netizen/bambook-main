@@ -116,7 +116,7 @@ export function SettingsPage() {
     if (!state || busy || working.current) return false;
     if (patch.workspaceName !== undefined) {
       const invalid = validateWorkspaceName(patch.workspaceName);
-      if (invalid) { setNameError(invalid); setError(invalid); return false; }
+      if (invalid) { setNameError(invalid); return false; }
       setNameError('');
     }
     if (expectedRevisionRef.current === undefined && currentRevision !== undefined) {

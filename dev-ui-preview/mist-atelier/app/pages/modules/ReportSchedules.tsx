@@ -138,7 +138,7 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
     fields: [{ key: 'kind', label: '报表', type: 'select', required: true, options: kinds.map(k => ({ value: k, label: REPORT_SCHEDULE_KINDS[k] })) },
       { key: 'every', label: '频率', type: 'select', required: true, options: [{ value: 'week', label: '每周' }, { value: 'month', label: '每月' }] },
       { key: 'weekday', label: '星期', type: 'select', required: true, options: WEEKDAY.map((label, i) => ({ value: String(i + 1), label })), when: { key: 'every', values: ['week'] } },
-      { key: 'monthday', label: '每月几号', type: 'number', required: true, min: 1, max: 31, step: 1, when: { key: 'every', values: ['month'] } },
+      { key: 'monthday', label: '每月几号', type: 'number', required: true, min: 1, max: 28, step: 1, when: { key: 'every', values: ['month'] }, validate: (val, values) => values.every === 'month' && (!Number.isInteger(Number(val)) || Number(val) < 1 || Number(val) > 28) ? '每月日期须为 1–28 号' : undefined },
       { key: 'to', label: '收件人', required: true, hint: '多个邮箱用逗号分隔' }, { key: 'note', label: '邮件说明', type: 'textarea' }],
     initialValues: { kind: s?.kind || kinds[0], every: s?.every || 'week', weekday: String(s?.every === 'week' ? s.day : 1), monthday: s?.every === 'month' ? s.day : 1, to: s?.to || '', note: s?.note || '' },
     submit: v => {

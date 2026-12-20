@@ -1277,23 +1277,28 @@ describe('W138-Pack-F: SettingsPage settings.update expectedRevision optimistic 
     expect(fieldEl.required).toBe(true);
     expect(fieldEl.maxLength).toBe(120);
 
-    // Blank value on blur shows inline error under the field and does not submit
+    // Blank value on blur shows inline error under the field only (no duplicate top FailureNotice) and does not submit
+    const originalName = seam.value.state.settings.workspaceName;
     input('公司显示名称', '   ');
     await blur(fieldEl);
     expect(seam.value.run).not.toHaveBeenCalled();
     expect(fieldEl.getAttribute('aria-invalid')).toBe('true');
     const wrapper = fieldEl.closest('.mist-field')!;
     expect(wrapper.querySelector('[role="alert"]')?.textContent).toContain('公司显示名称须为1至120字');
+    expect(host.textContent).not.toContain('设置未完成');
 
-    // Over 120 chars also blocked inline
+    // Over 120 chars also blocked inline without duplicate top FailureNotice
     input('公司显示名称', 'x'.repeat(121));
     await blur(fieldEl);
     expect(seam.value.run).not.toHaveBeenCalled();
     expect(wrapper.querySelector('[role="alert"]')?.textContent).toContain('公司显示名称须为1至120字');
+    expect(host.textContent).not.toContain('设置未完成');
 
-    // Valid value clears inline error
-    input('公司显示名称', '合法公司名');
+    // Reverting to original saved value clears inline error with no lingering top FailureNotice
+    input('公司显示名称', originalName);
     expect(wrapper.querySelector('[role="alert"]')).toBeNull();
     expect(fieldEl.getAttribute('aria-invalid')).toBeNull();
+    expect(host.textContent).not.toContain('设置未完成');
+    expect(host.textContent).not.toContain('公司显示名称须为1至120字');
   });
 });

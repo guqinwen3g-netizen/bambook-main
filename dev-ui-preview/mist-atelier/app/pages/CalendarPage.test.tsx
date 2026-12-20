@@ -534,10 +534,24 @@ it('W163: closes inline editor on Escape only when no overlay is open, restores 
     popup.remove();
   }
 
-  // Without overlay, Escape closes editor and returns focus to trigger
-  await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
-  expect(document.querySelector('[data-calendar-editor]')).toBeNull();
-  expect(document.activeElement).toBe(createBtn);
+  // A static [role="listbox"] (e.g. inline non-floating list) or hidden dialog must NOT block Escape
+  const staticListbox = document.createElement('div');
+  staticListbox.setAttribute('role', 'listbox');
+  staticListbox.style.position = 'static';
+  document.body.append(staticListbox);
+  const hiddenDialog = document.createElement('div');
+  hiddenDialog.setAttribute('role', 'dialog');
+  hiddenDialog.style.display = 'none';
+  document.body.append(hiddenDialog);
+  try {
+    // Without visible overlay, Escape closes editor and returns focus to trigger
+    await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
+    expect(document.querySelector('[data-calendar-editor]')).toBeNull();
+    expect(document.activeElement).toBe(createBtn);
+  } finally {
+    staticListbox.remove();
+    hiddenDialog.remove();
+  }
 
   // Open from event title link, dirty edit then Escape triggers unsaved confirmation dialog instead of closing immediately
   const eventLink = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === '已保存的评审')!;

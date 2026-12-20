@@ -14,6 +14,7 @@ import { useMistWorkspace } from '../runtime/workspace';
 import { useMistSession } from '../runtime/auth';
 import { rememberMistSource, useNav, type SourcePosition } from '../nav';
 import { FailureNotice } from '../runtime/FailureNotice';
+import { hasVisibleFloatingDropdown, hasVisibleTooltip, isOverlayNodeVisible } from '../../../../components/mist/AiGuideOverlay';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 
 const dayKey = (date: Date) => businessDate(date);
@@ -215,9 +216,17 @@ export function CalendarPage() {
   requestCloseEditorRef.current = requestCloseEditor;
   React.useEffect(() => {
     if (activeEditing === undefined || deleteId) return;
+    const hasBlockingOverlay = () => {
+      if (hasVisibleFloatingDropdown() || hasVisibleTooltip()) return true;
+      const nodes = document.querySelectorAll<HTMLElement>('[role="dialog"], .mist-guide-card');
+      for (const node of nodes) {
+        if (isOverlayNodeVisible(node)) return true;
+      }
+      return false;
+    };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
-      if (document.querySelector('.mist-menu, .mist-palette, .mist-date-picker, .mist-autocomplete-menu, .mist-select-menu, .mist-select-pop, .mist-dropdown-menu, .mist-date-pop, .mist-guide-card, [role="dialog"], [role="menu"], [role="listbox"]')) return;
+      if (hasBlockingOverlay()) return;
       event.preventDefault();
       requestCloseEditorRef.current();
     };
