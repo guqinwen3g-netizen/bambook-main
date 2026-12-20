@@ -28,7 +28,7 @@ import { normalizeShippingSampleSizes } from './mistShippingSample';
 import { productionQuantityBasis } from './mistProductionQuantity';
 import { productionSampleRequirements, type ProductionSampleEvidence } from './mistProductionSamples';
 import {developmentDomain,sampleUnitAllowsDecimal} from './mistDevelopmentDomain';
-import { MAX_MONEY_MINOR_BIG, MistCommandError, MIST_LOGISTICS_DUTY, declaredLineAmountMinor, isCreditApplicationActive, isRecord, lineAmount, mistMoneyMinor, mistOrderOwnerIds, isActiveMistInvoice, isRecognizedMistInvoice, purchaseLineAmount, purchaseLineAmountMinor } from './mistWorkspacePure';
+import { MAX_MONEY_MINOR_BIG, MistCommandError, MIST_LOGISTICS_DUTY, declaredLineAmountMinor, isCreditApplicationActive, isRecord, lineAmount, lineAmountMinor, mistMoneyMinor, mistOrderOwnerIds, isActiveMistInvoice, isRecognizedMistInvoice, purchaseLineAmount, purchaseLineAmountMinor } from './mistWorkspacePure';
 import { purchasePrepaidMinor, purchasePrepaymentMovedOutMinor } from './mistPayables';
 import { customsAmendRebateImpact } from './mistExportRebate';
 const assertMistOrderDeposit = (state: MistState, orderId: string): void => {
@@ -80,7 +80,7 @@ export type FulfillmentProductionFact = {
     completion?: { quantityBasis?: {scope:'total'|'size';note:string;version:number}; id: string; quantity: number; sizeQuantities: FulfillmentSizeQuantity[]; date: string; at: string; actor: string; evidence: string; fileIds: string[] };
     /** 已撤回的误登记最终完工记录（留痕，不静默抹除）。 */
     reversedCompletions?: Array<NonNullable<FulfillmentProductionFact['completion']> & { reversedAt: string; reversedBy: string; reason: string }>;
-    customerAcceptance?: { at: string; actor: string; note: string; completionId: string };
+    customerAcceptance?: { at: string; actor: string; note: string; completionId: string; fileIds?: string[] };
     /** 异常暂停：暂停期间不得推进进度、完工、出运或加工收货；QC 可继续检查。 */
     hold?: FulfillmentProductionHold;
     holdLog?: (FulfillmentProductionHold & { resumedAt: string; resumedBy: string; resumeNote: string })[];
@@ -264,7 +264,7 @@ export type FulfillmentPurchase = {
     documents?: PurchaseDocumentRecord[];
     revisionHistory?: FulfillmentPurchaseRevision[];
     offlineSend?: { at: string; actor: string; evidence: string; fileIds: string[]; revision: number };
-    supplierConfirmation?: { at: string; actor: string; evidence: string; confirmedDue: string; fileIds: string[]; revision: number };
+    supplierConfirmation?: { at: string; actor: string; evidence: string; confirmedDue: string; originalConfirmedDue?: string; fileIds: string[]; revision: number };
     /** 供应商确认时改写的合同交期（原交期保留）。 */
     dueChanges?: { from: string; to: string; reason: string; at: string; actor: string }[];
     /** sup11：已批准合同的变更（数量 / 单价 / 交期），交供应商承诺审批人审批，批准后生效并形成新的合同版本。 */
@@ -831,7 +831,7 @@ export type FulfillmentCommand = ProductionIntakeCommand | ReplacementExportComm
     payload: { productionId: string; reason: string };
 } | {
     type: 'fulfillment.production.acceptCompletion';
-    payload: { productionId: string; note: string };
+    payload: { productionId: string; note: string; fileIds?: string[] };
 } | {
     type: 'fulfillment.production.hold';
     payload: { productionId: string; category: FulfillmentProductionHold['category']; reason: string };
@@ -2504,8 +2504,13 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const branch = liveBranch(root, p.productionId), fact = productionFact(root, branch.id);
             if (!fact.completion || fact.completion.quantity === branch.qty) fail('当前没有需客户接受的完工数量差异');
             if (fact.customerAcceptance) fail('客户接受事实已登记');
-            fact.customerAcceptance = { at: ctx.now, actor: ctx.actorName, note: text(p.note, '客户明确接受数量差异的依据'), completionId: fact.completion!.id };
-            audit(root, ctx, 'production', branch.id, '登记客户接受最终数量差异');
+            const completion = fact.completion!;
+            const note = text(p.note, '客户明确接受数量差异的依据');
+            const fileIds = p.fileIds === undefined ? [] : files(root, p.fileIds);
+            const diff = sum([completion.quantity, -branch.qty]);
+            const diffLabel = diff > 0 ? `+${diff}` : `${diff}`;
+            fact.customerAcceptance = { at: ctx.now, actor: ctx.actorName, note, completionId: completion.id, ...(fileIds.length ? { fileIds } : {}) };
+            audit(root, ctx, 'production', branch.id, `登记客户接受最终数量差异（计划 ${branch.qty}，完工 ${completion.quantity}，差异 ${diffLabel}）：${note}${fileIds.length ? `（附件 ${fileIds.length} 份）` : ''}`);
             return { id: branch.id };
         }
         case 'fulfillment.procurement.document': {
@@ -2610,22 +2615,36 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if (effective.fallbackActive && !amendment.reviewerIds.includes(ctx.actorId!)) amendment.reviewerIds = [...amendment.reviewerIds, ctx.actorId!];
             amendment.state = p.decision;
             amendment.decision = { actorId: ctx.actorId!, actor: ctx.actorName, at: ctx.now, decision: p.decision, note };
+            let prevConfirmedDue: string | undefined;
+            let confirmedDueChanged = false;
             if (p.decision === 'approved') {
                 const to = amendment.to;
                 if (to.due !== purchase.due) (purchase.dueChanges ||= []).push({ from: purchase.due, to: to.due, reason: amendment.reason, at: ctx.now, actor: ctx.actorName });
                 purchase.quantity = to.quantity; purchase.price = to.price; purchase.due = to.due;
-                if (purchase.supplierConfirmation) purchase.supplierConfirmation.confirmedDue = to.due;
+                prevConfirmedDue = purchase.supplierConfirmation?.confirmedDue;
+                if (prevConfirmedDue && to.due && to.due !== prevConfirmedDue) {
+                    confirmedDueChanged = true;
+                    if (!purchase.supplierConfirmation!.originalConfirmedDue) purchase.supplierConfirmation!.originalConfirmedDue = prevConfirmedDue;
+                    purchase.supplierConfirmation!.confirmedDue = to.due;
+                }
                 const branch = root.productions.find(job => job.sourcePurchaseId === purchase.id && !job.closed);
                 if (branch) {
                     branch.due = to.due;
-                    if (branch.qty !== to.quantity) { branch.qty = to.quantity; const fact = fulfillmentProductionFact(root, branch.id); if (fact?.sizes.length) { fact.sizes = []; fact.revision++; } }
+                    if (branch.qty !== to.quantity) {
+                        branch.qty = to.quantity;
+                        branch.pct = purchase.quantity > 0 ? Math.min(100, Math.round(purchase.received / purchase.quantity * 100)) : 0;
+                        if (branch.col === 'qc' && branch.pct < 100) branch.col = branch.pct <= 0 ? 'cut' : 'sew';
+                        const fact = fulfillmentProductionFact(root, branch.id);
+                        if (fact?.sizes.length) { fact.sizes = []; fact.revision++; }
+                    }
                 }
                 purchase.revisionHistory ||= [];
                 purchase.revisionHistory.push({ revision: purchase.revisionHistory.length + 1, submittedAt: amendment.submittedAt, requesterId: amendment.requesterId, reviewerIds: [...amendment.reviewerIds], configVersions: { ...amendment.configVersions }, snapshot: purchaseSnapshot(purchase), decision: { ...amendment.decision } });
                 const order = root.orders.find(o => o.id === purchase.orderId);
                 if (order && to.due !== amendment.from.due && to.due > order.due) root.tasks.unshift({ id: ctx.id(), title: `采购 ${purchase.code} 变更后交期 ${to.due} 晚于订单 ${order.code} 交期 ${order.due}，请核对订单交期`, due: order.due, done: false, kind: `purchase-late:${purchase.id}`, target: { view: 'orders/detail', id: order.id, orderLineId: purchase.lineId }, assigneeIds: mistOrderOwnerIds(root, order.id) });
             }
-            audit(root,ctx,'procurement',purchase.id,`合同变更${p.decision === 'approved' ? '已批准' : '退回'}：${purchaseAmendmentText(purchase, amendment)}；${note}`,{ view: 'procurement', id: purchase.id },[amendment.requesterId]);
+            const confirmedDueAudit = confirmedDueChanged ? `；原供应商确认交期 ${prevConfirmedDue} → ${amendment.to.due}` : '';
+            audit(root,ctx,'procurement',purchase.id,`合同变更${p.decision === 'approved' ? '已批准' : '退回'}：${purchaseAmendmentText(purchase, amendment)}${confirmedDueAudit}；${note}`,{ view: 'procurement', id: purchase.id },[amendment.requesterId]);
             return { id: purchase.id };
         }
         case 'fulfillment.procurement.amend.withdraw': {
@@ -3586,7 +3605,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 (shipment.bookingChanges ||= []).push({ from: previous, to: booking, reason: note, ...(fee ? { fee } : {}), at: ctx.now, actor: ctx.actorName });
             }
             shipment.booking = booking; shipment.plannedDate = plannedDate; shipment.note = note;
-            audit(root,ctx,'shipment',shipment.id,`更新运输安排：${previous || '未订舱'} → ${booking || '未订舱'}；计划 ${plannedDate || '未定'}${note ? '；' + note : ''}`,{ view: 'shipments', id: shipment.id },notificationOwners(root,'shipment',shipment.id));
+            const readyHint = shipment.state === 'preparing' && booking && plannedDate ? '；订舱与计划日期已齐，可核对单据并标记就绪' : '';
+            audit(root,ctx,'shipment',shipment.id,`更新运输安排：${previous || '未订舱'} → ${booking || '未订舱'}；计划 ${plannedDate || '未定'}${note ? '；' + note : ''}${readyHint}`,{ view: 'shipments', id: shipment.id },notificationOwners(root,'shipment',shipment.id));
             return { id: shipment.id };
         }
         case 'fulfillment.shipments.arrive': {
@@ -3915,7 +3935,12 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 }else{
                 const orderShipLines = s.lines.filter(l => l.orderId === order.id);
                 const issuedLinePrices = Object.fromEntries(orderShipLines.map(l => [l.lineId, get(root.orderLines, l.lineId, '条目').price]));
-                const amount = sum(orderShipLines.map(l => lineAmount(l.quantity, issuedLinePrices[l.lineId])));
+                const amountMinor = orderShipLines.reduce(
+                    (acc, l) => acc + BigInt(lineAmountMinor(l.quantity, issuedLinePrices[l.lineId])),
+                    BigInt(0),
+                );
+                if (amountMinor > MAX_MONEY_MINOR_BIG) fail('金额超出支持范围', 'VALIDATION');
+                const amount = Number(amountMinor) / 100;
                 const existing = root.invoices.filter(i => i.orderId === order.id && isActiveMistInvoice(i));
                 if (existing.some(i => i.currency !== order.currency))
                     fail('来源订单已有不同币种发票，请先核实财务来源');

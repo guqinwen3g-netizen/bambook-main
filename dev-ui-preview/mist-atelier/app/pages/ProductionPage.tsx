@@ -3,7 +3,7 @@ import { View } from '../../../../types';
 import { productionQuantityBasis } from '../../../../server/src/shared/mistProductionQuantity';
 import { productionName } from './businessNames';
 import { RecordDisclosure, businessWhen, useTablePagination } from './modules/pageKit';
-import { Events, RecordFiles, choiceField, choices, field, number, text } from './modules/fulfillmentKit';
+import { DraftFiles, Events, RecordFiles, choiceField, choices, field, number, text } from './modules/fulfillmentKit';
 import { ProductionIntakeEditor } from './ProductionIntakeEditor';
 import { observedProductionStages, productionProgressText } from '../../../../server/src/shared/mistProductionIntake';
 import { interfaceLocale, isEnglishCatalogueLoaded, uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
@@ -95,6 +95,7 @@ export function ProductionPage() {
   const [operation,setOperation]=React.useState<ModuleEditorSpec|null>(null);
   const [quickDialog,setQuickDialog]=React.useState<ModuleEditorSpec|null>(null);
   const [qcReviewTaskId,setQcReviewTaskId]=React.useState<string|null>(null);
+  const [acceptSpec,setAcceptSpec]=React.useState<{productionId:string;expectedRevision:number|undefined}|null>(null);
   const [intakeMode,setIntakeMode]=React.useState<'initial'|'observe'|null>(null);
   const { state, workspace, loading, error, run, refresh } = useMistWorkspace();
   const [q, setQ] = React.useState(''), [orderId, setOrderId] = React.useState('all'), [domainChoice, setDomainChoice] = React.useState<ProductionDomainFilter | null>(null);
@@ -167,11 +168,12 @@ export function ProductionPage() {
     }
     return receipt;
   };
+  const curSessionKey = session.sessionKey ?? '';
   const curWorkspaceId = workspace?.id ?? '';
   const curUserId = session.user?.id ?? '';
-  const scopeKey = `${curWorkspaceId}\0${curUserId}`;
+  const scopeKey = JSON.stringify([curSessionKey, curWorkspaceId, curUserId]);
   const scopeRef = React.useRef(scopeKey);
-  const prevScopeRef = React.useRef({ workspaceId: curWorkspaceId, userId: curUserId });
+  const prevScopeRef = React.useRef({ sessionKey: curSessionKey, workspaceId: curWorkspaceId, userId: curUserId });
   scopeRef.current = scopeKey;
   React.useEffect(() => {
     mountedRef.current = true;
@@ -268,7 +270,7 @@ export function ProductionPage() {
   const intake = selected ? fact?.intakes?.at(-1) : undefined;
   const observed = selected ? fact?.observations?.at(-1) : undefined;
   const intakeScopeChanged=!!intake&&!!selected&&(intake.scope.factory!==selected.factory||intake.scope.quantity!==selected.qty||intake.scope.orderId!==selected.orderId||intake.scope.lineId!==selected.lineId);
-  React.useEffect(()=>{setQuickDialog(null);setQcReviewTaskId(null);},[selectedId]);
+  React.useEffect(()=>{setQuickDialog(null);setQcReviewTaskId(null);setAcceptSpec(null);},[selectedId]);
   const quantityBasis=React.useMemo(()=>state&&selected?productionQuantityBasis(state,selected.orderId):null,[state,selected]);
   const selectedOrder=selected?prodIndex.orderById.get(selected.orderId):undefined;
   const selectedOrderLine=selected?(prodIndex.orderLineByOrderAndId.get(`${selected.orderId}\0${selected.lineId}`) as (MistOrderLine&{due?:string;note?:string})|undefined):undefined;
@@ -368,7 +370,7 @@ export function ProductionPage() {
   const openComplete=()=>{if(!selected)return;const expectedRevision=validRevision(workspace?.revision),opProductionId=selected.id;const completeUnit=uiUnit(productionUnit(selected));const qtyLabel=completeUnit?(interfaceLocale()==='en-US'?`${uiText('最终实际完工数量')} (${completeUnit})`:`${uiText('最终实际完工数量')}（${completeUnit}）`):uiText('最终实际完工数量');setOperation({title:'登记最终实际完工',fields:[{key:'quantity',label:qtyLabel,type:'number',required:true,min:selectedDomain==='garment'?1:0.0001,step:selectedDomain==='garment'?'1':'0.0001'},...(quantityBasis?.scope==='size'?[{key:'sizes',label:'各实际尺码数量',type:'sizes' as const,required:true,syncQuantityKey:'quantity'}]:[]),{key:'date',label:'实际完工日',type:'date',required:true},{key:'evidence',label:'最终点数及完工依据',type:'textarea',required:true}],initialValues:{quantity:'',sizes:'',date:businessToday(),evidence:''},submit:values=>{const quantity=Number(values.quantity);if(!Number.isFinite(quantity)||quantity<=0)throw new Error('完工数量须为正数');if(selectedDomain==='garment'&&!Number.isSafeInteger(quantity))throw new Error('成衣完工件数须为正整数');if(selectedDomain!=='garment'&&Math.abs(quantity*10000-Math.round(quantity*10000))>=0.00001)throw new Error('完工数量最多四位小数');return runDrawerOperation({type:'fulfillment.production.complete',payload:{productionId:selected.id,quantity,sizeQuantities:parseProductionSizes(String(values.sizes||'')),date:String(values.date||''),evidence:String(values.evidence||''),fileIds:[]}},expectedRevision,{productionId:opProductionId,syncDraft:true,draftPatch:prev=>({...prev,pct:100})});}});};
   const completionReversalBlocker=React.useMemo(()=>state&&selected&&fact?.completion?productionCompletionReversalBlocker(state,selected.id):null,[state,selected,fact?.completion]);
   const openReverseComplete=()=>{if(!selected||!fact?.completion)return;const expectedRevision=validRevision(workspace?.revision),opProductionId=selected.id;setOperation({title:'撤回误登记完工',description:ui`${selected.code} · 原完工数量 ${fact.completion.quantity} ${uiUnit(productionUnit(selected))}（${fact.completion.date}）。原记录保留在撤回留痕中。`.replace(/\s{2,}/g,' ').replace(/ （/g,'（'),fields:[{key:'reason',label:'撤回原因',type:'textarea',required:true}],initialValues:{reason:''},submitLabel:'确认撤回',submit:values=>runDrawerOperation({type:'fulfillment.production.complete.reverse',payload:{productionId:selected.id,reason:String(values.reason||'').trim()}},expectedRevision,{productionId:opProductionId,syncDraft:true})});};
-  const openAccept=()=>{if(!selected)return;const expectedRevision=validRevision(workspace?.revision),opProductionId=selected.id;setOperation({title:'登记客户接受数量差异',fields:[{key:'note',label:'客户明确接受最终数量的依据',type:'textarea',required:true}],initialValues:{note:''},submit:values=>runDrawerOperation({type:'fulfillment.production.acceptCompletion',payload:{productionId:selected.id,note:String(values.note||'')}},expectedRevision,{productionId:opProductionId})});};
+  const openAccept=()=>{if(!selected)return;setAcceptSpec({productionId:selected.id,expectedRevision:validRevision(workspace?.revision)});};
   const gateMembers=React.useMemo(()=>workspaceMembers(workspace,state,session.user),[workspace,state,session.user]);
   const gate=React.useMemo(()=>state&&selected?productionReleaseGate(state,selected,{actorId:session.user?.id,actorName:session.user?.displayName||'',members:gateMembers.map(member=>({...member,active:true}))},workspace?.scopedFabricAccess?.[selected.lineId]?.blocker,workspace?.scopedFabricAccess?.[selected.lineId]?.sampleRequirements?.[selected.id]):[],[state,selected,session.user?.id,session.user?.displayName,gateMembers,workspace?.scopedFabricAccess,locale,englishReady]);
   const gateBlocked=gate.find(item=>!item.ok);
@@ -421,9 +423,9 @@ export function ProductionPage() {
   React.useEffect(() => { const id=route.productionId??route.id;setSelectedId(id??null); if(id){setRange('all');setOrderId('all');setDomainChoice(null);setQ('');} }, [route.productionId,route.id]);
   React.useEffect(() => {
     const prev = prevScopeRef.current;
-    if (prev.workspaceId === curWorkspaceId && prev.userId === curUserId) return;
-    const isColdHydrate = prev.workspaceId === '' && curWorkspaceId !== '' && prev.userId === curUserId;
-    prevScopeRef.current = { workspaceId: curWorkspaceId, userId: curUserId };
+    if (prev.sessionKey === curSessionKey && prev.workspaceId === curWorkspaceId && prev.userId === curUserId) return;
+    const isColdHydrate = prev.sessionKey === curSessionKey && prev.workspaceId === '' && curWorkspaceId !== '' && prev.userId === curUserId;
+    prevScopeRef.current = { sessionKey: curSessionKey, workspaceId: curWorkspaceId, userId: curUserId };
     if (isColdHydrate) return;
     opEpochRef.current += 1;
     busyRef.current = false;
@@ -431,6 +433,7 @@ export function ProductionPage() {
     setIntakeMode(null);
     setQuickDialog(null);
     setQcReviewTaskId(null);
+    setAcceptSpec(null);
     setOperation(null);
     setSelectedId(null);
     drawerRevisionRef.current = undefined;
@@ -441,7 +444,7 @@ export function ProductionPage() {
     setDomainChoice(null);
     setDraftState({ value: { pct: 0, risk: '', note: '', startDate: '', due: '' }, initialSnapshot: null });
     unsaved.release();
-  }, [curWorkspaceId, curUserId, unsaved.release]);
+  }, [curSessionKey, curWorkspaceId, curUserId, unsaved.release]);
   React.useEffect(() => {
     if (selected) {
       const nextDraft = { pct: selected.pct, risk: productionRiskText(selected), note: '', startDate: selected.startDate ?? '', due: selected.due };
@@ -690,15 +693,121 @@ export function ProductionPage() {
       {fact?.completion && <RecordDisclosure title="完工记录">{fact.completion.evidence}</RecordDisclosure>}
       {!!fact?.reversedCompletions?.length && <RecordDisclosure title="已撤回完工记录">{fact.reversedCompletions.map(item=><div key={item.id} className="mist-note">{item.date} · {selected?fmtUnitQty(item.quantity, productionUnit(selected)):item.quantity} · {uiText('撤回于')} {platformBusinessDate(item.reversedAt)}（{item.reversedBy}：{item.reason}）</div>)}</RecordDisclosure>}
       {selected&&<RecordDisclosure title="跟进与操作记录"><Events entity="production" id={selected.id}/></RecordDisclosure>}
-      {fact?.customerAcceptance && <RecordDisclosure title="差异确认记录">{fact.customerAcceptance.note}</RecordDisclosure>}
+      {fact?.customerAcceptance && <RecordDisclosure title="差异确认记录">{fact.customerAcceptance.note}{!!fact.customerAcceptance.fileIds?.length && <RecordFiles ids={fact.customerAcceptance.fileIds} />}</RecordDisclosure>}
       <div className="mist-row" style={{flexWrap:'wrap'}}>{canPlan&&!fact?.release&&(!intake||intake.status==='rejected'||intake.status==='approved'&&intakeScopeChanged)&&<Button onClick={()=>setIntakeMode('initial')}>{uiText("登记线下在制")}</Button>}{canPlan&&intake&&<Button disabled={intakeScopeChanged} title={intakeScopeChanged?uiText('生产范围已变更，请重新核对在制承接'):undefined} onClick={()=>setIntakeMode('observe')}>{uiText("登记实际进度")}</Button>}{intake&&<Button onClick={()=>go('approvals')}>{uiText("查看承接审批")}</Button>}{canRelease&&selectedDomain==='garment'&&!fact?.release&&<Button onClick={openPlan}>{uiText("登记生产尺码")}</Button>}{canRelease&&fact?.release&&!fact?.completion&&<Button disabled={!!completeBlocker} title={completeBlocker?uiText(completeBlocker):undefined} onClick={openComplete}>{uiText("登记最终完工数量")}</Button>}{canRelease&&fact?.completion&&selected&&<Button variant="quiet" disabled={!!completionReversalBlocker} title={completionReversalBlocker?uiText(completionReversalBlocker):undefined} onClick={openReverseComplete}>{uiText("撤回误登记完工")}</Button>}{canRelease&&fact?.completion&&selected&&fact.completion.quantity!==selected.qty&&!fact.customerAcceptance&&<Button onClick={openAccept}>{uiText("客户接受数量差异")}</Button>}{canPlan&&selected&&selected.col!=='done'&&<Button onClick={openDelay}>{uiText("登记延期")}</Button>}{canPlan&&fact?.hold&&<Button onClick={openResume}>{uiText("恢复生产")}</Button>}{canPlan&&fact?.release&&!fact.hold&&!fact.completion&&selected?.col!=='done'&&<Button onClick={openHold}>{uiText("异常暂停")}</Button>}{canSamples&&<Button onClick={()=>selected&&go('samples',undefined,{productionId:selected.id})}>{uiText("准备本分支样品")}</Button>}{canQc&&<Button onClick={()=>selected&&go('qc-workbench',undefined,{productionId:selected.id,orderLineId:selected.lineId,section:'production'})}>{uiText("本分支生产QC")}</Button>}{canShipments&&selected&&!selectedInternal&&<Button onClick={()=>go('shipments',undefined,selectedDomestic&&selectedOrder?{section:'order:'+selectedOrder.id,customerId:selectedOrder.customerId,orderLineId:selected.lineId,productionId:selected.id}:{section:'plans',customerId:selectedOrder?.customerId,orderLineId:selected.lineId,productionId:selected.id})}>{uiText(selectedDomestic?"安排国内发货":"查看出运计划")}</Button>}{canProcurement&&selected?.sourcePurchaseId&&<Button variant="quiet" icon={Package} onClick={()=>go('procurement',selected.sourcePurchaseId,{orderLineId:selected.lineId,detail:'full'})}>{uiText("来源采购合同")}</Button>}</div>{canPlan?<FormGrid>{!intake&&!fact?.completion&&<Field label={uiText("生产进度（%）")}><TextInput type="number" min={0} max={100} step="any" disabled={!!fact?.hold} value={fact?.hold?selected?.pct:draft.pct} onChange={event => { const raw = event.target.value; if (raw.trim() === '') updateDraft(value => ({ ...value, pct: '' })); else { const parsed = Number(raw); if (Number.isFinite(parsed)) updateDraft(value => ({ ...value, pct: parsed })); } }} /></Field>}<Field label={uiText("计划开始日")}><TextInput type="date" value={draft.startDate} onChange={event => updateDraft(value => ({ ...value, startDate: event.target.value }))} /></Field><Field label={uiText("计划交期")}><TextInput type="date" value={mistDate(draft.due)?.toISOString().slice(0, 10) ?? draft.due} onChange={event => updateDraft(value => ({ ...value, due: event.target.value }))} /></Field><Field label={uiText("风险")}><TextInput disabled={!!fact?.hold} value={fact?.hold?productionRiskText(selected!):draft.risk} onChange={event => updateDraft(value => ({ ...value, risk: event.target.value }))} /></Field><Field label={uiText("跟进记录")} full><TextArea value={draft.note} onChange={event => updateDraft(value => ({ ...value, note: event.target.value }))} /></Field></FormGrid>:selected?<KeyValue items={[{label:'生产进度',value:state?productionProgressText(state,selected):selected.pct+'%'},{label:'计划开始日',value:selected.startDate||'—'},{label:'计划交期',value:selected.due},{label:'风险',value:productionRiskText(selected)||'—'}]}/>:null}
       </div>
     </Drawer>
     <ModuleEditorDialog spec={operation} onClose={()=>setOperation(null)}/>
     <ModuleEditorDialog spec={quickDialog} onClose={()=>setQuickDialog(null)}/>
+    {acceptSpec&&<AcceptCompletionDialog key={JSON.stringify([curSessionKey,curUserId,curWorkspaceId,acceptSpec.productionId])} productionId={acceptSpec.productionId} expectedRevision={acceptSpec.expectedRevision} onSubmit={(payload,expectedRevision)=>runDrawerOperation({type:'fulfillment.production.acceptCompletion',payload},expectedRevision,{productionId:payload.productionId})} onClose={()=>setAcceptSpec(null)}/>}
     {qcReviewTask&&<ProductionQcReviewDialog task={qcReviewTask} state={state} workspaceId={workspace?.id} revision={workspace?.revision} canBusiness={canRelease} onClose={()=>setQcReviewTaskId(null)} onOpenWorkbench={()=>go('qc-workbench',qcReviewTask.id,{productionId:selected?.id,orderLineId:selected?.lineId,section:qcReviewTask.kind})} />}
     {unsaved.dialog}
   </MistPage>;
+}
+
+function AcceptCompletionDialog({ productionId, expectedRevision, onSubmit, onClose }: {
+  productionId: string;
+  expectedRevision: number | undefined;
+  onSubmit: (payload: { productionId: string; note: string; fileIds?: string[] }, expectedRevision: number | undefined) => Promise<unknown>;
+  onClose: () => void;
+}) {
+  const session = useMistSession();
+  const { workspace, saving, pending } = useMistWorkspace(), toast = useToast();
+  const scopeKey = JSON.stringify([session?.sessionKey ?? '', session?.user?.id ?? '', workspace?.id ?? '', productionId]);
+  const [note, setNote] = React.useState('');
+  const [fileIds, setFileIds] = React.useState<string[]>([]);
+  const [uploading, setUploading] = React.useState(false);
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState('');
+  const dirty = note.trim().length > 0 || fileIds.length > 0 || uploading;
+  const unsaved = useUnsavedGuard({ dirty });
+  const mountedRef = React.useRef(true);
+  const lockRef = React.useRef(false);
+  const dirtyRef = React.useRef(dirty);
+  const activeScopeRef = React.useRef(scopeKey);
+  const scopeEpochRef = React.useRef(0);
+  const unsavedReleaseRef = React.useRef(unsaved.release);
+  const unsavedRestoreRef = React.useRef(unsaved.restore);
+  dirtyRef.current = dirty;
+  unsavedReleaseRef.current = unsaved.release;
+  unsavedRestoreRef.current = unsaved.restore;
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+    };
+  }, []);
+  React.useLayoutEffect(() => {
+    if (activeScopeRef.current === scopeKey) return;
+    const wasDirty = dirty;
+    activeScopeRef.current = scopeKey;
+    scopeEpochRef.current += 1;
+    lockRef.current = false;
+    if (wasDirty) unsavedReleaseRef.current();
+    dirtyRef.current = false;
+    setNote('');
+    setFileIds([]);
+    setUploading(false);
+    setBusy(false);
+    setError('');
+  }, [scopeKey]);
+  const disabled = busy || uploading || saving || !!pending;
+  const requestClose = () => {
+    if (busy || lockRef.current || uploading) return;
+    unsaved.guard(onClose);
+  };
+  const submit = async () => {
+    if (disabled || lockRef.current) return;
+    const trimmed = note.trim();
+    if (!trimmed) { setError('请填写客户确认依据'); return; }
+    const submitScope = activeScopeRef.current;
+    const submitEpoch = scopeEpochRef.current;
+    const isCurrent = () =>
+      mountedRef.current
+      && activeScopeRef.current === submitScope
+      && scopeEpochRef.current === submitEpoch;
+    lockRef.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      const payload = fileIds.length ? { productionId, note: trimmed, fileIds } : { productionId, note: trimmed };
+      await onSubmit(payload, expectedRevision);
+      if (!isCurrent()) return;
+      unsavedReleaseRef.current();
+      dirtyRef.current = false;
+      lockRef.current = false;
+      setBusy(false);
+      onClose();
+      toast('已保存');
+    } catch (problem) {
+      if (!isCurrent()) return;
+      unsavedRestoreRef.current();
+      lockRef.current = false;
+      setBusy(false);
+      setError(problem instanceof Error ? problem.message : '未能保存');
+    }
+  };
+  return <><Dialog open title={uiText('登记客户接受数量差异')} onClose={requestClose} width={640}
+    footer={<><Button disabled={busy || uploading} onClick={requestClose}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={disabled} data-ai-sensitive="true" onClick={() => void submit()}>{uiText('保存')}</Button></>}>
+    <div className="mist-col" style={{ gap: 12 }}>
+      {error && <Banner tone="bad" title={uiText('未能保存')}>{uiText(error)}</Banner>}
+      <FormGrid>
+        <Field label={uiText('客户明确接受最终数量的依据')} required full>
+          <TextArea rows={4} aria-label={uiText('客户明确接受最终数量的依据')} value={note} disabled={busy || saving || !!pending} onChange={e => { setNote(e.target.value); setError(''); }} />
+        </Field>
+        <Field label={uiText('附件')} full>
+          <DraftFiles
+            key={scopeKey}
+            ids={fileIds}
+            onChange={ids => { if (mountedRef.current && activeScopeRef.current === scopeKey) setFileIds(ids); }}
+            onBusyChange={next => { if (mountedRef.current && activeScopeRef.current === scopeKey) setUploading(next); }}
+            disabled={busy || saving || !!pending}
+          />
+        </Field>
+      </FormGrid>
+    </div>
+  </Dialog>{unsaved.dialog}</>;
 }
 
 const QC_RESULT_LABEL:Record<MistQc['result'],string>={pass:'通过',conditional:'有保留通过',reject:'不通过'};
