@@ -2157,4 +2157,289 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
     expect(findComboboxOptions(trigger)).toEqual([innerDropOpt]);
     plainDialog.remove();
   });
+
+  it('W173 P1-3 & P1-4: pauses on unavailable click/nav/combobox/select, restores prevValue on unmatched/cancelled input combobox, and closes unmatched custom combobox', async () => {
+    const states: UiAgentExecutionState[] = [];
+    const makeExec = (stepDelayMs = 0, waitTimeoutMs = 100) => new UiAgentExecutor({
+      stepDelayMs,
+      waitTimeoutMs,
+      getRoot: () => document.body,
+      onStateChange: s => states.push(s),
+    });
+
+    // 1) P1-3a: disabled click target emits waiting_confirm instead of clicking or completing
+    const disabledBtn = document.createElement('button');
+    disabledBtn.dataset.aiGuide = 'w173.disabled-btn';
+    disabledBtn.disabled = true;
+    disabledBtn.textContent = '下一步';
+    setBox(disabledBtn);
+    let disabledClicks = 0;
+    disabledBtn.addEventListener('click', () => { disabledClicks += 1; });
+    document.body.append(disabledBtn);
+
+    const execClick = makeExec();
+    const clickRun = execClick.start([{ target: 'w173.disabled-btn', title: '点击下一步', tip: '', action: 'click' }]);
+    await new Promise(r => setTimeout(r, 20));
+    expect(states[states.length - 1]?.status).toBe('waiting_confirm');
+    expect(disabledClicks).toBe(0);
+    execClick.stop();
+    await clickRun;
+    disabledBtn.remove();
+
+    // 2) P1-3b: disabled navEl fallback in navigate emits waiting_confirm instead of clicking
+    states.length = 0;
+    const disabledNav = document.createElement('button');
+    disabledNav.dataset.aiGuide = 'nav.w173-disabled';
+    disabledNav.setAttribute('aria-disabled', 'true');
+    disabledNav.textContent = '报关';
+    setBox(disabledNav);
+    let navClicks = 0;
+    disabledNav.addEventListener('click', () => { navClicks += 1; });
+    document.body.append(disabledNav);
+
+    const execNav = makeExec();
+    const navRun = execNav.start([{ target: 'nav.w173-disabled', title: '前往报关', tip: '', action: 'navigate' }]);
+    await new Promise(r => setTimeout(r, 20));
+    expect(states[states.length - 1]?.status).toBe('waiting_confirm');
+    expect(navClicks).toBe(0);
+    execNav.stop();
+    await navRun;
+    disabledNav.remove();
+
+    // 3) P1-3c: aria-disabled custom button combobox returns unavailable message (not unmatched)
+    states.length = 0;
+    const disabledCombo = document.createElement('button');
+    disabledCombo.dataset.aiGuide = 'w173.disabled-combo';
+    disabledCombo.setAttribute('role', 'combobox');
+    disabledCombo.setAttribute('aria-disabled', 'true');
+    setBox(disabledCombo);
+    document.body.append(disabledCombo);
+
+    const execCombo = makeExec();
+    const comboRun = execCombo.start([{ target: 'w173.disabled-combo', title: '选择', tip: '', action: 'select', value: 'USD' }]);
+    await new Promise(r => setTimeout(r, 20));
+    const comboSnap = states[states.length - 1];
+    expect(comboSnap?.status).toBe('waiting_confirm');
+    expect(comboSnap?.statusText).toContain('不可编辑');
+    execCombo.stop();
+    await comboRun;
+    disabledCombo.remove();
+
+    // 4) P1-3d: HTMLSelectElement with aria-disabled="true" emits waiting_confirm
+    states.length = 0;
+    const ariaDisabledSel = document.createElement('select');
+    ariaDisabledSel.dataset.aiGuide = 'w173.aria-select';
+    ariaDisabledSel.setAttribute('aria-disabled', 'true');
+    const opt = document.createElement('option');
+    opt.value = 'USD';
+    opt.textContent = 'USD';
+    ariaDisabledSel.append(opt);
+    setBox(ariaDisabledSel);
+    document.body.append(ariaDisabledSel);
+
+    const execSel = makeExec();
+    const selRun = execSel.start([{ target: 'w173.aria-select', title: '币种', tip: '', action: 'select', value: 'USD' }]);
+    await new Promise(r => setTimeout(r, 20));
+    expect(states[states.length - 1]?.status).toBe('waiting_confirm');
+    expect(states[states.length - 1]?.statusText).toContain('不可编辑');
+    execSel.stop();
+    await selRun;
+    ariaDisabledSel.remove();
+
+    // 5) P1-4a: fillInputCombobox restores prevValue when action === 'select' ends unmatched
+    states.length = 0;
+    const inputCombo = document.createElement('input');
+    inputCombo.dataset.aiGuide = 'w173.input-combo';
+    inputCombo.setAttribute('role', 'combobox');
+    inputCombo.value = '原有有效客户';
+    setBox(inputCombo);
+    document.body.append(inputCombo);
+
+    const execUnmatched = makeExec(0, 80);
+    const unmatchedRun = execUnmatched.start([
+      { target: 'w173.input-combo', title: '客户', tip: '', action: 'select', value: '不存在客户' },
+    ]);
+    await new Promise(r => setTimeout(r, 30));
+    expect(states[states.length - 1]?.status).toBe('waiting_confirm');
+    expect(inputCombo.value).toBe('原有有效客户');
+    execUnmatched.stop();
+    await unmatchedRun;
+
+    // 6) P1-4b: fillInputCombobox restores prevValue and fires input/change deterministically when stopped mid-typing
+    const restoreEvents: Array<{ type: string; value: string }> = [];
+    let execCancel: UiAgentExecutor | null = null;
+    let stoppedMidTyping = false;
+    let resolveStopped!: () => void;
+    const stoppedPromise = new Promise<void>(resolve => { resolveStopped = resolve; });
+    const onCancelTestInput = () => {
+      restoreEvents.push({ type: 'input', value: inputCombo.value });
+      if (!stoppedMidTyping && inputCombo.value !== '原有有效客户') {
+        stoppedMidTyping = true;
+        execCancel?.stop();
+        // Wait for typeTextVisibly to unwind and restorePrevValue to run synchronously after isCancelled check
+        resolveStopped();
+      }
+    };
+    const onCancelTestChange = () => {
+      restoreEvents.push({ type: 'change', value: inputCombo.value });
+    };
+    inputCombo.addEventListener('input', onCancelTestInput);
+    inputCombo.addEventListener('change', onCancelTestChange);
+    execCancel = makeExec(20, 120);
+    execCancel.start([
+      { target: 'w173.input-combo', title: '客户', tip: '', action: 'fill', value: '新输入的一段很长客户名称测试' },
+    ]);
+    await stoppedPromise;
+    await flushMicrotasks(8);
+    await new Promise(r => setTimeout(r, 30));
+    inputCombo.removeEventListener('input', onCancelTestInput);
+    inputCombo.removeEventListener('change', onCancelTestChange);
+    expect(stoppedMidTyping).toBe(true);
+    expect(inputCombo.value).toBe('原有有效客户');
+    expect(restoreEvents.some(e => e.type === 'input' && e.value === '原有有效客户')).toBe(true);
+    expect(restoreEvents.some(e => e.type === 'change' && e.value === '原有有效客户')).toBe(true);
+    inputCombo.remove();
+
+    // 7) W173 R2/R3 BLOCKER-1 & SHOULD_FIX-1: real AutocompleteInput (with list + <datalist>) inside modal dialog.
+    // Case 7a verifies initial options unmatched early return closes the opened listbox (:1557).
+    // Case 7b verifies typing opens [role="listbox"], ambiguous result restores prevValue (firing input/change),
+    // closes dropdown cleanly via blur, never closes outer Dialog, and never leaks Escape to window.
+    let dialogOpen = true;
+    let windowEscCount = 0;
+    const onWindowKeyCapture = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        windowEscCount += 1;
+        if (dialogOpen) dialogOpen = false;
+      }
+    };
+    window.addEventListener('keydown', onWindowKeyCapture, true);
+    let sawListbox = false;
+    const lbObserver = new MutationObserver(() => {
+      if (document.querySelector('[role="listbox"]')) sawListbox = true;
+    });
+    lbObserver.observe(document.body, { childList: true, subtree: true });
+
+    const acEvents: Array<{ type: string; value: string }> = [];
+    function DialogAutocompleteHarness({ initialValue, listId }: { initialValue: string; listId: string }) {
+      const [val, setVal] = React.useState(initialValue);
+      const wrapRef = React.useRef<HTMLDivElement>(null);
+      React.useLayoutEffect(() => {
+        const input = wrapRef.current?.querySelector<HTMLInputElement>('input');
+        if (input) setBox(input);
+      });
+      return React.createElement(
+        MistRoot,
+        null,
+        React.createElement(
+          'div',
+          { ref: wrapRef, id: 'w173-ac-dialog', role: 'dialog', 'aria-modal': 'true' },
+          React.createElement(AutocompleteInput, {
+            'data-ai-guide': 'w173.ac-input',
+            list: listId,
+            value: val,
+            onChange: e => {
+              acEvents.push({ type: 'change', value: e.target.value });
+              setVal(e.target.value);
+            },
+            onInput: e => {
+              acEvents.push({ type: 'input', value: (e.currentTarget as HTMLInputElement).value });
+            },
+          }),
+          React.createElement(
+            'datalist',
+            { id: listId },
+            React.createElement('option', { value: '华东客户' }),
+            React.createElement('option', { value: '华南客户' }),
+          ),
+        ),
+      );
+    }
+
+    // 7a) initialValue='华东客户' matches datalist on focus -> listbox opens -> unmatched early return closes it
+    sawListbox = false;
+    acEvents.length = 0;
+    states.length = 0;
+    const acStrictHost = render(React.createElement(DialogAutocompleteHarness, { initialValue: '华东客户', listId: 'w173-dlg-strict' }));
+    const acStrictInput = acStrictHost.querySelector<HTMLInputElement>('input[data-ai-guide="w173.ac-input"]')!;
+    const execAcStrict = new UiAgentExecutor({
+      stepDelayMs: 0,
+      waitTimeoutMs: 80,
+      getRoot: () => acStrictHost,
+      onStateChange: s => states.push(s),
+    });
+    execAcStrict.start([
+      { target: 'w173.ac-input', title: '客户', tip: '', action: 'select', value: '完全不存在的客户' },
+    ]);
+    await act(async () => {
+      await new Promise(r => setTimeout(r, 40));
+    });
+    await flushMicrotasks();
+    if (document.querySelector('[role="listbox"]')) sawListbox = true;
+    expect(sawListbox).toBe(true);
+    expect(states[states.length - 1]?.status).toBe('waiting_confirm');
+    expect(acStrictInput.value).toBe('华东客户');
+    expect(acStrictInput.getAttribute('aria-expanded')).toBe('false');
+    expect(document.querySelector('[role="listbox"]')).toBeNull();
+    expect(dialogOpen).toBe(true);
+    expect(windowEscCount).toBe(0);
+    execAcStrict.stop();
+    cleanups.pop()?.();
+
+    // 7b) initialValue='原有客户' has 0 focus matches -> typing '华' opens [role="listbox"] with 2 options -> ambiguous rollback restores '原有客户' + fires input/change + closes listbox
+    sawListbox = false;
+    acEvents.length = 0;
+    states.length = 0;
+    const acHost = render(React.createElement(DialogAutocompleteHarness, { initialValue: '原有客户', listId: 'w173-dlg-customers' }));
+    const acInput = acHost.querySelector<HTMLInputElement>('input[data-ai-guide="w173.ac-input"]')!;
+    const execAc = new UiAgentExecutor({
+      stepDelayMs: 0,
+      waitTimeoutMs: 80,
+      getRoot: () => acHost,
+      onStateChange: s => states.push(s),
+    });
+    execAc.start([
+      { target: 'w173.ac-input', title: '客户', tip: '', action: 'select', value: '华' },
+    ]);
+    await act(async () => {
+      await new Promise(r => setTimeout(r, 40));
+    });
+    await flushMicrotasks();
+    lbObserver.disconnect();
+    window.removeEventListener('keydown', onWindowKeyCapture, true);
+    expect(sawListbox).toBe(true);
+    expect(states[states.length - 1]?.status).toBe('waiting_confirm');
+    expect(acInput.value).toBe('原有客户');
+    expect(acEvents[acEvents.length - 1]?.value).toBe('原有客户');
+    expect(acEvents.some(e => e.type === 'input' && e.value === '原有客户')).toBe(true);
+    expect(acEvents.some(e => e.type === 'change' && e.value === '原有客户')).toBe(true);
+    expect(acInput.getAttribute('aria-expanded')).toBe('false');
+    expect(document.querySelector('[role="listbox"]')).toBeNull();
+    expect(dialogOpen).toBe(true);
+    expect(windowEscCount).toBe(0);
+    execAc.stop();
+    cleanups.pop()?.();
+
+    // 8) P1-4c: setReactControlValue closes expanded custom combobox when no option matches
+    const plainCombo = document.createElement('button');
+    plainCombo.setAttribute('role', 'combobox');
+    plainCombo.setAttribute('aria-expanded', 'false');
+    const popup = document.createElement('div');
+    popup.setAttribute('role', 'listbox');
+    popup.style.position = 'fixed';
+    const popupOpt = document.createElement('div');
+    popupOpt.setAttribute('role', 'option');
+    popupOpt.textContent = '仅此一项';
+    popup.append(popupOpt);
+    let escaped = 0;
+    popup.addEventListener('keydown', e => { if (e.key === 'Escape') escaped += 1; });
+    plainCombo.addEventListener('click', () => {
+      plainCombo.setAttribute('aria-expanded', 'true');
+      document.body.append(popup);
+    });
+    document.body.append(plainCombo);
+    expect(setReactControlValue(plainCombo, '完全不匹配')).toBe(false);
+    expect(escaped).toBeGreaterThan(0);
+    popup.remove();
+    plainCombo.remove();
+  });
 });

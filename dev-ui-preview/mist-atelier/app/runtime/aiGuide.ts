@@ -319,12 +319,34 @@ function findDirectFormControl(el: HTMLElement): HTMLInputElement | HTMLTextArea
   return controls.length === 1 ? controls[0] : null;
 }
 
+const SENSITIVE_FIELD_KEYWORD_RE = /(?:^|\s)(?:api\s*keys?|secret|password|passwd|passphrase|pwd)(?:\s|$)/i;
+const SENSITIVE_TOKEN_RE = /(?:^|\s)token(?:\s|$)/i;
+const NON_SECRET_TOKEN_RE = /\btoken\s*(?:count|usage|limit|quota|budget|cost|price|size|length|len|rate|num|number|ttl|expir\w*|type|format)\b/i;
+
 function isPasswordField(control: HTMLElement): boolean {
   if (control instanceof HTMLInputElement && (control.type || '').toLowerCase() === 'password') {
     return true;
   }
   const autoComplete = (control.getAttribute('autocomplete') ?? '').toLowerCase();
-  return autoComplete.includes('password');
+  if (autoComplete.includes('password') || autoComplete.includes('one-time-code')) {
+    return true;
+  }
+  const attrs = [
+    control.getAttribute('name'),
+    control.getAttribute('id'),
+    control.getAttribute('aria-label'),
+  ];
+  for (const raw of attrs) {
+    if (!raw) continue;
+    const normalized = raw
+      .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+      .replace(/[_./:-]+/g, ' ')
+      .trim();
+    if (!normalized) continue;
+    if (SENSITIVE_FIELD_KEYWORD_RE.test(normalized)) return true;
+    if (SENSITIVE_TOKEN_RE.test(normalized) && !NON_SECRET_TOKEN_RE.test(normalized)) return true;
+  }
+  return false;
 }
 
 function selectPrioritizedOptions(allOpts: readonly string[], intentHint?: string): string[] {
@@ -1912,20 +1934,41 @@ export function AiGuideProvider({
       return;
     }
 
+    let mutationRafId = 0;
     const cleanupTimers = () => {
+      if (mutationRafId && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(mutationRafId);
+        mutationRafId = 0;
+      }
       window.clearTimeout(settleTimer);
       if (sectionFallbackTimer !== undefined) window.clearTimeout(sectionFallbackTimer);
     };
 
-    const observer = new MutationObserver(() => {
+    const runMutationCheck = () => {
+      mutationRafId = 0;
       if (disposed || !isScopeCurrent() || !activeGuideRef.current) {
         observer.disconnect();
         cleanupTimers();
         return;
       }
       if (tryAdoptNewPage(!exactPresets)) {
+        disposed = true;
         observer.disconnect();
         cleanupTimers();
+      }
+    };
+
+    const observer = new MutationObserver(() => {
+      if (disposed || mutationRafId) return;
+      if (!isScopeCurrent() || !activeGuideRef.current) {
+        observer.disconnect();
+        cleanupTimers();
+        return;
+      }
+      if (typeof window.requestAnimationFrame === 'function') {
+        mutationRafId = window.requestAnimationFrame(runMutationCheck);
+      } else {
+        runMutationCheck();
       }
     });
     observer.observe(observeRoot, {
@@ -1944,8 +1987,9 @@ export function AiGuideProvider({
             return;
           }
           if (tryAdoptNewPage(true)) {
+            disposed = true;
             observer.disconnect();
-            window.clearTimeout(settleTimer);
+            cleanupTimers();
           }
         }, SECTION_FALLBACK_WAIT_MS)
       : undefined;
@@ -2108,6 +2152,7 @@ export function AiGuideProvider({
       ? React.createElement(AiGuideOverlay, {
           steps: visibleActiveGuide.steps,
           activeIndex: visibleActiveGuide.activeIndex,
+          currentView,
           contextBanner: visibleActiveGuide.contextBanner,
           awaitingTarget: !visibleActiveGuide.agentMode && (Boolean(visibleActiveGuide.awaitingViewMount) || viewChanging),
           keepAliveOnMissing: Boolean(visibleActiveGuide.agentMode),

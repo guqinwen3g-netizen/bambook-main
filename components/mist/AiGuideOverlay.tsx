@@ -485,17 +485,29 @@ function collectAvoidRects(
       height: CAPSULE_SAFE_HEIGHT,
     });
   }
-  const scope: ParentNode = root instanceof HTMLElement ? root : document;
-  const floatingNodes = scope.querySelectorAll<HTMLElement>('.mist-ai-capsule, .mist-ai-float');
-  for (const node of floatingNodes) {
-    if (!isGuideElementVisible(node, root)) continue;
-    const r = node.getBoundingClientRect();
-    rects.push({
-      left: Math.max(0, r.left - 10),
-      top: Math.max(0, r.top - 10),
-      width: r.width + 20,
-      height: r.height + 20,
-    });
+  const selector = '.mist-ai-capsule, .mist-ai-float, .mist-ui-agent-bar';
+  const seen = new Set<HTMLElement>();
+  const primaryScope: ParentNode = root instanceof HTMLElement ? root : document;
+  const scopes: Array<{ parent: ParentNode; visRoot: HTMLElement | Document }> = [
+    { parent: primaryScope, visRoot: root },
+  ];
+  if (typeof document !== 'undefined' && primaryScope !== document) {
+    scopes.push({ parent: document, visRoot: document });
+  }
+  for (const { parent, visRoot } of scopes) {
+    const floatingNodes = parent.querySelectorAll<HTMLElement>(selector);
+    for (const node of floatingNodes) {
+      if (seen.has(node)) continue;
+      seen.add(node);
+      if (!isGuideElementVisible(node, visRoot)) continue;
+      const r = node.getBoundingClientRect();
+      rects.push({
+        left: Math.max(0, r.left - 10),
+        top: Math.max(0, r.top - 10),
+        width: r.width + 20,
+        height: r.height + 20,
+      });
+    }
   }
   return rects;
 }
@@ -677,6 +689,8 @@ export function AiGuideOverlay({
 }: AiGuideOverlayProps) {
   const portalTarget = useMistPortalTarget();
   const cardRef = React.useRef<HTMLElement>(null);
+  const resizeObserverRef = React.useRef<ResizeObserver | null>(null);
+  const scheduleMeasureRef = React.useRef<(() => void) | null>(null);
   const onStepChangeRef = React.useRef(onStepChange);
   const onCloseRef = React.useRef(onClose);
   const onTakeoverRef = React.useRef(onTakeoverAgent);
@@ -1028,13 +1042,21 @@ export function AiGuideOverlay({
         height: window.innerHeight || 800,
       };
       const avoidRects = collectAvoidRects(baseRoot, viewport);
+      const badgeBelow = box.top < 32;
       const cardAnchorBox: AiGuideRect = agentMode
-        ? {
-            left: box.left,
-            top: Math.max(4, box.top - 26),
-            width: box.width,
-            height: box.height + Math.min(26, Math.max(0, box.top - 4)),
-          }
+        ? badgeBelow
+          ? {
+              left: box.left,
+              top: box.top,
+              width: box.width,
+              height: box.height + 26,
+            }
+          : {
+              left: box.left,
+              top: Math.max(4, box.top - 26),
+              width: box.width,
+              height: box.height + Math.min(26, Math.max(0, box.top - 4)),
+            }
         : box;
       setCardPos(computeGuideCardPosition(cardAnchorBox, cardSize, viewport, avoidRects));
     };
@@ -1047,11 +1069,12 @@ export function AiGuideOverlay({
         measure();
       }
     };
+    scheduleMeasureRef.current = scheduleMeasure;
 
     const handleTargetInteraction = () => {
       if (disposed || advancingRef.current) return;
-      // UI-Agent 自动执行/续接中由执行器主导推进，避免合成事件或双击造成双重跳步
-      if (agentMode && (agentStatus === 'running' || agentStatus === 'continuing')) return;
+      // UI-Agent 模式下仅在 waiting_confirm 时允许手动点击触发确认推进；running/continuing/paused/error 均由执行器掌控，避免状态错位
+      if (agentMode && agentStatus !== 'waiting_confirm') return;
       if (agentMode && agentStatus === 'waiting_confirm') {
         advancingRef.current = true;
         setAdvancing(true);
@@ -1150,6 +1173,7 @@ export function AiGuideOverlay({
       if (typeof ResizeObserver !== 'undefined') {
         resizeObserver?.disconnect();
         resizeObserver = new ResizeObserver(() => scheduleMeasure());
+        resizeObserverRef.current = resizeObserver;
         resizeObserver.observe(el);
         if (visualEl !== el) resizeObserver.observe(visualEl);
         if (cardRef.current) resizeObserver.observe(cardRef.current);
@@ -1238,7 +1262,7 @@ export function AiGuideOverlay({
           childList: true,
           subtree: true,
           attributes: true,
-          attributeFilter: ['style', 'class', 'hidden', 'aria-hidden', 'data-ai-guide', 'data-closed', 'data-menu-open'],
+          attributeFilter: ['style', 'class', 'hidden', 'inert', 'aria-hidden', 'data-ai-guide', 'data-closed', 'data-menu-open'],
         });
       }
     }
@@ -1253,6 +1277,8 @@ export function AiGuideOverlay({
       detachInteract?.();
       detachTransition?.();
       resizeObserver?.disconnect();
+      if (resizeObserverRef.current === resizeObserver) resizeObserverRef.current = null;
+      if (scheduleMeasureRef.current === scheduleMeasure) scheduleMeasureRef.current = null;
       mutationObserver?.disconnect();
       window.removeEventListener('resize', onViewportChange);
       window.removeEventListener('scroll', onViewportChange, true);
@@ -1260,6 +1286,30 @@ export function AiGuideOverlay({
   }, [step, agentFinished, effectiveIndex, effectiveSteps, modalRelay, suspendedByModal, suppressWhileAwaiting, portalTarget, awaitingTarget, keepAliveOnMissing, advanceDelayMs, waitTimeoutMs, agentMode, agentStatus]);
 
   const showSpotlightAndCard = Boolean(step && !agentFinished && agentStatus !== 'error' && !suspendedByModal && !suppressWhileAwaiting && spotlight);
+  const isAutoActionStep = Boolean(
+    step
+    && (step.action === 'fill' || step.action === 'select' || step.action === 'click')
+    && !step.requiresConfirm,
+  );
+  const hideGuideCardDuringAutoRun = Boolean(
+    agentMode
+    && (agentStatus === 'running' || agentStatus === 'continuing')
+    && isAutoActionStep,
+  );
+  const isCardMounted = showSpotlightAndCard && !hideGuideCardDuringAutoRun;
+
+  React.useEffect(() => {
+    if (!isCardMounted) return;
+    const cardEl = cardRef.current;
+    if (!cardEl) return;
+    const observer = resizeObserverRef.current;
+    observer?.observe(cardEl);
+    scheduleMeasureRef.current?.();
+    return () => {
+      observer?.unobserve(cardEl);
+    };
+  }, [isCardMounted, step, effectiveIndex, agentStatus]);
+
   if (!showSpotlightAndCard && !showAgentBar) return null;
 
   const spotlightStyle: (React.CSSProperties & { '--mist-guide-radius'?: string }) | undefined = spotlight
@@ -1288,17 +1338,6 @@ export function AiGuideOverlay({
     if (step?.action === 'navigate') return uiText('正在前往…');
     return uiText('正在协助…');
   })();
-
-  const isAutoActionStep = Boolean(
-    step
-    && (step.action === 'fill' || step.action === 'select' || step.action === 'click')
-    && !step.requiresConfirm,
-  );
-  const hideGuideCardDuringAutoRun = Boolean(
-    agentMode
-    && (agentStatus === 'running' || agentStatus === 'continuing')
-    && isAutoActionStep,
-  );
 
   const actionPulseBadge = (() => {
     if (!agentMode || !step) return '';
@@ -1424,7 +1463,12 @@ export function AiGuideOverlay({
           >
             <span className="mist-guide-glow" aria-hidden="true" />
             {actionPulseBadge && (
-              <span className="mist-ai-guide-action-badge">{actionPulseBadge}</span>
+              <span
+                className="mist-ai-guide-action-badge"
+                data-badge-pos={spotlight && spotlight.top < 32 ? 'below' : undefined}
+              >
+                {actionPulseBadge}
+              </span>
             )}
           </div>
           {agentMode && spotlight && (

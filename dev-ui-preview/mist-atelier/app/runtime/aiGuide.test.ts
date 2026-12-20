@@ -462,10 +462,16 @@ describe('AiGuideProvider cross-page continuity and scope isolation', () => {
     // 懒加载中途 pageLabel 刷新为「新建订单」：不应中断 MutationObserver 监听
     act(() => root.render(React.createElement(Harness, { scopeKey: 'ws-1:u-1', view: 'orders/new', pageLabel: '新建订单', lazyReady: false })));
 
-    // 3. 300ms 后新建订单页完成懒加载挂载锚点 → 自动续接并亮起彩色光晕，浮卡显示最新「已进入「新建订单」· 继续引导」
+    // 3. 300ms 后新建订单页完成懒加载挂载锚点 → 经 rAF 节流后自动续接并亮起彩色光晕，浮卡显示最新「已进入「新建订单」· 继续引导」
     act(() => {
       vi.advanceTimersByTime(300);
       root.render(React.createElement(Harness, { scopeKey: 'ws-1:u-1', view: 'orders/new', pageLabel: '新建订单', lazyReady: true }));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    act(() => {
+      vi.advanceTimersByTime(20);
     });
     await act(async () => {
       await Promise.resolve();
@@ -634,6 +640,12 @@ describe('AiGuideProvider cross-page continuity and scope isolation', () => {
     act(() => navBtn.click());
     act(() => {
       vi.advanceTimersByTime(320);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    act(() => {
+      vi.advanceTimersByTime(20);
     });
     await act(async () => {
       await Promise.resolve();
@@ -2030,6 +2042,150 @@ describe('W58 Track B: checkbox scanning, rich control scanner, multi-row dedup 
       expect(api.activeGuide).toBeNull();
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('W173 P2-9 & NIT-14: passes currentView to overlay, rAF-throttles MutationObserver adoption, and masks secret text inputs without masking tokenCount', async () => {
+    // 1) NIT-14: mask secret-like text inputs while keeping tokenCount/token_usage
+    const root = document.createElement('div');
+    root.className = 'mist-canvas';
+    const makeInput = (attrs: Record<string, string>, val: string) => {
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.value = val;
+      for (const [k, v] of Object.entries(attrs)) input.setAttribute(k, v);
+      setBox(input, 180, 36, 40, 40);
+      root.append(input);
+      return input;
+    };
+    makeInput({ 'data-ai-guide': 'f.apiKey', name: 'apiKey' }, 'sk-live-123');
+    makeInput({ 'data-ai-guide': 'f.api_key', name: 'openai_api_key' }, 'sk-456');
+    makeInput({ 'data-ai-guide': 'f.secret', id: 'clientSecret' }, 'sec-789');
+    makeInput({ 'data-ai-guide': 'f.token', 'aria-label': 'Access Token' }, 'tok-abc');
+    makeInput({ 'data-ai-guide': 'f.passwd', name: 'user_passwd' }, 'pw-xyz');
+    makeInput({ 'data-ai-guide': 'f.tokenCount', name: 'tokenCount' }, '42');
+    makeInput({ 'data-ai-guide': 'f.tokenUsage', id: 'token_usage' }, '1280');
+    document.body.append(root);
+    try {
+      const scanned = scanVisibleGuideTargets(root);
+      const byKey = new Map(scanned.map(item => [item.key, item]));
+      expect(byKey.get('f.apiKey')?.currentValue).toBeUndefined();
+      expect(byKey.get('f.api_key')?.currentValue).toBeUndefined();
+      expect(byKey.get('f.secret')?.currentValue).toBeUndefined();
+      expect(byKey.get('f.token')?.currentValue).toBeUndefined();
+      expect(byKey.get('f.passwd')?.currentValue).toBeUndefined();
+      expect(byKey.get('f.tokenCount')?.currentValue).toBe('42');
+      expect(byKey.get('f.tokenUsage')?.currentValue).toBe('1280');
+    } finally {
+      root.remove();
+    }
+
+    // 2) P2-9a: AiGuideProvider forwards currentView to AiGuideOverlay so mismatched step.view suppresses stale spotlight
+    // without relying on lastShownStepKeyRef (stepIdentityKey changes from '0:first.btn:orders' to '1:shared.btn:orders')
+    const hostDiv = document.createElement('div');
+    document.body.append(hostDiv);
+    const localRoot = createRoot(hostDiv);
+    let api: ReturnType<typeof useAiGuide> | null = null;
+    function ViewHarness({ view, mountBtn = true, mountFirst = false }: { view: string; mountBtn?: boolean; mountFirst?: boolean }) {
+      const Inner = () => {
+        api = useAiGuide();
+        return null;
+      };
+      return React.createElement(
+        MistRoot,
+        null,
+        React.createElement(
+          AiGuideProvider,
+          { scopeKey: 'w173:u1', currentView: view },
+          React.createElement(
+            'div',
+            { className: 'mist-canvas' },
+            mountFirst
+              ? React.createElement('button', {
+                  type: 'button',
+                  'data-ai-guide': 'first.btn',
+                  ref: (el: HTMLElement | null) => { if (el) setBox(el, 120, 36, 80, 80); },
+                }, '第一步按钮')
+              : null,
+            mountBtn
+              ? React.createElement('button', {
+                  type: 'button',
+                  'data-ai-guide': 'shared.btn',
+                  ref: (el: HTMLElement | null) => { if (el) setBox(el, 120, 36, 80, 80); },
+                }, '共享按钮')
+              : null,
+            React.createElement(Inner),
+          ),
+        ),
+      );
+    }
+    act(() => {
+      localRoot.render(React.createElement(ViewHarness, { view: 'orders', mountFirst: true, mountBtn: false }));
+    });
+    act(() => {
+      api!.startGuide([
+        { target: 'first.btn', title: '第一步', tip: '提示', view: 'orders' },
+        { target: 'shared.btn', title: '第二步', tip: '提示', view: 'orders' },
+      ]);
+    });
+    expect(api!.activeGuide).not.toBeNull();
+    expect(document.querySelector('.mist-guide-spotlight')?.getAttribute('data-ai-guide-spotlight')).toBe('first.btn');
+    // Switch activeIndex 0 -> 1 AND view 'orders' -> 'customs' while mounting shared.btn:
+    // stepIdentityKey differs from lastShownStepKeyRef, target is not nav.*, awaitingTarget is true,
+    // so ONLY isStepViewMismatched('orders', 'customs') can suppress the spotlight.
+    act(() => {
+      api!.setStepIndex(1);
+      localRoot.render(React.createElement(ViewHarness, { view: 'customs', mountFirst: false, mountBtn: true }));
+    });
+    expect(api!.activeGuide).not.toBeNull();
+    expect(document.querySelector('[data-ai-guide="shared.btn"]')).not.toBeNull();
+    expect(document.querySelector('.mist-guide-spotlight')).toBeNull();
+
+    // 3) P2-9b: MutationObserver during cross-page transition is rAF-throttled and cancelled on cleanup
+    const rafCallbacks = new Map<number, FrameRequestCallback>();
+    let seq = 1;
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => {
+      const id = seq++;
+      rafCallbacks.set(id, cb);
+      return id;
+    });
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(id => {
+      rafCallbacks.delete(id);
+    });
+    const observers: Array<{ trigger: () => void; disconnected: boolean }> = [];
+    const OriginalMO = globalThis.MutationObserver;
+    class MockMO {
+      entry: { trigger: () => void; disconnected: boolean };
+      constructor(cb: MutationCallback) {
+        this.entry = { trigger: () => cb([], this as unknown as MutationObserver), disconnected: false };
+        observers.push(this.entry);
+      }
+      observe() {}
+      disconnect() { this.entry.disconnected = true; }
+      takeRecords() { return []; }
+    }
+    (globalThis as any).MutationObserver = MockMO;
+    try {
+      act(() => localRoot.render(React.createElement(ViewHarness, { view: 'orders', mountFirst: true, mountBtn: false })));
+      act(() => {
+        api!.startGuide([{ target: 'first.btn', title: '订单', tip: '提示', view: 'orders' }]);
+      });
+      expect(api!.activeGuide).not.toBeNull();
+      act(() => localRoot.render(React.createElement(ViewHarness, { view: 'customs', mountFirst: false, mountBtn: false })));
+      const activeObservers = observers.filter(o => !o.disconnected);
+      expect(activeObservers.length).toBeGreaterThan(0);
+      const beforeRaf = rafSpy.mock.calls.length;
+      for (let i = 0; i < 4; i++) activeObservers.forEach(o => o.trigger());
+      expect(rafSpy.mock.calls.length - beforeRaf).toBe(activeObservers.length);
+      const pendingIds = Array.from(rafCallbacks.keys());
+      expect(pendingIds.length).toBeGreaterThan(0);
+      act(() => localRoot.unmount());
+      hostDiv.remove();
+      for (const id of pendingIds) expect(cancelSpy).toHaveBeenCalledWith(id);
+    } finally {
+      (globalThis as any).MutationObserver = OriginalMO;
+      rafSpy.mockRestore();
+      cancelSpy.mockRestore();
     }
   });
 });
