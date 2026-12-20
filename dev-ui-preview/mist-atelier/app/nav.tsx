@@ -1,6 +1,7 @@
 import React from 'react';
 import type { ThemeMode } from '../../../components/mist';
 import type { WorkbenchTarget } from '../../../services/dashboardTaskService';
+import { resolveAgentNavigateTarget } from './runtime/viewAliases';
 
 export type SourcePosition =
   | {view:'calendar';scope:string;date:string;mode:'week'|'month';mineOnly:boolean}
@@ -26,12 +27,24 @@ export const useNav = () => React.useContext(Nav);
 const ROUTE_KEYS = ['view','id','versionId','batchId','section','customerId','orderLineId','productionId','automationId','detail'] as const;
 export function readMistRoute(): Route {
   const qs = new URLSearchParams(location.search);
-  const view = qs.get('view') || 'cockpit', id = qs.get('id') || undefined;
+  const rawViewParam = qs.get('view');
+  const rawView = rawViewParam || 'cockpit';
+  const normalizedTarget = rawViewParam ? resolveAgentNavigateTarget(rawViewParam) : null;
+  const view = normalizedTarget?.view ?? (rawViewParam?.trim() ? rawViewParam : 'cockpit');
+  const id = qs.get('id') || undefined;
+  const querySection = qs.get('section') || undefined;
+  const effectiveSection = querySection ?? normalizedTarget?.section;
   const saved = history.state?.mistRoute;
-  const scopeMatches = saved?.view === view && saved?.id === id && ROUTE_KEYS.slice(2).every(key => saved[key] === (qs.get(key) || undefined));
+  const savedTarget = typeof saved?.view === 'string' ? resolveAgentNavigateTarget(saved.view) : null;
+  const savedCanonicalView = savedTarget?.view ?? saved?.view;
+  const savedEffectiveSection = saved?.section ?? savedTarget?.section;
+  const expectedFor = (key: (typeof ROUTE_KEYS)[number]) => (key === 'section' ? effectiveSection : (qs.get(key) || undefined));
+  const scopeMatches = (saved?.view === view || saved?.view === rawView || savedCanonicalView === view)
+    && saved?.id === id
+    && ROUTE_KEYS.slice(2).every(key => (key === 'section' ? savedEffectiveSection : saved?.[key]) === expectedFor(key));
   return {
     ...(scopeMatches ? saved : {}),
-    view, id, ...Object.fromEntries(ROUTE_KEYS.slice(2).map(key => [key, qs.get(key) || undefined])),
+    view, id, ...Object.fromEntries(ROUTE_KEYS.slice(2).map(key => [key, expectedFor(key)])),
   };
 }
 export function writeMistRoute(route: Route, options: GoOptions = {}) {

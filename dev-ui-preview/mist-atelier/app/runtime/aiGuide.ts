@@ -1135,6 +1135,10 @@ const GUIDE_COLLAPSE_SUBROUTE_BASES: readonly string[] = [
   'assistant',
 ];
 
+const ownRecordValue = <T,>(record: Readonly<Record<string, T>>, key: string): T | undefined => (
+  Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined
+);
+
 export function baseGuideView(view: string): string {
   const idx = view.indexOf(':');
   return idx >= 0 ? view.slice(0, idx) : view;
@@ -1235,7 +1239,7 @@ export function resolveGuideViewKey(route: { view: string; section?: string; id?
 export function resolveGuideSectionLabel(view: string): string {
   const normalized = normalizeGuideView(view);
   if (!normalized.includes(':')) return '';
-  return GUIDE_VIEW_LABELS[normalized] ?? '';
+  return ownRecordValue(GUIDE_VIEW_LABELS, normalized) ?? '';
 }
 
 /** 判定侧栏导航步 nav.<X> 是否已随路由切入目标视图而抵达（含进入该模块子视图与子板块）。 */
@@ -1253,7 +1257,7 @@ function resolveGuidePageLabel(view: string, explicitLabel?: string): string {
   const trimmed = (explicitLabel ?? '').trim();
   if (trimmed) return trimmed;
   const normalized = normalizeGuideView(view);
-  return GUIDE_VIEW_LABELS[normalized] ?? GUIDE_VIEW_LABELS[baseGuideView(normalized)] ?? '';
+  return ownRecordValue(GUIDE_VIEW_LABELS, normalized) ?? ownRecordValue(GUIDE_VIEW_LABELS, baseGuideView(normalized)) ?? '';
 }
 
 function buildStepTip(baseTip: string, target: GuideTargetDescriptor): string {
@@ -1327,8 +1331,8 @@ export function buildLocalPageGuideSteps(
 
   const normalized = normalizeGuideView(view);
   const base = baseGuideView(normalized);
-  const exactPresets = PAGE_GUIDE_PRESETS[normalized];
-  const basePresets = base !== normalized ? PAGE_GUIDE_PRESETS[base] : undefined;
+  const exactPresets = ownRecordValue(PAGE_GUIDE_PRESETS, normalized);
+  const basePresets = base !== normalized ? ownRecordValue(PAGE_GUIDE_PRESETS, base) : undefined;
 
   const exactMatch = matchPresetList([...MODAL_GUIDE_PRESETS, ...(exactPresets ?? [])], byKey);
   if (exactMatch.steps.length > 0) return exactMatch.steps;
@@ -1868,7 +1872,7 @@ export function AiGuideProvider({
     // 2. 通用跨页 / 同视图切区自动续接：
     //    同视图切子板块时（如 SettingsPage/FinancePage/ShipmentsPage 在 child useEffect 异步切换 DOM），
     //    优先等待目标分区精确预设动作挂载，防止误把上一分区的旧 DOM 或顶栏导出按钮当作新分区锚点。
-    const exactPresets = PAGE_GUIDE_PRESETS[nextNormalized];
+    const exactPresets = ownRecordValue(PAGE_GUIDE_PRESETS, nextNormalized);
     const exactHasActionPreset = Boolean(exactPresets?.some(p => !p.isTab));
     const isSameBaseSwitch = nextBase === prevBase;
 

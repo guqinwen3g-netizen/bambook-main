@@ -211,6 +211,9 @@ async function waitForGuideTargetsReady(
 }
 
 const PAGES = buildPages(REFERENCE_PREVIEW);
+const own = <T,>(record: Readonly<Record<string, T>>, key: string): T | undefined => (
+  Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined
+);
 const LIVE_VIEWS = new Set(['account','platform-admin','emails','cockpit','development','development/detail','development/new','orders','orders/detail','orders/new','payment-vouchers','crm','production-board','calendar','system-settings','settings','company-settings','workspace-settings','approvals','notifications','search']);
 const GROUPS: Record<string, string> = { overview: '我的事务', customer: '客户与市场', fulfillment: '订单履约', finance: '财务与成本', platform: '管理与工具' };
 
@@ -252,7 +255,7 @@ function useMyWorkOptions(): MistWorkOptions {
 function CountedSidebar({ sections, ...rest }: React.ComponentProps<typeof MistSidebarPresentation>) {
   useInterfaceLanguage();
   const { state } = useMistWorkspace(), counts = mistNavCounts(state, useMyWorkOptions());
-  const counted = sections.map(section => ({ ...section, items: section.items.map(item => ({ ...item, count: counts[item.id] || undefined })) }));
+  const counted = sections.map(section => ({ ...section, items: section.items.map(item => ({ ...item, count: own(counts, item.id) || undefined })) }));
   return <MistSidebarPresentation sections={counted} {...rest} />;
 }
 /** 顶栏「待我处理」：本模块等我处理的事项（条数与侧栏数字一致），打开抽屉后可直接进入原业务。放在顶栏而不是页面内，页面标题位置不随待办有无而变化。 */
@@ -278,7 +281,7 @@ function resolvePageLabel(route: Route): string {
   if (route.view === 'development/new') return route.id ? '继续开发草稿' : developmentCreateLabel(route.section);
   if (route.view === 'development/detail') return '开发案详情';
   const mod = getModuleByView(base as View);
-  return (mod && productName(mod)) ?? LABELS[base] ?? base;
+  return (mod && productName(mod)) ?? own(LABELS, base) ?? base;
 }
 
 /** 提取当前单据的核心状态或阻塞摘要，供悬浮伴侣上下文条与 AI 请求感知业务卡点。 */
@@ -420,7 +423,7 @@ function buildAiSuggestions(route: Route, statusSummary: string, role?: ManualRo
       '待下达采购/生产': '订单批准后怎么下达采购或委外合同',
       '存在逾期应收': '逾期应收怎么发起催收与核销',
     };
-    const lead = blockerPrompts[statusSummary];
+    const lead = own(blockerPrompts, statusSummary);
     return lead
       ? [lead, '这张订单下一步该做什么', '有哪些阻塞项待处理']
       : ['这张订单下一步该做什么', '有哪些阻塞项待处理', '核对交期与收款条件'];
@@ -429,7 +432,7 @@ function buildAiSuggestions(route: Route, statusSummary: string, role?: ManualRo
   if (route.view === 'orders') return ['如何筛选逾期或待审批订单', '怎么批量导入订单条目', '订单从建单到出运完整流程'];
   if (route.view === 'development/detail') return ['这个开发案下一步怎么推进', '如何记录样品确认或进入转档'];
   if (base === 'development') return ['怎么发起新开发案或寻样', '多厂比样与轮次版本怎么管理'];
-  if (base === 'cockpit') return role ? ROLE_HOME_SUGGESTIONS[role] : ['按我的岗位怎么上手', '根据当前事实建议下一步', '今天有哪些逾期或紧急待办'];
+  if (base === 'cockpit') return (role && own(ROLE_HOME_SUGGESTIONS, role)) ?? ['按我的岗位怎么上手', '根据当前事实建议下一步', '今天有哪些逾期或紧急待办'];
   if (base === 'quotations') return ['报价单怎么核算利润并转订单', '低于毛利红线需要走什么审批'];
   if (base === 'pricing') return ['如何维护面料工艺核价与参考价', '成本项与目标毛利怎么设置'];
   if (base === 'procurement') return ['采购合同如何提审并给供应商确认', '收货入库与合同变更怎么操作'];
@@ -454,7 +457,7 @@ function buildAiSuggestions(route: Route, statusSummary: string, role?: ManualRo
   if (base === 'reports') return ['如何查看毛利、收支与应收账龄报表', '怎么配置周期报表定时订阅发送'];
   if (base === 'company-settings' || base === 'settings' || base === 'workspace-settings') return ['如何维护公司抬头、银行账户与审批流', '怎么为新员工分配岗位权限与业务范围'];
   if (base === 'data-center') return ['怎么批量导入导出客户、产品与期初台账', '数据模板校验失败时如何快速定位修改'];
-  return role ? ROLE_HOME_SUGGESTIONS[role] : ['根据当前事实建议下一步', '哪些信息还需要核实'];
+  return (role && own(ROLE_HOME_SUGGESTIONS, role)) ?? ['根据当前事实建议下一步', '哪些信息还需要核实'];
 }
 
 function crumbsFor(route: Route, go: (view: string, id?: string) => void, objectLabel?: string, versionLabel?: string): Crumb[] {
@@ -462,9 +465,9 @@ function crumbsFor(route: Route, go: (view: string, id?: string) => void, object
   if (route.view === 'hr') return [{ label: '人事管理' }];
   if (route.view === 'platform-admin') return [{ label: '平台运营', hideOnMobile: true }, { label: '平台管理' }];
   const base = route.view.split('/')[0], mod = getModuleByView(base as View);
-  const label = (mod && productName(mod)) ?? LABELS[base] ?? base;
-  if (!mod && !PAGES[route.view] && (!(base in LABELS) || base === 'design-system' || base === 'states')) return [{ label: '页面不存在' }];
-  const crumbs: Crumb[] = [{ label: mod ? GROUPS[mod.nav.group] : base === 'account' || base === 'company-settings' || base === 'workspace-settings' || base === 'approvals' || base === 'notifications' || base === 'search' ? '我的事务' : '设计系统', hideOnMobile: true }];
+  const label = (mod && productName(mod)) ?? own(LABELS, base) ?? base;
+  if (!mod && !own(PAGES, route.view) && (!Object.prototype.hasOwnProperty.call(LABELS, base) || base === 'design-system' || base === 'states')) return [{ label: '页面不存在' }];
+  const crumbs: Crumb[] = [{ label: mod ? (own(GROUPS, mod.nav.group) ?? mod.nav.group) : base === 'account' || base === 'company-settings' || base === 'workspace-settings' || base === 'approvals' || base === 'notifications' || base === 'search' ? '我的事务' : '设计系统', hideOnMobile: true }];
   if (route.view.includes('/')) {
     crumbs.push({ label, onClick: () => go(base) });
     crumbs.push(route.view.endsWith('/new') ? { label: base === 'orders' ? '新建订单' : route.id ? '继续开发草稿' : developmentCreateLabel(route.section) } : { label: objectLabel || route.id || '未指定对象', mono: true });
@@ -485,7 +488,7 @@ function PageIdlePreloads({ sections, platformOnly, platformCompany }: { section
     for (const view of ['approvals', 'notifications', 'search']) {
       if (canOpenMistView({ view }, { canAccessView: session.canAccessView, hasPermission: session.hasPermission, platformOperator: session.user?.platformRole === 'platform_admin' }, REFERENCE_PREVIEW)) views.push(view);
     }
-    const pages = [AccountPage, ...views.map(view => PAGES[view]).filter((page): page is React.FC => !!page)];
+    const pages = [AccountPage, ...views.map(view => own(PAGES, view)).filter((page): page is React.FC => !!page)];
     if (platformOnly) pages.push(PlatformSettingsPage);
     if (platformCompany) pages.push(PlatformCompanySettingsPage);
     return preloadPagesWhenIdle(pages);
@@ -687,7 +690,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         const baseView = raw.split(/[/:?]/)[0];
         if (!baseView || seen.has(baseView)) continue;
         seen.add(baseView);
-        const component = PAGES[baseView];
+        const component = own(PAGES, baseView);
         if (component) void preloadPage(component).catch(() => undefined);
       }
     }
@@ -697,7 +700,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     if(aiHotPreloadedRef.current||platformOnly||platformCompany)return;
     aiHotPreloadedRef.current=true;
     for(const view of AI_HOT_PRELOAD_VIEWS){
-      const component=PAGES[view];
+      const component=own(PAGES,view);
       if(component)void preloadPage(component).catch(()=>undefined);
     }
   },[platformOnly,platformCompany]);
@@ -1357,7 +1360,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     if (!palette) return [];
     const canView = (view: string) => session.canAccessView(view as View);
     return [
-      ...(state ? workspaceSearchRecords(state, canView, { canCreateDevelopment }).map(r => ({ id: r.view + '-' + r.id, group: r.group, label: r.label, hint: r.hint, keywords: r.keywords, preserveLabel: true, preserveHint: true, icon: SEARCH_ICONS[r.group], run: () => go(r.view, r.id, r.target) })) : []),
+      ...(state ? workspaceSearchRecords(state, canView, { canCreateDevelopment }).map(r => ({ id: r.view + '-' + r.id, group: r.group, label: r.label, hint: r.hint, keywords: r.keywords, preserveLabel: true, preserveHint: true, icon: own(SEARCH_ICONS, r.group), run: () => go(r.view, r.id, r.target) })) : []),
       ...sections.flatMap(section => section.items.map(item => ({ id: 'go-' + item.id, group: '跳转', label: item.label, hint: section.label, ...(item.id === 'customs' ? { keywords: '出口退税 退税 退税率 信用证 LC 报关 清关' } : item.id === 'dashboard' ? { keywords: '全景看板 业务全景 团队 团队在手 周报 督办 dashboard team' } : {}), icon: item.icon, run: () => navigateModule(item.id) }))),
       ...(canTeamDashboard ? [{ id: 'go-dashboard-team', group: '跳转', label: '团队看板', hint: '业务全景', keywords: '团队 团队在手 周报 督办 业务全景 team nudge', icon: Users, run: () => go('dashboard', undefined, { section: 'team' }) }] : []),
       ...(canMes && mesModule ? [{ id: 'go-' + mesModule.id, group: '跳转', label: productName(mesModule), hint: '数据与工具', keywords: '历史加工记录 加工履行记录 委外加工 MES processing history', icon: mesModule.icon, run: () => navigateModule(mesModule.id) }] : []),
@@ -1388,7 +1391,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     const warm = (component?: React.FC) => { if (component) void preloadPage(component).catch(() => undefined); };
     if (platformCompany && COMPANY_ADMIN_VIEWS.has(id)) { warm(PlatformCompanySettingsPage); return; }
     if (platformOnly && ['system-settings', 'settings'].includes(id)) { warm(PlatformSettingsPage); return; }
-    warm(PAGES[id]);
+    warm(own(PAGES, id));
     if (id === 'orders') warm(PAGES['orders/detail']);
     else if (id === 'development') warm(PAGES['development/detail']);
   }, [platformOnly, platformCompany]);
@@ -1410,11 +1413,11 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   const stablePageRoute = MODULE_VIEW_SET.has(route.view)||route.view==='emails'||route.view==='search'||route.view==='approvals'||(COMPANY_ADMIN_VIEWS.has(route.view)&&!personalSection);
   const permitted = !!personalSection || canOpenMistView(route, { canAccessView: session.canAccessView, hasPermission: session.hasPermission, platformOperator: session.user?.platformRole === 'platform_admin' }, REFERENCE_PREVIEW) || platformOnly && ['system-settings','settings'].includes(route.view), live = LIVE_VIEWS.has(route.view) || MODULE_VIEW_SET.has(route.view) || COMPANY_ADMIN_VIEWS.has(route.view);
   const Page = personalSection ? AccountPage : platformCompany && COMPANY_ADMIN_VIEWS.has(route.view) ? PlatformCompanySettingsPage : platformOnly && ['system-settings','settings'].includes(route.view) ? PlatformSettingsPage
-    : PAGES[route.view] ?? null;
+    : own(PAGES, route.view) ?? null;
   const pageLoading = Page === SettingsPage || Page === PlatformCompanySettingsPage
     ? <CompanyManagementLoading /> : <PageLoading />;
   // 二级页（详情 / 新建）：应用内有上一页时按历史返回，直接打开链接时回到所属模块。
-  const backTarget = route.view.includes('/') ? { view: base, label: (module && productName(module)) ?? LABELS[base] ?? '' } : null;
+  const backTarget = route.view.includes('/') ? { view: base, label: (module && productName(module)) ?? own(LABELS, base) ?? '' } : null;
   const user = session.user!;
   const workspaceProfileName = state?.settings.profileName?.trim() || '';
   const name = (workspace.workspace?.ownerId === user.id ? workspaceProfileName : '') || user.displayName || user.email;

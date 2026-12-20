@@ -40,7 +40,10 @@ const QUOTE_EXPIRY_NOTICE_DAYS = 7;
 const addDays = (day: string, n: number) => new Date(Date.parse(day + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
 /** 不在主导航里的视图归到同组的主模块，保证侧栏数字加起来等于合计。 */
 const MODULE_ALIAS: Record<string, string> = { invoices: 'payment-vouchers' };
-export const mistWorkModule = (view: string | undefined) => { const base = (view || '').split('/')[0] || 'cockpit'; return MODULE_ALIAS[base] ?? base; };
+export const mistWorkModule = (view: string | undefined) => {
+  const base = (view || '').split('/')[0] || 'cockpit';
+  return Object.prototype.hasOwnProperty.call(MODULE_ALIAS, base) ? MODULE_ALIAS[base] : base;
+};
 
 /** 工作事项是否等我处理：指定给我，或属于我持有权限的岗位。都没写的事项不属于任何人。 */
 export function isMyMistTask(task: MistTask, options: Pick<MistWorkOptions, 'me' | 'can' | 'canRead'>, includeCompleted = false) {
