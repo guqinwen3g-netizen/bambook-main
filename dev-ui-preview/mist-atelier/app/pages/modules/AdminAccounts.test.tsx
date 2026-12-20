@@ -1258,3 +1258,114 @@ it('W175 P2: preserves dynamic Select option labels and raw Error.message in en-
     await act(async () => { setInterfaceLanguage('zh-CN'); });
   }
 });
+
+it('W175-R2: aborts second updateDepartment after scope switch during first updateDepartment', async () => {
+  let activeSession = { sessionKey: 'sess-d1', user: { id: 'owner-a', companyId: 'c1' }, hasRole: () => true, hasPermission: () => true };
+  const spy = vi.spyOn(authMod, 'useMistSession').mockImplementation(() => activeSession as any);
+  let resolveFirstDept!: (value: any) => void;
+  api.updateDepartment.mockReset();
+  api.updateDepartment
+    .mockImplementationOnce(() => new Promise(resolve => { resolveFirstDept = resolve; }))
+    .mockResolvedValueOnce({});
+  api.saveAccountAssignment.mockResolvedValueOnce({});
+  api.listAccounts.mockResolvedValue({
+    users: [{ id: 'u-head', displayName: 'Head User', email: 'head@example.test', status: 'active', departmentId: 'd1', department: 'Dept 1', roleIds: ['role-sales@c1'] }],
+    departments: [
+      { id: 'company', name: 'HQ', parentId: null, updatedAt: '2026-12-01T00:00:00Z' },
+      { id: 'd1', name: 'Dept 1', parentId: 'company', headId: 'u-head', updatedAt: '2026-12-01T00:00:00Z' },
+      { id: 'd2', name: 'Dept 2', parentId: 'company', headId: null, updatedAt: '2026-12-01T00:00:00Z' },
+    ],
+  });
+  const renderView = async () => {
+    await act(async () => root.render(<MistRoot><ToastProvider><AdminAccounts /></ToastProvider></MistRoot>));
+  };
+  try {
+    await renderView();
+    const row = [...host.querySelectorAll<HTMLElement>('[role="row"]')].find(el => el.textContent?.includes('Head User'))!;
+    await act(async () => row.click());
+    await act(async () => button('修改资料与岗位').click());
+    choose('任职部门', 'd2');
+    const headCheckbox = document.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    await act(async () => headCheckbox.click());
+    await act(async () => button('保存').click());
+    expect(api.updateDepartment).toHaveBeenCalledTimes(1);
+
+    // Switch session/company while first updateDepartment is in flight
+    activeSession = { sessionKey: 'sess-d2', user: { id: 'owner-b', companyId: 'c2' }, hasRole: () => true, hasPermission: () => true };
+    await renderView();
+    await act(async () => { resolveFirstDept({}); await Promise.resolve(); });
+    // Second updateDepartment for target department must NOT fire after scope switch
+    expect(api.updateDepartment).toHaveBeenCalledTimes(1);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it('W175-R2: revokes audit CSV object URL immediately when click throws and cleans up pending revoke on unmount', async () => {
+  api.auditLogs.mockResolvedValue({ logs: [], total: 0 });
+  api.exportAuditLogs.mockResolvedValue(new Blob(['id\n1\n'], { type: 'text/csv' }));
+  const origCreateObjectURL = (URL as any).createObjectURL;
+  const origRevokeObjectURL = (URL as any).revokeObjectURL;
+  const revokeSpy = vi.fn();
+  (URL as any).createObjectURL = vi.fn(() => 'blob:mock-r2');
+  (URL as any).revokeObjectURL = revokeSpy;
+  const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click');
+  try {
+    // Case 1: link.click() throws -> revoke immediately
+    clickSpy.mockImplementationOnce(() => { throw new Error('download blocked'); });
+    act(() => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(<MistRoot><ToastProvider><AdminAuditLog /></ToastProvider></MistRoot>));
+    await act(async () => button('导出 CSV').click());
+    expect(revokeSpy).toHaveBeenCalledWith('blob:mock-r2');
+    expect(revokeSpy).toHaveBeenCalledTimes(1);
+
+    // Case 2: unmount before deferred timer fires -> pending revoke runs immediately on unmount
+    vi.useFakeTimers();
+    try {
+      revokeSpy.mockClear();
+      clickSpy.mockImplementationOnce(() => {});
+      await act(async () => { button('导出 CSV').click(); await Promise.resolve(); });
+      expect(revokeSpy).toHaveBeenCalledTimes(0);
+      act(() => root.unmount());
+      expect(revokeSpy).toHaveBeenCalledWith('blob:mock-r2');
+      expect(revokeSpy).toHaveBeenCalledTimes(1);
+      vi.runAllTimers();
+      expect(revokeSpy).toHaveBeenCalledTimes(1);
+      root = createRoot(host);
+    } finally {
+      vi.useRealTimers();
+    }
+  } finally {
+    clickSpy.mockRestore();
+    (URL as any).createObjectURL = origCreateObjectURL;
+    (URL as any).revokeObjectURL = origRevokeObjectURL;
+  }
+});
+
+it('W175-R2: preserves dynamic team checkbox label in en-US mode', async () => {
+  try {
+    setInterfaceLanguage('en-US');
+    await ensureEnglishCatalogue();
+    act(() => root.unmount());
+    api.listAccounts.mockResolvedValue({
+      users: [],
+      departments: [{ id: 'company', name: 'HQ', parentId: null }, { id: 'd1', name: 'Dept 1', parentId: 'company' }],
+    });
+    api.teams.mockResolvedValue({
+      teams: [{ id: 't1', name: '状态', departmentId: 'd1', department: 'Dept 1', status: 'active', members: [] }],
+    });
+    root = createRoot(host);
+    await act(async () => root.render(<MistRoot><ToastProvider><AdminAccounts /></ToastProvider></MistRoot>));
+    await act(async () => button('Create a new account').click());
+    let checkLabels = [...document.querySelectorAll('.mist-drawer label.mist-check')].map(el => el.textContent?.trim());
+    expect(checkLabels).toContain('状态 · Dept 1');
+    expect(checkLabels.join(' ')).not.toContain('Status');
+    choose('Department', 'd1');
+    checkLabels = [...document.querySelectorAll('.mist-drawer label.mist-check')].map(el => el.textContent?.trim());
+    expect(checkLabels).toContain('状态');
+    expect(checkLabels).not.toContain('Status');
+  } finally {
+    await act(async () => { setInterfaceLanguage('zh-CN'); });
+  }
+});

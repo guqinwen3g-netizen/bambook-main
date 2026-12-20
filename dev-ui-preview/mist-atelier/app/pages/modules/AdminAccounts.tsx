@@ -156,7 +156,7 @@ export function AdminAccounts() {
   const [busy, setBusy] = React.useState(false), [formError, setFormError] = React.useState<NoticeText | null>(null);
   const [confirmInitialManager, setConfirmInitialManager] = React.useState(false);
   const submitLock = React.useRef(false);
-  const scopeKey = `${session.sessionKey || session.user?.id || ''}\0${session.user?.companyId ?? ''}\0${workspace.workspace?.id ?? ''}`;
+  const scopeKey = `${session.sessionKey ?? ''}\0${session.user?.id ?? ''}\0${session.user?.companyId ?? ''}\0${workspace.workspace?.id ?? ''}`;
   const renderedRevision = validRevision(workspace.workspace?.revision);
   const scopeRef = React.useRef(scopeKey);
   const scopeEpochRef = React.useRef(0);
@@ -391,6 +391,7 @@ export function AdminAccounts() {
               const errDetail = headErr instanceof Error && headErr.message ? headErr.message : uiText('请在人事管理重试');
               partialErrors.push(`${uiText('账号已保存，但原部门主管卸任未完成')}${colonSep}${errDetail}`);
             }
+            if (!isTokenCurrent(lockToken)) return;
           }
         }
         if (departmentId && roleLayer(selectedRole) !== 'company') {
@@ -559,20 +560,20 @@ export function AdminAccounts() {
               {formRole && <Field label={uiText("生效数据视野")} full><div className="mist-note" style={{ paddingTop: 6 }}>{dataScopePreview({ role: formRole, userId: form.account?.id, departmentName: formDeptName, departments: data.departments, teamNames: formTeamNames, isDepartmentHead: canAssignDeptHead ? form.isDepartmentHead : undefined })}</div></Field>}
             </>;
           })()}
-          {hrWrite && availableTeams.length > 0 && <Field label={uiText("加入小组（选填，可多选）")} full><div className="mist-row" style={{ flexWrap: 'wrap', gap: 12 }}>{availableTeams.map(team => <Checkbox key={team.id} checked={form.teamIds.includes(team.id)} disabled={busy} label={team.department && team.departmentId !== form.departmentId ? `${team.name} · ${team.department}` : team.name} onChange={checked => setForm({ ...form, teamIds: checked ? [...form.teamIds, team.id] : form.teamIds.filter(id => id !== team.id) })} />)}</div></Field>}
+          {hrWrite && availableTeams.length > 0 && <Field label={uiText("加入小组（选填，可多选）")} full><div className="mist-row" style={{ flexWrap: 'wrap', gap: 12 }}>{availableTeams.map(team => <Checkbox key={team.id} checked={form.teamIds.includes(team.id)} disabled={busy} label={<span>{team.department && team.departmentId !== form.departmentId ? `${team.name} · ${team.department}` : team.name}</span>} onChange={checked => setForm({ ...form, teamIds: checked ? [...form.teamIds, team.id] : form.teamIds.filter(id => id !== team.id) })} />)}</div></Field>}
           {!companyMode && form.mode !== 'edit' && envelope && <Field label={uiText("公司")} full>{canGrant ? <Checkbox checked={form.grant} disabled={busy} onChange={grant => setForm({ ...form, grant })} label={ui`同时授权进入「${envelope.name}」`} /> : <span className="mist-note">{uiText("你不是「")}{envelope.name}{uiText("」的所有者；账号生效后请所有者授权。")}</span>}</Field>}
         </FormGrid>
       </>}
     </Drawer>
     <Dialog open={confirmInitialManager} onClose={() => !busy && !submitLock.current && setConfirmInitialManager(false)} tone="warn" title={uiText('指定首位总经理')}
       description={<span>{ui`${form?.displayName ?? ''} 将获得全公司业务与审批权限。后续总经理岗位由总经理维护。`}</span>}
-      footer={<div className="mist-row"><Button variant="primary" loading={busy} onClick={() => void submit(true)}>{uiText('确认指定')}</Button><Button disabled={busy} onClick={() => setConfirmInitialManager(false)}>{uiText('取消')}</Button></div>}>
+      footer={<div className="mist-row"><Button variant="primary" loading={busy} onClick={() => void submit(true)}>{uiText('确认指定')}</Button><Button disabled={busy} onClick={() => !busy && !submitLock.current && setConfirmInitialManager(false)}>{uiText('取消')}</Button></div>}>
       <KeyValue items={[{ label: '登录邮箱', value: form?.email }, { label: uiText('组织归属'), value: data?.departments.find(department => department.id === form?.departmentId)?.name || uiText('公司顶层') }]} />
     </Dialog>
     <Dialog open={!!confirm} onClose={() => !busy && !submitLock.current && setConfirm(null)} tone={confirm?.kind === 'disable' || confirm?.kind === 'reject' ? 'bad' : 'warn'}
       title={uiText(confirm ? { disable: '停用账号', enable: '重新启用账号', reset: '重置密码', reject: '拒绝注册申请' }[confirm.kind] : '')}
-      description={confirm ? <span>{confirm.kind === 'disable' ? ui`${confirm.account.displayName} 将无法登录，已登录的会话随即失效；历史单据与小组记录保留。` : confirm.kind === 'enable' ? uiText(`${confirm.account.displayName} 可以再次登录，岗位与部门保持不变。`) : confirm.kind === 'reset' ? ui`将为 ${confirm.account.displayName} 生成临时密码，只显示一次，请当面或经内部渠道转交，并提醒对方登录后在“设置 · 安全”中修改。` : ui`${confirm.account.displayName} 的申请将被拒绝，请写明原因。`}</span> : undefined}
-      footer={<div className="mist-row"><Button variant={confirm?.kind === 'disable' || confirm?.kind === 'reject' ? 'danger' : 'primary'} loading={busy} disabled={confirm?.kind === 'reject' && !reason.trim()} onClick={() => void decide()}>{uiText("确认")}</Button><Button disabled={busy} onClick={() => setConfirm(null)}>{uiText("取消")}</Button></div>}>
+      description={confirm ? <span>{confirm.kind === 'disable' ? ui`${confirm.account.displayName} 将无法登录，已登录的会话随即失效；历史单据与小组记录保留。` : confirm.kind === 'enable' ? ui`${confirm.account.displayName} 可以再次登录，岗位与部门保持不变。` : confirm.kind === 'reset' ? ui`将为 ${confirm.account.displayName} 生成临时密码，只显示一次，请当面或经内部渠道转交，并提醒对方登录后在“设置 · 安全”中修改。` : ui`${confirm.account.displayName} 的申请将被拒绝，请写明原因。`}</span> : undefined}
+      footer={<div className="mist-row"><Button variant={confirm?.kind === 'disable' || confirm?.kind === 'reject' ? 'danger' : 'primary'} loading={busy} disabled={confirm?.kind === 'reject' && !reason.trim()} onClick={() => void decide()}>{uiText("确认")}</Button><Button disabled={busy} onClick={() => !busy && !submitLock.current && setConfirm(null)}>{uiText("取消")}</Button></div>}>
       {decisionError && <Banner tone="bad" title={uiText("操作未完成")}>{renderNotice(decisionError)}</Banner>}
       {confirm?.kind === 'reject' && <Field label={uiText("拒绝原因")} required><TextArea aria-label={uiText("拒绝原因")} maxLength={500} value={reason} onChange={e => setReason(e.target.value)} /></Field>}
     </Dialog>
@@ -607,7 +608,7 @@ export function AdminRoles() {
   const locale = useInterfaceLanguage();
   const session = useMistSession(), toast = useToast(), owner = session.hasRole('owner');
   const { data, loading, error, load } = useDirectory();
-  const roleScopeKey = `${session.sessionKey || session.user?.id || ''}\0${session.user?.companyId ?? ''}`;
+  const roleScopeKey = `${session.sessionKey ?? ''}\0${session.user?.id ?? ''}\0${session.user?.companyId ?? ''}`;
   const mountedRef = React.useRef(true);
   const scopeRef = React.useRef(roleScopeKey);
   const scopeEpochRef = React.useRef(0);
@@ -804,13 +805,25 @@ export function AdminAuditLog() {
   liveSession.current = sessionKey;
   const mountedRef = React.useRef(true);
   const exportLockRef = React.useRef<string | undefined>(undefined);
+  const pendingRevokesRef = React.useRef<Set<{ timer: ReturnType<typeof setTimeout>; url: string }>>(new Set());
+  const clearPendingRevokes = React.useCallback(() => {
+    for (const entry of pendingRevokesRef.current) {
+      clearTimeout(entry.timer);
+      URL.revokeObjectURL(entry.url);
+    }
+    pendingRevokesRef.current.clear();
+  }, []);
   React.useLayoutEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       exportLockRef.current = undefined;
+      clearPendingRevokes();
     };
-  }, []);
+  }, [clearPendingRevokes]);
+  React.useLayoutEffect(() => {
+    clearPendingRevokes();
+  }, [sessionKey, clearPendingRevokes]);
   // Keep actor names bound to the directory of the active session.
   const [directory, setDirectory] = React.useState<{ sessionKey: string; names: Record<string, string>; error?: NoticeText }>();
   React.useEffect(() => {
@@ -859,11 +872,24 @@ export function AdminAuditLog() {
     try {
       const blob = await organizationApi.exportAuditLogs({ targetType });
       if (!mountedRef.current || liveSession.current !== sessionKey) return;
+      const filename = `审计日志-${businessToday()}.csv`;
       const url = URL.createObjectURL(blob), link = document.createElement('a');
       link.href = url;
-      link.download = `审计日志-${businessToday()}.csv`;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 0);
+      link.download = filename;
+      try {
+        link.click();
+      } catch (clickErr) {
+        URL.revokeObjectURL(url);
+        throw clickErr;
+      }
+      const entry: { timer: ReturnType<typeof setTimeout>; url: string } = {
+        url,
+        timer: setTimeout(() => {
+          pendingRevokesRef.current.delete(entry);
+          URL.revokeObjectURL(url);
+        }, 0),
+      };
+      pendingRevokesRef.current.add(entry);
     } catch (failure) {
       if (mountedRef.current && liveSession.current === sessionKey) setExportError({ key: readKey, error: message(failure, '审计日志导出未完成') });
     } finally {

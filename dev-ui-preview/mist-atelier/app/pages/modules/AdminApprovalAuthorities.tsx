@@ -99,7 +99,7 @@ export function AdminApprovalAuthorities() {
     setInitialSnapshot(stableJson({ picked: [...row.userIds].sort(), reason: '' }));
   };
   const requestClose = () => {
-    if (busy) return;
+    if (busy || submitLock.current) return;
     unsaved.guard(() => { setEditing(null); setInitialSnapshot(null); requestKeyRef.current = null; });
   };
   const save = async () => {
