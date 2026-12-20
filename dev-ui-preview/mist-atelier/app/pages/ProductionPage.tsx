@@ -168,11 +168,12 @@ export function ProductionPage() {
     }
     return receipt;
   };
+  const curSessionKey = session.sessionKey ?? '';
   const curWorkspaceId = workspace?.id ?? '';
   const curUserId = session.user?.id ?? '';
-  const scopeKey = `${curWorkspaceId}\0${curUserId}`;
+  const scopeKey = JSON.stringify([curSessionKey, curWorkspaceId, curUserId]);
   const scopeRef = React.useRef(scopeKey);
-  const prevScopeRef = React.useRef({ workspaceId: curWorkspaceId, userId: curUserId });
+  const prevScopeRef = React.useRef({ sessionKey: curSessionKey, workspaceId: curWorkspaceId, userId: curUserId });
   scopeRef.current = scopeKey;
   React.useEffect(() => {
     mountedRef.current = true;
@@ -422,9 +423,9 @@ export function ProductionPage() {
   React.useEffect(() => { const id=route.productionId??route.id;setSelectedId(id??null); if(id){setRange('all');setOrderId('all');setDomainChoice(null);setQ('');} }, [route.productionId,route.id]);
   React.useEffect(() => {
     const prev = prevScopeRef.current;
-    if (prev.workspaceId === curWorkspaceId && prev.userId === curUserId) return;
-    const isColdHydrate = prev.workspaceId === '' && curWorkspaceId !== '' && prev.userId === curUserId;
-    prevScopeRef.current = { workspaceId: curWorkspaceId, userId: curUserId };
+    if (prev.sessionKey === curSessionKey && prev.workspaceId === curWorkspaceId && prev.userId === curUserId) return;
+    const isColdHydrate = prev.sessionKey === curSessionKey && prev.workspaceId === '' && curWorkspaceId !== '' && prev.userId === curUserId;
+    prevScopeRef.current = { sessionKey: curSessionKey, workspaceId: curWorkspaceId, userId: curUserId };
     if (isColdHydrate) return;
     opEpochRef.current += 1;
     busyRef.current = false;
@@ -443,7 +444,7 @@ export function ProductionPage() {
     setDomainChoice(null);
     setDraftState({ value: { pct: 0, risk: '', note: '', startDate: '', due: '' }, initialSnapshot: null });
     unsaved.release();
-  }, [curWorkspaceId, curUserId, unsaved.release]);
+  }, [curSessionKey, curWorkspaceId, curUserId, unsaved.release]);
   React.useEffect(() => {
     if (selected) {
       const nextDraft = { pct: selected.pct, risk: productionRiskText(selected), note: '', startDate: selected.startDate ?? '', due: selected.due };
@@ -698,7 +699,7 @@ export function ProductionPage() {
     </Drawer>
     <ModuleEditorDialog spec={operation} onClose={()=>setOperation(null)}/>
     <ModuleEditorDialog spec={quickDialog} onClose={()=>setQuickDialog(null)}/>
-    {acceptSpec&&<AcceptCompletionDialog productionId={acceptSpec.productionId} expectedRevision={acceptSpec.expectedRevision} onSubmit={(payload,expectedRevision)=>runDrawerOperation({type:'fulfillment.production.acceptCompletion',payload},expectedRevision,{productionId:acceptSpec.productionId})} onClose={()=>setAcceptSpec(null)}/>}
+    {acceptSpec&&<AcceptCompletionDialog key={JSON.stringify([curSessionKey,curUserId,curWorkspaceId,acceptSpec.productionId])} productionId={acceptSpec.productionId} expectedRevision={acceptSpec.expectedRevision} onSubmit={(payload,expectedRevision)=>runDrawerOperation({type:'fulfillment.production.acceptCompletion',payload},expectedRevision,{productionId:payload.productionId})} onClose={()=>setAcceptSpec(null)}/>}
     {qcReviewTask&&<ProductionQcReviewDialog task={qcReviewTask} state={state} workspaceId={workspace?.id} revision={workspace?.revision} canBusiness={canRelease} onClose={()=>setQcReviewTaskId(null)} onOpenWorkbench={()=>go('qc-workbench',qcReviewTask.id,{productionId:selected?.id,orderLineId:selected?.lineId,section:qcReviewTask.kind})} />}
     {unsaved.dialog}
   </MistPage>;
@@ -710,20 +711,47 @@ function AcceptCompletionDialog({ productionId, expectedRevision, onSubmit, onCl
   onSubmit: (payload: { productionId: string; note: string; fileIds?: string[] }, expectedRevision: number | undefined) => Promise<unknown>;
   onClose: () => void;
 }) {
-  const { saving, pending } = useMistWorkspace(), toast = useToast();
+  const session = useMistSession();
+  const { workspace, saving, pending } = useMistWorkspace(), toast = useToast();
+  const scopeKey = JSON.stringify([session?.sessionKey ?? '', session?.user?.id ?? '', workspace?.id ?? '', productionId]);
   const [note, setNote] = React.useState('');
   const [fileIds, setFileIds] = React.useState<string[]>([]);
   const [uploading, setUploading] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState('');
-  const mountedRef = React.useRef(true);
-  const lockRef = React.useRef(false);
   const dirty = note.trim().length > 0 || fileIds.length > 0 || uploading;
   const unsaved = useUnsavedGuard({ dirty });
+  const mountedRef = React.useRef(true);
+  const lockRef = React.useRef(false);
+  const dirtyRef = React.useRef(dirty);
+  const activeScopeRef = React.useRef(scopeKey);
+  const scopeEpochRef = React.useRef(0);
+  const unsavedReleaseRef = React.useRef(unsaved.release);
+  const unsavedRestoreRef = React.useRef(unsaved.restore);
+  dirtyRef.current = dirty;
+  unsavedReleaseRef.current = unsaved.release;
+  unsavedRestoreRef.current = unsaved.restore;
   React.useEffect(() => {
     mountedRef.current = true;
-    return () => { mountedRef.current = false; };
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+    };
   }, []);
+  React.useLayoutEffect(() => {
+    if (activeScopeRef.current === scopeKey) return;
+    const wasDirty = dirty;
+    activeScopeRef.current = scopeKey;
+    scopeEpochRef.current += 1;
+    lockRef.current = false;
+    if (wasDirty) unsavedReleaseRef.current();
+    dirtyRef.current = false;
+    setNote('');
+    setFileIds([]);
+    setUploading(false);
+    setBusy(false);
+    setError('');
+  }, [scopeKey]);
   const disabled = busy || uploading || saving || !!pending;
   const requestClose = () => {
     if (busy || lockRef.current || uploading) return;
@@ -733,24 +761,31 @@ function AcceptCompletionDialog({ productionId, expectedRevision, onSubmit, onCl
     if (disabled || lockRef.current) return;
     const trimmed = note.trim();
     if (!trimmed) { setError('请填写客户确认依据'); return; }
+    const submitScope = activeScopeRef.current;
+    const submitEpoch = scopeEpochRef.current;
+    const isCurrent = () =>
+      mountedRef.current
+      && activeScopeRef.current === submitScope
+      && scopeEpochRef.current === submitEpoch;
     lockRef.current = true;
     setBusy(true);
     setError('');
-    const wasDirty = dirty;
-    if (wasDirty) unsaved.release();
     try {
       const payload = fileIds.length ? { productionId, note: trimmed, fileIds } : { productionId, note: trimmed };
       await onSubmit(payload, expectedRevision);
-      if (mountedRef.current) {
-        onClose();
-        toast('已保存');
-      }
-    } catch (problem) {
-      if (wasDirty) unsaved.restore();
-      if (mountedRef.current) setError(problem instanceof Error ? problem.message : '未能保存');
-    } finally {
+      if (!isCurrent()) return;
+      unsavedReleaseRef.current();
+      dirtyRef.current = false;
       lockRef.current = false;
-      if (mountedRef.current) setBusy(false);
+      setBusy(false);
+      onClose();
+      toast('已保存');
+    } catch (problem) {
+      if (!isCurrent()) return;
+      unsavedRestoreRef.current();
+      lockRef.current = false;
+      setBusy(false);
+      setError(problem instanceof Error ? problem.message : '未能保存');
     }
   };
   return <><Dialog open title={uiText('登记客户接受数量差异')} onClose={requestClose} width={640}
@@ -762,7 +797,13 @@ function AcceptCompletionDialog({ productionId, expectedRevision, onSubmit, onCl
           <TextArea rows={4} aria-label={uiText('客户明确接受最终数量的依据')} value={note} disabled={busy || saving || !!pending} onChange={e => { setNote(e.target.value); setError(''); }} />
         </Field>
         <Field label={uiText('附件')} full>
-          <DraftFiles ids={fileIds} onChange={setFileIds} onBusyChange={setUploading} disabled={busy || saving || !!pending} />
+          <DraftFiles
+            key={scopeKey}
+            ids={fileIds}
+            onChange={ids => { if (mountedRef.current && activeScopeRef.current === scopeKey) setFileIds(ids); }}
+            onBusyChange={next => { if (mountedRef.current && activeScopeRef.current === scopeKey) setUploading(next); }}
+            disabled={busy || saving || !!pending}
+          />
         </Field>
       </FormGrid>
     </div>

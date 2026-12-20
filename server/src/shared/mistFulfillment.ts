@@ -2622,7 +2622,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 if (to.due !== purchase.due) (purchase.dueChanges ||= []).push({ from: purchase.due, to: to.due, reason: amendment.reason, at: ctx.now, actor: ctx.actorName });
                 purchase.quantity = to.quantity; purchase.price = to.price; purchase.due = to.due;
                 prevConfirmedDue = purchase.supplierConfirmation?.confirmedDue;
-                if (prevConfirmedDue && to.due !== prevConfirmedDue) {
+                if (prevConfirmedDue && to.due && to.due !== prevConfirmedDue) {
                     confirmedDueChanged = true;
                     if (!purchase.supplierConfirmation!.originalConfirmedDue) purchase.supplierConfirmation!.originalConfirmedDue = prevConfirmedDue;
                     purchase.supplierConfirmation!.confirmedDue = to.due;

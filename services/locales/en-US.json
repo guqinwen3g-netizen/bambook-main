@@ -6729,5 +6729,6 @@
   "整理未完成": "Mail triage incomplete",
   "上传原始凭据": "Upload original evidence",
   "如：月结30天 / 30%定金": "e.g., Net 30 / 30% deposit",
-  "尚未设置最低毛利率": "Minimum gross margin not set"
+  "尚未设置最低毛利率": "Minimum gross margin not set",
+  "请填写客户确认依据": "Please enter basis of customer confirmation"
 }
