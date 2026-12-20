@@ -631,8 +631,22 @@ it('W163: renders FailureNotice retryLabel and translates detail in the shell st
     expect(noticeRegion!.textContent).not.toContain('暂时无法读取公司会话，请重新连接。');
     expect(queryByRole(noticeRegion as HTMLElement, 'button', { name: 'Got it' })).not.toBeNull();
 
-    // Omitting retryLabel falls back to default "重试" / "Retry"
+    // Omitting or passing whitespace retryLabel falls back to default "重试" / "Retry"
     state.homeExtra = <FailureNotice title="审批未完成" detail="暂时无法读取公司会话，请重新连接。" retry={onAck} />;
+    await renderApp('en-US');
+    expect(queryByRole(noticeRegion as HTMLElement, 'button', { name: 'Retry' })).not.toBeNull();
+
+    state.homeExtra = <FailureNotice title="审批未完成" detail="暂时无法读取公司会话，请重新连接。" retry={onAck} retryLabel="   " />;
+    await renderApp('en-US');
+    expect(queryByRole(noticeRegion as HTMLElement, 'button', { name: 'Retry' })).not.toBeNull();
+
+    // Direct usePageFailure caller with blank retryLabel also falls back in WorkspaceApp
+    const { usePageFailure } = await import('./runtime/errorPresentation');
+    function BlankRetryCaller() {
+      usePageFailure('审批未完成', '暂时无法读取公司会话，请重新连接。', onAck, '   ');
+      return null;
+    }
+    state.homeExtra = <BlankRetryCaller />;
     await renderApp('en-US');
     expect(queryByRole(noticeRegion as HTMLElement, 'button', { name: 'Retry' })).not.toBeNull();
   } finally {

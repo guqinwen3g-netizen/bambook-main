@@ -54,6 +54,12 @@ it('W163: forwards retryLabel to the shell failure and updates when retryLabel c
 
   render(<Shell><FailureNotice title="审批未完成" detail="状态冲突" retry={retry} /></Shell>);
   expect(card.querySelector('[data-retry]')?.textContent).toBe('重试');
+
+  render(<Shell><FailureNotice title="审批未完成" detail="状态冲突" retry={retry} retryLabel="   " /></Shell>);
+  expect(card.querySelector('[data-retry]')?.textContent).toBe('重试');
+
+  render(<FailureNotice title="审批未完成" detail="状态冲突" retry={retry} retryLabel="" />);
+  expect(host.querySelector('button')?.textContent).toBe('重试');
 });
 
 it('W152: translates string titles automatically in en-US and keeps non-string ReactNode titles intact', () => {

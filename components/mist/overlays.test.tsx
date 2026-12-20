@@ -703,10 +703,10 @@ it('W91: lifts .mist-shell-notices clear of visible .mist-ai-capsule (>=12px gap
   const mobile760 = extractMediaBlocks(patternsCss, '(max-width: 760px)');
   expect(mobile760).toContain('.mist-root:has(> .mist-ai-capsule):not(:has(> .mist-palette, > .mist-drawer)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 0px) + 68px + env(safe-area-inset-bottom)); }');
   expect(mobile760).toContain('.mist-root:has(.mist-form-dock:not(:empty)):has(> .mist-ai-capsule):not(:has(> .mist-palette, > .mist-drawer)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 72px) + 68px + env(safe-area-inset-bottom)); }');
-  // W163: mobile drawer keeps shell-notices docked at safe-area top so drawer footer buttons stay unobstructed
-  expect(mobile760).toContain('.mist-root:has(> .mist-drawer) .mist-shell-notices { top: calc(env(safe-area-inset-top, 0px) + 12px); bottom: auto; right: calc(12px + env(safe-area-inset-right)); left: calc(12px + env(safe-area-inset-left)); }');
-  expect(mobile760).toContain('.mist-root:has(> .mist-drawer[data-size="lg"]) .mist-shell-notices { top: calc(env(safe-area-inset-top, 0px) + 12px); bottom: auto; right: calc(12px + env(safe-area-inset-right)); left: calc(12px + env(safe-area-inset-left)); }');
-  expect(mobile760).toContain('.mist-root:has(> .mist-drawer[data-size="xl"]) .mist-shell-notices { top: calc(env(safe-area-inset-top, 0px) + 12px); bottom: auto; right: calc(12px + env(safe-area-inset-right)); left: calc(12px + env(safe-area-inset-left)); }');
+  // W163: mobile drawer lifts shell-notices above drawer overlay (+3) and below drawer header/close (74px)
+  expect(mobile760).toContain('.mist-root:has(> .mist-drawer) .mist-shell-notices { z-index: calc(var(--mist-z-overlay) + 3); top: calc(env(safe-area-inset-top, 0px) + 74px); bottom: auto; right: calc(12px + env(safe-area-inset-right)); left: calc(12px + env(safe-area-inset-left)); }');
+  expect(mobile760).toContain('.mist-root:has(> .mist-drawer[data-size="lg"]) .mist-shell-notices { z-index: calc(var(--mist-z-overlay) + 3); top: calc(env(safe-area-inset-top, 0px) + 74px); bottom: auto; right: calc(12px + env(safe-area-inset-right)); left: calc(12px + env(safe-area-inset-left)); }');
+  expect(mobile760).toContain('.mist-root:has(> .mist-drawer[data-size="xl"]) .mist-shell-notices { z-index: calc(var(--mist-z-overlay) + 3); top: calc(env(safe-area-inset-top, 0px) + 74px); bottom: auto; right: calc(12px + env(safe-area-inset-right)); left: calc(12px + env(safe-area-inset-left)); }');
   // W163: comparison missing-value cell uses readable --mist-ink-3 contrast token
   expect(patternsCss).toContain('.mist-cmp td[data-missing] { color: var(--mist-ink-3); }');
   expect(patternsCss).not.toContain('.mist-cmp td[data-missing] { color: var(--mist-ink-4); }');
@@ -715,6 +715,7 @@ it('W91: lifts .mist-shell-notices clear of visible .mist-ai-capsule (>=12px gap
   expect(mobile640).toContain('.mist-season-timeline { overflow-x: auto; -webkit-overflow-scrolling: touch; }');
   expect(mobile640).toContain('.mist-season-axis { margin-left: 0; min-width: 280px; }');
   expect(mobile640).toContain('.mist-season-row { grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 280px; }');
+  expect(mobile640).toContain('.mist-season-label { flex-direction: row; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; padding-left: 0; }');
 });
 
 it('W127: translates static CommandPalette items in en-US while keeping preserveLabel/preserveHint business records verbatim and translating group headers', async () => {

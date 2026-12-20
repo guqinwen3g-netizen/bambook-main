@@ -1443,7 +1443,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       ? <Banner variant="inline" key="error" tone="bad" title={uiText(workspace.error)} actions={canAdminister ? <Button onClick={()=>go('settings',undefined,{section:errorGap.section})}>{uiText(errorGap.label)}</Button> : undefined}>{canAdminister ? undefined : uiText(errorGap.ask)}</Banner>
       : <Banner variant="inline" key="error" tone="bad" title={uiText(workspace.error)} actions={<Button onClick={()=>void workspace.refresh()}>{uiText("重新读取")}</Button>} />),
     // A page's own failure that the shell already shows (same text) is not repeated.
-    ...pageFailures.filter(item => item.detail !== workspace.error).map(item => <Banner variant="inline" key={'page:'+item.id} tone="bad" title={uiText(item.title)} actions={item.retry ? <Button onClick={item.retry}>{uiText(item.retryLabel ?? "重试")}</Button> : undefined}>{typeof item.detail === 'string' && item.detail ? uiText(item.detail) : undefined}</Banner>)
+    ...pageFailures.filter(item => item.detail !== workspace.error).map(item => <Banner variant="inline" key={'page:'+item.id} tone="bad" title={uiText(item.title)} actions={item.retry ? <Button onClick={item.retry}>{uiText(item.retryLabel?.trim() || "重试")}</Button> : undefined}>{item.detail}</Banner>)
   ].filter(Boolean);
   // Collapsing remembers which notices were seen; a new or changed notice shows again. The topbar status reopens them.
   const shellNoticeKey = shellNoticeList.map(item => (item as React.ReactElement).key).join('|') + '|' + (workspace.error || '') + '|' + pageFailures.map(item => item.detail).join('|');

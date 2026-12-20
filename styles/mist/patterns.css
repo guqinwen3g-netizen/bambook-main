@@ -824,9 +824,9 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
   .mist-app[data-menu-open] { overflow: hidden; height: 100dvh; }
   .mist-canvas { margin: 0; border-radius: 0; min-height: 100dvh; overflow: clip; }
   .mist-shell-notices { position: fixed; top: auto; bottom: calc(var(--mist-form-footer-height, 0px) + 12px + env(safe-area-inset-bottom)); left: calc(12px + env(safe-area-inset-left)); right: calc(12px + env(safe-area-inset-right)); width: auto; }
-  .mist-root:has(> .mist-drawer) .mist-shell-notices { top: calc(env(safe-area-inset-top, 0px) + 12px); bottom: auto; right: calc(12px + env(safe-area-inset-right)); left: calc(12px + env(safe-area-inset-left)); }
-  .mist-root:has(> .mist-drawer[data-size="lg"]) .mist-shell-notices { top: calc(env(safe-area-inset-top, 0px) + 12px); bottom: auto; right: calc(12px + env(safe-area-inset-right)); left: calc(12px + env(safe-area-inset-left)); }
-  .mist-root:has(> .mist-drawer[data-size="xl"]) .mist-shell-notices { top: calc(env(safe-area-inset-top, 0px) + 12px); bottom: auto; right: calc(12px + env(safe-area-inset-right)); left: calc(12px + env(safe-area-inset-left)); }
+  .mist-root:has(> .mist-drawer) .mist-shell-notices { z-index: calc(var(--mist-z-overlay) + 3); top: calc(env(safe-area-inset-top, 0px) + 74px); bottom: auto; right: calc(12px + env(safe-area-inset-right)); left: calc(12px + env(safe-area-inset-left)); }
+  .mist-root:has(> .mist-drawer[data-size="lg"]) .mist-shell-notices { z-index: calc(var(--mist-z-overlay) + 3); top: calc(env(safe-area-inset-top, 0px) + 74px); bottom: auto; right: calc(12px + env(safe-area-inset-right)); left: calc(12px + env(safe-area-inset-left)); }
+  .mist-root:has(> .mist-drawer[data-size="xl"]) .mist-shell-notices { z-index: calc(var(--mist-z-overlay) + 3); top: calc(env(safe-area-inset-top, 0px) + 74px); bottom: auto; right: calc(12px + env(safe-area-inset-right)); left: calc(12px + env(safe-area-inset-left)); }
   .mist-root:has(> .mist-ai-capsule):not(:has(> .mist-palette, > .mist-drawer)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 0px) + 68px + env(safe-area-inset-bottom)); }
   .mist-root:has(.mist-form-dock:not(:empty)):has(> .mist-ai-capsule):not(:has(> .mist-palette, > .mist-drawer)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 72px) + 68px + env(safe-area-inset-bottom)); }
   .mist-root:has(> .mist-ai-float) .mist-shell-notices { top: calc(56px + env(safe-area-inset-top) + 8px); bottom: auto; right: calc(12px + env(safe-area-inset-right)); left: calc(12px + env(safe-area-inset-left)); }
@@ -1080,7 +1080,7 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
   .mist-season-timeline { overflow-x: auto; -webkit-overflow-scrolling: touch; }
   .mist-season-axis { margin-left: 0; min-width: 280px; }
   .mist-season-row { grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 280px; }
-  .mist-season-label { flex-direction: row; align-items: baseline; justify-content: space-between; gap: 8px; padding-left: 0; }
+  .mist-season-label { flex-direction: row; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; padding-left: 0; }
 }
 /* 表格单元格内的移动端标签：手机宽度隐藏表头时说明数字含义。 */
 .mist-cell-sm-label { display: none; }
