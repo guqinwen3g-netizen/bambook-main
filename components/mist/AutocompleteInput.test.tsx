@@ -294,3 +294,29 @@ it('W76 P1-9: coalesces and bounds the document.body MutationObserver when datal
     globalThis.cancelAnimationFrame = origCancelRaf;
   }
 });
+
+it('W156 Pack3: gives listbox a safe accessible name fallback when no label or aria-label is provided and reads implicit wrapping label', () => {
+  const host = render(
+    <MistRoot>
+      <AutocompleteInput list="unlabelled-list" />
+      <datalist id="unlabelled-list">
+        <option value="A">甲</option>
+      </datalist>
+      <label className="mist-field">
+        <span className="mist-field-label">港口</span>
+        <AutocompleteInput list="implicit-list" />
+      </label>
+      <datalist id="implicit-list">
+        <option value="SHA">上海港</option>
+      </datalist>
+    </MistRoot>,
+  );
+  const [unlabelled, implicit] = Array.from(host.querySelectorAll<HTMLInputElement>('input[role="combobox"]'));
+  act(() => unlabelled.focus());
+  const list1 = host.querySelector<HTMLElement>('[role="listbox"]')!;
+  expect(list1.getAttribute('aria-label')).toBe('建议');
+
+  act(() => { unlabelled.blur(); implicit.focus(); });
+  const list2 = host.querySelector<HTMLElement>('[role="listbox"]')!;
+  expect(list2.getAttribute('aria-label')).toBe('港口');
+});

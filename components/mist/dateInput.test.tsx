@@ -230,3 +230,15 @@ it('W76 P1-6: skips opening on touch scroll/drag and drives Clear button from co
   click(Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent === '外部清空')!);
   expect(clearBtn()).toBeUndefined();
 });
+
+it('W156 Pack3: marks inline calendar dialog aria-modal="false" and hides leading spacer spans from screen readers', () => {
+  const host = render(<MistRoot><TextInput aria-label="交期" type="date" value="2026-02-14" onChange={() => {}} /></MistRoot>);
+  click(host.querySelector('[aria-label="选择日期"]')!);
+  const picker = host.querySelector<HTMLElement>('[data-mist-date-picker]')!;
+  expect(picker.getAttribute('role')).toBe('dialog');
+  expect(picker.getAttribute('aria-modal')).toBe('false');
+  // 2026-02-01 is Sunday -> 6 leading blank spacer spans
+  const emptySpans = Array.from(picker.querySelectorAll('.mist-date-grid > span:empty'));
+  expect(emptySpans.length).toBe(6);
+  expect(emptySpans.every(span => span.getAttribute('aria-hidden') === 'true')).toBe(true);
+});

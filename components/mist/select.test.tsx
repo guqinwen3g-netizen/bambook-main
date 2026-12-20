@@ -120,3 +120,26 @@ it('W129: translates static Select options and placeholder in en-US while keepin
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W156 Pack3: clamps active option and preserves focus when options shrink, and closes when options become empty', () => {
+  function Example({ items }: { items: string[] }) {
+    return <MistRoot><Select aria-label="类型" value={items[0] ?? ''} options={items} onChange={() => {}} /></MistRoot>;
+  }
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  cleanups.push(() => { act(() => root.unmount()); container.remove(); });
+  act(() => root.render(<Example items={['甲', '乙', '丙', '丁']} />));
+  const sel = container.querySelector('select')!;
+  key(sel, 'ArrowDown');
+  key(document.activeElement!, 'End');
+  expect(document.activeElement?.textContent).toBe('丁');
+
+  act(() => root.render(<Example items={['甲', '乙']} />));
+  expect(document.activeElement?.textContent).toBe('乙');
+  expect(container.querySelectorAll('[role="option"][tabindex="0"]')).toHaveLength(1);
+
+  act(() => root.render(<Example items={[]} />));
+  expect(container.querySelector('[role="listbox"]')).toBeNull();
+  expect(document.activeElement).toBe(sel);
+});
