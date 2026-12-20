@@ -832,7 +832,7 @@ function recalculate(state: MistState) {
   }
   for(const order of state.orders){
     const rows=state.orderLines.filter(line=>line.orderId===order.id);
-    order.lines=rows.length; order.qty=rows.reduce((s,row)=>s+row.qty,0);
+    order.lines=rows.length; order.qty=rows.reduce((s,row)=>s+Math.round(row.qty*10000),0)/10000;
     order.amount=moneySum(rows.map(row=>lineAmount(row.qty,row.price)));
     const jobs=state.productions.filter(job=>job.orderId===order.id&&!job.closed);
     const progress=aggregateProductionProgress(jobs.map(job=>({...job,unit:state.fulfillment?.purchases.find(p=>p.id===job.sourcePurchaseId)?.unit||rows.find(line=>line.id===job.lineId)?.unit})));
@@ -1383,7 +1383,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       const selected=lines.filter((line):line is NonNullable<typeof line>=>!!line),totals=billingTotals(selected);
       if(totals.length!==1)throw new MistCommandError('VALIDATION','不同币种须分别开票');
       const number=text(p.number,'发票编号'),due=date(p.due,'到期日'),fileIds=files(state,p.fileIds);
-      if(state.invoices.some(invoice=>invoice.code===number))throw new MistCommandError('CONFLICT','发票编号已使用');
+      if(state.invoices.some(invoice=>typeof invoice.code==='string'&&invoice.code.trim().toLowerCase()===number.trim().toLowerCase()&&!invoice.voidedAt))throw new MistCommandError('CONFLICT','发票编号已使用');
       if(!fileIds.length)throw new MistCommandError('PRECONDITION','请上传核对后的发票原件');
       const id=context.id(),total=totals[0];
       state.invoices.push({id,code:number,orderId:'',order:dev.code,customer:customer.name,customerId:customer.id,due,amount:total.amount,open:0,currency:total.currency,devId:dev.id,developmentChargeIds:chargeIds,fileIds,issuedById:context.actorId,issuedAt:platformBusinessDate(context.now),financeStatus:'pending'});
@@ -1566,10 +1566,28 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       const many=command.type==='finance.reconcile'&&Array.isArray(p.lines);
       if(many&&(!p.lines.length||p.lines.length>50))throw new MistCommandError('VALIDATION','一次最多核销 50 张发票');
       if(many&&new Set(p.lines.map((l:{invoiceId:string})=>l.invoiceId)).size!==p.lines.length)throw new MistCommandError('VALIDATION','同一张发票只能列一次');
-      const pairs=command.type==='finance.reconcile'?(many?p.lines.map((l:{invoiceId:string;amount:number;rate?:string})=>({receiptId:p.receiptId,invoiceId:l.invoiceId,amount:l.amount,rate:l.rate??p.rate,payerBasis:p.payerBasis})):[{receiptId:p.receiptId,invoiceId:p.invoiceId,amount:p.amount,rate:p.rate,payerBasis:p.payerBasis}]):strings(p.receiptIds,'到账流水').map(id=>({receiptId:id,invoiceId:state.receipts.find(r=>r.id===id)?.suggest,amount:undefined,rate:undefined,payerBasis:undefined}));
+      type ReconcilePair={receiptId:string;invoiceId:string|undefined;amount:number|undefined;rate:string|undefined;payerBasis:string|undefined};
+      const pairs:ReconcilePair[]=command.type==='finance.reconcile'?(many?p.lines.map((l:{invoiceId:string;amount:number;rate?:string})=>({receiptId:p.receiptId,invoiceId:l.invoiceId,amount:l.amount,rate:l.rate??p.rate,payerBasis:p.payerBasis})):[{receiptId:p.receiptId,invoiceId:p.invoiceId,amount:p.amount,rate:p.rate,payerBasis:p.payerBasis}]):strings(p.receiptIds,'到账流水').map(id=>({receiptId:id,invoiceId:state.receipts.find(r=>r.id===id)?.suggest,amount:undefined,rate:undefined,payerBasis:undefined}));
+      const resolveInvoice=(ref:unknown)=>{
+        if(typeof ref!=='string'||!ref.trim())return undefined;
+        return state.invoices.find(v=>v.id===ref)
+          ||state.invoices.find(v=>v.code===ref&&!v.voidedAt)
+          ||state.invoices.find(v=>v.code===ref);
+      };
+      const resolvedPairs=pairs.map(pair=>({...pair,invoice:resolveInvoice(pair.invoiceId)}));
+      if(many){
+        const batchReceipt=find(state.receipts,p.receiptId,'到账流水');
+        if(rebateReceiptUsedMinor(state,batchReceipt.id)>0&&!context.can?.('sensitive:tax_base'))throw new MistCommandError('PRECONDITION','该到账不能用于应收核销');
+        const seenInvoiceIds=new Set<string>();
+        for(const pair of resolvedPairs){
+          if(!pair.invoice)throw new MistCommandError('VALIDATION','请选择发票');
+          if(seenInvoiceIds.has(pair.invoice.id))throw new MistCommandError('VALIDATION','同一张发票只能列一次');
+          seenInvoiceIds.add(pair.invoice.id);
+        }
+      }
       let applied=0;
-      for(const pair of pairs){
-        const r=find(state.receipts,pair.receiptId,'到账流水'),i=state.invoices.find(v=>v.id===pair.invoiceId||v.code===pair.invoiceId);
+      for(const pair of resolvedPairs){
+        const r=find(state.receipts,pair.receiptId,'到账流水'),i=pair.invoice;
         if(rebateReceiptUsedMinor(state,r.id)>0){
           if(command.type==='finance.acceptSuggestions')continue;
           if(!context.can?.('sensitive:tax_base'))throw new MistCommandError('PRECONDITION','该到账不能用于应收核销');

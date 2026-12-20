@@ -44,14 +44,11 @@ function datedFacts(root: Root): Dated[] {
     else if (r.kind === 'payment') put('paymentReversalRecord:' + r.id, instantMonth(r.at), r);
   }
   for (const a of root.orderFunding?.assignments || []) {
-    // Lock immutable creation core and each history entry by its own operation month so open-month reassignments/releases on closed-month receipts remain allowed.
+    // Always lock immutable creation core under orderFundingCore:<id> (even when history is empty)
+    // so open-month first write to history never drops an old orderFunding:<id> key and falsely trips close lock.
+    put('orderFundingCore:' + a.id, instantMonth(a.createdAt), { id: a.id, receiptId: a.receiptId, currency: a.currency, createdAt: a.createdAt });
     const hist = a.history || [];
-    if (hist.length > 0) {
-      put('orderFundingCore:' + a.id, instantMonth(a.createdAt), { id: a.id, receiptId: a.receiptId, currency: a.currency, createdAt: a.createdAt });
-      hist.forEach((h, idx) => put(`orderFundingHistory:${a.id}:${idx}`, instantMonth(h.at), h));
-    } else {
-      put('orderFunding:' + a.id, instantMonth(a.updatedAt || a.createdAt), a);
-    }
+    hist.forEach((h, idx) => put(`orderFundingHistory:${a.id}:${idx}`, instantMonth(h.at), h));
   }
   for (const p of root.payments || []) {
     put('payment:' + p.id, month(p.date), p);
@@ -65,8 +62,8 @@ function datedFacts(root: Root): Dated[] {
   }
   for (const f of root.fxRecords || []) put('fx:' + f.id, month(f.date), f);
   for (const i of root.invoices || []) {
-    // Only the fields that drive the 确认应收 voucher and revaluation; open is derived from allocations tracked above.
-    if (i.issuedAt) out.push({ key: 'invoice:' + i.id, month: month(i.issuedAt), message: '不能确认、驳回或作废该月应收', fingerprint: stableJson({ code: i.code, customer: i.customer, amount: i.amount, currency: i.currency, issuedAt: i.issuedAt, financeStatus: i.financeStatus, voidedAt: i.voidedAt, invoiceKind: i.invoiceKind, vatRate: i.vatRate, taxAmount: i.taxAmount }) });
+    // Only the fields that drive the 确认应收 voucher, revaluation and immutable source attribution; open is derived from allocations tracked above, and due may be legally updated by finance.receivable.due in an open month.
+    if (i.issuedAt) out.push({ key: 'invoice:' + i.id, month: month(i.issuedAt), message: '不能确认、驳回或作废该月应收', fingerprint: stableJson({ code: i.code, customer: i.customer, customerId: i.customerId, orderId: i.orderId, devId: i.devId, amount: i.amount, currency: i.currency, issuedAt: i.issuedAt, financeStatus: i.financeStatus, voidedAt: i.voidedAt, invoiceKind: i.invoiceKind, vatRate: i.vatRate, taxAmount: i.taxAmount }) });
     for (const c of i.bankCharges || []) {
       put('charge:' + c.id, instantMonth(c.at), { ...c, reversed: undefined });
       if (c.reversed) put('chargeReversal:' + c.id, instantMonth(c.reversed.at), c.reversed);
@@ -146,6 +143,35 @@ export function assertClosedPeriodsUntouched(before: Root, after: Root) {
     const m = [a?.month, b?.month].filter(Boolean).find(x => locked(x!));
     const what = a?.message || b?.message;
     if (m) fail(what ? `${m} 已结账，${what}，请先反结账` : `${m} 已结账，不能补登、修改或冲回该月财务记录；如确需更正，请先反结账`);
+  }
+  // Protect legacy orderFunding records that had no history entries from silent in-place mutation/deletion
+  // while still allowing an open-month command to append the first history entry matching real command invariants.
+  const beforeFunding = new Map((before.orderFunding?.assignments || []).map(a => [a.id, a]));
+  const afterFunding = new Map((after.orderFunding?.assignments || []).map(a => [a.id, a]));
+  const safeInstantMonth = (value: unknown) => typeof value === 'string' && value && Number.isFinite(Date.parse(value)) ? instantMonth(value) : '';
+  for (const [id, a] of beforeFunding) {
+    if ((a.history || []).length > 0) continue;
+    const b = afterFunding.get(id);
+    if (b && stableJson(a) === stableJson(b)) continue;
+    if (b) {
+      const hist = b.history || [];
+      const updatedMonth = safeInstantMonth(b.updatedAt);
+      const last = hist.at(-1);
+      // history entries do not carry customerId, so customerId must stay unchanged on legacy first write.
+      const validOpenMonthFirstWrite = hist.length > 0
+        && !!updatedMonth && !locked(updatedMonth)
+        && hist.every(h => { const hm = safeInstantMonth(h.at); return !!hm && !locked(hm); })
+        && !!last
+        && last.at === b.updatedAt
+        && last.orderId === b.orderId
+        && last.amount === b.amount
+        && last.state === b.state
+        && last.note === b.note
+        && a.customerId === b.customerId;
+      if (validOpenMonthFirstWrite) continue;
+    }
+    const m = [safeInstantMonth(a.updatedAt || a.createdAt), b ? safeInstantMonth(b.updatedAt || b.createdAt) : ''].filter(Boolean).find(x => locked(x));
+    if (m) fail(`${m} 已结账，不能补登、修改或冲回该月财务记录；如确需更正，请先反结账`);
   }
 }
 

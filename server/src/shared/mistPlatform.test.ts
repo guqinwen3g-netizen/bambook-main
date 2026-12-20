@@ -573,4 +573,21 @@ describe('platform command payload guards (W111)', () => {
       expect(fBom.state).toEqual(beforeBom);
     }
   });
+
+  it('Wave 150 BE Pack B: uses Shanghai business year for CI/BOM codes and stores trimmed employee history note', () => {
+    const f = orderApprovalFixture();
+    const boundaryCtx = { ...f.c, now: '2026-12-31T18:00:00.000Z' }; // 2027-01-01 in Asia/Shanghai
+    const invDraft = run(f.state, { type: 'platform.invoice.save', payload: { orderId: f.orderId, due: '2027-02-01', amount: 100, note: '跨年测试' } }, boundaryCtx);
+    const invIssued = run(invDraft.state, { type: 'platform.invoice.issue', payload: { id: invDraft.result.id! } }, boundaryCtx);
+    expect(invIssued.state.invoices.find(i => i.id === invIssued.result.invoiceId)?.code).toMatch(/^CI-2027-/);
+
+    const bom = run(invIssued.state, { type: 'platform.bom.save', payload: { orderId: f.orderId, currency: 'USD', description: '跨年BOM', labor: 1, overhead: 1, lines: [{ description: '面料', quantity: 1, unit: '米', wastagePercent: 0, unitCost: 10 }] } }, boundaryCtx);
+    const savedBom = bom.state.platform.boms.find(b => b.id === bom.result.id)!;
+    expect(savedBom.code).toMatch(/^BOM-2027-/);
+
+    const emp = run(bom.state, { type: 'platform.employee.save', payload: { name: '测试员工', department: '业务', position: '跟单', contact: '', startDate: '2027-01-01', note: '  入职核对  ', active: true } }, boundaryCtx);
+    const savedEmp = emp.state.platform.employees.find(e => e.id === emp.result.id)!;
+    expect(savedEmp.note).toBe('入职核对');
+    expect(savedEmp.history[0].note).toBe('入职核对');
+  });
 });

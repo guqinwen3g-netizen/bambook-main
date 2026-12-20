@@ -1086,6 +1086,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       });
       if (sum !== amount) fail('各合同对应金额合计必须等于价税合计');
       const due = day(p.due, '到期日'), dueBasis = text(p.dueBasis, '到期日依据', true, 500);
+      if (due < invoiceDate) fail('到期日不能早于发票日期');
       const terms = [...new Set(lines.map(l => purchases.find(x => x.id === l.purchaseId)!.terms).filter(Boolean))];
       const id = c.id(), fileIds = files(root, p.fileIds); invoiceOriginals(invoiceType, currency, fileIds);
       s.bills.push({ ...(invoiceType?{invoiceType,invoiceTypeHistory:[{invoiceType,fileIds:[...fileIds],reason:'票据登记',at:c.now,actor:c.actorName,actorId:c.actorId}]}:{}),id, code: nextCode('AP', s.bills, c.now), supplierId, supplier, invoiceNo, invoiceDate, currency, amount: major(amount), taxAmount: major(tax), taxRate: text(p.taxRate, '税率', false, 40), lines, terms, due, dueBasis, fileIds, note: text(p.note, '备注', false), state: 'open', registeredAt: c.now, registeredBy: c.actorName });
@@ -1656,6 +1657,12 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       const base = { id, code, purchaseId: po.id, purchaseCode: po.code, supplierId: po.supplierId, supplier: po.supplier, currency: po.currency, amount: major(amount), reason, at: c.now, actor: c.actorName, actorId: c.actorId };
       if (command.type === 'payable.prepayment.refund') {
         const date = day(p.date, '到账日期'); if (date > today) fail('到账日期不能在未来');
+        const sourceDates = [
+          ...s.payments.filter(x => x.purpose === 'prepayment' && x.purchaseId === po.id && !paymentReversed(root, x.id)).map(x => x.date),
+          ...s.prepaymentMoves.filter(m => m.kind === 'transfer' && !m.reversed && m.targetPurchaseId === po.id).map(m => m.date),
+        ].filter(Boolean).sort();
+        const minDate = sourceDates[0] || (po.decision?.at && Number.isFinite(Date.parse(po.decision.at)) ? platformBusinessDate(po.decision.at) : '');
+        if (minDate && date < minDate) fail(`到账日期不能早于预付或合同批准日期（${minDate}）`);
         const reference = text(p.reference, '银行流水号 / 参考号', true, 120);
         if (s.prepaymentMoves.some(m => m.kind === 'refund' && !m.reversed && m.supplierId === po.supplierId && key(m.reference) === key(reference))) fail(`流水号 ${reference} 已登记过这家供应商的退款`, 'CONFLICT');
         const paymentId = c.id();

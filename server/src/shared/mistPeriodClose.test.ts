@@ -974,4 +974,85 @@ describe('Wave 97 Track D: orderFunding 按创建核心与历史操作月锁定 
     afterTamperOpen.platform.claims[0].coordination!.recoveries[0].settlements![0].reversed!.reason = '改写';
     expect(() => assertClosedPeriodsUntouched(tamperedOpenNcRev, afterTamperOpen)).toThrow('2026-10 已结账');
   });
+
+  it('Wave 150 BE Pack B: legacy orderFunding with empty history allows open-month first write while locking silent mutation/deletion, and invoice snapshot locks orderId/customerId/devId without locking due', () => {
+    let n = 0;
+    const exec = (state: MistState, command: MistCommand, now: string) => {
+      const c: MistContext = { id: () => `w150-pc-${++n}`, now, actorId: 'fin', actorName: '林舒' };
+      const out = applyMistCommand(state, command, c);
+      return { state: out.state, result: out.result as { id?: string } };
+    };
+    let state = createMistState({ id: () => 'init', now: '2026-09-20T02:00:00Z', actorId: 'fin', actorName: '林舒' }, 'empty');
+    state.customers.push({ id: 'c-1', name: 'Cedar', code: 'C-1', country: 'US', city: '', industry: '', owner: '', grade: '', currency: 'USD', terms: '', incoterm: '', categories: '', creditLimit: 0, since: '2026-01-01' });
+    state.orders.push({ id: 'o-1', code: 'SO-1', customerId: 'c-1', currency: 'USD', amount: 100, governance: { status: 'approved', contract: { paymentMethod: 'TT', depositPercent: 30 } } } as any);
+    state.orderLines.push({ id: 'ol-1', orderId: 'o-1', name: 'Coat', style: 'CT-1', img: 'coat', qty: 1, unit: '件', price: 100, made: 0, qc: 0 });
+    state = exec(state, { type: 'finance.importReceipts', payload: { receipts: [{ date: '2026-09-28', payer: 'Cedar', amount: 50, currency: 'USD', ref: 'SEP-LEG' }] } }, '2026-09-28T02:00:00Z').state;
+    const r = state.receipts[0];
+    state.orderFunding!.assignments.push({
+      id: 'legacy-first-hist', receiptId: r.id, customerId: 'c-1', orderId: null, amount: 20, currency: 'USD',
+      note: '旧数据无history', state: 'active', createdAt: '2026-09-28T02:00:00Z', updatedAt: '2026-09-28T02:00:00Z', actor: '林舒', history: [],
+    });
+    state.invoices.push({
+      id: 'inv-sep', code: 'CI-SEP', orderId: 'o-1', order: 'SO-1', customer: 'Cedar', customerId: 'c-1', devId: 'dev-1',
+      due: '2026-10-30', issuedAt: '2026-09-20', amount: 100, open: 100, currency: 'USD', financeStatus: 'confirmed',
+    });
+    state = exec(state, { type: 'finance.period.close', payload: { month: '2026-09', note: '九月结账' } }, '2026-10-05T02:00:00Z').state;
+
+    // 1) In open month (2026-10), appending the first history entry on legacy record must NOT trip a false closed-period error,
+    //    while deleting or forging mismatched/empty-timestamp/customerId-mutating history must still be blocked.
+    const deletedLegacy = structuredClone(state);
+    deletedLegacy.orderFunding!.assignments = [];
+    expect(() => assertClosedPeriodsUntouched(state, deletedLegacy)).toThrow('2026-09 已结账');
+
+    for (const forge of [
+      (s: MistState) => {
+        const leg = s.orderFunding!.assignments[0];
+        leg.amount = 1;
+        leg.updatedAt = '2026-10-12T02:00:00Z';
+        leg.history = [{ at: '2026-10-12T02:00:00Z', actor: '林舒', orderId: null, amount: 20, note: '伪造开放月history', state: 'active' }];
+      },
+      (s: MistState) => {
+        const leg = s.orderFunding!.assignments[0];
+        leg.orderId = 'o-1';
+        leg.updatedAt = '2026-10-12T02:00:00Z';
+        leg.history = [{ at: '2026-10-12T02:00:00Z', actor: '林舒', orderId: null, amount: 20, note: '伪造orderId', state: 'active' }];
+      },
+      (s: MistState) => {
+        const leg = s.orderFunding!.assignments[0];
+        leg.amount = 1;
+        leg.updatedAt = '2026-10-12T02:00:00Z';
+        leg.history = [{ at: '', actor: '林舒', orderId: null, amount: 1, note: '空时间戳', state: 'active' }];
+      },
+      (s: MistState) => {
+        const leg = s.orderFunding!.assignments[0];
+        leg.customerId = 'c-forged';
+        leg.updatedAt = '2026-10-12T02:00:00Z';
+        leg.history = [{ at: '2026-10-12T02:00:00Z', actor: '林舒', orderId: null, amount: 20, note: '伪造customerId', state: 'active' }];
+      },
+    ]) {
+      const tampered = structuredClone(state);
+      forge(tampered);
+      expect(() => assertClosedPeriodsUntouched(state, tampered)).toThrow('2026-09 已结账');
+    }
+
+    const reassigned = exec(state, {
+      type: 'funding.assign',
+      payload: { id: 'legacy-first-hist', receiptId: r.id, customerId: 'c-1', orderId: 'o-1', amount: 20, note: '十月首次补充归属' },
+    }, '2026-10-12T02:00:00Z').state;
+    expect(reassigned.orderFunding!.assignments[0].history).toHaveLength(1);
+
+    // 2) Invoice immutable attribution fields are locked in closed month; due remains unlocked for open-month finance.receivable.due.
+    for (const mutate of [
+      (s: MistState) => { s.invoices[0].orderId = 'o-other'; },
+      (s: MistState) => { s.invoices[0].customerId = 'c-other'; },
+      (s: MistState) => { s.invoices[0].devId = 'dev-other'; },
+    ]) {
+      const tampered = structuredClone(reassigned);
+      mutate(tampered);
+      expect(() => assertClosedPeriodsUntouched(reassigned, tampered)).toThrow('2026-09 已结账');
+    }
+    const dueUpdated = structuredClone(reassigned);
+    dueUpdated.invoices[0].due = '2026-11-15';
+    expect(() => assertClosedPeriodsUntouched(reassigned, dueUpdated)).not.toThrow();
+  });
 });

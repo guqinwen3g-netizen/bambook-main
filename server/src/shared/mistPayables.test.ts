@@ -536,7 +536,7 @@ describe('结算确认、预付抵扣与票据关联', () => {
   it('发票先于结算到达：先登记为待关联结算并暂挂，不计逾期、不能申请付款；结算确认后关联即可申请', () => {
     let { s, po1 } = prepaid();
     expect(err(() => run(s, bill(po1.supplierId, [{ purchaseId: po1.id, amount: 23250 }])))).toContain('待关联结算');
-    const held = run(s, bill(po1.supplierId, [{ purchaseId: po1.id, amount: 23250, awaitingSettlement: true } as any], { invoiceNo: 'VAT-H', due: '2026-10-01' })); s = held.state;
+    const held = run(s, bill(po1.supplierId, [{ purchaseId: po1.id, amount: 23250, awaitingSettlement: true } as any], { invoiceNo: 'VAT-H', due: '2026-10-12' })); s = held.state;
     const billId = String(held.result.id);
     let b = payableBills(s, today).find(x => x.id === billId)!;
     expect(b).toMatchObject({ status: 'held', held: true, overdue: false });
@@ -604,6 +604,21 @@ describe('结算确认、预付抵扣与票据关联', () => {
     expect(s.payments.at(-1)).toMatchObject({ amount: 4230 });
     expect(purchasePrepaymentReadback(s, po1.id)).toMatchObject({ refunded: 0, transferredOut: 0, available: 10230 });
     expect(err(() => as('财务-林', s, { type: 'payable.prepayment.reverse', payload: { id: ref.result.id, reason: '再冲' } }))).toContain('已冲回');
+  });
+  it('Wave 150 BE Pack B: enforces bill due >= invoiceDate and prepayment refund date lower bound (same day allowed)', () => {
+    const { state, po1 } = demo();
+    expect(err(() => run(state, bill(po1.supplierId, [{ purchaseId: po1.id, amount: 100 }], { invoiceNo: 'VAT-EARLY-DUE', invoiceDate: '2026-10-10', due: '2026-10-09' })))).toContain('到期日不能早于发票日期');
+    const sameDayBill = run(state, bill(po1.supplierId, [{ purchaseId: po1.id, amount: 100 }], { invoiceNo: 'VAT-SAME-DAY', invoiceDate: '2026-10-10', due: '2026-10-10' })).state;
+    expect(sameDayBill.payables!.bills.some(b => b.invoiceNo === 'VAT-SAME-DAY')).toBe(true);
+
+    let { s, po1: ppo } = prepaid();
+    const prepayDate = s.payables!.payments.find(p => p.purpose === 'prepayment' && p.purchaseId === ppo.id)!.date;
+    const fin = submit(s, ppo.id, [receive(s, ppo.id, 500)], { final: true }); s = fin.state;
+    s = confirm(s, String(fin.result.id), 23250).state;
+    const dayBefore = new Date(Date.parse(prepayDate + 'T00:00:00Z') - 86400000).toISOString().slice(0, 10);
+    expect(err(() => as('财务-林', s, { type: 'payable.prepayment.refund', payload: { purchaseId: ppo.id, amount: 100, date: dayBefore, reference: 'TT-EARLY', reason: '早于预付' } }))).toContain('不能早于预付或合同批准日期');
+    const refunded = as('财务-林', s, { type: 'payable.prepayment.refund', payload: { purchaseId: ppo.id, amount: 100, date: prepayDate, reference: 'TT-SAME', reason: '同日退回' } });
+    expect(refunded.state.payables!.prepaymentMoves.some(m => m.reference === 'TT-SAME')).toBe(true);
   });
   it('短交结案：实收已全部结算、供应商不再补发时，以零数量最终结算关闭合同并释放剩余预付', () => {
     let { s, po1 } = prepaid();
