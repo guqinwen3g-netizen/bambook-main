@@ -14,8 +14,8 @@ export async function setCompanyAccountAccess(prisma: PrismaClient, input: {
 }) {
   if (!input.enabled && input.userId === input.actorId) throw new CompanyAccountError('不能停用自己。', 400, 'SELF_DISABLE');
   const changed = await prisma.$transaction(async tx => {
-    // Serialize capacity changes with the platform's company-member operations.
-    await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${input.companyId}::uuid FOR UPDATE`;
+    // Serialize capacity changes with platform member operations; use FOR NO KEY UPDATE to avoid AB-BA 40P01 deadlocks with AuditLog_companyId_fkey FOR KEY SHARE.
+    await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${input.companyId}::uuid FOR NO KEY UPDATE`;
     const member = await tx.companyMember.findUnique({
       where: { companyId_userId: { companyId: input.companyId, userId: input.userId } },
       include: { company: true, user: true },
