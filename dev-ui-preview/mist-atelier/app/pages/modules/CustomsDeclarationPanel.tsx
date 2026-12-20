@@ -448,8 +448,8 @@ export function CustomsItemsBlock({ record: c, state, can, locked, run, open, on
       <DataTable ariaLabel={ui`${c.code} 申报商品项`} rows={items} rowKey={i => String(i.no)} columns={columns} />
       <Facts cols={4} items={[{ label: '件数', value: typeof c.packages === 'number' && Number.isFinite(c.packages) ? qtyWithUnit(c.packages, '件') : '—' }, { label: '毛重', value: typeof c.grossWeight === 'number' && Number.isFinite(c.grossWeight) ? `${c.grossWeight} kg` : '—' }, { label: '净重', value: typeof c.netWeight === 'number' && Number.isFinite(c.netWeight) ? `${c.netWeight} kg` : '—' }, { label: '总价', value: currencies.map(cur => invalidCurrencies.has(cur) ? `${cur} —` : `${cur} ${formatMinorBig(totalsMinor.get(cur) ?? BigInt(0))}`).join(' / ') }]} />
     </> : <span className="mist-note">{uiText("尚未生成")}</span>}
-    {actionError && <Banner tone="bad" title={uiText("报关操作未完成")}>{uiText(actionError)}</Banner>}
-    {c.status !== 'cleared' && draft && draft.blockers.length > 0 && <Banner tone="warn" title={uiText("还不能生成")}>{draft.blockers.map(b => translateCustomsBlocker(b, locale)).join(locale === 'en-US' ? '; ' : '；')}</Banner>}
+    {actionError && <Banner tone="bad" title={uiText("报关操作未完成")}><span>{actionError}</span></Banner>}
+    {c.status !== 'cleared' && draft && draft.blockers.length > 0 && <Banner tone="warn" title={uiText("还不能生成")}><span>{draft.blockers.map(b => translateCustomsBlocker(b, locale)).join(locale === 'en-US' ? '; ' : '；')}</span></Banner>}
     {can && c.status !== 'cleared' && <ActionBar busy={busy} actions={[
       { label: items.length ? '重新生成商品项' : '生成申报商品项', icon: ListChecks, primary: editable && (!items.length || stale), reason, guideKey: 'customs.items-generate', onClick: () => executeAction({ type: 'fulfillment.customs.items', payload: { id: c.id } } as MistCommand) },
       ...(seed && editable ? [{ label: '为本票款号建立归类', icon: Plus, onClick: () => { const g = guardDialogRun(); open(classificationSpec(family, g.runner, undefined, seed, g.openedRevision)); } }] : []),

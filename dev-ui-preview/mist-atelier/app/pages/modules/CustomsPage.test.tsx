@@ -15,6 +15,7 @@ vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:sess
 import {CustomsPage,customsFlags,rebateEvidence} from './CustomsPage';
 import {adjustItemSpec,translateCustomsBlocker} from './CustomsDeclarationPanel';
 import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
+import {MistPresentedErrorContext} from '../../runtime/errorPresentation';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
 let host:HTMLElement,root:Root;const go=vi.fn();
 function render(id?:string,section?:string){act(()=>root.render(<MistRoot><ToastProvider><Nav.Provider value={{route:{view:'customs',id,section},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><CustomsPage/></Nav.Provider></ToastProvider></MistRoot>));}
@@ -1612,4 +1613,55 @@ it('W159: shows concise rebate empty state with action to switch to declarations
   expect(rebateTable.textContent).toContain('报关单已申报或放行后，在此核对收汇、专票并登记退税。');
   await click(getByRole(rebateTable, 'button', { name: '查看报关单' }));
   expect(getByRole(host, 'table', { name: '报关列表' })).toBeTruthy();
+});
+
+it('W178: suppresses duplicate presentedError, guards async dialog submit across A->B->A, and preserves dynamic header text in en-US', async () => {
+  // 1) error === presentedError suppresses FailureNotice
+  const prevError = store.error;
+  store.error = '重复错误';
+  try {
+    act(() => root.render(
+      <MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'customs' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+        <MistPresentedErrorContext.Provider value="重复错误"><CustomsPage /></MistPresentedErrorContext.Provider>
+      </Nav.Provider></ToastProvider></MistRoot>,
+    ));
+    expect(host.textContent).not.toContain('重复错误');
+    act(() => root.render(
+      <MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'customs' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+        <MistPresentedErrorContext.Provider value="其他错误"><CustomsPage /></MistPresentedErrorContext.Provider>
+      </Nav.Provider></ToastProvider></MistRoot>,
+    ));
+    expect(host.textContent).toContain('重复错误');
+  } finally {
+    store.error = prevError;
+  }
+
+  // 2) activeDialogRevisionRef & scopeEpochRef reject stale dialog submit across A->B->A
+  store.state!.fulfillment.shipments.push(shipment('w178-s', { customer: '确认关闭' }));
+  store.state!.fulfillment.customs.push(customs('w178-s', 'draft'));
+  store.workspace = { id: 'ws-a', revision: 4 };
+  render(undefined, 'rebate');
+  await click(getByRole(host, 'button', { name: '登记退税率' }));
+  expect(queryByRole(document.body, 'dialog', { name: '登记退税率版本' })).toBeTruthy();
+  store.workspace = { id: 'ws-b', revision: 1 };
+  render(undefined, 'rebate');
+  store.workspace = { id: 'ws-a', revision: 4 };
+  render(undefined, 'rebate');
+  expect(queryByRole(document.body, 'dialog', { name: '登记退税率版本' })).toBeNull();
+
+  // 3) en-US: dynamic customer in PageHeader description stays verbatim
+  await ensureEnglishCatalogue();
+  setInterfaceLanguage('en-US');
+  try {
+    act(() => root.render(
+      <MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'customs', section: 'w178-s' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+        <CustomsPage />
+      </Nav.Provider></ToastProvider></MistRoot>,
+    ));
+    const header = host.querySelector('.mist-page-head') as HTMLElement;
+    expect(header.textContent).toContain('W178-S · 确认关闭');
+    expect(header.textContent).not.toContain('Confirm close');
+  } finally {
+    setInterfaceLanguage('zh-CN');
+  }
 });

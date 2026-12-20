@@ -9,7 +9,7 @@ import {createMistState,type MistState} from '../../../../../server/src/shared/m
 import type {FulfillmentShipment,FulfillmentDocument} from '../../../../../server/src/shared/mistFulfillment';
 import {Nav} from '../../nav';
 import {MistPresentedErrorContext} from '../../runtime/errorPresentation';
-const store=vi.hoisted(()=>({state:null as MistState|null,workspace:{id:'workspace',revision:1},loading:false,error:'',saving:false,pending:null,run:vi.fn(),refresh:vi.fn(),uploadFile:vi.fn(),downloadFile:vi.fn()}));
+const store=vi.hoisted(()=>({state:null as MistState|null,workspace:{id:'workspace',revision:1},loading:false,error:'',saving:false,pending:null,run:vi.fn(),refresh:vi.fn(),uploadFile:vi.fn(),downloadFile:vi.fn(),readFile:vi.fn()}));
 const session=vi.hoisted(()=>({denied:new Set<string>()}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:'ops',displayName:'后勤'},sessionKey:'s',hasPermission:(p:string)=>!session.denied.has(p),canAccessView:(view:string)=>view!=='system-settings'||!session.denied.has('settings:system:read')}); return { useMistSession, useOptionalMistSession: useMistSession }; });
@@ -1015,4 +1015,80 @@ it('W149-R2 B4: issueSpec uses revLock.resolveRevision (uses ack 6 over stale 5;
   await click(getByRole(issueDlgB, 'button', { name: '确认签发' }));
   expect(store.run).toHaveBeenCalledTimes(callsBeforeIssue);
   expect(issueDlgB.textContent).toContain('单据资料未读取，请重新打开后核对');
+});
+
+it('W178: guards downloadBundle and printOriginal across A->B->A workspace switches and preserves dynamic text in en-US', async () => {
+  // 1) downloadBundle A->B->A: stale readFile resolution/rejection must not trigger stale download or clear new failure
+  const state = store.state!;
+  state.files.push({ id: 'f-bundle', name: 'bundle.pdf', size: 4, mimeType: 'application/pdf', createdAt: '2026-10-10T08:00:00Z', storageKey: 'k1' });
+  state.fulfillment.documents.push(doc('doc-bundle', 'CI', { status: 'issued', fileIds: ['f-bundle'], issuedAt: '2026-10-11T08:00:00Z' }));
+  let rejectOldBundle!: (reason?: unknown) => void;
+  let callIndex = 0;
+  store.readFile.mockReset();
+  store.readFile.mockImplementation(() => {
+    callIndex += 1;
+    if (callIndex === 1) return new Promise((_res, rej) => { rejectOldBundle = rej; });
+    return new Promise(() => {});
+  });
+  const captured: GeneratedExportRequest[] = [];
+  const listen = (event: Event) => {
+    event.preventDefault();
+    captured.push((event as CustomEvent<GeneratedExportRequest>).detail);
+  };
+  document.addEventListener(GENERATED_EXPORT_EVENT, listen);
+  try {
+    store.workspace = { id: 'ws-a', revision: 1 };
+    render(undefined, 's');
+    await click(getByRole(host, 'button', { name: '打包本票正式单据' }));
+    expect(captured).toHaveLength(1);
+    let firstRunPromise!: Promise<void> | void;
+    act(() => { firstRunPromise = captured[0].run(); });
+    await vi.waitFor(() => expect(store.readFile).toHaveBeenCalledTimes(1));
+    // Switch A -> B -> A while first bundle read is still pending
+    store.workspace = { id: 'ws-b', revision: 1 };
+    render(undefined, 's');
+    store.workspace = { id: 'ws-a', revision: 2 };
+    render(undefined, 's');
+    // Second bundle button must be unlocked (reset on scope change)
+    const bundleBtn = getByRole(host, 'button', { name: '打包本票正式单据' }) as HTMLButtonElement;
+    expect(bundleBtn.disabled).toBe(false);
+    // Reject first stale bundle read: must NOT show failure notice or clear second run's busy lock
+    await click(bundleBtn);
+    expect(captured).toHaveLength(2);
+    act(() => { void captured[1].run(); });
+    await vi.waitFor(() => expect(store.readFile).toHaveBeenCalledTimes(2));
+    await act(async () => { rejectOldBundle(new Error('旧工作区打包错误')); await firstRunPromise; });
+    expect(host.textContent).not.toContain('旧工作区打包错误');
+    expect((getByRole(host, 'button', { name: '打包本票正式单据' }) as HTMLButtonElement).disabled).toBe(true);
+  } finally {
+    document.removeEventListener(GENERATED_EXPORT_EVENT, listen);
+  }
+
+  // 2) printOriginal A->B->A: stale readFile rejection must NOT display failure banner after return to A
+  let rejectOldPrint!: (reason?: unknown) => void;
+  store.readFile.mockReset();
+  store.readFile.mockImplementationOnce(() => new Promise((_res, rej) => { rejectOldPrint = rej; }));
+  store.workspace = { id: 'ws-p-a', revision: 1 };
+  render('doc-bundle', 's');
+  await click(getByRole(host, 'button', { name: '打印 bundle.pdf' }));
+  store.workspace = { id: 'ws-p-b', revision: 1 };
+  render('doc-bundle', 's');
+  store.workspace = { id: 'ws-p-a', revision: 2 };
+  render('doc-bundle', 's');
+  await act(async () => { rejectOldPrint(new Error('旧预览错误')); });
+  expect(host.textContent).not.toContain('旧预览错误');
+
+  // 3) en-US: dynamic customer in PageHeader description stays verbatim
+  await ensureEnglishCatalogue();
+  setInterfaceLanguage('en-US');
+  try {
+    state.fulfillment.shipments[0].customer = '确认关闭';
+    store.workspace = { id: 'ws-en', revision: 1 };
+    render('doc-bundle', 's');
+    const header = host.querySelector('.mist-page-head') as HTMLElement;
+    expect(header.textContent).toContain('S · 确认关闭');
+    expect(header.textContent).not.toContain('Confirm close');
+  } finally {
+    setInterfaceLanguage('zh-CN');
+  }
 });
