@@ -69,7 +69,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
   const canRead = session.hasPermission('hr:read') || session.hasPermission('hr:write'), canWrite = session.hasPermission('hr:write');
   const canAssignHead=session.hasPermission('users:admin');
   const [data, setData] = React.useState<Directory | null>(null), [loading, setLoading] = React.useState(true), [error, setError] = React.useState('');
-  const [open, setOpen] = React.useState<Open>(null), [form, setForm] = React.useState<Form | null>(null), [initialFormSnapshot, setInitialFormSnapshot] = React.useState<string | null>(null), [formError, setFormError] = React.useState('');
+  const [open, setOpen] = React.useState<Open>(null), [form, setForm] = React.useState<Form | null>(null), [initialFormSnapshot, setInitialFormSnapshot] = React.useState<string | null>(null), [formError, setFormError] = React.useState(''), [refreshNotice, setRefreshNotice] = React.useState('');
   const [confirm, setConfirm] = React.useState<Confirm>(null), [busy, setBusy] = React.useState(false);
   const [operationError, setOperationError] = React.useState('');
   const submitLock = React.useRef(false);
@@ -89,15 +89,25 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
   const dirty = Boolean(form && initialFormSnapshot !== null && currentFormSnapshot !== initialFormSnapshot);
   const unsaved = useUnsavedGuard({ dirty });
   const openForm = (next: Form) => {
+    submitSeq.current += 1;
+    submitLock.current = false;
+    runLock.current = false;
+    setBusy(false);
     setFormError('');
+    setRefreshNotice('');
     setForm(next);
     setInitialFormSnapshot(formSnapshot(next));
     unsaved.restore();
   };
   const closeFormImmediate = () => {
+    submitSeq.current += 1;
+    submitLock.current = false;
+    runLock.current = false;
+    setBusy(false);
     setForm(null);
     setInitialFormSnapshot(null);
     setFormError('');
+    setRefreshNotice('');
   };
   const requestCloseForm = () => {
     if (!busy && !submitLock.current && !runLock.current) unsaved.guard(closeFormImmediate);
@@ -131,6 +141,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
     setForm(null);
     setInitialFormSnapshot(null);
     setFormError('');
+    setRefreshNotice('');
     setConfirm(null);
     setOperationError('');
     setQuery('');
@@ -290,12 +301,16 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
       setFormError(msg);
       // 保留当前输入与版本并释放提交锁，允许在刷新期间取消关闭；load() 期间 loading=true 仍禁用保存与修改部门。
       // finally 按 submitSeq 校验归属，避免旧刷新结束后误释放新一轮提交锁。
+      setRefreshNotice('');
       if (submittedForm.kind === 'dept' && submittedForm.id) {
         if (seq === submitSeq.current) {
           submitLock.current = false;
           if (aliveRef.current) setBusy(false);
         }
         await load();
+        if (staleConflict && !msg.includes('重新打开后核对') && aliveRef.current && seq === submitSeq.current) {
+          setRefreshNotice('资料已刷新，请关闭后重新打开。');
+        }
       }
     } finally {
       if (seq === submitSeq.current) {
@@ -329,13 +344,17 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
     { key: 'department', header: '任职部门', width: 'minmax(112px,1fr)', render: p => p.department ?? <span className="mist-note">{uiText("未分配")}</span> },
     { key: 'team', header: '小组', width: 'minmax(112px,1fr)', hideOnMobile: true, render: p => teamNamesOf(p.id) || <span className="mist-note">{uiText("未入组")}</span> },
     { key: 'position', header: '岗位', width: 'minmax(120px,1.2fr)', render: p => p.roles.join(listSep) || <span className="mist-note">{uiText("未设岗位")}</span>, sortValue: p => p.roles.join() },
-    { key: 'employment', header: '在职', width: '90px', render: p => { const e = employeeOf(p.id); return e ? <Pill tone={STATUS_TONE[e.employmentStatus] ?? 'neutral'}>{EMPLOYMENT_STATUS[e.employmentStatus] ?? e.employmentStatus}</Pill> : <span className="mist-note">{uiText("未建档")}</span>; }, sortValue: p => employeeOf(p.id)?.employmentStatus ?? '' },
-    { key: 'status', header: '账号', width: '90px', render: p => <Pill tone={ACCOUNT_STATUS[p.status]?.tone ?? 'neutral'}>{ACCOUNT_STATUS[p.status]?.label ?? p.status}</Pill> },
+    { key: 'employment', header: '在职', width: '90px', render: p => { const e = employeeOf(p.id); return e ? <Pill tone={STATUS_TONE[e.employmentStatus] ?? 'neutral'}>{uiText(EMPLOYMENT_STATUS[e.employmentStatus] ?? e.employmentStatus)}</Pill> : <span className="mist-note">{uiText("未建档")}</span>; }, sortValue: p => employeeOf(p.id)?.employmentStatus ?? '' },
+    { key: 'status', header: '账号', width: '90px', render: p => <Pill tone={ACCOUNT_STATUS[p.status]?.tone ?? 'neutral'}>{uiText(ACCOUNT_STATUS[p.status]?.label ?? p.status)}</Pill> },
   ];
   const teamsIn = (departmentId: string) => (data?.teams ?? []).filter(t => t.departmentId === departmentId);
-  // fin69：30 天内到期（含已过期未续）的劳动合同。
+  // fin69：30 天内到期（含已过期未续）的劳动合同，排除已停用账号与离职员工。
   const today = businessToday(), soon = shiftCalendarDay(today, 30);
-  const expiring = (data?.employees ?? []).filter(e => e.contractEnd && e.contractEnd <= soon && !['Resigned', 'Terminated'].includes(e.employmentStatus)).sort((a, b) => (a.contractEnd || '').localeCompare(b.contractEnd || ''));
+  const expiring = (data?.employees ?? []).filter(e => {
+    const account = person(e.userId);
+    if (!account || account.status !== 'active') return false;
+    return e.contractEnd && e.contractEnd <= soon && !['Resigned', 'Terminated'].includes(e.employmentStatus);
+  }).sort((a, b) => (a.contractEnd || '').localeCompare(b.contractEnd || ''));
   return <>
     {part === 'people' && expiring.length > 0 && <Banner tone="warn" title={ui`劳动合同 30 天内到期 · ${expiring.length} 人`}>{expiring.slice(0, 6).map(e => <span key={e.userId} className="mist-row" style={{ gap: 6 }}><TextLink onClick={() => setOpen({ kind: 'person', id: e.userId })}>{e.displayName || e.employeeNo}</TextLink><span className={e.contractEnd! < today ? 'mist-tone-bad' : 'mist-note'}>{e.contractEnd}</span></span>)}</Banner>}
     <section className="mist-section">{part === 'org' ? <>
@@ -413,6 +432,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
       footer={<div className="mist-row"><Button variant="primary" loading={busy} disabled={loading} onClick={() => void submit()}>{uiText('保存')}</Button><Button disabled={busy} onClick={requestCloseForm}>{uiText("取消")}</Button></div>}>
       {form && <>
         {formError && <Banner tone="bad" title={uiText("未保存")}>{uiText(formError)}</Banner>}
+        {refreshNotice && <Banner tone="warn" title={uiText(refreshNotice)} />}
         {form.kind === 'dept' ? <FormGrid>
           <Field label={uiText("部门名称")} required full><TextInput value={form.name} disabled={busy} onChange={e => setForm({ ...form, name: e.target.value })} /></Field>
           {canAssignHead&&<Field label={uiText('部门负责人')} full hint={headHint||undefined}><Select aria-label={uiText('部门负责人')} value={form.headId} disabled={busy} placeholder={uiText('未指定')} options={headOptions} onChange={e=>setForm({...form,headId:e.target.value})}/></Field>}

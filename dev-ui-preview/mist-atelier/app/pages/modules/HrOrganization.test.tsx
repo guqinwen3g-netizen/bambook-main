@@ -590,4 +590,67 @@ describe('HrOrganization useUnsavedGuard (W30 P2-3b) & EN M4 polish', () => {
       localStorage.removeItem('bambook.device.locale');
     }
   });
+
+  it('W123-S14: guides user to reopen on 409 conflict while preserving draft, filters disabled and orphan accounts from expiring contracts, and translates status pills', async () => {
+    mocks.employees.mockResolvedValueOnce({
+      employees: [
+        { userId: 'u1', employeeNo: 'EMP-001', displayName: 'Alice Lin', employmentStatus: 'Regular', contractEnd: '2026-12-25' },
+        { userId: 'u2', employeeNo: 'EMP-002', displayName: 'Bob Chen', employmentStatus: 'Regular', contractEnd: '2026-12-24' },
+        { userId: 'u-orphan', employeeNo: 'EMP-003', displayName: 'Orphan User', employmentStatus: 'Regular', contractEnd: '2026-12-23' },
+      ],
+    });
+    try {
+      await ensureEnglishCatalogue();
+      await act(async () => setInterfaceLanguage('en-US'));
+      await mount('people');
+      expect(host.textContent).toContain('Employment contract expiring within 30 days · 1');
+      const expiringBanner = host.querySelector('.mist-banner')!;
+      expect(expiringBanner.textContent).toContain('Alice Lin');
+      expect(expiringBanner.textContent).not.toContain('Bob Chen');
+      expect(expiringBanner.textContent).not.toContain('Orphan User');
+      expect(host.textContent).toContain('Regular');
+      expect(host.textContent).toContain('Disabled');
+      expect(host.textContent).not.toContain('已停用');
+    } finally {
+      await act(async () => { root!.unmount(); setInterfaceLanguage('zh-CN'); });
+      localStorage.removeItem('bambook.device.locale');
+    }
+
+    const { OrganizationRequestError } = await import('../../runtime/organization');
+    // Real server 409 message must stay intact (no "。；" collision) in zh-CN
+    mocks.updateDepartment.mockRejectedValueOnce(new OrganizationRequestError('部门资料已更新，请重新打开后核对。', 409));
+    await mount('org');
+    const deptRow = [...host.querySelectorAll<HTMLElement>('[role="row"]')].find(r => r.textContent?.includes('Fabric Dept'))!;
+    await act(async () => deptRow.click());
+    await act(async () => getByRole(document.body, 'button', { name: '修改部门' }).click());
+    await setControlValue(findFieldControl('部门名称'), 'Fabric Dept Draft');
+    await act(async () => {
+      getByRole(document.body, 'button', { name: '保存' }).click();
+      await new Promise(r => setTimeout(r, 0));
+    });
+    expect(document.body.textContent).toContain('部门资料已更新，请重新打开后核对。');
+    expect(document.body.textContent).not.toContain('。；');
+    expect(document.body.textContent).not.toContain('资料已刷新，请关闭后重新打开。');
+    expect((findFieldControl('部门名称') as HTMLInputElement).value).toBe('Fabric Dept Draft');
+
+    // In en-US mode, the exact server 409 message translates cleanly via en-US-reviewed.ts:65
+    try {
+      await ensureEnglishCatalogue();
+      await act(async () => setInterfaceLanguage('en-US'));
+      expect(document.body.textContent).toContain('Department details have changed. Reopen the department and review them.');
+    } finally {
+      await act(async () => setInterfaceLanguage('zh-CN'));
+      localStorage.removeItem('bambook.device.locale');
+    }
+
+    // Generic 409 without reopen hint renders a separate refresh notice banner without altering the error string
+    mocks.updateDepartment.mockRejectedValueOnce(new OrganizationRequestError('版本冲突', 409));
+    await act(async () => {
+      getByRole(document.body, 'button', { name: '保存' }).click();
+      await new Promise(r => setTimeout(r, 0));
+    });
+    expect(document.body.textContent).toContain('版本冲突');
+    expect(document.body.textContent).toContain('资料已刷新，请关闭后重新打开。');
+    expect(document.body.textContent).not.toContain('。；');
+  });
 });
