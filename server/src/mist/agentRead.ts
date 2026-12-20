@@ -93,9 +93,9 @@ export const AGENT_OBJECT_TYPES: ObjectType[] = [
   { type: 'invoice', label: '发票', scope: 'invoices:read', path: ['invoices'], view: 'invoices' },
   { type: 'risk', label: '风险', scope: 'risk:read', path: ['platform', 'risks'], view: 'risks' },
   { type: 'claim', label: '售后案件', scope: 'aftersales:read', path: ['platform', 'claims'], view: 'claims' },
-  // 面料工艺核价、BOM 成本核算、订单费用、贷项通知单、商品归类、客户跟进与日程：读权限与 access.ts 读分区严格一致。
-  { type: 'fabric_cost_standard', label: '面料核价标准', scope: 'pricing:read', path: ['platform', 'fabricCostStandards'], view: 'pricing' },
-  { type: 'fabric_cost_material', label: '面料原料参考价', scope: 'pricing:read', path: ['platform', 'fabricCostMaterials'], view: 'pricing' },
+  // 面料工艺核价标准与原料参考价含内部工费矩阵/用毛率/底价单价，额外要求 sensitive:cost；快照按 sensitive:cost 裁剪内部成本拆解。
+  { type: 'fabric_cost_standard', label: '面料核价标准', scope: 'pricing:read', extraScopes: ['sensitive:cost'], path: ['platform', 'fabricCostStandards'], view: 'pricing' },
+  { type: 'fabric_cost_material', label: '面料原料参考价', scope: 'pricing:read', extraScopes: ['sensitive:cost'], path: ['platform', 'fabricCostMaterials'], view: 'pricing' },
   { type: 'fabric_cost_snapshot', label: '面料核价快照', scope: 'pricing:read', path: ['platform', 'fabricCostSnapshots'], view: 'pricing' },
   { type: 'bom', label: 'BOM 成本核算', scope: 'bom:read', path: ['platform', 'boms'], view: 'bom' },
   { type: 'order_expense', label: '订单费用', scope: 'invoices:read', extraScopes: ['vouchers:read'], path: ['orderCosts', 'expenses'], view: 'payment-vouchers', section: 'costs' },
@@ -114,15 +114,15 @@ const QUERY_RESULT_MAX = 20_000; // 留出公司等字段的空间，低于本�
 
 function deny(code: string, message: string, status = 400): never { throw new MistApiError(code, message, status); }
 
-function rows(state: MistState, type: ObjectType): any[] {
-  if (type.flatten) return type.flatten(state).filter(r => r && typeof r === 'object' && typeof r.id === 'string').map(row => mailReadRecord(type.type, row));
+function rows(state: MistState, type: ObjectType, actor?: TokenPayload): any[] {
+  if (type.flatten) return type.flatten(state).filter(r => r && typeof r === 'object' && typeof r.id === 'string').map(row => mailReadRecord(type.type, row, actor));
   if (type.type === 'shipping_plan') {
     const list = (state.fulfillment as { shippingPlans?: unknown[] } | undefined)?.shippingPlans ?? [];
-    return Array.isArray(list) ? list.filter((r): r is Record<string, unknown> => !!r && typeof r === 'object' && typeof (r as { id?: unknown }).id === 'string').map(row => mailReadRecord(type.type, row)) : [];
+    return Array.isArray(list) ? list.filter((r): r is Record<string, unknown> => !!r && typeof r === 'object' && typeof (r as { id?: unknown }).id === 'string').map(row => mailReadRecord(type.type, row, actor)) : [];
   }
   let value: any = state;
   for (const key of type.path) value = value?.[key];
-  return Array.isArray(value) ? value.filter(r => r && typeof r === 'object' && typeof r.id === 'string').map(row=>mailReadRecord(type.type,row)) : [];
+  return Array.isArray(value) ? value.filter(r => r && typeof r === 'object' && typeof r.id === 'string').map(row => mailReadRecord(type.type, row, actor)) : [];
 }
 /** Only public mail facts are model-visible; request keys and the record-level transport response stay internal. */
 const DOCUMENT_CONTENT_LIMIT = 2_000;
@@ -320,13 +320,76 @@ function paymentRequestReadRecord(row:any){
   }
   return next;
 }
-function mailReadRecord(type:string,row:any){
+/** 无成本敏感权限时仅保留对外建议汇总（2 位小数）与复核标记，裁剪精确底价、原料单价、用毛率与工费矩阵拆解。 */
+export function maskFabricCostCalcResult(result: any): Record<string, unknown> {
+  if (!result || typeof result !== 'object') return { costBreakdownMasked: true };
+  return {
+    ...(result.standardId !== undefined ? { standardId: result.standardId } : {}),
+    ...(result.standardVersion !== undefined ? { standardVersion: result.standardVersion } : {}),
+    ...(result.finalExFactoryPriceCny !== undefined ? { finalExFactoryPriceCny: result.finalExFactoryPriceCny } : {}),
+    ...(result.needsManualReview !== undefined ? { needsManualReview: result.needsManualReview } : {}),
+    ...(Array.isArray(result.reviewReasons) ? { reviewReasons: result.reviewReasons } : {}),
+    ...(result.quoteComparison !== undefined ? { quoteComparison: result.quoteComparison } : {}),
+    costBreakdownMasked: true,
+  };
+}
+function fabricCostSnapshotReadRecord(row: any, actor?: TokenPayload) {
+  if (actor && hasScope(actor, 'sensitive:cost')) return row;
+  const rawInput = row.input && typeof row.input === 'object' ? row.input : undefined;
+  const maskedInput = rawInput
+    ? (() => {
+        const { backingMaterialPrice: _b, finishAddonBackingPrices: _fb, compositions, customSpecialAddons, ...rest } = rawInput;
+        return {
+          ...rest,
+          ...(Array.isArray(compositions)
+            ? { compositions: compositions.map((c: any) => (c && typeof c === 'object' ? (({ overridePricePerKg: _o, ...cr }) => cr)(c) : c)) }
+            : {}),
+          ...(Array.isArray(customSpecialAddons)
+            ? { customSpecialAddons: customSpecialAddons.map((a: any) => (a && typeof a === 'object' ? { name: a.name } : a)) }
+            : {}),
+        };
+      })()
+    : undefined;
+  const { supplierId: _sid, standardName: _sn, ...meta } = row;
+  return {
+    ...meta,
+    ...(maskedInput !== undefined ? { input: maskedInput } : {}),
+    ...(row.result !== undefined ? { result: maskFabricCostCalcResult(row.result) } : {}),
+  };
+}
+function isSensitiveMarginApprovalDetail(detail: any): boolean {
+  const label = typeof detail?.label === 'string' ? detail.label : '';
+  return label === '适用最低毛利率' || label === '低于最低毛利率' || label.startsWith('条目毛利率');
+}
+function stripApprovalMarginDetails(approval: any): any {
+  if (!approval || typeof approval !== 'object' || !Array.isArray(approval.details)) return approval;
+  return { ...approval, details: approval.details.filter((d: any) => !isSensitiveMarginApprovalDetail(d)) };
+}
+function quotationReadRecord(row: any, actor?: TokenPayload) {
+  const base = Array.isArray(row.documents)
+    ? { ...row, documents: row.documents.map(({ snapshot: _snapshot, ...document }: any) => document) }
+    : row;
+  if (actor && hasScope(actor, 'sensitive:profit')) return base;
+  return {
+    ...base,
+    ...(Array.isArray(base.lines)
+      ? { lines: base.lines.map((line: any) => (line && typeof line === 'object' && 'marginFloor' in line ? (({ marginFloor: _mf, ...rest }) => rest)(line) : line)) }
+      : {}),
+    ...(base.approval ? { approval: stripApprovalMarginDetails(base.approval) } : {}),
+    ...(Array.isArray(base.approvalHistory)
+      ? { approvalHistory: base.approvalHistory.map(stripApprovalMarginDetails) }
+      : {}),
+  };
+}
+function mailReadRecord(type:string,row:any,actor?:TokenPayload){
   if(type==='development')return developmentReferenceCaseReadRecord(row);
   if(type==='bank_account')return bankAccountReadRecord(row);
   if(type==='supplier')return supplierReadRecord(row);
   if(type==='payment_request')return paymentRequestReadRecord(row);
+  if(type==='fabric_cost_snapshot')return fabricCostSnapshotReadRecord(row,actor);
+  if(type==='quotation')return quotationReadRecord(row,actor);
   // 报价、订单与采购记录里内嵌的生成文件都不带快照，和单独读取文件一致（同时避免采购合同快照向无单价权限岗位泄漏价格）。
-  if((type==='order'||type==='quotation'||type==='purchase')&&Array.isArray(row.documents))return{...row,documents:row.documents.map(({snapshot:_snapshot,...document}:any)=>document)};
+  if((type==='order'||type==='purchase')&&Array.isArray(row.documents))return{...row,documents:row.documents.map(({snapshot:_snapshot,...document}:any)=>document)};
   if(type==='shipment_document')return documentReadRecord(row);
   if(type==='quotation_document'||type==='order_document')return generatedFileReadRecord(row);
   if(!['email_draft','email_send'].includes(type))return row;
@@ -816,7 +879,7 @@ export function agentQuery(state: MistState, actor: TokenPayload, input: { type?
   const matches: Array<ReturnType<typeof ref> & { summary: Record<string, unknown> }> = [];
   let total = 0, size = 0, budgetFull = false, totalApproximate = false;
   outer: for (const type of scanTypes) {
-    const list = rows(state, type);
+    const list = rows(state, type, actor);
     if (overview && list.length > 0) countsByType[type.type] = list.length;
     for (const row of list) {
       let rowSummary: Record<string, unknown> | undefined;
@@ -855,7 +918,7 @@ export function agentQuery(state: MistState, actor: TokenPayload, input: { type?
 function find(state: MistState, actor: TokenPayload, typeName: unknown, id: unknown) {
   const type = typeOf(typeName, actor);
   if (typeof id !== 'string' || !id || id.length > 200) deny('INVALID_INPUT', '对象编号无效');
-  const list = rows(state, type);
+  const list = rows(state, type, actor);
   const exact = list.find(r => r.id === id);
   if (exact) return { type, row: exact };
   const matched = list.filter(r => r.code === id || r.sku === id || (typeof r.externalRef === 'string' && r.externalRef === id));
@@ -1117,7 +1180,7 @@ export function agentRelated(state: MistState, actor: TokenPayload, typeName: un
   let total = 0;
   for (const other of candidates) {
     const otherType = other.type;
-    const list = rows(state, other);
+    const list = rows(state, other, actor);
     for (let i = 0; i < list.length; i++) {
       const candidate = list[i];
       if (other === type && candidate.id === rowId) continue;

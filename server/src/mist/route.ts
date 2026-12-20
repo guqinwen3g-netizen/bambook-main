@@ -18,7 +18,7 @@ import { MistPrivateFiles, MIST_FILE_MAX_BYTES } from './files';
 import type { ImagePreviewMode } from './imagePreview';
 import { MistApiError, fail } from './errors';
 import { assertCurrentAccount } from './authority';
-import {getMistAssistantStatus,runMistAssistant,type MistAssistantDependencies} from './assistant';
+import {acquireAssistantUserSlot,getMistAssistantStatus,isAssistantFastContinuationBody,runMistAssistant,type MistAssistantDependencies} from './assistant';
 import {MAX_STREAM_BUFFER_CHARS,platformTaskStream,type PlatformTaskAbortReason}from './platformTaskStream';
 import { analyzeEmail } from './mail/intelligence';
 import {runQuoteCostAdvisor} from './quoteCostAdvisor';
@@ -1675,98 +1675,116 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     const userKey=current.userId;
     const requestToken=pickRequestToken(req);
     if(wantsStream)assertSseStreamCapacity(userKey,sseLimits);
-    const context=await repository.getForAssistant(current,req.params.id);
-    const controller=new AbortController();
-    res.once('close',()=>{if(!res.writableEnded)controller.abort();});
-    const body=withResponseLocale(req.body,req.get('X-Bambook-Locale'));
-    if(!wantsStream){
-      res.json(await runMistAssistant({...context,body,signal:controller.signal},options.assistantDeps));
-      return;
-    }
-    if(isResponseClosed(res)||req.aborted)return;
-    let keepAlive:ReturnType<typeof setInterval>|undefined;
-    let verifying=false;
-    let finishedNormally=false;
-    let untrack:(()=>void)|undefined;
-    const clearKeepAlive=()=>{
-      if(keepAlive!==undefined){
-        clearInterval(keepAlive);
-        keepAlive=undefined;
-      }
-    };
-    const onReqAborted=()=>{
-      writer.close(true);
-    };
-    const writer=createSseBackpressureWriter(res,{
-      drainTimeoutMs:sseDrainTimeoutMs,
-      maxBufferChars:MAX_STREAM_BUFFER_CHARS,
-      doneCarriesFullResult:true,
-      onCleanup:()=>{
-        clearKeepAlive();
-        req.off('aborted',onReqAborted);
-        if(!finishedNormally&&!controller.signal.aborted)controller.abort();
-        untrack?.();
-      },
-    });
-    untrack=trackActiveSseStream(res,{
-      userKey,
-      limits:sseLimits,
-      onCleanup:writer.cleanup,
-      onForceClose:()=>{
-        if(!controller.signal.aborted)controller.abort();
-      },
-    })??undefined;
-    if(!untrack)return;
-    req.once('aborted',onReqAborted);
+    const releaseUserSlot=acquireAssistantUserSlot(userKey);
     try{
-      res.status(200);
-      res.setHeader('Content-Type','text/event-stream; charset=utf-8');
-      res.setHeader('Cache-Control','no-cache, no-transform');
-      res.setHeader('Connection','keep-alive');
-      res.setHeader('X-Accel-Buffering','no');
-      res.flushHeaders?.();
-      if(writer.isClosed()||isResponseClosed(res)){writer.close(true);return;}
-      writer.writeRaw(': ok\n\n');
-      if(writer.isClosed()||isResponseClosed(res))return;
-      keepAlive=setInterval(()=>{
-        if(verifying||writer.isClosed())return;
-        if(isResponseClosed(res)){writer.close(true);return;}
-        verifying=true;
-        void(async()=>{
-          try{
-            if(!isAgentActor(current)&&await checkSessionRevoked(current,req,requestToken)){
-              writer.close(true);
-              return;
-            }
-            if(writer.isClosed()||isResponseClosed(res)){writer.close(true);return;}
-            if(!writer.isBackpressured())writer.writeRaw(': ping\n\n');
-          }catch{
-            writer.close(true);
-          }finally{
-            verifying=false;
-          }
-        })();
-      },sseHeartbeatMs);
-      keepAlive.unref?.();
-      const result=await runMistAssistant({
-        ...context,body,signal:controller.signal,
-        onDelta:chunk=>{if(!writer.isClosed()&&!isResponseClosed(res)&&chunk)writer.send('delta',{chunk});},
-      },options.assistantDeps);
-      if(!writer.isClosed()&&!isResponseClosed(res)){
-        finishedNormally=true;
-        writer.endWithEvent('done',result);
+      const body=withResponseLocale(req.body,req.get('X-Bambook-Locale'));
+      const canUseLightweightContinuation=isAssistantFastContinuationBody(body)
+        &&typeof repository.authorizeAssistantStatus==='function'
+        &&typeof repository.revisionOf==='function';
+      const context=canUseLightweightContinuation
+        ? await(async()=>{
+            await repository.authorizeAssistantStatus(current,req.params.id);
+            const freshActor=typeof repository.currentActor==='function'?await repository.currentActor(current,'ai:chat'):current;
+            const head=await repository.revisionOf(current,req.params.id);
+            return{
+              workspace:{id:head.id,name:'',revision:head.revision,ownerId:freshActor.userId,access:{role:'member' as const,canManageMembers:false,hidden:[]},state:{} as any},
+              actor:freshActor,
+            };
+          })()
+        : await repository.getForAssistant(current,req.params.id);
+      const controller=new AbortController();
+      res.once('close',()=>{if(!res.writableEnded)controller.abort();});
+      if(!wantsStream){
+        res.json(await runMistAssistant({...context,body,signal:controller.signal,preAcquiredUserSlot:releaseUserSlot},options.assistantDeps));
+        return;
       }
-    }catch(error){
-      if(!writer.isClosed()&&!isResponseClosed(res)){
-        const message=error instanceof MistApiError?error.message:'模型服务暂时不可用，请稍后重试；业务数据没有被修改';
-        const code=error instanceof MistApiError?error.code:'MIST_ASSISTANT_FAILED';
-        finishedNormally=true;
-        writer.endWithEvent('error',{code,message});
+      if(isResponseClosed(res)||req.aborted)return;
+      let keepAlive:ReturnType<typeof setInterval>|undefined;
+      let verifying=false;
+      let finishedNormally=false;
+      let untrack:(()=>void)|undefined;
+      const clearKeepAlive=()=>{
+        if(keepAlive!==undefined){
+          clearInterval(keepAlive);
+          keepAlive=undefined;
+        }
+      };
+      const onReqAborted=()=>{
+        writer.close(true);
+      };
+      const writer=createSseBackpressureWriter(res,{
+        drainTimeoutMs:sseDrainTimeoutMs,
+        maxBufferChars:MAX_STREAM_BUFFER_CHARS,
+        doneCarriesFullResult:true,
+        onCleanup:()=>{
+          clearKeepAlive();
+          req.off('aborted',onReqAborted);
+          if(!finishedNormally&&!controller.signal.aborted)controller.abort();
+          untrack?.();
+        },
+      });
+      untrack=trackActiveSseStream(res,{
+        userKey,
+        limits:sseLimits,
+        onCleanup:writer.cleanup,
+        onForceClose:()=>{
+          if(!controller.signal.aborted)controller.abort();
+        },
+      })??undefined;
+      if(!untrack)return;
+      req.once('aborted',onReqAborted);
+      try{
+        res.status(200);
+        res.setHeader('Content-Type','text/event-stream; charset=utf-8');
+        res.setHeader('Cache-Control','no-cache, no-transform');
+        res.setHeader('Connection','keep-alive');
+        res.setHeader('X-Accel-Buffering','no');
+        res.flushHeaders?.();
+        if(writer.isClosed()||isResponseClosed(res)){writer.close(true);return;}
+        writer.writeRaw(': ok\n\n');
+        if(writer.isClosed()||isResponseClosed(res))return;
+        keepAlive=setInterval(()=>{
+          if(verifying||writer.isClosed())return;
+          if(isResponseClosed(res)){writer.close(true);return;}
+          verifying=true;
+          void(async()=>{
+            try{
+              if(!isAgentActor(current)&&await checkSessionRevoked(current,req,requestToken)){
+                writer.close(true);
+                return;
+              }
+              if(writer.isClosed()||isResponseClosed(res)){writer.close(true);return;}
+              if(!writer.isBackpressured())writer.writeRaw(': ping\n\n');
+            }catch{
+              writer.close(true);
+            }finally{
+              verifying=false;
+            }
+          })();
+        },sseHeartbeatMs);
+        keepAlive.unref?.();
+        const result=await runMistAssistant({
+          ...context,body,signal:controller.signal,preAcquiredUserSlot:releaseUserSlot,
+          onDelta:chunk=>{if(!writer.isClosed()&&!isResponseClosed(res)&&chunk)writer.send('delta',{chunk});},
+        },options.assistantDeps);
+        if(!writer.isClosed()&&!isResponseClosed(res)){
+          finishedNormally=true;
+          writer.endWithEvent('done',result);
+        }
+      }catch(error){
+        if(!writer.isClosed()&&!isResponseClosed(res)){
+          const message=error instanceof MistApiError?error.message:'模型服务暂时不可用，请稍后重试；业务数据没有被修改';
+          const code=error instanceof MistApiError?error.code:'MIST_ASSISTANT_FAILED';
+          finishedNormally=true;
+          writer.endWithEvent('error',{code,message});
+        }
+      }finally{
+        if(isResponseClosed(res)||!writer.isBackpressured()||!writer.hasPendingTerminal()){
+          writer.close(isResponseClosed(res));
+        }
       }
     }finally{
-      if(isResponseClosed(res)||!writer.isBackpressured()||!writer.hasPendingTerminal()){
-        writer.close(isResponseClosed(res));
-      }
+      releaseUserSlot();
     }
   }));
   router.post('/workspaces/:id/quotation-cost-advisor',run(async(req,res)=>{

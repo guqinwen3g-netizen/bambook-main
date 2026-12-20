@@ -434,7 +434,7 @@ describe('agentRead Track M extensions', () => {
     state.crm.followUps = [{ id: 'fu-1', customerId: 'cus-w58', method: 'call', content: '确认大货交期与装箱要求', at: '2026-12-01', nextDate: '2026-12-08', nextTaskId: '', link: null, actor: '测试员', createdAt: '2026-12-01T00:00:00Z' }];
     state.calendar = [{ id: 'cal-1', title: '客户验厂会议', date: '2026-12-10', time: '10:00', note: '提前备样', ownerId: 'user-1' }];
 
-    const fullActor = actorWith(['pricing:read', 'bom:read', 'invoices:read', 'vouchers:read', 'aftersales:read', 'customs:read', 'crm:read', 'orders:read', 'relations:read']);
+    const fullActor = actorWith(['pricing:read', 'sensitive:cost', 'sensitive:profit', 'bom:read', 'invoices:read', 'vouchers:read', 'aftersales:read', 'customs:read', 'crm:read', 'orders:read', 'relations:read']);
     const cases = [
       { type: 'fabric_cost_standard', id: 'fcs-1', expectedLabel: '模拟工厂标准 v1', missingScopeActor: actorWith(['orders:read']) },
       { type: 'fabric_cost_material', id: 'fcm-1', expectedLabel: '澳毛原料', missingScopeActor: actorWith(['orders:read']) },
@@ -1212,5 +1212,110 @@ describe('agentRead Track M extensions', () => {
     expect(big.attachments![0].fileId).toBe('f-0');
     expect(big.attachments![1]).toEqual({ fileId: 'f-1', name: 'file-1-updated.pdf', mimeType: 'application/pdf', size: 999 });
     expect(big.attachments![29].fileId).toBe('f-29');
+  });
+
+  it('W151-P1-3: enforces sensitive:cost on fabric cost standards/materials/snapshots and sensitive:profit on quotation marginFloor', () => {
+    const state = createMistState({ id: () => 'id-w151', now: '2026-12-20T00:00:00Z', actorId: 'u-1', actorName: '测试' }, 'empty');
+    state.platform.fabricCostStandards = [{
+      id: 'fcs-priv', supplierName: '机密染织厂', version: 1, active: true, effectiveFrom: '2026-01-01',
+      orderTiers: [{ id: 't1', label: '标准单', colorCondition: { maxColors: 2 }, minMeters: 500, processingAdjustment: 0, normalYieldFactor: 1.18 }],
+      baseFeeMatrix: { primaryFiberThreshold: 60, primaryFiberKeys: ['wool'], yarnCountTiers: [{ yarnCount: 20, highTierFee: 32, blendTierFee: 26 }] },
+      weightRules: { baseMinGsm: 300, baseMaxGsm: 500, heavyTiers: [] },
+      seriesAddons: [], specialBlendAddons: [], finishAddons: [], updatedAt: '2026-12-20T00:00:00Z', updatedBy: '管理员',
+    } as any];
+    state.platform.fabricCostMaterials = [{
+      id: 'fcm-priv', name: '澳毛底价', fiberKey: 'wool', pricePerKg: 145, currency: 'CNY', updatedAt: '2026-12-20T00:00:00Z', updatedBy: '管理员',
+    } as any];
+    state.platform.fabricCostSnapshots = [{
+      id: 'fcsnap-priv', code: 'FC-PRIV-1', standardId: 'fcs-priv', standardName: '机密染织厂', standardVersion: 1, supplierId: 'sup-secret', fabricName: '精纺毛呢',
+      input: {
+        meterWeightGsm: 500, yarnCount: 20, colorCount: 1, orderMeters: 1000,
+        compositions: [{ fiberKey: 'wool', ratioPercent: 100, overridePricePerKg: 150 }],
+        backingMaterialPrice: 28,
+        finishAddonBackingPrices: { 'fin-bond': 30 },
+        customSpecialAddons: [{ name: '特种捻度', feePerMeter: 12 }],
+      },
+      result: {
+        standardId: 'fcs-priv', standardName: '机密染织厂', standardVersion: 1,
+        primaryFiberRatioPercent: 100, baseFeeTierKind: 'high',
+        rawMaterialLines: [{ fiberKey: 'wool', label: '澳毛', ratioPercent: 100, pricePerKg: 145, priceSource: 'material_table', yieldFactor: 1.18, yieldSource: 'normal', costPerMeterCny: 85.55 }],
+        rawMaterialCostCny: 85.55, baseProcessingFee: 32, orderTierAdjustment: 0, weightAdjustment: 0,
+        selvedgeFee: 0, seriesFee: 0, specialBlendFee: 0, specialBlendDetails: [],
+        fixedFinishFees: [], fixedFinishTotal: 0, customSpecialFees: [], customSpecialTotal: 0,
+        totalProcessingFeeCny: 32, baseExFactoryPriceCny: 117.55,
+        percentFinishFees: [], percentFinishTotal: 0,
+        finalExFactoryPriceCnyExact: 117.55, finalExFactoryPriceCny: 117.55,
+        matchedOrderTier: { id: 't1', label: '标准单', processingAdjustment: 0, normalYieldFactor: 1.18 },
+        matchedYarnTier: { inputYarnCount: 20, matchedYarnCount: 20, exactMatch: true, cappedAtMax: false, tierKind: 'high', fee: 32 },
+        notices: ['内部档位提示'], needsManualReview: false, reviewReasons: [],
+      },
+      createdAt: '2026-12-20T00:00:00Z', createdBy: '业务员', createdById: 'u-sales',
+    } as any];
+    state.market.quotations.push({
+      id: 'qt-priv', code: 'QT-PRIV-1', customerId: 'c1', currency: 'USD', season: 'AW', validUntil: '2026-12-31',
+      deliveryTerms: 'FOB', paymentTerms: 'T/T', status: 'Draft', total: '100',
+      lines: [{ id: 'ql-1', productId: 'p1', sourceDevId: '', sourceVersionId: '', name: '呢料', style: 'S1', specification: '', qty: '10', unit: 'm', price: '10', cost: '7', amount: '100', marginFloor: { id: 'mf-1', family: 'fabric', version: 2, minMarginPercent: '18.5', effectiveFrom: '2026-12-01' } }],
+      deliveryEvidence: '', responseEvidence: '',
+      approval: {
+        status: 'pending',
+        details: [
+          { label: '报价总额', value: 'USD 100' },
+          { label: '适用最低毛利率', value: '18.5%' },
+          { label: '低于最低毛利率', value: '毛利率 12% 低于底价线 18.5%' },
+          { label: '条目毛利率 · 呢料 / S1', value: '12%' },
+        ],
+      },
+      approvalHistory: [
+        {
+          status: 'rejected',
+          details: [
+            { label: '报价总额', value: 'USD 90' },
+            { label: '适用最低毛利率', value: '18.5%' },
+            { label: '条目毛利率 · 呢料 / S1', value: '10%' },
+          ],
+        },
+      ],
+      requiresApproval: false, costingSnapshots: [], feedback: [], convertedOrderId: null,
+    } as any);
+
+    const salesActor = actorWith(['pricing:read', 'quotations:read']);
+    const privActor = actorWith(['pricing:read', 'sensitive:cost', 'sensitive:profit', 'quotations:read']);
+
+    // Without sensitive:cost -> hard deny on private formula/material tables
+    expect(() => agentQuery(state, salesActor, { type: 'fabric_cost_standard' })).toThrow(/无权读取/);
+    expect(() => agentGet(state, salesActor, 'fabric_cost_standard', 'fcs-priv')).toThrow(/无权读取/);
+    expect(() => agentQuery(state, salesActor, { type: 'fabric_cost_material' })).toThrow(/无权读取/);
+    expect(() => agentGet(state, salesActor, 'fabric_cost_material', 'fcm-priv')).toThrow(/无权读取/);
+
+    // Snapshot without sensitive:cost -> keeps summary price, masks internal breakdown, standardName, customSpecialAddons feePerMeter & backing prices
+    const maskedSnap = agentGet(state, salesActor, 'fabric_cost_snapshot', 'fcsnap-priv').data as any;
+    expect(maskedSnap.supplierId).toBeUndefined();
+    expect(maskedSnap.standardName).toBeUndefined();
+    expect(maskedSnap.input.backingMaterialPrice).toBeUndefined();
+    expect(maskedSnap.input.finishAddonBackingPrices).toBeUndefined();
+    expect(maskedSnap.input.compositions[0].overridePricePerKg).toBeUndefined();
+    expect(maskedSnap.input.customSpecialAddons).toEqual([{ name: '特种捻度' }]);
+    expect(maskedSnap.result).toMatchObject({ finalExFactoryPriceCny: 117.55, needsManualReview: false, costBreakdownMasked: true });
+    expect(maskedSnap.result.finalExFactoryPriceCnyExact).toBeUndefined();
+    for (const key of ['rawMaterialLines', 'rawMaterialCostCny', 'baseProcessingFee', 'orderTierAdjustment', 'weightAdjustment', 'matchedOrderTier', 'matchedYarnTier', 'notices']) {
+      expect(maskedSnap.result[key]).toBeUndefined();
+    }
+
+    // With sensitive:cost -> full breakdown visible
+    const fullSnap = agentGet(state, privActor, 'fabric_cost_snapshot', 'fcsnap-priv').data as any;
+    expect(fullSnap.result.rawMaterialLines[0].pricePerKg).toBe(145);
+    expect(fullSnap.result.baseProcessingFee).toBe(32);
+    expect(fullSnap.standardName).toBe('机密染织厂');
+    expect(fullSnap.input.customSpecialAddons).toEqual([{ name: '特种捻度', feePerMeter: 12 }]);
+
+    // Quotation marginFloor & approval margin details stripped without sensitive:profit, preserved with it
+    const salesQuote = agentGet(state, salesActor, 'quotation', 'qt-priv').data as any;
+    expect(salesQuote.lines[0].marginFloor).toBeUndefined();
+    expect(salesQuote.approval.details).toEqual([{ label: '报价总额', value: 'USD 100' }]);
+    expect(salesQuote.approvalHistory[0].details).toEqual([{ label: '报价总额', value: 'USD 90' }]);
+    const privQuote = agentGet(state, privActor, 'quotation', 'qt-priv').data as any;
+    expect(privQuote.lines[0].marginFloor).toMatchObject({ minMarginPercent: '18.5' });
+    expect(privQuote.approval.details).toHaveLength(4);
+    expect(privQuote.approvalHistory[0].details).toHaveLength(3);
   });
 });

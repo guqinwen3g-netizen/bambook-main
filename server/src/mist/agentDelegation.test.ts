@@ -417,4 +417,25 @@ describe('hydrateServiceActor 保留真实授权并严守上限与租户边界',
     expect(hydrated.authorizationLoaded).toBe(false);
     expect(hasScope(hydrated, 'orders:read')).toBe(false);
   });
+
+  it('W151-P1-3: WORK_ASSISTANT_CEILING allows sensitive:cost/profit only when the delegating actor already holds them (SALES denied, ADMIN/FINANCE allowed)', () => {
+    const d = createAgentDelegation({ rootSecret: () => 'w151-secret', resolve: id => actor(id) });
+    const sales = actor('local-sales');
+    const finance = actor('local-finance');
+    const admin = actor('demo-admin');
+
+    const salesPayload = d.prepareManaged(sales, randomUUID(), randomUUID(), 'read');
+    expect(salesPayload.ceil).not.toContain('sensitive:cost');
+    expect(salesPayload.ceil).not.toContain('sensitive:profit');
+    expect(hasScope({ ...sales, permissionCeiling: salesPayload.ceil } as TokenPayload, 'sensitive:cost')).toBe(false);
+    expect(hasScope({ ...sales, permissionCeiling: salesPayload.ceil } as TokenPayload, 'sensitive:profit')).toBe(false);
+
+    const financePayload = d.prepareManaged(finance, randomUUID(), randomUUID(), 'read');
+    expect(financePayload.ceil).toContain('sensitive:cost');
+    expect(financePayload.ceil).toContain('sensitive:profit');
+
+    const adminPayload = d.prepareManaged(admin, randomUUID(), randomUUID(), 'read');
+    expect(adminPayload.ceil).toContain('sensitive:cost');
+    expect(adminPayload.ceil).toContain('sensitive:profit');
+  });
 });

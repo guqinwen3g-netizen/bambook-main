@@ -234,8 +234,43 @@ class AssistantSlotQueue {
 
 const lane = new AssistantSlotQueue(ASSISTANT_GLOBAL_LIMIT, ASSISTANT_PER_COMPANY_LIMIT);
 const activeByUser = new Map<string, number>();
+const VALID_ASSISTANT_USER_SLOTS = new WeakMap<() => void, string>();
 const scopedLane = new AssistantSlotQueue(SCOPED_COMPLETION_GLOBAL_LIMIT, SCOPED_COMPLETION_PER_COMPANY_LIMIT);
 const scopedActiveByUser = new Map<string, number>();
+
+/** 快速判定请求体是否声明轻量续接模式（仍须经过服务端成员/权限/版本校验及 parseBody 严格校验）。 */
+export function isAssistantFastContinuationBody(input: unknown): boolean {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return false;
+  const v = input as Record<string, unknown>;
+  if (v.continuationMode !== true || !Array.isArray(v.pageTargets) || v.pageTargets.length === 0) return false;
+  return v.pageTargets.some(item => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+    const rawKey = (item as Record<string, unknown>).key;
+    if (typeof rawKey !== 'string') return false;
+    const key = rawKey.trim();
+    return PAGE_TARGET_KEY_RE.test(key) && !isDisallowedPageTargetKey(key);
+  });
+}
+
+/** 提前占取单用户小竹并发槽位（返回与 userId 绑定的幂等释放函数），避免撞 429 忙拒时仍读取整库 JSONB 投影。 */
+export function acquireAssistantUserSlot(userId: string): () => void {
+  const inFlight = activeByUser.get(userId) ?? 0;
+  if (inFlight >= ASSISTANT_PER_USER_LIMIT) {
+    deny('MIST_ASSISTANT_BUSY', '当前已有进行中的小竹问答，请等待当前回答完成后再提问', 429);
+  }
+  activeByUser.set(userId, inFlight + 1);
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    VALID_ASSISTANT_USER_SLOTS.delete(release);
+    const remaining = (activeByUser.get(userId) ?? 1) - 1;
+    if (remaining <= 0) activeByUser.delete(userId);
+    else activeByUser.set(userId, remaining);
+  };
+  VALID_ASSISTANT_USER_SLOTS.set(release, userId);
+  return release;
+}
 
 function assistantCompanyKey(workspace: MistWorkspaceEnvelope, actor: TokenPayload): string {
   return actor.companyId ? `company:${actor.companyId}` : `workspace:${workspace.id}`;
@@ -305,8 +340,8 @@ const BENIGN_DISMISS_TEXT_RE = /^(?:field:)?(?:(?:dialog|modal|drawer|popover|sh
 const SAFE_CLICK_TARGET_RE =
   /^(?:nav\.[a-z0-9._-]+|topbar\.search|[a-z0-9._-]+\.(?:tab|tabs|section)(?:\.[a-z0-9._-]+)?|[a-z0-9._-]+\.(?:open|open-[a-z0-9_-]+|close|dismiss|next|prev|previous|back|filter|filters|search|toggle|expand|collapse|refresh)|(?:orders|quotations|development|crm|calendar|customs|shipments|procurement|samples|products|suppliers)\.create|emails\.compose|(?:dialog|modal|drawer|popover|sheet|panel|confirm|editor|form|overlay)[._:/-](?:cancel|close))$/i;
 const GUIDE_FENCE_KEYWORD = 'bambook-guide';
-const GUIDE_FENCE_START_RE = /```[ \t]{0,16}bambook-guide/i;
-const GUIDE_BLOCK_RE = /```[ \t]{0,16}bambook-guide[ \t]*\r?\n?([\s\S]*?)(?:```|$)/gi;
+const GUIDE_FENCE_START_RE = /`{3,}[ \t]{0,16}bambook-guide/i;
+const GUIDE_BLOCK_RE = /`{3,}[ \t]{0,16}bambook-guide[ \t]*\r?\n?([\s\S]*?)(?:`{3,}|$)/gi;
 
 function isSensitiveGuideToken(raw?: string): boolean {
   const text = String(raw ?? '').replace(/\s+/g, ' ').trim();
@@ -421,6 +456,99 @@ function parsePageTargets(raw: unknown): MistAssistantPageTarget[] | undefined {
 }
 
 /**
+ * 轻量安全的 bambook-guide JSON 容错解析：
+ * 仅移除字符串字面量外的尾逗号，并在非字符串截断处补齐简单未闭合的 []/{} 括号；
+ * 绝不编造字段或修复任意非 JSON 垃圾文本，解析后仍须通过完整步骤校验。
+ */
+function stripTrailingCommasOutsideStrings(input: string): string {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (inString) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === ',') {
+      let j = i + 1;
+      while (j < input.length && /\s/.test(input[j])) j++;
+      if (j < input.length && (input[j] === ']' || input[j] === '}')) {
+        continue;
+      }
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function closeTruncatedJsonBrackets(input: string): string | null {
+  const stack: string[] = [];
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === '{') stack.push('}');
+    else if (ch === '[') stack.push(']');
+    else if (ch === '}' || ch === ']') {
+      if (stack.length === 0 || stack[stack.length - 1] !== ch) return null;
+      stack.pop();
+    }
+  }
+  if (inString || stack.length === 0 || stack.length > 8) return null;
+  const trimmedEnd = input.replace(/,\s*$/, '').trimEnd();
+  if (!trimmedEnd || trimmedEnd.endsWith(':')) return null;
+  return trimmedEnd + stack.reverse().join('');
+}
+
+function tryParseGuideJson(raw: string): unknown {
+  let candidate = raw.trim();
+  if (!candidate) return undefined;
+  try {
+    return JSON.parse(candidate);
+  } catch { /* fall through to safe lightweight repair */ }
+  const noTrailingCommas = stripTrailingCommasOutsideStrings(candidate);
+  if (noTrailingCommas !== candidate) {
+    try {
+      return JSON.parse(noTrailingCommas);
+    } catch { /* try bracket closing */ }
+  }
+  const closed = closeTruncatedJsonBrackets(noTrailingCommas);
+  if (!closed) return undefined;
+  try {
+    return JSON.parse(closed);
+  } catch {
+    return undefined;
+  }
+}
+
+function isValidGuideStep(step: MistAssistantGuideStep, allowedKeys: ReadonlySet<string>): boolean {
+  if (!step.target || !allowedKeys.has(step.target) || isDisallowedPageTargetKey(step.target)) return false;
+  if (!step.title.trim() || !step.tip.trim()) return false;
+  if (step.action !== undefined && !ALLOWED_GUIDE_ACTIONS.has(step.action)) return false;
+  if (step.view !== undefined && !GUIDE_STEP_VIEW_RE.test(step.view)) return false;
+  return true;
+}
+
+/**
  * 强校验提取回答末尾的 ```bambook-guide``` 结构化步骤块，支持按 pageTargets 的 label 归一化自动纠偏，
  * 严禁放行非白名单及元入口 key，对敏感 click 强制降级为 confirm_gate，返回干净正文与有效步骤。
  */
@@ -496,12 +624,8 @@ export function extractGuideSteps(
     };
 
     for (let i = blocks.length - 1; i >= 0; i--) {
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(blocks[i]);
-      } catch {
-        continue;
-      }
+      const parsed = tryParseGuideJson(blocks[i]);
+      if (parsed === undefined) continue;
       let rawList: unknown[] | null = null;
       let wrapperContinueAfterMount = false;
       if (Array.isArray(parsed)) {
@@ -550,7 +674,7 @@ export function extractGuideSteps(
           && !requiresConfirm
           && action !== 'confirm_gate';
 
-        guideSteps.push({
+        const candidateStep: MistAssistantGuideStep = {
           target,
           title,
           tip,
@@ -560,7 +684,9 @@ export function extractGuideSteps(
           ...(rawValue ? { value: rawValue } : {}),
           ...(requiresConfirm ? { requiresConfirm: true } : {}),
           ...(continueAfterMount ? { continueAfterMount: true } : {}),
-        });
+        };
+        if (!isValidGuideStep(candidateStep, allowedKeys)) continue;
+        guideSteps.push(candidateStep);
       }
 
       if (wrapperContinueAfterMount && guideSteps.length > 0) {
@@ -582,7 +708,7 @@ function trailingGuideFenceHoldLength(lower: string): number {
   if (trailingTicks && !lower.endsWith('```')) {
     return trailingTicks[0].length;
   }
-  const tailMatch = lower.match(/```[ \t]{0,16}([a-z-]*)$/);
+  const tailMatch = lower.match(/`{3,}[ \t]{0,16}([a-z-]*)$/);
   if (tailMatch) {
     const after = tailMatch[1];
     if (after.length < GUIDE_FENCE_KEYWORD.length && GUIDE_FENCE_KEYWORD.startsWith(after)) {
@@ -1273,15 +1399,22 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     };
   };
 
+  const canViewCost = hasScope(actor, 'sensitive:cost');
   const buildFabricCostStandardFact = (std: NonNullable<NonNullable<MistWorkspaceEnvelope['state']['platform']>['fabricCostStandards']>[number]): Fact => ({
-    source: { id: 'fabricCostStandards:' + std.id, label: `${std.supplierName} v${std.version}`.trim(), view: 'pricing', entityId: std.id },
+    source: {
+      id: 'fabricCostStandards:' + std.id,
+      label: canViewCost ? `${std.supplierName} v${std.version}`.trim() : `核价标准 v${std.version}`,
+      view: 'pricing',
+      entityId: std.id,
+    },
     scope: 'pricing:read',
-    matchKeys: [std.supplierName, `v${std.version}`, std.effectiveFrom].filter(Boolean) as string[],
+    matchKeys: (canViewCost ? [std.supplierName, `v${std.version}`, std.effectiveFrom] : [`v${std.version}`, std.effectiveFrom]).filter(Boolean) as string[],
     orderCodes: [],
     data: {
-      supplierName: std.supplierName, version: std.version, active: std.active, effectiveFrom: std.effectiveFrom,
+      ...(canViewCost ? { supplierName: std.supplierName } : {}),
+      version: std.version, active: std.active, effectiveFrom: std.effectiveFrom,
       orderTierCount: std.orderTiers?.length ?? 0, finishAddonCount: std.finishAddons?.length ?? 0,
-      ...(std.note ? { note: std.note.slice(0, 120) } : {}),
+      ...(canViewCost && std.note ? { note: std.note.slice(0, 120) } : {}),
     },
   });
 
@@ -1834,9 +1967,9 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
         entries.push({
           id: 'fabricCostStandards:' + std.id,
           view: 'pricing',
-          label: () => `${std.supplierName} v${std.version}`.trim(),
-          matchesKeyExact: target => exactKey(std.supplierName, target) || exactKey(`v${std.version}`, target) || exactKey(std.effectiveFrom, target),
-          matchesMessage: () => hitKey(std.supplierName) || hitKey(`v${std.version}`) || hitKey(std.effectiveFrom),
+          label: () => (canViewCost ? `${std.supplierName} v${std.version}`.trim() : `核价标准 v${std.version}`),
+          matchesKeyExact: target => (canViewCost && exactKey(std.supplierName, target)) || exactKey(`v${std.version}`, target) || exactKey(std.effectiveFrom, target),
+          matchesMessage: () => (canViewCost && hitKey(std.supplierName)) || hitKey(`v${std.version}`) || hitKey(std.effectiveFrom),
           matchesOrderCodes: () => false,
           build: () => buildFabricCostStandardFact(std),
         });
@@ -2117,7 +2250,7 @@ function formatUntrustedHistory(history: ReadonlyArray<{ role: 'user' | 'assista
 // Membership comes from repository.getForAssistant after current company, role and row-scope checks.
 // HTTP callers supply only the question body; a client cannot supply this access envelope.
 export async function runMistAssistant(
-  input: { workspace: MistWorkspaceEnvelope; actor: TokenPayload; body: unknown; signal?: AbortSignal; onDelta?: (chunk: string) => void },
+  input: { workspace: MistWorkspaceEnvelope; actor: TokenPayload; body: unknown; signal?: AbortSignal; onDelta?: (chunk: string) => void; preAcquiredUserSlot?: () => void },
   deps: MistAssistantDependencies = {},
 ): Promise<MistAssistantResult> {
   const { workspace, actor } = input;
@@ -2130,14 +2263,8 @@ export async function runMistAssistant(
   if (!assistantStatus.configured) deny('MIST_ASSISTANT_NOT_CONFIGURED', '服务器尚未配置可用模型，请联系管理员配置模型后重试', 503);
 
   const userKey = actor.userId;
-  const inFlight = activeByUser.get(userKey) ?? 0;
-  if (inFlight >= ASSISTANT_PER_USER_LIMIT) {
-    deny('MIST_ASSISTANT_BUSY', '当前已有进行中的小竹问答，请等待当前回答完成后再提问', 429);
-  }
-  const context = isFastContinuation
-    ? { selected: [] as Array<{ source: MistAssistantSource; data: Record<string, unknown> }>, summary: {} as Record<string, number> }
-    : sources(workspace, actor, body.sourceIds, body.message, body.currentView, body.pageContext);
-  activeByUser.set(userKey, inFlight + 1);
+  const ownsUserSlot = !(input.preAcquiredUserSlot && VALID_ASSISTANT_USER_SLOTS.get(input.preAcquiredUserSlot) === userKey);
+  const releaseUserSlot = ownsUserSlot ? acquireAssistantUserSlot(userKey) : undefined;
 
   const controller = new AbortController();
   const abort = () => controller.abort();
@@ -2150,6 +2277,9 @@ export async function runMistAssistant(
   timer.unref?.();
   let releaseSlot: (() => void) | undefined;
   try {
+    const context = isFastContinuation
+      ? { selected: [] as Array<{ source: MistAssistantSource; data: Record<string, unknown> }>, summary: {} as Record<string, number> }
+      : sources(workspace, actor, body.sourceIds, body.message, body.currentView, body.pageContext);
     releaseSlot = await lane.acquire(assistantCompanyKey(workspace, actor), controller.signal, deps.queueTimeoutMs ?? ASSISTANT_QUEUE_TIMEOUT_MS);
     if (controller.signal.aborted) deny(timedOut ? 'MIST_ASSISTANT_TIMEOUT' : 'MIST_ASSISTANT_CANCELLED', timedOut ? '模型响应超时，请稍后重试' : '助手请求已取消', timedOut ? 504 : 499);
     const manualView = body.currentView?.split(':')[0];
@@ -2246,9 +2376,7 @@ export async function runMistAssistant(
     return mapAssistantModelError(error, controller.signal.aborted, timedOut, deadlineAt);
   } finally {
     releaseSlot?.();
-    const remaining = (activeByUser.get(userKey) ?? 1) - 1;
-    if (remaining <= 0) activeByUser.delete(userKey);
-    else activeByUser.set(userKey, remaining);
+    releaseUserSlot?.();
     clearTimeout(timer);
     input.signal?.removeEventListener('abort', abort);
   }

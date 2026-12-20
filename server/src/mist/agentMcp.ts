@@ -18,7 +18,7 @@ import { calculateFabricCost, FabricCostError, selectActiveFabricCostStandard, t
 import { isAgentActor } from './agentDelegation';
 import { MIST_COMMAND_CATALOG } from './agentCommandCatalog';
 import { searchManualGuides } from './manualKnowledge';
-import { AGENT_OBJECT_TYPES, agentGet, agentGetQuotationForOrder, agentQuery, agentRelated } from './agentRead';
+import { AGENT_OBJECT_TYPES, agentGet, agentGetQuotationForOrder, agentQuery, agentRelated, maskFabricCostCalcResult } from './agentRead';
 import { agentCommandRisk } from '../shared/mistAgentProposals';
 import { stableJson } from '../shared/stableJson';
 import { FILE_PRODUCING_COMMANDS, fileCommandSummary, proposalFallbackSummary } from './agentCommandLabel';
@@ -418,7 +418,7 @@ function cachedToolsForActor(actor: TokenPayload): { mcp: readonly ToolDef[]; ta
   const allowExecute = canOperate(actor);
   const allowedTypes = AGENT_OBJECT_TYPES.filter(t => objectTypeAllowed(actor, t)).map(t => t.type);
   const allowedTypeSet = new Set(allowedTypes);
-  const allowPricing = allowedTypeSet.has('fabric_cost_standard');
+  const allowPricing = hasScope(actor, 'pricing:read');
   const allowOrders = allowedTypeSet.has('order');
   const allowEmails = allowedTypeSet.has('email');
   const fullEnum = allowedTypes.length === AGENT_OBJECT_TYPES.length;
@@ -809,11 +809,23 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
       }
       const standards = workspace.state.platform?.fabricCostStandards ?? [];
       const materials = workspace.state.platform?.fabricCostMaterials ?? [];
+      const canViewCost = hasScope(current, 'sensitive:cost');
       const selector = {
         ...(typeof args.standardId === 'string' && args.standardId.trim() ? { standardId: args.standardId.trim() } : {}),
         ...(typeof args.supplierId === 'string' && args.supplierId.trim() ? { supplierId: args.supplierId.trim() } : {}),
         ...(typeof args.supplierName === 'string' && args.supplierName.trim() ? { supplierName: args.supplierName.trim() } : {}),
       };
+      if (!canViewCost) {
+        if (selector.supplierId || selector.supplierName) {
+          throw new MistApiError('FORBIDDEN', '当前账号无权按供应商筛选核价标准（需核价成本查看权限）', 403);
+        }
+        const hasOverridePrice = (args.compositions as unknown[]).some(
+          c => c && typeof c === 'object' && (c as Record<string, unknown>).overridePricePerKg !== undefined,
+        );
+        if (hasOverridePrice) {
+          throw new MistApiError('FORBIDDEN', '当前账号无权覆盖原料单价执行差价试算（需核价成本查看权限）', 403);
+        }
+      }
       if (args.finishAddonBackingPrices !== undefined && (!args.finishAddonBackingPrices || typeof args.finishAddonBackingPrices !== 'object' || Array.isArray(args.finishAddonBackingPrices))) {
         throw new ToolInputError('finishAddonBackingPrices 须为以后整理 id 为键、复合材料价（CNY/米）为值的对象');
       }
@@ -838,14 +850,20 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
         const result = calculateFabricCost(standard, materials, calcInput);
         return {
           revision: workspace.revision,
-          standard: {
-            id: standard.id,
-            supplierId: standard.supplierId,
-            supplierName: standard.supplierName,
-            version: standard.version,
-            effectiveFrom: standard.effectiveFrom,
-          },
-          result,
+          standard: canViewCost
+            ? {
+                id: standard.id,
+                supplierId: standard.supplierId,
+                supplierName: standard.supplierName,
+                version: standard.version,
+                effectiveFrom: standard.effectiveFrom,
+              }
+            : {
+                id: standard.id,
+                version: standard.version,
+                effectiveFrom: standard.effectiveFrom,
+              },
+          result: canViewCost ? result : maskFabricCostCalcResult(result),
         };
       } catch (error) {
         if (error instanceof FabricCostError) {

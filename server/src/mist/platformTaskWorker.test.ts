@@ -2392,3 +2392,42 @@ it('W118 pre-reads attachments with maxChars 8000, skips redundant dailyRoom tx 
   }
   expect(savedPlans[0]).toEqual({ name: 'bambook_file_text', arguments: { fileId: 'file-1', maxChars: 8000 } });
 });
+
+it('W151-P1-5: retries MODEL_PLAN_SCOPE once with sanitized forbidden-field hint and retries MODEL_PLAN_INVALID with structural category without echoing raw text', async () => {
+  const seenRetries: string[] = [];
+  const completeScope = vi.fn()
+    .mockResolvedValueOnce(tool('bambook_get', { workspaceId: 'ws-secret-999', taskId: 'task-secret-888', type: 'order', id: 'so-1' }))
+    .mockImplementationOnce(async (input: LlmCompletionInput) => {
+      seenRetries.push(String(input.messages.at(-1)?.content ?? ''));
+      return tool('bambook_task', { action: 'finish', outcome: 'succeeded', result: '已移除越权作用域参数并完成。' });
+    });
+  const f1 = await fixture(completeScope);
+  f1.worker.start(3_600_000);
+  const t1 = await f1.create('platform');
+  await f1.drain();
+  expect(completeScope).toHaveBeenCalledTimes(2);
+  expect(seenRetries[0]).toContain('MODEL_PLAN_SCOPE');
+  expect(seenRetries[0]).toContain('workspaceId');
+  expect(seenRetries[0]).toContain('taskId');
+  expect(seenRetries[0]).not.toContain('ws-secret-999');
+  expect(seenRetries[0]).not.toContain('task-secret-888');
+  expect((await f1.current(t1.id)).state).toBe('succeeded');
+
+  const seenInvalid: string[] = [];
+  const completeInvalid = vi.fn()
+    .mockResolvedValueOnce('{"name":"bambook_task","arguments":{"action":"invalid_action","secret":"sk-proj-DO-NOT-ECHO-123456"}}')
+    .mockImplementationOnce(async (input: LlmCompletionInput) => {
+      seenInvalid.push(String(input.messages.at(-1)?.content ?? ''));
+      return tool('bambook_task', { action: 'finish', outcome: 'succeeded', result: '已按提示修复计划 JSON。' });
+    });
+  const f2 = await fixture(completeInvalid);
+  f2.worker.start(3_600_000);
+  const t2 = await f2.create('platform');
+  await f2.drain();
+  expect(completeInvalid).toHaveBeenCalledTimes(2);
+  expect(seenInvalid[0]).toContain('MODEL_PLAN_INVALID');
+  expect(seenInvalid[0]).toContain('bambook_task');
+  expect(seenInvalid[0]).not.toContain('sk-proj-DO-NOT-ECHO-123456');
+  expect(seenInvalid[0]).not.toContain('invalid_action');
+  expect((await f2.current(t2.id)).state).toBe('succeeded');
+});
