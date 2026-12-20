@@ -629,23 +629,49 @@ describe('W160 platform hardening', () => {
     const refunded = run(applied.state, { type: 'platform.credit.refund', payload: { creditId, amount: 5, date: '2026-10-13', reference: 'REF-1' } }, { ...f.c, actorId: 'fin-2' });
     expect(refunded.state.platform.creditApplications[1].actorId).toBe('fin-2');
 
-    // assistantDrafts 满 200 条：优先淘汰本人最旧草稿，无本人则淘汰全局最旧，绝不永久死锁
+    // assistantDrafts：本人配额 50 自动滑窗淘汰本人最旧；绝不跨用户或跨订单淘汰他人/失权订单草稿；全局 2000 触顶且本人无可淘汰草稿时报 LIMIT_EXCEEDED
     const draftState = structuredClone(f.state);
-    draftState.platform.assistantDrafts = Array.from({ length: 200 }, (_, i) => ({
-      id: `ad-${i}`, title: 't', content: 'c', orderId: '', ownerId: i === 150 ? 'sales' : 'other', createdAt: f.c.now,
-    }));
+    draftState.platform.assistantDrafts = [
+      { id: 'gm-draft', title: '总经理草稿', content: 'important', orderId: '', ownerId: 'gm', createdById: 'gm', createdAt: f.c.now },
+      ...Array.from({ length: 50 }, (_, i) => ({
+        id: `ad-${i}`, title: 't', content: 'c', orderId: '', ownerId: 'sales', createdById: 'sales', createdAt: f.c.now,
+      })),
+    ];
     const savedOwnEvict = run(draftState, { type: 'platform.assistant.saveDraft', payload: { title: 'new-1', content: 'c', orderId: '' } }, { ...f.c, actorId: 'sales' });
-    expect(savedOwnEvict.state.platform.assistantDrafts).toHaveLength(200);
-    expect(savedOwnEvict.state.platform.assistantDrafts.some(d => d.id === 'ad-150')).toBe(false);
-    expect(savedOwnEvict.state.platform.assistantDrafts[0].title).toBe('new-1');
+    expect(savedOwnEvict.state.platform.assistantDrafts).toHaveLength(51);
+    expect(savedOwnEvict.state.platform.assistantDrafts.some(d => d.id === 'ad-49')).toBe(false);
+    expect(savedOwnEvict.state.platform.assistantDrafts.some(d => d.id === 'gm-draft')).toBe(true);
+    expect(savedOwnEvict.state.platform.assistantDrafts[0]).toMatchObject({ title: 'new-1', ownerId: 'sales', createdById: 'sales' });
 
-    const otherOnlyState = structuredClone(f.state);
-    otherOnlyState.platform.assistantDrafts = Array.from({ length: 200 }, (_, i) => ({
-      id: `oth-${i}`, title: 't', content: 'c', orderId: '', ownerId: 'other', createdAt: f.c.now,
+    // 订单草稿：保留不写 ownerId，写入 createdById，本人同订单超过 50 条滑窗淘汰，其他订单草稿不受影响
+    const orderDraftState = structuredClone(f.state);
+    orderDraftState.platform.assistantDrafts = [
+      { id: 'other-order-own', title: '旧订单草稿', content: 'c', orderId: 'other-order', createdById: 'sales', createdAt: f.c.now },
+      ...Array.from({ length: 50 }, (_, i) => ({
+        id: `od-${i}`, title: 't', content: 'c', orderId: f.orderId, createdById: 'sales', createdAt: f.c.now,
+      })),
+    ];
+    const savedOrderDraft = run(orderDraftState, { type: 'platform.assistant.saveDraft', payload: { title: 'new-od', content: 'c', orderId: f.orderId } }, { ...f.c, actorId: 'sales' });
+    expect(savedOrderDraft.state.platform.assistantDrafts).toHaveLength(51);
+    expect(savedOrderDraft.state.platform.assistantDrafts.some(d => d.id === 'od-49')).toBe(false);
+    expect(savedOrderDraft.state.platform.assistantDrafts.some(d => d.id === 'other-order-own')).toBe(true);
+    expect(savedOrderDraft.state.platform.assistantDrafts[0].ownerId).toBeUndefined();
+    expect(savedOrderDraft.state.platform.assistantDrafts[0].createdById).toBe('sales');
+
+    // 全局满 2000 条且本人 0 条可淘汰草稿时，必须抛 LIMIT_EXCEEDED，绝不删除他人草稿
+    const globalFullState = structuredClone(f.state);
+    globalFullState.platform.assistantDrafts = Array.from({ length: 2000 }, (_, i) => ({
+      id: `gm-${i}`, title: 't', content: 'c', orderId: '', ownerId: 'gm', createdById: 'gm', createdAt: f.c.now,
     }));
-    const savedGlobalEvict = run(otherOnlyState, { type: 'platform.assistant.saveDraft', payload: { title: 'new-2', content: 'c', orderId: '' } }, { ...f.c, actorId: 'sales' });
-    expect(savedGlobalEvict.state.platform.assistantDrafts).toHaveLength(200);
-    expect(savedGlobalEvict.state.platform.assistantDrafts.some(d => d.id === 'oth-199')).toBe(false);
+    let limitErr: any;
+    try {
+      run(globalFullState, { type: 'platform.assistant.saveDraft', payload: { title: 'blocked', content: 'c', orderId: '' } }, { ...f.c, actorId: 'sales' });
+    } catch (err) {
+      limitErr = err;
+    }
+    expect(limitErr?.code).toBe('LIMIT_EXCEEDED');
+    expect(globalFullState.platform.assistantDrafts).toHaveLength(2000);
+    expect(globalFullState.platform.assistantDrafts[1999].id).toBe('gm-1999');
 
     // boms / pricing 上限
     const bomState = structuredClone(f.state);

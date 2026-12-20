@@ -45,7 +45,7 @@ export type PlatformClaim={id:string;code:string;orderId:string;invoiceId:string
 export type PlatformCredit={id:string;code:string;claimId:string;dispositionId:string;customerId:string;currency:string;amount:number;createdAt:string;schemaVersion?:1;sourceInvoiceId?:string;originalAmount?:number;currentAmount?:number;currentVersionId?:string;sourceVersions?:PlatformCreditSourceVersion[];printVersions?:MistCreditPrintVersion[]};
 export type PlatformCreditApplication={id:string;creditId:string;invoiceId?:string;paymentId?:string;amount:number;at:string;actor:string;actorId?:string};
 export type PlatformClaimGoods={id:string;claimId:string;dispositionId:string;orderId:string;quantity:number;unit:string;destination:'Scrap'|'Replace'|'Repair';source?:PlatformClaimGoodsSource;returnReceiptId?:string;receivedQuantity?:number;repairs?:ClaimRepairJob[];repairDispatches?:ClaimRepairDispatch[];state:'AwaitingReturn'|'PartiallyReceived'|'Received'|'Scrapped'|'Repairing'|'Ready'|'Dispatched'|'HandedBack';events:Array<{at:string;actor:string;action:string;basis:string;fileIds:string[]}>};
-export type PlatformState={invoiceDrafts:PlatformInvoiceDraft[];boms:PlatformBom[];pricing:PlatformPricing[];risks:PlatformRisk[];employees:PlatformEmployee[];claims:PlatformClaim[];credits:PlatformCredit[];creditApplications:PlatformCreditApplication[];claimGoods:PlatformClaimGoods[];assistantDrafts:Array<{id:string;title:string;content:string;orderId:string;createdAt:string;ownerId?:string}>;
+export type PlatformState={invoiceDrafts:PlatformInvoiceDraft[];boms:PlatformBom[];pricing:PlatformPricing[];risks:PlatformRisk[];employees:PlatformEmployee[];claims:PlatformClaim[];credits:PlatformCredit[];creditApplications:PlatformCreditApplication[];claimGoods:PlatformClaimGoods[];assistantDrafts:Array<{id:string;title:string;content:string;orderId:string;createdAt:string;ownerId?:string;createdById?:string}>;
  /** 定价标准参数版本，只追加不改写。 */
  pricingParams:PricingParamVersion[];
  /** 本公司私密：常用原料参考单价表。 */
@@ -94,7 +94,8 @@ export function isBomOrderTerminated(order:Pick<MistState['orders'][number],'gov
 export function platformBusinessDate(instant:string|Date){return mistBusinessDate(instant);}
 export function createPlatformState(_context:MistContext,_rootState:MistState):PlatformState{return {invoiceDrafts:[],boms:[],pricing:[],risks:[],employees:[],claims:[],credits:[],creditApplications:[],claimGoods:[],assistantDrafts:[],pricingParams:[],fabricCostMaterials:[],fabricCostStandards:[],fabricCostSnapshots:[]};}
 export const MAX_FABRIC_COST_SNAPSHOTS=500;
-export const MAX_ASSISTANT_DRAFTS=200;
+export const MAX_ASSISTANT_DRAFTS_PER_USER=50;
+export const MAX_ASSISTANT_DRAFTS=2000;
 export const MAX_PLATFORM_BOMS=5000;
 export const MAX_PLATFORM_PRICING=5000;
 export const MAX_EMPLOYEE_HISTORY=500;
@@ -574,7 +575,7 @@ case'platform.claim.decide':{
  const effective=resolveEffectiveReviewers(row.reviewerId?[row.reviewerId]:[],currentClaimReviewers,{excludedIds:[row.requesterId]});
  if(actorId===row.requesterId||!effective.reviewerIds.includes(actorId))fail('仅当前有效的指定审批人可决定','FORBIDDEN');frozenDisposition(row);
  if(effective.fallbackActive&&row.reviewerId!==actorId)row.reviewerId=actorId;
- row.state=enumValue(command.payload.decision,['approved','rejected'],'审批决定');row.reviewDecision=row.state;row.decisionNote=text(command.payload.note,'审批意见');row.decidedById=actorId;row.decidedBy=c.actorName;row.decidedAt=c.now;emit(root,c,'claim',claim.id,'审批 '+row.state+'：'+row.decisionNote);claimDecisionReturn(root,claim,row,c);return{id:row.id};
+ row.state=enumValue(command.payload.decision,['approved','rejected'],'审批决定');row.reviewDecision=row.state;row.decisionNote=text(command.payload.note,'审批意见');row.decidedById=actorId;row.decidedBy=c.actorName;row.decidedAt=c.now;emit(root,trimmedCtx,'claim',claim.id,'审批 '+row.state+'：'+row.decisionNote);claimDecisionReturn(root,claim,row,trimmedCtx);return{id:row.id};
 }
 case'platform.claim.execute':{
  const{claim,row}=disposition(root,command.payload.id);activeClaim(claim);if(row.state!=='approved'||row.reviewDecision!=='approved')fail('处置须经过真实审批且不能重复执行');const frozen=frozenDisposition(row),invoice=item(root.invoices,claim.invoiceId,'来源发票');if(!isActiveMistInvoice(invoice))fail('来源发票已作废，不能生成新的履行单据');
@@ -595,16 +596,23 @@ case'platform.credit.issue':{const v=assertCreditIssuePayload(command.payload),n
 case'platform.assistant.saveDraft':{
  const v=command.payload;
  if(v.orderId)source(root,v.orderId);
- while(p.assistantDrafts.length>=MAX_ASSISTANT_DRAFTS){
-  let evictIdx=-1;
+ const canSafelyEvict=(d:PlatformState['assistantDrafts'][number])=>(!d.orderId&&d.ownerId===actorId)||(Boolean(d.orderId)&&Boolean(v.orderId)&&d.orderId===v.orderId&&(d.createdById===actorId||d.ownerId===actorId));
+ const evictOldestOwn=()=>{
   for(let i=p.assistantDrafts.length-1;i>=0;i--){
-   if(p.assistantDrafts[i].ownerId===actorId){evictIdx=i;break;}
+   if(canSafelyEvict(p.assistantDrafts[i])){p.assistantDrafts.splice(i,1);return true;}
   }
-  if(evictIdx<0)evictIdx=p.assistantDrafts.length-1;
-  p.assistantDrafts.splice(evictIdx,1);
+  return false;
+ };
+ let ownCount=p.assistantDrafts.filter(canSafelyEvict).length;
+ while(ownCount>=MAX_ASSISTANT_DRAFTS_PER_USER){
+  if(!evictOldestOwn())break;
+  ownCount--;
+ }
+ while(p.assistantDrafts.length>=MAX_ASSISTANT_DRAFTS){
+  if(!evictOldestOwn())fail(`草稿数量已达上限（最多 ${MAX_ASSISTANT_DRAFTS} 条），请联系管理员清理后再试`,'LIMIT_EXCEEDED');
  }
  const id=c.id();
- p.assistantDrafts.unshift({id,title:text(v.title,'草稿标题'),content:text(v.content,'可审阅草稿',true,20000),orderId:v.orderId,createdAt:c.now,...(!v.orderId?{ownerId:actorId}:{})});
+ p.assistantDrafts.unshift({id,title:text(v.title,'草稿标题'),content:text(v.content,'可审阅草稿',true,20000),orderId:v.orderId,createdAt:c.now,createdById:actorId,...(!v.orderId?{ownerId:actorId}:{})});
  return{id};
 }
 default:return fail('未知平台操作');}}
