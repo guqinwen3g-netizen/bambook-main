@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createMistState, type MistContext } from '../../../../server/src/shared/mistWorkspace';
-import { rankSearchRecords, workspaceSearchRecords, type MistSearchRecord } from './search';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
+import { moduleSearchRecords, rankSearchRecords, workspaceSearchRecords, type MistSearchRecord } from './search';
 
 const rec = (label: string, hint = '', keywords = '', group = '订单'): MistSearchRecord => ({ view: 'orders/detail', id: label, group, label, hint, keywords });
 describe('统一搜索', () => {
@@ -80,5 +81,38 @@ describe('统一搜索', () => {
     const procurementOnly = workspaceSearchRecords(state, view => view === 'procurement');
     expect(rankSearchRecords(procurementOnly, 'SO-26-088')).toEqual([]);
     expect(rankSearchRecords(procurementOnly, 'GRP-26-005').map(r => r.id)).toEqual(['po1']);
+
+    // Direct moduleSearchRecords call must fail-closed by canAccessView inside add()
+    expect(moduleSearchRecords(state, () => false)).toEqual([]);
+    expect(moduleSearchRecords(state, view => view === 'products').map(r => r.id)).toEqual(['p1']);
+
+    // Without crm view permission, products/shipments/invoices must not leak customerCodes/customer/consignee
+    const productsOnly = moduleSearchRecords(state, view => view === 'products');
+    expect(rankSearchRecords(productsOnly, 'NH-MAT-77')).toEqual([]);
+    expect(rankSearchRecords(productsOnly, 'SKU-FAB-320').map(r => r.id)).toEqual(['p1']);
+
+    const shipmentsOnly = moduleSearchRecords(state, view => view === 'shipments');
+    expect(shipmentsOnly[0].hint).toBe('');
+    expect(rankSearchRecords(shipmentsOnly, 'Nordic House')).toEqual([]);
+    expect(rankSearchRecords(shipmentsOnly, 'Nordic Warehouse')).toEqual([]);
+    expect(rankSearchRecords(shipmentsOnly, 'COSCO-BK-7788').map(r => r.id)).toEqual(['sh1']);
+
+    const invoicesOnly = moduleSearchRecords(state, view => view === 'invoices');
+    expect(invoicesOnly[0].hint).toBe('');
+    expect(rankSearchRecords(invoicesOnly, 'Nordic House')).toEqual([]);
+    expect(rankSearchRecords(invoicesOnly, 'CI-EXT-202609').map(r => r.id)).toEqual(['inv1']);
+  });
+
+  it('matches translated group names in en-US while keeping Chinese group names searchable', async () => {
+    try {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+      const rows = [rec('SO-1002', 'Panda', 'AW26', '订单'), rec('CUST-1', 'Panda', '', '客户')];
+      expect(rankSearchRecords(rows, 'Orders').map(r => r.label)).toEqual(['SO-1002']);
+      expect(rankSearchRecords(rows, 'Customer').map(r => r.label)).toEqual(['CUST-1']);
+      expect(rankSearchRecords(rows, '订单').map(r => r.label)).toEqual(['SO-1002']);
+    } finally {
+      setInterfaceLanguage('zh-CN');
+    }
   });
 });

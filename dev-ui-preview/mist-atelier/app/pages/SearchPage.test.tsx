@@ -99,3 +99,69 @@ it('renders search tabs, group headings, and counts in en-US with zero CJK remna
     setInterfaceLanguage('zh-CN');
   }
 });
+it('keeps business hit label and hint verbatim in en-US even when matching UI catalogue keys', async () => {
+  try {
+    setInterfaceLanguage('en-US');
+    await ensureEnglishCatalogue();
+    bridge.state = {
+      devs: [
+        { id: 'd1', name: '金额无效 样本案', code: '确认关闭' },
+        { id: 'd2', name: '财务报表金额无效', code: '申请或确认关闭' },
+      ],
+      drafts: [],
+      customers: [],
+      orders: [],
+      invoices: [],
+      market: {},
+      fulfillment: {},
+      platform: {},
+    };
+    await render('金额无效');
+    const list = getByRole(host, 'list', { name: 'Development Case' });
+    const buttons = [...list.querySelectorAll('button')].map(b => b.textContent || '');
+    expect(buttons).toContain('金额无效 样本案 确认关闭');
+    expect(buttons).toContain('财务报表金额无效 申请或确认关闭');
+    expect(host.textContent).not.toContain('Invalid financial report amount');
+    expect(host.textContent).not.toContain('Request or confirm closure');
+  } finally {
+    setInterfaceLanguage('zh-CN');
+  }
+});
+it('paginates expanded search groups at 20 rows per page', async () => {
+  bridge.state = {
+    devs: [],
+    drafts: [],
+    customers: [],
+    orders: Array.from({ length: 25 }, (_, i) => ({ id: 'o' + i, code: `SO-${String(i).padStart(2, '0')}`, customer: 'Panda Trading' })),
+    invoices: [],
+    market: {},
+    fulfillment: {},
+    platform: {},
+  };
+  await render('panda');
+  expect(host.querySelectorAll('[aria-label="订单"] [role="listitem"]')).toHaveLength(8);
+  await act(async () => [...host.querySelectorAll('button')].find(b => b.textContent === '显示全部 25 条')!.click());
+  expect(host.querySelectorAll('[aria-label="订单"] [role="listitem"]')).toHaveLength(20);
+  expect(host.textContent).toContain('1 / 2');
+  await act(async () => getByRole(host, 'button', { name: '下一页' }).click());
+  expect(host.querySelectorAll('[aria-label="订单"] [role="listitem"]')).toHaveLength(5);
+  expect(host.textContent).toContain('2 / 2');
+  await act(async () => getByRole(host, 'button', { name: '上一页' }).click());
+  expect(host.querySelectorAll('[aria-label="订单"] [role="listitem"]')).toHaveLength(20);
+  expect(host.textContent).toContain('1 / 2');
+});
+it('recomputes group search results when switching interface language via useInterfaceLanguage', async () => {
+  try {
+    setInterfaceLanguage('zh-CN');
+    await render('Orders');
+    expect(host.textContent).toContain('没有找到「Orders」');
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    expect(host.textContent).toContain('Orders');
+    expect(host.querySelectorAll('[aria-label="Orders"] [role="listitem"]')).toHaveLength(8);
+  } finally {
+    setInterfaceLanguage('zh-CN');
+  }
+});

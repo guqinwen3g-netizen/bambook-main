@@ -1,24 +1,48 @@
-import { interfaceLocale } from '../../../../services/interfaceLanguage';
-import { uiText, ui } from '../../../../services/interfaceLanguage';
+import { uiText, ui, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 /** 统一搜索结果页：与 ⌘K 共用记录源，只搜本公司，且只列当前账号能进入的页面中的记录。 */
 import React from 'react';
 import { Search } from 'lucide-react';
-import { Banner, Button, Card, EmptyState, MistPage, PageHeader, Tabs, TextInput, Toolbar } from '../../../../components/mist';
+import { Banner, Button, Card, EmptyState, MistPage, PageHeader, Pagination, Tabs, TextInput, Toolbar } from '../../../../components/mist';
 import { useNav } from '../nav';
 import { useMistSession } from '../runtime/auth';
 import { useMistWorkspace } from '../runtime/workspace';
 import { rankSearchRecords, workspaceSearchRecords, type MistSearchHit } from '../runtime/search';
+import { useTablePagination } from './modules/pageKit';
 import type { View } from '../../../../types';
 
 const PREVIEW = 8;
+const PAGE_SIZE = 20;
+
+function SearchResultGroupCard({ groupName, rows, full, filterKey, onExpand, onOpen }: {
+  groupName: string;
+  rows: MistSearchHit[];
+  full: boolean;
+  filterKey: string;
+  onExpand: () => void;
+  onOpen: (hit: MistSearchHit) => void;
+}) {
+  const { page, pages, start, end, setPage } = useTablePagination(rows.length, filterKey, PAGE_SIZE);
+  const visible = full ? rows.slice(start, end) : rows.slice(0, PREVIEW);
+  const groupLabel = uiText(groupName);
+  return <section className="mist-section"><Card>
+    <div className="mist-card-h"><b>{groupLabel}</b><span className="mist-note">{rows.length}{uiText(" 条")}</span></div>
+    <div role="list" aria-label={groupLabel}>{visible.map(hit => <div key={`${hit.view}:${hit.id}`} role="listitem"><button type="button" className="mist-palette-it" style={{ width: '100%' }} onClick={() => onOpen(hit)}>
+      <span>{hit.label}</span>{hit.hint && <>{' '}<small>{hit.hint}</small></>}
+    </button></div>)}</div>
+    {!full && rows.length > PREVIEW && <div className="mist-card-body"><Button variant="quiet" size="sm" onClick={onExpand}>{uiText("显示全部 ")}{rows.length}{uiText(" 条")}</Button></div>}
+    {full && pages > 1 && <div className="mist-card-body" style={{ display: 'flex', justifyContent: 'flex-end' }}><Pagination page={page} pages={pages} onChange={setPage} /></div>}
+  </Card></section>;
+}
+
 export function SearchPage() {
   const { route, go } = useNav(), session = useMistSession(), workspace = useMistWorkspace();
+  const locale = useInterfaceLanguage();
   const query = route.section ?? '';
   const [draft, setDraft] = React.useState(query), [group, setGroup] = React.useState('all'), [expanded, setExpanded] = React.useState<string | null>(null);
   React.useEffect(() => { setDraft(query); setGroup('all'); setExpanded(null); }, [query]);
   const state = workspace.state;
   const canCreateDevelopment = Boolean(session.hasPermission?.('products:write'));
-  const hits = React.useMemo(() => state ? rankSearchRecords(workspaceSearchRecords(state, view => session.canAccessView(view as View), { canCreateDevelopment }), query) : [], [state, query, session, canCreateDevelopment, interfaceLocale()]);
+  const hits = React.useMemo(() => state ? rankSearchRecords(workspaceSearchRecords(state, view => session.canAccessView(view as View), { canCreateDevelopment }), query) : [], [state, query, session, canCreateDevelopment, locale]);
   const groups = [...new Set(hits.map(h => h.group))];
   const shown = group === 'all' ? groups : groups.filter(g => g === group);
   const submit = (e?: React.FormEvent) => { e?.preventDefault(); go('search', undefined, { section: draft.trim() || undefined }); };
@@ -34,14 +58,8 @@ export function SearchPage() {
       : <>
         <Tabs value={group} onChange={setGroup} options={[{ value: 'all', label: '全部', count: hits.length }, ...groups.map(g => ({ value: g, label: g, count: hits.filter(h => h.group === g).length }))]} />
         {shown.map(g => {
-          const rows = hits.filter(h => h.group === g), full = group !== 'all' || expanded === g, visible = full ? rows : rows.slice(0, PREVIEW);
-          return <section key={g} className="mist-section"><Card>
-            <div className="mist-card-h"><b>{uiText(g)}</b><span className="mist-note">{rows.length}{uiText(" 条")}</span></div>
-            <div role="list" aria-label={uiText(g)}>{visible.map(hit => <div key={hit.view + hit.id} role="listitem"><button type="button" className="mist-palette-it" style={{ width: '100%' }} onClick={() => open(hit)}>
-              <span>{uiText(hit.label)}</span>{hit.hint && <>{' '}<small>{uiText(hit.hint)}</small></>}
-            </button></div>)}</div>
-            {!full && rows.length > PREVIEW && <div className="mist-card-body"><Button variant="quiet" size="sm" onClick={() => setExpanded(g)}>{uiText("显示全部 ")}{rows.length}{uiText(" 条")}</Button></div>}
-          </Card></section>;
+          const rows = hits.filter(h => h.group === g), full = group !== 'all' || expanded === g;
+          return <SearchResultGroupCard key={g} groupName={g} rows={rows} full={full} filterKey={JSON.stringify([query, group, g, full])} onExpand={() => setExpanded(g)} onOpen={open} />;
         })}
       </>}
   </MistPage>;

@@ -1,22 +1,27 @@
 import type {MistOrderLine,MistState} from '../../../../server/src/shared/mistWorkspace';
+import {uiText} from '../../../../services/interfaceLanguage';
 import type {RouteTarget} from '../nav';
 export type MistSearchRecord={view:string;id:string;group:string;label:string;hint:string;keywords:string;target?:RouteTarget};
 /** Search follows the current workspace only; the caller applies effective view permission. */
 export function moduleSearchRecords(s:MistState,canAccessView?:(view:string)=>boolean):MistSearchRecord[]{
  const records:MistSearchRecord[]=[];
+ const canCrm=!canAccessView||canAccessView('crm');
  const orderCodeById=new Map<string,string>();
  if(!canAccessView||canAccessView('orders')){
   for(const o of s.orders||[])if(o?.id&&o.code)orderCodeById.set(o.id,o.code);
  }
- const add=(view:string,group:string,rows:ReadonlyArray<any>,label:(r:any)=>string,hint:(r:any)=>string,extra?:(r:any)=>Array<string|undefined>)=>rows.forEach(r=>records.push({
-  view,
-  id:r.id,
-  group,
-  label:label(r),
-  hint:hint(r),
-  keywords:[r.code,r.name,r.title,r.customer,r.supplier,r.description,...(extra?extra(r):[])].filter(Boolean).join(' '),
- }));
- add('products','数字档案',s.market?.products||[],r=>r.name,r=>r.sku,r=>[r.sku,r.nameEn,r.composition,r.color,r.season,...(Array.isArray(r.customerCodes)?r.customerCodes.map((c:any)=>c?.code):[])]);
+ const add=(view:string,group:string,rows:ReadonlyArray<any>,label:(r:any)=>string,hint:(r:any)=>string,extra?:(r:any)=>Array<string|undefined>)=>{
+  if(canAccessView&&!canAccessView(view))return;
+  rows.forEach(r=>records.push({
+   view,
+   id:r.id,
+   group,
+   label:label(r),
+   hint:hint(r),
+   keywords:[r.code,r.name,r.title,canCrm?r.customer:undefined,r.supplier,r.description,...(extra?extra(r):[])].filter(Boolean).join(' '),
+  }));
+ };
+ add('products','数字档案',s.market?.products||[],r=>r.name,r=>r.sku,r=>[r.sku,r.nameEn,r.composition,r.color,r.season,...(canCrm&&Array.isArray(r.customerCodes)?r.customerCodes.map((c:any)=>c?.code):[])]);
  add('suppliers','供应商',s.market?.suppliers||[],r=>r.name,r=>r.code,r=>[r.type,r.country,r.capabilities]);
  add('relations','关系档案',s.market?.relations||[],r=>r.name,r=>r.category);
  add('quotations','报价',s.market?.quotations||[],r=>r.code,r=>r.status);
@@ -25,9 +30,9 @@ export function moduleSearchRecords(s:MistState,canAccessView?:(view:string)=>bo
  add('samples','样品',s.fulfillment?.samples||[],r=>r.name,r=>r.code);
  add('qc-workbench','QC任务',s.fulfillment?.qcTasks||[],r=>r.code,r=>r.factory);
  add('procurement','采购',s.fulfillment?.purchases||[],r=>r.code,r=>r.supplier,r=>[r.groupCode,r.orderId?orderCodeById.get(r.orderId):undefined]);
- add('shipments','出运',s.fulfillment?.shipments||[],r=>r.code,r=>r.customer,r=>[r.booking,r.consignee,r.portOfLoading,r.portOfDischarge]);
+ add('shipments','出运',s.fulfillment?.shipments||[],r=>r.code,r=>canCrm?r.customer:'',r=>[r.booking,canCrm?r.consignee:undefined,r.portOfLoading,r.portOfDischarge]);
  add('document-center','单据',s.fulfillment?.documents||[],r=>r.title,r=>r.number);
- add('invoices','发票',s.invoices,r=>r.code,r=>r.customer,r=>[r.externalRef]);
+ add('invoices','发票',s.invoices,r=>r.code,r=>canCrm?r.customer:'',r=>[r.externalRef]);
  add('bom','BOM',s.platform?.boms||[],r=>r.name||r.code,r=>r.code||'');
  add('risks','风险',s.platform?.risks||[],r=>r.title,r=>r.state);
  add('claims','索赔',s.platform?.claims||[],r=>r.title||r.code,r=>r.code||'');
@@ -64,7 +69,7 @@ export function workspaceSearchRecords(s:MistState,canAccessView:(view:string)=>
    };
   }),
   ...(can.crm?s.customers:[]).map(c=>({view:'crm',id:c.id,group:'客户',label:c.name,hint:c.code,keywords:[c.country,c.city,c.owner].filter(Boolean).join(' '),target:{customerId:c.id}})),
-  ...moduleSearchRecords(s,canAccessView).filter(r=>canAccessView(r.view)),
+  ...moduleSearchRecords(s,canAccessView),
  ];
 }
 export type MistSearchHit=MistSearchRecord&{score:number};
@@ -73,7 +78,7 @@ export function rankSearchRecords(records:ReadonlyArray<MistSearchRecord>,query:
  const q=query.trim().toLowerCase(),tokens=q.split(/\s+/).filter(Boolean);
  if(!tokens.length)return [];
  return records.flatMap(r=>{
-  const label=(r.label||'').toLowerCase(),hint=(r.hint||'').toLowerCase(),all=`${label} ${hint} ${(r.keywords||'').toLowerCase()} ${r.group.toLowerCase()}`;
+  const label=(r.label||'').toLowerCase(),hint=(r.hint||'').toLowerCase(),groupText=uiText(r.group).toLowerCase(),all=`${label} ${hint} ${(r.keywords||'').toLowerCase()} ${r.group.toLowerCase()} ${groupText}`;
   if(!tokens.every(t=>all.includes(t)))return [];
   const score=label===q?100:label.startsWith(q)?80:label.includes(q)?60:hint.includes(q)?40:tokens.every(t=>label.includes(t))?50:20;
   return [{...r,score}];
