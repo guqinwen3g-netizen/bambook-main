@@ -266,5 +266,13 @@
       "title": "长任务可控可追溯",
       "text": "后台执行器缺资料会先提问进入「待补充资料」；暂停后补充答复不会自动恢复，须本人核对后明确点击「继续任务」，且每步均可在「Agent 操作记录」查回。"
     }
-  ]
+  ],
+  "verification": {
+    "playback": {
+      "status": "passed",
+      "checkedAt": "2026-12-20T02:43:03.578Z",
+      "softwareCommit": "9851b8d626f22e965ec29e3579fd474b7abc3d30",
+      "contentSha256": "1c3fb50e4526da036b1a92dc9ac816cd2c8bd8ae45834e0ca5d1b366ad9aece9"
+    }
+  }
 }
