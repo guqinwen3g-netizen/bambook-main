@@ -81,11 +81,11 @@ export function seedDemoModules(initial: MistState, context: MistContext): { sta
     if (sid && !state.market.suppliers.find(s => s.id === sid)?.bankAccounts?.some(a => a.state === 'active' && a.currency === 'CNY')) run('supplier bank ' + name, { type: 'market.supplier.bank.save', payload: { supplierId: sid, currency: 'CNY', accountName: name, bankName: '中国工商银行', accountNo: '62220210' + code.replace(/\D/g, '').padStart(8, '0'), verification: `致电${contact[0]}（合同所列电话 ${contact[3]}）核实` } }, actor('林舒', 'demo-finance'));
     return sid;
   };
-  const jiangnan = supplier('SUP-0001', '江南成衣', '成衣加工', '大衣 · 西装 · 双面呢手工', 6000, '件/月', 35, '浙江嘉兴秀洲区新塍镇工业园 8 号', ['王建国', '厂长', 'wang@jiangnan-garment.cn', '0573-8312 6608']);
-  const yuanshan = supplier('SUP-0002', '远山服装', '成衣加工', '精纺西装 · Blazer · 衬里', 4500, '件/月', 40, '江苏常熟虞山镇海虞北路 126 号', ['李慧', '业务经理', 'lihui@yuanshan-fashion.cn', '0512-5277 1180']);
-  const huasheng = supplier('SUP-0003', '华盛毛纺', '织造', '粗纺 / 精纺羊毛 · 双面呢 · 染整', 80000, '米/月', 25, '江苏张家港塘桥镇毛纺工业区', ['赵琳', '跟单', 'zhaolin@huasheng-wool.cn', '0512-5868 2203']);
-  const baotai = supplier('SUP-0004', '宝泰辅料', '辅料', '树脂扣 · 牛角扣 · 金属扣 · 衬布', 2000000, '粒/月', 12, '浙江义乌稠城街道辅料市场 3 区', ['钱多多', '销售', 'sales@baotai-trims.cn', '0579-8551 0921']);
-  const hengcai = supplier('SUP-0005', '恒彩印花', '印花', '数码印花 · 圆网印花 · 小批量打样', 30000, '米/月', 18, '浙江绍兴柯桥区齐贤街道印染园 21 号', ['孙蕾', '业务主管', 'sunlei@hengcai-print.cn', '0575-8410 3367']);
+  const jiangnan = supplier('SUP-0001', '江南成衣', '成衣加工', '大衣 · 西装 · 双面呢手工', 6000, '件/月', 35, '浙江嘉兴秀洲区新塍镇工业园 8 号', ['王建国', '厂长', 'wang@jiangnan-garment.example', '0573-8312 6608']);
+  const yuanshan = supplier('SUP-0002', '远山服装', '成衣加工', '精纺西装 · Blazer · 衬里', 4500, '件/月', 40, '江苏常熟虞山镇海虞北路 126 号', ['李慧', '业务经理', 'lihui@yuanshan-fashion.example', '0512-5277 1180']);
+  const huasheng = supplier('SUP-0003', '华盛毛纺', '织造', '粗纺 / 精纺羊毛 · 双面呢 · 染整', 80000, '米/月', 25, '江苏张家港塘桥镇毛纺工业区', ['赵琳', '跟单', 'zhaolin@huasheng-wool.example', '0512-5868 2203']);
+  const baotai = supplier('SUP-0004', '宝泰辅料', '辅料', '树脂扣 · 牛角扣 · 金属扣 · 衬布', 2000000, '粒/月', 12, '浙江义乌稠城街道辅料市场 3 区', ['钱多多', '销售', 'sales@baotai-trims.example', '0579-8551 0921']);
+  const hengcai = supplier('SUP-0005', '恒彩印花', '印花', '数码印花 · 圆网印花 · 小批量打样', 30000, '米/月', 18, '浙江绍兴柯桥区齐贤街道印染园 21 号', ['孙蕾', '业务主管', 'sunlei@hengcai-print.example', '0575-8410 3367']);
   const cert = (sid: string, name: string, number: string, issuer: string, validDays: number) => { if (sid) run('supplier cert ' + name, { type: 'market.supplier.certificate.save', payload: { supplierId: sid, name, number, issuer, validUntil: day(validDays), fileIds: [] } }); };
   cert(huasheng, 'OEKO-TEX Standard 100', 'SH025 168432', 'TESTEX', 20);
   cert(huasheng, 'GRS 全球回收标准', 'CU-GRS-883104', 'Control Union', 300);
@@ -181,11 +181,11 @@ export function seedDemoModules(initial: MistState, context: MistContext): { sta
   if (campaign) {
     run('campaign active', { type: 'market.campaign.status', payload: { id: campaign, status: 'Active' } });
     const lead = (name: string, company: string, email: string, demand: string, value: string) => id(run('lead ' + company, { type: 'market.lead.save', payload: { input: { name, company, email, phone: '', demand, source: 'campaign', parentId: campaign, customerId: '', followUpDate: day(5), estimatedValue: value, actualValue: '', currency: 'USD', fileIds: [], note: '' } } }));
-    const l1 = lead('Sofia Brandt', 'Hallberg Studio', 'sofia@hallberg.se', '双面呢大衣 300 件试单，要求 RWS 羊毛', '21000.00');
-    lead('Kenji Mori', 'Atelier Mori', 'kenji@ateliermori.jp', '精纺西装面料打样', '8000.00');
+    const l1 = lead('Sofia Brandt', 'Hallberg Studio', 'sofia@hallberg.example', '双面呢大衣 300 件试单，要求 RWS 羊毛', '21000.00');
+    lead('Kenji Mori', 'Atelier Mori', 'kenji@ateliermori.example', '精纺西装面料打样', '8000.00');
     if (l1) run('lead contacted', { type: 'market.lead.transition', payload: { id: l1, status: 'Contacted', note: '已寄送色卡与报价区间' } });
   }
-  if (show) run('show lead', { type: 'market.showLead.save', payload: { input: { name: 'Clara Weiss', company: 'Weiss & Söhne', email: 'clara@weiss-soehne.de', phone: '', demand: '羊毛混纺面料 2,000 米', source: 'show', parentId: show, customerId: '', followUpDate: day(3), estimatedValue: '15000.00', actualValue: '', currency: 'EUR', fileIds: [], note: '展位交换名片' } } });
+  if (show) run('show lead', { type: 'market.showLead.save', payload: { input: { name: 'Clara Weiss', company: 'Weiss & Söhne', email: 'clara@weiss-soehne.example', phone: '', demand: '羊毛混纺面料 2,000 米', source: 'show', parentId: show, customerId: '', followUpDate: day(3), estimatedValue: '15000.00', actualValue: '', currency: 'EUR', fileIds: [], note: '展位交换名片' } } });
   if (aw27 && fabricProduct) run('trend', { type: 'market.trend.save', payload: { input: { name: '软糯双面呢回归', type: 'fabric', seasonId: aw27, source: 'Première Vision 面料趋势区', productIds: [fabricProduct], fileIds: [], note: '' } } });
   if (aw27 && nylon) run('trend nylon', { type: 'market.trend.save', payload: { input: { name: '再生功能面料', type: 'composition', seasonId: aw27, source: 'Première Vision Smart 区 · 客户询盘', productIds: [nylon], fileIds: [], note: '' } } });
   if (aw27) run('trend color', { type: 'market.trend.save', payload: { input: { name: '燕麦与炭灰中性色', type: 'color', seasonId: aw27, source: 'WGSN AW27 色彩报告', productIds: [fabricProduct].filter(Boolean), fileIds: [], note: '' } } });
@@ -195,16 +195,16 @@ export function seedDemoModules(initial: MistState, context: MistContext): { sta
   const intertextile = ss27 ? id(run('show SS27', { type: 'market.show.save', payload: { input: { name: 'Intertextile 上海面辅料博览会', location: '上海国家会展中心', seasonId: ss27, startDate: day(32), endDate: day(34), booth: '5.1H · C18', attendees: '顾言、沈禾', cost: '42000.00', currency: 'CNY', status: 'Planned', fileIds: [], note: '面料板块主推再生功能面料' } } })) : '';
   void intertextile;
   if (show) {
-    const lukas = id(run('show lead 2', { type: 'market.showLead.save', payload: { input: { name: 'Lukas Berg', company: 'Berg Outerwear GmbH', email: 'lukas@berg-outerwear.de', phone: '+49 89 2041 7781', demand: '防泼水塔丝隆 5,000 码，SS27 外套', source: 'show', parentId: show, customerId: '', followUpDate: day(-2), estimatedValue: '9500.00', actualValue: '', currency: 'USD', fileIds: [], note: '对再生涤纶感兴趣' } } }));
+    const lukas = id(run('show lead 2', { type: 'market.showLead.save', payload: { input: { name: 'Lukas Berg', company: 'Berg Outerwear GmbH', email: 'lukas@berg-outerwear.example', phone: '+49 89 2041 7781', demand: '防泼水塔丝隆 5,000 码，SS27 外套', source: 'show', parentId: show, customerId: '', followUpDate: day(-2), estimatedValue: '9500.00', actualValue: '', currency: 'USD', fileIds: [], note: '对再生涤纶感兴趣' } } }));
     if (lukas) run('show lead 2 convert', { type: 'market.lead.convertToCrm', payload: { id: lukas, opportunity: { title: 'Berg 外套塔丝隆 SS27', domain: 'fabric', amount: '9500.00', currency: 'USD', expectedDate: day(45) } } });
-    run('show lead 3', { type: 'market.showLead.save', payload: { input: { name: 'Anna Rossi', company: 'Studio Rossi Milano', email: 'anna@studiorossi.it', phone: '', demand: '精纺西装面料色卡', source: 'show', parentId: show, customerId: '', followUpDate: day(-6), estimatedValue: '4000.00', actualValue: '', currency: 'EUR', fileIds: [], note: '' } } });
+    run('show lead 3', { type: 'market.showLead.save', payload: { input: { name: 'Anna Rossi', company: 'Studio Rossi Milano', email: 'anna@studiorossi.example', phone: '', demand: '精纺西装面料色卡', source: 'show', parentId: show, customerId: '', followUpDate: day(-6), estimatedValue: '4000.00', actualValue: '', currency: 'EUR', fileIds: [], note: '' } } });
   }
   const demoBook = coatProduct ? id(run('lookbook', { type: 'market.lookbook.save', payload: { input: { name: 'Cedar & Crown AW27 大衣画册', customerId: c0.id, productIds: [coatProduct], fileIds: [], note: 'AW27 双面呢大衣精选，面料与颜色可按需调整。' } } })) : '';
   if (demoBook) run('lookbook prepared', { type: 'market.lookbook.status', payload: { id: demoBook, status: 'Prepared' } });
   if (campaign) {
     const kenji = state.market.leads.find(l => l.source === 'campaign' && l.parentId === campaign && l.name === 'Kenji Mori');
     if (kenji) run('campaign lead convert', { type: 'market.lead.convertToCrm', payload: { id: kenji.id, opportunity: { title: 'Atelier Mori 精纺面料打样', domain: 'fabric', amount: '8000.00', currency: 'USD', expectedDate: day(35) } } });
-    run('campaign overdue lead', { type: 'market.lead.save', payload: { input: { name: 'Emma Lind', company: 'Nordform Studio', email: 'emma.lind@nordform-studio.se', phone: '+46 8 410 239 18', demand: '羊毛混纺大衣 200 件试单', source: 'campaign', parentId: campaign, customerId: '', followUpDate: day(-3), estimatedValue: '14000.00', actualValue: '0', currency: 'USD', fileIds: [], note: '推广邮件回复后待跟进的明确线索' } } });
+    run('campaign overdue lead', { type: 'market.lead.save', payload: { input: { name: 'Emma Lind', company: 'Nordform Studio', email: 'emma.lind@nordform-studio.example', phone: '+46 8 410 239 18', demand: '羊毛混纺大衣 200 件试单', source: 'campaign', parentId: campaign, customerId: '', followUpDate: day(-3), estimatedValue: '14000.00', actualValue: '0', currency: 'USD', fileIds: [], note: '推广邮件回复后待跟进的明确线索' } } });
     const paused = id(run('campaign paused demo', { type: 'market.campaign.save', payload: { input: { name: 'SS27 功能面料推广', type: '面料资料推广', seasonId: ss27, showId: '', startDate: day(-8), endDate: day(20), target: '功能外套客户', budget: '2000.00', actualCost: '2300.00', currency: 'EUR', owner: '沈禾', productIds: [nylon].filter(Boolean), fileIds: [], note: '费用超预算，暂停核对投放渠道与后续预算' } } }));
     if (paused) { run('campaign start demo', { type: 'market.campaign.status', payload: { id: paused, status: 'Active' } }); run('campaign pause demo', { type: 'market.campaign.status', payload: { id: paused, status: 'Paused' } }); }
   }
@@ -388,7 +388,7 @@ export function seedDemoModules(initial: MistState, context: MistContext): { sta
   if (order018) run('terms 018', { type: 'fulfillment.shipments.sourceTerms', payload: { orderId: order018.id, consignee: 'Cedar & Crown Ltd, London', partialAllowed: false, mode: 'sea', confirmedAt: day(-25), evidence: '合同第 7 条' } }, sales);
 
   /* ───────── 关系智库：一家同时是客户和供应商的组织；一个因逾期冻结的往来 ───────── */
-  const boyuanSupplier = supplier('SUP-0006', '博远纺织贸易', '面料贸易', '现货里布 · 衬布 · 小批量面料调货', 50000, '米/月', 7, '浙江绍兴柯桥区中国轻纺城东区 2 号楼', ['何静', '采购与销售', 'hejing@boyuan-textile.cn', '0575-8566 1027']);
+  const boyuanSupplier = supplier('SUP-0006', '博远纺织贸易', '面料贸易', '现货里布 · 衬布 · 小批量面料调货', 50000, '米/月', 7, '浙江绍兴柯桥区中国轻纺城东区 2 号楼', ['何静', '采购与销售', 'hejing@boyuan-textile.example', '0575-8566 1027']);
   // Fixed demo initialization assigns its existing rating/credit through a narrowly authorized setup context; it never escapes to ordinary operations.
   const boyuan = run('customer boyuan', { type: 'market.customer.create', payload: { input: { name: '博远纺织贸易', country: '中国', city: '绍兴', industry: '面料贸易', ownerId: 'demo-sales', grade: 'B', currency: 'CNY', terms: '月结 30 天', incoterm: 'EXW', categories: '面料', creditLimit: 200000, since: day(-200) } } }, { ...reviewer, can: scope => scope===CUSTOMER_GRADE_SCOPE||scope===CUSTOMER_CREDIT_SCOPE||reviewer.can?.(scope)===true });
   const boyuanRelation = boyuan ? String((boyuan as { relationId?: string }).relationId || '') : '';

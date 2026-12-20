@@ -62,8 +62,8 @@ test('apply requires complete qualification before any maintenance or database c
 test('only the exact verified launchd job, executable, arguments, cwd and environment are accepted', () => {
   const plist = { Label: 'com.bambook.dev-server', ProgramArguments: ['/usr/local/bin/node', repo + '/server/dist/index.js'],
     WorkingDirectory: repo + '/server', EnvironmentVariables: { PORT: '8081', NODE_ENV: 'development', BAMBOOK_DEV_PANEL: '1', BAMBOOK_NO_SCHEDULER: '1', BAMBOOK_AUTH_REQUIRED: 'true', BAMBOOK_REQUIRE_AUTH: 'true' } };
-  const printed = `gui/501/com.bambook.dev-server = {\n path = /Users/reviewer/Library/LaunchAgents/com.bambook.dev-server.plist\n state = running\n program = /usr/local/bin/node\n arguments = {\n /usr/local/bin/node\n ${repo}/server/dist/index.js\n }\n working directory = ${repo}/server\n pid = 4321\n}`;
-  const observation = { uid: 501, plistPath: '/Users/reviewer/Library/LaunchAgents/com.bambook.dev-server.plist', printed,
+  const printed = `gui/501/com.bambook.dev-server = {\n path = /home/demo/Library/LaunchAgents/com.bambook.dev-server.plist\n state = running\n program = /usr/local/bin/node\n arguments = {\n /usr/local/bin/node\n ${repo}/server/dist/index.js\n }\n working directory = ${repo}/server\n pid = 4321\n}`;
+  const observation = { uid: 501, plistPath: '/home/demo/Library/LaunchAgents/com.bambook.dev-server.plist', printed,
     listeners: [4321], command: plist.ProgramArguments.join(' '), cwd: plist.WorkingDirectory };
   assert.equal(controller.assertLaunchJob(plist, observation, repo).pid, 4321);
   for (const override of [{ Label: 'other' }, { ProgramArguments: ['node', repo + '/server/dist/index.js'] },
@@ -372,7 +372,7 @@ function processFixture() {
     formattedSchemaSha256: normalized, generatedSchemaSha256: normalized, emittedManifest: { 'index.js': 'e'.repeat(64) },
     generatedClientManifest: { 'schema.prisma': normalized }, scriptSources: { 'server/scripts/full-business-sim/provisionDevMaster.ts': 'f'.repeat(64) },
     verifiedAtWallIso: '2026-10-07T09:00:00.123Z' };
-  const verifiedJob = { uid: 501, service: 'gui/501/com.bambook.dev-server', pid: 123, plistPath: '/Users/reviewer/Library/LaunchAgents/com.bambook.dev-server.plist',
+  const verifiedJob = { uid: 501, service: 'gui/501/com.bambook.dev-server', pid: 123, plistPath: '/home/demo/Library/LaunchAgents/com.bambook.dev-server.plist',
     plistSha256: '1'.repeat(64), cwd: repo + '/server', arguments: ['/usr/local/bin/node', repo + '/server/dist/index.js'], startedAtWallIso: '2026-10-07T08:00:00.000Z' };
   const context = { privateDirectory: '/private/bambook-dev-scenario-rebuild-proof', plan, runtimeProof, verifiedJob,
     command: { namespace: plan.namespace, requestKey: plan.requestKey, planSha256: plan.planSha256, sourceSha256: plan.qualified.sourceSha256 } };

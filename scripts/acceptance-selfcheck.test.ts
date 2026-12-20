@@ -1023,7 +1023,8 @@ describe('端口集合取证 · scriptPorts', () => {
  *   判据只有一份实现（本文件的 `acceptanceDiscipline()`），正面对照用同一条实现喂合成样本。
  */
 describe('验收脚本 env 纪律普查（G-3c 第 11 批·复核处置）', () => {
-  const MAIN = '/Users/qinwengu/WorkBuddy/Claw/apps/Bambook';
+  const MAIN = '/home/demo/apps/Bambook';
+  const ABS_CHECKOUT_RE = /\/(?:Users|home)\/[^/\s'"]+\/(?:[^/\s'"]+\/)*apps\/Bambook/;
   // ★ 判据看的是**实例化**，不是模块加载：Prisma 在 `new PrismaClient()` 时才读 env ⇒
   //   `require('@prisma/client')` 写在 loadEnvForScript 之前并不构成债（第一版按"出现过 client 字样"判，
   //   会把已合规的文件报成债 ⇒ 假阳性同样是判据失真）。
@@ -1052,7 +1053,7 @@ describe('验收脚本 env 纪律普查（G-3c 第 11 批·复核处置）', () 
       const touchesClient = cIdx >= 0 || CLIENT_MENTION.test(code);
       if (touchesClient && eIdx < 0) noEnv.push(f);
       else if (cIdx >= 0 && eIdx > cIdx) lateEnv.push(`${f}（env 在第 ${eIdx + 1} 条代码行、client 在第 ${cIdx + 1} 条）`);
-      if (code.includes(MAIN)) absPath.push(f);
+      if (code.includes(MAIN) || ABS_CHECKOUT_RE.test(code)) absPath.push(f);
     }
     return { noEnv, lateEnv, absPath, total: files.length };
   }

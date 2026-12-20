@@ -481,22 +481,24 @@ async function checkFloatingOverlap(page, box, label) {
   }
 }
 
-async function waitForHitTarget(target) {
+async function waitForHitTarget(target, options = {}) {
   await target.waitFor({ state: 'visible', timeout: 20000 });
-  await target.evaluate(el => {
-    const r = el.getBoundingClientRect();
-    if (r.top < 16 || r.left < 0 || r.bottom > innerHeight - 80 || r.right > innerWidth) {
-      el.scrollIntoView({ block: 'center', inline: 'nearest' });
-    }
-  });
+  if (!options.skipScroll) {
+    await target.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      if (r.top < 16 || r.left < 0 || r.bottom > innerHeight - 80 || r.right > innerWidth) {
+        el.scrollIntoView({ block: 'center', inline: 'nearest' });
+      }
+    });
+  }
   for (let i = 0; i < 40; i++) {
-    const ok = await target.evaluate(el => {
+    const ok = await target.evaluate((el, skipScroll) => {
       if (document.querySelector('.mist-skeleton, [aria-busy="true"]')) return false;
       const r = el.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) return false;
-      if (r.top < 0 || r.left < 0 || r.bottom > innerHeight || r.right > innerWidth) return false;
+      if (!skipScroll && (r.top < 0 || r.left < 0 || r.bottom > innerHeight || r.right > innerWidth)) return false;
       const cx = Math.max(1, Math.min(innerWidth - 1, r.x + r.width / 2));
-      const cy = Math.max(1, Math.min(innerHeight - 1, r.y + r.height / 2));
+      const cy = Math.max(1, Math.min(innerHeight - 1, r.y + Math.min(r.height / 2, innerHeight - 1)));
       const hit = document.elementFromPoint(cx, cy);
       return (
         !!hit &&
@@ -506,7 +508,7 @@ async function waitForHitTarget(target) {
           !!hit.closest('label')?.contains(el) ||
           !!el.closest('label')?.contains(hit))
       );
-    });
+    }, !!options.skipScroll);
     if (ok) return;
     await target.page().waitForTimeout(150);
   }
@@ -568,7 +570,7 @@ async function shot(page, file) {
 
 async function runStep(page, out, frames, index, label, locatorFn, actFn, options = {}) {
   const target = await locatorFn(page);
-  await waitForHitTarget(target);
+  await waitForHitTarget(target, options);
   await page.mouse.move(0, 0);
   if (!options.keepToast) await waitToastGone(page);
   await page.waitForTimeout(200);
@@ -751,10 +753,12 @@ async function main() {
         { afterMs: 700 },
       );
 
+      await page.locator('[data-file-preview] canvas').first().waitFor({ state: 'visible', timeout: 20000 });
       await runStep(
         page, out, frames, ++step, '在线预览 PDF 附件内容',
-        p => p.locator('[data-file-preview] .mist-viewer-body, [data-file-preview] canvas').first(),
+        p => p.locator('[data-file-preview] .mist-viewer-stage, [data-file-preview] .mist-viewer-h').first(),
         null,
+        { skipScroll: true },
       );
 
       await runStep(

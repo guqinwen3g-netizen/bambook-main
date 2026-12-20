@@ -3,7 +3,8 @@ import { View } from '../types';
 import { COMPANY_HOME_VIEW, isDevelopingCompanyView, normalizeCompanyView } from './companyDelivery';
 import { isAuthenticatedPublicView, getViewPermission } from './modulePermissions';
 import { BAMBOOK_MODULES, getPrimaryNavigationModules } from '../components/moduleRegistry';
-import { buildCompanyRecordGroups } from '../components/CommandPalette';
+import { rankSearchRecords, workspaceSearchRecords } from '../dev-ui-preview/mist-atelier/app/runtime/search';
+import { createMistState, type MistContext } from '../server/src/shared/mistWorkspace';
 
 describe('User-approved company V1 delivery entries', () => {
   it.each([undefined, null, '', 'unknown', View.Dashboard, View.UiLab, View.Emails])('migrates retired or invalid saved entry %s to the company personal home', view => {
@@ -29,19 +30,23 @@ describe('User-approved company V1 delivery entries', () => {
   });
   it('marks precisely the two requested development entries, with an actual pure placeholder', () => {
     for (const view of Object.values(View)) expect(isDevelopingCompanyView(view)).toBe(view === View.Assistant || view === View.DataCenter);
-    for (const view of [View.Assistant, View.DataCenter]) {
-      const module = BAMBOOK_MODULES.find(module => module.view === view)!;
-      expect(module.productLabel).toContain('开发中');
-      expect(module.entry.current).toBe('components/PlaceholderModule.tsx');
-    }
+    const assistant = BAMBOOK_MODULES.find(module => module.view === View.Assistant)!;
+    expect(assistant.productLabel).toBe('小竹');
+    expect(assistant.entry.current).toBe('components/PlaceholderModule.tsx');
+    const dataCenter = BAMBOOK_MODULES.find(module => module.view === View.DataCenter)!;
+    expect(dataCenter.productLabel).toContain('开发中');
+    expect(dataCenter.entry.current).toBe('components/PlaceholderModule.tsx');
   });
   it('keeps DataCenter knowledge and current MVP mail record search sealed', () => {
-    const knowledge = { id: 'old-knowledge', title: 'MATCH record', content: 'MATCH', category: 'Policy' } as any;
-    const order = { id: 'original-order', poNumber: 'MATCH PO', customer: 'Customer', product: 'Cloth' } as any;
-    const data = { relations: [], orders: [order], products: [], invoices: [], shipments: [], knowledge: [knowledge], emails: [{ id: 'deferred-mail', subject: 'MATCH mail', sender: 'MATCH sender' } as any] };
-    const groups = buildCompanyRecordGroups('MATCH', data);
-    expect(groups.map(group => group.domain)).toEqual(['订单']);
-    expect(groups[0].items[0]).toMatchObject({ id: order.id, order });
-    expect(buildCompanyRecordGroups('MATCH', data, () => false)).toEqual([]);
+    let seq = 0;
+    const context = { id: () => `cd-${++seq}`, now: '2026-10-15T00:00:00Z', actorName: 'A', actorId: 'a' } as unknown as MistContext;
+    const state = createMistState(context, 'empty');
+    state.orders = [{ id: 'original-order', code: 'MATCH PO', customerId: 'c1', customer: 'Customer', season: 'AW26', owner: 'A' } as any];
+    (state as any).knowledge = [{ id: 'old-knowledge', title: 'MATCH record', content: 'MATCH', category: 'Policy' }];
+    state.email = { ...state.email, messages: [{ id: 'deferred-mail', subject: 'MATCH mail', body: 'MATCH sender', from: { name: 'MATCH', address: 'match@example.invalid' } } as any] };
+    const hits = rankSearchRecords(workspaceSearchRecords(state, () => true), 'MATCH');
+    expect(hits.map(hit => hit.group)).toEqual(['订单']);
+    expect(hits[0]).toMatchObject({ id: 'original-order', view: 'orders/detail', label: 'MATCH PO' });
+    expect(workspaceSearchRecords(state, () => false)).toEqual([]);
   });
 });
