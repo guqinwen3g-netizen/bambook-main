@@ -2358,10 +2358,22 @@ describe('Wave 31 MCP Streamable HTTP 协议兼容、批量请求、会话关闭
     const masked = salesRes.result.structuredContent.result;
     // 0.5*100*1.15 = 57.5; + 30 + 3 + 2 + 4 = 96.5
     expect(masked.finalExFactoryPriceCny).toBe(96.5);
+    expect(masked.finalExFactoryPriceCnyExact).toBeUndefined();
     expect(masked.costBreakdownMasked).toBe(true);
     expect(masked.quoteComparison.deviationAmount).toBe(10);
     for (const secretField of ['rawMaterialLines', 'rawMaterialCostCny', 'baseProcessingFee', 'orderTierAdjustment', 'weightAdjustment', 'matchedOrderTier', 'matchedYarnTier', 'selvedgeFee', 'fixedFinishFees', 'totalProcessingFeeCny', 'baseExFactoryPriceCny']) {
       expect(masked[secretField]).toBeUndefined();
+    }
+
+    // Differential oracle defenses: reject overridePricePerKg, supplierId and supplierName without sensitive:cost
+    for (const blockedArgs of [
+      { ...args, compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100, overridePricePerKg: 101 }] },
+      { ...args, supplierId: 'sup-mask-1' },
+      { ...args, supplierName: '合成私密染织厂' },
+    ]) {
+      const denied = await handleMcpMessage(repo, salesCaller, { jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'bambook_fabric_cost_calc', arguments: blockedArgs } }, e => (e instanceof MistApiError ? `${e.status} ${e.message}` : String(e))) as any;
+      expect(denied.result.isError).toBe(true);
+      expect(denied.result.content[0].text).toContain('403');
     }
 
     const adminCaller = { userId: 'u-admin', permissions: ['pricing:read', 'sensitive:cost'] } as any;

@@ -399,4 +399,37 @@ it('W151-P1-4: forward dedup keeps prefix KV-cache bytes stable and repairs dang
     const dup = (entry.result as { duplicateOf?: string } | undefined)?.duplicateOf;
     if (dup) expect(keptIds.has(dup)).toBe(true);
   }
+
+  // Case A: promoted entry at index 0 is evicted while promoting a later key -> promotedByKey must be cleared so subsequent duplicates don't dangle
+  const bodyA = { revision: 20, object: { data: { id: 'so-a', text: '甲'.repeat(20_000) } } };
+  const bodyB = { revision: 20, object: { data: { id: 'so-b', text: '乙'.repeat(20_000) } } };
+  const planA = { name: 'bambook_get', arguments: { type: 'order', id: 'so-a' } };
+  const planB = { name: 'bambook_get', arguments: { type: 'order', id: 'so-b' } };
+  const pad = { ...newPlatformTaskStep({ name: 'bambook_query', arguments: { type: 'order', q: 'pad2' } }, 10), result: { revision: 20, blob: 'p'.repeat(118_000) } };
+  const a0 = { ...newPlatformTaskStep(planA, 1), result: bodyA };
+  const b0 = { ...newPlatformTaskStep(planB, 2), result: bodyB };
+  const a1 = { ...newPlatformTaskStep(planA, 20), result: structuredClone(bodyA) };
+  const b1 = { ...newPlatformTaskStep(planB, 21), result: structuredClone(bodyB) };
+  const a2 = { ...newPlatformTaskStep(planA, 22), result: structuredClone(bodyA) };
+  const evicted = platformTaskHistory([a0, b0, pad, a1, b1, a2]);
+  const evictedIds = new Set(evicted.recent.map(r => r.operationId));
+  for (const entry of evicted.recent) {
+    const dup = (entry.result as { duplicateOf?: string } | undefined)?.duplicateOf;
+    if (dup) expect(evictedIds.has(dup)).toBe(true);
+  }
+
+  // Case B: unpromotable stale stub at i === 0 when kept.length > 1 (latest entry consumes almost whole budget)
+  const bigBody = { revision: 30, object: { data: { id: 'so-big', text: '丙'.repeat(60_000) } } };
+  const planBig = { name: 'bambook_get', arguments: { type: 'order', id: 'so-big' } };
+  const bigOld = { ...newPlatformTaskStep(planBig, 1), result: bigBody };
+  const bigDup = { ...newPlatformTaskStep(planBig, 2), result: structuredClone(bigBody) };
+  const latestHeavy = { ...newPlatformTaskStep({ name: 'bambook_query', arguments: { type: 'order', q: 'heavy' } }, 3), result: { revision: 30, blob: 'h'.repeat(119_500) } };
+  const droppedStub = platformTaskHistory([bigOld, bigDup, latestHeavy]);
+  const droppedStubIds = new Set(droppedStub.recent.map(r => r.operationId));
+  expect(droppedStubIds.has(bigDup.id)).toBe(false);
+  expect(droppedStubIds.has(latestHeavy.id)).toBe(true);
+  for (const entry of droppedStub.recent) {
+    const dup = (entry.result as { duplicateOf?: string } | undefined)?.duplicateOf;
+    if (dup) expect(droppedStubIds.has(dup)).toBe(true);
+  }
 });

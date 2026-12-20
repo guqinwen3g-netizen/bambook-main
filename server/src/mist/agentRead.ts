@@ -320,13 +320,12 @@ function paymentRequestReadRecord(row:any){
   }
   return next;
 }
-/** 无成本敏感权限时仅保留对外建议汇总与复核标记，裁剪原料单价、用毛率与工费矩阵拆解。 */
+/** 无成本敏感权限时仅保留对外建议汇总（2 位小数）与复核标记，裁剪精确底价、原料单价、用毛率与工费矩阵拆解。 */
 export function maskFabricCostCalcResult(result: any): Record<string, unknown> {
   if (!result || typeof result !== 'object') return { costBreakdownMasked: true };
   return {
     ...(result.standardId !== undefined ? { standardId: result.standardId } : {}),
     ...(result.standardVersion !== undefined ? { standardVersion: result.standardVersion } : {}),
-    ...(result.finalExFactoryPriceCnyExact !== undefined ? { finalExFactoryPriceCnyExact: result.finalExFactoryPriceCnyExact } : {}),
     ...(result.finalExFactoryPriceCny !== undefined ? { finalExFactoryPriceCny: result.finalExFactoryPriceCny } : {}),
     ...(result.needsManualReview !== undefined ? { needsManualReview: result.needsManualReview } : {}),
     ...(Array.isArray(result.reviewReasons) ? { reviewReasons: result.reviewReasons } : {}),
@@ -339,31 +338,47 @@ function fabricCostSnapshotReadRecord(row: any, actor?: TokenPayload) {
   const rawInput = row.input && typeof row.input === 'object' ? row.input : undefined;
   const maskedInput = rawInput
     ? (() => {
-        const { backingMaterialPrice: _b, finishAddonBackingPrices: _fb, compositions, ...rest } = rawInput;
+        const { backingMaterialPrice: _b, finishAddonBackingPrices: _fb, compositions, customSpecialAddons, ...rest } = rawInput;
         return {
           ...rest,
           ...(Array.isArray(compositions)
             ? { compositions: compositions.map((c: any) => (c && typeof c === 'object' ? (({ overridePricePerKg: _o, ...cr }) => cr)(c) : c)) }
             : {}),
+          ...(Array.isArray(customSpecialAddons)
+            ? { customSpecialAddons: customSpecialAddons.map((a: any) => (a && typeof a === 'object' ? { name: a.name } : a)) }
+            : {}),
         };
       })()
     : undefined;
-  const { supplierId: _sid, ...meta } = row;
+  const { supplierId: _sid, standardName: _sn, ...meta } = row;
   return {
     ...meta,
     ...(maskedInput !== undefined ? { input: maskedInput } : {}),
     ...(row.result !== undefined ? { result: maskFabricCostCalcResult(row.result) } : {}),
   };
 }
+function isSensitiveMarginApprovalDetail(detail: any): boolean {
+  const label = typeof detail?.label === 'string' ? detail.label : '';
+  return label === '适用最低毛利率' || label === '低于最低毛利率' || label.startsWith('条目毛利率');
+}
+function stripApprovalMarginDetails(approval: any): any {
+  if (!approval || typeof approval !== 'object' || !Array.isArray(approval.details)) return approval;
+  return { ...approval, details: approval.details.filter((d: any) => !isSensitiveMarginApprovalDetail(d)) };
+}
 function quotationReadRecord(row: any, actor?: TokenPayload) {
   const base = Array.isArray(row.documents)
     ? { ...row, documents: row.documents.map(({ snapshot: _snapshot, ...document }: any) => document) }
     : row;
   if (actor && hasScope(actor, 'sensitive:profit')) return base;
-  if (!Array.isArray(base.lines)) return base;
   return {
     ...base,
-    lines: base.lines.map((line: any) => (line && typeof line === 'object' && 'marginFloor' in line ? (({ marginFloor: _mf, ...rest }) => rest)(line) : line)),
+    ...(Array.isArray(base.lines)
+      ? { lines: base.lines.map((line: any) => (line && typeof line === 'object' && 'marginFloor' in line ? (({ marginFloor: _mf, ...rest }) => rest)(line) : line)) }
+      : {}),
+    ...(base.approval ? { approval: stripApprovalMarginDetails(base.approval) } : {}),
+    ...(Array.isArray(base.approvalHistory)
+      ? { approvalHistory: base.approvalHistory.map(stripApprovalMarginDetails) }
+      : {}),
   };
 }
 function mailReadRecord(type:string,row:any,actor?:TokenPayload){

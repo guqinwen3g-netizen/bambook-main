@@ -809,11 +809,23 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
       }
       const standards = workspace.state.platform?.fabricCostStandards ?? [];
       const materials = workspace.state.platform?.fabricCostMaterials ?? [];
+      const canViewCost = hasScope(current, 'sensitive:cost');
       const selector = {
         ...(typeof args.standardId === 'string' && args.standardId.trim() ? { standardId: args.standardId.trim() } : {}),
         ...(typeof args.supplierId === 'string' && args.supplierId.trim() ? { supplierId: args.supplierId.trim() } : {}),
         ...(typeof args.supplierName === 'string' && args.supplierName.trim() ? { supplierName: args.supplierName.trim() } : {}),
       };
+      if (!canViewCost) {
+        if (selector.supplierId || selector.supplierName) {
+          throw new MistApiError('FORBIDDEN', '当前账号无权按供应商筛选核价标准（需核价成本查看权限）', 403);
+        }
+        const hasOverridePrice = (args.compositions as unknown[]).some(
+          c => c && typeof c === 'object' && (c as Record<string, unknown>).overridePricePerKg !== undefined,
+        );
+        if (hasOverridePrice) {
+          throw new MistApiError('FORBIDDEN', '当前账号无权覆盖原料单价执行差价试算（需核价成本查看权限）', 403);
+        }
+      }
       if (args.finishAddonBackingPrices !== undefined && (!args.finishAddonBackingPrices || typeof args.finishAddonBackingPrices !== 'object' || Array.isArray(args.finishAddonBackingPrices))) {
         throw new ToolInputError('finishAddonBackingPrices 须为以后整理 id 为键、复合材料价（CNY/米）为值的对象');
       }
@@ -836,7 +848,6 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
       try {
         const standard = selectActiveFabricCostStandard(standards, selector);
         const result = calculateFabricCost(standard, materials, calcInput);
-        const canViewCost = hasScope(current, 'sensitive:cost');
         return {
           revision: workspace.revision,
           standard: canViewCost

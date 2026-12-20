@@ -8,6 +8,7 @@ import {
   createGuideBlockDeltaFilter,
   extractGuideSteps,
   getMistAssistantStatus,
+  isAssistantFastContinuationBody,
   runMistAssistant,
   runMistScopedCompletion,
   type MistAssistantDependencies,
@@ -1791,5 +1792,59 @@ describe('runMistScopedCompletion direct lane', () => {
     release2();
     const release3 = acquireAssistantUserSlot('slot-user-test');
     release3();
+
+    // Cross-user preAcquiredUserSlot must NOT bypass userId's own busy slot
+    const f = fixture();
+    const userASlot = acquireAssistantUserSlot('user-a-slot');
+    const userBSlot = acquireAssistantUserSlot('user-b-slot');
+    try {
+      await expect(
+        runMistAssistant(
+          { workspace: { ...f.workspace, ownerId: 'user-b-slot' }, actor: { ...f.actor, userId: 'user-b-slot' } as TokenPayload, body: { message: '跨用户伪造令牌' }, preAcquiredUserSlot: userASlot },
+          f.deps,
+        ),
+      ).rejects.toMatchObject({ code: 'MIST_ASSISTANT_BUSY', status: 429 });
+    } finally {
+      userASlot();
+      userBSlot();
+    }
+
+    // Disallowed-only or invalid pageTargets must NOT enter fast continuation lane
+    expect(isAssistantFastContinuationBody({ continuationMode: true, pageTargets: [{ key: 'home.manual', label: '手册' }] })).toBe(false);
+    expect(isAssistantFastContinuationBody({ continuationMode: true, pageTargets: [{ key: 'invalid key!', label: '非法' }] })).toBe(false);
+    expect(isAssistantFastContinuationBody({ continuationMode: true, pageTargets: [{ key: 'orders.create', label: '新建订单' }] })).toBe(true);
+  });
+
+  it('W151-NIT-2: hides fabricCostStandards supplierName and note when actor lacks sensitive:cost', async () => {
+    const f = fixture();
+    (f.workspace.state.platform as any).fabricCostStandards = [{
+      id: 'std-nit-1', supplierName: '机密合作染厂', version: 3, active: true, effectiveFrom: '2026-12-01',
+      orderTiers: [], finishAddons: [], note: '内部协议返点 8%',
+    }];
+    const capturedPrompts: string[] = [];
+    const deps: MistAssistantDependencies = {
+      ...f.deps,
+      complete: vi.fn(async input => {
+        capturedPrompts.push(JSON.stringify(input.messages));
+        return 'ok';
+      }),
+    };
+    const salesActor = { ...f.actor, permissions: ['ai:chat', 'pricing:read'] } as TokenPayload;
+    const salesRes = await runMistAssistant(
+      { workspace: f.workspace, actor: salesActor, body: { message: '查看核价标准', sourceIds: ['fabricCostStandards:std-nit-1'] } },
+      deps,
+    );
+    expect(salesRes.sources[0].label).toBe('核价标准 v3');
+    expect(capturedPrompts[0]).not.toContain('机密合作染厂');
+    expect(capturedPrompts[0]).not.toContain('内部协议返点');
+
+    const adminActor = { ...f.actor, permissions: ['ai:chat', 'pricing:read', 'sensitive:cost'] } as TokenPayload;
+    const adminRes = await runMistAssistant(
+      { workspace: f.workspace, actor: adminActor, body: { message: '查看核价标准', sourceIds: ['fabricCostStandards:std-nit-1'] } },
+      deps,
+    );
+    expect(adminRes.sources[0].label).toBe('机密合作染厂 v3');
+    expect(capturedPrompts[1]).toContain('机密合作染厂');
+    expect(capturedPrompts[1]).toContain('内部协议返点');
   });
 });

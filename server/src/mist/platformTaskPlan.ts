@@ -319,8 +319,6 @@ type CachedStepReadMeta = {
   argsRef: Record<string, unknown>;
   resultRef: unknown;
   readKey?: string;
-  argsLen?: number;
-  resultLen?: number;
 };
 const STEP_READ_META_CACHE = new WeakMap<PlatformTaskStep, CachedStepReadMeta>();
 
@@ -453,7 +451,7 @@ export function platformTaskHistory(steps:PlatformTaskStep[]){
     const entry = kept[i];
     if (!entry.duplicateOf || !entry.readKey || keptIds.has(entry.duplicateOf)) continue;
     const promotedId = promotedByKey.get(entry.readKey);
-    if (promotedId) {
+    if (promotedId && keptIds.has(promotedId)) {
       const nextItem: HistoryEntry = {
         ...entry.item,
         result: { duplicateOf: promotedId, readHint: '此读取的参数和完整结果与所引用步骤相同，请查看该步骤回执。' },
@@ -468,6 +466,9 @@ export function platformTaskHistory(steps:PlatformTaskStep[]){
     while (extra > remaining && kept.length > 1 && i > 0) {
       const dropped = kept.shift()!;
       keptIds.delete(dropped.item.operationId);
+      if (dropped.readKey && promotedByKey.get(dropped.readKey) === dropped.item.operationId) {
+        promotedByKey.delete(dropped.readKey);
+      }
       remaining += dropped.size;
       i--;
     }
@@ -475,6 +476,12 @@ export function platformTaskHistory(steps:PlatformTaskStep[]){
       remaining = Math.max(0, remaining - extra);
       kept[i] = { ...entry, item: entry.fullItem, size: entry.fullSize, duplicateOf: undefined };
       promotedByKey.set(entry.readKey, entry.item.operationId);
+    } else {
+      // Unpromotable stale stub at i === 0 when kept.length > 1: drop it so no dangling duplicateOf remains.
+      const [dropped] = kept.splice(i, 1);
+      keptIds.delete(dropped.item.operationId);
+      remaining += dropped.size;
+      i--;
     }
   }
 

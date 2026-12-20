@@ -2029,6 +2029,16 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
     expect(authStatusSpy).toHaveBeenCalledTimes(1);
     expect(revisionOfSpy).toHaveBeenCalledTimes(1);
 
+    // 2b) continuationMode with ONLY disallowed keys falls back to repository.getForAssistant (never fake empty state: {})
+    completeMock.mockResolvedValueOnce('已按正常上下文回答。');
+    await request(app).post(`/api/mist/workspaces/${ws.id}/assistant`).set('x-test-user', 'owner').send({
+      message: '继续查看',
+      continuationMode: true,
+      pageTargets: [{ key: 'home.manual', label: '手册' }],
+    }).expect(200);
+    expect(getForAssistantSpy).toHaveBeenCalledTimes(2);
+    expect(authStatusSpy).toHaveBeenCalledTimes(1);
+
     // 3) Slot is released even when complete throws; next call succeeds
     completeMock.mockRejectedValueOnce(new Error('model boom'));
     await request(app).post(`/api/mist/workspaces/${ws.id}/assistant`).set('x-test-user', 'owner').send({ message: '报错测试' }).expect(502);

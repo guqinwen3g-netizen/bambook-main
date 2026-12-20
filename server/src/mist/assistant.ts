@@ -234,7 +234,7 @@ class AssistantSlotQueue {
 
 const lane = new AssistantSlotQueue(ASSISTANT_GLOBAL_LIMIT, ASSISTANT_PER_COMPANY_LIMIT);
 const activeByUser = new Map<string, number>();
-const VALID_ASSISTANT_USER_SLOTS = new WeakSet<() => void>();
+const VALID_ASSISTANT_USER_SLOTS = new WeakMap<() => void, string>();
 const scopedLane = new AssistantSlotQueue(SCOPED_COMPLETION_GLOBAL_LIMIT, SCOPED_COMPLETION_PER_COMPANY_LIMIT);
 const scopedActiveByUser = new Map<string, number>();
 
@@ -242,10 +242,17 @@ const scopedActiveByUser = new Map<string, number>();
 export function isAssistantFastContinuationBody(input: unknown): boolean {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return false;
   const v = input as Record<string, unknown>;
-  return v.continuationMode === true && Array.isArray(v.pageTargets) && v.pageTargets.length > 0;
+  if (v.continuationMode !== true || !Array.isArray(v.pageTargets) || v.pageTargets.length === 0) return false;
+  return v.pageTargets.some(item => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+    const rawKey = (item as Record<string, unknown>).key;
+    if (typeof rawKey !== 'string') return false;
+    const key = rawKey.trim();
+    return PAGE_TARGET_KEY_RE.test(key) && !isDisallowedPageTargetKey(key);
+  });
 }
 
-/** 提前占取单用户小竹并发槽位（返回幂等释放函数），避免撞 429 忙拒时仍读取整库 JSONB 投影。 */
+/** 提前占取单用户小竹并发槽位（返回与 userId 绑定的幂等释放函数），避免撞 429 忙拒时仍读取整库 JSONB 投影。 */
 export function acquireAssistantUserSlot(userId: string): () => void {
   const inFlight = activeByUser.get(userId) ?? 0;
   if (inFlight >= ASSISTANT_PER_USER_LIMIT) {
@@ -256,11 +263,12 @@ export function acquireAssistantUserSlot(userId: string): () => void {
   const release = () => {
     if (released) return;
     released = true;
+    VALID_ASSISTANT_USER_SLOTS.delete(release);
     const remaining = (activeByUser.get(userId) ?? 1) - 1;
     if (remaining <= 0) activeByUser.delete(userId);
     else activeByUser.set(userId, remaining);
   };
-  VALID_ASSISTANT_USER_SLOTS.add(release);
+  VALID_ASSISTANT_USER_SLOTS.set(release, userId);
   return release;
 }
 
@@ -1391,15 +1399,22 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     };
   };
 
+  const canViewCost = hasScope(actor, 'sensitive:cost');
   const buildFabricCostStandardFact = (std: NonNullable<NonNullable<MistWorkspaceEnvelope['state']['platform']>['fabricCostStandards']>[number]): Fact => ({
-    source: { id: 'fabricCostStandards:' + std.id, label: `${std.supplierName} v${std.version}`.trim(), view: 'pricing', entityId: std.id },
+    source: {
+      id: 'fabricCostStandards:' + std.id,
+      label: canViewCost ? `${std.supplierName} v${std.version}`.trim() : `核价标准 v${std.version}`,
+      view: 'pricing',
+      entityId: std.id,
+    },
     scope: 'pricing:read',
-    matchKeys: [std.supplierName, `v${std.version}`, std.effectiveFrom].filter(Boolean) as string[],
+    matchKeys: (canViewCost ? [std.supplierName, `v${std.version}`, std.effectiveFrom] : [`v${std.version}`, std.effectiveFrom]).filter(Boolean) as string[],
     orderCodes: [],
     data: {
-      supplierName: std.supplierName, version: std.version, active: std.active, effectiveFrom: std.effectiveFrom,
+      ...(canViewCost ? { supplierName: std.supplierName } : {}),
+      version: std.version, active: std.active, effectiveFrom: std.effectiveFrom,
       orderTierCount: std.orderTiers?.length ?? 0, finishAddonCount: std.finishAddons?.length ?? 0,
-      ...(std.note ? { note: std.note.slice(0, 120) } : {}),
+      ...(canViewCost && std.note ? { note: std.note.slice(0, 120) } : {}),
     },
   });
 
@@ -1952,9 +1967,9 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
         entries.push({
           id: 'fabricCostStandards:' + std.id,
           view: 'pricing',
-          label: () => `${std.supplierName} v${std.version}`.trim(),
-          matchesKeyExact: target => exactKey(std.supplierName, target) || exactKey(`v${std.version}`, target) || exactKey(std.effectiveFrom, target),
-          matchesMessage: () => hitKey(std.supplierName) || hitKey(`v${std.version}`) || hitKey(std.effectiveFrom),
+          label: () => (canViewCost ? `${std.supplierName} v${std.version}`.trim() : `核价标准 v${std.version}`),
+          matchesKeyExact: target => (canViewCost && exactKey(std.supplierName, target)) || exactKey(`v${std.version}`, target) || exactKey(std.effectiveFrom, target),
+          matchesMessage: () => (canViewCost && hitKey(std.supplierName)) || hitKey(`v${std.version}`) || hitKey(std.effectiveFrom),
           matchesOrderCodes: () => false,
           build: () => buildFabricCostStandardFact(std),
         });
@@ -2248,7 +2263,7 @@ export async function runMistAssistant(
   if (!assistantStatus.configured) deny('MIST_ASSISTANT_NOT_CONFIGURED', '服务器尚未配置可用模型，请联系管理员配置模型后重试', 503);
 
   const userKey = actor.userId;
-  const ownsUserSlot = !(input.preAcquiredUserSlot && VALID_ASSISTANT_USER_SLOTS.has(input.preAcquiredUserSlot));
+  const ownsUserSlot = !(input.preAcquiredUserSlot && VALID_ASSISTANT_USER_SLOTS.get(input.preAcquiredUserSlot) === userKey);
   const releaseUserSlot = ownsUserSlot ? acquireAssistantUserSlot(userKey) : undefined;
 
   const controller = new AbortController();
