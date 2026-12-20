@@ -510,3 +510,21 @@ it('W135-fix: preserves expectedRevision=0, resets PricingApplyCard on same-work
  render();
  expect((getByLabelText(host, /^采购成本 CNY/) as HTMLInputElement).value).toBe('');
 });
+
+it('W166: aligns calculator numeric input bounds and pricing params effective date min with server constraints', () => {
+ render();
+ expect((getByLabelText(host, /^采购成本 CNY/) as HTMLInputElement).getAttribute('min')).toBe('0.0001');
+ expect((getByLabelText(host, /^采购成本 CNY/) as HTMLInputElement).getAttribute('max')).toBeNull();
+ expect((getByLabelText(host, /^退税率 %（0–16）/) as HTMLInputElement).getAttribute('min')).toBe('0');
+ expect((getByLabelText(host, /^退税率 %（0–16）/) as HTMLInputElement).getAttribute('max')).toBe('16');
+ expect((getByLabelText(host, /^汇率 CNY \/ USD/) as HTMLInputElement).getAttribute('min')).toBe('0.0001');
+ expect((getByLabelText(host, /^汇率 CNY \/ USD/) as HTMLInputElement).getAttribute('max')).toBeNull();
+ expect((getByLabelText(host, /^成本加成率 %/) as HTMLInputElement).getAttribute('min')).toBe('0');
+ expect((getByLabelText(host, /^成本加成率 %/) as HTMLInputElement).getAttribute('max')).toBeNull();
+ expect((getByLabelText(host, /^佣金率 %/) as HTMLInputElement).getAttribute('min')).toBe('0');
+ expect((getByLabelText(host, /^佣金率 %/) as HTMLInputElement).getAttribute('max')).toBe('100');
+
+ route = { view: 'pricing', section: 'params' };
+ render();
+ expect((getByLabelText(host, /^参数生效日/) as HTMLInputElement).getAttribute('min')).toBe(today());
+});

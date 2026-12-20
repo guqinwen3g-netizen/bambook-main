@@ -1,4 +1,4 @@
-import { uiText, ui } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import {View} from '../../../../../types';
 /** T3 -> read-only condition comparison. Never writes quotes, prices, feedback or orders. */
 import React from "react";
@@ -55,6 +55,7 @@ const initial = (): HistoryFilter => ({
   query: "",
 });
 export function QuotationHistoryPage() {
+  const locale = useInterfaceLanguage();
   const w = useMistWorkspace(),
     session = useMistSession(),
     { route, go } = useNav(),
@@ -273,14 +274,22 @@ export function QuotationHistoryPage() {
               <p className="mist-note">{f.input.reasonDetail}</p>
               {f.input.lines
                 .filter((x) => x.lineId === l.id)
-                .map((x) => (
-                  <p key={x.lineId}>{uiText("客户提出：")}{uiText(x.price
-                      ? x.price + " " + quote.currency + "/" + l.unit
-                      : "未提出单价")}
-                    ；{uiText(x.quantity ? x.quantity + " " + l.unit : "未提出数量")}；
-                    {x.conditions || "条目条件未说明"}
-                  </p>
-                ))}
+                .map((x) => {
+                  const sep = locale === "en-US" ? "; " : "；";
+                  const proposedPrice = x.price ? `${x.price} ${quote.currency}/${l.unit}` : uiText("未提出单价");
+                  const proposedQty = x.quantity ? `${x.quantity} ${l.unit}` : uiText("未提出数量");
+                  const conditions = x.conditions || uiText("条目条件未说明");
+                  return (
+                    <p key={x.lineId}>
+                      {uiText("客户提出：")}
+                      {proposedPrice}
+                      {sep}
+                      {proposedQty}
+                      {sep}
+                      {conditions}
+                    </p>
+                  );
+                })}
               {f.input.requestedTerms && (
                 <p>{uiText("整体条件：")}{f.input.requestedTerms}</p>
               )}
