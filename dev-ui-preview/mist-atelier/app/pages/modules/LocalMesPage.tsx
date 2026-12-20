@@ -111,7 +111,7 @@ export function LocalMesPage() {
     <Toolbar>
       <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索加工合同、加工方、加工内容或来源订单")} />
       {suppliers.length > 1 && <Dropdown label={uiText("加工方")} value={supplier} onChange={setSupplier} options={[{ value: 'all', label: '全部加工方' }, ...suppliers.map(value => ({ value, label: value }))]} />}
-      {years.length > 1 && <Dropdown label={uiText("交期年份")} value={year} onChange={setYear} options={[{ value: 'all', label: '全部年份' }, ...years.map(value => ({ value, label: `${value} 年` }))]} />}
+      {years.length > 1 && <Dropdown label={uiText("交期年份")} value={year} onChange={setYear} options={[{ value: 'all', label: '全部年份' }, ...years.map(value => ({ value, label: ui`${value} 年` }))]} />}
     </Toolbar>
     {state && <Pipeline<StageFilter> value={stage} onChange={setStage} items={[
       { value: 'all', label: '全部合同', count: count('all'), color: 'var(--mist-ink-2)' },

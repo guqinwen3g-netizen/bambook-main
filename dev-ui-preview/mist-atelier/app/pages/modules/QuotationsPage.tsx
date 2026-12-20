@@ -668,7 +668,7 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
       { label: '付款条件', value: q.paymentTerms },
       ...(q.currency !== 'CNY' ? [{ label: '报价汇率', value: q.fxRate ? `1 ${q.currency} = ${q.fxRate} CNY` : '未填' }] : []),
       { label: '季节', value: q.season || '未填' },
-      { label: '条目', value: `${q.lines.length} 项` },
+      { label: '条目', value: ui`${q.lines.length} 项` },
     ]} />
     {q.note && <p className="mist-sub">{q.note}</p>}
     <DetailBlock title={uiText("报价条目")}>

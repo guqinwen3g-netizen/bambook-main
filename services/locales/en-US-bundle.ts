@@ -29,6 +29,15 @@ export const TEMPLATE_ONLY_PATTERN_KEYS: ReadonlySet<string> = new Set([
   '{0} 项',
   '{0} 人',
   '{0}受阻',
+  '每{0}',
+  '条目{0}{1}',
+  '成本{0}{1}',
+  '{0} 单',
+  '{0} 年',
+  '{0} 秒',
+  '{0} 章',
+  '{0} 倍',
+  '致 {0}',
 ]);
 
 /** Build and cache the English dictionary + interpolation regex table on first demand. */

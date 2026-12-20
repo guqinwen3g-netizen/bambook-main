@@ -114,7 +114,7 @@ export function ProductProfile({ product }: { product: MarketProduct }) {
       </ol> : <EmptyState compact title={uiText("手工建档")} />}
     </section>
     <section className="mist-product-section" aria-label={uiText("引用记录")}>
-      <CardHeader title={uiText("引用记录")} sub={uiText(refs.length ? `${refs.length} 条` : undefined)} />
+      <CardHeader title={uiText("引用记录")} sub={refs.length ? ui`${refs.length} 条` : undefined} />
       {refs.length ? <DataTable ariaLabel={uiText("产品引用记录")} rows={refs} rowKey={r => r.key} columns={refColumns} onRowClick={r => r.open()} density="compact" /> : <EmptyState compact title={uiText("暂无报价或订单引用")} />}
     </section>
     <div className="mist-row mist-product-actions">

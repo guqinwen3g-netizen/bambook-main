@@ -4933,6 +4933,15 @@ describe('W126 regex safety guards & B2 reconciliation/collection terminology', 
       '{0} 项',
       '{0} 人',
       '{0}受阻',
+      '每{0}',
+      '条目{0}{1}',
+      '成本{0}{1}',
+      '{0} 单',
+      '{0} 年',
+      '{0} 秒',
+      '{0} 章',
+      '{0} 倍',
+      '致 {0}',
     ];
     for (const key of blockedKeys) {
       expect(TEMPLATE_ONLY_PATTERN_KEYS.has(key), `missing guard for ${key}`).toBe(true);
@@ -4958,6 +4967,75 @@ describe('W126 regex safety guards & B2 reconciliation/collection terminology', 
       .filter(src => !safeNoCjkAllowlist.has(src));
     expect(unauthorizedNoCjk).toEqual([]);
 
+    // No future pattern with <=1 CJK anchor char or adjacent wildcards {0}{1}
+    const ADJACENT_WILDCARD = '([\\s\\S]*?)([\\s\\S]*?)';
+    const grandfatheredShortOrAdjacent = new Set([
+      '^([\\s\\S]*?) · ([\\s\\S]*?) · ([\\s\\S]*?) ([\\s\\S]*?)。原合同按“未执行即取消”办理([\\s\\S]*?)([\\s\\S]*?)；同时按新供应商报价生成采购草稿，须重新提交审批、线下发出并取得供应商确认。请先取得原供应商同意取消的书面确认。$',
+      '^([\\s\\S]*?) · 未收 ([\\s\\S]*?)([\\s\\S]*?)。记录已发生的沟通；客户承诺付款时填写承诺日与金额，到期未兑现会在台账标出。$',
+      '^([\\s\\S]*?)：累计可出 ([\\s\\S]*?)([\\s\\S]*?)（溢装上限 ([\\s\\S]*?)([\\s\\S]*?)，超出 ([\\s\\S]*?)([\\s\\S]*?)），([\\s\\S]*?)$',
+      '^计划 ([\\s\\S]*?) · 已付 ([\\s\\S]*?)([\\s\\S]*?) · 已抵扣 ([\\s\\S]*?)([\\s\\S]*?)([\\s\\S]*?) ([\\s\\S]*?)([\\s\\S]*?)$',
+      '^([\\s\\S]*?) · ([\\s\\S]*?)([\\s\\S]*?) · 本票计税 ([\\s\\S]*?) → 退 ([\\s\\S]*?)([\\s\\S]*?)$',
+      '^([\\s\\S]*?) · 同意 ([\\s\\S]*?) · 还可扣 ([\\s\\S]*?)([\\s\\S]*?)$',
+      '^([\\s\\S]*?) · ([\\s\\S]*?) · 批准([\\s\\S]*?)([\\s\\S]*?) \\/ 已收([\\s\\S]*?)([\\s\\S]*?)$',
+      '^([\\s\\S]*?) · ([\\s\\S]*?) · ([\\s\\S]*?) · 余 ([\\s\\S]*?)$',
+      '^商业来源 · ([\\s\\S]*?)（最多([\\s\\S]*?)([\\s\\S]*?)）$',
+      '^([\\s\\S]*?)% · 已 QC ([\\s\\S]*?)%$',
+      '^([\\s\\S]*?) · 批准 ([\\s\\S]*?)([\\s\\S]*?)，已收 ([\\s\\S]*?)([\\s\\S]*?)$',
+      '^([\\s\\S]*?) · 可退回 ([\\s\\S]*?)([\\s\\S]*?) · ([\\s\\S]*?)$',
+      '^业务员选择转抵到 ([\\s\\S]*?)([\\s\\S]*?)$',
+      '^([\\s\\S]*?) · 未还 ([\\s\\S]*?)([\\s\\S]*?) · ([\\s\\S]*?)$',
+      '^检测到区间写法（([\\s\\S]*?)([\\s\\S]*?)）$',
+      '^([\\s\\S]*?) g\\/m · ([\\s\\S]*?) 支$',
+      '^内部订单实际成本 ([\\s\\S]*?)([\\s\\S]*?)$',
+      '^列表页使用「([\\s\\S]*?)」([\\s\\S]*?)([\\s\\S]*?)。$',
+      '^已确认 ([\\s\\S]*?) \\/ ([\\s\\S]*?) ([\\s\\S]*?)([\\s\\S]*?)([\\s\\S]*?)$',
+      '^([\\s\\S]*?) CNY\\/米（([\\s\\S]*?)）$',
+      '^([\\s\\S]*?) · 未开票 ([\\s\\S]*?)([\\s\\S]*?)$',
+      '^([\\s\\S]*?)（([\\s\\S]*?) · ([\\s\\S]*?) 支）$',
+      '^([\\s\\S]*?)([\\s\\S]*?) · ([\\s\\S]*?) 数量$',
+      '^([\\s\\S]*?) CNY\\/米$',
+      '^([\\s\\S]*?) · 剩余 ([\\s\\S]*?)([\\s\\S]*?)$',
+      '^合并多条新建([\\s\\S]*?)([\\s\\S]*?)$',
+      '^([\\s\\S]*?)% · ([\\s\\S]*?) 起$',
+      '^([\\s\\S]*?)%（HS ([\\s\\S]*?)）$',
+      '^([\\s\\S]*?) · 未收 ([\\s\\S]*?)([\\s\\S]*?)$',
+      '^名下 ([\\s\\S]*?) 项：([\\s\\S]*?)([\\s\\S]*?)$',
+      '^([\\s\\S]*?) ([\\s\\S]*?)（([\\s\\S]*?) 笔）$',
+      '^已拒收 ([\\s\\S]*?) ([\\s\\S]*?)([\\s\\S]*?)([\\s\\S]*?)([\\s\\S]*?)$',
+      '^下次跟进 ([\\s\\S]*?)([\\s\\S]*?)$',
+      '^([\\s\\S]*?) 箱 · ([\\s\\S]*?)$',
+      '^([\\s\\S]*?) · ([\\s\\S]*?) 起$',
+      '^产品档案 ([\\s\\S]*?)([\\s\\S]*?)$',
+      '^MOQ（([\\s\\S]*?)）$',
+      '^([\\s\\S]*?) · ([\\s\\S]*?) 笔$',
+      '^([\\s\\S]*?) 票 · ([\\s\\S]*?)$',
+      '^([\\s\\S]*?) 公差 ±([\\s\\S]*?)([\\s\\S]*?)$',
+      '^([\\s\\S]*?)（([\\s\\S]*?) 项([\\s\\S]*?)）$',
+      '^接入人 ([\\s\\S]*?)([\\s\\S]*?)([\\s\\S]*?)$',
+      '^· ([\\s\\S]*?) 次$',
+      '^条目([\\s\\S]*?)([\\s\\S]*?)数量$',
+      '^条目([\\s\\S]*?)([\\s\\S]*?)单位$',
+      '^· 差 ([\\s\\S]*?)$',
+      '^公差 ±([\\s\\S]*?)([\\s\\S]*?)$',
+      '^（([\\s\\S]*?) 项）$',
+      '^目标 ([\\s\\S]*?)([\\s\\S]*?)([\\s\\S]*?)$',
+      '^([\\s\\S]*?)([\\s\\S]*?) 数量$',
+      '^([\\s\\S]*?) 至 ([\\s\\S]*?)$',
+      '^实交 ([\\s\\S]*?)([\\s\\S]*?)$',
+      '^到账 ([\\s\\S]*?)([\\s\\S]*?)$',
+      '^还没有([\\s\\S]*?)([\\s\\S]*?)$',
+      '^订单 ([\\s\\S]*?)([\\s\\S]*?)$',
+      '^计划 ([\\s\\S]*?)([\\s\\S]*?)$',
+      '^([\\s\\S]*?)\\/([\\s\\S]*?) 批$',
+    ]);
+    const unauthorizedShortOrAdjacent = patterns
+      .map(p => p.expression.source)
+      .filter(src => {
+        const zhCount = (src.replace(/\(\[\\s\\S\]\*\?\)/g, '').match(/[\u4e00-\u9fff]/g) || []).length;
+        return (zhCount <= 1 || src.includes(ADJACENT_WILDCARD)) && !grandfatheredShortOrAdjacent.has(src);
+      });
+    expect(unauthorizedShortOrAdjacent).toEqual([]);
+
     try {
       setInterfaceLanguage('en-US');
       await ensureEnglishCatalogue();
@@ -4973,6 +5051,15 @@ describe('W126 regex safety guards & B2 reconciliation/collection terminology', 
         '客户：Acme',
         '审批权限',
         '发货受阻',
+        '每日汇总',
+        '条目A1',
+        '成本A1',
+        '第 2 单',
+        '2026 年',
+        '5 秒',
+        '第 3 章',
+        '2 倍',
+        '致 客户',
       ];
       for (const s of mustNotHijack) {
         expect(uiText(s), `unexpected hijack for ${s}`).toBe(s);
@@ -4997,14 +5084,23 @@ describe('W126 regex safety guards & B2 reconciliation/collection terminology', 
       expect(ui`${5} 项`).toBe('5 items');
       expect(ui`${6} 人`).toBe('6 People');
       expect(ui`${'PO-1'}受阻`).toBe('PO-1 Blocked');
+      expect(ui`每${'Mon'}`).toBe('Every Mon');
+      expect(ui`${2} 单`).toBe('2 order(s)');
+      expect(ui`${2026} 年`).toBe('2026 Year');
+      expect(ui`${5} 秒`).toBe('5s');
+      expect(ui`${3} 章`).toBe('3 chapters');
+      expect(ui`${2} 倍`).toBe('2x');
+      expect(ui`致 ${'Acme'}`).toBe('To Acme');
     } finally {
       setInterfaceLanguage('zh-CN');
     }
   });
 
   it('removes receipt-reconciliation write-off/unwrite-off and Payment collection mistranslations while preserving bad-debt write-offs', () => {
+    const allowedWrittenOffKeys = new Set(['已销账']);
     for (const [key, value] of Object.entries(english)) {
-      expect(/write[- ]?off/i.test(value), `en-US.json still has write-off for ${key}: ${value}`).toBe(false);
+      if (allowedWrittenOffKeys.has(key)) continue;
+      expect(/(?:write|written)[- ]?off/i.test(value), `en-US.json still has write-off for ${key}: ${value}`).toBe(false);
     }
     expect(auditEnglish['付款、核销、审批、作废等资金或不可逆操作，确认前须重新验证本人密码']).toBe(
       'Payments, reconciliations, approvals, voids and other irreversible actions require your password before confirming',
@@ -5017,6 +5113,9 @@ describe('W126 regex safety guards & B2 reconciliation/collection terminology', 
     expect(english['金额核对完成后显示收款比例。']).toBe('Collection ratio will be shown after amount verification is completed.');
     expect(english['已确认到账']).toBe('Confirmed receipts');
     expect(english['到账核销记录']).toBe('Receipt reconciliation records');
+    expect(english['来源到账未找到']).toBe('Source receipt not found');
+    expect(english['查看到账流水']).toBe('View receipt transaction');
+    expect(english['尚无到账核销']).toBe('No receipt reconciliation yet');
     expect(english['回款']).toBe('Collections');
     // Legitimate bad-debt write-offs in en-US-reviewed.ts remain intact
     expect(reviewedEnglish['坏账核销']).toBe('Bad-debt write-off');

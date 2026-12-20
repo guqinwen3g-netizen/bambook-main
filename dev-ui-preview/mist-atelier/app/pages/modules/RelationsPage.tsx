@@ -294,7 +294,7 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
       facts: [
         { label: '身份', value: <span className="mist-row" style={{ gap: 4, flexWrap: 'wrap' }}>{identityPills(selected)}</span> },
         { label: '主联系人', value: main ? main.name + (main.role ? ' · ' + main.role : '') : contacts.length ? '未指定' : isCustomerMasked(selected) ? '仅负责人及同组可见' : '未登记' },
-        { label: '在手业务', value: b?.total ? `${b.total} 项` : '无' },
+        { label: '在手业务', value: b?.total ? ui`${b.total} 项` : uiText('无') },
         ...(b?.receivable.length ? [{ label: '未收款', value: b.receivable.map(([c, v]) => `${c} ${v.toLocaleString()}`).join('；') }] : []),
       ],
       extra: selected.hold ? <Banner tone="bad" title={uiText("往来已冻结")}>{selected.hold.reason || '报价、订单、采购处不能新增业务。'}</Banner> : undefined,
@@ -368,7 +368,7 @@ function RelationDetail({ r, state, can, canAdmin, showDetailReadOnly, customerM
       { label: '别名', value: aliasText ? <span className="mist-clamp-2" title={aliasText}>{aliasText}</span> : '—' },
       ...(customer ? [{ label: '客户负责人', value: customer.owner || '未指定' }, { label: '信用额度', value: customer.creditLimit ? <span className="mist-num">{customer.currency} {customer.creditLimit.toLocaleString('en-US')}</span> : '未设定' },
         { label: '未收发票', value: business.receivable.length ? <span className="mist-num">{business.receivable.map(([c, v]) => `${c} ${v.toLocaleString('en-US', { minimumFractionDigits: 2 })}`).join(' · ')}</span> : '无' }, { label: '结算条件', value: [customer.terms, customer.incoterm].filter(Boolean).join(' · ') || '未填' }] : []),
-      ...(supplier ? [{ label: '供应商类型', value: supplier.type }, { label: '交付周期', value: `${supplier.leadDays} 天` }] : []),
+      ...(supplier ? [{ label: '供应商类型', value: supplier.type }, { label: '交付周期', value: ui`${supplier.leadDays} 天` }] : []),
     ]} />
     {r.note && <p className="mist-sub">{r.note}</p>}
     <DetailBlock title={ui`在手业务 · ${business.total}`}>

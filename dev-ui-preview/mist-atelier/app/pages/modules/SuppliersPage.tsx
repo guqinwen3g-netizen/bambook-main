@@ -77,7 +77,7 @@ export function supplierFlags(s: MarketSupplier, day: string) {
   if (certs.some(c => c.key === 'expiring')) flags.push({ key: 'certExpiring', label: `认证 ${CERT_NEAR_DAYS} 天内到期`, tone: 'warn' });
   if (!certs.length) flags.push({ key: 'noCert', label: '未登记认证', tone: 'neutral' });
   if (!s.ratings?.length) flags.push({ key: 'unrated', label: '未评级', tone: 'neutral' });
-  if (s.status !== 'active' && supplierStatusOn(s, day) === 'active') flags.push({ key: 'scheduled', label: `${s.statusFrom} 起${s.status === 'paused' ? '暂停' : '停用'}`, tone: 'warn' });
+  if (s.status !== 'active' && supplierStatusOn(s, day) === 'active') flags.push({ key: 'scheduled', label: interfaceLocale() === 'en-US' ? (s.status === 'paused' ? `Pauses ${s.statusFrom}` : `Disables ${s.statusFrom}`) : `${s.statusFrom} 起${s.status === 'paused' ? '暂停' : '停用'}`, tone: 'warn' });
   return flags;
 }
 
