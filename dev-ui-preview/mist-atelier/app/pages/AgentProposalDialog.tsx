@@ -390,7 +390,7 @@ export function AgentProposalDialog(props: {
   const { proposal, state, incomingAccess, referenceAccess, taskClosePlans, commercialSampleLoanSources, canConfirmShippingBasis = false, scopeKey = '', onClose, run, getRevision, revision, onDone, onRejection, pendingRequestId, pendingDecision, onRecoverOriginal, onReplayOriginal } = props;
   const ws = useProposalWorkspaceHook();
   const session = useProposalSessionHook();
-  const effectiveScopeKey = JSON.stringify([scopeKey, session?.sessionKey || session?.user?.id || '', ws?.workspace?.id ?? '']);
+  const effectiveScopeKey = JSON.stringify([scopeKey, session?.sessionKey ?? '', session?.user?.id ?? '', ws?.workspace?.id ?? '']);
   const hasExplicitRevisionProp = Object.prototype.hasOwnProperty.call(props, 'revision');
   const renderedRevision = hasExplicitRevisionProp ? validRevision(revision) : validRevision(ws?.workspace?.revision);
   const hasGetRevision = !hasExplicitRevisionProp && typeof getRevision === 'function';
@@ -408,6 +408,7 @@ export function AgentProposalDialog(props: {
   const openRevisionRef=React.useRef<number|undefined>(undefined);
   const hasCapturedOpenRef=React.useRef(false);
   const computeLiveRevision=(sourceOverride?: number | undefined)=>{
+    if (hasExplicitRevisionProp) return renderedRevisionRef.current;
     const fromProp=sourceOverride!==undefined?validRevision(sourceOverride):renderedRevisionRef.current;
     const fromReceipt=lastReceiptRevisionRef.current;
     const candidate=fromProp!==undefined&&fromReceipt!==undefined?Math.max(fromProp,fromReceipt):(fromReceipt??fromProp);
@@ -416,6 +417,8 @@ export function AgentProposalDialog(props: {
     return candidate;
   };
   const noteReceiptRevision=(receipt:unknown,usedRevision:number|undefined)=>{
+    if(hasExplicitRevisionProp)return;
+    if(usedRevision===undefined&&!hasGetRevision&&renderedRevisionRef.current===undefined)return;
     const nextRev=validRevision((receipt as {revision?:unknown}|null)?.revision);
     if(nextRev!==undefined){
       lastReceiptRevisionRef.current=lastReceiptRevisionRef.current===undefined?nextRev:Math.max(lastReceiptRevisionRef.current,nextRev);
@@ -442,7 +445,7 @@ export function AgentProposalDialog(props: {
       hasCapturedOpenRef.current=false;
       busyLockRef.current=null;
     }
-    if(renderedRevision!==undefined&&consumedRevisionRef.current!==undefined&&renderedRevision>consumedRevisionRef.current){
+    if(!hasExplicitRevisionProp&&!hasGetRevision&&renderedRevision!==undefined&&consumedRevisionRef.current!==undefined&&renderedRevision>consumedRevisionRef.current){
       consumedRevisionRef.current=undefined;
     }
     if(scopeChanged||proposalChanged){
@@ -464,10 +467,15 @@ export function AgentProposalDialog(props: {
   React.useEffect(()=>{
     if(!hasGetRevision||!proposal?.id||hasCapturedOpenRef.current)return;
     const getterRev=validRevision(getRevisionRef.current?.());
-    if(getterRev!==undefined&&consumedRevisionRef.current!==undefined&&getterRev>consumedRevisionRef.current){
+    if(getterRev===undefined){
+      openRevisionRef.current=undefined;
+      hasCapturedOpenRef.current=true;
+      return;
+    }
+    if(consumedRevisionRef.current!==undefined&&getterRev>consumedRevisionRef.current){
       consumedRevisionRef.current=undefined;
     }
-    openRevisionRef.current=getterRev!==undefined?computeLiveRevision(getterRev):undefined;
+    openRevisionRef.current=computeLiveRevision(getterRev);
     hasCapturedOpenRef.current=true;
   },[effectiveScopeKey,proposal?.id,hasGetRevision,getRevision]);
   React.useEffect(() => { busyLockRef.current=null; setNote(''); setFailure(''); setPassword(''); setSignature(null);setPendingFailure(false);setMissingReceiptId(undefined);setBusy(false); }, [proposal?.id,effectiveScopeKey]);

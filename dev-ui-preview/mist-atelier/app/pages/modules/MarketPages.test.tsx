@@ -9,11 +9,11 @@ import {Nav} from '../../nav';
 import {ExportConfirmHost} from '../../runtime/ExportConfirmHost';
 import {createMistState,type MistContext} from '../../../../../server/src/shared/mistWorkspace';
 import {createMarketState,applyMarketCommand,type MarketState} from '../../../../../server/src/shared/mistMarket';
-const bridge=vi.hoisted(()=>({current:null as any}));
+const bridge=vi.hoisted(()=>({current:null as any, sessionKey:'fixed-mkt-sess', userId:'sales'}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>bridge.current}));
-vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:'sales'},hasPermission:()=>true,hasRole:()=>false,canAccessView:()=>true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
+vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({sessionKey:bridge.sessionKey,user:{id:bridge.userId},hasPermission:()=>true,hasRole:()=>false,canAccessView:()=>true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 let host:HTMLDivElement,root:Root|undefined;const go=vi.fn();
-beforeEach(()=>{(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;go.mockReset();let next=0;const ctx:MistContext={id:()=>`market-test-${++next}`,actorName:'业务员',now:'2026-10-13T00:00:00.000Z'};const state=createMistState(ctx,'empty');state.market=createMarketState(ctx,state);state.customers=[{id:'c1',name:'现有客户',code:'C1',country:'',city:'',industry:'',owner:'业务员',grade:'',currency:'USD',terms:'',incoterm:'',categories:'',creditLimit:0,since:''}];applyMarketCommand(state,{type:'market.product.save',payload:{input:{sku:'P-001',name:'真实羊毛面料',category:'fabric',season:'AW26',supplierId:'',supplierCode:'',composition:'羊毛',specification:'150cm',color:'米色',unit:'米',cost:'0.10',currency:'USD',sourceDevId:'',sourceVersionId:''}}},ctx);bridge.current={state,loading:false,saving:false,error:'',pending:null,pendingCreate:null,run:vi.fn(async()=>({requestId:'req-1',revision:1,result:{id:'saved-quote'}})),uploadFile:vi.fn(),downloadFile:vi.fn(),refresh:vi.fn()};});
+beforeEach(()=>{(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;bridge.sessionKey='fixed-mkt-sess';bridge.userId='sales';go.mockReset();let next=0;const ctx:MistContext={id:()=>`market-test-${++next}`,actorName:'业务员',now:'2026-10-13T00:00:00.000Z'};const state=createMistState(ctx,'empty');state.market=createMarketState(ctx,state);state.customers=[{id:'c1',name:'现有客户',code:'C1',country:'',city:'',industry:'',owner:'业务员',grade:'',currency:'USD',terms:'',incoterm:'',categories:'',creditLimit:0,since:''}];applyMarketCommand(state,{type:'market.product.save',payload:{input:{sku:'P-001',name:'真实羊毛面料',category:'fabric',season:'AW26',supplierId:'',supplierCode:'',composition:'羊毛',specification:'150cm',color:'米色',unit:'米',cost:'0.10',currency:'USD',sourceDevId:'',sourceVersionId:''}}},ctx);bridge.current={state,loading:false,saving:false,error:'',pending:null,pendingCreate:null,run:vi.fn(async()=>({requestId:'req-1',revision:1,result:{id:'saved-quote'}})),uploadFile:vi.fn(),downloadFile:vi.fn(),refresh:vi.fn()};});
 afterEach(async()=>{if(root)await act(async()=>root!.unmount());root=undefined;host?.remove();vi.useRealTimers();});
 async function mount(view:string,id?:string,section?:string,detail?:'full'){host=document.createElement('div');document.body.append(host);root=createRoot(host);const Page=MARKET_PAGES[view];await act(async()=>root!.render(<Nav.Provider value={{route:{view,id,section,detail:detail??((view==='quotations'||view==='relations')&&id?'full':undefined)},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><ExportConfirmHost scope="test"/><Page/></Nav.Provider>));}
 async function click(label:string){const button=[...document.body.querySelectorAll('button')].find(b=>b.textContent?.trim()===label);expect(button,label).toBeTruthy();await act(async()=>button!.click());}
@@ -565,8 +565,15 @@ describe('quotation editor source concurrency',()=>{
    { type: 'market.attachment.set', payload: { kind: 'product', id: product.id, fileIds: [] } },
    { expectedRevision: 10 },
   );
+  // Retry clicking 移除 after failure MUST still send 10 (not 12)
+  b.run.mockResolvedValueOnce({ requestId: 'retry-att', revision: 13, result: { id: product.id } });
+  await click('移除');
+  expect(b.run).toHaveBeenLastCalledWith(
+   { type: 'market.attachment.set', payload: { kind: 'product', id: product.id, fileIds: [] } },
+   { expectedRevision: 10 },
+  );
 
-  // 2) row.fileIds update recaptures live revision (12)
+  // 2) row.fileIds update recaptures live revision (13 from retry receipt)
   product.fileIds = [file1.id, file2.id];
   await reroute('products', product.id, undefined, 'full');
   let resolveOld!: (v: any) => void;
@@ -574,7 +581,7 @@ describe('quotation editor source concurrency',()=>{
   await click('移除');
   expect(b.run).toHaveBeenLastCalledWith(
    { type: 'market.attachment.set', payload: { kind: 'product', id: product.id, fileIds: [file2.id] } },
-   { expectedRevision: 12 },
+   { expectedRevision: 13 },
   );
 
   // 3) A -> B -> A discards stale receipt revision (99) so next write uses current revision (12)
@@ -588,6 +595,17 @@ describe('quotation editor source concurrency',()=>{
   expect(b.run).toHaveBeenLastCalledWith(
    { type: 'market.attachment.set', payload: { kind: 'product', id: product.id, fileIds: [file2.id] } },
    { expectedRevision: 12 },
+  );
+
+  // 4) Fixed sessionKey + switching session.user?.id resets receipt revision (13 -> 4)
+  bridge.userId = 'sales-other';
+  b.workspace = { id: 'ws-att-a', revision: 4 };
+  await reroute('products', product.id, undefined, 'full');
+  b.run.mockResolvedValueOnce({ requestId: 'user-att', revision: 5, result: { id: product.id } });
+  await click('移除');
+  expect(b.run).toHaveBeenLastCalledWith(
+   { type: 'market.attachment.set', payload: { kind: 'product', id: product.id, fileIds: [file2.id] } },
+   { expectedRevision: 4 },
   );
  });
 });

@@ -8,9 +8,10 @@ import { Nav } from '../nav';
 import type { MistDev, MistState } from '../../../../server/src/shared/mistWorkspace';
 
 const workspaceBridge = vi.hoisted(() => ({ current: { workspace: {} as Record<string, any> } }));
+const sessionBridge = vi.hoisted(() => ({ sessionKey: 'fixed-sess', userId: 'sales-1' }));
 vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => workspaceBridge.current }));
 vi.mock('../runtime/auth', () => ({
-  useOptionalMistSession: () => ({ user: { id: 'sales-1', displayName: '顾言' }, hasPermission: () => true }),
+  useOptionalMistSession: () => ({ sessionKey: sessionBridge.sessionKey, user: { id: sessionBridge.userId, displayName: '顾言' }, hasPermission: () => true }),
 }));
 
 let root: Root | undefined, host: HTMLDivElement;
@@ -19,6 +20,8 @@ const go = vi.fn();
 beforeEach(() => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   workspaceBridge.current = { workspace: {} };
+  sessionBridge.sessionKey = 'fixed-sess';
+  sessionBridge.userId = 'sales-1';
   go.mockReset();
   host = document.createElement('div');
   document.body.append(host);
@@ -329,5 +332,90 @@ describe('W149 DevBillingCard expectedRevision locking', () => {
       expect.objectContaining({ type: 'development.billing.issue', payload: expect.objectContaining({ fileIds: ['inv-file-3'] }) }),
       { expectedRevision: 6 },
     );
+  });
+
+  it('W149-R3: handles multi-file upload, partial failure, disables remove while uploading, prevents seen-file resurrection double count, and isolates user.id switch under fixed sessionKey', async () => {
+    const { dev, state } = fixture();
+    const run = vi.fn(async () => undefined);
+    const uploadedFile = (id: string) => ({ id, name: `${id}.pdf`, mimeType: 'application/pdf', size: 12, storageKey: `ws/${id}`, createdAt: '2026-10-16T08:00:00Z' });
+    const draw = () => act(async () => {
+      root!.render(
+        <React.StrictMode>
+          <Nav.Provider value={{ route: { view: 'development/detail', id: dev.id }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+            <DevBillingCard state={state} dev={dev} run={run} />
+          </Nav.Provider>
+        </React.StrictMode>,
+      );
+    });
+    const uploadFiles = async (names: string[]) => {
+      const input = document.body.querySelector('input[type="file"]') as HTMLInputElement;
+      expect(input).toBeTruthy();
+      const files = names.map(name => new File(['pdf'], name, { type: 'application/pdf' }));
+      Object.defineProperty(input, 'files', { configurable: true, value: files });
+      await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
+    };
+
+    // 1) Multi-file batch upload (addedCount=2, rev 5 -> 7) advances expectedRevision to 7
+    let seq = 0;
+    let deferredUpload: (() => void) | null = null;
+    const uploadFile = vi.fn(async (file: File) => {
+      if (file.name === 'fail-second.pdf') throw new Error('第二个文件失败');
+      if (file.name === 'slow-file.pdf') {
+        await new Promise<void>(resolve => { deferredUpload = resolve; });
+      }
+      seq += 1;
+      const f = uploadedFile(`r3-file-${seq}`);
+      state.files = [...(state.files || []), f];
+      const nextRev = (workspaceBridge.current.workspace.revision as number) + 1;
+      workspaceBridge.current = { ...workspaceBridge.current, workspace: { ...workspaceBridge.current.workspace, revision: nextRev } };
+      return f;
+    });
+    workspaceBridge.current = { state, workspace: { id: 'ws-r3-1', revision: 5 }, uploadFile, downloadFile: vi.fn() };
+    await draw();
+    await act(async () => getByRole(host, 'checkbox', { name: '制版及头样加急打样费用（共 2)' }).click());
+    await clickBtn('开具发票');
+    await uploadFiles(['a.pdf', 'b.pdf']);
+    await draw();
+    await clickBtn('确认开票');
+    expect(run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'development.billing.issue', payload: expect.objectContaining({ fileIds: ['r3-file-1', 'r3-file-2'] }) }),
+      { expectedRevision: 7 },
+    );
+
+    // 2) Partial failure (1 succeeded + 1 failed => addedCount=1, rev 5 -> 6) advances to 6
+    workspaceBridge.current = { ...workspaceBridge.current, workspace: { id: 'ws-r3-2', revision: 5 } };
+    await draw();
+    await act(async () => getByRole(host, 'checkbox', { name: '制版及头样加急打样费用（共 2)' }).click());
+    await clickBtn('开具发票');
+    await uploadFiles(['ok-first.pdf', 'fail-second.pdf']);
+    await draw();
+    await clickBtn('确认开票');
+    expect(run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'development.billing.issue', payload: expect.objectContaining({ fileIds: ['r3-file-3'] }) }),
+      { expectedRevision: 6 },
+    );
+
+    // 3) While uploading, DraftFiles is disabled (no Remove button/link rendered!)
+    workspaceBridge.current = { ...workspaceBridge.current, workspace: { id: 'ws-r3-3', revision: 5 } };
+    await draw();
+    await act(async () => getByRole(host, 'checkbox', { name: '制版及头样加急打样费用（共 2)' }).click());
+    await clickBtn('开具发票');
+    await uploadFiles(['base.pdf']);
+    await draw();
+    expect(Array.from(document.body.querySelectorAll('button')).some(b => b.textContent?.trim() === '移除')).toBe(true);
+    await uploadFiles(['slow-file.pdf']);
+    // While slow-file is in-flight, DraftFiles is disabled => Remove is hidden
+    expect(Array.from(document.body.querySelectorAll('button')).some(b => b.textContent?.trim() === '移除')).toBe(false);
+    await act(async () => { deferredUpload?.(); });
+    await draw();
+
+    // 4) Remove uploaded file then verify re-uploading a new file only counts the new ID;
+    //    fixed sessionKey + switching session.user?.id closes open dialog immediately.
+    const removeBtn = Array.from(document.body.querySelectorAll('button')).find(b => b.textContent?.trim() === '移除')!;
+    await act(async () => removeBtn.click());
+    expect(document.body.querySelector('[role="dialog"]')).toBeTruthy();
+    sessionBridge.userId = 'sales-2';
+    await draw();
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
   });
 });

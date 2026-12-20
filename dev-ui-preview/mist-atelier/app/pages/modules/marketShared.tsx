@@ -99,7 +99,7 @@ export function MarketAttachments(props: MarketAttachmentsProps) {
 
 function MarketAttachmentEditor({ kind, row, locked = false, bare = false }: MarketAttachmentsProps) {
   const w = useMarket(), op = useMarketOperation();
-  const workspaceScopeKey = JSON.stringify([w.session?.sessionKey || w.session?.user?.id || '', w.workspace?.id ?? '']);
+  const workspaceScopeKey = JSON.stringify([w.session?.sessionKey ?? '', w.session?.user?.id ?? '', w.workspace?.id ?? '']);
   const workspaceRevision = validRevision(w.workspace?.revision);
   const rowFileSig = row.fileIds.join('\0');
   const workspaceRevisionRef = React.useRef<number | undefined>(workspaceRevision);
@@ -179,7 +179,7 @@ function MarketAttachmentEditor({ kind, row, locked = false, bare = false }: Mar
 
 export function MarketProductLinks({ kind, row, canWrite }: { kind: 'trend' | 'campaign' | 'lookbook'; row: MarketTrend | MarketCampaign | MarketLookbook; canWrite: boolean }) {
   const w = useMarket(), op = useMarketOperation(), [open, setOpen] = useRouteDraft(false), [selected, setSelected] = useRouteDraft<string[]>(() => [...row.productIds]);
-  const workspaceScopeKey = JSON.stringify([w.session?.sessionKey || w.session?.user?.id || '', w.workspace?.id ?? '']);
+  const workspaceScopeKey = JSON.stringify([w.session?.sessionKey ?? '', w.session?.user?.id ?? '', w.workspace?.id ?? '']);
   const scopeKey = JSON.stringify([workspaceScopeKey, kind, row.id]);
   const workspaceRevision = validRevision(w.workspace?.revision);
   const workspaceRevisionRef = React.useRef<number | undefined>(workspaceRevision);

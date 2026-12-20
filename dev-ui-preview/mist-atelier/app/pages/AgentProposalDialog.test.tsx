@@ -1057,6 +1057,43 @@ describe('W149 AgentProposalDialog single proposal expectedRevision locking', ()
       await act(async () => { resolveOld({ revision: 99 }); });
       expect(onDoneEpoch).not.toHaveBeenCalled();
       expect(onCloseEpoch).not.toHaveBeenCalled();
+
+      // 5) Controlled revision prop is strictly single source of truth:
+      //    receipt { revision: 9 } MUST NOT override parent dropping revision to undefined.
+      const runCtrl = vi.fn().mockResolvedValueOnce({ revision: 9 }).mockResolvedValueOnce(undefined);
+      const renderCtrl = (id: string, revision: number | undefined) => act(async () => {
+        root.render(
+          <React.StrictMode>
+            <MistRoot>
+              <AgentProposalDialog proposal={mkProposal(id) as any} scopeKey="ws-single:u1" revision={revision} run={runCtrl} onDone={() => {}} onClose={() => {}} />
+            </MistRoot>
+          </React.StrictMode>,
+        );
+      });
+      await renderCtrl('p-c1', 5);
+      await clickBtn('确认执行');
+      expect(runCtrl).toHaveBeenLastCalledWith({ type: 'agent.proposal.confirm', payload: { id: 'p-c1' } }, { expectedRevision: 5 });
+      await renderCtrl('p-c2', undefined);
+      await clickBtn('确认执行');
+      expect(runCtrl).toHaveBeenLastCalledWith({ type: 'agent.proposal.confirm', payload: { id: 'p-c2' } }, undefined);
+
+      // 6) Uncontrolled mode with no environment revision must NOT record a phantom receipt revision.
+      const runUnc = vi.fn().mockResolvedValueOnce({ revision: 7 }).mockResolvedValueOnce(undefined);
+      const renderUnc = (id: string) => act(async () => {
+        root.render(
+          <React.StrictMode>
+            <MistRoot>
+              <AgentProposalDialog proposal={mkProposal(id) as any} scopeKey="ws-unc:u1" run={runUnc} onDone={() => {}} onClose={() => {}} />
+            </MistRoot>
+          </React.StrictMode>,
+        );
+      });
+      await renderUnc('p-u1');
+      await clickBtn('确认执行');
+      expect(runUnc).toHaveBeenLastCalledWith({ type: 'agent.proposal.confirm', payload: { id: 'p-u1' } }, undefined);
+      await renderUnc('p-u2');
+      await clickBtn('确认执行');
+      expect(runUnc).toHaveBeenLastCalledWith({ type: 'agent.proposal.confirm', payload: { id: 'p-u2' } }, undefined);
     } finally {
       act(() => root.unmount());
       host.remove();

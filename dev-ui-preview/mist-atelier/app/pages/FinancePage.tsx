@@ -225,7 +225,7 @@ export function FinancePage() {
   const { state, loading, error, run, refresh, saving, pending, recover }=workspace;
   usePendingRecoveryClaim(!!pending);
   const scope=`${workspace.workspace?.id||''}:${workspace.workspace?.ownerId||''}`;
-  const workspaceScopeKey=JSON.stringify([session.sessionKey||session.user?.id||'',workspace.workspace?.id??'',workspace.workspace?.ownerId??'']);
+  const workspaceScopeKey=JSON.stringify([session.sessionKey??'',session.user?.id??'',workspace.workspace?.id??'',workspace.workspace?.ownerId??'']);
   const workspaceRevision=validRevision(workspace.workspace?.revision);
   const activeScope=React.useRef(scope);
   const activeWorkspaceScopeRef=React.useRef(workspaceScopeKey);

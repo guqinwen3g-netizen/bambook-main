@@ -45,7 +45,7 @@ export function DevBillingCard({ state, dev, disabled, run }: Props) {
   const ws = useBillingWorkspaceHook();
   const incomingAccess = ws?.workspace?.developmentIncomingAccess;
   const { go } = useNav(), session = useOptionalMistSession();
-  const workspaceScopeKey = JSON.stringify([session?.sessionKey || session?.user?.id || '', ws?.workspace?.id ?? '']);
+  const workspaceScopeKey = JSON.stringify([session?.sessionKey ?? '', session?.user?.id ?? '', ws?.workspace?.id ?? '']);
   const scopeKey = JSON.stringify([workspaceScopeKey, dev.id]);
   const workspaceRevision = validRevision(ws?.workspace?.revision);
   const [action, setAction] = React.useState<Action | null>(null), [selected, setSelected] = React.useState<string[]>([]);
@@ -64,6 +64,7 @@ export function DevBillingCard({ state, dev, disabled, run }: Props) {
   const dialogRevisionRef = React.useRef<number | undefined>(undefined);
   const dialogGenRef = React.useRef(0);
   const fileIdsRef = React.useRef<string[]>([]);
+  const seenFileIdsRef = React.useRef<Set<string>>(new Set());
   const pendingSelfUploadRef = React.useRef<{ expectedBefore: number; addedCount: number; epoch: number; dialogGen: number } | null>(null);
   const computeLiveRevision = () => {
     const fromWorkspace = workspaceRevisionRef.current;
@@ -103,6 +104,7 @@ export function DevBillingCard({ state, dev, disabled, run }: Props) {
       dialogGenRef.current += 1;
       dialogRevisionRef.current = undefined;
       fileIdsRef.current = [];
+      seenFileIdsRef.current = new Set();
       pendingSelfUploadRef.current = null;
       lock.current = null;
       setBusy(false);
@@ -140,6 +142,7 @@ export function DevBillingCard({ state, dev, disabled, run }: Props) {
     dialogGenRef.current += 1;
     dialogRevisionRef.current = undefined;
     fileIdsRef.current = [];
+    seenFileIdsRef.current = new Set();
     pendingSelfUploadRef.current = null;
     setAction(null);
   };
@@ -147,6 +150,7 @@ export function DevBillingCard({ state, dev, disabled, run }: Props) {
     dialogGenRef.current += 1;
     dialogRevisionRef.current = computeLiveRevision();
     fileIdsRef.current = [];
+    seenFileIdsRef.current = new Set();
     pendingSelfUploadRef.current = null;
     const year = today().slice(0, 4), prefix = `DI-${year}-`;
     const next = state.invoices.filter(row => row.code.startsWith(prefix)).reduce((n, row) => {
@@ -157,8 +161,8 @@ export function DevBillingCard({ state, dev, disabled, run }: Props) {
     setFileIds([]); setFailure(''); setAction(kind);
   };
   const handleInvoiceFilesChange = (nextIds: string[]) => {
-    const prevSet = new Set(fileIdsRef.current);
-    const addedCount = nextIds.filter(id => !prevSet.has(id)).length;
+    const addedCount = nextIds.filter(id => !seenFileIdsRef.current.has(id)).length;
+    for (const id of nextIds) seenFileIdsRef.current.add(id);
     fileIdsRef.current = nextIds;
     if (addedCount > 0 && action === 'invoice' && dialogRevisionRef.current !== undefined) {
       const existing = pendingSelfUploadRef.current;
@@ -202,6 +206,7 @@ export function DevBillingCard({ state, dev, disabled, run }: Props) {
         dialogGenRef.current += 1;
         dialogRevisionRef.current = undefined;
         fileIdsRef.current = [];
+        seenFileIdsRef.current = new Set();
         pendingSelfUploadRef.current = null;
         setAction(null);
         if (submittedAction === 'invoice') setSelected([]);
@@ -238,7 +243,7 @@ export function DevBillingCard({ state, dev, disabled, run }: Props) {
         {(action === 'charge' || action === 'expense') && <><Field label={uiText('范围')}><Select aria-label={uiText('范围')} value={form.version} options={versionOptions} onChange={e => update('version', e.target.value)} /></Field><Field label={uiText(action === 'charge' ? '收费内容' : '费用说明')} required><TextInput aria-label={uiText(action === 'charge' ? '收费内容' : '费用说明')} value={form.description} onChange={e => update('description', e.target.value)} /></Field></>}
         {(action === 'making' || action === 'expense' || action === 'charge') && <><Field label={uiText('金额')} required><TextInput aria-label={uiText('金额')} inputMode="decimal" value={form.amount} onChange={e => update('amount', e.target.value)} /></Field><Field label={uiText('币种')} required><OptionInput ariaLabel="币种" strict options={CURRENCIES} value={form.currency} onChange={value => update('currency', value)} /></Field></>}
         {(action === 'charge' || action === 'withdraw' || action === 'void') && <Field label={uiText(action === 'charge' ? '收费约定依据' : action === 'void' ? '作废原因' : '撤回原因')} required full><TextArea aria-label={uiText(action === 'charge' ? '收费约定依据' : action === 'void' ? '作废原因' : '撤回原因')} value={form.evidence} onChange={e => update('evidence', e.target.value)} /></Field>}
-        {action === 'invoice' && <><Field label={uiText('发票编号')} required><TextInput aria-label={uiText('发票编号')} value={form.number} onChange={e => update('number', e.target.value)} /></Field><Field label={uiText('到期日')} required><TextInput aria-label={uiText('到期日')} type="date" value={form.date} onChange={e => update('date', e.target.value)} /></Field>{mixed && <Banner tone="warn" title={uiText('不同币种须分别开票')} />}<Field label={uiText('发票原件')} required full><DraftFiles ids={fileIds} onChange={handleInvoiceFilesChange} onBusyChange={setUploading} disabled={busy || !!disabled} hint="上传开发发票" /></Field></>}
+        {action === 'invoice' && <><Field label={uiText('发票编号')} required><TextInput aria-label={uiText('发票编号')} value={form.number} onChange={e => update('number', e.target.value)} /></Field><Field label={uiText('到期日')} required><TextInput aria-label={uiText('到期日')} type="date" value={form.date} onChange={e => update('date', e.target.value)} /></Field>{mixed && <Banner tone="warn" title={uiText('不同币种须分别开票')} />}<Field label={uiText('发票原件')} required full><DraftFiles ids={fileIds} onChange={handleInvoiceFilesChange} onBusyChange={setUploading} disabled={blocked} hint="上传开发发票" /></Field></>}
         {action === 'expense' && <Field label={uiText('费用日期')} required><TextInput aria-label={uiText('费用日期')} type="date" value={form.date} onChange={e => update('date', e.target.value)} /></Field>}
       </FormGrid>
     </Dialog>

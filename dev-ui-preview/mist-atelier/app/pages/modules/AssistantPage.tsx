@@ -115,7 +115,7 @@ export function AssistantPage() {
   const originTaskId = nav.route.section === 'task-origin' ? nav.route.id : undefined;
   const w = usePlatform(), [kind, setKind] = React.useState('orders'), [query, setQuery] = React.useState(''), [editor, setEditor] = useRouteDraft<ModuleEditorSpec | null>(null);
   const scope = w.session.sessionKey + ':' + (w.workspace?.id ?? '');
-  const workspaceScopeKey = JSON.stringify([w.session.sessionKey || w.session.user?.id || '', w.workspace?.id ?? '']);
+  const workspaceScopeKey = JSON.stringify([w.session.sessionKey ?? '', w.session.user?.id ?? '', w.workspace?.id ?? '']);
   const workspaceRevision = validRevision(w.workspace?.revision);
   const [receiptRevState, setReceiptRevState] = React.useState<{ scopeKey: string; revision: number } | null>(null);
   const [consumedRevState, setConsumedRevState] = React.useState<{ scopeKey: string; revision: number } | null>(null);
