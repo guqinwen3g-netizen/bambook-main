@@ -1272,4 +1272,167 @@ describe('Wave 142 Pack D: 国内增值税部分退税/冲减累计拆分与尾�
     expect(netDebitMinor(tinyRows, ACCOUNTS.outputVat[0])).toBe(0);
     expect(netDebitMinor(tinyRows, ACCOUNTS.receivable[0])).toBe(0);
   });
+
+  it('NIT-2: 无关历史月份与出口 export_ci 异常 writeoff 不误伤当月；当月 domestic_vat 非法税额/税率/冲减金额统一抛 DATA_INVALID', () => {
+    // 1) 无关历史月份（2026-09）的 domestic_vat 坏数据 + 出口 export_ci 发票异常 writeoff（负数 / NaN）均不误伤 2026-10 正常导出
+    const isolated = createMistState(ctx, 'empty');
+    isolated.invoices.push(
+      makeDomesticInvoice({
+        id: 'dvi-hist-bad', code: 'DVI-HIST-BAD', issuedAt: '2026-08-01',
+        writeoffs: [
+          { id: 'wo-hist-nan', kind: 'correction', currency: 'CNY', amount: Number.NaN, reason: '历史脏数据', at: '2026-09-10T02:00:00Z', actor: '林舒' },
+          { id: 'wo-hist-neg', kind: 'correction', currency: 'CNY', amount: -5, reason: '历史负额', at: '2026-09-11T02:00:00Z', actor: '林舒' },
+        ],
+      }) as any,
+      {
+        id: 'ci-exp-bad', code: 'CI-EXP-BAD', orderId: 'o-exp', order: 'SO-EXP', customerId: 'c-exp', customer: '海外客户',
+        due: '2026-11-30', issuedAt: '2026-08-01', amount: 100, open: 100, currency: 'USD', financeStatus: 'confirmed',
+        writeoffs: [
+          { id: 'wo-exp-nan', kind: 'correction', currency: 'USD', amount: Number.NaN, reason: '出口历史脏数据', at: '2026-09-12T02:00:00Z', actor: '林舒' },
+          { id: 'wo-exp-neg', kind: 'correction', currency: 'USD', amount: -10, reason: '出口负额', at: '2026-09-13T02:00:00Z', actor: '林舒' },
+        ],
+      } as any,
+      makeDomesticInvoice({ id: 'dvi-ok', code: 'DVI-OK', issuedAt: '2026-10-05' }) as any,
+    );
+    const okRows = monthlyVouchers(isolated, '2026-10');
+    assertAllBalancedAndNonNegative(okRows);
+    expect(okRows.filter(l => l.source === 'DVI-OK').length).toBe(3);
+
+    // 2) 当月 domestic_vat 异常统一抛 DATA_INVALID（而非 VALIDATION）
+    const expectDataInvalid = (state: ReturnType<typeof createMistState>, pattern: RegExp) => {
+      try {
+        monthlyVouchers(state, '2026-10');
+        throw new Error('Expected DATA_INVALID');
+      } catch (err: any) {
+        expect(err?.code).toBe('DATA_INVALID');
+        expect(String(err?.message)).toMatch(pattern);
+      }
+    };
+
+    const withOctWriteoff = (invOverrides: Record<string, unknown>, woOverrides: Record<string, unknown> = {}) => {
+      const s = createMistState(ctx, 'empty');
+      s.invoices.push(makeDomesticInvoice({
+        issuedAt: '2026-09-01',
+        ...invOverrides,
+        writeoffs: [{ id: 'wo-bad', kind: 'correction', currency: 'CNY', amount: 5, reason: '测试', at: '2026-10-10T02:00:00Z', actor: '林舒', ...woOverrides }],
+      }) as any);
+      return s;
+    };
+
+    expectDataInvalid(withOctWriteoff({ taxAmount: undefined }), /缺少有效税额/);
+    expectDataInvalid(withOctWriteoff({ taxAmount: -0.01 }), /缺少有效税额/);
+    expectDataInvalid(withOctWriteoff({ vatRate: 101 }), /缺少有效税率/);
+    expectDataInvalid(withOctWriteoff({ vatRate: 13.123 }), /缺少有效税率/);
+    expectDataInvalid(withOctWriteoff({ vatRate: 0, taxAmount: 1 }), /税率为 0% 但落库税额大于 0/);
+    expectDataInvalid(withOctWriteoff({}, { amount: -5 }), /冲减金额无效/);
+    expectDataInvalid(withOctWriteoff({}, { amount: Number.NaN }), /冲减金额无效/);
+    // 同一当月 domestic_vat 发票另含坏日期冲减时，vatAdjSplits 明确抛 DATA_INVALID（而非 RangeError）
+    const mixedBadDate = createMistState(ctx, 'empty');
+    mixedBadDate.invoices.push(makeDomesticInvoice({
+      issuedAt: '2026-09-01',
+      writeoffs: [
+        { id: 'wo-ok', kind: 'correction', currency: 'CNY', amount: 5, reason: '当月正常', at: '2026-10-10T02:00:00Z', actor: '林舒' },
+        { id: 'wo-bad-date', kind: 'correction', currency: 'CNY', amount: 1, reason: '坏日期', at: 'not-a-date', actor: '林舒' },
+      ],
+    }) as any);
+    expectDataInvalid(mixedBadDate, /调整日期缺失或无效/);
+  });
+
+  it('NIT-2: 跨月 payment.reversalOf 配对冲回后再补退精确归零', () => {
+    const state = createMistState(ctx, 'empty');
+    state.invoices.push(makeDomesticInvoice({ issuedAt: '2026-10-01' }) as any);
+    state.platform.credits.push(
+      { id: 'cn-r1', code: 'CN-R1', claimId: 'cl-1', sourceInvoiceId: 'dvi-10', customerId: 'c-dom', currency: 'CNY', amount: 5, createdAt: '2026-10-05T02:00:00Z' } as any,
+      { id: 'cn-r2', code: 'CN-R2', claimId: 'cl-2', sourceInvoiceId: 'dvi-10', customerId: 'c-dom', currency: 'CNY', amount: 5, createdAt: '2026-10-08T02:00:00Z' } as any,
+      { id: 'cn-r3', code: 'CN-R3', claimId: 'cl-3', sourceInvoiceId: 'dvi-10', customerId: 'c-dom', currency: 'CNY', amount: 5, createdAt: '2026-12-05T02:00:00Z' } as any,
+    );
+    state.platform.creditApplications.push(
+      { id: 'ca-r1', creditId: 'cn-r1', paymentId: 'pay-r1', amount: 5, at: '2026-10-05T04:00:00Z', actor: '林舒' } as any,
+      { id: 'ca-r2', creditId: 'cn-r2', paymentId: 'pay-r2', amount: 5, at: '2026-10-08T04:00:00Z', actor: '林舒' } as any,
+      { id: 'ca-r3', creditId: 'cn-r3', paymentId: 'pay-r3', amount: 5, at: '2026-12-05T04:00:00Z', actor: '林舒' } as any,
+    );
+    state.payments.push(
+      { id: 'pay-r1', code: 'PV-R1', date: '2026-10-05', payee: '华东客户', amount: 5, currency: 'CNY', ref: '退款1' },
+      { id: 'pay-r2', code: 'PV-R2', date: '2026-10-08', payee: '华东客户', amount: 5, currency: 'CNY', ref: '退款2' },
+      { id: 'pay-r1-rev', code: 'PV-R1-REV', date: '2026-11-02', payee: '华东客户', amount: -5, currency: 'CNY', ref: '退票冲回', reversalOf: 'pay-r1' },
+      { id: 'pay-r3', code: 'PV-R3', date: '2026-12-05', payee: '华东客户', amount: 5, currency: 'CNY', ref: '重付补退' },
+    );
+
+    const oct = monthlyVouchers(state, '2026-10');
+    const nov = monthlyVouchers(state, '2026-11');
+    const dec = monthlyVouchers(state, '2026-12');
+    assertAllBalancedAndNonNegative(oct);
+    assertAllBalancedAndNonNegative(nov);
+    assertAllBalancedAndNonNegative(dec);
+
+    // 10 月：PV-R1 (4.42/0.58) + PV-R2 (4.43/0.57)
+    expect(oct.filter(l => l.source === 'PV-R1').map(l => [l.account, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.revenue[0], 4.42, null],
+      [ACCOUNTS.outputVat[0], 0.58, null],
+      [ACCOUNTS.bank[0], null, 5],
+    ]);
+    expect(oct.filter(l => l.source === 'PV-R2').map(l => [l.account, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.revenue[0], 4.43, null],
+      [ACCOUNTS.outputVat[0], 0.57, null],
+      [ACCOUNTS.bank[0], null, 5],
+    ]);
+    // 11 月：PV-R1-REV 精确镜像恢复 PV-R1 (4.42/0.58)
+    expect(nov.filter(l => l.source === 'PV-R1-REV').map(l => [l.account, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.bank[0], 5, null],
+      [ACCOUNTS.revenue[0], null, 4.42],
+      [ACCOUNTS.outputVat[0], null, 0.58],
+    ]);
+    // 12 月：补退 PV-R3 末笔轧差 (4.42/0.58)
+    expect(dec.filter(l => l.source === 'PV-R3').map(l => [l.account, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.revenue[0], 4.42, null],
+      [ACCOUNTS.outputVat[0], 0.58, null],
+      [ACCOUNTS.bank[0], null, 5],
+    ]);
+    const all = [...oct, ...nov, ...dec];
+    expect(netDebitMinor(all, ACCOUNTS.revenue[0])).toBe(0);
+    expect(netDebitMinor(all, ACCOUNTS.outputVat[0])).toBe(0);
+    expect(netDebitMinor(all, ACCOUNTS.receivable[0])).toBe(1000);
+    expect(netDebitMinor(all, ACCOUNTS.bank[0])).toBe(-1000);
+  });
+
+  it('NIT-2: payment.reversalOf 与 writeoff.reversed.at 早于原单日期显式抛 DATA_INVALID', () => {
+    const badPay = createMistState(ctx, 'empty');
+    badPay.invoices.push(makeDomesticInvoice({ issuedAt: '2026-09-01' }) as any);
+    badPay.platform.credits.push(
+      { id: 'cn-bp', code: 'CN-BP', claimId: 'cl-bp', sourceInvoiceId: 'dvi-10', customerId: 'c-dom', currency: 'CNY', amount: 5, createdAt: '2026-10-10T02:00:00Z' } as any,
+    );
+    badPay.platform.creditApplications.push(
+      { id: 'ca-bp', creditId: 'cn-bp', paymentId: 'pay-bp', amount: 5, at: '2026-10-10T02:00:00Z', actor: '林舒' } as any,
+    );
+    badPay.payments.push(
+      { id: 'pay-bp', code: 'PV-BP', date: '2026-10-15', payee: '华东客户', amount: 5, currency: 'CNY', ref: '原付款' },
+      { id: 'pay-bp-rev', code: 'PV-BP-REV', date: '2026-10-12', payee: '华东客户', amount: -5, currency: 'CNY', ref: '早于原单冲回', reversalOf: 'pay-bp' },
+    );
+    try {
+      monthlyVouchers(badPay, '2026-10');
+      throw new Error('Expected DATA_INVALID');
+    } catch (err: any) {
+      expect(err?.code).toBe('DATA_INVALID');
+      expect(String(err?.message)).toMatch(/冲回日期早于原单日期/);
+    }
+
+    const badWo = createMistState(ctx, 'empty');
+    badWo.invoices.push(makeDomesticInvoice({
+      issuedAt: '2026-09-01',
+      writeoffs: [
+        {
+          id: 'wo-early', kind: 'correction', currency: 'CNY', amount: 5, reason: '时序倒挂',
+          at: '2026-10-15T02:00:00Z', actor: '林舒',
+          reversed: { at: '2026-10-12T02:00:00Z', actor: '林舒', reason: '早于原单冲回' },
+        },
+      ],
+    }) as any);
+    try {
+      monthlyVouchers(badWo, '2026-10');
+      throw new Error('Expected DATA_INVALID');
+    } catch (err: any) {
+      expect(err?.code).toBe('DATA_INVALID');
+      expect(String(err?.message)).toMatch(/冲回日期早于原单日期/);
+    }
+  });
 });

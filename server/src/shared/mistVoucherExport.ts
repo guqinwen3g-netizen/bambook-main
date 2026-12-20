@@ -193,10 +193,10 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
     reversesKey?: string;
     kind: VatAdjKind;
     direction: 'debitRevenue' | 'creditRevenue';
-    date: string;
+    date: string | null;
     timeRank: 0 | 1 | 2;
     timeMs: number;
-    grossMinor: number;
+    rawAmount: unknown;
     currency: string;
     invoice: MistInvoice;
     inMonth: boolean;
@@ -212,6 +212,27 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
     if (!iso) return 0;
     const ms = Date.parse(iso);
     return Number.isFinite(ms) ? ms : 0;
+  };
+  const tryBusinessDate = (raw: string | undefined, fn: (value: string) => string): string | null => {
+    if (typeof raw !== 'string' || !raw) return null;
+    try {
+      const parsed = fn(raw);
+      return parsed || null;
+    } catch {
+      return null;
+    }
+  };
+  const assertDomesticVatRate = (invoice: MistInvoice): number => {
+    if (
+      typeof invoice.vatRate !== 'number'
+      || !Number.isFinite(invoice.vatRate)
+      || invoice.vatRate < 0
+      || invoice.vatRate > 100
+      || !/^\d{1,3}(\.\d{1,2})?$/.test(String(invoice.vatRate))
+    ) {
+      throw new MistCommandError('DATA_INVALID', `国内增值税发票 ${invoice.code} 缺少有效税率`);
+    }
+    return invoice.vatRate;
   };
   const splitDomesticCumulative = (
     invoiceGross: number,
@@ -292,7 +313,6 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
   const vatAdjSplits = (() => {
     const byInvoice = new Map<string, VatAdjEvent[]>();
     const pushEvent = (ev: VatAdjEvent) => {
-      if (ev.invoice.invoiceKind !== 'domestic_vat') return;
       let list = byInvoice.get(ev.invoice.id);
       if (!list) {
         list = [];
@@ -303,9 +323,10 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
     for (const a of root.platform?.creditApplications || []) {
       if (!a.invoiceId || !isCreditApplicationActive(root, a)) continue;
       const credit = creditsById.get(a.creditId), invoice = invoicesById.get(a.invoiceId);
-      const currency = invoice?.currency || credit?.currency;
-      if (!invoice || !currency || !(a.amount > 0)) continue;
-      const date = platformBusinessDate(a.at);
+      if (!invoice || invoice.invoiceKind !== 'domestic_vat') continue;
+      const currency = invoice.currency || credit?.currency;
+      if (!currency || !(a.amount > 0)) continue;
+      const date = tryBusinessDate(a.at, platformBusinessDate);
       pushEvent({
         key: `creditApp:${a.id}`,
         kind: 'creditApplication',
@@ -313,17 +334,17 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
         date,
         timeRank: 1,
         timeMs: parseTimeMs(a.at),
-        grossMinor: mistMoneyMinor(a.amount),
+        rawAmount: a.amount,
         currency,
         invoice,
-        inMonth: inMonth(date),
+        inMonth: date !== null && inMonth(date),
       });
     }
     for (const i of root.invoices || []) {
+      if (i.invoiceKind !== 'domestic_vat') continue;
       for (const w of i.writeoffs || []) {
         if (w.kind !== 'correction') continue;
-        const atDate = mistBusinessDate(w.at);
-        const grossMinor = mistMoneyMinor(w.amount);
+        const atDate = tryBusinessDate(w.at, mistBusinessDate);
         pushEvent({
           key: `writeoff:${i.id}:${w.id}`,
           kind: 'writeoff',
@@ -331,13 +352,13 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
           date: atDate,
           timeRank: 1,
           timeMs: parseTimeMs(w.at),
-          grossMinor,
+          rawAmount: w.amount,
           currency: w.currency,
           invoice: i,
-          inMonth: inMonth(atDate),
+          inMonth: atDate !== null && inMonth(atDate),
         });
         if (w.reversed) {
-          const revDate = mistBusinessDate(w.reversed.at);
+          const revDate = tryBusinessDate(w.reversed.at, mistBusinessDate);
           pushEvent({
             key: `writeoff-rev:${i.id}:${w.id}`,
             reversesKey: `writeoff:${i.id}:${w.id}`,
@@ -346,10 +367,10 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
             date: revDate,
             timeRank: 1,
             timeMs: parseTimeMs(w.reversed.at),
-            grossMinor,
+            rawAmount: w.amount,
             currency: w.currency,
             invoice: i,
-            inMonth: inMonth(revDate),
+            inMonth: revDate !== null && inMonth(revDate),
           });
         }
       }
@@ -357,45 +378,57 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
     for (const p of root.payments || []) {
       if (!creditRefundVouchers.has(p.id)) continue;
       const invoice = creditRefundVouchers.get(p.id);
-      if (!invoice) continue;
-      const isReversal = p.amount < 0;
+      if (!invoice || invoice.invoiceKind !== 'domestic_vat') continue;
+      const isReversal = typeof p.amount === 'number' && p.amount < 0;
       const isPairedReversal = Boolean(p.reversalOf && creditRefundBaseInvoices.has(p.reversalOf));
+      const date = typeof p.date === 'string' && p.date ? p.date : null;
       pushEvent({
         key: isPairedReversal ? `creditRefund-rev:${p.id}` : `creditRefund:${p.id}`,
         ...(isPairedReversal ? { reversesKey: `creditRefund:${p.reversalOf}` } : {}),
         kind: isReversal ? 'creditRefundReversal' : 'creditRefund',
         direction: isReversal ? 'creditRevenue' : 'debitRevenue',
-        date: p.date,
+        date,
         timeRank: isReversal ? 2 : 0,
         timeMs: 0,
-        grossMinor: mistMoneyMinor(Math.abs(p.amount)),
+        rawAmount: typeof p.amount === 'number' ? Math.abs(p.amount) : p.amount,
         currency: p.currency,
         invoice,
-        inMonth: inMonth(p.date),
+        inMonth: date !== null && inMonth(date),
       });
     }
     const splits = new Map<string, { netMinor: number; taxMinor: number }>();
-    for (const events of byInvoice.values()) {
-      if (!events.some(e => e.inMonth)) continue;
-      const invoice = events[0]!.invoice;
-      for (const e of events) {
-        if (e.currency !== 'CNY') {
-          throw new MistCommandError('DATA_INVALID', `国内增值税发票 ${invoice.code} 币种必须为 CNY，当前为 ${e.currency || '空'}`);
-        }
-      }
+    for (const rawEvents of byInvoice.values()) {
+      if (!rawEvents.some(e => e.inMonth)) continue;
+      const invoice = rawEvents[0]!.invoice;
       if (invoice.currency !== 'CNY') {
         throw new MistCommandError('DATA_INVALID', `国内增值税发票 ${invoice.code} 币种必须为 CNY，当前为 ${invoice.currency || '空'}`);
       }
-      if (typeof invoice.vatRate !== 'number' || !Number.isFinite(invoice.vatRate) || invoice.vatRate < 0) {
-        throw new MistCommandError('DATA_INVALID', `国内增值税发票 ${invoice.code} 缺少有效税率`);
-      }
+      const vatRate = assertDomesticVatRate(invoice);
       if (typeof invoice.taxAmount !== 'number' || !Number.isFinite(invoice.taxAmount) || invoice.taxAmount < 0) {
         throw new MistCommandError('DATA_INVALID', `国内增值税发票 ${invoice.code} 缺少有效税额`);
       }
       const invoiceGross = requireMinor(invoice.amount, `发票 ${invoice.code} 含税金额`);
       const invoiceTax = invoice.taxAmount > 0 ? Math.min(invoiceGross, requireMinor(invoice.taxAmount, `发票 ${invoice.code} 税额`)) : 0;
+      if (vatRate === 0 && invoiceTax > 0) {
+        throw new MistCommandError('DATA_INVALID', `国内增值税发票 ${invoice.code} 税率为 0% 但落库税额大于 0`);
+      }
       const invoiceNet = invoiceGross - invoiceTax;
-      const vatRate = invoice.vatRate;
+      const events = rawEvents.map(e => {
+        if (e.date === null) {
+          throw new MistCommandError('DATA_INVALID', `凭证导出数据异常：国内增值税发票 ${invoice.code} 调整日期缺失或无效`);
+        }
+        if (e.currency !== 'CNY') {
+          throw new MistCommandError('DATA_INVALID', `国内增值税发票 ${invoice.code} 币种必须为 CNY，当前为 ${e.currency || '空'}`);
+        }
+        if (typeof e.rawAmount !== 'number' || !Number.isFinite(e.rawAmount) || e.rawAmount < 0) {
+          throw new MistCommandError('DATA_INVALID', `凭证导出数据异常：国内增值税发票 ${invoice.code} 冲减金额无效`);
+        }
+        return {
+          ...e,
+          date: e.date,
+          grossMinor: requireMinor(e.rawAmount, `国内增值税发票 ${invoice.code} 冲减金额`),
+        };
+      });
       events.sort((a, b) =>
         a.date.localeCompare(b.date)
         || a.timeRank - b.timeRank
@@ -403,11 +436,15 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
         || VAT_ADJ_KIND_RANK[a.kind] - VAT_ADJ_KIND_RANK[b.kind]
         || a.key.localeCompare(b.key),
       );
+      const eventKeys = new Set(events.map(e => e.key));
       let cumGross = 0;
       let cumNet = 0;
       let cumTax = 0;
       const resolved = new Map<string, { grossMinor: number; netMinor: number; taxMinor: number }>();
       for (const e of events) {
+        if (e.direction === 'creditRevenue' && e.reversesKey && eventKeys.has(e.reversesKey) && !resolved.has(e.reversesKey)) {
+          throw new MistCommandError('DATA_INVALID', `凭证导出数据异常：国内增值税发票 ${invoice.code} 冲回日期早于原单日期`);
+        }
         if (e.grossMinor === 0) {
           const zero = { netMinor: 0, taxMinor: 0 };
           resolved.set(e.key, { grossMinor: 0, ...zero });
@@ -477,9 +514,7 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
       if (currency !== 'CNY') {
         throw new MistCommandError('DATA_INVALID', `国内增值税发票 ${invoice.code} 币种必须为 CNY，当前为 ${currency || '空'}`);
       }
-      if (typeof invoice.vatRate !== 'number' || !Number.isFinite(invoice.vatRate) || invoice.vatRate < 0) {
-        throw new MistCommandError('DATA_INVALID', `国内增值税发票 ${invoice.code} 缺少有效税率`);
-      }
+      assertDomesticVatRate(invoice);
     }
     if (invoice?.invoiceKind === 'domestic_vat' && invoice.vatRate! > 0 && grossMinor > 0) {
       const split = (eventKey ? vatAdjSplits.get(eventKey) : undefined) ?? domesticInvoiceTaxSplit(grossMinor, invoice.vatRate!);
