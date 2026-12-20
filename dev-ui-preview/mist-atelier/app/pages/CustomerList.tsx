@@ -7,11 +7,10 @@ import { CRM_STAGE_LABEL, type CrmOpportunity, type CrmStage } from '../../../..
 import { uiText, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import type { MistCustomer, MistState } from '../../../../server/src/shared/mistWorkspace';
 import { downloadModuleCsv } from './modules/ModuleWorkbench';
-import { businessToday } from '../runtime/businessClock';
+import { businessToday, safeBusinessDate } from '../runtime/businessClock';
 import { sanitizeExportFilename } from '../runtime/exportRequests';
 import { useOptionalMistSession } from '../runtime/auth';
 import { useOptionalMistWorkspace } from '../runtime/workspace';
-import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
 
 type Row = MistCustomer & { lastOrder: string; openOrders: number; archived: boolean };
 const FINISHED_ORDER_STATES = new Set(['已作废', '已取消', '已出运', '履约完成', '已完成', '待收尾款', '内部交付完成', '已交接']);
@@ -24,7 +23,7 @@ export function customerRows(state: MistState): Row[] {
   const openOrdersByCustomer = new Map<string, number>();
   for (const o of state.orders) {
     if (!o.customerId) continue;
-    const day = platformBusinessDate(o.createdAt);
+    const day = safeBusinessDate(o.createdAt);
     const prev = lastOrderByCustomer.get(o.customerId);
     if (!prev || day > prev) lastOrderByCustomer.set(o.customerId, day);
     if (!FINISHED_ORDER_STATES.has(o.state)) {

@@ -7,12 +7,11 @@ import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
 import { usePrivateImageResource } from '../../runtime/usePrivateImage';
 import { useNav } from '../../nav';
-import { businessDate, businessNow } from '../../runtime/businessClock';
+import { businessNow, safeBusinessDate } from '../../runtime/businessClock';
 import { PRODUCT_SPEC_FIELDS, type MarketProduct, type MarketQuotation, type MarketState } from '../../../../../server/src/shared/mistMarket';
 import type { MistCommand } from '../../../../../server/src/shared/mistWorkspace';
 import { supplierBusinessDay, supplierStatusOn } from '../../../../../server/src/shared/mistSupplierStatus';
 import { ModuleEditorDialog, moduleFileIds, type ModuleEditorSpec } from './ModuleWorkbench';
-import { platformBusinessDate } from '../../../../../server/src/shared/mistPlatform';
 import { stableJson } from '../../../../../server/src/shared/stableJson';
 import { useUnsavedGuard } from './useUnsavedGuard';
 
@@ -42,11 +41,11 @@ const QUOTE_STATUS: Record<MarketQuotation['status'], string> = { Draft: '草稿
 export function productReferences(product: MarketProduct, market: MarketState, orders: Array<{ id: string; code: string; createdAt: string; state: string }>, orderLines: Array<{ orderId: string; style: string }>, go: (view: string, id?: string) => void): Reference[] {
   const refs: Reference[] = [];
   const quoted = market.quotations.filter(q => q.lines.some(l => l.productId === product.id));
-  for (const q of quoted) refs.push({ key: 'q-' + q.id, kind: '报价', code: q.code, date: platformBusinessDate(q.updatedAt), status: QUOTE_STATUS[q.status], basis: '报价行引用本档案', open: () => go('quotations', q.id) });
+  for (const q of quoted) refs.push({ key: 'q-' + q.id, kind: '报价', code: q.code, date: safeBusinessDate(q.updatedAt), status: QUOTE_STATUS[q.status], basis: '报价行引用本档案', open: () => go('quotations', q.id) });
   const seen = new Set<string>();
-  for (const q of quoted) { const o = q.convertedOrderId ? orders.find(x => x.id === q.convertedOrderId) : undefined; if (o && !seen.has(o.id)) { seen.add(o.id); refs.push({ key: 'o-' + o.id, kind: '订单', code: o.code, date: o.createdAt.slice(0, 10), status: o.state, basis: '由引用报价转单', open: () => go('orders/detail', o.id) }); } }
+  for (const q of quoted) { const o = q.convertedOrderId ? orders.find(x => x.id === q.convertedOrderId) : undefined; if (o && !seen.has(o.id)) { seen.add(o.id); refs.push({ key: 'o-' + o.id, kind: '订单', code: o.code, date: safeBusinessDate(o.createdAt), status: o.state, basis: '由引用报价转单', open: () => go('orders/detail', o.id) }); } }
   const sku = product.sku.trim().toLowerCase();
-  for (const o of orders) if (!seen.has(o.id) && sku && orderLines.some(l => l.orderId === o.id && l.style.trim().toLowerCase() === sku)) { seen.add(o.id); refs.push({ key: 'o-' + o.id, kind: '订单', code: o.code, date: o.createdAt.slice(0, 10), status: o.state, basis: '按款号匹配，请核对', open: () => go('orders/detail', o.id) }); }
+  for (const o of orders) if (!seen.has(o.id) && sku && orderLines.some(l => l.orderId === o.id && l.style.trim().toLowerCase() === sku)) { seen.add(o.id); refs.push({ key: 'o-' + o.id, kind: '订单', code: o.code, date: safeBusinessDate(o.createdAt), status: o.state, basis: '按款号匹配，请核对', open: () => go('orders/detail', o.id) }); }
   return refs.sort((a, b) => b.date.localeCompare(a.date));
 }
 
@@ -123,7 +122,7 @@ export function ProductProfile({ product }: { product: MarketProduct }) {
         <li><span>{uiText("开发案")}</span><strong>{dev ? <Mono>{dev.code}</Mono> : '开发案已不存在'}</strong>{dev && <small>{dev.name}</small>}</li>
         <li><span>{uiText("准确版本")}</span><strong>{uiText(version ? version.label : '版本已不存在')}</strong>{version && <small>{version.factory}</small>}</li>
         <li><span>{uiText("QC 结论")}</span><strong>{uiText(version?.qc ? ({ pass: '通过', conditional: '有保留通过 · 需关注', reject: '不通过' } as const)[version.qc.result] : '无记录')}</strong>{version?.qc && <small>{version.qc.reviewer} · {version.qc.report}</small>}{version?.qc?.result === 'conditional' && <small>{uiText("QC 意见：")}{version.qc.opinion || '见 QC 报告'}</small>}</li>
-        <li><span>{uiText("数字档案")}</span><strong><Mono>{product.sku}</Mono></strong><small>{businessDate(product.createdAt)}{uiText(" 建档")}</small></li>
+        <li><span>{uiText("数字档案")}</span><strong><Mono>{product.sku}</Mono></strong><small>{safeBusinessDate(product.createdAt)}{uiText(" 建档")}</small></li>
       </ol> : <EmptyState compact title={uiText("手工建档")} />}
     </section>
     <section className="mist-product-section" aria-label={uiText("引用记录")}>
@@ -271,7 +270,7 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
         ...(currentOffer.moq?[{label:'起订量',value:currentOffer.moq+(uiUnit(terms.moqUnit)?' '+uiUnit(terms.moqUnit):'')}]:[]),...(terms.conditions?[{label:'适用条件',value:terms.conditions}]:[])]}/>
       {terms.fileIds.map(id=>{const file=w.state?.files.find(f=>f.id===id);return file?<FileName key={id} file={file}/>:null;})}
     </Dialog>}
-    {!!product.priceHistory?.length && <KeyValue items={product.priceHistory.slice().reverse().slice(0, 8).map(h => ({ label: `${businessDate(h.at)} · ${name(h.supplierId)}`, value: h.from ? `${h.from} → ${h.to}` : h.to }))} />}
+    {!!product.priceHistory?.length && <KeyValue items={product.priceHistory.slice().reverse().slice(0, 8).map(h => ({ label: `${safeBusinessDate(h.at)} · ${name(h.supplierId)}`, value: h.from ? `${h.from} → ${h.to}` : h.to }))} />}
     {!!purchases.length && <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }}>{purchases.slice(0, 6).map(p => <Button key={p.id} size="sm" variant="quiet" onClick={() => go('procurement', p.id)}>{p.code} · {p.supplier} · {p.price} {p.currency}</Button>)}</div>}
     <ModuleEditorDialog spec={editing} onClose={() => setEditing(null)} />
   </section>;

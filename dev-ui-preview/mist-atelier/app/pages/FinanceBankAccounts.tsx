@@ -1,5 +1,5 @@
 import { interfaceLocale, uiText, ui, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
-import {businessNow} from '../runtime/businessClock';
+import {businessNow, safeBusinessDate} from '../runtime/businessClock';
 /** 公司银行账户台账：登记账户与期初、逐笔流水归属账户。余额 = 期初 + 已归属到账 − 已归属付款，按原币，不折算汇率。 */
 import React from 'react';
 import { Banner, Button, Card, CardHeader, DataTable, Dialog, EmptyState, Field, FormGrid, Pagination, Pill, Select, TextInput, useToast } from '../../../../components/mist';
@@ -20,14 +20,6 @@ import { useTablePagination } from './modules/pageKit';
 
 export const bankMoney = (amount: number, currency: string) => `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`;
 export const accountLabel = (a: MistBankAccount) => `${a.name} · ${a.bankName} ${ui`尾号 ${a.accountNo.slice(-4)}`}`;
-const safeBusinessDate = (raw?: string): string => {
-  if (!raw) return '';
-  try {
-    return Number.isFinite(Date.parse(raw)) ? platformBusinessDate(raw) : raw.slice(0, 10);
-  } catch {
-    return raw.slice(0, 10);
-  }
-};
 
 type ScopeParts = { sessionKey: string; userId: string; workspaceId: string };
 const validRevision = (revision: unknown): number | undefined =>
@@ -710,7 +702,7 @@ export function PeriodCloseCard() {
     {rows.length ? <DataTable ariaLabel={uiText('结账记录')} rows={rows} rowKey={r => r.month + r.closedAt} density="comfy" columns={[
       { key: 'm', header: '月份', render: r => r.month },
       { key: 's', header: '状态', render: r => <Pill tone={r.reopened ? 'neutral' : 'ok'}>{uiText(r.reopened ? '已反结账' : '已结账')}</Pill> },
-      { key: 'by', header: '结账人 / 日期', render: r => <span>{r.closedBy} · {platformBusinessDate(r.closedAt)}</span> },
+      { key: 'by', header: '结账人 / 日期', render: r => <span>{r.closedBy} · {safeBusinessDate(r.closedAt)}</span> },
       { key: 'n', header: '说明', render: r => {
         if (!r.reopened) return <span>{r.note}</span>;
         const isEn = locale === 'en-US';

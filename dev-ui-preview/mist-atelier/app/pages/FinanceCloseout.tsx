@@ -1,6 +1,6 @@
 import {PayableDialog as Dialog} from './PayableDialog';
 import { interfaceLocale, uiText, ui, uiUnit } from '../../../../services/interfaceLanguage';
-import {businessNow} from '../runtime/businessClock';
+import {businessNow, safeBusinessDate} from '../runtime/businessClock';
 /** 应付收尾：发票先于结算到达的暂挂票据关联结算、索赔工厂扣款抵应付、短交最终结算后剩余预付的退款 / 转抵。
  *  都是财务对已登记事实的处理；错误由冲回更正，原记录保留。 */
 import React from 'react';
@@ -16,7 +16,7 @@ import { FieldGroup } from './FinanceSettlements';
 
 const money = (amount: number, currency: string) => `${Number.isFinite(amount) ? amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—'} ${currency}`;
 const cents = (value: string) => parseMoneyMinor(value) ?? NaN;
-const fmtDay = (at?: string) => at ? platformBusinessDate(at) : '';
+const fmtDay = (at?: string) => safeBusinessDate(at);
 const fmtQty = (qty: number, unit?: string | null) => { const u = uiUnit(unit); return u ? `${qty} ${u}` : `${qty}`; };
 type Execute = (command: PayablesCommand, done: (result: Record<string, unknown>) => void) => void;
 type Common = { state: MistState; busy: boolean; allowed: boolean; failure: string; failureIsServer?: boolean; onClose: () => void; execute: Execute; onDone: () => void };

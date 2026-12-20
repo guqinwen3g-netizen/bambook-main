@@ -3135,3 +3135,13 @@ it('W177: hides internalSupply.markupPercent, omits it from save payload, and su
   expect(lineCmd.type).toBe('order.governance.saveDraft');
   expect('markupPercent' in lineCmd.payload.input.internalSupply).toBe(false);
 });
+
+it('W180-D: header editor displays UTC-midnight ISO due as Shanghai business date and passes calendar dates through', async () => {
+  store.state = structuredClone(store.state!);
+  store.state.orders[0].due = '2026-12-20T18:00:00Z';
+  render();
+  act(() => getByRole(host, 'button', { name: '编辑', exact: true }).click());
+  const dlg = getByRole(document.body, 'dialog');
+  const dueInput = dlg.querySelector('input[type="date"]:not([aria-label="下单日期"])') as HTMLInputElement;
+  expect(dueInput.value).toBe('2026-12-21');
+});
