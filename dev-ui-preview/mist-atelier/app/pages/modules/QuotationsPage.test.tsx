@@ -7,6 +7,7 @@ import { quotationDomain, quotationFlags, quotationStage, quotationStageLabel } 
 import { Nav } from '../../nav';
 import { createMistState, type MistContext, type MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../../services/interfaceLanguage';
+import { PageNavigationGuardContext, usePageNavigationController } from '../../../../../components/mist/pageNavigation';
 
 const bridge = vi.hoisted(() => ({ current: null as any, actorId: 'demo-sales', permissions: null as string[] | null, reviews: null as any }));
 vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => bridge.current }));
@@ -704,4 +705,161 @@ it('W104: paginates quotations list at 20 rows per page, keeps page when opening
   await renderPage(undefined, [...origQuotes, ...extras.slice(0, 18)]);
   expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
   expect(table().textContent).toContain('1 / 2');
+});
+
+it('W120: guards QuotationConvertDialog against losing unsaved changes, stays armed while submit/upload is in flight, keeps guard on failure, and releases directly on success', async () => {
+  state.members = [{ userId: 'demo-sales', name: '顾言' } as any];
+  let resolveUpload!: (v: { id: string }) => void;
+  bridge.current.uploadFile = vi.fn(() => new Promise<{ id: string }>(resolve => { resolveUpload = resolve; }));
+  const accepted = code('QT-26-005');
+  accepted.status = 'Accepted';
+  accepted.validUntil = '2026-12-31';
+  accepted.lines[0].unit = '个';
+
+  let attemptNav: ((proceed: () => void) => void) | undefined;
+  function GuardedPage() {
+    const nav = usePageNavigationController();
+    React.useEffect(() => { attemptNav = nav.attempt; }, [nav.attempt]);
+    const Page = MARKET_PAGES.quotations;
+    return (
+      <PageNavigationGuardContext.Provider value={nav.register}>
+        <Nav.Provider value={{ route: { view: 'quotations', id: accepted.id, detail: 'full' as const }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+          <Page />
+        </Nav.Provider>
+      </PageNavigationGuardContext.Provider>
+    );
+  }
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root!.render(<GuardedPage />));
+
+  // Open dialog -> clean close without confirmation
+  await click('核对并转订单');
+  expect(document.body.querySelectorAll('[role="dialog"]').length).toBe(1);
+  expect(document.body.textContent).toContain('转入：');
+  await click('取消');
+  expect(document.body.querySelectorAll('[role="dialog"]').length).toBe(0);
+
+  // Reopen -> edit due date -> Cancel prompts confirmation -> "继续编辑" keeps draft
+  await click('核对并转订单');
+  const dueInput = document.body.querySelector<HTMLInputElement>('input[aria-label="本次订单交期"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(dueInput, '2026-12-20');
+    dueInput.dispatchEvent(new Event('input', { bubbles: true }));
+    dueInput.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await click('取消');
+  expect(document.body.textContent).toContain('离开此页面？');
+  await click('继续编辑');
+  expect(document.body.textContent).not.toContain('离开此页面？');
+  expect(document.body.querySelector<HTMLInputElement>('input[aria-label="本次订单交期"]')?.value).toBe('2026-12-20');
+
+  // Escape also triggers unsaved confirmation
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  });
+  expect(document.body.textContent).toContain('离开此页面？');
+  await click('放弃更改离开');
+  expect(document.body.querySelectorAll('[role="dialog"]').length).toBe(0);
+
+  // Reopen -> uploading blocks close via Escape and disables Cancel
+  await click('核对并转订单');
+  const fileInput = document.body.querySelector<HTMLInputElement>('input[type="file"]')!;
+  await act(async () => {
+    Object.defineProperty(fileInput, 'files', { configurable: true, value: [new File(['po'], 'po.pdf', { type: 'application/pdf' })] });
+    fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(button('取消')?.disabled).toBe(true);
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  });
+  expect(document.body.querySelectorAll('[role="dialog"]').length).toBe(1);
+  expect(document.body.textContent).not.toContain('离开此页面？');
+  await act(async () => { resolveUpload({ id: 'file-po-1' }); });
+  expect(button('取消')?.disabled).toBe(false);
+
+  // Dirty edit -> pending submit (in-flight): beforeunload AND in-app nav guard must STILL block
+  let rejectConvert!: (e: Error) => void;
+  bridge.current.run.mockReturnValueOnce(new Promise((_, reject) => { rejectConvert = reject; }));
+  const dueFail = document.body.querySelector<HTMLInputElement>('input[aria-label="本次订单交期"]')!;
+  const poFail = document.body.querySelector<HTMLInputElement>('input[aria-label="PO / 合同号"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(dueFail, '2026-12-22');
+    dueFail.dispatchEvent(new Event('input', { bubbles: true }));
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(poFail, 'PO-FAIL-1');
+    poFail.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await click('创建订单草稿');
+  const beforeUnload = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(beforeUnload);
+  expect(beforeUnload.defaultPrevented).toBe(true);
+  const proceedSpy = vi.fn();
+  await act(async () => { attemptNav!(proceedSpy); });
+  expect(proceedSpy).not.toHaveBeenCalled();
+  expect(document.body.textContent).toContain('离开此页面？');
+  await click('继续编辑');
+
+  // In-flight request fails -> error shown and guard stays active
+  await act(async () => { rejectConvert(new Error('转单失败')); });
+  expect(document.body.textContent).toContain('转单失败');
+  await click('取消');
+  expect(document.body.textContent).toContain('离开此页面？');
+  await click('继续编辑');
+
+  // Submit succeeds -> releases guard and closes directly without confirmation
+  bridge.current.run.mockResolvedValueOnce({ result: { orderId: 'ord-new-1' } });
+  await click('创建订单草稿');
+  expect(document.body.textContent).not.toContain('离开此页面？');
+  expect(document.body.querySelectorAll('[role="dialog"]').length).toBe(0);
+  expect(go).toHaveBeenCalledWith('orders/detail', 'ord-new-1');
+});
+
+it('W120: renders uiUnit and localized half-width colon in en-US without dangling spaces for empty units', async () => {
+  const accepted = code('QT-26-005');
+  accepted.status = 'Accepted';
+  accepted.validUntil = '2026-12-31';
+  accepted.lines[0].unit = '个';
+  accepted.lines[0].qty = '50';
+  const emptyLine = { ...accepted.lines[0], id: `${accepted.lines[0].id}-empty`, name: '无单位样', unit: '', qty: '12' };
+  accepted.lines = [accepted.lines[0], emptyLine];
+
+  const single = code('QT-26-003-V2');
+  single.lines = [{ ...single.lines[0], qty: '50', unit: '个' }];
+  const singleEmpty = code('QT-26-003');
+  singleEmpty.lines = [{ ...singleEmpty.lines[0], qty: '0', unit: '' }];
+
+  try {
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    // List view: single-line '个' -> 'pcs', empty unit with qty '0' keeps '0' with no trailing space
+    await mount();
+    const listRows = [...host.querySelectorAll<HTMLElement>('[role="table"] .mist-tr[role="row"]')];
+    const pcsRow = listRows.find(row => row.textContent?.includes('V2'))!;
+    expect(pcsRow.querySelector('[data-col="1"] small.mist-muted')?.textContent).toBe('50 pcs');
+    const zeroRow = listRows.find(row => row.textContent?.includes('QT-26-003') && !row.textContent?.includes('V2'))!;
+    expect(zeroRow.querySelector('[data-col="1"] small.mist-muted')?.textContent).toBe('0');
+    await act(async () => root!.unmount());
+    root = undefined;
+    host.remove();
+
+    await mount(accepted.id);
+    const detail = host.querySelector('[data-quotation-detail]')!;
+    expect(detail.textContent).toContain('50 pcs ×');
+    expect(detail.textContent).toContain('12 ×');
+    expect(detail.textContent).not.toContain('12  ×');
+
+    await click('Verify and transfer order');
+    const dialogEl = document.body.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(dialogEl.textContent).toContain('Include: ');
+    expect(dialogEl.textContent).not.toContain('Include：');
+    expect(dialogEl.textContent).toContain('50 pcs ×');
+    expect(dialogEl.textContent).toContain('12 ×');
+    expect(dialogEl.textContent).not.toContain('12  ×');
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
 });

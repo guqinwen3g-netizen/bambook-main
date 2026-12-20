@@ -7,6 +7,7 @@ import { applyMistCommand, createMistState, type MistDev, type MistVersion } fro
 import { Nav } from '../nav';
 import { getByRole, queryByRole } from '@testing-library/dom';
 import { ToastProvider } from '../../../../components/mist';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
 
 const bridge=vi.hoisted(()=>({current:null as any}));
 const billingAccess=vi.hoisted(()=>({write:true,qcWrite:true}));
@@ -562,5 +563,43 @@ describe('W68-Fix-E modal failure visibility, busy locks, pending guard, handove
     expect(modal.querySelector('textarea')!.disabled).toBe(true);
     await act(async()=>{minorReq.reject(new Error('超时'));await minorReq.promise.catch(()=>{});});
     expect(modal.textContent).toContain('超时');
+  });
+
+  it('W120: renders sample unit with uiUnit in en-US for both garment and fabric developments',async()=>{
+    try{
+      await act(async()=>{
+        setInterfaceLanguage('en-US');
+        await ensureEnglishCatalogue();
+      });
+      // Fabric with '个' -> 'pcs'
+      bridge.current.state.devs=[{...record,values:{...record.values,domain:'fabric',sampleUnit:'个'}}];
+      bridge.current.state.versions=[{...version('va','R1-A-1','评审 A'),sampleUnit:'个'}];
+      await mount('va');
+      expect(host.textContent).toContain('SP-va · 2 pcs');
+      await act(async()=>root!.unmount());root=undefined;host.remove();
+
+      // Garment unreturned task with '个' -> 'pcs'
+      bridge.current.state.devs=[{...record,values:{...record.values,domain:'garment'}}];
+      bridge.current.state.versions=[{...version('va','R1-A-1','评审 A'),returnedAt:null,task:{sampleUnit:'个'} as any}];
+      await mount('va');
+      expect(host.textContent).toContain('SP-va · 2 pcs');
+      await act(async()=>root!.unmount());root=undefined;host.remove();
+
+      // Garment returned version without task.sampleUnit -> default fallback '件' -> 'pcs'
+      bridge.current.state.devs=[{...record,values:{...record.values,domain:'garment'}}];
+      bridge.current.state.versions=[{...version('va','R1-A-1','评审 A'),returnedAt:'2026-10-12T00:00:00Z',task:undefined}];
+      await mount('va');
+      expect(host.textContent).toContain('SP-va · 2 pcs');
+      await act(async()=>root!.unmount());root=undefined;host.remove();
+
+      // Fabric with missing unit -> 'Unit pending'
+      bridge.current.state.devs=[{...record,values:{...record.values,domain:'fabric',sampleUnit:''}}];
+      bridge.current.state.versions=[{...version('va','R1-A-1','评审 A'),sampleUnit:''}];
+      await mount('va');
+      expect(host.textContent).toContain('SP-va · 2 Unit pending');
+    }finally{
+      act(()=>{setInterfaceLanguage('zh-CN');});
+      localStorage.removeItem('bambook.device.locale');
+    }
   });
 });

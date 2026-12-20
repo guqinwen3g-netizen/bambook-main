@@ -1,6 +1,6 @@
 import { businessInputInstant } from '../../runtime/businessClock';
 import { MistPresentedErrorContext } from '../../runtime/errorPresentation';
-import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 /** QC 工作台：先选面料 / 成衣专业板块，再分样品评审 / 生产检验；任务按工厂与检查地点分组，详情承接报告、门禁与业务恢复。 */
 import React from 'react';
 import { CalendarClock, ChevronDown, ChevronRight, ClipboardCheck, Columns3, Download, Layers, List, Plus, RefreshCw, Repeat2, SearchX, Shirt, UserRoundCheck } from 'lucide-react';
@@ -125,9 +125,14 @@ function groupTasks(tasks: FulfillmentQcTask[], state?: MistState): TaskGroup[] 
   return [...groups.values()].sort((a, b) => Number(b.open > 0) - Number(a.open > 0) || (a.earliest || '9').localeCompare(b.earliest || '9') || a.factory.localeCompare(b.factory));
 }
 
+const formatQtyUnit = (qty: string | number, unit?: string | null) => {
+  const label = uiUnit(unit);
+  return label ? `${qty} ${label}` : String(qty);
+};
+
 function taskSubject(state: MistState, task: FulfillmentQcTask) {
-  if (task.kind === 'quarantine' && task.quarantine) return `${task.quarantine.name} · ${task.quarantine.quantity} ${uiText(task.quarantine.unit)}`;
-  if (task.kind === 'incoming' && task.incoming) return `${task.incoming.name} · ${task.incoming.quantity} ${uiText(task.incoming.unit)}`;
+  if (task.kind === 'quarantine' && task.quarantine) return `${task.quarantine.name} · ${formatQtyUnit(task.quarantine.quantity, task.quarantine.unit)}`;
+  if (task.kind === 'incoming' && task.incoming) return `${task.incoming.name} · ${formatQtyUnit(task.incoming.quantity, task.incoming.unit)}`;
   const sample = state.fulfillment.samples.find(item => item.id === task.sampleId);
   if (sample) return [sample.code, uiText(sample.role ? fulfillmentSampleRoleLabel(sample.role) : '开发样'), sample.color, sample.size].filter(Boolean).join(' · ');
   if (task.source.kind === 'version') return uiText('开发返样');
@@ -462,7 +467,7 @@ function QcTaskDetail({ task, state, me, canQc, canBusiness, canRelease, locked,
       <Facts items={[
         { label: '准确来源', value: <SourceLink source={task.source} /> },
         ...(po ? [{ label: '对应采购', value: <TextLink onClick={() => go('procurement', po.id, { detail: 'full' })}><Mono>{po.code}</Mono></TextLink> }] : []),
-        { label: task.kind === 'production' ? '生产分支' : '准确实物', value: task.kind === 'quarantine' ? taskSubject(state,task) : sample ? taskSubject(state,task) : production ? `${production.code} · ${production.qty} ${uiText(line?.unit || '')}`.trim() : task.source.kind === 'version' ? uiText('开发版本返样') : uiText('订单条目') },
+        { label: task.kind === 'production' ? '生产分支' : '准确实物', value: task.kind === 'quarantine' ? taskSubject(state,task) : sample ? taskSubject(state,task) : production ? `${production.code} · ${formatQtyUnit(production.qty, line?.unit)}` : task.source.kind === 'version' ? uiText('开发版本返样') : uiText('订单条目') },
         { label: '业务发起人', value: task.requestedBy || uiText('未记录') },
         { label: '发起', value: shortWhen(task.createdAt) },
         ...(task.kind === 'production' && sizes.length ? [{ label: '生产尺码', value: sizes.map(size => `${size.size} ${size.quantity}`).join(' · ') }] : []),
@@ -499,7 +504,7 @@ function QcTaskDetail({ task, state, me, canQc, canBusiness, canRelease, locked,
       ]} />
     </DetailBlock>}
     {task.kind === 'incoming' && task.incoming && <DetailBlock title={uiText('来料放行')}>
-      <Facts items={[{ label: '待检批次', value: `${task.incoming.name} · ${task.incoming.quantity} ${uiText(task.incoming.unit)}` }, { label: '状态', value: task.incoming.releasedAt ? (task.incoming.rejectedQuantity ? ui`已拒收 ${task.incoming.rejectedQuantity} ${uiText(task.incoming.unit)}` : uiText('已放行入库')) : uiText('待检锁定') }]} />
+      <Facts items={[{ label: '待检批次', value: `${task.incoming.name} · ${formatQtyUnit(task.incoming.quantity, task.incoming.unit)}` }, { label: '状态', value: task.incoming.releasedAt ? (task.incoming.rejectedQuantity ? ui`已拒收 ${task.incoming.rejectedQuantity} ${uiUnit(task.incoming.unit)}`.trim() : uiText('已放行入库')) : uiText('待检锁定') }]} />
       {canRelease && !task.incoming.releasedAt && mine && reports.length > 0 && <Banner variant="notice" tone="warn" title={uiText("当前账号同时为本批次 QC 报告人")}>{uiText("如公司实行质检与放行分离，建议由其他仓库或业务人员放行。")}</Banner>}
       {canRelease && !task.incoming.releasedAt && <ActionBar busy={locked} actions={[{ label: reports[0]?.result === 'reject' ? '登记来料拒收' : '放行入库', onClick: onRelease!, primary: true, reason: !reports.length || !['reported', 'blocked'].includes(task.state) ? '请先完成来料检验报告' : false }]} />}
       {!canRelease && !task.incoming.releasedAt && <span className="mist-note">{uiText('待仓库放行')}</span>}

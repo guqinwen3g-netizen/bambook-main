@@ -1,4 +1,4 @@
-import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import {businessNow} from '../../runtime/businessClock';
 /** 报价管理：成衣 / 面料两个板块分开；阶段流水线 + 报价单详情（版本链、审批、发送与客户反馈、转订单）。所有对外事实都登记真实依据。 */
 import React from 'react';
@@ -21,6 +21,7 @@ import { useNav } from '../../nav';
 import { setComposeIntent } from '../../runtime/composeIntent';
 import { ModuleEditorDialog, downloadModuleCsv, type ModuleEditorSpec } from './ModuleWorkbench';
 import { useRouteDraft } from './useRouteDraft';
+import { useUnsavedGuard } from './useUnsavedGuard';
 import { ActionBar, DetailBlock, DetailBody, ListDetail, ListDetailPage, PreviewSummary, formatDisplayAmount, shortWhen, useListDetailRoute } from './pageKit';
 import { FileName, PreviewButton } from '../../runtime/files';
 import { usePdfPreviewPrint } from '../../runtime/pdfPreviewPrint';
@@ -34,6 +35,31 @@ import { FabricCostSnapshotDetailCard } from './FabricCostingPanel';
 
 /** 报价金额是十进制字符串；只在显示时加千分位，导出与计算仍用原值。 */
 const quoteMoney = (value: string) => { const n = Number(value); return value && Number.isFinite(n) ? n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : value; };
+const formatQtyUnit = (qty: string | number, unit?: string | null) => {
+  const label = uiUnit(unit);
+  return label ? `${qty} ${label}` : String(qty);
+};
+const convertDraftSnapshot = (draft: {
+  selectedLines: Record<string, boolean>;
+  type: QuoteDomain;
+  tradeScope: 'export' | 'domestic';
+  season: string;
+  due: string;
+  ownerId: string;
+  poNumber: string;
+  confirmationFileIds: string[];
+  confirmationEmailIds: string[];
+}) => JSON.stringify({
+  selectedLines: Object.keys(draft.selectedLines).sort().map(id => [id, !!draft.selectedLines[id]]),
+  type: draft.type,
+  tradeScope: draft.tradeScope,
+  season: draft.season,
+  due: draft.due,
+  ownerId: draft.ownerId,
+  poNumber: draft.poNumber,
+  confirmationFileIds: draft.confirmationFileIds,
+  confirmationEmailIds: draft.confirmationEmailIds,
+});
 
 export type QuoteDomain = 'garment' | 'fabric';
 export type QuoteStage = 'draft' | 'pending' | 'sent' | 'accepted' | 'closed' | 'converted';
@@ -220,7 +246,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
     });
   };
   const checkedLines = (v: Record<string, unknown>) => Object.keys(v).filter(k => k.startsWith('line:') && v[k]).map(k => k.slice(5));
-  const convertDialog = <QuotationConvertDialog quotation={convertTarget} state={state} members={members} defaultOwnerId={defaultMemberId(members, session.user?.id)} domainOf={domainOf} lineChoices={lineChoices} locked={locked} uploadFile={uploadFile} onClose={() => setConvertTarget(null)} onSubmit={async payload => { const r = await run({ type: 'market.quotation.convert', payload }); setConvertTarget(null); toast('订单草稿已创建'); go('orders/detail', String((r.result as { orderId?: string }).orderId)); }} />;
+  const convertDialog = <QuotationConvertDialog quotation={convertTarget} state={state} members={members} defaultOwnerId={defaultMemberId(members, session.user?.id)} domainOf={domainOf} lineChoices={lineChoices} locked={locked} uploadFile={uploadFile} onClose={() => setConvertTarget(null)} onSubmit={async (payload, release) => { const r = await run({ type: 'market.quotation.convert', payload }); release(); setConvertTarget(null); toast('订单草稿已创建'); go('orders/detail', String((r.result as { orderId?: string }).orderId)); }} />;
   const skipSpec = (q: MarketQuotation): ModuleEditorSpec => ({
     title: `${q.code} 条目标记不再转`, submitLabel: '标记不再转',
     description: '标记后这些条目不能再转单。',
@@ -252,11 +278,11 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
   };
   const exportQuote = (q: MarketQuotation) => downloadModuleCsv(`${q.code}.csv`, ['产品', '款号 / 编码', '规格', '数量', '单位', '单价', '金额', '币种'], q.lines.map(l => [l.name, l.style, l.specification, l.qty, l.unit, l.price, l.amount, q.currency]));
   const columns: Column<MarketQuotation>[] = [
-    { key: 'code', header: '报价 / 客户', width: 'minmax(150px,1.1fr)', render: q => <ObjectCell name={<><Mono>{q.code.replace(/-V\d+$/, '')}</Mono> <Pill tone={q.revision ? 'accent' : 'neutral'}>{version(q)}</Pill></>} meta={customerName(q.customerId)} /> },
-    { key: 'lines', header: '条目', width: 'minmax(110px,1fr)', hideOnMobile: true, render: q => <span className="mist-col" style={{ gap: 2 }}><span>{q.lines[0]?.name || '—'}</span><small className="mist-muted">{q.lines.length > 1 ? ui`等 ${q.lines.length} 项` : q.lines[0] ? `${q.lines[0].qty} ${uiText(q.lines[0].unit)}` : ''}</small></span> },
-    { key: 'total', header: '金额 / 术语', width: '118px', align: 'right', render: q => <span className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span className="mist-num" style={{ whiteSpace: 'nowrap' }}>{q.currency} {quoteMoney(q.total)}</span><small className="mist-muted">{q.deliveryTerms}</small></span> },
-    { key: 'valid', header: '有效期', width: '96px', render: q => { const f = (quoteIndex.flagsById.get(q.id) || []).find(x => x.key === 'overdue' || x.key === 'expiring'); return <span className="mist-col" style={{ gap: 2 }}><span className="mist-num">{q.validUntil}</span>{f && <small className={f.tone === 'bad' ? 'mist-tone-bad' : 'mist-tone-warn'}>{uiText(f.label)}</small>}</span>; } },
-    { key: 'stage', header: '状态', width: '112px', render: q => { const s = quoteIndex.stageById.get(q.id) ?? quotationStage(q), returned = (quoteIndex.flagsById.get(q.id) || []).some(f => f.key === 'returned'), superseded = quoteIndex.nextVersionById.has(q.id); return <span className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={s === 'draft' && q.approval?.status === 'approved' ? 'accent' : STAGE_TONE[s]}>{quotationStageLabel(q)}</Pill>{returned && <small className="mist-tone-bad">{uiText("审批退回")}</small>}{superseded && <small className="mist-muted">{uiText("已出新版本")}</small>}</span>; } },
+    { key: 'code', header: '报价 / 客户', width: 'minmax(120px,1.1fr)', render: q => <ObjectCell name={<><Mono>{q.code.replace(/-V\d+$/, '')}</Mono> <Pill tone={q.revision ? 'accent' : 'neutral'}>{version(q)}</Pill></>} meta={customerName(q.customerId)} /> },
+    { key: 'lines', header: '条目', width: 'minmax(88px,1fr)', hideOnMobile: true, render: q => <span className="mist-col" style={{ gap: 2 }}><span>{q.lines[0]?.name || '—'}</span><small className="mist-muted">{q.lines.length > 1 ? ui`等 ${q.lines.length} 项` : q.lines[0] ? formatQtyUnit(q.lines[0].qty, q.lines[0].unit) : ''}</small></span> },
+    { key: 'total', header: '金额 / 术语', width: '104px', align: 'right', render: q => <span className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span className="mist-num" style={{ whiteSpace: 'nowrap' }}>{q.currency} {quoteMoney(q.total)}</span><small className="mist-muted">{q.deliveryTerms}</small></span> },
+    { key: 'valid', header: '有效期', width: '84px', render: q => { const f = (quoteIndex.flagsById.get(q.id) || []).find(x => x.key === 'overdue' || x.key === 'expiring'); return <span className="mist-col" style={{ gap: 2 }}><span className="mist-num">{q.validUntil}</span>{f && <small className={f.tone === 'bad' ? 'mist-tone-bad' : 'mist-tone-warn'}>{uiText(f.label)}</small>}</span>; } },
+    { key: 'stage', header: '状态', width: '92px', render: q => { const s = quoteIndex.stageById.get(q.id) ?? quotationStage(q), returned = (quoteIndex.flagsById.get(q.id) || []).some(f => f.key === 'returned'), superseded = quoteIndex.nextVersionById.has(q.id); return <span className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={s === 'draft' && q.approval?.status === 'approved' ? 'accent' : STAGE_TONE[s]}>{quotationStageLabel(q)}</Pill>{returned && <small className="mist-tone-bad">{uiText("审批退回")}</small>}{superseded && <small className="mist-muted">{uiText("已出新版本")}</small>}</span>; } },
   ];
   const empty = domainRows.length
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的报价")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setQuery(''); setStageFilter('all'); setFlagFilter('all'); }}>{uiText("清除筛选")}</Button>} />
@@ -341,8 +367,10 @@ function QuotationConvertDialog({
     poNumber?: string;
     confirmationFileIds?: string[];
     confirmationEmailIds?: string[];
-  }) => Promise<void>;
+  }, release: () => void) => Promise<void>;
 }) {
+  const locale = useInterfaceLanguage();
+  const colon = locale === 'en-US' ? ': ' : '：';
   const choices = React.useMemo(() => (quotation ? lineChoices(quotation) : []), [quotation, state]);
   const [selectedLines, setSelectedLines] = React.useState<Record<string, boolean>>({});
   const [type, setType] = React.useState<QuoteDomain>('garment');
@@ -353,9 +381,16 @@ function QuotationConvertDialog({
   const [poNumber, setPoNumber] = React.useState('');
   const [confirmationFileIds, setConfirmationFileIds] = React.useState<string[]>([]);
   const [confirmationEmailIds, setConfirmationEmailIds] = React.useState<string[]>([]);
+  const [initialSnapshot, setInitialSnapshot] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [uploading, setUploading] = React.useState(false);
   const [error, setError] = React.useState('');
+  const currentSnapshot = React.useMemo(
+    () => convertDraftSnapshot({ selectedLines, type, tradeScope, season, due, ownerId, poNumber, confirmationFileIds, confirmationEmailIds }),
+    [selectedLines, type, tradeScope, season, due, ownerId, poNumber, confirmationFileIds, confirmationEmailIds],
+  );
+  const dirty = Boolean(quotation && initialSnapshot !== null && currentSnapshot !== initialSnapshot);
+  const unsaved = useUnsavedGuard({ dirty });
   const mountedRef = React.useRef(true);
   const submitLockRef = React.useRef<symbol | null>(null);
   const uploadLockRef = React.useRef<symbol | null>(null);
@@ -372,26 +407,47 @@ function QuotationConvertDialog({
     if (!quotation) {
       submitLockRef.current = null;
       uploadLockRef.current = null;
+      setInitialSnapshot(null);
       return;
     }
     submitLockRef.current = null;
     uploadLockRef.current = null;
     const initialDomain = domainOf(quotation);
     const initialChoices = lineChoices(quotation);
-    setSelectedLines(Object.fromEntries(initialChoices.map(c => [c.line.id, !c.blocked && (!c.family || c.family === initialDomain)])));
-    setType(initialDomain);
+    const initialSelectedLines = Object.fromEntries(initialChoices.map(c => [c.line.id, !c.blocked && (!c.family || c.family === initialDomain)]));
     const suggestDomestic = quotation.currency.trim().toUpperCase() === 'CNY' && !splitIncoterm(quotation.deliveryTerms || '').code;
-    setTradeScope(suggestDomestic ? 'domestic' : 'export');
-    setSeason(quotation.season || '');
+    const initialTradeScope: 'export' | 'domestic' = suggestDomestic ? 'domestic' : 'export';
+    const initialSeason = quotation.season || '';
+    setSelectedLines(initialSelectedLines);
+    setType(initialDomain);
+    setTradeScope(initialTradeScope);
+    setSeason(initialSeason);
     setDue('');
     setOwnerId(defaultOwnerId);
     setPoNumber('');
     setConfirmationFileIds([]);
     setConfirmationEmailIds([]);
+    setInitialSnapshot(convertDraftSnapshot({
+      selectedLines: initialSelectedLines,
+      type: initialDomain,
+      tradeScope: initialTradeScope,
+      season: initialSeason,
+      due: '',
+      ownerId: defaultOwnerId,
+      poNumber: '',
+      confirmationFileIds: [],
+      confirmationEmailIds: [],
+    }));
+    unsaved.restore();
     setBusy(false);
     setUploading(false);
     setError('');
   }, [quotation?.id]);
+
+  const requestClose = () => {
+    if (busy || uploading || submitLockRef.current || uploadLockRef.current) return;
+    unsaved.guard(onClose);
+  };
 
   const disabled = busy || uploading || locked;
   const handleUpload = async (files: File[]) => {
@@ -451,7 +507,7 @@ function QuotationConvertDialog({
         ...(poNumber.trim() ? { poNumber: poNumber.trim() } : {}),
         ...(confirmationFileIds.length ? { confirmationFileIds } : {}),
         ...(confirmationEmailIds.length ? { confirmationEmailIds } : {}),
-      });
+      }, unsaved.release);
     } catch (cause) {
       if (mountedRef.current && activeQuoteIdRef.current === boundId && submitLockRef.current === token) {
         setError(cause instanceof Error ? cause.message : '订单草稿未创建，请重试');
@@ -465,13 +521,14 @@ function QuotationConvertDialog({
   };
 
   return (
+    <>
     <Dialog
       open={!!quotation}
       title={quotation ? ui`从 ${quotation.code} 创建订单` : uiText('创建订单')}
-      onClose={() => { if (!busy && !uploading && !submitLockRef.current && !uploadLockRef.current) onClose(); }}
+      onClose={requestClose}
       width={760}
       footer={<>
-        <Button disabled={busy || uploading} onClick={onClose}>{uiText('取消')}</Button>
+        <Button disabled={busy || uploading} onClick={requestClose}>{uiText('取消')}</Button>
         <Button variant="primary" loading={busy} disabled={disabled} onClick={() => void handleSubmit()}>{uiText('创建订单草稿')}</Button>
       </>}
     >
@@ -480,7 +537,7 @@ function QuotationConvertDialog({
         {choices.map(c => (
           <Field key={c.line.id} label={undefined} hint={uiText(c.blocked || undefined)} full>
             <Checkbox
-              label={`${uiText(c.blocked ? '暂不能转' : '转入')}：${c.line.name} · ${c.line.qty} ${uiText(c.line.unit)} × ${c.line.price}`}
+              label={`${uiText(c.blocked ? '暂不能转' : '转入')}${colon}${c.line.name} · ${formatQtyUnit(c.line.qty, c.line.unit)} × ${c.line.price}`}
               checked={!!selectedLines[c.line.id]}
               disabled={disabled || !!c.blocked}
               onChange={checked => setSelectedLines(prev => ({ ...prev, [c.line.id]: checked }))}
@@ -526,6 +583,8 @@ function QuotationConvertDialog({
         </Field>
       </FormGrid>
     </Dialog>
+    {unsaved.dialog}
+    </>
   );
 }
 
@@ -619,7 +678,7 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
         {specItems.length > 0 && <small className="mist-muted" data-quote-specs>{specItems.map((it, k) => <span key={it.label}>{uiText(k ? ' · ' : '')}{uiText(it.label)} <span className={it.missing ? 'mist-tone-warn' : undefined}>{it.value}</span></span>)}</small>}
         {(q.status === 'Accepted' || q.convertedOrderId) && (() => { const c = quoteLineConversionStatus(q, l, state.orders); return <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }} data-line-conversion={c.state}><Pill tone={c.state === 'converted' ? 'ok' : c.state === 'skipped' ? 'neutral' : 'accent'}>{uiText(c.state === 'converted' ? '已转' : c.state === 'skipped' ? '不再转' : '未转')}</Pill><small className="mist-muted">{c.state === 'converted' ? `${ui`订单 ${c.orderCode || uiText('不可用')}`}${c.legacy ? ` · ${uiText('历史整单转单')}` : ''}` : c.state === 'skipped' ? `${quoteLineConversionText(c).slice(4)} · ${c.by} ${shortWhen(c.at)}` : uiText('尚未转单')}</small>{c.state === 'converted' && <Button variant="quiet" onClick={() => onOpen('orders/detail', c.orderId)}>{uiText("打开订单")}</Button>}</div>; })()}
         {moq.state !== 'none' && moq.state !== 'met' && <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }} data-quote-moq={moq.state}>{moq.state === 'below' && <Pill tone="warn">{uiText("低于 MOQ")}</Pill>}<small className="mist-muted">{moq.text}</small></div>}
-        <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><span className="mist-num">{l.qty} {uiText(l.unit)} × {l.price} = {q.currency} {formatDisplayAmount(l.amount)}</span><span className="mist-spacer" />{lineBelowMarginFloor(l) && <span data-margin-floor-breach><Pill tone="warn">{ui`低于最低毛利率 ${l.marginFloor!.minMarginPercent}%（V${l.marginFloor!.version}）`}</Pill></span>}{m === null ? <span className="mist-muted">{uiText("成本待核")}</span> : <span className={m < 0 ? 'mist-tone-bad mist-num' : 'mist-num mist-muted'}>{uiText("毛利 ")}{m}%</span>}</div>
+        <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><span className="mist-num">{formatQtyUnit(l.qty, l.unit)} × {l.price} = {q.currency} {formatDisplayAmount(l.amount)}</span><span className="mist-spacer" />{lineBelowMarginFloor(l) && <span data-margin-floor-breach><Pill tone="warn">{ui`低于最低毛利率 ${l.marginFloor!.minMarginPercent}%（V${l.marginFloor!.version}）`}</Pill></span>}{m === null ? <span className="mist-muted">{uiText("成本待核")}</span> : <span className={m < 0 ? 'mist-tone-bad mist-num' : 'mist-num mist-muted'}>{uiText("毛利 ")}{m}%</span>}</div>
       </div>; })}</div>
     </DetailBlock>
     {!!q.costingSnapshots?.length&&<DetailBlock title={uiText("核算历史")}><div className="mist-row" style={{ alignItems: 'center', gap: 12, flexWrap: 'wrap' }}><span>{q.costingSnapshots.length} {uiText("份")}</span><Button onClick={()=>onOpen('quotations',q.id,{section:'cost-history'})}>{uiText("查看全部核算历史")}</Button></div></DetailBlock>}
