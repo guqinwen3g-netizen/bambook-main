@@ -7,7 +7,7 @@ import { MistRoot, ToastProvider } from '../../../../components/mist';
 import { PageNavigationGuardContext, usePageNavigationController } from '../../../../components/mist/pageNavigation';
 import { applyMistCommand, createMistState, type MistState } from '../../../../server/src/shared/mistWorkspace';
 import { Nav } from '../nav';
-const store = vi.hoisted(() => ({ state: null as MistState | null, loading: false, error: '', workspace:{id:'a',ownerId:'sales'} as {id:string;ownerId?:string}, run: vi.fn() }));
+const store = vi.hoisted(() => ({ state: null as MistState | null, loading: false, error: '', workspace:{id:'a',ownerId:'sales'} as {id:string;ownerId?:string;revision?:number}, run: vi.fn() }));
 vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => store }));
 vi.mock('../runtime/auth', () => { const useMistSession = () => ({ status: 'authenticated', sessionKey: 's', user: { id: 'sales', displayName: '业务员甲' }, hasPermission: () => true }); return { useMistSession, useOptionalMistSession: useMistSession }; });
 import { OrderCreatePage } from './OrderCreatePage';
@@ -666,4 +666,96 @@ it('W83-Fix-B RT: does not wipe dirty draft when workspace state arrives late', 
   store.state = loadedState;
   paint();
   expect((getByLabelText(host, '季节 / 批次（手动填写）') as HTMLInputElement).value).toBe('SS30');
+});
+
+it('W147: locks expectedRevision on dirty edit (incl. 0), re-syncs when reverted to clean, retains on failure, honours consumedRevisionRef, and omits invalid revision', async () => {
+  const paint = (rev?: number) => {
+    store.workspace = { id: 'a', ownerId: 'sales', ...(rev === undefined ? {} : { revision: rev }) };
+    act(() => root.render(
+      <MistRoot><ToastProvider>
+        <Nav.Provider value={{ route: { view: 'orders/new', customerId: 'customer-a' }, go, openAI: vi.fn(), theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn() }}>
+          <OrderCreatePage />
+        </Nav.Provider>
+      </ToastProvider></MistRoot>,
+    ));
+  };
+
+  // 1) Clean at rev=0 -> bump to 3 while clean -> stays synced (re-sync on edit locks 3)
+  paint(0);
+  paint(3);
+  input('季节 / 批次', 'S27');
+  // 2) Background bump to 7 while dirty -> still locked at 3
+  paint(7);
+  await next();
+  input('品名', '羊毛大衣'); input('款号 / 品号', 'C-01'); input('数量', '10'); input('单价 USD', '100');
+  await next();
+  input('交期', '2099-01-30'); input('出运前累计收款（%）', '0');
+  await next(); await next();
+  store.run.mockRejectedValueOnce(new Error('版本冲突'));
+  await act(async () => getByRole(host, 'button', { name: '创建订单草稿' }).click());
+  expect(store.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'order.create' }), { expectedRevision: 3 });
+
+  // Failure retains locked revision 3 on retry
+  store.run.mockResolvedValueOnce({ result: { orderId: 'ord-w147-1' } });
+  await act(async () => getByRole(host, 'button', { name: '创建订单草稿' }).click());
+  expect(store.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'order.create' }), { expectedRevision: 3 });
+
+  // 3) Revert-to-clean unlocks revision and re-syncs with live revision (and consumedRevisionRef keeps old revision omitted until strictly greater)
+  act(() => root.unmount());
+  root = createRoot(host);
+  paint(0);
+  input('季节 / 批次', 'F27');
+  paint(5);
+  // Revert season back to '' -> clean again -> re-syncs to 5
+  const customSeason = getByLabelText(host, '季节 / 批次（手动填写）') as HTMLInputElement;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(customSeason, '');
+    customSeason.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const seasonSelect = getByLabelText(host, /^季节 \/ 批次\s*\*?$/) as HTMLSelectElement;
+  act(() => {
+    seasonSelect.value = '';
+    seasonSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  // Now edit again -> should lock 5, not 0
+  input('季节 / 批次', 'S28');
+  paint(9);
+  await next();
+  input('品名', '风衣'); input('款号 / 品号', 'C-02'); input('数量', '5'); input('单价 USD', '80');
+  await next();
+  input('交期', '2099-02-28'); input('出运前累计收款（%）', '0');
+  await next(); await next();
+  store.run.mockResolvedValueOnce({ revision: 6, result: { orderId: 'ord-w147-2' } });
+  await act(async () => getByRole(host, 'button', { name: '创建订单草稿' }).click());
+  expect(store.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'order.create' }), { expectedRevision: 5 });
+
+  // 4) Legacy mock without revision -> single-arg call
+  act(() => root.unmount());
+  root = createRoot(host);
+  paint(undefined);
+  await enterLine('2', '50');
+  await next();
+  input('交期', '2099-03-10'); input('出运前累计收款（%）', '0');
+  await next(); await next();
+  store.run.mockClear();
+  store.run.mockResolvedValueOnce({ result: { orderId: 'ord-w147-legacy' } });
+  await act(async () => getByRole(host, 'button', { name: '创建订单草稿' }).click());
+  expect(store.run).toHaveBeenCalledTimes(1);
+  expect(store.run.mock.calls[0]).toHaveLength(1);
+
+  // 5) 0 boundary locked on first edit while rev=0, even when background advances to 4
+  act(() => root.unmount());
+  root = createRoot(host);
+  paint(0);
+  input('季节 / 批次', 'W29');
+  paint(4);
+  await next();
+  input('品名', '衬衫'); input('款号 / 品号', 'C-03'); input('数量', '3'); input('单价 USD', '40');
+  await next();
+  input('交期', '2099-04-10'); input('出运前累计收款（%）', '0');
+  await next(); await next();
+  store.run.mockClear();
+  store.run.mockResolvedValueOnce({ revision: 1, result: { orderId: 'ord-w147-zero' } });
+  await act(async () => getByRole(host, 'button', { name: '创建订单草稿' }).click());
+  expect(store.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'order.create' }), { expectedRevision: 0 });
 });

@@ -6,12 +6,109 @@ import type { OrderGovernanceFields } from '../../../../server/src/shared/mistOr
 import { Button } from '../../../../components/mist';
 import { ModuleEditorDialog, type ModuleEditorSpec } from './modules/ModuleWorkbench';
 import { uiText } from '../../../../services/interfaceLanguage';
+import { useOptionalMistSession } from '../runtime/auth';
+import { useOptionalMistWorkspace } from '../runtime/workspace';
 
 type Governed = MistOrder & { governance?: OrderGovernanceFields };
+type SplitMergeRun = (command: MistCommand, options?: { expectedRevision?: number }) => Promise<{ result: { id?: unknown }; revision?: number }>;
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
 const open = (o: Governed) => { const g = o.governance; return !!g && !o.replacementSource && g.contract.kind !== 'internal' && ['draft', 'rejected', 'approved'].includes(g.status) && g.changeDraft?.status !== 'pending' && g.cancellation?.status !== 'pending'; };
 
-export function OrderSplitMerge({ state, order, busy, run, go }: { state: MistState; order: Governed; busy: boolean; run: (command: MistCommand) => Promise<{ result: { id?: unknown } }>; go: (view: string, id?: string) => void }) {
+export function OrderSplitMerge({ state, order, busy, run, go, workspaceRevision }: { state: MistState; order: Governed; busy: boolean; run: SplitMergeRun; go: (view: string, id?: string) => void; workspaceRevision?: number }) {
+  const optionalSession = useOptionalMistSession();
+  const optionalWorkspace = useOptionalMistWorkspace();
+  const sessionKey = optionalSession?.sessionKey ?? '';
+  const userId = optionalSession?.user?.id != null ? String(optionalSession.user.id) : '';
+  const workspaceId = optionalWorkspace?.workspace?.id ?? '';
+  const workspaceScopeKey = `${sessionKey}:${userId}:${workspaceId}`;
+  const renderedRevision = validRevision(workspaceRevision ?? optionalWorkspace?.workspace?.revision);
   const [spec, setSpec] = React.useState<ModuleEditorSpec | null>(null);
+  const aliveRef = React.useRef(true);
+  const activeWsScopeRef = React.useRef(workspaceScopeKey);
+  const activeOrderIdRef = React.useRef(order.id);
+  const prevWsScopeRef = React.useRef(workspaceScopeKey);
+  const prevOrderIdRef = React.useRef(order.id);
+  const epochRef = React.useRef(0);
+  const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  const ackRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const openedRevisionRef = React.useRef<number | undefined>(undefined);
+  const submitLockRef = React.useRef<symbol | null>(null);
+  React.useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      epochRef.current += 1;
+      submitLockRef.current = null;
+    };
+  }, []);
+  React.useLayoutEffect(() => {
+    const wsChanged = prevWsScopeRef.current !== workspaceScopeKey;
+    const orderChanged = prevOrderIdRef.current !== order.id;
+    prevWsScopeRef.current = workspaceScopeKey;
+    prevOrderIdRef.current = order.id;
+    activeWsScopeRef.current = workspaceScopeKey;
+    activeOrderIdRef.current = order.id;
+    renderedRevisionRef.current = renderedRevision;
+    if (wsChanged) {
+      epochRef.current += 1;
+      ackRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+      openedRevisionRef.current = undefined;
+      submitLockRef.current = null;
+      setSpec(null);
+      return;
+    }
+    if (orderChanged) {
+      epochRef.current += 1;
+      openedRevisionRef.current = undefined;
+      submitLockRef.current = null;
+      setSpec(null);
+    }
+    if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+    if (ackRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision >= ackRevisionRef.current) {
+      ackRevisionRef.current = undefined;
+    }
+  }, [workspaceScopeKey, order.id, renderedRevision]);
+  const captureRevision = (): number | undefined => {
+    const live = renderedRevisionRef.current;
+    const consumed = consumedRevisionRef.current;
+    const activeConsumed = consumed !== undefined && live !== undefined && live > consumed ? undefined : consumed;
+    const ack = ackRevisionRef.current;
+    const candidate = live !== undefined && ack !== undefined ? Math.max(live, ack) : (ack ?? live);
+    if (activeConsumed !== undefined && candidate !== undefined && candidate <= activeConsumed) return undefined;
+    return candidate;
+  };
+  const resolveSubmitRevision = (openedRevision: number | undefined): number | undefined => {
+    if (openedRevision === undefined) return undefined;
+    const consumed = consumedRevisionRef.current;
+    if (consumed !== undefined && openedRevision <= consumed) return undefined;
+    return openedRevision;
+  };
+  const recordCommitted = (usedRevision: number | undefined, receipt: unknown) => {
+    const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
+    if (nextRev !== undefined) {
+      if (consumedRevisionRef.current !== undefined) {
+        if (nextRev > consumedRevisionRef.current) consumedRevisionRef.current = undefined;
+        else return;
+      }
+      const live = renderedRevisionRef.current;
+      const effective = Math.max(nextRev, live ?? 0, ackRevisionRef.current ?? 0);
+      ackRevisionRef.current = live === undefined || effective > live ? effective : undefined;
+      return;
+    }
+    if (usedRevision !== undefined) {
+      consumedRevisionRef.current = consumedRevisionRef.current === undefined ? usedRevision : Math.max(consumedRevisionRef.current, usedRevision);
+      if (ackRevisionRef.current !== undefined && ackRevisionRef.current <= consumedRevisionRef.current) ackRevisionRef.current = undefined;
+    }
+  };
+  const closeDialog = () => {
+    openedRevisionRef.current = undefined;
+    setSpec(null);
+  };
   if (!open(order) || orderDownstreamFacts(state as never, order.id).length) return null;
   const lines = state.orderLines.filter(l => l.orderId === order.id);
   const partners = (state.orders as Governed[]).filter(o => o.id !== order.id && o.customerId === order.customerId && o.type === order.type && o.currency === order.currency && open(o) && !orderDownstreamFacts(state as never, o.id).length);
@@ -21,15 +118,52 @@ export function OrderSplitMerge({ state, order, busy, run, go }: { state: MistSt
     fields: [...lines.map(l => ({ key: 'q:' + l.id, label: `${l.style} · ${l.name}（共 ${l.qty} ${l.unit}）`, type: 'number' as const, min: 0, ...((l as { breakdown?: unknown }).breakdown ? { hint: '分色分码条目只能整条移出' } : {}) })),
       { key: 'due', label: '新订单交期', type: 'date', required: true }, { key: 'reason', label: '拆分原因', type: 'textarea', required: true }],
     initialValues: { ...Object.fromEntries(lines.map(l => ['q:' + l.id, ''])), due: order.due, reason: '' },
-    submit: async v => { const picks = lines.flatMap(l => { const q = Number(v['q:' + l.id]); return q > 0 ? [{ lineId: l.id, qty: q }] : []; }); if (!picks.length) throw new Error('请填写至少一个条目的移出数量');
-      const r = await run({ type: 'order.split', payload: { orderId: order.id, lines: picks, due: String(v.due ?? ''), reason: String(v.reason ?? '') } } as MistCommand); const id = String(r.result.id || ''); if (id) go('orders/detail', id); } });
+    submit: async v => {
+      if (submitLockRef.current) return;
+      const picks = lines.flatMap(l => { const q = Number(v['q:' + l.id]); return q > 0 ? [{ lineId: l.id, qty: q }] : []; });
+      if (!picks.length) throw new Error('请填写至少一个条目的移出数量');
+      const token = Symbol('order.split');
+      const boundWsScope = activeWsScopeRef.current;
+      const boundOrderId = activeOrderIdRef.current;
+      const boundEpoch = epochRef.current;
+      const usedRevision = resolveSubmitRevision(openedRevisionRef.current);
+      submitLockRef.current = token;
+      try {
+        const command = { type: 'order.split', payload: { orderId: order.id, lines: picks, due: String(v.due ?? ''), reason: String(v.reason ?? '') } } as MistCommand;
+        const r = usedRevision === undefined ? await run(command) : await run(command, { expectedRevision: usedRevision });
+        if (!aliveRef.current || activeWsScopeRef.current !== boundWsScope || activeOrderIdRef.current !== boundOrderId || epochRef.current !== boundEpoch) return;
+        recordCommitted(usedRevision, r);
+        openedRevisionRef.current = undefined;
+        const id = String(r.result.id || '');
+        if (id) go('orders/detail', id);
+      } finally {
+        if (submitLockRef.current === token) submitLockRef.current = null;
+      }
+    } });
   const merge = (): ModuleEditorSpec => ({ title: `合并到 ${order.code}`, submitLabel: '合并', submitVariant: 'danger', description: `来源订单的条目并入本单，来源订单作废。${approved ? '本单需重新提交主单审批。' : ''}`,
     fields: [{ key: 'sourceOrderId', label: '并入的订单', type: 'select', required: true, options: [{ value: '', label: '请选择' }, ...partners.map(o => ({ value: o.id, label: `${o.code} · ${o.lines} 个条目 · 交期 ${o.due}` }))] }, { key: 'reason', label: '合并原因', type: 'textarea', required: true }],
     initialValues: { sourceOrderId: '', reason: '' },
-    submit: v => run({ type: 'order.merge', payload: { orderId: order.id, sourceOrderId: String(v.sourceOrderId ?? ''), reason: String(v.reason ?? '') } } as MistCommand) });
+    submit: async v => {
+      if (submitLockRef.current) return;
+      const token = Symbol('order.merge');
+      const boundWsScope = activeWsScopeRef.current;
+      const boundOrderId = activeOrderIdRef.current;
+      const boundEpoch = epochRef.current;
+      const usedRevision = resolveSubmitRevision(openedRevisionRef.current);
+      submitLockRef.current = token;
+      try {
+        const command = { type: 'order.merge', payload: { orderId: order.id, sourceOrderId: String(v.sourceOrderId ?? ''), reason: String(v.reason ?? '') } } as MistCommand;
+        const r = usedRevision === undefined ? await run(command) : await run(command, { expectedRevision: usedRevision });
+        if (!aliveRef.current || activeWsScopeRef.current !== boundWsScope || activeOrderIdRef.current !== boundOrderId || epochRef.current !== boundEpoch) return;
+        recordCommitted(usedRevision, r);
+        openedRevisionRef.current = undefined;
+      } finally {
+        if (submitLockRef.current === token) submitLockRef.current = null;
+      }
+    } });
   return <>
-    <Button disabled={busy || lines.length === 0} onClick={() => setSpec(split())}>{uiText('拆分订单')}</Button>
-    {partners.length > 0 && <Button disabled={busy} onClick={() => setSpec(merge())}>{uiText('合并订单')}</Button>}
-    <ModuleEditorDialog spec={spec} onClose={() => setSpec(null)} />
+    <Button disabled={busy || lines.length === 0} onClick={() => { openedRevisionRef.current = captureRevision(); setSpec(split()); }}>{uiText('拆分订单')}</Button>
+    {partners.length > 0 && <Button disabled={busy} onClick={() => { openedRevisionRef.current = captureRevision(); setSpec(merge()); }}>{uiText('合并订单')}</Button>}
+    <ModuleEditorDialog spec={spec} onClose={closeDialog} />
   </>;
 }

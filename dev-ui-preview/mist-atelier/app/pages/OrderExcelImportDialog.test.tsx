@@ -529,4 +529,93 @@ describe('OrderExcelImportDialog 与 OrderListPage 批量导入闭环', () => {
     renderDlg(true);
     expect(document.body.textContent).not.toContain('PO-LATE');
   });
+
+  it('W147: locks opened expectedRevision (incl. 0), advances per receipt.revision across batch, omits after missing receipt revision, and keeps single-arg for legacy mocks', async () => {
+    const csv = [
+      ORDER_TEMPLATE_HEADERS.join(','),
+      'C-A,PO-REV-1,成衣,外贸出口,AW26,USD,,2026-12-20,大衣,,ST-R1,10,件,50,,,',
+      'C-A,PO-REV-2,成衣,外贸出口,AW26,USD,,2026-12-21,风衣,,ST-R2,20,件,60,,,',
+      'C-A,PO-REV-3,成衣,外贸出口,AW26,USD,,2026-12-22,衬衫,,ST-R3,30,件,40,,,',
+    ].join('\n');
+    const makeFile = () => {
+      const f = new File([csv], 'batch.csv', { type: 'text/csv' });
+      (f as any).arrayBuffer = undefined;
+      (f as any).text = async () => csv;
+      return f;
+    };
+    const { OrderExcelImportDialog } = await import('./OrderExcelImportDialog');
+    const renderDlg = (open: boolean, rev?: number) => {
+      store.workspace = { id: 'w-import-rev', ownerId: 'u-1', ...(rev === undefined ? {} : { revision: rev }), state: store.state } as any;
+      act(() => {
+        root!.render(
+          <MistRoot><ToastProvider>
+            <Nav.Provider value={{ route: { view: 'orders' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() } as any}>
+              <OrderExcelImportDialog open={open} onClose={vi.fn()} defaultType="garment" canWrite workspaceRevision={rev} />
+            </Nav.Provider>
+          </ToastProvider></MistRoot>,
+        );
+      });
+    };
+
+    // 1) Open at rev=0 -> background bump to 5 -> batch still starts at 0
+    renderDlg(true, 0);
+    const fileInput = document.body.querySelector('input[type="file"]') as HTMLInputElement;
+    Object.defineProperty(fileInput, 'files', { configurable: true, value: [makeFile()] });
+    await act(async () => { fileInput.dispatchEvent(new Event('change', { bubbles: true })); });
+    await flush();
+    renderDlg(true, 5);
+
+    store.run.mockReset();
+    store.run
+      .mockRejectedValueOnce(new Error('版本冲突')) // retains 0
+      .mockRejectedValueOnce(new Error('版本冲突'))
+      .mockRejectedValueOnce(new Error('版本冲突'));
+    await act(async () => getByRole(document.body, 'button', { name: /生成 3 单草稿订单/ }).click());
+    await flush();
+    expect(store.run).toHaveBeenCalledTimes(3);
+    expect(store.run.mock.calls[0][1]).toEqual({ expectedRevision: 0 });
+    expect(store.run.mock.calls[1][1]).toEqual({ expectedRevision: 0 });
+    expect(store.run.mock.calls[2][1]).toEqual({ expectedRevision: 0 });
+
+    // 2) Normal batch progression: open at rev=0 -> receipt.revision:1 advances next -> missing revision consumes 1 -> next is single-arg
+    renderDlg(false, 0);
+    renderDlg(true, 0);
+    const fileInputProg = document.body.querySelector('input[type="file"]') as HTMLInputElement;
+    Object.defineProperty(fileInputProg, 'files', { configurable: true, value: [makeFile()] });
+    await act(async () => { fileInputProg.dispatchEvent(new Event('change', { bubbles: true })); });
+    await flush();
+
+    store.run.mockReset();
+    store.run
+      .mockResolvedValueOnce({ revision: 1, result: { orderId: 'ord-r1' } })
+      .mockResolvedValueOnce({ result: { orderId: 'ord-r2' } }) // missing revision consumes 1
+      .mockResolvedValueOnce({ result: { orderId: 'ord-r3' } });
+
+    await act(async () => getByRole(document.body, 'button', { name: /生成 3 单草稿订单/ }).click());
+    await flush();
+
+    expect(store.run).toHaveBeenCalledTimes(3);
+    expect(store.run.mock.calls[0]).toHaveLength(2);
+    expect(store.run.mock.calls[0][1]).toEqual({ expectedRevision: 0 });
+    expect(store.run.mock.calls[1]).toHaveLength(2);
+    expect(store.run.mock.calls[1][1]).toEqual({ expectedRevision: 1 });
+    expect(store.run.mock.calls[2]).toHaveLength(1); // consumed 1 -> omitted
+
+    // 3) Legacy workspace without revision -> all single-arg calls
+    renderDlg(false, undefined);
+    renderDlg(true, undefined);
+    const fileInput2 = document.body.querySelector('input[type="file"]') as HTMLInputElement;
+    Object.defineProperty(fileInput2, 'files', { configurable: true, value: [makeFile()] });
+    await act(async () => { fileInput2.dispatchEvent(new Event('change', { bubbles: true })); });
+    await flush();
+
+    store.run.mockReset();
+    store.run.mockResolvedValue({ result: { orderId: 'ord-legacy' } });
+    await act(async () => getByRole(document.body, 'button', { name: /生成 3 单草稿订单/ }).click());
+    await flush();
+    expect(store.run).toHaveBeenCalledTimes(3);
+    for (const call of store.run.mock.calls) {
+      expect(call).toHaveLength(1);
+    }
+  });
 });

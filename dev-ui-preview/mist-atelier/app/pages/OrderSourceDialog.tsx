@@ -34,13 +34,88 @@ export function convertibleQuotations(state: QuoteSourceState, type: Domain): Ma
   return market.quotations.filter(quote => quote.status === 'Accepted' && convertibleQuoteLines(state, quote, type).length > 0);
 }
 
-export function OrderSourceDialog({ open, onClose, type, customerId, canWrite }: { open: boolean; onClose: () => void; type: Domain; customerId?: string; canWrite: boolean }) {
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+
+export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, workspaceRevision }: { open: boolean; onClose: () => void; type: Domain; customerId?: string; canWrite: boolean; workspaceRevision?: number }) {
   const { go } = useNav(), toast = useToast(), w = useMistWorkspace();
   const state = w.state as (typeof w.state & { market?: MarketState }) | null;
   const session = useOptionalMistSession(), members = workspaceMembers(w.workspace, w.state, session?.user);
+  const sessionKey = session?.sessionKey ?? '';
+  const userId = session?.user?.id != null ? String(session.user.id) : '';
+  const workspaceId = w.workspace?.id ?? '';
+  const scopeKey = `${sessionKey}:${userId}:${workspaceId}`;
+  const renderedRevision = validRevision(workspaceRevision ?? w.workspace?.revision);
   const [kind, setKind] = React.useState<Kind | null>(null), [q, setQ] = React.useState(''), [picked, setPicked] = React.useState(''), [due, setDue] = React.useState(''), [owner, setOwner] = React.useState(''), [lineIds, setLineIds] = React.useState<string[]>([]);
-  const [busy, setBusy] = React.useState(false), [failure, setFailure] = React.useState(''), lock = React.useRef(false), alive = React.useRef(true);
-  React.useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  const [busy, setBusy] = React.useState(false), [failure, setFailure] = React.useState(''), lock = React.useRef<symbol | null>(null), alive = React.useRef(true);
+  const activeScopeRef = React.useRef(scopeKey);
+  const prevScopeRef = React.useRef(scopeKey);
+  const prevOpenRef = React.useRef(false);
+  const epochRef = React.useRef(0);
+  const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  const ackRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const openedRevisionRef = React.useRef<number | undefined>(undefined);
+  const captureRevision = (): number | undefined => {
+    const live = renderedRevisionRef.current;
+    const consumed = consumedRevisionRef.current;
+    const activeConsumed = consumed !== undefined && live !== undefined && live > consumed ? undefined : consumed;
+    const ack = ackRevisionRef.current;
+    const candidate = live !== undefined && ack !== undefined ? Math.max(live, ack) : (ack ?? live);
+    if (activeConsumed !== undefined && candidate !== undefined && candidate <= activeConsumed) return undefined;
+    return candidate;
+  };
+  const resolveSubmitRevision = (openedRevision: number | undefined): number | undefined => {
+    if (openedRevision === undefined) return undefined;
+    const consumed = consumedRevisionRef.current;
+    if (consumed !== undefined && openedRevision <= consumed) return undefined;
+    return openedRevision;
+  };
+  const recordCommitted = (usedRevision: number | undefined, receipt: unknown) => {
+    const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
+    if (nextRev !== undefined) {
+      if (consumedRevisionRef.current !== undefined) {
+        if (nextRev > consumedRevisionRef.current) consumedRevisionRef.current = undefined;
+        else return;
+      }
+      const live = renderedRevisionRef.current;
+      const effective = Math.max(nextRev, live ?? 0, ackRevisionRef.current ?? 0);
+      ackRevisionRef.current = live === undefined || effective > live ? effective : undefined;
+      return;
+    }
+    if (usedRevision !== undefined) {
+      consumedRevisionRef.current = consumedRevisionRef.current === undefined ? usedRevision : Math.max(consumedRevisionRef.current, usedRevision);
+      if (ackRevisionRef.current !== undefined && ackRevisionRef.current <= consumedRevisionRef.current) ackRevisionRef.current = undefined;
+    }
+  };
+  React.useLayoutEffect(() => {
+    const scopeChanged = prevScopeRef.current !== scopeKey;
+    const openChanged = prevOpenRef.current !== open;
+    prevScopeRef.current = scopeKey;
+    prevOpenRef.current = open;
+    activeScopeRef.current = scopeKey;
+    renderedRevisionRef.current = renderedRevision;
+    if (scopeChanged) {
+      epochRef.current += 1;
+      lock.current = null;
+      ackRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+      openedRevisionRef.current = open ? validRevision(renderedRevision) : undefined;
+      setBusy(false);
+      setFailure('');
+      return;
+    }
+    if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+    if (ackRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision >= ackRevisionRef.current) {
+      ackRevisionRef.current = undefined;
+    }
+    if (openChanged) {
+      openedRevisionRef.current = open ? captureRevision() : undefined;
+    }
+  }, [scopeKey, renderedRevision, open]);
+  React.useEffect(() => { alive.current = true; return () => { alive.current = false; epochRef.current += 1; lock.current = null; }; }, []);
   React.useEffect(() => { if (open) { setKind(null); setQ(''); setPicked(''); setDue(''); setOwner(defaultMemberId(members, session?.user?.id)); setFailure(''); } }, [open]);
   const domainLabel = type === 'fabric' ? '面料' : '成衣';
   const quotes = convertibleQuotations(state, type).filter(quote => !customerId || quote.customerId === customerId);
@@ -67,14 +142,22 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite }:
     if (!picked) { setFailure('请选择一份报价'); return; }
     if (!chosen.length) { setFailure('请至少勾选一个条目'); return; }
     if (!due || !owner) { setFailure('请填写订单交期和负责人'); return; }
-    lock.current = true; setBusy(true); setFailure('');
+    const token = Symbol('market.quotation.convert');
+    const boundScope = activeScopeRef.current;
+    const boundEpoch = epochRef.current;
+    const usedRevision = resolveSubmitRevision(openedRevisionRef.current);
+    lock.current = token; setBusy(true); setFailure('');
     try {
-      const receipt = await w.run({ type: 'market.quotation.convert', payload: { id: picked, type, due, ownerId: owner, lineIds: chosen } } as never);
+      const command = { type: 'market.quotation.convert', payload: { id: picked, type, due, ownerId: owner, lineIds: chosen } } as never;
+      const receipt = usedRevision === undefined ? await w.run(command) : await w.run(command, { expectedRevision: usedRevision });
+      if (!alive.current || activeScopeRef.current !== boundScope || epochRef.current !== boundEpoch) return;
+      recordCommitted(usedRevision, receipt);
       const orderId = (receipt.result as { orderId?: string }).orderId;
       if (!orderId) throw new Error('报价已转单，但回执缺少订单编号。请到报价详情核对，勿重复转单。');
-      if (alive.current) { toast('已从报价生成订单草稿，待补合同依据后提交主单审批'); onClose(); go('orders/detail', orderId, { customerId, section: type }); }
-    } catch (problem) { if (alive.current) setFailure(problem instanceof Error ? problem.message : '报价未能转单，请重试'); }
-    finally { lock.current = false; if (alive.current) setBusy(false); }
+      openedRevisionRef.current = undefined;
+      toast('已从报价生成订单草稿，待补合同依据后提交主单审批'); onClose(); go('orders/detail', orderId, { customerId, section: type });
+    } catch (problem) { if (alive.current && activeScopeRef.current === boundScope && epochRef.current === boundEpoch) setFailure(problem instanceof Error ? problem.message : '报价未能转单，请重试'); }
+    finally { if (lock.current === token) lock.current = null; if (alive.current && activeScopeRef.current === boundScope && epochRef.current === boundEpoch) setBusy(false); }
   };
   const continueDraft = () => {
     if (!picked) { setFailure(kind === 'version' ? '请选择一个开发版本' : '请选择一份数字档案'); return; }

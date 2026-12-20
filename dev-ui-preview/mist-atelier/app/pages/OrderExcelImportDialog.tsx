@@ -46,22 +46,32 @@ type ImportExecutionRow = {
   error?: string;
 };
 
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+
 export function OrderExcelImportDialog({
   open,
   onClose,
   defaultType,
   canWrite,
+  workspaceRevision,
 }: {
   open: boolean;
   onClose: () => void;
   defaultType: 'garment' | 'fabric';
   canWrite: boolean;
+  workspaceRevision?: number;
 }) {
   const { go } = useNav();
   const toast = useToast();
   const locale = useInterfaceLanguage();
   const workspace = useMistWorkspace();
   const session = useOptionalMistSession();
+  const sessionKey = session?.sessionKey ?? '';
+  const userId = session?.user?.id != null ? String(session.user.id) : '';
+  const workspaceId = workspace.workspace?.id ?? '';
+  const scopeKey = `${sessionKey}:${userId}:${workspaceId}`;
+  const renderedRevision = validRevision(workspaceRevision ?? workspace.workspace?.revision);
   const canCreateCustomer = !!session?.canAccessView?.(View.CRM) && !!session?.hasPermission?.('relations:write');
   const rowSep = locale === 'en-US' ? ', ' : '、';
   const members = React.useMemo(
@@ -99,18 +109,85 @@ export function OrderExcelImportDialog({
   const runningRef = React.useRef(false);
   const parsingRef = React.useRef(false);
   const parseSeqRef = React.useRef(0);
+  const activeScopeRef = React.useRef(scopeKey);
+  const prevScopeRef = React.useRef(scopeKey);
+  const prevOpenRef = React.useRef(false);
+  const epochRef = React.useRef(0);
+  const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  const ackRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const openedRevisionRef = React.useRef<number | undefined>(undefined);
+  const captureRevision = (): number | undefined => {
+    const live = renderedRevisionRef.current;
+    const consumed = consumedRevisionRef.current;
+    const activeConsumed = consumed !== undefined && live !== undefined && live > consumed ? undefined : consumed;
+    const ack = ackRevisionRef.current;
+    const candidate = live !== undefined && ack !== undefined ? Math.max(live, ack) : (ack ?? live);
+    if (activeConsumed !== undefined && candidate !== undefined && candidate <= activeConsumed) return undefined;
+    return candidate;
+  };
+  const resolveSubmitRevision = (openedRevision: number | undefined): number | undefined => {
+    if (openedRevision === undefined) return undefined;
+    const consumed = consumedRevisionRef.current;
+    if (consumed !== undefined && openedRevision <= consumed) return undefined;
+    return openedRevision;
+  };
+  const recordCommitted = (usedRevision: number | undefined, receipt: unknown): number | undefined => {
+    const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
+    if (nextRev !== undefined) {
+      if (consumedRevisionRef.current !== undefined) {
+        if (nextRev > consumedRevisionRef.current) consumedRevisionRef.current = undefined;
+        else return undefined;
+      }
+      const live = renderedRevisionRef.current;
+      const effective = Math.max(nextRev, live ?? 0, ackRevisionRef.current ?? 0);
+      ackRevisionRef.current = live === undefined || effective > live ? effective : undefined;
+      return effective;
+    }
+    if (usedRevision !== undefined) {
+      consumedRevisionRef.current = consumedRevisionRef.current === undefined ? usedRevision : Math.max(consumedRevisionRef.current, usedRevision);
+      if (ackRevisionRef.current !== undefined && ackRevisionRef.current <= consumedRevisionRef.current) ackRevisionRef.current = undefined;
+    }
+    return undefined;
+  };
+  React.useLayoutEffect(() => {
+    const scopeChanged = prevScopeRef.current !== scopeKey;
+    const openChanged = prevOpenRef.current !== open;
+    prevScopeRef.current = scopeKey;
+    prevOpenRef.current = open;
+    activeScopeRef.current = scopeKey;
+    renderedRevisionRef.current = renderedRevision;
+    if (scopeChanged) {
+      epochRef.current += 1;
+      ackRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+      openedRevisionRef.current = open ? validRevision(renderedRevision) : undefined;
+      return;
+    }
+    if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+    if (ackRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision >= ackRevisionRef.current) {
+      ackRevisionRef.current = undefined;
+    }
+    if (openChanged) {
+      openedRevisionRef.current = open ? captureRevision() : undefined;
+    }
+  }, [scopeKey, renderedRevision, open]);
   React.useEffect(() => {
     alive.current = true;
     return () => {
       alive.current = false;
+      epochRef.current += 1;
       parseSeqRef.current += 1;
       parsingRef.current = false;
     };
   }, []);
 
-  const reset = React.useCallback(() => {
+  const reset = React.useCallback((recapture = false) => {
     parseSeqRef.current += 1;
     parsingRef.current = false;
+    if (recapture) openedRevisionRef.current = captureRevision();
     setFileName('');
     setWorkbook(null);
     setActiveSheet('');
@@ -210,6 +287,9 @@ export function OrderExcelImportDialog({
       return;
     }
     const queue = parsed.validGroups;
+    const boundScope = activeScopeRef.current;
+    const boundEpoch = epochRef.current;
+    let batchRevision = resolveSubmitRevision(openedRevisionRef.current);
     runningRef.current = true;
     setImporting(true);
     setResults(null);
@@ -218,17 +298,28 @@ export function OrderExcelImportDialog({
     try {
       for (let i = 0; i < queue.length; i++) {
         const group = queue[i];
-        if (!alive.current) break;
+        if (!alive.current || activeScopeRef.current !== boundScope || epochRef.current !== boundEpoch) break;
         setProgress({
           current: i + 1,
           total: queue.length,
           label: group.poNumber ? `${group.customerName} · ${group.poNumber}` : group.customerName,
         });
         try {
-          const receipt = await workspace.run({
-            type: 'order.create',
+          const usedRevision = batchRevision;
+          const command = {
+            type: 'order.create' as const,
             payload: group.payload!,
-          });
+          };
+          const receipt = usedRevision === undefined
+            ? await workspace.run(command)
+            : await workspace.run(command, { expectedRevision: usedRevision });
+          if (!alive.current || activeScopeRef.current !== boundScope || epochRef.current !== boundEpoch) break;
+          const nextEffective = recordCommitted(usedRevision, receipt);
+          if (nextEffective !== undefined) {
+            batchRevision = batchRevision !== undefined ? Math.max(batchRevision, nextEffective) : nextEffective;
+          } else {
+            batchRevision = undefined;
+          }
           const orderId = receipt.result.orderId ?? receipt.result.id;
           out.push({
             groupKey: group.groupKey,
@@ -242,6 +333,7 @@ export function OrderExcelImportDialog({
             orderId,
           });
         } catch (problem) {
+          if (!alive.current || activeScopeRef.current !== boundScope || epochRef.current !== boundEpoch) break;
           const msg = problem instanceof Error ? uiText(problem.message) : uiText('订单创建失败');
           out.push({
             groupKey: group.groupKey,
@@ -274,7 +366,7 @@ export function OrderExcelImportDialog({
           }
         }
       }
-      if (!alive.current) return;
+      if (!alive.current || activeScopeRef.current !== boundScope || epochRef.current !== boundEpoch) return;
       unsaved.release();
       setResults(out);
       const okCount = out.filter(r => r.status === 'success').length;
@@ -286,7 +378,7 @@ export function OrderExcelImportDialog({
       }
     } finally {
       runningRef.current = false;
-      if (alive.current) {
+      if (alive.current && activeScopeRef.current === boundScope && epochRef.current === boundEpoch) {
         setImporting(false);
         setProgress(null);
       }
@@ -597,7 +689,7 @@ export function OrderExcelImportDialog({
 
   const footer = results ? (
     <>
-      <Button variant="quiet" icon={RotateCcw} onClick={reset}>
+      <Button variant="quiet" icon={RotateCcw} onClick={() => reset(true)}>
         {uiText('继续导入')}
       </Button>
       <span className="mist-spacer" />
@@ -701,7 +793,7 @@ export function OrderExcelImportDialog({
               />
             </div>
             <span className="mist-spacer" />
-            <Button size="sm" variant="quiet" icon={RotateCcw} disabled={importing} onClick={reset}>
+            <Button size="sm" variant="quiet" icon={RotateCcw} disabled={importing} onClick={() => reset()}>
               {uiText('重新选择文件')}
             </Button>
           </div>
@@ -782,7 +874,7 @@ export function OrderExcelImportDialog({
                 <Pill tone="neutral">{ui`已自动跳过 ${parsed.skippedSummaryRows} 行合计/小计行`}</Pill>
               )}
               <span className="mist-spacer" />
-              <Button size="sm" variant="quiet" icon={RotateCcw} disabled={importing} onClick={reset}>
+              <Button size="sm" variant="quiet" icon={RotateCcw} disabled={importing} onClick={() => reset()}>
                 {uiText('重新选择文件')}
               </Button>
             </div>
