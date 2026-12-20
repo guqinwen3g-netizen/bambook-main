@@ -218,3 +218,41 @@ it('handles 20,000 unclosed tags across .rels, docx, styles, workbook, and prese
     expect(elapsed, `${tc.label} took ${elapsed.toFixed(2)}ms`).toBeLessThan(100);
   }
 });
+
+it('handles 20,000 unclosed "[" in custom numFmt formatCode in <100ms and caches by numFmtId (W159)', async () => {
+  const { extractOfficeText } = await import('./agentOfficeText');
+  const evilFormat = '['.repeat(20_000);
+  const styles =
+    '<styleSheet>' +
+    '<numFmts>' +
+    `<numFmt numFmtId="164" formatCode="${evilFormat}"/>` +
+    '<numFmt numFmtId="165" formatCode="[Red]yyyy-mm-dd"/>' +
+    '<numFmt numFmtId="166" formatCode="[$-409]0.00"/>' +
+    '<numFmt numFmtId="167" formatCode="&quot;ymd&quot;0.00"/>' +
+    '</numFmts>' +
+    '<cellXfs>' +
+    '<xf numFmtId="164"/>'.repeat(200) +
+    '<xf numFmtId="165"/>' +
+    '<xf numFmtId="166"/>' +
+    '<xf numFmtId="167"/>' +
+    '</cellXfs>' +
+    '</styleSheet>';
+  const archive = await zip({
+    'xl/workbook.xml': '<workbook><sheets><sheet name="S" r:id="r1"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="r1" Target="worksheets/sheet1.xml"/></Relationships>',
+    'xl/styles.xml': styles,
+    'xl/worksheets/sheet1.xml':
+      '<worksheet><sheetData><row r="1">' +
+      '<c r="A1" t="n" s="0"><v>46357</v></c>' +
+      '<c r="B1" t="n" s="200"><v>46357</v></c>' +
+      '<c r="C1" t="n" s="201"><v>46357</v></c>' +
+      '<c r="D1" t="n" s="202"><v>46357</v></c>' +
+      '</row></sheetData></worksheet>',
+  });
+  const t0 = performance.now();
+  const result = await extractOfficeText('xlsx', archive, 2000);
+  const elapsed = performance.now() - t0;
+  console.log(`[ReDoS check] xlsx numFmt 20k '[' x200 xf: ${elapsed.toFixed(2)}ms`);
+  expect(elapsed).toBeLessThan(100);
+  expect(result.text).toBe('## 工作表：S\n46357\t2026-12-01\t46357\t46357');
+});

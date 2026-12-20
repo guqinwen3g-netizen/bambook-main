@@ -40,24 +40,23 @@ export async function saveConversationMeta(db: any, actor: TokenPayload, workspa
     else fail('INVALID_INPUT', `标题须为 1–${TITLE_LIMIT} 字`, 400);
   }
   if ('hidden' in input && typeof input.hidden !== 'boolean') fail('INVALID_INPUT', '对话设置字段无效', 400);
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const { row, value } = await read(db, workspaceId, actor.userId);
-    const prev = value.items[id], at = new Date(now).toISOString();
-    const nextMeta: ConversationMeta = { at, ...(prev?.title && title === undefined ? { title: prev.title } : {}), ...(title ? { title } : {}), ...((input.hidden ?? prev?.hidden) ? { hidden: true as const } : {}) };
-    const items = { ...value.items };
-    if (!nextMeta.title && !nextMeta.hidden) delete items[id]; else items[id] = nextMeta;
-    const kept = Object.entries(items).sort((a, b) => b[1].at.localeCompare(a[1].at)).slice(0, LIMIT);
-    const next: Record_ = { ...value, version: value.version + 1, items: Object.fromEntries(kept) };
-    if (!row) {
-      // Do not catch inside a transaction: swallowing P2002 puts PostgreSQL into 25P02 aborted state.
-      // Let P2002 bubble to connectionTransaction for a fresh transaction retry, and fail fast on other DB errors.
-      await db.mistCommandReceipt.create({ data: { id: randomUUID(), workspaceId, requestId: key(actor.userId), actorId: actor.userId, inputHash: CONVERSATION_HASH, expectedRevision: 0, result: { revision: 0, [FIELD]: next } } });
-    } else {
-      const update = await db.mistCommandReceipt.updateMany({ where: { id: row.id, workspaceId, inputHash: CONVERSATION_HASH, result: { path: [FIELD, 'version'], equals: value.version } }, data: { result: { revision: 0, [FIELD]: next } } });
-      if (update.count !== 1) continue;
-    }
-    const saved = next.items[id];
-    return { id, ...(saved?.title ? { title: saved.title } : {}), ...(saved?.hidden ? { hidden: true as const } : {}) };
+  const { row, value } = await read(db, workspaceId, actor.userId);
+  const prev = value.items[id], at = new Date(now).toISOString();
+  const nextMeta: ConversationMeta = { at, ...(prev?.title && title === undefined ? { title: prev.title } : {}), ...(title ? { title } : {}), ...((input.hidden ?? prev?.hidden) ? { hidden: true as const } : {}) };
+  const items = { ...value.items };
+  if (!nextMeta.title && !nextMeta.hidden) delete items[id]; else items[id] = nextMeta;
+  const kept = Object.entries(items).sort((a, b) => b[1].at.localeCompare(a[1].at)).slice(0, LIMIT);
+  const next: Record_ = { ...value, version: value.version + 1, items: Object.fromEntries(kept) };
+  if (!row) {
+    // Do not catch inside a transaction: swallowing P2002 puts PostgreSQL into 25P02 aborted state.
+    // Let P2002 bubble to connectionTransaction for a fresh transaction retry, and fail fast on other DB errors.
+    await db.mistCommandReceipt.create({ data: { id: randomUUID(), workspaceId, requestId: key(actor.userId), actorId: actor.userId, inputHash: CONVERSATION_HASH, expectedRevision: 0, result: { revision: 0, [FIELD]: next } } });
+  } else {
+    const update = await db.mistCommandReceipt.updateMany({ where: { id: row.id, workspaceId, inputHash: CONVERSATION_HASH, result: { path: [FIELD, 'version'], equals: value.version } }, data: { result: { revision: 0, [FIELD]: next } } });
+    // Under Serializable isolation, re-reading inside the same transaction only sees the old snapshot;
+    // fail immediately with 409 CONFLICT so callers can retry on a fresh snapshot.
+    if (update.count !== 1) fail('CONFLICT', '对话设置已变化，请重试', 409);
   }
-  fail('CONFLICT', '对话设置已变化，请重试', 409);
+  const saved = next.items[id];
+  return { id, ...(saved?.title ? { title: saved.title } : {}), ...(saved?.hidden ? { hidden: true as const } : {}) };
 }

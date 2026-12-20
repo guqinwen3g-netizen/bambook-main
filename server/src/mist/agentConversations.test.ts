@@ -121,3 +121,32 @@ it('bubbles P2002 out of the aborted tx so connectionTransaction retries cleanly
  await expect(repo.saveConversation(actor,workspaceId,'c_0002abcd',{title:'断连'})).rejects.toMatchObject({code:'08006'});
  expect(txCount).toBe(1);
 });
+
+it('fails fast with 409 CONFLICT when updateMany affects 0 rows instead of re-reading stale Serializable snapshot (W159)',async()=>{
+ const actor=testActor();
+ const workspaceId='00000000-0000-4000-8000-000000000001';
+ const workspaceRow={id:workspaceId,ownerId:actor.userId,companyId:null,slug:'default',name:'测试公司',revision:0,state:testContract.createMistState({now:'2026-11-01T00:00:00.000Z',actorName:actor.displayName!,id:()=>'id-1'},'empty'),createdAt:new Date('2026-11-01T00:00:00.000Z'),updatedAt:new Date('2026-11-01T00:00:00.000Z')};
+ const findUnique=vi.fn(async({where}:any)=>({
+  id:'row-1',
+  workspaceId:where.workspaceId_requestId.workspaceId,
+  requestId:where.workspaceId_requestId.requestId,
+  actorId:actor.userId,
+  inputHash:CONVERSATION_HASH,
+  expectedRevision:0,
+  result:{
+   revision:0,
+   __agentConversations:{schemaVersion:1,workspaceId,ownerId:actor.userId,version:1,items:{}},
+  },
+ }));
+ const updateMany=vi.fn(async()=>({count:0}));
+ const fakeDb={
+  $transaction:async(fn:(tx:any)=>Promise<any>)=>fn({
+   mistWorkspace:{findFirst:async()=>structuredClone(workspaceRow)},
+   mistCommandReceipt:{findUnique,updateMany},
+  }),
+ };
+ const repo=new MistRepository(fakeDb as any,testContract,new MistPrivateFiles(path.join(directory,'files-conflict')),async(_db,a)=>a);
+ await expect(repo.saveConversation(actor,workspaceId,'c_0003abcd',{title:'冲突'})).rejects.toMatchObject({code:'CONFLICT',status:409});
+ expect(findUnique).toHaveBeenCalledTimes(1);
+ expect(updateMany).toHaveBeenCalledTimes(1);
+});

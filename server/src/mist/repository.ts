@@ -14,7 +14,7 @@ import {projectCommercialSampleLoanSources} from './commercialSampleLoanAccess';
 import { teamReportReadPermissions } from './teamReportAccess';
 import {assertCustomerCommandFieldAuthority} from '../shared/mistCustomerFieldAuthority';
 import {isCalendarDay, mistBusinessDate, mistBusinessInstant} from '../shared/mistBusinessClock';
-import { EMAIL_SERVER_COMMAND, emailAccountAccessible, emailBusinessOwner, emailLinkTarget } from '../shared/mistEmail';
+import { EMAIL_SERVER_COMMAND, emailAccountAccessible, emailBusinessOwner, emailLinkTarget, type EmailAccount } from '../shared/mistEmail';
 import { emailAnalysisHash } from './mail/intelligence';
 import { createHash, randomUUID } from 'node:crypto';
 import bcrypt from 'bcryptjs';
@@ -356,7 +356,16 @@ export class MistRepository {
   private wakeQueuedPlatformTask(item: {executor?:string;state:string}) {
     if(item.executor==='platform'&&item.state==='queued')this.wakePlatformTasks();
   }
-  async platformTaskCapabilities(prior:TokenPayload,workspaceId:string){return this.transact(async db=>{const{actor}=await this.own(db,prior,workspaceId);return{platformAvailable:!isAgentActor(prior)&&hasScope(actor,'ai:chat')&&this.platformRuntimeAvailable()};});}
+  async platformTaskCapabilities(prior:TokenPayload,workspaceId:string){
+    return this.transact(async db=>{
+      if(isAgentActor(prior)&&prior.agentTaskLease){
+        const{actor}=await this.own(db,prior,workspaceId);
+        return{platformAvailable:!isAgentActor(prior)&&hasScope(actor,'ai:chat')&&this.platformRuntimeAvailable()};
+      }
+      const actor=await this.taskAccess(db,prior,workspaceId);
+      return{platformAvailable:!isAgentActor(prior)&&hasScope(actor,'ai:chat')&&this.platformRuntimeAvailable()};
+    });
+  }
   async duePlatformTasks(now=Date.now(),take=2){return this.transact(db=>duePlatformTasks(db,now,take));}
   async duePlatformTasksPage(now=Date.now(),take=2,after?:PlatformTaskScanCursor){return this.transact(db=>duePlatformTasksPage(db,now,take,{after}));}
   async duePlatformTaskConditions(now=Date.now(),take=50,after?:PlatformTaskScanCursor){return this.transact(db=>duePlatformTasks(db,now,take,{conditionsOnly:true,after}));}
@@ -3300,7 +3309,33 @@ export class MistRepository {
       return {...prior,mailSyncLease:lease};
     });
   }
-  async assertMailSync(prior:MailSyncActor,workspaceId:string){await this.transact(db=>this.own(db,prior,workspaceId,'emails:write'));}
+  async assertMailSync(prior:MailSyncActor,workspaceId:string){
+    await this.transact(async db=>{
+      if(isAgentActor(prior)&&prior.agentWorkspaceId&&prior.agentWorkspaceId!==workspaceId)fail('NOT_FOUND','公司不存在或当前账号无权访问',404);
+      if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(workspaceId))fail('INVALID_INPUT','公司编号无效',400);
+      const actor=await this.authorize(db,prior,'emails:write');
+      const meta=await db.mistWorkspace.findFirst({where:{id:workspaceId},select:{id:true,companyId:true,ownerId:true}});
+      if(!meta||!sameTenant(meta,actor))fail('NOT_FOUND','公司不存在或当前账号无权访问',404);
+      if(!companyRow(meta)){await this.own(db,prior,workspaceId,'emails:write');return;}
+      const now=Date.now();
+      if(isAgentActor(prior)&&prior.agentLease)await assertConnection(db,actor,prior.agentLease,now);
+      if(isAgentActor(prior)&&prior.agentServiceLease)await assertServiceLease(db,actor,prior.agentServiceLease,now);
+      if(isAgentActor(prior)&&prior.agentTaskControlLease)await assertTaskControl(db,actor,prior.agentTaskControlLease,now);
+      if(isAgentActor(prior)&&prior.agentTaskLease){await this.own(db,prior,workspaceId,'emails:write');return;}
+      const lease=prior.mailSyncLease;
+      if(!lease)return;
+      if(meta.id!==lease.workspaceId)fail('MAIL_SYNC_STOPPED','收件操作已停止或邮箱授权已变化',409);
+      if(typeof db.$queryRawUnsafe!=='function'){await this.own(db,prior,workspaceId,'emails:write');return;}
+      const rows=await db.$queryRawUnsafe(
+        `SELECT elem AS account FROM "MistWorkspace" w, jsonb_array_elements(CASE WHEN jsonb_typeof(w."state"->'email'->'accounts') = 'array' THEN w."state"->'email'->'accounts' ELSE '[]'::jsonb END) AS elem WHERE w."id" = $1::uuid AND w."companyId" = $2::uuid AND elem->>'id' = $3 LIMIT 1`,
+        workspaceId,
+        actor.companyId,
+        lease.accountId,
+      );
+      const account=Array.isArray(rows)&&rows[0]?.account&&typeof rows[0].account==='object'?rows[0].account as EmailAccount:undefined;
+      await assertReceivingLease(db,actor,lease,{id:meta.id,state:{email:{accounts:account?[account]:[]}}},now,false);
+    });
+  }
   async finishMailSync(lease:MailSyncLease,outcome:Parameters<typeof finishReceiving>[2],intervalMs=RECEIVE_INTERVAL_MS,now=Date.now()) {return this.connectionTransaction(db=>finishReceiving(db,lease,outcome,now,intervalMs));}
   async dueMailReceiving(now=Date.now(),take=2,skipKeys?:ReadonlySet<string>){return this.transact(db=>dueReceiving(db,now,take,undefined,skipKeys));}
   async blockMailReceiving(job:ReceivingJob,problem:{code:string;message:string},now=Date.now()){return this.connectionTransaction(db=>blockReceiving(db,job,problem,now));}
