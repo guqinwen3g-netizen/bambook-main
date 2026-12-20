@@ -26,8 +26,9 @@ async function mount(id?: string, section?: string, detail?: 'full') {
 const button = (label: string, scope: ParentNode = document.body) => [...scope.querySelectorAll('button')].find(b => b.textContent?.trim() === label) as HTMLButtonElement | undefined;
 async function click(label: string, scope: ParentNode = document.body) { const b = button(label, scope); expect(b, label).toBeTruthy(); await act(async () => b!.click()); }
 async function fill(label: string, value: string) {
-  const e = document.body.querySelector(`[aria-label="${label}"]`) as HTMLInputElement | HTMLSelectElement;
-  expect(e, label).toBeTruthy(); await act(async () => { Object.getOwnPropertyDescriptor(e.tagName === 'SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype, 'value')!.set!.call(e, value); e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); });
+  const e = document.body.querySelector(`[aria-label="${label}"]`) as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
+  const proto = e.tagName === 'SELECT' ? HTMLSelectElement.prototype : e.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  expect(e, label).toBeTruthy(); await act(async () => { Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(e, value); e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); });
 }
 describe('营销推广工作台', () => {
   it('只统计活动准确来源线索，不混入展会，不将过期已转线索算逾期', () => {
@@ -430,6 +431,119 @@ describe('营销推广工作台', () => {
     expect(bridge.current.run).toHaveBeenLastCalledWith(
       { type: 'market.lookbook.status', payload: { id: b.id, status: 'Draft' } },
       { expectedRevision: 4 },
+    );
+  });
+
+  it('W145 Neon fix (BLOCKER-1): 切公司 A->B（含 A 已有 ack）后新建/编辑画册与线索均在点击时刻捕获 B 版本，绝不抛切公司死锁错误', async () => {
+    const b = state.market.lookbooks[0];
+    b.status = 'Draft';
+    const paintLookbooks = async (id?: string, detail?: 'full') => {
+      const Page = MARKET_PAGES.marketing;
+      await act(async () => root!.render(<Nav.Provider value={{ route: { view: 'marketing', id, section: 'lookbooks', detail }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><Page /></Nav.Provider>));
+    };
+
+    // 1) Lookbooks: in ws-A advance ack to 9, then switch to ws-B (rev 2) with NO open dialog
+    bridge.current.workspace = { id: 'ws-A', revision: 3 };
+    await mount(b.id, 'lookbooks', 'full');
+    bridge.current.run.mockResolvedValueOnce({ revision: 9, result: { id: b.id } });
+    await click('准备资料');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'market.lookbook.status', payload: { id: b.id, status: 'Prepared' } },
+      { expectedRevision: 3 },
+    );
+
+    b.status = 'Draft';
+    bridge.current.workspace = { id: 'ws-B', revision: 2 };
+    await paintLookbooks(b.id, 'full');
+
+    // Click 编辑画册 in ws-B -> must capture rev 2 and save without scope error
+    await click('编辑');
+    expect(host.textContent).not.toContain('当前账号或公司已变化');
+    await fill('画册名称', 'B公司新名称');
+    await click('下一步');
+    await click('确认保存');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'market.lookbook.save', payload: expect.objectContaining({ id: b.id, input: expect.objectContaining({ name: 'B公司新名称' }) }) }),
+      { expectedRevision: 2 },
+    );
+
+    // Click 新建画册 in ws-B (after switching from ws-B rev 2 -> ws-C rev 7)
+    bridge.current.workspace = { id: 'ws-C', revision: 7 };
+    await paintLookbooks(undefined, undefined);
+    await click('新建');
+    await fill('画册名称', 'C公司画册');
+    await fill('产品', state.market.products[0].id);
+    await click('下一步');
+    await click('确认保存');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'market.lookbook.save', payload: expect.objectContaining({ id: undefined, input: expect.objectContaining({ name: 'C公司画册' }) }) }),
+      { expectedRevision: 7 },
+    );
+
+    // 2) LeadList: switch ws-A -> ws-B and click 新建 / 编辑 线索 -> must capture B's revision without deadlock
+    const c = state.market.campaigns.find(x => x.name.startsWith('AW27'))!;
+    const l = state.market.leads.find(x => x.source === 'campaign' && x.parentId === c.id && x.status !== 'Converted')!;
+    const paintLeads = async (id?: string) => {
+      const Page = MARKET_PAGES.marketing;
+      await act(async () => root!.render(<Nav.Provider value={{ route: { view: 'marketing', id, section: `campaign-leads:${c.id}` }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><Page /></Nav.Provider>));
+    };
+    bridge.current.workspace = { id: 'ws-lead-A', revision: 4 };
+    await paintLeads(l.id);
+    bridge.current.workspace = { id: 'ws-lead-B', revision: 15 };
+    await paintLeads(l.id);
+
+    await click('编辑');
+    await fill('联系人', '新B联系人');
+    await click('下一步');
+    await click('下一步');
+    await click('确认保存');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'market.lead.save', payload: expect.objectContaining({ id: l.id, input: expect.objectContaining({ name: '新B联系人' }) }) }),
+      { expectedRevision: 15 },
+    );
+
+    bridge.current.workspace = { id: 'ws-lead-C', revision: 21 };
+    await paintLeads(undefined);
+    await click('新建');
+    await fill('联系人', 'C线索人');
+    await fill('公司', 'C公司');
+    await fill('采购需求', '羊毛面料');
+    await click('下一步');
+    await click('下一步');
+    await click('确认保存');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'market.lead.save', payload: expect.objectContaining({ id: undefined, input: expect.objectContaining({ name: 'C线索人', company: 'C公司' }) }) }),
+      { expectedRevision: 21 },
+    );
+  });
+
+  it('W145 Neon fix (BLOCKER-2): LookbookActions 在 op.execute 因并发占用早退后不永久卡死按钮锁', async () => {
+    const b = state.market.lookbooks[0];
+    b.status = 'Prepared';
+    b.documents = [{ id: 'doc-1', kind: 'LOOKBOOK', fileId: 'file-1', number: 'LB-1' }];
+    b.currentDocumentId = 'doc-1';
+    state.files.push({ id: 'file-1', name: 'old.pdf', mimeType: 'application/pdf', size: 100, storageKey: 'ws/old.pdf', createdAt: '2026-10-14T01:00:00Z' });
+    bridge.current.workspace = { id: 'ws-pdf-lock', revision: 5 };
+    let resolveDownload!: () => void;
+    bridge.current.downloadFile.mockImplementationOnce(() => new Promise<void>(res => { resolveDownload = res; }));
+
+    await mount(b.id, 'lookbooks', 'full');
+    // Start a download so useMarketOperation lock.current is occupied
+    await click('下载 PDF');
+    // Force-invoke onClick while op.execute's lock.current is occupied so op.execute returns early
+    const regenBtn = button('重新生成 PDF')!;
+    expect(regenBtn.disabled).toBe(true);
+    await act(async () => { regenBtn.disabled = false; regenBtn.click(); });
+    expect(bridge.current.run).not.toHaveBeenCalled();
+
+    // Finish the download -> button must unlock and remain usable (not stuck on localBusy)
+    await act(async () => { resolveDownload(); });
+    expect(button('重新生成 PDF')!.disabled).toBe(false);
+    bridge.current.run.mockResolvedValueOnce({ revision: 6, result: { fileId: 'file-2' } });
+    await click('重新生成 PDF');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'market.lookbook.document', payload: { id: b.id } },
+      { expectedRevision: 5 },
     );
   });
 });

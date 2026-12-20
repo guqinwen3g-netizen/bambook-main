@@ -102,15 +102,16 @@ function useRevisionLock(scopeKey: string, renderedRevision: number | undefined,
   const prevScopeRef = React.useRef(scopeKey);
   const scopeEpochRef = React.useRef(0);
   const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
-  renderedRevisionRef.current = renderedRevision;
   const ackRevisionRef = React.useRef<number | undefined>(undefined);
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const onScopeChangeRef = React.useRef(onScopeChange);
-  onScopeChangeRef.current = onScopeChange;
   React.useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
+  React.useLayoutEffect(() => {
+    onScopeChangeRef.current = onScopeChange;
+  });
   React.useLayoutEffect(() => {
     if (prevScopeRef.current !== scopeKey) {
       prevScopeRef.current = scopeKey;
@@ -118,25 +119,24 @@ function useRevisionLock(scopeKey: string, renderedRevision: number | undefined,
       scopeEpochRef.current += 1;
       ackRevisionRef.current = undefined;
       consumedRevisionRef.current = undefined;
+      renderedRevisionRef.current = renderedRevision;
       onScopeChangeRef.current?.();
+      return;
     }
-  }, [scopeKey]);
-  React.useLayoutEffect(() => {
+    renderedRevisionRef.current = renderedRevision;
     if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
       consumedRevisionRef.current = undefined;
     }
-  }, [renderedRevision]);
+  }, [scopeKey, renderedRevision]);
   const isCurrent = (boundScope: string, capturedEpoch: number) =>
     mountedRef.current && activeScopeRef.current === boundScope && scopeEpochRef.current === capturedEpoch;
   const resolveRevision = (liveInput: number | undefined): number | undefined => {
     const live = validRevision(liveInput);
-    if (consumedRevisionRef.current !== undefined && live !== undefined && live > consumedRevisionRef.current) {
-      consumedRevisionRef.current = undefined;
-    }
-    const ack = ackRevisionRef.current;
     const consumed = consumedRevisionRef.current;
+    const activeConsumed = consumed !== undefined && live !== undefined && live > consumed ? undefined : consumed;
+    const ack = ackRevisionRef.current;
     const candidate = live !== undefined && ack !== undefined ? Math.max(live, ack) : (ack ?? live);
-    if (consumed !== undefined && candidate !== undefined && candidate <= consumed) return undefined;
+    if (activeConsumed !== undefined && candidate !== undefined && candidate <= activeConsumed) return undefined;
     return candidate;
   };
   const capture = (): LockSnapshot => ({
