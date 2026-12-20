@@ -1587,4 +1587,182 @@ describe('Wave 32 Track 2: P0-2 八岗位审批提级/Agent 通知读投影白�
     const stress = maskQuotationCostText('成本' + ' '.repeat(20000) + '12.3');
     expect(typeof stress).toBe('string');
   });
+
+  it('W155 MaskUnify: isPlainObject, unwrapProposalCommand, recursive agent.proposal.create fail-closed, WeakSet cycles, non-plain objects, and non-array summaries', async () => {
+    const { isPlainObject, unwrapProposalCommand } = await import('./access');
+    class SecretBox {
+      price = 999;
+      taxAmount = 13000;
+      accountNo = '6222021012345678';
+      toJSON() { return { price: 999, taxAmount: 13000, accountNo: '6222021012345678' }; }
+    }
+    const nullProto = Object.create(null);
+    nullProto.price = 123;
+    nullProto.qty = 5;
+
+    // 1. isPlainObject
+    expect(isPlainObject({})).toBe(true);
+    expect(isPlainObject(Object.create(null))).toBe(true);
+    expect(isPlainObject(null)).toBe(false);
+    expect(isPlainObject([])).toBe(false);
+    expect(isPlainObject(new Date())).toBe(false);
+    expect(isPlainObject(new Map())).toBe(false);
+    expect(isPlainObject(new Set())).toBe(false);
+    expect(isPlainObject(new SecretBox())).toBe(false);
+
+    // 2. unwrapProposalCommand: 1-layer, 2-layer, 10-layer tooDeep, circular, non-plain, non-string type
+    const wrap = (depth: number, inner: { type: string; payload: Record<string, unknown> }) => {
+      let cur: any = { command: inner, summary: ['外层'] };
+      for (let i = 1; i < depth; i++) cur = { command: { type: 'agent.proposal.create', payload: cur }, summary: [`层${i}`] };
+      return cur;
+    };
+    expect(unwrapProposalCommand('agent.proposal.create', wrap(1, { type: 'fulfillment.procurement.save', payload: { price: 10 } }))).toMatchObject({ targetType: 'fulfillment.procurement.save', tooDeep: false, invalid: false });
+    expect(unwrapProposalCommand('agent.proposal.create', wrap(2, { type: 'market.supplier.bank.save', payload: { accountNo: '6222021012345678' } }))).toMatchObject({ targetType: 'market.supplier.bank.save', tooDeep: false, invalid: false });
+    expect(unwrapProposalCommand('agent.proposal.create', wrap(10, { type: 'orders.save', payload: { amount: 100 } }))).toMatchObject({ tooDeep: true, invalid: true });
+    expect(unwrapProposalCommand('agent.proposal.create', { command: { type: 'orders.save', payload: new Map() } })).toMatchObject({ invalid: true });
+    expect(unwrapProposalCommand('agent.proposal.create', { command: { type: 123, payload: {} } })).toMatchObject({ invalid: true });
+    const cycWrap: any = {};
+    cycWrap.command = { type: 'agent.proposal.create', payload: cycWrap };
+    expect(unwrapProposalCommand('agent.proposal.create', cycWrap)).toMatchObject({ invalid: true, tooDeep: false });
+
+    // 3. maskProcurementPriceInput: 1-layer, 2-layer, 10-layer fail-closed, Date/Map/Set/SecretBox, circular, DAG shared, non-procurement preserved
+    const shared = { qty: 10, price: 25 };
+    const oneLayerProc = maskProcurementPriceInput('agent.proposal.create', {
+      command: {
+        type: 'fulfillment.procurement.return',
+        payload: { freight: 80, deduction: 50, price: 12, createdAt: new Date('2026-12-20T00:00:00Z'), map: new Map([['price', 77]]), set: new Set(['USD 88']), box: new SecretBox(), a: shared, b: shared, nullProto },
+      },
+      summary: ['退货单价 USD 12，运费 CNY 80'],
+    });
+    expect(oneLayerProc).toEqual({
+      command: {
+        type: 'fulfillment.procurement.return',
+        payload: { createdAt: '2026-12-20T00:00:00.000Z', map: '[RedactedObject]', set: '[RedactedObject]', box: '[RedactedObject]', a: { qty: 10 }, b: { qty: 10 }, nullProto: { qty: 5 } },
+      },
+      summary: ['退货已隐藏，运费 已隐藏'],
+    });
+    const twoLayerProc = maskProcurementPriceInput('agent.proposal.create', wrap(2, { type: 'fulfillment.procurement.save', payload: { price: 12, note: 'USD 12' } }));
+    expect(JSON.stringify(twoLayerProc)).not.toMatch(/12|USD/);
+    const deepOrder = maskProcurementPriceInput('agent.proposal.create', wrap(10, { type: 'orders.save', payload: { price: 99, freight: 88, note: 'USD 99' } }));
+    expect(JSON.stringify(deepOrder)).not.toMatch(/99|88|USD/);
+    const normalWrappedOrder = { command: { type: 'orders.save', payload: { amount: 1000 } }, summary: ['订单 1000'] };
+    expect(maskProcurementPriceInput('agent.proposal.create', normalWrappedOrder)).toEqual(normalWrappedOrder);
+    const cycProcLeaf: any = { price: 50, note: 'USD 50' };
+    cycProcLeaf.self = cycProcLeaf;
+    expect(maskProcurementPriceInput('fulfillment.procurement.save', cycProcLeaf)).toEqual({ note: '已隐藏', self: '[Circular]' });
+    expect(maskProcurementPriceInput('agent.proposal.create', { command: { type: 'agent.proposal.create', payload: cycWrap }, summary: ['USD 50'] })).toMatchObject({ summary: ['已隐藏'] });
+
+    // 4. maskTaxBaseInput: non-plain objects (Date/Map/Set/SecretBox) & circular wrapper
+    const taxNonPlain = maskTaxBaseInput('payable.bill.register', {
+      at: new Date('2026-12-20T00:00:00Z'),
+      map: new Map([['taxAmount', 13000]]),
+      set: new Set(['13%']),
+      box: new SecretBox(),
+      taxAmount: 13000,
+    });
+    expect(taxNonPlain).toEqual({
+      at: '2026-12-20T00:00:00.000Z',
+      map: '[RedactedObject]',
+      set: '[RedactedObject]',
+      box: '[RedactedObject]',
+    });
+
+    // 5. projectState agentProposals: 1/2/10-layer procurement, tax-base, supplier bank, payable.request payload masking, non-array summary, circular refs, non-plain payloads
+    const state = empty();
+    const cycBankPayload: any = {
+      accountNo: '6222 0210 1234 5678',
+      swift: 'MOCKUS33',
+      summary: ['转至 6222 0210 1234 5678 · SWIFT MOCKUS33'],
+      map: new Map([['swift', 'MOCKUS33']]),
+      at: new Date('2026-12-20T00:00:00Z'),
+      box: new SecretBox(),
+    };
+    cycBankPayload.self = cycBankPayload;
+    state.agentProposals = [
+      {
+        id: 'p-tax-2', ownerId: 'qc-u', state: 'pending',
+        command: { type: 'agent.proposal.create', payload: wrap(2, { type: 'rebate.claim.approve', payload: { id: 'c-1', amount: 12000, reason: '核准 12000.00 CNY' } }) },
+        summary: '核准 12000.00 CNY',
+      },
+      {
+        id: 'p-tax-10', ownerId: 'qc-u', state: 'pending',
+        command: { type: 'agent.proposal.create', payload: wrap(10, { type: 'payable.bill.register', payload: { taxAmount: 13000, taxRate: '13%', note: '税额 13000' } }) },
+        summary: ['深层税额 13000.00 CNY', '税率 13%'],
+      },
+      {
+        id: 'p-tax-nonplain', ownerId: 'qc-u', state: 'pending',
+        command: { type: 'payable.bill.register', payload: new SecretBox() },
+        summary: '税额 13000.00 CNY',
+      },
+      {
+        id: 'p-proc-2', ownerId: 'qc-u', state: 'pending',
+        command: { type: 'agent.proposal.create', payload: wrap(2, { type: 'fulfillment.procurement.save', payload: { price: 88, unitPrice: 88, note: 'USD 88' } }) },
+        summary: '单价 USD 88',
+      },
+      {
+        id: 'p-proc-10', ownerId: 'qc-u', state: 'pending',
+        command: { type: 'agent.proposal.create', payload: wrap(10, { type: 'orders.save', payload: { price: 77, freight: 66, note: 'USD 77' } }) },
+        summary: ['单价 USD 77'],
+      },
+      {
+        id: 'p-bank-2', ownerId: 'qc-u', state: 'pending',
+        command: {
+          type: 'agent.proposal.create',
+          payload: {
+            command: {
+              type: 'agent.proposal.create',
+              payload: {
+                command: { type: 'market.supplier.bank.save', payload: { accountNo: '6222 0210 1234 5678', swift: 'MOCKUS33' } },
+                summary: ['内层 6222 0210 1234 5678 · MOCKUS33'],
+              },
+            },
+            summary: ['中层 MOCKUS33'],
+          },
+        },
+        summary: ['外层 6222 0210 1234 5678 · SWIFT MOCKUS33'],
+      },
+      {
+        id: 'p-bank-10', ownerId: 'qc-u', state: 'pending',
+        command: { type: 'agent.proposal.create', payload: wrap(10, { type: 'market.supplier.bank.save', payload: { accountNo: '6222021012345678', swift: 'MOCKUS33' } }) },
+        summary: ['深层 6222021012345678 · SWIFT MOCKUS33'],
+      },
+      {
+        id: 'p-payreq-payload', ownerId: 'qc-u', state: 'pending',
+        command: { type: 'payable.request.submit', payload: cycBankPayload },
+        summary: '付款至 6222 0210 1234 5678 · SWIFT MOCKUS33',
+      },
+    ] as any;
+
+    const projected = projectState(state, actor(['procurement:read', 'suppliers:read', 'qc:read'], 'qc-u'), empty, 'owner').state.agentProposals!;
+    const byId = (id: string) => projected.find(p => p.id === id)!;
+    const pTax2 = byId('p-tax-2');
+    expect(pTax2.summary).toEqual(['核准 已隐藏']);
+    expect(JSON.stringify(pTax2)).not.toContain('12000');
+    const pTax10 = byId('p-tax-10');
+    expect(JSON.stringify(pTax10)).not.toMatch(/13000|13%/);
+    const pTaxNonPlain = byId('p-tax-nonplain');
+    expect(pTaxNonPlain.command.payload).toEqual({});
+    expect(pTaxNonPlain.summary).toEqual(['已隐藏']);
+    const pProc2 = byId('p-proc-2');
+    expect(pProc2.summary).toEqual(['已隐藏']);
+    expect(JSON.stringify(pProc2)).not.toMatch(/88|USD/);
+    const pProc10 = byId('p-proc-10');
+    expect(JSON.stringify(pProc10)).not.toMatch(/77|66|USD/);
+    const pBank2 = byId('p-bank-2');
+    expect(JSON.stringify(pBank2)).not.toMatch(/6222|MOCKUS33/);
+    expect(pBank2.summary[0]).toContain('****5678');
+    const pBank10 = byId('p-bank-10');
+    expect(JSON.stringify(pBank10)).not.toMatch(/6222|MOCKUS33/);
+    const pPayReq = byId('p-payreq-payload');
+    expect(pPayReq.summary).toEqual(['付款至 ****5678']);
+    expect(pPayReq.command.payload).toEqual({
+      accountNo: '****5678',
+      summary: ['转至 ****5678'],
+      map: '[RedactedObject]',
+      at: '2026-12-20T00:00:00.000Z',
+      box: '[RedactedObject]',
+      self: '[Circular]',
+    });
+    expect(JSON.stringify(pPayReq)).not.toMatch(/6222|MOCKUS33|999|13000/);
+  });
 });

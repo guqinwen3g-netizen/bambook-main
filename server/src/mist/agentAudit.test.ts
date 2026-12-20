@@ -46,4 +46,46 @@ describe('Agent audit evidence', () => {
     expect(publicCommandReceiptResult(stored)).toEqual({ revision: 4, result: { id: 'business' }, expectedRevision: 3 });
     expect(stored.__agentAudit).toEqual({ command: 'private' });
   });
+
+  it('W155 MaskUnify: guards redactAgentAuditValue against circular references, non-plain objects, invalid dates and preserves DAG shared refs', () => {
+    class SecretClass {
+      apiKey = 'super-secret';
+      toJSON() { return { apiKey: 'super-secret' }; }
+    }
+    const shared = { amount: 42, token: 'hidden' };
+    const nullProto = Object.create(null);
+    nullProto.note = 'ok';
+    nullProto.password = 'pw';
+
+    const circularObj: Record<string, unknown> = { ok: 1, apiKey: 'secret-1' };
+    circularObj.self = circularObj;
+    const circularArr: unknown[] = ['a'];
+    circularArr.push(circularArr);
+
+    const out = redactAgentAuditValue({
+      when: new Date('2026-12-20T00:00:00Z'),
+      badDate: new Date('invalid'),
+      map: new Map([['k', 'v']]),
+      set: new Set(['x']),
+      cls: new SecretClass(),
+      nullProto,
+      circularObj,
+      circularArr,
+      first: shared,
+      second: shared,
+    });
+
+    expect(out).toEqual({
+      when: '2026-12-20T00:00:00.000Z',
+      badDate: '[InvalidDate]',
+      map: '[RedactedObject]',
+      set: '[RedactedObject]',
+      cls: '[RedactedObject]',
+      nullProto: { note: 'ok', password: '[redacted]' },
+      circularObj: { ok: 1, apiKey: '[redacted]', self: '[Circular]' },
+      circularArr: ['a', '[Circular]'],
+      first: { amount: 42, token: '[redacted]' },
+      second: { amount: 42, token: '[redacted]' },
+    });
+  });
 });

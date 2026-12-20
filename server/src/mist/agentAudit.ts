@@ -38,12 +38,40 @@ const secretName = (key: string) => secretKey.test(key.replace(/[_-]/g, ''));
 const stable = (value: unknown): string => value === undefined ? 'undefined' : Array.isArray(value) ? `[${value.map(stable).join(',')}]`
   : value && typeof value === 'object' ? `{${Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + stable((value as Record<string, unknown>)[key])).join(',')}}` : JSON.stringify(value);
 
+const isPlainObject = (v: unknown): v is Record<string, unknown> => {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+};
+
 /** Keep business values, redact credentials and inline binary content, including nested proposal commands. */
-export function redactAgentAuditValue(value: unknown, key = ''): any {
+export function redactAgentAuditValue(value: unknown, key = '', seen: WeakSet<object> = new WeakSet()): any {
   if (secretName(key)) return '[redacted]';
   if (typeof value === 'string' && /^data:/i.test(value)) return '[inline binary redacted]';
-  if (Array.isArray(value)) return value.map(item => redactAgentAuditValue(item));
-  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined).map(([name, item]) => [name, redactAgentAuditValue(item, name)]));
+  if (Array.isArray(value)) {
+    if (seen.has(value)) return '[Circular]';
+    seen.add(value);
+    try {
+      return value.map(item => redactAgentAuditValue(item, '', seen));
+    } finally {
+      seen.delete(value);
+    }
+  }
+  if (value && typeof value === 'object') {
+    if (value instanceof Date) return Number.isFinite(value.getTime()) ? value.toISOString() : '[InvalidDate]';
+    if (!isPlainObject(value)) return '[RedactedObject]';
+    if (seen.has(value)) return '[Circular]';
+    seen.add(value);
+    try {
+      return Object.fromEntries(
+        Object.entries(value)
+          .filter(([, item]) => item !== undefined)
+          .map(([name, item]) => [name, redactAgentAuditValue(item, name, seen)]),
+      );
+    } finally {
+      seen.delete(value);
+    }
+  }
   return value;
 }
 
