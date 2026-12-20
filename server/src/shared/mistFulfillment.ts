@@ -1210,7 +1210,7 @@ export function receiptRejectionBlocker(root: MistState, receipt: FulfillmentRec
     if (receipt.quantity <= 0) return '本次收货没有可转拒收的数量';
     if (root.payables?.settlements?.some(row => row.purchaseId === purchase.id && ['pending', 'confirmed'].includes(row.state) && (row.final || row.receiptIds.includes(receipt.id)))) return '请先撤回或冲回对应结算';
     if (root.payables?.bills.some(row => row.state === 'open' && row.lines.some(line => line.purchaseId === purchase.id))) return '请先核对并冲回对应供应商票据';
-    const branch = root.productions.find(row => row.sourcePurchaseId === purchase.id);
+    const branch = root.productions.find(row => row.sourcePurchaseId === purchase.id && !row.closed);
     if (branch && fulfillmentProductionFact(root, branch.id)?.completion) return '最终完工事实已冻结，不能更改收货';
     const stocks = root.fulfillment.stock.filter(row => row.receiptId === receipt.id && row.purchaseId === purchase.id);
     if (stocks.length !== 1) return '请先核对本次收货对应的库存批次';
@@ -1223,7 +1223,7 @@ export function receiptReversalBlocker(root: MistState, receipt: FulfillmentRece
     if (receipt.reversed) return '该收货记录已冲回';
     const purchase = root.fulfillment.purchases.find(row => row.id === receipt.purchaseId);
     if (!purchase || purchase.state !== 'approved') return '仅已批准采购可冲回误登记收货';
-    const branch = root.productions.find(row => row.sourcePurchaseId === purchase.id);
+    const branch = root.productions.find(row => row.sourcePurchaseId === purchase.id && !row.closed);
     if (branch && fulfillmentProductionFact(root, branch.id)?.completion) return '请先在生产进度撤回最终完工记录，再冲回收货';
     if (root.payables?.settlements?.some(row => row.purchaseId === purchase.id && ['pending', 'confirmed'].includes(row.state) && (row.final || row.receiptIds.includes(receipt.id)))) return '请先撤回或冲回对应结算';
     if (root.payables?.bills.some(row => row.state === 'open' && row.lines.some(line => line.purchaseId === purchase.id))) return '请先作废对应供应商票据';
@@ -1324,7 +1324,7 @@ function shipmentForIssue(root: MistState, issue: FulfillmentStockMovement, ship
     const purchase = get(f.purchases, stock.purchaseId!, '来源采购');
     if (purchase.orderId !== stock.orderId || purchase.lineId !== stock.lineId || purchase.unit !== stock.unit) fail('库存与来源采购不一致');
     if (purchase.kind === 'material' || get(root.orders, stock.orderId, '订单').governance?.contract.kind === 'internal') fail('供料或内部订单不能关联销售出运');
-    const branches = root.productions.filter(row => row.sourcePurchaseId === stock.purchaseId && row.orderId === stock.orderId && row.lineId === stock.lineId);
+    const branches = root.productions.filter(row => row.sourcePurchaseId === stock.purchaseId && row.orderId === stock.orderId && row.lineId === stock.lineId && !row.closed);
     const branch = branches.length === 1 ? branches[0] : undefined, shipment = get(f.shipments, shipmentId, '出运');
     if (shipment.state === 'cancelled' || !branch || (departedOnly && shipment.state !== 'departed')) fail('出运或准确生产分支不可用');
     const matches = shipment.lines.filter(row => row.orderId === stock.orderId && row.lineId === stock.lineId && row.productionId === branch!.id);
@@ -1611,7 +1611,7 @@ function materialQualityProof(root: MistState, purchase: FulfillmentPurchase, de
     // unavailable until incoming.close releases it; the stock issue gate enforces that balance.
     // Greige going to the next mill is counted there; production QC applies to processed output.
     if (purchase.kind === 'material' || isFabricStageSource(purchase) || !root.orders.find(order => order.id === purchase.orderId)?.governance?.contract.internalSupply) return;
-    const branch = root.productions.find(job => job.sourcePurchaseId === purchase.id);
+    const branch = root.productions.find(job => job.sourcePurchaseId === purchase.id && !job.closed);
     if (!branch) fail('来源面料缺少准确生产分支');
     requireProductionQc(root, branch!);
     if (delivery) delivery.sourceQcReportIds = root.fulfillment.qcTasks.filter(task => task.kind === 'production' && task.source.kind === 'orderLine' && task.source.productionId === branch!.id).map(task => task.reportIds.at(-1)!);
@@ -2926,7 +2926,9 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const order = get(root.orders, purchase.orderId, '订单');
             const qtyProblem = garmentDeliveryQuantityProblem(order, purchase.kind, quantity, '发往仓库数量');
             if (qtyProblem) fail(qtyProblem);
-            const production = root.productions.find(job => job.sourcePurchaseId === purchase.id && !job.closed);
+            const allBranches = root.productions.filter(job => job.sourcePurchaseId === purchase.id);
+            const production = allBranches.find(job => !job.closed);
+            if (allBranches.length > 0 && !production) fail('该采购单关联的生产分支已关闭，不能继续发仓或收货', 'PRECONDITION');
             const completion = production && fulfillmentProductionFact(root, production.id)?.completion;
             if (production && (purchase.kind === 'processing' || purchase.domain === 'garment' && purchase.kind === 'finished')) requireProductionRelease(root, production, ctx);
             const limit = completion ? completion.quantity : purchase.quantity;
@@ -2946,7 +2948,9 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if (purchase.state !== 'approved')
                 fail('仅已批准采购可登记履约', 'PRECONDITION');
             if (!purchase.offlineSend || !purchase.supplierConfirmation) fail('请先登记批准合同线下发出和供应商确认');
-            const production = root.productions.find(job => job.sourcePurchaseId === purchase.id && !job.closed);
+            const allBranches = root.productions.filter(job => job.sourcePurchaseId === purchase.id);
+            const production = allBranches.find(job => !job.closed);
+            if (allBranches.length > 0 && !production) fail('该采购单关联的生产分支已关闭，不能继续发仓或收货', 'PRECONDITION');
             const completion = production && fulfillmentProductionFact(root, production.id)?.completion;
             const intermediate = isFabricIntermediateProcessing(purchase);
             if (production && (purchase.kind === 'processing' || purchase.domain === 'garment' && purchase.kind === 'finished')) requireProductionRelease(root, production, ctx);
@@ -3679,8 +3683,9 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if (s.state !== 'ready' || (departReq.requiresExportCiPl && !s.documentsSentAt))
                 fail(departReq.requiresExportCiPl ? '需完成单据准备并由业务登记对客发送' : '请先完成内销发货准备');
             if (departReq.requiresCustomsClearance) {
-                const clearedCustoms = f.customs.find(c => c.shipmentId === s.id && c.status === 'cleared') || fail('出口清关尚未完成');
-                if (customsItemsStale(root, clearedCustoms)) fail('出运、装箱或商品归类已变更，请重新生成申报商品项', 'PRECONDITION');
+                const clearedList = f.customs.filter(c => c.shipmentId === s.id && c.status === 'cleared');
+                if (!clearedList.length) fail('出口清关尚未完成');
+                if (clearedList.every(c => customsItemsStale(root, c))) fail('出运、装箱或商品归类已变更，请先办理退关并重新生成申报商品项', 'PRECONDITION');
             }
             if (s.handoff) {
                 if (!s.accepted) fail('请先由后勤接手本票', 'PRECONDITION');
@@ -3714,13 +3719,14 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             return { id: s.id };
         }
         case 'fulfillment.shipments.cancel': {
-            if (!ctx.actorId) fail('需要真实账号', 'FORBIDDEN');
+            if (!ctx.actorId?.trim()) fail('需要真实账号', 'FORBIDDEN');
+            const actorId = ctx.actorId!;
             const s = get(f.shipments, p.id, '出运');
             requireEditableShipment(s);
             // sup47：原发起人、本票订单的当前负责人或订单审批人（主管）可取消。
             const owners = new Set(s.lines.flatMap(l => mistOrderOwnerIds(root, l.orderId)));
             const reviewers = new Set(Object.values(ctx.authority?.orderReviewerIds || {}).flat());
-            if (s.requesterId !== ctx.actorId && !owners.has(ctx.actorId || '') && !reviewers.has(ctx.actorId || ''))
+            if (s.requesterId !== actorId && !owners.has(actorId) && !reviewers.has(actorId))
                 fail('仅原业务发起人、订单负责人或业务主管可取消');
             const cancelBlockers = shipmentCancelBlockers(root, s);
             if (cancelBlockers.length)

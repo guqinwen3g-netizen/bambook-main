@@ -1194,27 +1194,67 @@ describe('fulfillment payload guards (W111)', () => {
 });
 
 describe('Wave 151 Pack B: fulfillment state machine & safety hardening', () => {
-  it('P0-1: receive and rejectReceived skip closed production branches without mutating them', () => {
+  it('P0-1: blocks receive/sendWarehouse when all branches are closed, updates only active branch when mixed, and skips closed branch on rejectReceived', () => {
     const f = setup();
+    f.root.fulfillment.warehouses.push({ id: 'wh-p01', code: 'SH', name: '上海仓', address: '', active: true } as any);
     const id = purchase(f, 'processing');
     approve(f, id);
-    const branch = f.root.productions.find(job => job.sourcePurchaseId === id)!;
-    branch.col = 'cut';
-    branch.pct = 15;
-    branch.closed = { at: f.ctx.now, actor: '主管', reason: '分支已关闭' };
-    f.root.fulfillment.qcTasks.push({
-      id: 'qc-closed', code: 'QC-CL', kind: 'production', domain: 'garment',
-      source: { kind: 'orderLine', orderId: branch.orderId, lineId: branch.lineId, productionId: branch.id },
-      factory: branch.factory, location: '工厂', contact: '', due: '2026-10-13',
-      requestedBy: '业务员', requesterId: 'business', assignee: '', state: 'reported', reportIds: [], createdAt: f.ctx.now,
+    const activeBranch = f.root.productions.find(job => job.sourcePurchaseId === id)!;
+    activeBranch.col = 'cut';
+    activeBranch.pct = 15;
+
+    // ① 全部分支均已关闭：拦截 receive 与 sendWarehouse
+    activeBranch.closed = { at: f.ctx.now, actor: '主管', reason: '分支已关闭' };
+    expect(() => f.run({
+      type: 'fulfillment.procurement.receive',
+      payload: { id, quantity: 5, rejected: 0, destination: 'warehouse', location: '上海仓', date: '2026-10-13', evidence: '实收5', fileIds: [] },
+    })).toThrow('生产分支已关闭');
+    expect(() => f.run({
+      type: 'fulfillment.procurement.sendWarehouse',
+      payload: { id, warehouseId: 'wh-p01', quantity: 5, evidence: '发仓5' },
+    })).toThrow('生产分支已关闭');
+
+    // ② 「旧已关闭分支 + 活跃分支」并存：仅更新活跃分支且委外终期 QC 仍生效锁定 pendingBranchQc
+    delete activeBranch.closed;
+    const closedLegacyId = 'prod-legacy-closed';
+    f.root.productions.unshift({
+      ...structuredClone(activeBranch),
+      id: closedLegacyId,
+      code: 'FUL-LEGACY-CLOSED',
+      col: 'cut',
+      pct: 10,
+      closed: { at: f.ctx.now, actor: '主管', reason: '历史关闭分支' },
     });
+    f.root.fulfillment.qcTasks.push(
+      {
+        id: 'qc-closed', code: 'QC-CL', kind: 'production', domain: 'garment',
+        source: { kind: 'orderLine', orderId: activeBranch.orderId, lineId: activeBranch.lineId, productionId: closedLegacyId },
+        factory: activeBranch.factory, location: '工厂', contact: '', due: '2026-10-13',
+        requestedBy: '业务员', requesterId: 'business', assignee: '', state: 'reported', reportIds: [], createdAt: f.ctx.now,
+      },
+      {
+        id: 'qc-active', code: 'QC-AC', kind: 'production', domain: 'garment',
+        source: { kind: 'orderLine', orderId: activeBranch.orderId, lineId: activeBranch.lineId, productionId: activeBranch.id },
+        factory: activeBranch.factory, location: '工厂', contact: '', due: '2026-10-13',
+        requestedBy: '业务员', requesterId: 'business', assignee: '', state: 'reported', reportIds: [], createdAt: f.ctx.now,
+      },
+    );
     const receiptId = f.run({
       type: 'fulfillment.procurement.receive',
       payload: { id, quantity: 5, rejected: 0, destination: 'warehouse', location: '上海仓', date: '2026-10-13', evidence: '实收5', fileIds: [] },
     }).id!;
-    expect(branch).toMatchObject({ col: 'cut', pct: 15 });
+    expect(f.root.productions.find(j => j.id === closedLegacyId)).toMatchObject({ col: 'cut', pct: 10 });
     expect(f.root.fulfillment.qcTasks.find(t => t.id === 'qc-closed')!.state).toBe('reported');
-    // Release stock branch hold for rejectReceived verification
+    expect(f.root.productions.find(j => j.id === activeBranch.id)).toMatchObject({ col: 'qc', pct: 50 });
+    expect(f.root.fulfillment.qcTasks.find(t => t.id === 'qc-active')!.state).toBe('working');
+    expect(f.root.fulfillment.stock[0]).toMatchObject({ available: 0, locked: 5, pendingBranchQc: true });
+
+    // ③ 收货后活跃分支也关闭，再执行 rejectReceived 不篡改已关闭分支
+    const live = f.root.productions.find(j => j.id === activeBranch.id)!;
+    live.col = 'cut';
+    live.pct = 25;
+    live.closed = { at: f.ctx.now, actor: '主管', reason: '收货后关闭' };
+    f.root.fulfillment.qcTasks.find(t => t.id === 'qc-active')!.state = 'reported';
     f.root.fulfillment.stock[0].available = 5;
     f.root.fulfillment.stock[0].locked = 0;
     delete f.root.fulfillment.stock[0].pendingBranchQc;
@@ -1223,7 +1263,9 @@ describe('Wave 151 Pack B: fulfillment state machine & safety hardening', () => 
       type: 'fulfillment.procurement.rejectReceived',
       payload: { receiptId, quantity: 2, sourceLocation: '上海仓', location: '待退区', evidence: '复检拒收2' },
     });
-    expect(branch).toMatchObject({ col: 'cut', pct: 15 });
+    expect(f.root.productions.find(j => j.id === activeBranch.id)).toMatchObject({ col: 'cut', pct: 25 });
+    expect(f.root.productions.find(j => j.id === closedLegacyId)).toMatchObject({ col: 'cut', pct: 10 });
+    expect(f.root.fulfillment.qcTasks.find(t => t.id === 'qc-active')!.state).toBe('reported');
     expect(f.root.fulfillment.qcTasks.find(t => t.id === 'qc-closed')!.state).toBe('reported');
   });
 
@@ -1328,7 +1370,7 @@ describe('Wave 151 Pack B: fulfillment state machine & safety hardening', () => 
     f.run({ type: 'fulfillment.customs.save', payload: { id: cusId, shipmentId: shId, status: 'cleared', declarationNo: 'DEC-STALE', broker: '报关行', hsCode: '6203310000', origin: 'CN', tradeMode: 'FOB', declaredAt: '2026-10-12', clearedAt: '2026-10-13', evidence: '放行回执', fileIds: [], note: '' } }, logistics);
     // Alter packing weight after clearance so customs items become stale
     f.root.fulfillment.packing[0].grossWeight = 99;
-    expect(() => f.run({ type: 'fulfillment.shipments.depart', payload: { id: shId, at: f.ctx.now, evidence: '尝试离港', fileIds: [] } }, logistics)).toThrow('重新生成申报商品项');
+    expect(() => f.run({ type: 'fulfillment.shipments.depart', payload: { id: shId, at: f.ctx.now, evidence: '尝试离港', fileIds: [] } }, logistics)).toThrow('先办理退关并重新生成申报商品项');
     expect(f.root.fulfillment.shipments[0].state).toBe('ready');
   });
 
