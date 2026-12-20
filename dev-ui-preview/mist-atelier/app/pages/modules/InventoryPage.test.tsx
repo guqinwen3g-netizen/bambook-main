@@ -875,3 +875,121 @@ it('W124: localizes Other receipt unit dropdown options dynamically while keepin
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W139: captures opened expectedRevision for transfer, transfer.receive, shipment link/unlink/correct, quarantine recovery, and procurement.receive (including 0 and failure retention)', async () => {
+  const s = store.state!;
+  s.fulfillment.warehouses.push({ id: 'wh2', code: 'WH-2', name: '宁波仓', address: '宁波', active: true });
+  s.fulfillment.stock.push(stock('stk-lock', { available: 100, quantity: 100 }));
+  s.fulfillment.stockTransfers = [{
+    id: 'tr-lock', code: 'TR-LOCK', stockId: 'stk-lock', fromLocation: 'A-1', toWarehouseId: 'wh2', toLocation: 'B-1', quantity: 10, carrier: '专车', note: '调拨', state: 'inTransit', sentAt: '2026-10-12T00:00:00Z', sentBy: '经办人',
+  }];
+  s.fulfillment.purchases.push({
+    id: 'po-tr', code: 'PO-TR', orderId: 'og', lineId: 'lg', kind: 'material', domain: 'garment', supplierId: 'sup', supplier: '华泰', description: '主唛', quantity: 50, unit: '个', price: 1, currency: 'CNY', due: '2026-10-30', terms: '月结', destination: '松江仓', note: '', fileIds: [], state: 'approved', requesterId: 'biz', createdBy: '经办人', createdAt: '2026-10-01T00:00:00Z', reviewerIds: [], configVersions: {}, received: 0,
+    warehouseTransfers: [{ id: 'wt-1', warehouseId: 'wh', quantity: 20, evidence: '发仓单', actor: '经办人', at: '2026-10-11T00:00:00Z' }],
+  } as any);
+  s.fulfillment.stockMovements.push(movement('mv-lock', 'stk-lock', 'issue', 15));
+  s.productions.push({ id: 'prod-lock', orderId: 'og', lineId: 'lg', sourcePurchaseId: 'po-tr' } as any);
+  s.fulfillment.shipments.push({ id: 'sh-lock', code: 'SH-LOCK', customerId: 'c', customer: 'Cedar', domain: 'garment', consignee: 'DC', mode: 'sea', portOfLoading: '上海', portOfDischarge: 'LA', incoterm: 'FOB', plannedDate: '2099-01-01', booking: '', lines: [{ orderId: 'og', lineId: 'lg', productionId: 'prod-lock', quantity: 15 }], note: '', fileIds: [], state: 'preparing', requestedBy: '业务', requesterId: 'biz', createdAt: '2026-10-08T00:00:00Z' } as any);
+
+  // 1) transfer with revision 0, background bump to 5, failure keeps dialog & old revision
+  store.workspace = { id: 'ws-inv', revision: 0 };
+  render('stk-lock');
+  await click(getByRole(host, 'button', { name: '仓库调拨', exact: true }));
+  const trDlg = getByRole(document.body, 'dialog', { name: '仓库调拨' });
+  typeInto(getByRole(trDlg, 'spinbutton', { name: '数量（个）' }) as HTMLInputElement, '10');
+  typeInto(getByRole(trDlg, 'textbox', { name: '调入库位' }) as HTMLInputElement, 'B-1');
+  typeInto(getByRole(trDlg, 'textbox', { name: '承运 / 经手' }) as HTMLInputElement, '专车');
+  typeInto(getByRole(trDlg, 'textbox', { name: '调拨依据' }) as HTMLTextAreaElement, '补货');
+  store.workspace = { id: 'ws-inv', revision: 5 };
+  render('stk-lock');
+  store.run.mockRejectedValueOnce(new Error('版本冲突'));
+  await click(getByRole(trDlg, 'button', { name: '登记调出' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'fulfillment.stock.transfer' }),
+    { expectedRevision: 0 },
+  );
+  expect(queryByRole(document.body, 'dialog', { name: '仓库调拨' })).toBeTruthy();
+  store.run.mockResolvedValueOnce({ result: {} });
+  await click(getByRole(trDlg, 'button', { name: '登记调出' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'fulfillment.stock.transfer' }),
+    { expectedRevision: 0 },
+  );
+  expect(queryByRole(document.body, 'dialog', { name: '仓库调拨' })).toBeNull();
+
+  // 2) transfer.receive captures opened revision across background bump
+  store.workspace = { id: 'ws-inv', revision: 2 };
+  render('stk-lock');
+  await click(getByRole(host, 'button', { name: '到仓', exact: true }));
+  const trRcvDlg = getByRole(document.body, 'dialog', { name: '调拨到仓' });
+  typeInto(getByRole(trRcvDlg, 'textbox', { name: '点收依据' }) as HTMLTextAreaElement, '点收无误');
+  store.workspace = { id: 'ws-inv', revision: 8 };
+  render('stk-lock');
+  await click(getByRole(trRcvDlg, 'button', { name: '确认到仓' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    { type: 'fulfillment.stock.transfer.receive', payload: { id: 'tr-lock', note: '点收无误' } },
+    { expectedRevision: 2 },
+  );
+
+  // 3) factory-to-warehouse procurement.receive captures opened revision across background bump
+  store.workspace = { id: 'ws-inv', revision: 3 };
+  render();
+  await click(getByRole(host, 'button', { name: '登记入库' }));
+  const rcvDlg = getByRole(document.body, 'dialog', { name: '工厂发仓入库验收' });
+  typeInto(getByRole(rcvDlg, 'textbox', { name: '入库库位' }) as HTMLInputElement, 'A-2');
+  typeInto(getByRole(rcvDlg, 'textbox', { name: '验收依据' }) as HTMLTextAreaElement, '已验收');
+  store.workspace = { id: 'ws-inv', revision: 9 };
+  render();
+  await click(getByRole(rcvDlg, 'button', { name: '确认入库' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'fulfillment.procurement.receive', payload: expect.objectContaining({ id: 'po-tr', factoryTransferId: 'wt-1', quantity: 20 }) }),
+    { expectedRevision: 3 },
+  );
+
+  // 4) shipment.link captures opened revision across background bump
+  store.state = {
+    ...s,
+    fulfillment: {
+      ...s.fulfillment,
+      stock: [...s.fulfillment.stock, stock('stk-link', { purchaseId: 'po-tr', available: 85, quantity: 100 })],
+      stockMovements: [...s.fulfillment.stockMovements, movement('mv-link', 'stk-link', 'issue', 15)],
+    },
+  };
+  store.workspace = { id: 'ws-inv', revision: 4 };
+  render('stk-link');
+  await click(getByRole(host, 'button', { name: '关联出运' }));
+  const linkDlg = getByRole(document.body, 'dialog', { name: '关联出运' });
+  typeInto(getByRole(linkDlg, 'textbox', { name: '核对依据' }) as HTMLTextAreaElement, '对照装箱单');
+  store.workspace = { id: 'ws-inv', revision: 12 };
+  render('stk-link');
+  await click(getByRole(linkDlg, 'button', { name: '确认关联' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    { type: 'fulfillment.inventory.shipment.link', payload: { issueId: 'mv-link', shipmentId: 'sh-lock', evidence: '对照装箱单' } },
+    { expectedRevision: 4 },
+  );
+
+  // 5) quarantine.recovery captures opened revision across background bump
+  const qf = materialDeliveryFixture(20);
+  qf.context.members!.push({ id: 'qc', name: 'QC', active: true, groups: [] });
+  const qIssueId = qf.issue(20);
+  qf.run({ type: 'fulfillment.materials.confirm', payload: { kind: 'issue', id: qIssueId, acceptedQuantity: 16, rejectedQuantity: 4, expectedReceivingRevision: 0, evidence: 'Counted' } }, 'garment');
+  const qRet = qf.run({ type: 'fulfillment.inventory.move', payload: { id: qf.state.fulfillment.stock[0].id, kind: 'return', issueId: qIssueId, quantity: 4, location: 'Hold A', person: 'factory', note: 'Rejected' } }).id!;
+  const qTask = qf.run({ type: 'fulfillment.inventory.quarantine.request', payload: { returnId: qRet, due: '2026-10-24' } }).id!;
+  qf.run({ type: 'fulfillment.qc.claim', payload: { id: qTask, domain: 'fabric' } }, 'qc');
+  qf.run({ type: 'fulfillment.qc.report', payload: { id: qTask, domain: 'fabric', result: 'reject', report: 'FAIL-1', opinion: 'Defect', location: 'Hold A', reviewedAt: qf.context.now, measurements: [], fileIds: [] } }, 'qc');
+  qf.run({ type: 'fulfillment.inventory.quarantine.dispose', payload: { returnId: qRet, decision: 'scrap', evidence: 'Scrapped' } });
+  store.state = qf.state;
+  store.workspace = { id: 'ws-inv', revision: 6 };
+  render(qf.state.fulfillment.stock[0].id);
+  await click(getByRole(host, 'button', { name: '追偿决定' }));
+  const recDlg = getByRole(document.body, 'dialog', { name: '追偿决定' });
+  typeInto(getByRole(recDlg, 'spinbutton', { name: /追偿金额/ }) as HTMLInputElement, '4');
+  typeInto(getByRole(recDlg, 'textbox', { name: '决定依据' }) as HTMLTextAreaElement, '确认追偿');
+  store.workspace = { id: 'ws-inv', revision: 14 };
+  render(qf.state.fulfillment.stock[0].id);
+  await click(getByRole(recDlg, 'button', { name: '确认决定' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    { type: 'fulfillment.inventory.quarantine.recovery', payload: { returnId: qRet, amount: 4, reason: '确认追偿' } },
+    { expectedRevision: 6 },
+  );
+});

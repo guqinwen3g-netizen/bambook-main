@@ -9,9 +9,9 @@ import {createMistState,type MistState} from '../../../../../server/src/shared/m
 import type {FulfillmentShipment,FulfillmentDocument,FulfillmentCustoms} from '../../../../../server/src/shared/mistFulfillment';
 import {Nav} from '../../nav';
 const store=vi.hoisted(()=>({state:null as MistState|null,workspace:{id:'workspace',revision:1},loading:false,error:'',saving:false,pending:null,run:vi.fn(),refresh:vi.fn(),uploadFile:vi.fn(),downloadFile:vi.fn()}));
-const session=vi.hoisted(()=>({denied:new Set<string>()}));
+const session=vi.hoisted(()=>({userId:'ops',sessionKey:'s',denied:new Set<string>()}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
-vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:'ops',displayName:'后勤'},sessionKey:'s',hasPermission:(p:string)=>!session.denied.has(p),canAccessView:()=>true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
+vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:session.userId,displayName:'后勤'},sessionKey:session.sessionKey,hasPermission:(p:string)=>!session.denied.has(p),canAccessView:()=>true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 import {CustomsPage,customsFlags,rebateEvidence} from './CustomsPage';
 import {adjustItemSpec,translateCustomsBlocker} from './CustomsDeclarationPanel';
 import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
@@ -1467,5 +1467,98 @@ it('W124: localizes legal and secondary unit dropdowns dynamically in classifica
   } finally {
     act(() => setInterfaceLanguage('zh-CN'));
     localStorage.removeItem('bambook.device.locale');
+  }
+});
+
+it('W139: captures opened expectedRevision for rebate, lc, and hs dialogs, preserves on failure, supports 0 boundary, and resets state on user/session switch', async () => {
+  const prevUser = session.userId;
+  const prevSession = session.sessionKey;
+  try {
+    // 1) rebate rate save captures revision 0 across background bump, retains old revision on failure
+    store.workspace = { id: 'workspace', revision: 0 };
+    render(undefined, 'rebate');
+    await click(getByRole(host, 'button', { name: '登记退税率' }));
+    const rateDlg = getByRole(document.body, 'dialog', { name: '登记退税率版本' });
+    typeInto(getByRole(rateDlg, 'textbox', { name: 'HS 编码' }) as HTMLInputElement, '62029300');
+    typeInto(getByRole(rateDlg, 'textbox', { name: /依据/ }) as HTMLInputElement, '2026年第1号');
+    store.workspace = { id: 'workspace', revision: 5 };
+    render(undefined, 'rebate');
+    store.run.mockRejectedValueOnce(new Error('版本冲突'));
+    await click(getByRole(rateDlg, 'button', { name: '登记' }));
+    expect(store.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'rebate.rate.save', payload: expect.objectContaining({ hsCode: '62029300' }) }),
+      { expectedRevision: 0 },
+    );
+    expect(queryByRole(document.body, 'dialog', { name: '登记退税率版本' })).toBeTruthy();
+    store.run.mockResolvedValueOnce({ result: {} });
+    await click(getByRole(rateDlg, 'button', { name: '登记' }));
+    expect(store.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'rebate.rate.save', payload: expect.objectContaining({ hsCode: '62029300' }) }),
+      { expectedRevision: 0 },
+    );
+    expect(queryByRole(document.body, 'dialog', { name: '登记退税率版本' })).toBeNull();
+
+    // 2) hs classification void captures opened revision across background bump (even though liveRef updates run)
+    (store.state!.fulfillment as any).customsClassifications = [{
+      id: 'cls-lock', code: 'HSC-LOCK', family: 'garment', hsCode: '6202930000', declaredName: '女大衣', styles: ['COAT-1'], brandType: '0', preference: '0', elements: ['机织', '大衣', '女式', '100%涤纶', '无品牌'], legalUnit: '件', secondUnit: '千克', note: '', createdAt: '2026-10-01T00:00:00Z', actor: '单证',
+    }];
+    store.workspace = { id: 'workspace', revision: 3 };
+    render(undefined, 'hs');
+    await click(getByRole(host, 'button', { name: '作废 HSC-LOCK' }));
+    const hsDlg = getByRole(document.body, 'dialog', { name: '作废商品归类 HSC-LOCK' });
+    typeInto(getByRole(hsDlg, 'textbox', { name: '作废原因' }) as HTMLTextAreaElement, '重复');
+    store.workspace = { id: 'workspace', revision: 9 };
+    render(undefined, 'hs');
+    await click(getByRole(hsDlg, 'button', { name: '作废' }));
+    expect(store.run).toHaveBeenLastCalledWith(
+      { type: 'fulfillment.customs.classify.void', payload: { id: 'cls-lock', reason: '重复' } },
+      { expectedRevision: 3 },
+    );
+
+    // 3) lc cancel captures opened revision across background bump
+    store.state!.orders[0].governance = { status: 'approved', contract: { paymentMethod: 'LC' } } as any;
+    store.state!.letterOfCredits = [{
+      id: 'lc-lock', code: 'LC-LOCK', lcNo: 'LC-LOCK', customerId: 'c', customer: 'Cedar', orderIds: ['o'], issuingBank: 'HSBC', advisingBank: 'BOC', confirmed: false, availableBy: 'sight', usanceDays: 0, currency: 'USD', amount: 100, tolerancePct: 0, issueDate: '2026-09-01', latestShipmentDate: '2099-01-31', expiryDate: '2099-02-21', expiryPlace: '上海', presentationDays: 21, partialShipment: true, transhipment: false, documentsRequired: 'CI', note: '', fileIds: [], amendments: [], presentations: [], createdAt: '2026-09-02T01:00:00Z', actor: '单证',
+    }];
+    store.workspace = { id: 'workspace', revision: 4 };
+    render(undefined, 'lc');
+    const lcRow = getByRole(getByRole(host, 'table', { name: '信用证台账' }), 'row', { name: /LC-LOCK/ });
+    await click(lcRow);
+    await click(getByRole(host, 'button', { name: '注销信用证' }));
+    const lcDlg = getByRole(document.body, 'dialog', { name: '注销信用证' });
+    typeInto(getByRole(lcDlg, 'textbox', { name: '注销原因' }) as HTMLTextAreaElement, '取消订单');
+    store.workspace = { id: 'workspace', revision: 11 };
+    render(undefined, 'lc');
+    await click(getByRole(lcDlg, 'button', { name: '注销' }));
+    expect(store.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'lc.cancel', payload: expect.objectContaining({ id: 'lc-lock', reason: '取消订单' }) }),
+      { expectedRevision: 4 },
+    );
+
+    // 4) switching userId / sessionKey with the SAME workspace.id resets dialog, filters and tab
+    store.workspace = { id: 'workspace', revision: 6 };
+    render(undefined, 'rebate');
+    await click(getByRole(host, 'button', { name: '登记退税率' }));
+    expect(queryByRole(document.body, 'dialog', { name: '登记退税率版本' })).toBeTruthy();
+    session.userId = 'other-user';
+    session.sessionKey = 's-2';
+    render(undefined, undefined);
+    expect(queryByRole(document.body, 'dialog', { name: '登记退税率版本' })).toBeNull();
+    expect(queryByRole(host, 'button', { name: '登记退税率' })).toBeNull();
+
+    // 5) legacy mock without revision stays compatible for rebate rate dialog
+    store.workspace = { id: 'workspace' } as any;
+    render(undefined, 'rebate');
+    await click(getByRole(host, 'button', { name: '登记退税率' }));
+    const legRateDlg = getByRole(document.body, 'dialog', { name: '登记退税率版本' });
+    typeInto(getByRole(legRateDlg, 'textbox', { name: 'HS 编码' }) as HTMLInputElement, '62029400');
+    typeInto(getByRole(legRateDlg, 'textbox', { name: /依据/ }) as HTMLInputElement, '旧mock');
+    await click(getByRole(legRateDlg, 'button', { name: '登记' }));
+    expect(store.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'rebate.rate.save', payload: expect.objectContaining({ hsCode: '62029400' }) }),
+    );
+  } finally {
+    session.userId = prevUser;
+    session.sessionKey = prevSession;
   }
 });

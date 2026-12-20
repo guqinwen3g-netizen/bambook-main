@@ -1970,3 +1970,143 @@ it('W119: renders reversed receipt return inline with actor and reason anchored 
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W139: captures opened expectedRevision for send, confirm, return.reverse, receive.reverse, decide, amend.withdraw, delete and preserves stale lock on failure and 0 boundary', async () => {
+  const pushPurchase = (row: FulfillmentPurchase) => {
+    store.state = { ...store.state!, fulfillment: { ...store.state!.fulfillment, purchases: [...store.state!.fulfillment.purchases, row] } };
+  };
+  // 1) delete: background revision bump keeps opened revision 0; failure keeps dialog & old revision; retry sends 0; success cleans up
+  store.workspace = { id: 'ws-lock', revision: 0 };
+  pushPurchase(purchase('lock-del', { state: 'cancelled' }));
+  render('lock-del');
+  await click(getByRole(host, 'button', { name: '删除' }));
+  const delDialog = getByRole(document.body, 'dialog');
+  store.workspace = { id: 'ws-lock', revision: 5 };
+  render('lock-del');
+  store.run.mockRejectedValueOnce(new Error('版本冲突'));
+  await click(getByRole(delDialog, 'button', { name: '确认删除' }));
+  expect(store.run).toHaveBeenLastCalledWith({ type: 'fulfillment.procurement.delete', payload: { id: 'lock-del' } }, { expectedRevision: 0 });
+  expect(queryByRole(document.body, 'dialog')).toBeTruthy();
+  store.run.mockResolvedValueOnce({ result: {} });
+  await click(getByRole(delDialog, 'button', { name: '确认删除' }));
+  expect(store.run).toHaveBeenLastCalledWith({ type: 'fulfillment.procurement.delete', payload: { id: 'lock-del' } }, { expectedRevision: 0 });
+  expect(queryByRole(document.body, 'dialog')).toBeNull();
+
+  // 2) send & confirm capture opened revision across background bump
+  store.run.mockReset();
+  store.run.mockResolvedValue({ result: {} });
+  store.workspace = { id: 'ws-lock', revision: 3 };
+  pushPurchase(purchase('lock-send', approved()));
+  render('lock-send');
+  await click(getByRole(host, 'button', { name: '登记合同线下发出' }));
+  const sendDlg = getByRole(document.body, 'dialog');
+  typeInto(getByRole(sendDlg, 'textbox', { name: '发出方式与依据' }) as HTMLTextAreaElement, '邮件发送');
+  store.workspace = { id: 'ws-lock', revision: 9 };
+  render('lock-send');
+  await click(getByRole(sendDlg, 'button', { name: '登记发出' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'fulfillment.procurement.send', payload: expect.objectContaining({ id: 'lock-send' }) }),
+    { expectedRevision: 3 },
+  );
+
+  store.workspace = { id: 'ws-lock', revision: 4 };
+  pushPurchase(purchase('lock-cfm', approved({ offlineSend: { at: '2026-10-04T08:00:00Z', actor: '经办人', evidence: '邮件', fileIds: [], revision: 1 } })));
+  render('lock-cfm');
+  await click(getByRole(host, 'button', { name: '登记供应商确认' }));
+  const cfmDlg = getByRole(document.body, 'dialog');
+  typeInto(getByRole(cfmDlg, 'textbox', { name: '供应商确认依据' }) as HTMLTextAreaElement, '回签确认');
+  store.workspace = { id: 'ws-lock', revision: 11 };
+  render('lock-cfm');
+  await click(getByRole(cfmDlg, 'button', { name: '登记确认' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'fulfillment.procurement.confirm', payload: expect.objectContaining({ id: 'lock-cfm' }) }),
+    { expectedRevision: 4 },
+  );
+
+  // 3) decide captures opened revision alongside signature
+  const prevSessionId = session.id;
+  session.id = 'boss';
+  render();
+  store.workspace = { id: 'ws-lock', revision: 6 };
+  pushPurchase(purchase('lock-dec', { state: 'pending', submittedAt: '2026-10-02T08:00:00Z' }));
+  render('lock-dec');
+  await click(getByRole(host, 'button', { name: '批准承诺', exact: true }));
+  const decDlg = getByRole(document.body, 'dialog');
+  typeInto(getByRole(decDlg, 'textbox', { name: '审批意见', exact: true }) as HTMLTextAreaElement, '同意采购');
+  await signPads(decDlg);
+  store.workspace = { id: 'ws-lock', revision: 12 };
+  render('lock-dec');
+  await click(getByRole(decDlg, 'button', { name: '批准', exact: true }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    { type: 'fulfillment.procurement.decide', payload: { id: 'lock-dec', decision: 'approved', note: '同意采购' } },
+    { ...SIGNED, expectedRevision: 6 },
+  );
+  session.id = prevSessionId;
+  render();
+
+  // 4) amend.withdraw sends current rendered revision (including 0)
+  store.workspace = { id: 'ws-lock', revision: 0 };
+  pushPurchase(purchase('lock-amd', approved({
+    amendments: [{ id: 'amd-1', state: 'pending', from: { quantity: 100, price: 0.3, due: '2026-10-30' }, to: { quantity: 110, price: 0.3, due: '2026-10-30' }, reason: '加单', evidence: '邮件', fileIds: [], requesterId: 'buyer', requestedBy: '经办人', requestedAt: '2026-10-05T00:00:00Z', reviewerIds: ['boss'] } as any],
+  })));
+  render('lock-amd');
+  await click(getByRole(host, 'button', { name: '撤回' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    { type: 'fulfillment.procurement.amend.withdraw', payload: { id: 'amd-1' } },
+    { expectedRevision: 0 },
+  );
+
+  // 5) return.reverse and receive.reverse capture opened revision across background bump
+  store.state = {
+    ...store.state!,
+    fulfillment: {
+      ...store.state!.fulfillment,
+      purchases: [...store.state!.fulfillment.purchases, purchase('lock-rev', approved({
+        received: 5,
+        offlineSend: { at: '2026-10-04T08:00:00Z', actor: '经办人', evidence: '邮件', fileIds: [], revision: 1 },
+        supplierConfirmation: { at: '2026-10-05T08:00:00Z', actor: '经办人', evidence: '回签', confirmedDue: '2026-10-30', fileIds: [], revision: 1 } as any,
+      }))],
+      receipts: [...store.state!.fulfillment.receipts, {
+        id: 'rc-lock', purchaseId: 'lock-rev', quantity: 5, rejected: 2, destination: 'warehouse', location: 'A-1', date: '2026-10-12', evidence: '收货', fileIds: [], actor: '经办人', at: '2026-10-12T00:00:00Z',
+        returns: [{ id: 'rt-lock', quantity: 1, disposition: 'replace', date: '2026-10-13', evidence: '退换', actor: '经办人', at: '2026-10-13T00:00:00Z' }],
+      }],
+    },
+  };
+  store.workspace = { id: 'ws-lock', revision: 7 };
+  render('lock-rev');
+  await click(getByRole(host.querySelector('[data-receipt-return="rt-lock"]') as HTMLElement, 'button', { name: '冲回' }));
+  const retRevDlg = getByRole(document.body, 'dialog');
+  typeInto(getByRole(retRevDlg, 'textbox', { name: '冲回原因' }) as HTMLTextAreaElement, '录入错误');
+  store.workspace = { id: 'ws-lock', revision: 15 };
+  render('lock-rev');
+  await click(getByRole(retRevDlg, 'button', { name: '确认冲回' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    { type: 'fulfillment.procurement.return.reverse', payload: { receiptId: 'rc-lock', returnId: 'rt-lock', reason: '录入错误' } },
+    { expectedRevision: 7 },
+  );
+
+  store.state = {
+    ...store.state!,
+    fulfillment: {
+      ...store.state!.fulfillment,
+      receipts: store.state!.fulfillment.receipts.map(r => r.id === 'rc-lock'
+        ? { ...r, returns: undefined }
+        : r),
+      stock: [...store.state!.fulfillment.stock, {
+        id: 'stk-rc-lock', sourceKind: 'purchase', purchaseId: 'lock-rev', receiptId: 'rc-lock', orderId: 'o', lineId: 'l', name: '主唛与洗标', unit: '个', quantity: 5, available: 5, location: 'A-1', owner: '公司货权', createdAt: '2026-10-12T00:00:00Z',
+      }],
+    },
+  };
+  store.workspace = { id: 'ws-lock', revision: 8 };
+  render('lock-rev');
+  await click(getByRole(host, 'button', { name: '冲回' }));
+  const rcvRevDlg = getByRole(document.body, 'dialog');
+  typeInto(getByRole(rcvRevDlg, 'textbox', { name: '冲回原因' }) as HTMLTextAreaElement, '重复收货');
+  store.workspace = { id: 'ws-lock', revision: 16 };
+  render('lock-rev');
+  await click(getByRole(rcvRevDlg, 'button', { name: '确认冲回' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    { type: 'fulfillment.procurement.receive.reverse', payload: { receiptId: 'rc-lock', reason: '重复收货' } },
+    { expectedRevision: 8 },
+  );
+});

@@ -132,7 +132,7 @@ it('archives an external BL original instead of offering company issue',async()=
   typeInto(getByRole(dialog,'textbox',{name:'外部签发机构（手动填写）'}) as HTMLInputElement,'COSCO');
   typeInto(getByRole(dialog,'textbox',{name:'原件来源依据'}) as HTMLTextAreaElement,'船公司电放');
   await click(getByRole(dialog,'button',{name:'归档原件'}));
-  expect(store.run).toHaveBeenCalledWith({type:'fulfillment.documents.archiveExternal',payload:expect.objectContaining({id:'bl',issuer:'COSCO',evidence:'船公司电放'})});
+  expect(store.run).toHaveBeenCalledWith({type:'fulfillment.documents.archiveExternal',payload:expect.objectContaining({id:'bl',issuer:'COSCO',evidence:'船公司电放'})},{expectedRevision:1});
 });
 
 it('keeps users without document permission read-only and shows the letterhead source',async()=>{
@@ -826,4 +826,59 @@ it('W118: converges list column tracks for 1280px dual-pane and paginates versio
  render('mv-23');
  expect(manyVerTable().textContent).toContain('1 / 2');
  expect(verRows().length).toBe(20);
+});
+
+it('W139: archiveExternal and void capture opened expectedRevision, retain old revision on failure, support 0 boundary, and stay compatible without revision', async () => {
+  // 1) archiveExternal with revision 0, background bump to 5, failure retains dialog & old revision
+  store.workspace = { id: 'workspace', revision: 0 };
+  store.state!.fulfillment.documents.push(doc('bl-lock', 'BL', { number: 'EXT-LOCK' }));
+  render('bl-lock');
+  await click(getByRole(host.querySelector('[data-document-detail="bl-lock"]') as HTMLElement, 'button', { name: '归档外部签发原件' }));
+  const archDlg = getByRole(document.body, 'dialog', { name: '归档外部机构原件' });
+  act(() => fireEvent.change(getByRole(archDlg, 'combobox', { name: '外部签发机构' }), { target: { value: '__custom__' } }));
+  typeInto(getByRole(archDlg, 'textbox', { name: '外部签发机构（手动填写）' }) as HTMLInputElement, 'COSCO');
+  typeInto(getByRole(archDlg, 'textbox', { name: '原件来源依据' }) as HTMLTextAreaElement, '正本扫描');
+  store.workspace = { id: 'workspace', revision: 5 };
+  render('bl-lock');
+  store.run.mockRejectedValueOnce(new Error('版本冲突'));
+  await click(getByRole(archDlg, 'button', { name: '归档原件' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    { type: 'fulfillment.documents.archiveExternal', payload: expect.objectContaining({ id: 'bl-lock', issuer: 'COSCO', evidence: '正本扫描' }) },
+    { expectedRevision: 0 },
+  );
+  expect(queryByRole(document.body, 'dialog', { name: '归档外部机构原件' })).toBeTruthy();
+  store.run.mockResolvedValueOnce({ result: {} });
+  await click(getByRole(archDlg, 'button', { name: '归档原件' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    { type: 'fulfillment.documents.archiveExternal', payload: expect.objectContaining({ id: 'bl-lock', issuer: 'COSCO', evidence: '正本扫描' }) },
+    { expectedRevision: 0 },
+  );
+  expect(queryByRole(document.body, 'dialog', { name: '归档外部机构原件' })).toBeNull();
+
+  // 2) void captures opened revision across background bump
+  store.workspace = { id: 'workspace', revision: 2 };
+  store.state!.fulfillment.documents.push(doc('ci-void', 'CI', { number: 'CI-VOID' }));
+  render('ci-void');
+  await click(getByRole(host.querySelector('[data-document-detail="ci-void"]') as HTMLElement, 'button', { name: '作废草稿' }));
+  const voidDlg = getByRole(document.body, 'dialog', { name: '作废 CI-VOID · V1' });
+  typeInto(getByRole(voidDlg, 'textbox', { name: '作废原因' }) as HTMLTextAreaElement, '重开草稿');
+  store.workspace = { id: 'workspace', revision: 9 };
+  render('ci-void');
+  await click(getByRole(voidDlg, 'button', { name: '确认作废' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    { type: 'fulfillment.documents.void', payload: { id: 'ci-void', reason: '重开草稿' } },
+    { expectedRevision: 2 },
+  );
+
+  // 3) legacy mock without revision still invokes run without expectedRevision
+  store.workspace = { id: 'workspace' } as any;
+  store.state!.fulfillment.documents.push(doc('ci-legacy', 'CI', { number: 'CI-LEG' }));
+  render('ci-legacy');
+  await click(getByRole(host.querySelector('[data-document-detail="ci-legacy"]') as HTMLElement, 'button', { name: '作废草稿' }));
+  const legDlg = getByRole(document.body, 'dialog', { name: '作废 CI-LEG · V1' });
+  typeInto(getByRole(legDlg, 'textbox', { name: '作废原因' }) as HTMLTextAreaElement, '旧mock兼容');
+  await click(getByRole(legDlg, 'button', { name: '确认作废' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    { type: 'fulfillment.documents.void', payload: { id: 'ci-legacy', reason: '旧mock兼容' } },
+  );
 });
