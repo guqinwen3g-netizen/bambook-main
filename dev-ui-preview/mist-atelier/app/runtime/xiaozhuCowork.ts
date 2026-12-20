@@ -190,7 +190,6 @@ export type TaskControlState = { busy: boolean; error?: string };
 export function useXiaozhuCowork(workspaceId: string | undefined, scope: string, enabled: boolean, visibleConversationId?: string) {
   const session = useOptionalMistSession();
   const sessionRefreshRef = React.useRef(session?.refresh);
-  sessionRefreshRef.current = session?.refresh;
   const base = workspaceId ? '/api/mist/workspaces/' + encodeURIComponent(workspaceId) : '';
   const [available, setAvailable] = React.useState(false), [cachedTasks, setTasks] = React.useState<AgentTaskView[]>([]);
   const [reportAccess, setReportAccess] = React.useState<{scope:string; restricted:Set<string>}>();
@@ -198,7 +197,6 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     ? restrictReport(task) : task), [cachedTasks, reportAccess, scope]);
   const restrictedReports = React.useRef(new Set<string>());
   const currentTasks = React.useRef(tasks);
-  currentTasks.current = tasks;
   const [checkingAvailability, setCheckingAvailability] = React.useState(true);
   const [loading, setLoading] = React.useState(true), [error, setError] = React.useState(''), [sendingConversations, setSendingConversations] = React.useState<Set<string>>(() => new Set()), [more, setMore] = React.useState<string | undefined>(undefined);
   const busy = visibleConversationId ? sendingConversations.has(visibleConversationId) : sendingConversations.size > 0;
@@ -238,7 +236,12 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     try { window.dispatchEvent(new Event('bambook:agent-task-update')); }
     finally { localDispatching.current = false; }
   }, []);
-  const live = React.useRef(scope); live.current = scope;
+  const live = React.useRef(scope);
+  React.useLayoutEffect(() => {
+    sessionRefreshRef.current = session?.refresh;
+    currentTasks.current = tasks;
+    live.current = scope;
+  }, [session?.refresh, tasks, scope]);
   const version = React.useRef(0);
   const pending = React.useRef(new Map<string, PendingSubmission>());
   const [recoveredSubmissions, setRecoveredSubmissions] = React.useState<Array<PendingSubmission&{fingerprint:string}>>([]);
