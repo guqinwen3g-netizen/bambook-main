@@ -13,8 +13,10 @@ import { emailSendEffectiveStatus, emailSendRecipients } from '../shared/mistEma
 import { developmentReopenSource } from '../shared/mistDevelopmentLifecycle';
 import type { MarketQuotation } from '../shared/mistMarket';
 import { quotationLegacyConverted } from '../shared/mistQuotationLineConversion';
-import { billAdvanceCreditMinor, billDeductedMinor, billHeld, billOpenMinor, billPaidMinor, billPrepaymentCreditMinor, supplierPaymentUnallocatedMinor } from '../shared/mistPayables';
-import { isActiveMistInvoice, isRecognizedMistInvoice, mistInvoiceBankChargeMinor, mistInvoiceWriteoffMinor, mistMoneyMinor, platformCreditAppliedMinor } from '../shared/mistWorkspacePure';
+import { addToMap, mapNumber } from '../shared/numericMap';
+import { billAdvanceCreditMinor, billDeductedMinor, billHeld, billPaidMinor, billPrepaymentCreditMinor, roundHalfUpDivBig, supplierPaymentUnallocatedMinor } from '../shared/mistPayables';
+import { isActiveMistInvoice, isRecognizedMistInvoice, mistInvoiceBankChargeMinor, mistInvoiceWriteoffMinor, mistMoneyMinor, platformCreditAppliedMinor, safeSumMinor } from '../shared/mistWorkspacePure';
+import { maskQuotationCostText } from './access';
 import {agentCommandSources,unavailableCommandSources,type AgentGetContext,type AgentCommandSources} from './agentReadCommandSources';
 import { isAgentActor } from './agentDelegation';
 import { canMaintainCompany } from './companyLibrary';
@@ -335,26 +337,39 @@ function paymentRequestReadRecord(row:any){
   return next;
 }
 /** 无成本敏感权限时仅保留对外建议汇总（2 位小数）与复核标记，裁剪精确底价、原料单价、用毛率与工费矩阵拆解。 */
-export function maskFabricCostCalcResult(result: any): Record<string, unknown> {
+export function maskFabricCostCalcResult(
+  result: any,
+  options?: { includeQuoteComparison?: boolean },
+): Record<string, unknown> {
   if (!result || typeof result !== 'object') return { costBreakdownMasked: true };
+  const includeQuoteComparison = options?.includeQuoteComparison !== false;
   return {
     ...(result.standardId !== undefined ? { standardId: result.standardId } : {}),
     ...(result.standardVersion !== undefined ? { standardVersion: result.standardVersion } : {}),
     ...(result.finalExFactoryPriceCny !== undefined ? { finalExFactoryPriceCny: result.finalExFactoryPriceCny } : {}),
     ...(result.needsManualReview !== undefined ? { needsManualReview: result.needsManualReview } : {}),
     ...(Array.isArray(result.reviewReasons) ? { reviewReasons: result.reviewReasons } : {}),
-    ...(result.quoteComparison !== undefined ? { quoteComparison: result.quoteComparison } : {}),
+    ...(includeQuoteComparison && result.quoteComparison !== undefined ? { quoteComparison: result.quoteComparison } : {}),
     costBreakdownMasked: true,
   };
 }
 function fabricCostSnapshotReadRecord(row: any, actor?: TokenPayload) {
   if (actor && hasScope(actor, 'sensitive:cost')) return row;
+  const canSeeSupplierQuote = Boolean(actor && hasScope(actor, 'suppliers:read'));
   const rawInput = row.input && typeof row.input === 'object' ? row.input : undefined;
   const maskedInput = rawInput
     ? (() => {
-        const { backingMaterialPrice: _b, finishAddonBackingPrices: _fb, compositions, customSpecialAddons, ...rest } = rawInput;
+        const {
+          backingMaterialPrice: _b,
+          finishAddonBackingPrices: _fb,
+          compositions,
+          customSpecialAddons,
+          supplierQuoteCny,
+          ...rest
+        } = rawInput;
         return {
           ...rest,
+          ...(canSeeSupplierQuote && supplierQuoteCny !== undefined ? { supplierQuoteCny } : {}),
           ...(Array.isArray(compositions)
             ? { compositions: compositions.map((c: any) => (c && typeof c === 'object' ? (({ overridePricePerKg: _o, ...cr }) => cr)(c) : c)) }
             : {}),
@@ -364,11 +379,13 @@ function fabricCostSnapshotReadRecord(row: any, actor?: TokenPayload) {
         };
       })()
     : undefined;
-  const { supplierId: _sid, standardName: _sn, ...meta } = row;
+  const { supplierId: _sid, standardName: _sn, note: _note, ...meta } = row;
   return {
     ...meta,
     ...(maskedInput !== undefined ? { input: maskedInput } : {}),
-    ...(row.result !== undefined ? { result: maskFabricCostCalcResult(row.result) } : {}),
+    ...(row.result !== undefined
+      ? { result: maskFabricCostCalcResult(row.result, { includeQuoteComparison: canSeeSupplierQuote }) }
+      : {}),
   };
 }
 function isSensitiveMarginApprovalDetail(detail: any): boolean {
@@ -376,8 +393,18 @@ function isSensitiveMarginApprovalDetail(detail: any): boolean {
   return label === '适用最低毛利率' || label === '低于最低毛利率' || label.startsWith('条目毛利率');
 }
 function stripApprovalMarginDetails(approval: any): any {
-  if (!approval || typeof approval !== 'object' || !Array.isArray(approval.details)) return approval;
-  return { ...approval, details: approval.details.filter((d: any) => !isSensitiveMarginApprovalDetail(d)) };
+  if (!approval || typeof approval !== 'object' || Array.isArray(approval)) return approval;
+  let next: any = approval;
+  if (Array.isArray(approval.details)) {
+    next = { ...next, details: approval.details.filter((d: any) => !isSensitiveMarginApprovalDetail(d)) };
+  }
+  if (typeof approval.note === 'string' && approval.note) {
+    next = { ...next, note: maskQuotationCostText(approval.note) };
+  }
+  if (typeof approval.reason === 'string' && approval.reason) {
+    next = { ...next, reason: maskQuotationCostText(approval.reason) };
+  }
+  return next;
 }
 function stripLineMarginFloor(line: any) {
   return line && typeof line === 'object' && 'marginFloor' in line
@@ -520,15 +547,367 @@ function parseStrictMoneyMinor(value: unknown): number | null {
   }
   return null;
 }
+const MAX_SAFE_MINOR_BIG = BigInt(Number.MAX_SAFE_INTEGER);
+function toSafeMinor(value: bigint, label: string): number {
+  if (value < BigInt(0) || value > MAX_SAFE_MINOR_BIG) {
+    throw new Error(`${label}超出安全整数范围`);
+  }
+  return Number(value);
+}
+function indexFirstById<T extends { id: string }>(list: readonly T[] | undefined): Map<string, T> {
+  const map = new Map<string, T>();
+  if (!Array.isArray(list)) return map;
+  for (let i = 0; i < list.length; i++) {
+    const row = list[i];
+    if (row && !map.has(row.id)) map.set(row.id, row);
+  }
+  return map;
+}
+function pushToGroup<T>(map: Map<string, T[]>, key: string, value: T) {
+  let bucket = map.get(key);
+  if (!bucket) {
+    bucket = [];
+    map.set(key, bucket);
+  }
+  bucket.push(value);
+}
+type MemoEntry<T> = { ok: true; value: T } | { ok: false; error: unknown };
+type PayableIndex = {
+  reversedAllocIds: Set<string>;
+  reversedPaymentIds: Set<string>;
+  activeAllocsByBillId: Map<string, any[]>;
+  activeAllocsByPaymentId: Map<string, any[]>;
+  activeDeductionsByBillId: Map<string, any[]>;
+  settlementsById: Map<string, any>;
+  openBillLinesBySettlementId: Map<string, Array<{ billId: string; code: string; orderAt: string; line: any }>>;
+  openBillsBySettlementId: Map<string, Array<{ bill: any; orderAt: string; lines: any[] }>>;
+  advancePaymentsBySettlementId: Map<string, any[]>;
+  settlementCreditsCache: Map<string, MemoEntry<Map<string, number>>>;
+  settlementAdvanceCreditsCache: Map<string, MemoEntry<Map<string, number>>>;
+  billsById: Map<string, any>;
+  paymentsById: Map<string, any>;
+};
+type ReceiptInvoiceIndex = {
+  allocsByReceiptId: Map<string, any[]>;
+  allocsByInvoiceId: Map<string, any[]>;
+  receiptsById: Map<string, any>;
+  invoicesById: Map<string, any>;
+  hasCreditApplications: boolean;
+  creditAppsByInvoiceId: Map<string, any[]>;
+  reversalOfPaymentIds: Set<string>;
+  financeReversedPaymentIds: Set<string>;
+  paymentById: Map<string, any>;
+  negativePaymentsByRefCode: Map<string, any[]>;
+};
+type ReadIndex = {
+  payables: () => PayableIndex;
+  receiptInvoices: () => ReceiptInvoiceIndex;
+  customersById: () => Map<string, any>;
+  ordersById: () => Map<string, any>;
+  claimsById: () => Map<string, any>;
+};
+function createReadIndex(state: MistState): ReadIndex {
+  let payablesCache: PayableIndex | undefined;
+  let receiptInvoicesCache: ReceiptInvoiceIndex | undefined;
+  let customersCache: Map<string, any> | undefined;
+  let ordersCache: Map<string, any> | undefined;
+  let claimsCache: Map<string, any> | undefined;
+  return {
+    payables() {
+      if (payablesCache) return payablesCache;
+      const p = state.payables;
+      const reversals = p?.reversals || [];
+      const reversedAllocIds = new Set<string>();
+      const reversedPaymentIds = new Set<string>();
+      for (let i = 0; i < reversals.length; i++) {
+        const r = reversals[i];
+        if (r.kind === 'allocation') reversedAllocIds.add(r.targetId);
+        else if (r.kind === 'payment') reversedPaymentIds.add(r.targetId);
+      }
+      const activeAllocsByBillId = new Map<string, any[]>();
+      const activeAllocsByPaymentId = new Map<string, any[]>();
+      for (const a of p?.allocations || []) {
+        if (reversedAllocIds.has(a.id)) continue;
+        pushToGroup(activeAllocsByBillId, a.billId, a);
+        pushToGroup(activeAllocsByPaymentId, a.supplierPaymentId, a);
+      }
+      const activeDeductionsByBillId = new Map<string, any[]>();
+      for (const d of p?.deductions || []) {
+        if (!d.reversed) pushToGroup(activeDeductionsByBillId, d.billId, d);
+      }
+      const bills = p?.bills || [];
+      const openBillLinesBySettlementId = new Map<string, Array<{ billId: string; code: string; orderAt: string; line: any }>>();
+      const openBillsBySettlementId = new Map<string, Array<{ bill: any; orderAt: string; lines: any[] }>>();
+      for (let i = 0; i < bills.length; i++) {
+        const b = bills[i];
+        if (!b || b.state !== 'open' || !Array.isArray(b.lines)) continue;
+        let bySid: Map<string, { orderTimes: string[]; lines: any[] }> | undefined;
+        for (let j = 0; j < b.lines.length; j++) {
+          const l = b.lines[j];
+          const sid = l?.settlementId;
+          if (!sid) continue;
+          const orderAt = l.linkedAt || b.registeredAt || '';
+          pushToGroup(openBillLinesBySettlementId, sid, { billId: b.id, code: b.code ?? '', orderAt, line: l });
+          if (!bySid) bySid = new Map();
+          let entry = bySid.get(sid);
+          if (!entry) {
+            entry = { orderTimes: [], lines: [] };
+            bySid.set(sid, entry);
+          }
+          entry.orderTimes.push(orderAt);
+          entry.lines.push(l);
+        }
+        if (bySid) {
+          for (const [sid, entry] of bySid) {
+            const sortedTimes = entry.orderTimes.sort();
+            const orderAt = sortedTimes[sortedTimes.length - 1] || b.registeredAt || '';
+            pushToGroup(openBillsBySettlementId, sid, { bill: b, orderAt, lines: entry.lines });
+          }
+        }
+      }
+      const advancePaymentsBySettlementId = new Map<string, any[]>();
+      for (const pay of p?.payments || []) {
+        if (pay.purpose === 'settlement' && pay.settlementId && !reversedPaymentIds.has(pay.id)) {
+          pushToGroup(advancePaymentsBySettlementId, pay.settlementId, pay);
+        }
+      }
+      payablesCache = {
+        reversedAllocIds,
+        reversedPaymentIds,
+        activeAllocsByBillId,
+        activeAllocsByPaymentId,
+        activeDeductionsByBillId,
+        settlementsById: indexFirstById(p?.settlements),
+        openBillLinesBySettlementId,
+        openBillsBySettlementId,
+        advancePaymentsBySettlementId,
+        settlementCreditsCache: new Map(),
+        settlementAdvanceCreditsCache: new Map(),
+        billsById: indexFirstById(bills),
+        paymentsById: indexFirstById(p?.payments),
+      };
+      return payablesCache;
+    },
+    receiptInvoices() {
+      if (receiptInvoicesCache) return receiptInvoicesCache;
+      const allocsByReceiptId = new Map<string, any[]>();
+      const allocsByInvoiceId = new Map<string, any[]>();
+      for (const a of state.allocations || []) {
+        pushToGroup(allocsByReceiptId, a.receiptId, a);
+        pushToGroup(allocsByInvoiceId, a.invoiceId, a);
+      }
+      const hasCreditApplications = Array.isArray(state.platform?.creditApplications);
+      const creditAppsByInvoiceId = new Map<string, any[]>();
+      if (hasCreditApplications) {
+        for (const app of state.platform.creditApplications) {
+          if (app.invoiceId) pushToGroup(creditAppsByInvoiceId, app.invoiceId, app);
+        }
+      }
+      const payments = state.payments ?? [];
+      const reversalOfPaymentIds = new Set<string>();
+      const negativePaymentsByRefCode = new Map<string, any[]>();
+      for (let i = 0; i < payments.length; i++) {
+        const pay = payments[i];
+        if (pay.reversalOf) reversalOfPaymentIds.add(pay.reversalOf);
+        if (pay.amount < 0) {
+          const hit = /^冲回 (\S+)/.exec(pay.ref || '');
+          if (hit) pushToGroup(negativePaymentsByRefCode, hit[1], pay);
+        }
+      }
+      const financeReversedPaymentIds = new Set<string>();
+      for (const rev of state.financeReversals ?? []) {
+        if (rev.kind === 'payment') financeReversedPaymentIds.add(rev.targetId);
+      }
+      receiptInvoicesCache = {
+        allocsByReceiptId,
+        allocsByInvoiceId,
+        receiptsById: indexFirstById(state.receipts),
+        invoicesById: indexFirstById(state.invoices),
+        hasCreditApplications,
+        creditAppsByInvoiceId,
+        reversalOfPaymentIds,
+        financeReversedPaymentIds,
+        paymentById: indexFirstById(payments),
+        negativePaymentsByRefCode,
+      };
+      return receiptInvoicesCache;
+    },
+    customersById: () => (customersCache ??= indexFirstById(state.customers)),
+    ordersById: () => (ordersCache ??= indexFirstById(state.orders)),
+    claimsById: () => (claimsCache ??= indexFirstById(state.platform?.claims)),
+  };
+}
+function indexedSettlementCreditsMinor(px: PayableIndex, settlementId: string): Map<string, number> {
+  const cached = px.settlementCreditsCache.get(settlementId);
+  if (cached) {
+    if (cached.ok) return cached.value;
+    throw cached.error;
+  }
+  try {
+    const st = px.settlementsById.get(settlementId);
+    const out = new Map<string, number>();
+    if (!st || st.state !== 'confirmed') {
+      px.settlementCreditsCache.set(settlementId, { ok: true, value: out });
+      return out;
+    }
+    if (!st.confirmation || typeof st.confirmation.prepaymentApplied !== 'number' || !Number.isFinite(st.confirmation.prepaymentApplied)) {
+      throw new Error('已确认结算缺少有效的预付抵扣金额');
+    }
+    const applied = mistMoneyMinor(st.confirmation.prepaymentApplied);
+    if (typeof st.amount !== 'number' || !Number.isFinite(st.amount)) {
+      throw new Error('结算金额无效');
+    }
+    const gross = mistMoneyMinor(st.amount);
+    const rawDed = st.confirmation?.deductionAmount;
+    const ded = rawDed === undefined
+      ? 0
+      : (() => {
+          if (typeof rawDed !== 'number' || !Number.isFinite(rawDed)) throw new Error('结算确认扣款金额无效');
+          return mistMoneyMinor(rawDed);
+        })();
+    const total = Math.max(0, gross - ded);
+    if (!applied || !total) {
+      px.settlementCreditsCache.set(settlementId, { ok: true, value: out });
+      return out;
+    }
+    const lines = (px.openBillLinesBySettlementId.get(settlementId) || [])
+      .map(x => ({ billId: x.billId, code: x.code, orderAt: x.orderAt, amount: mistMoneyMinor(x.line.amount) }))
+      .sort((a, b) => a.orderAt.localeCompare(b.orderAt) || a.code.localeCompare(b.code) || a.billId.localeCompare(b.billId));
+    const appliedBig = BigInt(applied), totalBig = BigInt(total);
+    if (appliedBig < BigInt(0) || totalBig <= BigInt(0)) throw new Error('预付抵扣或结算金额无效');
+    let cumulative = BigInt(0), credited = BigInt(0);
+    for (const l of lines) {
+      const amountBig = BigInt(l.amount);
+      if (amountBig < BigInt(0)) throw new Error('关联票据金额不能为负数');
+      cumulative += amountBig;
+      const targetBig = cumulative >= totalBig ? appliedBig : roundHalfUpDivBig(appliedBig * cumulative, totalBig);
+      const creditBig = targetBig - credited;
+      if (creditBig < BigInt(0) || creditBig > MAX_SAFE_MINOR_BIG) throw new Error('预付抵扣分摊计算超出有效范围');
+      credited += creditBig;
+      addToMap(out, l.billId, Number(creditBig));
+    }
+    px.settlementCreditsCache.set(settlementId, { ok: true, value: out });
+    return out;
+  } catch (error) {
+    px.settlementCreditsCache.set(settlementId, { ok: false, error });
+    throw error;
+  }
+}
+function indexedSettlementAdvanceCreditsMinor(px: PayableIndex, settlementId: string): Map<string, number> {
+  const cached = px.settlementAdvanceCreditsCache.get(settlementId);
+  if (cached) {
+    if (cached.ok) return cached.value;
+    throw cached.error;
+  }
+  try {
+    const out = new Map<string, number>();
+    const rawPayments = px.advancePaymentsBySettlementId.get(settlementId);
+    if (!rawPayments || !rawPayments.length) {
+      px.settlementAdvanceCreditsCache.set(settlementId, { ok: true, value: out });
+      return out;
+    }
+    const sortedPayments = [...rawPayments].sort((a, b) => a.date.localeCompare(b.date) || a.code.localeCompare(b.code));
+    let pool = safeSumMinor(sortedPayments.map(pay => mistMoneyMinor(pay.amount)), '按结算先付金额');
+    if (!pool) {
+      px.settlementAdvanceCreditsCache.set(settlementId, { ok: true, value: out });
+      return out;
+    }
+    const prepay = indexedSettlementCreditsMinor(px, settlementId);
+    const rawBills = px.openBillsBySettlementId.get(settlementId) || [];
+    const sortedBills = [...rawBills].sort((a, b) => a.orderAt.localeCompare(b.orderAt) || (a.bill.code ?? '').localeCompare(b.bill.code ?? '') || a.bill.id.localeCompare(b.bill.id));
+    for (const entry of sortedBills) {
+      if (!pool) break;
+      const billSettlementMinor = safeSumMinor(entry.lines.map(l => mistMoneyMinor(l.amount)), '票据关联结算金额');
+      const credit = Math.min(pool, Math.max(0, billSettlementMinor - mapNumber(prepay, entry.bill.id)));
+      if (credit <= 0) continue;
+      addToMap(out, entry.bill.id, credit);
+      pool -= credit;
+    }
+    px.settlementAdvanceCreditsCache.set(settlementId, { ok: true, value: out });
+    return out;
+  } catch (error) {
+    px.settlementAdvanceCreditsCache.set(settlementId, { ok: false, error });
+    throw error;
+  }
+}
+function indexedBillSettlementIds(bill: any): string[] {
+  const seen = new Set<string>();
+  for (let i = 0; i < bill.lines.length; i++) {
+    const sid = bill.lines[i]?.settlementId;
+    if (sid) seen.add(sid);
+  }
+  return [...seen];
+}
+function indexedBillPaidMinor(px: PayableIndex, billId: string): number {
+  const allocs = px.activeAllocsByBillId.get(billId);
+  if (!allocs || !allocs.length) return 0;
+  return safeSumMinor(allocs.map(a => mistMoneyMinor(a.amount)), '票据累计已付金额');
+}
+function indexedBillDeductedMinor(px: PayableIndex, billId: string): number {
+  const deductions = px.activeDeductionsByBillId.get(billId);
+  if (!deductions || !deductions.length) return 0;
+  return safeSumMinor(deductions.map(d => mistMoneyMinor(d.amount)), '票据累计扣款金额');
+}
+function indexedBillPrepaymentCreditMinor(px: PayableIndex, bill: any): number {
+  if (bill.state === 'void') return 0;
+  const sids = indexedBillSettlementIds(bill);
+  if (!sids.length) return 0;
+  return safeSumMinor(sids.map(id => mapNumber(indexedSettlementCreditsMinor(px, id), bill.id)), '票据预付抵扣合计');
+}
+function indexedBillAdvanceCreditMinor(px: PayableIndex, bill: any): number {
+  if (bill.state === 'void') return 0;
+  const sids = indexedBillSettlementIds(bill);
+  if (!sids.length) return 0;
+  return safeSumMinor(sids.map(id => mapNumber(indexedSettlementAdvanceCreditsMinor(px, id), bill.id)), '票据先付抵扣合计');
+}
+function indexedCreditAppActive(rix: ReceiptInvoiceIndex, app: any): boolean {
+  if (!app.paymentId) return true;
+  if (rix.reversalOfPaymentIds.has(app.paymentId)) return false;
+  if (rix.financeReversedPaymentIds.has(app.paymentId)) return false;
+  const orig = rix.paymentById.get(app.paymentId);
+  if (orig?.code) {
+    const origMinor = typeof orig.amount === 'number' && Number.isFinite(orig.amount) && orig.amount > 0 ? Math.round(orig.amount * 100) : null;
+    const negs = rix.negativePaymentsByRefCode.get(orig.code);
+    if (negs?.some(p => p.id !== orig.id && (!orig.currency || !p.currency || p.currency === orig.currency) && (origMinor === null || Math.round(Math.abs(p.amount) * 100) === origMinor))) {
+      return false;
+    }
+  }
+  return true;
+}
+function indexedPlatformCreditAppliedMinor(rix: ReceiptInvoiceIndex, invoiceId: string): number {
+  if (!rix.hasCreditApplications) return 0;
+  const apps = rix.creditAppsByInvoiceId.get(invoiceId);
+  if (!apps || !apps.length) return 0;
+  let sum = 0;
+  for (let i = 0; i < apps.length; i++) {
+    const app = apps[i];
+    if (indexedCreditAppActive(rix, app)) sum += mistMoneyMinor(app.amount);
+  }
+  return sum;
+}
 /** 财务派生余额（不改原记录 data，保持任务来源指纹契约）：避免模型只看原始票面 amount 误判应付/应收未结金额。 */
-function financialReadBalance(state: MistState, typeName: string, row: any): Record<string, unknown> {
+function financialReadBalance(state: MistState, typeName: string, row: any, index?: ReadIndex): Record<string, unknown> {
   if (typeName === 'payable_bill' && typeof row.amount === 'number' && Array.isArray(row.lines)) {
     try {
-      const paid = billPaidMinor(state, row.id) / 100;
-      const prepaymentCredit = billPrepaymentCreditMinor(state, row) / 100;
-      const advanceCredit = billAdvanceCreditMinor(state, row) / 100;
-      const deducted = billDeductedMinor(state, row.id) / 100;
-      const open = billOpenMinor(state, row) / 100;
+      const px = index?.payables();
+      const paidMinor = px ? indexedBillPaidMinor(px, row.id) : billPaidMinor(state, row.id);
+      const prepaymentCreditMinor = px ? indexedBillPrepaymentCreditMinor(px, row) : billPrepaymentCreditMinor(state, row);
+      const advanceCreditMinor = px ? indexedBillAdvanceCreditMinor(px, row) : billAdvanceCreditMinor(state, row);
+      const deductedMinor = px ? indexedBillDeductedMinor(px, row.id) : billDeductedMinor(state, row.id);
+      let openMinor = 0;
+      if (row.state !== 'void') {
+        const openBig = BigInt(mistMoneyMinor(row.amount))
+          - BigInt(paidMinor)
+          - BigInt(prepaymentCreditMinor)
+          - BigInt(advanceCreditMinor)
+          - BigInt(deductedMinor);
+        openMinor = openBig > BigInt(0) ? toSafeMinor(openBig, '票据未付余额') : 0;
+      }
+      const paid = paidMinor / 100;
+      const prepaymentCredit = prepaymentCreditMinor / 100;
+      const advanceCredit = advanceCreditMinor / 100;
+      const deducted = deductedMinor / 100;
+      const open = openMinor / 100;
       const held = billHeld(row);
       const status = row.state === 'void' ? 'void' : held ? 'held' : open <= 0 ? 'paid' : paid > 0 || prepaymentCredit > 0 || advanceCredit > 0 || deducted > 0 ? 'partial' : 'unpaid';
       return { balance: { amount: row.amount, paid, prepaymentCredit, advanceCredit, deducted, open, status, held } };
@@ -537,19 +916,37 @@ function financialReadBalance(state: MistState, typeName: string, row: any): Rec
     }
   }
   if (typeName === 'supplier_payment' && typeof row.amount === 'number') {
-    const reversedAllocIds = new Set((state.payables?.reversals || []).filter(r => r.kind === 'allocation').map(r => r.targetId));
-    const reversedPaymentIds = new Set((state.payables?.reversals || []).filter(r => r.kind === 'payment').map(r => r.targetId));
+    const px = index?.payables();
+    const isPaymentReversed = px
+      ? px.reversedPaymentIds.has(row.id)
+      : (state.payables?.reversals || []).some(r => r.kind === 'payment' && r.targetId === row.id);
     try {
       let allocatedMinor = 0;
-      if (!reversedPaymentIds.has(row.id)) {
-        for (const a of (state.payables?.allocations || []).filter(x => x.supplierPaymentId === row.id && !reversedAllocIds.has(x.id))) {
+      const parsedMinors: number[] = [];
+      if (!isPaymentReversed) {
+        const allocs = px
+          ? px.activeAllocsByPaymentId.get(row.id) || []
+          : (() => {
+              const reversedAllocIds = new Set((state.payables?.reversals || []).filter(r => r.kind === 'allocation').map(r => r.targetId));
+              return (state.payables?.allocations || []).filter(x => x.supplierPaymentId === row.id && !reversedAllocIds.has(x.id));
+            })();
+        for (const a of allocs) {
           const parsed = parseStrictMoneyMinor(a.amount);
           if (parsed === null) return { balance: { amount: row.amount, allocated: null, unallocated: null, balanceUnavailable: true } };
+          parsedMinors.push(parsed);
           allocatedMinor += parsed;
         }
       }
-      const unallocated = supplierPaymentUnallocatedMinor(state, row) / 100;
-      return { balance: { amount: row.amount, allocated: allocatedMinor / 100, unallocated } };
+      let unallocatedMinor = 0;
+      if (px) {
+        if (!isPaymentReversed && row.purpose !== 'prepayment' && row.purpose !== 'settlement') {
+          const left = BigInt(mistMoneyMinor(row.amount)) - BigInt(safeSumMinor(parsedMinors, '付款已分配金额'));
+          unallocatedMinor = toSafeMinor(left < BigInt(0) ? BigInt(0) : left, '付款未分配金额');
+        }
+      } else {
+        unallocatedMinor = supplierPaymentUnallocatedMinor(state, row);
+      }
+      return { balance: { amount: row.amount, allocated: allocatedMinor / 100, unallocated: unallocatedMinor / 100 } };
     } catch {
       return { balance: { amount: row.amount, allocated: null, unallocated: null, balanceUnavailable: true } };
     }
@@ -558,7 +955,8 @@ function financialReadBalance(state: MistState, typeName: string, row: any): Rec
     const amountMinor = parseStrictMoneyMinor(row.amount);
     if (amountMinor === null) return { balance: { amount: row.amount, allocated: null, remaining: null, balanceUnavailable: true } };
     let allocatedMinor = 0;
-    for (const a of (state.allocations || []).filter(x => x.receiptId === row.id)) {
+    const allocs = index ? index.receiptInvoices().allocsByReceiptId.get(row.id) || [] : (state.allocations || []).filter(x => x.receiptId === row.id);
+    for (const a of allocs) {
       const parsed = parseStrictMoneyMinor((a as any).receiptAmount ?? a.amount);
       if (parsed === null) return { balance: { amount: row.amount, allocated: null, remaining: null, balanceUnavailable: true } };
       allocatedMinor += parsed;
@@ -572,11 +970,13 @@ function financialReadBalance(state: MistState, typeName: string, row: any): Rec
     return { balance: { amount: row.amount, allocated: allocatedMinor / 100, remaining } };
   }
   if (typeName === 'invoice' && typeof row.amount === 'number') {
+    const rix = index?.receiptInvoices();
     const amountMinor = parseStrictMoneyMinor(row.amount);
     const financeStatus = row.financeStatus ?? 'confirmed';
     const voided = !isActiveMistInvoice(row);
     let allocatedMinor = 0;
-    for (const a of (state.allocations || []).filter(x => x.invoiceId === row.id)) {
+    const allocs = rix ? rix.allocsByInvoiceId.get(row.id) || [] : (state.allocations || []).filter(x => x.invoiceId === row.id);
+    for (const a of allocs) {
       const parsed = parseStrictMoneyMinor(a.amount);
       if (parsed === null) {
         return { balance: { amount: row.amount, allocated: null, credited: null, bankCharges: null, writtenOff: null, open: null, financeStatus, voided, balanceUnavailable: true } };
@@ -587,7 +987,11 @@ function financialReadBalance(state: MistState, typeName: string, row: any): Rec
       return { balance: { amount: row.amount, allocated: allocatedMinor / 100, credited: null, bankCharges: null, writtenOff: null, open: null, financeStatus, voided, balanceUnavailable: true } };
     }
     try {
-      const creditedMinor = Array.isArray(state.platform?.creditApplications) ? platformCreditAppliedMinor(state, row.id) : 0;
+      const creditedMinor = rix
+        ? indexedPlatformCreditAppliedMinor(rix, row.id)
+        : Array.isArray(state.platform?.creditApplications)
+          ? platformCreditAppliedMinor(state, row.id)
+          : 0;
       const bankChargesMinor = mistInvoiceBankChargeMinor(row);
       const writtenOffMinor = mistInvoiceWriteoffMinor(row);
       const open = !isRecognizedMistInvoice(row)
@@ -618,7 +1022,7 @@ function financialReadBalance(state: MistState, typeName: string, row: any): Rec
   }
   return {};
 }
-function summary(row: any, type?: ObjectType, state?: MistState) {
+function summary(row: any, type?: ObjectType, state?: MistState, index?: ReadIndex) {
   // Draft values stay nested in detail reads so task source fingerprints still match storage.
   if(type?.type==='development_draft')return Object.fromEntries(Object.entries({id:row.id,name:row.values?.name,customer:row.values?.customer,style:row.values?.style,domain:row.values?.domain,updatedAt:row.updatedAt}).filter(([,v])=>v!==undefined).map(([k,v])=>[k,compact(v,0)]));
   const base = Object.fromEntries(Object.entries(row).filter(([k, v]) => k !== 'img' && (v === null || ['string', 'number', 'boolean'].includes(typeof v))).slice(0, 14).map(([k, v]) => [k, compact(v, 0)]));
@@ -637,7 +1041,7 @@ function summary(row: any, type?: ObjectType, state?: MistState) {
     const externalRef = typeof row.externalRef === 'string' && row.externalRef.trim() ? compact(row.externalRef, 0) : undefined;
     const withRef = externalRef !== undefined ? { ...base, externalRef } : base;
     if (!state) return withRef;
-    const b = (financialReadBalance(state, 'invoice', row) as any).balance;
+    const b = (financialReadBalance(state, 'invoice', row, index) as any).balance;
     if (!b) return withRef;
     return {
       ...withRef,
@@ -660,7 +1064,9 @@ function summary(row: any, type?: ObjectType, state?: MistState) {
       if (typeof row[key] === 'string' && row[key].trim() || typeof row[key] === 'number' || typeof row[key] === 'boolean') extra[key] = compact(row[key], 0);
     }
     if (!extra.customer && state && typeof row.customerId === 'string') {
-      const customerName = (state.customers || []).find(c => c.id === row.customerId)?.name;
+      const customerName = index
+        ? index.customersById().get(row.customerId)?.name
+        : (state.customers || []).find(c => c.id === row.customerId)?.name;
       if (customerName) extra.customer = compact(customerName, 0);
     }
     if (state) {
@@ -671,7 +1077,10 @@ function summary(row: any, type?: ObjectType, state?: MistState) {
         if (Array.isArray(list)) for (const item of list) if (item && typeof item === 'object' && typeof item.orderId === 'string' && item.orderId) linkedOrderIds.add(item.orderId);
       }
       if (linkedOrderIds.size) {
-        const orderCodes = [...linkedOrderIds].map(id => (state.orders || []).find(o => o.id === id)?.code).filter((v): v is string => !!v);
+        const ordersById = index?.ordersById();
+        const orderCodes = [...linkedOrderIds]
+          .map(id => (ordersById ? ordersById.get(id)?.code : (state.orders || []).find(o => o.id === id)?.code))
+          .filter((v): v is string => !!v);
         if (orderCodes.length) extra.orderCodes = orderCodes.slice(0, 10).join(', ');
       }
     }
@@ -679,26 +1088,28 @@ function summary(row: any, type?: ObjectType, state?: MistState) {
   }
   if (!state) return base;
   if (type.type === 'payable_bill') {
-    const b = (financialReadBalance(state, 'payable_bill', row) as any).balance;
+    const b = (financialReadBalance(state, 'payable_bill', row, index) as any).balance;
     if (b) return { ...base, paid: b.paid, deducted: b.deducted, ...(b.prepaymentCredit ? { prepaymentCredit: b.prepaymentCredit } : {}), ...(b.advanceCredit ? { advanceCredit: b.advanceCredit } : {}), open: b.open, balanceStatus: b.status };
   }
   if (type.type === 'supplier_payment') {
-    const b = (financialReadBalance(state, 'supplier_payment', row) as any).balance;
+    const b = (financialReadBalance(state, 'supplier_payment', row, index) as any).balance;
     if (b) return { ...base, allocated: b.allocated, unallocated: b.unallocated };
   }
   if (type.type === 'receipt_allocation') {
-    const receiptCode = (state.receipts || []).find(r => r.id === row.receiptId)?.code;
-    const invoiceCode = (state.invoices || []).find(i => i.id === row.invoiceId)?.code;
+    const rix = index?.receiptInvoices();
+    const receiptCode = rix ? rix.receiptsById.get(row.receiptId)?.code : (state.receipts || []).find(r => r.id === row.receiptId)?.code;
+    const invoiceCode = rix ? rix.invoicesById.get(row.invoiceId)?.code : (state.invoices || []).find(i => i.id === row.invoiceId)?.code;
     return { ...base, ...(receiptCode ? { receiptCode } : {}), ...(invoiceCode ? { invoiceCode } : {}) };
   }
   if (type.type === 'payment_allocation') {
-    const paymentCode = (state.payables?.payments || []).find(p => p.id === row.supplierPaymentId)?.code;
-    const billCode = (state.payables?.bills || []).find(b => b.id === row.billId)?.code;
+    const px = index?.payables();
+    const paymentCode = px ? px.paymentsById.get(row.supplierPaymentId)?.code : (state.payables?.payments || []).find(p => p.id === row.supplierPaymentId)?.code;
+    const billCode = px ? px.billsById.get(row.billId)?.code : (state.payables?.bills || []).find(b => b.id === row.billId)?.code;
     return { ...base, ...(paymentCode ? { paymentCode } : {}), ...(billCode ? { billCode } : {}) };
   }
   if (type.type === 'payable_deduction') {
-    const billCode = row.billCode || (state.payables?.bills || []).find(b => b.id === row.billId)?.code;
-    const claimCode = row.claimCode || (state.platform?.claims || []).find(c => c.id === row.claimId)?.code;
+    const billCode = row.billCode || (index ? index.payables().billsById.get(row.billId)?.code : (state.payables?.bills || []).find(b => b.id === row.billId)?.code);
+    const claimCode = row.claimCode || (index ? index.claimsById().get(row.claimId)?.code : (state.platform?.claims || []).find(c => c.id === row.claimId)?.code);
     return { ...base, ...(billCode ? { billCode } : {}), ...(claimCode ? { claimCode } : {}) };
   }
   return base;
@@ -908,6 +1319,7 @@ export function agentQuery(state: MistState, actor: TokenPayload, input: { type?
     : types;
   const countsByType: Record<string, number> = {};
   const matches: Array<ReturnType<typeof ref> & { summary: Record<string, unknown> }> = [];
+  const readIndex = createReadIndex(state);
   let total = 0, size = 0, budgetFull = false, totalApproximate = false;
   outer: for (const type of scanTypes) {
     const list = rows(state, type, actor);
@@ -915,7 +1327,7 @@ export function agentQuery(state: MistState, actor: TokenPayload, input: { type?
     for (const row of list) {
       let rowSummary: Record<string, unknown> | undefined;
       if (terms.length) {
-        rowSummary = summary(row, type, state);
+        rowSummary = summary(row, type, state, readIndex);
         const hay = Object.values(rowSummary)
           .filter(v => v === null || ['string', 'number', 'boolean'].includes(typeof v))
           .map(v => (v === null ? '' : String(v)).toLowerCase())
@@ -924,7 +1336,7 @@ export function agentQuery(state: MistState, actor: TokenPayload, input: { type?
       }
       total++;
       if (!budgetFull && matches.length < limit) {
-        const result = { ...ref(type, row), summary: rowSummary ?? summary(row, type, state) }, length = JSON.stringify(result).length + 1;
+        const result = { ...ref(type, row), summary: rowSummary ?? summary(row, type, state, readIndex) }, length = JSON.stringify(result).length + 1;
         if (size + length <= QUERY_RESULT_MAX) { matches.push(result); size += length; }
         else { budgetFull = true; }
       }

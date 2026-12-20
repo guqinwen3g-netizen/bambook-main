@@ -1461,4 +1461,328 @@ describe('agentRead Track M extensions', () => {
     agentGet(state, salesActor, 'payment_request', 'pr-iban-perf');
     expect(performance.now() - tIban).toBeLessThan(50);
   });
+
+  it('W174: ReadIndex summaries match single-record balances and direct helpers across edge cases and scale', async () => {
+    const { billAdvanceCreditMinor, billDeductedMinor, billOpenMinor, billPaidMinor, billPrepaymentCreditMinor, supplierPaymentUnallocatedMinor } = await import('../shared/mistPayables');
+    const { mistInvoiceBankChargeMinor, mistInvoiceWriteoffMinor, platformCreditAppliedMinor } = await import('../shared/mistWorkspacePure');
+    const state = createMistState({ id: () => 'w174-id', now: '2026-12-20T00:00:00Z', actorName: 'fin' }, 'empty');
+    state.customers = [{ id: 'cus-1', name: 'Syntex Apparel' } as any];
+    state.orders = [
+      { id: 'ord-1', code: 'SO-26-001', customerId: 'cus-1' } as any,
+      { id: 'ord-2', code: 'SO-26-002', customerId: 'cus-1' } as any,
+    ];
+    state.platform.claims = [{ id: 'clm-1', code: 'CLM-26-001', orderId: 'ord-1', invoiceId: 'inv-1', problem: 'p', fileIds: [], state: 'Processing', createdAt: '2026-12-01T00:00:00Z', dispositions: [] } as any];
+    state.payables = {
+      settlements: [
+        {
+          id: 'st-1', code: 'ST-001', purchaseId: 'po-1', state: 'confirmed', amount: 300,
+          submittedAt: '2026-12-01T00:00:00Z',
+          confirmation: { prepaymentApplied: 100, deductionAmount: 0, at: '2026-12-02T00:00:00Z', by: 'fin' },
+        } as any,
+        {
+          id: 'st-corrupt', code: 'ST-BAD', purchaseId: 'po-2', state: 'confirmed', amount: 100,
+          submittedAt: '2026-12-01T00:00:00Z',
+          confirmation: { at: '2026-12-02T00:00:00Z', by: 'fin' },
+        } as any,
+      ],
+      bills: [
+        {
+          id: 'bill-a', code: 'BL-A', supplierId: 'sup-1', supplier: 'Mill A', currency: 'CNY', amount: 100, state: 'open', registeredAt: '2026-12-03T00:00:00Z',
+          lines: [{ purchaseId: 'po-1', purchaseCode: 'PO-1', kind: 'material', amount: 100, settlementId: 'st-1', linkedAt: '2026-12-03T00:00:00Z' }],
+        } as any,
+        {
+          id: 'bill-b', code: 'BL-B', supplierId: 'sup-1', supplier: 'Mill A', currency: 'CNY', amount: 200, state: 'open', registeredAt: '2026-12-04T00:00:00Z',
+          lines: [{ purchaseId: 'po-1', purchaseCode: 'PO-1', kind: 'material', amount: 200, settlementId: 'st-1', linkedAt: '2026-12-04T00:00:00Z' }],
+        } as any,
+        {
+          id: 'bill-void', code: 'BL-VOID', supplierId: 'sup-1', supplier: 'Mill A', currency: 'CNY', amount: 50, state: 'void', registeredAt: '2026-12-04T00:00:00Z',
+          lines: [{ purchaseId: 'po-1', purchaseCode: 'PO-1', kind: 'material', amount: 50, settlementId: 'st-1' }],
+        } as any,
+        {
+          id: 'bill-held', code: 'BL-HELD', supplierId: 'sup-1', supplier: 'Mill A', currency: 'CNY', amount: 80, state: 'open', registeredAt: '2026-12-05T00:00:00Z',
+          lines: [{ purchaseId: 'po-1', purchaseCode: 'PO-1', kind: 'material', amount: 80, awaitingSettlement: true }],
+        } as any,
+        {
+          id: 'bill-bad', code: 'BL-BAD', supplierId: 'sup-1', supplier: 'Mill A', currency: 'CNY', amount: 100, state: 'open', registeredAt: '2026-12-05T00:00:00Z',
+          lines: [{ purchaseId: 'po-2', purchaseCode: 'PO-2', kind: 'material', amount: 100, settlementId: 'st-corrupt' }],
+        } as any,
+      ],
+      payments: [
+        { id: 'sp-bill', code: 'SP-1', supplierId: 'sup-1', supplier: 'Mill A', date: '2026-12-05', amount: 100, currency: 'CNY', purpose: 'bill' } as any,
+        { id: 'sp-adv', code: 'SP-ADV', supplierId: 'sup-1', supplier: 'Mill A', date: '2026-12-02', amount: 40, currency: 'CNY', purpose: 'settlement', settlementId: 'st-1' } as any,
+        { id: 'sp-rev', code: 'SP-REV', supplierId: 'sup-1', supplier: 'Mill A', date: '2026-12-06', amount: 70, currency: 'CNY', purpose: 'bill' } as any,
+        { id: 'sp-bad', code: 'SP-BAD', supplierId: 'sup-1', supplier: 'Mill A', date: '2026-12-06', amount: 90, currency: 'CNY', purpose: 'bill' } as any,
+      ],
+      allocations: [
+        { id: 'pa-1', supplierPaymentId: 'sp-bill', billId: 'bill-a', amount: 25.5, currency: 'CNY', at: '2026-12-05T00:00:00Z', actor: 'fin' } as any,
+        { id: 'pa-rev', supplierPaymentId: 'sp-bill', billId: 'bill-a', amount: 10, currency: 'CNY', at: '2026-12-05T00:00:00Z', actor: 'fin' } as any,
+        { id: 'pa-of-rev-pay', supplierPaymentId: 'sp-rev', billId: 'bill-b', amount: 15, currency: 'CNY', at: '2026-12-06T00:00:00Z', actor: 'fin' } as any,
+        { id: 'pa-bad', supplierPaymentId: 'sp-bad', billId: 'bill-bad', amount: Number.NaN, currency: 'CNY', at: '2026-12-06T00:00:00Z', actor: 'fin' } as any,
+      ],
+      reversals: [
+        { id: 'rev-pa', kind: 'allocation', targetId: 'pa-rev', reason: 'dup', at: '2026-12-06T00:00:00Z', actor: 'fin' } as any,
+        { id: 'rev-sp', kind: 'payment', targetId: 'sp-rev', reason: 'err', at: '2026-12-06T00:00:00Z', actor: 'fin' } as any,
+      ],
+      deductions: [
+        { id: 'dd-1', billId: 'bill-b', claimId: 'clm-1', amount: 12.25, currency: 'CNY', at: '2026-12-06T00:00:00Z', actor: 'fin' } as any,
+        { id: 'dd-rev', billId: 'bill-b', claimId: 'clm-1', amount: 5, currency: 'CNY', at: '2026-12-06T00:00:00Z', actor: 'fin', reversed: { at: '2026-12-07T00:00:00Z', actor: 'fin', reason: 'undo' } } as any,
+      ],
+      plans: [],
+      requests: [],
+      prepaymentMoves: [],
+    };
+    state.receipts = [
+      { id: 'rc-1', code: 'RC-001', date: '2026-12-01', payer: 'Syntex', amount: 200, currency: 'USD', ref: 'REF1', state: 'matched' } as any,
+    ];
+    state.invoices = [
+      {
+        id: 'inv-1', code: 'INV-001', orderId: 'ord-1', currency: 'USD', amount: 300, financeStatus: 'confirmed',
+        bankCharges: [{ id: 'bc-1', amount: 15, reversed: false }, { id: 'bc-2', amount: 9, reversed: true }],
+        writeoffs: [{ id: 'wo-1', amount: 5.5, kind: 'difference' }],
+      } as any,
+      { id: 'inv-void', code: 'INV-VOID', orderId: 'ord-1', currency: 'USD', amount: 120, voidedAt: '2026-12-08T00:00:00Z' } as any,
+      { id: 'inv-pend', code: 'INV-PEND', orderId: 'ord-1', currency: 'USD', amount: 150, financeStatus: 'pending' } as any,
+      { id: 'inv-bad', code: 'INV-BAD', orderId: 'ord-1', currency: 'USD', amount: 100 } as any,
+    ];
+    state.allocations = [
+      { id: 'al-1', receiptId: 'rc-1', invoiceId: 'inv-1', amount: 40, currency: 'USD' } as any,
+      { id: 'al-bad', receiptId: 'rc-1', invoiceId: 'inv-bad', amount: 'corrupt' as any, currency: 'USD' } as any,
+    ];
+    state.payments = [
+      { id: 'pay-rev-of', code: 'PAY-1', currency: 'USD', amount: 20 } as any,
+      { id: 'pay-rev-of-x', code: 'PAY-1R', currency: 'USD', amount: -20, reversalOf: 'pay-rev-of' } as any,
+      { id: 'pay-fin-rev', code: 'PAY-2', currency: 'USD', amount: 18 } as any,
+      { id: 'pay-legacy-orig', code: 'PAY-LEG', currency: 'USD', amount: 12 } as any,
+      { id: 'pay-legacy-neg', code: 'PAY-LEG-R', currency: 'USD', amount: -12, ref: '冲回 PAY-LEG 误记' } as any,
+    ];
+    state.financeReversals = [{ id: 'fr-1', kind: 'payment', targetId: 'pay-fin-rev', reason: 'dup', at: '2026-12-07T00:00:00Z', actor: 'fin' } as any];
+    state.platform.creditApplications = [
+      { id: 'ca-active', invoiceId: 'inv-1', amount: 30, at: '2026-12-03T00:00:00Z' } as any,
+      { id: 'ca-rev-of', invoiceId: 'inv-1', paymentId: 'pay-rev-of', amount: 20, at: '2026-12-03T00:00:00Z' } as any,
+      { id: 'ca-fin-rev', invoiceId: 'inv-1', paymentId: 'pay-fin-rev', amount: 18, at: '2026-12-03T00:00:00Z' } as any,
+      { id: 'ca-legacy', invoiceId: 'inv-1', paymentId: 'pay-legacy-orig', amount: 12, at: '2026-12-03T00:00:00Z' } as any,
+    ];
+    state.fulfillment.shippingPlans = [
+      { id: 'ship-p1', code: 'SPL-001', customerId: 'cus-1', orderId: 'ord-1', orderIds: ['ord-2'], status: 'planned' } as any,
+    ];
+
+    const actor = actorWith(['invoices:read', 'vouchers:read', 'shipments:read', 'orders:read', 'relations:read', 'aftersales:read']);
+
+    // Payable bill parity: query summary vs agentGet balance vs direct helpers
+    const billQuery = agentQuery(state, actor, { type: 'payable_bill', limit: 20 });
+    for (const item of billQuery.results) {
+      const detail = agentGet(state, actor, 'payable_bill', item.id) as any;
+      const b = detail.balance;
+      expect(item.summary.paid).toBe(b.paid);
+      expect(item.summary.deducted).toBe(b.deducted);
+      expect(item.summary.open).toBe(b.open);
+      expect(item.summary.balanceStatus).toBe(b.status);
+      if (b.prepaymentCredit) expect(item.summary.prepaymentCredit).toBe(b.prepaymentCredit);
+      else expect(item.summary.prepaymentCredit).toBeUndefined();
+      if (b.advanceCredit) expect(item.summary.advanceCredit).toBe(b.advanceCredit);
+      else expect(item.summary.advanceCredit).toBeUndefined();
+      if (!b.balanceUnavailable) {
+        const rawBill = state.payables!.bills.find(x => x.id === item.id)!;
+        expect(b.paid).toBe(billPaidMinor(state, item.id) / 100);
+        expect(b.prepaymentCredit).toBe(billPrepaymentCreditMinor(state, rawBill) / 100);
+        expect(b.advanceCredit).toBe(billAdvanceCreditMinor(state, rawBill) / 100);
+        expect(b.deducted).toBe(billDeductedMinor(state, item.id) / 100);
+        expect(b.open).toBe(billOpenMinor(state, rawBill) / 100);
+      }
+    }
+    expect(billQuery.results.find(r => r.id === 'bill-bad')!.summary.balanceStatus).toBe('unavailable');
+    expect(billQuery.results.find(r => r.id === 'bill-a')!.summary.prepaymentCredit).toBeCloseTo(33.33, 2);
+    expect(billQuery.results.find(r => r.id === 'bill-a')!.summary.advanceCredit).toBe(40);
+    expect(billQuery.results.find(r => r.id === 'bill-b')!.summary.prepaymentCredit).toBeCloseTo(66.67, 2);
+
+    // Supplier payment parity
+    const spQuery = agentQuery(state, actor, { type: 'supplier_payment', limit: 20 });
+    for (const item of spQuery.results) {
+      const detail = agentGet(state, actor, 'supplier_payment', item.id) as any;
+      expect(item.summary.allocated).toBe(detail.balance.allocated);
+      expect(item.summary.unallocated).toBe(detail.balance.unallocated);
+      if (!detail.balance.balanceUnavailable) {
+        const rawPay = state.payables!.payments.find(x => x.id === item.id)!;
+        expect(detail.balance.unallocated).toBe(supplierPaymentUnallocatedMinor(state, rawPay) / 100);
+      }
+    }
+    expect(spQuery.results.find(r => r.id === 'sp-bad')!.summary).toMatchObject({ allocated: null, unallocated: null });
+    expect(spQuery.results.find(r => r.id === 'sp-rev')!.summary).toMatchObject({ allocated: 0, unallocated: 0 });
+    expect(spQuery.results.find(r => r.id === 'sp-bill')!.summary).toMatchObject({ allocated: 25.5, unallocated: 74.5 });
+
+    // Invoice parity (including all 3 credit-application reversal mechanisms)
+    const invQuery = agentQuery(state, actor, { type: 'invoice', limit: 20 });
+    for (const item of invQuery.results) {
+      const detail = agentGet(state, actor, 'invoice', item.id) as any;
+      const b = detail.balance;
+      expect(item.summary.allocated).toBe(b.allocated);
+      expect(item.summary.credited).toBe(b.credited);
+      expect(item.summary.bankCharges).toBe(b.bankCharges);
+      expect(item.summary.writtenOff).toBe(b.writtenOff);
+      expect(item.summary.open).toBe(b.open);
+      expect(item.summary.financeStatus).toBe(b.financeStatus);
+      expect(item.summary.voided).toBe(b.voided);
+      if (!b.balanceUnavailable) {
+        const rawInv = state.invoices.find(x => x.id === item.id)!;
+        expect(b.credited).toBe(platformCreditAppliedMinor(state, item.id) / 100);
+        expect(b.bankCharges).toBe(mistInvoiceBankChargeMinor(rawInv) / 100);
+        expect(b.writtenOff).toBe(mistInvoiceWriteoffMinor(rawInv) / 100);
+      }
+    }
+    expect(invQuery.results.find(r => r.id === 'inv-1')!.summary).toMatchObject({
+      allocated: 40, credited: 30, bankCharges: 15, writtenOff: 5.5, open: 209.5,
+    });
+    expect(invQuery.results.find(r => r.id === 'inv-bad')!.summary.open).toBeNull();
+
+    // Lookup enrichment parity
+    expect(agentQuery(state, actor, { type: 'shipping_plan', q: 'SO-26-002' }).results[0].summary).toMatchObject({
+      customer: 'Syntex Apparel', orderCodes: 'SO-26-001, SO-26-002',
+    });
+    expect(agentQuery(state, actor, { type: 'receipt_allocation', q: 'INV-001' }).results[0].summary).toMatchObject({
+      receiptCode: 'RC-001', invoiceCode: 'INV-001',
+    });
+    expect(agentQuery(state, actor, { type: 'payment_allocation', q: 'SP-1' }).results[0].summary).toMatchObject({
+      paymentCode: 'SP-1', billCode: 'BL-A',
+    });
+    expect(agentQuery(state, actor, { type: 'payable_deduction', q: 'CLM-26-001' }).results[0].summary).toMatchObject({
+      billCode: 'BL-B', claimCode: 'CLM-26-001',
+    });
+
+    // Scale test: 300 bills/payments/invoices, 600 allocations, 100 settlements, no quadratic blowup
+    const scaleState = createMistState({ id: () => 'sc', now: '2026-12-20T00:00:00Z', actorName: 'fin' }, 'empty');
+    scaleState.payables = {
+      settlements: Array.from({ length: 100 }, (_, i) => ({
+        id: `ss-${i}`, code: `ST-${i}`, purchaseId: `po-${i}`, state: 'confirmed', amount: 300,
+        submittedAt: '2026-12-01T00:00:00Z',
+        confirmation: { prepaymentApplied: 60, deductionAmount: 0, at: '2026-12-02T00:00:00Z', by: 'fin' },
+      } as any)),
+      bills: Array.from({ length: 300 }, (_, i) => ({
+        id: `sb-${i}`, code: `BL-${i}`, supplierId: 'sup-1', supplier: 'Mill S', currency: 'CNY', amount: 100, state: 'open', registeredAt: '2026-12-03T00:00:00Z',
+        lines: [{ purchaseId: `po-${i % 100}`, purchaseCode: `PO-${i % 100}`, kind: 'material', amount: 100, settlementId: `ss-${i % 100}`, linkedAt: '2026-12-03T00:00:00Z' }],
+      } as any)),
+      payments: Array.from({ length: 300 }, (_, i) => ({
+        id: `sp-${i}`, code: `PAY-${i}`, supplierId: 'sup-1', supplier: 'Mill S', date: '2026-12-04', amount: 100, currency: 'CNY', purpose: 'bill',
+      } as any)),
+      allocations: Array.from({ length: 600 }, (_, i) => ({
+        id: `sa-${i}`, supplierPaymentId: `sp-${i % 300}`, billId: `sb-${i % 300}`, amount: 10, currency: 'CNY', at: '2026-12-05T00:00:00Z', actor: 'fin',
+      } as any)),
+      reversals: Array.from({ length: 100 }, (_, i) => ({
+        id: `sr-${i}`, kind: 'allocation', targetId: `sa-${i}`, reason: 'r', at: '2026-12-06T00:00:00Z', actor: 'fin',
+      } as any)),
+      deductions: [], plans: [], requests: [], prepaymentMoves: [],
+    };
+    const tScale = performance.now();
+    const scaleHit = agentQuery(scaleState, actor, { type: 'payable_bill', q: 'BL-299', limit: 10 });
+    const scaleMs = performance.now() - tScale;
+    expect(scaleHit.results).toHaveLength(1);
+    expect(scaleHit.results[0].summary.open).toBe(60); // 100 - 20 paid - 20 prepay
+    expect(scaleMs).toBeLessThan(500);
+  });
+
+  it('W174: masks sensitive margin text in quotation approval.note and approvalHistory[].note without sensitive:profit', () => {
+    const state = createMistState({ id: () => 'w174-q', now: '2026-12-20T00:00:00Z', actorName: 'mgr' }, 'empty');
+    state.market.quotations.push(
+      {
+        id: 'qt-note', code: 'QT-NOTE-1', customerId: 'c1', currency: 'USD', season: 'AW26', validUntil: '2026-12-31',
+        deliveryTerms: 'FOB', paymentTerms: 'T/T', status: 'Draft', total: '100', lines: [],
+        deliveryEvidence: '', responseEvidence: '', requiresApproval: true, costingSnapshots: [], feedback: [], convertedOrderId: null,
+        approval: {
+          id: 'ap-1', requesterId: 'u-1', reviewerId: 'u-2', status: 'approved', submittedAt: '2026-12-20T00:00:00Z',
+          note: '同意特批，毛利率低于 18.5%，成本约 12.40，底价不足 15；交期 30 天',
+          reason: '核算成本 USD 11.20 偏高',
+          details: [{ label: '报价总额', value: 'USD 100' }, { label: '适用最低毛利率', value: '18.5%' }],
+          fileIds: [],
+        },
+        approvalHistory: [
+          {
+            id: 'ap-0', requesterId: 'u-1', reviewerId: 'u-2', status: 'rejected', submittedAt: '2026-12-19T00:00:00Z',
+            note: '退回：margin floor 20%, unit cost 11.2, markup 15%',
+            details: [{ label: '报价总额', value: 'USD 90' }, { label: '条目毛利率 · 呢料', value: '12%' }],
+            fileIds: [],
+          },
+          {
+            id: 'ap-benign', requesterId: 'u-1', reviewerId: 'u-2', status: 'approved', submittedAt: '2026-12-18T00:00:00Z',
+            note: '同意特批，请尽快推进确认',
+            details: [],
+            fileIds: [],
+          },
+        ],
+      } as any,
+      {
+        // Even when details is missing/non-array, note must still be masked
+        id: 'qt-note-nodetails', code: 'QT-NOTE-2', customerId: 'c1', currency: 'USD', season: 'AW26', validUntil: '2026-12-31',
+        deliveryTerms: 'FOB', paymentTerms: 'T/T', status: 'Draft', total: '100', lines: [],
+        deliveryEvidence: '', responseEvidence: '', requiresApproval: true, costingSnapshots: [], feedback: [], convertedOrderId: null,
+        approval: { id: 'ap-nd', status: 'rejected', note: '毛利率 11.5% 过低' },
+        approvalHistory: [['malformed-entry']],
+      } as any,
+    );
+    const salesActor = actorWith(['quotations:read']);
+    const privActor = actorWith(['quotations:read', 'sensitive:profit']);
+
+    const masked = agentGet(state, salesActor, 'quotation', 'qt-note').data as any;
+    expect(masked.approval.note).not.toMatch(/18\.5|12\.40|15/);
+    expect(masked.approval.note).toContain('交期 30 天');
+    expect(masked.approval.note).toContain('已隐藏');
+    expect(masked.approval.reason).not.toContain('11.20');
+    expect(masked.approval.details).toEqual([{ label: '报价总额', value: 'USD 100' }]);
+    expect(masked.approvalHistory[0].note).not.toMatch(/20%|11\.2|15%/);
+    expect(masked.approvalHistory[0].note).toContain('已隐藏');
+    expect(masked.approvalHistory[1].note).toBe('同意特批，请尽快推进确认');
+
+    const maskedNoDetails = agentGet(state, salesActor, 'quotation', 'qt-note-nodetails').data as any;
+    expect(maskedNoDetails.approval.note).not.toContain('11.5');
+    expect(maskedNoDetails.approval.note).toContain('已隐藏');
+    expect(Array.isArray(maskedNoDetails.approvalHistory[0])).toBe(true);
+    expect(maskedNoDetails.approvalHistory[0]).toEqual(['malformed-entry']);
+
+    const full = agentGet(state, privActor, 'quotation', 'qt-note').data as any;
+    expect(full.approval.note).toContain('18.5%');
+    expect(full.approvalHistory[0].note).toContain('margin floor 20%');
+  });
+
+  it('W174: hides stored fabric_cost_snapshot note, supplierQuoteCny and quoteComparison appropriately by scope', () => {
+    const state = createMistState({ id: () => 'w174-fc', now: '2026-12-20T00:00:00Z', actorName: 'buyer' }, 'empty');
+    state.platform.fabricCostSnapshots = [{
+      id: 'fcsnap-quote', code: 'FC-Q-1', standardId: 'fcs-1', standardName: '合成染织厂', standardVersion: 1, supplierId: 'sup-1', fabricName: '斜纹毛呢',
+      note: '合成染织厂报 120 元/米，澳毛原料成本 60 元/米',
+      input: { meterWeightGsm: 450, yarnCount: 20, colorCount: 1, orderMeters: 1000, compositions: [{ fiberKey: 'wool', ratioPercent: 100 }], supplierQuoteCny: 120 },
+      result: {
+        standardId: 'fcs-1', standardName: '合成染织厂', standardVersion: 1,
+        finalExFactoryPriceCny: 100, rawMaterialCostCny: 60, needsManualReview: false, reviewReasons: [],
+        quoteComparison: { supplierQuoteCny: 120, finalPriceCny: 100, deviationAmount: 20, deviationPercent: 20, status: 'higher', label: '偏高 +20.00%' },
+      },
+      createdAt: '2026-12-20T00:00:00Z', createdBy: '采购员', createdById: 'u-buyer',
+    } as any];
+
+    const pricingOnly = actorWith(['pricing:read']);
+    const pricingWithSuppliers = actorWith(['pricing:read', 'suppliers:read']);
+    const pricingWithCost = actorWith(['pricing:read', 'sensitive:cost']);
+
+    const maskedSnap = agentGet(state, pricingOnly, 'fabric_cost_snapshot', 'fcsnap-quote').data as any;
+    expect(maskedSnap.note).toBeUndefined();
+    expect(maskedSnap.input.supplierQuoteCny).toBeUndefined();
+    expect(maskedSnap.result.quoteComparison).toBeUndefined();
+    expect(maskedSnap.result.finalExFactoryPriceCny).toBe(100);
+    expect(maskedSnap.result.costBreakdownMasked).toBe(true);
+    expect(maskedSnap.result.rawMaterialCostCny).toBeUndefined();
+    const maskedQuery = agentQuery(state, pricingOnly, { type: 'fabric_cost_snapshot' });
+    expect(maskedQuery.results[0].summary.note).toBeUndefined();
+    expect(agentQuery(state, pricingOnly, { type: 'fabric_cost_snapshot', q: '澳毛原料成本' }).results).toHaveLength(0);
+
+    const supplierSnap = agentGet(state, pricingWithSuppliers, 'fabric_cost_snapshot', 'fcsnap-quote').data as any;
+    expect(supplierSnap.note).toBeUndefined();
+    expect(supplierSnap.input.supplierQuoteCny).toBe(120);
+    expect(supplierSnap.result.quoteComparison).toMatchObject({ deviationAmount: 20, status: 'higher' });
+    expect(supplierSnap.result.costBreakdownMasked).toBe(true);
+    expect(supplierSnap.result.rawMaterialCostCny).toBeUndefined();
+    expect(agentQuery(state, pricingWithSuppliers, { type: 'fabric_cost_snapshot' }).results[0].summary.note).toBeUndefined();
+
+    const fullSnap = agentGet(state, pricingWithCost, 'fabric_cost_snapshot', 'fcsnap-quote').data as any;
+    expect(fullSnap.note).toBe('合成染织厂报 120 元/米，澳毛原料成本 60 元/米');
+    expect(fullSnap.input.supplierQuoteCny).toBe(120);
+    expect(fullSnap.result.quoteComparison).toMatchObject({ deviationAmount: 20 });
+    expect(fullSnap.result.rawMaterialCostCny).toBe(60);
+    expect(agentQuery(state, pricingWithCost, { type: 'fabric_cost_snapshot' }).results[0].summary.note).toBe('合成染织厂报 120 元/米，澳毛原料成本 60 元/米');
+  });
 });
