@@ -829,13 +829,94 @@ describe('W67-Fix-B ProductionPage hardening', () => {
    expect(getAllByRole(offlineTable(), 'row').slice(1)).toHaveLength(20);
    expect(offlineTable().textContent).toContain('1 / 2');
 
-   // Flip to 2/2 BEFORE switching to Gantt view, then verify Gantt resets back to 1/2
+   // Flip to 2/2 BEFORE switching to Gantt view, then verify Gantt keeps its own 1/2 page and offline retains 2/2
    await act(async () => getByRole(offlineTable(), 'button', { name: '下一页' }).click());
    expect(offlineTable().textContent).toContain('2 / 2');
    await click('甘特图');
    const ganttTable = () => getByRole(host, 'table', { name: '生产甘特图' });
    expect(getAllByRole(ganttTable(), 'row').slice(1)).toHaveLength(20);
    expect(ganttTable().textContent).toContain('1 / 2');
+   await click('看板');
+   expect(getAllByRole(offlineTable(), 'row').slice(1)).toHaveLength(1);
+   expect(offlineTable().textContent).toContain('2 / 2');
   });
+ });
+
+ it('W118 R2: keeps openReverseComplete 4-slot EN translation zero-CJK, uses ASCII parens in openComplete, and translates QC banners & 个 unit', async () => {
+  await act(async () => {
+   setInterfaceLanguage('en-US');
+   await ensureEnglishCatalogue();
+  });
+  try {
+   const s = bridge.state!;
+   s.orders[0].type = 'garment';
+   s.orderLines[1].unit = '个';
+   const g = s.orders[0].governance!;
+   for (const contract of [g.contract, g.approvedSnapshot!.contract]) {
+    contract.quantityBasis = 'total';
+    contract.quantityBasisNote = 'count';
+   }
+   const branch = s.productions[1];
+   const fact = s.fulfillment.productionFacts.find(row => row.productionId === branch.id)!;
+
+   // openComplete uses half-width parens in en-US and maps 个 -> pcs
+   fact.completion = undefined;
+   await mount({ view: 'production-board', productionId: branch.id });
+   await click('Register final completed quantity');
+   expect(getByRole(document.body, 'spinbutton', { name: 'Final Actual Completion Quantity (pcs)', exact: true })).toBeTruthy();
+
+   // openReverseComplete retains 4-slot EN translation with zero CJK
+   fact.completion = { quantity: 12, date: '2026-09-20', evidence: 'ok', actor: 'Tester', at: '2026-09-20T08:00:00Z' } as any;
+   await mount({ view: 'production-board', productionId: branch.id });
+   await click('Withdraw erroneous completion');
+   const revDialog = getByRole(document.body, 'dialog', { name: 'Withdraw erroneous completion' });
+   expect(revDialog.textContent).toContain('Original completed qty 12 pcs (2026-09-20). The original record remains in the reversal log.');
+   expect(revDialog.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+
+   // QC banners zero-leading-space fix
+   const baseTask = {
+    id: 'qc-w118', code: 'QC-W118', domain: 'garment' as const, kind: 'production' as const,
+    source: { kind: 'orderLine' as const, orderId: branch.orderId, lineId: branch.lineId, productionId: branch.id },
+    location: 'Factory', due: '2026-09-25', reportIds: ['qcr-w118'], createdAt: '2026-09-20T08:00:00Z',
+   };
+   const makeReport = (result: 'reject' | 'conditional') => ({
+    id: 'qcr-w118', taskId: 'qc-w118', report: 'R-W118', result, reviewer: 'QC', reviewedAt: '2026-09-20T08:00:00Z', opinion: 'note', fileIds: [],
+   });
+
+   // 1. NOK banner
+   s.fulfillment.qcTasks = [{ ...baseTask, state: 'blocked' } as any];
+   s.fulfillment.qcReports = [makeReport('reject') as any];
+   await mount({ view: 'production-board', productionId: branch.id });
+   expect(document.body.textContent).toContain('QC-W118 · Awaiting re-inspection and business confirmation');
+
+   // 2. awaitingBusiness (distinct from conditionalQc)
+   s.fulfillment.qcTasks = [
+    { ...baseTask, id: 'qc-cond-first', code: 'QC-COND', state: 'reported', reportIds: ['qcr-cond'], businessContinued: { actor: 'Sales', at: '2026-09-20T09:00:00Z', note: 'ok', reportId: 'qcr-cond' } } as any,
+    { ...baseTask, state: 'awaiting_business' } as any,
+   ];
+   s.fulfillment.qcReports = [
+    { ...makeReport('conditional'), id: 'qcr-cond', taskId: 'qc-cond-first' } as any,
+    makeReport('reject') as any,
+   ];
+   await mount({ view: 'production-board', productionId: branch.id });
+   expect(document.body.textContent).toContain('QC-W118 · Awaiting business confirmation to resume');
+
+   // 3. awaitingBusiness + conditionalQc
+   s.fulfillment.qcTasks = [{ ...baseTask, state: 'awaiting_business' } as any];
+   s.fulfillment.qcReports = [makeReport('conditional') as any];
+   await mount({ view: 'production-board', productionId: branch.id });
+   expect(document.body.textContent).toContain('QC-W118 · QC conditional');
+
+   // 4. conditionalQc handled by business
+   s.fulfillment.qcTasks = [{ ...baseTask, state: 'reported', businessContinued: { actor: 'Sales', at: '2026-09-20T09:00:00Z', note: 'ok', reportId: 'qcr-w118' } } as any];
+   s.fulfillment.qcReports = [makeReport('conditional') as any];
+   await mount({ view: 'production-board', productionId: branch.id });
+   expect(document.body.textContent).toContain('QC-W118 · Handled by business');
+  } finally {
+   await act(async () => {
+    setInterfaceLanguage('zh-CN');
+   });
+   localStorage.removeItem('bambook.device.locale');
+  }
  });
 });

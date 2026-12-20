@@ -751,3 +751,89 @@ it('W104: resets page 3 -> 1/2 instead of clamp-overriding to 2/2 when filtering
   expect(getAllByRole(table(), 'row').slice(1)).toHaveLength(20);
   expect(table().textContent).toContain('1 / 2');
 });
+
+it('W118: paginates in-transit factory transfers, resets on filter change, uses uiUnit, and drops nowrap on quantity cell', async () => {
+  const po = {
+    id: 'po-w118',
+    code: 'PO-W118',
+    domain: 'garment',
+    kind: 'finished',
+    orderId: 'o-1',
+    lineId: 'l-1',
+    supplier: '测试工厂',
+    description: '计数成品',
+    quantity: 110,
+    unit: '个',
+    price: 10,
+    currency: 'USD',
+    state: 'confirmed',
+    warehouseTransfers: Array.from({ length: 22 }, (_, i) => ({
+      id: `wt-${i + 1}`,
+      warehouseId: i < 21 ? 'wh-1' : 'wh-2',
+      quantity: 5,
+      date: '2026-09-20',
+      evidence: `TR-${i + 1}`,
+      actor: '测试员',
+      at: '2026-09-20T08:00:00Z',
+    })),
+  } as any;
+  store.state!.fulfillment.purchases = [po];
+  store.state!.fulfillment.warehouses = [
+    { id: 'wh-1', code: 'W1', name: '一号仓', address: '地址1', custodian: 'company', active: true } as any,
+    { id: 'wh-2', code: 'W2', name: '二号仓', address: '地址2', custodian: 'company', active: true } as any,
+  ];
+  store.state!.fulfillment.stock = [
+    stock('stk-w118-pcs', { unit: '个', name: '计数批次', available: 10, quantity: 10, warehouseId: 'wh-1' }),
+    stock('stk-w118-empty', { unit: '', name: '空单位批次', available: 3, quantity: 3, warehouseId: 'wh-1' }),
+  ];
+  render();
+
+  const transferTable = () => getByRole(host, 'table', { name: '工厂发仓待入库' });
+  expect(getAllByRole(transferTable(), 'row').slice(1)).toHaveLength(20);
+  expect(transferTable().textContent).toContain('1 / 2');
+  await click(getByRole(transferTable(), 'button', { name: '下一页' }));
+  expect(getAllByRole(transferTable(), 'row').slice(1)).toHaveLength(2);
+  expect(transferTable().textContent).toContain('2 / 2');
+
+  const whSelect = host.querySelector<HTMLSelectElement>('select[aria-label="仓库筛选"]')!;
+  await act(async () => {
+    whSelect.value = 'wh-1';
+    whSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(getAllByRole(transferTable(), 'row').slice(1)).toHaveLength(20);
+  expect(transferTable().textContent).toContain('1 / 2');
+
+  // 第 2 页行减少到 20 条时自动 clamp 回 1 / 1 并隐藏分页栏
+  await click(getByRole(transferTable(), 'button', { name: '下一页' }));
+  expect(transferTable().textContent).toContain('2 / 2');
+  const prevState = store.state!;
+  store.state = {
+    ...prevState,
+    fulfillment: {
+      ...prevState.fulfillment,
+      purchases: [{ ...po, warehouseTransfers: po.warehouseTransfers.slice(0, 20) }],
+    },
+  };
+  render();
+  expect(getAllByRole(transferTable(), 'row').slice(1)).toHaveLength(20);
+  expect(queryByRole(transferTable(), 'button', { name: '下一页' })).toBeNull();
+
+  const stockTableZh = getByRole(host, 'table', { name: '库存批次列表' });
+  const qtySpan = stockTableZh.querySelector<HTMLSpanElement>('[role="cell"] .mist-num, td .mist-num');
+  expect(qtySpan).not.toBeNull();
+  expect(qtySpan?.style.whiteSpace).toBe('normal');
+
+  localStorage.setItem('bambook.device.locale', '"en-US"');
+  const { ensureEnglishCatalogue } = await import('../../../../../services/interfaceLanguage');
+  await ensureEnglishCatalogue();
+  try {
+    render();
+    const tables = [...host.querySelectorAll('[role="table"]')];
+    expect(tables.length).toBeGreaterThanOrEqual(2);
+    expect(tables[0].textContent).toContain('5 pcs');
+    expect(tables[1].textContent).toContain('10 pcs');
+    expect(tables[1].textContent).not.toContain('  ');
+  } finally {
+    localStorage.removeItem('bambook.device.locale');
+  }
+});
