@@ -784,3 +784,155 @@ describe('Wave 151 BE Pack A regressions (P0-2, P1-6, P2-12)',()=>{
   expect(ambigLine.costBasis).toBe('unverified');
  });
 });
+
+describe('W156 Pack6 MarketP2 regressions (B3.2, B3.6, B3.7, B3.9)',()=>{
+ it('B3.2: reviewAmountSum uses pure string BigInt precision with exact half-up rounding, scientific safety, and no -0.00',()=>{
+  const {ctx,s}=setup();
+  const sid=run(s,{type:'market.season.save',payload:{input:{code:'SS28',name:'28春夏',startDate:'2028-01-01',endDate:'2028-06-30',status:'Active',milestones:[]}}},ctx).id!;
+  s.orders.push(
+   // Classic JS float trap: Number('1.005').toFixed(2) === '1.00'
+   {id:'o-half-1',code:'SO-H1',season:'SS28',currency:'USD',amount:'1.005'} as never,
+   {id:'o-half-2',code:'SO-H2',season:'SS28',currency:'USD',amount:'00012.3000'} as never,
+   {id:'o-half-3',code:'SO-H3',season:'SS28',currency:'USD',amount:'1.5e-2'} as never,
+   {id:'o-half-4',code:'SO-H4',season:'SS28',currency:'USD',amount:1e-7} as never,
+   {id:'o-half-5',code:'SO-H5',season:'SS28',currency:'USD',amount:''} as never,
+   {id:'o-half-6',code:'SO-H6',season:'SS28',currency:'USD',amount:'  '} as never,
+   {id:'o-half-7',code:'SO-H7',season:'SS28',currency:'USD',amount:undefined} as never,
+   {id:'o-half-8',code:'SO-H8',season:'SS28',currency:'USD',amount:'not-a-number'} as never,
+   {id:'o-half-9',code:'SO-H9',season:'SS28',currency:'USD',amount:Number.NaN} as never,
+   {id:'o-half-10',code:'SO-H10',season:'SS28',currency:'USD',amount:Number.POSITIVE_INFINITY} as never,
+   {id:'o-half-11',code:'SO-H11',season:'SS28',currency:'USD',amount:'1e-9999999'} as never,
+   // Negative half-up away from zero
+   {id:'o-neg-1',code:'SO-N1',season:'SS28',currency:'EUR',amount:'-1.005'} as never,
+   // Negative rounding to zero must stay '0.00'
+   {id:'o-neg-zero',code:'SO-NZ',season:'SS28',currency:'GBP',amount:'-0.001'} as never,
+   {id:'o-neg-zero2',code:'SO-NZ2',season:'SS28',currency:'GBP',amount:'-0'} as never,
+   // Beyond Number.MAX_SAFE_INTEGER decimal precision
+   {id:'o-big-1',code:'SO-B1',season:'SS28',currency:'CNY',amount:'999999999999999999999.995'} as never,
+   {id:'o-big-2',code:'SO-B2',season:'SS28',currency:'CNY',amount:'0.005'} as never,
+   {id:'o-big-3',code:'SO-B3',season:'SS28',currency:'JPY',amount:'001e20'} as never,
+  );
+  run(s,{type:'market.season.review',payload:{id:sid}},ctx);
+  expect(s.market.seasons.find(x=>x.id===sid)!.review!.amounts).toEqual([
+   {currency:'USD',amount:'13.33'}, // 1.01 + 12.30 + 0.02
+   {currency:'EUR',amount:'-1.01'},
+   {currency:'GBP',amount:'0.00'},
+   {currency:'CNY',amount:'1000000000000000000000.01'}, // 1000000000000000000000.00 + 0.01
+   {currency:'JPY',amount:'100000000000000000000.00'},
+  ]);
+
+  // Unsafe huge positive exponents fail cleanly instead of hanging/OOM
+  s.orders.push({id:'o-exp-huge',code:'SO-EH',season:'SS28',currency:'CAD',amount:'1e9999999'} as never);
+  expect(()=>run(s,{type:'market.season.review',payload:{id:sid}},ctx)).toThrow(/超出支持范围/);
+  s.orders[s.orders.length-1].amount='1e1000' as never;
+  expect(()=>run(s,{type:'market.season.review',payload:{id:sid}},ctx)).toThrow(/超出支持范围/);
+ });
+
+ it('B3.6: unlinkSupplier reminds about screenings added during the merged period without altering split ownership',()=>{
+  const {ctx,s}=setup();
+  const sid=run(s,{type:'market.supplier.save',payload:{input:{code:'S-SCR',name:'筛查供方',type:'面料贸易',country:'中国',address:'绍兴',capabilities:'现货',capacity:1,capacityUnit:'米/月',leadDays:3}}},ctx).id!;
+  const supRel=s.market.relations.find(r=>r.supplierId===sid)!;
+  const custRelId=run(s,{type:'market.relation.save',payload:{input:{name:'',category:'Customer',customerId:'c',supplierId:'',country:'',address:'',aliases:[],fileIds:[],note:''}}},ctx).id!;
+  run(s,{type:'market.relation.screening',payload:{id:custRelId,kind:'annual',result:'clear',basis:'合并前客户筛查',screenedOn:'2026-10-01',nextReview:'2027-10-01'}},ctx);
+  run(s,{type:'market.relation.screening',payload:{id:supRel.id,kind:'sanctions',result:'clear',basis:'合并前供方筛查',screenedOn:'2026-10-01',nextReview:'2027-10-01'}},ctx);
+
+  // Merge -> add 2 screenings during merged period -> split
+  run(s,{type:'market.relation.linkSupplier',payload:{id:custRelId,supplierId:sid}},ctx);
+  run(s,{type:'market.relation.screening',payload:{id:custRelId,kind:'export_control',result:'clear',basis:'合并期新增一',screenedOn:'2026-10-05',nextReview:'2027-10-05'}},ctx);
+  run(s,{type:'market.relation.screening',payload:{id:custRelId,kind:'other',result:'review',basis:'合并期新增二',screenedOn:'2026-10-06',nextReview:'2027-10-06'}},ctx);
+  const splitId=run(s,{type:'market.relation.unlinkSupplier',payload:{id:custRelId,reason:'拆分核对'}},ctx).id!;
+
+  const custEvents=s.events.filter(e=>e.entityType==='relation'&&e.entityId===custRelId);
+  const splitEvents=s.events.filter(e=>e.entityType==='relation'&&e.entityId===splitId);
+  expect(custEvents[0].text).toContain('合并期间新增合规筛查 2 条');
+  expect(splitEvents[0].text).toContain('合并期间新增合规筛查 2 条');
+  // Ownership semantics unchanged: supplier gets only pre-merge supplier screening; customer retains its + merged-period screenings
+  expect(s.market.relations.find(r=>r.id===splitId)!.screenings).toHaveLength(1);
+  expect(s.market.relations.find(r=>r.id===custRelId)!.screenings).toHaveLength(3);
+
+  // Re-link and split without adding new screenings -> no reminder appended
+  run(s,{type:'market.relation.linkSupplier',payload:{id:custRelId,supplierId:sid}},ctx);
+  const splitId2=run(s,{type:'market.relation.unlinkSupplier',payload:{id:custRelId,reason:'无新增拆分'}},ctx).id!;
+  expect(s.events.find(e=>e.entityId===custRelId)!.text).not.toContain('合并期间新增合规筛查');
+  expect(s.events.find(e=>e.entityId===splitId2)!.text).not.toContain('合并期间新增合规筛查');
+ });
+
+ it('B3.7: certificate.delete removes the certificate from the array and records full metadata and fileIds in history',()=>{
+  const {ctx,s}=setup();
+  (s.files as any[]).push({id:'cert-file-1',name:'gots.pdf',mimeType:'application/pdf',size:10,storageKey:'k-cert',createdAt:ctx.now});
+  const sid=run(s,{type:'market.supplier.save',payload:{input:{code:'S-CERT',name:'认证厂',type:'织造',country:'中国',address:'绍兴',capabilities:'织造',capacity:100,capacityUnit:'米/月',leadDays:10}}},ctx).id!;
+  run(s,{type:'market.supplier.certificate.save',payload:{supplierId:sid,name:'GOTS',number:'GOTS-889',issuer:'Control Union',validUntil:'2027-06-30',fileIds:['cert-file-1']}},ctx);
+  const cert=s.market.suppliers.find(x=>x.id===sid)!.certificates![0];
+  const origFileIds=cert.fileIds;
+  run(s,{type:'market.supplier.certificate.delete',payload:{supplierId:sid,id:cert.id}},ctx);
+  expect(s.market.suppliers.find(x=>x.id===sid)!.certificates).toEqual([]);
+  const event=s.events.find(e=>e.entityType==='supplier'&&e.entityId===sid)!;
+  expect(event.text).toBe('删除认证 GOTS（编号 GOTS-889，发证机构 Control Union，有效期至 2027-06-30）');
+  expect(event.fileIds).toEqual(['cert-file-1']);
+  expect(event.fileIds).not.toBe(origFileIds);
+
+  // Empty number/issuer omits blank labels cleanly
+  run(s,{type:'market.supplier.certificate.save',payload:{supplierId:sid,name:'GRS',number:'',issuer:'',validUntil:'2027-12-31',fileIds:[]}},ctx);
+  const cert2=s.market.suppliers.find(x=>x.id===sid)!.certificates![0];
+  run(s,{type:'market.supplier.certificate.delete',payload:{supplierId:sid,id:cert2.id}},ctx);
+  const event2=s.events.find(e=>e.entityType==='supplier'&&e.entityId===sid)!;
+  expect(event2.text).toBe('删除认证 GRS（有效期至 2027-12-31）');
+  expect(event2.fileIds).toEqual([]);
+ });
+
+ it('B3.9: quotation.save reuses stable line.id only on draft edit without cross-quote theft, double reuse, or version reuse',()=>{
+  const {ctx,s}=setup();
+  const p=run(s,{type:'market.product.save',payload:{input:productInput}},ctx).id!;
+  const lineA={productId:p,sourceDevId:'',sourceVersionId:'',name:'A款',style:'ST-A',specification:'厚款',qty:'2',unit:'米',price:'10.00',cost:'5.00'};
+  const lineB={productId:p,sourceDevId:'',sourceVersionId:'',name:'B款',style:'ST-B',specification:'薄款',qty:'3',unit:'米',price:'20.00',cost:'8.00'};
+  const q1=run(s,{type:'market.quotation.save',payload:{input:{customerId:'c',currency:'USD',season:'AW26',validUntil:'2026-11-01',deliveryTerms:'FOB',paymentTerms:'T/T',lines:[lineA,lineB]}}},ctx).id!;
+  const getQ=(id:string)=>s.market.quotations.find(x=>x.id===id)!;
+  const [idA,idB]=getQ(q1).lines.map(l=>l.id);
+
+  // Other quotation for cross-quote theft guard
+  const qOther=run(s,{type:'market.quotation.save',payload:{input:{customerId:'c',currency:'USD',season:'AW26',validUntil:'2026-11-01',deliveryTerms:'FOB',paymentTerms:'T/T',lines:[lineA]}}},ctx).id!;
+  const foreignLineId=getQ(qOther).lines[0].id;
+
+  // 1) Draft edit without id: unique reorder reuses both stable IDs
+  run(s,{type:'market.quotation.save',payload:{id:q1,input:{customerId:'c',currency:'USD',season:'AW26',validUntil:'2026-11-01',deliveryTerms:'FOB',paymentTerms:'T/T',lines:[lineB,lineA]}}},ctx);
+  expect(getQ(q1).lines.map(l=>[l.name,l.id])).toEqual([['B款',idB],['A款',idA]]);
+
+  // 2) Draft edit with explicit id: keeps id even when qty/price/specification change
+  run(s,{type:'market.quotation.save',payload:{id:q1,input:{customerId:'c',currency:'USD',season:'AW26',validUntil:'2026-11-01',deliveryTerms:'FOB',paymentTerms:'T/T',lines:[{...lineA,id:idA,qty:'10',price:'12.00',specification:'加厚'},{...lineB,id:idB}]}}},ctx);
+  expect(getQ(q1).lines.map(l=>l.id)).toEqual([idA,idB]);
+
+  // 3) Two-pass reservation: line without id cannot steal another line's explicitly claimed id
+  run(s,{type:'market.quotation.save',payload:{id:q1,input:{customerId:'c',currency:'USD',season:'AW26',validUntil:'2026-11-01',deliveryTerms:'FOB',paymentTerms:'T/T',lines:[{...lineA,specification:'复制'},{...lineA,id:idA,specification:'保留'}]}}},ctx);
+  const afterTwoPass=getQ(q1).lines;
+  expect(afterTwoPass[1].id).toBe(idA);
+  expect(afterTwoPass[0].id).not.toBe(idA);
+
+  // 4) Duplicate explicit id: only first consumes idA; second gets a fresh id
+  run(s,{type:'market.quotation.save',payload:{id:q1,input:{customerId:'c',currency:'USD',season:'AW26',validUntil:'2026-11-01',deliveryTerms:'FOB',paymentTerms:'T/T',lines:[{...lineA,id:idA},{...lineA,id:idA}]}}},ctx);
+  const afterDup=getQ(q1).lines;
+  expect(afterDup[0].id).toBe(idA);
+  expect(afterDup[1].id).not.toBe(idA);
+
+  // 5) Cross-quotation id theft: foreign id is ignored and receives a brand new id
+  run(s,{type:'market.quotation.save',payload:{id:q1,input:{customerId:'c',currency:'USD',season:'AW26',validUntil:'2026-11-01',deliveryTerms:'FOB',paymentTerms:'T/T',lines:[{...lineA,id:foreignLineId}]}}},ctx);
+  const stolenAttemptId=getQ(q1).lines[0].id;
+  expect(stolenAttemptId).not.toBe(foreignLineId);
+  expect(stolenAttemptId).not.toBe(afterDup[0].id);
+
+  // 6) Ambiguous identical lines without id generate distinct fresh IDs (never duplicate or steal)
+  const dupSeed=run(s,{type:'market.quotation.save',payload:{input:{customerId:'c',currency:'USD',season:'AW26',validUntil:'2026-11-01',deliveryTerms:'FOB',paymentTerms:'T/T',lines:[lineA,lineA]}}},ctx).id!;
+  const [dup1,dup2]=getQ(dupSeed).lines.map(l=>l.id);
+  run(s,{type:'market.quotation.save',payload:{id:dupSeed,input:{customerId:'c',currency:'USD',season:'AW26',validUntil:'2026-11-01',deliveryTerms:'FOB',paymentTerms:'T/T',lines:[lineA]}}},ctx);
+  const ambigNewId=getQ(dupSeed).lines[0].id;
+  expect(ambigNewId).not.toBe(dup1);
+  expect(ambigNewId).not.toBe(dup2);
+
+  // 7) New version via previousId NEVER reuses previous version line IDs, even when caller supplies id
+  run(s,{type:'market.quotation.status',payload:{id:q1,status:'Sent',evidence:'已发'}},ctx);
+  const prevLineId=getQ(q1).lines[0].id;
+  const v2=run(s,{type:'market.quotation.save',payload:{input:{customerId:'c',currency:'USD',season:'AW26',validUntil:'2026-12-01',deliveryTerms:'FOB',paymentTerms:'T/T',previousId:q1,lines:[{...lineA,id:prevLineId,price:'0'}]}}},ctx);
+  expect(getQ(v2.id!).lines[0].id).not.toBe(prevLineId);
+  // B3.1 untouched: zero price still allowed
+  expect(getQ(v2.id!).lines[0].price).toBe('0');
+ });
+});
