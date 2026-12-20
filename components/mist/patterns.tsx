@@ -211,8 +211,8 @@ export function VersionPicker({ versions, value, onChange }: { versions: string[
 }
 
 /** 商品展台（抠图 + 浅色舞台）。 */
-export function ObjectStage({ src, alt, size, topLeft, topRight, caption }: { src: string; alt: string; size?: 'md' | 'lg'; topLeft?: React.ReactNode; topRight?: React.ReactNode; caption?: React.ReactNode }) {
-  return <div className="mist-stage" data-size={size === 'lg' ? 'lg' : undefined}><img key={src} src={src} alt={uiText(alt)} />{topLeft && <span className="mist-stage-tl">{topLeft}</span>}{topRight && <span className="mist-stage-tr">{topRight}</span>}{caption && <span className="mist-stage-cap">{uiText(caption)}</span>}</div>;
+export function ObjectStage({ src, alt, preserveAlt = false, size, topLeft, topRight, caption }: { src: string; alt: string; preserveAlt?: boolean; size?: 'md' | 'lg'; topLeft?: React.ReactNode; topRight?: React.ReactNode; caption?: React.ReactNode }) {
+  return <div className="mist-stage" data-size={size === 'lg' ? 'lg' : undefined}><img key={src} src={src} alt={preserveAlt ? alt : uiText(alt)} />{topLeft && <span className="mist-stage-tl">{topLeft}</span>}{topRight && <span className="mist-stage-tr">{topRight}</span>}{caption && <span className="mist-stage-cap">{uiText(caption)}</span>}</div>;
 }
 
 /** 单据汇总条（订单/发票/核销页顶部的 3–4 个大数字）。 */

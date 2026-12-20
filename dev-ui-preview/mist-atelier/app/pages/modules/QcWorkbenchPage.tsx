@@ -9,7 +9,7 @@ import { developmentDomain } from '../../../../../server/src/shared/mistDevelopm
 import {fabricQcFacts,type FabricFactDraft} from '../fabricQcFacts';
 import type { MistCommand, MistQc, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import {stableJson} from '../../../../../server/src/shared/stableJson';
-import type { FulfillmentCommand, FulfillmentQcReport, FulfillmentQcTask, FulfillmentSample } from '../../../../../server/src/shared/mistFulfillment';
+import type { FulfillmentCommand, FulfillmentQcReport, FulfillmentQcTask, FulfillmentSample, FulfillmentSampleSource } from '../../../../../server/src/shared/mistFulfillment';
 import { fulfillmentBranchCode, fulfillmentQcSourceBlocker, fulfillmentSampleRoleLabel, fulfillmentSourceLabel, fulfillmentSourceObjectTitle, qcCancelBlocker, qcTaskUsesFabricTool } from '../../../../../server/src/shared/mistFulfillment';
 import { useMistWorkspace, type MistWorkspaceContext } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
@@ -50,6 +50,10 @@ const branchKey = (task: FulfillmentQcTask) => task.source.kind === 'orderLine' 
 const qcSamplingUnit = (task: FulfillmentQcTask, state?: MistState | null) => {
   const source = task.source;
   return task.incoming?.unit || (source.kind === 'orderLine' ? state?.orderLines.find(line => line.id === source.lineId && line.orderId === source.orderId)?.unit : '') || '件';
+};
+const qcSourceDisplayLabel = (state: MistState, source: FulfillmentSampleSource) => {
+  const label = fulfillmentSourceLabel(state, source);
+  return source.kind === 'developmentIncoming' ? uiText(label) : label;
 };
 
 /** Entry-card numbers per professional domain; never a mixed fabric + garment total. */
@@ -896,7 +900,7 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
   const consequence = result === 'reject' ? (task.kind === 'production' ? '不通过将阻断生产，需复验。' : task.kind === 'quarantine' ? '退料继续隔离。' : '样品未通过，待复验。') : result === 'conditional' ? '有保留项待确认。' : '';
   return <MistPage>
     <BackLink onClick={() => unsaved.guard(onClose)}>{uiText("返回QC工作台")}</BackLink>
-    <PageHeader description={state ? ui`${task.code} · ${uiText(fulfillmentSourceLabel(state, task.source))}` : task.code} eyebrow={ui`${uiText(DOMAIN_LABEL[task.domain])} · ${uiText(KIND_LABEL[task.kind])}`} title={uiText("提交专业QC报告")} />
+    <PageHeader description={state ? `${task.code} · ${qcSourceDisplayLabel(state, task.source)}` : task.code} eyebrow={ui`${uiText(DOMAIN_LABEL[task.domain])} · ${uiText(KIND_LABEL[task.kind])}`} title={uiText("提交专业QC报告")} />
     {failure && <FailureNotice title={"报告未保存"} detail={failure} />}
     {missingSizes && <div className="mist-section"><Banner variant="notice" tone="warn" title={uiText("生产尺码未登记")} actions={productionId ? <Button onClick={() => unsaved.guard(() => go('production-board', productionId))}>{uiText("查看生产单")}</Button> : undefined}>{uiText("由业务员在生产进度登记尺码与数量后再提交报告。")}</Banner></div>}
     {sampleConcerns.length > 0 && <div className="mist-section"><ProductionSampleNotes checks={sampleConcerns} /></div>}
@@ -962,7 +966,7 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
           <CardHeader title={uiText("本次检查")} sub={ui`${task.factory} · ${task.location}`} />
           <CardBody><div className="mist-col">
             <Facts cols={2} items={[{ label: '任务', value: <Mono>{task.code}</Mono> }, { label: '预计检查日', value: task.due || uiText('未排期') }, { label: '现场联系人', value: task.contact || uiText('未记录') }, { label: '已有报告', value: ui`${previous.length} 份` }]} />
-            <span className="mist-note">{uiText("来源：")}{state ? fulfillmentSourceLabel(state, task.source) : ''}</span>
+            <span className="mist-note">{uiText("来源：")}{state ? qcSourceDisplayLabel(state, task.source) : ''}</span>
           </div></CardBody>
         </Card>
       </div>
