@@ -1105,7 +1105,7 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
     ]} />
     {isGroup && <DetailBlock title={canSeePrice ? ui`同合同明细 · ${p.groupCode || p.code}（共 ${groupMembers.length} 项 · 合计 ${formatSafeMinor(groupTotalMinor)} ${p.currency}）` : ui`同合同明细 · ${p.groupCode || p.code}（共 ${groupMembers.length} 项）`}>
       <DataTable ariaLabel={uiText('同合同明细')} rows={groupMembers} rowKey={item => item.id} columns={[
-        { key: 'code', header: '明细编号', render: item => item.id === p.id ? <b><Mono>{item.code}</Mono>（当前）</b> : <TextLink onClick={() => onOpenPurchase(item.id)}><Mono>{item.code}</Mono></TextLink> },
+        { key: 'code', header: '明细编号', render: item => item.id === p.id ? <b><Mono>{item.code}</Mono>{locale === 'en-US' ? ' (' : '（'}{uiText('当前')}{locale === 'en-US' ? ')' : '）'}</b> : <TextLink onClick={() => onOpenPurchase(item.id)}><Mono>{item.code}</Mono></TextLink> },
         { key: 'desc', header: '品名 / 规格', render: item => purchaseName(state, item) },
         { key: 'qty', header: canSeePrice ? '数量 × 单价' : '数量', align: 'right', render: item => canSeePrice ? `${item.quantity} ${item.unit} × ${formatPurchaseUnitPrice(item.price)}` : `${item.quantity} ${item.unit}` },
         ...(canSeePrice ? [{ key: 'amt', header: '小计', align: 'right' as const, render: (item: FulfillmentPurchase) => { const m = safePurchaseLineMinor(item.quantity, item.price); return `${formatSafeMinor(m === null ? null : BigInt(m))} ${item.currency}`; } }] : []),
@@ -1133,7 +1133,7 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
       { label: '交付地点', value: p.destination || '未填' },
       { label: '要求交期', value: <span className={flags.some(flag => flag.key === 'overdue') ? 'mist-tone-bad' : undefined}>{p.due || '未填'}</span> },
       { label: '供应商承诺日', value: p.supplierConfirmation?.confirmedDue || '未确认' },
-      { label: processing ? '累计回交' : '累计交付', value: `${p.received} / ${p.quantity} ${p.unit}${p.received > p.quantity ? ' · 超出待处理' : p.received < p.quantity && p.received > 0 ? ` · 尚差 ${round(p.quantity - p.received)}` : ''}` },
+      { label: processing ? '累计回交' : '累计交付', value: `${p.received} / ${p.quantity} ${p.unit}${p.received > p.quantity ? ` · ${uiText('超出待处理')}` : p.received < p.quantity && p.received > 0 ? ` · 尚差 ${round(p.quantity - p.received)}` : ''}` },
     ]; })()} />
     {p.transferredFrom && <Banner variant="status" tone="accent" title={ui`由 ${p.transferredFrom.purchaseCode}（${p.transferredFrom.supplier}）转入`} actions={<Button variant="quiet" onClick={() => onOpenPurchase(p.transferredFrom!.purchaseId)}>{uiText("查看原合同")}</Button>}>{p.transferredFrom.reason}</Banner>}
     {canSeePrice && p.state === 'approved' && (() => {
@@ -1206,19 +1206,19 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
         { key: 'qty', header: '实收 / 拒收', align: 'right', render: receipt => receipt.reversed ? <span className="mist-row" style={{ justifyContent: 'flex-end', gap: 6 }}><span className="mist-muted">{`${receipt.quantity} / ${receipt.rejected} ${p.unit}`}</span><Pill tone="neutral">{uiText('已冲回')}</Pill></span> : `${receipt.quantity} / ${receipt.rejected} ${p.unit}` },
         { key: 'loc', header: '实际地点', hideOnMobile: true, render: receipt => `${receipt.destination === 'warehouse' ? '入库' : processing ? '加工交付' : p.kind === 'finished' && !materialDeliveryRequired(state, p.id) ? '工厂或指定地点交接' : '直送加工方'} · ${receipt.location}` },
         { key: 'evidence', header: '依据', hideOnMobile: true, render: receipt => <RecordDisclosure title="查看依据">{receipt.evidence}{receipt.reversed && <div className="mist-note">{uiText('已冲回')}：{receipt.reversed.actor} · {shortWhen(receipt.reversed.at)} · {receipt.reversed.reason}</div>}</RecordDisclosure> },
-        { key: 'action', header: '操作', render: receipt => {
+        { key: 'action', header: '操作', align: 'right', width: 'minmax(140px, 180px)', render: receipt => {
           if (receipt.reversed) return <span className="mist-note">{receipt.reversed.actor}</span>;
           if (!can) return null;
           const rejectReason = receiptRejectionBlocker(state, receipt);
           const reverseReason = receiptReversalBlocker(state, receipt);
-          return <span className="mist-row" style={{ gap: 4 }}>
+          return <span className="mist-row" style={{ justifyContent: 'flex-end', gap: 4, flexWrap: 'wrap' }}>
             {receipt.quantity > 0 && receipt.destination === 'warehouse' && <Button size="sm" variant="quiet" disabled={locked || !!rejectReason} title={uiText(rejectReason || (locked ? '正在处理' : undefined))} onClick={() => onRejectReceived(receipt)}>{uiText('转为拒收')}</Button>}
             <Button size="sm" variant="quiet" disabled={locked || !!reverseReason} title={uiText(reverseReason || (locked ? '正在处理' : undefined))} onClick={() => onReverseReceipt(receipt)}>{uiText('冲回')}</Button>
           </span>;
         } },
       ]} /> : <span className="mist-note">{uiText("还没有")}{uiText(processing ? '回交' : '交付')}{uiText("记录")}</span>}
     </DetailBlock>
-    {disposed.length>0&&<DetailBlock title={uiText('隔离料处置')}><Timeline events={disposed.map(row=>({who:row.quarantineDisposition!.actor,when:shortWhen(row.quarantineDisposition!.at),text:`${row.quarantineDisposition!.decision==='scrap'?'报废':'退供应商'} ${row.quarantinedQuantity} ${p.unit} · ${row.quarantineDisposition!.evidence}${finance?(row.quarantineDisposition!.financeReviews?.some(r=>!r.reversed)?' · 财务已核对':' · 采购结算待核对'):''}`}))}/></DetailBlock>}
+    {disposed.length>0&&<DetailBlock title={uiText('隔离料处置')}><Timeline events={disposed.map(row=>({who:row.quarantineDisposition!.actor,when:shortWhen(row.quarantineDisposition!.at),text:`${row.quarantineDisposition!.decision==='scrap'?'报废':'退供应商'} ${row.quarantinedQuantity} ${p.unit} · ${row.quarantineDisposition!.evidence}${finance?` · ${uiText(row.quarantineDisposition!.financeReviews?.some(r=>!r.reversed)?'财务已核对':'采购结算待核对')}`:''}`}))}/></DetailBlock>}
     {receipts.some(r => r.postReceiptRejections?.length) && <DetailBlock title={uiText('收货后拒收记录')}><Timeline events={receipts.flatMap(r => (r.postReceiptRejections || []).map(row => ({ who: row.actor, when: shortWhen(row.at), text: `${row.quantity} ${p.unit} · ${row.location} · ${row.evidence}` })))} /></DetailBlock>}
     {rejectedQty > 0 && <DetailBlock title={uiText("拒收退换")}>{activeReceipts.filter(r => r.rejected > 0).map(r => { const left = round(r.rejected - receiptReturnedQuantity(r)); return <div className="mist-col" key={r.id} data-receipt-returns={r.id} style={{ gap: 4 }}>
       <div className="mist-row mist-module-actions"><span>{r.date}{uiText(" 收货拒收 ")}{r.rejected} {uiText(p.unit)}</span><span className="mist-spacer" />{left > 0 ? <Pill tone="warn">{left} {uiText(p.unit)}{uiText(" 待登记退换")}</Pill> : <Pill tone="ok">{uiText("已登记退换")}</Pill>}{left > 0 && can && !locked && p.state === 'approved' && <Button size="sm" onClick={() => onReturn(r)}>{uiText("登记退货 / 换货")}</Button>}</div>

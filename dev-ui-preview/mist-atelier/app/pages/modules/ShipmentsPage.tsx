@@ -1985,6 +1985,7 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
   onAccept:() => void; onReturn:() => void; onFactoryHandover:() => void; onReverseFactoryHandover:() => void; onWarehouseIssue:(stockId:string) => void; onReverseWarehouseIssue:(stockId:string) => void;
 }) {
   const { go } = useNav();
+  const locale = useInterfaceLanguage();
   if (s.hiddenCount) return <DetailBody data-shipment-detail={s.id} heading={<div><span className="mist-mono mist-muted">{s.code}</span><div className="mist-h2">{s.customer}</div></div>}>
     <Pill>{uiText('部分可见')}</Pill><DetailBlock title={uiText('来源范围')} aside={<span>{uiText('另含其他范围业务')}</span>}>
       <DataTable ariaLabel={ui`${s.code} 来源范围`} rows={s.lines} rowKey={line => line.lineId + ':' + (line.productionId || '')} columns={[
@@ -2361,7 +2362,7 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
         {shippingChecks.map((check, idx) => <div key={idx} className="mist-row"><Pill tone={check.ok ? 'ok' : 'warn'}>{uiText(check.ok ? '船样已确认' : '待确认')}</Pill><span className="mist-note">{uiText(check.label ? `${check.label} · ${check.reason}` : check.reason)}</span></div>)}
       </DetailBlock>;
     })()}
-    {!!s.documentDispatches?.length && <DetailBlock title={uiText("对客发送记录")}><Timeline events={s.documentDispatches.map(dispatch => { const extra = [dispatch.channel, dispatch.recipient, dispatch.evidence].filter(Boolean).join(' · '); return { who: dispatch.actor, when: businessWhen(dispatch.at), text: '已登记发送：' + dispatch.documentIds.map(id => f.documents.find(row => row.id === id)?.number || '历史单据').join('、') + (extra ? ` · ${extra}` : '') }; })} /></DetailBlock>}
+    {!!s.documentDispatches?.length && <DetailBlock title={uiText("对客发送记录")}><Timeline events={s.documentDispatches.map(dispatch => { const extra = [dispatch.channel, dispatch.recipient, dispatch.evidence].filter(Boolean).join(' · '); const sep = locale === 'en-US' ? ', ' : '、'; const colon = locale === 'en-US' ? ': ' : '：'; return { who: dispatch.actor, when: businessWhen(dispatch.at), text: `${uiText('已登记发送')}${colon}${dispatch.documentIds.map(id => f.documents.find(row => row.id === id)?.number || uiText('历史单据')).join(sep)}${extra ? ` · ${extra}` : ''}` }; })} /></DetailBlock>}
     {s.departureEvidence&&<RecordDisclosure title={domestic ? '发货依据' : s.mode === 'air' ? '起飞依据' : '离港依据'}>{s.departureEvidence}</RecordDisclosure>}<DetailBlock title={uiText("附件")}><RecordFiles key={s.id} ids={s.fileIds} /></DetailBlock>
     <RecordDisclosure title="处理记录"><Events entity="shipment" id={s.id} /></RecordDisclosure>
   </DetailBody>;

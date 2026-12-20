@@ -838,6 +838,7 @@ it('marks commercial approval requirements while leaving later quantity and tole
   expect(field?.querySelector('.mist-field-label em')?.textContent).toBe('*');
  }
  for(const name of ['数量口径','溢装上限 %','短装下限 %','定金比例（%）'])expect(getByLabelText(dialog,name).closest('label')?.querySelector('.mist-field-label em')).toBeNull();
+ expect(getByLabelText(dialog,'定金比例（%）').getAttribute('step')).toBe('0.01');
 });
 
 it('counts visible allocations from partially visible receipts without inventing the bank total', () => {

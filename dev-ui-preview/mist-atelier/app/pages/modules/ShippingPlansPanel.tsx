@@ -811,7 +811,7 @@ export function ShippingPlansPanel({
       key: 'actions',
       header: '操作',
       align: 'right',
-      width: '230px',
+      width: '280px',
       render: plan => (
         <span className="mist-row" style={{ justifyContent: 'flex-end', gap: 6, flexWrap: 'wrap' }}>
           {plan.state === 'planned' && canPlan && (
