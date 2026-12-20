@@ -792,7 +792,7 @@ describe('Wave 34 Track 5: unsaved leave guards', () => {
     // Submit confirmation -> releases guard so version switch / back proceed without prompting
     await clickButton(host, '保存确认');
     await clickButton(document.body, '确认提交');
-    expect(bridge.w.run).toHaveBeenCalledWith(expect.objectContaining({ type: 'development.confirm' }));
+    expect(bridge.w.run).toHaveBeenCalledWith(expect.objectContaining({ type: 'development.confirm' }), { expectedRevision: 1 });
 
     await clickButton(host, 'R1-A-1');
     expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
@@ -803,7 +803,7 @@ describe('Wave 34 Track 5: unsaved leave guards', () => {
     fillFieldByMistLabel(host, '实际确认人', 'Oliver Grant');
     fillFieldByMistLabel(host, '确认依据', '微信确认记录');
     await clickButton(host, '存为草稿');
-    expect(bridge.w.run).toHaveBeenCalledWith(expect.objectContaining({ type: 'development.saveConfirmationDraft' }));
+    expect(bridge.w.run).toHaveBeenCalledWith(expect.objectContaining({ type: 'development.saveConfirmationDraft' }), { expectedRevision: 2 });
     // Confirm while clean (dirty === false) must NOT poison suppressedRef
     await clickButton(host, '保存确认');
     await clickButton(document.body, '确认提交');
