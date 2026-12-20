@@ -187,24 +187,49 @@ function isGuideIgnored(el: HTMLElement): boolean {
   return Boolean(el.closest('[data-ai-guide-ignore="true"]'));
 }
 
-function hasVisiblePageDropdown(): boolean {
+export const FLOATING_DROPDOWN_SELECTOR =
+  '.mist-menu, .mist-palette, .mist-date-picker, .mist-autocomplete-menu, .mist-select-menu, .mist-select-pop, .mist-dropdown-menu, .mist-date-pop';
+
+export function isOverlayNodeVisible(node: HTMLElement): boolean {
+  if (!node.isConnected || node.closest('[hidden], [inert]')) return false;
+  for (let cur: HTMLElement | null = node; cur; cur = cur.parentElement) {
+    const style = window.getComputedStyle(cur);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+  }
+  return true;
+}
+
+export function isFloatingRoleOverlay(node: HTMLElement, excludeSelector?: string): boolean {
+  if (!node.isConnected || node.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+  if (excludeSelector && node.closest(excludeSelector)) return false;
+  if (node.matches(FLOATING_DROPDOWN_SELECTOR)) return isOverlayNodeVisible(node);
+  const pos = window.getComputedStyle(node).position;
+  if (pos !== 'fixed' && pos !== 'absolute') return false;
+  return isOverlayNodeVisible(node);
+}
+
+export function hasVisibleTooltip(): boolean {
   if (typeof document === 'undefined') return false;
-  const overlays = document.querySelectorAll<HTMLElement>(
-    '.mist-menu, .mist-palette, .mist-date-picker, .mist-autocomplete-menu, .mist-select-menu, .mist-select-pop, .mist-dropdown-menu, .mist-date-pop',
-  );
-  for (const node of overlays) {
-    if (!node.isConnected || node.closest('[hidden], [inert], .mist-guide-card, .mist-ui-agent-bar')) continue;
-    let hidden = false;
-    for (let cur: HTMLElement | null = node; cur; cur = cur.parentElement) {
-      const style = window.getComputedStyle(cur);
-      if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
-        hidden = true;
-        break;
-      }
-    }
-    if (!hidden) return true;
+  const tips = document.querySelectorAll<HTMLElement>('.mist-tip');
+  for (const node of tips) {
+    if (isOverlayNodeVisible(node)) return true;
   }
   return false;
+}
+
+export function hasVisibleFloatingDropdown(excludeSelector?: string): boolean {
+  if (typeof document === 'undefined') return false;
+  const overlays = document.querySelectorAll<HTMLElement>(
+    `${FLOATING_DROPDOWN_SELECTOR}, [role="listbox"], [role="menu"]`,
+  );
+  for (const node of overlays) {
+    if (isFloatingRoleOverlay(node, excludeSelector)) return true;
+  }
+  return false;
+}
+
+function hasVisiblePageDropdown(): boolean {
+  return hasVisibleFloatingDropdown('.mist-guide-card, .mist-ui-agent-bar');
 }
 
 /** 判定引导目标元素在当前 DOM 与视口布局下是否真实可见。 */
@@ -870,14 +895,14 @@ export function AiGuideOverlay({
     ),
   );
 
-  // Esc 键随时退出可见引导或立即接管 UI-Agent；若正因顶层模态挂起、存在页面内打开的下拉/菜单/日期弹层、等待切页抑制残留，或焦点位于悬浮小竹内，必须放行 Esc，绝不越层抢占
+  // Esc 键随时退出可见引导或立即接管 UI-Agent；若正因顶层模态挂起、存在可见 tooltip / 页面内打开的下拉/菜单/日期弹层、等待切页抑制残留，或焦点位于悬浮小竹内，必须放行 Esc，绝不越层抢占
   React.useEffect(() => {
     if (!showAgentBar && (!step || suspendedByModal || suppressWhileAwaiting)) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       const target = event.target instanceof Element ? event.target : null;
       if (target?.closest('.mist-ai-float')) return;
-      if (suspendedByModal || hasVisiblePageDropdown()) return;
+      if (suspendedByModal || hasVisibleTooltip() || hasVisiblePageDropdown()) return;
       const baseRoot: HTMLElement | Document = portalTarget ?? document.querySelector<HTMLElement>('.mist-root') ?? document;
       const topModal = findTopmostModal(baseRoot);
       if (topModal && (!step || (!step.inModal && !modalRelay && !findVisibleGuideElement(step.target, topModal)))) {
