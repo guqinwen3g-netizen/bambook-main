@@ -154,7 +154,6 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
       if (!r) return fail('没有有效预留', 'NOT_FOUND');
       if(isSampleLoanHold(r))fail('商业借样占用只能按原借出归还释放');
       if (r.shipmentId) fail('出运预留须从原出运请求释放', 'PRECONDITION');
-      if (f.stockMovements.length >= MAX_STOCK_MOVEMENTS) fail(`库存流水数量已达上限（${MAX_STOCK_MOVEMENTS} 条），请联系管理员归档后再建`, 'PRECONDITION');
       r.releasedAt = ctx.now; r.releasedBy = ctx.actorName; r.releaseReason = text(p.reason, '释放原因', 500);
       f.stockMovements.push({ id: ctx.id(), stockId: stock.id, kind: 'release', quantity: reservationOpen({ ...r, releasedAt: undefined }), location: stock.location, person: ctx.actorName, note: text(p.reason, '释放原因', 500), at: ctx.now, actor: ctx.actorName });
       event(root, ctx, stock.id, `释放预留：${r.releaseReason}`);
