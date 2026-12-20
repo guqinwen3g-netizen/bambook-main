@@ -5,7 +5,7 @@ import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {MistRoot,ToastProvider} from '../../../../../components/mist';
 import {createMistState,type MistState} from '../../../../../server/src/shared/mistWorkspace';
 import {Nav} from '../../nav';
-const store=vi.hoisted(()=>({state:null as MistState|null,workspace:undefined as {id:string}|undefined,loading:false,error:'',saving:false,pending:null as any,run:vi.fn(),refresh:vi.fn(),recover:vi.fn(),uploadFile:vi.fn(),downloadFile:vi.fn(),mail:vi.fn(),closeMailReview:vi.fn()}));
+const store=vi.hoisted(()=>({state:null as MistState|null,workspace:undefined as {id:string;revision?:number}|undefined,loading:false,error:'',saving:false,pending:null as any,run:vi.fn(),refresh:vi.fn(),recover:vi.fn(),uploadFile:vi.fn(),downloadFile:vi.fn(),mail:vi.fn(),closeMailReview:vi.fn()}));
 const session=vi.hoisted(()=>({userId:'sales' as string|null,denied:new Set<string>()}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:session.userId?{id:session.userId,displayName:'顾言'}:null,sessionKey:'s',hasPermission:(p:string)=>!session.denied.has(p),canAccessView:()=>true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
@@ -1435,4 +1435,311 @@ it('W122 S14/NIT-1/NIT-7: localizes itemOf fallbacks, reply quote header, omitte
     act(() => setInterfaceLanguage('zh-CN'));
     localStorage.removeItem('bambook.device.locale');
   }
+});
+
+it('W138: locks expectedRevision at open time across background bumps for draft/purge/delete/followUp/account/template and preserves dialogs on failure', async () => {
+  const s = realState() as any;
+  s.email.messages = [
+    { ...s.email.messages[0], id: 'm-w138-inbox', folder: 'inbox', subject: '报价确认', body: '正文' },
+    { ...s.email.messages[0], id: 'm-w138-trash', folder: 'trash', subject: '废件' },
+  ];
+  s.email.drafts = [{
+    id: 'draft-w138', accountId: 'acc-real', from: 'sales@sylway.cloud', to: 'buyer@partner.test',
+    cc: '', bcc: '', subject: '初始草稿', body: '草稿正文', template: '', links: [], fileIds: [],
+    createdAt: ctx.now, updatedAt: ctx.now, updatedBy: '顾言',
+  }];
+  s.email.accounts.push({
+    ...s.email.accounts[0], id: 'acc-unbound', address: 'unbound@partner.test', displayName: '待移除邮箱',
+    credentialSet: false, connection: 'not_connected', lastSyncAt: '',
+  });
+  s.email.templates = [{
+    id: 'tpl-w138', name: '常规报价', subject: '报价', body: '模板正文', archived: false,
+    updatedAt: ctx.now, updatedBy: '顾言',
+  }];
+  store.state = s;
+  store.workspace = { id: 'ws-1', revision: 3 };
+
+  // 1) email.draft.save: open at rev 3 -> background bumps to 7 -> failure keeps compose & rev 3 -> retry sends rev 3
+  render('draft-w138');
+  await click(button('继续编辑')!);
+  store.workspace = { id: 'ws-1', revision: 7 };
+  render('draft-w138');
+  store.run.mockRejectedValueOnce(new Error('草稿保存冲突'));
+  await click(button('保存草稿')!);
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'email.draft.save', payload: expect.objectContaining({ id: 'draft-w138' }) }),
+    { expectedRevision: 3 },
+  );
+  expect(host.querySelector('.mist-mail-composer')).not.toBeNull();
+  store.run.mockResolvedValueOnce({ result: {} });
+  await click(button('保存草稿')!);
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'email.draft.save', payload: expect.objectContaining({ id: 'draft-w138' }) }),
+    { expectedRevision: 3 },
+  );
+  expect(host.querySelector('.mist-mail-composer')).toBeNull();
+
+  // 2) email.draft.delete: open at rev 7 -> bump to 9 -> failure keeps dialog & error -> retry sends rev 7
+  store.workspace = { id: 'ws-1', revision: 7 };
+  render('draft-w138');
+  await click(button('删除草稿')!);
+  store.workspace = { id: 'ws-1', revision: 9 };
+  render('draft-w138');
+  const getDelConfirm = () => {
+    const dlg = [...document.querySelectorAll('[role="dialog"]')].find(el => el.textContent?.includes('删除草稿'))!;
+    return { dlg, btn: [...dlg.querySelectorAll('button')].find(b => b.textContent?.trim() === '删除')! };
+  };
+  store.run.mockRejectedValueOnce(new Error('删除草稿失败'));
+  await click(getDelConfirm().btn);
+  expect(store.run).toHaveBeenLastCalledWith({ type: 'email.draft.delete', payload: { id: 'draft-w138' } }, { expectedRevision: 7 });
+  expect(getDelConfirm().dlg.textContent).toContain('删除草稿失败');
+  store.run.mockResolvedValueOnce({ result: {} });
+  await click(getDelConfirm().btn);
+  expect(store.run).toHaveBeenLastCalledWith({ type: 'email.draft.delete', payload: { id: 'draft-w138' } }, { expectedRevision: 7 });
+
+  // 3) email.purge: open at rev 4 -> bump to 12 -> failure keeps dialog & rev 4 -> retry sends rev 4
+  store.workspace = { id: 'ws-1', revision: 4 };
+  render();
+  const trashNav = [...document.querySelectorAll<HTMLButtonElement>('.mist-mail-navitem')].find(b => b.querySelector('.mist-mail-navlabel')?.textContent?.startsWith('已删除'))!;
+  await click(trashNav);
+  await click(button('多选')!);
+  await click(host.querySelector<HTMLInputElement>('[data-mail-row="m-w138-trash"] input[type="checkbox"]')!);
+  await click(button('彻底删除')!);
+  store.workspace = { id: 'ws-1', revision: 12 };
+  render();
+  const getPurgeConfirm = () => {
+    const dlg = [...document.querySelectorAll('[role="dialog"]')].find(el => el.textContent?.includes('彻底删除 1 封'))!;
+    return { dlg, btn: [...dlg.querySelectorAll('button')].find(b => b.textContent?.includes('彻底删除 1 封'))! };
+  };
+  store.run.mockRejectedValueOnce(new Error('彻底删除失败'));
+  await click(getPurgeConfirm().btn);
+  expect(store.run).toHaveBeenLastCalledWith({ type: 'email.purge', payload: { ids: ['m-w138-trash'] } }, { expectedRevision: 4 });
+  expect(getPurgeConfirm().dlg.textContent).toContain('彻底删除失败');
+  store.run.mockResolvedValueOnce({ result: {} });
+  await click(getPurgeConfirm().btn);
+  expect(store.run).toHaveBeenLastCalledWith({ type: 'email.purge', payload: { ids: ['m-w138-trash'] } }, { expectedRevision: 4 });
+
+  // 4) email.followUp: open at rev 5 -> bump to 15 -> submit sends rev 5
+  store.workspace = { id: 'ws-1', revision: 5 };
+  render('m-w138-inbox');
+  await click(button('生成跟进')!);
+  store.workspace = { id: 'ws-1', revision: 15 };
+  render('m-w138-inbox');
+  store.run.mockResolvedValueOnce({ result: {} });
+  const fuConfirm = [...document.querySelectorAll('button')].filter(b => b.textContent?.trim() === '生成跟进').at(-1)!;
+  await click(fuConfirm);
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'email.followUp', payload: expect.objectContaining({ id: 'm-w138-inbox' }) }),
+    { expectedRevision: 5 },
+  );
+
+  // 5) email.account.save: open edit at rev 6 -> bump to 16 -> failure preserves rev 6 -> retry sends rev 6
+  store.workspace = { id: 'ws-1', revision: 6 };
+  render();
+  await click(button('邮箱账号')!);
+  const realCard = document.querySelector('[data-email-account="acc-real"]') as HTMLElement;
+  await click([...realCard.querySelectorAll('button')].find(b => b.textContent?.trim() === '修改设置')!);
+  store.workspace = { id: 'ws-1', revision: 16 };
+  render();
+  store.run.mockRejectedValueOnce(new Error('保存账号冲突'));
+  await click(button('保存设置')!);
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'email.account.save', payload: expect.objectContaining({ id: 'acc-real' }) }),
+    { expectedRevision: 6 },
+  );
+  expect(document.body.textContent).toContain('保存账号冲突');
+  store.run.mockResolvedValueOnce({ result: { id: 'acc-real' }, revision: 17 });
+  await click(button('保存设置')!);
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'email.account.save', payload: expect.objectContaining({ id: 'acc-real' }) }),
+    { expectedRevision: 6 },
+  );
+
+  // 6) email.account.save succeeds (revision advances to 22) then bind fails -> retry advances openedRevision to 22
+  store.workspace = { id: 'ws-1', revision: 20 };
+  render();
+  await click(button('接入邮箱')!);
+  type('邮箱地址', 'newbox@partner.test');
+  type('密码或授权码', 'secret-pw-1');
+  store.run.mockResolvedValueOnce({ result: { id: 'acc-created' }, revision: 22 });
+  store.mail.mockRejectedValueOnce(new Error('IMAP 登录失败'));
+  await click(button('保存并验证登录')!);
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'email.account.save' }),
+    { expectedRevision: 20 },
+  );
+  store.run.mockResolvedValueOnce({ result: { id: 'acc-created' }, revision: 23 });
+  store.mail.mockResolvedValue({ ok: true });
+  await click(button('保存并验证登录')!);
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'email.account.save', payload: expect.objectContaining({ id: 'acc-created' }) }),
+    { expectedRevision: 22 },
+  );
+
+  // 7) email.account.remove: open confirm at rev 10 -> bump to 25 -> failure preserves dialog & rev 10 -> retry sends rev 10
+  store.workspace = { id: 'ws-1', revision: 10 };
+  render();
+  const unboundCard = document.querySelector('[data-email-account="acc-unbound"]') as HTMLElement;
+  await click([...unboundCard.querySelectorAll('button')].find(b => b.textContent?.trim() === '移除邮箱')!);
+  type('移除原因', '测试停用');
+  store.workspace = { id: 'ws-1', revision: 25 };
+  render();
+  const getRmConfirm = () => {
+    const dlg = [...document.querySelectorAll('[role="dialog"]')].find(el => el.textContent?.includes('移除后不再收发'))!;
+    return { dlg, btn: [...dlg.querySelectorAll('button')].find(b => b.textContent?.trim() === '移除')! };
+  };
+  store.run.mockRejectedValueOnce(new Error('移除冲突'));
+  await click(getRmConfirm().btn);
+  expect(store.run).toHaveBeenLastCalledWith({ type: 'email.account.remove', payload: { id: 'acc-unbound', reason: '测试停用' } }, { expectedRevision: 10 });
+  expect(getRmConfirm().dlg.textContent).toContain('移除冲突');
+  store.run.mockResolvedValueOnce({ result: {} });
+  await click(getRmConfirm().btn);
+  expect(store.run).toHaveBeenLastCalledWith({ type: 'email.account.remove', payload: { id: 'acc-unbound', reason: '测试停用' } }, { expectedRevision: 10 });
+
+  // 8) email.template.save: open edit at rev 14 -> bump to 30 -> failure preserves draft & rev 14 -> retry sends rev 14
+  store.workspace = { id: 'ws-1', revision: 14 };
+  render();
+  const tplCard = document.querySelector('[data-mail-templates]') as HTMLElement;
+  await click([...tplCard.querySelectorAll('button')].find(b => b.textContent?.trim() === '编辑')!);
+  type('模板名称', '常规报价修订');
+  store.workspace = { id: 'ws-1', revision: 30 };
+  render();
+  store.run.mockRejectedValueOnce(new Error('模板保存冲突'));
+  await click(button('保存')!);
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'email.template.save', payload: expect.objectContaining({ id: 'tpl-w138', name: '常规报价修订' }) }),
+    { expectedRevision: 14 },
+  );
+  expect(tplCard.textContent).toContain('模板保存冲突');
+  store.run.mockResolvedValueOnce({ result: {} });
+  await click(button('保存')!);
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'email.template.save', payload: expect.objectContaining({ id: 'tpl-w138', name: '常规报价修订' }) }),
+    { expectedRevision: 14 },
+  );
+
+  // 9) Backward compatibility: undefined workspace.revision omits second argument
+  store.workspace = { id: 'ws-1' };
+  render('m-w138-inbox');
+  store.run.mockReset();
+  store.run.mockResolvedValueOnce({ result: {} });
+  await click(button('生成跟进')!);
+  await click([...document.querySelectorAll('button')].filter(b => b.textContent?.trim() === '生成跟进').at(-1)!);
+  expect(store.run).toHaveBeenCalledTimes(1);
+  expect(store.run.mock.calls[0]).toHaveLength(1);
+});
+
+it('W138: guards dirty TemplateManager and FollowUpDialog drafts with useUnsavedGuard and blocks drawer close/navigation', async () => {
+  const s = realState() as any;
+  s.email.messages = [{ ...s.email.messages[0], id: 'm-guard', folder: 'inbox', subject: '待跟进邮件', body: '正文' }];
+  store.state = s;
+  store.workspace = { id: 'ws-1', revision: 2 };
+
+  function NavHost({ id, onBlocked }: { id?: string; onBlocked: (proceed: () => void) => void }) {
+    const controller = usePageNavigationController();
+    React.useEffect(() => { onBlocked(() => controller.attempt(() => go('dashboard'))); }, [controller, onBlocked]);
+    return <PageNavigationGuardContext.Provider value={controller.register}><MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'emails', id }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><EmailsPage /></Nav.Provider></ToastProvider></MistRoot></PageNavigationGuardContext.Provider>;
+  }
+  let triggerNav!: () => void;
+  act(() => root.render(<NavHost id="m-guard" onBlocked={fn => { triggerNav = fn; }} />));
+
+  // TemplateManager dirty guard: cancel, drawer close, and page navigation
+  await click(button('邮箱账号')!);
+  await click(button('新增模板')!);
+  type('模板名称', '未保存模板');
+  await click(button('取消')!);
+  expect(document.body.textContent).toContain('离开此页面？');
+  await click(button('继续编辑')!);
+  expect((document.querySelector('input[aria-label="模板名称"]') as HTMLInputElement).value).toBe('未保存模板');
+
+  // Guard blocks AccountsDrawer close button while TemplateManager is dirty
+  await click(button('关闭')!);
+  expect(document.body.textContent).toContain('离开此页面？');
+  await click(button('继续编辑')!);
+
+  // Guard blocks page navigation while TemplateManager is dirty
+  act(() => triggerNav());
+  expect(document.body.textContent).toContain('离开此页面？');
+  expect(go).not.toHaveBeenCalled();
+  await click(button('继续编辑')!);
+
+  // Confirming discard clears TemplateManager editor
+  await click(button('取消')!);
+  await click(button('放弃更改离开')!);
+  expect(document.querySelector('input[aria-label="模板名称"]')).toBeNull();
+  await click(button('关闭')!);
+
+  // TemplateManager save failure restores guard
+  await click(button('邮箱账号')!);
+  await click(button('新增模板')!);
+  type('模板名称', '失败重守');
+  type('模板正文', '正文内容');
+  store.run.mockRejectedValueOnce(new Error('模板拒绝'));
+  await click(button('保存')!);
+  await click(button('取消')!);
+  expect(document.body.textContent).toContain('离开此页面？');
+  await click(button('放弃更改离开')!);
+  await click(button('关闭')!);
+
+  // FollowUpDialog dirty guard: note change blocks cancel & nav, failed submit restores guard
+  await click(button('生成跟进')!);
+  type('说明', '确认三轮样');
+  await click(button('取消')!);
+  expect(document.body.textContent).toContain('离开此页面？');
+  await click(button('继续编辑')!);
+  expect((document.querySelector('textarea[aria-label="说明"]') as HTMLTextAreaElement).value).toBe('确认三轮样');
+
+  store.run.mockRejectedValueOnce(new Error('跟进失败'));
+  await click([...document.querySelectorAll('button')].filter(b => b.textContent?.trim() === '生成跟进').at(-1)!);
+  expect((document.querySelector('textarea[aria-label="说明"]') as HTMLTextAreaElement).value).toBe('确认三轮样');
+  await click(button('取消')!);
+  expect(document.body.textContent).toContain('离开此页面？');
+  await click(button('放弃更改离开')!);
+  expect(document.querySelector('textarea[aria-label="说明"]')).toBeNull();
+});
+
+it('W138: AccountsDrawer.attempt ignores stale async resolve/reject after unmount or workspace switch without toast/setProblem/setBusy', async () => {
+  const s = realState() as any;
+  store.state = s;
+  store.workspace = { id: 'ws-1', revision: 1 };
+
+  // 1) Resolve after unmount -> no toast, no receiving refresh
+  let resolveBind!: (v: unknown) => void;
+  store.mail.mockImplementationOnce(() => new Promise(resolve => { resolveBind = resolve; }));
+  render();
+  await click(button('邮箱账号')!);
+  await click(button('重新绑定凭据')!);
+  type('业务邮箱 密码或授权码', 'temp-secret-1');
+  await click(button('验证并绑定')!);
+  act(() => root.unmount());
+  await act(async () => { resolveBind({ ok: true }); });
+  expect(document.body.textContent).not.toContain('凭据验证通过，已绑定');
+
+  // Remount for reject-after-unmount
+  root = createRoot(host);
+  let rejectBind!: (e: unknown) => void;
+  store.mail.mockImplementationOnce(() => new Promise((_res, rej) => { rejectBind = rej; }));
+  render();
+  await click(button('邮箱账号')!);
+  await click(button('重新绑定凭据')!);
+  type('业务邮箱 密码或授权码', 'temp-secret-2');
+  await click(button('验证并绑定')!);
+  act(() => root.unmount());
+  await act(async () => { rejectBind(new Error('过期凭据错误')); });
+  expect(document.body.textContent).not.toContain('过期凭据错误');
+
+  // 2) Resolve/reject after workspace switch -> ignored in ws-2
+  root = createRoot(host);
+  let rejectSave!: (e: unknown) => void;
+  store.run.mockImplementationOnce(() => new Promise((_res, rej) => { rejectSave = rej; }));
+  store.workspace = { id: 'ws-1', revision: 1 };
+  render();
+  await click(button('邮箱账号')!);
+  const card = document.querySelector('[data-email-account="acc-real"]') as HTMLElement;
+  await click([...card.querySelectorAll('button')].find(b => b.textContent?.trim() === '修改设置')!);
+  await click(button('保存设置')!);
+  store.workspace = { id: 'ws-2', revision: 1 };
+  render();
+  await act(async () => { rejectSave(new Error('旧工作区保存错误')); });
+  expect(document.body.textContent).not.toContain('旧工作区保存错误');
 });

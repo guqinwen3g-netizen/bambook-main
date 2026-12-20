@@ -25,9 +25,11 @@ export type MailView = 'unread' | 'starred' | 'important' | 'followup' | 'unlink
 export type MailScope = { kind: 'folder'; value: MailFolder } | { kind: 'view'; value: MailView };
 type Row = { kind: 'message'; id: string; message: EmailMessage } | { kind: 'draft'; id: string; draft: EmailDraft } | { kind: 'send'; id: string; send: EmailSend };
 type Mail = (action: MistMailAction) => Promise<MistMailResult>;
-type Compose = { id?: string; input: EmailDraftInput; forwardOfId?: string; afterSent?: MistCommand };
-type PendingSend = { input: EmailDraftInput; requestKey: string; draftId?: string; forwardOfId?: string; source: 'compose' | 'draft'; afterSent?: MistCommand };
-type Exec = (command: MistCommand, done?: string) => Promise<unknown>;
+type Compose = { id?: string; input: EmailDraftInput; forwardOfId?: string; afterSent?: MistCommand; openedRevision?: number };
+type PendingSend = { input: EmailDraftInput; requestKey: string; draftId?: string; forwardOfId?: string; source: 'compose' | 'draft'; afterSent?: MistCommand; openedRevision?: number };
+type Exec = (command: MistCommand, done?: string, expectedRevision?: number) => Promise<unknown>;
+type WorkspaceRun = (command: MistCommand, options?: { expectedRevision?: number }) => Promise<{ result: { id?: string; remoteQueued?: boolean }; revision?: number }>;
+const validRevision = (revision: unknown): number | undefined => typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
 const FOLDERS: Array<{ value: MailFolder; label: string; icon: typeof Inbox }> = [
   { value: 'inbox', label: '收件箱', icon: Inbox }, { value: 'drafts', label: '草稿', icon: PenLine }, { value: 'outbox', label: '待发送', icon: Upload },
   { value: 'sent', label: '已发送', icon: Send }, { value: 'archive', label: '已归档', icon: Archive }, { value: 'trash', label: '已删除', icon: Trash2 },
@@ -158,7 +160,11 @@ export function EmailsPage() {
   const purgeLockRef = React.useRef<symbol | null>(null);
   const followUpLockRef = React.useRef<symbol | null>(null);
   const confirmSendingTokenRef = React.useRef<symbol | null>(null);
+  const purgeRevisionRef = React.useRef<number | undefined>(undefined);
+  const draftDeleteRevisionRef = React.useRef<number | undefined>(undefined);
+  const followUpRevisionRef = React.useRef<number | undefined>(undefined);
   const scopeSwitchedRef = React.useRef(false);
+  const currentRevision = validRevision(workspace?.revision);
   const email = state?.email || { accounts: [], messages: [], drafts: [], sends: [] };
   const mail: Mail = mailAction || (async () => { throw new Error('邮件收发服务不可用'); });
   const [accountId, setAccountId] = React.useState<string>('all'), [scope, setScope] = React.useState<MailScope>({ kind: 'folder', value: 'inbox' });
@@ -167,7 +173,7 @@ export function EmailsPage() {
   const [compose, setCompose] = React.useState<Compose | null>(null), [composeKey, setComposeKey] = React.useState(0), [followUp, setFollowUp] = React.useState<EmailMessage | null>(null);
   const composeGenRef = React.useRef(0);
   const composeGuardRef = React.useRef<{ guard: (proceed: () => void) => void; release: () => void; restore: () => void } | null>(null);
-  const openCompose = (next: Compose) => { composeGenRef.current += 1; setComposeKey(k => k + 1); setCompose(next); };
+  const openCompose = (next: Compose) => { composeGenRef.current += 1; setComposeKey(k => k + 1); setCompose({ ...next, openedRevision: validRevision(next.openedRevision ?? workspace?.revision) }); };
   const closeCompose = () => { composeGenRef.current += 1; setCompose(null); };
   const [selecting, setSelecting] = React.useState(false), [chosen, setChosen] = React.useState<string[]>([]), [purging, setPurging] = React.useState(false);
   const [failure, setFailure] = React.useState(''), [notice, setNotice] = React.useState<{ tone: Tone; title: string; text: string } | null>(null);
@@ -221,7 +227,7 @@ export function EmailsPage() {
     });
   }, [visibleMessageIds, query, category, scope.kind, scope.value, accountId]);
   React.useEffect(() => {
-    if (purging && !activeChosen.length) setPurging(false);
+    if (purging && !activeChosen.length) { purgeRevisionRef.current = undefined; setPurging(false); }
   }, [purging, activeChosen.length]);
   React.useEffect(() => {
     if (!state) return;
@@ -246,11 +252,12 @@ export function EmailsPage() {
     const sent = (email.sends || []).find(row => row.id === id); return sent ? { kind: 'send', id: sent.id, send: sent } : undefined;
   };
   const selected = rows.find(row => row.id === picked) || find(picked);
-  const exec: Exec = async (command, done) => {
+  const exec: Exec = async (command, done, expectedRevision) => {
     const epoch = scopeEpochRef.current;
+    const rev = validRevision(expectedRevision ?? currentRevision);
     setFailure('');
     try {
-      const receipt = await run(command);
+      const receipt = await (rev !== undefined ? run(command, { expectedRevision: rev }) : run(command));
       if (epoch !== scopeEpochRef.current) return null;
       if (done) toast(receipt.result?.remoteQueued ? ui`${uiText(done)}，待同步原邮箱` : done);
       return receipt;
@@ -344,7 +351,7 @@ export function EmailsPage() {
       // 服务端拒绝（如意图冲突）时保留写信内容与草稿，便于修改后再发。
       if (!result) return;
       // fin63 等：邮件被服务器接受后才做业务登记；登记失败只提示，不影响已发出的邮件。
-      if (p.afterSent && result.send?.status === 'sent') await exec(p.afterSent, '已登记');
+      if (p.afterSent && result.send?.status === 'sent') await exec(p.afterSent, '已登记', p.openedRevision);
       if (epoch !== scopeEpochRef.current) return;
       if (p.source === 'compose') closeCompose();
       else if (!result.send?.replayed && (!result.send?.id || result.send?.status === 'sent')) { setPicked(null); setDrawer(false); }
@@ -362,7 +369,7 @@ export function EmailsPage() {
   /** 草稿发送的请求编号由草稿与其最后修改时间确定：刷新或重开后再点发送仍是同一发送意图，不会另建发送记录。 */
   const sendDraft = (d: EmailDraft) => {
     const { id, createdAt: _c, updatedAt: _u, updatedBy: _b, ...input } = d;
-    setPendingSend({ input, requestKey: draftRequestKey(d), draftId: id, source: 'draft' });
+    setPendingSend({ input, requestKey: draftRequestKey(d), draftId: id, source: 'draft', openedRevision: currentRevision });
   };
   /** 丢失回执的发送意图：用本机保存的原 requestKey 与原内容核对；服务端已登记只回原记录，不重复投递。 */
   const mailPending = pending?.kind === 'mail-send' && pending.mail ? pending.mail : null;
@@ -556,6 +563,9 @@ export function EmailsPage() {
     followUpLockRef.current = null;
     confirmSendingTokenRef.current = null;
     confirmSendingRef.current = false;
+    purgeRevisionRef.current = undefined;
+    draftDeleteRevisionRef.current = undefined;
+    followUpRevisionRef.current = undefined;
     pickedFromList.current = null;
     unsettledCompose.current = null;
     composeGuardRef.current = null;
@@ -603,28 +613,35 @@ export function EmailsPage() {
     const token = Symbol('confirmPurge');
     const epoch = scopeEpochRef.current;
     const ids = [...activeChosen];
+    const rev = validRevision(purgeRevisionRef.current ?? currentRevision);
     purgeLockRef.current = token;
     try {
-      const ok = await exec({ type: 'email.purge', payload: { ids } }, '已彻底删除');
-      if (epoch === scopeEpochRef.current) {
+      const ok = await exec({ type: 'email.purge', payload: { ids } }, '已彻底删除', rev);
+      if (epoch === scopeEpochRef.current && ok) {
+        purgeRevisionRef.current = undefined;
         setPurging(false);
-        if (ok) setChosen([]);
+        setChosen([]);
       }
     } finally {
       if (purgeLockRef.current === token) purgeLockRef.current = null;
     }
   };
-  const deleteDraft = async (id: string) => setDraftDeleting(id);
+  const deleteDraft = async (id: string) => { draftDeleteRevisionRef.current = currentRevision; setFailure(''); setDraftDeleting(id); };
   const confirmDeleteDraft = async () => {
     const id = draftDeleting;
     if (!id || deleteDraftLockRef.current || locked) return;
     const token = Symbol('confirmDeleteDraft');
     const epoch = scopeEpochRef.current;
+    const rev = validRevision(draftDeleteRevisionRef.current ?? currentRevision);
     deleteDraftLockRef.current = token;
-    setDraftDeleting(null);
     try {
-      const ok = await exec({ type: 'email.draft.delete', payload: { id } }, '草稿已删除');
-      if (epoch === scopeEpochRef.current && ok) { setPicked(null); setDrawer(false); }
+      const ok = await exec({ type: 'email.draft.delete', payload: { id } }, '草稿已删除', rev);
+      if (epoch === scopeEpochRef.current && ok) {
+        draftDeleteRevisionRef.current = undefined;
+        setDraftDeleting(null);
+        setPicked(null);
+        setDrawer(false);
+      }
     } finally {
       if (deleteDraftLockRef.current === token) deleteDraftLockRef.current = null;
     }
@@ -634,14 +651,15 @@ export function EmailsPage() {
       ? <DraftDetail draft={selected.draft} state={state} can={can} locked={locked} onEdit={() => editDraft(selected.draft)} onDelete={() => void deleteDraft(selected.id)} onSend={() => sendDraft(selected.draft)} />
       : selected.kind === 'send'
         ? <SendDetail send={selected.send} state={state} can={can} me={me} locked={locked} onRetry={row => void retrySend(row)} onVerify={row => void verifySend(row)} onConfirmResend={setConfirmResend} />
-        : <MessageDetail message={selected.message} state={state} can={can} locked={locked} exec={exec} onOpen={(view, id) => go(view, id)} onRespond={mode => respond(selected.message, mode)} onFollowUp={() => setFollowUp(selected.message)} onDownload={id => void downloadAttachment(id)} />
+        : <MessageDetail message={selected.message} state={state} can={can} locked={locked} exec={exec} onOpen={(view, id) => go(view, id)} onRespond={mode => respond(selected.message, mode)} onFollowUp={() => { followUpRevisionRef.current = currentRevision; setFollowUp(selected.message); }} onDownload={id => void downloadAttachment(id)} />
     : <div className="mist-mail-read-empty"><EmptyState icon={MailOpen} title={uiText(rows.length ? '选择一封邮件阅读' : '没有可阅读的邮件')} description={loading ? uiText('正在读取邮箱') : undefined} compact /></div>;
-  const sendCompose = async (input: EmailDraftInput, requestKey: string) => { if (compose) setPendingSend({ input, requestKey, ...(compose.id ? { draftId: compose.id } : {}), ...(compose.forwardOfId ? { forwardOfId: compose.forwardOfId } : {}), ...(compose.afterSent ? { afterSent: compose.afterSent } : {}), source: 'compose' }); };
+  const sendCompose = async (input: EmailDraftInput, requestKey: string) => { if (compose) setPendingSend({ input, requestKey, ...(compose.id ? { draftId: compose.id } : {}), ...(compose.forwardOfId ? { forwardOfId: compose.forwardOfId } : {}), ...(compose.afterSent ? { afterSent: compose.afterSent } : {}), source: 'compose', openedRevision: validRevision(compose.openedRevision ?? currentRevision) }); };
   const saveDraft = async (input: EmailDraftInput, id?: string, expectedCompose?: Compose) => {
     const epoch = scopeEpochRef.current;
     const expectedGen = composeGenRef.current;
     const expectedId = id ?? expectedCompose?.id;
-    const receipt = await exec({ type: 'email.draft.save', payload: { ...(id ? { id } : {}), input } }, '草稿已保存');
+    const rev = validRevision(expectedCompose?.openedRevision ?? currentRevision);
+    const receipt = await exec({ type: 'email.draft.save', payload: { ...(id ? { id } : {}), input } }, '草稿已保存', rev);
     if (epoch !== scopeEpochRef.current) return false;
     if (receipt) {
       if (composeGenRef.current === expectedGen) {
@@ -652,15 +670,17 @@ export function EmailsPage() {
     }
     return false;
   };
-  const createFollowUp = async (ownerId: string, due: string, note: string) => {
-    if (!followUp || followUpLockRef.current || locked) return;
+  const createFollowUp = async (ownerId: string, due: string, note: string): Promise<boolean> => {
+    if (!followUp || followUpLockRef.current || locked) return false;
     const token = Symbol('createFollowUp');
     const epoch = scopeEpochRef.current;
     const messageId = followUp.id;
+    const rev = validRevision(followUpRevisionRef.current ?? currentRevision);
     followUpLockRef.current = token;
     try {
-      const ok = await exec({ type: 'email.followUp', payload: { id: messageId, ownerId, due, note } }, '已生成跟进待办，并写入日历');
-      if (epoch === scopeEpochRef.current && ok) setFollowUp(null);
+      const ok = await exec({ type: 'email.followUp', payload: { id: messageId, ownerId, due, note } }, '已生成跟进待办，并写入日历', rev);
+      if (epoch === scopeEpochRef.current && ok) { followUpRevisionRef.current = undefined; setFollowUp(null); return true; }
+      return false;
     } finally {
       if (followUpLockRef.current === token) followUpLockRef.current = null;
     }
@@ -700,7 +720,7 @@ export function EmailsPage() {
             <Button size="sm" disabled={!activeChosen.length || locked} onClick={() => { if (!activeChosen.length) return; void exec({ type: 'email.bulk', payload: { ids: activeChosen, action: 'trash' } }, '已移到已删除').then(r => { if (r) setChosen([]); }); }}>{uiText('删除')}</Button>
           </> : <>
             <Button size="sm" disabled={!activeChosen.length || locked} onClick={() => { if (!activeChosen.length) return; void exec({ type: 'email.bulk', payload: { ids: activeChosen, action: 'restore' } }, '已恢复').then(r => { if (r) setChosen([]); }); }}>{uiText('恢复')}</Button>
-            <Button size="sm" variant="danger" disabled={!activeChosen.length || locked} onClick={() => { if (activeChosen.length) setPurging(true); }}>{uiText('彻底删除')}</Button>
+            <Button size="sm" variant="danger" disabled={!activeChosen.length || locked} onClick={() => { if (activeChosen.length) { purgeRevisionRef.current = currentRevision; setFailure(''); setPurging(true); } }}>{uiText('彻底删除')}</Button>
           </>}
         </div>}
         {failedAccounts.length > 0 && <div className="mist-mail-inline-warn" role="status"><AlertTriangle size={14} /><span><b>{scopeFailed ? ui`${uiText(scopeLabel)}同步失败` : uiText('部分文件夹同步失败')}</b> · {failedAccounts.map(a => ui`${a.displayName}：${a.failedFolders.map(folder => uiText(folder)).join(locale === 'en-US' ? ', ' : '、')}未能同步，显示的是上次同步结果`).join(locale === 'en-US' ? '; ' : '；')}{locale === 'en-US' ? '.' : '。'}</span></div>}
@@ -710,15 +730,15 @@ export function EmailsPage() {
       {compact && <Drawer open={drawer && !!selected} onClose={() => setDrawer(false)} title={uiText(selectedTitle)} sub={uiText(selectedSub)} size="lg"><DetailSurface.Provider value="drawer">{detail}</DetailSurface.Provider></Drawer>}
       </>}
     </div>
-    {accountsOpen && state && <AccountsDrawer state={state} me={me} can={can} canAdmin={canAdmin} locked={locked} run={run} mail={mail} onClose={() => setAccountsOpen(false)} />}
+    {accountsOpen && state && <AccountsDrawer key={`${me}:${wsId}`} state={state} me={me} wsId={wsId} revision={currentRevision} can={can} canAdmin={canAdmin} locked={locked} run={run} mail={mail} onClose={() => setAccountsOpen(false)} />}
     {confirmResend && <Dialog open onClose={() => setConfirmResend(null)} title={uiText("确认未送达后重发")} icon={AlertTriangle} tone="warn" description={ui`「${confirmResend.subject}」上次发送结果不确定。`}
       footer={<><Button onClick={() => setConfirmResend(null)}>{uiText("取消")}</Button><Button variant="primary" disabled={locked} onClick={() => void retrySend(confirmResend, true)}>{uiText("确认未送达，重新发送")}</Button></>}>
       <p className="mist-sub">{uiText("请先点“核对”在本邮箱的已发送中查找，或向收件人确认未收到。只会发给尚未被服务器接受的收件人（")}{emailSendRetryTargets(confirmResend).map(item => item.address).join(listSep)}{uiText("）；若对方其实已收到，会收到两封相同邮件。")}</p>
     </Dialog>}
-    <Dialog open={!!draftDeleting} title={uiText('删除草稿')} onClose={() => setDraftDeleting(null)} footer={<><Button onClick={() => setDraftDeleting(null)}>{uiText('取消')}</Button><Button variant="danger" disabled={locked} onClick={() => void confirmDeleteDraft()}>{uiText('删除')}</Button></>}>{uiText('草稿删除后不能恢复。')}</Dialog>
-    <Dialog open={purging && activeChosen.length > 0} title={uiText('彻底删除')} onClose={() => setPurging(false)} footer={<><Button onClick={() => setPurging(false)}>{uiText('取消')}</Button><Button variant="danger" disabled={locked || !activeChosen.length} onClick={() => void confirmPurge()}>{ui`彻底删除 ${activeChosen.length} 封`}</Button></>}>{uiText('删除后不能恢复。')}</Dialog>
+    <Dialog open={!!draftDeleting} title={uiText('删除草稿')} onClose={() => { if (deleteDraftLockRef.current) return; draftDeleteRevisionRef.current = undefined; setDraftDeleting(null); }} footer={<><Button onClick={() => { if (deleteDraftLockRef.current) return; draftDeleteRevisionRef.current = undefined; setDraftDeleting(null); }}>{uiText('取消')}</Button><Button variant="danger" disabled={locked} onClick={() => void confirmDeleteDraft()}>{uiText('删除')}</Button></>}>{failure && <Banner tone="bad" title={uiText('操作未完成')}>{uiText(failure)}</Banner>}{uiText('草稿删除后不能恢复。')}</Dialog>
+    <Dialog open={purging && activeChosen.length > 0} title={uiText('彻底删除')} onClose={() => { if (purgeLockRef.current) return; purgeRevisionRef.current = undefined; setPurging(false); }} footer={<><Button onClick={() => { if (purgeLockRef.current) return; purgeRevisionRef.current = undefined; setPurging(false); }}>{uiText('取消')}</Button><Button variant="danger" disabled={locked || !activeChosen.length} onClick={() => void confirmPurge()}>{ui`彻底删除 ${activeChosen.length} 封`}</Button></>}>{failure && <Banner tone="bad" title={uiText('操作未完成')}>{uiText(failure)}</Banner>}{uiText('删除后不能恢复。')}</Dialog>
     {pendingSend && state && <SendConfirmDialog pending={pendingSend} state={state} locked={locked} sending={confirmSending} onCancel={() => setPendingSend(null)} onConfirm={() => { const epoch = scopeEpochRef.current; void confirmSend().catch(problem => { if (epoch === scopeEpochRef.current) setFailure(problemText(problem, '操作未完成，请重试')); }); }} />}
-    {followUp && state && <FollowUpDialog message={followUp} me={me} members={(state.members || []).filter(m => { const a = state.email.accounts.find(x => x.id === followUp.accountId); return !a?.ownerId || a.ownerId === m.userId || (a.memberIds || []).includes(m.userId); }).map(m => ({ value: m.userId, label: m.name }))} locked={locked} onClose={() => setFollowUp(null)} onSubmit={createFollowUp} />}
+    {followUp && state && <FollowUpDialog key={`${intentScope}:${followUp.id}`} message={followUp} me={me} members={(state.members || []).filter(m => { const a = state.email.accounts.find(x => x.id === followUp.accountId); return !a?.ownerId || a.ownerId === m.userId || (a.memberIds || []).includes(m.userId); }).map(m => ({ value: m.userId, label: m.name }))} locked={locked} onClose={() => { followUpRevisionRef.current = undefined; setFollowUp(null); }} onSubmit={createFollowUp} />}
   </div>;
 }
 
@@ -1069,13 +1089,40 @@ const accountForm = (a: EmailAccount): AccountForm => {
 };
 
 /** 邮箱账号：本人接入个人邮箱、有权限者接入共享邮箱并选择成员；密码只提交给服务端校验并加密保存，不回显、不进入公司数据。 */
-function AccountsDrawer({ state, me, can, canAdmin, locked, run, mail, onClose }: { state: MistState; me: string; can: boolean; canAdmin: boolean; locked: boolean; run: (command: MistCommand) => Promise<{ result: { id?: string } }>; mail: Mail; onClose: () => void }) {
+function AccountsDrawer({ state, me, wsId, revision, can, canAdmin, locked, run, mail, onClose }: { state: MistState; me: string; wsId: string; revision?: number; can: boolean; canAdmin: boolean; locked: boolean; run: WorkspaceRun; mail: Mail; onClose: () => void }) {
   const locale = useInterfaceLanguage();
-  const toast = useToast(), [editing, setEditing] = React.useState<{ id?: string; form: AccountForm } | null>(null), [problem, setProblem] = React.useState(''), [binding, setBinding] = React.useState<{ id: string; password: string } | null>(null);
+  const toast = useToast(), [editing, setEditing] = React.useState<{ id?: string; form: AccountForm; openedRevision?: number } | null>(null), [problem, setProblem] = React.useState(''), [binding, setBinding] = React.useState<{ id: string; password: string } | null>(null);
   const [provider, setProvider] = React.useState<MailProviderId>('custom'), [showAdvanced, setShowAdvanced] = React.useState(false), [nameTouched, setNameTouched] = React.useState(false);
-  const [confirming, setConfirming] = React.useState<{ kind: 'disconnect' | 'remove'; id: string; name: string } | null>(null), [removeReason, setRemoveReason] = React.useState('');
+  const [confirming, setConfirming] = React.useState<{ kind: 'disconnect' | 'remove'; id: string; name: string; openedRevision?: number } | null>(null), [removeReason, setRemoveReason] = React.useState('');
   const [busy, setBusy] = React.useState(false);
-  const busyRef = React.useRef(false);
+  const busyRef = React.useRef<symbol | null>(null);
+  const mountedRef = React.useRef(true);
+  const epochRef = React.useRef(0);
+  const prevScopeRef = React.useRef({ me, wsId });
+  const templateGuardRef = React.useRef<{ guard: (proceed: () => void) => void; release: () => void; restore: () => void } | null>(null);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      epochRef.current += 1;
+      busyRef.current = null;
+    };
+  }, []);
+  React.useEffect(() => {
+    const prev = prevScopeRef.current;
+    prevScopeRef.current = { me, wsId };
+    if (prev.me !== me || prev.wsId !== wsId) {
+      epochRef.current += 1;
+      busyRef.current = null;
+      initialFormRef.current = null;
+      setBusy(false);
+      setProblem('');
+      setEditing(null);
+      setBinding(null);
+      setConfirming(null);
+      setRemoveReason('');
+    }
+  }, [me, wsId]);
   const savingNow = locked || busy;
   const initialFormRef = React.useRef<string | null>(null);
   const editingSnapshot = React.useMemo(() => (editing ? stableJson(editing.form) : null), [editing]);
@@ -1085,25 +1132,38 @@ function AccountsDrawer({ state, me, can, canAdmin, locked, run, mail, onClose }
   const allMembers = ((state as MistState & { members?: Array<{ userId: string; name: string }> }).members || []);
   const activeOwnerId = editing?.form.ownerId || me;
   const members = allMembers.filter(row => row.userId !== activeOwnerId);
-  const attempt = async (work: () => Promise<unknown>, done: string) => {
+  const attempt = async (work: (isAlive: () => boolean) => Promise<unknown>, done: string) => {
     if (busyRef.current) return false;
-    busyRef.current = true;
+    const token = Symbol('attempt');
+    const epoch = epochRef.current;
+    const isAlive = () => mountedRef.current && epochRef.current === epoch;
+    busyRef.current = token;
     setBusy(true);
     setProblem('');
     try {
-      await work();
+      await work(isAlive);
+      if (!isAlive()) return false;
       toast(done);
       return true;
     } catch (failure) {
-      setProblem(problemText(failure, '操作未完成，请重试'));
+      if (isAlive()) setProblem(problemText(failure, '操作未完成，请重试'));
       return false;
     } finally {
-      busyRef.current = false;
-      setBusy(false);
+      if (busyRef.current === token) {
+        busyRef.current = null;
+        if (isAlive()) setBusy(false);
+      }
     }
   };
-  const closeConfirm = () => { setConfirming(null); setRemoveReason(''); };
-  const requestCloseDrawer = () => { if (savingNow || busyRef.current) return; unsaved.guard(onClose); };
+  const guardAll = (proceed: () => void) => {
+    const next = () => {
+      if (templateGuardRef.current) templateGuardRef.current.guard(proceed);
+      else proceed();
+    };
+    unsaved.guard(next);
+  };
+  const closeConfirm = () => { if (savingNow || busyRef.current) return; setConfirming(null); setRemoveReason(''); };
+  const requestCloseDrawer = () => { if (savingNow || busyRef.current) return; guardAll(onClose); };
   const requestCancelEdit = () => { if (savingNow || busyRef.current) return; unsaved.guard(() => { initialFormRef.current = null; setEditing(null); }); };
   const chooseProvider = (id: MailProviderId) => {
     const preset = MAIL_PROVIDERS.find(p => p.id === id)!;
@@ -1156,19 +1216,21 @@ function AccountsDrawer({ state, me, can, canAdmin, locked, run, mail, onClose }
     } : prev);
   };
   const openNew = () => {
-    setProblem('');
-    setProvider('aliyun');
-    setShowAdvanced(false);
-    setNameTouched(false);
-    const aliyun = MAIL_PROVIDERS[0];
-    const form: AccountForm = {
-      ...blankAccount(),
-      imapPortText: String(aliyun.transport.imapPort),
-      smtpPortText: String(aliyun.transport.smtpPort),
-      transport: { ...aliyun.transport, username: '' },
-    };
-    initialFormRef.current = stableJson(form);
-    setEditing({ form });
+    guardAll(() => {
+      setProblem('');
+      setProvider('aliyun');
+      setShowAdvanced(false);
+      setNameTouched(false);
+      const aliyun = MAIL_PROVIDERS[0];
+      const form: AccountForm = {
+        ...blankAccount(),
+        imapPortText: String(aliyun.transport.imapPort),
+        smtpPortText: String(aliyun.transport.smtpPort),
+        transport: { ...aliyun.transport, username: '' },
+      };
+      initialFormRef.current = stableJson(form);
+      setEditing({ form, openedRevision: validRevision(revision) });
+    });
   };
   const openEdit = (a: EmailAccount) => {
     setProblem('');
@@ -1178,7 +1240,7 @@ function AccountsDrawer({ state, me, can, canAdmin, locked, run, mail, onClose }
     setNameTouched(true);
     const form = accountForm(a);
     initialFormRef.current = stableJson(form);
-    setEditing({ id: a.id, form });
+    setEditing({ id: a.id, form, openedRevision: validRevision(revision) });
   };
   const save = async () => {
     if (!editing || busyRef.current || locked) return;
@@ -1209,21 +1271,30 @@ function AccountsDrawer({ state, me, can, canAdmin, locked, run, mail, onClose }
       existing.transport?.username?.toLowerCase() !== transport.username.toLowerCase()
     );
     const nextSourceGeneration = existing ? (existing.sourceGeneration || 1) + (imapChanged ? 1 : 0) : 1;
+    const epoch = epochRef.current;
+    const rev = validRevision(editing.openedRevision ?? revision);
+    let ackRev: number | undefined;
     unsaved.release();
-    const saved = await attempt(async () => {
-      const receipt = await run({ type: 'email.account.save', payload: { ...(id ? { id } : {}), input: payload } } as MistCommand);
+    const saved = await attempt(async isAlive => {
+      const cmd = { type: 'email.account.save', payload: { ...(id ? { id } : {}), input: payload } } as MistCommand;
+      const receipt = await (rev !== undefined ? run(cmd, { expectedRevision: rev }) : run(cmd));
+      ackRev = validRevision(receipt?.revision);
       id = String(receipt.result.id || id || '');
+      if (!isAlive()) return;
       if (password) {
         await mail({ kind: 'bind', accountId: id, password });
+        if (!isAlive()) return;
         // 先刷新自动收件状态并开启自动收件，再触发首次同步，避免新账号未入列表或与立即同步抢锁撞 MAIL_BUSY
         await receiving.ensureEnabled({ id, displayName, sourceGeneration: nextSourceGeneration }).catch(() => false);
+        if (!isAlive()) return;
         void mail({ kind: 'sync', accountId: id }).catch(() => {});
       }
     }, password ? '邮箱已连接，正在同步邮件' : '邮箱设置已保存');
+    if (!mountedRef.current || epochRef.current !== epoch) return;
     if (saved) { initialFormRef.current = null; setEditing(null); }
     else {
       unsaved.restore();
-      if (id && !editing.id) setEditing(prev => prev ? { ...prev, id } : prev);
+      if ((id && !editing.id) || ackRev !== undefined) setEditing(prev => prev ? { ...prev, ...(id ? { id } : {}), ...(ackRev !== undefined ? { openedRevision: ackRev } : {}) } : prev);
     }
   };
   const set = <K extends keyof AccountForm>(key: K, value: AccountForm[K]) => setEditing(prev => prev ? { ...prev, form: { ...prev.form, [key]: value } } : prev);
@@ -1282,18 +1353,19 @@ function AccountsDrawer({ state, me, can, canAdmin, locked, run, mail, onClose }
         <small className="mist-muted">{a.example ? uiText('演示公司合成数据，不连接服务器') : <>{ui`接入人 ${a.ownerName}`}{a.kind === 'shared' ? <> {ui`· 成员 ${a.memberNames.join(locale === 'en-US' ? ', ' : '、') || uiText('无')}`}</> : null}{a.transport ? ` · ${a.transport.imapHost}:${a.transport.imapPort} / ${a.transport.smtpHost}:${a.transport.smtpPort}` : ''}</>}</small>
         {a.removed ? <span className="mist-note">{ui`已移除：${a.removed.reason}`}</span> : <MailReceivingControl account={a} control={receiving} locked={savingNow}/>}
         {canManage && can && (binding?.id === a.id
-          ? <div className="mist-row" style={{ flexWrap: 'wrap' }}><TextInput aria-label={ui`${a.displayName} 密码或授权码`} type="password" autoComplete="new-password" disabled={savingNow} value={binding.password} onChange={event => setBinding({ id: a.id, password: event.target.value })} /><Button disabled={savingNow} onClick={() => setBinding(null)}>{uiText("取消")}</Button><Button variant="primary" disabled={savingNow || !binding.password} onClick={() => void attempt(() => mail({ kind: 'bind', accountId: a.id, password: binding.password }), '凭据验证通过，已绑定').then(ok => { if (ok) { setBinding(null); void receiving.refresh(); } })}>{uiText("验证并绑定")}</Button></div>
+          ? <div className="mist-row" style={{ flexWrap: 'wrap' }}><TextInput aria-label={ui`${a.displayName} 密码或授权码`} type="password" autoComplete="new-password" disabled={savingNow} value={binding.password} onChange={event => setBinding({ id: a.id, password: event.target.value })} /><Button disabled={savingNow} onClick={() => setBinding(null)}>{uiText("取消")}</Button><Button variant="primary" disabled={savingNow || !binding.password} onClick={() => { const epoch = epochRef.current; void attempt(() => mail({ kind: 'bind', accountId: a.id, password: binding.password }), '凭据验证通过，已绑定').then(ok => { if (ok && mountedRef.current && epochRef.current === epoch) { setBinding(null); void receiving.refresh(); } }); }}>{uiText("验证并绑定")}</Button></div>
           : <div className="mist-row" style={{ flexWrap: 'wrap' }}>
             <Button size="sm" icon={Settings2} disabled={savingNow||a.kind==='shared'&&!canAdmin} title={uiText(a.kind==='shared'&&!canAdmin?'需要邮件账户管理权限':undefined)} onClick={() => openEdit(a)}>{uiText("修改设置")}</Button>
             <Button size="sm" icon={KeyRound} disabled={savingNow || !a.transport} onClick={() => setBinding({ id: a.id, password: '' })}>{uiText(a.credentialSet ? '重新绑定凭据' : '绑定凭据')}</Button>
-            {a.credentialSet && <Button size="sm" icon={Unlink} disabled={savingNow} onClick={() => { setRemoveReason(''); setConfirming({ kind: 'disconnect', id: a.id, name: a.address }); }}>{uiText("断开")}</Button>}
-            {!a.credentialSet && !a.example && <Button size="sm" variant="quiet" disabled={savingNow} onClick={() => { setRemoveReason(''); setConfirming({ kind: 'remove', id: a.id, name: a.address }); }}>{uiText("移除邮箱")}</Button>}
+            {a.credentialSet && <Button size="sm" icon={Unlink} disabled={savingNow} onClick={() => { setProblem(''); setRemoveReason(''); setConfirming({ kind: 'disconnect', id: a.id, name: a.address, openedRevision: validRevision(revision) }); }}>{uiText("断开")}</Button>}
+            {!a.credentialSet && !a.example && <Button size="sm" variant="quiet" disabled={savingNow} onClick={() => { setProblem(''); setRemoveReason(''); setConfirming({ kind: 'remove', id: a.id, name: a.address, openedRevision: validRevision(revision) }); }}>{uiText("移除邮箱")}</Button>}
           </div>)}
         {!canManage && !a.example && !a.removed && <span className="mist-note">{uiText("由 ")}{a.ownerName}{uiText(" 接入；只有接入人可以修改设置或凭据。")}</span>}
       </Card>; })}</div>
     : <EmptyState icon={Mail} title={uiText("还没有邮箱")} description={can ? undefined : uiText('你的账号没有邮件编辑权限，不能接入邮箱。')} compact />}
-    {canAdmin && !editing && <TemplateManager state={state} locked={savingNow} run={run} />}
-    <Dialog open={!!confirming} title={uiText(confirming?.kind === 'remove' ? '移除邮箱' : '断开邮箱')} onClose={closeConfirm} footer={<><Button disabled={savingNow} onClick={closeConfirm}>{uiText('取消')}</Button><Button variant="danger" disabled={savingNow || confirming?.kind === 'remove' && !removeReason.trim()} onClick={() => { const c = confirming; if (!c || busyRef.current || locked) return; const reason = removeReason.trim(); closeConfirm(); void (c.kind === 'disconnect' ? attempt(() => mail({ kind: 'disconnect', accountId: c.id }), '已断开，凭据已删除') : attempt(() => run({ type: 'email.account.remove', payload: { id: c.id, reason } }), '邮箱已移除')); }}>{uiText(confirming?.kind === 'remove' ? '移除' : '断开')}</Button></>}>
+    {canAdmin && !editing && <TemplateManager state={state} revision={revision} locked={savingNow} run={run} guardRef={templateGuardRef} />}
+    <Dialog open={!!confirming} title={uiText(confirming?.kind === 'remove' ? '移除邮箱' : '断开邮箱')} onClose={closeConfirm} footer={<><Button disabled={savingNow} onClick={closeConfirm}>{uiText('取消')}</Button><Button variant="danger" disabled={savingNow || confirming?.kind === 'remove' && !removeReason.trim()} onClick={() => { const c = confirming; if (!c || busyRef.current || locked) return; const epoch = epochRef.current; const reason = removeReason.trim(); const rev = validRevision(c.openedRevision ?? revision); const work = () => c.kind === 'disconnect' ? mail({ kind: 'disconnect', accountId: c.id }) : (() => { const cmd: MistCommand = { type: 'email.account.remove', payload: { id: c.id, reason } }; return rev !== undefined ? run(cmd, { expectedRevision: rev }) : run(cmd); })(); void attempt(work, c.kind === 'disconnect' ? '已断开，凭据已删除' : '邮箱已移除').then(ok => { if (ok && mountedRef.current && epochRef.current === epoch) { setConfirming(null); setRemoveReason(''); } }); }}>{uiText(confirming?.kind === 'remove' ? '移除' : '断开')}</Button></>}>
+      {problem && <Banner tone="bad" title={uiText("未完成")}>{uiText(problem)}</Banner>}
       {confirming?.kind === 'remove' ? <><p className="mist-sub">{ui`${confirming.name} 移除后不再收发，已有邮件保留。`}</p><Field label={uiText('移除原因')} required><TextInput aria-label={uiText('移除原因')} value={removeReason} onChange={e => setRemoveReason(e.target.value)} /></Field></> : <p className="mist-sub">{ui`${confirming?.name || ''} 断开后立即停止同步与发信，需重新绑定凭据。`}</p>}
     </Dialog>
     {unsaved.dialog}
@@ -1301,53 +1373,100 @@ function AccountsDrawer({ state, me, can, canAdmin, locked, run, mail, onClose }
 }
 
 /** Company mail templates (emails:admin). Placeholders: {客户} {订单号} {款号} {交期} {报价号} {出运号}. */
-function TemplateManager({ state, locked, run }: { state: MistState; locked: boolean; run: (command: MistCommand) => Promise<{ result: { id?: string } }> }) {
-  const toast = useToast(), [edit, setEdit] = React.useState<{ id?: string; name: string; subject: string; body: string } | null>(null), [problem, setProblem] = React.useState('');
+function TemplateManager({ state, revision, locked, run, guardRef }: { state: MistState; revision?: number; locked: boolean; run: WorkspaceRun; guardRef?: React.MutableRefObject<{ guard: (proceed: () => void) => void; release: () => void; restore: () => void } | null> }) {
+  const toast = useToast(), [edit, setEdit] = React.useState<{ id?: string; name: string; subject: string; body: string; openedRevision?: number } | null>(null), [problem, setProblem] = React.useState('');
   const saveLockRef = React.useRef<symbol | null>(null);
   const aliveRef = React.useRef(true);
+  const initialEditRef = React.useRef<string | null>(null);
+  const editSnapshot = React.useMemo(() => edit ? stableJson({ name: edit.name, subject: edit.subject, body: edit.body }) : null, [edit]);
+  const dirty = !!edit && initialEditRef.current !== null && editSnapshot !== initialEditRef.current;
+  const unsaved = useUnsavedGuard({ dirty });
+  React.useLayoutEffect(() => {
+    if (!guardRef) return;
+    guardRef.current = { guard: unsaved.guard, release: unsaved.release, restore: unsaved.restore };
+    return () => { guardRef.current = null; };
+  }, [guardRef, unsaved.guard, unsaved.release, unsaved.restore]);
   React.useEffect(() => {
     aliveRef.current = true;
     return () => { aliveRef.current = false; saveLockRef.current = null; };
   }, []);
   const list = (state.email.templates || []).filter(t => !t.archived);
+  const openCreate = () => {
+    const init = { name: '', subject: '', body: '' };
+    initialEditRef.current = stableJson(init);
+    setProblem('');
+    setEdit({ ...init, openedRevision: validRevision(revision) });
+  };
+  const openEdit = (t: NonNullable<MistState['email']['templates']>[number]) => {
+    const init = { name: t.name, subject: t.subject, body: t.body };
+    initialEditRef.current = stableJson(init);
+    setProblem('');
+    setEdit({ id: t.id, ...init, openedRevision: validRevision(revision) });
+  };
+  const cancelEdit = () => unsaved.guard(() => { initialEditRef.current = null; setProblem(''); setEdit(null); });
   const save = async (archived = false) => {
     if (!edit || saveLockRef.current || locked) return;
     const token = Symbol('templateSave');
+    const rev = validRevision(edit.openedRevision ?? revision);
+    const cmd: MistCommand = { type: 'email.template.save', payload: { ...(edit.id ? { id: edit.id } : {}), name: edit.name, subject: edit.subject, body: edit.body, ...(archived ? { archived: true } : {}) } };
     saveLockRef.current = token;
     setProblem('');
+    unsaved.release();
     try {
-      await run({ type: 'email.template.save', payload: { ...(edit.id ? { id: edit.id } : {}), name: edit.name, subject: edit.subject, body: edit.body, ...(archived ? { archived: true } : {}) } });
+      await (rev !== undefined ? run(cmd, { expectedRevision: rev }) : run(cmd));
       if (!aliveRef.current) return;
       toast(archived ? '模板已停用' : '模板已保存');
+      initialEditRef.current = null;
       setEdit(null);
     } catch (e) {
-      if (aliveRef.current) setProblem(problemText(e, '模板未保存'));
+      if (aliveRef.current) {
+        unsaved.restore();
+        setProblem(problemText(e, '模板未保存'));
+      }
     } finally {
       if (saveLockRef.current === token) saveLockRef.current = null;
     }
   };
   return <Card className="mist-col" style={{ gap: 8, marginTop: 12 }} data-mail-templates>
-    <div className="mist-row"><b>{uiText('公司邮件模板')}</b><span className="mist-spacer" />{!edit && <Button size="sm" icon={Plus} disabled={locked} onClick={() => setEdit({ name: '', subject: '', body: '' })}>{uiText('新增模板')}</Button>}</div>
+    <div className="mist-row"><b>{uiText('公司邮件模板')}</b><span className="mist-spacer" />{!edit && <Button size="sm" icon={Plus} disabled={locked} onClick={openCreate}>{uiText('新增模板')}</Button>}</div>
     {problem && <FailureNotice title={'未能保存'} detail={problem} />}
     {edit ? <FormGrid cols={1}>
       <Field label={uiText('模板名称')} required><TextInput aria-label={uiText('模板名称')} value={edit.name} onChange={e => setEdit({ ...edit, name: e.target.value })} /></Field>
       <Field label={uiText('主题')}><TextInput aria-label={uiText('模板主题')} value={edit.subject} onChange={e => setEdit({ ...edit, subject: e.target.value })} /></Field>
       <Field label={uiText('正文')} required hint={uiText('{客户} {订单号} {款号} {交期} {报价号} {出运号}')}><TextArea aria-label={uiText('模板正文')} rows={8} value={edit.body} onChange={e => setEdit({ ...edit, body: e.target.value })} /></Field>
-      <div className="mist-row"><Button onClick={() => setEdit(null)}>{uiText('取消')}</Button>{edit.id && <Button variant="quiet" disabled={locked} onClick={() => void save(true)}>{uiText('停用')}</Button>}<span className="mist-spacer" /><Button variant="primary" disabled={locked || !edit.name.trim() || !edit.body.trim()} onClick={() => void save()}>{uiText('保存')}</Button></div>
-    </FormGrid> : list.length ? list.map(t => <div key={t.id} className="mist-row"><span>{t.name}</span><small className="mist-muted">{t.updatedBy}</small><span className="mist-spacer" /><Button size="sm" variant="quiet" disabled={locked} onClick={() => setEdit({ id: t.id, name: t.name, subject: t.subject, body: t.body })}>{uiText('编辑')}</Button></div>) : <span className="mist-muted">{uiText('还没有公司模板。')}</span>}
+      <div className="mist-row"><Button onClick={cancelEdit}>{uiText('取消')}</Button>{edit.id && <Button variant="quiet" disabled={locked} onClick={() => void save(true)}>{uiText('停用')}</Button>}<span className="mist-spacer" /><Button variant="primary" disabled={locked || !edit.name.trim() || !edit.body.trim()} onClick={() => void save()}>{uiText('保存')}</Button></div>
+    </FormGrid> : list.length ? list.map(t => <div key={t.id} className="mist-row"><span>{t.name}</span><small className="mist-muted">{t.updatedBy}</small><span className="mist-spacer" /><Button size="sm" variant="quiet" disabled={locked} onClick={() => openEdit(t)}>{uiText('编辑')}</Button></div>) : <span className="mist-muted">{uiText('还没有公司模板。')}</span>}
+    {unsaved.dialog}
   </Card>;
 }
-function FollowUpDialog({ message: m, me, members, locked, onClose, onSubmit }: { message: EmailMessage; me: string; members: Array<{ value: string; label: string }>; locked: boolean; onClose: () => void; onSubmit: (ownerId: string, due: string, note: string) => Promise<void> }) {
+function FollowUpDialog({ message: m, me, members, locked, onClose, onSubmit }: { message: EmailMessage; me: string; members: Array<{ value: string; label: string }>; locked: boolean; onClose: () => void; onSubmit: (ownerId: string, due: string, note: string) => Promise<boolean> }) {
   const options = members.some(x => x.value === me) || !me ? members : [{ value: me, label: '我' }, ...members];
   const [owner, setOwner] = React.useState(me || options[0]?.value || ''), [due, setDue] = React.useState(todayIso()), [note, setNote] = React.useState('');
-  return <Dialog open onClose={onClose} title={uiText("生成跟进")} description={ui`为「${m.subject}」建立待办，同时写入日历。`} icon={CalendarPlus}
-    footer={<><Button onClick={onClose}>{uiText("取消")}</Button><Button variant="primary" disabled={locked || !owner.trim() || !due} onClick={() => void onSubmit(owner.trim(), due, note.trim())}>{uiText("生成跟进")}</Button></>}>
+  const aliveRef = React.useRef(true);
+  React.useEffect(() => { aliveRef.current = true; return () => { aliveRef.current = false; }; }, []);
+  const currentSnapshot = React.useMemo(() => stableJson({ owner, due, note }), [owner, due, note]);
+  const initialSnapshotRef = React.useRef<string | null>(null);
+  if (initialSnapshotRef.current === null) initialSnapshotRef.current = currentSnapshot;
+  const unsaved = useUnsavedGuard({ dirty: currentSnapshot !== initialSnapshotRef.current });
+  const requestClose = () => unsaved.guard(onClose);
+  const handleSubmit = async () => {
+    unsaved.release();
+    try {
+      const ok = await onSubmit(owner.trim(), due, note.trim());
+      if (!ok && aliveRef.current) unsaved.restore();
+    } catch (problem) {
+      if (aliveRef.current) unsaved.restore();
+      throw problem;
+    }
+  };
+  return <><Dialog open onClose={requestClose} title={uiText("生成跟进")} description={ui`为「${m.subject}」建立待办，同时写入日历。`} icon={CalendarPlus}
+    footer={<><Button onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" disabled={locked || !owner.trim() || !due} onClick={() => void handleSubmit()}>{uiText("生成跟进")}</Button></>}>
     <FormGrid cols={1}>
       <Field label={uiText("负责人")} required><Select aria-label={uiText("负责人")} value={owner} options={options} onChange={event => setOwner(event.target.value)} /></Field>
       <Field label={uiText("截止日")} required><TextInput aria-label={uiText("截止日")} type="date" value={due} onChange={event => setDue(event.target.value)} /></Field>
       <Field label={uiText("说明")}><TextArea aria-label={uiText("说明")} value={note} onChange={event => setNote(event.target.value)} placeholder={uiText("例如：确认三轮样寄出日期")} /></Field>
     </FormGrid>
-  </Dialog>;
+  </Dialog>{unsaved.dialog}</>;
 }
 function SendConfirmDialog({ pending, state, locked, sending, onCancel, onConfirm }: { pending: PendingSend; state: MistState; locked: boolean; sending: boolean; onCancel: () => void; onConfirm: () => void }) {
   const locale = useInterfaceLanguage();
