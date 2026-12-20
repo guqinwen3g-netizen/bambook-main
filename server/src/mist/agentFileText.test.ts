@@ -25,7 +25,7 @@ vi.mock('node:worker_threads', async (importOriginal) => {
   }
   return { ...actual, Worker: TrackingWorker };
 });
-import {extractFileText,fileTextLimit,FILE_TEXT_DEFAULT,parseLegacyXlsInWorker} from './agentFileText';
+import {extractFileText,fileTextLimit,FILE_TEXT_DEFAULT,parseLegacyXlsInWorker,parsePdfInWorker} from './agentFileText';
 const bytes=(text:string)=>new TextEncoder().encode(text);
 function blankPdf(count:number){
  const objects=['<</Type/Catalog/Pages 2 0 R>>',`<</Type/Pages/Kids[${Array.from({length:count},(_,i)=>`${3+i*2} 0 R`).join(' ')}]/Count ${count}>>`];
@@ -204,6 +204,50 @@ it('limits concurrent .xls worker executions to <= 2 and uses zero-copy Buffer v
   for (const call of workerConstructCalls) {
     expect(call.options.execArgv).toEqual([]);
   }
+  expect(maxActiveWorkers).toBeGreaterThanOrEqual(1);
+  expect(maxActiveWorkers).toBeLessThanOrEqual(2);
+});
+
+it('isolates PDF parsing inside a bounded worker with timeout, concurrency cap <= 2, and RangeError on out-of-range startPage (W158 P1-2)', async () => {
+  const src = fs.readFileSync(path.resolve(__dirname, 'agentFileText.ts'), 'utf8');
+  expect(src).not.toMatch(/^import\s+.*from\s+['"]pdf-parse['"]/m);
+  expect(src).toContain('maxOldGenerationSizeMb: PDF_WORKER_MAX_OLD_GEN_MB');
+
+  workerConstructCalls.length = 0;
+  activeWorkers = 0;
+  maxActiveWorkers = 0;
+  const samplePdf = pdf('Worker PDF PO-2026-88');
+
+  const single = await extractFileText({ name: 'po.pdf', mimeType: 'application/pdf' }, samplePdf, 4000);
+  expect(single).toMatchObject({ kind: 'pdf', pages: 1, truncated: false, window: { start: 1, end: 1 } });
+  expect(single.text).toContain('PO-2026-88');
+  expect(workerConstructCalls).toHaveLength(1);
+  expect(workerConstructCalls[0].options).toMatchObject({
+    eval: true,
+    execArgv: [],
+    env: {},
+    resourceLimits: { maxOldGenerationSizeMb: 128, maxYoungGenerationSizeMb: 32 },
+  });
+
+  // Out-of-range startPage propagates RangeError just like before
+  await expect(extractFileText({ name: 'po.pdf', mimeType: 'application/pdf' }, samplePdf, 4000, 5)).rejects.toThrow(RangeError);
+
+  // Hard timeout terminates worker cleanly and returns safe unreadable error
+  const timedOut = await parsePdfInWorker(samplePdf, 4000, 1, 1);
+  expect(timedOut).toMatchObject({ kind: 'unreadable', text: '', truncated: false });
+  expect(timedOut.reason).toContain('超时');
+
+  // Concurrency cap <= 2 across burst requests
+  workerConstructCalls.length = 0;
+  activeWorkers = 0;
+  maxActiveWorkers = 0;
+  const burst = await Promise.all(Array.from({ length: 5 }, () => parsePdfInWorker(samplePdf, 4000, 1)));
+  expect(burst).toHaveLength(5);
+  for (const res of burst) {
+    expect(res.kind).toBe('pdf');
+    expect(res.text).toContain('PO-2026-88');
+  }
+  expect(workerConstructCalls).toHaveLength(5);
   expect(maxActiveWorkers).toBeGreaterThanOrEqual(1);
   expect(maxActiveWorkers).toBeLessThanOrEqual(2);
 });

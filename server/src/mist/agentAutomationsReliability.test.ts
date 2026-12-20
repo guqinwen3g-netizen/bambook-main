@@ -9,7 +9,7 @@ import { SYSTEM_ROLE_IDS } from '../_shared/rolePermissionMatrix';
 import { MemoryMistDatabase, testAuthority } from './__tests__/support';
 import { MistRepository } from './repository';
 import { MistPrivateFiles } from './files';
-import { MistAutomationWorker } from './agentAutomationWorker';
+import { MAX_GLOBAL_IN_FLIGHT, MistAutomationWorker } from './agentAutomationWorker';
 import { AUTOMATION_FIELD, AUTOMATION_HASH, AUTOMATION_PREFIX, AUTOMATION_REMOVED_HASH, AUTOMATION_RULE_LIMIT, automationInstructions, automationRecord, evaluateAutomation, listAutomations, parseAutomationInput, removeAutomation, saveAutomation, type AutomationRecord } from './agentAutomations';
 import { TASK_FIELD } from './agentTasks';
 
@@ -899,4 +899,84 @@ it('W138: removeAutomation validates expectedVersion strictly (400), rejects sta
   const afterCompat = await automationRecord(db, workspaceId, compat.id);
   expect(afterCompat.row.inputHash).toBe(AUTOMATION_REMOVED_HASH);
   expect(afterCompat.value.removed).toBe(true);
+});
+
+it('W158 P2-6 enforces MAX_GLOBAL_IN_FLIGHT cap on hung automation jobs while preserving inFlight deduplication and job.version', async () => {
+  expect(MAX_GLOBAL_IN_FLIGHT).toBe(8);
+  vi.useFakeTimers();
+  try {
+    const errors: string[] = [];
+    const started: Array<{ ws: string; id: string; version?: number }> = [];
+    const resolvers = new Map<string, () => void>();
+    let ws1Released = false;
+    const jobs = [
+      { workspaceId: 'ws-1', id: 'j-1', version: 11, authority: { ownerId: 'u1', issuedAt: now, credentialVersion: 'cv' } },
+      { workspaceId: 'ws-2', id: 'j-2', version: 22, authority: { ownerId: 'u2', issuedAt: now, credentialVersion: 'cv' } },
+      { workspaceId: 'ws-3', id: 'j-3', version: 33, authority: { ownerId: 'u3', issuedAt: now, credentialVersion: 'cv' } },
+    ];
+    const dueAutomations = vi.fn(async (_limit: number, after?: string) => (
+      after ? { jobs: [] } : { jobs, next: 'more-pages' }
+    ));
+    const worker = new MistAutomationWorker({
+      dueAutomations,
+      runAutomation: vi.fn(async (_actor: unknown, ws: string, id: string, _make: unknown, _now: number, version?: number) => {
+        started.push({ ws, id, version });
+        if ((ws === 'ws-1' && !ws1Released) || ws === 'ws-2') {
+          await new Promise<void>(resolve => { resolvers.set(ws, resolve); });
+        }
+        return { fired: false };
+      }),
+    } as unknown as MistRepository, {
+      make: () => 'bma1_test',
+      jobTimeoutMs: 20,
+      maxGlobalInFlight: 2,
+      onError: code => errors.push(code),
+    });
+
+    // Tick 1: j-1 and j-2 hang and fill the 2 global slots; j-3 is deferred and pagination halts.
+    const t1 = worker.tick();
+    await vi.advanceTimersByTimeAsync(20);
+    await vi.advanceTimersByTimeAsync(20);
+    await t1;
+    expect(dueAutomations).toHaveBeenCalledTimes(1);
+    expect(started).toEqual([
+      { ws: 'ws-1', id: 'j-1', version: 11 },
+      { ws: 'ws-2', id: 'j-2', version: 22 },
+    ]);
+    expect(errors).toEqual(['AUTOMATION_RUN_TIMEOUT', 'AUTOMATION_RUN_TIMEOUT', 'AUTOMATION_GLOBAL_IN_FLIGHT_LIMIT']);
+
+    // Tick 2 while both remain hung: inFlight skips j-1/j-2 and global cap still blocks j-3.
+    const t2 = worker.tick();
+    await t2;
+    expect(dueAutomations).toHaveBeenCalledTimes(2);
+    expect(started).toHaveLength(2);
+    expect(errors).toEqual([
+      'AUTOMATION_RUN_TIMEOUT',
+      'AUTOMATION_RUN_TIMEOUT',
+      'AUTOMATION_GLOBAL_IN_FLIGHT_LIMIT',
+      'AUTOMATION_GLOBAL_IN_FLIGHT_LIMIT',
+    ]);
+
+    // Release j-1 so one slot frees up; Tick 3 completes j-1, runs j-3 with its optimistic version intact, skips hung j-2, and resumes pagination.
+    ws1Released = true;
+    resolvers.get('ws-1')!();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const t3 = worker.tick();
+    await t3;
+    expect(dueAutomations).toHaveBeenCalledTimes(4);
+    expect(started).toEqual([
+      { ws: 'ws-1', id: 'j-1', version: 11 },
+      { ws: 'ws-2', id: 'j-2', version: 22 },
+      { ws: 'ws-1', id: 'j-1', version: 11 },
+      { ws: 'ws-3', id: 'j-3', version: 33 },
+    ]);
+
+    resolvers.get('ws-2')!();
+    await Promise.resolve();
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -8,6 +8,10 @@ import { posix } from 'node:path';
 
 const ENTRY_MAX = 30 * 1024 * 1024;
 const TOTAL_MAX = 60 * 1024 * 1024;
+const ZIP_ENTRIES_MAX = 5_000;
+const SHARED_STRINGS_MAX = 100_000;
+const SHARED_STRING_ITEM_CHARS_MAX = 100_000;
+const SHARED_STRINGS_TOTAL_CHARS_MAX = 10 * 1024 * 1024;
 const SHEETS_MAX = 20;
 const COLUMNS_MAX = 60;
 const SLIDES_MAX = 200;
@@ -26,7 +30,123 @@ export function officeKind(file: { name: string; mimeType: string }): OfficeKind
 }
 export const LEGACY_OFFICE = /\.(doc|ppt)$/i;
 
-class OfficeLimit extends Error {}
+class OfficeLimit extends Error {
+  constructor(message = '文档解压后过大，不提取正文') {
+    super(message);
+  }
+}
+
+/** O(n) XML tag boundary check: whitespace, '>', or '/'. */
+function isTagBoundary(ch: number): boolean {
+  return ch === 32 || ch === 9 || ch === 10 || ch === 13 || ch === 62 || ch === 47;
+}
+
+/** O(n) scan to locate the closing '>' of an opening tag starting at `<`, respecting quotes. */
+function findTagEnd(xml: string, tagStart: number): { end: number; selfClosing: boolean } | undefined {
+  let quote = 0;
+  for (let i = tagStart + 1; i < xml.length; i++) {
+    const ch = xml.charCodeAt(i);
+    if (quote) {
+      if (ch === quote) quote = 0;
+      continue;
+    }
+    if (ch === 34 || ch === 39) {
+      quote = ch;
+      continue;
+    }
+    if (ch === 62) {
+      return { end: i, selfClosing: xml.charCodeAt(i - 1) === 47 };
+    }
+  }
+  return undefined;
+}
+
+/** Locate the next opening tag `<name ...>` starting at or after `from` in linear time. */
+function findOpenTag(xml: string, name: string, from: number): { start: number; end: number; attrs: string; selfClosing: boolean } | undefined {
+  const needle = '<' + name;
+  let pos = from;
+  while (pos < xml.length) {
+    const start = xml.indexOf(needle, pos);
+    if (start === -1) return undefined;
+    const after = start + needle.length;
+    if (after >= xml.length) return undefined;
+    if (!isTagBoundary(xml.charCodeAt(after))) {
+      pos = after;
+      continue;
+    }
+    const tagEnd = findTagEnd(xml, start);
+    if (!tagEnd) return undefined;
+    const attrEnd = tagEnd.selfClosing ? tagEnd.end - 1 : tagEnd.end;
+    return {
+      start,
+      end: tagEnd.end,
+      attrs: xml.slice(after, attrEnd),
+      selfClosing: tagEnd.selfClosing,
+    };
+  }
+  return undefined;
+}
+
+/** Strictly O(n) scanner for opening/self-closing `<name ...>` tags; stops on unclosed tags. */
+function forEachOpenTag(xml: string, name: string, visit: (attrs: string) => boolean | void): void {
+  let cursor = 0;
+  while (cursor < xml.length) {
+    const open = findOpenTag(xml, name, cursor);
+    if (!open) break;
+    cursor = open.end + 1;
+    if (visit(open.attrs) === false) break;
+  }
+}
+
+/** Strictly O(n) element scanner; breaks immediately on unclosed tags to prevent quadratic rescans. */
+function forEachElement(
+  xml: string,
+  name: string,
+  visit: (attrs: string, body: string, selfClosing: boolean) => boolean | void,
+  includeSelfClosing = true,
+): void {
+  const closeTag = `</${name}>`;
+  let cursor = 0;
+  while (cursor < xml.length) {
+    const open = findOpenTag(xml, name, cursor);
+    if (!open) break;
+    if (open.selfClosing) {
+      cursor = open.end + 1;
+      if (includeSelfClosing && visit(open.attrs, '', true) === false) break;
+      continue;
+    }
+    const closeIdx = xml.indexOf(closeTag, open.end + 1);
+    if (closeIdx === -1) break;
+    const body = xml.slice(open.end + 1, closeIdx);
+    cursor = closeIdx + closeTag.length;
+    if (visit(open.attrs, body, false) === false) break;
+  }
+}
+
+/** Strictly O(n) removal of `<name>...</name>` blocks (used for `<rPh>` phonetic runs). */
+export function stripTagBlocks(xml: string, name: string): string {
+  const closeTag = `</${name}>`;
+  let out = '';
+  let cursor = 0;
+  while (cursor < xml.length) {
+    const open = findOpenTag(xml, name, cursor);
+    if (!open) {
+      out += xml.slice(cursor);
+      break;
+    }
+    out += xml.slice(cursor, open.start);
+    if (open.selfClosing) {
+      cursor = open.end + 1;
+      continue;
+    }
+    const closeIdx = xml.indexOf(closeTag, open.end + 1);
+    if (closeIdx === -1) {
+      break;
+    }
+    cursor = closeIdx + closeTag.length;
+  }
+  return out;
+}
 
 const ENTITY: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 export function decodeXml(text: string): string {
@@ -36,17 +156,32 @@ export function decodeXml(text: string): string {
     return Number.isFinite(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : '';
   });
 }
-const attr = (tag: string, name: string) => { const m = new RegExp(`\\s${name}="([^"]*)"`).exec(tag); return m ? decodeXml(m[1]) : undefined; };
+function attr(tag: string, name: string): string | undefined {
+  const needle = `${name}="`;
+  let pos = 0;
+  while (pos < tag.length) {
+    const idx = tag.indexOf(needle, pos);
+    if (idx === -1) return undefined;
+    const prev = idx === 0 ? 32 : tag.charCodeAt(idx - 1);
+    if (prev === 32 || prev === 9 || prev === 10 || prev === 13) {
+      const valStart = idx + needle.length;
+      const valEnd = tag.indexOf('"', valStart);
+      return valEnd === -1 ? undefined : decodeXml(tag.slice(valStart, valEnd));
+    }
+    pos = idx + needle.length;
+  }
+  return undefined;
+}
 
 /** Resolve package-local relationships only; never fetch an external document. */
 function partTargets(xml: string, directory: string) {
-  const targets = new Map<string,string>();
-  for (const m of xml.matchAll(/<Relationship\b[^>]*>/g)) {
-    const id=attr(m[0],'Id'),target=attr(m[0],'Target');
-    if(!id||!target||attr(m[0],'TargetMode')==='External'||/^[a-z][a-z0-9+.-]*:|^\/\/|\\/i.test(target))continue;
-    const path=posix.normalize(target.startsWith('/')?target.slice(1):directory+'/'+target);
-    if(path.startsWith(directory+'/')&&!path.includes('\0'))targets.set(id,path);
-  }
+  const targets = new Map<string, string>();
+  forEachOpenTag(xml, 'Relationship', (attrs) => {
+    const id = attr(attrs, 'Id'), target = attr(attrs, 'Target');
+    if (!id || !target || attr(attrs, 'TargetMode') === 'External' || /^[a-z][a-z0-9+.-]*:|^\/\/|\\/i.test(target)) return;
+    const path = posix.normalize(target.startsWith('/') ? target.slice(1) : directory + '/' + target);
+    if (path.startsWith(directory + '/') && !path.includes('\0')) targets.set(id, path);
+  });
   return targets;
 }
 
@@ -101,20 +236,41 @@ function reader(zip: JSZip) {
   };
 }
 
-/** Word 正文：段落换行，表格单元格以制表符分隔、行尾换行。 */
+const DOCX_TAGS = new Set(['w:p', 'w:tc', 'w:tr', 'w:t', 'w:tab', 'w:br', 'w:cr']);
+
+/** Word 正文：段落换行，表格单元格以制表符分隔、行尾换行。严格 O(n) 扫描，杜绝未闭合标签回溯。 */
 export function docxText(xml: string): string {
-  let out = '', inText = false, cell = 0;
-  const token = /<(\/?)(w:p|w:tc|w:tr|w:t|w:tab|w:br|w:cr)\b([^>]*?)(\/?)>|([^<]+)|<[^>]*>/g;
-  for (let m; (m = token.exec(xml));) {
-    const [, close, name, , self, text] = m;
-    if (text !== undefined) { if (inText) out += decodeXml(text); continue; }
-    if (!name) continue;
+  let out = '', inText = false, cell = 0, cursor = 0;
+  while (cursor < xml.length) {
+    const lt = xml.indexOf('<', cursor);
+    if (lt === -1) {
+      if (inText) out += decodeXml(xml.slice(cursor));
+      break;
+    }
+    if (lt > cursor && inText) out += decodeXml(xml.slice(cursor, lt));
+    const tagEnd = findTagEnd(xml, lt);
+    if (!tagEnd) break;
+    let nameStart = lt + 1;
+    let close = false;
+    if (nameStart < tagEnd.end && xml.charCodeAt(nameStart) === 47) {
+      close = true;
+      nameStart++;
+    }
+    let nameEnd = nameStart;
+    while (nameEnd < tagEnd.end && !isTagBoundary(xml.charCodeAt(nameEnd))) nameEnd++;
+    const name = xml.slice(nameStart, nameEnd);
+    const self = tagEnd.selfClosing;
+    cursor = tagEnd.end + 1;
+    if (!DOCX_TAGS.has(name)) continue;
     if (name === 'w:t') { inText = !close && !self; continue; }
     if (name === 'w:tab' && !close) out += '\t';
     else if ((name === 'w:br' || name === 'w:cr') && !close) out += '\n';
     else if (name === 'w:p' && close) out += cell > 0 ? ' ' : '\n';
-    else if (name === 'w:tc') { if (close) { cell = Math.max(0, cell - 1); out = out.replace(/ $/, '') + '\t'; } else if (!self) cell++; }
-    else if (name === 'w:tr' && close) out = out.replace(/\t$/, '') + '\n';
+    else if (name === 'w:tc') {
+      if (close) { cell = Math.max(0, cell - 1); out = (out.endsWith(' ') ? out.slice(0, -1) : out) + '\t'; }
+      else if (!self) cell++;
+    }
+    else if (name === 'w:tr' && close) out = (out.endsWith('\t') ? out.slice(0, -1) : out) + '\n';
   }
   return out;
 }
@@ -124,11 +280,19 @@ function dateStyles(styles: string | undefined): Set<number> {
   const dates = new Set<number>();
   if (!styles) return dates;
   const custom = new Map<number, string>();
-  for (const m of styles.matchAll(/<numFmt\b[^>]*>/g)) { const id = Number(attr(m[0], 'numFmtId')), code = attr(m[0], 'formatCode') ?? ''; custom.set(id, code); }
+  forEachOpenTag(styles, 'numFmt', (attrs) => {
+    const id = Number(attr(attrs, 'numFmtId'));
+    const code = attr(attrs, 'formatCode') ?? '';
+    custom.set(id, code);
+  });
   const isDate = (id: number) => (id >= 14 && id <= 22) || (id >= 45 && id <= 47) || (custom.has(id) && /[ymd]/i.test(custom.get(id)!.replace(/"[^"]*"|\[[^\]]*\]|\\./g, '')));
-  const xfs = /<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/.exec(styles)?.[1] ?? '';
+  let xfs = '';
+  forEachElement(styles, 'cellXfs', (_attrs, body) => { xfs = body; return false; }, false);
   let index = 0;
-  for (const m of xfs.matchAll(/<xf\b[^>]*>/g)) { if (isDate(Number(attr(m[0], 'numFmtId')))) dates.add(index); index++; }
+  forEachOpenTag(xfs, 'xf', (attrs) => {
+    if (isDate(Number(attr(attrs, 'numFmtId')))) dates.add(index);
+    index++;
+  });
   return dates;
 }
 function serialDate(value: number, date1904: boolean): string {
@@ -145,31 +309,64 @@ const cellText = (s: string) => s.replace(/[\t\r\n]+/g, ' ').trim();
 
 export function sheetRows(xml: string, shared: string[], dates: Set<number>, date1904: boolean, budget: number): { lines: string[]; truncated: boolean } {
   const lines: string[] = []; let used = 0, truncated = false;
-  for (const row of xml.matchAll(/<row\b[^>]*>([\s\S]*?)<\/row>/g)) {
+  forEachElement(xml, 'row', (_rowAttrs, rowBody) => {
     const cells: string[] = []; let next = 0;
-    for (const c of row[1].matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
-      const head = c[1], body = c[2] ?? '', col = columnIndex(attr(' ' + head, 'r'), next); next = col + 1;
-      if (col >= COLUMNS_MAX) { truncated = true; continue; }
+    forEachElement(rowBody, 'c', (head, body) => {
+      const col = columnIndex(attr(' ' + head, 'r'), next); next = col + 1;
+      if (col >= COLUMNS_MAX) { truncated = true; return; }
       const type = attr(' ' + head, 't'), style = Number(attr(' ' + head, 's') ?? -1);
-      const raw = /<v>([\s\S]*?)<\/v>/.exec(body)?.[1];
+      let raw: string | undefined;
+      if (body) forEachElement(body, 'v', (_vAttrs, vBody) => { raw = vBody; return false; }, false);
       let value = '';
       if (type === 's') value = shared[Number(raw)] ?? '';
-      else if (type === 'inlineStr') value = [...body.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)].map(t => decodeXml(t[1])).join('');
+      else if (type === 'inlineStr') {
+        const textParts: string[] = [];
+        forEachElement(body, 't', (_tAttrs, tBody) => { textParts.push(decodeXml(tBody)); }, false);
+        value = textParts.join('');
+      }
       else if (type === 'b') value = raw === '1' ? 'TRUE' : raw === '0' ? 'FALSE' : '';
       else if (raw !== undefined) { const v = decodeXml(raw); const n = Number(v); value = (!type || type === 'n') && dates.has(style) && Number.isFinite(n) ? serialDate(n, date1904) : v; }
       cells[col] = cellText(value);
-    }
+    }, true);
     while (cells.length && !cells[cells.length - 1]) cells.pop();
-    if (!cells.length) continue;
+    if (!cells.length) return;
     const line = Array.from(cells, v => v ?? '').join('\t');
     if (used + line.length + 1 > budget) {
-      const remaining=Math.max(0,budget-used-1);
-      if(remaining)lines.push(line.slice(0,remaining));
-      truncated = true; break;
+      const remaining = Math.max(0, budget - used - 1);
+      if (remaining) lines.push(line.slice(0, remaining));
+      truncated = true;
+      return false;
     }
     lines.push(line); used += line.length + 1;
-  }
+  }, false);
   return { lines, truncated };
+}
+
+export function parseSharedStrings(sharedXml: string): string[] {
+  const shared: string[] = [];
+  let totalChars = 0;
+  forEachElement(sharedXml, 'si', (_attrs, siBody) => {
+    if (shared.length >= SHARED_STRINGS_MAX) {
+      throw new OfficeLimit('文档共享字符串过多或过大，不提取正文');
+    }
+    const cleaned = siBody ? stripTagBlocks(siBody, 'rPh') : '';
+    let text = '';
+    if (cleaned) {
+      forEachElement(cleaned, 't', (_tAttrs, tBody) => {
+        const decoded = decodeXml(tBody);
+        if (text.length + decoded.length > SHARED_STRING_ITEM_CHARS_MAX) {
+          throw new OfficeLimit('文档共享字符串条目过大，不提取正文');
+        }
+        text += decoded;
+      }, false);
+    }
+    totalChars += text.length;
+    if (totalChars > SHARED_STRINGS_TOTAL_CHARS_MAX) {
+      throw new OfficeLimit('文档共享字符串过大，不提取正文');
+    }
+    shared.push(text);
+  }, true);
+  return shared;
 }
 
 async function xlsxText(read: (p: string) => Promise<string | undefined>, limit: number): Promise<OfficeText> {
@@ -178,10 +375,19 @@ async function xlsxText(read: (p: string) => Promise<string | undefined>, limit:
   const rels = (await read('xl/_rels/workbook.xml.rels')) ?? '';
   const target = partTargets(rels,'xl');
   const sharedXml = (await read('xl/sharedStrings.xml')) ?? '';
-  const shared = [...sharedXml.matchAll(/<si\b[^>]*>([\s\S]*?)<\/si>/g)].map(si => [...si[1].replace(/<rPh\b[\s\S]*?<\/rPh>/g, '').matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)].map(t => decodeXml(t[1])).join(''));
+  const shared = parseSharedStrings(sharedXml);
   const dates = dateStyles(await read('xl/styles.xml'));
-  const date1904 = /<workbookPr\b[^>]*\sdate1904="(1|true)"/.test(workbook);
-  const sheets = [...workbook.matchAll(/<sheet\b[^>]*>/g)].map(m => ({ name: attr(m[0], 'name') ?? '', rid: attr(m[0], 'r:id'), hidden: /state="(hidden|veryHidden)"/.test(m[0]) })).filter(s => !s.hidden);
+  let date1904 = false;
+  forEachOpenTag(workbook, 'workbookPr', (attrs) => {
+    const val = attr(attrs, 'date1904');
+    if (val === '1' || val === 'true') { date1904 = true; return false; }
+  });
+  const sheets: Array<{ name: string; rid: string | undefined }> = [];
+  forEachOpenTag(workbook, 'sheet', (attrs) => {
+    const state = attr(attrs, 'state');
+    if (state === 'hidden' || state === 'veryHidden') return;
+    sheets.push({ name: attr(attrs, 'name') ?? '', rid: attr(attrs, 'r:id') });
+  });
   const parts: string[] = []; let truncated = sheets.length > SHEETS_MAX, used = 0;
   for (const sheet of sheets.slice(0, SHEETS_MAX)) {
     const path = sheet.rid && target.get(sheet.rid);
@@ -201,13 +407,24 @@ async function pptxText(read: (p: string) => Promise<string | undefined>): Promi
   const presentation=await read('ppt/presentation.xml');
   if(!presentation)throw new Error('Missing presentation');
   const targets=partTargets((await read('ppt/_rels/presentation.xml.rels'))??'','ppt');
-  const slides=[...presentation.matchAll(/<p:sldId\b[^>]*>/g)].map((m,i)=>({path:targets.get(attr(m[0],'r:id')||''),n:i+1}));
+  const slides: Array<{ path: string | undefined; n: number }> = [];
+  let slideIndex = 0;
+  forEachOpenTag(presentation, 'p:sldId', (attrs) => {
+    slideIndex++;
+    slides.push({ path: targets.get(attr(attrs, 'r:id') || ''), n: slideIndex });
+  });
   const parts: string[] = [];
   for (const slide of slides.slice(0, SLIDES_MAX)) {
     if(!slide.path)throw new Error('Missing slide relationship');
     const xml = await read(slide.path);
     if(!xml)throw new Error('Missing slide');
-    const paras = [...xml.matchAll(/<a:p\b[^>]*>([\s\S]*?)<\/a:p>/g)].map(p => [...p[1].matchAll(/<a:t\b[^>]*>([\s\S]*?)<\/a:t>/g)].map(t => decodeXml(t[1])).join('')).filter(s => s.trim());
+    const paras: string[] = [];
+    forEachElement(xml, 'a:p', (_pAttrs, pBody) => {
+      const runs: string[] = [];
+      forEachElement(pBody, 'a:t', (_tAttrs, tBody) => { runs.push(decodeXml(tBody)); }, false);
+      const joined = runs.join('');
+      if (joined.trim()) paras.push(joined);
+    }, false);
     if (paras.length) parts.push(`## 第 ${slide.n} 页\n${paras.join('\n')}`);
   }
   return { text: parts.join('\n\n'), truncated: slides.length > SLIDES_MAX, pages: slides.length };
@@ -218,6 +435,20 @@ export async function extractOfficeText(kind: OfficeKind, bytes: Uint8Array, lim
   if (bytes[0] !== 0x50 || bytes[1] !== 0x4b) return { text: '', truncated: false, unreadable: true, reason: '文件不是有效的 Office 文档（可能是旧版格式或已加密）' };
   let zip: JSZip;
   try { zip = await JSZip.loadAsync(bytes); } catch { return { text: '', truncated: false, unreadable: true, reason: 'Office 文档无法解压（可能已损坏或加密）' }; }
+  const entryKeys = Object.keys(zip.files);
+  if (entryKeys.length > ZIP_ENTRIES_MAX) {
+    return { text: '', truncated: false, unreadable: true, reason: '文档包含过多文件条目，不提取正文' };
+  }
+  let declaredTotal = 0;
+  for (const key of entryKeys) {
+    const entry = zip.files[key] as { _data?: { uncompressedSize?: number } };
+    const rawSize = entry?._data?.uncompressedSize;
+    if (typeof rawSize === 'number' && Number.isFinite(rawSize) && rawSize > 0) {
+      if (rawSize > ENTRY_MAX) return { text: '', truncated: false, unreadable: true, reason: '文档解压后过大，不提取正文' };
+      declaredTotal += rawSize;
+      if (declaredTotal > TOTAL_MAX) return { text: '', truncated: false, unreadable: true, reason: '文档解压后过大，不提取正文' };
+    }
+  }
   const read = reader(zip);
   try {
     if (kind === 'docx') {
@@ -228,7 +459,7 @@ export async function extractOfficeText(kind: OfficeKind, bytes: Uint8Array, lim
     if (kind === 'xlsx') return await xlsxText(read, limit);
     return await pptxText(read);
   } catch (error) {
-    if (error instanceof OfficeLimit) return { text: '', truncated: false, unreadable: true, reason: '文档解压后过大，不提取正文' };
+    if (error instanceof OfficeLimit) return { text: '', truncated: false, unreadable: true, reason: error.message };
     return { text: '', truncated: false, unreadable: true, reason: 'Office 文档无法解析' };
   }
 }

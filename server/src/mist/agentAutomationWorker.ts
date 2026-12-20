@@ -5,6 +5,7 @@ import type { AutomationAuthority } from './agentAutomations';
 import type { MistRepository } from './repository';
 
 export const DEFAULT_AUTOMATION_JOB_TIMEOUT_MS = 30_000;
+export const MAX_GLOBAL_IN_FLIGHT = 8;
 
 export class MistAutomationWorker {
   private timer?: ReturnType<typeof setInterval>;
@@ -16,7 +17,7 @@ export class MistAutomationWorker {
 
   constructor(
     private repository: MistRepository,
-    private options: { make: MakeServiceCredential; localActor?: (id: string) => Promise<TokenPayload> | TokenPayload; tickMs?: number; maxPages?: number; jobTimeoutMs?: number; onError?: (code: string) => void; now?: () => number },
+    private options: { make: MakeServiceCredential; localActor?: (id: string) => Promise<TokenPayload> | TokenPayload; tickMs?: number; maxPages?: number; jobTimeoutMs?: number; maxGlobalInFlight?: number; onError?: (code: string) => void; now?: () => number },
   ) {}
 
   private now() { return this.options.now?.() ?? Date.now(); }
@@ -48,9 +49,13 @@ export class MistAutomationWorker {
     this.scanDone = new Promise<void>(resolve => { end = resolve; });
     try {
       const maxPages = Number.isFinite(this.options.maxPages) ? Math.max(1, Math.floor(this.options.maxPages!)) : 100;
+      const maxGlobalInFlight = Number.isFinite(this.options.maxGlobalInFlight) && this.options.maxGlobalInFlight! >= 1
+        ? Math.max(1, Math.floor(this.options.maxGlobalInFlight!))
+        : MAX_GLOBAL_IN_FLIGHT;
       const seenCursors = new Set<string>();
       let after: string | undefined;
       let pages = 0;
+      let saturationHit = false;
       do {
         if (this.stopped) break;
         const page = await this.repository.dueAutomations(50, after);
@@ -62,6 +67,11 @@ export class MistAutomationWorker {
           if (this.stopped) break;
           const jobKey = JSON.stringify([job.workspaceId, job.id]);
           if (this.inFlight.has(jobKey)) continue;
+          if (this.inFlight.size >= maxGlobalInFlight) {
+            saturationHit = true;
+            this.options.onError?.('AUTOMATION_GLOBAL_IN_FLIGHT_LIMIT');
+            break;
+          }
           this.inFlight.add(jobKey);
           let timedOut = false;
           const runPromise = (async () => {
@@ -109,6 +119,7 @@ export class MistAutomationWorker {
             if (timeoutTimer !== undefined) clearTimeout(timeoutTimer);
           }
         }
+        if (saturationHit) break;
         const next = page.next;
         if (!next) break;
         if (next === after || seenCursors.has(next)) {

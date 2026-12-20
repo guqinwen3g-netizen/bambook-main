@@ -1,6 +1,7 @@
 import { createLogger, format, transports, Logger } from 'winston';
 import DailyRotateFile from 'winston-daily-rotate-file';
 import TransportStream from 'winston-transport';
+import { redactCredentials } from '../mist/redactCredentials';
 
 /**
  * Bambook Agent 结构化日志系统
@@ -19,6 +20,18 @@ import TransportStream from 'winston-transport';
 
 const ALERT_THROTTLE_DEFAULT_MS = 300_000;
 const ALERT_TIMEOUT_MS = 5_000;
+
+function parseAlertWebhookUrl(raw: string): string | null {
+    if (/[\u0000-\u001f\u007f]/.test(raw)) return null;
+    try {
+        const parsed = new URL(raw);
+        if (parsed.protocol !== 'https:' || !parsed.hostname) return null;
+        if (parsed.username || parsed.password) return null;
+        return parsed.toString();
+    } catch {
+        return null;
+    }
+}
 
 interface AlertLogInfo {
     level: string;
@@ -48,12 +61,20 @@ class WebhookAlertTransport extends TransportStream {
         next();
     }
 
+    private sanitizeText(value: unknown): string {
+        const raw = typeof value === 'string' ? value : (JSON.stringify(value) ?? String(value ?? ''));
+        return redactCredentials(raw);
+    }
+
     private throttleKey(info: AlertLogInfo): string {
-        const msg = typeof info.message === 'string' ? info.message : JSON.stringify(info.message);
-        return `${info.level}:${info.component || 'SYSTEM'}:${msg.slice(0, 200)}`;
+        const msg = this.sanitizeText(info.message);
+        const component = this.sanitizeText(info.component || 'SYSTEM');
+        return `${info.level}:${component}:${msg.slice(0, 200)}`;
     }
 
     private async sendAlert(info: AlertLogInfo): Promise<void> {
+        const safeUrl = parseAlertWebhookUrl(this.webhookUrl);
+        if (!safeUrl) return;
         const key = this.throttleKey(info);
         const now = Date.now();
         const last = this.lastSentAt.get(key) || 0;
@@ -62,24 +83,30 @@ class WebhookAlertTransport extends TransportStream {
         // 防 Map 无界增长：超过 1000 个 key 时整体重置（节流窗口短，影响可忽略）
         if (this.lastSentAt.size > 1000) this.lastSentAt.clear();
 
-        const message = typeof info.message === 'string' ? info.message : JSON.stringify(info.message);
+        const message = this.sanitizeText(info.message);
+        const component = this.sanitizeText(info.component || 'SYSTEM');
+        const traceId = this.sanitizeText(info.traceId || 'N/A');
+        const stack = typeof info.stack === 'string' ? redactCredentials(info.stack).slice(0, 1000) : undefined;
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), ALERT_TIMEOUT_MS);
+        (timer as { unref?: () => void }).unref?.();
         try {
-            await fetch(this.webhookUrl, {
+            const res = await fetch(safeUrl, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
+                redirect: 'error',
                 body: JSON.stringify({
                     source: 'bambook-main-api',
                     level: info.level,
-                    component: info.component || 'SYSTEM',
-                    traceId: info.traceId || 'N/A',
+                    component,
+                    traceId,
                     message: message.slice(0, 500),
-                    stack: typeof info.stack === 'string' ? info.stack.slice(0, 1000) : undefined,
+                    stack,
                     timestamp: new Date(now).toISOString()
                 }),
                 signal: controller.signal
             });
+            await res?.body?.cancel?.().catch(() => undefined);
         } finally {
             clearTimeout(timer);
         }
@@ -147,15 +174,20 @@ if (process.env.NODE_ENV === 'production') {
     logger.remove(logger.transports[0]);
 }
 
-// error 级告警外发（默认关闭；BAMBOOK_ALERT_WEBHOOK_URL 非空才挂载）
+// error 级告警外发（默认关闭；BAMBOOK_ALERT_WEBHOOK_URL 非空且为合法 https:// URL 才挂载）
 const ALERT_WEBHOOK_URL = (process.env.BAMBOOK_ALERT_WEBHOOK_URL || '').trim();
 if (ALERT_WEBHOOK_URL) {
-    const throttleMs = Number(process.env.BAMBOOK_ALERT_THROTTLE_MS) || ALERT_THROTTLE_DEFAULT_MS;
-    logger.add(new WebhookAlertTransport({
-        webhookUrl: ALERT_WEBHOOK_URL,
-        minLevel: (process.env.BAMBOOK_ALERT_MIN_LEVEL || 'error').trim(),
-        throttleMs
-    }));
+    const safeAlertWebhookUrl = parseAlertWebhookUrl(ALERT_WEBHOOK_URL);
+    if (safeAlertWebhookUrl) {
+        const throttleMs = Number(process.env.BAMBOOK_ALERT_THROTTLE_MS) || ALERT_THROTTLE_DEFAULT_MS;
+        logger.add(new WebhookAlertTransport({
+            webhookUrl: safeAlertWebhookUrl,
+            minLevel: (process.env.BAMBOOK_ALERT_MIN_LEVEL || 'error').trim(),
+            throttleMs
+        }));
+    } else {
+        logger.warn('BAMBOOK_ALERT_WEBHOOK_URL rejected: only valid https:// URLs are allowed', { component: 'ALERT_WEBHOOK' });
+    }
 }
 
 /**
