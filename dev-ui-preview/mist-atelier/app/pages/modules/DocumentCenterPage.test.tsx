@@ -654,7 +654,11 @@ it('W93 S9 & NICE: prefills blNo from document number, locks issued/released BL 
  expect((getByRole(dialog, 'textbox', { name: '提单号' }) as HTMLInputElement).value).toBe('COSU-9001');
  expect((getByRole(dialog, 'textbox', { name: '提单号' }) as HTMLInputElement).disabled).toBe(false);
  expect((getByRole(dialog, 'combobox', { name: '放货方式' }) as HTMLSelectElement).disabled).toBe(false);
- expect((getByRole(dialog, 'spinbutton', { name: '正本份数' }) as HTMLInputElement).disabled).toBe(false);
+ const originalsInput = getByRole(dialog, 'spinbutton', { name: '正本份数' }) as HTMLInputElement;
+ expect(originalsInput.disabled).toBe(false);
+ expect(originalsInput.min).toBe('1');
+ expect(originalsInput.max).toBe('6');
+ expect(originalsInput.step).toBe('1');
  await click(getByRole(dialog, 'button', { name: '取消' }));
 
  // 1b) Issued BL without bl details locks blNo only, allowing first-time kind and originals selection
@@ -663,7 +667,11 @@ it('W93 S9 & NICE: prefills blNo from document number, locks issued/released BL 
  dialog = getByRole(document.body, 'dialog');
  expect((getByRole(dialog, 'textbox', { name: '提单号' }) as HTMLInputElement).disabled).toBe(true);
  expect((getByRole(dialog, 'combobox', { name: '放货方式' }) as HTMLSelectElement).disabled).toBe(false);
- expect((getByRole(dialog, 'spinbutton', { name: '正本份数' }) as HTMLInputElement).disabled).toBe(false);
+ const issuedOriginalsInput = getByRole(dialog, 'spinbutton', { name: '正本份数' }) as HTMLInputElement;
+ expect(issuedOriginalsInput.disabled).toBe(false);
+ expect(issuedOriginalsInput.min).toBe('1');
+ expect(issuedOriginalsInput.max).toBe('6');
+ expect(issuedOriginalsInput.step).toBe('1');
  await click(getByRole(dialog, 'button', { name: '取消' }));
 
  // 2) Issued BL locks blNo, kind, and originals

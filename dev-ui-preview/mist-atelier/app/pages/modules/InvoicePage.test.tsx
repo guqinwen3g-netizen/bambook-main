@@ -566,12 +566,12 @@ it('W139 Pack E: locks open-time expectedRevision (including 0) across invoice d
   fillForm('作废原因', '重复录入');
   store.value = { ...store.value, workspace: { id: 'space-a', revision: 7 } };
   render();
-  await act(async () => getByRole(voidDlg, 'button', { name: '作废' }).click());
+  await act(async () => getByRole(voidDlg, 'button', { name: '确认作废' }).click());
   expect(store.value.run).toHaveBeenLastCalledWith({ type: 'opening.receivable.void', payload: { invoiceId: 'open-0', reason: '重复录入' } }, { expectedRevision: 0 });
   expect(voidDlg.textContent).toContain('版本冲突');
   // Retry still sends the original open-time revision 0
   store.value.run.mockResolvedValueOnce({ revision: 8, result: {} });
-  await act(async () => getByRole(voidDlg, 'button', { name: '作废' }).click());
+  await act(async () => getByRole(voidDlg, 'button', { name: '确认作废' }).click());
   expect(store.value.run).toHaveBeenLastCalledWith({ type: 'opening.receivable.void', payload: { invoiceId: 'open-0', reason: '重复录入' } }, { expectedRevision: 0 });
 
   // 2) crm.followUp.save sends open-time revision even after background advance
@@ -619,4 +619,54 @@ it('W139 Pack E: locks open-time expectedRevision (including 0) across invoice d
   expect(store.value.run).toHaveBeenCalledTimes(1);
   expect(store.value.run.mock.calls[0]).toHaveLength(1);
   expect(store.value.run.mock.calls[0][0]).toEqual({ type: 'finance.receivable.reject', payload: { invoiceId: 'p', reason: '旧测试兼容' } });
+});
+
+it('W166: uses Confirm invalidation. in en-US for opening void submit button and enforces max bounds on bankCharge and writeoffs', async () => {
+  const s = store.value.state;
+  s.invoices.push({ id: 'open-w166', code: 'OPEN-W166', orderId: '', order: '', customerId: 'customer', customer: '客户', amount: 100, open: 100, currency: 'USD', due: '2099-01-01', financeStatus: 'confirmed', opening: { originalAmount: 100, registeredAt: '2026-10-01', registeredBy: '财务' } });
+  s.allocations = [];
+  s.platform.creditApplications = [];
+  route.id = 'open-w166';
+  render();
+  try {
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    await click('Void beginning registration');
+    const dlg = document.querySelector('[role="dialog"]')!;
+    expect(dlg.textContent).toContain('Confirm invalidation.');
+    expect(dlg.textContent).not.toContain('Cancelled');
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
+
+  // Writeoff difference max accounts for prior unreversed difference writeoffs
+  s.invoices[0].open = 40;
+  s.invoices[0].writeoffs = [{ id: 'wo-1', kind: 'difference', amount: 20, currency: 'USD', reason: '首笔尾差', at: '2026-10-02T00:00:00Z', actor: '财务' }];
+  s.receipts.push({ id: 'r-w166', code: 'BANK-W166', date: '2026-10-02', payer: '客户', amount: 30, remaining: 0, currency: 'USD', ref: 'REF', state: 'matched' });
+  s.allocations = [{ id: 'alloc-w166', receiptId: 'r-w166', invoiceId: 'a', amount: 30, currency: 'USD', createdAt: '2026-10-02', actor: '财务' }];
+  route.id = 'a';
+  render();
+
+  await click('尾差核销');
+  let dlg = getByRole(document.body, 'dialog', { name: '尾差核销 · CI-A' });
+  expect((getByRole(dlg, 'spinbutton', { name: '金额（USD）' }) as HTMLInputElement).max).toBe('30');
+  await act(async () => getByRole(dlg, 'button', { name: '取消' }).click());
+
+  await click('坏账核销');
+  dlg = getByRole(document.body, 'dialog', { name: '坏账核销 · CI-A' });
+  expect((getByRole(dlg, 'spinbutton', { name: '金额（USD）' }) as HTMLInputElement).max).toBe('40');
+  await act(async () => getByRole(dlg, 'button', { name: '取消' }).click());
+
+  await click('红冲更正');
+  dlg = getByRole(document.body, 'dialog', { name: '红冲更正 · CI-A' });
+  expect((getByRole(dlg, 'spinbutton', { name: '红冲金额（USD）' }) as HTMLInputElement).max).toBe('40');
+  await act(async () => getByRole(dlg, 'button', { name: '取消' }).click());
+
+  await click('登记银行扣费');
+  dlg = getByRole(document.body, 'dialog', { name: '登记银行扣费 · CI-A' });
+  expect((getByRole(dlg, 'spinbutton', { name: '扣费金额（USD）' }) as HTMLInputElement).max).toBe('40');
+  await act(async () => getByRole(dlg, 'button', { name: '取消' }).click());
 });

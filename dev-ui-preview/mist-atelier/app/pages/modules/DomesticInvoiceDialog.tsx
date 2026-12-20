@@ -1,5 +1,5 @@
 import React from 'react';
-import { uiText, ui } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { Banner, Button, Dialog, Facts, Field, FormGrid, Segmented, Select, TextInput } from '../../../../../components/mist';
 import type { MistCommand, MistOrder, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { isActiveMistInvoice, lineAmountMinor, mistMoneyMinor } from '../../../../../server/src/shared/mistWorkspacePure';
@@ -87,6 +87,7 @@ export function DomesticInvoiceDialog({
   onClose,
   onSubmit,
 }: DomesticInvoiceDialogProps) {
+  useInterfaceLanguage();
   const { workspace } = useMistWorkspace();
   const workspaceId = workspace?.id ?? '';
   const orders = React.useMemo(() => domesticInvoiceEligibleOrders(state), [state]);
@@ -326,7 +327,8 @@ export function DomesticInvoiceDialog({
                     const rem = orderRemainingMinor(state, o);
                     return {
                       value: o.id,
-                      label: rem === null ? `${o.code} · ${o.customer} · —` : `${o.code} · ${o.customer} · 余 ${fmt(rem / 100, 2)} CNY`,
+                      label: rem === null ? `${o.code} · ${o.customer} · —` : `${o.code} · ${o.customer}${ui` · 余 `}${fmt(rem / 100, 2)} CNY`,
+                      preserveLabel: true,
                     };
                   }),
                 ]}

@@ -270,3 +270,64 @@ it('W144: locks expectedRevision across ClaimCoordination actions, preserves on 
   await openEditor.mock.calls.at(-1)![0].submit({ supplierId: sup.id, factoryChannel: '电话', note: '' });
   expect(command).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'platform.claim.notify' }), { expectedRevision: expectedRev + 5 });
 });
+
+it('W166: allows decimal affectedQuantity (step 0.0001), shows — when recovery deduction fails, caps settle amount at remaining, and wraps actions column', async () => {
+  const sup = supplier();
+  const claim = claimFor({
+    coordination: {
+      notices: [],
+      verifications: [],
+      recoveries: [{
+        id: 'rec-w166',
+        supplierId: sup.id,
+        supplierName: sup.name,
+        currency: 'USD',
+        requested: 100,
+        agreed: 80,
+        method: 'mixed',
+        basis: '色差追偿',
+        state: 'Agreed',
+        createdAt: '2026-10-14T00:00:00Z',
+        createdBy: '业务员',
+        createdById: 'me',
+        events: [],
+      }],
+    },
+  });
+  // Corrupt a deduction entry linked to this recovery so recoveryDeductedMinor throws
+  (state as any).payables = {
+    ...(state as any).payables,
+    deductions: [{
+      id: 'ded-bad',
+      code: 'DED-BAD',
+      recoveryId: 'rec-w166',
+      billId: 'b-1',
+      billCode: 'BILL-1',
+      amount: Number.NaN,
+      currency: 'USD',
+      at: '2026-10-14T00:00:00Z',
+      actor: '财务',
+    }],
+  };
+  const { openEditor } = await mount(claim, { write: true, qc: true, finance: true, approve: true }, 'other');
+  expect(host.textContent).toContain('已从货款扣 —');
+  expect(host.textContent).not.toContain('已从货款扣 0.00');
+  const actionsWrap = button('对应到账')!.closest('.mist-row') as HTMLElement | null;
+  expect(actionsWrap?.style.flexWrap).toBe('wrap');
+
+  await act(async () => button('记录质检核实')!.click());
+  const verifySpec = openEditor.mock.calls.at(-1)![0];
+  const qtyField = verifySpec.fields.find((item: any) => item.key === 'affectedQuantity');
+  expect(qtyField.min).toBe(0);
+  expect(qtyField.step).toBe('0.0001');
+  expect(button('对应到账')?.disabled).toBe(true);
+  expect(button('改为工厂付款')).toBeUndefined();
+
+  // Healthy deduction data: settle dialog enforces max = remaining
+  (state as any).payables = { ...(state as any).payables, deductions: [] };
+  const healthy = await mount(claim, { write: true, qc: true, finance: true, approve: true }, 'other');
+  await act(async () => button('对应到账')!.click());
+  const settleSpec = healthy.openEditor.mock.calls.at(-1)![0];
+  const amountField = settleSpec.fields.find((item: any) => item.key === 'amount');
+  expect(amountField.max).toBe(80);
+});
