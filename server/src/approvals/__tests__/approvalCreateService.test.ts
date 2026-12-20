@@ -354,12 +354,16 @@ describe('approvalCreateService: DR-007 单人单次防重', () => {
   });
 
   it('空白 companyId 归一化为 null，避免空串写入 @db.Uuid 字段', async () => {
-    const { prisma, auditCreate, routingService } = makeDeps();
+    const { prisma, approvalFindFirst, auditCreate, routingService } = makeDeps();
     const svc = createApprovalCreateService({ prisma, routingService: routingService as any });
     await svc.createBusinessApproval({
       ...baseInput,
       companyId: '   ',
       clientSuppliedReviewerId: 'u_spoof',
+    });
+    expect(approvalFindFirst.mock.calls[0][0].where.reviewer).toEqual({
+      status: 'active',
+      deletedAt: null,
     });
     expect(auditCreate.mock.calls[0][0].data.companyId).toBeNull();
   });

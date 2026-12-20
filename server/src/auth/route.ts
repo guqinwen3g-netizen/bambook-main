@@ -1059,7 +1059,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
     }
     let payload: ReturnType<typeof auth.verifyToken>;
     try { payload = auth.verifyToken(token); } catch { return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' }); }
-    if (!payload || typeof payload.userId !== 'string' || !payload.userId || (payload as any).kind === 'customer') {
+    if (!payload || typeof payload.userId !== 'string' || !payload.userId.trim() || (payload as any).kind === 'customer') {
       clearSessionCookie(res);
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
     }

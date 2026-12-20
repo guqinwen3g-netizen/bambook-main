@@ -643,6 +643,9 @@ export function parseSafeExternalHttpUrl(raw: unknown): URL | null {
         if (parsed.username || parsed.password) {
             return null;
         }
+        if (parsed.href.length > MAX_EXTERNAL_URL_LENGTH) {
+            return null;
+        }
         return parsed;
     } catch {
         return null;

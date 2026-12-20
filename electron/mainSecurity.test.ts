@@ -91,6 +91,8 @@ describe('Electron mainWindow subframe navigation & preload main-frame isolation
             'https://example.com/\u0000',
             'https://user:pass@example.com/',
             'https://user@example.com/',
+            'https://:pass@example.com/',
+            `https://example.com/${'é'.repeat(500)}`,
             'file:///etc/passwd',
             'javascript:alert(1)',
             'data:text/html,<script>alert(1)</script>',
