@@ -513,7 +513,7 @@ export function DocumentCenterPage() {
       fields: [
         { ...field('blNo', '提单号'), ...(lockBlNo ? { readonly: true } : {}) },
         { ...field('kind', '放货方式', 'select', true, (Object.keys(BL_KIND_LABEL) as BillOfLadingKind[]).map(value => ({ value, label: BL_KIND_LABEL[value] }))), ...(lockKind ? { readonly: true } : {}) },
-        { ...field('originals', '正本份数', 'number'), when: { key: 'kind', values: ['original'] }, ...(lockOriginals ? { readonly: true } : {}) },
+        { ...field('originals', '正本份数', 'number'), min: 1, max: 6, step: '1', when: { key: 'kind', values: ['original'] }, ...(lockOriginals ? { readonly: true } : {}) },
         ...(si.length ? [field('siDocumentId', '提单补料', 'select', false, [{ value: '', label: '未关联' }, ...si.map(x => ({ value: x.id, label: `${x.number} · V${x.version}` }))])] : []),
         ...(!d.bl?.draftConfirmed ? [field('confirmDraft', '提单草稿核对依据', 'textarea', false)] : []),
         ...(d.bl?.draftConfirmed && !d.bl.released ? [{ ...field('release', '电放 / 放货依据', 'textarea', false), when: { key: 'kind', values: ['telex', 'seaway'] } }] : [])],

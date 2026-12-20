@@ -485,4 +485,32 @@ describe('W28 DomesticInvoiceDialog overflow cap alignment & useUnsavedGuard', (
     expect(orderSelect.value).toBe(order.id);
     expect((getByLabelText(dialog, '含税总额（CNY）') as HTMLInputElement).value).toBe('5000.00');
   });
+
+  it('W166: localizes domestic order remaining option label in en-US while preserving customer name verbatim', async () => {
+    const { setInterfaceLanguage, ensureEnglishCatalogue } = await import('../../../../../services/interfaceLanguage');
+    const { state, order } = makeDomesticState({ qty: 10, price: 100 });
+    order.customer = '确认关闭';
+    wsMock.workspace = { id: 'ws-w166', revision: 1 };
+    try {
+      await act(async () => {
+        setInterfaceLanguage('en-US');
+        await ensureEnglishCatalogue();
+      });
+      act(() => {
+        root.render(
+          <MistRoot>
+            <ToastProvider>
+              <DomesticInvoiceDialog open state={state} initialOrderId={order.id} onClose={vi.fn()} onSubmit={vi.fn()} />
+            </ToastProvider>
+          </MistRoot>,
+        );
+      });
+      const dialog = getByRole(document.body, 'dialog', { name: 'Issue domestic VAT invoice' });
+      const option = [...dialog.querySelectorAll('option')].find(el => el.value === order.id)!;
+      expect(option.textContent).toBe(`${order.code} · 确认关闭 · bal 1,000.00 CNY`);
+    } finally {
+      act(() => { setInterfaceLanguage('zh-CN'); });
+      localStorage.removeItem('bambook.device.locale');
+    }
+  });
 });

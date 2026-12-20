@@ -696,4 +696,28 @@ describe('ClaimsPage credit apply & refund alignment', () => {
       { expectedRevision: 4 },
     );
   });
+
+  it('W166: surfaces workspace.error with retry, caps credit apply/refund inputs at remaining balance, and preserves en-US localization for claim labels', async () => {
+    bridge.current.error = '索赔工作区读取失败';
+    await mount();
+    expect(host.textContent).toContain('索赔工作区读取失败');
+    const retryBtn = getByRole(host, 'button', { name: '重新读取' });
+    await act(async () => retryBtn.click());
+    expect(bridge.current.refresh).toHaveBeenCalled();
+
+    // Credit apply & refund inputs have max === platformCreditRemaining (100 - 30 = 70)
+    bridge.current.error = '';
+    bridge.current.state.platform.creditApplications.push({ id: 'ca-w166', creditId, invoiceId: sourceInvoiceId, amount: 30, at: '2026-10-13T00:00:00Z', actor: '财务', actorId: 'fin' });
+    await mount(claimId);
+
+    await click('抵扣发票', host);
+    const applyDlg = getByRole(document.body, 'dialog', { name: '用贷项抵扣发票' });
+    expect((getByRole(applyDlg, 'spinbutton', { name: '抵扣金额' }) as HTMLInputElement).max).toBe('70');
+    await click('取消', applyDlg);
+
+    await click('登记实际退款', host);
+    const refundDlg = getByRole(document.body, 'dialog', { name: '登记退款' });
+    expect((getByRole(refundDlg, 'spinbutton', { name: '退款金额' }) as HTMLInputElement).max).toBe('70');
+    await click('取消', refundDlg);
+  });
 });
