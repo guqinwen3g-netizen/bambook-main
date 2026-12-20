@@ -977,4 +977,387 @@ describe('W67-Fix-B ProductionPage hardening', () => {
    localStorage.removeItem('bambook.device.locale');
   }
  });
+
+ it('W138-Pack-C: captures open-time expectedRevision for drawer update, kanban move, and all operation dialogs including revision 0', async () => {
+  const fillArea = async (dialog: HTMLElement, label: string, value: string) => {
+   const area = getByRole(dialog, 'textbox', { name: label }) as HTMLTextAreaElement;
+   await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(area, value);
+    area.dispatchEvent(new Event('input', { bubbles: true }));
+   });
+  };
+  const fillInput = async (dialog: HTMLElement, label: string, value: string) => {
+   const input = getByLabelText(dialog, label) as HTMLInputElement;
+   await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+   });
+  };
+  const dragEvent = (node: HTMLElement, type: string) => {
+   const e = new Event(type, { bubbles: true, cancelable: true });
+   node.dispatchEvent(e);
+  };
+  const rerenderWithRev = async (rev: number, route: Route = { view: 'production-board', productionId: 'production-b' }) => {
+   bridge.workspace = { id: 'ws-test', revision: rev };
+   await act(async () => {
+    root!.render(
+     <React.StrictMode><MistRoot><ToastProvider><Nav.Provider value={{ route, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><ProductionPage /></Nav.Provider></ToastProvider></MistRoot></React.StrictMode>,
+    );
+   });
+  };
+  const setQuantityBasisTotal = () => {
+   const g = bridge.state!.orders[0].governance!;
+   for (const contract of [g.contract, g.approvedSnapshot!.contract]) {
+    contract.quantityBasis = 'total';
+    contract.quantityBasisNote = '按总量核对';
+   }
+  };
+  bridge.run.mockResolvedValue({ requestId: 'ok', revision: 1, result: {} });
+
+  // 1) Drawer production.update captures open-time rev 4 (and ignores background bump to 7)
+  bridge.workspace = { id: 'ws-test', revision: 4 };
+  await mount({ view: 'production-board', productionId: 'production-b' });
+  await rerenderWithRev(7);
+  await fill('生产进度（%）', '30');
+  bridge.run.mockClear();
+  await click('保存进度');
+  expect(bridge.run).toHaveBeenCalledWith(
+   expect.objectContaining({ type: 'production.update', payload: expect.objectContaining({ id: 'production-b', pct: 30 }) }),
+   { expectedRevision: 4 },
+  );
+
+  // 1b) Drawer production.update expectedRevision === 0 boundary
+  bridge.workspace = { id: 'ws-test', revision: 0 };
+  await mount({ view: 'production-board', productionId: 'production-b' });
+  await rerenderWithRev(3);
+  await fill('生产进度（%）', '10');
+  bridge.run.mockClear();
+  await click('保存进度');
+  expect(bridge.run).toHaveBeenCalledWith(
+   expect.objectContaining({ type: 'production.update', payload: expect.objectContaining({ id: 'production-b', pct: 10 }) }),
+   { expectedRevision: 0 },
+  );
+
+  // 2) Kanban production.move captures drag-open rev 5 (and ignores background bump to 8)
+  bridge.workspace = { id: 'ws-test', revision: 5 };
+  await mount({ view: 'production-board' });
+  await range('全部');
+  const card = getByRole(host, 'button', { name: /未来分支乙/ });
+  const targetCol = host.querySelectorAll<HTMLElement>('.mist-kb-col')[1];
+  act(() => { dragEvent(card, 'dragstart'); dragEvent(targetCol, 'dragover'); dragEvent(targetCol, 'drop'); });
+  const moveDialog = getByRole(document.body, 'dialog', { name: /PROD-B 移至/ });
+  await rerenderWithRev(8, { view: 'production-board' });
+  bridge.run.mockClear();
+  await act(async () => getByRole(moveDialog, 'button', { name: '确认移动' }).click());
+  expect(bridge.run).toHaveBeenCalledWith(
+   expect.objectContaining({ type: 'production.move', payload: expect.objectContaining({ id: 'production-b' }) }),
+   { expectedRevision: 5 },
+  );
+
+  // 3) Unreleased branch: plan (rev 0 boundary) & release (rev 6 -> 9)
+  const fact = bridge.state!.fulfillment.productionFacts.find(f => f.productionId === 'production-b')!;
+  const savedRelease = fact.release;
+  fact.release = undefined;
+  bridge.workspace = { id: 'ws-test', revision: 0 };
+  await mount({ view: 'production-board', productionId: 'production-b' });
+  await click('登记生产尺码');
+  const planDialog = getByRole(document.body, 'dialog', { name: '登记生产分支尺码' });
+  await rerenderWithRev(2);
+  bridge.run.mockClear();
+  await act(async () => getByRole(planDialog, 'button', { name: '保存' }).click());
+  expect(bridge.run).toHaveBeenCalledWith(
+   expect.objectContaining({ type: 'fulfillment.production.plan', payload: expect.objectContaining({ productionId: 'production-b' }) }),
+   { expectedRevision: 0 },
+  );
+
+  bridge.workspace = { id: 'ws-test', revision: 6 };
+  await rerenderWithRev(6);
+  const gate = document.querySelector('[data-release-gate]') as HTMLElement;
+  await act(async () => within(gate).getByRole('button', { name: '放行开产' }).click());
+  const releaseDialog = getByRole(document.body, 'dialog', { name: '放行开产' });
+  await fillArea(releaseDialog, '放行依据', '样衣确认');
+  await rerenderWithRev(9);
+  bridge.run.mockClear();
+  await act(async () => getByRole(releaseDialog, 'button', { name: '保存' }).click());
+  expect(bridge.run).toHaveBeenCalledWith(
+   expect.objectContaining({ type: 'fulfillment.production.release', payload: { productionId: 'production-b', note: '样衣确认' } }),
+   { expectedRevision: 6 },
+  );
+
+  // 4) Released branch: delay (rev 10 -> 12), hold (rev 11 -> 13), resume (rev 12 -> 14), complete (rev 13 -> 15)
+  fact.release = savedRelease;
+  setQuantityBasisTotal();
+  bridge.workspace = { id: 'ws-test', revision: 10 };
+  await mount({ view: 'production-board', productionId: 'production-b' });
+  await click('登记延期');
+  const delayDialog = getByRole(document.body, 'dialog', { name: '登记延期' });
+  const nextDue = `${Number(lastDue.slice(0, 4))}-08-10`;
+  await fillInput(delayDialog, '新交期', nextDue);
+  await fillArea(delayDialog, '延期原因', '面料复染');
+  await rerenderWithRev(12);
+  bridge.run.mockClear();
+  await act(async () => getByRole(delayDialog, 'button', { name: '保存延期' }).click());
+  expect(bridge.run).toHaveBeenCalledWith(
+   expect.objectContaining({ type: 'production.update', payload: expect.objectContaining({ id: 'production-b', due: nextDue }) }),
+   { expectedRevision: 10 },
+  );
+
+  bridge.workspace = { id: 'ws-test', revision: 11 };
+  await rerenderWithRev(11);
+  await click('异常暂停');
+  const holdDialog = getByRole(document.body, 'dialog', { name: '异常暂停生产' });
+  await fillArea(holdDialog, '暂停原因', '色差待复染');
+  await rerenderWithRev(13);
+  bridge.run.mockClear();
+  await act(async () => getByRole(holdDialog, 'button', { name: '确认暂停' }).click());
+  expect(bridge.run).toHaveBeenCalledWith(
+   expect.objectContaining({ type: 'fulfillment.production.hold', payload: { productionId: 'production-b', category: 'quality', reason: '色差待复染' } }),
+   { expectedRevision: 11 },
+  );
+
+  fact.hold = { at: context.now, actor: '业务员', category: 'quality', reason: '色差待复染' };
+  bridge.workspace = { id: 'ws-test', revision: 12 };
+  await mount({ view: 'production-board', productionId: 'production-b' });
+  await click('恢复生产');
+  const resumeDialog = getByRole(document.body, 'dialog', { name: '恢复生产' });
+  await fillArea(resumeDialog, '恢复依据', '复染通过');
+  await rerenderWithRev(14);
+  bridge.run.mockClear();
+  await act(async () => getByRole(resumeDialog, 'button', { name: '恢复生产' }).click());
+  expect(bridge.run).toHaveBeenCalledWith(
+   expect.objectContaining({ type: 'fulfillment.production.resume', payload: { productionId: 'production-b', note: '复染通过' } }),
+   { expectedRevision: 12 },
+  );
+
+  fact.hold = undefined;
+  bridge.workspace = { id: 'ws-test', revision: 13 };
+  await mount({ view: 'production-board', productionId: 'production-b' });
+  await click('登记最终完工数量');
+  const completeDialog = getByRole(document.body, 'dialog', { name: '登记最终实际完工' });
+  await fillInput(completeDialog, '最终实际完工数量（件）', '18');
+  await fillArea(completeDialog, '最终点数及完工依据', '点数 18 件');
+  await rerenderWithRev(15);
+  bridge.run.mockClear();
+  await act(async () => getByRole(completeDialog, 'button', { name: '保存' }).click());
+  expect(bridge.run).toHaveBeenCalledWith(
+   expect.objectContaining({ type: 'fulfillment.production.complete', payload: expect.objectContaining({ productionId: 'production-b', quantity: 18 }) }),
+   { expectedRevision: 13 },
+  );
+
+  // 5) Completed branch with quantity diff: acceptCompletion (rev 14 -> 16) & complete.reverse (rev 15 -> 17)
+  fact.completion = { quantity: 18, sizeQuantities: [], date: '2026-10-10', evidence: '点数 18 件', fileIds: [], actor: '业务员', at: context.now };
+  bridge.workspace = { id: 'ws-test', revision: 14 };
+  await mount({ view: 'production-board', productionId: 'production-b' });
+  await click('客户接受数量差异');
+  const acceptDialog = getByRole(document.body, 'dialog', { name: '登记客户接受数量差异' });
+  await fillArea(acceptDialog, '客户明确接受最终数量的依据', '客户邮件同意');
+  await rerenderWithRev(16);
+  bridge.run.mockClear();
+  await act(async () => getByRole(acceptDialog, 'button', { name: '保存' }).click());
+  expect(bridge.run).toHaveBeenCalledWith(
+   expect.objectContaining({ type: 'fulfillment.production.acceptCompletion', payload: { productionId: 'production-b', note: '客户邮件同意' } }),
+   { expectedRevision: 14 },
+  );
+
+  bridge.workspace = { id: 'ws-test', revision: 15 };
+  await rerenderWithRev(15);
+  await click('撤回误登记完工');
+  const reverseDialog = getByRole(document.body, 'dialog', { name: '撤回误登记完工' });
+  await fillArea(reverseDialog, '撤回原因', '点数录入有误');
+  await rerenderWithRev(17);
+  bridge.run.mockClear();
+  await act(async () => getByRole(reverseDialog, 'button', { name: '确认撤回' }).click());
+  expect(bridge.run).toHaveBeenCalledWith(
+   expect.objectContaining({ type: 'fulfillment.production.complete.reverse', payload: { productionId: 'production-b', reason: '点数录入有误' } }),
+   { expectedRevision: 15 },
+  );
+ });
+
+ it('W138-Pack-C R2: rebases clean drawer after own child ops, keeps dirty drawer un-rebased, clears missing-rev baseline, and locks openQuickSample', async () => {
+  const fillArea = async (dialog: HTMLElement, label: string, value: string) => {
+   const area = getByRole(dialog, 'textbox', { name: label }) as HTMLTextAreaElement;
+   await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(area, value);
+    area.dispatchEvent(new Event('input', { bubbles: true }));
+   });
+  };
+  const fillInput = async (dialog: HTMLElement, label: string, value: string) => {
+   const input = getByLabelText(dialog, label) as HTMLInputElement;
+   await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+   });
+  };
+  const rerenderWithRev = async (rev: number, route: Route = { view: 'production-board', productionId: 'production-b' }) => {
+   bridge.workspace = { id: 'ws-test', revision: rev };
+   await act(async () => {
+    root!.render(
+     <React.StrictMode><MistRoot><ToastProvider><Nav.Provider value={{ route, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><ProductionPage /></Nav.Provider></ToastProvider></MistRoot></React.StrictMode>,
+    );
+   });
+  };
+  const runAndAdvance = (nextRev: number) =>
+   bridge.run.mockImplementationOnce(async (command: MistCommand) => {
+    const result = applyMistCommand(bridge.state!, command, context);
+    bridge.state = result.state;
+    bridge.workspace = { id: 'ws-test', revision: nextRev };
+    return { requestId: `r-${nextRev}`, revision: nextRev, result: result.result };
+   });
+
+  // 1) Clean drawer: release (10 -> 11) -> immediate save sends rev 11 and keeps release risk
+  const branch = bridge.state!.productions.find(p => p.id === 'production-b')!;
+  const fact = bridge.state!.fulfillment.productionFacts.find(f => f.productionId === 'production-b')!;
+  const savedRelease = fact.release;
+  fact.release = undefined;
+  branch.risk = '旧风险说明';
+  bridge.workspace = { id: 'ws-test', revision: 10 };
+  await mount({ view: 'production-board', productionId: 'production-b' });
+  const gate = document.querySelector('[data-release-gate]') as HTMLElement;
+  await act(async () => within(gate).getByRole('button', { name: '放行开产' }).click());
+  const releaseDialog = getByRole(document.body, 'dialog', { name: '放行开产' });
+  await fillArea(releaseDialog, '放行依据', '产前样确认');
+  bridge.run.mockReset();
+  runAndAdvance(11);
+  await act(async () => getByRole(releaseDialog, 'button', { name: '保存' }).click());
+  expect(bridge.run).toHaveBeenCalledWith(
+   expect.objectContaining({ type: 'fulfillment.production.release' }),
+   { expectedRevision: 10 },
+  );
+  // Save immediately in the same drawer -> must use rev 11 and synced risk ('')
+  bridge.run.mockReset().mockResolvedValueOnce({ requestId: 'save-12', revision: 12, result: {} });
+  await click('保存进度');
+  expect(bridge.run).toHaveBeenCalledWith(
+   expect.objectContaining({ type: 'production.update', payload: expect.objectContaining({ id: 'production-b', risk: '' }) }),
+   { expectedRevision: 11 },
+  );
+
+  // 2) Clean drawer: hold -> resume (20 -> 21) -> immediate save sends rev 21 and clears hold risk
+  const fact2 = bridge.state!.fulfillment.productionFacts.find(f => f.productionId === 'production-b')!;
+  fact2.release = savedRelease;
+  fact2.hold = { at: context.now, actor: '业务员', category: 'quality', reason: '色差待复染' };
+  bridge.state!.productions.find(p => p.id === 'production-b')!.risk = '异常暂停（质量问题）：色差待复染';
+  bridge.workspace = { id: 'ws-test', revision: 20 };
+  await mount({ view: 'production-board', productionId: 'production-b' });
+  await click('恢复生产');
+  const resumeDialog = getByRole(document.body, 'dialog', { name: '恢复生产' });
+  await fillArea(resumeDialog, '恢复依据', '复染通过');
+  bridge.run.mockReset();
+  runAndAdvance(21);
+  await act(async () => getByRole(resumeDialog, 'button', { name: '恢复生产' }).click());
+  expect(bridge.run).toHaveBeenCalledWith(
+   expect.objectContaining({ type: 'fulfillment.production.resume' }),
+   { expectedRevision: 20 },
+  );
+  bridge.run.mockReset().mockResolvedValueOnce({ requestId: 'save-22', revision: 22, result: {} });
+  await click('保存进度');
+  expect(bridge.run).toHaveBeenCalledWith(
+   expect.objectContaining({ type: 'production.update', payload: expect.objectContaining({ id: 'production-b', risk: '' }) }),
+   { expectedRevision: 21 },
+  );
+
+  // 3) Clean drawer: delay (30 -> 31) -> immediate save sends rev 31 and preserves new due/risk
+  bridge.workspace = { id: 'ws-test', revision: 30 };
+  await mount({ view: 'production-board', productionId: 'production-b' });
+  await click('登记延期');
+  const delayDialog = getByRole(document.body, 'dialog', { name: '登记延期' });
+  const nextDue = `${Number(lastDue.slice(0, 4))}-08-15`;
+  await fillInput(delayDialog, '新交期', nextDue);
+  await fillArea(delayDialog, '延期原因', '辅料晚到');
+  bridge.run.mockReset();
+  runAndAdvance(31);
+  await act(async () => getByRole(delayDialog, 'button', { name: '保存延期' }).click());
+  expect(bridge.run).toHaveBeenCalledWith(
+   expect.objectContaining({ type: 'production.update', payload: expect.objectContaining({ due: nextDue }) }),
+   { expectedRevision: 30 },
+  );
+  bridge.run.mockReset().mockResolvedValueOnce({ requestId: 'save-32', revision: 32, result: {} });
+  await click('保存进度');
+  expect(bridge.run).toHaveBeenCalledWith(
+   expect.objectContaining({
+    type: 'production.update',
+    payload: expect.objectContaining({
+     id: 'production-b',
+     due: nextDue,
+     risk: expect.stringContaining('辅料晚到'),
+    }),
+   }),
+   { expectedRevision: 31 },
+  );
+
+  // 4) Dirty drawer: user edited pct=45 -> openDelay succeeds (40 -> 41) -> must NOT overwrite draft or rebase drawerRevisionRef
+  bridge.workspace = { id: 'ws-test', revision: 40 };
+  await mount({ view: 'production-board', productionId: 'production-b' });
+  const pctInput = await fill('生产进度（%）', '45');
+  await click('登记延期');
+  const dirtyDelayDialog = getByRole(document.body, 'dialog', { name: '登记延期' });
+  const nextDue2 = `${Number(lastDue.slice(0, 4))}-09-01`;
+  await fillInput(dirtyDelayDialog, '新交期', nextDue2);
+  await fillArea(dirtyDelayDialog, '延期原因', '船期调整');
+  bridge.run.mockReset();
+  runAndAdvance(41);
+  await act(async () => getByRole(dirtyDelayDialog, 'button', { name: '保存延期' }).click());
+  expect(pctInput.value).toBe('45');
+  bridge.run.mockReset().mockResolvedValueOnce({ requestId: 'save-dirty', revision: 42, result: {} });
+  await click('保存进度');
+  expect(bridge.run).toHaveBeenCalledWith(
+   expect.objectContaining({
+    type: 'production.update',
+    payload: expect.objectContaining({ id: 'production-b', pct: 45, due: nextDue }),
+   }),
+   { expectedRevision: 40 },
+  );
+
+  // 5) Clean drawer: missing receipt.revision clears drawerRevisionRef instead of pinning stale rev 50
+  bridge.workspace = { id: 'ws-test', revision: 50 };
+  await mount({ view: 'production-board', productionId: 'production-b' });
+  await click('登记延期');
+  const noRevDelayDialog = getByRole(document.body, 'dialog', { name: '登记延期' });
+  const nextDue3 = `${Number(lastDue.slice(0, 4))}-09-10`;
+  await fillInput(noRevDelayDialog, '新交期', nextDue3);
+  await fillArea(noRevDelayDialog, '延期原因', '补货确认');
+  bridge.run.mockReset().mockResolvedValueOnce(undefined);
+  await act(async () => getByRole(noRevDelayDialog, 'button', { name: '保存延期' }).click());
+  bridge.run.mockReset().mockResolvedValueOnce({ requestId: 'after-missing-rev', revision: 52, result: {} });
+  await click('保存进度');
+  expect(bridge.run).toHaveBeenCalledWith(
+   expect.objectContaining({ type: 'production.update', payload: expect.objectContaining({ id: 'production-b', due: nextDue3 }) }),
+  );
+
+  // 6) openQuickSample locks open-time expectedRevision across background bumps
+  const quickFact = bridge.state!.fulfillment.productionFacts.find(f => f.productionId === 'production-b')!;
+  quickFact.release = undefined;
+  bridge.state!.fulfillment.samples = bridge.state!.fulfillment.samples.filter(s => s.source.kind !== 'orderLine' || s.source.productionId !== 'production-b');
+  bridge.workspace = { id: 'ws-test', revision: 60 };
+  await mount({ view: 'production-board', productionId: 'production-b' });
+  await click('快捷登记');
+  const sampleDialog = getByRole(document.body, 'dialog', { name: /快捷登记/ });
+  await rerenderWithRev(64);
+  bridge.run.mockReset().mockResolvedValueOnce({ requestId: 'sample-rebase', revision: 62, result: {} });
+  await act(async () => getByRole(sampleDialog, 'button', { name: '登记样品' }).click());
+  expect(bridge.run).toHaveBeenCalledWith(
+   expect.objectContaining({ type: 'fulfillment.samples.create' }),
+   { expectedRevision: 60 },
+  );
+  // 60 -> 62 auto-rebase proves a concurrent commit interleaved at 61, so drawer lock must stay at 60
+  bridge.run.mockReset().mockResolvedValueOnce({ requestId: 'save-after-rebase', revision: 63, result: {} });
+  await click('保存进度');
+  expect(bridge.run).toHaveBeenCalledWith(
+   expect.objectContaining({ type: 'production.update', payload: expect.objectContaining({ id: 'production-b' }) }),
+   { expectedRevision: 60 },
+  );
+
+  // 6b) openQuickSample 60 -> 61 (no interleaved commit) cleanly advances drawer lock to 61
+  bridge.workspace = { id: 'ws-test', revision: 60 };
+  await mount({ view: 'production-board', productionId: 'production-b' });
+  await click('快捷登记');
+  const sampleDialogSeq = getByRole(document.body, 'dialog', { name: /快捷登记/ });
+  bridge.run.mockReset().mockResolvedValueOnce({ requestId: 'sample-seq', revision: 61, result: {} });
+  await act(async () => getByRole(sampleDialogSeq, 'button', { name: '登记样品' }).click());
+  bridge.run.mockReset().mockResolvedValueOnce({ requestId: 'save-after-seq', revision: 62, result: {} });
+  await click('保存进度');
+  expect(bridge.run).toHaveBeenCalledWith(
+   expect.objectContaining({ type: 'production.update', payload: expect.objectContaining({ id: 'production-b' }) }),
+   { expectedRevision: 61 },
+  );
+ });
 });
