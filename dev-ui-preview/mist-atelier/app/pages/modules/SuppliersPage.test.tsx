@@ -859,7 +859,8 @@ describe('W67-Fix-A: DetailBlock hierarchy, bare attachments/history & Suppliers
     const fs = await import('node:fs');
     const path = await import('node:path');
     const css = fs.readFileSync(path.resolve(__dirname, '../../../../../styles/mist/patterns.css'), 'utf8');
-    expect(css).toContain('.mist-page:has([data-supplier-detail]) { padding-bottom: 84px; }');
+    expect(css).toMatch(/\.mist-scroll\s*\{[^}]*padding:\s*8px 32px 88px;/);
+    expect(css).not.toMatch(/\.mist-page:has\(\[data-supplier-detail\]\)\s*\{\s*padding-bottom:/);
     expect(css).toContain('[data-supplier-detail] [data-detail-block] { scroll-margin-bottom: 112px; }');
     await mount(named('华盛毛纺').id, 'full');
     const detail = host.querySelector('[data-supplier-detail]');

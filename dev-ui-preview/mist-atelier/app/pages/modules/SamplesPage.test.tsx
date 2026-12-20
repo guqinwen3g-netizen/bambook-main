@@ -1022,7 +1022,9 @@ it('W109: exposes safe bottom clearance and sticky ledger card hooks for Samples
   const fs = await import('node:fs');
   const path = await import('node:path');
   const css = fs.readFileSync(path.resolve(__dirname, '../../../../../styles/mist/patterns.css'), 'utf8');
-  expect(css).toMatch(/\.mist-page:has\(\[data-sample-detail\],\s*\[data-samples-list\]\),\s*\[data-samples-wizard\]\s*>\s*\.mist-page\s*\{\s*padding-bottom:\s*84px;\s*\}/);
+  expect(css).toMatch(/\.mist-scroll\s*\{[^}]*padding:\s*8px 32px 88px;/);
+  expect(css).not.toMatch(/\.mist-page:has\(\[data-sample-detail\],\s*\[data-samples-list\]\)/);
+  expect(css).not.toMatch(/\[data-samples-wizard\]\s*>\s*\.mist-page\s*\{\s*padding-bottom:/);
   expect(css).toContain('[data-samples-wizard] .mist-wizard > .mist-card { scroll-margin-bottom: 112px; }');
   expect(css).toMatch(/@media\s*\(min-width:\s*1181px\)\s*\{[\s\S]*?\.mist-split\s*>\s*\[data-samples-list\]\s*\{[\s\S]*?position:\s*sticky;[\s\S]*?overflow-y:\s*auto;/);
 });

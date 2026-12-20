@@ -54,7 +54,8 @@ describe('QcSampling fabric four-point inspection', () => {
     expect((widthSelect.closest('.mist-row') as HTMLElement).classList.contains('mist-qc-unit-tools')).toBe(true);
     const patternsCss = fs.readFileSync(path.resolve(process.cwd(), 'styles/mist/patterns.css'), 'utf8');
     expect(patternsCss).toMatch(/\.mist-qc-unit-tools\s*>\s*\.mist-select-field\s*\{[^}]*flex:\s*0 0 auto;[^}]*max-width:\s*100%;/);
-    expect(patternsCss).toMatch(/\.mist-page:has\(\[data-qc-detail\]\)\s*\{\s*padding-bottom:\s*72px;\s*\}/);
+    expect(patternsCss).toMatch(/\.mist-scroll\s*\{[^}]*padding:\s*8px 32px 88px;/);
+    expect(patternsCss).not.toMatch(/\.mist-page:has\(\[data-qc-detail\]\)\s*\{\s*padding-bottom:/);
     expect(patternsCss).toMatch(/\[data-qc-detail\]\s+\[data-qc-report\]\s*\{\s*scroll-margin-bottom:\s*112px;\s*\}/);
     expect(host.textContent).toContain('请填写扣分');
     expect(host.textContent).not.toContain('验布判定');

@@ -2162,7 +2162,8 @@ it('W110: reserves bottom safe clearance via [data-order-detail] and enforces ex
   const detailRoot = host.querySelector('.mist-page > [data-order-detail]');
   expect(detailRoot).not.toBeNull();
   const css = fs.readFileSync(path.resolve(__dirname, '../../../../styles/mist/patterns.css'), 'utf8');
-  expect(css).toMatch(/\.mist-page:has\(\[data-order-detail\]\)\s*\{\s*padding-bottom:\s*84px;\s*\}/);
+  expect(css).toMatch(/\.mist-scroll\s*\{[^}]*padding:\s*8px 32px 88px;/);
+  expect(css).not.toMatch(/\.mist-page:has\(\[data-order-detail\]\)\s*\{\s*padding-bottom:/);
   expect(css).toContain('[data-order-detail] > :is(.mist-grid, .mist-card) + :is(.mist-grid, .mist-card) { margin-block-start: var(--mist-gap); }');
   expect(css).toMatch(/\[data-order-detail\]\s+:is\(\.mist-card,\s*\.mist-section\)\s*\{\s*scroll-margin-bottom:\s*112px;\s*\}/);
   expect(css).toMatch(/@media\s*\(max-width:\s*1439px\)\s*\{\s*\[data-order-detail\]\s*>\s*\.mist-grid\s*>\s*\*\s*\{\s*grid-column:\s*1\s*\/\s*-1;\s*\}\s*\}/);

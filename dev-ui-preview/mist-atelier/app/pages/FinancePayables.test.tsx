@@ -1760,7 +1760,8 @@ it('W104: keeps bill export button nowrap in .mist-toolbar-right, separates conf
   const { readFileSync } = await import('node:fs');
   const { resolve } = await import('node:path');
   const patternsCss = readFileSync(resolve(process.cwd(), 'styles/mist/patterns.css'), 'utf8');
-  expect(patternsCss).toContain('.mist-page:has([data-finance-payables], [data-settlement]) { padding-bottom: 72px; }');
+  expect(patternsCss).toMatch(/\.mist-scroll\s*\{[^}]*padding:\s*8px 32px 88px;/);
+  expect(patternsCss).not.toMatch(/\.mist-page:has\(\[data-finance-payables\],\s*\[data-settlement\]\)\s*\{\s*padding-bottom:/);
   expect(patternsCss).toContain('[data-finance-payables] :is([data-payable-bill], [data-supplier-payment], [data-payment-request], [data-prepayment-plan]) [data-detail-block] { scroll-margin-bottom: 112px; }');
   expect(patternsCss).toContain('[data-finance-payables] .mist-payables-export { white-space: nowrap; flex-shrink: 0; max-width: 100%; }');
   expect(patternsCss).toContain('@media (max-width: 420px)');
