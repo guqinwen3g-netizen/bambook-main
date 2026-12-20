@@ -154,4 +154,76 @@ describe('Segmented', () => {
     await act(async () => { seg.dispatchEvent(new Event('scroll')); });
     expect(seg.getAttribute('data-scroll-fade')).toBe('true');
   });
+
+  it('observes container and children via ResizeObserver, disconnects on unmount, and recomputes on label change', async () => {
+    let roCallback: (() => void) | null = null;
+    const observe = vi.fn();
+    const disconnect = vi.fn();
+    const prevRO = globalThis.ResizeObserver;
+    const prevFonts = Object.getOwnPropertyDescriptor(document, 'fonts');
+    let resolveFonts: (() => void) | null = null;
+    const fontsReady = new Promise<void>(resolve => { resolveFonts = resolve; });
+    Object.defineProperty(document, 'fonts', { configurable: true, value: { ready: fontsReady } });
+    globalThis.ResizeObserver = class {
+      constructor(cb: () => void) { roCallback = cb; }
+      observe = observe;
+      unobserve = vi.fn();
+      disconnect = disconnect;
+    } as unknown as typeof ResizeObserver;
+
+    try {
+      const el = await renderCell(
+        <Segmented
+          ariaLabel="视图"
+          value="a"
+          onChange={vi.fn()}
+          options={[{ value: 'a', label: '短' }, { value: 'b', label: '项' }]}
+        />,
+      );
+      const seg = el.querySelector('.mist-seg') as HTMLElement;
+      const buttons = Array.from(seg.children);
+      expect(observe).toHaveBeenCalledWith(seg);
+      for (const btn of buttons) expect(observe).toHaveBeenCalledWith(btn);
+
+      let metrics = { clientWidth: 120, scrollWidth: 120, scrollLeft: 0 };
+      Object.defineProperty(seg, 'clientWidth', { configurable: true, get: () => metrics.clientWidth });
+      Object.defineProperty(seg, 'scrollWidth', { configurable: true, get: () => metrics.scrollWidth });
+      Object.defineProperty(seg, 'scrollLeft', { configurable: true, get: () => metrics.scrollLeft });
+
+      // ResizeObserver callback updates fade state when child grows scrollWidth
+      metrics = { clientWidth: 120, scrollWidth: 200, scrollLeft: 0 };
+      await act(async () => { roCallback?.(); });
+      expect(seg.getAttribute('data-scroll-fade')).toBe('true');
+
+      // Label change recomputes fade state and reconnects observer
+      metrics = { clientWidth: 120, scrollWidth: 120, scrollLeft: 0 };
+      await act(async () => {
+        root!.render(
+          <Segmented
+            ariaLabel="视图"
+            value="a"
+            onChange={vi.fn()}
+            options={[{ value: 'a', label: <>更长标签</> }, { value: 'b', label: '项' }]}
+          />,
+        );
+      });
+      expect(disconnect).toHaveBeenCalledTimes(1);
+      expect(seg.hasAttribute('data-scroll-fade')).toBe(false);
+
+      // document.fonts.ready triggers sync after font loading
+      metrics = { clientWidth: 120, scrollWidth: 220, scrollLeft: 0 };
+      await act(async () => { resolveFonts?.(); await fontsReady; });
+      expect(seg.getAttribute('data-scroll-fade')).toBe('true');
+
+      // Unmount disconnects ResizeObserver
+      const disconnectsBefore = disconnect.mock.calls.length;
+      await act(async () => { root!.unmount(); });
+      root = undefined;
+      expect(disconnect.mock.calls.length).toBe(disconnectsBefore + 1);
+    } finally {
+      globalThis.ResizeObserver = prevRO;
+      if (prevFonts) Object.defineProperty(document, 'fonts', prevFonts);
+      else delete (document as unknown as { fonts?: unknown }).fonts;
+    }
+  });
 });

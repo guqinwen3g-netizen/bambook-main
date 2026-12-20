@@ -165,12 +165,14 @@ export type Option<V extends string> = { value: V; label?: React.ReactNode; icon
 export function Segmented<V extends string>({ options, value, onChange, ariaLabel }: { options: Option<V>[]; value: V; onChange: (v: V) => void; ariaLabel?: string }) {
   const ref = React.useRef<HTMLDivElement>(null);
   const [scrollFade, setScrollFade] = React.useState(false);
-  const optionKey = options.map(o => `${o.value}:${typeof o.label === 'string' ? o.label : ''}`).join('|');
+  const optionKey = JSON.stringify(options.map(o => [o.value, typeof o.label === 'string' ? uiText(o.label) : plainText(o.label), Boolean(o.icon)]));
 
   React.useEffect(() => {
     const el = ref.current;
     if (!el) return;
+    let cancelled = false;
     const sync = () => {
+      if (cancelled) return;
       const next = el.scrollWidth > el.clientWidth + 1 && el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
       setScrollFade(prev => (prev === next ? prev : next));
     };
@@ -178,8 +180,16 @@ export function Segmented<V extends string>({ options, value, onChange, ariaLabe
     el.addEventListener('scroll', sync, { passive: true });
     window.addEventListener('resize', sync);
     const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(sync) : null;
-    observer?.observe(el);
+    if (observer) {
+      observer.observe(el);
+      for (const child of Array.from(el.children)) observer.observe(child);
+    }
+    const fontsReady = document.fonts?.ready;
+    if (fontsReady && typeof fontsReady.then === 'function') {
+      void fontsReady.then(sync, () => {});
+    }
     return () => {
+      cancelled = true;
       el.removeEventListener('scroll', sync);
       window.removeEventListener('resize', sync);
       observer?.disconnect();

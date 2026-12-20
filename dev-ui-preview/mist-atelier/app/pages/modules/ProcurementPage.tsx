@@ -1204,7 +1204,11 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
       {receipts.length ? <DataTable ariaLabel={ui`${p.code} 交付记录`} rows={receipts} rowKey={receipt => receipt.id} columns={[
         { key: 'date', header: '日期', render: receipt => receipt.date },
         { key: 'qty', header: '实收 / 拒收', align: 'right', render: receipt => receipt.reversed ? <span className="mist-row" style={{ justifyContent: 'flex-end', gap: 6 }}><span className="mist-muted">{`${receipt.quantity} / ${receipt.rejected} ${p.unit}`}</span><Pill tone="neutral">{uiText('已冲回')}</Pill></span> : `${receipt.quantity} / ${receipt.rejected} ${p.unit}` },
-        { key: 'loc', header: '实际地点', hideOnMobile: true, render: receipt => <span>{uiText(receipt.destination === 'warehouse' ? '入库' : processing ? '加工交付' : p.kind === 'finished' && !materialDeliveryRequired(state, p.id) ? '工厂或指定地点交接' : '直送加工方')} · <span>{receipt.location}</span></span> },
+        { key: 'loc', header: '实际地点', hideOnMobile: true, render: receipt => {
+          const prefix = uiText(receipt.destination === 'warehouse' ? '入库' : processing ? '加工交付' : p.kind === 'finished' && !materialDeliveryRequired(state, p.id) ? '工厂或指定地点交接' : '直送加工方');
+          const loc = receipt.location?.trim();
+          return <span>{loc ? `${prefix} · ${loc}` : prefix}</span>;
+        } },
         { key: 'evidence', header: '依据', hideOnMobile: true, render: receipt => <RecordDisclosure title="查看依据">{receipt.evidence}{receipt.reversed && <div className="mist-note">{uiText('已冲回')}：{receipt.reversed.actor} · {shortWhen(receipt.reversed.at)} · {receipt.reversed.reason}</div>}</RecordDisclosure> },
         { key: 'action', header: '操作', align: 'right', width: 'minmax(140px, 180px)', render: receipt => {
           if (receipt.reversed) return <span className="mist-note">{receipt.reversed.actor}</span>;
