@@ -20,6 +20,7 @@ import { supplierBusinessDay, productionSupplierUnavailableReason } from './mist
 import { relationHoldReason } from './mistRelationHold';
 import { fxRateFor } from './mistFxRates';
 import { developmentDomain } from './mistDevelopmentDomain';
+import { safeSlice } from './mistEmailReview';
 
 export type MistRfqQuote = {
   id: string; supplierId: string; supplier: string; declined: boolean; declineReason: string; price: number; currency: string; moq: number; promisedDue: string; terms: string; validUntil: string;
@@ -54,6 +55,22 @@ const text = (v: unknown, label: string, required = true, max = 500) => { const 
 const day = (v: unknown, label: string) => { const s = text(v, label, true, 10); if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || !isCalendarDay(s)) fail(`${label}格式无效`); return s; };
 const positive = (v: unknown, label: string, decimals = 4) => { const s = text(v, label, true, 20); if (!new RegExp(`^\\d{1,12}(\\.\\d{1,${decimals}})?$`).test(s) || !(Number(s) > 0)) fail(`${label}须为大于零的数字（最多 ${decimals} 位小数）`); return Number(s); };
 const currencyOf = (v: unknown) => { const c = text(v, '币种', true, 3).toUpperCase(); if (!/^[A-Z]{3}$/.test(c)) fail('币种须为三位英文字母'); return c; };
+const idList = (raw: unknown, label: string, max: number): string[] => {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) return fail(`${label}须为数组`);
+  if (raw.length > max) return fail(`${label}最多 ${max} 个`);
+  const out: string[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== 'string' || !entry.trim()) return fail(`${label}包含无效项`);
+    out.push(entry.trim());
+  }
+  return [...new Set(out)];
+};
+const files = (root: Root, raw: unknown, max = 50): string[] => {
+  const ids = idList(raw, '附件', max);
+  for (const id of ids) if (!root.files.some(f => f.id === id)) fail('附件不存在', 'NOT_FOUND');
+  return ids;
+};
 
 export const readRfqs = (root: Pick<Root, 'rfqs'>) => root.rfqs || [];
 export const rfqCommandPermission = (_c: RfqCommand) => 'procurement:write';
@@ -131,7 +148,7 @@ export function applyRfqCommand(root: Root, command: RfqCommand, c: MistContext)
       const due = day(i.due, '需求交期'), deadline = day(i.deadline, '报价截止日');
       if (deadline < today) fail('报价截止日不能早于今天');
       if (deadline > due) fail('报价截止日不能晚于需求交期');
-      const ids = [...new Set((Array.isArray(i.supplierIds) ? i.supplierIds : []).map(String))];
+      const ids = idList(i.supplierIds, '供应商名单', 100);
       if (ids.length < 2) fail('请至少邀请两家供应商报价');
       ids.forEach(id => supplierOk(root, id, today));
       const code = nextYearCode('RFQ', list.map(r => r.code), c.now, 3);
@@ -143,15 +160,16 @@ export function applyRfqCommand(root: Root, command: RfqCommand, c: MistContext)
     }
     case 'rfq.invite': {
       const r = find(root, p.id); open(r); assertRfqSourceOpen(root, r);
-      const ids = [...new Set((Array.isArray(p.supplierIds) ? p.supplierIds as unknown[] : []).map(String))].filter(id => !r.supplierIds.includes(id));
+      const ids = idList(p.supplierIds, '供应商名单', 100).filter(id => !r.supplierIds.includes(id));
       if (!ids.length) fail('请选择尚未邀请的供应商');
+      if (r.supplierIds.length + ids.length > 100) fail('供应商名单最多 100 个');
       const names = ids.map(id => supplierOk(root, id, today).name);
       r.supplierIds.push(...ids); event(root, c, r, `追加邀请 ${names.join('、')}`);
       return { id: r.id };
     }
     case 'rfq.quote': {
       const r = find(root, p.id); open(r); assertRfqSourceOpen(root, r);
-      const supplierId = String(p.supplierId || ''); if (!r.supplierIds.includes(supplierId)) fail('该供应商不在本次询价邀请名单中');
+      const supplierId = typeof p.supplierId === 'string' ? p.supplierId.trim() : ''; if (!r.supplierIds.includes(supplierId)) fail('该供应商不在本次询价邀请名单中');
       const s = root.market.suppliers.find(x => x.id === supplierId) || fail('供应商不存在', 'NOT_FOUND');
       const declined = p.declined === true;
       const q: MistRfqQuote = declined
@@ -162,8 +180,7 @@ export function applyRfqCommand(root: Root, command: RfqCommand, c: MistContext)
         if (q.validUntil < today) fail('报价有效期不能早于今天');
         if (q.promisedDue < today) fail('承诺交期不能早于今天');
       }
-      const ids = [...new Set((Array.isArray(p.fileIds) ? p.fileIds as unknown[] : []).map(String))];
-      for (const id of ids) if (!root.files.some(f => f.id === id)) fail('附件不存在', 'NOT_FOUND');
+      const ids = files(root, p.fileIds, 50);
       q.fileIds = ids;
       const prev = rfqCurrentQuotes(r).find(x => x.supplierId === supplierId); if (prev) prev.supersededAt = c.now;
       r.quotes.push(q);
@@ -220,7 +237,7 @@ export function applyRfqCommand(root: Root, command: RfqCommand, c: MistContext)
       if (po && po.state !== 'draft' && po.state !== 'rejected' && po.state !== 'cancelled') fail(`采购单 ${po.code} 已提交审批或已批准，不能撤销定标`, 'PRECONDITION');
       const reason = text(p.reason, '撤销原因', true, 1000);
       if (po && po.state !== 'cancelled') {
-        applyPayablesCommand(root, { type: 'payable.purchase.cancel', payload: { purchaseId: po.id, reason: `撤销询价 ${r.code} 定标：${reason}`.slice(0, 1000) } }, c);
+        applyPayablesCommand(root, { type: 'payable.purchase.cancel', payload: { purchaseId: po.id, reason: safeSlice(`撤销询价 ${r.code} 定标：${reason}`, 1000) } }, c);
       }
       (r.changes ||= []).push({ kind: 'unaward', note: `撤销定标 ${r.award!.supplier}：${reason}`, at: c.now, actor: c.actorName });
       delete r.award; r.state = 'open';
@@ -249,10 +266,12 @@ export function applyRfqCommand(root: Root, command: RfqCommand, c: MistContext)
       const target = supplierOk(root, text(p.supplierId, '新供应商'), today);
       if (target.id === po.supplierId) fail('新供应商须与原供应商不同');
       const reason = text(p.reason, '转移原因', true, 1000), due = day(p.due, '新供应商交期');
+      const carriedFileIds = files(root, po.fileIds, 100);
+      const cancelReason = safeSlice(`转给 ${target.name}：${reason}`, 1000);
       const prepaid = purchasePrepaymentAvailableMinor(root, po.id);
-      applyPayablesCommand(root, { type: 'payable.purchase.cancel', payload: { purchaseId: po.id, reason: `转给 ${target.name}：${reason}`, ...(prepaid > 0 ? { prepayment: 'refund' as const } : {}) } }, c);
+      applyPayablesCommand(root, { type: 'payable.purchase.cancel', payload: { purchaseId: po.id, reason: cancelReason, ...(prepaid > 0 ? { prepayment: 'refund' as const } : {}) } }, c);
       const saved = applyFulfillmentCommand(root, { type: 'fulfillment.procurement.save', payload: { orderId: po.orderId, lineId: po.lineId, kind: po.kind, ...(po.materialKind?{materialKind:po.materialKind}:{}), ...(po.stageTerms?{stageTerms:{...po.stageTerms}}:{}), ...(po.iqcRequired?{iqcRequired:true}:{}), supplierId: target.id, supplier: target.name, description: po.description, quantity: po.quantity, unit: po.unit, price: positive(p.price, '新单价'), currency: currencyOf(p.currency), due, terms: text(p.terms, '付款条件', false, 200) || po.terms, destination: transferDestination(po, target.name),
-        note: po.note, fileIds: [] } }, c) as { id: string };
+        note: po.note, fileIds: carriedFileIds } }, c) as { id: string };
       const next = root.fulfillment.purchases.find(x => x.id === saved.id)!;
       next.transferredFrom = { purchaseId: po.id, purchaseCode: po.code, supplierId: po.supplierId, supplier: po.supplier, reason };
       po.transferredTo = { purchaseId: next.id, purchaseCode: next.code, supplierId: target.id, supplier: target.name, reason, at: c.now, actor: c.actorName };

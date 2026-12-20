@@ -7,6 +7,7 @@
 import { MistCommandError } from './mistWorkspacePure';
 import type { MistContext, MistState } from './mistWorkspace';
 import { mistBusinessDate as platformBusinessDate, shiftCalendarDay } from './mistBusinessClock';
+import { safeSlice } from './mistEmailReview';
 
 export const REPORT_SCHEDULE_KINDS = { sales: '客户销售额', aging: '应收账龄', orders: '订单进度', cash: '资金月报', margin: '订单毛利' } as const;
 export type ReportScheduleKind = keyof typeof REPORT_SCHEDULE_KINDS;
@@ -48,10 +49,12 @@ export function dueReportSchedules(root: Root, me: string, today: string, canAdm
     .flatMap(s => { const p = reportSchedulePeriod(s, today); return s.lastPeriod === p.period || p.due < platformBusinessDate(s.createdAt) ? [] : [{ schedule: s, ...p }]; });
 }
 const recipients = (v: unknown) => {
-  const list = String(v ?? '').split(/[,;，；\s]+/).map(x => x.trim()).filter(Boolean);
-  if (!list.length) fail('请填写收件人邮箱');
-  if (list.length > 20) fail('收件人最多 20 个');
-  for (const x of list) if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x)) fail(`邮箱格式无效：${x}`);
+  if (typeof v !== 'string') return fail('请填写收件人邮箱');
+  if (/[\u0000-\u001f\u007f]/.test(v)) return fail('收件人邮箱包含非法控制字符');
+  const list = v.split(/[,;，；\s]+/).map(x => x.trim()).filter(Boolean);
+  if (!list.length) return fail('请填写收件人邮箱');
+  if (list.length > 20) return fail('收件人最多 20 个');
+  for (const x of list) if (x.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x)) return fail(`邮箱格式无效：${x}`);
   return [...new Set(list)].join(', ');
 };
 
@@ -67,7 +70,8 @@ export function applyReportScheduleCommand(root: Root, command: ReportScheduleCo
       const every = p.every === 'month' ? 'month' : p.every === 'week' ? 'week' : fail('发送频率无效');
       const day = Number(p.day);
       if (!Number.isInteger(day) || day < 1 || day > (every === 'week' ? 7 : 28)) fail(every === 'week' ? '请选择星期一到星期日' : '每月日期须为 1–28 号');
-      const note = String(p.note ?? '').trim().slice(0, 500);
+      if (p.note !== undefined && typeof p.note !== 'string') return fail('备注格式无效');
+      const note = safeSlice(((p.note as string | undefined) ?? '').trim(), 500);
       const old = p.id ? own(p.id) : undefined;
       if (old && REPORT_SCHEDULE_ADMIN_KINDS.includes(old.kind) && !c.can?.('reports:admin')) fail('资金月报与订单毛利订阅需要报表管理权限', 'FORBIDDEN');
       if ((!old || !old.active) && list.filter(x => x.ownerId === c.actorId && x.active).length >= 20) fail('本人有效订阅最多 20 个');
@@ -84,6 +88,7 @@ export function applyReportScheduleCommand(root: Root, command: ReportScheduleCo
     case 'report.schedule.sent': {
       const s = own(p.id);
       if (REPORT_SCHEDULE_ADMIN_KINDS.includes(s.kind) && !c.can?.('reports:admin')) fail('资金月报与订单毛利订阅需要报表管理权限', 'FORBIDDEN');
+      if (!s.active) fail('该报表订阅已停用，不能登记已发送', 'PRECONDITION');
       const expected = reportSchedulePeriod(s, platformBusinessDate(c.now)).period;
       if (p.period !== expected) fail('报表期次已变化，请刷新后重试', 'CONFLICT');
       s.lastPeriod = expected; s.lastSentAt = c.now;

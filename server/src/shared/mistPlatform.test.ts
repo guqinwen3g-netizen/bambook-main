@@ -591,3 +591,97 @@ describe('platform command payload guards (W111)', () => {
     expect(savedEmp.history[0].note).toBe('入职核对');
   });
 });
+
+describe('W160 platform hardening', () => {
+  it('fills customerId, blocks domestic orders, and enforces due >= issuedAt on platform.invoice.issue while preserving open=amount contract', () => {
+    const f = orderApprovalFixture();
+    const okDraft = run(f.state, { type: 'platform.invoice.save', payload: { orderId: f.orderId, due: '2026-10-13', amount: 100, note: '同日到期' } }, f.c);
+    const issued = run(okDraft.state, { type: 'platform.invoice.issue', payload: { id: okDraft.result.id! } }, f.c);
+    expect(issued.state.invoices[0]).toMatchObject({ customerId: 'customer', due: '2026-10-13', issuedAt: '2026-10-13', amount: 100, open: 100 });
+
+    const fEarly = orderApprovalFixture();
+    const earlyDraft = run(fEarly.state, { type: 'platform.invoice.save', payload: { orderId: fEarly.orderId, due: '2026-10-12', amount: 100, note: '早于开票日' } }, fEarly.c);
+    expect(() => run(earlyDraft.state, { type: 'platform.invoice.issue', payload: { id: earlyDraft.result.id! } }, fEarly.c)).toThrow('到期日不能早于开票日期');
+
+    const fDom = orderApprovalFixture();
+    fDom.state.orders[0].tradeScope = 'domestic';
+    fDom.state.platform.invoiceDrafts.push({ id: 'dom-draft', orderId: fDom.orderId, due: '2026-12-01', amount: 100, note: '内销旧草稿', state: 'Draft', createdAt: fDom.c.now });
+    expect(() => run(fDom.state, { type: 'platform.invoice.issue', payload: { id: 'dom-draft' } }, fDom.c)).toThrow('内销');
+  });
+
+  it('requires actorId (trimmed), records actorId on creditApplications, and enforces bounded collection caps', () => {
+    const f = approvedClaim('Allowance');
+    expect(() => run(f.state, { type: 'platform.assistant.saveDraft', payload: { title: 't', content: 'c', orderId: f.orderId } }, { ...f.c, actorId: '   ' })).toThrow('无法确认当前账号');
+    expect(() => run(f.state, { type: 'platform.employee.save', payload: { name: 'A', department: 'D', position: 'P', contact: '', startDate: '2026-10-01', note: 'n', active: true } }, { ...f.c, actorId: '' })).toThrow('无法确认当前账号');
+
+    const executed = run(f.state, { type: 'platform.claim.execute', payload: { id: f.dispositionId, warehouseId: f.warehouseId } }, f.c);
+    const creditId = executed.state.platform.credits[0].id;
+    const applied = run(executed.state, { type: 'platform.credit.apply', payload: { creditId, invoiceId: f.invoiceId, amount: 5 } }, { ...f.c, actorId: ' fin-1 ' });
+    expect(applied.state.platform.creditApplications[0].actorId).toBe('fin-1');
+    const refunded = run(applied.state, { type: 'platform.credit.refund', payload: { creditId, amount: 5, date: '2026-10-13', reference: 'REF-1' } }, { ...f.c, actorId: 'fin-2' });
+    expect(refunded.state.platform.creditApplications[1].actorId).toBe('fin-2');
+
+    // assistantDrafts 上限 200
+    const draftState = structuredClone(f.state);
+    draftState.platform.assistantDrafts = Array.from({ length: 200 }, (_, i) => ({
+      id: `ad-${i}`, title: 't', content: 'c', orderId: f.orderId, createdAt: f.c.now,
+    }));
+    expect(() => run(draftState, { type: 'platform.assistant.saveDraft', payload: { title: 'overflow', content: 'c', orderId: f.orderId } }, f.c)).toThrow('已达上限');
+
+    // boms / pricing / employees.history 上限
+    const bomState = structuredClone(f.state);
+    bomState.platform.boms = Array.from({ length: 5000 }, (_, i) => ({
+      id: `b-${i}`, code: `BOM-${i}`, orderId: f.orderId, description: 'd', currency: 'USD', lines: [], labor: 0, overhead: 0, total: 0, state: 'Draft' as const, createdAt: f.c.now,
+    }));
+    expect(() => run(bomState, { type: 'platform.bom.save', payload: { orderId: f.orderId, currency: 'USD', description: 'over', labor: 0, overhead: 0, lines: [{ description: 'x', quantity: 1, unit: 'm', wastagePercent: 0, unitCost: 1 }] } }, f.c)).toThrow('已达上限');
+
+    const pricingState = structuredClone(f.state);
+    pricingState.platform.pricing = Array.from({ length: 5000 }, (_, i) => ({
+      id: `pr-${i}`, orderId: f.orderId, purchaseCostCny: 10, refundRate: 13, exchangeRate: 7.2, profitMargin: 10, commissionRate: 0, basis: 'b', netUsdCost: 1, profitAmount: 0.1, commissionAmount: 0, finalUnitPrice: 1.1, createdAt: f.c.now,
+    }));
+    expect(() => run(pricingState, { type: 'platform.pricing.save', payload: { orderId: f.orderId, purchaseCostCny: 10, refundRate: 13, exchangeRate: 7.2, profitMargin: 10, commissionRate: 0, basis: 'b' } }, f.c)).toThrow('已达上限');
+
+    const empState = structuredClone(f.state);
+    empState.platform.employees = [{ id: 'emp-1', name: '张', department: 'D', position: 'P', contact: '', startDate: '2026-01-01', note: 'n', active: true, history: Array.from({ length: 500 }, () => ({ at: f.c.now, actor: 'a', note: 'h' })) }];
+    expect(() => run(empState, { type: 'platform.employee.save', payload: { id: 'emp-1', name: '张', department: 'D', position: 'P', contact: '', startDate: '2026-01-01', note: 'over', active: true } }, f.c)).toThrow('已达上限');
+  });
+
+  it('recomputes fabricCost standard version when rebinding supplier group and checks referenced fiberKeys on re-enable', () => {
+    const f = fixture();
+    f.state.market.suppliers.push(
+      { id: 'sup-a', code: 'SA', name: 'A厂', type: '工厂', country: 'CN', address: '', capabilities: '', capacity: 0, capacityUnit: '', leadDays: 1, status: 'active', blockReason: '', contacts: [], fileIds: [], note: '', createdAt: f.c.now, updatedAt: f.c.now },
+      { id: 'sup-b', code: 'SB', name: 'B厂', type: '工厂', country: 'CN', address: '', capabilities: '', capacity: 0, capacityUnit: '', leadDays: 1, status: 'active', blockReason: '', contacts: [], fileIds: [], note: '', createdAt: f.c.now, updatedAt: f.c.now },
+    );
+    let r = run(f.state, { type: 'platform.fabricCost.material.save', payload: { name: '羊毛', fiberKey: 'wool', pricePerKg: 100 } }, f.c);
+    const woolId = r.result.id!;
+    const stdPayload = {
+      active: true,
+      effectiveFrom: '2026-10-01',
+      orderTiers: [{ id: 't1', label: '常规', colorCondition: { minColors: 1 }, minMeters: 100, processingAdjustment: 0, normalYieldFactor: 1.1 }],
+      baseFeeMatrix: { primaryFiberThreshold: 60, primaryFiberKeys: ['wool'], yarnCountTiers: [{ yarnCount: 20, highTierFee: 30, blendTierFee: 25 }] },
+      weightRules: { baseMinGsm: 300, baseMaxGsm: 500, heavyTiers: [] },
+      seriesAddons: [],
+      specialBlendAddons: [],
+      finishAddons: [],
+    };
+    r = run(r.state, { type: 'platform.fabricCost.standard.save', payload: { ...stdPayload, supplierId: 'sup-a', supplierName: 'A厂' } }, f.c);
+    const stdAId = r.result.id!;
+    r = run(r.state, { type: 'platform.fabricCost.standard.save', payload: { ...stdPayload, supplierId: 'sup-b', supplierName: 'B厂' } }, f.c);
+    expect(r.result.version).toBe(1);
+    // 将未引用的 A 厂 V1 改绑到 B 厂：必须重算版本号为 V2，防止同组重号
+    r = run(r.state, { type: 'platform.fabricCost.standard.save', payload: { ...stdPayload, id: stdAId, supplierId: 'sup-b', supplierName: 'B厂' } }, f.c);
+    expect(r.result.version).toBe(2);
+    expect(r.state.platform.fabricCostStandards!.find(s => s.id === stdAId)?.version).toBe(2);
+
+    // 停用全部标准后删除原料 wool，再重新启用标准时必须拒绝并列出缺失键
+    r = run(r.state, { type: 'platform.fabricCost.standard.status', payload: { id: stdAId, active: false } }, f.c);
+    const stdBId = r.state.platform.fabricCostStandards!.find(s => s.id !== stdAId)!.id;
+    r = run(r.state, { type: 'platform.fabricCost.standard.status', payload: { id: stdBId, active: false } }, f.c);
+    r = run(r.state, { type: 'platform.fabricCost.material.delete', payload: { id: woolId } }, f.c);
+    expect(() => run(r.state, { type: 'platform.fabricCost.standard.status', payload: { id: stdAId, active: true } }, f.c)).toThrow(/wool/);
+    // 补回原料后允许重新启用
+    r = run(r.state, { type: 'platform.fabricCost.material.save', payload: { name: '羊毛', fiberKey: 'wool', pricePerKg: 110 } }, f.c);
+    r = run(r.state, { type: 'platform.fabricCost.standard.status', payload: { id: stdAId, active: true } }, f.c);
+    expect(r.state.platform.fabricCostStandards!.find(s => s.id === stdAId)?.active).toBe(true);
+  });
+});

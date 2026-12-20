@@ -259,3 +259,33 @@ describe('sourcing payload guards (W111)', () => {
   });
 });
 
+describe('W160 sourcing hardening', () => {
+  it('rejects non-string or oversized supplierIds/fileIds arrays and preserves PO fileIds with surrogate-safe cancelReason on transfer', () => {
+    const f = fixture();
+    expect(() => f.run({ type: 'rfq.save', payload: { input: input(f, { supplierIds: [f.sup('江南成衣'), 123 as any] }) } } as MistCommand)).toThrow('无效项');
+    expect(() => f.run({ type: 'rfq.save', payload: { input: input(f, { supplierIds: [f.sup('江南成衣'), '  '] }) } } as MistCommand)).toThrow('无效项');
+    expect(() => f.run({ type: 'rfq.save', payload: { input: input(f, { supplierIds: 'bad' as any }) } } as MistCommand)).toThrow('须为数组');
+    expect(() => f.run({ type: 'rfq.save', payload: { input: input(f, { supplierIds: Array.from({ length: 101 }, () => f.sup('江南成衣')) }) } } as MistCommand)).toThrow('最多 100 个');
+
+    const { id } = f.run({ type: 'rfq.save', payload: { input: input(f) } } as MistCommand);
+    expect(() => f.run({ type: 'rfq.invite', payload: { id, supplierIds: [{} as any] } } as MistCommand)).toThrow('无效项');
+    expect(() => f.run(quote(id, f.sup('江南成衣'), { fileIds: [123 as any] }))).toThrow('无效项');
+    expect(() => f.run(quote(id, f.sup('江南成衣'), { fileIds: Array.from({ length: 51 }, () => 'f') }))).toThrow('最多 50 个');
+
+    // 转单透传经校验的原 PO 附件，且拼接取消原因按代理对安全截断至 <= 1000 字符
+    f.state.files.push({ id: 'po-spec-1', name: 'spec.pdf', mimeType: 'application/pdf', size: 10, storageKey: 'spec-1', createdAt: '2026-10-18T02:00:00Z' });
+    const source = f.state.fulfillment.purchases[2]!;
+    source.fileIds = ['po-spec-1'];
+    f.run({ type: 'fulfillment.procurement.submit', payload: { id: source.id } } as MistCommand);
+    f.as('leader', () => f.run({ type: 'fulfillment.procurement.decide', payload: { id: source.id, decision: 'approved', note: '批准' } } as MistCommand));
+    const emojiReason = '😀'.repeat(500);
+    expect(emojiReason.length).toBe(1000);
+    const { id: nextId } = f.run({ type: 'sourcing.purchase.transfer', payload: { purchaseId: source.id, supplierId: f.sup('江南成衣'), price: 88, currency: 'CNY', due: '2026-11-18', reason: emojiReason } } as MistCommand);
+    const next = f.state.fulfillment.purchases.find(p => p.id === nextId)!;
+    expect(next.fileIds).toEqual(['po-spec-1']);
+    const cancelReason = f.state.fulfillment.purchases.find(p => p.id === source.id)!.cancellation!.reason;
+    expect(cancelReason.length).toBeLessThanOrEqual(1000);
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(cancelReason)).toBe(false);
+  });
+});
+
