@@ -1705,7 +1705,9 @@
         "payable.allocation.reverse"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-finance-and-shipment-edges"
+      ],
       "note": "2026-11-04 财务岗走查：AP-2026-0002 付款申请 PR-2026-0001 经 5 万元档（周敏）与新供应商首笔加签（陆衡）批准 → 登记收款账户并核实 → 登记实付 PAY-2026-0003 → 冲回（原记录保留，票据恢复未付，申请回到已批准待付）。结算冲回、核销冲回未单独走"
     },
     {
@@ -1727,7 +1729,9 @@
         "cost.expense.void"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-finance-and-shipment-edges"
+      ],
       "note": "2026-11-04 财务岗走查：SHP-2026-00001 起运港港杂与报关 CNY 1,860 登记并按出运分摊到 SO-G-2026-017；货代先由采购经办在供应商管理建档，再转应付 AP-2026-0002（到期 11-30）"
     },
     {
@@ -2264,7 +2268,9 @@
         "fulfillment.shipments.cancel"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-finance-and-shipment-edges"
+      ],
       "note": "2026-11-04 走查 SHP-2026-00002（独立数据副本）：取消请求先列出阻断（订舱号、已签发 CI / PL）→ 后勤作废 CI（应收随之作废）、PL 并清空订舱 → 业务发起人取消；订单回到待出运。取消由业务发起人、订单负责人或主管办理"
     },
     {
@@ -2600,7 +2606,9 @@
         "finance.payment.reverse"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-finance-and-shipment-edges"
+      ],
       "note": "2026-11-04 本机走查：核销冲回后重新核销，10 / 11 月凭证分月"
     },
     {
@@ -2981,7 +2989,9 @@
       ],
       "commands": [],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-finance-and-shipment-edges"
+      ],
       "note": "只读；OrderListPage.tsx:98；2026-11-04 本机走查：面料订单逾期 0 笔跳转，统计随筛选"
     },
     {

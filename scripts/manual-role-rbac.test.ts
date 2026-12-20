@@ -535,6 +535,11 @@ const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
     command: { type: 'market.lead.convertToCrm', payload: { id: 'lead-1' } },
     basis: '营销活动/附件/线索/画册及画册 PDF 需 marketing:write，线索转 CRM 另需 relations:write，推广邮件草稿校验需 emails:write；仅业务员与部门主管默认同时持有全部三项权限，QC、后勤、财务与管理员均无写入权',
   },
+  'tutorial-finance-and-shipment-edges': {
+    requiredScopes: ['vouchers:write', 'invoices:reconcile', 'invoices:write', 'reports:admin'],
+    command: { type: 'payable.payment.reverse', payload: {} },
+    basis: '收付凭证与付款冲回需 vouchers:write，核销/分配/结算冲回需 invoices:reconcile，费用登记/转应付/作废需 invoices:write 且入口在报表中心订单核算（reports:admin）；仅财务岗位默认同时持有全部权限。业务发起人与后勤分别承担出运取消的发起与解阻（作废 CI/PL、清空订舱），不因此向无财务权限岗位手册挂载本课',
+  },
 };
 
 function readMarkdownFiles(relativeDir: string): Array<{ relPath: string; content: string }> {
@@ -570,12 +575,12 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     }
   });
 
-  it('全部 106 节课均有权限声明、与后端 mistCommandPermission 对齐，且各岗位手册零超权课程', () => {
+  it('全部 107 节课均有权限声明、与后端 mistCommandPermission 对齐，且各岗位手册零超权课程', () => {
     const catalog = readLessonCatalog({ git: false });
     expect(catalog.issues).toEqual([]);
-    expect(catalog.lessons).toHaveLength(106);
+    expect(catalog.lessons).toHaveLength(107);
 
-    // 1. 全量覆盖全部 106 课，并双向核对声明的后端命令权限
+    // 1. 全量覆盖全部 107 课，并双向核对声明的后端命令权限
     const catalogIds = new Set(catalog.lessons.map(row => row.id));
     expect(new Set(Object.keys(LESSON_PERMISSION_SPECS))).toEqual(catalogIds);
 
@@ -795,6 +800,10 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     for (const nonCostWriter of ['sales', 'sales_manager', 'qc', 'logistics', 'admin'] as const) {
       expect(ROLE_VISUAL_CONFIG[nonCostWriter].lessons).not.toContain('tutorial-reports-and-costing');
     }
+    expect(ROLE_VISUAL_CONFIG.finance.lessons).toContain('tutorial-finance-and-shipment-edges');
+    for (const nonFinanceRole of ['sales', 'sales_manager', 'qc', 'logistics', 'admin'] as const) {
+      expect(ROLE_VISUAL_CONFIG[nonFinanceRole].lessons).not.toContain('tutorial-finance-and-shipment-edges');
+    }
     expect(hasPermission(SYSTEM_ROLE_IDS.FINANCE, 'reports:admin')).toBe(true);
     expect(hasPermission(SYSTEM_ROLE_IDS.FINANCE, 'bom:read')).toBe(true);
     expect(hasPermission(SYSTEM_ROLE_IDS.FINANCE, 'invoices:write')).toBe(true);
@@ -932,10 +941,10 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     }
   });
 
-  it('全部 106 份 wiki/lessons/*.json 显式声明合法 8 轨道且同轨无重复 order 碰撞', () => {
+  it('全部 107 份 wiki/lessons/*.json 显式声明合法 8 轨道且同轨无重复 order 碰撞', () => {
     const lessonDir = path.join(WIKI, 'lessons');
     const files = fs.readdirSync(lessonDir).filter(f => f.endsWith('.json')).sort();
-    expect(files).toHaveLength(106);
+    expect(files).toHaveLength(107);
     expect(MANUAL_TRACKS).toHaveLength(8);
 
     const validTracks = new Set<string>(MANUAL_TRACKS);

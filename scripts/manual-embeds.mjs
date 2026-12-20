@@ -273,6 +273,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-settlement-return',
       'tutorial-settlement-deduction',
       'tutorial-reports-and-costing',
+      'tutorial-finance-and-shipment-edges',
     ],
   },
   admin: {
@@ -490,6 +491,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-balance-pay',
     'tutorial-settlement-return',
     'tutorial-settlement-deduction',
+    'tutorial-finance-and-shipment-edges',
   ],
   '71-定价试算与市场参考': [
     'tutorial-fabric-costing-calc',
@@ -507,6 +509,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-finance-fx-period-close',
     'tutorial-reports-and-costing',
     'tutorial-dashboard-and-datacenter',
+    'tutorial-finance-and-shipment-edges',
   ],
   '75-风险合规与售后索赔': [
     'tutorial-risk-claim-coordination',

@@ -1,0 +1,522 @@
+{
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 393,
+        "y": 347,
+        "width": 86,
+        "height": 42
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 280,
+        "y": 347,
+        "width": 87,
+        "height": 42
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 1132,
+        "y": 187,
+        "width": 266,
+        "height": 142
+      }
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 1285,
+        "y": 408,
+        "width": 113,
+        "height": 40
+      }
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 280,
+        "y": 450,
+        "width": 720,
+        "height": 64
+      }
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 1040,
+        "y": 702,
+        "width": 74,
+        "height": 32
+      }
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 494,
+        "y": 439,
+        "width": 452,
+        "height": 40
+      },
+      "value": "错核至其他客户发票，冲回后重新核销"
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 872,
+        "y": 510,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 392,
+        "y": 643,
+        "width": 86,
+        "height": 42
+      }
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 1240,
+        "y": 770,
+        "width": 49,
+        "height": 32
+      }
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 494,
+        "y": 467,
+        "width": 452,
+        "height": 40
+      },
+      "value": "重复登记付款凭证，保留原记录冲回"
+    },
+    {
+      "image": "12.webp",
+      "target": {
+        "x": 872,
+        "y": 538,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "13.webp",
+      "target": {
+        "x": 364,
+        "y": 94,
+        "width": 58,
+        "height": 42
+      }
+    },
+    {
+      "image": "14.webp",
+      "target": {
+        "x": 742,
+        "y": 479,
+        "width": 103,
+        "height": 32
+      }
+    },
+    {
+      "image": "15.webp",
+      "target": {
+        "x": 280,
+        "y": 626,
+        "width": 760,
+        "height": 64
+      }
+    },
+    {
+      "image": "16.webp",
+      "target": {
+        "x": 1220,
+        "y": 686,
+        "width": 74,
+        "height": 32
+      }
+    },
+    {
+      "image": "17.webp",
+      "target": {
+        "x": 494,
+        "y": 419,
+        "width": 452,
+        "height": 81
+      },
+      "value": "错分配至本张票据，冲回后重新核销"
+    },
+    {
+      "image": "18.webp",
+      "target": {
+        "x": 872,
+        "y": 530,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "19.webp",
+      "target": {
+        "x": 912,
+        "y": 610,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "20.webp",
+      "target": {
+        "x": 494,
+        "y": 429,
+        "width": 452,
+        "height": 81
+      },
+      "value": "银行退票未实际出账，保留原付款并冲回"
+    },
+    {
+      "image": "21.webp",
+      "target": {
+        "x": 872,
+        "y": 540,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "22.webp",
+      "target": {
+        "x": 470,
+        "y": 244,
+        "width": 68,
+        "height": 32
+      }
+    },
+    {
+      "image": "23.webp",
+      "target": {
+        "x": 280,
+        "y": 826,
+        "width": 484,
+        "height": 64
+      }
+    },
+    {
+      "image": "24.webp",
+      "target": {
+        "x": 939,
+        "y": 418,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "25.webp",
+      "target": {
+        "x": 494,
+        "y": 429,
+        "width": 452,
+        "height": 81
+      },
+      "value": "数量口径需重新核对，冲回后释放收货记录"
+    },
+    {
+      "image": "26.webp",
+      "target": {
+        "x": 872,
+        "y": 540,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "27.webp",
+      "target": {
+        "x": 1087,
+        "y": 426,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "28.webp",
+      "target": {
+        "x": 739,
+        "y": 312,
+        "width": 267,
+        "height": 40
+      },
+      "value": "1860.00"
+    },
+    {
+      "image": "29.webp",
+      "target": {
+        "x": 1103,
+        "y": 736,
+        "width": 62,
+        "height": 32
+      }
+    },
+    {
+      "image": "30.webp",
+      "target": {
+        "x": 494,
+        "y": 501,
+        "width": 171,
+        "height": 40
+      },
+      "value": "2027-01-31"
+    },
+    {
+      "image": "31.webp",
+      "target": {
+        "x": 1272,
+        "y": 672,
+        "width": 49,
+        "height": 32
+      }
+    },
+    {
+      "image": "32.webp",
+      "target": {
+        "x": 494,
+        "y": 439,
+        "width": 452,
+        "height": 40
+      },
+      "value": "银行手续费重复登记，保留原记录作废"
+    },
+    {
+      "image": "33.webp",
+      "target": {
+        "x": 1279,
+        "y": 655,
+        "width": 98,
+        "height": 20
+      }
+    },
+    {
+      "image": "34.webp",
+      "target": {
+        "x": 446,
+        "y": 275,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "35.webp",
+      "target": {
+        "x": 802,
+        "y": 517,
+        "width": 136,
+        "height": 40
+      }
+    },
+    {
+      "image": "36.webp",
+      "target": {
+        "x": 802,
+        "y": 517,
+        "width": 136,
+        "height": 40
+      }
+    },
+    {
+      "image": "37.webp",
+      "target": {
+        "x": 419,
+        "y": 279,
+        "width": 136,
+        "height": 40
+      }
+    },
+    {
+      "image": "38.webp",
+      "target": {
+        "x": 446,
+        "y": 470,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "39.webp",
+      "target": {
+        "x": 374,
+        "y": 400,
+        "width": 692,
+        "height": 101
+      },
+      "value": "客户调整船期，取消本次出运后重新排单"
+    },
+    {
+      "image": "40.webp",
+      "target": {
+        "x": 992,
+        "y": 531,
+        "width": 86,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "8a4825c05b7b62d9091bc6d7550ae50a8e42799d",
+    "capturedAt": "2026-12-20T10:59:29.308Z",
+    "fixtures": {
+      "payableFx": {
+        "settleGId": "33d4bb3d-b712-4717-b2aa-f3fe96729384",
+        "settleGCode": "ST-2612-001",
+        "settleFId": "893cca51-a6bb-4f77-af52-e3b4945107f3",
+        "settleFCode": "ST-2612-002",
+        "billGId": "158ed3de-5635-4674-9555-fb113a875ffe",
+        "billGCode": "AP-2612-002",
+        "payGId": "9195ddea-6ea4-4f7c-ab3f-dbacf0beece1",
+        "payGCode": "PAY-261220-03",
+        "reqGId": "930ce8aa-9c80-4f5b-9c91-cc02cdb7c769",
+        "forwarderId": "fbdd34e4-c877-4346-b6b2-469113f463ca"
+      },
+      "shipFx": {
+        "orderId": "SO-G-2026-018",
+        "orderCode": "SO-G-2026-018",
+        "shipmentId": "47ceba09-ad25-4933-aa28-14fc7e00b79d",
+        "shipmentCode": "SHP-2612-002",
+        "ciDocId": "4ae00405-5d51-45a1-918f-c5f59857e4a8",
+        "plDocId": "f3f4a9b1-f6e9-4225-968c-8f6c3c788f92",
+        "ciNumber": "CI-2026-0418B",
+        "plNumber": "PL-2026-0418B"
+      },
+      "forwarderName": "东海国际货代",
+      "dupExpenseCode": "FY-2026-0002"
+    },
+    "assertions": {
+      "receivableAllocReversed": {
+        "invoice": "INV-G-2026-0388",
+        "openAfter": 25200
+      },
+      "receivablePaymentReversed": {
+        "original": "PAY-261220-01",
+        "reversalAmount": -12600
+      },
+      "payableReversed": {
+        "payment": "PAY-261220-03",
+        "allocationReversed": true,
+        "requestStateAfter": "approved",
+        "settlement": "ST-2612-002",
+        "settlementStateAfter": "reversed"
+      },
+      "expenseToPayable": {
+        "expenseCode": "FY-2026-0001",
+        "billCode": "AP-2612-003",
+        "due": "2027-01-31",
+        "amount": 1860
+      },
+      "expenseVoided": {
+        "expenseCode": "FY-2026-0002",
+        "voided": true
+      },
+      "shipmentCancelBlocked": {
+        "status": 422,
+        "code": "VALIDATION",
+        "message": "不能取消：已有订舱号 XHBL 8820 1146，请后勤在运输安排中清空订舱号并写明原因；已有已出具的 CI / PL 等单据，请先作废"
+      },
+      "shipmentCancelled": {
+        "shipmentCode": "SHP-2612-002",
+        "state": "cancelled",
+        "cancelReason": "客户调整船期，取消本次出运后重新排单",
+        "voidedDocs": [
+          "CI-2026-0418B",
+          "PL-2026-0418B"
+        ]
+      },
+      "rbacDenied": {
+        "demo-sales": {
+          "payablePaymentReverse": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          },
+          "payableSettlementReverse": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          },
+          "expenseRegister": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          },
+          "receivablePaymentReverse": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          }
+        },
+        "demo-qc": {
+          "payablePaymentReverse": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          },
+          "payableSettlementReverse": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          },
+          "expenseRegister": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          },
+          "receivablePaymentReverse": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          }
+        },
+        "demo-warehouse": {
+          "payablePaymentReverse": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          },
+          "payableSettlementReverse": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          },
+          "expenseRegister": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          },
+          "receivablePaymentReverse": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          }
+        },
+        "demo_qc_shipmentCancel": {
+          "status": 403,
+          "code": "FORBIDDEN",
+          "message": "当前账号没有执行此操作的权限"
+        }
+      }
+    }
+  }
+}
