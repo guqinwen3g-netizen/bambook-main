@@ -1410,4 +1410,159 @@ describe('Wave 151 Pack B: fulfillment state machine & safety hardening', () => 
     }
     expect(f.root.fulfillment.shipments[0].state).toBe('preparing');
   });
+
+  it('W156 B3.3: accumulates multi-branch CI amount with BigInt lineAmountMinor matching mistOrderClosure', () => {
+    const f = setup();
+    const o = f.root.orders[0];
+    // Create & approve a real fabric order so 4-decimal quantities like 1.005 match the approved snapshot.
+    const orderCtx = { ...f.ctx, authority: { ...f.ctx.authority, orderReviewerIds: { garment: ['reviewer'], fabric: ['reviewer'] } } };
+    const created = applyMistCommand(f.root, {
+      type: 'order.create',
+      payload: {
+        type: 'fabric', customerId: o.customerId, season: 'AW', currency: 'USD', due: '2026-12-01', ownerId: 'business',
+        lines: [{ fulfillmentMode: 'full_package', cmtIncludedItems: [], name: '斜纹面料', style: 'FB1', img: 'fabric', qty: 10, unit: '米', price: 3.33 }],
+      },
+    }, orderCtx);
+    const foId = created.result.orderId!;
+    let state = created.state;
+    const fo = state.orders.find(x => x.id === foId)!;
+    const fl = state.orderLines.find(x => x.orderId === foId)!;
+    fo.handoffAt = f.ctx.now;
+    state = applyMistCommand(state, { type: 'order.governance.saveDraft', payload: { orderId: foId, input: { kind: 'external', poNumber: 'FAB-B33', confirmationFileIds: ['contract-file'], internalPurpose: '', receiver: '', quantityBasis: 'total', quantityBasisNote: '总量核验', paymentMethod: 'TT', depositPercent: 0, preShipmentPercent: 0, paymentNote: '无定金', incoterm: 'FOB', deliveryPlace: '上海' } } }, orderCtx).state;
+    state = applyMistCommand(state, { type: 'order.governance.submit', payload: { orderId: foId } }, orderCtx).state;
+    state = applyMistCommand(state, { type: 'order.governance.decide', payload: { id: foId, decision: 'approved', note: '批准面料单' } }, { ...orderCtx, actorId: 'reviewer' }).state;
+    f.root = state;
+    // 3 branches × (1.005 × 3.33 = 3.34665 -> 3.35 rounded per branch -> 10.05 total)
+    const branches = ['b1', 'b2', 'b3'].map((id, i) => ({
+      id, code: `P-${i + 1}`, orderId: fo.id, lineId: fl.id, order: fo.code, name: fl.name,
+      factory: '工厂', qty: 1.005, due: '2026-11-01', pct: 100, img: 'fabric', col: 'done' as const,
+    }));
+    f.root.productions = branches;
+    f.run({ type: 'fulfillment.shipments.sourceTerms', payload: { orderId: fo.id, consignee: '合同收货人', partialAllowed: true, mode: 'sea', confirmedAt: '2026-10-12', evidence: '客户签订合同' } });
+    for (const b of branches) {
+      const sampleId = `pioneer-${b.id}`, sTaskId = `sqc-${b.id}`, sRepId = `srep-${b.id}`;
+      f.root.fulfillment.samples.push({ id: sampleId, code: sampleId, name: '先锋样', category: '面料', form: '布样', unit: '米', quantity: 1, available: 1, location: '样品室', size: '', color: '本色', source: { kind: 'orderLine', orderId: fo.id, lineId: fl.id, productionId: b.id }, role: 'pioneer', qualityRevision: 1, fileIds: [], note: '', createdAt: f.ctx.now });
+      f.root.fulfillment.qcTasks.push({ id: sTaskId, code: sTaskId, source: { kind: 'orderLine', orderId: fo.id, lineId: fl.id, productionId: b.id }, sampleId, domain: 'fabric', kind: 'sample', factory: '工厂', location: '现场', contact: '', due: '2026-10-13', requestedBy: '业务员', assignee: 'QC', state: 'reported', reportIds: [sRepId], createdAt: f.ctx.now, businessConfirmation: { result: 'approved', note: '已确认', actor: '业务员', at: f.ctx.now }, businessContinued: { reportId: sRepId, actor: '业务员', at: f.ctx.now, note: '继续' } });
+      f.root.fulfillment.qcReports.push({ id: sRepId, taskId: sTaskId, result: 'pass', report: sRepId, opinion: '合格', measurements: [], fileIds: [], reviewer: 'QC', reviewedAt: f.ctx.now, scopeRevision: 1 });
+      f.root.fulfillment.productionFacts.push({
+        productionId: b.id, sizes: [], revision: 1,
+        release: { at: f.ctx.now, actor: '业务员', note: '已放行' },
+        completion: { id: `comp-${b.id}`, quantity: 1.005, sizeQuantities: [], date: '2026-10-13', at: f.ctx.now, actor: '业务员', evidence: '最终米数', fileIds: [] },
+      });
+      const qc = f.run({ type: 'fulfillment.qc.request', payload: { source: { kind: 'orderLine', orderId: fo.id, lineId: fl.id, productionId: b.id }, domain: 'fabric', kind: 'production', factory: '工厂', location: '现场', contact: '', due: '2026-10-13' } }).id!;
+      f.run({ type: 'fulfillment.qc.claim', payload: { id: qc, domain: 'fabric' } });
+      f.run({ type: 'fulfillment.qc.report', payload: { id: qc, domain: 'fabric', result: 'pass', report: `QC-${b.id}`, opinion: '通过', measurements: [{ point: '克重', standard: 200, actual: 200, tolerance: 5 }], sizeChecks: [], fileIds: [], reviewedAt: f.ctx.now } });
+    }
+    const shId = f.run({
+      type: 'fulfillment.shipments.save',
+      payload: {
+        consignee: '合同收货人', mode: 'sea', portOfLoading: '上海', portOfDischarge: '纽约', incoterm: 'FOB',
+        plannedDate: '2026-11-05', booking: 'BK-B33',
+        lines: branches.map(b => ({ orderId: fo.id, lineId: fl.id, productionId: b.id, quantity: 1.005, factoryConfirmedAt: '2026-10-12' })),
+        note: '', fileIds: [],
+      },
+    }).id!;
+    const ciId = f.run({ type: 'fulfillment.documents.save', payload: { shipmentId: shId, orderId: fo.id, type: 'CI', number: 'CI-B33', title: 'CI', dueDate: '2026-12-01', content: '多分支CI', fileIds: ['contract-file'] } }).id!;
+    const invoiceId = f.run({ type: 'fulfillment.documents.issue', payload: { id: ciId } }).invoiceId!;
+    const inv = f.root.invoices.find(i => i.id === invoiceId)!;
+    expect(inv.amount).toBe(10.05);
+  });
+
+  it('W156 B3.4: amend.decide preserves originalConfirmedDue across amendments and recalculates branch pct/col on qty change', () => {
+    const f = setup();
+    const o = f.root.orders[0], l = f.root.orderLines[0];
+    const id = f.run({ type: 'fulfillment.procurement.save', payload: { orderId: o.id, lineId: l.id, kind: 'processing', supplierId: 'supplier', supplier: '真实供应商', description: '加工5件', quantity: 5, unit: '件', price: 2, currency: 'USD', due: '2026-11-01', terms: '月结', destination: '上海仓', note: '', fileIds: [] } }).id!;
+    approve(f, id);
+    let po = f.root.fulfillment.purchases.find(p => p.id === id)!;
+    let branch = f.root.productions.find(p => p.sourcePurchaseId === id)!;
+    // Simulate branch not yet released, qty=5, received=5, pct=100, col='qc' -> amend qty to 10 -> pct=50, col='sew'
+    const fact = f.root.fulfillment.productionFacts.find(x => x.productionId === branch.id)!;
+    delete fact.release;
+    po.received = 5;
+    branch.pct = 100;
+    branch.col = 'qc';
+    const initialConfirmedDue = po.supplierConfirmation!.confirmedDue;
+
+    const am1 = f.run({ type: 'fulfillment.procurement.amend', payload: { id, quantity: 10, price: 2, due: '2026-11-20', reason: '加量延期', evidence: '厂方同意', fileIds: [] } }).id!;
+    f.run({ type: 'fulfillment.procurement.amend.decide', payload: { id: am1, decision: 'approved', note: '批准1' } }, { ...f.ctx, actorId: 'reviewer', actorName: '批准人' });
+    po = f.root.fulfillment.purchases.find(p => p.id === id)!;
+    branch = f.root.productions.find(p => p.sourcePurchaseId === id)!;
+    expect(po.supplierConfirmation!.confirmedDue).toBe('2026-11-20');
+    expect(po.supplierConfirmation!.originalConfirmedDue).toBe(initialConfirmedDue);
+    expect(branch.qty).toBe(10);
+    expect(branch.pct).toBe(50);
+    expect(branch.col).toBe('sew');
+    const ev1 = f.root.events.find(e => e.entityId === id && e.text.includes('原供应商确认交期'));
+    expect(ev1?.text).toContain(`原供应商确认交期 ${initialConfirmedDue} → 2026-11-20`);
+
+    // Second amendment must keep the very first originalConfirmedDue intact
+    const am2 = f.run({ type: 'fulfillment.procurement.amend', payload: { id, quantity: 10, price: 2, due: '2026-11-28', reason: '再次延期', evidence: '厂方书面同意', fileIds: [] } }).id!;
+    f.run({ type: 'fulfillment.procurement.amend.decide', payload: { id: am2, decision: 'approved', note: '批准2' } }, { ...f.ctx, actorId: 'reviewer', actorName: '批准人' });
+    po = f.root.fulfillment.purchases.find(p => p.id === id)!;
+    expect(po.supplierConfirmation!.confirmedDue).toBe('2026-11-28');
+    expect(po.supplierConfirmation!.originalConfirmedDue).toBe(initialConfirmedDue);
+    expect(f.root.events.some(e => e.entityId === id && e.text.includes('原供应商确认交期 2026-11-20 → 2026-11-28'))).toBe(true);
+  });
+
+  it('W156 B3.4: amend.decide resets branch col from qc to cut when qty rises with zero received', () => {
+    const f = setup();
+    const o = f.root.orders[0], l = f.root.orderLines[0];
+    const id = f.run({ type: 'fulfillment.procurement.save', payload: { orderId: o.id, lineId: l.id, kind: 'processing', supplierId: 'supplier', supplier: '真实供应商', description: '加工5件', quantity: 5, unit: '件', price: 2, currency: 'USD', due: '2026-11-01', terms: '月结', destination: '上海仓', note: '', fileIds: [] } }).id!;
+    approve(f, id);
+    let branch = f.root.productions.find(p => p.sourcePurchaseId === id)!;
+    delete f.root.fulfillment.productionFacts.find(x => x.productionId === branch.id)!.release;
+    branch.pct = 100;
+    branch.col = 'qc';
+
+    const am = f.run({ type: 'fulfillment.procurement.amend', payload: { id, quantity: 10, price: 2, due: '2026-11-01', reason: '增数量', evidence: '双方确认', fileIds: [] } }).id!;
+    f.run({ type: 'fulfillment.procurement.amend.decide', payload: { id: am, decision: 'approved', note: '同意' } }, { ...f.ctx, actorId: 'reviewer', actorName: '批准人' });
+    branch = f.root.productions.find(p => p.sourcePurchaseId === id)!;
+    expect(branch.qty).toBe(10);
+    expect(branch.pct).toBe(0);
+    expect(branch.col).toBe('cut');
+  });
+
+  it('W156 B3.5: updateTransport logs ready hint in audit when preparing with booking and plannedDate without adding tasks', () => {
+    const f = setup();
+    terms(f);
+    const shId = shipment(f);
+    const taskCountBefore = f.root.tasks.length;
+    const logistics = { ...f.ctx, can: (scope: string) => scope === 'logistics:operate' };
+
+    // Only booking -> no ready hint
+    f.run({ type: 'fulfillment.shipments.updateTransport', payload: { id: shId, booking: 'BK-01', plannedDate: '', note: '' } }, logistics);
+    expect(f.root.events.find(e => e.entityId === shId)?.text).not.toContain('可核对单据并标记就绪');
+
+    // Both booking & plannedDate in preparing -> ready hint, no new task
+    f.run({ type: 'fulfillment.shipments.updateTransport', payload: { id: shId, booking: 'BK-01', plannedDate: '2026-11-10', note: '订舱确认' } }, logistics);
+    expect(f.root.events.find(e => e.entityId === shId)?.text).toContain('订舱与计划日期已齐，可核对单据并标记就绪');
+    expect(f.root.tasks.length).toBe(taskCountBefore);
+
+    // Non-preparing state -> no ready hint
+    f.root.fulfillment.shipments[0].state = 'ready';
+    f.run({ type: 'fulfillment.shipments.updateTransport', payload: { id: shId, booking: 'BK-02', plannedDate: '2026-11-12', note: '改舱' } }, logistics);
+    expect(f.root.events.find(e => e.entityId === shId)?.text).not.toContain('可核对单据并标记就绪');
+  });
+
+  it('W156 B3.8: acceptCompletion validates optional fileIds, deduplicates, stores them and records diff + note in audit', () => {
+    const f = setup();
+    const id = purchase(f, 'processing');
+    approve(f, id);
+    f.root.files.push({ id: 'accept-ev-1', name: 'accept.pdf', mimeType: 'application/pdf', size: 10, storageKey: 'k/1', createdAt: f.ctx.now });
+    f.run({ type: 'fulfillment.procurement.receive', payload: { id, quantity: 4, rejected: 0, destination: 'supplier', location: '工厂', date: '2026-10-13', evidence: '到货4', fileIds: [] } });
+    const branch = f.root.productions[0];
+    f.run({ type: 'fulfillment.production.complete', payload: { productionId: branch.id, quantity: 4, sizeQuantities: [{ size: 'M', quantity: 4 }], date: '2026-10-13', evidence: '完工4件', fileIds: [] } });
+
+    expect(() => f.run({ type: 'fulfillment.production.acceptCompletion', payload: { productionId: branch.id, note: '客户接受', fileIds: ['missing-file'] } })).toThrow('附件不存在');
+
+    f.run({ type: 'fulfillment.production.acceptCompletion', payload: { productionId: branch.id, note: '客户邮件同意短交', fileIds: ['accept-ev-1', 'accept-ev-1'] } });
+    const fact = f.root.fulfillment.productionFacts.find(x => x.productionId === branch.id)!;
+    expect(fact.customerAcceptance?.fileIds).toEqual(['accept-ev-1']);
+    const ev = f.root.events.find(e => e.entityId === branch.id && e.text.includes('登记客户接受最终数量差异'))!;
+    expect(ev.text).toContain('计划 10');
+    expect(ev.text).toContain('完工 4');
+    expect(ev.text).toContain('差异 -6');
+    expect(ev.text).toContain('客户邮件同意短交');
+    expect(ev.text).toContain('附件 1 份');
+  });
 });

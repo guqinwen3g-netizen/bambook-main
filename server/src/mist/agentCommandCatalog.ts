@@ -1048,7 +1048,7 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
  },
  {
   "type": "fulfillment.production.acceptCompletion",
-  "payload": "{ productionId: string; note: string }",
+  "payload": "{ productionId: string; note: string; fileIds?: string[] }",
   "source": "server/src/shared/mistFulfillment.ts"
  },
  {

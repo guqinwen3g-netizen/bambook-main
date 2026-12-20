@@ -9,13 +9,13 @@ import {Nav,type Route} from '../nav';
 import {ProductionPage,productionWindow,productionInWindow,parseProductionSizes,productionGanttPosition} from './ProductionPage';
 import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../services/interfaceLanguage';
 
-const bridge=vi.hoisted(()=>({state:null as MistState|null,workspace:{id:'ws-test'} as {id:string;revision?:number}|null,loading:false,error:'',run:vi.fn(),refresh:vi.fn(),denied:new Set<string>()}));
+const bridge=vi.hoisted(()=>({state:null as MistState|null,workspace:{id:'ws-test'} as {id:string;revision?:number}|null,loading:false,error:'',run:vi.fn(),refresh:vi.fn(),uploadFile:vi.fn(),downloadFile:vi.fn(),denied:new Set<string>()}));
 vi.mock('../runtime/workspace',()=>({useMistWorkspace:()=>bridge}));
 vi.mock('../runtime/auth', () => { const useMistSession = ()=>({user:{id:'sales',displayName:'业务员'},hasPermission:(permission:string)=>!bridge.denied.has(permission)}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 let host:HTMLDivElement,root:Root|undefined,context:MistContext,orderId:string,firstDue:string,lastDue:string;const go=vi.fn();
 beforeEach(()=>{bridge.workspace={id:'ws-test'};bridge.denied=new Set();(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;let sequence=0;context={id:()=>`production-test-${++sequence}`,now:new Date().toISOString(),actorName:'业务员',actorId:'sales',authority:{supplier:{},orderReviewerIds:{garment:['reviewer'],fabric:['reviewer']}}};const year=new Date().getFullYear()+2;firstDue=`${year}-02-10`;lastDue=`${year}-07-20`;const empty=createMistState(context,'empty');empty.customers.push({id:'customer-a',name:'新订单客户',code:'C-A',country:'',city:'',industry:'',owner:'业务员',grade:'A',currency:'USD',terms:'',incoterm:'',categories:'',creditLimit:1000,since:'2026-01-01'});const created=applyMistCommand(empty,{type:'order.create',payload:{type:'garment',customerId:'customer-a',season:'AW',currency:'USD',due:lastDue,ownerId:'sales',lines:[{fulfillmentMode:'cmt',cmtIncludedItems:[],name:'未来分支甲',style:'A',img:'coat',qty:10,unit:'件',price:10},{fulfillmentMode:'cmt',cmtIncludedItems:[],name:'未来分支乙',style:'B',img:'coat',qty:20,unit:'件',price:10}]}},context);bridge.state=created.state;orderId=created.result.orderId!;bridge.state.productions=bridge.state.orderLines.map((line,index)=>({id:index?'production-b':'production-a',code:index?'PROD-B':'PROD-A',orderId,lineId:line.id,order:bridge.state!.orders[0].code,name:line.name,factory:'订单工厂',qty:line.qty,due:index?lastDue:firstDue,pct:0,img:line.img,col:'cut'}));bridge.state.files.push({id:'contract',name:'contract.pdf',mimeType:'application/pdf',size:1,storageKey:'test/contract',createdAt:context.now});bridge.state=applyMistCommand(bridge.state,{type:'order.governance.saveDraft',payload:{orderId,input:{kind:'external',poNumber:'TEST',confirmationFileIds:['contract'],internalPurpose:'',receiver:'',paymentMethod:'TT',depositPercent:0,preShipmentPercent:0,paymentNote:'无定金',incoterm:'FOB',deliveryPlace:'上海'}}},context).state;bridge.state=applyMistCommand(bridge.state,{type:'order.governance.submit',payload:{orderId}},context).state;bridge.state=applyMistCommand(bridge.state,{type:'order.governance.decide',payload:{id:orderId,decision:'approved',note:'已核对'}},{...context,actorId:'reviewer'}).state;
 for(const branch of bridge.state.productions){const sampleId='pp-'+branch.id,taskId='qc-'+branch.id,reportId='report-'+branch.id;bridge.state.fulfillment.productionFacts.push({productionId:branch.id,sizes:[{size:'M',quantity:branch.qty}],revision:1,release:{at:context.now,actor:'业务员',note:'已核对'}});bridge.state.fulfillment.samples.push({id:sampleId,code:sampleId,name:'产前实物',category:'成衣',form:'实物',unit:'件',quantity:1,available:1,location:'现场',size:'M',color:'蓝',source:{kind:'orderLine',orderId,lineId:branch.lineId,productionId:branch.id},role:'pp',qualityRevision:1,fileIds:[],note:'',createdAt:context.now});bridge.state.fulfillment.qcTasks.push({id:taskId,code:taskId,source:{kind:'orderLine',orderId,lineId:branch.lineId,productionId:branch.id},sampleId,domain:'garment',kind:'sample',factory:'工厂',location:'现场',contact:'',due:firstDue,requestedBy:'业务员',assignee:'QC',state:'reported',reportIds:[reportId],createdAt:context.now,businessConfirmation:{result:'approved',note:'已确认',actor:'业务员',at:context.now},businessContinued:{reportId,actor:'业务员',at:context.now,note:'明确继续'}});bridge.state.fulfillment.qcReports.push({id:reportId,taskId,result:'pass',report:reportId,opinion:'核对通过',measurements:[],fileIds:[],reviewer:'QC',reviewedAt:context.now,scopeRevision:1});}
-bridge.loading=false;bridge.error='';bridge.refresh.mockReset();bridge.run.mockReset().mockImplementation(async(command:MistCommand)=>{const result=applyMistCommand(bridge.state!,command,context);bridge.state=result.state;return{requestId:'saved',revision:1,result:result.result};});go.mockReset();});
+bridge.loading=false;bridge.error='';bridge.refresh.mockReset();bridge.uploadFile.mockReset();bridge.downloadFile.mockReset();bridge.run.mockReset().mockImplementation(async(command:MistCommand)=>{const result=applyMistCommand(bridge.state!,command,context);bridge.state=result.state;return{requestId:'saved',revision:1,result:result.result};});go.mockReset();});
 afterEach(async()=>{if(root)await act(async()=>root!.unmount());root=undefined;host?.remove();});
 async function mount(route:Route={view:'production-board'}){if(root){await act(async()=>root!.unmount());root=undefined;host?.remove();}host=document.createElement('div');document.body.append(host);root=createRoot(host);await act(async()=>root!.render(<React.StrictMode><MistRoot><ToastProvider><Nav.Provider value={{route,go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><ProductionPage/></Nav.Provider></ToastProvider></MistRoot></React.StrictMode>));}
 async function range(label:string){const group=getByRole(host,'group',{name:'范围'});await act(async()=>within(group).getByRole('button',{name:label}).click());}
@@ -1171,6 +1171,51 @@ describe('W67-Fix-B ProductionPage hardening', () => {
    expect.objectContaining({ type: 'fulfillment.production.complete.reverse', payload: { productionId: 'production-b', reason: '点数录入有误' } }),
    { expectedRevision: 15 },
   );
+ });
+
+ it('W156 B3.8: uploads optional evidence files in AcceptCompletionDialog, locks actions while uploading, and submits fileIds', async () => {
+  const fact = bridge.state!.fulfillment.productionFacts.find(f => f.productionId === 'production-b')!;
+  fact.completion = { id: 'comp-b', quantity: 18, sizeQuantities: [], date: '2026-10-10', evidence: '点数 18 件', fileIds: [], actor: '业务员', at: context.now };
+  bridge.workspace = { id: 'ws-test', revision: 20 };
+
+  let resolveUpload!: (file: { id: string; name: string }) => void;
+  bridge.uploadFile.mockImplementationOnce(() => new Promise(resolve => { resolveUpload = resolve; }));
+
+  await mount({ view: 'production-board', productionId: 'production-b' });
+  await click('客户接受数量差异');
+  const dialog = getByRole(document.body, 'dialog', { name: '登记客户接受数量差异' });
+  const area = getByRole(dialog, 'textbox', { name: '客户明确接受最终数量的依据' }) as HTMLTextAreaElement;
+  await act(async () => {
+   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(area, '客户邮件确认接受 18 件');
+   area.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+
+  const fileInput = dialog.querySelector('input[type="file"]') as HTMLInputElement;
+  expect(fileInput).toBeTruthy();
+  const file = new File(['ok'], 'customer-confirm.pdf', { type: 'application/pdf' });
+  await act(async () => {
+   Object.defineProperty(fileInput, 'files', { value: [file], configurable: true });
+   fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+
+  // While uploading: Save and Cancel are disabled
+  expect((getByRole(dialog, 'button', { name: '保存' }) as HTMLButtonElement).disabled).toBe(true);
+  expect((getByRole(dialog, 'button', { name: '取消' }) as HTMLButtonElement).disabled).toBe(true);
+
+  await act(async () => {
+   bridge.state!.files.push({ id: 'accept-file-1', name: 'customer-confirm.pdf', mimeType: 'application/pdf', size: 2, storageKey: 'k/accept-file-1', createdAt: context.now });
+   resolveUpload({ id: 'accept-file-1', name: 'customer-confirm.pdf' });
+   await Promise.resolve();
+  });
+
+  expect((getByRole(dialog, 'button', { name: '保存' }) as HTMLButtonElement).disabled).toBe(false);
+  bridge.run.mockClear();
+  await act(async () => { getByRole(dialog, 'button', { name: '保存' }).click(); });
+  expect(bridge.run).toHaveBeenCalledWith(
+   { type: 'fulfillment.production.acceptCompletion', payload: { productionId: 'production-b', note: '客户邮件确认接受 18 件', fileIds: ['accept-file-1'] } },
+   { expectedRevision: 20 },
+  );
+  expect(bridge.state!.fulfillment.productionFacts.find(f => f.productionId === 'production-b')?.customerAcceptance?.fileIds).toEqual(['accept-file-1']);
  });
 
  it('W138-Pack-C R2: rebases clean drawer after own child ops, keeps dirty drawer un-rebased, clears missing-rev baseline, and locks openQuickSample', async () => {
