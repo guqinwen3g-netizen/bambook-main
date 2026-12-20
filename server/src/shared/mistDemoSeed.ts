@@ -105,7 +105,7 @@ export function seedDemoModules(initial: MistState, context: MistContext): { sta
   relation(c0.name, 'Customer', '英国', '12 Savile Row, London W1S 3PQ', ['CEDAR & CROWN LTD'], c0.id);
   relation(c1.name, 'Customer', '瑞典', 'Birger Jarlsgatan 18, Stockholm', ['NORTHWIND ATELIER AB'], c1.id);
   relation(c2.name, 'Customer', '法国', '18 Rue de Turenne, 75004 Paris', ['MAISON LUNE SARL'], c2.id);
-  const forwarder = relation('中远海运物流（上海）', 'Agent', '中国', '上海市虹口区东大名路 378 号', ['COSCO Logistics']);
+  const forwarder = relation('申航国际货代（上海）', 'Agent', '中国', '上海市浦东新区海澜路 168 号', ['Shenhang Logistics']);
   if (forwarder) run('forwarder contact', { type: 'market.contact.save', payload: { kind: 'relation', parentId: forwarder, name: '周海峰', role: '订舱专员', email: 'booking.sh@cosco-logistics.cn', phone: '021-3512 6600', primary: true } });
   relation('上海东航报关有限公司', 'Partner', '中国', '上海浦东新区机场镇', ['东航报关']);
 
@@ -237,7 +237,7 @@ export function seedDemoModules(initial: MistState, context: MistContext): { sta
   if (pricingGarment) run('pricing garment reference', { type: 'platform.pricing.save', payload: { orderId: pricingGarment.id, purchaseCostCny: 280, refundRate: 13, exchangeRate: 7.2, profitMargin: 20, commissionRate: 5, basis: '羊毛西装套装 CNY/套；280 为工厂阶段参考成本，退税 13%、CNY/USD 7.2 取立项日预算汇率，报价确认前复核。' } });
   if (pricingFabric) run('pricing fabric reference', { type: 'platform.pricing.save', payload: { orderId: pricingFabric.id, purchaseCostCny: 48, refundRate: 13, exchangeRate: 7.2, profitMargin: 20, commissionRate: 0, basis: '毛呢面料 CNY/米；按当前规格与计价单位核对，预算参数不自动改写已确认报价或合同。' } });
   run('demo payment CNY', { type: 'finance.payment.save', payload: { date: day(-6), payee: '华盛毛纺', amount: 12600, currency: 'CNY', ref: 'PAY-CNY-20261013-01 · 预付款凭证待应付匹配' } }, finance);
-  run('demo payment USD', { type: 'finance.payment.save', payload: { date: day(-3), payee: '中远海运物流（上海）', amount: 850, currency: 'USD', ref: 'PAY-USD-20261016-01 · 海运订舱预付款' } }, finance);
+  run('demo payment USD', { type: 'finance.payment.save', payload: { date: day(-3), payee: '申航国际货代（上海）', amount: 850, currency: 'USD', ref: 'PAY-USD-20261016-01 · 海运订舱预付款' } }, finance);
   const orderByCode = (code: string) => state.orders.find(o => o.code === code);
   const deposits: Array<[string, string, number, string]> = [['SO-G-2026-017', 'NORTHWIND ATELIER AB', 12555, 'DEPOSIT SO-G-2026-017 PO-017'], ['SO-G-2026-015', 'CEDAR & CROWN LTD', 35520, 'DEPOSIT SO-G-2026-015']];
   if (fabricOrderCode()) { const fo = orderByCode(fabricOrderCode()); if (fo) deposits.push([fo.code, 'CEDAR & CROWN LTD', Math.round(fo.amount * 30) / 100, 'DEPOSIT ' + fo.code]); }
