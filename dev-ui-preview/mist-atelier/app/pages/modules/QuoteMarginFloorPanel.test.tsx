@@ -105,4 +105,155 @@ describe('BB-QUO-3 定价参数 · 报价底价线', () => {
     expect(host.textContent).not.toContain('公司A旧参数错误');
     expect(el('标准成本加成率').value).toBe('');
   });
+
+  it('W147: QuoteMarginFloorPanel dirty-locks expectedRevision (incl. 0), retries original on failure, re-syncs when reverted, and enforces monotonic/consumed', async () => {
+    const rerender = () => act(async () => root!.render(<MistRoot><ToastProvider><QuoteMarginFloorPanel /></ToastProvider></MistRoot>));
+    bridge.current = {
+      ...bridge.current,
+      workspace: { id: 'ws-mf', revision: 0 },
+      run: vi.fn()
+        .mockRejectedValueOnce(new Error('409 conflict'))
+        .mockResolvedValueOnce({ revision: 3, result: { id: 'f1' } })
+        .mockResolvedValueOnce({ result: { id: 'f2' } })
+        .mockResolvedValueOnce({ result: { id: 'f3' } })
+        .mockResolvedValueOnce({ revision: 7, result: { id: 'f4' } }),
+    };
+    await render(<QuoteMarginFloorPanel />);
+
+    // Dirty at rev 0 -> background advances to 5 -> still sends 0
+    await fill('最低毛利率', '15');
+    await fill('底价线调整原因', '初稿');
+    bridge.current = { ...bridge.current, workspace: { id: 'ws-mf', revision: 5 } };
+    await rerender();
+    await act(async () => button('保存新版本').click());
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'market.marginFloor.set', payload: { family: 'garment', minMarginPercent: '15', effectiveFrom: '2026-10-14', reason: '初稿' } },
+      { expectedRevision: 0 },
+    );
+    // Failure keeps form dirty and retries with 0
+    await act(async () => button('保存新版本').click());
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'market.marginFloor.set', payload: { family: 'garment', minMarginPercent: '15', effectiveFrom: '2026-10-14', reason: '初稿' } },
+      { expectedRevision: 0 },
+    );
+
+    // Monotonic ack: receipt returned 3 while prop regresses to 1 -> next edit locks at 3
+    bridge.current = { ...bridge.current, workspace: { id: 'ws-mf', revision: 1 } };
+    await rerender();
+    await fill('最低毛利率', '16');
+    await fill('底价线调整原因', '二稿');
+    await act(async () => button('保存新版本').click());
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'market.marginFloor.set', payload: { family: 'garment', minMarginPercent: '16', effectiveFrom: '2026-10-14', reason: '二稿' } },
+      { expectedRevision: 3 },
+    );
+
+    // Last call returned no revision -> consumed 3 suppresses stale <= 3 (single-arg)
+    bridge.current = { ...bridge.current, workspace: { id: 'ws-mf', revision: 3 } };
+    await rerender();
+    await fill('最低毛利率', '17');
+    await fill('底价线调整原因', '三稿');
+    await act(async () => button('保存新版本').click());
+    expect(bridge.current.run.mock.calls.at(-1)).toHaveLength(1);
+
+    // Revert to clean then advance strictly to 4 -> clears consumed and re-syncs to 4
+    await fill('最低毛利率', '18');
+    await fill('最低毛利率', '');
+    bridge.current = { ...bridge.current, workspace: { id: 'ws-mf', revision: 4 } };
+    await rerender();
+    await fill('最低毛利率', '18');
+    await fill('底价线调整原因', '四稿');
+    bridge.current = { ...bridge.current, workspace: { id: 'ws-mf', revision: 8 } };
+    await rerender();
+    await act(async () => button('保存新版本').click());
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'market.marginFloor.set', payload: { family: 'garment', minMarginPercent: '18', effectiveFrom: '2026-10-14', reason: '四稿' } },
+      { expectedRevision: 4 },
+    );
+  });
+
+  it('W147: PricingParamsPanel dirty-locks expectedRevision (incl. 0), retries original on failure, re-syncs when reverted, enforces monotonic/in-flight 12 vs 10 & consumed, and handles legacy mocks', async () => {
+    const rerender = () => act(async () => root!.render(<MistRoot><ToastProvider><PricingParamsPanel /></ToastProvider></MistRoot>));
+    let resolveInFlight!: (v: unknown) => void;
+    bridge.current = {
+      ...bridge.current,
+      workspace: { id: 'ws-pp', revision: 0 },
+      run: vi.fn()
+        .mockRejectedValueOnce(new Error('409 conflict'))
+        .mockResolvedValueOnce({ revision: 10, result: { id: 'p1' } })
+        .mockImplementationOnce(() => new Promise(res => { resolveInFlight = res; }))
+        .mockResolvedValueOnce({ result: { id: 'p3' } })
+        .mockResolvedValueOnce({ result: { id: 'p4' } })
+        .mockResolvedValueOnce({ revision: 16, result: { id: 'p5' } }),
+    };
+    await render(<PricingParamsPanel />);
+
+    // 1) Dirty at rev 0 -> background advances to 6 -> still sends 0; failure keeps dirty & retries with 0
+    await fill('标准成本加成率', '20');
+    await fill('参数调整原因', '初稿');
+    bridge.current = { ...bridge.current, workspace: { id: 'ws-pp', revision: 6 } };
+    await rerender();
+    await act(async () => button('保存参数版本').click());
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'platform.pricingParams.set', payload: { family: 'garment', profitMargin: '20', commissionRate: '0', effectiveFrom: '2026-10-14', reason: '初稿' } },
+      { expectedRevision: 0 },
+    );
+    await act(async () => button('保存参数版本').click());
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'platform.pricingParams.set', payload: { family: 'garment', profitMargin: '20', commissionRate: '0', effectiveFrom: '2026-10-14', reason: '初稿' } },
+      { expectedRevision: 0 },
+    );
+
+    // 2) Receipt returned 10 while workspace.revision lags at 9 -> next edit locks monotonic 10
+    bridge.current = { ...bridge.current, workspace: { id: 'ws-pp', revision: 9 } };
+    await rerender();
+    await fill('标准成本加成率', '21');
+    await fill('参数调整原因', '二稿');
+    await act(async () => button('保存参数版本').click());
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'platform.pricingParams.set', payload: { family: 'garment', profitMargin: '21', commissionRate: '0', effectiveFrom: '2026-10-14', reason: '二稿' } },
+      { expectedRevision: 10 },
+    );
+    // In-flight workspace advances to 12 while stale receipt returns 10 -> must NOT regress below 12
+    bridge.current = { ...bridge.current, workspace: { id: 'ws-pp', revision: 12 } };
+    await rerender();
+    await act(async () => { resolveInFlight({ revision: 10, result: { id: 'p2' } }); });
+
+    // 3) Next edit sees 12 (not regressed 10); receipt omits revision -> consumed 12 suppresses stale <= 12
+    await fill('标准成本加成率', '22');
+    await fill('参数调整原因', '三稿');
+    await act(async () => button('保存参数版本').click());
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'platform.pricingParams.set', payload: { family: 'garment', profitMargin: '22', commissionRate: '0', effectiveFrom: '2026-10-14', reason: '三稿' } },
+      { expectedRevision: 12 },
+    );
+    await fill('标准成本加成率', '23');
+    await fill('参数调整原因', '四稿');
+    await act(async () => button('保存参数版本').click());
+    expect(bridge.current.run.mock.calls.at(-1)).toHaveLength(1);
+
+    // 4) Revert to clean -> clears consumed when strictly > 12 (13) -> locks 13
+    await fill('标准成本加成率', '24');
+    await fill('标准成本加成率', '');
+    bridge.current = { ...bridge.current, workspace: { id: 'ws-pp', revision: 13 } };
+    await rerender();
+    await fill('标准成本加成率', '24');
+    await fill('参数调整原因', '五稿');
+    bridge.current = { ...bridge.current, workspace: { id: 'ws-pp', revision: 15 } };
+    await rerender();
+    await act(async () => button('保存参数版本').click());
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'platform.pricingParams.set', payload: { family: 'garment', profitMargin: '24', commissionRate: '0', effectiveFrom: '2026-10-14', reason: '五稿' } },
+      { expectedRevision: 13 },
+    );
+
+    // 5) Legacy mock without revision sends single-arg call
+    bridge.current = { ...bridge.current, workspace: { id: 'ws-pp-legacy' } };
+    bridge.current.run.mockResolvedValueOnce({ result: { id: 'p5' } });
+    await rerender();
+    await fill('标准成本加成率', '25');
+    await fill('参数调整原因', '旧版');
+    await act(async () => button('保存参数版本').click());
+    expect(bridge.current.run.mock.calls.at(-1)).toHaveLength(1);
+  });
 });

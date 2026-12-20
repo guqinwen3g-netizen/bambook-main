@@ -18,54 +18,141 @@ export function marginFloorDraftProblem(input: { minMarginPercent: string; effec
   if (!input.reason.trim()) return '请填写调整原因';
   return '';
 }
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+type MarginFloorInput = { family: MarginFloorFamily; minMarginPercent: string; effectiveFrom: string; reason: string };
+const emptyMarginFloorInput = (today: string): MarginFloorInput => ({ family: 'garment', minMarginPercent: '', effectiveFrom: today, reason: '' });
+const sameMarginFloorInput = (a: MarginFloorInput, b: MarginFloorInput) =>
+  a.family === b.family && a.minMarginPercent === b.minMarginPercent && a.effectiveFrom === b.effectiveFrom && a.reason === b.reason;
+
 export function QuoteMarginFloorPanel() {
   const w = useMistWorkspace(), session = useMistSession(), toast = useToast();
   const floors: QuoteMarginFloor[] = ((w.state as (typeof w.state & { market?: MarketState }) | null)?.market?.marginFloors) || [];
   const today = marketBusinessDate(businessNow());
   const canAdmin = session.hasPermission('pricing:admin');
-  const [input, setInput] = React.useState({ family: 'garment' as MarginFloorFamily, minMarginPercent: '', effectiveFrom: today, reason: '' });
+  const [input, setInput] = React.useState<MarginFloorInput>(() => emptyMarginFloorInput(today));
+  const [baseline, setBaseline] = React.useState<MarginFloorInput>(() => emptyMarginFloorInput(today));
   const [busy, setBusy] = React.useState(false), [error, setError] = React.useState('');
-  const workspaceKey = `${session.user?.id || ''}:${w.workspace?.id || ''}`;
+  const workspaceKey = `${session.sessionKey || session.user?.id || ''}\0${w.workspace?.id ?? ''}`;
+  const renderedRevision = validRevision(w.workspace?.revision);
+  const dirty = !sameMarginFloorInput(input, baseline);
   const activeKeyRef = React.useRef(workspaceKey);
+  const prevKeyRef = React.useRef(workspaceKey);
+  const scopeEpochRef = React.useRef(0);
+  const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  const ackRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const lockedRevisionRef = React.useRef<number | undefined>(undefined);
+  const wasDirtyRef = React.useRef(false);
+  const dirtyRef = React.useRef(dirty);
   const mountedRef = React.useRef(true);
   const lockRef = React.useRef<symbol | null>(null);
   const opEpochRef = React.useRef(0);
-  activeKeyRef.current = workspaceKey;
-  React.useEffect(() => {
+
+  const resolveRevision = (liveInput: number | undefined): number | undefined => {
+    const live = validRevision(liveInput);
+    const consumed = consumedRevisionRef.current;
+    const activeConsumed = consumed !== undefined && live !== undefined && live > consumed ? undefined : consumed;
+    const ack = ackRevisionRef.current;
+    const candidate = live !== undefined && ack !== undefined ? Math.max(live, ack) : (ack ?? live);
+    if (activeConsumed !== undefined && candidate !== undefined && candidate <= activeConsumed) return undefined;
+    return candidate;
+  };
+
+  React.useLayoutEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
     };
   }, []);
-  React.useEffect(() => {
-    opEpochRef.current += 1;
-    lockRef.current = null;
-    setBusy(false);
-    setError('');
-    setInput({ family: 'garment', minMarginPercent: '', effectiveFrom: today, reason: '' });
-  }, [workspaceKey]);
+  React.useLayoutEffect(() => {
+    dirtyRef.current = dirty;
+    if (prevKeyRef.current !== workspaceKey) {
+      prevKeyRef.current = workspaceKey;
+      activeKeyRef.current = workspaceKey;
+      scopeEpochRef.current += 1;
+      opEpochRef.current += 1;
+      lockRef.current = null;
+      ackRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+      renderedRevisionRef.current = renderedRevision;
+      lockedRevisionRef.current = undefined;
+      wasDirtyRef.current = false;
+      const fresh = emptyMarginFloorInput(marketBusinessDate(businessNow()));
+      setBusy(false);
+      setError('');
+      setInput(fresh);
+      setBaseline(fresh);
+      return;
+    }
+    renderedRevisionRef.current = renderedRevision;
+    if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+    if (dirty && !wasDirtyRef.current) {
+      lockedRevisionRef.current = resolveRevision(renderedRevision);
+    } else if (!dirty && wasDirtyRef.current) {
+      lockedRevisionRef.current = undefined;
+    }
+    wasDirtyRef.current = dirty;
+  }, [workspaceKey, renderedRevision, dirty]);
+
+  const recordReceipt = (sentRevision: number | undefined, receipt: unknown, boundKey: string, boundScopeEpoch: number) => {
+    if (!mountedRef.current || activeKeyRef.current !== boundKey || scopeEpochRef.current !== boundScopeEpoch) return;
+    const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
+    if (nextRev !== undefined) {
+      const consumed = consumedRevisionRef.current;
+      if (consumed !== undefined) {
+        if (nextRev > consumed) {
+          consumedRevisionRef.current = undefined;
+        } else {
+          return;
+        }
+      }
+      const prevAck = ackRevisionRef.current;
+      ackRevisionRef.current = prevAck !== undefined && prevAck > nextRev ? prevAck : nextRev;
+    } else if (sentRevision !== undefined) {
+      const nextConsumed = consumedRevisionRef.current !== undefined ? Math.max(consumedRevisionRef.current, sentRevision) : sentRevision;
+      consumedRevisionRef.current = nextConsumed;
+      if (ackRevisionRef.current !== undefined && ackRevisionRef.current <= nextConsumed) {
+        ackRevisionRef.current = undefined;
+      }
+    }
+  };
+
   const problem = marginFloorDraftProblem(input, today);
   const blocked = !canAdmin ? '仅管理层（定价管理权限）可修改最低毛利率' : busy || w.saving || !!w.pending ? '正在保存，请稍候' : problem;
   const save = async () => {
     if (blocked || lockRef.current) return;
     const token = Symbol('margin-floor-save');
     const bound = workspaceKey;
+    const boundScopeEpoch = scopeEpochRef.current;
     const opEpoch = ++opEpochRef.current;
+    const submitted = input;
+    const expectedRevision = dirtyRef.current ? lockedRevisionRef.current : resolveRevision(renderedRevisionRef.current);
     lockRef.current = token;
     setBusy(true);
     setError('');
     try {
-      await w.run({ type: 'market.marginFloor.set', payload: { family: input.family, minMarginPercent: input.minMarginPercent.trim(), effectiveFrom: input.effectiveFrom, reason: input.reason.trim() } } as never);
-      if (!mountedRef.current || activeKeyRef.current !== bound || opEpochRef.current !== opEpoch) return;
-      toast(`已设置${MARGIN_FLOOR_FAMILY_LABEL[input.family]}最低毛利率，新保存的报价按此判断`);
-      setInput(v => ({ ...v, minMarginPercent: '', reason: '' }));
+      const command = { type: 'market.marginFloor.set', payload: { family: submitted.family, minMarginPercent: submitted.minMarginPercent.trim(), effectiveFrom: submitted.effectiveFrom, reason: submitted.reason.trim() } };
+      const receipt = expectedRevision !== undefined
+        ? await w.run(command as never, { expectedRevision })
+        : await w.run(command as never);
+      recordReceipt(expectedRevision, receipt, bound, boundScopeEpoch);
+      if (!mountedRef.current || activeKeyRef.current !== bound || scopeEpochRef.current !== boundScopeEpoch || opEpochRef.current !== opEpoch) return;
+      const nextInput = { ...submitted, minMarginPercent: '', reason: '' };
+      lockedRevisionRef.current = undefined;
+      wasDirtyRef.current = false;
+      toast(`已设置${MARGIN_FLOOR_FAMILY_LABEL[submitted.family]}最低毛利率，新保存的报价按此判断`);
+      setInput(nextInput);
+      setBaseline(nextInput);
     } catch (e) {
-      if (!mountedRef.current || activeKeyRef.current !== bound || opEpochRef.current !== opEpoch) return;
+      if (!mountedRef.current || activeKeyRef.current !== bound || scopeEpochRef.current !== boundScopeEpoch || opEpochRef.current !== opEpoch) return;
       setError(e instanceof Error ? e.message : '未能保存最低毛利率');
     } finally {
       if (lockRef.current === token) {
         lockRef.current = null;
-        if (mountedRef.current && activeKeyRef.current === bound && opEpochRef.current === opEpoch) setBusy(false);
+        if (mountedRef.current && activeKeyRef.current === bound && scopeEpochRef.current === boundScopeEpoch && opEpochRef.current === opEpoch) setBusy(false);
       }
     }
   };

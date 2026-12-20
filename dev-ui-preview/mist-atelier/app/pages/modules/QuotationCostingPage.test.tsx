@@ -1138,3 +1138,194 @@ it("W124: renders non-empty shipments/pcs labels for CHARGE_UNITS and UNITS drop
     localStorage.removeItem("bambook.device.locale");
   }
 });
+
+it("W147: dirty-locks expectedRevision (incl. 0), retains original on failure, re-syncs when reverted, and enforces monotonic/consumed", async () => {
+  bridge.w.workspace = { id: "space-cost", revision: 0 };
+  bridge.w.run
+    .mockRejectedValueOnce(new Error("409 conflict"))
+    .mockImplementationOnce(async (command: any) => {
+      const r = applyMistCommand(bridge.w.state, command, ctx);
+      bridge.w.state = r.state;
+      return { requestId: "c1", revision: 3, result: r.result };
+    })
+    .mockImplementationOnce(async (command: any) => {
+      const r = applyMistCommand(bridge.w.state, command, ctx);
+      bridge.w.state = r.state;
+      return { requestId: "c2", result: r.result };
+    })
+    .mockImplementationOnce(async (command: any) => {
+      const r = applyMistCommand(bridge.w.state, command, ctx);
+      bridge.w.state = r.state;
+      return { requestId: "c3", revision: 4, result: r.result };
+    })
+    .mockImplementationOnce(async (command: any) => {
+      const r = applyMistCommand(bridge.w.state, command, ctx);
+      bridge.w.state = r.state;
+      return { requestId: "c4", revision: 6, result: r.result };
+    });
+
+  // 1) Start clean at rev 0 -> edit makes form dirty and locks 0 -> background bump to 6 still sends 0
+  render();
+  await fill();
+  bridge.w.workspace = { id: "space-cost", revision: 6 };
+  render();
+  await click("下一步");
+  await click("保存核算");
+  expect(bridge.w.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: "market.quotation.costing.save" }),
+    { expectedRevision: 0 },
+  );
+  // Failure keeps form dirty and retries with 0
+  await click("保存核算");
+  expect(bridge.w.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: "market.quotation.costing.save" }),
+    { expectedRevision: 0 },
+  );
+
+  // 2) Monotonic ack: receipt returned 3 while prop regresses to 1 -> next edit locks 3
+  bridge.w.workspace = { id: "space-cost", revision: 1 };
+  render();
+  await click("新建核算");
+  await fill();
+  await click("下一步");
+  await click("保存核算");
+  expect(bridge.w.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: "market.quotation.costing.save" }),
+    { expectedRevision: 3 },
+  );
+
+  // 3) Previous save returned no revision -> consumed 3 suppresses stale <= 3 (single-arg call)
+  bridge.w.workspace = { id: "space-cost", revision: 3 };
+  render();
+  await click("新建核算");
+  await fill();
+  await click("下一步");
+  await click("保存核算");
+  expect(bridge.w.run.mock.calls.at(-1)).toHaveLength(1);
+
+  // 4) Revert-to-clean then bump strictly > 3 clears consumed and locks 5
+  bridge.w.workspace = { id: "space-cost", revision: 3 };
+  render();
+  await click("新建核算");
+  const origSpec = (getByLabelText(host, "适用规格") as HTMLInputElement).value;
+  field("适用规格", "临时修改");
+  field("适用规格", origSpec);
+  bridge.w.workspace = { id: "space-cost", revision: 5 };
+  render();
+  await fill();
+  await click("下一步");
+  await click("保存核算");
+  expect(bridge.w.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: "market.quotation.costing.save" }),
+    { expectedRevision: 5 },
+  );
+});
+
+it("W147-R2: QuotationCostingPage accounts recover() receipt (incl. missing revision), keeps monotonic 12 vs 10, isolates A->B->A, and works in StrictMode", async () => {
+  const Page = MARKET_PAGES.quotations;
+  const renderStrict = () =>
+    act(() =>
+      root.render(
+        <React.StrictMode>
+          <MistRoot>
+            <Nav.Provider value={{ route, go, theme: "light", toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+              <Page />
+            </Nav.Provider>
+          </MistRoot>
+        </React.StrictMode>,
+      ),
+    );
+
+  // 1) recover() omits receipt.revision -> marks pending.expectedRevision (7) as consumed -> next edit at stale 7 sends single-arg
+  bridge.w.workspace = { id: "space-cost-r2", revision: 7 };
+  bridge.w.pending = {
+    workspaceId: "space-cost-r2",
+    requestId: "pend-1",
+    expectedRevision: 7,
+    kind: "command",
+    command: { type: "market.quotation.costing.save", payload: { quotationId: route.id, lineId: q().lines[0].id } },
+  };
+  bridge.w.recover = vi.fn().mockImplementationOnce(async () => {
+    const r = applyMistCommand(bridge.w.state, {
+      type: "market.quotation.costing.save",
+      payload: {
+        quotationId: route.id,
+        lineId: q().lines[0].id,
+        expectedTarget: (await import("../../../../../server/src/shared/mistQuotationCosting")).quotationCostingTarget(q(), q().lines[0]),
+        input: {
+          mode: "supplier",
+          allocationQuantity: q().lines[0].qty,
+          currency: q().currency,
+          unit: q().lines[0].unit,
+          sourceSpecification: "spec",
+          supplierId: bridge.w.state.market.suppliers[0].id,
+          supplierPrice: "10",
+          sourceDate: "2026-10-14",
+          sourceValidUntil: "",
+          sourceTerms: "FOB",
+          basis: "basis",
+          fileIds: [],
+          components: [],
+          method: "markup",
+          targetPercent: "25",
+          strategyBasis: "strategy",
+          proposedPrice: "14",
+        },
+        applyPrice: false,
+      },
+    }, ctx);
+    bridge.w.state = r.state;
+    bridge.w.pending = null;
+    return { requestId: "pend-1", result: r.result };
+  });
+  renderStrict();
+  await click("核对原请求");
+  expect(bridge.w.recover).toHaveBeenCalledTimes(1);
+
+  // Same stale revision 7 -> consumed suppresses expectedRevision (single-arg call)
+  let resolveInFlight!: (v: unknown) => void;
+  bridge.w.run
+    .mockImplementationOnce(() => new Promise((res) => { resolveInFlight = res; }))
+    .mockImplementationOnce(async (command: any) => {
+      const r = applyMistCommand(bridge.w.state, command, ctx);
+      bridge.w.state = r.state;
+      return { requestId: "c-after", revision: 13, result: r.result };
+    });
+  await click("新建核算");
+  await fill();
+  await click("下一步");
+  await click("保存核算");
+  expect(bridge.w.run.mock.calls.at(-1)).toHaveLength(1);
+  // In-flight workspace advances to 12 while stale receipt returns 10 -> must NOT regress below 12
+  bridge.w.workspace = { id: "space-cost-r2", revision: 12 };
+  renderStrict();
+  await act(async () => {
+    resolveInFlight({ requestId: "c-fly", revision: 10, result: { id: route.id, lineId: q().lines[0].id, snapshotId: "snap-fly" } });
+  });
+
+  // Next edit must send 12 (not regressed 10)
+  await click("新建核算");
+  await fill();
+  await click("下一步");
+  await click("保存核算");
+  expect(bridge.w.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: "market.quotation.costing.save" }),
+    { expectedRevision: 12 },
+  );
+
+  // 2) A->B->A stale rejection must not surface on returned A
+  let rejectLate!: (e: Error) => void;
+  bridge.w.workspace = { id: "space-race-a", revision: 2 };
+  bridge.w.run.mockImplementationOnce(() => new Promise((_, rej) => { rejectLate = rej; }));
+  renderStrict();
+  await click("新建核算");
+  await fill();
+  await click("下一步");
+  await click("保存核算");
+  bridge.w.workspace = { id: "space-race-b", revision: 5 };
+  renderStrict();
+  bridge.w.workspace = { id: "space-race-a", revision: 3 };
+  renderStrict();
+  await act(async () => { rejectLate(new Error("公司A迟到核算错误")); });
+  expect(host.textContent).not.toContain("公司A迟到核算错误");
+});
