@@ -6821,5 +6821,14 @@
   "待选择": "To be selected",
   "印花": "Printing",
   "面料贸易": "Fabric trading",
-  "成衣加工": "Garment processing"
+  "成衣加工": "Garment processing",
+  "待业务跟单验收": "Pending sales merchandiser acceptance",
+  "待业务负责人推进": "Pending sales owner action",
+  "待业务负责人建单": "Pending sales owner PO creation",
+  "待业务负责人收货": "Pending sales owner receipt",
+  "待通知": "Pending notification",
+  "作废此条 {0}": "Void {0}",
+  "移至": "Move to",
+  "已在第一列": "Already in first column",
+  "已在最后一列": "Already in last column"
 }

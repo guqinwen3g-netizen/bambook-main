@@ -94,6 +94,8 @@ export const TEMPLATE_ONLY_PATTERN_KEYS: ReadonlySet<string> = new Set([
   '{0} 已冲回，原记录保留',
   '另有 {0} 待批',
   '关闭案件 {0}',
+  // W169 WCAG Label-in-Name void pattern
+  '作废此条 {0}',
 ]);
 
 /** Build and cache the English dictionary + interpolation regex table on first demand. */
