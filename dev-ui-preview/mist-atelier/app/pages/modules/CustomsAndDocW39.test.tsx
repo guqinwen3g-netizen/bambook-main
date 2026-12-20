@@ -885,7 +885,7 @@ describe('W39-2.2: CustomsDeclarationPanel 已申报锁、同步防双击锁与�
 
         // [N3] classify.void locks opened expectedRevision (advances to 11 cleared consumed 4)
         openMock.mockClear();
-        await act(async () => { getByRole(host, 'button', { name: '作废 HS-W146' }).click(); });
+        await act(async () => { getByRole(host, 'button', { name: '作废此条 HS-W146' }).click(); });
         const voidSpec = openMock.mock.calls[0][0];
         store.workspace = { id: 'ws-hs', revision: 15 };
         renderNode(

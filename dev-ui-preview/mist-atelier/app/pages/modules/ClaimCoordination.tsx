@@ -252,7 +252,7 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
           ...(notice ? [{ label: '相关工厂', value: notice.supplierName }, { label: '通知方式', value: notice.factoryChannel + ' · ' + notice.by }, { label: '备注', value: notice.note || notice.internalNote || '—' }] : []),
           ...(!check ? [] : [
           { label: '质检结论', value: <Pill tone={RESULT_TONE[check.result]}>{uiText(CLAIM_RESULT_LABEL[check.result])}</Pill> },
-          { label: '影响范围', value: check.scope + (check.affectedQuantity ? ' · ' + check.affectedQuantity + ' ' + uiUnit(check.unit) : '') },
+          { label: '影响范围', value: check.scope + (check.affectedQuantity ? ' · ' + check.affectedQuantity + (uiUnit(check.unit) ? ' ' + uiUnit(check.unit) : '') : '') },
           { label: '货物位置', value: uiText(CLAIM_LOCATION_LABEL[check.goodsLocation]) },
           { label: '减损办法', value: check.mitigation || '—' }, { label: '工厂回复', value: check.factoryResponse || '—' }, { label: '核实人', value: check.by + ' · ' + when(check.at) },
           ]),

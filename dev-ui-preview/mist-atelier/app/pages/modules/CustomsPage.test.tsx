@@ -1416,7 +1416,7 @@ it('W122 S7: rejects classification edit and void when the source record changed
   // 2) Concurrent void blocks void
   store.state = structuredClone(nextEditState);
   render(undefined, 'hs');
-  await click(getByRole(host, 'button', { name: '作废 HSC-001' }));
+  await click(getByRole(host, 'button', { name: '作废此条 HSC-001' }));
   const voidDialog = getByRole(document.body, 'dialog', { name: '作废商品归类 HSC-001' });
   typeInto(getByRole(voidDialog, 'textbox', { name: '作废原因' }) as HTMLTextAreaElement, '重复归类');
   const voidedState = structuredClone(store.state);
@@ -1504,7 +1504,7 @@ it('W139: captures opened expectedRevision for rebate, lc, and hs dialogs, prese
     }];
     store.workspace = { id: 'workspace', revision: 3 };
     render(undefined, 'hs');
-    await click(getByRole(host, 'button', { name: '作废 HSC-LOCK' }));
+    await click(getByRole(host, 'button', { name: '作废此条 HSC-LOCK' }));
     const hsDlg = getByRole(document.body, 'dialog', { name: '作废商品归类 HSC-LOCK' });
     typeInto(getByRole(hsDlg, 'textbox', { name: '作废原因' }) as HTMLTextAreaElement, '重复');
     store.workspace = { id: 'workspace', revision: 9 };
