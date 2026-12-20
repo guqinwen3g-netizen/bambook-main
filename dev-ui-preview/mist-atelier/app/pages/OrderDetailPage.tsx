@@ -209,7 +209,7 @@ function orderChangeRows(governance:OrderGovernanceFields|undefined,files:Readon
   add(id+'-fulfillment',label+' · 履约模式',garmentFulfillmentLabel(oldLine),garmentFulfillmentLabel(newLine));
   add(id+'-cmt',label+' · CMT 包含',cmtIncludedLabel(oldLine),cmtIncludedLabel(newLine),normCmtItems(oldLine.cmtIncludedItems)!==normCmtItems(newLine.cmtIncludedItems));
   add(id+'-sample-gate',label+' · 样品要求',orderLineSampleGateSummary(before.type,oldLine.sampleGate),orderLineSampleGateSummary(before.type,newLine.sampleGate));
-  add(id+'-quantity',label+' · 数量',formatOrderQtyWithUnit(oldLine.qty,oldLine.unit),formatOrderQtyWithUnit(newLine.qty,newLine.unit),oldLine.qty!==newLine.qty||oldLine.unit!==newLine.unit);
+  add(id+'-quantity',`${label} · ${uiText('数量')}`,formatOrderQtyWithUnit(oldLine.qty,oldLine.unit),formatOrderQtyWithUnit(newLine.qty,newLine.unit),oldLine.qty!==newLine.qty||oldLine.unit!==newLine.unit);
   for(const row of breakdownDiff(oldLine.breakdown,newLine.breakdown))add(id+'-cell-'+row.key,label+' · '+row.label,row.before,row.after,true);
   add(id+'-price',label+' · 单价',price(oldLine.price,before.currency),price(newLine.price,after.orderPatch.currency),oldLine.price!==newLine.price||before.currency!==after.orderPatch.currency);
  }
