@@ -290,9 +290,12 @@ export function FabricCostCalculatorPanel({
   const [calcDirty, setCalcDirty] = React.useState(false);
   const calcUnsaved = useUnsavedGuard({ dirty: calcDirty && !savedSnapshot });
   const workspaceKey = `${session.user?.id || ''}:${w.workspace?.id || ''}`;
+  const validRevision = (revision: unknown): number | undefined =>
+    typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
   const aliveRef = React.useRef(true);
   const activeWorkspaceRef = React.useRef(workspaceKey);
   const busyRef = React.useRef<symbol | null>(null);
+  const calcRevisionRef = React.useRef<number | undefined>(undefined);
   activeWorkspaceRef.current = workspaceKey;
   React.useEffect(() => {
     aliveRef.current = true;
@@ -302,6 +305,7 @@ export function FabricCostCalculatorPanel({
   }, []);
   React.useEffect(() => {
     busyRef.current = null;
+    calcRevisionRef.current = undefined;
     setBusy(false);
     setError('');
     setSavedSnapshot(null);
@@ -324,6 +328,9 @@ export function FabricCostCalculatorPanel({
   }, [workspaceKey]);
 
   const dirtyReset = () => {
+    if (calcRevisionRef.current === undefined) {
+      calcRevisionRef.current = validRevision(w.workspace?.revision);
+    }
     setSavedSnapshot(null);
     setCalcDirty(true);
     calcUnsaved.restore();
@@ -537,20 +544,23 @@ export function FabricCostCalculatorPanel({
     setError('');
     calcUnsaved.release();
     try {
-      const receipt = await w.run({
-        type: 'platform.fabricCost.snapshot.save',
+      const rev = validRevision(calcRevisionRef.current ?? w.workspace?.revision);
+      const command = {
+        type: 'platform.fabricCost.snapshot.save' as const,
         payload: {
           standardId: selectedStandard.id,
           ...(fabricName.trim() ? { fabricName: fabricName.trim() } : {}),
           input: builtInput.input,
           ...(note.trim() ? { note: note.trim() } : {}),
         },
-      });
+      };
+      const receipt = await (rev !== undefined ? w.run(command, { expectedRevision: rev }) : w.run(command));
       if (!aliveRef.current || activeWorkspaceRef.current !== bound) return null;
       const id = String((receipt.result as { id?: unknown }).id || '');
       const code = String((receipt.result as { code?: unknown }).code || '');
       if (!id) throw new Error(uiText('回执未包含核价快照编号'));
       const saved = { id, code };
+      calcRevisionRef.current = undefined;
       setSavedSnapshot(saved);
       setCalcDirty(false);
       toast(ui`面料核价快照 ${code || id} 已保存`);
@@ -588,62 +598,69 @@ export function FabricCostCalculatorPanel({
     });
   };
 
-  const loadSnapshotToForm = (snap: FabricCostSnapshot) => {
-    if (activeStandards.some(s => s.id === snap.standardId)) setStandardId(snap.standardId);
-    setFabricName(snap.fabricName || '');
-    setMeterWeightGsm(String(snap.input.meterWeightGsm));
-    setYarnCount(String(snap.input.yarnCount));
-    setColorCount(String(snap.input.colorCount));
-    setOrderMeters(String(snap.input.orderMeters));
-    setHasSelvedgeText(!!snap.input.hasSelvedgeText);
-    setSeriesAddonId(snap.input.seriesAddonId || '');
-    setFinishAddonIds([...(snap.input.finishAddonIds || [])]);
-    const restoredBackingPrices: Record<string, string> = {};
-    if (snap.input.finishAddonBackingPrices && Object.keys(snap.input.finishAddonBackingPrices).length > 0) {
-      for (const [addonId, price] of Object.entries(snap.input.finishAddonBackingPrices)) {
-        if (price !== undefined && price !== null) restoredBackingPrices[addonId] = String(price);
-      }
-    } else if (snap.input.backingMaterialPrice !== undefined && (snap.input.finishAddonIds?.length ?? 0) > 0) {
-      const snapStd = standards.find(s => s.id === snap.standardId);
-      const selectedIds = snap.input.finishAddonIds || [];
-      const snapPercentAddons = snapStd
-        ? (snapStd.finishAddons ?? []).filter(f => f.kind === 'percent' && selectedIds.includes(f.id))
-        : [];
-      if (snapPercentAddons.length === 1) {
-        restoredBackingPrices[snapPercentAddons[0].id] = String(snap.input.backingMaterialPrice);
-      } else if (snapPercentAddons.length > 1) {
-        const requiredAddons = snapPercentAddons.filter(addon => addon.requiresBackingMaterialPrice === true);
-        if (requiredAddons.length === 1) {
-          restoredBackingPrices[requiredAddons[0].id] = String(snap.input.backingMaterialPrice);
+  const loadSnapshotToForm = (snap: FabricCostSnapshot, afterLoad?: () => void) => {
+    calcUnsaved.guard(() => {
+      if (activeStandards.some(s => s.id === snap.standardId)) setStandardId(snap.standardId);
+      setFabricName(snap.fabricName || '');
+      setMeterWeightGsm(String(snap.input.meterWeightGsm));
+      setYarnCount(String(snap.input.yarnCount));
+      setColorCount(String(snap.input.colorCount));
+      setOrderMeters(String(snap.input.orderMeters));
+      setHasSelvedgeText(!!snap.input.hasSelvedgeText);
+      setSeriesAddonId(snap.input.seriesAddonId || '');
+      setFinishAddonIds([...(snap.input.finishAddonIds || [])]);
+      const restoredBackingPrices: Record<string, string> = {};
+      if (snap.input.finishAddonBackingPrices && Object.keys(snap.input.finishAddonBackingPrices).length > 0) {
+        for (const [addonId, price] of Object.entries(snap.input.finishAddonBackingPrices)) {
+          if (price !== undefined && price !== null) restoredBackingPrices[addonId] = String(price);
         }
-      } else if (!snapStd && selectedIds.length === 1) {
-        restoredBackingPrices[selectedIds[0]] = String(snap.input.backingMaterialPrice);
+      } else if (snap.input.backingMaterialPrice !== undefined && (snap.input.finishAddonIds?.length ?? 0) > 0) {
+        const snapStd = standards.find(s => s.id === snap.standardId);
+        const selectedIds = snap.input.finishAddonIds || [];
+        const snapPercentAddons = snapStd
+          ? (snapStd.finishAddons ?? []).filter(f => f.kind === 'percent' && selectedIds.includes(f.id))
+          : [];
+        if (snapPercentAddons.length === 1) {
+          restoredBackingPrices[snapPercentAddons[0].id] = String(snap.input.backingMaterialPrice);
+        } else if (snapPercentAddons.length > 1) {
+          const requiredAddons = snapPercentAddons.filter(addon => addon.requiresBackingMaterialPrice === true);
+          if (requiredAddons.length === 1) {
+            restoredBackingPrices[requiredAddons[0].id] = String(snap.input.backingMaterialPrice);
+          }
+        } else if (!snapStd && selectedIds.length === 1) {
+          restoredBackingPrices[selectedIds[0]] = String(snap.input.backingMaterialPrice);
+        }
       }
-    }
-    setFinishAddonBackingPrices(restoredBackingPrices);
-    setSupplierQuoteCny(snap.input.supplierQuoteCny !== undefined ? String(snap.input.supplierQuoteCny) : '');
-    setNote(snap.note || '');
-    setCompositions(
-      snap.input.compositions.map((c, idx) => ({
-        key: `snap-${idx}`,
-        materialId: c.materialId || '',
-        fiberKey: c.fiberKey,
-        label: c.label || '',
-        ratioPercent: String(c.ratioPercent),
-        overridePricePerKg: c.overridePricePerKg !== undefined ? String(c.overridePricePerKg) : '',
-        isSpecialFiber: !!c.isSpecialFiber,
-      })),
-    );
-    setCustomAddons(
-      (snap.input.customSpecialAddons || []).map((a, idx) => ({
-        key: `snap-ca-${idx}`,
-        name: a.name,
-        feePerMeter: String(a.feePerMeter),
-      })),
-    );
-    setSavedSnapshot({ id: snap.id, code: snap.code });
-    setCalcDirty(false);
-    setViewingSnapshotId(snap.id);
+      setFinishAddonBackingPrices(restoredBackingPrices);
+      setSupplierQuoteCny(snap.input.supplierQuoteCny !== undefined ? String(snap.input.supplierQuoteCny) : '');
+      setNote(snap.note || '');
+      setCompositions(
+        snap.input.compositions.map((c, idx) => ({
+          key: `snap-${idx}`,
+          materialId: c.materialId || '',
+          fiberKey: c.fiberKey,
+          label: c.label || '',
+          ratioPercent: String(c.ratioPercent),
+          overridePricePerKg: c.overridePricePerKg !== undefined ? String(c.overridePricePerKg) : '',
+          isSpecialFiber: !!c.isSpecialFiber,
+        })),
+      );
+      setCustomAddons(
+        (snap.input.customSpecialAddons || []).map((a, idx) => ({
+          key: `snap-ca-${idx}`,
+          name: a.name,
+          feePerMeter: String(a.feePerMeter),
+        })),
+      );
+      calcRevisionRef.current = undefined;
+      setSavedSnapshot({ id: snap.id, code: snap.code });
+      setCalcDirty(false);
+      setViewingSnapshotId(snap.id);
+      if (afterLoad) {
+        calcUnsaved.release();
+        afterLoad();
+      }
+    });
   };
 
   const viewingSnapshot = snapshots.find(s => s.id === viewingSnapshotId);
@@ -695,17 +712,18 @@ export function FabricCostCalculatorPanel({
             variant="secondary"
             disabled={!canWrite}
             onClick={() => {
-              loadSnapshotToForm(s);
-              onApplyToPricing({
-                purchaseCostCny: s.result.finalExFactoryPriceCny,
-                basis: buildFabricCostPricingBasis(
-                  { supplierName: s.standardName, version: s.standardVersion },
-                  s.input,
-                  s.result,
-                  s.code,
-                  s.fabricName,
-                ),
-                fabricCostSnapshotId: s.id,
+              loadSnapshotToForm(s, () => {
+                onApplyToPricing({
+                  purchaseCostCny: s.result.finalExFactoryPriceCny,
+                  basis: buildFabricCostPricingBasis(
+                    { supplierName: s.standardName, version: s.standardVersion },
+                    s.input,
+                    s.result,
+                    s.code,
+                    s.fabricName,
+                  ),
+                  fabricCostSnapshotId: s.id,
+                });
               });
             }}
           >
@@ -1532,9 +1550,18 @@ export function FabricCostStandardsPanel() {
     };
   }, []);
 
+  const validRevision = (revision: unknown): number | undefined =>
+    typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+  const renderedRevision = validRevision(w.workspace?.revision);
+  const matImportRevisionRef = React.useRef<number | undefined>(undefined);
+  const matRevisionRef = React.useRef<number | undefined>(undefined);
+  const matDeleteRevisionRef = React.useRef<number | undefined>(undefined);
+  const stdRevisionRef = React.useRef<number | undefined>(undefined);
+
   const resetMatImport = () => {
     if (matImportRunning.current) return;
     matImportEpochRef.current += 1;
+    matImportRevisionRef.current = undefined;
     setMatImportFileName('');
     setMatImportWorkbook(null);
     setMatImportActiveSheet('');
@@ -1548,6 +1575,10 @@ export function FabricCostStandardsPanel() {
   React.useEffect(() => {
     busyRef.current = null;
     matImportRunning.current = false;
+    matImportRevisionRef.current = undefined;
+    matRevisionRef.current = undefined;
+    matDeleteRevisionRef.current = undefined;
+    stdRevisionRef.current = undefined;
     setBusy(false);
     setError('');
     setMatDeleteTarget(null);
@@ -1568,15 +1599,18 @@ export function FabricCostStandardsPanel() {
   const closeMatImport = () => {
     if (matImporting || matImportRunning.current) return;
     matImportEpochRef.current += 1;
+    matImportRevisionRef.current = undefined;
     setMatImportOpen(false);
   };
 
   const applyMatImportMatrix = (matrix: unknown[][]) => {
     const next = parseFabricMaterialImportRows(matrix, materials);
     if (next.fatalError) {
+      matImportRevisionRef.current = undefined;
       setMatImportParsed(null);
       setMatImportReadError(uiText(next.fatalError));
     } else {
+      matImportRevisionRef.current = validRevision(w.workspace?.revision);
       setMatImportReadError('');
       setMatImportParsed(next);
     }
@@ -1656,6 +1690,7 @@ export function FabricCostStandardsPanel() {
     setMatImporting(true);
     setMatImportResults(null);
     const out: NonNullable<typeof matImportResults> = [];
+    let expectedRevision = validRevision(matImportRevisionRef.current ?? w.workspace?.revision);
     try {
       for (let i = 0; i < queue.length; i++) {
         const row = queue[i];
@@ -1663,11 +1698,18 @@ export function FabricCostStandardsPanel() {
         setMatImportProgress({ current: i + 1, total: queue.length, label: `${row.name} (${row.fiberKey})` });
         try {
           if (!isCurrent()) break;
-          await w.run({
-            type: 'platform.fabricCost.material.save',
+          const command = {
+            type: 'platform.fabricCost.material.save' as const,
             payload: row.payload!,
-          });
+          };
+          const receipt = await (expectedRevision !== undefined
+            ? w.run(command, { expectedRevision })
+            : w.run(command));
           if (!isCurrent()) break;
+          const ackRevision = validRevision(receipt?.revision);
+          if (ackRevision !== undefined) expectedRevision = ackRevision;
+          else if (expectedRevision !== undefined) expectedRevision += 1;
+          matImportRevisionRef.current = expectedRevision;
           out.push({
             rowNumber: row.rowNumber,
             name: row.name,
@@ -1747,16 +1789,23 @@ export function FabricCostStandardsPanel() {
 
   const requestCloseMat = () => {
     if (busy) return;
-    matUnsaved.guard(() => setMatOpen(false));
+    matUnsaved.guard(() => {
+      matRevisionRef.current = undefined;
+      setMatOpen(false);
+    });
   };
 
   const requestCloseStd = () => {
     if (busy) return;
-    stdUnsaved.guard(() => setStdOpen(false));
+    stdUnsaved.guard(() => {
+      stdRevisionRef.current = undefined;
+      setStdOpen(false);
+    });
   };
 
   const openNewMaterial = () => {
     setError('');
+    matRevisionRef.current = validRevision(w.workspace?.revision);
     const next = { id: '', name: '', spec: '', fiberKey: '', isSpecialFiber: false, pricePerKg: '', note: '' };
     setMatDraft(next);
     setMatInitialSnapshot(JSON.stringify(next));
@@ -1766,6 +1815,7 @@ export function FabricCostStandardsPanel() {
 
   const openEditMaterial = (m: FabricCostMaterial) => {
     setError('');
+    matRevisionRef.current = validRevision(w.workspace?.revision);
     const next = {
       id: m.id,
       name: m.name,
@@ -1804,8 +1854,9 @@ export function FabricCostStandardsPanel() {
     setError('');
     matUnsaved.release();
     try {
-      await w.run({
-        type: 'platform.fabricCost.material.save',
+      const rev = validRevision(matRevisionRef.current ?? w.workspace?.revision);
+      const command = {
+        type: 'platform.fabricCost.material.save' as const,
         payload: {
           ...(matDraft.id ? { id: matDraft.id } : {}),
           name: matDraft.name.trim(),
@@ -1815,8 +1866,10 @@ export function FabricCostStandardsPanel() {
           pricePerKg: parsedPrice,
           ...(matDraft.note.trim() ? { note: matDraft.note.trim() } : {}),
         },
-      });
+      };
+      await (rev !== undefined ? w.run(command, { expectedRevision: rev }) : w.run(command));
       if (!aliveRef.current || activeWorkspaceRef.current !== bound) return;
+      matRevisionRef.current = undefined;
       toast(uiText('原料参考单价已保存'));
       if (!wasDirty) matUnsaved.restore();
       setMatOpen(false);
@@ -1841,8 +1894,11 @@ export function FabricCostStandardsPanel() {
     setBusy(true);
     setError('');
     try {
-      await w.run({ type: 'platform.fabricCost.material.delete', payload: { id } });
+      const rev = validRevision(matDeleteRevisionRef.current ?? w.workspace?.revision);
+      const command = { type: 'platform.fabricCost.material.delete' as const, payload: { id } };
+      await (rev !== undefined ? w.run(command, { expectedRevision: rev }) : w.run(command));
       if (!aliveRef.current || activeWorkspaceRef.current !== bound) return;
+      matDeleteRevisionRef.current = undefined;
       toast(uiText('已删除原料参考单价'));
       setMatDeleteTarget(null);
     } catch (e) {
@@ -1859,6 +1915,7 @@ export function FabricCostStandardsPanel() {
 
   const openNewStandard = () => {
     setError('');
+    stdRevisionRef.current = validRevision(w.workspace?.revision);
     const next = blankStandardDraft(today);
     setStdDraft(next);
     setStdInitialSnapshot(JSON.stringify(next));
@@ -1868,6 +1925,7 @@ export function FabricCostStandardsPanel() {
 
   const openEditStandard = (std: FabricCostStandard, asNewVersion: boolean) => {
     setError('');
+    stdRevisionRef.current = validRevision(w.workspace?.revision);
     const next = standardToDraft(std, asNewVersion);
     setStdDraft(next);
     setStdInitialSnapshot(JSON.stringify(next));
@@ -1886,8 +1944,11 @@ export function FabricCostStandardsPanel() {
     stdUnsaved.release();
     try {
       const payload = draftToStandardPayload(stdDraft);
-      await w.run({ type: 'platform.fabricCost.standard.save', payload });
+      const rev = validRevision(stdRevisionRef.current ?? w.workspace?.revision);
+      const command = { type: 'platform.fabricCost.standard.save' as const, payload };
+      await (rev !== undefined ? w.run(command, { expectedRevision: rev }) : w.run(command));
       if (!aliveRef.current || activeWorkspaceRef.current !== bound) return;
+      stdRevisionRef.current = undefined;
       toast(uiText(stdDraft.id ? '核价标准已更新' : '新版本核价标准已保存'));
       if (!wasDirty) stdUnsaved.restore();
       setStdOpen(false);
@@ -1904,7 +1965,7 @@ export function FabricCostStandardsPanel() {
     }
   };
 
-  const toggleStandardStatus = async (std: FabricCostStandard) => {
+  const toggleStandardStatus = async (std: FabricCostStandard, expectedRevision?: number) => {
     if (!canAdmin || disabled || busy || busyRef.current) return;
     const token = Symbol('fabric-standard-status');
     const bound = workspaceKey;
@@ -1912,7 +1973,9 @@ export function FabricCostStandardsPanel() {
     setBusy(true);
     setError('');
     try {
-      await w.run({ type: 'platform.fabricCost.standard.status', payload: { id: std.id, active: !std.active } });
+      const rev = validRevision(expectedRevision ?? w.workspace?.revision);
+      const command = { type: 'platform.fabricCost.standard.status' as const, payload: { id: std.id, active: !std.active } };
+      await (rev !== undefined ? w.run(command, { expectedRevision: rev }) : w.run(command));
       if (!aliveRef.current || activeWorkspaceRef.current !== bound) return;
       toast(uiText(std.active ? '核价标准已停用' : '核价标准已启用'));
     } catch (e) {
@@ -1962,7 +2025,7 @@ export function FabricCostStandardsPanel() {
                 <Button size="sm" variant="quiet" disabled={disabled || busy} onClick={() => openEditMaterial(m)}>
                   {uiText('编辑')}
                 </Button>
-                <Button size="sm" variant="quiet" disabled={disabled || busy} onClick={() => { setError(''); setMatDeleteTarget(m); }}>
+                <Button size="sm" variant="quiet" disabled={disabled || busy} onClick={() => { matDeleteRevisionRef.current = renderedRevision; setError(''); setMatDeleteTarget(m); }}>
                   {uiText('删除')}
                 </Button>
               </div>
@@ -2011,7 +2074,7 @@ export function FabricCostStandardsPanel() {
                 <Button size="sm" variant="quiet" icon={CopyPlus} disabled={disabled || busy} onClick={() => openEditStandard(s, true)}>
                   {uiText('复制新版')}
                 </Button>
-                <Button size="sm" variant="quiet" icon={Power} disabled={disabled || busy} onClick={() => void toggleStandardStatus(s)}>
+                <Button size="sm" variant="quiet" icon={Power} disabled={disabled || busy} onClick={() => void toggleStandardStatus(s, renderedRevision)}>
                   {uiText(s.active ? '停用' : '启用')}
                 </Button>
               </div>
@@ -3181,10 +3244,10 @@ export function FabricCostStandardsPanel() {
         tone="bad"
         title={uiText('确认删除原料参考单价？')}
         description={matDeleteTarget ? ui`删除后“${matDeleteTarget.name}”将不再出现在原料参考单价表中。` : undefined}
-        onClose={() => { if (!busy) setMatDeleteTarget(null); }}
+        onClose={() => { if (!busy) { matDeleteRevisionRef.current = undefined; setMatDeleteTarget(null); } }}
         footer={
           <>
-            <Button disabled={busy} onClick={() => setMatDeleteTarget(null)}>
+            <Button disabled={busy} onClick={() => { matDeleteRevisionRef.current = undefined; setMatDeleteTarget(null); }}>
               {uiText('取消')}
             </Button>
             <Button

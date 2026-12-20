@@ -3,7 +3,8 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MARKET_PAGES } from './MarketPages';
-import { quotationDomain, quotationFlags, quotationStage, quotationStageLabel } from './QuotationsPage';
+import { QuotationWorkbench, quotationDomain, quotationFlags, quotationStage, quotationStageLabel } from './QuotationsPage';
+import { MistRoot, ToastProvider } from '../../../../../components/mist';
 import { Nav } from '../../nav';
 import { createMistState, type MistContext, type MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../../services/interfaceLanguage';
@@ -862,4 +863,213 @@ it('W120: renders uiUnit and localized half-width colon in en-US without danglin
     act(() => { setInterfaceLanguage('zh-CN'); });
     localStorage.removeItem('bambook.device.locale');
   }
+});
+
+it('W135: captures expectedRevision at dialog open and inline action render despite background revision bumps', async () => {
+  const draft = code('QT-26-001');
+  draft.status = 'Draft';
+  draft.approval = undefined;
+  draft.validUntil = '2026-12-31';
+
+  await mount(draft.id);
+  const route = { view: 'quotations', id: draft.id, detail: 'full' as const };
+  bridge.current = { ...bridge.current, workspace: { id: 'ws-rev', revision: 5 } };
+  await act(async () => {
+    root!.render(<MistRoot><ToastProvider><Nav.Provider value={{ route, go, theme: 'light', toggleTheme: vi.fn(), openAI: vi.fn(), openPalette: vi.fn() }}><QuotationWorkbench onCreate={vi.fn()} onEdit={vi.fn()} onRevise={vi.fn()} attachments={() => null} history={() => null} /></Nav.Provider></ToastProvider></MistRoot>);
+  });
+
+  await click('作废草稿');
+  // Simulate background revision advance while dialog is open
+  bridge.current = { ...bridge.current, workspace: { id: 'ws-rev', revision: 12 } };
+  await act(async () => {
+    root!.render(<MistRoot><ToastProvider><Nav.Provider value={{ route, go, theme: 'light', toggleTheme: vi.fn(), openAI: vi.fn(), openPalette: vi.fn() }}><QuotationWorkbench onCreate={vi.fn()} onEdit={vi.fn()} onRevise={vi.fn()} attachments={() => null} history={() => null} /></Nav.Provider></ToastProvider></MistRoot>);
+  });
+
+  const reasonInput = document.body.querySelector<HTMLTextAreaElement>('textarea')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(reasonInput, '测试并发锁');
+    reasonInput.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  bridge.current.run.mockResolvedValueOnce({ result: { id: draft.id } });
+  await click('确认作废');
+  expect(bridge.current.run).toHaveBeenCalledWith(
+    { type: 'market.quotation.void', payload: { id: draft.id, reason: '测试并发锁' } },
+    { expectedRevision: 5 },
+  );
+
+  bridge.current.run.mockClear();
+  bridge.current.run.mockResolvedValueOnce({ result: { id: draft.id } });
+  await click('提交业务审批');
+  expect(bridge.current.run).toHaveBeenCalledWith(
+    { type: 'market.quotation.submit', payload: { id: draft.id } },
+    { expectedRevision: 12 },
+  );
+});
+
+it('W135: QuotationConvertDialog guards dirty quotation switch and drops newly blocked lines on refresh without wiping valid choices', async () => {
+  const { QuotationConvertDialog } = await import('./QuotationsPage');
+  const q1 = code('QT-26-005');
+  q1.status = 'Accepted';
+  q1.validUntil = '2026-12-31';
+  q1.lines = [
+    { ...q1.lines[0], id: 'line-a', name: '条目A', qty: '10', unit: '件', price: '100', amount: '1000' },
+    { ...q1.lines[0], id: 'line-b', name: '条目B', qty: '20', unit: '件', price: '50', amount: '1000' },
+  ];
+  const q2 = code('QT-26-001');
+  q2.status = 'Accepted';
+  q2.validUntil = '2026-12-31';
+  q2.lines = [{ ...q2.lines[0], id: 'line-c', name: '条目C', qty: '30', unit: '件', price: '80', amount: '2400' }];
+
+  const blockedSet = new Set<string>();
+  const lineChoices = (q: typeof q1) => q.lines.map(line => ({
+    line,
+    family: 'garment' as const,
+    blocked: blockedSet.has(line.id) ? '开发版本尚未认可' : '',
+  }));
+  const onSubmit = vi.fn().mockResolvedValue(undefined);
+  const onClose = vi.fn();
+  const state = bridge.current.state;
+  const members = [{ userId: 'demo-sales', name: '林晨', email: 'lin@example.com' }];
+
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  const renderDialog = (quotation: typeof q1 | null, openedRevision?: number, currentRevision?: number) => act(async () => {
+    root!.render(
+      <MistRoot>
+        <ToastProvider>
+          <Nav.Provider value={{ route: { view: 'quotations' }, go, theme: 'light', toggleTheme: vi.fn(), openAI: vi.fn(), openPalette: vi.fn() }}>
+            <QuotationConvertDialog
+              quotation={quotation}
+              openedRevision={openedRevision}
+              currentRevision={currentRevision}
+              state={state}
+              members={members as any}
+              defaultOwnerId="demo-sales"
+              domainOf={() => 'garment'}
+              lineChoices={lineChoices}
+              locked={false}
+              uploadFile={vi.fn()}
+              onClose={onClose}
+              onSubmit={onSubmit}
+            />
+          </Nav.Provider>
+        </ToastProvider>
+      </MistRoot>,
+    );
+  });
+
+  await renderDialog(q1, 8, 8);
+  const dueInput = document.body.querySelector<HTMLInputElement>('input[aria-label="本次订单交期"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(dueInput, '2026-12-25');
+    dueInput.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+
+  // Same-quotation refresh makes line-b blocked and bumps currentRevision to 11
+  blockedSet.add('line-b');
+  await renderDialog({ ...q1 }, 8, 11);
+  const checkboxes = [...document.body.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+  expect(checkboxes).toHaveLength(2);
+  expect(checkboxes[0].checked).toBe(true);
+  expect(checkboxes[1].checked).toBe(false);
+  expect(checkboxes[1].disabled).toBe(true);
+
+  // Switching to q2 while dirty asks for confirmation
+  await renderDialog(q2, 11, 11);
+  expect(document.body.textContent).toContain('离开此页面？');
+  await click('继续编辑');
+  expect(document.body.textContent).toContain(q1.code);
+  expect(document.body.querySelector<HTMLInputElement>('input[aria-label="本次订单交期"]')?.value).toBe('2026-12-25');
+
+  // Submitting still sends openedRevision=8 and only unblocked line-a
+  await click('创建订单草稿');
+  expect(onSubmit).toHaveBeenCalledTimes(1);
+  expect(onSubmit.mock.calls[0][0]).toMatchObject({ id: q1.id, lineIds: ['line-a'], due: '2026-12-25' });
+  expect(onSubmit.mock.calls[0][2]).toBe(8);
+});
+
+it('W135-fix: untouched QuotationConvertDialog stays clean when refresh blocks a line, and QuotationWorkbench clears dialogs on scope switch', async () => {
+  const { QuotationConvertDialog } = await import('./QuotationsPage');
+  const q1 = code('QT-26-005');
+  q1.status = 'Accepted';
+  q1.validUntil = '2026-12-31';
+  q1.lines = [
+    { ...q1.lines[0], id: 'line-a', name: '条目A', qty: '10', unit: '件', price: '100', amount: '1000' },
+    { ...q1.lines[0], id: 'line-b', name: '条目B', qty: '20', unit: '件', price: '50', amount: '1000' },
+  ];
+  const blockedSet = new Set<string>();
+  const lineChoices = (q: typeof q1) => q.lines.map(line => ({
+    line,
+    family: 'garment' as const,
+    blocked: blockedSet.has(line.id) ? '开发版本尚未认可' : '',
+  }));
+  const onClose = vi.fn();
+  const state = bridge.current.state;
+  const members = [{ userId: 'demo-sales', name: '林晨', email: 'lin@example.com' }];
+
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  const renderDialog = (quotation: typeof q1 | null, openedRevision?: number, currentRevision?: number) => act(async () => {
+    root!.render(
+      <MistRoot>
+        <ToastProvider>
+          <Nav.Provider value={{ route: { view: 'quotations' }, go, theme: 'light', toggleTheme: vi.fn(), openAI: vi.fn(), openPalette: vi.fn() }}>
+            <QuotationConvertDialog
+              quotation={quotation}
+              openedRevision={openedRevision}
+              currentRevision={currentRevision}
+              state={state}
+              members={members as any}
+              defaultOwnerId="demo-sales"
+              domainOf={() => 'garment'}
+              lineChoices={lineChoices}
+              locked={false}
+              uploadFile={vi.fn()}
+              onClose={onClose}
+              onSubmit={vi.fn()}
+            />
+          </Nav.Provider>
+        </ToastProvider>
+      </MistRoot>,
+    );
+  });
+
+  await renderDialog(q1, 0, 0);
+  // Untouched refresh blocks line-b -> must uncheck line-b without falsely flagging dirty
+  blockedSet.add('line-b');
+  await renderDialog({ ...q1 }, 0, 2);
+  const checkboxes = [...document.body.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+  expect(checkboxes[0].checked).toBe(true);
+  expect(checkboxes[1].checked).toBe(false);
+  expect(checkboxes[1].disabled).toBe(true);
+  await click('取消');
+  expect(document.body.textContent).not.toContain('离开此页面？');
+  expect(onClose).toHaveBeenCalledTimes(1);
+
+  // Scope switch clears open dialog & convertDialog in QuotationWorkbench
+  const draft = code('QT-26-001');
+  draft.status = 'Draft';
+  draft.approval = undefined;
+  draft.validUntil = '2026-12-31';
+  const wbRoute = { view: 'quotations', id: draft.id, detail: 'full' as const };
+  const renderWb = () => act(async () => {
+    root!.render(
+      <MistRoot>
+        <ToastProvider>
+          <Nav.Provider value={{ route: wbRoute, go, theme: 'light', toggleTheme: vi.fn(), openAI: vi.fn(), openPalette: vi.fn() }}>
+            <QuotationWorkbench onCreate={vi.fn()} onEdit={vi.fn()} onRevise={vi.fn()} attachments={() => null} history={() => null} />
+          </Nav.Provider>
+        </ToastProvider>
+      </MistRoot>,
+    );
+  });
+  bridge.current = { ...bridge.current, workspace: { id: 'ws-scope-a', revision: 4 } };
+  await renderWb();
+  await click('作废草稿');
+  expect(document.body.querySelectorAll('[role="dialog"]').length).toBe(1);
+  bridge.current = { ...bridge.current, workspace: { id: 'ws-scope-b', revision: 9 } };
+  await renderWb();
+  expect(document.body.querySelectorAll('[role="dialog"]').length).toBe(0);
 });

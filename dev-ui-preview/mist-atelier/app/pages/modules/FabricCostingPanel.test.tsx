@@ -10,7 +10,8 @@ import { buildQuotationDocumentSnapshot } from '../../../../../server/src/shared
 import { renderQuotationDocumentHtml } from '../../../../../server/src/templates/quotationDocument';
 import { Nav } from '../../nav';
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../../services/interfaceLanguage';
-import { FabricCostCalculatorPanel, FabricCostSnapshotDetailCard, parseKeyValMap } from './FabricCostingPanel';
+import { calculateFabricCost } from '../../../../../server/src/shared/mistFabricCosting';
+import { FabricCostCalculatorPanel, FabricCostSnapshotDetailCard, FabricCostStandardsPanel, parseKeyValMap } from './FabricCostingPanel';
 
 const store = vi.hoisted(() => ({
   value: null as any,
@@ -1490,5 +1491,160 @@ describe('面料工艺核价 · 定价联动 · 报价只读依据与 PDF 零泄
     renderCalc();
     expect(host.textContent).not.toContain('尚未配置启用的面料核价标准');
     expect((getByLabelText(host, '核价标准') as HTMLSelectElement).value).toBe(stdC.id);
+  });
+
+  it('W135: captures expectedRevision on material edit/delete, standard save/toggle, and guards dirty loadSnapshotToForm', async () => {
+    const ctx = { id: (() => { let n = 0; return () => `w135-${++n}`; })(), actorName: '管理员', actorId: 'admin', now: '2026-10-14T00:00:00Z' };
+    const state = seedSyntheticPricingSetup(createMistState(ctx, 'empty'));
+    const std = state.platform.fabricCostStandards[0];
+    const mat = state.platform.fabricCostMaterials[0];
+    const snap = calculateFabricCost(std, state.platform.fabricCostMaterials, {
+      meterWeightGsm: 500, yarnCount: 20, colorCount: 1, orderMeters: 1000,
+      compositions: [{ materialId: mat.id, fiberKey: mat.fiberKey, label: mat.name, ratioPercent: 100 }],
+    });
+    state.platform.fabricCostSnapshots = [{
+      id: 'snap-w135-1', code: 'FC-W135-1', standardId: std.id, standardName: std.supplierName, standardVersion: std.version,
+      fabricName: '快照样布',
+      input: { meterWeightGsm: 500, yarnCount: 20, colorCount: 1, orderMeters: 1000, compositions: [{ materialId: mat.id, fiberKey: mat.fiberKey, label: mat.name, ratioPercent: 100 }] },
+      result: snap, createdAt: '2026-10-14T00:00:00Z', createdBy: '管理员', createdById: 'admin',
+    }];
+
+    store.value = {
+      ...store.value,
+      workspace: { id: 'ws-w135', revision: 2 },
+      state,
+      run: vi.fn(async () => ({ result: { id: 'ok', code: 'FC-OK' }, requestId: 'req', revision: 3 })),
+    };
+
+    const onApply = vi.fn();
+    const renderStandards = () => act(() => root.render(
+      <MistRoot>
+        <ToastProvider>
+          <Nav.Provider value={{ route, go, theme: 'light', toggleTheme: vi.fn(), openAI: vi.fn(), openPalette: vi.fn() }}>
+            <FabricCostStandardsPanel />
+          </Nav.Provider>
+        </ToastProvider>
+      </MistRoot>,
+    ));
+    renderStandards();
+
+    // Open material edit at revision 2, bump to revision 8 before saving
+    await clickButton('编辑');
+    store.value = { ...store.value, workspace: { id: 'ws-w135', revision: 8 } };
+    renderStandards();
+    await clickButton('保存原料单价');
+    expect(store.value.run).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'platform.fabricCost.material.save' }),
+      { expectedRevision: 2 },
+    );
+
+    // Inline toggle standard status uses rendered revision 8
+    store.value.run.mockClear();
+    await clickButton('停用');
+    expect(store.value.run).toHaveBeenCalledWith(
+      { type: 'platform.fabricCost.standard.status', payload: { id: std.id, active: false } },
+      { expectedRevision: 8 },
+    );
+
+    // Material delete captures revision 8 when dialog opens, ignores later bump to 15
+    store.value.run.mockClear();
+    await clickButton('删除');
+    store.value = { ...store.value, workspace: { id: 'ws-w135', revision: 15 } };
+    renderStandards();
+    await clickButton('确认删除');
+    expect(store.value.run).toHaveBeenCalledWith(
+      { type: 'platform.fabricCost.material.delete', payload: { id: mat.id } },
+      { expectedRevision: 8 },
+    );
+
+    // Dirty calculator form guards loadSnapshotToForm
+    const renderCalc = () => act(() => root.render(
+      <MistRoot>
+        <ToastProvider>
+          <Nav.Provider value={{ route, go, theme: 'light', toggleTheme: vi.fn(), openAI: vi.fn(), openPalette: vi.fn() }}>
+            <FabricCostCalculatorPanel onApplyToPricing={onApply} />
+          </Nav.Provider>
+        </ToastProvider>
+      </MistRoot>,
+    ));
+    renderCalc();
+    const gsmInput = getByLabelText(host, '米克重（g/m）') as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(gsmInput, '666');
+      gsmInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await clickButton('带入试算');
+    expect(document.body.textContent).toContain('离开此页面？');
+    expect(onApply).not.toHaveBeenCalled();
+    expect(gsmInput.value).toBe('666');
+
+    await clickButton('继续编辑');
+    expect(onApply).not.toHaveBeenCalled();
+    expect(gsmInput.value).toBe('666');
+
+    await clickButton('带入试算');
+    await clickButton('放弃更改离开');
+    expect(onApply).toHaveBeenCalledTimes(1);
+    expect((getByLabelText(host, '米克重（g/m）') as HTMLInputElement).value).toBe('500');
+  });
+
+  it('W135-fix: runMatImport starts from expectedRevision=0 and advances sequentially using receipt.revision', async () => {
+    const ctx = { id: (() => { let n = 0; return () => `w135-imp-${++n}`; })(), actorName: '管理员', actorId: 'admin', now: '2026-10-14T00:00:00Z' };
+    const state = seedSyntheticPricingSetup(createMistState(ctx, 'empty'));
+    const revisions = [4, 7];
+    let callIdx = 0;
+    const runMock = vi.fn(async () => ({
+      result: { id: `mat-${callIdx}` },
+      requestId: `req-${callIdx}`,
+      revision: revisions[callIdx++],
+    }));
+    store.value = {
+      ...store.value,
+      workspace: { id: 'ws-imp', revision: 0 },
+      state,
+      run: runMock,
+    };
+    store.permissions = ['pricing:read', 'pricing:write', 'pricing:admin'];
+    const renderStandards = () => act(() => root.render(
+      <MistRoot>
+        <ToastProvider>
+          <Nav.Provider value={{ route, go, theme: 'light', toggleTheme: vi.fn(), openAI: vi.fn(), openPalette: vi.fn() }}>
+            <FabricCostStandardsPanel />
+          </Nav.Provider>
+        </ToastProvider>
+      </MistRoot>,
+    ));
+    renderStandards();
+
+    await clickButton('批量导入原料参考价');
+    const dialog = getByRole(document.body, 'dialog', { name: '批量导入原料参考价' });
+    const input = dialog.querySelector('input[type="file"]') as HTMLInputElement;
+    const csv = [
+      '原料名称,规格,纤维归类键,特种纤维,含税单价(CNY/kg),备注',
+      '新原料甲,40S,fiber_x,否,120,首批',
+      '新原料乙,60S,fiber_y,是,260,二批',
+    ].join('\n');
+    const file = new File([csv], 'rev-import.csv', { type: 'text/csv' });
+    (file as any).text = async () => csv;
+    Object.defineProperty(input, 'files', { configurable: true, value: [file] });
+    await act(async () => {
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    for (let i = 0; i < 6; i++) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    }
+
+    // Background revision bump while previewing must NOT overwrite previewed expectedRevision=0
+    store.value = { ...store.value, workspace: { id: 'ws-imp', revision: 2 } };
+    renderStandards();
+
+    await clickButton('导入 2 条原料参考价');
+    for (let i = 0; i < 6; i++) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    }
+
+    expect(runMock).toHaveBeenCalledTimes(2);
+    expect(runMock.mock.calls[0][1]).toEqual({ expectedRevision: 0 });
+    expect(runMock.mock.calls[1][1]).toEqual({ expectedRevision: 4 });
   });
 });

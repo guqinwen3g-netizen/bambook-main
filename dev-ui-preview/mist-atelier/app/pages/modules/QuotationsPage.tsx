@@ -115,6 +115,8 @@ export type QuotationWorkbenchProps = {
 };
 
 const PAGE_SIZE = 20;
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
 
 export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, history }: QuotationWorkbenchProps) {
   useInterfaceLanguage();
@@ -127,7 +129,13 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
   const [domainChoice, setDomainChoice] = React.useState<QuoteDomain | null>(null), [stageFilter, setStageFilter] = React.useState<StageFilter>('all'), [flagFilter, setFlagFilter] = React.useState<FlagFilter>('all'), [query, setQuery] = React.useState('');
   const [page, setPage] = React.useState(1);
   const [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
-  const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null), [convertTarget, setConvertTarget] = useRouteDraft<MarketQuotation | null>(null), [failure, setFailure] = useRouteDraft('');
+  const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null), [convertState, setConvertState] = useRouteDraft<{ quotation: MarketQuotation; revision?: number } | null>(null), [failure, setFailure] = useRouteDraft('');
+  React.useEffect(() => { setDialog(null); setConvertState(null); setFailure(''); }, [quoteScopeKey]);
+  const renderedRevision = validRevision(activeWorkspace?.revision);
+  const runWithRevision = (command: Parameters<typeof run>[0], expectedRevision?: number) => {
+    const rev = validRevision(expectedRevision);
+    return rev !== undefined ? run(command, { expectedRevision: rev }) : run(command);
+  };
   const full = useListDetailRoute();
   React.useEffect(() => { if (route.id) { setPicked(route.id); setDrawer(true); setDomainChoice(null); } }, [route.id]);
   const day = marketBusinessDate(businessNow());
@@ -220,7 +228,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
   const pick = (q: MarketQuotation) => { setPicked(q.id); setDrawer(true); const { view, id: _id, ...target } = route; go(view, q.id, target, { keepScroll: true }); };
   const changeDomain = (value: QuoteDomain) => { setDomainChoice(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: activeWorkspace?.id }); setStageFilter('all'); setPicked(null); };
   const act = async (work: () => Promise<unknown>) => { setFailure(''); try { await work(); } catch (e) { setFailure(e instanceof Error ? e.message : String(e)); } };
-  const evidenceSpec = (q: MarketQuotation, next: MarketQuotation['status']): ModuleEditorSpec => ({
+  const evidenceSpec = (q: MarketQuotation, next: MarketQuotation['status'], expectedRevision = renderedRevision): ModuleEditorSpec => ({
     title: next === 'Sent' ? `登记 ${q.code} 已发送给客户` : next === 'Accepted' ? `登记客户接受 ${q.code}` : next === 'Rejected' ? `登记客户未接受 ${q.code}` : `标记 ${q.code} 已失效`,
     submitLabel: '登记',
     // ord22：多条目报价登记客户接受时逐条勾选，未勾选的条目记为客户未接受。
@@ -229,13 +237,13 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
     submit: v => {
       const picked = next === 'Accepted' && q.lines.length > 1 ? q.lines.filter(l => v['accept:' + l.id] === true).map(l => l.id) : undefined;
       if (picked && !picked.length) throw new Error('请至少勾选一个客户接受的条目');
-      return run({ type: 'market.quotation.status', payload: { id: q.id, status: next, evidence: String(v.evidence ?? ''), ...(picked && picked.length < q.lines.length ? { acceptLineIds: picked } : {}) } });
+      return runWithRevision({ type: 'market.quotation.status', payload: { id: q.id, status: next, evidence: String(v.evidence ?? ''), ...(picked && picked.length < q.lines.length ? { acceptLineIds: picked } : {}) } }, expectedRevision);
     },
   });
-  const decideSpec = (q: MarketQuotation, decision: 'approved' | 'rejected'): ModuleEditorSpec => ({
+  const decideSpec = (q: MarketQuotation, decision: 'approved' | 'rejected', expectedRevision = renderedRevision): ModuleEditorSpec => ({
     title: decision === 'approved' ? `批准报价 ${q.code}` : `退回报价 ${q.code}`, submitLabel: decision === 'approved' ? '批准' : '退回', submitVariant: decision === 'rejected' ? 'danger' : undefined,
     initialValues: { note: '' }, fields: [{ key: 'note', label: '审批意见', type: 'textarea', required: true }],
-    submit: v => run({ type: 'market.quotation.decide', payload: { id: q.id, decision, note: String(v.note ?? '') } }),
+    submit: v => runWithRevision({ type: 'market.quotation.decide', payload: { id: q.id, decision, note: String(v.note ?? '') } }, expectedRevision),
   });
   /** BB-QUO-5 按条目转单：只列未处理条目；未获认可的开发版本条目不可勾选。 */
   const lineChoices = (q: MarketQuotation) => {
@@ -246,8 +254,9 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
     });
   };
   const checkedLines = (v: Record<string, unknown>) => Object.keys(v).filter(k => k.startsWith('line:') && v[k]).map(k => k.slice(5));
-  const convertDialog = <QuotationConvertDialog quotation={convertTarget} state={state} members={members} defaultOwnerId={defaultMemberId(members, session.user?.id)} domainOf={domainOf} lineChoices={lineChoices} locked={locked} uploadFile={uploadFile} onClose={() => setConvertTarget(null)} onSubmit={async (payload, release) => { const r = await run({ type: 'market.quotation.convert', payload }); release(); setConvertTarget(null); toast('订单草稿已创建'); go('orders/detail', String((r.result as { orderId?: string }).orderId)); }} />;
-  const skipSpec = (q: MarketQuotation): ModuleEditorSpec => ({
+  const liveConvertQuotation = convertState ? (quoteIndex.quotationById.get(convertState.quotation.id) ?? convertState.quotation) : null;
+  const convertDialog = <QuotationConvertDialog quotation={liveConvertQuotation} openedRevision={convertState?.revision} currentRevision={renderedRevision} state={state} members={members} defaultOwnerId={defaultMemberId(members, session.user?.id)} domainOf={domainOf} lineChoices={lineChoices} locked={locked} uploadFile={uploadFile} onClose={() => setConvertState(null)} onSubmit={async (payload, release, expectedRevision) => { const r = await runWithRevision({ type: 'market.quotation.convert', payload }, expectedRevision); release(); setConvertState(null); toast('订单草稿已创建'); go('orders/detail', String((r.result as { orderId?: string }).orderId)); }} />;
+  const skipSpec = (q: MarketQuotation, expectedRevision = renderedRevision): ModuleEditorSpec => ({
     title: `${q.code} 条目标记不再转`, submitLabel: '标记不再转',
     description: '标记后这些条目不能再转单。',
     initialValues: { reason: '', ...Object.fromEntries(quotationPendingLines(q).map(l => ['line:' + l.id, false])) },
@@ -255,9 +264,9 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
       ...quotationPendingLines(q).map(l => ({ key: 'line:' + l.id, label: `不再转：${l.name} · ${l.qty} ${l.unit}`, type: 'checkbox' as const })),
       { key: 'reason', label: '不再转原因', type: 'textarea', required: true },
     ],
-    submit: async v => { const lineIds = checkedLines(v); if (!lineIds.length) throw new Error('请至少勾选一个条目'); await run({ type: 'market.quotation.skipLines', payload: { id: q.id, lineIds, reason: String(v.reason ?? '') } }); },
+    submit: async v => { const lineIds = checkedLines(v); if (!lineIds.length) throw new Error('请至少勾选一个条目'); await runWithRevision({ type: 'market.quotation.skipLines', payload: { id: q.id, lineIds, reason: String(v.reason ?? '') } }, expectedRevision); },
   });
-  const generateDocument = (q: MarketQuotation, draft: boolean) => void act(() => run({ type: 'market.quotation.document', payload: { id: q.id, draft } }));
+  const generateDocument = (q: MarketQuotation, draft: boolean, expectedRevision = renderedRevision) => void act(() => runWithRevision({ type: 'market.quotation.document', payload: { id: q.id, draft } }, expectedRevision));
   const docFile = (fileId: string) => state?.files.find(f => f.id === fileId);
   const downloadDocument = (fileId: string) => { const file = docFile(fileId); if (!file) { setFailure('报价单文件不可用或无权读取'); return; } void act(() => downloadFile(file)); };
   /** 重新打印：取归档原件，新窗口预览打印；弹窗受限或桌面端自动回退应用内 PDF 预览与打印。 */
@@ -289,8 +298,8 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
     : <EmptyState icon={FileText} title={ui`还没有${domain === 'fabric' ? '面料' : '成衣'}报价`} description={uiText(domain === 'fabric' ? '面料报价按 米 / 码 / 公斤 计价，从数字档案的面料或面料开发版本选择条目。' : '成衣报价按 件 / 套 计价，从数字档案或准确开发版本选择条目。')} action={can ? <Button icon={Plus} onClick={onCreate}>{uiText("新建报价")}</Button> : undefined} />;
   const detail = selected && state
     ? <QuotationDetail q={selected} state={state} canMaintainCompany={activeWorkspace?.access?.canManageCompany ?? activeWorkspace?.access?.role !== 'member'} all={all} day={day} me={me} can={can} canOrder={canOrder} canApprove={canApprove} locked={locked} customer={customerName(selected.customerId)}
-        onEdit={() => onEdit(selected)} onRevise={() => onRevise(selected)} onSubmit={() => void act(() => run({ type: 'market.quotation.submit', payload: { id: selected.id } }))}
-        onDecide={d => setDialog(decideSpec(selected, d))} onVoid={() => setDialog({ title: '作废报价草稿', submitLabel: '确认作废', submitVariant: 'danger', fields: [{ key: 'reason', label: '作废原因', type: 'textarea', required: true }], initialValues: { reason: '' }, submit: values => run({ type: 'market.quotation.void', payload: { id: selected.id, reason: String(values.reason || '').trim() } }) })} onStatus={s => setDialog(evidenceSpec(selected, s))} onConvert={() => setConvertTarget(selected)} onSkip={() => setDialog(skipSpec(selected))} onDocument={draft => generateDocument(selected, draft)} onDownloadDocument={downloadDocument} onPrintDocument={printDocument}
+        onEdit={() => onEdit(selected)} onRevise={() => onRevise(selected)} onSubmit={() => void act(() => runWithRevision({ type: 'market.quotation.submit', payload: { id: selected.id } }, renderedRevision))}
+        onDecide={d => setDialog(decideSpec(selected, d, renderedRevision))} onVoid={() => { const q = selected, rev = renderedRevision; setDialog({ title: '作废报价草稿', submitLabel: '确认作废', submitVariant: 'danger', fields: [{ key: 'reason', label: '作废原因', type: 'textarea', required: true }], initialValues: { reason: '' }, submit: values => runWithRevision({ type: 'market.quotation.void', payload: { id: q.id, reason: String(values.reason || '').trim() } }, rev) }); }} onStatus={s => setDialog(evidenceSpec(selected, s, renderedRevision))} onConvert={() => setConvertState({ quotation: selected, revision: renderedRevision })} onSkip={() => setDialog(skipSpec(selected, renderedRevision))} onDocument={draft => generateDocument(selected, draft, renderedRevision)} onDownloadDocument={downloadDocument} onPrintDocument={printDocument}
         onExport={() => exportQuote(selected)} onOpen={(view, id, extra) => go(view, id, extra)} attachments={attachments(selected, !can || selected.status !== 'Draft' || selected.approval?.status === 'pending')} history={history(selected.id)} />
     : <EmptyState icon={FileText} title={uiText("报价单详情")} description={uiText("从左侧列表选择一份报价，查看条目、版本、审批与客户反馈。")} compact />;
   const summary = selected ? (() => {
@@ -335,8 +344,10 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
 }
 
 /** 报价转订单弹窗：除条目与交期外，支持可选贸易类型、季节、PO 号、PO 原件与已同步确认邮件，转出后即可直接提审。 */
-function QuotationConvertDialog({
+export function QuotationConvertDialog({
   quotation,
+  openedRevision,
+  currentRevision,
   state,
   members,
   defaultOwnerId,
@@ -348,6 +359,8 @@ function QuotationConvertDialog({
   onSubmit,
 }: {
   quotation: MarketQuotation | null;
+  openedRevision?: number;
+  currentRevision?: number;
   state: MistState | null;
   members: ReturnType<typeof workspaceMembers>;
   defaultOwnerId: string;
@@ -367,11 +380,12 @@ function QuotationConvertDialog({
     poNumber?: string;
     confirmationFileIds?: string[];
     confirmationEmailIds?: string[];
-  }, release: () => void) => Promise<void>;
+  }, release: () => void, expectedRevision?: number) => Promise<void>;
 }) {
   const locale = useInterfaceLanguage();
   const colon = locale === 'en-US' ? ': ' : '：';
-  const choices = React.useMemo(() => (quotation ? lineChoices(quotation) : []), [quotation, state]);
+  const [activeQuotation, setActiveQuotation] = React.useState<MarketQuotation | null>(quotation);
+  const choices = React.useMemo(() => (activeQuotation ? lineChoices(activeQuotation) : []), [activeQuotation, state]);
   const [selectedLines, setSelectedLines] = React.useState<Record<string, boolean>>({});
   const [type, setType] = React.useState<QuoteDomain>('garment');
   const [tradeScope, setTradeScope] = React.useState<'export' | 'domestic'>('export');
@@ -389,13 +403,28 @@ function QuotationConvertDialog({
     () => convertDraftSnapshot({ selectedLines, type, tradeScope, season, due, ownerId, poNumber, confirmationFileIds, confirmationEmailIds }),
     [selectedLines, type, tradeScope, season, due, ownerId, poNumber, confirmationFileIds, confirmationEmailIds],
   );
-  const dirty = Boolean(quotation && initialSnapshot !== null && currentSnapshot !== initialSnapshot);
+  const dirty = Boolean(activeQuotation && initialSnapshot !== null && currentSnapshot !== initialSnapshot);
   const unsaved = useUnsavedGuard({ dirty });
   const mountedRef = React.useRef(true);
   const submitLockRef = React.useRef<symbol | null>(null);
   const uploadLockRef = React.useRef<symbol | null>(null);
-  const activeQuoteIdRef = React.useRef(quotation?.id || '');
-  activeQuoteIdRef.current = quotation?.id || '';
+  const loadedQuoteIdRef = React.useRef('');
+  const activeQuoteIdRef = React.useRef(activeQuotation?.id || '');
+  activeQuoteIdRef.current = activeQuotation?.id || '';
+  const dialogRevisionRef = React.useRef<number | undefined>(validRevision(openedRevision ?? currentRevision));
+  const currentRevisionRef = React.useRef<number | undefined>(validRevision(currentRevision));
+  currentRevisionRef.current = validRevision(currentRevision);
+  const latestIncomingRef = React.useRef({ quotation, openedRevision });
+  latestIncomingRef.current = { quotation, openedRevision };
+  const snapshotRef = React.useRef(currentSnapshot);
+  snapshotRef.current = currentSnapshot;
+  const lineChoicesRef = React.useRef(lineChoices);
+  lineChoicesRef.current = lineChoices;
+  const domainOfRef = React.useRef(domainOf);
+  domainOfRef.current = domainOf;
+  const defaultOwnerIdRef = React.useRef(defaultOwnerId);
+  defaultOwnerIdRef.current = defaultOwnerId;
+
   React.useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -403,27 +432,27 @@ function QuotationConvertDialog({
     };
   }, []);
 
-  React.useEffect(() => {
-    if (!quotation) {
-      submitLockRef.current = null;
-      uploadLockRef.current = null;
-      setInitialSnapshot(null);
-      return;
-    }
+  const applyQuotation = (target: MarketQuotation, nextOpenedRevision?: number) => {
     submitLockRef.current = null;
     uploadLockRef.current = null;
-    const initialDomain = domainOf(quotation);
-    const initialChoices = lineChoices(quotation);
-    const initialSelectedLines = Object.fromEntries(initialChoices.map(c => [c.line.id, !c.blocked && (!c.family || c.family === initialDomain)]));
-    const suggestDomestic = quotation.currency.trim().toUpperCase() === 'CNY' && !splitIncoterm(quotation.deliveryTerms || '').code;
+    loadedQuoteIdRef.current = target.id;
+    dialogRevisionRef.current = validRevision(nextOpenedRevision ?? currentRevisionRef.current);
+    setActiveQuotation(target);
+    const initialDomain = domainOfRef.current(target);
+    const initialChoices = lineChoicesRef.current(target);
+    const initialSelectedLines = Object.fromEntries(
+      initialChoices.filter(c => !c.blocked).map(c => [c.line.id, !c.family || c.family === initialDomain]),
+    );
+    const suggestDomestic = target.currency.trim().toUpperCase() === 'CNY' && !splitIncoterm(target.deliveryTerms || '').code;
     const initialTradeScope: 'export' | 'domestic' = suggestDomestic ? 'domestic' : 'export';
-    const initialSeason = quotation.season || '';
+    const initialSeason = target.season || '';
+    const nextOwnerId = defaultOwnerIdRef.current;
     setSelectedLines(initialSelectedLines);
     setType(initialDomain);
     setTradeScope(initialTradeScope);
     setSeason(initialSeason);
     setDue('');
-    setOwnerId(defaultOwnerId);
+    setOwnerId(nextOwnerId);
     setPoNumber('');
     setConfirmationFileIds([]);
     setConfirmationEmailIds([]);
@@ -433,7 +462,7 @@ function QuotationConvertDialog({
       tradeScope: initialTradeScope,
       season: initialSeason,
       due: '',
-      ownerId: defaultOwnerId,
+      ownerId: nextOwnerId,
       poNumber: '',
       confirmationFileIds: [],
       confirmationEmailIds: [],
@@ -442,7 +471,70 @@ function QuotationConvertDialog({
     setBusy(false);
     setUploading(false);
     setError('');
+  };
+
+  React.useEffect(() => {
+    if (!quotation) {
+      submitLockRef.current = null;
+      uploadLockRef.current = null;
+      loadedQuoteIdRef.current = '';
+      dialogRevisionRef.current = undefined;
+      setActiveQuotation(null);
+      setInitialSnapshot(null);
+      return;
+    }
+    if (!loadedQuoteIdRef.current) {
+      applyQuotation(quotation, openedRevision);
+      return;
+    }
+    if (loadedQuoteIdRef.current === quotation.id) {
+      setActiveQuotation(quotation);
+      return;
+    }
+    const nextId = quotation.id;
+    unsaved.guard(() => {
+      const latest = latestIncomingRef.current;
+      const target = latest.quotation?.id === nextId ? latest.quotation : quotation;
+      const targetRevision = latest.quotation?.id === nextId ? latest.openedRevision : openedRevision;
+      applyQuotation(target, targetRevision);
+    });
   }, [quotation?.id]);
+
+  // 同一报价单后台刷新时同步更新 activeQuotation，保留当前草稿与打开时的 revision。
+  React.useEffect(() => {
+    if (quotation && loadedQuoteIdRef.current === quotation.id) {
+      setActiveQuotation(quotation);
+    }
+  }, [quotation]);
+
+  // 同一报价单后台刷新导致条目数量或 blocked 状态变化时，剔除已失效或新 blocked 的条目，保留其余选择。
+  const validChoicesSignature = choices
+    .map(c => `${c.line.id}:${c.blocked ? '1' : '0'}`)
+    .join('|');
+  React.useEffect(() => {
+    if (!activeQuotation || loadedQuoteIdRef.current !== activeQuotation.id) return;
+    const validIds = new Set(choices.filter(c => !c.blocked).map(c => c.line.id));
+    setSelectedLines(prev => {
+      let changed = false;
+      const next: Record<string, boolean> = {};
+      for (const [id, checked] of Object.entries(prev)) {
+        if (validIds.has(id)) next[id] = checked;
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+    setInitialSnapshot(prevSnap => {
+      if (!prevSnap || prevSnap !== snapshotRef.current) return prevSnap;
+      try {
+        const parsed = JSON.parse(prevSnap) as { selectedLines: Array<[string, boolean]> };
+        const filtered = parsed.selectedLines.filter(([id]) => validIds.has(id));
+        if (filtered.length === parsed.selectedLines.length) return prevSnap;
+        return JSON.stringify({ ...parsed, selectedLines: filtered });
+      } catch {
+        return prevSnap;
+      }
+    });
+  }, [activeQuotation?.id, validChoicesSignature]);
 
   const requestClose = () => {
     if (busy || uploading || submitLockRef.current || uploadLockRef.current) return;
@@ -451,9 +543,9 @@ function QuotationConvertDialog({
 
   const disabled = busy || uploading || locked;
   const handleUpload = async (files: File[]) => {
-    if (!quotation || disabled || submitLockRef.current || uploadLockRef.current || !files.length) return;
+    if (!activeQuotation || disabled || submitLockRef.current || uploadLockRef.current || !files.length) return;
     const token = Symbol('quotation-convert-upload');
-    const boundId = quotation.id;
+    const boundId = activeQuotation.id;
     uploadLockRef.current = token;
     setUploading(true);
     setError('');
@@ -485,19 +577,19 @@ function QuotationConvertDialog({
   };
 
   const handleSubmit = async () => {
-    if (!quotation || disabled || submitLockRef.current || uploadLockRef.current) return;
+    if (!activeQuotation || disabled || submitLockRef.current || uploadLockRef.current) return;
     const lineIds = choices.filter(c => !c.blocked && selectedLines[c.line.id]).map(c => c.line.id);
     if (!lineIds.length) { setError('请至少勾选一个条目'); return; }
     if (!due.trim()) { setError('请填写本次订单交期'); return; }
     if (!ownerId.trim()) { setError('请选择业务负责人'); return; }
     const token = Symbol('quotation-convert-submit');
-    const boundId = quotation.id;
+    const boundId = activeQuotation.id;
     submitLockRef.current = token;
     setBusy(true);
     setError('');
     try {
       await onSubmit({
-        id: quotation.id,
+        id: activeQuotation.id,
         type,
         due: due.trim(),
         ownerId: ownerId.trim(),
@@ -507,7 +599,7 @@ function QuotationConvertDialog({
         ...(poNumber.trim() ? { poNumber: poNumber.trim() } : {}),
         ...(confirmationFileIds.length ? { confirmationFileIds } : {}),
         ...(confirmationEmailIds.length ? { confirmationEmailIds } : {}),
-      }, unsaved.release);
+      }, unsaved.release, dialogRevisionRef.current);
     } catch (cause) {
       if (mountedRef.current && activeQuoteIdRef.current === boundId && submitLockRef.current === token) {
         setError(cause instanceof Error ? cause.message : '订单草稿未创建，请重试');
@@ -523,8 +615,8 @@ function QuotationConvertDialog({
   return (
     <>
     <Dialog
-      open={!!quotation}
-      title={quotation ? ui`从 ${quotation.code} 创建订单` : uiText('创建订单')}
+      open={!!activeQuotation}
+      title={activeQuotation ? ui`从 ${activeQuotation.code} 创建订单` : uiText('创建订单')}
       onClose={requestClose}
       width={760}
       footer={<>
@@ -579,7 +671,7 @@ function QuotationConvertDialog({
           </div>
         </Field>
         <Field label={uiText('确认邮件')} group full>
-          <ConfirmationEmailPicker state={state} customerId={quotation?.customerId} value={confirmationEmailIds} disabled={disabled} onChange={setConfirmationEmailIds} />
+          <ConfirmationEmailPicker state={state} customerId={activeQuotation?.customerId} value={confirmationEmailIds} disabled={disabled} onChange={setConfirmationEmailIds} />
         </Field>
       </FormGrid>
     </Dialog>
