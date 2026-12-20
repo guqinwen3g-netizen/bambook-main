@@ -35,7 +35,117 @@ function useTablePagination(rowCount: number, pageFilterKey: string) {
   return { currentPage, pages, setPage, start, end: start + PAGE_SIZE };
 }
 
-type Run = (command: MistCommand, options?: { signature?: { svg: string } }) => Promise<unknown>;
+type Run = (command: MistCommand, options?: { signature?: { svg: string }; expectedRevision?: number }) => Promise<unknown>;
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+
+function useLockedRevision(scopeKey: string, rawRevision: unknown) {
+  const renderedRevision = validRevision(rawRevision);
+  const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  renderedRevisionRef.current = renderedRevision;
+  const activeScopeRef = React.useRef(scopeKey);
+  activeScopeRef.current = scopeKey;
+  const prevScopeRef = React.useRef(scopeKey);
+  const scopeEpochRef = React.useRef(0);
+  const mountedRef = React.useRef(true);
+  const ackRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+
+  const syncRevision = (rev: number | undefined) => {
+    if (ackRevisionRef.current !== undefined && rev !== undefined && rev >= ackRevisionRef.current) {
+      ackRevisionRef.current = undefined;
+    }
+    if (consumedRevisionRef.current !== undefined && rev !== undefined && rev > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+  };
+
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+    };
+  }, []);
+
+  React.useEffect(() => {
+    if (prevScopeRef.current === scopeKey) return;
+    prevScopeRef.current = scopeKey;
+    scopeEpochRef.current += 1;
+    ackRevisionRef.current = undefined;
+    consumedRevisionRef.current = undefined;
+  }, [scopeKey]);
+
+  React.useEffect(() => {
+    syncRevision(renderedRevision);
+  }, [renderedRevision]);
+
+  const captureRevision = (): number | undefined => {
+    const live = renderedRevisionRef.current;
+    syncRevision(live);
+    if (ackRevisionRef.current !== undefined) {
+      return live !== undefined && live > ackRevisionRef.current ? live : ackRevisionRef.current;
+    }
+    if (consumedRevisionRef.current !== undefined) {
+      return undefined;
+    }
+    return live;
+  };
+
+  const resolveSubmitRevision = (openedRevision: number | undefined): number | undefined => {
+    if (openedRevision === undefined) return undefined;
+    if (consumedRevisionRef.current !== undefined && openedRevision <= consumedRevisionRef.current) {
+      return undefined;
+    }
+    return openedRevision;
+  };
+
+  const recordCommitted = (usedRevision: number | undefined, receipt: unknown) => {
+    const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
+    if (nextRev !== undefined) {
+      if (consumedRevisionRef.current !== undefined) {
+        if (nextRev > consumedRevisionRef.current) {
+          consumedRevisionRef.current = undefined;
+        } else {
+          return;
+        }
+      }
+      const live = renderedRevisionRef.current;
+      const effective = Math.max(nextRev, live ?? 0, ackRevisionRef.current ?? 0);
+      ackRevisionRef.current = live === undefined || effective > live ? effective : undefined;
+      return;
+    }
+    if (usedRevision !== undefined) {
+      consumedRevisionRef.current = consumedRevisionRef.current === undefined
+        ? usedRevision
+        : Math.max(consumedRevisionRef.current, usedRevision);
+      if (ackRevisionRef.current !== undefined && ackRevisionRef.current <= consumedRevisionRef.current) {
+        ackRevisionRef.current = undefined;
+      }
+    }
+  };
+
+  const runLocked = async (
+    run: Run,
+    command: MistCommand,
+    openedRevision: number | undefined,
+    extraOptions?: { signature?: { svg: string } },
+  ) => {
+    const boundScope = activeScopeRef.current;
+    const boundEpoch = scopeEpochRef.current;
+    const usedRevision = resolveSubmitRevision(openedRevision);
+    const options = usedRevision === undefined
+      ? extraOptions
+      : { ...(extraOptions || {}), expectedRevision: usedRevision };
+    const receipt = options ? await run(command, options) : await run(command);
+    if (mountedRef.current && activeScopeRef.current === boundScope && scopeEpochRef.current === boundEpoch) {
+      recordCommitted(usedRevision, receipt);
+    }
+    return receipt;
+  };
+
+  return { captureRevision, runLocked };
+}
 const cny = (value: number) => `${fmt(value, 2)} CNY`;
 const splitRatioLabel = (info: { allocatedQuantity?: number; totalQuantity?: number; splitRatio?: number }) => {
   const pct = Math.round(((info.splitRatio ?? 1) * 1000)) / 10;
@@ -183,37 +293,40 @@ export function RebateDeadlinesCard({ state, today: day, domain, selectedId, sco
   </Card>;
 }
 
-export function RebateRatesCard({ state, canWrite, locked, open, run, scopeKey }: { state: MistState; canWrite: boolean; locked: boolean; open: (spec: ModuleEditorSpec) => void; run: Run; scopeKey?: string }) {
+export function RebateRatesCard({ state, canWrite, locked, open, run, scopeKey, workspaceRevision }: { state: MistState; canWrite: boolean; locked: boolean; open: (spec: ModuleEditorSpec) => void; run: Run; scopeKey?: string; workspaceRevision?: number }) {
   useInterfaceLanguage();
   const session = useOptionalMistSession();
   const rates = [...readRebate(state).rates].sort((a, b) => Number(!!a.voided) - Number(!!b.voided) || a.hsCode.localeCompare(b.hsCode) || b.effectiveFrom.localeCompare(a.effectiveFrom));
   const pageFilterKey = `${scopeKey ?? session?.sessionKey ?? session?.user?.id ?? ''}`;
+  const revLock = useLockedRevision(pageFilterKey, workspaceRevision);
   const pagination = useTablePagination(rates.length, pageFilterKey);
   const used = new Set(readRebate(state).claims.filter(c => c.state !== 'withdrawn').flatMap(c => [c.rateId, ...(c.rateIds || [])]));
-  const add: ModuleEditorSpec = { title: '登记退税率版本', submitLabel: '登记',
+  const addSpec = (openedRevision: number | undefined): ModuleEditorSpec => ({ title: '登记退税率版本', submitLabel: '登记',
     fields: [{ ...field('hsCode', 'HS 编码'), hint: '4–10 位数字' }, field('rate', '退税率（%）', 'choice', true, EXPORT_REBATE_RATES), field('effectiveFrom', '生效日（按出口日期）', 'date'), field('basis', '依据（公告文号 / 文库版本）')],
     initialValues: { hsCode: '', rate: '13', effectiveFrom: today(), basis: '' },
-    submit: v => run({ type: 'rebate.rate.save', payload: { hsCode: text(v, 'hsCode'), rate: text(v, 'rate'), effectiveFrom: text(v, 'effectiveFrom'), basis: text(v, 'basis') } }) };
-  const voidSpec = (r: RebateRate): ModuleEditorSpec => ({ title: `作废 HS ${r.hsCode} · ${r.rate}%`, submitLabel: '作废', submitVariant: 'danger', description: '只能作废尚未被申报使用的版本；作废后保留记录。', fields: [field('reason', '作废原因', 'textarea')], initialValues: { reason: '' },
-    submit: v => run({ type: 'rebate.rate.void', payload: { id: r.id, reason: text(v, 'reason') } }) });
+    submit: v => revLock.runLocked(run, { type: 'rebate.rate.save', payload: { hsCode: text(v, 'hsCode'), rate: text(v, 'rate'), effectiveFrom: text(v, 'effectiveFrom'), basis: text(v, 'basis') } }, openedRevision) });
+  const voidSpec = (r: RebateRate, openedRevision: number | undefined): ModuleEditorSpec => ({ title: `作废 HS ${r.hsCode} · ${r.rate}%`, submitLabel: '作废', submitVariant: 'danger', description: '只能作废尚未被申报使用的版本；作废后保留记录。', fields: [field('reason', '作废原因', 'textarea')], initialValues: { reason: '' },
+    submit: v => revLock.runLocked(run, { type: 'rebate.rate.void', payload: { id: r.id, reason: text(v, 'reason') } }, openedRevision) });
   return <Card>
     <CardHeader title={ui`退税率版本 · ${rates.filter(r => !r.voided).length}`}
-      tools={canWrite ? <TextLink icon={Plus} disabled={locked} title={locked ? uiText('正在提交，请稍候') : undefined} onClick={() => { if (!locked) open(add); }}>{uiText("登记退税率")}</TextLink> : undefined} />
+      tools={canWrite ? <TextLink icon={Plus} disabled={locked} title={locked ? uiText('正在提交，请稍候') : undefined} onClick={() => { if (!locked) open(addSpec(revLock.captureRevision())); }}>{uiText("登记退税率")}</TextLink> : undefined} />
     <DataTable ariaLabel={uiText("退税率版本")} rows={rates.slice(pagination.start, pagination.end)} rowKey={r => r.id} empty={<EmptyState icon={Landmark} title={uiText("还没有退税率")} compact />} columns={[
       { key: 'hs', header: 'HS 编码', width: '120px', render: r => <Mono>{r.hsCode}</Mono> },
       { key: 'rate', header: '退税率', width: '80px', align: 'right', render: r => `${r.rate}%` },
       { key: 'from', header: '生效日', width: '110px', render: r => r.effectiveFrom },
       { key: 'basis', header: '依据', width: 'minmax(160px,2fr)', hideOnMobile: true, render: r => <div className="mist-col" style={{ gap: 2 }}><span>{r.basis}</span>{r.voided && <small className="mist-muted">{uiText("作废：")}{r.voided.reason}</small>}</div> },
       { key: 'state', header: '状态', width: '96px', render: r => r.voided ? <Pill>{uiText("已作废")}</Pill> : used.has(r.id) ? <Pill tone="ok">{uiText("已使用")}</Pill> : <Pill tone="accent">{uiText("有效")}</Pill> },
-      ...(canWrite ? [{ key: 'act', header: '', width: '80px', align: 'right' as const, render: (r: RebateRate) => !r.voided && !used.has(r.id) ? <TextLink icon={Ban} disabled={locked} title={locked ? uiText('正在提交，请稍候') : undefined} onClick={() => { if (!locked) open(voidSpec(r)); }}>{uiText("作废")}</TextLink> : null }] : []),
+      ...(canWrite ? [{ key: 'act', header: '', width: '80px', align: 'right' as const, render: (r: RebateRate) => !r.voided && !used.has(r.id) ? <TextLink icon={Ban} disabled={locked} title={locked ? uiText('正在提交，请稍候') : undefined} onClick={() => { if (!locked) open(voidSpec(r, revLock.captureRevision())); }}>{uiText("作废")}</TextLink> : null }] : []),
     ]} footer={pagination.pages > 1 ? <Pagination page={pagination.currentPage} pages={pagination.pages} onChange={pagination.setPage} /> : undefined} />
   </Card>;
 }
 
-export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = false, canReconcile, locked, open, run, onBill, onReceipt }: {
-  state: MistState; customs: FulfillmentCustoms; canWrite: boolean; canApprove?: boolean; canReconcile: boolean; locked: boolean; open: (spec: ModuleEditorSpec) => void; run: Run; onBill?: (id: string) => void; onReceipt?: (id: string) => void;
+export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = false, canReconcile, locked, open, run, onBill, onReceipt, scopeKey, workspaceRevision }: {
+  state: MistState; customs: FulfillmentCustoms; canWrite: boolean; canApprove?: boolean; canReconcile: boolean; locked: boolean; open: (spec: ModuleEditorSpec) => void; run: Run; onBill?: (id: string) => void; onReceipt?: (id: string) => void; scopeKey?: string; workspaceRevision?: number;
 }) {
   useInterfaceLanguage();
+  const session = useOptionalMistSession();
+  const revLock = useLockedRevision(`${scopeKey ?? session?.sessionKey ?? session?.user?.id ?? ''}`, workspaceRevision);
   const { claim, candidates, skippedCount, exportDate, rate, plan, planError, byItems, preview, previewKnown } = rebateSummary(state, c);
   const billPlan = (id: string) => plan?.bills.find(r => r.bill.id === id);
   const rateText = byItems ? (plan?.rates.length ? ui`按商品项：${[...new Set(plan.rates.map(r => r.rate + '%'))].join(' / ')}` : uiText('按商品项（待登记）')) : rate ? ui`${rate.rate}% · ${rate.effectiveFrom} 起` : uiText('未登记');
@@ -236,7 +349,7 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
                 : plan?.blockers.length
                   ? plan.blockers[0]
                   : false;
-    const fileSpec: ModuleEditorSpec = { title: '登记退税申报', submitLabel: '登记申报',
+    const fileSpec = (openedRevision: number | undefined): ModuleEditorSpec => ({ title: '登记退税申报', submitLabel: '登记申报',
       description: `${c.declarationNo} · ${masked ? uiText(MASKED) : previewKnown ? cny(preview) : '—'}`,
       fields: [...candidates.map(b => {
         const r = billPlan(b.id);
@@ -259,7 +372,7 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
       }),
         field('filedAt', '申报日', 'date'), field('batchRef', '申报批次号 / 受理回执号'), field('note', '备注', 'textarea', false)],
       initialValues: { ...Object.fromEntries(candidates.map(b => ['bill:' + b.id, true])), filedAt: today(), batchRef: '', note: '' },
-      submit: v => run({ type: 'rebate.claim.file', payload: { customsId: c.id, billIds: candidates.filter(b => v['bill:' + b.id] === true).map(b => b.id), filedAt: text(v, 'filedAt'), batchRef: text(v, 'batchRef'), note: text(v, 'note') } }) };
+      submit: v => revLock.runLocked(run, { type: 'rebate.claim.file', payload: { customsId: c.id, billIds: candidates.filter(b => v['bill:' + b.id] === true).map(b => b.id), filedAt: text(v, 'filedAt'), batchRef: text(v, 'batchRef'), note: text(v, 'note') } }, openedRevision) });
     const hasSplitCandidate = candidates.some(b => billPlan(b.id)?.isSplit);
     return <DetailBlock title={uiText("退税申报")} aside={<span className="mist-muted">{uiText("未申报")}</span>}>
       <Facts items={[
@@ -292,7 +405,7 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
         ...(byItems ? [{ key: 'items', header: '商品项 · 适用退税率', render: (b: typeof candidates[number]) => billPlan(b.id)?.parts.map(x => ui`第 ${x.itemNo} 项 ${x.rate}%`).join(interfaceLocale() === 'en-US' ? '; ' : '；') || '—' }] : []),
         {key:'rebate',header:'预计应退',align:'right',render:b=>{if(b.taxMasked || masked)return uiText(MASKED);const r=billPlan(b.id);return r?<span className="mist-col" style={{alignItems:'flex-end'}}>{cny(r.rebate/100)}{r.taxLimited&&<Pill>{uiText('进项封顶')}</Pill>}</span>:'—';}},
       ]} />}
-      <ActionBar busy={locked} actions={[{ label: '登记退税申报', icon: Receipt, primary: true, guideKey: 'customs.rebate-file', onClick: () => open(fileSpec), hidden:!canWrite, reason: reason }] as ReasonedAction[]} />
+      <ActionBar busy={locked} actions={[{ label: '登记退税申报', icon: Receipt, primary: true, guideKey: 'customs.rebate-file', onClick: () => open(fileSpec(revLock.captureRevision())), hidden:!canWrite, reason: reason }] as ReasonedAction[]} />
     </DetailBlock>;
   }
   const totals = safeRebateClaimTotals(claim), live = claim.receipts.filter(r => !r.reversed), masked = !!claim.taxMasked, amount = (value: number) => masked ? uiText(MASKED) : cny(value);
@@ -302,19 +415,19 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
     ...(state.allocations || []).map(a => a.receiptId),
   ]);
   const receipts = state.receipts.filter(r => r.currency === 'CNY' && r.remaining > 0 && !lcReceiptIds.has(r.id) && !customerReceiptIds.has(r.id));
-  const approveSpec: ModuleEditorSpec = { title: '登记税务核准', submitLabel: '登记核准', description: `${claim.code} · 应退 ${amount(claim.expected)}`,
+  const approveSpec = (openedRevision: number | undefined): ModuleEditorSpec => ({ title: '登记税务核准', submitLabel: '登记核准', description: `${claim.code} · 应退 ${amount(claim.expected)}`,
     fields: [field('date', '核准日', 'date'), field('amount', '核准退税额（CNY）', 'number'), field('ref', '审核通知 / 批复文号'), field('reason', '差异原因（核准额不同时必填）', 'textarea', false), signatureField('登记签字')],
     initialValues: { date: today(), amount: masked ? '' : claim.expected, ref: '', reason: '', signature: '' },
-    submit: v => run({ type: 'rebate.claim.approve', payload: { id: claim.id, date: text(v, 'date'), amount: number(v, 'amount'), ref: text(v, 'ref'), reason: text(v, 'reason') } }, { signature: moduleSignature(v.signature) }) };
-  const receiveSpec: ModuleEditorSpec = { title: '退税到账勾稽', submitLabel: '勾稽到账', description: `${claim.code} · 待到账 ${totals ? amount(totals.open) : '—'}`,
+    submit: v => revLock.runLocked(run, { type: 'rebate.claim.approve', payload: { id: claim.id, date: text(v, 'date'), amount: number(v, 'amount'), ref: text(v, 'ref'), reason: text(v, 'reason') } }, openedRevision, { signature: moduleSignature(v.signature) }) });
+  const receiveSpec = (openedRevision: number | undefined): ModuleEditorSpec => ({ title: '退税到账勾稽', submitLabel: '勾稽到账', description: `${claim.code} · 待到账 ${totals ? amount(totals.open) : '—'}`,
     fields: [field('receiptId', '到账流水（人民币）', 'select', true, [emptyOption, ...receipts.map(r => ({ value: r.id, label: `${r.code} · ${r.date.slice(0, 10)} · ${r.payer} · 余 ${cny(r.remaining)}` }))]), field('amount', '勾稽金额（CNY）', 'number'),
       { ...field('settle', '少收也按本次结清', 'checkbox', false), hint: '税务机关扣抵等原因到账少于核准额时勾选，并写明原因。' }, field('reason', '少收原因', 'textarea', false)],
     initialValues: { receiptId: '', amount: masked || !totals ? '' : totals.open, settle: false, reason: '' },
-    submit: v => run({ type: 'rebate.claim.receive', payload: { id: claim.id, receiptId: text(v, 'receiptId'), amount: number(v, 'amount'), settle: v.settle === true, ...(text(v, 'reason') ? { reason: text(v, 'reason') } : {}) } }) };
-  const withdrawSpec: ModuleEditorSpec = { title: '撤回退税申报', submitLabel: '撤回', submitVariant: 'danger', description: `${claim.code} · 释放专票与报关单`, fields: [field('reason', '撤回原因', 'textarea')], initialValues: { reason: '' },
-    submit: v => run({ type: 'rebate.claim.withdraw', payload: { id: claim.id, reason: text(v, 'reason') } }) };
-  const reverseSpec = (entryId: string, code: string): ModuleEditorSpec => ({ title: '冲回到账勾稽', submitLabel: '冲回', submitVariant: 'danger', description: `${code} · 释放流水余额`, fields: [field('reason', '冲回原因', 'textarea')], initialValues: { reason: '' },
-    submit: v => run({ type: 'rebate.claim.reverseReceipt', payload: { id: claim.id, entryId, reason: text(v, 'reason') } }) });
+    submit: v => revLock.runLocked(run, { type: 'rebate.claim.receive', payload: { id: claim.id, receiptId: text(v, 'receiptId'), amount: number(v, 'amount'), settle: v.settle === true, ...(text(v, 'reason') ? { reason: text(v, 'reason') } : {}) } }, openedRevision) });
+  const withdrawSpec = (openedRevision: number | undefined): ModuleEditorSpec => ({ title: '撤回退税申报', submitLabel: '撤回', submitVariant: 'danger', description: `${claim.code} · 释放专票与报关单`, fields: [field('reason', '撤回原因', 'textarea')], initialValues: { reason: '' },
+    submit: v => revLock.runLocked(run, { type: 'rebate.claim.withdraw', payload: { id: claim.id, reason: text(v, 'reason') } }, openedRevision) });
+  const reverseSpec = (entryId: string, code: string, openedRevision: number | undefined): ModuleEditorSpec => ({ title: '冲回到账勾稽', submitLabel: '冲回', submitVariant: 'danger', description: `${code} · 释放流水余额`, fields: [field('reason', '冲回原因', 'textarea')], initialValues: { reason: '' },
+    submit: v => revLock.runLocked(run, { type: 'rebate.claim.reverseReceipt', payload: { id: claim.id, entryId, reason: text(v, 'reason') } }, openedRevision) });
   const billForLine = (billId: string) => (state.payables?.bills || []).find(b => b.id === billId);
   const isLineMasked = (billId: string) => masked || !!billForLine(billId)?.taxMasked;
   const done = claim.state === 'received';
@@ -360,13 +473,13 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
       { key: 'receipt', header: '到账流水', render: r => onReceipt && r.receiptId ? <TextLink onClick={() => onReceipt(r.receiptId)}>{r.receiptCode}</TextLink> : <Mono>{r.receiptCode}</Mono> },
       { key: 'date', header: '到账日', render: r => r.date },
       { key: 'amount', header: '金额', align: 'right', render: r => r.reversed ? <span className="mist-muted"><s>{amount(r.amount)}</s>{uiText(" 已冲回")}</span> : amount(r.amount) },
-      ...(canReconcile ? [{ key: 'act', header: '', width: '72px', align: 'right' as const, render: (r: RebateClaim['receipts'][number]) => !r.reversed ? <TextLink icon={RotateCcw} disabled={locked} title={locked ? uiText('正在提交，请稍候') : undefined} onClick={() => { if (!locked) open(reverseSpec(r.id, r.receiptCode)); }}>{uiText("冲回")}</TextLink> : null }] : []),
+      ...(canReconcile ? [{ key: 'act', header: '', width: '72px', align: 'right' as const, render: (r: RebateClaim['receipts'][number]) => !r.reversed ? <TextLink icon={RotateCcw} disabled={locked} title={locked ? uiText('正在提交，请稍候') : undefined} onClick={() => { if (!locked) open(reverseSpec(r.id, r.receiptCode, revLock.captureRevision())); }}>{uiText("冲回")}</TextLink> : null }] : []),
     ]} />}
     {claim.state !== 'withdrawn' && <ActionBar busy={locked} actions={[
       // 计税依据被隐藏时服务端拒绝核准与勾稽（须 sensitive:tax_base），与申报入口一致不提供入口。
-      { label: '登记税务核准', icon: BadgeCheck, primary: claim.state === 'filed', onClick: () => open(approveSpec), reason: false, hidden: masked||!canApprove||claim.state !== 'filed' },
-      { label: '勾稽到账', icon: Landmark, primary: claim.state === 'approved', onClick: () => open(receiveSpec), reason: !receipts.length ? '没有未分配的人民币到账流水，请先导入退税到账水单' : false, hidden: masked||!canReconcile||done },
-      { label: '撤回申报', icon: Undo2, danger: true, onClick: () => open(withdrawSpec), reason: live.length ? '已有到账勾稽，请先冲回' : false, hidden: !canWrite||done },
+      { label: '登记税务核准', icon: BadgeCheck, primary: claim.state === 'filed', onClick: () => open(approveSpec(revLock.captureRevision())), reason: false, hidden: masked||!canApprove||claim.state !== 'filed' },
+      { label: '勾稽到账', icon: Landmark, primary: claim.state === 'approved', onClick: () => open(receiveSpec(revLock.captureRevision())), reason: !receipts.length ? '没有未分配的人民币到账流水，请先导入退税到账水单' : false, hidden: masked||!canReconcile||done },
+      { label: '撤回申报', icon: Undo2, danger: true, onClick: () => open(withdrawSpec(revLock.captureRevision())), reason: live.length ? '已有到账勾稽，请先冲回' : false, hidden: !canWrite||done },
     ] as ReasonedAction[]} />}
     {claim.withdrawn && <span className="mist-note">{uiText("已撤回：")}{claim.withdrawn.reason}</span>}
   </DetailBlock>;

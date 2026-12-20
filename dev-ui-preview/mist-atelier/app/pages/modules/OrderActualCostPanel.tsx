@@ -41,13 +41,82 @@ const SHIPMENT_BASES: AllocationBasis[] = ['volume', 'weight', 'value', 'quantit
 const ORDER_BASES: AllocationBasis[] = ['value', 'quantity', 'equal', 'manual'];
 
 const STATUS_ORDER = { ok: 0, norate: 1, nocost: 2 } as const;
-export function OrderActualCostPanel({ state, asOf, canWrite, busy, run,onErrorPresented,materialCostBasis,claimCostBasis,initialOrderId,rebate: rebateChoice,onOpenFx }: { claimCostBasis?:ReadonlyArray<OrderClaimCostBasis>|null;materialCostBasis?:ReadonlyArray<InternalFabricCostBasis>|null;initialOrderId?:string;state: MistState; asOf: string; canWrite: boolean; busy: boolean; run: (c: MistCommand) => Promise<unknown>; onErrorPresented?:(message:string)=>void; rebate?: RebateAccess; onOpenFx?: () => void }) {
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+type CostRun = (c: MistCommand, options?: { expectedRevision?: number }) => Promise<unknown>;
+
+export function OrderActualCostPanel({ state, asOf, canWrite, busy, run,onErrorPresented,materialCostBasis,claimCostBasis,initialOrderId,rebate: rebateChoice,onOpenFx,workspaceRevision }: { claimCostBasis?:ReadonlyArray<OrderClaimCostBasis>|null;materialCostBasis?:ReadonlyArray<InternalFabricCostBasis>|null;initialOrderId?:string;state: MistState; asOf: string; canWrite: boolean; busy: boolean; run: CostRun; onErrorPresented?:(message:string)=>void; rebate?: RebateAccess; onOpenFx?: () => void; workspaceRevision?: number }) {
   const toast = useToast();
   const locale = interfaceLocale(), listSep = locale === 'en-US' ? ', ' : '、', semiSep = locale === 'en-US' ? '; ' : '；';
   const optionalSession = useOptionalMistSession();
+  const optionalWorkspace = useOptionalMistWorkspace();
+  const sessionKey = optionalSession?.sessionKey ?? '';
   const userId = optionalSession?.user?.id != null ? String(optionalSession.user.id) : '';
-  const workspaceId = useOptionalMistWorkspace()?.workspace?.id ?? '';
-  const scopeKey = `${userId}:${workspaceId}`;
+  const workspaceId = optionalWorkspace?.workspace?.id ?? '';
+  const scopeKey = `${sessionKey}:${userId}:${workspaceId}`;
+  const renderedRevision = validRevision(workspaceRevision ?? optionalWorkspace?.workspace?.revision);
+  const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  renderedRevisionRef.current = renderedRevision;
+  const activeScopeRef = React.useRef(scopeKey);
+  activeScopeRef.current = scopeKey;
+  const ackRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const registerRevisionRef = React.useRef<number | undefined>(undefined);
+  const payingRevisionRef = React.useRef<number | undefined>(undefined);
+  const voidingRevisionRef = React.useRef<number | undefined>(undefined);
+  const syncRevision = (rev: number | undefined) => {
+    if (ackRevisionRef.current !== undefined && rev !== undefined && rev >= ackRevisionRef.current) {
+      ackRevisionRef.current = undefined;
+    }
+    if (consumedRevisionRef.current !== undefined && rev !== undefined && rev > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+  };
+  const captureRevision = (): number | undefined => {
+    const live = renderedRevisionRef.current;
+    syncRevision(live);
+    if (ackRevisionRef.current !== undefined) {
+      return live !== undefined && live > ackRevisionRef.current ? live : ackRevisionRef.current;
+    }
+    if (consumedRevisionRef.current !== undefined) {
+      return undefined;
+    }
+    return live;
+  };
+  const resolveSubmitRevision = (openedRevision: number | undefined): number | undefined => {
+    if (openedRevision === undefined) return undefined;
+    if (consumedRevisionRef.current !== undefined && openedRevision <= consumedRevisionRef.current) {
+      return undefined;
+    }
+    return openedRevision;
+  };
+  const recordCommitted = (usedRevision: number | undefined, receipt: unknown) => {
+    const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
+    if (nextRev !== undefined) {
+      if (consumedRevisionRef.current !== undefined) {
+        if (nextRev > consumedRevisionRef.current) {
+          consumedRevisionRef.current = undefined;
+        } else {
+          return;
+        }
+      }
+      const live = renderedRevisionRef.current;
+      const effective = Math.max(nextRev, live ?? 0, ackRevisionRef.current ?? 0);
+      ackRevisionRef.current = live === undefined || effective > live ? effective : undefined;
+      return;
+    }
+    if (usedRevision !== undefined) {
+      consumedRevisionRef.current = consumedRevisionRef.current === undefined
+        ? usedRevision
+        : Math.max(consumedRevisionRef.current, usedRevision);
+      if (ackRevisionRef.current !== undefined && ackRevisionRef.current <= consumedRevisionRef.current) {
+        ackRevisionRef.current = undefined;
+      }
+    }
+  };
+  React.useEffect(() => {
+    syncRevision(renderedRevision);
+  }, [renderedRevision]);
   // 退税金额不可读时不显示退税，也不显示可反推退税的含退税毛利；毛利改按不含退税口径。
   const access = rebateChoice ?? rebateAccess(state), shown = access === 'full', hiddenText = access === 'full' ? '' : REBATE_ACCESS_TEXT[access];
   const marginOf = (r: OrderActualCost) => shown ? r.marginIn : r.marginEx, rateOf = (r: OrderActualCost) => shown ? r.rateIn : r.marginEx === null || !r.revenueCny ? null : r.marginEx / r.revenueCny;
@@ -55,11 +124,12 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, run,onErrorP
   const basis: FxBasis = basisChoice ?? ((state.fxRecords || []).some(r => r.kind === 'settlement' && !r.reversed) ? 'actual' : 'period');
   const [open, setOpen] = React.useState<string | null>(initialOrderId ?? null), [register, setRegister] = React.useState(false), [voiding, setVoiding] = React.useState<OrderExpense | null>(null), [reason, setReason] = React.useState(''), [showVoided, setShowVoided] = React.useState(false), [paying, setPaying] = React.useState<OrderExpense | null>(null), [payForm, setPayForm] = React.useState({ supplierId: '', invoiceNo: '', due: '', taxAmount: '' });
   const [voidError, setVoidError] = React.useState(''), [payError, setPayError] = React.useState('');
+  const [payableBusy, setPayableBusy] = React.useState(false), [voidBusy, setVoidBusy] = React.useState(false);
   const live = React.useRef(true);
   const epochRef = React.useRef(0);
   const payableLockRef = React.useRef<symbol | null>(null);
   const voidLockRef = React.useRef<symbol | null>(null);
-  const prevScopeRef = React.useRef({ userId, workspaceId });
+  const prevScopeRef = React.useRef({ sessionKey, userId, workspaceId });
   React.useEffect(() => {
     live.current = true;
     return () => {
@@ -71,12 +141,22 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, run,onErrorP
   }, []);
   React.useEffect(() => {
     const prev = prevScopeRef.current;
-    prevScopeRef.current = { userId, workspaceId };
-    const switched = (prev.userId && prev.userId !== userId) || (prev.workspaceId && prev.workspaceId !== workspaceId);
+    prevScopeRef.current = { sessionKey, userId, workspaceId };
+    const switched =
+      (prev.sessionKey !== sessionKey && (prev.sessionKey !== '' || sessionKey !== '')) ||
+      (prev.userId && prev.userId !== userId) ||
+      (prev.workspaceId && prev.workspaceId !== workspaceId);
     if (!switched) return;
     epochRef.current += 1;
     payableLockRef.current = null;
     voidLockRef.current = null;
+    ackRevisionRef.current = undefined;
+    consumedRevisionRef.current = undefined;
+    registerRevisionRef.current = undefined;
+    payingRevisionRef.current = undefined;
+    voidingRevisionRef.current = undefined;
+    setPayableBusy(false);
+    setVoidBusy(false);
     setBasis(null);
     setMonth(asOf.slice(0, 7));
     setOpen(null);
@@ -88,7 +168,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, run,onErrorP
     setPayForm({ supplierId: '', invoiceNo: '', due: '', taxAmount: '' });
     setVoidError('');
     setPayError('');
-  }, [userId, workspaceId, asOf]);
+  }, [sessionKey, userId, workspaceId, asOf]);
   if(materialCostBasis===null)return <div className="mist-col"><Banner tone="warn" title={uiText(state.partialExpenses !== undefined ? '当前范围无法核对完整成本' : '内部供料成本依据未读取')}/>{(state.partialExpenses?.length ?? 0)>0 && <Card><CardHeader title={uiText('部分可见费用')} /><div className="mist-card-body mist-col" role="list" aria-label={uiText('部分可见费用')}>{state.partialExpenses!.map(expense=><div className="mist-col" role="listitem" key={expense.id}><div className="mist-row"><span>{expense.code} · {uiText(EXPENSE_CATEGORIES[expense.category])}</span><span className="mist-spacer"/><span>{uiText('另含其他范围业务')}</span></div>{expense.shares.map(share=><div className="mist-row" key={share.orderId}><span>{share.orderCode}</span><span className="mist-spacer"/><span>{money(share.amount)} {expense.currency}</span></div>)}</div>)}</div></Card>}</div>;
   if(claimCostBasis===null)return <Banner tone="warn" title={uiText('售后核算依据未读取')}/>;
   const eligibleSuppliers = (state.market?.suppliers || []).filter(x => !supplierUnavailableReason(x, asOf) && !relationHoldReason(state, { supplierId: x.id }));
@@ -114,57 +194,72 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, run,onErrorP
     { key: 'vendor', header: '收款方 / 单据', width: 'minmax(110px, 1.1fr)', render: e => [e.vendor, e.ref].filter(Boolean).join(' · ') || '—' },
     { key: 'amount', header: '金额', width: 'minmax(102px, 0.95fr)', align: 'right', render: e => `${e.currency} ${money(e.amount)}` },
     { key: 'scope', header: '分摊', width: 'minmax(140px, 1.4fr)', render: e => <div className="mist-col" style={{ gap: 2 }}><span>{e.scope === 'shipment' ? ui`出运 ${e.shipmentCode}` : uiText('指定订单')} · {uiText(ALLOCATION_BASES[e.basis])}</span><small className="mist-muted">{e.shares.map(s => `${s.orderCode} ${money(s.amount)}`).join(semiSep)}</small></div> },
-    { key: 'payable', header: '应付', width: 'minmax(118px, 1.15fr)', render: e => { const bill = expensePayableBill(state, e); return bill ? <Pill tone="ok">{bill.code}</Pill> : e.voided ? null : canWrite ? <Button size="sm" variant="quiet" disabled={busy} aria-label={ui`转应付 ${e.code}`} onClick={() => { setPayError(''); setPayForm({ supplierId: eligibleSuppliers.find(x => x.name === e.vendor)?.id || '', invoiceNo: e.ref, due: '', taxAmount: '' }); setPaying(e); }}>{uiText("转应付")}</Button> : <span className="mist-note">{uiText("未转")}</span>; } },
-    { key: 'state', header: '', width: 'minmax(84px, 0.8fr)', render: e => e.voided ? <Pill tone="neutral">{uiText("已作废")}</Pill> : canWrite && !expensePayableBill(state, e) ? <Button size="sm" variant="quiet" disabled={busy} aria-label={ui`作废 ${e.code}`} onClick={() => { setVoidError(''); setReason(''); setVoiding(e); }}>{uiText("作废")}</Button> : null },
+    { key: 'payable', header: '应付', width: 'minmax(118px, 1.15fr)', render: e => { const bill = expensePayableBill(state, e); return bill ? <Pill tone="ok">{bill.code}</Pill> : e.voided ? null : canWrite ? <Button size="sm" variant="quiet" disabled={busy || payableBusy} aria-label={ui`转应付 ${e.code}`} onClick={() => { payingRevisionRef.current = captureRevision(); setPayError(''); setPayForm({ supplierId: eligibleSuppliers.find(x => x.name === e.vendor)?.id || '', invoiceNo: e.ref, due: '', taxAmount: '' }); setPaying(e); }}>{uiText("转应付")}</Button> : <span className="mist-note">{uiText("未转")}</span>; } },
+    { key: 'state', header: '', width: 'minmax(84px, 0.8fr)', render: e => e.voided ? <Pill tone="neutral">{uiText("已作废")}</Pill> : canWrite && !expensePayableBill(state, e) ? <Button size="sm" variant="quiet" disabled={busy || voidBusy} aria-label={ui`作废 ${e.code}`} onClick={() => { voidingRevisionRef.current = captureRevision(); setVoidError(''); setReason(''); setVoiding(e); }}>{uiText("作废")}</Button> : null },
   ];
   const exportCsv = (format: 'csv' | 'xlsx' = 'csv') => (format === 'xlsx' ? (name: string, headers: string[], rows: unknown[][]) => downloadModuleXlsx(name.replace(/\.csv$/, '.xlsx'), [{ name: '订单核算', headers, rows }]) : downloadModuleCsv)(`订单核算-${FX_BASIS_LABEL[basis]}-${asOf}.csv`, ['订单', '客户', '类型', '收入CNY', '采购CNY', '费用CNY', '退税CNY', '毛利不含退税', '毛利含退税', '毛利率%', '状态'],
     rows.map(r => [r.code, r.customer, r.internal ? '内部订单' : '对外订单', r.internal ? '' : r.revenueCny ?? '', r.purchaseCny ?? '', r.expenseCny ?? '', r.internal ? '' : r.domestic ? '内销不适用' : shown ? r.rebate.used : hiddenText, r.marginEx ?? '', shown ? r.marginIn ?? '' : hiddenText, rateOf(r) === null ? '' : (rateOf(r)! * 100).toFixed(1), r.status === 'norate' ? '缺汇率' : r.status === 'nocost' ? '无已批准采购' : r.estimated ? '含暂估' : '无暂估']));
-  const closeVoid = () => { setVoiding(null); setVoidError(''); };
-  const closePaying = () => { setPaying(null); setPayError(''); };
+  const closeVoid = () => { voidingRevisionRef.current = undefined; setVoiding(null); setVoidError(''); };
+  const closePaying = () => { payingRevisionRef.current = undefined; setPaying(null); setPayError(''); };
+  const closeRegister = () => { registerRevisionRef.current = undefined; setRegister(false); };
   const doPayable = async () => {
-    if (!paying || busy || payableLockRef.current) return;
+    if (!paying || busy || payableBusy || payableLockRef.current) return;
     const token = Symbol('doPayable');
+    const boundScope = activeScopeRef.current;
     const epoch = epochRef.current;
+    const usedRevision = resolveSubmitRevision(payingRevisionRef.current);
     payableLockRef.current = token;
+    setPayableBusy(true);
     setPayError('');
     try {
-      await run({ type: 'cost.expense.payable', payload: { id: paying.id, supplierId: payForm.supplierId, invoiceNo: payForm.invoiceNo, due: payForm.due, taxAmount: payForm.taxAmount } } as MistCommand);
-      if (!live.current || epoch !== epochRef.current) return;
+      const cmd = { type: 'cost.expense.payable', payload: { id: paying.id, supplierId: payForm.supplierId, invoiceNo: payForm.invoiceNo, due: payForm.due, taxAmount: payForm.taxAmount } } as MistCommand;
+      const receipt = usedRevision === undefined ? await run(cmd) : await run(cmd, { expectedRevision: usedRevision });
+      if (!live.current || activeScopeRef.current !== boundScope || epoch !== epochRef.current) return;
+      recordCommitted(usedRevision, receipt);
+      payingRevisionRef.current = undefined;
       setPaying(null);
       setPayError('');
       toast('已转入应付待办，可按票申请付款');
     } catch (e) {
-      if (!live.current || epoch !== epochRef.current) return;
+      if (!live.current || activeScopeRef.current !== boundScope || epoch !== epochRef.current) return;
       const message = e instanceof Error && e.message ? e.message : '操作失败，请重试';
       setPayError(message);
       onErrorPresented?.(message);
     } finally {
       if (payableLockRef.current === token) payableLockRef.current = null;
+      if (live.current && activeScopeRef.current === boundScope && epoch === epochRef.current) setPayableBusy(false);
     }
   };
   const doVoid = async () => {
-    if (!voiding || busy || voidLockRef.current) return;
+    if (!voiding || busy || voidBusy || voidLockRef.current) return;
     const token = Symbol('doVoid');
+    const boundScope = activeScopeRef.current;
     const epoch = epochRef.current;
+    const usedRevision = resolveSubmitRevision(voidingRevisionRef.current);
     voidLockRef.current = token;
+    setVoidBusy(true);
     setVoidError('');
     try {
-      await run({ type: 'cost.expense.void', payload: { id: voiding.id, reason } } as MistCommand);
-      if (!live.current || epoch !== epochRef.current) return;
+      const cmd = { type: 'cost.expense.void', payload: { id: voiding.id, reason } } as MistCommand;
+      const receipt = usedRevision === undefined ? await run(cmd) : await run(cmd, { expectedRevision: usedRevision });
+      if (!live.current || activeScopeRef.current !== boundScope || epoch !== epochRef.current) return;
+      recordCommitted(usedRevision, receipt);
+      voidingRevisionRef.current = undefined;
       setVoiding(null);
       setVoidError('');
       toast('费用已作废');
     } catch (e) {
-      if (!live.current || epoch !== epochRef.current) return;
+      if (!live.current || activeScopeRef.current !== boundScope || epoch !== epochRef.current) return;
       const message = e instanceof Error && e.message ? e.message : '操作失败，请重试';
       setVoidError(message);
       onErrorPresented?.(message);
     } finally {
       if (voidLockRef.current === token) voidLockRef.current = null;
+      if (live.current && activeScopeRef.current === boundScope && epoch === epochRef.current) setVoidBusy(false);
     }
   };
   return <div data-order-actual-cost>
-    <Toolbar right={<span className="mist-row">{canWrite && <Button icon={Plus} variant="primary" disabled={busy} onClick={() => setRegister(true)}>{uiText("登记费用")}</Button>}<Button onClick={() => exportCsv('csv')}>{uiText("导出 CSV")}</Button><Button onClick={() => exportCsv('xlsx')}>{uiText("导出 Excel")}</Button></span>}>
+    <Toolbar right={<span className="mist-row">{canWrite && <Button icon={Plus} variant="primary" disabled={busy} onClick={() => { registerRevisionRef.current = captureRevision(); setRegister(true); }}>{uiText("登记费用")}</Button>}<Button onClick={() => exportCsv('csv')}>{uiText("导出 CSV")}</Button><Button onClick={() => exportCsv('xlsx')}>{uiText("导出 Excel")}</Button></span>}>
       <Field label={uiText("折算口径")}><Select aria-label={uiText("核算折算口径")} value={basis} onChange={e => setBasis(e.target.value as FxBasis)} options={(['actual', 'period', 'quote'] as FxBasis[]).map(b => ({ value: b, label: ui`人民币 · ${uiText(FX_BASIS_LABEL[b])}` }))} /></Field>
       {basis !== 'quote' && <Field label={uiText("暂估月份")}><TextInput type="month" aria-label={uiText("核算暂估月份")} value={month} onChange={e => setMonth(e.target.value)} /></Field>}
     </Toolbar>
@@ -195,12 +290,12 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, run,onErrorP
         ]}/></CardBody></Card></>}
       </div>}
     </Drawer>
-    {register && <RegisterExpense key={scopeKey} state={state} asOf={asOf} busy={busy} run={run} onErrorPresented={onErrorPresented} onClose={() => setRegister(false)} onDone={() => { setRegister(false); toast('费用已登记并分摊'); }} />}
-    <Dialog open={!!voiding} onClose={() => !busy && closeVoid()} tone="bad" title={ui`作废 ${voiding?.code ?? ''}`} description={uiText("作废后不再计入订单成本，原记录保留。")} footer={<><Button disabled={busy} onClick={closeVoid}>{uiText("取消")}</Button><Button variant="danger" disabled={busy || !reason.trim()} onClick={() => void doVoid()}>{uiText("作废")}</Button></>}>
+    {register && <RegisterExpense key={scopeKey} state={state} asOf={asOf} busy={busy} openedRevision={registerRevisionRef.current} resolveSubmitRevision={resolveSubmitRevision} run={run} onCommitted={(usedRevision, receipt) => { recordCommitted(usedRevision, receipt); }} onErrorPresented={onErrorPresented} onClose={closeRegister} onDone={() => { registerRevisionRef.current = undefined; setRegister(false); toast('费用已登记并分摊'); }} />}
+    <Dialog open={!!voiding} onClose={() => !(busy || voidBusy) && closeVoid()} tone="bad" title={ui`作废 ${voiding?.code ?? ''}`} description={uiText("作废后不再计入订单成本，原记录保留。")} footer={<><Button disabled={busy || voidBusy} onClick={closeVoid}>{uiText("取消")}</Button><Button variant="danger" loading={voidBusy} disabled={busy || voidBusy || !reason.trim()} onClick={() => void doVoid()}>{uiText("作废")}</Button></>}>
       {voidError && <Banner tone="bad" title={uiText(voidError)} />}
       <Field label={uiText("作废原因")}><TextInput aria-label={uiText("作废原因")} value={reason} onChange={e => setReason(e.target.value)} /></Field>
     </Dialog>
-    <Dialog open={!!paying} onClose={() => !busy && closePaying()} title={ui`转应付 ${paying?.code ?? ''}`} description={paying ? ui`${uiText(EXPENSE_CATEGORIES[paying.category])} · ${paying.amount} ${paying.currency}。生成应付票据后在「财务管理 › 应付待办」按票申请付款；成本仍按费用台账计，不重复计入。` : undefined} footer={<><Button disabled={busy} onClick={closePaying}>{uiText("取消")}</Button><Button variant="primary" disabled={busy || !payForm.supplierId || !payForm.invoiceNo.trim() || !payForm.due} onClick={() => void doPayable()}>{uiText("转应付")}</Button></>}>
+    <Dialog open={!!paying} onClose={() => !(busy || payableBusy) && closePaying()} title={ui`转应付 ${paying?.code ?? ''}`} description={paying ? ui`${uiText(EXPENSE_CATEGORIES[paying.category])} · ${paying.amount} ${paying.currency}。生成应付票据后在「财务管理 › 应付待办」按票申请付款；成本仍按费用台账计，不重复计入。` : undefined} footer={<><Button disabled={busy || payableBusy} onClick={closePaying}>{uiText("取消")}</Button><Button variant="primary" loading={payableBusy} disabled={busy || payableBusy || !payForm.supplierId || !payForm.invoiceNo.trim() || !payForm.due} onClick={() => void doPayable()}>{uiText("转应付")}</Button></>}>
       {payError && <Banner tone="bad" title={uiText(payError)} />}
       <FormGrid>
         <Field label={uiText("收款供应商")} required hint={uiText("货代、报关行等须先在供应商管理建档")}><Select aria-label={uiText("收款供应商")} value={payForm.supplierId} onChange={e => setPayForm({ ...payForm, supplierId: e.target.value })} options={[{ value: '', label: '选择供应商' }, ...eligibleSuppliers.map(x => ({ value: x.id, label: `${x.code} · ${x.name}` }))]} /></Field>
@@ -222,9 +317,10 @@ function CostBlock({ title, rows }: { title: string; rows: OrderCostLine[] }) {
   return <section className="mist-section"><Card><CardHeader title={uiText(title)} />{sources.length>0&&<CardBody><Facts items={sources.map(r=>({label:uiText("汇率依据"),value:r.currency+" · "+uiText(r.fx!.label.replace(/（暂估）$/,''))}))}/></CardBody>}<DataTable ariaLabel={uiText(title)} rows={rows} rowKey={r => r.key} columns={cols} empty={<EmptyState title={uiText("无")} compact />} /></Card></section>;
 }
 
-function RegisterExpense({ state, asOf, busy, run, onErrorPresented, onClose, onDone }: { state: MistState; asOf: string; busy: boolean; run: (c: MistCommand) => Promise<unknown>; onErrorPresented?:(message:string)=>void; onClose: () => void; onDone: () => void }) {
+function RegisterExpense({ state, asOf, busy, openedRevision, resolveSubmitRevision, run, onCommitted, onErrorPresented, onClose, onDone }: { state: MistState; asOf: string; busy: boolean; openedRevision?: number; resolveSubmitRevision: (rev: number | undefined) => number | undefined; run: CostRun; onCommitted: (usedRevision: number | undefined, receipt: unknown) => void; onErrorPresented?:(message:string)=>void; onClose: () => void; onDone: () => void }) {
   const live = React.useRef(true);
   const submitLockRef = React.useRef<symbol | null>(null);
+  const [submitting, setSubmitting] = React.useState(false);
   React.useEffect(() => {
     live.current = true;
     return () => {
@@ -241,7 +337,7 @@ function RegisterExpense({ state, asOf, busy, run, onErrorPresented, onClose, on
   const scopeOrders = v.scope === 'shipment' ? [...new Set(shipments.find(s => s.id === v.shipmentId)?.lines.map(l => l.orderId) ?? [])] : picked;
   const code = (id: string) => state.orders.find(o => o.id === id)?.code ?? id;
   const submit = async () => {
-    if (busy || submitLockRef.current) return;
+    if (busy || submitting || submitLockRef.current) return;
     const trimmedAmount = v.amount.trim();
     if (!/^\d{1,12}(\.\d{1,2})?$/.test(trimmedAmount)) {
       setError('金额须为最多两位小数的非负数');
@@ -253,16 +349,22 @@ function RegisterExpense({ state, asOf, busy, run, onErrorPresented, onClose, on
       return;
     }
     const token = Symbol('registerExpense');
+    const usedRevision = resolveSubmitRevision(openedRevision);
     submitLockRef.current = token;
+    setSubmitting(true);
     setError('');
     try {
-      await run({ type: 'cost.expense.register', payload: { ...v, amount: trimmedAmount, ...(v.scope === 'shipment' ? { shipmentId: v.shipmentId } : { orderIds: picked }), ...(v.basis === 'manual' ? { manual: scopeOrders.map(orderId => ({ orderId, amount: manual[orderId] ?? '' })) } : {}) } } as MistCommand);
-      if (live.current) onDone();
+      const cmd = { type: 'cost.expense.register', payload: { ...v, amount: trimmedAmount, ...(v.scope === 'shipment' ? { shipmentId: v.shipmentId } : { orderIds: picked }), ...(v.basis === 'manual' ? { manual: scopeOrders.map(orderId => ({ orderId, amount: manual[orderId] ?? '' })) } : {}) } } as MistCommand;
+      const receipt = usedRevision === undefined ? await run(cmd) : await run(cmd, { expectedRevision: usedRevision });
+      if (live.current) {
+        onCommitted(usedRevision, receipt);
+        onDone();
+      }
     } catch (e) { if(live.current){const message=e instanceof Error?e.message:'登记失败';setError(message);onErrorPresented?.(message);} }
-    finally { if (submitLockRef.current === token) submitLockRef.current = null; }
+    finally { if (submitLockRef.current === token) submitLockRef.current = null; if (live.current) setSubmitting(false); }
   };
-  return <Dialog open onClose={() => !busy && onClose()} title={uiText("登记费用")} width={640}
-    footer={<><Button disabled={busy} onClick={onClose}>{uiText("取消")}</Button><Button variant="primary" disabled={busy || !v.amount.trim() || !scopeOrders.length} onClick={() => void submit()}>{uiText("登记并分摊")}</Button></>}>
+  return <Dialog open onClose={() => !(busy || submitting) && onClose()} title={uiText("登记费用")} width={640}
+    footer={<><Button disabled={busy || submitting} onClick={onClose}>{uiText("取消")}</Button><Button variant="primary" loading={submitting} disabled={busy || submitting || !v.amount.trim() || !scopeOrders.length} onClick={() => void submit()}>{uiText("登记并分摊")}</Button></>}>
     {error && <Banner tone="bad" title={uiText(error)} />}
     <FormGrid>
       <Field label={uiText("费用类别")}><Select aria-label={uiText("费用类别")} value={v.category} onChange={e => set({ category: e.target.value as ExpenseCategory })} options={Object.entries(EXPENSE_CATEGORIES).map(([value, label]) => ({ value, label }))} /></Field>

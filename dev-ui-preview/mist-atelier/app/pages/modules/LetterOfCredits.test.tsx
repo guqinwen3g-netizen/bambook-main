@@ -459,3 +459,81 @@ it('W108: paginates LC ledger and LC-payment orders at 20/page with filter reset
   expect(dataRows(ordTable())).toHaveLength(20);
   expect(ordTable().textContent).toContain('1 / 2');
 });
+
+it('W145: captures opened expectedRevision across background bumps, advances monotonically, honours consumedRevisionRef, and omits invalid/missing revisions', async () => {
+  const state = buildState();
+  wsMock.state = state;
+  const opened: ModuleEditorSpec[] = [];
+  const run = vi.fn();
+  const render = (workspace: { id: string; revision: number } | undefined) => {
+    wsMock.workspace = workspace;
+    act(() => {
+      root.render(
+        <MistRoot>
+          <ToastProvider>
+            <Nav.Provider value={{ route: { view: 'customs' }, go: vi.fn(), theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+              <LetterOfCreditLedger
+                state={state}
+                domain="garment"
+                needle=""
+                can={true}
+                locked={false}
+                loading={false}
+                open={spec => opened.push(spec)}
+                run={run}
+                onOrder={vi.fn()}
+                onShipment={vi.fn()}
+              />
+            </Nav.Provider>
+          </ToastProvider>
+        </MistRoot>,
+      );
+    });
+  };
+
+  // Select lc-1 at revision 0, bump background to 5 -> lc.cancel sends expectedRevision: 0 and retains on failure
+  render({ id: 'ws-lc-1', revision: 0 });
+  const row = getAllByRole(getByRole(host, 'table', { name: '信用证台账' }), 'row').find(r => r.textContent?.includes('LC-UI-001'))!;
+  await act(async () => row.click());
+  await act(async () => getByRole(host, 'button', { name: '注销信用证', exact: true }).click());
+  const cancelSpec = opened.at(-1)!;
+  render({ id: 'ws-lc-1', revision: 5 });
+  run.mockRejectedValueOnce(new Error('版本冲突'));
+  await expect(cancelSpec.submit({ date: '2026-10-18', reason: '取消' })).rejects.toThrow('版本冲突');
+  expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'lc.cancel' }), { expectedRevision: 0 });
+
+  // Retry succeeds with receipt.revision: 7 while prop regresses to 2 -> next open sends 7
+  run.mockResolvedValueOnce({ revision: 7 });
+  await cancelSpec.submit({ date: '2026-10-18', reason: '取消' });
+  expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'lc.cancel' }), { expectedRevision: 0 });
+
+  render({ id: 'ws-lc-1', revision: 2 });
+  await act(async () => getByRole(host, 'button', { name: '登记修改书', exact: true }).click());
+  const amendSpec = opened.at(-1)!;
+  run.mockResolvedValueOnce({});
+  await amendSpec.submit({ ...amendSpec.initialValues, amount: '55000' });
+  expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'lc.amend' }), { expectedRevision: 7 });
+
+  // Missing receipt.revision consumed 7 -> while prop stays 7, next open omits expectedRevision (single-arg call)
+  render({ id: 'ws-lc-1', revision: 7 });
+  await act(async () => getByRole(host, 'button', { name: '登记信用证', exact: true }).click());
+  const createSpec1 = opened.at(-1)!;
+  run.mockResolvedValueOnce({});
+  await createSpec1.submit({ ...createSpec1.initialValues, amount: '100', availableBy: 'sight' });
+  expect(run.mock.calls.at(-1)).toHaveLength(1);
+
+  // Strictly greater revision (8 > 7) clears consumedRevisionRef
+  render({ id: 'ws-lc-1', revision: 8 });
+  await act(async () => getByRole(host, 'button', { name: '登记信用证', exact: true }).click());
+  const createSpec2 = opened.at(-1)!;
+  run.mockResolvedValueOnce({ revision: 9 });
+  await createSpec2.submit({ ...createSpec2.initialValues, amount: '100', availableBy: 'sight' });
+  expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'lc.save' }), { expectedRevision: 8 });
+
+  // Invalid revision (-1) omits expectedRevision
+  render({ id: 'ws-lc-2', revision: -1 });
+  await act(async () => getByRole(host, 'button', { name: '登记信用证', exact: true }).click());
+  run.mockResolvedValueOnce({});
+  await opened.at(-1)!.submit({ ...opened.at(-1)!.initialValues, amount: '100', availableBy: 'sight' });
+  expect(run.mock.calls.at(-1)).toHaveLength(1);
+});

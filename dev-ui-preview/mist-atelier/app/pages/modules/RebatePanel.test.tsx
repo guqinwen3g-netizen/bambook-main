@@ -494,3 +494,88 @@ it('W122 RT: shares customsCandidateTaxMasked between RebateClaimBlock and Custo
   expect(host.textContent).toContain('已隐藏');
   expect((getByRole(host, 'button', { name: '登记退税申报' }) as HTMLButtonElement).disabled).toBe(true);
 });
+
+it('W145: captures opened expectedRevision across background bumps, merges signature, honours consumedRevisionRef, and preserves legacy calls', async () => {
+  const state = buildState();
+  const opened: ModuleEditorSpec[] = [];
+  const run = vi.fn();
+  const render = (workspaceRevision?: number, scopeKey = 'ws-a', claimState: 'filed' | 'approved' = 'filed') => {
+    state.exportRebate!.claims[0].state = claimState;
+    act(() => {
+      root.render(
+        <MistRoot>
+          <ToastProvider>
+            <RebateRatesCard state={state} canWrite locked={false} open={spec => opened.push(spec)} run={run} scopeKey={scopeKey} workspaceRevision={workspaceRevision} />
+            <RebateClaimBlock state={state} customs={state.fulfillment.customs[0]} canWrite canApprove canReconcile locked={false} open={spec => opened.push(spec)} run={run} scopeKey={scopeKey} workspaceRevision={workspaceRevision} />
+          </ToastProvider>
+        </MistRoot>,
+      );
+    });
+  };
+
+  // 1) RebateRatesCard: 0 boundary + background bump + failure retains 0 + monotonic advance from receipt.revision
+  render(0, 'ws-a', 'filed');
+  await act(async () => getByRole(host, 'button', { name: '登记退税率' }).click());
+  const addSpec = opened.at(-1)!;
+  render(4, 'ws-a', 'filed');
+  run.mockRejectedValueOnce(new Error('冲突'));
+  await expect(addSpec.submit(addSpec.initialValues)).rejects.toThrow('冲突');
+  expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'rebate.rate.save' }), { expectedRevision: 0 });
+  run.mockResolvedValueOnce({ revision: 6 });
+  await addSpec.submit(addSpec.initialValues);
+  expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'rebate.rate.save' }), { expectedRevision: 0 });
+
+  // RebateRatesCard prop regresses to 2 while ack is 6 -> void sends expectedRevision: 6, missing receipt sets consumed=6
+  render(2, 'ws-a', 'filed');
+  await act(async () => getByRole(host, 'button', { name: '作废' }).click());
+  run.mockResolvedValueOnce({});
+  await opened.at(-1)!.submit({ reason: '作废测试' });
+  expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'rebate.rate.void' }), { expectedRevision: 6 });
+
+  // While prop stays 6 (consumed), next open on RebateRatesCard omits expectedRevision
+  render(6, 'ws-a', 'filed');
+  await act(async () => getByRole(host, 'button', { name: '登记退税率' }).click());
+  run.mockResolvedValueOnce({});
+  await opened.at(-1)!.submit(opened.at(-1)!.initialValues);
+  expect(run.mock.calls.at(-1)).toHaveLength(1);
+
+  // Strictly greater revision (7 > 6) clears consumedRevisionRef on RebateRatesCard
+  render(7, 'ws-a', 'filed');
+  await act(async () => getByRole(host, 'button', { name: '登记退税率' }).click());
+  run.mockResolvedValueOnce({ revision: 8 });
+  await opened.at(-1)!.submit(opened.at(-1)!.initialValues);
+  expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'rebate.rate.save' }), { expectedRevision: 7 });
+
+  // 2) RebateClaimBlock: approve merges signature + expectedRevision: 0 across bump, monotonic advance, consumedRevisionRef
+  render(0, 'ws-c', 'filed');
+  await act(async () => getByRole(host, 'button', { name: '登记税务核准' }).click());
+  const approveSpec = opened.at(-1)!;
+  render(3, 'ws-c', 'filed');
+  run.mockResolvedValueOnce({ revision: 5 });
+  await approveSpec.submit({ ...approveSpec.initialValues, signature: '<svg></svg>', ref: 'PF-1' });
+  expect(run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'rebate.claim.approve' }),
+    { signature: { svg: '<svg></svg>' }, expectedRevision: 0 },
+  );
+
+  // Prop regresses to 2 while ack is 5 -> withdraw sends expectedRevision: 5 and missing receipt sets consumed=5
+  render(2, 'ws-c', 'approved');
+  await act(async () => getByRole(host, 'button', { name: '撤回申报' }).click());
+  run.mockResolvedValueOnce({});
+  await opened.at(-1)!.submit({ reason: '撤回测试' });
+  expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'rebate.claim.withdraw' }), { expectedRevision: 5 });
+
+  // While prop stays 5 (consumed), next open omits expectedRevision
+  render(5, 'ws-c', 'approved');
+  await act(async () => getByRole(host, 'button', { name: '撤回申报' }).click());
+  run.mockResolvedValueOnce({});
+  await opened.at(-1)!.submit({ reason: '再次撤回' });
+  expect(run.mock.calls.at(-1)).toHaveLength(1);
+
+  // 3) Legacy mock without workspaceRevision keeps single-arg calls
+  render(undefined, 'ws-b', 'approved');
+  await act(async () => getByRole(host, 'button', { name: '撤回申报' }).click());
+  run.mockResolvedValueOnce({});
+  await opened.at(-1)!.submit({ reason: '兼容' });
+  expect(run.mock.calls.at(-1)).toHaveLength(1);
+});

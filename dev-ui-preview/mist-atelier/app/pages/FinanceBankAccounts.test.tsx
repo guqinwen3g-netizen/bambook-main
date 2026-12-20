@@ -9,10 +9,11 @@ import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../servic
 import { applyMistCommand, createMistState, mistBankAccountBalances, type MistContext, type MistState } from '../../../../server/src/shared/mistWorkspace';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
 import { fxPrevMonth } from '../../../../server/src/shared/mistFxRates';
-import { BankAccountDialog, FxDialog, FxPeriodRatesCard, FxRevaluationCard, accountLabel, editAccountDraft, newAccountDraft, newFxDraft, type FxDraft } from './FinanceBankAccounts';
+import { AccountStatusCell, BankAccountDialog, FxDialog, FxPeriodRatesCard, FxRevaluationCard, PeriodCloseCard, accountLabel, editAccountDraft, newAccountDraft, newFxDraft, type FxDraft } from './FinanceBankAccounts';
 
 const store = vi.hoisted(() => ({
   state: null as MistState | null,
+  workspace: undefined as { id: string; revision?: number } | undefined,
   loading: false,
   saving: false,
   pending: null as any,
@@ -89,6 +90,7 @@ beforeEach(() => {
   }, ctx).state;
 
   store.state = state;
+  store.workspace = undefined;
   store.loading = false;
   store.saving = false;
   store.pending = null;
@@ -693,5 +695,153 @@ describe('W28 BankAccountDialog & FxDialog locking, useUnsavedGuard & EN i18n', 
     renderBoth();
     expect(getAllByRole(histTable(), 'row').slice(1)).toHaveLength(20);
     expect(histTable().textContent).toContain('1 / 2');
+  });
+
+  it('W145: captures opened expectedRevision across background bumps, retains on failure, advances monotonically, honours consumedRevisionRef, and resets on A->B->A scope switch', async () => {
+    const setField = (dialog: HTMLElement, label: string, value: string) => {
+      const node = getByLabelText(dialog, label);
+      const el = (node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement || node instanceof HTMLSelectElement)
+        ? node
+        : (node.querySelector('input, textarea, select') as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement);
+      const proto = el instanceof HTMLTextAreaElement
+        ? HTMLTextAreaElement.prototype
+        : el instanceof HTMLSelectElement
+          ? HTMLSelectElement.prototype
+          : HTMLInputElement.prototype;
+      act(() => {
+        Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(el, value);
+        el.dispatchEvent(new Event(el instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }));
+      });
+    };
+    const renderCards = () =>
+      act(() =>
+        root.render(
+          <MistRoot>
+            <ToastProvider>
+              <FxPeriodRatesCard />
+              <PeriodCloseCard />
+              <AccountStatusCell account={store.state!.bankAccounts![0]} balance={0} />
+            </ToastProvider>
+          </MistRoot>,
+        ),
+      );
+
+    // 1) FxPeriodRatesCard: 0 boundary + background bump + failure retains 0 + monotonic advance from receipt.revision
+    store.workspace = { id: 'ws-a', revision: 0 };
+    store.state = {
+      ...store.state!,
+      fxPeriodRates: [{ id: 'fxr-1', month: '2026-09', currency: 'USD', rate: '7.1000', source: '中国人民银行中间价', actor: '财务', createdAt: '2026-10-01T00:00:00Z' } as any],
+    };
+    renderCards();
+    await act(async () => { getByRole(host, 'button', { name: '登记月末汇率' }).click(); });
+    let dialog = getByRole(document.body, 'dialog', { name: '登记月末汇率' });
+    setField(dialog, '汇率（1 单位外币兑人民币）', '7.2000');
+    setField(dialog, '依据', '中国人民银行中间价');
+
+    // Background advances revision to 3 while dialog stays open
+    store.workspace = { id: 'ws-a', revision: 3 };
+    renderCards();
+
+    // First attempt fails -> dialog stays open and retry still sends expectedRevision: 0
+    store.run.mockRejectedValueOnce(new Error('版本冲突'));
+    await act(async () => { within(dialog).getByRole('button', { name: '登记' }).click(); });
+    expect(store.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'fxrate.period.save' }),
+      { expectedRevision: 0 },
+    );
+
+    // Retry succeeds with receipt.revision: 5 while prop regresses to 1 -> next open sends 5 (no rollback)
+    store.run.mockResolvedValueOnce({ revision: 5 });
+    await act(async () => { within(dialog).getByRole('button', { name: '登记' }).click(); });
+    expect(store.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'fxrate.period.save' }),
+      { expectedRevision: 0 },
+    );
+
+    store.workspace = { id: 'ws-a', revision: 1 };
+    renderCards();
+    await act(async () => { getByRole(host, 'button', { name: '作废' }).click(); });
+    dialog = getByRole(document.body, 'dialog', { name: /作废 2026-09 USD 月末汇率/ });
+    setField(dialog, '作废原因', '重登');
+
+    // Success without receipt.revision -> consumedRevisionRef = 5
+    store.run.mockResolvedValueOnce({});
+    await act(async () => { within(dialog).getByRole('button', { name: '作废' }).click(); });
+    expect(store.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'fxrate.period.void', payload: expect.objectContaining({ id: 'fxr-1' }) }),
+      { expectedRevision: 5 },
+    );
+
+    // While prop stays <= 5 (e.g. 5), next open omits expectedRevision (single-arg call)
+    store.workspace = { id: 'ws-a', revision: 5 };
+    renderCards();
+    await act(async () => { getByRole(host, 'button', { name: '登记月末汇率' }).click(); });
+    dialog = getByRole(document.body, 'dialog', { name: '登记月末汇率' });
+    setField(dialog, '汇率（1 单位外币兑人民币）', '7.2500');
+    setField(dialog, '依据', '中国人民银行中间价');
+    store.run.mockResolvedValueOnce({ revision: 6 });
+    await act(async () => { within(dialog).getByRole('button', { name: '登记' }).click(); });
+    expect(store.run.mock.calls.at(-1)).toHaveLength(1);
+
+    // Strictly greater prop revision (7 > 5) clears consumedRevisionRef and sends 7
+    store.workspace = { id: 'ws-a', revision: 7 };
+    renderCards();
+    await act(async () => { getByRole(host, 'button', { name: '销户' }).click(); });
+    dialog = getByRole(document.body, 'dialog', { name: /销户/ });
+    setField(dialog, '销户依据', '回执-1');
+    store.run.mockResolvedValueOnce({ revision: 8 });
+    await act(async () => { within(dialog).getByRole('button', { name: '销户' }).click(); });
+    expect(store.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'finance.account.close' }),
+      { expectedRevision: 7 },
+    );
+
+    // 2) Scope switch A -> B closes open dialog cleanly and resets revision lock
+    await act(async () => { getByRole(host, 'button', { name: '登记月末汇率' }).click(); });
+    expect(queryByRole(document.body, 'dialog', { name: '登记月末汇率' })).not.toBeNull();
+    store.workspace = { id: 'ws-b', revision: 2 };
+    renderCards();
+    expect(queryByRole(document.body, 'dialog', { name: '登记月末汇率' })).toBeNull();
+
+    // Switch back B -> A with revision 0 -> sends { expectedRevision: 0 } cleanly
+    store.workspace = { id: 'ws-a', revision: 0 };
+    renderCards();
+    await act(async () => { getByRole(host, 'button', { name: '登记月末汇率' }).click(); });
+    dialog = getByRole(document.body, 'dialog', { name: '登记月末汇率' });
+    setField(dialog, '汇率（1 单位外币兑人民币）', '7.3000');
+    setField(dialog, '依据', '中国人民银行中间价');
+    store.run.mockResolvedValueOnce({ revision: 1 });
+    await act(async () => { within(dialog).getByRole('button', { name: '登记' }).click(); });
+    expect(store.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'fxrate.period.save' }),
+      { expectedRevision: 0 },
+    );
+
+    // 3) BankAccountDialog (useBankAccountCommand): captures opened 0 across background bump, retains on fail, closes on scope switch
+    const onClose = vi.fn();
+    store.workspace = { id: 'ws-a', revision: 0 };
+    const renderBankDialog = () =>
+      act(() =>
+        root.render(
+          <MistRoot>
+            <ToastProvider>
+              <BankAccountDialog draft={{ ...newAccountDraft(), name: '测试户', bankName: '中国银行', accountNo: '62229999', openingBalance: '0' }} used={false} onClose={onClose} />
+            </ToastProvider>
+          </MistRoot>,
+        ),
+      );
+    renderBankDialog();
+    store.workspace = { id: 'ws-a', revision: 4 };
+    renderBankDialog();
+    store.run.mockRejectedValueOnce(new Error('冲突'));
+    await act(async () => { getByRole(document.body, 'button', { name: '保存账户' }).click(); });
+    expect(store.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'finance.account.save' }),
+      { expectedRevision: 0 },
+    );
+    expect(onClose).not.toHaveBeenCalled();
+    store.workspace = { id: 'ws-b', revision: 9 };
+    renderBankDialog();
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
