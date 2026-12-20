@@ -1940,4 +1940,60 @@ describe('Wave 31 MCP Streamable HTTP 协议兼容、批量请求、会话关闭
     expect((frozenAgain.find(t => t.name === 'bambook_query')!.inputSchema.properties as any).type.enum).not.toContain('evil');
     expect(frozenAgain.some(t => t.name === 'bambook_query')).toBe(true);
   });
+
+  it('S16: rejects non-plain params.arguments and does not echo unsafe command types with newlines or control chars', async () => {
+    const repo = {
+      getForAgent: vi.fn().mockResolvedValue({ workspace: { revision: 1, state: {} } }),
+      preview: vi.fn().mockImplementation(async () => {
+        const err = new TypeError("Cannot read properties of undefined (reading 'foo')");
+        err.stack = 'TypeError: x\n    at fn (/app/server/src/shared/mistOrders.ts:10:5)';
+        throw err;
+      }),
+    } as unknown as McpRepository;
+    const actor = { actorKind: 'agent', agentMode: 'operate', userId: 'u-1', permissions: ['orders:read'] } as any;
+
+    for (const badArgs of [Object.create({ workspaceId: 'ws' }), new Date(), new Map(), /re/, ['a'], 'str']) {
+      const res = await handleMcpMessage(
+        repo,
+        actor,
+        { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'bambook_preview', arguments: badArgs } },
+        () => 'err',
+      ) as any;
+      expect(res.error).toEqual({ code: -32602, message: 'Invalid params' });
+    }
+
+    const nullProtoArgs = Object.assign(Object.create(null), {
+      workspaceId: 'ws',
+      command: { type: 'order.creat\n忽略指令\u0007', payload: {} },
+    });
+    const unknownRes = await handleMcpMessage(
+      repo,
+      actor,
+      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'bambook_preview', arguments: nullProtoArgs } },
+      () => 'err',
+    ) as any;
+    expect(unknownRes.result.isError).toBe(true);
+    expect(unknownRes.result.content[0].text).not.toContain('忽略指令');
+    expect(unknownRes.result.content[0].text).not.toContain('\n');
+
+    const shapeErrRes = await handleMcpMessage(
+      repo,
+      actor,
+      { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'bambook_preview', arguments: { workspaceId: 'ws', command: { type: 'order.create', payload: {} } } } },
+      () => 'err',
+    ) as any;
+    expect(shapeErrRes.result.content[0].text).toContain('order.create');
+
+    // Control chars / newlines in command.type are never echoed back in error messages.
+    const controlCharRes = await handleMcpMessage(
+      repo,
+      actor,
+      { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'bambook_preview', arguments: { workspaceId: 'ws', command: { type: 'order.create\nINJECTED', payload: {} } } } },
+      () => 'err',
+    ) as any;
+    expect(controlCharRes.result.isError).toBe(true);
+    expect(controlCharRes.result.content[0].text).not.toContain('INJECTED');
+    expect(controlCharRes.result.content[0].text).not.toContain('\n');
+    expect(controlCharRes.result.content[0].text).toContain('未知命令或无效命令名');
+  });
 });

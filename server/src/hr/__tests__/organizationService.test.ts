@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
-import { createOrganizationDepartment,updateOrganizationDepartment } from '../organizationService';
+import { createOrganizationDepartment, retireOrganizationDepartment, updateOrganizationDepartment } from '../organizationService';
 import { createHRRouter } from '../route';
 import { runWithCompanyContext } from '../../auth/requestCompanyContext';
 function database() {
@@ -100,7 +100,72 @@ describe('department head appointments',()=>{
  it('requires a usable department version even for ordinary HR edits',async()=>{
   const{prisma,tx}=headDatabase();for(const expectedUpdatedAt of[undefined,'invalid'])await expect(updateOrganizationDepartment(prisma,'department',{name:'新部门名',expectedUpdatedAt})).rejects.toMatchObject({status:409});expect(tx.department.updateMany).not.toHaveBeenCalled();
  });
- it('advances the version for separate edits even if the wall clock has not advanced a millisecond',async()=>{
-  const{assign,current}=headDatabase(),clock=vi.spyOn(Date,'now').mockReturnValue(current.updatedAt.getTime()),initial=current.updatedAt.getTime();try{await assign({name:'第一次'},false);expect(current.updatedAt.getTime()).toBeGreaterThan(initial);const first=current.updatedAt.getTime();await assign({name:'第二次'},false);expect(current.updatedAt.getTime()).toBeGreaterThan(first);}finally{clock.mockRestore();}
+  it('advances the version for separate edits even if the wall clock has not advanced a millisecond',async()=>{
+   const{assign,current}=headDatabase(),clock=vi.spyOn(Date,'now').mockReturnValue(current.updatedAt.getTime()),initial=current.updatedAt.getTime();try{await assign({name:'第一次'},false);expect(current.updatedAt.getTime()).toBeGreaterThan(initial);const first=current.updatedAt.getTime();await assign({name:'第二次'},false);expect(current.updatedAt.getTime()).toBeGreaterThan(first);}finally{clock.mockRestore();}
+  });
  });
+
+describe('department tenant isolation and atomic retire (B1)', () => {
+  function tenantDb() {
+    const rootB = { id: 'root-b', name: '他司', companyId: 'company-b', parentId: null, headId: null, status: 'active', metadata: {}, updatedAt: new Date('2026-11-15T00:00:00.000Z') };
+    const deptA = { id: 'dept-a', name: '本司部', companyId: 'company-a', parentId: 'root-a', headId: null, status: 'active', metadata: {}, updatedAt: new Date('2026-11-15T00:00:00.000Z') };
+    const targetA = { id: 'target-a', name: '承接部', companyId: 'company-a', parentId: 'root-a', headId: null, status: 'active', metadata: {}, updatedAt: new Date('2026-11-15T00:00:00.000Z') };
+    const deptB = { id: 'dept-b', name: '他司部', companyId: 'company-b', parentId: 'root-b', headId: null, status: 'active', metadata: {}, updatedAt: new Date('2026-11-15T00:00:00.000Z') };
+    const rows = new Map<string, any>([[rootB.id, rootB], [deptA.id, deptA], [targetA.id, targetA], [deptB.id, deptB]]);
+    const tx = {
+      department: {
+        findUnique: vi.fn(async ({ where }: any) => rows.get(where.id) ?? null),
+        findUniqueOrThrow: vi.fn(async ({ where }: any) => rows.get(where.id)),
+        findFirst: vi.fn(async () => null),
+        create: vi.fn(async ({ data }: any) => data),
+        update: vi.fn(async () => { throw new Error('should use updateMany'); }),
+        updateMany: vi.fn(async ({ where, data }: any) => {
+          const row = rows.get(where.id);
+          if (!row || row.status !== where.status || (where.companyId && row.companyId !== where.companyId)) return { count: 0 };
+          Object.assign(row, data);
+          return { count: 1 };
+        }),
+      },
+      team: { count: vi.fn(async () => 0), updateMany: vi.fn(async () => ({ count: 0 })) },
+      userAccount: { count: vi.fn(async () => 0), updateMany: vi.fn(async () => ({ count: 0 })) },
+      userRole: { findMany: vi.fn(async () => []), updateMany: vi.fn(async () => ({ count: 0 })) },
+      jobPosition: { count: vi.fn(async () => 0), updateMany: vi.fn(async () => ({ count: 0 })) },
+    };
+    const prisma = { $transaction: vi.fn(async (work: any) => work(tx)) } as any;
+    return { prisma, tx, deptA, deptB };
+  }
+
+  it('rejects cross-tenant create/update without headId and cross-tenant empty department retire with 404', async () => {
+    const { prisma, tx, deptB } = tenantDb();
+    await expect(runWithCompanyContext('company-a', () => createOrganizationDepartment(prisma, { name: '侵入', parentId: 'root-b' }))).rejects.toMatchObject({ status: 404 });
+    await expect(runWithCompanyContext('company-a', () => updateOrganizationDepartment(prisma, 'dept-b', { name: '篡改', expectedUpdatedAt: deptB.updatedAt.toISOString() }))).rejects.toMatchObject({ status: 404 });
+    await expect(runWithCompanyContext('company-a', () => retireOrganizationDepartment(prisma, 'dept-b', {}))).rejects.toMatchObject({ status: 404 });
+    expect(tx.department.create).not.toHaveBeenCalled();
+    expect(tx.department.updateMany).not.toHaveBeenCalled();
+    expect(tx.department.update).not.toHaveBeenCalled();
+  });
+
+  it('rejects explicit null company context for create/update/retire even without headId', async () => {
+    const { prisma, tx, deptA } = tenantDb();
+    await expect(runWithCompanyContext(null, () => createOrganizationDepartment(prisma, { name: '无公司', parentId: 'root-a' }))).rejects.toMatchObject({ status: 404 });
+    await expect(runWithCompanyContext(null, () => updateOrganizationDepartment(prisma, 'dept-a', { name: '无公司', expectedUpdatedAt: deptA.updatedAt.toISOString() }))).rejects.toMatchObject({ status: 404 });
+    await expect(runWithCompanyContext(null, () => retireOrganizationDepartment(prisma, 'dept-a', {}))).rejects.toMatchObject({ status: 404 });
+    expect(tx.department.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('scopes populated retire updates by companyId and rejects concurrent retire TOCTOU with 409', async () => {
+    const { prisma, tx } = tenantDb();
+    tx.team.count.mockResolvedValue(1);
+    tx.jobPosition.count.mockResolvedValue(1);
+    const retired = await runWithCompanyContext('company-a', () => retireOrganizationDepartment(prisma, 'dept-a', { targetDepartmentId: 'target-a' }));
+    expect(retired.retired).toBe(true);
+    expect(tx.team.updateMany).toHaveBeenCalledWith({ where: { departmentId: 'dept-a', deletedAt: null, department: { companyId: 'company-a' } }, data: { departmentId: 'target-a' } });
+    expect(tx.jobPosition.updateMany).toHaveBeenCalledWith({ where: { departmentId: 'dept-a', deletedAt: null, department: { companyId: 'company-a' } }, data: { departmentId: 'target-a' } });
+    expect(tx.department.updateMany).toHaveBeenCalledWith({ where: { id: 'dept-a', status: 'active', companyId: 'company-a' }, data: { status: 'inactive', headId: null } });
+
+    // 并发第二次裁撤（status 已非 active -> count === 0）
+    const concurrentDb = tenantDb();
+    concurrentDb.tx.department.updateMany.mockResolvedValue({ count: 0 });
+    await expect(runWithCompanyContext('company-a', () => retireOrganizationDepartment(concurrentDb.prisma, 'dept-a', {}))).rejects.toMatchObject({ status: 409 });
+  });
 });

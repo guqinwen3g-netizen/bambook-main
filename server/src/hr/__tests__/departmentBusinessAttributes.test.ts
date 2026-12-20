@@ -30,12 +30,12 @@ describe('department business attributes', () => {
     const { prisma, tx } = db(); await expect(updateOrganizationDepartment(prisma, 'd', { businessAttributes: ['admin'],expectedUpdatedAt:dept.updatedAt.toISOString() })).rejects.toThrow('有效'); expect(tx.department.update).not.toHaveBeenCalled();expect(tx.department.updateMany).not.toHaveBeenCalled();
   });
   it('retiring populated department requires valid recipient', async () => {
-    const { prisma, tx } = db(2); await expect(retireOrganizationDepartment(prisma, 'd', {})).rejects.toThrow('承接部门'); expect(tx.department.update).not.toHaveBeenCalled();
+    const { prisma, tx } = db(2); await expect(retireOrganizationDepartment(prisma, 'd', {})).rejects.toThrow('承接部门'); expect(tx.department.updateMany).not.toHaveBeenCalled();
   });
   it('moves groups, people, positions preserving IDs and history', async () => {
     const { prisma, tx } = db(2); await retireOrganizationDepartment(prisma, 'd', { targetDepartmentId: 'target' });
     expect(tx.team.updateMany).toHaveBeenCalledWith({ where: { departmentId: 'd', deletedAt: null }, data: { departmentId: 'target' } });
-    expect(tx.department.update).toHaveBeenCalledWith({ where: { id: 'd' }, data: { status: 'inactive', headId: null } });
+    expect(tx.department.updateMany).toHaveBeenCalledWith({ where: { id: 'd', status: 'active' }, data: { status: 'inactive', headId: null } });
   });
   it('allows empty department retirement without a target', async () => {
     const { prisma } = db(); expect((await retireOrganizationDepartment(prisma, 'd', {})).retired).toBe(true);

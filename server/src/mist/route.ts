@@ -59,8 +59,13 @@ export function defaultAgentDelegation(): AgentDelegation {
     resolve: userId => ({ userId, roles: [], permissions: [], departmentIds: [], authorizationLoaded: true }),
   });
 }
-function exactBody(body: unknown, allowed: string[]) {
-  if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => !allowed.includes(key))) fail('INVALID_INPUT', '请求字段无效；身份只能来自登录会话', 400);
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+export function exactBody(body: unknown, allowed: string[]) {
+  if (!isPlainObject(body) || Object.keys(body).some(key => !allowed.includes(key))) fail('INVALID_INPUT', '请求字段无效；身份只能来自登录会话', 400);
   return body as Record<string, any>;
 }
 const KNOWN_SAFE_PROVIDER_TEST_MESSAGES = new Set([
@@ -552,6 +557,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       const now = Date.now();
       const recent = (windowMap.get(key) ?? []).filter(ts => now - ts < RATE_WINDOW_MS);
       if (recent.length + cost > maxPerWindow) {
+        windowMap.delete(key);
         windowMap.set(key, recent);
         const needToFree = recent.length + cost - maxPerWindow;
         const evictIdx = Math.min(Math.max(0, recent.length - 1), Math.max(0, needToFree - 1));
