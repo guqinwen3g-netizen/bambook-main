@@ -10,18 +10,25 @@ const token = (roles: string[]) => createAuthService().signToken({
 } as any);
 
 function setup(role: any, options: { others?: Array<{ id: string; name: string }>; holders?: any[]; holderCount?: number } = {}) {
+  const userRole = {
+    count: vi.fn().mockResolvedValue(options.holderCount ?? (options.holders?.length ?? 0)),
+    findMany: vi.fn().mockResolvedValue(options.holders ?? []),
+  };
   const tx = {
-    role: { update: vi.fn().mockResolvedValue({}), delete: vi.fn().mockResolvedValue({}) },
+    $queryRaw: vi.fn().mockResolvedValue([{ id: role?.id }]),
+    role: {
+      findUnique: vi.fn().mockResolvedValue(role),
+      update: vi.fn().mockResolvedValue({}),
+      delete: vi.fn().mockResolvedValue({}),
+    },
+    userRole,
     knowledgeAcl: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
     agentPolicy: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
     auditLog: { create: vi.fn().mockResolvedValue({}) },
   };
   const prisma: any = {
     role: { findUnique: vi.fn().mockResolvedValue(role), findMany: vi.fn().mockResolvedValue([...(role ? [{ id: role.id, name: role.name }] : []), ...(options.others ?? [])]) },
-    userRole: {
-      count: vi.fn().mockResolvedValue(options.holderCount ?? (options.holders?.length ?? 0)),
-      findMany: vi.fn().mockResolvedValue(options.holders ?? []),
-    },
+    userRole,
     $transaction: vi.fn(async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx)),
   };
   const app = express(); app.use(express.json()); app.use('/admin', createAdminRouter({ prisma }));
@@ -69,7 +76,8 @@ describe('custom role edit and delete', () => {
     expect(res.body.message).toContain('512 个账号');
     expect(res.body.message).toContain('账号1');
     expect(res.body.message).toContain(' 等');
-    expect(f.prisma.userRole.findMany).toHaveBeenCalledWith(expect.objectContaining({ take: 5 }));
+    expect(f.tx.userRole.findMany).toHaveBeenCalledWith(expect.objectContaining({ take: 5 }));
+    expect(f.tx.$queryRaw).toHaveBeenCalledTimes(1);
     expect(f.tx.role.delete).not.toHaveBeenCalled();
   });
 
