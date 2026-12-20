@@ -17,6 +17,8 @@
  */
 import { createRequire } from 'node:module';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { orderAmountOf } from '../server/src/shared/orderAmount';
 
 const NEG = process.argv.includes('--negative');
@@ -28,7 +30,7 @@ const EMAIL = process.env.SMOKE_EMAIL ?? 'jason.shen@bambook.local';
 //   缺口令 ⇒ fail-fast 退出码 1：宁可拒跑，也不许把"没跑"读成"通过"。
 const PASSWORD = process.env.SMOKE_PASSWORD ?? ''
 const EXPECT_BUILD = process.env.SMOKE_EXPECT_BUILD ?? '';
-const BACKUP_DIR = process.env.SMOKE_BACKUP_DIR ?? '/Users/Shared/BambookBackups';
+const BACKUP_DIR = process.env.SMOKE_BACKUP_DIR ?? path.join(os.homedir(), 'BambookBackups');
 const ASSETS = ['logo_dual.svg', 'ui-lab-icon.svg', 'pwa-icon.svg'];
 const NEED_COLS: Array<[string, string, string]> = [
   ['OrderProfitSheet', 'bankFeeCost', 'OrderProfitSheet'],
@@ -169,7 +171,7 @@ const CHECKS: Array<{ n: string; run: (p?: any) => Promise<R>; poison: () => any
   },
   {
     n: '8 备份仍在跑（出事时有得回）',
-    poison: () => ({ dir: '/Users/Shared/__no_such_backup_dir__' }),
+    poison: () => ({ dir: path.join(os.homedir(), '__no_such_backup_dir__') }),
     poisonWhy: '指到一个不存在的目录',
     async run(p = {}) {
       const dir = p.dir ?? BACKUP_DIR;

@@ -67,7 +67,9 @@ async function api(token, method, path, body) {
 let prisma = null;
 async function connectPrisma() {
   const { createRequire } = await import('node:module');
-  const req = createRequire('/Users/qinwengu/WorkBuddy/Claw/apps/Bambook/server/');
+  const path = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const req = createRequire(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'server', 'package.json'));
   const { PrismaClient } = req('@prisma/client');
   prisma = new PrismaClient();
 }

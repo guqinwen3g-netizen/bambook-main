@@ -4,9 +4,10 @@
 //
 // 用法：node scripts/extract-businessdocu-text.mjs [输出目录]
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
-const ROOT = '/Users/qinwengu/WorkBuddy/Claw/BusinessDocu';
+const ROOT = process.env.BUSINESS_DOCU_ROOT || path.join(os.homedir(), 'WorkBuddy', 'Claw', 'BusinessDocu');
 const OUT = process.argv[2] || '/tmp/businessdocu-text';
 
 /** 解一段十六进制字符串 → 文本 */

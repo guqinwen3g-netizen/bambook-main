@@ -41,7 +41,9 @@ const money = (x, cur = '') => `${n2(x).toLocaleString('en-US', { minimumFractio
 
 async function connectPrisma() {
   const { createRequire } = await import('node:module');
-  const req = createRequire('/Users/qinwengu/WorkBuddy/Claw/apps/Bambook/server/');
+  const path = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const req = createRequire(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'server', 'package.json'));
   const { PrismaClient } = req('@prisma/client');
   return new PrismaClient();
 }

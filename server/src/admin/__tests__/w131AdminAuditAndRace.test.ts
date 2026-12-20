@@ -370,9 +370,11 @@ describe('W131 Pkg-B: admin audit companyId, DELETE role TOCTOU, permission vali
     const app = makeApp(prisma);
     const auth = `Bearer ${sign({ companyId: COMPANY_A })}`;
 
-    // Invalid timestamp -> 400
-    expect((await request(app).patch('/admin/roles/role-opt').set('Authorization', auth).send({ name: '新名', expectedUpdatedAt: 'not-a-date' })).status).toBe(400);
-    expect((await request(app).patch('/admin/roles/role-opt/permissions').set('Authorization', auth).send({ addPermissions: ['orders:read'], expectedUpdatedAt: 123 })).status).toBe(400);
+    // Invalid timestamp -> 400 (including numeric strings and timezone-less local timestamps)
+    for (const badTs of ['not-a-date', 123, '123', '2026-12-01', '2026-12-01T00:00:00']) {
+      expect((await request(app).patch('/admin/roles/role-opt').set('Authorization', auth).send({ name: '新名', expectedUpdatedAt: badTs })).status).toBe(400);
+      expect((await request(app).patch('/admin/roles/role-opt/permissions').set('Authorization', auth).send({ addPermissions: ['orders:read'], expectedUpdatedAt: badTs })).status).toBe(400);
+    }
 
     // Stale timestamp -> 409 VERSION_CONFLICT without writes
     const conflictEdit = await request(app).patch('/admin/roles/role-opt').set('Authorization', auth).send({ name: '新名', expectedUpdatedAt: t1.toISOString() });
@@ -385,14 +387,73 @@ describe('W131 Pkg-B: admin audit companyId, DELETE role TOCTOU, permission vali
     expect(conflictPerm.body.error).toBe('VERSION_CONFLICT');
     expect(prisma.rolePermission.upsert).not.toHaveBeenCalled();
 
-    // Matching timestamp -> 200 and writes proceed
+    // Missing updatedAt in tx row -> fail-closed 409 VERSION_CONFLICT
+    const noUpdatedAtPrisma: any = {
+      ...prisma,
+      role: {
+        ...prisma.role,
+        findUnique: vi.fn()
+          .mockResolvedValueOnce(role) // pre-tx lookup
+          .mockResolvedValueOnce({ ...role, updatedAt: null }), // in-tx lookup
+      },
+      $transaction: vi.fn(async (fn: any) => fn(noUpdatedAtPrisma)),
+    };
+    const noTsEdit = await request(makeApp(noUpdatedAtPrisma)).patch('/admin/roles/role-opt').set('Authorization', auth).send({ name: '新名', expectedUpdatedAt: t2.toISOString() });
+    expect([noTsEdit.status, noTsEdit.body.error]).toEqual([409, 'VERSION_CONFLICT']);
+
+    const noUpdatedAtPermPrisma: any = {
+      ...prisma,
+      role: {
+        ...prisma.role,
+        findUnique: vi.fn()
+          .mockResolvedValueOnce(role) // pre-tx lookup
+          .mockResolvedValueOnce({ ...role, updatedAt: undefined }), // in-tx lookup
+      },
+      $transaction: vi.fn(async (fn: any) => fn(noUpdatedAtPermPrisma)),
+    };
+    const noTsPerm = await request(makeApp(noUpdatedAtPermPrisma)).patch('/admin/roles/role-opt/permissions').set('Authorization', auth).send({ addPermissions: ['orders:read'], expectedUpdatedAt: t2.toISOString() });
+    expect([noTsPerm.status, noTsPerm.body.error]).toEqual([409, 'VERSION_CONFLICT']);
+
+    // In-tx isSystem flip -> 409 SYSTEM_ROLE on PATCH /roles/:id
+    const sysFlipPrisma: any = {
+      ...prisma,
+      role: {
+        ...prisma.role,
+        findUnique: vi.fn()
+          .mockResolvedValueOnce(role) // pre-tx: custom role
+          .mockResolvedValueOnce({ ...role, isSystem: true }), // in-tx: became system role
+        update: vi.fn(),
+      },
+      $transaction: vi.fn(async (fn: any) => fn(sysFlipPrisma)),
+    };
+    const sysFlipRes = await request(makeApp(sysFlipPrisma)).patch('/admin/roles/role-opt').set('Authorization', auth).send({ name: '新名', expectedUpdatedAt: t2.toISOString() });
+    expect([sysFlipRes.status, sysFlipRes.body.error]).toEqual([409, 'SYSTEM_ROLE']);
+    expect(sysFlipPrisma.role.update).not.toHaveBeenCalled();
+
+    // Matching timestamp (Z and numeric offset) -> 200 and writes proceed
     const okEdit = await request(app).patch('/admin/roles/role-opt').set('Authorization', auth).send({ name: '新名', expectedUpdatedAt: t2.toISOString() });
     expect(okEdit.status).toBe(200);
     expect(prisma.role.update).toHaveBeenCalledTimes(1);
 
-    const okPerm = await request(app).patch('/admin/roles/role-opt/permissions').set('Authorization', auth).send({ addPermissions: ['orders:read'], expectedUpdatedAt: t2.toISOString() });
+    const t2Plus8 = '2026-12-02T08:00:00+08:00';
+    const okPerm = await request(app).patch('/admin/roles/role-opt/permissions').set('Authorization', auth).send({ addPermissions: ['orders:read'], expectedUpdatedAt: t2Plus8 });
     expect(okPerm.status).toBe(200);
     expect(prisma.rolePermission.upsert).toHaveBeenCalledTimes(1);
     expect(prisma.role.update).toHaveBeenCalledWith({ where: { id: 'role-opt' }, data: { updatedAt: expect.any(Date) } });
+  });
+
+  it('sanitizes abnormal errorName in safeLogErrorMeta fallback to Error', async () => {
+    const errorSpy = vi.spyOn(logger, 'error').mockImplementation(() => undefined as any);
+    const badNameErr = Object.assign(new Error('secret details'), { name: 'Bad Name\nWithInjected: token@corp.example', code: 'ECONNRESET' });
+    const prismaBoom: any = {
+      role: { findMany: vi.fn().mockRejectedValue(badNameErr) },
+    };
+    const res = await request(makeApp(prismaBoom))
+      .get('/admin/roles')
+      .set('Authorization', `Bearer ${sign({ companyId: COMPANY_A })}`);
+    expect(res.status).toBe(500);
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(errorSpy.mock.calls[0][1]).toMatchObject({ path: '/roles', errorName: 'Error', code: 'ECONNRESET' });
+    expect(JSON.stringify(errorSpy.mock.calls[0])).not.toContain('token@corp.example');
   });
 });

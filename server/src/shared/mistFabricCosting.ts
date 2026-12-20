@@ -1330,7 +1330,12 @@ export function calculateFabricCost(
   const defaultBackingPrice = rawInput.backingMaterialPrice;
   const finishBackingMap = rawInput.finishAddonBackingPrices;
   const hasPerAddonBacking = (addonId: string): boolean =>
-    Boolean(finishBackingMap && Object.prototype.hasOwnProperty.call(finishBackingMap, addonId) && finishBackingMap[addonId] !== undefined);
+    Boolean(
+      finishBackingMap &&
+      Object.prototype.hasOwnProperty.call(finishBackingMap, addonId) &&
+      finishBackingMap[addonId] !== undefined &&
+      finishBackingMap[addonId] !== null,
+    );
   const requiredBackingFlags = percentAddons.map(
     addon => optionalBool(addon.requiresBackingMaterialPrice, `后整理「${addon.name}」复合材料价必填标记`) === true,
   );
