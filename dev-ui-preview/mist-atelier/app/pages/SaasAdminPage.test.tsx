@@ -347,42 +347,56 @@ it('W107: paginates company list and company members at 20 rows, resets on filte
  expect(host.textContent).toContain('41');
 });
 
-it('W175: preserves dynamic custom plan, drawer title, and slug verbatim in en-US while keeping static labels translated',async()=>{
+it('W175: preserves dynamic custom plan, drawer title, slug, and dynamic errors verbatim in en-US while keeping static labels translated',async()=>{
  try{
-  const catalogueCompany={...company,id:'c-i18n',name:'财务报表',slug:'confirm-slug',plan:'确认关闭',legalName:null};
+  const catalogueCompany={...company,id:'c-i18n',name:'确认关闭',slug:'尚未填写',plan:'财务报表金额无效',legalName:null};
   m.api.list.mockResolvedValue({companies:[catalogueCompany]});
   m.api.companySettings.mockResolvedValue({snapshot:{settings:{}}});
+  m.api.members.mockRejectedValueOnce(new Error('确认关闭'));
   await act(async()=>{
    setInterfaceLanguage('en-US');
    await ensureEnglishCatalogue();
   });
   await render();
-  await wait(()=>expect(document.querySelector('button[aria-label*="财务报表"]')).toBeTruthy());
-  await act(async()=>(document.querySelector('button[aria-label*="财务报表"]') as HTMLButtonElement).click());
+  await wait(()=>expect(document.querySelector('button[aria-label*="确认关闭"]')).toBeTruthy());
+
+  // DataTable keeps custom plan and Mono slug verbatim while avoiding dictionary translation
+  const companyTable=host.querySelector('[role="table"]')!;
+  expect(companyTable.textContent).toContain('财务报表金额无效');
+  expect(companyTable.textContent).not.toContain('Invalid financial report amount');
+  expect(companyTable.querySelector('.mist-mono')?.textContent).toBe('尚未填写');
+  expect(companyTable.querySelector('.mist-mono')?.textContent).not.toBe('Not filled in yet');
+
+  await act(async()=>(document.querySelector('button[aria-label*="确认关闭"]') as HTMLButtonElement).click());
 
   // Drawer title/sub keep dynamic company name and slug verbatim
   const drawer=document.querySelector('aside[role="dialog"]')!;
   const drawerTitle=drawer.querySelector('.mist-drawer-h b');
   const drawerSub=drawer.querySelector('.mist-drawer-h small');
-  expect(drawerTitle?.textContent).toBe('财务报表');
-  expect(drawerSub?.textContent).toBe('confirm-slug');
+  expect(drawerTitle?.textContent).toBe('确认关闭');
+  expect(drawerTitle?.textContent).not.toBe('Confirm close');
+  expect(drawerSub?.textContent).toBe('尚未填写');
+  expect(drawerSub?.textContent).not.toBe('Not filled in yet');
   // Static fallback label for legalName stays translated
   expect(drawer.textContent).toContain('Not filled in yet');
+  // Dynamic error message inside Banner stays verbatim (not translated to 'Confirm close')
+  await wait(()=>expect(drawer.querySelector('.mist-banner')?.textContent).toContain('确认关闭'));
+  expect(drawer.querySelector('.mist-banner')?.textContent).not.toContain('Confirm close');
 
   // Dynamic savedCustomPlan option keeps preserveLabel verbatim while static plan options translate
   const planSelect=document.querySelector('aside[role="dialog"] select[aria-label="Service Plan"], aside[role="dialog"] select[aria-label="服务方案"]') as HTMLSelectElement;
   expect(planSelect).toBeTruthy();
   const optionLabels=[...planSelect.options].map(o=>o.textContent?.trim());
-  expect(optionLabels).toEqual(['Standard','确认关闭','Custom']);
-  expect(planSelect.value).toBe('确认关闭');
-  expect(planSelect.selectedOptions[0]?.textContent?.trim()).toBe('确认关闭');
+  expect(optionLabels).toEqual(['Standard','财务报表金额无效','Custom']);
+  expect(planSelect.value).toBe('财务报表金额无效');
+  expect(planSelect.selectedOptions[0]?.textContent?.trim()).toBe('财务报表金额无效');
  }finally{
   act(()=>{setInterfaceLanguage('zh-CN');});
   localStorage.removeItem('bambook.device.locale');
  }
 });
 
-it('W175: sets maxLength on inputs matching backend platform constraints',async()=>{
+it('W175: sets maxLength on inputs matching backend platform constraints and validates initialPassword UTF-8 byte length without silent truncation',async()=>{
  const customCompany={...company,id:'c-custom',plan:'pro-plan'};
  m.api.list.mockResolvedValue({companies:[customCompany]});
  await render();
@@ -396,8 +410,30 @@ it('W175: sets maxLength on inputs matching backend platform constraints',async(
  expect((document.querySelector('[aria-label="管理员登录邮箱"]') as HTMLInputElement).maxLength).toBe(254);
  const deliverySelect=document.querySelector('[aria-label="账号开通方式"]') as HTMLSelectElement;
  await act(async()=>{Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value')!.set!.call(deliverySelect,'password');deliverySelect.dispatchEvent(new Event('change',{bubbles:true}));});
- expect((document.querySelector('[aria-label="初始密码"]') as HTMLInputElement).maxLength).toBe(72);
+ const passwordInput=document.querySelector('[aria-label="初始密码"]') as HTMLInputElement;
+ expect(passwordInput.maxLength).toBe(-1);
+
+ // Fill valid company fields, then test >72 ASCII chars and >72 UTF-8 bytes (multi-byte <72 chars)
+ await act(async()=>{
+  fill('公司名称','字节校验公司');
+  fill('公司标识','byte-check');
+  fill('公司管理员姓名','林测');
+  fill('管理员登录邮箱','byte@example.invalid');
+  fill('初始密码','A'.repeat(72)+'1');
+ });
+ await act(async()=>text('确认开通').click());
+ expect(m.api.create).not.toHaveBeenCalled();
+ expect(document.body.textContent).toContain('密码不能超过 72 字节，请缩短后重试。');
+
+ await act(async()=>fill('初始密码','密'.repeat(25)+'a1'));
+ expect(('密'.repeat(25)+'a1').length).toBe(27);
+ expect(new TextEncoder().encode('密'.repeat(25)+'a1').length).toBe(77);
+ await act(async()=>text('确认开通').click());
+ expect(m.api.create).not.toHaveBeenCalled();
+ expect(document.body.textContent).toContain('密码不能超过 72 字节，请缩短后重试。');
+
  await act(async()=>text('取消').click());
+ await act(async()=>text('放弃更改离开').click());
 
  // Drawer inputs: custom plan and add member email
  await act(async()=>text('管理').click());
@@ -491,4 +527,44 @@ it('W175: suppresses stale nav/toast/reload/state updates after identity switch 
  await act(async()=>root.render(<ToastProvider><SaasAdminPage/></ToastProvider>));
  await act(async()=>{resolveResend({invitation:{status:'sent',message:'旧邀请回执'}});await Promise.resolve();});
  expect(document.body.textContent).not.toContain('旧邀请回执');
+});
+
+it('W175: prevents stale A->B->A mutation from clearing busy state or showing error while new request is active',async()=>{
+ let rejectFirst!:(err:Error)=>void;
+ let resolveSecond!:(val:any)=>void;
+ m.api.update
+  .mockImplementationOnce(()=>new Promise((_res,rej)=>{rejectFirst=rej;}))
+  .mockImplementationOnce(()=>new Promise(res=>{resolveSecond=res;}));
+ m.session={sessionKey:'sess-A',user:{platformRole:'platform_admin'}};
+ await render();
+ await wait(()=>expect(text('管理')).toBeTruthy());
+ await act(async()=>text('管理').click());
+ await act(async()=>fill('席位上限','20'));
+ await act(async()=>text('保存服务设置').click());
+ expect(m.api.update).toHaveBeenCalledTimes(1);
+
+ // Switch A -> B -> A while req #1 is still in flight
+ m.session={sessionKey:'sess-B',user:{platformRole:'platform_admin'}};
+ await render();
+ m.session={sessionKey:'sess-A',user:{platformRole:'platform_admin'}};
+ await render();
+ await wait(()=>expect(text('管理')).toBeTruthy());
+ await act(async()=>text('管理').click());
+ await act(async()=>fill('席位上限','30'));
+ await act(async()=>text('保存服务设置').click());
+ expect(m.api.update).toHaveBeenCalledTimes(2);
+ expect(text('保存服务设置').disabled).toBe(true);
+
+ // Stale req #1 rejects after returning to sess-A: must NOT clear busy state or display stale error
+ await act(async()=>{rejectFirst(new Error('旧请求失败'));await Promise.resolve();});
+ expect(document.body.textContent).not.toContain('旧请求失败');
+ expect(text('保存服务设置').disabled).toBe(true);
+
+ // Clicking save again while req #2 is active must still be blocked by busyRef
+ await act(async()=>text('保存服务设置').click());
+ expect(m.api.update).toHaveBeenCalledTimes(2);
+
+ // Active req #2 resolves cleanly and releases busy state
+ await act(async()=>{resolveSecond({ok:true});await Promise.resolve();});
+ await wait(()=>expect(text('保存服务设置').disabled).toBe(false));
 });
