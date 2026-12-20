@@ -147,7 +147,7 @@ it('toggles light/dark theme via topbar button, persists to bambook.device.theme
 });
 
 it('shows back-to-top button after 420px scroll and respects prefers-reduced-motion',()=>{
- const html='<input id="q"><main id="content"><section id="start" class="chapter">首页</section></main><button type="button" class="back-to-top" data-back-to-top hidden>顶部</button>';
+ const html='<header class="topbar"><button type="button" class="back-to-top" data-back-to-top hidden>顶部</button><input id="q"></header><main id="content"><section id="start" class="chapter">首页</section></main>';
  const d=new JSDOM(html,{runScripts:'outside-only',url:'https://manual.example/'});
  let y=0,reduced=false;
  Object.defineProperty(d.window,'scrollY',{configurable:true,get:()=>y});
@@ -224,7 +224,12 @@ it('docks back-to-top inside sticky topbar without fixed bottom-right overlap ov
   expect(rule).not.toContain('position:fixed');
   expect(rule).not.toContain('bottom:');
  }
- // Dark mode and print hiding stay intact.
+ // Dark mode, responsive alignment/no-shift rules, and print hiding stay intact.
  expect(source).toContain(':root[data-theme=dark] .back-to-top{background:var(--bg-2);border-color:var(--line);color:var(--ink-2)}');
+ expect(source).toContain('.back-to-top{min-height:40px;height:40px;padding:0 10px}');
+ expect(source).toContain('.topbar .spacer{display:none}');
+ expect(source).toContain('.topbar .brand{font-size:13.5px;margin-right:auto}');
+ expect(source).toContain('.topbar .search{width:min(34vw,138px);flex-shrink:0}');
+ expect(source).toContain('@media (max-width:420px){');
  expect(source).toContain('.topbar,nav.toc,.back-to-top{display:none}');
 });
