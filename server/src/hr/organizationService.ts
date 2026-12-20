@@ -29,19 +29,35 @@ function requireHeadAuthority(input:DepartmentInput,authority:DepartmentWriteOpt
   if(hasHead(input)&&!authority.canAssignHead)throw new OrganizationError('设置部门负责人需要账号与岗位管理权限。',403);
 }
 
+function requireCompanyContext(): string | undefined {
+  const companyId = currentCompanyId();
+  if (companyId === undefined) return undefined;
+  if (!companyId) throw new OrganizationError('请选择本公司部门。', 404);
+  return companyId;
+}
+function assertSameCompany(recordCompanyId: string | null | undefined, companyId: string | undefined) {
+  if (companyId !== undefined && recordCompanyId !== companyId) {
+    throw new OrganizationError('请选择本公司部门。', 404);
+  }
+}
+
 export async function createOrganizationDepartment(prisma: PrismaClient, input: DepartmentInput&{parentId?:string}, authority:DepartmentWriteOptions={}) {
   requireHeadAuthority(input,authority);
   const name = typeof input.name === 'string' ? input.name.trim() : '';
   if (!name) throw new OrganizationError('请输入部门名称。');
   if (!input.parentId) throw new OrganizationError('当前版本仅支持一个公司，请选择公司新增部门。');
   return prisma.$transaction(async tx => {
+    const companyId = requireCompanyContext();
     const company = await tx.department.findUnique({ where: { id: input.parentId } });
+    if (companyId !== undefined && !company) throw new OrganizationError('请选择本公司部门。', 404);
+    assertSameCompany(company?.companyId, companyId);
     if (!company || company.parentId || company.status !== 'active') throw new OrganizationError('请选择有效的公司节点。');
-    const duplicate = await tx.department.findFirst({ where: { parentId: company.id, name, status: 'active' } });
+    const duplicate = await tx.department.findFirst({ where: { parentId: company.id, name, status: 'active', ...(companyId ? { companyId } : {}) } });
     if (duplicate) throw new OrganizationError('该公司已有同名部门。', 409);
     const attributes = checkedAttributes(input.businessAttributes ?? []);
     const head=hasHead(input)?{headId:await checkedHead(tx,company.companyId,input.headId)}:{};
-    const created=await tx.department.create({ data: { id: randomUUID(), name, parentId: company.id, status: 'active', metadata: { businessAttributes: attributes },...head } });
+    const resolvedCompanyId = companyId ?? company.companyId;
+    const created=await tx.department.create({ data: { id: randomUUID(), ...(resolvedCompanyId ? { companyId: resolvedCompanyId } : {}), name, parentId: company.id, status: 'active', metadata: { businessAttributes: attributes },...head } });
     await authority.audit?.(tx,null,created);return created;
   });
 }
@@ -53,11 +69,14 @@ function checkedAttributes(value: unknown) {
 export async function updateOrganizationDepartment(prisma: PrismaClient, id: string, input: DepartmentInput, authority:DepartmentWriteOptions={}) {
   requireHeadAuthority(input,authority);
   return prisma.$transaction(async tx => {
+    const companyId = requireCompanyContext();
     const current = await tx.department.findUnique({ where: { id } });
+    if (companyId !== undefined && !current) throw new OrganizationError('请选择本公司部门。', 404);
+    assertSameCompany(current?.companyId, companyId);
     if (!current?.parentId || current.status !== 'active') throw new OrganizationError('请选择有效部门。');
     const name = typeof input.name === 'string' ? input.name.trim() : current.name;
     if (!name) throw new OrganizationError('请输入部门名称。');
-    if (await tx.department.findFirst({ where: { parentId: current.parentId, name, status: 'active', id: { not: id } } })) throw new OrganizationError('该公司已有同名部门。', 409);
+    if (await tx.department.findFirst({ where: { parentId: current.parentId, name, status: 'active', id: { not: id }, ...(companyId ? { companyId } : {}) } })) throw new OrganizationError('该公司已有同名部门。', 409);
     const metadata = current.metadata && typeof current.metadata === 'object' && !Array.isArray(current.metadata) ? current.metadata : {};
     let head:{}|{headId:string|null}={};
     if(hasHead(input)){
@@ -71,36 +90,63 @@ export async function updateOrganizationDepartment(prisma: PrismaClient, id: str
     if(current.updatedAt.getTime()!==version.getTime())throw new OrganizationError('部门资料已更新，请重新打开后核对。',409);
     // Every field belongs to the same checked editor snapshot. Advance even within one millisecond.
     const data={name,metadata:{...metadata,businessAttributes:checkedAttributes(input.businessAttributes??(metadata as any).businessAttributes??[])},...head,updatedAt:new Date(Math.max(Date.now(),version.getTime()+1))};
-    const changed=await tx.department.updateMany({where:{id,status:'active',updatedAt:version,...(hasHead(input)?{headId:headReference(input.expectedHeadId)}:{})},data});
+    const changed=await tx.department.updateMany({where:{id,status:'active',...(companyId ? { companyId } : {}),updatedAt:version,...(hasHead(input)?{headId:headReference(input.expectedHeadId)}:{})},data});
     if(changed.count!==1)throw new OrganizationError('部门资料已更新，请重新打开后核对。',409);
     const updated=await tx.department.findUniqueOrThrow({where:{id}});await authority.audit?.(tx,current,updated);return updated;
   });
 }
+async function countDepartmentResources(tx: Prisma.TransactionClient, id: string, companyId: string | undefined) {
+  const [teams, people, positions] = await Promise.all([
+    tx.team.count({ where: { departmentId: id, deletedAt: null, ...(companyId ? { department: { companyId } } : {}) } }),
+    companyId
+      ? tx.userAccount.count({
+          where: {
+            deletedAt: null,
+            OR: [
+              { roles: { some: { departmentId: id, role: { companyId } } } },
+              { primaryDeptId: id, primaryDepartment: { companyId }, roles: { none: { role: { companyId } } } },
+            ],
+          },
+        })
+      : tx.userAccount.count({ where: { primaryDeptId: id, deletedAt: null } }),
+    tx.jobPosition.count({ where: { departmentId: id, deletedAt: null, ...(companyId ? { department: { companyId } } : {}) } }),
+  ]);
+  return { teams, people, positions };
+}
 export async function retireOrganizationDepartment(prisma: PrismaClient, id: string, input: { targetDepartmentId?: string },options:DepartmentWriteOptions={}) {
   return prisma.$transaction(async tx => {
+    const companyId = requireCompanyContext();
     const current = await tx.department.findUnique({ where: { id } });
+    if (companyId !== undefined && !current) throw new OrganizationError('请选择本公司部门。', 404);
+    assertSameCompany(current?.companyId, companyId);
     if (!current?.parentId || current.status !== 'active') throw new OrganizationError('请选择有效部门。');
-    const companyId = currentCompanyId();
-    const [teams, people, positions] = await Promise.all([
-      tx.team.count({ where: { departmentId: id, deletedAt: null } }),
-      companyId
-        ? tx.userAccount.count({
-            where: {
-              deletedAt: null,
-              OR: [
-                { roles: { some: { departmentId: id, role: { companyId } } } },
-                { primaryDeptId: id, primaryDepartment: { companyId }, roles: { none: { role: { companyId } } } },
-              ],
-            },
-          })
-        : tx.userAccount.count({ where: { primaryDeptId: id, deletedAt: null } }),
-      tx.jobPosition.count({ where: { departmentId: id, deletedAt: null } }),
-    ]);
+    const { teams, people, positions } = await countDepartmentResources(tx, id, companyId);
     if (teams || people || positions) {
       const target = input.targetDepartmentId ? await tx.department.findUnique({ where: { id: input.targetDepartmentId } }) : null;
-      const sameCompany = companyId ? target?.companyId === current.companyId && !!target?.parentId : target?.parentId === current.parentId;
+      const sameCompany = companyId
+        ? target?.companyId === companyId && !!target?.parentId
+        : target?.parentId === current.parentId && target?.companyId === current.companyId;
       if (!target || target.id === id || !sameCompany || target.status !== 'active') throw new OrganizationError(`该部门有 ${teams} 个小组、${people} 名人员、${positions} 个岗位，请选择承接部门。`, 409);
-      await tx.team.updateMany({ where: { departmentId: id, deletedAt: null }, data: { departmentId: target.id } });
+      // 迁移子表前按确定性字典序锁定/校验源部门与承接部门，避免 A→B vs B→A 死锁及 A→B vs B 裁撤竞态损坏数据。
+      const orderedIds = [id, target.id].sort();
+      for (const lockedId of orderedIds) {
+        const res = lockedId === id
+          ? await tx.department.updateMany({
+              where: { id, status: 'active', ...(companyId ? { companyId } : {}) },
+              data: { status: 'inactive', headId: null },
+            })
+          : await tx.department.updateMany({
+              where: { id: target.id, status: 'active', ...(companyId ? { companyId } : {}) },
+              data: { updatedAt: target.updatedAt },
+            });
+        if (res.count !== 1) {
+          throw new OrganizationError(
+            lockedId === id ? '部门状态已变更，请刷新后重试。' : '承接部门状态已变更，请重新选择后重试。',
+            409,
+          );
+        }
+      }
+      await tx.team.updateMany({ where: { departmentId: id, deletedAt: null, ...(companyId ? { department: { companyId } } : {}) }, data: { departmentId: target.id } });
       if (companyId) {
         const movedRoles = await tx.userRole.findMany({ where: { departmentId: id, role: { companyId } }, select: { userId: true } });
         const movedUserIds = [...new Set(movedRoles.map(row => row.userId))];
@@ -122,9 +168,19 @@ export async function retireOrganizationDepartment(prisma: PrismaClient, id: str
       } else {
         await tx.userAccount.updateMany({ where: { primaryDeptId: id, deletedAt: null }, data: { primaryDeptId: target.id } });
       }
-      await tx.jobPosition.updateMany({ where: { departmentId: id, deletedAt: null }, data: { departmentId: target.id } });
+      await tx.jobPosition.updateMany({ where: { departmentId: id, deletedAt: null, ...(companyId ? { department: { companyId } } : {}) }, data: { departmentId: target.id } });
+    } else {
+      const retired = await tx.department.updateMany({
+        where: { id, status: 'active', ...(companyId ? { companyId } : {}) },
+        data: { status: 'inactive', headId: null },
+      });
+      if (retired.count !== 1) throw new OrganizationError('部门状态已变更，请刷新后重试。', 409);
+      // 持有行写锁后二次复核，防并发向空部门迁入/新建小组、人员或岗位后被直接裁撤。
+      const after = await countDepartmentResources(tx, id, companyId);
+      if (after.teams || after.people || after.positions) {
+        throw new OrganizationError(`该部门有 ${after.teams} 个小组、${after.people} 名人员、${after.positions} 个岗位，请选择承接部门。`, 409);
+      }
     }
-    await tx.department.update({ where: { id }, data: { status: 'inactive', headId: null } });
     const result={ retired: true, transferred: { teams, people, positions }, targetDepartmentId: input.targetDepartmentId || null };
     await options.audit?.(tx,current,result);return result;
   });

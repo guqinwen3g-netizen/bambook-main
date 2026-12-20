@@ -271,10 +271,33 @@ export function assertNoDangerousKeys(value: unknown, maxDepth = 32): void {
   walk(value, 0);
 }
 class ToolInputError extends Error {}
+const MAX_TOOL_NAME_LENGTH = 128;
+const SAFE_TOOL_NAME_PATTERN = /^[a-zA-Z0-9._-]{1,128}$/;
+const safeToolName = (raw: unknown): string =>
+  typeof raw === 'string' && raw.length <= MAX_TOOL_NAME_LENGTH && (TOOL_ALLOWED_KEYS.has(raw) || SAFE_TOOL_NAME_PATTERN.test(raw))
+    ? raw
+    : '';
+const MAX_ECHO_LENGTH = 64;
+const MAX_ECHO_LIST = 10;
+const sanitizeEcho = (raw: unknown): string => {
+  let text: string;
+  try {
+    text = typeof raw === 'string' ? raw : String(raw ?? '');
+  } catch {
+    return '[object]';
+  }
+  const cleaned = text.replace(/[\x00-\x1f\x7f\u2028\u2029]+/g, ' ').trim();
+  return cleaned.length > MAX_ECHO_LENGTH ? `${cleaned.slice(0, MAX_ECHO_LENGTH)}…` : cleaned;
+};
+const formatEchoList = (items: string[]): string => {
+  const shown = items.slice(0, MAX_ECHO_LIST).map(sanitizeEcho).join('、');
+  return items.length > MAX_ECHO_LIST ? `${shown} 等 ${items.length} 项` : shown;
+};
 function exactArgs(name: string, args: Record<string, unknown>) {
   const allowed = TOOL_ALLOWED_KEYS.get(name);
+  const displayName = safeToolName(name);
   if (!allowed) {
-    throw new ToolInputError(`未知工具 ${name}；可用工具：${TOOLS.map(t => t.name).join('、')}`);
+    throw new ToolInputError(`${displayName ? `未知工具 ${displayName}` : '未知工具或无效工具名'}；可用工具：${TOOLS.map(t => t.name).join('、')}`);
   }
   const unknown = Object.keys(args).filter(key => !allowed.includes(key));
   if (unknown.length) {
@@ -284,7 +307,7 @@ function exactArgs(name: string, args: Record<string, unknown>) {
       .map(key => (table && own(table, key) ? `${key}→${table[key]}` : ''))
       .filter(Boolean);
     const hintSuffix = hints.length ? `（常见替换：${hints.join('，')}）` : '';
-    throw new ToolInputError(`参数名不被接受：${unknown.join('、')}；${name} 只允许：${list}${hintSuffix}`);
+    throw new ToolInputError(`参数名不被接受：${formatEchoList(unknown)}；${displayName || '该工具'} 只允许：${list}${hintSuffix}`);
   }
 }
 function deepFreeze<T>(value: T, seen = new WeakSet<object>()): T {
@@ -493,7 +516,7 @@ function assertObjectType(value: unknown, field: string, required: boolean) {
     const normalized = typeof value === 'string' ? value.trim().toLowerCase() : '';
     const suggested = typeof value === 'string' && own(SINGULAR_TYPE_HINTS, normalized) ? SINGULAR_TYPE_HINTS[normalized] : undefined;
     const tip = suggested ? `（是否指 ${suggested}？）` : '';
-    throw new ToolInputError(`无效的 ${field}：${String(value)}${tip}；允许值：${OBJECT_TYPE_LIST}`);
+    throw new ToolInputError(`无效的 ${field}：${sanitizeEcho(value)}${tip}；允许值：${OBJECT_TYPE_LIST}`);
   }
 }
 function suggestCommands(unknownType: string): string[] {
@@ -506,12 +529,15 @@ function suggestCommands(unknownType: string): string[] {
   return all.filter(c => tokens.some(tok => tok.length >= 3 && c.toLowerCase().includes(tok))).slice(0, 5);
 }
 const MAX_COMMAND_TYPE_LENGTH = 128;
+const SAFE_COMMAND_TYPE_PATTERN = /^[a-z][a-zA-Z0-9._-]{0,127}$/;
+const safeCommandType = (raw: string) =>
+  raw.length <= MAX_COMMAND_TYPE_LENGTH && (COMMANDS.has(raw) || SAFE_COMMAND_TYPE_PATTERN.test(raw)) ? raw : '';
 function commandOf(args: Record<string, unknown>) {
-  const command = args.command as { type?: unknown; payload?: unknown } | undefined;
-  if (!command || typeof command !== 'object' || Array.isArray(command)) throw new ToolInputError('command 需要 type 和 payload 对象，例如 {"type":"order.create","payload":{...}}；请先用 bambook_commands 查询');
+  const command = args.command;
+  if (!isPlainObject(command)) throw new ToolInputError('command 需要 type 和 payload 对象，例如 {"type":"order.create","payload":{...}}；请先用 bambook_commands 查询');
   const extra = Object.keys(command).filter(key => key !== 'type' && key !== 'payload');
-  if (extra.length) throw new ToolInputError(`command 不接受字段：${extra.join('、')}；command 只允许 type 和 payload，请把业务参数放进 command.payload`);
-  if (typeof command.type !== 'string' || !command.payload || typeof command.payload !== 'object' || Array.isArray(command.payload)) throw new ToolInputError('command 需要字符串 type 和对象 payload；请用 bambook_commands(prefix="...") 查看准确结构');
+  if (extra.length) throw new ToolInputError(`command 不接受字段：${formatEchoList(extra)}；command 只允许 type 和 payload，请把业务参数放进 command.payload`);
+  if (typeof command.type !== 'string' || !isPlainObject(command.payload)) throw new ToolInputError('command 需要字符串 type 和对象 payload；请用 bambook_commands(prefix="...") 查看准确结构');
   if (command.type.length > MAX_COMMAND_TYPE_LENGTH) throw new ToolInputError(`command.type 长度不能超过 ${MAX_COMMAND_TYPE_LENGTH} 字符`);
   if (!COMMANDS.has(command.type)) {
     const candidates = suggestCommands(command.type);
@@ -520,7 +546,7 @@ function commandOf(args: Record<string, unknown>) {
     const queryTip = suggestPrefix && COMMAND_PREFIXES.includes(suggestPrefix)
       ? `；请调用 bambook_commands(prefix="${suggestPrefix}") 查询`
       : `；请先用 bambook_commands 查询（可用前缀：${COMMAND_PREFIXES.slice(0, 10).join('、')} 等）`;
-    throw new ToolInputError(`未知命令 ${command.type}${candidateTip}${queryTip}`);
+    throw new ToolInputError(`${safeCommandType(command.type) ? `未知命令 ${command.type}` : '未知命令或无效命令名'}${candidateTip}${queryTip}`);
   }
   return { type: command.type, payload: command.payload as Record<string, unknown> };
 }
@@ -964,7 +990,10 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
       const { receipt, replayed } = await executeCommand(command, prior ? prior.expectedRevision : expected);
       return { receipt, replayed: !!replayed };
     }
-    default: throw new ToolInputError(`未知工具 ${name}`);
+    default: {
+      const displayName = safeToolName(name);
+      throw new ToolInputError(displayName ? `未知工具 ${displayName}` : '未知工具或无效工具名');
+    }
   }
 }
 
@@ -981,11 +1010,11 @@ const isValidRpcId = (id: unknown): id is null | string | number =>
   || (typeof id === 'string' && id.length <= MCP_MAX_ID_LENGTH)
   || (typeof id === 'number' && Number.isFinite(id));
 
-const isPlainObject = (value: unknown): value is Record<string, unknown> => {
+function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
   const proto = Object.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;
-};
+}
 
 async function handleSingleMcpMessage(repository: McpRepository, actor: TokenPayload, message: unknown, describeError: (error: unknown) => string): Promise<object | null> {
   if (!message || typeof message !== 'object' || Array.isArray(message)) return rpcError(null, -32600, 'Invalid Request');
@@ -1009,7 +1038,7 @@ async function handleSingleMcpMessage(repository: McpRepository, actor: TokenPay
     case 'tools/call': {
       const name = params.name;
       if (typeof name !== 'string') return rpcError(id, -32602, 'Invalid params');
-      if (params.arguments !== undefined && (!params.arguments || typeof params.arguments !== 'object' || Array.isArray(params.arguments))) {
+      if (params.arguments !== undefined && !isPlainObject(params.arguments)) {
         return rpcError(id, -32602, 'Invalid params');
       }
       const args = (params.arguments ?? {}) as Record<string, unknown>;
@@ -1024,10 +1053,10 @@ async function handleSingleMcpMessage(repository: McpRepository, actor: TokenPay
           && (name === 'bambook_preview' || name === 'bambook_execute')
           && /[\\/]shared[\\/]mist[A-Za-z0-9_-]*\.[jt]s/.test(stack)
           && /Cannot read properties of (?:undefined|null)|is not iterable|Cannot destructure property/i.test(String(error.message || ''));
-        if (shape) console.error('[agent-mcp] command payload raised TypeError', (args as any)?.command?.type, error);
-        else if (error instanceof TypeError) console.error('[agent-mcp] internal TypeError', name, error);
         const rawCmdType = typeof (args as any)?.command?.type === 'string' ? String((args as any).command.type) : '';
-        const cmdType = rawCmdType.length <= MAX_COMMAND_TYPE_LENGTH ? rawCmdType : '';
+        const cmdType = safeCommandType(rawCmdType);
+        if (shape) console.error('[agent-mcp] command payload raised TypeError', cmdType || '[invalid]', error);
+        else if (error instanceof TypeError) console.error('[agent-mcp] internal TypeError', safeToolName(name) || '[invalid]', error);
         const cmdPrefix = cmdType.includes('.') ? cmdType.slice(0, cmdType.indexOf('.') + 1) : '';
         const shapeMsg = cmdType
           ? `命令 ${cmdType} 的 payload 缺少必填字段或结构不对；请调用 bambook_commands(${cmdPrefix ? `prefix="${cmdPrefix}"` : ''}) 查看准确 payload 结构后重试`

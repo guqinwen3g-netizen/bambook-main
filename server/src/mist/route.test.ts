@@ -8,7 +8,7 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { attachmentDisposition, closeActiveStreams, createMistRouter, defaultAgentDelegation, getActiveStreamCount } from './route';
+import { attachmentDisposition, closeActiveStreams, createMistRouter, createSlidingWindowRateLimiter, defaultAgentDelegation, exactBody, getActiveStreamCount } from './route';
 import { MistApiError } from './errors';
 import { MAX_STREAM_BUFFER_CHARS, platformTaskStream } from './platformTaskStream';
 import { MistRepository, type MistContract } from './repository';
@@ -1910,5 +1910,54 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
     expect(mixedNames).toContain('bambook_query');
     expect(mixedNames).toContain('bambook_get_orders');
     expect(mixedNames).not.toContain('bambook_fabric_cost_calc');
+  });
+
+  it('S15: exactBody rejects non-plain objects and 429 refreshes LRU position so active offenders are not evicted', async () => {
+    const nullProto = Object.assign(Object.create(null), { name: 'ok' });
+    expect(exactBody({ name: 'ok' }, ['name'])).toEqual({ name: 'ok' });
+    expect(exactBody(nullProto, ['name'])).toBe(nullProto);
+    for (const invalid of [Object.create({ name: 'inherited' }), new Date(), new Map(), /re/, [], null, 'str', 42]) {
+      expect(() => exactBody(invalid, ['name'])).toThrow('请求字段无效');
+    }
+    // Object.create(null) with dangerous own keys (__proto__ / hasOwnProperty / constructor) must be rejected
+    const protoNull = Object.create(null);
+    Object.defineProperty(protoNull, '__proto__', { value: { admin: true }, enumerable: true });
+    expect(() => exactBody(protoNull, ['name', '__proto__'])).toThrow('请求字段无效');
+    const hasOwnNull = Object.assign(Object.create(null), { hasOwnProperty: () => true });
+    expect(() => exactBody(hasOwnNull, ['name'])).toThrow('请求字段无效');
+
+    // recent.length === 0 && cost > maxPerWindow must NOT leave empty entries or exceed maxTrackedKeys
+    const limiter = createSlidingWindowRateLimiter({
+      maxPerWindow: 2,
+      windowMs: 60_000,
+      maxTrackedKeys: 2,
+      code: 'RATE_LIMITED',
+      message: 'too many',
+    });
+    limiter.check('u-1', 1);
+    limiter.check('u-2', 1);
+    expect(limiter.trackedKeys()).toBe(2);
+    for (const attacker of ['u-big-1', 'u-big-2', 'u-big-3']) {
+      expect(() => limiter.check(attacker, 5)).toThrow('too many');
+    }
+    expect(limiter.trackedKeys()).toBe(2);
+
+    const app = express();
+    app.use('/api/mist', createMistRouter({
+      repository: {} as any,
+      rateLimits: { maxTrackedKeys: 2, mcpMaxPerMin: 1 },
+      authenticate: (req, _res, next) => {
+        (req as any).actor = testActor(String(req.headers['x-test-user'] || 'u-default'));
+        next();
+      },
+    }));
+    const ping = (user: string) =>
+      request(app).post('/api/mist/mcp').set('x-test-user', user).send({ jsonrpc: '2.0', id: 1, method: 'ping' });
+
+    await ping('u-a').expect(200); // map: [u-a]
+    await ping('u-b').expect(200); // map: [u-a, u-b]
+    expect((await ping('u-a')).status).toBe(429); // LRU refresh -> map: [u-b, u-a]
+    await ping('u-c').expect(200); // evicts u-b (oldest), keeps u-a -> map: [u-a, u-c]
+    expect((await ping('u-a')).status).toBe(429); // active offender u-a remains throttled
   });
 });
