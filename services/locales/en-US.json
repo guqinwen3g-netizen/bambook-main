@@ -6800,7 +6800,7 @@
   "{0} 已补登对应到账": "{0} linked to receipt",
   "{0} 已冲回，原记录保留": "{0} reversed; original record preserved",
   "结账人 / 日期": "Closed by / date",
-  "该发票累计尾差核销已达上限": "Cumulative rounding write-off limit reached for this invoice",
+  "该发票累计尾差核销已达上限": "Cumulative rounding adjustment limit reached for this invoice",
   "另有 {0} 待批": "{0} more pending",
   "关闭案件 {0}": "Close case {0}",
   "问题属实": "Confirmed",
