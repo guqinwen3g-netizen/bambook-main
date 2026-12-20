@@ -29,7 +29,36 @@ export function normalizeTolerancePercent(value:unknown,label:string):number|nul
 }
 export function toleranceOf(contract:OrderTolerance|undefined|null){const over=contract?.overPercent??null,short=contract?.shortPercent??null;return{over:over??0,short:short??0,agreed:over!==null||short!==null};}
 export function toleranceText(contract:OrderTolerance|undefined|null){const t=toleranceOf(contract);return t.agreed?`溢装 +${t.over}% / 短装 −${t.short}%`:TOLERANCE_NONE;}
-export function toleranceRange(qty:number,contract:OrderTolerance|undefined|null){const t=toleranceOf(contract);return{min:r4(qty*(1-t.short/100)),max:r4(qty*(1+t.over/100))};}
+const TOL_SCALE4=BigInt(10000);
+const TOL_PCT_BASE=BigInt(1000000);
+const TOL_PCT_HALF=BigInt(500000);
+const TOL_MAX_SAFE=BigInt(Number.MAX_SAFE_INTEGER);
+const tolScaled4=(v:number)=>{
+ if(!Number.isFinite(v))fail('数量或溢短装比例无效');
+ const s=String(v);
+ if(/^-?\d+(\.\d{1,4})?$/.test(s)){
+  const neg=s.startsWith('-');
+  const [w,f='']=(neg?s.slice(1):s).split('.');
+  const raw=BigInt(w)*TOL_SCALE4+BigInt(f.padEnd(4,'0'));
+  if(raw>TOL_MAX_SAFE||raw<-TOL_MAX_SAFE)fail('溢短装数量超出支持范围');
+  return neg?-raw:raw;
+ }
+ const scaled=Math.round(v*10000);
+ if(!Number.isFinite(scaled)||!Number.isSafeInteger(scaled))fail('溢短装数量超出支持范围');
+ return BigInt(scaled);
+};
+const tolMulPct=(qtyScaled:bigint,factorPctScaled:bigint)=>{
+ const num=qtyScaled*factorPctScaled;
+ const out=num>=BigInt(0)?(num+TOL_PCT_HALF)/TOL_PCT_BASE:-((-num+TOL_PCT_HALF)/TOL_PCT_BASE);
+ if(out>TOL_MAX_SAFE||out<-TOL_MAX_SAFE)fail('溢短装数量超出支持范围');
+ return Number(out)/10000;
+};
+export function toleranceRange(qty:number,contract:OrderTolerance|undefined|null){
+ const t=toleranceOf(contract),q=tolScaled4(qty);
+ const short=tolScaled4(t.short),over=tolScaled4(t.over);
+ if(short<BigInt(0)||short>TOL_PCT_BASE||over<BigInt(0))fail('溢短装比例无效');
+ return{min:tolMulPct(q,TOL_PCT_BASE-short),max:tolMulPct(q,TOL_PCT_BASE+over)};
+}
 
 /** 条目出运事实：已排（非取消，含已离港）、已离港、未离港有效出运。 */
 export function lineShipmentFacts(root:MistState,lineId:string){

@@ -254,9 +254,14 @@ export function fxRateDeviations(root: Pick<Root, 'fxPeriodRates'>, market: read
 }
 
 export const readFxRevaluations = (root: Pick<Root, 'fxRevaluations'>) => root.fxRevaluations || [];
-const monthEndOf = (month: string) => { const [y, m] = month.split('-').map(Number); return month + '-' + String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, '0'); };
-export const fxPrevMonth = (month: string) => { const [y, m] = month.split('-').map(Number); return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`; };
-const nextMonth = (month: string) => { const [y, m] = month.split('-').map(Number); return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`; };
+const STRICT_MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+function assertValidMonth(month: string): string {
+  if (typeof month !== 'string' || !STRICT_MONTH_RE.test(month)) fail('月份格式无效，应为 YYYY-MM');
+  return month;
+}
+const monthEndOf = (month: string) => { assertValidMonth(month); const [y, m] = month.split('-').map(Number); return month + '-' + String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, '0'); };
+export const fxPrevMonth = (month: string) => { assertValidMonth(month); const [y, m] = month.split('-').map(Number); return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`; };
+const nextMonth = (month: string) => { assertValidMonth(month); const [y, m] = month.split('-').map(Number); return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`; };
 /** 外币（分）× 汇率字符串 → 人民币（分），按绝对值四舍五入，保留符号。 */
 export function fxCnyMinor(amountMinor: number, rate: string): number {
   if (!Number.isSafeInteger(amountMinor)) fail('折算金额（分）须为安全整数');
@@ -272,7 +277,7 @@ export function fxCnyMinor(amountMinor: number, rate: string): number {
   const out = Number(outBig);
   return amountMinor < 0 && out > 0 ? -out : out;
 }
-/** 应收的开票日期（业务日，YYYY-MM-DD）：票据自带开票日，否则取来源 CI 的签发时间；都没有视为早于任何月份。 */
+/** 应收的开票日期（业务日，YYYY-MM-DD）：票据自带开票日，否则取来源 CI 的签发时间；缺失时返回空串，调汇时不纳入历史已结账月。 */
 export function mistInvoiceDate(root: MistState, invoice: Pick<MistInvoice, 'issuedAt' | 'sourceDocumentId'>): string {
   if (invoice.issuedAt) return invoice.issuedAt.slice(0, 10);
   const doc = invoice.sourceDocumentId ? (root as any).fulfillment?.documents?.find((d: { id: string }) => d.id === invoice.sourceDocumentId) : undefined;
@@ -317,7 +322,8 @@ function fxRawPositions(root: Root, month: string): { monthEnd: string; raw: FxR
     return !revDay || revDay > monthEnd;
   });
   for (const inv of root.invoices || []) {
-    const issued = isRecognizedMistInvoice(inv) && mistInvoiceDate(root, inv) <= monthEnd; invoiceIssued.set(inv.id, issued);
+    const invDate = mistInvoiceDate(root, inv);
+    const issued = isRecognizedMistInvoice(inv) && !!invDate && invDate <= monthEnd; invoiceIssued.set(inv.id, issued);
     if (!issued || cur(inv.currency) === 'CNY') continue;
     const paid = effectiveAllocations.filter(x => x.invoiceId === inv.id).reduce((n, x) => n + signedMinorBig(x.amount, '核销金额'), BigInt(0));
     // Bank charges and write-offs (尾差 / 坏账 / 红冲) and their reversals take effect on their Beijing business date, not today's state.
@@ -364,6 +370,7 @@ function fxRawPositions(root: Root, month: string): { monthEnd: string; raw: FxR
 }
 /** 截至月末的外币货币性项目与当月结汇/购汇/换汇，按“月初汇率记账、月末调汇”计算汇兑损益（不改动任何数据）。 */
 export function fxRevaluationPreview(root: Root, month: string, today: string): FxRevalPreview {
+  assertValidMonth(month);
   const { monthEnd, raw } = fxRawPositions(root, month);
   const prev = fxPrevMonth(month), blockers: string[] = [], missing: string[] = [];
   const currencySet = new Set<string>();
@@ -445,6 +452,7 @@ export function fxRevaluationPreview(root: Root, month: string, today: string): 
 
 export function applyFxRateCommand(root: Root, command: FxRateCommand, c: MistContext): { id: string } {
   if (!command || typeof command.type !== 'string' || !isRecord(command.payload)) fail('操作格式无效');
+  if (!c.actorId?.trim()) fail('需要真实账号', 'FORBIDDEN');
   const list = root.fxPeriodRates ||= [];
   const p = command.payload as Record<string, unknown>;
   if (command.type === 'fxrate.period.save') {

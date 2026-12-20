@@ -430,7 +430,10 @@ describe('Wave 70-Fix-E: defensive currency match and integer minor guards',()=>
    ],
   };
   // 校验合计尾数严格为 .01（精确 BigInt），并验证 indexed 与 non-indexed 路径一致
-  expect(()=>assertOrderFundingIntegrity(s)).toThrow('归属与核销合计将达 98,999,999,999,902.01 USD');
+  let intMsg1='';
+  try{assertOrderFundingIntegrity(s);}catch(err:any){intMsg1=err.message;}
+  expect(intMsg1).toBe('存在到账的归属与核销合计超出到账金额，不能重复计入，请核对资金归属记录');
+  expect(intMsg1).not.toContain('98,999');
   const idx=createOrderFundingIndex(s);
   expect(()=>customerReceiptUnappliedMinor(s,'r-huge','c-big-99',false,idx)).toThrow('不一致');
   expect(orderFundingNonCustomerReceiptLimit(s,'r-huge')).toBe(0);
@@ -466,7 +469,10 @@ describe('Wave 70-Fix-E: defensive currency match and integer minor guards',()=>
    }],
   } as any;
   s.platform.claims=[];
-  expect(()=>assertOrderFundingIntegrity(s)).toThrow('归属与核销合计将达 98,999,999,999,902.01 USD');
+  let intMsgRb='';
+  try{assertOrderFundingIntegrity(s);}catch(err:any){intMsgRb=err.message;}
+  expect(intMsgRb).toBe('存在到账的归属与核销合计超出到账金额，不能重复计入，请核对资金归属记录');
+  expect(intMsgRb).not.toContain('98,999');
   const taxCtx:MistContext={...f.context,can:scope=>scope==='sensitive:tax_base'};
   expect(()=>applyOrderFundingCommand(s,{type:'funding.assign',payload:{receiptId:'r-rb',customerId:'c',orderId:null,amount:0.02,note:'核验退税非索引BigInt累加'}},taxCtx)).toThrow('归属与核销合计将达 98,999,999,999,902.03 USD');
   const rbIdx=createOrderFundingIndex(s);
@@ -492,7 +498,10 @@ describe('Wave 70-Fix-E: defensive currency match and integer minor guards',()=>
     }],
    },
   }] as any;
-  expect(()=>assertOrderFundingIntegrity(s)).toThrow('归属与核销合计将达 98,999,999,999,902.01 USD');
+  let intMsgCr='';
+  try{assertOrderFundingIntegrity(s);}catch(err:any){intMsgCr=err.message;}
+  expect(intMsgCr).toBe('存在到账的归属与核销合计超出到账金额，不能重复计入，请核对资金归属记录');
+  expect(intMsgCr).not.toContain('98,999');
   expect(()=>applyOrderFundingCommand(s,{type:'funding.assign',payload:{receiptId:'r-cr',customerId:'c',orderId:null,amount:0.02,note:'核验追偿非索引BigInt累加'}},f.context)).toThrow('归属与核销合计将达 98,999,999,999,902.03 USD');
   const crIdx=createOrderFundingIndex(s);
   expect(orderFundingNonCustomerReceiptLimit(s,'r-cr')).toBe(0);
@@ -666,5 +675,47 @@ describe('Wave 70-Fix-E: defensive currency match and integer minor guards',()=>
    expect(f.state).toEqual(before);
    expect('orderFunding' in f.state).toBe(false);
   }
+ });
+
+ it('W158 P1-3/P1-5: rejects blank actorId and hides lcNo/presentation no in LC funding errors', () => {
+  const f = setup();
+  for (const actorId of [undefined, '', '   ']) {
+   expect(() => applyOrderFundingCommand(f.state, { type: 'funding.assign', payload: { receiptId: 'r', customerId: 'c', orderId: 'o', amount: 1, note: '依据' } }, { ...f.context, actorId })).toThrow(
+    expect.objectContaining({ code: 'FORBIDDEN', message: '资金归属需要真实操作账号' }),
+   );
+  }
+  f.state.customers.push({ id: 'c-other', name: 'Other Corp', code: 'OC', country: '', city: '', industry: '', owner: '', grade: '', currency: 'USD', terms: '', incoterm: '', categories: '', creditLimit: 0, since: '' });
+  f.state.letterOfCredits = [{
+   id: 'lc-sec', code: 'LC-2026-9999', lcNo: 'SECRET-LC-999', customerId: 'c', customer: '客户', orderIds: ['o'],
+   issuingBank: 'Bank', advisingBank: '', confirmed: false, availableBy: 'sight', usanceDays: 0, currency: 'USD', amount: 50, tolerancePct: 0,
+   issueDate: '2026-10-01', latestShipmentDate: '2026-10-20', expiryDate: '2026-11-01', expiryPlace: '', presentationDays: 21,
+   partialShipment: true, transhipment: true, documentsRequired: '', note: '', fileIds: [], amendments: [], createdAt: '', actor: '',
+   presentations: [{
+    id: 'p-sec', no: 7, shipmentId: 's1', shipmentCode: 'S1', shipmentDate: '2026-10-10', presentedAt: '2026-10-11', deadline: '2026-11-01',
+    amount: 50, documents: 'CI', autoDiscrepancies: [], discrepancies: '', result: 'honoured', honouredAmount: 50,
+    receiptIds: ['r'], history: [], createdAt: '', actor: '',
+   }],
+  } as any];
+  let assignCustMsg = '';
+  try {
+   applyOrderFundingCommand(f.state, { type: 'funding.assign', payload: { receiptId: 'r', customerId: 'c-other', orderId: null, amount: 10, note: '跨客' } }, f.context);
+  } catch (err: any) { assignCustMsg = err.message; }
+  expect(assignCustMsg).toBe('该到账已关联信用证交单，不能归属给其他客户');
+  expect(assignCustMsg).not.toContain('SECRET-LC-999');
+  expect(assignCustMsg).not.toContain('7');
+
+  let assignOrderMsg = '';
+  try {
+   applyOrderFundingCommand(f.state, { type: 'funding.assign', payload: { receiptId: 'r', customerId: 'c', orderId: 'other', amount: 10, note: '非本证' } }, f.context);
+  } catch (err: any) { assignOrderMsg = err.message; }
+  expect(assignOrderMsg).toBe('该到账已关联信用证交单，归属非本信用证订单金额不得侵占信用证承付额度');
+  expect(assignOrderMsg).not.toContain('SECRET-LC-999');
+  expect(assignOrderMsg).not.toContain('7');
+
+  const invOther = { orderId: 'other', customerId: 'c' };
+  const reconMsg = lcReceiptReconciliationProblem(f.state, 'r', invOther, 1000) || '';
+  expect(reconMsg).toBe('该到账已关联信用证交单，核销非本信用证应收金额不得侵占信用证承付额度');
+  expect(reconMsg).not.toContain('SECRET-LC-999');
+  expect(reconMsg).not.toContain('7');
  });
 });

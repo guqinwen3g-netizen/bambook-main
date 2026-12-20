@@ -13,6 +13,7 @@ import { mistBusinessDate } from './mistBusinessClock';
 import { stableJson } from './stableJson';
 import { allocationFacts, allocationDate } from './mistAllocationFacts';
 import { billRecognizedDate } from './mistPayables';
+import { mistInvoiceDate } from './mistFxRates';
 import type { OrderCostState } from './mistOrderCost';
 
 export type PeriodClose = { month: string; closedAt: string; closedBy: string; note: string; reopened?: { at: string; actor: string; reason: string } };
@@ -46,7 +47,7 @@ function datedFacts(root: Root): Dated[] {
   for (const a of root.orderFunding?.assignments || []) {
     // Always lock immutable creation core under orderFundingCore:<id> (even when history is empty)
     // so open-month first write to history never drops an old orderFunding:<id> key and falsely trips close lock.
-    put('orderFundingCore:' + a.id, instantMonth(a.createdAt), { id: a.id, receiptId: a.receiptId, currency: a.currency, createdAt: a.createdAt });
+    put('orderFundingCore:' + a.id, instantMonth(a.createdAt), { id: a.id, receiptId: a.receiptId, customerId: a.customerId, currency: a.currency, createdAt: a.createdAt });
     const hist = a.history || [];
     hist.forEach((h, idx) => put(`orderFundingHistory:${a.id}:${idx}`, instantMonth(h.at), h));
   }
@@ -63,7 +64,8 @@ function datedFacts(root: Root): Dated[] {
   for (const f of root.fxRecords || []) put('fx:' + f.id, month(f.date), f);
   for (const i of root.invoices || []) {
     // Only the fields that drive the 确认应收 voucher, revaluation and immutable source attribution; open is derived from allocations tracked above, and due may be legally updated by finance.receivable.due in an open month.
-    if (i.issuedAt) out.push({ key: 'invoice:' + i.id, month: month(i.issuedAt), message: '不能确认、驳回或作废该月应收', fingerprint: stableJson({ code: i.code, customer: i.customer, customerId: i.customerId, orderId: i.orderId, devId: i.devId, amount: i.amount, currency: i.currency, issuedAt: i.issuedAt, financeStatus: i.financeStatus, voidedAt: i.voidedAt, invoiceKind: i.invoiceKind, vatRate: i.vatRate, taxAmount: i.taxAmount }) });
+    const invMonth = month(mistInvoiceDate(root, i));
+    if (invMonth) out.push({ key: 'invoice:' + i.id, month: invMonth, message: '不能确认、驳回或作废该月应收', fingerprint: stableJson({ code: i.code, customer: i.customer, customerId: i.customerId, orderId: i.orderId, devId: i.devId, amount: i.amount, currency: i.currency, issuedAt: i.issuedAt, financeStatus: i.financeStatus, voidedAt: i.voidedAt, invoiceKind: i.invoiceKind, vatRate: i.vatRate, taxAmount: i.taxAmount }) });
     for (const c of i.bankCharges || []) {
       put('charge:' + c.id, instantMonth(c.at), { ...c, reversed: undefined });
       if (c.reversed) put('chargeReversal:' + c.id, instantMonth(c.reversed.at), c.reversed);
@@ -127,6 +129,26 @@ function datedFacts(root: Root): Dated[] {
     }
   }
   for (const e of root.orderCosts?.expenses || []) put('orderExpense:' + e.id, month(e.date), e);
+  for (const cr of root.platform?.credits || []) {
+    // Lock immutable creation core separately from append-only sourceVersions/printVersions so open-month additions never falsely trip a closed month.
+    const core = {
+      id: cr.id,
+      code: cr.code,
+      claimId: cr.claimId,
+      dispositionId: cr.dispositionId,
+      customerId: cr.customerId,
+      currency: cr.currency,
+      amount: cr.amount,
+      originalAmount: cr.originalAmount,
+      sourceInvoiceId: cr.sourceInvoiceId,
+      schemaVersion: cr.schemaVersion,
+      createdAt: cr.createdAt,
+      ...(cr.sourceVersions?.length ? {} : { currentAmount: cr.currentAmount, currentVersionId: cr.currentVersionId }),
+    };
+    put('creditCore:' + cr.id, instantMonth(cr.createdAt), core);
+    for (const v of cr.sourceVersions || []) put(`creditSourceVersion:${cr.id}:${v.id}`, instantMonth(v.createdAt), v);
+    for (const pv of cr.printVersions || []) put(`creditPrintVersion:${cr.id}:${pv.id}`, instantMonth(pv.issuedAt), pv);
+  }
   for (const ca of root.platform?.creditApplications || []) put('creditApplication:' + ca.id, instantMonth(ca.at), ca);
   for (const r of (root as unknown as { fxPeriodRates?: Array<{ id: string; month: string }> }).fxPeriodRates || []) put('fxRate:' + r.id, r.month, r);
   for (const rv of (root as unknown as { fxRevaluations?: Array<{ id: string; month: string }> }).fxRevaluations || []) put('fxReval:' + rv.id, rv.month, rv);
@@ -176,7 +198,7 @@ export function assertClosedPeriodsUntouched(before: Root, after: Root) {
 }
 
 export function applyPeriodClose(root: Root, command: PeriodCloseCommand, ctx: MistContext): { id: string } {
-  if (!ctx.actorId) fail('需要真实账号', 'FORBIDDEN');
+  if (!ctx.actorId?.trim()) fail('需要真实账号', 'FORBIDDEN');
   const m = command.payload.month;
   if (typeof m !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(m)) fail('月份格式无效', 'VALIDATION');
   const list = root.periodCloses ||= [], today = mistBusinessDate(ctx.now).slice(0, 7), latest = latestClosedMonth(root);

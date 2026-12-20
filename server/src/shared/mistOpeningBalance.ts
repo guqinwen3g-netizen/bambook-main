@@ -66,6 +66,7 @@ function amountOf(value: string, label: string): number {
 }
 
 export function applyOpeningCommand(state: MistState, command: OpeningCommand, context: MistContext) {
+  const actorId: string = context.actorId?.trim() || fail('需要真实账号', 'FORBIDDEN');
   const today = platformBusinessDate(context.now);
   if (command.type === 'opening.receivable.import') {
     const created: string[] = [];
@@ -92,8 +93,8 @@ export function applyOpeningCommand(state: MistState, command: OpeningCommand, c
       const note = text(row, 'note').slice(0, 500), id = context.id();
       const invoice: MistInvoice & { customerId: string; opening: MistOpeningInfo } = {
         id, code: reference, orderId: '', order: '期初', customer: customer.name, customerId: customer.id, due, amount, open: amount, currency, issuedAt, financeStatus: 'confirmed',
-        financeConfirmedAt: context.now, financeConfirmedBy: context.actorName, ...(context.actorId ? { financeConfirmedById: context.actorId } : {}),
-        opening: { originalAmount, note, registeredAt: context.now, registeredBy: context.actorName, ...(context.actorId ? { registeredById: context.actorId } : {}) },
+        financeConfirmedAt: context.now, financeConfirmedBy: context.actorName, financeConfirmedById: actorId,
+        opening: { originalAmount, note, registeredAt: context.now, registeredBy: context.actorName, registeredById: actorId },
       };
       state.invoices.push(invoice);
       created.push(id);
@@ -112,7 +113,7 @@ export function applyOpeningCommand(state: MistState, command: OpeningCommand, c
     if ((state.platform?.creditApplications || []).some(a => a.invoiceId === invoice.id && isCreditApplicationActive(state, a))) return fail('已有贷项抵扣，不能作废', 'PRECONDITION');
     const adjustmentBlock = openingAdjustmentVoidBlock(invoice);
     if (adjustmentBlock) return fail(adjustmentBlock, 'PRECONDITION');
-    Object.assign(invoice, { voidedAt: context.now, voidReason: reason, voidedBy: context.actorName, ...(context.actorId ? { voidedById: context.actorId } : {}), open: 0 });
+    Object.assign(invoice, { voidedAt: context.now, voidReason: reason, voidedBy: context.actorName, voidedById: actorId, open: 0 });
     state.events.unshift({ id: context.id(), entityType: 'invoice', entityId: invoice.id, actor: context.actorName, at: context.now, text: `作废期初应收 ${invoice.code}：${reason}`, fileIds: [] });
     return { id: invoice.id };
   }

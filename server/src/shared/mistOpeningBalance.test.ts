@@ -3,7 +3,7 @@ import { applyMistCommand, createMistState, mistCommandPermission, type MistComm
 import { MIST_DEMO_ACCOUNTS } from './mistAccounts';
 import { customerStatementContent } from './mistCustomerStatement';
 import { teamRow } from './mistTeam';
-import { mistInvoiceCustomerId, mistInvoiceCustomerName, mistPayerMatchesCustomer, mistPayerMatchesInvoice } from './mistOpeningBalance';
+import { applyOpeningCommand, mistInvoiceCustomerId, mistInvoiceCustomerName, mistPayerMatchesCustomer, mistPayerMatchesInvoice } from './mistOpeningBalance';
 import { monthlyVouchers } from './mistVoucherExport';
 import { billOpenMinor } from './mistPayables';
 
@@ -335,5 +335,28 @@ describe('期初未结应收', () => {
       payload: { rows: [row({ reference: 'OK-COMMA', amount: '1,234,567.89', originalAmount: '2,000,000' })] },
     }).imported).toBe(1);
     expect(f.state.invoices[0].amount).toBe(1234567.89);
+  });
+
+  it('W158 P1-5: rejects missing or whitespace actorId and persists trimmed actorId on applyOpeningCommand', () => {
+    const f = fixture();
+    for (const actorId of [undefined, '', '   ']) {
+      expect(() => applyOpeningCommand(f.state, { type: 'opening.receivable.void', payload: { invoiceId: 'missing', reason: 'x' } }, { id: () => 'x', now: '2026-10-18T02:00:00Z', actorName: '周敏', actorId })).toThrow(
+        expect.objectContaining({ code: 'FORBIDDEN', message: '需要真实账号' }),
+      );
+    }
+    const imp = applyOpeningCommand(
+      f.state,
+      { type: 'opening.receivable.import', payload: { rows: [row({ reference: 'OB-TRIM-1' })] } },
+      { id: () => 'ob-trim-1', now: '2026-10-18T02:00:00Z', actorName: '周敏', actorId: '  fin-trim  ' },
+    ) as { ids: string[] };
+    const inv = f.state.invoices.find(i => i.id === imp.ids[0])!;
+    expect(inv.financeConfirmedById).toBe('fin-trim');
+    expect((inv as any).opening.registeredById).toBe('fin-trim');
+    applyOpeningCommand(
+      f.state,
+      { type: 'opening.receivable.void', payload: { invoiceId: inv.id, reason: '测试作废' } },
+      { id: () => 'ob-trim-2', now: '2026-10-18T02:00:00Z', actorName: '周敏', actorId: '  fin-void  ' },
+    );
+    expect((inv as any).voidedById).toBe('fin-void');
   });
 });

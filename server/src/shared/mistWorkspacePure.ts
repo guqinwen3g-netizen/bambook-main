@@ -187,8 +187,8 @@ export function platformCreditAppliedMinor(
 
 /** 实际成交汇率：本币 ÷ 原币，6 位小数（由两笔实际金额得出）。 */
 export function mistFxRate(amount: number, localAmount: number): string {
-  const a = BigInt(Math.round(amount * 100)), l = BigInt(Math.round(localAmount * 100));
-  if (a <= BigInt(0)) return '0';
+  const a = BigInt(mistMoneyMinor(amount)), l = BigInt(mistMoneyMinor(localAmount));
+  if (a <= BigInt(0)) throw new MistCommandError('VALIDATION', '原币金额须大于零');
   const scaled = (l * BigInt(1000000) * BigInt(2) + a) / (a * BigInt(2)), text = scaled.toString().padStart(7, '0');
   return text.slice(0, -6) + '.' + text.slice(-6);
 }

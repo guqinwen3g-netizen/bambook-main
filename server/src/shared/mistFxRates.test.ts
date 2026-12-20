@@ -382,4 +382,36 @@ describe('月末汇率与报表折算口径', () => {
       expect('fxPeriodRates' in state).toBe(false);
     }
   });
+
+  it('W158 P1-5/P2-7: requires trimmed actorId on applyFxRateCommand and validates YYYY-MM strictly in fxPrevMonth/fxRevaluationPreview', async () => {
+    const { fxPrevMonth, fxRevaluationPreview } = await import('./mistFxRates');
+    const c: MistContext = { id: () => 'fx-w158', now: '2026-10-17T04:00:00Z', actorName: '林舒', actorId: 'demo-finance' };
+    const state = createMistState(c, 'empty');
+    for (const actorId of [undefined, '', '   ']) {
+      expect(() => applyFxRateCommand(state, { type: 'fxrate.period.save', payload: { month: '2026-09', currency: 'USD', rate: '7.10', source: '中行' } }, { ...c, actorId })).toThrow(
+        expect.objectContaining({ code: 'FORBIDDEN', message: '需要真实账号' }),
+      );
+    }
+    for (const badMonth of ['2026-13', '2026-00', 'bad', '']) {
+      expect(() => fxPrevMonth(badMonth)).toThrow(expect.objectContaining({ code: 'VALIDATION', message: '月份格式无效，应为 YYYY-MM' }));
+      expect(() => fxRevaluationPreview(state, badMonth, '2026-10-17')).toThrow(expect.objectContaining({ code: 'VALIDATION', message: '月份格式无效，应为 YYYY-MM' }));
+    }
+    const { mistFxRate } = await import('./mistWorkspacePure');
+    expect(mistFxRate(1000, 7123.45)).toBe('7.123450');
+    expect(() => mistFxRate(0, 100)).toThrow(expect.objectContaining({ code: 'VALIDATION', message: '原币金额须大于零' }));
+    expect(() => mistFxRate(-10, 100)).toThrow(expect.objectContaining({ code: 'VALIDATION' }));
+    expect(() => mistFxRate(1.005, 7)).toThrow(expect.objectContaining({ code: 'VALIDATION' }));
+
+    // W158 red-team SHOULD_FIX: 无 issuedAt 且无来源 CI 的脏数据发票不纳入历史已结账月期末调汇
+    state.fxPeriodRates = [
+      { id: 'r-aug', code: 'FXM-AUG', month: '2026-08', currency: 'USD', rate: '7.00', source: '八月', createdAt: c.now, actor: '林舒' },
+      { id: 'r-sep', code: 'FXM-SEP', month: '2026-09', currency: 'USD', rate: '7.10', source: '九月', createdAt: c.now, actor: '林舒' },
+    ];
+    state.invoices.push({
+      id: 'inv-dateless', code: 'CI-DATELESS', orderId: 'o1', order: 'SO-1', customer: 'Cedar',
+      due: '2026-10-30', amount: 1000, open: 1000, currency: 'USD', financeStatus: 'confirmed',
+    });
+    const reval = fxRevaluationPreview(state, '2026-09', '2026-10-17');
+    expect(reval.lines.some(l => l.refId === 'inv-dateless')).toBe(false);
+  });
 });
