@@ -628,6 +628,7 @@ export function QuotationFeedbackPage() {
                   >
                     {q.lines.map((line, lineIndex) => {
                       const r = input.lines.find((x) => x.lineId === line.id);
+                      const unit = uiUnit(line.unit);
                       return (
                         <div className="mist-card-body mist-col" key={line.id}>
                           <Checkbox
@@ -655,8 +656,7 @@ export function QuotationFeedbackPage() {
                               )
                             }
                           />
-                          <p className="mist-note">{uiText("原报价：")}{line.qty} {uiText(line.unit)} × {line.price}{uiText(" ")}
-                            {q.currency} · {line.specification}
+                          <p className="mist-note">{uiText("原报价：")}{line.qty}{unit ? ` ${unit}` : ""} × {line.price} {q.currency} · {line.specification}
                           </p>
                           {r && (
                             <FormGrid>
@@ -667,9 +667,9 @@ export function QuotationFeedbackPage() {
                                   key={field}
                                   label={
                                     i === 0
-                                      ? `${uiText("客户提出单价")} ${q.currency}/${uiUnit(line.unit)}`
+                                      ? `${uiText("客户提出单价")} ${unit ? `${q.currency}/${unit}` : q.currency}`
                                       : i === 1
-                                        ? `${uiText("客户提出数量")} ${uiUnit(line.unit)}`
+                                        ? (unit ? `${uiText("客户提出数量")} ${unit}` : uiText("客户提出数量"))
                                         : uiText("条目变更条件")
                                   }
                                 >
