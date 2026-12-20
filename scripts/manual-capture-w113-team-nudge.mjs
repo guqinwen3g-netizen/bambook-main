@@ -14,7 +14,7 @@
  *   3) 核对「需要关注」横幅 → 对逾期订单 SO-G-2026-018 点击「督办」（实证不误触发打开订单）
  *   4) 实证空事项校验拦截 → 填写督办事项、核对默认期限（today+2）、填写说明并「发出督办」（team.nudge）
  *   5) 核对抽屉中 SO-G-2026-018 右侧变为「督办中」（防重复督办）与「未完成待办」新增督办留痕
- *   6) 后端强断言同对象重复督办 409 CONFLICT、本周未结束禁存档 400 VALIDATION
+ *   6) 后端强断言同对象重复督办 409 CONFLICT、本周未结束禁存档 422 VALIDATION
  *   7) 切到「周报」查看本周（2026-12-14 至 2026-12-20）实时汇总（无存档按钮）→ 上一周（2026-12-07 至 2026-12-13）
  *   8) 点击「生成并存档」（team.weekly.archive）→ 核对「已存档 · 全部成员」与北京时间留痕、防重复存档 409
  *   9) 验证「复制周报文字」与「导出 CSV」兜底入口（监听 download 事件核对真实 CSV 输出）
@@ -524,8 +524,8 @@ async function main() {
       type: 'team.weekly.archive',
       payload: { weekStart: currentWeekStart },
     });
-    if (unendedArchive.status >= 200 && unendedArchive.status < 300) {
-      throw new Error('本周未结束竟允许存档：' + JSON.stringify(unendedArchive));
+    if (unendedArchive.status !== 422) {
+      throw new Error(`本周未结束存档应返回 422，实际 ${unendedArchive.status}：` + JSON.stringify(unendedArchive));
     }
     meta.observed.currentWeekStart = currentWeekStart;
     meta.observed.unendedArchiveStatus = unendedArchive.status;

@@ -242,7 +242,7 @@
       "image": "27.webp",
       "target": {
         "x": 802,
-        "y": 630,
+        "y": 678,
         "width": 82,
         "height": 40
       }
@@ -250,8 +250,8 @@
   ],
   "result": "result.webp",
   "provenance": {
-    "softwareCommit": "f99b554ee685d30ae7a94e7625f1426f79d98638",
-    "capturedAt": "2026-12-19T23:28:51.520Z"
+    "softwareCommit": "c30e7ce83cc16bb5d7fc2c30dace945fa111f4f3",
+    "capturedAt": "2026-12-20T00:53:58.193Z"
   },
   "observed": {
     "today": "2026-12-20",
@@ -261,8 +261,8 @@
     "initialRiskCount": 3,
     "signalCount": 13,
     "deliverySignalCount": 4,
-    "sampleSignalTitle": "严重 | 修身羊毛西装套装 超过工厂交期 59 天 | 远山服装 · 交期 2026-10-22 · 进度 100%",
-    "riskId": "9cf8fa0e-34ba-44ba-87ca-28f72db085a5",
+    "sampleSignalTitle": "严重 | 修身羊毛西装套装 超过工厂交期 59 天 | 远山服装 · 交期 2026-10-22 · 进度已达 100%，待尾检/待完工确认",
+    "riskId": "72244322-22ad-4a10-8b95-af738a1c2083",
     "riskStateAfterSave": "Open",
     "foreignSupplierRiskStatus": 403,
     "riskStateAfterAck": "Acknowledged",
@@ -276,7 +276,7 @@
     "closedRisk": {
       "state": "Resolved",
       "disposition": "closed",
-      "closedBy": "顾言",
+      "closedBy": "周敏",
       "escalationsCount": 2
     },
     "duplicateCloseStatus": 409,

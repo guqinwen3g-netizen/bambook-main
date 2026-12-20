@@ -43,17 +43,17 @@
     {
       "image": "05.webp",
       "target": {
-        "x": 888,
+        "x": 688,
         "y": 96,
-        "width": 524,
-        "height": 85
+        "width": 724,
+        "height": 66
       }
     },
     {
       "image": "06.webp",
       "target": {
-        "x": 1340,
-        "y": 307,
+        "x": 1322,
+        "y": 287,
         "width": 72,
         "height": 32
       }
@@ -80,7 +80,7 @@
       "image": "09.webp",
       "target": {
         "x": 739,
-        "y": 404,
+        "y": 365,
         "width": 291,
         "height": 40
       }
@@ -89,7 +89,7 @@
       "image": "10.webp",
       "target": {
         "x": 374,
-        "y": 507,
+        "y": 468,
         "width": 692,
         "height": 101
       }
@@ -98,7 +98,7 @@
       "image": "11.webp",
       "target": {
         "x": 992,
-        "y": 638,
+        "y": 599,
         "width": 86,
         "height": 40
       }
@@ -106,8 +106,8 @@
     {
       "image": "12.webp",
       "target": {
-        "x": 1372,
-        "y": 315,
+        "x": 1354,
+        "y": 295,
         "width": 41,
         "height": 16
       }
@@ -115,16 +115,16 @@
     {
       "image": "13.webp",
       "target": {
-        "x": 888,
-        "y": 477,
-        "width": 524,
+        "x": 688,
+        "y": 476,
+        "width": 724,
         "height": 24
       }
     },
     {
       "image": "14.webp",
       "target": {
-        "x": 1358,
+        "x": 1322,
         "y": 198,
         "width": 72,
         "height": 32
@@ -224,7 +224,7 @@
       "image": "25.webp",
       "target": {
         "x": 482,
-        "y": 374,
+        "y": 334,
         "width": 476,
         "height": 42
       }
@@ -232,7 +232,68 @@
   ],
   "result": "result.webp",
   "provenance": {
-    "softwareCommit": "9bd30ec74ef20a1ce9d9cf7f72b2859331c64467",
-    "capturedAt": "2026-12-19T23:09:44.209Z"
+    "softwareCommit": "c30e7ce83cc16bb5d7fc2c30dace945fa111f4f3",
+    "capturedAt": "2026-12-20T00:55:20.945Z"
+  },
+  "observed": {
+    "initial": {
+      "wsId": "e83e2415-6906-45f9-bbdf-86f652b48cfc",
+      "targetOrder": {
+        "id": "SO-G-2026-018",
+        "code": "SO-G-2026-018",
+        "due": "2026-11-08",
+        "progress": 59,
+        "owner": "顾言"
+      },
+      "targetInvoice": {
+        "id": "INV-G-2026-0412",
+        "code": "INV-G-2026-0412",
+        "due": "2026-10-15",
+        "open": 42240,
+        "currency": "USD"
+      },
+      "nudges": 0,
+      "teamReports": 0
+    },
+    "weeklyReminderText": "生成上周团队周报（12-07 至 12-13）",
+    "endedWeekStart": "2026-12-07",
+    "dialogValidationText": "督办 顾言 对象：订单 SO-G-2026-018。同一对象未完成前不能重复督办。 操作未完成 请填写督办事项 督办事项 * 写清要对方做什么，2–60 字 完成期限 * 说明 取消 发出督办",
+    "nudgeDue": "2026-12-22",
+    "nudgeTask": {
+      "id": "82e7d5f9-35bc-4346-b14f-61c0d9db745b",
+      "title": "督办：核对 SO-G-2026-018 剩余尾货出货安排并回复客户",
+      "due": "2026-12-22",
+      "by": "周敏"
+    },
+    "dupNudgeStatus": 409,
+    "dupNudgeMessage": {
+      "code": "CONFLICT",
+      "message": "已给 顾言 督办过订单 SO-G-2026-018（督办：核对 SO-G-2026-018 剩余尾货出货安排并回复客户），待对方完成后再督办"
+    },
+    "currentWeekStart": "2026-12-14",
+    "unendedArchiveStatus": 422,
+    "unendedArchiveMessage": {
+      "code": "VALIDATION",
+      "message": "这一周还没结束，结束后才能存档"
+    },
+    "archived": {
+      "weekStart": "2026-12-07",
+      "weekEnd": "2026-12-13",
+      "generatedBy": "周敏",
+      "generatedAt": "2026-12-20T00:54:58.985Z",
+      "scope": "全部成员",
+      "rows": 7,
+      "dupArchiveStatus": 409
+    },
+    "clipboardPreview": "团队周报 · 全部成员（2026-12-07 至 2026-12-13）\n本周：新接订单 0 单（0）；出运 0 票（0）；回款 0；新开发案 0 个；客户跟进 1 次；商机赢单 0、流失 0；完成待办 0 条；督办 0 条、完成 0 条。",
+    "csv": {
+      "name": "团队周报-2026-12-07.csv",
+      "bytes": 728
+    },
+    "salesManageTasksHasNudge": true,
+    "salesBoundary": {
+      "dashTabs": [],
+      "nudgeApiStatus": 403
+    }
   }
 }
