@@ -68,6 +68,7 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
   const parent = source === 'campaign' ? w.market.campaigns.find(x => x.id === parentId) : w.market.shows.find(x => x.id === parentId);
   const convert = (r: MarketLead): ModuleEditorSpec => {
     const same = w.state?.customers.find(c => c.name.trim().toLowerCase() === r.company.trim().toLowerCase());
+    const expectedRevision = w.workspace?.revision;
     return {
       title: '转入 CRM · ' + r.company,
       submitLabel: '转入 CRM',
@@ -91,7 +92,7 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
             customerId: marketText(v, 'customerId') || undefined,
             opportunity: v.withOpportunity ? { title: marketText(v, 'title'), domain: marketText(v, 'domain') as 'garment' | 'fabric', amount: marketText(v, 'amount'), currency: marketText(v, 'currency'), expectedDate: marketText(v, 'expectedDate') } : null,
           },
-        });
+        }, expectedRevision === undefined ? undefined : { expectedRevision });
       },
     };
   };
@@ -118,6 +119,7 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
     <ModuleWorkbench
       title={ui`${parent?.name || uiText('来源未找到')} · 线索`}
       rows={rows}
+      pageSize={20}
       create={can && parent ? leadInput(w, source, parentId) : undefined}
       edit={can ? r => r.status !== 'Converted' ? leadInput(w, source, parentId, r) : undefined : undefined}
       columns={[
@@ -249,6 +251,7 @@ export function MarketingPage() {
     eyebrow={uiText("客户与市场 · 产品画册")}
     tabs={tabs}
     rows={w.market.lookbooks}
+    pageSize={20}
     preview
     create={can ? lookbookInput() : undefined}
     edit={can ? r => r.status === 'Draft' ? lookbookInput(r) : undefined : undefined}

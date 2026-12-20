@@ -67,7 +67,7 @@ describe('营销推广工作台', () => {
     l.status = 'New'; await mount(l.id, `campaign-leads:${c.id}`); await click('转入 CRM');
     const d = document.querySelector('[role="dialog"]')!; expect(d.textContent).toContain(`新建客户：${l.company}`);
     expect((d.querySelector('[aria-label="业务板块"]') as HTMLSelectElement).value).toBe('');
-    await click('转入 CRM', d); expect(bridge.current.run).toHaveBeenCalledWith({ type: 'market.lead.convertToCrm', payload: { id: l.id, customerId: undefined, opportunity: null } });
+    await click('转入 CRM', d); expect(bridge.current.run).toHaveBeenCalledWith({ type: 'market.lead.convertToCrm', payload: { id: l.id, customerId: undefined, opportunity: null } }, { expectedRevision: 1 });
   });
   it.each([true, false])('营销线索发起开发沿用现行 products:write，允许=%s', async allowed => {
     bridge.permissions = ['marketing:read', 'marketing:write', 'relations:read', 'relations:write', 'products:read', allowed ? 'products:write' : 'development:write'];
@@ -197,5 +197,43 @@ describe('营销推广工作台', () => {
     await rerender();
     expect(host.textContent).toContain('1 / 2');
     expect(rowsOf()).toHaveLength(20);
+  });
+
+  it('W126: LeadList 与产品画册按 20 条/页分页且支持翻页', async () => {
+    const c = state.market.campaigns.find(x => x.name.startsWith('AW27'))!;
+    const leadTemplate = state.market.leads.find(x => x.source === 'campaign' && x.parentId === c.id)!;
+    state.market.leads = Array.from({ length: 22 }, (_, i) => ({
+      ...leadTemplate,
+      id: `lead-pg-${i + 1}`,
+      name: `Lead-${String(i + 1).padStart(2, '0')}`,
+      company: `Company-${i + 1}`,
+      status: 'New',
+      followUpDate: `2026-11-${String(Math.min(28, i + 1)).padStart(2, '0')}`,
+    }));
+    await mount(undefined, `campaign-leads:${c.id}`);
+    expect(host.querySelectorAll('.mist-tr')).toHaveLength(20);
+    expect(host.textContent).toContain('1 / 2');
+    await act(async () => (host.querySelector('button[aria-label="下一页"]') as HTMLButtonElement).click());
+    expect(host.textContent).toContain('2 / 2');
+    expect(host.querySelectorAll('.mist-tr')).toHaveLength(2);
+
+    await act(async () => root!.unmount());
+    root = undefined;
+    host.remove();
+
+    const bookTemplate = state.market.lookbooks[0];
+    state.market.lookbooks = Array.from({ length: 22 }, (_, i) => ({
+      ...bookTemplate,
+      id: `book-pg-${i + 1}`,
+      name: `Lookbook-${String(i + 1).padStart(2, '0')}`,
+      status: 'Draft',
+      snapshots: [],
+    }));
+    await mount(undefined, 'lookbooks');
+    expect(host.querySelectorAll('.mist-tr')).toHaveLength(20);
+    expect(host.textContent).toContain('1 / 2');
+    await act(async () => (host.querySelector('button[aria-label="下一页"]') as HTMLButtonElement).click());
+    expect(host.textContent).toContain('2 / 2');
+    expect(host.querySelectorAll('.mist-tr')).toHaveLength(2);
   });
 });

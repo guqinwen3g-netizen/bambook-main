@@ -74,6 +74,7 @@ describe('季节性与趋势', () => {
     await click(button('客户业务', d)); expect(go).toHaveBeenCalledWith('crm', expect.any(String), expect.objectContaining({ customerId: expect.any(String) }));
   });
   it('展会线索：逾期提醒、已转客户直达商机、转入 CRM 走真实命令', async () => {
+    bridge.current.workspace = { id: 'ws-seasons', revision: 7 };
     const pv = show('Première Vision');
     await mount(pv.id, 'shows', 'full');
     const d = host.querySelector(`[data-show-detail="${pv.id}"]`)!;
@@ -85,7 +86,7 @@ describe('季节性与趋势', () => {
     expect(dialog.textContent).toContain('新建客户：Studio Rossi Milano');
     await click(button('转入 CRM', dialog as HTMLElement));
     const lead = state.market.leads.find(l => l.name === 'Anna Rossi')!;
-    expect(bridge.current.run).toHaveBeenCalledWith(expect.objectContaining({ type: 'market.lead.convertToCrm', payload: expect.objectContaining({ id: lead.id }) }));
+    expect(bridge.current.run).toHaveBeenCalledWith(expect.objectContaining({ type: 'market.lead.convertToCrm', payload: expect.objectContaining({ id: lead.id }) }), { expectedRevision: 7 });
   });
   it('旧的展会线索深链落到展会页签', async () => {
     const pv = show('Première Vision');
@@ -302,5 +303,60 @@ describe('季节性与趋势', () => {
     await click(host.querySelector('button[aria-label="下一页"]') as HTMLButtonElement);
     expect(host.textContent).toContain('2 / 2');
     expect(rowsOf('展会列表')).toHaveLength(2);
+  });
+
+  it('W126: 季节详情订单超 6 单显示剩余提示且报价按 20 条/页分页，展会详情线索按 20 条/页分页', async () => {
+    const s = season('AW27');
+    const orderTpl = state.orders[0];
+    state.orders = Array.from({ length: 8 }, (_, i) => ({
+      ...orderTpl,
+      id: `ord-s-${i + 1}`,
+      code: `SO-AW27-${i + 1}`,
+      season: s.code,
+    }));
+    const quoteTpl = state.market.quotations[0];
+    state.market.quotations = Array.from({ length: 22 }, (_, i) => ({
+      ...quoteTpl,
+      id: `qt-s-${i + 1}`,
+      code: `QT-AW27-${String(i + 1).padStart(2, '0')}`,
+      season: s.code,
+      status: 'Draft',
+      convertedOrderId: null,
+    }));
+    await mount(s.id, undefined, 'full');
+    const sd = host.querySelector(`[data-season-detail="${s.id}"]`)!;
+    const biz = sd.querySelector('[data-season-business]')!;
+    expect(biz.textContent).toContain('SO-AW27-6');
+    expect(biz.textContent).not.toContain('SO-AW27-7');
+    const more = sd.querySelector('[data-season-orders-more]')!;
+    expect(more.textContent).toContain('另有 2 单未显示');
+    await click(button('查看全部', more));
+    expect(go).toHaveBeenCalledWith('orders', undefined, undefined);
+
+    expect(biz.querySelectorAll('.mist-quote-line').length).toBe(6 + 20);
+    expect(sd.textContent).toContain('1 / 2');
+    await click(sd.querySelector('button[aria-label="下一页"]') as HTMLButtonElement);
+    expect(sd.textContent).toContain('2 / 2');
+    expect(sd.querySelector('[data-season-business]')!.querySelectorAll('.mist-quote-line').length).toBe(6 + 2);
+
+    await act(async () => root!.unmount());
+    host.remove();
+
+    const pv = show('Première Vision');
+    const leadTpl = state.market.leads.find(l => l.source === 'show' && l.parentId === pv.id)!;
+    state.market.leads = Array.from({ length: 23 }, (_, i) => ({
+      ...leadTpl,
+      id: `sl-pg-${i + 1}`,
+      name: `ShowLead-${String(i + 1).padStart(2, '0')}`,
+      status: 'New',
+      followUpDate: `2026-11-${String(Math.min(28, i + 1)).padStart(2, '0')}`,
+    }));
+    await mount(pv.id, 'shows', 'full');
+    const xd = host.querySelector(`[data-show-detail="${pv.id}"]`)!;
+    expect(xd.querySelectorAll('[data-show-leads] [role="listitem"]')).toHaveLength(20);
+    expect(xd.textContent).toContain('1 / 2');
+    await click(xd.querySelector('button[aria-label="下一页"]') as HTMLButtonElement);
+    expect(xd.textContent).toContain('2 / 2');
+    expect(xd.querySelectorAll('[data-show-leads] [role="listitem"]')).toHaveLength(3);
   });
 });

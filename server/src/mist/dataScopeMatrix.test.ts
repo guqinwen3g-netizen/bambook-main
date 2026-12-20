@@ -818,6 +818,43 @@ describe('contact.delete and market.lead.convertToCrm enforce customer and lead 
       auth.users.get('demo-sales')!.permissions = prevGrants;
     }
   });
+
+  it('W126: unassigned lead (ownerId empty) remains claimable by row-scoped sales (L97), while still blocking out-of-scope ownerId/customerId', async () => {
+    const raw = db.workspaces.get(workspaceId)!.state as any;
+    raw.market.shows = raw.market.shows || [];
+    if (!raw.market.shows.some((s: any) => s.id === 'show-w126')) {
+      raw.market.shows.push({ id: 'show-w126', name: 'W126 展会', location: '上海', seasonId: '', startDate: '2026-10-01', endDate: '2026-10-03', booth: 'B2', attendees: '', cost: '0', currency: 'USD', status: 'Ongoing', fileIds: [], note: '', createdAt: '2026-10-01T00:00:00.000Z', updatedAt: '2026-10-01T00:00:00.000Z' });
+    }
+    raw.market.leads.push(
+      { id: 'lead-w126-unowned', name: 'Mia', company: 'Unowned Pool Co', email: 'mia@pool.test', phone: '', demand: '面料打样', source: 'show', parentId: 'show-w126', customerId: '', followUpDate: '2026-11-01', estimatedValue: '500', actualValue: '0', currency: 'USD', status: 'New', convertedAt: null, ownerId: '', owner: '', note: '共享线索池', fileIds: [], createdAt: '2026-10-13T00:00:00.000Z', updatedAt: '2026-10-13T00:00:00.000Z' },
+      { id: 'lead-w126-unowned-other-cust', name: 'Leo', company: 'Other Cust Lead', email: '', phone: '', demand: '色卡', source: 'show', parentId: 'show-w126', customerId: 'customer-1', followUpDate: '2026-11-01', estimatedValue: '200', actualValue: '0', currency: 'USD', status: 'New', convertedAt: null, ownerId: '', owner: '', note: '', fileIds: [], createdAt: '2026-10-13T00:00:00.000Z', updatedAt: '2026-10-13T00:00:00.000Z' },
+    );
+    const salesGrants = auth.users.get('demo-sales')!.permissions;
+    const prevGrants = [...salesGrants];
+    try {
+      // 仅持 relations:write + marketing:write + seasons:write（模拟受限业务员）
+      auth.users.get('demo-sales')!.permissions = [...new Set([...prevGrants, 'marketing:write', 'seasons:write', 'relations:write'])];
+      // 1) 无主线索仍不可指派给范围外成员（403）
+      await expect(repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: 0,
+        command: { type: 'market.showLead.save', payload: { id: 'lead-w126-unowned', input: { name: 'Mia', company: 'Unowned Pool Co', email: '', phone: '', demand: '面料打样', source: 'show', parentId: 'show-w126', customerId: '', followUpDate: '2026-11-01', estimatedValue: '500', currency: 'USD', ownerId: 'demo-buyer' } } },
+      })).rejects.toMatchObject({ status: 403 });
+      // 2) 无主但预填他人客户的线索不可转入 CRM（404）
+      await expect(repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: 0,
+        command: { type: 'market.lead.convertToCrm', payload: { id: 'lead-w126-unowned-other-cust', opportunity: null } },
+      })).rejects.toMatchObject({ status: 404 });
+      // 3) 无主且未绑定他人客户的线索可正常转入 CRM，新客户归属当前操作人（保留 L97 流程）
+      const ok = await repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: 0,
+        command: { type: 'market.lead.convertToCrm', payload: { id: 'lead-w126-unowned', opportunity: null } },
+      });
+      const newCustId = ok.receipt.result.customerId;
+      expect(db.workspaces.get(workspaceId)!.state.customers.find((c: any) => c.id === newCustId).ownerId).toBe('demo-sales');
+    } finally {
+      auth.users.get('demo-sales')!.permissions = prevGrants;
+    }
+  });
 });
 
 describe('Wave 27 Track 1: platform.fabricCostSnapshots 跨团队读隔离与越权引用拦截', () => {
