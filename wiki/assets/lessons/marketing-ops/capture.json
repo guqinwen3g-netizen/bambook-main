@@ -1,0 +1,637 @@
+{
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 55,
+        "y": 542,
+        "width": 54,
+        "height": 20
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 1289,
+        "y": 123,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 574,
+        "y": 277,
+        "width": 375,
+        "height": 40
+      },
+      "value": "SS27 亚麻系列春季推广"
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 562,
+        "y": 356,
+        "width": 399,
+        "height": 42
+      },
+      "value": "SS27 2027 春夏"
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 574,
+        "y": 437,
+        "width": 375,
+        "height": 40
+      },
+      "value": "北欧与西欧精品女装客户"
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 574,
+        "y": 357,
+        "width": 375,
+        "height": 40
+      },
+      "value": "5000"
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 562,
+        "y": 276,
+        "width": 399,
+        "height": 42
+      },
+      "value": "FB-2701 燕麦色羊毛混纺双面呢"
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 1312,
+        "y": 836,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 280,
+        "y": 542,
+        "width": 760,
+        "height": 64
+      }
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 1038,
+        "y": 481,
+        "width": 104,
+        "height": 20
+      }
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 1038,
+        "y": 512,
+        "width": 104,
+        "height": 20
+      }
+    },
+    {
+      "image": "12.webp",
+      "target": {
+        "x": 1040,
+        "y": 418,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "13.webp",
+      "target": {
+        "x": 1019,
+        "y": 485,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "14.webp",
+      "target": {
+        "x": 1040,
+        "y": 418,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "15.webp",
+      "target": {
+        "x": 1019,
+        "y": 485,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "16.webp",
+      "target": {
+        "x": 979,
+        "y": 418,
+        "width": 113,
+        "height": 40
+      }
+    },
+    {
+      "image": "17.webp",
+      "target": {
+        "x": 482,
+        "y": 496,
+        "width": 476,
+        "height": 20
+      }
+    },
+    {
+      "image": "18.webp",
+      "target": {
+        "x": 1040,
+        "y": 418,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "19.webp",
+      "target": {
+        "x": 921,
+        "y": 418,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "20.webp",
+      "target": {
+        "x": 1316,
+        "y": 129,
+        "width": 82,
+        "height": 40
+      }
+    },
+    {
+      "image": "21.webp",
+      "target": {
+        "x": 574,
+        "y": 309,
+        "width": 375,
+        "height": 40
+      },
+      "value": "Nora Holm"
+    },
+    {
+      "image": "22.webp",
+      "target": {
+        "x": 1312,
+        "y": 836,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "23.webp",
+      "target": {
+        "x": 302,
+        "y": 547,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "24.webp",
+      "target": {
+        "x": 362,
+        "y": 320,
+        "width": 351,
+        "height": 42
+      },
+      "value": "已联系"
+    },
+    {
+      "image": "25.webp",
+      "target": {
+        "x": 802,
+        "y": 548,
+        "width": 113,
+        "height": 40
+      }
+    },
+    {
+      "image": "26.webp",
+      "target": {
+        "x": 594,
+        "y": 776,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "27.webp",
+      "target": {
+        "x": 280,
+        "y": 538,
+        "width": 1118,
+        "height": 64
+      }
+    },
+    {
+      "image": "28.webp",
+      "target": {
+        "x": 398,
+        "y": 587,
+        "width": 92,
+        "height": 40
+      }
+    },
+    {
+      "image": "29.webp",
+      "target": {
+        "x": 727,
+        "y": 302,
+        "width": 351,
+        "height": 66
+      }
+    },
+    {
+      "image": "30.webp",
+      "target": {
+        "x": 504,
+        "y": 187,
+        "width": 83,
+        "height": 42
+      }
+    },
+    {
+      "image": "31.webp",
+      "target": {
+        "x": 1316,
+        "y": 123,
+        "width": 82,
+        "height": 40
+      }
+    },
+    {
+      "image": "32.webp",
+      "target": {
+        "x": 574,
+        "y": 277,
+        "width": 375,
+        "height": 40
+      },
+      "value": "Cedar & Crown SS27 精选画册"
+    },
+    {
+      "image": "33.webp",
+      "target": {
+        "x": 1078,
+        "y": 627,
+        "width": 300,
+        "height": 40
+      }
+    },
+    {
+      "image": "34.webp",
+      "target": {
+        "x": 787,
+        "y": 737,
+        "width": 104,
+        "height": 20
+      }
+    },
+    {
+      "image": "35.webp",
+      "target": {
+        "x": 1021,
+        "y": 183,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "36.webp",
+      "target": {
+        "x": 302,
+        "y": 742,
+        "width": 135,
+        "height": 40
+      }
+    },
+    {
+      "image": "37.webp",
+      "target": {
+        "x": 565,
+        "y": 742,
+        "width": 123,
+        "height": 40
+      }
+    },
+    {
+      "image": "38.webp",
+      "target": {
+        "x": 594,
+        "y": 776,
+        "width": 109,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "74a92ac08b15e8bb4a11a65d2868982a4c3a8359",
+    "capturedAt": "2026-12-20T03:21:03.899Z",
+    "campaignName": "SS27 亚麻系列春季推广",
+    "leadName": "Nora Holm",
+    "lookbookName": "Cedar & Crown SS27 精选画册",
+    "assertions": {
+      "campaignAttachmentImages": [],
+      "campaignEmailCompose": {
+        "inputs": [
+          {
+            "label": "收件人",
+            "val": ""
+          },
+          {
+            "label": "抄送",
+            "val": ""
+          },
+          {
+            "label": "密送",
+            "val": "nora@holm-apparel.example"
+          },
+          {
+            "label": "主题",
+            "val": "SS27 亚麻系列春季推广"
+          },
+          {
+            "label": "上传附件",
+            "val": ""
+          }
+        ],
+        "sendDisabled": true,
+        "sendTitle": "示例邮箱只用于演示，不能发送真实邮件",
+        "footNote": "发送示例邮箱只用于演示，不能发送真实邮件保存草稿公司文件上传附件不使用模板不使用模板询价回复样品寄出通知PI 发送出货通知取消发送：示例邮箱只用于演示，不能发送真实邮件"
+      },
+      "lookbookAttachmentImages": [],
+      "lookbookCsvDownload": {
+        "suggestedFilename": "Cedar & Crown SS27 精选画册.csv",
+        "bytes": 370,
+        "hasProduct1": true,
+        "hasProduct2": true
+      },
+      "lookbookPdfDownload": {
+        "suggestedFilename": "Cedar & Crown SS27 精选画册.pdf",
+        "bytes": 196779,
+        "magic": "%PDF-1.4",
+        "isRealPdf": true
+      },
+      "lookbookEmailCompose": {
+        "inputs": [
+          {
+            "label": "收件人",
+            "val": "emma@cedarcrown.co.uk"
+          },
+          {
+            "label": "主题",
+            "val": "Cedar & Crown SS27 精选画册 · Cedar & Crown"
+          },
+          {
+            "label": "上传附件",
+            "val": ""
+          }
+        ],
+        "chips": [
+          "LB-C846DAF2-Cedar_&_Crown_SS27_精选画册.pdf"
+        ],
+        "sendDisabled": true,
+        "sendTitle": "示例邮箱只用于演示，不能发送真实邮件"
+      },
+      "attachmentBinaryChecks": [
+        {
+          "name": "SS27春季推广海报.png",
+          "status": 200,
+          "bytes": 341682,
+          "type": "PNG"
+        },
+        {
+          "name": "SS27推广执行手册.pdf",
+          "status": 200,
+          "bytes": 805,
+          "type": "PDF"
+        },
+        {
+          "name": "春季色卡参考图.png",
+          "status": 200,
+          "bytes": 53336,
+          "type": "PNG"
+        },
+        {
+          "name": "LB-C846DAF2-Cedar_&_Crown_SS27_精选画册.pdf",
+          "status": 200,
+          "bytes": 196779,
+          "type": "PDF"
+        }
+      ],
+      "positive": {
+        "campaignStatus": "Active",
+        "campaignProductCount": 2,
+        "campaignAttachmentCount": 2,
+        "leadStatus": "Converted",
+        "leadCustomerId": "6891dab3-e843-421e-b7ee-a87692d65115",
+        "leadOpportunityId": "07409557-e4a8-4ad4-82ed-f8ee0527148f",
+        "lookbookStatus": "Prepared",
+        "lookbookProductCount": 2,
+        "lookbookAttachmentCount": 2,
+        "lookbookPdfFileId": "df6edc68-f305-4b8e-88c0-8d09c8a8a3ba",
+        "lookbookPdfServerCheck": {
+          "status": 200,
+          "ct": "application/octet-stream",
+          "bytes": 196779,
+          "magic": "%PDF-",
+          "hex8": "255044462d312e34"
+        },
+        "emailDraftCount": 2,
+        "emailExternalSendCount": 0
+      },
+      "overflow1280": {
+        "campaigns": 0,
+        "leads": 0,
+        "lookbooks": 0,
+        "lookbook_detail": 0
+      },
+      "rbac": {
+        "demo-qc": {
+          "role": "QC",
+          "createButtonHidden": true,
+          "campaignSave": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          },
+          "leadSave": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          },
+          "lookbookPdf": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          },
+          "attachmentSet": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          },
+          "emailDraft": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          }
+        },
+        "demo-warehouse": {
+          "role": "后勤单证",
+          "createButtonHidden": true,
+          "campaignSave": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          },
+          "leadSave": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          },
+          "lookbookPdf": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          },
+          "attachmentSet": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          },
+          "emailDraft": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          }
+        },
+        "demo-finance": {
+          "role": "财务",
+          "createButtonHidden": true,
+          "campaignSave": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          },
+          "leadSave": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          },
+          "lookbookPdf": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          },
+          "attachmentSet": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          },
+          "emailDraft": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          }
+        },
+        "demo-admin": {
+          "role": "公司管理员",
+          "createButtonHidden": true,
+          "campaignSave": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          },
+          "leadSave": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          },
+          "lookbookPdf": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          },
+          "attachmentSet": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          },
+          "emailDraft": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          }
+        },
+        "local-qc": {
+          "role": "质检（本地）",
+          "campaignSave": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          },
+          "leadSave": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          },
+          "lookbookPdf": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          },
+          "attachmentSet": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          },
+          "emailDraft": {
+            "status": 403,
+            "code": "FORBIDDEN",
+            "message": "当前账号没有执行此操作的权限"
+          }
+        },
+        "demo-buyer": {
+          "role": "第二业务员（跨负责人范围检查）",
+          "crossOwnerConvertToCrm": {
+            "status": 200,
+            "code": "",
+            "message": ""
+          }
+        }
+      }
+    }
+  }
+}

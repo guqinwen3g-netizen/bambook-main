@@ -116,6 +116,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-receive-return',
       'tutorial-quote-to-order',
       'tutorial-internal-and-transfer',
+      'tutorial-marketing-ops',
     ],
   },
   sales_manager: {
@@ -165,6 +166,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-internal-and-transfer',
       'tutorial-dashboard-and-datacenter',
       'tutorial-product-archive-ops',
+      'tutorial-marketing-ops',
     ],
   },
   qc: {
@@ -373,6 +375,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-supplier-rate',
     'tutorial-season-crm',
     'tutorial-season-ops',
+    'tutorial-marketing-ops',
   ],
   '40-数字档案产品开发与寻样': [
     'tutorial-product-archive-create',
@@ -424,12 +427,14 @@ export const CHAPTER_LESSONS = {
     'tutorial-sales-shipment-docs-send',
     'tutorial-quote-send',
     'tutorial-purchase-send',
+    'tutorial-marketing-ops',
   ],
   '49-邮件与业务往来': [
     'tutorial-email-workspace-ai-extract',
     'tutorial-quote-send',
     'tutorial-purchase-send',
     'tutorial-sales-shipment-docs-send',
+    'tutorial-marketing-ops',
   ],
   '50-报价版本与订单变更': [
     'tutorial-quote-create-submit',
