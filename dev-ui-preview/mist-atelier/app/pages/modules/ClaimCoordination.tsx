@@ -14,7 +14,7 @@ import { mistMoneyMinor } from '../../../../../server/src/shared/mistWorkspacePu
 import { lcReceiptLinkedTo } from '../../../../../server/src/shared/mistLetterOfCredit';
 import { orderFundingNonCustomerReceiptLimit } from '../../../../../server/src/shared/mistOrderFunding';
 import type { ModuleEditorSpec, ModuleField, ModuleValues } from './ModuleWorkbench';
-import { CONTACT_CHANNELS, CURRENCIES, UNITS } from '../../runtime/tradeOptions';
+import { CONTACT_CHANNELS, CURRENCIES, UNITS, localizedUnitOptions } from '../../runtime/tradeOptions';
 
 const RECOVERY_TONE: Record<ClaimRecovery['state'], Tone> = { Negotiating: 'warn', Agreed: 'accent', Settled: 'ok', Waived: 'neutral', Withdrawn: 'neutral' };
 const RESULT_TONE: Record<ClaimVerifyResult, Tone> = { confirmed: 'bad', partial: 'warn', notConfirmed: 'ok' };
@@ -77,7 +77,7 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
     title: '记录质检核实',
     fields: [
       f('result', '核实结论', 'select', { options: (Object.keys(CLAIM_RESULT_LABEL) as ClaimVerifyResult[]).map(k => ({ value: k, label: CLAIM_RESULT_LABEL[k] })) }),
-      f('scope', '影响范围', 'textarea'), f('affectedQuantity', '影响数量', 'number', { min: 0, step: '1' }), f('unit', '单位', 'choice', { required: false, options: UNITS }),
+      f('scope', '影响范围', 'textarea'), f('affectedQuantity', '影响数量', 'number', { min: 0, step: '1' }), f('unit', '单位', 'choice', { required: false, optionsOf: () => localizedUnitOptions(UNITS) }),
       f('goodsLocation', '货物位置', 'select', { options: (Object.keys(CLAIM_LOCATION_LABEL) as ClaimGoodsLocation[]).map(k => ({ value: k, label: CLAIM_LOCATION_LABEL[k] })) }),
       f('mitigation', '减损措施', 'textarea', { required: false }), f('factoryResponse', '工厂回复', 'textarea', { required: false }),
       f('safety', '涉及安全隐患（需评估停售或召回）', 'checkbox', { required: false }),

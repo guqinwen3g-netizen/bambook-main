@@ -16,7 +16,7 @@ import { purchaseLineAmountMinor } from '../../../../../server/src/shared/mistWo
 import { freeQuantity, fulfillmentPositions, fulfillmentSourceLabel, OTHER_RECEIPT_REASONS, reservationOpen, stockIssueRemaining, stockReservedQuantity } from '../../../../../server/src/shared/mistFulfillment';
 import { stockAgeDays, stockInTransit, stockUnitCost } from '../../../../../server/src/shared/mistStockOperations';
 import {isSampleLoanHold,stockSampleLoanQuantity,stockLoanAdjustedValuationQuantity} from '../../../../../server/src/shared/mistStockSampleLoan';
-import { CURRENCIES, UNITS } from '../../runtime/tradeOptions';
+import { CURRENCIES, UNITS, localizedUnitOptions } from '../../runtime/tradeOptions';
 import { businessDate, businessNow } from '../../runtime/businessClock';
 import type { ClaimInventoryWarehouse } from '../../../../../server/src/shared/mistClaimInventory';
 import { View } from '../../../../../types';
@@ -509,7 +509,7 @@ export function InventoryPage() {
     title: '其他入库', submitLabel: '登记入库',
     sections: [{ id: 'source', label: '来源', fields: ['reason', 'lineId', 'source', 'evidence'] }, { id: 'goods', label: '货物', fields: ['name', 'unit', 'quantity', 'warehouseId', 'location', 'dyeLot', 'shade', 'rolls'] }, { id: 'cost', label: '成本', fields: ['unitCost', 'currency'] }],
     fields: [field('reason', '来源类型', 'select', true, [emptyOption, ...Object.entries(OTHER_RECEIPT_REASONS).map(([value, label]) => ({ value, label }))]), field('lineId', '订单条目', 'select', true, lineOptions), field('source', '来源单位 / 单号'), field('evidence', '入库依据', 'textarea'),
-      field('name', '物料名称'), choiceField('unit', '单位', UNITS), field('quantity', '入库数量', 'number'), ...(activeWarehouses.length ? [field('warehouseId', '仓库', 'select', true, [emptyOption, ...activeWarehouses])] : []), field('location', '库位'), { ...field('dyeLot', '缸号', 'text', false), when: { key: 'lineId', values: fabricLineIds } }, { ...field('shade', '色号', 'text', false), when: { key: 'lineId', values: fabricLineIds } }, { ...field('rolls', '码单（逐卷明细）', 'rolls', false), syncQuantityKey: 'quantity', when: { key: 'lineId', values: fabricLineIds } },
+      field('name', '物料名称'), { ...choiceField('unit', '单位', undefined), optionsOf: () => localizedUnitOptions(UNITS) }, field('quantity', '入库数量', 'number'), ...(activeWarehouses.length ? [field('warehouseId', '仓库', 'select', true, [emptyOption, ...activeWarehouses])] : []), field('location', '库位'), { ...field('dyeLot', '缸号', 'text', false), when: { key: 'lineId', values: fabricLineIds } }, { ...field('shade', '色号', 'text', false), when: { key: 'lineId', values: fabricLineIds } }, { ...field('rolls', '码单（逐卷明细）', 'rolls', false), syncQuantityKey: 'quantity', when: { key: 'lineId', values: fabricLineIds } },
       field('unitCost', '单位成本', 'number', false), { ...choiceField('currency', '币种', CURRENCIES, false, true) }],
     initialValues: { reason: '', lineId: '', source: '', evidence: '', name: '', unit: '', quantity: 0, warehouseId: activeWarehouses.length === 1 ? activeWarehouses[0].value : '', location: activeWarehouses.length === 1 ? warehouseName(activeWarehouses[0].value) : '', dyeLot: '', shade: '', rolls: '', unitCost: '', currency: '' },
     derive: (key, value) => key === 'warehouseId' ? { location: warehouseName(String(value || '')) || '' } : {},

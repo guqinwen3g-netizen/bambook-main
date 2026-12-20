@@ -3,6 +3,7 @@
  * 只是录入时的常用值；保存的仍是文本或代码，服务端校验口径不变（贸易术语代码见 server/src/_shared/incoterm.ts）。
  */
 import { CUSTOMER_PAYMENT_TERMS as SHARED_CUSTOMER_TERMS, paymentTermContract, type PaymentMethod as SharedPaymentMethod } from '../../../../server/src/shared/mistTradeTerms';
+import { uiUnit } from '../../../../services/interfaceLanguage';
 
 export type TradeOption = { value: string; label: string };
 
@@ -200,6 +201,11 @@ export const CUSTOMS_ELEMENT_OPTIONS: Partial<Record<string, TradeOption[]>> = {
 };
 export const DOCUMENT_ISSUERS: TradeOption[] = plain(['中国国际贸易促进委员会', '海关', 'SGS', 'Intertek', 'BV 必维', 'TÜV', '船公司', '货代']);
 export const LC_EXPIRY_PLACES: TradeOption[] = plain(['中国', '受益人所在地', '议付行柜台', '开证行柜台']);
+
+/** 按当前界面语言翻译单位选项的显示标签，保持提交 value 为原始单位字符串。 */
+export function localizedUnitOptions(list: readonly TradeOption[]): TradeOption[] {
+  return list.map(option => ({ value: option.value, label: uiUnit(option.label) }));
+}
 
 /** 常用选项之外保留原值，避免已录入内容被清空。 */
 export function withCurrent<T extends TradeOption>(options: T[], current: string | undefined | null): TradeOption[] {

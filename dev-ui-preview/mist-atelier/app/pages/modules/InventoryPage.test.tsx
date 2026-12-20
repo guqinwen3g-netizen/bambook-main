@@ -837,3 +837,36 @@ it('W118: paginates in-transit factory transfers, resets on filter change, uses 
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W124: localizes Other receipt unit dropdown options dynamically while keeping original unit values', async () => {
+  try {
+    render();
+    await click(getByRole(host, 'button', { name: '其他入库' }));
+    choose(getByRole(host, 'combobox', { name: '来源类型' }) as HTMLSelectElement, 'customer');
+    choose(getByRole(host, 'combobox', { name: '订单条目' }) as HTMLSelectElement, 'lf');
+    typeInto(getByRole(host, 'textbox', { name: '来源单位 / 单号' }) as HTMLInputElement, 'DN-W124');
+    typeInto(getByRole(host, 'textbox', { name: '入库依据' }) as HTMLTextAreaElement, '送货单 W124');
+    await click(getByRole(host, 'button', { name: '下一步' }));
+    // Switch to en-US while the wizard is already open (verifies dynamic optionsOf)
+    await act(async () => { await ensureEnglishCatalogue(); setInterfaceLanguage('en-US'); });
+    render();
+    const unitSelect = getByRole(host, 'combobox', { name: 'Unit' }) as HTMLSelectElement;
+    const unitOptions = [...unitSelect.options].filter(o => o.value && o.value !== '__custom__');
+    expect(unitOptions.length).toBeGreaterThan(10);
+    expect(unitOptions.find(o => o.value === '个')?.textContent).toBe('pcs');
+    for (const opt of unitOptions) {
+      expect(opt.textContent?.trim().length, opt.value).toBeGreaterThan(0);
+      expect(/[\u4e00-\u9fff]/.test(opt.textContent || ''), `${opt.value} -> ${opt.textContent}`).toBe(false);
+    }
+    // Switching back to zh-CN while open restores Chinese labels and preserves raw values
+    await act(async () => { setInterfaceLanguage('zh-CN'); });
+    render();
+    const zhUnitSelect = getByRole(host, 'combobox', { name: '单位' }) as HTMLSelectElement;
+    const zhUnitOptions = [...zhUnitSelect.options].filter(o => o.value && o.value !== '__custom__');
+    expect(zhUnitOptions.find(o => o.value === '个')?.textContent).toBe('个');
+    expect(zhUnitOptions.find(o => o.value === '米')?.textContent).toBe('米');
+  } finally {
+    act(() => setInterfaceLanguage('zh-CN'));
+    localStorage.removeItem('bambook.device.locale');
+  }
+});

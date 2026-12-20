@@ -1443,3 +1443,30 @@ it('W122 S7: rejects classification edit and void when the source record changed
     payload: expect.objectContaining({ id: 'cls-2' }),
   }), expect.anything());
 });
+
+it('W124: localizes legal and secondary unit dropdowns dynamically in classification dialog while keeping raw values', async () => {
+  await act(async () => { await ensureEnglishCatalogue(); setInterfaceLanguage('en-US'); });
+  try {
+    render(undefined, 'hs');
+    await click(getAllByRole(host, 'button', { name: 'Create new classification' })[0]);
+    const dialog = getByRole(document.body, 'dialog');
+    for (const label of ['Primary statutory unit', 'Secondary statutory unit']) {
+      const sel = getByRole(dialog, 'combobox', { name: label }) as HTMLSelectElement;
+      const opts = [...sel.options].filter(o => o.value);
+      expect(opts.find(o => o.value === '个')?.textContent, label).toBe('pcs');
+      for (const opt of opts) {
+        expect(opt.textContent?.trim().length, `${label}:${opt.value}`).toBeGreaterThan(0);
+        expect(/[\u4e00-\u9fff]/.test(opt.textContent || ''), `${label}:${opt.value} -> ${opt.textContent}`).toBe(false);
+      }
+    }
+    await act(async () => { setInterfaceLanguage('zh-CN'); });
+    render(undefined, 'hs');
+    for (const label of ['法定第一单位', '法定第二单位']) {
+      const sel = getByRole(dialog, 'combobox', { name: label }) as HTMLSelectElement;
+      expect([...sel.options].find(o => o.value === '个')?.textContent, label).toBe('个');
+    }
+  } finally {
+    act(() => setInterfaceLanguage('zh-CN'));
+    localStorage.removeItem('bambook.device.locale');
+  }
+});

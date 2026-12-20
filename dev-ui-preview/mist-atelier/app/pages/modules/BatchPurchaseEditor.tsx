@@ -34,7 +34,7 @@ import { isDomesticSupplier, procurementCurrencyProblem } from '../../../../../s
 import { productionSupplierUnavailableReason } from '../../../../../server/src/shared/mistSupplierStatus';
 import { relationHoldReason } from '../../../../../server/src/shared/mistRelationHold';
 import { uiText, ui } from '../../../../../services/interfaceLanguage';
-import { CURRENCIES, SUPPLIER_PAYMENT_TERMS, UNITS } from '../../runtime/tradeOptions';
+import { CURRENCIES, SUPPLIER_PAYMENT_TERMS, UNITS, localizedUnitOptions } from '../../runtime/tradeOptions';
 import { OptionInput } from '../OptionInput';
 import { PresetTextInput } from './SpecInputs';
 import { useUnsavedGuard } from './useUnsavedGuard';
@@ -474,7 +474,7 @@ export function BatchPurchaseEditor({
       render: row => (
         <OptionInput
           ariaLabel={`${row.orderCode} ${row.name} 单位`}
-          options={UNITS}
+          options={localizedUnitOptions(UNITS)}
           value={row.unit}
           disabled={!row.checked}
           onChange={v => updateRow(row.lineId, { unit: v })}

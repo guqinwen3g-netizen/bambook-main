@@ -179,7 +179,7 @@ export function uiText<T>(source: T): T {
   return (source.slice(0, source.length - source.trimStart().length) + translated + source.slice(source.trimEnd().length)) as T;
 }
 
-/** Translate a measurement unit label, mapping count units ('个' / '项' / '票') instead of empty KPI counter suffixes. */
+/** Translate a measurement unit label, mapping count/charge units ('个' / '项' / '票' / '批' / '次' / '柜') instead of empty KPI counter suffixes or missing single-char keys. */
 export function uiUnit(unit?: string | null): string {
   const raw = (unit ?? '').trim();
   if (!raw) return '';
@@ -187,6 +187,9 @@ export function uiUnit(unit?: string | null): string {
   if (raw === '个') return 'pcs';
   if (raw === '项') return 'items';
   if (raw === '票') return 'shipments';
+  if (raw === '批') return 'batches';
+  if (raw === '次') return 'times';
+  if (raw === '柜') return 'containers';
   return uiText(raw).trim();
 }
 

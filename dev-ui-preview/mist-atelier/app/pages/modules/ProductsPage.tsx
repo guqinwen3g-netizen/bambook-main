@@ -9,7 +9,7 @@ import { PRODUCT_SPEC_FIELDS, type MarketProduct, type MarketSupplier } from '..
 import { supplierBusinessDay, productionSupplierUnavailableReason } from '../../../../../server/src/shared/mistSupplierStatus';
 import { PRODUCT_CATEGORY_LABEL, ProductProfile, ProductThumb, useProductImage, productPriceText, productSpecSummary } from './ProductParts';
 import { ModuleWorkbench, type ModuleEditorSpec, type ModuleField } from './ModuleWorkbench';
-import { COMMON_COLORS, CURRENCIES, FABRIC_WEIGHT_PRESETS, FABRIC_WIDTH_PRESETS, FINISHES, GARMENT_CATEGORIES, TRIM_SIZES, TRIM_TYPES, UNITS, WEAVES, YARN_COUNTS, seasonOptions } from '../../runtime/tradeOptions';
+import { COMMON_COLORS, CURRENCIES, FABRIC_WEIGHT_PRESETS, FABRIC_WIDTH_PRESETS, FINISHES, GARMENT_CATEGORIES, TRIM_SIZES, TRIM_TYPES, UNITS, WEAVES, YARN_COUNTS, localizedUnitOptions, seasonOptions } from '../../runtime/tradeOptions';
 import {
   MarketActionEditor,
   MarketAttachments,
@@ -117,7 +117,7 @@ export function ProductPage() {
         marketField('season', '季节编码', { type: 'choice', options: seasonOptions(businessNow().getFullYear(), w.market.seasons) }),
         marketField('supplierId', '供应商', { type: 'select', options: [{ value: '', label: '未指定' }, ...productSupplierOptions(w.market.suppliers, row?.supplierId)] }),
         marketField('supplierCode', '供应商产品编码'), marketField('composition', '材质与成分', { type: 'composition' }), marketField('specification', '规格', { type: 'textarea' }),
-        marketField('color', '颜色', { type: 'preset', options: COMMON_COLORS }), marketField('unit', '计量单位', { required: true, type: 'choice', options: UNITS }),
+        marketField('color', '颜色', { type: 'preset', options: COMMON_COLORS }), marketField('unit', '计量单位', { required: true, type: 'choice', optionsOf: () => localizedUnitOptions(UNITS) }),
         marketField('cost', '成本单价', { required: true }), marketField('currency', '币种', { required: true, type: 'choice', options: CURRENCIES, strict: true }),
         marketField('refPrice', '参考价'), marketField('note', '备注', { type: 'textarea' }),
       ],
