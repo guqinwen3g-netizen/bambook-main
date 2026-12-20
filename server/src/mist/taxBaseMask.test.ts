@@ -186,3 +186,26 @@ it('does not expose unredactable tax originals via file metadata, shared referen
   expect(canReadFile(state, actor([...FIN, 'sensitive:tax_base']), 'rebate-original', empty)).toBe(true);
   expect(state.files.some(file => file.id === 'vat-original')).toBe(true);
 });
+
+it('W150: masks note, voided.reason and invoiceTypeHistory.reason for bills reclassified from vat-special to non-vat-special with taxAmount=0', () => {
+  const { state } = filed();
+  const bill = state.payables!.bills[0];
+  bill.invoiceType = 'commercial';
+  bill.taxAmount = 0;
+  bill.taxRate = '';
+  bill.note = '原专票税额 13000.00';
+  bill.state = 'void';
+  bill.voided = { at: '2026-10-18T00:00:00Z', actor: '林舒', reason: '冲销原税额 13000.00' };
+  bill.invoiceTypeHistory = [
+    { invoiceType: 'vat-special', fileIds: ['vat-original'], reason: '专票登记 13000', at: '2026-10-10T00:00:00Z', actor: '林舒' },
+    { previousType: 'vat-special', invoiceType: 'commercial', fileIds: [], reason: '改核普通 13000', at: '2026-10-18T00:00:00Z', actor: '林舒' },
+  ];
+  const masked = projectState(state, actor(FIN), empty).state;
+  const full = projectState(state, actor([...FIN, 'sensitive:tax_base']), empty).state;
+  expect(masked.payables!.bills[0]).toMatchObject({ note: '', voided: { at: '2026-10-18T00:00:00Z', actor: '林舒', reason: '' } });
+  expect(masked.payables!.bills[0].invoiceTypeHistory!.map(e => e.reason)).toEqual(['', '']);
+  expect(leaks(masked.payables!.bills[0])).toEqual([]);
+  expect(full.payables!.bills[0].note).toBe('原专票税额 13000.00');
+  expect(full.payables!.bills[0].voided!.reason).toBe('冲销原税额 13000.00');
+  expect(full.payables!.bills[0].invoiceTypeHistory!.map(e => e.reason)).toEqual(['专票登记 13000', '改核普通 13000']);
+});

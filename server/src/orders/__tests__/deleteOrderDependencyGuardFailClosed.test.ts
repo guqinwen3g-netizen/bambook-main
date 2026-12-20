@@ -274,4 +274,71 @@ describe('★ B14：DEPENDENCY_CHECK_FAILED 的注册表条目（503 + 可行动
     const res = await deleteOrder({ prisma: s.prisma, orderId: ORDER_ID });
     expect(res.error?.message).toBe(lookupErrorCode('DEPENDENCY_CHECK_FAILED')!.message);
   });
+
+  it('W150: locks the target Order row with FOR UPDATE before reading order state and all 6 dependency counts', async () => {
+    const trace: string[] = [];
+    const lockedSql: string[] = [];
+    const lockedValues: unknown[][] = [];
+    const counts: Record<string, { count: () => Promise<number> }> = {};
+    for (const model of GUARD_MODELS) {
+      counts[model] = {
+        count: async () => {
+          trace.push(`count:${model}`);
+          return 0;
+        },
+      };
+    }
+    const order = { id: ORDER_ID, status: 'Pending', deletedAt: null as bigint | null, createdAt: BigInt(0), updatedAt: BigInt(0) };
+    const tx: any = {
+      $queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
+        const sql = strings.reduce((acc, part, idx) => `${acc}${part}${idx < values.length ? '?' : ''}`, '');
+        lockedSql.push(sql);
+        lockedValues.push(values);
+        trace.push('lock:order');
+        return [{ id: ORDER_ID }];
+      },
+      order: {
+        findUnique: async () => { trace.push('findUnique:order'); return order; },
+        update: async ({ data }: any) => { trace.push('update:order'); return { ...order, ...data, lines: [] }; },
+      },
+      entityLink: { findMany: async () => [], update: async () => ({}) },
+      entityReference: { findMany: async () => [], update: async () => ({}) },
+      quotation: { updateMany: async () => ({ count: 0 }) },
+      orderShipmentBatch: { ...counts.orderShipmentBatch, updateMany: async () => ({ count: 0 }) },
+      auditLog: { create: async ({ data }: any) => data },
+      invoice: counts.invoice,
+      invoiceOrderAllocation: counts.invoiceOrderAllocation,
+      shipment: counts.shipment,
+      shipmentOrderAllocation: counts.shipmentOrderAllocation,
+      paymentVoucher: counts.paymentVoucher,
+    };
+    const prisma: any = { $transaction: async (fn: any) => fn(tx) };
+
+    const res = await deleteOrder({ prisma, orderId: ORDER_ID, actorId: 'u1' });
+    expect(res.ok).toBe(true);
+    expect(lockedSql).toHaveLength(1);
+    expect(lockedSql[0]).toMatch(/SELECT\s+"id"\s+FROM\s+"Order"\s+WHERE\s+"id"\s*=\s*\?\s+FOR\s+UPDATE/i);
+    expect(lockedValues).toEqual([[ORDER_ID]]);
+    expect(trace[0]).toBe('lock:order');
+    expect(trace[1]).toBe('findUnique:order');
+    for (const model of GUARD_MODELS) {
+      expect(trace.indexOf('lock:order')).toBeLessThan(trace.indexOf(`count:${model}`));
+    }
+
+    // Row missing after lock keeps 404 ORDER_NOT_FOUND and never updates Order
+    trace.length = 0;
+    tx.order.findUnique = async () => null;
+    const missing = await deleteOrder({ prisma, orderId: ORDER_ID, actorId: 'u1' });
+    expect(missing.ok).toBe(false);
+    expect(missing.error?.code).toBe('ORDER_NOT_FOUND');
+    expect(trace).not.toContain('update:order');
+
+    // Already soft-deleted row keeps 409 ORDER_ALREADY_DELETED and never updates Order
+    trace.length = 0;
+    tx.order.findUnique = async () => ({ ...order, deletedAt: BigInt(123) });
+    const deleted = await deleteOrder({ prisma, orderId: ORDER_ID, actorId: 'u1' });
+    expect(deleted.ok).toBe(false);
+    expect(deleted.error?.code).toBe('ORDER_ALREADY_DELETED');
+    expect(trace).not.toContain('update:order');
+  });
 });

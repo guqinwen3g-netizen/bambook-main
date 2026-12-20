@@ -219,6 +219,10 @@ export async function deleteOrder(params: DeleteOrderParams): Promise<DeleteOrde
 
   try {
     const result = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      // 与 transitionOrderStatus 同口径：先锁定目标订单行，再读状态与六路依赖计数，消除并发删单/插依赖的 TOCTOU 竞态。
+      if (typeof tx.$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${orderId} FOR UPDATE`;
+      }
       const existing = await tx.order.findUnique({ where: { id: orderId } });
       if (!existing) {
         throw Object.assign(new Error(`Order ${orderId} not found`), { code: 'ORDER_NOT_FOUND', statusCode: 404 });
