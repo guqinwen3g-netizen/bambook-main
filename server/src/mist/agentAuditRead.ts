@@ -242,7 +242,7 @@ export function projectAgentAudit(a: AgentCommandAudit, input: { actor:TokenPayl
     if(proven&&referencesVisible(proven,known,seen,hiddenIds))projectedPayload=a.command.type==='agent.proposal.create'?{command:{type:body.type,payload:proven}}:proven;
   }
   // 原始填写里的专票税额 / 税率、退税核准与到账金额属于计税依据：无 sensitive:tax_base 时不回传（含本人与全量审计读者）。
-  if(projectedPayload&&!hasScope(actor,'sensitive:tax_base' as any))projectedPayload=a.command.type==='agent.proposal.create'?maskTaxBaseInput(body.type,projectedPayload):maskTaxBaseInput(a.command.type,projectedPayload);
+  if(projectedPayload&&!hasScope(actor,'sensitive:tax_base' as any))projectedPayload=maskTaxBaseInput(a.command.type,projectedPayload);
   // 采购单价与询价报价属于采购商业敏感信息（H2）：无采购写权限且无 reports:admin 时审计输入里同样不回传明文单价。
   if(projectedPayload&&!canReadProcurementPrice(actor))projectedPayload=a.command.type==='agent.proposal.create'?maskProcurementPriceInput(body.type,projectedPayload):maskProcurementPriceInput(a.command.type,projectedPayload);
   const commandRestricted=!projectedPayload||!same(projectedPayload,a.command.payload),commandAvailable=projectedPayload!==undefined;

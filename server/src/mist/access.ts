@@ -256,14 +256,78 @@ export function maskProcurementPriceInput(type: string, payload: Record<string, 
 }
 /** 命令输入里属于计税依据的字段：专票税额、税率；退税核准额与到账勾稽额。 */
 const TAX_INPUT_KEYS = new Set(['taxAmount', 'taxRate']);
-export function maskTaxBaseInput(type: string, payload: Record<string, unknown>): Record<string, unknown> {
-  const rebateAmounts = type.startsWith('rebate.claim.');
-  const billCmd = type.startsWith('payable.bill.');
-  const strip = (value: unknown, key?: string): unknown => typeof value === 'string'
-    ? (isTaxBaseCommand(type) ? maskTaxBaseText(value) : (billCmd && key !== 'invoiceNo') ? maskBillTaxBaseText(value) : value)
-    : Array.isArray(value) ? value.map(item => strip(item))
-    : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).filter(([k]) => !TAX_INPUT_KEYS.has(k) && !(rebateAmounts && (k === 'amount' || k === 'receiptId'))).map(([k, item]) => [k, strip(item, k)])) : value;
-  return strip(payload) as Record<string, unknown>;
+const MAX_TAX_BASE_UNWRAP_DEPTH = 8;
+type TaxBaseMaskMode = 'rebate' | 'rebate-claim' | 'bill' | 'tax-keys' | 'strict';
+function resolveTaxBaseMaskMode(type: string): TaxBaseMaskMode {
+  if (type.startsWith('rebate.claim.')) return 'rebate-claim';
+  if (isTaxBaseCommand(type)) return 'rebate';
+  if (type.startsWith('payable.bill.')) return 'bill';
+  return 'tax-keys';
+}
+function stripTaxBaseValue(value: unknown, mode: TaxBaseMaskMode, key?: string): unknown {
+  if (typeof value === 'string') {
+    if (mode === 'strict') return maskBillTaxBaseText(maskTaxBaseText(value));
+    if (mode === 'rebate' || mode === 'rebate-claim') return maskTaxBaseText(value);
+    if (mode === 'bill' && key !== 'invoiceNo') return maskBillTaxBaseText(value);
+    return value;
+  }
+  if (Array.isArray(value)) return value.map(item => stripTaxBaseValue(item, mode));
+  if (value && typeof value === 'object') {
+    const dropAmount = mode === 'rebate-claim' || mode === 'strict';
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(([k]) => !TAX_INPUT_KEYS.has(k) && !(dropAmount && (k === 'amount' || k === 'receiptId')))
+        .map(([k, item]) => [k, stripTaxBaseValue(item, mode, k)]),
+    );
+  }
+  return value;
+}
+function unwrapProposalTaxBaseMode(payload: Record<string, unknown>, depth: number): TaxBaseMaskMode {
+  let cursor: Record<string, unknown> | undefined = payload;
+  let cursorDepth = depth;
+  while (cursorDepth < MAX_TAX_BASE_UNWRAP_DEPTH) {
+    const cmd = cursor?.command;
+    if (!cmd || typeof cmd !== 'object' || Array.isArray(cmd)) return 'tax-keys';
+    const cmdRecord = cmd as Record<string, unknown>;
+    const nextType = typeof cmdRecord.type === 'string' ? cmdRecord.type : '';
+    if (nextType !== 'agent.proposal.create') return resolveTaxBaseMaskMode(nextType);
+    cursorDepth++;
+    const nextPayload = cmdRecord.payload;
+    cursor = nextPayload && typeof nextPayload === 'object' && !Array.isArray(nextPayload)
+      ? nextPayload as Record<string, unknown>
+      : undefined;
+  }
+  // 超过最大嵌套深度时失败关闭，防止恶意多层嵌套绕过脱敏或引发栈溢出。
+  return 'strict';
+}
+export function maskTaxBaseInput(type: string, payload: Record<string, unknown>, depth = 0): Record<string, unknown> {
+  if (depth >= MAX_TAX_BASE_UNWRAP_DEPTH) return stripTaxBaseValue(payload, 'strict') as Record<string, unknown>;
+  if (type === 'agent.proposal.create') {
+    const outerMode = unwrapProposalTaxBaseMode(payload, depth);
+    const dropOuterAmount = outerMode === 'rebate-claim' || outerMode === 'strict';
+    return Object.fromEntries(
+      Object.entries(payload).flatMap(([k, item]): Array<[string, unknown]> => {
+        if (k === 'command' && item && typeof item === 'object' && !Array.isArray(item)) {
+          const innerCmd = item as Record<string, unknown>;
+          const innerType = typeof innerCmd.type === 'string' ? innerCmd.type : '';
+          const maskedInner = Object.fromEntries(
+            Object.entries(innerCmd).flatMap(([ik, iv]): Array<[string, unknown]> => {
+              if (ik === 'type') return [[ik, iv]];
+              if (ik === 'payload' && iv && typeof iv === 'object' && !Array.isArray(iv)) {
+                return [[ik, maskTaxBaseInput(innerType, iv as Record<string, unknown>, depth + 1)]];
+              }
+              if (TAX_INPUT_KEYS.has(ik) || (dropOuterAmount && (ik === 'amount' || ik === 'receiptId'))) return [];
+              return [[ik, stripTaxBaseValue(iv, outerMode, ik)]];
+            }),
+          );
+          return [[k, maskedInner]];
+        }
+        if (TAX_INPUT_KEYS.has(k) || (dropOuterAmount && (k === 'amount' || k === 'receiptId'))) return [];
+        return [[k, stripTaxBaseValue(item, outerMode, k)]];
+      }),
+    );
+  }
+  return stripTaxBaseValue(payload, resolveTaxBaseMaskMode(type)) as Record<string, unknown>;
 }
 /** 被退税到账勾稽占用的到账流水：金额即国库退税到账额。 */
 export function rebateReceiptIds(state: MistState): Set<string> {

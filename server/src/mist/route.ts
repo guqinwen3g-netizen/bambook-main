@@ -1678,11 +1678,18 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     const releaseUserSlot=acquireAssistantUserSlot(userKey);
     try{
       const body=withResponseLocale(req.body,req.get('X-Bambook-Locale'));
+      const hasSingleTxContinuation=typeof repository.authorizeAssistantContinuation==='function';
       const canUseLightweightContinuation=isAssistantFastContinuationBody(body)
-        &&typeof repository.authorizeAssistantStatus==='function'
-        &&typeof repository.revisionOf==='function';
+        &&(hasSingleTxContinuation||(typeof repository.authorizeAssistantStatus==='function'&&typeof repository.revisionOf==='function'));
       const context=canUseLightweightContinuation
         ? await(async()=>{
+            if(hasSingleTxContinuation){
+              const auth=await repository.authorizeAssistantContinuation(current,req.params.id);
+              return{
+                workspace:{id:auth.id,name:'',revision:auth.revision,ownerId:auth.actor.userId,access:{role:'member' as const,canManageMembers:false,hidden:[]},state:{} as any},
+                actor:auth.actor,
+              };
+            }
             await repository.authorizeAssistantStatus(current,req.params.id);
             const freshActor=typeof repository.currentActor==='function'?await repository.currentActor(current,'ai:chat'):current;
             const head=await repository.revisionOf(current,req.params.id);

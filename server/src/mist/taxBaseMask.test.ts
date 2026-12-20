@@ -209,3 +209,173 @@ it('W150: masks note, voided.reason and invoiceTypeHistory.reason for bills recl
   expect(full.payables!.bills[0].voided!.reason).toBe('冲销原税额 13000.00');
   expect(full.payables!.bills[0].invoiceTypeHistory!.map(e => e.reason)).toEqual(['专票登记 13000', '改核普通 13000']);
 });
+
+it('W153-P2-14: maskTaxBaseInput recursively unwraps agent.proposal.create with depth limit and protects audit reads', async () => {
+  const { maskTaxBaseInput } = await import('./access');
+  // 1) 单层包裹 rebate.claim.*
+  const rebateWrapped = maskTaxBaseInput('agent.proposal.create', {
+    command: {
+      type: 'rebate.claim.receive',
+      payload: { id: 'c-1', receiptId: 'r-tax', amount: 11800, taxAmount: 13000, taxRate: '13%', reason: '到账 11800.00 CNY' },
+    },
+    summary: ['退税到账 11800.00 CNY'],
+    amount: 11800,
+  });
+  expect(rebateWrapped).toEqual({
+    command: { type: 'rebate.claim.receive', payload: { id: 'c-1', reason: '到账 已隐藏' } },
+    summary: ['退税到账 已隐藏'],
+  });
+  expect(leaks(rebateWrapped)).toEqual([]);
+
+  // 2) 单层包裹 payable.bill.*（保留 invoiceNo 与 amount，剥离 taxAmount/taxRate，脱敏 note/summary）
+  const billWrapped = maskTaxBaseInput('agent.proposal.create', {
+    command: {
+      type: 'payable.bill.register',
+      payload: { invoiceNo: '0451009', amount: 113000, taxAmount: 13000, taxRate: '13%', note: '价税合计 113000；税额 13000 元；税率 13%' },
+    },
+    summary: ['登记专票 0451009，税额 13000.00 CNY'],
+  });
+  expect(billWrapped).toEqual({
+    command: {
+      type: 'payable.bill.register',
+      payload: { invoiceNo: '0451009', amount: 113000, note: '价税合计 113000；已隐藏；已隐藏' },
+    },
+    summary: ['登记专票 0451009，已隐藏'],
+  });
+  expect(leaks(billWrapped)).toEqual([]);
+
+  // 3) 多层嵌套 agent.proposal.create 仍完整递归脱敏
+  const nestedRebate = maskTaxBaseInput('agent.proposal.create', {
+    command: {
+      type: 'agent.proposal.create',
+      payload: {
+        command: {
+          type: 'rebate.claim.approve',
+          payload: { id: 'c-2', amount: 12000, ref: '核准 01', reason: '核准 12000.00 CNY' },
+        },
+        summary: ['外层退税 12000.00 CNY'],
+      },
+    },
+    summary: ['最外层 12000.00 CNY'],
+  });
+  expect(nestedRebate).toEqual({
+    command: {
+      type: 'agent.proposal.create',
+      payload: {
+        command: {
+          type: 'rebate.claim.approve',
+          payload: { id: 'c-2', ref: '核准 01', reason: '核准 已隐藏' },
+        },
+        summary: ['外层退税 已隐藏'],
+      },
+    },
+    summary: ['最外层 已隐藏'],
+  });
+  expect(leaks(nestedRebate)).toEqual([]);
+
+  // 4) 超出深度上限（10 层）触发 fail-closed，不爆栈且完整脱敏
+  let deep: Record<string, unknown> = {
+    command: {
+      type: 'rebate.claim.receive',
+      payload: { id: 'c-deep', receiptId: 'r-tax', amount: 11800, taxAmount: 13000, taxRate: '13%', note: '税额 13000；到账 11800.00 CNY' },
+    },
+  };
+  for (let i = 0; i < 10; i++) {
+    deep = { command: { type: 'agent.proposal.create', payload: deep }, summary: ['深层 12000.00 CNY；税额 13000'] };
+  }
+  const deepMasked = maskTaxBaseInput('agent.proposal.create', deep);
+  expect(leaks(deepMasked)).toEqual([]);
+  expect(JSON.stringify(deepMasked)).not.toContain('r-tax');
+
+  // 5) projectAgentAudit：嵌套 agent.proposal.create fail-closed 不泄漏；单层 agent.proposal.create（payable.bill.* / rebate.claim.*）完整脱敏，持码人保留原值
+  const { state, id } = filed();
+  const after = structuredClone(state);
+  const user = actor(FIN), project = (s: MistState) => projectState(s, user, empty).state;
+  const holder = actor([...FIN, 'sensitive:tax_base']), holderProject = (s: MistState) => projectState(s, holder, empty).state;
+  const billNestedAudit = createAgentCommandAudit({
+    workspaceId: 'w', requestId: 'op-nested-bill', at: '2026-10-17T04:00:00Z',
+    actor: { id: 'reader', name: 'reader' }, source: 'agent', agentSessionId: 's', phase: 'proposed',
+    command: {
+      type: 'agent.proposal.create',
+      payload: {
+        command: {
+          type: 'agent.proposal.create',
+          payload: {
+            command: {
+              type: 'payable.bill.register',
+              payload: { supplierId: 's', invoiceNo: '0451001', amount: 113000, taxAmount: 13000, taxRate: '13%', note: '税额 13000' },
+            },
+            summary: ['专票税率 13%'],
+          },
+        },
+        summary: ['顶层专票税额 13000 元'],
+      },
+    },
+    requestedRevision: 0, baseRevision: 0, committedRevision: 1, before: state, after,
+  });
+  const maskedNestedView = projectAgentAudit(billNestedAudit, {
+    actor: user, current: after, visible: project(after), project,
+    permission: c => mistCommandPermission(c), unrestricted: true, offset: 0, limit: 50, includeCommand: true,
+  });
+  expect(maskedNestedView.commandAvailable).toBe(false);
+  expect(maskedNestedView.command.payload).toBeUndefined();
+  expect(leaks(maskedNestedView)).toEqual([]);
+
+  // 单层 payable.bill.register 包裹审计（赋予 suppliers:read 以通过 referencesVisible，验证 payload 与顶层 summary 完整脱敏）
+  const billSupplierId = state.payables!.bills[0].supplierId;
+  const billReader = actor([...FIN, 'suppliers:read']), billReaderProject = (s: MistState) => projectState(s, billReader, empty).state;
+  const billHolder = actor([...FIN, 'suppliers:read', 'sensitive:tax_base']), billHolderProject = (s: MistState) => projectState(s, billHolder, empty).state;
+  const billWrapAudit = createAgentCommandAudit({
+    workspaceId: 'w', requestId: 'op-wrap-bill', at: '2026-10-17T04:00:00Z',
+    actor: { id: 'reader', name: 'reader' }, source: 'agent', agentSessionId: 's', phase: 'proposed',
+    command: {
+      type: 'agent.proposal.create',
+      payload: {
+        command: {
+          type: 'payable.bill.register',
+          payload: { supplierId: billSupplierId, invoiceNo: '0451001', amount: 113000, taxAmount: 13000, taxRate: '13%', note: '税额 13000' },
+        },
+        summary: ['顶层专票税额 13000 元，税率 13%'],
+      },
+    },
+    requestedRevision: 0, baseRevision: 0, committedRevision: 1, before: state, after,
+  });
+  const maskedBillView = projectAgentAudit(billWrapAudit, {
+    actor: billReader, current: after, visible: billReaderProject(after), project: billReaderProject,
+    permission: c => mistCommandPermission(c), unrestricted: true, offset: 0, limit: 50, includeCommand: true,
+  });
+  expect(leaks(maskedBillView)).toEqual([]);
+  expect(maskedBillView.command.payload).toEqual({
+    command: {
+      type: 'payable.bill.register',
+      payload: { supplierId: billSupplierId, invoiceNo: '0451001', amount: 113000, note: '已隐藏' },
+    },
+    summary: ['顶层专票已隐藏，已隐藏'],
+  });
+  const holderBillView = projectAgentAudit(billWrapAudit, {
+    actor: billHolder, current: after, visible: billHolderProject(after), project: billHolderProject,
+    permission: c => mistCommandPermission(c), unrestricted: true, offset: 0, limit: 50, includeCommand: true,
+  });
+  expect((holderBillView.command.payload as any).command.payload).toMatchObject({ taxAmount: 13000, taxRate: '13%' });
+
+  // 单层 rebate.claim.approve 包裹审计
+  const rebateAudit = createAgentCommandAudit({
+    workspaceId: 'w', requestId: 'op-rebate-wrap', at: '2026-10-17T04:00:00Z',
+    actor: { id: 'reader', name: 'reader' }, source: 'agent', agentSessionId: 's', phase: 'proposed',
+    command: {
+      type: 'agent.proposal.create',
+      payload: {
+        command: { type: 'rebate.claim.approve', payload: { id, amount: 12000, ref: '核准 01' } },
+        summary: ['核准退税 12000.00 CNY'],
+      },
+    },
+    requestedRevision: 0, baseRevision: 0, committedRevision: 1, before: state, after,
+  });
+  const maskedRebateView = projectAgentAudit(rebateAudit, {
+    actor: user, current: after, visible: project(after), project,
+    permission: c => mistCommandPermission(c), unrestricted: true, offset: 0, limit: 50, includeCommand: true,
+  });
+  expect(leaks(maskedRebateView)).toEqual([]);
+  expect((maskedRebateView.command.payload as any).summary).toEqual(['核准退税 已隐藏']);
+  expect((maskedRebateView.command.payload as any).command.payload).toEqual({ id, ref: '核准 01' });
+});
