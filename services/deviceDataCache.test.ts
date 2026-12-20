@@ -23,5 +23,9 @@ describe('deviceDataCache architecture', () => {
     expect(storageSource).not.toContain('pdml:raw:fabrics');
     expect(storageSource).not.toContain('BambookDeviceCacheDB');
   });
+
+  it('resets opening promise on onversionchange so future opens recover after close', () => {
+    expect(source).toMatch(/onversionchange\s*=\s*\(\)\s*=>\s*\{[^}]*this\.opening\s*=\s*null;/);
+  });
 });
 

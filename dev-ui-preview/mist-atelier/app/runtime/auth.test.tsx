@@ -526,6 +526,7 @@ describe('Mist session adapter with production auth service', () => {
     localStorage.setItem('mist.xiaozhu.conversation:u1:ws-2', 'conv-2');
     localStorage.setItem('mist.xiaozhu.keep', 'keep-local');
     sessionStorage.setItem('mist.xiaozhu.conversation:u1:ws-1', 'conv-session');
+    sessionStorage.setItem('bambook_cross_module_nav', '{"view":"orders"}');
     sessionStorage.setItem('unrelated.session', 'keep-session');
 
     clearSessionAssistantDrafts();
@@ -533,6 +534,7 @@ describe('Mist session adapter with production auth service', () => {
     expect(localStorage.getItem('mist.xiaozhu.conversation:u1:ws-2')).toBeNull();
     expect(localStorage.getItem('mist.xiaozhu.keep')).toBe('keep-local');
     expect(sessionStorage.getItem('mist.xiaozhu.conversation:u1:ws-1')).toBeNull();
+    expect(sessionStorage.getItem('bambook_cross_module_nav')).toBeNull();
     expect(sessionStorage.getItem('unrelated.session')).toBe('keep-session');
 
     await mount();
@@ -542,10 +544,12 @@ describe('Mist session adapter with production auth service', () => {
     await waitFor(() => expect(session.status).toBe('authenticated'));
     localStorage.setItem('mist.xiaozhu.conversation:u1:ws-3', 'conv-3');
     localStorage.setItem('mist.xiaozhu.keep', 'keep-after-logout');
+    sessionStorage.setItem('bambook_cross_module_nav', '{"view":"customers"}');
 
     await act(async () => { await session.logout(); });
     expect(localStorage.getItem('mist.xiaozhu.conversation:u1:ws-3')).toBeNull();
     expect(localStorage.getItem('mist.xiaozhu.keep')).toBe('keep-after-logout');
+    expect(sessionStorage.getItem('bambook_cross_module_nav')).toBeNull();
   });
 
   it('runs cross-account cleanup synchronously in publish before child useEffect mounts on direct userId switch', async () => {

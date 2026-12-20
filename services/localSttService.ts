@@ -20,6 +20,7 @@ type ActiveLocalSttSession = {
   pushQueue: Promise<void>;
   stopped: boolean;
   cancelled: boolean;
+  hadError: boolean;
   lastText: string;
 };
 
@@ -71,13 +72,16 @@ const downsampleTo16k = (input: Float32Array, inputSampleRate: number) => {
 
 class LocalSttService {
   private active: ActiveLocalSttSession | null = null;
+  private epoch = 0;
 
   get isRecording() {
     return Boolean(this.active && !this.active.stopped);
   }
 
   async start(callbacks: LocalSttCallbacks) {
-    if (this.active) await this.stop(callbacks);
+    const epoch = ++this.epoch;
+    if (this.active) await this.stopActive(callbacks);
+    if (epoch !== this.epoch) return;
     if (!window.bambookLocalSTT) {
       callbacks.onStatus?.('error', '当前环境不支持本地语音识别');
       throw new Error('Local STT bridge is not available');
@@ -85,12 +89,19 @@ class LocalSttService {
 
     callbacks.onStatus?.('preparing', '准备本地语音识别');
     const prepared = await window.bambookLocalSTT.prepare();
+    if (epoch !== this.epoch) return;
     if (!prepared.ok) {
       callbacks.onStatus?.('error', prepared.error || '本地 STT 初始化失败');
       throw new Error(prepared.error || 'Local STT prepare failed');
     }
 
     const started = await window.bambookLocalSTT.start();
+    if (epoch !== this.epoch) {
+      if (started.ok && started.sessionId) {
+        await window.bambookLocalSTT.stop(started.sessionId).catch(() => undefined);
+      }
+      return;
+    }
     if (!started.ok || !started.sessionId) {
       callbacks.onStatus?.('error', started.error || '本地 STT 会话启动失败');
       throw new Error(started.error || 'Local STT session failed');
@@ -100,6 +111,12 @@ class LocalSttService {
     let audioContext: AudioContext | null = null;
     let source: MediaStreamAudioSourceNode | null = null;
     let processor: ScriptProcessorNode | null = null;
+    const cleanupAttempt = async () => {
+      try { processor?.disconnect(); source?.disconnect(); } catch { /* best effort cleanup */ }
+      stream?.getTracks().forEach(track => track.stop());
+      await audioContext?.close().catch(() => undefined);
+      await window.bambookLocalSTT?.stop(started.sessionId).catch(() => undefined);
+    };
     try {
       stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -109,15 +126,21 @@ class LocalSttService {
           autoGainControl: true,
         },
       });
+      if (epoch !== this.epoch) {
+        await cleanupAttempt();
+        return;
+      }
       const AudioContextClass = window.AudioContext || window.webkitAudioContext;
       audioContext = new AudioContextClass();
       source = audioContext.createMediaStreamSource(stream);
       processor = audioContext.createScriptProcessor(4096, 1, 1);
+      if (epoch !== this.epoch) {
+        await cleanupAttempt();
+        return;
+      }
     } catch (error: any) {
-      try { processor?.disconnect(); source?.disconnect(); } catch { /* best effort cleanup */ }
-      stream?.getTracks().forEach(track => track.stop());
-      await audioContext?.close().catch(() => undefined);
-      await window.bambookLocalSTT.stop(started.sessionId).catch(() => undefined);
+      await cleanupAttempt();
+      if (epoch !== this.epoch) return;
       callbacks.onStatus?.('error', error?.message || '麦克风或音频上下文初始化失败');
       throw error;
     }
@@ -134,6 +157,7 @@ class LocalSttService {
       pushQueue: Promise.resolve(),
       stopped: false,
       cancelled: false,
+      hadError: false,
       lastText: '',
     };
 
@@ -159,6 +183,7 @@ class LocalSttService {
           }
         })
         .catch((error) => {
+          session.hadError = true;
           callbacks.onStatus?.('error', error?.message || '本地 STT 识别失败');
         });
     };
@@ -190,6 +215,11 @@ class LocalSttService {
   }
 
   async stop(callbacks?: Partial<LocalSttCallbacks>) {
+    this.epoch += 1;
+    return this.stopActive(callbacks);
+  }
+
+  private async stopActive(callbacks?: Partial<LocalSttCallbacks>) {
     const session = this.active;
     if (!session) return '';
     this.active = null;
@@ -217,6 +247,7 @@ class LocalSttService {
             );
           })
           .catch((error) => {
+            session.hadError = true;
             callbacks?.onStatus?.('error', error?.message || '本地 STT 识别失败');
           });
       }
@@ -230,12 +261,15 @@ class LocalSttService {
       }
     }
     const finalText = applySttCorrections(finalResult?.text || session.lastText || '');
-    callbacks?.onFinal?.(finalText);
-    callbacks?.onStatus?.('idle');
+    if (!session.hadError) {
+      callbacks?.onFinal?.(finalText);
+      callbacks?.onStatus?.('idle');
+    }
     return finalText;
   }
 
   async cancel() {
+    this.epoch += 1;
     const session = this.active;
     if (!session) return;
     this.active = null;

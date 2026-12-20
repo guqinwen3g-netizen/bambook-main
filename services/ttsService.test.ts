@@ -341,4 +341,25 @@ describe('ttsService security and state resilience', () => {
     expect(doSpeakSpy).toHaveBeenCalledTimes(1);
     expect(speechSynthesis.onvoiceschanged).toBeNull();
   });
+
+  it('resolves speakBrowser when fallbackTimer fires and speechSynthesis.speaking is already true', async () => {
+    vi.useFakeTimers();
+    const speechSynthesis = {
+      cancel: vi.fn(),
+      getVoices: vi.fn(() => []),
+      speaking: true,
+      onvoiceschanged: null as null | (() => void),
+    };
+    vi.stubGlobal('window', { speechSynthesis });
+    const doSpeakSpy = vi.spyOn(ttsService, '_doSpeakBrowser');
+
+    let settled = false;
+    const pending = ttsService.speakBrowser('你好').then(() => { settled = true; });
+    await vi.advanceTimersByTimeAsync(500);
+    await pending;
+
+    expect(settled).toBe(true);
+    expect(doSpeakSpy).not.toHaveBeenCalled();
+    expect(speechSynthesis.onvoiceschanged).toBeNull();
+  });
 });
