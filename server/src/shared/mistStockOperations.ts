@@ -250,14 +250,22 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
       const note = text(p.note, '审批意见');
       const planned: Array<{ stock: FulfillmentStock; line: StockCount['lines'][number] }> = [];
       if (p.decision === 'approved') {
+        const seenPos = new Set<string>();
         const lossByStock = new Map<string, bigint>();
-        for (const line of count.lines.filter(l => l.difference !== 0)) {
+        for (const line of count.lines) {
+          const posKey = `${line.stockId}\u0000${line.location}`;
+          if (seenPos.has(posKey)) fail('同一批次同一库位不能重复调整', 'CONFLICT');
+          seenPos.add(posKey);
+          if (line.difference === 0) continue;
           const stock = stockOf(root, line.stockId); const unresolved = unresolvedCommercialLoanSource(root, stock); if (unresolved) fail(unresolved);
           const posEntry = (stock.positions ?? [{ location: stock.location, available: stock.available }]).find(pos => pos.location === line.location);
           const now = posEntry === undefined ? 0 : posEntry.available;
           if (now !== line.book) fail(`${stock.name} 在 ${line.location} 的账面已变化，请重新盘点`, 'CONFLICT');
           if (line.difference < 0) {
-            const nextLoss = (lossByStock.get(stock.id) ?? BigInt(0)) + signedDecimalToScale4(-line.difference);
+            const diffScaled = signedDecimalToScale4(-line.difference);
+            const nowScaled = signedDecimalToScale4(now);
+            if (diffScaled > nowScaled) fail(`${stock.name} 在 ${line.location} 的库位可用数量不足`, 'PRECONDITION');
+            const nextLoss = (lossByStock.get(stock.id) ?? BigInt(0)) + diffScaled;
             if (nextLoss > signedDecimalToScale4(freeQuantity(stock)))
               fail(stock.reservations?.some(row => row.shipmentId && reservationOpen(row) > 0) ? '盘亏涉及出运已预留货物，请先调整对应出运请求' : '盘亏涉及已预留货物，请先释放对应预留', 'PRECONDITION');
             lossByStock.set(stock.id, nextLoss);

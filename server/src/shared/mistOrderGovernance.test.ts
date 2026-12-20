@@ -591,4 +591,31 @@ describe('Wave 167 P1-2 & P2-9: over-ship fixed-point bounds, composite review I
     });
     expect(() => getOrderGovernanceReviews(f.state)).toThrow('unexpected boom');
   });
+
+  it('W167 Red Team #1: rejects reserved review delimiters in saveDraft line.id and resolves legacy dirty line IDs by known orderId prefix', () => {
+    const f = fixture();
+    const baseLine = { ...f.state.orderLines[0] };
+    const before = structuredClone(f.state);
+    for (const badId of ['line#close:1', 'line#overship:2', 'line#cancel:3']) {
+      expect(() =>
+        f.run({ type: 'order.governance.saveDraft', payload: { orderId: 'order', input: f.contract, lines: [{ ...baseLine, id: badId }] } }),
+      ).toThrow('条目ID不能包含审批保留分隔符');
+      expect(f.state).toEqual(before);
+    }
+    // Valid IDs with '#' or ':' alone remain allowed.
+    expect(() =>
+      f.run({ type: 'order.governance.saveDraft', payload: { orderId: 'order', input: f.contract, lines: [{ ...baseLine, id: 'line#1:a' }] } }),
+    ).not.toThrow();
+
+    // Legacy dirty line.id containing a delimiter must not self-lock during closure decide.
+    const legacy = fixture();
+    const leader = { ...legacy.c, actorId: 'leader', actorName: '主管' };
+    legacy.state.orderLines[0].id = 'legacy#close:99';
+    legacy.order.governance = createOrderGovernance(legacy.c, { ...legacy.contract, shortPercent: 0 });
+    legacy.run({ type: 'order.governance.submit', payload: { orderId: 'order' } });
+    legacy.run({ type: 'order.governance.decide', payload: { id: 'order', decision: 'approved', note: '通过' } }, leader);
+    legacy.run({ type: 'order.governance.closeLine', payload: { orderId: 'order', lineId: 'legacy#close:99', reason: '历史脏ID结案' } });
+    const decided = legacy.run({ type: 'order.governance.decide', payload: { id: closureReviewEntity('order', 'legacy#close:99'), decision: 'approved', note: '同意' } }, leader);
+    expect(decided).toMatchObject({ orderId: 'order', lineId: 'legacy#close:99', closure: 'closed' });
+  });
 });

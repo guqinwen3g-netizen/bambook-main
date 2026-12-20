@@ -119,9 +119,11 @@ export function normalizeOrderLineNote(value:unknown):string|undefined{
  return s||undefined;
 }
 function snapshotLine(line:MistOrderLine):OrderGovernanceLine{const r=line as MistOrderLine&OrderGovernanceLine;return{id:r.id,name:r.name,...(r.nameEn?{nameEn:r.nameEn}:{}),style:r.style,img:r.img,qty:r.qty,unit:r.unit,price:r.price,...(r.due?{due:r.due}:{}),...(r.note?{note:r.note}:{}),...(r.fulfillmentMode!==undefined?{fulfillmentMode:r.fulfillmentMode}:{}),...(r.cmtIncludedItems!==undefined?{cmtIncludedItems:[...r.cmtIncludedItems]}:{}),...(r.sourceProductId?{sourceProductId:r.sourceProductId}:{}),...(r.sourceDevId?{sourceDevId:r.sourceDevId}:{}),...(r.sourceVersionId?{sourceVersionId:r.sourceVersionId}:{}),...(r.breakdown?{breakdown:structuredClone(r.breakdown)}:{}),...(r.sampleGate?{sampleGate:structuredClone(r.sampleGate)}:{})};}
+const CLOSE_MARK='#close:',OVER_MARK='#overship:',CANCEL_MARK='#cancel:';
+function hasReservedReviewMark(id:string){return id.includes(CLOSE_MARK)||id.includes(OVER_MARK)||id.includes(CANCEL_MARK);}
 function validateLines(root:MistState,order:GovernedOrder,lines:OrderGovernanceLine[]){
  if(!Array.isArray(lines)||!lines.length||lines.length>200)fail('至少需要一个订单条目');const seen=new Set<string>();
- return lines.map(input=>{const id=text(input.id,'条目ID',true,200);const {breakdown:_raw,...plain}=input,fromBreakdown=lineQuantityFromBreakdown(order.type,input,`条目「${typeof input.name==='string'?input.name:id}」`),line:OrderGovernanceLine=fromBreakdown.breakdown?{...plain,qty:fromBreakdown.qty!,breakdown:fromBreakdown.breakdown}:plain;if(seen.has(id))fail('条目ID重复');seen.add(id);const existing=root.orderLines.find(l=>l.id===id);if(existing&&existing.orderId!==order.id)fail('条目不属于当前订单');if(!Number.isFinite(line.qty)||line.qty<=0)fail('条目数量须为正数');if(!Number.isFinite(line.price)||line.price<0)fail('条目单价无效');lineAmount(line.qty,line.price);const nameEn=normalizeOrderLineNameEn(line.nameEn),lineDue=normalizeOptionalOrderDate(line.due,'条目交期'),lineNote=normalizeOrderLineNote(line.note),sampleGate=normalizeOrderLineSampleGate(order.type,line.sampleGate);return{id,name:text(line.name,'品名',true),...(nameEn?{nameEn}:{}),style:text(line.style,'款号',true),unit:text(line.unit,'单位',true,40),img:line.img,qty:line.qty,price:line.price,...(lineDue?{due:lineDue}:{}),...(lineNote?{note:lineNote}:{}),...(order.type==='garment'?normalizeGarmentFulfillment(line,false):{}),...(line.sourceProductId?{sourceProductId:line.sourceProductId}:{}),...(line.sourceDevId?{sourceDevId:line.sourceDevId}:{}),...(line.sourceVersionId?{sourceVersionId:line.sourceVersionId}:{}),...(line.breakdown?{breakdown:line.breakdown}:{}),...(sampleGate?{sampleGate}:{})};});
+ return lines.map(input=>{const id=text(input.id,'条目ID',true,200);if(hasReservedReviewMark(id))fail('条目ID不能包含审批保留分隔符');const {breakdown:_raw,...plain}=input,fromBreakdown=lineQuantityFromBreakdown(order.type,input,`条目「${typeof input.name==='string'?input.name:id}」`),line:OrderGovernanceLine=fromBreakdown.breakdown?{...plain,qty:fromBreakdown.qty!,breakdown:fromBreakdown.breakdown}:plain;if(seen.has(id))fail('条目ID重复');seen.add(id);const existing=root.orderLines.find(l=>l.id===id);if(existing&&existing.orderId!==order.id)fail('条目不属于当前订单');if(!Number.isFinite(line.qty)||line.qty<=0)fail('条目数量须为正数');if(!Number.isFinite(line.price)||line.price<0)fail('条目单价无效');lineAmount(line.qty,line.price);const nameEn=normalizeOrderLineNameEn(line.nameEn),lineDue=normalizeOptionalOrderDate(line.due,'条目交期'),lineNote=normalizeOrderLineNote(line.note),sampleGate=normalizeOrderLineSampleGate(order.type,line.sampleGate);return{id,name:text(line.name,'品名',true),...(nameEn?{nameEn}:{}),style:text(line.style,'款号',true),unit:text(line.unit,'单位',true,40),img:line.img,qty:line.qty,price:line.price,...(lineDue?{due:lineDue}:{}),...(lineNote?{note:lineNote}:{}),...(order.type==='garment'?normalizeGarmentFulfillment(line,false):{}),...(line.sourceProductId?{sourceProductId:line.sourceProductId}:{}),...(line.sourceDevId?{sourceDevId:line.sourceDevId}:{}),...(line.sourceVersionId?{sourceVersionId:line.sourceVersionId}:{}),...(line.breakdown?{breakdown:line.breakdown}:{}),...(sampleGate?{sampleGate}:{})};});
 }
 /** A draft saved before closure is not permission to change the now-locked quantity when submitted or approved. */
 function assertClosureQuantities(root:MistState,orderId:string,lines:OrderGovernanceLine[]){
@@ -225,6 +227,12 @@ export function applyOrderGovernanceCommand(root:MistState,command:OrderGovernan
  if(command.type==='order.governance.decide'){
   const decisionId=command.payload.id;
   if(!root.orders.some(o=>o.id===decisionId)){
+   const matched=matchReviewDecisionEntity(root,decisionId);
+   if(matched){
+    if(matched.mark===CLOSE_MARK)return decideClosure(root,command.payload,context);
+    if(matched.mark===OVER_MARK)return decideOverShip(root,command.payload,context);
+    return decideCancel(root,command.payload,context);
+   }
    const closeAt=decisionId.lastIndexOf(CLOSE_MARK),overAt=decisionId.lastIndexOf(OVER_MARK),cancelAt=decisionId.lastIndexOf(CANCEL_MARK);
    const lastAt=Math.max(closeAt,overAt,cancelAt);
    if(lastAt>=0){
@@ -289,6 +297,24 @@ function splitReviewEntity(id:string,mark:string,label:string):[string,string]{
  if(index<=0||index+mark.length>=id.length)fail(label+'审批标识无效');
  return[id.slice(0,index),id.slice(index+mark.length)];
 }
+function matchReviewDecisionEntity(root:MistState,id:string):{mark:typeof CLOSE_MARK|typeof OVER_MARK|typeof CANCEL_MARK;orderId:string;entityId:string}|null{
+ const marks=[CLOSE_MARK,OVER_MARK,CANCEL_MARK] as const;
+ const matched=root.orders
+  .flatMap(o=>marks.filter(mark=>id.startsWith(o.id+mark)).map(mark=>({mark,orderId:o.id,entityId:id.slice(o.id.length+mark.length)})))
+  .sort((a,b)=>b.orderId.length-a.orderId.length)[0];
+ return matched&&matched.entityId?matched:null;
+}
+function resolveReviewEntity(root:MistState,id:string,mark:string,label:string):[string,string]{
+ const matched=root.orders
+  .filter(o=>id.startsWith(o.id+mark))
+  .sort((a,b)=>b.id.length-a.id.length)[0];
+ if(matched){
+  const entityId=id.slice(matched.id.length+mark.length);
+  if(!entityId)fail(label+'审批标识无效');
+  return[matched.id,entityId];
+ }
+ return splitReviewEntity(id,mark,label);
+}
 const OVER_SHIP_SCALE4=BigInt(10000);
 const OVER_SHIP_MAX_SCALED4=BigInt(999999999)*OVER_SHIP_SCALE4;
 function parseOverShipQtyScaled4(value:unknown):bigint{
@@ -304,7 +330,6 @@ function parseOverShipQtyScaled4(value:unknown):bigint{
  return scaled;
 }
 /* ── BB-ORD-5：条目按实际结案 ── */
-const CLOSE_MARK='#close:';
 export const closureReviewEntity=(orderId:string,lineId:string)=>orderId+CLOSE_MARK+lineId;
 function closableLine(root:MistState,order:GovernedOrder,lineId:string){const line=root.orderLines.find(l=>l.id===lineId&&l.orderId===order.id) as ClosableLine|undefined;return line||fail('条目不存在','NOT_FOUND');}
 function activeLineShippingPlans(root:MistState,lineId:string){return (root.fulfillment?.shippingPlans||[]).filter(plan=>plan.state==='planned'&&Array.isArray(plan.lines)&&plan.lines.some(l=>l.lineId===lineId));}
@@ -327,7 +352,7 @@ function closeLine(root:MistState,p:{orderId:string;lineId:string;reason:string}
  return{id:order.id,orderId:order.id,lineId:line.id,closure:closure.status,...(within?{}:{reviewId:'order-close:'+closure.id})};
 }
 function decideClosure(root:MistState,p:{id:string;decision:'approved'|'rejected';note:string},context:MistContext):MistCommandResult{
- const [orderId,lineId]=splitReviewEntity(p.id,CLOSE_MARK,'结案'),order=getOrder(root,orderId),line=closableLine(root,order,lineId),c=line.closure;
+ const [orderId,lineId]=resolveReviewEntity(root,p.id,CLOSE_MARK,'结案'),order=getOrder(root,orderId),line=closableLine(root,order,lineId),c=line.closure;
  assertOrderWritable(order);
  if(!c||c.status!=='pending')fail('没有待决定的结案申请');
  if(!context.actorId||context.actorId===c!.requesterId)fail('申请人不能审批自己的结案申请','FORBIDDEN');
@@ -347,7 +372,6 @@ function closureReviews(root:MistState):MistReviewTask[]{
 }
 
 /* ── BB-ORD-6：超量出运申请 ── */
-const OVER_MARK='#overship:';
 export const overShipReviewEntity=(orderId:string,requestId:string)=>orderId+OVER_MARK+requestId;
 function requestOverShip(root:MistState,p:{orderId:string;lineId:string;quantity:number;reason:string},context:MistContext):MistCommandResult{
  const order=getOrder(root,p.orderId),g=governance(order),line=closableLine(root,order,p.lineId);
@@ -365,7 +389,7 @@ function requestOverShip(root:MistState,p:{orderId:string;lineId:string;quantity
 }
 function findOverShip(root:MistState,order:GovernedOrder,requestId:string){for(const line of root.orderLines as ClosableLine[]){if(line.orderId!==order.id)continue;const r=(line.overShips||[]).find(x=>x.id===requestId);if(r)return{line,r};}return fail('超量出运申请不存在','NOT_FOUND');}
 function decideOverShip(root:MistState,p:{id:string;decision:'approved'|'rejected';note:string},context:MistContext):MistCommandResult{
- const [orderId,requestId]=splitReviewEntity(p.id,OVER_MARK,'超量出运'),order=getOrder(root,orderId),{line,r}=findOverShip(root,order,requestId);
+ const [orderId,requestId]=resolveReviewEntity(root,p.id,OVER_MARK,'超量出运'),order=getOrder(root,orderId),{line,r}=findOverShip(root,order,requestId);
  assertOrderWritable(order);
  if(r.status!=='pending')fail('没有待决定的超量出运申请');
  if(!context.actorId||context.actorId===r.requesterId)fail('申请人不能审批自己的超量出运申请','FORBIDDEN');
@@ -384,7 +408,6 @@ function overShipReviews(root:MistState):MistReviewTask[]{
 }
 
 /* ── BB-ORD-7：作废草稿 / 取消已批准订单 ── */
-const CANCEL_MARK='#cancel:';
 export const cancelReviewEntity=(orderId:string,cancelId:string)=>orderId+CANCEL_MARK+cancelId;
 export const ORDER_TERMINAL_STATES=['已作废','已取消'];
 /** 已作废 / 已取消订单只读；取消审批中锁定。 */
@@ -451,7 +474,7 @@ function requestCancel(root:MistState,p:{orderId:string;reason:string},context:M
  return{id:order.id,orderId:order.id,reviewId:'order-cancel:'+c.id};
 }
 function decideCancel(root:MistState,p:{id:string;decision:'approved'|'rejected';note:string},context:MistContext):MistCommandResult{
- const [orderId,cancelId]=splitReviewEntity(p.id,CANCEL_MARK,'取消订单'),order=getOrder(root,orderId),g=governance(order),c=g.cancellation;
+ const [orderId,cancelId]=resolveReviewEntity(root,p.id,CANCEL_MARK,'取消订单'),order=getOrder(root,orderId),g=governance(order),c=g.cancellation;
  if(!c||c.id!==cancelId||c.status!=='pending')fail('没有待决定的取消订单申请');
  if(!context.actorId||context.actorId===c!.requesterId)fail('申请人不能审批自己的取消订单申请','FORBIDDEN');
  const effective=resolveEffectiveReviewers(c!.reviewerIds,reviewers(context,order.type),{excludedIds:[c!.requesterId]});

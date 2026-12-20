@@ -635,4 +635,28 @@ describe('Wave 167 P1-6 & P2-6: atomic validation before mutation and safe stock
     stock.receiptId = 'r-p';
     expect(stockUnitCost(f.root, stock)).toBeUndefined();
   });
+
+  it('W167 Red Team #2: rejects duplicate (stockId, location) and single-position over-deduction in count.decide pass 1 with zero mutation', () => {
+    const f = fixture();
+    f.root.fulfillment.stock.push({ ...structuredClone(f.stock()), id: 's2', location: 'B-01', positions: [{ location: 'B-01', available: 20 }], quantity: 20, available: 20 } as any);
+    const countId = f.run({ type: 'fulfillment.stock.count', payload: { lines: [{ stockId: 's', location: 'A-01', counted: 55 }, { stockId: 's2', location: 'B-01', counted: 10 }], note: '双行盘点' } }).id!;
+    const count = f.root.fulfillment.stockCounts!.find(c => c.id === countId)!;
+
+    // 1) Duplicate (stockId, location) injected after submit -> blocked in pass 1 before mutating s
+    const dupCount = structuredClone(count);
+    dupCount.id = 'sc-dup';
+    dupCount.lines.push({ stockId: 's', location: 'A-01', counted: 50, book: 60, difference: -10 });
+    f.root.fulfillment.stockCounts!.push(dupCount);
+    const beforeDup = structuredClone(f.root);
+    expect(() => f.run({ type: 'fulfillment.stock.count.decide', payload: { id: 'sc-dup', decision: 'approved', note: '批准' } }, reviewer)).toThrow('同一批次同一库位不能重复调整');
+    expect(f.root).toEqual(beforeDup);
+
+    // 2) Single-position loss exceeding available (e.g. legacy/tampered book/difference mismatch) -> blocked in pass 1 before mutating s
+    count.lines[1].book = 20;
+    count.lines[1].counted = -5;
+    count.lines[1].difference = -25;
+    const beforeOver = structuredClone(f.root);
+    expect(() => f.run({ type: 'fulfillment.stock.count.decide', payload: { id: countId, decision: 'approved', note: '批准' } }, reviewer)).toThrow('库位可用数量不足');
+    expect(f.root).toEqual(beforeOver);
+  });
 });
