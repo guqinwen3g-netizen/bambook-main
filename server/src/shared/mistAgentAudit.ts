@@ -16,7 +16,7 @@ export function agentAuditActionLabel(type:string,locale='zh-CN'){
 }
 export const AGENT_AUDIT_FIELD_LABELS:Record<string,string>={
   folder:'文件夹',
-  state:'状态',status:'状态',amount:'金额',quantity:'数量',qty:'数量',note:'说明',reason:'原因',name:'名称',title:'标题',code:'编号',unitPrice:'单价',currency:'币种',date:'日期',due:'到期日',time:'时间',
+  state:'状态',status:'状态',tone:'状态色',role:'角色',primary:'主联系人',amount:'金额',quantity:'数量',qty:'数量',note:'说明',reason:'原因',name:'名称',title:'标题',code:'编号',unitPrice:'单价',currency:'币种',date:'日期',due:'到期日',time:'时间',
   ownerId:'负责人',supplierId:'供应商',customerId:'客户',orderId:'订单',orderLineId:'订单条目',lineId:'订单条目',purchaseId:'采购合同',receiptIds:'收货记录',receiptId:'收货记录',settlementId:'结算',
   prepaymentApplied:'预付抵扣',confirmed:'确认记录',reversed:'冲回记录',returned:'退回记录',total:'合计',email:'邮箱',phone:'电话',address:'地址',country:'国家',taxAmount:'税额',invoiceNo:'发票号码',
   actor:'经办人',actorId:'经办人',at:'时间',createdAt:'创建时间',updatedAt:'更新时间',submittedAt:'提交时间',createdBy:'创建人',createdById:'创建人',description:'描述',

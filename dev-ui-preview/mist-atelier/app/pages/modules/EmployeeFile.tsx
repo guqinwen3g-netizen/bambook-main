@@ -3,7 +3,7 @@ import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interf
 import {businessNow} from '../../runtime/businessClock';
 /** 员工档案与在职变动：人员详情里的人事部分，账号与人事两处共用同一份。 */
 import React from 'react';
-import { TextLink, Banner, Button, CardHeader, Checkbox, DataTable, Drawer, EmptyState, Field, FormGrid, KeyValue, Select, TextArea, TextInput, useToast } from '../../../../../components/mist';
+import { TextLink, Banner, Button, CardHeader, Checkbox, Drawer, EmptyState, Field, FormGrid, KeyValue, Select, TextArea, TextInput, useToast } from '../../../../../components/mist';
 import { stableJson } from '../../../../../server/src/shared/stableJson';
 import { useMistSession } from '../../runtime/auth';
 import { useNav } from '../../nav';
@@ -177,12 +177,28 @@ export function EmployeeFile({ person, departments, jobs, positionNames, nameOf,
     ]} /> : <EmptyState compact title={uiText("尚未建立员工档案")} />}
     {value && <>
       <CardHeader title={uiText("在职变动记录")} sub={events?.userId === person.id && events.rows && !events.error ? ui`${events.rows.length} 条` : undefined} />
-      {events?.userId !== person.id || !events.rows ? <LoadingRows label="读取中…" /> : events.error ? <FailureNotice title="变动记录读取失败" detail={events.error} retry={() => setHistoryRetry(value => value + 1)} /> : events.rows.length ? <DataTable ariaLabel={uiText("在职变动记录")} rows={events.rows} rowKey={e => e.id} columns={[
-        { key: 'date', header: '生效日期', width: '110px', render: e => e.effectiveDate },
-        { key: 'type', header: '变动', width: '110px', render: e => <b>{uiText(eventLabel(e.type, e.fromStatus))}</b> },
-        { key: 'detail', header: '说明', render: e => <>{(e.type === 'Transfer' || e.type === 'Promote') && <div>{positionTitle(e.fromPositionId)} → {positionTitle(e.toPositionId)}</div>}{(e.toDeptId || e.fromDeptId) && (e.toDeptId ?? null) !== (e.fromDeptId ?? null) && <div>{uiText("部门：")}{(e.type === 'Transfer' || e.type === 'Promote') ? deptLabel(e.fromDeptId) : deptName(e.fromDeptId)} → {(e.type === 'Transfer' || e.type === 'Promote') ? deptLabel(e.toDeptId) : deptName(e.toDeptId)}</div>}{e.reason && <div className="mist-note">{e.reason}</div>}</> },
-        { key: 'by', header: '办理人', width: '110px', render: e => e.operatorId ? nameOf(e.operatorId) ?? '—' : '—' },
-      ]} /> : <EmptyState compact title={uiText("还没有变动记录")} />}
+      {events?.userId !== person.id || !events.rows ? <LoadingRows label="读取中…" /> : events.error ? <FailureNotice title="变动记录读取失败" detail={events.error} retry={() => setHistoryRetry(value => value + 1)} /> : events.rows.length ? <div className="mist-col" style={{ gap: 0 }} role="list" aria-label={uiText("在职变动记录")}>
+        {events.rows.map(e => {
+          const hasPosition = e.type === 'Transfer' || e.type === 'Promote';
+          const hasDeptChange = Boolean(e.toDeptId || e.fromDeptId) && (e.toDeptId ?? null) !== (e.fromDeptId ?? null);
+          const operator = e.operatorId ? nameOf(e.operatorId) ?? '—' : '—';
+          return (
+            <div key={e.id} role="listitem" className="mist-col mist-quote-line" style={{ gap: 4, padding: '10px 0' }}>
+              <div className="mist-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                <b style={{ fontWeight: 'var(--mist-fw-medium)' }}>{uiText(eventLabel(e.type, e.fromStatus))}</b>
+                <span className="mist-mono mist-muted">{e.effectiveDate}</span>
+              </div>
+              {hasPosition && <div style={{ fontSize: 'var(--mist-text-sm)', overflowWrap: 'anywhere' }}>{positionTitle(e.fromPositionId)} → {positionTitle(e.toPositionId)}</div>}
+              {hasDeptChange && <div style={{ fontSize: 'var(--mist-text-sm)', overflowWrap: 'anywhere' }}>{uiText("部门：")}{hasPosition ? deptLabel(e.fromDeptId) : deptName(e.fromDeptId)} → {hasPosition ? deptLabel(e.toDeptId) : deptName(e.toDeptId)}</div>}
+              {e.reason && <div className="mist-note" style={{ overflowWrap: 'anywhere' }}>{e.reason}</div>}
+              <div className="mist-note" style={{ gap: 6 }}>
+                <span>{uiText("办理人")}</span>
+                <span className="mist-secondary" style={{ overflowWrap: 'anywhere' }}>{operator}</span>
+              </div>
+            </div>
+          );
+        })}
+      </div> : <EmptyState compact title={uiText("还没有变动记录")} />}
     </>}
 
     <Drawer open={!!form} onClose={requestCloseForm} title={uiText(form?.kind === 'event' ? '办理在职变动' : form?.exists ? '修改员工档案' : '建立员工档案')} sub={person.displayName ? <span>{person.displayName}</span> : undefined}

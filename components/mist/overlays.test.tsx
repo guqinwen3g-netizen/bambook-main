@@ -7,6 +7,7 @@ import path from 'node:path';
 import { ActionMenu, AssistantDrawer, CommandPalette, Dialog, Drawer, Dropdown, MistRoot, ToastProvider, useToast } from './index';
 import { MoreHorizontal } from 'lucide-react';
 import { writeDevice } from '../../services/devicePreferences';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../services/interfaceLanguage';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -702,4 +703,59 @@ it('W91: lifts .mist-shell-notices clear of visible .mist-ai-capsule (>=12px gap
   const mobile760 = extractMediaBlocks(patternsCss, '(max-width: 760px)');
   expect(mobile760).toContain('.mist-root:has(> .mist-ai-capsule):not(:has(> .mist-palette, > .mist-drawer)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 0px) + 68px + env(safe-area-inset-bottom)); }');
   expect(mobile760).toContain('.mist-root:has(.mist-form-dock:not(:empty)):has(> .mist-ai-capsule):not(:has(> .mist-palette, > .mist-drawer)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 72px) + 68px + env(safe-area-inset-bottom)); }');
+});
+
+it('W127: translates static CommandPalette items in en-US while keeping preserveLabel/preserveHint business records verbatim and translating group headers', async () => {
+  await act(async () => {
+    setInterfaceLanguage('en-US');
+    await ensureEnglishCatalogue();
+  });
+  try {
+    const items = [
+      { id: 'go-orders', group: '跳转', label: '订单管理', run: vi.fn() },
+      { id: 'new-order', group: '操作', label: '新建订单', run: vi.fn() },
+      { id: 'rec-1', group: '客户', label: '金额无效', hint: '财务报表金额无效', preserveLabel: true, preserveHint: true, run: vi.fn() },
+      { id: 'rec-2', group: '客户', label: '财务报表金额无效', hint: '确认关闭', preserveLabel: true, preserveHint: true, run: vi.fn() },
+      { id: 'rec-3', group: '客户', label: '确认关闭', hint: '订单管理', preserveLabel: true, preserveHint: true, run: vi.fn() },
+    ];
+    const host = render(<MistRoot><CommandPalette open onClose={vi.fn()} items={items} /></MistRoot>);
+    const options = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="option"]')).map(el => el.textContent);
+    expect(options).toContain('Orders');
+    expect(options).toContain('New order');
+    expect(options).toContain('金额无效财务报表金额无效');
+    expect(options).toContain('财务报表金额无效确认关闭');
+    expect(options).toContain('确认关闭订单管理');
+    expect(host.textContent).not.toContain('Invalid financial report amount');
+
+    // Group headers remain translated via uiText.
+    const groups = Array.from(host.querySelectorAll('.mist-palette-grp > small')).map(el => el.textContent);
+    expect(groups).not.toContain('客户');
+    expect(groups).not.toContain('跳转');
+    expect(groups).not.toContain('操作');
+
+    // data-ai-guide-options respects preserveLabel.
+    const input = host.querySelector<HTMLInputElement>('input[role="combobox"]')!;
+    const guideOptions = JSON.parse(input.getAttribute('data-ai-guide-options') || '[]') as string[];
+    expect(guideOptions).toEqual(expect.arrayContaining(['Orders', 'New order', '金额无效', '财务报表金额无效', '确认关闭']));
+    expect(guideOptions).not.toContain('Invalid financial report amount');
+
+    // Searching by translated text must NOT match preserved business records.
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Invalid financial report amount');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(host.querySelectorAll('[role="option"]')).toHaveLength(0);
+    expect(host.textContent).toContain('No matching results');
+
+    // Searching by original verbatim business name matches cleanly.
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '财务报表金额无效');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const matched = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="option"]')).map(el => el.textContent);
+    expect(matched).toEqual(['财务报表金额无效确认关闭', '金额无效财务报表金额无效']);
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
 });

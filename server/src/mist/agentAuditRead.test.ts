@@ -3,6 +3,7 @@ import { createMistState, mistCommandPermission, type MistState } from '../share
 import { projectState } from './access';
 import { createAgentCommandAudit } from './agentAudit';
 import { projectAgentAudit } from './agentAuditRead';
+import { AGENT_AUDIT_FIELD_LABELS } from '../shared/mistAgentAudit';
 const actor=(permissions:string[],id='finance'):any=>({userId:id,displayName:id,roles:[],permissions,authorizationLoaded:true});
 const empty=()=>createMistState({id:()=> 'id',now:'2026-10-31T08:00:00Z',actorId:'finance',actorName:'Finance'},'empty');
 function audit(before:any,after:any,command:any,owner='finance') {return createAgentCommandAudit({workspaceId:'workspace',requestId:'operation',at:'2026-10-31T08:00:00Z',actor:{id:owner,name:owner},source:'agent',agentSessionId:'session',phase:'executed',command,requestedRevision:0,baseRevision:0,committedRevision:1,before,after});}
@@ -376,5 +377,26 @@ describe('Audit deltas use current section, field and row visibility',()=>{
     ]);
     expect(scopedRes.detailsRestricted).toBe(true);
     expect(JSON.stringify(scopedRes)).not.toContain('ord-2');
+  });
+
+  it('W127: maps contact role, tone and primary field labels instead of falling back to 其他信息 / 补充信息', () => {
+    expect(AGENT_AUDIT_FIELD_LABELS.role).toBe('角色');
+    expect(AGENT_AUDIT_FIELD_LABELS.tone).toBe('状态色');
+    expect(AGENT_AUDIT_FIELD_LABELS.primary).toBe('主联系人');
+
+    const before = empty();
+    before.customers = [{ id: 'cus-1', name: 'Alpha', code: 'C-1', ownerId: 'sales' } as any];
+    before.contacts = [{ id: 'ct-1', customerId: 'cus-1', name: 'Li', role: 'Buyer', email: 'li@example.com', phone: '', tone: 'neutral' } as any];
+    const after = structuredClone(before);
+    after.contacts[0].role = 'Director';
+    after.contacts[0].tone = 'accent';
+
+    const record = audit(before, after, {
+      type: 'contact.save',
+      payload: { id: 'ct-1', customerId: 'cus-1', name: 'Li', role: 'Director', email: 'li@example.com', phone: '' },
+    }, 'sales');
+    const detail = view(record, after, actor(['relations:read', 'audit:read'], 'sales'));
+    expect(detail.changes.some(c => c.label === '其他信息')).toBe(false);
+    expect(detail.changes.map(c => c.label)).toEqual(expect.arrayContaining(['角色', '状态色']));
   });
 });

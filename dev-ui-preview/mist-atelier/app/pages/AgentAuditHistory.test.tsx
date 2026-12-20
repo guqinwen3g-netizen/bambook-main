@@ -133,3 +133,29 @@ it('keeps paged changes intact when fetching original input after loading more c
   const retryBtn = getByRole(document.body, 'button', { name: '重新读取', exact: true });
   expect(retryBtn.closest('.mist-banner-act')).toBeTruthy();
 });
+
+it('W127: renders role, tone and primary audit field labels without falling back to 补充信息', async () => {
+  const contactChange = {
+    path: ['k:contacts', 'i:c-1'],
+    label: '联系人',
+    operation: 'add',
+    after: { id: 'c-1', name: '李经理', role: '采购总监', tone: 'accent', primary: true },
+  };
+  seam.api.mockImplementation((url: string) =>
+    Promise.resolve(
+      url.includes('/one?')
+        ? { ...detail('contact-access', [contactChange]), command: { type: 'contact.save', payload: url.includes('includeCommand=true') ? { name: '李经理', role: '采购总监', tone: 'accent', primary: true } : undefined } }
+        : { items: [{ ...entry(), commandType: 'contact.save', requestedCommandType: 'contact.save', label: '保存联系人' }], nextCursor: null, canReadCompany: false },
+    ),
+  );
+  act(paint); await flush();
+  await act(async () => getByText(host, '保存联系人').click()); await flush();
+  const region = getByRole(document.body, 'region', { name: '实际变更' });
+  expect(region.textContent).toContain('角色');
+  expect(region.textContent).toContain('状态色');
+  expect(region.textContent).toContain('主联系人');
+  expect(region.textContent).not.toContain('补充信息');
+  await act(async () => getByRole(document.body, 'button', { name: '原始填写', exact: true }).click()); await flush();
+  const dialog = getByRole(document.body, 'dialog', { name: '保存联系人' });
+  expect(dialog.textContent).not.toContain('补充信息');
+});
