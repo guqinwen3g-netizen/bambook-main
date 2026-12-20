@@ -1,0 +1,532 @@
+{
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 14,
+        "y": 831,
+        "width": 220,
+        "height": 53
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 681,
+        "y": 345,
+        "width": 574,
+        "height": 222
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 1146,
+        "y": 595,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 409,
+        "y": 104,
+        "width": 345,
+        "height": 42
+      }
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 55,
+        "y": 798,
+        "width": 54,
+        "height": 20
+      }
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 538,
+        "y": 692,
+        "width": 860,
+        "height": 64
+      }
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 1203,
+        "y": 832,
+        "width": 113,
+        "height": 40
+      }
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 1326,
+        "y": 782,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 830,
+        "y": 477,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 1230,
+        "y": 832,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 1207,
+        "y": 782,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "12.webp",
+      "target": {
+        "x": 830,
+        "y": 487,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "13.webp",
+      "target": {
+        "x": 886,
+        "y": 498,
+        "width": 73,
+        "height": 40
+      }
+    },
+    {
+      "image": "14.webp",
+      "target": {
+        "x": 290,
+        "y": 215,
+        "width": 220,
+        "height": 40
+      }
+    },
+    {
+      "image": "15.webp",
+      "target": {
+        "x": 1289,
+        "y": 161,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "16.webp",
+      "target": {
+        "x": 900,
+        "y": 115,
+        "width": 500,
+        "height": 40
+      },
+      "value": "跟单专员"
+    },
+    {
+      "image": "17.webp",
+      "target": {
+        "x": 888,
+        "y": 313,
+        "width": 524,
+        "height": 42
+      },
+      "value": "常见岗位 · 跟单员"
+    },
+    {
+      "image": "18.webp",
+      "target": {
+        "x": 1172,
+        "y": 832,
+        "width": 171,
+        "height": 40
+      }
+    },
+    {
+      "image": "19.webp",
+      "target": {
+        "x": 1227,
+        "y": 672,
+        "width": 72,
+        "height": 32
+      }
+    },
+    {
+      "image": "20.webp",
+      "target": {
+        "x": 1060,
+        "y": 115,
+        "width": 340,
+        "height": 40
+      },
+      "value": "成衣跟单专员"
+    },
+    {
+      "image": "21.webp",
+      "target": {
+        "x": 1284,
+        "y": 832,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "22.webp",
+      "target": {
+        "x": 1120,
+        "y": 672,
+        "width": 97,
+        "height": 32
+      }
+    },
+    {
+      "image": "23.webp",
+      "target": {
+        "x": 1217,
+        "y": 487,
+        "width": 52,
+        "height": 32
+      },
+      "value": "季节与趋势：查看"
+    },
+    {
+      "image": "24.webp",
+      "target": {
+        "x": 1120,
+        "y": 714,
+        "width": 72,
+        "height": 32
+      }
+    },
+    {
+      "image": "25.webp",
+      "target": {
+        "x": 803,
+        "y": 477,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "26.webp",
+      "target": {
+        "x": 290,
+        "y": 614,
+        "width": 220,
+        "height": 40
+      }
+    },
+    {
+      "image": "27.webp",
+      "target": {
+        "x": 538,
+        "y": 185,
+        "width": 99,
+        "height": 42
+      },
+      "value": "账号"
+    },
+    {
+      "image": "28.webp",
+      "target": {
+        "x": 538,
+        "y": 185,
+        "width": 72,
+        "height": 42
+      },
+      "value": "岗位"
+    },
+    {
+      "image": "29.webp",
+      "target": {
+        "x": 290,
+        "y": 304,
+        "width": 220,
+        "height": 40
+      }
+    },
+    {
+      "image": "30.webp",
+      "target": {
+        "x": 574,
+        "y": 246,
+        "width": 375,
+        "height": 40
+      },
+      "value": ""
+    },
+    {
+      "image": "31.webp",
+      "target": {
+        "x": 574,
+        "y": 246,
+        "width": 375,
+        "height": 40
+      },
+      "value": "星澜织造贸易"
+    },
+    {
+      "image": "32.webp",
+      "target": {
+        "x": 975,
+        "y": 245,
+        "width": 399,
+        "height": 42
+      },
+      "value": "CNY"
+    },
+    {
+      "image": "33.webp",
+      "target": {
+        "x": 290,
+        "y": 525,
+        "width": 220,
+        "height": 40
+      }
+    },
+    {
+      "image": "34.webp",
+      "target": {
+        "x": 1338,
+        "y": 304,
+        "width": 36,
+        "height": 22
+      }
+    },
+    {
+      "image": "35.webp",
+      "target": {
+        "x": 1338,
+        "y": 304,
+        "width": 36,
+        "height": 22
+      }
+    },
+    {
+      "image": "36.webp",
+      "target": {
+        "x": 290,
+        "y": 569,
+        "width": 220,
+        "height": 40
+      }
+    },
+    {
+      "image": "37.webp",
+      "target": {
+        "x": 562,
+        "y": 221,
+        "width": 812,
+        "height": 300
+      }
+    },
+    {
+      "image": "38.webp",
+      "target": {
+        "x": 290,
+        "y": 437,
+        "width": 220,
+        "height": 40
+      }
+    },
+    {
+      "image": "39.webp",
+      "target": {
+        "x": 1312,
+        "y": 836,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "40.webp",
+      "target": {
+        "x": 987,
+        "y": 246,
+        "width": 375,
+        "height": 40
+      },
+      "value": "owner@xinglan.example"
+    },
+    {
+      "image": "41.webp",
+      "target": {
+        "x": 1312,
+        "y": 836,
+        "width": 86,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "d22aefb97aa7841fbaf836e54e53dd93bae0a8d3",
+    "capturedAt": "2026-12-20T04:44:08.237Z",
+    "editions": [
+      "company-isolated-postgres",
+      "local-isolated-workspace"
+    ],
+    "ports": {
+      "pg": "ephemeral",
+      "main": "ephemeral",
+      "mist": "ephemeral",
+      "web": "ephemeral",
+      "touched3001": false,
+      "touched5432": false,
+      "touched8082": false
+    },
+    "assertions": {
+      "companyEdition": {
+        "mode": "company",
+        "localMode": false
+      },
+      "accountPage": {
+        "manualUrl": "http://127.0.0.1:59975/manual/#role-admin",
+        "manualHeading": "总经理与管理员实战上手",
+        "openedRealTab": true
+      },
+      "accountSecurity": {
+        "disableBlocksLogin": 403,
+        "enableRestoresLogin": 200,
+        "oldPasswordRejected": 401,
+        "tempPasswordLoginStatus": 200,
+        "tempPasswordRequiresChange": true,
+        "tempPasswordMaskedInScreenshot": true
+      },
+      "adminRoles": {
+        "createdName": "跟单专员",
+        "editedName": "成衣跟单专员",
+        "adjustedModule": "季节与趋势",
+        "deletedCleanly": true
+      },
+      "auditLog": {
+        "userAuditTotal": 3,
+        "roleAuditTotal": 4,
+        "userActions": [
+          "reset_password",
+          "enable_company_account",
+          "disable_company_account"
+        ],
+        "roleActions": [
+          "delete_role",
+          "update_role_permissions",
+          "update_role",
+          "create_role"
+        ]
+      },
+      "settingsBasic": {
+        "emptyValidationText": "公司显示名称须为1至120字",
+        "savedWorkspaceName": "星澜织造贸易",
+        "savedDefaultCurrency": "CNY"
+      },
+      "settingsNotify": {
+        "shippingAfterOff": false,
+        "shippingAfterOn": true
+      },
+      "settingsActivity": {
+        "count": 4,
+        "latestActor": "林知行",
+        "sampleTexts": [
+          "更新通知偏好",
+          "更新通知偏好",
+          "更新公司资料",
+          "更新公司显示名称"
+        ]
+      },
+      "overflow1280": {
+        "account": 0,
+        "accounts": 0,
+        "jobs": 0,
+        "audit": 0,
+        "profile": 0,
+        "notify": 0,
+        "activity": 0
+      },
+      "rbac": {
+        "sales": {
+          "disableAccount": 403,
+          "resetPassword": 403,
+          "createRole": 403,
+          "auditLogs": 403,
+          "settingsUpdate": 403,
+          "auditTabHidden": true,
+          "jobsTabHidden": true
+        },
+        "sales_manager": {
+          "disableAccount": 403,
+          "resetPassword": 403,
+          "createRole": 403,
+          "auditLogs": 403,
+          "settingsUpdate": 403,
+          "auditTabHidden": true,
+          "jobsTabHidden": true
+        },
+        "qc": {
+          "disableAccount": 403,
+          "resetPassword": 403,
+          "createRole": 403,
+          "auditLogs": 403,
+          "settingsUpdate": 403,
+          "auditTabHidden": true,
+          "jobsTabHidden": true
+        },
+        "logistics": {
+          "disableAccount": 403,
+          "resetPassword": 403,
+          "createRole": 403,
+          "auditLogs": 403,
+          "settingsUpdate": 403,
+          "auditTabHidden": true,
+          "jobsTabHidden": true
+        },
+        "finance": {
+          "disableAccount": 403,
+          "resetPassword": 403,
+          "createRole": 403,
+          "auditLogs": 403,
+          "settingsUpdate": 403,
+          "auditTabHidden": true,
+          "jobsTabHidden": true
+        }
+      },
+      "localEdition": {
+        "mode": "local",
+        "isolatedPorts": {
+          "mist": "ephemeral",
+          "web": "ephemeral"
+        }
+      },
+      "settingsLocal": {
+        "invalidEmailError": "显示邮箱格式不正确",
+        "savedProfileName": "林知行",
+        "savedProfileEmail": "owner@xinglan.example"
+      }
+    }
+  }
+}
