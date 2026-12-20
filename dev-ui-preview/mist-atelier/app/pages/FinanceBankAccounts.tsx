@@ -20,6 +20,14 @@ import { useTablePagination } from './modules/pageKit';
 
 export const bankMoney = (amount: number, currency: string) => `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`;
 export const accountLabel = (a: MistBankAccount) => `${a.name} · ${a.bankName} ${ui`尾号 ${a.accountNo.slice(-4)}`}`;
+const safeBusinessDate = (raw?: string): string => {
+  if (!raw) return '';
+  try {
+    return Number.isFinite(Date.parse(raw)) ? platformBusinessDate(raw) : raw.slice(0, 10);
+  } catch {
+    return raw.slice(0, 10);
+  }
+};
 
 type ScopeParts = { sessionKey: string; userId: string; workspaceId: string };
 const validRevision = (revision: unknown): number | undefined =>
@@ -555,7 +563,7 @@ export function FxPeriodRatesCard() {
   // 市场参考不参与记账；这里只把两侧摆在一起，偏离超过阈值时提示，由财务决定是否作废重登。
   const market = useMarketQuotes();
   const deviations = fxRateDeviations(state || {}, market?.fx).filter(d => d.exceeded);
-  const deviationText = (d: typeof deviations[number]) => ui`${d.currency}：登记 ${d.month} ${d.registered}（${uiText(d.registeredSource)}），中行现汇买入价 ${d.reference}（${platformBusinessDate(d.publishedAt)} 发布），登记值${uiText(d.deviation > 0 ? '偏高' : '偏低')} ${(Math.abs(d.deviation) * 100).toFixed(2)}%`;
+  const deviationText = (d: typeof deviations[number]) => ui`${d.currency}：登记 ${d.month} ${d.registered}（${uiText(d.registeredSource)}），中行现汇买入价 ${d.reference}（${safeBusinessDate(d.publishedAt)} 发布），登记值${uiText(d.deviation > 0 ? '偏高' : '偏低')} ${(Math.abs(d.deviation) * 100).toFixed(2)}%`;
   return <Card>
     <CardHeader title={ui`月末汇率 · ${rows.filter(r => !r.voided).length}`} tools={canWrite ? <Button size="sm" disabled={busy} data-ai-guide="finance.fx-period-rate" data-ai-guide-label={uiText("登记月末汇率")} onClick={() => setSpec(addSpec(revLock.captureRevision()))}>{uiText("登记月末汇率")}</Button> : undefined} />
     {deviations.length > 0 && <div className="mist-card-body mist-col"><Banner tone="warn" title={uiText(`与市场参考偏离超过 ${FX_DEVIATION_THRESHOLD * 100}%`)}>{deviations.map(deviationText).join(locale === 'en-US' ? '; ' : '；')}</Banner></div>}
@@ -563,7 +571,7 @@ export function FxPeriodRatesCard() {
       { key: 'month', header: '月份', width: '100px', render: r => r.month },
       { key: 'currency', header: '币种', width: '72px', render: r => r.currency },
       { key: 'rate', header: '汇率', width: '110px', align: 'right', render: r => <span className="mist-num">{r.rate}</span> },
-      { key: 'source', header: '依据', width: 'minmax(160px,2fr)', hideOnMobile: true, render: r => <div className="mist-col" style={{ gap: 2 }}><span>{uiText(r.source)}</span><small className="mist-muted">{r.actor} · {platformBusinessDate(r.createdAt)}{r.voided ? <> · {uiText('作废：')}{locale === 'en-US' ? ' ' : ''}{r.voided.reason}</> : null}</small></div> },
+      { key: 'source', header: '依据', width: 'minmax(160px,2fr)', hideOnMobile: true, render: r => <div className="mist-col" style={{ gap: 2 }}><span>{uiText(r.source)}</span><small className="mist-muted">{r.actor} · {safeBusinessDate(r.createdAt)}{r.voided ? <> · {uiText('作废：')}{locale === 'en-US' ? ' ' : ''}{r.voided.reason}</> : null}</small></div> },
       { key: 'act', header: '', width: '90px', align: 'right', render: r => r.voided ? <Pill tone="neutral">{uiText("已作废")}</Pill> : canWrite ? <Button size="sm" disabled={busy} onClick={() => setSpec(voidSpec(r, revLock.captureRevision()))}>{uiText("作废此条")}</Button> : null },
     ]} empty={<EmptyState title={uiText("还没有月末汇率")} compact />} footer={pages > 1 ? <Pagination page={page} pages={pages} onChange={setPage} /> : undefined} />
     <ModuleEditorDialog spec={spec} onClose={() => setSpec(null)} />
@@ -644,7 +652,7 @@ export function FxRevaluationCard() {
       <span className="mist-note">{uiText("余额按月末截止：银行按流水日期，应收按开票日期、核销按到账日期计入；外币应付按发票日期、付款按付款日计入，合同预付款不重估。须按月连续登记。")}</span>
     </div>
     <DataTable ariaLabel={uiText("已登记期末调汇")} rows={history.slice(historyPagination.start, historyPagination.end)} rowKey={r => r.id} loading={loading} onRowClick={r => setDetail(r)} columns={[
-      { key: 'code', header: '记录', width: 'minmax(140px,1fr)', render: r => <div className="mist-col" style={{ gap: 2 }}><span className="mist-num">{r.code} · {r.month}</span><small className="mist-muted">{r.actor} · {platformBusinessDate(r.createdAt)}{r.note ? <> · {r.note}</> : null}{r.voided ? <> · {uiText('作废：')}{locale === 'en-US' ? ' ' : ''}{r.voided.reason}</> : null}</small></div> },
+      { key: 'code', header: '记录', width: 'minmax(140px,1fr)', render: r => <div className="mist-col" style={{ gap: 2 }}><span className="mist-num">{r.code} · {r.month}</span><small className="mist-muted">{r.actor} · {safeBusinessDate(r.createdAt)}{r.note ? <> · {r.note}</> : null}{r.voided ? <> · {uiText('作废：')}{locale === 'en-US' ? ' ' : ''}{r.voided.reason}</> : null}</small></div> },
       { key: 'unrealized', header: '未实现', width: '140px', align: 'right', render: r => gain(r.unrealized) },
       { key: 'realized', header: '结汇已实现', width: '140px', align: 'right', hideOnMobile: true, render: r => gain(r.realized) },
       { key: 'total', header: '合计', width: '140px', align: 'right', render: r => gain(r.total) },

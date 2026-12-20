@@ -1115,6 +1115,9 @@ it('W178: preserves dynamic Select labels, Dialog metadata, import DataTable cel
     const drawerOpts = [...drawerSel.options].map(o => o.textContent || '');
     expect(drawerOpts.some(t => t.includes('BA-178') && t.includes('取消'))).toBe(true);
     expect(drawerOpts.some(t => t.includes('Cancel'))).toBe(false);
+    // 1a. Local static validation message translates in en-US
+    await act(async () => getByRole(drawer, 'button', { name: 'Save receipt' }).click());
+    expect(drawer.querySelector('.mist-banner p')?.textContent).toBe('Enter receipt date, payer, and a positive amount with up to two decimal places.');
     await act(async () => getByRole(drawer, 'button', { name: 'Cancel' }).click());
 
     // 2. Preview invoice dialog title ('状态') and Banner raw failure ('保存') stay verbatim

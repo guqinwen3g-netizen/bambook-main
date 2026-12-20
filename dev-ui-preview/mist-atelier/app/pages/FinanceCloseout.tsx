@@ -19,10 +19,11 @@ const cents = (value: string) => parseMoneyMinor(value) ?? NaN;
 const fmtDay = (at?: string) => at ? platformBusinessDate(at) : '';
 const fmtQty = (qty: number, unit?: string | null) => { const u = uiUnit(unit); return u ? `${qty} ${u}` : `${qty}`; };
 type Execute = (command: PayablesCommand, done: (result: Record<string, unknown>) => void) => void;
-type Common = { state: MistState; busy: boolean; allowed: boolean; failure: string; onClose: () => void; execute: Execute; onDone: () => void };
+type Common = { state: MistState; busy: boolean; allowed: boolean; failure: string; failureIsServer?: boolean; onClose: () => void; execute: Execute; onDone: () => void };
+const renderBannerMessage = (local: string, failure: string, failureIsServer?: boolean) => <span>{local ? uiText(local) : failureIsServer === false ? uiText(failure) : failure}</span>;
 
 /** 暂挂票据关联已确认结算：每个待关联合同行选一笔结算，结算未开票额须覆盖本行金额。 */
-export function BillLinkDialog({ bill, state, busy, allowed, failure, onClose, execute, onDone }: Common & { bill: PayableBillView }) {
+export function BillLinkDialog({ bill, state, busy, allowed, failure, failureIsServer, onClose, execute, onDone }: Common & { bill: PayableBillView }) {
   const rows = bill.lines.filter(l => l.awaitingSettlement && !l.settlementId);
   const buildDefaults = () => Object.fromEntries(rows.map(l => [l.purchaseId, invoiceableSettlements(state, l.purchaseId).find(o => o.left >= l.amount)?.settlement.id || '']));
   const [links, setLinks] = React.useState<Record<string, string>>(buildDefaults), [local, setLocal] = React.useState('');
@@ -45,7 +46,7 @@ export function BillLinkDialog({ bill, state, busy, allowed, failure, onClose, e
   return <><Dialog open onClose={requestClose} width={680} title={uiText("关联结算")} description={[bill.code,bill.invoiceNo].join(' · ')}
     footer={<><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy || !allowed} onClick={submit}>{uiText("确认关联")}</Button></>}>
     <div className="mist-col">
-      {message && <Banner tone="bad" title={uiText("还不能关联")}><span>{local ? uiText(local) : failure}</span></Banner>}
+      {message && <Banner tone="bad" title={uiText("还不能关联")}>{renderBannerMessage(local, failure, failureIsServer)}</Banner>}
       <FieldGroup label={uiText("待关联的合同行")} required>
         <div className="mist-col">{rows.map(l => { const options = invoiceableSettlements(state, l.purchaseId); return <div className="mist-row mist-module-actions" key={l.purchaseId} data-link-line={l.purchaseId}>
           <Mono>{l.purchaseCode}</Mono><span className="mist-note">{uiText("本票 ")}{money(l.amount, bill.currency)}</span><span className="mist-spacer" />
@@ -58,7 +59,7 @@ export function BillLinkDialog({ bill, state, busy, allowed, failure, onClose, e
 }
 
 /** 索赔扣款：工厂已同意“从货款中扣”（或组合方式）的追偿，按票据登记扣款，减少该票未付。 */
-export function DeductionDialog({ bill, state, busy, allowed, failure, onClose, execute, onDone }: Common & { bill: PayableBillView }) {
+export function DeductionDialog({ bill, state, busy, allowed, failure, failureIsServer, onClose, execute, onDone }: Common & { bill: PayableBillView }) {
   const options = deductibleRecoveries(state, bill.supplierId, bill.currency);
   const room = Math.max(0, Math.round(bill.open * 100) - billRequestedUnpaidMinor(state, bill.id));
   const initialPick = options[0]?.recovery.id || '';
@@ -100,7 +101,7 @@ export function DeductionDialog({ bill, state, busy, allowed, failure, onClose, 
   return <><Dialog open onClose={requestClose} width={640} title={uiText("登记索赔扣款")} description={ui`${bill.code} · ${bill.supplier} · 可扣 ${money(room / 100, bill.currency)}（未付扣除待付申请）。扣满工厂同意金额后，索赔里的追偿自动记为已落实。`}
     footer={<><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy || !allowed} onClick={submit}>{uiText("登记扣款")}</Button></>}>
     <div className="mist-col">
-      {message && <Banner tone="bad" title={uiText("还不能登记")}>{message}</Banner>}
+      {message && <Banner tone="bad" title={uiText("还不能登记")}>{renderBannerMessage(local, failure, failureIsServer)}</Banner>}
       <Field label={uiText("工厂追偿")} required><Select aria-label={uiText("工厂追偿")} value={pick} options={[{ value: '', label: '请选择' }, ...options.map(o => { const base = ui`${o.claimCode} · 同意 ${money(o.recovery.agreed || 0, o.recovery.currency)} · 还可扣 ${money(o.left, o.recovery.currency)}`; return { value: o.recovery.id, label: o.recovery.method === 'mixed' ? `${base} · ${uiText('组合方式')}` : base, preserveLabel: true }; })]} onChange={e => setPick(e.target.value)} /></Field>
       {row && row.deducted > 0 && <span className="mist-note">{uiText("该追偿已在应付中扣 ")}{money(row.deducted, row.recovery.currency)}。</span>}
       <FormGrid>
@@ -113,7 +114,7 @@ export function DeductionDialog({ bill, state, busy, allowed, failure, onClose, 
 }
 
 /** 剩余预付处理：退款（供应商退回到账）或转抵到同一供应商的其他合同。 */
-export function PrepaymentMoveDialog({ kind, purchaseId, state, busy, allowed, failure, onClose, execute, onDone }: Common & { kind: 'refund' | 'transfer'; purchaseId: string }) {
+export function PrepaymentMoveDialog({ kind, purchaseId, state, busy, allowed, failure, failureIsServer, onClose, execute, onDone }: Common & { kind: 'refund' | 'transfer'; purchaseId: string }) {
   const po = state.fulfillment.purchases.find(p => p.id === purchaseId), r = purchasePrepaymentReadback(state, purchaseId), targets = prepaymentTransferTargets(state, purchaseId), day = platformBusinessDate(businessNow());
   const defaultTarget = (targets.find(t => t.id === po?.cancellation?.targetPurchaseId) || targets[0])?.id || '';
   const [amount, setAmount] = React.useState(String(r.available)), [date, setDate] = React.useState(day), [reference, setReference] = React.useState(''), [target, setTarget] = React.useState(defaultTarget), [reason, setReason] = React.useState(''), [local, setLocal] = React.useState('');
@@ -152,7 +153,7 @@ export function PrepaymentMoveDialog({ kind, purchaseId, state, busy, allowed, f
   return <><Dialog open onClose={requestClose} width={620} title={uiText(kind === 'refund' ? '登记剩余预付退款' : '剩余预付转抵到其他合同')} description={ui`${po.code} · ${po.supplier} · 剩余预付 ${money(r.available, po.currency)}。${uiText(kind === 'refund' ? '供应商退回的钱到账后登记，记一笔收款（负数付款）。' : '转入同一供应商、同币种、未最终结算的合同，在该合同结算时抵扣。')}`}
     footer={<><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy || !allowed || (kind === 'transfer' && !targets.length)} onClick={submit}>{uiText(kind === 'refund' ? '登记退款' : '确认转抵')}</Button></>}>
     <div className="mist-col">
-      {message && <Banner tone="bad" title={uiText("还不能保存")}>{message}</Banner>}
+      {message && <Banner tone="bad" title={uiText("还不能保存")}>{renderBannerMessage(local, failure, failureIsServer)}</Banner>}
       {kind === 'transfer' && (targets.length ? <Field label={uiText("转入合同")} required><Select aria-label={uiText("转入合同")} value={target} options={targets.map(t => ({ value: t.id, label: `${t.code} · ${t.description} · ${fmtQty(t.quantity, t.unit)}`, preserveLabel: true }))} onChange={e => setTarget(e.target.value)} /></Field>
         : <Banner tone="warn" title={uiText("没有可转入的合同")}>{uiText("这家供应商没有其他已批准、同币种、未最终结算的合同；可改为登记退款。")}</Banner>)}
       <FormGrid>

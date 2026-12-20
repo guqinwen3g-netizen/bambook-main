@@ -1113,6 +1113,65 @@ describe('W178 finance bank accounts polish', () => {
       expect(allOptionTexts.some(t => t.includes('保存') && t.includes('取消'))).toBe(true);
       expect(allOptionTexts.some(t => t.includes('FXL-1') && t.includes('确认关闭'))).toBe(true);
       expect(allOptionTexts.some(t => t.includes('Confirm close') || t.includes('Cancel'))).toBe(false);
+
+      // 5. safeBusinessDate: empty & invalid timestamps do not throw RangeError
+      store.marketQuotes = {
+        fx: [{ currency: 'USD', settlementBuy: 7.0, publishedAt: '2026-01-bad', source: 'BOC' }],
+      };
+      store.state = {
+        ...store.state!,
+        fxPeriodRates: [
+          {
+            id: 'r-empty',
+            currency: 'USD',
+            month: '2026-01',
+            rate: '7.500000',
+            source: '中国人民银行中间价',
+            actor: 'Finance',
+            createdAt: '',
+          },
+          {
+            id: 'r-bad',
+            currency: 'EUR',
+            month: '2026-01',
+            rate: '7.900000',
+            source: '中国人民银行中间价',
+            actor: 'Finance',
+            createdAt: '2026-01-bad',
+          },
+        ] as any,
+        fxRevaluations: [
+          {
+            id: 'rev-bad',
+            code: 'FXR-BAD',
+            month: '2026-01',
+            monthEnd: '2026-01-31',
+            unrealized: 10,
+            realized: 0,
+            total: 10,
+            lines: [],
+            actor: 'Finance',
+            createdAt: '2026-01-bad',
+          },
+          {
+            id: 'rev-empty',
+            code: 'FXR-EMPTY',
+            month: '2025-12',
+            monthEnd: '2025-12-31',
+            unrealized: 5,
+            realized: 0,
+            total: 5,
+            lines: [],
+            actor: 'Finance',
+            createdAt: '',
+          },
+        ] as any,
+      };
+      expect(() => act(() => root.render(<MistRoot><ToastProvider><FxPeriodRatesCard /></ToastProvider></MistRoot>))).not.toThrow();
+      expect(host.textContent).toContain('2026-01-ba');
+      expect(() => act(() => root.render(<MistRoot><ToastProvider><FxRevaluationCard /></ToastProvider></MistRoot>))).not.toThrow();
+      expect(host.textContent).toContain('2026-01-ba');
+      expect(host.textContent).toContain('FXR-EMPTY');
     } finally {
       setInterfaceLanguage('zh-CN');
     }

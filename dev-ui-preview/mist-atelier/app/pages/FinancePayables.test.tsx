@@ -2746,19 +2746,33 @@ it('W178: preserves dynamic Select labels, keeps raw Banner failures verbatim, a
       invInput.dispatchEvent(new Event('input', { bubbles: true }));
     });
     const poCheckbox = billDlg.querySelector(`[data-bill-source="${po.id}"] input[type="checkbox"]`) as HTMLInputElement | null;
-    if (poCheckbox) {
-      await act(async () => poCheckbox.click());
-      const dueInput = getByLabelText(billDlg, 'Due date') as HTMLInputElement;
-      if (!dueInput.value) {
-        act(() => {
-          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(dueInput, day);
-          dueInput.dispatchEvent(new Event('input', { bubbles: true }));
-        });
-      }
-      await act(async () => getByRole(billDlg, 'button', { name: 'Register payable' }).click());
-      const bannerP = billDlg.querySelector('.mist-banner p');
-      if (bannerP) expect(bannerP.textContent).toBe('保存');
+    expect(poCheckbox).toBeTruthy();
+    await act(async () => poCheckbox!.click());
+    const dueInput = getByLabelText(billDlg, 'Due date') as HTMLInputElement;
+    if (!dueInput.value) {
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(dueInput, day);
+        dueInput.dispatchEvent(new Event('input', { bubbles: true }));
+      });
     }
+    // 1a. Local static validation message translates in en-US
+    const taxInput = billDlg.querySelector('input[type="number"][min="0"][step="0.01"]') as HTMLInputElement;
+    expect(taxInput).toBeTruthy();
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(taxInput, '1.234');
+      taxInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => getByRole(billDlg, 'button', { name: 'Register payable' }).click());
+    expect(billDlg.querySelector('.mist-banner p')?.textContent).toBe('Invalid tax amount format.');
+
+    // 1b. Dynamic server error colliding with dict ('保存') stays verbatim in en-US
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(taxInput, '0');
+      taxInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => getByRole(billDlg, 'button', { name: 'Register payable' }).click());
+    const bannerP = billDlg.querySelector('.mist-banner p');
+    expect(bannerP?.textContent).toBe('保存');
 
     // 2. PayingAccountField preserves account name/bankName while translating tail suffix
     act(() => root.render(<MistRoot><ToastProvider><PayingAccountField state={s} currency={po.currency} date={day} value="" onChange={vi.fn()} /></ToastProvider></MistRoot>));
@@ -2774,14 +2788,18 @@ it('W178: preserves dynamic Select labels, keeps raw Banner failures verbatim, a
     expect(settleOpts.some(t => t.includes(po.code) && t.includes('确认关闭'))).toBe(true);
     expect(settleOpts.some(t => t.includes('Confirm close'))).toBe(false);
 
-    // 4. BillLinkDialog translates static local validation & keeps dynamic failure '保存' verbatim
+    // 4. BillLinkDialog translates failureIsServer=false local/permission error & keeps dynamic failure '保存' verbatim
     const bill = {
       id: 'b-link-178', code: 'AP-178', invoiceNo: 'INV-178', supplierId: po.supplierId, supplier: collidingSupplier, currency: po.currency,
       lines: [{ purchaseId: po.id, purchaseCode: po.code, amount: 100, awaitingSettlement: true }],
     } as any;
-    act(() => root.render(<MistRoot><ToastProvider><BillLinkDialog bill={bill} state={s} busy={false} allowed failure="保存" onClose={vi.fn()} execute={vi.fn()} onDone={vi.fn()} /></ToastProvider></MistRoot>));
+    act(() => root.render(<MistRoot><ToastProvider><BillLinkDialog bill={bill} state={s} busy={false} allowed failure="保存" failureIsServer onClose={vi.fn()} execute={vi.fn()} onDone={vi.fn()} /></ToastProvider></MistRoot>));
     const linkDlg = getByRole(document.body, 'dialog', { name: 'Related settlement' });
     expect(linkDlg.querySelector('.mist-banner p')?.textContent).toBe('保存');
+
+    act(() => root.render(<MistRoot><ToastProvider><BillLinkDialog bill={bill} state={s} busy={false} allowed failure="没有办理此项财务动作的权限。" failureIsServer={false} onClose={vi.fn()} execute={vi.fn()} onDone={vi.fn()} /></ToastProvider></MistRoot>));
+    const linkDlgPerm = getByRole(document.body, 'dialog', { name: 'Related settlement' });
+    expect(linkDlgPerm.querySelector('.mist-banner p')?.textContent).toBe('No permission for this finance action.');
 
     // Clear server failure and trigger static local validation
     act(() => root.render(<MistRoot><ToastProvider><BillLinkDialog bill={bill} state={s} busy={false} allowed failure="" onClose={vi.fn()} execute={vi.fn()} onDone={vi.fn()} /></ToastProvider></MistRoot>));
