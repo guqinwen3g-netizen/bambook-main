@@ -70,6 +70,11 @@ const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
     requiredScopes: ['users:admin', 'hr:write'],
     basis: '部门多小组维护（hr:write）、新建账号与审批资格配置（users:admin）均归管理员/总经理',
   },
+  'tutorial-hr-and-org': {
+    requiredScopes: ['users:admin', 'hr:read', 'hr:write'],
+    command: { type: 'teamScope.save', payload: {} },
+    basis: '组织小组维护、员工档案与在职变动（hr:write）、小组数据范围配置（teamScope.save / hr:write）与成员管理业务线（member.groups.set）均归公司管理员/总经理；财务仅具 hr:read 只读查看权，部门主管、业务员、QC 与后勤无权限（403）',
+  },
   'tutorial-supplier-profile': {
     requiredScopes: ['suppliers:write'],
     command: { type: 'market.supplier.save', payload: {} },
@@ -537,12 +542,12 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     }
   });
 
-  it('全部 99 节课均有权限声明、与后端 mistCommandPermission 对齐，且各岗位手册零超权课程', () => {
+  it('全部 100 节课均有权限声明、与后端 mistCommandPermission 对齐，且各岗位手册零超权课程', () => {
     const catalog = readLessonCatalog({ git: false });
     expect(catalog.issues).toEqual([]);
-    expect(catalog.lessons).toHaveLength(99);
+    expect(catalog.lessons).toHaveLength(100);
 
-    // 1. 全量覆盖全部 99 课，并双向核对声明的后端命令权限
+    // 1. 全量覆盖全部 100 课，并双向核对声明的后端命令权限
     const catalogIds = new Set(catalog.lessons.map(row => row.id));
     expect(new Set(Object.keys(LESSON_PERMISSION_SPECS))).toEqual(catalogIds);
 
@@ -731,6 +736,25 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     expect(hasPermission(SYSTEM_ROLE_IDS.LOGISTICS, 'relations:admin')).toBe(false);
     expect(hasPermission(SYSTEM_ROLE_IDS.FINANCE, 'relations:admin')).toBe(false);
 
+    // 组织架构、多小组业务范围与人事档案生命周期：仅管理员/总经理持 users:admin + hr:write
+    expect(ROLE_VISUAL_CONFIG.admin.lessons).toContain('tutorial-hr-and-org');
+    for (const nonHrAdmin of ['sales', 'sales_manager', 'qc', 'logistics', 'finance'] as const) {
+      expect(ROLE_VISUAL_CONFIG[nonHrAdmin].lessons).not.toContain('tutorial-hr-and-org');
+    }
+    expect(hasPermission(SYSTEM_ROLE_IDS.ADMIN, 'hr:write')).toBe(true);
+    expect(hasPermission(SYSTEM_ROLE_IDS.ADMIN, 'users:admin')).toBe(true);
+    expect(hasPermission(SYSTEM_ROLE_IDS.FINANCE, 'hr:read')).toBe(true);
+    expect(hasPermission(SYSTEM_ROLE_IDS.FINANCE, 'hr:write')).toBe(false);
+    for (const roleId of [
+      SYSTEM_ROLE_IDS.SALES,
+      SYSTEM_ROLE_IDS.SALES_MANAGER,
+      SYSTEM_ROLE_IDS.QC,
+      SYSTEM_ROLE_IDS.LOGISTICS,
+    ]) {
+      expect(hasPermission(roleId, 'hr:read')).toBe(false);
+      expect(hasPermission(roleId, 'hr:write')).toBe(false);
+    }
+
     // 经营成本利润核算与五大核心报表（含费用登记/转应付/作废）仅财务岗位同时具备 reports:admin + bom:read + invoices:write
     expect(ROLE_VISUAL_CONFIG.finance.lessons).toContain('tutorial-reports-and-costing');
     for (const nonCostWriter of ['sales', 'sales_manager', 'qc', 'logistics', 'admin'] as const) {
@@ -827,10 +851,10 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     }
   });
 
-  it('全部 99 份 wiki/lessons/*.json 显式声明合法 8 轨道且同轨无重复 order 碰撞', () => {
+  it('全部 100 份 wiki/lessons/*.json 显式声明合法 8 轨道且同轨无重复 order 碰撞', () => {
     const lessonDir = path.join(WIKI, 'lessons');
     const files = fs.readdirSync(lessonDir).filter(f => f.endsWith('.json')).sort();
-    expect(files).toHaveLength(99);
+    expect(files).toHaveLength(100);
     expect(MANUAL_TRACKS).toHaveLength(8);
 
     const validTracks = new Set<string>(MANUAL_TRACKS);

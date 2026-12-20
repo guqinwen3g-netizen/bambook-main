@@ -308,6 +308,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-team-nudge',
       'tutorial-dashboard-and-datacenter',
       'tutorial-agent-and-mcp',
+      'tutorial-hr-and-org',
     ],
   },
 };
@@ -343,6 +344,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-order-approve',
     'tutorial-season-crm',
     'tutorial-dashboard-and-datacenter',
+    'tutorial-hr-and-org',
   ],
   '20-我的工作审批与日程': [
     'tutorial-approvals-center',

@@ -261,7 +261,9 @@
         "member.groups.set"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-hr-and-org"
+      ],
       "note": "2026-11-05 本机独立数据副本界面走查（本机演示公司）：公司管理 → 数据访问授权周敏进入公司；在“管理业务线”勾选成衣，读回 memberGroups 为 garment。成员交接区列出原负责人名下项数。公司库（人事小组）的岗位与小组维护需连真实数据库，未走。"
     },
     {
@@ -281,7 +283,9 @@
         "teamScope.save"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-hr-and-org"
+      ],
       "note": "2026-11-05 公司版界面走查（本机临时 PostgreSQL 库）：公司管理 → 小组范围为“成衣一组”添加条件“客户 = Northwind Atelier AB”，当前匹配实时预览，写调整说明后保存，读回范围版本与条件；空条件保存被拒（至少限定客户、业务线或供应商）。按范围裁剪业务数据由 dataScopeMatrix / securityScopeFixes 测试覆盖，界面上以组员身份核对可见范围未走。"
     },
     {
@@ -3843,7 +3847,9 @@
       ],
       "commands": [],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-hr-and-org"
+      ],
       "note": "2026-11-05 公司版界面走查（本机临时 PostgreSQL 库 bambook_test_walk_1105，新开公司“雾织贸易走查”，总经理沈霁）：在服装部新建小组“成衣一组”，加入林澈 → 移出（确认“保留部门归属”）→ 再加入。解散：2026-11-09 补界面测试，服务端解散事务由路由测试覆盖，未在公司库界面走查（本机已无 PostgreSQL）。"
     },
     {
@@ -3862,7 +3868,9 @@
       ],
       "commands": [],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-hr-and-org"
+      ],
       "note": "2026-11-05 公司版界面走查（本机临时 PostgreSQL 库 bambook_test_walk_1105，新开公司“雾织贸易走查”，总经理沈霁）：人员列表列姓名、部门、小组、岗位、在职、账号状态；按部门“服装部”筛选只剩林澈。"
     },
     {
@@ -3880,7 +3888,9 @@
       ],
       "commands": [],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-hr-and-org"
+      ],
       "note": "2026-11-05 公司版界面走查（本机临时 PostgreSQL 库 bambook_test_walk_1105，新开公司“雾织贸易走查”，总经理沈霁）：为林澈建立员工档案（入职 2026-03-02、转正 2026-06-02、固定期限合同至 2029-03-01、上海虹口），编号 E0001，自动生成入职、转正两条在职变动；入职日期必填。"
     },
     {
@@ -3898,7 +3908,9 @@
       ],
       "commands": [],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-hr-and-org"
+      ],
       "note": "2026-11-05 公司版界面走查（本机临时 PostgreSQL 库 bambook_test_walk_1105，新开公司“雾织贸易走查”，总经理沈霁）：办理调岗：业务员 → 跟单员（服装），生效 2026-11-05、写明原因；账号岗位同步更新（库中 UserRole 读回），在职变动记录增至 3 条。"
     },
     {
