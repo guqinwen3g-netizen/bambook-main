@@ -1,4 +1,4 @@
-import { addCalendarMonths, calendarSourceId, calendarVisibleTo, calendarWithDerived, isDerivedCalendarEvent } from '../runtime/derivedCalendar';
+import { addCalendarMonths, calendarSourceId, calendarVisibleTo, calendarWithDerivedMeta, isDerivedCalendarEvent } from '../runtime/derivedCalendar';
 import { workspaceMembers } from '../runtime/members';
 import { interfaceLocale, uiText, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import { businessDate, businessNow } from '../runtime/businessClock';
@@ -22,7 +22,7 @@ const parseDay = (date: string) => new Date(`${date}T12:00:00Z`);
 const shiftDay = (date: string, distance: number) => { const result=parseDay(date); result.setUTCDate(result.getUTCDate()+distance); return utcDayKey(result); };
 export function calendarWeek(date: string) {
   const selected=parseDay(date),offset=(selected.getUTCDay()+6)%7,first=shiftDay(date,-offset);
-  return Array.from({length:7},(_,index)=>({key:shiftDay(first,index),weekday:['一','二','三','四','五','六','日'][index],day:parseDay(shiftDay(first,index)).getUTCDate()}));
+  return Array.from({length:7},(_,index)=>({key:shiftDay(first,index),weekday:uiText(['一','二','三','四','五','六','日'][index]),day:parseDay(shiftDay(first,index)).getUTCDate()}));
 }
 export function calendarFormError(form: {title:string;date:string;time:string;repeat?:''|'week'|'month';until?:string}) {
   if(!form.title.trim())return '请填写日程名称';
@@ -151,7 +151,17 @@ export function CalendarPage() {
   const visibilityReason=activeRecord&&!activeRecord.ownerId?'共享日程不能改为个人日程':'仅创建人可改可见范围';
   React.useEffect(()=>{live.current=true;return()=>{live.current=false;};},[]);
   React.useEffect(()=>{setEditing(undefined);setDeleteId(null);setForm({title:'',date:dayKey(businessNow()),time:'09:00',note:'',targetKey:''});setExtra({participantIds:[],remind:'',repeat:'',until:''});setPersonal(false);setOriginalTarget(undefined);setInitialDraftSnapshot(null);setFailure('');setBusy(false);setFormScope(scopeKey);},[scopeKey]);
-  const allEvents=calendarWithDerived(state).filter(event=>calendarVisibleTo(event,me)).filter(event=>!mineOnly||event.ownerId===me||!!event.participants?.some(p=>p.id===me)),events=allEvents.filter(event=>event.date===selected).slice().sort((a,b)=>a.time.localeCompare(b.time)||a.title.localeCompare(b.title));
+  const visibleEnd = mode === 'month'
+    ? (() => {
+        const first = parseDay(`${selected.slice(0, 8)}01`);
+        const last = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
+        return `${selected.slice(0, 8)}${String(last).padStart(2, '0')}`;
+      })()
+    : calendarWeek(selected)[6].key;
+  const calendarResult = calendarWithDerivedMeta(state, { rangeEnd: visibleEnd });
+  const allEvents=calendarResult.events.filter(event=>calendarVisibleTo(event,me)).filter(event=>!mineOnly||event.ownerId===me||!!event.participants?.some(p=>p.id===me)),events=allEvents.filter(event=>event.date===selected).slice().sort((a,b)=>a.time.localeCompare(b.time)||a.title.localeCompare(b.title));
+  const visibleSourceIds=new Set(allEvents.map(event=>calendarSourceId(event.id)));
+  const hasVisibleTruncation=calendarResult.truncatedEventIds.some(id=>visibleSourceIds.has(id));
   const week=calendarWeek(selected).map(day=>({...day,dots:allEvents.filter(event=>event.date===day.key).length}));
   React.useEffect(()=>{if(activeEditing!==undefined){const editor=document.getElementById('mist-calendar-editor');editor?.scrollIntoView?.({behavior:'smooth',block:'start'});editor?.querySelector<HTMLInputElement>('input')?.focus();}},[activeEditing]);
   const targets: Array<{value:string;label:string;target:MistTarget}>= [
@@ -232,6 +242,7 @@ export function CalendarPage() {
     </Toolbar>
     {!pending&&activeEditing===undefined&&(visibleFailure||error)&&<FailureNotice title={"日程操作未完成"} detail={visibleFailure||error} retry={()=>void retry()} retryLabel="重试读取" />}
     {pending&&!saving&&<div className="mist-section"><Banner tone="warn" title={uiText("原操作结果尚待核对")} actions={recovery}>{uiText("核对原请求后再继续保存。")}</Banner></div>}
+    {hasVisibleTruncation&&<div className="mist-section"><Banner tone="warn" title={uiText("部分重复日程超出单次展开上限")} /></div>}
     <Card>
       <CardHeader title={parseDay(selected).toLocaleDateString(interfaceLocale(),{timeZone:'UTC',year:'numeric',month:'long',day:'numeric',weekday:'long'})} tools={<span className="mist-muted"><span className="mist-num">{events.length}</span>{uiText(" 项安排")}</span>} />
       {mode==='week'?<WeekStrip days={week} value={selected} onChange={d=>{userAdjustedRef.current=true;setSelected(d);}} />:<MonthGrid selected={selected} today={dayKey(businessNow())} counts={allEvents.reduce((m,e)=>m.set(e.date,(m.get(e.date)||0)+1),new Map<string,number>())} onPick={d=>{userAdjustedRef.current=true;setSelected(d);}} />}
@@ -245,7 +256,7 @@ export function CalendarPage() {
         <Field label={uiText("日程名称")} required full><TextInput aria-label={uiText("日程名称")} value={form.title} onChange={event=>setForm(previous=>({...previous,title:event.target.value}))} /></Field>
         <Field label={uiText("日期")} required><TextInput aria-label={uiText("日期")} type="date" value={form.date} onChange={event=>setForm(previous=>({...previous,date:event.target.value}))} /></Field>
         <Field label={uiText("时间")} required><TextInput aria-label={uiText("时间")} type="time" value={form.time} onChange={event=>setForm(previous=>({...previous,time:event.target.value}))} /></Field>
-        <Field label={uiText("关联业务")} full><Select aria-label={uiText("关联业务")} value={form.targetKey} onChange={event=>setForm(previous=>({...previous,targetKey:event.target.value}))} options={[{value:'',label:'不关联业务'},...(form.targetKey==='original'?[{value:'original',label:originalTargetLabel}]:[]),...targets.map(({value,label})=>({value,label}))]} /></Field>
+        <Field label={uiText("关联业务")} full><Select aria-label={uiText("关联业务")} value={form.targetKey} onChange={event=>setForm(previous=>({...previous,targetKey:event.target.value}))} options={[{value:'',label:uiText('不关联业务')},...(form.targetKey==='original'?[{value:'original',label:originalTargetLabel}]:[]),...targets.map(({value,label})=>({value,label}))]} /></Field>
         <Field label={uiText("安排说明")} full><TextArea aria-label={uiText("安排说明")} value={form.note} onChange={event=>setForm(previous=>({...previous,note:event.target.value}))} /></Field>
         <Field label={uiText("提醒")}><Select aria-label={uiText("提醒")} value={extra.remind} onChange={event=>setExtra(x=>({...x,remind:event.target.value}))} options={[{value:'',label:uiText('不提醒')},{value:'15',label:uiText('提前 15 分钟')},{value:'60',label:uiText('提前 1 小时')},{value:'1440',label:uiText('提前 1 天')}]} /></Field>
         <Field label={uiText("重复")}><Select aria-label={uiText("重复")} value={extra.repeat} onChange={event=>setExtra(x=>({...x,repeat:event.target.value as ''|'week'|'month'}))} options={[{value:'',label:uiText('不重复')},{value:'week',label:uiText('每周')},{value:'month',label:uiText('每月')}]} /></Field>

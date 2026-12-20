@@ -73,7 +73,8 @@ export function NotificationsPage() {
     }
   }, [pageFilterKey, page, pages]);
   const kinds = (Object.keys(NOTIFICATION_CATEGORY_LABEL) as Category[]).filter(c => visible.some(n => category(n) === c));
-  const prefs = state?.settings.notifications, off = prefs ? [!prefs.qc && 'QC 报告回传', !prefs.shipping && '出运准备提醒', !prefs.suggestions && '小竹主动建议'].filter(Boolean) as string[] : [];
+  const isEn = interfaceLocale() === 'en-US';
+  const prefs = state?.settings.notifications, off = prefs ? [!prefs.qc && uiText('QC 报告回传'), !prefs.shipping && uiText('出运准备提醒'), !prefs.suggestions && uiText('小竹主动建议')].filter(Boolean) as string[] : [];
   const busy = workspace.saving || !!workspace.pending || !!workspace.agentTaskNotices?.reading;
   const clearFailure = () => { setError(''); setFailedCommand(null); };
   const report = (failure: unknown) => {
@@ -111,8 +112,8 @@ export function NotificationsPage() {
   };
   const canConfigureNotifications = canOpenCompanyAdmin(view => session.canAccessView(view));
   const columns: Column<MistNotification>[] = [
-    { key: 'title', header: '通知', width: 'minmax(240px,3fr)', render: n => { const t = when(n.at); return <><ObjectCell name={n.readAt ? n.title : <strong>{n.title}</strong>} meta={n.detail} /><span className="mist-cell-sm-label mist-muted"><time className="mist-num" dateTime={n.at} title={t}>{t}</time></span></>; } },
-    { key: 'kind', header: '类型', width: '104px', hideOnMobile: true, render: n => <Pill tone={TONE[category(n)]}>{NOTIFICATION_CATEGORY_LABEL[category(n)]}</Pill> },
+    { key: 'title', header: '通知', width: 'minmax(240px,3fr)', render: n => { const t = when(n.at); const title = uiText(n.title); return <><ObjectCell name={n.readAt ? title : <strong>{title}</strong>} meta={n.detail} /><span className="mist-cell-sm-label mist-muted"><time className="mist-num" dateTime={n.at} title={t}>{t}</time></span></>; } },
+    { key: 'kind', header: '类型', width: '104px', hideOnMobile: true, render: n => <Pill tone={TONE[category(n)]}>{uiText(NOTIFICATION_CATEGORY_LABEL[category(n)])}</Pill> },
     { key: 'at', header: '时间', width: '120px', hideOnMobile: true, render: n => { const t = when(n.at); return <time className="mist-num" dateTime={n.at} title={t}>{t}</time>; } },
     { key: 'state', header: '状态', width: '88px', render: n => <Pill tone={n.readAt ? 'neutral' : 'warn'}>{uiText(n.readAt ? '已读' : '未读')}</Pill> },
     { key: 'open', header: '', width: '96px', render: n => <Button size="sm" variant="quiet" iconRight={ArrowUpRight} disabled={!canOpen(n)||(busy&&!opensOriginalAgentTask(n))} title={uiText(canOpen(n) ? undefined : '当前账号没有该对象的查看权限')} onClick={event => { event.stopPropagation(); open(n); }}>{uiText(canOpen(n) ? '打开' : '无权限')}</Button> },
@@ -124,7 +125,7 @@ export function NotificationsPage() {
         <Button variant="primary" icon={CheckCheck} disabled={busy || !unread} loading={workspace.saving} onClick={readAll}>{uiText("全部标为已读")}</Button></>} />
     {error && <FailureNotice title="通知操作未完成" detail={error} retry={clearFailure} retryLabel="知道了" />}
     {!error&&workspace.agentTaskNotices?.error&&<FailureNotice title="Agent 通知读取失败" detail={workspace.agentTaskNotices.error} retry={()=>void workspace.agentTaskNotices?.refresh()} retryLabel="重新加载" />}
-    {!!off.length && <Banner variant="status" tone="neutral" title={ui`已关闭：${off.join('、')}`} actions={canConfigureNotifications ? <Button size="sm" onClick={() => go('settings', undefined, { section: 'notify' })}>{uiText("去设置")}</Button> : undefined}>{uiText("这些类别的通知不在这里显示，重新开启后会恢复显示。")}</Banner>}
+    {!!off.length && <Banner variant="status" tone="neutral" title={ui`已关闭：${off.join(isEn ? ', ' : '、')}`} actions={canConfigureNotifications ? <Button size="sm" onClick={() => go('settings', undefined, { section: 'notify' })}>{uiText("去设置")}</Button> : undefined}>{uiText("这些类别的通知不在这里显示，重新开启后会恢复显示。")}</Banner>}
     <Tabs<NotificationTab> value={tab} onChange={next => go('notifications', undefined, { section: next })} options={[{ value: 'unread', label: '未读', count: unread }, { value: 'all', label: '全部', count: visible.length }]} />
     <Toolbar right={kinds.length > 1 ? <Segmented<'all' | Category> ariaLabel={uiText("通知类型")} value={kind} onChange={setKind} options={[{ value: 'all', label: '全部' }, ...kinds.map(c => ({ value: c, label: NOTIFICATION_CATEGORY_LABEL[c] }))]} /> : undefined}>
       <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索通知标题或内容")} />

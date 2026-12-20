@@ -11,7 +11,8 @@ import {MIST_DEMO_ACCOUNTS} from '../../../../../server/src/shared/mistAccounts'
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 const store=vi.hoisted(()=>({state:null as any,workspace:undefined as {id:string}|undefined,loading:false,error:'',saving:false,pending:null,run:vi.fn(),refresh:vi.fn(),uploadFile:vi.fn(),downloadFile:vi.fn()}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
-import {TeamBoard} from './TeamBoard';
+import { applyTeamCommand } from '../../../../../server/src/shared/mistTeam';
+import { TeamBoard, clampNudgeTitle } from './TeamBoard';
 import {addBusinessDays,teamWeeklyReport,weekStartOf} from '../../../../../server/src/shared/mistTeam';
 import {platformBusinessDate} from '../../../../../server/src/shared/mistPlatform';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
@@ -336,7 +337,7 @@ it('W109: guards TeamWeekly archive against rapid double clicks and releases loc
     resolveArchive(undefined);
   });
 
-  // Lock must also be released in finally when run rejects
+  // Lock must also be released in finally when run rejects without leaking an unhandled rejection
   const captured: unknown[]=[];
   const onUnhandled=(reason:unknown)=>{captured.push(reason);};
   process.on('unhandledRejection',onUnhandled);
@@ -347,7 +348,7 @@ it('W109: guards TeamWeekly archive against rapid double clicks and releases loc
       await new Promise(res=>setTimeout(res,0));
     });
     expect(run).toHaveBeenCalledTimes(2);
-    expect(captured.length).toBeGreaterThanOrEqual(1);
+    expect(captured).toHaveLength(0);
   }finally{
     process.off('unhandledRejection',onUnhandled);
   }
@@ -401,4 +402,139 @@ it('W115: clears nudge dialog validation error banner as soon as user edits inpu
   expect(dialog.querySelector('.mist-banner[data-tone="bad"]')?.textContent).toContain('督办事项请写 2–60 个字');
   await setTitle('核对订单 SO-G-2026-018 交期并回复客户');
   expect(dialog.querySelector('.mist-banner[data-tone="bad"]')).toBeNull();
+});
+
+it('W122: adds customerId to customer nudge target, expands preview lists past 20, syncs initialWeek prop, and guards archive toast after unmount', async () => {
+  const dormantCustomer = { id: 'cust-w122', code: 'CD-W122', name: '久未客户W122', ownerId: 'demo-sales', owner: '顾言', since: '2025-01-01' } as any;
+  state.customers.push(dormantCustomer);
+  for (let i = 1; i <= 22; i++) {
+    state.devs.push({ id: `dev-w122-${i}`, code: `DV122-${i}`, name: `开发-${i}`, ownerId: 'demo-sales', owner: '顾言', stage: 1, due: '2026-12-01' } as any);
+  }
+  render();
+  await click(rowOf('顾言'));
+  const drawer = document.querySelector('[data-team-member="demo-sales"]') as HTMLElement;
+  expect(drawer.textContent).not.toContain('DV122-22');
+  const expandBtn = getByRole(drawer, 'button', { name: '显示全部' });
+  await click(expandBtn);
+  expect(drawer.textContent).toContain('DV122-22');
+  await click(getByRole(drawer, 'button', { name: '收起' }));
+  expect(drawer.textContent).not.toContain('DV122-22');
+
+  await click(getByRole(drawer, 'button', { name: `督办 客户 ${dormantCustomer.name}` }));
+  const dialog = getByRole(document.body, 'dialog', { name: /督办 顾言/ });
+  await click(getByRole(dialog, 'button', { name: '发出督办' }));
+  expect(run).toHaveBeenCalledWith({
+    type: 'team.nudge',
+    payload: expect.objectContaining({
+      target: { view: 'crm', id: dormantCustomer.id, customerId: dormantCustomer.id },
+    }),
+  });
+
+  // initialWeek prop update syncs displayed week
+  const today = platformBusinessDate(new Date());
+  const w1 = addBusinessDays(weekStartOf(today), -7);
+  const w2 = addBusinessDays(weekStartOf(today), -14);
+  act(() => root.render(<MistRoot><ToastProvider><TeamBoard key="weekly-w122" state={state} members={members} viewer={{ id: 'demo-reviewer', owner: true }} can busy={false} run={run} go={go} initialMode="week" initialWeek={w1} /></ToastProvider></MistRoot>));
+  expect(host.querySelector('[data-team-weekly]')?.getAttribute('data-team-weekly')).toBe(w1);
+  act(() => root.render(<MistRoot><ToastProvider><TeamBoard key="weekly-w122" state={state} members={members} viewer={{ id: 'demo-reviewer', owner: true }} can busy={false} run={run} go={go} initialMode="week" initialWeek={w2} /></ToastProvider></MistRoot>));
+  expect(host.querySelector('[data-team-weekly]')?.getAttribute('data-team-weekly')).toBe(w2);
+  const weekTable = getByRole(host, 'table', { name: '团队周报' });
+  expect(weekTable.getAttribute('style')).toContain('minmax(148px,1.2fr)');
+
+  // Archive finishing after unmount must not throw or emit toast
+  let resolveArchive!: (v: unknown) => void;
+  run.mockImplementationOnce(() => new Promise(res => { resolveArchive = res; }));
+  await click(getByRole(host, 'button', { name: '生成并存档' }));
+  act(() => root.unmount());
+  await act(async () => { resolveArchive({ result: { id: 'late-wr' } }); });
+  expect(document.body.textContent ?? '').not.toContain('周报已生成并存档');
+  root = createRoot(host);
+
+  // Archive finishing after workspace switch must not toast or block the new workspace's lock
+  let finishOldWs!: (v: unknown) => void;
+  let finishNewWs!: (v: unknown) => void;
+  run.mockImplementationOnce(() => new Promise(res => { finishOldWs = res; }))
+    .mockImplementationOnce(() => new Promise(res => { finishNewWs = res; }));
+  store.workspace = { id: 'ws-race-1' };
+  act(() => root.render(<MistRoot><ToastProvider><TeamBoard key="weekly-race" state={state} members={members} viewer={{ id: 'demo-reviewer', owner: true }} can busy={false} run={run} go={go} initialMode="week" initialWeek={w2} /></ToastProvider></MistRoot>));
+  await click(getByRole(host, 'button', { name: '生成并存档' }));
+  store.workspace = { id: 'ws-race-2' };
+  act(() => root.render(<MistRoot><ToastProvider><TeamBoard key="weekly-race" state={state} members={members} viewer={{ id: 'demo-reviewer', owner: true }} can busy={false} run={run} go={go} initialMode="week" initialWeek={w2} /></ToastProvider></MistRoot>));
+  await click(getByRole(host, 'button', { name: '生成并存档' }));
+  const callsBeforeOldFinish = run.mock.calls.length;
+  await act(async () => { finishOldWs({ result: { id: 'old-ws-wr' } }); });
+  expect(document.body.textContent ?? '').not.toContain('周报已生成并存档');
+  await act(async () => { finishNewWs({ result: { id: 'new-ws-wr' } }); });
+  expect(document.body.textContent ?? '').toContain('周报已生成并存档');
+  expect(run.mock.calls.length).toBe(callsBeforeOldFinish);
+
+  // Verify viewer.id change also sync-resets lock without leaking toast
+  let finishOldViewer!: (v: unknown) => void;
+  run.mockImplementationOnce(() => new Promise(res => { finishOldViewer = res; }));
+  act(() => root.render(<MistRoot><ToastProvider><TeamBoard key="weekly-race-2" state={state} members={members} viewer={{ id: 'demo-reviewer', owner: true }} can busy={false} run={run} go={go} initialMode="week" initialWeek={w2} /></ToastProvider></MistRoot>));
+  await click(getByRole(host, 'button', { name: '生成并存档' }));
+  act(() => root.render(<MistRoot><ToastProvider><TeamBoard key="weekly-race-2" state={state} members={members} viewer={{ id: 'demo-buyer', owner: false }} can busy={false} run={run} go={go} initialMode="week" initialWeek={w2} /></ToastProvider></MistRoot>));
+  const beforeBuyerArchive = run.mock.calls.length;
+  await click(getByRole(host, 'button', { name: '生成并存档' }));
+  expect(run.mock.calls.length).toBe(beforeBuyerArchive + 1);
+  await act(async () => { finishOldViewer({ result: { id: 'old-viewer-wr' } }); });
+});
+
+it('W122-R2: keeps all 5 EN default nudge titles <= 60 chars and accepted by applyTeamCommand, and fits weekly table <= 1108px', async () => {
+  expect(clampNudgeTitle('A'.repeat(80)).length).toBe(60);
+
+  const today = platformBusinessDate(new Date());
+  const salesOrder = state.orders.find(o => o.ownerId === 'demo-sales')!;
+  salesOrder.due = addBusinessDays(today, -5);
+  const ontrackOrder = { ...salesOrder, id: 'ord-ontrack-r2', code: 'SO-ONTRACK-R2', due: addBusinessDays(today, 20), state: '生产中' as const };
+  state.orders.push(ontrackOrder);
+  state.invoices.push({
+    id: 'inv-r2', code: 'INV-2026-R2-0001', orderId: salesOrder.id, customer: salesOrder.customer,
+    currency: 'USD', amount: 1200, open: 1200, due: addBusinessDays(today, -10), status: 'issued',
+  } as any);
+  const devItem = { id: 'dev-r2', code: 'DEV-2026-R2-0001', name: 'Sample R2', ownerId: 'demo-sales', owner: '顾言', stage: 1, due: addBusinessDays(today, 10) } as any;
+  state.devs.push(devItem);
+  const longCust = { id: 'cust-long-r2', code: 'CL-R2', name: 'Northern Lights Apparel Group International Trading Co Ltd', ownerId: 'demo-sales', owner: '顾言', since: '2025-01-01' } as any;
+  state.customers.push(longCust);
+
+  await ensureEnglishCatalogue();
+  act(() => setInterfaceLanguage('en-US'));
+  try {
+    const serverCtx = {
+      id: (() => { let n = 0; return () => `r2-id-${++n}`; })(),
+      now: new Date().toISOString(),
+      actorId: 'demo-reviewer',
+      actorName: '周敏',
+      members: MIST_DEMO_ACCOUNTS.map(a => ({ userId: a.id, name: a.name })),
+    } as any;
+    const realRun = vi.fn(async (cmd: any) => applyTeamCommand(state, cmd, serverCtx));
+    act(() => root.render(<MistRoot><ToastProvider><TeamBoard state={state} members={members} viewer={{ id: 'demo-reviewer', owner: true }} can busy={false} run={realRun} go={go} /></ToastProvider></MistRoot>));
+    await click(rowOf('顾言'));
+    const drawer = document.querySelector('[data-team-member="demo-sales"]') as HTMLElement;
+
+    const labels = [
+      `Order ${salesOrder.code}`,
+      `Order ${ontrackOrder.code}`,
+      `Invoice INV-2026-R2-0001`,
+      `Development Project DEV-2026-R2-0001`,
+      `Client ${longCust.name}`,
+    ];
+    for (const label of labels) {
+      const btn = getByRole(drawer, 'button', { name: `Follow-up ${label}` });
+      await click(btn);
+      const dialog = getByRole(document.body, 'dialog', { name: /Follow-up 顾言/ });
+      const titleInput = getByRole(dialog, 'textbox', { name: 'Follow-up Items' }) as HTMLInputElement;
+      expect(titleInput.value.length).toBeGreaterThanOrEqual(2);
+      expect(titleInput.value.length).toBeLessThanOrEqual(60);
+      await click(getByRole(dialog, 'button', { name: 'Send nudge' }));
+    }
+    expect(realRun).toHaveBeenCalledTimes(5);
+
+    const w1 = addBusinessDays(weekStartOf(today), -7);
+    act(() => root.render(<MistRoot><ToastProvider><TeamBoard key="weekly-r2-width" state={state} members={members} viewer={{ id: 'demo-reviewer', owner: true }} can busy={false} run={run} go={go} initialMode="week" initialWeek={w1} /></ToastProvider></MistRoot>));
+    const weekScroll = getByRole(host, 'table', { name: 'Team Weekly Report' }).closest('.mist-table-scroll') as HTMLElement;
+    expect(Number.parseInt(weekScroll.style.getPropertyValue('--mist-table-min'), 10)).toBeLessThanOrEqual(1108);
+  } finally {
+    act(() => setInterfaceLanguage('zh-CN'));
+  }
 });

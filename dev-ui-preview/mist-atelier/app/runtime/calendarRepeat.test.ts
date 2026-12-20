@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { calendarVisibleTo, expandRepeats } from './derivedCalendar';
+import { calendarVisibleTo, derivedCalendarEvents, expandRepeats, expandRepeatsWithMeta } from './derivedCalendar';
 import { mistWorkQueue } from './workQueue';
 import { createMistState, type MistCalendarEvent, type MistContext } from '../../../../server/src/shared/mistWorkspace';
 
@@ -23,5 +23,43 @@ describe('mar60 repeat, participants, reminders', () => {
     expect(at('2026-10-22T00:20:00Z')).toEqual([]);
     expect(at('2026-10-22T00:40:00Z')).toEqual([expect.objectContaining({ id: 'calendar:e1@2026-10-22', title: '周例会', target: { view: 'calendar', section: '2026-10-22' } })]);
     expect(at('2026-10-22T01:10:00Z')).toEqual([]);
+  });
+  it('W122: expands past 60 occurrences, stops cleanly at rangeEnd, reports safety-cap truncation, and derives show titles via ui template', () => {
+    const twoYearWeekly = event({ date: '2026-01-01', repeat: { every: 'week', until: '2027-12-31' } });
+    const full = expandRepeatsWithMeta([twoYearWeekly]);
+    expect(full.truncated).toBe(false);
+    expect(full.events.length).toBeGreaterThan(100);
+    expect(full.events.at(-1)?.date).toBe('2027-12-30');
+
+    const windowed = expandRepeatsWithMeta([twoYearWeekly], { rangeEnd: '2026-01-31' });
+    expect(windowed.truncated).toBe(false);
+    expect(windowed.events.map(e => e.date)).toEqual(['2026-01-01', '2026-01-08', '2026-01-15', '2026-01-22', '2026-01-29']);
+
+    const capped = expandRepeatsWithMeta([twoYearWeekly], { maxOccurrences: 10 });
+    expect(capped.truncated).toBe(true);
+    expect(capped.truncatedEventIds).toEqual(['e1']);
+    expect(capped.events).toHaveLength(10);
+
+    const state = createMistState({ id: () => 'x', now: '2026-10-22T00:00:00Z', actorName: 'a' } as MistContext, 'empty');
+    state.market.shows = [{ id: 's1', name: 'Premiere Vision', startDate: '2027-02-09', endDate: '2027-02-11', location: 'Paris', status: 'Planned' } as any];
+    const derived = derivedCalendarEvents(state);
+    expect(derived[0]?.title).toBe('展会 · Premiere Vision（至 2027-02-11）');
+  });
+  it('W122-R2: reminds past 60 weeks in workQueue and safely ignores invalid dates or missing repeat.until without throwing', () => {
+    const state = createMistState({ id: () => 'x', now: '2027-06-10T00:00:00Z', actorName: 'a' } as MistContext, 'empty');
+    state.calendar = [event({ date: '2026-01-01', time: '09:00', remindMinutes: 30, repeat: { every: 'week', until: '2028-12-31' } })];
+    // 2027-06-10 is 75 weeks after 2026-01-01 (> 60)
+    const hit = mistWorkQueue(state, { canRead: () => true, me: 'a', today: '2027-06-10', now: '2027-06-10T00:40:00Z' }).filter(i => i.source === 'calendar');
+    expect(hit).toEqual([expect.objectContaining({ id: 'calendar:e1@2027-06-10', title: '周例会' })]);
+
+    const malformed = [
+      event({ id: 'bad-date', date: '2026-02-30', repeat: { every: 'week', until: '2027-12-31' } }),
+      event({ id: 'missing-until', date: '2026-01-01', repeat: { every: 'week', until: undefined as any } }),
+      event({ id: 'bad-until', date: '2026-01-01', repeat: { every: 'month', until: 'not-a-date' } }),
+    ];
+    const res = expandRepeatsWithMeta(malformed, { rangeEnd: 'not-a-day' });
+    expect(res.truncated).toBe(false);
+    expect(res.truncatedEventIds).toEqual([]);
+    expect(res.events).toHaveLength(3);
   });
 });

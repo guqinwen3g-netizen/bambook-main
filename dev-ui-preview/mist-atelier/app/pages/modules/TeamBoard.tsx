@@ -1,5 +1,5 @@
 import { addToMapRounded } from '../../../../../server/src/shared/numericMap';
-import { interfaceLocale, uiText, ui } from '../../../../../services/interfaceLanguage';
+import { interfaceLocale, uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import {businessNow} from '../../runtime/businessClock';
 /** 全景看板 · 团队：业务主管看下属名下在手的事，并对具体订单 / 客户 / 开发案 / 发票督办。 */
 import React from 'react';
@@ -15,7 +15,7 @@ import type { MistMemberOption } from '../../runtime/members';
 import { ModuleEditorDialog, downloadModuleCsv, type ModuleEditorSpec, type ModuleValues } from './ModuleWorkbench';
 import { DetailBlock, businessWhen } from './pageKit';
 
-const money = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const money = (n: number) => n.toLocaleString(interfaceLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const sums = (rows: Array<{ currency: string; amount: number }>) => rows.map(r => `${r.currency} ${money(r.amount)}`).join(' / ');
 const ATTENTION: Record<TeamAttention, { tone: Tone; label: string }> = { bad: { tone: 'bad', label: '需介入' }, warn: { tone: 'warn', label: '需关注' }, ok: { tone: 'ok', label: '正常' } };
 const ORDER_STATUS = { overdue: { tone: 'bad', label: '已过交期' }, soon: { tone: 'warn', label: '7 天内到期' }, ontrack: { tone: 'ok', label: '正常' }, nodue: { tone: 'neutral', label: '未填交期' } } as const;
@@ -24,16 +24,22 @@ const addDays = (d: string, n: number) => new Date(Date.parse(d + 'T00:00:00Z') 
 type Group = MistBusinessGroup | 'all';
 type Nudge = { target: MistTarget; label: string; title: string };
 
+const NUDGE_TITLE_MAX = 60;
+export function clampNudgeTitle(text: string): string {
+  const normalized = text.trim().replace(/\s+/g, ' ');
+  return normalized.length <= NUDGE_TITLE_MAX ? normalized : normalized.slice(0, NUDGE_TITLE_MAX).trimEnd();
+}
+
 export function nudgeSpec(row: TeamRow, n: Nudge, today: string, run: (c: MistCommand) => Promise<unknown>): ModuleEditorSpec {
   return {
-    title: `督办 ${row.name}`, submitLabel: '发出督办',
-    description: `对象：${n.label}。同一对象未完成前不能重复督办。`,
+    title: ui`督办 ${row.name}`, submitLabel: '发出督办',
+    description: ui`对象：${n.label}。同一对象未完成前不能重复督办。`,
     fields: [
       { key: 'title', label: '督办事项', required: true, hint: '写清要对方做什么，2–60 字' },
       { key: 'due', label: '完成期限', type: 'date', required: true },
       { key: 'note', label: '说明', type: 'textarea', required: false },
     ],
-    initialValues: { title: n.title, due: addDays(today, 2), note: '' },
+    initialValues: { title: clampNudgeTitle(n.title), due: addDays(today, 2), note: '' },
     submit: (v: ModuleValues) => run({ type: 'team.nudge', payload: { assigneeId: row.id, title: String(v.title ?? ''), due: String(v.due ?? ''), note: String(v.note ?? ''), target: n.target } } as MistCommand),
   };
 }
@@ -44,9 +50,22 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
   initialMode?: 'now' | 'week'; initialWeek?: string;
   run: (c: MistCommand) => Promise<unknown>; go: (view: string, id?: string, extra?: Record<string, unknown>) => void;
 }) {
+  useInterfaceLanguage();
+  const isEn = interfaceLocale() === 'en-US';
   const { workspace } = useMistWorkspace();
   const today = platformBusinessDate(businessNow());
   const group: Group = 'all', [mode, setMode] = React.useState<'now' | 'week'>(initialMode), [open, setOpen] = React.useState<string | null>(null), [dialog, setDialog] = React.useState<ModuleEditorSpec | null>(null);
+  const [expanded, setExpanded] = React.useState<Record<string, boolean>>({});
+  React.useEffect(() => { setExpanded({}); }, [open]);
+  const isExpanded = (key: string) => !!expanded[key];
+  const toggleExpanded = (key: string) => setExpanded(prev => ({ ...prev, [key]: !prev[key] }));
+  const sliceList = <T,>(key: string, items: T[]) => isExpanded(key) ? items : items.slice(0, TEAM_PREVIEW_LIMIT);
+  const renderOverflow = (key: string, totalCount: number, prefix?: string) => totalCount > TEAM_PREVIEW_LIMIT ? (
+    <div className="mist-row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+      {!isExpanded(key) ? <span className="mist-note">{prefix ? <>{uiText(prefix)}{' · '}</> : null}{uiText("另有 ")}{totalCount - TEAM_PREVIEW_LIMIT}{uiText(" 条。")}</span> : <span />}
+      <Button size="sm" variant="quiet" onClick={() => toggleExpanded(key)}>{uiText(isExpanded(key) ? '收起' : '显示全部')}</Button>
+    </div>
+  ) : null;
   const initialModeRef = React.useRef(initialMode);
   initialModeRef.current = initialMode;
   const prevScopeRef = React.useRef<{ workspaceId?: string; userId: string }>({ workspaceId: workspace?.id, userId: viewer.id });
@@ -58,6 +77,7 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
     if (wsChanged || userChanged) {
       setOpen(null);
       setDialog(null);
+      setExpanded({});
       setMode(initialModeRef.current);
     }
   }, [workspace?.id, viewer.id]);
@@ -112,7 +132,7 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
             { key: 'due', header: '交期', width: '150px', render: o => <div className="mist-col" style={{ gap: 2 }}><span>{o.due || '—'}</span><Pill tone={ORDER_STATUS[o.status].tone}>{o.status === 'overdue' ? ui`逾期 ${o.lateDays} 天` : uiText(ORDER_STATUS[o.status].label)}</Pill></div> },
             { key: 'progress', header: '进度', width: '80px', align: 'right', render: o => `${o.progress}%` },
             { key: 'amount', header: '金额', width: '130px', align: 'right', render: o => `${o.currency} ${money(o.amount)}` },
-            { key: 'act', header: '', width: '96px', align: 'right', render: o => o.pending ? <span className="mist-muted">{uiText("审批中")}</span> : nudgeButton(row, { target: { view: 'orders/detail', id: o.id }, label: `订单 ${o.code}`, title: o.status === 'overdue' ? `订单 ${o.code} 已过交期，核对出货安排并回复客户` : `核对订单 ${o.code} 生产进度与交期` }) },
+            { key: 'act', header: '', width: '96px', align: 'right', render: o => o.pending ? <span className="mist-muted">{uiText("审批中")}</span> : nudgeButton(row, { target: { view: 'orders/detail', id: o.id }, label: ui`订单 ${o.code}`, title: clampNudgeTitle(o.status === 'overdue' ? (isEn ? `Past due ${o.code}: check ship & reply` : ui`订单 ${o.code} 已过交期，核对出货安排并回复客户`) : (isEn ? `Order ${o.code}: check progress & ETA` : ui`核对订单 ${o.code} 生产进度与交期`)) }) },
           ]} /> : <span className="mist-note">{uiText("没有在手订单。")}</span>}
         </DetailBlock>
         {row.receivables.length > 0 && <DetailBlock title={ui`逾期应收 · ${row.receivables.length}`} aside={<span className="mist-muted">{sums(row.overdueReceivable)}</span>}>
@@ -120,28 +140,28 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
             { key: 'code', header: '发票', render: i => <div className="mist-col" style={{ gap: 2 }}><b>{i.code}</b><small className="mist-muted">{i.customer}</small></div> },
             { key: 'due', header: '到期', width: '140px', render: i => <div className="mist-col" style={{ gap: 2 }}><span>{i.due}</span><Pill tone={i.days > 30 ? 'bad' : 'warn'}>{uiText("逾期 ")}{i.days}{uiText(" 天")}</Pill></div> },
             { key: 'open', header: '未收', width: '130px', align: 'right', render: i => `${i.currency} ${money(i.open)}` },
-            { key: 'act', header: '', width: '96px', align: 'right', render: i => nudgeButton(row, { target: { view: 'invoices', id: i.id }, label: `发票 ${i.code}`, title: `催收 ${i.code}，登记客户承诺付款日` }) },
+            { key: 'act', header: '', width: '96px', align: 'right', render: i => nudgeButton(row, { target: { view: 'invoices', id: i.id }, label: ui`发票 ${i.code}`, title: clampNudgeTitle(isEn ? `Invoice ${i.code}: follow up payment date` : ui`催收 ${i.code}，登记客户承诺付款日`) }) },
           ]} />
         </DetailBlock>}
         <DetailBlock title={ui`未完成待办 · ${row.tasks.length}`}>
-          {row.tasks.length ? <div className="mist-col">{row.tasks.slice(0, TEAM_PREVIEW_LIMIT).map(t => <div key={t.id} className="mist-row" style={{ justifyContent: 'space-between' }}>
+          {row.tasks.length ? <div className="mist-col">{sliceList('tasks', row.tasks).map(t => <div key={t.id} className="mist-row" style={{ justifyContent: 'space-between' }}>
             <TextLink onClick={() => goTo(t.target)}>{t.title}</TextLink>
             <span className="mist-row">{t.nudge && <Pill tone="accent">{t.nudge.by}{uiText(" 督办")}</Pill>}<Pill tone={t.overdue ? 'bad' : 'neutral'}>{t.due ? (t.overdue ? ui`已逾期 · ${t.due}` : t.due) : uiText('未定期限')}</Pill></span>
-          </div>)}{row.tasks.length > TEAM_PREVIEW_LIMIT && <span className="mist-note">{uiText("另有 ")}{row.tasks.length - TEAM_PREVIEW_LIMIT}{uiText(" 条。")}</span>}</div> : <span className="mist-note">{uiText("没有未完成待办。")}</span>}
+          </div>)}{renderOverflow('tasks', row.tasks.length)}</div> : <span className="mist-note">{uiText("没有未完成待办。")}</span>}
         </DetailBlock>
         {(row.devs.length > 0 || row.fabrics.length > 0) && <DetailBlock title={ui`在途开发 · ${row.devs.length} · 寻样 · ${row.fabrics.length}`}>
           <div className="mist-col">
-            {row.devs.slice(0, TEAM_PREVIEW_LIMIT).map(d => <div key={d.id} className="mist-row" style={{ justifyContent: 'space-between' }}><TextLink onClick={() => go('development/detail', d.id)}>{d.code} · {d.name}</TextLink><span className="mist-row"><Pill tone={d.overdue ? 'bad' : 'neutral'}>{uiText(d.due || '未定期限')}</Pill>{nudgeButton(row, { target: { view: 'development/detail', id: d.id }, label: `开发案 ${d.code}`, title: `推进开发案 ${d.code}，更新打样进度` })}</span></div>)}
-            {row.devs.length > TEAM_PREVIEW_LIMIT && <span className="mist-note">{uiText("在途开发案")}{' · '}{uiText("另有 ")}{row.devs.length - TEAM_PREVIEW_LIMIT}{uiText(" 条。")}</span>}
-            {row.fabrics.slice(0, TEAM_PREVIEW_LIMIT).map(f => <div key={f.id} className="mist-row" style={{ justifyContent: 'space-between' }}><span>{f.code} · {f.name}</span><Pill tone={f.overdue ? 'bad' : 'neutral'}>{uiText(f.due || '未定期限')}</Pill></div>)}
-            {row.fabrics.length > TEAM_PREVIEW_LIMIT && <span className="mist-note">{uiText("面料寻样")}{' · '}{uiText("另有 ")}{row.fabrics.length - TEAM_PREVIEW_LIMIT}{uiText(" 条。")}</span>}
+            {sliceList('devs', row.devs).map(d => <div key={d.id} className="mist-row" style={{ justifyContent: 'space-between' }}><TextLink onClick={() => go('development/detail', d.id)}>{d.code} · {d.name}</TextLink><span className="mist-row"><Pill tone={d.overdue ? 'bad' : 'neutral'}>{uiText(d.due || '未定期限')}</Pill>{nudgeButton(row, { target: { view: 'development/detail', id: d.id }, label: ui`开发案 ${d.code}`, title: clampNudgeTitle(isEn ? `Dev ${d.code}: update sample progress` : ui`推进开发案 ${d.code}，更新打样进度`) })}</span></div>)}
+            {renderOverflow('devs', row.devs.length, '在途开发案')}
+            {sliceList('fabrics', row.fabrics).map(f => <div key={f.id} className="mist-row" style={{ justifyContent: 'space-between' }}><span>{f.code} · {f.name}</span><Pill tone={f.overdue ? 'bad' : 'neutral'}>{uiText(f.due || '未定期限')}</Pill></div>)}
+            {renderOverflow('fabrics', row.fabrics.length, '面料寻样')}
           </div>
         </DetailBlock>}
         {row.dormant.length > 0 && <DetailBlock title={ui`久未跟进客户 · ${row.dormant.length}`}>
-          <div className="mist-col">{row.dormant.slice(0, TEAM_PREVIEW_LIMIT).map(c => <div key={c.id} className="mist-row" style={{ justifyContent: 'space-between' }}><TextLink onClick={() => go('crm', c.id, { customerId: c.id })}>{c.code} · {c.name}</TextLink><span className="mist-row"><span className="mist-muted">{c.lastAt ? ui`上次跟进 ${c.lastAt.slice(0, 10)}` : uiText('没有跟进记录')}</span>{nudgeButton(row, { target: { view: 'crm', id: c.id }, label: `客户 ${c.name}`, title: `跟进客户 ${c.name}，登记跟进记录` })}</span></div>)}{row.dormant.length > TEAM_PREVIEW_LIMIT && <span className="mist-note">{uiText("另有 ")}{row.dormant.length - TEAM_PREVIEW_LIMIT}{uiText(" 条。")}</span>}</div>
+          <div className="mist-col">{sliceList('dormant', row.dormant).map(c => <div key={c.id} className="mist-row" style={{ justifyContent: 'space-between' }}><TextLink onClick={() => go('crm', c.id, { customerId: c.id })}>{c.code} · {c.name}</TextLink><span className="mist-row"><span className="mist-muted">{c.lastAt ? ui`上次跟进 ${c.lastAt.slice(0, 10)}` : uiText('没有跟进记录')}</span>{nudgeButton(row, { target: { view: 'crm', id: c.id, customerId: c.id }, label: ui`客户 ${c.name}`, title: clampNudgeTitle(isEn ? `Client ${c.name}: follow up & log notes` : ui`跟进客户 ${c.name}，登记跟进记录`) })}</span></div>)}{renderOverflow('dormant', row.dormant.length)}</div>
         </DetailBlock>}
         {row.opportunities.length > 0 && <DetailBlock title={ui`进行中商机 · ${row.opportunities.length}`}>
-          <div className="mist-col">{row.opportunities.slice(0, TEAM_PREVIEW_LIMIT).map(o => <div key={o.id} className="mist-row" style={{ justifyContent: 'space-between' }}><span>{o.name}</span><Pill tone={o.overdue ? 'warn' : 'neutral'}>{o.due ? ui`预计 ${o.due}` : uiText('未定预计日期')}</Pill></div>)}{row.opportunities.length > TEAM_PREVIEW_LIMIT && <span className="mist-note">{uiText("另有 ")}{row.opportunities.length - TEAM_PREVIEW_LIMIT}{uiText(" 条。")}</span>}</div>
+          <div className="mist-col">{sliceList('opportunities', row.opportunities).map(o => <div key={o.id} className="mist-row" style={{ justifyContent: 'space-between' }}><span>{o.name}</span><Pill tone={o.overdue ? 'warn' : 'neutral'}>{o.due ? ui`预计 ${o.due}` : uiText('未定预计日期')}</Pill></div>)}{renderOverflow('opportunities', row.opportunities.length)}</div>
         </DetailBlock>}
       </div>}
     </Drawer>
@@ -156,20 +176,49 @@ export function TeamWeekly({ state, members, viewer, group, today, initialWeek, 
   state: MistState; members: MistMemberOption[]; viewer: { id: string; owner: boolean }; group: Group; today: string;
   initialWeek?: string; canArchive?: boolean; busy?: boolean; run?: (c: MistCommand) => Promise<unknown>;
 }) {
+  useInterfaceLanguage();
+  const isEn = interfaceLocale() === 'en-US';
   const { workspace } = useMistWorkspace();
   const toast = useToast(), current = weekStartOf(today);
   const validInitialWeek = initialWeek && isCalendarDay(initialWeek) && weekStartOf(initialWeek) === initialWeek && initialWeek <= current ? initialWeek : current;
   const [week, setWeek] = React.useState(validInitialWeek);
+  const scopeKey = `${workspace?.id ?? ''}:${viewer.id}`;
+  const aliveRef = React.useRef(true);
+  const activeScopeRef = React.useRef(scopeKey);
   const archiveLockRef = React.useRef(false);
+  const archiveTokenRef = React.useRef<symbol | null>(null);
   const initialWeekRef = React.useRef(validInitialWeek);
   initialWeekRef.current = validInitialWeek;
+  const prevInitialWeekRef = React.useRef(validInitialWeek);
   const prevScopeRef = React.useRef<{ workspaceId?: string; userId: string }>({ workspaceId: workspace?.id, userId: viewer.id });
+  if (activeScopeRef.current !== scopeKey) {
+    const prev = prevScopeRef.current;
+    const wsChanged = prev.workspaceId !== undefined && prev.workspaceId !== workspace?.id;
+    const userChanged = prev.userId !== '' && prev.userId !== viewer.id;
+    activeScopeRef.current = scopeKey;
+    if (wsChanged || userChanged) {
+      archiveLockRef.current = false;
+      archiveTokenRef.current = null;
+    }
+  }
+  React.useEffect(() => {
+    aliveRef.current = true;
+    return () => { aliveRef.current = false; };
+  }, []);
+  React.useEffect(() => {
+    if (prevInitialWeekRef.current !== validInitialWeek) {
+      prevInitialWeekRef.current = validInitialWeek;
+      setWeek(validInitialWeek);
+    }
+  }, [validInitialWeek]);
   React.useEffect(() => {
     const prev = prevScopeRef.current;
     prevScopeRef.current = { workspaceId: workspace?.id, userId: viewer.id };
     const wsChanged = prev.workspaceId !== undefined && prev.workspaceId !== workspace?.id;
     const userChanged = prev.userId !== '' && prev.userId !== viewer.id;
     if (wsChanged || userChanged) {
+      archiveLockRef.current = false;
+      archiveTokenRef.current = null;
       setWeek(initialWeekRef.current);
     }
   }, [workspace?.id, viewer.id]);
@@ -183,27 +232,38 @@ export function TeamWeekly({ state, members, viewer, group, today, initialWeek, 
   const copy = async () => { try { await navigator.clipboard.writeText(text); toast(uiText('周报文字已复制')); } catch { toast(uiText('复制失败，请改用导出'), 'bad'); } };
   const archive = async () => {
     if (!run || archiveLockRef.current) return;
+    const boundScope = scopeKey;
+    const token = Symbol('team-archive');
     archiveLockRef.current = true;
+    archiveTokenRef.current = token;
     try {
       const r = await run({ type: 'team.weekly.archive', payload: { weekStart: week } } as MistCommand);
-      if (r !== undefined) toast(uiText('周报已生成并存档'));
+      if (r !== undefined && aliveRef.current && activeScopeRef.current === boundScope && archiveTokenRef.current === token) toast(uiText('周报已生成并存档'));
+    } catch {
+      // Errors are surfaced by the workspace run handler; keep lock release safe without unhandled rejection.
     } finally {
-      archiveLockRef.current = false;
+      if (archiveTokenRef.current === token) {
+        archiveTokenRef.current = null;
+        archiveLockRef.current = false;
+      }
     }
   };
-  const exportCsv = () => downloadModuleCsv(`团队周报-${report.weekStart}.csv`, ['成员', '新接订单', '新单金额', '出运票数', '出运数量', '回款', '新开发案', '客户跟进', '赢单', '流失', '完成待办', '收到督办', '完成督办', '逾期督办', '当前过交期订单', '当前逾期应收'],
-    report.rows.map(r => [r.name + (r.former ? '（已不在本公司）' : ''), r.newOrders, sums(r.newOrderAmount), r.shipments, formatTeamShipmentQuantities(r.shippedQuantities), sums(r.collected), r.newDevs, r.followUps, r.won, r.lost, r.tasksDone, r.nudgesIn, r.nudgesDone, r.nudgesOpenLate, r.lateOrders, sums(r.overdueReceivable)]));
+  const exportCsv = () => downloadModuleCsv(
+    `${uiText('团队周报')}-${report.weekStart}.csv`,
+    ['成员', '新接订单', '新单金额', '出运票数', '出运数量', '回款', '新开发案', '客户跟进', '赢单', '流失', '完成待办', '收到督办', '完成督办', '逾期督办', '当前过交期订单', '当前逾期应收'].map(h => uiText(h)),
+    report.rows.map(r => [r.name + (r.former ? uiText('（已不在本公司）') : ''), r.newOrders, sums(r.newOrderAmount), r.shipments, formatTeamShipmentQuantities(r.shippedQuantities, uiText), sums(r.collected), r.newDevs, r.followUps, r.won, r.lost, r.tasksDone, r.nudgesIn, r.nudgesDone, r.nudgesOpenLate, r.lateOrders, sums(r.overdueReceivable)]),
+  );
   const columns: Column<TeamWeekRow>[] = [
-    { key: 'name', header: '成员', width: 'minmax(110px,1.1fr)', render: r => <b>{r.name}{uiText(r.former ? '（已不在本公司）' : '')}</b> },
-    { key: 'orders', header: '新接订单', width: 'minmax(108px,1fr)', render: r => <div className="mist-col" style={{ gap: 2 }}><span>{r.newOrders}{uiText(" 单")}</span>{r.newOrderAmount.length > 0 && <small className="mist-muted">{sums(r.newOrderAmount)}</small>}</div> },
-    { key: 'ship', header: '出运', width: '88px', align: 'right', render: r => r.shipments ? ui`${r.shipments} 票 · ${formatTeamShipmentQuantities(r.shippedQuantities, uiText)}` : '—' },
+    { key: 'name', header: '成员', width: 'minmax(102px,1.1fr)', render: r => <b>{r.name}{uiText(r.former ? '（已不在本公司）' : '')}</b> },
+    { key: 'orders', header: '新接订单', width: 'minmax(100px,1fr)', render: r => <div className="mist-col" style={{ gap: 2 }}><span>{r.newOrders}{uiText(" 单")}</span>{r.newOrderAmount.length > 0 && <small className="mist-muted">{sums(r.newOrderAmount)}</small>}</div> },
+    { key: 'ship', header: '出运', width: '80px', align: 'right', render: r => r.shipments ? ui`${r.shipments} 票 · ${formatTeamShipmentQuantities(r.shippedQuantities, uiText)}` : '—' },
     { key: 'collected', header: '回款', width: 'minmax(96px,1fr)', align: 'right', render: r => moneyCell(r.collected) },
-    { key: 'follow', header: '跟进 / 新开发', width: '92px', align: 'right', render: r => `${r.followUps} / ${r.newDevs}` },
-    { key: 'opp', header: '赢单 / 流失', width: '84px', align: 'right', render: r => `${r.won} / ${r.lost}` },
+    { key: 'follow', header: '跟进 / 新开发', width: '84px', align: 'right', render: r => `${r.followUps} / ${r.newDevs}` },
+    { key: 'opp', header: '赢单 / 流失', width: '78px', align: 'right', render: r => `${r.won} / ${r.lost}` },
     { key: 'tasks', header: '完成待办', width: '72px', align: 'right', render: r => r.tasksDone },
-    { key: 'nudge', header: '督办 收到/完成', width: '108px', align: 'right', render: r => <span>{r.nudgesIn} / {r.nudgesDone}{r.nudgesOpenLate ? <b>{ui`（逾期 ${r.nudgesOpenLate}）`}</b> : null}</span> },
-    { key: 'late', header: '当前过交期', width: '84px', align: 'right', render: r => r.lateOrders || '—' },
-    { key: 'ar', header: '当前逾期应收', width: 'minmax(104px,1fr)', align: 'right', render: r => moneyCell(r.overdueReceivable) },
+    { key: 'nudge', header: '督办 收到/完成', width: 'minmax(148px,1.2fr)', align: 'right', render: r => <span>{r.nudgesIn} / {r.nudgesDone}{r.nudgesOpenLate ? <b>{ui`（逾期 ${r.nudgesOpenLate}）`}</b> : null}</span> },
+    { key: 'late', header: '当前过交期', width: '76px', align: 'right', render: r => r.lateOrders || '—' },
+    { key: 'ar', header: '当前逾期应收', width: 'minmax(96px,1fr)', align: 'right', render: r => moneyCell(r.overdueReceivable) },
   ];
   return <div data-team-weekly={report.weekStart}>
     <div className="mist-section mist-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
@@ -234,7 +294,7 @@ export function TeamWeekly({ state, members, viewer, group, today, initialWeek, 
     </StatGrid>
     <section className="mist-section"><Card>
       <CardHeader title={uiText(ended ? '团队周报' : '成员本周')} sub={ui`新单按建单日、出运按离港日、回款按到账日（已核销到该成员订单的发票）；${uiText(archived ? '“当前”两列是存档时的状态。' : '“当前”两列是此刻的状态，不是当周历史值。')}`} />
-      <DataTable ariaLabel={uiText("团队周报")} rows={report.rows} rowKey={r => r.id} columns={columns} minWidth={1104} empty={<EmptyState icon={Users} title={uiText("范围内没有成员")} compact />} />
+      <DataTable ariaLabel={uiText("团队周报")} rows={report.rows} rowKey={r => r.id} columns={columns} minWidth={1108} empty={<EmptyState icon={Users} title={uiText("范围内没有成员")} compact />} />
     </Card></section>
   </div>;
 }
