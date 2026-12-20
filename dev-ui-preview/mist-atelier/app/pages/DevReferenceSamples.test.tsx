@@ -38,3 +38,114 @@ it('does not let a late failure from the old case replace the newly opened refer
  let reject!:(e:Error)=>void;store.run.mockImplementationOnce(()=>new Promise((_resolve,no)=>{reject=no;}));await click('引用已有实物');choose('已有实物',f.sampleId);fill('参考用途','旧案对照');await click('保存引用');
  const made=f.run({type:'development.submit',payload:{values:{...f.dev().values,name:'第二件短外套',style:'REF-B'},fileIds:[]}});currentDevId=made.devId;store.state=f.state;store.workspace={...store.workspace,revision:8};render();await click('引用已有实物');choose('已有实物',f.sampleId);fill('参考用途','新案对照');await act(async()=>reject(Error('旧案迟到错误')));expect((getByRole(document.body,'textbox',{name:'参考用途'})as HTMLTextAreaElement).value).toBe('新案对照');expect(document.body.textContent).not.toContain('旧案迟到错误');expect(store.dismissError).not.toHaveBeenCalled();expect(store.run).toHaveBeenCalledTimes(1);
 });
+it('W150: guards reference Dialog and Drawer when dirty, preserves contents on cancel-leave/failure, and re-arms guard after submit',async()=>{
+ // Dialog: clean close skips confirmation
+ await click('引用已有实物');
+ await click('返回');
+ expect(queryByRole(document.body,'dialog')).toBeNull();
+
+ // Dialog: dirty close intercepts; continue preserves; discard closes
+ await click('引用已有实物');
+ choose('已有实物',f.sampleId);
+ fill('参考用途','手感与密度对照');
+ await click('返回');
+ expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+ await click('继续编辑');
+ expect((getByRole(document.body,'textbox',{name:'参考用途'})as HTMLTextAreaElement).value).toBe('手感与密度对照');
+
+ await act(async()=>fireEvent.keyDown(document.body,{key:'Escape'}));
+ expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+ await click('放弃更改离开');
+ expect(queryByRole(document.body,'dialog')).toBeNull();
+
+ // Dialog: failed submit keeps guard; success closes cleanly; reopen stays guarded
+ await click('引用已有实物');
+ choose('已有实物',f.sampleId);
+ fill('参考用途','结构对照');
+ store.run.mockRejectedValueOnce(new Error('引用保存失败'));
+ await click('保存引用');
+ expect(getByRole(document.body,'dialog',{name:'引用参考实物',exact:true})).toBeTruthy();
+ await click('返回');
+ expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+ await click('继续编辑');
+ await click('保存引用');
+ expect(queryByRole(document.body,'dialog')).toBeNull();
+
+ // Drawer: clean close skips confirmation, dirty close triggers guard
+ await click('借送工厂');
+ await click('返回');
+ expect(queryByRole(document.body,'dialog')).toBeNull();
+
+ await click('借送工厂');
+ number('本次数量 1','.25');
+ await click('返回');
+ expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+ await click('继续编辑');
+ expect((getByRole(document.body,'spinbutton',{name:'本次数量 1'})as HTMLInputElement).value).toBe('.25');
+ await act(async()=>fireEvent.keyDown(document.body,{key:'Escape'}));
+ expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+ await click('放弃更改离开');
+ expect(queryByRole(document.body,'dialog')).toBeNull();
+});
+it('W150: hanging request in old case does not deadlock closing a newly opened reference dialog in another case',async()=>{
+ let rejectOld!:(e:Error)=>void;
+ store.run.mockImplementationOnce(()=>new Promise((_res,rej)=>{rejectOld=rej;}));
+ await click('引用已有实物');
+ choose('已有实物',f.sampleId);
+ fill('参考用途','旧案挂起请求');
+ await click('保存引用');
+ expect(store.run).toHaveBeenCalledTimes(1);
+
+ const made=f.run({type:'development.submit',payload:{values:{...f.dev().values,name:'新案参考',style:'REF-C'},fileIds:[]}});
+ currentDevId=made.devId;
+ store.state=f.state;
+ store.workspace={...store.workspace,revision:8};
+ render();
+
+ await click('引用已有实物');
+ await click('返回');
+ expect(queryByRole(document.body,'dialog')).toBeNull();
+ await act(async()=>{rejectOld(new Error('旧案迟到失败'));});
+ expect(store.dismissError).not.toHaveBeenCalled();
+});
+it('W150 R2: A -> B -> A scope round-trip does not deadlock close or resubmit, and late old rejection does not clear new lock',async()=>{
+ const oldDevId=currentDevId;
+ let rejectOld!:(e:Error)=>void;
+ let resolveNew!:(v:any)=>void;
+ store.run
+  .mockImplementationOnce(()=>new Promise((_res,rej)=>{rejectOld=rej;}))
+  .mockImplementationOnce(()=>new Promise(res=>{resolveNew=res;}));
+
+ // A: start hanging submit
+ await click('引用已有实物');
+ choose('已有实物',f.sampleId);
+ fill('参考用途','旧 A 挂起请求');
+ await click('保存引用');
+ expect(store.run).toHaveBeenCalledTimes(1);
+
+ // Switch to B
+ const made=f.run({type:'development.submit',payload:{values:{...f.dev().values,name:'中转案参考',style:'REF-D'},fileIds:[]}});
+ currentDevId=made.devId;store.state=f.state;store.workspace={...store.workspace,revision:8};render();
+
+ // Switch back to A: can open/close cleanly AND submit a fresh request
+ currentDevId=oldDevId;render();
+ await click('引用已有实物');
+ await click('返回');
+ expect(queryByRole(document.body,'dialog')).toBeNull();
+
+ await click('引用已有实物');
+ choose('已有实物',f.sampleId);
+ fill('参考用途','新 A 请求');
+ await click('保存引用');
+ expect(store.run).toHaveBeenCalledTimes(2);
+
+ // Old A request rejects late -> must NOT clear new A request lock or pollute error state
+ await act(async()=>{rejectOld(new Error('旧 A 迟到失败'));});
+ expect(store.dismissError).not.toHaveBeenCalled();
+ await click('返回');
+ expect(getByRole(document.body,'dialog',{name:'引用参考实物',exact:true})).toBeTruthy();
+
+ // Resolving new A request closes cleanly
+ await act(async()=>{resolveNew({result:{referenceId:'ref-new'},revision:9});});
+ expect(queryByRole(document.body,'dialog')).toBeNull();
+});

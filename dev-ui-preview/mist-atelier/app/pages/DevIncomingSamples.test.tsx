@@ -61,3 +61,108 @@ it('W108: clamps page prop and internal state when incoming samples shrink from 
  render();
  expect(table().textContent).toContain('2 / 3');
 });
+it('W150: guards dirty incoming sample dialog on cancel/Esc/scrim, preserves draft on failure, and re-arms guard on reopen',async()=>{
+ // 1) Clean close skips confirmation
+ await click('登记来样');
+ await click('取消');
+ expect(queryByRole(document.body,'dialog')).toBeNull();
+
+ // 2) Dirty close via cancel, Esc, and scrim all trigger guard
+ await click('登记来样');
+ fill('存放位置','C-09');
+ await click('取消');
+ expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+ await click('继续编辑');
+ expect((getByRole(document.body,'textbox',{name:'存放位置',exact:true})as HTMLInputElement).value).toBe('C-09');
+
+ await act(async()=>fireEvent.keyDown(document.body,{key:'Escape'}));
+ expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+ await click('继续编辑');
+
+ const scrim=document.querySelectorAll<HTMLElement>('.mist-scrim');
+ await act(async()=>scrim[scrim.length-1].click());
+ expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+ await click('放弃更改离开');
+ expect(queryByRole(document.body,'dialog')).toBeNull();
+
+ // 3) Failed submit keeps guard active; successful submit closes cleanly; reopen stays guarded
+ await click('登记来样');
+ fill('来样形态','米样');choose('实际单位','米');input('实际数量','1.5');date('实际收样日','2026-11-18');fill('存放位置','D-01');
+ store.run.mockRejectedValueOnce(new Error('模拟保存失败'));
+ await click('登记入库');
+ expect(getByRole(document.body,'dialog',{name:'登记来样',exact:true})).toBeTruthy();
+ await click('取消');
+ expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+ await click('继续编辑');
+
+ await click('登记入库');
+ expect(queryByRole(document.body,'dialog')).toBeNull();
+
+ await click('登记来样');
+ fill('存放位置','D-02');
+ await click('取消');
+ expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+ await click('放弃更改离开');
+ expect(queryByRole(document.body,'dialog')).toBeNull();
+});
+it('W150: hanging request in old case does not deadlock closing a newly opened dialog in another case',async()=>{
+ let rejectOld!:(e:Error)=>void;
+ store.run.mockImplementationOnce(()=>new Promise((_res,rej)=>{rejectOld=rej;}));
+ await click('登记来样');
+ fill('来样形态','米样');choose('实际单位','米');input('实际数量','1');date('实际收样日','2026-11-18');
+ await click('登记入库');
+ expect(store.run).toHaveBeenCalledTimes(1);
+
+ const values:DevelopmentValues={domain:'fabric',name:'新案面料',customer:'c',style:'NEW-1',season:'SS27',category:'梭织',kind:'new',fabric:'目标',color:'黑',target:'',sizeBase:'M',goal:'验证',factories:['测试面料厂','实际测试面料厂'],due:'2026-11-25',collaborators:[],sampleQuantity:1,sampleForm:'米样',sampleUnit:'米',targetUnit:'米',targetCurrency:'CNY'};
+ const newDevId=String(apply({type:'development.submit',payload:{values,fileIds:[]}}).devId);
+ devId=newDevId;
+ capability={readableDevIds:[newDevId],writableDevIds:[newDevId]};
+ store.workspace={...store.workspace,revision:8};
+ render();
+
+ await click('登记来样');
+ await click('取消');
+ expect(queryByRole(document.body,'dialog')).toBeNull();
+ await act(async()=>{rejectOld(new Error('旧案迟到失败'));});
+ expect(store.dismissError).not.toHaveBeenCalled();
+});
+it('W150 R2: A -> B -> A scope round-trip does not deadlock close or resubmit, and late old rejection does not clear new lock',async()=>{
+ const oldDevId=devId;
+ let rejectOld!:(e:Error)=>void;
+ let resolveNew!:(v:any)=>void;
+ store.run
+  .mockImplementationOnce(()=>new Promise((_res,rej)=>{rejectOld=rej;}))
+  .mockImplementationOnce(()=>new Promise(res=>{resolveNew=res;}));
+
+ // A: start hanging submit
+ await click('登记来样');
+ fill('来样形态','米样');choose('实际单位','米');input('实际数量','1');date('实际收样日','2026-11-18');
+ await click('登记入库');
+ expect(store.run).toHaveBeenCalledTimes(1);
+
+ // Switch to B
+ const values:DevelopmentValues={domain:'fabric',name:'中转案',customer:'c',style:'MID-1',season:'SS27',category:'梭织',kind:'new',fabric:'目标',color:'白',target:'',sizeBase:'M',goal:'验证',factories:['测试面料厂','实际测试面料厂'],due:'2026-11-25',collaborators:[],sampleQuantity:1,sampleForm:'米样',sampleUnit:'米',targetUnit:'米',targetCurrency:'CNY'};
+ const midDevId=String(apply({type:'development.submit',payload:{values,fileIds:[]}}).devId);
+ devId=midDevId;capability={readableDevIds:[oldDevId,midDevId],writableDevIds:[oldDevId,midDevId]};store.workspace={...store.workspace,revision:8};render();
+
+ // Switch back to A: can open/close cleanly AND submit a fresh request
+ devId=oldDevId;render();
+ await click('登记来样');
+ await click('取消');
+ expect(queryByRole(document.body,'dialog')).toBeNull();
+
+ await click('登记来样');
+ fill('来样形态','米样');choose('实际单位','米');input('实际数量','2');date('实际收样日','2026-11-18');
+ await click('登记入库');
+ expect(store.run).toHaveBeenCalledTimes(2);
+
+ // Old A request rejects late -> must NOT clear new A request lock or pollute error state
+ await act(async()=>{rejectOld(new Error('旧 A 迟到失败'));});
+ expect(store.dismissError).not.toHaveBeenCalled();
+ await click('取消');
+ expect(getByRole(document.body,'dialog',{name:'登记来样',exact:true})).toBeTruthy();
+
+ // Resolving the new A request closes cleanly
+ await act(async()=>{resolveNew({result:{sampleIds:[]},revision:9});});
+ expect(queryByRole(document.body,'dialog')).toBeNull();
+});
