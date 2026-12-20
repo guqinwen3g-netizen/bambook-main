@@ -1369,9 +1369,41 @@ describe('面料工艺核价 · 定价联动 · 报价只读依据与 PDF 零泄
     stdA.finishAddons = [
       ...stdA.finishAddons,
       { id: 'fin-bond-a', name: '复合底布 A', kind: 'percent', percent: 10, requiresBackingMaterialPrice: true },
+      { id: 'fin-bond-b', name: '复合底布 B', kind: 'percent', percent: 15, requiresBackingMaterialPrice: true },
       { id: 'fin-opt', name: '普通加成整理', kind: 'percent', percent: 5, requiresBackingMaterialPrice: false },
     ];
-    // 构造一个只保存顶层 backingMaterialPrice 的历史快照（含必填项 + 选填项）
+    const baseResult = {
+      finalExFactoryPriceCny: 85.2,
+      finalExFactoryPriceCnyExact: 85.2,
+      baseExFactoryPriceCny: 71.75,
+      rawMaterialCostCny: 51.75,
+      rawMaterialLines: [],
+      totalProcessingFeeCny: 20,
+      baseProcessingFee: 20,
+      orderTierAdjustment: 0,
+      weightAdjustment: 0,
+      selvedgeFee: 0,
+      seriesFee: 0,
+      specialBlendFee: 0,
+      specialBlendDetails: [],
+      fixedFinishFees: [],
+      fixedFinishTotal: 0,
+      customSpecialFees: [],
+      customSpecialTotal: 0,
+      percentFinishFees: [
+        { id: 'fin-bond-a', name: '复合底布 A', percent: 10, backingMaterialPrice: 24, feePerMeter: 9.575 },
+        { id: 'fin-opt', name: '普通加成整理', percent: 5, backingMaterialPrice: 0, feePerMeter: 3.5875 },
+      ],
+      percentFinishTotal: 13.1625,
+      primaryFiberRatioPercent: 100,
+      baseFeeTierKind: 'high' as const,
+      matchedOrderTier: { id: 'tier-std', label: '≤2色 · 标准单', processingAdjustment: 0, normalYieldFactor: 1.15 },
+      matchedYarnTier: { inputYarnCount: 10, matchedYarnCount: 10, exactMatch: true, cappedAtMax: false, tierKind: 'high' as const, fee: 20 },
+      notices: [],
+      needsManualReview: false,
+      reviewReasons: [],
+    };
+    // 构造两个旧快照：1) 仅含顶层 backingMaterialPrice 且 finishAddonBackingPrices 为空对象 {}（1 必填 + 1 选填）；2) 2 个必填无分项价
     store.value.state.platform.fabricCostSnapshots = [
       {
         id: 'snap-legacy-mixed',
@@ -1388,38 +1420,30 @@ describe('面料工艺核价 · 定价联动 · 报价只读依据与 PDF 零泄
           compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }],
           finishAddonIds: ['fin-bond-a', 'fin-opt'],
           backingMaterialPrice: 24,
+          finishAddonBackingPrices: {},
         },
-        result: {
-          finalExFactoryPriceCny: 85.2,
-          finalExFactoryPriceCnyExact: 85.2,
-          baseExFactoryPriceCny: 71.75,
-          rawMaterialCostCny: 51.75,
-          rawMaterialLines: [],
-          totalProcessingFeeCny: 20,
-          baseProcessingFee: 20,
-          orderTierAdjustment: 0,
-          weightAdjustment: 0,
-          selvedgeFee: 0,
-          seriesFee: 0,
-          specialBlendFee: 0,
-          specialBlendDetails: [],
-          fixedFinishFees: [],
-          fixedFinishTotal: 0,
-          customSpecialFees: [],
-          customSpecialTotal: 0,
-          percentFinishFees: [
-            { id: 'fin-bond-a', name: '复合底布 A', percent: 10, backingMaterialPrice: 24, feePerMeter: 9.575 },
-            { id: 'fin-opt', name: '普通加成整理', percent: 5, backingMaterialPrice: 0, feePerMeter: 3.5875 },
-          ],
-          percentFinishTotal: 13.1625,
-          primaryFiberRatioPercent: 100,
-          baseFeeTierKind: 'high',
-          matchedOrderTier: { id: 'tier-std', label: '≤2色 · 标准单', processingAdjustment: 0, normalYieldFactor: 1.15 },
-          matchedYarnTier: { inputYarnCount: 10, matchedYarnCount: 10, exactMatch: true, cappedAtMax: false, tierKind: 'high', fee: 20 },
-          notices: [],
-          needsManualReview: false,
-          reviewReasons: [],
+        result: baseResult,
+        createdAt: '2026-10-14T00:00:00Z',
+        createdBy: '合成测试员',
+        createdById: 'actor-1',
+      },
+      {
+        id: 'snap-legacy-two-req',
+        code: 'FC-LEGACY-02',
+        standardId: stdA.id,
+        standardName: stdA.supplierName,
+        standardVersion: stdA.version,
+        fabricName: '历史双复合布',
+        input: {
+          meterWeightGsm: 450,
+          yarnCount: 10,
+          colorCount: 1,
+          orderMeters: 1000,
+          compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }],
+          finishAddonIds: ['fin-bond-a', 'fin-bond-b'],
+          backingMaterialPrice: 24,
         },
+        result: baseResult,
         createdAt: '2026-10-14T00:00:00Z',
         createdBy: '合成测试员',
         createdById: 'actor-1',
@@ -1439,11 +1463,19 @@ describe('面料工艺核价 · 定价联动 · 报价只读依据与 PDF 零泄
     ));
     renderCalc();
 
-    // 载入历史快照：仅回填必填复合项 A，不污染普通加成整理
+    // 载入历史快照 1（空 {} 不阻断回填）：仅回填唯一必填复合项 A，不污染普通加成整理
     await clickButton('带入试算');
     expect(onApply).toHaveBeenCalledTimes(1);
     expect((getByLabelText(host, '复合底布 A · 复合材料价（CNY/米）') as HTMLInputElement).value).toBe('24');
     expect((getByLabelText(host, '普通加成整理 · 复合材料价（CNY/米）') as HTMLInputElement).value).toBe('');
+
+    // 载入历史快照 2（2 个必填均无分项价）：不得将顶层 24 广播给两项
+    await act(async () => {
+      getAllByRole(host, 'button', { name: '带入试算', exact: true })[1].click();
+    });
+    expect(onApply).toHaveBeenCalledTimes(2);
+    expect((getByLabelText(host, '复合底布 A · 复合材料价（CNY/米）') as HTMLInputElement).value).toBe('');
+    expect((getByLabelText(host, '复合底布 B · 复合材料价（CNY/米）') as HTMLInputElement).value).toBe('');
 
     // 切换到无标准的新工作区，标准选择应先清空不残留旧标准 ID
     const emptyState = createMistState(ctx, 'empty');

@@ -47,7 +47,7 @@ export function createModuleAuthGuard(opts: ModuleAuthGuardOptions) {
           ? (companyId === '' ? null : companyId)
           : (platformCompany?.companyId ?? (forceScoped || currentCompanyId() !== undefined ? null : undefined));
       if (resolved === undefined) return next();
-      return runWithCompanyContext(resolved, () => next(), platformCompany);
+      return runWithCompanyContext(resolved, () => next(), platformOnly ? undefined : platformCompany);
     };
     if (!opts.requireAuth) {
       // Even in dev mode, a real JWT principal always wins over a synthesized dev actor

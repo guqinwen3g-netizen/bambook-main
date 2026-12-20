@@ -36,7 +36,8 @@ export function companyHrClient(client: PrismaClient): PrismaClient {
           if (ORG_MODELS.has(String(key))) {
             throw new CompanyAccessError('TENANT_ROUTE_UNAVAILABLE', '当前会话未绑定公司，无法访问组织数据。');
           }
-          if (!UNSCOPED_ALLOWED_OPS[String(key)]?.has(String(operation))) {
+          const modelName = String(key);
+          if (!Object.prototype.hasOwnProperty.call(UNSCOPED_ALLOWED_OPS, modelName) || !UNSCOPED_ALLOWED_OPS[modelName].has(String(operation))) {
             throw new CompanyAccessError('TENANT_ROUTE_UNAVAILABLE', '当前会话未绑定公司，无法访问此人事数据。');
           }
           return fn.call(model, args);

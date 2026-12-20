@@ -400,21 +400,35 @@ describe('W71-Fix-B admin/route.ts security and fail-closed hardening', () => {
     expect(urId.replace(/^ur_u1_role-sales_/, '')).toMatch(UUID_RE);
   });
 
-  it('W126: blocks platformOnly session on /users/:id when mounted directly without tenantSurfaceGuard', async () => {
+  it('W126: blocks platformOnly session across all admin routes even with malformed companyId when mounted without tenantSurfaceGuard', async () => {
     const prisma: any = {
-      userAccount: { findUnique: vi.fn(), update: vi.fn() },
+      userAccount: { findMany: vi.fn(), findUnique: vi.fn(), update: vi.fn() },
+      role: { findMany: vi.fn() },
+      auditLog: { findMany: vi.fn(), create: vi.fn() },
       companyMember: { findMany: vi.fn() },
-      auditLog: { create: vi.fn() },
     };
     const app = makeApp(prisma);
-    const platformOnlyToken = makeToken({ platformOnly: true });
-    const res = await request(app)
-      .patch('/admin/users/u-target')
-      .set('Authorization', `Bearer ${platformOnlyToken}`)
-      .send({ displayName: 'Should Fail' });
-    expect(res.status).toBe(403);
-    expect(res.body.error).toBe('COMPANY_SELECTION_REQUIRED');
+    const platformOnlyTokens = [
+      makeToken({ platformOnly: true }),
+      makeToken({ platformOnly: true, companyId: 'malformed-company-id' }),
+    ];
+    for (const tok of platformOnlyTokens) {
+      for (const [method, path, body] of [
+        ['get', '/admin/users'],
+        ['get', '/admin/roles'],
+        ['get', '/admin/audit-logs'],
+        ['patch', '/admin/users/u-target', { displayName: 'Should Fail' }],
+      ] as const) {
+        const req = request(app)[method](path).set('Authorization', `Bearer ${tok}`);
+        const res = body ? await req.send(body) : await req;
+        expect(res.status, `${method.toUpperCase()} ${path}`).toBe(403);
+        expect(res.body.error).toBe('COMPANY_SELECTION_REQUIRED');
+      }
+    }
+    expect(prisma.userAccount.findMany).not.toHaveBeenCalled();
     expect(prisma.userAccount.update).not.toHaveBeenCalled();
+    expect(prisma.role.findMany).not.toHaveBeenCalled();
+    expect(prisma.auditLog.findMany).not.toHaveBeenCalled();
     expect(prisma.companyMember.findMany).not.toHaveBeenCalled();
   });
 });
