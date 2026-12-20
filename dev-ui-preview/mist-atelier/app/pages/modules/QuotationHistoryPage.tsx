@@ -1,4 +1,4 @@
-import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import {View} from '../../../../../types';
 /** T3 -> read-only condition comparison. Never writes quotes, prices, feedback or orders. */
 import React from "react";
@@ -276,12 +276,21 @@ export function QuotationHistoryPage() {
                 .filter((x) => x.lineId === l.id)
                 .map((x) => {
                   const sep = locale === "en-US" ? "; " : "；";
-                  const proposedPrice = x.price ? `${x.price} ${quote.currency}/${l.unit}` : uiText("未提出单价");
-                  const proposedQty = x.quantity ? `${x.quantity} ${l.unit}` : uiText("未提出数量");
+                  const colonGap = locale === "en-US" ? " " : "";
+                  const unit = uiUnit(l.unit);
+                  const proposedPrice = x.price
+                    ? `${x.price} ${quote.currency}${unit ? `/${unit}` : ""}`
+                    : uiText("未提出单价");
+                  const proposedQty = x.quantity
+                    ? unit
+                      ? `${x.quantity} ${unit}`
+                      : x.quantity
+                    : uiText("未提出数量");
                   const conditions = x.conditions || uiText("条目条件未说明");
                   return (
                     <p key={x.lineId}>
                       {uiText("客户提出：")}
+                      {colonGap}
                       {proposedPrice}
                       {sep}
                       {proposedQty}
@@ -291,7 +300,7 @@ export function QuotationHistoryPage() {
                   );
                 })}
               {f.input.requestedTerms && (
-                <p>{uiText("整体条件：")}{f.input.requestedTerms}</p>
+                <p>{uiText("整体条件：")}{locale === "en-US" ? " " : ""}{f.input.requestedTerms}</p>
               )}
             </div>
           ))}

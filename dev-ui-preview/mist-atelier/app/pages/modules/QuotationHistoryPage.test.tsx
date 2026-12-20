@@ -13,6 +13,7 @@ import {
   type MistState,
 } from "../../../../../server/src/shared/mistWorkspace";
 import { MistRoot } from "../../../../../components/mist";
+import { ensureEnglishCatalogue, setInterfaceLanguage, uiUnit } from "../../../../../services/interfaceLanguage";
 import { Nav } from "../../nav";
 import {
   quotationHistoryRows,
@@ -410,4 +411,54 @@ it("mainline exposes an exact per-line history entry without removing costing or
   });
   expect(queryByRole(host, "button", { name: "条目核算" })).toBeTruthy();
   expect(queryByRole(host, "button", { name: "查看客户反馈" })).toBeTruthy();
+});
+it("W166: separates English colons with a space, translates units via uiUnit, and omits trailing slash when unit is empty", async () => {
+  const feedback = {
+    id: "f-en-1",
+    input: {
+      kind: "counteroffer",
+      reasonOrigin: "customer",
+      reasons: ["price"],
+      evidence: "email",
+      receivedOn: "2026-10-01",
+      lines: [
+        {
+          lineId: "history-line",
+          price: "12.5",
+          quantity: "100",
+          conditions: "FOB",
+        },
+      ],
+      requestedTerms: "Net 30",
+      correctionOfId: "",
+    },
+  } as any;
+  other().feedback = [feedback];
+  base().lines[0].unit = "个";
+  other().lines[0].unit = "个";
+  try {
+    setInterfaceLanguage("en-US");
+    await ensureEnglishCatalogue();
+    render();
+    await pick();
+    expect(uiUnit("个")).toBe("pcs");
+    expect(host.textContent).toContain("Customer raised: 12.5 USD/pcs; 100 pcs; FOB");
+    expect(host.textContent).toContain("Overall condition: Net 30");
+
+    base().lines[0].unit = "";
+    other().lines[0].unit = "";
+    render();
+    const baseSelect = host.querySelectorAll("select")[2] as HTMLSelectElement;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(baseSelect, "all");
+      baseSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await pick();
+    expect(host.textContent).toContain("Customer raised: 12.5 USD; 100; FOB");
+    expect(host.textContent).not.toContain("12.5 USD/");
+  } finally {
+    act(() => {
+      setInterfaceLanguage("zh-CN");
+    });
+  }
 });
