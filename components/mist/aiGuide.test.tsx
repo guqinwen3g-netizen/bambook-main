@@ -17,6 +17,7 @@ import {
   computeGuideCardPosition,
   type AiGuideStep,
 } from './index';
+import { isStepViewMismatched } from './AiGuideOverlay';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -1873,5 +1874,59 @@ describe('Floating AI Copilot (AssistantDrawer) & Tabs/Segmented guideKey pass-t
       (globalThis as any).MutationObserver = OriginalMO;
       vi.useRealTimers();
     }
+  });
+
+  it('W174: isStepViewMismatched drops reversed cockpit->home hardcode and delegates aliases to injected normalizeView', () => {
+    const aliasMap = new Map<string, string>([
+      ['home', 'cockpit'],
+      ['documents', 'document-center'],
+      ['tools', 'business-tools'],
+      ['cost-accounting', 'bom'],
+      ['settings', 'company-settings'],
+    ]);
+    const normalize = (v: string) => {
+      const [p, s] = v.trim().toLowerCase().split(':');
+      const mapped = aliasMap.get(p) ?? p;
+      return s ? `${mapped}:${s}` : mapped;
+    };
+
+    expect(isStepViewMismatched('cockpit', 'home', normalize)).toBe(false);
+    expect(isStepViewMismatched('home', 'cockpit', normalize)).toBe(false);
+    expect(isStepViewMismatched('documents', 'document-center', normalize)).toBe(false);
+    expect(isStepViewMismatched('tools', 'business-tools', normalize)).toBe(false);
+    expect(isStepViewMismatched('cost-accounting', 'bom', normalize)).toBe(false);
+    expect(isStepViewMismatched('settings', 'company-settings', normalize)).toBe(false);
+    expect(isStepViewMismatched('documents', 'orders', normalize)).toBe(true);
+    expect(isStepViewMismatched('documents', 'document-center:letterhead', normalize)).toBe(false);
+
+    // Without injected normalizer: no hardcoded cockpit->home reversal; protocol URLs do not match as views.
+    expect(isStepViewMismatched('cockpit', 'home')).toBe(true);
+    expect(isStepViewMismatched('cockpit', 'cockpit:today')).toBe(false);
+    expect(isStepViewMismatched('https://evil.com', 'orders')).toBe(false);
+
+    // Overlay keeps spotlight visible during awaitingTarget when injected normalizeView reconciles alias views.
+    function AliasOverlayDemo() {
+      const btnRef = React.useRef<HTMLButtonElement>(null);
+      React.useLayoutEffect(() => {
+        if (btnRef.current) mockRect(btnRef.current, { left: 120, top: 90, width: 140, height: 36 });
+      });
+      return (
+        <MistRoot>
+          <button ref={btnRef} type="button" data-ai-guide="documents.register">登记单据</button>
+          <AiGuideOverlay
+            steps={[{ target: 'documents.register', title: '登记单据', tip: '上传原件', view: 'documents' }]}
+            activeIndex={0}
+            awaitingTarget
+            currentView="document-center"
+            normalizeView={normalize}
+            onStepChange={() => {}}
+            onClose={() => {}}
+          />
+        </MistRoot>
+      );
+    }
+
+    const host = render(<AliasOverlayDemo />);
+    expect(host.querySelector('.mist-guide-spotlight')?.getAttribute('data-ai-guide-spotlight')).toBe('documents.register');
   });
 });

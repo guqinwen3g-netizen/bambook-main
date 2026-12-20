@@ -8,6 +8,7 @@ import {
   type UiAgentOverlayStatus,
 } from '../../../../components/mist/AiGuideOverlay';
 import { uiText } from '../../../../services/interfaceLanguage';
+import { normalizeCompareViewPath } from './viewAliases';
 
 export type AiGuideStep = OverlayAiGuideStep & {
   /** 可选：该步为跨页导航或安全开窗点击，且需等新视图/弹窗挂载后自动二次扫描续接后续填表步骤。 */
@@ -1011,24 +1012,6 @@ function resolveFieldByEnhancedLabel(target: string, root: HTMLElement | Documen
     }
   }
   return null;
-}
-
-const AGENT_NAVIGATE_VIEW_ALIASES: Readonly<Record<string, string>> = {
-  home: 'cockpit',
-  documents: 'document-center',
-  tools: 'business-tools',
-  'cost-accounting': 'bom',
-};
-
-function normalizeCompareViewPath(raw: string): string {
-  const trimmed = String(raw ?? '').trim().toLowerCase();
-  if (!trimmed) return '';
-  const colonIdx = trimmed.indexOf(':');
-  const pathPart = (colonIdx > 0 ? trimmed.slice(0, colonIdx) : trimmed).replace(/\/+$/, '');
-  if (!pathPart) return '';
-  const segments = pathPart.split('/');
-  segments[0] = AGENT_NAVIGATE_VIEW_ALIASES[segments[0]] ?? segments[0];
-  return segments.join('/');
 }
 
 function getCurrentRouteKey(): string {

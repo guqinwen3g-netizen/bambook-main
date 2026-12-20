@@ -17,6 +17,7 @@ import { isTaskAttachment, TASK_ATTACHMENT_ACCEPT, TASK_ATTACHMENT_BYTES, TASK_A
 import { stableAssistantStorageScope, useAssistantConversation } from './runtime/assistantConversation';
 import { hasExecutableGuideActions, isValidAssistantResult, parseAssistantGuideSteps, type AssistantGuideStep } from './runtime/assistantResponse';
 import { AiGuideProvider, buildLocalPageGuideSteps, filterCurrentPageGuideSteps, filterCurrentPageGuideTargets, resolveGuideSectionLabel, resolveGuideViewKey, scanVisibleGuideTargets, useAiGuide, type AiGuideContinuationContext, type AiGuideStep } from './runtime/aiGuide';
+import { resolveAgentNavigateTarget } from './runtime/viewAliases';
 import { newConversationId, SSE_IDLE_TIMEOUT_MS } from './runtime/xiaozhuCowork';
 import { PersonalAgentVoiceProvider, useOptionalSharedPersonalAgentVoice } from './runtime/personalAgentVoice';
 import { useXiaozhuActivity, xiaozhuActivityLabel } from './runtime/xiaozhuActivity';
@@ -99,25 +100,9 @@ const AI_HOT_PRELOAD_VIEWS = [
   'company-settings',
 ] as const;
 
-const AGENT_NAVIGATE_VIEW_ALIASES: Readonly<Record<string, string>> = {
-  home: 'cockpit',
-  documents: 'document-center',
-  tools: 'business-tools',
-  'cost-accounting': 'bom',
-};
-
-/** 解析 UI-Agent 导航目标：将后端归一化别名反向映射为前端有效路由，防止切页落入 404。 */
+/** 解析 UI-Agent 导航目标：通过统一别名表映射为前端有效路由，防止切页落入 404。 */
 export function resolveAgentNavigateRoute(rawView: string): Route | null {
-  const trimmed = String(rawView ?? '').trim();
-  if (!trimmed) return null;
-  const colonIdx = trimmed.indexOf(':');
-  const rawPath = colonIdx > 0 ? trimmed.slice(0, colonIdx).trim() : trimmed;
-  const section = colonIdx > 0 ? trimmed.slice(colonIdx + 1).trim() || undefined : undefined;
-  if (!rawPath) return null;
-  const segments = rawPath.split('/');
-  const mappedHead = AGENT_NAVIGATE_VIEW_ALIASES[segments[0]] ?? segments[0];
-  const view = segments.length > 1 ? [mappedHead, ...segments.slice(1)].join('/') : mappedHead;
-  return section ? { view, section } : { view };
+  return resolveAgentNavigateTarget(rawView);
 }
 
 /** 将浏览器原始网络英文异常统一映射为清晰中文文案，并全部经 uiText 包装。 */

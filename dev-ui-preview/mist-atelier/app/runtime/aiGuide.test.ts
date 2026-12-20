@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import { Checkbox, ChoiceCards, Dropdown, Field, MistRoot } from '../../../../components/mist';
-import { AiGuideOverlay } from '../../../../components/mist/AiGuideOverlay';
+import { AiGuideOverlay, isStepViewMismatched } from '../../../../components/mist/AiGuideOverlay';
 import { AutocompleteInput } from '../../../../components/mist/AutocompleteInput';
 import {
   AiGuideProvider,
@@ -2187,5 +2187,51 @@ describe('W58 Track B: checkbox scanning, rich control scanner, multi-row dedup 
       rafSpy.mockRestore();
       cancelSpy.mockRestore();
     }
+  });
+
+  it('W174: normalizes previously reversed aliases and cost-accounting to canonical frontend routes', () => {
+    expect(normalizeGuideView('home')).toBe('cockpit');
+    expect(normalizeGuideView('cockpit')).toBe('cockpit');
+    expect(normalizeGuideView('')).toBe('cockpit');
+    expect(normalizeGuideView('documents')).toBe('document-center');
+    expect(normalizeGuideView('document')).toBe('document-center');
+    expect(normalizeGuideView('documents/archive')).toBe('document-center');
+    expect(normalizeGuideView('documents:letterhead')).toBe('document-center:letterhead');
+    expect(normalizeGuideView('tools')).toBe('business-tools');
+    expect(normalizeGuideView('business-tools')).toBe('business-tools');
+    expect(normalizeGuideView('tools/calc')).toBe('business-tools');
+    expect(normalizeGuideView('cost-accounting')).toBe('bom');
+    expect(normalizeGuideView('cost-accounting:orders')).toBe('bom:orders');
+    expect(normalizeGuideView('cost')).toBe('bom');
+    expect(normalizeGuideView('costing')).toBe('bom');
+    expect(normalizeGuideView('orders/create')).toBe('orders/new');
+    expect(normalizeGuideView('order-create')).toBe('orders/new');
+    expect(normalizeGuideView('development/create')).toBe('development/new');
+
+    expect(isArrivedNavStep({ target: 'nav.cockpit', title: '首页', tip: '进入首页' }, 'home')).toBe(true);
+    expect(isArrivedNavStep({ target: 'nav.home', title: '首页', tip: '进入首页' }, 'cockpit')).toBe(true);
+    expect(isArrivedNavStep({ target: 'nav.document-center', title: '单证', tip: '进入单证' }, 'documents')).toBe(true);
+    expect(isArrivedNavStep({ target: 'nav.business-tools', title: '工具', tip: '进入工具' }, 'tools')).toBe(true);
+    expect(isArrivedNavStep({ target: 'nav.cost-accounting', title: '核算', tip: '进入核算' }, 'bom')).toBe(true);
+
+    // SHOULD_FIX #2: colon-only or protocol URLs fall back cleanly without dangling section
+    expect(normalizeGuideView(':plans')).toBe('cockpit');
+    expect(normalizeGuideView('/:plans')).toBe('cockpit');
+    expect(normalizeGuideView('https://evil.com')).toBe('cockpit');
+
+    // BLOCKER #3: AiGuideOverlay view-mismatch check reuses normalizeGuideView for all alias pairs
+    const equivalentPairs: Array<[string, string]> = [
+      ['cockpit', 'home'],
+      ['documents', 'document-center'],
+      ['tools', 'business-tools'],
+      ['cost-accounting', 'bom'],
+      ['settings', 'company-settings'],
+    ];
+    for (const [a, b] of equivalentPairs) {
+      expect(isStepViewMismatched(a, b, normalizeGuideView), `${a} vs ${b}`).toBe(false);
+      expect(isStepViewMismatched(b, a, normalizeGuideView), `${b} vs ${a}`).toBe(false);
+    }
+    expect(isStepViewMismatched('documents', 'document-center:letterhead', normalizeGuideView)).toBe(false);
+    expect(isStepViewMismatched('documents', 'orders', normalizeGuideView)).toBe(true);
   });
 });
