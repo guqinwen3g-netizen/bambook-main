@@ -19,7 +19,7 @@ import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import type { FulfillmentCustoms, FulfillmentShipment } from './mistFulfillment';
 import { billHeld, type SupplierBill } from './mistPayables';
-import { MistCommandError, isRecord, mistAllocationReceiptMinor, mistMoneyMinor, isDomesticShipmentPure as isDomesticShipment } from './mistWorkspacePure';
+import { MistCommandError, isRecord, mistAllocationReceiptMinor, mistMoneyMinor, safeSumMinor, isDomesticShipmentPure as isDomesticShipment } from './mistWorkspacePure';
 import type { MistContext, MistState } from './mistWorkspace';
 import { claimRecoveryReceiptUsedMinor } from './mistClaimRecoveryReceipts';
 import { lcReceiptLinkedTo } from './mistLetterOfCredit';
@@ -98,14 +98,6 @@ const safeBigIntToNumber = (value: bigint, label = '金额'): number => {
 const safeIntBigInt = (value: number, label = '金额'): bigint => {
   if (!Number.isSafeInteger(value)) fail(`${label}无效或超出安全范围`, 'DATA_INVALID');
   return BigInt(value);
-};
-const safeSumMinor = (values: Iterable<number>, label = '金额汇总'): number => {
-  let total = ZERO;
-  for (const v of values) {
-    if (!Number.isSafeInteger(v) || v < 0) fail(`${label}无效`, 'DATA_INVALID');
-    total += BigInt(v);
-  }
-  return safeBigIntToNumber(total, label);
 };
 /** BigInt 定点 half-up 舍入：避免浮点乘除精度丢失与舍入漂移。 */
 const divRoundHalfUp = (num: bigint, denom: bigint): bigint => {
@@ -784,12 +776,20 @@ export function rebatePlan(root: Root, customs: FulfillmentCustoms, exportDate: 
 const liveReceipts = (claim: RebateClaim) => claim.receipts.filter(r => !r.reversed);
 /** 申报金额汇总：核准前以应退税额为基准。 */
 export function rebateClaimTotals(claim: RebateClaim) {
-  const basis = mistMoneyMinor(claim.approved ? claim.approved.amount : claim.expected), received = liveReceipts(claim).reduce((n, r) => n + mistMoneyMinor(r.amount), 0);
-  return { basis: major(basis), received: major(received), open: major(claim.settled ? 0 : Math.max(0, basis - received)), difference: major(received - mistMoneyMinor(claim.expected)) };
+  const basis = mistMoneyMinor(claim.approved ? claim.approved.amount : claim.expected);
+  const expected = mistMoneyMinor(claim.expected);
+  const received = safeSumMinor(liveReceipts(claim).map(r => mistMoneyMinor(r.amount)), '退税已到账金额');
+  const basisBig = BigInt(basis), receivedBig = BigInt(received), expectedBig = BigInt(expected);
+  const open = claim.settled ? 0 : (basisBig > receivedBig ? safeBigIntToNumber(basisBig - receivedBig, '退税待到账金额') : 0);
+  const difference = safeBigIntToNumber(receivedBig - expectedBig, '退税差额');
+  return { basis: major(basis), received: major(received), open: major(open), difference: major(difference) };
 }
 /** 某笔到账流水被退税勾稽占用的金额（供流水余额重算）。 */
 export function rebateReceiptUsedMinor(root: Pick<Root, 'exportRebate'>, receiptId: string) {
-  return readRebate(root).claims.reduce((n, c) => n + c.receipts.filter(r => !r.reversed && r.receiptId === receiptId).reduce((m, r) => m + mistMoneyMinor(r.amount), 0), 0);
+  return safeSumMinor(
+    readRebate(root).claims.flatMap(c => c.receipts.filter(r => !r.reversed && r.receiptId === receiptId).map(r => mistMoneyMinor(r.amount))),
+    '退税占用金额',
+  );
 }
 /** 按订单归集退税（人民币）：发票按各采购合同行金额占价税合计的比例分摊到订单；使用 BigInt 精确分数累加后 half-up 舍入到分。 */
 const positiveMinorOrZero = (value: unknown): number => {
@@ -822,15 +822,18 @@ export function orderRebateBreakdown(root: Root, orderId: string) {
         continue;
       }
       if (claimOrderIds.length > 0 && !claimOrderIds.includes(orderId)) continue;
-      const mine = bill.lines.filter(l => purchases.find(p => p.id === l.purchaseId)?.orderId === orderId).reduce((n, l) => n + mistMoneyMinor(l.amount), 0);
+      const mine = safeSumMinor(bill.lines.filter(l => purchases.find(p => p.id === l.purchaseId)?.orderId === orderId).map(l => mistMoneyMinor(l.amount)), '订单行金额');
       if (!mine) continue;
       const eligibleBillTotal = claimOrderIds.length > 0
-        ? bill.lines
-            .filter(l => {
-              const pOrderId = purchases.find(p => p.id === l.purchaseId)?.orderId;
-              return !!pOrderId && claimOrderIds.includes(pOrderId);
-            })
-            .reduce((n, l) => n + mistMoneyMinor(l.amount), 0)
+        ? safeSumMinor(
+            bill.lines
+              .filter(l => {
+                const pOrderId = purchases.find(p => p.id === l.purchaseId)?.orderId;
+                return !!pOrderId && claimOrderIds.includes(pOrderId);
+              })
+              .map(l => mistMoneyMinor(l.amount)),
+            '分摊基数',
+          )
         : 0;
       const denom = eligibleBillTotal > 0 ? eligibleBillTotal : billTotal;
       if (denom <= 0) continue;
@@ -877,7 +880,7 @@ const claimOf = (s: ExportRebateState, id: unknown) => { const key = text(id, '�
 /** 到账合计达到基准额即结清；冲回后未达基准则回到核准/申报状态。 */
 const settleState = (claim: RebateClaim) => {
   if (claim.state === 'withdrawn') return;
-  const basis = mistMoneyMinor(claim.approved ? claim.approved.amount : claim.expected), received = liveReceipts(claim).reduce((n, r) => n + mistMoneyMinor(r.amount), 0);
+  const basis = mistMoneyMinor(claim.approved ? claim.approved.amount : claim.expected), received = safeSumMinor(liveReceipts(claim).map(r => mistMoneyMinor(r.amount)), '退税已到账金额');
   claim.state = claim.settled || (received > 0 && received >= basis) ? 'received' : claim.approved ? 'approved' : 'filed';
 };
 
@@ -999,7 +1002,7 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
       const date = day(p.date, '核准日'); if (date > today) fail('核准日不能在未来'); if (date < claim.filedAt) fail('核准日不能早于申报日');
       const amount = minor(p.amount, '核准退税额'); if (amount > mistMoneyMinor(claim.expected)) fail('核准退税额不能超过应退税额；如税务机关核定口径不同，请撤回后按实际发票重新申报');
       const reason = text(p.reason, '差异原因', amount !== mistMoneyMinor(claim.expected), 500);
-      if (amount < liveReceipts(claim).reduce((n, r) => n + mistMoneyMinor(r.amount), 0)) fail('核准退税额小于已勾稽到账，请先冲回多勾稽的到账');
+      if (amount < safeSumMinor(liveReceipts(claim).map(r => mistMoneyMinor(r.amount)), '退税已到账金额')) fail('核准退税额小于已勾稽到账，请先冲回多勾稽的到账');
       claim.approved = { date, amount: major(amount), ref: text(p.ref, '审核通知 / 批复文号', true, 120), reason, at: c.now, actor: c.actorName };
       settleState(claim);
       event(root, c, claim.id, `登记退税核准 ${claim.code}：${major(amount).toFixed(2)} CNY${reason ? `（${reason}）` : ''}`);

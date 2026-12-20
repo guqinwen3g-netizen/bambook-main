@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { applyMistCommand, createMistState, mistCommandPermission, type MistCommand, type MistContext, type MistState } from './mistWorkspace';
 import { MistCommandError } from './mistWorkspacePure';
-import { applyExportRebateCommand, orderRebate, orderRebateBreakdown, orderRebateEffective, rebateFor, rebatePlan, rebateCandidateBills, rebateClaimTotals, rebateRateFor, readRebate, REBATE_TAX_BASE_COMMANDS, exportRebateExtraPermissions, splitByWeight } from './mistExportRebate';
+import { applyExportRebateCommand, orderRebate, orderRebateBreakdown, orderRebateEffective, rebateFor, rebatePlan, rebateCandidateBills, rebateClaimTotals, rebateRateFor, rebateReceiptUsedMinor, readRebate, REBATE_TAX_BASE_COMMANDS, exportRebateExtraPermissions, splitByWeight } from './mistExportRebate';
 import type { SupplierBill } from './mistPayables';
 
 function setup() {
@@ -942,5 +942,44 @@ describe('Wave 97 Track D: rebate.claim.receive 防泄露客户归属总额 & re
     expect((overflowErr as MistCommandError).code).toBe('DATA_INVALID');
     expect(overflow.state.exportRebate!.claims[0].receipts[0].reversed).toBeUndefined();
     expect(overflow.state.exportRebate!.claims[0].state).toBe('received');
+  });
+
+  it('uses BigInt safe summation in rebateClaimTotals and rebateReceiptUsedMinor', () => {
+    const hugeReceipts = Array.from({ length: 91 }, (_, i) => ({
+      id: `re-${i}`,
+      receiptId: 'r-tax',
+      receiptCode: 'R-TAX',
+      amount: 999999999999,
+      date: '2026-10-15',
+      at: '2026-10-15T00:00:00.000Z',
+      actor: '财务',
+    }));
+
+    const normalClaim = {
+      id: 'cl-ok', code: 'RB-1', customsId: 'cu-1', customsCode: 'CU-1', declarationNo: 'D1',
+      shipmentId: 'sh-1', shipmentCode: 'SH-1', orderIds: ['o-1'], hsCode: '6109', exportDate: '2026-10-01',
+      rateId: 'rt-1', rate: '13', lines: [], taxable: 1000, expected: 130,
+      filedAt: '2026-10-02', batchRef: 'B1', fileIds: [], note: '', state: 'approved' as const,
+      approved: { date: '2026-10-05', amount: 120, ref: 'R1', reason: '调减', at: '2026-10-05T00:00:00.000Z', actor: '财务' },
+      receipts: [
+        { ...hugeReceipts[0], amount: 50.25 },
+        { ...hugeReceipts[1], amount: 30.75 },
+        { ...hugeReceipts[2], amount: 99, reversed: { at: '2026-10-16T00:00:00.000Z', actor: '财务', reason: '冲回' } },
+      ],
+      createdAt: '2026-10-02T00:00:00.000Z', actor: '财务',
+    };
+    expect(rebateClaimTotals(normalClaim)).toEqual({ basis: 120, received: 81, open: 39, difference: -49 });
+    expect(rebateReceiptUsedMinor({ exportRebate: { rates: [], claims: [normalClaim] } }, 'r-tax')).toBe(8100);
+
+    const overflowClaim = { ...normalClaim, receipts: hugeReceipts };
+    let totalsErr: unknown;
+    try { rebateClaimTotals(overflowClaim); } catch (err) { totalsErr = err; }
+    expect(totalsErr).toBeInstanceOf(MistCommandError);
+    expect((totalsErr as MistCommandError).code).toBe('DATA_INVALID');
+
+    let usedErr: unknown;
+    try { rebateReceiptUsedMinor({ exportRebate: { rates: [], claims: [overflowClaim] } }, 'r-tax'); } catch (err) { usedErr = err; }
+    expect(usedErr).toBeInstanceOf(MistCommandError);
+    expect((usedErr as MistCommandError).code).toBe('DATA_INVALID');
   });
 });
