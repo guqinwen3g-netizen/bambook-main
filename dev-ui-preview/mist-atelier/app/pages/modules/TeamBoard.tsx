@@ -177,7 +177,6 @@ export function TeamWeekly({ state, members, viewer, group, today, initialWeek, 
   initialWeek?: string; canArchive?: boolean; busy?: boolean; run?: (c: MistCommand) => Promise<unknown>;
 }) {
   useInterfaceLanguage();
-  const isEn = interfaceLocale() === 'en-US';
   const { workspace } = useMistWorkspace();
   const toast = useToast(), current = weekStartOf(today);
   const validInitialWeek = initialWeek && isCalendarDay(initialWeek) && weekStartOf(initialWeek) === initialWeek && initialWeek <= current ? initialWeek : current;

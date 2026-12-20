@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { calendarVisibleTo, derivedCalendarEvents, expandRepeats, expandRepeatsWithMeta } from './derivedCalendar';
 import { mistWorkQueue } from './workQueue';
 import { createMistState, type MistCalendarEvent, type MistContext } from '../../../../server/src/shared/mistWorkspace';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
 
 const event = (over: Partial<MistCalendarEvent> = {}): MistCalendarEvent => ({ id: 'e1', title: '周例会', date: '2026-10-15', time: '09:00', note: '', ...over });
 
@@ -61,5 +62,23 @@ describe('mar60 repeat, participants, reminders', () => {
     expect(res.truncated).toBe(false);
     expect(res.truncatedEventIds).toEqual([]);
     expect(res.events).toHaveLength(3);
+  });
+  it('W122 LocalePack: formats derived show titles in en-US with zero Chinese remnants', async () => {
+    const state = createMistState({ id: () => 'x', now: '2026-10-22T00:00:00Z', actorName: 'a' } as MistContext, 'empty');
+    state.market.shows = [
+      { id: 's1', name: 'Premiere Vision', startDate: '2027-02-09', endDate: '2027-02-11', location: 'Paris', status: 'Planned' } as any,
+      { id: 's2', name: 'Texworld', startDate: '2027-03-01', endDate: '2027-03-01', location: 'Paris', status: 'Planned' } as any,
+    ];
+    try {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+      const derived = derivedCalendarEvents(state);
+      expect(derived[0]?.title).toBe('Trade show · Premiere Vision (until 2027-02-11)');
+      expect(derived[1]?.title).toBe('Trade show · Texworld');
+      expect(/[\u4e00-\u9fff]/.test(derived[0]?.title || '')).toBe(false);
+      expect(/[\u4e00-\u9fff]/.test(derived[1]?.title || '')).toBe(false);
+    } finally {
+      setInterfaceLanguage('zh-CN');
+    }
   });
 });

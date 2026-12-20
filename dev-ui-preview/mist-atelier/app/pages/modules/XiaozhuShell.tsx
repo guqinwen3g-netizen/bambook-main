@@ -2,7 +2,7 @@
 import React from 'react';
 import { ArrowDown, ArrowUp, AtSign, AudioLines, Mic, MicOff, Paperclip, PhoneOff, Square, X, CalendarClock, Landmark, Mail, ListTodo, Sparkles } from 'lucide-react';
 import { AIBadge, AssistantEyes, Icon, IconButton, formatFileSize } from '../../../../../components/mist';
-import { interfaceLocale, isEnglishCatalogueLoaded, uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
+import { interfaceLocale, uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { TASK_ATTACHMENT_ACCEPT } from '../../../../../server/src/shared/mistTaskAttachments';
 import type { usePersonalAgentVoice } from '../../runtime/personalAgentVoice';
 import type { AssistantAttachmentRef } from '../../runtime/assistantConversation';
@@ -146,7 +146,6 @@ export function greeting(name: string | undefined, now = businessNow()) {
 }
 export function XiaozhuEmpty({ name, suggestions, onPick, children }: { name?: string; suggestions: string[]; onPick: (text: string) => void; children: React.ReactNode }) {
   useInterfaceLanguage();
-  isEnglishCatalogueLoaded();
   const heading = greeting(name);
   return <div className="mist-xz-empty">
     <AIBadge icon={AssistantEyes} size="lg" />
