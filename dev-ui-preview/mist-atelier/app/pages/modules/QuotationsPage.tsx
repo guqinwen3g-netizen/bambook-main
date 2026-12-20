@@ -246,7 +246,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
     });
   };
   const checkedLines = (v: Record<string, unknown>) => Object.keys(v).filter(k => k.startsWith('line:') && v[k]).map(k => k.slice(5));
-  const convertDialog = <QuotationConvertDialog quotation={convertTarget} state={state} members={members} defaultOwnerId={defaultMemberId(members, session.user?.id)} domainOf={domainOf} lineChoices={lineChoices} locked={locked} uploadFile={uploadFile} onClose={() => setConvertTarget(null)} onSubmit={async payload => { const r = await run({ type: 'market.quotation.convert', payload }); setConvertTarget(null); toast('订单草稿已创建'); go('orders/detail', String((r.result as { orderId?: string }).orderId)); }} />;
+  const convertDialog = <QuotationConvertDialog quotation={convertTarget} state={state} members={members} defaultOwnerId={defaultMemberId(members, session.user?.id)} domainOf={domainOf} lineChoices={lineChoices} locked={locked} uploadFile={uploadFile} onClose={() => setConvertTarget(null)} onSubmit={async (payload, release) => { const r = await run({ type: 'market.quotation.convert', payload }); release(); setConvertTarget(null); toast('订单草稿已创建'); go('orders/detail', String((r.result as { orderId?: string }).orderId)); }} />;
   const skipSpec = (q: MarketQuotation): ModuleEditorSpec => ({
     title: `${q.code} 条目标记不再转`, submitLabel: '标记不再转',
     description: '标记后这些条目不能再转单。',
@@ -367,7 +367,7 @@ function QuotationConvertDialog({
     poNumber?: string;
     confirmationFileIds?: string[];
     confirmationEmailIds?: string[];
-  }) => Promise<void>;
+  }, release: () => void) => Promise<void>;
 }) {
   const locale = useInterfaceLanguage();
   const colon = locale === 'en-US' ? ': ' : '：';
@@ -495,7 +495,6 @@ function QuotationConvertDialog({
     submitLockRef.current = token;
     setBusy(true);
     setError('');
-    unsaved.release();
     try {
       await onSubmit({
         id: quotation.id,
@@ -508,9 +507,8 @@ function QuotationConvertDialog({
         ...(poNumber.trim() ? { poNumber: poNumber.trim() } : {}),
         ...(confirmationFileIds.length ? { confirmationFileIds } : {}),
         ...(confirmationEmailIds.length ? { confirmationEmailIds } : {}),
-      });
+      }, unsaved.release);
     } catch (cause) {
-      unsaved.restore();
       if (mountedRef.current && activeQuoteIdRef.current === boundId && submitLockRef.current === token) {
         setError(cause instanceof Error ? cause.message : '订单草稿未创建，请重试');
       }

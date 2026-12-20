@@ -578,9 +578,16 @@ describe('W68-Fix-E modal failure visibility, busy locks, pending guard, handove
       expect(host.textContent).toContain('SP-va · 2 pcs');
       await act(async()=>root!.unmount());root=undefined;host.remove();
 
-      // Garment default fallback '件' -> 'pcs'
+      // Garment unreturned task with '个' -> 'pcs'
       bridge.current.state.devs=[{...record,values:{...record.values,domain:'garment'}}];
       bridge.current.state.versions=[{...version('va','R1-A-1','评审 A'),returnedAt:null,task:{sampleUnit:'个'} as any}];
+      await mount('va');
+      expect(host.textContent).toContain('SP-va · 2 pcs');
+      await act(async()=>root!.unmount());root=undefined;host.remove();
+
+      // Garment returned version without task.sampleUnit -> default fallback '件' -> 'pcs'
+      bridge.current.state.devs=[{...record,values:{...record.values,domain:'garment'}}];
+      bridge.current.state.versions=[{...version('va','R1-A-1','评审 A'),returnedAt:'2026-10-12T00:00:00Z',task:undefined}];
       await mount('va');
       expect(host.textContent).toContain('SP-va · 2 pcs');
       await act(async()=>root!.unmount());root=undefined;host.remove();

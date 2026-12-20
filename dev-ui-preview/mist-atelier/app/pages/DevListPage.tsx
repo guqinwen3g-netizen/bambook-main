@@ -232,7 +232,7 @@ function DevListTabPage({tab}:{tab:DevelopmentListTab}){
   const recovery=pending?<Button loading={busy||saving} onClick={()=>void recoverWrite()}>{uiText("核对原操作结果")}</Button>:null;
   const columns:Column<MistDev>[]=React.useMemo(()=>[
     {key:'obj',header:'开发对象',width:'minmax(160px,2.2fr)',render:dev=><ObjectCell thumb={<DevelopmentThumb file={imageFileByDevId.get(dev.id)} dev={dev}/>} name={dev.name} meta={<><Mono>{dev.style}</Mono> · {dev.code} · {developmentInitiatorLabel(dev.values)}</>} />,sortValue:DEV_SORT_COLUMNS[0].sortValue},
-    {key:'owner',header:'负责人',width:'36px',hideOnMobile:true,render:dev=><Avatar name={dev.owner} identityKey={dev.ownerId} size="sm" />},
+    {key:'owner',header:'负责人',width:'44px',hideOnMobile:true,render:dev=><Avatar name={dev.owner} identityKey={dev.ownerId} size="sm" />},
     {key:'stage',header:'阶段',width:'96px',hideOnMobile:true,render:dev=><><StageProgress total={5} current={dev.stage} label={uiText(STAGES[dev.stage])} /><span className="mist-cell-sub" style={{marginTop:7}}>{STAGES[dev.stage]} · {dev.ver}</span></>,sortValue:DEV_SORT_COLUMNS[1].sortValue},
     {key:'due',header:'目标日期',width:'68px',hideOnMobile:true,render:dev=>{const done=dev.stage>=STAGES.length-1;return <div className={!done&&late(dev.due)?'mist-cell-late':undefined}><b className="mist-cell-strong">{shortDate(dev.due)}</b>{!done&&<span className="mist-cell-sub">{developmentDueText(dev.due)}</span>}</div>;},sortValue:DEV_SORT_COLUMNS[2].sortValue},
     {key:'state',header:'当前状态',width:'100px',render:dev=><Pill tone={dev.tone}>{dev.state}</Pill>},
