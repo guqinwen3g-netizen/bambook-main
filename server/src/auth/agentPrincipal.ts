@@ -45,15 +45,57 @@ function splitList(value: string | undefined): string[] {
  */
 export function parseAgentPrincipalBindings(): Array<{ apiKey: string; userId: string }> {
   const bindings: Array<{ apiKey: string; userId: string }> = [];
-  for (const entry of splitList(process.env.BAMBOOK_AGENT_API_KEY_MAP)) {
-    const idx = entry.indexOf('=');
+  const rawBindings: Array<{ apiKey: string; userId: string }> = [];
+  const seenKeys = new Set<string>();
+  const mapEntries = splitList(process.env.BAMBOOK_AGENT_API_KEY_MAP);
+  for (let index = 0; index < mapEntries.length; index++) {
+    const entry = mapEntries[index];
+    const idx = entry.lastIndexOf('=');
     if (idx <= 0) {
-      logger.warn('[agentPrincipal] BAMBOOK_AGENT_API_KEY_MAP 条目格式应为 key=userId，已忽略', { entry });
+      logger.warn('[agentPrincipal] BAMBOOK_AGENT_API_KEY_MAP 条目格式应为 key=userId，已忽略', {
+        index,
+        length: entry.length,
+        reason: idx < 0 ? 'missing_separator' : 'empty_key',
+      });
       continue;
     }
-    bindings.push({ apiKey: entry.slice(0, idx).trim(), userId: entry.slice(idx + 1).trim() });
+    const apiKey = entry.slice(0, idx).trim();
+    const userId = entry.slice(idx + 1).trim();
+    if (!apiKey || !userId) {
+      logger.warn('[agentPrincipal] BAMBOOK_AGENT_API_KEY_MAP 条目格式应为 key=userId，已忽略', {
+        index,
+        length: entry.length,
+        reason: !apiKey ? 'empty_key' : 'empty_user_id',
+      });
+      continue;
+    }
+    if (seenKeys.has(apiKey)) {
+      logger.warn('[agentPrincipal] BAMBOOK_AGENT_API_KEY_MAP 存在重复 API Key，请注意核对配置', {
+        index,
+        length: entry.length,
+        reason: 'duplicate_key',
+        key: redactKey(apiKey),
+      });
+    } else {
+      seenKeys.add(apiKey);
+    }
+    rawBindings.push({ apiKey, userId });
   }
-  if (bindings.length > 0) return bindings;
+  if (mapEntries.length > 0) {
+    if (rawBindings.length === 0) return bindings;
+    const { accepted, rejected } = partitionApiKeys(rawBindings.map((b) => b.apiKey));
+    if (rejected.length > 0) {
+      logger.error(
+        '[agentPrincipal] BAMBOOK_AGENT_API_KEY_MAP 中以下 API Key 同时出现在 VITE_* 变量中（会被内联进前端产物），'
+        + `已拒绝绑定为 Agent 主体：${rejected.map(redactKey).join('、')}`,
+      );
+    }
+    const acceptedSet = new Set(accepted);
+    for (const binding of rawBindings) {
+      if (acceptedSet.has(binding.apiKey)) bindings.push(binding);
+    }
+    return bindings;
+  }
 
   const single = String(process.env.BAMBOOK_AGENT_API_KEY_ACTOR_ID || '').trim();
   if (single) {

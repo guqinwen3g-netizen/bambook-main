@@ -935,3 +935,182 @@ describe('Wave 28 Track 1: PATCH /me tenant/platformCompany context & POST /logo
     expect(prisma.userAccount.update.mock.calls[0][0].data.displayName).toBe('林澄');
   });
 });
+
+describe('W157 auth security hardening regressions', () => {
+  it('GET /companies and POST /switch-company reject customer and empty-userId tokens with 401 (guard + handler fallback)', async () => {
+    const auth = createAuthService();
+    const prisma: any = {
+      userAccount: { findUnique: vi.fn() },
+      companyMember: { findMany: vi.fn(), findFirst: vi.fn() },
+    };
+    const app = makeApp(prisma);
+    const badTokens = [
+      auth.signToken({ userId: '', roles: [], permissions: [], departmentIds: [] } as any),
+      auth.signToken({ userId: '   ', roles: [], permissions: [], departmentIds: [] } as any),
+      auth.signToken({ userId: 'cust-1', kind: 'customer', roles: [], permissions: [], departmentIds: [] } as any),
+    ];
+    for (const bad of badTokens) {
+      const companiesRes = await request(app).get('/auth/companies').set('Authorization', `Bearer ${bad}`);
+      expect(companiesRes.status).toBe(401);
+      expect(companiesRes.body.error).toBe('UNAUTHORIZED');
+
+      const switchRes = await request(app)
+        .post('/auth/switch-company')
+        .set('Authorization', `Bearer ${bad}`)
+        .send({ companyId: 'co-1' });
+      expect(switchRes.status).toBe(401);
+      expect(switchRes.body.error).toBe('UNAUTHORIZED');
+    }
+    expect(prisma.userAccount.findUnique).not.toHaveBeenCalled();
+    expect(prisma.companyMember.findFirst).not.toHaveBeenCalled();
+
+    // Also verify handler-level fallback directly (in case createCurrentSessionGuard is bypassed)
+    const router = createAuthRouter({
+      prisma: { ...prisma, authSessionRevocation: sessionRevocationStore() },
+      requireEmailVerification: false,
+    });
+    const layers = (router as any).stack.filter((l: any) => l.route?.path === '/companies' || l.route?.path === '/switch-company');
+    expect(layers).toHaveLength(2);
+    for (const bad of badTokens) {
+      for (const layer of layers) {
+        const setCookieCalls: unknown[][] = [];
+        let statusCode = 200;
+        let body: any = null;
+        const req: any = {
+          headers: { authorization: `Bearer ${bad}` },
+          cookies: {},
+          body: { companyId: 'co-1' },
+        };
+        const res: any = {
+          status(code: number) { statusCode = code; return this; },
+          json(payload: any) { body = payload; return this; },
+          cookie(...args: unknown[]) { setCookieCalls.push(args); return this; },
+          clearCookie(...args: unknown[]) { setCookieCalls.push(['clear', ...args]); return this; },
+          set() { return this; },
+        };
+        await new Promise<void>((resolve, reject) => {
+          layer.route.stack[0].handle(req, res, (err: any) => (err ? reject(err) : resolve()));
+          setImmediate(resolve);
+        });
+        expect(statusCode).toBe(401);
+        expect(body?.error).toBe('UNAUTHORIZED');
+        expect(setCookieCalls.length).toBeGreaterThan(0);
+      }
+    }
+    expect(prisma.userAccount.findUnique).not.toHaveBeenCalled();
+    expect(prisma.companyMember.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('POST /refresh returns serialized user DTO without leaking internal JWT fields', async () => {
+    const auth = createAuthService();
+    const userRow = {
+      id: 'u-ref',
+      displayName: 'Refresh User',
+      email: 'refresh@example.test',
+      avatarUrl: null,
+      status: 'active',
+      deletedAt: null,
+      platformRole: null,
+      primaryDeptId: null,
+      primaryDepartment: null,
+      metadata: { credentialVersion: 'cv-secret-123' },
+      roles: [{
+        roleId: 'role-sales',
+        departmentId: null,
+        department: null,
+        role: {
+          id: 'role-sales',
+          name: '销售',
+          isSystem: true,
+          permissions: [{ permission: { scope: 'orders:read' } }],
+        },
+      }],
+    };
+    const prisma: any = {
+      userAccount: { findFirst: vi.fn().mockResolvedValue(userRow) },
+      userPermissionOverrides: { findMany: vi.fn().mockResolvedValue([]) },
+    };
+    const app = makeApp(prisma);
+    const token = auth.signToken({
+      userId: userRow.id,
+      displayName: userRow.displayName,
+      roles: ['sales'],
+      roleIds: ['role-sales'],
+      permissions: ['orders:read'],
+      departmentIds: ['company'],
+      credentialVersion: 'cv-secret-123',
+      sessionId: 'sess-secret-456',
+      authTime: Math.floor(Date.now() / 1000) - 60,
+      remember: true,
+      permissionCeiling: ['orders:read'],
+    } as any);
+
+    const res = await request(app).post('/auth/refresh').set('Authorization', `Bearer ${token}`);
+    expect(res.status).toBe(200);
+    expect(res.body.user).toMatchObject({
+      id: 'u-ref',
+      displayName: 'Refresh User',
+      email: 'refresh@example.test',
+      roles: ['sales'],
+      roleIds: ['role-sales'],
+      permissions: ['orders:read'],
+      permissionCeiling: ['orders:read'],
+      authorizationLoaded: true,
+    });
+    for (const leakedField of ['credentialVersion', 'sessionId', 'authTime', 'iat', 'exp', 'remember', 'userId']) {
+      expect(res.body.user).not.toHaveProperty(leakedField);
+    }
+  });
+
+  it('logs structured warnings when auditLog.create fails on login and PATCH /me without blocking responses', async () => {
+    const { logger } = await import('../lib/logger');
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const auth = createAuthService();
+    const passwordHash = await auth.hashPassword('CorrectPass123');
+    const userRow = {
+      id: 'u-audit',
+      displayName: 'Audit User',
+      email: 'audit@example.test',
+      passwordHash,
+      status: 'active',
+      deletedAt: null,
+      primaryDeptId: null,
+      primaryDepartment: null,
+      metadata: {},
+      roles: [],
+    };
+    const prisma: any = {
+      userAccount: {
+        findFirst: vi.fn().mockResolvedValue(userRow),
+        findUnique: vi.fn().mockResolvedValue(userRow),
+        update: vi.fn().mockResolvedValue(userRow),
+      },
+      userPermissionOverrides: { findMany: vi.fn().mockResolvedValue([]) },
+      auditLog: { create: vi.fn().mockRejectedValue(new Error('audit db timeout')) },
+    };
+    const app = makeApp(prisma, { loginRateLimit: false });
+    try {
+      const loginRes = await request(app)
+        .post('/auth/login')
+        .send({ email: userRow.email, password: 'CorrectPass123' });
+      expect(loginRes.status).toBe(200);
+      expect(warnSpy).toHaveBeenCalledWith(
+        '[auth] login auditLog create failed',
+        expect.objectContaining({ userId: 'u-audit', action: 'login', error: 'audit db timeout' }),
+      );
+
+      warnSpy.mockClear();
+      const patchRes = await request(app)
+        .patch('/auth/me')
+        .set('Authorization', `Bearer ${loginRes.body.token}`)
+        .send({ displayName: 'Renamed Audit User' });
+      expect(patchRes.status).toBe(200);
+      expect(warnSpy).toHaveBeenCalledWith(
+        '[auth] update_profile auditLog create failed',
+        expect.objectContaining({ userId: 'u-audit', action: 'update_profile', error: 'audit db timeout' }),
+      );
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+});

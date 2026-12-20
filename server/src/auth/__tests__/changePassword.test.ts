@@ -1,6 +1,7 @@
 import express from 'express';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
+import bcrypt from 'bcryptjs';
 import { beforeEach, expect, it, vi } from 'vitest';
 vi.mock('../tokenHelpers', async (orig) => ({
   ...(await orig<typeof import('../tokenHelpers')>()),
@@ -62,4 +63,145 @@ it('退出所有设备：写入 sessionsRevokedAt、保留其余 metadata 并清
   expect(Date.parse(updates[0].metadata.sessionsRevokedAt)).toBeGreaterThan(0);
   expect(String(res.headers['set-cookie'] ?? '')).toContain('Expires=Thu, 01 Jan 1970');
   expect((await request(app()).post('/auth/logout-all')).status).toBe(401);
+});
+
+it('改密在事务内用 FOR UPDATE 重读合并并发 metadata（不将 bcrypt 放入事务）', async () => {
+  const events: string[] = [];
+  const origCompare = bcrypt.compare.bind(bcrypt);
+  const origHash = bcrypt.hash.bind(bcrypt);
+  const compareSpy = vi.spyOn(bcrypt, 'compare').mockImplementation(async (s, h) => {
+    events.push('bcrypt:compare');
+    return origCompare(s as string, h as string);
+  });
+  const hashSpy = vi.spyOn(bcrypt, 'hash').mockImplementation(async (s, salt) => {
+    events.push('bcrypt:hash');
+    return origHash(s as string, salt as any);
+  });
+  let findCalls = 0;
+  const tx = {
+    $queryRaw: vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      events.push(`lock:${strings.join('?')}:${values.join(',')}`);
+      return [{ id: user.id }];
+    }),
+    userAccount: {
+      findUnique: async ({ where }: any) => {
+        events.push('tx:findUnique');
+        return where.id === user.id ? structuredClone(user) : null;
+      },
+      update: async ({ where, data }: any) => {
+        if (where.id !== user.id) throw new Error('unexpected user');
+        events.push('tx:update');
+        updates.push(structuredClone(data));
+        Object.assign(user, data);
+        return structuredClone(user);
+      },
+    },
+  };
+  const prisma = {
+    authSessionRevocation: sessionRevocationStore(),
+    userAccount: {
+      findUnique: async ({ where }: any) => {
+        findCalls += 1;
+        if (findCalls === 1) {
+          const snapshot = structuredClone(user);
+          // 模拟 bcrypt 计算期间并发写入其他 metadata 字段
+          user.metadata = { ...user.metadata, concurrentNote: 'kept-from-tx' };
+          return snapshot;
+        }
+        return where.id === user.id ? structuredClone(user) : null;
+      },
+    },
+    auditLog: { create: async ({ data }: any) => data },
+    $transaction: vi.fn(async (fn: any) => {
+      events.push('tx:begin');
+      const out = await fn(tx);
+      events.push('tx:end');
+      return out;
+    }),
+  };
+  const a = express(); a.use(cookieParser()); a.use(express.json());
+  a.use('/auth', createAuthRouter({ prisma: prisma as any, loginRateLimit: false, requireEmailVerification: false }));
+  try {
+    const res = await request(a).post('/auth/change-password').set('Authorization', `Bearer ${token()}`).send({ currentPassword: 'Temp-pass-1', newPassword: 'New-pass-22' });
+    expect(res.status).toBe(200);
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(updates[0].metadata).toMatchObject({ concurrentNote: 'kept-from-tx', note: 'keep', forceChangePassword: false });
+    const txBeginIdx = events.indexOf('tx:begin');
+    expect(events.indexOf('bcrypt:compare')).toBeGreaterThanOrEqual(0);
+    expect(events.indexOf('bcrypt:compare')).toBeLessThan(txBeginIdx);
+    expect(events.indexOf('bcrypt:hash')).toBeGreaterThanOrEqual(0);
+    expect(events.indexOf('bcrypt:hash')).toBeLessThan(txBeginIdx);
+    expect(events.some((e) => e.includes('FOR UPDATE') && e.includes('UserAccount'))).toBe(true);
+  } finally {
+    compareSpy.mockRestore();
+    hashSpy.mockRestore();
+  }
+});
+
+it('改密并发检测到 passwordHash 或 credentialVersion 已变时返回 409 CREDENTIAL_CONFLICT', async () => {
+  const concurrentHash = await auth.hashPassword('Other-pass-99');
+  let findCalls = 0;
+  const tx = {
+    $queryRaw: vi.fn(async () => [{ id: user.id }]),
+    userAccount: {
+      findUnique: async () => structuredClone(user),
+      update: vi.fn(async ({ data }: any) => { updates.push(data); return user; }),
+    },
+  };
+  const prisma = {
+    authSessionRevocation: sessionRevocationStore(),
+    userAccount: {
+      findUnique: async () => {
+        findCalls += 1;
+        const snapshot = structuredClone(user);
+        if (findCalls === 1) {
+          user.passwordHash = concurrentHash;
+        }
+        return snapshot;
+      },
+    },
+    auditLog: { create: async ({ data }: any) => data },
+    $transaction: vi.fn(async (fn: any) => fn(tx)),
+  };
+  const a = express(); a.use(cookieParser()); a.use(express.json());
+  a.use('/auth', createAuthRouter({ prisma: prisma as any, loginRateLimit: false, requireEmailVerification: false }));
+  const res = await request(a).post('/auth/change-password').set('Authorization', `Bearer ${token()}`).send({ currentPassword: 'Temp-pass-1', newPassword: 'New-pass-22' });
+  expect(res.status).toBe(409);
+  expect(res.body.error).toBe('CREDENTIAL_CONFLICT');
+  expect(tx.userAccount.update).not.toHaveBeenCalled();
+  expect(updates).toEqual([]);
+});
+
+it('改密事务锁内检测到会话已撤销时返回 401 SESSION_REVOKED 并清 Cookie', async () => {
+  let findCalls = 0;
+  const tx = {
+    $queryRaw: vi.fn(async () => [{ id: user.id }]),
+    userAccount: {
+      findUnique: async () => structuredClone(user),
+      update: vi.fn(),
+    },
+  };
+  const prisma = {
+    authSessionRevocation: sessionRevocationStore(),
+    userAccount: {
+      findUnique: async () => {
+        findCalls += 1;
+        const snapshot = structuredClone(user);
+        if (findCalls === 1) {
+          user.metadata = { ...user.metadata, credentialVersion: 'revoked-concurrently' };
+        }
+        return snapshot;
+      },
+    },
+    auditLog: { create: async ({ data }: any) => data },
+    $transaction: vi.fn(async (fn: any) => fn(tx)),
+  };
+  const a = express(); a.use(cookieParser()); a.use(express.json());
+  a.use('/auth', createAuthRouter({ prisma: prisma as any, loginRateLimit: false, requireEmailVerification: false }));
+  const res = await request(a).post('/auth/change-password').set('Authorization', `Bearer ${token()}`).send({ currentPassword: 'Temp-pass-1', newPassword: 'New-pass-22' });
+  expect(res.status).toBe(401);
+  expect(res.body.error).toBe('SESSION_REVOKED');
+  expect(String(res.headers['set-cookie'] ?? '')).toContain('Expires=Thu, 01 Jan 1970');
+  expect(tx.userAccount.update).not.toHaveBeenCalled();
 });

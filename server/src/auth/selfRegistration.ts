@@ -69,12 +69,14 @@ async function uniqueCompanyCode(prisma: PrismaClient, name: string): Promise<st
 
 export function selfRegistrationRouter(options: Options) {
   const router = Router();
-  const searches = new Map<string, number[]>();
+  const searchLimiter = createLoginRateLimiter({
+    windowMs: SEARCH_WINDOW_MS,
+    maxFailures: SEARCH_MAX,
+    maxKeys: 5000,
+  });
   const searchAllowed = (key: string) => {
-    const now = Date.now(), recent = (searches.get(key) ?? []).filter(at => now - at < SEARCH_WINDOW_MS);
-    if (recent.length >= SEARCH_MAX) { searches.set(key, recent); return false; }
-    recent.push(now); searches.set(key, recent);
-    if (searches.size > 5000) searches.clear();
+    if (searchLimiter.check(key).blocked) return false;
+    searchLimiter.recordFailure(key);
     return true;
   };
 

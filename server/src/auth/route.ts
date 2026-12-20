@@ -376,7 +376,14 @@ export function createAuthRouter(options: AuthRouterOptions) {
 
     await options.prisma.auditLog.create({
       data: { id: `alog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, actorId: user.id, action: 'login', ip: req.ip, companyId: company?.id ?? null },
-    }).catch(() => undefined);
+    }).catch((err: unknown) => {
+      logger.warn('[auth] login auditLog create failed', {
+        userId: user.id,
+        action: 'login',
+        companyId: company?.id ?? null,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
 
     return res.json({
       ok: true,
@@ -554,7 +561,13 @@ export function createAuthRouter(options: AuthRouterOptions) {
         detail: { requestedDepartment: requestedDepartment || null },
         ip: req.ip,
       },
-    }).catch(() => undefined);
+    }).catch((err: unknown) => {
+      logger.warn('[auth] register auditLog create failed', {
+        userId: user.id,
+        action: 'register',
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
 
     return res.json({
       ok: true,
@@ -635,6 +648,10 @@ export function createAuthRouter(options: AuthRouterOptions) {
     if (!token) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '请先登录。' });
     let prior: ReturnType<typeof auth.verifyToken>;
     try { prior = auth.verifyToken(token); } catch { return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' }); }
+    if (!prior || typeof prior.userId !== 'string' || !prior.userId.trim() || (prior as any).kind === 'customer') {
+      clearSessionCookie(res);
+      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
+    }
     let rows:Awaited<ReturnType<typeof loadCompanyMemberships>>;
     try{
       const user=await options.prisma.userAccount.findUnique({where:{id:prior.userId},select:{status:true,deletedAt:true,metadata:true}});
@@ -658,6 +675,10 @@ export function createAuthRouter(options: AuthRouterOptions) {
     if (!companyId) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请选择公司。' });
     let prior: ReturnType<typeof auth.verifyToken>;
     try { prior = auth.verifyToken(token); } catch { return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' }); }
+    if (!prior || typeof prior.userId !== 'string' || !prior.userId.trim() || (prior as any).kind === 'customer') {
+      clearSessionCookie(res);
+      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
+    }
     const prisma: any = options.prisma;
     const membership = typeof prisma?.companyMember?.findFirst === 'function'
       ? await prisma.companyMember.findFirst({
@@ -806,7 +827,13 @@ export function createAuthRouter(options: AuthRouterOptions) {
       const shownUser = tokenPayload.platformCompany ? await platformCompanyUser(options.prisma, user, tokenPayload.platformCompany, tokenPayload.platformCompany.companyId) : user;
       await options.prisma.auditLog.create({
         data: { id: `alog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, actorId: user.id, action: 'update_profile', targetType: 'UserAccount', targetId: user.id, ip: req.ip },
-      }).catch(() => undefined);
+      }).catch((err: unknown) => {
+        logger.warn('[auth] update_profile auditLog create failed', {
+          userId: user.id,
+          action: 'update_profile',
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
       return res.json({
         ok: true,
         user: {
@@ -859,9 +886,23 @@ export function createAuthRouter(options: AuthRouterOptions) {
       // the old JWT, even if every current role permission has been revoked.
       const current = await buildLoadedAuthTokenPayload(options.prisma, user, prior.companyId === '' ? null : prior.companyId, prior.platformCompany);
       if (prior.permissionCeiling !== undefined) current.permissionCeiling = [...prior.permissionCeiling];
+      const shownUser = current.platformCompany
+        ? await platformCompanyUser(options.prisma, user, current.platformCompany, current.platformCompany.companyId)
+        : user;
       const refreshed = writeSession(res, auth, current, sessionOf(prior, token));
-      const payload = auth.verifyToken(refreshed);
-      return res.json({ ok: true, user: payload, ...issuedSession(refreshed) });
+      return res.json({
+        ok: true,
+        user: {
+          ...serializeAuthUser(shownUser, current.roles, current.permissions, current.departmentIds, {
+            companyId: current.companyId,
+            newRoleIds: current.roleIds,
+            authorizationLoaded: current.authorizationLoaded,
+            permissionCeiling: prior.permissionCeiling,
+          }),
+          ...(current.platformCompany ? { platformCompany: current.platformCompany } : {}),
+        },
+        ...issuedSession(refreshed),
+      });
     } catch (error) {
       if (error instanceof SessionExpiredError) {
         clearSessionCookie(res);
@@ -932,13 +973,41 @@ export function createAuthRouter(options: AuthRouterOptions) {
         return res.status(401).json({ ok: false, error: 'INVALID_CREDENTIALS', message: '当前密码不正确。' });
       }
       passwordVerifyRateLimiter?.reset(pwdRateKey);
+      const priorPasswordHash = user.passwordHash;
+      const priorMeta = (user.metadata && typeof user.metadata === 'object' && !Array.isArray(user.metadata)) ? user.metadata as Record<string, unknown> : {};
+      const priorCredentialVersion = priorMeta.credentialVersion;
       const newHash = await auth.hashPassword(newPassword);
-      // 管理员重置密码时在 metadata 标了 forceChangePassword；本人改密后清除该标记。
-      // 改密同时让其他设备上的旧会话失效（sessionsRevokedAt），当前设备随即换发新令牌继续使用。
-      const { forceChangeReason: _reason, ...metadata } = (user.metadata && typeof user.metadata === 'object' && !Array.isArray(user.metadata)) ? user.metadata as Record<string, unknown> : {};
       const at = new Date().toISOString();
-      // 新凭据代次：其他设备上的旧令牌（含同一秒签发的）全部失效，也不能续期复活。
-      await options.prisma.userAccount.update({ where: { id: payload.userId }, data: { passwordHash: newHash, metadata: { ...metadata, ...(metadata.forceChangePassword ? { forceChangePassword: false } : {}), credentialVersion: randomUUID(), passwordChangedAt: at, sessionsRevokedAt: at } as any } });
+      // bcrypt 耗时计算已在事务外完成；锁内仅重读合并 metadata、复核凭据未并发变更并原子写回。
+      const applyPasswordChange = async (tx: any) => {
+        if (typeof tx.$queryRaw === 'function') {
+          await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${payload.userId} FOR UPDATE`;
+        }
+        const latest = await tx.userAccount.findUnique({ where: { id: payload.userId } });
+        if (!latest || latest.status !== 'active' || latest.deletedAt != null) {
+          return { ok: false as const, status: 401, error: 'UNAUTHORIZED', message: '账号已被停用或不可用，请联系管理员。', clearCookie: true };
+        }
+        if (isTokenRevoked(latest.metadata, tokenIssuedAtSec(payload as any), payload.credentialVersion)) {
+          return { ok: false as const, status: 401, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。', clearCookie: true };
+        }
+        const latestMeta = (latest.metadata && typeof latest.metadata === 'object' && !Array.isArray(latest.metadata)) ? latest.metadata as Record<string, unknown> : {};
+        if (latest.passwordHash !== priorPasswordHash || latestMeta.credentialVersion !== priorCredentialVersion) {
+          return { ok: false as const, status: 409, error: 'CREDENTIAL_CONFLICT', message: '密码或登录状态已被其他操作更新，请重新确认后再试。', clearCookie: false };
+        }
+        // 管理员重置密码时在 metadata 标了 forceChangePassword；本人改密后清除该标记。
+        // 改密同时让其他设备上的旧会话失效（sessionsRevokedAt），当前设备随即换发新令牌继续使用。
+        const { forceChangeReason: _reason, ...metadata } = latestMeta;
+        // 新凭据代次：其他设备上的旧令牌（含同一秒签发的）全部失效，也不能续期复活。
+        await tx.userAccount.update({ where: { id: payload.userId }, data: { passwordHash: newHash, metadata: { ...metadata, ...(metadata.forceChangePassword ? { forceChangePassword: false } : {}), credentialVersion: randomUUID(), passwordChangedAt: at, sessionsRevokedAt: at } as any } });
+        return { ok: true as const };
+      };
+      const txResult = typeof options.prisma.$transaction === 'function'
+        ? await options.prisma.$transaction(applyPasswordChange)
+        : await applyPasswordChange(options.prisma);
+      if (!txResult.ok) {
+        if (txResult.clearCookie) clearSessionCookie(res);
+        return res.status(txResult.status).json({ ok: false, error: txResult.error, message: txResult.message });
+      }
       invalidateAccountStatusCache(payload.userId);
       let refreshedToken: string | undefined;
       try {
