@@ -19,7 +19,7 @@ export function cartonVolume(l: number, w: number, h: number, cartons: number, g
 export const YARN_UNITS = { Ne: { label: '英支 Ne', toTex: (v: number) => 590.5 / v, fromTex: (t: number) => 590.5 / t }, Nm: { label: '公支 Nm', toTex: (v: number) => 1000 / v, fromTex: (t: number) => 1000 / t }, D: { label: '旦尼尔 D', toTex: (v: number) => v / 9, fromTex: (t: number) => t * 9 }, tex: { label: 'tex', toTex: (v: number) => v, fromTex: (t: number) => t } } as const;
 type YarnUnit = keyof typeof YARN_UNITS;
 type Rate = { currency: string; month: string; rate: string };
-const numValue = (text: string) => <span className="mist-calc-num" style={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>{text}</span>;
+export const numValue = (text: string) => <span className="mist-calc-num" style={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>{text}</span>;
 export function BusinessCalculators({ rates = [] }: { rates?: Rate[] }) {
   const locale = useInterfaceLanguage();
   const englishReady = isEnglishCatalogueLoaded();
