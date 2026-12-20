@@ -73,7 +73,7 @@ it('validates all currently delivered courses and preserves their undeclared ver
   expect(c.tracks.map(t=>[t.name,t.lessons])).toEqual([
     ['01 建厂初始化与组织治理',7],
     ['02 客户、开发与核价报价',19],
-    ['03 接单、变更与主单审批',12],
+    ['03 接单、变更与主单审批',13],
     ['04 采购、委外与库存发料',13],
     ['05 产前样、开产与 QC 检验',11],
     ['06 出运计划、单证与报关离港',8],
