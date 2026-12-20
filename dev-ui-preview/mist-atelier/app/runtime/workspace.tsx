@@ -666,8 +666,10 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
         const known = snapshot.current!.revision, generation = readEpoch.current;
         const head = await request(BASE + '/' + encodeURIComponent(workspaceId) + '/revision');
         if (!Number.isSafeInteger(head?.revision)) return;
+        const currentRevision = snapshot.current?.revision;
+        if (quiet() || generation !== readEpoch.current || currentRevision === undefined || head.revision < currentRevision) return;
         lastSyncActivityAt.current = Date.now();
-        if (head.revision <= known || quiet()) return;
+        if (head.revision <= known) return;
         const readResult = await readWorkspace(BASE + '/' + encodeURIComponent(workspaceId), bound, workspaceId);
         if (quiet() || generation !== readEpoch.current) return;
         const previous = snapshot.current;

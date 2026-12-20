@@ -131,8 +131,12 @@ export const ttsService = {
                 // Timeout fallback
                 fallbackTimer = setTimeout(() => {
                     if (window.speechSynthesis.speaking) {
+                        if (settled) return;
+                        settled = true;
+                        fallbackTimer = null;
                         clearVoicesChanged();
-                        return; // Already started
+                        resolve(); // Already started
+                        return;
                     }
                     runOnce();
                 }, 500);

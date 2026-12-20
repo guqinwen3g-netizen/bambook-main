@@ -510,7 +510,7 @@ export function clearSessionAssistantDrafts(storage?: Storage) {
     if (target) {
       for (let i = target.length - 1; i >= 0; i--) {
         const key = target.key(i);
-        if (!key || !/^(?:(?:mist\.assistant\.conversation|mist\.xiaozhu\.(?:submissions|rule-submission|conversation)|bambook:mist:quote-origin):|mist\.dev\.compare\.)/.test(key)) continue;
+        if (!key || !/^(?:(?:mist\.assistant\.conversation|mist\.xiaozhu\.(?:submissions|rule-submission|conversation)|bambook:mist:quote-origin):|mist\.dev\.compare\.|bambook_cross_module_nav$)/.test(key)) continue;
         target.removeItem(key);
       }
     }

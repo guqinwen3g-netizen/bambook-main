@@ -70,6 +70,7 @@ class DeviceDataCache {
         this.db.onversionchange = () => {
           this.db?.close();
           this.db = null;
+          this.opening = null;
         };
         resolve(this.db);
       };

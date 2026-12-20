@@ -13,7 +13,7 @@ vi.mock('./auth',()=>({useMistSession:()=>bridge.session}));
 vi.mock('./workspace',async()=>{const React=await import('react');const {createMistState}=await import('../../../../server/src/shared/mistWorkspace');const base=createMistState({actorName:'测试',actorId:'actor-a',now:'2026-10-13T00:00:00.000Z',id:()=>crypto.randomUUID()},'empty');const useMistWorkspace=()=>{React.useSyncExternalStore(listener=>{bridge.listeners.add(listener);return()=>{bridge.listeners.delete(listener);};},()=>bridge.version);return{workspace:{id:bridge.workspaceId,name:'本公司',revision:(bridge as any).revision??1,ownerId:'owner-x'},state:{...base,...(bridge.extra||{}),orderStatus:bridge.status},refresh:bridge.refresh};};return{useMistWorkspace,useOptionalMistWorkspace:()=>useMistWorkspace()??undefined};});
 vi.mock('../../../../services/authHeaders',()=>({getAuthHeaders:()=>({'Content-Type':'application/json','X-Test-Actor':bridge.session.user.id})}));
 import {useMistWorkspace} from './workspace';
-import {MistReviewButton,MistReviewProvider,useMistReviews} from './reviews';
+import {MistReviewButton,MistReviewProvider,useMistReviews,withReviewTimeout} from './reviews';
 import {ApprovalsPage,approvalRows,projectedReviewEvidence} from '../pages/ApprovalsPage';
 
 let host:HTMLDivElement,root:Root,serverStatus:'pending'|'approved'|'rejected',postCount:number,rows:any[]|undefined;
@@ -549,4 +549,130 @@ it.each([
   } finally {
     intercept = undefined;
   }
+});
+
+it('keeps action error intact when a subsequent refresh succeeds and clears readError', async () => {
+  await render();
+  // Trigger an action error via a 422 decision rejection
+  intercept = (_url, init) => init.method === 'POST'
+    ? Promise.resolve(response({ ok: false, error: { code: 'VALIDATION', message: '操作失败原因' } }, 422))
+    : undefined;
+  await prepareDecision();
+  await click('批准');
+  expect(activeReviews.error).toBe('操作失败原因');
+
+  // Force a read failure then recover with a successful refresh
+  intercept = url => url === '/api/mist/reviews'
+    ? Promise.resolve(response({ error: { message: '读取临时失败' } }, 503))
+    : undefined;
+  await act(async () => { await activeReviews.refresh(); });
+  expect(activeReviews.readError).toBe('读取临时失败');
+  expect(activeReviews.error).toBe('操作失败原因');
+
+  intercept = undefined;
+  await act(async () => { await activeReviews.refresh(); });
+  expect(activeReviews.readError).toBe('');
+  expect(activeReviews.error).toBe('操作失败原因');
+});
+
+it('guards concurrent recover() calls with mutex and hands off cleanly to execute() on 404', async () => {
+  localStorage.setItem(key, JSON.stringify(intent));
+  const receiptGate = deferred();
+  let receiptCalls = 0;
+  intercept = (url, init) => {
+    if (url.includes('/receipts/')) {
+      receiptCalls++;
+      return receiptGate.promise;
+    }
+    if (init.method === 'POST') {
+      postCount++;
+      const body = JSON.parse(String(init.body));
+      serverStatus = body.decision;
+      return Promise.resolve(response({ receipt: { requestId: body.requestId, revision: 2, result: { reviewId: intent.reviewId } } }));
+    }
+    return undefined;
+  };
+  try {
+    await render();
+    let p1!: Promise<void>, p2!: Promise<void>;
+    await act(async () => {
+      p1 = activeReviews.recover();
+      p2 = activeReviews.recover();
+    });
+    expect(receiptCalls).toBe(1);
+    expect(activeReviews.busy).toBe(true);
+    await act(async () => {
+      receiptGate.resolve(response({ error: { message: 'not found' } }, 404));
+      await Promise.all([p1, p2]);
+    });
+    expect(postCount).toBe(1);
+    expect(activeReviews.busy).toBe(false);
+    expect(localStorage.getItem(key)).toBeNull();
+  } finally {
+    intercept = undefined;
+  }
+});
+
+it('sanitizes attachment download filenames', async () => {
+  let capturedDownload = '';
+  const origCreateElement = document.createElement.bind(document);
+  const spy = vi.spyOn(document, 'createElement').mockImplementation((tag: string, opts?: any) => {
+    const el = origCreateElement(tag, opts);
+    if (tag === 'a') {
+      Object.defineProperty(el, 'download', {
+        configurable: true,
+        set(val: string) { capturedDownload = val; },
+        get() { return capturedDownload; },
+      });
+      el.click = vi.fn();
+    }
+    return el;
+  });
+  vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:file', revokeObjectURL: () => undefined }));
+  intercept = url => url.includes('/files/')
+    ? Promise.resolve({ ok: true, status: 200, blob: async () => new Blob(['ok']) })
+    : undefined;
+  try {
+    await render();
+    await act(async () => { await activeReviews.download(row(), { id: 'f-evil', name: '../../a:b*c?.txt' }); });
+    expect(capturedDownload).toBe('_.._a_b_c_.txt');
+  } finally {
+    spy.mockRestore();
+    intercept = undefined;
+  }
+});
+
+it('aborts hung review POST requests after timeout and releases busy lock', async () => {
+  vi.useFakeTimers();
+  let aborted = false;
+  intercept = (_url, init) => {
+    if (init.method === 'POST') {
+      init.signal?.addEventListener('abort', () => { aborted = true; });
+      return new Promise(() => {});
+    }
+    return undefined;
+  };
+  try {
+    await render();
+    await prepareDecision();
+    let decidePromise!: Promise<boolean>;
+    await act(async () => { decidePromise = activeReviews.decide(row(), 'approved', 'ok'); });
+    expect(activeReviews.busy).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    const result = await decidePromise;
+    expect(result).toBe(false);
+    expect(aborted).toBe(true);
+    expect(activeReviews.busy).toBe(false);
+    expect(activeReviews.intent).not.toBeNull();
+  } finally {
+    intercept = undefined;
+    vi.useRealTimers();
+  }
+});
+
+it('rejects immediately without hanging when callerSignal is already aborted', async () => {
+  const controller = new AbortController();
+  const reason = new Error('caller cancelled');
+  controller.abort(reason);
+  await expect(withReviewTimeout(controller.signal, '审批记录读取失败', () => new Promise(() => {}))).rejects.toBe(reason);
 });

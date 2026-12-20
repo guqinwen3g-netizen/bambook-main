@@ -107,11 +107,30 @@ export function usePersonalAgentVoice(
       let stream: MediaStream;
       if (voiceConfiguredRef.current === true) {
         const mediaPromise = navigator.mediaDevices.getUserMedia(mediaConstraints);
-        const [status, acquired] = await Promise.all([statusPromise, mediaPromise]);
-        voiceConfiguredRef.current = Boolean(status?.configured);
-        if (!current()) { acquired.getTracks().forEach(track => track.stop()); return; }
-        if (!status.configured) { acquired.getTracks().forEach(track => track.stop()); throw new Error('平台尚未配置实时语音'); }
-        stream = acquired;
+        let settled = false;
+        let accepted = false;
+        let acquiredStream: MediaStream | null = null;
+        let stoppedTracks = false;
+        const stopAcquired = (target: MediaStream | null) => {
+          if (!target || stoppedTracks) return;
+          stoppedTracks = true;
+          target.getTracks().forEach(track => track.stop());
+        };
+        void mediaPromise.then(candidate => {
+          acquiredStream = candidate;
+          if ((settled && !accepted) || !current()) stopAcquired(candidate);
+        }, () => undefined);
+        try {
+          const [status, acquired] = await Promise.all([statusPromise, mediaPromise]);
+          voiceConfiguredRef.current = Boolean(status?.configured);
+          if (!current()) { stopAcquired(acquired); return; }
+          if (!status.configured) { stopAcquired(acquired); throw new Error('平台尚未配置实时语音'); }
+          accepted = true;
+          stream = acquired;
+        } finally {
+          settled = true;
+          if (!accepted) stopAcquired(acquiredStream);
+        }
       } else {
         const status = await statusPromise;
         voiceConfiguredRef.current = Boolean(status?.configured);

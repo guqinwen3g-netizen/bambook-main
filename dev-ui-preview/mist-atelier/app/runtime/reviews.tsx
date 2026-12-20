@@ -8,6 +8,7 @@ import type { MistReviewEscalation, MistReviewQueueRole, MistReviewTask } from '
 import { IconButton, useToast } from '../../../../components/mist';
 import { useMistSession } from './auth';
 import { useMistWorkspace } from './workspace';
+import { sanitizeExportFilename } from './exportRequests';
 import { useNav } from '../nav';
 
 export type MistReview = MistReviewTask & { signatureRequired?: boolean; workspaceId: string; workspaceName: string; revision: number; canDecide: boolean; queueRole?: MistReviewQueueRole; escalation?: MistReviewEscalation; canEscalate?: boolean; files?: Array<{ id: string; name: string; size: number }>; signatureFileId?: string; /** 本公司投影补齐的本人提交记录，始终只读。 */ local?: boolean };
@@ -35,11 +36,48 @@ export type MistReviewQueue = {
   recover: () => Promise<void>; download: (row: MistReview, file: { id: string; name: string }) => Promise<void>;
 };
 
-async function call(path: string, body?: unknown) {
-  const response = await fetch('/api/mist/reviews' + path, { method: body ? 'POST' : 'GET', headers: getAuthHeaders(), credentials: 'include', ...(body ? { body: JSON.stringify(body) } : {}) });
-  const data = await response.json().catch(() => null);
-  if (!response.ok) throw Object.assign(new Error(data?.error?.message || '审批记录读取失败'), { status: response.status, code: data?.error?.code });
-  return data;
+const REVIEW_REQUEST_TIMEOUT_MS = 30_000;
+
+export async function withReviewTimeout<T>(callerSignal: AbortSignal | undefined, timeoutMessage: string, operation: (signal: AbortSignal) => Promise<T>, timeoutMs = REVIEW_REQUEST_TIMEOUT_MS): Promise<T> {
+  const controller = new AbortController();
+  let timedOut = false;
+  const onCallerAbort = () => controller.abort(callerSignal?.reason);
+  if (callerSignal) {
+    if (callerSignal.aborted) controller.abort(callerSignal.reason);
+    else callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort(Object.assign(new Error(timeoutMessage), { status: 0, code: 'TIMEOUT' }));
+  }, timeoutMs);
+  let onAbort = () => {};
+  const interrupted = new Promise<never>((_, reject) => {
+    if (controller.signal.aborted) {
+      reject(controller.signal.reason);
+      return;
+    }
+    onAbort = () => reject(controller.signal.reason);
+    controller.signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([operation(controller.signal), interrupted]);
+  } catch (failure) {
+    if (timedOut) throw Object.assign(new Error(timeoutMessage), { status: 0, code: 'TIMEOUT' });
+    throw failure;
+  } finally {
+    window.clearTimeout(timer);
+    callerSignal?.removeEventListener('abort', onCallerAbort);
+    controller.signal.removeEventListener('abort', onAbort);
+  }
+}
+
+async function call(path: string, body?: unknown, signal?: AbortSignal) {
+  return withReviewTimeout(signal, '审批记录读取失败', async abortSignal => {
+    const response = await fetch('/api/mist/reviews' + path, { method: body ? 'POST' : 'GET', headers: getAuthHeaders(), credentials: 'include', signal: abortSignal, ...(body ? { body: JSON.stringify(body) } : {}) });
+    const data = await response.json().catch(() => null);
+    if (!response.ok) throw Object.assign(new Error(data?.error?.message || '审批记录读取失败'), { status: response.status, code: data?.error?.code });
+    return data;
+  });
 }
 
 const REVIEW_POLL_INTERVAL_MS = 30_000;
@@ -97,7 +135,6 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
         setRows(data.reviews);
         setLoaded(true);
         setReadError('');
-        setError('');
       }
     } catch (e) {
       if (identity === ref.current && sequence === requestCounter.current) {
@@ -225,21 +262,41 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
     } finally { if (identity === ref.current) { locked.current = false; setBusy(false); } }
   };
   const recover = async () => {
-    if (!intent || locked.current) return; setBusy(true);
+    if (!intent || locked.current || identity !== ref.current) return;
+    locked.current = true; setBusy(true);
+    let handedOff = false;
     try {
       const data = await call('/' + encodeURIComponent(intent.workspaceId) + '/receipts/' + encodeURIComponent(intent.requestId));
       if (data.receipt?.requestId !== intent.requestId) throw new Error('审批回执不一致');
       if (identity === ref.current) { persist(null); await refresh(); await refreshCurrentWorkspace(intent.workspaceId, data.receipt?.revision); toast('原审批结果已核对'); }
-    } catch (e: any) { if (identity !== ref.current) return; recheckSessionOnUnauthorized(e); if (e.status === 404) { setBusy(false); await execute(intent); } else setError(e instanceof Error ? e.message : '核对失败'); }
-    finally { if (identity === ref.current) setBusy(false); }
+    } catch (e: any) {
+      if (identity !== ref.current) return;
+      recheckSessionOnUnauthorized(e);
+      if (e?.status === 404) {
+        handedOff = true;
+        locked.current = false;
+        await execute(intent);
+      } else {
+        setError(e instanceof Error ? e.message : '核对失败');
+      }
+    } finally {
+      if (!handedOff && identity === ref.current) {
+        locked.current = false;
+        setBusy(false);
+      }
+    }
   };
   const download = async (row: MistReview, file: { id: string; name: string }) => {
     try {
       if (identity !== ref.current) return;
       if (row.local && (currentWorkspace.current.workspace?.id !== row.workspaceId || !row.files?.some(item => item.id === file.id) || !currentWorkspace.current.state?.files.some(item => item.id === file.id))) throw new Error('审批附件读取失败');
-      const response = await fetch(reviewFilePath(row, file.id), { headers: getAuthHeaders(), credentials: 'include' });
-      if (!response.ok) throw Object.assign(new Error('审批附件读取失败'), { status: response.status }); const bytes = await response.blob(); if (identity !== ref.current) return;
-      const url = URL.createObjectURL(bytes), link = document.createElement('a'); link.href = url; link.download = file.name; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+      const bytes = await withReviewTimeout(undefined, '审批附件读取失败', async abortSignal => {
+        const response = await fetch(reviewFilePath(row, file.id), { headers: getAuthHeaders(), credentials: 'include', signal: abortSignal });
+        if (!response.ok) throw Object.assign(new Error('审批附件读取失败'), { status: response.status });
+        return response.blob();
+      });
+      if (identity !== ref.current) return;
+      const url = URL.createObjectURL(bytes), link = document.createElement('a'); link.href = url; link.download = sanitizeExportFilename(file.name, 'download'); link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (e) { if (identity === ref.current) { recheckSessionOnUnauthorized(e); setError(e instanceof Error ? e.message : '附件读取失败'); } }
   };
   const value: MistReviewQueue = { rows, loaded, readError, error, busy, intent, refresh, clearError: () => setError(''), decide, escalate, recover, download };
