@@ -3,7 +3,22 @@ import { X } from 'lucide-react';
 import { ui, uiText } from '../../services/interfaceLanguage';
 import { Portal } from './overlays';
 import { Button, IconButton } from './primitives';
-import { useMistPortalTarget } from './shell';
+import {
+  FLOATING_DROPDOWN_SELECTOR,
+  hasVisibleFloatingDropdown,
+  hasVisibleTooltip,
+  isFloatingRoleOverlay,
+  isOverlayNodeVisible,
+  useMistPortalTarget,
+} from './shell';
+
+export {
+  FLOATING_DROPDOWN_SELECTOR,
+  hasVisibleFloatingDropdown,
+  hasVisibleTooltip,
+  isFloatingRoleOverlay,
+  isOverlayNodeVisible,
+};
 
 export type AiGuideAction = 'highlight' | 'navigate' | 'click' | 'fill' | 'select' | 'confirm_gate';
 
@@ -185,47 +200,6 @@ function resolveSpotlightElement(el: HTMLElement): HTMLElement {
 
 function isGuideIgnored(el: HTMLElement): boolean {
   return Boolean(el.closest('[data-ai-guide-ignore="true"]'));
-}
-
-export const FLOATING_DROPDOWN_SELECTOR =
-  '.mist-menu, .mist-palette, .mist-date-picker, .mist-autocomplete-menu, .mist-select-menu, .mist-select-pop, .mist-dropdown-menu, .mist-date-pop';
-
-export function isOverlayNodeVisible(node: HTMLElement): boolean {
-  if (!node.isConnected || node.closest('[hidden], [inert]')) return false;
-  for (let cur: HTMLElement | null = node; cur; cur = cur.parentElement) {
-    const style = window.getComputedStyle(cur);
-    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
-  }
-  return true;
-}
-
-export function isFloatingRoleOverlay(node: HTMLElement, excludeSelector?: string): boolean {
-  if (!node.isConnected || node.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
-  if (excludeSelector && node.closest(excludeSelector)) return false;
-  if (node.matches(FLOATING_DROPDOWN_SELECTOR)) return isOverlayNodeVisible(node);
-  const pos = window.getComputedStyle(node).position;
-  if (pos !== 'fixed' && pos !== 'absolute') return false;
-  return isOverlayNodeVisible(node);
-}
-
-export function hasVisibleTooltip(): boolean {
-  if (typeof document === 'undefined') return false;
-  const tips = document.querySelectorAll<HTMLElement>('.mist-tip');
-  for (const node of tips) {
-    if (isOverlayNodeVisible(node)) return true;
-  }
-  return false;
-}
-
-export function hasVisibleFloatingDropdown(excludeSelector?: string): boolean {
-  if (typeof document === 'undefined') return false;
-  const overlays = document.querySelectorAll<HTMLElement>(
-    `${FLOATING_DROPDOWN_SELECTOR}, [role="listbox"], [role="menu"]`,
-  );
-  for (const node of overlays) {
-    if (isFloatingRoleOverlay(node, excludeSelector)) return true;
-  }
-  return false;
 }
 
 function hasVisiblePageDropdown(): boolean {
@@ -1487,7 +1461,7 @@ export function AiGuideOverlay({
                 <span className="mist-guide-step">
                   {ui`AI 引导 · 第 ${effectiveIndex + 1} / ${total} 步`}
                 </span>
-                <IconButton icon={X} label={uiText('结束引导')} size="sm" onClick={handleTakeover} />
+                <IconButton icon={X} label="结束引导" size="sm" onClick={handleTakeover} />
               </div>
               {effectiveBanner && <div className="mist-guide-banner">{effectiveBanner}</div>}
               <div className="mist-guide-title">{uiText(step.title)}</div>

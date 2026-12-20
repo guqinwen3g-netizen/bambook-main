@@ -851,14 +851,14 @@ it('W156 Pack3: covers opacity:0 tooltip check, disabled opener focus fallback, 
   expect(document.activeElement).toBe(parentCloseBtn);
   cleanups.pop()!();
 
-  // 3. Dropdown: tabIndex=-1 handles Escape even with empty options; non-primary mousedown does not close
+  // 3. Dropdown: tabIndex=-1 handles Escape even with empty options; non-primary pointerdown does not close
   const emptyDdHost = render(<MistRoot><Dropdown label="筛选" value="" options={[]} onChange={() => {}} /></MistRoot>);
   const emptyDdTrigger = emptyDdHost.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!;
   click(emptyDdTrigger);
   const emptyDdMenu = emptyDdHost.querySelector<HTMLElement>('[role="menu"]')!;
   expect(emptyDdMenu.tabIndex).toBe(-1);
   expect(document.activeElement).toBe(emptyDdMenu);
-  act(() => { document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 2 })); });
+  act(() => { document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 2 })); });
   expect(emptyDdHost.querySelector('[role="menu"]')).not.toBeNull();
   key(emptyDdMenu, 'Escape');
   expect(emptyDdHost.querySelector('[role="menu"]')).toBeNull();
@@ -890,9 +890,10 @@ it('W156 Pack3: covers opacity:0 tooltip check, disabled opener focus fallback, 
   expect(document.activeElement?.textContent).toBe('第一项');
   cleanups.pop()!();
 
-  // 5. CommandPalette: empty result EmptyState wrapped in role="status"
+  // 5. CommandPalette: empty result EmptyState wrapped in role="status" outside role="listbox"
   const cpHost = render(<MistRoot><CommandPalette open onClose={() => {}} items={[]} /></MistRoot>);
-  const emptyStatus = cpHost.querySelector('[role="listbox"] [role="status"]');
+  expect(cpHost.querySelector('[role="listbox"] [role="status"]')).toBeNull();
+  const emptyStatus = cpHost.querySelector('[role="status"]');
   expect(emptyStatus?.textContent).toContain('未找到匹配结果');
   cleanups.pop()!();
 
@@ -1020,4 +1021,62 @@ it('W156 Pack3 fix: restores focus to opacity:0 native checkbox, rejects aria-hi
   act(() => { document.body.dispatchEvent(escBlocked); });
   expect(escBlocked.defaultPrevented).toBe(false);
   expect(wrappedHost.querySelector('.mist-toast')).not.toBeNull();
+});
+
+it('W169: guards non-portal floating menus inside Dialog, allows Esc on Dialog over CommandPalette, and closes menus on outside primary/undefined-button pointerdown', () => {
+  // (a) Non-portal floating menu inside Dialog blocks Escape from closing the outer Dialog
+  const closeOuter = vi.fn();
+  const nestedMenuHost = render(
+    <MistRoot>
+      <Dialog open onClose={closeOuter} title="外层弹窗">
+        <button type="button">输入</button>
+        <div className="mist-menu" role="menu" aria-label="内嵌浮动菜单" style={{ position: 'fixed', top: 10, left: 10 }}>
+          <button type="button" role="menuitem">项</button>
+        </div>
+      </Dialog>
+    </MistRoot>,
+  );
+  key(nestedMenuHost.querySelector('[role="dialog"] button')!, 'Escape');
+  expect(closeOuter).not.toHaveBeenCalled();
+  cleanups.pop()!();
+
+  // (b) Dialog stacked over CommandPalette closes ONLY top Dialog on Escape (lower .mist-palette does not deadlock)
+  const closePalette = vi.fn();
+  const closeTopDialog = vi.fn();
+  const stackedHost = render(
+    <MistRoot>
+      <CommandPalette open onClose={closePalette} items={[{ id: 'a', group: '常用', label: '首页', run: () => {} }]} />
+      <Dialog open onClose={closeTopDialog} title="顶层确认">
+        <input aria-label="备注" />
+      </Dialog>
+    </MistRoot>,
+  );
+  expect(stackedHost.querySelectorAll('[role="dialog"][aria-modal="true"]')).toHaveLength(2);
+  key(stackedHost.querySelector('[aria-label="备注"]')!, 'Escape');
+  expect(closeTopDialog).toHaveBeenCalledTimes(1);
+  expect(closePalette).not.toHaveBeenCalled();
+  cleanups.pop()!();
+
+  // (c) Dropdown & ActionMenu close on outside pointerdown with button=0 and plain Event('pointerdown') (button=undefined), ignore button=2
+  const ddHost = render(<MistRoot><Dropdown label="状态" value="a" options={[{ value: 'a', label: '甲' }]} onChange={() => {}} /></MistRoot>);
+  click(ddHost.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!);
+  expect(ddHost.querySelector('[role="menu"]')).not.toBeNull();
+  act(() => { document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 2 })); });
+  expect(ddHost.querySelector('[role="menu"]')).not.toBeNull();
+  act(() => { document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 })); });
+  expect(ddHost.querySelector('[role="menu"]')).toBeNull();
+  click(ddHost.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!);
+  expect(ddHost.querySelector('[role="menu"]')).not.toBeNull();
+  act(() => { document.body.dispatchEvent(new Event('pointerdown', { bubbles: true })); });
+  expect(ddHost.querySelector('[role="menu"]')).toBeNull();
+  cleanups.pop()!();
+
+  const amHost = render(<MistRoot><ActionMenu label="更多" icon={MoreHorizontal} items={[{ label: '编辑', onSelect: () => {} }]} /></MistRoot>);
+  click(amHost.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!);
+  expect(amHost.querySelector('[role="menu"]')).not.toBeNull();
+  act(() => { document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 2 })); });
+  expect(amHost.querySelector('[role="menu"]')).not.toBeNull();
+  act(() => { document.body.dispatchEvent(new Event('pointerdown', { bubbles: true })); });
+  expect(amHost.querySelector('[role="menu"]')).toBeNull();
+  cleanups.pop()!();
 });

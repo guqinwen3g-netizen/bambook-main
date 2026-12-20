@@ -754,7 +754,7 @@ describe('Floating AI Copilot (AssistantDrawer) & Tabs/Segmented guideKey pass-t
     expect(componentsCss).toMatch(/\.mist-palette\s*\{[^}]*z-index:\s*calc\(var\(--mist-z-overlay\)\s*\+\s*2\)/);
     expect(componentsCss).toMatch(/\.mist-drawer\s*\{[^}]*z-index:\s*calc\(var\(--mist-z-overlay\)\s*\+\s*2\)/);
     expect(componentsCss).toMatch(/\.mist-dialog\s*\{[^}]*z-index:\s*calc\(var\(--mist-z-overlay\)\s*\+\s*2\)/);
-    expect(componentsCss).toMatch(/\.mist-menu\s*\{[^}]*z-index:\s*calc\(var\(--mist-z-overlay\)\s*\+\s*3\)/);
+    expect(componentsCss).toMatch(/\.mist-menu\s*\{[^}]*z-index:\s*calc\(var\(--mist-z-overlay\)\s*\+\s*4\)/);
     expect(patternsCss).toContain('html, body, .mist-root, .mist-root * { scrollbar-width: none; scrollbar-gutter: auto; }');
 
     function ModalRelayDemo() {

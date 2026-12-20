@@ -124,11 +124,12 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(function 
   return tip ? <DisabledTip tip={tip} tipId={tipId} block={block}>{button}</DisabledTip> : button;
 });
 
-export type IconButtonProps = Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'children'> & { icon: LucideIcon; label: string; size?: 'sm' | 'md'; dot?: boolean; count?: number };
+export type IconButtonProps = Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'children'> & { icon: LucideIcon; label: string; preserveLabel?: boolean; size?: 'sm' | 'md'; dot?: boolean; count?: number };
 /** 纯图标按钮。label 必填（无障碍 + tooltip）。dot = 右上角红点（未读通知）；count > 0 时改为数字角标（待处理条数）。 */
-export function IconButton({ icon, label, size = 'md', dot, count, className, type = 'button', ...rest }: IconButtonProps) {
+export function IconButton({ icon, label, preserveLabel = false, size = 'md', dot, count, className, type = 'button', ...rest }: IconButtonProps) {
+  const resolvedLabel = preserveLabel ? label : uiText(label);
   return (
-    <button type={type} className={cx('mist-icon-btn', className)} aria-label={uiText(label)} title={uiText(label)} data-size={size === 'sm' ? 'sm' : undefined} {...rest}>
+    <button type={type} className={cx('mist-icon-btn', className)} aria-label={resolvedLabel} title={resolvedLabel} data-size={size === 'sm' ? 'sm' : undefined} {...rest}>
       <Icon icon={icon} size={size === 'sm' ? 'sm' : 'md'} />{count ? <span className="mist-pip-count" aria-hidden="true">{count > 99 ? '99+' : count}</span> : dot && <span className="mist-pip" />}
     </button>
   );
@@ -141,7 +142,8 @@ export function TextLink({ icon, iconRight, children, ...rest }: React.ButtonHTM
 /* ───────────── Pill / Chip / Tile / Kbd ───────────── */
 /** 状态标签（只读）。带圆点；plain 去掉圆点。tone 语义见 docs/03-components.md#状态色 */
 export function Pill({ tone = 'neutral', plain, children }: { tone?: Tone; plain?: boolean; children: React.ReactNode }) {
-  return <span className="mist-pill" data-tone={toneAttr(tone)} data-plain={plain || undefined} title={uiText(plainText(children) || undefined)}><span className="mist-pill-t">{uiText(children)}</span></span>;
+  const title = typeof children === 'string' ? uiText(children) : plainText(children) || undefined;
+  return <span className="mist-pill" data-tone={toneAttr(tone)} data-plain={plain || undefined} title={title}><span className="mist-pill-t">{uiText(children)}</span></span>;
 }
 /** 筛选芯片（可点击，打开下拉）。label 灰，value 加粗。 */
 export function Chip({ label, value, icon, iconRight, pressed, ...rest }: React.ButtonHTMLAttributes<HTMLButtonElement> & { label: React.ReactNode; value?: React.ReactNode; icon?: LucideIcon; iconRight?: LucideIcon; pressed?: boolean }) {
@@ -267,7 +269,7 @@ export function avatarInitials(name: string): string {
   }
   return Array.from(trimmed)[0] || '';
 }
-export function Avatar({ name, src, tone, size, identityKey }: { name: string; src?: string | null; tone?: Tone; size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl'; identityKey?: string }) {
+export function Avatar({ name, preserveAlt = false, src, tone, size, identityKey }: { name: string; preserveAlt?: boolean; src?: string | null; tone?: Tone; size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl'; identityKey?: string }) {
   const person = useAvatarPerson(name, identityKey);
   const source = src === undefined ? person?.src : src;
   const [failedSrc,setFailedSrc]=React.useState<string>();
@@ -276,7 +278,7 @@ export function Avatar({ name, src, tone, size, identityKey }: { name: string; s
   const hasTone = Boolean(toneAttr(tone));
   const color = AVATAR_COLORS.find(color => color.id === (parseInitialsIdentity(source) ?? patternColorFromIdentity(source) ?? defaultAvatarColor(person?.id ?? identityKey ?? name)))!;
   return (
-    <span className="mist-avatar" data-tone={toneAttr(tone)} data-counter={counter || undefined} data-size={size && size !== 'md' ? size : undefined} title={uiText(name)} style={counter || hasTone ? undefined : {backgroundColor:color.value,color:color.ink}}>
+    <span className="mist-avatar" data-tone={toneAttr(tone)} data-counter={counter || undefined} data-size={size && size !== 'md' ? size : undefined} title={preserveAlt ? name : uiText(name)} style={counter || hasTone ? undefined : {backgroundColor:color.value,color:color.ink}}>
       {shown && failedSrc!==shown ? <img onError={()=>setFailedSrc(shown)} src={shown} alt="" /> : counter ? name : avatarInitials(name)}
     </span>
   );
@@ -333,8 +335,8 @@ export function Facts({ items, cols = 2 }: { items: Array<{ label: React.ReactNo
 }
 
 /* ───────────── Object (缩略图 + 名称 + 编号) ───────────── */
-export function Thumb({ src, icon, size, alt = '' }: { src?: string; icon?: LucideIcon; size?: 'sm' | 'md' | 'lg'; alt?: string }) {
-  return <span className="mist-thumb" data-size={size && size !== 'md' ? size : undefined}>{src ? <img src={src} alt={uiText(alt)} /> : icon ? <Icon icon={icon} /> : null}</span>;
+export function Thumb({ src, icon, size, alt = '', preserveAlt = false }: { src?: string; icon?: LucideIcon; size?: 'sm' | 'md' | 'lg'; alt?: string; preserveAlt?: boolean }) {
+  return <span className="mist-thumb" data-size={size && size !== 'md' ? size : undefined}>{src ? <img src={src} alt={preserveAlt ? alt : uiText(alt)} /> : icon ? <Icon icon={icon} /> : null}</span>;
 }
 export function ObjectCell({ thumb, name, meta }: { thumb?: React.ReactNode; name: React.ReactNode; meta?: React.ReactNode }) {
   const nameTitle = plainText(name).trim() || undefined;
@@ -384,8 +386,8 @@ export function Banner({ tone = 'accent', icon, title, children, actions, varian
 /* ───────────── Pagination ───────────── */
 export function Pagination({ page, pages, onChange }: { page: number; pages: number; onChange: (p: number) => void }) {
   return <span className="mist-tfoot-pg">
-    <IconButton icon={ChevronLeft} label={uiText("上一页")} size="sm" disabled={page <= 1} onClick={() => onChange(page - 1)} />
+    <IconButton icon={ChevronLeft} label="上一页" size="sm" disabled={page <= 1} onClick={() => onChange(page - 1)} />
     <span className="mist-num">{page} / {pages}</span>
-    <IconButton icon={ChevronRight} label={uiText("下一页")} size="sm" disabled={page >= pages} onClick={() => onChange(page + 1)} />
+    <IconButton icon={ChevronRight} label="下一页" size="sm" disabled={page >= pages} onClick={() => onChange(page + 1)} />
   </span>;
 }
