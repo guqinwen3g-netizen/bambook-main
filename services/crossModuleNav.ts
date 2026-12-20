@@ -76,6 +76,26 @@ export interface CrossModuleNavContext {
 
 const CROSS_MODULE_NAV_KEY = 'bambook_cross_module_nav';
 
+const UNSAFE_PARAM_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'toString',
+  'valueOf',
+  'hasOwnProperty',
+  'toLocaleString',
+  'isPrototypeOf',
+  'propertyIsEnumerable',
+  '__defineGetter__',
+  '__defineSetter__',
+  '__lookupGetter__',
+  '__lookupSetter__',
+]);
+
+function isSafeParamKey(key: string): boolean {
+  return key !== '' && !UNSAFE_PARAM_KEYS.has(key);
+}
+
 function parseContext(raw: string | null): CrossModuleNavContext | null {
   if (!raw) return null;
   try {
@@ -132,9 +152,9 @@ function parseContext(raw: string | null): CrossModuleNavContext | null {
         };
       }
     }
-    if (parsed.params && typeof parsed.params === 'object') {
+    if (parsed.params && typeof parsed.params === 'object' && !Array.isArray(parsed.params)) {
       const entries = Object.entries(parsed.params).filter(
-        ([key, value]) => typeof key === 'string' && key !== '' && typeof value === 'string' && value !== '',
+        ([key, value]) => typeof key === 'string' && isSafeParamKey(key) && typeof value === 'string' && value !== '',
       );
       if (entries.length > 0) ctx.params = Object.fromEntries(entries);
     }
@@ -223,8 +243,6 @@ export interface ParsedNotificationLink {
   params: Record<string, string>;
 }
 
-const UNSAFE_PARAM_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-
 /**
  * 解析通知 link（后端模板渲染产物，形如 `/orders?id=xxx&tab=production`、
  * `/finance?tab=invoices&id=xxx`、`/crm?relationId=xxx&tab=credit`）为结构化导航目标。
@@ -248,12 +266,13 @@ export function parseNotificationLink(link: string | null | undefined): ParsedNo
   if (path === 'finance' && tab === 'vouchers') view = View.PaymentVouchers;
   const rest: Record<string, string> = {};
   params.forEach((value, key) => {
-    if (key !== 'tab' && key !== 'id' && !UNSAFE_PARAM_KEYS.has(key) && value) rest[key] = value;
+    if (key !== 'tab' && key !== 'id' && isSafeParamKey(key) && value) rest[key] = value;
   });
   if (path === 'production') {
-    const orderId = params.get('orderId');
-    if (!orderId?.trim() || (id && id !== orderId) || (tab && tab !== 'production')) return null;
-    return { view, tab: 'production', id: orderId, params: rest };
+    const trimmedOrderId = params.get('orderId')?.trim();
+    if (!trimmedOrderId || (id && id.trim() !== trimmedOrderId) || (tab && tab !== 'production')) return null;
+    if (rest.orderId) rest.orderId = trimmedOrderId;
+    return { view, tab: 'production', id: trimmedOrderId, params: rest };
   }
   return { view, tab: tab || undefined, id: id || undefined, params: rest };
 }

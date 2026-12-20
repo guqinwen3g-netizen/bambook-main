@@ -280,6 +280,40 @@ describe('params 深链参数通道 round-trip（完备度 fix.target 直达建�
     const ctx2 = consumeCrossModuleNav() as CrossModuleNavContext;
     expect(ctx2.params).toBeUndefined();
   });
+
+  it('drops array params and dangerous prototype-shadowing keys during parseContext normalization', () => {
+    sessionStorage.setItem(
+      KEY,
+      JSON.stringify({ view: View.Products, params: ['a', 'b'], primedAt: 1 }),
+    );
+    expect(consumeCrossModuleNav()?.params).toBeUndefined();
+
+    const unsafeKeys = [
+      '__proto__',
+      'constructor',
+      'prototype',
+      'toString',
+      'valueOf',
+      'hasOwnProperty',
+      'toLocaleString',
+      'isPrototypeOf',
+      'propertyIsEnumerable',
+      '__defineGetter__',
+      '__defineSetter__',
+      '__lookupGetter__',
+      '__lookupSetter__',
+    ];
+    const entries = unsafeKeys.map((k) => `"${k}":"evil"`).join(',');
+    sessionStorage.setItem(
+      KEY,
+      `{"view":"${View.Products}","params":{${entries},"sku":"FB-9"},"primedAt":1}`,
+    );
+    const ctx = consumeCrossModuleNav() as CrossModuleNavContext;
+    expect(ctx.params).toEqual({ sku: 'FB-9' });
+    for (const k of unsafeKeys) {
+      expect(Object.prototype.hasOwnProperty.call(ctx.params, k)).toBe(false);
+    }
+  });
 });
 
 describe('parseNotificationLink（通知 link → 结构化导航目标）', () => {
@@ -325,11 +359,45 @@ describe('parseNotificationLink（通知 link → 结构化导航目标）', () 
     for (const path of ['/toString', '/constructor', '/__proto__', '/prototype', '/valueOf', '/hasOwnProperty']) {
       expect(parseNotificationLink(path)).toBeNull();
     }
-    const r = parseNotificationLink('/orders?id=O-1&__proto__=polluted&constructor=bad&prototype=evil&relationId=R-1');
+    const unsafeKeys = [
+      '__proto__',
+      'constructor',
+      'prototype',
+      'toString',
+      'valueOf',
+      'hasOwnProperty',
+      'toLocaleString',
+      'isPrototypeOf',
+      'propertyIsEnumerable',
+      '__defineGetter__',
+      '__defineSetter__',
+      '__lookupGetter__',
+      '__lookupSetter__',
+    ];
+    const query = unsafeKeys.map((k) => `${k}=evil`).join('&');
+    const r = parseNotificationLink(`/orders?id=O-1&${query}&relationId=R-1`);
     expect(r).toEqual({ view: View.Orders, tab: undefined, id: 'O-1', params: { relationId: 'R-1' } });
-    expect(Object.prototype.hasOwnProperty.call(r!.params, '__proto__')).toBe(false);
-    expect(Object.prototype.hasOwnProperty.call(r!.params, 'constructor')).toBe(false);
-    expect(Object.prototype.hasOwnProperty.call(r!.params, 'prototype')).toBe(false);
+    for (const k of unsafeKeys) {
+      expect(Object.prototype.hasOwnProperty.call(r!.params, k)).toBe(false);
+    }
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
+  it('trims orderId on /production links so untrimmed id does not leak through', () => {
+    expect(parseNotificationLink('/production?orderId=%20ORD-7%20')).toEqual({
+      view: View.Orders,
+      tab: 'production',
+      id: 'ORD-7',
+      params: { orderId: 'ORD-7' },
+    });
+    expect(parseNotificationLink('/production?orderId=%20ORD-7%20&id=ORD-7')).toEqual({
+      view: View.Orders,
+      tab: 'production',
+      id: 'ORD-7',
+      params: { orderId: 'ORD-7' },
+    });
+    expect(parseNotificationLink('/production?orderId=%20ORD-7%20&id=%20%20')).toBeNull();
+    expect(parseNotificationLink('/production?orderId=%20%20')).toBeNull();
+    expect(parseNotificationLink('/production?orderId=%20ORD-7%20&id=ORD-8')).toBeNull();
   });
 });

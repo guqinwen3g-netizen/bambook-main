@@ -98,8 +98,9 @@ const FROZEN_NO_TRUTH_ROUTES: string[] = [
   // auth/route.ts 验证码发送把邮件通道原始异常拼进 message 的外泄。
   // 2026-12-19（W66-Fix-C）：`auth/route.ts` 与 `platform/route.ts` 已在 `3d86cccb` 引入
   // `../lib/asyncHandler`，按只许减不许增规则从冻结基线移除。
+  // 2026-12-21（W181-A）：`mist/route.ts` 在 W95 R2（`ec51442c`）增加 CAS 回滚逻辑后已不再触发
+  // 跨 handler 600 字符正则误配；实测其错误响应均经 `publicError` 或固定文案收敛，按只许减不许增规则移除。
   'auth/accountAccess.ts',
-  'mist/route.ts',
   'platform/settings.ts',
   'procurement/supplierApprovalAuthorityRoute.ts',
 

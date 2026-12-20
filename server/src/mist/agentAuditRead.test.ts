@@ -522,4 +522,14 @@ describe('Audit deltas use current section, field and row visibility',()=>{
       expect(JSON.stringify(profitDetail.command.payload)).toContain('markupPercent');
     }
   });
+
+  it('W181-A: agentAuditActionLabel ignores Object.prototype keys and falls back to 办理 / Process', async () => {
+    const { agentAuditActionLabel } = await import('../shared/mistAgentAudit');
+    for (const key of ['toString', 'valueOf', 'constructor', 'hasOwnProperty', '__proto__']) {
+      expect(agentAuditActionLabel(`order.${key}`, 'zh-CN')).toBe('办理订单');
+      expect(agentAuditActionLabel(`order.${key}`, 'en-US')).toBe('Process order');
+      expect(agentAuditActionLabel(key, 'zh-CN')).toBe('办理业务');
+      expect(agentAuditActionLabel(key, 'en-US')).toBe('Process business record');
+    }
+  });
 });
