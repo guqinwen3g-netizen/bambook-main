@@ -267,4 +267,10 @@ export const opsW118English: Record<string, string> = {
   '面料业务或成衣业务': 'Fabric business or garment business',
   '资料已刷新，请关闭后重新打开。': 'Details have been refreshed. Close and reopen to continue.',
   '发布时间': 'Published',
+  // Wave 126 (W126-Fix-DataCenter)
+  '仅当前可见范围': 'Visible scope only',
+  '关联银行账户不可见或不存在': 'Linked bank account is unavailable or missing',
+  '供应商票据→供应商': 'Supplier bill → Supplier',
+  '供应商票据→采购合同': 'Supplier bill → PO',
+  '报价→客户': 'Quote → Customer',
 };
