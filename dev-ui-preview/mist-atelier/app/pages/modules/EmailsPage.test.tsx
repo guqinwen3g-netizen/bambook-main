@@ -1743,3 +1743,169 @@ it('W138: AccountsDrawer.attempt ignores stale async resolve/reject after unmoun
   await act(async () => { rejectSave(new Error('旧工作区保存错误')); });
   expect(document.body.textContent).not.toContain('旧工作区保存错误');
 });
+
+it('W138-R2: covers openEdit guardAll, omitted revision after committed save without ackRev, StrictMode attempt, post-save unmount abort, Esc/scrim/in-flight guards, and confirmSend afterSent openedRevision', async () => {
+  const { setComposeIntent } = await import('../../runtime/composeIntent');
+
+  // 1) TemplateManager dirty blocks AccountsDrawer.openEdit (修改设置) via guardAll
+  const s = realState() as any;
+  s.email.messages = [{ ...s.email.messages[0], id: 'm-r2', folder: 'inbox', subject: 'R2 跟进邮件', body: '正文' }];
+  store.state = s;
+  store.workspace = { id: 'ws-1', revision: 5 };
+  render();
+  await click(button('邮箱账号')!);
+  await click(button('新增模板')!);
+  type('模板名称', '待保护模板');
+  const realCard = document.querySelector('[data-email-account="acc-real"]') as HTMLElement;
+  await click([...realCard.querySelectorAll('button')].find(b => b.textContent?.trim() === '修改设置')!);
+  expect(document.body.textContent).toContain('离开此页面？');
+  await click(button('继续编辑')!);
+  expect((document.querySelector('input[aria-label="模板名称"]') as HTMLInputElement).value).toBe('待保护模板');
+  await click([...realCard.querySelectorAll('button')].find(b => b.textContent?.trim() === '修改设置')!);
+  await click(button('放弃更改离开')!);
+  expect(document.querySelector('input[aria-label="模板名称"]')).toBeNull();
+  expect(document.body.textContent).toContain('修改邮箱设置');
+  await click(button('返回')!);
+
+  // 2) Esc & .mist-scrim on TemplateManager (via AccountsDrawer) when dirty and while saving
+  await click(button('新增模板')!);
+  type('模板名称', 'Esc守卫模板');
+  type('模板正文', '正文内容');
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  });
+  expect(document.body.textContent).toContain('离开此页面？');
+  await click(button('继续编辑')!);
+  const drawerScrim = [...document.querySelectorAll<HTMLElement>('.mist-scrim')].at(-1)!;
+  await click(drawerScrim);
+  expect(document.body.textContent).toContain('离开此页面？');
+  await click(button('继续编辑')!);
+
+  let resolveTpl!: (v: unknown) => void;
+  store.run.mockReset();
+  store.run.mockImplementationOnce(() => new Promise(resolve => { resolveTpl = resolve; }));
+  const tplSaveBtn = button('保存')!;
+  await act(async () => { tplSaveBtn.click(); tplSaveBtn.click(); });
+  expect(store.run).toHaveBeenCalledTimes(1);
+  const tplCancelBtn = [...document.querySelectorAll<HTMLButtonElement>('[data-mail-templates] button')].find(b => b.textContent?.trim() === '取消')!;
+  expect(tplCancelBtn.disabled).toBe(true);
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  });
+  expect(document.body.textContent).toContain('邮箱账号');
+  expect(document.body.textContent).not.toContain('离开此页面？');
+  await act(async () => { resolveTpl({ result: {} }); });
+  expect(document.querySelector('input[aria-label="模板名称"]')).toBeNull();
+
+  // 3) email.account.save commits with missing/invalid revision then bind fails -> retry MUST omit expectedRevision (even if parent prop still shows old rev 5)
+  await click(button('接入邮箱')!);
+  type('邮箱地址', 'noack@partner.test');
+  type('密码或授权码', 'secret-noack');
+  store.run.mockReset();
+  store.mail.mockReset();
+  store.run.mockResolvedValueOnce({ result: { id: 'acc-noack' }, revision: -1 as any });
+  store.mail.mockRejectedValueOnce(new Error('绑定失败'));
+  await click(button('保存并验证登录')!);
+  expect(store.run.mock.calls[0][1]).toEqual({ expectedRevision: 5 });
+
+  store.run.mockResolvedValueOnce({ result: { id: 'acc-noack' } });
+  store.mail.mockResolvedValue({ ok: true });
+  await click(button('保存并验证登录')!);
+  expect(store.run.mock.calls[1]).toHaveLength(1);
+  expect(store.run.mock.calls[1][0]).toMatchObject({ type: 'email.account.save', payload: expect.objectContaining({ id: 'acc-noack' }) });
+
+  // 4) AccountsDrawer.save unmounts right after run() resolves -> must NOT call mail(bind) or mail(sync)
+  let resolveSaveAccount!: (v: unknown) => void;
+  store.run.mockReset();
+  store.mail.mockReset();
+  store.run.mockImplementationOnce(() => new Promise(resolve => { resolveSaveAccount = resolve; }));
+  await click(button('接入邮箱')!);
+  type('邮箱地址', 'unmount-save@partner.test');
+  type('密码或授权码', 'secret-unmount');
+  await click(button('保存并验证登录')!);
+  act(() => root.unmount());
+  await act(async () => { resolveSaveAccount({ result: { id: 'acc-stale' }, revision: 9 }); });
+  expect(store.mail).not.toHaveBeenCalled();
+
+  // 5) React.StrictMode double-mount: AccountsDrawer.attempt still executes normally and shows toast
+  root = createRoot(host);
+  store.mail.mockReset();
+  store.mail.mockResolvedValue({ ok: true });
+  act(() => root.render(
+    <React.StrictMode>
+      <MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'emails' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><EmailsPage /></Nav.Provider></ToastProvider></MistRoot>
+    </React.StrictMode>,
+  ));
+  await click(button('邮箱账号')!);
+  await click(button('重新绑定凭据')!);
+  type('业务邮箱 密码或授权码', 'secret-strict');
+  await click(button('验证并绑定')!);
+  expect(store.mail).toHaveBeenCalledWith({ kind: 'bind', accountId: 'acc-real', password: 'secret-strict' });
+  expect(document.body.textContent).toContain('凭据验证通过，已绑定');
+
+  // 6) FollowUpDialog: Esc/scrim dirty guard + in-flight close block + double-click does not restore/re-trigger
+  act(() => root.unmount());
+  root = createRoot(host);
+  store.workspace = { id: 'ws-1', revision: 8 };
+  render('m-r2');
+  await click(button('生成跟进')!);
+  type('说明', 'Esc测试');
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  });
+  expect(document.body.textContent).toContain('离开此页面？');
+  await click(button('继续编辑')!);
+  const fuScrim = [...document.querySelectorAll<HTMLElement>('.mist-scrim')].at(-1)!;
+  await click(fuScrim);
+  expect(document.body.textContent).toContain('离开此页面？');
+  await click(button('继续编辑')!);
+
+  let resolveFu!: (v: unknown) => void;
+  store.run.mockReset();
+  store.run.mockImplementationOnce(() => new Promise(resolve => { resolveFu = resolve; }));
+  const fuSubmit = [...document.querySelectorAll<HTMLButtonElement>('button')].filter(b => b.textContent?.trim() === '生成跟进').at(-1)!;
+  await act(async () => { fuSubmit.click(); fuSubmit.click(); });
+  expect(store.run).toHaveBeenCalledTimes(1);
+  const fuDlg = [...document.querySelectorAll('[role="dialog"]')].find(el => el.textContent?.includes('建立待办'))!;
+  const fuCancel = [...fuDlg.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === '取消')!;
+  expect(fuCancel.disabled).toBe(true);
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  });
+  expect(document.querySelector('textarea[aria-label="说明"]')).not.toBeNull();
+  await act(async () => { resolveFu({ result: {} }); });
+  expect(document.querySelector('textarea[aria-label="说明"]')).toBeNull();
+  expect(document.body.textContent).not.toContain('离开此页面？');
+
+  // 7) confirmSend failure retains compose.openedRevision; afterSent forwards openedRevision
+  act(() => root.unmount());
+  root = createRoot(host);
+  store.workspace = { id: 'ws-1', revision: 11 };
+  store.run.mockReset();
+  store.mail.mockReset();
+  setComposeIntent({ to: 'buyer@partner.test', subject: '带后置登记', afterSent: { type: 'email.flag', payload: { id: 'm-r2', flag: 'starred', value: true } } }, 'sales:ws-1');
+  render();
+  expect(host.querySelector('.mist-mail-composer')).not.toBeNull();
+  store.workspace = { id: 'ws-1', revision: 19 };
+  render();
+  store.mail.mockRejectedValueOnce(new Error('临时网络失败'));
+  await click(button('发送')!);
+  await click(button('确认发送')!);
+  // Send failed -> compose remains open and saving draft still uses openedRevision=11
+  expect(host.querySelector('.mist-mail-composer')).not.toBeNull();
+  store.run.mockRejectedValueOnce(new Error('草稿失败保留'));
+  await click(button('保存草稿')!);
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'email.draft.save' }),
+    { expectedRevision: 11 },
+  );
+  // Now send succeeds -> afterSent executes with openedRevision=11
+  store.mail.mockResolvedValueOnce({ send: { id: 'send-after', status: 'sent' } });
+  store.run.mockResolvedValueOnce({ result: {} });
+  await click(button('发送')!);
+  await click(button('确认发送')!);
+  expect(store.run).toHaveBeenLastCalledWith(
+    { type: 'email.flag', payload: { id: 'm-r2', flag: 'starred', value: true } },
+    { expectedRevision: 11 },
+  );
+});
