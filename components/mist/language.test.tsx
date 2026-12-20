@@ -12,6 +12,7 @@ import { ActionBar } from '../../dev-ui-preview/mist-atelier/app/pages/modules/p
 import { APPROVAL_KIND_LABEL } from '../../dev-ui-preview/mist-atelier/app/pages/ApprovalsPage';
 import { pricingParamsText } from '../../server/src/shared/mistPricingParams';
 import { ensureEnglishCatalogue, interfaceLocale, localizedPageTitle, setInterfaceLanguage, ui, uiText, uiUnit, useInterfaceLanguage } from '../../services/interfaceLanguage';
+import { CHARGE_UNITS, CUSTOMS_UNITS, UNITS, localizedUnitOptions } from '../../dev-ui-preview/mist-atelier/app/runtime/tradeOptions';
 import english from '../../services/locales/en-US.json';
 import { auditEnglish } from '../../services/locales/en-US-audit';
 import { connectionEnglish } from '../../services/locales/en-US-connections';
@@ -4838,6 +4839,61 @@ describe('W124 LocaleAndUnits closure', () => {
       expect(uiText('票')).toBe('');
       expect(uiUnit('票')).toBe('shipments');
       expect(uiUnit('个')).toBe('pcs');
+    } finally {
+      setInterfaceLanguage('zh-CN');
+    }
+  });
+});
+
+describe('W124 unit dropdown localization', () => {
+  it('maps charge units in uiUnit without polluting uiText and localizes UNITS/CUSTOMS_UNITS/CHARGE_UNITS cleanly', async () => {
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    const allGroups = [
+      { name: 'UNITS', list: UNITS },
+      { name: 'CUSTOMS_UNITS', list: CUSTOMS_UNITS },
+      { name: 'CHARGE_UNITS', list: CHARGE_UNITS },
+    ];
+    try {
+      setInterfaceLanguage('zh-CN');
+      expect(uiUnit('批')).toBe('批');
+      expect(uiUnit('次')).toBe('次');
+      expect(uiUnit('柜')).toBe('柜');
+      for (const { name, list } of allGroups) {
+        const opts = localizedUnitOptions(list);
+        expect(opts.map(o => o.value), `${name} zh values`).toEqual(list.map(o => o.value));
+        expect(opts.map(o => o.label), `${name} zh labels`).toEqual(list.map(o => o.label));
+      }
+
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+      expect(uiUnit('批')).toBe('batches');
+      expect(uiUnit(' 批 ')).toBe('batches');
+      expect(uiUnit('次')).toBe('times');
+      expect(uiUnit('柜')).toBe('containers');
+      expect(uiUnit('个')).toBe('pcs');
+      expect(uiUnit('票')).toBe('shipments');
+      // uiText must remain untouched (no global single-char key injection)
+      expect(uiText('批')).toBe('批');
+      expect(uiText('次')).toBe('次');
+      expect(uiText('柜')).toBe('柜');
+      expect(uiText('个')).toBe('');
+      expect(uiText('票')).toBe('');
+
+      for (const { name, list } of allGroups) {
+        const opts = localizedUnitOptions(list);
+        expect(opts.map(o => o.value), `${name} en values preserved`).toEqual(list.map(o => o.value));
+        for (const opt of opts) {
+          expect(opt.label.trim().length, `${name}:${opt.value} non-empty`).toBeGreaterThan(0);
+          expect(HAS_ZH.test(opt.label), `${name}:${opt.value} -> ${opt.label} has no CJK`).toBe(false);
+          // No secondary rewrite when Select calls uiText(option.label)
+          expect(uiText(opt.label), `${name}:${opt.value} no double-uiText rewrite`).toBe(opt.label);
+        }
+      }
+      expect(localizedUnitOptions(UNITS).find(o => o.value === '个')?.label).toBe('pcs');
+      expect(localizedUnitOptions(CUSTOMS_UNITS).find(o => o.value === '个')?.label).toBe('pcs');
+      expect(localizedUnitOptions(CHARGE_UNITS).find(o => o.value === '批')?.label).toBe('batches');
+      expect(localizedUnitOptions(CHARGE_UNITS).find(o => o.value === '次')?.label).toBe('times');
+      expect(localizedUnitOptions(CHARGE_UNITS).find(o => o.value === '柜')?.label).toBe('containers');
     } finally {
       setInterfaceLanguage('zh-CN');
     }

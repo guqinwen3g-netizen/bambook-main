@@ -13,7 +13,7 @@ import { documentGenerationBlocker } from '../../../../../server/src/shared/mist
 import { generatedDocFingerprint } from '../../../../../server/src/shared/mistGeneratedDocument';
 import { field, number, text } from './fulfillmentKit';
 import { ActionBar, DetailBlock, businessWhen, useTablePagination, type ReasonedAction } from './pageKit';
-import { CUSTOMS_ELEMENT_OPTIONS, CUSTOMS_UNITS } from '../../runtime/tradeOptions';
+import { CUSTOMS_ELEMENT_OPTIONS, CUSTOMS_UNITS, localizedUnitOptions } from '../../runtime/tradeOptions';
 import { useMistWorkspace } from '../../runtime/workspace';
 
 const hsText = (hs: string) => hs.length === 10 ? `${hs.slice(0, 4)}.${hs.slice(4, 6)}.${hs.slice(6)}` : hs;
@@ -84,8 +84,8 @@ export function classificationSpec(family: CustomsFamily, run: (c: MistCommand) 
       field('brandType', '品牌类型', 'select', true, CUSTOMS_BRAND_TYPES.map(([v, l]) => ({ value: v, label: `${v} ${l}` }))),
       field('preference', '出口享惠情况', 'select', true, CUSTOMS_PREFERENCES.map(([v, l]) => ({ value: v, label: `${v} ${l}` }))),
       ...labels.map((label, i) => CUSTOMS_ELEMENT_OPTIONS[label] ? field(elementKey(i), label, 'choice', true, CUSTOMS_ELEMENT_OPTIONS[label]) : field(elementKey(i), label)),
-      { ...field('legalUnit', '法定第一单位', 'choice', false, CUSTOMS_UNITS), strict: true, hint: `留空按编号默认（${family === 'garment' ? '西服套装为套，其他服装为件' : '机织面料为米，针织面料为千克'}）` },
-      { ...field('secondUnit', '法定第二单位', 'choice', false, CUSTOMS_UNITS), strict: true, hint: ui`默认${uiText(defaults.secondUnit || '无')}` },
+      { ...field('legalUnit', '法定第一单位', 'choice', false), optionsOf: () => localizedUnitOptions(CUSTOMS_UNITS), strict: true, hint: `留空按编号默认（${family === 'garment' ? '西服套装为套，其他服装为件' : '机织面料为米，针织面料为千克'}）` },
+      { ...field('secondUnit', '法定第二单位', 'choice', false), optionsOf: () => localizedUnitOptions(CUSTOMS_UNITS), strict: true, hint: ui`默认${uiText(defaults.secondUnit || '无')}` },
       field('note', '备注', 'textarea', false),
     ],
     initialValues: { hsCode: old?.hsCode || seed?.hsCode || '', declaredName: old?.declaredName || seed?.declaredName || '', styles: old?.styles.join(', ') || seed?.styles.join(', ') || '', colors:old?.colors?.join(', ')||'', brandType: old?.brandType || '0', preference: old?.preference || '0', ...Object.fromEntries(labels.map((_, i) => [elementKey(i), old?.elements[i] || (labels[i] === '品牌' ? '无品牌' : '')])), legalUnit: old?.legalUnit || '', secondUnit: old ? old.secondUnit : defaults.secondUnit, note: old?.note || '' },
