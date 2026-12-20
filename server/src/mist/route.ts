@@ -748,7 +748,8 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       if(controlKey!==undefined){
         if(!/^\/mcp\/?$/.test(req.path))fail('AGENT_FORBIDDEN','任务连接只供MCP使用',403);
         agent=await delegation.hydrateServiceActor(await repository.resolveAgentTaskControl(controlKey));
-        agent=applyAuthView(agent,await repository.authorizeTaskControlConnection(agent));
+        const controlAuth=await repository.authorizeTaskControlConnection(agent);
+        agent=applyAuthView(agent,controlAuth);
         const control=agent.agentTaskControlLease!;
         if(isOversizedMcpBatch(req)){rejectOversizedMcpBatch(req,res,agent);return;}
         if(req.method==='GET'&&!req.get('Mcp-Session-Id')){res.status(405).set('Allow','POST').end();return;}
@@ -788,7 +789,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
               req.body=rewrittenToolCalls[0];
             }
             if(businessCalls.length===1){
-              agent=await delegation.hydrateServiceActor(await repository.taskSessionActor(agent,workerId,delegation.makeTaskCredential));agent.agentTaskWorkerId=workerId;
+              agent=applyAuthView(await delegation.hydrateServiceActor(await repository.taskSessionActor(agent,workerId,delegation.makeTaskCredential)),controlAuth);agent.agentTaskWorkerId=workerId;
               req.headers['x-bambook-task-operation']='session_'+createHash('sha256').update(workerId+':'+JSON.stringify(businessCalls[0].id)).digest('hex');
             }else await repository.pulseTaskSession(agent,workerId);
           }else await repository.pulseTaskSession(agent,workerId);
@@ -809,7 +810,11 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       }
       else {
         if (typeof header !== 'string') fail('AGENT_DELEGATION_INVALID', '工作助手委托无效', 401);
-        agent=await delegation.authenticate(header, async actor=>{await repository.authorizeAgentConnection(actor);},true);
+        let delegatedAuth: Awaited<ReturnType<typeof repository.authorizeAgentConnection>> | undefined;
+        agent=await delegation.authenticate(header, async actor=>{
+          delegatedAuth=await repository.authorizeAgentConnection(actor);
+        },true);
+        agent=applyAuthView(agent,delegatedAuth);
         if(isOversizedMcpBatch(req)){rejectOversizedMcpBatch(req,res,agent);return;}
       }
       if (!agentRouteAllowed(req.method, req.path)) fail('AGENT_FORBIDDEN', '工作助手委托只能读取业务数据，不能调用此接口', 403);
