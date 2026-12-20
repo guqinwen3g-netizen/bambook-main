@@ -87,7 +87,7 @@ function hasOtherVisibleFloatingDropdown(owner: HTMLElement): boolean {
     `${FLOATING_DROPDOWN_SELECTOR}, [role="listbox"], [role="menu"]`,
   );
   for (const el of overlays) {
-    if (el === owner || owner.contains(el)) continue;
+    if (el === owner || modalStack.includes(el)) continue;
     if (isFloatingRoleOverlay(el)) return true;
   }
   return false;
@@ -354,7 +354,7 @@ export function Dropdown<V extends string>({ label, preserveLabel = false, value
   }, [open, target]);
   React.useEffect(() => {
     if (!open) return;
-    const h = (e: PointerEvent) => { if (e.button !== 0) return; if (!trigger.current?.contains(e.target as Node) && !menu.current?.contains(e.target as Node)) setOpen(false); };
+    const h = (e: PointerEvent) => { if (typeof e.button === 'number' && e.button !== 0) return; if (!trigger.current?.contains(e.target as Node) && !menu.current?.contains(e.target as Node)) setOpen(false); };
     document.addEventListener('pointerdown', h);
     return () => document.removeEventListener('pointerdown', h);
   }, [open]);
@@ -414,7 +414,7 @@ export function ActionMenu({ label, preserveLabel = false, icon, items, classNam
   }, [open, target]);
   React.useEffect(() => {
     if (!open) return;
-    const h = (e: PointerEvent) => { if (e.button !== 0) return; if (!wrap.current?.contains(e.target as Node) && !menu.current?.contains(e.target as Node)) setOpen(false); };
+    const h = (e: PointerEvent) => { if (typeof e.button === 'number' && e.button !== 0) return; if (!wrap.current?.contains(e.target as Node) && !menu.current?.contains(e.target as Node)) setOpen(false); };
     document.addEventListener('pointerdown', h); return () => document.removeEventListener('pointerdown', h);
   }, [open]);
   const move = (i: number) => { setActive(i); menu.current?.querySelectorAll<HTMLButtonElement>('button')[i]?.focus(); };

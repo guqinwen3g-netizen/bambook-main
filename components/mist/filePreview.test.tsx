@@ -1030,4 +1030,48 @@ describe('W70 filePreview a11y & locale safety', () => {
     expect(page.getAttribute('role')).toBe('img');
     expect(page.getAttribute('aria-label')).toContain('1');
   });
+
+  it('W169: translates built-in preview errors in en-US while keeping external Error.message verbatim', async () => {
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    try {
+      // Built-in SVG oversize error must translate in en-US
+      mount(
+        [{ id: 'svg-big', name: 'huge.svg', mimeType: 'image/svg+xml', size: 3 * 1024 * 1024 }],
+        async () => new Blob(['<svg/>'], { type: 'image/svg+xml' }),
+      );
+      await flush();
+      expect(document.body.textContent).toContain('SVG file exceeds 2 MB. Download the original to view');
+      expect(document.body.textContent).not.toContain('SVG 文件超过 2 MB，请下载原件查看');
+
+      // External Error.message matching a dictionary key ('关闭') must NOT be translated
+      act(() => root.unmount());
+      host.remove();
+      host = document.createElement('div');
+      document.body.append(host);
+      root = createRoot(host);
+      mount(
+        [{ id: 'ext-err', name: 'doc.txt', mimeType: 'text/plain' }],
+        async () => { throw new Error('关闭'); },
+        { onDownload: async () => { throw new Error('关闭'); } },
+      );
+      await flush();
+      expect(document.querySelector('.mist-viewer-stage .mist-empty')?.textContent).toContain('关闭');
+      expect(document.querySelector('.mist-viewer-stage .mist-empty')?.textContent).not.toContain('Close');
+
+      const downloadBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('.mist-viewer-tools button'))
+        .find(btn => /download/i.test(btn.textContent ?? ''))!;
+      await act(async () => { downloadBtn.click(); });
+      await flush();
+      expect(document.querySelector('.mist-viewer-note .mist-banner')?.textContent).toContain('关闭');
+      expect(document.querySelector('.mist-viewer-note .mist-banner')?.textContent).not.toContain('Close');
+    } finally {
+      await act(async () => {
+        setInterfaceLanguage('zh-CN');
+      });
+      localStorage.removeItem('bambook.device.locale');
+    }
+  });
 });

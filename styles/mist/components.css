@@ -486,7 +486,7 @@ div.mist-note, p.mist-note { display: flex; flex-wrap: wrap; margin-top: 2px; }
 .mist-composer textarea { flex: 1; border: 0; outline: 0; background: none; resize: none; font-size: var(--mist-text-md); height: 36px; padding-top: 7px; color: var(--mist-ink); }
 .mist-composer textarea::placeholder { color: var(--mist-ink-3); }
 .mist-send { width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center; background: var(--mist-ai-ink); color: var(--mist-on-accent, #fff); flex: none; }
-.mist-root[data-theme="dark"] .mist-send, :is(.dark,[data-theme="dark"]) .mist-root:not([data-theme="light"]) .mist-send { background: var(--mist-ai); color: var(--mist-brand-deep-1); }
+:where(.mist-root[data-theme="dark"], :is(.dark,[data-theme="dark"]) .mist-root:not([data-theme="light"])) .mist-send { background: var(--mist-ai); color: var(--mist-brand-deep-1); }
 .mist-typing { display: inline-flex; gap: 4px; padding: 14px; }
 .mist-typing i { width: 6px; height: 6px; border-radius: 50%; background: var(--mist-ink-3); animation: mist-blink 1.2s infinite; }
 .mist-typing i:nth-child(2) { animation-delay: .15s; } .mist-typing i:nth-child(3) { animation-delay: .3s; }
@@ -1001,7 +1001,7 @@ div.mist-note, p.mist-note { display: flex; flex-wrap: wrap; margin-top: 2px; }
     width: calc(100vw - 16px);
     max-width: calc(100vw - 16px);
     height: min(70vh, 560px);
-    max-height: 70vh;
+    max-height: min(70vh, calc(100dvh - var(--mist-form-footer-height, 0px) - 24px - env(safe-area-inset-bottom)));
     border-radius: var(--mist-r-card);
   }
   .mist-ai-float-h { cursor: default; }

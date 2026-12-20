@@ -87,9 +87,9 @@ export function FilePreview({ files, index, onIndex, onClose, load, onDownload, 
     if (!file) return; let live = true;
     setBlob(null); setError(''); setDownloadError(''); setZoom('fit'); setRotate(0); setFitScale(1); setPages(0);
     if (info.kind === 'unsupported') return;
-    if (svgTooLarge) { setError('SVG 文件超过 2 MB，请下载原件查看'); return; }
+    if (svgTooLarge) { setError(uiText('SVG 文件超过 2 MB，请下载原件查看')); return; }
     let p = cache.current.get(file.id); if (!p) { p = load(file); cache.current.set(file.id, p); p.catch(() => cache.current.delete(file.id)); }
-    p.then(b => { if (live) setBlob(b); }, e => { if (live) setError(e instanceof Error ? e.message : '附件读取失败'); });
+    p.then(b => { if (live) setBlob(b); }, e => { if (live) setError(e instanceof Error ? e.message : uiText('附件读取失败')); });
     return () => { live = false; };
   }, [file?.id, readAttempt, svgTooLarge]); // eslint-disable-line react-hooks/exhaustive-deps
   const many = files.length > 1;
@@ -110,7 +110,7 @@ export function FilePreview({ files, index, onIndex, onClose, load, onDownload, 
     window.addEventListener('keydown', h); return () => window.removeEventListener('keydown', h);
   }, [open, many, go, zoomable, fitScale]);
   if (!file) return null;
-  const download = async () => { if (!onDownload) return; setDownloadError(''); try { await onDownload(file); } catch (e) { setDownloadError(e instanceof Error ? e.message : '下载失败'); } };
+  const download = async () => { if (!onDownload) return; setDownloadError(''); try { await onDownload(file); } catch (e) { setDownloadError(e instanceof Error ? e.message : uiText('下载失败')); } };
   const retry = () => { ref.current?.focus(); retryRead(); };
   const sub = [KIND_LABEL[info.kind], formatFileSize(file.size), info.kind === 'pdf' && pages ? `共 ${pages} 页` : ''].filter(Boolean).join(' · ');
   const currentScale = zoom === 'fit' ? fitScale : zoom;
@@ -199,7 +199,7 @@ function ImageView({ blob, name, mimeType, zoom, rotate, onFitScale, onFail }: R
     (async () => {
       try {
         if (blob.size > MAX_SVG_BYTES) {
-          if (live) onFailRef.current('SVG 文件超过 2 MB，请下载原件查看');
+          if (live) onFailRef.current(uiText('SVG 文件超过 2 MB，请下载原件查看'));
           return;
         }
         const raw = await readBlobText(blob);
@@ -207,12 +207,12 @@ function ImageView({ blob, name, mimeType, zoom, rotate, onFitScale, onFail }: R
         const sanitized = sanitizeSvgToDataUrl(raw);
         if (!live) return;
         if (!sanitized.ok) {
-          onFailRef.current(sanitized.reason);
+          onFailRef.current(uiText(sanitized.reason));
           return;
         }
         setSvgEntry({ blob, url: sanitized.dataUrl });
       } catch {
-        if (live) onFailRef.current('SVG 文件无法解析，请下载原件查看');
+        if (live) onFailRef.current(uiText('SVG 文件无法解析，请下载原件查看'));
       }
     })();
     return () => { live = false; };
@@ -245,7 +245,7 @@ function ImageView({ blob, name, mimeType, zoom, rotate, onFitScale, onFail }: R
   const frameW = natural ? (turned ? h : w) : undefined, frameH = natural ? (turned ? w : h) : undefined;
   return <div ref={box} className="mist-viewer-scroll mist-viewer-image">
     <div className="mist-viewer-frame" style={{ width: frameW, height: frameH }}>
-      <img src={url} alt={name} draggable={false} onLoad={e => setNatural({ w: e.currentTarget.naturalWidth || 1, h: e.currentTarget.naturalHeight || 1 })} onError={() => onFail('图片无法显示，文件可能已损坏')}
+      <img src={url} alt={name} draggable={false} onLoad={e => setNatural({ w: e.currentTarget.naturalWidth || 1, h: e.currentTarget.naturalHeight || 1 })} onError={() => onFail(uiText('图片无法显示，文件可能已损坏'))}
         style={natural ? { width: w, height: h, transform: `rotate(${rotate}deg)` } : { maxWidth: '100%' }} />
     </div>
   </div>;
@@ -281,7 +281,7 @@ function PdfView({ blob, zoom, onFitScale, onPages, onFail, initialPdfPage }: Re
         if (!live) { void d.destroy(); return; }
         const first = await d.getPage(1), vp = first.getViewport({ scale: 1 });
         if (!live) return; setBase({ w: vp.width, h: vp.height }); setDoc(d); onPages(d.numPages);
-      } catch (e) { if (live) { const name=(e as { name?: string })?.name; onFail(name === 'PasswordException' ? '该 PDF 设有打开密码，请下载后输入密码查看' : name === 'InvalidPDFException' ? 'PDF 无法解析，文件可能已损坏' : '预览加载失败，请刷新后重试'); } }
+      } catch (e) { if (live) { const name=(e as { name?: string })?.name; onFail(uiText(name === 'PasswordException' ? '该 PDF 设有打开密码，请下载后输入密码查看' : name === 'InvalidPDFException' ? 'PDF 无法解析，文件可能已损坏' : '预览加载失败，请刷新后重试')); } }
     })();
     return () => { live = false; if (loaded) void loaded.destroy(); };
   }, [blob]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1040,7 +1040,7 @@ function DocxView({ blob, onFail }: RendererProps) {
         if (!live) return;
         el.replaceChildren(...Array.from(offscreen.childNodes));
         setReady(true);
-      } catch { if (live) onFail('Word 文档无法解析，请下载后用 Word 打开'); }
+      } catch { if (live) onFail(uiText('Word 文档无法解析，请下载后用 Word 打开')); }
     })();
     return () => { live = false; el.replaceChildren(); };
   }, [blob]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1156,7 +1156,7 @@ function SheetView({ blob, name, mimeType, onFail }: RendererProps) {
           rows[n] = used.slice(0, MAX_ROWS).map(r => r.slice(0, MAX_COLS).map(v => String(v ?? '')));
         }
         if (!live) return; setBook({ names: wb.SheetNames, rows, truncated }); setSheet(wb.SheetNames[0] || '');
-      } catch { if (live) onFail('表格无法解析，请下载后用 Excel 打开'); }
+      } catch { if (live) onFail(uiText('表格无法解析，请下载后用 Excel 打开')); }
     })();
     return () => { live = false; };
   }, [blob, name, mimeType]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1167,7 +1167,7 @@ function SheetView({ blob, name, mimeType, onFail }: RendererProps) {
     {book.truncated[sheet] && <p className="mist-note">{ui`仅显示前 ${MAX_ROWS} 行、${MAX_COLS} 列，完整内容请下载原件。`}</p>}
     <div className="mist-viewer-scroll">{rows.length ? <table className="mist-viewer-table" aria-label={sheet}>
       <thead><tr><th aria-hidden="true" />{Array.from({ length: cols }, (_, i) => <th key={i} scope="col">{colName(i)}</th>)}</tr></thead>
-      <tbody>{rows.map((r, i) => <tr key={i}><th scope="row">{uiText(i + 1)}</th>{Array.from({ length: cols }, (_, j) => <td key={j}>{r[j] ?? ''}</td>)}</tr>)}</tbody>
+      <tbody>{rows.map((r, i) => <tr key={i}><th scope="row">{i + 1}</th>{Array.from({ length: cols }, (_, j) => <td key={j}>{r[j] ?? ''}</td>)}</tr>)}</tbody>
     </table> : <div className="mist-viewer-center"><EmptyState compact title="这个工作表是空的" /></div>}</div>
   </div>;
 }
@@ -1186,7 +1186,7 @@ function TextView({ blob, onFail }: RendererProps) {
         if (!live) return;
         setText(decodePreviewTextBytes(bytes, { stream: truncated }));
       } catch {
-        if (live) onFail('附件读取失败');
+        if (live) onFail(uiText('附件读取失败'));
       }
     })();
     return () => { live = false; };
@@ -1198,6 +1198,6 @@ function MediaView({ blob, kind, name, onFail }: RendererProps) {
   const url = useObjectUrl(blob);
   if (!url) return <Loading />;
   return <div className="mist-viewer-center">{kind === 'video'
-    ? <video className="mist-viewer-video" src={url} controls playsInline onError={() => onFail('视频无法播放，可能是浏览器不支持的编码，请下载后查看')} aria-label={name} />
-    : <audio src={url} controls onError={() => onFail('音频无法播放，请下载后查看')} aria-label={name} />}</div>;
+    ? <video className="mist-viewer-video" src={url} controls playsInline onError={() => onFail(uiText('视频无法播放，可能是浏览器不支持的编码，请下载后查看'))} aria-label={name} />
+    : <audio src={url} controls onError={() => onFail(uiText('音频无法播放，请下载后查看'))} aria-label={name} />}</div>;
 }
