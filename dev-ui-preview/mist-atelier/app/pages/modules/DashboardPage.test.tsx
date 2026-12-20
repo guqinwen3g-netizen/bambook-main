@@ -11,6 +11,7 @@ import { DashboardPage } from './DashboardPage';
 const bridge = vi.hoisted(() => ({
   workspace: null as any,
   session: null as any,
+  teamRun: null as ((c: any, options?: { expectedRevision?: number }) => Promise<unknown>) | null,
 }));
 
 vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => bridge.workspace }));
@@ -18,6 +19,16 @@ vi.mock('../../runtime/auth', () => ({
   useMistSession: () => bridge.session,
   useOptionalMistSession: () => bridge.session,
 }));
+vi.mock('./TeamBoard', async (importOriginal) => {
+  const mod = await importOriginal<typeof import('./TeamBoard')>();
+  return {
+    ...mod,
+    TeamBoard: (props: any) => {
+      bridge.teamRun = props.run;
+      return <mod.TeamBoard {...props} />;
+    },
+  };
+});
 
 describe('DashboardPage overview ACL and hidden section gating', () => {
   let host: HTMLDivElement | undefined;
@@ -217,5 +228,36 @@ describe('DashboardPage overview ACL and hidden section gating', () => {
     expect(text).not.toContain('待处理风险');
     expect(text).not.toContain('可用库存批次');
     expect(text).not.toContain('应收账龄');
+  });
+
+  it('W149: forwards valid expectedRevision (including 0) from TeamBoard run, omits invalid/missing revisions, and respects isCurrent()', async () => {
+    bridge.teamRun = null;
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <MistRoot>
+          <Nav.Provider value={{ route: { view: 'dashboard', section: 'team' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+            <DashboardPage />
+          </Nav.Provider>
+        </MistRoot>,
+      );
+    });
+    expect(bridge.teamRun).toBeTypeOf('function');
+    const cmd = { type: 'team.weekly.archive', payload: { weekStart: '2026-10-05' } };
+
+    await bridge.teamRun!(cmd, { expectedRevision: 0 });
+    expect(bridge.workspace.run).toHaveBeenLastCalledWith(cmd, { expectedRevision: 0 });
+
+    await bridge.teamRun!(cmd, { expectedRevision: 9 });
+    expect(bridge.workspace.run).toHaveBeenLastCalledWith(cmd, { expectedRevision: 9 });
+
+    await bridge.teamRun!(cmd, { expectedRevision: -1 });
+    expect(bridge.workspace.run).toHaveBeenLastCalledWith(cmd);
+    expect(bridge.workspace.run.mock.calls.at(-1)?.length).toBe(1);
+
+    await bridge.teamRun!(cmd);
+    expect(bridge.workspace.run.mock.calls.at(-1)?.length).toBe(1);
   });
 });

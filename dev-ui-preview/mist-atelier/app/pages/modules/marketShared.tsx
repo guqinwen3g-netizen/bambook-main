@@ -44,12 +44,16 @@ export const marketStatus = (value: string) => (
   </Pill>
 );
 
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+
 export function useMarket() {
   const w = useMistWorkspace(), session = useMistSession(), nav = useNav(), scope = useRouteScope();
   const market = (w.state as typeof w.state & { market?: MarketState })?.market || createMarketState({ id: () => '', now: '', actorName: '' }, {});
   const command = async (c: MarketCommand, options?: { expectedRevision?: number }) => {
     if (!scope.isCurrent()) throw new Error('页面目标已变更，请重新打开操作');
-    const r = await (options ? w.run(c, options) : w.run(c));
+    const expectedRevision = validRevision(options?.expectedRevision);
+    const r = await (expectedRevision !== undefined ? w.run(c, { expectedRevision }) : w.run(c));
     if (!r.result.id) throw new Error('保存回执未包含业务对象，请核对原请求');
     return r;
   };
@@ -95,10 +99,67 @@ export function MarketAttachments(props: MarketAttachmentsProps) {
 
 function MarketAttachmentEditor({ kind, row, locked = false, bare = false }: MarketAttachmentsProps) {
   const w = useMarket(), op = useMarketOperation();
-  const expectedRevision = w.workspace?.revision;
+  const workspaceScopeKey = JSON.stringify([w.session?.sessionKey || w.session?.user?.id || '', w.workspace?.id ?? '']);
+  const workspaceRevision = validRevision(w.workspace?.revision);
+  const rowFileSig = row.fileIds.join('\0');
+  const workspaceRevisionRef = React.useRef<number | undefined>(workspaceRevision);
+  const activeWorkspaceScopeRef = React.useRef(workspaceScopeKey);
+  const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const listRevisionRef = React.useRef<number | undefined>(workspaceRevision);
+  const prevRowFileSigRef = React.useRef(rowFileSig);
+  const computeLiveRevision = () => {
+    const fromWorkspace = workspaceRevisionRef.current;
+    const fromReceipt = lastReceiptRevisionRef.current;
+    const candidate = fromWorkspace !== undefined && fromReceipt !== undefined ? Math.max(fromWorkspace, fromReceipt) : (fromReceipt ?? fromWorkspace);
+    const consumed = consumedRevisionRef.current;
+    if (candidate !== undefined && consumed !== undefined && candidate <= consumed) return undefined;
+    return candidate;
+  };
+  const noteReceiptRevision = (receipt: unknown, usedRevision: number | undefined) => {
+    if (usedRevision === undefined && workspaceRevisionRef.current === undefined) return;
+    const nextRev = validRevision((receipt as { revision?: unknown } | null)?.revision);
+    if (nextRev !== undefined) {
+      lastReceiptRevisionRef.current = lastReceiptRevisionRef.current === undefined ? nextRev : Math.max(lastReceiptRevisionRef.current, nextRev);
+      if (consumedRevisionRef.current !== undefined && nextRev > consumedRevisionRef.current) consumedRevisionRef.current = undefined;
+      return;
+    }
+    if (usedRevision !== undefined) {
+      consumedRevisionRef.current = consumedRevisionRef.current === undefined ? usedRevision : Math.max(consumedRevisionRef.current, usedRevision);
+    }
+  };
+  React.useLayoutEffect(() => {
+    workspaceRevisionRef.current = workspaceRevision;
+    const scopeChanged = activeWorkspaceScopeRef.current !== workspaceScopeKey;
+    if (scopeChanged) {
+      activeWorkspaceScopeRef.current = workspaceScopeKey;
+      lastReceiptRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+    }
+    if (workspaceRevision !== undefined && consumedRevisionRef.current !== undefined && workspaceRevision > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+    if (scopeChanged || prevRowFileSigRef.current !== rowFileSig) {
+      prevRowFileSigRef.current = rowFileSig;
+      listRevisionRef.current = computeLiveRevision();
+    } else if (listRevisionRef.current === undefined) {
+      listRevisionRef.current = computeLiveRevision();
+    }
+  }, [workspaceScopeKey, workspaceRevision, rowFileSig]);
   // Uploading advances the workspace, but a replacement list belongs to the render that supplied it.
-  const save = (fileIds: string[]) => w.command({ type: 'market.attachment.set', payload: { kind, id: row.id, fileIds } },
-    expectedRevision === undefined ? undefined : { expectedRevision });
+  const save = async (fileIds: string[]) => {
+    const boundWsScope = activeWorkspaceScopeRef.current;
+    const expectedRevision = validRevision(listRevisionRef.current ?? computeLiveRevision());
+    const receipt = await w.command(
+      { type: 'market.attachment.set', payload: { kind, id: row.id, fileIds } },
+      expectedRevision === undefined ? undefined : { expectedRevision },
+    );
+    if (activeWorkspaceScopeRef.current === boundWsScope) {
+      noteReceiptRevision(receipt, expectedRevision);
+      listRevisionRef.current = computeLiveRevision();
+    }
+    return receipt;
+  };
   const upload = useRecordFileUpload(row.fileIds, locked ? undefined : added => save([...new Set([...row.fileIds, ...added])]));
   const staged = upload.staged.map(file => file.id), ids = [...new Set([...row.fileIds, ...staged])];
   const busy = op.busy || upload.busy || w.saving, canChange = !locked && !busy && !w.pending;
@@ -115,12 +176,87 @@ function MarketAttachmentEditor({ kind, row, locked = false, bare = false }: Mar
 
 export function MarketProductLinks({ kind, row, canWrite }: { kind: 'trend' | 'campaign' | 'lookbook'; row: MarketTrend | MarketCampaign | MarketLookbook; canWrite: boolean }) {
   const w = useMarket(), op = useMarketOperation(), [open, setOpen] = useRouteDraft(false), [selected, setSelected] = useRouteDraft<string[]>(() => [...row.productIds]);
+  const workspaceScopeKey = JSON.stringify([w.session?.sessionKey || w.session?.user?.id || '', w.workspace?.id ?? '']);
+  const scopeKey = JSON.stringify([workspaceScopeKey, kind, row.id]);
+  const workspaceRevision = validRevision(w.workspace?.revision);
+  const workspaceRevisionRef = React.useRef<number | undefined>(workspaceRevision);
+  const activeWorkspaceScopeRef = React.useRef(workspaceScopeKey);
+  const activeScopeRef = React.useRef(scopeKey);
+  const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const dialogRevisionRef = React.useRef<number | undefined>(undefined);
+  const dialogCapturedRef = React.useRef(false);
+  const computeLiveRevision = () => {
+    const fromWorkspace = workspaceRevisionRef.current;
+    const fromReceipt = lastReceiptRevisionRef.current;
+    const candidate = fromWorkspace !== undefined && fromReceipt !== undefined ? Math.max(fromWorkspace, fromReceipt) : (fromReceipt ?? fromWorkspace);
+    const consumed = consumedRevisionRef.current;
+    if (candidate !== undefined && consumed !== undefined && candidate <= consumed) return undefined;
+    return candidate;
+  };
+  const noteReceiptRevision = (receipt: unknown, usedRevision: number | undefined) => {
+    if (usedRevision === undefined && workspaceRevisionRef.current === undefined) return;
+    const nextRev = validRevision((receipt as { revision?: unknown } | null)?.revision);
+    if (nextRev !== undefined) {
+      lastReceiptRevisionRef.current = lastReceiptRevisionRef.current === undefined ? nextRev : Math.max(lastReceiptRevisionRef.current, nextRev);
+      if (consumedRevisionRef.current !== undefined && nextRev > consumedRevisionRef.current) consumedRevisionRef.current = undefined;
+      return;
+    }
+    if (usedRevision !== undefined) {
+      consumedRevisionRef.current = consumedRevisionRef.current === undefined ? usedRevision : Math.max(consumedRevisionRef.current, usedRevision);
+    }
+  };
+  React.useLayoutEffect(() => {
+    workspaceRevisionRef.current = workspaceRevision;
+    const wsChanged = activeWorkspaceScopeRef.current !== workspaceScopeKey;
+    const scopeChanged = activeScopeRef.current !== scopeKey;
+    if (wsChanged) {
+      activeWorkspaceScopeRef.current = workspaceScopeKey;
+      lastReceiptRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+    }
+    if (workspaceRevision !== undefined && consumedRevisionRef.current !== undefined && workspaceRevision > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+    if (scopeChanged) {
+      activeScopeRef.current = scopeKey;
+      dialogRevisionRef.current = undefined;
+      dialogCapturedRef.current = false;
+      setOpen(false);
+      return;
+    }
+    if (!open) {
+      dialogRevisionRef.current = undefined;
+      dialogCapturedRef.current = false;
+    } else if (!dialogCapturedRef.current) {
+      dialogRevisionRef.current = computeLiveRevision();
+      dialogCapturedRef.current = true;
+    }
+  }, [workspaceScopeKey, scopeKey, workspaceRevision, open]);
   const allowed = w.market.products.filter(p => (kind !== 'trend' || p.category === 'fabric') && (p.status === 'active' || row.productIds.includes(p.id)));
-  const save = async () => {
-    if (kind === 'trend') await w.command({ type: 'market.trend.save', payload: { id: row.id, input: { ...(row as MarketTrend), productIds: selected } } });
-    else if (kind === 'campaign') await w.command({ type: 'market.campaign.save', payload: { id: row.id, input: { ...(row as MarketCampaign), productIds: selected } } });
-    else await w.command({ type: 'market.lookbook.save', payload: { id: row.id, input: { name: row.name, customerId: (row as MarketLookbook).customerId, productIds: selected, note: row.note, fileIds: row.fileIds } } });
+  const closeDialog = () => {
+    dialogRevisionRef.current = undefined;
+    dialogCapturedRef.current = false;
     setOpen(false);
   };
-  return <><div className="mist-row mist-module-actions">{row.productIds.map(id => <Button key={id} onClick={() => w.go('products', id)}>{w.market.products.find(p => p.id === id)?.name || '产品档案'}</Button>)}{canWrite && <Button onClick={() => { setSelected([...row.productIds]); setOpen(true); }}>{uiText("管理关联产品")}</Button>}</div><Dialog open={open} title={uiText("管理关联产品")} onClose={() => { if (!op.busy) setOpen(false); }} footer={<><Button disabled={op.busy} onClick={() => setOpen(false)}>{uiText("取消")}</Button><Button variant="primary" loading={op.busy} onClick={() => void op.execute(save)}>{uiText("保存关联")}</Button></>}>{op.error && <Banner tone="bad" title={uiText("关联未保存")}>{op.error}</Banner>}{allowed.length ? <FormGrid cols={1}>{allowed.map(p => <Checkbox key={p.id} label={uiText(`${p.sku} · ${p.name}${p.status === 'archived' ? '（已归档）' : ''}`)} checked={selected.includes(p.id)} disabled={op.busy || p.status === 'archived' && !selected.includes(p.id)} onChange={checked => setSelected(ids => checked ? [...ids, p.id] : ids.filter(id => id !== p.id))} />)}</FormGrid> : <EmptyState title={uiText("没有可关联的产品")} description={uiText("先建立产品档案后再选择。")} />}</Dialog></>;
+  const openDialog = () => {
+    dialogRevisionRef.current = computeLiveRevision();
+    dialogCapturedRef.current = true;
+    setSelected([...row.productIds]);
+    setOpen(true);
+  };
+  const save = async () => {
+    const boundWsScope = activeWorkspaceScopeRef.current;
+    const boundScope = activeScopeRef.current;
+    const expectedRevision = validRevision(dialogRevisionRef.current);
+    const opts = expectedRevision !== undefined ? { expectedRevision } : undefined;
+    const receipt = kind === 'trend'
+      ? await w.command({ type: 'market.trend.save', payload: { id: row.id, input: { ...(row as MarketTrend), productIds: selected } } }, opts)
+      : kind === 'campaign'
+        ? await w.command({ type: 'market.campaign.save', payload: { id: row.id, input: { ...(row as MarketCampaign), productIds: selected } } }, opts)
+        : await w.command({ type: 'market.lookbook.save', payload: { id: row.id, input: { name: row.name, customerId: (row as MarketLookbook).customerId, productIds: selected, note: row.note, fileIds: row.fileIds } } }, opts);
+    if (activeWorkspaceScopeRef.current === boundWsScope) noteReceiptRevision(receipt, expectedRevision);
+    if (activeScopeRef.current === boundScope) closeDialog();
+  };
+  return <><div className="mist-row mist-module-actions">{row.productIds.map(id => <Button key={id} onClick={() => w.go('products', id)}>{w.market.products.find(p => p.id === id)?.name || '产品档案'}</Button>)}{canWrite && <Button onClick={openDialog}>{uiText("管理关联产品")}</Button>}</div><Dialog open={open} title={uiText("管理关联产品")} onClose={() => { if (!op.busy) closeDialog(); }} footer={<><Button disabled={op.busy} onClick={closeDialog}>{uiText("取消")}</Button><Button variant="primary" loading={op.busy} onClick={() => void op.execute(save)}>{uiText("保存关联")}</Button></>}>{op.error && <Banner tone="bad" title={uiText("关联未保存")}>{op.error}</Banner>}{allowed.length ? <FormGrid cols={1}>{allowed.map(p => <Checkbox key={p.id} label={uiText(`${p.sku} · ${p.name}${p.status === 'archived' ? '（已归档）' : ''}`)} checked={selected.includes(p.id)} disabled={op.busy || p.status === 'archived' && !selected.includes(p.id)} onChange={checked => setSelected(ids => checked ? [...ids, p.id] : ids.filter(id => id !== p.id))} />)}</FormGrid> : <EmptyState title={uiText("没有可关联的产品")} description={uiText("先建立产品档案后再选择。")} />}</Dialog></>;
 }

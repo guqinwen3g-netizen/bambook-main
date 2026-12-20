@@ -12,9 +12,28 @@ import { RecordDisclosure } from './modules/pageKit';
 import { OptionInput } from './OptionInput';
 import { CURRENCIES } from '../runtime/tradeOptions';
 import { usePageFailure } from '../runtime/errorPresentation';
-import {useMistWorkspace} from '../runtime/workspace';
+import * as workspaceRuntime from '../runtime/workspace';
 
-type Props = { state: MistState; dev: MistDev; disabled?: boolean; run: (command: MistCommand) => Promise<unknown> };
+const resolveOptionalWorkspaceHook = (): (() => workspaceRuntime.MistWorkspaceContext | undefined) => {
+  try {
+    if (Object.prototype.hasOwnProperty.call(workspaceRuntime, 'useOptionalMistWorkspace')) {
+      const fn = (workspaceRuntime as Record<string, unknown>).useOptionalMistWorkspace;
+      if (typeof fn === 'function') return fn as () => workspaceRuntime.MistWorkspaceContext | undefined;
+    }
+    if (Object.prototype.hasOwnProperty.call(workspaceRuntime, 'useMistWorkspace')) {
+      const fn = (workspaceRuntime as Record<string, unknown>).useMistWorkspace;
+      if (typeof fn === 'function') return fn as () => workspaceRuntime.MistWorkspaceContext | undefined;
+    }
+  } catch {
+    // Legacy test mocks may omit optional exports behind strict namespace proxies.
+  }
+  return () => undefined;
+};
+const useBillingWorkspaceHook = resolveOptionalWorkspaceHook();
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+
+type Props = { state: MistState; dev: MistDev; disabled?: boolean; run: (command: MistCommand, options?: { expectedRevision?: number }) => Promise<unknown> };
 type Action = 'making' | 'expense' | 'charge' | 'invoice' | 'withdraw' | 'void';
 const money = (amount: number, currency: string) => `${amount.toFixed(2)} ${currency}`;
 const billingRowStyle: React.CSSProperties = { flexWrap: 'wrap', rowGap: 6, columnGap: 10, alignItems: 'center' };
@@ -23,24 +42,82 @@ const billingMetaStyle: React.CSSProperties = { display: 'flex', alignItems: 'ce
 const billingAmountStyle: React.CSSProperties = { whiteSpace: 'nowrap', flexShrink: 0 };
 const billingPillWrapStyle: React.CSSProperties = { display: 'inline-flex', flexShrink: 0, maxWidth: '100%' };
 export function DevBillingCard({ state, dev, disabled, run }: Props) {
-  const incomingAccess=useMistWorkspace().workspace?.developmentIncomingAccess;
+  const ws = useBillingWorkspaceHook();
+  const incomingAccess = ws?.workspace?.developmentIncomingAccess;
   const { go } = useNav(), session = useOptionalMistSession();
+  const workspaceScopeKey = JSON.stringify([session?.sessionKey || session?.user?.id || '', ws?.workspace?.id ?? '']);
+  const scopeKey = JSON.stringify([workspaceScopeKey, dev.id]);
+  const workspaceRevision = validRevision(ws?.workspace?.revision);
   const [action, setAction] = React.useState<Action | null>(null), [selected, setSelected] = React.useState<string[]>([]);
   const [form, setForm] = React.useState({ sampleId: '', version: '*', amount: '', currency: 'USD', description: '', evidence: '', date: today(), number: '' });
   const [voidId, setVoidId] = React.useState('');
   const [fileIds, setFileIds] = React.useState<string[]>([]), [uploading, setUploading] = React.useState(false), [busy, setBusy] = React.useState(false), [failure, setFailure] = React.useState('');
   // Dialog failures stay in the dialog; a failure with no dialog open goes to the shell card.
   usePageFailure('未能保存', action ? '' : failure);
-  const lock = React.useRef(false), live = React.useRef(true);
-  React.useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
-  React.useEffect(() => { setAction(null); setSelected([]); setFailure(''); }, [dev.id]);
+  const lock = React.useRef<object | null>(null), live = React.useRef(false);
+  const workspaceRevisionRef = React.useRef<number | undefined>(workspaceRevision);
+  const activeWorkspaceScopeRef = React.useRef(workspaceScopeKey);
+  const activeScopeRef = React.useRef(scopeKey);
+  const scopeEpochRef = React.useRef(0);
+  const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const dialogRevisionRef = React.useRef<number | undefined>(undefined);
+  const computeLiveRevision = () => {
+    const fromWorkspace = workspaceRevisionRef.current;
+    const fromReceipt = lastReceiptRevisionRef.current;
+    const candidate = fromWorkspace !== undefined && fromReceipt !== undefined ? Math.max(fromWorkspace, fromReceipt) : (fromReceipt ?? fromWorkspace);
+    const consumed = consumedRevisionRef.current;
+    if (candidate !== undefined && consumed !== undefined && candidate <= consumed) return undefined;
+    return candidate;
+  };
+  const noteReceiptRevision = (receipt: unknown, usedRevision: number | undefined) => {
+    if (usedRevision === undefined && workspaceRevisionRef.current === undefined) return;
+    const nextRev = validRevision((receipt as { revision?: unknown } | null)?.revision);
+    if (nextRev !== undefined) {
+      lastReceiptRevisionRef.current = lastReceiptRevisionRef.current === undefined ? nextRev : Math.max(lastReceiptRevisionRef.current, nextRev);
+      if (consumedRevisionRef.current !== undefined && nextRev > consumedRevisionRef.current) consumedRevisionRef.current = undefined;
+      return;
+    }
+    if (usedRevision !== undefined) {
+      consumedRevisionRef.current = consumedRevisionRef.current === undefined ? usedRevision : Math.max(consumedRevisionRef.current, usedRevision);
+    }
+  };
+  React.useEffect(() => { live.current = true; return () => { live.current = false; lock.current = null; }; }, []);
+  React.useLayoutEffect(() => {
+    live.current = true;
+    workspaceRevisionRef.current = workspaceRevision;
+    if (activeWorkspaceScopeRef.current !== workspaceScopeKey) {
+      activeWorkspaceScopeRef.current = workspaceScopeKey;
+      lastReceiptRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+    }
+    if (workspaceRevision !== undefined && consumedRevisionRef.current !== undefined && workspaceRevision > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+    if (activeScopeRef.current !== scopeKey) {
+      activeScopeRef.current = scopeKey;
+      scopeEpochRef.current += 1;
+      dialogRevisionRef.current = undefined;
+      lock.current = null;
+      setBusy(false);
+      setAction(null);
+      setSelected([]);
+      setFileIds([]);
+      setFailure('');
+    }
+  }, [workspaceScopeKey, scopeKey, workspaceRevision]);
   const canWrite = !!session?.hasPermission('products:write'), blocked = !!disabled || busy || uploading;
   const charged = developmentCharged(dev.values) && developmentInitiator(dev.values) !== 'internal';
   const summary = developmentFeeSummary(state, dev), invoices = developmentBillingInvoices(state, dev), stage = developmentBillingStage(state, dev);
   const available = unbilledDevelopmentCharges(state, dev), chosen = available.filter(row => selected.includes(row.id));
   const samples = developmentSamplesOf(state, dev), unrecorded = samples.filter(row => !makingFeeBlocker(state, dev, row.id));
   const update = (key: keyof typeof form, value: string) => setForm(previous => ({ ...previous, [key]: value }));
+  const closeDialog = () => {
+    dialogRevisionRef.current = undefined;
+    setAction(null);
+  };
   const open = (kind: Action, sampleId = unrecorded[0]?.id || '') => {
+    dialogRevisionRef.current = computeLiveRevision();
     const year = today().slice(0, 4), prefix = `DI-${year}-`;
     const next = state.invoices.filter(row => row.code.startsWith(prefix)).reduce((n, row) => {
       const parsed = Number(row.code.slice(prefix.length));
@@ -63,10 +140,23 @@ export function DevBillingCard({ state, dev, disabled, run }: Props) {
     else if (action === 'invoice') command = { type: 'development.billing.issue', payload: { devId: dev.id, chargeIds: chosen.map(row => row.id), number: form.number.trim(), due: form.date, fileIds } };
     else if (action === 'void') command = { type: 'development.charge.void', payload: { devId: dev.id, chargeId: voidId, reason: form.evidence } };
     else command = { type: 'development.billing.withdraw', payload: { devId: dev.id, reason: form.evidence } };
-    lock.current = true; setBusy(true); setFailure('');
-    try { await run(command); if (live.current) { setAction(null); if (action === 'invoice') setSelected([]); } }
-    catch (error) { if (live.current) setFailure(error instanceof Error ? error.message : '未能保存'); }
-    finally { lock.current = false; if (live.current) setBusy(false); }
+    const token = {};
+    const boundEpoch = scopeEpochRef.current;
+    const boundWsScope = activeWorkspaceScopeRef.current;
+    const expectedRevision = validRevision(dialogRevisionRef.current);
+    const submittedAction = action;
+    lock.current = token; setBusy(true); setFailure('');
+    try {
+      const receipt = await (expectedRevision !== undefined ? run(command, { expectedRevision }) : run(command));
+      if (activeWorkspaceScopeRef.current === boundWsScope) noteReceiptRevision(receipt, expectedRevision);
+      if (live.current && scopeEpochRef.current === boundEpoch) {
+        dialogRevisionRef.current = undefined;
+        setAction(null);
+        if (submittedAction === 'invoice') setSelected([]);
+      }
+    }
+    catch (error) { if (live.current && scopeEpochRef.current === boundEpoch) setFailure(error instanceof Error ? error.message : '未能保存'); }
+    finally { if (lock.current === token) lock.current = null; if (live.current && scopeEpochRef.current === boundEpoch) setBusy(false); }
   };
   const title = action === 'making' ? '登记制作费' : action === 'expense' ? '添加额外费用' : action === 'charge' ? '添加客户收费' : action === 'invoice' ? '开具开发发票' : action === 'void' ? '作废收费项' : '撤回原费用申请';
   const versionOptions = [{ value: '*', label: '整案' }, ...dev.versionIds.flatMap(id => { const v = state.versions.find(row => row.id === id); return v ? [{ value: id, label: v.label }] : []; })];
@@ -89,7 +179,7 @@ export function DevBillingCard({ state, dev, disabled, run }: Props) {
         {canWrite && <Button disabled={blocked} onClick={() => open('expense')}>{uiText('添加额外费用')}</Button>}
       </RecordDisclosure>
     </div>
-    <Dialog open={!!action} title={uiText(title)} onClose={() => { if (!blocked) setAction(null); }} footer={<><Button disabled={blocked} onClick={() => setAction(null)}>{uiText('取消')}</Button><Button variant="primary" disabled={blocked || !valid || !canWrite} loading={busy} onClick={() => void submit()}>{uiText(action === 'invoice' ? '确认开票' : action === 'withdraw' ? '确认撤回' : action === 'void' ? '确认作废' : '保存')}</Button></>}>
+    <Dialog open={!!action} title={uiText(title)} onClose={() => { if (!blocked) closeDialog(); }} footer={<><Button disabled={blocked} onClick={closeDialog}>{uiText('取消')}</Button><Button variant="primary" disabled={blocked || !valid || !canWrite} loading={busy} onClick={() => void submit()}>{uiText(action === 'invoice' ? '确认开票' : action === 'withdraw' ? '确认撤回' : action === 'void' ? '确认作废' : '保存')}</Button></>}>
       {failure && <Banner tone="bad" title={uiText('未能保存')}>{failure}</Banner>}
       <FormGrid>
         {action === 'making' && <Field label={uiText('实物')} required><Select aria-label={uiText('实物')} value={form.sampleId} options={unrecorded.map(row => ({ value: row.id, label: `${row.form} ${row.code}` }))} onChange={e => update('sampleId', e.target.value)} /></Field>}

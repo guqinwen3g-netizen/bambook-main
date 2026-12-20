@@ -505,4 +505,44 @@ describe('quotation editor source concurrency',()=>{
   await renderStrict(product.id, 'full');
   expect(host.querySelector('.mist-wizard')).toBeNull();
  });
+
+ it('W149: MarketProductLinks captures open-time expectedRevision (including 0), retains on failure retry, and omits invalid revisions', async () => {
+  const s = bridge.current.state;
+  const p = s.market.products[0];
+  s.market.lookbooks = [{ id: 'lb-lock', name: '锁版本画册', customerId: 'c1', productIds: [], status: 'Draft', preparedAt: null, snapshots: [], fileIds: [], note: '', createdAt: '', updatedAt: '' }];
+  bridge.current.workspace = { id: 'ws-lb', revision: 0 };
+  await mount('marketing', 'lb-lock', 'lookbooks', 'full');
+  await click('管理关联产品');
+  // Background revision bump while dialog stays open must keep open-time revision 0
+  bridge.current.workspace = { id: 'ws-lb', revision: 5 };
+  await reroute('marketing', 'lb-lock', 'lookbooks', 'full');
+  const box = document.body.querySelector('input[type="checkbox"]') as HTMLInputElement;
+  expect(box).toBeTruthy();
+  await act(async () => box.click());
+  bridge.current.run.mockRejectedValueOnce(new Error('画册冲突'));
+  await click('保存关联');
+  expect(bridge.current.run).toHaveBeenLastCalledWith(
+   expect.objectContaining({ type: 'market.lookbook.save', payload: expect.objectContaining({ id: 'lb-lock' }) }),
+   { expectedRevision: 0 },
+  );
+
+  // Retry preserves original open-time revision 0
+  bridge.current.run.mockResolvedValueOnce({ requestId: 'lb-1', revision: 6, result: { id: 'lb-lock' } });
+  await click('保存关联');
+  expect(bridge.current.run).toHaveBeenLastCalledWith(
+   expect.objectContaining({ type: 'market.lookbook.save', payload: expect.objectContaining({ id: 'lb-lock', input: expect.objectContaining({ productIds: [p.id] }) }) }),
+   { expectedRevision: 0 },
+  );
+
+  // Scope switch clears monotonic receipt; invalid revision (-5) stays single-arg
+  bridge.current.workspace = { id: 'ws-lb-2', revision: -5 };
+  await reroute('marketing', 'lb-lock', 'lookbooks', 'full');
+  await click('管理关联产品');
+  bridge.current.run.mockResolvedValueOnce({ requestId: 'lb-2', result: { id: 'lb-lock' } });
+  await click('保存关联');
+  expect(bridge.current.run).toHaveBeenLastCalledWith(
+   expect.objectContaining({ type: 'market.lookbook.save', payload: expect.objectContaining({ id: 'lb-lock' }) }),
+  );
+  expect(bridge.current.run.mock.calls.at(-1)?.length).toBe(1);
+ });
 });

@@ -27,6 +27,9 @@ export function buildPlatformReport(state: NonNullable<ReturnType<typeof useMist
 type DashboardTab = 'overview' | 'team';
 
 /** 业务全景；业务主管（客户管理主管权限）与所有者多一个“团队”页签，看下属名下在手的事并督办。 */
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+
 export function DashboardPage() {
   const w = usePlatform();
   const owner = w.workspace?.access?.canManageCompany ?? w.workspace?.access?.role === 'owner', canTeam = owner || w.session.hasPermission('relations:admin');
@@ -40,7 +43,7 @@ export function DashboardPage() {
       { value: 'overview', label: '业务全景', guideKey: 'dashboard.tab.overview', guideLabel: uiText('业务全景') },
       { value: 'team', label: '团队', guideKey: 'dashboard.tab.team', guideLabel: uiText('团队') },
     ]} /></div>}
-    {tab === 'team' ? (w.state ? <TeamBoard state={w.state} members={members} viewer={viewer} can={w.session.hasPermission('relations:admin')} busy={w.loading || w.saving || !!w.pending} run={c => w.isCurrent() ? w.run(c) : Promise.resolve(undefined)} go={(view, id, extra) => w.go(view as any, id, extra as any)} key={weekly ? 'weekly' : 'team'} initialMode={weekly ? 'week' : 'now'} initialWeek={weekly ? addBusinessDays(weekStartOf(platformToday()), -7) : undefined} /> : <EmptyState title={uiText("正在读取团队数据")} compact />) : <DashboardOverview />}
+    {tab === 'team' ? (w.state ? <TeamBoard state={w.state} members={members} viewer={viewer} can={w.session.hasPermission('relations:admin')} busy={w.loading || w.saving || !!w.pending} run={(c, options?: { expectedRevision?: number }) => { if (!w.isCurrent()) return Promise.resolve(undefined); const expectedRevision = validRevision(options?.expectedRevision); return expectedRevision !== undefined ? w.run(c, { expectedRevision }) : w.run(c); }} go={(view, id, extra) => w.go(view as any, id, extra as any)} key={weekly ? 'weekly' : 'team'} initialMode={weekly ? 'week' : 'now'} initialWeek={weekly ? addBusinessDays(weekStartOf(platformToday()), -7) : undefined} /> : <EmptyState title={uiText("正在读取团队数据")} compact />) : <DashboardOverview />}
   </MistPage>;
 }
 

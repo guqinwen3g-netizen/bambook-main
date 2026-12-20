@@ -900,3 +900,92 @@ it('W81-Fix-B red-team: clears uncertain deadlock on false/deterministic recover
     host.remove();
   }
 });
+
+describe('W149 AgentProposalDialog single proposal expectedRevision locking', () => {
+  const mkProposal = (id: string) => ({
+    id,
+    state: 'pending' as const,
+    owner: '测试员',
+    ownerId: 'u1',
+    createdAt: '2026-10-16T08:00:00Z',
+    summary: [`提议 ${id}`],
+    command: { type: 'development.saveDraft', payload: { draftId: 'd1', name: '样衣草稿' } },
+  });
+
+  it('captures open-time expectedRevision (including 0), retains on failure retry, re-captures on proposal switch, respects consumed > rule, and omits invalid revisions', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    let rev: number | undefined = 0;
+    const getRevision = () => rev;
+    const run = vi.fn();
+    const onDone = vi.fn();
+    const onClose = vi.fn();
+    const render = (proposal: ReturnType<typeof mkProposal> | undefined, scopeKey = 'ws-a:u1') => {
+      const node = <React.StrictMode><MistRoot><AgentProposalDialog proposal={proposal as any} scopeKey={scopeKey} run={run} getRevision={getRevision} onDone={onDone} onClose={onClose} /></MistRoot></React.StrictMode>;
+      return act(async () => { root.render(node); });
+    };
+    const clickBtn = (name: string) => act(async () => {
+      Array.from(document.body.querySelectorAll('button')).find(b => b.textContent?.trim() === name)!.click();
+    });
+    try {
+      // 1) StrictMode double mount + revision 0 captured at open, background bump to 3 ignored while open
+      await render(mkProposal('p-zero'), 'ws-a:u1');
+      rev = 3;
+      await render(mkProposal('p-zero'), 'ws-a:u1');
+      run.mockRejectedValueOnce(new Error('临时校验失败'));
+      await clickBtn('确认执行');
+      expect(run).toHaveBeenLastCalledWith({ type: 'agent.proposal.confirm', payload: { id: 'p-zero' } }, { expectedRevision: 0 });
+      expect(onClose).not.toHaveBeenCalled();
+
+      // 2) Failure retains original open-time revision (0) on retry; success without receipt revision consumes 0
+      run.mockResolvedValueOnce(undefined);
+      await clickBtn('确认执行');
+      expect(run).toHaveBeenLastCalledWith({ type: 'agent.proposal.confirm', payload: { id: 'p-zero' } }, { expectedRevision: 0 });
+      expect(onDone).toHaveBeenCalledTimes(1);
+
+      // 3) Reopening at same stale consumed revision (0) omits expectedRevision; strictly greater (4) clears consumed and sends 4
+      rev = 0;
+      await render(mkProposal('p-stale'), 'ws-a:u1');
+      run.mockResolvedValueOnce({ revision: 5 });
+      await clickBtn('拒绝');
+      expect(run).toHaveBeenLastCalledWith({ type: 'agent.proposal.reject', payload: { id: 'p-stale' } }, undefined);
+
+      // 4) Next proposal sees monotonic receipt revision 5 even if parent prop is still 4
+      rev = 4;
+      await render(mkProposal('p-mono'), 'ws-a:u1');
+      run.mockResolvedValueOnce({ revision: 6 });
+      await clickBtn('确认执行');
+      expect(run).toHaveBeenLastCalledWith({ type: 'agent.proposal.confirm', payload: { id: 'p-mono' } }, { expectedRevision: 5 });
+
+      // 5) Scope switch resets monotonic receipt & consumed refs; invalid revisions (-1 / NaN) stay single-arg
+      rev = -1 as number;
+      await render(mkProposal('p-neg'), 'ws-b:u1');
+      run.mockResolvedValueOnce(undefined);
+      await clickBtn('确认执行');
+      expect(run).toHaveBeenLastCalledWith({ type: 'agent.proposal.confirm', payload: { id: 'p-neg' } }, undefined);
+
+      rev = 2;
+      await render(mkProposal('p-two'), 'ws-b:u1');
+      run.mockResolvedValueOnce(undefined);
+      await clickBtn('确认执行');
+      expect(run).toHaveBeenLastCalledWith({ type: 'agent.proposal.confirm', payload: { id: 'p-two' } }, { expectedRevision: 2 });
+
+      // 6) Consumed 2: reopen at 2 omits; advance strictly to 3 sends 3
+      rev = 2;
+      await render(mkProposal('p-consumed'), 'ws-b:u1');
+      run.mockResolvedValueOnce(undefined);
+      await clickBtn('确认执行');
+      expect(run).toHaveBeenLastCalledWith({ type: 'agent.proposal.confirm', payload: { id: 'p-consumed' } }, undefined);
+
+      rev = 3;
+      await render(mkProposal('p-fresh'), 'ws-b:u1');
+      run.mockResolvedValueOnce(undefined);
+      await clickBtn('确认执行');
+      expect(run).toHaveBeenLastCalledWith({ type: 'agent.proposal.confirm', payload: { id: 'p-fresh' } }, { expectedRevision: 3 });
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
+  });
+});

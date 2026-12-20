@@ -104,6 +104,9 @@ export function formatAssistantErrorNotice(error: string): string {
   return `${localizedError}${sep}${suffix}`;
 }
 
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+
 export function AssistantPage() {
   useInterfaceLanguage();
   const nav = useNav(), tasksOpen = nav.route.section === 'tasks' || nav.route.section === 'agent';
@@ -112,10 +115,47 @@ export function AssistantPage() {
   const originTaskId = nav.route.section === 'task-origin' ? nav.route.id : undefined;
   const w = usePlatform(), [kind, setKind] = React.useState('orders'), [query, setQuery] = React.useState(''), [editor, setEditor] = useRouteDraft<ModuleEditorSpec | null>(null);
   const scope = w.session.sessionKey + ':' + (w.workspace?.id ?? '');
+  const workspaceScopeKey = JSON.stringify([w.session.sessionKey || w.session.user?.id || '', w.workspace?.id ?? '']);
+  const workspaceRevision = validRevision(w.workspace?.revision);
+  const workspaceRevisionRef = React.useRef<number | undefined>(workspaceRevision);
+  const activeWorkspaceScopeRef = React.useRef(workspaceScopeKey);
+  const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const draftDialogRevisionRef = React.useRef<number | undefined>(undefined);
+  const computeLiveRevision = React.useCallback(() => {
+    const fromWorkspace = workspaceRevisionRef.current;
+    const fromReceipt = lastReceiptRevisionRef.current;
+    const candidate = fromWorkspace !== undefined && fromReceipt !== undefined ? Math.max(fromWorkspace, fromReceipt) : (fromReceipt ?? fromWorkspace);
+    const consumed = consumedRevisionRef.current;
+    if (candidate !== undefined && consumed !== undefined && candidate <= consumed) return undefined;
+    return candidate;
+  }, []);
+  const noteReceiptRevision = React.useCallback((receipt: unknown, usedRevision: number | undefined) => {
+    if (usedRevision === undefined && workspaceRevisionRef.current === undefined) return;
+    const nextRev = validRevision((receipt as { revision?: unknown } | null)?.revision);
+    if (nextRev !== undefined) {
+      lastReceiptRevisionRef.current = lastReceiptRevisionRef.current === undefined ? nextRev : Math.max(lastReceiptRevisionRef.current, nextRev);
+      if (consumedRevisionRef.current !== undefined && nextRev > consumedRevisionRef.current) consumedRevisionRef.current = undefined;
+      return;
+    }
+    if (usedRevision !== undefined) {
+      consumedRevisionRef.current = consumedRevisionRef.current === undefined ? usedRevision : Math.max(consumedRevisionRef.current, usedRevision);
+    }
+  }, []);
   const storageScope = stableAssistantStorageScope(w.session.user?.id, w.workspace?.id);
   React.useLayoutEffect(() => {
     bindSubmissionStorageScope(scope, storageScope);
-  }, [scope, storageScope]);
+    workspaceRevisionRef.current = workspaceRevision;
+    if (activeWorkspaceScopeRef.current !== workspaceScopeKey) {
+      activeWorkspaceScopeRef.current = workspaceScopeKey;
+      lastReceiptRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+      draftDialogRevisionRef.current = undefined;
+    }
+    if (workspaceRevision !== undefined && consumedRevisionRef.current !== undefined && workspaceRevision > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+  }, [scope, storageScope, workspaceScopeKey, workspaceRevision]);
   const { question, setQuestion, selected, setSelected, messages, setMessages, files, setFiles, attachmentRefs, setAttachmentRefs, inactiveDrafts, switchDraft, clearDraft } = useAssistantConversation(scope, storageScope);
   const [configuration, setConfiguration] = React.useState<{ configured: boolean; models?: string[]; subscription?: { provider: 'chatgpt'; connected: boolean } } | null>(null), [checking, setChecking] = React.useState(false), [busy, setBusy] = React.useState(false), [error, setError] = useRouteDraft(''), [attachmentError, setAttachmentError] = React.useState('');
   const [interruptedReplies, setInterruptedReplies] = React.useState<Record<string, { question: string; sourceIds: string[]; reason: 'stopped' | 'disconnected'; detail?: string }>>({});
@@ -828,7 +868,26 @@ export function AssistantPage() {
     setAttachmentError('');
     field.current?.focus();
   };
-  const draft = (content: string) => setEditor({ title: '保存可审阅草稿', fields: [platformField('title', '标题'), platformField('orderId', '关联订单', 'select', { required: false, options: [{ value: '', label: '不关联订单' }, ...platformOrderOptions(w.state)] }), platformField('content', '草稿内容', 'textarea')], initialValues: { title: '', orderId: '', content }, submit: v => w.command({ type: 'platform.assistant.saveDraft', payload: { title: platformStr(v, 'title'), content: platformStr(v, 'content'), orderId: platformStr(v, 'orderId') } }) });
+  const draft = (content: string) => {
+    const openRevision = computeLiveRevision();
+    const boundWsScope = activeWorkspaceScopeRef.current;
+    draftDialogRevisionRef.current = openRevision;
+    setEditor({
+      title: '保存可审阅草稿',
+      fields: [platformField('title', '标题'), platformField('orderId', '关联订单', 'select', { required: false, options: [{ value: '', label: '不关联订单' }, ...platformOrderOptions(w.state)] }), platformField('content', '草稿内容', 'textarea')],
+      initialValues: { title: '', orderId: '', content },
+      submit: async v => {
+        const expectedRevision = validRevision(draftDialogRevisionRef.current);
+        const cmd = { type: 'platform.assistant.saveDraft' as const, payload: { title: platformStr(v, 'title'), content: platformStr(v, 'content'), orderId: platformStr(v, 'orderId') } };
+        const receipt = await (expectedRevision !== undefined ? w.command(cmd, { expectedRevision }) : w.command(cmd));
+        if (activeWorkspaceScopeRef.current === boundWsScope) {
+          noteReceiptRevision(receipt, expectedRevision);
+          draftDialogRevisionRef.current = undefined;
+        }
+        return receipt;
+      },
+    });
+  };
   const saved = w.platform?.assistantDrafts ?? [];
   const status = cowork.checkingAvailability ? <Pill tone="neutral">{uiText('正在检查任务服务')}</Pill> : taskThreadOffline ? <Pill tone="warn">{uiText("任务服务暂不可用")}</Pill> : configuration?.configured ? <Pill tone="ai">{uiText(configuration.subscription?.connected ? '平台模型已连接' : '服务器模型已配置')}</Pill> : configuration ? <Pill tone="warn">{uiText("模型未连接")}</Pill> : <Pill>{uiText(checking ? '正在读取模型配置' : '尚未核实模型配置')}</Pill>;
   const hint = selected.length ? ui`已引用 ${selected.length} / 12 个来源` : '';
@@ -842,10 +901,13 @@ export function AssistantPage() {
   const decide = async (id: string, confirm: boolean) => {
     if (proposalActionRef.current || w.saving || w.pending || w.pendingCreate || !w.isCurrent()) return;
     const token = {};
+    const boundWsScope = activeWorkspaceScopeRef.current;
+    const expectedRevision = computeLiveRevision();
     proposalActionRef.current = token;
     try {
-      await w.run({ type: confirm ? 'agent.proposal.confirm' : 'agent.proposal.reject', payload: { id } },
-        { expectedRevision: w.workspace?.revision });
+      const cmd = { type: confirm ? 'agent.proposal.confirm' as const : 'agent.proposal.reject' as const, payload: { id } };
+      const receipt = await (expectedRevision !== undefined ? w.run(cmd, { expectedRevision }) : w.run(cmd));
+      if (activeWorkspaceScopeRef.current === boundWsScope) noteReceiptRevision(receipt, expectedRevision);
       if (live.current !== scope || !w.isCurrent()) return;
       if (liveConversation.current === conversationId) toast(uiText(confirm ? '已确认，小竹继续办理' : '已拒绝'));
       void cowork.reload();
@@ -1001,7 +1063,7 @@ export function AssistantPage() {
     : '';
   const composer = <XiaozhuComposer value={question} onChange={setQuestion} onSend={() => void send()} onLatest={hasThread && !atBottom ? returnToLatest : undefined} ready={ready} busy={viewBusy} working={!!composerStopTask} stopping={!!composerStopTask && cowork.controls[composerStopTask.id]?.busy} onStop={active.current ? () => active.current?.abort() : composerStopTask ? () => void cowork.cancel(composerStopTask) : undefined} sources={selected} onRemoveSource={toggle} onAttach={() => setPicker(true)} files={files} onAddFiles={cowork.available ? addFiles : undefined} onRemoveFile={index => { setFiles(files.filter((_, i) => i !== index)); setAttachmentError(''); }} attachmentRefs={attachmentRefs.map(ref => restrictedTaskIds.has(ref.taskId) ? { ...ref, name: uiText('原件读取权限已变化') } : ref)} onRemoveAttachmentRef={fileId => { setAttachmentRefs(refs => refs.filter(ref => ref.fileId !== fileId)); setAttachmentError(''); }} voice={voice} voiceAvailable={cowork.available && (!cowork.loading && !cowork.error || inCall)} field={field} placeholder={uiText(canChat ? '问小竹，或交代一件事' : '当前账号无模型助手权限')} disabled={!canChat} />;
   const leftNav = <XiaozhuNav conversations={conversations} activeId={conversationId} onSelect={openConversation} onNew={newConversation} confirmCount={proposals.length} runningCount={running} ruleCount={automationRules.rules.filter(r => r.enabled).length} draftCount={saved.length} onOpenConfirm={() => { setNavDrawer(false); setConfirmOpen(true); }} onOpenTasks={() => { setNavDrawer(false); nav.go('assistant', undefined, { section: 'tasks' }); }} onOpenRules={() => { setNavDrawer(false); setAutomations(true); }} onOpenDrafts={() => { setNavDrawer(false); setDrafts(true); }} unread={unread} renaming={renaming?.startsWith('nav:') ? renaming.slice(4) : undefined} setRenaming={id => setRenaming(id ? 'nav:' + id : undefined)} onRename={rename} onRemove={id => { setRemoveError(''); setRemoving(id); }} hasMore={cowork.hasMore} loadingMore={cowork.loadingMore} moreError={cowork.moreError} onLoadMore={() => void cowork.loadMore()} />;
-  return <MistPage><PlatformErrorNotice inlinePending={pendingProposalVisible} /><XiaozhuAutomations key={scope} scopeKey={scope} storageScope={storageScope} open={rulesOpen} onClose={() => { setAutomations(false); setAutomationSeed(''); if (rulesRoute) nav.go('assistant'); }} workspaceId={w.workspace?.id} seed={automationSeed} newRule={newRule} returnRuleId={rulesRoute ? nav.route.id : undefined} canChat={canChat} /><XiaozhuTasks refreshSignal={cowork.tasks.length} open={tasksOpen} onClose={() => nav.go('assistant')} onTaskUpdate={cowork.applyTaskUpdate} /><AgentProposalDialog incomingAccess={w.workspace?.developmentIncomingAccess} referenceAccess={w.workspace?.developmentReferenceAccess} taskClosePlans={w.workspace?.developmentTaskClosePlans} commercialSampleLoanSources={w.workspace?.commercialSampleLoanSources} canConfirmShippingBasis={w.session.hasPermission('products:write')} state={w.state} scopeKey={attachmentScope} onRejection={w.dismissError} proposal={proposals.find(p => p.id === proposalId)} onClose={() => setProposalId('')} run={(command, options) => w.run(command, options)} pendingRequestId={pendingProposalId === proposalId ? w.pending?.requestId : undefined} pendingDecision={pendingProposalId !== proposalId ? undefined : pendingCommand?.type === 'agent.proposal.reject' ? 'reject' : 'confirm'}
+  return <MistPage><PlatformErrorNotice inlinePending={pendingProposalVisible} /><XiaozhuAutomations key={scope} scopeKey={scope} storageScope={storageScope} open={rulesOpen} onClose={() => { setAutomations(false); setAutomationSeed(''); if (rulesRoute) nav.go('assistant'); }} workspaceId={w.workspace?.id} seed={automationSeed} newRule={newRule} returnRuleId={rulesRoute ? nav.route.id : undefined} canChat={canChat} /><XiaozhuTasks refreshSignal={cowork.tasks.length} open={tasksOpen} onClose={() => nav.go('assistant')} onTaskUpdate={cowork.applyTaskUpdate} /><AgentProposalDialog incomingAccess={w.workspace?.developmentIncomingAccess} referenceAccess={w.workspace?.developmentReferenceAccess} taskClosePlans={w.workspace?.developmentTaskClosePlans} commercialSampleLoanSources={w.workspace?.commercialSampleLoanSources} canConfirmShippingBasis={w.session.hasPermission('products:write')} state={w.state} scopeKey={attachmentScope} onRejection={w.dismissError} proposal={proposals.find(p => p.id === proposalId)} onClose={() => setProposalId('')} run={(command, options) => w.run(command, options)} getRevision={computeLiveRevision} pendingRequestId={pendingProposalId === proposalId ? w.pending?.requestId : undefined} pendingDecision={pendingProposalId !== proposalId ? undefined : pendingCommand?.type === 'agent.proposal.reject' ? 'reject' : 'confirm'}
     onReplayOriginal={async requestId => !!await w.recover({ requestId })}
     onRecoverOriginal={async requestId => !!await w.recover({ requestId, receiptOnly: true })} onDone={message => { toast(uiText(message)); void cowork.reload(); }} />
     <Drawer open={navDrawer} onClose={() => setNavDrawer(false)} title={uiText('对话列表')} tone="ai">{leftNav}</Drawer>
@@ -1102,6 +1164,6 @@ export function AssistantPage() {
       onClose={() => setTaskPreview(undefined)}
       load={() => w.readTaskAttachment(previewTask.id, previewFile)}
       onDownload={() => w.downloadTaskAttachment(previewTask.id, previewFile)} />}
-    <ModuleEditorDialog spec={editor} onClose={() => setEditor(null)} />
+    <ModuleEditorDialog spec={editor} onClose={() => { draftDialogRevisionRef.current = undefined; setEditor(null); }} />
   </MistPage>;
 }

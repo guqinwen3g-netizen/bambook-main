@@ -897,3 +897,63 @@ it('W104: sorts full receipt and invoice lists before pagination and uses mutex 
   expect(invRows()[0].textContent).toContain('INV-MAX-22');
   expect(invRows()[0].textContent).toContain('888,888.00');
 });
+
+it('W149: locks open-time expectedRevision (including 0) for dialogs, retains on failure retry, advances via receipt, consumes stale revisions, and omits invalid revisions', async () => {
+  const run = store.value.run;
+  store.value.workspace = { id: 'space-a', ownerId: 'owner-a', revision: 0 };
+  render();
+
+  // 1) Open receipt drawer at revision 0; background bump to 5 ignored while open
+  await click('登记到账');
+  store.value.workspace = { id: 'space-a', ownerId: 'owner-a', revision: 5 };
+  render();
+  input('付款方', '测试付款方');
+  input('到账金额', '100');
+  run.mockRejectedValueOnce(new Error('临时错误'));
+  await click('保存收款');
+  expect(run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'finance.importReceipts' }),
+    { expectedRevision: 0 },
+  );
+
+  // 2) Failure retains drawer and original revision 0 on retry; receipt advances monotonic revision to 6
+  run.mockResolvedValueOnce({ requestId: 'req-1', revision: 6, result: { imported: 0 } });
+  await click('保存收款');
+  expect(run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'finance.importReceipts' }),
+    { expectedRevision: 0 },
+  );
+
+  // 3) Inline confirm uses live monotonic revision 6 even while prop is 5; missing receipt revision consumes 6
+  await act(async () => getByRole(host, 'radio', { name: /INV-EUR/ }).click());
+  run.mockResolvedValueOnce({ requestId: 'req-2', result: {} });
+  await click('确认核销');
+  expect(run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'finance.reconcile' }),
+    { expectedRevision: 6 },
+  );
+
+  // 4) Stale revision 6 omitted; strictly greater 7 clears consumed and sends 7
+  store.value.workspace = { id: 'space-a', ownerId: 'owner-a', revision: 6 };
+  render();
+  run.mockResolvedValueOnce({ requestId: 'req-3', result: {} });
+  await click('确认核销');
+  expect(run.mock.calls.at(-1)?.length).toBe(1);
+
+  store.value.workspace = { id: 'space-a', ownerId: 'owner-a', revision: 7 };
+  render();
+  run.mockResolvedValueOnce({ requestId: 'req-4', result: {} });
+  await click('确认核销');
+  expect(run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'finance.reconcile' }),
+    { expectedRevision: 7 },
+  );
+
+  // 5) Scope switch clears consumed/monotonic refs; invalid revision (-1) stays single-arg
+  store.value.workspace = { id: 'space-b', ownerId: 'owner-b', revision: -1 };
+  render();
+  await act(async () => getByRole(host, 'radio', { name: /INV-EUR/ }).click());
+  run.mockResolvedValueOnce({ requestId: 'req-5', result: {} });
+  await click('确认核销');
+  expect(run.mock.calls.at(-1)?.length).toBe(1);
+});

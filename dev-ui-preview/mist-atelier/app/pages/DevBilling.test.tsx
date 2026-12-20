@@ -7,7 +7,8 @@ import { DevBillingCard } from './DevBilling';
 import { Nav } from '../nav';
 import type { MistDev, MistState } from '../../../../server/src/shared/mistWorkspace';
 
-vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => ({ workspace: {} }) }));
+const workspaceBridge = vi.hoisted(() => ({ current: { workspace: {} as Record<string, any> } }));
+vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => workspaceBridge.current }));
 vi.mock('../runtime/auth', () => ({
   useOptionalMistSession: () => ({ user: { id: 'sales-1', displayName: '顾言' }, hasPermission: () => true }),
 }));
@@ -17,6 +18,7 @@ const go = vi.fn();
 
 beforeEach(() => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  workspaceBridge.current = { workspace: {} };
   go.mockReset();
   host = document.createElement('div');
   document.body.append(host);
@@ -144,5 +146,114 @@ describe('DevBillingCard row layout polish', () => {
     const extraAmount = getByText(host, '45.00 CNY') as HTMLElement;
     expect(extraAmount.style.whiteSpace).toBe('nowrap');
     expect(extraAmount.parentElement!.style.overflowWrap).toBe('anywhere');
+  });
+});
+
+describe('W149 DevBillingCard expectedRevision locking', () => {
+  const fill = (label: string, value: string) => {
+    const el = document.body.querySelector(`[aria-label="${label}"]`) as HTMLInputElement | HTMLTextAreaElement;
+    expect(el).toBeTruthy();
+    act(() => {
+      const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(el, value);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+  const clickBtn = (name: string) => act(async () => {
+    const btn = Array.from(document.body.querySelectorAll('button')).find(b => b.textContent?.trim() === name) as HTMLButtonElement | undefined;
+    expect(btn).toBeTruthy();
+    btn!.click();
+  });
+
+  it('captures open-time revision (including 0), retains on failure retry, advances via receipt, consumes on missing receipt revision, and strips invalid revisions', async () => {
+    const { dev, state } = fixture();
+    const run = vi.fn();
+    const draw = () => {
+      const node = (
+        <React.StrictMode>
+          <Nav.Provider value={{ route: { view: 'development/detail', id: dev.id }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+            <DevBillingCard state={state} dev={dev} run={run} />
+          </Nav.Provider>
+        </React.StrictMode>
+      );
+      return act(async () => { root!.render(node); });
+    };
+
+    // 1) Open at revision 0 under StrictMode, background bump to 5 ignored while dialog stays open
+    workspaceBridge.current = { workspace: { id: 'ws-1', revision: 0 } };
+    await draw();
+    await clickBtn('添加收费项');
+    workspaceBridge.current = { workspace: { id: 'ws-1', revision: 5 } };
+    await draw();
+    fill('收费内容', '二轮加急打样费');
+    fill('金额', '120');
+    fill('收费约定依据', '客户邮件确认');
+    run.mockRejectedValueOnce(new Error('校验未通过'));
+    await clickBtn('保存');
+    expect(run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'development.charge.add' }),
+      { expectedRevision: 0 },
+    );
+
+    // 2) Failure retains dialog and original revision (0) on retry; receipt advances monotonic revision to 6
+    run.mockResolvedValueOnce({ revision: 6 });
+    await clickBtn('保存');
+    expect(run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'development.charge.add' }),
+      { expectedRevision: 0 },
+    );
+
+    // 3) Reopen sees monotonic 6 even when prop is still 5; success without receipt consumes 6
+    await clickBtn('添加收费项');
+    fill('收费内容', '色样加急费');
+    fill('金额', '60');
+    fill('收费约定依据', '确认函');
+    run.mockResolvedValueOnce(undefined);
+    await clickBtn('保存');
+    expect(run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'development.charge.add' }),
+      { expectedRevision: 6 },
+    );
+
+    // 4) Same stale revision (6) is omitted; strictly greater (7) clears consumed and sends 7
+    workspaceBridge.current = { workspace: { id: 'ws-1', revision: 6 } };
+    await draw();
+    await clickBtn('添加收费项');
+    fill('收费内容', '补充测试费');
+    fill('金额', '30');
+    fill('收费约定依据', '口头确认');
+    run.mockResolvedValueOnce(undefined);
+    await clickBtn('保存');
+    expect(run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'development.charge.add' }),
+    );
+    expect(run.mock.calls.at(-1)?.length).toBe(1);
+
+    workspaceBridge.current = { workspace: { id: 'ws-1', revision: 7 } };
+    await draw();
+    await clickBtn('添加收费项');
+    fill('收费内容', '新版确认费');
+    fill('金额', '45');
+    fill('收费约定依据', '补充邮件');
+    run.mockResolvedValueOnce(undefined);
+    await clickBtn('保存');
+    expect(run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'development.charge.add' }),
+      { expectedRevision: 7 },
+    );
+
+    // 5) Workspace switch closes open dialog & invalid revision stays single-arg
+    await clickBtn('添加收费项');
+    expect(document.body.querySelector('[role="dialog"]')).toBeTruthy();
+    workspaceBridge.current = { workspace: { id: 'ws-2', revision: -3 } };
+    await draw();
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+    await clickBtn('添加收费项');
+    fill('收费内容', '跨公司新费用');
+    fill('金额', '50');
+    fill('收费约定依据', '合同');
+    run.mockResolvedValueOnce(undefined);
+    await clickBtn('保存');
+    expect(run.mock.calls.at(-1)?.length).toBe(1);
   });
 });
