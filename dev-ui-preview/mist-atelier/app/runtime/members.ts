@@ -36,7 +36,12 @@ export function memberSelectOptions(members: MistMemberOption[], options: { grou
   const current = options.current;
   if (current?.id && !rows.some(r => r.value === current.id)) {
     const member = members.find(m => m.id === current.id);
-    rows.unshift({ value: current.id, label: `${current.name || member?.name || current.id}${uiText('（已不在本公司）')}`, preserveLabel: true });
+    const suffix = uiText('（已不在本公司）');
+    rows.unshift({
+      value: current.id,
+      label: `${current.name || member?.name || current.id}${suffix.startsWith('(') ? ' ' : ''}${suffix}`,
+      preserveLabel: true,
+    });
   }
   return rows;
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { MistState } from '../../../../server/src/shared/mistWorkspace';
+import { readDevice } from '../../../../services/devicePreferences';
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import { workspaceMembers, memberSelectOptions, defaultMemberId } from './members';
 
@@ -48,17 +49,23 @@ it('sets preserveLabel on all member options and translates former-member suffix
     { value: 'm-4', label: '订单管理 · m-4', preserveLabel: true },
   ]);
 
+  const prevLocale = readDevice('locale');
   try {
     await ensureEnglishCatalogue();
     setInterfaceLanguage('en-US');
     expect(memberSelectOptions(people, { current: { id: 'former-1', name: '确认关闭' } })).toEqual([
-      { value: 'former-1', label: '确认关闭(No Longer in This Company)', preserveLabel: true },
+      { value: 'former-1', label: '确认关闭 (No Longer in This Company)', preserveLabel: true },
       { value: 'm-1', label: '确认关闭', preserveLabel: true },
       { value: 'm-2', label: '财务报表', preserveLabel: true },
       { value: 'm-3', label: '订单管理 · m-3', preserveLabel: true },
       { value: 'm-4', label: '订单管理 · m-4', preserveLabel: true },
     ]);
+    expect(memberSelectOptions(people, { current: { id: 'former-2', name: 'Alice' } })[0]).toEqual({
+      value: 'former-2',
+      label: 'Alice (No Longer in This Company)',
+      preserveLabel: true,
+    });
   } finally {
-    setInterfaceLanguage('zh-CN');
+    setInterfaceLanguage(prevLocale);
   }
 });
