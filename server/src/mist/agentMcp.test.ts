@@ -7,7 +7,7 @@ import path from 'node:path';
 import { createMistLocalRuntime } from './local';
 import { createMistServer } from './server';
 import { AGENT_DELEGATION_HEADER as HEADER } from './agentDelegation';
-import { agentCommandSensitivity, assertNoDangerousKeys, COMMANDS_MAX_BYTES, formatTaskToolsForPrompt, GET_ORDERS_MAX_BYTES, handleMcpMessage, isFileTextValidationError, MCP_BATCH_MAX, MCP_BATCH_RESPONSE_MAX_BYTES, MCP_MAX_ID_LENGTH, taskMcpTools, truncateStringToJsonBytes, type McpRepository } from './agentMcp';
+import { actorToolCacheKey, agentCommandSensitivity, assertNoDangerousKeys, COMMANDS_MAX_BYTES, formatTaskToolsForPrompt, GET_ORDERS_MAX_BYTES, handleMcpMessage, isFileTextValidationError, MCP_BATCH_MAX, MCP_BATCH_RESPONSE_MAX_BYTES, MCP_MAX_ID_LENGTH, taskMcpTools, truncateStringToJsonBytes, type McpRepository } from './agentMcp';
 import { agentCommandRisk } from '../shared/mistAgentProposals';
 import { MistApiError } from './errors';
 import { MIST_COMMAND_CATALOG } from './agentCommandCatalog';
@@ -1878,6 +1878,7 @@ describe('Wave 31 MCP Streamable HTTP 协议兼容、批量请求、会话关闭
     expect(restrictedPrompt.length).toBeLessThan(restrictedSize);
     expect(restrictedPrompt).toContain('order');
     expect(restrictedPrompt).not.toContain('payable_bill');
+    expect(restrictedPrompt).toContain('关联目标类型，可选（取值见可用对象类型）');
 
     // Empty scopes hide object-read tools rather than emitting an invalid empty enum.
     const emptyActor = {
@@ -1893,7 +1894,7 @@ describe('Wave 31 MCP Streamable HTTP 协议兼容、批量请求、会话关闭
     expect(emptyNames).toEqual(['bambook_commands', 'bambook_manual', 'bambook_audit', 'bambook_file_text', 'bambook_task']);
     expect(formatTaskToolsForPrompt(emptyActor)).not.toContain('可用对象类型：');
 
-    // Unhydrated service key placeholder with narrow ceiling respects ceiling instead of dropping all tools or widening.
+    // Fail-closed: authorizationLoaded=true with empty roles/permissions NEVER expands via permissionCeiling alone.
     const unhydratedServiceActor = {
       userId: 'u-svc',
       actorKind: 'agent',
@@ -1906,9 +1907,37 @@ describe('Wave 31 MCP Streamable HTTP 协议兼容、批量请求、会话关闭
       agentServiceLease: { id: 'svc-1', workspaceId: 'ws-1', hash: 'h', ownerId: 'u-svc', issuedAt: 1, expiresAt: 2 },
     } as any;
     const svcTools = taskMcpTools(unhydratedServiceActor);
-    expect(svcTools.map(t => t.name)).toContain('bambook_get_orders');
-    expect(svcTools.map(t => t.name)).not.toContain('bambook_fabric_cost_calc');
-    expect((svcTools.find(t => t.name === 'bambook_query')!.inputSchema.properties as any).type.enum).toContain('order');
-    expect((svcTools.find(t => t.name === 'bambook_query')!.inputSchema.properties as any).type.enum).not.toContain('email');
+    expect(svcTools.map(t => t.name)).toEqual(['bambook_commands', 'bambook_manual', 'bambook_audit', 'bambook_file_text']);
+
+    // Cache key collision resistance: distinguishes agentServiceLease, undefined vs [] vs ['*'], and comma-containing roles.
+    const baseKeyActor = {
+      userId: 'u-k',
+      actorKind: 'agent',
+      agentSessionId: 's-k',
+      authorizationLoaded: true,
+      roles: ['a,b'],
+      permissions: ['ai:chat'],
+      agentMode: 'read',
+    } as any;
+    const kUndef = actorToolCacheKey({ ...baseKeyActor, permissionCeiling: undefined });
+    const kEmpty = actorToolCacheKey({ ...baseKeyActor, permissionCeiling: [] });
+    const kStar = actorToolCacheKey({ ...baseKeyActor, permissionCeiling: ['*'] });
+    const kRoleSplit = actorToolCacheKey({ ...baseKeyActor, roles: ['a', 'b'], permissionCeiling: undefined });
+    const kWithSvc = actorToolCacheKey({
+      ...baseKeyActor,
+      permissionCeiling: undefined,
+      agentServiceLease: { id: 'svc', workspaceId: 'ws', hash: 'h', ownerId: 'u-k', issuedAt: 1, expiresAt: 2 },
+    });
+    const kNull = actorToolCacheKey(null);
+    expect(new Set([kUndef, kEmpty, kStar, kRoleSplit, kWithSvc, kNull]).size).toBe(6);
+
+    // deepFreeze protection: mutating returned tool objects or enum arrays throws immediately and never pollutes cache.
+    const frozenFirst = taskMcpTools(readOnlyRestricted);
+    const frozenQuery = frozenFirst.find(t => t.name === 'bambook_query')!;
+    expect(() => { (frozenQuery as any).name = 'mutated'; }).toThrow(TypeError);
+    expect(() => { ((frozenQuery.inputSchema.properties as any).type.enum as string[]).push('evil'); }).toThrow(TypeError);
+    const frozenAgain = taskMcpTools(readOnlyRestricted);
+    expect((frozenAgain.find(t => t.name === 'bambook_query')!.inputSchema.properties as any).type.enum).not.toContain('evil');
+    expect(frozenAgain.some(t => t.name === 'bambook_query')).toBe(true);
   });
 });

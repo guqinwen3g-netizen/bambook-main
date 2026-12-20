@@ -2253,7 +2253,6 @@ it('W118 pre-reads attachments with maxChars 8000, skips redundant dailyRoom tx 
   });
   const f = await fixture(complete, { mode: 'read' });
   const dailyRoomSpy = vi.spyOn(f.repository, 'platformTaskDailyRoom');
-  const saveBatchSpy = vi.spyOn(f.repository, 'savePlatformTaskPlan');
   f.worker.start(3_600_000);
 
   const task = await f.create('platform');
@@ -2267,14 +2266,80 @@ it('W118 pre-reads attachments with maxChars 8000, skips redundant dailyRoom tx 
   expect(seenSystemPrompts[0].match(/"payable_bill"/g) ?? []).toHaveLength(0);
   expect(seenSystemPrompts[0].match(/"order_line"/g) ?? []).toHaveLength(0);
 
+  // Verify restricted non-owner role (ai:chat + orders:read only) prunes unauthorized tools & object types from systemPrompt
+  const { MistPlatformTaskWorker } = await import('./platformTaskWorker');
+  const restrictedPrompts: string[] = [];
+  const restrictedWorker = new MistPlatformTaskWorker({
+    duePlatformTaskConditions: async () => [],
+    duePlatformTasks: async () => [],
+    pulsePlatformTask: async () => {},
+    claimPlatformTask: async () => ({
+      userId: 'u-ro-worker',
+      actorKind: 'agent',
+      agentSessionId: 's-ro-worker',
+      agentMode: 'read',
+      agentExecutor: 'platform',
+      authorizationLoaded: true,
+      roles: [],
+      permissions: ['ai:chat', 'orders:read'],
+      agentTaskLease: { workspaceId: 'w-ro', taskId: 't-ro', runId: 'run-ro', grantHash: 'h', serviceLease: {} as any },
+    }),
+    platformTaskContext: async () => ({
+      task: {
+        id: 't-ro',
+        name: '受限只读',
+        instructions: '查订单',
+        mode: 'read',
+        state: 'running',
+        waitingProposalIds: [],
+      },
+      locale: 'zh-CN',
+      requiresRead: false,
+      steps: [],
+      decisions: [],
+      dailyRoom: true,
+      actor: {
+        userId: 'u-ro-worker',
+        actorKind: 'agent',
+        agentSessionId: 's-ro-worker',
+        agentMode: 'read',
+        authorizationLoaded: true,
+        roles: [],
+        permissions: ['ai:chat', 'orders:read'],
+        agentTaskLease: { workspaceId: 'w-ro', taskId: 't-ro', runId: 'run-ro' },
+      } as any,
+    }),
+    savePlatformTaskPlan: async (_actor: any, plan: any) => ({ id: 'step-ro', at: new Date().toISOString(), plan }),
+    releasePlatformTask: async () => {},
+  } as unknown as MistRepository, {
+    complete: async (input: LlmCompletionInput) => {
+      restrictedPrompts.push(String(input.systemPrompt));
+      return tool('bambook_task', { action: 'finish', outcome: 'succeeded', result: '已核对。' });
+    },
+    makeCredential: () => 'tok',
+    configured: () => true,
+  });
+  workers.push(restrictedWorker);
+  restrictedWorker.start(3_600_000);
+  try {
+    await (restrictedWorker as any).perform(
+      { workspaceId: 'w-ro', taskId: 't-ro', ownerId: 'u-ro-worker' },
+      new AbortController(),
+    ).catch(() => {});
+  } finally {
+    await restrictedWorker.stop();
+  }
+  expect(restrictedPrompts).toHaveLength(1);
+  const restrictedToolsSection = restrictedPrompts[0].slice(restrictedPrompts[0].indexOf('可用对象类型：'));
+  expect(restrictedToolsSection).toContain('可用对象类型：');
+  expect(restrictedToolsSection).toContain('order');
+  expect(restrictedToolsSection).toContain('"bambook_get_orders"');
+  expect(restrictedToolsSection).not.toContain('payable_bill');
+  expect(restrictedToolsSection).not.toContain('"bambook_fabric_cost_calc"');
+  expect(restrictedToolsSection).not.toContain('"bambook_mail_receiving"');
+
   // Verify attachment pre-read uses 8000-char window
   const savedPlans: Array<{ name: string; arguments: Record<string, unknown> }> = [];
-  const origSavePlan = f.repository.savePlatformTaskPlan.bind(f.repository);
-  saveBatchSpy.mockImplementation(async (actor, plan) => {
-    savedPlans.push(plan);
-    return origSavePlan(actor, plan);
-  });
-  const { MistPlatformTaskWorker } = await import('./platformTaskWorker');
   const attachmentWorker = new MistPlatformTaskWorker({
     duePlatformTaskConditions: async () => [],
     duePlatformTasks: async () => [],

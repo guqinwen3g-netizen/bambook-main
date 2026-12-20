@@ -337,6 +337,14 @@ function assertTaskAttachmentLimits(sizes: number[]) {
   }
 }
 
+const extractActorAuthView = (actor: TokenPayload) => ({
+  roles: [...(actor.roles ?? [])],
+  ...(actor.roleIds !== undefined ? { roleIds: [...actor.roleIds] } : {}),
+  permissions: [...(actor.permissions ?? [])],
+  ...(actor.departmentIds !== undefined ? { departmentIds: [...actor.departmentIds] } : {}),
+  authorizationLoaded: actor.authorizationLoaded,
+});
+
 export class MistRepository {
   private platformRuntimeAvailable:()=>boolean=()=>false;
   private platformActor:(actor:AgentActor)=>Promise<AgentActor>=async actor=>actor;
@@ -394,7 +402,22 @@ export class MistRepository {
         try{assertDailyRoom(await agentDailyUsage(db,row.id,actor.userId,Date.now()),false);dailyRoom=true;}
         catch(e:any){if(e?.code==='AGENT_DAILY_LIMIT')dailyRoom=false;else throw e;}
       }
-      return{task,locale:c.locale??'zh-CN',businessAt:this.context(actor,row.state).now,hasTaskHistory:!!c.conversationHistory?.taskIds.length,requiresRead:platformTaskRequiresRead(c),...(c.platform?.requiresReadBeforeWrite?{requiresReadBeforeWrite:true}:{}),steps,decisions,actor:{...prior,...actor},...(dailyRoom!==undefined?{dailyRoom}:{})};});
+      const promptActor:TokenPayload={
+        userId:actor.userId,
+        roles:actor.roles??[],
+        ...(actor.roleIds?{roleIds:[...actor.roleIds]}:{}),
+        permissions:actor.permissions??[],
+        ...(actor.departmentIds?{departmentIds:[...actor.departmentIds]}:{}),
+        authorizationLoaded:actor.authorizationLoaded,
+        ...(actor.permissionCeiling!==undefined?{permissionCeiling:[...actor.permissionCeiling]}:{}),
+        ...(isAgentActor(prior)?{
+          actorKind:'agent',
+          agentSessionId:prior.agentSessionId,
+          agentMode:prior.agentMode,
+          ...(prior.agentTaskLease?{agentTaskLease:{taskId:prior.agentTaskLease.taskId,workspaceId:prior.agentTaskLease.workspaceId,runId:prior.agentTaskLease.runId}}:{}),
+        }:{}),
+      } as TokenPayload;
+      return{task,locale:c.locale??'zh-CN',businessAt:this.context(actor,row.state).now,hasTaskHistory:!!c.conversationHistory?.taskIds.length,requiresRead:platformTaskRequiresRead(c),...(c.platform?.requiresReadBeforeWrite?{requiresReadBeforeWrite:true}:{}),steps,decisions,actor:promptActor,...(dailyRoom!==undefined?{dailyRoom}:{})};});
   }
   async platformTaskReadRequirements(prior:AgentActor,options?:{lightweight?:boolean}){
     const lease=prior.agentTaskLease;
@@ -1103,7 +1126,10 @@ export class MistRepository {
   }
   /** 当前真实执行者（事务内重新加载账号与授权，保留会话自身的权限上限）。 */
   async currentActor(prior:TokenPayload,permission?:string|readonly string[]|null){return this.transact(db=>this.authorizePermission(db,prior,permission));}
-  async authorizeAgentConnection(actor:AgentActor){if(!actor.agentWorkspaceId||!actor.agentLease&&!actor.agentServiceLease)fail('UNAUTHORIZED','连接登记无效',401);await this.transact(db=>this.own(db,actor,actor.agentWorkspaceId!,'ai:chat'));}
+  async authorizeAgentConnection(actor:AgentActor){
+    if(!actor.agentWorkspaceId||!actor.agentLease&&!actor.agentServiceLease)fail('UNAUTHORIZED','连接登记无效',401);
+    return this.transact(async db=>{const {actor:fresh}=await this.own(db,actor,actor.agentWorkspaceId!,'ai:chat');return extractActorAuthView(fresh);});
+  }
   private async connectionTransaction<T>(run:(db:any)=>Promise<T>):Promise<T>{for(let n=0;;n++){try{return await this.transact(run);}catch(error){if(n>=2||!retryableTransaction(error))throw error;}}}
   async agentConnections(prior:TokenPayload,workspaceId:string,cursor:unknown,now=Date.now()){return this.transact(async db=>{const {actor}=await this.own(db,prior,workspaceId);return listConnections(db,actor,workspaceId,cursor,now);});}
   async agentConnection(prior:TokenPayload,workspaceId:string,id:string,now=Date.now()){return this.transact(async db=>{const {actor}=await this.own(db,prior,workspaceId);return getConnection(db,actor,workspaceId,id,now);});}
@@ -1182,10 +1208,16 @@ export class MistRepository {
     if(isAgentActor(prior)&&prior.agentTaskLease)await assertTaskLease(db,actor,prior.agentTaskLease,Date.now());
     return actor;
   }
-  async authorizeAgentTaskConnection(prior:AgentActor){if(!prior.agentWorkspaceId||!prior.agentServiceLease)fail('FORBIDDEN','请使用长期Agent连接',403);await this.transact(db=>this.taskAccess(db,prior,prior.agentWorkspaceId!));}
+  async authorizeAgentTaskConnection(prior:AgentActor){
+    if(!prior.agentWorkspaceId||!prior.agentServiceLease)fail('FORBIDDEN','请使用长期Agent连接',403);
+    return this.transact(async db=>extractActorAuthView(await this.taskAccess(db,prior,prior.agentWorkspaceId!)));
+  }
   async resolveAgentTaskCredential(token:unknown){return this.transact(db=>resolveTaskCredential(db,token,Date.now()));}
   async resolveAgentTaskControl(token:unknown){return this.transact(db=>resolveTaskControl(db,token,Date.now()));}
-  async authorizeTaskControlConnection(prior:AgentActor){if(!prior.agentTaskControlLease)fail('FORBIDDEN','任务连接无效',403);await this.transact(db=>this.taskAccess(db,prior,prior.agentTaskControlLease!.workspaceId));}
+  async authorizeTaskControlConnection(prior:AgentActor){
+    if(!prior.agentTaskControlLease)fail('FORBIDDEN','任务连接无效',403);
+    return this.transact(async db=>extractActorAuthView(await this.taskAccess(db,prior,prior.agentTaskControlLease!.workspaceId)));
+  }
   async issueAgentTaskControl(prior:TokenPayload,workspaceId:string,taskId:string,input:Record<string,unknown>,make:MakeTaskControl){
     if(isAgentActor(prior))fail('FORBIDDEN','任务连接须由本人签发',403);
     return this.connectionTransaction(async db=>{const{actor,row}=await this.own(db,prior,workspaceId,'ai:chat');this.assertTaskSources(row,actor,(await taskRecord(db,workspaceId,taskId)).value);const pending=(row.state.agentProposals??[]).filter(p=>p.taskId===taskId&&p.ownerId===actor.userId&&p.state==='pending').map(p=>p.id);return issueTaskControl(db,actor,workspaceId,taskId,input,make,Date.now(),pending);});

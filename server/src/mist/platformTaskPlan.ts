@@ -283,8 +283,9 @@ function compactHistoryStepView(
     }
   }
 
-  // Older large command-catalog dumps (> 4KB) inside frozen chunks are folded only after a newer catalog or a write step has occurred,
-  // preventing both amnesia loops mid-discovery and per-turn KV cache prefix invalidation.
+  // Older large command-catalog dumps (> 4KB) inside frozen chunks are folded only when `options.canFoldCommands` is true
+  // (i.e. a newer `bambook_commands` or `bambook_execute` step exists after this step), preventing both amnesia loops
+  // mid-discovery and per-turn KV cache prefix invalidation.
   if (inFrozenChunk && options.canFoldCommands && step.plan.name === 'bambook_commands' && !step.compacted) {
     const r = displayedResult as { commands?: unknown[] } | undefined;
     if (Array.isArray(r?.commands) && JSON.stringify(displayedResult).length > 4000) {

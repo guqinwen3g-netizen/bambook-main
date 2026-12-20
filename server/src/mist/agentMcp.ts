@@ -11,7 +11,6 @@ import { BATCHABLE_SAFE_DRAFT_COMMANDS } from './platformTaskPlan';
  * - 经 Agent 的写入由仓储在业务事件经办人后标注“经 Agent”，与人工操作同处可查。
  */
 import { createHash, randomUUID } from 'node:crypto';
-import type { PermissionScope } from '../_shared/rolePermissionMatrix';
 import type { TokenPayload } from '../auth/service';
 import { hasScope } from '../auth/permissionService';
 import type { MistState,MistWorkspaceEnvelope } from '../shared/mistWorkspace';
@@ -288,33 +287,26 @@ function exactArgs(name: string, args: Record<string, unknown>) {
     throw new ToolInputError(`参数名不被接受：${unknown.join('、')}；${name} 只允许：${list}${hintSuffix}`);
   }
 }
+function deepFreeze<T>(value: T, seen = new WeakSet<object>()): T {
+  if (value === null || typeof value !== 'object') return value;
+  if (seen.has(value as object)) return value;
+  seen.add(value as object);
+  for (const key of Object.getOwnPropertyNames(value)) {
+    deepFreeze((value as Record<string, unknown>)[key], seen);
+  }
+  return Object.freeze(value);
+}
+
 const OBJECT_ENUM_TOOLS = new Set(['bambook_query', 'bambook_get', 'bambook_related']);
 const ACTOR_TOOLS_CACHE_MAX = 256;
 type ToolDef = (typeof TOOLS)[number];
-const ACTOR_TOOLS_CACHE = new Map<string, { mcp: ToolDef[]; task: ToolDef[] }>();
+const ACTOR_TOOLS_CACHE = new Map<string, { mcp: readonly ToolDef[]; task: readonly ToolDef[] }>();
 
-function isUnhydratedServiceCeilingActor(actor: TokenPayload): boolean {
-  // serviceActorFromIdentity emits empty roles/permissions with authorizationLoaded=true and a non-empty permissionCeiling;
-  // hydrateServiceActor currently spreads raw over resolved fields before tools/list runs.
-  return isAgentActor(actor)
-    && Boolean(actor.agentServiceLease || actor.agentTaskLease || actor.agentTaskControlLease)
-    && actor.authorizationLoaded === true
-    && (!actor.roles || actor.roles.length === 0)
-    && (!actor.permissions || actor.permissions.length === 0)
-    && Array.isArray(actor.permissionCeiling)
-    && actor.permissionCeiling.length > 0;
-}
-
-function hasToolScope(actor: TokenPayload, scope: PermissionScope): boolean {
-  if (isUnhydratedServiceCeilingActor(actor)) {
-    return actor.permissionCeiling!.includes('*') || actor.permissionCeiling!.includes(scope);
-  }
-  return hasScope(actor, scope);
-}
+deepFreeze(TOOLS);
 
 function objectTypeAllowed(actor: TokenPayload, t: (typeof AGENT_OBJECT_TYPES)[number]): boolean {
-  if (!hasToolScope(actor, t.scope)) return false;
-  return !t.extraScopes?.length || t.extraScopes.every(scope => hasToolScope(actor, scope));
+  if (!hasScope(actor, t.scope)) return false;
+  return !t.extraScopes?.length || t.extraScopes.every(scope => hasScope(actor, scope));
 }
 
 function withObjectTypeEnum(tool: ToolDef, allowedTypes: readonly string[]): ToolDef {
@@ -350,26 +342,45 @@ function bindTaskTool(tool: ToolDef): ToolDef {
   } as ToolDef;
 }
 
-const UNFILTERED_TASK_TOOLS: ToolDef[] = TOOLS.filter(t => t.name !== 'bambook_workspaces').map(bindTaskTool);
+const UNFILTERED_TASK_TOOLS: readonly ToolDef[] = deepFreeze(
+  TOOLS.filter(t => t.name !== 'bambook_workspaces').map(bindTaskTool),
+);
 
-/** 基于角色、权限与委托模式的稳定缓存键（不含 userId 明文）。 */
-export function actorToolCacheKey(actor: TokenPayload): string {
+/** 基于结构化角色、权限、ceiling 与连接模式的防碰撞 SHA-256 缓存键（不含 userId 明文）。 */
+export function actorToolCacheKey(actor: TokenPayload | null | undefined, locale?: string): string {
+  if (!actor || typeof actor !== 'object') {
+    return createHash('sha256').update(JSON.stringify(['anon', locale ?? null])).digest('hex');
+  }
   const mode = isAgentActor(actor) ? (actor.agentMode ?? 'read') : 'human';
-  const lease = hasTaskLease(actor) ? 'task' : 'direct';
-  const roles = [...(actor.roles ?? [])].sort().join(',');
-  const perms = [...(actor.permissions ?? [])].sort().join(',');
-  const ceiling = actor.permissionCeiling ? [...actor.permissionCeiling].sort().join(',') : '*';
-  const loaded = actor.authorizationLoaded === true ? '1' : '0';
-  const preview = canPreview(actor) ? '1' : '0';
-  const execute = canOperate(actor) ? '1' : '0';
-  const hasUid = !isAgentActor(actor) && actor?.userId ? '1' : '0';
+  const hasTask = Boolean(isAgentActor(actor) && actor.agentTaskLease);
+  const hasTaskControl = Boolean(isAgentActor(actor) && actor.agentTaskControlLease);
+  const hasService = Boolean(isAgentActor(actor) && actor.agentServiceLease);
+  const loaded = actor.authorizationLoaded === true;
+  const preview = canPreview(actor);
+  const execute = canOperate(actor);
+  const hasUid = !isAgentActor(actor) && Boolean(actor.userId);
+  const roles = [...(actor.roles ?? [])].sort();
+  const perms = [...(actor.permissions ?? [])].sort();
+  const ceiling = actor.permissionCeiling === undefined ? null : [...actor.permissionCeiling].sort();
   return createHash('sha256')
-    .update(`${mode}|${lease}|${loaded}|${preview}|${execute}|${hasUid}|${roles}|${perms}|${ceiling}`)
-    .digest('hex')
-    .slice(0, 24);
+    .update(JSON.stringify([
+      mode,
+      hasTask,
+      hasTaskControl,
+      hasService,
+      loaded,
+      preview,
+      execute,
+      hasUid,
+      locale ?? null,
+      roles,
+      perms,
+      ceiling,
+    ]))
+    .digest('hex');
 }
 
-function cachedToolsForActor(actor: TokenPayload): { mcp: ToolDef[]; task: ToolDef[] } {
+function cachedToolsForActor(actor: TokenPayload): { mcp: readonly ToolDef[]; task: readonly ToolDef[] } {
   const key = actorToolCacheKey(actor);
   const existing = ACTOR_TOOLS_CACHE.get(key);
   if (existing) {
@@ -403,7 +414,7 @@ function cachedToolsForActor(actor: TokenPayload): { mcp: ToolDef[]; task: ToolD
     mcp.push(tool);
   }
   const task = mcp.filter(t => t.name !== 'bambook_workspaces').map(bindTaskTool);
-  const entry = { mcp, task };
+  const entry = deepFreeze({ mcp, task });
   if (ACTOR_TOOLS_CACHE.size >= ACTOR_TOOLS_CACHE_MAX) {
     const oldestKey = ACTOR_TOOLS_CACHE.keys().next().value;
     if (oldestKey !== undefined) ACTOR_TOOLS_CACHE.delete(oldestKey);
@@ -420,23 +431,30 @@ export function taskMcpTools(actor?: TokenPayload) {
 /**
  * 序列化供平台任务模型提示词使用的工具清单：
  * - 去除 MCP `annotations`；
- * - 将 `bambook_query` / `bambook_get` / `bambook_related` 重复出现的 4 份对象类型 enum 合并提取为一次「可用对象类型」说明。
+ * - 仅当字段 `enum` 与提取的「可用对象类型」列表完全一致时省略重复 `enum`，并在描述后保留取值提示。
  */
 export function formatTaskToolsForPrompt(actor?: TokenPayload): string {
   const tools = taskMcpTools(actor);
-  let objectTypes: string[] = [];
+  const queryTool = tools.find(t => t.name === 'bambook_query');
+  const queryTypeEnum = (queryTool?.inputSchema?.properties as Record<string, any> | undefined)?.type?.enum;
+  const objectTypes: string[] = Array.isArray(queryTypeEnum)
+    ? queryTypeEnum.filter((v: unknown): v is string => typeof v === 'string')
+    : [];
+  const sameEnum = (candidate: unknown[]): boolean =>
+    objectTypes.length > 0
+    && candidate.length === objectTypes.length
+    && candidate.every((item, idx) => item === objectTypes[idx]);
   const compact = tools.map(({ annotations: _annotations, ...tool }) => {
-    if (!OBJECT_ENUM_TOOLS.has(tool.name)) return tool;
+    if (!OBJECT_ENUM_TOOLS.has(tool.name) || !objectTypes.length) return tool;
     const props: Record<string, any> = { ...tool.inputSchema.properties };
     for (const field of ['type', 'relatedType'] as const) {
       const spec = props[field];
-      if (spec && typeof spec === 'object' && Array.isArray(spec.enum)) {
-        if (!objectTypes.length) objectTypes = spec.enum.filter((v: unknown): v is string => typeof v === 'string');
+      if (spec && typeof spec === 'object' && Array.isArray(spec.enum) && sameEnum(spec.enum)) {
         const { enum: _enum, ...rest } = spec;
-        props[field] = {
-          ...rest,
-          ...(typeof rest.description === 'string' && rest.description ? {} : { description: '取值见可用对象类型' }),
-        };
+        const desc = typeof rest.description === 'string' && rest.description.trim()
+          ? (rest.description.includes('可用对象类型') ? rest.description : `${rest.description}（取值见可用对象类型）`)
+          : '取值见可用对象类型';
+        props[field] = { ...rest, description: desc };
       }
     }
     return {

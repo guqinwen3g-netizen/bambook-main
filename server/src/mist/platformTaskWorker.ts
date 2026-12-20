@@ -172,7 +172,8 @@ function platformTaskImageFailureMessage(error: unknown): string | null {
 const STATIC_SYSTEM_PREFIX_CACHE_MAX = 256;
 const STATIC_SYSTEM_PREFIX_CACHE = new Map<string, string>();
 function staticSystemPrefix(locale: PlatformTaskContext['locale'], actor?: AgentActor | PlatformTaskContext['actor']): string {
-  const key = `${String(locale ?? 'zh')}|${actor ? actorToolCacheKey(actor) : 'all'}`;
+  const loc = String(locale ?? 'zh');
+  const key = actor ? actorToolCacheKey(actor, loc) : `all|${loc}`;
   let cached = STATIC_SYSTEM_PREFIX_CACHE.get(key);
   if (!cached) {
     cached = `${SYSTEM}\n${ORDER_BATCH_RULES}\n${COMPARISON_REPORT_RULES}\n${responseLanguagePrompt(locale)}\n${formatTaskToolsForPrompt(actor)}`;

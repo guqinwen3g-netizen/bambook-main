@@ -359,4 +359,12 @@ it('W118 bounds history at 120k while keeping the latest step and folds earlier 
   expect(h11.recent[4].arguments).not.toHaveProperty('compactedArgs');
   expect(h12.recent[4].arguments).toHaveProperty('compactedArgs', true);
   expect(JSON.stringify(h11.recent.slice(0, 4))).toBe(JSON.stringify(h12.recent.slice(0, 4)));
+
+  // Single latest step exceeding 120k budget (< PLATFORM_TASK_RESULT_LIMIT) is still retained, omitting older history.
+  const olderSmall = mkQuery(100, 1000);
+  const singleOversized = mkQuery(101, 130_000);
+  const oversizedHistory = platformTaskHistory([olderSmall, singleOversized]);
+  expect(oversizedHistory.recent).toHaveLength(1);
+  expect(oversizedHistory.recent[0].operationId).toBe(singleOversized.id);
+  expect(oversizedHistory.omitted).toBe(1);
 });
