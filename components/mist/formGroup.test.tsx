@@ -307,13 +307,15 @@ it('W156 Pack3: sets UploadZone aria-label fallback and announces rejected dropp
   await act(async()=>root.render(<UploadZone accept=".pdf" onFiles={()=>{}}/>));
   const zone=host.querySelector<HTMLElement>('.mist-upload')!;
   expect(zone.getAttribute('aria-label')).toBe('拖拽文件到这里，或点击上传');
-  expect(zone.querySelector('[role="alert"]')).toBeNull();
+  expect(host.querySelector('[role="alert"]')).toBeNull();
 
   await act(async()=>drop(zone,[new File(['x'],'notes.txt',{type:'text/plain'})]));
-  expect(zone.querySelector('[role="alert"]')?.textContent).toBe('此文件类型暂不支持');
+  // Alert MUST live outside role="button" container as a sibling
+  expect(zone.querySelector('[role="alert"]')).toBeNull();
+  expect(host.querySelector('[role="alert"]')?.textContent).toBe('此文件类型暂不支持');
 
   await act(async()=>drop(zone,[new File(['p'],'ok.pdf',{type:'application/pdf'})]));
-  expect(zone.querySelector('[role="alert"]')).toBeNull();
+  expect(host.querySelector('[role="alert"]')).toBeNull();
 
   await act(async()=>root.render(<UploadZone title={undefined} ariaLabel="上传附件" accept=".pdf" onFiles={()=>{}}/>));
   expect(host.querySelector<HTMLElement>('.mist-upload')?.getAttribute('aria-label')).toBe('上传附件');

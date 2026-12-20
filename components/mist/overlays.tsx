@@ -58,8 +58,21 @@ function isElementVisible(el: HTMLElement): boolean {
   return true;
 }
 
+function isFocusableElementVisible(el: HTMLElement): boolean {
+  if (!el.isConnected || el.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+  for (let cur: HTMLElement | null = el; cur; cur = cur.parentElement) {
+    const style = window.getComputedStyle(cur);
+    const overlaidNativeControl = cur === el && Boolean(
+      el.closest('.mist-select-native, .mist-switch, .mist-check, .mist-slider-input')
+      && (el.classList.contains('mist-select-native') || el.classList.contains('mist-slider-input') || el.tagName.toLowerCase() === 'input'),
+    );
+    if (style.display === 'none' || style.visibility === 'hidden' || (!overlaidNativeControl && style.opacity === '0')) return false;
+  }
+  return true;
+}
+
 function tryFocusElement(el: HTMLElement | null): boolean {
-  if (!el || !isElementVisible(el) || el.matches(':disabled')) return false;
+  if (!el || !isFocusableElementVisible(el) || el.matches(':disabled')) return false;
   try {
     el.focus();
   } catch {
@@ -67,6 +80,9 @@ function tryFocusElement(el: HTMLElement | null): boolean {
   }
   return document.activeElement === el;
 }
+
+const FLOATING_OVERLAY_SELECTOR =
+  '.mist-menu, .mist-palette, .mist-date-picker, .mist-autocomplete-menu, .mist-select-menu, .mist-select-pop, .mist-dropdown-menu, .mist-date-pop, .mist-guide-card, [role="dialog"]';
 
 function hasVisibleTooltip(): boolean {
   const tips = document.querySelectorAll<HTMLElement>('.mist-tip');
@@ -479,13 +495,19 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   React.useEffect(() => {
     if (!t) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (e.key !== 'Escape' || e.defaultPrevented || !active.current) return;
       if (modalStack.length > 0 || hasVisibleTooltip() || hasExpandedAiFloat()) return;
       const target = e.target instanceof Element ? e.target : null;
       if (inFloatingCopilot(target)) return;
       const hasOpenOverlay = Array.from(document.querySelectorAll<HTMLElement>(
-        '.mist-menu, .mist-palette, .mist-date-picker, .mist-autocomplete-menu, .mist-select-menu, [role="dialog"], [role="menu"], [role="listbox"], .mist-guide-card',
-      )).some(el => !el.closest('[aria-hidden="true"]') && isElementVisible(el));
+        `${FLOATING_OVERLAY_SELECTOR}, [role="menu"], [role="listbox"]`,
+      )).some(el => {
+        if (el.closest('[aria-hidden="true"]')) return false;
+        if (el.matches(FLOATING_OVERLAY_SELECTOR)) return isElementVisible(el);
+        const pos = window.getComputedStyle(el).position;
+        if (pos !== 'fixed' && pos !== 'absolute') return false;
+        return isElementVisible(el);
+      });
       if (hasOpenOverlay) return;
       e.preventDefault();
       dismiss();
@@ -521,7 +543,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
         }
       }}
       onKeyDown={e => {
-        if (e.key === 'Escape' && !e.defaultPrevented) {
+        if (e.key === 'Escape' && !e.defaultPrevented && active.current) {
           e.preventDefault();
           e.stopPropagation();
           dismiss();

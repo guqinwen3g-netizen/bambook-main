@@ -915,3 +915,91 @@ it('W156 Pack3: covers opacity:0 tooltip check, disabled opener focus fallback, 
   key(document.activeElement!, 'Escape');
   expect(toastHost.querySelector('.mist-toast')).toBeNull();
 });
+
+it('W156 Pack3 fix: restores focus to opacity:0 native checkbox, rejects aria-hidden opener, ignores static listbox on toast Escape, blocks fixed listbox, and guards same-frame double Escape', () => {
+  // 1. Overlaid opacity:0 native checkbox inside .mist-check MUST receive restored focus on Dialog close
+  function OpacityCheckboxDialog() {
+    const [open, setOpen] = React.useState(false);
+    return (
+      <MistRoot>
+        <label className="mist-check">
+          <input type="checkbox" style={{ opacity: '0' }} onChange={() => setOpen(true)} />
+          <span>同意</span>
+        </label>
+        <Dialog open={open} onClose={() => setOpen(false)} title="确认"><input aria-label="备注" /></Dialog>
+      </MistRoot>
+    );
+  }
+  const cbHost = render(<OpacityCheckboxDialog />);
+  const cb = cbHost.querySelector<HTMLInputElement>('.mist-check input')!;
+  act(() => cb.focus());
+  click(cb);
+  expect(cbHost.querySelector('[role="dialog"]')).not.toBeNull();
+  key(document.activeElement!, 'Escape');
+  expect(cbHost.querySelector('[role="dialog"]')).toBeNull();
+  expect(document.activeElement).toBe(cb);
+  cleanups.pop()!();
+
+  // 2. Opener inside [aria-hidden="true"] subtree is rejected and falls back to parent modal
+  function AriaHiddenOpener() {
+    const [child, setChild] = React.useState(false);
+    const [hideOpener, setHideOpener] = React.useState(false);
+    return (
+      <MistRoot>
+        <Dialog open onClose={() => {}} title="父窗">
+          <div aria-hidden={hideOpener ? 'true' : undefined}>
+            <button type="button" onClick={() => { setHideOpener(true); setChild(true); }}>隐藏触发器</button>
+          </div>
+          <Dialog open={child} onClose={() => setChild(false)} title="子窗">
+            <input aria-label="子字段" />
+          </Dialog>
+        </Dialog>
+      </MistRoot>
+    );
+  }
+  const ahHost = render(<AriaHiddenOpener />);
+  const parentClose = ahHost.querySelector<HTMLButtonElement>('button[aria-label="关闭"]')!;
+  const hiddenBtn = Array.from(ahHost.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent === '隐藏触发器')!;
+  act(() => hiddenBtn.focus());
+  click(hiddenBtn);
+  key(document.activeElement!, 'Escape');
+  expect(ahHost.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+  expect(document.activeElement).toBe(parentClose);
+  cleanups.pop()!();
+
+  // 3. Static inline listbox (.mist-register-results[role="listbox"]) must NOT block toast Escape; fixed listbox MUST block
+  function ToastWithListboxes() {
+    const toast = useToast();
+    const [fixedOpen, setFixedOpen] = React.useState(false);
+    return (
+      <>
+        <div className="mist-register-results" role="listbox" aria-label="静态列表" />
+        {fixedOpen && <div role="listbox" aria-label="浮层列表" style={{ position: 'fixed' }} />}
+        <button type="button" onClick={() => toast('已保存')}>提示</button>
+        <button type="button" onClick={() => setFixedOpen(v => !v)}>切换浮层</button>
+      </>
+    );
+  }
+  const wrappedHost = render(<MistRoot><ToastProvider><ToastWithListboxes /></ToastProvider></MistRoot>);
+  const [btnShow, btnToggle] = wrappedHost.querySelectorAll<HTMLButtonElement>('button');
+  click(btnShow);
+  expect(wrappedHost.querySelector('.mist-toast')).not.toBeNull();
+  // First Escape closes toast despite static listbox; second same-frame Escape is NOT swallowed (defaultPrevented === false)
+  const esc1 = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+  const esc2 = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+  act(() => {
+    document.body.dispatchEvent(esc1);
+    document.body.dispatchEvent(esc2);
+  });
+  expect(esc1.defaultPrevented).toBe(true);
+  expect(esc2.defaultPrevented).toBe(false);
+  expect(wrappedHost.querySelector('.mist-toast')).toBeNull();
+
+  // Floating position:fixed listbox blocks Escape from dismissing toast
+  click(btnShow);
+  click(btnToggle);
+  const escBlocked = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+  act(() => { document.body.dispatchEvent(escBlocked); });
+  expect(escBlocked.defaultPrevented).toBe(false);
+  expect(wrappedHost.querySelector('.mist-toast')).not.toBeNull();
+});

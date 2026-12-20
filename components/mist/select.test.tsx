@@ -141,4 +141,5 @@ it('W156 Pack3: clamps active option and preserves focus when options shrink, an
 
   act(() => root.render(<Example items={[]} />));
   expect(container.querySelector('[role="listbox"]')).toBeNull();
+  expect(document.activeElement).toBe(sel);
 });

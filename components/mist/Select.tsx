@@ -45,7 +45,15 @@ export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(function 
   const safeActive = items.length ? Math.min(Math.max(active, 0), items.length - 1) : 0;
   React.useEffect(() => () => window.clearTimeout(searchTimer.current), []);
   React.useEffect(() => { if (disabled) setOpen(false); }, [disabled]);
-  React.useEffect(() => { if (open && !items.length) { setOpen(false); setActive(0); } }, [open, items.length]);
+  React.useEffect(() => {
+    if (!open || items.length) return;
+    const restore = Boolean(
+      menu.current?.contains(document.activeElement)
+      || (wasOpenRef.current && (!document.activeElement || document.activeElement === document.body)),
+    );
+    setActive(0);
+    close(restore);
+  }, [open, items.length]);
   React.useLayoutEffect(() => {
     if (!open) return;
     const place = () => {
