@@ -3457,8 +3457,10 @@
         "market.product.fromVersion"
       ],
       "impl": "walked",
-      "lessons": [],
-      "note": "2026-11-05 本机走查：从 QC 通过版本建档，来源链完整"
+      "lessons": [
+        "tutorial-product-archive-ops"
+      ],
+      "note": "2026-11-05 本机走查：从 QC 通过版本建档，来源链完整；2026-12-20 录制 MEGA 第 101 课 tutorial-product-archive-ops（六合一，43 步 + result）：前置由 QC 许言对已返样 DEV-G-2026-030 / R1-A-2 登记通过（QC-G-2026-0412），验证 QC 不通过版本（DEV-G-2026-021）被业务员强提返回 422 拦截；业务员顾言通过「从开发版本建档」建立 GA-2788（雾蓝精纺羊毛西装）并核对完整四节来源链。"
     },
     {
       "id": "product-status",
@@ -3478,8 +3480,10 @@
         "market.product.status"
       ],
       "impl": "walked",
-      "lessons": [],
-      "note": "2026-11-05 本机走查：归档与恢复；2026-11-09 复走，日志写明归档产品档案，行操作按状态显示归档或恢复，复用按钮停用"
+      "lessons": [
+        "tutorial-product-archive-ops"
+      ],
+      "note": "2026-11-05 本机走查：归档与恢复；2026-11-09 复走，日志写明归档产品档案，行操作按状态显示归档或恢复，复用按钮停用；2026-12-20 录制 MEGA 第 101 课 tutorial-product-archive-ops（六合一，43 步 + result）：在列表预览卡对 TR-0391 执行归档并验证已归档产品编辑/改附件均被 422 拦截；切换「状态=已归档」筛选后执行恢复并切回「使用中」确认回归。"
     },
     {
       "id": "product-customer-codes",
@@ -3498,8 +3502,10 @@
         "market.product.save"
       ],
       "impl": "walked",
-      "lessons": [],
-      "note": "2026-11-05 本机走查：维护客户编码"
+      "lessons": [
+        "tutorial-product-archive-ops"
+      ],
+      "note": "2026-11-05 本机走查：维护客户编码；2026-12-20 录制 MEGA 第 101 课 tutorial-product-archive-ops（六合一，43 步 + result）：在 GA-2788 详情页打开「客户编码表」弹窗维护 Cedar & Crown（CC-AW27-SUIT-088）与 Northwind Atelier（NW-2788-BL）两家映射并保存读回确认。"
     },
     {
       "id": "product-import",
@@ -3518,8 +3524,10 @@
         "market.import"
       ],
       "impl": "walked",
-      "lessons": [],
-      "note": "2026-11-05 本机独立数据副本界面走查：批量导入产品档案选 CSV（3 行，含重复编码与不存在的供应商）→ 预览表按原行号列出 → 导入整批拒绝、产品数不变，逐行列出原因（第 3 行编码已存在、第 4 行供应商不存在）。修正后重选文件：2 行全部合格导入，供应商、类别、单位、成本价读回正确。"
+      "lessons": [
+        "tutorial-product-archive-ops"
+      ],
+      "note": "2026-11-05 本机独立数据副本界面走查：批量导入产品档案选 CSV（3 行，含重复编码与不存在的供应商）→ 预览表按原行号列出 → 导入整批拒绝、产品数不变，逐行列出原因（第 3 行编码已存在、第 4 行供应商不存在）。修正后重选文件：2 行全部合格导入，供应商、类别、单位、成本价读回正确。；2026-12-20 录制 MEGA 第 101 课 tutorial-product-archive-ops（六合一，43 步 + result）：下载「产品档案导入模板.xlsx」；先上传 3 行含错误 CSV（第 3 行重复编码 GA-2711、第 4 行不存在供应商 SUP-9999）验证整批拒绝且总数 6→6 不变；修正后上传 2 行 CSV 成功导入 FB-2791 与 TR-0391 并读回字段。"
     },
     {
       "id": "product-attachments",
@@ -3538,8 +3546,10 @@
         "market.attachment.set"
       ],
       "impl": "walked",
-      "lessons": [],
-      "note": "2026-11-05 本机独立数据副本界面走查：FB-2701 一次上传图片 + PDF（首张图标“主图”，PDF 无图片角色）；再传背面图后「设为主图」互换，再换回；「移除」只解除产品关联、文件保留。"
+      "lessons": [
+        "tutorial-product-archive-ops"
+      ],
+      "note": "2026-11-05 本机独立数据副本界面走查：FB-2701 一次上传图片 + PDF（首张图标“主图”，PDF 无图片角色）；再传背面图后「设为主图」互换，再换回；「移除」只解除产品关联、文件保留。；2026-12-20 录制 MEGA 第 101 课 tutorial-product-archive-ops（六合一，43 步 + result）：为 GA-2788 真实上传两张 640×800 工作室产品图（正面主图、背面细节图）与两份 PDF（工艺规格单、临时色卡说明），验证首图自动标主图、PDF 无图片角色、背面图设为主图互换再切回正面图、移除临时 PDF 仅解除关联且文件保留，主图与列表抠图缩略图均正常加载。"
     },
     {
       "id": "product-to-dev-order",
@@ -3556,8 +3566,10 @@
       ],
       "commands": [],
       "impl": "walked",
-      "lessons": [],
-      "note": "2026-11-05 本机走查：未获客户认可的版本被拦截；手工档案下内部订单"
+      "lessons": [
+        "tutorial-product-archive-ops"
+      ],
+      "note": "2026-11-05 本机走查：未获客户认可的版本被拦截；手工档案下内部订单；2026-12-20 录制 MEGA 第 101 课 tutorial-product-archive-ops（六合一，43 步 + result）：从 GA-2788 完整详情页点击「再次开发」跳转新建开发页（预填品名/AW27/西装与来源标识），再点击「复购下单」跳转新建订单页（预填来源数字档案 GA-2788 与首位映射客户 Cedar & Crown）。"
     },
     {
       "id": "dashboard-overview",

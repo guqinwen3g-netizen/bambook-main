@@ -134,6 +134,11 @@ const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
     requiredScopes: ['products:write'],
     command: { type: 'market.product.save', payload: {} },
   },
+  'tutorial-product-archive-ops': {
+    requiredScopes: ['products:write'],
+    command: { type: 'market.product.fromVersion', payload: {} },
+    basis: '从开发版本建档（market.product.fromVersion）、客户编码维护（market.product.save）、批量导入（market.import kind=product）、产品主图/附件关联（market.attachment.set kind=product）及归档/恢复（market.product.status）均需 products:write；业务员与部门主管具备，QC、财务、后勤仅只读且强提返回 403',
+  },
   'tutorial-dev-create-sample': {
     requiredScopes: ['products:write'],
     command: { type: 'development.recordSample', payload: {} },
@@ -532,12 +537,12 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     }
   });
 
-  it('全部 98 节课均有权限声明、与后端 mistCommandPermission 对齐，且各岗位手册零超权课程', () => {
+  it('全部 99 节课均有权限声明、与后端 mistCommandPermission 对齐，且各岗位手册零超权课程', () => {
     const catalog = readLessonCatalog({ git: false });
     expect(catalog.issues).toEqual([]);
-    expect(catalog.lessons).toHaveLength(98);
+    expect(catalog.lessons).toHaveLength(99);
 
-    // 1. 全量覆盖全部 98 课，并双向核对声明的后端命令权限
+    // 1. 全量覆盖全部 99 课，并双向核对声明的后端命令权限
     const catalogIds = new Set(catalog.lessons.map(row => row.id));
     expect(new Set(Object.keys(LESSON_PERMISSION_SPECS))).toEqual(catalogIds);
 
@@ -805,10 +810,10 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     }
   });
 
-  it('全部 98 份 wiki/lessons/*.json 显式声明合法 8 轨道且同轨无重复 order 碰撞', () => {
+  it('全部 99 份 wiki/lessons/*.json 显式声明合法 8 轨道且同轨无重复 order 碰撞', () => {
     const lessonDir = path.join(WIKI, 'lessons');
     const files = fs.readdirSync(lessonDir).filter(f => f.endsWith('.json')).sort();
-    expect(files).toHaveLength(98);
+    expect(files).toHaveLength(99);
     expect(MANUAL_TRACKS).toHaveLength(8);
 
     const validTracks = new Set<string>(MANUAL_TRACKS);

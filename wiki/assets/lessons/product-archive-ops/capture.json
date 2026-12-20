@@ -1,0 +1,530 @@
+{
+  "lessonId": "tutorial-product-archive-ops",
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 55,
+        "y": 424,
+        "width": 54,
+        "height": 20
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 969,
+        "y": 123,
+        "width": 127,
+        "height": 40
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 362,
+        "y": 389,
+        "width": 351,
+        "height": 42
+      },
+      "value": "DEV-G-2026-030 / R1-A-2 / 远山服装"
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 739,
+        "y": 390,
+        "width": 327,
+        "height": 40
+      },
+      "value": "GA-2788"
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 374,
+        "y": 470,
+        "width": 327,
+        "height": 40
+      },
+      "value": "雾蓝精纺羊毛西装"
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 1019,
+        "y": 541,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 1078,
+        "y": 652,
+        "width": 300,
+        "height": 40
+      }
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 302,
+        "y": 416,
+        "width": 1074,
+        "height": 131
+      }
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 302,
+        "y": 506,
+        "width": 1074,
+        "height": 102
+      }
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 280,
+        "y": 450,
+        "width": 1118,
+        "height": 277
+      }
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 1256,
+        "y": 607,
+        "width": 52,
+        "height": 20
+      }
+    },
+    {
+      "image": "12.webp",
+      "target": {
+        "x": 1256,
+        "y": 544,
+        "width": 52,
+        "height": 20
+      }
+    },
+    {
+      "image": "13.webp",
+      "target": {
+        "x": 1350,
+        "y": 609,
+        "width": 26,
+        "height": 20
+      }
+    },
+    {
+      "image": "14.webp",
+      "target": {
+        "x": 1305,
+        "y": 422,
+        "width": 49,
+        "height": 32
+      }
+    },
+    {
+      "image": "15.webp",
+      "target": {
+        "x": 482,
+        "y": 475,
+        "width": 476,
+        "height": 40
+      }
+    },
+    {
+      "image": "16.webp",
+      "target": {
+        "x": 482,
+        "y": 409,
+        "width": 207,
+        "height": 42
+      },
+      "value": "Cedar & Crown"
+    },
+    {
+      "image": "17.webp",
+      "target": {
+        "x": 709,
+        "y": 410,
+        "width": 183,
+        "height": 40
+      },
+      "value": "CC-AW27-SUIT-088"
+    },
+    {
+      "image": "18.webp",
+      "target": {
+        "x": 482,
+        "y": 469,
+        "width": 476,
+        "height": 40
+      }
+    },
+    {
+      "image": "19.webp",
+      "target": {
+        "x": 482,
+        "y": 442,
+        "width": 207,
+        "height": 42
+      },
+      "value": "Northwind Atelier"
+    },
+    {
+      "image": "20.webp",
+      "target": {
+        "x": 709,
+        "y": 443,
+        "width": 183,
+        "height": 40
+      },
+      "value": "NW-2788-BL"
+    },
+    {
+      "image": "21.webp",
+      "target": {
+        "x": 899,
+        "y": 572,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "22.webp",
+      "target": {
+        "x": 302,
+        "y": 402,
+        "width": 1074,
+        "height": 160
+      }
+    },
+    {
+      "image": "23.webp",
+      "target": {
+        "x": 55,
+        "y": 424,
+        "width": 54,
+        "height": 20
+      }
+    },
+    {
+      "image": "24.webp",
+      "target": {
+        "x": 1105,
+        "y": 123,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "25.webp",
+      "target": {
+        "x": 1066,
+        "y": 144,
+        "width": 163,
+        "height": 40
+      }
+    },
+    {
+      "image": "26.webp",
+      "target": {
+        "x": 1066,
+        "y": 223,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "27.webp",
+      "target": {
+        "x": 1326,
+        "y": 832,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "28.webp",
+      "target": {
+        "x": 1066,
+        "y": 223,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "29.webp",
+      "target": {
+        "x": 1326,
+        "y": 832,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "30.webp",
+      "target": {
+        "x": 1284,
+        "y": 832,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "31.webp",
+      "target": {
+        "x": 280,
+        "y": 346,
+        "width": 1118,
+        "height": 64
+      }
+    },
+    {
+      "image": "32.webp",
+      "target": {
+        "x": 1170,
+        "y": 577,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "33.webp",
+      "target": {
+        "x": 1019,
+        "y": 468,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "34.webp",
+      "target": {
+        "x": 805,
+        "y": 248,
+        "width": 114,
+        "height": 38
+      },
+      "value": "已归档"
+    },
+    {
+      "image": "35.webp",
+      "target": {
+        "x": 1078,
+        "y": 577,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "36.webp",
+      "target": {
+        "x": 1019,
+        "y": 468,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "37.webp",
+      "target": {
+        "x": 805,
+        "y": 248,
+        "width": 114,
+        "height": 38
+      },
+      "value": "使用中"
+    },
+    {
+      "image": "38.webp",
+      "target": {
+        "x": 280,
+        "y": 474,
+        "width": 760,
+        "height": 64
+      }
+    },
+    {
+      "image": "39.webp",
+      "target": {
+        "x": 1078,
+        "y": 742,
+        "width": 300,
+        "height": 40
+      }
+    },
+    {
+      "image": "40.webp",
+      "target": {
+        "x": 302,
+        "y": 418,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "41.webp",
+      "target": {
+        "x": 597,
+        "y": 303,
+        "width": 765,
+        "height": 40
+      }
+    },
+    {
+      "image": "42.webp",
+      "target": {
+        "x": 419,
+        "y": 418,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "43.webp",
+      "target": {
+        "x": 298,
+        "y": 228,
+        "width": 152,
+        "height": 20
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "491c48b9a47ab5cf9af65625c5d91c0839b5927b",
+    "capturedAt": "2026-12-20T02:57:39.807Z"
+  },
+  "assertions": {
+    "precondition": {
+      "qcRecorded": {
+        "devId": "DEV-G-2026-030",
+        "versionId": "e38f1627-de8c-4b2a-9c33-db8b6f652c46",
+        "report": "QC-G-2026-0412",
+        "status": 200
+      },
+      "rejectedVersionBlocked": {
+        "status": 422,
+        "message": "只有 QC 通过或有保留通过的准确版本可以转产品档案"
+      }
+    },
+    "fromVersion": {
+      "id": "436cf07a-9c34-4278-bd0b-f218efbdd9f0",
+      "sku": "GA-2788",
+      "name": "雾蓝精纺羊毛西装",
+      "sourceDevId": "DEV-G-2026-030",
+      "sourceVersionId": "e38f1627-de8c-4b2a-9c33-db8b6f652c46"
+    },
+    "attachments": {
+      "swappedToBack": "GA-2788-背面细节图.png",
+      "finalAttachedNames": [
+        "GA-2788-正面主图.png",
+        "GA-2788-背面细节图.png",
+        "GA-2788-工艺规格单.pdf"
+      ],
+      "tempFileRetainedInLibrary": true
+    },
+    "customerCodes": [
+      {
+        "customerId": "customer-0",
+        "code": "CC-AW27-SUIT-088"
+      },
+      {
+        "customerId": "customer-1",
+        "code": "NW-2788-BL"
+      }
+    ],
+    "import": {
+      "rejectedBatch": {
+        "countBefore": 6,
+        "countAfter": 6,
+        "message": "导入未执行，共 2 行不通过（行号按表格计，第 1 行为表头）：\n第 3 行：公司产品编码已存在\n第 4 行：供应商“SUP-9999”不存在，请先导入供应商重新读取"
+      },
+      "imported": [
+        {
+          "sku": "FB-2791",
+          "name": "精纺人字纹羊毛呢",
+          "category": "fabric",
+          "supplierId": "cebeb85c-85e0-47fa-bce2-c20be7c0e6e4",
+          "cost": "42.50",
+          "refPrice": "62.00"
+        },
+        {
+          "sku": "TR-0391",
+          "name": "天然贝壳四眼扣 18L",
+          "category": "trimming",
+          "supplierId": "98a34eb4-7ee1-4eda-9462-5afe16064c03",
+          "cost": "0.35",
+          "refPrice": "0.58"
+        }
+      ]
+    },
+    "status": {
+      "archivedGuards": {
+        "editStatus": 422,
+        "attachStatus": 422
+      },
+      "finalStatus": "active"
+    },
+    "toDevOrder": {
+      "devUrl": "http://127.0.0.1:58469/?view=development%2Fnew&id=product%3A436cf07a-9c34-4278-bd0b-f218efbdd9f0&section=garment",
+      "orderUrl": "http://127.0.0.1:58469/?view=orders%2Fnew&id=product%3A436cf07a-9c34-4278-bd0b-f218efbdd9f0&section=garment&customerId=customer-0"
+    },
+    "exports": {
+      "template": {
+        "filename": "产品档案导入模板.xlsx"
+      }
+    },
+    "overflow1280": {
+      "products-list": 0,
+      "products-detail": 0
+    },
+    "rbac": {
+      "demo-qc": {
+        "role": "QC",
+        "hiddenButtons": true,
+        "statuses": {
+          "fromVersion": 403,
+          "status": 403,
+          "save": 403,
+          "import": 403,
+          "attachment": 403
+        }
+      },
+      "demo-finance": {
+        "role": "财务",
+        "hiddenButtons": true,
+        "statuses": {
+          "fromVersion": 403,
+          "status": 403,
+          "save": 403,
+          "import": 403,
+          "attachment": 403
+        }
+      },
+      "demo-warehouse": {
+        "role": "后勤",
+        "hiddenButtons": true,
+        "statuses": {
+          "fromVersion": 403,
+          "status": 403,
+          "save": 403,
+          "import": 403,
+          "attachment": 403
+        }
+      }
+    }
+  }
+}
