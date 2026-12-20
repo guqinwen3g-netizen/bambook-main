@@ -409,3 +409,76 @@ it('W123 polish: keeps actual cost table, expense ledger, and drawer CostBlock t
   expect(revTracks.mins[0]).toBeGreaterThanOrEqual(220);
   expect(revTracks.sum).toBeLessThanOrEqual(524);
 });
+
+it('W145: captures opened expectedRevision for register/void/payable, keeps on failure, advances monotonically, honours consumedRevisionRef, and omits invalid revisions', async () => {
+  state = applyMistCommand(state, {
+    type: 'cost.expense.register',
+    payload: { category: 'freight', vendor: state.market.suppliers[0].name, ref: 'FW-LOCK', date: '2026-10-15', currency: 'USD', amount: 120, scope: 'shipment', shipmentId: state.fulfillment.shipments[0].id, basis: 'volume' },
+  } as MistCommand, ctx).state;
+  const renderRev = (rev?: number) => act(() => root.render(
+    <MistRoot><ToastProvider>
+      <OrderActualCostPanel state={state} asOf="2026-10-18" canWrite busy={false} run={run} workspaceRevision={rev} />
+    </ToastProvider></MistRoot>,
+  ));
+
+  // 1) RegisterExpense: 0 boundary + background bump to 4 + failure retains 0 + monotonic advance from receipt.revision: 6
+  renderRev(0);
+  await click(getByRole(host, 'button', { name: '登记费用' }));
+  const regDialog = getByRole(document.body, 'dialog', { name: '登记费用' });
+  type(getByRole(regDialog, 'textbox', { name: '费用金额' }), '50');
+  type(getByRole(regDialog, 'combobox', { name: '出运' }), state.fulfillment.shipments[0].id);
+  renderRev(4);
+  run.mockRejectedValueOnce(new Error('版本冲突'));
+  await click(getByRole(regDialog, 'button', { name: '登记并分摊' }));
+  expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'cost.expense.register' }), { expectedRevision: 0 });
+  run.mockResolvedValueOnce({ revision: 6 });
+  await click(getByRole(regDialog, 'button', { name: '登记并分摊' }));
+  expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'cost.expense.register' }), { expectedRevision: 0 });
+
+  // 2) Void dialog with regressed prop revision (2 < 6) sends monotonic expectedRevision: 6, missing receipt sets consumed=6
+  renderRev(2);
+  await click(getByRole(host, 'button', { name: '作废 FY-2026-0001' }));
+  const voidDialog = getByRole(document.body, 'dialog', { name: /作废 FY-2026-0001/ });
+  type(getByRole(voidDialog, 'textbox', { name: '作废原因' }), '重复');
+  run.mockResolvedValueOnce({});
+  await click(getByRole(voidDialog, 'button', { name: '作废' }));
+  expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'cost.expense.void' }), { expectedRevision: 6 });
+
+  // 3) Payable dialog while prop stays 6 (consumed) omits expectedRevision (single-arg call)
+  renderRev(6);
+  await click(getByRole(host, 'button', { name: '转应付 FY-2026-0001' }));
+  let payDialog = getByRole(document.body, 'dialog', { name: '转应付 FY-2026-0001' });
+  type(payDialog.querySelector('input[aria-label="付款到期日"]')!, '2026-11-20');
+  run.mockResolvedValueOnce({});
+  await click(getByRole(payDialog, 'button', { name: '转应付' }));
+  expect(run.mock.calls.at(-1)).toHaveLength(1);
+
+  // 4) Strictly greater revision (7 > 6) clears consumedRevisionRef and sends expectedRevision: 7
+  renderRev(7);
+  await click(getByRole(host, 'button', { name: '转应付 FY-2026-0001' }));
+  payDialog = getByRole(document.body, 'dialog', { name: '转应付 FY-2026-0001' });
+  type(payDialog.querySelector('input[aria-label="付款到期日"]')!, '2026-11-20');
+  run.mockResolvedValueOnce({ revision: 8 });
+  await click(getByRole(payDialog, 'button', { name: '转应付' }));
+  expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'cost.expense.payable' }), { expectedRevision: 7 });
+
+  // 5) Invalid revision (-1) does NOT roll back ackRevisionRef (8)
+  renderRev(-1);
+  await click(getByRole(host, 'button', { name: '作废 FY-2026-0001' }));
+  const voidDialog2 = getByRole(document.body, 'dialog', { name: /作废 FY-2026-0001/ });
+  type(getByRole(voidDialog2, 'textbox', { name: '作废原因' }), '异常版本不倒退');
+  run.mockResolvedValueOnce({ revision: 9 });
+  await click(getByRole(voidDialog2, 'button', { name: '作废' }));
+  expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'cost.expense.void' }), { expectedRevision: 8 });
+
+  // 6) Fresh mount with invalid revision (-1) omits expectedRevision (single-arg call)
+  act(() => root.unmount());
+  root = createRoot(host);
+  renderRev(-1);
+  await click(getByRole(host, 'button', { name: '作废 FY-2026-0001' }));
+  const voidDialog3 = getByRole(document.body, 'dialog', { name: /作废 FY-2026-0001/ });
+  type(getByRole(voidDialog3, 'textbox', { name: '作废原因' }), '异常版本兼容');
+  run.mockResolvedValueOnce({});
+  await click(getByRole(voidDialog3, 'button', { name: '作废' }));
+  expect(run.mock.calls.at(-1)).toHaveLength(1);
+});

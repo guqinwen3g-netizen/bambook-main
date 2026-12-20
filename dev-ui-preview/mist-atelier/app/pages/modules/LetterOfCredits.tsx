@@ -17,6 +17,113 @@ import { useOptionalMistSession } from '../../runtime/auth';
 import { useMistWorkspace } from '../../runtime/workspace';
 
 const STATUS_TONE: Record<LcStatus, Tone> = { active: 'ok', expired: 'bad', drawn: 'neutral', cancelled: 'neutral' };
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+
+function useLcRevisionLock(scopeKey: string, rawRevision: unknown, onScopeReset?: () => void) {
+  const renderedRevision = validRevision(rawRevision);
+  const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  renderedRevisionRef.current = renderedRevision;
+  const activeScopeRef = React.useRef(scopeKey);
+  activeScopeRef.current = scopeKey;
+  const prevScopeRef = React.useRef(scopeKey);
+  const scopeEpochRef = React.useRef(0);
+  const mountedRef = React.useRef(true);
+  const ackRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const onScopeResetRef = React.useRef(onScopeReset);
+  onScopeResetRef.current = onScopeReset;
+
+  const syncRevision = (rev: number | undefined) => {
+    if (ackRevisionRef.current !== undefined && rev !== undefined && rev >= ackRevisionRef.current) {
+      ackRevisionRef.current = undefined;
+    }
+    if (consumedRevisionRef.current !== undefined && rev !== undefined && rev > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+  };
+
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+    };
+  }, []);
+
+  React.useEffect(() => {
+    if (prevScopeRef.current === scopeKey) return;
+    prevScopeRef.current = scopeKey;
+    scopeEpochRef.current += 1;
+    ackRevisionRef.current = undefined;
+    consumedRevisionRef.current = undefined;
+    onScopeResetRef.current?.();
+  }, [scopeKey]);
+
+  React.useEffect(() => {
+    syncRevision(renderedRevision);
+  }, [renderedRevision]);
+
+  const captureRevision = (): number | undefined => {
+    const live = renderedRevisionRef.current;
+    syncRevision(live);
+    if (ackRevisionRef.current !== undefined) {
+      return live !== undefined && live > ackRevisionRef.current ? live : ackRevisionRef.current;
+    }
+    if (consumedRevisionRef.current !== undefined) {
+      return undefined;
+    }
+    return live;
+  };
+
+  const resolveSubmitRevision = (openedRevision: number | undefined): number | undefined => {
+    if (openedRevision === undefined) return undefined;
+    if (consumedRevisionRef.current !== undefined && openedRevision <= consumedRevisionRef.current) {
+      return undefined;
+    }
+    return openedRevision;
+  };
+
+  const recordCommitted = (usedRevision: number | undefined, receipt: unknown) => {
+    const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
+    if (nextRev !== undefined) {
+      if (consumedRevisionRef.current !== undefined) {
+        if (nextRev > consumedRevisionRef.current) {
+          consumedRevisionRef.current = undefined;
+        } else {
+          return;
+        }
+      }
+      const live = renderedRevisionRef.current;
+      const effective = Math.max(nextRev, live ?? 0, ackRevisionRef.current ?? 0);
+      ackRevisionRef.current = live === undefined || effective > live ? effective : undefined;
+      return;
+    }
+    if (usedRevision !== undefined) {
+      consumedRevisionRef.current = consumedRevisionRef.current === undefined
+        ? usedRevision
+        : Math.max(consumedRevisionRef.current, usedRevision);
+      if (ackRevisionRef.current !== undefined && ackRevisionRef.current <= consumedRevisionRef.current) {
+        ackRevisionRef.current = undefined;
+      }
+    }
+  };
+
+  const runLocked = async (run: RecordAttachmentRun, command: MistCommand, openedRevision: number | undefined) => {
+    const boundScope = activeScopeRef.current;
+    const boundEpoch = scopeEpochRef.current;
+    const usedRevision = resolveSubmitRevision(openedRevision);
+    const receipt = usedRevision === undefined
+      ? await run(command)
+      : await run(command, { expectedRevision: usedRevision });
+    if (mountedRef.current && activeScopeRef.current === boundScope && scopeEpochRef.current === boundEpoch) {
+      recordCommitted(usedRevision, receipt);
+    }
+    return receipt;
+  };
+
+  return { captureRevision, runLocked };
+}
 const RESULT_TONE: Record<LcPresentationResult, Tone> = { pending: 'accent', complying: 'ok', discrepant: 'warn', honoured: 'ok', refused: 'bad' };
 const money = (n: number, currency: string) => `${fmt(n, 2)} ${currency}`;
 const yes = (v: boolean) => uiText(v ? '允许' : '不允许');
@@ -80,23 +187,19 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
   const workspaceId = ws.workspace?.id ?? '';
   const canLinkReceipt = session ? session.hasPermission('invoices:reconcile') : can;
   const [picked, setPicked] = React.useState<string | null>(null), [drawer, setDrawer] = React.useState(false), day = today();
-  const prevScopeRef = React.useRef(`${workspaceId}:${domain}`);
-  React.useEffect(() => {
-    const nextScope = `${workspaceId}:${domain}`;
-    if (prevScopeRef.current === nextScope) return;
-    prevScopeRef.current = nextScope;
+  const scopeKey = `${session?.sessionKey ?? session?.user?.id ?? ''}\0${workspaceId}\0${domain}`;
+  const revLock = useLcRevisionLock(scopeKey, ws.workspace?.revision, () => {
     setPicked(null);
     setDrawer(false);
-  }, [workspaceId, domain]);
+  });
   const all = state ? readLetterOfCredits(state).filter(lc => lcOrderDomain(state, lc) === domain) : [];
   const rows = all.filter(lc => !needle || `${lc.code} ${lc.lcNo} ${lc.customer} ${lc.issuingBank} ${lc.advisingBank}`.toLowerCase().includes(needle))
     .sort((a, b) => Number(safeLcStatus(a, day) !== 'active') - Number(safeLcStatus(b, day) !== 'active') || safeLcAlerts(b, day).length - safeLcAlerts(a, day).length || a.expiryDate.localeCompare(b.expiryDate));
   const selected = rows.find(lc => lc.id === picked) || all.find(lc => lc.id === picked);
   const lcOrders = (state?.orders || []).filter(o => o.type === domain && o.governance?.contract.paymentMethod === 'LC');
-  const scopeKey = `${session?.sessionKey ?? session?.user?.id ?? ''}\0${workspaceId}\0${domain}`;
   const ledgerPagination = useTablePagination(rows.length, `${scopeKey}\0${needle}`);
 
-  const createSpec = (): ModuleEditorSpec => ({
+  const createSpec = (openedRevision: number | undefined): ModuleEditorSpec => ({
     title: '登记信用证', submitLabel: '登记信用证',
     sections: [
       { id: 'lc', label: '来证', fields: ['lcNo', 'issuingBank', 'advisingBank', 'confirmed', 'availableBy', 'usanceDays'] },
@@ -145,14 +248,14 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
           throw new Error('交单期须为 1–365 的整数');
         }
       }
-      return run({ type: 'lc.save', payload: { input: {
+      return revLock.runLocked(run, { type: 'lc.save', payload: { input: {
         lcNo: text(v, 'lcNo'), orderIds: lcOrders.filter(o => v[`order:${o.id}`] === true).map(o => o.id), issuingBank: text(v, 'issuingBank'), advisingBank: text(v, 'advisingBank'), confirmed: v.confirmed === true,
         availableBy, usanceDays, currency: text(v, 'currency'), amount: rawAmount, tolerancePct: rawTolerancePct,
         issueDate: text(v, 'issueDate'), latestShipmentDate: text(v, 'latestShipmentDate'), expiryDate: text(v, 'expiryDate'), expiryPlace: text(v, 'expiryPlace'), presentationDays: rawPresentationDays,
         partialShipment: v.partialShipment === true, transhipment: v.transhipment === true, documentsRequired: text(v, 'documentsRequired'), note: text(v, 'note'),
-      } } });
+      } } }, openedRevision);
     } });
-  const amendSpec = (lc: MistLetterOfCredit): ModuleEditorSpec => ({
+  const amendSpec = (lc: MistLetterOfCredit, openedRevision: number | undefined): ModuleEditorSpec => ({
     title: '登记修改书', submitLabel: '登记修改', description: lc.lcNo,
     fields: [field('date', '修改书日期', 'date'), field('amount', `金额（${lc.currency}）`, 'number'), field('tolerancePct', '金额容差 %', 'number'), field('latestShipmentDate', '最晚装运日', 'date'), field('expiryDate', '有效期', 'date'), field('presentationDays', '交单期（天）', 'number'), field('partialShipment', '允许分批装运', 'checkbox', false), field('transhipment', '允许转运', 'checkbox', false), field('documentsRequired', '单据要求', 'textarea', false), field('note', '修改说明', 'textarea', false)],
     initialValues: { date: day, amount: String(lc.amount), tolerancePct: String(lc.tolerancePct), latestShipmentDate: lc.latestShipmentDate, expiryDate: lc.expiryDate, presentationDays: String(lc.presentationDays), partialShipment: lc.partialShipment, transhipment: lc.transhipment, documentsRequired: lc.documentsRequired, note: '' },
@@ -177,10 +280,10 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
       if ((v.partialShipment === true) !== lc.partialShipment) changes.partialShipment = v.partialShipment === true;
       if ((v.transhipment === true) !== lc.transhipment) changes.transhipment = v.transhipment === true;
       if (text(v, 'documentsRequired').trim() !== lc.documentsRequired) changes.documentsRequired = text(v, 'documentsRequired');
-      return run({ type: 'lc.amend', payload: { id: lc.id, date: text(v, 'date'), changes, note: text(v, 'note') } });
+      return revLock.runLocked(run, { type: 'lc.amend', payload: { id: lc.id, date: text(v, 'date'), changes, note: text(v, 'note') } }, openedRevision);
     } });
   const presentable = (lc: MistLetterOfCredit) => (state?.fulfillment.shipments || []).filter(shipment => !lcPresentationSourceProblem(lc, shipment, state ? readLetterOfCredits(state) : []));
-  const presentSpec = (lc: MistLetterOfCredit): ModuleEditorSpec => {
+  const presentSpec = (lc: MistLetterOfCredit, openedRevision: number | undefined): ModuleEditorSpec => {
     const availMinor = safeLcAvailableMinor(lc);
     return {
     title: '登记交单', submitLabel: '登记交单', description: `${lc.lcNo} · 可用余额 ${availMinor === null ? '—' : money(availMinor / 100, lc.currency)}`,
@@ -192,10 +295,10 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
       if (!/^\d{1,12}(\.\d{1,2})?$/.test(rawAmount) || !(Number(rawAmount) > 0)) {
         throw new Error('交单金额须为大于零、最多两位小数的金额');
       }
-      return run({ type: 'lc.present', payload: { id: lc.id, shipmentId: text(v, 'shipmentId'), shipmentDate: text(v, 'shipmentDate'), presentedAt: text(v, 'presentedAt'), amount: rawAmount, documents: text(v, 'documents'), discrepancies: text(v, 'discrepancies') } });
+      return revLock.runLocked(run, { type: 'lc.present', payload: { id: lc.id, shipmentId: text(v, 'shipmentId'), shipmentDate: text(v, 'shipmentDate'), presentedAt: text(v, 'presentedAt'), amount: rawAmount, documents: text(v, 'documents'), discrepancies: text(v, 'discrepancies') } }, openedRevision);
     } };
   };
-  const resultSpec = (lc: MistLetterOfCredit, p: MistLcPresentation): ModuleEditorSpec => ({
+  const resultSpec = (lc: MistLetterOfCredit, p: MistLcPresentation, openedRevision: number | undefined): ModuleEditorSpec => ({
     title: `登记第 ${p.no} 次交单审单结果`, submitLabel: '登记结果', description: `${p.shipmentCode} · ${money(p.amount, lc.currency)} · 交单日 ${p.presentedAt} · 承付或拒付后不可修改`,
     fields: [field('result', '银行结论', 'select', true, (['complying', 'discrepant', 'honoured', 'refused'] as const).map(value => ({ value, label: LC_RESULT_LABEL[value] }))), field('date', '银行通知日', 'date'), field('discrepancies', '不符点', 'textarea', false), { ...field('honouredAmount', `承付金额（${lc.currency}）`, 'number', false), hint: '留空按交单金额' }, field('note', '银行通知摘要', 'textarea', false)],
     initialValues: { result: p.result === 'pending' ? 'complying' : 'honoured', date: day, discrepancies: p.discrepancies, honouredAmount: '', note: '' },
@@ -211,12 +314,12 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
           throw new Error('承付金额须为大于零、最多两位小数的金额');
         }
       }
-      return run({ type: 'lc.presentation.result', payload: { id: lc.id, presentationId: p.id, result: nextResult, date: text(v, 'date'), discrepancies: text(v, 'discrepancies'), honouredAmount: rawHonouredAmount, note: text(v, 'note') } });
+      return revLock.runLocked(run, { type: 'lc.presentation.result', payload: { id: lc.id, presentationId: p.id, result: nextResult, date: text(v, 'date'), discrepancies: text(v, 'discrepancies'), honouredAmount: rawHonouredAmount, note: text(v, 'note') } }, openedRevision);
     } });
-  const cancelSpec = (lc: MistLetterOfCredit): ModuleEditorSpec => ({
+  const cancelSpec = (lc: MistLetterOfCredit, openedRevision: number | undefined): ModuleEditorSpec => ({
     title: '注销信用证', submitLabel: '注销', submitVariant: 'danger', description: `${lc.lcNo} · 注销后不能再修改或交单；已承付记录保留。`,
     fields: [field('date', '注销日', 'date'), field('reason', '注销原因', 'textarea')], initialValues: { date: day, reason: '' },
-    submit: v => run({ type: 'lc.cancel', payload: { id: lc.id, date: text(v, 'date'), reason: text(v, 'reason') } }) });
+    submit: v => revLock.runLocked(run, { type: 'lc.cancel', payload: { id: lc.id, date: text(v, 'date'), reason: text(v, 'reason') } }, openedRevision) });
 
   const columns: Column<MistLetterOfCredit>[] = [
     { key: 'lc', header: '信用证', width: 'minmax(160px,1.4fr)', render: lc => <div className="mist-col" style={{ gap: 2 }}><Mono>{lc.lcNo}</Mono><small className="mist-muted">{lc.code} · {lc.issuingBank}</small></div> },
@@ -234,8 +337,10 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
     && claimRecoveryReceiptUsedMinor(state, r.id) <= 0,
   );
   const openReceiptLink = openLink ?? open;
+  const actionSpec = (lc: MistLetterOfCredit, p: MistLcPresentation, openedRevision: number | undefined): ModuleEditorSpec => ({ title: `第 ${p.no} 次交单 · 不符点处理`, submitLabel: '登记', fields: [field('kind', '处理方式', 'select', true, [{ value: 'waiverRequested', label: '请申请人接受不符点' }, { value: 'corrected', label: '更正单据重新交单' }, { value: 'collection', label: '改为托收' }]), field('date', '处理日', 'date'), field('note', '处理说明', 'textarea')], initialValues: { kind: p.discrepancyAction?.kind || 'waiverRequested', date: day, note: '' }, submit: v => revLock.runLocked(run, { type: 'lc.discrepancy.action', payload: { id: lc.id, presentationId: p.id, kind: text(v, 'kind') as 'waiverRequested' | 'corrected' | 'collection', date: text(v, 'date'), note: text(v, 'note') } }, openedRevision) });
+  const linkSpec = (lc: MistLetterOfCredit, p: MistLcPresentation, openedRevision: number | undefined): ModuleEditorSpec => ({ title: `第 ${p.no} 次交单 · 关联到账`, submitLabel: '关联', fields: [field('receiptId', '到账流水', 'select', true, [emptyOption, ...linkableReceipts(lc, p).map(r => ({ value: r.id, label: `${r.code} · ${r.payer} · ${r.amount} ${r.currency} · ${r.date}` }))])], initialValues: { receiptId: '' }, submit: v => revLock.runLocked(run, { type: 'lc.receipt.link', payload: { id: lc.id, presentationId: p.id, receiptId: text(v, 'receiptId') } }, openedRevision) });
   const detail = selected && state ? <LcDetail lc={selected} state={state} day={day} can={can} canLinkReceipt={canLinkReceipt} locked={locked} run={run} onShipment={onShipment}
-      onAmend={() => open(amendSpec(selected))} onPresent={() => open(presentSpec(selected))} onResult={p => open(resultSpec(selected, p))} onCancel={() => open(cancelSpec(selected))} onAction={p => open({ title: `第 ${p.no} 次交单 · 不符点处理`, submitLabel: '登记', fields: [field('kind', '处理方式', 'select', true, [{ value: 'waiverRequested', label: '请申请人接受不符点' }, { value: 'corrected', label: '更正单据重新交单' }, { value: 'collection', label: '改为托收' }]), field('date', '处理日', 'date'), field('note', '处理说明', 'textarea')], initialValues: { kind: p.discrepancyAction?.kind || 'waiverRequested', date: day, note: '' }, submit: v => run({ type: 'lc.discrepancy.action', payload: { id: selected.id, presentationId: p.id, kind: text(v, 'kind') as 'waiverRequested' | 'corrected' | 'collection', date: text(v, 'date'), note: text(v, 'note') } }) })} onLink={p => openReceiptLink({ title: `第 ${p.no} 次交单 · 关联到账`, submitLabel: '关联', fields: [field('receiptId', '到账流水', 'select', true, [emptyOption, ...linkableReceipts(selected, p).map(r => ({ value: r.id, label: `${r.code} · ${r.payer} · ${r.amount} ${r.currency} · ${r.date}` }))])], initialValues: { receiptId: '' }, submit: v => run({ type: 'lc.receipt.link', payload: { id: selected.id, presentationId: p.id, receiptId: text(v, 'receiptId') } }) })} presentable={presentable(selected).length} />
+      onAmend={() => open(amendSpec(selected, revLock.captureRevision()))} onPresent={() => open(presentSpec(selected, revLock.captureRevision()))} onResult={p => open(resultSpec(selected, p, revLock.captureRevision()))} onCancel={() => open(cancelSpec(selected, revLock.captureRevision()))} onAction={p => open(actionSpec(selected, p, revLock.captureRevision()))} onLink={p => openReceiptLink(linkSpec(selected, p, revLock.captureRevision()))} presentable={presentable(selected).length} />
     : <EmptyState icon={Landmark} title={uiText("选择信用证")} compact />;
   const partials = (state?.partialLettersOfCredit ?? []).filter(lc => lc.orderIds.some(id => state?.orders.some(order => order.id === id && order.type === domain)) && (!needle || `${lc.code} ${lc.lcNo} ${lc.customer}`.toLowerCase().includes(needle)));
   const covered = (o: MistOrder) => [...all, ...partials].filter(lc => !lc.cancelled && lc.orderIds.includes(o.id));
@@ -245,7 +350,7 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
     {missing.length > 0 && <div className="mist-section"><Banner variant="status" tone="warn" title={ui`未登记来证 · ${missing.length}`}>{missing.map(o => o.code).join(locale === 'en-US' ? ', ' : '、')}</Banner></div>}
     <ListDetail drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.lcNo} · ${selected.customer}` : uiText('信用证详情')} drawerSub={selected ? (() => { const st = safeLcStatus(selected, day); return st ? uiText(LC_STATUS_LABEL[st]) : uiText('金额数据异常'); })() : undefined}
       list={<Card>
-        <CardHeader title={ui`信用证台账 · ${all.length}`} tools={can ? <Button variant={selected ? undefined : 'primary'} icon={Plus} disabled={locked || !lcOrders.length} title={uiText(lcOrders.length ? undefined : '当前无合同约定以信用证付款的订单')} data-ai-guide="customs.lc-create" data-ai-guide-label={uiText("登记信用证")} onClick={() => open(createSpec())}>{uiText("登记信用证")}</Button> : undefined} />
+        <CardHeader title={ui`信用证台账 · ${all.length}`} tools={can ? <Button variant={selected ? undefined : 'primary'} icon={Plus} disabled={locked || !lcOrders.length} title={uiText(lcOrders.length ? undefined : '当前无合同约定以信用证付款的订单')} data-ai-guide="customs.lc-create" data-ai-guide-label={uiText("登记信用证")} onClick={() => open(createSpec(revLock.captureRevision()))}>{uiText("登记信用证")}</Button> : undefined} />
         <DataTable ariaLabel={uiText("信用证台账")} loading={loading} rows={rows.slice(ledgerPagination.start, ledgerPagination.end)} rowKey={lc => lc.id} selectedKey={selected?.id} density="comfy" onRowClick={lc => { setPicked(lc.id); setDrawer(true); }} columns={columns}
           empty={needle && all.length ? <EmptyState icon={SearchX} title={uiText("没有符合条件的信用证")} description={uiText("换个关键词试试。")} action={onClearFilter ? <Button onClick={onClearFilter}>{uiText("清除筛选")}</Button> : undefined} /> : <EmptyState icon={Landmark} title={uiText(domain === 'fabric' ? '还没有登记面料信用证' : '还没有登记成衣信用证')} description={!lcOrders.length ? uiText('当前无合同约定以信用证付款的订单') : undefined} />}
           footer={ledgerPagination.pages > 1 ? <Pagination page={ledgerPagination.currentPage} pages={ledgerPagination.pages} onChange={ledgerPagination.setPage} /> : undefined} />
