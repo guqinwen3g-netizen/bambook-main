@@ -302,6 +302,7 @@ describe('admin user status management', () => {
         },
         userVerificationCode: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
         userRole: { findMany: vi.fn().mockResolvedValue([]), deleteMany: vi.fn().mockResolvedValue({ count: 0 }), create: vi.fn().mockResolvedValue({}) },
+        role: { findUnique: vi.fn().mockResolvedValue({ id: 'role-sales', name: '业务员' }), findFirst: vi.fn().mockResolvedValue(null) },
         agentToolRun: { deleteMany: vi.fn().mockResolvedValue({}) },
         agentMemory: { deleteMany: vi.fn().mockResolvedValue({}) },
         agentMessage: { deleteMany: vi.fn().mockResolvedValue({}) },
@@ -617,15 +618,16 @@ describe('admin route error guard（P1 DoS 面：假 ID P2025 → 404，异常 �
       deleteMany: vi.fn().mockResolvedValue({ count: 2 }),
       create: vi.fn(),
     };
+    const role = {
+      // id 优先解析：未知 id 走 findFirst name 兜底也无命中
+      findFirst: vi.fn().mockResolvedValue(null),
+    };
     const prisma = {
       userAccount: { findUnique: vi.fn().mockResolvedValue({ id: 'user-1', status: 'active' }) },
-      role: {
-        // id 优先解析：未知 id 走 findFirst name 兜底也无命中
-        findFirst: vi.fn().mockResolvedValue(null),
-      },
+      role,
       userRole,
       auditLog: { create: vi.fn().mockResolvedValue({}) },
-      $transaction: vi.fn(async (fn: any) => fn({ userRole })),
+      $transaction: vi.fn(async (fn: any) => fn({ role, userRole })),
     };
 
     const res = await request(makeApp(prisma))
@@ -669,14 +671,15 @@ describe('admin route error guard（P1 DoS 面：假 ID P2025 → 404，异常 �
       create: vi.fn(),
     };
     const auditLog = { create: vi.fn().mockResolvedValue({}) };
+    const role = {
+      findFirst: vi.fn().mockResolvedValue({ id: 'role-super-admin', name: '超级管理员', isSystem: true }),
+    };
     const prisma = {
       userAccount: { findUnique: vi.fn().mockResolvedValue({ id: 'user-1', status: 'active' }) },
-      role: {
-        findFirst: vi.fn().mockResolvedValue({ id: 'role-super-admin', name: '超级管理员', isSystem: true }),
-      },
+      role,
       userRole,
       auditLog,
-      $transaction: vi.fn(async (fn: any) => fn({ userRole, auditLog })),
+      $transaction: vi.fn(async (fn: any) => fn({ role, userRole, auditLog })),
     };
 
     const res = await request(makeApp(prisma))
@@ -696,14 +699,15 @@ describe('admin route error guard（P1 DoS 面：假 ID P2025 → 404，异常 �
       create: vi.fn().mockResolvedValue({}),
     };
     const auditLog = { create: vi.fn().mockResolvedValue({}) };
+    const role = {
+      findFirst: vi.fn().mockResolvedValue({ id: 'role-super-admin', name: '超级管理员', isSystem: true }),
+    };
     const prisma = {
       userAccount: { findUnique: vi.fn().mockResolvedValue({ id: 'user-1', status: 'active' }) },
-      role: {
-        findFirst: vi.fn().mockResolvedValue({ id: 'role-super-admin', name: '超级管理员', isSystem: true }),
-      },
+      role,
       userRole,
       auditLog,
-      $transaction: vi.fn(async (fn: any) => fn({ userRole, auditLog })),
+      $transaction: vi.fn(async (fn: any) => fn({ role, userRole, auditLog })),
     };
 
     const res = await request(makeApp(prisma))

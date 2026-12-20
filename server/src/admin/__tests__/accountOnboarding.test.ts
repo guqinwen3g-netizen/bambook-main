@@ -13,7 +13,11 @@ const body = { displayName: '新员工', email: 'new@example.com', password: 'sa
 function fixture(existing: any = null) {
   const tx = {
     $queryRaw: vi.fn().mockResolvedValue([]),
-    userAccount: { create: vi.fn(async ({ data }: any) => ({ id: 'new', ...data })), update: vi.fn(async ({ data }: any) => ({ id: existing?.id ?? 'old', ...data })) },
+    userAccount: {
+      findUnique: vi.fn().mockResolvedValue(existing),
+      create: vi.fn(async ({ data }: any) => ({ id: 'new', ...data })),
+      update: vi.fn(async ({ data }: any) => ({ id: existing?.id ?? 'old', ...data })),
+    },
     userRole: { deleteMany: vi.fn(), create: vi.fn() },
     companyMember: { upsert: vi.fn() },
     auditLog: { create: vi.fn() },

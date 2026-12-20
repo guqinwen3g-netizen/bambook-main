@@ -111,10 +111,10 @@ describe('task ERP-P1 audit-query: GET /audit-logs filters', () => {
     expect(res.body.total).toBe(2);
   });
 
-  it('orderBy createdAt desc 保持不变', async () => {
+  it('orderBy createdAt desc, id desc 稳定分页排序', async () => {
     const { app, findMany, token } = makeApp();
     await request(app).get('/admin/audit-logs').set('Authorization', `Bearer ${token}`);
-    expect(findMany.mock.calls[0][0].orderBy).toEqual({ createdAt: 'desc' });
+    expect(findMany.mock.calls[0][0].orderBy).toEqual([{ createdAt: 'desc' }, { id: 'desc' }]);
   });
 });
 

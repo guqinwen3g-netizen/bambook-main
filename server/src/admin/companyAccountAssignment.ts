@@ -25,12 +25,13 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
   if (input.roles !== undefined && (!Array.isArray(input.roles) || input.roles.some(role => typeof role !== 'string'))) throw new CompanyAccountError('请选择有效岗位。', 400, 'INVALID_ROLE');
   if (input.departmentId !== undefined && input.departmentId !== null && (typeof input.departmentId !== 'string' || !input.departmentId.trim())) throw new CompanyAccountError('请选择有效部门。', 400, 'INVALID_DEPARTMENT');
   const suppliedName = input.displayName !== undefined, suppliedEmail = input.email !== undefined;
-  if (suppliedName && (typeof input.displayName !== 'string' || !input.displayName.trim())) throw new CompanyAccountError('请填写姓名。', 400, 'VALIDATION_FAILED');
+  if (suppliedName && (typeof input.displayName !== 'string' || !input.displayName.trim() || input.displayName.trim().length > 120)) throw new CompanyAccountError('请填写有效姓名（不超过 120 个字）。', 400, 'VALIDATION_FAILED');
   if (suppliedEmail && (typeof input.email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email.trim()) || input.email.trim().length > 254)) throw new CompanyAccountError('请填写有效邮箱。', 400, 'VALIDATION_FAILED');
   await prisma.$transaction(async tx => {
     const platformActor = input.actorIsPlatform ? await tx.userAccount.findUnique({ where: { id: input.actorId }, select: { platformRole: true, status: true, deletedAt: true } }) : null;
     if (input.actorIsPlatform && (!platformActor || platformActor.platformRole !== 'platform_admin' || platformActor.status !== 'active' || platformActor.deletedAt != null)) throw new CompanyAccountError('平台管理权限已失效。', 403, 'FORBIDDEN');
     await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${input.companyId}::uuid FOR UPDATE`;
+    await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${input.userId} FOR UPDATE`;
     const target = await tx.userAccount.findUnique({ where: { id: input.userId } });
     const member = await tx.companyMember.findUnique({ where: { companyId_userId: { companyId: input.companyId, userId: input.userId } } });
     if (!target || !member || !['active', 'pending', 'suspended'].includes(member.status)) throw new CompanyAccountError('账号不存在。', 404, 'NOT_FOUND');
