@@ -69,7 +69,7 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
       if (runSeqRef.current !== seq) return;
       const file = await uploadFile(xlsx);
       if (runSeqRef.current !== seq) return;
-      setComposeIntent({ to: s.to, subject: `${sheet.name} · ${period}`, body: `${s.note ? s.note + '\n\n' : ''}附件为截至 ${asOf} 的${sheet.name}。\n`, fileIds: [file.id], afterSent: { type: 'report.schedule.sent', payload: { id: s.id, period } } }, targetScope);
+      setComposeIntent({ to: s.to, subject: `${sheet.name} · ${period}`, body: `${s.note ? s.note + '\n\n' : ''}${ui`附件为截至 ${asOf} 的${sheet.name}。`}\n`, fileIds: [file.id], afterSent: { type: 'report.schedule.sent', payload: { id: s.id, period } } }, targetScope);
       go('emails');
     } catch (e) { if (runSeqRef.current === seq) setError(e instanceof Error ? e.message : uiText('未能生成报表')); } finally { if (runSeqRef.current === seq) setBusy(''); }
   };

@@ -2,11 +2,12 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getAllByRole, getByRole } from '@testing-library/dom';
+import { getAllByRole, getByRole, queryByRole } from '@testing-library/dom';
 import { MistRoot, ToastProvider } from '../../../../../components/mist';
 import { createMistState, type MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { Nav } from '../../nav';
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../../services/interfaceLanguage';
+import { clearComposeIntent, takeComposeIntent } from '../../runtime/composeIntent';
 import { ReportSchedules, reportSheet } from './ReportSchedules';
 
 const seam = vi.hoisted(() => ({
@@ -52,6 +53,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root?.unmount());
   host?.remove();
+  clearComposeIntent();
   act(() => setInterfaceLanguage('zh-CN'));
   localStorage.removeItem('bambook.device.locale');
 });
@@ -95,7 +97,8 @@ describe('W118 ReportSchedules', () => {
 
     await ensureEnglishCatalogue();
     setInterfaceLanguage('en-US');
-    expect(reportSheet(state, 'sales', '2026-11-18')).toMatchObject({
+    const enSales = reportSheet(state, 'sales', '2026-11-18');
+    expect(enSales).toMatchObject({
       name: 'Customer sales',
       headers: ['Customer', 'Currency', 'Number of orders', 'Order Amount', 'Invoiced', 'Received', 'Not Received'],
     });
@@ -109,15 +112,56 @@ describe('W118 ReportSchedules', () => {
     expect(enOrders.headers).toContain('Progress %');
     expect(enOrders.headers).toContain('Days overdue');
     expect(enOrders.rows[0][4]).toBe('Overdue');
-    expect(enOrders.rows[0][6]).not.toBe('生产中');
-    expect(reportSheet(state, 'cash', '2026-11-18')).toMatchObject({
+    expect(enOrders.rows[0][6]).toBe('In production');
+    const enCash = reportSheet(state, 'cash', '2026-11-18');
+    expect(enCash).toMatchObject({
       name: 'Monthly cash report',
       headers: ['Month', 'Currency', 'Receipts', 'Payments', 'Net cash flow', 'Tax refund received', 'Exchange Gain/Loss', 'Cost'],
     });
-    expect(reportSheet(state, 'margin', '2026-11-18')).toMatchObject({
+    const enMargin = reportSheet(state, 'margin', '2026-11-18');
+    expect(enMargin).toMatchObject({
       name: 'Order gross profit',
       headers: ['Orders', 'Customer', 'Currency', 'Sales revenue', 'Purchase cost', 'Gross profit', 'Margin %'],
     });
+    for (const sheet of [enSales, enAging, enOrders, enCash, enMargin]) {
+      expect(sheet.name).not.toMatch(/[\u4e00-\u9fff]/);
+      for (const h of sheet.headers) expect(h).not.toMatch(/[\u4e00-\u9fff]/);
+    }
+    expect(enOrders.rows[0][4]).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(enOrders.rows[0][6]).not.toMatch(/[\u4e00-\u9fff]/);
+  });
+
+  it('localizes send() compose intent subject and body with zero CJK in en-US', async () => {
+    const state = buildFixture();
+    (state as any).reportSchedules = [
+      { id: 'rs-due', ownerId: 'u-1', kind: 'sales', every: 'week', day: 1, to: 'ops@example.com', note: '', active: true, createdAt: '2026-11-01T00:00:00Z' },
+    ];
+    await ensureEnglishCatalogue();
+    setInterfaceLanguage('en-US');
+    await act(async () => {
+      root!.render(
+        <MistRoot>
+          <ToastProvider>
+            <Nav.Provider value={{ route: { view: 'reports' }, go: seam.go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+              <ReportSchedules state={state} canAdmin asOf="2026-11-18" />
+            </Nav.Provider>
+          </ToastProvider>
+        </MistRoot>,
+      );
+    });
+    await act(async () => {
+      getByRole(host, 'button', { name: 'Generate & send' }).click();
+    });
+    await vi.waitFor(() => {
+      expect(seam.go).toHaveBeenCalledWith('emails');
+    }, { timeout: 5000 });
+    expect(seam.uploadFile).toHaveBeenCalledOnce();
+    const intent = takeComposeIntent('u-1:ws-rs');
+    expect(intent).toBeTruthy();
+    expect(intent!.subject).toBe('Customer sales · 2026-11-16');
+    expect(intent!.body).toBe('Attached is the Customer sales as of 2026-11-18.\n');
+    expect(intent!.subject).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(intent!.body).not.toMatch(/[\u4e00-\u9fff]/);
   });
 
   it('re-renders reactively on language switch via useInterfaceLanguage()', async () => {
@@ -194,6 +238,44 @@ describe('W118 ReportSchedules', () => {
     expect(table.textContent).not.toContain('r01@example.com');
 
     await act(async () => getByRole(table, 'button', { name: '上一页' }).click());
+    expect(getAllByRole(table, 'row').slice(1)).toHaveLength(20);
+    expect(table.textContent).toContain('1 / 2');
+
+    const renderWith = (nextState: MistState, nextCanAdmin: boolean) => act(async () => {
+      root!.render(
+        <MistRoot>
+          <ToastProvider>
+            <Nav.Provider value={{ route: { view: 'reports' }, go: seam.go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+              <ReportSchedules state={nextState} canAdmin={nextCanAdmin} asOf="2026-11-18" />
+            </Nav.Provider>
+          </ToastProvider>
+        </MistRoot>,
+      );
+    });
+
+    // From page 2/2, shrinking from 23 -> 20 rows clamps back to page 1 and hides Pagination
+    await act(async () => getByRole(table, 'button', { name: '下一页' }).click());
+    expect(table.textContent).toContain('2 / 2');
+    const shrunk = buildFixture();
+    (shrunk as any).reportSchedules = (state as any).reportSchedules.slice(0, 20);
+    await renderWith(shrunk, true);
+    expect(getAllByRole(table, 'row').slice(1)).toHaveLength(20);
+    expect(queryByRole(table, 'button', { name: '下一页' })).toBeNull();
+    expect(table.textContent).not.toContain('1 / 2');
+
+    // Grow back to 23, navigate to page 2/2, then toggle canAdmin -> resets to page 1/2
+    await renderWith(state, true);
+    await act(async () => getByRole(table, 'button', { name: '下一页' }).click());
+    expect(table.textContent).toContain('2 / 2');
+    await renderWith(state, false);
+    expect(getAllByRole(table, 'row').slice(1)).toHaveLength(20);
+    expect(table.textContent).toContain('1 / 2');
+
+    // Navigate to page 2/2 again, then switch workspace/tenant -> resets to page 1/2
+    await act(async () => getByRole(table, 'button', { name: '下一页' }).click());
+    expect(table.textContent).toContain('2 / 2');
+    seam.workspace = { id: 'ws-rs-2', revision: 1 };
+    await renderWith(state, false);
     expect(getAllByRole(table, 'row').slice(1)).toHaveLength(20);
     expect(table.textContent).toContain('1 / 2');
   });
