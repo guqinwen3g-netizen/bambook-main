@@ -346,6 +346,103 @@ describe('dissolveTeam 解散', () => {
     expect(r.ok).toBe(false);
     expect(r.error!.code).toBe('FORBIDDEN');
   });
+
+  it('W142 Pack C: auth/FORBIDDEN precedes expectedUpdatedAt validation and conflict checks (no 409 oracle)', async () => {
+    const prisma = makePrisma({
+      teamFindUnique: vi.fn().mockResolvedValue({ id: 'team_1', deletedAt: null, updatedAt: new Date('2026-11-15T00:00:00.000Z') }),
+    });
+    const svc = createTeamShareService(prisma);
+    const unauth = await svc.dissolveTeam(null, 'team_1', null, '2026-02-31T00:00:00Z');
+    expect(unauth.ok).toBe(false);
+    expect(unauth.error!.code).toBe('UNAUTHORIZED');
+    const forbidden = await svc.dissolveTeam(SALES, 'team_1', null, '2026-11-14T00:00:00.000Z');
+    expect(forbidden.ok).toBe(false);
+    expect(forbidden.error!.code).toBe('FORBIDDEN');
+    expect(prisma.team.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('W142 Pack C: enforces strict ISO expectedUpdatedAt, matches CAS updateMany, and distinguishes version conflict vs dissolved vs missing', async () => {
+    const ts = new Date('2026-11-15T00:00:00.000Z');
+    const staleTs = '2026-11-14T00:00:00.000Z';
+
+    for (const bad of [null, '', 42, {}, [], 'bad-date', '2026-02-31T00:00:00.000Z', '2026-11-15T00:00:00']) {
+      const prisma = makePrisma();
+      const r = await createTeamShareService(prisma).dissolveTeam(MANAGER, 'team_1', null, bad);
+      expect(r.ok).toBe(false);
+      expect(r.error!.code).toBe('INVALID_INPUT');
+      expect(prisma.team.findUnique).not.toHaveBeenCalled();
+    }
+
+    // Stale version rejected before transaction with zero grant revokes
+    const staleGrants = vi.fn();
+    const stalePrisma = makePrisma({
+      teamFindUnique: vi.fn().mockResolvedValue({ id: 'team_1', deletedAt: null, updatedAt: ts }),
+      grantUpdateMany: staleGrants,
+    });
+    const staleRes = await createTeamShareService(stalePrisma).dissolveTeam(MANAGER, 'team_1', null, staleTs);
+    expect(staleRes.ok).toBe(false);
+    expect(staleRes.error!.code).toBe('TEAM_VERSION_CONFLICT');
+    expect(staleGrants).not.toHaveBeenCalled();
+
+    // Already dissolved takes precedence over stale version
+    const dissolvedPrisma = makePrisma({
+      teamFindUnique: vi.fn().mockResolvedValue({ id: 'team_1', deletedAt: BigInt(10), updatedAt: ts }),
+    });
+    const dissolvedRes = await createTeamShareService(dissolvedPrisma).dissolveTeam(MANAGER, 'team_1', null, staleTs);
+    expect(dissolvedRes.ok).toBe(false);
+    expect(dissolvedRes.error!.code).toBe('TEAM_DISSOLVED');
+
+    // Missing updatedAt on row fails closed with TEAM_VERSION_CONFLICT when caller supplies expectedUpdatedAt
+    const missingTsPrisma = makePrisma({
+      teamFindUnique: vi.fn().mockResolvedValue({ id: 'team_1', deletedAt: null }),
+    });
+    const missingTsRes = await createTeamShareService(missingTsPrisma).dissolveTeam(MANAGER, 'team_1', null, ts.toISOString());
+    expect(missingTsRes.ok).toBe(false);
+    expect(missingTsRes.error!.code).toBe('TEAM_VERSION_CONFLICT');
+
+    // Matching version succeeds and passes updatedAt into CAS updateMany
+    const teamUpdateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const grantUpdateMany = vi.fn().mockResolvedValue({ count: 2 });
+    const okPrisma = makePrisma({
+      teamFindUnique: vi.fn().mockResolvedValue({ id: 'team_1', deletedAt: null, updatedAt: ts }),
+      teamUpdateMany,
+      grantUpdateMany,
+    });
+    const okRes = await createTeamShareService(okPrisma).dissolveTeam(MANAGER, 'team_1', null, ts.toISOString());
+    expect(okRes.ok).toBe(true);
+    expect(teamUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'team_1', deletedAt: null, updatedAt: ts },
+    }));
+
+    // TOCTOU: count=0 while still undeleted -> TEAM_VERSION_CONFLICT (zero grant revokes)
+    const makeRacePrisma = (latest: any) => {
+      const grants = vi.fn();
+      const prisma = makePrisma({
+        teamFindUnique: vi.fn().mockResolvedValue({ id: 'team_1', deletedAt: null, updatedAt: ts }),
+        grantUpdateMany: grants,
+        $transaction: vi.fn(async (fn: any) => fn({
+          team: {
+            updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+            findUnique: vi.fn().mockResolvedValue(latest),
+            findFirst: vi.fn().mockResolvedValue(latest),
+          },
+          teamDataGrant: { updateMany: grants },
+        })),
+      });
+      return { prisma, grants };
+    };
+    const editRace = makeRacePrisma({ id: 'team_1', deletedAt: null });
+    expect((await createTeamShareService(editRace.prisma).dissolveTeam(MANAGER, 'team_1', null, ts.toISOString())).error!.code).toBe('TEAM_VERSION_CONFLICT');
+    expect(editRace.grants).not.toHaveBeenCalled();
+
+    const dissolveRace = makeRacePrisma({ id: 'team_1', deletedAt: BigInt(999) });
+    expect((await createTeamShareService(dissolveRace.prisma).dissolveTeam(MANAGER, 'team_1', null, ts.toISOString())).error!.code).toBe('TEAM_DISSOLVED');
+    expect(dissolveRace.grants).not.toHaveBeenCalled();
+
+    const deleteRace = makeRacePrisma(null);
+    expect((await createTeamShareService(deleteRace.prisma).dissolveTeam(MANAGER, 'team_1', null, ts.toISOString())).error!.code).toBe('TEAM_NOT_FOUND');
+    expect(deleteRace.grants).not.toHaveBeenCalled();
+  });
 });
 
 // ═══════════════════════════════════════════════════════════════
@@ -523,7 +620,7 @@ describe('getActiveGrantedRelationIds 归属解析', () => {
     expect(dissolved.ok).toBe(true);
     expect(teamFindFirst).toHaveBeenCalledWith({
       where: { id: 'team_a', department: { companyId: 'co-a' } },
-      select: { id: true, deletedAt: true },
+      select: { id: true, deletedAt: true, updatedAt: true },
     });
     expect(teamUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
       where: { id: 'team_a', deletedAt: null, department: { companyId: 'co-a' } },

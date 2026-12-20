@@ -994,3 +994,162 @@ describe('W101 · 薪酬写操作审计日志脱敏（不落盘原始薪资金�
     expect(auditLogs[3].detail.after.changedFields).toEqual(['bonus', 'deduction']);
   });
 });
+
+describe('W142 Pack C: HR team PATCH / DELETE / dissolve optimistic locking', () => {
+  const ts = new Date('2026-12-01T00:00:00.000Z');
+  const staleIso = '2026-11-30T00:00:00.000Z';
+
+  function makeTeamLockPrisma() {
+    const auditLogs: any[] = [];
+    const prisma: any = {
+      team: {
+        findFirst: vi.fn(),
+        findUnique: vi.fn(),
+        updateMany: vi.fn(),
+      },
+      teamDataGrant: {
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      auditLog: {
+        create: vi.fn(async ({ data }: any) => { auditLogs.push(data); return data; }),
+      },
+    };
+    prisma.$transaction = vi.fn(async (fn: any) => fn(prisma));
+    return { prisma, auditLogs };
+  }
+
+  it('PATCH /hr/teams/:id validates expectedUpdatedAt, checks 403 before 409, matches CAS updateMany, and distinguishes 409 conflicts vs 404', async () => {
+    const { prisma, auditLogs } = makeTeamLockPrisma();
+    const app = makeApp(prisma);
+    const owner = ownerToken(TEST_COMPANY_ID);
+    const finance = financeToken(TEST_COMPANY_ID);
+
+    // Unauthorized (lacks hr:write) gets 403 before any version probe or 400
+    const unauth = await request(app).patch('/hr/teams/t1').set('Authorization', `Bearer ${finance}`).send({ name: 'X', expectedUpdatedAt: staleIso });
+    expect(unauth.status).toBe(403);
+    expect(prisma.team.findFirst).not.toHaveBeenCalled();
+
+    // Invalid types / calendar rollover -> 400 INVALID_INPUT
+    for (const bad of [null, '', 123, {}, [], 'invalid', '2026-02-31T00:00:00.000Z', '2026-12-01T00:00:00']) {
+      const res = await request(app).patch('/hr/teams/t1').set('Authorization', `Bearer ${owner}`).send({ name: 'New', expectedUpdatedAt: bad });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toBe('INVALID_INPUT');
+    }
+
+    // Stale pre-check -> 409 TEAM_VERSION_CONFLICT, no writes or audit
+    prisma.team.findFirst.mockResolvedValueOnce({ id: 't1', status: 'active', deletedAt: null, updatedAt: ts });
+    const stale = await request(app).patch('/hr/teams/t1').set('Authorization', `Bearer ${owner}`).send({ name: 'New', expectedUpdatedAt: staleIso });
+    expect(stale.status).toBe(409);
+    expect(stale.body.error).toBe('TEAM_VERSION_CONFLICT');
+    expect(prisma.team.updateMany).not.toHaveBeenCalled();
+    expect(auditLogs).toHaveLength(0);
+
+    // Matching version -> 200, CAS includes updatedAt and advances updatedAt
+    prisma.team.findFirst
+      .mockResolvedValueOnce({ id: 't1', status: 'active', deletedAt: null, updatedAt: ts })
+      .mockResolvedValueOnce({ id: 't1', name: 'Renamed', status: 'active', leaderId: null, updatedAt: new Date(ts.getTime() + 1) });
+    prisma.team.updateMany.mockResolvedValueOnce({ count: 1 });
+    const okRes = await request(app).patch('/hr/teams/t1').set('Authorization', `Bearer ${owner}`).send({ name: 'Renamed', expectedUpdatedAt: ts.toISOString() });
+    expect(okRes.status).toBe(200);
+    expect(prisma.team.updateMany).toHaveBeenLastCalledWith({
+      where: expect.objectContaining({ id: 't1', deletedAt: null, status: { not: 'dissolved' }, updatedAt: ts }),
+      data: expect.objectContaining({ name: 'Renamed', updatedAt: expect.any(Date) }),
+    });
+    expect(prisma.team.updateMany.mock.calls.at(-1)![0].data.updatedAt.getTime()).toBeGreaterThan(ts.getTime());
+
+    // TOCTOU edit race (count=0, still active) -> 409 TEAM_VERSION_CONFLICT, no audit
+    auditLogs.length = 0;
+    prisma.team.findFirst
+      .mockResolvedValueOnce({ id: 't1', status: 'active', deletedAt: null, updatedAt: ts })
+      .mockResolvedValueOnce({ id: 't1', status: 'active', deletedAt: null });
+    prisma.team.updateMany.mockResolvedValueOnce({ count: 0 });
+    const raceConflict = await request(app).patch('/hr/teams/t1').set('Authorization', `Bearer ${owner}`).send({ name: 'Race', expectedUpdatedAt: ts.toISOString() });
+    expect(raceConflict.status).toBe(409);
+    expect(raceConflict.body.error).toBe('TEAM_VERSION_CONFLICT');
+    expect(auditLogs).toHaveLength(0);
+
+    // TOCTOU dissolve race -> 409 TEAM_DISSOLVED
+    prisma.team.findFirst
+      .mockResolvedValueOnce({ id: 't1', status: 'active', deletedAt: null, updatedAt: ts })
+      .mockResolvedValueOnce({ id: 't1', status: 'dissolved', deletedAt: BigInt(1) });
+    prisma.team.updateMany.mockResolvedValueOnce({ count: 0 });
+    const raceDissolved = await request(app).patch('/hr/teams/t1').set('Authorization', `Bearer ${owner}`).send({ name: 'Race', expectedUpdatedAt: ts.toISOString() });
+    expect(raceDissolved.status).toBe(409);
+    expect(raceDissolved.body.error).toBe('TEAM_DISSOLVED');
+
+    // TOCTOU vanish -> 404 TEAM_NOT_FOUND
+    prisma.team.findFirst
+      .mockResolvedValueOnce({ id: 't1', status: 'active', deletedAt: null, updatedAt: ts })
+      .mockResolvedValueOnce(null);
+    prisma.team.updateMany.mockResolvedValueOnce({ count: 0 });
+    const raceMissing = await request(app).patch('/hr/teams/t1').set('Authorization', `Bearer ${owner}`).send({ name: 'Race', expectedUpdatedAt: ts.toISOString() });
+    expect(raceMissing.status).toBe(404);
+    expect(raceMissing.body.error).toBe('TEAM_NOT_FOUND');
+  });
+
+  it('DELETE /hr/teams/:id and POST /hr/teams/:id/dissolve support body/query expectedUpdatedAt, reject duplicates/invalid, and return 409 TEAM_VERSION_CONFLICT', async () => {
+    const { prisma, auditLogs } = makeTeamLockPrisma();
+    const app = makeApp(prisma);
+    const owner = ownerToken(TEST_COMPANY_ID);
+    const hrOnly = hrSalaryToken(TEST_COMPANY_ID);
+
+    // 403 manager check runs before 400/409 oracle
+    const nonManager = await request(app)
+      .delete(`/hr/teams/t1?expectedUpdatedAt=${encodeURIComponent(staleIso)}`)
+      .set('Authorization', `Bearer ${hrOnly}`);
+    expect(nonManager.status).toBe(403);
+    expect(prisma.team.findFirst).not.toHaveBeenCalled();
+
+    // Duplicate body + query rejected with 400 INVALID_INPUT
+    const dupDelete = await request(app)
+      .delete(`/hr/teams/t1?expectedUpdatedAt=${encodeURIComponent(ts.toISOString())}`)
+      .set('Authorization', `Bearer ${owner}`)
+      .send({ expectedUpdatedAt: ts.toISOString() });
+    expect(dupDelete.status).toBe(400);
+    expect(dupDelete.body.error).toBe('INVALID_INPUT');
+
+    const dupPost = await request(app)
+      .post(`/hr/teams/t1/dissolve?expectedUpdatedAt=${encodeURIComponent(ts.toISOString())}`)
+      .set('Authorization', `Bearer ${owner}`)
+      .send({ expectedUpdatedAt: ts.toISOString() });
+    expect(dupPost.status).toBe(400);
+    expect(dupPost.body.error).toBe('INVALID_INPUT');
+
+    // Duplicate query keys -> 400 INVALID_INPUT
+    const dupQuery = await request(app)
+      .delete(`/hr/teams/t1?expectedUpdatedAt=${encodeURIComponent(ts.toISOString())}&expectedUpdatedAt=${encodeURIComponent(staleIso)}`)
+      .set('Authorization', `Bearer ${owner}`);
+    expect(dupQuery.status).toBe(400);
+    expect(dupQuery.body.error).toBe('INVALID_INPUT');
+
+    // Stale DELETE via query -> 409 TEAM_VERSION_CONFLICT, no revoke/audit
+    prisma.team.findFirst.mockResolvedValueOnce({ id: 't1', deletedAt: null, updatedAt: ts });
+    const staleDel = await request(app)
+      .delete(`/hr/teams/t1?expectedUpdatedAt=${encodeURIComponent(staleIso)}`)
+      .set('Authorization', `Bearer ${owner}`);
+    expect(staleDel.status).toBe(409);
+    expect(staleDel.body.error).toBe('TEAM_VERSION_CONFLICT');
+    expect(prisma.teamDataGrant.updateMany).not.toHaveBeenCalled();
+    expect(auditLogs).toHaveLength(0);
+
+    // Matching DELETE via query -> 200 and passes updatedAt to CAS
+    prisma.team.findFirst.mockResolvedValueOnce({ id: 't1', deletedAt: null, updatedAt: ts });
+    prisma.team.updateMany.mockResolvedValueOnce({ count: 1 });
+    const okDel = await request(app)
+      .delete(`/hr/teams/t1?expectedUpdatedAt=${encodeURIComponent(ts.toISOString())}`)
+      .set('Authorization', `Bearer ${owner}`);
+    expect(okDel.status).toBe(200);
+    expect(prisma.team.updateMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ id: 't1', deletedAt: null, updatedAt: ts }),
+    }));
+
+    // Stale POST /dissolve via JSON body -> 409 TEAM_VERSION_CONFLICT
+    prisma.team.findFirst.mockResolvedValueOnce({ id: 't1', deletedAt: null, updatedAt: ts });
+    const stalePost = await request(app)
+      .post('/hr/teams/t1/dissolve')
+      .set('Authorization', `Bearer ${owner}`)
+      .send({ expectedUpdatedAt: staleIso });
+    expect(stalePost.status).toBe(409);
+    expect(stalePost.body.error).toBe('TEAM_VERSION_CONFLICT');
+  });
+});

@@ -28,7 +28,9 @@ const EXPECTED: Record<string, number> = {
   FORBIDDEN: 403,        // 已认证但角色不足 ⇒ 无权限（RFC 9110 §15.5.3）
   TEAM_NOT_FOUND: 404,   // 目标不存在（*_NOT_FOUND 档）
   TEAM_DISSOLVED: 409,   // 对已解散的组再次解散 ⇒ 状态冲突（幂等保护）
+  TEAM_VERSION_CONFLICT: 409, // 小组版本冲突 ⇒ 状态冲突（乐观锁，RFC 9110 §15.5.12）
   VALIDATION_FAILED: 400, // 入参校验失败 ⇒ 请求不合法（RFC 9110 §15.5.1）
+  INVALID_INPUT: 400,     // 入参格式非法 ⇒ 请求不合法（RFC 9110 §15.5.1）
   INVALID_TRANSITION: 409, // 状态机非法迁移 ⇒ 与当前状态冲突
   // ★ 500 只允许这样**显式登记**一张码（服务器内部异常，RFC 9110 §15.6.1），
   // 不许是「没映射到就当 500」的意外兜底 —— 对照下面 T2 那条。
@@ -119,8 +121,10 @@ describe('★ F2 · 裸码（非 HrError）认不出时答 500（恢复收口前
   it.each([
     ['UNAUTHORIZED', 401],   // 未认证（§15.5.2）——已登记的码两包装同值
     ['FORBIDDEN', 403],      // 无权限（§15.5.3）
+    ['INVALID_INPUT', 400],  // 入参格式非法（§15.5.1）
     ['TEAM_NOT_FOUND', 404], // 目标不存在（§15.5.5）
     ['TEAM_DISSOLVED', 409], // 状态冲突（§15.5.12）
+    ['TEAM_VERSION_CONFLICT', 409], // 乐观锁版本冲突（§15.5.12）
     ['INTERNAL_ERROR', 500], // 服务端故障（§15.6.1）
   ] as const)('已登记的裸码 %s → %i（与收口前 statusMap 同值）', (code, status) => {
     expect(hrStatusForBareCode(code)).toBe(status);

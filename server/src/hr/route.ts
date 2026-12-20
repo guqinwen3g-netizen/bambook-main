@@ -13,6 +13,7 @@ import { writeRouteAuditLog, actorIdFromRequest } from '../audit/routeAudit';
 import { isSalaryAuditTargetType, summarizeSalaryAuditAfter } from '../audit/entityQuery';
 import { createHrService, HrError, hrStatusForBareCode } from './hrService';
 import { safeRouteError } from '../shared/routeError';
+import { parseOptionalExpectedUpdatedAt } from '../shared/expectedUpdatedAt';
 // ★ S4 任务3：订单金额口径收口到唯一真源（原写法裸用 quoteAmount，跳过真源②totalNet）
 import { orderAmountOf } from '../shared/orderAmount';
 import { invalidateTeamMembershipCache, createTeamShareService } from '../teams/teamShareService';
@@ -106,7 +107,7 @@ export function createHRRouter(options: HRRouterOptions) {
         invalidateTeamMembershipCache();
         res.json({ ok: true, result });
       } catch (error) {
-        if (error instanceof OrganizationError) return res.status(error.status).json({ ok: false, error: 'VALIDATION_FAILED', message: error.message });
+        if (error instanceof OrganizationError) return res.status(error.status).json({ ok: false, error: error.code || 'VALIDATION_FAILED', message: error.message });
         const result = safeRouteError(error, { fallbackCode: 'HR_DEPARTMENT_UPDATE_FAILED' });
         res.status(result.status).json({ ok: false, error: result.code, message: result.message });
       }
@@ -317,10 +318,32 @@ export function createHRRouter(options: HRRouterOptions) {
     }
   });
 
+  function extractDissolveExpectedUpdatedAt(req: Request): { ok: true; value: unknown } | { ok: false; message: string } {
+    const bodyObj = req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+      ? (req.body as Record<string, unknown>)
+      : null;
+    const hasBody = !!bodyObj && Object.prototype.hasOwnProperty.call(bodyObj, 'expectedUpdatedAt') && bodyObj.expectedUpdatedAt !== undefined;
+    const queryObj = req.query && typeof req.query === 'object'
+      ? (req.query as Record<string, unknown>)
+      : null;
+    const hasQuery = !!queryObj && Object.prototype.hasOwnProperty.call(queryObj, 'expectedUpdatedAt') && queryObj.expectedUpdatedAt !== undefined;
+    if (hasBody && hasQuery) {
+      return { ok: false, message: '请勿同时在请求体和查询参数中传入 expectedUpdatedAt。' };
+    }
+    if (hasBody) return { ok: true, value: bodyObj!.expectedUpdatedAt };
+    if (hasQuery) return { ok: true, value: queryObj!.expectedUpdatedAt };
+    return { ok: true, value: undefined };
+  }
+
   router.patch('/teams/:id', async (req: Request, res: Response) => {
     try {
       const { id } = req.params;
-      const { name, description, leaderId, departmentId, status } = req.body || {};
+      const { name, description, leaderId, departmentId, status, expectedUpdatedAt } = req.body || {};
+      const parsedVersion = parseOptionalExpectedUpdatedAt(expectedUpdatedAt);
+      if (!parsedVersion.ok) {
+        return res.status(400).json({ ok: false, error: 'INVALID_INPUT', message: 'expectedUpdatedAt 格式不正确。' });
+      }
+      const expectedDate = parsedVersion.date;
       if (typeof status === 'string' && status.trim().toLowerCase() === 'dissolved') {
         return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '解散小组请使用解散接口，不能通过修改状态直接解散。' });
       }
@@ -345,29 +368,46 @@ export function createHRRouter(options: HRRouterOptions) {
       if (description !== undefined && description !== null && typeof description !== 'string') {
         return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '小组说明须为文本。' });
       }
-      const existing = await prisma.team.findFirst({ where: { id }, select: { id: true, status: true, deletedAt: true } });
+      const existing = await prisma.team.findFirst({ where: { id }, select: { id: true, status: true, deletedAt: true, updatedAt: true } });
       if (!existing) {
         return res.status(404).json({ ok: false, error: 'TEAM_NOT_FOUND', message: '小组不存在。' });
       }
       if ((existing.deletedAt !== null && existing.deletedAt !== undefined) || existing.status === 'dissolved') {
         return res.status(409).json({ ok: false, error: 'TEAM_DISSOLVED', message: '小组已解散，不能再修改。' });
       }
+      if (expectedDate !== undefined) {
+        if (!(existing.updatedAt instanceof Date) || !Number.isFinite(existing.updatedAt.getTime()) || existing.updatedAt.getTime() !== expectedDate.getTime()) {
+          return res.status(409).json({ ok: false, error: 'TEAM_VERSION_CONFLICT', message: '小组资料已更新，请重新打开后核对。' });
+        }
+      }
       if (departmentId !== undefined && !(await isAssignableDepartment(departmentId))) {
         return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请选择所属部门，不能直接归属公司。' });
       }
       const patchResult = await prisma.team.updateMany({
-        where: { id, deletedAt: null, status: { not: 'dissolved' } },
+        where: {
+          id,
+          deletedAt: null,
+          status: { not: 'dissolved' },
+          ...(expectedDate ? { updatedAt: expectedDate } : {}),
+        },
         data: {
           ...(normalizedName !== undefined && { name: normalizedName }),
           ...(description !== undefined && { description }),
           ...(leaderId !== undefined && { leaderId: leaderId || null }),
           ...(departmentId !== undefined && { departmentId: departmentId || null }),
           ...(normalizedStatus !== undefined && { status: normalizedStatus }),
+          ...(expectedDate ? { updatedAt: new Date(Math.max(Date.now(), expectedDate.getTime() + 1)) } : {}),
         },
       });
       if (patchResult.count === 0) {
         const latest = await prisma.team.findFirst({ where: { id }, select: { id: true, status: true, deletedAt: true } });
         if (!latest) return res.status(404).json({ ok: false, error: 'TEAM_NOT_FOUND', message: '小组不存在。' });
+        if ((latest.deletedAt !== null && latest.deletedAt !== undefined) || latest.status === 'dissolved') {
+          return res.status(409).json({ ok: false, error: 'TEAM_DISSOLVED', message: '小组已解散，不能再修改。' });
+        }
+        if (expectedDate) {
+          return res.status(409).json({ ok: false, error: 'TEAM_VERSION_CONFLICT', message: '小组资料已更新，请重新打开后核对。' });
+        }
         return res.status(409).json({ ok: false, error: 'TEAM_DISSOLVED', message: '小组已解散，不能再修改。' });
       }
       const updated = await prisma.team.findFirst({ where: { id } });
@@ -397,7 +437,12 @@ export function createHRRouter(options: HRRouterOptions) {
   // （批量 revoke 全部授权 → 软删组 → 审计），消除「HR 界面删组留僵尸授权行」的分叉。
   router.delete('/teams/:id', asyncHandler(async (req: Request, res: Response) => {
     const actor = extractActorFromRequest(req);
-    const result = await teamShareSvc.dissolveTeam(actor, req.params.id, req.ip);
+    const extracted = extractDissolveExpectedUpdatedAt(req);
+    if (!extracted.ok) {
+      if (!actor) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '解散小组需登录' });
+      return res.status(400).json({ ok: false, error: 'INVALID_INPUT', message: extracted.message });
+    }
+    const result = await teamShareSvc.dissolveTeam(actor, req.params.id, req.ip, extracted.value);
     if (!result.ok) {
       // G6.5（Task 4b）：此处原有内联 statusMap 副本，已删 —— 档位只出自 hrService 的那一条规则。
       // 本端点拿到的是 dissolveTeam 的**裸码**（跨模块返回值，不是 HrError 实例）⇒ 走 hrStatusForBareCode：
@@ -429,7 +474,12 @@ export function createHRRouter(options: HRRouterOptions) {
   // 解散组（事务化：批量 revoke 授权 → 软删组 → 审计；重复解散 409，T-04/T-05）
   router.post('/teams/:id/dissolve', asyncHandler(async (req: Request, res: Response) => {
     const actor = extractActorFromRequest(req);
-    const result = await teamShareSvc.dissolveTeam(actor, req.params.id, req.ip);
+    const extracted = extractDissolveExpectedUpdatedAt(req);
+    if (!extracted.ok) {
+      if (!actor) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '解散小组需登录' });
+      return res.status(400).json({ ok: false, error: 'INVALID_INPUT', message: extracted.message });
+    }
+    const result = await teamShareSvc.dissolveTeam(actor, req.params.id, req.ip, extracted.value);
     if (!result.ok) {
       // G6.5（Task 4b）：此处原有内联 statusMap 副本，已删 —— 档位只出自 hrService 的那一条规则。
       // 本端点拿到的是 dissolveTeam 的**裸码**（跨模块返回值，不是 HrError 实例）⇒ 走 hrStatusForBareCode：

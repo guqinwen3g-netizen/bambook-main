@@ -21,6 +21,7 @@ import { createPermissionService } from '../auth/permissionService';
 import { resolveWriteKind, systemRoleCode } from '../_shared/rolePermissionMatrix';
 import { currentCompanyId } from '../auth/requestCompanyContext';
 import { logger } from '../lib/logger';
+import { parseOptionalExpectedUpdatedAt } from '../shared/expectedUpdatedAt';
 
 // ────────────────────────────────────────────────────────────────────
 // 类型与常量
@@ -36,8 +37,10 @@ export type RelationAccessMode = 'owner' | 'team-followup' | 'team-read' | 'none
 
 export type TeamShareErrorCode =
   | 'UNAUTHORIZED'
+  | 'INVALID_INPUT'
   | 'TEAM_NOT_FOUND'
   | 'TEAM_DISSOLVED'
+  | 'TEAM_VERSION_CONFLICT'
   | 'ENTITY_NOT_FOUND'
   | 'INVALID_GRANT'
   | 'GRANT_SCOPE_BLOCKED'   // 无该实体行级写权限（T-24）
@@ -84,9 +87,11 @@ function userTeamsCacheKey(userId: string, companyId: string | null | undefined 
   return `${companyId ?? 'global'}:${userId}`;
 }
 
+type DissolveAbortReason = 'TEAM_NOT_FOUND' | 'TEAM_VERSION_CONFLICT' | 'TEAM_DISSOLVED';
+
 class TeamAlreadyDissolvedError extends Error {
-  constructor() {
-    super('Team already dissolved');
+  constructor(public readonly reason: DissolveAbortReason = 'TEAM_DISSOLVED') {
+    super(reason === 'TEAM_NOT_FOUND' ? 'Team not found' : reason === 'TEAM_VERSION_CONFLICT' ? 'Team version conflict' : 'Team already dissolved');
     this.name = 'TeamAlreadyDissolvedError';
   }
 }
@@ -439,28 +444,54 @@ export function createTeamShareService(prisma: PrismaClient) {
     actor: TokenPayload | null | undefined,
     teamId: string,
     ip?: string | null,
+    expectedUpdatedAt?: unknown,
   ): Promise<TeamShareResult<{ dissolved: boolean; revokedGrants: number }>> {
     try {
       if (!actor) return fail('UNAUTHORIZED', '解散小组需登录');
       if (!hasManagerRole(actor)) return fail('FORBIDDEN', '仅销售主管或管理员可解散小组（DR-042 §6.1）');
 
+      const parsedVersion = parseOptionalExpectedUpdatedAt(expectedUpdatedAt);
+      if (!parsedVersion.ok) return fail('INVALID_INPUT', 'expectedUpdatedAt 格式不正确。');
+      const expectedDate = parsedVersion.date;
+
       const companyId = effectiveCompanyId(actor.companyId);
       if (companyId === null) return fail('TEAM_NOT_FOUND', '小组不存在');
       const team = companyId
-        ? await prisma.team.findFirst({ where: { id: teamId, department: { companyId } }, select: { id: true, deletedAt: true } })
-        : await prisma.team.findUnique({ where: { id: teamId }, select: { id: true, deletedAt: true } });
+        ? await prisma.team.findFirst({ where: { id: teamId, department: { companyId } }, select: { id: true, deletedAt: true, updatedAt: true } })
+        : await prisma.team.findUnique({ where: { id: teamId }, select: { id: true, deletedAt: true, updatedAt: true } });
       if (!team) return fail('TEAM_NOT_FOUND', '小组不存在');
       if (team.deletedAt !== null && team.deletedAt !== undefined) {
         return fail('TEAM_DISSOLVED', '小组已解散（幂等保护，T-05）');
       }
+      if (expectedDate !== undefined) {
+        if (!(team.updatedAt instanceof Date) || !Number.isFinite(team.updatedAt.getTime()) || team.updatedAt.getTime() !== expectedDate.getTime()) {
+          return fail('TEAM_VERSION_CONFLICT', '小组资料已更新，请重新打开后核对。');
+        }
+      }
 
       const { revokedGrants } = await prisma.$transaction(async (tx) => {
-        // 1. 原子软删组（防并发重复解散 TOCTOU）
+        // 1. 原子软删组（防并发重复解散 TOCTOU；带 expectedUpdatedAt 时校验版本）
         const deleted = await tx.team.updateMany({
-          where: { id: teamId, deletedAt: null, ...(companyId ? { department: { companyId } } : {}) },
+          where: {
+            id: teamId,
+            deletedAt: null,
+            ...(companyId ? { department: { companyId } } : {}),
+            ...(expectedDate ? { updatedAt: expectedDate } : {}),
+          },
           data: { deletedAt: BigInt(Date.now()) },
         });
-        if (deleted.count !== 1) throw new TeamAlreadyDissolvedError();
+        if (deleted.count !== 1) {
+          if (expectedDate) {
+            const latest = companyId
+              ? await tx.team.findFirst({ where: { id: teamId, department: { companyId } }, select: { id: true, deletedAt: true } })
+              : await tx.team.findUnique({ where: { id: teamId }, select: { id: true, deletedAt: true } });
+            if (!latest) throw new TeamAlreadyDissolvedError('TEAM_NOT_FOUND');
+            if (latest.deletedAt === null || latest.deletedAt === undefined) {
+              throw new TeamAlreadyDissolvedError('TEAM_VERSION_CONFLICT');
+            }
+          }
+          throw new TeamAlreadyDissolvedError();
+        }
         // 2. 批量撤销生效中的授权（reason 固定 team dissolved，审计可追溯）
         const revoked = await tx.teamDataGrant.updateMany({
           where: { teamId, revokedAt: null },
@@ -476,6 +507,8 @@ export function createTeamShareService(prisma: PrismaClient) {
       return ok({ dissolved: true, revokedGrants });
     } catch (e: any) {
       if (e instanceof TeamAlreadyDissolvedError) {
+        if (e.reason === 'TEAM_NOT_FOUND') return fail('TEAM_NOT_FOUND', '小组不存在');
+        if (e.reason === 'TEAM_VERSION_CONFLICT') return fail('TEAM_VERSION_CONFLICT', '小组资料已更新，请重新打开后核对。');
         return fail('TEAM_DISSOLVED', '小组已解散（幂等保护，T-05）');
       }
       logger.error('[TeamShare] dissolve failed', { teamId, error: e?.message });

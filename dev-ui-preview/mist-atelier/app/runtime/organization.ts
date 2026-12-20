@@ -23,7 +23,7 @@ export interface AdminAccount { id: string; displayName: string; email: string; 
 export interface AdminRole { id: string; name: string; description: string | null; isSystem: boolean; permissions: string[] }
 export interface AuditLogRow { id: string; actorId: string; action: string; targetType: string; targetId: string | null; createdAt: string; ip?: string | null }
 export interface OrgPerson { id: string; displayName: string; email: string; status: string; roles: string[]; roleIds?: string[]; departmentId: string | null; department: string | null; lastLoginAt: string | null }
-export interface OrgTeam { id: string; name: string; description: string | null; leaderId: string | null; departmentId: string; department: string | null; businessAttributes: BusinessAttribute[]; status: string; memberCount: number; members: Array<{ id: string; userId: string; role: string; leftAt: string | null }> }
+export interface OrgTeam { id: string; name: string; description: string | null; leaderId: string | null; departmentId: string; department: string | null; businessAttributes: BusinessAttribute[]; status: string; memberCount: number; members: Array<{ id: string; userId: string; role: string; leftAt: string | null }>; updatedAt?: string }
 export interface EmployeeProfile { userId: string; employeeNo: string; displayName: string | null; departmentId?: string | null; department?: string | null; positionId: string | null; position: string | null; hireDate: string | null; regularDate: string | null; contractType: string | null; contractEnd: string | null; employmentStatus: string; phone: string | null; emergencyContact: string | null; workLocation: string | null; notes: string | null }
 /** 公司岗位即权限角色（AdminRole）；人事页只需名称。 */
 export interface OrgJob { id: string; name: string }
@@ -154,10 +154,15 @@ export const organizationApi = {
   teams: () => call<{ teams: OrgTeam[] }>('/hr/teams'),
   createDepartment: (body: { name: string; parentId: string; businessAttributes: BusinessAttribute[];headId?:string|null }) => call<{ department: OrgDepartment }>('/hr/departments', { method: 'POST', body }),
   updateDepartment: (departmentId: string, body: { name?: string; businessAttributes?: BusinessAttribute[];expectedUpdatedAt:string;headId?:string|null;expectedHeadId?:string|null }) => call<unknown>('/hr/departments/' + id(departmentId), { method: 'PATCH', body }),
-  retireDepartment: (departmentId: string, targetDepartmentId?: string) => call<unknown>('/hr/departments/' + id(departmentId) + '/retire', { method: 'POST', body: targetDepartmentId ? { targetDepartmentId } : {} }),
+  retireDepartment: (departmentId: string, targetDepartmentId?: string, expectedUpdatedAt?: string) => {
+    const body: { targetDepartmentId?: string; expectedUpdatedAt?: string } = {};
+    if (targetDepartmentId) body.targetDepartmentId = targetDepartmentId;
+    if (expectedUpdatedAt !== undefined) body.expectedUpdatedAt = expectedUpdatedAt;
+    return call<unknown>('/hr/departments/' + id(departmentId) + '/retire', { method: 'POST', body });
+  },
   createTeam: (body: { name: string; departmentId: string; description?: string }) => call<{ team: OrgTeam }>('/hr/teams', { method: 'POST', body }),
-  updateTeam: (teamId: string, body: { name?: string; departmentId?: string; description?: string }) => call<unknown>('/hr/teams/' + id(teamId), { method: 'PATCH', body }),
-  dissolveTeam: (teamId: string) => call<unknown>('/hr/teams/' + id(teamId) + '/dissolve', { method: 'POST', body: {} }),
+  updateTeam: (teamId: string, body: { name?: string; departmentId?: string; description?: string; expectedUpdatedAt?: string }) => call<unknown>('/hr/teams/' + id(teamId), { method: 'PATCH', body }),
+  dissolveTeam: (teamId: string, expectedUpdatedAt?: string) => call<unknown>('/hr/teams/' + id(teamId) + '/dissolve', { method: 'POST', body: expectedUpdatedAt !== undefined ? { expectedUpdatedAt } : {} }),
   memberCandidates: (teamId: string) => call<{ users: Array<{ id: string; displayName: string; email: string }> }>('/hr/teams/' + id(teamId) + '/member-candidates'),
   addMember: (teamId: string, userId: string) => call<unknown>('/hr/teams/' + id(teamId) + '/members', { method: 'POST', body: { userId } }),
   removeMember: (teamId: string, userId: string) => call<unknown>('/hr/teams/' + id(teamId) + '/members/' + id(userId), { method: 'DELETE' }),
