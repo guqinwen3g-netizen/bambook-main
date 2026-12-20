@@ -375,3 +375,125 @@ describe('BomPage W37 source anchor links & create/edit filter guard', () => {
     expect(queryByRole(host, 'alert')).toBeNull();
   });
 });
+
+describe('GarmentTrimTasks expectedRevision locks (W149)', () => {
+  it('locks opened expectedRevision (incl. 0, bump, retry, consumed revision, and notice generation) and closes editor on workspace switch', async () => {
+    let n = 0;
+    const ctx: MistContext = { id: () => `gtt149-${++n}`, actorName: '采购员', now: '2026-10-14T04:00:00.000Z' };
+    const state: MistState = createMistState(ctx, 'empty');
+    state.market.suppliers.push({
+      id: 'sup-trim-149', code: 'S-149', name: '辅料厂', type: '辅料供应商', capabilities: '拉链', country: 'CN',
+      address: '', capacity: 0, capacityUnit: '', leadDays: 5, status: 'active', contacts: [], certificates: [],
+      ratings: [], fileIds: [], note: '', createdAt: ctx.now, updatedAt: ctx.now,
+    });
+    const dev = {
+      id: 'dev-149', code: 'DEV-149', name: '夹克', versionIds: ['v1'], values: { domain: 'garment' },
+      trimTasks: [{
+        id: 't-149', code: 'TRM-149', requirements: '金属拉链', supplierId: 'sup-trim-149', supplierName: '辅料厂',
+        contact: '陈经理', quantity: '20', unit: '条', dueDate: '2026-11-01', fileIds: [], notices: [],
+        createdAt: ctx.now, updatedAt: ctx.now,
+      }],
+    } as unknown as MistDev;
+    const run = vi.fn();
+    bridge.current = { state, workspace: { id: 'w-149', revision: 0 }, run, saving: false, pending: null };
+    const renderTrim = async () => {
+      await act(async () => {
+        root!.render(
+          <MistRoot>
+            <ToastProvider>
+              <Nav.Provider value={{ route: { view: 'development/detail', id: 'dev-149' }, go: vi.fn(), theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+                <GarmentTrimTasks dev={dev} />
+              </Nav.Provider>
+            </ToastProvider>
+          </MistRoot>,
+        );
+      });
+    };
+    await renderTrim();
+
+    // 1) notice generation locks revision 0, marks 0 consumed when receipt omits revision
+    run.mockResolvedValueOnce({ result: {} });
+    await act(async () => getByRole(host, 'button', { name: '生成辅料通知单' }).click());
+    expect(run).toHaveBeenLastCalledWith(
+      { type: 'development.trimTask.notice', payload: { devId: 'dev-149', taskId: 't-149' } },
+      { expectedRevision: 0 },
+    );
+    // Same revision 0 still consumed -> omits expectedRevision
+    run.mockResolvedValueOnce({ result: {} });
+    await act(async () => getByRole(host, 'button', { name: '生成辅料通知单' }).click());
+    expect(run).toHaveBeenLastCalledWith(
+      { type: 'development.trimTask.notice', payload: { devId: 'dev-149', taskId: 't-149' } },
+    );
+
+    // 2) save dialog captures revision 3 (> 0) across bump to 8, retains on failure retry
+    bridge.current.workspace = { id: 'w-149', revision: 3 };
+    await renderTrim();
+    await act(async () => getByRole(host, 'button', { name: '修改要求' }).click());
+    const dlg = getByRole(document.body, 'dialog', { name: '修改辅料任务' });
+    bridge.current.workspace = { id: 'w-149', revision: 8 };
+    await renderTrim();
+    run.mockRejectedValueOnce(new Error('版本冲突'));
+    await act(async () => getByRole(dlg, 'button', { name: '保存任务' }).click());
+    expect(run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'development.trimTask.save', payload: expect.objectContaining({ devId: 'dev-149', taskId: 't-149' }) }),
+      { expectedRevision: 3 },
+    );
+    expect(queryByRole(document.body, 'dialog', { name: '修改辅料任务' })).toBeTruthy();
+    run.mockResolvedValueOnce({ result: {} });
+    await act(async () => getByRole(dlg, 'button', { name: '保存任务' }).click());
+    expect(run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'development.trimTask.save', payload: expect.objectContaining({ devId: 'dev-149', taskId: 't-149' }) }),
+      { expectedRevision: 3 },
+    );
+
+    // 3) workspace switch closes open editor
+    await act(async () => getByRole(host, 'button', { name: '修改要求' }).click());
+    expect(queryByRole(document.body, 'dialog', { name: '修改辅料任务' })).toBeTruthy();
+    bridge.current.workspace = { id: 'w-other', revision: 1 };
+    await renderTrim();
+    expect(queryByRole(document.body, 'dialog', { name: '修改辅料任务' })).toBeNull();
+  });
+
+  it('W149-R2 SF6: ignores late notice rejection after switching dev prop within the same workspace', async () => {
+    let n = 0;
+    const ctx: MistContext = { id: () => `gtt-sf6-${++n}`, actorName: '采购员', now: '2026-10-14T04:00:00.000Z' };
+    const state: MistState = createMistState(ctx, 'empty');
+    state.market.suppliers.push({
+      id: 'sup-sf6', code: 'S-6', name: '辅料厂', type: '辅料供应商', capabilities: '拉链', country: 'CN',
+      address: '', capacity: 0, capacityUnit: '', leadDays: 5, status: 'active', contacts: [], certificates: [],
+      ratings: [], fileIds: [], note: '', createdAt: ctx.now, updatedAt: ctx.now,
+    });
+    const mkDev = (id: string) => ({
+      id, code: id.toUpperCase(), name: id, versionIds: ['v1'], values: { domain: 'garment' },
+      trimTasks: [{
+        id: 't-' + id, code: 'TRM-' + id, requirements: '拉链', supplierId: 'sup-sf6', supplierName: '辅料厂',
+        contact: '', quantity: '10', unit: '条', dueDate: '2026-11-01', fileIds: [], notices: [],
+        createdAt: ctx.now, updatedAt: ctx.now,
+      }],
+    } as unknown as MistDev);
+    const devA = mkDev('dev-a');
+    const devB = mkDev('dev-b');
+    let rejectFirst!: (err: Error) => void;
+    const run = vi.fn(() => new Promise((_resolve, reject) => { rejectFirst = reject; }));
+    bridge.current = { state, workspace: { id: 'w-sf6', revision: 2 }, run, saving: false, pending: null };
+    const renderDev = async (d: MistDev) => {
+      await act(async () => {
+        root!.render(
+          <MistRoot>
+            <ToastProvider>
+              <Nav.Provider value={{ route: { view: 'development/detail', id: d.id }, go: vi.fn(), theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+                <GarmentTrimTasks dev={d} />
+              </Nav.Provider>
+            </ToastProvider>
+          </MistRoot>,
+        );
+      });
+    };
+    await renderDev(devA);
+    await act(async () => getByRole(host, 'button', { name: '生成辅料通知单' }).click());
+    expect(run).toHaveBeenCalledTimes(1);
+    await renderDev(devB);
+    await act(async () => { rejectFirst(new Error('dev-a 迟到失败')); });
+    expect(host.textContent).not.toContain('dev-a 迟到失败');
+  });
+});

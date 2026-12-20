@@ -2110,3 +2110,140 @@ it('W139: captures opened expectedRevision for send, confirm, return.reverse, re
     { expectedRevision: 8 },
   );
 });
+
+it('W149: locks expectedRevision (incl. 0, failure retry, consumed revision) for submit, withdraw, sendWarehouse, receive, rejectReceived, document, and executeSettle', async () => {
+  const pushPurchase = (row: FulfillmentPurchase) => {
+    store.state = { ...store.state!, fulfillment: { ...store.state!.fulfillment, purchases: [...store.state!.fulfillment.purchases, row] } };
+  };
+  store.run.mockReset();
+  store.run.mockResolvedValue({ result: {} });
+
+  // 1) submit at revision 0, then withdraw after advancing to 1
+  store.workspace = { id: 'ws-p149', revision: 0 };
+  pushPurchase(purchase('p149-draft'));
+  render('p149-draft');
+  await click(getByRole(host, 'button', { name: '提交审批' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    { type: 'fulfillment.procurement.submit', payload: { id: 'p149-draft' } },
+    { expectedRevision: 0 },
+  );
+  store.state = {
+    ...store.state!,
+    fulfillment: {
+      ...store.state!.fulfillment,
+      purchases: store.state!.fulfillment.purchases.map(p => p.id === 'p149-draft'
+        ? { ...p, state: 'pending', requesterId: 'buyer', submittedAt: '2026-10-02T08:00:00Z' }
+        : p),
+    },
+  };
+  store.workspace = { id: 'ws-p149', revision: 1 };
+  render('p149-draft');
+  await click(getByRole(host, 'button', { name: '撤回申请' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    { type: 'fulfillment.procurement.withdraw', payload: { id: 'p149-draft' } },
+    { expectedRevision: 1 },
+  );
+
+  // 2) sendWarehouse captures opened revision across bump 2 -> 6 and retains on failure
+  store.state!.fulfillment.warehouses.push({ id: 'wh-149', code: 'WH-149', name: '松江仓', address: '上海', active: true });
+  pushPurchase(purchase('p149-app', approved({
+    offlineSend: { at: '2026-10-04T08:00:00Z', actor: '经办人', evidence: '邮件', fileIds: [], revision: 1 },
+    supplierConfirmation: { at: '2026-10-05T08:00:00Z', actor: '经办人', evidence: '回签', confirmedDue: '2026-10-30', fileIds: [], revision: 1 } as any,
+  })));
+  store.workspace = { id: 'ws-p149', revision: 2 };
+  render('p149-app');
+  await click(getByRole(host, 'button', { name: '发往仓库' }));
+  const whDlg = getByRole(document.body, 'dialog', { name: '发往仓库' });
+  typeInto(getByRole(whDlg, 'textbox', { name: '发往仓库依据' }) as HTMLTextAreaElement, '物流单WH1');
+  store.workspace = { id: 'ws-p149', revision: 6 };
+  render('p149-app');
+  store.run.mockRejectedValueOnce(new Error('版本冲突'));
+  await click(getByRole(whDlg, 'button', { name: '确认发往仓库' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'fulfillment.procurement.sendWarehouse', payload: expect.objectContaining({ id: 'p149-app', warehouseId: 'wh-149' }) }),
+    { expectedRevision: 2 },
+  );
+  store.run.mockResolvedValueOnce({ result: {} });
+  await click(getByRole(whDlg, 'button', { name: '确认发往仓库' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'fulfillment.procurement.sendWarehouse', payload: expect.objectContaining({ id: 'p149-app', warehouseId: 'wh-149' }) }),
+    { expectedRevision: 2 },
+  );
+
+  // 3) receive captures opened revision 6 across bump to 8
+  await click(getByRole(host, 'button', { name: '登记本次交付' }));
+  const rcvDlg = getByRole(document.body, 'dialog', { name: '登记收料' });
+  typeInto(getByRole(rcvDlg, 'textbox', { name: '点数与交接依据' }) as HTMLTextAreaElement, '实点数');
+  store.workspace = { id: 'ws-p149', revision: 8 };
+  render('p149-app');
+  store.run.mockResolvedValueOnce({ result: {} });
+  await click(getByRole(rcvDlg, 'button', { name: '登记本次交付' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'fulfillment.procurement.receive', payload: expect.objectContaining({ id: 'p149-app' }) }),
+    { expectedRevision: 6 },
+  );
+
+  // 4) direct document generation captures revision 8
+  store.run.mockResolvedValueOnce({ result: {} });
+  await click(getByRole(host, 'button', { name: '生成采购单' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    { type: 'fulfillment.procurement.document', payload: { id: 'p149-app' } },
+    { expectedRevision: 8 },
+  );
+  // Same revision 8 consumed -> next click omits expectedRevision
+  store.run.mockResolvedValueOnce({ result: {} });
+  await click(getByRole(host, 'button', { name: '生成采购单' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    { type: 'fulfillment.procurement.document', payload: { id: 'p149-app' } },
+  );
+
+  // 5) rejectReceived captures revision 9 (> 8) across bump to 12
+  store.state = {
+    ...store.state!,
+    fulfillment: {
+      ...store.state!.fulfillment,
+      receipts: [...store.state!.fulfillment.receipts, { id: 'rc-149', purchaseId: 'p149-app', quantity: 10, rejected: 0, destination: 'warehouse', location: 'A-1', date: '2026-10-12', evidence: '收货', fileIds: [], actor: '经办人', at: '2026-10-12T00:00:00Z' }],
+      stock: [...store.state!.fulfillment.stock, { id: 'stk-149', sourceKind: 'purchase', purchaseId: 'p149-app', receiptId: 'rc-149', orderId: 'o', lineId: 'l', name: '主唛', unit: '个', quantity: 10, available: 10, location: 'A-1', owner: '公司货权', createdAt: '2026-10-12T00:00:00Z' }],
+    },
+  };
+  store.workspace = { id: 'ws-p149', revision: 9 };
+  render('p149-app');
+  await click(getByRole(host, 'button', { name: '转为拒收' }));
+  const rejDlg = getByRole(document.body, 'dialog', { name: '收货后转为拒收' });
+  typeInto(getByRole(rejDlg, 'spinbutton', { name: /转拒收数量/ }) as HTMLInputElement, '2');
+  typeInto(getByRole(rejDlg, 'textbox', { name: '拒收货物位置' }) as HTMLInputElement, 'Q-1');
+  typeInto(getByRole(rejDlg, 'textbox', { name: '拒收依据' }) as HTMLTextAreaElement, '疵点');
+  store.workspace = { id: 'ws-p149', revision: 12 };
+  render('p149-app');
+  store.run.mockResolvedValueOnce({ result: {} });
+  await click(getByRole(rejDlg, 'button', { name: '确认拒收' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'fulfillment.procurement.rejectReceived', payload: expect.objectContaining({ receiptId: 'rc-149', quantity: 2 }) }),
+    { expectedRevision: 9 },
+  );
+
+  // 6) SettlementSubmitDialog (executeSettle) captures opened revision 12 across bump to 15
+  store.state = {
+    ...store.state!,
+    fulfillment: {
+      ...store.state!.fulfillment,
+      purchases: store.state!.fulfillment.purchases.map(p => p.id === 'p149-app' ? { ...p, received: 10 } : p),
+    },
+  };
+  store.workspace = { id: 'ws-p149', revision: 12 };
+  render('p149-app');
+  await click(getByRole(host, 'button', { name: '提交结算' }));
+  const stDlg = getByRole(document.body, 'dialog', { name: '提交结算' });
+  store.workspace = { id: 'ws-p149', revision: 15 };
+  render('p149-app');
+  const noteInput = stDlg.querySelector('textarea') as HTMLTextAreaElement | null;
+  if (noteInput) typeInto(noteInput, '按实收结算');
+  const stRc = stDlg.querySelector('input[type="checkbox"]') as HTMLInputElement | null;
+  if (stRc && !stRc.checked) await click(stRc);
+  store.run.mockResolvedValueOnce({ result: { id: 'st-149' } });
+  await click(getByRole(stDlg, 'button', { name: '提交复核' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'payable.settlement.submit' }),
+    { expectedRevision: 12 },
+  );
+});

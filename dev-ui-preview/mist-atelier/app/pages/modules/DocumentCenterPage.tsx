@@ -12,7 +12,7 @@ import { View } from '../../../../../types';
 import React from 'react';
 import { Anchor, Archive, Building2, Download, FileText, FilePlus2, Pencil, Plus, Receipt, SearchX, Stamp, XCircle } from 'lucide-react';
 import { Button, Card, DataTable, Dropdown, EmptyState, Facts, MistPage, Mono, PageHeader, Pagination, Pill, Pipeline, SearchField, Segmented, Tabs, TextLink, Toolbar, useToast, type Column } from '../../../../../components/mist';
-import type { MistFile, MistState } from '../../../../../server/src/shared/mistWorkspace';
+import type { MistCommand, MistFile, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { isCreditApplicationActive, isPendingFinanceMistInvoice, isRecognizedMistInvoice, lineAmountMinor } from '../../../../../server/src/shared/mistWorkspacePure';
 import type { FulfillmentDocument, FulfillmentShipment } from '../../../../../server/src/shared/mistFulfillment';
 import { useMistWorkspace } from '../../runtime/workspace';
@@ -22,7 +22,7 @@ import { useNav } from '../../nav';
 import { fmt } from '../../data';
 import { ModuleEditorDialog, type ModuleEditorSpec, type ModuleField } from './ModuleWorkbench';
 import { SEAL_KIND_LABEL, usableSeals } from './CompanySeals';
-import { documentStatus, useRecordAttachment, documentTypeLabel, choices, emptyOption, Events, exportRecords, field, localNow, RecordFiles, text } from './fulfillmentKit';
+import { documentStatus, useRecordAttachment, type RecordAttachmentRun, documentTypeLabel, choices, emptyOption, Events, exportRecords, field, localNow, RecordFiles, text } from './fulfillmentKit';
 export { documentStatus };
 import { useRouteDraft, useRouteScope } from './useRouteDraft';
 import { workspaceFileBundle } from '../../runtime/workspaceFileBundle';
@@ -76,13 +76,91 @@ export function voidBlocker(root: MistState, d: FulfillmentDocument) {
 const PAGE_SIZE = 20;
 const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+type LockSnapshot = { scope: string; epoch: number; expectedRevision: number | undefined };
+function useRevisionLock(scopeKey: string, renderedRevision: number | undefined, onScopeChange?: () => void) {
+  const [, bump] = React.useState(0);
+  const mountedRef = React.useRef(true);
+  const activeScopeRef = React.useRef(scopeKey);
+  const prevScopeRef = React.useRef(scopeKey);
+  const scopeEpochRef = React.useRef(0);
+  const renderedRevisionRef = React.useRef<number | undefined>(validRevision(renderedRevision));
+  const ackRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const onScopeChangeRef = React.useRef(onScopeChange);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  React.useLayoutEffect(() => {
+    onScopeChangeRef.current = onScopeChange;
+  });
+  React.useLayoutEffect(() => {
+    const cleanRev = validRevision(renderedRevision);
+    if (prevScopeRef.current !== scopeKey) {
+      prevScopeRef.current = scopeKey;
+      activeScopeRef.current = scopeKey;
+      scopeEpochRef.current += 1;
+      ackRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+      renderedRevisionRef.current = cleanRev;
+      onScopeChangeRef.current?.();
+      return;
+    }
+    renderedRevisionRef.current = cleanRev;
+    if (consumedRevisionRef.current !== undefined && cleanRev !== undefined && cleanRev > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+  }, [scopeKey, renderedRevision]);
+  const isCurrent = React.useCallback(
+    (boundScope: string, capturedEpoch: number) =>
+      mountedRef.current && activeScopeRef.current === boundScope && scopeEpochRef.current === capturedEpoch,
+    [],
+  );
+  const resolveRevision = React.useCallback((liveInput: number | undefined): number | undefined => {
+    const live = validRevision(liveInput);
+    const consumed = consumedRevisionRef.current;
+    const activeConsumed = consumed !== undefined && live !== undefined && live > consumed ? undefined : consumed;
+    const ack = ackRevisionRef.current;
+    const candidate = live !== undefined && ack !== undefined ? Math.max(live, ack) : (ack ?? live);
+    if (activeConsumed !== undefined && candidate !== undefined && candidate <= activeConsumed) return undefined;
+    return candidate;
+  }, []);
+  const capture = React.useCallback((): LockSnapshot => ({
+    scope: activeScopeRef.current,
+    epoch: scopeEpochRef.current,
+    expectedRevision: resolveRevision(renderedRevisionRef.current),
+  }), [resolveRevision]);
+  const recordReceipt = React.useCallback(
+    (sentRevision: number | undefined, receipt: unknown, boundScope: string, capturedEpoch: number) => {
+      if (!isCurrent(boundScope, capturedEpoch)) return;
+      const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
+      let changed = false;
+      if (nextRev !== undefined) {
+        const prevAck = ackRevisionRef.current;
+        const effective = prevAck !== undefined && prevAck > nextRev ? prevAck : nextRev;
+        if (ackRevisionRef.current !== effective) { ackRevisionRef.current = effective; changed = true; }
+        if (consumedRevisionRef.current !== undefined && effective > consumedRevisionRef.current) { consumedRevisionRef.current = undefined; changed = true; }
+      } else if (sentRevision !== undefined) {
+        const nextConsumed = consumedRevisionRef.current !== undefined ? Math.max(consumedRevisionRef.current, sentRevision) : sentRevision;
+        if (consumedRevisionRef.current !== nextConsumed) { consumedRevisionRef.current = nextConsumed; changed = true; }
+        if (ackRevisionRef.current !== undefined && ackRevisionRef.current <= nextConsumed) { ackRevisionRef.current = undefined; changed = true; }
+      }
+      if (changed) bump(n => n + 1);
+    },
+    [isCurrent],
+  );
+  return { capture, resolveRevision, recordReceipt, isCurrent };
+}
 
 export function DocumentCenterPage() {
   const locale = useInterfaceLanguage();
   const englishReady = isEnglishCatalogueLoaded();
-  const attachFiles=useRecordAttachment();
+  const attachExecRef = React.useRef<RecordAttachmentRun | null>(null);
   const presentedError = React.useContext(MistPresentedErrorContext);
   const { state, run, error, refresh, loading, saving, pending, downloadFile, readFile, workspace } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), toast = useToast();
+  const attachFiles = useRecordAttachment((command, options) =>
+    attachExecRef.current ? attachExecRef.current(command, options) : run(command, options),
+  );
   const scope = useRouteScope();
   const pdfPreview = usePdfPreviewPrint(`${session.sessionKey}:${workspace?.id || ''}`);
   const [fileFailure, setFileFailure] = useRouteDraft('');
@@ -136,10 +214,23 @@ export function DocumentCenterPage() {
   const [statusFilter, setStatusFilter] = React.useState<StatusFilter>('active'), [typeFilter, setTypeFilter] = React.useState<TypeFilter>('all'), [query, setQuery] = React.useState('');
   const [page, setPage] = React.useState(1);
   const [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
-  const prevWorkspaceIdRef = React.useRef(workspace?.id);
-  React.useEffect(() => {
-    if (prevWorkspaceIdRef.current === workspace?.id) return;
-    prevWorkspaceIdRef.current = workspace?.id;
+  const scopeKey = `${workspace?.id ?? ''}\0${session.sessionKey || ''}\0${session.user?.id || ''}`;
+  const liveCdIssue = React.useRef({ state, workspaceId: workspace?.id, revision: workspace?.revision, loading, error });
+  const routeIdRef = React.useRef(route.id);
+  React.useLayoutEffect(() => {
+    liveCdIssue.current = { state, workspaceId: workspace?.id, revision: workspace?.revision, loading, error };
+    routeIdRef.current = route.id;
+  }, [state, workspace?.id, workspace?.revision, loading, error, route.id]);
+  const revLock = useRevisionLock(scopeKey, workspace?.revision, () => {
+    bundleBusyRef.current = false;
+    bundleDispatchRef.current = false;
+    printBusyRef.current = false;
+    if (bundleDispatchTimerRef.current !== null) {
+      window.clearTimeout(bundleDispatchTimerRef.current);
+      bundleDispatchTimerRef.current = null;
+    }
+    setBundling(false);
+    setPendingGeneratedDownload(null);
     setDialog(null);
     setFileFailure('');
     setTab('documents');
@@ -147,9 +238,28 @@ export function DocumentCenterPage() {
     setStatusFilter('active');
     setTypeFilter('all');
     setQuery('');
-    setPicked(route.id || null);
-    setDrawer(!!route.id);
-  }, [workspace?.id, route.id, setDialog, setFileFailure]);
+    setPicked(routeIdRef.current || null);
+    setDrawer(!!routeIdRef.current);
+  });
+  const runWithLock = async (command: MistCommand, snap: LockSnapshot) => {
+    if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面作用域已切换，请重新打开后操作');
+    const receipt = snap.expectedRevision !== undefined
+      ? await run(command, { expectedRevision: snap.expectedRevision })
+      : await run(command);
+    revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
+    return receipt;
+  };
+  React.useLayoutEffect(() => {
+    attachExecRef.current = async (command, options) => {
+      const snap = revLock.capture();
+      if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面作用域已切换，请重新打开后关联附件');
+      const checkedRev = revLock.resolveRevision(options?.expectedRevision);
+      if (checkedRev === undefined) throw new Error('单据资料未读取，请重新打开后核对');
+      const receipt = await run(command, { expectedRevision: checkedRev });
+      revLock.recordReceipt(checkedRev, receipt, snap.scope, snap.epoch);
+      return receipt;
+    };
+  });
   React.useEffect(() => {
     if (route.id) {
       setPicked(route.id);
@@ -162,7 +272,6 @@ export function DocumentCenterPage() {
     }
   }, [route.id]);
   const f = state?.fulfillment, locked = saving || !!pending;
-  const liveCdIssue=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision,loading,error});liveCdIssue.current={state,workspaceId:workspace?.id,revision:workspace?.revision,loading,error};
 
   const { familyCountByKey, shipmentById, orderById, orderCodeById, conditionalDueOrderIds, conditionalDueOrderIdSet, fixedDueOrderIds } = React.useMemo(() => {
     const familyCount = new Map<string, number>();
@@ -365,6 +474,7 @@ export function DocumentCenterPage() {
     return {conditionalDueTerms:contractDueTerms(orderId),...(conditionalDueOrderIdSet.has(orderId)?{dueDate:''}:autoDue?{dueDate:autoDue}:{})};
   };
   const docSpec = (d?: FulfillmentDocument, base?: FulfillmentDocument): ModuleEditorSpec => {
+    const snap = revLock.capture();
     const src = d || base, fixed = !!src;
     const s = src ? f?.shipments.find(row => row.id === src.shipmentId) : contextShipment;
     return { title: d ? '编辑单据草稿' : base ? `基于 V${base.version} 建立新版本` : '新建单据', submitLabel: d ? '保存草稿' : '保存为草稿',
@@ -382,10 +492,11 @@ export function DocumentCenterPage() {
       submit: v => {
         const docType = (src?.type || text(v, 'type')) as DocType;
         const extRef = docType === 'CI' ? text(v, 'externalRef').trim() : undefined;
-        return run({ type: 'fulfillment.documents.save', payload: { ...(d ? { id: d.id } : {}), ...(base ? { baseDocumentId: base.id } : {}), shipmentId: src?.shipmentId || text(v, 'shipmentId'), orderId: src ? src.orderId : text(v, 'orderId'), type: docType, number: text(v, 'number'), ...(docType === 'CI' ? { externalRef: extRef } : {}), title: text(v, 'title'), dueDate: conditionalDueOrderIds.includes(src?src.orderId:text(v,'orderId'))?'':text(v, 'dueDate'), content: text(v, 'content'), fileIds: d?.fileIds || [] } });
+        return runWithLock({ type: 'fulfillment.documents.save', payload: { ...(d ? { id: d.id } : {}), ...(base ? { baseDocumentId: base.id } : {}), shipmentId: src?.shipmentId || text(v, 'shipmentId'), orderId: src ? src.orderId : text(v, 'orderId'), type: docType, number: text(v, 'number'), ...(docType === 'CI' ? { externalRef: extRef } : {}), title: text(v, 'title'), dueDate: conditionalDueOrderIds.includes(src?src.orderId:text(v,'orderId'))?'':text(v, 'dueDate'), content: text(v, 'content'), fileIds: d?.fileIds || [] } }, snap);
       } };
   };
   const generateSpec = (s?: FulfillmentShipment, presetType?: OwnDocumentType, presetOrder?: string): ModuleEditorSpec => {
+    const snap = revLock.capture();
     const target = s || contextShipment, orderOptions = (target ? [...new Set(target.lines.map(line => line.orderId))] : []).map(id => ({ value: id, label: orderCode(id) || '订单不可用' }));
     const firstCi = (f?.documents || []).find(d => d.shipmentId === target?.id && d.type === 'CI');
     const draftCiOf = (shipId: string, ordId: string) =>
@@ -429,7 +540,7 @@ export function DocumentCenterPage() {
         const existingCiDraft = type === 'CI' && orderId ? draftCiOf(shipmentId, orderId) : undefined;
         const includeExternalRef = type === 'CI' && (!!extRef || !!existingCiDraft?.externalRef);
         const sourceWorkspaceId = workspace?.id;
-        const receipt = await run({
+        const receipt = await runWithLock({
           type: 'fulfillment.documents.generate',
           payload: {
             shipmentId,
@@ -438,8 +549,8 @@ export function DocumentCenterPage() {
             ...(type === 'CI' && !conditionalDueOrderIds.includes(orderId||'') && text(v, 'dueDate') ? { dueDate: text(v, 'dueDate') } : {}),
             ...(includeExternalRef ? { externalRef: extRef } : {}),
           },
-        });
-        if (!scope.isCurrent() || liveCdIssue.current.workspaceId !== sourceWorkspaceId) return;
+        }, snap);
+        if (!revLock.isCurrent(snap.scope, snap.epoch) || !scope.isCurrent() || liveCdIssue.current.workspaceId !== sourceWorkspaceId) return;
         const id = String(receipt?.result?.id || ''), fileId = receipt?.result?.fileId;
         if (id) { setPicked(id); setDrawer(true); }
         if (typeof fileId === 'string') {
@@ -466,6 +577,7 @@ export function DocumentCenterPage() {
       } };
   };
   const blSpec = (d: FulfillmentDocument): ModuleEditorSpec => {
+    const snap = revLock.capture();
     const si = (f?.documents || []).filter(x => x.shipmentId === d.shipmentId && x.type === 'SI' && x.status !== 'void');
     const currentSiId = d.bl?.siDocumentId && si.some(x => x.id === d.bl!.siDocumentId) ? d.bl.siDocumentId : '';
     const isIssued = d.status === 'issued';
@@ -484,10 +596,11 @@ export function DocumentCenterPage() {
       initialValues: { blNo: d.bl?.blNo || d.number || '', kind: d.bl?.kind || 'original', originals: d.bl?.originals || 3, siDocumentId: d.bl ? currentSiId : (si.length === 1 ? si[0].id : ''), confirmDraft: '', release: '' },
       submit: v => {
         const siDocumentId = text(v, 'siDocumentId');
-        return run({ type: 'fulfillment.documents.bl', payload: { id: d.id, blNo: text(v, 'blNo'), kind: text(v, 'kind') as BillOfLadingKind, originals: text(v, 'kind') === 'original' ? Number(v.originals) : 0, ...(siDocumentId ? { siDocumentId } : d.bl?.siDocumentId ? { siDocumentId: '' } : {}), ...(text(v, 'confirmDraft').trim() ? { confirmDraft: text(v, 'confirmDraft') } : {}), ...(text(v, 'release').trim() ? { release: text(v, 'release') } : {}) } });
+        return runWithLock({ type: 'fulfillment.documents.bl', payload: { id: d.id, blNo: text(v, 'blNo'), kind: text(v, 'kind') as BillOfLadingKind, originals: text(v, 'kind') === 'original' ? Number(v.originals) : 0, ...(siDocumentId ? { siDocumentId } : d.bl?.siDocumentId ? { siDocumentId: '' } : {}), ...(text(v, 'confirmDraft').trim() ? { confirmDraft: text(v, 'confirmDraft') } : {}), ...(text(v, 'release').trim() ? { release: text(v, 'release') } : {}) } }, snap);
       } };
   };
   const issueSpec = (d: FulfillmentDocument): ModuleEditorSpec => {
+    const snap = revLock.capture();
     const sourceWorkspaceId=workspace?.id,cdSource=d.type==='CD'&&state?cdDocumentIssueBasis(state,d):'';
     const order = state?.orders.find(o => o.id === d.orderId), s = f?.shipments.find(row => row.id === d.shipmentId);
     const ciLines = d.type === 'CI' && order && s && !order.replacementSource ? s.lines.filter(l => l.orderId === order.id) : null;
@@ -519,45 +632,48 @@ export function DocumentCenterPage() {
     const dueText = condition?.terms || (d.dueDate ? ui`到期 ${d.dueDate}` : uiText('到期日未填写'));
     const review = uiText(condition?.kind === 'deliveryAcceptance' ? '待财务核对验收资料' : '待财务确认金额');
     return { title: `签发 ${d.number} · V${d.version}`, submitLabel: '确认签发', ...(ciLines ? { description: ciHasMissingPrice ? ui`将生成应收：${uiText('待核对（缺行单价）')}，${dueText}，${review}。` : ciAmountInvalid || amount === null ? ui`将生成应收：${uiText('待核对（行金额异常）')}，${dueText}，${review}。` : ui`将生成应收 ${order!.currency} ${fmt(amount, 2)}，${dueText}，${review}。` } : {}), fields: sealFields, initialValues: seals.length ? { sealId: '', sealReason: '' } : {},
-      submit: v => {
+      submit: async v => {
         const command={type:'fulfillment.documents.issue' as const,payload:{id:d.id,...(text(v,'sealId')?{sealId:text(v,'sealId'),sealReason:text(v,'sealReason').trim()}:{})}};
         const checked=liveCdIssue.current;
-        if(!checked.state||!checked.workspaceId||checked.loading||checked.error||typeof checked.revision!=='number'||!Number.isSafeInteger(checked.revision)||checked.revision<0)throw new Error('单据资料未读取，请重新打开后核对');
+        const checkedRev=revLock.resolveRevision(checked.revision);
+        if(!revLock.isCurrent(snap.scope,snap.epoch)||!checked.state||!checked.workspaceId||checked.loading||checked.error||checkedRev===undefined)throw new Error('单据资料未读取，请重新打开后核对');
         const current=checked.state.fulfillment.documents.find(row=>row.id===d.id);
         if(checked.workspaceId!==sourceWorkspaceId||!current||current.status!=='draft')throw new Error('单据已更新，请重新打开后核对');
         const problem=generatedDocumentIssueProblem(checked.state,current);if(problem)throw new Error(problem);
         if(d.type==='CD'&&cdDocumentIssueBasis(checked.state,current)!==cdSource)throw new Error('报关资料或原件已更新，请重新打开后核对');
-        return run(command,{expectedRevision:checked.revision});
+        const receipt=await run(command,{expectedRevision:checkedRev});
+        revLock.recordReceipt(checkedRev,receipt,snap.scope,snap.epoch);
+        return receipt;
       } };
   };
   const archiveSpec = (d: FulfillmentDocument): ModuleEditorSpec => {
     const sourceWorkspaceId = workspace?.id;
-    const openedRevision = validRevision(liveCdIssue.current.revision);
+    const snap = revLock.capture();
     return {
       title: '归档外部机构原件', submitLabel: '归档原件', description: `${uiText(TYPE_LABEL[d.type])} ${d.number} · 以外部机构签发的原件为准。`, fields: [field('issuer', '外部签发机构', 'choice', true, DOCUMENT_ISSUERS), field('at', '实际签发时间', 'datetime-local'), field('evidence', '原件来源依据', 'textarea')], initialValues: { issuer: '', at: localNow(), evidence: '' },
       submit: v => {
         const checked = liveCdIssue.current;
-        if (!checked.state || !checked.workspaceId || checked.loading || checked.error) throw new Error('单据资料未读取，请重新打开后核对');
+        if (!revLock.isCurrent(snap.scope, snap.epoch) || !checked.state || !checked.workspaceId || checked.loading || checked.error) throw new Error('单据资料未读取，请重新打开后核对');
         const current = checked.state.fulfillment.documents.find(row => row.id === d.id);
         if (checked.workspaceId !== sourceWorkspaceId || !current || current.status !== 'draft') throw new Error('单据已更新，请重新打开后核对');
         const command = { type: 'fulfillment.documents.archiveExternal' as const, payload: { id: d.id, issuer: text(v, 'issuer'), at: businessInputInstant(text(v, 'at')), evidence: text(v, 'evidence') } };
-        return openedRevision !== undefined ? run(command, { expectedRevision: openedRevision }) : run(command);
+        return runWithLock(command, snap);
       },
     };
   };
   const voidSpec = (d: FulfillmentDocument): ModuleEditorSpec => {
     const sourceWorkspaceId = workspace?.id;
     const sourceStatus = d.status;
-    const openedRevision = validRevision(liveCdIssue.current.revision);
+    const snap = revLock.capture();
     return {
       title: `作废 ${d.number} · V${d.version}`, submitLabel: '确认作废', description: d.status === 'draft' ? '作废后该草稿不再显示在有效单据中；原记录保留为历史。' : d.invoiceId ? '作废 CI 会同时作废其财务应收，出运回到单证处理中；已对客发送的需重新发送。' : ['CI','PL','BL','CO','OTHER'].includes(d.type)?'作废后出运回到单证处理中；原版本保留为历史。':undefined, fields: [field('reason', '作废原因', 'textarea')], initialValues: { reason: '' },
       submit: v => {
         const checked = liveCdIssue.current;
-        if (!checked.state || !checked.workspaceId || checked.loading || checked.error) throw new Error('单据资料未读取，请重新打开后核对');
+        if (!revLock.isCurrent(snap.scope, snap.epoch) || !checked.state || !checked.workspaceId || checked.loading || checked.error) throw new Error('单据资料未读取，请重新打开后核对');
         const current = checked.state.fulfillment.documents.find(row => row.id === d.id);
         if (checked.workspaceId !== sourceWorkspaceId || !current || current.status !== sourceStatus) throw new Error('单据已更新，请重新打开后核对');
         const command = { type: 'fulfillment.documents.void' as const, payload: { id: d.id, reason: text(v, 'reason') } };
-        return openedRevision !== undefined ? run(command, { expectedRevision: openedRevision }) : run(command);
+        return runWithLock(command, snap);
       },
     };
   };

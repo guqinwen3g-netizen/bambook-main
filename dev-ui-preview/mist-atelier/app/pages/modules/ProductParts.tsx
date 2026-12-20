@@ -9,6 +9,7 @@ import { usePrivateImageResource } from '../../runtime/usePrivateImage';
 import { useNav } from '../../nav';
 import { businessDate, businessNow } from '../../runtime/businessClock';
 import { PRODUCT_SPEC_FIELDS, type MarketProduct, type MarketQuotation, type MarketState } from '../../../../../server/src/shared/mistMarket';
+import type { MistCommand } from '../../../../../server/src/shared/mistWorkspace';
 import { supplierBusinessDay, supplierStatusOn } from '../../../../../server/src/shared/mistSupplierStatus';
 import { ModuleEditorDialog, moduleFileIds, type ModuleEditorSpec } from './ModuleWorkbench';
 import { platformBusinessDate } from '../../../../../server/src/shared/mistPlatform';
@@ -17,6 +18,84 @@ import { useUnsavedGuard } from './useUnsavedGuard';
 
 import {TrimCatalogDetails} from './TrimCatalogDetails';
 import {FileName} from '../../runtime/files';
+
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+type LockSnapshot = { scope: string; epoch: number; expectedRevision: number | undefined };
+function useRevisionLock(scopeKey: string, renderedRevision: number | undefined, onScopeChange?: () => void) {
+  const [, bump] = React.useState(0);
+  const mountedRef = React.useRef(true);
+  const activeScopeRef = React.useRef(scopeKey);
+  const prevScopeRef = React.useRef(scopeKey);
+  const scopeEpochRef = React.useRef(0);
+  const renderedRevisionRef = React.useRef<number | undefined>(validRevision(renderedRevision));
+  const ackRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const onScopeChangeRef = React.useRef(onScopeChange);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  React.useLayoutEffect(() => {
+    onScopeChangeRef.current = onScopeChange;
+  });
+  React.useLayoutEffect(() => {
+    const cleanRev = validRevision(renderedRevision);
+    if (prevScopeRef.current !== scopeKey) {
+      prevScopeRef.current = scopeKey;
+      activeScopeRef.current = scopeKey;
+      scopeEpochRef.current += 1;
+      ackRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+      renderedRevisionRef.current = cleanRev;
+      onScopeChangeRef.current?.();
+      return;
+    }
+    renderedRevisionRef.current = cleanRev;
+    if (consumedRevisionRef.current !== undefined && cleanRev !== undefined && cleanRev > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+  }, [scopeKey, renderedRevision]);
+  const isCurrent = React.useCallback(
+    (boundScope: string, capturedEpoch: number) =>
+      mountedRef.current && activeScopeRef.current === boundScope && scopeEpochRef.current === capturedEpoch,
+    [],
+  );
+  const resolveRevision = React.useCallback((liveInput: number | undefined): number | undefined => {
+    const live = validRevision(liveInput);
+    const consumed = consumedRevisionRef.current;
+    const activeConsumed = consumed !== undefined && live !== undefined && live > consumed ? undefined : consumed;
+    const ack = ackRevisionRef.current;
+    const candidate = live !== undefined && ack !== undefined ? Math.max(live, ack) : (ack ?? live);
+    if (activeConsumed !== undefined && candidate !== undefined && candidate <= activeConsumed) return undefined;
+    return candidate;
+  }, []);
+  const capture = React.useCallback((): LockSnapshot => ({
+    scope: activeScopeRef.current,
+    epoch: scopeEpochRef.current,
+    expectedRevision: resolveRevision(renderedRevisionRef.current),
+  }), [resolveRevision]);
+  const recordReceipt = React.useCallback(
+    (sentRevision: number | undefined, receipt: unknown, boundScope: string, capturedEpoch: number) => {
+      if (!isCurrent(boundScope, capturedEpoch)) return;
+      const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
+      let changed = false;
+      if (nextRev !== undefined) {
+        const prevAck = ackRevisionRef.current;
+        const effective = prevAck !== undefined && prevAck > nextRev ? prevAck : nextRev;
+        if (ackRevisionRef.current !== effective) { ackRevisionRef.current = effective; changed = true; }
+        if (consumedRevisionRef.current !== undefined && effective > consumedRevisionRef.current) { consumedRevisionRef.current = undefined; changed = true; }
+      } else if (sentRevision !== undefined) {
+        const nextConsumed = consumedRevisionRef.current !== undefined ? Math.max(consumedRevisionRef.current, sentRevision) : sentRevision;
+        if (consumedRevisionRef.current !== nextConsumed) { consumedRevisionRef.current = nextConsumed; changed = true; }
+        if (ackRevisionRef.current !== undefined && ackRevisionRef.current <= nextConsumed) { ackRevisionRef.current = undefined; changed = true; }
+      }
+      if (changed) bump(n => n + 1);
+    },
+    [isCurrent],
+  );
+  return { capture, recordReceipt, isCurrent };
+}
 
 export const PRODUCT_CATEGORY_LABEL: Record<MarketProduct['category'], string> = { fabric: '面料', garment: '成衣', trimming: '辅料' };
 export const PRODUCT_COMPACT_LABEL_EN: Record<MarketProduct['category'], string> = { fabric: 'FAB', garment: 'GMT', trimming: 'TRM' };
@@ -79,6 +158,16 @@ export function ProductProfile({ product }: { product: MarketProduct }) {
   const market = (w.state as (typeof w.state & { market?: MarketState }) | null)?.market;
   const canWrite = session.hasPermission('products:write') && product.status === 'active';
   const [editing, setEditing] = React.useState(false);
+  const [editingSnap, setEditingSnap] = React.useState<LockSnapshot | null>(null);
+  const scopeKey = `${w.workspace?.id ?? ''}\0${session.sessionKey || ''}\0${session.user?.id || ''}`;
+  const revLock = useRevisionLock(scopeKey, w.workspace?.revision, () => {
+    setEditing(false);
+    setEditingSnap(null);
+  });
+  React.useEffect(() => {
+    setEditing(false);
+    setEditingSnap(null);
+  }, [product.id]);
   const specFields = PRODUCT_SPEC_FIELDS[product.category];
   const dev = w.state?.devs.find(d => d.id === product.sourceDevId), version = w.state?.versions.find(v => v.id === product.sourceVersionId);
   const refs = market && w.state ? productReferences(product, market, w.state.orders, w.state.orderLines, go) : [];
@@ -98,12 +187,12 @@ export function ProductProfile({ product }: { product: MarketProduct }) {
       {product.category === 'fabric' && product.unit === '件' && <Banner tone="warn" title={uiText("面料计价单位为“件”")}>{uiText("请核对是否应按米、码或公斤计价。")}</Banner>}
     </section>
     {product.category==='garment'&&!!product.materialUses?.length&&<section className="mist-product-section"><CardHeader title={uiText('归档用料')}/><GarmentMaterialRows rows={product.materialUses}/></section>}
-    {product.category==='trimming'&&<TrimCatalogDetails key={product.id} product={product}/>}
+    {product.category==='trimming'&&<TrimCatalogDetails key={`trim:${product.id}`} product={product}/>}
     <section className="mist-product-section" aria-label={uiText("客户编码表")}>
-      <CardHeader title={uiText("客户编码表")} tools={canWrite ? <Button size="sm" onClick={() => setEditing(true)}>{uiText("编辑")}</Button> : undefined} />
+      <CardHeader title={uiText("客户编码表")} tools={canWrite ? <Button size="sm" onClick={() => { setEditingSnap(revLock.capture()); setEditing(true); }}>{uiText("编辑")}</Button> : undefined} />
       {product.customerCodes?.length ? <KeyValue items={product.customerCodes.map(c => ({ label: w.state?.customers.find(x => x.id === c.customerId)?.name || '客户已不存在', value: c.code, mono: true }))} /> : <EmptyState compact title={uiText("未登记客户编码")} />}
     </section>
-    <ProductSources product={product} canWrite={canWrite} />
+    <ProductSources key={`sources:${product.id}`} product={product} canWrite={canWrite} revLock={revLock} scopeKey={scopeKey} />
     <section className="mist-product-section" aria-label={uiText("来源链")}>
       <CardHeader title={uiText("来源链")} />
       {product.sourceVersionId ? <ol className="mist-product-chain">
@@ -127,11 +216,12 @@ export function ProductProfile({ product }: { product: MarketProduct }) {
       {product.category !== 'trimming' && <Button icon={ShoppingCart} disabled={archived || !canOrder} title={uiText(!canOrder ? '需要订单编辑权限' : archived ? '归档产品须先恢复' : '以本档案为来源创建订单')} onClick={() => go('orders/new', 'product:' + product.id, { section: product.category, ...(product.customerCodes?.[0] ? { customerId: product.customerCodes[0].customerId } : {}) })}>{uiText("复购下单")}</Button>}
       <Button icon={FileText} disabled={archived || !canQuote} title={uiText(!canQuote ? '需要报价编辑权限' : archived ? '归档产品须先恢复' : '新建报价并带入本档案')} onClick={() => go('quotations', undefined, { section: 'product:' + product.id })}>{uiText("加入报价")}</Button>
     </div>
-    {editing && <CustomerCodeDialog product={product} onClose={() => setEditing(false)} />}
+    {editing && <CustomerCodeDialog key={`codes:${product.id}`} product={product} snap={editingSnap} revLock={revLock} onClose={() => { setEditing(false); setEditingSnap(null); }} />}
   </div>;
 }
 
-function CustomerCodeDialog({ product, onClose }: { product: MarketProduct; onClose: () => void }) {
+type SharedRevLock = ReturnType<typeof useRevisionLock>;
+function CustomerCodeDialog({ product, snap: propSnap, revLock, onClose }: { product: MarketProduct; snap: LockSnapshot | null; revLock: SharedRevLock; onClose: () => void }) {
   useInterfaceLanguage();
   const w = useMistWorkspace();
   const customers = w.state?.customers || [];
@@ -139,14 +229,19 @@ function CustomerCodeDialog({ product, onClose }: { product: MarketProduct; onCl
   const [busy, setBusy] = React.useState(false), [error, setError] = React.useState('');
   const lockRef = React.useRef<symbol | null>(null);
   const liveRef = React.useRef(true);
+  const openedSnapRef = React.useRef<LockSnapshot | null>(propSnap);
+  React.useLayoutEffect(() => {
+    if (openedSnapRef.current === null) {
+      openedSnapRef.current = propSnap ?? revLock.capture();
+    }
+  }, [propSnap, revLock.capture]);
   React.useEffect(() => {
     liveRef.current = true;
     return () => { liveRef.current = false; };
   }, []);
   const currentSnapshot = React.useMemo(() => stableJson(rows.map(r => ({ customerId: r.customerId, code: r.code }))), [rows]);
-  const initialSnapshotRef = React.useRef<string | null>(null);
-  if (initialSnapshotRef.current === null) initialSnapshotRef.current = currentSnapshot;
-  const dirty = currentSnapshot !== initialSnapshotRef.current;
+  const [initialSnapshot] = React.useState(currentSnapshot);
+  const dirty = currentSnapshot !== initialSnapshot;
   const unsaved = useUnsavedGuard({ dirty });
   const requestClose = () => {
     if (lockRef.current || busy) return;
@@ -156,19 +251,26 @@ function CustomerCodeDialog({ product, onClose }: { product: MarketProduct; onCl
   const save = async () => {
     if (lockRef.current) return;
     if (rows.some(r => !r.code.trim())) { setError('请填写每个客户的编码，或删除空行'); return; }
+    const snap = propSnap ?? openedSnapRef.current ?? revLock.capture();
+    if (!revLock.isCurrent(snap.scope, snap.epoch)) { onClose(); return; }
     const token = Symbol('customer-code-save');
     lockRef.current = token;
     setBusy(true); setError('');
-    unsaved.release();
+    const wasDirty = dirty;
+    if (wasDirty) unsaved.release();
     try {
-      await w.run({ type: 'market.product.save', payload: { id: product.id, input: { ...productSaveInput(product), customerCodes: rows.map(r => ({ customerId: r.customerId, code: r.code.trim() })) } } });
-      if (liveRef.current) onClose();
+      const command: MistCommand = { type: 'market.product.save', payload: { id: product.id, input: { ...productSaveInput(product), customerCodes: rows.map(r => ({ customerId: r.customerId, code: r.code.trim() })) } } };
+      const receipt = snap.expectedRevision !== undefined
+        ? await w.run(command, { expectedRevision: snap.expectedRevision })
+        : await w.run(command);
+      revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
+      if (liveRef.current && revLock.isCurrent(snap.scope, snap.epoch)) onClose();
     } catch (e) {
-      unsaved.restore();
-      if (liveRef.current) setError(e instanceof Error ? e.message : '保存未完成');
+      if (wasDirty) unsaved.restore();
+      if (liveRef.current && revLock.isCurrent(snap.scope, snap.epoch)) setError(e instanceof Error ? e.message : '保存未完成');
     } finally {
       if (lockRef.current === token) lockRef.current = null;
-      if (liveRef.current) setBusy(false);
+      if (liveRef.current && revLock.isCurrent(snap.scope, snap.epoch)) setBusy(false);
     }
   };
   return <>
@@ -189,7 +291,7 @@ function CustomerCodeDialog({ product, onClose }: { product: MarketProduct; onCl
 }
 
 /** mar56：一个档案可有多家供应工厂，各自登记报价、MOQ 与交期；价格变动留历史，采购与询价成交价另在各自记录中。 */
-function ProductSources({ product, canWrite }: { product: MarketProduct; canWrite: boolean }) {
+function ProductSources({ product, canWrite, revLock, scopeKey }: { product: MarketProduct; canWrite: boolean; revLock: SharedRevLock; scopeKey: string }) {
   useInterfaceLanguage();
   const w = useMistWorkspace(), { go } = useNav();
   const today = supplierBusinessDay(businessNow());
@@ -200,20 +302,38 @@ function ProductSources({ product, canWrite }: { product: MarketProduct; canWrit
   const currentOffer=product.sources?.find(s=>s.supplierId===viewingTerms),terms=currentOffer?.quoteTerms;
   const sources = product.sources || [];
   const isTrim=product.category==='trimming',session=useMistSession();
+  React.useLayoutEffect(() => {
+    setEditing(null);
+    setViewingTerms(null);
+  }, [product.id, scopeKey]);
+  const runWithLock = async (command: MistCommand, snap: LockSnapshot) => {
+    if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面作用域已切换，请重新打开后操作');
+    const receipt = snap.expectedRevision !== undefined
+      ? await w.run(command, { expectedRevision: snap.expectedRevision })
+      : await w.run(command);
+    revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
+    return receipt;
+  };
   const canQuote=canWrite&&(!isTrim||session.hasPermission('suppliers:read'));
   const purchases = (w.state?.fulfillment.purchases || []).filter(p => p.state === 'approved' && (sources.some(s => s.supplierId === p.supplierId) || p.supplierId === product.supplierId) && product.sku && p.description.toLowerCase().includes(product.sku.toLowerCase()));
-  const spec = (src?: NonNullable<MarketProduct['sources']>[number]): ModuleEditorSpec => ({ title: src ? `更新 ${name(src.supplierId)} 报价` : '添加供应来源', submitLabel: '保存',
-    initialValues: { supplierId: src?.supplierId || '', supplierCode: src?.supplierCode || '', price: src?.price || '', currency: src?.currency || product.currency, moq: src?.moq || '', leadDays: src?.leadDays || '', note: '',quoteDate:src?.quoteTerms?.date||'',priceUnit:src?.quoteTerms?.unit||product.unit,moqUnit:src?.quoteTerms?.moqUnit||product.unit,conditions:src?.quoteTerms?.conditions||'',quoteFiles:(src?.quoteTerms?.fileIds||[]).join(',') },
-    fields: [{ key: 'supplierId', label: '供应商', type: 'select', required: true, readonly: !!src, options: [{ value: '', label: '请选择' }, ...(market?.suppliers || []).filter(s => supplierStatusOn(s, today) === 'active' || s.id === src?.supplierId).filter(s => !!src || !sources.some(x => x.supplierId === s.id)).map(s => ({ value: s.id, label: s.name }))] },
-      { key: 'supplierCode', label: '供应商编码' }, { key: 'price', label: isTrim?'供应报价':`报价（每${product.unit}）`, type: 'number', required: true, min: 0 }, { key: 'currency', label: '币种', required: true },
-      { key: 'moq', label: isTrim?'起订量':`MOQ（${product.unit}）`, type: 'number', min: 0 }, { key: 'leadDays', label: '交期（天）', type: 'number', min: 0, step: 1 }, ...(isTrim?[
-        {key:'quoteDate',label:'报价日期',type:'date' as const,required:true},{key:'priceUnit',label:'计价单位',required:true},
-        {key:'moqUnit',label:'起订量单位',requiredIf:(v:Record<string,unknown>)=>!!String(v.moq||'')},
-        {key:'conditions',label:'适用条件',type:'textarea' as const},{key:'quoteFiles',label:'报价依据附件',type:'files' as const}
-      ]:[]),{ key: 'note', label: '说明', type: 'textarea' }],
-    submit: v => w.run({ type: 'market.product.source.save', payload: { ...(isTrim?{quoteTerms:{date:String(v.quoteDate||''),unit:String(v.priceUnit||''),moqUnit:String(v.moqUnit||''),conditions:String(v.conditions||''),fileIds:moduleFileIds(v.quoteFiles)}}:{}), productId: product.id, supplierId: String(v.supplierId ?? ''), supplierCode: String(v.supplierCode ?? ''), price: String(v.price ?? ''), currency: String(v.currency ?? ''), moq: String(v.moq ?? ''), leadDays: Number(v.leadDays) || 0, note: String(v.note ?? '') } },...(isTrim&&w.workspace?.revision!==undefined?[{expectedRevision:w.workspace.revision}]:[])) });
-  const removeSpec = (src: NonNullable<MarketProduct['sources']>[number]): ModuleEditorSpec => ({ title: `移除 ${name(src.supplierId)}`, submitLabel: '移除', submitVariant: 'danger', initialValues: { reason: '' }, fields: [{ key: 'reason', label: '移除原因', type: 'textarea', required: true }],
-    submit: v => w.run({ type: 'market.product.source.remove', payload: { productId: product.id, supplierId: src.supplierId, reason: String(v.reason ?? '') } },...(isTrim&&w.workspace?.revision!==undefined?[{expectedRevision:w.workspace.revision}]:[])) });
+  const spec = (src?: NonNullable<MarketProduct['sources']>[number]): ModuleEditorSpec => {
+    const snap = revLock.capture();
+    return { title: src ? `更新 ${name(src.supplierId)} 报价` : '添加供应来源', submitLabel: '保存',
+      initialValues: { supplierId: src?.supplierId || '', supplierCode: src?.supplierCode || '', price: src?.price || '', currency: src?.currency || product.currency, moq: src?.moq || '', leadDays: src?.leadDays || '', note: '',quoteDate:src?.quoteTerms?.date||'',priceUnit:src?.quoteTerms?.unit||product.unit,moqUnit:src?.quoteTerms?.moqUnit||product.unit,conditions:src?.quoteTerms?.conditions||'',quoteFiles:(src?.quoteTerms?.fileIds||[]).join(',') },
+      fields: [{ key: 'supplierId', label: '供应商', type: 'select', required: true, readonly: !!src, options: [{ value: '', label: '请选择' }, ...(market?.suppliers || []).filter(s => supplierStatusOn(s, today) === 'active' || s.id === src?.supplierId).filter(s => !!src || !sources.some(x => x.supplierId === s.id)).map(s => ({ value: s.id, label: s.name }))] },
+        { key: 'supplierCode', label: '供应商编码' }, { key: 'price', label: isTrim?'供应报价':`报价（每${product.unit}）`, type: 'number', required: true, min: 0 }, { key: 'currency', label: '币种', required: true },
+        { key: 'moq', label: isTrim?'起订量':`MOQ（${product.unit}）`, type: 'number', min: 0 }, { key: 'leadDays', label: '交期（天）', type: 'number', min: 0, step: 1 }, ...(isTrim?[
+          {key:'quoteDate',label:'报价日期',type:'date' as const,required:true},{key:'priceUnit',label:'计价单位',required:true},
+          {key:'moqUnit',label:'起订量单位',requiredIf:(v:Record<string,unknown>)=>!!String(v.moq||'')},
+          {key:'conditions',label:'适用条件',type:'textarea' as const},{key:'quoteFiles',label:'报价依据附件',type:'files' as const}
+        ]:[]),{ key: 'note', label: '说明', type: 'textarea' }],
+      submit: v => runWithLock({ type: 'market.product.source.save', payload: { ...(isTrim?{quoteTerms:{date:String(v.quoteDate||''),unit:String(v.priceUnit||''),moqUnit:String(v.moqUnit||''),conditions:String(v.conditions||''),fileIds:moduleFileIds(v.quoteFiles)}}:{}), productId: product.id, supplierId: String(v.supplierId ?? ''), supplierCode: String(v.supplierCode ?? ''), price: String(v.price ?? ''), currency: String(v.currency ?? ''), moq: String(v.moq ?? ''), leadDays: Number(v.leadDays) || 0, note: String(v.note ?? '') } }, snap) };
+  };
+  const removeSpec = (src: NonNullable<MarketProduct['sources']>[number]): ModuleEditorSpec => {
+    const snap = revLock.capture();
+    return { title: `移除 ${name(src.supplierId)}`, submitLabel: '移除', submitVariant: 'danger', initialValues: { reason: '' }, fields: [{ key: 'reason', label: '移除原因', type: 'textarea', required: true }],
+      submit: v => runWithLock({ type: 'market.product.source.remove', payload: { productId: product.id, supplierId: src.supplierId, reason: String(v.reason ?? '') } }, snap) };
+  };
   return <section className="mist-product-section" aria-label={uiText('供应来源')}>
     <CardHeader title={uiText('供应来源')} tools={canQuote ? <Button size="sm" icon={Plus} onClick={() => setEditing(spec())}>{uiText('添加')}</Button> : undefined} />
     {sources.length ? <DataTable ariaLabel={uiText('供应来源')} rows={sources} rowKey={r => r.supplierId} density="compact" columns={[
