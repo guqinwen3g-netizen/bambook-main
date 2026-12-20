@@ -1,0 +1,251 @@
+{
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 16,
+        "y": 643,
+        "width": 216,
+        "height": 38
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 668,
+        "y": 347,
+        "width": 93,
+        "height": 32
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 280,
+        "y": 442,
+        "width": 1118,
+        "height": 78
+      }
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 1078,
+        "y": 756,
+        "width": 300,
+        "height": 40
+      }
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 1268,
+        "y": 466,
+        "width": 110,
+        "height": 32
+      }
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 374,
+        "y": 241,
+        "width": 327,
+        "height": 40
+      }
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 727,
+        "y": 240,
+        "width": 351,
+        "height": 42
+      }
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 374,
+        "y": 321,
+        "width": 291,
+        "height": 40
+      }
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 739,
+        "y": 321,
+        "width": 327,
+        "height": 40
+      }
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 374,
+        "y": 401,
+        "width": 327,
+        "height": 40
+      }
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 727,
+        "y": 400,
+        "width": 351,
+        "height": 42
+      }
+    },
+    {
+      "image": "12.webp",
+      "target": {
+        "x": 374,
+        "y": 481,
+        "width": 327,
+        "height": 40
+      }
+    },
+    {
+      "image": "13.webp",
+      "target": {
+        "x": 374,
+        "y": 560,
+        "width": 692,
+        "height": 101
+      }
+    },
+    {
+      "image": "14.webp",
+      "target": {
+        "x": 992,
+        "y": 691,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "15.webp",
+      "target": {
+        "x": 1329,
+        "y": 494,
+        "width": 49,
+        "height": 32
+      }
+    },
+    {
+      "image": "16.webp",
+      "target": {
+        "x": 374,
+        "y": 416,
+        "width": 692,
+        "height": 101
+      }
+    },
+    {
+      "image": "17.webp",
+      "target": {
+        "x": 992,
+        "y": 547,
+        "width": 86,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "1948cbea41b603c2e8e6de9315a133aeca3c2209",
+    "capturedAt": "2026-12-19T23:50:54.167Z"
+  },
+  "observed": {
+    "today": "2026-12-20",
+    "buyerProfile": {
+      "id": "demo-buyer",
+      "name": "沈禾",
+      "department": "面料部",
+      "hasProcurementWrite": true
+    },
+    "targetPo": {
+      "id": "a5b97cc5-096e-4205-8921-9ef905a46b11",
+      "code": "CG-F-2612-001",
+      "supplier": "华盛毛纺",
+      "description": "燕麦色双面呢 420 g/m² · 148 cm（大衣大身）",
+      "quantity": 2400,
+      "unit": "米",
+      "received": 2380,
+      "currency": "CNY",
+      "receiptId": "f98b15d7-4b1a-496a-b119-e6c66890b42c",
+      "receiptDate": "2026-12-17",
+      "receiptQty": 2380,
+      "receiptRejected": 20,
+      "receiptLocation": "嘉兴面辅料仓 A-03"
+    },
+    "firstReturn": {
+      "id": "dc06101d-fa7b-49f9-9c9b-7c64d81ea440",
+      "quantity": 20,
+      "disposition": "replace",
+      "date": "2026-12-20",
+      "returnNo": "TH-2612-001",
+      "freight": 120,
+      "freightBy": "supplier",
+      "deduction": 80
+    },
+    "afterReverse": {
+      "reversedReason": "退货单号录入有误，冲回后按正确单号重新登记。",
+      "reversedActor": "沈禾",
+      "restoredLeft": 20,
+      "totalReturnHistoryCount": 1
+    },
+    "resultBlockText": "2026-12-17 收货拒收 20 米 20 米 待登记退换 登记退货 / 换货 2026-12-20 退回 20 米 · 供应商补发 · TH-2612-001 · 运费 120 CNY（供应商承担） · 扣款 80 CNY · 华盛毛纺赵琳邮件确认：色差 20 米退回补发，运费由供应商承担，另扣复检与损耗折让 80 元。 已冲回",
+    "resultBlockHeight": 88,
+    "freightWithoutPayer": {
+      "status": 422,
+      "message": "请选择退货运费由谁承担"
+    },
+    "garmentFractionGuard": {
+      "status": 422,
+      "message": "成衣退换数量须为整数"
+    },
+    "settlementCarriedReverseGuard": {
+      "settlementCode": "ST-2612-001",
+      "settlementState": "pending",
+      "carriesReturn": true,
+      "status": 422,
+      "message": "该退货扣款已带入结算 ST-2612-001，请先撤回或退回该结算"
+    },
+    "deniedRoles": {
+      "demo-qc": {
+        "hasProcurementWrite": false,
+        "returnStatus": 403,
+        "reverseStatus": 403
+      },
+      "demo-finance": {
+        "hasProcurementWrite": false,
+        "returnStatus": 403,
+        "reverseStatus": 403
+      },
+      "demo-admin": {
+        "hasProcurementWrite": false,
+        "returnStatus": 403,
+        "reverseStatus": 403
+      }
+    },
+    "allowedRoles": {
+      "demo-sales": {
+        "hasProcurementWrite": true
+      },
+      "demo-buyer": {
+        "hasProcurementWrite": true
+      },
+      "demo-reviewer": {
+        "hasProcurementWrite": true
+      }
+    }
+  }
+}

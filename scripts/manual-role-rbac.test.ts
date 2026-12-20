@@ -57,7 +57,7 @@ interface LessonPermissionSpec {
 }
 
 /**
- * 全部 91 节真实界面互动课的权限真源声明。
+ * 全部 92 节真实界面互动课的权限真源声明。
  * 新增课程必须补齐此表，否则门禁直接失败。
  */
 const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
@@ -290,6 +290,11 @@ const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
     requiredScopes: ['procurement:write'],
     command: { type: 'fulfillment.procurement.receive', payload: {} },
   },
+  'tutorial-receive-return': {
+    requiredScopes: ['procurement:write'],
+    command: { type: 'fulfillment.procurement.return', payload: {} },
+    basis: '拒收退换登记与冲回均归属采购维护权限（procurement:write），业务员与部门主管具备资格，QC、财务与管理员无此权限不得挂载',
+  },
   'tutorial-fabric-subcontract-greige-dye': {
     requiredScopes: ['procurement:write'],
     command: { type: 'fulfillment.procurement.receive', payload: {} },
@@ -497,12 +502,12 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     }
   });
 
-  it('全部 91 节课均有权限声明、与后端 mistCommandPermission 对齐，且各岗位手册零超权课程', () => {
+  it('全部 92 节课均有权限声明、与后端 mistCommandPermission 对齐，且各岗位手册零超权课程', () => {
     const catalog = readLessonCatalog({ git: false });
     expect(catalog.issues).toEqual([]);
-    expect(catalog.lessons).toHaveLength(91);
+    expect(catalog.lessons).toHaveLength(92);
 
-    // 1. 全量覆盖全部 91 课，并双向核对声明的后端命令权限
+    // 1. 全量覆盖全部 92 课，并双向核对声明的后端命令权限
     const catalogIds = new Set(catalog.lessons.map(row => row.id));
     expect(new Set(Object.keys(LESSON_PERMISSION_SPECS))).toEqual(catalogIds);
 
@@ -635,6 +640,11 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
       expect(ROLE_VISUAL_CONFIG[nonProcWriter].lessons).not.toContain('tutorial-purchase-cancel');
     }
 
+    // 采购收货拒收退换与冲回需 procurement:write，QC/财务/管理员不得挂载
+    for (const nonProcWriter of ['qc', 'finance', 'admin'] as const) {
+      expect(ROLE_VISUAL_CONFIG[nonProcWriter].lessons).not.toContain('tutorial-receive-return');
+    }
+
     // 团队督办与周报归档需 relations:admin，业务员/QC/后勤/财务不得挂载
     for (const nonTeamAdmin of ['sales', 'qc', 'logistics', 'finance'] as const) {
       expect(ROLE_VISUAL_CONFIG[nonTeamAdmin].lessons).not.toContain('tutorial-team-nudge');
@@ -689,10 +699,10 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     }
   });
 
-  it('全部 91 份 wiki/lessons/*.json 显式声明合法 8 轨道且同轨无重复 order 碰撞', () => {
+  it('全部 92 份 wiki/lessons/*.json 显式声明合法 8 轨道且同轨无重复 order 碰撞', () => {
     const lessonDir = path.join(WIKI, 'lessons');
     const files = fs.readdirSync(lessonDir).filter(f => f.endsWith('.json')).sort();
-    expect(files).toHaveLength(91);
+    expect(files).toHaveLength(92);
     expect(MANUAL_TRACKS).toHaveLength(8);
 
     const validTracks = new Set<string>(MANUAL_TRACKS);

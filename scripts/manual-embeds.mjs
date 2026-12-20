@@ -112,6 +112,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-purchase-cmt',
       'tutorial-purchase-cancel',
       'tutorial-risk-lifecycle',
+      'tutorial-receive-return',
     ],
   },
   sales_manager: {
@@ -155,6 +156,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-purchase-cancel',
       'tutorial-team-nudge',
       'tutorial-risk-lifecycle',
+      'tutorial-receive-return',
     ],
   },
   qc: {
@@ -443,6 +445,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-settlement',
     'tutorial-receive-reject',
     'tutorial-purchase-cancel',
+    'tutorial-receive-return',
   ],
   '70-采购结算票据与付款': [
     'tutorial-settlement',
