@@ -2160,3 +2160,137 @@ it('W142 Pack A R2: guards in-flight close, syncs/clears submitRevisionRef on re
   await click(button('保存复核')!);
   expect(exec).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'email.extraction.review' }), '已保存复核结果', 3);
 });
+
+it('W168: shows inline error banners in FollowUpDialog and MailReviewPanel dialogs/drawer, closes SendConfirmDialog on unexpected throw, fixes star aria-label, and preserves business labels in en-US', async () => {
+  // 1) FollowUpDialog clears stale page error on open and shows inline bad banner on failure
+  const s = realState() as any;
+  s.email.messages = [{
+    ...s.email.messages[0],
+    id: 'm-w168',
+    starred: false,
+    links: [{ kind: 'customer', id: 'cust-w168' }],
+    analysis: { id: 'an-w168', summary: '摘要', category: '询价', fields: [{ id: 'f1', field: '数量', value: '500', quote: '500 pcs' }], warnings: [], attachmentCount: 0, truncated: false, at: '2026-10-01T10:00:00.000Z' },
+    extractionReview: { id: 'rv-w168', analysisId: 'an-w168', category: '询价', fields: [{ id: 'f1', field: '数量', value: '500', quote: '500 pcs', corrected: false }], note: '', actor: '业务员', at: '2026-10-01T10:05:00.000Z' },
+    extracted: [{ field: '数量', value: '500' }],
+    submissions: [{ taskId: 'task-w168', link: { kind: 'customer', id: 'cust-w168' }, actor: '业务员', at: '2026-10-01T10:06:00.000Z', review: { id: 'rv-w168', fields: [], note: '' }, resolution: null }],
+  }];
+  s.customers = [{ id: 'cust-w168', name: '星标' }, { id: 'cust-w168-b', name: '确认关闭' }];
+  s.members = [{ userId: 'sales', name: '星标' }];
+  s.orders = [{ id: 'ord-w168', code: 'SO-W168', customer: '星标' }];
+  s.tasks = [{ id: 'task-w168', title: '核对', due: '2026-10-10', done: false, assigneeIds: ['sales'] }];
+  store.state = s;
+  render('m-w168');
+
+  // Unstarred button avoids '星标': 'Starred'
+  const starBtn = host.querySelector<HTMLButtonElement>('button[aria-pressed="false"][aria-label="标记星标"]');
+  expect(starBtn).not.toBeNull();
+  expect(starBtn!.title).toBe('标记星标');
+
+  // FollowUpDialog inline failure + clear on reopen
+  store.run.mockRejectedValueOnce(new Error('跟进保存失败原因'));
+  await click(button('生成跟进')!);
+  await click([...document.querySelectorAll('button')].filter(b => b.textContent?.trim() === '生成跟进').at(-1)!);
+  const fuDlg = [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].find(el => el.textContent?.includes('建立待办'))!;
+  expect(fuDlg).toBeDefined();
+  expect(fuDlg.textContent).toContain('跟进保存失败原因');
+  await click([...fuDlg.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === '取消')!);
+  await click(button('生成跟进')!);
+  const fuDlgReopen = [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].find(el => el.textContent?.includes('建立待办'))!;
+  expect(fuDlgReopen.textContent).not.toContain('跟进保存失败原因');
+  await click([...fuDlgReopen.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === '取消')!);
+
+  // 2) SendConfirmDialog closes when confirmSend throws unexpectedly inside sendInput/reportSend
+  store.mail.mockReset();
+  store.mail.mockResolvedValueOnce({ send: { id: 'send-w168', get status() { throw new Error('意外回执异常'); } } });
+  const origError = console.error;
+  console.error = vi.fn();
+  try {
+    render('m-w168');
+    await click(host.querySelector('[data-ai-guide="emails.compose"]')!);
+    type('收件人', 'buyer@example.invalid');
+    type('主题', '意外异常测试');
+    await click([...document.querySelectorAll('button')].filter(b => b.textContent?.trim() === '发送').at(-1)!);
+    expect([...document.querySelectorAll('[role="dialog"]')].some(el => el.textContent?.includes('确认发送'))).toBe(true);
+    await click([...document.querySelectorAll('button')].filter(b => b.textContent?.trim() === '确认发送').at(-1)!);
+    await act(async () => { await Promise.resolve(); });
+    expect([...document.querySelectorAll('[role="dialog"]')].some(el => el.textContent?.includes('确认发送'))).toBe(false);
+    expect(host.textContent).toContain('意外回执异常');
+  } finally {
+    console.error = origError;
+  }
+
+  // Also verify callMail failure closes SendConfirmDialog and shows error
+  store.mail.mockRejectedValueOnce(new Error('网络中断'));
+  await click([...document.querySelectorAll('button')].filter(b => b.textContent?.trim() === '发送').at(-1)!);
+  expect([...document.querySelectorAll('[role="dialog"]')].some(el => el.textContent?.includes('确认发送'))).toBe(true);
+  await click([...document.querySelectorAll('button')].filter(b => b.textContent?.trim() === '确认发送').at(-1)!);
+  await act(async () => { await Promise.resolve(); });
+  expect([...document.querySelectorAll('[role="dialog"]')].some(el => el.textContent?.includes('确认发送'))).toBe(false);
+  expect(host.textContent).toContain('网络中断');
+
+  // 3) en-US preserveLabel on FollowUpDialog members, MessageDetail link options, linked TextLink, and MailReviewPanel submit picker
+  act(() => root.unmount());
+  root = createRoot(host);
+  setInterfaceLanguage('en-US');
+  await ensureEnglishCatalogue();
+  render('m-w168');
+  const linkSelect = host.querySelector<HTMLSelectElement>('select[aria-label="Associated object"]');
+  expect(linkSelect).not.toBeNull();
+  expect([...linkSelect!.options].map(o => o.textContent)).toContain('SO-W168 · 星标');
+  // Linked business object TextLink renders raw label without uiText translation ('星标', not 'Starred')
+  const linkedObjLink = [...host.querySelectorAll<HTMLElement>('.mist-mail-link button, .mist-mail-link a')].find(el => el.textContent === '星标');
+  expect(linkedObjLink).toBeDefined();
+  // FollowUpDialog member name stays '星标' (not 'Starred')
+  await click(button('Generate follow-up')!);
+  const fuDlgEn = document.querySelector<HTMLElement>('[role="dialog"]');
+  expect(fuDlgEn).not.toBeNull();
+  const ownerSelect = fuDlgEn!.querySelector<HTMLSelectElement>('select')!;
+  expect(ownerSelect).not.toBeNull();
+  expect([...ownerSelect.options].map(o => o.textContent)).toContain('星标');
+  await click([...document.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Cancel')!);
+
+  // 4) MailReviewPanel Drawer & Dialog inline error banners + preserveLabel
+  setInterfaceLanguage('zh-CN');
+  const exec = vi.fn();
+  const sPanel = { ...s, email: { ...s.email, messages: [{ ...s.email.messages[0], links: [{ kind: 'customer', id: 'cust-w168' }], submissions: [{ taskId: 'task-w168', link: { kind: 'customer', id: 'cust-w168' }, actor: '业务员', at: '2026-10-01T10:06:00.000Z', review: { id: 'rv-other', fields: [], note: '' }, resolution: null }] }] } };
+  const paintReview = (actionFailure?: string) => act(() => root.render(
+    <MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'emails', id: 'm-w168' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+      <MailReviewPanel message={sPanel.email.messages[0]} state={sPanel} can locked={false} actionFailure={actionFailure} exec={exec} onOpen={vi.fn()} />
+    </Nav.Provider></ToastProvider></MistRoot>,
+  ));
+
+  // Drawer: exec rejects -> banner shown inside drawer; reopen clears
+  paintReview();
+  await click(button('修改复核')!);
+  exec.mockRejectedValueOnce(new Error('复核冲突409'));
+  await click(button('保存复核')!);
+  const drawer = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  expect(drawer.textContent).toContain('复核冲突409');
+  await click([...drawer.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === '取消')!);
+  await click(button('修改复核')!);
+  expect(document.querySelector('[role="dialog"]')!.textContent).not.toContain('复核冲突409');
+  // Drawer: exec returns null -> shows parent actionFailure inside drawer
+  exec.mockResolvedValueOnce(null);
+  paintReview('服务端返回409');
+  await click(button('保存复核')!);
+  expect(document.querySelector('[role="dialog"]')!.textContent).toContain('服务端返回409');
+  await click([...document.querySelector('[role="dialog"]')!.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === '取消')!);
+
+  // Dialog: handling reject -> banner shown inside dialog; reopen clears
+  await click(button('记录处理结果')!);
+  type('处理说明', '完成核对');
+  exec.mockRejectedValueOnce(new Error('处理保存异常'));
+  await click(button('保存结果')!);
+  expect(document.querySelector('[role="dialog"]')!.textContent).toContain('处理保存异常');
+  await click([...document.querySelector('[role="dialog"]')!.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === '取消')!);
+  await click(button('记录处理结果')!);
+  expect(document.querySelector('[role="dialog"]')!.textContent).not.toContain('处理保存异常');
+  await click([...document.querySelector('[role="dialog"]')!.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === '取消')!);
+
+  // Submit picker preserveLabel in en-US
+  setInterfaceLanguage('en-US');
+  await ensureEnglishCatalogue();
+  paintReview();
+  const submitSelect = document.querySelector<HTMLSelectElement>('select[aria-label="Submit to business object"]')!;
+  expect([...submitSelect.options].map(o => o.textContent)).toContain('Customer · 星标');
+});

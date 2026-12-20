@@ -356,7 +356,10 @@ export function EmailsPage() {
       if (p.source === 'compose') closeCompose();
       else if (!result.send?.replayed && (!result.send?.id || result.send?.status === 'sent')) { setPicked(null); setDrawer(false); }
     } catch (problem) {
-      if (epoch === scopeEpochRef.current && p.source === 'compose') composeGuardRef.current?.restore();
+      if (epoch === scopeEpochRef.current) {
+        setPendingSend(null);
+        if (p.source === 'compose') composeGuardRef.current?.restore();
+      }
       throw problem;
     } finally {
       if (confirmSendingTokenRef.current === token) {
@@ -651,7 +654,7 @@ export function EmailsPage() {
       ? <DraftDetail draft={selected.draft} state={state} can={can} locked={locked} onEdit={() => editDraft(selected.draft)} onDelete={() => void deleteDraft(selected.id)} onSend={() => sendDraft(selected.draft)} />
       : selected.kind === 'send'
         ? <SendDetail send={selected.send} state={state} can={can} me={me} locked={locked} onRetry={row => void retrySend(row)} onVerify={row => void verifySend(row)} onConfirmResend={setConfirmResend} />
-        : <MessageDetail message={selected.message} state={state} can={can} locked={locked} exec={exec} onOpen={(view, id) => go(view, id)} onRespond={mode => respond(selected.message, mode)} onFollowUp={() => { followUpRevisionRef.current = currentRevision; setFollowUp(selected.message); }} onDownload={id => void downloadAttachment(id)} />
+        : <MessageDetail message={selected.message} state={state} can={can} locked={locked} actionFailure={failure} exec={exec} onOpen={(view, id) => go(view, id)} onRespond={mode => respond(selected.message, mode)} onFollowUp={() => { followUpRevisionRef.current = currentRevision; setFailure(''); setFollowUp(selected.message); }} onDownload={id => void downloadAttachment(id)} />
     : <div className="mist-mail-read-empty"><EmptyState icon={MailOpen} title={uiText(rows.length ? '选择一封邮件阅读' : '没有可阅读的邮件')} description={loading ? uiText('正在读取邮箱') : undefined} compact /></div>;
   const sendCompose = async (input: EmailDraftInput, requestKey: string) => { if (compose) setPendingSend({ input, requestKey, ...(compose.id ? { draftId: compose.id } : {}), ...(compose.forwardOfId ? { forwardOfId: compose.forwardOfId } : {}), ...(compose.afterSent ? { afterSent: compose.afterSent } : {}), source: 'compose', openedRevision: validRevision(compose.openedRevision ?? currentRevision) }); };
   const saveDraft = async (input: EmailDraftInput, id?: string, expectedCompose?: Compose) => {
@@ -737,13 +740,13 @@ export function EmailsPage() {
     </Dialog>}
     <Dialog open={!!draftDeleting} title={uiText('删除草稿')} onClose={() => { if (deleteDraftLockRef.current) return; draftDeleteRevisionRef.current = undefined; setDraftDeleting(null); }} footer={<><Button onClick={() => { if (deleteDraftLockRef.current) return; draftDeleteRevisionRef.current = undefined; setDraftDeleting(null); }}>{uiText('取消')}</Button><Button variant="danger" disabled={locked} onClick={() => void confirmDeleteDraft()}>{uiText('删除')}</Button></>}>{failure && <Banner tone="bad" title={uiText('操作未完成')}>{uiText(failure)}</Banner>}{uiText('草稿删除后不能恢复。')}</Dialog>
     <Dialog open={purging && activeChosen.length > 0} title={uiText('彻底删除')} onClose={() => { if (purgeLockRef.current) return; purgeRevisionRef.current = undefined; setPurging(false); }} footer={<><Button onClick={() => { if (purgeLockRef.current) return; purgeRevisionRef.current = undefined; setPurging(false); }}>{uiText('取消')}</Button><Button variant="danger" disabled={locked || !activeChosen.length} onClick={() => void confirmPurge()}>{ui`彻底删除 ${activeChosen.length} 封`}</Button></>}>{failure && <Banner tone="bad" title={uiText('操作未完成')}>{uiText(failure)}</Banner>}{uiText('删除后不能恢复。')}</Dialog>
-    {pendingSend && state && <SendConfirmDialog pending={pendingSend} state={state} locked={locked} sending={confirmSending} onCancel={() => setPendingSend(null)} onConfirm={() => { const epoch = scopeEpochRef.current; void confirmSend().catch(problem => { if (epoch === scopeEpochRef.current) setFailure(problemText(problem, '操作未完成，请重试')); }); }} />}
-    {followUp && state && <FollowUpDialog key={`${intentScope}:${followUp.id}`} message={followUp} me={me} members={(state.members || []).filter(m => { const a = state.email.accounts.find(x => x.id === followUp.accountId); return !a?.ownerId || a.ownerId === m.userId || (a.memberIds || []).includes(m.userId); }).map(m => ({ value: m.userId, label: m.name }))} locked={locked} onClose={() => { if (followUpLockRef.current) return; followUpRevisionRef.current = undefined; setFollowUp(null); }} onSubmit={createFollowUp} />}
+    {pendingSend && state && <SendConfirmDialog pending={pendingSend} state={state} locked={locked} sending={confirmSending} onCancel={() => setPendingSend(null)} onConfirm={() => { const epoch = scopeEpochRef.current; void confirmSend().catch(problem => { if (epoch === scopeEpochRef.current) { setPendingSend(null); setFailure(problemText(problem, '操作未完成，请重试')); } }); }} />}
+    {followUp && state && <FollowUpDialog key={`${intentScope}:${followUp.id}`} message={followUp} me={me} members={(state.members || []).filter(m => { const a = state.email.accounts.find(x => x.id === followUp.accountId); return !a?.ownerId || a.ownerId === m.userId || (a.memberIds || []).includes(m.userId); }).map(m => ({ value: m.userId, label: m.name, preserveLabel: true }))} failure={failure} locked={locked} onClose={() => { if (followUpLockRef.current) return; followUpRevisionRef.current = undefined; setFollowUp(null); }} onSubmit={createFollowUp} />}
   </div>;
 }
 
-function MessageDetail({ message: m, state, can, locked, exec, onOpen, onRespond, onFollowUp, onDownload }: {
-  message: EmailMessage; state: MistState; can: boolean; locked: boolean; exec: Exec; onOpen: (view: string, id: string) => void; onRespond: (mode: 'reply' | 'all' | 'forward') => void; onFollowUp: () => void; onDownload: (fileId: string) => void;
+function MessageDetail({ message: m, state, can, locked, actionFailure, exec, onOpen, onRespond, onFollowUp, onDownload }: {
+  message: EmailMessage; state: MistState; can: boolean; locked: boolean; actionFailure?: string; exec: Exec; onOpen: (view: string, id: string) => void; onRespond: (mode: 'reply' | 'all' | 'forward') => void; onFollowUp: () => void; onDownload: (fileId: string) => void;
 }) {
   const locale = useInterfaceLanguage();
   const listSep = locale === 'en-US' ? ', ' : '、';
@@ -752,11 +755,11 @@ function MessageDetail({ message: m, state, can, locked, exec, onOpen, onRespond
   const noWrite = can ? false : '需要邮件编辑权限';
   const [kind, setKind] = React.useState<EmailLinkKind>('order'), [target, setTarget] = React.useState('');
   React.useEffect(() => { setTarget(''); }, [m.id]);
-  const options: Record<EmailLinkKind, Array<{ value: string; label: string }>> = {
-    customer: state.customers.map(row => ({ value: row.id, label: row.name })), development: state.devs.map(row => ({ value: row.id, label: `${row.code} · ${row.name}` })),
-    order: state.orders.map(row => ({ value: row.id, label: `${row.code} · ${row.customer}` })), invoice: state.invoices.filter(row => !row.voidedAt).map(row => ({ value: row.id, label: `${row.code} · ${row.customer}` })),
-    supplier: state.market.suppliers.map(row => ({ value: row.id, label: row.name })), purchase: state.fulfillment.purchases.map(row => ({ value: row.id, label: `${row.code} · ${row.supplier}` })),
-    quotation: state.market.quotations.map(row => ({ value: row.id, label: `${row.code} · ${state.customers.find(c => c.id === row.customerId)?.name || ''}` })), rfq: ((state as MistState & { rfqs?: Array<{ id: string; code: string; description: string }> }).rfqs || []).map(row => ({ value: row.id, label: `${row.code} · ${row.description}` })),
+  const options: Record<EmailLinkKind, Array<{ value: string; label: string; preserveLabel: true }>> = {
+    customer: state.customers.map(row => ({ value: row.id, label: row.name, preserveLabel: true })), development: state.devs.map(row => ({ value: row.id, label: `${row.code} · ${row.name}`, preserveLabel: true })),
+    order: state.orders.map(row => ({ value: row.id, label: `${row.code} · ${row.customer}`, preserveLabel: true })), invoice: state.invoices.filter(row => !row.voidedAt).map(row => ({ value: row.id, label: `${row.code} · ${row.customer}`, preserveLabel: true })),
+    supplier: state.market.suppliers.map(row => ({ value: row.id, label: row.name, preserveLabel: true })), purchase: state.fulfillment.purchases.map(row => ({ value: row.id, label: `${row.code} · ${row.supplier}`, preserveLabel: true })),
+    quotation: state.market.quotations.map(row => ({ value: row.id, label: `${row.code} · ${state.customers.find(c => c.id === row.customerId)?.name || ''}`, preserveLabel: true })), rfq: ((state as MistState & { rfqs?: Array<{ id: string; code: string; description: string }> }).rfqs || []).map(row => ({ value: row.id, label: `${row.code} · ${row.description}`, preserveLabel: true })),
   };
 
   const tasks = m.followUpTaskIds.map(id => state.tasks.find(task => task.id === id)).filter((task): task is MistState['tasks'][number] => !!task);
@@ -777,7 +780,7 @@ function MessageDetail({ message: m, state, can, locked, exec, onOpen, onRespond
       <ActionBar busy={locked} actions={actions} />
       <div className="mist-row mist-mail-flags" aria-label={uiText("邮件标记")}>
         <Button size="sm" variant="quiet" icon={MailOpen} disabled={locked} aria-label={uiText(m.read ? '标为未读' : '标为已读')} title={uiText(m.read ? '标为未读' : '标为已读')} onClick={() => void exec({ type: 'email.flag', payload: { id: m.id, flag: 'read', value: !m.read } })} />
-        <Button size="sm" variant="quiet" icon={Star} disabled={locked} aria-pressed={m.starred} aria-label={uiText(m.starred ? '取消星标' : '星标')} title={uiText(m.starred ? '取消星标' : '星标')} onClick={() => void exec({ type: 'email.flag', payload: { id: m.id, flag: 'starred', value: !m.starred } })} />
+        <Button size="sm" variant="quiet" icon={Star} disabled={locked} aria-pressed={m.starred} aria-label={uiText(m.starred ? '取消星标' : '标记星标')} title={uiText(m.starred ? '取消星标' : '标记星标')} onClick={() => void exec({ type: 'email.flag', payload: { id: m.id, flag: 'starred', value: !m.starred } })} />
         <Button size="sm" variant="quiet" icon={AlertTriangle} disabled={locked} aria-pressed={m.important} aria-label={uiText(m.important ? '取消重要' : '标为重要')} title={uiText(m.important ? '取消重要（仅本系统）' : '标为重要（仅本系统）')} onClick={() => void exec({ type: 'email.flag', payload: { id: m.id, flag: 'important', value: !m.important } })} />
       </div>
     </div>}
@@ -823,7 +826,7 @@ function MessageDetail({ message: m, state, can, locked, exec, onOpen, onRespond
       {m.links.length ? <div className="mist-col" style={{ gap: 6 }}>{m.links.map(row => {
         const t = emailLinkTarget(state, row), submitted = m.submissions.some(s => linkKey(s.link) === linkKey(row));
         return <div key={linkKey(row)} className="mist-row mist-mail-link">
-          <Pill>{uiText(EMAIL_LINK_LABEL[row.kind])}</Pill>{t ? <TextLink onClick={() => onOpen(t.view, t.id)}>{uiText(t.label)}</TextLink> : <span className="mist-muted">{uiText("对象已不可用")}</span>}<span className="mist-spacer" />
+          <Pill>{uiText(EMAIL_LINK_LABEL[row.kind])}</Pill>{t ? <TextLink onClick={() => onOpen(t.view, t.id)}><span>{t.label}</span></TextLink> : <span className="mist-muted">{uiText("对象已不可用")}</span>}<span className="mist-spacer" />
           {can && <Button size="sm" icon={Unlink} disabled={locked || submitted} title={uiText(submitted ? '已向该对象提交过资料，关联不能移除' : undefined)} onClick={() => void exec({ type: 'email.unlink', payload: { id: m.id, link: row } }, '已移除关联')}>{uiText("移除")}</Button>}
         </div>;
       })}</div> : <span className="mist-note">{uiText("尚未关联业务对象。")}</span>}
@@ -833,7 +836,7 @@ function MessageDetail({ message: m, state, can, locked, exec, onOpen, onRespond
         <Button icon={Link2} disabled={locked || !target} onClick={() => void link({ kind, id: target }, '已关联')}>{uiText("关联")}</Button>
       </div>}
     </DetailBlock>
-    <MailReviewPanel key={m.id} message={m} state={state} can={can} locked={locked} exec={exec} onOpen={onOpen} />
+    <MailReviewPanel key={m.id} message={m} state={state} can={can} locked={locked} actionFailure={actionFailure} exec={exec} onOpen={onOpen} />
     <DetailBlock title={uiText("跟进")} aside={can ? <Button size="sm" icon={CalendarPlus} disabled={locked || m.folder === 'trash'} title={uiText(m.folder === 'trash' ? '已删除的邮件不能生成跟进' : undefined)} onClick={onFollowUp}>{uiText("生成跟进")}</Button> : undefined}>
       {tasks.length ? tasks.map(task => <div key={task.id} className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={task.done ? 'ok' : 'accent'}>{uiText(task.done ? '已完成' : '待跟进')}</Pill><span>{task.title}</span><span className="mist-spacer" /><small className="mist-muted">{uiText("截止 ")}{task.due}</small></div>) : <span className="mist-note">{uiText("还没有跟进待办。")}</span>}
     </DetailBlock>
@@ -1469,7 +1472,7 @@ function TemplateManager({ state, revision, locked, run, guardRef, savingRef, on
     {unsaved.dialog}
   </Card>;
 }
-function FollowUpDialog({ message: m, me, members, locked, onClose, onSubmit }: { message: EmailMessage; me: string; members: Array<{ value: string; label: string }>; locked: boolean; onClose: () => void; onSubmit: (ownerId: string, due: string, note: string) => Promise<boolean> }) {
+function FollowUpDialog({ message: m, me, members, failure, locked, onClose, onSubmit }: { message: EmailMessage; me: string; members: Array<{ value: string; label: string; preserveLabel?: boolean }>; failure?: string; locked: boolean; onClose: () => void; onSubmit: (ownerId: string, due: string, note: string) => Promise<boolean> }) {
   const options = members.some(x => x.value === me) || !me ? members : [{ value: me, label: '我' }, ...members];
   const [owner, setOwner] = React.useState(me || options[0]?.value || ''), [due, setDue] = React.useState(todayIso()), [note, setNote] = React.useState('');
   const [submitting, setSubmitting] = React.useState(false);
@@ -1502,6 +1505,7 @@ function FollowUpDialog({ message: m, me, members, locked, onClose, onSubmit }: 
   };
   return <><Dialog open onClose={requestClose} title={uiText("生成跟进")} description={ui`为「${m.subject}」建立待办，同时写入日历。`} icon={CalendarPlus}
     footer={<><Button disabled={submitting} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" disabled={locked || submitting || !owner.trim() || !due} onClick={() => void handleSubmit()}>{uiText("生成跟进")}</Button></>}>
+    {failure && <Banner tone="bad" title={uiText('操作未完成')}>{uiText(failure)}</Banner>}
     <FormGrid cols={1}>
       <Field label={uiText("负责人")} required><Select aria-label={uiText("负责人")} value={owner} options={options} onChange={event => setOwner(event.target.value)} /></Field>
       <Field label={uiText("截止日")} required><TextInput aria-label={uiText("截止日")} type="date" value={due} onChange={event => setDue(event.target.value)} /></Field>

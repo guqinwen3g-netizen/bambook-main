@@ -16,9 +16,13 @@ import { useUnsavedGuard } from './useUnsavedGuard';
 type Exec = (command: MistCommand, done?: string, expectedRevision?: number) => Promise<unknown>;
 const validRevision = (revision: unknown): number | undefined => typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
 const keyOf = (l: EmailLink) => l.kind + ':' + l.id;
-export function MailReviewPanel({ message: m, state, can, locked, exec, onOpen }: { message: EmailMessage; state: MistState; can: boolean; locked: boolean; exec: Exec; onOpen: (view: string, id: string) => void }) {
+type InlineFailure = { message: string; fromParent?: boolean } | null;
+export function MailReviewPanel({ message: m, state, can, locked, actionFailure, exec, onOpen }: { message: EmailMessage; state: MistState; can: boolean; locked: boolean; actionFailure?: string; exec: Exec; onOpen: (view: string, id: string) => void }) {
   const { mail, workspace } = useMistWorkspace(), session = useMistSession(), toast = useToast();
   const [consent, setConsent] = React.useState(false), [editing, setEditing] = React.useState(false), [busy, setBusy] = React.useState(false), [failure, setFailure] = React.useState('');
+  const [reviewFailure, setReviewFailure] = React.useState<InlineFailure>(null);
+  const [handlingFailure, setHandlingFailure] = React.useState<InlineFailure>(null);
+  const [submitFailure, setSubmitFailure] = React.useState<InlineFailure>(null);
   const [editingAnalysis, setEditingAnalysis] = React.useState<EmailAnalysis | null>(null);
   const [category, setCategory] = React.useState('其他'), [values, setValues] = React.useState<Record<string, string>>({}), [picked, setPicked] = React.useState<string[]>([]), [note, setNote] = React.useState(''), [target, setTarget] = React.useState('');
   const [handling, setHandling] = React.useState<string | null>(null), [outcome, setOutcome] = React.useState<'handled' | 'not_applicable'>('handled'), [handlingNote, setHandlingNote] = React.useState('');
@@ -77,6 +81,9 @@ export function MailReviewPanel({ message: m, state, can, locked, exec, onOpen }
     setPicked([]);
     setNote('');
     setFailure('');
+    setReviewFailure(null);
+    setHandlingFailure(null);
+    setSubmitFailure(null);
     setBusy(false);
     setTarget('');
     setHandling(null);
@@ -115,24 +122,31 @@ export function MailReviewPanel({ message: m, state, can, locked, exec, onOpen }
     setValues(nextValues);
     setPicked(nextPicked);
     setNote(nextNote);
+    setReviewFailure(null);
     setEditing(true);
   };
-  const closeReviewDrawer = () => { if (busyRef.current) return; unsaved.guard(() => { initialReviewRef.current = null; reviewRevisionRef.current = undefined; setEditing(false); }); };
-  const closeHandlingDialog = () => { if (busyRef.current) return; handlingRevisionRef.current = undefined; setHandling(null); };
+  const closeReviewDrawer = () => { if (busyRef.current) return; unsaved.guard(() => { initialReviewRef.current = null; reviewRevisionRef.current = undefined; setReviewFailure(null); setEditing(false); }); };
+  const closeHandlingDialog = () => { if (busyRef.current) return; handlingRevisionRef.current = undefined; setHandlingFailure(null); setHandling(null); };
   const save = async () => {
     if (!editingAnalysis || busyRef.current || locked || !can || m.folder === 'trash') return;
     const epoch = generation.current;
     const usedRevision = reviewRevisionRef.current;
     busyRef.current = true;
     setBusy(true);
+    setReviewFailure(null);
     unsaved.release();
     try {
       const result = await runExec({ type: 'email.extraction.review', payload: { id: m.id, analysisId: editingAnalysis.id, category, fields: picked.map(id => ({ id, value: values[id] })), note } }, '已保存复核结果', usedRevision);
       if (epoch !== generation.current) return;
-      if (result) { noteReceiptRevision(result, usedRevision); initialReviewRef.current = null; reviewRevisionRef.current = undefined; submitRevisionRef.current = undefined; setTarget(''); setEditing(false); }
-      else unsaved.restore();
+      if (result) { noteReceiptRevision(result, usedRevision); initialReviewRef.current = null; reviewRevisionRef.current = undefined; submitRevisionRef.current = undefined; setReviewFailure(null); setTarget(''); setEditing(false); }
+      else { unsaved.restore(); setReviewFailure({ message: '复核结果未保存', fromParent: true }); }
     } catch (problem) {
-      if (epoch === generation.current) { unsaved.restore(); toast(problem instanceof Error ? problem.message : '复核结果未保存', 'bad'); }
+      if (epoch === generation.current) {
+        const message = problem instanceof Error ? problem.message : '复核结果未保存';
+        unsaved.restore();
+        setReviewFailure({ message });
+        toast(message, 'bad');
+      }
     } finally {
       if (epoch === generation.current) { busyRef.current = false; setBusy(false); }
     }
@@ -145,11 +159,18 @@ export function MailReviewPanel({ message: m, state, can, locked, exec, onOpen }
     const usedRevision = submitRevisionRef.current;
     busyRef.current = true;
     setBusy(true);
+    setSubmitFailure(null);
     try {
       const result = await runExec({ type: 'email.submitExtraction', payload: { id: m.id, link } }, '已交业务负责人处理', usedRevision);
-      if (epoch === generation.current && result) { noteReceiptRevision(result, usedRevision); submitRevisionRef.current = undefined; setTarget(''); }
+      if (epoch !== generation.current) return;
+      if (result) { noteReceiptRevision(result, usedRevision); submitRevisionRef.current = undefined; setSubmitFailure(null); setTarget(''); }
+      else setSubmitFailure({ message: '提交未完成，请重试', fromParent: true });
     } catch (problem) {
-      if (epoch === generation.current) toast(problem instanceof Error ? problem.message : '提交未完成，请重试', 'bad');
+      if (epoch === generation.current) {
+        const message = problem instanceof Error ? problem.message : '提交未完成，请重试';
+        setSubmitFailure({ message });
+        toast(message, 'bad');
+      }
     } finally {
       if (epoch === generation.current) { busyRef.current = false; setBusy(false); }
     }
@@ -160,15 +181,26 @@ export function MailReviewPanel({ message: m, state, can, locked, exec, onOpen }
     const usedRevision = handlingRevisionRef.current;
     busyRef.current = true;
     setBusy(true);
+    setHandlingFailure(null);
     try {
       const result = await runExec({ type: 'email.extraction.resolve', payload: { id: m.id, taskId: handling, outcome, note: handlingNote } }, '已记录处理结果', usedRevision);
-      if (epoch === generation.current && result) { noteReceiptRevision(result, usedRevision); handlingRevisionRef.current = undefined; if (target) submitRevisionRef.current = liveRevision(); setHandling(null); }
+      if (epoch !== generation.current) return;
+      if (result) { noteReceiptRevision(result, usedRevision); handlingRevisionRef.current = undefined; setHandlingFailure(null); if (target) submitRevisionRef.current = liveRevision(); setHandling(null); }
+      else setHandlingFailure({ message: '处理结果未保存', fromParent: true });
     } catch (problem) {
-      if (epoch === generation.current) toast(problem instanceof Error ? problem.message : '处理结果未保存', 'bad');
+      if (epoch === generation.current) {
+        const message = problem instanceof Error ? problem.message : '处理结果未保存';
+        setHandlingFailure({ message });
+        toast(message, 'bad');
+      }
     } finally {
       if (epoch === generation.current) { busyRef.current = false; setBusy(false); }
     }
   };
+  const inlineError = (entry: InlineFailure) => entry ? (entry.fromParent ? (actionFailure || entry.message) : entry.message) : '';
+  const reviewError = inlineError(reviewFailure);
+  const handlingError = inlineError(handlingFailure);
+  const submitError = inlineError(submitFailure);
   const submitReason = disabledReason || (!target ? '请先选择已关联对象' : '');
   const saveReviewReason = disabledReason || (picked.some(id => !values[id]?.trim()) ? '请填写已勾选字段的值' : '');
   const resolveReason = disabledReason || (!handlingNote.trim() ? '请填写处理说明' : '');
@@ -190,18 +222,20 @@ export function MailReviewPanel({ message: m, state, can, locked, exec, onOpen }
       {analysis && <XiaozhuLink question={ui`帮我处理邮件「${m.subject}」的下一步。`} />}
     </div>}
     {(reviewed || m.example) && m.extracted.length > 0 && can && <div className="mist-row mist-mail-picker">
-      <Select aria-label={uiText('提交到业务对象')} disabled={disabled} value={target} onChange={e => { const next = e.target.value; setTarget(next); submitRevisionRef.current = next ? liveRevision() : undefined; }} placeholder={uiText(options.length ? '选择已关联对象' : m.links.length ? '已全部提交' : '请先关联业务对象')} options={options.map(l => ({ value: keyOf(l), label: `${uiText(EMAIL_LINK_LABEL[l.kind])} · ${emailLinkTarget(state, l)!.label}` }))} />
+      <Select aria-label={uiText('提交到业务对象')} disabled={disabled} value={target} onChange={e => { const next = e.target.value; setTarget(next); setSubmitFailure(null); submitRevisionRef.current = next ? liveRevision() : undefined; }} placeholder={uiText(options.length ? '选择已关联对象' : m.links.length ? '已全部提交' : '请先关联业务对象')} options={options.map(l => ({ value: keyOf(l), label: `${uiText(EMAIL_LINK_LABEL[l.kind])} · ${emailLinkTarget(state, l)!.label}`, preserveLabel: true }))} />
       <Button disabled={disabled || !target} title={submitReason ? uiText(submitReason) : undefined} onClick={() => void submit()}>{uiText('提交到业务对象')}</Button>
     </div>}
+    {submitError && <Banner tone="bad" title={uiText('操作未完成')}>{uiText(submitError)}</Banner>}
     {m.submissions.map(s => { const business = emailLinkTarget(state, s.link), task = state.tasks.find(t => t.id === s.taskId), mine = task?.assigneeIds.includes(String(session.user?.id)); return <div className="mist-col" key={s.taskId}>
-      <div className="mist-row"><Pill tone={s.resolution ? 'ok' : 'warn'}>{uiText(s.resolution ? s.resolution.outcome === 'handled' ? '已处理' : '不适用' : '待处理')}</Pill>{business && <TextLink onClick={() => onOpen(business.view, business.id)}>{business.label}</TextLink>}</div>
+      <div className="mist-row"><Pill tone={s.resolution ? 'ok' : 'warn'}>{uiText(s.resolution ? s.resolution.outcome === 'handled' ? '已处理' : '不适用' : '待处理')}</Pill>{business && <TextLink onClick={() => onOpen(business.view, business.id)}><span>{business.label}</span></TextLink>}</div>
       <span className="mist-note">{s.actor} · {shortWhen(s.at)}</span>{s.review?.fields.map(f => <span key={f.id} className="mist-sub">{f.field} · {f.value}</span>)}{s.review?.note && <span className="mist-sub">{s.review.note}</span>}
-      {s.resolution ? <span className="mist-sub">{s.resolution.note} · {s.resolution.actor}</span> : mine && can && <Button disabled={disabled} title={disabledReason ? uiText(disabledReason) : undefined} onClick={() => { handlingRevisionRef.current = liveRevision(); setHandling(s.taskId); setOutcome('handled'); setHandlingNote(''); }}>{uiText('记录处理结果')}</Button>}
+      {s.resolution ? <span className="mist-sub">{s.resolution.note} · {s.resolution.actor}</span> : mine && can && <Button disabled={disabled} title={disabledReason ? uiText(disabledReason) : undefined} onClick={() => { handlingRevisionRef.current = liveRevision(); setHandlingFailure(null); setHandling(s.taskId); setOutcome('handled'); setHandlingNote(''); }}>{uiText('记录处理结果')}</Button>}
     </div>; })}
     <Dialog open={consent} title={uiText('使用平台 AI 整理？')} onClose={() => setConsent(false)} footer={<><Button onClick={() => setConsent(false)}>{uiText('取消')}</Button><Button variant="ai" disabled={disabled} title={disabledReason ? uiText(disabledReason) : undefined} onClick={() => void analyze()}>{uiText('开始整理')}</Button></>}>
       <p className="mist-sub">{uiText('将此邮件的主题和正文交给平台配置的模型。附件不参与；结果须复核后才能提交业务。')}</p>
     </Dialog>
     <Drawer open={editing} title={uiText('复核邮件资料')} onClose={closeReviewDrawer} footer={<><Button disabled={busy} onClick={closeReviewDrawer}>{uiText('取消')}</Button><Button variant="primary" disabled={disabled || picked.some(id => !values[id]?.trim())} title={saveReviewReason ? uiText(saveReviewReason) : undefined} onClick={() => void save()}>{uiText('保存复核')}</Button></>}>
+      {reviewError && <Banner tone="bad" title={uiText('操作未完成')}>{uiText(reviewError)}</Banner>}
       <FormGrid><Field label={uiText('分类')} full><Select aria-label={uiText('分类')} value={category} onChange={e => setCategory(e.target.value)} options={EMAIL_CATEGORIES.map(c => ({ value: c, label: uiText(c) }))} /></Field></FormGrid>
       {editingAnalysis?.fields.map(f => <div className="mist-col" key={f.id}>
         <Checkbox label={f.field} checked={picked.includes(f.id)} onChange={checked => setPicked(ids => checked ? [...ids, f.id] : ids.filter(id => id !== f.id))} />
@@ -211,6 +245,7 @@ export function MailReviewPanel({ message: m, state, can, locked, exec, onOpen }
       <Field label={uiText('复核备注')}><TextArea aria-label={uiText('复核备注')} value={note} onChange={e => setNote(e.target.value)} maxLength={1000} /></Field>
     </Drawer>
     <Dialog open={!!handling} title={uiText('记录处理结果')} onClose={closeHandlingDialog} footer={<><Button disabled={busy} onClick={closeHandlingDialog}>{uiText('取消')}</Button><Button disabled={disabled || !handlingNote.trim()} title={resolveReason ? uiText(resolveReason) : undefined} onClick={() => void resolve()}>{uiText('保存结果')}</Button></>}>
+      {handlingError && <Banner tone="bad" title={uiText('操作未完成')}>{uiText(handlingError)}</Banner>}
       <FormGrid><Field label={uiText('处理结果')} full><Select aria-label={uiText('处理结果')} value={outcome} onChange={e => setOutcome(e.target.value as typeof outcome)} options={[{ value: 'handled', label: uiText('已处理') }, { value: 'not_applicable', label: uiText('不适用') }]} /></Field><Field label={uiText('处理说明')} required full><TextArea aria-label={uiText('处理说明')} value={handlingNote} onChange={e => setHandlingNote(e.target.value)} maxLength={1000} /></Field></FormGrid>
     </Dialog>
     {unsaved.dialog}
