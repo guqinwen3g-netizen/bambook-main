@@ -382,7 +382,9 @@ describe('季节性与趋势', () => {
     await act(async () => root!.unmount());
     host.remove();
 
-    // 2) 开窗后 revision 递增仍锁定旧值；409 提示关闭重开
+    // 2) 开窗后 revision 递增仍锁定旧值；409 REVISION_CONFLICT 提示关闭重开并调用 dismissError(originalMessage)
+    const dismissError = vi.fn();
+    bridge.current.dismissError = dismissError;
     bridge.current.workspace = { id: 'ws-seasons', revision: 5 };
     await mount(pv.id, 'shows', 'full');
     const rossi = [...host.querySelectorAll('[data-show-leads] [role="listitem"]')].find(r => r.textContent?.includes('Anna Rossi'))!;
@@ -390,14 +392,26 @@ describe('季节性与趋势', () => {
     bridge.current.workspace = { id: 'ws-seasons', revision: 6 };
     const Page = MARKET_PAGES.seasons;
     await act(async () => root!.render(<Nav.Provider value={{ route: { view: 'seasons', id: pv.id, section: 'shows', detail: 'full' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><Page /></Nav.Provider>));
-    bridge.current.run.mockRejectedValueOnce(Object.assign(new Error('conflict'), { status: 409, code: 'REVISION_CONFLICT' }));
+    bridge.current.run.mockRejectedValueOnce(Object.assign(new Error('raw season rev conflict'), { status: 409, code: 'REVISION_CONFLICT' }));
     const dlg = document.body.querySelector('[role="dialog"]')!;
     await click(button('转入 CRM', dlg as HTMLElement));
     expect(bridge.current.run).toHaveBeenLastCalledWith(
       expect.objectContaining({ type: 'market.lead.convertToCrm', payload: expect.objectContaining({ id: lead.id }) }),
       { expectedRevision: 5 },
     );
+    expect(dismissError).toHaveBeenCalledWith('raw season rev conflict');
     expect(dlg.textContent).toContain('资料已刷新，请关闭后重新打开。');
+
+    // 3) 409 CONFLICT 原样透传，409 REQUEST_CONFLICT 不丢失 mistPendingCommand
+    bridge.current.run.mockRejectedValueOnce(Object.assign(new Error('已有同名客户 Acme（C1），请选择该客户'), { status: 409, code: 'CONFLICT' }));
+    await click(button('转入 CRM', dlg as HTMLElement));
+    expect(dlg.textContent).toContain('已有同名客户 Acme（C1），请选择该客户');
+    expect(dlg.textContent).not.toContain('资料已刷新，请关闭后重新打开。');
+
+    bridge.current.run.mockRejectedValueOnce(Object.assign(new Error('原请求处理中'), { status: 409, code: 'REQUEST_CONFLICT', mistPendingCommand: { requestId: 'r-1', workspaceId: 'ws-seasons', actorId: 'demo-buyer' } }));
+    await click(button('转入 CRM', dlg as HTMLElement));
+    expect(dlg.textContent).toContain('原请求处理中');
+    expect(dlg.textContent).not.toContain('资料已刷新，请关闭后重新打开。');
     await act(async () => root!.unmount());
     host.remove();
 

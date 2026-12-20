@@ -96,7 +96,10 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
             },
           }, expectedRevision === undefined ? undefined : { expectedRevision });
         } catch (err) {
-          if (isMarketRevisionConflict(err)) throw new Error('资料已刷新，请关闭后重新打开。');
+          if (isMarketRevisionConflict(err)) {
+            w.dismissError?.(err instanceof Error ? err.message : '');
+            throw new Error('资料已刷新，请关闭后重新打开。');
+          }
           throw err;
         }
       },

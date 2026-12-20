@@ -35,7 +35,7 @@ export const marketOpts = (values: string[]) => values.map(value => ({ value, la
 export const marketField = (key: string, label: string, extra: Partial<ModuleField> = {}): ModuleField => ({ key, label, ...extra });
 export const marketText = (v: ModuleValues, k: string) => String(v[k] ?? '');
 export const isMarketRevisionConflict = (error: unknown): boolean =>
-  !!error && typeof error === 'object' && ((error as { code?: unknown }).code === 'REVISION_CONFLICT' || (error as { status?: unknown }).status === 409);
+  !!error && typeof error === 'object' && (error as { code?: unknown }).code === 'REVISION_CONFLICT';
 export const marketFormValues = (r: object): ModuleValues => Object.fromEntries(Object.entries(r).filter(([, v]) => ['string', 'number', 'boolean'].includes(typeof v))) as ModuleValues;
 export const marketCsv = (name: string, headers: string[], rows: unknown[][]) => downloadModuleCsv(name + '.csv', headers, rows);
 export const marketStatus = (value: string) => (

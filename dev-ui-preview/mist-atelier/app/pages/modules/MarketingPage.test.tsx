@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MARKET_PAGES } from './MarketPages';
 import { CAMPAIGN_NEXT, campaignLeads, campaignReminder } from './MarketingPage';
+import { isMarketRevisionConflict } from './marketShared';
 import { Nav } from '../../nav';
 import { takeComposeIntent } from '../../runtime/composeIntent';
 import { createMistState, type MistState } from '../../../../../server/src/shared/mistWorkspace';
@@ -281,20 +282,43 @@ describe('营销推广工作台', () => {
     root = undefined;
     host.remove();
 
-    // 3) 开窗后 workspace.revision 递增仍锁定旧 expectedRevision；409 提示关闭重开
+    // 3) 开窗后 workspace.revision 递增仍锁定旧 expectedRevision；409 提示关闭重开并调用 dismissError(originalMessage)
+    const dismissError = vi.fn();
+    bridge.current.dismissError = dismissError;
     bridge.current.workspace = { id: 'ws-marketing', revision: 3 };
     await mount(lead0.id, `campaign-leads:${c.id}`);
     await click('转入 CRM');
     bridge.current.workspace = { id: 'ws-marketing', revision: 4 };
     const Page = MARKET_PAGES.marketing;
     await act(async () => root!.render(<Nav.Provider value={{ route: { view: 'marketing', id: lead0.id, section: `campaign-leads:${c.id}` }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><Page /></Nav.Provider>));
-    bridge.current.run.mockRejectedValueOnce(Object.assign(new Error('conflict'), { status: 409, code: 'REVISION_CONFLICT' }));
+    bridge.current.run.mockRejectedValueOnce(Object.assign(new Error('raw rev conflict'), { status: 409, code: 'REVISION_CONFLICT' }));
     const dlg = document.querySelector('[role="dialog"]')!;
     await click('转入 CRM', dlg);
     expect(bridge.current.run).toHaveBeenLastCalledWith(
       { type: 'market.lead.convertToCrm', payload: { id: lead0.id, customerId: undefined, opportunity: null } },
       { expectedRevision: 3 },
     );
+    expect(dismissError).toHaveBeenCalledWith('raw rev conflict');
     expect(dlg.textContent).toContain('资料已刷新，请关闭后重新打开。');
+
+    // 4) 409 CONFLICT（同名客户）原样透传、不被改写
+    dismissError.mockClear();
+    const dupErr = Object.assign(new Error('已有同名客户 Acme（C1），请选择该客户'), { status: 409, code: 'CONFLICT' });
+    expect(isMarketRevisionConflict(dupErr)).toBe(false);
+    bridge.current.run.mockRejectedValueOnce(dupErr);
+    await click('转入 CRM', dlg);
+    expect(dlg.textContent).toContain('已有同名客户 Acme（C1），请选择该客户');
+    expect(dlg.textContent).not.toContain('资料已刷新，请关闭后重新打开。');
+    expect(dismissError).not.toHaveBeenCalledWith('资料已刷新，请关闭后重新打开。');
+
+    // 5) 409 REQUEST_CONFLICT 原样保留 mistPendingCommand、不被误判为 REVISION_CONFLICT
+    const pendingMarker = { requestId: 'req-1', workspaceId: 'ws-marketing', actorId: 'sales' };
+    const reqConflictErr = Object.assign(new Error('原请求处理中'), { status: 409, code: 'REQUEST_CONFLICT', mistPendingCommand: pendingMarker });
+    expect(isMarketRevisionConflict(reqConflictErr)).toBe(false);
+    expect(reqConflictErr.mistPendingCommand).toBe(pendingMarker);
+    bridge.current.run.mockRejectedValueOnce(reqConflictErr);
+    await click('转入 CRM', dlg);
+    expect(dlg.textContent).toContain('原请求处理中');
+    expect(dlg.textContent).not.toContain('资料已刷新，请关闭后重新打开。');
   });
 });

@@ -73,7 +73,7 @@ export type SeasonWorkbenchProps = { attachments: (kind: 'season' | 'trend' | 's
 const MILESTONE_ROWS = 6;
 export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) {
   useInterfaceLanguage();
-  const { state, workspace, run, error, refresh, loading, saving, pending } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), scope = useRouteScope();
+  const { state, workspace, run, error, dismissError, refresh, loading, saving, pending } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), scope = useRouteScope();
   const legacyShow = route.section?.startsWith('show-leads:') ? route.section.slice('show-leads:'.length) : '';
   const tab: Tab = legacyShow || route.section === 'shows' ? 'shows' : route.section === 'trends' ? 'trends' : 'seasons';
   const [picked, setPicked] = React.useState<string | null>(legacyShow || route.id || null), [drawer, setDrawer] = React.useState(!!(legacyShow || route.id));
@@ -151,7 +151,10 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
         try {
           await run({ type: 'market.lead.convertToCrm', payload: { id: l.id, customerId: String(v.customerId ?? '') || undefined, opportunity: opp } }, expectedRevision === undefined ? undefined : { expectedRevision });
         } catch (err) {
-          if (isMarketRevisionConflict(err)) throw new Error('资料已刷新，请关闭后重新打开。');
+          if (isMarketRevisionConflict(err)) {
+            dismissError?.(err instanceof Error ? err.message : '');
+            throw new Error('资料已刷新，请关闭后重新打开。');
+          }
           throw err;
         } } };
   };
