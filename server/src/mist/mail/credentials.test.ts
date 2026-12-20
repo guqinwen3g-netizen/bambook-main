@@ -172,13 +172,40 @@ describe('邮箱凭据存储（生产前置条件）', () => {
     }
     expect(JSON.stringify(warn.mock.calls)).not.toContain('MAIL_CREDENTIAL_LEGACY_V1');
 
-    // Explicit kill switch MIST_MAIL_REJECT_LEGACY_V1=1 hard-rejects legitimate legacy v1 without rewriting it
+    // Explicit kill switch MIST_MAIL_REJECT_LEGACY_V1=1 hard-rejects legitimate legacy v1 without warning/rewriting, while still reading valid v2
+    await store.save('ws-1', 'acc-v2-ok', secret);
     const strictStore = new MistMailCredentials(root, strongKey, { ...prodEnv, MIST_MAIL_REJECT_LEGACY_V1: '1' });
+    await expect(strictStore.load('ws-1', 'acc-v2-ok')).resolves.toEqual(secret);
     const v1Raw = JSON.stringify({ v: 1, ...noAad });
     const v1RejectPath = path.join(root, 'ws-1', 'acc-v1-reject.json');
     await fs.writeFile(v1RejectPath, v1Raw);
+    warn.mockClear();
     await expect(strictStore.load('ws-1', 'acc-v1-reject')).rejects.toMatchObject({ code: 'MAIL_CREDENTIAL_DECRYPT_FAILED' });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('MAIL_CREDENTIAL_LEGACY_V1');
     await expect(fs.readFile(v1RejectPath, 'utf8')).resolves.toBe(v1Raw);
+    expect((await fs.readdir(path.join(root, 'ws-1'))).some(name => name.endsWith('.tmp'))).toBe(false);
+
+    // Downgrading a valid v2 envelope to { v: 1, iv, tag, data } must be rejected without rewriting disk
+    const v2Saved = JSON.parse(await fs.readFile(path.join(root, 'ws-1', 'acc-v2-ok.json'), 'utf8'));
+    const downgradedRaw = JSON.stringify({ v: 1, iv: v2Saved.iv, tag: v2Saved.tag, data: v2Saved.data });
+    const downgradedPath = path.join(root, 'ws-1', 'acc-v2-downgrade.json');
+    await fs.writeFile(downgradedPath, downgradedRaw);
+    warn.mockClear();
+    await expect(store.load('ws-1', 'acc-v2-downgrade')).rejects.toMatchObject({ code: 'MAIL_CREDENTIAL_DECRYPT_FAILED' });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('MAIL_CREDENTIAL_LEGACY_V1');
+    await expect(fs.readFile(downgradedPath, 'utf8')).resolves.toBe(downgradedRaw);
+
+    // Non-standard iv/tag lengths and malformed non-production plain envelopes must be rejected
+    await fs.writeFile(path.join(root, 'ws-1', 'acc-bad-iv.json'), JSON.stringify({ v: 2, aad: true, iv: randomBytes(16).toString('base64'), tag: randomBytes(16).toString('base64'), data: Buffer.from('x').toString('base64') }));
+    await expect(store.load('ws-1', 'acc-bad-iv')).rejects.toMatchObject({ code: 'MAIL_CREDENTIAL_DECRYPT_FAILED' });
+    await fs.writeFile(path.join(root, 'ws-1', 'acc-bad-tag.json'), JSON.stringify({ v: 2, aad: true, iv: randomBytes(12).toString('base64'), tag: randomBytes(12).toString('base64'), data: Buffer.from('x').toString('base64') }));
+    await expect(store.load('ws-1', 'acc-bad-tag')).rejects.toMatchObject({ code: 'MAIL_CREDENTIAL_DECRYPT_FAILED' });
+    const devStore = new MistMailCredentials(root, undefined, { NODE_ENV: 'test' });
+    const plainPayload = Buffer.from(JSON.stringify({ v: 1, ...secret })).toString('base64');
+    await fs.writeFile(path.join(root, 'ws-1', 'acc-plain-v2.json'), JSON.stringify({ v: 2, plain: plainPayload }));
+    await expect(devStore.load('ws-1', 'acc-plain-v2')).rejects.toMatchObject({ code: 'MAIL_CREDENTIAL_CORRUPT' });
+    await fs.writeFile(path.join(root, 'ws-1', 'acc-plain-mixed.json'), JSON.stringify({ v: 1, plain: plainPayload, iv: noAad.iv }));
+    await expect(devStore.load('ws-1', 'acc-plain-mixed')).rejects.toMatchObject({ code: 'MAIL_CREDENTIAL_CORRUPT' });
 
     // Upgrade write failure must still return valid legacy v1 secret, log redacted warning, and clean up temp files
     warn.mockClear();
@@ -196,12 +223,113 @@ describe('邮箱凭据存储（生产前置条件）', () => {
       accountId: 'acc-v1-reject',
       errorCode: 'EACCES',
     });
+    // Malformed error.code on upgrade failure must fall back to 'UNKNOWN'
+    warn.mockClear();
+    const badCodeSpy = vi.spyOn(fs, 'rename').mockRejectedValueOnce(Object.assign(new Error('boom'), { code: `bad-code:${secret.password}:${root}` }));
+    await expect(store.load('ws-1', 'acc-v1-reject')).resolves.toEqual(secret);
+    badCodeSpy.mockRestore();
+    expect(warn).toHaveBeenCalledWith('[mail-credentials] legacy v1 upgrade failed', {
+      code: 'MAIL_CREDENTIAL_LEGACY_V1_UPGRADE_FAILED',
+      workspaceId: 'ws-1',
+      accountId: 'acc-v1-reject',
+      errorCode: 'UNKNOWN',
+    });
     const serialized = JSON.stringify(warn.mock.calls);
     expect(serialized).not.toContain(strongKey);
     expect(serialized).not.toContain(secret.username);
     expect(serialized).not.toContain(secret.password);
     expect(serialized).not.toContain(root);
     expect(await fs.readFile(v1RejectPath, 'utf8')).toBe(v1Raw);
+    expect((await fs.readdir(path.join(root, 'ws-1'))).some(name => name.endsWith('.tmp'))).toBe(false);
+  });
+
+  it('serializes lazy v1 upgrade against concurrent save(), remove(), and duplicate load() calls', async () => {
+    const root = await dir();
+    const prodEnv = { NODE_ENV: 'production', MIST_MAIL_CREDENTIAL_KEY: strongKey, MIST_MAIL_CREDENTIAL_DIR: root };
+    const store = new MistMailCredentials(root, strongKey, prodEnv);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await fs.mkdir(path.join(root, 'ws-1'), { recursive: true, mode: 0o700 });
+
+    const oldSecret = { username: 'old@example.com', password: 'old-password-111' };
+    const newSecret = { username: 'new@example.com', password: 'new-password-222' };
+    const v1Raw = JSON.stringify({ v: 1, ...encryptRaw(oldSecret, strongKey) });
+
+    // (1) Concurrent save(newSecret) between initial v1 read and lazy upgrade must NOT be rolled back
+    const raceSaveFile = path.join(root, 'ws-1', 'acc-race-save.json');
+    await fs.writeFile(raceSaveFile, v1Raw);
+    const origOpen = fs.open;
+    let injectedSave = false;
+    const openSpy1 = vi.spyOn(fs, 'open').mockImplementation(async (...args: Parameters<typeof fs.open>) => {
+      const handle = await origOpen(...args);
+      if (!injectedSave && args[0] === raceSaveFile) {
+        injectedSave = true;
+        const origReadFile = handle.readFile.bind(handle);
+        handle.readFile = (async (...rArgs: any[]) => {
+          const content = await (origReadFile as any)(...rArgs);
+          await store.save('ws-1', 'acc-race-save', newSecret);
+          return content;
+        }) as typeof handle.readFile;
+      }
+      return handle;
+    });
+    await expect(store.load('ws-1', 'acc-race-save')).resolves.toEqual(oldSecret);
+    openSpy1.mockRestore();
+    await expect(store.load('ws-1', 'acc-race-save')).resolves.toEqual(newSecret);
+    expect(JSON.parse(await fs.readFile(raceSaveFile, 'utf8'))).toMatchObject({ v: 2, aad: true });
+
+    // (2) Concurrent remove() between initial v1 read and lazy upgrade must NOT resurrect deleted credential
+    const raceRmFile = path.join(root, 'ws-1', 'acc-race-rm.json');
+    await fs.writeFile(raceRmFile, v1Raw);
+    let injectedRm = false;
+    const openSpy2 = vi.spyOn(fs, 'open').mockImplementation(async (...args: Parameters<typeof fs.open>) => {
+      const handle = await origOpen(...args);
+      if (!injectedRm && args[0] === raceRmFile) {
+        injectedRm = true;
+        const origReadFile = handle.readFile.bind(handle);
+        handle.readFile = (async (...rArgs: any[]) => {
+          const content = await (origReadFile as any)(...rArgs);
+          await store.remove('ws-1', 'acc-race-rm');
+          return content;
+        }) as typeof handle.readFile;
+      }
+      return handle;
+    });
+    await expect(store.load('ws-1', 'acc-race-rm')).resolves.toEqual(oldSecret);
+    openSpy2.mockRestore();
+    await expect(store.load('ws-1', 'acc-race-rm')).resolves.toBeNull();
+
+    // (3) Concurrent Promise.all([load(), load()]) on the same legacy v1 returns valid secret twice, upgrades once, and leaves no temp files
+    const raceDupFile = path.join(root, 'ws-1', 'acc-race-dup.json');
+    await fs.writeFile(raceDupFile, v1Raw);
+    let openCount = 0;
+    let readDone = 0;
+    let releaseBarrier!: () => void;
+    const barrier = new Promise<void>(resolve => { releaseBarrier = resolve; });
+    const renameSpy = vi.spyOn(fs, 'rename');
+    const openSpy3 = vi.spyOn(fs, 'open').mockImplementation(async (...args: Parameters<typeof fs.open>) => {
+      const handle = await origOpen(...args);
+      if (args[0] === raceDupFile && openCount < 2) {
+        openCount += 1;
+        const origReadFile = handle.readFile.bind(handle);
+        handle.readFile = (async (...rArgs: any[]) => {
+          const content = await (origReadFile as any)(...rArgs);
+          readDone += 1;
+          if (readDone === 2) releaseBarrier();
+          await barrier;
+          return content;
+        }) as typeof handle.readFile;
+      }
+      return handle;
+    });
+    const [r1, r2] = await Promise.all([store.load('ws-1', 'acc-race-dup'), store.load('ws-1', 'acc-race-dup')]);
+    openSpy3.mockRestore();
+    expect(r1).toEqual(oldSecret);
+    expect(r2).toEqual(oldSecret);
+    expect(renameSpy).toHaveBeenCalledTimes(1);
+    renameSpy.mockRestore();
+    expect(JSON.parse(await fs.readFile(raceDupFile, 'utf8'))).toMatchObject({ v: 2, aad: true });
+    await expect(store.load('ws-1', 'acc-race-dup')).resolves.toEqual(oldSecret);
     expect((await fs.readdir(path.join(root, 'ws-1'))).some(name => name.endsWith('.tmp'))).toBe(false);
   });
 

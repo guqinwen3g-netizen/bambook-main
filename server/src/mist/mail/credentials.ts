@@ -65,6 +65,31 @@ function isKnownCredentialError(error: unknown): error is MailCredentialError {
     || code === 'MAIL_CREDENTIAL_STORE_UNAVAILABLE';
 }
 
+const SAFE_ERROR_CODE = /^[A-Z0-9_]{1,40}$/;
+const accountLocks = new Map<string, Promise<void>>();
+
+function sanitizeErrorCode(error: unknown, fallback = 'UNKNOWN'): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && SAFE_ERROR_CODE.test(code) ? code : fallback;
+}
+
+async function withAccountLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = accountLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>(resolve => { release = resolve; });
+  const tail = prev.then(() => current, () => current);
+  accountLocks.set(key, tail);
+  await prev.catch(() => {});
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (accountLocks.get(key) === tail) {
+      accountLocks.delete(key);
+    }
+  }
+}
+
 export class MistMailCredentials {
   readonly root: string;
   /** key 可选：配置 MIST_MAIL_CREDENTIAL_KEY 时以 AES-256-GCM 加密落盘。 */
@@ -72,6 +97,9 @@ export class MistMailCredentials {
   private file(workspaceId: string, accountId: string) {
     if (!ID.test(workspaceId) || !ID.test(accountId)) throw new Error('邮箱凭据编号无效');
     return { dir: path.join(this.root, workspaceId), file: path.join(this.root, workspaceId, `${accountId}.json`) };
+  }
+  private lockKey(workspaceId: string, accountId: string): string {
+    return `${this.root}\0${workspaceId}\0${accountId}`;
   }
   private seal(value: MistMailSecret, workspaceId: string, accountId: string) {
     const plain = Buffer.from(JSON.stringify({ v: 1, ...value }));
@@ -85,9 +113,14 @@ export class MistMailCredentials {
     return JSON.stringify({ v: 2, aad: true, iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), data: data.toString('base64') });
   }
   private decryptEnvelope(value: { iv: string; tag: string; data: string }, aad?: Buffer): Buffer {
-    const decipher = createDecipheriv('aes-256-gcm', createHash('sha256').update(this.key!).digest(), Buffer.from(value.iv, 'base64'));
+    const iv = Buffer.from(value.iv, 'base64');
+    const tag = Buffer.from(value.tag, 'base64');
+    if (iv.length !== 12 || tag.length !== 16) {
+      throw new MailCredentialError('MAIL_CREDENTIAL_DECRYPT_FAILED', '邮箱凭据无法解密，请检查密钥配置或重新绑定');
+    }
+    const decipher = createDecipheriv('aes-256-gcm', createHash('sha256').update(this.key!).digest(), iv, { authTagLength: 16 });
     if (aad) decipher.setAAD(aad);
-    decipher.setAuthTag(Buffer.from(value.tag, 'base64'));
+    decipher.setAuthTag(tag);
     return Buffer.concat([decipher.update(Buffer.from(value.data, 'base64')), decipher.final()]);
   }
   private open(raw: string, workspaceId: string, accountId: string): { secret: MistMailSecret; legacyV1: boolean } {
@@ -103,6 +136,9 @@ export class MistMailCredentials {
     if (typeof value.plain === 'string') {
       if (this.env.NODE_ENV === 'production') {
         throw new MailCredentialError('MAIL_CREDENTIAL_PLAIN_FORBIDDEN', '生产环境禁止读取历史明文邮箱凭据，请重新绑定');
+      }
+      if (value.v !== 1 || value.iv !== undefined || value.tag !== undefined || value.data !== undefined) {
+        throw new MailCredentialError('MAIL_CREDENTIAL_CORRUPT', '邮箱凭据格式无效');
       }
       plain = Buffer.from(value.plain, 'base64');
     } else {
@@ -155,16 +191,18 @@ export class MistMailCredentials {
   }
   private async writeAtomic(workspaceId: string, accountId: string, secret: MistMailSecret) {
     const { dir, file } = this.file(workspaceId, accountId);
-    let temporary: string | undefined;
+    const encoded = this.seal(secret, workspaceId, accountId);
+    let createdTemp: string | undefined;
     try {
       await fs.mkdir(dir, { recursive: true, mode: 0o700 });
-      temporary = path.join(dir, `.${randomUUID()}.tmp`);
+      const temporary = path.join(dir, `.${randomUUID()}.tmp`);
       const handle = await fs.open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-      try { await handle.writeFile(this.seal(secret, workspaceId, accountId)); await handle.sync(); } finally { await handle.close(); }
+      createdTemp = temporary;
+      try { await handle.writeFile(encoded); await handle.sync(); } finally { await handle.close(); }
       await fs.rename(temporary, file);
     } catch (error) {
-      if (temporary) {
-        try { await fs.rm(temporary, { force: true }); } catch { /* ignore temp cleanup failure */ }
+      if (createdTemp) {
+        try { await fs.rm(createdTemp, { force: true }); } catch { /* ignore temp cleanup failure */ }
       }
       throw error;
     }
@@ -172,11 +210,12 @@ export class MistMailCredentials {
   async save(workspaceId: string, accountId: string, secret: MistMailSecret) {
     const problem = MistMailCredentials.productionProblem({ ...this.env, ...(this.key !== undefined ? { MIST_MAIL_CREDENTIAL_KEY: this.key } : {}) });
     if (problem) { console.error('[mail-credentials]', problem); throw new MailCredentialError('MAIL_CREDENTIAL_STORE_UNAVAILABLE', problem); }
+    this.file(workspaceId, accountId);
     try {
-      await this.writeAtomic(workspaceId, accountId, secret);
+      await withAccountLock(this.lockKey(workspaceId, accountId), () => this.writeAtomic(workspaceId, accountId, secret));
     } catch (error: any) {
-      // Log only the filesystem code; the path and secret never leave the server process.
-      console.error('[mail-credentials] save failed', error?.code || 'UNKNOWN');
+      // Log only the sanitized error code; the path and secret never leave the server process.
+      console.error('[mail-credentials] save failed', sanitizeErrorCode(error));
       throw new MailCredentialError('MAIL_CREDENTIAL_STORE_UNAVAILABLE', '邮箱凭据无法保存，请联系平台管理员');
     }
   }
@@ -184,15 +223,17 @@ export class MistMailCredentials {
     const { file } = this.file(workspaceId, accountId);
     let handle;
     try { handle = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW); } catch (error: any) { if (error?.code === 'ENOENT') return null; throw error; }
+    let raw: string;
     let opened: { secret: MistMailSecret; legacyV1: boolean };
     try {
       try {
-        opened = this.open(await handle.readFile('utf8'), workspaceId, accountId);
+        raw = await handle.readFile('utf8');
+        opened = this.open(raw, workspaceId, accountId);
       } finally {
         await handle.close();
       }
     } catch (error: any) {
-      const code = typeof error?.code === 'string' && error.code ? error.code : 'MAIL_CREDENTIAL_DECRYPT_FAILED';
+      const code = sanitizeErrorCode(error, 'MAIL_CREDENTIAL_DECRYPT_FAILED');
       console.warn('[mail-credentials] load failed', { workspaceId, accountId, code });
       if (isKnownCredentialError(error)) throw error;
       if (typeof error?.code === 'string' && error.code) throw error;
@@ -201,16 +242,36 @@ export class MistMailCredentials {
     if (opened.legacyV1 && this.key) {
       console.warn('[mail-credentials] legacy v1 decrypted', { code: 'MAIL_CREDENTIAL_LEGACY_V1', workspaceId, accountId });
       try {
-        await this.writeAtomic(workspaceId, accountId, opened.secret);
+        await withAccountLock(this.lockKey(workspaceId, accountId), async () => {
+          let currentHandle;
+          try {
+            currentHandle = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+          } catch (error: any) {
+            if (error?.code === 'ENOENT') return;
+            throw error;
+          }
+          let currentRaw: string;
+          try {
+            currentRaw = await currentHandle.readFile('utf8');
+          } finally {
+            await currentHandle.close();
+          }
+          if (currentRaw !== raw) return;
+          await this.writeAtomic(workspaceId, accountId, opened.secret);
+        });
       } catch (error: any) {
-        const errorCode = typeof error?.code === 'string' && /^[A-Z0-9_]{1,40}$/.test(error.code) ? error.code : 'UNKNOWN';
-        console.warn('[mail-credentials] legacy v1 upgrade failed', { code: 'MAIL_CREDENTIAL_LEGACY_V1_UPGRADE_FAILED', workspaceId, accountId, errorCode });
+        console.warn('[mail-credentials] legacy v1 upgrade failed', {
+          code: 'MAIL_CREDENTIAL_LEGACY_V1_UPGRADE_FAILED',
+          workspaceId,
+          accountId,
+          errorCode: sanitizeErrorCode(error),
+        });
       }
     }
     return opened.secret;
   }
   async remove(workspaceId: string, accountId: string) {
     const { file } = this.file(workspaceId, accountId);
-    await fs.rm(file, { force: true });
+    await withAccountLock(this.lockKey(workspaceId, accountId), () => fs.rm(file, { force: true }));
   }
 }
