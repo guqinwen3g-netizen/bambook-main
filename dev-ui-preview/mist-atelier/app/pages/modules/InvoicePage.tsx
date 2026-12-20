@@ -57,6 +57,7 @@ const invoiceWhen=(value?:string)=>value?(/^\d{4}-\d{2}-\d{2}$/.test(value)?valu
 const invoiceExternalRef=(row:Pick<MistInvoice,'id'>)=>((row as {externalRef?:string}).externalRef||'').trim();
 const money = (amount: number, currency: string) => `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency || uiText('币种未确认')}`;
 const validDay = (value: string) => { const ms = Date.parse(value + 'T00:00:00Z'); return /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === value; };
+const validRevision = (revision: unknown): number | undefined => typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
 export function invoiceAge(due: string, today = todayIso()): { days: number | null; group: Age } {
   if (!validDay(due) || !validDay(today)) return { days: null, group: 'unknown' };
   const days = Math.max(0, Math.round((Date.parse(today + 'T00:00:00Z') - Date.parse(due + 'T00:00:00Z')) / 86400000));
@@ -111,6 +112,13 @@ export function InvoicePage() {
   const shown = rows.filter(r => { const a = invoiceAge(r.due, today), source = invoiceSource(w.state, r); return (currency === 'all' || r.currency === currency) && (status === 'all' || status === 'overdue' ? status !== 'overdue' || r.state === 'open' && (a.days || 0) > 0 : r.state === status) && (age === 'all' || r.state === 'open' && a.group === age) && (!query.trim() || `${r.code} ${invoiceExternalRef(r)} ${r.order} ${r.customer} ${r.currency} ${source.document?.number || ''}`.toLowerCase().includes(query.trim().toLowerCase())); }).sort((a, b) => Number(a.state !== 'pending') - Number(b.state !== 'pending') || Number(a.state !== 'open') - Number(b.state !== 'open') || (a.due || '9999').localeCompare(b.due || '9999') || a.code.localeCompare(b.code));
   const [page, setPage] = React.useState(1);
   const scopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${workspaceId}`;
+  const prevScopeKeyRef = React.useRef(scopeKey);
+  React.useEffect(() => {
+    if (prevScopeKeyRef.current !== scopeKey) {
+      prevScopeKeyRef.current = scopeKey;
+      setDialog(null);
+    }
+  }, [scopeKey, setDialog]);
   const pages = Math.max(1, Math.ceil(shown.length / PAGE_SIZE));
   const pageFilterKey = JSON.stringify([scopeKey, route.customerId || '', route.section || '', query, currency, status, age]);
   const prevPageFilterKeyRef = React.useRef(pageFilterKey);
@@ -141,13 +149,14 @@ export function InvoicePage() {
   ];
   const exportRows = () => downloadModuleCsv(sanitizeExportFilename(`${uiText('应收票据当前台账')}.csv`, '应收票据当前台账.csv'), ['票据', '对方', '来源订单', '来源类型', '票面金额', '币种', '到账核销', '贷项抵扣', '银行扣费', '核销调整', '未收余额', '待核对差额', '到期', '账龄', '状态', '账期依据', '客户验收日'].map(uiText), shown.map(r => { const f = invoiceFinancialFacts(w.state, r); return [r.draft ? uiText(r.code) : r.code, r.customer, r.order, uiText(invoiceSource(w.state, r).label), r.amount, r.currency, r.draft ? '' : f.cash, r.draft ? '' : f.credit, r.draft ? '' : f.charged, r.draft ? '' : f.writtenOff, r.draft ? '' : r.open, r.draft ? '' : f.unexplained, r.due, r.state === 'open' ? uiText(ageLabels[invoiceAge(r.due, today).group]) : '', uiText(labels[r.state]), r.receivableDueCondition?.terms || '', r.dueConfirmation?.acceptanceDate || '']; }));
   const canInvoice = session.hasPermission('invoices:write' as any);
-  const voidOpeningSpec = (row: InvoiceLedgerRow): ModuleEditorSpec => ({ title: '作废期初应收', submitLabel: '作废', description: `${row.code} · ${row.customer} · ${money(row.amount, row.currency)}。作废后不再计入应收余额。`,
+  const runWithOpenRevision = (command: MistCommand, openRevision: number | undefined) => openRevision !== undefined ? w.run(command, { expectedRevision: openRevision }) : w.run(command);
+  const voidOpeningSpec = (row: InvoiceLedgerRow): ModuleEditorSpec => { const openRevision = validRevision(liveWorkspace.current.revision); return { title: '作废期初应收', submitLabel: '作废', description: `${row.code} · ${row.customer} · ${money(row.amount, row.currency)}。作废后不再计入应收余额。`,
     fields: [{ key: 'reason', label: '作废原因', type: 'textarea', required: true }], initialValues: { reason: '' },
-    submit: v => w.run({ type: 'opening.receivable.void', payload: { invoiceId: row.id, reason: String(v.reason ?? '').trim() } }) });
-  const rejectSpec = (row: InvoiceLedgerRow): ModuleEditorSpec => ({ title: row.devId ? '驳回开发应收' : row.sampleRequestId ? '驳回样品费应收' : '驳回 CI 应收', submitLabel: '驳回并退回更正', description: `${row.code} · ${money(row.amount, row.currency)}`,
+    submit: v => runWithOpenRevision({ type: 'opening.receivable.void', payload: { invoiceId: row.id, reason: String(v.reason ?? '').trim() } }, openRevision) }; };
+  const rejectSpec = (row: InvoiceLedgerRow): ModuleEditorSpec => { const openRevision = validRevision(liveWorkspace.current.revision); return { title: row.devId ? '驳回开发应收' : row.sampleRequestId ? '驳回样品费应收' : '驳回 CI 应收', submitLabel: '驳回并退回更正', description: `${row.code} · ${money(row.amount, row.currency)}`,
     fields: [{ key: 'reason', label: '驳回原因', type: 'textarea', required: true }], initialValues: { reason: '' },
-    submit: v => w.run({ type: 'finance.receivable.reject', payload: { invoiceId: row.id, reason: String(v.reason ?? '').trim() } }) });
-  const confirmSpec=(row:InvoiceLedgerRow):ModuleEditorSpec=>({title:`确认应收 · ${row.code}`,submitLabel:'确认应收',description:row.receivableDueCondition?`${money(row.amount,row.currency)} · ${row.receivableDueCondition.terms}，到期日另行核对。`:`${money(row.amount,row.currency)}，到期 ${row.due}。确认后计入应收余额、账龄和报表，并可核销。`,fields:[{key:'note',label:'确认备注 / 依据',type:'textarea',required:false}],initialValues:{note:''},submit:v=>{const note=String(v.note??'').trim();return w.run({type:'finance.receivable.confirm',payload:{invoiceId:row.id,...(note?{note}:{})}});}});
+    submit: v => runWithOpenRevision({ type: 'finance.receivable.reject', payload: { invoiceId: row.id, reason: String(v.reason ?? '').trim() } }, openRevision) }; };
+  const confirmSpec=(row:InvoiceLedgerRow):ModuleEditorSpec=>{const openRevision=validRevision(liveWorkspace.current.revision);return{title:`确认应收 · ${row.code}`,submitLabel:'确认应收',description:row.receivableDueCondition?`${money(row.amount,row.currency)} · ${row.receivableDueCondition.terms}，到期日另行核对。`:`${money(row.amount,row.currency)}，到期 ${row.due}。确认后计入应收余额、账龄和报表，并可核销。`,fields:[{key:'note',label:'确认备注 / 依据',type:'textarea',required:false}],initialValues:{note:''},submit:v=>{const note=String(v.note??'').trim();return runWithOpenRevision({type:'finance.receivable.confirm',payload:{invoiceId:row.id,...(note?{note}:{})}},openRevision);}};};
   const dueSpec=(row:InvoiceLedgerRow):ModuleEditorSpec=>{
     const source=dueSourceBasis(w.state,row.id),sourceWorkspaceId=w.workspace?.id,correction=!!row.dueConfirmation;
     return {title:correction?ui`更正验收日 · ${row.code}`:ui`核对账期 · ${row.code}`,submitLabel:correction?'保存更正':'核对账期',description:`${row.receivableDueCondition!.terms} · 签收 ${invoiceWhen(dueDeliveryAt(w.state,row))}`,fields:[{key:'acceptanceDate',label:'客户验收日',type:'date',required:true},{key:'acceptanceBasis',label:'验收依据',type:'textarea',required:true},...(correction?[{key:'reason',label:'更正原因',type:'textarea' as const,required:true}]:[])],initialValues:{acceptanceDate:row.dueConfirmation?.acceptanceDate||'',acceptanceBasis:'',reason:''},submit:v=>{
@@ -160,26 +169,32 @@ export function InvoicePage() {
   const collection = current && w.state ? invoiceCollectionStatus(w.state, current.id, today) : null;
   const collectionRows: CrmFollowUp[] = current ? (w.state?.crm?.followUps || []).filter(f => f.link?.kind === 'invoice' && f.link.id === current.id).sort((a, b) => b.at.localeCompare(a.at)) : [];
   // 收汇银行扣费：客户汇款被中间行 / 收款行扣费造成的小额短收，须已把该笔到账核销到本票；单票累计不超过上限，更大的短收走贷项或索赔。
-  const chargeSpec = (row: InvoiceLedgerRow, receipts: Array<{ id: string; label: string }>, left: number): ModuleEditorSpec => ({
+  const chargeSpec = (row: InvoiceLedgerRow, receipts: Array<{ id: string; label: string }>, left: number): ModuleEditorSpec => {
+    const openRevision = validRevision(liveWorkspace.current.revision);
+    return {
     title: `登记银行扣费 · ${row.code}`, submitLabel: '登记扣费', description: `未收 ${money(row.open, row.currency)} · 本票还可登记扣费 ${money(left, row.currency)}`,
     initialValues: { receiptId: receipts[0]?.id || '', amount: String(Math.min(row.open, left)), reason: '' },
     fields: [{ key: 'receiptId', label: '被扣费的到账', type: 'select', required: true, options: receipts.map(x => ({ value: x.id, label: x.label })) }, { key: 'amount', label: `扣费金额（${row.currency}）`, type: 'number', min: 0.01, step: '0.01', required: true },
       { key: 'reason', label: '扣费依据', type: 'textarea', required: true, hint: '如：中转行扣费 30 USD，见银行入账通知' }],
-    submit: v => w.run({ type: 'finance.receivable.bankCharge', payload: { invoiceId: row.id, receiptId: String(v.receiptId ?? ''), amount: Number(v.amount), reason: String(v.reason ?? '') } }),
-  });
-  const reverseChargeSpec = (row: InvoiceLedgerRow, chargeId: string): ModuleEditorSpec => ({
+    submit: v => runWithOpenRevision({ type: 'finance.receivable.bankCharge', payload: { invoiceId: row.id, receiptId: String(v.receiptId ?? ''), amount: Number(v.amount), reason: String(v.reason ?? '') } }, openRevision),
+    };
+  };
+  const reverseChargeSpec = (row: InvoiceLedgerRow, chargeId: string): ModuleEditorSpec => {
+    const openRevision = validRevision(liveWorkspace.current.revision);
+    return {
     title: `冲回银行扣费 · ${row.code}`, submitLabel: '冲回', submitVariant: 'danger', description: '原记录保留，发票未收按冲回金额恢复。',
     initialValues: { reason: '' }, fields: [{ key: 'reason', label: '冲回原因', type: 'textarea', required: true }],
-    submit: v => w.run({ type: 'finance.receivable.bankCharge.reverse', payload: { invoiceId: row.id, chargeId, reason: String(v.reason ?? '') } }),
-  });
-  const collectSpec = (row: InvoiceLedgerRow): ModuleEditorSpec => { const ageState=invoiceAge(row.due,today),days=ageState.days||0; return { title: `登记催收 · ${row.code}`, submitLabel: '保存催收', description: ui`${row.customer} · 未收 ${money(row.open, row.currency)}${ageState.group==='unknown'?` · ${uiText('待核对账期')}`:days ? ` · ${ui`已逾期 ${days} 天`}` : ` · ${uiText('未逾期')}`}`,
+    submit: v => runWithOpenRevision({ type: 'finance.receivable.bankCharge.reverse', payload: { invoiceId: row.id, chargeId, reason: String(v.reason ?? '') } }, openRevision),
+    };
+  };
+  const collectSpec = (row: InvoiceLedgerRow): ModuleEditorSpec => { const openRevision = validRevision(liveWorkspace.current.revision); const ageState=invoiceAge(row.due,today),days=ageState.days||0; return { title: `登记催收 · ${row.code}`, submitLabel: '保存催收', description: ui`${row.customer} · 未收 ${money(row.open, row.currency)}${ageState.group==='unknown'?` · ${uiText('待核对账期')}`:days ? ` · ${ui`已逾期 ${days} 天`}` : ` · ${uiText('未逾期')}`}`,
     fields: [{ key: 'level', label: '催收级别', type: 'select', required: true, options: ([1, 2, 3] as CrmCollectionLevel[]).map(l => ({ value: String(l), label: CRM_COLLECTION_LEVEL_LABEL[l] })) },
       { key: 'method', label: '方式', type: 'select', required: true, options: Object.entries(CRM_METHOD_LABEL).map(([value, label]) => ({ value, label })) },
       { key: 'at', label: '实际时间', type: 'datetime-local', required: true }, { key: 'content', label: '沟通内容', type: 'textarea', required: true },
       { key: 'promisedDate', label: '客户承诺付款日', type: 'date', hint: '无承诺留空' }, { key: 'promisedAmount', label: `承诺金额（${row.currency}）`, type: 'text', hint: '不超过当前未收' },
       { key: 'nextDate', label: '下次跟进日', type: 'date', hint: '填写后生成催收待办' }],
     initialValues: { level: days > 60 ? '3' : days > 0 ? '2' : '1', method: 'email', at: localNow(), content: '', promisedDate: '', promisedAmount: '', nextDate: '' },
-    submit: v => { const atMs = Date.parse(String(v.at ?? '')); if (!Number.isFinite(atMs)) throw new Error('请填写有效的跟进时间'); return w.run({ type: 'crm.followUp.save', payload: { customerId: customerId || '', method: String(v.method) as CrmFollowUp['method'], content: String(v.content ?? ''), at: new Date(atMs).toISOString(), nextDate: String(v.nextDate ?? ''), link: { kind: 'invoice', id: row.id }, collection: { level: Number(v.level) as CrmCollectionLevel, promisedDate: String(v.promisedDate ?? ''), promisedAmount: String(v.promisedAmount ?? '').trim() } } }); } }; };
+    submit: v => { const atMs = Date.parse(String(v.at ?? '')); if (!Number.isFinite(atMs)) throw new Error('请填写有效的跟进时间'); return runWithOpenRevision({ type: 'crm.followUp.save', payload: { customerId: customerId || '', method: String(v.method) as CrmFollowUp['method'], content: String(v.content ?? ''), at: new Date(atMs).toISOString(), nextDate: String(v.nextDate ?? ''), link: { kind: 'invoice', id: row.id }, collection: { level: Number(v.level) as CrmCollectionLevel, promisedDate: String(v.promisedDate ?? ''), promisedAmount: String(v.promisedAmount ?? '').trim() } } }, openRevision); } }; };
   const source = current ? invoiceSource(w.state, current) : null, facts = current ? invoiceFinancialFacts(w.state, current) : null, document = source?.document;
   const reviewedAdjustment = current ? adjustmentSource(w.state, current.id) : null;
   function runAdjustment(command: Extract<MistCommand, { type: 'finance.receivable.writeoff' | 'finance.receivable.writeoff.reverse' }>, options?: { signature?: { svg: string } }) {

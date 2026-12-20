@@ -14,6 +14,8 @@ import { materialDeliveryRows } from '../../../../server/src/shared/mistInternal
 import { prepaymentMoves, purchaseContractMinor, purchasePrepaymentReadback, payableSources, settlementReceipts, settlementSuggestedPrepaymentMinor, shortClosureBlocker, type PayablesCommand, type SettlementView, settlementHasLiveAdvance } from '../../../../server/src/shared/mistPayables';
 import { ActionBar, DetailBlock, DetailBody } from './modules/pageKit';
 import { DraftFiles, RecordFiles } from './modules/fulfillmentKit';
+import { useUnsavedGuard } from './modules/useUnsavedGuard';
+import { stableJson } from '../../../../server/src/shared/stableJson';
 import { useMistWorkspace } from '../runtime/workspace';
 
 const money = (amount: number, currency: string) => Number.isFinite(amount) ? `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}` : '—';
@@ -138,6 +140,13 @@ export function SettlementDetail({ settlement: st, state, me, busy, canSettle, c
 }
 
 type SubmitDraft = { purchaseId: string; receipts: Record<string, boolean>; final: boolean; disputes: Array<{ description: string; amount: string }>; note: string };
+const submitDraftSnapshot = (draft: SubmitDraft) => stableJson({
+  purchaseId: draft.purchaseId,
+  receipts: Object.entries(draft.receipts).filter(([, checked]) => checked).map(([id]) => id).sort(),
+  final: draft.final,
+  disputes: draft.disputes,
+  note: draft.note,
+});
 /** 多个控件的分组：不能用 <label>（会把整组文字当成第一个控件的名称，点说明文字也会误触按钮）。 */
 export function FieldGroup({ label, required, hint, children }: { label: string; required?: boolean; hint?: React.ReactNode; children: React.ReactNode }) {
   return <div className="mist-field" role="group" aria-label={uiText(label)}><span className="mist-field-label">{uiText(label)}{required && <em>*</em>}</span>{uiText(children)}{hint && <span className="mist-field-hint">{uiText(hint)}</span>}</div>;
@@ -148,6 +157,7 @@ export function SettlementSubmitDialog({ open, state, initialPurchaseId, initial
   execute: (command: PayablesCommand, done: (result: Record<string, unknown>) => void, local?: string) => void; onDone: (id: string) => void;
 }) {
   const [draft, setDraft] = React.useState<SubmitDraft>({ purchaseId: '', receipts: {}, final: false, disputes: [], note: '' }), [local, setLocal] = React.useState('');
+  const [initialSnapshot, setInitialSnapshot] = React.useState<string | null>(null);
   const stateRef = React.useRef(state);
   stateRef.current = state;
   const lockedPurchaseId = initialSettlement?.purchaseId || initialPurchaseId;
@@ -163,22 +173,28 @@ export function SettlementSubmitDialog({ open, state, initialPurchaseId, initial
     const picked = Object.fromEntries(receiptIds.filter(id => available.has(id)).map(id => [id, true]));
     return Object.keys(picked).length ? picked : defaultReceiptsFor(currentState, purchaseId);
   };
+  const unsaved = useUnsavedGuard({ dirty: open && initialSnapshot !== null && submitDraftSnapshot(draft) !== initialSnapshot });
   React.useEffect(() => {
     if (open) {
       const purchaseId = lockedPurchaseId || '';
       const manualDisputes = (initialSettlement?.disputes || [])
         .filter(d => !d.qcDispositionId && !d.quarantineRecoveryId && !d.returnId && !d.overLoss)
         .map(d => ({ description: d.description, amount: String(d.amount) }));
-      setDraft({
+      const nextDraft: SubmitDraft = {
         purchaseId,
         receipts: prefillReceiptsFor(stateRef.current, purchaseId, initialSettlement?.receiptIds),
         final: !!initialSettlement?.final,
         disputes: manualDisputes,
         note: initialSettlement?.note || '',
-      });
+      };
+      setDraft(nextDraft);
+      setInitialSnapshot(submitDraftSnapshot(nextDraft));
       setLocal('');
+    } else {
+      setInitialSnapshot(null);
     }
   }, [open, lockedPurchaseId, initialSettlement]);
+  const requestClose = () => { if (!busy) unsaved.guard(onClose); };
   const purchases = (state?.fulfillment.purchases || []).filter(p => p.state === 'approved' && (!lockedPurchaseId || p.id === lockedPurchaseId));
   const unavailable = !!lockedPurchaseId && !purchases.some(purchase => purchase.id === lockedPurchaseId);
   const po = purchases.find(p => p.id === draft.purchaseId);
@@ -208,11 +224,11 @@ export function SettlementSubmitDialog({ open, state, initialPurchaseId, initial
     const disputes = draft.disputes.filter(d => d.description.trim() || d.amount.trim());
     if (disputes.some(d => !d.description.trim() || !(cents(d.amount) > 0))) return setLocal('每条争议 / 扣款都要写明说明和大于零的金额。');
     setLocal('');
-    execute({ type: 'payable.settlement.submit', payload: { purchaseId: po.id, receiptIds: chosen.map(r => r.receipt.id), final, disputes: disputes.map(d => ({ description: d.description, amount: cents(d.amount) / 100 })), note: draft.note } }, r => onDone(String(r.id)));
+    execute({ type: 'payable.settlement.submit', payload: { purchaseId: po.id, receiptIds: chosen.map(r => r.receipt.id), final, disputes: disputes.map(d => ({ description: d.description, amount: cents(d.amount) / 100 })), note: draft.note } }, r => { unsaved.release(); onDone(String(r.id)); });
   };
   const message = local || failure;
-  return <Dialog open={open} onClose={() => { if (!busy) onClose(); }} width={760} title={uiText("提交结算")}
-    footer={<><Button disabled={busy} onClick={onClose}>{uiText("取消")}</Button><Button data-ai-guide="settlement.submit-dialog.submit" data-ai-guide-label={uiText("提交复核")} variant="primary" loading={busy} disabled={busy || !canSettle || unavailable || !!blocked} onClick={submit}>{uiText("提交复核")}</Button></>}>
+  return <><Dialog open={open} onClose={requestClose} width={760} title={uiText("提交结算")}
+    footer={<><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button data-ai-guide="settlement.submit-dialog.submit" data-ai-guide-label={uiText("提交复核")} variant="primary" loading={busy} disabled={busy || !canSettle || unavailable || !!blocked} onClick={submit}>{uiText("提交复核")}</Button></>}>
     <div className="mist-col">
       {message && <Banner tone="bad" title={uiText("还不能提交")}>{message}</Banner>}
       {unavailable && <Banner tone="bad" title={uiText('来源合同已不可用')} />}
@@ -247,7 +263,7 @@ export function SettlementSubmitDialog({ open, state, initialPurchaseId, initial
       </FieldGroup>
       <Field label={uiText("结算说明")}><TextArea aria-label={uiText("结算说明")} rows={2} value={draft.note} onChange={e => setDraft({ ...draft, note: e.target.value })} /></Field>
     </div>
-  </Dialog>;
+  </Dialog>{unsaved.dialog}</>;
 }
 
 export function SettlementConfirmDialog({ settlement: st, busy, canConfirm, failure, onClose, execute, onDone }: {
@@ -260,6 +276,9 @@ export function SettlementConfirmDialog({ settlement: st, busy, canConfirm, fail
   const [deduction, setDeduction] = React.useState('0'), [deductionFiles, setDeductionFiles] = React.useState<string[]>([]), [uploading, setUploading] = React.useState(false);
   // B5：每一笔已登记争议都要有明确决定——采纳扣款，或不采纳并写理由。
   const [decisions, setDecisions] = React.useState<Record<string, { decision: '' | 'adopted' | 'declined'; reason: string }>>({});
+  const [initialSnapshot, setInitialSnapshot] = React.useState<string | null>(null);
+  const confirmSnapshot = stableJson({ applied, adjust, note, deduction, deductionFiles, decisions, sig: signature?.svg || '' });
+  const unsaved = useUnsavedGuard({ dirty: !!st && initialSnapshot !== null && confirmSnapshot !== initialSnapshot });
   const scrollRef = React.useRef<HTMLDivElement>(null);
   const message = st ? (local || failure) : '';
   React.useEffect(() => {
@@ -270,9 +289,14 @@ export function SettlementConfirmDialog({ settlement: st, busy, canConfirm, fail
   }, [message]);
   // Initialise per record/company; uploads refresh state without discarding this confirmation draft.
   React.useEffect(() => { if (st) {
-    setApplied(String(st.suggested)); setAdjust(''); setNote(''); setLocal(''); setSignature(null); setDeduction('0'); setUploading(false); setDecisions({});
+    const nextApplied = String(st.suggested);
     const proposals = state?.fulfillment.qcTasks.flatMap(task => task.dispositions || []) || [];
-    setDeductionFiles([...new Set(st.disputes.flatMap(row => proposals.find(proposal => proposal.id === row.qcDispositionId && proposal.purchaseId === st.purchaseId)?.fileIds || []))].filter(id => state?.files.some(file => file.id === id)));
+    const nextFiles = [...new Set(st.disputes.flatMap(row => proposals.find(proposal => proposal.id === row.qcDispositionId && proposal.purchaseId === st.purchaseId)?.fileIds || []))].filter(id => state?.files.some(file => file.id === id));
+    setApplied(nextApplied); setAdjust(''); setNote(''); setLocal(''); setSignature(null); setDeduction('0'); setUploading(false); setDecisions({});
+    setDeductionFiles(nextFiles);
+    setInitialSnapshot(stableJson({ applied: nextApplied, adjust: '', note: '', deduction: '0', deductionFiles: nextFiles, decisions: {}, sig: '' }));
+  } else {
+    setInitialSnapshot(null);
   } }, [st?.id, workspace?.id]);
   if (!st) return null;
   const value = cents(applied || '0'), deducted = cents(deduction || '0'), gross = parseMoneyMinor(st.amount) ?? Math.round(st.amount * 100), disputed = st.disputes.reduce((sum, row) => sum + (parseMoneyMinor(row.amount) ?? Math.round(row.amount * 100)), 0);
@@ -281,7 +305,12 @@ export function SettlementConfirmDialog({ settlement: st, busy, canConfirm, fail
   const adoptedMinor = st.disputes.reduce((sum, row) => sum + (decisions[row.id]?.decision === 'adopted' ? (parseMoneyMinor(row.amount) ?? Math.round(row.amount * 100)) : 0), 0);
   const changeDeduction = (next: string) => { const amount = cents(next || '0'); if (value === suggested && Number.isFinite(amount)) setApplied(String(Math.min(parseMoneyMinor(st.suggested) ?? Math.round(st.suggested * 100), Math.max(0, gross - amount)) / 100)); setDeduction(next); };
   const changeDecision = (id: string, decision: '' | 'adopted' | 'declined') => {
-    const next = { ...decisions, [id]: { decision, reason: decision === 'declined' ? decisions[id]?.reason || '' : '' } };
+    const next = { ...decisions };
+    if (!decision) {
+      delete next[id];
+    } else {
+      next[id] = { decision, reason: decision === 'declined' ? decisions[id]?.reason || '' : '' };
+    }
     setDecisions(next);
     changeDeduction(String(Math.min(st.disputes.reduce((sum, row) => sum + (next[row.id]?.decision === 'adopted' ? (parseMoneyMinor(row.amount) ?? Math.round(row.amount * 100)) : 0), 0), gross) / 100));
   };
@@ -301,10 +330,11 @@ export function SettlementConfirmDialog({ settlement: st, busy, canConfirm, fail
     if (value > net) return setLocal('预付抵扣不能超过扣后结算净额。');
     if (changed && !adjust.trim()) return setLocal('抵扣额与建议不同，请写明调整原因。');
     if (!signature) return setLocal('请先手写签字。');
-    setLocal(''); execute({ type: 'payable.settlement.confirm', payload: { id: st.id, prepaymentApplied: value / 100, adjustReason: changed ? adjust : undefined, note, ...(st.disputes.length ? { disputeDecisions: st.disputes.map(row => ({ disputeId: row.id, decision: decisions[row.id]!.decision as 'adopted' | 'declined', reason: decisions[row.id]!.reason })) } : {}), ...(deducted ? { deductionAmount: deducted / 100, deductionFileIds: deductionFiles } : {}) } }, onDone, { svg: signature.svg });
+    setLocal(''); execute({ type: 'payable.settlement.confirm', payload: { id: st.id, prepaymentApplied: value / 100, adjustReason: changed ? adjust : undefined, note, ...(st.disputes.length ? { disputeDecisions: st.disputes.map(row => ({ disputeId: row.id, decision: decisions[row.id]!.decision as 'adopted' | 'declined', reason: decisions[row.id]!.reason })) } : {}), ...(deducted ? { deductionAmount: deducted / 100, deductionFileIds: deductionFiles } : {}) } }, () => { unsaved.release(); onDone(); }, { svg: signature.svg });
   };
-  return <Dialog open onClose={() => { if (!locked) onClose(); }} width={640} title={uiText("确认结算")} description={ui`${st.code} · ${st.purchaseCode}`}
-    footer={<><Button disabled={locked} onClick={onClose}>{uiText("取消")}</Button><Button data-ai-guide="settlement.confirm-dialog.confirm" data-ai-guide-label={uiText("确认结算")} variant="primary" loading={locked} disabled={locked || !canConfirm} onClick={submit}>{uiText("确认结算")}</Button></>}>
+  const requestClose = () => { if (!locked) unsaved.guard(onClose); };
+  return <><Dialog open onClose={requestClose} width={640} title={uiText("确认结算")} description={ui`${st.code} · ${st.purchaseCode}`}
+    footer={<><Button disabled={locked} onClick={requestClose}>{uiText("取消")}</Button><Button data-ai-guide="settlement.confirm-dialog.confirm" data-ai-guide-label={uiText("确认结算")} variant="primary" loading={locked} disabled={locked || !canConfirm} onClick={submit}>{uiText("确认结算")}</Button></>}>
     <div className="mist-settlement-confirm-dialog" data-settlement-confirm-dialog="">
       <div className="mist-settlement-confirm-summary" data-settlement-confirm-summary="">
         <Facts items={[{ label: '实收结算数量', value: `${fmtQty(st.quantity, st.unit)} × ${unitPrice(st.price, st.currency)}` }, { label: '结算金额', value: money(st.amount, st.currency) }, ...(st.disputes.length ? [{ label: '扣后结算', value: money(net / 100, st.currency) }] : []), { label: '建议预付抵扣', value: money(suggested / 100, st.currency) }, { label: '合同剩余可抵扣', value: money(st.available, st.currency) }]} />
@@ -330,5 +360,5 @@ export function SettlementConfirmDialog({ settlement: st, busy, canConfirm, fail
         <Field label={uiText("确认签字")} required><div data-ai-guide="settlement.confirm-dialog.signature" data-ai-guide-label={uiText("确认签字")}><SignaturePad key={`${workspace?.id||''}:${st.id}`} ariaLabel="确认签字" disabled={locked || !canConfirm} onChange={setSignature} /></div></Field>
       </div>
     </div>
-  </Dialog>;
+  </Dialog>{unsaved.dialog}</>;
 }
