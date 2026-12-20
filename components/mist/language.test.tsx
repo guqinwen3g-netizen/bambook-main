@@ -19,6 +19,7 @@ import { connectionEnglish } from '../../services/locales/en-US-connections';
 import { mailReceivingEnglish } from '../../services/locales/en-US-mail-receiving';
 import { sampleCustodyEnglish } from '../../services/locales/en-US-sample-custody';
 import { dialogsW111English } from '../../services/locales/en-US-dialogs-w111';
+import { getEnglishBundle, TEMPLATE_ONLY_PATTERN_KEYS } from '../../services/locales/en-US-bundle';
 import { opsW118English } from '../../services/locales/en-US-ops-w118';
 import { reviewedEnglish } from '../../services/locales/en-US-reviewed';
 import { RISK_STATE_LABEL, RISK_ACTION_LABEL } from '../../server/src/shared/mistRisk';
@@ -1094,7 +1095,7 @@ describe('Wave 27 i18n zero-mix closure', () => {
         [uiText('展开 Mill A · Sample Room'), 'Expand Mill A · Sample Room'],
         [uiText('CC-AW27-COAT-014 · DEV-G-2026-031 · 客户要求'), 'CC-AW27-COAT-014 · DEV-G-2026-031 · Customer requirements'],
         [uiText('逾期 58 天'), 'Overdue by 58 days'],
-        [uiText('2 家'), '2 factories'],
+        [ui`${2} 家`, '2 factories'],
         [ui`返回${uiText('订单管理')}`, 'Back to Orders'],
         [ui`催收记录 · ${3} 次`, 'Collection records · 3 time(s)'],
         [ui`按计划推算至 ${'C050'}（${50} 箱）`, 'Auto-calculated to C050 (50 cartons)'],
@@ -4461,7 +4462,6 @@ describe('Wave 70-Fix-A i18n EN coverage & hijack closure', () => {
       ['MOQ（{0}）', 'MOQ ({0})'],
       ['需求数量（{0}）', 'Required quantity ({0})'],
       ['请填写{0}', 'Please fill in {0}'],
-      ['请填写 {0}', 'Please fill in {0}'],
       ['{0}无效', '{0} is invalid'],
       ['请重新选择{0}', 'Please reselect {0}'],
       ['{0} {1} · {2} → {3}；只补费用，不改寄出数量。', '{0} {1} · {2} → {3}; Only add fee, do not change shipment quantity.'],
@@ -4491,12 +4491,15 @@ describe('Wave 70-Fix-A i18n EN coverage & hijack closure', () => {
       expect(uiText('单价（每m）')).toBe('Unit price (per m)');
       expect(uiText('MOQ（m）')).toBe('MOQ (m)');
       expect(uiText('需求数量（pcs）')).toBe('Required quantity (pcs)');
-      expect(uiText('请填写Quantity (pcs)')).toBe('Please fill in Quantity (pcs)');
-      expect(uiText('请填写 Quantity (pcs)')).toBe('Please fill in Quantity (pcs)');
-      expect(uiText('Quantity (pcs)无效')).toBe('Quantity (pcs) is invalid');
+      expect(Object.prototype.hasOwnProperty.call(dialogsW111English, '请填写 {0}')).toBe(false);
+      expect(ui`请填写${'Quantity (pcs)'}`).toBe('Please fill in Quantity (pcs)');
+      expect(ui`${'Quantity (pcs)'}无效`).toBe('Quantity (pcs) is invalid');
+      expect(uiText('请填写Quantity (pcs)')).toBe('请填写Quantity (pcs)');
+      expect(uiText('请填写 Quantity (pcs)')).toBe('请填写 Quantity (pcs)');
+      expect(uiText('Quantity (pcs)无效')).toBe('Quantity (pcs)无效');
       expect(uiText('请重新选择Quantity (pcs)')).toBe('Please reselect Quantity (pcs)');
-      expect(HAS_ZH.test(uiText('请填写Quantity (pcs)'))).toBe(false);
-      expect(HAS_ZH.test(uiText('Quantity (pcs)无效'))).toBe(false);
+      expect(HAS_ZH.test(ui`请填写${'Quantity (pcs)'}`)).toBe(false);
+      expect(HAS_ZH.test(ui`${'Quantity (pcs)'}无效`)).toBe(false);
       expect(uiText('Tag card SMP-1 · 2 → Buyer；只补费用，不改寄出数量。')).toBe('Tag card SMP-1 · 2 → Buyer; Only add fee, do not change shipment quantity.');
     } finally {
       setInterfaceLanguage('zh-CN');
@@ -4897,5 +4900,127 @@ describe('W124 unit dropdown localization', () => {
     } finally {
       setInterfaceLanguage('zh-CN');
     }
+  });
+});
+
+describe('W126 regex safety guards & B2 reconciliation/collection terminology', () => {
+  it('blocks all template-only poison regexes from uiText fallback matching while preserving explicit ui`` templates', async () => {
+    const { catalogue, patterns } = getEnglishBundle();
+    const toRegexSource = (key: string) =>
+      '^' +
+      key
+        .split(/(\{\d+\})/)
+        .map(part => (/^\{\d+\}$/.test(part) ? '([\\s\\S]*?)' : part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+        .join('') +
+      '$';
+    const compiledSources = new Set(patterns.map(p => p.expression.source));
+
+    const blockedKeys = [
+      '请填写{0}',
+      '{0}无效',
+      '{0}金额',
+      '{0}：{1}',
+      '{0}权限',
+      '已转 {0}',
+      '{0} 张',
+      '{0} 份',
+      '确认{0}',
+      '{0} 家',
+      '{0} 条',
+      '{0} 天',
+      '{0} 个',
+      '{0} 笔',
+      '{0} 项',
+      '{0} 人',
+      '{0}受阻',
+    ];
+    for (const key of blockedKeys) {
+      expect(TEMPLATE_ONLY_PATTERN_KEYS.has(key), `missing guard for ${key}`).toBe(true);
+      expect(compiledSources.has(toRegexSource(key)), `leaked into patterns: ${key}`).toBe(false);
+    }
+
+    // Deleted dead/broken/shadowed keys stay absent
+    expect(Object.prototype.hasOwnProperty.call(catalogue, '{0} 起{1}')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(catalogue, '请填写 {0}')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(english, '{0} 笔')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(english, '{0} 起{1}')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(dialogsW111English, '请填写 {0}')).toBe(false);
+
+    // No future pattern without a CJK anchor (explicit allowlist for safe fullwidth-paren templates)
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    const safeNoCjkAllowlist = new Set([
+      toRegexSource('MOQ（{0}）'),
+      toRegexSource('{0}%（HS {1}）'),
+    ]);
+    const unauthorizedNoCjk = patterns
+      .filter(p => !HAS_ZH.test(p.anchor ?? '') && !HAS_ZH.test(p.expression.source))
+      .map(p => p.expression.source)
+      .filter(src => !safeNoCjkAllowlist.has(src));
+    expect(unauthorizedNoCjk).toEqual([]);
+
+    try {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+
+      // Previously hijacked real-world strings must NOT be rewritten into mixed/wrong English
+      const mustNotHijack = [
+        '金额无效',
+        '核销金额',
+        '确认关闭',
+        '- 起订量：',
+        '已转 CRM，请从客户主线跟进',
+        '合同第 7 条',
+        '客户：Acme',
+        '审批权限',
+        '发货受阻',
+      ];
+      for (const s of mustNotHijack) {
+        expect(uiText(s), `unexpected hijack for ${s}`).toBe(s);
+      }
+      expect(uiText('来源单位 / 单号')).toBe('Source / Ref no.');
+
+      // Explicit tagged-template ui`` callers remain fully functional
+      expect(ui`请填写${'Amount'}`).toBe('Please fill in Amount');
+      expect(ui`${'Amount'}无效`).toBe('Amount is invalid');
+      expect(ui`${'Prepayment'}金额`).toBe('Prepayment amount');
+      expect(ui`${'A'}：${'B'}`).toBe('A: B');
+      expect(ui`${'Order'}权限`).toBe('Order permissions');
+      expect(ui`已转 ${2}`).toBe('2 converted');
+      expect(ui`${3} 张`).toBe('3 invoices');
+      expect(ui`${2} 份`).toBe('2 reports');
+      expect(ui`确认${'Step'}`).toBe('Confirm Step');
+      expect(ui`${2} 家`).toBe('2 factories');
+      expect(ui`${4} 条`).toBe('4 Records');
+      expect(ui`${14} 天`).toBe('14 days');
+      expect(ui`${7} 个`).toBe('7');
+      expect(ui`${3} 笔`).toBe('3 records');
+      expect(ui`${5} 项`).toBe('5 items');
+      expect(ui`${6} 人`).toBe('6 People');
+      expect(ui`${'PO-1'}受阻`).toBe('PO-1 Blocked');
+    } finally {
+      setInterfaceLanguage('zh-CN');
+    }
+  });
+
+  it('removes receipt-reconciliation write-off/unwrite-off and Payment collection mistranslations while preserving bad-debt write-offs', () => {
+    for (const [key, value] of Object.entries(english)) {
+      expect(/write[- ]?off/i.test(value), `en-US.json still has write-off for ${key}: ${value}`).toBe(false);
+    }
+    expect(auditEnglish['付款、核销、审批、作废等资金或不可逆操作，确认前须重新验证本人密码']).toBe(
+      'Payments, reconciliations, approvals, voids and other irreversible actions require your password before confirming',
+    );
+    expect(english['{0} 条本月核销记录']).toBe('{0} reconciliation records this month');
+    expect(english['提前到账可先登记资金归属。归属不生成核销、不减少流水余额；正式发票开立后再核销。登记金额是归属总额，当前未核销余额以上方流水为准。']).toContain(
+      'unapplied balance',
+    );
+    expect(english['应收待核销']).toBe('Receivables to reconcile');
+    expect(english['金额核对完成后显示收款比例。']).toBe('Collection ratio will be shown after amount verification is completed.');
+    expect(english['已确认到账']).toBe('Confirmed receipts');
+    expect(english['到账核销记录']).toBe('Receipt reconciliation records');
+    expect(english['回款']).toBe('Collections');
+    // Legitimate bad-debt write-offs in en-US-reviewed.ts remain intact
+    expect(reviewedEnglish['坏账核销']).toBe('Bad-debt write-off');
+    expect(reviewedEnglish['核销坏账']).toBe('Write off bad debt');
+    expect(reviewedEnglish['核销调整']).toBe('Write-off adjustments');
   });
 });

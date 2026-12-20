@@ -7,7 +7,7 @@ export const auditEnglish:Record<string,string>={
   '低风险':'Low risk','中风险':'Medium risk','高风险':'High risk','开户行地址':'Bank address',
   '另有 {0} 项未显示':'{0} more items not shown','内容过多，无法在此完整核对':'Too much content to review here',
   '请拒绝后让 Agent 拆成较小的操作重新提交':'Reject it and ask the Agent to resubmit as smaller actions',
-  '付款、核销、审批、作废等资金或不可逆操作，确认前须重新验证本人密码':'Payments, write-offs, approvals, voids and other irreversible actions require your password before confirming',
+  '付款、核销、审批、作废等资金或不可逆操作，确认前须重新验证本人密码':'Payments, reconciliations, approvals, voids and other irreversible actions require your password before confirming',
   '有操作记录暂不可读取':'Some activity records are temporarily unavailable',
   '记录暂不可用':'Records temporarily unavailable',
   '人工确认':'Human confirmation','人工拒绝':'Human rejection',
