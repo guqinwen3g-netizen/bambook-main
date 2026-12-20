@@ -310,12 +310,15 @@ export function EmailsPage() {
     return true;
   };
   // 不改路由：页面按路由重建，改路由会丢掉刚给出的“未重复投递”说明。
-  const openSend = (id: string) => { setScope({ kind: 'folder', value: 'outbox' }); setCategory('all'); setPicked(id); setDrawer(true); };
+  const openSend = (id: string) => { setScope({ kind: 'folder', value: 'outbox' }); setSelecting(false); setChosen([]); setPurging(false); setCategory('all'); setPicked(id); setDrawer(true); };
   const sendInput = async (input: EmailDraftInput, requestKey: string, draftId?: string, forwardOfId?: string, expectedEpoch = scopeEpochRef.current) => {
     const result = await callMail({ kind: 'send', requestKey, ...(draftId ? { draftId } : {}), input: input as unknown as Record<string, unknown>, ...(forwardOfId ? { forwardOfId } : {}) }, expectedEpoch);
     if (!result || expectedEpoch !== scopeEpochRef.current) return null;
     reportSend(result);
-    if (result.send?.status !== 'sent' && !result.send?.replayed) applyScope({ kind: 'folder', value: 'outbox' });
+    if (result.send?.status !== 'sent' && !result.send?.replayed) {
+      if (result.send?.id) openSend(result.send.id);
+      else applyScope({ kind: 'folder', value: 'outbox' });
+    }
     return result;
   };
   /** 上次发送未收到回执时，写信抽屉保持打开；核对出结果后再关闭对应写信。 */
@@ -344,7 +347,7 @@ export function EmailsPage() {
       if (p.afterSent && result.send?.status === 'sent') await exec(p.afterSent, '已登记');
       if (epoch !== scopeEpochRef.current) return;
       if (p.source === 'compose') closeCompose();
-      else if (!result.send?.replayed) { setPicked(null); setDrawer(false); }
+      else if (!result.send?.replayed && (!result.send?.id || result.send?.status === 'sent')) { setPicked(null); setDrawer(false); }
     } catch (problem) {
       if (epoch === scopeEpochRef.current && p.source === 'compose') composeGuardRef.current?.restore();
       throw problem;
@@ -462,7 +465,9 @@ export function EmailsPage() {
     const account = accounts.find(a => a.id === m.accountId) || defaultAccount;
     const mine = new Set([account?.address || '', ...(account?.aliases || [])].filter(Boolean).map(value => value.toLowerCase()));
     const others = [...m.to, ...m.cc].map(row => row.address).filter(address => !mine.has(address.toLowerCase()) && address !== m.from.address);
-    const quoted = `\n\n--\n${account?.signature || ''}\n\n——— 原邮件 ———\n发件人：${addressText([m.from], locale)}\n时间：${when(m.at)}\n主题：${m.subject}\n\n${m.body}`;
+    const quoted = locale === 'en-US'
+      ? `\n\n--\n${account?.signature || ''}\n\n——— Original message ———\nFrom: ${addressText([m.from], locale)}\nDate: ${when(m.at)}\nSubject: ${m.subject}\n\n${m.body}`
+      : `\n\n--\n${account?.signature || ''}\n\n——— 原邮件 ———\n发件人：${addressText([m.from], locale)}\n时间：${when(m.at)}\n主题：${m.subject}\n\n${m.body}`;
     const to = mode === 'forward' ? '' : m.folder === 'sent' ? m.to.map(row => row.address).join(', ') : m.from.address;
     const forwarded = mode === 'forward' ? m.attachments.map(file => file.fileId).filter((id): id is string => !!id && !!state?.files.some(row => row.id === id)) : [];
     const base = { ...blankInput(account), to, cc: mode === 'all' ? others.join(', ') : '', subject: `${mode === 'forward' ? 'Fwd' : 'Re'}: ${m.subject.replace(/^(Re|Fwd):\s*/i, '')}`, body: quoted, links: m.links, fileIds: forwarded };
@@ -479,14 +484,14 @@ export function EmailsPage() {
     : scoped.length ? <EmptyState icon={SearchX} title={uiText("没有符合条件的邮件")} description={uiText("换个关键词或清除分类筛选。")} action={<Button onClick={() => { setQuery(''); setCategory('all'); }}>{uiText("清除筛选")}</Button>} compact />
     : <EmptyState icon={isDrafts ? PenLine : Inbox} title={ui`${scopeLabel}为空`} description={uiText(isDrafts ? '写邮件后保存草稿，会出现在这里。' : '当前邮箱在这里没有邮件。')} compact />;
   const itemOf = (row: Row) => {
-    if (row.kind === 'send') { const status = SEND_STATUS[emailSendEffectiveStatus(row.send)]; const who = row.send.to || row.send.cc || '密送收件人'; return { who, avatarName: who, subject: row.send.subject || '（无主题）', snippet: row.send.body.replace(/\s+/g, ' ').slice(0, 120), unread: false, starred: false, tags: <Pill tone={status.tone}>{uiText(status.label)}</Pill>, files: row.send.fileIds.length }; }
-    if (row.kind === 'draft') { const who = row.draft.to || '未填写收件人'; return { who, avatarName: who, subject: row.draft.subject || '（无主题）', snippet: row.draft.body.replace(/\s+/g, ' ').slice(0, 120) || '正文为空', unread: false, starred: false, tags: <Pill tone="warn">{uiText("草稿")}</Pill>, files: row.draft.fileIds.length }; }
+    if (row.kind === 'send') { const status = SEND_STATUS[emailSendEffectiveStatus(row.send)]; const who = row.send.to || row.send.cc || uiText('密送收件人'); return { who, avatarName: who, subject: row.send.subject || uiText('（无主题）'), snippet: row.send.body.replace(/\s+/g, ' ').slice(0, 120), unread: false, starred: false, tags: <Pill tone={status.tone}>{uiText(status.label)}</Pill>, files: row.send.fileIds.length }; }
+    if (row.kind === 'draft') { const who = row.draft.to || uiText('未填写收件人'); return { who, avatarName: who, subject: row.draft.subject || uiText('（无主题）'), snippet: row.draft.body.replace(/\s+/g, ' ').slice(0, 120) || uiText('正文为空'), unread: false, starred: false, tags: <Pill tone="warn">{uiText("草稿")}</Pill>, files: row.draft.fileIds.length }; }
     const m = row.message, recipient = m.to.map(item => item.name || item.address).join(listSep) || '—';
     const isSent = m.folder === 'sent', who = isSent ? ui`致 ${recipient}` : m.from.name || m.from.address;
     const avatarName = isSent ? recipient : who;
     const category = m.category.label ? <Pill tone={SOURCE_LABEL[m.category.source].tone}>{uiText(m.category.label)}</Pill> : m.category.source === 'failed' ? <Pill tone="warn">{uiText("分类失败")}</Pill> : null;
     const follow = state && isFollowUp(state, m) ? <Pill tone="accent">{uiText("待跟进")}</Pill> : null;
-    return { who, avatarName, subject: m.subject || '（无主题）', snippet: m.body.replace(/\s+/g, ' ').slice(0, 120), unread: !m.read, starred: m.starred, tags: <>{m.important && <Pill tone="warn">{uiText("重要")}</Pill>}{category}{follow}</>, files: m.attachments.length };
+    return { who, avatarName, subject: m.subject || uiText('（无主题）'), snippet: m.body.replace(/\s+/g, ' ').slice(0, 120), unread: !m.read, starred: m.starred, tags: <>{m.important && <Pill tone="warn">{uiText("重要")}</Pill>}{category}{follow}</>, files: m.attachments.length };
   };
   const listRef = React.useRef<HTMLDivElement>(null);
   const moveSelection = (event: React.KeyboardEvent) => {
@@ -787,7 +792,7 @@ function MessageDetail({ message: m, state, can, locked, exec, onOpen, onRespond
       {m.attachments.map(file => { const stored = !!file.fileId && state.files.some(row => row.id === file.fileId);
         return <div key={file.id} className="mist-row mist-mail-attachment"><Paperclip size={14} />{stored ? <FileName file={state.files.find(row => row.id === file.fileId)!} files={m.attachments.map(a => a.fileId ? state.files.find(row => row.id === a.fileId) : undefined)} label={file.name} /> : <span className="mist-mail-ellipsis">{file.name}</span>}<small className="mist-muted">{sizeText(file.size)}</small><span className="mist-spacer" />
           <Button size="sm" icon={Download} disabled={!stored} title={uiText(stored ? undefined : m.example ? '示例附件没有文件内容' : file.omitted || '附件内容未保存，请重新同步')} onClick={() => stored && onDownload(file.fileId!)}>{uiText("下载")}</Button></div>; })}
-      {m.example ? <span className="mist-note">{uiText("示例附件无文件，不能下载。")}</span> : m.attachments.filter(file => file.omitted).map(file => <span key={file.id} className="mist-note">{file.name}：{file.omitted}</span>)}
+      {m.example ? <span className="mist-note">{uiText("示例附件无文件，不能下载。")}</span> : m.attachments.filter(file => file.omitted).map(file => <span key={file.id} className="mist-note">{locale === 'en-US' ? `${file.name}: ${uiText(file.omitted)}` : `${file.name}：${uiText(file.omitted)}`}</span>)}
     </DetailBlock>}
     <div className="mist-mail-assist-title"><Sparkles size={14} />{uiText("业务关联与智能整理")}</div>
     <DetailBlock title={uiText("业务关联")}>
@@ -872,6 +877,16 @@ function SendDetail({ send: row, state, can, me, locked, onRetry, onVerify, onCo
 }
 
 const QUOTE_MARKER = '\n\n——— 原邮件';
+const QUOTE_MARKER_EN = '\n\n——— Original message';
+const findQuoteIndex = (body: string): number => {
+  const markers = [QUOTE_MARKER, QUOTE_MARKER_EN];
+  let best = -1;
+  for (const marker of markers) {
+    const idx = body.indexOf(marker);
+    if (idx >= 0 && (best < 0 || idx < best)) best = idx;
+  }
+  return best;
+};
 
 function stripTrailingDefaultSignature(text: string, signature?: string): string {
   const sig = signature?.trim() || '';
@@ -887,7 +902,7 @@ function stripTrailingDefaultSignature(text: string, signature?: string): string
 
 /** 套用模板时保留用户已输入的自定义正文与原邮件引文；仅当正文为空、仅为默认签名或未改动的前一模板时直接替换。 */
 export function applyEmailTemplateBody(currentBody: string, templateBody: string, signature?: string, previousTemplateBody?: string): string {
-  const quoteIndex = currentBody.indexOf(QUOTE_MARKER);
+  const quoteIndex = findQuoteIndex(currentBody);
   const quotePart = quoteIndex >= 0 ? currentBody.slice(quoteIndex) : '';
   const beforeQuote = quoteIndex >= 0 ? currentBody.slice(0, quoteIndex) : currentBody;
   const sigBlock = signature ? `\n\n--\n${signature}` : '';
@@ -898,6 +913,7 @@ export function applyEmailTemplateBody(currentBody: string, templateBody: string
 }
 
 function ComposePane({ state, initial, locked, guardRef, onClose, onSave, onSend }: { state: MistState; initial: Compose; locked: boolean; guardRef?: React.MutableRefObject<{ guard: (proceed: () => void) => void; release: () => void; restore: () => void } | null>; onClose: () => void; onSave: (input: EmailDraftInput, id?: string) => Promise<boolean>; onSend: (input: EmailDraftInput, requestKey: string) => Promise<void> }) {
+  const locale = useInterfaceLanguage();
   const [v, setV] = React.useState<EmailDraftInput>(initial.input), [showCc, setShowCc] = React.useState(!!(initial.input.cc || initial.input.bcc)), [picking, setPicking] = React.useState(false);
   /** 同一次编辑的发送请求编号保持不变：网络中断后再点发送，服务端按编号识别为同一封，不会重复投递。 */
   const [requestKey] = React.useState(newRequestKey);
@@ -972,7 +988,10 @@ function ComposePane({ state, initial, locked, guardRef, onClose, onSave, onSend
   const title = initial.id ? '编辑草稿' : initial.forwardOfId ? '转发' : v.replyToId ? '回复' : '写邮件';
   const blocked = sendBlocked(account) || (!v.to.trim() && !v.cc.trim() && !v.bcc.trim() ? '请填写收件人' : false);
   const [fileQuery, setFileQuery] = React.useState('');
-  const files = [...state.files.filter(file => v.fileIds.includes(file.id)), ...state.files.filter(file => !v.fileIds.includes(file.id) && (!fileQuery.trim() || file.name.toLowerCase().includes(fileQuery.trim().toLowerCase()))).slice(0, 60)];
+  const fileNeedle = fileQuery.trim().toLowerCase();
+  const matchedFiles = state.files.filter(file => !v.fileIds.includes(file.id) && (!fileNeedle || file.name.toLowerCase().includes(fileNeedle)));
+  const files = [...state.files.filter(file => v.fileIds.includes(file.id)), ...matchedFiles.slice(0, 60)];
+  const filesTruncated = matchedFiles.length > 60;
   return <section className="mist-mail-composer" aria-label={uiText(title)}>
     <header className="mist-mail-composer-head"><h2 className="mist-mail-listtitle">{uiText(title)}</h2>{account && <small className="mist-muted">{account.displayName}</small>}<span className="mist-spacer" /><Button size="sm" variant="quiet" onClick={() => unsaved.guard(onClose)}>{uiText("关闭")}</Button></header>
     <div className="mist-mail-composer-body">
@@ -992,6 +1011,7 @@ function ComposePane({ state, initial, locked, guardRef, onClose, onSave, onSend
       <div className="mist-row"><span className="mist-eyebrow">{uiText("从公司文件添加附件")}{v.fileIds.length ? <> {ui`· 已选 ${v.fileIds.length}`}</> : ''}</span><span className="mist-spacer" /><TextLink onClick={() => setPicking(false)}>{uiText("完成")}</TextLink></div>
       <SearchField value={fileQuery} onChange={setFileQuery} placeholder={uiText('搜索文件名')} />
       {files.length ? <div className="mist-col mist-mail-files">{files.map(file => <Checkbox key={file.id} checked={v.fileIds.includes(file.id)} onChange={on => toggleFile(file.id, on)} label={<span>{file.name}</span>} />)}</div> : <span className="mist-note">{uiText("公司还没有文件；请先在业务对象中上传。")}</span>}
+      {filesTruncated && <span className="mist-note">{locale === 'en-US' ? `Showing first 60 / ${matchedFiles.length}` : `仅显示前 60 / ${matchedFiles.length}`}</span>}
     </div>}
     {v.links.length > 0 && <div className="mist-col" style={{ gap: 6, marginTop: 16 }}>
       <span className="mist-eyebrow">{uiText("关联业务（随原邮件）")}</span>
@@ -1257,8 +1277,8 @@ function AccountsDrawer({ state, me, can, canAdmin, locked, run, mail, onClose }
       const c = connectionLabel(a), isOwner = !a.example && !!me && a.ownerId === me, canManage = !a.example && !a.removed && (isOwner || (a.kind === 'shared' && canAdmin));
       return <Card key={a.id} className="mist-col" style={{ gap: 8 }} data-email-account={a.id}>
         <div className="mist-row" style={{ flexWrap: 'wrap' }}><b>{a.displayName}</b><small className="mist-muted">{a.address}</small><span className="mist-spacer" /><Pill>{uiText(a.kind === 'shared' ? '共享邮箱' : '个人邮箱')}</Pill><Pill tone={c.tone}>{uiText(c.label)}</Pill></div>
-        {a.lastError && <span className="mist-note" data-tone="bad">{a.lastError.message}（{when(a.lastError.at)}）</span>}
-        {(a.folders || []).filter(row => row.error).map(row => <span key={row.remote} className="mist-note">{row.remote}：{row.error}</span>)}
+        {a.lastError && <span className="mist-note" data-tone="bad">{locale === 'en-US' ? `${uiText(a.lastError.message)} (${when(a.lastError.at)})` : `${uiText(a.lastError.message)}（${when(a.lastError.at)}）`}</span>}
+        {(a.folders || []).filter(row => row.error).map(row => <span key={row.remote} className="mist-note">{locale === 'en-US' ? `${row.remote}: ${uiText(row.error)}` : `${row.remote}：${uiText(row.error)}`}</span>)}
         <small className="mist-muted">{a.example ? uiText('演示公司合成数据，不连接服务器') : <>{ui`接入人 ${a.ownerName}`}{a.kind === 'shared' ? <> {ui`· 成员 ${a.memberNames.join(locale === 'en-US' ? ', ' : '、') || uiText('无')}`}</> : null}{a.transport ? ` · ${a.transport.imapHost}:${a.transport.imapPort} / ${a.transport.smtpHost}:${a.transport.smtpPort}` : ''}</>}</small>
         {a.removed ? <span className="mist-note">{ui`已移除：${a.removed.reason}`}</span> : <MailReceivingControl account={a} control={receiving} locked={savingNow}/>}
         {canManage && can && (binding?.id === a.id

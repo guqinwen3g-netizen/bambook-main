@@ -148,3 +148,36 @@ it('W116: renders off state as 已关闭 in zh-CN and Off in en-US without overr
     act(() => setInterfaceLanguage('zh-CN'));
   }
 });
+it('W122 S5: keeps pending confirmation and error intact when another account signature changes', async () => {
+  const rowB = (sourceGeneration = 1) => ({ ...row(false), accountId: 'account-b', version: sourceGeneration });
+  let bSource = 1;
+  let bCred = false;
+  seam.api.mockImplementation(async (_url: string, init: any) => {
+    if (init?.method === 'PUT') throw Error('Request lost');
+    return { serviceAvailable: true, items: [row(false), rowB(bSource)] };
+  });
+  function Multi() {
+    const a = account();
+    const b = { id: 'account-b', displayName: '共享邮箱', ownerId: 'owner', sourceGeneration: bSource, credentialSet: bCred, example: false } as EmailAccount;
+    const control = useMailReceiving([a, b]);
+    return <MistRoot><MailReceivingNotice control={control}/><MailReceivingControl account={a} control={control} locked={false}/><MailReceivingControl account={b} control={control} locked={false}/></MistRoot>;
+  }
+  act(() => root.render(<Multi />));
+  await flush();
+  await act(async () => getByRole(host, 'switch', { name: '业务邮箱 自动收件' }).click());
+  await flush();
+  expect(queryByText(host, '自动收件设置结果待核对')).not.toBeNull();
+  expect(queryByText(host, '待核对')).not.toBeNull();
+  const getsBefore = seam.api.mock.calls.filter(([, init]) => !init?.method).length;
+
+  // Trigger account B signature change without changing session/workspace scope
+  bSource = 2;
+  bCred = true;
+  act(() => root.render(<Multi />));
+  await flush();
+  const getsAfter = seam.api.mock.calls.filter(([, init]) => !init?.method).length;
+  expect(getsAfter).toBeGreaterThan(getsBefore);
+  expect(queryByText(host, '自动收件设置结果待核对')).not.toBeNull();
+  expect(queryByText(host, '待核对')).not.toBeNull();
+  expect(getByRole(host, 'button', { name: '重试' })).toBeDefined();
+});

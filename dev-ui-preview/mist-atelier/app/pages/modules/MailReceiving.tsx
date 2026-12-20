@@ -5,11 +5,13 @@ import { useMistSession } from '../../runtime/auth';
 import { mistApiRequest, useMistWorkspace } from '../../runtime/workspace';
 import type { EmailAccount } from '../../../../../server/src/shared/mistEmail';
 import type { MailReceivingPage, MailReceivingView } from '../../../../../server/src/shared/mistMailReceiving';
+import { BUSINESS_TZ } from './pageKit';
 
 type Plan = { accountId: string; enabled: boolean; version: number; sourceGeneration: number; requestId: string };
 const empty = (): MailReceivingPage => ({ serviceAvailable: false, items: [] });
 const labels: Record<MailReceivingView['state'], string> = { off: '已关闭', waiting: '等待收件', running: '收件中', retrying: '稍后重试', blocked: '需要重新开启' };
-const time = (value: string) => new Date(value).toLocaleString(interfaceLocale(), {timeZone:'Asia/Shanghai',  month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+const time = (value: string) => new Date(value).toLocaleString(interfaceLocale(), { timeZone: BUSINESS_TZ, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+const newRequestId = () => (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`).slice(0, 116);
 
 export function useMailReceiving(accounts: EmailAccount[]) {
   const session = useMistSession(), { workspace } = useMistWorkspace();
@@ -43,7 +45,14 @@ export function useMailReceiving(accounts: EmailAccount[]) {
     mounted.current = true; busyRef.current = false; setPage(empty()); setPending(null); setBusy(false); setError(''); void load();
     const timer = setInterval(() => { if (document.visibilityState !== 'hidden') void load(); }, 15_000);
     return () => { mounted.current = false; reads.current++; writes.current++; clearInterval(timer); readAbort.current?.abort(); writeAbort.current?.abort(); };
-  }, [load, signature]);
+  }, [load]);
+  const prevSigScopeRef = React.useRef({ scope, signature });
+  React.useEffect(() => {
+    const prev = prevSigScopeRef.current;
+    prevSigScopeRef.current = { scope, signature };
+    if (prev.scope !== scope || prev.signature === signature) return;
+    void load();
+  }, [scope, signature, load]);
   const submit = async (plan: Plan): Promise<boolean> => {
     if (!workspaceId || busy || busyRef.current) return false;
     busyRef.current = true;
@@ -73,10 +82,10 @@ export function useMailReceiving(accounts: EmailAccount[]) {
     const item = fresh.items.find(r => r.accountId === account.id);
     if (!item || !item.canEnable) return false;
     if (item.enabled) return true;
-    return submit({ accountId: account.id, enabled: true, version: item.version, sourceGeneration: account.sourceGeneration || 1, requestId: crypto.randomUUID() });
+    return submit({ accountId: account.id, enabled: true, version: item.version, sourceGeneration: account.sourceGeneration || 1, requestId: newRequestId() });
   };
   return { page, error, pending, busy, available: !!workspaceId, refresh: load, retry: () => pending && submit(pending), ensureEnabled,
-    toggle: (account: EmailAccount, enabled: boolean) => { const item = page.items.find(r => r.accountId === account.id); if (item) void submit({ accountId: account.id, enabled, version: item.version, sourceGeneration: account.sourceGeneration || 1, requestId: crypto.randomUUID() }); } };
+    toggle: (account: EmailAccount, enabled: boolean) => { const item = page.items.find(r => r.accountId === account.id); if (item) void submit({ accountId: account.id, enabled, version: item.version, sourceGeneration: account.sourceGeneration || 1, requestId: newRequestId() }); } };
 }
 
 export function MailReceivingNotice({ control }: { control: ReturnType<typeof useMailReceiving> }) {
