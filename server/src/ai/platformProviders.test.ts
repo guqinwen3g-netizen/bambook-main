@@ -1,5 +1,6 @@
+import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import fs, { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -277,6 +278,67 @@ describe('platformProviders O_NOFOLLOW and optional encryption envelope', () => 
     expect(() => store.restore(decoyContent)).toThrowError(expect.objectContaining({ code: 'ELOOP' }));
     expect(() => store.create(sample('X'))).toThrow(PlatformProviderError);
     expect(readFileSync(decoy, 'utf8')).toBe(decoyContent);
+
+    // Symlink directory (including trailing slash) must be rejected before entering lock or touching target dir
+    const symlinkDir = path.join(outside, 'link-dir');
+    symlinkSync(dir, symlinkDir);
+    const linkStore = createPlatformProviderStore({ dir: `${symlinkDir}/` });
+    expect(() => linkStore.list()).toThrow(PlatformProviderError);
+    expect(() => linkStore.snapshot()).toThrow(PlatformProviderError);
+    expect(() => linkStore.restore(decoyContent)).toThrowError(expect.objectContaining({ code: 'ELOOP' }));
+    expect(() => linkStore.restore(null)).toThrowError(expect.objectContaining({ code: 'ELOOP' }));
+    expect(() => linkStore.create(sample('X'))).toThrowError(expect.objectContaining({ code: 'ELOOP' }));
+  });
+
+  it('rejects FIFO without blocking and rejects directory targets on read/write (B1/B3)', () => {
+    const dir = makeDir();
+    const file = path.join(dir, 'platform-api-providers.json');
+    const store = createPlatformProviderStore({ dir });
+
+    execFileSync('mkfifo', [file]);
+    expect(() => store.list()).toThrow(PlatformProviderError);
+    expect(() => store.snapshot()).toThrow(PlatformProviderError);
+    expect(() => store.restore('{}')).toThrowError(expect.objectContaining({ code: 'EINVAL' }));
+    rmSync(file, { force: true });
+
+    mkdirSync(file, { mode: 0o700 });
+    expect(() => store.list()).toThrow(PlatformProviderError);
+    expect(() => store.restore('{}')).toThrowError(expect.objectContaining({ code: 'EINVAL' }));
+  });
+
+  it('supports snapshot/restore rollback safely across mixed legacy plaintext and v2 encrypted states (S4)', () => {
+    const dir = makeDir();
+    const file = path.join(dir, 'platform-api-providers.json');
+    const key = randomBytes(32).toString('hex');
+
+    // Start with legacy plaintext JSON
+    const plainStore = createPlatformProviderStore({ dir, credentialKey: '' });
+    plainStore.create(sample('LegacyP', 'sk-legacy-mix-1234'));
+    const plainSnap = plainStore.snapshot();
+    expect(plainSnap).toContain('sk-legacy-mix-1234');
+
+    // Enable encryption key: read legacy plaintext with warning, write new provider encrypted
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubEnv('MIST_AI_CREDENTIAL_KEY', key);
+    const encStore = createPlatformProviderStore({ dir });
+    encStore.create(sample('EncP', 'sk-enc-mix-5678'));
+    const encSnap = encStore.snapshot();
+    expect(encSnap).not.toContain('sk-enc-mix-5678');
+    expect(encSnap).not.toContain('sk-legacy-mix-1234');
+    expect(JSON.parse(encSnap!)).toMatchObject({ v: 2, aad: true });
+    expect(encStore.list().providers.map(p => p.name)).toEqual(['LegacyP', 'EncP']);
+
+    // Roll back to legacy plaintext snapshot using CAS -> still readable under key-configured store
+    expect(encStore.restore(plainSnap, encSnap)).toBe(true);
+    expect(readFileSync(file, 'utf8')).toBe(plainSnap);
+    expect(encStore.list().providers.map(p => p.name)).toEqual(['LegacyP']);
+    expect(encStore.chain().some(s => s.kind === 'api' && s.provider.apiKey === 'sk-legacy-mix-1234')).toBe(true);
+
+    // Roll forward back to encrypted snapshot -> still readable and ciphertext preserved
+    expect(encStore.restore(encSnap, plainSnap)).toBe(true);
+    expect(readFileSync(file, 'utf8')).toBe(encSnap);
+    expect(encStore.list().providers.map(p => p.name)).toEqual(['LegacyP', 'EncP']);
+    expect(warnSpy).toHaveBeenCalled();
   });
 
   it('encrypts with AES-256-GCM + AAD when MIST_AI_CREDENTIAL_KEY is set (hex and base64) and keeps snapshot/restore working', () => {
@@ -383,11 +445,17 @@ describe('platformProviders O_NOFOLLOW and optional encryption envelope', () => 
     writeFileSync(file, codexRaw, { mode: 0o600 });
     expect(() => store.list()).toThrow(PlatformProviderError);
 
-    // Tampered/non-standard v2 envelopes
+    // Tampered/non-standard v2 envelopes (including downgrade bypasses & invalid IV/tag lengths)
     for (const bad of [
       { ...valid, data: Buffer.from('corrupt-ciphertext').toString('base64') },
       { ...valid, tag: Buffer.alloc(16, 0x55).toString('base64') },
+      { ...valid, tag: Buffer.alloc(12, 0x55).toString('base64') },
+      { ...valid, tag: Buffer.alloc(17, 0x55).toString('base64') },
+      { ...valid, iv: Buffer.alloc(11, 0x66).toString('base64') },
+      { ...valid, iv: Buffer.alloc(16, 0x66).toString('base64') },
       { ...valid, aad: false },
+      { v: 2, iv: valid.iv, tag: valid.tag, data: valid.data },
+      { version: 1, providers: [], order: [SUBSCRIPTION_SLOT], v: 1 },
       { ...valid, v: 9 },
       { ...valid, extraField: 1 },
     ]) {
@@ -401,16 +469,30 @@ describe('platformProviders O_NOFOLLOW and optional encryption envelope', () => 
     vi.stubEnv('MIST_AI_CREDENTIAL_KEY', '');
     expect(() => store.list()).toThrow(expect.objectContaining({ code: 'AI_CREDENTIAL_KEY_MISSING', status: 503 }));
 
-    // Invalid key format fails closed without leaking the key
-    const badKey = 'invalid-short-secret-key';
-    vi.stubEnv('MIST_AI_CREDENTIAL_KEY', badKey);
-    try {
-      store.list();
-      expect.unreachable('should throw');
-    } catch (err) {
-      expect(err).toBeInstanceOf(PlatformProviderError);
-      expect((err as PlatformProviderError).code).toBe('INVALID_AI_CREDENTIAL_KEY');
-      expect((err as PlatformProviderError).message).not.toContain(badKey);
+    // Invalid key formats fail closed (whitespace-only, leading/trailing whitespace, truncated, non-canonical base64)
+    const validHex = randomBytes(32).toString('hex');
+    const validB64 = randomBytes(32).toString('base64');
+    const b64Chars = Array.from(validB64);
+    b64Chars[42] = b64Chars[42] === 'B' ? 'C' : 'B';
+    const nonCanonicalB64 = b64Chars.join('');
+    for (const badKey of [
+      'invalid-short-secret-key',
+      '   ',
+      ` ${validHex}`,
+      `${validHex}\n`,
+      validHex.slice(0, 62),
+      validB64.slice(0, 43),
+      nonCanonicalB64,
+    ]) {
+      vi.stubEnv('MIST_AI_CREDENTIAL_KEY', badKey);
+      try {
+        store.list();
+        expect.unreachable(`should throw for key: ${JSON.stringify(badKey)}`);
+      } catch (err) {
+        expect(err).toBeInstanceOf(PlatformProviderError);
+        expect((err as PlatformProviderError).code).toBe('INVALID_AI_CREDENTIAL_KEY');
+        if (badKey.trim()) expect((err as PlatformProviderError).message).not.toContain(badKey.trim());
+      }
     }
   });
 });

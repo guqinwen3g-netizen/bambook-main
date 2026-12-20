@@ -6,11 +6,22 @@
  * - 调用顺序含特殊项 `chatgpt-subscription`（平台 ChatGPT 套餐），可与 API 提供方互相排序；
  *   服务器环境变量配置的提供方不在此存储，始终排在最后作兜底。
  */
-import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { withPrivateFileLock } from './ioHelpers';
+import {
+  assertSafeExistingDir,
+  CredentialStorageError,
+  ensurePrivateDir,
+  isEncryptedEnvelopeCandidate,
+  openAiEnvelope,
+  parseAiCredentialKey,
+  readFileNoFollow,
+  sealAiPayload,
+  unlinkSafeNoFollow,
+  writeAtomicNoFollow,
+} from './credentialStorage';
 
 export const SUBSCRIPTION_SLOT = 'chatgpt-subscription';
 export const MAX_PLATFORM_PROVIDERS = 10;
@@ -230,149 +241,24 @@ function isValidProviderRecord(item: unknown): item is PlatformApiProvider {
 }
 
 const PLATFORM_PROVIDERS_AAD = Buffer.from('ai-platform-providers', 'utf8');
-const ENVELOPE_KEYS = new Set(['v', 'aad', 'iv', 'tag', 'data']);
-
-function decodeStrictBase64(value: unknown, expectedBytes?: number): Buffer | null {
-  if (typeof value !== 'string' || !value || value.length % 4 !== 0) return null;
-  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(value)) return null;
-  const buf = Buffer.from(value, 'base64');
-  if (buf.toString('base64') !== value) return null;
-  if (expectedBytes !== undefined && buf.length !== expectedBytes) return null;
-  return buf;
-}
-
-function parseAiCredentialKey(raw: string | undefined): Buffer | null {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  if (/^[0-9a-fA-F]{64}$/.test(trimmed)) return Buffer.from(trimmed, 'hex');
-  const b64 = decodeStrictBase64(trimmed, 32);
-  if (b64) return b64;
-  throw new PlatformProviderError('INVALID_AI_CREDENTIAL_KEY', 'AI 凭据加密密钥格式无效（须为 32 字节 hex 或 base64）', 503);
-}
-
-function isEncryptedEnvelopeCandidate(value: unknown): value is Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const obj = value as Record<string, unknown>;
-  return 'v' in obj || 'aad' in obj || 'iv' in obj || 'tag' in obj || 'data' in obj;
-}
-
-function sealAiPayload(plaintext: string, key: Buffer, aad: Buffer): string {
-  const iv = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', key, iv);
-  cipher.setAAD(aad);
-  const data = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
-  return JSON.stringify({
-    v: 2,
-    aad: true,
-    iv: iv.toString('base64'),
-    tag: cipher.getAuthTag().toString('base64'),
-    data: data.toString('base64'),
-  });
-}
-
-function openAiEnvelope(obj: Record<string, unknown>, key: Buffer | null, aad: Buffer): string {
-  if (!key) {
-    throw new PlatformProviderError('AI_CREDENTIAL_KEY_MISSING', '缺少 AI 凭据解密密钥，无法读取加密配置', 503);
-  }
-  const iv = decodeStrictBase64(obj.iv, 12);
-  const tag = decodeStrictBase64(obj.tag, 16);
-  const data = decodeStrictBase64(obj.data);
-  if (
-    obj.v !== 2
-    || obj.aad !== true
-    || !iv
-    || !tag
-    || !data
-    || Object.keys(obj).some((k) => !ENVELOPE_KEYS.has(k))
-  ) {
-    throw new PlatformProviderError('PROVIDER_CONFIG_UNAVAILABLE', '平台模型配置已损坏或格式无效，请检查服务器配置', 503);
-  }
-  try {
-    const decipher = createDecipheriv('aes-256-gcm', key, iv);
-    decipher.setAAD(aad);
-    decipher.setAuthTag(tag);
-    return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
-  } catch {
-    throw new PlatformProviderError('PROVIDER_CONFIG_UNAVAILABLE', '平台模型配置无法解密，请检查密钥配置', 503);
-  }
-}
-
-function ensurePrivateDir(dir: string) {
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const st = fs.lstatSync(dir);
-  if (st.isSymbolicLink() || !st.isDirectory()) {
-    const err = new Error('AI credential directory must not be a symlink') as NodeJS.ErrnoException;
-    err.code = 'ELOOP';
-    throw err;
-  }
-  fs.chmodSync(dir, 0o700);
-}
-
-function rejectSymlinkTarget(target: string) {
-  try {
-    if (fs.lstatSync(target).isSymbolicLink()) {
-      const err = new Error('AI credential file must not be a symlink') as NodeJS.ErrnoException;
-      err.code = 'ELOOP';
-      throw err;
-    }
-  } catch (err: any) {
-    if (err?.code !== 'ENOENT') throw err;
-  }
-}
-
-function readFileNoFollow(file: string): string {
-  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-  try {
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) {
-      const err = new Error('AI credential path is not a regular file') as NodeJS.ErrnoException;
-      err.code = 'EINVAL';
-      throw err;
-    }
-    return fs.readFileSync(fd, 'utf8');
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
-function writeAtomicNoFollow(dir: string, target: string, content: string) {
-  ensurePrivateDir(dir);
-  rejectSymlinkTarget(target);
-  const temp = `${target}.${randomUUID()}.tmp`;
-  let fd: number | undefined;
-  let renamed = false;
-  try {
-    fd = fs.openSync(
-      temp,
-      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW,
-      0o600,
-    );
-    fs.fchmodSync(fd, 0o600);
-    fs.writeFileSync(fd, content, 'utf8');
-    fs.fsyncSync(fd);
-    fs.closeSync(fd);
-    fd = undefined;
-    fs.renameSync(temp, target);
-    renamed = true;
-  } finally {
-    if (fd !== undefined) {
-      try { fs.closeSync(fd); } catch { /* ignore close error */ }
-    }
-    if (!renamed) {
-      try { fs.unlinkSync(temp); } catch { /* Atomic rename already removed the temporary path. */ }
-    }
-  }
-}
 
 export function createPlatformProviderStore(options: { dir?: string; now?: () => Date; credentialKey?: string } = {}) {
-  const dir = options.dir ?? (process.env.BAMBOOK_AI_SUBSCRIPTION_DIR?.trim() || path.resolve(__dirname, '../../private/ai-subscriptions'));
+  const dir = path.resolve(options.dir ?? (process.env.BAMBOOK_AI_SUBSCRIPTION_DIR?.trim() || path.resolve(__dirname, '../../private/ai-subscriptions')));
   const file = path.join(dir, 'platform-api-providers.json');
   const now = () => (options.now?.() ?? new Date()).toISOString();
   const queueKey = path.resolve(file);
-  const credentialKey = () => parseAiCredentialKey(
-    options.credentialKey !== undefined ? options.credentialKey : process.env.MIST_AI_CREDENTIAL_KEY,
-  );
+  const credentialKey = (): Buffer | null => {
+    try {
+      return parseAiCredentialKey(
+        options.credentialKey !== undefined ? options.credentialKey : process.env.MIST_AI_CREDENTIAL_KEY,
+      );
+    } catch (err) {
+      if (err instanceof CredentialStorageError) {
+        throw new PlatformProviderError(err.code, err.message, 503);
+      }
+      throw err;
+    }
+  };
 
   const read = (): Store => {
     const key = credentialKey();
@@ -392,7 +278,19 @@ export function createPlatformProviderStore(options: { dir?: string; now?: () =>
     let data: any;
     let loadedLegacyPlaintext = false;
     if (isEncryptedEnvelopeCandidate(parsed)) {
-      const plaintext = openAiEnvelope(parsed, key, PLATFORM_PROVIDERS_AAD);
+      let plaintext: string;
+      try {
+        plaintext = openAiEnvelope(parsed, key, PLATFORM_PROVIDERS_AAD);
+      } catch (err) {
+        if (err instanceof CredentialStorageError) {
+          const code = err.code === 'AI_CREDENTIAL_KEY_MISSING' ? err.code : 'PROVIDER_CONFIG_UNAVAILABLE';
+          const message = err.code === 'AI_CREDENTIAL_KEY_MISSING'
+            ? err.message
+            : '平台模型配置无法解密或已损坏，请检查密钥配置';
+          throw new PlatformProviderError(code, message, 503);
+        }
+        throw err;
+      }
       try {
         data = JSON.parse(plaintext);
       } catch {
@@ -426,8 +324,12 @@ export function createPlatformProviderStore(options: { dir?: string; now?: () =>
     const plaintext = JSON.stringify(store);
     writeRaw(key ? sealAiPayload(plaintext, key, PLATFORM_PROVIDERS_AAD) : plaintext);
   };
-  const withWriteLock = <T>(fn: () => T): T =>
-    withPrivateFileLock(file, fn, () => new PlatformProviderError('WRITE_CONFLICT', '平台模型配置正在更新，请稍后重试', 409));
+  const withWriteLock = <T>(fn: () => T): T => {
+    if (assertSafeExistingDir(dir) === 'missing') {
+      ensurePrivateDir(dir);
+    }
+    return withPrivateFileLock(file, fn, () => new PlatformProviderError('WRITE_CONFLICT', '平台模型配置正在更新，请稍后重试', 409));
+  };
   const find = (store: Store, id: string) => store.providers.find(p => p.id === id) ?? (() => { throw new PlatformProviderError('NOT_FOUND', '该 API 服务已不存在，请刷新后重试', 404); })();
 
   return {
@@ -447,9 +349,24 @@ export function createPlatformProviderStore(options: { dir?: string; now?: () =>
       }
     },
     snapshot(): string | null {
+      let dirStatus: 'ok' | 'missing';
+      try {
+        dirStatus = assertSafeExistingDir(dir);
+      } catch {
+        throw new PlatformProviderError('PROVIDER_CONFIG_UNAVAILABLE', '平台模型配置无法读取，请检查服务器配置', 503);
+      }
+      if (dirStatus === 'missing') return null;
       return withWriteLock(() => readRawOrNull());
     },
     restore(raw: string | null, expectedCurrentRaw?: string | null): boolean {
+      const dirStatus = assertSafeExistingDir(dir);
+      if (dirStatus === 'missing' && raw === null) {
+        if (expectedCurrentRaw !== undefined && expectedCurrentRaw !== null) {
+          console.warn('[platformProviders] skipped rollback: config changed concurrently');
+          return false;
+        }
+        return true;
+      }
       return withWriteLock(() => {
         if (expectedCurrentRaw !== undefined) {
           const currentRaw = readRawOrNull();
@@ -459,7 +376,7 @@ export function createPlatformProviderStore(options: { dir?: string; now?: () =>
           }
         }
         if (raw === null) {
-          try { fs.unlinkSync(file); } catch (e: any) { if (e?.code !== 'ENOENT') throw e; }
+          unlinkSafeNoFollow(dir, file);
           return true;
         }
         writeRaw(raw);

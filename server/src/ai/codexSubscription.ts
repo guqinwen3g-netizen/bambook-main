@@ -9,13 +9,22 @@
  *   - 访问令牌、刷新令牌、账户号永不返回前端、不写日志、不进入错误消息；
  *   - 默认关闭，需 BAMBOOK_CODEX_SUBSCRIPTION=1 显式启用（测试期个人账号；正式版每人连接自己的订阅或改用企业 API）。
  */
-import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
-import fs from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { LlmCompletionInput } from './llmProviders';
 import { aiFetch } from './outboundProxy';
 import { readResponseTextLimited } from './ioHelpers';
 import { normalizeJsonModeText } from '../shared/jsonExtract';
+import {
+  CredentialStorageError,
+  isEncryptedEnvelopeCandidate,
+  openAiEnvelope,
+  parseAiCredentialKey,
+  readFileNoFollow,
+  sealAiPayload,
+  unlinkSafeNoFollow,
+  writeAtomicNoFollow,
+} from './credentialStorage';
 
 export const CODEX_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann';
 const ISSUER = 'https://auth.openai.com';
@@ -175,139 +184,11 @@ export function stripJsonFence(text: string): string {
   return normalizeJsonModeText(text);
 }
 
-const ENVELOPE_KEYS = new Set(['v', 'aad', 'iv', 'tag', 'data']);
-
-function decodeStrictBase64(value: unknown, expectedBytes?: number): Buffer | null {
-  if (typeof value !== 'string' || !value || value.length % 4 !== 0) return null;
-  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(value)) return null;
-  const buf = Buffer.from(value, 'base64');
-  if (buf.toString('base64') !== value) return null;
-  if (expectedBytes !== undefined && buf.length !== expectedBytes) return null;
-  return buf;
-}
-
-function parseAiCredentialKey(raw: string | undefined): Buffer | null {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  if (/^[0-9a-fA-F]{64}$/.test(trimmed)) return Buffer.from(trimmed, 'hex');
-  const b64 = decodeStrictBase64(trimmed, 32);
-  if (b64) return b64;
-  throw new CodexSubscriptionError('INVALID_AI_CREDENTIAL_KEY', 'AI 凭据加密密钥格式无效（须为 32 字节 hex 或 base64）', 503);
-}
-
-function isEncryptedEnvelopeCandidate(value: unknown): value is Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const obj = value as Record<string, unknown>;
-  return 'v' in obj || 'aad' in obj || 'iv' in obj || 'tag' in obj || 'data' in obj;
-}
-
-function sealAiPayload(plaintext: string, key: Buffer, aad: Buffer): string {
-  const iv = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', key, iv);
-  cipher.setAAD(aad);
-  const data = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
-  return JSON.stringify({
-    v: 2,
-    aad: true,
-    iv: iv.toString('base64'),
-    tag: cipher.getAuthTag().toString('base64'),
-    data: data.toString('base64'),
-  });
-}
-
-function openAiEnvelope(obj: Record<string, unknown>, key: Buffer | null, aad: Buffer): string {
-  if (!key) {
-    throw new CodexSubscriptionError('AI_CREDENTIAL_KEY_MISSING', '缺少 AI 凭据解密密钥，无法读取加密凭据', 503);
-  }
-  const iv = decodeStrictBase64(obj.iv, 12);
-  const tag = decodeStrictBase64(obj.tag, 16);
-  const data = decodeStrictBase64(obj.data);
-  if (
-    obj.v !== 2
-    || obj.aad !== true
-    || !iv
-    || !tag
-    || !data
-    || Object.keys(obj).some((k) => !ENVELOPE_KEYS.has(k))
-  ) {
-    throw new CodexSubscriptionError('AI_SUBSCRIPTION_CREDENTIAL_UNAVAILABLE', 'ChatGPT 订阅凭据已损坏或格式无效', 503);
-  }
-  try {
-    const decipher = createDecipheriv('aes-256-gcm', key, iv);
-    decipher.setAAD(aad);
-    decipher.setAuthTag(tag);
-    return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
-  } catch {
-    throw new CodexSubscriptionError('AI_SUBSCRIPTION_CREDENTIAL_UNAVAILABLE', 'ChatGPT 订阅凭据无法解密，请检查密钥配置', 503);
-  }
-}
-
-function ensurePrivateDir(dir: string) {
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const st = fs.lstatSync(dir);
-  if (st.isSymbolicLink() || !st.isDirectory()) {
-    const err = new Error('AI credential directory must not be a symlink') as NodeJS.ErrnoException;
-    err.code = 'ELOOP';
-    throw err;
-  }
-  fs.chmodSync(dir, 0o700);
-}
-
-function rejectSymlinkTarget(target: string) {
-  try {
-    if (fs.lstatSync(target).isSymbolicLink()) {
-      const err = new Error('AI credential file must not be a symlink') as NodeJS.ErrnoException;
-      err.code = 'ELOOP';
-      throw err;
-    }
-  } catch (err: any) {
-    if (err?.code !== 'ENOENT') throw err;
-  }
-}
-
-function readFileNoFollow(file: string): string {
-  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
-  try {
-    const st = fs.fstatSync(fd);
-    if (!st.isFile()) {
-      const err = new Error('AI credential path is not a regular file') as NodeJS.ErrnoException;
-      err.code = 'EINVAL';
-      throw err;
-    }
-    return fs.readFileSync(fd, 'utf8');
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
-function writeAtomicNoFollow(dir: string, target: string, content: string) {
-  ensurePrivateDir(dir);
-  rejectSymlinkTarget(target);
-  const temp = `${target}.${randomUUID()}.tmp`;
-  let fd: number | undefined;
-  let renamed = false;
-  try {
-    fd = fs.openSync(
-      temp,
-      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW,
-      0o600,
-    );
-    fs.fchmodSync(fd, 0o600);
-    fs.writeFileSync(fd, content, 'utf8');
-    fs.fsyncSync(fd);
-    fs.closeSync(fd);
-    fd = undefined;
-    fs.renameSync(temp, target);
-    renamed = true;
-  } finally {
-    if (fd !== undefined) {
-      try { fs.closeSync(fd); } catch { /* ignore close error */ }
-    }
-    if (!renamed) {
-      try { fs.unlinkSync(temp); } catch { /* Atomic rename already removed the temporary path. */ }
-    }
-  }
+function isValidCodexCredentials(data: any): data is CodexCredentials {
+  return data?.version === 1
+    && data.provider === 'codex'
+    && typeof data.accessToken === 'string'
+    && typeof data.refreshToken === 'string';
 }
 
 export class CodexSubscriptionService {
@@ -325,7 +206,7 @@ export class CodexSubscriptionService {
   readonly reasoning: CodexReasoningEffort;
 
   constructor(options: CodexSubscriptionOptions = {}) {
-    this.dir = options.dir ?? (process.env.BAMBOOK_AI_SUBSCRIPTION_DIR?.trim() || path.resolve(__dirname, '../../private/ai-subscriptions'));
+    this.dir = path.resolve(options.dir ?? (process.env.BAMBOOK_AI_SUBSCRIPTION_DIR?.trim() || path.resolve(__dirname, '../../private/ai-subscriptions')));
     this.fetchImpl = options.fetch ?? ((...args) => aiFetch(...args));
     this.now = options.now ?? Date.now;
     this.schedule = options.schedule ?? ((fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; });
@@ -338,9 +219,16 @@ export class CodexSubscriptionService {
   }
 
   private credentialKey(): Buffer | null {
-    return parseAiCredentialKey(
-      this.explicitCredentialKey !== undefined ? this.explicitCredentialKey : process.env.MIST_AI_CREDENTIAL_KEY,
-    );
+    try {
+      return parseAiCredentialKey(
+        this.explicitCredentialKey !== undefined ? this.explicitCredentialKey : process.env.MIST_AI_CREDENTIAL_KEY,
+      );
+    } catch (err) {
+      if (err instanceof CredentialStorageError) {
+        throw new CodexSubscriptionError(err.code, err.message, 503);
+      }
+      throw err;
+    }
   }
 
   private userAgent() {
@@ -366,13 +254,7 @@ export class CodexSubscriptionService {
       raw = readFileNoFollow(this.file(subject));
     } catch (err: any) {
       if (err?.code === 'ENOENT') return null;
-      if (err?.code === 'ELOOP' || err?.code === 'EINVAL') {
-        throw new CodexSubscriptionError('AI_SUBSCRIPTION_CREDENTIAL_UNAVAILABLE', 'ChatGPT 订阅凭据文件异常，已拒绝读取', 503);
-      }
-      if (key) {
-        throw new CodexSubscriptionError('AI_SUBSCRIPTION_CREDENTIAL_UNAVAILABLE', 'ChatGPT 订阅凭据文件无法读取，请检查服务器配置', 503);
-      }
-      return null;
+      throw new CodexSubscriptionError('AI_SUBSCRIPTION_CREDENTIAL_UNAVAILABLE', 'ChatGPT 订阅凭据文件异常，已拒绝读取', 503);
     }
     let parsed: any;
     try {
@@ -383,24 +265,41 @@ export class CodexSubscriptionService {
       }
       return null;
     }
-    let data: any;
     if (isEncryptedEnvelopeCandidate(parsed)) {
-      const plaintext = openAiEnvelope(parsed, key, this.aad(subject));
+      let plaintext: string;
+      try {
+        plaintext = openAiEnvelope(parsed, key, this.aad(subject));
+      } catch (err) {
+        if (err instanceof CredentialStorageError) {
+          const code = err.code === 'AI_CREDENTIAL_KEY_MISSING' ? err.code : 'AI_SUBSCRIPTION_CREDENTIAL_UNAVAILABLE';
+          const message = err.code === 'AI_CREDENTIAL_KEY_MISSING'
+            ? err.message
+            : 'ChatGPT 订阅凭据已损坏或无法解密，请检查密钥配置';
+          throw new CodexSubscriptionError(code, message, 503);
+        }
+        throw err;
+      }
+      let data: any;
       try {
         data = JSON.parse(plaintext);
       } catch {
         throw new CodexSubscriptionError('AI_SUBSCRIPTION_CREDENTIAL_UNAVAILABLE', 'ChatGPT 订阅凭据内容已损坏', 503);
       }
-    } else {
-      data = parsed;
-      if (key && data?.version === 1 && data.provider === 'codex' && typeof data.accessToken === 'string' && typeof data.refreshToken === 'string') {
-        console.warn('[codexSubscription] loaded legacy plaintext credential file; re-save with MIST_AI_CREDENTIAL_KEY to encrypt');
+      if (!isValidCodexCredentials(data)) {
+        throw new CodexSubscriptionError('AI_SUBSCRIPTION_CREDENTIAL_UNAVAILABLE', 'ChatGPT 订阅凭据内容无效或已损坏', 503);
       }
-    }
-    if (data?.version === 1 && data.provider === 'codex' && typeof data.accessToken === 'string' && typeof data.refreshToken === 'string') {
       return data;
     }
-    return null;
+    if (!isValidCodexCredentials(parsed)) {
+      if (key) {
+        throw new CodexSubscriptionError('AI_SUBSCRIPTION_CREDENTIAL_UNAVAILABLE', 'ChatGPT 订阅凭据内容无效或已损坏', 503);
+      }
+      return null;
+    }
+    if (key) {
+      console.warn('[codexSubscription] loaded legacy plaintext credential file; re-save with MIST_AI_CREDENTIAL_KEY to encrypt');
+    }
+    return parsed;
   }
 
   private disconnectEpoch(subject: string): number {
@@ -436,7 +335,11 @@ export class CodexSubscriptionService {
     this.disconnectEpochs.set(subject, this.disconnectEpoch(subject) + 1);
     this.refreshing.delete(subject);
     for (const session of [...this.logins.values()]) if (session.subject === subject) this.cancel(session);
-    try { fs.rmSync(this.file(subject), { force: true }); } catch { /* ignore */ }
+    try {
+      unlinkSafeNoFollow(this.dir, this.file(subject));
+    } catch (err: any) {
+      throw new CodexSubscriptionError('AI_SUBSCRIPTION_CREDENTIAL_UNAVAILABLE', 'ChatGPT 订阅凭据文件异常，已拒绝删除', 503);
+    }
     return this.status(subject);
   }
 

@@ -1,6 +1,7 @@
-import { randomBytes } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { createCipheriv, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
-import { mkdtempSync, rmSync, statSync, readdirSync, readFileSync, writeFileSync, symlinkSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, statSync, readdirSync, readFileSync, writeFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -232,11 +233,75 @@ describe('CodexSubscriptionService O_NOFOLLOW and optional encryption envelope',
     expect(() => (svc as any).write('platform', makeCreds('tok-new', 'ref-new'))).toThrowError(expect.objectContaining({ code: 'ELOOP' }));
     expect(readFileSync(decoy, 'utf8')).toContain('tok-decoy');
 
-    // Symlink directory must also be rejected on write
+    // Symlink directory must also be rejected on write, read, and disconnect (including trailing slash)
     const symlinkDir = path.join(outsideDir, 'link-dir');
     symlinkSync(dir, symlinkDir);
-    const svcLinkDir = new CodexSubscriptionService({ dir: symlinkDir, enabled: true, credentialKey: '' });
+    const svcLinkDir = new CodexSubscriptionService({ dir: `${symlinkDir}/`, enabled: true, credentialKey: '' });
     expect(() => (svcLinkDir as any).write('platform', makeCreds('tok-dir', 'ref-dir'))).toThrowError(expect.objectContaining({ code: 'ELOOP' }));
+    expect(() => svcLinkDir.status('platform')).toThrow(CodexSubscriptionError);
+    expect(() => svcLinkDir.disconnect('platform')).toThrow(CodexSubscriptionError);
+  });
+
+  it('rejects FIFO without blocking and rejects directory targets on read/write (B1/B3)', () => {
+    const dir = makeDir();
+    const svc = new CodexSubscriptionService({ dir, enabled: true, credentialKey: '' });
+    const targetFile = (svc as any).file('platform');
+
+    // FIFO target: O_NONBLOCK ensures read returns immediately and rejects
+    execFileSync('mkfifo', [targetFile]);
+    expect(() => svc.status('platform')).toThrow(CodexSubscriptionError);
+    expect(() => (svc as any).write('platform', makeCreds('tok-fifo', 'ref-fifo'))).toThrowError(expect.objectContaining({ code: 'EINVAL' }));
+    rmSync(targetFile, { force: true });
+
+    // Directory target: rejected on both read and write
+    mkdirSync(targetFile, { mode: 0o700 });
+    expect(() => svc.status('platform')).toThrow(CodexSubscriptionError);
+    expect(() => (svc as any).write('platform', makeCreds('tok-dir', 'ref-dir'))).toThrowError(expect.objectContaining({ code: 'EINVAL' }));
+  });
+
+  it('fails closed on any non-ENOENT read error and invalid decrypted schema (B1/S3)', () => {
+    const dir = makeDir();
+    const keyHex = randomBytes(32).toString('hex');
+    const key = Buffer.from(keyHex, 'hex');
+    const svcNoKey = new CodexSubscriptionService({ dir, enabled: true, credentialKey: '' });
+
+    // Non-ENOENT filesystem error (e.g. ENXIO / EOPNOTSUPP) fails closed even without key
+    vi.spyOn(fs, 'openSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error(`/secret/path/${dir}/cred.json`), { code: 'ENXIO' });
+    });
+    expect(() => svcNoKey.status('platform')).toThrow(expect.objectContaining({ code: 'AI_SUBSCRIPTION_CREDENTIAL_UNAVAILABLE', status: 503 }));
+
+    // Validly encrypted payload with invalid CodexCredentials schema fails closed (S3)
+    vi.stubEnv('MIST_AI_CREDENTIAL_KEY', keyHex);
+    const svcKey = new CodexSubscriptionService({ dir, enabled: true });
+    const targetFile = (svcKey as any).file('platform');
+    const iv = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
+    cipher.setAAD((svcKey as any).aad('platform'));
+    const data = Buffer.concat([cipher.update(JSON.stringify({ version: 1, provider: 'wrong' }), 'utf8'), cipher.final()]);
+    writeFileSync(targetFile, JSON.stringify({ v: 2, aad: true, iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), data: data.toString('base64') }), { mode: 0o600 });
+    expect(() => svcKey.status('platform')).toThrow(expect.objectContaining({ code: 'AI_SUBSCRIPTION_CREDENTIAL_UNAVAILABLE', status: 503 }));
+
+    // Non-envelope invalid schema with key configured also fails closed (S3)
+    writeFileSync(targetFile, JSON.stringify({ version: 1, provider: 'codex' }), { mode: 0o600 });
+    expect(() => svcKey.status('platform')).toThrow(expect.objectContaining({ code: 'AI_SUBSCRIPTION_CREDENTIAL_UNAVAILABLE', status: 503 }));
+  });
+
+  it('does not call unlinkSync when temp file creation fails and sanitizes native fs errors (S1/NIT-1)', () => {
+    const dir = makeDir();
+    const svc = new CodexSubscriptionService({ dir, enabled: true, credentialKey: '' });
+    const unlinkSpy = vi.spyOn(fs, 'unlinkSync');
+    vi.spyOn(fs, 'openSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error(`EACCES: permission denied, open '${dir}/secret.tmp'`), { code: 'EACCES' });
+    });
+    try {
+      (svc as any).write('platform', makeCreds('tok', 'ref'));
+      expect.unreachable('should throw');
+    } catch (err: any) {
+      expect(err.code).toBe('EACCES');
+      expect(err.message).not.toContain(dir);
+    }
+    expect(unlinkSpy).not.toHaveBeenCalled();
   });
 
   it('encrypts with AES-256-GCM + AAD when MIST_AI_CREDENTIAL_KEY is set (hex and base64) and fsyncs atomically', () => {
@@ -354,7 +419,13 @@ describe('CodexSubscriptionService O_NOFOLLOW and optional encryption envelope',
     const cases = [
       { ...valid, data: Buffer.from('tampered-bytes-123').toString('base64') },
       { ...valid, tag: Buffer.alloc(16, 0xaa).toString('base64') },
+      { ...valid, tag: Buffer.alloc(12, 0xaa).toString('base64') }, // short GCM tag (B4/S4)
+      { ...valid, tag: Buffer.alloc(17, 0xaa).toString('base64') }, // oversized GCM tag
+      { ...valid, iv: Buffer.alloc(11, 0xbb).toString('base64') },  // short GCM IV
+      { ...valid, iv: Buffer.alloc(16, 0xbb).toString('base64') },  // wrong GCM IV length
       { ...valid, aad: false },
+      { v: 2, iv: valid.iv, tag: valid.tag, data: valid.data }, // missing aad
+      { version: 1, provider: 'codex', accessToken: 't', refreshToken: 'r', v: 1 }, // v:1 mixed with envelope field
       { ...valid, v: 3 },
       { ...valid, extra: true },
     ];
@@ -372,16 +443,31 @@ describe('CodexSubscriptionService O_NOFOLLOW and optional encryption envelope',
     vi.stubEnv('MIST_AI_CREDENTIAL_KEY', '');
     expect(() => (svc as any).read('platform')).toThrow(expect.objectContaining({ code: 'AI_CREDENTIAL_KEY_MISSING', status: 503 }));
 
-    // Invalid key format fails closed without echoing the key
-    const badKey = 'not-a-valid-32-byte-key-secret-value';
-    vi.stubEnv('MIST_AI_CREDENTIAL_KEY', badKey);
-    try {
-      (svc as any).read('platform');
-      expect.unreachable('should throw');
-    } catch (err) {
-      expect(err).toBeInstanceOf(CodexSubscriptionError);
-      expect((err as CodexSubscriptionError).code).toBe('INVALID_AI_CREDENTIAL_KEY');
-      expect((err as CodexSubscriptionError).message).not.toContain(badKey);
+    // Invalid key formats fail closed (whitespace-only, leading/trailing whitespace, truncated, non-canonical base64)
+    const validHex = randomBytes(32).toString('hex');
+    const validB64 = randomBytes(32).toString('base64');
+    // Flip non-zero padding bits in penultimate char of valid 44-char base64 ending in '='
+    const b64Chars = Array.from(validB64);
+    b64Chars[42] = b64Chars[42] === 'B' ? 'C' : 'B';
+    const nonCanonicalB64 = b64Chars.join('');
+    for (const badKey of [
+      'not-a-valid-32-byte-key-secret-value',
+      '   ',
+      ` ${validHex}`,
+      `${validHex}\n`,
+      validHex.slice(0, 62),
+      validB64.slice(0, 43),
+      nonCanonicalB64,
+    ]) {
+      vi.stubEnv('MIST_AI_CREDENTIAL_KEY', badKey);
+      try {
+        (svc as any).read('platform');
+        expect.unreachable(`should throw for key: ${JSON.stringify(badKey)}`);
+      } catch (err) {
+        expect(err).toBeInstanceOf(CodexSubscriptionError);
+        expect((err as CodexSubscriptionError).code).toBe('INVALID_AI_CREDENTIAL_KEY');
+        if (badKey.trim()) expect((err as CodexSubscriptionError).message).not.toContain(badKey.trim());
+      }
     }
   });
 });
