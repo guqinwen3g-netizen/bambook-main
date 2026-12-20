@@ -9,7 +9,8 @@ import { applyMistCommand, createMistState, type MistState } from '../../../../s
 import { Nav } from '../nav';
 const store = vi.hoisted(() => ({ state: null as MistState | null, loading: false, error: '', workspace:{id:'a',ownerId:'sales'} as {id:string;ownerId?:string;revision?:number}, run: vi.fn() }));
 vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => store }));
-vi.mock('../runtime/auth', () => { const useMistSession = () => ({ status: 'authenticated', sessionKey: 's', user: { id: 'sales', displayName: '业务员甲' }, hasPermission: () => true }); return { useMistSession, useOptionalMistSession: useMistSession }; });
+const sessionState = vi.hoisted(() => ({ sensitiveProfit: true }));
+vi.mock('../runtime/auth', () => { const useMistSession = () => ({ status: 'authenticated', sessionKey: 's', user: { id: 'sales', displayName: '业务员甲' }, hasPermission: (p?: string) => p === 'sensitive:profit' ? sessionState.sensitiveProfit : true }); return { useMistSession, useOptionalMistSession: useMistSession }; });
 import { OrderCreatePage } from './OrderCreatePage';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -36,7 +37,7 @@ async function enterLine(qty: string, price: string) {
 }
 function amount(label: string) { return getByText(host, label, { selector: 'dt' }).nextElementSibling?.textContent; }
 beforeEach(() => {
-  sequence = 0; store.workspace={id:'a',ownerId:'sales'}; store.state = createMistState(context, 'empty');
+  sequence = 0; sessionState.sensitiveProfit = true; store.workspace={id:'a',ownerId:'sales'}; store.state = createMistState(context, 'empty');
   store.state.customers.push({ id: 'customer-a', code: 'C-A', name: '客户甲', country: '', city: '', industry: '', owner: '业务员甲', grade: 'A', currency: 'USD', terms: '', incoterm: '', categories: '', creditLimit: 0, since: '2026-01-01' });
   store.run.mockReset(); go.mockReset();
   store.run.mockImplementation(async command => {
@@ -813,4 +814,38 @@ it('W147 S2: on a single mounted instance omits expectedRevision while consumed,
   await act(async () => getByRole(host, 'button', { name: '创建订单草稿' }).click());
   expect(store.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'order.create' }), { expectedRevision: 12 });
   expect(go).toHaveBeenCalledWith('orders/detail', 'ord-w147-no-regress', { customerId: 'customer-b', section: 'garment' });
+});
+
+it('W177: hides internalSupply markupPercent and omits it from order.create when lacking sensitive:profit', async () => {
+  sessionState.sensitiveProfit = false;
+  store.state!.members = [{ userId: 'garment-owner', name: '成衣负责人', addedBy: 'sales', addedByName: '业务员甲', addedAt: context.now }];
+  store.state!.memberGroups = [{ userId: 'garment-owner', name: '成衣负责人', groups: ['garment'], updatedAt: context.now, updatedBy: 'sales' }];
+  act(() => root.unmount());
+  root = createRoot(host);
+  act(() => root.render(<MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'orders/new', customerId: 'customer-a' }, go, openAI: vi.fn(), theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn() }}><OrderCreatePage /></Nav.Provider></ToastProvider></MistRoot>));
+
+  const select = async (name: string, value: string) => {
+    const node = getByRole(host, 'combobox', { name }) as HTMLSelectElement;
+    await act(async () => { node.value = value; node.dispatchEvent(new Event('change', { bubbles: true })); });
+  };
+  await select('订单类型', 'fabric');
+  await select('订单用途', 'internal');
+  await act(async () => getByRole(host, 'checkbox', { name: '供给成衣订单' }).click());
+
+  const markupInput = getByLabelText(host, '内部加成率') as HTMLInputElement;
+  expect(markupInput.value).toBe('已隐藏');
+  expect(markupInput.disabled).toBe(true);
+
+  await select('成衣接收负责人', 'garment-owner');
+  input('内部用途', '成衣用料');
+  await enterLine('100', '20');
+  await next();
+  input('交期', '2099-01-30');
+  await next();
+  await next();
+  store.run.mockResolvedValue({ result: { orderId: 'internal-fabric-w177' } });
+  await act(async () => getByRole(host, 'button', { name: '创建订单草稿' }).click());
+  const sent = store.run.mock.calls[0][0];
+  expect(sent.type).toBe('order.create');
+  expect('markupPercent' in sent.payload.governance.internalSupply).toBe(false);
 });

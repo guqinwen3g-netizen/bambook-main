@@ -863,4 +863,70 @@ describe('W177 internalSupply.markupPercent write-side governance guards', () =>
     ).toThrowError(expect.objectContaining({ code: 'FORBIDDEN', status: 403 }));
     expect(f.state).toEqual(before);
   });
+
+  it('rejects falsy/non-record internalSupply (false, "", 0, []) on draft, rejected, approved->changeDraft and normalize', () => {
+    const f = internalFixture();
+    const invalidValues: unknown[] = [false, '', 0, []];
+
+    // 1) Draft state with configured markupPercent -> 403 FORBIDDEN, state untouched
+    const draftBefore = structuredClone(f.state);
+    for (const badSupply of invalidValues) {
+      expect(() =>
+        f.run({
+          type: 'order.governance.saveDraft',
+          payload: {
+            orderId: 'fab-order',
+            input: { ...f.strippedContract(), internalSupply: badSupply as any },
+          },
+        }, f.salesCtx),
+      ).toThrowError(expect.objectContaining({ code: 'FORBIDDEN', status: 403 }));
+      expect(f.state).toEqual(draftBefore);
+    }
+
+    // 2) Rejected state with configured markupPercent -> 403 FORBIDDEN, state untouched
+    f.run({ type: 'order.governance.submit', payload: { orderId: 'fab-order' } }, f.salesCtx);
+    f.run({ type: 'order.governance.decide', payload: { id: 'fab-order', decision: 'rejected', note: '退回核对' } }, f.leaderCtx);
+    const rejectedBefore = structuredClone(f.state);
+    for (const badSupply of invalidValues) {
+      expect(() =>
+        f.run({
+          type: 'order.governance.saveDraft',
+          payload: {
+            orderId: 'fab-order',
+            input: { ...f.strippedContract(), internalSupply: badSupply as any },
+          },
+        }, f.salesCtx),
+      ).toThrowError(expect.objectContaining({ code: 'FORBIDDEN', status: 403 }));
+      expect(f.state).toEqual(rejectedBefore);
+    }
+
+    // 3) Approved state -> changeDraft with configured markupPercent -> 403 FORBIDDEN, state untouched
+    f.run({
+      type: 'order.governance.saveDraft',
+      payload: { orderId: 'fab-order', input: f.strippedContract({ internalPurpose: '重新提交' }) },
+    }, f.salesCtx);
+    f.run({ type: 'order.governance.submit', payload: { orderId: 'fab-order' } }, f.salesCtx);
+    f.run({ type: 'order.governance.decide', payload: { id: 'fab-order', decision: 'approved', note: '通过' } }, f.leaderCtx);
+    const approvedBefore = structuredClone(f.state);
+    for (const badSupply of invalidValues) {
+      expect(() =>
+        f.run({
+          type: 'order.governance.saveDraft',
+          payload: {
+            orderId: 'fab-order',
+            input: { ...f.strippedContract(), internalSupply: badSupply as any },
+            reason: '试图抹除',
+          },
+        }, f.salesCtx),
+      ).toThrowError(expect.objectContaining({ code: 'FORBIDDEN', status: 403 }));
+      expect(f.state).toEqual(approvedBefore);
+    }
+
+    // 4) Even with sensitive:profit (or createOrderGovernance), non-record internalSupply fails VALIDATION
+    for (const badSupply of invalidValues) {
+      expect(() =>
+        createOrderGovernance(f.financeCtx, { ...f.baseContract, internalSupply: badSupply as any }),
+      ).toThrowError(expect.objectContaining({ code: 'VALIDATION' }));
+    }
+  });
 });

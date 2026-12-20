@@ -2277,4 +2277,40 @@ describe('W177 internalSupply.markupPercent read-side redaction', () => {
     expect((profitView.agentProposals![1].command as any).payload.input.internalSupply.markupPercent).toBe(18);
     expect((profitView.agentProposals![2].command as any).payload.command.payload.governance.internalSupply.markupPercent).toBe(9.5);
   });
+
+  it('sanitizes malformed summary and invalid command type even when payload has no markupPercent, and checks helper exports', async () => {
+    const { hasExplicitInternalSupplyMarkup, maskInternalSupplyMarkupInput } = await import('./access');
+    const state = empty();
+    state.agentProposals = [
+      {
+        id: 'p-bad-summary',
+        ownerId: 'u-sales',
+        owner: '面料业务',
+        state: 'pending',
+        createdAt: '2026-10-01T00:00:00Z',
+        summary: { bad: 1 } as any,
+        command: { type: 'order.create', payload: { type: 'fabric', governance: { kind: 'internal' } } },
+      },
+      {
+        id: 'p-bad-type',
+        ownerId: 'u-sales',
+        owner: '面料业务',
+        state: 'pending',
+        createdAt: '2026-10-01T00:00:00Z',
+        summary: ['normal'],
+        command: { type: '   ', payload: { note: 'ok' } },
+      },
+    ];
+    const out = projectState(state, actor(['orders:read', 'orders:write'], 'u-sales'), empty, 'owner').state.agentProposals!;
+    expect(out[0].summary).toEqual([]);
+    expect(out[1]).not.toBe(state.agentProposals[1]);
+    expect(out[1].command).toEqual({ type: '   ', payload: { note: 'ok' } });
+
+    expect(hasExplicitInternalSupplyMarkup({ type: 'order.create', payload: { governance: { internalSupply: { group: 'garment', receiverId: 'r', markupPercent: 0 } } } })).toBe(true);
+    expect(hasExplicitInternalSupplyMarkup({ type: 'order.governance.saveDraft', payload: { input: { internalSupply: { group: 'garment', receiverId: 'r', markupPercent: null } } } })).toBe(true);
+    expect(hasExplicitInternalSupplyMarkup({ type: 'order.create', payload: { governance: { internalSupply: { group: 'garment', receiverId: 'r' } } } })).toBe(false);
+    expect(maskInternalSupplyMarkupInput('order.create', { governance: { internalSupply: { group: 'garment', receiverId: 'r', markupPercent: 12.5 } } })).toEqual({
+      governance: { internalSupply: { group: 'garment', receiverId: 'r' } },
+    });
+  });
 });

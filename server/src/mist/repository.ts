@@ -39,7 +39,7 @@ const REVIEW_COMMAND_BY_KIND = {
 const REVIEW_KIND_BY_COMMAND = new Map<string,MistReviewTask['kind']>(Object.entries(REVIEW_COMMAND_BY_KIND).map(([kind,type])=>[type,kind as MistReviewTask['kind']]));
 import { hasScope } from '../auth/permissionService';
 import {readFileTextWindow} from './agentFileWindow';
-import { isMember, isOwner, memberIds, members, MEMBER_PERSONAL_COMMANDS, projectState, projectShipmentReleaseGates, canReadTarget, canHandleTask, isTaxBaseCommand, maskTaxBaseText, type MistWorkspaceAccess, type MistMemberLog } from './access';
+import { isMember, isOwner, memberIds, members, MEMBER_PERSONAL_COMMANDS, projectState, projectShipmentReleaseGates, canReadTarget, canHandleTask, isTaxBaseCommand, maskTaxBaseText, hasExplicitInternalSupplyMarkup, unwrapProposalCommand, type MistWorkspaceAccess, type MistMemberLog } from './access';
 import { prepareFilePrivacy, restrictedSensitiveFiles, restrictedUploadContent, type FilePrivacyContext } from './filePrivacy';
 import { payablesCommandPermissions, financialDisposalViews, effectivePaymentRequestReviewers, type PaymentTierAuthority } from '../shared/mistPayables';
 import { MIST_FINANCE_SCOPES } from '../shared/mistFinancePermissions';
@@ -565,7 +565,20 @@ export class MistRepository {
     if(command?.type.startsWith('development.incoming.'))await this.authorize(db,prior,'products:read');
     if(command?.type.startsWith('development.reference.'))await this.authorize(db,prior,'products:read');
     if(command?.type.startsWith('development.task.')||command?.type==='development.close')await this.authorize(db,prior,'products:read');
+    if (hasExplicitInternalSupplyMarkup(command as { type?: unknown; payload?: unknown })) {
+      try { await this.authorize(db, prior, 'sensitive:profit'); } catch (error) {
+        if (error instanceof MistApiError && error.status === 403) fail('FORBIDDEN', '无权设置或修改内部加成率', 403);
+        throw error;
+      }
+    }
     if(command?.type==='agent.proposal.create'){
+      const unwrapped=unwrapProposalCommand(command.type,command.payload);
+      if(!unwrapped.invalid&&!unwrapped.tooDeep&&hasExplicitInternalSupplyMarkup({type:unwrapped.targetType,payload:unwrapped.targetPayload})){
+        try { await this.authorize(db, prior, 'sensitive:profit'); } catch (error) {
+          if (error instanceof MistApiError && error.status === 403) fail('FORBIDDEN', '无权设置或修改内部加成率', 403);
+          throw error;
+        }
+      }
       const original=command.payload?.command;
       if(original&&typeof original.type==='string'&&!original.type.startsWith('agent.')&&original.payload&&typeof original.payload==='object'&&!Array.isArray(original.payload)){
         if(SEAL_COMMANDS.includes(original.type)||requestsSeal(original)){

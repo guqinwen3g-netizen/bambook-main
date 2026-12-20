@@ -831,4 +831,41 @@ it('W177: marks internal supply markup hidden and avoids silent inflated margins
   expect(host.querySelector('[data-internal-markup-hidden]')).toBeNull();
   const authMarginStat = [...host.querySelectorAll('.mist-stat')].find(n => n.textContent?.includes('实际毛利'));
   expect(authMarginStat?.textContent).not.toContain('已隐藏');
+
+  // Direct caller passing UNMASKED state (with markupPercent=10 & internalSale & mk: cost line) + profitHidden={true}
+  // must STILL strip mk: rows and hide internalSale in drawer!
+  const { financialMaterialCostBasis } = await import('../../../../../server/src/shared/mistInternalFabric');
+  const unmaskedBasis = [
+    ...financialMaterialCostBasis(state).filter(row => row.purchaseId !== 'po-fab-src'),
+    { purchaseId: 'po-fab-src', weights: [{ orderId: 'gar-recv', weight: '1' }] },
+  ];
+  act(() => root.unmount());
+  root = createRoot(host);
+  act(() =>
+    root.render(
+      <MistRoot>
+        <ToastProvider>
+          <OrderActualCostPanel state={state} asOf="2026-10-18" canWrite={false} busy={false} run={run} profitHidden materialCostBasis={unmaskedBasis} />
+        </ToastProvider>
+      </MistRoot>,
+    ),
+  );
+  const unmaskedTable = getByRole(host, 'table', { name: '订单实际核算' });
+  const garRow2 = [...unmaskedTable.querySelectorAll('[role="row"]')].find(r => r.textContent?.includes('SO-G-RECV-1'))!;
+  await click(garRow2);
+  const garDetail2 = document.querySelector('[data-order-cost-detail="gar-recv"]') as HTMLElement;
+  expect(garDetail2.textContent).not.toContain('面料组利润');
+  expect(garDetail2.textContent).not.toContain('加成 10%');
+  expect(garDetail2.textContent).toContain('内部加成率');
+  expect(garDetail2.textContent).toContain('已隐藏');
+
+  await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+  const fabRow2 = [...unmaskedTable.querySelectorAll('[role="row"]')].find(r => r.textContent?.includes('SO-F-INT-1'))!;
+  await click(fabRow2);
+  const fabDetail2 = document.querySelector('[data-order-cost-detail="int-fab-src"]') as HTMLElement;
+  expect(fabDetail2.textContent).not.toContain('内部收入');
+  expect(fabDetail2.textContent).not.toContain('内部利润');
+  expect(fabDetail2.textContent).not.toContain('10%');
+  expect(fabDetail2.textContent).toContain('内部加成率');
+  expect(fabDetail2.textContent).toContain('已隐藏');
 });

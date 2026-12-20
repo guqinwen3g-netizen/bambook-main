@@ -73,6 +73,7 @@ function normalize(input:Partial<OrderGovernanceInput>|undefined):OrderGovernanc
  if(i.confirmationEmailIds!==undefined&&(!Array.isArray(i.confirmationEmailIds)||i.confirmationEmailIds.length>100))fail('确认邮件格式无效');
  const confirmationEmailIds=[...new Set((i.confirmationEmailIds||[]).map(id=>text(id,'邮件ID',true,200)))];
  if(confirmationEmailIds.length>20)fail('确认邮件最多关联 20 封');
+ if(i.internalSupply!==undefined&&i.internalSupply!==null&&!isRecord(i.internalSupply))fail('内部面料接收方无效');
  if(i.internalSupply&&((i.kind||'external')!=='internal'||i.internalSupply.group!=='garment'||typeof i.internalSupply.receiverId!=='string'||!i.internalSupply.receiverId.trim()))fail('内部面料接收方无效');
  const markup=i.internalSupply?.markupPercent;if(markup!=null&&(typeof markup!=='number'||!Number.isFinite(markup)||markup<0||markup>100||!/^\d+(?:\.\d{1,2})?$/.test(String(markup))))fail('内部加成率须为 0–100，最多两位小数');
  return{...(i.internalSupply?{internalSupply:{group:'garment' as const,receiverId:i.internalSupply.receiverId,...(markup!=null?{markupPercent:markup}:{})}}:{}),kind:i.kind||'external',poNumber:text(i.poNumber||'','PO/合同号'),confirmationFileIds:[...new Set((i.confirmationFileIds||[]).map(id=>text(id,'附件ID',true,200)))],...(confirmationEmailIds.length?{confirmationEmailIds}:{}),internalPurpose:text(i.internalPurpose||'','内部用途'),receiver:text(i.receiver||'','接收团队或负责人'),paymentMethod:i.paymentMethod||'TT',depositPercent:i.depositPercent??null,paymentNote:text(i.paymentNote||'','付款条款'),incoterm:text(i.incoterm||'','贸易术语'),deliveryPlace:text(i.deliveryPlace||'','指定地点'),...tolerance(i),...(i.quantityBasis?{quantityBasis:i.quantityBasis,quantityBasisNote:text(i.quantityBasisNote,'数量依据',true)}:{}),...(i.preShipmentPercent!=null?{preShipmentPercent:i.preShipmentPercent}:{})};
@@ -263,7 +264,7 @@ export function applyOrderGovernanceCommand(root:MistState,command:OrderGovernan
   if(!canEditMarkup){
    const rawSupply=isRecord(p.input.internalSupply)?p.input.internalSupply:undefined;
    if(rawSupply&&hasOwnKey(rawSupply,'markupPercent')&&rawSupply.markupPercent!==undefined)throw new MistCommandError('FORBIDDEN','无权修改内部加成率',403);
-   if(existingMarkup!=null&&p.input.internalSupply==null)throw new MistCommandError('FORBIDDEN','当前订单已配置内部加成率，无权取消内部供料',403);
+   if(existingMarkup!=null&&!rawSupply)throw new MistCommandError('FORBIDDEN','当前订单已配置内部加成率，无权取消内部供料',403);
    if(existingMarkup!=null&&rawSupply)effectiveInput={...p.input,internalSupply:{...rawSupply,markupPercent:existingMarkup} as OrderGovernanceInput['internalSupply']};
   }
   const contract=normalizeInternalSupply(normalize(effectiveInput),{type:order.type,ownerId:p.orderPatch?.ownerId??order.ownerId},context);assertOrderPurposeChangeAllowed(root,order,contract);const existingEmailIds=new Set([...(g.contract.confirmationEmailIds||[]),...(g.changeDraft?.contract.confirmationEmailIds||[])]);idsExist(root,contract,context,existingEmailIds);

@@ -3091,4 +3091,47 @@ it('W177: hides internalSupply.markupPercent, omits it from save payload, and su
   const authMarkupInput = getByLabelText(authDlg, '内部加成率') as HTMLInputElement;
   expect(authMarkupInput.value).toBe('15');
   expect(authMarkupInput.disabled).toBe(false);
+
+  // OrderLineDialog and saveHeader must also omit markupPercent when lacking sensitive:profit
+  permissions.sensitiveProfit = false;
+  store.run.mockReset();
+  store.run.mockResolvedValue({ revision: 2, result: { orderId: 'fab-w177' } });
+  act(() => root.unmount());
+  root = createRoot(host);
+  render();
+  // saveHeader (编辑 dialog)
+  await act(async () => {
+    getByRole(host, 'button', { name: '编辑' }).click();
+  });
+  const editDlg = getByRole(document.body, 'dialog', { name: '编辑订单' });
+  await act(async () => {
+    const dueInput = editDlg.querySelector('input[type="date"]') as HTMLInputElement;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(dueInput, '2026-12-15');
+    dueInput.dispatchEvent(new Event('input', { bubbles: true }));
+    dueInput.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await act(async () => {
+    getByRole(editDlg, 'button', { name: '保存' }).click();
+  });
+  expect(store.run).toHaveBeenCalledTimes(1);
+  const headerCmd = store.run.mock.calls[0][0];
+  expect(headerCmd.type).toBe('order.governance.saveDraft');
+  expect('markupPercent' in headerCmd.payload.input.internalSupply).toBe(false);
+
+  // OrderLineDialog
+  store.run.mockReset();
+  store.run.mockResolvedValue({ revision: 2, result: { orderId: 'fab-w177' } });
+  const lineRow = [...host.querySelectorAll('[role="row"]')].find(r => r.textContent?.includes('精纺面料'))!;
+  await act(async () => { lineRow.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+  await act(async () => {
+    getByRole(document.body, 'button', { name: '编辑条目' }).click();
+  });
+  const lineDlg = getByRole(document.body, 'dialog', { name: '编辑订单条目' });
+  await act(async () => {
+    getByRole(lineDlg, 'button', { name: '保存条目' }).click();
+  });
+  expect(store.run).toHaveBeenCalledTimes(1);
+  const lineCmd = store.run.mock.calls[0][0];
+  expect(lineCmd.type).toBe('order.governance.saveDraft');
+  expect('markupPercent' in lineCmd.payload.input.internalSupply).toBe(false);
 });

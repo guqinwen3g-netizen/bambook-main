@@ -869,4 +869,46 @@ describe('Wave 29 Track 1 P1-1A: 平台任务控制面零整库 JSONB 读取与�
     await f.repo.releasePlatformTask(workerActor);
     expect(ownSpy).not.toHaveBeenCalled();
   });
+
+  it('W177: authorizes sensitive:profit upfront in authorizeCompoundCommand for direct and wrapped internalSupply.markupPercent', async () => {
+    const f = await setupCompanyFixture();
+    const { companyId, repo, salesA } = f;
+    const baseInput = {
+      kind: 'internal',
+      poNumber: '',
+      confirmationFileIds: [],
+      internalPurpose: '大货备料',
+      receiver: '成衣 / 接收人',
+      paymentMethod: 'OTHER',
+      depositPercent: 0,
+      paymentNote: '内部结算',
+      incoterm: 'EXW',
+      deliveryPlace: '仓库',
+      internalSupply: { group: 'garment', receiverId: 'sales-b', markupPercent: 12.5 },
+    };
+    const commands = [
+      { type: 'order.create', payload: { type: 'fabric', governance: baseInput } },
+      { type: 'order.governance.saveDraft', payload: { orderId: 'o-1', input: baseInput } },
+      {
+        type: 'agent.proposal.create',
+        payload: { command: { type: 'order.create', payload: { type: 'fabric', governance: { ...baseInput, internalSupply: { ...baseInput.internalSupply, markupPercent: 0 } } } } },
+      },
+      {
+        type: 'agent.proposal.create',
+        payload: { command: { type: 'order.governance.saveDraft', payload: { orderId: 'o-1', input: { ...baseInput, internalSupply: { ...baseInput.internalSupply, markupPercent: null } } } } },
+      },
+    ];
+    for (const cmd of commands) {
+      await expect(
+        (repo as any).authorizeCompoundCommand(db, { ...salesA, companyId }, cmd),
+      ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+    }
+    // With sensitive:profit, upfront authorization succeeds
+    auth.users.get('sales-a')!.permissions.push('sensitive:profit');
+    for (const cmd of commands) {
+      await expect(
+        (repo as any).authorizeCompoundCommand(db, { ...salesA, companyId }, cmd),
+      ).resolves.toBeUndefined();
+    }
+  });
 });

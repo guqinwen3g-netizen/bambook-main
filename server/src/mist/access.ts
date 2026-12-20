@@ -419,6 +419,30 @@ export const canReadQuotationCost = (actor: TokenPayload) => hasScope(actor, 'pr
 export const isProcurementPriceCommand = (type?: string) => typeof type === 'string' && (type.startsWith('fulfillment.procurement.') || type.startsWith('rfq.') || type === 'sourcing.purchase.transfer');
 const INTERNAL_SUPPLY_MARKUP_TEXT = /(?:内部(?:供料)?(?:加成|加价)(?:率|比例)?|markupPercent|internal\s+markup)\s*(?:[:：=]|为|是|调整为|至|→)?\s*-?\d+(?:\.\d+)?\s*%?/gi;
 const isInternalSupplyMarkupCommand = (type?: string) => type === 'order.create' || type === 'order.governance.saveDraft';
+export function hasExplicitInternalSupplyMarkup(command?: { type?: unknown; payload?: unknown }): boolean {
+  if (!command || typeof command.type !== 'string' || !isPlainObject(command.payload)) return false;
+  if (command.type === 'order.create') {
+    const gov = command.payload.governance;
+    const supply = isPlainObject(gov) ? gov.internalSupply : undefined;
+    return isPlainObject(supply) && Object.prototype.hasOwnProperty.call(supply, 'markupPercent') && supply.markupPercent !== undefined;
+  }
+  if (command.type === 'order.governance.saveDraft') {
+    const input = command.payload.input;
+    const supply = isPlainObject(input) ? input.internalSupply : undefined;
+    return isPlainObject(supply) && Object.prototype.hasOwnProperty.call(supply, 'markupPercent') && supply.markupPercent !== undefined;
+  }
+  return false;
+}
+export function maskInternalSupplyMarkupInput(type: string, payload: Record<string, unknown>): Record<string, unknown> {
+  if (!isPlainObject(payload)) return {};
+  const unwrapped = unwrapProposalCommand(type, payload);
+  const isInvalidType = typeof type !== 'string' || !type.trim();
+  const isProposalWrapper = type === 'agent.proposal.create';
+  const failClosed = unwrapped.tooDeep || unwrapped.invalid || isInvalidType;
+  if (!isInternalSupplyMarkupCommand(unwrapped.targetType) && !(failClosed && (isProposalWrapper || isInvalidType))) return payload;
+  const masked = stripInternalSupplyMarkupValue(payload);
+  return isPlainObject(masked) ? masked : {};
+}
 const maskInternalSupplyMarkupText = (text: string) => text.replace(INTERNAL_SUPPLY_MARKUP_TEXT, PROCUREMENT_PRICE_MASKED_TEXT);
 function stripInternalSupplyMarkupFromContract<T>(contract: T): T {
   if (!isPlainObject(contract)) return contract;
@@ -554,12 +578,13 @@ export function maskInternalSupplyMarkup(next: MistState) {
       const maskedPayload = isPlainObject(rawPayload)
         ? stripInternalSupplyMarkupValue(rawPayload)
         : {};
-      const summaryChanged = Array.isArray(p.summary)
+      const summaryMalformed = p.summary !== undefined && !Array.isArray(p.summary) && typeof p.summary !== 'string';
+      const summaryChanged = summaryMalformed || (Array.isArray(p.summary)
         ? (safeSummary.length !== p.summary.length || safeSummary.some((item, index) => item !== p.summary[index]))
         : typeof p.summary === 'string'
           ? (safeSummary.length !== 1 || safeSummary[0] !== p.summary)
-          : false;
-      if (!summaryChanged && maskedPayload === rawPayload) return p;
+          : false);
+      if (!summaryChanged && !isInvalidType && maskedPayload === rawPayload) return p;
       proposalsChanged = true;
       return {
         ...p,

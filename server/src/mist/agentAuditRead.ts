@@ -5,7 +5,7 @@ import type { MistState } from '../shared/mistWorkspace';
 import { MIST_LOGISTICS_DUTY } from '../shared/mistWorkspacePure';
 import type { AgentAuditDetail, AgentAuditEntry, AgentAuditVisibleChange } from '../shared/mistAgentAudit';
 import { AGENT_AUDIT_FIELD_LABELS, agentAuditActionLabel } from '../shared/mistAgentAudit';
-import { MIST_READ_SECTIONS, canReadProcurementPrice, isPlainObject, maskProcurementPriceInput, maskTaxBaseInput, unwrapProposalCommand } from './access';
+import { MIST_READ_SECTIONS, canReadProcurementPrice, isPlainObject, maskInternalSupplyMarkupInput, maskProcurementPriceInput, maskTaxBaseInput, unwrapProposalCommand } from './access';
 import { AGENT_OBJECT_TYPES } from './agentRead';
 import { AGENT_AUDIT_FIELD, AGENT_AUDIT_HASH, agentAuditReceiptId, redactAgentAuditValue, type AgentCommandAudit, type AgentAuditChange } from './agentAudit';
 
@@ -262,6 +262,8 @@ export function projectAgentAudit(a: AgentCommandAudit, input: { actor:TokenPayl
   if(projectedPayload&&!hasScope(actor,'sensitive:tax_base' as any))projectedPayload=maskTaxBaseInput(a.command.type,projectedPayload);
   // 采购单价与询价报价属于采购商业敏感信息（H2）：无采购写权限且无 reports:admin 时审计输入里同样不回传明文单价。
   if(projectedPayload&&!canReadProcurementPrice(actor))projectedPayload=maskProcurementPriceInput(a.command.type,projectedPayload);
+  // 内部供料加成率属于利润敏感信息：无 sensitive:profit 时审计输入里同样不回传明文 markupPercent。
+  if(projectedPayload&&!hasScope(actor,'sensitive:profit' as any))projectedPayload=maskInternalSupplyMarkupInput(a.command.type,projectedPayload);
   const commandRestricted=!projectedPayload||!same(projectedPayload,a.command.payload),commandAvailable=projectedPayload!==undefined;
   const selected=allowed.slice(input.offset,input.offset+input.limit),end=input.offset+selected.length;
   if(historicNames){for(const [id,name] of historicNames)if((!currentIds.has(id)||currentVisibleIds.has(id))&&!names.has(id))names.set(id,name);}

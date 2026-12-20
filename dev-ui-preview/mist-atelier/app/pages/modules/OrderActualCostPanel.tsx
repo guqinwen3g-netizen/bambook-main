@@ -218,7 +218,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, run,onErrorP
     if (r.internal || !hasInternalSupply) return false;
     if (affectedFromAllocations.has(r.orderId)) return true;
     return r.purchases.some(l => {
-      const match = /^(?:pur|ded|est):(.+)$/.exec(l.key);
+      const match = /^(?:pur|ded|est|mk):(.+)$/.exec(l.key);
       if (!match) return false;
       const srcOrderId = purchaseOrderIdById.get(match[1]);
       return !!srcOrderId && srcOrderId !== r.orderId && internalSupplyOrderIds.has(srcOrderId);
@@ -251,7 +251,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, run,onErrorP
     { key: 'state', header: '', width: 'minmax(84px, 0.8fr)', render: e => e.voided ? <Pill tone="neutral">{uiText("已作废")}</Pill> : canWrite && !expensePayableBill(state, e) ? <Button size="sm" variant="quiet" disabled={busy || voidBusy} aria-label={ui`作废此条 ${e.code}`} onClick={() => { voidingRevisionRef.current = captureRevision(); voidUnsaved.restore(); setVoidError(''); setReason(''); setVoiding(e); }}>{uiText("作废此条")}</Button> : null },
   ];
   const exportCsv = (format: 'csv' | 'xlsx' = 'csv') => (format === 'xlsx' ? (name: string, headers: string[], rows: unknown[][]) => downloadModuleXlsx(name.replace(/\.csv$/, '.xlsx'), [{ name: '订单核算', headers, rows }]) : downloadModuleCsv)(`订单核算-${FX_BASIS_LABEL[basis]}-${asOf}.csv`, ['订单', '客户', '类型', '收入CNY', '采购CNY', '费用CNY', '退税CNY', '毛利不含退税', '毛利含退税', '毛利率%', '状态'],
-    rows.map(r => { const mHidden = marginHiddenForRow(r); return [r.code, r.customer, r.internal ? '内部订单' : '对外订单', r.internal ? '' : r.revenueCny ?? '', r.purchaseCny ?? '', r.expenseCny ?? '', r.internal ? '' : r.domestic ? '内销不适用' : shown ? r.rebate.used : hiddenText, mHidden ? uiText('已隐藏') : r.marginEx ?? '', mHidden ? uiText('已隐藏') : shown ? r.marginIn ?? '' : hiddenText, mHidden ? uiText('已隐藏') : rateOf(r) === null ? '' : (rateOf(r)! * 100).toFixed(1), r.status === 'norate' ? '缺汇率' : r.status === 'nocost' ? '无已批准采购' : r.estimated ? '含暂估' : '无暂估']; }));
+    rows.map(r => { const mHidden = marginHiddenForRow(r); return [r.code, r.customer, r.internal ? '内部订单' : '对外订单', r.internal ? '' : r.revenueCny ?? '', r.purchaseCny ?? '', r.expenseCny ?? '', r.internal ? '' : r.domestic ? '内销不适用' : shown ? r.rebate.used : hiddenText, mHidden ? '已隐藏' : r.marginEx ?? '', mHidden ? '已隐藏' : shown ? r.marginIn ?? '' : hiddenText, mHidden ? '已隐藏' : rateOf(r) === null ? '' : (rateOf(r)! * 100).toFixed(1), r.status === 'norate' ? '缺汇率' : r.status === 'nocost' ? '无已批准采购' : r.estimated ? '含暂估' : '无暂估']; }));
   const closeVoid = () => { voidUnsaved.release(); voidingRevisionRef.current = undefined; setVoiding(null); setReason(''); setVoidError(''); };
   const closePaying = () => { payUnsaved.release(); payingRevisionRef.current = undefined; setPaying(null); setPayInitialSnapshot(null); setPayError(''); };
   const requestCloseVoid = () => { if (busy || voidBusy || voidLockRef.current) return; voidUnsaved.guard(closeVoid); };
@@ -345,9 +345,9 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, run,onErrorP
     </Card></section>
     <Drawer open={!!detail} onClose={() => setOpen(null)} size="lg" title={uiText(detail ? `${detail.code} 实际核算` : '实际核算')} sub={detail?[detail.customer,uiText(FX_BASIS_LABEL[basis]),...(detail.estimated?[uiText('含暂估')]:[])].join(' · '):undefined}>
       {detail && <div className="mist-content-flow" data-order-cost-detail={detail.orderId}>
-        {(detail.internal ? (['purchases', 'expenses'] as const) : (['revenue', 'purchases', 'expenses'] as const)).map(k => <CostBlock key={k} title={uiText({ revenue: '收入', purchases: '采购成本', expenses: '分摊费用' }[k])} rows={detail[k]} />)}
+        {(detail.internal ? (['purchases', 'expenses'] as const) : (['revenue', 'purchases', 'expenses'] as const)).map(k => <CostBlock key={k} title={uiText({ revenue: '收入', purchases: '采购成本', expenses: '分摊费用' }[k])} rows={k === 'purchases' && profitHidden ? detail.purchases.filter(line => !line.key.startsWith('mk:')) : detail[k]} />)}
         {!!detail.includedCredits?.length&&<CostBlock title={uiText('已含贷项')} rows={detail.includedCredits}/>}
-        {detail.internal ? <Card><CardBody><Facts items={[{label:uiText('实际成本'),value:cnyCell(detail.costCny)},...(detail.internalSale?[{label:ui`内部收入（加成 ${detail.internalSale.markupPercent}%）`,value:cnyCell(detail.internalSale.revenueCny)},{label:uiText('内部利润'),value:cnyCell(detail.internalSale.profitCny)}]:profitHidden&&orderById.get(detail.orderId)?.governance?.contract?.internalSupply?[{label:uiText('内部加成率'),value:uiText('已隐藏')}]:[])]}/></CardBody></Card> : <>
+        {detail.internal ? <Card><CardBody><Facts items={[{label:uiText('实际成本'),value:cnyCell(detail.costCny)},...(!profitHidden&&detail.internalSale?[{label:ui`内部收入（加成 ${detail.internalSale.markupPercent}%）`,value:cnyCell(detail.internalSale.revenueCny)},{label:uiText('内部利润'),value:cnyCell(detail.internalSale.profitCny)}]:profitHidden&&orderById.get(detail.orderId)?.governance?.contract?.internalSupply?[{label:uiText('内部加成率'),value:uiText('已隐藏')}]:[])]}/></CardBody></Card> : <>
         <Card><CardHeader title={uiText("出口退税")} sub={detail.domestic ? uiText('内销不适用') : shown ? ui`应退 ${money(detail.rebate.expected)} · 核准 ${money(detail.rebate.approved)} · 已到账 ${money(detail.rebate.received)}` : uiText(hiddenText)} /></Card>
         <Card><CardBody><Facts items={[
           ...(marginHiddenForRow(detail)?[{label:uiText('内部加成率'),value:uiText('已隐藏')}]:[]),
