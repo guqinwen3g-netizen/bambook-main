@@ -1,5 +1,9 @@
 // audit-assistant.mjs - 专门验证 Agent 对话页面 Phase 12 改动
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const browser = await chromium.launch({ 
   headless: true,
@@ -48,7 +52,7 @@ try {
   console.log(`      当前 URL: ${page.url()}`);
   
   // 截图保存
-  await page.screenshot({ path: '/Users/qinwengu/WorkBuddy/Claw/apps/Bambook/scripts/snapshot-assistant.png', fullPage: true });
+  await page.screenshot({ path: path.join(__dirname, 'snapshot-assistant.png'), fullPage: true });
   console.log('      ✅ 已保存截图');
 
   // 4. 提取关键信息验证 Phase 12 改动

@@ -1,6 +1,7 @@
+import os
 import re
 
-file_path = '/Users/qinwengu/WorkBuddy/Claw/apps/Bambook/components/ui/osCompiler/compiledProductsTemplates.tsx'
+file_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'components', 'ui', 'osCompiler', 'compiledProductsTemplates.tsx')
 with open(file_path, 'r') as f:
     content = f.read()
 

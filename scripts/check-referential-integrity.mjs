@@ -24,8 +24,10 @@
  *
  * 用法：node scripts/check-referential-integrity.mjs   # 只读；有悬挂引用则退出码 1
  */
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
-const req = createRequire('/Users/qinwengu/WorkBuddy/Claw/apps/Bambook/server/');
+const req = createRequire(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'server', 'package.json'));
 const { PrismaClient, Prisma } = req('@prisma/client');
 const p = new PrismaClient();
 

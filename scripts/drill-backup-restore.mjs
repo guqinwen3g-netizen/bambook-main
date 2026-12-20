@@ -11,7 +11,7 @@
  *   · **只读源库**：对源库只跑 `pg_dump` 与 `SELECT count(*)`，不写一行。
  *   · **只删自己建的东西**：目标库名必须匹配 `^bambook_drill_`、必须与源库不同名、且**跑前不存在**；
  *     结束时 `dropdb` 掉的也只有这一个名字（见 assertDrillName）。
- *   · **dump 落临时目录，绝不落 `/Users/Shared/BambookBackups`**：那是定时备份的目录，
+ *   · **dump 落临时目录，绝不落 `~/BambookBackups`**：那是定时备份的目录，
  *     往里塞一份演练文件会污染冒烟第 8 条（"最新 dump 有多旧"）与保留策略 —— 那是**新写面**。
  *   · ★ 本机形状上"恢复要 2.5 秒"**不等于生产 RTO ≤ 4h 达标**（判据要的是生产硬件）；
  *     本件的产出是"这条路随时可复跑 + 当天的数"，勾选权在使用方。
@@ -23,9 +23,9 @@
  */
 // ★ v3.212：安全闸 / libpq 调用口 / 结构清单全部走 `lib/drill-db.mjs`，
 //   与 `drill-migration-roundtrip.mjs` 共用同一份 —— "只删自己建的那一个库"这句承诺不许有两份实现。
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { loadEnvForScript } from './lib/acceptance-selfcheck.mjs';
 import { parseDatabaseUrl, assertDrillName, makePg, dbCounts, inventoryLines, diffLines, dbExists, seconds } from './lib/drill-db.mjs';
 
@@ -55,8 +55,25 @@ say(`源库=<本地测试库:${src.db}> 演练库=${DRILL} 主机=${src.host}:${
 if (dbExists(q, DRILL)) { say(`✗ 演练库 ${DRILL} 已存在 ⇒ 拒绝跑（要么换名，要么先由你确认它是我上次留下的）`); process.exit(1); }
 
 // 1) dump 到临时目录（★ 断言不落定时备份目录）
-const DIR = mkdtempSync(join(tmpdir(), 'bambook-drill-'));
-if (DIR.startsWith('/Users/Shared')) { say('✗ 临时目录落在了定时备份区 ⇒ 拒绝'); process.exit(1); }
+const resolveReal = (p) => {
+  const abs = resolve(p);
+  try { return realpathSync(abs); } catch (e) { if (e?.code === 'ENOENT') return abs; throw e; }
+};
+const isInsideDir = (child, parent) => {
+  const rel = relative(parent, child);
+  return rel === '' || (rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel));
+};
+const rawBackup = (process.env.SMOKE_BACKUP_DIR || '').trim() || (process.env.BACKUP_DIR || '').trim() || join(homedir(), 'BambookBackups');
+const backupReal = resolveReal(rawBackup);
+const tmpReal = resolveReal(tmpdir());
+if (isInsideDir(tmpReal, backupReal)) { say('✗ 临时目录落在了定时备份区 ⇒ 拒绝'); process.exit(1); }
+const DIR = mkdtempSync(join(tmpReal, 'bambook-drill-'));
+const dirReal = resolveReal(DIR);
+if (isInsideDir(dirReal, backupReal)) {
+  rmSync(DIR, { recursive: true, force: true });
+  say('✗ 临时目录落在了定时备份区 ⇒ 拒绝');
+  process.exit(1);
+}
 const DUMP = join(DIR, 'drill.dump');
 let t = Date.now();
 pg('pg_dump', ['-Fc', '-f', DUMP, '-d', src.db]);

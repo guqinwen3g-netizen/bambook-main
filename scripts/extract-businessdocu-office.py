@@ -11,7 +11,7 @@ import sys
 import zipfile
 import xml.etree.ElementTree as ET
 
-ROOT = "/Users/qinwengu/WorkBuddy/Claw/BusinessDocu"
+ROOT = os.path.expanduser(os.environ.get("BUSINESS_DOCU_ROOT") or os.path.join("~", "WorkBuddy", "Claw", "BusinessDocu"))
 OUT = sys.argv[1] if len(sys.argv) > 1 else "/tmp/businessdocu-office"
 NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
       "w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}

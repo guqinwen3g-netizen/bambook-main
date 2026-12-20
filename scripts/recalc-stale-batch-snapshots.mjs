@@ -20,6 +20,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 
 const APPLY = process.argv.includes('--apply');
 // --only=id1,id2 ：只收敛指定批次（默认全部）。用于「只动已确认范围」，避免顺手改掉未确认的数据。
@@ -29,7 +30,7 @@ const ONLY = (() => {
   const ids = a.slice('--only='.length).split(',').map((s) => s.trim()).filter(Boolean);
   return ids.length ? new Set(ids) : null;
 })();
-const serverRoot = '/Users/qinwengu/WorkBuddy/Claw/apps/Bambook/server';
+const serverRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'server');
 const requireFromServer = createRequire(path.join(serverRoot, 'package.json'));
 const { PrismaClient } = requireFromServer('@prisma/client');
 
