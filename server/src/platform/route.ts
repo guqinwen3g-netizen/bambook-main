@@ -19,6 +19,7 @@ import { createPlatformCompanySettings } from './companySettings';
 import { clearSessionCookie, SessionExpiredError, sessionLifetime, sessionOf, type SessionClaims, writeSession } from '../auth/sessionLifetime';
 import {issueLogoutTicket} from '../auth/currentSessionRevocation';
 import { asyncHandler } from '../lib/asyncHandler';
+import { DEFAULT_LIST_TAKE, MAX_LIST_TAKE, parseListPagination, slicePaginatedRows } from '../shared/pagination';
 
 type PlatformRouterOptions = AccountAccessOptions & {
   prisma: PrismaClient;
@@ -27,39 +28,8 @@ type PlatformRouterOptions = AccountAccessOptions & {
 const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{1,48}[a-z0-9]$/;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const PLATFORM_LIST_DEFAULT_TAKE = 500;
-const PLATFORM_LIST_MAX_TAKE = 1000;
-
-function parseListPagination(
-  query: Record<string, unknown>,
-  defaultTake: number,
-  maxTake: number,
-): { ok: true; take: number; skip?: number } | { ok: false; message: string } {
-  const rawTake = query.take;
-  let take = defaultTake;
-  if (rawTake !== undefined && rawTake !== '') {
-    if (typeof rawTake !== 'string' || !/^\d+$/.test(rawTake)) {
-      return { ok: false, message: 'take 须为正整数。' };
-    }
-    const parsed = Number(rawTake);
-    if (!Number.isSafeInteger(parsed) || parsed < 1) {
-      return { ok: false, message: 'take 须为正整数。' };
-    }
-    take = Math.min(parsed, maxTake);
-  }
-  const rawSkip = query.skip;
-  if (rawSkip !== undefined && rawSkip !== '') {
-    if (typeof rawSkip !== 'string' || !/^\d+$/.test(rawSkip)) {
-      return { ok: false, message: 'skip 须为非负整数。' };
-    }
-    const parsed = Number(rawSkip);
-    if (!Number.isSafeInteger(parsed) || parsed < 0) {
-      return { ok: false, message: 'skip 须为非负整数。' };
-    }
-    return { ok: true, take, skip: parsed };
-  }
-  return { ok: true, take };
-}
+const PLATFORM_LIST_DEFAULT_TAKE = DEFAULT_LIST_TAKE;
+const PLATFORM_LIST_MAX_TAKE = MAX_LIST_TAKE;
 /** 已退役系统岗位：新开通公司时不得再赋予负责人。 */
 const RETIRED_PROVISIONING_ROLE_CODES = new Set<string>([
   SYSTEM_ROLE_IDS.ADMIN,
@@ -269,14 +239,17 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
     }
     try {
       const rows = await options.prisma.company.findMany({
-        orderBy: { createdAt: 'desc' },
-        take: pagination.take,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: pagination.take + 1,
         ...(pagination.skip !== undefined ? { skip: pagination.skip } : {}),
         include: { _count: { select: { members: { where: { status: 'active', user: { status: 'active', deletedAt: null } } }, workspaces: true } } },
       });
+      const paged = slicePaginatedRows(rows, pagination.take, pagination.skip);
       return res.json({
         ok: true,
-        companies: rows.map((row) => ({
+        hasMore: paged.hasMore,
+        pagination: paged.pagination,
+        companies: paged.items.map((row) => ({
           id: row.id,
           slug: row.slug,
           name: row.name,
@@ -487,15 +460,18 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
       const rows = await options.prisma.companyMember.findMany({
         where: { companyId: req.params.id },
         include: { user: { select: { id: true, displayName: true, email: true, status: true, metadata:true,roles:{where:{role:{companyId:req.params.id}},include:{role:{select:{name:true}}}} } } },
-        orderBy: { createdAt: 'asc' },
-        take: pagination.take,
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        take: pagination.take + 1,
         ...(pagination.skip !== undefined ? { skip: pagination.skip } : {}),
       });
+      const paged = slicePaginatedRows(rows, pagination.take, pagination.skip);
       const company = await options.prisma.company.findUnique({where:{id:req.params.id},select:{settings:true}});
       const administrators = companyAdministratorIds(company?.settings);
       return res.json({
         ok: true,
-        members: rows.map((row) => ({
+        hasMore: paged.hasMore,
+        pagination: paged.pagination,
+        members: paged.items.map((row) => ({
           userId: row.userId,
           displayName: row.user.displayName,
           email: row.user.email,

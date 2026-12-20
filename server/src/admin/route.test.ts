@@ -74,7 +74,8 @@ describe('admin user status management', () => {
 
     expect(res.status).toBe(200);
     expect(prisma.userAccount.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { OR: [{ deletedAt: null }, { status: 'disabled' }] },
+      where: { AND: [{ OR: [{ deletedAt: null }, { status: 'disabled' }] }, { id: { not: 'system' } }] },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     }));
     expect(res.body.users).toHaveLength(1);
     expect(res.body.users[0]).toMatchObject({ id: 'user-disabled', status: 'disabled' });
@@ -104,6 +105,7 @@ describe('admin user status management', () => {
               registeredIp: '203.0.113.9',
               accountMailWindow: { startedAt: 1000, lastAt: 2000, count: 3 },
               joinCompanyId: '00000000-0000-4000-8000-000000000099',
+              disabledBy: 'platform-admin-1',
               internalNote: 'should-not-leak',
               accountInvitation: { status: 'sending', at: '2026-12-01T01:00:00.000Z', requestId: 'a'.repeat(64) },
               forceChangePassword: true,
@@ -153,36 +155,113 @@ describe('admin user status management', () => {
       selfRegistration: 'join',
       accountInvitation: { status: 'sending', at: '2026-12-01T01:00:00.000Z' },
     });
-    expect(JSON.stringify(res.body.users[0])).not.toMatch(/JBSWY3DPEHPK3PXP|cv-secret-123|sessionsRevokedAt|203\.0\.113\.9|accountMailWindow|joinCompanyId|should-not-leak|requestId/);
+    expect(JSON.stringify(res.body.users[0])).not.toMatch(/JBSWY3DPEHPK3PXP|cv-secret-123|sessionsRevokedAt|203\.0\.113\.9|accountMailWindow|joinCompanyId|platform-admin-1|disabledBy|should-not-leak|requestId/);
     expect(res.body.users[1].metadata).toBeNull();
   });
 
-  it('W157 P2-6: GET /admin/users enforces default take=500, caps max take=1000, supports skip, and rejects invalid params', async () => {
+  it('W157 P2-6: GET /admin/users enforces take+1 lookahead, caps take=1000 & skip<=100000, adds id tie-breaker, and pushes down status filters', async () => {
     const prisma = {
       userAccount: { findMany: vi.fn().mockResolvedValue([]) },
       department: { findMany: vi.fn().mockResolvedValue([]) },
+      companyMember: { findUnique: vi.fn().mockResolvedValue(null) },
     };
     const app = makeApp(prisma);
     const auth = `Bearer ${adminToken()}`;
 
     const def = await request(app).get('/admin/users').set('Authorization', auth);
     expect(def.status).toBe(200);
-    expect(prisma.userAccount.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 500 }));
+    expect(def.body).toMatchObject({ hasMore: false, pagination: { take: 500, skip: 0, hasMore: false } });
+    expect(prisma.userAccount.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      take: 501,
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    }));
     expect(prisma.userAccount.findMany.mock.calls.at(-1)![0]).not.toHaveProperty('skip');
 
     const paged = await request(app).get('/admin/users?take=25&skip=50').set('Authorization', auth);
     expect(paged.status).toBe(200);
-    expect(prisma.userAccount.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 25, skip: 50 }));
+    expect(prisma.userAccount.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 26, skip: 50 }));
+
+    const maxSkip = await request(app).get('/admin/users?skip=100000').set('Authorization', auth);
+    expect(maxSkip.status).toBe(200);
+    expect(prisma.userAccount.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 501, skip: 100_000 }));
 
     const capped = await request(app).get('/admin/users?take=5000').set('Authorization', auth);
     expect(capped.status).toBe(200);
-    expect(prisma.userAccount.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 1000 }));
+    expect(prisma.userAccount.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 1001 }));
 
-    for (const bad of ['take=0', 'take=-1', 'take=abc', 'take=1.5', 'skip=-1', 'skip=xyz']) {
+    for (const bad of ['take=0', 'take=-1', 'take=abc', 'take=1.5', 'skip=-1', 'skip=xyz', 'skip=100001', 'skip=2147483648']) {
       const res = await request(app).get(`/admin/users?${bad}`).set('Authorization', auth);
       expect(res.status).toBe(400);
       expect(res.body.error).toBe('INVALID_PAGINATION');
     }
+
+    // take=2 且查询返回 3 行 → 截取前 2 行并标记 hasMore=true
+    const mkUser = (id: string, status = 'active') => ({
+      id,
+      displayName: id,
+      email: `${id}@example.test`,
+      status,
+      roles: [],
+      primaryDeptId: null,
+      primaryDepartment: null,
+      metadata: {},
+      lastLoginAt: null,
+      lastLoginIp: null,
+      createdAt: new Date('2026-12-01T00:00:00Z'),
+      updatedAt: new Date('2026-12-01T00:00:00Z'),
+      deletedAt: null,
+    });
+    prisma.userAccount.findMany.mockResolvedValueOnce([mkUser('u1'), mkUser('u2'), mkUser('u3')]);
+    const more = await request(app).get('/admin/users?take=2&skip=0').set('Authorization', auth);
+    expect(more.status).toBe(200);
+    expect(more.body.users.map((u: any) => u.id)).toEqual(['u1', 'u2']);
+    expect(more.body.hasMore).toBe(true);
+    expect(more.body.pagination).toEqual({ take: 2, skip: 0, hasMore: true });
+
+    // ?status=pending&take=20&skip=0 在 SQL 层按 status=pending 过滤，不被前 20 条 active 挤掉
+    prisma.userAccount.findMany.mockResolvedValueOnce([mkUser('p1', 'pending')]);
+    const pending = await request(app).get('/admin/users?status=pending&take=20&skip=0').set('Authorization', auth);
+    expect(pending.status).toBe(200);
+    expect(prisma.userAccount.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: { AND: [{ status: 'pending' }, { id: { not: 'system' } }] },
+      take: 21,
+      skip: 0,
+    }));
+    expect(pending.body.users.map((u: any) => u.id)).toEqual(['p1']);
+    expect(pending.body.hasMore).toBe(false);
+
+    // 公司会话下 ?status=disabled 映射到 member.status='suspended' OR user.status='disabled'；
+    // ?status=pending 映射到 user.status='pending' AND member.status IN ['active', 'pending']。
+    const companyId = '00000000-0000-4000-8000-000000000011';
+    const companyAuth = `Bearer ${createAuthService().signToken({ userId: 'owner-1', roles: ['owner'], permissions: ['users:admin'], departmentIds: [], companyId })}`;
+    prisma.userAccount.findMany.mockResolvedValueOnce([]);
+    expect((await request(app).get('/admin/users?status=disabled&take=20&skip=0').set('Authorization', companyAuth)).status).toBe(200);
+    expect(prisma.userAccount.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: {
+        AND: [
+          { OR: [{ deletedAt: null }, { status: 'disabled' }] },
+          { id: { not: 'system' } },
+          { companyMembers: { some: { companyId, status: { in: ['active', 'pending', 'suspended'] } } } },
+          { OR: [{ companyMembers: { some: { companyId, status: 'suspended' } } }, { status: 'disabled' }] },
+        ],
+      },
+      take: 21,
+      skip: 0,
+    }));
+    prisma.userAccount.findMany.mockResolvedValueOnce([]);
+    expect((await request(app).get('/admin/users?status=pending&take=20&skip=0').set('Authorization', companyAuth)).status).toBe(200);
+    expect(prisma.userAccount.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: {
+        AND: [
+          { OR: [{ deletedAt: null }, { status: 'disabled' }] },
+          { id: { not: 'system' } },
+          { companyMembers: { some: { companyId, status: { in: ['active', 'pending', 'suspended'] } } } },
+          { AND: [{ status: 'pending' }, { companyMembers: { some: { companyId, status: { in: ['active', 'pending'] } } } }] },
+        ],
+      },
+      take: 21,
+      skip: 0,
+    }));
   });
 
   it('W157 P2-4: sensitive account mutations write audit logs through tx inside the same transaction', async () => {

@@ -16,6 +16,7 @@ import { EmailService, buildApprovalApprovedEmail, createEmailService } from '..
 import { SYSTEM_ROLE_IDS, systemRoleCode } from '../_shared/rolePermissionMatrix';
 import { logger } from '../lib/logger';
 import { safeRouteError } from '../shared/routeError';
+import { DEFAULT_LIST_TAKE, MAX_LIST_TAKE, parseListPagination, slicePaginatedRows } from '../shared/pagination';
 import { createOrderMainApprovalService, OrderMainApprovalError } from '../orders/orderMainApprovalService';
 import { passwordProblem } from '../auth/passwordPolicy';
 import { initialGeneralManagerEligibility } from './initialGeneralManager';
@@ -48,39 +49,8 @@ const ADMIN_PERMISSION_TAKE_LIMIT = 1000;
 const ADMIN_DEPARTMENT_TAKE_LIMIT = 1000;
 const ADMIN_KNOWLEDGE_DOC_TAKE_LIMIT = 500;
 const ADMIN_AGENT_TOOL_TAKE_LIMIT = 500;
-const ADMIN_USER_DEFAULT_TAKE = 500;
-const ADMIN_USER_MAX_TAKE = 1000;
-
-function parseListPagination(
-  query: Record<string, unknown>,
-  defaultTake: number,
-  maxTake: number,
-): { ok: true; take: number; skip?: number } | { ok: false; message: string } {
-  const rawTake = query.take;
-  let take = defaultTake;
-  if (rawTake !== undefined && rawTake !== '') {
-    if (typeof rawTake !== 'string' || !/^\d+$/.test(rawTake)) {
-      return { ok: false, message: 'take 须为正整数。' };
-    }
-    const parsed = Number(rawTake);
-    if (!Number.isSafeInteger(parsed) || parsed < 1) {
-      return { ok: false, message: 'take 须为正整数。' };
-    }
-    take = Math.min(parsed, maxTake);
-  }
-  const rawSkip = query.skip;
-  if (rawSkip !== undefined && rawSkip !== '') {
-    if (typeof rawSkip !== 'string' || !/^\d+$/.test(rawSkip)) {
-      return { ok: false, message: 'skip 须为非负整数。' };
-    }
-    const parsed = Number(rawSkip);
-    if (!Number.isSafeInteger(parsed) || parsed < 0) {
-      return { ok: false, message: 'skip 须为非负整数。' };
-    }
-    return { ok: true, take, skip: parsed };
-  }
-  return { ok: true, take };
-}
+const ADMIN_USER_DEFAULT_TAKE = DEFAULT_LIST_TAKE;
+const ADMIN_USER_MAX_TAKE = MAX_LIST_TAKE;
 
 function deletionStamp(): bigint {
   return BigInt(Date.now());
@@ -257,7 +227,6 @@ const PUBLIC_ACCOUNT_METADATA_KEYS = [
   'passwordChangedAt',
   'reactivatedAt',
   'disabledAt',
-  'disabledBy',
   'rejectedAt',
   'rejectReason',
   'requestedRole',
@@ -518,18 +487,40 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const { status } = req.query as { status?: string };
     const companyId = actorCompanyId(req);
     const baseWhere: any = status && !companyId ? { status } : { OR: [{ deletedAt: null }, { status: 'disabled' }] };
-    // 公司管理员只看本公司成员；没有公司上下文的历史会话保持原行为。
-    const where: any = companyId
-      ? { AND: [baseWhere, { companyMembers: { some: { companyId, status: { in: ['active', 'pending', 'suspended'] } } } }] }
-      : baseWhere;
+    // 下推 id 与状态过滤到 SQL，确保 ?status= 与 take/skip 分页组合不漏行。
+    // 公司会话下成员 suspended 对外映射为 disabled，按等效状态下推。
+    const whereClauses: any[] = [baseWhere, { id: { not: 'system' } }];
+    if (companyId) {
+      whereClauses.push({ companyMembers: { some: { companyId, status: { in: ['active', 'pending', 'suspended'] } } } });
+      if (status === 'disabled') {
+        whereClauses.push({
+          OR: [
+            { companyMembers: { some: { companyId, status: 'suspended' } } },
+            { status: 'disabled' },
+          ],
+        });
+      } else if (status) {
+        whereClauses.push({
+          AND: [
+            { status },
+            { companyMembers: { some: { companyId, status: { in: ['active', 'pending'] } } } },
+          ],
+        });
+      }
+    }
+    const where: any = { AND: whereClauses };
     const usersRaw = await options.prisma.userAccount.findMany({
       where,
       include: { roles: { ...(companyId ? { where: { role: { companyId } } } : {}), include: { role: true, department: true } }, primaryDepartment: true, _count: { select: { companyMembers: { where: { status: { in: ['active', 'pending', 'suspended'] } } } } }, ...(companyId ? { companyMembers: { where: { companyId }, select: { status: true } } } : {}) },
-      orderBy: { createdAt: 'desc' },
-      take: pagination.take,
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: pagination.take + 1,
       ...(pagination.skip !== undefined ? { skip: pagination.skip } : {}),
     });
-    const users = usersRaw.filter(u => {
+    const paged = slicePaginatedRows(usersRaw, pagination.take, pagination.skip);
+    // 已抹除过滤保留内存兜底：Prisma 5.10 在 PostgreSQL 上对缺失 JSON key 的
+    // NOT { metadata: { path: ['erased'], equals: true } } 会触发 SQL 三值 NULL 陷阱并误删 {} 正常账号。
+    // 公司会话下已抹除账号的 companyMember.status 已置 left（已在 SQL 排除）；非公司非 disabled 状态过滤同样已在 SQL 排除。
+    const users = paged.items.filter(u => {
       const metadata = (u.metadata || {}) as any;
       return u.id !== 'system' && !metadata.erased && metadata.deletionMode !== 'erase-personal-data';
     });
@@ -543,7 +534,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     });
     const capabilities = { canAppointInitialGeneralManager: !!companyId &&
       await initialGeneralManagerEligibility(options.prisma, companyId, extractActorFromRequest(req)!.userId) === 'allowed' };
-    res.json({ ok: true, departments, capabilities, users: users.map(u => ({
+    res.json({ ok: true, departments, capabilities, hasMore: paged.hasMore, pagination: paged.pagination, users: users.map(u => ({
       id: u.id,
       displayName: u.displayName,
       email: u.email,

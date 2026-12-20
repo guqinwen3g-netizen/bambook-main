@@ -369,30 +369,67 @@ describe('platform company REST scenarios without a database', () => {
     }
   });
 
-  it('W157 P2-6: enforces default take=500, caps take=1000, supports skip, and rejects invalid params on /companies and /companies/:id/members', async () => {
+  it('W157 P2-6: enforces take+1 lookahead, caps take=1000 & skip<=100000, adds id tie-breaker on /companies and /companies/:id/members', async () => {
     const f = fixture();
     f.db.companyMember.findMany = vi.fn(async () => []);
 
-    for (const [path, spy] of [
-      ['/companies', f.db.company.findMany],
-      [`/companies/${COMPANY}/members`, f.db.companyMember.findMany],
+    for (const [path, spy, expectedOrder] of [
+      ['/companies', f.db.company.findMany, [{ createdAt: 'desc' }, { id: 'desc' }]],
+      [`/companies/${COMPANY}/members`, f.db.companyMember.findMany, [{ createdAt: 'asc' }, { id: 'asc' }]],
     ] as const) {
-      expect((await f.call('get', path)).status).toBe(200);
-      expect(spy).toHaveBeenLastCalledWith(expect.objectContaining({ take: 500 }));
+      const def = await f.call('get', path);
+      expect(def.status).toBe(200);
+      expect(def.body.pagination).toEqual({ take: 500, skip: 0, hasMore: false });
+      expect(spy).toHaveBeenLastCalledWith(expect.objectContaining({ take: 501, orderBy: expectedOrder }));
       expect(spy.mock.calls.at(-1)![0]).not.toHaveProperty('skip');
 
       expect((await f.call('get', `${path}?take=20&skip=40`)).status).toBe(200);
-      expect(spy).toHaveBeenLastCalledWith(expect.objectContaining({ take: 20, skip: 40 }));
+      expect(spy).toHaveBeenLastCalledWith(expect.objectContaining({ take: 21, skip: 40 }));
+
+      expect((await f.call('get', `${path}?skip=100000`)).status).toBe(200);
+      expect(spy).toHaveBeenLastCalledWith(expect.objectContaining({ take: 501, skip: 100_000 }));
 
       expect((await f.call('get', `${path}?take=5000`)).status).toBe(200);
-      expect(spy).toHaveBeenLastCalledWith(expect.objectContaining({ take: 1000 }));
+      expect(spy).toHaveBeenLastCalledWith(expect.objectContaining({ take: 1001 }));
 
-      for (const bad of ['take=0', 'take=-1', 'take=abc', 'take=1.5', 'skip=-1', 'skip=xyz']) {
+      for (const bad of ['take=0', 'take=-1', 'take=abc', 'take=1.5', 'skip=-1', 'skip=xyz', 'skip=100001', 'skip=2147483648']) {
         const res = await f.call('get', `${path}?${bad}`);
         expect(res.status).toBe(400);
         expect(res.body.error).toBe('INVALID_PAGINATION');
       }
     }
+
+    // take=2 且共返回 3 条 → 返回前 2 条 + hasMore=true
+    const mkCompany = (idx: number) => ({
+      id: `00000000-0000-4000-8000-00000000000${idx}`,
+      slug: `co-${idx}`,
+      name: `公司${idx}`,
+      legalName: null,
+      status: 'active',
+      plan: 'standard',
+      seatLimit: 10,
+      createdAt: new Date(0),
+      _count: { members: 1, workspaces: 1 },
+    });
+    f.db.company.findMany.mockResolvedValueOnce([mkCompany(1), mkCompany(2), mkCompany(3)]);
+    const moreCompanies = await f.call('get', '/companies?take=2&skip=0');
+    expect(moreCompanies.status).toBe(200);
+    expect(moreCompanies.body.companies).toHaveLength(2);
+    expect(moreCompanies.body.hasMore).toBe(true);
+    expect(moreCompanies.body.pagination).toEqual({ take: 2, skip: 0, hasMore: true });
+
+    const mkMember = (idx: number) => ({
+      userId: `u-${idx}`,
+      status: 'active',
+      joinedAt: new Date(0),
+      user: { id: `u-${idx}`, displayName: `成员${idx}`, email: `u${idx}@example.invalid`, status: 'active', metadata: {}, roles: [] },
+    });
+    f.db.companyMember.findMany.mockResolvedValueOnce([mkMember(1), mkMember(2), mkMember(3)]);
+    const moreMembers = await f.call('get', `/companies/${COMPANY}/members?take=2&skip=0`);
+    expect(moreMembers.status).toBe(200);
+    expect(moreMembers.body.members).toHaveLength(2);
+    expect(moreMembers.body.hasMore).toBe(true);
+    expect(moreMembers.body.pagination).toEqual({ take: 2, skip: 0, hasMore: true });
   });
 
   it('enforces slug length message, safe integer seatLimit, field lengths, and clarified soft-deleted email P2002 error (P2-1)', async () => {
