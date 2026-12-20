@@ -403,3 +403,71 @@ it('W156 ui_demo guard: delays auto-execute with cancel/confirm controls, clears
     vi.useRealTimers();
   }
 });
+
+it('W156 red-team fixes: fails safe to autoExecute:false when hasUnsavedChanges throws and cancels pending ui_demo on speech_started or interrupt', async () => {
+  vi.useFakeTimers();
+  const dispatched: Array<Record<string, unknown>> = [];
+  const onPrompt = (event: Event) => dispatched.push((event as CustomEvent<Record<string, unknown>>).detail);
+  window.addEventListener('mist:xiaozhu-prompt', onPrompt);
+  try {
+    let shouldThrow = true;
+    await act(async () => {
+      root.render(
+        <Harness
+          scope="demo-rt"
+          workspaceId="ws-demo-rt"
+          hasUnsavedChanges={() => {
+            if (shouldThrow) throw new Error('guard exploded');
+            return false;
+          }}
+        />,
+      );
+    });
+    await click('start');
+    const socket = Socket.instances[0];
+    act(() => socket.event({ type: 'ready' }));
+
+    // 1) Throw on arrival -> no uncaught exception, immediately downgraded
+    expect(() => act(() => socket.event({ type: 'ui_demo', prompt: '异常降级演示' }))).not.toThrow();
+    expect(latestVoice.pendingUiDemo).toBeNull();
+    expect(dispatched).toEqual([{ prompt: '异常降级演示', autoExecute: false, source: 'voice', reason: 'unsaved' }]);
+
+    // 2) Throw when timer fires -> downgraded safely
+    dispatched.length = 0;
+    shouldThrow = false;
+    act(() => socket.event({ type: 'ui_demo', prompt: '定时器时异常' }));
+    expect(latestVoice.pendingUiDemo?.prompt).toBe('定时器时异常');
+    shouldThrow = true;
+    await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_UI_DEMO_DELAY_MS + 50); });
+    expect(dispatched).toEqual([{ prompt: '定时器时异常', autoExecute: false, source: 'voice', reason: 'unsaved' }]);
+
+    // 3) Throw on explicit confirm -> downgraded safely
+    dispatched.length = 0;
+    shouldThrow = false;
+    act(() => socket.event({ type: 'ui_demo', prompt: '确认时异常' }));
+    shouldThrow = true;
+    expect(() => act(() => latestVoice.confirmUiDemo())).not.toThrow();
+    expect(dispatched).toEqual([{ prompt: '确认时异常', autoExecute: false, source: 'voice', reason: 'unsaved' }]);
+
+    // 4) speech_started clears pending timer
+    dispatched.length = 0;
+    shouldThrow = false;
+    act(() => socket.event({ type: 'ui_demo', prompt: '口头打断前指令' }));
+    expect(latestVoice.pendingUiDemo?.prompt).toBe('口头打断前指令');
+    act(() => socket.event({ type: 'speech_started' }));
+    expect(latestVoice.pendingUiDemo).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_UI_DEMO_DELAY_MS + 200); });
+    expect(dispatched).toHaveLength(0);
+
+    // 5) interrupt() clears pending timer
+    act(() => socket.event({ type: 'ui_demo', prompt: '手动打断前指令' }));
+    expect(latestVoice.pendingUiDemo?.prompt).toBe('手动打断前指令');
+    await click('interrupt');
+    expect(latestVoice.pendingUiDemo).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(VOICE_UI_DEMO_DELAY_MS + 200); });
+    expect(dispatched).toHaveLength(0);
+  } finally {
+    window.removeEventListener('mist:xiaozhu-prompt', onPrompt);
+    vi.useRealTimers();
+  }
+});

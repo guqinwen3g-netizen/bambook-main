@@ -43,9 +43,16 @@ export function usePersonalAgentVoice(
     clearDemoTimer();
     setPendingUiDemo(null);
   }, [clearDemoTimer]);
+  const isDirty = React.useCallback(() => {
+    try {
+      return Boolean(hasUnsavedChangesRef.current?.());
+    } catch {
+      return true;
+    }
+  }, []);
   const dispatchUiDemo = React.useCallback((prompt: string, autoExecute: boolean) => {
     if (typeof window === 'undefined') return;
-    const dirtyNow = Boolean(hasUnsavedChangesRef.current?.());
+    const dirtyNow = isDirty();
     window.dispatchEvent(new CustomEvent('mist:xiaozhu-prompt', {
       detail: {
         prompt,
@@ -54,7 +61,7 @@ export function usePersonalAgentVoice(
         ...(dirtyNow ? { reason: 'unsaved' } : {}),
       },
     }));
-  }, []);
+  }, [isDirty]);
   const dispose = React.useCallback(() => {
     generation.current++;
     clearDemoTimer();
@@ -151,7 +158,8 @@ export function usePersonalAgentVoice(
             if (context.state === 'closed') { fail('语音设备已关闭，已交办事项继续执行'); return; }
             setState(r.player?.isPlaying() ? 'speaking' : 'listening');
           }, 150);
-        } else if (message.type === 'speech_started' || message.type === 'speech_stopped') { r.player?.stop(); setReply(''); }
+        } else if (message.type === 'speech_started') { r.player?.stop(); setReply(''); clearPendingUiDemo(); }
+        else if (message.type === 'speech_stopped') { r.player?.stop(); setReply(''); }
         else if (message.type === 'transcript') setTranscript(String(message.text ?? ''));
         else if (message.type === 'reply') setReply(previous => message.final ? String(message.text ?? '') : previous + String(message.text ?? ''));
         else if (message.type === 'audio') void r.player?.enqueue(message.audio).catch(() => fail('语音播放失败，请重试'));
@@ -164,8 +172,8 @@ export function usePersonalAgentVoice(
         else if (message.type === 'ui_demo' && typeof message.prompt === 'string' && message.prompt.trim()) {
           const prompt = message.prompt.trim();
           clearPendingUiDemo();
-          if (hasUnsavedChangesRef.current?.()) {
-            // 有未保存草稿时立即降级为非自动执行，避免倒计时误切页或覆盖表单。
+          if (isDirty()) {
+            // 有未保存草稿（或脏状态查询异常）时立即降级为非自动执行，避免倒计时误切页或覆盖表单。
             dispatchUiDemo(prompt, false);
           } else {
             const pending: PendingVoiceUiDemo = { id: ++demoSeqRef.current, prompt, autoExecute: true };
@@ -190,7 +198,7 @@ export function usePersonalAgentVoice(
       }
       fail(formatVoiceErrorMessage(e), (e as {code?:string})?.code);
     }
-  }, [workspaceId, callScope, storedConversationId, dispose, clearPendingUiDemo, dispatchUiDemo]);
+  }, [workspaceId, callScope, storedConversationId, dispose, clearPendingUiDemo, dispatchUiDemo, isDirty]);
   const toggleMute = () => {
     const next = !muted, r = resources.current;
     r.stream?.getAudioTracks().forEach(track => { track.enabled = !next; });
@@ -198,6 +206,7 @@ export function usePersonalAgentVoice(
     setMuted(next);
   };
   const interrupt = () => {
+    clearPendingUiDemo();
     resources.current.player?.stop();
     const socket = resources.current.socket;
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'interrupt' }));

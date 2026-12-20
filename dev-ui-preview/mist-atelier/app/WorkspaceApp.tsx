@@ -1512,7 +1512,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   ) : null;
   const visibleShellNotices = noticesHidden ? [] : shellNoticeList;
   const shellNotices = voiceDemoNotice || voiceCallNotice || visibleShellNotices.length || toastNotice
-    ? [...(voiceDemoNotice ? [voiceDemoNotice] : []), ...(voiceCallNotice ? [voiceCallNotice] : []), ...visibleShellNotices, ...(toastNotice ? [toastNotice] : [])]
+    ? [...(voiceCallNotice ? [voiceCallNotice] : []), ...visibleShellNotices, ...(voiceDemoNotice ? [voiceDemoNotice] : []), ...(toastNotice ? [toastNotice] : [])]
     : undefined;
   const orgEntry = platformOnly || platformCompany ? null : organizationEntry({
     organization: { ...organization, teams: organization.teams.map(team => ({ ...team, members: team.members?.map(person => person.id === user.id ? { ...person, avatarUrl: user.avatarUrl ?? undefined } : person) })) },

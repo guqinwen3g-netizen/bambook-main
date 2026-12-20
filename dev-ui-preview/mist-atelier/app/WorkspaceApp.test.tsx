@@ -13,6 +13,7 @@ const state = vi.hoisted(() => ({
   host: 'app.example.test',
   guideProps: null as any,
   loginSubmit: null as ((view: string, id?: string) => void) | null,
+  voiceOverride: null as any,
 }));
 
 vi.mock('../../../server/src/shared/bambookPublicOrigins', async (importOriginal) => {
@@ -37,6 +38,13 @@ vi.mock('./runtime/reviews', () => ({
   MistReviewProvider: ({ children }: any) => children,
   useOptionalMistReviews: () => null,
 }));
+vi.mock('./runtime/personalAgentVoice', async () => {
+  const actual = await vi.importActual<typeof import('./runtime/personalAgentVoice')>('./runtime/personalAgentVoice');
+  return {
+    ...actual,
+    useOptionalSharedPersonalAgentVoice: () => state.voiceOverride ?? actual.useOptionalSharedPersonalAgentVoice(),
+  };
+});
 vi.mock('./runtime/aiGuide', async () => {
   const actual = await vi.importActual<typeof import('./runtime/aiGuide')>('./runtime/aiGuide');
   return {
@@ -542,5 +550,50 @@ it('W132: exposes View.MES in Cmd+K without cluttering sidebar for authorized us
       await searchInPalette(pal, q);
       expect(queryByRole(pal, 'option', { name: /历史加工记录/ }), `${tc.label}: ${q}`).toBeNull();
     }
+  }
+});
+
+it('W156 red-team fix: keeps the shell close button on the system notice instead of voiceDemoNotice', async () => {
+  const confirmUiDemo = vi.fn();
+  const cancelUiDemo = vi.fn();
+  state.voiceOverride = {
+    state: 'idle',
+    error: '',
+    muted: false,
+    transcript: '',
+    reply: '',
+    pendingUiDemo: { id: 1, prompt: '演示创建订单', autoExecute: true },
+    start: vi.fn(),
+    end: vi.fn(),
+    toggleMute: vi.fn(),
+    interrupt: vi.fn(),
+    followTask: vi.fn(),
+    confirmUiDemo,
+    cancelUiDemo,
+  };
+  state.workspace = {
+    ...makeWorkspace('ws-1'),
+    error: '暂时无法读取公司数据',
+  };
+  try {
+    await renderApp();
+    const notices = Array.from(host.querySelectorAll<HTMLElement>('.mist-shell-notices > .mist-shell-notice'));
+    expect(notices.length).toBeGreaterThanOrEqual(2);
+    const demoRow = notices.find(el => el.textContent?.includes('小竹语音即将开始界面演示'));
+    const sysRow = notices.find(el => el.textContent?.includes('暂时无法读取公司数据'));
+    expect(demoRow).toBeTruthy();
+    expect(sysRow).toBeTruthy();
+    expect(notices.indexOf(sysRow!)).toBeLessThan(notices.indexOf(demoRow!));
+    expect(demoRow!.querySelector('.mist-shell-notices-close')).toBeNull();
+    const closeBtn = sysRow!.querySelector<HTMLButtonElement>('.mist-shell-notices-close');
+    expect(closeBtn).not.toBeNull();
+
+    // Closing system notices must not hide or cancel the voice demo banner
+    await act(async () => closeBtn!.click());
+    expect(cancelUiDemo).not.toHaveBeenCalled();
+    expect(host.textContent).toContain('小竹语音即将开始界面演示');
+    expect(host.textContent).not.toContain('暂时无法读取公司数据');
+  } finally {
+    state.voiceOverride = null;
   }
 });
