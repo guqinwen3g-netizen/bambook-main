@@ -575,9 +575,16 @@ async function main() {
 
     await runStep(
       page, out, frames, stepIdx++,
-      '勾选「显示已作废」核对留痕',
+      '勾选「显示已作废」展开审计留痕',
       p => p.locator('[data-order-actual-cost] label').filter({ hasText: '显示已作废' }).first(),
       async el => { await el.click(); },
+    );
+
+    await runStep(
+      page, out, frames, stepIdx++,
+      '核对已作废费用审计留痕',
+      p => p.locator('[data-order-actual-cost]').getByRole('row', { name: new RegExp(dupExpenseCode) }).getByText('已作废', { exact: true }).first(),
+      async (_el, p) => { await scrollAllTop(p); },
     );
 
     // ===== Phase 3: 报表 2 — 订单毛利 (section=margin — covers report-margin) =====
@@ -641,17 +648,19 @@ async function main() {
 
     // ===== Phase 6: 报表 5 — 资金月报 (section=cash — covers report-cash) =====
     await scrollAllTop(page);
-    // 清空币种回到全部币种，完整展示多币种收付款与净流入
-    const curSel = page.locator('select[aria-label="币种"]').first();
-    if (await curSel.isVisible().catch(() => false)) {
-      await curSel.selectOption('');
-      await waitAppReady(page);
-    }
     await runStep(
       page, out, frames, stepIdx++,
       '切换到「资金月报」核查收付款与净流入',
       p => p.getByRole('tab', { name: '资金月报', exact: true }).first(),
-      async el => { await el.click(); },
+      async (el, p) => {
+        await el.click();
+        await waitAppReady(p);
+        // 切至资金月报后再清空币种筛选，确保前帧（应收账龄）真实呈现 USD 筛选态，而资金月报帧完整展示多币种
+        const curSel = p.locator('select[aria-label="币种"]').first();
+        if (await curSel.isVisible().catch(() => false)) {
+          await curSel.selectOption('');
+        }
+      },
     );
 
     // ===== Phase 7: 报表 6 — 订单进度与逾期 (section=orders — covers report-order-progress) =====

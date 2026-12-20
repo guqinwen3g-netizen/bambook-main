@@ -66,7 +66,7 @@ it('builds all 95 real courses with matching standalone version metadata and ver
  const output=path.join(root,'actual-manual');fs.mkdirSync(output);
  execFileSync(process.execPath,[path.join(repo,'scripts/wiki-build.mjs'),'--out-dir',output],{cwd:repo,stdio:'pipe'});
  const manifest=JSON.parse(fs.readFileSync(path.join(output,'manual-version.json'),'utf8'));
- expect(manifest.totals).toEqual({lessons:95,steps:1182,images:1277});expect(manifest.build.commit).toMatch(/^[a-f0-9]{40}$/);expect(manifest.courses.every((c:any)=>c.provenance.status==='registered'&&/^[a-f0-9]{40}$/.test(c.provenance.softwareCommit))).toBe(true);
+ expect(manifest.totals).toEqual({lessons:95,steps:1183,images:1278});expect(manifest.build.commit).toMatch(/^[a-f0-9]{40}$/);expect(manifest.courses.every((c:any)=>c.provenance.status==='registered'&&/^[a-f0-9]{40}$/.test(c.provenance.softwareCommit))).toBe(true);
  const html=fs.readFileSync(path.join(output,'index.html'),'utf8');expect(html.match(/data-lesson data-frames=/g)).toHaveLength(95);expect(html).toMatch(/\/[a-f0-9]{64}\/01\.webp/);
  const dom=new JSDOM(html),doc=dom.window.document;
  expect(doc.querySelectorAll('.lesson-sop')).toHaveLength(95);
@@ -78,7 +78,7 @@ it('builds all 95 real courses with matching standalone version metadata and ver
  for(const roleNode of doc.querySelectorAll('.role-manual'))expect(roleNode.textContent).not.toMatch(/\b[a-z][a-z0-9_]*:[a-z][a-z0-9_]*\b/);
  dom.window.close();
  const files=(directory:string):string[]=>fs.readdirSync(directory,{withFileTypes:true}).flatMap(entry=>entry.isDirectory()?files(path.join(directory,entry.name)):[path.join(directory,entry.name)]);
- expect(files(output).filter(file=>file.endsWith('.webp'))).toHaveLength(1277);expect(files(output).some(file=>file.endsWith('capture.json'))).toBe(false);
+ expect(files(output).filter(file=>file.endsWith('.webp'))).toHaveLength(1278);expect(files(output).some(file=>file.endsWith('capture.json'))).toBe(false);
  const protectedDir=path.join(root,'other-files');fs.mkdirSync(protectedDir);fs.writeFileSync(path.join(protectedDir,'important.txt'),'keep');
  const rejected=spawnSync(process.execPath,[path.join(repo,'scripts/wiki-build.mjs'),'--out-dir',protectedDir],{cwd:repo,encoding:'utf8'});expect(rejected.status).not.toBe(0);expect(fs.readFileSync(path.join(protectedDir,'important.txt'),'utf8')).toBe('keep');expect(fs.existsSync(path.join(protectedDir,'index.html'))).toBe(false);
 },45000);
