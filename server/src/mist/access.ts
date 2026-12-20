@@ -235,7 +235,11 @@ export const maskSupplierPayeeSnapshot = (value: string, payee?: { accountName?:
   return outSegments.join(' · ') + note;
 };
 export const PROCUREMENT_PRICE_MASKED_TEXT = '已隐藏';
+const ALLOWED_QUOTE_APPROVAL_DETAIL_LABELS = new Set(['报价', '客户', '金额', '贸易与付款', '有效期', '低于 MOQ']);
 export const canReadProcurementPrice = (actor: TokenPayload) => hasScope(actor, 'procurement:write') || hasScope(actor, 'reports:admin');
+export const canReadProductCost = (actor: TokenPayload) => canReadProcurementPrice(actor) || hasScope(actor, 'pricing:read') || hasScope(actor, 'sensitive:cost');
+export const canReadProductSourcePrice = (actor: TokenPayload) => hasScope(actor, 'suppliers:read') && canReadProductCost(actor);
+export const canReadQuotationCost = (actor: TokenPayload) => hasScope(actor, 'pricing:read') || hasScope(actor, 'reports:admin') || hasScope(actor, 'quotations:approve') || hasScope(actor, 'sensitive:cost');
 export const isProcurementPriceCommand = (type?: string) => typeof type === 'string' && (type.startsWith('fulfillment.procurement.') || type.startsWith('rfq.') || type === 'sourcing.purchase.transfer');
 export const maskProcurementPriceText = (text: string) => text.replace(PROCUREMENT_PRICE_TEXT, PROCUREMENT_PRICE_MASKED_TEXT);
 const PROCUREMENT_PRICE_KEYS = new Set(['price', 'prepaid', 'unitPrice', 'targetPrice', 'amount', 'total']);
@@ -764,10 +768,74 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
   // 在分区隐藏与邮箱按用户裁剪之后执行：交接清单只按本账号最终可见的对象（含共享邮箱）过滤。
   if ((scope || ownerId) && !canManageMemberHandover(actor, ownerId)) projectMemberHandovers(next, actor);
   next.events = projectOrderFlowEvents(next.events || [], next.orders || []);
+  // 产品成本与供应来源报价脱敏：无采购写/报表管理/定价查看/敏感成本权限的账号屏蔽 cost；无 suppliers:read 或上述权限时同步屏蔽 sources[].price/quoteTerms、priceHistory[].from/to/terms 与 product 事件报价文本。
+  const productCostVisible = canReadProductCost(actor);
+  const productSourcePriceVisible = canReadProductSourcePrice(actor);
+  if ((!productCostVisible || !productSourcePriceVisible) && next.market?.products?.length) {
+    next.market = {
+      ...next.market,
+      products: next.market.products.map(p => ({
+        ...p,
+        ...(!productCostVisible ? { cost: '', costMasked: true } : {}),
+        ...(!productSourcePriceVisible && p.sources?.length ? {
+          sources: p.sources.map(({ quoteTerms: _terms, ...src }) => ({
+            ...src,
+            price: '',
+            priceMasked: true,
+            ...(src.note ? { note: maskProcurementPriceText(src.note) } : {}),
+          })),
+        } : {}),
+        ...(!productSourcePriceVisible && p.priceHistory?.length ? {
+          priceHistory: p.priceHistory.map(({ previousTerms: _prev, newTerms: _nextTerms, ...h }) => ({
+            ...h,
+            from: h.from ? PROCUREMENT_PRICE_MASKED_TEXT : '',
+            to: h.to ? PROCUREMENT_PRICE_MASKED_TEXT : '',
+            ...(h.note ? { note: maskProcurementPriceText(h.note) } : {}),
+          })),
+        } : {}),
+      })) as typeof next.market.products,
+    };
+  }
+  // 报价成本、核算快照与审批成本详情脱敏：仅向持有 pricing:read / reports:admin / quotations:approve / sensitive:cost 之一者开放；保留 requiresApproval 等状态所需最小字段。
+  const quotationCostVisible = canReadQuotationCost(actor);
+  if (!quotationCostVisible && next.market?.quotations?.length) {
+    const maskApproval = (approval: NonNullable<MistState['market']['quotations'][number]['approval']>, quoteFileIds: Set<string>) => {
+      const { costingRefs: _costingRefs, pricingTrialRefs: _trialRefs, ...rest } = approval;
+      return {
+        ...rest,
+        ...(rest.note ? { note: maskProcurementPriceText(rest.note) } : {}),
+        details: (rest.details || []).filter(d => ALLOWED_QUOTE_APPROVAL_DETAIL_LABELS.has(d.label)),
+        fileIds: (rest.fileIds || []).filter(id => quoteFileIds.has(id)),
+      };
+    };
+    next.market = {
+      ...next.market,
+      quotations: next.market.quotations.map(q => {
+        const quoteFileIds = new Set(q.fileIds || []);
+        return {
+          ...q,
+          lines: (q.lines || []).map(l => ({ ...l, cost: '' })),
+          ...(q.costingSnapshots !== undefined ? { costingSnapshots: [] } : {}),
+          ...(q.approval ? { approval: maskApproval(q.approval, quoteFileIds) } : {}),
+          ...(q.approvalHistory?.length ? { approvalHistory: q.approvalHistory.map(a => maskApproval(a, quoteFileIds)) } : {}),
+          ...(q.feedback?.length ? {
+            feedback: q.feedback.map(fb => ({
+              ...fb,
+              target: {
+                ...fb.target,
+                lines: (fb.target.lines || []).map(l => ({ ...l, cost: '' })),
+                costingSnapshotIds: [],
+              },
+            })),
+          } : {}),
+        };
+      }),
+    };
+  }
   const restrictedFiles = new Set(scopedHiddenFiles(next));
   // 印章图片只给公司管理员（本机空间为所有者）与该章用印人，Agent 一律不给；用印与签字记录按所涉业务记录裁剪（见 mistSeals）。
   const maintainer = fileMaintainer(actor, ownerId);
-  projectTrimCatalog(next);
+  projectTrimCatalog(next, { hideSupplierTerms: !productSourcePriceVisible });
   projectGarmentMaterials(next);
   for (const id of projectSeals(state, next, actor.userId, maintainer, (actor as { actorKind?: unknown }).actorKind === 'agent')) restrictedFiles.add(id);
   // Re-uploading identical bytes does not remove an existing source restriction.

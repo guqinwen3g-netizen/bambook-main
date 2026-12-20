@@ -549,3 +549,157 @@ describe('W110: null/missing/non-object payload guard for market commands',()=>{
   expect(s).toEqual(snap);
  });
 });
+
+describe('Wave 151 BE Pack A regressions (P0-2, P1-6, P2-12)',()=>{
+ it('P0-2: re-checks relation hold when editing a draft to a frozen customer and locks customerId for revision drafts',()=>{
+  const {s,ctx}=setup();
+  const p=run(s,{type:'market.product.save',payload:{input:productInput}},ctx).id!;
+  const frozenCustId=String(run(s,{type:'market.customer.create',payload:{input:{name:'冻结客户',country:'CN',city:'',industry:'',ownerId:'sales',grade:'',currency:'USD',terms:'',incoterm:'',categories:'',since:'2026-01-01'}}},ctx).customerId);
+  const frozenRel=s.market.relations.find(r=>r.customerId===frozenCustId)!;
+  run(s,{type:'market.relation.hold',payload:{id:frozenRel.id,frozen:true,reason:'风控冻结'}},ctx);
+
+  const otherCustId=String(run(s,{type:'market.customer.create',payload:{input:{name:'正常客户二',country:'CN',city:'',industry:'',ownerId:'sales',grade:'',currency:'USD',terms:'',incoterm:'',categories:'',since:'2026-01-01'}}},ctx).customerId);
+  const input=quoteInput(p);
+  input.lines[0].cost='0.01';
+  const v1=run(s,{type:'market.quotation.save',payload:{input}},ctx).id!;
+
+  // 编辑态将客户更换为已冻结客户必须拦截
+  expect(()=>run(s,{type:'market.quotation.save',payload:{id:v1,input:{...input,customerId:frozenCustId}}},ctx)).toThrowError(expect.objectContaining({code:'PRECONDITION',message:expect.stringMatching(/冻结/)}));
+  expect(s.market.quotations.find(q=>q.id===v1)!.customerId).toBe('c');
+
+  // 编辑态将普通草稿更换为正常客户二仍允许
+  run(s,{type:'market.quotation.save',payload:{id:v1,input:{...input,customerId:otherCustId}}},ctx);
+  expect(s.market.quotations.find(q=>q.id===v1)!.customerId).toBe(otherCustId);
+
+  // 切回原客户并发送，再建草稿 V2
+  run(s,{type:'market.quotation.save',payload:{id:v1,input:{...input,customerId:'c'}}},ctx);
+  run(s,{type:'market.quotation.status',payload:{id:v1,status:'Sent',evidence:'已发客户'}},ctx);
+  const v2=run(s,{type:'market.quotation.save',payload:{input:{...input,previousId:v1}}},ctx).id!;
+
+  // 编辑态草稿 V2 禁止更换 customerId（无论目标是否冻结，统一抛出 VALIDATION）
+  for(const targetCustomerId of [otherCustId,frozenCustId]){
+   expect(()=>run(s,{type:'market.quotation.save',payload:{id:v2,input:{...input,customerId:targetCustomerId}}},ctx)).toThrowError(expect.objectContaining({code:'VALIDATION',message:'新版本须沿用原报价客户'}));
+  }
+  expect(s.market.quotations.find(q=>q.id===v2)!.customerId).toBe('c');
+ });
+
+ it('P1-6: blocks accepting or converting V1 while a non-voided revision V2 exists, and restores after voiding V2',()=>{
+  const {s,ctx}=setup();
+  const p=run(s,{type:'market.product.save',payload:{input:productInput}},ctx).id!;
+  const input=quoteInput(p);
+  input.lines[0].cost='0.01';
+  const v1=run(s,{type:'market.quotation.save',payload:{input}},ctx).id!;
+  run(s,{type:'market.quotation.status',payload:{id:v1,status:'Sent',evidence:'已发客户'}},ctx);
+  const v2=run(s,{type:'market.quotation.save',payload:{input:{...input,previousId:v1,lines:input.lines.map(l=>({...l,price:'0.12'}))}}},ctx).id!;
+
+  // 已有未作废 V2 时，Sent 状态的 V1 不允许直接 Accepted
+  expect(()=>run(s,{type:'market.quotation.status',payload:{id:v1,status:'Accepted',evidence:'旧版口头确认'}},ctx)).toThrowError(expect.objectContaining({code:'PRECONDITION',message:expect.stringMatching(/已有新版本/)}));
+  expect(s.market.quotations.find(q=>q.id===v1)!.status).toBe('Sent');
+
+  // 即使历史数据里 V1 已是 Accepted，只要存在未作废 V2，convert 同样拦截
+  s.market.quotations.find(q=>q.id===v1)!.status='Accepted';
+  expect(()=>run(s,{type:'market.quotation.convert',payload:{id:v1,type:'fabric',due:'2026-12-01',ownerId:'sales'}},ctx)).toThrowError(expect.objectContaining({code:'PRECONDITION',message:expect.stringMatching(/已有新版本/)}));
+  expect(s.orders).toHaveLength(0);
+  s.market.quotations.find(q=>q.id===v1)!.status='Sent';
+
+  // 作废 V2 后，V1 恢复允许 Accepted 与转单
+  run(s,{type:'market.quotation.void',payload:{id:v2,reason:'客户撤回改价'}},ctx);
+  run(s,{type:'market.quotation.status',payload:{id:v1,status:'Accepted',evidence:'客户确认 V1'}},ctx);
+  const converted=run(s,{type:'market.quotation.convert',payload:{id:v1,type:'fabric',due:'2026-12-01',ownerId:'sales'}},ctx);
+  expect(converted.orderId).toBeTruthy();
+  expect(s.orders).toHaveLength(1);
+ });
+
+ it('P2-12: deep-clones nested arrays and objects across product, supplier, relation, and quotation commands',()=>{
+  const {s,ctx}=setup();
+  // 1) supplier.save + relation.save (contacts 不共享数组引用，嵌套历史/证书/评级/银行账号/经手人不共享引用)
+  const sid=run(s,{type:'market.supplier.save',payload:{input:{code:'S-DC',name:'深拷贝供方',type:'辅料',country:'CN',address:'绍兴',capabilities:'辅料',capacity:100,capacityUnit:'打',leadDays:10}}},ctx).id!;
+  run(s,{type:'market.contact.save',payload:{kind:'supplier',parentId:sid,name:'张联络',role:'业务',phone:'123456',email:'a@example.com',primary:true}},ctx);
+  run(s,{type:'market.supplier.certificate.save',payload:{supplierId:sid,name:'OEKO',number:'C1',issuer:'O',validUntil:'2027-01-01',fileIds:[]}},ctx);
+  run(s,{type:'market.supplier.rate',payload:{supplierId:sid,grade:'A',period:'2026 Q4',note:'稳定'}},ctx);
+  run(s,{type:'market.supplier.bank.save',payload:{supplierId:sid,currency:'CNY',accountName:'深拷贝供方',bankName:'测试银行',accountNo:'6222021000001234',verification:'回签函核实无误'}},ctx);
+  run(s,{type:'market.supplier.save',payload:{id:sid,input:{code:'S-DC',name:'深拷贝供方',type:'辅料',handlerIds:{fabric:'sales'}}}},ctx);
+  const supBefore=s.market.suppliers.find(x=>x.id===sid)!;
+  run(s,{type:'market.supplier.save',payload:{id:sid,input:{code:'S-DC',name:'深拷贝供方二',type:'辅料'}}},ctx);
+  const supAfter=s.market.suppliers.find(x=>x.id===sid)!;
+  expect(supAfter.certificates).not.toBe(supBefore.certificates);
+  expect(supAfter.certificates![0]).not.toBe(supBefore.certificates![0]);
+  expect(supAfter.ratings).not.toBe(supBefore.ratings);
+  expect(supAfter.bankAccounts).not.toBe(supBefore.bankAccounts);
+  expect(supAfter.handlers).not.toBe(supBefore.handlers);
+  expect(supAfter.handlers!.fabric).not.toBe(supBefore.handlers!.fabric);
+  expect(supAfter.contacts).not.toBe(supBefore.contacts);
+  expect(supAfter.contacts[0]).not.toBe(supBefore.contacts[0]);
+
+  // 构造独立 relation 场景：删除已有 supplier relation，再通过 market.relation.save 新建
+  s.market.relations=s.market.relations.filter(r=>r.supplierId!==sid);
+  const rid=run(s,{type:'market.relation.save',payload:{input:{name:'',category:'Supplier',customerId:'',supplierId:sid,country:'',address:'',aliases:[],fileIds:[],note:''}}},ctx).id!;
+  const rel=s.market.relations.find(r=>r.id===rid)!;
+  expect(rel.contacts).not.toBe(supAfter.contacts);
+  expect(rel.contacts[0]).not.toBe(supAfter.contacts[0]);
+  rel.contacts[0].name='仅改关系';
+  expect(supAfter.contacts[0].name).toBe('张联络');
+
+  run(s,{type:'market.relation.hold',payload:{id:rid,frozen:true,reason:'核查'}},ctx);
+  const relBeforeEdit=s.market.relations.find(r=>r.id===rid)!;
+  run(s,{type:'market.relation.save',payload:{id:rid,input:{name:'',category:'Supplier',customerId:'',supplierId:sid,country:'',address:'',aliases:['别名'],fileIds:[],note:'更新'}}},ctx);
+  const relAfterEdit=s.market.relations.find(r=>r.id===rid)!;
+  expect(relAfterEdit.hold).not.toBe(relBeforeEdit.hold);
+  expect(relAfterEdit.holdHistory).not.toBe(relBeforeEdit.holdHistory);
+  expect(relAfterEdit.holdHistory![0]).not.toBe(relBeforeEdit.holdHistory![0]);
+  expect(relAfterEdit.holdHistoryKeys).not.toBe(relBeforeEdit.holdHistoryKeys);
+
+  // 2) product.save 深拷贝 sources / priceHistory 内的 quoteTerms / previousTerms / newTerms
+  const pid=run(s,{type:'market.product.save',payload:{input:{...productInput,sku:'TR-DC',category:'trimming',unit:'打'}}},ctx).id!;
+  const terms={date:'2026-10-01',unit:'打',moqUnit:'打',conditions:'常规',fileIds:[] as string[]};
+  run(s,{type:'market.product.source.save',payload:{productId:pid,supplierId:sid,price:'5.00',currency:'CNY',moq:'10',quoteTerms:terms}},ctx);
+  run(s,{type:'market.product.source.save',payload:{productId:pid,supplierId:sid,price:'6.00',currency:'CNY',moq:'10',quoteTerms:{...terms,conditions:'加急'}}},ctx);
+  const prodBefore=s.market.products.find(p=>p.id===pid)!;
+  run(s,{type:'market.product.save',payload:{id:pid,input:{...productInput,sku:'TR-DC',name:'改名辅料',category:'trimming',unit:'打'}}},ctx);
+  const prodAfter=s.market.products.find(p=>p.id===pid)!;
+  expect(prodAfter.sources![0].quoteTerms).not.toBe(prodBefore.sources![0].quoteTerms);
+  expect(prodAfter.sources![0].quoteTerms!.fileIds).not.toBe(prodBefore.sources![0].quoteTerms!.fileIds);
+  expect(prodAfter.priceHistory![1].previousTerms).not.toBe(prodBefore.priceHistory![1].previousTerms);
+  expect(prodAfter.priceHistory![1].newTerms).not.toBe(prodBefore.priceHistory![1].newTerms);
+
+  // 3) quotation.costing.save / quotation.save / quotation.feedback.add 深拷贝嵌套对象
+  const fp=run(s,{type:'market.product.save',payload:{input:{...productInput,sku:'FB-DC'}}},ctx).id!;
+  const qi=quoteInput(fp);
+  qi.lines[0].price='2.00';qi.lines[0].cost='1.00';
+  const qid=run(s,{type:'market.quotation.save',payload:{input:qi}},ctx).id!;
+  const q=()=>s.market.quotations.find(x=>x.id===qid)!;
+  const snapInput={mode:'breakdown' as const,currency:'USD',unit:'米',sourceSpecification:'150cm 棉布',supplierId:'',supplierPrice:'',sourceDate:'2026-10-13',sourceValidUntil:'2026-11-01',sourceTerms:'FOB',basis:'工艺单核定',fileIds:[] as string[],components:[{kind:'yarn' as const,description:'纱线',quantity:'1',unit:'米',lossPercent:'0',unitPrice:'1.10',basis:'单耗表',outsideSupplierPrice:true}],method:'margin' as const,targetPercent:'20',strategyBasis:'常规报价策略',proposedPrice:'1.50'};
+  return import('./mistQuotationCosting').then(async ({quotationCostingTarget})=>{
+   const {quotationFeedbackTarget}=await import('./mistQuotationFeedback');
+   const cTarget=quotationCostingTarget(q(),q().lines[0]);
+   run(s,{type:'market.quotation.costing.save',payload:{quotationId:qid,lineId:q().lines[0].id,expectedTarget:cTarget,input:snapInput,applyPrice:true}},ctx);
+   const snap1=q().costingSnapshots![0];
+   expect(snap1.input.components).not.toBe(snapInput.components);
+   expect(snap1.input.components[0]).not.toBe(snapInput.components[0]);
+   expect(snap1.result.components).not.toBe(undefined);
+   expect(snap1.target.line).not.toBe(q().lines[0]);
+   snapInput.components[0].description='外部篡改';
+   expect(snap1.input.components[0].description).toBe('纱线');
+
+   const qBeforeEdit=q();
+   run(s,{type:'market.quotation.save',payload:{id:qid,input:{...qi,season:'SS27'}}},ctx);
+   const qAfterEdit=q();
+   expect(qAfterEdit.costingSnapshots).not.toBe(qBeforeEdit.costingSnapshots);
+   expect(qAfterEdit.costingSnapshots![0]).not.toBe(qBeforeEdit.costingSnapshots![0]);
+   expect(qAfterEdit.approvalHistory).not.toBe(qBeforeEdit.approvalHistory);
+   expect(qAfterEdit.feedback).not.toBe(qBeforeEdit.feedback);
+
+   // 发送后登记 feedback，验证 target.lines 嵌套字段不与 q.lines 共享引用
+   run(s,{type:'market.quotation.submit',payload:{id:qid}},ctx);
+   run(s,{type:'market.quotation.decide',payload:{id:qid,decision:'approved',note:'同意'}},{...ctx,actorId:'leader'});
+   run(s,{type:'market.quotation.status',payload:{id:qid,status:'Sent',evidence:'邮件发客户'}},ctx);
+   const fbInput={kind:'counteroffer' as const,receivedOn:'2026-10-13',channel:'邮件',contact:'采购',evidence:'回邮截图',reasonOrigin:'customer' as const,reasons:['price' as const],reasonDetail:'希望微调',nextAction:'复核报价',followUpOn:'2026-10-15',requestedTerms:'',lines:[{lineId:q().lines[0].id,price:'1.90',quantity:'3',conditions:''}],fileIds:[] as string[],correctionOfId:'',correctionReason:''};
+   run(s,{type:'market.quotation.feedback.add',payload:{quotationId:qid,expectedTarget:quotationFeedbackTarget(q()),input:fbInput}},ctx);
+   const fb=q().feedback![0];
+   expect(fb.input.reasons).not.toBe(fbInput.reasons);
+   expect(fb.input.lines).not.toBe(fbInput.lines);
+   expect(fb.target.lines[0]).not.toBe(q().lines[0]);
+   if(q().lines[0].specs&&fb.target.lines[0].specs)expect(fb.target.lines[0].specs).not.toBe(q().lines[0].specs);
+  });
+ });
+});

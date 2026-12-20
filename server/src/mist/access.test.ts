@@ -1284,4 +1284,187 @@ describe('Wave 32 Track 2: P0-2 八岗位审批提级/Agent 通知读投影白�
       note: 'VAT-2026-001 TAX-2026-001 VAT123456；已隐藏；已隐藏；已隐藏；已隐藏',
     });
   });
+
+  it('Wave 151 Pack A P1-5: masks market product costs, supplier source prices, and quotation costing/approval details by RBAC without mutating source state', () => {
+    const state = empty();
+    state.files = [
+      file('quote-pub-file', 'owner'),
+      file('cost-secret-file', 'owner'),
+      file('trim-terms-file', 'owner'),
+    ];
+    state.market.suppliers = [{ id: 'sup-1', code: 'S1', name: '秘密工厂' } as any];
+    state.market.products = [{
+      id: 'prod-1',
+      sku: 'SKU-SEC-1',
+      name: '羊毛面料',
+      category: 'trimming',
+      status: 'active',
+      season: 'AW26',
+      supplierId: 'sup-1',
+      supplierCode: 'SC-1',
+      composition: '羊毛',
+      specification: '',
+      color: '黑',
+      unit: '米',
+      cost: '42.50',
+      currency: 'CNY',
+      sourceDevId: '',
+      sourceVersionId: '',
+      fileIds: [],
+      note: '',
+      createdAt: context.now,
+      updatedAt: context.now,
+      sources: [{
+        supplierId: 'sup-1',
+        supplierCode: 'SC-1',
+        price: '38.00',
+        currency: 'CNY',
+        moq: '200',
+        leadDays: 15,
+        note: '协商价 ¥38.00/米',
+        updatedAt: context.now,
+        updatedBy: 'sales',
+        quoteTerms: { date: '2026-11-01', unit: '米', moqUnit: '米', conditions: '底价说明 38 元', fileIds: ['trim-terms-file'] },
+      }],
+      priceHistory: [
+        { supplierId: 'sup-1', from: '', to: '35.00 CNY / 米', currency: 'CNY', at: context.now, actor: 'sales', note: '首报 35元/米', newTerms: { date: '2026-10-01', unit: '米', fileIds: ['trim-terms-file'] } },
+        { supplierId: 'sup-1', from: '35.00 CNY / 米', to: '38.00 CNY / 米', currency: 'CNY', at: context.now, actor: 'sales', note: '涨至 ¥38.00/米', previousTerms: { date: '2026-10-01', unit: '米', fileIds: ['trim-terms-file'] }, newTerms: { date: '2026-11-01', unit: '米', fileIds: ['trim-terms-file'] } },
+      ],
+    } as any];
+    state.events = [
+      { id: 'ev-prod-1', entityType: 'product', entityId: 'prod-1', actor: 'sales', at: context.now, text: '更新供应来源 秘密工厂：38.00 CNY/米 · MOQ 200', fileIds: [] },
+    ];
+    state.market.quotations = [{
+      id: 'qt-1',
+      code: 'QT-26-001',
+      customerId: 'c1',
+      currency: 'USD',
+      season: 'AW26',
+      validUntil: '2026-12-31',
+      deliveryTerms: 'FOB',
+      paymentTerms: 'T/T',
+      status: 'Draft',
+      total: '100.00',
+      deliveryEvidence: '',
+      responseEvidence: '',
+      requiresApproval: true,
+      convertedOrderId: null,
+      fileIds: ['quote-pub-file'],
+      note: '',
+      createdAt: context.now,
+      updatedAt: context.now,
+      lines: [{ id: 'ql-1', productId: 'prod-1', sourceDevId: '', sourceVersionId: '', name: '羊毛面料', style: 'SKU-SEC-1', specification: '', qty: '10', unit: '米', price: '10.00', cost: '7.55', amount: '100.00', costBasis: 'unverified' }],
+      costingSnapshots: [{ id: 'cs-1', quotationId: 'qt-1', lineId: 'ql-1', modelVersion: '1', createdAt: context.now, actorId: 'sales', actor: 'sales', input: { fileIds: ['cost-secret-file'] } as any, result: { cost: '7.55', proposedPrice: '10.00' } as any, appliedPrice: true, target: {} as any, supplier: null, files: [] }],
+      approval: {
+        id: 'ap-1', requesterId: 'sales', reviewerId: 'leader', status: 'pending', submittedAt: context.now,
+        note: '低于目标毛利，成本 ¥7.55',
+        fileIds: ['quote-pub-file', 'cost-secret-file'],
+        costingRefs: [{ lineId: 'ql-1', snapshotId: 'cs-1', modelVersion: '1' }],
+        pricingTrialRefs: [{ lineId: 'ql-1', trialId: 'tr-1', position: 1, unit: '米' }],
+        details: [
+          { label: '报价', value: 'QT-26-001' },
+          { label: '客户', value: '客户A' },
+          { label: '金额', value: 'USD 100.00' },
+          { label: '贸易与付款', value: 'FOB / T/T' },
+          { label: '有效期', value: '2026-12-31' },
+          { label: '低于 MOQ', value: '羊毛面料 / SKU-SEC-1：低于 200 米' },
+          { label: '核算依据', value: '供应商报价；单位参考成本 7.55 USD/米' },
+          { label: '本行整笔费用分摊', value: '20 USD ÷ 10 米 = 2 USD/米' },
+          { label: '羊毛面料 / SKU-SEC-1', value: '10 米 × 10.00 = 100.00; 成本 7.55; 来源 产品档案 SKU-SEC-1' },
+          { label: '条目毛利率 · 羊毛面料 / SKU-SEC-1', value: '24.50%；底价线 30%' },
+          { label: '适用最低毛利率', value: '面料最低毛利率 30%' },
+          { label: '低于最低毛利率', value: '羊毛面料 / SKU-SEC-1：毛利率 24.50% 低于 30%' },
+        ],
+      },
+      approvalHistory: [{
+        id: 'ap-old', requesterId: 'sales', reviewerId: 'leader', status: 'rejected', submittedAt: context.now,
+        note: '退回核实成本 $7.55',
+        fileIds: ['quote-pub-file', 'cost-secret-file'],
+        costingRefs: [{ lineId: 'ql-1', snapshotId: 'cs-1', modelVersion: '1' }],
+        details: [
+          { label: '金额', value: 'USD 100.00' },
+          { label: '核算快照', value: '7.55 USD/米' },
+          { label: '羊毛面料 / SKU-SEC-1', value: '成本 7.55' },
+        ],
+      }],
+      feedback: [{
+        id: 'fb-1', quotationId: 'qt-1', createdAt: context.now, actorId: 'sales', actor: 'sales',
+        input: { kind: 'considering' } as any,
+        target: { code: 'QT-26-001', revision: 1, customerId: 'c1', customerName: '客户A', status: 'Sent', convertedOrderId: null, currency: 'USD', total: '100.00', validUntil: '2026-12-31', deliveryTerms: 'FOB', paymentTerms: 'T/T', lines: [{ id: 'ql-1', productId: 'prod-1', sourceDevId: '', sourceVersionId: '', name: '羊毛面料', style: 'SKU-SEC-1', specification: '', qty: '10', unit: '米', price: '10.00', cost: '7.55', amount: '100.00' }], costingSnapshotIds: ['cs-1'] },
+        files: [],
+      }],
+    } as any];
+    const snapshot = structuredClone(state);
+
+    // 1) QC（无 pricing:read / procurement:write / reports:admin / quotations:approve / sensitive:cost）全部脱敏
+    const qcView = projectState(state, actor(['products:read', 'suppliers:read', 'quotations:read', 'procurement:read', 'qc:read'], 'qc-user'), empty, 'owner').state;
+    const qcProd: any = qcView.market.products[0];
+    expect(qcProd.cost).toBe('');
+    expect(qcProd.costMasked).toBe(true);
+    expect(qcProd.sources[0].price).toBe('');
+    expect(qcProd.sources[0].priceMasked).toBe(true);
+    expect(qcProd.sources[0].quoteTerms).toBeUndefined();
+    expect(qcProd.sources[0].note).not.toContain('38.00');
+    expect(qcProd.priceHistory[0]).toMatchObject({ from: '', to: '已隐藏' });
+    expect(qcProd.priceHistory[0].newTerms).toBeUndefined();
+    expect(qcProd.priceHistory[1]).toMatchObject({ from: '已隐藏', to: '已隐藏' });
+    expect(qcProd.priceHistory[1].previousTerms).toBeUndefined();
+    expect(qcProd.priceHistory[1].newTerms).toBeUndefined();
+    expect(qcProd.priceHistory[1].note).not.toContain('38.00');
+    expect(qcView.events[0].text).not.toContain('38.00');
+
+    const qcQuote = qcView.market.quotations[0];
+    expect(qcQuote.requiresApproval).toBe(true);
+    expect(qcQuote.lines[0].cost).toBe('');
+    expect(qcQuote.costingSnapshots).toEqual([]);
+    expect(qcQuote.approval?.costingRefs).toBeUndefined();
+    expect(qcQuote.approval?.pricingTrialRefs).toBeUndefined();
+    expect(qcQuote.approval?.fileIds).toEqual(['quote-pub-file']);
+    expect(qcQuote.approval?.note).not.toContain('7.55');
+    expect(qcQuote.approval?.details.map(d => d.label)).toEqual(['报价', '客户', '金额', '贸易与付款', '有效期', '低于 MOQ']);
+    expect(qcQuote.approvalHistory?.[0].details.map(d => d.label)).toEqual(['金额']);
+    expect(qcQuote.approvalHistory?.[0].fileIds).toEqual(['quote-pub-file']);
+    expect(qcQuote.approvalHistory?.[0].costingRefs).toBeUndefined();
+    expect(qcQuote.approvalHistory?.[0].note).not.toContain('7.55');
+    expect(qcQuote.feedback?.[0].target.lines[0].cost).toBe('');
+    expect(qcQuote.feedback?.[0].target.costingSnapshotIds).toEqual([]);
+    expect(qcView.files.map(f => f.id)).toEqual(['quote-pub-file']);
+    expect(JSON.stringify(qcView)).not.toMatch(/42\.50|38\.00|35\.00|7\.55|cost-secret-file|trim-terms-file/);
+
+    // 2) 有 procurement:write + products:read 但无 suppliers:read：可读 product.cost（及既有 W65 product 事件契约），但屏蔽 sources/priceHistory 报价与 quoteTerms
+    const noSupView = projectState(state, actor(['products:read', 'procurement:write', 'procurement:read'], 'buyer-nosup'), empty, 'owner').state;
+    const noSupProd: any = noSupView.market.products[0];
+    expect(noSupProd.cost).toBe('42.50');
+    expect(noSupProd.sources[0].price).toBe('');
+    expect(noSupProd.sources[0].quoteTerms).toBeUndefined();
+    expect(noSupProd.priceHistory[1]).toMatchObject({ from: '已隐藏', to: '已隐藏' });
+
+    // 3) 仅有 quotations:read + quotations:write（无 pricing:read / reports:admin / quotations:approve / sensitive:cost）：报价成本仍脱敏
+    const quoteWriterView = projectState(state, actor(['quotations:read', 'quotations:write'], 'qw-user'), empty, 'owner').state;
+    expect(quoteWriterView.market.quotations[0].lines[0].cost).toBe('');
+    expect(quoteWriterView.market.quotations[0].costingSnapshots).toEqual([]);
+    expect(quoteWriterView.market.quotations[0].approval?.details.map(d => d.label)).toEqual(['报价', '客户', '金额', '贸易与付款', '有效期', '低于 MOQ']);
+
+    // 4) LOGISTICS（有 procurement:write + suppliers:read + products:read + quotations:read，无 pricing:read）：产品采购价可读，报价成本仍脱敏
+    const logiView = projectState(state, actor(['products:read', 'suppliers:read', 'procurement:write', 'quotations:read'], 'logi-user'), empty, 'owner').state;
+    expect(logiView.market.products[0].cost).toBe('42.50');
+    expect(logiView.market.products[0].sources?.[0].price).toBe('38.00');
+    expect(logiView.market.quotations[0].lines[0].cost).toBe('');
+    expect(logiView.market.quotations[0].costingSnapshots).toEqual([]);
+
+    // 5) 正常业务员 / 定价员 / 财务 / 审批人：完整保留所需成本与核算详情
+    for (const perms of [
+      ['products:read', 'suppliers:read', 'quotations:read', 'pricing:read', 'procurement:write'],
+      ['products:read', 'suppliers:read', 'quotations:read', 'pricing:read', 'reports:admin', 'sensitive:cost'],
+      ['quotations:read', 'quotations:approve'],
+    ]) {
+      const okView = projectState(state, actor(perms, 'ok-user'), empty, 'owner').state;
+      expect(okView.market.quotations[0].lines[0].cost).toBe('7.55');
+      expect(okView.market.quotations[0].costingSnapshots).toHaveLength(1);
+      expect(okView.market.quotations[0].approval?.details).toHaveLength(12);
+    }
+
+    // 原始状态零污染
+    expect(state).toEqual(snapshot);
+  });
 });
