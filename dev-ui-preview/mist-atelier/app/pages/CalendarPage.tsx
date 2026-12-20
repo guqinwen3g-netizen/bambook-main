@@ -160,6 +160,8 @@ export function CalendarPage() {
     : calendarWeek(selected)[6].key;
   const calendarResult = calendarWithDerivedMeta(state, { rangeEnd: visibleEnd });
   const allEvents=calendarResult.events.filter(event=>calendarVisibleTo(event,me)).filter(event=>!mineOnly||event.ownerId===me||!!event.participants?.some(p=>p.id===me)),events=allEvents.filter(event=>event.date===selected).slice().sort((a,b)=>a.time.localeCompare(b.time)||a.title.localeCompare(b.title));
+  const visibleSourceIds=new Set(allEvents.map(event=>calendarSourceId(event.id)));
+  const hasVisibleTruncation=calendarResult.truncatedEventIds.some(id=>visibleSourceIds.has(id));
   const week=calendarWeek(selected).map(day=>({...day,dots:allEvents.filter(event=>event.date===day.key).length}));
   React.useEffect(()=>{if(activeEditing!==undefined){const editor=document.getElementById('mist-calendar-editor');editor?.scrollIntoView?.({behavior:'smooth',block:'start'});editor?.querySelector<HTMLInputElement>('input')?.focus();}},[activeEditing]);
   const targets: Array<{value:string;label:string;target:MistTarget}>= [
@@ -240,7 +242,7 @@ export function CalendarPage() {
     </Toolbar>
     {!pending&&activeEditing===undefined&&(visibleFailure||error)&&<FailureNotice title={"日程操作未完成"} detail={visibleFailure||error} retry={()=>void retry()} retryLabel="重试读取" />}
     {pending&&!saving&&<div className="mist-section"><Banner tone="warn" title={uiText("原操作结果尚待核对")} actions={recovery}>{uiText("核对原请求后再继续保存。")}</Banner></div>}
-    {calendarResult.truncated&&<div className="mist-section"><Banner tone="warn" title={uiText("部分重复日程超出单次展开上限")} /></div>}
+    {hasVisibleTruncation&&<div className="mist-section"><Banner tone="warn" title={uiText("部分重复日程超出单次展开上限")} /></div>}
     <Card>
       <CardHeader title={parseDay(selected).toLocaleDateString(interfaceLocale(),{timeZone:'UTC',year:'numeric',month:'long',day:'numeric',weekday:'long'})} tools={<span className="mist-muted"><span className="mist-num">{events.length}</span>{uiText(" 项安排")}</span>} />
       {mode==='week'?<WeekStrip days={week} value={selected} onChange={d=>{userAdjustedRef.current=true;setSelected(d);}} />:<MonthGrid selected={selected} today={dayKey(businessNow())} counts={allEvents.reduce((m,e)=>m.set(e.date,(m.get(e.date)||0)+1),new Map<string,number>())} onPick={d=>{userAdjustedRef.current=true;setSelected(d);}} />}

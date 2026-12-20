@@ -1,5 +1,5 @@
 import { ui } from '../../../../services/interfaceLanguage';
-import { shiftCalendarDay } from '../../../../server/src/shared/mistBusinessClock';
+import { isCalendarDay, shiftCalendarDay } from '../../../../server/src/shared/mistBusinessClock';
 import type { MistCalendarEvent, MistState } from '../../../../server/src/shared/mistWorkspace';
 
 export const MAX_REPEAT_OCCURRENCES = 2000;
@@ -41,10 +41,11 @@ export function expandRepeatsWithMeta(events: MistCalendarEvent[], options?: Exp
   const out: MistCalendarEvent[] = [];
   const truncatedEventIds: string[] = [];
   const limit = Math.max(1, options?.maxOccurrences ?? MAX_REPEAT_OCCURRENCES);
-  const rangeEnd = options?.rangeEnd;
+  const rangeEnd = options?.rangeEnd && isCalendarDay(options.rangeEnd) ? options.rangeEnd : undefined;
   for (const e of events) {
     out.push(e);
     if (!e.repeat) continue;
+    if (!isCalendarDay(e.date) || !isCalendarDay(e.repeat.until)) continue;
     const effectiveEnd = rangeEnd && rangeEnd < e.repeat.until ? rangeEnd : e.repeat.until;
     if (effectiveEnd < e.date) continue;
     for (let i = 1; ; i++) {

@@ -7,7 +7,7 @@ import { calendarVisibleTo, calendarWithDerived } from '../runtime/derivedCalend
 import { isRecognizedMistInvoice, mistMoneyMinor, MIST_LOGISTICS_DUTY } from '../../../../server/src/shared/mistWorkspacePure';
 import {isInternalDeliveryTask} from '../../../../server/src/shared/mistInternalDelivery';
 import {stableJson} from '../../../../server/src/shared/stableJson';
-import { interfaceLocale, uiText, ui, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
+import { interfaceLocale, isEnglishCatalogueLoaded, uiText, ui, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import { businessNow, businessToday } from '../runtime/businessClock';
 import { shiftCalendarDay } from '../../../../server/src/shared/mistBusinessClock';
 /** T1 工作台：保留 Mist 的问候、统计、焦点、简报、任务与日程构图。 */
@@ -133,7 +133,8 @@ function isAdminGovernanceEvent(event: { entityType?: string; text?: string }) {
 }
 
 export function HomePage() {
-  useInterfaceLanguage();
+  const locale = useInterfaceLanguage();
+  const englishReady = isEnglishCatalogueLoaded();
   const { go, openAI } = useNav(), toast = useToast(), session = useMistSession(), workspace = useMistWorkspace(), myName = useMyDisplayName(workspace.workspace, workspace.state);
   const canAI=session.hasPermission('ai:chat');
   const [proposalId, setProposalId] = React.useState('');
@@ -287,7 +288,7 @@ export function HomePage() {
   const taskControlled=isInternalDeliveryTask(chosenTask);
   const visibleCalendar = React.useMemo(
     () => calendarWithDerived(state, { rangeEnd: weekEnd }).filter(event => calendarVisibleTo(event, me)),
-    [state, me, weekEnd],
+    [state, me, weekEnd, locale, englishReady],
   );
   const dayCalendar = React.useMemo(
     () => visibleCalendar.filter(event => event.date === day).slice().sort((a, b) => a.time.localeCompare(b.time)),

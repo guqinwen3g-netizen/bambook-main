@@ -45,4 +45,21 @@ describe('mar60 repeat, participants, reminders', () => {
     const derived = derivedCalendarEvents(state);
     expect(derived[0]?.title).toBe('展会 · Premiere Vision（至 2027-02-11）');
   });
+  it('W122-R2: reminds past 60 weeks in workQueue and safely ignores invalid dates or missing repeat.until without throwing', () => {
+    const state = createMistState({ id: () => 'x', now: '2027-06-10T00:00:00Z', actorName: 'a' } as MistContext, 'empty');
+    state.calendar = [event({ date: '2026-01-01', time: '09:00', remindMinutes: 30, repeat: { every: 'week', until: '2028-12-31' } })];
+    // 2027-06-10 is 75 weeks after 2026-01-01 (> 60)
+    const hit = mistWorkQueue(state, { canRead: () => true, me: 'a', today: '2027-06-10', now: '2027-06-10T00:40:00Z' }).filter(i => i.source === 'calendar');
+    expect(hit).toEqual([expect.objectContaining({ id: 'calendar:e1@2027-06-10', title: '周例会' })]);
+
+    const malformed = [
+      event({ id: 'bad-date', date: '2026-02-30', repeat: { every: 'week', until: '2027-12-31' } }),
+      event({ id: 'missing-until', date: '2026-01-01', repeat: { every: 'week', until: undefined as any } }),
+      event({ id: 'bad-until', date: '2026-01-01', repeat: { every: 'month', until: 'not-a-date' } }),
+    ];
+    const res = expandRepeatsWithMeta(malformed, { rangeEnd: 'not-a-day' });
+    expect(res.truncated).toBe(false);
+    expect(res.truncatedEventIds).toEqual([]);
+    expect(res.events).toHaveLength(3);
+  });
 });

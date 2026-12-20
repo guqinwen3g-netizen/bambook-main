@@ -684,3 +684,50 @@ it('W122: guards HeroFocus dev and task row code lookup by target.view and forma
   const expectedDateLabel = new Date(`${key}T12:00:00Z`).toLocaleDateString('zh-CN', { timeZone: 'UTC', year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
   expect(host.querySelector('.mist-page-head')?.textContent).toContain(expectedDateLabel);
 });
+
+it('W122-R2: keeps weekDays accurate across leap-year/year boundaries and recomputes visibleCalendar on language switch', async () => {
+  const cases: Array<{ instant: string; expectedLabel: string; expectedWeekStartDay: string; expectedWeekEndDay: string }> = [
+    { instant: '2024-02-29T16:30:00.000Z', expectedLabel: '2024年3月1日星期五', expectedWeekStartDay: '26', expectedWeekEndDay: '3' },
+    { instant: '2026-12-31T15:30:00.000Z', expectedLabel: '2026年12月31日星期四', expectedWeekStartDay: '28', expectedWeekEndDay: '3' },
+  ];
+  const { bindBusinessClock } = await import('../runtime/businessClock');
+  try {
+    for (const c of cases) {
+      bindBusinessClock({ mode: 'fixed', at: c.instant, timezone: 'Asia/Shanghai' });
+      const state = createMistState(ctx(), 'empty');
+      state.settings.businessClock = { mode: 'fixed', at: c.instant, timezone: 'Asia/Shanghai' };
+      seam.value.state = state;
+      render();
+      expect(host.querySelector('.mist-page-head')?.textContent).toContain(c.expectedLabel);
+      const dayNums = [...host.querySelectorAll('.mist-week button b')].map(el => el.textContent?.trim());
+      expect(dayNums[0]).toBe(c.expectedWeekStartDay);
+      expect(dayNums[6]).toBe(c.expectedWeekEndDay);
+      act(() => root!.unmount());
+      host.remove();
+    }
+
+    // Dynamic language switch must recompute visibleCalendar memo (show title)
+    const today = '2026-10-15';
+    bindBusinessClock({ mode: 'fixed', at: '2026-10-15T04:00:00.000Z', timezone: 'Asia/Shanghai' });
+    const state = createMistState(ctx(), 'empty');
+    state.settings.businessClock = { mode: 'fixed', at: '2026-10-15T04:00:00.000Z', timezone: 'Asia/Shanghai' };
+    state.market.shows = [{ id: 'sh-lang', name: 'PV Paris', startDate: today, endDate: '2026-10-17', location: 'Paris', status: 'Planned' } as any];
+    seam.value.state = state;
+    render();
+    expect(host.textContent).toContain('展会 · PV Paris（至 2026-10-17）');
+
+    await act(async () => {
+      await ensureEnglishCatalogue();
+      setInterfaceLanguage('en-US');
+    });
+    expect(host.textContent).toContain(new Date(`${today}T12:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' }));
+    expect(host.querySelector('.mist-agenda')?.textContent).toContain('PV Paris');
+    // Switching back restores zh-CN calendar title cleanly
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    expect(host.querySelector('.mist-agenda')?.textContent).toContain('展会 · PV Paris（至 2026-10-17）');
+  } finally {
+    bindBusinessClock(undefined);
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
+});

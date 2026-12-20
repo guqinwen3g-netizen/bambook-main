@@ -1,5 +1,5 @@
 import React from 'react';
-import { ui, uiText, interfaceLocale } from '../../../../services/interfaceLanguage';
+import { ui, uiText, interfaceLocale, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import { Button, Drawer, EmptyState, Icon, Segmented } from '../../../../components/mist';
 import { ArrowRight, X } from 'lucide-react';
 import type { MistNotification, MistTarget } from '../../../../server/src/shared/mistWorkspace';
@@ -44,6 +44,7 @@ function NoticeRow({ n, today, onOpen, busy }: { n: MistNotification; today: str
 }
 
 export function NotificationCenter({ open, onClose, items, digest, digestEnabled, busy, error, onOpenItem, onOpenDigest, onReadAll, onViewAll }: Props) {
+  useInterfaceLanguage();
   const unread = items.filter(n => !n.readAt).length;
   const [filter, setFilter] = React.useState<Filter>('unread');
   React.useEffect(() => { if (open) setFilter(unread ? 'unread' : 'all'); }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -76,6 +77,7 @@ export function NotificationCenter({ open, onClose, items, digest, digestEnabled
 
 /** New unread notices use the shell feedback area. Dialogs suppress these informational popups, not unread records or recovery/error cards. */
 export function NotificationToast({ items, onOpen, onOpenAll, onDismiss }: { items: MistNotification[]; onOpen: (n: MistNotification) => void; onOpenAll: () => void; onDismiss: () => void }) {
+  useInterfaceLanguage();
   if (!items.length) return null;
   const single = items.length === 1 ? items[0] : null;
   const toastTitle = single ? uiText(single.title) : ui`${items.length} 条新通知`;
