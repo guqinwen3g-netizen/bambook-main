@@ -1936,3 +1936,120 @@ describe('runMistScopedCompletion direct lane', () => {
     }
   });
 });
+
+describe('W176 assistant redaction, markupPercent scope, and guide input cap', () => {
+  it('redacts credentials in runMistScopedCompletion returned text and computes truncated after redaction', async () => {
+    const f = fixture();
+    const raw = '前缀 sk-test_fake_key_999999 与 bma1_fake_tok_123456 后缀';
+    const complete = vi.fn(async (input: { onDelta?: (chunk: string) => void }) => {
+      input.onDelta?.(raw);
+      return raw;
+    });
+    const chunks: string[] = [];
+    const res = await runMistScopedCompletion(
+      {
+        workspace: f.workspace,
+        actor: f.actor,
+        systemPrompt: 'SYS',
+        messages: [{ role: 'user', content: 'test' }],
+        maxOutputChars: 30,
+        onDelta: chunk => chunks.push(chunk),
+      },
+      { ...f.deps, complete },
+    );
+    expect(chunks.join('')).not.toMatch(/sk-test_fake_key_999999|bma1_fake_tok_123456/);
+    expect(res.text).not.toMatch(/sk-test_fake_key_999999|bma1_fake_tok_123456/);
+    expect(res.text.length).toBeLessThanOrEqual(30);
+    // Raw text > 30 chars, but redacted text fits within 30 chars -> truncated must reflect safeText length.
+    expect(res.truncated).toBe(false);
+
+    const longRaw = '前缀 sk-test_fake_key_999999 ' + '字'.repeat(40) + ' bma1_fake_tok_123456 后缀';
+    const truncRes = await runMistScopedCompletion(
+      {
+        workspace: f.workspace,
+        actor: f.actor,
+        systemPrompt: 'SYS',
+        messages: [{ role: 'user', content: 'test' }],
+        maxOutputChars: 30,
+      },
+      { ...f.deps, complete: vi.fn(async () => longRaw) },
+    );
+    expect(truncRes.text).not.toMatch(/sk-test_fake_key_999999|bma1_fake_tok_123456/);
+    expect(truncRes.text.length).toBe(30);
+    expect(truncRes.truncated).toBe(true);
+
+    const exactRes = await runMistScopedCompletion(
+      {
+        workspace: f.workspace,
+        actor: f.actor,
+        systemPrompt: 'SYS',
+        messages: [{ role: 'user', content: 'test' }],
+        maxOutputChars: 200,
+      },
+      { ...f.deps, complete: vi.fn(async () => '令牌 bmt1_fake_token_abc 结束') },
+    );
+    expect(exactRes.text).not.toContain('bmt1_fake_token_abc');
+    expect(exactRes.text).toContain('令牌');
+    expect(exactRes.text).toContain('结束');
+    expect(exactRes.truncated).toBe(false);
+  });
+
+  it('strips internalSupply.markupPercent from assistant order facts without sensitive:profit', async () => {
+    const f = fixture();
+    (f.workspace.state.orders[0] as any).governance = {
+      status: 'approved',
+      contract: {
+        kind: 'internal',
+        receiver: '成衣 / 接收人甲',
+        internalSupply: { group: 'garment', receiverId: 'u-recv', markupPercent: 12.5 },
+      },
+    };
+    const salesActor = {
+      ...f.actor,
+      permissions: ['ai:chat', 'orders:read', 'sensitive:cost'],
+    } as unknown as TokenPayload;
+    await runMistAssistant(
+      { workspace: f.workspace, actor: salesActor, body: { message: '查看 SO-TEST 内部供料' } },
+      f.deps,
+    );
+    const salesPrompt = f.complete.mock.calls[0][0].messages[0].content;
+    expect(salesPrompt).toContain('internalSupply');
+    expect(salesPrompt).toContain('u-recv');
+    expect(salesPrompt).not.toContain('markupPercent');
+
+    const profitActor = {
+      ...f.actor,
+      permissions: ['ai:chat', 'orders:read', 'sensitive:profit'],
+    } as unknown as TokenPayload;
+    await runMistAssistant(
+      { workspace: f.workspace, actor: profitActor, body: { message: '查看 SO-TEST 内部供料' } },
+      f.deps,
+    );
+    const profitPrompt = f.complete.mock.calls[1][0].messages[0].content;
+    expect(profitPrompt).toContain('"markupPercent":12.5');
+  });
+
+  it('caps extractGuideSteps input length before scanning GUIDE_BLOCK_RE', async () => {
+    const allowed = new Set(['orders.create']);
+    const oversized = '```bambook-guide\n[{"target":"orders.create","title":"新建订单","action":"click"}]\n```\n' + 'x'.repeat(65_000);
+    const extracted = extractGuideSteps(oversized, allowed);
+    expect(extracted.guideSteps).toEqual([]);
+    expect(extracted.text.length).toBeLessThanOrEqual(64_000);
+
+    const f = fixture();
+    const res = await runMistAssistant(
+      {
+        workspace: f.workspace,
+        actor: f.actor,
+        body: {
+          message: '怎么新建订单',
+          pageTargets: [{ key: 'orders.create', label: '新建订单', kind: 'button' }],
+        },
+      },
+      { ...f.deps, complete: vi.fn(async () => oversized) },
+    );
+    expect(res.guideSteps).toBeUndefined();
+    expect(res.text.length).toBe(20000);
+    expect(res.truncated).toBe(true);
+  });
+});

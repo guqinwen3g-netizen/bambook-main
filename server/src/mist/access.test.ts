@@ -2022,3 +2022,161 @@ describe('Wave 32 Track 2: P0-2 八岗位审批提级/Agent 通知读投影白�
     }
   });
 });
+
+describe('W176 internalSupply.markupPercent projection', () => {
+  it('strips markupPercent from order governance contract, approvedSnapshot, changeDraft, and rounds without sensitive:profit without mutating source', () => {
+    const state = empty();
+    const makeContract = (markupPercent: number) => ({
+      kind: 'internal' as const,
+      poNumber: '',
+      confirmationFileIds: [],
+      internalPurpose: 'Supply',
+      receiver: '成衣 / 接收人',
+      paymentMethod: 'OTHER' as const,
+      depositPercent: 0,
+      paymentNote: 'Internal',
+      incoterm: 'EXW',
+      deliveryPlace: 'Factory',
+      internalSupply: { group: 'garment' as const, receiverId: 'u-recv', markupPercent },
+    });
+    const order = {
+      id: 'o-int-1',
+      code: 'SO-F-1',
+      type: 'fabric' as const,
+      customerId: '',
+      customer: '内部',
+      ownerId: 'owner',
+      owner: 'Owner',
+      state: '待排产',
+      tone: 'neutral',
+      currency: 'CNY',
+      amount: 1000,
+      qty: 100,
+      due: '2026-12-31',
+      progress: 0,
+      governance: {
+        status: 'approved' as const,
+        effectiveVersion: 1,
+        contract: makeContract(12.5),
+        approvedSnapshot: {
+          orderId: 'o-int-1', code: 'SO-F-1', type: 'fabric' as const, customerId: '', customer: '内部',
+          season: 'AW', currency: 'CNY', due: '2026-12-31', contract: makeContract(12.5), lines: [],
+        },
+        changeDraft: {
+          contract: makeContract(15),
+          orderPatch: { season: 'AW', currency: 'CNY', due: '2026-12-31' },
+          lines: [],
+          reason: 'Adjust',
+          status: 'draft' as const,
+        },
+        rounds: [
+          {
+            id: 'r-1', kind: 'initial' as const, status: 'approved' as const, requesterId: 'owner',
+            reviewerIds: ['rev'], submittedAt: '2026-10-01T00:00:00Z', reason: 'Initial',
+            snapshot: {
+              orderId: 'o-int-1', code: 'SO-F-1', type: 'fabric' as const, customerId: '', customer: '内部',
+              season: 'AW', currency: 'CNY', due: '2026-12-31', contract: makeContract(10), lines: [],
+            },
+          },
+        ],
+      },
+    } as any;
+    state.orders = [order];
+
+    const restricted = projectState(
+      state,
+      actor(['orders:read', 'reports:admin', 'sensitive:cost'], 'u-sales-mgr'),
+      empty,
+      'owner',
+    ).state.orders[0].governance!;
+    expect(restricted.contract.internalSupply).toEqual({ group: 'garment', receiverId: 'u-recv' });
+    expect('markupPercent' in restricted.contract.internalSupply!).toBe(false);
+    expect(restricted.approvedSnapshot!.contract.internalSupply).toEqual({ group: 'garment', receiverId: 'u-recv' });
+    expect('markupPercent' in restricted.approvedSnapshot!.contract.internalSupply!).toBe(false);
+    expect(restricted.changeDraft!.contract.internalSupply).toEqual({ group: 'garment', receiverId: 'u-recv' });
+    expect('markupPercent' in restricted.changeDraft!.contract.internalSupply!).toBe(false);
+    expect(restricted.rounds[0].snapshot.contract.internalSupply).toEqual({ group: 'garment', receiverId: 'u-recv' });
+    expect('markupPercent' in restricted.rounds[0].snapshot.contract.internalSupply!).toBe(false);
+
+    // Source state remains unmutated
+    expect(state.orders[0].governance!.contract.internalSupply!.markupPercent).toBe(12.5);
+    expect(state.orders[0].governance!.approvedSnapshot!.contract.internalSupply!.markupPercent).toBe(12.5);
+    expect(state.orders[0].governance!.changeDraft!.contract.internalSupply!.markupPercent).toBe(15);
+    expect(state.orders[0].governance!.rounds[0].snapshot.contract.internalSupply!.markupPercent).toBe(10);
+
+    // Actor holding sensitive:profit retains markupPercent
+    const allowed = projectState(
+      state,
+      actor(['orders:read', 'sensitive:profit'], 'u-fin'),
+      empty,
+      'owner',
+    ).state.orders[0].governance!;
+    expect(allowed.contract.internalSupply!.markupPercent).toBe(12.5);
+    expect(allowed.approvedSnapshot!.contract.internalSupply!.markupPercent).toBe(12.5);
+    expect(allowed.changeDraft!.contract.internalSupply!.markupPercent).toBe(15);
+    expect(allowed.rounds[0].snapshot.contract.internalSupply!.markupPercent).toBe(10);
+  });
+
+  it('W176 maskQuotationCostText masks expanded comparison/connector and profit forms without ReDoS or false positives', async () => {
+    const { maskQuotationCostText } = await import('./access');
+    const samples: Array<[string, RegExp]> = [
+      ['退回：毛利率 < 18.5%', /18\.5/],
+      ['毛利率≤18%', /18%/],
+      ['毛利率小于 18.5%', /18\.5/],
+      ['毛利率（12.5%）', /12\.5/],
+      ['毛利率偏低 11%', /11%/],
+      ['毛利率仅剩 8%', /8%/],
+      ['毛利率 >= 22%', /22%/],
+      ['毛利率≥23%', /23%/],
+      ['毛利率 > 24%', /24%/],
+      ['毛利率大于 25%', /25%/],
+      ['毛利率偏高 45%', /45%/],
+      ['毛利率<=17%', /17%/],
+      ['margin < 18.5%', /18\.5/],
+      ['margin below 18.5%', /18\.5/],
+      ['margin under 17%', /17%/],
+      ['margin above 26%', /26%/],
+      ['margin is 14.2%', /14\.2/],
+      ['unit cost is 11.2', /11\.2/],
+      ['cost at 9.5', /9\.5/],
+      ['cost of 10.4', /10\.4/],
+      ['利润率 15%', /15%/],
+      ['净利率 12%', /12%/],
+      ['净利润率 9.5%', /9\.5/],
+      ['利润 8.5%', /8\.5/],
+      ['profit 15%', /15%/],
+      ['gross profit 18%', /18%/],
+      ['net profit is 10%', /10%/],
+    ];
+    for (const [input, leaked] of samples) {
+      const out = maskQuotationCostText(input);
+      expect(out, input).toContain('已隐藏');
+      expect(out, input).not.toMatch(leaked);
+    }
+
+    const safePhrases = [
+      '交期 30 天，MOQ 500，数量 1200 件',
+      '报价有效期至 2026-12-31，付款方式 T/T 30%',
+      '客户反馈（2026-12-01）需加快确认',
+      'margin notes for Q4 batch 12',
+      'profitability report 2026',
+      'cost center 100',
+      'margin issue 3 items',
+    ];
+    for (const phrase of safePhrases) {
+      expect(maskQuotationCostText(phrase), phrase).toBe(phrase);
+    }
+
+    const t0 = performance.now();
+    for (const stress of [
+      '成本' + ' '.repeat(20000) + '12.3',
+      'margin' + ' is '.repeat(5000) + 'x',
+      'gross profit' + '<='.repeat(5000) + 'x',
+      'profit' + '('.repeat(5000) + 'x',
+      '毛利率' + '偏低'.repeat(5000) + 'x',
+    ]) {
+      expect(typeof maskQuotationCostText(stress)).toBe('string');
+    }
+    expect(performance.now() - t0).toBeLessThan(200);
+  });
+});
