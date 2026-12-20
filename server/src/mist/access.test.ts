@@ -2022,3 +2022,80 @@ describe('Wave 32 Track 2: P0-2 八岗位审批提级/Agent 通知读投影白�
     }
   });
 });
+
+describe('W176 maskQuotationCostText', () => {
+  it('masks expanded comparison/connector, multi-space, sign/verb, and profit forms without ReDoS or false positives', async () => {
+    const { maskQuotationCostText } = await import('./access');
+    const samples: Array<[string, RegExp]> = [
+      ['退回：毛利率 < 18.5%', /18\.5/],
+      ['毛利率   <   18.5%', /18\.5/],
+      ['毛利率≤18%', /18%/],
+      ['毛利率小于 18.5%', /18\.5/],
+      ['毛利率（12.5%）', /12\.5/],
+      ['毛利率 = +18.5%', /18\.5/],
+      ['毛利率已降至 12.5%', /12\.5/],
+      ['毛利额 3500', /3500/],
+      ['加价率 12%', /12%/],
+      ['毛利率偏低 11%', /11%/],
+      ['毛利率仅剩 8%', /8%/],
+      ['毛利率 >= 22%', /22%/],
+      ['毛利率≥23%', /23%/],
+      ['毛利率 > 24%', /24%/],
+      ['毛利率大于 25%', /25%/],
+      ['毛利率偏高 45%', /45%/],
+      ['毛利率<=17%', /17%/],
+      ['margin < 18.5%', /18\.5/],
+      ['margin below 18.5%', /18\.5/],
+      ['margin   is   below   18.5%', /18\.5/],
+      ['margin: ~14.2%', /14\.2/],
+      ['margin under 17%', /17%/],
+      ['margin above 26%', /26%/],
+      ['margin is 14.2%', /14\.2/],
+      ['unit cost is 11.2', /11\.2/],
+      ['cost at 9.5', /9\.5/],
+      ['cost of 10.4', /10\.4/],
+      ['cost 11.2USD', /11\.2/],
+      ['利润率 15%', /15%/],
+      ['净利率 12%', /12%/],
+      ['净利润率 9.5%', /9\.5/],
+      ['利润 8.5%', /8\.5/],
+      ['profit 15%', /15%/],
+      ['gross profit 18%', /18%/],
+      ['net profit is 10%', /10%/],
+    ];
+    for (const [input, leaked] of samples) {
+      const out = maskQuotationCostText(input);
+      expect(out, input).toContain('已隐藏');
+      expect(out, input).not.toMatch(leaked);
+    }
+
+    const safePhrases = [
+      '交期 30 天，MOQ 500，数量 1200 件',
+      '报价有效期至 2026-12-31，付款方式 T/T 30%',
+      '客户反馈（2026-12-01）需加快确认',
+      'margin notes for Q4 batch 12',
+      'profitability report 2026',
+      'cost center 100',
+      'margin issue 3 items',
+      'non-profit 100 pcs',
+      'cost of 2026 exhibition',
+      'at cost 100 pcs',
+    ];
+    for (const phrase of safePhrases) {
+      expect(maskQuotationCostText(phrase), phrase).toBe(phrase);
+    }
+
+    const t0 = performance.now();
+    for (const stress of [
+      '成本' + ' '.repeat(20000) + '12.3',
+      'margin' + ' is '.repeat(5000) + 'x',
+      'gross profit' + '<='.repeat(5000) + 'x',
+      'profit' + '('.repeat(5000) + 'x',
+      '毛利率' + '偏低'.repeat(5000) + 'x',
+      '毛利率' + ' '.repeat(1000) + '=' + ' '.repeat(1000) + '=' + ' '.repeat(1000) + 'x',
+    ]) {
+      expect(typeof maskQuotationCostText(stress)).toBe('string');
+    }
+    expect(performance.now() - t0).toBeLessThan(100);
+  });
+});

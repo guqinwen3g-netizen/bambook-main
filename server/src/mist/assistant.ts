@@ -338,6 +338,7 @@ const MAX_PAGE_TARGET_OPTIONS = 30;
 const MAX_PAGE_TARGET_OPTION_LENGTH = 80;
 const MAX_GUIDE_STEPS = 10;
 const MAX_GUIDE_STEP_VALUE_LENGTH = 200;
+const MAX_GUIDE_INPUT_LENGTH = 64_000;
 const ALLOWED_GUIDE_ACTIONS = new Set<MistAssistantGuideAction>([
   'highlight',
   'navigate',
@@ -353,8 +354,8 @@ const BENIGN_DISMISS_TEXT_RE = /^(?:field:)?(?:(?:dialog|modal|drawer|popover|sh
 const SAFE_CLICK_TARGET_RE =
   /^(?:nav\.[a-z0-9._-]+|topbar\.search|[a-z0-9._-]+\.(?:tab|tabs|section)(?:\.[a-z0-9._-]+)?|[a-z0-9._-]+\.(?:open|open-[a-z0-9_-]+|close|dismiss|next|prev|previous|back|filter|filters|search|toggle|expand|collapse|refresh)|(?:orders|quotations|development|crm|calendar|customs|shipments|procurement|samples|products|suppliers)\.create|emails\.compose|(?:dialog|modal|drawer|popover|sheet|panel|confirm|editor|form|overlay)[._:/-](?:cancel|close))$/i;
 const GUIDE_FENCE_KEYWORD = 'bambook-guide';
-const GUIDE_FENCE_START_RE = /`{3,}[ \t]{0,16}bambook-guide/i;
-const GUIDE_BLOCK_RE = /`{3,}[ \t]{0,16}bambook-guide[ \t]*\r?\n?([\s\S]*?)(?:`{3,}|$)/gi;
+const GUIDE_FENCE_START_RE = /(?<!`)`{3,}[ \t]{0,16}bambook-guide/i;
+const GUIDE_BLOCK_RE = /(?<!`)`{3,}[ \t]{0,16}bambook-guide[ \t]*\r?\n?([\s\S]*?)(?:`{3,}|$)/gi;
 
 function isSensitiveGuideToken(raw?: string): boolean {
   const text = String(raw ?? '').replace(/\s+/g, ' ').trim();
@@ -570,6 +571,14 @@ export function extractGuideSteps(
   allowedKeys: ReadonlySet<string>,
   pageTargets?: readonly MistAssistantPageTarget[],
 ): { text: string; guideSteps: MistAssistantGuideStep[] } {
+  // Hard-cap raw LLM output at 64,000 chars before regex scanning so runaway replies cannot stall parsing.
+  // When over the cap, skip GUIDE_BLOCK_RE entirely and degrade safely to bounded plain text with empty guideSteps.
+  if (answer.length > MAX_GUIDE_INPUT_LENGTH) {
+    return { text: answer.slice(0, MAX_GUIDE_INPUT_LENGTH).trim(), guideSteps: [] };
+  }
+  if (!answer.toLowerCase().includes(GUIDE_FENCE_KEYWORD)) {
+    return { text: answer.trim(), guideSteps: [] };
+  }
   const blocks: string[] = [];
   GUIDE_BLOCK_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -1094,6 +1103,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     const tail = receiver.split('/').pop()?.trim();
     return tail && tail.length >= 3 ? tail : undefined;
   };
+  const canViewProfit = hasScope(actor, 'sensitive:profit');
   const buildOrderFact = (r: MistWorkspaceEnvelope['state']['orders'][number]): Fact => {
     const contract = (r as any).governance?.contract;
     const internalSupply = contract?.internalSupply
@@ -1101,7 +1111,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
           group: contract.internalSupply.group,
           receiver: contract.receiver,
           receiverId: contract.internalSupply.receiverId,
-          ...(contract.internalSupply.markupPercent != null ? { markupPercent: contract.internalSupply.markupPercent } : {}),
+          ...(canViewProfit && contract.internalSupply.markupPercent != null ? { markupPercent: contract.internalSupply.markupPercent } : {}),
         }
       : undefined;
     return {
@@ -2225,14 +2235,14 @@ export async function runMistScopedCompletion(
     credFilter?.flush();
     if (controller.signal.aborted) deny(timedOut ? 'MIST_ASSISTANT_TIMEOUT' : 'MIST_ASSISTANT_CANCELLED', timedOut ? '模型响应超时，请稍后重试' : '助手请求已取消', timedOut ? 504 : 499);
     if (typeof answer !== 'string' || !answer.trim()) deny('MIST_ASSISTANT_EMPTY', '模型没有返回可用内容，请重试', 502);
-    const trimmed = answer.trim();
+    const safeText = redactCredentials(answer.trim());
     const limit = input.maxOutputChars ?? 20000;
     return {
-      text: trimmed.slice(0, limit),
+      text: safeText.slice(0, limit),
       mode: 'read_only',
       revision: workspace.revision,
       modelConfigured: true,
-      truncated: trimmed.length > limit,
+      truncated: safeText.length > limit,
     };
   } catch (error) {
     return mapAssistantModelError(error, controller.signal.aborted, timedOut, deadlineAt);
