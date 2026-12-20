@@ -251,3 +251,25 @@ it('isolates PDF parsing inside a bounded worker with timeout, concurrency cap <
   expect(maxActiveWorkers).toBeGreaterThanOrEqual(1);
   expect(maxActiveWorkers).toBeLessThanOrEqual(2);
 });
+
+it('unrefs the timeout timer created by parseLegacyXlsInWorker', async () => {
+  const realSetTimeout = globalThis.setTimeout;
+  const unrefSpies: Array<ReturnType<typeof vi.spyOn>> = [];
+  const spy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: (...args: any[]) => void, delay?: number, ...args: any[]) => {
+    const handle = realSetTimeout(fn, delay, ...args);
+    if (handle && typeof handle === 'object' && 'unref' in handle && typeof handle.unref === 'function') {
+      unrefSpies.push(vi.spyOn(handle, 'unref'));
+    }
+    return handle;
+  }) as typeof setTimeout);
+  try {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Col'], ['Val']]), 'Sheet1');
+    const xlsBytes = new Uint8Array(XLSX.write(wb, { type: 'buffer', bookType: 'xls' }));
+    const res = await parseLegacyXlsInWorker(xlsBytes, 2000, 5000);
+    expect(res).toMatchObject({ kind: 'xlsx', sheets: ['Sheet1'] });
+    expect(unrefSpies.some((unrefSpy) => unrefSpy.mock.calls.length > 0)).toBe(true);
+  } finally {
+    spy.mockRestore();
+  }
+});

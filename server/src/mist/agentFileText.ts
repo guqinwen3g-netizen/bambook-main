@@ -144,6 +144,7 @@ export function parseLegacyXlsInWorker(bytes: Uint8Array, limit: number, timeout
           reason: 'Excel (.xls) 解析超时，请另存为 .xlsx 或 .csv 后上传',
         });
       }, timeoutMs);
+      (timer as { unref?: () => void }).unref?.();
       worker.once('message', (msg: unknown) => {
         if (!msg || typeof msg !== 'object') {
           finish(unreadable());
