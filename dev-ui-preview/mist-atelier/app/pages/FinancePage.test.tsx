@@ -295,13 +295,13 @@ it('issues a domestic VAT invoice from receivables with live tax split preview a
   st.orders.push({
     id: 'o-dom', code: 'SO-G-DOM-01', type: 'garment', tradeScope: 'domestic',
     customerId: 'customer', customer: '华东品牌', season: '26AW', lines: 1, qty: 100, amount: 11300,
-    currency: 'CNY', due: '2026-12-01', progress: 0, state: '已生效', tone: 'ok', owner: '财务', ownerId: 'finance',
+    currency: 'CNY', due: today(), progress: 0, state: '已生效', tone: 'ok', owner: '财务', ownerId: 'finance',
     img: 'coat', checklist: [], handoffAt: null, createdAt: '', updatedAt: '',
     governance: {
       status: 'approved', effectiveVersion: 1, rounds: [],
       approvedSnapshot: {
         orderId: 'o-dom', code: 'SO-G-DOM-01', type: 'garment', customerId: 'customer', customer: '华东品牌',
-        season: '26AW', currency: 'CNY', due: '2026-12-01',
+        season: '26AW', currency: 'CNY', due: today(),
         contract: { kind: 'external', poNumber: 'PO-CN', confirmationFileIds: [], internalPurpose: '', receiver: '', paymentMethod: 'OA', depositPercent: null, paymentNote: '月结', incoterm: '', deliveryPlace: '上海' },
         lines: [{ id: 'l-dom', name: '双面呢大衣', style: 'CN-1', img: 'coat', qty: 100, unit: '件', price: 113 }],
       },

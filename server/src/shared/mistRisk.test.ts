@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { applyMistCommand, createMistState, type MistContext, type MistState } from './mistWorkspace';
-import { riskSignals, pendingEscalation, getRiskReviews, riskEffectiveLevel, riskBusinessOwner, riskHandleBlocker } from './mistRisk';
+import { applyRiskCommand, riskSignals, pendingEscalation, getRiskReviews, riskEffectiveLevel, riskBusinessOwner, riskHandleBlocker } from './mistRisk';
 import { fabricStagedFixture } from '../mist/__tests__/fabricStaged';
 import { platformCommandPermission } from './mistPlatform';
 import { platformBusinessDate } from './mistPlatform';
@@ -140,8 +140,9 @@ describe('风险登记与处理闭环', () => {
   });
   it('没有账号的上下文不按姓名产生账号绑定', () => {
     const { state, order, owner } = owned(), c = ctx(owner); delete c.actorId;
-    const s = run(state, save(order.id, owner), c).state;
-    expect(s.platform.risks[0].ownerId).toBeUndefined();
+    const risks = state.platform!.risks;
+    applyRiskCommand(state, risks, save(order.id, owner), c);
+    expect(risks[0].ownerId).toBeUndefined();
   });
   it('同一预警只允许一条未关闭风险；关闭后可再次登记', () => {
     const { state, c, day } = demo(); const sig = riskSignals(state, day).find(x => x.level !== 'critical' && !state.platform!.risks.some(r => r.signalKey === x.key))!;

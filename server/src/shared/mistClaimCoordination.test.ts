@@ -234,7 +234,7 @@ describe('Wave 61-Fix-A: 索赔追偿减免审批、浮点小数校验与缺失�
  });
  it('W160: blocks unbacked settle on mixed recovery, closes via deduction+receipt, and trims actorId',()=>{
   const f=fixture();
-  expect(()=>f.run({type:'platform.claim.recovery.open',payload:{claimId:f.claimId,supplierId:f.supplierId,currency:'USD',requested:100,basis:'空白账号'}},{...f.ctx,actorId:'   '})).toThrow('须记录实际登录账号');
+  expect(()=>f.run({type:'platform.claim.recovery.open',payload:{claimId:f.claimId,supplierId:f.supplierId,currency:'USD',requested:100,basis:'空白账号'}},{...f.ctx,actorId:'   '})).toThrow('无法确认当前账号');
   const id=f.run({type:'platform.claim.recovery.open',payload:{claimId:f.claimId,supplierId:f.supplierId,currency:'USD',requested:100,basis:'扣款+转账'}},{...f.ctx,actorId:'  sales-1  '}).id;
   const getRec=()=>f.claim().coordination!.recoveries.find(r=>r.id===id)!;
   expect(getRec().createdById).toBe('sales-1');
