@@ -11,6 +11,7 @@ import { useMistWorkspace } from '../runtime/workspace';
 import { useOptionalMistSession } from '../runtime/auth';
 import { defaultMemberId, memberSelectOptions, workspaceMembers } from '../runtime/members';
 import { useNav } from '../nav';
+import { formatMoneyCodeAfter } from '../../../../lib/moneyFormat';
 
 const ROW: React.CSSProperties = { flexDirection: 'row', alignItems: 'center', gap: 12, width: '100%' };
 type Kind = 'manual' | 'quotation' | 'version' | 'product';
@@ -83,7 +84,7 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite }:
   };
   const row = (id: string, title: React.ReactNode, sub: string, meta: string) => <button key={id} type="button" role="radio" aria-checked={picked === id} className="mist-choice" style={ROW} data-selected={picked === id || undefined} onClick={() => { setPicked(id); setFailure(''); if (kind === 'quotation') { const quote = quotes.find(x => x.id === id); const lines = quote ? convertibleQuoteLines(state, quote, type) : []; const blocked = quote && state ? quotationConversionBlockers(state, { lines }) : []; setLineIds(lines.filter(line => !blocked.some(b => b.lineId === line.id)).map(line => line.id)); } }}>
     <span className="mist-col" style={{ gap: 2, alignItems: 'flex-start', textAlign: 'left' }}><b>{uiText(title)}</b><small className="mist-muted">{uiText(sub)}</small></span><span className="mist-spacer" /><small className="mist-muted">{meta}</small></button>;
-  const list = kind === 'quotation' ? quotes.filter(quote => match(`${quote.code} ${customerName(quote.customerId)} ${quote.season}`)).map(quote => row(quote.id, <Mono>{quote.code}</Mono>, `${customerName(quote.customerId)} · ${quote.season || '未填季节'} · ${convertibleQuoteLines(state, quote, type).length === quote.lines.length ? `${quote.lines.length} 个条目` : `${convertibleQuoteLines(state, quote, type).length}/${quote.lines.length} 个条目可转`}`, `${quote.total} ${quote.currency}`))
+  const list = kind === 'quotation' ? quotes.filter(quote => match(`${quote.code} ${customerName(quote.customerId)} ${quote.season}`)).map(quote => row(quote.id, <Mono>{quote.code}</Mono>, `${customerName(quote.customerId)} · ${quote.season || '未填季节'} · ${convertibleQuoteLines(state, quote, type).length === quote.lines.length ? `${quote.lines.length} 个条目` : `${convertibleQuoteLines(state, quote, type).length}/${quote.lines.length} 个条目可转`}`, formatMoneyCodeAfter(quote.total, quote.currency)))
     : kind === 'version' ? versions.filter(({ version, dev }) => match(`${dev!.code} ${dev!.name} ${dev!.style} ${version.label}`)).map(({ version, dev }) => row(version.id, <><Mono>{dev!.code}</Mono> · {uiText(version.label)}</>, `${dev!.name} · ${dev!.style} · ${version.factory || '工厂未填'}`, dev!.customer || '未关联客户'))
     : kind === 'product' ? products.filter(product => match(`${product.sku} ${product.name} ${product.specification}`)).map(product => row(product.id, <Mono>{product.sku}</Mono>, `${product.name} · ${product.specification || '规格未填'}`, product.unit || '单位未填'))
     : [];

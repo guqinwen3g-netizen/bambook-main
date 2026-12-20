@@ -40,16 +40,17 @@ export function OrderLineFulfillment({ state, order, line, go, canReadShipping =
   const open = stages.find(stage => stage.key === openKey) || current;
   const factories = [...new Set(state.productions.filter(job => job.lineId === line.id && !job.closed).map(job => job.factory))];
   const spec = (line as MistOrderLine & { specification?: string }).specification;
-  const contract = order.governance?.contract, unit = line.unit, q = formatOrderQuantity;
-  const displayUnit = uiUnit(unit);
+  const contract = order.governance?.contract, displayUnit = uiUnit(line.unit), q = formatOrderQuantity;
+  const unitSuffix = displayUnit ? ` ${displayUnit}` : '';
+  const fmtQty = (n: number) => `${q(n)}${unitSuffix}`;
   const sourceTarget = (stage: LineStage) => stage.target && (() => go(stage.target!.view, stage.target!.view === 'production-board' ? undefined : stage.target!.id, { orderLineId: line.id, ...(stage.target!.section ? { section: stage.target!.section } : {}), ...(stage.target!.view === 'production-board' ? { productionId: stage.target!.id } : {}) }));
-  const variance = shipping.departed ? `${shipping.variance > 0 ? '溢装 +' : shipping.variance < 0 ? '短装 ' : '足量 '}${shipping.variance ? q(shipping.variance) + ' ' + unit : ''}${shipping.variancePercent !== null && shipping.variance ? `（${shipping.variancePercent > 0 ? '+' : ''}${shipping.variancePercent}%）` : ''}` : '尚未离港';
+  const variance = shipping.departed ? `${shipping.variance > 0 ? '溢装 +' : shipping.variance < 0 ? '短装 ' : '足量 '}${shipping.variance ? fmtQty(shipping.variance) : ''}${shipping.variancePercent !== null && shipping.variance ? `（${shipping.variancePercent > 0 ? '+' : ''}${shipping.variancePercent}%）` : ''}` : '尚未离港';
   return <div className="mist-col" style={{ gap: 14 }} data-line-fulfillment={line.id}>
     <Facts cols={2} items={[
       { label: '订单 · 客户', value: <><Mono>{order.code}</Mono> · {order.customer}</> },
       { label: 'PO / 合同号', value: contract?.kind === 'internal' ? contract.internalPurpose || '内部用途待填' : contract?.poNumber || '待补充' },
-      { label: order.type === 'fabric' ? '面料规格与分色' : '规格 / 分色分码', value: <><span>{spec || `${line.style} · ${line.name}`}</span><span className="mist-cell-sub" data-line-breakdown-summary>{breakdownSummary((line as MistOrderLine & { breakdown?: OrderLineBreakdown }).breakdown, unit)}</span></> },
-      { label: '订单数量', value: `${q(line.qty)} ${unit}` },
+      { label: order.type === 'fabric' ? '面料规格与分色' : '规格 / 分色分码', value: <><span>{spec || `${line.style} · ${line.name}`}</span><span className="mist-cell-sub" data-line-breakdown-summary>{breakdownSummary((line as MistOrderLine & { breakdown?: OrderLineBreakdown }).breakdown, displayUnit)}</span></> },
+      { label: '订单数量', value: fmtQty(line.qty) },
       { label: '履约模式', value: order.type==='garment'?garmentFulfillmentLabel(line):lineTrackLabel(order, directFabric) },
       ...(order.type==='garment'?[{label:'CMT 包含',value:cmtIncludedLabel(line)}]:[]),
       { label: '样品要求', value: orderLineSampleGateSummary(order.type, line.sampleGate) },
@@ -70,14 +71,14 @@ export function OrderLineFulfillment({ state, order, line, go, canReadShipping =
     </div>
     <DetailBlock title={uiText("分批与尾数")}>
       <Facts cols={2} items={[
-        { label: '订单数量', value: `${q(shipping.ordered)} ${unit}` },
-        { label: '已排出运', value: `${q(shipping.planned)} ${unit}` },
-        { label: '已离港', value: `${q(shipping.departed)} ${unit}` },
+        { label: '订单数量', value: fmtQty(shipping.ordered) },
+        { label: '已排出运', value: fmtQty(shipping.planned) },
+        { label: '已离港', value: fmtQty(shipping.departed) },
         { label: '短溢装', value: <span className={shipping.variance < 0 && shipping.departed ? 'mist-tone-warn' : undefined}>{variance}</span> },
         { label: '溢短装条款', value: <span data-line-tolerance>{order.replacementSource?uiText('按批准数量'):tolerance.text}</span> },
-        { label: '允许范围', value: <span data-line-range>{q(tolerance.min)} – {q(tolerance.max)} {uiText(unit)}</span> },
-        { label: '未排数量', value: `${q(tolerance.remaining)} ${unit}` },
-        { label: '范围判断（含已排未离港）', value: <span data-line-verdict={tolerance.verdict} className={tolerance.verdict === 'within' ? undefined : 'mist-tone-warn'}>{uiText(!tolerance.planned ? '尚未排出运' : tolerance.verdict === 'within' ? '在允许范围内' : tolerance.verdict === 'over' ? `超出溢装上限 ${q(tolerance.planned - tolerance.max)} ${unit}` : `低于短装下限 ${q(tolerance.min - tolerance.planned)} ${unit}`)}</span> },
+        { label: '允许范围', value: <span data-line-range>{q(tolerance.min)} – {q(tolerance.max)}{unitSuffix}</span> },
+        { label: '未排数量', value: fmtQty(tolerance.remaining) },
+        { label: '范围判断（含已排未离港）', value: <span data-line-verdict={tolerance.verdict} className={tolerance.verdict === 'within' ? undefined : 'mist-tone-warn'}>{!tolerance.planned ? uiText('尚未排出运') : tolerance.verdict === 'within' ? uiText('在允许范围内') : tolerance.verdict === 'over' ? ui`超出溢装上限 ${q(tolerance.planned - tolerance.max)} ${displayUnit}`.replace(/\s{2,}/g, ' ').trim() : ui`低于短装下限 ${q(tolerance.min - tolerance.planned)} ${displayUnit}`.replace(/\s{2,}/g, ' ').trim()}</span> },
         { label: '已批准超量额度', value: <span data-line-overship-approved>{uiText(approvedOverShip(line) > tolerance.max ? `累计可出 ${q(approvedOverShip(line))}${displayUnit ? ` ${displayUnit}` : ''}（超出溢装上限 ${q(approvedOverShip(line) - tolerance.max)}${displayUnit ? ` ${displayUnit}` : ''}）` : '无')}</span> },
       ]} />
       <OrderClosureHistory line={line}/>
@@ -87,9 +88,9 @@ export function OrderLineFulfillment({ state, order, line, go, canReadShipping =
         const stageText = full
           ? shipmentStageLabel(full, shipmentStage(state, full), isDomesticShipment(state, full))
           : row.delivered ? '客户已签收' : row.arrival ? '已到港' : row.state === 'departed' ? '已出运' : row.state === 'ready' ? '待出运' : '准备中';
-        return <div key={row.id} className="mist-row" style={{ gap: 8 }}>{canReadShipping ? <TextLink onClick={() => go('shipments', row.id)}><Mono>{row.code}</Mono></TextLink> : <Mono>{row.code}</Mono>}<span className="mist-muted">{uiText(stageText)} · {uiText(row.plannedDate || '计划日未定')}</span><span className="mist-spacer" /><span className="mist-num">{q(row.quantity)} {uiText(unit)}</span></div>;
+        return <div key={row.id} className="mist-row" style={{ gap: 8 }}>{canReadShipping ? <TextLink onClick={() => go('shipments', row.id)}><Mono>{row.code}</Mono></TextLink> : <Mono>{row.code}</Mono>}<span className="mist-muted">{uiText(stageText)} · {uiText(row.plannedDate || '计划日未定')}</span><span className="mist-spacer" /><span className="mist-num">{fmtQty(row.quantity)}</span></div>;
       })}</div>}
-      {onCloseLine&&!orderLocked(order)&&closure?.status!=='closed'&&closure?.status!=='pending'&&(!order.replacementSource||Math.round(tolerance.departed*10000)===Math.round(line.qty*10000))&&<div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><Button disabled={order.governance?.status !== 'approved' || tolerance.open.length > 0} title={uiText(tolerance.open.length ? `还有未离港出运：${tolerance.open.map(s => s.code).join('、')}` : undefined)} onClick={() => setClosing(true)}>{uiText("按实际完工结案")}</Button>{tolerance.open.length > 0 ? <span className="mist-note">{uiText('还有未离港出运')}</span> : tolerance.departed > 0 ? <span className="mist-note">{ui`以已离港 ${q(tolerance.departed)} ${uiText(unit)} 结案`}</span> : null}</div>}
+      {onCloseLine&&!orderLocked(order)&&closure?.status!=='closed'&&closure?.status!=='pending'&&(!order.replacementSource||Math.round(tolerance.departed*10000)===Math.round(line.qty*10000))&&<div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><Button disabled={order.governance?.status !== 'approved' || tolerance.open.length > 0} title={uiText(tolerance.open.length ? `还有未离港出运：${tolerance.open.map(s => s.code).join('、')}` : undefined)} onClick={() => setClosing(true)}>{uiText("按实际完工结案")}</Button>{tolerance.open.length > 0 ? <span className="mist-note">{uiText('还有未离港出运')}</span> : tolerance.departed > 0 ? <span className="mist-note">{ui`以已离港 ${q(tolerance.departed)} ${displayUnit} 结案`.replace(/\s{2,}/g, ' ').trim()}</span> : null}</div>}
       {onCloseLine && <LineCloseDialog open={closing} line={line} status={tolerance} onClose={() => setClosing(false)} onSubmit={onCloseLine} />}
     </DetailBlock>
   </div>;

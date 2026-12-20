@@ -366,3 +366,26 @@ it('W120: adapts countText separator and labels cleanly between zh-CN and en-US'
     setInterfaceLanguage('zh-CN');
   }
 });
+
+it('W121: triggers TeamScopesSection countText en-US fallback branch when template catalogue entry is missing and emits no Chinese ideographic comma', async () => {
+  vi.resetModules();
+  vi.doMock('../../../../services/interfaceLanguage', () => {
+    const labels: Record<string, string> = { '订单': 'Orders', '报价': 'Quotations', '开发': 'Developments', '商机': 'Opportunities' };
+    return {
+      interfaceLocale: () => 'en-US',
+      useInterfaceLanguage: () => 'en-US',
+      uiText: (text: string) => labels[text] ?? text,
+      ui: (strings: TemplateStringsArray, ...values: unknown[]) =>
+        strings.reduce((acc, part, index) => acc + part + (index < values.length ? String(values[index] ?? '') : ''), ''),
+    };
+  });
+  try {
+    const { countText: fallbackCountText } = await import('./TeamScopesSection');
+    const result = fallbackCountText({ order: 2, quotation: 1, development: 0, opportunity: 3 });
+    expect(result).toBe('Orders 2, Quotations 1, Developments 0, Opportunities 3');
+    expect(result).not.toContain('、');
+  } finally {
+    vi.doUnmock('../../../../services/interfaceLanguage');
+    vi.resetModules();
+  }
+});

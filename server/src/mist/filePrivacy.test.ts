@@ -121,6 +121,20 @@ it('treats red-credit negative finite taxAmount bills as tax-sensitive while ign
  const ids=taxOriginalFileIds(state);
  expect([...ids].sort()).toEqual(['f-neg','f-pos','f-vat-zero']);
 });
+it('W121: masks note, voided.reason and invoiceTypeHistory.reason for non-vat-special red-credit negative taxAmount bills',async()=>{
+ const state=empty();
+ state.payables!.bills=[
+  {id:'b-red',code:'AP-RED',supplierId:'s1',supplier:'Supplier',invoiceType:'commercial',invoiceNo:'INV-R',invoiceDate:'2026-11-13',currency:'CNY',amount:-1000,taxAmount:-115.04,taxRate:'13%',lines:[],terms:[],due:'2026-11-13',dueBasis:'Contract',fileIds:[],note:'Red tax -115.04',state:'void',registeredAt:now,registeredBy:'Finance',voided:{at:now,actor:'Finance',reason:'Reverse tax -115.04'},invoiceTypeHistory:[{invoiceType:'commercial',fileIds:[],reason:'Check tax -115.04',at:now,actor:'Finance',actorId:'finance'}]},
+  {id:'b-zero',code:'AP-ZERO',supplierId:'s1',supplier:'Supplier',invoiceType:'commercial',invoiceNo:'INV-Z',invoiceDate:'2026-11-13',currency:'CNY',amount:500,taxAmount:0,taxRate:'',lines:[],terms:[],due:'2026-11-13',dueBasis:'Contract',fileIds:[],note:'Ordinary commercial bill',state:'void',registeredAt:now,registeredBy:'Finance',voided:{at:now,actor:'Finance',reason:'Duplicate entry'},invoiceTypeHistory:[{invoiceType:'commercial',fileIds:[],reason:'Confirmed ordinary',at:now,actor:'Finance',actorId:'finance'}]},
+ ];
+ const before=structuredClone(state),privacy=await prepareFilePrivacy(files,workspaceId,state),reader={...actor(),permissions:[...actor().permissions,'tax:read']};
+ const next=projectState(state,reader,empty,'owner',undefined,privacy).state;
+ expect(next.payables!.bills[0]).toMatchObject({taxAmount:0,taxRate:'',taxMasked:true,note:'',voided:{at:now,actor:'Finance',reason:''}});
+ expect(next.payables!.bills[0].invoiceTypeHistory![0].reason).toBe('');
+ expect(next.payables!.bills[1]).toMatchObject({note:'Ordinary commercial bill',voided:{at:now,actor:'Finance',reason:'Duplicate entry'}});
+ expect(next.payables!.bills[1].invoiceTypeHistory![0].reason).toBe('Confirmed ordinary');
+ expect(state).toEqual(before);
+});
 it('fails closed when a candidate lacks sha256 with the same size as a known sensitive original, while allowing different-size files',async()=>{
  const f=await fixture(),privacy=await prepareFilePrivacy(files,workspaceId,f.state);
  const noDigestSameSize={...f.ordinary,id:'no-digest-same-size',sha256:undefined};

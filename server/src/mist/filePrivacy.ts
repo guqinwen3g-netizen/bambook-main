@@ -14,7 +14,7 @@ export type FilePrivacyContext = {
 };
 const storedDigest = (file: { sha256?: string } | undefined) => file?.sha256 && /^[a-f0-9]{64}$/.test(file.sha256) ? file.sha256 : undefined;
 
-const hasTaxAmount = (taxAmount: unknown) => typeof taxAmount === 'number' && Number.isFinite(taxAmount) && taxAmount !== 0;
+export const hasTaxAmount = (taxAmount: unknown) => typeof taxAmount === 'number' && Number.isFinite(taxAmount) && taxAmount !== 0;
 
 export function taxOriginalFileIds(state: MistState): Set<string> {
   return new Set([
