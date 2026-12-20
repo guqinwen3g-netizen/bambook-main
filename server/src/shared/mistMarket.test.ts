@@ -1,7 +1,7 @@
 import {describe,it,expect} from 'vitest';
 import {applyMistCommand,createMistState,type MistContext,type MistState} from './mistWorkspace';
 import {MistCommandError} from './mistWorkspacePure';
-import {createMarketState,applyMarketCommand,marketCommandPermission,marketCommandExtraPermissions,marketLineAmount,marketSum,getMarketReviews,prepareQuotationDocumentSnapshot,quotationVersions,type MarketState,type MarketCommand} from './mistMarket';
+import {createMarketState,applyMarketCommand,marketCommandPermission,marketCommandExtraPermissions,marketLineAmount,marketSum,getMarketReviews,prepareQuotationDocumentSnapshot,quotationNeedsApproval,quotationVersions,type MarketState,type MarketCommand} from './mistMarket';
 const setup=()=>{let n=0;const ctx:MistContext={id:()=>`m-${++n}`,now:'2026-10-13T08:00:00.000Z',actorName:'业务员',actorId:'sales',can:()=>true,members:[{id:'sales',name:'业务员',active:true,groups:['fabric','garment']}],authority:{supplier:{},businessReviewerId:'leader'}};const s=createMistState(ctx,'empty') as MistState&{market:MarketState};s.market=createMarketState(ctx,s);s.customers.push({id:'c',name:'客户',code:'C',country:'CN',city:'',industry:'',owner:'业务员',ownerId:'sales',grade:'',currency:'USD',terms:'',incoterm:'',categories:'',creditLimit:0,since:'2026-01-01'});return {ctx,s};};
 const productInput={sku:'P1',name:'面料',category:'fabric' as const,season:'AW26',supplierId:'',supplierCode:'',composition:'棉',specification:'150cm',color:'蓝',unit:'米',cost:'0.10',currency:'USD',sourceDevId:'',sourceVersionId:''};
 const quoteInput=(productId:string)=>({customerId:'c',currency:'USD',season:'AW26',validUntil:'2026-11-01',deliveryTerms:'FOB',paymentTerms:'T/T',lines:[{productId,sourceDevId:'',sourceVersionId:'',name:'面料',style:'P1',specification:'150cm',qty:'3',unit:'米',price:'0.10',cost:'0.20'}]});
@@ -821,11 +821,26 @@ describe('W156 Pack6 MarketP2 regressions (B3.2, B3.6, B3.7, B3.9)',()=>{
    {currency:'JPY',amount:'100000000000000000000.00'},
   ]);
 
-  // Unsafe huge positive exponents fail cleanly instead of hanging/OOM
+  // Unsafe huge positive exponents and >1000-digit decimals (even with shift < 0) fail cleanly instead of hanging/OOM
   s.orders.push({id:'o-exp-huge',code:'SO-EH',season:'SS28',currency:'CAD',amount:'1e9999999'} as never);
   expect(()=>run(s,{type:'market.season.review',payload:{id:sid}},ctx)).toThrow(/超出支持范围/);
   s.orders[s.orders.length-1].amount='1e1000' as never;
   expect(()=>run(s,{type:'market.season.review',payload:{id:sid}},ctx)).toThrow(/超出支持范围/);
+  s.orders[s.orders.length-1].amount=('9'.repeat(2000)+'.001') as never;
+  expect(()=>run(s,{type:'market.season.review',payload:{id:sid}},ctx)).toThrow(/超出支持范围/);
+  s.orders[s.orders.length-1].amount=('9'.repeat(999)+'.99') as never;
+  expect(()=>run(s,{type:'market.season.review',payload:{id:sid}},ctx)).toThrow(/超出支持范围/);
+  s.orders[s.orders.length-1].amount=('1'+'0'.repeat(50000)) as never;
+  expect(()=>run(s,{type:'market.season.review',payload:{id:sid}},ctx)).toThrow(/超出支持范围/);
+
+  // Long trailing/leading zero strings scan in O(N) time without O(N^2) slicing
+  s.orders.pop();
+  s.orders.push(
+   {id:'o-tz-1',code:'SO-TZ1',season:'SS28',currency:'CHF',amount:'1.'+'25'+'0'.repeat(50000)} as never,
+   {id:'o-tz-2',code:'SO-TZ2',season:'SS28',currency:'CHF',amount:'0.'+'0'.repeat(50000)+'125'+'0'.repeat(50000)} as never,
+  );
+  run(s,{type:'market.season.review',payload:{id:sid}},ctx);
+  expect(s.market.seasons.find(x=>x.id===sid)!.review!.amounts.find(a=>a.currency==='CHF')).toEqual({currency:'CHF',amount:'1.25'});
  });
 
  it('B3.6: unlinkSupplier reminds about screenings added during the merged period without altering split ownership',()=>{
@@ -934,5 +949,70 @@ describe('W156 Pack6 MarketP2 regressions (B3.2, B3.6, B3.7, B3.9)',()=>{
   expect(getQ(v2.id!).lines[0].id).not.toBe(prevLineId);
   // B3.1 untouched: zero price still allowed
   expect(getQ(v2.id!).lines[0].price).toBe('0');
+ });
+
+ it('Red team W156: keeps line.id reuse and restricted cost/pricingTrialId inheritance bound to the same two-pass match and blocks cross-line cost laundering',()=>{
+  const {ctx,s}=setup();
+  const restrictedCtx:MistContext={...ctx,can:scope=>['products:read','products:write','quotations:read','quotations:write'].includes(scope)};
+  const p=run(s,{type:'market.product.save',payload:{input:{...productInput,currency:'USD',cost:'42.50'}}},ctx).id!;
+  const lineA={productId:p,sourceDevId:'',sourceVersionId:'',name:'A款',style:'ST-A',specification:'厚款',qty:'2',unit:'米',price:'100.00',cost:'50.00'};
+  const lineB={productId:p,sourceDevId:'',sourceVersionId:'',name:'B款',style:'ST-B',specification:'薄款',qty:'3',unit:'米',price:'25.00',cost:'10.00'};
+  const getQ=(id:string)=>s.market.quotations.find(x=>x.id===id)!;
+
+  // 1) BLOCKER repro: unified two-pass keeps id, cost, and pricingTrialId bound to the same matched oldLine
+  const qTrial=run(s,{type:'market.quotation.save',payload:{input:{customerId:'c',currency:'EUR',season:'AW26',validUntil:'2026-11-01',deliveryTerms:'FOB',paymentTerms:'T/T',lines:[lineA]}}},ctx).id!;
+  getQ(qTrial).lines[0].pricingTrialId='trial-1';
+  const idTrial=getQ(qTrial).lines[0].id;
+  run(s,{type:'market.quotation.save',payload:{id:qTrial,input:{customerId:'c',currency:'EUR',season:'AW26',validUntil:'2026-11-01',deliveryTerms:'FOB',paymentTerms:'T/T',lines:[{...lineA,cost:''},{...lineA,id:idTrial,cost:''}]}}},restrictedCtx);
+  expect(getQ(qTrial).lines[0].id).not.toBe(idTrial);
+  expect(getQ(qTrial).lines[0].cost).toBe('');
+  expect(getQ(qTrial).lines[0].costBasis).toBe('unverified');
+  expect(getQ(qTrial).lines[0].pricingTrialId).toBeUndefined();
+  expect(getQ(qTrial).lines[1].id).toBe(idTrial);
+  expect(getQ(qTrial).lines[1].cost).toBe('50.00');
+  expect(getQ(qTrial).lines[1].pricingTrialId).toBe('trial-1');
+
+  // Foreign or duplicate explicit id must NEVER fall back to lineTiers to steal cost or pricingTrialId
+  run(s,{type:'market.quotation.save',payload:{id:qTrial,input:{customerId:'c',currency:'EUR',season:'AW26',validUntil:'2026-11-01',deliveryTerms:'FOB',paymentTerms:'T/T',lines:[{...lineA,id:'foreign-id',cost:''}]}}},restrictedCtx);
+  expect(getQ(qTrial).lines[0].id).not.toBe('foreign-id');
+  expect(getQ(qTrial).lines[0].id).not.toBe(idTrial);
+  expect(getQ(qTrial).lines[0].cost).toBe('');
+  expect(getQ(qTrial).lines[0].pricingTrialId).toBeUndefined();
+
+  const qDup=run(s,{type:'market.quotation.save',payload:{input:{customerId:'c',currency:'EUR',season:'AW26',validUntil:'2026-11-01',deliveryTerms:'FOB',paymentTerms:'T/T',lines:[lineA]}}},ctx).id!;
+  getQ(qDup).lines[0].pricingTrialId='trial-dup';
+  const idDup=getQ(qDup).lines[0].id;
+  run(s,{type:'market.quotation.save',payload:{id:qDup,input:{customerId:'c',currency:'EUR',season:'AW26',validUntil:'2026-11-01',deliveryTerms:'FOB',paymentTerms:'T/T',lines:[{...lineA,id:idDup,cost:''},{...lineA,id:idDup,cost:''}]}}},restrictedCtx);
+  expect(getQ(qDup).lines[0].id).toBe(idDup);
+  expect(getQ(qDup).lines[0].cost).toBe('50.00');
+  expect(getQ(qDup).lines[0].pricingTrialId).toBe('trial-dup');
+  expect(getQ(qDup).lines[1].id).not.toBe(idDup);
+  expect(getQ(qDup).lines[1].cost).toBe('');
+  expect(getQ(qDup).lines[1].pricingTrialId).toBeUndefined();
+
+  // 2) SHOULD_FIX #2 repro: cross-line hidden-cost laundering via swapped/borrowed id is blocked
+  const qLaunder=run(s,{type:'market.quotation.save',payload:{input:{customerId:'c',currency:'EUR',season:'AW26',validUntil:'2026-11-01',deliveryTerms:'FOB',paymentTerms:'T/T',lines:[lineA,lineB]}}},ctx).id!;
+  const [idA,idB]=getQ(qLaunder).lines.map(l=>l.id);
+  run(s,{type:'market.quotation.save',payload:{id:qLaunder,input:{customerId:'c',currency:'EUR',season:'AW26',validUntil:'2026-11-01',deliveryTerms:'FOB',paymentTerms:'T/T',lines:[{...lineA,id:idB,price:'15.00',cost:''}]}}},restrictedCtx);
+  const launderLine=getQ(qLaunder).lines[0];
+  expect(launderLine.id).not.toBe(idB);
+  expect(launderLine.cost).toBe('');
+  expect(launderLine.costBasis).toBe('unverified');
+  expect(quotationNeedsApproval(getQ(qLaunder))).toBe(true);
+
+  const qSwap=run(s,{type:'market.quotation.save',payload:{input:{customerId:'c',currency:'EUR',season:'AW26',validUntil:'2026-11-01',deliveryTerms:'FOB',paymentTerms:'T/T',lines:[lineA,lineB]}}},ctx).id!;
+  const [swapA,swapB]=getQ(qSwap).lines.map(l=>l.id);
+  run(s,{type:'market.quotation.save',payload:{id:qSwap,input:{customerId:'c',currency:'EUR',season:'AW26',validUntil:'2026-11-01',deliveryTerms:'FOB',paymentTerms:'T/T',lines:[{...lineA,id:swapB,cost:''},{...lineB,id:swapA,cost:''}]}}},restrictedCtx);
+  expect(getQ(qSwap).lines.map(l=>l.cost)).toEqual(['','']);
+  expect(getQ(qSwap).lines.map(l=>l.costBasis)).toEqual(['unverified','unverified']);
+  expect(getQ(qSwap).lines[0].id).not.toBe(swapB);
+  expect(getQ(qSwap).lines[1].id).not.toBe(swapA);
+  expect(quotationNeedsApproval(getQ(qSwap))).toBe(true);
+
+  // Legitimate edit keeping matching identity (style/name/specification) still preserves id & cost even with distinct-cost siblings
+  const qLegit=run(s,{type:'market.quotation.save',payload:{input:{customerId:'c',currency:'EUR',season:'AW26',validUntil:'2026-11-01',deliveryTerms:'FOB',paymentTerms:'T/T',lines:[lineA,lineB]}}},ctx).id!;
+  const [legitA,legitB]=getQ(qLegit).lines.map(l=>l.id);
+  run(s,{type:'market.quotation.save',payload:{id:qLegit,input:{customerId:'c',currency:'EUR',season:'AW26',validUntil:'2026-11-01',deliveryTerms:'FOB',paymentTerms:'T/T',lines:[{...lineA,id:legitA,qty:'5',price:'105.00',cost:''},{...lineB,id:legitB,cost:''}]}}},restrictedCtx);
+  expect(getQ(qLegit).lines.map(l=>[l.id,l.cost])).toEqual([[legitA,'50.00'],[legitB,'10.00']]);
  });
 });
