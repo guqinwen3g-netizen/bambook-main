@@ -3326,7 +3326,9 @@
         "market.campaign.status"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-marketing-ops"
+      ],
       "note": "2026-11-05 本机走查：活动策划→进行→暂停→恢复（状态日志已改业务描述）"
     },
     {
@@ -3348,7 +3350,9 @@
         "market.lead.convertToCrm"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-marketing-ops"
+      ],
       "note": "2026-11-05 本机走查：活动线索转客户并建 9,600 USD 商机"
     },
     {
@@ -3369,7 +3373,9 @@
         "market.lookbook.status"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-marketing-ops"
+      ],
       "note": "2026-11-05 本机走查：画册准备与 CSV 导出；2026-11-09 复走：生成 PDF、预览、用邮箱发送入口；快照补客户款号、成分、颜色与产品主图，PDF 按需带图片列，准备时间改为本地时间"
     },
     {
@@ -3390,7 +3396,9 @@
         "market.attachment.set"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-marketing-ops"
+      ],
       "note": "2026-11-05 本机独立数据副本界面走查：营销活动「AW27 双面呢大衣推广」详情（窄屏为侧边抽屉）显示两款主推产品；「附件与凭据」上传推广册 PDF 后写入活动 fileIds 并列出下载 / 移除。进行中活动不可编辑主推产品（仅策划中或暂停可编辑），2026-11-09 复走暂停活动“管理关联产品”：增加 FB-2701 后主推产品即时更新。"
     },
     {
@@ -3408,7 +3416,9 @@
       ],
       "commands": [],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-marketing-ops"
+      ],
       "note": "2026-11-04 本机业务员走查：营销活动「发送推广邮件」打开智能邮箱写信，活动线索邮箱自动填入密送、主题与签名带入；对外实发须真实邮箱账户"
     },
     {
@@ -3426,7 +3436,9 @@
       ],
       "commands": [],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-marketing-ops"
+      ],
       "note": "2026-11-04 本机业务员走查：画册「生成画册 PDF」由服务端排版生成并存为附件，「用邮箱发送」自动附上 PDF 与客户关联"
     },
     {
