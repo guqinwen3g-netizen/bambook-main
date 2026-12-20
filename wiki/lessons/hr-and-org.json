@@ -351,5 +351,13 @@
   "nextLesson": {
     "id": "tutorial-xiaozhu-ui-copilot",
     "title": "【全员】用小竹界面协同与完整版任务加速办公"
+  },
+  "verification": {
+    "playback": {
+      "status": "passed",
+      "checkedAt": "2026-12-20T02:53:43.228Z",
+      "softwareCommit": "de9fec7e6b66946a69b21f3482d8b6ad3fc6f973",
+      "contentSha256": "37ee47f6841ecfc6b710b9e54dd717657fa6d9e4fd6144a8400d92abe2d8d400"
+    }
   }
 }
