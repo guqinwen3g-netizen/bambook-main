@@ -251,18 +251,23 @@ it('W142 Pack A: usePlatform().command forwards optional expectedRevision includ
  expect(bridge.current.run.mock.calls[0]).toHaveLength(1);
  expect(bridge.current.run.mock.calls[0][0]).toBe(cmd);
 
- await act(async()=>{await api.command(cmd,{expectedRevision:0});});
+ await act(async()=>{await api.command(cmd,{expectedRevision:undefined});});
  expect(bridge.current.run).toHaveBeenCalledTimes(2);
- expect(bridge.current.run.mock.calls[1]).toHaveLength(2);
- expect(bridge.current.run.mock.calls[1][1]).toEqual({expectedRevision:0});
+ expect(bridge.current.run.mock.calls[1]).toHaveLength(1);
+ expect(bridge.current.run.mock.calls[1][0]).toBe(cmd);
+
+ await act(async()=>{await api.command(cmd,{expectedRevision:0});});
+ expect(bridge.current.run).toHaveBeenCalledTimes(3);
+ expect(bridge.current.run.mock.calls[2]).toHaveLength(2);
+ expect(bridge.current.run.mock.calls[2][1]).toEqual({expectedRevision:0});
 
  await act(async()=>{await api.command(cmd,{expectedRevision:7});});
- expect(bridge.current.run).toHaveBeenCalledTimes(3);
- expect(bridge.current.run.mock.calls[2][1]).toEqual({expectedRevision:7});
+ expect(bridge.current.run).toHaveBeenCalledTimes(4);
+ expect(bridge.current.run.mock.calls[3][1]).toEqual({expectedRevision:7});
 
  const staleCommand=api.command;
  bridge.route={view:'claims',id:'claim-b'};
  await act(async()=>publish());
  await expect(staleCommand(cmd,{expectedRevision:7})).rejects.toThrow('页面目标已变更');
- expect(bridge.current.run).toHaveBeenCalledTimes(3);
+ expect(bridge.current.run).toHaveBeenCalledTimes(4);
 });

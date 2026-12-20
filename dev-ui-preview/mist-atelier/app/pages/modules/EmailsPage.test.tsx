@@ -1957,7 +1957,7 @@ it('W142 Pack A: MailReviewPanel locks openedRevision (including 0) across revie
 
   // 2) After receipt revision 8 while workspace prop still shows 5, resolve captures 8; background bump to 10 keeps 8; failure keeps dialog & 8
   await click(button('记录处理结果')!);
-  paintPanel(m1, { id: 'ws-1', revision: 6 });
+  paintPanel(m1, { id: 'ws-1', revision: 10 });
   type('处理说明', '处理说明');
   exec.mockResolvedValueOnce(null);
   await click(button('保存结果')!);
@@ -2018,4 +2018,145 @@ it('W142 Pack A: MailReviewPanel locks openedRevision (including 0) across revie
     expect.objectContaining({ type: 'email.extraction.review' }),
     { expectedRevision: 0 },
   );
+});
+
+it('W142 Pack A R2: guards in-flight close, syncs/clears submitRevisionRef on review/analyze/resolve, consumes missing/invalid receipt revisions, takes max workspace revision, and clears on scope switches', async () => {
+  const s = realState() as any;
+  s.orders = [{ id: 'ord-1', code: 'SO-2026-R2', customer: '测试客户' }];
+  s.tasks = [{ id: 'task-r2', title: '核对', done: false, assigneeIds: ['sales'], due: '2026-10-20' }];
+  const makeMsg = (id: string, submissions: any[] = []) => ({
+    ...s.email.messages[0],
+    id,
+    example: false,
+    links: [{ kind: 'order', id: 'ord-1' }],
+    analysis: { id: `an-${id}`, at: ctx.now, actor: '顾言', sourceHash: 'h', category: '订单往来', summary: '摘要', fields: [{ id: 'f1', field: '数量', value: '100', source: 'body', quote: '100' }], warnings: [], truncated: false, attachmentCount: 0 },
+    extractionReview: { id: `rv-${id}`, analysisId: `an-${id}`, actor: '顾言', at: ctx.now, category: '订单往来', fields: [{ id: 'f1', field: '数量', value: '100', source: 'body', quote: '100', corrected: false }], note: '' },
+    extracted: [{ field: '数量', value: '100' }],
+    submissions,
+  });
+  const m1 = makeMsg('m-r2-1', [{ at: ctx.now, actor: '顾言', link: { kind: 'order', id: 'ord-1' }, taskId: 'task-r2' }]);
+  const m2 = makeMsg('m-r2-2', []);
+  const exec = vi.fn();
+  const paintPanel = (message: any, workspace: { id: string; revision?: number }) => {
+    store.workspace = workspace;
+    act(() => root.render(
+      <MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'emails', id: message.id }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><MailReviewPanel message={message} state={s} can locked={false} exec={exec} onOpen={vi.fn()} /></Nav.Provider></ToastProvider></MistRoot>,
+    ));
+  };
+
+  // 1) save() in-flight: Cancel disabled, Select disabled, Esc blocked, drawer & reviewRevisionRef retained
+  let finishSave!: (v: unknown) => void;
+  paintPanel(m1, { id: 'ws-r2', revision: 3 });
+  await click(button('修改复核')!);
+  exec.mockImplementationOnce(() => new Promise(resolve => { finishSave = resolve; }));
+  await click(button('保存复核')!);
+  const reviewCancel = [...document.querySelectorAll<HTMLButtonElement>('button')].filter(b => b.textContent?.trim() === '取消').at(-1)!;
+  expect(reviewCancel.disabled).toBe(true);
+  expect((document.querySelector('[aria-label="提交到业务对象"]') as HTMLSelectElement).disabled).toBe(true);
+  await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); });
+  await click(reviewCancel);
+  expect(document.body.textContent).toContain('复核邮件资料');
+  await act(async () => { finishSave(null); });
+  expect(document.body.textContent).toContain('复核邮件资料');
+  exec.mockResolvedValueOnce({ result: {}, revision: 8 });
+  await click(button('保存复核')!);
+  expect(exec).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'email.extraction.review' }), '已保存复核结果', 3);
+
+  // 2) Math.max: workspace.revision (12) > lastReceiptRevisionRef (8) must use 12 (never regress to 8)
+  paintPanel(m1, { id: 'ws-r2', revision: 12 });
+  await click(button('修改复核')!);
+  exec.mockResolvedValueOnce({ result: {}, revision: 13 });
+  await click(button('保存复核')!);
+  expect(exec).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'email.extraction.review' }), '已保存复核结果', 12);
+
+  // 3) Select target -> review save clears target & submitRevisionRef -> analyze clears target & submitRevisionRef -> reselect -> resolve advances submitRevisionRef -> submit uses 15
+  paintPanel(m1, { id: 'ws-r2', revision: 13 });
+  type('提交到业务对象', 'order:ord-1');
+  await click(button('修改复核')!);
+  exec.mockResolvedValueOnce({ result: {}, revision: 14 });
+  await click(button('保存复核')!);
+  expect((document.querySelector('[aria-label="提交到业务对象"]') as HTMLSelectElement).value).toBe('');
+
+  type('提交到业务对象', 'order:ord-1');
+  store.mail.mockResolvedValueOnce({ ok: true, revision: 15 });
+  await click(button('重新整理')!);
+  await click(button('开始整理')!);
+  expect((document.querySelector('[aria-label="提交到业务对象"]') as HTMLSelectElement).value).toBe('');
+
+  type('提交到业务对象', 'order:ord-1');
+  await click(button('记录处理结果')!);
+  type('处理说明', '先处理待办');
+  exec.mockResolvedValueOnce({ result: {}, revision: 16 });
+  await click(button('保存结果')!);
+  exec.mockResolvedValueOnce({ result: {}, revision: 17 });
+  await click(button('提交到业务对象')!);
+  expect(exec).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'email.submitExtraction' }), '已交业务负责人处理', 16);
+
+  // 4) First write commits with missing/invalid receipt revision while workspace.revision lags -> next write omits expectedRevision until workspace advances
+  exec.mockClear();
+  paintPanel(m2, { id: 'ws-r2-lag', revision: 5 });
+  await click(button('修改复核')!);
+  exec.mockResolvedValueOnce({ result: {} }); // missing revision
+  await click(button('保存复核')!);
+  expect(exec.mock.calls[0][2]).toBe(5);
+  await click(button('修改复核')!);
+  exec.mockResolvedValueOnce({ result: {}, revision: -1 as any }); // invalid revision while ws still 5
+  await click(button('保存复核')!);
+  expect(exec.mock.calls[1]).toHaveLength(2);
+  type('提交到业务对象', 'order:ord-1');
+  exec.mockResolvedValueOnce({ result: {} });
+  await click(button('提交到业务对象')!);
+  expect(exec.mock.calls[2]).toHaveLength(2);
+  paintPanel(m2, { id: 'ws-r2-lag', revision: 6 }); // workspace finally advances past consumed 5
+  type('提交到业务对象', 'order:ord-1');
+  exec.mockResolvedValueOnce({ result: {}, revision: 7 });
+  await click(button('提交到业务对象')!);
+  expect(exec.mock.calls[3][2]).toBe(6);
+
+  // 5) resolve dialog cancel clears captured revision + in-flight close blocked
+  exec.mockClear();
+  paintPanel(m1, { id: 'ws-r2-dlg', revision: 2 });
+  await click(button('记录处理结果')!);
+  paintPanel(m1, { id: 'ws-r2-dlg', revision: 9 });
+  await click(button('取消')!);
+  expect(document.querySelector('[aria-label="处理说明"]')).toBeNull();
+  await click(button('记录处理结果')!);
+  type('处理说明', '重开说明');
+  let finishResolve!: (v: unknown) => void;
+  exec.mockImplementationOnce(() => new Promise(resolve => { finishResolve = resolve; }));
+  await click(button('保存结果')!);
+  const resolveCancel = [...document.querySelectorAll<HTMLButtonElement>('button')].filter(b => b.textContent?.trim() === '取消').at(-1)!;
+  expect(resolveCancel.disabled).toBe(true);
+  await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); });
+  await click(resolveCancel);
+  expect(document.querySelector('[aria-label="处理说明"]')).not.toBeNull();
+  await act(async () => { finishResolve({ result: {}, revision: 10 }); });
+  expect(exec).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'email.extraction.resolve' }), '已记录处理结果', 9);
+  expect(document.querySelector('[aria-label="处理说明"]')).toBeNull();
+
+  // 6) m.id, session.user?.id, and workspace?.id switches clear consumed/receipt/dialog revisions
+  exec.mockClear();
+  paintPanel(m1, { id: 'ws-sw-1', revision: 20 });
+  await click(button('修改复核')!);
+  exec.mockResolvedValueOnce({ result: {}, revision: 25 });
+  await click(button('保存复核')!);
+  // Switch m.id -> revision 3 must NOT be masked by m1's receipt 25
+  paintPanel(m2, { id: 'ws-sw-1', revision: 3 });
+  await click(button('修改复核')!);
+  exec.mockResolvedValueOnce({ result: {} }); // consumes 3 on m2
+  await click(button('保存复核')!);
+  expect(exec).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'email.extraction.review' }), '已保存复核结果', 3);
+  // Switch session.userId -> consumed 3 cleared, revision 3 sent again
+  session.userId = 'other-user';
+  paintPanel(m2, { id: 'ws-sw-1', revision: 3 });
+  await click(button('修改复核')!);
+  exec.mockResolvedValueOnce({ result: {} }); // consumes 3 for other-user
+  await click(button('保存复核')!);
+  expect(exec).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'email.extraction.review' }), '已保存复核结果', 3);
+  // Switch workspace.id -> consumed 3 cleared, revision 3 sent again
+  paintPanel(m2, { id: 'ws-sw-2', revision: 3 });
+  await click(button('修改复核')!);
+  exec.mockResolvedValueOnce({ result: {}, revision: 4 });
+  await click(button('保存复核')!);
+  expect(exec).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'email.extraction.review' }), '已保存复核结果', 3);
 });

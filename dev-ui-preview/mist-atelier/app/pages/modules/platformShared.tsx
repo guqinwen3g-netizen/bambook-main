@@ -44,7 +44,7 @@ export function usePlatform() {
     go: ((...args: Parameters<typeof nav.go>) => { if (scope.isCurrent()) nav.go(...args); }),
     platform: workspace.state?.platform as PlatformState | undefined,
     isCurrent: scope.isCurrent,
-    command: (c: PlatformCommand | ClaimInventoryCommand, options?: { expectedRevision?: number }) => scope.isCurrent() ? (options !== undefined ? workspace.run(c, options) : workspace.run(c)) : Promise.reject(new Error('页面目标已变更，请重新打开操作')),
+    command: (c: PlatformCommand | ClaimInventoryCommand, options?: { expectedRevision?: number }) => scope.isCurrent() ? (options?.expectedRevision !== undefined ? workspace.run(c, { expectedRevision: options.expectedRevision }) : workspace.run(c)) : Promise.reject(new Error('页面目标已变更，请重新打开操作')),
   };
 }
 
