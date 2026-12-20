@@ -373,10 +373,10 @@ export function ApprovalsPage() {
                 )}
                 <Button
                   variant="quiet"
-                  style={{ flex: 1, minWidth: 0, maxWidth: '100%', justifyContent: 'space-between' }}
+                  style={{ flex: 1, minWidth: 0, maxWidth: '100%', justifyContent: 'space-between', whiteSpace: 'normal', height: 'auto', minHeight: 'var(--mist-control-h)', paddingBlock: 6 }}
                   onClick={() => setProposalId(proposal.id)}
                 >
-                  <span style={{ minWidth: 0, flex: 1, textAlign: 'left', overflowWrap: 'anywhere' }}>{display.title}</span>
+                  <span style={{ minWidth: 0, flex: 1, textAlign: 'left', overflowWrap: 'anywhere', whiteSpace: 'normal' }}>{display.title}</span>
                   <span style={{ flexShrink: 0 }}><Pill tone={riskTone}>{uiText(AGENT_RISK_LABEL[risk])}</Pill></span>
                 </Button>
               </div>
