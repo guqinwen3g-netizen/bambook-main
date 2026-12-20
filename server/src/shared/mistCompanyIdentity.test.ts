@@ -9,9 +9,9 @@ describe('company presentation rename',()=>{
   const original={id:'claridge-peak-owner',amount:491.12,name:'周敏',lines:[{owner:'顾言',ownerId:'claridge-peak-garment-sales'}],snapshot:JSON.stringify({actor:'顾言',company:'澄岳纺织服装贸易（上海）有限公司',email:'zhou.min@claridgepeak-textile.com'})};
   const result=renameMistCompanyIdentity(original);
   expect(original.name).toBe('周敏');expect(result).toMatchObject({id:original.id,amount:original.amount,name:'沈霁',lines:[{owner:'林澈',ownerId:'claridge-peak-garment-sales'}]});
-  expect(JSON.parse(result.snapshot)).toEqual({actor:'林澈',company:'雾织国际贸易（上海）有限公司',email:'shen.ji@mistweave-textile.com'});
+  expect(JSON.parse(result.snapshot)).toEqual({actor:'林澈',company:'雾织国际贸易（上海）有限公司',email:'shen.ji@mistweave-textile.example'});
   expect(renameMistCompanyIdentity(result)).toEqual(result);
-  expect(mistCompanyDisplayName('gu.yan@claridgepeak-textile.com')).toBe('lin.che@mistweave-textile.com');
+  expect(mistCompanyDisplayName('gu.yan@claridgepeak-textile.com')).toBe('lin.che@mistweave-textile.example');
  });
  it('uses the new identity throughout fresh baseline records and resolves every existing PDF to its source',()=>{
   let sequence=0;const roster=Object.fromEntries(['owner','fabricManager','garmentManager','fabricSales','garmentSales','finance','fabricQc','garmentQc','logistics'].map((key,index)=>[key,{id:'account-'+key,name:['周敏','俞宁','陆衡','沈禾','顾言','林舒','唐岚','许言','陈晓'][index]}])) as MistCompanyRoster;

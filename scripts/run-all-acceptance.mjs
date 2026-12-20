@@ -32,7 +32,7 @@ import { selfCheck, isTrustworthy, formatBanner, acceptanceScriptFiles } from '.
 
 /**
  * ★★ G-3 批改掉的一处**测量完整性**缺陷（B35 家族）：
- *   原先这里是 `const ROOT = '/Users/qinwengu/.../apps/Bambook'`（**硬编码主 checkout**）。
+ *   原先这里是 `const ROOT = '/home/demo/apps/Bambook'`（**硬编码主 checkout**）。
  *   ⇒ 在任何 worktree（如 `apps/bambook-s0a`，分支 `s0/error-truth-foundation`）里跑本脚本，
  *     枚举与执行的都是**主目录那份脚本**，报告却挂在当前分支名下 ⇒ 读数与分支无关。
  *   现改为**由脚本自身位置推导**：谁的文件测谁的代码；同时开跑前打一次自证。

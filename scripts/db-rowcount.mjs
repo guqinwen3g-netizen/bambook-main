@@ -17,7 +17,7 @@ import { openLocalPrisma, REPO_ROOT } from './lib/acceptance-selfcheck.mjs';
 
 /**
  * ★★ G-3b（复核抓到的一条"修了入口没修子步骤"）：这里原先写死
- *   `createRequire('/Users/.../apps/Bambook/server/')` + 主目录的 `.env.local`。
+ *   `createRequire('/home/demo/apps/Bambook/server/')` + 主目录的 `.env.local`。
  *   而本脚本是 `run-all-acceptance.mjs` 「跑前快照 / 跑后对撞」的**唯一来源**
  *   ⇒ 入口即使改对了，安全网仍在数**另一个 checkout 的库**：矩阵变成"测 A 库、对撞 B 库"。
  *   现走统一入口：库由**本仓 env** 决定，取不到就 fail-closed 抛错（不猜、不回退）。

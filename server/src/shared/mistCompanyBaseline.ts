@@ -33,7 +33,7 @@ function memberDirectory(roster:MistCompanyRoster):MistMemberDirectoryEntry[]{re
 function replaceBusinessText(value:string){return value
  .replace(/软件演示/g,'公司经营').replace(/模拟/g,'经营').replace(/演示/g,'业务').replace(/示例/g,'参考')
  .replace(/\bDEMO(?=[-_\s]|$)/gi,'OPS').replace(/\bTEST(?=[-_\s]|$)/gi,'QA')
- .replace(/example\.(?:test|invalid)/gi,'mistweave-textile.com').replace(/\bsimulation\b/gi,'operations');}
+ .replace(/example\.(?:test|invalid)/gi,'mistweave-textile.example').replace(/\bsimulation\b/gi,'operations');}
 
 /** 账号 ID 及冻结审批快照都必须切到本次公司花名册；storageKey 保留兼容前缀，落盘后会改成私有路径。 */
 function rewriteSeed(value:unknown,roster:MistCompanyRoster,key=''):unknown{
@@ -95,12 +95,12 @@ export function createMistCompanyBaseline(base:MistContext,roster:MistCompanyRos
  const at=(offset:number,hour=9)=>{const value=new Date(Date.parse(base.now)+offset*DAY);value.setUTCHours(hour,0,0,0);return value.toISOString();};
 
  delete state.settings.demoSeed;state.settings.companyBaseline={version:MIST_COMPANY_BASELINE_VERSION,seededAt:base.now,dataset:MIST_COMPANY_DATASET};
- state.settings.workspaceName=MIST_COMPANY_WORKSPACE_NAME;state.settings.profileName=roster.owner.name;state.settings.profileEmail='shen.ji@mistweave-textile.com';
+ state.settings.workspaceName=MIST_COMPANY_WORKSPACE_NAME;state.settings.profileName=roster.owner.name;state.settings.profileEmail='shen.ji@mistweave-textile.example';
  state.memberIds=memberDirectory(roster).filter(row=>!row.owner).map(row=>row.id);
  state.members=memberDirectory(roster).filter(row=>!row.owner).map(row=>({userId:row.id,name:row.name,addedBy:roster.owner.id,addedByName:roster.owner.name,addedAt:base.now}));
  state.memberGroups=memberDirectory(roster).filter(row=>row.groups.length).map(row=>({userId:row.id,name:row.name,groups:row.groups,updatedAt:base.now,updatedBy:roster.owner.name}));
  state.reviewerIds=[roster.owner.id];
- run('company profile',{type:'settings.update',payload:{workspaceName:MIST_COMPANY_WORKSPACE_NAME,profileName:roster.owner.name,profileEmail:'shen.ji@mistweave-textile.com',companyProfile:{...MIST_COMPANY_PROFILE},bankChangeReason:'验收公司基线初始化收款银行信息'}},owner);
+ run('company profile',{type:'settings.update',payload:{workspaceName:MIST_COMPANY_WORKSPACE_NAME,profileName:roster.owner.name,profileEmail:'shen.ji@mistweave-textile.example',companyProfile:{...MIST_COMPANY_PROFILE},bankChangeReason:'验收公司基线初始化收款银行信息'}},owner);
 
  const accountIds:Record<string,string>={};
  for(const row of [
@@ -112,19 +112,19 @@ export function createMistCompanyBaseline(base:MistContext,roster:MistCompanyRos
  for(const payment of state.payments){const accountId=accountIds[payment.currency.toLowerCase()];if(accountId)run('assign payment '+payment.code,{type:'finance.account.assign',payload:{kind:'payment',id:payment.id,accountId,reason:'按付款凭证币种归入公司结算户'}},finance);}
 
  const employees=[
-  [roster.owner.name,'管理层','总经理','shen.ji@mistweave-textile.com','2018-03-12'],[roster.fabricManager.name,'面料事业部','面料部经理','yu.ning@mistweave-textile.com','2019-05-06'],[roster.garmentManager.name,'成衣事业部','成衣部经理','lu.heng@mistweave-textile.com','2019-08-19'],
-  [roster.fabricSales.name,'面料事业部','面料业务','shen.he@mistweave-textile.com','2021-02-22'],[roster.garmentSales.name,'成衣事业部','成衣业务','lin.che@mistweave-textile.com','2020-07-13'],[roster.finance.name,'财务部','财务主管','lin.shu@mistweave-textile.com','2020-11-02'],
-  [roster.fabricQc.name,'品质部','面料 QC','tang.lan@mistweave-textile.com','2022-04-18'],[roster.garmentQc.name,'品质部','成衣 QC','xu.yan@mistweave-textile.com','2021-09-01'],[roster.logistics.name,'物流单证部','物流单证','chen.xiao@mistweave-textile.com','2022-01-10'],
-  ['江澈','采购部','成衣采购','jiang.che@mistweave-textile.com','2023-03-06'],['温岚','采购部','面辅料采购','wen.lan@mistweave-textile.com','2023-06-12'],['韩舟','物流单证部','报关单证','han.zhou@mistweave-textile.com','2024-02-19'],['苏芮','行政人事部','人事行政','su.rui@mistweave-textile.com','2024-07-08'],
+  [roster.owner.name,'管理层','总经理','shen.ji@mistweave-textile.example','2018-03-12'],[roster.fabricManager.name,'面料事业部','面料部经理','yu.ning@mistweave-textile.example','2019-05-06'],[roster.garmentManager.name,'成衣事业部','成衣部经理','lu.heng@mistweave-textile.example','2019-08-19'],
+  [roster.fabricSales.name,'面料事业部','面料业务','shen.he@mistweave-textile.example','2021-02-22'],[roster.garmentSales.name,'成衣事业部','成衣业务','lin.che@mistweave-textile.example','2020-07-13'],[roster.finance.name,'财务部','财务主管','lin.shu@mistweave-textile.example','2020-11-02'],
+  [roster.fabricQc.name,'品质部','面料 QC','tang.lan@mistweave-textile.example','2022-04-18'],[roster.garmentQc.name,'品质部','成衣 QC','xu.yan@mistweave-textile.example','2021-09-01'],[roster.logistics.name,'物流单证部','物流单证','chen.xiao@mistweave-textile.example','2022-01-10'],
+  ['江澈','采购部','成衣采购','jiang.che@mistweave-textile.example','2023-03-06'],['温岚','采购部','面辅料采购','wen.lan@mistweave-textile.example','2023-06-12'],['韩舟','物流单证部','报关单证','han.zhou@mistweave-textile.example','2024-02-19'],['苏芮','行政人事部','人事行政','su.rui@mistweave-textile.example','2024-07-08'],
  ];
  for(const employee of employees)run('employee '+employee[0],{type:'platform.employee.save',payload:{name:employee[0],department:employee[1],position:employee[2],contact:employee[3],startDate:employee[4],note:'年度人员名册核对',active:true}},owner);
 
  const extraCustomers=[
-  ['Berg Outerwear GmbH','德国','慕尼黑','户外服装品牌','EUR','T/T 30/70','FOB 上海','成衣 · 功能面料',180000,'Lukas Berg','Sourcing Director','lukas.berg@berg-outerwear.de','+49 89 2041 7781'],
-  ['Atelier Mori Co., Ltd.','日本','东京','设计师品牌','USD','T/T 30/70','FOB 上海','精纺面料 · 西装',120000,'Kenji Mori','Product Director','kenji.mori@atelier-mori.jp','+81 3 4589 2661'],
-  ['Hallberg Studio AB','瑞典','马尔默','女装品牌','EUR','T/T 30/70','FOB 上海','大衣 · 双面呢',150000,'Sofia Brandt','Head of Buying','sofia.brandt@hallberg-studio.se','+46 40 612 74 18'],
-  ['Rowan & Fenwick Ltd.','英国','曼彻斯特','精品百货','USD','L/C at sight','FOB 上海','西装 · 大衣',220000,'Oliver Reed','Menswear Buyer','oliver.reed@rowan-fenwick.co.uk','+44 161 410 7826'],
-  ['Asterline Retail Inc.','美国','纽约','服装零售','USD','T/T 20/80','FOB 上海','成衣 · 辅料',260000,'Maya Lewis','Category Manager','maya.lewis@asterline-retail.com','+1 212 555 0186'],
+  ['Berg Outerwear GmbH','德国','慕尼黑','户外服装品牌','EUR','T/T 30/70','FOB 上海','成衣 · 功能面料',180000,'Lukas Berg','Sourcing Director','lukas.berg@berg-outerwear.example','+49 89 2041 7781'],
+  ['Atelier Mori Co., Ltd.','日本','东京','设计师品牌','USD','T/T 30/70','FOB 上海','精纺面料 · 西装',120000,'Kenji Mori','Product Director','kenji.mori@atelier-mori.example','+81 3 4589 2661'],
+  ['Hallberg Studio AB','瑞典','马尔默','女装品牌','EUR','T/T 30/70','FOB 上海','大衣 · 双面呢',150000,'Sofia Brandt','Head of Buying','sofia.brandt@hallberg-studio.example','+46 40 612 74 18'],
+  ['Rowan & Fenwick Ltd.','英国','曼彻斯特','精品百货','USD','L/C at sight','FOB 上海','西装 · 大衣',220000,'Oliver Reed','Menswear Buyer','oliver.reed@rowan-fenwick.example','+44 161 410 7826'],
+  ['Asterline Retail Inc.','美国','纽约','服装零售','USD','T/T 20/80','FOB 上海','成衣 · 辅料',260000,'Maya Lewis','Category Manager','maya.lewis@asterline-retail.example','+1 212 555 0186'],
  ] as const;
  const customerIds:string[]=[];
  for(const row of extraCustomers){
@@ -145,7 +145,7 @@ export function createMistCompanyBaseline(base:MistContext,roster:MistCompanyRos
  ] as const;
  const supplierIds:string[]=[];
  for(const[index,row]of extraSuppliers.entries()){const handler=row[8]==='fabric'?roster.fabricSales.id:roster.garmentSales.id,ctx=row[8]==='fabric'?fabric:garment,supplierId=id(run('supplier '+row[1],{type:'market.supplier.save',payload:{input:{code:row[0],name:row[1],type:row[2],country:'中国',address:row[7],capabilities:row[3],capacity:row[4],capacityUnit:row[5],leadDays:row[6],fileIds:[],note:'年度供应商复核通过',handlerIds:{[row[8]]:handler}}}},ctx));if(!supplierId)continue;supplierIds.push(supplierId);run('supplier bank '+row[1],{type:'market.supplier.bank.save',payload:{supplierId,currency:'CNY',accountName:row[1],bankName:'中国银行'+row[7].slice(2,4)+'分行',accountNo:'4567'+String(row[0]).replace(/\D/g,'').padStart(12,'0'),verification:'按年度复核合同所列财务电话回拨核实'}},finance);
-  const contactName=['顾海川','宋宁','方洁','魏明','邹婕','陈宏'][index];run('supplier contact '+row[1],{type:'market.contact.save',payload:{kind:'supplier',parentId:supplierId,name:contactName,role:'业务经理',email:`contact${index+1}@${['lanqiao-textile.cn','jiawei-finishing.cn','xintuo-trims.cn','yunbo-print.cn','qicheng-apparel.cn','hengyuan-garment.cn'][index]}`,phone:`+86 13${8+index} 6208 ${String(3100+index*137).padStart(4,'0')}`,primary:true}},ctx);
+  const contactName=['顾海川','宋宁','方洁','魏明','邹婕','陈宏'][index];run('supplier contact '+row[1],{type:'market.contact.save',payload:{kind:'supplier',parentId:supplierId,name:contactName,role:'业务经理',email:`contact${index+1}@${['lanqiao-textile.example','jiawei-finishing.example','xintuo-trims.example','yunbo-print.example','qicheng-apparel.example','hengyuan-garment.example'][index]}`,phone:`+86 13${8+index} 6208 ${String(3100+index*137).padStart(4,'0')}`,primary:true}},ctx);
  }
 
  const products=[
@@ -199,7 +199,7 @@ export function createMistCompanyBaseline(base:MistContext,roster:MistCompanyRos
 
  state=rewriteSeed(state,roster) as MistState;
  // Business correspondence is retained as archive material, without claiming a live mailbox connection.
- for(const account of state.email.accounts){account.example=false;account.connection='not_connected';account.credentialSet=false;account.lastSyncAt=null;account.failedFolders=[];account.ownerId=roster.garmentSales.id;account.ownerName=roster.garmentSales.name;account.memberIds=account.kind==='shared'?[roster.owner.id,roster.fabricSales.id,roster.finance.id,roster.logistics.id]:[];account.memberNames=(account.memberIds||[]).map(id=>Object.values(roster).find(person=>person.id===id)!.name);account.address=account.kind==='shared'?'orders@mistweave-textile.com':'lin.che@mistweave-textile.com';account.displayName=account.kind==='shared'?'订单往来档案':'客户往来档案';account.aliases=[];account.signature=roster.garmentSales.name+'\n'+MIST_COMPANY_PROFILE.englishName;}
+ for(const account of state.email.accounts){account.example=false;account.connection='not_connected';account.credentialSet=false;account.lastSyncAt=null;account.failedFolders=[];account.ownerId=roster.garmentSales.id;account.ownerName=roster.garmentSales.name;account.memberIds=account.kind==='shared'?[roster.owner.id,roster.fabricSales.id,roster.finance.id,roster.logistics.id]:[];account.memberNames=(account.memberIds||[]).map(id=>Object.values(roster).find(person=>person.id===id)!.name);account.address=account.kind==='shared'?'orders@mistweave-textile.example':'lin.che@mistweave-textile.example';account.displayName=account.kind==='shared'?'订单往来档案':'客户往来档案';account.aliases=[];account.signature=roster.garmentSales.name+'\n'+MIST_COMPANY_PROFILE.englishName;}
  for(const message of state.email.messages){message.example=false;message.folder='archive';message.body=message.body.replace(/（参考邮件）|（参考）/g,'');message.attachments=[];}
  const poMail=state.email.messages[0],poOrder=poMail?.links.find(link=>link.kind==='order');
  if(poMail&&poOrder){const order=state.orders.find(row=>row.id===poOrder.id),file=state.files.find(row=>order?.governance?.contract.confirmationFileIds.includes(row.id));if(order&&file){poMail.subject='采购确认：'+order.code;poMail.body=`Hi ${roster.garmentSales.name},\n\nPlease proceed with order ${order.code} as per the attached purchase order.\n${state.orderLines.filter(row=>row.orderId===order.id).map(row=>`${row.style}: ${row.qty} ${row.unit} at ${order.currency} ${row.price.toFixed(2)}`).join('\n')}\nDelivery: ${order.due}\n\nBest regards,\nEmma`;poMail.extracted=[];poMail.attachments=[{id:base.id(),fileId:file.id,name:file.name,size:file.size,contentType:file.mimeType}];}}

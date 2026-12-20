@@ -3,7 +3,7 @@
  * acceptance-selfcheck.mjs —— ★ 验收读数的**自证**（G-3 批，B35/B48 的取证层）
  *
  * 为什么需要它（两件本批实测出来的事，都不是猜测）：
- *  ① 本仓曾把仓库根**硬编码**成 `/Users/.../apps/Bambook`（主 checkout）。
+ *  ① 本仓曾把仓库根**硬编码**成 `/home/demo/apps/Bambook`（主 checkout）。
  *     ⇒ 在 worktree（如 `apps/bambook-s0a`）里跑 `run-all-acceptance.mjs`，枚举与执行的是**主目录那份脚本**；
  *       同一条 `--list` 实测：改前 77 条（= 主目录实数）、改后 79 条（= 本 worktree 实数）。
  *  ② 验收脚本打的是 `http://127.0.0.1:8081`，而**谁在听这个端口就测谁**
@@ -204,7 +204,7 @@ export function scriptPorts(root = REPO_ROOT) {
  * 由进程 cwd 反推它属于哪个 checkout。
  * ★ 原先是 `path.resolve(cwd, '..')`（假设 cwd 就是 `<repo>/server`）—— 复核实测立刻被抓：
  *   某个 vite 进程的 cwd 在 `<repo>` 或更深一层时，会推出一个**根本不存在的"仓库根"**
- *   （实测出现过 `/Users/.../apps`）⇒ 结论可能碰巧对，但推导是错的。
+ *   （实测出现过 `/home/demo/apps`）⇒ 结论可能碰巧对，但推导是错的。
  *   现直接问 git：`rev-parse --show-toplevel` 对 worktree 也返回该 worktree 的根。
  */
 function rootOfCwd(cwd) {

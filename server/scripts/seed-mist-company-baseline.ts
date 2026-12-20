@@ -38,15 +38,15 @@ if(!sourcePrefix)throw new Error('请提供 --source-prefix，脚本不会猜测
 if(apply&&!backupConfirmed)throw new Error('--apply 前须提供 --backup-confirmed=<本次服务器备份标识>');
 
 const ACCOUNT_SPECS:Array<{key:MistCompanyRosterKey;suffix:string;id:string;name:string;email:string;employeeNo:string}>=[
- {key:'owner',suffix:'owner',id:'claridge-peak-owner',name:'沈霁',email:'shen.ji@mistweave-textile.com',employeeNo:'CP2026001'},
- {key:'fabricManager',suffix:'fabric-manager',id:'claridge-peak-fabric-manager',name:'俞宁',email:'yu.ning@mistweave-textile.com',employeeNo:'CP2026002'},
- {key:'garmentManager',suffix:'garment-manager',id:'claridge-peak-garment-manager',name:'陆衡',email:'lu.heng@mistweave-textile.com',employeeNo:'CP2026003'},
- {key:'fabricSales',suffix:'fabric-sales',id:'claridge-peak-fabric-sales',name:'沈禾',email:'shen.he@mistweave-textile.com',employeeNo:'CP2026004'},
- {key:'garmentSales',suffix:'garment-sales',id:'claridge-peak-garment-sales',name:'林澈',email:'lin.che@mistweave-textile.com',employeeNo:'CP2026005'},
- {key:'finance',suffix:'finance',id:'claridge-peak-finance',name:'林舒',email:'lin.shu@mistweave-textile.com',employeeNo:'CP2026006'},
- {key:'fabricQc',suffix:'fabric-qc',id:'claridge-peak-fabric-qc',name:'唐岚',email:'tang.lan@mistweave-textile.com',employeeNo:'CP2026007'},
- {key:'garmentQc',suffix:'garment-qc',id:'claridge-peak-garment-qc',name:'许言',email:'xu.yan@mistweave-textile.com',employeeNo:'CP2026008'},
- {key:'logistics',suffix:'logistics',id:'claridge-peak-logistics',name:'陈晓',email:'chen.xiao@mistweave-textile.com',employeeNo:'CP2026009'},
+ {key:'owner',suffix:'owner',id:'claridge-peak-owner',name:'沈霁',email:'shen.ji@mistweave-textile.example',employeeNo:'CP2026001'},
+ {key:'fabricManager',suffix:'fabric-manager',id:'claridge-peak-fabric-manager',name:'俞宁',email:'yu.ning@mistweave-textile.example',employeeNo:'CP2026002'},
+ {key:'garmentManager',suffix:'garment-manager',id:'claridge-peak-garment-manager',name:'陆衡',email:'lu.heng@mistweave-textile.example',employeeNo:'CP2026003'},
+ {key:'fabricSales',suffix:'fabric-sales',id:'claridge-peak-fabric-sales',name:'沈禾',email:'shen.he@mistweave-textile.example',employeeNo:'CP2026004'},
+ {key:'garmentSales',suffix:'garment-sales',id:'claridge-peak-garment-sales',name:'林澈',email:'lin.che@mistweave-textile.example',employeeNo:'CP2026005'},
+ {key:'finance',suffix:'finance',id:'claridge-peak-finance',name:'林舒',email:'lin.shu@mistweave-textile.example',employeeNo:'CP2026006'},
+ {key:'fabricQc',suffix:'fabric-qc',id:'claridge-peak-fabric-qc',name:'唐岚',email:'tang.lan@mistweave-textile.example',employeeNo:'CP2026007'},
+ {key:'garmentQc',suffix:'garment-qc',id:'claridge-peak-garment-qc',name:'许言',email:'xu.yan@mistweave-textile.example',employeeNo:'CP2026008'},
+ {key:'logistics',suffix:'logistics',id:'claridge-peak-logistics',name:'陈晓',email:'chen.xiao@mistweave-textile.example',employeeNo:'CP2026009'},
 ];
 
 const prisma=new PrismaClient();
