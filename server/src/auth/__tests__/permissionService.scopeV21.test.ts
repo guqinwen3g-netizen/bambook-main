@@ -183,9 +183,18 @@ describe('v2.2 视野口径：sales 档案图书馆化（all + write:self）', (
     expect(nullRes.rule.kind).toBe('self');
     expect(nullRes.allowedUserIds).toEqual(['user_sales']);
     expect(nullCtxPrisma.teamMember.findMany).not.toHaveBeenCalled();
+
+    // 显式空串公司上下文同样短路退化，不查 teamMember
+    const emptyCtxPrisma = makePrisma();
+    const emptyRes = await runWithCompanyContext('', () =>
+      createPermissionService({ prisma: emptyCtxPrisma }).getDataScopeResolver(SALES_ACTOR, 'orders'),
+    );
+    expect(emptyRes.allowedTeamIds).toEqual([]);
+    expect(emptyRes.allowedUserIds).toEqual(['user_sales']);
+    expect(emptyCtxPrisma.teamMember.findMany).not.toHaveBeenCalled();
   });
 
-  it('W163 P1: logs warn on real teamMember query errors while staying silent for mocks missing teamMember', async () => {
+  it('W163 P1: logs whitelisted errorName/errorCode only (never raw error.message) and stays silent for mocks missing teamMember', async () => {
     const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
     try {
       // mock 缺失 teamMember 模型：静默退化，不产生告警噪声
@@ -196,9 +205,12 @@ describe('v2.2 视野口径：sales 档案图书馆化（all + write:self）', (
       expect(missingRes.allowedUserIds).toEqual(['user_sales']);
       expect(warnSpy).not.toHaveBeenCalled();
 
-      // resolveActiveTeamIds 查询异常：fail-closed 退化且记录 warn
+      // resolveActiveTeamIds 查询异常：fail-closed 退化且仅记录白名单 errorName/errorCode，不泄露敏感 error.message
       const errPrisma = makePrisma();
-      errPrisma.teamMember.findMany = vi.fn().mockRejectedValue(Object.assign(new Error('Unknown arg companyId'), { name: 'PrismaClientValidationError' }));
+      errPrisma.teamMember.findMany = vi.fn().mockRejectedValue(Object.assign(
+        new Error('postgresql://user:super_secret_token@internal-db/app failed'),
+        { name: 'PrismaClientValidationError', code: 'P2002' },
+      ));
       const errRes = await runWithCompanyContext('co-1', () =>
         createPermissionService({ prisma: errPrisma }).getDataScopeResolver(SALES_ACTOR, 'orders'),
       );
@@ -206,19 +218,19 @@ describe('v2.2 视野口径：sales 档案图书馆化（all + write:self）', (
       expect(errRes.allowedUserIds).toEqual(['user_sales']);
       expect(warnSpy).toHaveBeenCalledWith(
         '[permissionService] resolveActiveTeamIds failed, degrading to empty team set',
-        expect.objectContaining({
-          userId: 'user_sales',
-          errorName: 'PrismaClientValidationError',
-          error: 'Unknown arg companyId',
-        }),
+        { userId: 'user_sales', errorName: 'PrismaClientValidationError', errorCode: 'P2002' },
       );
+      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('super_secret_token');
 
-      // resolveTeamMemberIds 查询异常：保底本人且记录 warn
+      // resolveTeamMemberIds 查询异常：非法 name/code 被收敛，保底本人且不落原始 message
       warnSpy.mockClear();
       const memberErrPrisma = makePrisma();
       memberErrPrisma.teamMember.findMany = vi.fn()
         .mockResolvedValueOnce([{ teamId: 'team_a' }])
-        .mockRejectedValueOnce(new Error('DB_TIMEOUT'));
+        .mockRejectedValueOnce(Object.assign(
+          new Error('sensitive_db_password_leak'),
+          { name: 'Bad Name With Spaces', code: 'invalid-code!' },
+        ));
       const memberErrRes = await runWithCompanyContext('co-1', () =>
         createPermissionService({ prisma: memberErrPrisma }).getDataScopeResolver(SALES_ACTOR, 'orders'),
       );
@@ -226,8 +238,9 @@ describe('v2.2 视野口径：sales 档案图书馆化（all + write:self）', (
       expect(memberErrRes.allowedUserIds).toEqual(['user_sales']);
       expect(warnSpy).toHaveBeenCalledWith(
         '[permissionService] resolveTeamMemberIds failed, degrading to self',
-        expect.objectContaining({ selfUserId: 'user_sales', teamCount: 1, error: 'DB_TIMEOUT' }),
+        { selfUserId: 'user_sales', teamCount: 1, errorName: 'Error' },
       );
+      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('sensitive_db_password_leak');
     } finally {
       warnSpy.mockRestore();
     }

@@ -735,6 +735,33 @@ describe('getActiveGrantedRelationIds 归属解析', () => {
     }));
   });
 
+  it('W163 R2: getEntityTeamShares & loadUserTeamsUncached enforce department.companyId and fail closed on null/empty companyId', async () => {
+    const grantFindMany = vi.fn().mockResolvedValue([]);
+    const teamMemberFindMany = vi.fn().mockResolvedValue([{ teamId: 'team_1' }]);
+    const svc = createTeamShareService(makePrisma({ grantFindMany, teamMemberFindMany }));
+
+    // 非空 companyId → 限定 department.companyId
+    await runWithCompanyContext('co-1', () => svc.getEntityTeamShares('relation', 'REL__1'));
+    expect(grantFindMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: {
+        entityType: 'relation',
+        entityId: 'REL__1',
+        revokedAt: null,
+        team: { deletedAt: null, status: 'active', department: { companyId: 'co-1' } },
+      },
+    }));
+
+    // null 或 '' → fail-closed 返回空数组且不查库
+    grantFindMany.mockClear();
+    teamMemberFindMany.mockClear();
+    expect(await runWithCompanyContext(null, () => svc.getEntityTeamShares('relation', 'REL__1'))).toEqual([]);
+    expect(await runWithCompanyContext('', () => svc.getEntityTeamShares('relation', 'REL__1'))).toEqual([]);
+    expect(await runWithCompanyContext('', () => svc.getActiveGrantedRelationIds('user_1'))).toEqual([]);
+    expect(await svc.getActiveGrantedRelationIds('user_1', { fresh: true, companyId: '' })).toEqual([]);
+    expect(grantFindMany).not.toHaveBeenCalled();
+    expect(teamMemberFindMany).not.toHaveBeenCalled();
+  });
+
   it('W163 P2: getMyTeamSharesForEntities & resolveRelationAccess filter team.status=active', async () => {
     const grantFindMany = vi.fn().mockResolvedValue([{ entityId: 'REL__2' }]);
     const grantFindFirst = vi.fn().mockResolvedValue({ permission: 'read' });

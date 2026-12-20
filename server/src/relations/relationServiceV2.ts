@@ -32,6 +32,7 @@ import { randomUUID } from 'node:crypto';
 import type { PrismaClient } from '@prisma/client';
 import type { TokenPayload } from '../auth/service';
 import { createPermissionService } from '../auth/permissionService';
+import { currentCompanyId } from '../auth/requestCompanyContext';
 // ★ S4 任务3：客户全景统计的订单金额合计 ⇒ 走唯一真源（原写法裸用 quoteAmount）
 import { orderAmountOf } from '../shared/orderAmount';
 import { createSequenceService } from '../sequence/sequenceService';
@@ -383,10 +384,21 @@ export function createRelationServiceV2(prisma: PrismaClient) {
       if (filter.ownerId) where.ownerId = filter.ownerId;
       if (filter.departmentId) where.departmentId = filter.departmentId;
       const idFilters: Array<{ id: { in: string[] } }> = [];
+      const limit = Math.min(Math.max(filter.limit ?? 50, 1), 500);
+      const offset = Math.max(filter.offset ?? 0, 0);
       if (filter.teamId) {
         // DR-042 §8.2 组筛选器：只看某个组的共享数据（与 scope / bizScope 求交）
+        const companyId = currentCompanyId();
+        if (companyId === null || companyId === '') {
+          return { ok: true, data: { items: [], total: 0, limit, offset, hasMore: false } };
+        }
         const teamGrantIds = await (prisma as any).teamDataGrant.findMany({
-          where: { teamId: filter.teamId, entityType: 'relation', revokedAt: null, team: { deletedAt: null, status: 'active' } },
+          where: {
+            teamId: filter.teamId,
+            entityType: 'relation',
+            revokedAt: null,
+            team: { deletedAt: null, status: 'active', ...(companyId ? { department: { companyId } } : {}) },
+          },
           select: { entityId: true },
         });
         idFilters.push({ id: { in: teamGrantIds.map((g: any) => g.entityId) } });
@@ -426,8 +438,6 @@ export function createRelationServiceV2(prisma: PrismaClient) {
         where.AND = andParts;
       }
 
-      const limit = Math.min(Math.max(filter.limit ?? 50, 1), 500);
-      const offset = Math.max(filter.offset ?? 0, 0);
       const orderBy: any[] = [];
       const sortMap: Record<string, string> = {
         name: 'name',

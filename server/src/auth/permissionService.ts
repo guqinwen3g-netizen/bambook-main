@@ -328,13 +328,30 @@ export function createPermissionService(opts: PermissionServiceOptions) {
     allowedTeamIds?: string[];
   }
 
+  function safeTeamQueryErrorMeta(error: unknown): { errorName: string; errorCode?: string } {
+    const e = error as { name?: unknown; code?: unknown } | null | undefined;
+    const rawName = error instanceof Error && typeof error.name === 'string'
+      ? error.name
+      : typeof e?.name === 'string'
+        ? e.name
+        : '';
+    const errorName = /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(rawName) ? rawName : 'Error';
+    const rawCode = typeof e?.code === 'number' && Number.isFinite(e.code)
+      ? String(e.code)
+      : typeof e?.code === 'string'
+        ? e.code
+        : '';
+    const errorCode = /^[A-Za-z0-9_]{1,32}$/.test(rawCode) ? rawCode : undefined;
+    return { errorName, ...(errorCode ? { errorCode } : {}) };
+  }
+
   /** 本人在册的小组 id（小组未软删且 status=active，按所属部门关联公司）。模型缺失/查询失败一律视为无组，绝不放大视野。 */
   async function resolveActiveTeamIds(userId: string): Promise<string[]> {
     const teamMember = (prisma as any).teamMember;
     if (typeof teamMember?.findMany !== 'function') return [];
     try {
       const companyId = currentCompanyId();
-      if (companyId === null) return [];
+      if (companyId === null || companyId === '') return [];
       const rows = await teamMember.findMany({
         where: {
           userId,
@@ -347,8 +364,7 @@ export function createPermissionService(opts: PermissionServiceOptions) {
     } catch (error) {
       logger.warn('[permissionService] resolveActiveTeamIds failed, degrading to empty team set', {
         userId,
-        errorName: error instanceof Error ? error.name : undefined,
-        error: error instanceof Error ? error.message : String(error),
+        ...safeTeamQueryErrorMeta(error),
       });
       return [];
     }
@@ -360,7 +376,7 @@ export function createPermissionService(opts: PermissionServiceOptions) {
     if (typeof teamMember?.findMany !== 'function') return [selfUserId];
     try {
       const companyId = currentCompanyId();
-      if (companyId === null) return [selfUserId];
+      if (companyId === null || companyId === '') return [selfUserId];
       const rows = await teamMember.findMany({
         where: {
           teamId: { in: teamIds },
@@ -374,8 +390,7 @@ export function createPermissionService(opts: PermissionServiceOptions) {
       logger.warn('[permissionService] resolveTeamMemberIds failed, degrading to self', {
         selfUserId,
         teamCount: teamIds.length,
-        errorName: error instanceof Error ? error.name : undefined,
-        error: error instanceof Error ? error.message : String(error),
+        ...safeTeamQueryErrorMeta(error),
       });
       return [selfUserId]; // 查询失败也不能把人挡在自己数据之外
     }

@@ -126,7 +126,7 @@ export function createTeamShareService(prisma: PrismaClient) {
   async function loadUserTeamsUncached(userId: string, explicitCompanyId?: string | null): Promise<{ teamIds: string[]; grantedRelationIds: string[] }> {
     const companyId = effectiveCompanyId(explicitCompanyId);
     // 明确无公司的会话不加载任何公司的小组数据，避免跨公司泄漏。
-    if (companyId === null) return { teamIds: [], grantedRelationIds: [] };
+    if (companyId === null || companyId === '') return { teamIds: [], grantedRelationIds: [] };
     const teamScope = companyId
       ? { deletedAt: null, status: 'active', department: { companyId } }
       : { deletedAt: null, status: 'active' };
@@ -156,7 +156,7 @@ export function createTeamShareService(prisma: PrismaClient) {
     // A fresh lookup neither consumes nor refreshes that existing cache contract.
     if (options.fresh) return loadUserTeamsUncached(userId, options.companyId);
     const companyId = effectiveCompanyId(options.companyId);
-    if (companyId === null) return { teamIds: [], grantedRelationIds: [] };
+    if (companyId === null || companyId === '') return { teamIds: [], grantedRelationIds: [] };
     const cacheKey = userTeamsCacheKey(userId, companyId);
     const cached = userTeamsCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
@@ -557,8 +557,15 @@ export function createTeamShareService(prisma: PrismaClient) {
 
   /** 实体被共享给的组（详情页 chips，§8.3；权限=该数据可见者） */
   async function getEntityTeamShares(entityType: GrantEntityType, entityId: string): Promise<TeamShareChip[]> {
+    const companyId = currentCompanyId();
+    if (companyId === null || companyId === '') return [];
     const grants = await prisma.teamDataGrant.findMany({
-      where: { entityType, entityId, revokedAt: null, team: { deletedAt: null, status: 'active' } },
+      where: {
+        entityType,
+        entityId,
+        revokedAt: null,
+        team: { deletedAt: null, status: 'active', ...(companyId ? { department: { companyId } } : {}) },
+      },
       include: { team: { select: { id: true, name: true } } },
       orderBy: { grantedAt: 'desc' },
     });
