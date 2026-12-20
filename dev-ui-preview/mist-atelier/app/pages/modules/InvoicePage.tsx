@@ -93,7 +93,7 @@ export function collectionSummary(state: MistState | null, row: InvoiceLedgerRow
   return [c.count ? ui`已催 ${c.count} 次` : '', c.promise ? ui`承诺 ${c.promise.date} ${uiText(PROMISE_LABEL[c.promise.state])}` : ''].filter(Boolean).join(' · ');
 }
 export function InvoicePage() {
-  useInterfaceLanguage();
+  const locale = useInterfaceLanguage();
   const w = useMistWorkspace(), session = useMistSession(), { route, go } = useNav(), scope = useRouteScope();
   const rows = invoiceLedgerRows(w.state).filter(row=>!route.customerId||invoiceCustomerId(w.state,row)===route.customerId), [selected, setSelected] = React.useState(route.id || '');
   const [tab, setTab] = React.useState<'ar' | 'ap'>('ar'), [query, setQuery] = React.useState(''), [currency, setCurrency] = React.useState('all'), [status, setStatus] = React.useState<Status>('all'), [age, setAge] = React.useState<string>('all');
@@ -230,7 +230,7 @@ export function InvoicePage() {
           {facts.bankCharges.length ? facts.bankCharges.map(c => { const receipt = w.state?.receipts.find(r => r.id === c.receiptId); return <div className="mist-col" key={c.id} data-bank-charge={c.id}>
             <div className="mist-row mist-module-actions"><Mono>{receipt?.code || receipt?.ref || uiText('来源到账未找到')}</Mono><span>{money(c.amount, c.currency)}</span>{c.reversed ? <Pill tone="neutral">{uiText('已冲回')}</Pill> : canReconcile && <Button disabled={locked} onClick={() => setDialog(reverseChargeSpec(current, c.id))}>{uiText('冲回')}</Button>}</div>
             <span className="mist-note">{invoiceWhen(c.at)} · {c.actor} · {c.reason}{c.reversed ? ` · ${ui`冲回：${c.reversed.reason}`}` : ''}</span></div>; }) : <EmptyState compact title={uiText("尚无银行扣费")} />}
-          {current.state === 'open' && <ActionBar busy={locked} actions={[{ label: '登记银行扣费', onClick: () => setDialog(chargeSpec(current, receipts, left)), reason: !canReconcile ? '需要核销权限（财务）' : !receipts.length ? (hasCrossCurrencyOnly ? `到账和发票币种不同，请先核销同币种（${current.currency}）到账` : '先把到账核销到本票') : left <= 0 ? `本票银行扣费已达 ${MIST_BANK_CHARGE_LIMIT} ${current.currency} 上限` : undefined }]} />}
+          {current.state === 'open' && <ActionBar busy={locked} actions={[{ label: '登记银行扣费', onClick: () => setDialog(chargeSpec(current, receipts, left)), reason: !canReconcile ? '需要核销权限（财务）' : !receipts.length ? (hasCrossCurrencyOnly ? (locale === 'en-US' ? `Receipt and invoice currencies differ; allocate a same-currency (${current.currency}) receipt first` : `到账和发票币种不同，请先核销同币种（${current.currency}）到账`) : '先把到账核销到本票') : left <= 0 ? `本票银行扣费已达 ${MIST_BANK_CHARGE_LIMIT} ${current.currency} 上限` : undefined }]} />}
         </DetailBlock></div></Card>;
       })()}
       {((current.state === 'open' && (canReconcile || canWriteoff || facts.allocations.length > 0)) || !!current.writeoffs?.length) && (

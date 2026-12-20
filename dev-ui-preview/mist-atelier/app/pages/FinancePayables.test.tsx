@@ -2166,4 +2166,29 @@ it('W123 SHOULD_FIX #7: FinanceSettlements 与 FinancePayables 严格使用 pars
     await act(async () => (getByRole(cd, 'button', { name: '确认结算' }) as HTMLButtonElement).click());
     expect(cd.textContent).toContain('预付抵扣格式无效。');
   }
+  await click('取消', cd);
+
+  // 直接覆盖 FinancePayables.tsx 自身 cents() 路径（登记付款计划与申请预付款）
+  await click('登记付款计划');
+  const planDlg = dialog('登记付款计划');
+  select('来源合同', po.id);
+  select('付款触发条件', '合同签订后');
+  for (const bad of ['1.005', '1e2']) {
+    input('计划金额', bad);
+    await click('登记计划', planDlg);
+    expect(planDlg.textContent).toContain('填写大于零的计划金额');
+  }
+  expect(store.value.state.payables.plans).toHaveLength(0);
+  input('计划金额', '1000');
+  await click('登记计划', planDlg);
+  expect(store.value.state.payables.plans).toHaveLength(1);
+  await click('申请预付款');
+  const preDlg = dialog('申请预付款');
+  text('付款依据', '合同回签');
+  for (const bad of ['1.005', '1e2']) {
+    input('申请金额', bad);
+    await click('提交审批', preDlg);
+    expect(preDlg.textContent).toContain('申请金额必须大于零。');
+  }
+  expect(store.value.state.payables.requests).toHaveLength(0);
 });

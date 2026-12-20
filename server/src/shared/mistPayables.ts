@@ -545,8 +545,10 @@ const qtyUnits = (q: number): bigint => {
   const [w, f = ''] = s.split('.');
   return BigInt(w) * BigInt(10000) + BigInt(f.padEnd(4, '0'));
 };
+const MAX_QTY_UNITS = BigInt('9999999999999');
 const qtyFromUnits = (units: bigint): number => {
   if (units < BigInt(0)) fail('数量不能为负数', 'DATA_INVALID');
+  if (units > MAX_QTY_UNITS) fail('数量汇总超出支持范围', 'DATA_INVALID');
   const whole = units / BigInt(10000);
   const frac = units % BigInt(10000);
   const value = Number(frac ? `${whole}.${String(frac).padStart(4, '0')}` : String(whole));

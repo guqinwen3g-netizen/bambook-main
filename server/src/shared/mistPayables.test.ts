@@ -2240,6 +2240,58 @@ describe('W123-Fix-FinanceCore: 预付抵扣守恒、actorId 留痕与 BigInt �
     const cancelCtx = ctx('经办人-王');
     applyPayablesCommand(state, { type: 'payable.purchase.cancel', payload: { purchaseId: draft.id, reason: '重复建单' } }, cancelCtx);
     expect(state.fulfillment.purchases.find(p => p.id === draft.id)!.cancellation?.actorId).toBe('经办人-王');
+
+    // 正向落库覆盖其余 8 类操作：backfill / plan / settlement.reverse / deduction.register / deduction.reverse / prepayment.refund / prepayment.transfer / prepayment.reverse
+    const planId = applyPayablesCommand(state, { type: 'payable.plan.register', payload: { purchaseId: po1.id, stage: 'prepayment', amount: 1000, trigger: '签订后', basis: '合同条款' } }, ctx('财务-plan-1')).id;
+    const backfillId = applyPayablesCommand(state, { type: 'payable.payment.backfill', payload: { planId, date: today, amount: 1000, reference: 'BF-W123' } }, ctx('财务-backfill')).id;
+    expect(state.payables!.payments.find(p => p.id === backfillId)!.actorId).toBe('财务-backfill');
+
+    const legacyPlanId = applyPayablesCommand(state, { type: 'payable.plan.register', payload: { purchaseId: po1.id, stage: 'prepayment', amount: 500, trigger: '签订后', basis: '合同条款' } }, ctx('财务-plan-2')).id;
+    state.payables!.payments.push({ id: 'pay-legacy-w123', paymentId: 'v-leg-w123', code: 'PAY-LEG-W123', supplierId: po1.supplierId, supplier: po1.supplier, date: today, amount: 500, currency: po1.currency, reference: 'LEG-W123', fileIds: [], note: '', createdAt: today + 'T00:00:00Z', actor: '旧财务', purpose: 'prepayment', purchaseId: po1.id });
+    applyPayablesCommand(state, { type: 'payable.payment.plan', payload: { supplierPaymentId: 'pay-legacy-w123', planId: legacyPlanId, note: '补绑计划' } }, ctx('财务-link'));
+    expect(state.payables!.payments.find(p => p.id === 'pay-legacy-w123')!.planLinked?.actorId).toBe('财务-link');
+
+    state.payables!.settlements!.push({
+      id: 'st-rev-w123', code: 'ST-REV-W123', purchaseId: po1.id, purchaseCode: po1.code,
+      supplierId: po1.supplierId, supplier: po1.supplier, currency: po1.currency, unit: po1.unit, price: po1.price,
+      receiptIds: [], quantity: 10, rejected: 0, amount: 465, final: false, disputes: [], note: '', fileIds: [],
+      state: 'confirmed', submitterId: 'sales', submittedBy: '业务', submittedAt: today + 'T00:00:00Z',
+      confirmation: { actorId: 'fin-c', actor: '财务确认', at: today + 'T00:00:00Z', suggestedPrepayment: 0, prepaymentApplied: 0, adjustReason: '', note: '' },
+    });
+    applyPayablesCommand(state, { type: 'payable.settlement.reverse', payload: { id: 'st-rev-w123', reason: '重算' } }, ctx('财务-st-rev'));
+    expect(state.payables!.settlements!.find(x => x.id === 'st-rev-w123')!.reversed?.actorId).toBe('财务-st-rev');
+
+    state.payables!.bills.push({
+      id: 'bill-dd-w123', code: 'AP-DD-W123', supplierId: po1.supplierId, supplier: po1.supplier,
+      invoiceNo: 'DD-INV', invoiceDate: today, currency: po1.currency, amount: 1000, taxAmount: 0, taxRate: '13%',
+      lines: [{ purchaseId: po1.id, purchaseCode: po1.code, kind: 'material', amount: 1000 }], terms: [], due: today, dueBasis: '月结',
+      fileIds: [], note: '', state: 'open', registeredAt: today + 'T00:00:00Z', registeredBy: '财务',
+    });
+    state.platform.claims = [{
+      id: 'clm-dd-w123', code: 'CLM-DD-W123', state: 'Open',
+      coordination: { recoveries: [{ id: 'rec-dd-w123', supplierId: po1.supplierId, supplierName: po1.supplier, currency: po1.currency, state: 'Agreed', method: 'deduction', agreed: 300, events: [] }] },
+    }] as any;
+    const ddId = applyPayablesCommand(state, { type: 'payable.deduction.register', payload: { recoveryId: 'rec-dd-w123', billId: 'bill-dd-w123', amount: 100, reference: 'DN-W123' } }, ctx('财务-dd-reg')).id;
+    expect(state.payables!.deductions!.find(d => d.id === ddId)!.actorId).toBe('财务-dd-reg');
+    applyPayablesCommand(state, { type: 'payable.deduction.reverse', payload: { id: ddId, reason: '扣款录错' } }, ctx('财务-dd-rev'));
+    expect(state.payables!.deductions!.find(d => d.id === ddId)!.reversed?.actorId).toBe('财务-dd-rev');
+
+    // 预付退款 / 转抵 / 冲回：先造一个最终结算以释放剩余预付（po1 已有 1500 预付）
+    state.payables!.settlements!.push({
+      id: 'st-fin-w123', code: 'ST-FIN-W123', purchaseId: po1.id, purchaseCode: po1.code,
+      supplierId: po1.supplierId, supplier: po1.supplier, currency: po1.currency, unit: po1.unit, price: po1.price,
+      receiptIds: [], quantity: 0, rejected: 0, amount: 0, final: true, disputes: [], note: '', fileIds: [],
+      state: 'confirmed', submitterId: 'sales', submittedBy: '业务', submittedAt: today + 'T00:00:00Z',
+      confirmation: { actorId: 'fin-c', actor: '财务确认', at: today + 'T00:00:00Z', suggestedPrepayment: 0, prepaymentApplied: 0, adjustReason: '', note: '' },
+    });
+    const targetPo = { ...po1, id: 'po-target-w123', code: 'PO-TGT-W123', state: 'approved' as const };
+    state.fulfillment.purchases.push(targetPo);
+    const refundId = applyPayablesCommand(state, { type: 'payable.prepayment.refund', payload: { purchaseId: po1.id, amount: 200, date: today, reference: 'REF-W123', reason: '退款' } }, ctx('财务-pm-ref')).id;
+    expect(state.payables!.prepaymentMoves!.find(m => m.id === refundId)!.actorId).toBe('财务-pm-ref');
+    const transferId = applyPayablesCommand(state, { type: 'payable.prepayment.transfer', payload: { purchaseId: po1.id, targetPurchaseId: targetPo.id, amount: 300, reason: '转抵' } }, ctx('财务-pm-tr')).id;
+    expect(state.payables!.prepaymentMoves!.find(m => m.id === transferId)!.actorId).toBe('财务-pm-tr');
+    applyPayablesCommand(state, { type: 'payable.prepayment.reverse', payload: { id: refundId, reason: '冲回退款' } }, ctx('财务-pm-rev'));
+    expect(state.payables!.prepaymentMoves!.find(m => m.id === refundId)!.reversed?.actorId).toBe('财务-pm-rev');
   });
 
   it('SHOULD_FIX #6: purchaseAcceptedMinor 与 settledQuantityUnits 按 BigInt qtyUnits 精确汇总与比较', () => {
@@ -2261,5 +2313,15 @@ describe('W123-Fix-FinanceCore: 预付抵扣守恒、actorId 留痕与 BigInt �
     // 超过 4 位小数的脏数量被 qtyUnits 严格拒绝
     state.fulfillment.receipts = [{ id: 'r-bad', purchaseId: po1.id, date: today, location: 'A', quantity: 0.12345, rejected: 0, evidence: '', fileIds: [], actor: '仓', at: today + 'T00:00:00Z' }] as any;
     expect(() => purchaseAcceptedMinor(state, po1)).toThrow('最多四位小数');
+    // 多笔合法大额数量累加超过 MAX_QTY_UNITS (999999999.9999) 时抛出 DATA_INVALID
+    state.fulfillment.receipts = [
+      { id: 'r-big-1', purchaseId: po1.id, date: today, location: 'A', quantity: 600000000, rejected: 0, evidence: '', fileIds: [], actor: '仓', at: today + 'T00:00:00Z' },
+      { id: 'r-big-2', purchaseId: po1.id, date: today, location: 'A', quantity: 600000000, rejected: 0, evidence: '', fileIds: [], actor: '仓', at: today + 'T00:00:00Z' },
+    ] as any;
+    let overflowErr: unknown;
+    try { purchaseAcceptedMinor(state, po1); } catch (e) { overflowErr = e; }
+    expect(overflowErr).toBeInstanceOf(MistCommandError);
+    expect((overflowErr as MistCommandError).code).toBe('DATA_INVALID');
+    expect((overflowErr as MistCommandError).message).toBe('数量汇总超出支持范围');
   });
 });

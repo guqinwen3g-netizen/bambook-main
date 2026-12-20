@@ -297,7 +297,7 @@ export function SettlementConfirmDialog({ settlement: st, busy, canConfirm, fail
     if (deducted > 0 && !note.trim()) return setLocal('确认扣款须填写复核意见。');
     if (deducted > 0 && !deductionFiles.length) return setLocal('确认扣款须附供应商同意的依据文件。');
     if (Number.isNaN(value) || value < 0) return setLocal('预付抵扣格式无效。');
-    if (value > Math.round(st.available * 100)) return setLocal('预付抵扣超过合同剩余可抵扣预付。');
+    if (value > (parseMoneyMinor(st.available) ?? Math.round(st.available * 100))) return setLocal('预付抵扣超过合同剩余可抵扣预付。');
     if (value > net) return setLocal('预付抵扣不能超过扣后结算净额。');
     if (changed && !adjust.trim()) return setLocal('抵扣额与建议不同，请写明调整原因。');
     if (!signature) return setLocal('请先手写签字。');

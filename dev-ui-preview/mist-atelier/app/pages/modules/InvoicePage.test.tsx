@@ -524,7 +524,7 @@ it('W118: converges invoice table min widths and localizes CSV export in en-US w
   }
 });
 
-it('W123 SHOULD_FIX #8: 仅核销跨币种到账时禁用登记银行扣费并提示币种不一致原因', () => {
+it('W123 SHOULD_FIX #8: 仅核销跨币种到账时禁用登记银行扣费并提示币种不一致原因（中英文）', async () => {
   const s = store.value.state;
   s.receipts.push({ id: 'r-eur', code: 'BANK-EUR', date: '2026-10-02', payer: '客户', amount: 15, remaining: 0, currency: 'EUR', ref: 'EUR-REF', state: 'matched' });
   s.allocations = [{ id: 'alloc-eur', receiptId: 'r-eur', invoiceId: 'a', amount: 20, currency: 'USD', createdAt: '2026-10-02', actor: '实际财务' }];
@@ -533,4 +533,20 @@ it('W123 SHOULD_FIX #8: 仅核销跨币种到账时禁用登记银行扣费并�
   const btn = getByRole(host, 'button', { name: '登记银行扣费' }) as HTMLButtonElement;
   expect(btn.disabled).toBe(true);
   expect(host.textContent).toContain('到账和发票币种不同，请先核销同币种（USD）到账');
+
+  try {
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    const expectedEn = 'Receipt and invoice currencies differ; allocate a same-currency (USD) receipt first';
+    const chargeBlock = [...host.querySelectorAll<HTMLElement>('[data-detail-block]')].find(el => (el.textContent || '').includes(expectedEn));
+    expect(chargeBlock).toBeTruthy();
+    expect(chargeBlock!.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+    const enBtn = chargeBlock!.querySelector('button') as HTMLButtonElement;
+    expect(enBtn.disabled).toBe(true);
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
 });
