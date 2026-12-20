@@ -140,6 +140,8 @@ export type MistContext = {
   trimTaskNotice?: TrimNoticeArtifact;
   /** 服务端从实时读投影生成，不能由命令 payload 扩大；不重构共享通知的数据模型。 */
   visibleNotificationIds?: string[];
+  /** 服务端按当前操作人可维护客户范围生成（仅限服务端注入，绝不接受命令 payload）；转 CRM 同名客户查重据此决定是否回显名称与编码。 */
+  readableCustomerIds?: string[];
   /** Trusted server read projection for weekly output; never accepted from command payload. */
   teamReportInput?: import('./mistTeam').TeamReportInput;
   /** 本公司在用的人事小组（服务端按当前公司加载），小组范围命令据此核对小组归属。 */
@@ -2036,7 +2038,13 @@ function convertLeadToCrm(state:MistState,p:Extract<MarketCommand,{type:'market.
   let customerId=p.customerId||lead.customerId||'';
   if(customerId){if(!state.customers.some(c=>c.id===customerId))throw new MistCommandError('NOT_FOUND','客户不存在',404);}
   else{
-    const same=state.customers.find(c=>c.name.trim().toLowerCase()===lead.company.trim().toLowerCase());if(same)throw new MistCommandError('CONFLICT',`已有同名客户 ${same.name}（${same.code}），请选择该客户`,409);
+    const normalizedCompany=lead.company.trim().toLowerCase();
+    const matches=state.customers.filter(c=>c.name.trim().toLowerCase()===normalizedCompany);
+    if(matches.length){
+      const canSee=(c:MistCustomer)=>!context.readableCustomerIds||context.readableCustomerIds.includes(c.id);
+      const same=matches.find(canSee);
+      throw new MistCommandError('CONFLICT',same?`已有同名客户 ${same.name}（${same.code}），请选择该客户`:'公司已有同名客户，请联系客户管理或主管核对归属',409);
+    }
     const created=applyMarketCommand(state,{type:'market.customer.create',payload:{input:{name:lead.company,country:'',city:'',industry:'',ownerId:lead.ownerId||context.actorId||'',grade:'',currency:lead.currency||'USD',terms:'',incoterm:'',categories:'',creditLimit:0,since:mistBusinessDate(context.now)}}},context);customerId=String(created.customerId||created.id);
     applyMarketCommand(state,{type:'market.contact.save',payload:{kind:'customer',parentId:customerId,name:lead.name,role:'',email:lead.email,phone:lead.phone,primary:true}},context);
   }

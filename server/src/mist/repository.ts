@@ -2248,8 +2248,14 @@ export class MistRepository {
           const payload = effectiveCommand.payload;
           const lead = row.state.market.leads.find(item => item.id === payload?.id);
           // 线索池为共享读（UI 与种子默认不填 ownerId）：无主线索允许受限业务员跟进/认领转化为自己名下客户（L97）；
-          // 一旦已有负责人则严格限制在 earlyScope.userIds 内，且改绑/转化他人 customerId 仍一律 404。
-          if (lead?.ownerId && !earlyScope.userIds.includes(lead.ownerId)) fail('NOT_FOUND', '线索不在当前可维护范围内', 404);
+          // 一旦已有负责人则严格限制在 earlyScope.userIds 内；已预填客户（含孤立或无主客户）且不在 earlyScope.userIds 内的无主线索同样不得修改/认领/流转/改附件，且改绑/转化他人 customerId 仍一律 404。
+          const leadOwnerId = typeof lead?.ownerId === 'string' ? lead.ownerId.trim() : '';
+          const boundCustomerId = typeof lead?.customerId === 'string' ? lead.customerId.trim() : '';
+          if (leadOwnerId && !earlyScope.userIds.includes(leadOwnerId)) fail('NOT_FOUND', '线索不在当前可维护范围内', 404);
+          if (lead && !leadOwnerId && boundCustomerId) {
+            const boundCustomer = row.state.customers.find(item => item.id === boundCustomerId);
+            if (!boundCustomer || !earlyScope.userIds.includes(boundCustomer.ownerId)) fail('NOT_FOUND', '线索不在当前可维护范围内', 404);
+          }
           if (['market.lead.save', 'market.showLead.save'].includes(effectiveCommand.type)) {
             const rawOwnerId = payload?.input?.ownerId;
             if (typeof rawOwnerId === 'string' && rawOwnerId.trim() && !earlyScope.userIds.includes(rawOwnerId.trim())) {
@@ -2567,6 +2573,16 @@ export class MistRepository {
         }
         // 不持有计税依据时，退税命令的错误提示按读投影同一规则脱敏金额。
         const taxBaseHidden = isTaxBaseCommand(command?.type) && !hasScope(actor, 'sensitive:tax_base' as any);
+        // 转 CRM 时仅向领域层传入当前操作人实际可读且可维护的客户范围，避免同名查重泄露名称与编码。
+        if (command?.type === 'market.lead.convertToCrm') {
+          if (!hasScope(actor, 'relations:read')) {
+            context.readableCustomerIds = [];
+          } else if (earlyScope) {
+            context.readableCustomerIds = (row.state.customers ?? [])
+              .filter(customer => earlyScope.userIds.includes(customer.ownerId))
+              .map(customer => customer.id);
+          }
+        }
         let applied: ReturnType<MistContract['applyMistCommand']>;
         const rawEscHigherIds = escalateResolution ? escalateResolution.task.reviewerIds.slice(1).filter(id => id && id !== actor.userId) : [];
         const customEscalate = command?.type === 'review.escalate' && !!escalateResolution && (

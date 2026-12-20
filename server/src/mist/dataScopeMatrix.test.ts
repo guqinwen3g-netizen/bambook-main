@@ -880,6 +880,190 @@ describe('contact.delete and market.lead.convertToCrm enforce customer and lead 
       auth.users.get('demo-sales')!.permissions = prevGrants;
     }
   });
+
+  it('W131 Pkg-C: blocks mutating unassigned leads bound to other customers and redacts cross-scope duplicate customer names on convertToCrm', async () => {
+    const raw = db.workspaces.get(workspaceId)!.state as any;
+    raw.market.shows = raw.market.shows || [];
+    if (!raw.market.shows.some((s: any) => s.id === 'show-w131')) {
+      raw.market.shows.push({ id: 'show-w131', name: 'W131 展会', location: '上海', seasonId: '', startDate: '2026-10-01', endDate: '2026-10-03', booth: 'C3', attendees: '', cost: '0', currency: 'USD', status: 'Ongoing', fileIds: [], note: '', createdAt: '2026-10-01T00:00:00.000Z', updatedAt: '2026-10-01T00:00:00.000Z' });
+    }
+    raw.customers.push(
+      { id: 'cust-w131-priv', code: 'CUS-PRIV-901', name: 'Private Secret Apparel', country: '', city: '', industry: '', ownerId: 'demo-buyer', owner: 'demo-buyer', grade: '', currency: 'USD', terms: '', incoterm: '', categories: '', creditLimit: 0, since: '2026-10-01' },
+      { id: 'cust-w131-own', code: 'CUS-OWN-902', name: 'Own Visible Apparel', country: '', city: '', industry: '', ownerId: 'demo-sales', owner: 'demo-sales', grade: '', currency: 'USD', terms: '', incoterm: '', categories: '', creditLimit: 0, since: '2026-10-01' },
+    );
+    raw.market.leads.push(
+      { id: 'lead-w131-unowned-other-cust', name: 'Leo', company: 'Other Bound Co', email: '', phone: '', demand: '色卡', source: 'show', parentId: 'show-w131', customerId: 'customer-1', followUpDate: '2026-11-01', estimatedValue: '200', actualValue: '0', currency: 'USD', status: 'New', convertedAt: null, ownerId: '', owner: '', note: '已预填他人客户', fileIds: [], createdAt: '2026-10-13T00:00:00.000Z', updatedAt: '2026-10-13T00:00:00.000Z' },
+      { id: 'lead-w131-unowned-free', name: 'Nora', company: 'Free Pool Co', email: 'nora@free.test', phone: '', demand: '报价', source: 'show', parentId: 'show-w131', customerId: '', followUpDate: '2026-11-01', estimatedValue: '400', actualValue: '0', currency: 'USD', status: 'New', convertedAt: null, ownerId: '', owner: '', note: '自由线索池', fileIds: [], createdAt: '2026-10-13T00:00:00.000Z', updatedAt: '2026-10-13T00:00:00.000Z' },
+      { id: 'lead-w131-unowned-own-cust', name: 'Owen', company: 'Own Bound Co', email: '', phone: '', demand: '寄样', source: 'show', parentId: 'show-w131', customerId: 'customer-0', followUpDate: '2026-11-01', estimatedValue: '150', actualValue: '0', currency: 'USD', status: 'New', convertedAt: null, ownerId: '', owner: '', note: '本人客户线索', fileIds: [], createdAt: '2026-10-13T00:00:00.000Z', updatedAt: '2026-10-13T00:00:00.000Z' },
+      { id: 'lead-w131-dup-other', name: 'Paul', company: 'private secret apparel', email: 'paul@dup.test', phone: '', demand: '大货', source: 'show', parentId: 'show-w131', customerId: '', followUpDate: '2026-11-01', estimatedValue: '900', actualValue: '0', currency: 'USD', status: 'New', convertedAt: null, ownerId: 'demo-sales', owner: 'demo-sales', note: '', fileIds: [], createdAt: '2026-10-13T00:00:00.000Z', updatedAt: '2026-10-13T00:00:00.000Z' },
+      { id: 'lead-w131-dup-own', name: 'Quinn', company: 'own visible apparel', email: 'quinn@dup.test', phone: '', demand: '打样', source: 'show', parentId: 'show-w131', customerId: '', followUpDate: '2026-11-01', estimatedValue: '600', actualValue: '0', currency: 'USD', status: 'New', convertedAt: null, ownerId: 'demo-sales', owner: 'demo-sales', note: '', fileIds: [], createdAt: '2026-10-13T00:00:00.000Z', updatedAt: '2026-10-13T00:00:00.000Z' },
+    );
+    const salesGrants = auth.users.get('demo-sales')!.permissions;
+    const prevGrants = [...salesGrants];
+    try {
+      auth.users.get('demo-sales')!.permissions = [...new Set([...prevGrants, 'marketing:write', 'seasons:write', 'relations:write'])];
+      const snapshotBefore = structuredClone({
+        leads: db.workspaces.get(workspaceId)!.state.market.leads,
+        customers: db.workspaces.get(workspaceId)!.state.customers,
+      });
+
+      // 1) 无主但已绑定他人客户的线索：修改/认领/解绑客户/标流失/改附件/强传本人 customerId 转 CRM 一律 404
+      const otherBoundInput = { name: 'Leo', company: 'Other Bound Co', email: '', phone: '', demand: '篡改', source: 'show', parentId: 'show-w131', customerId: 'customer-1', followUpDate: '2026-11-01', estimatedValue: '200', currency: 'USD', ownerId: 'demo-sales' };
+      await expect(repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: 0,
+        command: { type: 'market.lead.save', payload: { id: 'lead-w131-unowned-other-cust', input: otherBoundInput } },
+      })).rejects.toMatchObject({ status: 404 });
+      await expect(repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: 0,
+        command: { type: 'market.lead.save', payload: { id: 'lead-w131-unowned-other-cust', input: { ...otherBoundInput, customerId: '' } } },
+      })).rejects.toMatchObject({ status: 404 });
+      await expect(repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: 0,
+        command: { type: 'market.showLead.save', payload: { id: 'lead-w131-unowned-other-cust', input: otherBoundInput } },
+      })).rejects.toMatchObject({ status: 404 });
+      await expect(repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: 0,
+        command: { type: 'market.lead.transition', payload: { id: 'lead-w131-unowned-other-cust', status: 'Lost', note: '越权标流失' } },
+      })).rejects.toMatchObject({ status: 404 });
+      await expect(repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: 0,
+        command: { type: 'market.showLead.transition', payload: { id: 'lead-w131-unowned-other-cust', status: 'Following', note: '越权跟进' } },
+      })).rejects.toMatchObject({ status: 404 });
+      await expect(repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: 0,
+        command: { type: 'market.attachment.set', payload: { kind: 'lead', id: 'lead-w131-unowned-other-cust', fileIds: [] } },
+      })).rejects.toMatchObject({ status: 404 });
+      await expect(repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: 0,
+        command: { type: 'market.attachment.set', payload: { kind: 'showLead', id: 'lead-w131-unowned-other-cust', fileIds: [] } },
+      })).rejects.toMatchObject({ status: 404 });
+      await expect(repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: 0,
+        command: { type: 'market.lead.convertToCrm', payload: { id: 'lead-w131-unowned-other-cust', customerId: 'customer-0', opportunity: null } },
+      })).rejects.toMatchObject({ status: 404 });
+
+      // 2) 转 CRM 同名查重：撞他人客户返回脱敏 409 且绝不回显名称或编码
+      let dupOtherErr: any;
+      try {
+        await repo.execute(actor('demo-sales'), workspaceId, {
+          requestId: randomUUID(), expectedRevision: 0,
+          command: { type: 'market.lead.convertToCrm', payload: { id: 'lead-w131-dup-other', opportunity: null } },
+        });
+      } catch (err) {
+        dupOtherErr = err;
+      }
+      expect(dupOtherErr).toMatchObject({ status: 409, code: 'CONFLICT', message: '公司已有同名客户，请联系客户管理或主管核对归属' });
+      expect(dupOtherErr.message).not.toContain('Private Secret Apparel');
+      expect(dupOtherErr.message).not.toContain('CUS-PRIV-901');
+
+      // 失败请求不得产生任何副作用
+      expect({
+        leads: db.workspaces.get(workspaceId)!.state.market.leads,
+        customers: db.workspaces.get(workspaceId)!.state.customers,
+      }).toEqual(snapshotBefore);
+
+      // 3) 转 CRM 同名查重：撞本人可读客户仍保留名称与编码提示
+      await expect(repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: 0,
+        command: { type: 'market.lead.convertToCrm', payload: { id: 'lead-w131-dup-own', opportunity: null } },
+      })).rejects.toMatchObject({ status: 409, code: 'CONFLICT', message: '已有同名客户 Own Visible Apparel（CUS-OWN-902），请选择该客户' });
+
+      // 4) 真正无主（无客户或绑定本人客户）线索仍可正常跟进、改附件与认领
+      await repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: db.workspaces.get(workspaceId)!.revision,
+        command: { type: 'market.showLead.transition', payload: { id: 'lead-w131-unowned-free', status: 'Following', note: '正常跟进自由线索' } },
+      });
+      await repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: db.workspaces.get(workspaceId)!.revision,
+        command: { type: 'market.showLead.save', payload: { id: 'lead-w131-unowned-free', input: { name: 'Nora', company: 'Free Pool Co', email: 'nora@free.test', phone: '', demand: '报价', source: 'show', parentId: 'show-w131', customerId: '', followUpDate: '2026-11-01', estimatedValue: '400', currency: 'USD', ownerId: 'demo-sales' } } },
+      });
+      await repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: db.workspaces.get(workspaceId)!.revision,
+        command: { type: 'market.attachment.set', payload: { kind: 'showLead', id: 'lead-w131-unowned-free', fileIds: [] } },
+      });
+      await repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: db.workspaces.get(workspaceId)!.revision,
+        command: { type: 'market.showLead.transition', payload: { id: 'lead-w131-unowned-own-cust', status: 'Following', note: '本人客户线索可跟进' } },
+      });
+      expect(db.workspaces.get(workspaceId)!.state.market.leads.find((l: any) => l.id === 'lead-w131-unowned-free')).toMatchObject({ status: 'Following', ownerId: 'demo-sales' });
+      expect(db.workspaces.get(workspaceId)!.state.market.leads.find((l: any) => l.id === 'lead-w131-unowned-own-cust').status).toBe('Following');
+
+      // 5) 补强边界：孤立不存在的 customerId 与 ownerId='' 的无主客户一律 fail-closed 404 且无副作用
+      const rawAfter = db.workspaces.get(workspaceId)!.state as any;
+      rawAfter.customers.push(
+        { id: 'cust-w131-empty-owner', code: 'CUS-EMPTY-903', name: 'Empty Owner Co', country: '', city: '', industry: '', ownerId: '', owner: '', grade: '', currency: 'USD', terms: '', incoterm: '', categories: '', creditLimit: 0, since: '2026-10-01' },
+        { id: 'cust-w131-multi-priv', code: 'CUS-MULTI-PRIV', name: 'Shared Name Co', country: '', city: '', industry: '', ownerId: 'demo-buyer', owner: 'demo-buyer', grade: '', currency: 'USD', terms: '', incoterm: '', categories: '', creditLimit: 0, since: '2026-10-01' },
+        { id: 'cust-w131-multi-own', code: 'CUS-MULTI-OWN', name: 'Shared Name Co', country: '', city: '', industry: '', ownerId: 'demo-sales', owner: 'demo-sales', grade: '', currency: 'USD', terms: '', incoterm: '', categories: '', creditLimit: 0, since: '2026-10-01' },
+      );
+      rawAfter.market.leads.push(
+        { id: 'lead-w131-orphan-cust', name: 'Orphan', company: 'Orphan Bound Co', email: '', phone: '', demand: '色卡', source: 'show', parentId: 'show-w131', customerId: 'cust-w131-missing', followUpDate: '2026-11-01', estimatedValue: '100', actualValue: '0', currency: 'USD', status: 'New', convertedAt: null, ownerId: '   ', owner: '', note: '', fileIds: [], createdAt: '2026-10-13T00:00:00.000Z', updatedAt: '2026-10-13T00:00:00.000Z' },
+        { id: 'lead-w131-empty-owner-cust', name: 'UnownedCust', company: 'Empty Owner Bound Co', email: '', phone: '', demand: '色卡', source: 'show', parentId: 'show-w131', customerId: 'cust-w131-empty-owner', followUpDate: '2026-11-01', estimatedValue: '100', actualValue: '0', currency: 'USD', status: 'New', convertedAt: null, ownerId: '', owner: '', note: '', fileIds: [], createdAt: '2026-10-13T00:00:00.000Z', updatedAt: '2026-10-13T00:00:00.000Z' },
+        { id: 'lead-w131-multi-dup', name: 'Multi', company: 'shared name co', email: 'multi@dup.test', phone: '', demand: '大货', source: 'show', parentId: 'show-w131', customerId: '', followUpDate: '2026-11-01', estimatedValue: '500', actualValue: '0', currency: 'USD', status: 'New', convertedAt: null, ownerId: 'demo-sales', owner: 'demo-sales', note: '', fileIds: [], createdAt: '2026-10-13T00:00:00.000Z', updatedAt: '2026-10-13T00:00:00.000Z' },
+      );
+      const revNow = db.workspaces.get(workspaceId)!.revision;
+      const snap5 = structuredClone({
+        leads: db.workspaces.get(workspaceId)!.state.market.leads,
+        customers: db.workspaces.get(workspaceId)!.state.customers,
+      });
+      await expect(repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: revNow,
+        command: { type: 'market.lead.transition', payload: { id: 'lead-w131-orphan-cust', status: 'Lost', note: '孤立客户线索不得修改' } },
+      })).rejects.toMatchObject({ status: 404 });
+      await expect(repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: revNow,
+        command: { type: 'market.showLead.transition', payload: { id: 'lead-w131-empty-owner-cust', status: 'Lost', note: '无主客户线索不得修改' } },
+      })).rejects.toMatchObject({ status: 404 });
+
+      // 6) repo.preview 撞他人同名客户同样返回脱敏 409 且不回显名称或编码
+      let previewDupErr: any;
+      try {
+        await repo.preview(actor('demo-sales'), workspaceId, {
+          requestId: randomUUID(), expectedRevision: revNow,
+          command: { type: 'market.lead.convertToCrm', payload: { id: 'lead-w131-dup-other', opportunity: null } },
+        });
+      } catch (err) {
+        previewDupErr = err;
+      }
+      expect(previewDupErr).toMatchObject({ status: 409, code: 'CONFLICT', message: '公司已有同名客户，请联系客户管理或主管核对归属' });
+      expect(previewDupErr.message).not.toContain('Private Secret Apparel');
+      expect(previewDupErr.message).not.toContain('CUS-PRIV-901');
+
+      // 7) 多条历史同名客户（他人 + 本人）优先回显本人可读客户
+      let multiDupErr: any;
+      try {
+        await repo.execute(actor('demo-sales'), workspaceId, {
+          requestId: randomUUID(), expectedRevision: revNow,
+          command: { type: 'market.lead.convertToCrm', payload: { id: 'lead-w131-multi-dup', opportunity: null } },
+        });
+      } catch (err) {
+        multiDupErr = err;
+      }
+      expect(multiDupErr).toMatchObject({ status: 409, code: 'CONFLICT', message: '已有同名客户 Shared Name Co（CUS-MULTI-OWN），请选择该客户' });
+      expect(multiDupErr.message).not.toContain('CUS-MULTI-PRIV');
+
+      // 8) 无 relations:read 权限调用 convertToCrm 撞同名客户（即使本人名下）也返回脱敏 409
+      auth.users.get('demo-sales')!.permissions = ['marketing:write', 'seasons:write', 'relations:write'];
+      let noReadDupErr: any;
+      try {
+        await repo.execute(actor('demo-sales'), workspaceId, {
+          requestId: randomUUID(), expectedRevision: revNow,
+          command: { type: 'market.lead.convertToCrm', payload: { id: 'lead-w131-dup-own', opportunity: null } },
+        });
+      } catch (err) {
+        noReadDupErr = err;
+      }
+      expect(noReadDupErr).toMatchObject({ status: 409, code: 'CONFLICT', message: '公司已有同名客户，请联系客户管理或主管核对归属' });
+      expect(noReadDupErr.message).not.toContain('Own Visible Apparel');
+      expect(noReadDupErr.message).not.toContain('CUS-OWN-902');
+
+      expect({
+        leads: db.workspaces.get(workspaceId)!.state.market.leads,
+        customers: db.workspaces.get(workspaceId)!.state.customers,
+      }).toEqual(snap5);
+    } finally {
+      auth.users.get('demo-sales')!.permissions = prevGrants;
+    }
+  });
 });
 
 describe('Wave 27 Track 1: platform.fabricCostSnapshots 跨团队读隔离与越权引用拦截', () => {
