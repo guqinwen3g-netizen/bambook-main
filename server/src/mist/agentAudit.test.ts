@@ -110,4 +110,40 @@ describe('Agent audit evidence', () => {
     const sharedObj = { label: 'visible' };
     expect(redactAgentAuditValue({ ok: sharedObj, apiKey: sharedObj })).toEqual({ ok: { label: 'visible' }, apiKey: '[redacted]' });
   });
+
+  it('W158 MaskHardening: enforces global node visit budget on adversarial diamond DAGs and honors external seen WeakSet', () => {
+    // P2-1: 20-layer diamond DAG with back-edge to root
+    const backRoot: Record<string, unknown> = { secret: 'back-edge-secret', token: 'back-token' };
+    let backNode: Record<string, unknown> = { leaf: backRoot, password: 'back-password' };
+    for (let i = 0; i < 20; i++) backNode = { a: backNode, b: backNode };
+    backRoot.child = backNode;
+
+    // P2-1: 20-layer diamond DAG with 70-layer deep chain at bottom
+    let deepTail: Record<string, unknown> = { secret: 'deep-tail-secret', apiKey: 'deep-key' };
+    for (let i = 0; i < 70; i++) deepTail = { next: deepTail };
+    let tailNode: Record<string, unknown> = { tail: deepTail, token: 'tail-token' };
+    for (let i = 0; i < 20; i++) tailNode = { a: tailNode, b: tailNode };
+
+    const t0 = performance.now();
+    const outBack = redactAgentAuditValue(backRoot);
+    const outTail = redactAgentAuditValue(tailNode);
+    expect(performance.now() - t0).toBeLessThan(200);
+
+    expect(outBack).toBe('[RedactedObject]');
+    expect(outTail).toBe('[RedactedObject]');
+    expect(JSON.stringify([outBack, outTail])).not.toMatch(/back-edge-secret|back-token|back-password|deep-tail-secret|deep-key|tail-token/);
+
+    // P2-2: honors external seen WeakSet while preserving secret redaction and non-memoization of affected ancestors
+    const preSeen = new WeakSet<object>();
+    const marked = { leaked: 'should-not-appear' };
+    preSeen.add(marked);
+    const sharedWithMarked = { ref: marked, apiKey: 'hidden-key', label: 'ok' };
+    expect(redactAgentAuditValue(marked, '', preSeen)).toBe('[Circular]');
+    expect(redactAgentAuditValue({ direct: marked, apiKey: marked, a: sharedWithMarked, b: sharedWithMarked }, '', preSeen)).toEqual({
+      direct: '[Circular]',
+      apiKey: '[redacted]',
+      a: { ref: '[Circular]', apiKey: '[redacted]', label: 'ok' },
+      b: { ref: '[Circular]', apiKey: '[redacted]', label: 'ok' },
+    });
+  });
 });

@@ -45,15 +45,15 @@ const isPlainObject = (v: unknown): v is Record<string, unknown> => {
 };
 
 const MAX_REDACT_DEPTH = 64;
+const MAX_MASK_NODE_VISITS = 20000;
 
 /** Keep business values, redact credentials and inline binary content, including nested proposal commands. */
-export function redactAgentAuditValue(value: unknown, key = '', seen?: WeakSet<object>): any {
+export function redactAgentAuditValue(value: unknown, key = '', seen?: WeakSet<object>, budget: { count: number } = { count: 0 }): any {
   if (secretName(key)) return '[redacted]';
   if (typeof value === 'string' && /^data:/i.test(value)) return '[inline binary redacted]';
   if (!value || typeof value !== 'object') return value;
   const activeDepth = new WeakMap<object, number>();
   const memo = new WeakMap<object, unknown>();
-  if (seen) void seen;
   const walk = (node: unknown, k: string, depth: number): { value: unknown; minBackEdge: number; hitLimit: boolean } => {
     if (secretName(k)) return { value: '[redacted]', minBackEdge: Infinity, hitLimit: false };
     if (typeof node === 'string' && /^data:/i.test(node)) return { value: '[inline binary redacted]', minBackEdge: Infinity, hitLimit: false };
@@ -67,6 +67,8 @@ export function redactAgentAuditValue(value: unknown, key = '', seen?: WeakSet<o
       }
     }
     if (!Array.isArray(node) && !isPlainObject(node)) return { value: '[RedactedObject]', minBackEdge: Infinity, hitLimit: false };
+    if (++budget.count > MAX_MASK_NODE_VISITS) return { value: '[RedactedObject]', minBackEdge: Infinity, hitLimit: true };
+    if (seen?.has(node)) return { value: '[Circular]', minBackEdge: -1, hitLimit: false };
     const existingDepth = activeDepth.get(node);
     if (existingDepth !== undefined) return { value: '[Circular]', minBackEdge: existingDepth, hitLimit: false };
     if (depth >= MAX_REDACT_DEPTH) return { value: '[RedactedObject]', minBackEdge: Infinity, hitLimit: true };
@@ -100,7 +102,8 @@ export function redactAgentAuditValue(value: unknown, key = '', seen?: WeakSet<o
       activeDepth.delete(node);
     }
   };
-  return walk(value, key, 0).value;
+  const res = walk(value, key, 0);
+  return budget.count > MAX_MASK_NODE_VISITS ? '[RedactedObject]' : res.value;
 }
 
 const records = (value: unknown[]): Map<string, unknown> | undefined => {
