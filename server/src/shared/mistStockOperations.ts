@@ -341,7 +341,7 @@ export function replaceWarehouseShipmentReservations(root: MistState, shipment: 
     return { line, stock, quantity };
   });
   const current = shipmentStockHolds(root, shipment.id);
-  if (desired.length === current.length && desired.every(row => current.some(existing => row.stock.id === existing.stock.id && row.quantity === existing.hold.quantity))) return;
+  if (desired.length === current.length && desired.every(row => current.some(existing => row.stock.id === existing.stock.id && row.quantity === existing.hold.quantity && row.line.orderId === existing.hold.orderId && row.line.lineId === existing.hold.lineId))) return;
   releaseWarehouseShipmentReservations(root, shipment, ctx);
   for (const { line, stock, quantity } of desired) {
     (stock.reservations ??= []).push({ id: ctx.id(), shipmentId: shipment.id, orderId: line.orderId, lineId: line.lineId,

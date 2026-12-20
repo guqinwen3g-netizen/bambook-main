@@ -508,7 +508,7 @@ export type FulfillmentCustoms = {
     /** sup52：业务登记路径。express 记录快件运单、申报与放行事实，不表示免于海关申报或随附单证；旧记录为 general。 */
     channel?: 'general' | 'express';
     /** sup50：放行后的改单 / 退关记录与补充附件，原记录不改写。 */
-    amendments?: Array<{ kind: 'amend' | 'withdraw' | 'attach'; reason: string; fileIds: string[]; at: string; actor: string }>;
+    amendments?: Array<{ kind: 'amend' | 'withdraw' | 'attach'; reason: string; fileIds: string[]; at: string; actor: string; previousDeclaredAt?: string; previousClearedAt?: string }>;
     /** 按出运明细与商品归类生成的申报商品项（快照）及装箱合计。 */
     items?: CustomsDeclarationItem[];
     itemsAt?: string;
@@ -2525,6 +2525,11 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             for (const purchase of members) {
                 if (purchase.state !== 'approved' || purchase.offlineSend) fail('仅已批准且未发出的合同可登记线下发出');
                 assertMistOrderApproved(root, purchase.orderId);
+                const supplierRecord = get(root.market.suppliers, purchase.supplierId, '供应商');
+                const supplierBlocked = productionSupplierUnavailableReason(supplierRecord, supplierBusinessDay(ctx.now));
+                if (supplierBlocked) fail(supplierBlocked);
+                const supplierHeld = relationHoldReason(root, { supplierId: purchase.supplierId });
+                if (supplierHeld) fail(supplierHeld);
             }
             const label = members.length > 1 ? `已登记合并合同 ${primary.groupCode || primary.code}（${members.length} 项）线下发出` : '已登记批准合同线下发出';
             for (const purchase of members) {
@@ -2561,6 +2566,11 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
         case 'fulfillment.procurement.amend': {
             const purchase = get(f.purchases, p.id, '采购合同');
             assertMistOrderApproved(root, purchase.orderId);
+            const supplierRecord = get(root.market.suppliers, purchase.supplierId, '供应商');
+            const supplierBlocked = productionSupplierUnavailableReason(supplierRecord, supplierBusinessDay(ctx.now));
+            if (supplierBlocked) fail(supplierBlocked);
+            const supplierHeld = relationHoldReason(root, { supplierId: purchase.supplierId });
+            if (supplierHeld) fail(supplierHeld);
             if (purchase.amendments?.some(a => a.state === 'pending')) fail('已有待审批的合同变更', 'CONFLICT');
             const to = { quantity: qty(p.quantity), price: qty(p.price, '单价', true), due: day(p.due, '交期') }, from = { quantity: purchase.quantity, price: purchase.price, due: purchase.due };
             purchaseLineAmount(to.quantity, to.price);
@@ -2588,6 +2598,11 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const note = text(p.note, '审批意见');
             if (p.decision === 'approved') {
                 assertMistOrderApproved(root, purchase.orderId);
+                const supplierRecord = get(root.market.suppliers, purchase.supplierId, '供应商');
+                const supplierBlocked = productionSupplierUnavailableReason(supplierRecord, supplierBusinessDay(ctx.now));
+                if (supplierBlocked) fail(supplierBlocked);
+                const supplierHeld = relationHoldReason(root, { supplierId: purchase.supplierId });
+                if (supplierHeld) fail(supplierHeld);
                 if (purchase.quantity !== amendment.from.quantity || purchase.price !== amendment.from.price || purchase.due !== amendment.from.due) fail('合同已在申请后变化，请撤回后按当前合同重新提交', 'CONFLICT');
                 const problem = purchaseAmendmentProblem(root, purchase, amendment.to);
                 if (problem) fail(problem, 'PRECONDITION');
@@ -2669,7 +2684,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const supplierBlocked = productionSupplierUnavailableReason(supplierRecord, supplierBusinessDay(ctx.now));
             if (supplierBlocked)
                 fail(supplierBlocked);
-            const supplierHeld = existing ? '' : relationHoldReason(root, { supplierId });
+            const supplierHeld = !existing || existing.supplierId !== supplierId ? relationHoldReason(root, { supplierId }) : '';
             if (supplierHeld)
                 fail(supplierHeld);
             const supplier = supplierRecord.name;
@@ -2799,7 +2814,12 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 if (memberKey !== key) fail('合并采购单内所有明细须属于同一审批链路');
                 const stageProblem = fabricStageSubmitProblem(purchase);
                 if (stageProblem) fail(stageProblem);
-                const currencyProblem = procurementCurrencyProblem(get(root.market.suppliers, purchase.supplierId, '供应商'), purchase.currency);
+                const supplierRecord = get(root.market.suppliers, purchase.supplierId, '供应商');
+                const supplierBlocked = productionSupplierUnavailableReason(supplierRecord, supplierBusinessDay(ctx.now));
+                if (supplierBlocked) fail(supplierBlocked);
+                const supplierHeld = relationHoldReason(root, { supplierId: purchase.supplierId });
+                if (supplierHeld) fail(supplierHeld);
+                const currencyProblem = procurementCurrencyProblem(supplierRecord, purchase.currency);
                 if (currencyProblem) fail(currencyProblem);
             }
             const label = members.length > 1 ? `合并采购单 ${primary.groupCode || primary.code}（${members.length} 项）已提交审批` : '采购承诺已提交审批';
@@ -2855,7 +2875,12 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                     fail('当前账号不在提交时及当前有效供应商审批名单', 'FORBIDDEN');
                 fallbackByPurchase.set(purchase.id, effective.fallbackActive);
                 if (p.decision === 'approved') {
-                    const currencyProblem = procurementCurrencyProblem(get(root.market.suppliers, purchase.supplierId, '供应商'), purchase.currency);
+                    const supplierRecord = get(root.market.suppliers, purchase.supplierId, '供应商');
+                    const supplierBlocked = productionSupplierUnavailableReason(supplierRecord, supplierBusinessDay(ctx.now));
+                    if (supplierBlocked) fail(supplierBlocked);
+                    const supplierHeld = relationHoldReason(root, { supplierId: purchase.supplierId });
+                    if (supplierHeld) fail(supplierHeld);
+                    const currencyProblem = procurementCurrencyProblem(supplierRecord, purchase.currency);
                     if (currencyProblem) fail(currencyProblem);
                 }
             }
@@ -2893,6 +2918,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
         }
         case 'fulfillment.procurement.sendWarehouse': {
             const purchase = get(f.purchases, p.id, '采购');
+            assertMistOrderApproved(root, purchase.orderId);
             if (purchase.state !== 'approved') fail('仅已批准采购可登记发往仓库', 'PRECONDITION');
             if (!purchase.offlineSend || !purchase.supplierConfirmation) fail('请先登记批准合同线下发出和供应商确认');
             const warehouse = f.warehouses.find(row => row.id === p.warehouseId && row.active) || fail('请选择启用中的仓库');
@@ -2916,10 +2942,11 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
         }
         case 'fulfillment.procurement.receive': {
             const purchase = get(f.purchases, p.id, '采购');
+            assertMistOrderApproved(root, purchase.orderId);
             if (purchase.state !== 'approved')
                 fail('仅已批准采购可登记履约', 'PRECONDITION');
             if (!purchase.offlineSend || !purchase.supplierConfirmation) fail('请先登记批准合同线下发出和供应商确认');
-            const production = root.productions.find(job => job.sourcePurchaseId === purchase.id);
+            const production = root.productions.find(job => job.sourcePurchaseId === purchase.id && !job.closed);
             const completion = production && fulfillmentProductionFact(root, production.id)?.completion;
             const intermediate = isFabricIntermediateProcessing(purchase);
             if (production && (purchase.kind === 'processing' || purchase.domain === 'garment' && purchase.kind === 'finished')) requireProductionRelease(root, production, ctx);
@@ -2958,7 +2985,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const id = ctx.id();
             f.receipts.push({ id, purchaseId: purchase.id, ...(factoryTransferId ? { factoryTransferId } : {}), quantity, rejected, destination: p.destination, location, date, evidence, fileIds, actor: ctx.actorName, createdAt: ctx.now, ...(materialDelivery ? { materialDelivery } : {}) });
             purchase.received = sum([purchase.received, quantity]);
-            const branch = root.productions.find(job => job.sourcePurchaseId === purchase.id);
+            const branch = root.productions.find(job => job.sourcePurchaseId === purchase.id && !job.closed);
             if (branch && quantity > 0 && !completion) {
                 productionFact(root, branch.id).revision++;
                 branch.pct = Math.min(100, Math.round(purchase.received / purchase.quantity * 100));
@@ -3040,7 +3067,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             receipt.quantity = sum([receipt.quantity, -quantity]);
             receipt.rejected = sum([receipt.rejected, quantity]);
             purchase.received = sum([purchase.received, -quantity]);
-            const branch = root.productions.find(job => job.sourcePurchaseId === purchase.id);
+            const branch = root.productions.find(job => job.sourcePurchaseId === purchase.id && !job.closed);
             if (branch) {
                 productionFact(root, branch.id).revision++;
                 branch.pct = Math.min(100, Math.round(purchase.received / purchase.quantity * 100));
@@ -3651,8 +3678,10 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const departReq = domesticShipmentDepartureRequirements(root, s);
             if (s.state !== 'ready' || (departReq.requiresExportCiPl && !s.documentsSentAt))
                 fail(departReq.requiresExportCiPl ? '需完成单据准备并由业务登记对客发送' : '请先完成内销发货准备');
-            if (departReq.requiresCustomsClearance && !f.customs.some(c => c.shipmentId === s.id && c.status === 'cleared'))
-                fail('出口清关尚未完成');
+            if (departReq.requiresCustomsClearance) {
+                const clearedCustoms = f.customs.find(c => c.shipmentId === s.id && c.status === 'cleared') || fail('出口清关尚未完成');
+                if (customsItemsStale(root, clearedCustoms)) fail('出运、装箱或商品归类已变更，请重新生成申报商品项', 'PRECONDITION');
+            }
             if (s.handoff) {
                 if (!s.accepted) fail('请先由后勤接手本票', 'PRECONDITION');
                 if (s.lines.some(line => line.sources?.some(src => src.kind === 'factory')) && !s.factoryHandover) fail('请先登记工厂交运', 'PRECONDITION');
@@ -3685,6 +3714,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             return { id: s.id };
         }
         case 'fulfillment.shipments.cancel': {
+            if (!ctx.actorId) fail('需要真实账号', 'FORBIDDEN');
             const s = get(f.shipments, p.id, '出运');
             requireEditableShipment(s);
             // sup47：原发起人、本票订单的当前负责人或订单审批人（主管）可取消。
@@ -3774,10 +3804,11 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const fileIds = files(root, p.fileIds);
             if (p.kind === 'attach' && !fileIds.length) fail('请上传补充附件');
             const reason = text(p.reason, p.kind === 'attach' ? '附件说明' : p.kind === 'amend' ? '改单内容与海关回执' : '退关原因');
-            (c.amendments ||= []).push({ kind: p.kind, reason, fileIds, at: ctx.now, actor: ctx.actorName });
+            const priorDates = p.kind === 'withdraw' ? { ...(c.declaredAt ? { previousDeclaredAt: c.declaredAt } : {}), ...(c.clearedAt ? { previousClearedAt: c.clearedAt } : {}) } : {};
+            (c.amendments ||= []).push({ kind: p.kind, reason, fileIds, at: ctx.now, actor: ctx.actorName, ...priorDates });
             c.fileIds = [...new Set([...c.fileIds, ...fileIds])];
-            // 退关：报关单不再作为本票离港依据，出运回到准备中。
-            if (p.kind === 'withdraw') { c.status = 'draft'; if (shipment.state === 'ready') shipment.state = 'preparing'; }
+            // 退关：报关单不再作为本票离港依据，清空原申报/清关日期与对客发送标记，出运回到准备中。
+            if (p.kind === 'withdraw') { c.status = 'draft'; c.declaredAt = ''; c.clearedAt = ''; if (shipment.state === 'ready') shipment.state = 'preparing'; delete shipment.documentsSentAt; }
             if (p.kind === 'amend' && rebateImpact.drafts.length) {
                 const due = platformBusinessDate(ctx.now);
                 for (const claim of rebateImpact.drafts) {
@@ -3864,10 +3895,10 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 fail('装箱分配未匹配计划');
             if (d.type === 'CI') {
                 const order = get(root.orders, d.orderId, '订单');
+                assertMistOrderApproved(root, order.id);
                 const dueCondition=!order.replacementSource?shipmentReceivableDueCondition(order.governance?.contract):null;
                 if((dueCondition&&(!d.receivableDueCondition||stableJson(d.receivableDueCondition)!==stableJson(dueCondition)||d.dueDate))||(!dueCondition&&d.receivableDueCondition))fail('CI合同账期来源已变，请重新核对草稿');
                 if(order.replacementSource){
-                    assertMistOrderApproved(root,order.id);
                     const totalMinor = s.lines.filter(l => l.orderId === order.id).reduce((acc, l) => {
                         const declaredPrice = replacementDeclaredUnitPrice(root, s.id, order.id, l.lineId);
                         if (declaredPrice === undefined) return fail('补发申报货值尚未核定', 'PRECONDITION');
