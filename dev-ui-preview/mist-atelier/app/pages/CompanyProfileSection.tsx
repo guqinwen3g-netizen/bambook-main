@@ -91,10 +91,18 @@ export function CompanyProfileSection({ member, active = true }: { member: boole
   const expectedRevisionRef = React.useRef<number | undefined>(renderedRevision);
   const prevRenderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const ackRevisionRef = React.useRef<number | undefined>(undefined);
   const prevScopeRef = React.useRef(scope);
   const opEpochRef = React.useRef(0);
   const syncToRenderedRevision = (rev: number | undefined) => {
     prevRenderedRevisionRef.current = rev;
+    if (ackRevisionRef.current !== undefined) {
+      if (rev === undefined || rev < ackRevisionRef.current) {
+        expectedRevisionRef.current = ackRevisionRef.current;
+        return;
+      }
+      ackRevisionRef.current = undefined;
+    }
     if (rev !== undefined && consumedRevisionRef.current === rev) {
       expectedRevisionRef.current = undefined;
     } else {
@@ -112,6 +120,7 @@ export function CompanyProfileSection({ member, active = true }: { member: boole
     if (prevScopeRef.current !== scope) {
       prevScopeRef.current = scope;
       opEpochRef.current += 1;
+      ackRevisionRef.current = undefined;
       consumedRevisionRef.current = undefined;
       prevRenderedRevisionRef.current = renderedRevisionRef.current;
       expectedRevisionRef.current = renderedRevisionRef.current;
@@ -166,23 +175,25 @@ export function CompanyProfileSection({ member, active = true }: { member: boole
   };
   const reload = async () => {
     if (locked || working.current) return;
-    const token = ++opEpochRef.current;
+    const bound = activeScope.current, token = ++opEpochRef.current;
     dirty.current.clear();
+    ackRevisionRef.current = undefined;
     consumedRevisionRef.current = undefined;
     syncToRenderedRevision(renderedRevisionRef.current);
     setProblem(null);
     setSaved(false);
     setBankChangeReason('');
-    setDraft({ scope: activeScope.current, values: readCompanyProfile(storedRef.current) });
+    setDraft({ scope: bound, values: readCompanyProfile(storedRef.current) });
     try {
       await workspace.refresh();
-      if (mounted.current && opEpochRef.current === token && dirty.current.size === 0) {
+      if (mounted.current && activeScope.current === bound && opEpochRef.current === token && dirty.current.size === 0) {
+        ackRevisionRef.current = undefined;
         consumedRevisionRef.current = undefined;
         syncToRenderedRevision(renderedRevisionRef.current);
-        setDraft({ scope: activeScope.current, values: readCompanyProfile(storedRef.current) });
+        setDraft({ scope: bound, values: readCompanyProfile(storedRef.current) });
       }
     } catch (failure) {
-      if (mounted.current && opEpochRef.current === token) {
+      if (mounted.current && activeScope.current === bound && opEpochRef.current === token) {
         const message = failure instanceof Error ? failure.message : '公司资料读取失败';
         setProblem({ message });
         toast(message, 'bad');
@@ -220,18 +231,23 @@ export function CompanyProfileSection({ member, active = true }: { member: boole
     const expectedRevision = validRevision(expectedRevisionRef.current ?? fallbackRevision);
     if (expectedRevisionRef.current === undefined && expectedRevision !== undefined) expectedRevisionRef.current = expectedRevision;
     const command = { type: 'settings.update' as const, payload: { companyProfile, ...(bankModified ? { bankChangeReason: trimmedReason } : {}) } };
-    const bound = scope, token = ++opEpochRef.current; working.current = true; setBusy(true); setProblem(null);
+    const bound = activeScope.current, token = ++opEpochRef.current; working.current = true; setBusy(true); setProblem(null);
     unsaved.release();
     try {
       const receipt = expectedRevision === undefined
         ? await workspace.run(command)
         : await workspace.run(command, { expectedRevision });
-      if (!mounted.current || opEpochRef.current !== token) return;
+      if (!mounted.current || activeScope.current !== bound || opEpochRef.current !== token) return;
       const nextRevision = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
       if (nextRevision !== undefined) {
+        const live = renderedRevisionRef.current;
+        const effective = live !== undefined && live > nextRevision ? live : nextRevision;
         consumedRevisionRef.current = undefined;
-        expectedRevisionRef.current = nextRevision;
+        expectedRevisionRef.current = effective;
+        prevRenderedRevisionRef.current = live;
+        ackRevisionRef.current = live === undefined || effective > live ? effective : undefined;
       } else {
+        ackRevisionRef.current = undefined;
         consumedRevisionRef.current = expectedRevision;
         expectedRevisionRef.current = undefined;
       }
@@ -241,8 +257,8 @@ export function CompanyProfileSection({ member, active = true }: { member: boole
       setSaved(true); toast('公司资料已保存');
     } catch (failure) {
       // 保存失败保留草稿（dirty 不清），恢复未保存守卫，用户可修正后重试。
-      if (mounted.current && opEpochRef.current === token) { unsaved.restore(); const message = failure instanceof Error ? failure.message : '公司资料保存失败'; setProblem({ message }); toast(message, 'bad'); }
-    } finally { if (mounted.current && opEpochRef.current === token) { working.current = false; setBusy(false); } }
+      if (mounted.current && activeScope.current === bound && opEpochRef.current === token) { unsaved.restore(); const message = failure instanceof Error ? failure.message : '公司资料保存失败'; setProblem({ message }); toast(message, 'bad'); }
+    } finally { if (mounted.current && activeScope.current === bound && opEpochRef.current === token) { working.current = false; setBusy(false); } }
   };
   const fieldGuideKeys: Partial<Record<CompanyProfileKey, string>> = {
     legalName: 'company-profile.legal-name',

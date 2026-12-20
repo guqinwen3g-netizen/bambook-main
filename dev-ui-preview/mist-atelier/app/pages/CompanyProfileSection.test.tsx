@@ -213,13 +213,23 @@ describe('W140 CompanyProfileSection optimistic revision locking', () => {
       { expectedRevision: 12 },
     );
 
-    // 2. Receipt returns valid 0
-    seam.value.run.mockImplementationOnce(async (command: MistCommand) => {
-      const next = applyMistCommand(seam.value.state, command, ctx()).state;
-      seam.value = { ...seam.value, state: next };
-      paint();
-      return { requestId: 'r2', revision: 0, result: {} };
-    });
+    // 2. Receipt returns valid 0 in a monotonic baseline (workspace.revision = 0)
+    act(() => root!.unmount());
+    host.remove();
+    const zeroState = createMistState(ctx(), 'empty');
+    zeroState.settings.companyProfile = { legalName: '零版本公司', phone: '000' };
+    seam.value = {
+      ...seam.value,
+      state: zeroState,
+      workspace: { id: 'ws-zero', name: '零版本公司', revision: undefined },
+      run: vi.fn(async (command: MistCommand) => {
+        const next = applyMistCommand(seam.value.state, command, ctx()).state;
+        seam.value = { ...seam.value, state: next };
+        paint();
+        return { requestId: 'r2', revision: 0, result: {} };
+      }),
+    };
+    mount();
     input('联系电话', '103');
     await click(button('保存公司资料'));
     input('联系电话', '104');
@@ -334,8 +344,10 @@ describe('W140 CompanyProfileSection optimistic revision locking', () => {
     expect(valueOf('联系电话')).toBe('900');
     expect(valueOf('收款银行名称')).toBe('');
     expect(host.querySelector('textarea[aria-label="银行信息变更原因"]')).toBeNull();
-    expect(host.querySelector('[data-company-profile]')?.textContent).not.toContain('公司资料未保存');
-    expect(host.querySelector('[data-company-profile]')?.textContent).not.toContain('版本冲突，请重新读取');
+    const profile = host.querySelector('[data-company-profile]');
+    expect(profile).toBeTruthy();
+    expect(profile!.textContent).not.toContain('公司资料未保存');
+    expect(profile!.textContent).not.toContain('版本冲突，请重新读取');
 
     seam.value.run.mockResolvedValueOnce({ requestId: 'req-fresh', revision: 10, result: {} });
     input('联系电话', '901');
@@ -420,6 +432,101 @@ describe('W140 CompanyProfileSection optimistic revision locking', () => {
     expect(seam.value.run).toHaveBeenLastCalledWith(
       { type: 'settings.update', payload: { companyProfile: { phone: '302' } } },
       { expectedRevision: 9 },
+    );
+  });
+
+  it('prevents revision regression for both older receipt after in-flight bump and high receipt over lagging workspace', async () => {
+    // 1. In-flight external bump (9 -> 12) + older receipt (10) -> keeps 12
+    let resolveSave!: (value: any) => void;
+    seam.value = { ...seam.value, workspace: { ...seam.value.workspace, revision: 9 } };
+    seam.value.run = vi.fn().mockImplementationOnce(() => new Promise(resolve => { resolveSave = resolve; }));
+    mount();
+
+    input('联系电话', '910');
+    await click(button('保存公司资料'));
+    seam.value = { ...seam.value, workspace: { ...seam.value.workspace, revision: 12 } };
+    await act(async () => paint());
+    await act(async () => { resolveSave({ requestId: 'older-receipt', revision: 10, result: {} }); });
+
+    seam.value.run.mockResolvedValueOnce({ requestId: 'next-13', revision: 13, result: {} });
+    input('联系电话', '911');
+    await click(button('保存公司资料'));
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { companyProfile: { phone: '911' } } },
+      { expectedRevision: 12 },
+    );
+
+    // 2. High receipt (10) while workspace.revision lags at 9 -> reverting edit or saving no-change does not regress to 9
+    act(() => root!.unmount());
+    host.remove();
+    const lagState = createMistState(ctx(), 'empty');
+    lagState.settings.companyProfile = { legalName: '滞留测试', phone: '000' };
+    seam.value = {
+      ...seam.value,
+      state: lagState,
+      workspace: { id: 'ws-lag', name: '滞留测试', revision: 9 },
+      run: vi.fn(async (command: MistCommand) => {
+        const next = applyMistCommand(seam.value.state, command, ctx()).state;
+        seam.value = { ...seam.value, state: next }; // workspace.revision stays lagging at 9
+        paint();
+        return { requestId: 'high-10', revision: 10, result: {} };
+      }),
+    };
+    mount();
+
+    input('联系电话', '111');
+    await click(button('保存公司资料'));
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { companyProfile: { phone: '111' } } },
+      { expectedRevision: 9 },
+    );
+
+    // Edit then revert back to baseline ('111') and trigger no-change save -> must keep ackRevision 10
+    input('联系电话', '222');
+    input('联系电话', '111');
+    input('联系电话', '111 ');
+    await click(button('保存公司资料'));
+
+    // Next real edit still sends expectedRevision 10 (not regressed 9)
+    input('联系电话', '333');
+    await click(button('保存公司资料'));
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { companyProfile: { phone: '333' } } },
+      { expectedRevision: 10 },
+    );
+  });
+
+  it('shows error notice when reload refresh throws and allows retrying 重新读取', async () => {
+    seam.value.run.mockRejectedValueOnce(new Error('版本冲突'));
+    seam.value.refresh = vi.fn()
+      .mockRejectedValueOnce(new Error('刷新网络中断'))
+      .mockImplementationOnce(async () => {
+        const refreshed = structuredClone(seam.value.state);
+        refreshed.settings.companyProfile = { legalName: '重试成功公司', phone: '666' };
+        seam.value = { ...seam.value, state: refreshed, workspace: { ...seam.value.workspace, revision: 16 } };
+        paint();
+      });
+    mount();
+
+    input('联系电话', '123');
+    await click(button('保存公司资料'));
+    await click(button('重新读取'));
+
+    const profile = host.querySelector('[data-company-profile]');
+    expect(profile).toBeTruthy();
+    expect(profile!.textContent).toContain('刷新网络中断');
+
+    await click(button('重新读取'));
+    expect(seam.value.refresh).toHaveBeenCalledTimes(2);
+    expect(valueOf('公司中文抬头')).toBe('重试成功公司');
+    expect(valueOf('联系电话')).toBe('666');
+
+    seam.value.run.mockResolvedValueOnce({ requestId: 'after-retry', revision: 17, result: {} });
+    input('联系电话', '667');
+    await click(button('保存公司资料'));
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { companyProfile: { phone: '667' } } },
+      { expectedRevision: 16 },
     );
   });
 });
