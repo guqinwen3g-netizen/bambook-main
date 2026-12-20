@@ -320,13 +320,19 @@ export function createAdminRouter(options: AdminRouterOptions) {
 
   /**
    * 公司边界：/users/:id 下的所有操作只允许本公司成员。
-   * - 尚未归属任何公司的账号（如自助注册待审批）照常放行，审批流程需要；
-   * - 已属于别家公司的账号一律按不存在处理（404），不暴露其存在。
+   * - 公司会话下，未归属本公司或尚无公司成员关系的账号一律按不存在处理（404），不暴露其存在；
+   * - 平台未选公司会话（platformOnly）即使绕过 tenantSurfaceGuard 独立挂载也拒绝访问（403）；
+   * - 仅非 platformOnly 且无 companyId 的传统单租户/平台运维独立挂载会话保留原放行语义。
    */
   router.use('/users/:id', async (req: Request, res: Response, next) => {
     try {
       const companyId = actorCompanyId(req);
-      if (!companyId) return next();
+      if (!companyId) {
+        if ((req as any).actor?.platformOnly === true) {
+          return res.status(403).json({ ok: false, error: 'COMPANY_SELECTION_REQUIRED', message: '请先选择公司再管理账号。' });
+        }
+        return next();
+      }
       const companyMember = (options.prisma as { companyMember?: { findMany?: unknown } }).companyMember;
       if (typeof companyMember?.findMany !== 'function') return next();
       const links = await options.prisma.companyMember.findMany({

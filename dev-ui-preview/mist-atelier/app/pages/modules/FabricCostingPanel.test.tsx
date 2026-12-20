@@ -1362,4 +1362,101 @@ describe('面料工艺核价 · 定价联动 · 报价只读依据与 PDF 零泄
     expect(afterAdd.orderTiers[1]).toMatchObject({ minMeters: 500, maxMeters: 2000, maxMetersExclusive: true });
     expect(afterAdd.orderTiers[2]).toMatchObject({ label: '大单半开', minMeters: 2000, maxMeters: 5000, maxMetersExclusive: true });
   });
+
+  it('W126: resets standardId safely across workspace switches and only restores backingMaterialPrice onto required percent addon from legacy snapshots', async () => {
+    store.value.state = seedSyntheticPricingSetup(store.value.state);
+    const stdA = store.value.state.platform.fabricCostStandards[0];
+    stdA.finishAddons = [
+      ...stdA.finishAddons,
+      { id: 'fin-bond-a', name: '复合底布 A', kind: 'percent', percent: 10, requiresBackingMaterialPrice: true },
+      { id: 'fin-opt', name: '普通加成整理', kind: 'percent', percent: 5, requiresBackingMaterialPrice: false },
+    ];
+    // 构造一个只保存顶层 backingMaterialPrice 的历史快照（含必填项 + 选填项）
+    store.value.state.platform.fabricCostSnapshots = [
+      {
+        id: 'snap-legacy-mixed',
+        code: 'FC-LEGACY-01',
+        standardId: stdA.id,
+        standardName: stdA.supplierName,
+        standardVersion: stdA.version,
+        fabricName: '历史复合布',
+        input: {
+          meterWeightGsm: 450,
+          yarnCount: 10,
+          colorCount: 1,
+          orderMeters: 1000,
+          compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }],
+          finishAddonIds: ['fin-bond-a', 'fin-opt'],
+          backingMaterialPrice: 24,
+        },
+        result: {
+          finalExFactoryPriceCny: 85.2,
+          finalExFactoryPriceCnyExact: 85.2,
+          baseExFactoryPriceCny: 71.75,
+          rawMaterialCostCny: 51.75,
+          rawMaterialLines: [],
+          totalProcessingFeeCny: 20,
+          baseProcessingFee: 20,
+          orderTierAdjustment: 0,
+          weightAdjustment: 0,
+          selvedgeFee: 0,
+          seriesFee: 0,
+          specialBlendFee: 0,
+          specialBlendDetails: [],
+          fixedFinishFees: [],
+          fixedFinishTotal: 0,
+          customSpecialFees: [],
+          customSpecialTotal: 0,
+          percentFinishFees: [
+            { id: 'fin-bond-a', name: '复合底布 A', percent: 10, backingMaterialPrice: 24, feePerMeter: 9.575 },
+            { id: 'fin-opt', name: '普通加成整理', percent: 5, backingMaterialPrice: 0, feePerMeter: 3.5875 },
+          ],
+          percentFinishTotal: 13.1625,
+          primaryFiberRatioPercent: 100,
+          baseFeeTierKind: 'high',
+          matchedOrderTier: { id: 'tier-std', label: '≤2色 · 标准单', processingAdjustment: 0, normalYieldFactor: 1.15 },
+          matchedYarnTier: { inputYarnCount: 10, matchedYarnCount: 10, exactMatch: true, cappedAtMax: false, tierKind: 'high', fee: 20 },
+          notices: [],
+          needsManualReview: false,
+          reviewReasons: [],
+        },
+        createdAt: '2026-10-14T00:00:00Z',
+        createdBy: '合成测试员',
+        createdById: 'actor-1',
+      },
+    ];
+    store.value.workspace = { id: 'ws-a' };
+    route = { view: 'pricing', section: 'fabric-cost' };
+    const onApply = vi.fn();
+    const renderCalc = () => act(() => root.render(
+      <MistRoot>
+        <ToastProvider>
+          <Nav.Provider value={{ route, go, theme: 'light', toggleTheme: vi.fn(), openAI: vi.fn(), openPalette: vi.fn() }}>
+            <FabricCostCalculatorPanel onApplyToPricing={onApply} />
+          </Nav.Provider>
+        </ToastProvider>
+      </MistRoot>,
+    ));
+    renderCalc();
+
+    // 载入历史快照：仅回填必填复合项 A，不污染普通加成整理
+    await clickButton('带入试算');
+    expect(onApply).toHaveBeenCalledTimes(1);
+    expect((getByLabelText(host, '复合底布 A · 复合材料价（CNY/米）') as HTMLInputElement).value).toBe('24');
+    expect((getByLabelText(host, '普通加成整理 · 复合材料价（CNY/米）') as HTMLInputElement).value).toBe('');
+
+    // 切换到无标准的新工作区，标准选择应先清空不残留旧标准 ID
+    const emptyState = createMistState(ctx, 'empty');
+    store.value = { ...store.value, workspace: { id: 'ws-b' }, state: emptyState };
+    renderCalc();
+    expect(host.textContent).toContain('尚未配置启用的面料核价标准');
+
+    // 再切回有相同标准列表的新工作区 ws-c：应由标准列表 effect 安全兜底重新选中第一个启用标准
+    const stateC = seedSyntheticPricingSetup(createMistState(ctx, 'empty'));
+    const stdC = stateC.platform.fabricCostStandards[0];
+    store.value = { ...store.value, workspace: { id: 'ws-c' }, state: stateC };
+    renderCalc();
+    expect(host.textContent).not.toContain('尚未配置启用的面料核价标准');
+    expect((getByLabelText(host, '核价标准') as HTMLSelectElement).value).toBe(stdC.id);
+  });
 });

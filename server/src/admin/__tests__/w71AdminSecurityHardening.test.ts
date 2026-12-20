@@ -399,4 +399,22 @@ describe('W71-Fix-B admin/route.ts security and fail-closed hardening', () => {
     const urId: string = userRole.create.mock.calls[0][0].data.id;
     expect(urId.replace(/^ur_u1_role-sales_/, '')).toMatch(UUID_RE);
   });
+
+  it('W126: blocks platformOnly session on /users/:id when mounted directly without tenantSurfaceGuard', async () => {
+    const prisma: any = {
+      userAccount: { findUnique: vi.fn(), update: vi.fn() },
+      companyMember: { findMany: vi.fn() },
+      auditLog: { create: vi.fn() },
+    };
+    const app = makeApp(prisma);
+    const platformOnlyToken = makeToken({ platformOnly: true });
+    const res = await request(app)
+      .patch('/admin/users/u-target')
+      .set('Authorization', `Bearer ${platformOnlyToken}`)
+      .send({ displayName: 'Should Fail' });
+    expect(res.status).toBe(403);
+    expect(res.body.error).toBe('COMPANY_SELECTION_REQUIRED');
+    expect(prisma.userAccount.update).not.toHaveBeenCalled();
+    expect(prisma.companyMember.findMany).not.toHaveBeenCalled();
+  });
 });

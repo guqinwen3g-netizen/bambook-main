@@ -1300,7 +1300,7 @@ export function calculateFabricCost(
   for (const [idx, item] of customSpecialAddonsInput.entries()) {
     if (!item || typeof item !== 'object') fail(`第 ${idx + 1} 项其它特殊加工格式无效`);
     const name = cleanText(item.name, `第 ${idx + 1} 项其它特殊加工名称`, true, 120);
-    const fee4 = parseDec4(item.feePerMeter, `其它特殊加工「${name}」金额`, { allowNegative: true, allowZero: true });
+    const fee4 = parseDec4(item.feePerMeter, `其它特殊加工「${name}」金额`, { allowNegative: false, allowZero: true });
     customSpecialTotal4 += fee4;
     customSpecialFees.push({ name, feePerMeter: fromDec4(fee4) });
   }
@@ -1328,14 +1328,31 @@ export function calculateFabricCost(
   const percentFinishFees: FabricCostCalcResult['percentFinishFees'] = [];
   let percentFinishTotal4 = BigInt(0);
   const defaultBackingPrice = rawInput.backingMaterialPrice;
-  for (const addon of percentAddons) {
-    const perAddonBacking =
-      rawInput.finishAddonBackingPrices && Object.prototype.hasOwnProperty.call(rawInput.finishAddonBackingPrices, addon.id)
-        ? rawInput.finishAddonBackingPrices[addon.id]
-        : undefined;
-    const suppliedBacking = perAddonBacking !== undefined ? perAddonBacking : defaultBackingPrice;
+  const finishBackingMap = rawInput.finishAddonBackingPrices;
+  const hasPerAddonBacking = (addonId: string): boolean =>
+    Boolean(finishBackingMap && Object.prototype.hasOwnProperty.call(finishBackingMap, addonId) && finishBackingMap[addonId] !== undefined);
+  const requiredBackingFlags = percentAddons.map(
+    addon => optionalBool(addon.requiresBackingMaterialPrice, `后整理「${addon.name}」复合材料价必填标记`) === true,
+  );
+  const requiredBackingCount = requiredBackingFlags.filter(Boolean).length;
+  if (
+    defaultBackingPrice !== undefined &&
+    defaultBackingPrice !== null &&
+    requiredBackingCount > 1 &&
+    percentAddons.some((addon, idx) => requiredBackingFlags[idx] && !hasPerAddonBacking(addon.id))
+  ) {
+    fail('所选多个百分比后整理项均需填写复合材料价，请在 finishAddonBackingPrices 中按项目分别填写', 'VALIDATION');
+  }
+  for (const [idx, addon] of percentAddons.entries()) {
+    const requiresBacking = requiredBackingFlags[idx];
+    const perAddonBacking = hasPerAddonBacking(addon.id) ? finishBackingMap![addon.id] : undefined;
+    // 多选百分比后整理项时，顶层 backingMaterialPrice 仅在单项或明确要求复合材料价时回退，防止重复叠加。
+    const canFallbackDefault = percentAddons.length === 1 || requiresBacking;
+    const suppliedBacking = perAddonBacking !== undefined
+      ? perAddonBacking
+      : (canFallbackDefault ? defaultBackingPrice : undefined);
     let backing4: bigint;
-    if (optionalBool(addon.requiresBackingMaterialPrice, `后整理「${addon.name}」复合材料价必填标记`) === true) {
+    if (requiresBacking) {
       if (typeof suppliedBacking !== 'number' || !Number.isFinite(suppliedBacking) || suppliedBacking <= 0) {
         fail(`后整理“${addon.name}”需填写大于零的复合材料价`, 'VALIDATION');
       }

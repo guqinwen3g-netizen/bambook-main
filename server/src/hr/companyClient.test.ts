@@ -25,7 +25,11 @@ function makeDb() {
     teamMember: { findMany: vi.fn(async () => []) },
     jobPosition: { findFirst: vi.fn(async ({ where }: any) => where.id === 'pos-a' ? { id: 'pos-a' } : null), findMany: vi.fn(async () => []) },
     teamDataGrant: { findMany: vi.fn(async () => []) },
-    auditLog: { create: vi.fn(async (args: any) => args) },
+    auditLog: { create: vi.fn(async (args: any) => args), findMany: vi.fn(async () => []) },
+    order: { findMany: vi.fn(async () => []) },
+    relation: { findMany: vi.fn(async () => []) },
+    attendanceRecord: { findMany: vi.fn(async () => []) },
+    salaryStructure: { findMany: vi.fn(async () => []) },
   };
   return db;
 }
@@ -52,6 +56,22 @@ describe('W65-Fix-A companyHrClient tenant hardening', () => {
 
     await client.employeeProfile.findMany({});
     expect(db.employeeProfile.findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['order', 'findMany'],
+    ['relation', 'findMany'],
+    ['attendanceRecord', 'findMany'],
+    ['salaryStructure', 'findMany'],
+    ['auditLog', 'findMany'],
+  ])('fails closed on non-allowlisted %s.%s when companyId is explicitly null', async (model, op) => {
+    const db = makeDb();
+    const client: any = companyHrClient(db);
+    await expect(runWithCompanyContext(null, () => client[model][op]({}))).rejects.toMatchObject({
+      code: 'TENANT_ROUTE_UNAVAILABLE',
+      status: 403,
+    });
+    expect(db[model][op]).not.toHaveBeenCalled();
   });
 
   it('injects companyId on department.create and employeeProfile.create when omitted', async () => {

@@ -35,12 +35,17 @@ export function createModuleAuthGuard(opts: ModuleAuthGuardOptions) {
   return (req: Request, res: Response, next: NextFunction) => {
     // 把会话所属公司写进请求上下文：后续任何权限重载都只按这家公司计算。
     // 平台人员进入公司后台时一并保留所进入的公司（platformCompany），不能被模块守卫覆盖掉。
-    const proceed = (companyId: string | null | undefined, platformCompany?: { companyId: string; companyName: string; startedAt: string }, platformOnly?: boolean) => {
+    const proceed = (
+      companyId: string | null | undefined,
+      platformCompany?: { companyId: string; companyName: string; startedAt: string },
+      platformOnly?: boolean,
+      forceScoped = opts.requireAuth !== false,
+    ) => {
       const resolved = platformOnly
         ? null
         : companyId !== undefined
           ? (companyId === '' ? null : companyId)
-          : (platformCompany?.companyId ?? (currentCompanyId() === undefined ? undefined : null));
+          : (platformCompany?.companyId ?? (forceScoped || currentCompanyId() !== undefined ? null : undefined));
       if (resolved === undefined) return next();
       return runWithCompanyContext(resolved, () => next(), platformCompany);
     };
@@ -51,7 +56,7 @@ export function createModuleAuthGuard(opts: ModuleAuthGuardOptions) {
       if (actor) {
         (req as any).actor = actor;
         (req as any).authSource = 'user-session';
-        return proceed(actor.companyId, actor.platformCompany, actor.platformOnly);
+        return proceed(actor.companyId, actor.platformCompany, actor.platformOnly, true);
       }
       if (opts.devActorFactory) {
         (req as any).actor = opts.devActorFactory(req);
@@ -62,7 +67,7 @@ export function createModuleAuthGuard(opts: ModuleAuthGuardOptions) {
       // 出现「dev 模式 guard 放行、scope 守卫却拒绝」的自相矛盾（且写操作走
       // requireJwtForWrite 在 dev 是放行的，读反而更严）。dev 即不鉴权，全链路一致。
       (req as any).authSource = 'dev';
-      return proceed(undefined);
+      return proceed(undefined, undefined, undefined, false);
     }
 
     // Priority 1: JWT (cookie or Bearer)
@@ -114,7 +119,7 @@ export function createModuleAuthGuard(opts: ModuleAuthGuardOptions) {
       return proceed((req as any).actor?.companyId, (req as any).actor?.platformCompany, (req as any).actor?.platformOnly);
     }
 
-    proceed((req as any).actor?.companyId ?? null);
+    return proceed((req as any).actor?.companyId ?? null);
   };
 }
 
