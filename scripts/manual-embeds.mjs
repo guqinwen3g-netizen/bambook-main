@@ -262,6 +262,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-prepay-refund',
       'tutorial-settlement-return',
       'tutorial-settlement-deduction',
+      'tutorial-reports-and-costing',
     ],
   },
   admin: {
@@ -465,12 +466,14 @@ export const CHAPTER_LESSONS = {
     'tutorial-quote-return-resubmit',
     'tutorial-quote-send',
     'tutorial-quote-to-order',
+    'tutorial-reports-and-costing',
   ],
   '72-财务核销结账与报表': [
     'tutorial-finance-ci-confirm-reconcile',
     'tutorial-domestic-vat-invoice-flow',
     'tutorial-finance-export-rebate-claim',
     'tutorial-finance-fx-period-close',
+    'tutorial-reports-and-costing',
   ],
   '75-风险合规与售后索赔': [
     'tutorial-risk-claim-coordination',
