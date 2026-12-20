@@ -1337,3 +1337,101 @@ it('W98: uses short translated search placeholder and derives sent avatar initia
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W122 S4: opens the returned send record in outbox and clears multi-select on non-sent compose/draft send', async () => {
+  const s = realState() as any;
+  s.email.drafts = [{
+    id: 'draft-fail', accountId: 'acc-real', from: 'sales@sylway.cloud', to: 'buyer@partner.test',
+    cc: '', bcc: '', subject: '草稿发送失败', body: '正文', template: '', links: [], fileIds: [],
+    createdAt: '2026-10-14T01:00:00Z', updatedAt: '2026-10-14T01:30:00Z', updatedBy: '顾言',
+  }];
+  store.state = s;
+  // 1) Compose -> non-sent result with id opens send-failed directly in reader
+  store.mail.mockResolvedValueOnce({ send: { id: 'send-failed', status: 'failed', message: '550 rejected' } });
+  render();
+  await click(button('多选')!);
+  expect(host.querySelector('[data-mail-bulk]')).not.toBeNull();
+  await click(button('写邮件')!);
+  type('收件人', 'buyer@partner.test');
+  type('主题', '被拒的邮件');
+  await click(button('发送')!);
+  await click(button('确认发送')!);
+  expect(host.querySelector('[data-mail-bulk]')).toBeNull();
+  expect(host.querySelector('.mist-mail-listtitle')?.textContent).toBe('待发送');
+  expect(host.querySelector('[data-email-send="send-failed"]')).not.toBeNull();
+
+  // 2) Draft -> non-sent result with id also keeps send-unknown open instead of wiping picked
+  store.mail.mockResolvedValueOnce({ send: { id: 'send-unknown', status: 'unknown', message: 'timeout' } });
+  render('draft-fail');
+  await click(button('发送')!);
+  await click(button('确认发送')!);
+  expect(host.querySelector('.mist-mail-listtitle')?.textContent).toBe('待发送');
+  expect(host.querySelector('[data-email-send="send-unknown"]')).not.toBeNull();
+});
+
+it('W122 S14/NIT-1/NIT-7: localizes itemOf fallbacks, reply quote header, omitted/account error rows in en-US and shows concise file limit count', async () => {
+  const s = realState() as any;
+  s.email.accounts[0].lastError = { code: 'MAIL_AUTH_FAILED', message: '认证失败', at: '2026-10-14T01:00:00Z' };
+  s.email.accounts[0].folders = [{ remote: 'INBOX', folder: 'inbox', uidValidity: 1, lastUid: 1, lastSyncAt: '2026-10-14T01:00:00Z', error: '连接超时' }];
+  s.email.sends.push({
+    ...s.email.sends[0], id: 'send-bcc-empty', requestKey: 'abcdefgh99', to: '', cc: '', bcc: 'hidden@partner.test', subject: '', body: '', status: 'failed',
+  });
+  s.email.drafts = [{
+    id: 'draft-empty', accountId: 'acc-real', from: 'sales@sylway.cloud', to: '', cc: '', bcc: '', subject: '', body: '', template: '', links: [], fileIds: [],
+    createdAt: '2026-10-14T01:00:00Z', updatedAt: '2026-10-14T01:30:00Z', updatedBy: '顾言',
+  }];
+  s.files = Array.from({ length: 65 }, (_, i) => ({ id: `f-${i}`, name: `doc-${i}.pdf`, mimeType: 'application/pdf', size: 1024, storageKey: `k-${i}`, createdAt: '2026-10-14T01:00:00Z' }));
+  store.state = s;
+  try {
+    await ensureEnglishCatalogue();
+    act(() => setInterfaceLanguage('en-US'));
+    render('mail-real-1');
+
+    // Attachment omitted line uses half-width colon in en-US
+    const attText = host.textContent || '';
+    expect(attText).toContain('超大.zip: ');
+    expect(attText).not.toContain('超大.zip：');
+
+    // Account errors use half-width punctuation in en-US
+    await click(button('Email account')!);
+    const accountsText = document.body.textContent || '';
+    expect(accountsText).toContain('INBOX: ');
+    expect(accountsText).not.toContain('INBOX：');
+    expect(accountsText).toContain('认证失败 (');
+    expect(accountsText).not.toContain('认证失败（');
+    await click(button('Close')!);
+
+    // Draft itemOf fallbacks in en-US
+    await click([...document.querySelectorAll<HTMLButtonElement>('.mist-mail-navitem')].find(b => b.querySelector('.mist-mail-navlabel')?.textContent?.startsWith('Draft'))!);
+    const draftRow = host.querySelector('[data-mail-row="draft-empty"]')?.textContent || '';
+    expect(draftRow).toContain('No recipient');
+    expect(draftRow).toContain('(No subject)');
+    expect(draftRow).toContain('The message body is empty');
+
+    // Outbox itemOf BCC & no-subject fallbacks in en-US
+    await click([...document.querySelectorAll<HTMLButtonElement>('.mist-mail-navitem')].find(b => b.querySelector('.mist-mail-navlabel')?.textContent?.startsWith('To Be Sent'))!);
+    const sendRow = host.querySelector('[data-mail-row="send-bcc-empty"]')?.textContent || '';
+    expect(sendRow).toContain('BCC recipients');
+    expect(sendRow).toContain('(No subject)');
+
+    // Reply quote header uses localized labels + half-width colon in en-US
+    await click([...document.querySelectorAll<HTMLButtonElement>('.mist-mail-navitem')].find(b => b.querySelector('.mist-mail-navlabel')?.textContent?.startsWith('Inbox'))!);
+    await click(host.querySelector<HTMLElement>('[data-mail-row="mail-real-1"]')!);
+    await click(button('Reply')!);
+    const bodyText = (document.querySelector('textarea') as HTMLTextAreaElement).value;
+    expect(bodyText).toContain('——— Original message ———');
+    expect(bodyText).toContain('From: ');
+    expect(bodyText).toContain('Date: ');
+    expect(bodyText).toContain('Subject: 询价单');
+    expect(bodyText).not.toContain('发件人：');
+    expect(bodyText).not.toContain('Theme:');
+    expect(bodyText).not.toContain('原 emails');
+
+    // File picker truncation count hint (> 60 files)
+    await click(button('Company files')!);
+    expect(host.textContent).toContain('60 / 65');
+  } finally {
+    act(() => setInterfaceLanguage('zh-CN'));
+    localStorage.removeItem('bambook.device.locale');
+  }
+});

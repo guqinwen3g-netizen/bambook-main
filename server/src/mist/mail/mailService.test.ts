@@ -1022,4 +1022,108 @@ describe('智能邮箱真实收发（服务端）', () => {
       removeSpy.mockRestore();
     }
   });
+
+  it('W122 S3: verify 全程互斥、retry 在前置校验/begin 前互斥且内部 deliverLocked 不自锁', async () => {
+    const deferred = <T,>() => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>(r => { resolve = r; });
+      return { promise, resolve };
+    };
+    const makeState = (status: 'unknown' | 'failed' | 'sending', recipientStatus: 'unknown' | 'failed' | 'pending') => ({
+      email: {
+        accounts: [{
+          id: 'acc-1', address: 'sales@sylway.cloud', displayName: '销售邮箱', kind: 'personal',
+          ownerId: 'u1', memberIds: [], aliases: [], signature: '', connection: 'connected',
+          credentialSet: true, removed: false, example: false,
+          transport: { ...transport(), username: 'sales@sylway.cloud' },
+        }],
+        messages: [],
+        sends: [{
+          id: 'send-1', requestKey: 'rk-1', accountId: 'acc-1', from: 'sales@sylway.cloud',
+          to: 'buyer@partner.test', cc: '', bcc: '', subject: 'S', body: 'B', links: [], fileIds: [],
+          messageId: '<m1@sylway.cloud>', response: '', status,
+          recipients: [{ address: 'buyer@partner.test', role: 'to', status: recipientStatus, reply: '' }],
+          attempts: [{ at: '2026-10-16T08:00:00Z', actor: 'u1', outcome: status, code: 'X', message: 'm' }],
+          createdBy: 'u1', createdById: 'u1', createdAt: '2026-10-16T08:00:00Z', updatedAt: '2026-10-16T08:00:00Z',
+        }],
+      },
+      files: [],
+    });
+
+    const imapEntered = deferred<void>();
+    const imapRelease = deferred<void>();
+    let imapCalls = 0;
+    let smtpCalls = 0;
+    const controlledTransport: MailTransport = {
+      async imap() {
+        imapCalls += 1;
+        imapEntered.resolve();
+        await imapRelease.promise;
+        return {
+          async folders() { return [{ path: 'INBOX', attribs: [] }]; },
+          async open() { return { uidValidity: 1, uidNext: 1 }; },
+          async uidsAfter() { return []; },
+          async fetch() { return []; },
+          async hasMessageId() { return false; },
+          async append() {},
+          async close() {},
+        };
+      },
+      async smtpVerify() {},
+      async smtpSend(_c, _s, _i, envelope) {
+        smtpCalls += 1;
+        return { response: '250 OK', accepted: envelope.to, rejected: [], rejectedReplies: [] };
+      },
+    };
+
+    let currentStatus: 'unknown' | 'failed' | 'sending' = 'unknown';
+    let recipientStatus: 'unknown' | 'failed' | 'pending' = 'unknown';
+    const writeCalls: string[] = [];
+    const repo = {
+      mailSnapshot: vi.fn(async () => ({ actor: { userId: 'u1' }, state: makeState(currentStatus, recipientStatus) })),
+      executeMail: vi.fn(async (_prior: any, _ws: string, cmd: { type: string; payload: any }) => {
+        writeCalls.push(cmd.type + ':' + (cmd.payload?.mode || cmd.payload?.outcome || ''));
+        if (cmd.type === 'email.server.send.begin') {
+          currentStatus = 'sending';
+          recipientStatus = 'pending';
+          return { receipt: { result: { id: 'send-1', status: 'sending' } } };
+        }
+        return { receipt: { result: { status: cmd.payload?.outcome === 'accepted' ? 'sent' : 'unknown', recipients: [] } } };
+      }),
+      mailFiles: () => ({ read: vi.fn(), write: vi.fn(), remove: vi.fn() }),
+    } as any;
+    const creds = { load: vi.fn(async () => ({ username: 'sales@sylway.cloud', password: SECRET })) } as any;
+    const svc = new MistMailService(repo, creds, controlledTransport, { MIST_MAIL_ALLOWED_HOSTS: '127.0.0.1' });
+
+    // 1) verify 期间：并发 verify 与并发 retry 都必须被同键锁拦截为 409 MAIL_BUSY，且不触发 begin/smtp
+    const firstVerify = svc.verify({} as any, 'ws-1', 'send-1');
+    await imapEntered.promise;
+    await expect(svc.verify({} as any, 'ws-1', 'send-1')).rejects.toMatchObject({ status: 409, code: 'MAIL_BUSY' });
+    await expect(svc.retry({} as any, 'ws-1', 'send-1', true)).rejects.toMatchObject({ status: 409, code: 'MAIL_BUSY' });
+    expect(imapCalls).toBe(1);
+    expect(writeCalls).toEqual([]);
+    imapRelease.resolve();
+    expect((await firstVerify).send.status).toBe('unknown');
+
+    // 2) retry 正常完成：内部调用 deliverLocked 不自锁，期间并发 retry / verify 均返回 409 MAIL_BUSY
+    currentStatus = 'failed';
+    recipientStatus = 'failed';
+    writeCalls.length = 0;
+    const retryPrepEntered = deferred<void>();
+    const retryPrepRelease = deferred<void>();
+    creds.load.mockImplementationOnce(async () => {
+      retryPrepEntered.resolve();
+      await retryPrepRelease.promise;
+      return { username: 'sales@sylway.cloud', password: SECRET };
+    });
+    const firstRetry = svc.retry({} as any, 'ws-1', 'send-1', false);
+    await retryPrepEntered.promise;
+    await expect(svc.retry({} as any, 'ws-1', 'send-1', false)).rejects.toMatchObject({ status: 409, code: 'MAIL_BUSY' });
+    await expect(svc.verify({} as any, 'ws-1', 'send-1')).rejects.toMatchObject({ status: 409, code: 'MAIL_BUSY' });
+    retryPrepRelease.resolve();
+    const retryResult = await firstRetry;
+    expect(retryResult.send.status).toBe('sent');
+    expect(smtpCalls).toBe(1);
+    expect(writeCalls).toEqual(['email.server.send.begin:retry', 'email.server.send.finish:accepted']);
+  });
 });

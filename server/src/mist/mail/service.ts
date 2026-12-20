@@ -924,16 +924,20 @@ export class MistMailService {
     return this.deliver(prior, workspaceId, started.id);
   }
   async retry(prior: TokenPayload, workspaceId: string, sendId: string, confirmUnknown: unknown) {
-    const snapshot = await this.repository.mailSnapshot(prior, workspaceId), record = snapshot.state.email.sends.find(row => row.id === sendId);
-    if (!record) fail('NOT_FOUND', '发送记录不存在', 404);
-    const account = snapshot.state.email.accounts.find(row => row.id === record.accountId);
-    if (!account || account.removed || account.example || !account.transport) fail('PRECONDITION', '发信邮箱不可用，请核对邮箱设置', 422);
-    await this.checkHosts(account); this.checkRecipients(record); await this.secret(workspaceId, account);
-    await this.write(prior, workspaceId, 'email.server.send.begin', { mode: 'retry', id: sendId, confirmUnknown: confirmUnknown === true });
-    return this.deliver(prior, workspaceId, sendId);
+    return this.exclusive(`send:${workspaceId}:${sendId}`, '该邮件的发送', async () => {
+      const snapshot = await this.repository.mailSnapshot(prior, workspaceId), record = snapshot.state.email.sends.find(row => row.id === sendId);
+      if (!record) fail('NOT_FOUND', '发送记录不存在', 404);
+      const account = snapshot.state.email.accounts.find(row => row.id === record.accountId);
+      if (!account || account.removed || account.example || !account.transport) fail('PRECONDITION', '发信邮箱不可用，请核对邮箱设置', 422);
+      await this.checkHosts(account); this.checkRecipients(record); await this.secret(workspaceId, account);
+      await this.write(prior, workspaceId, 'email.server.send.begin', { mode: 'retry', id: sendId, confirmUnknown: confirmUnknown === true });
+      return this.deliverLocked(prior, workspaceId, sendId);
+    });
   }
   private async deliver(prior: TokenPayload, workspaceId: string, sendId: string) {
-    return this.exclusive(`send:${workspaceId}:${sendId}`, '该邮件的发送', async () => {
+    return this.exclusive(`send:${workspaceId}:${sendId}`, '该邮件的发送', () => this.deliverLocked(prior, workspaceId, sendId));
+  }
+  private async deliverLocked(prior: TokenPayload, workspaceId: string, sendId: string) {
       const { state } = await this.repository.mailSnapshot(prior, workspaceId);
       const record = state.email.sends.find(row => row.id === sendId);
       if (!record) fail('NOT_FOUND', '发送记录不存在', 404);
@@ -986,7 +990,6 @@ export class MistMailService {
       // 远端"已发送"只在第一次有收件人被接收时写入一次，重发被拒收件人不再重复写入。
       if (done.firstCopy) await this.appendSent(resolvedAccount, target, secret, raw).catch((err: unknown) => { logger.warn('[mist/mail] appendSent failed', { workspaceId, sendId, code: (err as any)?.code }); });
       return { ...result, send: { id: sendId, status: done.status || (outcome === 'accepted' ? 'sent' : outcome), message, recipients: done.recipients || [] } };
-    });
   }
   private replyReferences(state: MistState, parent: EmailMessage | undefined): string[] {
     if (!parent) return [];
@@ -1038,33 +1041,35 @@ export class MistMailService {
   }
   /** 核对结果不确定的发送：只在本邮箱自身的文件夹中按 Message-ID 查找，不读其他邮箱。找到副本只在待确认收件人全是本邮箱地址时才确认已接收；否则仅记录"本邮箱有副本"。 */
   async verify(prior: TokenPayload, workspaceId: string, sendId: string) {
-    const snapshot = await this.repository.mailSnapshot(prior, workspaceId), record = snapshot.state.email.sends.find(row => row.id === sendId);
-    if (!record) fail('NOT_FOUND', '发送记录不存在', 404);
-    if (emailSendEffectiveStatus(record!, this.now().getTime()) !== 'unknown') fail('PRECONDITION', '只有结果待核对的发送需要核对', 422);
-    const account = snapshot.state.email.accounts.find(row => row.id === record!.accountId);
-    if (!account || account.removed || !account.transport || account.example) fail('PRECONDITION', account?.removed ? '该邮箱已移除' : '示例邮箱没有真实收发服务', 422);
-    // 核对同样经过主机检查与地址钉住（此前该路径直接按主机名连接）。
-    const target = await this.checkHosts(account!), secret = await this.secret(workspaceId, account!);
-    const foundIn: EmailMessageFolder[] = [];
-    try {
-      await this.withDeadline(this.receiveOptions.verifyTimeoutMs ?? MAIL_VERIFY_TIMEOUT_MS, async (signal, track) => {
-        const connecting = this.imap(account!, target, secret, signal);
-        void connecting.then(s => { if (signal.aborted) void s.close(true).catch(() => undefined); }, () => undefined);
-        const session = await connecting;
-        track(session);
-        try {
-          // 逐个查本邮箱自身的收件箱/已发送/归档，记录副本出现在哪里；只有收件箱副本才可能确认"本邮箱作为收件人已收到"。
-          for (const folder of pickMailFolders(await session.folders())) { await session.open(folder.remote); if (await session.hasMessageId(record!.messageId)) foundIn.push(folder.folder); }
-        } finally { await session.close(signal.aborted).catch(() => undefined); track(undefined); }
-      });
-    } catch (error) {
-      const reason = describeMailError(error, 'imap');
-      fail(reason.code, `${reason.message}，无法核对`, 422);
-    }
-    const found = foundIn.length > 0;
-    // 只读本邮箱自身的文件夹；找到副本能否确认由共享规则决定（仅收件箱副本且待确认收件人全是本邮箱地址时才确认）。
-    const result = await this.write(prior, workspaceId, 'email.server.send.finish', { id: sendId, outcome: found ? 'verified' : 'not_found', code: found ? 'MESSAGE_ID_FOUND' : 'MESSAGE_ID_NOT_FOUND', message: found ? '已在本邮箱中找到该邮件' : '本邮箱中未找到该邮件', response: found ? '按 Message-ID 在本邮箱中核对到' : '', foundIn });
-    const done = (result.receipt as any)?.result || {};
-    return { ...result, send: { id: sendId, status: done.status || 'unknown', found, foundIn, confirmed: !!done.confirmed, recipients: done.recipients || [] } };
+    return this.exclusive(`send:${workspaceId}:${sendId}`, '该邮件的核对', async () => {
+      const snapshot = await this.repository.mailSnapshot(prior, workspaceId), record = snapshot.state.email.sends.find(row => row.id === sendId);
+      if (!record) fail('NOT_FOUND', '发送记录不存在', 404);
+      if (emailSendEffectiveStatus(record!, this.now().getTime()) !== 'unknown') fail('PRECONDITION', '只有结果待核对的发送需要核对', 422);
+      const account = snapshot.state.email.accounts.find(row => row.id === record!.accountId);
+      if (!account || account.removed || !account.transport || account.example) fail('PRECONDITION', account?.removed ? '该邮箱已移除' : '示例邮箱没有真实收发服务', 422);
+      // 核对同样经过主机检查与地址钉住（此前该路径直接按主机名连接）。
+      const target = await this.checkHosts(account!), secret = await this.secret(workspaceId, account!);
+      const foundIn: EmailMessageFolder[] = [];
+      try {
+        await this.withDeadline(this.receiveOptions.verifyTimeoutMs ?? MAIL_VERIFY_TIMEOUT_MS, async (signal, track) => {
+          const connecting = this.imap(account!, target, secret, signal);
+          void connecting.then(s => { if (signal.aborted) void s.close(true).catch(() => undefined); }, () => undefined);
+          const session = await connecting;
+          track(session);
+          try {
+            // 逐个查本邮箱自身的收件箱/已发送/归档，记录副本出现在哪里；只有收件箱副本才可能确认"本邮箱作为收件人已收到"。
+            for (const folder of pickMailFolders(await session.folders())) { await session.open(folder.remote); if (await session.hasMessageId(record!.messageId)) foundIn.push(folder.folder); }
+          } finally { await session.close(signal.aborted).catch(() => undefined); track(undefined); }
+        });
+      } catch (error) {
+        const reason = describeMailError(error, 'imap');
+        fail(reason.code, `${reason.message}，无法核对`, 422);
+      }
+      const found = foundIn.length > 0;
+      // 只读本邮箱自身的文件夹；找到副本能否确认由共享规则决定（仅收件箱副本且待确认收件人全是本邮箱地址时才确认）。
+      const result = await this.write(prior, workspaceId, 'email.server.send.finish', { id: sendId, outcome: found ? 'verified' : 'not_found', code: found ? 'MESSAGE_ID_FOUND' : 'MESSAGE_ID_NOT_FOUND', message: found ? '已在本邮箱中找到该邮件' : '本邮箱中未找到该邮件', response: found ? '按 Message-ID 在本邮箱中核对到' : '', foundIn });
+      const done = (result.receipt as any)?.result || {};
+      return { ...result, send: { id: sendId, status: done.status || 'unknown', found, foundIn, confirmed: !!done.confirmed, recipients: done.recipients || [] } };
+    });
   }
 }
