@@ -332,9 +332,17 @@ it('W109: keeps completed tasks snapshot stable under StrictMode with real typew
   const uaSpy = vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0');
   const origRaf = window.requestAnimationFrame;
   const origCancelRaf = window.cancelAnimationFrame;
-  let rafQueue: FrameRequestCallback[] = [];
-  window.requestAnimationFrame = (cb: FrameRequestCallback) => { rafQueue.push(cb); return rafQueue.length; };
-  window.cancelAnimationFrame = () => {};
+  let rafIdSeq = 0;
+  let rafQueue = new Map<number, FrameRequestCallback>();
+  let virtualNow = 1000;
+  window.requestAnimationFrame = (cb: FrameRequestCallback) => {
+    const id = ++rafIdSeq;
+    rafQueue.set(id, cb);
+    return id;
+  };
+  window.cancelAnimationFrame = (id: number) => {
+    rafQueue.delete(id);
+  };
   const renderStrict = (tasks: any[]) => act(async () => root.render(
     <React.StrictMode>
       <MistRoot>
@@ -354,11 +362,12 @@ it('W109: keeps completed tasks snapshot stable under StrictMode with real typew
     await renderStrict([a1Done, a2Done]);
     expect(host.textContent).toContain('初始已完成内容A');
     expect(host.textContent).not.toContain('这是一段新完成的长回复需要逐字动画播放验证。');
-    // Flush rAF frames until typewriter finishes
-    for (let i = 0; i < 40 && rafQueue.length; i++) {
-      const batch = rafQueue;
-      rafQueue = [];
-      await act(async () => { for (const cb of batch) cb(performance.now()); });
+    // Flush rAF frames with monotonic virtual timestamps (>= 32ms throttle step) until typewriter finishes
+    for (let i = 0; i < 40 && rafQueue.size > 0; i++) {
+      const batch = [...rafQueue.values()];
+      rafQueue.clear();
+      virtualNow += 34;
+      await act(async () => { for (const cb of batch) cb(virtualNow); });
     }
     expect(host.textContent).toContain('这是一段新完成的长回复需要逐字动画播放验证。');
 
