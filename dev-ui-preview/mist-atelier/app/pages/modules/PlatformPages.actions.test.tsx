@@ -8,6 +8,7 @@ import {MistRoot,ToastProvider} from '../../../../../components/mist';
 import {prepareCreditDocumentSnapshot,creditSourceFingerprint,creditDocumentFingerprint} from '../../../../../server/src/shared/mistCreditDocuments';
 import {applyMistCommand,createMistState,type MistCommand,type MistContext} from '../../../../../server/src/shared/mistWorkspace';
 import {InvoicePage,BomPage,RisksPage,ClaimsPage,PricingPage,ReportsPage,BusinessToolsPage,DataCenterPage,DashboardPage} from './PlatformPages';
+import {usePlatform} from './platformShared';
 const bridge=vi.hoisted(()=>({current:null as any,version:0,listeners:new Set<()=>void>(),route:{view:'invoices'} as any,go:vi.fn(),export:vi.fn(),actor:'operator',permissions:null as string[]|null}));
 vi.mock('../../runtime/workspace',async()=>{const React=await import('react');const useMistWorkspace=()=>{React.useSyncExternalStore(listener=>{bridge.listeners.add(listener);return()=>{bridge.listeners.delete(listener);};},()=>bridge.version);return bridge.current;};return{useMistWorkspace,useOptionalMistWorkspace:()=>useMistWorkspace()??undefined};});
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:bridge.actor,displayName:bridge.actor},sessionKey:'test-'+bridge.actor,hasPermission:(scope:string)=>bridge.permissions===null||bridge.permissions.includes(scope),hasRole:()=>true,canAccessView:(view:string)=>bridge.permissions===null||bridge.permissions.includes(view==='payment-vouchers'?'invoices:read':'aftersales:read')}); return { useMistSession, useOptionalMistSession: useMistSession }; });
@@ -236,4 +237,37 @@ it('guards claim payables shortcut by PaymentVouchers access and deep-links to t
  await mount(ClaimsPage,'claims',claimId);
  await click('去应付扣款');
  expect(bridge.go).toHaveBeenCalledWith('payment-vouchers','ap-bill-1',{section:'payables'});
+});
+
+it('W142 Pack A: usePlatform().command forwards optional expectedRevision including 0, omits 2nd arg when undefined, and rejects stale scope',async()=>{
+ let api!:ReturnType<typeof usePlatform>;
+ function Probe(){api=usePlatform();return null;}
+ await mount(Probe,'claims','claim-a');
+ const cmd={type:'platform.risk.note',payload:{id:'r-1',note:'ok'}} as any;
+ bridge.current.run.mockReset().mockResolvedValue({requestId:'r',revision:1,result:{}});
+
+ await act(async()=>{await api.command(cmd);});
+ expect(bridge.current.run).toHaveBeenCalledTimes(1);
+ expect(bridge.current.run.mock.calls[0]).toHaveLength(1);
+ expect(bridge.current.run.mock.calls[0][0]).toBe(cmd);
+
+ await act(async()=>{await api.command(cmd,{expectedRevision:undefined});});
+ expect(bridge.current.run).toHaveBeenCalledTimes(2);
+ expect(bridge.current.run.mock.calls[1]).toHaveLength(1);
+ expect(bridge.current.run.mock.calls[1][0]).toBe(cmd);
+
+ await act(async()=>{await api.command(cmd,{expectedRevision:0});});
+ expect(bridge.current.run).toHaveBeenCalledTimes(3);
+ expect(bridge.current.run.mock.calls[2]).toHaveLength(2);
+ expect(bridge.current.run.mock.calls[2][1]).toEqual({expectedRevision:0});
+
+ await act(async()=>{await api.command(cmd,{expectedRevision:7});});
+ expect(bridge.current.run).toHaveBeenCalledTimes(4);
+ expect(bridge.current.run.mock.calls[3][1]).toEqual({expectedRevision:7});
+
+ const staleCommand=api.command;
+ bridge.route={view:'claims',id:'claim-b'};
+ await act(async()=>publish());
+ await expect(staleCommand(cmd,{expectedRevision:7})).rejects.toThrow('页面目标已变更');
+ expect(bridge.current.run).toHaveBeenCalledTimes(4);
 });
