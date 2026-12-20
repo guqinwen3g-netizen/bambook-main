@@ -51,9 +51,9 @@ export function companyHrClient(client: PrismaClient): PrismaClient {
           employeeProfile: { companyId },
         };
         const scope = scopes[String(key)];
-        // HR only revokes these legacy grants while dissolving a team.
-        // Their standalone endpoints and all other operations remain unavailable.
-        if (!scope || key === 'teamDataGrant' && operation !== 'updateMany') {
+        // HR reads company-scoped grants (via team.department.companyId) and revokes them while dissolving a team.
+        // All other teamDataGrant operations (create/delete/update/findFirst/findUnique/etc.) remain unavailable.
+        if (!scope || key === 'teamDataGrant' && operation !== 'updateMany' && operation !== 'findMany') {
           if (key === 'auditLog' && operation === 'create') return fn.call(model, args);
           throw new CompanyAccessError('TENANT_ROUTE_UNAVAILABLE', '此人事接口尚未支持公司隔离。');
         }

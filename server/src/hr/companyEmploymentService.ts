@@ -132,9 +132,17 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
   const OWNER_ROLE = 'role-super-admin@' + companyId;
   return {
     async listProfiles(query: { status?: string; deptId?: string; q?: string } = {}) {
-      const rows = await prisma.employeeProfile.findMany({ where: { companyId, deletedAt: null, ...(query.status ? { employmentStatus: query.status } : {}) }, include: PROFILE_INCLUDE, orderBy: { employeeNo: 'asc' } });
-      return rows.map(view).filter(row => (!query.deptId || row.departmentId === query.deptId)
-        && (!query.q || [row.displayName, row.email, row.employeeNo].some(v => v?.toLowerCase().includes(query.q!.toLowerCase()))));
+      const status = typeof query.status === 'string' && query.status ? query.status : undefined;
+      const deptId = typeof query.deptId === 'string' && query.deptId ? query.deptId : undefined;
+      const q = typeof query.q === 'string' && query.q ? query.q.toLowerCase() : undefined;
+      const rows = await prisma.employeeProfile.findMany({
+        where: { companyId, deletedAt: null, ...(status ? { employmentStatus: status } : {}) },
+        include: PROFILE_INCLUDE,
+        orderBy: { employeeNo: 'asc' },
+        take: 500,
+      });
+      return rows.map(view).filter(row => (!deptId || row.departmentId === deptId)
+        && (!q || [row.displayName, row.email, row.employeeNo].some(v => v?.toLowerCase().includes(q))));
     },
     async getProfile(userId: string) {
       const row = await prisma.employeeProfile.findUnique({ where: profileWhere(userId), include: PROFILE_INCLUDE });
@@ -196,10 +204,15 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
       return { deleted: true };
     },
     async listEmploymentEvents(query: { userId?: string; type?: string; limit?: number } = {}) {
+      const userId = typeof query.userId === 'string' && query.userId ? query.userId : undefined;
+      const type = typeof query.type === 'string' && query.type ? query.type : undefined;
       const rawLimit = query.limit ?? 200;
       const take = Number.isFinite(rawLimit) ? Math.max(1, Math.min(Math.trunc(rawLimit), 500)) : 200;
-      return prisma.employmentEvent.findMany({ where: { companyId, ...(query.userId ? { userId: query.userId } : {}), ...(query.type ? { type: query.type } : {}) },
-        orderBy: [{ effectiveDate: 'desc' }, { createdAt: 'desc' }], take });
+      return prisma.employmentEvent.findMany({
+        where: { companyId, ...(userId ? { userId } : {}), ...(type ? { type } : {}) },
+        orderBy: [{ effectiveDate: 'desc' }, { createdAt: 'desc' }],
+        take,
+      });
     },
     async recordEmploymentEvent(_actorId: string, input: EventInput) {
       if (typeof input.userId !== 'string' || !input.userId) throw new HrError('VALIDATION_FAILED', '请选择员工。');

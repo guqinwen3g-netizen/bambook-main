@@ -548,10 +548,23 @@ export function createTeamShareService(prisma: PrismaClient) {
   // ══════════════════════════════════════════════════════════════
 
   /** 组内授权列表（含已撤销，审计视图，§7） */
-  async function listTeamGrants(teamId: string, activeOnly = false) {
+  async function listTeamGrants(
+    teamId: string,
+    activeOnly = false,
+    options: { companyId?: string | null; limit?: number } = {},
+  ) {
+    const resolvedCompanyId = options.companyId !== undefined ? options.companyId : currentCompanyId();
+    if (resolvedCompanyId === null || resolvedCompanyId === '') return [];
+    const rawLimit = options.limit ?? 100;
+    const take = Number.isFinite(rawLimit) ? Math.max(1, Math.min(Math.trunc(rawLimit), 500)) : 100;
     return prisma.teamDataGrant.findMany({
-      where: { teamId, ...(activeOnly ? { revokedAt: null } : {}) },
+      where: {
+        teamId,
+        ...(activeOnly ? { revokedAt: null } : {}),
+        ...(resolvedCompanyId ? { team: { department: { companyId: resolvedCompanyId } } } : {}),
+      },
       orderBy: { grantedAt: 'desc' },
+      take,
     });
   }
 

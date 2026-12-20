@@ -1349,3 +1349,239 @@ describe('W142 Pack C: HR team PATCH / DELETE / dissolve optimistic locking', ()
     }));
   });
 });
+
+describe('W173 HR & team grants hardening (P0-1, P1-5, P1-6, P1-7, P2-7)', () => {
+  it('P0-1: GET /teams/:id/grants scopes by companyId, caps limit, blocks foreign team, and fails closed without companyId', async () => {
+    const teamFindFirst = vi.fn();
+    const grantFindMany = vi.fn().mockResolvedValue([{ id: 'g-1', teamId: 't-own' }]);
+    const prisma: any = {
+      team: { findFirst: teamFindFirst },
+      teamDataGrant: { findMany: grantFindMany },
+    };
+    const app = makeApp(prisma);
+    const owner = ownerToken(TEST_COMPANY_ID);
+    const noCompanyOwner = ownerToken(null);
+
+    const noCompanyRes = await request(app)
+      .get('/hr/teams/t-own/grants')
+      .set('Authorization', `Bearer ${noCompanyOwner}`);
+    expect(noCompanyRes.status).toBe(403);
+    expect(noCompanyRes.body.error).toBe('TENANT_ROUTE_UNAVAILABLE');
+    expect(grantFindMany).not.toHaveBeenCalled();
+
+    teamFindFirst.mockResolvedValueOnce(null);
+    const foreignRes = await request(app)
+      .get('/hr/teams/t-foreign/grants')
+      .set('Authorization', `Bearer ${owner}`);
+    expect(foreignRes.status).toBe(404);
+    expect(foreignRes.body.error).toBe('TEAM_NOT_FOUND');
+    expect(grantFindMany).not.toHaveBeenCalled();
+
+    teamFindFirst.mockResolvedValueOnce({ id: 't-own' });
+    const ownRes = await request(app)
+      .get('/hr/teams/t-own/grants?activeOnly=true&limit=9999')
+      .set('Authorization', `Bearer ${owner}`);
+    expect(ownRes.status).toBe(200);
+    expect(ownRes.body.grants).toEqual([{ id: 'g-1', teamId: 't-own' }]);
+    expect(grantFindMany).toHaveBeenCalledWith({
+      where: {
+        teamId: 't-own',
+        revokedAt: null,
+        team: { department: { companyId: TEST_COMPANY_ID } },
+        AND: [{ team: { department: { companyId: TEST_COMPANY_ID } } }],
+      },
+      orderBy: { grantedAt: 'desc' },
+      take: 500,
+    });
+
+    const badLimit = await request(app)
+      .get('/hr/teams/t-own/grants?limit=abc')
+      .set('Authorization', `Bearer ${owner}`);
+    expect(badLimit.status).toBe(400);
+    expect(badLimit.body.error).toBe('VALIDATION_FAILED');
+
+    const badActiveOnly = await request(app)
+      .get('/hr/teams/t-own/grants?activeOnly=true&activeOnly=false')
+      .set('Authorization', `Bearer ${owner}`);
+    expect(badActiveOnly.status).toBe(400);
+    expect(badActiveOnly.body.error).toBe('VALIDATION_FAILED');
+  });
+
+  it('P1-5: rejects array/object/oversized query params with 400 VALIDATION_FAILED', async () => {
+    const prisma: any = {
+      employeeProfile: { findMany: vi.fn().mockResolvedValue([]) },
+      employmentEvent: { findMany: vi.fn().mockResolvedValue([]) },
+      attendanceRecord: { findMany: vi.fn().mockResolvedValue([]) },
+      leaveRequest: { findMany: vi.fn().mockResolvedValue([]) },
+      performanceReview: { findMany: vi.fn().mockResolvedValue([]) },
+      trainingCourse: { findMany: vi.fn().mockResolvedValue([]) },
+      trainingEnrollment: { findMany: vi.fn().mockResolvedValue([]) },
+    };
+    const app = makeApp(prisma, { requireAuth: false });
+    const tooLong = 'x'.repeat(201);
+
+    const cases = [
+      `/hr/employees?q=a&q=b`,
+      `/hr/employees?q=${tooLong}`,
+      `/hr/employees?status[ne]=x`,
+      `/hr/employment-events?userId=a&userId=b`,
+      `/hr/employment-events?type=${tooLong}`,
+      `/hr/attendance?month=2026-01&month=2026-02`,
+      `/hr/attendance?status=${tooLong}`,
+      `/hr/attendance/summary?month=2026-01&month=2026-02`,
+      `/hr/attendance/summary?month=${tooLong}`,
+      `/hr/leave-requests?userId=a&userId=b`,
+      `/hr/leave-requests?status=${tooLong}`,
+      `/hr/performance-reviews?cycleId=a&cycleId=b`,
+      `/hr/performance-reviews?userId=${tooLong}`,
+      `/hr/training-courses?status=a&status=b`,
+      `/hr/training-courses?status=${tooLong}`,
+      `/hr/training-enrollments?courseId=a&courseId=b`,
+      `/hr/training-enrollments?userId=${tooLong}`,
+    ];
+    for (const url of cases) {
+      const res = await request(app).get(url);
+      expect(res.status, url).toBe(400);
+      expect(res.body.error, url).toBe('VALIDATION_FAILED');
+    }
+    expect(prisma.employeeProfile.findMany).not.toHaveBeenCalled();
+    expect(prisma.employmentEvent.findMany).not.toHaveBeenCalled();
+    expect(prisma.attendanceRecord.findMany).not.toHaveBeenCalled();
+    expect(prisma.leaveRequest.findMany).not.toHaveBeenCalled();
+    expect(prisma.performanceReview.findMany).not.toHaveBeenCalled();
+    expect(prisma.trainingCourse.findMany).not.toHaveBeenCalled();
+    expect(prisma.trainingEnrollment.findMany).not.toHaveBeenCalled();
+  });
+
+  it('P1-6: POST /performance-reviews/:id/confirm forces reviewerId to authenticated actor and ignores spoofed body reviewerId', async () => {
+    let capturedData: any = null;
+    const prisma: any = {
+      performanceReview: {
+        findUnique: vi.fn()
+          .mockResolvedValueOnce({ id: 'rev-1', status: 'Submitted' })
+          .mockResolvedValueOnce({ id: 'rev-1', status: 'Confirmed', reviewerId: 'owner-1' }),
+        updateMany: vi.fn(async ({ data }: any) => {
+          capturedData = data;
+          return { count: 1 };
+        }),
+      },
+      auditLog: { create: vi.fn(async ({ data }: any) => data) },
+    };
+    const app = makeApp(prisma, { requireAuth: false });
+    const res = await request(app)
+      .post('/hr/performance-reviews/rev-1/confirm')
+      .set('Authorization', `Bearer ${ownerToken()}`)
+      .send({ managerScore: 90, finalScore: 92, grade: 'A', reviewerId: 'spoofed-boss' });
+    // Note: with JWT attached, companyHrClient blocks non-company legacy performanceReview (403);
+    // verify the spoofed reviewerId is also never written when hitting the handler directly without JWT.
+    expect(res.status).toBe(403);
+    expect(prisma.performanceReview.updateMany).not.toHaveBeenCalled();
+
+    const noJwtRes = await request(app)
+      .post('/hr/performance-reviews/rev-1/confirm')
+      .send({ managerScore: 90, finalScore: 92, grade: 'A', reviewerId: 'spoofed-boss' });
+    expect(noJwtRes.status).toBe(200);
+    expect(capturedData.reviewerId).toBe('system');
+    expect(JSON.stringify(capturedData)).not.toContain('spoofed-boss');
+
+    // Also verify when req.actor is populated, req.actor.userId wins over req.body.reviewerId.
+    prisma.performanceReview.findUnique
+      .mockResolvedValueOnce({ id: 'rev-1', status: 'Submitted' })
+      .mockResolvedValueOnce({ id: 'rev-1', status: 'Confirmed', reviewerId: 'real-reviewer-9' });
+    const actorApp = express();
+    actorApp.use(express.json());
+    actorApp.use((req, _res, next) => { (req as any).actor = { userId: 'real-reviewer-9' }; next(); });
+    actorApp.use('/hr', createHRRouter({ prisma, requireAuth: false }));
+    const actorRes = await request(actorApp)
+      .post('/hr/performance-reviews/rev-1/confirm')
+      .send({ managerScore: 90, finalScore: 92, grade: 'A', reviewerId: 'spoofed-boss' });
+    expect(actorRes.status).toBe(200);
+    expect(capturedData.reviewerId).toBe('real-reviewer-9');
+  });
+
+  it('P2-7 & P1-7: validates leaderId, caps GET /teams & GET /personnel, clears leaderId when removing leader, redacts attendance userId echo, and preserves OrganizationError.code on POST /departments', async () => {
+    const teamUpdateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const teamFindMany = vi.fn().mockResolvedValue([]);
+    const userFindMany = vi.fn().mockResolvedValue([]);
+    const auditLogs: any[] = [];
+    const prisma: any = {
+      department: {
+        findUnique: vi.fn().mockResolvedValue({ id: 'd1', parentId: 'root', status: 'active' }),
+        findFirst: vi.fn().mockResolvedValue({ id: 'd1', parentId: 'root', status: 'active' }),
+        findMany: vi.fn().mockResolvedValue([]),
+      },
+      role: { findMany: vi.fn().mockResolvedValue([]) },
+      jobPosition: { findMany: vi.fn().mockResolvedValue([]) },
+      team: {
+        findMany: teamFindMany,
+        findFirst: vi.fn().mockResolvedValue({ id: 't1', leaderId: 'u-leader', status: 'active', deletedAt: null, updatedAt: new Date('2026-12-01T00:00:00Z') }),
+        create: vi.fn(),
+        updateMany: teamUpdateMany,
+      },
+      teamMember: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+      userAccount: {
+        findMany: userFindMany,
+        findUnique: vi.fn().mockResolvedValue(null),
+      },
+      auditLog: { create: vi.fn(async ({ data }: any) => { auditLogs.push(data); return data; }) },
+      $transaction: vi.fn(async (fn: any) => fn(prisma)),
+    };
+    const app = makeApp(prisma);
+    const owner = ownerToken(TEST_COMPANY_ID);
+
+    // Invalid leaderId types on POST /teams and PATCH /teams/:id
+    for (const badLeader of [123, {}, [], true, 'l'.repeat(201)]) {
+      const postRes = await request(app)
+        .post('/hr/teams')
+        .set('Authorization', `Bearer ${owner}`)
+        .send({ name: 'Team A', departmentId: 'd1', leaderId: badLeader });
+      expect(postRes.status).toBe(400);
+      expect(postRes.body.error).toBe('VALIDATION_FAILED');
+
+      const patchRes = await request(app)
+        .patch('/hr/teams/t1')
+        .set('Authorization', `Bearer ${owner}`)
+        .send({ leaderId: badLeader });
+      expect(patchRes.status).toBe(400);
+      expect(patchRes.body.error).toBe('VALIDATION_FAILED');
+    }
+    expect(prisma.team.create).not.toHaveBeenCalled();
+
+    // P1-7: GET /teams and GET /personnel pass take: 500
+    await request(app).get('/hr/teams').set('Authorization', `Bearer ${owner}`).expect(200);
+    expect(teamFindMany).toHaveBeenCalledWith(expect.objectContaining({ take: 500 }));
+    await request(app).get('/hr/personnel').set('Authorization', `Bearer ${owner}`).expect(200);
+    expect(userFindMany).toHaveBeenCalledWith(expect.objectContaining({ take: 500 }));
+
+    // Removing the current leader clears team.leaderId to null and audits leaderCleared: true
+    const removeLeader = await request(app)
+      .delete('/hr/teams/t1/members/u-leader')
+      .set('Authorization', `Bearer ${owner}`);
+    expect(removeLeader.status).toBe(200);
+    expect(removeLeader.body).toEqual({ ok: true, removed: true });
+    expect(teamUpdateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ id: 't1', leaderId: 'u-leader', deletedAt: null, status: { not: 'dissolved' } }),
+      data: { leaderId: null },
+    });
+    expect(auditLogs.at(-1).detail.after.leaderCleared).toBe(true);
+
+    // Attendance error must not echo raw unbounded userId
+    const badAttendanceUser = 'SENSITIVE_GHOST_USER_' + 'X'.repeat(300);
+    const attRes = await request(makeApp(prisma, { requireAuth: false }))
+      .post('/hr/attendance')
+      .send({ userId: badAttendanceUser, date: '2026-12-01' });
+    expect(attRes.status).toBe(400);
+    expect(attRes.body.message).toContain('userId 不存在');
+    expect(attRes.body.message).not.toContain('SENSITIVE_GHOST_USER_');
+
+    // POST /departments preserves OrganizationError.code
+    prisma.department.findUnique.mockResolvedValueOnce(null);
+    prisma.department.findFirst.mockResolvedValueOnce(null);
+    const deptRes = await request(app)
+      .post('/hr/departments')
+      .set('Authorization', `Bearer ${owner}`)
+      .send({ name: '' });
+    expect(deptRes.status).toBe(400);
+    expect(deptRes.body.error).toBe('VALIDATION_FAILED');
+  });
+});

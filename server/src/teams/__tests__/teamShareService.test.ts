@@ -895,3 +895,38 @@ describe('v2.2 L2 业务锚', () => {
     expect(ids.sort()).toEqual(['REL__MINE', 'REL__TEAM'].sort());
   });
 });
+
+describe('W173 P0-1: listTeamGrants companyId scoping and pagination cap', () => {
+  it('scopes by companyId, caps take (default 100, max 500), and fails closed on null/empty companyId', async () => {
+    const grantFindMany = vi.fn().mockResolvedValue([]);
+    const prisma = makePrisma({ grantFindMany });
+    const svc = createTeamShareService(prisma);
+
+    await svc.listTeamGrants('team_1', true, { companyId: 'co-a' });
+    expect(grantFindMany).toHaveBeenLastCalledWith({
+      where: { teamId: 'team_1', revokedAt: null, team: { department: { companyId: 'co-a' } } },
+      orderBy: { grantedAt: 'desc' },
+      take: 100,
+    });
+
+    await runWithCompanyContext('co-ctx', () => svc.listTeamGrants('team_1', false, { limit: 9999 }));
+    expect(grantFindMany).toHaveBeenLastCalledWith({
+      where: { teamId: 'team_1', team: { department: { companyId: 'co-ctx' } } },
+      orderBy: { grantedAt: 'desc' },
+      take: 500,
+    });
+
+    await svc.listTeamGrants('team_1', false, { companyId: 'co-a', limit: 25 });
+    expect(grantFindMany).toHaveBeenLastCalledWith({
+      where: { teamId: 'team_1', team: { department: { companyId: 'co-a' } } },
+      orderBy: { grantedAt: 'desc' },
+      take: 25,
+    });
+
+    grantFindMany.mockClear();
+    expect(await runWithCompanyContext(null, () => svc.listTeamGrants('team_1'))).toEqual([]);
+    expect(await svc.listTeamGrants('team_1', false, { companyId: null })).toEqual([]);
+    expect(await svc.listTeamGrants('team_1', false, { companyId: '' })).toEqual([]);
+    expect(grantFindMany).not.toHaveBeenCalled();
+  });
+});
