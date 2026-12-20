@@ -901,5 +901,46 @@ describe('Wave 97 Track D: rebate.claim.receive 防泄露客户归属总额 & re
     const suggested = mkBase(800, 'inv-suggest');
     applyExportRebateCommand(suggested.state, { type: 'rebate.claim.reverseReceipt', payload: { id: 'cl-rev-1', entryId: 'ent-1', reason: '恢复推荐' } }, c);
     expect(suggested.state.receipts.find(r => r.id === 'r-tax')).toMatchObject({ remaining: 800, state: 'suggested' });
+
+    // 4) 同流水已 reversed 的 sibling 不重复计入
+    const withRevSibling = mkBase(500);
+    withRevSibling.state.exportRebate!.claims[0].receipts.push({
+      id: 'ent-rev-sib', receiptId: 'r-tax', receiptCode: 'R-TAX', amount: 400, date: '2026-10-15', at: c.now, actor: c.actorName,
+      reversed: { at: c.now, actor: c.actorName, reason: '早先已冲回' },
+    });
+    applyExportRebateCommand(withRevSibling.state, { type: 'rebate.claim.reverseReceipt', payload: { id: 'cl-rev-1', entryId: 'ent-1', reason: '排除已冲回兄弟项' } }, c);
+    expect(withRevSibling.state.receipts.find(r => r.id === 'r-tax')).toMatchObject({ remaining: 500, state: 'unmatched' });
+
+    // 5) 脏数据 remainingMinor < 0（其他占用总额超过流水金额）钳位到 0 / matched
+    const overUsed = mkBase(500);
+    overUsed.state.allocations.push({ id: 'al-over', receiptId: 'r-tax', invoiceId: 'inv-1', amount: 700, currency: 'CNY', createdAt: c.now, actor: c.actorName });
+    applyExportRebateCommand(overUsed.state, { type: 'rebate.claim.reverseReceipt', payload: { id: 'cl-rev-1', entryId: 'ent-1', reason: '超额占用钳位' } }, c);
+    expect(overUsed.state.receipts.find(r => r.id === 'r-tax')).toMatchObject({ remaining: 0, state: 'matched' });
+
+    // 6) receipt.amount 非法时直调 applyExportRebateCommand 抛错且不污染 entry.reversed / claim.settled / claim.state
+    const badReceipt = mkBase(500);
+    badReceipt.state.exportRebate!.claims[0].settled = { at: c.now, actor: c.actorName, reason: '结清标记' };
+    badReceipt.state.receipts.find(r => r.id === 'r-tax')!.amount = Number.NaN;
+    const beforeBad = structuredClone(badReceipt.state);
+    expect(() => applyExportRebateCommand(badReceipt.state, { type: 'rebate.claim.reverseReceipt', payload: { id: 'cl-rev-1', entryId: 'ent-1', reason: '异常金额拦截' } }, c)).toThrow(MistCommandError);
+    expect(badReceipt.state.exportRebate!.claims[0].receipts[0].reversed).toBeUndefined();
+    expect(badReceipt.state.exportRebate!.claims[0].settled).toEqual(beforeBad.exportRebate!.claims[0].settled);
+    expect(badReceipt.state.exportRebate!.claims[0].state).toBe('received');
+
+    // 7) safeSumMinor 汇总超过 MAX_SAFE_INTEGER 抛 DATA_INVALID 且不污染 entry.reversed
+    const overflow = mkBase(500);
+    overflow.state.allocations = Array.from({ length: 91 }, (_, i) => ({
+      id: `al-ov-${i}`, receiptId: 'r-tax', invoiceId: 'inv-1', amount: 999999999999, currency: 'CNY', createdAt: c.now, actor: c.actorName,
+    }));
+    let overflowErr: unknown;
+    try {
+      applyExportRebateCommand(overflow.state, { type: 'rebate.claim.reverseReceipt', payload: { id: 'cl-rev-1', entryId: 'ent-1', reason: '安全整数溢出' } }, c);
+    } catch (err) {
+      overflowErr = err;
+    }
+    expect(overflowErr).toBeInstanceOf(MistCommandError);
+    expect((overflowErr as MistCommandError).code).toBe('DATA_INVALID');
+    expect(overflow.state.exportRebate!.claims[0].receipts[0].reversed).toBeUndefined();
+    expect(overflow.state.exportRebate!.claims[0].state).toBe('received');
   });
 });

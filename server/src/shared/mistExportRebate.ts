@@ -1030,20 +1030,29 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
     case 'rebate.claim.reverseReceipt': {
       const claim = claimOf(s, p.id), entryId = text(p.entryId, '到账勾稽'), entry = claim.receipts.find(r => r.id === entryId) || fail('到账勾稽不存在', 'NOT_FOUND');
       if (entry.reversed) fail('该到账勾稽已冲回', 'PRECONDITION');
-      entry.reversed = { at: c.now, actor: c.actorName, reason: text(p.reason, '冲回原因', true, 500) };
-      delete claim.settled; settleState(claim);
+      const reason = text(p.reason, '冲回原因', true, 500);
       const receipt = root.receipts.find(r => r.id === entry.receiptId);
+      let nextReceiptState: { remaining: number; state: NonNullable<typeof receipt>['state'] } | undefined;
       if (receipt) {
-        // 与 mistWorkspace.recalculate 同口径重算流水余量与状态（MistReceipt.state 仅含 unmatched | suggested | matched，部分占用由 remaining 体现）。
+        // 先纯计算校验（排除待冲回 entry），全部通过后再原子写回，避免异常污染 entry.reversed 与 claim.state。
         const totalMinor = safeIntBigInt(mistMoneyMinor(receipt.amount), '流水金额');
         const allocUsed = safeSumMinor(root.allocations.filter(a => a.receiptId === receipt.id).map(a => mistAllocationReceiptMinor(a)), '核销占用金额');
-        const rebateUsed = rebateReceiptUsedMinor(root, receipt.id);
+        const rebateUsed = safeSumMinor(
+          readRebate(root).claims.flatMap(cl => cl.receipts.filter(r => !r.reversed && !(cl.id === claim.id && r.id === entry.id) && r.receiptId === receipt.id)).map(r => mistMoneyMinor(r.amount)),
+          '退税占用金额',
+        );
         const recoveryUsed = claimRecoveryReceiptUsedMinor(root, receipt.id);
         const usedMinor = safeIntBigInt(allocUsed, '核销占用金额') + safeIntBigInt(rebateUsed, '退税占用金额') + safeIntBigInt(recoveryUsed, '追偿占用金额');
         const remainingMinor = totalMinor > usedMinor ? safeBigIntToNumber(totalMinor - usedMinor, '流水余额') : 0;
-        receipt.remaining = major(remainingMinor);
-        if (receipt.remaining === 0) receipt.state = 'matched';
-        else if (receipt.state === 'matched') receipt.state = receipt.suggest ? 'suggested' : 'unmatched';
+        const remaining = major(remainingMinor);
+        const state = remaining === 0 ? 'matched' : (receipt.state === 'matched' ? (receipt.suggest ? 'suggested' : 'unmatched') : receipt.state);
+        nextReceiptState = { remaining, state };
+      }
+      entry.reversed = { at: c.now, actor: c.actorName, reason };
+      delete claim.settled; settleState(claim);
+      if (receipt && nextReceiptState) {
+        receipt.remaining = nextReceiptState.remaining;
+        receipt.state = nextReceiptState.state;
       }
       event(root, c, claim.id, `冲回退税到账勾稽 ${claim.code}：流水 ${entry.receiptCode} · ${entry.amount.toFixed(2)} CNY（${entry.reversed.reason}）`);
       return { id: entry.id };

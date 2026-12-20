@@ -1574,17 +1574,26 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       if(recovery?.state==='Waived'||recovery?.state==='Withdrawn')fail('追偿已结束，请核对原决定','PRECONDITION');
       if (recovery?.state === 'Settled') {
         const settledRef = (recovery.settledRef || '').trim();
-        const activeReceiptRefs = (recovery.settlements || [])
-          .filter(x => !x.reversed && x.kind === 'receipt')
+        const activeDeductionCodes = s.deductions
+          .filter(x => !x.reversed && x.recoveryId === recovery.id)
+          .map(x => x.code);
+        const activeSettlements = (recovery.settlements || []).filter(x => !x.reversed);
+        const hasNonCash = activeSettlements.some(x => x.kind === 'noncash');
+        const activeReceiptRefs = activeSettlements
+          .filter(x => x.kind === 'receipt')
           .map(x => (x.reference || '').trim())
           .filter(Boolean);
-        const isDeductionRef = settledRef.startsWith('应付扣款 ');
+        const deductionRef = activeDeductionCodes.length > 0 ? '应付扣款 ' + activeDeductionCodes.join('、') : '';
+        const receiptJoinedRef = activeReceiptRefs.join('、');
+        const mixedAutoRef = deductionRef && receiptJoinedRef ? `${deductionRef}；${receiptJoinedRef}` : '';
+        const isAutoDeductionRef = Boolean(deductionRef && settledRef === deductionRef);
         const isAutoReceiptRef = Boolean(
           settledRef &&
           activeReceiptRefs.length > 0 &&
-          (activeReceiptRefs.includes(settledRef) || settledRef === activeReceiptRefs.join('、'))
+          (activeReceiptRefs.includes(settledRef) || settledRef === receiptJoinedRef)
         );
-        if (!isDeductionRef && !isAutoReceiptRef) {
+        const isAutoMixedRef = Boolean(mixedAutoRef && settledRef === mixedAutoRef);
+        if (hasNonCash || (!isAutoDeductionRef && !isAutoReceiptRef && !isAutoMixedRef)) {
           fail('该追偿已由协调人登记实际落实（含本笔扣款），不能单独冲回扣款；请人工核对与工厂的往来', 'PRECONDITION');
         }
       }
