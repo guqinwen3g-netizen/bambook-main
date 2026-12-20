@@ -363,7 +363,7 @@ it("copies immutable latest input into a new draft and never overwrites previous
   expect(q().costingSnapshots[1].result.cost).toBe("20.0000");
 });
 
-it("retains a read-only history route after ordinary quote editing recreates line ids", async () => {
+it("retains a read-only history route and stable line ids after ordinary quote editing", async () => {
   render();
   await fill();
   await click("下一步");
@@ -401,7 +401,7 @@ it("retains a read-only history route after ordinary quote editing recreates lin
   const history=host.querySelector(`[data-cost-snapshot="${old.id}"]`);
   expect(history).not.toBeNull();expect(history!.textContent).toContain(old.target.line.style);expect(history!.textContent).toContain(old.result.cost);
   expect(host.querySelector("input")).toBeNull();
-  expect(q().lines[0].id).not.toBe(old.lineId);
+  expect(q().lines[0].id).toBe(old.lineId);
   expect(q().costingSnapshots[0]).toEqual(old);
 });
 
