@@ -6833,5 +6833,11 @@
   "已在最后一列": "Already in last column",
   "请业务负责人先建立供应商档案": "Ask the sales owner to create the supplier profile first",
   "加工交付": "Processing delivery",
-  "直送加工方": "Ship directly to processor"
+  "直送加工方": "Ship directly to processor",
+  "收件人邮箱包含非法控制字符": "Recipient email contains invalid control characters",
+  "请填写收件人邮箱": "Enter a recipient email address",
+  "收件人最多 20 个": "Up to 20 recipients allowed",
+  "邮箱格式无效：{0}": "Invalid email format: {0}",
+  "督办事项请写 2–60 个字": "Enter 2–60 characters for the follow-up item",
+  "说明不超过 200 字": "Note must not exceed 200 characters"
 }
