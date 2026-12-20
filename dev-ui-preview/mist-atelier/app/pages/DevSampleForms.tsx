@@ -13,37 +13,38 @@ import { CURRENCIES, FABRIC_SAMPLE_FORMS } from '../runtime/tradeOptions';
 import * as workspaceRuntime from '../runtime/workspace';
 import * as authRuntime from '../runtime/auth';
 
-const readOptionalFn = <T,>(mod: object, key: string): (() => T) | undefined => {
+const resolveStaticHook = <T,>(
+  mod: object,
+  primaryKey: string,
+  fallbackKey: string,
+  empty: () => T,
+): (() => T) => {
   try {
-    return Object.prototype.hasOwnProperty.call(mod, key)
-      ? ((mod as Record<string, unknown>)[key] as (() => T) | undefined)
-      : undefined;
+    if (Object.prototype.hasOwnProperty.call(mod, primaryKey)) {
+      const fn = (mod as Record<string, unknown>)[primaryKey];
+      if (typeof fn === 'function') return fn as () => T;
+    }
+    if (Object.prototype.hasOwnProperty.call(mod, fallbackKey)) {
+      const fn = (mod as Record<string, unknown>)[fallbackKey];
+      if (typeof fn === 'function') return fn as () => T;
+    }
   } catch {
-    return undefined;
+    // Legacy test mocks may omit optional exports behind strict namespace proxies.
   }
+  return empty;
 };
-const useSafeOptionalWorkspace = (): workspaceRuntime.MistWorkspaceContext | undefined => {
-  const opt = readOptionalFn<workspaceRuntime.MistWorkspaceContext | undefined>(workspaceRuntime, 'useOptionalMistWorkspace');
-  if (opt) return opt();
-  const req = readOptionalFn<workspaceRuntime.MistWorkspaceContext>(workspaceRuntime, 'useMistWorkspace');
-  if (!req) return undefined;
-  try {
-    return req();
-  } catch {
-    return undefined;
-  }
-};
-const useSafeOptionalSession = (): authRuntime.MistSession | null => {
-  const opt = readOptionalFn<authRuntime.MistSession | null>(authRuntime, 'useOptionalMistSession');
-  if (opt) return opt();
-  const req = readOptionalFn<authRuntime.MistSession>(authRuntime, 'useMistSession');
-  if (!req) return null;
-  try {
-    return req();
-  } catch {
-    return null;
-  }
-};
+const useWorkspaceHook = resolveStaticHook<workspaceRuntime.MistWorkspaceContext | undefined>(
+  workspaceRuntime,
+  'useOptionalMistWorkspace',
+  'useMistWorkspace',
+  () => undefined,
+);
+const useSessionHook = resolveStaticHook<authRuntime.MistSession | null>(
+  authRuntime,
+  'useOptionalMistSession',
+  'useMistSession',
+  () => null,
+);
 
 type Props = { state: MistState; dev: MistDev; version: MistVersion; disabled?: boolean; run: (command: MistCommand, options?: { expectedRevision?: number }) => Promise<unknown> };
 const validRevision = (revision: unknown): number | undefined =>
@@ -76,13 +77,12 @@ export function dispatchFormError(sample: { unit: string; available: number } | 
 export function DevSampleFormsCard({ state, dev, version, disabled, run }: Props) {
   useInterfaceLanguage();
   const toast = useToast();
-  const ws = useSafeOptionalWorkspace();
-  const session = useSafeOptionalSession();
+  const ws = useWorkspaceHook();
+  const session = useSessionHook();
   const workspaceScopeKey = JSON.stringify([session?.sessionKey ?? '', session?.user?.id ?? '', session?.user?.companyId ?? '', ws?.workspace?.id ?? '']);
   const scopeKey = JSON.stringify([workspaceScopeKey, dev.id, version.id]);
   const workspaceRevision = validRevision(ws?.workspace?.revision);
   const workspaceRevisionRef = React.useRef(workspaceRevision);
-  workspaceRevisionRef.current = workspaceRevision;
   const fabric = developmentDomain(dev.values) === 'fabric';
   const samples = developmentVersionSamples(state, version);
   const dispatches = version.dispatches || [];
@@ -91,28 +91,14 @@ export function DevSampleFormsCard({ state, dev, version, disabled, run }: Props
   const [dialog, setDialog] = React.useState<'form' | 'dispatch' | 'fee' | 'receipt' | null>(null), [busy, setBusy] = React.useState(false), [failure, setFailure] = React.useState('');
   const [form, setForm] = React.useState(emptyForm), [dispatch, setDispatch] = React.useState(emptyDispatch), [fee, setFee] = React.useState<{ row: MistSampleDispatch | null; amount: string; currency: string }>({ row: null, amount: '', currency: 'CNY' });
   const [receipt, setReceipt] = React.useState<{ row: MistSampleDispatch | null; date: string; feedback: string }>({ row: null, date: '', feedback: '' });
-  const mountedRef = React.useRef(true);
+  const mountedRef = React.useRef(false);
   const busyRef = React.useRef(false);
   const scopeEpochRef = React.useRef(0);
   const activeWorkspaceScopeRef = React.useRef(workspaceScopeKey);
   const activeScopeRef = React.useRef(scopeKey);
-  const prevLayoutScopeRef = React.useRef(scopeKey);
   const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const dialogRevisionRef = React.useRef<number | undefined>(undefined);
-  if (activeWorkspaceScopeRef.current !== workspaceScopeKey) {
-    activeWorkspaceScopeRef.current = workspaceScopeKey;
-    lastReceiptRevisionRef.current = undefined;
-    consumedRevisionRef.current = undefined;
-  }
-  if (activeScopeRef.current !== scopeKey) {
-    activeScopeRef.current = scopeKey;
-    scopeEpochRef.current += 1;
-    dialogRevisionRef.current = undefined;
-  }
-  if (workspaceRevision !== undefined && consumedRevisionRef.current !== undefined && workspaceRevision > consumedRevisionRef.current) {
-    consumedRevisionRef.current = undefined;
-  }
   const computeLiveRevision = () => {
     const fromWorkspace = workspaceRevisionRef.current;
     const fromReceipt = lastReceiptRevisionRef.current;
@@ -145,6 +131,27 @@ export function DevSampleFormsCard({ state, dev, version, disabled, run }: Props
     setDialog(null);
     setFailure('');
   };
+  React.useLayoutEffect(() => {
+    mountedRef.current = true;
+    workspaceRevisionRef.current = workspaceRevision;
+    if (activeWorkspaceScopeRef.current !== workspaceScopeKey) {
+      activeWorkspaceScopeRef.current = workspaceScopeKey;
+      lastReceiptRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+    }
+    if (workspaceRevision !== undefined && consumedRevisionRef.current !== undefined && workspaceRevision > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+    if (activeScopeRef.current !== scopeKey) {
+      activeScopeRef.current = scopeKey;
+      scopeEpochRef.current += 1;
+      dialogRevisionRef.current = undefined;
+      busyRef.current = false;
+      setBusy(false);
+      setDialog(null);
+      setFailure('');
+    }
+  }, [workspaceScopeKey, workspaceRevision, scopeKey]);
   React.useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -152,16 +159,6 @@ export function DevSampleFormsCard({ state, dev, version, disabled, run }: Props
       scopeEpochRef.current += 1;
     };
   }, []);
-  React.useLayoutEffect(() => {
-    if (prevLayoutScopeRef.current !== scopeKey) {
-      prevLayoutScopeRef.current = scopeKey;
-      dialogRevisionRef.current = undefined;
-      busyRef.current = false;
-      setBusy(false);
-      setDialog(null);
-      setFailure('');
-    }
-  }, [scopeKey]);
   const picked = samples.find(sample => sample.id === dispatch.sampleId);
   const positions = picked ? fulfillmentPositions(picked) : [];
   const position = positions.find(item => item.location === dispatch.sourceLocation);

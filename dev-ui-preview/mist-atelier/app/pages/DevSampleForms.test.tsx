@@ -432,7 +432,19 @@ it('W146: locks open-moment expectedRevision across background advances, retries
     { expectedRevision: 5 },
   ]);
 
-  // 4) Switching version closes dialog
+  // 4) Rollback to 4 still retains monotonic receipt revision 6
+  wsMock.current = { workspace: { id: 'ws-1', revision: 4 } };
+  await renderCard();
+  await act(async () => getByRole(host, 'button', { name: '补登费用' }).click());
+  await fillFee('20');
+  run.mockResolvedValueOnce({ revision: 7 });
+  await act(async () => getByRole(getByRole(document.body, 'dialog'), 'button', { name: '保存费用' }).click());
+  expect(run.mock.calls.at(-1)).toEqual([
+    expect.objectContaining({ type: 'development.sample.dispatchFee' }),
+    { expectedRevision: 6 },
+  ]);
+
+  // 5) Switching version closes dialog
   await renderCard(version);
   await act(async () => getByRole(host, 'button', { name: '登记签收' }).click());
   expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();

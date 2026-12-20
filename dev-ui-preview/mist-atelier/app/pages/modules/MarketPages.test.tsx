@@ -388,53 +388,121 @@ describe('quotation editor source concurrency',()=>{
   }
  });
 
- it('W146: ProductsPage confirmTitle captures open-moment expectedRevision, retries old revision on failure, handles 0 boundary, and consumes monotonically', async () => {
+ it('W146: ProductsPage under StrictMode locks create/edit/fromVersion/archive on click, retries old revision, handles 0 boundary, consumes monotonically, and closes on workspace switch without deadlock', async () => {
   const product = bridge.current.state.market.products[0];
-  bridge.current.workspace = { id: 'ws-p1', revision: 5 };
-  await mount('products', product.id, undefined, 'full');
-
-  // Open archive confirm dialog at rev 5
-  await click('归档');
-  // Advance background revision to 7 while confirm dialog is open
-  bridge.current.workspace = { id: 'ws-p1', revision: 7 };
-  await reroute('products', product.id, undefined, 'full');
-
+  bridge.current.state.devs.push({ id: 'dev-v', code: 'DEV-9', name: '样衣', stage: 2, values: {} });
+  bridge.current.state.versions.push({ id: 'ver-v', devId: 'dev-v', label: 'R1-A', factory: '测试厂', qc: { result: 'pass' } });
+  const Page = MARKET_PAGES.products;
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  const renderStrict = (id?: string, detail?: 'full') => act(async () => {
+   root!.render(
+    <React.StrictMode>
+     <Nav.Provider value={{ route: { view: 'products', id, detail }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+      <ExportConfirmHost scope="test" />
+      <Page />
+     </Nav.Provider>
+    </React.StrictMode>,
+   );
+  });
   const confirmDialog = () => document.body.querySelector('[role="dialog"]')!;
-  const clickConfirm = async () => {
-   const btn = [...confirmDialog().querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === '归档')!;
+  const clickDialogBtn = async (label: string) => {
+   const btn = [...confirmDialog().querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === label)!;
+   expect(btn, label).toBeTruthy();
    await act(async () => btn.click());
   };
 
-  // First confirm fails -> STILL sends 5, dialog stays open
+  // 1) Archive confirm under StrictMode: open at rev 5, background advances to 7 -> fail & retry STILL send 5
+  bridge.current.workspace = { id: 'ws-p1', revision: 5 };
+  await renderStrict(product.id, 'full');
+  await click('归档');
+  bridge.current.workspace = { id: 'ws-p1', revision: 7 };
+  await renderStrict(product.id, 'full');
   bridge.current.run.mockRejectedValueOnce(new Error('conflict'));
-  await clickConfirm();
+  await clickDialogBtn('归档');
   expect(bridge.current.run).toHaveBeenLastCalledWith(
    expect.objectContaining({ type: 'market.product.status', payload: { id: product.id, status: 'archived' } }),
    { expectedRevision: 5 },
   );
   expect(confirmDialog()).not.toBeNull();
-
-  // Retry succeeds -> STILL sends 5 (receipt has no revision -> consumes 5)
   bridge.current.run.mockResolvedValueOnce({ requestId: 'ok', result: { id: product.id } });
-  await clickConfirm();
+  await clickDialogBtn('归档');
   expect(bridge.current.run).toHaveBeenLastCalledWith(
    expect.objectContaining({ type: 'market.product.status', payload: { id: product.id, status: 'archived' } }),
    { expectedRevision: 5 },
   );
 
-  // Fresh workspace at revision 0 -> sends { expectedRevision: 0 }, then consumed 0 omits on same rev 0
-  bridge.current.workspace = { id: 'ws-p0', revision: 0 };
-  await reroute('products', product.id, undefined, 'full');
-  await click('归档');
-  bridge.current.run.mockResolvedValueOnce({ requestId: 'z0', result: { id: product.id } });
-  await clickConfirm();
+  // 2) Same-route workspace switch closes open fromVersion dialog & avoids deadlock on ws-p2
+  bridge.current.workspace = { id: 'ws-p1', revision: 8 };
+  await renderStrict();
+  await click('从开发版本建档');
+  expect(confirmDialog()).not.toBeNull();
+  bridge.current.workspace = { id: 'ws-p2', revision: 0 };
+  await renderStrict();
+  expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+
+  // 3) revision === 0 boundary on fromVersion after A -> B switch under StrictMode
+  const fillDialog = async (label: string, value: string) => {
+   const e = confirmDialog().querySelector(`[aria-label="${label}"]`) as HTMLInputElement;
+   expect(e, label).toBeTruthy();
+   await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(e, value);
+    e.dispatchEvent(new Event('input', { bubbles: true }));
+    e.dispatchEvent(new Event('change', { bubbles: true }));
+   });
+  };
+  await click('从开发版本建档');
+  await fillDialog('公司产品编码', 'SKU-Z0');
+  await fillDialog('产品名称', '零版本产品');
+  bridge.current.run.mockResolvedValueOnce({ requestId: 'fv0', result: { id: 'p-z0' } });
+  await clickDialogBtn('保存');
   expect(bridge.current.run).toHaveBeenLastCalledWith(
-   expect.objectContaining({ type: 'market.product.status' }),
+   expect.objectContaining({ type: 'market.product.fromVersion' }),
    { expectedRevision: 0 },
   );
+
+  // 4) Consumed 0 omits expectedRevision on immediate next confirm on same rev 0
+  await renderStrict(product.id, 'full');
   await click('归档');
   bridge.current.run.mockResolvedValueOnce({ requestId: 'z1', result: { id: product.id } });
-  await clickConfirm();
+  await clickDialogBtn('归档');
   expect(bridge.current.run.mock.calls.at(-1)).toHaveLength(1);
+
+  // 5) Create & Edit under StrictMode capture click-open revision even after background advance
+  bridge.current.workspace = { id: 'ws-p3', revision: 10 };
+  await renderStrict();
+  await click('新建');
+  bridge.current.workspace = { id: 'ws-p3', revision: 12 };
+  await renderStrict();
+  await fill('公司产品编码', 'SKU-NEW');
+  await fill('名称', '新建产品');
+  for (let i = 0; i < 8 && !Array.from(host.querySelectorAll('button')).some(b => b.textContent === '确认保存'); i++) await click('下一步');
+  bridge.current.run.mockResolvedValueOnce({ requestId: 'c1', revision: 12, result: { id: 'p-new' } });
+  await click('确认保存');
+  expect(bridge.current.run).toHaveBeenLastCalledWith(
+   expect.objectContaining({ type: 'market.product.save', payload: expect.objectContaining({ id: undefined }) }),
+   { expectedRevision: 10 },
+  );
+
+  await renderStrict(product.id, 'full');
+  await click('编辑');
+  bridge.current.workspace = { id: 'ws-p3', revision: 14 };
+  await renderStrict(product.id, 'full');
+  for (let i = 0; i < 8 && !Array.from(host.querySelectorAll('button')).some(b => b.textContent === '确认保存'); i++) await click('下一步');
+  bridge.current.run.mockResolvedValueOnce({ requestId: 'e1', revision: 14, result: { id: product.id } });
+  await click('确认保存');
+  expect(bridge.current.run).toHaveBeenLastCalledWith(
+   expect.objectContaining({ type: 'market.product.save', payload: expect.objectContaining({ id: product.id }) }),
+   { expectedRevision: 12 },
+  );
+
+  // 6) Workspace switch closes open edit page immediately
+  await renderStrict(product.id, 'full');
+  await click('编辑');
+  expect(host.querySelector('.mist-wizard')).not.toBeNull();
+  bridge.current.workspace = { id: 'ws-p4', revision: 3 };
+  await renderStrict(product.id, 'full');
+  expect(host.querySelector('.mist-wizard')).toBeNull();
  });
 });

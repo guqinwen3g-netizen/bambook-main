@@ -63,22 +63,11 @@ export function SampleRequests() {
   const lockScopeKey = JSON.stringify([session.sessionKey ?? '', session.user?.id ?? '', session.user?.companyId ?? '', workspace?.id ?? '']);
   const workspaceRevision = validRevision(workspace?.revision);
   const workspaceRevisionRef = React.useRef(workspaceRevision);
-  workspaceRevisionRef.current = workspaceRevision;
-  const mountedRef = React.useRef(true);
+  const mountedRef = React.useRef(false);
   const scopeEpochRef = React.useRef(0);
   const activeScopeRef = React.useRef(lockScopeKey);
-  const prevLayoutScopeRef = React.useRef(lockScopeKey);
   const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
-  if (activeScopeRef.current !== lockScopeKey) {
-    activeScopeRef.current = lockScopeKey;
-    scopeEpochRef.current += 1;
-    lastReceiptRevisionRef.current = undefined;
-    consumedRevisionRef.current = undefined;
-  }
-  if (workspaceRevision !== undefined && consumedRevisionRef.current !== undefined && workspaceRevision > consumedRevisionRef.current) {
-    consumedRevisionRef.current = undefined;
-  }
   const computeLiveRevision = () => {
     const fromWorkspace = workspaceRevisionRef.current;
     const fromReceipt = lastReceiptRevisionRef.current;
@@ -112,6 +101,21 @@ export function SampleRequests() {
     };
     return Object.assign(exec, { isCurrent });
   };
+  React.useLayoutEffect(() => {
+    mountedRef.current = true;
+    workspaceRevisionRef.current = workspaceRevision;
+    if (activeScopeRef.current !== lockScopeKey) {
+      activeScopeRef.current = lockScopeKey;
+      scopeEpochRef.current += 1;
+      lastReceiptRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+      setDialog(null);
+      editor.open(null);
+    }
+    if (workspaceRevision !== undefined && consumedRevisionRef.current !== undefined && workspaceRevision > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+  }, [lockScopeKey, workspaceRevision, setDialog, editor.open]);
   React.useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -119,13 +123,6 @@ export function SampleRequests() {
       scopeEpochRef.current += 1;
     };
   }, []);
-  React.useLayoutEffect(() => {
-    if (prevLayoutScopeRef.current !== lockScopeKey) {
-      prevLayoutScopeRef.current = lockScopeKey;
-      setDialog(null);
-      editor.open(null);
-    }
-  }, [lockScopeKey, setDialog, editor.open]);
   const sortScopeKey = `${scopeKey}\0${filter}`;
   const pageFilterKey = `${sortScopeKey}\0${query}`;
   const prevSortScopeRef = React.useRef(sortScopeKey);

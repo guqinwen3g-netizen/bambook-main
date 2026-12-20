@@ -105,24 +105,10 @@ function DevListTabPage({tab}:{tab:DevelopmentListTab}){
   const scopeKey=JSON.stringify([workspaceScopeKey,tab]);
   const workspaceRevision=validRevision(workspace?.revision);
   const workspaceRevisionRef=React.useRef(workspaceRevision);
-  workspaceRevisionRef.current=workspaceRevision;
-  const live=React.useRef(true),busyRef=React.useRef(false);
-  const scopeEpochRef=React.useRef(0),activeWorkspaceScopeRef=React.useRef(workspaceScopeKey),activeScopeRef=React.useRef(scopeKey),prevLayoutScopeRef=React.useRef(scopeKey);
+  const live=React.useRef(false),busyRef=React.useRef(false);
+  const scopeEpochRef=React.useRef(0),activeWorkspaceScopeRef=React.useRef(workspaceScopeKey),activeScopeRef=React.useRef(scopeKey);
   const lastReceiptRevisionRef=React.useRef<number|undefined>(undefined),consumedRevisionRef=React.useRef<number|undefined>(undefined);
   const fabricDialogRevisionRef=React.useRef<number|undefined>(undefined);
-  if(activeWorkspaceScopeRef.current!==workspaceScopeKey){
-    activeWorkspaceScopeRef.current=workspaceScopeKey;
-    lastReceiptRevisionRef.current=undefined;
-    consumedRevisionRef.current=undefined;
-  }
-  if(activeScopeRef.current!==scopeKey){
-    activeScopeRef.current=scopeKey;
-    scopeEpochRef.current+=1;
-    fabricDialogRevisionRef.current=undefined;
-  }
-  if(workspaceRevision!==undefined&&consumedRevisionRef.current!==undefined&&workspaceRevision>consumedRevisionRef.current){
-    consumedRevisionRef.current=undefined;
-  }
   const computeLiveRevision=()=>{
     const fromWorkspace=workspaceRevisionRef.current;
     const fromReceipt=lastReceiptRevisionRef.current;
@@ -260,8 +246,19 @@ function DevListTabPage({tab}:{tab:DevelopmentListTab}){
   const fabricUnsaved=useUnsavedGuard({dirty:fabricDirty});
   const sourcingCreate=tab==='sourcing'&&route.id===SOURCING_CREATE_ID,sourcingOpened=React.useRef(false);
   React.useLayoutEffect(()=>{
-    if(prevLayoutScopeRef.current!==scopeKey){
-      prevLayoutScopeRef.current=scopeKey;
+    live.current=true;
+    workspaceRevisionRef.current=workspaceRevision;
+    if(activeWorkspaceScopeRef.current!==workspaceScopeKey){
+      activeWorkspaceScopeRef.current=workspaceScopeKey;
+      lastReceiptRevisionRef.current=undefined;
+      consumedRevisionRef.current=undefined;
+    }
+    if(workspaceRevision!==undefined&&consumedRevisionRef.current!==undefined&&workspaceRevision>consumedRevisionRef.current){
+      consumedRevisionRef.current=undefined;
+    }
+    if(activeScopeRef.current!==scopeKey){
+      activeScopeRef.current=scopeKey;
+      scopeEpochRef.current+=1;
       fabricDialogRevisionRef.current=undefined;
       busyRef.current=false;
       setBusy(false);
@@ -273,7 +270,7 @@ function DevListTabPage({tab}:{tab:DevelopmentListTab}){
       sourcingOpened.current=false;
       fabricUnsaved.restore();
     }
-  },[scopeKey,fabricUnsaved.restore]);
+  },[workspaceScopeKey,workspaceRevision,scopeKey,fabricUnsaved.restore]);
   /** 从「新建面料寻样」进入时，关闭表单回到寻样列表，避免刷新后重复打开。 */
   const closeFabricImmediate=()=>{fabricDialogRevisionRef.current=undefined;setFabricOpen(false);setFabricInitialSnapshot(null);if(sourcingCreate){const target=developmentListTarget('sourcing');go(target.view,target.id,target.target);}};
   const requestCloseFabric=()=>{if(!busy&&!busyRef.current)fabricUnsaved.guard(closeFabricImmediate);};

@@ -4,11 +4,9 @@ import { isEnglishCatalogueLoaded, uiText, ui, useInterfaceLanguage } from '../.
 import { businessNow } from '../../runtime/businessClock';
 import { BaseDataImportButton } from './BaseDataImport';
 import { useRouteDraft } from './useRouteDraft';
+import { Plus } from 'lucide-react';
 import { Banner, Button, Dropdown, IdentityHeader, KeyValue, Mono, ObjectCell, ObjectStage, Tabs } from '../../../../../components/mist';
 import { PRODUCT_SPEC_FIELDS, type MarketCommand, type MarketProduct, type MarketSupplier } from '../../../../../server/src/shared/mistMarket';
-
-const validRevision = (revision: unknown): number | undefined =>
-  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
 import { supplierBusinessDay, productionSupplierUnavailableReason } from '../../../../../server/src/shared/mistSupplierStatus';
 import { PRODUCT_CATEGORY_LABEL, ProductProfile, ProductThumb, useProductImage, productPriceText, productSpecSummary } from './ProductParts';
 import { ModuleWorkbench, type ModuleEditorSpec, type ModuleField } from './ModuleWorkbench';
@@ -28,6 +26,9 @@ import {
   preferredMarketCurrency,
   useMarket,
 } from './marketShared';
+
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
 
 /** Preview stage: the primary image only; the gallery and supplementary images live on the full record. */
 function ProductStage({ row }: { row: MarketProduct }) {
@@ -65,27 +66,15 @@ export function ProductPage() {
   const englishReady = isEnglishCatalogueLoaded();
   const hostRef = React.useRef<HTMLDivElement>(null);
   const w = useMarket(), [filter, setFilter] = React.useState<'all' | MarketProduct['category']>('all'), [supplierFilter, setSupplierFilter] = React.useState('all'), [seasonFilter, setSeasonFilter] = React.useState('all'), [statusFilter, setStatusFilter] = React.useState<'active' | 'archived' | 'all'>('active'), [editor, setEditor] = useRouteDraft<ModuleEditorSpec | null>(null);
-  const [, setRevTick] = React.useState(0);
   const can = w.session.hasPermission('products:write');
   const workspaceScopeKey = JSON.stringify([w.session.sessionKey ?? '', w.session.user?.id ?? '', w.session.user?.companyId ?? '', w.workspace?.id ?? '']);
   const workspaceRevision = validRevision(w.workspace?.revision);
   const workspaceRevisionRef = React.useRef(workspaceRevision);
-  workspaceRevisionRef.current = workspaceRevision;
-  const mountedRef = React.useRef(true);
+  const mountedRef = React.useRef(false);
   const scopeEpochRef = React.useRef(0);
   const activeScopeRef = React.useRef(workspaceScopeKey);
-  const prevLayoutScopeRef = React.useRef(workspaceScopeKey);
   const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
-  if (activeScopeRef.current !== workspaceScopeKey) {
-    activeScopeRef.current = workspaceScopeKey;
-    scopeEpochRef.current += 1;
-    lastReceiptRevisionRef.current = undefined;
-    consumedRevisionRef.current = undefined;
-  }
-  if (workspaceRevision !== undefined && consumedRevisionRef.current !== undefined && workspaceRevision > consumedRevisionRef.current) {
-    consumedRevisionRef.current = undefined;
-  }
   const computeLiveRevision = () => {
     const fromWorkspace = workspaceRevisionRef.current;
     const fromReceipt = lastReceiptRevisionRef.current;
@@ -100,12 +89,10 @@ export function ProductPage() {
     if (rev !== undefined) {
       lastReceiptRevisionRef.current = lastReceiptRevisionRef.current === undefined ? rev : Math.max(lastReceiptRevisionRef.current, rev);
       if (consumedRevisionRef.current !== undefined && rev > consumedRevisionRef.current) consumedRevisionRef.current = undefined;
-      if (mountedRef.current) setRevTick(t => t + 1);
       return;
     }
     if (usedRevision !== undefined) {
       consumedRevisionRef.current = consumedRevisionRef.current === undefined ? usedRevision : Math.max(consumedRevisionRef.current, usedRevision);
-      if (mountedRef.current) setRevTick(t => t + 1);
     }
   };
   const captureCommand = () => {
@@ -121,6 +108,20 @@ export function ProductPage() {
     };
     return Object.assign(exec, { isCurrent });
   };
+  React.useLayoutEffect(() => {
+    mountedRef.current = true;
+    workspaceRevisionRef.current = workspaceRevision;
+    if (activeScopeRef.current !== workspaceScopeKey) {
+      activeScopeRef.current = workspaceScopeKey;
+      scopeEpochRef.current += 1;
+      lastReceiptRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+      setEditor(null);
+    }
+    if (workspaceRevision !== undefined && consumedRevisionRef.current !== undefined && workspaceRevision > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+  }, [workspaceScopeKey, workspaceRevision, setEditor]);
   React.useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -128,12 +129,6 @@ export function ProductPage() {
       scopeEpochRef.current += 1;
     };
   }, []);
-  React.useLayoutEffect(() => {
-    if (prevLayoutScopeRef.current !== workspaceScopeKey) {
-      prevLayoutScopeRef.current = workspaceScopeKey;
-      setEditor(null);
-    }
-  }, [workspaceScopeKey, setEditor]);
   React.useLayoutEffect(() => {
     const root = hostRef.current;
     if (!root) return;
@@ -240,7 +235,7 @@ export function ProductPage() {
   // mar57：按供应商、季节、状态筛选，归档档案默认不混入。
   const statusRows = w.market.products.filter(p => statusFilter === 'all' || p.status === statusFilter);
   const rows = statusRows.filter(p => (filter === 'all' || p.category === filter) && (supplierFilter === 'all' || p.supplierId === supplierFilter) && (seasonFilter === 'all' || p.season === seasonFilter));
-  const rowStatusRun = captureCommand();
+  const locked = w.saving || !!w.pending || !!w.pendingCreate || !w.state || w.loading;
   if (editor) return <MarketActionEditor spec={editor} onClose={() => setEditor(null)} />;
   return <div ref={hostRef} style={{ display: 'contents' }}><ModuleWorkbench
     title="数字档案"
@@ -251,9 +246,7 @@ export function ProductPage() {
     filterKey={JSON.stringify([filter, supplierFilter, seasonFilter, statusFilter])}
     onClearFilters={() => { setFilter('all'); setSupplierFilter('all'); setSeasonFilter('all'); setStatusFilter('active'); }}
     preview
-    create={can ? input() : undefined}
-    edit={can ? r => r.status === 'active' ? input(r) : undefined : undefined}
-    headerActions={can ? <><Button data-ai-guide="products.from-version" data-ai-guide-label={uiText("从开发版本建档")} onClick={() => setEditor(fromVersion())}>{uiText("从开发版本建档")}</Button><span data-ai-guide="products.import" data-ai-guide-label={uiText("批量导入")} style={{ display: 'inline-flex' }}><BaseDataImportButton kind="product" /></span></> : undefined}
+    headerActions={can ? <><Button data-ai-guide="products.from-version" data-ai-guide-label={uiText("从开发版本建档")} disabled={locked} onClick={() => setEditor(fromVersion())}>{uiText("从开发版本建档")}</Button><span data-ai-guide="products.import" data-ai-guide-label={uiText("批量导入")} style={{ display: 'inline-flex' }}><BaseDataImportButton kind="product" /></span><Button variant="primary" icon={Plus} disabled={locked} data-ai-guide="products.create" data-ai-guide-label={uiText("新建数字档案")} onClick={() => setEditor(input())}>{uiText("新建")}</Button></> : undefined}
     tabs={<Tabs value={filter} onChange={v => setFilter(v as typeof filter)} options={[{ value: 'all', label: '全部', count: statusRows.length, guideKey: 'products.tab.all', guideLabel: uiText('全部') }, ...(['fabric', 'garment', 'trimming'] as const).map(c => ({ value: c, label: PRODUCT_CATEGORY_LABEL[c], count: statusRows.filter(p => p.category === c).length, guideKey: `products.tab.${c}`, guideLabel: uiText(PRODUCT_CATEGORY_LABEL[c]) }))]} />}
     filters={<><span data-ai-guide="products.filter-supplier" data-ai-guide-label={uiText('供应商')} style={{ display: 'inline-flex' }}><Dropdown label={uiText('供应商')} value={supplierFilter} onChange={setSupplierFilter} options={[{ value: 'all', label: '全部' }, ...[...new Set(w.market.products.map(p => p.supplierId).filter(Boolean))].map(id => ({ value: id, label: w.market.suppliers.find(s => s.id === id)?.name || id, preserveLabel: true }))]} /></span><Dropdown label={uiText('季节')} value={seasonFilter} onChange={setSeasonFilter} options={[{ value: 'all', label: '全部' }, ...[...new Set(w.market.products.map(p => p.season).filter(Boolean))].sort().map(v => ({ value: v, label: v, preserveLabel: true }))]} /><span data-ai-guide="products.filter-status" data-ai-guide-label={uiText('状态')} style={{ display: 'inline-flex' }}><Dropdown label={uiText('状态')} value={statusFilter} onChange={v => setStatusFilter(v as 'active' | 'archived' | 'all')} options={[{ value: 'active', label: '使用中' }, { value: 'archived', label: '已归档' }, { value: 'all', label: '全部' }]} /></span></>}
     columns={[
@@ -280,7 +273,30 @@ export function ProductPage() {
     })}
     openLabel="打开产品档案"
     exportRows={filtered => marketCsv('数字档案', ['编码', '名称', '类别', '供应商码', '客户编码', '关键规格', '颜色', '季节', '计价单位', '参考价', '成本', '币种', '来源版本', '状态'], filtered.map(r => [r.sku, r.name, uiText(marketLabels[r.category]), r.supplierCode, (r.customerCodes || []).map(c => (w.state?.customers.find(x => x.id === c.customerId)?.name || c.customerId) + ':' + c.code).join('; '), productSpecSummary(r), r.color, r.season, r.unit, r.refPrice || '', r.cost, r.currency, r.sourceVersionId ? '是' : '否', marketLabels[r.status]]))}
-    rowActions={can ? [{ label: r => r.status === 'active' ? '归档' : '恢复', confirmTitle: r => `${r.status === 'active' ? '归档' : '恢复'} ${r.name}`, run: r => rowStatusRun({ type: 'market.product.status', payload: { id: r.id, status: r.status === 'active' ? 'archived' : 'active' } }) }] : []}
+    rowActions={can ? [
+      {
+        label: '编辑',
+        disabled: r => r.status !== 'active',
+        run: r => { if (r.status === 'active') setEditor(input(r)); },
+      },
+      {
+        label: r => r.status === 'active' ? '归档' : '恢复',
+        run: r => {
+          const runLocked = captureCommand();
+          const actionLabel = r.status === 'active' ? '归档' : '恢复';
+          const nextStatus = r.status === 'active' ? 'archived' : 'active';
+          setEditor({
+            title: `${actionLabel} ${r.name}`,
+            submitLabel: uiText(actionLabel),
+            fields: [],
+            initialValues: {},
+            submit: async () => {
+              await runLocked({ type: 'market.product.status', payload: { id: r.id, status: nextStatus } });
+            },
+          });
+        },
+      },
+    ] : []}
     detailSurface="sections"
     detail={r => <>
       <MarketDetailCard preview>

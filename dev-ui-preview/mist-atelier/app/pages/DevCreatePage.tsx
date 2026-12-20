@@ -90,27 +90,13 @@ export function InlineDevelopmentFactoryDialog({open,onClose,onCreated,domain='g
   const {run,saving,pending,recover,workspace}=useMistWorkspace();
   const session=useOptionalMistSession();
   const [form,setForm]=React.useState({code:'',name:'',capabilities:''}),[error,setError]=React.useState(''),[busy,setBusy]=React.useState(false);
-  const active=React.useRef(true),lock=React.useRef(false);
+  const active=React.useRef(false),lock=React.useRef(false),onCloseRef=React.useRef(onClose);
   const workspaceScopeKey=JSON.stringify([session?.sessionKey??'',session?.user?.id??'',session?.user?.companyId??'',workspace?.id??'']);
   const scopeKey=JSON.stringify([workspaceScopeKey,domain]);
   const workspaceRevision=validRevision(workspace?.revision);
   const workspaceRevisionRef=React.useRef(workspaceRevision);
-  workspaceRevisionRef.current=workspaceRevision;
-  const scopeEpochRef=React.useRef(0),activeWorkspaceScopeRef=React.useRef(workspaceScopeKey),activeScopeRef=React.useRef(scopeKey),prevLayoutScopeRef=React.useRef(scopeKey),wasOpenRef=React.useRef(false);
+  const scopeEpochRef=React.useRef(0),activeWorkspaceScopeRef=React.useRef(workspaceScopeKey),activeScopeRef=React.useRef(scopeKey),wasOpenRef=React.useRef(false);
   const lastReceiptRevisionRef=React.useRef<number|undefined>(undefined),consumedRevisionRef=React.useRef<number|undefined>(undefined),dialogRevisionRef=React.useRef<number|undefined>(undefined);
-  if(activeWorkspaceScopeRef.current!==workspaceScopeKey){
-    activeWorkspaceScopeRef.current=workspaceScopeKey;
-    lastReceiptRevisionRef.current=undefined;
-    consumedRevisionRef.current=undefined;
-  }
-  if(activeScopeRef.current!==scopeKey){
-    activeScopeRef.current=scopeKey;
-    scopeEpochRef.current+=1;
-    dialogRevisionRef.current=undefined;
-  }
-  if(workspaceRevision!==undefined&&consumedRevisionRef.current!==undefined&&workspaceRevision>consumedRevisionRef.current){
-    consumedRevisionRef.current=undefined;
-  }
   const computeLiveRevision=()=>{
     const fromWorkspace=workspaceRevisionRef.current;
     const fromReceipt=lastReceiptRevisionRef.current;
@@ -132,18 +118,30 @@ export function InlineDevelopmentFactoryDialog({open,onClose,onCreated,domain='g
     }
   };
   const runWithRevision=(command:Parameters<typeof run>[0],expectedRevision:number|undefined)=>expectedRevision!==undefined?run(command,{expectedRevision}):run(command);
+  React.useLayoutEffect(()=>{onCloseRef.current=onClose;});
   React.useEffect(()=>{active.current=true;return()=>{active.current=false;scopeEpochRef.current+=1;};},[]);
   React.useLayoutEffect(()=>{
-    const scopeChanged=prevLayoutScopeRef.current!==scopeKey;
+    active.current=true;
+    workspaceRevisionRef.current=workspaceRevision;
+    if(activeWorkspaceScopeRef.current!==workspaceScopeKey){
+      activeWorkspaceScopeRef.current=workspaceScopeKey;
+      lastReceiptRevisionRef.current=undefined;
+      consumedRevisionRef.current=undefined;
+    }
+    if(workspaceRevision!==undefined&&consumedRevisionRef.current!==undefined&&workspaceRevision>consumedRevisionRef.current){
+      consumedRevisionRef.current=undefined;
+    }
+    const scopeChanged=activeScopeRef.current!==scopeKey;
     if(scopeChanged){
-      prevLayoutScopeRef.current=scopeKey;
+      activeScopeRef.current=scopeKey;
+      scopeEpochRef.current+=1;
       lock.current=false;
       setBusy(false);
       setError('');
       setForm({code:'',name:'',capabilities:''});
       dialogRevisionRef.current=undefined;
       wasOpenRef.current=false;
-      if(open)onClose();
+      if(open)onCloseRef.current();
       return;
     }
     if(open&&!wasOpenRef.current){
@@ -155,7 +153,7 @@ export function InlineDevelopmentFactoryDialog({open,onClose,onCreated,domain='g
       wasOpenRef.current=false;
       dialogRevisionRef.current=undefined;
     }
-  },[open,scopeKey,onClose]);
+  },[open,workspaceScopeKey,workspaceRevision,scopeKey]);
   const save=async()=>{if(lock.current||saving||pending)return;if(!form.code.trim()||!form.name.trim()||!form.capabilities.trim()){setError('请填写供应商编码、名称与实际制作能力');return;}
     const capturedRevision=dialogRevisionRef.current,capturedEpoch=scopeEpochRef.current,capturedScope=activeScopeRef.current,isSameScope=()=>active.current&&scopeEpochRef.current===capturedEpoch&&activeScopeRef.current===capturedScope;
     lock.current=true;setBusy(true);setError('');try{const receipt=await runWithRevision({type:'market.supplier.save',payload:{input:{code:form.code.trim(),name:form.name.trim(),type:domain==='fabric'?'面料工厂':'成衣加工',capabilities:form.capabilities.trim(),country:'',address:'',capacity:0,capacityUnit:domain==='fabric'?'米':'件',leadDays:0,note:'从开发计划建立，其他供应商资料待补充'}}},capturedRevision);const id=receipt.result.id;if(typeof id!=='string'||!id)throw new Error('保存回执没有供应商编号，请核对原操作');if(isSameScope()){noteReceiptRevision(receipt,capturedRevision);dialogRevisionRef.current=undefined;onCreated(form.name.trim(),id);onClose();}}catch(problem){if(isSameScope())setError(problem instanceof Error?problem.message:'供应商未保存');}finally{if(scopeEpochRef.current===capturedEpoch){lock.current=false;if(active.current)setBusy(false);}}
@@ -183,28 +181,11 @@ export function DevCreatePage(){
   const scopeKey=JSON.stringify([workspaceScopeKey,routeScopeKey]);
   const workspaceRevision=validRevision(workspace?.revision);
   const workspaceRevisionRef=React.useRef(workspaceRevision);
-  workspaceRevisionRef.current=workspaceRevision;
-  const scopeEpochRef=React.useRef(0),activeWorkspaceScopeRef=React.useRef(workspaceScopeKey),activeScopeRef=React.useRef(scopeKey),prevLayoutScopeRef=React.useRef(scopeKey);
+  const scopeEpochRef=React.useRef(0),activeWorkspaceScopeRef=React.useRef(workspaceScopeKey),activeScopeRef=React.useRef(scopeKey);
   const lastReceiptRevisionRef=React.useRef<number|undefined>(undefined),consumedRevisionRef=React.useRef<number|undefined>(undefined);
   const initialSnapshotRef=React.useRef<string|null>(null),formRevisionRef=React.useRef<number|undefined>(undefined);
-  const loaded=React.useRef<string|undefined>(undefined);const busyRef=React.useRef(false);const active=React.useRef(true);
+  const loaded=React.useRef<string|undefined>(undefined);const busyRef=React.useRef(false);const active=React.useRef(false);
   const dirtyNow=React.useRef(false),pendingNavigation=React.useRef<(()=>void)|undefined>(undefined);
-  if(activeWorkspaceScopeRef.current!==workspaceScopeKey){
-    activeWorkspaceScopeRef.current=workspaceScopeKey;
-    lastReceiptRevisionRef.current=undefined;
-    consumedRevisionRef.current=undefined;
-  }
-  if(activeScopeRef.current!==scopeKey){
-    activeScopeRef.current=scopeKey;
-    scopeEpochRef.current+=1;
-    loaded.current=undefined;
-    initialSnapshotRef.current=null;
-    formRevisionRef.current=undefined;
-    pendingNavigation.current=undefined;
-  }
-  if(workspaceRevision!==undefined&&consumedRevisionRef.current!==undefined&&workspaceRevision>consumedRevisionRef.current){
-    consumedRevisionRef.current=undefined;
-  }
   const computeLiveRevision=()=>{
     const fromWorkspace=workspaceRevisionRef.current;
     const fromReceipt=lastReceiptRevisionRef.current;
@@ -228,21 +209,29 @@ export function DevCreatePage(){
   const runWithRevision=(command:Parameters<typeof run>[0],expectedRevision:number|undefined)=>expectedRevision!==undefined?run(command,{expectedRevision}):run(command);
   const currentSnapshot=createFormSnapshot(f,fileIds);
   const revisionDirty=initialSnapshotRef.current!==null?currentSnapshot!==initialSnapshotRef.current:dirty;
-  // Clean forms track the latest revision; dirty forms stay locked to the revision they started editing from.
-  // Keep `dirty` / `dirtyNow` independent so existing navigation/beforeunload guard semantics stay unchanged.
-  if(!revisionDirty){
-    formRevisionRef.current=computeLiveRevision();
-  }else if(formRevisionRef.current===undefined&&consumedRevisionRef.current===undefined){
-    formRevisionRef.current=computeLiveRevision();
-  }
   const setDirty=(value:boolean)=>{dirtyNow.current=value;setDirtyState(value);};
   const requestLeave=(proceed:()=>void)=>{if(dirtyNow.current){pendingNavigation.current=proceed;setLeave(true);}else proceed();};
   usePageNavigationGuard(requestLeave,dirty);
   React.useEffect(()=>{const prevent=(event:BeforeUnloadEvent)=>{if(dirtyNow.current){event.preventDefault();event.returnValue='';}};window.addEventListener('beforeunload',prevent);return()=>window.removeEventListener('beforeunload',prevent);},[]);
   React.useEffect(()=>{active.current=true;return()=>{active.current=false;scopeEpochRef.current+=1;};},[]);
   React.useLayoutEffect(()=>{
-    if(prevLayoutScopeRef.current!==scopeKey){
-      prevLayoutScopeRef.current=scopeKey;
+    active.current=true;
+    workspaceRevisionRef.current=workspaceRevision;
+    if(activeWorkspaceScopeRef.current!==workspaceScopeKey){
+      activeWorkspaceScopeRef.current=workspaceScopeKey;
+      lastReceiptRevisionRef.current=undefined;
+      consumedRevisionRef.current=undefined;
+    }
+    if(workspaceRevision!==undefined&&consumedRevisionRef.current!==undefined&&workspaceRevision>consumedRevisionRef.current){
+      consumedRevisionRef.current=undefined;
+    }
+    if(activeScopeRef.current!==scopeKey){
+      activeScopeRef.current=scopeKey;
+      scopeEpochRef.current+=1;
+      loaded.current=undefined;
+      initialSnapshotRef.current=null;
+      formRevisionRef.current=undefined;
+      pendingNavigation.current=undefined;
       busyRef.current=false;
       setBusy(false);
       setLeave(false);
@@ -250,8 +239,16 @@ export function DevCreatePage(){
       setMessage('');
       setTouched(false);
       setDirty(false);
+      return;
     }
-  },[scopeKey]);
+    // Clean forms track the latest revision; dirty forms stay locked to the revision they started editing from.
+    // Keep `dirty` / `dirtyNow` independent so existing navigation/beforeunload guard semantics stay unchanged.
+    if(!revisionDirty){
+      formRevisionRef.current=computeLiveRevision();
+    }else if(formRevisionRef.current===undefined&&consumedRevisionRef.current===undefined){
+      formRevisionRef.current=computeLiveRevision();
+    }
+  },[workspaceScopeKey,workspaceRevision,scopeKey,revisionDirty]);
   const sourceId=routeProductId||f.sourceProductId;
   const sourceProduct=sourceId?state?.market?.products?.find(p=>p.id===sourceId):undefined;
   const sourceBlocked=!!(productRoute||sourceId)&&(!sourceProduct||sourceProduct.status!=='active'||sourceProduct.category==='trimming');

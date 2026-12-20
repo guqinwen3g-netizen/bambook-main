@@ -75,26 +75,12 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
   const scopeKey = JSON.stringify([workspaceScopeKey, domain, sourceLineId ?? '']);
   const workspaceRevision = validRevision(ws?.workspace?.revision);
   const workspaceRevisionRef = React.useRef(workspaceRevision);
-  workspaceRevisionRef.current = workspaceRevision;
-  const mountedRef = React.useRef(true);
+  const mountedRef = React.useRef(false);
   const scopeEpochRef = React.useRef(0);
   const activeWorkspaceScopeRef = React.useRef(workspaceScopeKey);
   const activeScopeRef = React.useRef(scopeKey);
-  const prevLayoutScopeRef = React.useRef(scopeKey);
   const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
-  if (activeWorkspaceScopeRef.current !== workspaceScopeKey) {
-    activeWorkspaceScopeRef.current = workspaceScopeKey;
-    lastReceiptRevisionRef.current = undefined;
-    consumedRevisionRef.current = undefined;
-  }
-  if (activeScopeRef.current !== scopeKey) {
-    activeScopeRef.current = scopeKey;
-    scopeEpochRef.current += 1;
-  }
-  if (workspaceRevision !== undefined && consumedRevisionRef.current !== undefined && workspaceRevision > consumedRevisionRef.current) {
-    consumedRevisionRef.current = undefined;
-  }
   const computeLiveRevision = () => {
     const fromWorkspace = workspaceRevisionRef.current;
     const fromReceipt = lastReceiptRevisionRef.current;
@@ -128,6 +114,25 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
     };
     return Object.assign(exec, { isCurrent });
   };
+  const [picked, setPicked] = React.useState<string | null>(selectedId||null), [drawer, setDrawer] = React.useState(!!selectedId);
+  React.useLayoutEffect(() => {
+    mountedRef.current = true;
+    workspaceRevisionRef.current = workspaceRevision;
+    if (activeWorkspaceScopeRef.current !== workspaceScopeKey) {
+      activeWorkspaceScopeRef.current = workspaceScopeKey;
+      lastReceiptRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+    }
+    if (workspaceRevision !== undefined && consumedRevisionRef.current !== undefined && workspaceRevision > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+    if (activeScopeRef.current !== scopeKey) {
+      activeScopeRef.current = scopeKey;
+      scopeEpochRef.current += 1;
+      setPicked(selectedId || null);
+      setDrawer(!!selectedId);
+    }
+  }, [workspaceScopeKey, workspaceRevision, scopeKey, selectedId]);
   React.useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -135,14 +140,6 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
       scopeEpochRef.current += 1;
     };
   }, []);
-  const [picked, setPicked] = React.useState<string | null>(selectedId||null), [drawer, setDrawer] = React.useState(!!selectedId);
-  React.useLayoutEffect(() => {
-    if (prevLayoutScopeRef.current !== scopeKey) {
-      prevLayoutScopeRef.current = scopeKey;
-      setPicked(selectedId || null);
-      setDrawer(!!selectedId);
-    }
-  }, [scopeKey, selectedId]);
   React.useEffect(()=>{if(selectedId){setPicked(selectedId);setDrawer(true);}else{setPicked(null);setDrawer(false);}},[selectedId]);
   const selectRfq=(r:MistRfq)=>{setPicked(r.id);setDrawer(true);const{view:_view,id:_id,detail:_detail,...target}=route;go('procurement',r.id,{...target,section:'rfq'},{keepScroll:true});};
   const closeRfq=()=>{setDrawer(false);if(selectedId){const{view:_view,id:_id,detail:_detail,...target}=route;go('procurement',undefined,{...target,section:'rfq'},{keepScroll:true});}};

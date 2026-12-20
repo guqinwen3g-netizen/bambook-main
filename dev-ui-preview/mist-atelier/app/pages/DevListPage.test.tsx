@@ -662,3 +662,31 @@ it('W146: locks fabric dialog expectedRevision at open moment, retries on failur
   await act(async () => root!.render(<Harness initial={{ view: 'development', section: 'sourcing' }} />));
   expect(queryByRole(document.body, 'dialog')).toBeNull();
 });
+
+it('W146: development.move sends expectedRevision and retains monotonic receipt revision against rollback (6 -> 4)', async () => {
+  bridge.current.workspace = { id: 'ws-m', revision: 5 };
+  bridge.current.run.mockResolvedValueOnce({ requestId: 'm1', revision: 6, result: {} });
+  await mount({ view: 'development', section: 'garment' });
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="看板视图"]')!.click());
+  const card = host.querySelector<HTMLElement>('.mist-kb-card')!;
+  const targetCol = host.querySelectorAll('.mist-kb-col')[2];
+  await act(async () => { card.dispatchEvent(new Event('dragstart', { bubbles: true })); });
+  await act(async () => { targetCol.dispatchEvent(new Event('drop', { bubbles: true })); });
+  expect(bridge.current.run).toHaveBeenLastCalledWith(
+    { type: 'development.move', payload: { devId: 'real-1', stage: 2 } },
+    { expectedRevision: 5 },
+  );
+  // Background rolls workspace.revision back to 4 -> monotonic receipt revision 6 is preserved
+  bridge.current.workspace = { id: 'ws-m', revision: 4 };
+  await act(async () => root!.render(<Harness initial={{ view: 'development', section: 'garment' }} />));
+  const card2 = host.querySelector<HTMLElement>('.mist-kb-card')!;
+  const targetCol2 = host.querySelectorAll('.mist-kb-col')[2];
+  bridge.current.run.mockResolvedValueOnce({ requestId: 'm2', revision: 7, result: {} });
+  await act(async () => { card2.dispatchEvent(new Event('dragstart', { bubbles: true })); });
+  await act(async () => { targetCol2.dispatchEvent(new Event('drop', { bubbles: true })); });
+  expect(bridge.current.run.mock.calls).toHaveLength(2);
+  expect(bridge.current.run).toHaveBeenLastCalledWith(
+    { type: 'development.move', payload: { devId: 'real-1', stage: 2 } },
+    { expectedRevision: 6 },
+  );
+});
