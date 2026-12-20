@@ -473,8 +473,8 @@ function assertClosedSiblingsUnchanged(root: Root, snapshots: ClosedBillSnapshot
   }
 }
 /**
- * 结算中的预付抵扣按票额比例计入关联票据：每张票 = 抵扣额 × 本票对应额 ÷ 结算金额（四舍五入到分），
- * 并以剩余未分摊抵扣额封顶，避免多重半入导致末行负尾差；关联票据合计达到结算金额时最后一张承担尾差。作废票据不计。
+ * 结算中的预付抵扣按票额累积比例计入关联票据：每行 = roundHalfUp(抵扣额 × 累计票额 ÷ 结算金额) − 已分摊抵扣额，
+ * 数学上恒满足 0 ≤ 本行抵扣 ≤ 本行票额（杜绝负尾差与正向尾差超票额误拒）；累计达结算净额时总和精确等于抵扣额。作废票据不计。
  */
 export function settlementCreditsMinor(root: Root, settlementId: string, asOf = '') {
   const s = read(root), st = s.settlements.find(x => x.id === settlementId), out = new Map<string, number>();
@@ -495,9 +495,8 @@ export function settlementCreditsMinor(root: Root, settlementId: string, asOf = 
     const amountBig = BigInt(l.amount);
     if (amountBig < BigInt(0)) fail('关联票据金额不能为负数', 'DATA_INVALID');
     cumulative += amountBig;
-    const remaining = appliedBig - credited;
-    const rawCreditBig = cumulative >= totalBig ? remaining : roundHalfUpDivBig(appliedBig * amountBig, totalBig);
-    const creditBig = rawCreditBig > remaining ? remaining : rawCreditBig;
+    const targetBig = cumulative >= totalBig ? appliedBig : roundHalfUpDivBig(appliedBig * cumulative, totalBig);
+    const creditBig = targetBig - credited;
     if (creditBig < BigInt(0) || creditBig > MAX_SAFE_BIG) fail('预付抵扣分摊计算超出有效范围', 'DATA_INVALID');
     credited += creditBig;
     addToMap(out, l.billId, Number(creditBig));
@@ -945,7 +944,10 @@ function cnyMinorAt(amountMinor: number, rate: string) {
 const previousMonth = (month: string) => { const [y, m] = month.split('-').map(Number); return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`; };
 /** 申请日的记账汇率：上月末登记的有效月末汇率；没有就拒绝，不改用更早或其他口径的汇率。 */
 export function paymentRequestRate(root: Root, currency: string, date: string): { rate: string; source: string } {
-  if (currency === 'CNY') return { rate: '1', source: '人民币' };
+  if (currency === 'CNY') {
+    if (date && (typeof date !== 'string' || !isCalendarDay(date))) fail('申请日期格式无效');
+    return { rate: '1', source: '人民币' };
+  }
   if (typeof date !== 'string' || !isCalendarDay(date)) fail('申请日期格式无效');
   const month = previousMonth(date.slice(0, 7));
   const row = (root.fxPeriodRates || []).find(r => !r.voided && r.currency === currency && r.month === month);
@@ -1037,7 +1039,7 @@ function assertBillAllocatable(bill: SupplierBill, supplierId: string, currency:
   if (bill.supplierId !== supplierId) fail(`${bill.code} 不是该供应商的票据，不能分配`);
   if (bill.currency !== currency) fail(`${bill.code} 币种为 ${bill.currency}，与付款币种 ${currency} 不同；当前不做汇率换算`);
 }
-function allocate(root: Root, c: MistContext, payment: SupplierPayment, input: unknown, reserveUnpaidRequests = false) {
+function allocate(root: Root, c: MistContext, payment: SupplierPayment, input: unknown, exceptRequestId = '') {
   if (input === undefined) return 0;
   if (!Array.isArray(input) || input.length > 100) fail('分配明细格式无效');
   const s = ledger(root); let left = supplierPaymentUnallocatedMinor(root, payment), applied = 0; const seen = new Set<string>();
@@ -1047,10 +1049,8 @@ function allocate(root: Root, c: MistContext, payment: SupplierPayment, input: u
     assertBillAllocatable(bill, payment.supplierId, payment.currency);
     const amount = minor(row.amount, '分配金额');
     if (amount > billOpenMinor(root, bill)) fail(`${bill.code} 分配金额超过未付余额`);
-    if (reserveUnpaidRequests) {
-      const room = billOpenMinor(root, bill) - billRequestedUnpaidMinor(root, bill.id);
-      if (amount > room) fail(`${bill.code} 可分配金额 ${fx(major(Math.max(0, room)))} ${bill.currency}（未付余额扣除待付申请），本次分配超出`);
-    }
+    const room = billOpenMinor(root, bill) - billRequestedUnpaidMinor(root, bill.id, exceptRequestId);
+    if (amount > room) fail(`${bill.code} 可分配金额 ${fx(major(Math.max(0, room)))} ${bill.currency}（未付余额扣除待付申请），本次分配超出`);
     if (amount > left) fail('分配合计超过这笔付款的未分配金额');
     s.allocations.push({ id: c.id(), supplierPaymentId: payment.id, billId: bill.id, amount: major(amount), currency: payment.currency, at: c.now, actor: c.actorName });
     left -= amount; applied++;
@@ -1083,7 +1083,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       if(!decision)fail('请先由负责人确认追偿或不追偿');
       const stock=root.fulfillment.stock.find(x=>x.id===row.stockId), purchase=root.fulfillment.purchases.find(x=>x.id===stock?.purchaseId);
       if(!purchase||!stock?.receiptId||!!disposalReviewBlocker(root,{purchaseId:purchase.id,receiptId:stock.receiptId}))fail('请先核对该批次对应的已确认结算');
-      if(!c.actorId)fail('缺少财务经办人');
+      if(!c.actorId?.trim())fail('缺少财务经办人');
       if(c.actorId===decision!.actorId)fail('负责人不能复核自己的追偿决定','FORBIDDEN');
       const evidence=text(p.evidence,'退料核对依据',true,1000),id=c.id();
       (d!.financeReviews ||= []).push({id,outcome:d!.recoveryDecision?'recovery':'noRecovery',evidence,actorId:c.actorId!,actor:c.actorName,at:c.now});
@@ -1093,7 +1093,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
     case 'payable.disposal.reverse': {
       const row=root.fulfillment.stockMovements.find(m=>m.id===text(p.returnId,'隔离退回')) || fail('隔离退回不存在','NOT_FOUND');
       const review=row.quarantineDisposition?.financeReviews?.find(r=>r.id===text(p.reviewId,'财务核对')) || fail('财务核对不存在','NOT_FOUND');
-      if(review!.reversed)fail('该核对已撤回','CONFLICT');if(!c.actorId)fail('缺少财务经办人');
+      if(review!.reversed)fail('该核对已撤回','CONFLICT');if(!c.actorId?.trim())fail('缺少财务经办人');
       review!.reversed={actorId:c.actorId!,actor:c.actorName,at:c.now,reason:text(p.reason,'撤回原因',true,1000)};
       event(root,c,row.stockId,'撤回隔离料财务核对');return {id:review!.id};
     }
@@ -1152,11 +1152,15 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
     }
     case 'payable.bill.classify': {
       const bill=s.bills.find(row=>row.id===text(p.id,'应付票据'))||fail('应付票据不存在','NOT_FOUND');
-      if(!c.actorId)fail('票种核对需要真实操作账号','FORBIDDEN');
+      if(!c.actorId?.trim())fail('票种核对需要真实操作账号','FORBIDDEN');
       if(bill.state==='void')fail('已作废票据不能核对票种','PRECONDITION');
       const lock=billRebateLock(root,bill.id);if(lock)fail(lock,'PRECONDITION');
       const invoiceType=supplierInvoiceType(p.invoiceType)||fail('请选择发票类型'),reason=text(p.reason,'核对依据',true,1000),fileIds=files(root,p.fileIds);
-      if (invoiceType === 'vat-special' && (typeof bill.taxAmount !== 'number' || !Number.isFinite(bill.taxAmount))) fail('增值税专票须明确填写税额');
+      if (invoiceType === 'vat-special') {
+        if (typeof bill.taxAmount !== 'number' || !Number.isFinite(bill.taxAmount)) fail('增值税专票须明确填写税额');
+        const taxMinor = minor(bill.taxAmount, '税额', true);
+        if (taxMinor > mistMoneyMinor(bill.amount)) fail('税额不能大于价税合计');
+      }
       invoiceOriginals(invoiceType,bill.currency,fileIds);
       bill.invoiceTypeHistory||=[];bill.invoiceTypeHistory.push({previousType:bill.invoiceType,invoiceType,fileIds,reason,at:c.now,actor:c.actorName,actorId:c.actorId});
       bill.invoiceType=invoiceType;bill.fileIds=[...new Set([...bill.fileIds,...fileIds])];
@@ -1239,7 +1243,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       root.payments.push({ id: paymentId, code, date, payee: request.supplier, amount: major(amount), currency: request.currency, ref: reference, ...account } as MistPayment);
       const payment: SupplierPayment = { id, paymentId, code, supplierId: request.supplierId, supplier: request.supplier, date, amount: major(amount), currency: request.currency, reference, fileIds, note, createdAt: c.now, actor: c.actorName, requestId: request.id, purpose: request.purpose, ...(request.purpose === 'prepayment' ? { purchaseId: request.purchaseId, planId: request.planId } : request.purpose === 'settlement' ? { purchaseId: request.purchaseId, settlementId: request.settlementId } : request.planId ? { planId: request.planId } : {}) };
       s.payments.push(payment);
-      const applied = request.purpose === 'bill' ? allocate(root, c, payment, input) : 0;
+      const applied = request.purpose === 'bill' ? allocate(root, c, payment, input, request.id) : 0;
       request.state = 'paid'; request.supplierPaymentId = id; request.paymentHistory.push(id);
       // 实付为银行已付事实，不因当前冻结拒登；在登记事件中保留当时的冻结原因。
       const held = relationHoldReason(root, { supplierId: request.supplierId });
@@ -1268,7 +1272,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       return { id: plan.id };
     }
     case 'payable.request.submit': {
-      if (!c.actorId) fail('无法识别申请人', 'FORBIDDEN');
+      if (!c.actorId?.trim()) fail('无法识别申请人', 'FORBIDDEN');
       const reason = text(p.reason, '申请说明', true, 1000), fileIds = files(root, p.fileIds), money = (m: number, cur: string) => fx(major(m)) + ' ' + cur;
       const reviewerIds: string[] = [];
       const id = c.id(), code = nextCode('PR', s.requests, c.now);
@@ -1359,7 +1363,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       const request = s.requests.find(r => r.id === text(p.id, '付款申请')) || fail('付款申请不存在', 'NOT_FOUND');
       if (request.state !== 'pending') fail('付款申请已处理或已撤回', 'CONFLICT');
       if (!['approved', 'rejected'].includes(p.decision)) fail('审批决定无效');
-      if (!c.actorId || c.actorId === request.requesterId) fail('当前账号不是本次付款申请的有效审批主管', 'FORBIDDEN');
+      if (!c.actorId?.trim() || c.actorId === request.requesterId) fail('当前账号不是本次付款申请的有效审批主管', 'FORBIDDEN');
       if (p.decision === 'approved') {
         const held = relationHoldReason(root, { supplierId: request.supplierId });
         if (held) fail(held, 'PRECONDITION');
@@ -1400,14 +1404,14 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
     }
     case 'payable.request.cancel': {
       const request = s.requests.find(r => r.id === text(p.id, '付款申请')) || fail('付款申请不存在', 'NOT_FOUND');
-      if (!c.actorId || request.requesterId !== c.actorId) throw new MistCommandError('FORBIDDEN', '仅申请人可撤回付款申请', 403);
+      if (!c.actorId?.trim() || request.requesterId !== c.actorId) throw new MistCommandError('FORBIDDEN', '仅申请人可撤回付款申请', 403);
       if (request.state !== 'pending' && request.state !== 'approved') fail(request.state === 'paid' ? '已付款的申请不能撤回；如登记有误请冲回付款' : '该申请已结束', 'PRECONDITION');
       request.state = 'cancelled'; request.cancelled = { at: c.now, actor: c.actorName, reason: text(p.reason, '撤回原因', true, 500) };
       event(root, c, request.id, `撤回付款申请 ${request.code}`);
       return { id: request.id };
     }
     case 'payable.payment.reverse': {
-      if (!c.actorId) fail('需要真实账号', 'FORBIDDEN');
+      if (!c.actorId?.trim()) fail('需要真实账号', 'FORBIDDEN');
       const payment = s.payments.find(x => x.id === text(p.supplierPaymentId, '供应商付款')) || fail('供应商付款不存在', 'NOT_FOUND');
       if (paymentReversed(root, payment.id)) fail(`${payment.code} 已冲回`, 'PRECONDITION');
       if (payment.purpose === 'prepayment' && payment.purchaseId && purchasePrepaidMinor(root, payment.purchaseId) - mistMoneyMinor(payment.amount) < purchasePrepaymentAppliedMinor(root, payment.purchaseId) + purchasePrepaymentMovedOutMinor(root, payment.purchaseId)) fail(`${payment.code} 的预付款已被结算抵扣、退款或转抵，请先冲回相关记录再冲回付款`, 'PRECONDITION');
@@ -1463,7 +1467,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       return { id: rid };
     }
     case 'payable.allocation.reverse': {
-      if (!c.actorId) fail('需要真实账号', 'FORBIDDEN');
+      if (!c.actorId?.trim()) fail('需要真实账号', 'FORBIDDEN');
       const a = s.allocations.find(x => x.id === text(p.allocationId, '付款分配')) || fail('付款分配不存在', 'NOT_FOUND');
       if (paymentReversed(root, a.supplierPaymentId)) fail('所属付款已冲回，不能单独冲回该分配', 'PRECONDITION');
       if (allocationReversed(root, a.id)) fail('该分配已冲回', 'PRECONDITION');
@@ -1474,7 +1478,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       return { id: rid };
     }
     case 'payable.settlement.submit': {
-      if (!c.actorId) fail('无法识别提交人', 'FORBIDDEN');
+      if (!c.actorId?.trim()) fail('无法识别提交人', 'FORBIDDEN');
       const po = (root.fulfillment?.purchases || []).find(x => x.id === text(p.purchaseId, '来源合同')) || fail('来源合同不存在', 'NOT_FOUND');
       if (po.state !== 'approved') fail(`${po.code} 尚未批准，不能结算`, 'PRECONDITION');
       if (confirmedSettlements(root, po.id).some(x => x.final)) fail(`${po.code} 已完成最终结算；如需更正请由财务冲回最终结算`, 'PRECONDITION');
@@ -1536,7 +1540,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
     case 'payable.settlement.cancel': {
       const st = s.settlements.find(x => x.id === text(p.id, '结算')) || fail('结算不存在', 'NOT_FOUND');
       if (st.state !== 'pending') fail('只有待复核的结算可以撤回', 'PRECONDITION');
-      if (!c.actorId || st.submitterId !== c.actorId) fail('只有提交人可以撤回结算', 'FORBIDDEN');
+      if (!c.actorId?.trim() || st.submitterId !== c.actorId) fail('只有提交人可以撤回结算', 'FORBIDDEN');
       st.state = 'cancelled'; st.cancelled = { at: c.now, actor: c.actorName, reason: text(p.reason, '撤回原因', true, 500) };
       event(root, c, st.id, `撤回结算 ${st.code}`);
       return { id: st.id };
@@ -1544,7 +1548,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
     case 'payable.settlement.return': {
       const st = s.settlements.find(x => x.id === text(p.id, '结算')) || fail('结算不存在', 'NOT_FOUND');
       if (st.state !== 'pending') fail('结算已处理或已撤回', 'CONFLICT');
-      if (!c.actorId || st.submitterId === c.actorId) fail('不能复核本人提交的结算', 'FORBIDDEN');
+      if (!c.actorId?.trim() || st.submitterId === c.actorId) fail('不能复核本人提交的结算', 'FORBIDDEN');
       st.state = 'returned'; st.returned = { at: c.now, actor: c.actorName, reason: text(p.reason, '退回原因', true, 500) };
       event(root,c,st.id,`退回结算 ${st.code}：${st.returned.reason}`,[st.submitterId,...notificationOwners(root,'procurement',st.purchaseId)]);
       return { id: st.id };
@@ -1552,7 +1556,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
     case 'payable.settlement.confirm': {
       const st = s.settlements.find(x => x.id === text(p.id, '结算')) || fail('结算不存在', 'NOT_FOUND');
       if (st.state !== 'pending') fail('结算已处理或已撤回', 'CONFLICT');
-      if (!c.actorId || st.submitterId === c.actorId) fail('不能复核本人提交的结算', 'FORBIDDEN');
+      if (!c.actorId?.trim() || st.submitterId === c.actorId) fail('不能复核本人提交的结算', 'FORBIDDEN');
       if (st.final && confirmedSettlements(root, st.purchaseId).some(x => x.final)) fail(`${st.purchaseCode} 已有最终结算`, 'CONFLICT');
       const po = (root.fulfillment?.purchases || []).find(x => x.id === st.purchaseId) || fail('来源合同不存在', 'NOT_FOUND');
       assertSettlementReceiptsCounted(root, st.receiptIds);
@@ -1601,7 +1605,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       return { id: st.id };
     }
     case 'payable.settlement.reverse': {
-      if (!c.actorId) fail('需要真实账号', 'FORBIDDEN');
+      if (!c.actorId?.trim()) fail('需要真实账号', 'FORBIDDEN');
       const st = s.settlements.find(x => x.id === text(p.id, '结算')) || fail('结算不存在', 'NOT_FOUND');
       if (st.state !== 'confirmed') fail('只有已确认的结算可以冲回', 'PRECONDITION');
       if (settlementInvoicedMinor(root, st.id) > 0) fail(`${st.code} 已关联供应商票据，请先作废关联票据再冲回结算`, 'PRECONDITION');
@@ -1673,7 +1677,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       return { id: bill.id };
     }
     case 'payable.deduction.register': {
-      if (!c.actorId) fail('需要真实账号', 'FORBIDDEN');
+      if (!c.actorId?.trim()) fail('需要真实账号', 'FORBIDDEN');
       const recoveryId = text(p.recoveryId, '工厂追偿'), bill = s.bills.find(b => b.id === text(p.billId, '应付票据')) || fail('应付票据不存在', 'NOT_FOUND');
       let claim: ClaimLike | undefined, recovery: NonNullable<ClaimLike['coordination']>['recoveries'][number] | undefined;
       for (const row of claimsOf(root)) { const r = row.coordination?.recoveries.find(x => x.id === recoveryId); if (r) { claim = row; recovery = r; break; } }
@@ -1706,7 +1710,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       return { id };
     }
     case 'payable.deduction.reverse': {
-      if (!c.actorId) fail('需要真实账号', 'FORBIDDEN');
+      if (!c.actorId?.trim()) fail('需要真实账号', 'FORBIDDEN');
       const d = s.deductions.find(x => x.id === text(p.id, '索赔扣款')) || fail('索赔扣款不存在', 'NOT_FOUND');
       if (d.reversed) fail(`${d.code} 已冲回`, 'PRECONDITION');
       const claim = claimsOf(root).find(x => x.id === d.claimId), recovery = claim?.coordination?.recoveries.find(r => r.id === d.recoveryId);
@@ -1772,7 +1776,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
     }
     case 'payable.prepayment.refund':
     case 'payable.prepayment.transfer': {
-      if (!c.actorId) fail('需要真实账号', 'FORBIDDEN');
+      if (!c.actorId?.trim()) fail('需要真实账号', 'FORBIDDEN');
       const po = (root.fulfillment?.purchases || []).find(x => x.id === text(p.purchaseId, '来源合同')) || fail('来源合同不存在', 'NOT_FOUND');
       if (po.state !== 'cancelled' && !confirmedSettlements(root, po.id).some(x => x.final)) fail(`${po.code} 还没有已确认的最终结算，也未取消；剩余预付须在最终结算或合同取消后才能退款或转抵`, 'PRECONDITION');
       const available = purchasePrepaymentAvailableMinor(root, po.id), amount = minor(p.amount, command.type === 'payable.prepayment.refund' ? '退款金额' : '转抵金额');
@@ -1812,7 +1816,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       return { id };
     }
     case 'payable.prepayment.reverse': {
-      if (!c.actorId) fail('需要真实账号', 'FORBIDDEN');
+      if (!c.actorId?.trim()) fail('需要真实账号', 'FORBIDDEN');
       const m = s.prepaymentMoves.find(x => x.id === text(p.id, '剩余预付处理')) || fail('剩余预付处理记录不存在', 'NOT_FOUND');
       if (m.reversed) fail(`${m.code} 已冲回`, 'PRECONDITION');
       if (m.kind === 'transfer' && m.targetPurchaseId && purchasePrepaymentAvailableMinor(root, m.targetPurchaseId) < mistMoneyMinor(m.amount)) fail(`${m.targetPurchaseCode} 已使用转入的预付（结算抵扣、退款或再转出），请先冲回这些记录`, 'PRECONDITION');
@@ -1825,7 +1829,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
     }
     case 'payable.payment.backfill': {
       // 系统上线前已付、没有付款申请的款：按凭证补登到付款计划的对应一期，不再补走审批，留操作人记录；错了可冲回付款。
-      if (!c.actorId) fail('需要真实账号', 'FORBIDDEN');
+      if (!c.actorId?.trim()) fail('需要真实账号', 'FORBIDDEN');
       const plan = s.plans.find(x => x.id === text(p.planId, '付款计划')) || fail('付款计划不存在', 'NOT_FOUND');
       if (plan.state !== 'active') fail(`${plan.code} 已取消`, 'PRECONDITION');
       const po = (root.fulfillment?.purchases || []).find(x => x.id === plan.purchaseId) || fail('来源合同不存在', 'NOT_FOUND');
@@ -1857,7 +1861,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       return { id };
     }
     case 'payable.payment.plan': {
-      if (!c.actorId) fail('需要真实账号', 'FORBIDDEN');
+      if (!c.actorId?.trim()) fail('需要真实账号', 'FORBIDDEN');
       const payment = s.payments.find(x => x.id === text(p.supplierPaymentId, '供应商付款')) || fail('供应商付款不存在', 'NOT_FOUND');
       if (payment.requestId || payment.backfill) fail('按申请付款或历史补登的付款已随申请 / 补登对应计划', 'PRECONDITION');
       if (paymentReversed(root, payment.id)) fail(`${payment.code} 已冲回`, 'PRECONDITION');
@@ -1886,7 +1890,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
     }
     case 'payable.purchase.cancel': {
       // 合同未执行即取消：没有收货、结算、票据和在途付款申请；已付预付须选择让工厂退款或转抵到其他合同。
-      if (!c.actorId) fail('需要真实账号', 'FORBIDDEN');
+      if (!c.actorId?.trim()) fail('需要真实账号', 'FORBIDDEN');
       const po = (root.fulfillment?.purchases || []).find(x => x.id === text(p.purchaseId, '采购合同')) || fail('采购合同不存在', 'NOT_FOUND');
       if (hasMaterialAtFactory(root, po.id)) fail('已有物料交给该加工分支，请先按原交接退回', 'PRECONDITION');
       if (po.state === 'draft' || po.state === 'rejected') {
@@ -1934,7 +1938,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       if (payment.purpose === 'prepayment') fail('预付款等结算确认后抵扣，不能直接分配到票据', 'PRECONDITION');
       if (payment.purpose === 'settlement') fail('按结算先付的款等票据关联结算后自动抵扣，不能直接分配', 'PRECONDITION');
       if (!Array.isArray(p.allocations) || !p.allocations.length) fail('请选择要分配的票据');
-      const applied = allocate(root, c, payment, p.allocations, true);
+      const applied = allocate(root, c, payment, p.allocations);
       event(root, c, payment.id, `分配付款 ${payment.code} 到 ${applied} 张票据`);
       return { id: payment.id, applied };
     }

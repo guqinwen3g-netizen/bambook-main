@@ -2363,6 +2363,30 @@ describe('Wave 154 BE Pack A: 应付资金守恒、跨月关联保护与状态�
     const values = amounts.map((_, idx) => credits.get(`b-cap-${idx + 1}`) ?? 0);
     expect(values.every(v => v >= 0)).toBe(true);
     expect(values.reduce((a, b) => a + b, 0)).toBe(3);
+
+    // 累积比例分摊消除末行正向尾差：total=600分、applied=596分、6×100分，末票 bill.link 不误拒且每张 ≤ 100 分
+    const sTail = structuredClone(state);
+    sTail.payables!.settlements = [{
+      id: 'st-tail', code: 'ST-TAIL', purchaseId: po1.id, purchaseCode: po1.code,
+      supplierId: po1.supplierId, supplier: po1.supplier, currency: 'CNY', unit: '米', price: 1,
+      receiptIds: [], quantity: 6, rejected: 0, amount: 6, final: true, disputes: [], note: '', fileIds: [],
+      state: 'confirmed', submitterId: 'sales', submittedBy: '业务员', submittedAt: '2026-10-10T00:00:00.000Z',
+      confirmation: { actorId: 'fin', actor: '财务-林', at: '2026-10-11T00:00:00.000Z', suggestedPrepayment: 5.96, prepaymentApplied: 5.96, adjustReason: '', note: '' },
+    }];
+    sTail.payables!.bills = Array.from({ length: 6 }, (_, idx) => ({
+      id: `b-tail-${idx + 1}`, code: `AP-TAIL-${idx + 1}`, supplierId: po1.supplierId, supplier: po1.supplier,
+      invoiceNo: `TAIL-${idx + 1}`, invoiceDate: today, currency: 'CNY', amount: 1, taxAmount: 0, taxRate: '0%',
+      lines: [idx < 5
+        ? { purchaseId: po1.id, purchaseCode: po1.code, kind: 'material' as const, amount: 1, settlementId: 'st-tail', settlementCode: 'ST-TAIL' }
+        : { purchaseId: po1.id, purchaseCode: po1.code, kind: 'material' as const, amount: 1, awaitingSettlement: true }],
+      terms: [], due: today, dueBasis: '月结', fileIds: [], note: '', state: 'open' as const,
+      registeredAt: `2026-10-14T0${idx}:00:00.000Z`, registeredBy: '财务-林',
+    }));
+    const linkedTail = applyMistCommand(sTail, { type: 'payable.bill.link', payload: { id: 'b-tail-6', links: [{ purchaseId: po1.id, settlementId: 'st-tail' }] } }, ctx('财务-林', '2026-10-14T09:00:00.000Z')).state;
+    const tailCredits = settlementCreditsMinor(linkedTail, 'st-tail');
+    const tailVals = Array.from({ length: 6 }, (_, idx) => tailCredits.get(`b-tail-${idx + 1}`) ?? 0);
+    expect(tailVals.every(v => v >= 0 && v <= 100)).toBe(true);
+    expect(tailVals.reduce((a, b) => a + b, 0)).toBe(596);
   });
 
   it('[P0-2/P0-3] 暂挂票按 linkedAt 排序不抢历史已结账月票据抵扣；bill.void/bill.link 保护已结账历史票据与跨票超付回滚', () => {
@@ -2457,6 +2481,16 @@ describe('Wave 154 BE Pack A: 应付资金守恒、跨月关联保护与状态�
     };
     expectForbidden({ type: 'payable.payment.reverse', payload: { supplierPaymentId: 'x', reason: 'r' } });
     expectForbidden({ type: 'payable.allocation.reverse', payload: { allocationId: 'x', reason: 'r' } });
+    const blankActor: MistContext = { ...ctx('匿名'), actorId: '   ' };
+    for (const cmd of [
+      { type: 'payable.payment.reverse', payload: { supplierPaymentId: 'x', reason: 'r' } },
+      { type: 'payable.allocation.reverse', payload: { allocationId: 'x', reason: 'r' } },
+    ]) {
+      let caught: unknown;
+      try { applyPayablesCommand(structuredClone(state), cmd as any, blankActor); } catch (e) { caught = e; }
+      expect(caught).toBeInstanceOf(MistCommandError);
+      expect((caught as MistCommandError).code).toBe('FORBIDDEN');
+    }
 
     // [P1-6] bill 付款冲回：票据被索赔扣款占用导致可申请额度不足时，原申请转为 cancelled 而非悬空 approved
     let s = run(state, bill(po1.supplierId, [{ purchaseId: po1.id, amount: 1000 }], { invoiceNo: 'REV-BILL-1' })).state;
@@ -2495,6 +2529,17 @@ describe('Wave 154 BE Pack A: 应付资金守恒、跨月关联保护与状态�
     expect(() => applyPayablesCommand(sAlloc, { type: 'payable.payment.allocate', payload: { supplierPaymentId: 'sp-unalloc', allocations: [{ billId: ba.id, amount: 400 }] } }, ctx('财务-林'))).toThrow('扣除待付申请');
     expect(applyPayablesCommand(sAlloc, { type: 'payable.payment.allocate', payload: { supplierPaymentId: 'sp-unalloc', allocations: [{ billId: ba.id, amount: 300 }] } }, ctx('财务-林')).applied).toBe(1);
 
+    // [P1-7] payable.payment.register 亦须扣除同票其他在途申请锁定额度
+    let sReg = run(state, bill(po1.supplierId, [{ purchaseId: po1.id, amount: 600 }], { invoiceNo: 'REG-LOCK-1' })).state;
+    const br = payableBills(sReg, today)[0];
+    const r1 = as('业务-王', sReg, { type: 'payable.request.submit', payload: { purpose: 'bill', supplierId: po1.supplierId, currency: 'CNY', lines: [{ billId: br.id, amount: 400 }], reason: 'R1' } });
+    sReg = review(r1.state, String(r1.result.id)).state;
+    const r2 = as('业务-王', sReg, { type: 'payable.request.submit', payload: { purpose: 'bill', supplierId: po1.supplierId, currency: 'CNY', lines: [{ billId: br.id, amount: 200 }], reason: 'R2' } });
+    sReg = review(r2.state, String(r2.result.id)).state;
+    // 注入索赔扣款 100 -> open = 500，付 R1(400) 扣除 R2(200) 后仅剩 300，必须拦截
+    sReg.payables!.deductions!.push({ id: 'dd-reg-lock', code: 'DD-RL', supplierId: po1.supplierId, supplier: po1.supplier, currency: 'CNY', amount: 100, claimId: 'cl', claimCode: 'CL', recoveryId: 'rc', billId: br.id, billCode: br.code, reference: 'DN', note: '', at: today + 'T00:00:00.000Z', actor: '财务-林' });
+    expect(() => as('财务-林', sReg, { type: 'payable.payment.register', payload: { requestId: r1.result.id, date: today, amount: 400, reference: 'PAY-RL-400', allocations: [{ billId: br.id, amount: 400 }] } })).toThrow('扣除待付申请');
+
     // [P1-13] 追偿扣款跨供应商不回显他供应商名
     (sAlloc as any).platform = { claims: [{ id: 'cl-sec', code: 'CLM-SEC', state: 'Open', coordination: { recoveries: [{ id: 'rec-sec', supplierId: 'other-sup', supplierName: '敏感他厂名', currency: 'CNY', state: 'Agreed', method: 'deduction', agreed: 100, events: [] }] } }] };
     let secMsg = '';
@@ -2502,15 +2547,25 @@ describe('Wave 154 BE Pack A: 应付资金守恒、跨月关联保护与状态�
     expect(secMsg).toContain('不是追偿工厂');
     expect(secMsg).not.toContain('敏感他厂名');
 
-    // [P2-15] paymentRequestRate 校验 isCalendarDay
+    // [P2-15] paymentRequestRate 校验 isCalendarDay（含 CNY 非空日期）
     expect(() => paymentRequestRate(state, 'USD', '2026-02-30')).toThrow('申请日期格式无效');
     expect(() => paymentRequestRate(state, 'USD', 'not-a-date')).toThrow('申请日期格式无效');
+    expect(() => paymentRequestRate(state, 'CNY', '2026-02-30')).toThrow('申请日期格式无效');
+    expect(paymentRequestRate(state, 'CNY', '').rate).toBe('1');
 
-    // [P1-10] classify 拒绝缺失/非有限税额票据转为 vat-special（显式 0 仍受现有测试契约保护）
+    // [P1-10] classify 拒绝缺失/非有限/负数/超精度/超票额税额票据转为 vat-special（显式 0 仍受现有测试契约保护）
     const sTax = structuredClone(sAlloc);
     sTax.files.push({ id: 'vat-cls', name: 'vat.pdf', mimeType: 'application/pdf', size: 10, storageKey: 'k/vat-cls', createdAt: today + 'T00:00:00Z' });
-    (sTax.payables!.bills[0] as any).taxAmount = undefined;
-    expect(() => applyPayablesCommand(sTax, { type: 'payable.bill.classify', payload: { id: ba.id, invoiceType: 'vat-special', fileIds: ['vat-cls'], reason: '补录专票' } }, ctx('财务-林'))).toThrow('明确填写税额');
+    for (const [badTax, msg] of [
+      [undefined, '明确填写税额'],
+      [-1, '最多两位小数'],
+      [1.234, '最多两位小数'],
+      [1000.01, '不能大于价税合计'],
+    ] as const) {
+      const sBad = structuredClone(sTax);
+      (sBad.payables!.bills[0] as any).taxAmount = badTax;
+      expect(() => applyPayablesCommand(sBad, { type: 'payable.bill.classify', payload: { id: ba.id, invoiceType: 'vat-special', fileIds: ['vat-cls'], reason: '补录专票' } }, ctx('财务-林'))).toThrow(msg);
+    }
   });
 
   it('[P1-9] 预付退款日期下界按来源 FIFO 校验（不误拦早先直付，禁止倒签转入资金）与 purchase.cancel 拦截待转抵目标引用', () => {
