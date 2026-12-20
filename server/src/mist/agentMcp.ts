@@ -278,10 +278,20 @@ const safeToolName = (raw: unknown): string =>
     ? raw
     : '';
 const MAX_ECHO_LENGTH = 64;
+const MAX_ECHO_LIST = 10;
 const sanitizeEcho = (raw: unknown): string => {
-  const text = typeof raw === 'string' ? raw : String(raw ?? '');
+  let text: string;
+  try {
+    text = typeof raw === 'string' ? raw : String(raw ?? '');
+  } catch {
+    return '[object]';
+  }
   const cleaned = text.replace(/[\x00-\x1f\x7f\u2028\u2029]+/g, ' ').trim();
   return cleaned.length > MAX_ECHO_LENGTH ? `${cleaned.slice(0, MAX_ECHO_LENGTH)}…` : cleaned;
+};
+const formatEchoList = (items: string[]): string => {
+  const shown = items.slice(0, MAX_ECHO_LIST).map(sanitizeEcho).join('、');
+  return items.length > MAX_ECHO_LIST ? `${shown} 等 ${items.length} 项` : shown;
 };
 function exactArgs(name: string, args: Record<string, unknown>) {
   const allowed = TOOL_ALLOWED_KEYS.get(name);
@@ -297,7 +307,7 @@ function exactArgs(name: string, args: Record<string, unknown>) {
       .map(key => (table && own(table, key) ? `${key}→${table[key]}` : ''))
       .filter(Boolean);
     const hintSuffix = hints.length ? `（常见替换：${hints.join('，')}）` : '';
-    throw new ToolInputError(`参数名不被接受：${unknown.map(sanitizeEcho).join('、')}；${displayName || '该工具'} 只允许：${list}${hintSuffix}`);
+    throw new ToolInputError(`参数名不被接受：${formatEchoList(unknown)}；${displayName || '该工具'} 只允许：${list}${hintSuffix}`);
   }
 }
 function deepFreeze<T>(value: T, seen = new WeakSet<object>()): T {
@@ -526,7 +536,7 @@ function commandOf(args: Record<string, unknown>) {
   const command = args.command;
   if (!isPlainObject(command)) throw new ToolInputError('command 需要 type 和 payload 对象，例如 {"type":"order.create","payload":{...}}；请先用 bambook_commands 查询');
   const extra = Object.keys(command).filter(key => key !== 'type' && key !== 'payload');
-  if (extra.length) throw new ToolInputError(`command 不接受字段：${extra.map(sanitizeEcho).join('、')}；command 只允许 type 和 payload，请把业务参数放进 command.payload`);
+  if (extra.length) throw new ToolInputError(`command 不接受字段：${formatEchoList(extra)}；command 只允许 type 和 payload，请把业务参数放进 command.payload`);
   if (typeof command.type !== 'string' || !isPlainObject(command.payload)) throw new ToolInputError('command 需要字符串 type 和对象 payload；请用 bambook_commands(prefix="...") 查看准确结构');
   if (command.type.length > MAX_COMMAND_TYPE_LENGTH) throw new ToolInputError(`command.type 长度不能超过 ${MAX_COMMAND_TYPE_LENGTH} 字符`);
   if (!COMMANDS.has(command.type)) {

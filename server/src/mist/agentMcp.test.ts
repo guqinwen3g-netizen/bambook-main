@@ -2041,22 +2041,41 @@ describe('Wave 31 MCP Streamable HTTP 协议兼容、批量请求、会话关闭
     expect(extraKeyRes.result.content[0].text).not.toContain('z'.repeat(80));
     expect(extraKeyRes.result.content[0].text).toContain('…');
 
-    // console.error also sanitizes invalid tool name when an internal TypeError happens.
+    // console.error also sanitizes invalid tool name when an internal TypeError happens inside callTool.
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
-      await handleMcpMessage(
-        {
-          getForAgent: vi.fn().mockRejectedValueOnce(new TypeError('internal')),
-        } as unknown as McpRepository,
+      let reads = 0;
+      const throwingArgs: Record<string, unknown> = {};
+      Object.defineProperty(throwingArgs, 'boom', {
+        enumerable: true,
+        get() {
+          if (++reads >= 2) throw new TypeError('internal getter boom');
+          return 'ok';
+        },
+      });
+      const internalErrRes = await handleMcpMessage(
+        repo,
         actor,
-        { jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'bad\nname', arguments: {} } },
+        { jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'bad\nname', arguments: throwingArgs } },
         () => 'err',
-      );
-      for (const call of errSpy.mock.calls) {
-        expect(String(call[1] ?? '')).not.toContain('bad\nname');
-      }
+      ) as any;
+      expect(internalErrRes.result.isError).toBe(true);
+      expect(errSpy).toHaveBeenCalledTimes(1);
+      expect(errSpy.mock.calls[0][1]).toBe('[invalid]');
     } finally {
       errSpy.mockRestore();
     }
+
+    // More than 10 extra keys are capped with count suffix.
+    const manyExtra = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`extra_${i}`, i]));
+    const manyRes = await handleMcpMessage(
+      repo,
+      actor,
+      { jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'bambook_preview', arguments: { workspaceId: 'ws', command: { type: 'order.create', payload: {}, ...manyExtra } } } },
+      () => 'err',
+    ) as any;
+    expect(manyRes.result.isError).toBe(true);
+    expect(manyRes.result.content[0].text).toContain('等 12 项');
+    expect(manyRes.result.content[0].text).not.toContain('extra_11');
   });
 });

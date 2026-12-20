@@ -207,4 +207,13 @@ describe('department tenant isolation and atomic retire (B1)', () => {
     await runWithCompanyContext('company-a', () => retireOrganizationDepartment(orderDb.prisma, 'target-a', { targetDepartmentId: 'dept-a' }));
     expect(callOrder).toEqual(['dept:dept-a', 'dept:target-a', 'team:move']);
   });
+
+  it('re-checks resource counts after locking an empty department and rolls back with 409 if resources appeared concurrently', async () => {
+    const raceDb = tenantDb();
+    let teamCalls = 0;
+    raceDb.tx.team.count.mockImplementation(async () => (++teamCalls === 1 ? 0 : 1));
+    await expect(runWithCompanyContext('company-a', () => retireOrganizationDepartment(raceDb.prisma, 'dept-a', {}))).rejects.toMatchObject({ status: 409 });
+    expect(raceDb.tx.department.updateMany).toHaveBeenCalledTimes(1);
+    expect(raceDb.tx.team.count).toHaveBeenCalledTimes(2);
+  });
 });
