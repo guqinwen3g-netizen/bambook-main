@@ -1,4 +1,5 @@
 import {shipmentReceivableDueCondition} from './mistTradeTerms';
+import {isDomesticOrder} from './mistDomesticTrade';
 import {notifyMist} from './mistNotifications';
 import { isCreditApplicationActive, isDomesticShipmentPure, marketLineAmount, marketSum, platformCreditAppliedMinor } from './mistWorkspacePure';
 export { isCreditApplicationActive, platformCreditAppliedMinor } from './mistWorkspacePure';
@@ -42,9 +43,9 @@ export type PlatformEmployee={id:string;name:string;department:string;position:s
 export type PlatformClaimDisposition={id:string;kind:'Allowance'|'ReturnRefund'|'Replace'|'Repair';amount:number;quantity:number;unit:string;returnDisposition:'Scrap'|'Replace'|'Repair'|'';basis:string;fileIds:string[];state:'Draft'|'pending'|'approved'|'rejected'|'Executed'|'Cancelled';requesterId?:string;reviewerId?:string;submittedAt?:string;decisionNote?:string;reviewDecision?:'approved'|'rejected';decidedById?:string;decidedBy?:string;decidedAt?:string;cancelledAt?:string;cancelReason?:string;snapshot?:string;reviewFileIds?:string[];sourceLineId?:string;sourceProductionId?:string;goodsSource?:PlatformClaimGoodsSource;creditNoteId?:string;goodsId?:string;replacementOrderId?:string;replacementShipments?:Array<{shipmentId:string;code:string;quantity:number;departedAt:string}>;supersedesId?:string;supersededById?:string};
 export type PlatformClaim={id:string;code:string;orderId:string;invoiceId:string;problem:string;fileIds:string[];state:'Registered'|'Processing'|'Closed'|'Cancelled';cancelReason?:string;createdAt:string;dispositions:PlatformClaimDisposition[];coordination?:ClaimCoordination};
 export type PlatformCredit={id:string;code:string;claimId:string;dispositionId:string;customerId:string;currency:string;amount:number;createdAt:string;schemaVersion?:1;sourceInvoiceId?:string;originalAmount?:number;currentAmount?:number;currentVersionId?:string;sourceVersions?:PlatformCreditSourceVersion[];printVersions?:MistCreditPrintVersion[]};
-export type PlatformCreditApplication={id:string;creditId:string;invoiceId?:string;paymentId?:string;amount:number;at:string;actor:string};
+export type PlatformCreditApplication={id:string;creditId:string;invoiceId?:string;paymentId?:string;amount:number;at:string;actor:string;actorId?:string};
 export type PlatformClaimGoods={id:string;claimId:string;dispositionId:string;orderId:string;quantity:number;unit:string;destination:'Scrap'|'Replace'|'Repair';source?:PlatformClaimGoodsSource;returnReceiptId?:string;receivedQuantity?:number;repairs?:ClaimRepairJob[];repairDispatches?:ClaimRepairDispatch[];state:'AwaitingReturn'|'PartiallyReceived'|'Received'|'Scrapped'|'Repairing'|'Ready'|'Dispatched'|'HandedBack';events:Array<{at:string;actor:string;action:string;basis:string;fileIds:string[]}>};
-export type PlatformState={invoiceDrafts:PlatformInvoiceDraft[];boms:PlatformBom[];pricing:PlatformPricing[];risks:PlatformRisk[];employees:PlatformEmployee[];claims:PlatformClaim[];credits:PlatformCredit[];creditApplications:PlatformCreditApplication[];claimGoods:PlatformClaimGoods[];assistantDrafts:Array<{id:string;title:string;content:string;orderId:string;createdAt:string;ownerId?:string}>;
+export type PlatformState={invoiceDrafts:PlatformInvoiceDraft[];boms:PlatformBom[];pricing:PlatformPricing[];risks:PlatformRisk[];employees:PlatformEmployee[];claims:PlatformClaim[];credits:PlatformCredit[];creditApplications:PlatformCreditApplication[];claimGoods:PlatformClaimGoods[];assistantDrafts:Array<{id:string;title:string;content:string;orderId:string;createdAt:string;ownerId?:string;createdById?:string}>;
  /** 定价标准参数版本，只追加不改写。 */
  pricingParams:PricingParamVersion[];
  /** 本公司私密：常用原料参考单价表。 */
@@ -93,6 +94,28 @@ export function isBomOrderTerminated(order:Pick<MistState['orders'][number],'gov
 export function platformBusinessDate(instant:string|Date){return mistBusinessDate(instant);}
 export function createPlatformState(_context:MistContext,_rootState:MistState):PlatformState{return {invoiceDrafts:[],boms:[],pricing:[],risks:[],employees:[],claims:[],credits:[],creditApplications:[],claimGoods:[],assistantDrafts:[],pricingParams:[],fabricCostMaterials:[],fabricCostStandards:[],fabricCostSnapshots:[]};}
 export const MAX_FABRIC_COST_SNAPSHOTS=500;
+export const MAX_ASSISTANT_DRAFTS_PER_USER=50;
+export const MAX_ASSISTANT_DRAFTS=2000;
+export const MAX_PLATFORM_BOMS=5000;
+export const MAX_PLATFORM_PRICING=5000;
+export const MAX_EMPLOYEE_HISTORY=500;
+function referencedFabricCostFiberKeys(std:Pick<FabricCostStandard,'baseFeeMatrix'|'specialBlendAddons'|'orderTiers'>):string[]{
+ const keys=new Set<string>();
+ for(const k of std.baseFeeMatrix?.primaryFiberKeys??[]){const n=k.trim().toLowerCase();if(n)keys.add(n);}
+ for(const r of std.specialBlendAddons??[]){const p=r.primaryFiberKey?.trim().toLowerCase(),s=r.secondaryFiberKey?.trim().toLowerCase();if(p)keys.add(p);if(s)keys.add(s);}
+ for(const t of std.orderTiers??[]){for(const k of Object.keys(t.specialFiberYieldFactors??{})){const n=k.trim().toLowerCase();if(n)keys.add(n);}}
+ return [...keys];
+}
+function fabricCostStandardGroupKey(std:Pick<FabricCostStandard,'supplierId'|'supplierName'>):string{
+ const sid=typeof std.supplierId==='string'?std.supplierId.trim():'';
+ const sname=typeof std.supplierName==='string'?std.supplierName.trim():'';
+ return sid?`id:${sid}`:`name:${sname}`;
+}
+function assertFabricCostStandardMaterialsExist(p:PlatformState,std:Pick<FabricCostStandard,'supplierName'|'version'|'baseFeeMatrix'|'specialBlendAddons'|'orderTiers'>){
+ const existingKeys=new Set((p.fabricCostMaterials??[]).map(m=>m.fiberKey.trim().toLowerCase()));
+ const missing=referencedFabricCostFiberKeys(std).filter(k=>!existingKeys.has(k));
+ if(missing.length)fail(`核价标准「${std.supplierName} V${std.version}」引用的原料（${missing.join('、')}）不存在，请先补齐原料参考单价后再启用`,'PRECONDITION');
+}
 function fabricCostStandardDefinitionKey(std:Pick<FabricCostStandard,'supplierId'|'supplierName'|'effectiveFrom'|'orderTiers'|'baseFeeMatrix'|'weightRules'|'selvedgeTextFee'|'seriesAddons'|'specialBlendAddons'|'finishAddons'>){
  return stableJson({
   supplierId:std.supplierId??'',
@@ -157,7 +180,7 @@ function projectFabricCostCalcInput(raw:FabricCostCalcInput,result:ReturnType<ty
 }
 function fail(message:string,code='VALIDATION'):never{throw new MistCommandError(code,message);}
 function text(v:unknown,label:string,required=true,max=4000){if(typeof v!=='string'||v.length>max||(required&&!v.trim()))fail(label+'未填写或格式无效');return (v as string).trim();}
-function day(v:unknown){const s=text(v,'日期');if(!/^\d{4}-\d{2}-\d{2}$/.test(s)||!Number.isFinite(Date.parse(s+'T00:00:00Z'))||!isCalendarDay(s))fail('日期无效');return s;}
+function day(v:unknown,label='日期'){const s=text(v,label);if(!/^\d{4}-\d{2}-\d{2}$/.test(s)||!Number.isFinite(Date.parse(s+'T00:00:00Z'))||!isCalendarDay(s))fail(label+'无效');return s;}
 function item<T extends{id:string}>(rows:T[],id:string,label:string){const row=rows.find(r=>r.id===id);if(!row)fail(label+'不存在','NOT_FOUND');return row!;}
 function money(v:number,positive=false){const n=mistMoneyMinor(v);if(positive&&n<=0)fail('金额必须大于零');return n/100;}
 function dec(v:number,label:string,positive=false){if(typeof v!=='number'||!Number.isFinite(v)||v<0||(positive&&v===0)||!/^\d{1,9}(\.\d{1,4})?$/.test(String(v)))fail(label+'须为最多四位小数的非负数');return BigInt(Math.round(v*10000));}
@@ -352,11 +375,11 @@ function claimDraftValues(root:Root,v:PlatformClaimDispositionInput):PlatformCla
 }
 export function getPlatformReviews(root:Root):MistReviewTask[]{return[...getClaimReviews(root),...getRiskReviews(root as MistState)];}
 function getClaimReviews(root:Root):MistReviewTask[]{return(root.platform?.claims??[]).flatMap(claim=>claim.dispositions.filter(d=>d.submittedAt&&d.reviewerId&&d.requesterId&&d.snapshot&&!(d.state==='Cancelled'&&!d.reviewDecision)&&!(d.state==='pending'&&['Cancelled','Closed'].includes(claim.state))).map(d=>{const display=claimReviewDisplay(d.snapshot!);return {id:'claim:'+d.id,kind:'claim' as const,entityId:d.id,title:display.title,requesterId:d.requesterId!,reviewerIds:[d.reviewerId!],status:d.state==='pending'?'pending' as const:d.reviewDecision??(d.state==='rejected'||d.state==='Cancelled'?'rejected' as const:'approved' as const),submittedAt:d.submittedAt!,decision:d.state==='pending'?undefined:reviewDecision(d.decidedBy,d.decidedAt,d.decisionNote),requiredPermission:'aftersales:approve',fileIds:[...(d.reviewFileIds??d.fileIds)],target:{view:'claims',id:claim.id},details:[...(d.cancelReason?[{label:'\u64a4\u9500\u8bf4\u660e',value:d.cancelReason}]:[]),...display.details]};}));}
-export function applyPlatformCommand(root:Root,command:PlatformCommand,c:MistContext):MistCommandResult{if(!command||typeof command.type!=='string')fail('未知平台操作');platformCommandPermission(command);if(!isRecord(command.payload))fail('操作格式无效');const p=root.platform??(root.platform=createPlatformState(c,root));const v=command.payload;switch(command.type){
+export function applyPlatformCommand(root:Root,command:PlatformCommand,c:MistContext):MistCommandResult{if(!command||typeof command.type!=='string')fail('未知平台操作');platformCommandPermission(command);if(!isRecord(command.payload))fail('操作格式无效');const actorId=typeof c.actorId==='string'?c.actorId.trim():'';if(!actorId)fail('无法确认当前账号','PRECONDITION');const trimmedCtx:MistContext={...c,actorId};const p=root.platform??(root.platform=createPlatformState(trimmedCtx,root));const v=command.payload;switch(command.type){
 // 旧独立 CI 草稿 / 签发：页面已停用、不向 Agent 登记（scripts/gen-mist-command-catalog.mjs#AGENT_EXCLUDED_COMMANDS），保留以兼容历史草稿与既有开票校验。
-case'platform.invoice.save':{const v=command.payload;const owner=source(root,v.orderId);if(owner.replacementSource)fail('补发订单不生成客户应收');if(owner.governance?.contract.kind==='internal')fail('内部订单不生成销售发票');const row=v.id?item(p.invoiceDrafts,v.id,'发票草稿'):undefined;if(row?.state==='Issued')fail('已签发发票不可修改');const value={id:row?.id??c.id(),orderId:v.orderId,due:day(v.due),amount:money(v.amount,true),note:text(v.note,'说明',false),state:'Draft' as const,createdAt:row?.createdAt??c.now};if(row)Object.assign(row,value);else p.invoiceDrafts.unshift(value);return{id:value.id};}
-case'platform.invoice.issue':{const draft=item(p.invoiceDrafts,command.payload.id,'发票草稿');if(draft.state!=='Draft')fail('草稿已签发，请勿重复开票','CONFLICT');if(source(root,draft.orderId).replacementSource)fail('补发订单不生成客户应收');if(source(root,draft.orderId).governance?.contract.kind==='internal')fail('内部订单不生成销售发票');const order=assertMistOrderApproved(root,draft.orderId);const condition=shipmentReceivableDueCondition(order.governance?.contract);if(condition)fail(condition.kind==='letterOfCredit'?'信用证订单请从出运单据中心签发CI':'验收账期订单请从出运单据中心签发CI');const capProblem=orderInvoiceCapProblem(root as MistState,order,{amount:draft.amount});if(capProblem)fail(capProblem==='total'?'开票金额超过订单尚未开票金额':capProblem);const id=c.id(),code='CI-'+platformBusinessDate(c.now).slice(0,4)+'-'+id;root.invoices.push({id,code,orderId:order.id,order:order.code,customer:order.customer,due:draft.due,amount:draft.amount,open:draft.amount,currency:order.currency,issuedById:c.actorId,issuedAt:platformBusinessDate(c.now)});draft.state='Issued';draft.invoiceId=id;emit(root,c,'invoice',id,'签发商业发票 '+code);return{id,invoiceId:id};}
-case'platform.bom.save':{const v=command.payload;if(!Array.isArray(v.lines))fail('请填写1至200条物料');const old=v.id?item(p.boms,v.id,'BOM'):undefined;if(old&&old.state!=='Draft')fail('只有草稿BOM可以修改');
+case'platform.invoice.save':{const v=command.payload;const owner=source(root,v.orderId);if(owner.replacementSource)fail('补发订单不生成客户应收');if(owner.governance?.contract.kind==='internal')fail('内部订单不生成销售发票');if(isDomesticOrder(owner))fail('纯内销订单请通过国内发票流程开票');const row=v.id?item(p.invoiceDrafts,v.id,'发票草稿'):undefined;if(row?.state==='Issued')fail('已签发发票不可修改');const value={id:row?.id??c.id(),orderId:v.orderId,due:day(v.due,'到期日'),amount:money(v.amount,true),note:text(v.note,'说明',false),state:'Draft' as const,createdAt:row?.createdAt??c.now};if(row)Object.assign(row,value);else p.invoiceDrafts.unshift(value);return{id:value.id};}
+case'platform.invoice.issue':{const draft=item(p.invoiceDrafts,command.payload.id,'发票草稿');if(draft.state!=='Draft')fail('草稿已签发，请勿重复开票','CONFLICT');const draftOrder=source(root,draft.orderId);if(draftOrder.replacementSource)fail('补发订单不生成客户应收');if(draftOrder.governance?.contract.kind==='internal')fail('内部订单不生成销售发票');if(isDomesticOrder(draftOrder))fail('纯内销订单请通过国内发票流程开票');const order=assertMistOrderApproved(root,draft.orderId);const condition=shipmentReceivableDueCondition(order.governance?.contract);if(condition)fail(condition.kind==='letterOfCredit'?'信用证订单请从出运单据中心签发CI':'验收账期订单请从出运单据中心签发CI');const due=day(draft.due,'到期日'),issuedAt=platformBusinessDate(c.now);if(due<issuedAt)fail('到期日不能早于开票日期');const capProblem=orderInvoiceCapProblem(root as MistState,order,{amount:draft.amount});if(capProblem)fail(capProblem==='total'?'开票金额超过订单尚未开票金额':capProblem);const id=c.id(),code='CI-'+issuedAt.slice(0,4)+'-'+id;root.invoices.push({id,code,orderId:order.id,order:order.code,customerId:order.customerId,customer:order.customer,due,amount:draft.amount,open:draft.amount,currency:order.currency,issuedById:actorId,issuedAt});draft.state='Issued';draft.invoiceId=id;emit(root,trimmedCtx,'invoice',id,'签发商业发票 '+code);return{id,invoiceId:id};}
+case'platform.bom.save':{const v=command.payload;if(!Array.isArray(v.lines))fail('请填写1至200条物料');const old=v.id?item(p.boms,v.id,'BOM'):undefined;if(old&&old.state!=='Draft')fail('只有草稿BOM可以修改');if(!old&&p.boms.length>=MAX_PLATFORM_BOMS)fail(`BOM 记录已达上限（最多 ${MAX_PLATFORM_BOMS} 条），请联系管理员清理后再试`,'LIMIT_EXCEEDED');
  // Anchor: an order (optionally one of its lines), a product file, or a development version. At least one is required.
  const order=v.orderId?source(root,v.orderId):undefined,line=v.lineId?(root.orderLines.find(l=>l.id===v.lineId&&l.orderId===order?.id)||fail('订单条目不属于来源订单')):undefined;
  const product=v.productId?item(root.market.products,v.productId,'产品档案'):undefined,version=v.versionId?(root.versions.find(x=>x.id===v.versionId&&(!v.devId||x.devId===v.devId))||fail('开发版本不存在')):undefined;
@@ -376,6 +399,7 @@ case'platform.bom.save':{const v=command.payload;if(!Array.isArray(v.lines))fail
  if(old){delete old.lineId;delete old.productId;delete old.devId;delete old.versionId;delete old.unit;Object.assign(old,row);}else p.boms.unshift(row);return{id:row.id};}
 case'platform.bom.transition':{const v=command.payload,row=item(p.boms,v.id,'BOM');enumValue(v.state,['Confirmed','Archived'],'BOM状态');if(row.state==='Archived'||(v.state==='Confirmed'&&row.state!=='Draft'))fail('BOM状态转换无效');row.state=v.state;emit(root,c,'bom',row.id,'BOM状态 '+v.state);return{id:row.id};}
 case'platform.pricing.save':{const v=command.payload;
+ if(p.pricing.length>=MAX_PLATFORM_PRICING)fail(`定价试算记录已达上限（最多 ${MAX_PLATFORM_PRICING} 条），请联系管理员清理后再试`,'LIMIT_EXCEEDED');
  // Source: exactly one approved order or one quotation line. The quotation's family gives the standard parameters.
  const quote=v.quotationId?item(root.market.quotations,v.quotationId,'来源报价'):undefined,qline=quote?(quote.lines.find(l=>l.id===v.lineId)||fail('报价条目不存在')):undefined;
  if(!!v.orderId===!!quote)fail('请选择来源订单或来源报价条目之一');
@@ -414,7 +438,7 @@ case'platform.pricing.apply':{
  row.appliedAt=c.now;row.appliedBy=c.actorName;
  emit(root,c,'quotation',q.id,`按定价试算写入 ${line.style||line.name} 单价 ${price} ${q.currency}：${text(command.payload.note,'写入说明',true,500)}`);
  return{id:q.id};}
-case'platform.pricingParams.set':{const v=command.payload,family=enumValue(v.family,['garment','fabric'] as const,'板块'),profitMargin=normalizePricingPercent(v.profitMargin,PRICING_PARAM_MAX.profitMargin),commissionRate=normalizePricingPercent(v.commissionRate,PRICING_PARAM_MAX.commissionRate);if(profitMargin===null)fail(`标准成本加成率须为 0–${PRICING_PARAM_MAX.profitMargin} 之间的数字，最多两位小数`);if(commissionRate===null)fail(`标准佣金率须为 0–${PRICING_PARAM_MAX.commissionRate} 之间的数字，最多两位小数`);const effectiveFrom=day(v.effectiveFrom);if(effectiveFrom<platformBusinessDate(c.now))fail('生效日不能早于今天；参数不追溯已保存的定价记录');const reason=text(v.reason,'调整原因',true,1000);const version=p.pricingParams.filter(r=>r.family===family).length+1;const row:PricingParamVersion={id:c.id(),family,version,profitMargin,commissionRate,effectiveFrom,reason,createdAt:c.now,createdBy:c.actorName,createdById:c.actorId||''};p.pricingParams.push(row);emit(root,c,'pricing',row.id,`设置${PRICING_PARAM_FAMILY_LABEL[family]}定价标准参数 V${version}：成本加成 ${profitMargin}%、佣金 ${commissionRate}%，${effectiveFrom} 起生效；原因：${reason}`);return{id:row.id};}
+case'platform.pricingParams.set':{const v=command.payload,family=enumValue(v.family,['garment','fabric'] as const,'板块'),profitMargin=normalizePricingPercent(v.profitMargin,PRICING_PARAM_MAX.profitMargin),commissionRate=normalizePricingPercent(v.commissionRate,PRICING_PARAM_MAX.commissionRate);if(profitMargin===null)fail(`标准成本加成率须为 0–${PRICING_PARAM_MAX.profitMargin} 之间的数字，最多两位小数`);if(commissionRate===null)fail(`标准佣金率须为 0–${PRICING_PARAM_MAX.commissionRate} 之间的数字，最多两位小数`);const effectiveFrom=day(v.effectiveFrom);if(effectiveFrom<platformBusinessDate(c.now))fail('生效日不能早于今天；参数不追溯已保存的定价记录');const reason=text(v.reason,'调整原因',true,1000);const version=p.pricingParams.filter(r=>r.family===family).length+1;const row:PricingParamVersion={id:c.id(),family,version,profitMargin,commissionRate,effectiveFrom,reason,createdAt:c.now,createdBy:c.actorName,createdById:actorId};p.pricingParams.push(row);emit(root,c,'pricing',row.id,`设置${PRICING_PARAM_FAMILY_LABEL[family]}定价标准参数 V${version}：成本加成 ${profitMargin}%、佣金 ${commissionRate}%，${effectiveFrom} 起生效；原因：${reason}`);return{id:row.id};}
 case'platform.fabricCost.material.save':{
  const mats=p.fabricCostMaterials??(p.fabricCostMaterials=[]);
  let norm:ReturnType<typeof normalizeFabricCostMaterialInput>;
@@ -430,13 +454,7 @@ case'platform.fabricCost.material.delete':{
  const row=item(mats,text(command.payload.id,'原料编号',true,120),'原料参考单价');
  const fiberKey=row.fiberKey.toLowerCase();
  const hasSameFiberBackup=mats.some(m=>m.id!==row.id&&m.fiberKey.toLowerCase()===fiberKey);
- const referencingStandards=hasSameFiberBackup?[]:(p.fabricCostStandards??[]).filter(std=>{
-  if(!std.active)return false;
-  if((std.baseFeeMatrix?.primaryFiberKeys??[]).some(k=>k.toLowerCase()===fiberKey))return true;
-  if((std.specialBlendAddons??[]).some(r=>r.primaryFiberKey.toLowerCase()===fiberKey||r.secondaryFiberKey.toLowerCase()===fiberKey))return true;
-  if((std.orderTiers??[]).some(t=>Object.keys(t.specialFiberYieldFactors??{}).some(k=>k.toLowerCase()===fiberKey)))return true;
-  return false;
- });
+ const referencingStandards=hasSameFiberBackup?[]:(p.fabricCostStandards??[]).filter(std=>std.active&&referencedFabricCostFiberKeys(std).includes(fiberKey));
  if(referencingStandards.length){
   const names=referencingStandards.slice(0,3).map(s=>`${s.supplierName} V${s.version}`).join('、');
   fail(`原料「${row.name}（${row.fiberKey}）」正被启用中的核价标准（${names}${referencingStandards.length>3?' 等':''}）引用，请先停用或调整相关核价标准后再删除`,'PRECONDITION');
@@ -458,9 +476,12 @@ case'platform.fabricCost.standard.save':{
    fail(`核价标准「${existing.supplierName} V${existing.version}」已被历史核价快照引用，不能原地修改费率、规则或版本号；请使用“复制新版”保存为新版本`,'CONFLICT');
   }
  }
- const sameGroup=standards.filter(s=>norm.supplierId?s.supplierId===norm.supplierId:s.supplierName===norm.supplierName);
- const nextVersion=existing?existing.version:(sameGroup.reduce((m,s)=>Math.max(m,s.version),0)+1);
+ const targetGroupKey=fabricCostStandardGroupKey(norm);
+ const groupChanged=Boolean(existing)&&fabricCostStandardGroupKey(existing!)!==targetGroupKey;
+ const sameGroup=standards.filter(s=>s.id!==existing?.id&&fabricCostStandardGroupKey(s)===targetGroupKey);
+ const nextVersion=existing&&!groupChanged?existing.version:(sameGroup.reduce((m,s)=>Math.max(m,s.version),0)+1);
  const row:FabricCostStandard={...rest,id:existing?.id??c.id(),version:nextVersion,updatedAt:c.now,updatedBy:c.actorName};
+ if(row.active)assertFabricCostStandardMaterialsExist(p,row);
  if(existing){const idx=standards.indexOf(existing);standards[idx]=row;}else standards.unshift(row);
  emit(root,c,'pricing',row.id,`${existing?'更新':'新增'}面料核价标准 ${row.supplierName} V${row.version}`);
  return{id:row.id,version:row.version};
@@ -469,6 +490,7 @@ case'platform.fabricCost.standard.status':{
  const standards=p.fabricCostStandards??(p.fabricCostStandards=[]);
  const row=item(standards,text(command.payload.id,'核价标准编号',true,120),'面料核价标准');
  if(typeof command.payload.active!=='boolean')fail('启用状态无效');
+ if(command.payload.active)assertFabricCostStandardMaterialsExist(p,row);
  row.active=command.payload.active;row.updatedAt=c.now;row.updatedBy=c.actorName;
  emit(root,c,'pricing',row.id,`${row.active?'启用':'停用'}面料核价标准 ${row.supplierName} V${row.version}`);
  return{id:row.id,active:row.active};
@@ -501,7 +523,7 @@ case'platform.fabricCost.snapshot.save':{
    const candidate=snapshots[idx];
    // 仅淘汰本人创建的未引用旧快照：createdById===actorId 恒在受限账号数据范围内，
    // 既避免 scopedWriteViolation 触发 404 永久死锁，也避免跨团队静默删除他人核价草稿。
-   if(Boolean(c.actorId)&&candidate.createdById===c.actorId&&!referencedIds.has(candidate.id)){
+   if(candidate.createdById===actorId&&!referencedIds.has(candidate.id)){
     snapshots.splice(idx,1);
    }
    idx--;
@@ -514,15 +536,15 @@ case'platform.fabricCost.snapshot.save':{
  const note=v.note!==undefined?text(v.note,'核价备注',false,1000):'';
  const id=c.id(),code='FC-'+platformBusinessDate(c.now).slice(0,4)+'-'+id;
  const input=projectFabricCostCalcInput(v.input,result);
- const snap:FabricCostSnapshot={id,code,standardId:std.id,standardName:std.supplierName,standardVersion:std.version,...(std.supplierId?{supplierId:std.supplierId}:{}),...(fabricName?{fabricName}:{}),input,result,createdAt:c.now,createdBy:c.actorName,createdById:c.actorId||'',...(note?{note}:{})};
+ const snap:FabricCostSnapshot={id,code,standardId:std.id,standardName:std.supplierName,standardVersion:std.version,...(std.supplierId?{supplierId:std.supplierId}:{}),...(fabricName?{fabricName}:{}),input,result,createdAt:c.now,createdBy:c.actorName,createdById:actorId,...(note?{note}:{})};
  snapshots.unshift(snap);
  emit(root,c,'pricing',snap.id,`保存面料工艺核价 ${code}${fabricName?' · '+fabricName:''}：含税出厂价 ${result.finalExFactoryPriceCny.toFixed(2)} CNY/米（标准 ${std.supplierName} V${std.version}）`);
  return{id:snap.id,code:snap.code,finalExFactoryPriceCny:result.finalExFactoryPriceCny};
 }
-case'platform.claim.notify':case'platform.claim.verify':case'platform.claim.recovery.open':case'platform.claim.recovery.agree':case'platform.claim.recovery.method':case'platform.claim.recovery.settle':case'platform.claim.recovery.receipt.allocate':case'platform.claim.recovery.settlement.reverse':case'platform.claim.recovery.withdraw':case'platform.claim.recovery.waive':return applyClaimCoordinationCommand(root,p.claims,command,c);
-case'platform.risk.save':case'platform.risk.transition':case'platform.risk.plan':case'platform.risk.escalate':case'platform.risk.withdraw':case'platform.risk.decide':return applyRiskCommand(root,p.risks,command,c);
-case'platform.employee.save':{const v=command.payload,old=v.id?item(p.employees,v.id,'业务人员档案'):undefined;if(typeof v.active!=='boolean')fail('在职标记无效');const note=text(v.note,'变更说明');const row:PlatformEmployee={id:old?.id??c.id(),name:text(v.name,'姓名'),department:text(v.department,'部门'),position:text(v.position,'岗位'),contact:text(v.contact,'业务联系方式',false),startDate:day(v.startDate),note,active:v.active,history:[...(old?.history??[]),{at:c.now,actor:c.actorName,note}]};if(old)Object.assign(old,row);else p.employees.push(row);return{id:row.id};}
-case'platform.claim.replacement.createOrder':return createClaimReplacementOrder(root,command.payload,c);
+case'platform.claim.notify':case'platform.claim.verify':case'platform.claim.recovery.open':case'platform.claim.recovery.agree':case'platform.claim.recovery.method':case'platform.claim.recovery.settle':case'platform.claim.recovery.receipt.allocate':case'platform.claim.recovery.settlement.reverse':case'platform.claim.recovery.withdraw':case'platform.claim.recovery.waive':return applyClaimCoordinationCommand(root,p.claims,command,trimmedCtx);
+case'platform.risk.save':case'platform.risk.transition':case'platform.risk.plan':case'platform.risk.escalate':case'platform.risk.withdraw':case'platform.risk.decide':return applyRiskCommand(root,p.risks,command,trimmedCtx);
+case'platform.employee.save':{const v=command.payload,old=v.id?item(p.employees,v.id,'业务人员档案'):undefined;if(typeof v.active!=='boolean')fail('在职标记无效');const note=text(v.note,'变更说明');const history=[...(old?.history??[]),{at:c.now,actor:c.actorName,note}].slice(-MAX_EMPLOYEE_HISTORY);const row:PlatformEmployee={id:old?.id??c.id(),name:text(v.name,'姓名'),department:text(v.department,'部门'),position:text(v.position,'岗位'),contact:text(v.contact,'业务联系方式',false),startDate:day(v.startDate),note,active:v.active,history};if(old)Object.assign(old,row);else p.employees.push(row);return{id:row.id};}
+case'platform.claim.replacement.createOrder':return createClaimReplacementOrder(root,command.payload,trimmedCtx);
 case'platform.claim.create':{const v=command.payload,order=source(root,v.orderId),invoice=item(root.invoices,v.invoiceId,'来源发票');if(!isActiveMistInvoice(invoice))fail('已作废发票不能创建客诉');if(invoice.orderId!==order.id)fail('发票不属于来源订单');const id=c.id();p.claims.unshift({id,code:consumeNumber(c,'CLM'),orderId:order.id,invoiceId:invoice.id,problem:text(v.problem,'客诉问题'),fileIds:files(root,v.fileIds),state:'Registered',createdAt:c.now,dispositions:[]});emit(root,c,'claim',id,'登记客诉案件');return{id};}
 case'platform.claim.attachFiles':{const claim=item(p.claims,command.payload.id,'客诉案件');activeClaim(claim);const requested=files(root,command.payload.fileIds);if(!requested.length)fail('请选择已上传的事实附件');const added=requested.filter(id=>!claim.fileIds.includes(id));if(added.length){claim.fileIds=files(root,[...claim.fileIds,...added]);emit(root,c,'claim',claim.id,'补充 '+added.length+' 份案件事实附件',added);}return{id:claim.id,claimId:claim.id,added:added.length};}
 case'platform.claim.disposition':{
@@ -532,18 +554,18 @@ case'platform.claim.disposition':{
  if(prior){prior.supersededById=id;completeClaimWork(root,claim.id,'claim-revision:'+prior.id);}claim.state='Processing';return{id};
 }
 case'platform.claim.updateDraft':{
- const {claim,row}=disposition(root,command.payload.id);activeClaim(claim);if(!canEditPlatformClaimDraft(row))fail('仅可编辑没有提交、审批或产出事实的未提交处置草稿','PRECONDITION');if(!c.actorId)fail('草稿修改须记录实际登录账号','PRECONDITION');
+ const {claim,row}=disposition(root,command.payload.id);activeClaim(claim);if(!canEditPlatformClaimDraft(row))fail('仅可编辑没有提交、审批或产出事实的未提交处置草稿','PRECONDITION');
  const before:PlatformClaimDispositionInput={kind:row.kind,amount:row.amount,quantity:row.quantity,unit:row.unit,returnDisposition:row.returnDisposition,basis:row.basis,fileIds:[...row.fileIds],...(row.sourceLineId!==undefined?{sourceLineId:row.sourceLineId}:{}),...(row.sourceProductionId!==undefined?{sourceProductionId:row.sourceProductionId}:{})};
  const after=claimDraftValues(root,command.payload);delete row.sourceLineId;delete row.sourceProductionId;Object.assign(row,after);
- const audit={id:c.id(),entityType:'claim',entityId:claim.id,at:c.now,actor:c.actorName,text:'编辑未提交处置草稿 · 数量 '+before.quantity+' → '+after.quantity+' · 金额 '+before.amount+' → '+after.amount,fileIds:[...after.fileIds],audit:{action:'claim.disposition.updateDraft',dispositionId:row.id,actorId:c.actorId,before,after:structuredClone(after)}};root.events.unshift(audit);return{id:row.id,claimId:claim.id};
+ const audit={id:c.id(),entityType:'claim',entityId:claim.id,at:c.now,actor:c.actorName,text:'编辑未提交处置草稿 · 数量 '+before.quantity+' → '+after.quantity+' · 金额 '+before.amount+' → '+after.amount,fileIds:[...after.fileIds],audit:{action:'claim.disposition.updateDraft',dispositionId:row.id,actorId,before,after:structuredClone(after)}};root.events.unshift(audit);return{id:row.id,claimId:claim.id};
 }
 case'platform.claim.submit':{
  const{claim,row}=disposition(root,command.payload.id);activeClaim(claim);if(row.supersededById)fail('原处置已修订，请提交新处置');if(!['Draft','rejected'].includes(row.state))fail('当前处置不能提交');
- const reviewerId=c.authority?.claimReviewerId;if(!c.actorId||!reviewerId)fail('当前未配置可核实的索赔审批人');
+ const reviewerId=c.authority?.claimReviewerId;if(!reviewerId)fail('当前未配置可核实的索赔审批人');
  const order=source(root,claim.orderId),invoice=item(root.invoices,claim.invoiceId,'发票');if(!isActiveMistInvoice(invoice)||invoice.orderId!==order.id)fail('来源发票已作废或与订单不一致');
  if(row.kind!=='Allowance'){assertClaimReturnDispositionSupported(row.kind,row.returnDisposition);row.goodsSource=freezeGoodsSource(root,claim,row);}
  delete row.reviewDecision;delete row.decisionNote;delete row.decidedById;delete row.decidedBy;delete row.decidedAt;
- row.requesterId=c.actorId;row.reviewerId=reviewerId;row.submittedAt=c.now;row.state='pending';row.reviewFileIds=files(root,[...new Set([...claim.fileIds,...row.fileIds])]);
+ row.requesterId=actorId;row.reviewerId=reviewerId;row.submittedAt=c.now;row.state='pending';row.reviewFileIds=files(root,[...new Set([...claim.fileIds,...row.fileIds])]);
  row.snapshot=JSON.stringify({case:claim.code,claimId:claim.id,order:order.code,orderId:order.id,customerId:order.customerId,customerName:order.customer,orderApprovedVersion:row.goodsSource?.orderApprovedVersion??order.governance?.effectiveVersion??0,invoice:invoice.code,invoiceId:invoice.id,problem:claim.problem,kind:row.kind,amount:row.amount,currency:invoice.currency,quantity:row.quantity,unit:row.unit,destination:row.returnDisposition,basis:row.basis,...(row.goodsSource?{goodsSource:row.goodsSource}:{}),attachments:row.reviewFileIds.map(id=>item(root.files,id,'审批附件').name)});
  emit(root,c,'claim',claim.id,'提交处置审批');return{id:row.id};
 }
@@ -551,32 +573,46 @@ case'platform.claim.decide':{
  const{claim,row}=disposition(root,command.payload.id);activeClaim(claim);if(row.state!=='pending')fail('处置不在待审批状态');
  const currentClaimReviewers=c.authority?.claimReviewerId?[c.authority.claimReviewerId]:[];
  const effective=resolveEffectiveReviewers(row.reviewerId?[row.reviewerId]:[],currentClaimReviewers,{excludedIds:[row.requesterId]});
- if(!c.actorId||c.actorId===row.requesterId||!effective.reviewerIds.includes(c.actorId))fail('仅当前有效的指定审批人可决定','FORBIDDEN');frozenDisposition(row);
- if(effective.fallbackActive&&row.reviewerId!==c.actorId)row.reviewerId=c.actorId;
- row.state=enumValue(command.payload.decision,['approved','rejected'],'审批决定');row.reviewDecision=row.state;row.decisionNote=text(command.payload.note,'审批意见');row.decidedById=c.actorId;row.decidedBy=c.actorName;row.decidedAt=c.now;emit(root,c,'claim',claim.id,'审批 '+row.state+'：'+row.decisionNote);claimDecisionReturn(root,claim,row,c);return{id:row.id};
+ if(actorId===row.requesterId||!effective.reviewerIds.includes(actorId))fail('仅当前有效的指定审批人可决定','FORBIDDEN');frozenDisposition(row);
+ if(effective.fallbackActive&&row.reviewerId!==actorId)row.reviewerId=actorId;
+ row.state=enumValue(command.payload.decision,['approved','rejected'],'审批决定');row.reviewDecision=row.state;row.decisionNote=text(command.payload.note,'审批意见');row.decidedById=actorId;row.decidedBy=c.actorName;row.decidedAt=c.now;emit(root,trimmedCtx,'claim',claim.id,'审批 '+row.state+'：'+row.decisionNote);claimDecisionReturn(root,claim,row,trimmedCtx);return{id:row.id};
 }
 case'platform.claim.execute':{
  const{claim,row}=disposition(root,command.payload.id);activeClaim(claim);if(row.state!=='approved'||row.reviewDecision!=='approved')fail('处置须经过真实审批且不能重复执行');const frozen=frozenDisposition(row),invoice=item(root.invoices,claim.invoiceId,'来源发票');if(!isActiveMistInvoice(invoice))fail('来源发票已作废，不能生成新的履行单据');
  if(row.kind!=='Allowance'){assertClaimReturnDispositionSupported(row.kind,row.returnDisposition);if(!row.goodsSource)fail('实物处置缺少准确批准来源');assertGoodsSourceDocumentId(invoice,row.goodsSource);assertSourceQuantity(root,row.goodsSource);const id=c.id();p.claimGoods.push({id,claimId:claim.id,dispositionId:row.id,orderId:claim.orderId,quantity:row.quantity,unit:row.unit,destination:row.returnDisposition as PlatformClaimGoods['destination'],source:structuredClone(row.goodsSource),state:'AwaitingReturn',events:[]});row.goodsId=id;}
  row.state='Executed';
- if(row.goodsId)createClaimReturnReceipt(root,row.goodsId,text(command.payload.warehouseId,'正式退货单仓库'),c);
+ if(row.goodsId)createClaimReturnReceipt(root,row.goodsId,text(command.payload.warehouseId,'正式退货单仓库'),trimmedCtx);
  if(['Allowance','ReturnRefund'].includes(row.kind)){
   const previous=p.credits.filter(n=>p.claims.find(a=>a.id===n.claimId)?.invoiceId===claim.invoiceId).reduce((sum,n)=>sum+mistMoneyMinor(platformCreditEffectiveAmount(n)),0);if(previous+mistMoneyMinor(row.amount)>mistMoneyMinor(invoice.amount))fail('案件累计贷项金额超出来源发票金额');
-  row.creditNoteId=appendCommonCredit(root,claim,row,frozen,c).id;
+  row.creditNoteId=appendCommonCredit(root,claim,row,frozen,trimmedCtx).id;
  }
- completeClaimWork(root,claim.id,'claim-execution:'+row.id);emit(root,c,'claim',claim.id,'批准处置已落为共案贷项来源版本及退回履行记录');return{id:row.id,claimId:claim.id,creditId:row.creditNoteId,goodsId:row.goodsId};
+ completeClaimWork(root,claim.id,'claim-execution:'+row.id);emit(root,trimmedCtx,'claim',claim.id,'批准处置已落为共案贷项来源版本及退回履行记录');return{id:row.id,claimId:claim.id,creditId:row.creditNoteId,goodsId:row.goodsId};
 }
-case'platform.claim.cancel':{const claim=item(p.claims,command.payload.id,'案件');if(claim.dispositions.some(d=>d.state==='Executed'))fail('存在已执行处置，不能直接撤销案件');if(claim.state==='Closed'||claim.state==='Cancelled')fail('案件已结束');claim.cancelReason=text(command.payload.reason,'撤销原因');withdrawClaimRecoveries(claim,claim.cancelReason,c);completeCoordinationWork(root,claim.id);claim.state='Cancelled';for(const d of claim.dispositions){if(d.state==='Executed')continue;if(d.state==='approved'||d.state==='rejected')d.reviewDecision=d.reviewDecision??d.state;d.state='Cancelled';d.cancelledAt=c.now;d.cancelReason=claim.cancelReason;}completeClaimWork(root,claim.id);emit(root,c,'claim',claim.id,'撤销案件：'+claim.cancelReason);return{id:claim.id};}
+case'platform.claim.cancel':{const claim=item(p.claims,command.payload.id,'案件');if(claim.dispositions.some(d=>d.state==='Executed'))fail('存在已执行处置，不能直接撤销案件');if(claim.state==='Closed'||claim.state==='Cancelled')fail('案件已结束');claim.cancelReason=text(command.payload.reason,'撤销原因');withdrawClaimRecoveries(claim,claim.cancelReason,trimmedCtx);completeCoordinationWork(root,claim.id);claim.state='Cancelled';for(const d of claim.dispositions){if(d.state==='Executed')continue;if(d.state==='approved'||d.state==='rejected')d.reviewDecision=d.reviewDecision??d.state;d.state='Cancelled';d.cancelledAt=c.now;d.cancelReason=claim.cancelReason;}completeClaimWork(root,claim.id);emit(root,trimmedCtx,'claim',claim.id,'撤销案件：'+claim.cancelReason);return{id:claim.id};}
 case'platform.claim.close':{const claim=item(p.claims,command.payload.id,'案件');if(claim.state!=='Processing'||!claim.dispositions.length||claim.dispositions.some(d=>!['Executed','rejected'].includes(d.state)))fail('仍有待执行或待审批处置');if(p.credits.filter(n=>n.claimId===claim.id).some(n=>platformCreditRemainingMinor(root,n.id)>0))fail('贷项通知单尚未结清');for(const goods of p.claimGoods.filter(g=>g.claimId===claim.id)){if(goods.source)assertClaimGoodsInventorySettled(root,goods.id);else if(!['Scrapped','Dispatched'].includes(goods.state))fail('退回货物尚未完成履行');}assertClaimRecoveriesSettled(claim);for(const row of claim.dispositions.filter(d=>d.state==='Executed'))assertClaimReplacementShipped(root,row);claim.state='Closed';completeClaimWork(root,claim.id);completeCoordinationWork(root,claim.id);emit(root,c,'claim',claim.id,'关闭已结清案件');return{id:claim.id};}
-case'platform.credit.apply':{const v=command.payload,n=item(p.credits,v.creditId,'贷项通知单'),invoice=item(root.invoices,v.invoiceId,'发票'),amount=money(v.amount,true);if(!isActiveMistInvoice(invoice))fail('已作废发票不能抵扣');if(!isRecognizedMistInvoice(invoice))fail('应收待财务确认，确认前不能抵扣贷项','PRECONDITION');assertReturned(root,n);const invoiceCustomerId=mistInvoiceCustomerId(root,invoice);if(!invoiceCustomerId||n.customerId!==invoiceCustomerId||n.currency!==invoice.currency)fail('贷项只能抵扣同客户同币种发票');const allocated=root.allocations.filter(a=>a.invoiceId===invoice.id).reduce((s,a)=>s+mistMoneyMinor(a.amount),0),open=Math.max(0,mistMoneyMinor(invoice.amount)-allocated-platformCreditAppliedMinor(root,invoice.id)-mistInvoiceBankChargeMinor(invoice)-mistInvoiceWriteoffMinor(invoice)),amountMinor=mistMoneyMinor(amount);if(amountMinor>open||amountMinor>platformCreditRemainingMinor(root,n.id))fail('抵扣超出发票或贷项余额');p.creditApplications.push({id:c.id(),creditId:n.id,invoiceId:invoice.id,amount,at:c.now,actor:c.actorName});invoice.open=(open-amountMinor)/100;emit(root,c,'invoice',invoice.id,'贷项抵扣 '+n.code);return{id:n.id};}
-case'platform.credit.refund':{const v=command.payload,n=item(p.credits,v.creditId,'贷项通知单'),amount=money(v.amount,true);assertReturned(root,n);if(mistMoneyMinor(amount)>platformCreditRemainingMinor(root,n.id))fail('退款超过贷项余额');const reference=text(v.reference,'实际付款凭据'),date=day(v.date),customer=item(root.customers,n.customerId,'客户');if(date>platformBusinessDate(c.now))fail('实际退款日期不能在未来');const from=v.accountId===undefined||v.accountId===''?undefined:item(root.bankAccounts||[],text(v.accountId,'退款账户'),'退款账户');if(from)assertAccountUsable(from,n.currency,date);const id=c.id();root.payments.push({id,code:consumeNumber(c,'PV'),date,payee:customer.name,amount,currency:n.currency,ref:n.code+' · '+reference,...(from?{accountId:from.id}:{})});p.creditApplications.push({id:c.id(),creditId:n.id,paymentId:id,amount,at:c.now,actor:c.actorName});return{id};}
-case'platform.credit.issue':{const v=assertCreditIssuePayload(command.payload),n=item(p.credits,v.creditId,'贷项通知单');if(!v.correctsPrintId&&n.printVersions?.some(version=>version.sourceVersionId===v.versionId))fail('该准确来源版本已签发，请读取归档版本','CONFLICT');const artifact=(c as MistContext&{creditDocumentIssue?:MistCreditDocumentIssue}).creditDocumentIssue,archive=assertCreditDocumentIssue(root,v,artifact,c);if(p.credits.some(other=>other.printVersions?.some(version=>version.id===archive.id||version.fileId===archive.fileId)))fail('正式CN归档版本或原件ID已使用','CONFLICT');const existingFile=root.files.find(file=>file.id===artifact!.file.id);if(existingFile&&canonicalCreditDocument(existingFile)!==canonicalCreditDocument(artifact!.file))fail('正式CN原件ID已有不同归档文件','CONFLICT');if(!existingFile)root.files.push(structuredClone(artifact!.file));n.printVersions=[...(n.printVersions??[]),archive];emit(root,c,'claim',n.claimId,(v.correctsPrintId?'更正贷项文书 ':'签发正式贷项通知单 ')+n.code+' V'+archive.version+(v.reason?' · '+v.reason:''));return{id:n.id,creditId:n.id,versionId:archive.id,fileId:archive.fileId};}
+case'platform.credit.apply':{const v=command.payload,n=item(p.credits,v.creditId,'贷项通知单'),invoice=item(root.invoices,v.invoiceId,'发票'),amount=money(v.amount,true);if(!isActiveMistInvoice(invoice))fail('已作废发票不能抵扣');if(!isRecognizedMistInvoice(invoice))fail('应收待财务确认，确认前不能抵扣贷项','PRECONDITION');assertReturned(root,n);const invoiceCustomerId=mistInvoiceCustomerId(root,invoice);if(!invoiceCustomerId||n.customerId!==invoiceCustomerId||n.currency!==invoice.currency)fail('贷项只能抵扣同客户同币种发票');const allocated=root.allocations.filter(a=>a.invoiceId===invoice.id).reduce((s,a)=>s+mistMoneyMinor(a.amount),0),open=Math.max(0,mistMoneyMinor(invoice.amount)-allocated-platformCreditAppliedMinor(root,invoice.id)-mistInvoiceBankChargeMinor(invoice)-mistInvoiceWriteoffMinor(invoice)),amountMinor=mistMoneyMinor(amount);if(amountMinor>open||amountMinor>platformCreditRemainingMinor(root,n.id))fail('抵扣超出发票或贷项余额');p.creditApplications.push({id:c.id(),creditId:n.id,invoiceId:invoice.id,amount,at:c.now,actor:c.actorName,actorId});invoice.open=(open-amountMinor)/100;emit(root,c,'invoice',invoice.id,'贷项抵扣 '+n.code);return{id:n.id};}
+case'platform.credit.refund':{const v=command.payload,n=item(p.credits,v.creditId,'贷项通知单'),amount=money(v.amount,true);assertReturned(root,n);if(mistMoneyMinor(amount)>platformCreditRemainingMinor(root,n.id))fail('退款超过贷项余额');const reference=text(v.reference,'实际付款凭据'),date=day(v.date),customer=item(root.customers,n.customerId,'客户');if(date>platformBusinessDate(c.now))fail('实际退款日期不能在未来');const from=v.accountId===undefined||v.accountId===''?undefined:item(root.bankAccounts||[],text(v.accountId,'退款账户'),'退款账户');if(from)assertAccountUsable(from,n.currency,date);const id=c.id();root.payments.push({id,code:consumeNumber(c,'PV'),date,payee:customer.name,amount,currency:n.currency,ref:n.code+' · '+reference,...(from?{accountId:from.id}:{})});p.creditApplications.push({id:c.id(),creditId:n.id,paymentId:id,amount,at:c.now,actor:c.actorName,actorId});return{id};}
+case'platform.credit.issue':{const v=assertCreditIssuePayload(command.payload),n=item(p.credits,v.creditId,'贷项通知单');if(!v.correctsPrintId&&n.printVersions?.some(version=>version.sourceVersionId===v.versionId))fail('该准确来源版本已签发，请读取归档版本','CONFLICT');const artifact=(c as MistContext&{creditDocumentIssue?:MistCreditDocumentIssue}).creditDocumentIssue,archive=assertCreditDocumentIssue(root,v,artifact,trimmedCtx);if(p.credits.some(other=>other.printVersions?.some(version=>version.id===archive.id||version.fileId===archive.fileId)))fail('正式CN归档版本或原件ID已使用','CONFLICT');const existingFile=root.files.find(file=>file.id===artifact!.file.id);if(existingFile&&canonicalCreditDocument(existingFile)!==canonicalCreditDocument(artifact!.file))fail('正式CN原件ID已有不同归档文件','CONFLICT');if(!existingFile)root.files.push(structuredClone(artifact!.file));n.printVersions=[...(n.printVersions??[]),archive];emit(root,trimmedCtx,'claim',n.claimId,(v.correctsPrintId?'更正贷项文书 ':'签发正式贷项通知单 ')+n.code+' V'+archive.version+(v.reason?' · '+v.reason:''));return{id:n.id,creditId:n.id,versionId:archive.id,fileId:archive.fileId};}
 case'platform.assistant.saveDraft':{
  const v=command.payload;
  if(v.orderId)source(root,v.orderId);
- else if(!c.actorId)fail('请使用本人账号保存个人草稿','FORBIDDEN');
+ const canSafelyEvict=(d:PlatformState['assistantDrafts'][number])=>(!d.orderId&&d.ownerId===actorId)||(Boolean(d.orderId)&&Boolean(v.orderId)&&d.orderId===v.orderId&&(d.createdById===actorId||d.ownerId===actorId));
+ const evictOldestOwn=()=>{
+  for(let i=p.assistantDrafts.length-1;i>=0;i--){
+   if(canSafelyEvict(p.assistantDrafts[i])){p.assistantDrafts.splice(i,1);return true;}
+  }
+  return false;
+ };
+ let ownCount=p.assistantDrafts.filter(canSafelyEvict).length;
+ while(ownCount>=MAX_ASSISTANT_DRAFTS_PER_USER){
+  if(!evictOldestOwn())break;
+  ownCount--;
+ }
+ while(p.assistantDrafts.length>=MAX_ASSISTANT_DRAFTS){
+  if(!evictOldestOwn())fail(`草稿数量已达上限（最多 ${MAX_ASSISTANT_DRAFTS} 条），请联系管理员清理后再试`,'LIMIT_EXCEEDED');
+ }
  const id=c.id();
- p.assistantDrafts.unshift({id,title:text(v.title,'草稿标题'),content:text(v.content,'可审阅草稿',true,20000),orderId:v.orderId,createdAt:c.now,...(!v.orderId&&c.actorId?{ownerId:c.actorId}:{})});
+ p.assistantDrafts.unshift({id,title:text(v.title,'草稿标题'),content:text(v.content,'可审阅草稿',true,20000),orderId:v.orderId,createdAt:c.now,createdById:actorId,...(!v.orderId?{ownerId:actorId}:{})});
  return{id};
 }
 default:return fail('未知平台操作');}}

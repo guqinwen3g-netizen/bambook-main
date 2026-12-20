@@ -103,4 +103,23 @@ describe('fin63 报表定时发送', () => {
     expect(dueReportSchedules(state, 'a', '2026-11-02', true).map(x => x.schedule.kind)).toEqual(['cash', 'sales']);
     expect(dueReportSchedules(state, 'a', '2026-11-02', false).map(x => x.schedule.kind)).toEqual(['sales']);
   });
+  it('W160: 停用订阅拒绝登记已发，收件人严禁非字符串/控制符/超长，note 安全截断不撕裂代理对', () => {
+    const f = fixture('2026-11-02T02:00:00Z');
+    expect(() => f.run({ type: 'report.schedule.save', payload: { kind: 'aging', every: 'week', day: 1, to: { toString: () => 'x@example.com' } } })).toThrow('收件人邮箱');
+    expect(() => f.run({ type: 'report.schedule.save', payload: { kind: 'aging', every: 'week', day: 1, to: 'a@example.com\r\nbcc:b@example.com' } })).toThrow('控制字符');
+    expect(() => f.run({ type: 'report.schedule.save', payload: { kind: 'aging', every: 'week', day: 1, to: `${'a'.repeat(245)}@example.com` } })).toThrow('邮箱格式无效');
+    expect(() => f.run({ type: 'report.schedule.save', payload: { kind: 'aging', every: 'week', day: 1, to: 'a'.repeat(5201) } })).toThrow('输入过长');
+    expect(() => f.run({ type: 'report.schedule.save', payload: { kind: 'aging', every: 'week', day: 1, to: 'ok@example.com', note: 123 } })).toThrow('备注格式无效');
+
+    const dedupeId = f.run({ type: 'report.schedule.save', payload: { kind: 'aging', every: 'week', day: 1, to: 'Boss@Example.com, boss@example.com' } }).id;
+    expect(readReportSchedules(f.state).find(x => x.id === dedupeId)!.to).toBe('Boss@Example.com');
+
+    const emojiNote = 'a'.repeat(498) + ' ' + '😀';
+    const id = f.run({ type: 'report.schedule.save', payload: { kind: 'aging', every: 'week', day: 1, to: 'ok@example.com', note: emojiNote } }).id;
+    const saved = readReportSchedules(f.state).find(x => x.id === id)!;
+    expect(saved.note).toBe('a'.repeat(498));
+
+    f.run({ type: 'report.schedule.stop', payload: { id } });
+    expect(() => f.run({ type: 'report.schedule.sent', payload: { id, period: '2026-11-02' } })).toThrow('已停用');
+  });
 });
