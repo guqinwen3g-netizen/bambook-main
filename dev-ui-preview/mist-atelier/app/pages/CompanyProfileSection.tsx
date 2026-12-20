@@ -74,19 +74,42 @@ export function validateCompanyProfile(values: MistCompanyProfile): { key?: Comp
   return null;
 }
 
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+
 export function CompanyProfileSection({ member, active = true }: { member: boolean; active?: boolean }) {
   const workspace = useMistWorkspace(), session = useMistSession(), toast = useToast(), nav = useNav();
   const scope = `${session.sessionKey}:${workspace.workspace?.id ?? ''}`, activeScope = React.useRef(scope); activeScope.current = scope;
   const stored = workspace.state?.settings.companyProfile;
+  const renderedRevision = validRevision(workspace.workspace?.revision);
+  const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  renderedRevisionRef.current = renderedRevision;
+  const expectedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  const prevRenderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  const prevScopeRef = React.useRef(scope);
   const host = React.useRef<HTMLDivElement>(null), dirty = React.useRef(new Set<CompanyProfileKey>()), working = React.useRef(false), mounted = React.useRef(false);
   const [draft, setDraft] = React.useState(() => ({ scope, values: readCompanyProfile(stored) }));
   const [bankChangeReason, setBankChangeReason] = React.useState('');
   const [problem, setProblem] = React.useState<{ key?: CompanyProfileKey | 'bankChangeReason'; message: string } | null>(null), [busy, setBusy] = React.useState(false), [saved, setSaved] = React.useState(false);
   React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   // 切换账号或公司：丢弃草稿与错误，绝不把上一家公司的资料带入。
-  React.useEffect(() => { dirty.current.clear(); working.current = false; setBusy(false); setProblem(null); setSaved(false); setBankChangeReason(''); setDraft({ scope, values: readCompanyProfile(workspace.state?.settings.companyProfile) }); }, [scope]);
+  React.useEffect(() => {
+    if (prevScopeRef.current !== scope) {
+      prevScopeRef.current = scope;
+      prevRenderedRevisionRef.current = renderedRevisionRef.current;
+      expectedRevisionRef.current = renderedRevisionRef.current;
+    }
+    dirty.current.clear(); working.current = false; setBusy(false); setProblem(null); setSaved(false); setBankChangeReason(''); setDraft({ scope, values: readCompanyProfile(workspace.state?.settings.companyProfile) });
+  }, [scope]);
   // 读回服务端最新值；只保留本公司内正在编辑的字段。
-  React.useEffect(() => { setDraft(previous => { const values = readCompanyProfile(stored); if (previous.scope === scope) for (const key of dirty.current) values[key] = previous.values[key]; return { scope, values }; }); }, [stored, scope]);
+  // 尚未编辑（clean）时同步更新 expectedRevision，避免后续保存产生假冲突；一旦开始编辑（dirty）则锁定版本。
+  React.useEffect(() => {
+    if (renderedRevision !== prevRenderedRevisionRef.current) {
+      prevRenderedRevisionRef.current = renderedRevision;
+      if (dirty.current.size === 0) expectedRevisionRef.current = renderedRevision;
+    }
+    setDraft(previous => { const values = readCompanyProfile(stored); if (previous.scope === scope) for (const key of dirty.current) values[key] = previous.values[key]; return { scope, values }; });
+  }, [stored, scope, renderedRevision]);
   const values = draft.scope === scope ? draft.values : readCompanyProfile(stored);
   const baseline = React.useMemo(() => readCompanyProfile(stored), [stored]);
   const locked = member || !workspace.state || workspace.loading || workspace.saving || !!workspace.pending || !!workspace.pendingCreate || busy;
@@ -109,7 +132,13 @@ export function CompanyProfileSection({ member, active = true }: { member: boole
   const hasUnsavedChanges = !member && !!workspace.state && currentSnapshot !== initialSnapshot;
   const unsaved = useUnsavedGuard({ dirty: hasUnsavedChanges });
   const returnId = nav?.route?.section === 'company' && nav.route.id ? nav.route.id : undefined;
-  const edit = (key: CompanyProfileKey, value: string) => { dirty.current.add(key); setSaved(false); setProblem(current => current?.key === key || !current?.key ? null : current); setDraft(previous => ({ scope, values: { ...(previous.scope === scope ? previous.values : readCompanyProfile(stored)), [key]: value } })); };
+  const edit = (key: CompanyProfileKey, value: string) => {
+    if (dirty.current.size === 0 && (expectedRevisionRef.current === undefined || renderedRevision !== prevRenderedRevisionRef.current)) {
+      prevRenderedRevisionRef.current = renderedRevision;
+      expectedRevisionRef.current = renderedRevision;
+    }
+    dirty.current.add(key); setSaved(false); setProblem(current => current?.key === key || !current?.key ? null : current); setDraft(previous => ({ scope, values: { ...(previous.scope === scope ? previous.values : readCompanyProfile(stored)), [key]: value } }));
+  };
   const save = async () => {
     if (locked || working.current) return;
     const normalized = Object.fromEntries(KEYS.map(key => [key, values[key].trim()])) as Required<MistCompanyProfile>; normalized.defaultCurrency = normalized.defaultCurrency.toUpperCase();
@@ -131,11 +160,17 @@ export function CompanyProfileSection({ member, active = true }: { member: boole
     }
     // 只提交改动的字段；服务端按字段合并，未提交的字段保持原值。
     const companyProfile = Object.fromEntries(changed.map(key => [key, normalized[key]])) as Partial<MistCompanyProfile>;
+    const expectedRevision = validRevision(expectedRevisionRef.current ?? renderedRevision);
+    if (expectedRevisionRef.current === undefined && expectedRevision !== undefined) expectedRevisionRef.current = expectedRevision;
+    const command = { type: 'settings.update' as const, payload: { companyProfile, ...(bankModified ? { bankChangeReason: trimmedReason } : {}) } };
     const bound = scope; working.current = true; setBusy(true); setProblem(null);
     unsaved.release();
     try {
-      await workspace.run({ type: 'settings.update', payload: { companyProfile, ...(bankModified ? { bankChangeReason: trimmedReason } : {}) } });
+      const receipt = expectedRevision === undefined
+        ? await workspace.run(command)
+        : await workspace.run(command, { expectedRevision });
       if (!mounted.current || activeScope.current !== bound) return;
+      expectedRevisionRef.current = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
       dirty.current.clear();
       setDraft({ scope: bound, values: normalized });
       setBankChangeReason('');

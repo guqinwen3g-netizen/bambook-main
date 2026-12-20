@@ -50,7 +50,7 @@ it('lets the owner revoke an issued key after AI access is lost without exposing
  seam.api.mockImplementation((url:string,init:any)=>Promise.resolve(init?.method==='POST'?{identity:{...lost,state:'revoked',canRevoke:false}}:{...page(),items:[lost]}));
  act(()=>paint());await flush();expect(queryByRole(host,'button',{name:'轮换密钥'})).toBeNull();expect(queryByRole(host,'button',{name:'启用凭据'})).toBeNull();
  await act(async()=>getByRole(host,'button',{name:'撤销',exact:true}).click());await flush();await act(async()=>getByRole(document.body,'button',{name:'确认撤销'}).click());await flush();
- const writes=seam.api.mock.calls.filter(([,init])=>init?.method==='POST');expect(writes).toHaveLength(1);expect(writes[0][0]).toMatch(/\/agent-identities\/identity\/revoke$/);expect(JSON.parse(writes[0][1].body)).toEqual({requestId:expect.any(String)});
+ const writes=seam.api.mock.calls.filter(([,init])=>init?.method==='POST');expect(writes).toHaveLength(1);expect(writes[0][0]).toMatch(/\/agent-identities\/identity\/revoke$/);expect(JSON.parse(writes[0][1].body)).toEqual({requestId:expect.any(String),version:1});
 });
 
 it('shows Agent身份读取失败 without claiming an empty list and preserves retry',async()=>{
@@ -111,4 +111,81 @@ it('W130: preserves dynamic owner names in AgentIdentities select under en-US wh
     act(()=>{setInterfaceLanguage('zh-CN');});
     localStorage.removeItem('bambook.device.locale');
   }
+});
+
+it('W140: sends positive integer version on revoke and omits missing or invalid version for legacy mocks',async()=>{
+  const withVersion=(version:unknown)=>({...row(),version,state:'active',canRevoke:true,activatedAt:'2026-11-01T00:00:00Z',expiresAt:'2027-01-30T00:00:00Z'});
+  seam.api.mockImplementation((_url:string,init:any)=>Promise.resolve(init?.method==='POST'?{identity:{...withVersion(6),state:'revoked',canRevoke:false}}:{...page(),items:[withVersion(5)]}));
+  act(()=>paint());await flush();
+  await act(async()=>getByRole(host,'button',{name:'撤销',exact:true}).click());
+  await act(async()=>getByRole(document.body,'button',{name:'确认撤销'}).click());await flush();
+  let writes=seam.api.mock.calls.filter(([,init])=>init?.method==='POST');
+  expect(writes).toHaveLength(1);
+  expect(JSON.parse(writes[0][1].body)).toEqual({requestId:expect.any(String),version:5});
+
+  for(const badVersion of [undefined,0,-2,1.5,NaN]){
+    seam.api.mockClear();
+    seam.api.mockImplementation((_url:string,init:any)=>Promise.resolve(init?.method==='POST'?{identity:{...withVersion(1),state:'revoked',canRevoke:false}}:{...page(),items:[withVersion(badVersion)]}));
+    act(()=>root.unmount());host.remove();host=document.createElement('div');document.body.append(host);root=createRoot(host);
+    act(()=>paint());await flush();
+    await act(async()=>getByRole(host,'button',{name:'撤销',exact:true}).click());
+    await act(async()=>getByRole(document.body,'button',{name:'确认撤销'}).click());await flush();
+    writes=seam.api.mock.calls.filter(([,init])=>init?.method==='POST');
+    expect(writes).toHaveLength(1);
+    const payload=JSON.parse(writes[0][1].body);
+    expect(payload).toEqual({requestId:expect.any(String)});
+    expect('version' in payload).toBe(false);
+  }
+});
+
+it('W140: retains revoke dialog, error, and captured version on 409 conflict, then reloads latest version after cancel',async()=>{
+  const baseRow=(version:number)=>({...row(),version,state:'active',canRevoke:true,activatedAt:'2026-11-01T00:00:00Z',expiresAt:'2027-01-30T00:00:00Z'});
+  let serverVersion=2;
+  const conflict=Object.assign(new Error('Agent身份已更新，请刷新重试'),{status:409,code:'AGENT_IDENTITY_CHANGED'});
+  seam.api.mockImplementation((_url:string,init:any)=>{
+    if(init?.method==='POST'){
+      const body=JSON.parse(init.body);
+      if(body.version!==serverVersion)return Promise.reject(conflict);
+      return Promise.resolve({identity:{...baseRow(serverVersion+1),state:'revoked',canRevoke:false}});
+    }
+    return Promise.resolve({...page(),items:[baseRow(serverVersion)]});
+  });
+  act(()=>paint());await flush();
+  await act(async()=>getByRole(host,'button',{name:'撤销',exact:true}).click());
+  serverVersion=4;
+  await act(async()=>getByRole(document.body,'button',{name:'确认撤销'}).click());await flush();
+  const dialog=getByRole(document.body,'dialog',{name:'撤销密钥'});
+  expect(dialog.textContent).toContain('Agent身份已更新，请刷新重试');
+
+  await act(async()=>getByRole(document.body,'button',{name:'确认撤销'}).click());await flush();
+  let writes=seam.api.mock.calls.filter(([,init])=>init?.method==='POST').map(([,init])=>JSON.parse(init.body));
+  expect(writes).toHaveLength(2);
+  expect(writes[0]).toEqual({requestId:expect.any(String),version:2});
+  expect(writes[1]).toEqual(writes[0]);
+
+  await act(async()=>getByRole(dialog,'button',{name:'取消'}).click());await flush();
+  expect(queryByRole(document.body,'dialog',{name:'撤销密钥'})).toBeNull();
+
+  await act(async()=>getByRole(host,'button',{name:'撤销',exact:true}).click());
+  await act(async()=>getByRole(document.body,'button',{name:'确认撤销'}).click());await flush();
+  writes=seam.api.mock.calls.filter(([,init])=>init?.method==='POST').map(([,init])=>JSON.parse(init.body));
+  expect(writes).toHaveLength(3);
+  expect(writes[2]).toEqual({requestId:expect.any(String),version:4});
+  expect(queryByRole(document.body,'dialog',{name:'撤销密钥'})).toBeNull();
+});
+
+it('W140: uses refreshed identity version when revoke dialog has not yet been opened',async()=>{
+  const baseRow=(version:number)=>({...row(),version,state:'active',canRevoke:true,activatedAt:'2026-11-01T00:00:00Z',expiresAt:'2027-01-30T00:00:00Z'});
+  let currentVersion=3;
+  seam.api.mockImplementation((_url:string,init:any)=>Promise.resolve(
+    init?.method==='POST'?{identity:{...baseRow(currentVersion+1),state:'revoked',canRevoke:false}}:{...page(),items:[baseRow(currentVersion)]},
+  ));
+  act(()=>paint());await flush();
+  currentVersion=7;
+  await act(async()=>getByRole(host,'button',{name:'刷新',exact:true}).click());await flush();
+  await act(async()=>getByRole(host,'button',{name:'撤销',exact:true}).click());
+  await act(async()=>getByRole(document.body,'button',{name:'确认撤销'}).click());await flush();
+  const writes=seam.api.mock.calls.filter(([,init])=>init?.method==='POST').map(([,init])=>JSON.parse(init.body));
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toEqual({requestId:expect.any(String),version:7});
 });
