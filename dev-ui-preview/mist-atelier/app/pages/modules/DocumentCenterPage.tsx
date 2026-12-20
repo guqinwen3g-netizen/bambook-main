@@ -74,6 +74,8 @@ export function voidBlocker(root: MistState, d: FulfillmentDocument) {
 }
 
 const PAGE_SIZE = 20;
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
 
 export function DocumentCenterPage() {
   const locale = useInterfaceLanguage();
@@ -528,8 +530,37 @@ export function DocumentCenterPage() {
         return run(command,{expectedRevision:checked.revision});
       } };
   };
-  const archiveSpec = (d: FulfillmentDocument): ModuleEditorSpec => ({ title: '归档外部机构原件', submitLabel: '归档原件', description: `${uiText(TYPE_LABEL[d.type])} ${d.number} · 以外部机构签发的原件为准。`, fields: [field('issuer', '外部签发机构', 'choice', true, DOCUMENT_ISSUERS), field('at', '实际签发时间', 'datetime-local'), field('evidence', '原件来源依据', 'textarea')], initialValues: { issuer: '', at: localNow(), evidence: '' }, submit: v => run({ type: 'fulfillment.documents.archiveExternal', payload: { id: d.id, issuer: text(v, 'issuer'), at: businessInputInstant(text(v, 'at')), evidence: text(v, 'evidence') } }) });
-  const voidSpec = (d: FulfillmentDocument): ModuleEditorSpec => ({ title: `作废 ${d.number} · V${d.version}`, submitLabel: '确认作废', description: d.status === 'draft' ? '作废后该草稿不再显示在有效单据中；原记录保留为历史。' : d.invoiceId ? '作废 CI 会同时作废其财务应收，出运回到单证处理中；已对客发送的需重新发送。' : ['CI','PL','BL','CO','OTHER'].includes(d.type)?'作废后出运回到单证处理中；原版本保留为历史。':undefined, fields: [field('reason', '作废原因', 'textarea')], initialValues: { reason: '' }, submit: v => run({ type: 'fulfillment.documents.void', payload: { id: d.id, reason: text(v, 'reason') } }) });
+  const archiveSpec = (d: FulfillmentDocument): ModuleEditorSpec => {
+    const sourceWorkspaceId = workspace?.id;
+    const openedRevision = validRevision(liveCdIssue.current.revision);
+    return {
+      title: '归档外部机构原件', submitLabel: '归档原件', description: `${uiText(TYPE_LABEL[d.type])} ${d.number} · 以外部机构签发的原件为准。`, fields: [field('issuer', '外部签发机构', 'choice', true, DOCUMENT_ISSUERS), field('at', '实际签发时间', 'datetime-local'), field('evidence', '原件来源依据', 'textarea')], initialValues: { issuer: '', at: localNow(), evidence: '' },
+      submit: v => {
+        const checked = liveCdIssue.current;
+        if (!checked.state || !checked.workspaceId || checked.loading || checked.error) throw new Error('单据资料未读取，请重新打开后核对');
+        const current = checked.state.fulfillment.documents.find(row => row.id === d.id);
+        if (checked.workspaceId !== sourceWorkspaceId || !current || current.status !== 'draft') throw new Error('单据已更新，请重新打开后核对');
+        const command = { type: 'fulfillment.documents.archiveExternal' as const, payload: { id: d.id, issuer: text(v, 'issuer'), at: businessInputInstant(text(v, 'at')), evidence: text(v, 'evidence') } };
+        return openedRevision !== undefined ? run(command, { expectedRevision: openedRevision }) : run(command);
+      },
+    };
+  };
+  const voidSpec = (d: FulfillmentDocument): ModuleEditorSpec => {
+    const sourceWorkspaceId = workspace?.id;
+    const sourceStatus = d.status;
+    const openedRevision = validRevision(liveCdIssue.current.revision);
+    return {
+      title: `作废 ${d.number} · V${d.version}`, submitLabel: '确认作废', description: d.status === 'draft' ? '作废后该草稿不再显示在有效单据中；原记录保留为历史。' : d.invoiceId ? '作废 CI 会同时作废其财务应收，出运回到单证处理中；已对客发送的需重新发送。' : ['CI','PL','BL','CO','OTHER'].includes(d.type)?'作废后出运回到单证处理中；原版本保留为历史。':undefined, fields: [field('reason', '作废原因', 'textarea')], initialValues: { reason: '' },
+      submit: v => {
+        const checked = liveCdIssue.current;
+        if (!checked.state || !checked.workspaceId || checked.loading || checked.error) throw new Error('单据资料未读取，请重新打开后核对');
+        const current = checked.state.fulfillment.documents.find(row => row.id === d.id);
+        if (checked.workspaceId !== sourceWorkspaceId || !current || current.status !== sourceStatus) throw new Error('单据已更新，请重新打开后核对');
+        const command = { type: 'fulfillment.documents.void' as const, payload: { id: d.id, reason: text(v, 'reason') } };
+        return openedRevision !== undefined ? run(command, { expectedRevision: openedRevision }) : run(command);
+      },
+    };
+  };
 
   const columns: Column<FulfillmentDocument>[] = React.useMemo(() => [
     { key: 'number', header: '单据', width: 'minmax(120px,1.5fr)', render: d => <div className="mist-col" style={{ gap: 2 }}><Mono>{d.number}</Mono><small className="mist-muted">{d.externalRef ? `${d.externalRef} · ${d.title}` : d.title}</small></div> },

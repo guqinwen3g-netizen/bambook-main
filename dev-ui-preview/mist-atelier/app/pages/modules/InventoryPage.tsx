@@ -41,6 +41,8 @@ const MOVE_LABEL: Record<string, string> = { receive: '实际入库', issue: '�
 /** Lots older than this with goods still available are flagged as slow-moving. */
 const SLOW_DAYS = 90;
 const PAGE_SIZE = 20;
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
 const sourceKindOf = (stock: FulfillmentStock): Exclude<SourceFilter, 'all'> => stock.sourceKind === 'claimReturn' ? 'claimReturn' : stock.sourceKind === 'other' ? 'other' : 'purchase';
 const confirmField = (label: string) => field('confirm', label, 'checkbox', false);
 const confirmed = (v: Record<string, unknown>): true => { if (v.confirm !== true) throw new Error('请勾选确认'); return true; };
@@ -181,6 +183,8 @@ export function InventoryPage() {
   const presentedError=React.useContext(MistPresentedErrorContext);
   const { state, workspace, run, error, refresh, loading, saving, pending } = useMistWorkspace(), session = useMistSession(), editor = useEditor(), nav = useNav(), { route, go } = nav;
   const liveSource=React.useRef({state,revision:workspace?.revision});liveSource.current={state,revision:workspace?.revision};
+  const runAtRevision = (command: MistCommand, openedRevision: number | undefined) =>
+    openedRevision !== undefined ? run(command, { expectedRevision: openedRevision }) : run(command);
   const todayDay = businessDate(businessNow());
   const f = state?.fulfillment;
   const inventoryIndex = React.useMemo(() => {
@@ -454,7 +458,8 @@ export function InventoryPage() {
     const source = sourceGoods.source;
     const rt = f.returnReceipts.find(row => row.id === goods.returnReceiptId);
     if (!rt) return;
-    editor.open({ title: '退货收货', fields: [{ ...field('warehouseId', '收货仓库', 'select', true, (f?.warehouses || []).map(row => ({ value: row.id, label: row.code + ' · ' + row.name }))), readonly: true }, field('quantity', uiUnit(source.unit) ? `本次实收数量（${uiUnit(source.unit)}）` : '本次实收数量', 'number'), field('location', '库位'), field('batchNumber', '退货批号'), field('ownership', '货权', 'select', true, [emptyOption, ...(claim?.dispositions.find(row=>row.id===goods.dispositionId)?.kind==='Repair'?[]:[{ value: 'Owned', label: '我方货权' }]), { value: 'Transferred', label: '客户货权' }]), field('ownershipDate', '货权确认日期', 'date'), { ...field('ownershipEvidence', '货权依据', 'textarea') }, field('receivedAt', '收货日期', 'date'), { ...field('basis', '收货依据', 'textarea'), hint: `${source.style} · 批准 ${source.quantity}${unitSuffix(source.unit)}，已收 ${goods.receivedQuantity || 0}${unitSuffix(source.unit)}` }, field('fileId', '收货凭据', 'select', false, [emptyOption, ...state.files.map(file => ({ value: file.id, label: file.name }))])], initialValues: { warehouseId: rt.warehouseId, quantity: 0, location: '', batchNumber: '', ownership: '', ownershipDate: today(), ownershipEvidence: '', receivedAt: today(), basis: '', fileId: '' }, submit: v => run({ type: 'fulfillment.claimInventory.receive', payload: { goodsId: goods.id, quantity: number(v, 'quantity'), unit: source.unit, warehouseId: rt.warehouseId, location: text(v, 'location'), batchNumber: text(v, 'batchNumber'), ownership: text(v, 'ownership') as 'Owned' | 'Transferred', ownershipDate: text(v, 'ownershipDate'), ownershipEvidence: text(v, 'ownershipEvidence'), receivedAt: text(v, 'receivedAt'), basis: text(v, 'basis'), fileIds: text(v, 'fileId') ? [text(v, 'fileId')] : [] } }) });
+    const openedRevision = validRevision(liveSource.current.revision);
+    editor.open({ title: '退货收货', fields: [{ ...field('warehouseId', '收货仓库', 'select', true, (f?.warehouses || []).map(row => ({ value: row.id, label: row.code + ' · ' + row.name }))), readonly: true }, field('quantity', uiUnit(source.unit) ? `本次实收数量（${uiUnit(source.unit)}）` : '本次实收数量', 'number'), field('location', '库位'), field('batchNumber', '退货批号'), field('ownership', '货权', 'select', true, [emptyOption, ...(claim?.dispositions.find(row=>row.id===goods.dispositionId)?.kind==='Repair'?[]:[{ value: 'Owned', label: '我方货权' }]), { value: 'Transferred', label: '客户货权' }]), field('ownershipDate', '货权确认日期', 'date'), { ...field('ownershipEvidence', '货权依据', 'textarea') }, field('receivedAt', '收货日期', 'date'), { ...field('basis', '收货依据', 'textarea'), hint: `${source.style} · 批准 ${source.quantity}${unitSuffix(source.unit)}，已收 ${goods.receivedQuantity || 0}${unitSuffix(source.unit)}` }, field('fileId', '收货凭据', 'select', false, [emptyOption, ...state.files.map(file => ({ value: file.id, label: file.name }))])], initialValues: { warehouseId: rt.warehouseId, quantity: 0, location: '', batchNumber: '', ownership: '', ownershipDate: today(), ownershipEvidence: '', receivedAt: today(), basis: '', fileId: '' }, submit: v => runAtRevision({ type: 'fulfillment.claimInventory.receive', payload: { goodsId: goods.id, quantity: number(v, 'quantity'), unit: source.unit, warehouseId: rt.warehouseId, location: text(v, 'location'), batchNumber: text(v, 'batchNumber'), ownership: text(v, 'ownership') as 'Owned' | 'Transferred', ownershipDate: text(v, 'ownershipDate'), ownershipEvidence: text(v, 'ownershipEvidence'), receivedAt: text(v, 'receivedAt'), basis: text(v, 'basis'), fileIds: text(v, 'fileId') ? [text(v, 'fileId')] : [] } }, openedRevision) });
   };
   const scrapSpec = (stock: FulfillmentStock): ModuleEditorSpec | null => { const record = f?.receivedRecords.find(row => row.stockId === stock.id); if (!record) return null; const recUnit = uiUnit(record.unit); return { title: '报废登记', submitVariant: 'danger', fields: [{ ...field('batch', '收货批次'), readonly: true }, field('basis', '报废依据', 'textarea'), confirmField('报废后不可撤销')], initialValues: { batch: `${stock.batchNumber} · ${record.quantity}${recUnit ? ` ${recUnit}` : ''}`, basis: '', confirm: false }, submit: v => confirmed(v) && run({ type: 'fulfillment.claimInventory.scrap', payload: { goodsId: record.goodsId, receivedEventId: record.id, basis: text(v, 'basis'), fileIds: [] } }) }; };
   const repairSpec = (stock:FulfillmentStock,handback=false):ModuleEditorSpec|null => {
@@ -552,6 +557,7 @@ export function InventoryPage() {
     });
   };
   const transferSpec = (stock: FulfillmentStock): ModuleEditorSpec => {
+    const openedRevision = validRevision(liveSource.current.revision);
     const positions = stockPositions(stock);
     const initialTargets = transferTargetsFor(stock);
     return { title: '仓库调拨', submitLabel: '登记调出',
@@ -569,9 +575,12 @@ export function InventoryPage() {
         if (currentTo && nextTargets.some(w => w.value === currentTo)) return {};
         return { toWarehouseId: nextTargets.length === 1 ? nextTargets[0].value : '' };
       },
-      submit: v => run({ type: 'fulfillment.stock.transfer', payload: { stockId: stock.id, quantity: number(v, 'quantity'), ...(text(v, 'sourceLocation') ? { sourceLocation: text(v, 'sourceLocation') } : {}), toWarehouseId: text(v, 'toWarehouseId'), toLocation: text(v, 'toLocation'), carrier: text(v, 'carrier'), note: text(v, 'note') } }) };
+      submit: v => runAtRevision({ type: 'fulfillment.stock.transfer', payload: { stockId: stock.id, quantity: number(v, 'quantity'), ...(text(v, 'sourceLocation') ? { sourceLocation: text(v, 'sourceLocation') } : {}), toWarehouseId: text(v, 'toWarehouseId'), toLocation: text(v, 'toLocation'), carrier: text(v, 'carrier'), note: text(v, 'note') } }, openedRevision) };
   };
-  const transferReceiveSpec = (id: string): ModuleEditorSpec => ({ title: '调拨到仓', submitLabel: '确认到仓', fields: [field('note', '点收依据', 'textarea')], initialValues: { note: '' }, submit: v => run({ type: 'fulfillment.stock.transfer.receive', payload: { id, note: text(v, 'note') } }) });
+  const transferReceiveSpec = (id: string): ModuleEditorSpec => {
+    const openedRevision = validRevision(liveSource.current.revision);
+    return { title: '调拨到仓', submitLabel: '确认到仓', fields: [field('note', '点收依据', 'textarea')], initialValues: { note: '' }, submit: v => runAtRevision({ type: 'fulfillment.stock.transfer.receive', payload: { id, note: text(v, 'note') } }, openedRevision) };
+  };
   const countSpec = (stock: FulfillmentStock): ModuleEditorSpec => {
     const baseline=state?stockCountSource(state,stock):'';
     const positions = fulfillmentPositions(stock).filter(pos => pos.available > 0);
@@ -613,15 +622,15 @@ export function InventoryPage() {
   const detail = selected && state
     ? <StockDetail stock={selected} issueBlocker={issueBlocker(selected)} state={state} can={canStockWrite(selected)} canFinance={session.hasPermission('invoices:read')&&session.hasPermission('vouchers:read')} locked={locked}
         onMove={kind => setDialog(moveSpec(selected, kind))} onScrap={() => setDialog(scrapSpec(selected))} onRepair={() => {const spec=repairSpec(selected);if(spec)editor.open(spec);}} onHandback={() => {const spec=repairSpec(selected,true);if(spec)editor.open(spec);}} onDispatch={()=>{const spec=custodySpec(selected);if(spec)editor.open(spec);}} onRepairReturn={()=>{const spec=custodySpec(selected,true);if(spec)editor.open(spec);}}
-        onInspect={returnId => setDialog({title:'隔离料送复检',submitLabel:'发起复检',fields:[field('due','预计检查日','date')],initialValues:{due:today()},submit:v=>run({type:'fulfillment.inventory.quarantine.request',payload:{returnId,due:text(v,'due')}})})}
-        onRelease={returnId => setDialog({title:'恢复可用库存',submitLabel:'确认恢复',fields:[field('evidence','处置依据','textarea')],initialValues:{evidence:''},submit:v=>run({type:'fulfillment.inventory.quarantine.dispose',payload:{returnId,decision:'release',evidence:text(v,'evidence')}})})}
-        onDispose={(returnId,decision) => setDialog({title:decision==='scrap'?'登记隔离料报废':'登记退供应商',submitLabel:'确认登记',submitVariant:'danger',fields:[{...field('evidence',decision==='scrap'?'报废依据':'供应商接收依据','textarea'),hint:'采购结算需另行核对'},confirmField(decision==='scrap'?'报废后不可撤销':'退回后不可撤销')],initialValues:{evidence:'',confirm:false},submit:v=>confirmed(v) && run({type:'fulfillment.inventory.quarantine.dispose',payload:{returnId,decision,evidence:text(v,'evidence')}})})}
+        onInspect={returnId => { const openedRevision = validRevision(liveSource.current.revision); setDialog({title:'隔离料送复检',submitLabel:'发起复检',fields:[field('due','预计检查日','date')],initialValues:{due:today()},submit:v=>runAtRevision({type:'fulfillment.inventory.quarantine.request',payload:{returnId,due:text(v,'due')}},openedRevision)}); }}
+        onRelease={returnId => { const openedRevision = validRevision(liveSource.current.revision); setDialog({title:'恢复可用库存',submitLabel:'确认恢复',fields:[field('evidence','处置依据','textarea')],initialValues:{evidence:''},submit:v=>runAtRevision({type:'fulfillment.inventory.quarantine.dispose',payload:{returnId,decision:'release',evidence:text(v,'evidence')}},openedRevision)}); }}
+        onDispose={(returnId,decision) => { const openedRevision = validRevision(liveSource.current.revision); setDialog({title:decision==='scrap'?'登记隔离料报废':'登记退供应商',submitLabel:'确认登记',submitVariant:'danger',fields:[{...field('evidence',decision==='scrap'?'报废依据':'供应商接收依据','textarea'),hint:'采购结算需另行核对'},confirmField(decision==='scrap'?'报废后不可撤销':'退回后不可撤销')],initialValues:{evidence:'',confirm:false},submit:v=>confirmed(v) && runAtRevision({type:'fulfillment.inventory.quarantine.dispose',payload:{returnId,decision,evidence:text(v,'evidence')}},openedRevision)}); }}
         canDecideRecovery={session.hasPermission('aftersales:approve')}
-        onDecideRecovery={returnId=>{const reference=recoveryReference(state,returnId);setDialog({title:'追偿决定',submitLabel:'确认决定',fields:[field('decision','决定','select',true,[{value:'recovery',label:'向供应商追偿'},{value:'noRecovery',label:'不追偿'}]),{...field('amount',`追偿金额（${reference.currency}）`,'number'),min:0.01,step:'0.01',when:{key:'decision',values:['recovery']}},field('evidence','决定依据','textarea')],initialValues:{decision:'recovery',amount:reference.amount??'',evidence:''},submit:v=>text(v,'decision')==='recovery'?run({type:'fulfillment.inventory.quarantine.recovery',payload:{returnId,amount:number(v,'amount'),reason:text(v,'evidence')}}):run({type:'fulfillment.inventory.quarantine.noRecovery',payload:{returnId,evidence:text(v,'evidence')}})});}}
-        onRevokeRecovery={(returnId,recovery)=>setDialog({title:recovery?'撤回追偿决定':'撤回不追偿决定',submitLabel:'确认撤回',fields:[field('reason','撤回原因','textarea')],initialValues:{reason:''},submit:v=>run(recovery?{type:'fulfillment.inventory.quarantine.recovery.revoke',payload:{returnId,reason:text(v,'reason')}}:{type:'fulfillment.inventory.quarantine.noRecovery.revoke',payload:{returnId,reason:text(v,'reason')}})})}
-        onLinkShipment={issueId => { const branch=state.productions.find(p=>p.sourcePurchaseId===selected.purchaseId&&p.orderId===selected.orderId&&p.lineId===selected.lineId); const held=state.fulfillment.stockMovements.find(m=>m.id===issueId)?.shipmentCorrectionHold; const options=state.fulfillment.shipments.filter(s=>s.state!=='cancelled'&&(!held||s.state==='departed')&&s.lines.some(l=>l.orderId===selected.orderId&&l.lineId===selected.lineId&&l.productionId===branch?.id)).map(s=>({value:s.id,label:s.code})); const issueUnit=uiUnit(selected.unit); setDialog({title:'关联出运',submitLabel:'确认关联',fields:[{...field('issue','本次出库'),readonly:true},field('shipmentId','出运单','select',true,[emptyOption,...options]),field('evidence','核对依据','textarea')],initialValues:{issue:`${selected.name} · ${stockIssueRemaining(state,issueId)}${issueUnit?` ${issueUnit}`:''}`,shipmentId:options.length===1?options[0].value:'',evidence:''},submit:v=>run({type:'fulfillment.inventory.shipment.link',payload:{issueId,shipmentId:text(v,'shipmentId'),evidence:text(v,'evidence')}})}); }}
-        onUnlinkShipment={issueId => setDialog({title:'解除出运关联',submitLabel:'确认解除',fields:[field('reason','解除原因','textarea')],initialValues:{reason:''},submit:v=>run({type:'fulfillment.inventory.shipment.unlink',payload:{issueId,reason:text(v,'reason')}})})}
-        onCorrectShipment={issueId => {const issue=f?.stockMovements.find(m=>m.id===issueId);if(!issue||!f)return;const branch=state.productions.find(p=>p.sourcePurchaseId===selected.purchaseId&&p.orderId===selected.orderId&&p.lineId===selected.lineId);const options=f.shipments.filter(s=>s.state==='departed'&&s.lines.some(l=>l.orderId===selected.orderId&&l.lineId===selected.lineId&&l.productionId===branch?.id)).map(s=>({value:s.id,label:s.code}));setDialog({title:'更正已离港关联',submitLabel:'确认更正',fields:[{...field('shipmentId','准确出运单','select',false,[{value:'',label:'暂未确认'},...options]),hint:'暂未确认时保留待核对，不能普通退库'},field('reason','更正原因','textarea'),field('evidence','核对依据','textarea')],initialValues:{shipmentId:issue.shipmentLink?.shipmentId||'',reason:'',evidence:''},submit:v=>run({type:'fulfillment.inventory.shipment.correct',payload:{issueId,shipmentId:text(v,'shipmentId'),reason:text(v,'reason'),evidence:text(v,'evidence')}})});}}
+        onDecideRecovery={returnId=>{const openedRevision=validRevision(liveSource.current.revision);const reference=recoveryReference(state,returnId);setDialog({title:'追偿决定',submitLabel:'确认决定',fields:[field('decision','决定','select',true,[{value:'recovery',label:'向供应商追偿'},{value:'noRecovery',label:'不追偿'}]),{...field('amount',`追偿金额（${reference.currency}）`,'number'),min:0.01,step:'0.01',when:{key:'decision',values:['recovery']}},field('evidence','决定依据','textarea')],initialValues:{decision:'recovery',amount:reference.amount??'',evidence:''},submit:v=>text(v,'decision')==='recovery'?runAtRevision({type:'fulfillment.inventory.quarantine.recovery',payload:{returnId,amount:number(v,'amount'),reason:text(v,'evidence')}},openedRevision):runAtRevision({type:'fulfillment.inventory.quarantine.noRecovery',payload:{returnId,evidence:text(v,'evidence')}},openedRevision)});}}
+        onRevokeRecovery={(returnId,recovery)=>{const openedRevision=validRevision(liveSource.current.revision);setDialog({title:recovery?'撤回追偿决定':'撤回不追偿决定',submitLabel:'确认撤回',fields:[field('reason','撤回原因','textarea')],initialValues:{reason:''},submit:v=>runAtRevision(recovery?{type:'fulfillment.inventory.quarantine.recovery.revoke',payload:{returnId,reason:text(v,'reason')}}:{type:'fulfillment.inventory.quarantine.noRecovery.revoke',payload:{returnId,reason:text(v,'reason')}},openedRevision)});}}
+        onLinkShipment={issueId => { const openedRevision = validRevision(liveSource.current.revision); const branch=state.productions.find(p=>p.sourcePurchaseId===selected.purchaseId&&p.orderId===selected.orderId&&p.lineId===selected.lineId); const held=state.fulfillment.stockMovements.find(m=>m.id===issueId)?.shipmentCorrectionHold; const options=state.fulfillment.shipments.filter(s=>s.state!=='cancelled'&&(!held||s.state==='departed')&&s.lines.some(l=>l.orderId===selected.orderId&&l.lineId===selected.lineId&&l.productionId===branch?.id)).map(s=>({value:s.id,label:s.code})); const issueUnit=uiUnit(selected.unit); setDialog({title:'关联出运',submitLabel:'确认关联',fields:[{...field('issue','本次出库'),readonly:true},field('shipmentId','出运单','select',true,[emptyOption,...options]),field('evidence','核对依据','textarea')],initialValues:{issue:`${selected.name} · ${stockIssueRemaining(state,issueId)}${issueUnit?` ${issueUnit}`:''}`,shipmentId:options.length===1?options[0].value:'',evidence:''},submit:v=>runAtRevision({type:'fulfillment.inventory.shipment.link',payload:{issueId,shipmentId:text(v,'shipmentId'),evidence:text(v,'evidence')}},openedRevision)}); }}
+        onUnlinkShipment={issueId => { const openedRevision = validRevision(liveSource.current.revision); setDialog({title:'解除出运关联',submitLabel:'确认解除',fields:[field('reason','解除原因','textarea')],initialValues:{reason:''},submit:v=>runAtRevision({type:'fulfillment.inventory.shipment.unlink',payload:{issueId,reason:text(v,'reason')}},openedRevision)}); }}
+        onCorrectShipment={issueId => {const openedRevision=validRevision(liveSource.current.revision);const issue=f?.stockMovements.find(m=>m.id===issueId);if(!issue||!f)return;const branch=state.productions.find(p=>p.sourcePurchaseId===selected.purchaseId&&p.orderId===selected.orderId&&p.lineId===selected.lineId);const options=f.shipments.filter(s=>s.state==='departed'&&s.lines.some(l=>l.orderId===selected.orderId&&l.lineId===selected.lineId&&l.productionId===branch?.id)).map(s=>({value:s.id,label:s.code}));setDialog({title:'更正已离港关联',submitLabel:'确认更正',fields:[{...field('shipmentId','准确出运单','select',false,[{value:'',label:'暂未确认'},...options]),hint:'暂未确认时保留待核对，不能普通退库'},field('reason','更正原因','textarea'),field('evidence','核对依据','textarea')],initialValues:{shipmentId:issue.shipmentLink?.shipmentId||'',reason:'',evidence:''},submit:v=>runAtRevision({type:'fulfillment.inventory.shipment.correct',payload:{issueId,shipmentId:text(v,'shipmentId'),reason:text(v,'reason'),evidence:text(v,'evidence')}},openedRevision)});}}
         onQc={id=>go('qc-workbench',id,{section:'quarantine'})} canQc={session.canAccessView(View.QcWorkbench)}
         canReserve={session.hasPermission('orders:write')} canCost={canCost} canTransfer={canTransferStock(selected)}
         onTransfer={() => setDialog(transferSpec(selected))} onTransferReceive={id => setDialog(transferReceiveSpec(id))} onCount={() => setDialog(countSpec(selected))} onReserve={() => setDialog(reserveSpec(selected))} onReleaseReservation={id => setDialog(releaseSpec(selected, id))}
@@ -673,23 +682,26 @@ export function InventoryPage() {
           { key: 'code', header: '采购单', render: row => <><Mono>{row.purchase.code}</Mono> · {row.purchase.supplier}</> },
           { key: 'wh', header: '目标仓库', render: row => warehouseName(row.transfer.warehouseId) },
           { key: 'qty', header: '在途待收', align: 'right', render: row => { const u = uiUnit(row.purchase.unit); return `${row.remaining}${u ? ` ${u}` : ''}`; } },
-          { key: 'act', header: '', align: 'right', render: row => canReceivePurchase ? <Button size="sm" disabled={locked} onClick={() => setDialog({
-            title: '工厂发仓入库验收', submitLabel: '确认入库',
-            fields: [
-              field('quantity', uiUnit(row.purchase.unit) ? `实收数量（${uiUnit(row.purchase.unit)}）` : '实收数量', 'number'),
-              field('rejected', uiUnit(row.purchase.unit) ? `拒收数量（${uiUnit(row.purchase.unit)}）` : '拒收数量', 'number'),
-              field('location', '入库库位'),
-              field('date', '收货日期', 'date'),
-              field('evidence', '验收依据', 'textarea'),
-            ],
-            initialValues: { quantity: row.remaining, rejected: 0, location: '', date: today(), evidence: '' },
-            submit: v => {
-              const quantity = number(v, 'quantity'), rejected = number(v, 'rejected');
-              if (!Number.isFinite(quantity) || !Number.isFinite(rejected) || quantity < 0 || rejected < 0) throw new Error('实收数量与拒收数量须为非负有效数字');
-              if (quantity === 0 && rejected === 0) throw new Error('实收数量与拒收数量不能同时为 0');
-              return run({ type: 'fulfillment.procurement.receive', payload: { id: row.purchase.id, factoryTransferId: row.transfer.id, warehouseId: row.transfer.warehouseId, destination: 'warehouse', quantity, rejected, location: text(v, 'location'), date: text(v, 'date'), evidence: text(v, 'evidence'), fileIds: [] } });
-            },
-          })}>{uiText('登记入库')}</Button> : <span className="mist-note">{uiText('待采购/仓管验收')}</span> },
+          { key: 'act', header: '', align: 'right', render: row => canReceivePurchase ? <Button size="sm" disabled={locked} onClick={() => {
+            const openedRevision = validRevision(liveSource.current.revision);
+            setDialog({
+              title: '工厂发仓入库验收', submitLabel: '确认入库',
+              fields: [
+                field('quantity', uiUnit(row.purchase.unit) ? `实收数量（${uiUnit(row.purchase.unit)}）` : '实收数量', 'number'),
+                field('rejected', uiUnit(row.purchase.unit) ? `拒收数量（${uiUnit(row.purchase.unit)}）` : '拒收数量', 'number'),
+                field('location', '入库库位'),
+                field('date', '收货日期', 'date'),
+                field('evidence', '验收依据', 'textarea'),
+              ],
+              initialValues: { quantity: row.remaining, rejected: 0, location: '', date: today(), evidence: '' },
+              submit: v => {
+                const quantity = number(v, 'quantity'), rejected = number(v, 'rejected');
+                if (!Number.isFinite(quantity) || !Number.isFinite(rejected) || quantity < 0 || rejected < 0) throw new Error('实收数量与拒收数量须为非负有效数字');
+                if (quantity === 0 && rejected === 0) throw new Error('实收数量与拒收数量不能同时为 0');
+                return runAtRevision({ type: 'fulfillment.procurement.receive', payload: { id: row.purchase.id, factoryTransferId: row.transfer.id, warehouseId: row.transfer.warehouseId, destination: 'warehouse', quantity, rejected, location: text(v, 'location'), date: text(v, 'date'), evidence: text(v, 'evidence'), fileIds: [] } }, openedRevision);
+              },
+            });
+          }}>{uiText('登记入库')}</Button> : <span className="mist-note">{uiText('待采购/仓管验收')}</span> },
         ]} />
       </div></Card></div>;
     })()}

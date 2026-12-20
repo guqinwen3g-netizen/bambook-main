@@ -34,6 +34,8 @@ import { platformBusinessDate } from '../../../../../server/src/shared/mistPlatf
 import { buildSafeCsv, downloadGeneratedBlob, requestGeneratedExport, sanitizeExportFilename } from '../../runtime/exportRequests';
 
 const PAGE_SIZE = 20;
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
 type Tab = 'declarations' | 'lc' | 'rebate' | 'hs';
 type Domain = FulfillmentShipment['domain'];
 type CustomsStatus = FulfillmentCustoms['status'];
@@ -117,12 +119,24 @@ export function CustomsPage() {
   const [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id), [allPending, setAllPending] = React.useState(false);
   React.useEffect(() => { if (route.id) { setPicked(route.id); setDrawer(true); setDomainChoice(null); } }, [route.id]);
   const curWorkspaceId = workspace?.id ?? '';
-  const prevScopeRef = React.useRef(curWorkspaceId);
+  const curUserId = session.user?.id ?? '';
+  const curSessionKey = session.sessionKey ?? '';
+  const scopeKey = `${curSessionKey || curUserId}\0${curWorkspaceId}`;
+  const activeDialogRevisionRef = React.useRef<number | undefined>(undefined);
+  const prevScopeRef = React.useRef({ workspaceId: curWorkspaceId, userId: curUserId, sessionKey: curSessionKey });
   React.useEffect(() => {
     const prev = prevScopeRef.current;
-    if (prev === curWorkspaceId) return;
-    const isColdHydrate = prev === '' && curWorkspaceId !== '';
-    prevScopeRef.current = curWorkspaceId;
+    if (
+      prev.workspaceId === curWorkspaceId &&
+      prev.userId === curUserId &&
+      prev.sessionKey === curSessionKey
+    ) return;
+    const isColdHydrate =
+      prev.workspaceId === '' &&
+      curWorkspaceId !== '' &&
+      prev.userId === curUserId &&
+      prev.sessionKey === curSessionKey;
+    prevScopeRef.current = { workspaceId: curWorkspaceId, userId: curUserId, sessionKey: curSessionKey };
     if (isColdHydrate) return;
     setTab('declarations');
     setDomainChoice(null);
@@ -134,21 +148,53 @@ export function CustomsPage() {
     setAllPending(false);
     setDialog(null);
     setLcLinkDialog(null);
-  }, [curWorkspaceId]);
+  }, [curWorkspaceId, curUserId, curSessionKey]);
   const f = state?.fulfillment, day = today(), locked = saving || !!pending;
-  const liveCustoms=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision,loading});liveCustoms.current={state,workspaceId:workspace?.id,revision:workspace?.revision,loading};
+  const liveCustoms=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision,loading,scopeKey});liveCustoms.current={state,workspaceId:workspace?.id,revision:workspace?.revision,loading,scopeKey};
+  const wrapDialogSpec = (spec: ModuleEditorSpec, openedRevision: number | undefined): ModuleEditorSpec => ({
+    ...spec,
+    submit: values => {
+      const prevActive = activeDialogRevisionRef.current;
+      activeDialogRevisionRef.current = openedRevision;
+      try {
+        return spec.submit(values);
+      } finally {
+        activeDialogRevisionRef.current = prevActive;
+      }
+    },
+  });
+  const openDialog = (spec: ModuleEditorSpec) => {
+    const openedRevision = validRevision(liveCustoms.current.revision);
+    setDialog(wrapDialogSpec(spec, openedRevision));
+  };
+  const closeDialog = () => {
+    setDialog(null);
+  };
+  const openLcLinkDialog = (spec: ModuleEditorSpec) => {
+    const openedRevision = validRevision(liveCustoms.current.revision);
+    setLcLinkDialog(wrapDialogSpec(spec, openedRevision));
+  };
+  const closeLcLinkDialog = () => {
+    setLcLinkDialog(null);
+  };
   const scopedRunner=(source?:FulfillmentCustoms)=>{
-    const sourceWorkspaceId=workspace?.id,basis=source&&state?customsActionBasis(state,source):'';
+    const sourceWorkspaceId=workspace?.id,sourceScopeKey=scopeKey,basis=source&&state?customsActionBasis(state,source):'';
     return(...args:Parameters<MistWorkspaceContext['run']>)=>{
       const [command,options]=args;
       const checked=liveCustoms.current;
-      if(!checked.state||!checked.workspaceId||checked.loading||typeof checked.revision!=='number'||!Number.isSafeInteger(checked.revision)||checked.revision<0)throw new Error('报关资料未读取，请重新打开后核对');
-      if(checked.workspaceId!==sourceWorkspaceId)throw new Error('报关资料或来源已更新，请重新打开后核对');
-      if(source&&command.type.startsWith('fulfillment.customs.')){
+      if(!checked.state||!checked.workspaceId||checked.loading)throw new Error('报关资料未读取，请重新打开后核对');
+      const liveRevision=validRevision(checked.revision);
+      const isCustomsRecordCommand=command.type.startsWith('fulfillment.customs.')&&!command.type.startsWith('fulfillment.customs.classify.');
+      const capturedRevision=(source&&isCustomsRecordCommand)?undefined:validRevision(activeDialogRevisionRef.current);
+      const expectedRevision=validRevision(options?.expectedRevision)??capturedRevision??liveRevision;
+      if(source&&expectedRevision===undefined)throw new Error('报关资料未读取，请重新打开后核对');
+      if(checked.workspaceId!==sourceWorkspaceId||checked.scopeKey!==sourceScopeKey)throw new Error('报关资料或来源已更新，请重新打开后核对');
+      if(source&&isCustomsRecordCommand){
         const current=checked.state.fulfillment.customs.find(c=>c.id===source.id);
         if(!current||customsActionBasis(checked.state,current)!==basis)throw new Error('报关资料或来源已更新，请重新打开后核对');
       }
-      return run(command,{...options,expectedRevision:options?.expectedRevision??checked.revision});
+      if(expectedRevision!==undefined)return run(command,{...options,expectedRevision});
+      return options?run(command,options):run(command);
     };
   };
   const customsIndex = React.useMemo(() => {
@@ -243,8 +289,8 @@ export function CustomsPage() {
   }, [records, customsIndex]);
   const domain: Domain = domainChoice || (routed ? domainOf(routed) : undefined) || contextShipment?.domain || preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || (recordDomainCounts.garment > 0 || recordDomainCounts.fabric === 0 ? 'garment' : 'fabric');
   const tab: Tab = hasContext ? (tabChoice==='hs'?'hs':'declarations') : tabChoice === 'lc' || tabChoice === 'hs' || !routed ? tabChoice : routed.status === 'draft' ? 'declarations' : tabChoice;
-  React.useEffect(()=>{if(tab==='lc'&&!can)setDialog(null);},[tab,can]);
-  React.useEffect(()=>{if(tab!=='lc'||!canReconcile)setLcLinkDialog(null);},[tab,canReconcile]);
+  React.useEffect(()=>{if(tab==='lc'&&!can)closeDialog();},[tab,can]);
+  React.useEffect(()=>{if(tab!=='lc'||!canReconcile)closeLcLinkDialog();},[tab,canReconcile]);
   const inDomain = React.useMemo(
     () => (hasContext ? records : records.filter(c => (customsIndex.domainByCustomsId.get(c.id) ?? 'garment') === domain)),
     [hasContext, records, customsIndex, domain],
@@ -322,7 +368,6 @@ export function CustomsPage() {
   );
   const rows = tab === 'rebate' ? rebateRows : declarationRows;
   const [page, setPage] = React.useState(1);
-  const scopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${curWorkspaceId}`;
   const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
   const pageFilterKey = JSON.stringify([scopeKey, tab, domain, contextShipmentId || '', statusFilter, flagFilter, query]);
   const prevPageFilterKeyRef = React.useRef(pageFilterKey);
@@ -345,8 +390,8 @@ export function CustomsPage() {
     setStatusFilter('all');
     setPicked(null);
     setDrawer(false);
-    setDialog(null);
-    setLcLinkDialog(null);
+    closeDialog();
+    closeLcLinkDialog();
     if (route.id) {
       const { view, id: _id, ...target } = route;
       go(view, undefined, target, { keepScroll: true });
@@ -356,8 +401,8 @@ export function CustomsPage() {
     setTab(value);
     setPicked(null);
     setDrawer(false);
-    setDialog(null);
-    setLcLinkDialog(null);
+    closeDialog();
+    closeLcLinkDialog();
     if (route.id) {
       const { view, id: _id, ...target } = route;
       go(view, undefined, target, { keepScroll: true });
@@ -403,17 +448,17 @@ export function CustomsPage() {
     { key: 'ready', header: '资料', width: '90px', align: 'right', hideOnMobile: true, render: c => `${evidenceOf(c).ready} / 3` },
   ];
 
-  const createButton = can ? <Button variant="primary" icon={Plus} disabled={locked || invalidContext || !eligible.length} title={uiText(invalidContext ? '来源出运不存在' : !state || eligible.length ? undefined : '没有尚无报关记录的进行中出运')} data-ai-guide="customs.create" data-ai-guide-label={uiText("建立报关记录")} onClick={() => setDialog(createSpec())}>{uiText("建立报关记录")}</Button> : undefined;
+  const createButton = can ? <Button variant="primary" icon={Plus} disabled={locked || invalidContext || !eligible.length} title={uiText(invalidContext ? '来源出运不存在' : !state || eligible.length ? undefined : '没有尚无报关记录的进行中出运')} data-ai-guide="customs.create" data-ai-guide-label={uiText("建立报关记录")} onClick={() => openDialog(createSpec())}>{uiText("建立报关记录")}</Button> : undefined;
   const filtered = tab === 'rebate' ? !!needle && inDomainRebateCount > 0 : inDomain.length > 0;
   const empty = filtered
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的报关记录")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setQuery(''); setStatusFilter('all'); setFlagFilter('all'); }}>{uiText("清除筛选")}</Button>} />
     : tab === 'rebate'
       ? <EmptyState icon={Receipt} title={uiText("还没有可核对的退税资料")} description={uiText("报关单登记为已申报或已放行后，会在这里核对放行、本票 CI 收汇与增值税专票，并由财务登记退税申报。")} />
-      : <EmptyState icon={Stamp} title={invalidContext ? uiText('来源出运不存在') : hasContext ? uiText('本票还没有报关记录') : ui`还没有${uiText(domain === 'fabric' ? '面料' : '成衣')}报关记录`} description={invalidContext ? uiText('来源出运不可用') : undefined} action={createButton && !invalidContext && eligible.length ? <Button icon={Plus} disabled={locked} onClick={() => setDialog(createSpec())}>{uiText("建立报关记录")}</Button> : undefined} />;
+      : <EmptyState icon={Stamp} title={invalidContext ? uiText('来源出运不存在') : hasContext ? uiText('本票还没有报关记录') : ui`还没有${uiText(domain === 'fabric' ? '面料' : '成衣')}报关记录`} description={invalidContext ? uiText('来源出运不可用') : undefined} action={createButton && !invalidContext && eligible.length ? <Button icon={Plus} disabled={locked} onClick={() => openDialog(createSpec())}>{uiText("建立报关记录")}</Button> : undefined} />;
   const detail = selected && state
-    ? <CustomsDetail record={selected} state={state} onAmend={kind => setDialog(amendSpec(selected, kind))} can={can} canClear={canClear} canInvoices={canInvoices&&canTaxRead} canRebate={canRebate} canRebateApprove={canRebateApprove} canReconcile={canReconcile} locked={locked} open={setDialog} run={scopedRunner(selected)}
+    ? <CustomsDetail record={selected} state={state} onAmend={kind => openDialog(amendSpec(selected, kind))} can={can} canClear={canClear} canInvoices={canInvoices&&canTaxRead} canRebate={canRebate} canRebateApprove={canRebateApprove} canReconcile={canReconcile} locked={locked} open={openDialog} run={scopedRunner(selected)}
         onBill={id => go('payment-vouchers', id, { section: 'payables' })} onReceipt={id => go('payment-vouchers', id)}
-        onEdit={() => setDialog(editSpec(selected))} onDeclare={() => setDialog(declareSpec(selected, selected.status === 'submitted'))} onRelease={() => { if (canClear) setDialog(releaseSpec(selected)); }}
+        onEdit={() => openDialog(editSpec(selected))} onDeclare={() => openDialog(declareSpec(selected, selected.status === 'submitted'))} onRelease={() => { if (canClear) openDialog(releaseSpec(selected)); }}
         onAttach={added => attachFiles(root=>root.fulfillment.customs.find(row=>row.id===selected.id),(current,fileIds)=>{if(current.status==='cleared')throw new Error('报关记录已放行，请重新打开后核对附件');return {type:'fulfillment.customs.save',payload:payload(current,{fileIds})};},added)}
         onClassify={() => {if(hasContext){setTab('hs');setDrawer(false);}else changeTab('hs');}} onShipment={() => go('shipments', selected.shipmentId)} onDocuments={() => go('document-center', undefined, { section: selected.shipmentId })} onInvoice={id => go('invoices', id)} />
     : <EmptyState icon={Stamp} title={uiText("报关详情")} description={uiText(loading ? '正在读取报关记录' : tab === 'rebate' ? '从列表选择一张报关单，查看放行、收汇与退税资料' : '从列表选择一条报关记录，查看申报、放行与装箱核对')} compact />;
@@ -478,7 +523,7 @@ export function CustomsPage() {
     exportRecords(uiText('报关台账'), ['记录', '报关单号', '出运', '客户', 'HS编码', '报关行', '原产地', '成交方式', '状态', '申报日', '放行日'].map(uiText), rows.map(c => [c.code, c.declarationNo, shipmentOf(c)?.code || '', shipmentOf(c)?.customer || '', c.hsCode, c.broker, c.origin, c.tradeMode, uiText(CUSTOMS_LABEL[c.status]), c.declaredAt, c.clearedAt]));
   };
 
-  if(dialog?.sections?.length&&!(tab==='lc'&&!can))return <ModuleEditorPage spec={dialog} onClose={()=>setDialog(null)}/>;
+  if(dialog?.sections?.length&&!(tab==='lc'&&!can))return <ModuleEditorPage spec={dialog} onClose={closeDialog}/>;
   return <MistPage width="wide">
     <PageHeader description={invalidContext ? uiText('出运记录不存在') : contextShipment ? ui`${contextShipment.code} · ${contextShipment.customer}` : undefined} eyebrow={uiText("订单履约 · 出口")} title={uiText("外贸与报关")}
       actions={<>
@@ -497,7 +542,7 @@ export function CustomsPage() {
           { key: 'stage', header: '出运阶段', width: '120px', hideOnMobile: true, render: s => <Pill tone={STAGE_TONE[shipmentStage(state!, s)]}>{uiText(STAGE_LABEL[shipmentStage(state!, s)])}</Pill> },
           { key: 'packing', header: '装箱', width: '120px', hideOnMobile: true, render: s => !customsIndex.packingShipmentIds.has(s.id) ? <span className="mist-muted">{uiText("未装箱")}</span> : packingMatched(state!, s) ? uiText('与计划一致') : <span className="mist-tone-bad">{uiText("与计划不符")}</span> },
           { key: 'date', header: '计划出运', width: '110px', hideOnMobile: true, render: s => <span className={s.plannedDate && s.plannedDate < day ? 'mist-tone-bad' : undefined}>{s.plannedDate || uiText('未定')}</span> },
-          ...(can ? [{ key: 'act', header: '', width: '132px', align: 'right' as const, render: (s: FulfillmentShipment) => <Button size="sm" icon={Plus} disabled={locked} title={locked ? uiText('正在保存，请稍候') : undefined} onClick={() => setDialog(createSpec(s.id))} aria-label={ui`为 ${s.code} 建立报关记录`}>{uiText("建立记录")}</Button> }] : []),
+          ...(can ? [{ key: 'act', header: '', width: '132px', align: 'right' as const, render: (s: FulfillmentShipment) => <Button size="sm" icon={Plus} disabled={locked} title={locked ? uiText('正在保存，请稍候') : undefined} onClick={() => openDialog(createSpec(s.id))} aria-label={ui`为 ${s.code} 建立报关记录`}>{uiText("建立记录")}</Button> }] : []),
         ]} />
         {pendingShipments.length > 3 && <div className="mist-row" style={{ padding: '8px 16px 12px' }}><TextLink onClick={() => setAllPending(v => !v)}>{allPending ? uiText('收起') : ui`显示全部 ${pendingShipments.length} 票`}</TextLink></div>}
       </Card></div>}
@@ -514,17 +559,17 @@ export function CustomsPage() {
       {tab === 'declarations' && <Dropdown<FlagFilter> label={uiText("筛选")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'attention', label: '需要关注' }, { value: 'awaiting', label: '离港等待放行' }, { value: 'packing', label: '装箱未完成或不符' }]} />}
     </Toolbar>
     {tab === 'rebate' && state && <div className="mist-section"><RebateDeadlinesCard state={state} today={today()} domain={hasContext ? undefined : domain} selectedId={selected?.id} scopeKey={scopeKey} onSelect={id => { const c = records.find(r => r.id === id); if (c) pick(c); }} /></div>}
-    {tab === 'rebate' && state && <div className="mist-section"><RebateRatesCard state={state} canWrite={canRebate} locked={locked} open={setDialog} run={scopedRunner()} scopeKey={scopeKey} /></div>}
+    {tab === 'rebate' && state && <div className="mist-section"><RebateRatesCard state={state} canWrite={canRebate} locked={locked} open={openDialog} run={scopedRunner()} scopeKey={scopeKey} /></div>}
     {tab === 'lc'
       ? <>
-        <LetterOfCreditLedger state={state || undefined} domain={domain} needle={needle} can={can} locked={locked} loading={loading} open={setDialog} openLink={setLcLinkDialog} run={scopedRunner()} onOrder={o => go('orders/detail', o.id, { customerId: o.customerId, section: o.type })} onShipment={id => go('shipments', id)} onClearFilter={() => setQuery('')} />
+        <LetterOfCreditLedger state={state || undefined} domain={domain} needle={needle} can={can} locked={locked} loading={loading} open={openDialog} openLink={openLcLinkDialog} run={scopedRunner()} onOrder={o => go('orders/detail', o.id, { customerId: o.customerId, section: o.type })} onShipment={id => go('shipments', id)} onClearFilter={() => setQuery('')} />
       </>
-      : tab === 'hs' ? (state ? <CustomsClassificationLedger state={state} domain={domain} needle={needle} can={can} locked={locked} open={setDialog} run={scopedRunner()} onSwitchDomain={changeDomain} scopeKey={scopeKey} /> : null)
+      : tab === 'hs' ? (state ? <CustomsClassificationLedger state={state} domain={domain} needle={needle} can={can} locked={locked} open={openDialog} run={scopedRunner()} onSwitchDomain={changeDomain} scopeKey={scopeKey} /> : null)
       : <ListDetail freezeLayout={!!dialog} drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.declarationNo || selected.code} · ${shipmentOf(selected)?.customer || ''}` : uiText('报关详情')} drawerSub={selected ? `${shipmentOf(selected)?.code || ''} · ${uiText(CUSTOMS_LABEL[selected.status])}` : undefined}
           list={<Card><DataTable ariaLabel={uiText(tab === 'rebate' ? '退税资料核对' : '报关列表')} loading={loading} rows={pagedRows} rowKey={c => c.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={tab === 'rebate' ? rebateColumns : declarationColumns} empty={empty} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>}
           detail={detail} />}
-    <ModuleEditorDialog spec={tab==='lc'&&!can?null:dialog} onClose={() => setDialog(null)} />
-    <ModuleEditorDialog spec={tab==='lc'&&canReconcile?lcLinkDialog:null} onClose={() => setLcLinkDialog(null)} />
+    <ModuleEditorDialog spec={tab==='lc'&&!can?null:dialog} onClose={closeDialog} />
+    <ModuleEditorDialog spec={tab==='lc'&&canReconcile?lcLinkDialog:null} onClose={closeLcLinkDialog} />
   </MistPage>;
 }
 
