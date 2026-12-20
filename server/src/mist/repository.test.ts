@@ -1205,4 +1205,112 @@ describe('Wave 23 Track 1: getAgentTask 轻量读取与权限等价性 + 种子�
     };
     await expect(repo.assertMailSync({ ...actor, mailSyncLease: activeLease }, workspaceId)).rejects.toMatchObject({ code: 'MAIL_SYNC_STOPPED', status: 409 });
   });
+
+  it('W160: assertMailSync orders duplicate account ids by JSONB ordinality and falls back on MistLocalDatabase with companyId', async () => {
+    const companyId = randomUUID();
+    const workspaceId = randomUUID();
+    const accountId = 'acc-dup-1';
+    const userId = 'u-dup-1';
+    const actor: TokenPayload = { ...testActor(userId), roles: ['sales'], companyId, permissions: ['emails:read', 'emails:write'] };
+    const { receiveSource, RECEIVING_FIELD, RECEIVING_HASH, RECEIVING_PREFIX } = await import('./mail/receiverRegistry');
+    const activeAccount = {
+      id: accountId,
+      ownerId: userId,
+      memberIds: [],
+      address: 'dup@example.test',
+      kind: 'personal',
+      credentialSet: true,
+      removed: false,
+      example: false,
+      sourceGeneration: 1,
+      transport: { username: 'dup@example.test', imapHost: 'imap.example.test', imapPort: 993, imapSecure: true },
+    };
+    const removedDuplicate = { ...activeAccount, removed: true };
+    const sourceHash = receiveSource(activeAccount as any);
+    const activeLease = {
+      id: 'lease-dup-1',
+      workspaceId,
+      accountId,
+      actorId: userId,
+      sourceHash,
+      background: false,
+      expiresAt: Date.now() + 60_000,
+    };
+    const registryRecord = {
+      id: 'reg-dup-1',
+      workspaceId,
+      requestId: RECEIVING_PREFIX + accountId,
+      actorId: userId,
+      inputHash: RECEIVING_HASH,
+      result: {
+        revision: 0,
+        [RECEIVING_FIELD]: {
+          schemaVersion: 1,
+          workspaceId,
+          accountId,
+          ownerId: userId,
+          sourceHash,
+          version: 1,
+          enabled: true,
+          lease: activeLease,
+        },
+      },
+    };
+
+    // 1. JSONB query must preserve array ordinality (ORDER BY t.ord LIMIT 1) to match JS .find().
+    let accountsArray: any[] = [activeAccount, removedDuplicate];
+    const capturedSql: string[] = [];
+    const db = {
+      $transaction: async (fn: (tx: any) => Promise<any>) => fn({
+        mistWorkspace: {
+          findFirst: async () => ({ id: workspaceId, companyId, ownerId: 'owner-other' }),
+        },
+        mistCommandReceipt: { findUnique: async () => registryRecord },
+        $queryRawUnsafe: async (sql: string, wId: string, cId: string, aId: string) => {
+          capturedSql.push(sql);
+          expect(wId).toBe(workspaceId);
+          expect(cId).toBe(companyId);
+          expect(aId).toBe(accountId);
+          const ordered = accountsArray
+            .map((elem, idx) => ({ elem, ord: idx + 1 }))
+            .filter(entry => entry.elem.id === aId)
+            .sort((a, b) => a.ord - b.ord);
+          return ordered.length ? [{ account: ordered[0].elem }] : [];
+        },
+      }),
+    };
+    const repo = new MistRepository(db as any, testContract, new MistPrivateFiles(path.join(root, 'files-w160-ord')), async (_db, prior) => prior);
+
+    await repo.assertMailSync({ ...actor, mailSyncLease: activeLease }, workspaceId);
+    expect(capturedSql[0]).toContain('WITH ORDINALITY AS t(elem, ord)');
+    expect(capturedSql[0]).toContain('ORDER BY t.ord LIMIT 1');
+
+    // First matching element removed -> rejects even if a later duplicate id is active (JS .find() parity).
+    accountsArray = [removedDuplicate, activeAccount];
+    await expect(repo.assertMailSync({ ...actor, mailSyncLease: activeLease }, workspaceId)).rejects.toMatchObject({ code: 'MAIL_SYNC_STOPPED', status: 409 });
+
+    // 2. MistLocalDatabase encountering a companyId row must fall back to own() instead of executing raw SQL and throwing 500.
+    const localDb = new MistLocalDatabase(path.join(root, 'local-w160-mail'));
+    await localDb.ready;
+    const localRepo = new MistRepository(localDb, testContract, new MistPrivateFiles(path.join(root, 'files-w160-local')), async (_db, prior) => prior);
+    await localDb.mistWorkspace.create({
+      data: {
+        id: workspaceId,
+        companyId,
+        ownerId: userId,
+        slug: 'w160-local-co',
+        revision: 0,
+        state: { money: { cents: 0 }, email: { accounts: [activeAccount] } },
+      },
+    });
+    await localDb.mistCommandReceipt.create({ data: registryRecord });
+    await expect(localRepo.assertMailSync({ ...actor, mailSyncLease: activeLease }, workspaceId)).resolves.toBeUndefined();
+
+    // And fail-closed when the account is removed in MistLocalDatabase.
+    await localDb.mistWorkspace.update({
+      where: { id: workspaceId },
+      data: { state: { money: { cents: 0 }, email: { accounts: [removedDuplicate] } } },
+    });
+    await expect(localRepo.assertMailSync({ ...actor, mailSyncLease: activeLease }, workspaceId)).rejects.toMatchObject({ code: 'MAIL_SYNC_STOPPED', status: 409 });
+  });
 });

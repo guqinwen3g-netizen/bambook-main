@@ -275,3 +275,15 @@ it('W159: unifies empty KPI cards to em-dash, preserves 0.00 for zero-balance ba
   expect(getByRole(getByRole(host, 'table', { name: '锁汇与结汇记录' }), 'button', { name: '登记锁汇' })).toBeTruthy();
   expect(getByRole(getByRole(host, 'table', { name: '客户应收余额（原币）' }), 'button', { name: '查看应收待办' })).toBeTruthy();
 });
+
+it('W160: hides empty-state FX lock/settlement buttons while workspace state is null', () => {
+  store.value = { state: null, workspace: { id: 'space', access: { hidden: [] } }, loading: true, saving: false, pending: null, run: vi.fn() };
+  act(() => root.render(<MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'payment-vouchers', section: 'accounts' }, go: vi.fn(), theme: 'light', toggleTheme: vi.fn(), openAI: vi.fn(), openPalette: vi.fn() }}><FinanceAccounts /></Nav.Provider></ToastProvider></MistRoot>));
+  expect(queryByRole(getByRole(host, 'table', { name: '锁汇与结汇记录' }), 'button', { name: '登记锁汇' })).toBeNull();
+  expect(queryByRole(getByRole(host, 'table', { name: '锁汇与结汇记录' }), 'button', { name: '登记结汇' })).toBeNull();
+
+  store.value = { state: null, workspace: { id: 'space', access: { hidden: [] } }, loading: false, saving: false, pending: null, run: vi.fn() };
+  act(() => root.render(<MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'payment-vouchers', section: 'accounts' }, go: vi.fn(), theme: 'light', toggleTheme: vi.fn(), openAI: vi.fn(), openPalette: vi.fn() }}><FinanceAccounts /></Nav.Provider></ToastProvider></MistRoot>));
+  expect(queryByRole(getByRole(host, 'table', { name: '锁汇与结汇记录' }), 'button', { name: '登记锁汇' })).toBeNull();
+  expect(queryByRole(getByRole(host, 'table', { name: '锁汇与结汇记录' }), 'button', { name: '登记结汇' })).toBeNull();
+});
