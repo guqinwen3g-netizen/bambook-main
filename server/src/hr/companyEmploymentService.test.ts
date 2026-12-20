@@ -37,8 +37,12 @@ function makeHarness(initial: Partial<MockState> = {}) {
     { id: 'dept-2', companyId: COMPANY_ID, status: 'active', parentId: 'dept-root', name: '成衣部' },
   ];
 
+  const rawSqlCalls: string[] = [];
   const tx = {
-    $queryRaw: vi.fn(async () => [{ id: COMPANY_ID }]),
+    $queryRaw: vi.fn(async (strings: TemplateStringsArray) => {
+      rawSqlCalls.push(strings.join('?'));
+      return [{ id: COMPANY_ID }];
+    }),
     company: {
       findUnique: vi.fn(async () => ({ id: COMPANY_ID, status: 'active', seatLimit: null })),
     },
@@ -135,7 +139,7 @@ function makeHarness(initial: Partial<MockState> = {}) {
   } as any;
 
   const service = createCompanyEmploymentService(prisma, COMPANY_ID, OWNER_ID, { canAssignJobs: true });
-  return { service, tx };
+  return { service, tx, rawSqlCalls };
 }
 
 describe('companyEmploymentService top-level role transfer / promotion (W46 Track A)', () => {
@@ -295,5 +299,20 @@ describe('companyEmploymentService top-level role transfer / promotion (W46 Trac
       await service.listEmploymentEvents({ limit });
       expect(findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: expected }));
     }
+  });
+
+  it('W180-A: locks Company FOR NO KEY UPDATE (compatible with AuditLog_companyId_fkey FOR KEY SHARE)', async () => {
+    const { service, rawSqlCalls } = makeHarness();
+    await service.recordEmploymentEvent(OWNER_ID, {
+      userId: STAFF_ID,
+      type: 'Promote',
+      effectiveDate: '2026-06-01',
+      toRoleId: `role-finance@${COMPANY_ID}`,
+      toDeptId: null,
+    });
+    expect(rawSqlCalls.length).toBeGreaterThanOrEqual(1);
+    expect(rawSqlCalls[0]).toContain('FROM "Company"');
+    expect(rawSqlCalls[0]).toContain('FOR NO KEY UPDATE');
+    expect(rawSqlCalls[0]).not.toMatch(/\bFOR UPDATE\b/);
   });
 });

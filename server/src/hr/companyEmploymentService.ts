@@ -64,7 +64,8 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
       positionId: jobs[0]?.roleId ?? null, position: jobs.map((r: any) => r.role.name).join('、') || null, user: undefined };
   };
   async function lock(tx: Tx) {
-    await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR UPDATE`;
+    // Use FOR NO KEY UPDATE to serialize company HR writes while staying compatible with AuditLog_companyId_fkey FOR KEY SHARE checks.
+    await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR NO KEY UPDATE`;
     const company = await tx.company.findUnique({ where: { id: companyId } });
     if (!company || company.status !== 'active') throw new HrError('COMPANY_UNAVAILABLE', '公司未启用。', 409);
     return company;

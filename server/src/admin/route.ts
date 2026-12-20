@@ -15,6 +15,7 @@ import { AgentRole } from '../agent/types';
 import { EmailService, buildApprovalApprovedEmail, createEmailService } from '../auth/email';
 import { SYSTEM_ROLE_IDS, systemRoleCode } from '../_shared/rolePermissionMatrix';
 import { logger } from '../lib/logger';
+import { createSlidingWindowRateLimiter } from '../lib/slidingWindowRateLimiter';
 import { safeRouteError } from '../shared/routeError';
 import { DEFAULT_LIST_TAKE, MAX_LIST_TAKE, parseListPagination, slicePaginatedRows } from '../shared/pagination';
 import { createOrderMainApprovalService, OrderMainApprovalError } from '../orders/orderMainApprovalService';
@@ -35,7 +36,7 @@ type AdminRouterOptions = {
   /** 邀请邮件发送（默认复用平台开户的账号访问链接服务；测试可替换）。 */
   accountAccess?: { deliver: (userId: string, kind: 'invite', actorId?: string, companyName?: string) => Promise<Delivery> };
   /** 审计日志导出每用户滑动窗口限流（默认每分钟 10 次；传 false 关闭）。 */
-  auditExportRateLimit?: { windowMs?: number; maxPerWindow?: number } | false;
+  auditExportRateLimit?: { windowMs?: number; maxPerWindow?: number; maxTrackedKeys?: number } | false;
 };
 
 function auditId(): string {
@@ -291,35 +292,15 @@ export function createAdminRouter(options: AdminRouterOptions) {
     options.auditExportRateLimit && options.auditExportRateLimit.maxPerWindow
       ? options.auditExportRateLimit.maxPerWindow
       : 10;
-  const AUDIT_EXPORT_MAX_KEYS = 2_000;
-  const auditExportRateMap = new Map<string, number[]>();
-  function checkAuditExportRateLimit(userKey: string): { limited: boolean; retryAfterSec: number } {
-    if (options.auditExportRateLimit === false) return { limited: false, retryAfterSec: 0 };
-    const now = Date.now();
-    const recent = (auditExportRateMap.get(userKey) ?? []).filter(ts => now - ts < AUDIT_EXPORT_WINDOW_MS);
-    if (recent.length >= AUDIT_EXPORT_MAX_PER_WINDOW) {
-      auditExportRateMap.set(userKey, recent);
-      const retryAfterMs = Math.max(1000, recent[0] + AUDIT_EXPORT_WINDOW_MS - now);
-      return { limited: true, retryAfterSec: Math.ceil(retryAfterMs / 1000) };
-    }
-    recent.push(now);
-    auditExportRateMap.delete(userKey);
-    auditExportRateMap.set(userKey, recent);
-    if (auditExportRateMap.size > AUDIT_EXPORT_MAX_KEYS) {
-      for (const [k, list] of auditExportRateMap) {
-        if (k === userKey) continue;
-        if (list.length === 0 || now - list[list.length - 1] >= AUDIT_EXPORT_WINDOW_MS) {
-          auditExportRateMap.delete(k);
-        }
-      }
-      for (const k of auditExportRateMap.keys()) {
-        if (auditExportRateMap.size <= AUDIT_EXPORT_MAX_KEYS) break;
-        if (k === userKey) continue;
-        auditExportRateMap.delete(k);
-      }
-    }
-    return { limited: false, retryAfterSec: 0 };
-  }
+  const AUDIT_EXPORT_MAX_KEYS =
+    options.auditExportRateLimit && options.auditExportRateLimit.maxTrackedKeys
+      ? options.auditExportRateLimit.maxTrackedKeys
+      : 2_000;
+  const auditExportLimiter = createSlidingWindowRateLimiter({
+    windowMs: AUDIT_EXPORT_WINDOW_MS,
+    maxPerWindow: AUDIT_EXPORT_MAX_PER_WINDOW,
+    maxTrackedKeys: AUDIT_EXPORT_MAX_KEYS,
+  });
 
   /**
    * 老板账号防线：管理员（非老板）不得修改、停用老板账号，也不得重置其密码或两步验证——
@@ -1752,9 +1733,11 @@ export function createAdminRouter(options: AdminRouterOptions) {
   // 审计日志导出（CSV）：与列表同一套筛选与校验，按 audit:export 把关；只读，单次最多 5000 条，到顶显式写截断行。
   router.get('/audit-logs/export', ...(requireAuth ? [requirePermission('audit:export')] : []), withRouteErrorGuard(async (req: Request, res: Response) => {
     const actorKey = String((req as any).actor?.userId || req.ip || 'anonymous');
-    const rateVerdict = checkAuditExportRateLimit(actorKey);
-    if (rateVerdict.limited) {
-      res.setHeader('Retry-After', String(rateVerdict.retryAfterSec));
+    const rateVerdict = options.auditExportRateLimit === false
+      ? ({ ok: true } as const)
+      : auditExportLimiter.check(actorKey);
+    if (!rateVerdict.ok) {
+      res.setHeader('Retry-After', String(rateVerdict.retryAfterSeconds));
       return res.status(429).json({ ok: false, error: 'RATE_LIMITED', message: '审计日志导出过于频繁，请稍后再试。' });
     }
     const PAGE = 500, MAX = 5000;
