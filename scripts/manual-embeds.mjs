@@ -160,6 +160,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-risk-lifecycle',
       'tutorial-receive-return',
       'tutorial-season-crm',
+      'tutorial-season-ops',
       'tutorial-internal-and-transfer',
       'tutorial-dashboard-and-datacenter',
     ],
@@ -368,6 +369,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-customer-contacts',
     'tutorial-supplier-rate',
     'tutorial-season-crm',
+    'tutorial-season-ops',
   ],
   '40-数字档案产品开发与寻样': [
     'tutorial-product-archive-create',

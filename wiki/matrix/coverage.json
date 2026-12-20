@@ -3221,7 +3221,9 @@
         "market.season.review"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-season-ops"
+      ],
       "note": "2026-11-05 本机走查：SS28 季节计划与 6 个里程碑"
     },
     {
@@ -3241,7 +3243,9 @@
         "market.trend.save"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-season-ops"
+      ],
       "note": "2026-11-05 本机独立数据副本界面走查：季节性与趋势 → 记录趋势「可回收羊毛混纺」（成分、AW27、来源依据、观察内容）并勾选关联产品 FB-2702，读回关联正确。2026-11-09 复走编辑已登记趋势：勾选 FB-2702 后关联档案与推导客户即时更新，日志记更新趋势。"
     },
     {
@@ -3261,7 +3265,9 @@
         "market.show.save"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-season-ops"
+      ],
       "note": "2026-11-05 本机走查：展会登记与费用 18,600 CNY"
     },
     {
@@ -3282,7 +3288,9 @@
         "market.showLead.transition"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-season-ops"
+      ],
       "note": "2026-11-05 本机走查：录入展会线索并记录跟进；2026-11-09 复走，跟进时须约定下次跟进日（不早于今天）"
     },
     {
