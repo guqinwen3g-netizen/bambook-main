@@ -71,6 +71,9 @@ function waitWithSignal(ms: number, signal: AbortSignal): Promise<void> {
     signal.addEventListener('abort', done, { once: true });
   });
 }
+function clearSessionToken(): void {
+  try { sessionStorage.removeItem(AUTH_TOKEN_KEY); } catch { /* storage unavailable: nothing persisted to clean */ }
+}
 function readStoredToken(): string {
   try { return localStorage.getItem(AUTH_TOKEN_KEY) || sessionStorage.getItem(AUTH_TOKEN_KEY) || ''; }
   catch { return ''; }
@@ -169,6 +172,7 @@ function ProductionMistSessionProvider({ children }: { children: React.ReactNode
   const commandSequence = React.useRef(0);
   const publicStatus = React.useRef<MistSessionStatus>('loading');
   const wasAuthenticated = React.useRef(false);
+  const lastAuthenticatedUserId = React.useRef<string | null>(null);
 
   const publish = React.useCallback((next: AuthState) => {
     if (!mounted.current) return;
@@ -216,9 +220,13 @@ function ProductionMistSessionProvider({ children }: { children: React.ReactNode
     void revalidate(true);
     const onStorage = (event: StorageEvent) => {
       if (event.key !== null && !SESSION_STORAGE_KEYS.has(event.key)) return;
+      if (event.key === null) {
+        clearSessionToken();
+      }
       if (event.key === AUTH_SIGNED_OUT_KEY) {
-        dropStoredSignatures();
         if (isSignedOutMarker(event.newValue)) {
+          clearSessionToken();
+          dropStoredSignatures();
           clearSessionAssistantDrafts();
           setRevision(value => value + 1);
           commandSequence.current += 1; setSigningIn(false); setSigningOut(false);
@@ -233,6 +241,9 @@ function ProductionMistSessionProvider({ children }: { children: React.ReactNode
         return;
       }
       if (event.key === AUTH_TOKEN_KEY) {
+        if (event.newValue === null) {
+          clearSessionToken();
+        }
         const oldSession = sessionIdentityOfToken(event.oldValue);
         const newSession = sessionIdentityOfToken(event.newValue);
         const currentAuth = getAuthState();
@@ -332,13 +343,20 @@ function ProductionMistSessionProvider({ children }: { children: React.ReactNode
   publicStatus.current = status;
   React.useEffect(() => {
     if (status === 'authenticated') {
+      const nextUserId = auth.user?.id ?? null;
+      if (lastAuthenticatedUserId.current && nextUserId && lastAuthenticatedUserId.current !== nextUserId) {
+        dropStoredSignatures();
+        clearSessionAssistantDrafts();
+      }
       wasAuthenticated.current = true;
+      lastAuthenticatedUserId.current = nextUserId;
     } else if (status === 'anonymous' && wasAuthenticated.current) {
       wasAuthenticated.current = false;
+      lastAuthenticatedUserId.current = null;
       dropStoredSignatures();
       clearSessionAssistantDrafts();
     }
-  }, [status]);
+  }, [status, auth.user?.id]);
   const canAccessView = React.useCallback((view: View) => publicStatus.current === 'authenticated' && authCanAccessView(view), []);
   const hasPermission = React.useCallback((...permissions: string[]) => publicStatus.current === 'authenticated' && authHasPermission(...permissions), []);
   const hasRole = React.useCallback((...roles: AgentRole[]) => publicStatus.current === 'authenticated' && authHasRole(...roles), []);
@@ -469,7 +487,7 @@ export function dropStoredSignatures(storage: Storage = localStorage) {
     }
   } catch { /* storage unavailable: nothing persisted to clean */ }
 }
-/** 退出登录后清理本标签页 sessionStorage 里的小竹对话草稿、未确认提交与自动规则草稿，避免共享设备残留。 */
+/** 退出登录后清理本标签页 sessionStorage 里的小竹对话草稿、未确认提交与自动规则草稿，以及 localStorage 里的小竹会话键，避免共享设备残留。 */
 export function clearSessionAssistantDrafts(storage?: Storage) {
   clearComposeIntent();
   try {
@@ -479,13 +497,31 @@ export function clearSessionAssistantDrafts(storage?: Storage) {
   } catch { /* ignore listener/event failures during teardown */ }
   try {
     const target = storage ?? (typeof sessionStorage !== 'undefined' ? sessionStorage : undefined);
-    if (!target) return;
-    for (let i = target.length - 1; i >= 0; i--) {
-      const key = target.key(i);
-      if (!key || !/^(?:(?:mist\.assistant\.conversation|mist\.xiaozhu\.(?:submissions|rule-submission|conversation)|bambook:mist:quote-origin):|mist\.dev\.compare\.)/.test(key)) continue;
-      target.removeItem(key);
+    if (target) {
+      for (let i = target.length - 1; i >= 0; i--) {
+        const key = target.key(i);
+        if (!key || !/^(?:(?:mist\.assistant\.conversation|mist\.xiaozhu\.(?:submissions|rule-submission|conversation)|bambook:mist:quote-origin):|mist\.dev\.compare\.)/.test(key)) continue;
+        target.removeItem(key);
+      }
     }
   } catch { /* storage unavailable: nothing persisted to clean */ }
+  if (!storage) {
+    try {
+      const local = typeof localStorage !== 'undefined' ? localStorage : undefined;
+      if (local) {
+        const keysToRemove: string[] = [];
+        for (let i = 0; i < local.length; i++) {
+          const key = local.key(i);
+          if (key && key.startsWith('mist.xiaozhu.conversation:')) {
+            keysToRemove.push(key);
+          }
+        }
+        for (const key of keysToRemove) {
+          local.removeItem(key);
+        }
+      }
+    } catch { /* storage unavailable: nothing persisted to clean */ }
+  }
 }
 export function useOptionalMistSession(): MistSession | null { return React.useContext(SessionContext); }
 export function useMistSession(): MistSession {

@@ -60,6 +60,7 @@ afterEach(() => {
   vi.useRealTimers();
   cleanups.splice(0).reverse().forEach(fn => fn());
   document.body.replaceChildren();
+  window.history.replaceState(null, '', '/');
 });
 
 describe('uiAgentExecutor safety gate & React control binding', () => {
@@ -246,6 +247,7 @@ describe('UiAgentExecutor workflow orchestration', () => {
       getRoot: () => container.querySelector<HTMLElement>('.mist-root'),
       onNavigate: (view) => {
         navigatedTo.push(view);
+        window.history.replaceState(null, '', `/?view=${encodeURIComponent(view)}`);
         act(() => {
           (window as unknown as { __setDemoView?: (v: string) => void }).__setDemoView?.(view);
         });
@@ -878,6 +880,7 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
       getRoot: () => root,
       onNavigate: (view) => {
         navigated.push(view);
+        window.history.replaceState(null, '', `/?view=${encodeURIComponent(view)}`);
         if (view === 'orders') {
           canvas.append(skeleton);
         }
@@ -932,6 +935,7 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
       getRoot: () => root,
       onNavigate: (view) => {
         navigated.push(view);
+        window.history.replaceState(null, '', `/?view=${encodeURIComponent(view)}`);
         if (view === 'document-center') {
           canvas.append(routeSkel);
         }
@@ -1614,12 +1618,15 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
         if (args[0] === 'field:plainNote') waitCalls += 1;
         return origWait.apply(this, args);
       });
+      const reusePrevUrl = window.location.pathname + window.location.search;
       try {
         const reuseExec = new UiAgentExecutor({
           stepDelayMs: 0,
           waitTimeoutMs: 200,
           getRoot: () => root,
-          onNavigate: () => {},
+          onNavigate: (view) => {
+            window.history.replaceState(null, '', `/?view=${encodeURIComponent(view)}`);
+          },
         });
         await act(async () => {
           reuseExec.start([
@@ -1633,6 +1640,7 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
         expect(waitCalls).toBe(1);
       } finally {
         spyWait.mockRestore();
+        window.history.replaceState(null, '', reusePrevUrl);
       }
 
       // 5) navigate 前后 URL ?view= 明确未变化 -> 转 waiting_confirm 暂停
@@ -1966,12 +1974,15 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
         }
         return origWait2.apply(this, args);
       });
+      const stalePrevUrl = window.location.pathname + window.location.search;
       try {
         const staleExec = new UiAgentExecutor({
           stepDelayMs: 0,
           waitTimeoutMs: 160,
           getRoot: () => root,
-          onNavigate: () => {},
+          onNavigate: (view) => {
+            window.history.replaceState(null, '', `/?view=${encodeURIComponent(view)}`);
+          },
         });
         await act(async () => {
           staleExec.start([
@@ -1984,6 +1995,50 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
         expect(root.querySelector<HTMLInputElement>('input[name="plainNote"]')?.value).toBe('FRESH_NODE');
       } finally {
         spyWait2.mockRestore();
+        window.history.replaceState(null, '', stalePrevUrl);
+      }
+
+      // 11) 根 URL `/`（无 ?view=）切页静默失败时按默认 cockpit 对比并暂停，切向 home/cockpit 不误报
+      const rootUrlPrev = window.location.pathname + window.location.search;
+      window.history.replaceState(null, '', '/');
+      try {
+        const plainField = root.querySelector<HTMLInputElement>('input[name="plainNote"]');
+        if (plainField) plainField.value = 'KEEP_ROOT';
+        const stuckRootExec = new UiAgentExecutor({
+          stepDelayMs: 0,
+          waitTimeoutMs: 120,
+          getRoot: () => root,
+          onNavigate: () => { /* 模拟根路径切页静默未生效 */ },
+        });
+        await act(async () => {
+          stuckRootExec.start([
+            { target: 'nav.crm', title: '客户', tip: '切到客户', action: 'navigate', value: 'crm' },
+            { target: 'field:plainNote', title: '旧页字段', tip: '不应改写', action: 'fill', value: 'BAD_ROOT' },
+          ]);
+          await new Promise(resolve => setTimeout(resolve, 50));
+        });
+        expect(stuckRootExec.getState().status).toBe('waiting_confirm');
+        expect(stuckRootExec.getState().statusText).toContain('未能自动切换');
+        expect(root.querySelector<HTMLInputElement>('input[name="plainNote"]')?.value).toBe('KEEP_ROOT');
+        stuckRootExec.stop();
+
+        const rootHomeExec = new UiAgentExecutor({
+          stepDelayMs: 0,
+          waitTimeoutMs: 120,
+          getRoot: () => root,
+          onNavigate: () => {},
+        });
+        await act(async () => {
+          rootHomeExec.start([
+            { target: 'nav.home', title: '回首页', tip: '根路径等价 cockpit', action: 'navigate', value: 'home' },
+            { target: 'field:plainNote', title: '首页字段', tip: '应正常继续', action: 'fill', value: 'ROOT_HOME_OK' },
+          ]);
+          await new Promise(resolve => setTimeout(resolve, 60));
+        });
+        expect(rootHomeExec.getState().status).toBe('completed');
+        expect(root.querySelector<HTMLInputElement>('input[name="plainNote"]')?.value).toBe('ROOT_HOME_OK');
+      } finally {
+        window.history.replaceState(null, '', rootUrlPrev);
       }
     } finally {
       root.remove();

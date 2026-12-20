@@ -1669,7 +1669,7 @@ export class UiAgentExecutor {
         }
 
         const beforeViewParam = typeof window !== 'undefined'
-          ? (new URLSearchParams(window.location.search).get('view') ?? '').trim().toLowerCase()
+          ? ((new URLSearchParams(window.location.search).get('view') ?? '').trim().toLowerCase() || 'cockpit')
           : '';
 
         if (targetView && this.options.onNavigate) {
@@ -1733,7 +1733,7 @@ export class UiAgentExecutor {
           });
           if (!(await this.waitForConfirmGate(token))) return;
         } else if (targetView && beforeViewParam && typeof window !== 'undefined') {
-          const afterViewParam = (new URLSearchParams(window.location.search).get('view') ?? '').trim().toLowerCase();
+          const afterViewParam = (new URLSearchParams(window.location.search).get('view') ?? '').trim().toLowerCase() || 'cockpit';
           const normalizedTargetPath = normalizeCompareViewPath(targetView);
           const normalizedBeforePath = normalizeCompareViewPath(beforeViewParam);
           const normalizedAfterPath = normalizeCompareViewPath(afterViewParam);

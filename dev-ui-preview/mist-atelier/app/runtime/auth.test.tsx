@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as auth from '../../../../services/authService';
 import { View } from '../../../../types';
-import { MistSessionProvider, sessionIdentityOfToken, useMistSession, type MistSession } from './auth';
+import { clearSessionAssistantDrafts, MistSessionProvider, sessionIdentityOfToken, useMistSession, type MistSession } from './auth';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 const user = (id: string): auth.AuthUser => ({ id, displayName: id, email: `${id}@example.com`, roles: ['sales'], roleIds: ['sales-role'], permissions: ['orders:read'], permissionCeiling: ['orders:read'], departmentIds: ['team-a'], department: 'Team A' });
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
@@ -398,5 +398,153 @@ describe('Mist session adapter with production auth service', () => {
     });
     await waitFor(() => expect(session.status).toBe('anonymous'));
     expect(JSON.parse(localStorage.getItem(pendingKey) || '{}')).not.toHaveProperty('signature');
+  });
+
+  it('clears sessionStorage stale token on cross-tab logout and remember=false re-login, and on localStorage.clear()', async () => {
+    // 模拟 A/B 双标签页均以 remember=true 登录账号 X
+    await mount();
+    await waitFor(() => expect(session.status).toBe('anonymous'));
+    actor = user('user-x');
+    await act(async () => { await session.login('user-x', 'password', { remember: true }); });
+    await waitFor(() => expect(session.status).toBe('authenticated'));
+    expect(localStorage.getItem('bambook_auth_token')).toBe('token-user-x');
+    expect(sessionStorage.getItem('bambook_auth_token')).toBe('token-user-x');
+
+    // 1) A 登出（先发 AUTH_SIGNED_OUT_KEY confirmed，模拟 B 收到退出标记）
+    actor = null;
+    localStorage.removeItem('bambook_auth_token');
+    const signedOutMarker = JSON.stringify({ [auth.getAuthApiBase()]: 'confirmed' });
+    localStorage.setItem('bambook_auth_signed_out', signedOutMarker);
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', {
+        key: 'bambook_auth_signed_out',
+        oldValue: null,
+        newValue: signedOutMarker,
+      }));
+    });
+    expect(sessionStorage.getItem('bambook_auth_token')).toBeNull();
+    await waitFor(() => expect(session.status).toBe('anonymous'));
+
+    // 2) A 再以 remember=false 登录账号 Y（localStorage 无 token，退出标记移除）
+    actor = user('user-y');
+    localStorage.removeItem('bambook_auth_signed_out');
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', {
+        key: 'bambook_auth_signed_out',
+        oldValue: signedOutMarker,
+        newValue: null,
+      }));
+    });
+    expect(sessionStorage.getItem('bambook_auth_token')).toBeNull();
+    await waitFor(() => expect(session.user?.id).toBe('user-y'));
+
+    // 3) 单独收到 AUTH_TOKEN_KEY -> null 时也必须同步清理 sessionStorage 旧令牌
+    localStorage.setItem('bambook_auth_token', 'token-user-y');
+    sessionStorage.setItem('bambook_auth_token', 'token-user-y');
+    localStorage.removeItem('bambook_auth_token');
+    actor = null;
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', {
+        key: 'bambook_auth_token',
+        oldValue: 'token-user-y',
+        newValue: null,
+      }));
+    });
+    expect(sessionStorage.getItem('bambook_auth_token')).toBeNull();
+    await waitFor(() => expect(session.status).toBe('anonymous'));
+
+    // 4) 收到 localStorage.clear()（event.key === null）时也同步清理 sessionStorage 旧令牌
+    sessionStorage.setItem('bambook_auth_token', 'token-stale-clear');
+    localStorage.clear();
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', { key: null }));
+    });
+    expect(sessionStorage.getItem('bambook_auth_token')).toBeNull();
+    await waitFor(() => expect(session.status).toBe('anonymous'));
+  });
+
+  it('keeps pending signature when AUTH_SIGNED_OUT_KEY clears, drops it on logout marker or userId switch', async () => {
+    const pendingKey = 'bambook.mist.pending:user-1';
+    const seedSignature = () => {
+      localStorage.setItem(pendingKey, JSON.stringify({ requestId: 'req-keep', signature: { svg: '<svg/>' } }));
+    };
+    await mount();
+    await waitFor(() => expect(session.status).toBe('anonymous'));
+    actor = user('user-1');
+    await act(async () => { await session.login('user-1', 'password'); });
+    await waitFor(() => expect(session.status).toBe('authenticated'));
+
+    // 其它标签页登录/换发删除退出标记（newValue === null 或 '{}'）时不得误删本页待核对签字
+    seedSignature();
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', {
+        key: 'bambook_auth_signed_out',
+        oldValue: JSON.stringify({ [auth.getAuthApiBase()]: 'confirmed' }),
+        newValue: null,
+      }));
+    });
+    await waitFor(() => expect(session.status).toBe('authenticated'));
+    expect(JSON.parse(localStorage.getItem(pendingKey) || '{}')).toHaveProperty('signature');
+
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', {
+        key: 'bambook_auth_signed_out',
+        oldValue: null,
+        newValue: '{}',
+      }));
+    });
+    await waitFor(() => expect(session.status).toBe('authenticated'));
+    expect(JSON.parse(localStorage.getItem(pendingKey) || '{}')).toHaveProperty('signature');
+
+    // 直接跨账号切换（authenticated -> loading -> authenticated，未经过退出标记或 anonymous）仍必须清理旧账号签字
+    actor = user('user-2');
+    localStorage.setItem('bambook_auth_token', 'token-user-2');
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', {
+        key: 'bambook_auth_token',
+        oldValue: 'token-user-1',
+        newValue: 'token-user-2',
+      }));
+    });
+    await waitFor(() => expect(session.user?.id).toBe('user-2'));
+    expect(JSON.parse(localStorage.getItem(pendingKey) || '{}')).not.toHaveProperty('signature');
+
+    // 退出标记（confirmed）仍会立即清理签字
+    seedSignature();
+    await act(async () => {
+      window.dispatchEvent(new StorageEvent('storage', {
+        key: 'bambook_auth_signed_out',
+        oldValue: null,
+        newValue: JSON.stringify({ [auth.getAuthApiBase()]: 'confirmed' }),
+      }));
+    });
+    expect(JSON.parse(localStorage.getItem(pendingKey) || '{}')).not.toHaveProperty('signature');
+  });
+
+  it('clears mist.xiaozhu.conversation:* keys from localStorage on clearSessionAssistantDrafts and logout', async () => {
+    localStorage.setItem('mist.xiaozhu.conversation:u1:ws-1', 'conv-1');
+    localStorage.setItem('mist.xiaozhu.conversation:u1:ws-2', 'conv-2');
+    localStorage.setItem('mist.xiaozhu.keep', 'keep-local');
+    sessionStorage.setItem('mist.xiaozhu.conversation:u1:ws-1', 'conv-session');
+    sessionStorage.setItem('unrelated.session', 'keep-session');
+
+    clearSessionAssistantDrafts();
+    expect(localStorage.getItem('mist.xiaozhu.conversation:u1:ws-1')).toBeNull();
+    expect(localStorage.getItem('mist.xiaozhu.conversation:u1:ws-2')).toBeNull();
+    expect(localStorage.getItem('mist.xiaozhu.keep')).toBe('keep-local');
+    expect(sessionStorage.getItem('mist.xiaozhu.conversation:u1:ws-1')).toBeNull();
+    expect(sessionStorage.getItem('unrelated.session')).toBe('keep-session');
+
+    await mount();
+    await waitFor(() => expect(session.status).toBe('anonymous'));
+    actor = user('u1');
+    await act(async () => { await session.login('u1', 'password'); });
+    await waitFor(() => expect(session.status).toBe('authenticated'));
+    localStorage.setItem('mist.xiaozhu.conversation:u1:ws-3', 'conv-3');
+    localStorage.setItem('mist.xiaozhu.keep', 'keep-after-logout');
+
+    await act(async () => { await session.logout(); });
+    expect(localStorage.getItem('mist.xiaozhu.conversation:u1:ws-3')).toBeNull();
+    expect(localStorage.getItem('mist.xiaozhu.keep')).toBe('keep-after-logout');
   });
 });
