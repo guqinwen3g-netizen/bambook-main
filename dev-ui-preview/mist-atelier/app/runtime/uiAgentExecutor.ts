@@ -1554,6 +1554,7 @@ export class UiAgentExecutor {
         initialMatch.item.click();
         return { outcome: 'selected' };
       }
+      closeComboboxDropdown(el, initialOptions);
       return { outcome: initialMatch.kind, suggestions: initialMatch.suggestions };
     }
 
@@ -1581,6 +1582,7 @@ export class UiAgentExecutor {
           match.item.click();
           return { outcome: 'selected' };
         }
+        closeComboboxDropdown(el, lateOptions);
         return { outcome: match.kind, suggestions: match.suggestions };
       }
       const knownAfterWait = readKnownStrictCandidates();

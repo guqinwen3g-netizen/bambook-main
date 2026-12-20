@@ -2300,8 +2300,10 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
     expect(restoreEvents.some(e => e.type === 'change' && e.value === '原有有效客户')).toBe(true);
     inputCombo.remove();
 
-    // 7) W173 R2 BLOCKER-1: real AutocompleteInput inside modal dialog restores prevValue (firing input/change),
-    // closes dropdown cleanly via blur, never closes outer Dialog, and never leaks Escape to window
+    // 7) W173 R2/R3 BLOCKER-1 & SHOULD_FIX-1: real AutocompleteInput (with list + <datalist>) inside modal dialog.
+    // Case 7a verifies initial options unmatched early return closes the opened listbox (:1557).
+    // Case 7b verifies typing opens [role="listbox"], ambiguous result restores prevValue (firing input/change),
+    // closes dropdown cleanly via blur, never closes outer Dialog, and never leaks Escape to window.
     let dialogOpen = true;
     let windowEscCount = 0;
     const onWindowKeyCapture = (e: KeyboardEvent) => {
@@ -2311,9 +2313,15 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
       }
     };
     window.addEventListener('keydown', onWindowKeyCapture, true);
+    let sawListbox = false;
+    const lbObserver = new MutationObserver(() => {
+      if (document.querySelector('[role="listbox"]')) sawListbox = true;
+    });
+    lbObserver.observe(document.body, { childList: true, subtree: true });
+
     const acEvents: Array<{ type: string; value: string }> = [];
-    function DialogAutocompleteHarness() {
-      const [val, setVal] = React.useState('华东客户');
+    function DialogAutocompleteHarness({ initialValue, listId }: { initialValue: string; listId: string }) {
+      const [val, setVal] = React.useState(initialValue);
       const wrapRef = React.useRef<HTMLDivElement>(null);
       React.useLayoutEffect(() => {
         const input = wrapRef.current?.querySelector<HTMLInputElement>('input');
@@ -2327,8 +2335,8 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
           { ref: wrapRef, id: 'w173-ac-dialog', role: 'dialog', 'aria-modal': 'true' },
           React.createElement(AutocompleteInput, {
             'data-ai-guide': 'w173.ac-input',
+            list: listId,
             value: val,
-            options: ['华东客户', '华南客户'],
             onChange: e => {
               acEvents.push({ type: 'change', value: e.target.value });
               setVal(e.target.value);
@@ -2337,37 +2345,79 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
               acEvents.push({ type: 'input', value: (e.currentTarget as HTMLInputElement).value });
             },
           }),
+          React.createElement(
+            'datalist',
+            { id: listId },
+            React.createElement('option', { value: '华东客户' }),
+            React.createElement('option', { value: '华南客户' }),
+          ),
         ),
       );
     }
-    const acHost = render(React.createElement(DialogAutocompleteHarness));
-    const acInput = acHost.querySelector<HTMLInputElement>('input[data-ai-guide="w173.ac-input"]')!;
+
+    // 7a) initialValue='华东客户' matches datalist on focus -> listbox opens -> unmatched early return closes it
+    sawListbox = false;
+    acEvents.length = 0;
     states.length = 0;
-    const execAc = new UiAgentExecutor({
+    const acStrictHost = render(React.createElement(DialogAutocompleteHarness, { initialValue: '华东客户', listId: 'w173-dlg-strict' }));
+    const acStrictInput = acStrictHost.querySelector<HTMLInputElement>('input[data-ai-guide="w173.ac-input"]')!;
+    const execAcStrict = new UiAgentExecutor({
       stepDelayMs: 0,
       waitTimeoutMs: 80,
-      getRoot: () => acHost,
+      getRoot: () => acStrictHost,
       onStateChange: s => states.push(s),
     });
-    const acRun = execAc.start([
+    execAcStrict.start([
       { target: 'w173.ac-input', title: '客户', tip: '', action: 'select', value: '完全不存在的客户' },
     ]);
     await act(async () => {
       await new Promise(r => setTimeout(r, 40));
     });
     await flushMicrotasks();
-    window.removeEventListener('keydown', onWindowKeyCapture, true);
+    if (document.querySelector('[role="listbox"]')) sawListbox = true;
+    expect(sawListbox).toBe(true);
     expect(states[states.length - 1]?.status).toBe('waiting_confirm');
-    expect(acInput.value).toBe('华东客户');
-    expect(acEvents[acEvents.length - 1]?.value).toBe('华东客户');
-    expect(acEvents.some(e => e.type === 'input' && e.value === '华东客户')).toBe(true);
-    expect(acEvents.some(e => e.type === 'change' && e.value === '华东客户')).toBe(true);
+    expect(acStrictInput.value).toBe('华东客户');
+    expect(acStrictInput.getAttribute('aria-expanded')).toBe('false');
+    expect(document.querySelector('[role="listbox"]')).toBeNull();
+    expect(dialogOpen).toBe(true);
+    expect(windowEscCount).toBe(0);
+    execAcStrict.stop();
+    cleanups.pop()?.();
+
+    // 7b) initialValue='原有客户' has 0 focus matches -> typing '华' opens [role="listbox"] with 2 options -> ambiguous rollback restores '原有客户' + fires input/change + closes listbox
+    sawListbox = false;
+    acEvents.length = 0;
+    states.length = 0;
+    const acHost = render(React.createElement(DialogAutocompleteHarness, { initialValue: '原有客户', listId: 'w173-dlg-customers' }));
+    const acInput = acHost.querySelector<HTMLInputElement>('input[data-ai-guide="w173.ac-input"]')!;
+    const execAc = new UiAgentExecutor({
+      stepDelayMs: 0,
+      waitTimeoutMs: 80,
+      getRoot: () => acHost,
+      onStateChange: s => states.push(s),
+    });
+    execAc.start([
+      { target: 'w173.ac-input', title: '客户', tip: '', action: 'select', value: '华' },
+    ]);
+    await act(async () => {
+      await new Promise(r => setTimeout(r, 40));
+    });
+    await flushMicrotasks();
+    lbObserver.disconnect();
+    window.removeEventListener('keydown', onWindowKeyCapture, true);
+    expect(sawListbox).toBe(true);
+    expect(states[states.length - 1]?.status).toBe('waiting_confirm');
+    expect(acInput.value).toBe('原有客户');
+    expect(acEvents[acEvents.length - 1]?.value).toBe('原有客户');
+    expect(acEvents.some(e => e.type === 'input' && e.value === '原有客户')).toBe(true);
+    expect(acEvents.some(e => e.type === 'change' && e.value === '原有客户')).toBe(true);
     expect(acInput.getAttribute('aria-expanded')).toBe('false');
     expect(document.querySelector('[role="listbox"]')).toBeNull();
     expect(dialogOpen).toBe(true);
     expect(windowEscCount).toBe(0);
     execAc.stop();
-    await acRun;
+    cleanups.pop()?.();
 
     // 8) P1-4c: setReactControlValue closes expanded custom combobox when no option matches
     const plainCombo = document.createElement('button');
