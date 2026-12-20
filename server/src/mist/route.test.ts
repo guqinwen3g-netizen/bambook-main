@@ -2365,6 +2365,15 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
       // Independent per-user bucket
       expect((await request(a).post('/api/mist/ai/subscriptions/chatgpt/login').set('x-test-user', 'u2').send({})).status).toBe(201);
       expect(startLogin).toHaveBeenCalledTimes(3);
+
+      // Platform admin chatgpt login shares the same per-user sliding window limiter
+      expect((await request(a).post('/api/mist/ai/platform-model/chatgpt/login').set('x-test-user', 'admin').send({})).status).toBe(201);
+      expect((await request(a).post('/api/mist/ai/platform-model/chatgpt/login').set('x-test-user', 'admin').send({})).status).toBe(201);
+      const platformLoginLimited = await request(a).post('/api/mist/ai/platform-model/chatgpt/login').set('x-test-user', 'admin').send({});
+      expect(platformLoginLimited.status).toBe(429);
+      expect(platformLoginLimited.body.error.code).toBe('MIST_SUBSCRIPTION_LOGIN_RATE_LIMITED');
+      expect(Number(platformLoginLimited.headers['retry-after'])).toBeGreaterThanOrEqual(1);
+      expect(startLogin).toHaveBeenCalledTimes(5);
     } finally {
       vi.unstubAllGlobals();
     }

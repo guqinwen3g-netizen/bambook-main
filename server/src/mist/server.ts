@@ -190,7 +190,7 @@ export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;h
         if (entry === 'platform') {
           const hasAgentHeader = [AGENT_DELEGATION_HEADER, SERVICE_KEY_HEADER, TASK_HEADER, TASK_CONTROL_HEADER].some(h => req.headers[h] !== undefined);
           if (/^\/api\/mist(?:\/|$)/.test(normPath)) {
-            const isPlatformModelPath = /^\/api\/mist\/ai\/platform-model(?:\/|$)/.test(normPath);
+            const isPlatformModelPath = /^\/api\/mist\/ai\/platform-model(?:\/|$)/.test(req.path);
             if (!isPlatformModelPath || hasAgentHeader) {
               res.status(403).set('Cache-Control', 'no-store').json({ ok: false, error: 'COMPANY_ENTRY_ONLY', message: '请从公司入口操作。' });
               return;

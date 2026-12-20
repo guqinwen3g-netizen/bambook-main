@@ -371,6 +371,18 @@ describe('Mist server production hardening: trust proxy, CORS & security headers
     expect(platformOnCompany.status).toBe(403);
     expect(platformOnCompany.body.error).toBe('PLATFORM_ENTRY_ONLY');
 
+    // Double-slash / mixed-case variants match route.ts:751 strictly and reject before JSON parsing
+    for (const bypassPath of ['/api/mist//ai/platform-model/providers', '/api/mist/AI/platform-model/providers']) {
+      const variant = await request(app)
+        .post(bypassPath)
+        .set('Host', 'bambook-admin.sylway.cloud')
+        .set('Origin', 'https://bambook-admin.sylway.cloud')
+        .set('Content-Type', 'application/json')
+        .send('{"broken":');
+      expect(variant.status, bypassPath).toBe(403);
+      expect(variant.body.error, bypassPath).toBe('COMPANY_ENTRY_ONLY');
+    }
+
     // Valid platform host + origin still reaches express.json (returns 400 INVALID_REQUEST on malformed JSON)
     const validTarget = await request(app)
       .post('/api/mist/ai/platform-model/providers')
@@ -381,30 +393,59 @@ describe('Mist server production hardening: trust proxy, CORS & security headers
     expect(validTarget.status).toBe(400);
     expect(validTarget.body.error.code).toBe('INVALID_REQUEST');
 
-    // Malformed Host header rejected with 400 INVALID_HOST before JSON parsing
+    // Legitimate OPTIONS CORS preflights succeed after moving prechecks ahead of corsMiddleware
+    const companyPreflight = await request(app)
+      .options('/api/mist/workspaces')
+      .set('Host', 'bambook.sylway.cloud')
+      .set('Origin', 'https://bambook.sylway.cloud')
+      .set('Access-Control-Request-Method', 'POST');
+    expect(companyPreflight.status).toBe(204);
+    expect(companyPreflight.headers['access-control-allow-origin']).toBe('https://bambook.sylway.cloud');
+    expect(companyPreflight.headers['access-control-allow-credentials']).toBe('true');
+
+    const platformPreflight = await request(app)
+      .options('/api/mist/ai/platform-model/providers')
+      .set('Host', 'bambook-admin.sylway.cloud')
+      .set('Origin', 'https://bambook-admin.sylway.cloud')
+      .set('Access-Control-Request-Method', 'POST');
+    expect(platformPreflight.status).toBe(204);
+    expect(platformPreflight.headers['access-control-allow-origin']).toBe('https://bambook-admin.sylway.cloud');
+    expect(platformPreflight.headers['access-control-allow-credentials']).toBe('true');
+
+    // Loopback / empty Host /api/health probes remain reachable
+    for (const probeHost of ['127.0.0.1', 'localhost']) {
+      const probeRes = await request(app).get('/api/health').set('Host', probeHost);
+      expect(probeRes.status, probeHost).toBe(200);
+      expect(probeRes.body.status, probeHost).toBe('ok');
+    }
+
+    // Malformed Host header rejected with 400 INVALID_HOST before JSON parsing; empty Host (HTTP/1.0) allowed on /api/health
     const server = app.listen(0, '127.0.0.1');
     try {
       await new Promise<void>((resolve) => server.once('listening', resolve));
       const addr = server.address() as net.AddressInfo;
-      const rawResponse = await new Promise<string>((resolve, reject) => {
+      const sendRaw = (payload: string) => new Promise<string>((resolve, reject) => {
         const socket = net.createConnection({ host: '127.0.0.1', port: addr.port });
         let data = '';
-        socket.on('connect', () => {
-          socket.write(
-            'POST /api/health HTTP/1.1\r\n'
-            + 'Host: evil.example/bad\r\n'
-            + 'Content-Type: application/json\r\n'
-            + 'Content-Length: 10\r\n'
-            + 'Connection: close\r\n\r\n'
-            + '{"broken":',
-          );
-        });
+        socket.on('connect', () => { socket.write(payload); });
         socket.on('data', (chunk) => { data += chunk.toString('utf8'); });
         socket.on('end', () => resolve(data));
         socket.on('error', reject);
       });
+      const rawResponse = await sendRaw(
+        'POST /api/health HTTP/1.1\r\n'
+        + 'Host: evil.example/bad\r\n'
+        + 'Content-Type: application/json\r\n'
+        + 'Content-Length: 10\r\n'
+        + 'Connection: close\r\n\r\n'
+        + '{"broken":',
+      );
       expect(rawResponse.split('\r\n')[0]).toContain('400');
       expect(rawResponse).toContain('INVALID_HOST');
+
+      const emptyHostProbe = await sendRaw('GET /api/health HTTP/1.0\r\nConnection: close\r\n\r\n');
+      expect(emptyHostProbe.split('\r\n')[0]).toContain('200');
+      expect(emptyHostProbe).toContain('"status":"ok"');
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
