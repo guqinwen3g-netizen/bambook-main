@@ -87,7 +87,14 @@ describe('W65-Fix-A normalizeGuardPath and guard parity', () => {
     ]) {
       expect(isPublicSessionPath(p), p).toBe(true);
     }
-    expect(isPublicSessionPath('/api/auth/register/other')).toBe(false);
+    for (const bad of [
+      '/api/auth/register/other',
+      '/api/auth/register/company-evil',
+      '/api/auth/register/company/evil',
+      '/api/auth/register/companies2',
+    ]) {
+      expect(isPublicSessionPath(bad), bad).toBe(false);
+    }
 
     const revokedUser = {
       id: 'rev-1',
@@ -276,5 +283,63 @@ describe('W65-Fix-A accountAccess timing-safe hash check and change-email cleanu
     } finally {
       warnSpy.mockRestore();
     }
+  });
+
+  it('POST /switch-company verifies token before body validation and returns 401 SESSION_REVOKED before 403 COMPANY_ACCESS_DENIED', async () => {
+    const auth = createAuthService();
+    const revokedAt = new Date(Date.now() + 60_000).toISOString();
+    const revokedUser = {
+      id: 'u-rev',
+      email: 'rev@example.test',
+      displayName: 'Revoked User',
+      status: 'active',
+      deletedAt: null,
+      passwordHash: '',
+      primaryDeptId: null,
+      platformRole: null,
+      metadata: { sessionsRevokedAt: revokedAt },
+      roles: [],
+    };
+    const companyFindFirst = vi.fn(async () => null);
+    const prisma: any = {
+      authSessionRevocation: sessionRevocationStore(),
+      userAccount: {
+        findFirst: vi.fn(async () => ({ ...revokedUser })),
+        findUnique: vi.fn(async () => ({ ...revokedUser })),
+      },
+      companyMember: {
+        findFirst: companyFindFirst,
+      },
+      userPermissionOverrides: { findMany: vi.fn(async () => []) },
+    };
+    const app = express();
+    app.use(cookieParser());
+    app.use(express.json());
+    app.use('/api/auth', createAuthRouter({ prisma, loginRateLimit: false }));
+
+    const badBodyRes = await request(app)
+      .post('/api/auth/switch-company')
+      .set('Authorization', 'Bearer not-a-valid-token')
+      .send({});
+    expect(badBodyRes.status).toBe(401);
+    expect(badBodyRes.body.error).toBe('UNAUTHORIZED');
+    expect(prisma.userAccount.findFirst).not.toHaveBeenCalled();
+    expect(prisma.userAccount.findUnique).not.toHaveBeenCalled();
+
+    const revokedToken = auth.signToken({
+      userId: 'u-rev',
+      email: 'rev@example.test',
+      displayName: 'Revoked User',
+      roles: [],
+      permissions: [],
+      departmentIds: [],
+    });
+    const revokedRes = await request(app)
+      .post('/api/auth/switch-company')
+      .set('Authorization', `Bearer ${revokedToken}`)
+      .send({ companyId: 'co-unauthorized' });
+    expect(revokedRes.status).toBe(401);
+    expect(revokedRes.body.error).toBe('SESSION_REVOKED');
+    expect(companyFindFirst).not.toHaveBeenCalled();
   });
 });

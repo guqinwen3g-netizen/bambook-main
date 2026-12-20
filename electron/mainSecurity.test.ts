@@ -4,7 +4,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     createMainFrameExternalOpener,
     handleMainWindowFrameNavigate,
+    isSafeExternalHttpUrl,
     isTrustedAppUrl,
+    MAX_EXTERNAL_URL_LENGTH,
+    parseSafeExternalHttpUrl,
 } from './mainSecurity';
 
 const { exposeInMainWorldMock, ipcInvokeMock, ipcOnMock, ipcSendMock, ipcRemoveListenerMock } = vi.hoisted(() => ({
@@ -64,6 +67,42 @@ describe('Electron mainWindow subframe navigation & preload main-frame isolation
             expect(isTrustedAppUrl(url, trustedOrigins), `url=${url}`).toBe(false);
         }
         expect(isTrustedAppUrl('https://bambook.sylway.cloud/', [])).toBe(false);
+    });
+
+    it('isSafeExternalHttpUrl / parseSafeExternalHttpUrl allow only bounded http(s) URLs without userinfo or control chars', () => {
+        expect(isSafeExternalHttpUrl('https://example.com/docs?a=1#top')).toBe(true);
+        expect(isSafeExternalHttpUrl('http://localhost:3000/callback')).toBe(true);
+        expect(parseSafeExternalHttpUrl('https://example.com/path')?.href).toBe('https://example.com/path');
+
+        const atLimit = `https://example.com/${'a'.repeat(MAX_EXTERNAL_URL_LENGTH - 'https://example.com/'.length)}`;
+        expect(atLimit.length).toBe(MAX_EXTERNAL_URL_LENGTH);
+        expect(isSafeExternalHttpUrl(atLimit)).toBe(true);
+
+        const overLimit = `${atLimit}x`;
+        expect(isSafeExternalHttpUrl(overLimit)).toBe(false);
+
+        for (const bad of [
+            '',
+            null,
+            undefined,
+            123,
+            ' https://example.com/',
+            'https://example.com/\r\n',
+            'https://example.com/\u0000',
+            'https://user:pass@example.com/',
+            'https://user@example.com/',
+            'https://:pass@example.com/',
+            `https://example.com/${'é'.repeat(500)}`,
+            'file:///etc/passwd',
+            'javascript:alert(1)',
+            'data:text/html,<script>alert(1)</script>',
+            'blob:https://example.com/1234',
+            'ftp://example.com/file',
+            'not-a-url',
+        ]) {
+            expect(isSafeExternalHttpUrl(bad), `url=${String(bad)}`).toBe(false);
+            expect(parseSafeExternalHttpUrl(bad), `parsed=${String(bad)}`).toBeNull();
+        }
     });
 
     it('handleMainWindowFrameNavigate blocks untrusted subframe navigations without opening external browser', () => {

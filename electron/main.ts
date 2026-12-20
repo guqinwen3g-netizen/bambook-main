@@ -36,6 +36,7 @@ import {
     isTrustedAppUrl,
     NATIVE_NOTIFICATION_TTL_MS,
     normalizeAgentPetHitRegions,
+    parseSafeExternalHttpUrl,
     RENDER_PROCESS_GONE_RECOVERY_REASON,
     resolveDevRendererUrl,
     resolveEnvSttModelDir,
@@ -904,18 +905,15 @@ function createWindow(): void {
         event.preventDefault();
     });
 
-    // Open external links in the user's default browser instead of a new
-    // BrowserWindow — prevents a hostile/redirected link from running with
-    // Electron privileges.
+    // Keep external links in the user's default browser instead of a new
+    // BrowserWindow or navigating the main window away — prevents a hostile/redirected
+    // link from running with Electron privileges.
+    const openOutside = (url: string) => {
+        const parsed = parseSafeExternalHttpUrl(url);
+        if (parsed) void shell.openExternal(parsed.href);
+    };
     mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-        try {
-            const parsed = new URL(url);
-            if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && !parsed.username && !parsed.password) {
-                void shell.openExternal(parsed.href);
-            }
-        } catch {
-            // invalid URL — ignore
-        }
+        openOutside(url);
         return { action: 'deny' };
     });
     // Offline / unreachable site or crashed renderer: show a minimal self-rescue page with a retry button
@@ -937,14 +935,6 @@ function createWindow(): void {
     const renderRecovery = createRenderProcessRecoveryController();
 
     // Keep the main window on the company site; anything else opens in the system browser instead.
-    const openOutside = (url: string) => {
-        try {
-            const parsed = new URL(url);
-            if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && !parsed.username && !parsed.password) {
-                void shell.openExternal(parsed.href);
-            }
-        } catch { /* ignore */ }
-    };
     const openMainFrameOutside = createMainFrameExternalOpener(openOutside);
     // A link or script navigating away: stay on the current page and open the target in the system browser.
     mainWindow.webContents.on('will-navigate', (event, url) => {

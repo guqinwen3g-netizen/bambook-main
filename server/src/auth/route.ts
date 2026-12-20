@@ -671,14 +671,14 @@ export function createAuthRouter(options: AuthRouterOptions) {
   router.post('/switch-company', asyncHandler(async (req: Request, res: Response) => {
     const token = pickRequestToken(req);
     if (!token) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '请先登录。' });
-    const companyId = typeof req.body?.companyId === 'string' ? req.body.companyId.trim() : '';
-    if (!companyId) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请选择公司。' });
     let prior: ReturnType<typeof auth.verifyToken>;
     try { prior = auth.verifyToken(token); } catch { return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' }); }
     if (!prior || typeof prior.userId !== 'string' || !prior.userId.trim() || (prior as any).kind === 'customer') {
       clearSessionCookie(res);
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
     }
+    const companyId = typeof req.body?.companyId === 'string' ? req.body.companyId.trim() : '';
+    if (!companyId) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请选择公司。' });
     const user = await loadUserWithRoles(options.prisma, prior.userId);
     if (!user || user.status !== 'active' || user.deletedAt != null) {
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '账号已被停用或不可用，请联系管理员。' });
@@ -1057,6 +1057,12 @@ export function createAuthRouter(options: AuthRouterOptions) {
     if (!token) {
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '请先登录。' });
     }
+    let payload: ReturnType<typeof auth.verifyToken>;
+    try { payload = auth.verifyToken(token); } catch { return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' }); }
+    if (!payload || typeof payload.userId !== 'string' || !payload.userId.trim() || (payload as any).kind === 'customer') {
+      clearSessionCookie(res);
+      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
+    }
     const { currentPassword, newEmail, code } = req.body || {};
     if (!currentPassword || typeof newEmail !== 'string' || !newEmail.trim() || typeof code !== 'string' || !code.trim()) {
       return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请填写当前密码、新邮箱和验证码。' });
@@ -1064,12 +1070,6 @@ export function createAuthRouter(options: AuthRouterOptions) {
     const normalizedEmail = normalizeEmail(newEmail);
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
       return res.status(400).json({ ok: false, error: 'INVALID_EMAIL', message: '新邮箱格式不正确。' });
-    }
-    let payload: ReturnType<typeof auth.verifyToken>;
-    try { payload = auth.verifyToken(token); } catch { return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' }); }
-    if (!payload || typeof payload.userId !== 'string' || !payload.userId || (payload as any).kind === 'customer') {
-      clearSessionCookie(res);
-      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
     }
     try {
       const user = await options.prisma.userAccount.findUnique({ where: { id: payload.userId } });

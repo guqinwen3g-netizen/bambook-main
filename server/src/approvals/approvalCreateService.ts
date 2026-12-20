@@ -111,7 +111,7 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
         fieldPath: 'reviewerId',
         afterValue: params.resolvedReviewerId,
         transactionId: null,
-        companyId: params.companyId ?? null,
+        companyId: params.companyId?.trim() || null,
       },
     });
     logger.warn(
@@ -140,7 +140,8 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
       client = null,
     } = input;
 
-    const effectiveCompanyId = companyId !== undefined ? companyId : currentCompanyId();
+    const rawCompanyId = companyId !== undefined ? companyId : currentCompanyId();
+    const effectiveCompanyId = typeof rawCompanyId === 'string' ? (rawCompanyId.trim() || null) : rawCompanyId;
     const executeInDb = async (db: ApprovalDbClient, useExplicitTxClient: boolean) => {
       // 1. DR-007 组织归属解析（fail-closed：NO_REVIEWER_RESOLVED 原样上抛）
       let resolution;
@@ -149,7 +150,7 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
         const claimTarget = targetType === CLAIM_APPROVAL_TARGET;
         if (claimAction !== claimTarget) throw new Error('索赔审批 actionType/targetType 必须准确匹配');
         const quotationTotalAction = actionType === 'quotation:total_approve';
-        if (quotationTotalAction && (targetType !== 'Quotation' || !targetId)) {
+        if (quotationTotalAction && (targetType !== 'Quotation' || !targetId?.trim())) {
           throw new Error('报价总价审批 actionType/targetType/targetId 必须准确匹配');
         }
         const resolve = claimAction ? routingService.resolveClaimLeader : routingService.resolveReviewerByDepartment;
@@ -159,9 +160,9 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
           ? await resolveQuotationBusinessLeader(db, targetId, effectiveCompanyId !== undefined ? { companyId: effectiveCompanyId } : undefined)
           : companyId !== undefined
             ? await runWithCompanyContext(
-                companyId,
+                effectiveCompanyId ?? null,
                 callResolve,
-                platformCtx?.companyId === companyId ? platformCtx : undefined,
+                platformCtx?.companyId === (effectiveCompanyId ?? null) ? platformCtx : undefined,
               )
             : await callResolve();
       } catch (e: any) {
@@ -187,14 +188,12 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
             targetType,
             targetId,
             status: 'pending',
-            ...(effectiveCompanyId ? {
-              ...(resolution.departmentSnapshotId ? { departmentSnapshotId: resolution.departmentSnapshotId } : {}),
-              reviewer: {
-                status: 'active',
-                deletedAt: null,
-                companyMembers: { some: { companyId: effectiveCompanyId, status: 'active' } },
-              },
-            } : {}),
+            ...(effectiveCompanyId && resolution.departmentSnapshotId ? { departmentSnapshotId: resolution.departmentSnapshotId } : {}),
+            reviewer: {
+              status: 'active',
+              deletedAt: null,
+              ...(effectiveCompanyId ? { companyMembers: { some: { companyId: effectiveCompanyId, status: 'active' } } } : {}),
+            },
           },
           orderBy: { createdAt: 'desc' },
         });

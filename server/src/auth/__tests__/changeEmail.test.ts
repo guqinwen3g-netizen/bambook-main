@@ -169,4 +169,15 @@ describe('self-service change email (/auth/change-email)', () => {
     expect(res.status).toBe(409);
     expect(res.body.error).toBe('DUPLICATE');
   });
+
+  it('rejects invalid token with 401 before validating request body', async () => {
+    const f = createApp('old@panda.test');
+    const res = await request(f.app)
+      .post('/api/auth/change-email')
+      .set('Authorization', 'Bearer invalid.jwt.token')
+      .send({});
+    expect(res.status).toBe(401);
+    expect(res.body.error).toBe('UNAUTHORIZED');
+    expect(f.prisma.userAccount.findUnique).not.toHaveBeenCalled();
+  });
 });

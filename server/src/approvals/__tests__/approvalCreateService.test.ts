@@ -352,4 +352,42 @@ describe('approvalCreateService: DR-007 单人单次防重', () => {
     });
     expect(deps2.auditCreate.mock.calls[0][0].data.companyId).toBe(COMPANY_A);
   });
+
+  it('空白 companyId 归一化为 null，避免空串写入 @db.Uuid 字段', async () => {
+    const { prisma, approvalFindFirst, auditCreate, routingService } = makeDeps();
+    const svc = createApprovalCreateService({ prisma, routingService: routingService as any });
+    await svc.createBusinessApproval({
+      ...baseInput,
+      companyId: '   ',
+      clientSuppliedReviewerId: 'u_spoof',
+    });
+    expect(approvalFindFirst.mock.calls[0][0].where.reviewer).toEqual({
+      status: 'active',
+      deletedAt: null,
+    });
+    expect(auditCreate.mock.calls[0][0].data.companyId).toBeNull();
+  });
+
+  it('quotation:total_approve 仅含空白字符的 targetId 也 fail-closed', async () => {
+    const { prisma, routingService, approvalCreate } = makeDeps();
+    const svc = createApprovalCreateService({ prisma, routingService: routingService as any });
+    await expect(svc.createBusinessApproval({
+      ...baseInput,
+      actionType: 'quotation:total_approve',
+      targetType: 'Quotation',
+      targetId: '   ',
+    })).rejects.toMatchObject({ code: APPROVAL_CREATE_FAILED });
+    expect(approvalCreate).not.toHaveBeenCalled();
+  });
+
+  it('无 companyId 的防重查询同样排除停用或已删除的审批人', async () => {
+    const { prisma, approvalFindFirst, routingService } = makeDeps();
+    const svc = createApprovalCreateService({ prisma, routingService: routingService as any });
+    await svc.createBusinessApproval({ ...baseInput, companyId: null });
+    expect(approvalFindFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        reviewer: { status: 'active', deletedAt: null },
+      }),
+    }));
+  });
 });
