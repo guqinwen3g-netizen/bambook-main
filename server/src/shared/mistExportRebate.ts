@@ -19,8 +19,9 @@ import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import type { FulfillmentCustoms, FulfillmentShipment } from './mistFulfillment';
 import { billHeld, type SupplierBill } from './mistPayables';
-import { MistCommandError, isRecord, mistMoneyMinor, isDomesticShipmentPure as isDomesticShipment } from './mistWorkspacePure';
+import { MistCommandError, isRecord, mistAllocationReceiptMinor, mistMoneyMinor, isDomesticShipmentPure as isDomesticShipment } from './mistWorkspacePure';
 import type { MistContext, MistState } from './mistWorkspace';
+import { claimRecoveryReceiptUsedMinor } from './mistClaimRecoveryReceipts';
 import { lcReceiptLinkedTo } from './mistLetterOfCredit';
 import { orderFundingNonCustomerReceiptLimit } from './mistOrderFunding';
 
@@ -97,6 +98,14 @@ const safeBigIntToNumber = (value: bigint, label = '金额'): number => {
 const safeIntBigInt = (value: number, label = '金额'): bigint => {
   if (!Number.isSafeInteger(value)) fail(`${label}无效或超出安全范围`, 'DATA_INVALID');
   return BigInt(value);
+};
+const safeSumMinor = (values: Iterable<number>, label = '金额汇总'): number => {
+  let total = ZERO;
+  for (const v of values) {
+    if (!Number.isSafeInteger(v) || v < 0) fail(`${label}无效`, 'DATA_INVALID');
+    total += BigInt(v);
+  }
+  return safeBigIntToNumber(total, label);
 };
 /** BigInt 定点 half-up 舍入：避免浮点乘除精度丢失与舍入漂移。 */
 const divRoundHalfUp = (num: bigint, denom: bigint): bigint => {
@@ -962,7 +971,7 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
           ...(r.returnedQuantity ? { returnedQuantity: r.returnedQuantity } : {}),
         } : {}),
       }));
-      const taxable = lines.reduce((n, l) => n + mistMoneyMinor(l.taxable), 0), expected = lines.reduce((n, l) => n + mistMoneyMinor(l.rebate), 0);
+      const taxable = safeSumMinor(lines.map(l => mistMoneyMinor(l.taxable)), '计税金额合计'), expected = safeSumMinor(lines.map(l => mistMoneyMinor(l.rebate)), '应退税额合计');
       const batchRef = text(p.batchRef, '申报批次号 / 受理回执号', true, 120);
       const id = c.id(), code = nextCode('RB', s.claims, c.now);
       const filerId = typeof c.actorId === 'string' ? c.actorId.trim() : '';
@@ -1021,10 +1030,30 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
     case 'rebate.claim.reverseReceipt': {
       const claim = claimOf(s, p.id), entryId = text(p.entryId, '到账勾稽'), entry = claim.receipts.find(r => r.id === entryId) || fail('到账勾稽不存在', 'NOT_FOUND');
       if (entry.reversed) fail('该到账勾稽已冲回', 'PRECONDITION');
-      entry.reversed = { at: c.now, actor: c.actorName, reason: text(p.reason, '冲回原因', true, 500) };
-      delete claim.settled; settleState(claim);
+      const reason = text(p.reason, '冲回原因', true, 500);
       const receipt = root.receipts.find(r => r.id === entry.receiptId);
-      if (receipt && receipt.state === 'matched') receipt.state = 'unmatched';
+      let nextReceiptState: { remaining: number; state: NonNullable<typeof receipt>['state'] } | undefined;
+      if (receipt) {
+        // 先纯计算校验（排除待冲回 entry），全部通过后再原子写回，避免异常污染 entry.reversed 与 claim.state。
+        const totalMinor = safeIntBigInt(mistMoneyMinor(receipt.amount), '流水金额');
+        const allocUsed = safeSumMinor(root.allocations.filter(a => a.receiptId === receipt.id).map(a => mistAllocationReceiptMinor(a)), '核销占用金额');
+        const rebateUsed = safeSumMinor(
+          readRebate(root).claims.flatMap(cl => cl.receipts.filter(r => !r.reversed && !(cl.id === claim.id && r.id === entry.id) && r.receiptId === receipt.id)).map(r => mistMoneyMinor(r.amount)),
+          '退税占用金额',
+        );
+        const recoveryUsed = claimRecoveryReceiptUsedMinor(root, receipt.id);
+        const usedMinor = safeIntBigInt(allocUsed, '核销占用金额') + safeIntBigInt(rebateUsed, '退税占用金额') + safeIntBigInt(recoveryUsed, '追偿占用金额');
+        const remainingMinor = totalMinor > usedMinor ? safeBigIntToNumber(totalMinor - usedMinor, '流水余额') : 0;
+        const remaining = major(remainingMinor);
+        const state = remaining === 0 ? 'matched' : (receipt.state === 'matched' ? (receipt.suggest ? 'suggested' : 'unmatched') : receipt.state);
+        nextReceiptState = { remaining, state };
+      }
+      entry.reversed = { at: c.now, actor: c.actorName, reason };
+      delete claim.settled; settleState(claim);
+      if (receipt && nextReceiptState) {
+        receipt.remaining = nextReceiptState.remaining;
+        receipt.state = nextReceiptState.state;
+      }
       event(root, c, claim.id, `冲回退税到账勾稽 ${claim.code}：流水 ${entry.receiptCode} · ${entry.amount.toFixed(2)} CNY（${entry.reversed.reason}）`);
       return { id: entry.id };
     }

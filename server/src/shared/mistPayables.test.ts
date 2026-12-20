@@ -751,6 +751,87 @@ describe('索赔工厂扣款抵应付', () => {
     const open=payableBills(s,today).find(b=>b.id===billId)!.open;s=as('财务-林',s,{type:'payable.deduction.reverse',payload:{id:d.result.id,reason:'扣款对应有误'}}).state;expect(recOf(s)).toMatchObject({state:'Agreed',settled:2000});expect(payableBills(s,today).find(b=>b.id===billId)!.open).toBe(open+1000);expect(s.receipts.find(r=>r.id===bank.receiptId)?.remaining).toBe(0);
   });
 
+  it('组合方式守卫：手工自定义 settledRef 且存在其他落实金额时，单独冲回扣款严格拦截且不覆写状态', () => {
+    let { s, billId } = withClaim('mixed', 3000);
+    const d = deduct(s, billId, 1000); s = d.state;
+    const bank = factoryBankReceipt(s, 2000, 'TT-MANUAL'); s = bank.s;
+    s = as('财务-林', s, { type: 'platform.claim.recovery.receipt.allocate', payload: { id: 'rec-1', receiptId: bank.receiptId, amount: 2000 } }).state;
+    expect(recOf(s).state).toBe('Settled');
+    // 模拟协调人手工结清覆写了自定义 settledRef（含带空格伪造前缀、无空格伪造前缀、空串）
+    for (const customRef of ['协调人手工核定结清-2026-10', '应付扣款手工核定', '应付扣款 手工核定', '应付扣款 折让协议-2026', '']) {
+      const tampered = structuredClone(s);
+      recOf(tampered).settledRef = customRef;
+      const before = structuredClone(tampered);
+      expect(err(() => as('财务-林', tampered, { type: 'payable.deduction.reverse', payload: { id: d.result.id, reason: '尝试绕过' } }))).toContain('不能单独冲回扣款');
+      expect(tampered).toEqual(before);
+    }
+    // 直调 applyPayablesCommand 失败不变性断言
+    {
+      const tampered = structuredClone(s);
+      recOf(tampered).settledRef = '应付扣款 手工核定';
+      const before = structuredClone(tampered);
+      expect(() => applyPayablesCommand(tampered, { type: 'payable.deduction.reverse', payload: { id: d.result.id, reason: '直调拦截' } }, ctx())).toThrow('不能单独冲回扣款');
+      expect(tampered).toEqual(before);
+    }
+    // 仅 noncash 落实拦截
+    const noncash = structuredClone(s);
+    recOf(noncash).settlements = [{ id: 'nc-1', kind: 'noncash', amount: 2000, currency: 'CNY', date: today, reference: '抵货折让单-1', at: today + 'T00:00:00Z', by: '协调人', byId: 'coord' }];
+    recOf(noncash).settledRef = '抵货折让单-1';
+    const beforeNoncash = structuredClone(noncash);
+    expect(err(() => as('财务-林', noncash, { type: 'payable.deduction.reverse', payload: { id: d.result.id, reason: '尝试冲回' } }))).toContain('不能单独冲回扣款');
+    expect(noncash).toEqual(beforeNoncash);
+
+    // 混合未冲回 noncash + receipt（即使 settledRef 匹配 receipt ref）同样严格拦截
+    const mixedNcReceipt = structuredClone(s);
+    recOf(mixedNcReceipt).settlements = [
+      { id: 'rc-1', kind: 'receipt', receiptId: bank.receiptId, receiptCode: 'R-TT', amount: 1500, currency: 'CNY', date: today, reference: 'TT-MANUAL', at: today + 'T00:00:00Z', by: '财务', byId: 'fin' },
+      { id: 'nc-2', kind: 'noncash', amount: 500, currency: 'CNY', date: today, reference: '折让单-2', at: today + 'T00:00:00Z', by: '协调人', byId: 'coord' },
+    ];
+    recOf(mixedNcReceipt).settledRef = 'TT-MANUAL';
+    const beforeMixedNcReceipt = structuredClone(mixedNcReceipt);
+    expect(err(() => as('财务-林', mixedNcReceipt, { type: 'payable.deduction.reverse', payload: { id: d.result.id, reason: '尝试绕过' } }))).toContain('不能单独冲回扣款');
+    expect(mixedNcReceipt).toEqual(beforeMixedNcReceipt);
+
+    // 混合未冲回 noncash + 扣款满额（即使 settledRef 精确等于 '应付扣款 DD-...'）同样严格拦截
+    const dedCode = s.payables!.deductions!.find(x => x.id === d.result.id)!.code;
+    const mixedNcDed = structuredClone(s);
+    recOf(mixedNcDed).settlements = [{ id: 'nc-3', kind: 'noncash', amount: 2000, currency: 'CNY', date: today, reference: '折让单-3', at: today + 'T00:00:00Z', by: '协调人', byId: 'coord' }];
+    recOf(mixedNcDed).settledRef = '应付扣款 ' + dedCode;
+    const beforeMixedNcDed = structuredClone(mixedNcDed);
+    expect(err(() => as('财务-林', mixedNcDed, { type: 'payable.deduction.reverse', payload: { id: d.result.id, reason: '尝试绕过' } }))).toContain('不能单独冲回扣款');
+    expect(mixedNcDed).toEqual(beforeMixedNcDed);
+
+    // 正向：多笔 receipt（TT-1、TT-2）后单独冲回扣款放行（settledRef 为单笔 TT-2 或汇总 TT-1、TT-2）
+    {
+      let m = withClaim('mixed', 3000);
+      const md = deduct(m.s, m.billId, 1000); m.s = md.state;
+      const b1 = factoryBankReceipt(m.s, 800, 'TT-1'); m.s = b1.s;
+      m.s = as('财务-林', m.s, { type: 'platform.claim.recovery.receipt.allocate', payload: { id: 'rec-1', receiptId: b1.receiptId, amount: 800 } }).state;
+      const b2 = factoryBankReceipt(m.s, 1200, 'TT-2'); m.s = b2.s;
+      m.s = as('财务-林', m.s, { type: 'platform.claim.recovery.receipt.allocate', payload: { id: 'rec-1', receiptId: b2.receiptId, amount: 1200 } }).state;
+      expect(recOf(m.s)).toMatchObject({ state: 'Settled', settledRef: 'TT-2' });
+      const revLast = as('财务-林', m.s, { type: 'payable.deduction.reverse', payload: { id: md.result.id, reason: '核对冲回' } }).state;
+      expect(recOf(revLast)).toMatchObject({ state: 'Agreed', settled: 2000, settledRef: 'TT-1、TT-2' });
+      const joined = structuredClone(m.s);
+      recOf(joined).settledRef = 'TT-1、TT-2';
+      const revJoined = as('财务-林', joined, { type: 'payable.deduction.reverse', payload: { id: md.result.id, reason: '核对冲回' } }).state;
+      expect(recOf(revJoined)).toMatchObject({ state: 'Agreed', settled: 2000, settledRef: 'TT-1、TT-2' });
+    }
+
+    // 正向：先 receipt.allocate 后 deduction.register 扣满，再单独冲回扣款保留到账
+    {
+      let m = withClaim('mixed', 3000);
+      const b = factoryBankReceipt(m.s, 1200, 'TT-FIRST'); m.s = b.s;
+      m.s = as('财务-林', m.s, { type: 'platform.claim.recovery.receipt.allocate', payload: { id: 'rec-1', receiptId: b.receiptId, amount: 1200 } }).state;
+      const md = deduct(m.s, m.billId, 1800, 'DN-FILL'); m.s = md.state;
+      expect(recOf(m.s).state).toBe('Settled');
+      expect(recOf(m.s).settledRef).toBe('应付扣款 ' + m.s.payables!.deductions!.find(x => x.id === md.result.id)!.code);
+      const after = as('财务-林', m.s, { type: 'payable.deduction.reverse', payload: { id: md.result.id, reason: '改按电汇' } }).state;
+      expect(recOf(after)).toMatchObject({ state: 'Agreed', settled: 1200, settledRef: 'TT-FIRST' });
+      expect(after.receipts.find(r => r.id === b.receiptId)?.remaining).toBe(0);
+    }
+  });
+
   it('货款已付清没地方扣：经工厂确认改为工厂付款，已扣部分保留，落实时合计不超过同意金额', () => {
     let { s, billId } = withClaim('deduction', 3000);
     expect(mistCommandPermission({ type: 'platform.claim.recovery.method', payload: {} } as any)).toBe('aftersales:write');
