@@ -1809,6 +1809,36 @@ export class MistRepository {
   async getForAssistant(prior:TokenPayload,id:string){return this.transact(async db=>{const {row,actor}=await this.own(db,prior,id,'ai:chat',false,false,false,false,true);return {workspace:this.aiReadView(row,actor,{includeAgentReadContext:false}),actor};});}
   /** 轻量状态鉴权：校验登录态、公司归属与 ai:chat 权限，不读取整库 JSONB 与重型视图投影（供 /assistant/status 使用）。 */
   async authorizeAssistantStatus(prior:TokenPayload,id:string){await this.transact(db=>this.taskAccess(db,prior,id,'ai:chat'));}
+  /** 轻量续接单事务鉴权：在单一 Serializable 事务内完成 ai:chat 权限、租约、公司/成员/回收站校验与版本号读取，避免多次鉴权重载与事务间 TOCTOU 窗口。 */
+  async authorizeAssistantContinuation(prior: TokenPayload, id: string): Promise<{ actor: TokenPayload; id: string; revision: number }> {
+    if (isAgentActor(prior) && prior.agentWorkspaceId !== id) fail('NOT_FOUND', '公司不存在或无权访问', 404);
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) fail('INVALID_INPUT', '公司编号无效', 400);
+    return this.transact(async db => {
+      const actor = await this.authorize(db, prior, 'ai:chat');
+      if (actor.companyId) {
+        const head: Pick<MistWorkspaceRow, 'id' | 'companyId' | 'ownerId' | 'revision'> | null = await db.mistWorkspace.findFirst({
+          where: { id, companyId: actor.companyId },
+          select: { id: true, companyId: true, ownerId: true, revision: true },
+        });
+        if (!head || (head.companyId ?? null) !== actor.companyId) fail('NOT_FOUND', '公司不存在或无权访问', 404);
+        if (isAgentActor(prior) && prior.agentServiceLease) await assertServiceLease(db, actor, prior.agentServiceLease, Date.now());
+        if (isAgentActor(prior) && prior.agentTaskControlLease) await assertTaskControl(db, actor, prior.agentTaskControlLease, Date.now());
+        if (isAgentActor(prior) && prior.agentLease) await assertConnection(db, actor, prior.agentLease, Date.now());
+        if (isAgentActor(prior) && prior.agentTaskLease) await assertTaskLease(db, actor, prior.agentTaskLease, Date.now());
+        return { actor, id: head!.id, revision: head!.revision };
+      }
+      const row: MistWorkspaceRow | null = await db.mistWorkspace.findFirst({ where: { id } });
+      if (!row || !sameTenant(row, actor) || companyRow(row) || !(isOwner(row, actor) || isMember(row, actor)) || archived(row)) {
+        fail('NOT_FOUND', '公司不存在或当前账号无权访问', 404);
+      }
+      if (isAgentActor(prior) && prior.agentLease) await assertConnection(db, actor, prior.agentLease, Date.now());
+      if (isAgentActor(prior) && prior.agentServiceLease) await assertServiceLease(db, actor, prior.agentServiceLease, Date.now());
+      if (isAgentActor(prior) && prior.agentTaskControlLease) await assertTaskControl(db, actor, prior.agentTaskControlLease, Date.now());
+      const taskActor = await this.taskValidationActor(db, prior, actor);
+      if (isAgentActor(prior) && prior.agentTaskLease) await assertTaskLease(db, taskActor, prior.agentTaskLease, Date.now());
+      return { actor, id: row!.id, revision: row!.revision };
+    });
+  }
 
   async create(prior: TokenPayload, input: { name: string; slug?: string; seed?: 'demo' | 'empty' }, defaultOnly = false) {
     const name = identifier(input.name, '公司名称'), slug = defaultOnly ? 'default' : identifier(input.slug || randomUUID(), '公司标识');

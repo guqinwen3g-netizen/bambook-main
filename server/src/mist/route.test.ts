@@ -1964,11 +1964,13 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
     expect((await ping('u-a')).status).toBe(429); // active offender u-a remains throttled
   });
 
-  it('W151-P1-7: rejects concurrent /assistant with 429 BEFORE DB reads, uses lightweight auth+revision for fast continuation, and always releases slot', async () => {
+  it('W151-P1-7: rejects concurrent /assistant with 429 BEFORE DB reads, uses single-tx authorizeAssistantContinuation for fast continuation, and always releases slot', async () => {
     const repo = new MistRepository(new MemoryMistDatabase(), mistContract as MistContract, new MistPrivateFiles(root), auth.authorize);
     auth.users.get('owner')!.permissions.push('ai:chat');
     const getForAssistantSpy = vi.spyOn(repo, 'getForAssistant');
+    const authContSpy = vi.spyOn(repo, 'authorizeAssistantContinuation');
     const authStatusSpy = vi.spyOn(repo, 'authorizeAssistantStatus');
+    const currentActorSpy = vi.spyOn(repo, 'currentActor');
     const revisionOfSpy = vi.spyOn(repo, 'revisionOf');
     let releaseFirst!: () => void;
     let firstEntered!: () => void;
@@ -1998,10 +2000,12 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
     }));
     const ws = (await request(app).get('/api/mist/workspaces/default').set('x-test-user', 'owner').expect(200)).body.workspace;
     getForAssistantSpy.mockClear();
+    authContSpy.mockClear();
     authStatusSpy.mockClear();
+    currentActorSpy.mockClear();
     revisionOfSpy.mockClear();
 
-    // 1) Start first in-flight request; second concurrent request hits 429 BEFORE getForAssistant / authorizeAssistantStatus
+    // 1) Start first in-flight request; second concurrent request hits 429 BEFORE getForAssistant / authorizeAssistantContinuation
     const firstReq = request(app).post(`/api/mist/workspaces/${ws.id}/assistant`).set('x-test-user', 'owner').send({ message: '第一问' }).then(r => r);
     await enteredPromise;
     expect(getForAssistantSpy).toHaveBeenCalledTimes(1);
@@ -2010,13 +2014,14 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
     expect(busyRes.status).toBe(429);
     expect(busyRes.body.error.code).toBe('MIST_ASSISTANT_BUSY');
     expect(getForAssistantSpy).toHaveBeenCalledTimes(1);
+    expect(authContSpy).toHaveBeenCalledTimes(0);
     expect(authStatusSpy).toHaveBeenCalledTimes(0);
 
     releaseFirst();
     const firstRes = await firstReq;
     expect(firstRes.status).toBe(200);
 
-    // 2) Fast continuation skips getForAssistant completely and uses authorizeAssistantStatus + revisionOf
+    // 2) Fast continuation uses single-tx authorizeAssistantContinuation (no authorizeAssistantStatus / currentActor / revisionOf / getForAssistant)
     completeMock.mockResolvedValueOnce('继续操作。\n```bambook-guide\n[{"target":"orders.create","title":"新建订单","tip":"点击"}]\n```');
     const contRes = await request(app).post(`/api/mist/workspaces/${ws.id}/assistant`).set('x-test-user', 'owner').send({
       message: '继续下一步',
@@ -2026,8 +2031,10 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
     expect(contRes.status).toBe(200);
     expect(contRes.body.revision).toBe(ws.revision);
     expect(getForAssistantSpy).toHaveBeenCalledTimes(1);
-    expect(authStatusSpy).toHaveBeenCalledTimes(1);
-    expect(revisionOfSpy).toHaveBeenCalledTimes(1);
+    expect(authContSpy).toHaveBeenCalledTimes(1);
+    expect(authStatusSpy).toHaveBeenCalledTimes(0);
+    expect(currentActorSpy).toHaveBeenCalledTimes(0);
+    expect(revisionOfSpy).toHaveBeenCalledTimes(0);
 
     // 2b) continuationMode with ONLY disallowed keys falls back to repository.getForAssistant (never fake empty state: {})
     completeMock.mockResolvedValueOnce('已按正常上下文回答。');
@@ -2037,12 +2044,107 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
       pageTargets: [{ key: 'home.manual', label: '手册' }],
     }).expect(200);
     expect(getForAssistantSpy).toHaveBeenCalledTimes(2);
-    expect(authStatusSpy).toHaveBeenCalledTimes(1);
+    expect(authContSpy).toHaveBeenCalledTimes(1);
 
     // 3) Slot is released even when complete throws; next call succeeds
     completeMock.mockRejectedValueOnce(new Error('model boom'));
     await request(app).post(`/api/mist/workspaces/${ws.id}/assistant`).set('x-test-user', 'owner').send({ message: '报错测试' }).expect(502);
     completeMock.mockResolvedValueOnce('恢复正常。');
     await request(app).post(`/api/mist/workspaces/${ws.id}/assistant`).set('x-test-user', 'owner').send({ message: '恢复测试' }).expect(200);
+  });
+
+  it('W153-P1-7: authorizeAssistantContinuation runs in ONE Serializable tx, selects metadata only for company libraries, enforces auth/tenant/member/archive/agent checks, and route falls back when mock repo omits it', async () => {
+    const db = new MemoryMistDatabase();
+    const txSpy = vi.spyOn(db, '$transaction');
+    let selectArg: unknown;
+    const origTransact = db.$transaction.bind(db);
+    vi.spyOn(db, '$transaction').mockImplementation(async (fn: any, opts: any) => {
+      return origTransact(async (tx: any) => {
+        const origFindFirst = tx.mistWorkspace.findFirst.bind(tx.mistWorkspace);
+        tx.mistWorkspace.findFirst = async (args: any) => {
+          selectArg = args?.select;
+          return origFindFirst(args);
+        };
+        return fn(tx);
+      }, opts);
+    });
+
+    const repo = new MistRepository(db, mistContract as MistContract, new MistPrivateFiles(root), auth.authorize);
+    auth.users.get('owner')!.permissions.push('ai:chat');
+    auth.users.get('other')!.permissions.push('ai:chat');
+
+    // Company library: single Serializable tx, metadata-only select (no state JSONB)
+    const companyId = '11111111-1111-4111-8111-111111111111';
+    const otherCompanyId = '22222222-2222-4222-8222-222222222222';
+    const companyWsId = '33333333-3333-4333-8333-333333333333';
+    db.workspaces.set(companyWsId, { id: companyWsId, companyId, ownerId: 'owner', slug: 'default', name: '模拟公司', revision: 7, state: { archived: false } });
+    const companyActor = { ...testActor('owner'), companyId };
+
+    txSpy.mockClear();
+    const res = await repo.authorizeAssistantContinuation(companyActor, companyWsId);
+    expect(txSpy).toHaveBeenCalledTimes(1);
+    expect(txSpy.mock.calls[0]?.[1]).toMatchObject({ isolationLevel: 'Serializable' });
+    expect(selectArg).toEqual({ id: true, companyId: true, ownerId: true, revision: true });
+    expect(res.id).toBe(companyWsId);
+    expect(res.revision).toBe(7);
+    expect(res.actor.userId).toBe('owner');
+    expect(res.actor.permissions).toContain('ai:chat');
+
+    // Cross-company, invalid UUID, and mismatched/missing agentWorkspaceId are rejected (malformed/mismatched agent requests open zero transactions)
+    await expect(repo.authorizeAssistantContinuation({ ...testActor('owner'), companyId: otherCompanyId }, companyWsId)).rejects.toMatchObject({ status: 404 });
+    txSpy.mockClear();
+    await expect(repo.authorizeAssistantContinuation(companyActor, 'not-a-uuid')).rejects.toMatchObject({ status: 400 });
+    await expect(repo.authorizeAssistantContinuation({ ...companyActor, actorKind: 'agent', agentWorkspaceId: otherCompanyId } as any, companyWsId)).rejects.toMatchObject({ status: 404 });
+    await expect(repo.authorizeAssistantContinuation({ ...companyActor, actorKind: 'agent' } as any, companyWsId)).rejects.toMatchObject({ status: 404 });
+    expect(txSpy).toHaveBeenCalledTimes(0);
+
+    // Revoking ai:chat rejects immediately
+    auth.users.get('other')!.permissions = ['products:write'];
+    await expect(repo.authorizeAssistantContinuation({ ...testActor('other'), companyId }, companyWsId)).rejects.toMatchObject({ status: 403 });
+
+    // Personal workspace: owner allowed, non-member 404, archived 404
+    const personalWs = await repo.create(testActor('owner'), { name: '模拟个人空间' });
+    await expect(repo.authorizeAssistantContinuation(testActor('owner'), personalWs.id)).resolves.toMatchObject({ id: personalWs.id, revision: personalWs.revision });
+    auth.users.get('other')!.permissions.push('ai:chat');
+    await expect(repo.authorizeAssistantContinuation(testActor('other'), personalWs.id)).rejects.toMatchObject({ status: 404 });
+    const archivedRow = db.workspaces.get(personalWs.id)!;
+    archivedRow.state = { ...archivedRow.state, workspaceArchive: { at: '2026-12-20T00:00:00Z', by: 'owner' } };
+    await expect(repo.authorizeAssistantContinuation(testActor('owner'), personalWs.id)).rejects.toMatchObject({ status: 404 });
+
+    // Route backward-compatibility fallback when mock repository omits authorizeAssistantContinuation
+    const fallbackStatusSpy = vi.fn(async () => {});
+    const fallbackActorSpy = vi.fn(async (a: any) => a);
+    const fallbackRevisionSpy = vi.fn(async () => ({ id: companyWsId, revision: 9 }));
+    const fallbackGetSpy = vi.fn(async () => { throw new Error('should not call getForAssistant'); });
+    const legacyApp = express();
+    legacyApp.use(express.json());
+    legacyApp.use('/api/mist', createMistRouter({
+      repository: {
+        authorizeAssistantStatus: fallbackStatusSpy,
+        currentActor: fallbackActorSpy,
+        revisionOf: fallbackRevisionSpy,
+        getForAssistant: fallbackGetSpy,
+      } as any,
+      assistantDeps: {
+        providers: () => [{ id: 'mock', baseUrl: 'https://mock.invalid/v1', apiKey: 'test', model: 'mock' }],
+        subscription: () => null,
+        complete: vi.fn(async () => '兼容回退成功。'),
+      },
+      authenticate: (req, _res, next) => {
+        (req as any).actor = { ...testActor('owner'), companyId };
+        next();
+      },
+    }));
+    const legacyRes = await request(legacyApp).post(`/api/mist/workspaces/${companyWsId}/assistant`).send({
+      message: '继续下一步',
+      continuationMode: true,
+      pageTargets: [{ key: 'orders.create', label: '新建订单' }],
+    });
+    expect(legacyRes.status).toBe(200);
+    expect(legacyRes.body.revision).toBe(9);
+    expect(fallbackStatusSpy).toHaveBeenCalledTimes(1);
+    expect(fallbackActorSpy).toHaveBeenCalledTimes(1);
+    expect(fallbackRevisionSpy).toHaveBeenCalledTimes(1);
+    expect(fallbackGetSpy).toHaveBeenCalledTimes(0);
   });
 });
