@@ -878,10 +878,18 @@ function files(root: Root, value: unknown) {
 }
 const claimOf = (s: ExportRebateState, id: unknown) => { const key = text(id, '退税申报'); return s.claims.find(c => c.id === key) || fail('退税申报不存在', 'NOT_FOUND'); };
 /** 到账合计达到基准额即结清；冲回后未达基准则回到核准/申报状态。 */
+/** 计算到账合计后的目标申报状态；保留 withdrawn 终态，支持冲回前纯计算预校验。 */
+const computeSettledState = (claim: RebateClaim, excludeEntryId?: string, keepSettled = !!claim.settled): RebateClaim['state'] => {
+  if (claim.state === 'withdrawn') return 'withdrawn';
+  const basis = mistMoneyMinor(claim.approved ? claim.approved.amount : claim.expected);
+  const received = safeSumMinor(
+    claim.receipts.filter(r => !r.reversed && r.id !== excludeEntryId).map(r => mistMoneyMinor(r.amount)),
+    '退税已到账金额',
+  );
+  return keepSettled || (received > 0 && received >= basis) ? 'received' : claim.approved ? 'approved' : 'filed';
+};
 const settleState = (claim: RebateClaim) => {
-  if (claim.state === 'withdrawn') return;
-  const basis = mistMoneyMinor(claim.approved ? claim.approved.amount : claim.expected), received = safeSumMinor(liveReceipts(claim).map(r => mistMoneyMinor(r.amount)), '退税已到账金额');
-  claim.state = claim.settled || (received > 0 && received >= basis) ? 'received' : claim.approved ? 'approved' : 'filed';
+  claim.state = computeSettledState(claim);
 };
 
 export function applyExportRebateCommand(root: Root, command: ExportRebateCommand, c: MistContext): { id: string } {
@@ -1051,13 +1059,8 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
         const state = remaining === 0 ? 'matched' : (receipt.state === 'matched' ? (receipt.suggest ? 'suggested' : 'unmatched') : receipt.state);
         nextReceiptState = { remaining, state };
       }
-      // 写回前预校验 basis 与剩余有效 receipts，杜绝异常脏数据污染 entry.reversed 与 claim.settled。
-      const nextBasis = mistMoneyMinor(claim.approved ? claim.approved.amount : claim.expected);
-      const nextReceived = safeSumMinor(
-        claim.receipts.filter(r => !r.reversed && r.id !== entry.id).map(r => mistMoneyMinor(r.amount)),
-        '退税已到账金额',
-      );
-      const nextClaimState: RebateClaim['state'] = nextReceived > 0 && nextReceived >= nextBasis ? 'received' : claim.approved ? 'approved' : 'filed';
+      // 写回前复用 computeSettledState 预校验 basis 与剩余有效 receipts，杜绝异常脏数据污染并保留 withdrawn 终态。
+      const nextClaimState = computeSettledState(claim, entry.id, false);
       entry.reversed = { at: c.now, actor: c.actorName, reason };
       delete claim.settled; claim.state = nextClaimState;
       if (receipt && nextReceiptState) {

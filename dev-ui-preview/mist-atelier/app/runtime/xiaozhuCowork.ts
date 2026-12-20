@@ -234,8 +234,8 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
   const [controls,setControls] = React.useState<Record<string,TaskControlState>>({});
   const [sendFailures, setSendFailures] = React.useState<ReadonlyMap<string, string>>(() => new Map());
   const setFailureEntry = (old: ReadonlyMap<string, string>, key: string, message: string): ReadonlyMap<string, string> => {
-    if (old.get(key) === message) return old;
     const next = new Map(old);
+    if (next.has(key)) next.delete(key);
     next.set(key, message);
     return next;
   };
@@ -818,7 +818,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
   }, [waitingIds, nextWaitingWakeAt, progressId, base, available, scope]);
   const send = async (text: string, history: AgentTaskView[] = [], conversationId?: string, intentRefs:AgentTaskIntentRef[]=[], files:File[]=[], attachmentRefs:ReadonlyArray<TaskAttachmentRef>=[]): Promise<AgentTaskView | null> => {
     const message = text.trim();
-    const slotKey = visibleConversationId ?? conversationId ?? '__default__';
+    const slotKey = visibleConversationId || conversationId || '__default__';
     if (!message || sendRequests.current.has(slotKey) || receiptRead.current || !base || loading || checkingAvailability || error || !available) return null;
     const bound = scope, controller = new AbortController();
     sendRequests.current.set(slotKey, controller);

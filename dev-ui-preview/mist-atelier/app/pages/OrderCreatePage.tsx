@@ -52,7 +52,7 @@ function applyCustomerContractDefaults(
   };
 }
 import { interfaceLocale } from '../../../../services/interfaceLanguage';
-import { uiText, ui, uiUnit } from '../../../../services/interfaceLanguage';
+import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 /** T9 订单创建：保留 Mist 分步表单与吸附操作栏。 */
 import React from 'react';
 import {useEditorStepFocus} from '../runtime/editorFocus';
@@ -83,6 +83,7 @@ type DraftSource = { kind: 'version' | 'product'; label: string; detail: string;
 const blankContract = () => createOrderGovernance({ id: () => '', now: '', actorName: '' }).contract;
 const newLine = (type: 'garment' | 'fabric'): LineDraft => ({ key: crypto.randomUUID(), name: '', style: '', img: type === 'garment' ? 'coat' : 'clay', qty: 1, unit: type === 'garment' ? '件' : '米', price: 0 });
 export function OrderCreatePage() {
+  useInterfaceLanguage();
   const presentedError=React.useContext(MistPresentedErrorContext);
   const { go, route } = useNav(), toast = useToast(), workspace=useMistWorkspace();
   const { state, loading, error, run, saving, pending, recover, uploadFile, downloadFile }=workspace;

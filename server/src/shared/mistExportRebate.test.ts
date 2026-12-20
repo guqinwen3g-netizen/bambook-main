@@ -964,6 +964,14 @@ describe('Wave 97 Track D: rebate.claim.receive 防泄露客户归属总额 & re
     expect(badBasis.state.exportRebate!.claims[0].receipts[0].reversed).toBeUndefined();
     expect(badBasis.state.exportRebate!.claims[0].settled).toBeDefined();
     expect(badBasis.state.exportRebate!.claims[0].state).toBe('received');
+
+    // 9) [W125 SHOULD_FIX-2] 脏 withdrawn 申报冲回到账时保持 withdrawn 终态，绝不静默复活
+    const withdrawnDirty = mkBase(500);
+    withdrawnDirty.state.receipts = [];
+    withdrawnDirty.state.exportRebate!.claims[0].state = 'withdrawn';
+    applyExportRebateCommand(withdrawnDirty.state, { type: 'rebate.claim.reverseReceipt', payload: { id: 'cl-rev-1', entryId: 'ent-1', reason: '终态保持' } }, c);
+    expect(withdrawnDirty.state.exportRebate!.claims[0].receipts[0].reversed).toBeDefined();
+    expect(withdrawnDirty.state.exportRebate!.claims[0].state).toBe('withdrawn');
   });
 
   it('uses BigInt safe summation in rebateClaimTotals and rebateReceiptUsedMinor', () => {

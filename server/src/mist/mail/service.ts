@@ -934,6 +934,10 @@ export class MistMailService {
       const transport = account.transport;
       return this.deliverLocked(prior, workspaceId, sendId, {
         accountId: account.id,
+        sourceGeneration: account.sourceGeneration ?? 1,
+        imapHost: transport.imapHost,
+        imapPort: transport.imapPort,
+        imapSecure: transport.imapSecure,
         smtpHost: transport.smtpHost,
         smtpPort: transport.smtpPort,
         smtpSecure: transport.smtpSecure,
@@ -950,7 +954,19 @@ export class MistMailService {
     prior: TokenPayload,
     workspaceId: string,
     sendId: string,
-    preloaded?: { accountId: string; smtpHost: string; smtpPort: number; smtpSecure: boolean; username: string; target: MailConnectTarget; secret: MistMailSecret },
+    preloaded?: {
+      accountId: string;
+      sourceGeneration: number;
+      imapHost: string;
+      imapPort: number;
+      imapSecure: boolean;
+      smtpHost: string;
+      smtpPort: number;
+      smtpSecure: boolean;
+      username: string;
+      target: MailConnectTarget;
+      secret: MistMailSecret;
+    },
   ) {
       const { state } = await this.repository.mailSnapshot(prior, workspaceId);
       const record = state.email.sends.find(row => row.id === sendId);
@@ -962,8 +978,18 @@ export class MistMailService {
         if (!account || account.removed || account.example || !account.transport) fail('PRECONDITION', '发信邮箱不可用，未发送', 422);
         resolvedAccount = account as EmailAccount & { transport: NonNullable<EmailAccount['transport']> };
         const t = resolvedAccount.transport;
-        const canReuse = !!preloaded && preloaded.accountId === resolvedAccount.id && preloaded.smtpHost === t.smtpHost && preloaded.smtpPort === t.smtpPort && preloaded.smtpSecure === t.smtpSecure && preloaded.username === t.username;
-        // 投递前在本次连接处重新检查并钉住地址；retry 已在同一锁内校验且发信配置未变时直接复用。
+        const canReuse = !!preloaded
+          && resolvedAccount.credentialSet === true
+          && preloaded.accountId === resolvedAccount.id
+          && preloaded.sourceGeneration === (resolvedAccount.sourceGeneration ?? 1)
+          && preloaded.imapHost === t.imapHost
+          && preloaded.imapPort === t.imapPort
+          && preloaded.imapSecure === t.imapSecure
+          && preloaded.smtpHost === t.smtpHost
+          && preloaded.smtpPort === t.smtpPort
+          && preloaded.smtpSecure === t.smtpSecure
+          && preloaded.username === t.username;
+        // 投递前在本次连接处重新检查并钉住地址；retry 已在同一锁内校验且凭据状态/代际/全部传输配置未变时直接复用。
         target = canReuse ? preloaded.target : await this.checkHosts(resolvedAccount);
         secret = canReuse ? preloaded.secret : await this.secret(workspaceId, resolvedAccount);
         raw = await this.compose(prior, workspaceId, state, record, resolvedAccount);
