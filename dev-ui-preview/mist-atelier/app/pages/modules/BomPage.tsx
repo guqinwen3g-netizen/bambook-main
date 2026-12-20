@@ -1,11 +1,11 @@
 import React from 'react';
-import { ArrowRight } from 'lucide-react';
+import { ArrowRight, Edit3, Plus } from 'lucide-react';
 import { isEnglishCatalogueLoaded, uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { Banner, Button, DataTable, Dialog, KeyValue, Mono } from '../../../../../components/mist';
 import { isBomOrderTerminated, type PlatformBom, type PlatformBomLine, type PlatformCommand } from '../../../../../server/src/shared/mistPlatform';
 import { CostPage } from './CostPage';
 import { useRouteDraft } from './useRouteDraft';
-import { downloadModuleCsv, ModuleWorkbench, type ModuleEditorSpec, type ModuleValues } from './ModuleWorkbench';
+import { downloadModuleCsv, ModuleEditorPage, ModuleWorkbench, type ModuleEditorSpec, type ModuleValues } from './ModuleWorkbench';
 import { sanitizeExportFilename } from '../../runtime/exportRequests';
 import { CURRENCIES, withCurrent } from '../../runtime/tradeOptions';
 import { PlatformErrorNotice, platformField, platformLabel, platformMoney, PlatformSourceOrder, platformStatus, platformStr, usePlatform } from './platformShared';
@@ -101,16 +101,14 @@ function BomSourceAnchors({ row }: { row: PlatformBom }) {
 const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
 
-type BomLockState = { scopeKey: string; ack: number | undefined; consumed: number | undefined; epoch: number };
-
 function ReferenceCostPage() {
   const w = usePlatform();
-  const scopeKey = `${w.session.sessionKey ?? w.session.user?.id ?? ''}\0${w.workspace?.id ?? ''}`;
+  const scopeKey = `${w.session.sessionKey || w.session.user?.id || ''}\0${w.workspace?.id ?? ''}`;
   const renderedRevision = validRevision(w.workspace?.revision);
   const [confirm, setConfirm] = useRouteDraft<{ id: string; state: 'Confirmed' | 'Archived'; expectedRevision: number | undefined; scope: string; epoch: number } | null>(null);
+  const [editor, setEditor] = useRouteDraft<ModuleEditorSpec | null>(null);
   const [error, setError] = useRouteDraft('');
   const [busy, setBusy] = useRouteDraft(false);
-  const [lockState, setLockState] = React.useState<BomLockState>({ scopeKey, ack: undefined, consumed: undefined, epoch: 0 });
   const mountedRef = React.useRef(true);
   const activeScopeRef = React.useRef(scopeKey);
   const prevScopeRef = React.useRef(scopeKey);
@@ -133,6 +131,7 @@ function ReferenceCostPage() {
       setBusy(false);
       setError('');
       setConfirm(null);
+      setEditor(null);
     };
   });
   React.useLayoutEffect(() => {
@@ -143,17 +142,12 @@ function ReferenceCostPage() {
       ackRevisionRef.current = undefined;
       consumedRevisionRef.current = undefined;
       renderedRevisionRef.current = renderedRevision;
-      const nextEpoch = scopeEpochRef.current;
-      setLockState({ scopeKey, ack: undefined, consumed: undefined, epoch: nextEpoch });
       resetConfirmRef.current();
       return;
     }
     renderedRevisionRef.current = renderedRevision;
     if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
       consumedRevisionRef.current = undefined;
-      const nextAck = ackRevisionRef.current;
-      const nextEpoch = scopeEpochRef.current;
-      setLockState(prev => prev.scopeKey === scopeKey && prev.consumed === undefined ? prev : { scopeKey, ack: nextAck, consumed: undefined, epoch: nextEpoch });
     }
   }, [scopeKey, renderedRevision]);
 
@@ -189,33 +183,15 @@ function ReferenceCostPage() {
         }
       }
       const prevAck = ackRevisionRef.current;
-      const effective = prevAck !== undefined && prevAck > nextRev ? prevAck : nextRev;
-      ackRevisionRef.current = effective;
-      const nextEpoch = scopeEpochRef.current;
-      setLockState({ scopeKey: boundScope, ack: effective, consumed: consumedRevisionRef.current, epoch: nextEpoch });
+      ackRevisionRef.current = prevAck !== undefined && prevAck > nextRev ? prevAck : nextRev;
     } else if (sentRevision !== undefined) {
       const nextConsumed = consumedRevisionRef.current !== undefined ? Math.max(consumedRevisionRef.current, sentRevision) : sentRevision;
       consumedRevisionRef.current = nextConsumed;
       if (ackRevisionRef.current !== undefined && ackRevisionRef.current <= nextConsumed) {
         ackRevisionRef.current = undefined;
       }
-      const nextEpoch = scopeEpochRef.current;
-      setLockState({ scopeKey: boundScope, ack: ackRevisionRef.current, consumed: nextConsumed, epoch: nextEpoch });
     }
   };
-
-  const scopeLock = lockState.scopeKey === scopeKey
-    ? lockState
-    : { scopeKey, ack: undefined, consumed: undefined, epoch: lockState.epoch + 1 };
-  const activeRenderConsumed = scopeLock.consumed !== undefined && renderedRevision !== undefined && renderedRevision > scopeLock.consumed
-    ? undefined
-    : scopeLock.consumed;
-  const renderCandidate = renderedRevision !== undefined && scopeLock.ack !== undefined
-    ? Math.max(renderedRevision, scopeLock.ack)
-    : (scopeLock.ack ?? renderedRevision);
-  const currentExpectedRevision = activeRenderConsumed !== undefined && renderCandidate !== undefined && renderCandidate <= activeRenderConsumed
-    ? undefined
-    : renderCandidate;
 
   const transition = async () => {
     if (!confirm || busy || lock.current || w.saving || w.pending || !w.isCurrent() || !w.session.hasPermission('bom:admin')) return;
@@ -287,44 +263,46 @@ function ReferenceCostPage() {
     return r.productId ? encodeAnchor('p', r.productId) : r.lineId ? encodePairAnchor('l', r.orderId, r.lineId) : r.orderId ? encodeAnchor('o', r.orderId) : '';
   };
   const defaultCurrency = w.state?.settings.companyProfile?.defaultCurrency || 'CNY';
-  const form = (r?: PlatformBom): ModuleEditorSpec => {
+  const workbenchLocked = busy || w.saving || !!w.pending || !!w.pendingCreate || !w.state || w.loading;
+  const openForm = (r?: PlatformBom) => {
+    if (workbenchLocked) return;
+    const snap = captureRevision();
     const entries = anchorEntriesFor(r);
     const anchorPayloadMap = new Map<string, { orderId?: string; lineId?: string; productId?: string; devId?: string; versionId?: string }>(entries.map(e => [e.value, e.payload]));
-    const openedRevision = currentExpectedRevision;
-    const boundScope = scopeLock.scopeKey;
-    const boundEpoch = scopeLock.epoch;
-    return {
-    title: r ? '编辑参考成本草稿' : '新建参考成本表',
-    fields: [
-      platformField('anchor', '适用于', 'select', { options: [{ value: '', label: '请选择' }, ...entries.map(({ value, label }) => ({ value, label }))] }),
-      platformField('description', '参考成本依据', 'textarea'),
-      platformField('currency', '成本币种', 'select', { options: withCurrent(CURRENCIES, r?.currency || defaultCurrency) }),
-      platformField('lines', '物料明细', 'textarea', { hint: '每行：物料 | 数量 | 单位 | 损耗% | 单价。单价、数量支持四位小数。' }),
-      platformField('labor', '单位人工成本', 'text', { hint: '明确填0或非负数字，最多四位小数。' }),
-      platformField('overhead', '单位其他费用', 'text', { hint: '明确填0或非负数字，最多四位小数。' }),
-    ],
-    initialValues: {
-      anchor: anchorOf(r),
-      description: r?.description ?? '',
-      currency: r?.currency || defaultCurrency,
-      lines: r?.lines.map(l => [l.description, l.quantity, l.unit, l.wastagePercent, l.unitCost].join(' | ')).join('\n') ?? '',
-      labor: r?.labor ?? '',
-      overhead: r?.overhead ?? '',
-    },
-    submit: v => saveReference({
-      type: 'platform.bom.save',
-      payload: {
-        id: r?.id, ...(anchorPayloadMap.get(platformStr(v, 'anchor')) ?? {}), description: platformStr(v, 'description'), currency: platformStr(v, 'currency'),
-        lines: parseBomLines(platformStr(v, 'lines')), labor: costNumber(v, 'labor', '单位人工成本'), overhead: costNumber(v, 'overhead', '单位其他费用'),
+    setEditor({
+      title: r ? '编辑参考成本草稿' : '新建参考成本表',
+      fields: [
+        platformField('anchor', '适用于', 'select', { options: [{ value: '', label: '请选择' }, ...entries.map(({ value, label }) => ({ value, label }))] }),
+        platformField('description', '参考成本依据', 'textarea'),
+        platformField('currency', '成本币种', 'select', { options: withCurrent(CURRENCIES, r?.currency || defaultCurrency) }),
+        platformField('lines', '物料明细', 'textarea', { hint: '每行：物料 | 数量 | 单位 | 损耗% | 单价。单价、数量支持四位小数。' }),
+        platformField('labor', '单位人工成本', 'text', { hint: '明确填0或非负数字，最多四位小数。' }),
+        platformField('overhead', '单位其他费用', 'text', { hint: '明确填0或非负数字，最多四位小数。' }),
+      ],
+      initialValues: {
+        anchor: anchorOf(r),
+        description: r?.description ?? '',
+        currency: r?.currency || defaultCurrency,
+        lines: r?.lines.map(l => [l.description, l.quantity, l.unit, l.wastagePercent, l.unitCost].join(' | ')).join('\n') ?? '',
+        labor: r?.labor ?? '',
+        overhead: r?.overhead ?? '',
       },
-    }, openedRevision, boundScope, boundEpoch),
-    };
+      submit: v => saveReference({
+        type: 'platform.bom.save',
+        payload: {
+          id: r?.id, ...(anchorPayloadMap.get(platformStr(v, 'anchor')) ?? {}), description: platformStr(v, 'description'), currency: platformStr(v, 'currency'),
+          lines: parseBomLines(platformStr(v, 'lines')), labor: costNumber(v, 'labor', '单位人工成本'), overhead: costNumber(v, 'overhead', '单位其他费用'),
+        },
+      }, snap.expectedRevision, snap.scope, snap.epoch),
+    });
   };
+  if (editor) return <ModuleEditorPage spec={editor} onClose={() => setEditor(null)} />;
   return <>
     <PlatformErrorNotice />
     <ModuleWorkbench
       title="参考成本"
       eyebrow={uiText("财务与成本 · 参考成本")}
+      headerActions={w.session.hasPermission('bom:write') ? <Button variant="primary" icon={Plus} disabled={workbenchLocked} onClick={() => openForm()}>{uiText("新建")}</Button> : undefined}
       toolbar={<Button data-ai-guide="bom.back-orders" data-ai-guide-label={uiText("返回核算工作台")} onClick={() => w.go('bom', undefined, { section: 'orders' })}>{uiText("返回核算工作台")}</Button>}
       rows={rows}
       searchText={r => JSON.stringify([r.code, r.description, r.currency, platformLabel[r.state]])}
@@ -334,14 +312,13 @@ function ReferenceCostPage() {
         { key: 'cost', header: '单位参考成本', align: 'right', render: r => platformMoney(r.total, 4) + ' ' + r.currency },
         { key: 'state', header: '状态', render: r => platformStatus(r.state) },
       ]}
-      create={w.session.hasPermission('bom:write') ? form() : undefined}
-      edit={r => r.state === 'Draft' && w.session.hasPermission('bom:write') ? form(r) : undefined}
       rowActions={[
         { label: '确认成本版本', disabled: r => r.state !== 'Draft' || !w.session.hasPermission('bom:admin'), run: r => { const snap = captureRevision(); setError(''); setConfirm({ id: r.id, state: 'Confirmed', expectedRevision: snap.expectedRevision, scope: snap.scope, epoch: snap.epoch }); } },
         { label: '归档', disabled: r => r.state === 'Archived' || !w.session.hasPermission('bom:admin'), run: r => { const snap = captureRevision(); setError(''); setConfirm({ id: r.id, state: 'Archived', expectedRevision: snap.expectedRevision, scope: snap.scope, epoch: snap.epoch }); } },
       ]}
       exportRows={(filtered = rows) => downloadModuleCsv(sanitizeExportFilename(`${uiText('参考成本')}.csv`, '参考成本.csv'), ['参考记录', '依据', '币种', '单位参考成本', '状态'].map(uiText), filtered.map(r => [r.code, r.description, r.currency, r.total, uiText(platformLabel[r.state])]))}
       detail={r => <>
+        {r.state === 'Draft' && w.session.hasPermission('bom:write') && <div className="mist-row mist-module-actions"><Button icon={Edit3} disabled={workbenchLocked} onClick={() => openForm(r)}>{uiText("编辑")}</Button></div>}
         <p>{r.description}</p>
         <BomSourceAnchors row={r} />
         <DataTable ariaLabel={uiText("物料明细")} rows={r.lines.map((l, i) => ({ ...l, id: String(i) }))} rowKey={r => r.id} columns={[{ key: 'name', header: '物料', render: l => l.description }, { key: 'qty', header: '用量', align: 'right', render: l => l.quantity + ' ' + l.unit }, { key: 'waste', header: '损耗', render: l => l.wastagePercent + '%' }, { key: 'price', header: '单价', align: 'right', render: l => platformMoney(l.unitCost, 4) }]} />

@@ -206,3 +206,35 @@ it('W147: ReplacementExportReviewBlock falls back to useOptionalMistWorkspace re
  mountExport();
  await expect(spec3.submit(payload)).rejects.toThrow('当前账号或公司已变化');
 });
+
+it('W147-R2: ReplacementExportReviewBlock isolates late receipts across A->B->A and works under React.StrictMode',async()=>{
+ exportState();
+ const state=bridge.value.state;
+ const open=vi.fn();
+ let resolveLate!:(v:unknown)=>void;
+ const run=vi.fn()
+  .mockImplementationOnce(()=>new Promise(res=>{resolveLate=res;}))
+  .mockResolvedValueOnce({revision:2});
+ const mountStrict=()=>act(()=>root.render(<React.StrictMode><MistRoot><ToastProvider><ReplacementExportReviewBlock state={state} customs={state.fulfillment.customs[0]} can={true} busy={false} open={open} run={run}/></ToastProvider></MistRoot></React.StrictMode>));
+ const payload={unitPrice:'90',originalDeclarationNo:'OLD',returnReference:'RT1',taxHandling:'原出口税务核对',basis:'同款价格',fileId:'proof'};
+ const expectedCmd={type:'fulfillment.customs.reviewReplacement',payload:{id:'customs',orderId:'new',unitPrice:90,originalDeclarationNo:'OLD',returnReference:'RT1',taxHandling:'原出口税务核对',basis:'同款价格',fileIds:['proof']}};
+
+ bridge.value={...bridge.value,workspace:{id:'space-race-a',revision:1}};
+ mountStrict();
+ await act(async()=>getByRole(host,'button',{name:'核对出口'}).click());
+ const specA=open.mock.calls[0][0];
+ const pendingA=specA.submit(payload);
+
+ // Switch A -> B -> A before late receipt arrives
+ bridge.value={...bridge.value,workspace:{id:'space-race-b',revision:8}};
+ mountStrict();
+ bridge.value={...bridge.value,workspace:{id:'space-race-a',revision:1}};
+ mountStrict();
+ await act(async()=>{resolveLate({revision:99});await pendingA;});
+
+ // Late receipt (99) from old epoch must NOT poison returned A (still sends 1)
+ await act(async()=>getByRole(host,'button',{name:'核对出口'}).click());
+ const specReturnedA=open.mock.calls[1][0];
+ await specReturnedA.submit(payload);
+ expect(run).toHaveBeenLastCalledWith(expectedCmd,{expectedRevision:1});
+});

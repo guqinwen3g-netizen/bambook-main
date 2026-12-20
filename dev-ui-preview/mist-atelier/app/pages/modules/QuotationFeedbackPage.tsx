@@ -231,7 +231,7 @@ export function QuotationFeedbackPage() {
   const stepRef=useEditorStepFocus(step);
   const lock = React.useRef(false),
     lockOwner = React.useRef<symbol | null>(null),
-    key = `${session.sessionKey ?? session.user?.id ?? ''}\0${w.workspace?.id ?? ''}`,
+    key = `${session.sessionKey || session.user?.id || ''}\0${w.workspace?.id ?? ''}`,
     renderedRevision = validRevision(w.workspace?.revision),
     activeKey = React.useRef(key),
     prevKeyRef = React.useRef(key),
@@ -424,9 +424,10 @@ export function QuotationFeedbackPage() {
     setBusy(true);
     setFailure("");
     if (released) unsaved.release();
+    const pendingExpectedRevision = validRevision(w.pending?.expectedRevision) ?? (released ? lockedRevisionRef.current : undefined);
     try {
       const r = await w.recover();
-      if (r) recordReceipt(undefined, r, boundKey, boundScopeEpoch);
+      if (r) recordReceipt(pendingExpectedRevision, r, boundKey, boundScopeEpoch);
       if (!r || r.result.id !== q?.id || !r.result.feedbackId)
         throw Error("原请求仍待核对或回执不属于当前报价");
       if (isActive()) {

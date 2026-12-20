@@ -45,7 +45,7 @@ export function parseReplacementUnitPrice(raw:unknown):number|null{return checkR
 export function ReplacementExportReviewBlock({state,customs,can,busy,open,run,scopeKey,workspaceRevision}:{state:MistState;customs:FulfillmentCustoms;can:boolean;busy:boolean;open:(spec:ModuleEditorSpec)=>void;run:(command:MistCommand,options?:{expectedRevision?:number})=>Promise<unknown>;scopeKey?:string;workspaceRevision?:number}){
  const optionalWorkspace=useOptionalMistWorkspace();
  const optionalSession=useOptionalMistSession();
- const effectiveScopeKey=scopeKey??`${optionalSession?.sessionKey??optionalSession?.user?.id??''}\0${optionalWorkspace?.workspace?.id??''}`;
+ const effectiveScopeKey=scopeKey??`${optionalSession?.sessionKey||optionalSession?.user?.id||''}\0${optionalWorkspace?.workspace?.id??''}`;
  const renderedRevision=validRevision(workspaceRevision??optionalWorkspace?.workspace?.revision);
  const mountedRef=React.useRef(true);
  const activeScopeRef=React.useRef(effectiveScopeKey);

@@ -314,7 +314,7 @@ export function QuotationCostingPage() {
   const [initialSnapshot, setInitialSnapshot] = useRouteDraft<string | null>(null);
   const lock = React.useRef(false);
   const lockOwner = React.useRef<symbol | null>(null);
-  const key = `${session.sessionKey ?? session.user?.id ?? ''}\0${w.workspace?.id ?? ''}`,
+  const key = `${session.sessionKey || session.user?.id || ''}\0${w.workspace?.id ?? ''}`,
     renderedRevision = validRevision(w.workspace?.revision),
     activeKey = React.useRef(key),
     prevKeyRef = React.useRef(key),
@@ -608,9 +608,10 @@ export function QuotationCostingPage() {
     setBusy(true);
     setFailure("");
     if (released) unsaved.release();
+    const pendingExpectedRevision = validRevision(w.pending?.expectedRevision) ?? (released ? lockedRevisionRef.current : undefined);
     try {
       const r = await w.recover();
-      if (r) recordReceipt(undefined, r, startedKey, boundScopeEpoch);
+      if (r) recordReceipt(pendingExpectedRevision, r, startedKey, boundScopeEpoch);
       if (!r) throw Error("原请求仍待核对，请稍后重试");
       if (
         !r.result.snapshotId ||

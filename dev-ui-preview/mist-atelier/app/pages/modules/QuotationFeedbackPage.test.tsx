@@ -644,3 +644,90 @@ it("W147: dirty-locks expectedRevision (incl. 0), retains original on failure, r
     { expectedRevision: 5 },
   );
 });
+
+it("W147-R2: QuotationFeedbackPage accounts recover() receipt (incl. missing revision), keeps monotonic 12 vs 10, isolates A->B->A, and works in StrictMode", async () => {
+  const renderStrict = () =>
+    act(() =>
+      root.render(
+        <React.StrictMode>
+          <MistRoot>
+            <Nav.Provider value={{ route, go, theme: "light", toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+              <QuotationFeedbackPage />
+            </Nav.Provider>
+          </MistRoot>
+        </React.StrictMode>,
+      ),
+    );
+  go.mockImplementation((view, id, extra) => {
+    route = { view, id, ...extra };
+    renderStrict();
+  });
+
+  // 1) recover() omits receipt.revision -> marks pending.expectedRevision (7) consumed -> next edit at stale 7 sends single-arg
+  bridge.w.workspace = { id: "space-fb-r2", revision: 7 };
+  bridge.w.pending = {
+    workspaceId: "space-fb-r2",
+    requestId: "fb-pend-1",
+    expectedRevision: 7,
+    kind: "command",
+    command: { type: "market.quotation.feedback.add", payload: { quotationId: route.id } },
+  };
+  bridge.w.recover = vi.fn().mockImplementationOnce(async () => {
+    bridge.w.pending = null;
+    return { requestId: "fb-pend-1", result: { id: route.id, feedbackId: "fb-recovered" } };
+  });
+  renderStrict();
+  await click("核对原请求");
+  expect(bridge.w.recover).toHaveBeenCalledTimes(1);
+
+  let resolveInFlight!: (v: unknown) => void;
+  bridge.w.run
+    .mockImplementationOnce(() => new Promise((res) => { resolveInFlight = res; }))
+    .mockImplementationOnce(async (command: any) => {
+      const r = applyMistCommand(bridge.w.state, command, ctx);
+      bridge.w.state = r.state;
+      return { requestId: "fb-after", revision: 13, result: r.result };
+    });
+  route = { view: "quotations", id: route.id, section: "feedback-new" };
+  renderStrict();
+  await facts();
+  reasons();
+  await click("下一步");
+  await click("确认追加反馈");
+  expect(bridge.w.run.mock.calls.at(-1)).toHaveLength(1);
+  // In-flight workspace advances to 12 while stale receipt returns 10 -> must NOT regress below 12
+  bridge.w.workspace = { id: "space-fb-r2", revision: 12 };
+  renderStrict();
+  await act(async () => {
+    resolveInFlight({ requestId: "fb-fly", revision: 10, result: { id: route.id, feedbackId: "fb-fly-id" } });
+  });
+
+  // Next feedback must send 12 (not regressed 10)
+  route = { view: "quotations", id: route.id, section: "feedback-new" };
+  renderStrict();
+  await facts();
+  reasons();
+  await click("下一步");
+  await click("确认追加反馈");
+  expect(bridge.w.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: "market.quotation.feedback.add" }),
+    { expectedRevision: 12 },
+  );
+
+  // 2) A->B->A stale rejection must not surface on returned A
+  let rejectLate!: (e: Error) => void;
+  bridge.w.workspace = { id: "space-fb-race-a", revision: 2 };
+  bridge.w.run.mockImplementationOnce(() => new Promise((_, rej) => { rejectLate = rej; }));
+  route = { view: "quotations", id: route.id, section: "feedback-new" };
+  renderStrict();
+  await facts();
+  reasons();
+  await click("下一步");
+  await click("确认追加反馈");
+  bridge.w.workspace = { id: "space-fb-race-b", revision: 5 };
+  renderStrict();
+  bridge.w.workspace = { id: "space-fb-race-a", revision: 3 };
+  renderStrict();
+  await act(async () => { rejectLate(new Error("公司A迟到反馈错误")); });
+  expect(host.textContent).not.toContain("公司A迟到反馈错误");
+});

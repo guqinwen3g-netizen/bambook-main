@@ -36,7 +36,7 @@ export function PricingParamsPanel() {
   const [input, setInput] = React.useState<PricingParamsInput>(() => emptyPricingParamsInput(today));
   const [baseline, setBaseline] = React.useState<PricingParamsInput>(() => emptyPricingParamsInput(today));
   const [busy, setBusy] = React.useState(false), [error, setError] = React.useState('');
-  const workspaceKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${w.workspace?.id ?? ''}`;
+  const workspaceKey = `${session.sessionKey || session.user?.id || ''}\0${w.workspace?.id ?? ''}`;
   const renderedRevision = validRevision(w.workspace?.revision);
   const dirty = !samePricingParamsInput(input, baseline);
   const activeKeyRef = React.useRef(workspaceKey);

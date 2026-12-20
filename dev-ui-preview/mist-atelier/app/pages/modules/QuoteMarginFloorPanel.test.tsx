@@ -172,19 +172,23 @@ describe('BB-QUO-3 定价参数 · 报价底价线', () => {
     );
   });
 
-  it('W147: PricingParamsPanel dirty-locks expectedRevision (incl. 0), retries original on failure, re-syncs when reverted, and handles legacy mocks', async () => {
+  it('W147: PricingParamsPanel dirty-locks expectedRevision (incl. 0), retries original on failure, re-syncs when reverted, enforces monotonic/in-flight 12 vs 10 & consumed, and handles legacy mocks', async () => {
     const rerender = () => act(async () => root!.render(<MistRoot><ToastProvider><PricingParamsPanel /></ToastProvider></MistRoot>));
+    let resolveInFlight!: (v: unknown) => void;
     bridge.current = {
       ...bridge.current,
       workspace: { id: 'ws-pp', revision: 0 },
       run: vi.fn()
         .mockRejectedValueOnce(new Error('409 conflict'))
-        .mockResolvedValueOnce({ revision: 2, result: { id: 'p1' } })
-        .mockResolvedValueOnce({ result: { id: 'p2' } }),
+        .mockResolvedValueOnce({ revision: 10, result: { id: 'p1' } })
+        .mockImplementationOnce(() => new Promise(res => { resolveInFlight = res; }))
+        .mockResolvedValueOnce({ result: { id: 'p3' } })
+        .mockResolvedValueOnce({ result: { id: 'p4' } })
+        .mockResolvedValueOnce({ revision: 16, result: { id: 'p5' } }),
     };
     await render(<PricingParamsPanel />);
 
-    // Dirty at rev 0 -> background advances to 6 -> still sends 0
+    // 1) Dirty at rev 0 -> background advances to 6 -> still sends 0; failure keeps dirty & retries with 0
     await fill('标准成本加成率', '20');
     await fill('参数调整原因', '初稿');
     bridge.current = { ...bridge.current, workspace: { id: 'ws-pp', revision: 6 } };
@@ -194,23 +198,60 @@ describe('BB-QUO-3 定价参数 · 报价底价线', () => {
       { type: 'platform.pricingParams.set', payload: { family: 'garment', profitMargin: '20', commissionRate: '0', effectiveFrom: '2026-10-14', reason: '初稿' } },
       { expectedRevision: 0 },
     );
-    // Revert to clean -> re-syncs to 6
-    await fill('标准成本加成率', '');
-    await fill('参数调整原因', '');
-    await fill('标准成本加成率', '21');
-    await fill('参数调整原因', '再稿');
+    await act(async () => button('保存参数版本').click());
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'platform.pricingParams.set', payload: { family: 'garment', profitMargin: '20', commissionRate: '0', effectiveFrom: '2026-10-14', reason: '初稿' } },
+      { expectedRevision: 0 },
+    );
+
+    // 2) Receipt returned 10 while workspace.revision lags at 9 -> next edit locks monotonic 10
     bridge.current = { ...bridge.current, workspace: { id: 'ws-pp', revision: 9 } };
+    await rerender();
+    await fill('标准成本加成率', '21');
+    await fill('参数调整原因', '二稿');
+    await act(async () => button('保存参数版本').click());
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'platform.pricingParams.set', payload: { family: 'garment', profitMargin: '21', commissionRate: '0', effectiveFrom: '2026-10-14', reason: '二稿' } },
+      { expectedRevision: 10 },
+    );
+    // In-flight workspace advances to 12 while stale receipt returns 10 -> must NOT regress below 12
+    bridge.current = { ...bridge.current, workspace: { id: 'ws-pp', revision: 12 } };
+    await rerender();
+    await act(async () => { resolveInFlight({ revision: 10, result: { id: 'p2' } }); });
+
+    // 3) Next edit sees 12 (not regressed 10); receipt omits revision -> consumed 12 suppresses stale <= 12
+    await fill('标准成本加成率', '22');
+    await fill('参数调整原因', '三稿');
+    await act(async () => button('保存参数版本').click());
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'platform.pricingParams.set', payload: { family: 'garment', profitMargin: '22', commissionRate: '0', effectiveFrom: '2026-10-14', reason: '三稿' } },
+      { expectedRevision: 12 },
+    );
+    await fill('标准成本加成率', '23');
+    await fill('参数调整原因', '四稿');
+    await act(async () => button('保存参数版本').click());
+    expect(bridge.current.run.mock.calls.at(-1)).toHaveLength(1);
+
+    // 4) Revert to clean -> clears consumed when strictly > 12 (13) -> locks 13
+    await fill('标准成本加成率', '24');
+    await fill('标准成本加成率', '');
+    bridge.current = { ...bridge.current, workspace: { id: 'ws-pp', revision: 13 } };
+    await rerender();
+    await fill('标准成本加成率', '24');
+    await fill('参数调整原因', '五稿');
+    bridge.current = { ...bridge.current, workspace: { id: 'ws-pp', revision: 15 } };
     await rerender();
     await act(async () => button('保存参数版本').click());
     expect(bridge.current.run).toHaveBeenLastCalledWith(
-      { type: 'platform.pricingParams.set', payload: { family: 'garment', profitMargin: '21', commissionRate: '0', effectiveFrom: '2026-10-14', reason: '再稿' } },
-      { expectedRevision: 6 },
+      { type: 'platform.pricingParams.set', payload: { family: 'garment', profitMargin: '24', commissionRate: '0', effectiveFrom: '2026-10-14', reason: '五稿' } },
+      { expectedRevision: 13 },
     );
 
-    // Legacy mock without revision sends single-arg call
+    // 5) Legacy mock without revision sends single-arg call
     bridge.current = { ...bridge.current, workspace: { id: 'ws-pp-legacy' } };
+    bridge.current.run.mockResolvedValueOnce({ result: { id: 'p5' } });
     await rerender();
-    await fill('标准成本加成率', '22');
+    await fill('标准成本加成率', '25');
     await fill('参数调整原因', '旧版');
     await act(async () => button('保存参数版本').click());
     expect(bridge.current.run.mock.calls.at(-1)).toHaveLength(1);
