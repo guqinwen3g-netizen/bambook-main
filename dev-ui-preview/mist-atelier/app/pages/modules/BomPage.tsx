@@ -321,7 +321,7 @@ function ReferenceCostPage() {
         {r.state === 'Draft' && w.session.hasPermission('bom:write') && <div className="mist-row mist-module-actions"><Button icon={Edit3} disabled={workbenchLocked} onClick={() => openForm(r)}>{uiText("编辑")}</Button></div>}
         <p>{r.description}</p>
         <BomSourceAnchors row={r} />
-        <DataTable ariaLabel={uiText("物料明细")} rows={r.lines.map((l, i) => ({ ...l, id: String(i) }))} rowKey={r => r.id} columns={[{ key: 'name', header: '物料', render: l => l.description }, { key: 'qty', header: '用量', align: 'right', render: l => l.quantity + ' ' + l.unit }, { key: 'waste', header: '损耗', render: l => l.wastagePercent + '%' }, { key: 'price', header: '单价', align: 'right', render: l => platformMoney(l.unitCost, 4) }]} />
+        <DataTable ariaLabel={uiText("物料明细")} rows={r.lines.map((l, i) => ({ ...l, id: String(i) }))} rowKey={r => r.id} columns={[{ key: 'name', header: '物料', render: l => <span>{l.description}</span> }, { key: 'qty', header: '用量', align: 'right', render: l => l.quantity + ' ' + l.unit }, { key: 'waste', header: '损耗', render: l => l.wastagePercent + '%' }, { key: 'price', header: '单价', align: 'right', render: l => platformMoney(l.unitCost, 4) }]} />
         <KeyValue items={[{ label: '人工成本', value: platformMoney(r.labor, 4) }, { label: '其他费用', value: platformMoney(r.overhead, 4) }, { label: '单位总成本', value: platformMoney(r.total, 4) + ' ' + r.currency }]} />
       </>}
     />

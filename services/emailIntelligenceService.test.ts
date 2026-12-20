@@ -118,6 +118,18 @@ describe('emailIntelligenceService · F5 模板引擎', () => {
     expect(vars.today).toBe(vars.date);
   });
 
+  it('deriveTemplateVars uses Asia/Shanghai date at 00:30 CST (16:30 UTC prev day)', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-10-08T16:30:00.000Z'));
+      const vars = deriveTemplateVars({ to: 'buyer@brand.com' });
+      expect(vars.date).toBe('2026-10-09');
+      expect(vars.today).toBe('2026-10-09');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('deriveTemplateVars 裸邮箱回退 @ 前缀', () => {
     expect(deriveTemplateVars({ to: 'buyer@brand.com' }).customerName).toBe('buyer');
     expect(deriveTemplateVars({}).customerName).toBeUndefined();

@@ -1,4 +1,4 @@
-import { businessNowDate } from '../lib/businessClock';
+import { businessTodayKey } from '../lib/businessClock';
 /**
  * OrderChange (DR-010) + MOQ dry-run API service.
  *
@@ -422,7 +422,7 @@ export function buildChangeRequestDraft(
       if (!pauseReason || !pauseOwnerId || !expectedResumeDate) {
         return { ok: false, error: '暂停申请必须填写原因、责任人和预计恢复日期' };
       }
-      const today = opts.today ?? businessNowDate().toISOString().slice(0, 10);
+      const today = opts.today ?? businessTodayKey();
       if (!/^\d{4}-\d{2}-\d{2}$/.test(expectedResumeDate) || expectedResumeDate < today) {
         return { ok: false, error: '预计恢复日期必须为 YYYY-MM-DD 且不早于今天' };
       }

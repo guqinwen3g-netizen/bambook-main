@@ -263,7 +263,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
   };
   const columns: Column<MistSealView>[] = [
     { key: 'seal', header: '印章', width: 'minmax(220px,2fr)', render: s => <span className="mist-row" style={{ gap: 12 }}><SealImage fileId={s.fileId} state={state} /><span className="mist-col" style={{ gap: 2 }}><span>{s.name}</span><span className="mist-note">{uiText(SEAL_KIND_LABEL[s.kind])}</span></span></span> },
-    { key: 'users', header: '用印人', width: 'minmax(160px,1.4fr)', render: s => s.userIds.map(nameOf).join('、') },
+    { key: 'users', header: '用印人', width: 'minmax(160px,1.4fr)', render: s => <span>{s.userIds.map(nameOf).join('、')}</span> },
     { key: 'status', header: '状态', width: '96px', render: s => <Pill tone={s.status === 'active' ? 'ok' : 'neutral'}>{uiText(s.status === 'active' ? '已启用' : '已停用')}</Pill> },
     ...(canManage ? [{ key: 'act', header: '', width: '150px', render: (s: MistSealView) => s.status === 'active' ? <span className="mist-row" style={{ gap: 4, justifyContent: 'flex-end' }}>
       <Button size="sm" variant="quiet" disabled={busy} onClick={() => openEditDraft(s)}>{uiText('编辑')}</Button>
@@ -271,7 +271,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
   ];
   const useColumns: Column<MistSealUseView>[] = [
     { key: 'at', header: '时间', width: '150px', render: u => <span className="mist-num">{businessWhen(u.at)}</span> },
-    { key: 'seal', header: '印章', width: 'minmax(120px,1fr)', render: u => u.sealName },
+    { key: 'seal', header: '印章', width: 'minmax(120px,1fr)', render: u => <span>{u.sealName}</span> },
     { key: 'doc', header: '单据', width: 'minmax(140px,1.2fr)', render: u => {
       // Review only the explicitly projected stamped PDF, never infer a newer file.
       const file=!workspace.loading&&u.fileId?state.files.find(file=>file.id===u.fileId&&file.mimeType==='application/pdf'):undefined;
