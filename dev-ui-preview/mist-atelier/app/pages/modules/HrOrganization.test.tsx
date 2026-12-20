@@ -18,8 +18,10 @@ const mocks = vi.hoisted(() => ({
   memberCandidates: vi.fn(),
   createDepartment: vi.fn(),
   updateDepartment: vi.fn(),
+  retireDepartment: vi.fn(),
   createTeam: vi.fn(),
   updateTeam: vi.fn(),
+  dissolveTeam: vi.fn(),
   go: vi.fn(),
 }));
 
@@ -56,8 +58,10 @@ vi.mock('../../runtime/organization', async () => {
       memberCandidates: (...args: unknown[]) => mocks.memberCandidates(...args),
       createDepartment: (...args: unknown[]) => mocks.createDepartment(...args),
       updateDepartment: (...args: unknown[]) => mocks.updateDepartment(...args),
+      retireDepartment: (...args: unknown[]) => mocks.retireDepartment(...args),
       createTeam: (...args: unknown[]) => mocks.createTeam(...args),
       updateTeam: (...args: unknown[]) => mocks.updateTeam(...args),
+      dissolveTeam: (...args: unknown[]) => mocks.dissolveTeam(...args),
     },
   };
 });
@@ -136,8 +140,10 @@ beforeEach(() => {
   mocks.memberCandidates.mockResolvedValue({ users: [] });
   mocks.createDepartment.mockResolvedValue({ ok: true });
   mocks.updateDepartment.mockResolvedValue({ ok: true });
+  mocks.retireDepartment.mockResolvedValue({ ok: true });
   mocks.createTeam.mockResolvedValue({ ok: true });
   mocks.updateTeam.mockResolvedValue({ ok: true });
+  mocks.dissolveTeam.mockResolvedValue({ ok: true });
 });
 
 afterEach(async () => {
@@ -652,5 +658,131 @@ describe('HrOrganization useUnsavedGuard (W30 P2-3b) & EN M4 polish', () => {
     expect(document.body.textContent).toContain('版本冲突');
     expect(document.body.textContent).toContain('资料已刷新，请关闭后重新打开。');
     expect(document.body.textContent).not.toContain('。；');
+  });
+
+  it('W142 Pack C: passes expectedUpdatedAt for team edit, dept retire, and team dissolve; handles 409 refresh recovery and old mocks without updatedAt', async () => {
+    const { OrganizationRequestError } = await import('../../runtime/organization');
+    const deptV1 = '2026-12-01T00:00:00.000Z';
+    const deptV2 = '2026-12-02T00:00:00.000Z';
+    const teamV1 = '2026-12-01T01:00:00.000Z';
+    const teamV2 = '2026-12-02T01:00:00.000Z';
+
+    mocks.personnel.mockResolvedValue({
+      personnel: basePeople,
+      departments: [
+        { id: 'root', name: 'Company Root', parentId: null, updatedAt: deptV1 },
+        { id: 'd1', name: 'Fabric Dept', parentId: 'root', headId: null, businessAttributes: ['fabric_business'], updatedAt: deptV1 },
+      ],
+      jobs: [],
+      positionNames: {},
+    });
+    mocks.teams.mockResolvedValue({
+      teams: [{ ...baseTeams[0], updatedAt: teamV1 }],
+    });
+
+    await mount('org');
+    const deptRow = [...host.querySelectorAll<HTMLElement>('[role="row"]')].find(r => r.textContent?.includes('Fabric Dept'))!;
+    await act(async () => deptRow.click());
+
+    // 1. Dept retire: version conflict disables confirm & refreshes, closing and reopening uses deptV2
+    mocks.retireDepartment.mockRejectedValueOnce(new OrganizationRequestError('部门资料已更新，请重新打开后核对。', 409, 'ORG_VERSION_CONFLICT'));
+    mocks.personnel.mockResolvedValueOnce({
+      personnel: basePeople,
+      departments: [
+        { id: 'root', name: 'Company Root', parentId: null, updatedAt: deptV1 },
+        { id: 'd1', name: 'Fabric Dept', parentId: 'root', headId: null, businessAttributes: ['fabric_business'], updatedAt: deptV2 },
+      ],
+      jobs: [],
+      positionNames: {},
+    });
+    await act(async () => getByRole(document.body, 'button', { name: '裁撤部门' }).click());
+    await act(async () => {
+      getByRole(document.body, 'button', { name: '确认' }).click();
+      await new Promise(r => setTimeout(r, 0));
+    });
+    expect(mocks.retireDepartment).toHaveBeenLastCalledWith('d1', undefined, deptV1);
+    expect(document.body.textContent).toContain('部门资料已更新，请重新打开后核对。');
+    expect((getByRole(document.body, 'button', { name: '确认' }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => getByRole(document.body, 'button', { name: '取消' }).click());
+
+    // Reopen retire dialog: sub-resource 409 (no version conflict code) keeps confirm enabled
+    mocks.retireDepartment.mockRejectedValueOnce(new OrganizationRequestError('该部门有 1 个小组、0 名人员、0 个岗位，请选择承接部门。', 409));
+    await act(async () => getByRole(document.body, 'button', { name: '裁撤部门' }).click());
+    await act(async () => {
+      getByRole(document.body, 'button', { name: '确认' }).click();
+      await new Promise(r => setTimeout(r, 0));
+    });
+    expect(mocks.retireDepartment).toHaveBeenLastCalledWith('d1', undefined, deptV2);
+    expect((getByRole(document.body, 'button', { name: '确认' }) as HTMLButtonElement).disabled).toBe(false);
+    await act(async () => getByRole(document.body, 'button', { name: '取消' }).click());
+
+    // 2. Team edit: passes originalUpdatedAt, 409 refreshes and releases unsaved guard so user can cancel & reopen
+    const teamRow = [...document.querySelectorAll<HTMLElement>('[role="row"]')].find(r => r.textContent?.includes('Team Alpha'))!;
+    await act(async () => teamRow.click());
+    await act(async () => getByRole(document.body, 'button', { name: '修改小组' }).click());
+    await setControlValue(findFieldControl('小组名称'), 'Team Alpha Draft');
+    mocks.updateTeam.mockRejectedValueOnce(new OrganizationRequestError('小组资料已更新，请重新打开后核对。', 409, 'TEAM_VERSION_CONFLICT'));
+    mocks.teams.mockResolvedValueOnce({
+      teams: [{ ...baseTeams[0], updatedAt: teamV2 }],
+    });
+    await act(async () => {
+      getByRole(document.body, 'button', { name: '保存' }).click();
+      await new Promise(r => setTimeout(r, 0));
+    });
+    expect(mocks.updateTeam).toHaveBeenLastCalledWith('t1', { name: 'Team Alpha Draft', description: 'Initial note', expectedUpdatedAt: teamV1 });
+    expect(document.body.textContent).toContain('小组资料已更新，请重新打开后核对。');
+    await act(async () => getByRole(document.body, 'button', { name: '取消' }).click());
+    expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+
+    // 3. Team dissolve: passes teamV2, 409 refreshes & disables confirm, reopen uses fresh teamV3
+    const teamV3 = '2026-12-03T01:00:00.000Z';
+    mocks.dissolveTeam.mockRejectedValueOnce(new OrganizationRequestError('版本冲突', 409, 'TEAM_VERSION_CONFLICT'));
+    mocks.teams.mockResolvedValueOnce({
+      teams: [{ ...baseTeams[0], updatedAt: teamV3 }],
+    });
+    await act(async () => getByRole(document.body, 'button', { name: '解散小组' }).click());
+    await act(async () => {
+      getByRole(document.body, 'button', { name: '确认' }).click();
+      await new Promise(r => setTimeout(r, 0));
+    });
+    expect(mocks.dissolveTeam).toHaveBeenLastCalledWith('t1', teamV2);
+    expect(document.body.textContent).toContain('资料已刷新，请关闭后重新打开。');
+    expect((getByRole(document.body, 'button', { name: '确认' }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => getByRole(document.body, 'button', { name: '取消' }).click());
+
+    mocks.dissolveTeam.mockResolvedValueOnce({ ok: true });
+    await act(async () => getByRole(document.body, 'button', { name: '解散小组' }).click());
+    await act(async () => {
+      getByRole(document.body, 'button', { name: '确认' }).click();
+      await new Promise(r => setTimeout(r, 0));
+    });
+    expect(mocks.dissolveTeam).toHaveBeenLastCalledWith('t1', teamV3);
+
+    // 4. Old mock compatibility: team without updatedAt omits expectedUpdatedAt on edit and passes undefined on dissolve
+    await act(async () => { root!.unmount(); });
+    root = undefined;
+    mocks.teams.mockResolvedValue({ teams: [{ ...baseTeams[0] }] });
+    mocks.updateTeam.mockResolvedValueOnce({ ok: true });
+    await mount('org');
+    await act(async () => [...host.querySelectorAll<HTMLElement>('[role="row"]')].find(r => r.textContent?.includes('Fabric Dept'))!.click());
+    await act(async () => [...document.querySelectorAll<HTMLElement>('[role="row"]')].find(r => r.textContent?.includes('Team Alpha'))!.click());
+    await act(async () => getByRole(document.body, 'button', { name: '修改小组' }).click());
+    await act(async () => {
+      getByRole(document.body, 'button', { name: '保存' }).click();
+      await new Promise(r => setTimeout(r, 0));
+    });
+    expect(mocks.updateTeam).toHaveBeenLastCalledWith('t1', { name: 'Team Alpha', description: 'Initial note' });
+
+    // 5. ORG_STATUS_CONFLICT disables confirm on retire; load() failure after conflict must NOT claim 资料已刷新
+    mocks.retireDepartment.mockRejectedValueOnce(new OrganizationRequestError('部门状态已变更，请刷新后重试。', 409, 'ORG_STATUS_CONFLICT'));
+    mocks.personnel.mockRejectedValueOnce(new Error('刷新失败'));
+    await act(async () => getByRole(document.body, 'button', { name: '返回部门' }).click());
+    await act(async () => getByRole(document.body, 'button', { name: '裁撤部门' }).click());
+    await act(async () => {
+      getByRole(document.body, 'button', { name: '确认' }).click();
+      await new Promise(r => setTimeout(r, 0));
+    });
+    expect(document.body.textContent).not.toContain('资料已刷新，请关闭后重新打开。');
+    expect(document.body.textContent).toContain('组织架构读取失败');
   });
 });

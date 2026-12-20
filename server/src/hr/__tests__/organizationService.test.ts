@@ -216,4 +216,77 @@ describe('department tenant isolation and atomic retire (B1)', () => {
     expect(raceDb.tx.department.updateMany).toHaveBeenCalledTimes(1);
     expect(raceDb.tx.team.count).toHaveBeenCalledTimes(2);
   });
+
+  it('W142 Pack C: enforces optional expectedUpdatedAt on retireOrganizationDepartment with strict ISO validation and conflict distinction', async () => {
+    const ts = new Date('2026-11-15T00:00:00.000Z');
+    const staleTs = '2026-11-14T00:00:00.000Z';
+
+    // Invalid types, empty/null, missing tz, and V8 calendar rollovers -> 400 INVALID_INPUT with zero tx
+    for (const bad of [null, '', 123, {}, [], 'invalid', '2026-02-31T00:00:00.000Z', '2026-02-29T00:00:00Z', '2026-11-15T00:00:00', '2026-11-15T25:00:00Z', '2026-11-15T00:00:00+24:00']) {
+      const { prisma, tx } = tenantDb();
+      await expect(runWithCompanyContext('company-a', () => retireOrganizationDepartment(prisma, 'dept-a', { expectedUpdatedAt: bad }))).rejects.toMatchObject({ status: 400, code: 'INVALID_INPUT' });
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(tx.department.updateMany).not.toHaveBeenCalled();
+    }
+
+    // Stale expectedUpdatedAt rejected BEFORE sub-resource check and without writes
+    const staleDb = tenantDb();
+    staleDb.tx.team.count.mockResolvedValue(2);
+    await expect(runWithCompanyContext('company-a', () => retireOrganizationDepartment(staleDb.prisma, 'dept-a', { expectedUpdatedAt: staleTs }))).rejects.toMatchObject({ status: 409, code: 'ORG_VERSION_CONFLICT' });
+    expect(staleDb.tx.team.count).not.toHaveBeenCalled();
+    expect(staleDb.tx.department.updateMany).not.toHaveBeenCalled();
+
+    // Matching expectedUpdatedAt succeeds for empty dept and includes updatedAt in CAS where
+    const okEmpty = tenantDb();
+    const resEmpty = await runWithCompanyContext('company-a', () => retireOrganizationDepartment(okEmpty.prisma, 'dept-a', { expectedUpdatedAt: ts.toISOString() }));
+    expect(resEmpty.retired).toBe(true);
+    expect(okEmpty.tx.department.updateMany).toHaveBeenCalledWith({
+      where: { id: 'dept-a', status: 'active', companyId: 'company-a', updatedAt: ts },
+      data: { status: 'inactive', headId: null },
+    });
+
+    // Matching expectedUpdatedAt succeeds for populated dept and includes updatedAt on source lock only
+    const okPop = tenantDb();
+    okPop.tx.team.count.mockResolvedValue(1);
+    const resPop = await runWithCompanyContext('company-a', () => retireOrganizationDepartment(okPop.prisma, 'dept-a', { targetDepartmentId: 'target-a', expectedUpdatedAt: ts.toISOString() }));
+    expect(resPop.retired).toBe(true);
+    expect(okPop.tx.department.updateMany).toHaveBeenCalledWith({
+      where: { id: 'dept-a', status: 'active', companyId: 'company-a', updatedAt: ts },
+      data: { status: 'inactive', headId: null },
+    });
+    expect(okPop.tx.department.updateMany).toHaveBeenCalledWith({
+      where: { id: 'target-a', status: 'active', companyId: 'company-a' },
+      data: { updatedAt: ts },
+    });
+
+    // Concurrent edit (updateMany count=0 while still active) -> 409 ORG_VERSION_CONFLICT
+    const emptyRace = tenantDb();
+    emptyRace.tx.department.updateMany.mockResolvedValue({ count: 0 });
+    await expect(runWithCompanyContext('company-a', () => retireOrganizationDepartment(emptyRace.prisma, 'dept-a', { expectedUpdatedAt: ts.toISOString() }))).rejects.toMatchObject({ status: 409, code: 'ORG_VERSION_CONFLICT' });
+
+    const popRace = tenantDb();
+    popRace.tx.team.count.mockResolvedValue(1);
+    popRace.tx.department.updateMany.mockImplementation(async ({ where }: any) => (where.id === 'dept-a' ? { count: 0 } : { count: 1 }));
+    await expect(runWithCompanyContext('company-a', () => retireOrganizationDepartment(popRace.prisma, 'dept-a', { targetDepartmentId: 'target-a', expectedUpdatedAt: ts.toISOString() }))).rejects.toMatchObject({ status: 409, code: 'ORG_VERSION_CONFLICT' });
+    expect(popRace.tx.team.updateMany).not.toHaveBeenCalled();
+
+    // Concurrent deactivation (latest status='inactive') -> 409 ORG_STATUS_CONFLICT
+    const deactivatedRace = tenantDb();
+    deactivatedRace.tx.department.updateMany.mockResolvedValue({ count: 0 });
+    deactivatedRace.tx.department.findUnique
+      .mockResolvedValueOnce({ ...deactivatedRace.deptA })
+      .mockResolvedValueOnce({ id: 'dept-a', status: 'inactive', companyId: 'company-a' });
+    const deactivatedErr = await runWithCompanyContext('company-a', () => retireOrganizationDepartment(deactivatedRace.prisma, 'dept-a', { expectedUpdatedAt: ts.toISOString() })).catch(e => e);
+    expect(deactivatedErr).toMatchObject({ status: 409, code: 'ORG_STATUS_CONFLICT' });
+    expect(deactivatedErr.message).toContain('部门状态已变更');
+
+    // Route POST /hr/departments/:id/retire forwards req.body.expectedUpdatedAt and emits exact error code
+    const routeDb = tenantDb();
+    const app = express();
+    app.use(express.json());
+    app.use('/hr', createHRRouter({ prisma: routeDb.prisma, requireAuth: false }));
+    const badRes = await request(app).post('/hr/departments/dept-a/retire').send({ expectedUpdatedAt: '2026-02-31T00:00:00Z' });
+    expect(badRes.status).toBe(400);
+    expect(badRes.body.error).toBe('INVALID_INPUT');
+  });
 });

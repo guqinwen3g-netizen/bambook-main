@@ -19,7 +19,7 @@ const message = (e: unknown, fallback: string) => e instanceof Error ? e.message
 type Directory = { people: OrgPerson[]; departments: OrgDepartment[]; jobs: OrgJob[]; positionNames: Record<string, string>; teams: OrgTeam[]; employees: EmployeeProfile[] };
 type Open = { kind: 'dept' | 'team' | 'person'; id: string } | null;
 type DeptForm = { kind: 'dept'; id?: string; name: string; attributes: BusinessAttribute[];headId:string;originalHeadId:string|null;originalUpdatedAt?:string };
-type TeamForm = { kind: 'team'; id?: string; departmentId: string; name: string; description: string };
+type TeamForm = { kind: 'team'; id?: string; departmentId: string; name: string; description: string; originalUpdatedAt?: string };
 type Form = DeptForm | TeamForm;
 type Confirm = { kind: 'retire'; department: OrgDepartment; target: string } | { kind: 'dissolve'; team: OrgTeam } | { kind: 'remove'; team: OrgTeam; person: OrgPerson | { id: string; displayName: string } } | null;
 
@@ -43,6 +43,7 @@ function formSnapshot(f: Form): string {
 }
 
 const STATUS_TONE: Record<string, 'ok' | 'warn' | 'neutral' | 'bad'> = { Probation: 'warn', Regular: 'ok', Suspended: 'bad', Resigned: 'neutral', Terminated: 'neutral' };
+const STALE_CONFIRM_CODES = new Set(['ORG_VERSION_CONFLICT', 'ORG_STATUS_CONFLICT', 'TEAM_VERSION_CONFLICT', 'TEAM_DISSOLVED']);
 
 function AttributePills({ values }: { values?: string[] }) {
   return values?.length ? <span className="mist-row" style={{ flexWrap: 'wrap', gap: 4 }}>{values.map(v => <Pill key={v} plain>{attributeLabel(v)}</Pill>)}</span> : <span className="mist-note">{uiText("未设业务属性")}</span>;
@@ -72,9 +73,14 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
   const [open, setOpen] = React.useState<Open>(null), [form, setForm] = React.useState<Form | null>(null), [initialFormSnapshot, setInitialFormSnapshot] = React.useState<string | null>(null), [formError, setFormError] = React.useState(''), [refreshNotice, setRefreshNotice] = React.useState('');
   const [confirm, setConfirm] = React.useState<Confirm>(null), [busy, setBusy] = React.useState(false);
   const [operationError, setOperationError] = React.useState('');
+  const [confirmConflict, setConfirmConflict] = React.useState(false);
+  const [confirmRefreshNotice, setConfirmRefreshNotice] = React.useState('');
   const submitLock = React.useRef(false);
   const runLock = React.useRef(false);
   const submitSeq = React.useRef(0);
+  const confirmSeqRef = React.useRef(0);
+  const confirmOpenRef = React.useRef<Confirm>(null);
+  confirmOpenRef.current = confirm;
   const aliveRef = React.useRef(true);
   React.useEffect(() => {
     aliveRef.current = true;
@@ -109,17 +115,22 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
   const requestCloseForm = () => {
     if (!busy && !submitLock.current && !runLock.current) unsaved.guard(closeFormImmediate);
   };
-  React.useEffect(() => { setOperationError(''); }, [open?.kind, open?.id, confirm?.kind]);
+  React.useEffect(() => { confirmSeqRef.current += 1; setOperationError(''); setConfirmConflict(false); setConfirmRefreshNotice(''); }, [open?.kind, open?.id, confirm?.kind]);
   const [query, setQuery] = React.useState(''), [deptFilter, setDeptFilter] = React.useState('');
   const [candidates, setCandidates] = React.useState<Array<{ id: string; displayName: string; email: string }> | null>(null), [candidate, setCandidate] = React.useState('');
   const serial = React.useRef(0);
-  const load = React.useCallback(async () => {
+  const load = React.useCallback(async (): Promise<boolean> => {
     const run = ++serial.current; setLoading(true); setError('');
     try {
       const [personnel, teams, employees] = await Promise.all([organizationApi.personnel(), organizationApi.teams(), organizationApi.employees()]);
-      if (run === serial.current) setData({ people: personnel.personnel ?? [], departments: personnel.departments ?? [], jobs: personnel.jobs ?? [], positionNames: personnel.positionNames ?? {}, teams: (teams.teams ?? []).filter(t => t.status !== 'dissolved'), employees: employees.employees ?? [] });
+      if (run === serial.current) {
+        setData({ people: personnel.personnel ?? [], departments: personnel.departments ?? [], jobs: personnel.jobs ?? [], positionNames: personnel.positionNames ?? {}, teams: (teams.teams ?? []).filter(t => t.status !== 'dissolved'), employees: employees.employees ?? [] });
+        return true;
+      }
+      return false;
     } catch (e) {
       if (run === serial.current) { setData(null); setError(message(e, '组织架构读取失败')); }
+      return false;
     }
     finally { if (run === serial.current) setLoading(false); }
   }, []);
@@ -141,6 +152,8 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
     setRefreshNotice('');
     setConfirm(null);
     setOperationError('');
+    setConfirmConflict(false);
+    setConfirmRefreshNotice('');
     setQuery('');
     setDeptFilter('');
     setCandidates(null);
@@ -242,7 +255,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
     return () => { live = false; };
   }, [openTeam?.id, openTeam?.memberCount, canWrite]);
 
-  const run = async (action: () => Promise<unknown>, done: string) => {
+  const run = async (action: () => Promise<unknown>, done: string, onError?: (err: unknown) => void) => {
     if (busy || runLock.current || submitLock.current) return false;
     const seq = ++submitSeq.current;
     runLock.current = true;
@@ -254,7 +267,10 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
       await load();
       return aliveRef.current && seq === submitSeq.current;
     } catch (e) {
-      if (aliveRef.current && seq === submitSeq.current) setOperationError(message(e, '操作未完成'));
+      if (aliveRef.current && seq === submitSeq.current) {
+        setOperationError(message(e, '操作未完成'));
+        onError?.(e);
+      }
       return false;
     } finally {
       if (seq === submitSeq.current) {
@@ -283,8 +299,11 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
         if (submittedForm.id) await organizationApi.updateDepartment(submittedForm.id, { name: submittedForm.name.trim(), businessAttributes: submittedForm.attributes,expectedUpdatedAt:submittedForm.originalUpdatedAt!,...head });
         else await organizationApi.createDepartment({ name: submittedForm.name.trim(), parentId: root!.id, businessAttributes: submittedForm.attributes,...head });
       } else if (submittedForm.kind === 'team') {
-        // 待后端配合：PATCH /hr/teams/:id（server/src/hr/route.ts:320-394）暂不接受 expectedUpdatedAt 等乐观锁字段。
-        if (submittedForm.id) await organizationApi.updateTeam(submittedForm.id, { name: submittedForm.name.trim(), description: submittedForm.description.trim() });
+        if (submittedForm.id) await organizationApi.updateTeam(submittedForm.id, {
+          name: submittedForm.name.trim(),
+          description: submittedForm.description.trim(),
+          ...(submittedForm.originalUpdatedAt !== undefined ? { expectedUpdatedAt: submittedForm.originalUpdatedAt } : {}),
+        });
         else await organizationApi.createTeam({ name: submittedForm.name.trim(), departmentId: submittedForm.departmentId, description: submittedForm.description.trim() || undefined });
       }
       if (!aliveRef.current || seq !== submitSeq.current) return;
@@ -293,14 +312,15 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
     } catch (e) {
       if (!aliveRef.current || seq !== submitSeq.current) return;
       const msg = message(e, '保存未完成');
-      // 部门乐观锁冲突（409 / 重新打开后核对）无法在当前陈旧版本上重提，释放守卫避免阻拦用户取消重开。
-      const staleConflict = submittedForm.kind === 'dept' && !!submittedForm.id && ((e instanceof OrganizationRequestError && e.status === 409) || msg.includes('重新打开后核对'));
+      // 部门/小组乐观锁冲突（409 / 重新打开后核对）无法在当前陈旧版本上重提，释放守卫避免阻拦用户取消重开。
+      const isEditingEntity = (submittedForm.kind === 'dept' || submittedForm.kind === 'team') && !!submittedForm.id;
+      const staleConflict = isEditingEntity && ((e instanceof OrganizationRequestError && e.status === 409) || msg.includes('重新打开后核对'));
       if (!staleConflict) unsaved.restore();
       setFormError(msg);
-      // 保留当前输入与版本并释放提交锁，允许在刷新期间取消关闭；load() 期间 loading=true 仍禁用保存与修改部门。
+      // 保留当前输入与版本并释放提交锁，允许在刷新期间取消关闭；load() 期间 loading=true 仍禁用保存与修改部门/小组。
       // finally 按 submitSeq 校验归属，避免旧刷新结束后误释放新一轮提交锁。
       setRefreshNotice('');
-      if (submittedForm.kind === 'dept' && submittedForm.id) {
+      if (isEditingEntity) {
         if (seq === submitSeq.current) {
           submitLock.current = false;
           if (aliveRef.current) setBusy(false);
@@ -318,13 +338,31 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
     }
   };
   const decide = async () => {
-    if (!confirm) return;
-    // 待后端配合：retireOrganizationDepartment（server/src/hr/organizationService.ts:116-187）与 dissolveTeam（server/src/teams/teamShareService.ts:438-484）
-    // 暂不接受 expectedUpdatedAt 等乐观锁版本字段，当前仅依赖服务端 status/deletedAt 原子条件防并发重复执行。
-    const ok = confirm.kind === 'retire' ? await run(() => organizationApi.retireDepartment(confirm.department.id, confirm.target || undefined), '部门已裁撤')
-      : confirm.kind === 'dissolve' ? await run(() => organizationApi.dissolveTeam(confirm.team.id), '小组已解散，成员保留在原部门')
-      : await run(() => organizationApi.removeMember(confirm.team.id, confirm.person.id), '已移出小组');
-    if (ok) { if (confirm.kind !== 'remove') setOpen(null); setConfirm(null); }
+    if (!confirm || confirmConflict) return;
+    let conflictError: unknown = null;
+    const ok = confirm.kind === 'retire'
+      ? await run(() => organizationApi.retireDepartment(confirm.department.id, confirm.target || undefined, confirm.department.updatedAt), '部门已裁撤', e => { conflictError = e; })
+      : confirm.kind === 'dissolve'
+        ? await run(() => organizationApi.dissolveTeam(confirm.team.id, confirm.team.updatedAt), '小组已解散，成员保留在原部门', e => { conflictError = e; })
+        : await run(() => organizationApi.removeMember(confirm.team.id, confirm.person.id), '已移出小组');
+    if (ok) { if (confirm.kind !== 'remove') setOpen(null); setConfirm(null); return; }
+    if (conflictError && (confirm.kind === 'retire' || confirm.kind === 'dissolve')) {
+      const msg = message(conflictError, '操作未完成');
+      const code = conflictError instanceof OrganizationRequestError ? conflictError.code : undefined;
+      const isStaleVersion = conflictError instanceof OrganizationRequestError
+        && conflictError.status === 409
+        && typeof code === 'string'
+        && STALE_CONFIRM_CODES.has(code);
+      if (isStaleVersion) {
+        const myConfirmSeq = confirmSeqRef.current;
+        setConfirmConflict(true);
+        setConfirmRefreshNotice('');
+        const refreshed = await load();
+        if (refreshed && aliveRef.current && confirmSeqRef.current === myConfirmSeq && confirmOpenRef.current && !msg.includes('重新打开后核对')) {
+          setConfirmRefreshNotice('资料已刷新，请关闭后重新打开。');
+        }
+      }
+    }
   };
 
   if (session.localMode) return <Banner variant="status" tone="neutral" title={uiText("本机演示模式没有组织架构")}>{uiText("连接公司服务器后维护。")}</Banner>;
@@ -377,7 +415,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
       footer={openDept && canWrite && <div className="mist-row">
         <Button variant="primary" icon={Plus} data-ai-guide="hr.create-team" data-ai-guide-label={uiText("新建小组")} onClick={() => openForm({ kind: 'team', departmentId: openDept.id, name: '', description: '' })}>{uiText("新建小组")}</Button>
         <Button disabled={loading} onClick={() => openForm({ kind: 'dept', id: openDept.id, name: openDept.name, attributes: [...(openDept.businessAttributes ?? [])],headId:openDept.headId??'',originalHeadId:openDept.headId??null,originalUpdatedAt:openDept.updatedAt })}>{uiText("修改部门")}</Button>
-        <Button variant="danger" onClick={() => setConfirm({ kind: 'retire', department: openDept, target: '' })}>{uiText("裁撤部门")}</Button>
+        <Button variant="danger" disabled={loading} onClick={() => setConfirm({ kind: 'retire', department: openDept, target: '' })}>{uiText("裁撤部门")}</Button>
       </div>}>
       {openDept && <>
         {operationError && <Banner tone="bad" title={uiText("操作未完成")}>{uiText(operationError)}</Banner>}
@@ -394,8 +432,8 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
 
     <Drawer open={!!openTeam && !form} onClose={() => setOpen(null)} title={openTeam?.name ? <span>{openTeam.name}</span> : ''} sub={openTeam ? (openTeam.department ? <span>{uiText('小组')} · {openTeam.department}</span> : uiText('小组')) : undefined}
       footer={openTeam && canWrite && <div className="mist-row">
-        <Button onClick={() => openForm({ kind: 'team', id: openTeam.id, departmentId: openTeam.departmentId, name: openTeam.name, description: openTeam.description ?? '' })}>{uiText("修改小组")}</Button>
-        <Button variant="danger" onClick={() => setConfirm({ kind: 'dissolve', team: openTeam })}>{uiText("解散小组")}</Button>
+        <Button disabled={loading} onClick={() => openForm({ kind: 'team', id: openTeam.id, departmentId: openTeam.departmentId, name: openTeam.name, description: openTeam.description ?? '', originalUpdatedAt: openTeam.updatedAt })}>{uiText("修改小组")}</Button>
+        <Button variant="danger" disabled={loading} onClick={() => setConfirm({ kind: 'dissolve', team: openTeam })}>{uiText("解散小组")}</Button>
         <Button variant="quiet" onClick={() => setOpen({ kind: 'dept', id: openTeam.departmentId })}>{uiText("返回部门")}</Button>
       </div>}>
       {openTeam && <>
@@ -448,8 +486,9 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
     <Dialog open={!!confirm} onClose={() => !busy && setConfirm(null)} tone="bad"
       title={confirm?.kind === 'retire' ? ui`裁撤「${confirm.department.name}」` : confirm?.kind === 'dissolve' ? ui`解散「${confirm.team.name}」` : confirm ? ui`把 ${confirm.person.displayName} 移出小组` : ''}
       description={confirm?.kind === 'retire' ? uiText('有关联记录时请选择承接部门。') : confirm?.kind === 'dissolve' ? uiText('成员退出，撤销小组共享。') : confirm ? uiText('保留部门归属。') : undefined}
-      footer={<div className="mist-row"><Button variant="danger" loading={busy} onClick={() => void decide()}>{uiText("确认")}</Button><Button disabled={busy} onClick={() => setConfirm(null)}>{uiText("取消")}</Button></div>}>
+      footer={<div className="mist-row"><Button variant="danger" loading={busy} disabled={loading || confirmConflict} onClick={() => void decide()}>{uiText("确认")}</Button><Button disabled={busy} onClick={() => setConfirm(null)}>{uiText("取消")}</Button></div>}>
       {operationError && <Banner tone="bad" title={uiText("操作未完成")}>{uiText(operationError)}</Banner>}
+      {confirmRefreshNotice && <Banner tone="warn" title={uiText(confirmRefreshNotice)} />}
       {confirm?.kind === 'retire' && <Field label={uiText("承接部门")}><Select aria-label={uiText("承接部门")} value={confirm.target} onChange={e => setConfirm({ ...confirm, target: e.target.value })} options={[{ value: '', label: '不转入（仅限空部门）' }, ...departmentOptions(data?.departments ?? []).filter(o => o.value !== confirm.department.id)]} /></Field>}
     </Dialog>
     {unsaved.dialog}
