@@ -115,6 +115,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-receive-return',
       'tutorial-quote-to-order',
       'tutorial-internal-and-transfer',
+      'tutorial-tools-mes-mail-search',
     ],
   },
   sales_manager: {
@@ -336,6 +337,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-order-manual-create',
     'tutorial-company-profile-seals',
     'tutorial-admin-org-accounts-auth',
+    'tutorial-tools-mes-mail-search',
   ],
   '10-公司初始化组织与多小组权限': [
     'tutorial-company-profile-seals',
@@ -359,6 +361,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-team-nudge',
     'tutorial-dashboard-and-datacenter',
     'tutorial-agent-and-mcp',
+    'tutorial-tools-mes-mail-search',
   ],
   '30-客户关系智库与供应商管理': [
     'tutorial-crm-customer-create',
@@ -425,6 +428,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-quote-send',
     'tutorial-purchase-send',
     'tutorial-sales-shipment-docs-send',
+    'tutorial-tools-mes-mail-search',
   ],
   '50-报价版本与订单变更': [
     'tutorial-quote-create-submit',
@@ -518,6 +522,7 @@ export const SOP_LESSONS = {
     'tutorial-quote-send',
     'tutorial-purchase-send',
     'tutorial-sales-shipment-docs-send',
+    'tutorial-tools-mes-mail-search',
   ],
   'platform-ai': [
     'tutorial-xiaozhu-ui-copilot',

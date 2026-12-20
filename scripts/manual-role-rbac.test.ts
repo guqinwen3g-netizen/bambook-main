@@ -111,6 +111,11 @@ const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
     command: { type: 'team.nudge', payload: {} },
     basis: '团队督办（team.nudge）与周报存档（team.weekly.archive）在后端均要求 relations:admin；仅部门主管（sales_manager）与公司管理员（admin）默认持有，业务员、QC、后勤与财务均不具备',
   },
+  'tutorial-tools-mes-mail-search': {
+    requiredScopes: ['orders:read', 'orders:write', 'emails:read', 'emails:write', 'procurement:read', 'dashboard:read'],
+    command: { type: 'order.files.add', payload: {} },
+    basis: '全局搜索与业务工具对已登录岗位开放；订单附件上传（order.files.add）要求 orders:write，邮箱接入与发件同步要求 emails:write，历史加工记录读取与 CSV 导出要求 procurement:read；默认仅业务员（sales）与部门主管（sales_manager）同时持有全部权限，QC、后勤、财务与公司管理员不得挂载本课',
+  },
   'tutorial-internal-fabric-allocate-receive': {
     requiredScopes: ['orders:write', 'inventory:write'],
     command: { type: 'order.fabric.allocate', payload: {} },
@@ -823,6 +828,23 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
       expect(hasPermission(nonAdminRoleId, 'users:write')).toBe(false);
     }
 
+    // 搜索/附件/邮箱收发/工具/加工记录综合课含 orders:write 与 emails:write，不得挂入 QC、后勤、财务或管理员手册
+    expect(ROLE_VISUAL_CONFIG.sales.lessons).toContain('tutorial-tools-mes-mail-search');
+    for (const nonToolsMailRole of ['qc', 'logistics', 'finance', 'admin'] as const) {
+      expect(ROLE_VISUAL_CONFIG[nonToolsMailRole].lessons).not.toContain('tutorial-tools-mes-mail-search');
+    }
+    expect(hasPermission(SYSTEM_ROLE_IDS.SALES, 'emails:write')).toBe(true);
+    expect(hasPermission(SYSTEM_ROLE_IDS.SALES, 'orders:write')).toBe(true);
+    for (const deniedRoleId of [
+      SYSTEM_ROLE_IDS.QC,
+      SYSTEM_ROLE_IDS.LOGISTICS,
+      SYSTEM_ROLE_IDS.FINANCE,
+      SYSTEM_ROLE_IDS.ADMIN,
+    ]) {
+      expect(hasPermission(deniedRoleId, 'emails:write')).toBe(false);
+      expect(hasPermission(deniedRoleId, 'orders:write')).toBe(false);
+    }
+
     // 一线业务员绝不能混入审批课、QC 专业评审课、财务登账课
     for (const forbiddenForSales of [
       'tutorial-quote-approve',
@@ -855,10 +877,10 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     }
   });
 
-  it('全部 101 份 wiki/lessons/*.json 显式声明合法 8 轨道且同轨无重复 order 碰撞', () => {
+  it('全部 102 份 wiki/lessons/*.json 显式声明合法 8 轨道且同轨无重复 order 碰撞', () => {
     const lessonDir = path.join(WIKI, 'lessons');
     const files = fs.readdirSync(lessonDir).filter(f => f.endsWith('.json')).sort();
-    expect(files).toHaveLength(101);
+    expect(files).toHaveLength(102);
     expect(MANUAL_TRACKS).toHaveLength(8);
 
     const validTracks = new Set<string>(MANUAL_TRACKS);
