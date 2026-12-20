@@ -14,7 +14,7 @@ export function agentAuditActionLabel(type:string,locale='zh-CN'){
   const action=verb?AUDIT_VERBS[verb]:['办理','Process'];
   return english?`${action[1]} ${domain?.[2]??'business record'}`:`${action[0]}${domain?.[1]??'业务'}`;
 }
-export const AGENT_AUDIT_FIELD_LABELS:Record<string,string>={
+export const AGENT_AUDIT_FIELD_LABELS:Record<string,string>=Object.assign(Object.create(null),{
   folder:'文件夹',
   state:'状态',status:'状态',tone:'状态色',role:'角色',primary:'主联系人',amount:'金额',quantity:'数量',qty:'数量',note:'说明',reason:'原因',name:'名称',title:'标题',code:'编号',unitPrice:'单价',currency:'币种',date:'日期',due:'到期日',time:'时间',
   ownerId:'负责人',supplierId:'供应商',customerId:'客户',orderId:'订单',orderLineId:'订单条目',lineId:'订单条目',purchaseId:'采购合同',receiptIds:'收货记录',receiptId:'收货记录',settlementId:'结算',
@@ -31,7 +31,7 @@ export const AGENT_AUDIT_FIELD_LABELS:Record<string,string>={
   price:'单价',confirmation:'确认记录',disputes:'争议',disputeDecisions:'争议决策',disputeId:'争议',adjustReason:'抵扣调整原因',final:'最终结算',finalSettlement:'最终结算',isFinal:'最终结算',submittedBy:'提交人',submitterId:'提交人',suggestedPrepayment:'建议预付抵扣',
   reviewId:'审批事项',recoveryId:'索赔追偿',deductionId:'索赔扣款',reference:'参考号',evidence:'依据',stockId:'库存批次',shipmentId:'出运批次',devId:'开发案',versionId:'版本',productionId:'生产分支',returnId:'退货记录',chargeId:'银行扣费',writeoffId:'坏账核销',disposition:'处置方式',returnNo:'退货单号',freight:'运费',freightBy:'运费承担方',basis:'依据',domain:'业务板块',purpose:'用途',sampleId:'样品',dispatchId:'发料记录',month:'月份',
   vatRate:'增值税率',vatInvoiceNo:'税务发票号',domesticShipmentId:'关联内销发运',domesticNote:'开票备注',issuedAt:'开票日期',bankChangeReason:'银行信息变更原因',companyProfile:'公司资料',workspaceName:'公司显示名称',legalName:'公司全称',englishName:'英文全称',englishAddress:'英文地址',registeredAddress:'注册地址',registeredEnglishAddress:'注册英文地址',taxId:'税号',customsCode:'海关编码',defaultCurrency:'默认币种',bankAccount:'银行账号',bankAddress:'开户行地址',swift:'SWIFT / BIC',
-};
+});
 export type AgentAuditQuery = { scope?: 'mine' | 'company'; actorId?: string; source?: AgentAuditSource; phase?: AgentAuditPhase; proposalId?:string; agentSessionId?:string; since?: string; until?: string; cursor?: string; limit?: number };
 export type AgentAuditEntry = {
   requestId: string; at: string; actor: { id: string; name: string }; source: AgentAuditSource; phase: AgentAuditPhase;

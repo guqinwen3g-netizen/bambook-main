@@ -396,6 +396,12 @@ describe('parseNotificationLink（通知 link → 结构化导航目标）', () 
       id: 'ORD-7',
       params: { orderId: 'ORD-7' },
     });
+    expect(parseNotificationLink('/production?orderId=%20ORD-7%20&id=%20ORD-7%20')).toEqual({
+      view: View.Orders,
+      tab: 'production',
+      id: 'ORD-7',
+      params: { orderId: 'ORD-7' },
+    });
     expect(parseNotificationLink('/production?orderId=%20ORD-7%20&id=%20%20')).toBeNull();
     expect(parseNotificationLink('/production?orderId=%20%20')).toBeNull();
     expect(parseNotificationLink('/production?orderId=%20ORD-7%20&id=ORD-8')).toBeNull();

@@ -203,7 +203,9 @@ export function projectAgentAudit(a: AgentCommandAudit, input: { actor:TokenPayl
     if(!knownPermission(c.path,actor)||currentlyHidden(c.path,current,visible)){restricted=true;continue;}
     const anchor=c.path.findIndex(p=>p.startsWith('i:'));
     if(anchor>=0 && read(current,c.path.slice(0,anchor+1))===undefined && !hasScope(actor,'audit:read')){restricted=true;continue;}
-    const record:AgentAuditVisibleChange={path:c.path,label:FIELDS[c.path.at(-1)!.slice(2)]??MIST_READ_SECTIONS.find(s=>s.paths.some(p=>p[0]===c.path[0]?.slice(2)))?.label??'其他信息',operation:c.operation};
+    const fieldKey=c.path.at(-1)!.slice(2);
+    const fieldLabel=Object.prototype.hasOwnProperty.call(FIELDS,fieldKey)?FIELDS[fieldKey]:undefined;
+    const record:AgentAuditVisibleChange={path:c.path,label:fieldLabel??MIST_READ_SECTIONS.find(s=>s.paths.some(p=>p[0]===c.path[0]?.slice(2)))?.label??'其他信息',operation:c.operation};
     let hasValue=false;
     for(const side of ['before','after'] as const)if(own(c,side)){
       const snapshot=side==='before'?old:next;

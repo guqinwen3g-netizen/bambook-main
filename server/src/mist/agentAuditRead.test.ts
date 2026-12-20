@@ -531,5 +531,37 @@ describe('Audit deltas use current section, field and row visibility',()=>{
       expect(agentAuditActionLabel(key, 'zh-CN')).toBe('办理业务');
       expect(agentAuditActionLabel(key, 'en-US')).toBe('Process business record');
     }
+    expect(agentAuditActionLabel('', 'zh-CN')).toBe('办理业务');
+    expect(agentAuditActionLabel('', 'en-US')).toBe('Process business record');
+  });
+
+  it('W181-A R2: AGENT_AUDIT_FIELD_LABELS and projectAgentAudit ignore prototype keys on change paths', () => {
+    const protoKeys = ['toString', 'constructor', 'valueOf', '__proto__'];
+    expect(Object.getPrototypeOf(AGENT_AUDIT_FIELD_LABELS)).toBeNull();
+    for (const key of protoKeys) {
+      expect(AGENT_AUDIT_FIELD_LABELS[key]).toBeUndefined();
+      expect(Object.prototype.hasOwnProperty.call(AGENT_AUDIT_FIELD_LABELS, key)).toBe(false);
+    }
+
+    const base = empty();
+    base.orders = [{ id: 'ord-proto', code: 'SO-PROTO', type: 'fabric', ownerId: 'sales' } as any];
+    const after = structuredClone(base);
+    for (const key of protoKeys) {
+      Object.defineProperty(after.orders[0], key, { value: `v-${key}`, enumerable: true, configurable: true, writable: true });
+    }
+    const record = audit(base, after, { type: 'order.update', payload: { id: 'ord-proto' } }, 'sales');
+    // Force explicit prototype-key paths in case diff skips __proto__.
+    for (const key of protoKeys) {
+      if (!record.changes.some(c => c.path.at(-1) === `k:${key}`)) {
+        record.changes.push({ operation: 'add', path: ['k:orders', 'i:ord-proto', `k:${key}`], after: `v-${key}` });
+      }
+    }
+    const detail = view(record, after, actor(['orders:read', 'audit:read'], 'sales'));
+    for (const key of protoKeys) {
+      const entry = detail.changes.find(c => c.path.at(-1) === `k:${key}`);
+      expect(entry, `missing projected change for k:${key}`).toBeDefined();
+      expect(typeof entry!.label).toBe('string');
+      expect(entry!.label).toBe('订单');
+    }
   });
 });

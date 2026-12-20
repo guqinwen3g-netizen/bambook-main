@@ -111,7 +111,7 @@ function parseContext(raw: string | null): CrossModuleNavContext | null {
           : undefined,
       primedAt: Number(parsed.primedAt) || Date.now(),
     };
-    if (parsed.filter) {
+    if (parsed.filter && typeof parsed.filter === 'object' && !Array.isArray(parsed.filter)) {
       // A development anchor describes a list relationship, never a Sample
       // detail ID. Ambiguous/invalid stored anchors must not fall through to GET.
       if (parsed.filter.anchor === 'development') ctx.focusEntityId = undefined;
@@ -271,7 +271,7 @@ export function parseNotificationLink(link: string | null | undefined): ParsedNo
   if (path === 'production') {
     const trimmedOrderId = params.get('orderId')?.trim();
     if (!trimmedOrderId || (id && id.trim() !== trimmedOrderId) || (tab && tab !== 'production')) return null;
-    if (rest.orderId) rest.orderId = trimmedOrderId;
+    rest.orderId = trimmedOrderId;
     return { view, tab: 'production', id: trimmedOrderId, params: rest };
   }
   return { view, tab: tab || undefined, id: id || undefined, params: rest };
