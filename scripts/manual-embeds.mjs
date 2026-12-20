@@ -158,6 +158,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-team-nudge',
       'tutorial-risk-lifecycle',
       'tutorial-receive-return',
+      'tutorial-season-crm',
     ],
   },
   qc: {
@@ -335,6 +336,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-admin-org-accounts-auth',
     'tutorial-member-handover-account',
     'tutorial-order-approve',
+    'tutorial-season-crm',
   ],
   '20-我的工作审批与日程': [
     'tutorial-approvals-center',
@@ -355,6 +357,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-purchase-send',
     'tutorial-customer-contacts',
     'tutorial-supplier-rate',
+    'tutorial-season-crm',
   ],
   '40-数字档案产品开发与寻样': [
     'tutorial-product-archive-create',
