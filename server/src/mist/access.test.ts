@@ -2080,9 +2080,23 @@ describe('W176 maskQuotationCostText', () => {
       'non-profit 100 pcs',
       'cost of 2026 exhibition',
       'at cost 100 pcs',
+      'at cost 1,000 pcs',
+      'cost 12.5 meters',
+      'cost 1,000,000 pcs',
     ];
     for (const phrase of safePhrases) {
       expect(maskQuotationCostText(phrase), phrase).toBe(phrase);
+    }
+
+    // Punctuation that is NOT a thousands/decimal continuation must still be masked.
+    for (const [input, leaked] of [
+      ['cost 1,000.', /1,000/],
+      ['cost 1,000, urgent', /1,000/],
+      ['cost 100.5', /100\.5/],
+    ] as Array<[string, RegExp]>) {
+      const out = maskQuotationCostText(input);
+      expect(out, input).toContain('已隐藏');
+      expect(out, input).not.toMatch(leaked);
     }
 
     const t0 = performance.now();
@@ -2097,5 +2111,170 @@ describe('W176 maskQuotationCostText', () => {
       expect(typeof maskQuotationCostText(stress)).toBe('string');
     }
     expect(performance.now() - t0).toBeLessThan(100);
+  });
+});
+
+describe('W177 internalSupply.markupPercent read-side redaction', () => {
+  it('strips markupPercent non-mutatingly from all 4 order governance slots and agentProposals without sensitive:profit', () => {
+    const state = empty();
+    const baseContract = {
+      kind: 'internal' as const,
+      poNumber: '',
+      confirmationFileIds: [],
+      internalPurpose: '成衣用料',
+      receiver: '成衣 / 接收人',
+      paymentMethod: 'OTHER' as const,
+      depositPercent: 0,
+      paymentNote: '内部结算',
+      incoterm: 'EXW',
+      deliveryPlace: '仓库',
+      internalSupply: { group: 'garment' as const, receiverId: 'u-recv', markupPercent: 12.5 },
+    };
+    const snap = {
+      orderId: 'o-fab-1',
+      code: 'SO-F-001',
+      type: 'fabric' as const,
+      customerId: '',
+      customer: '成衣 / 接收人',
+      season: 'AW27',
+      currency: 'CNY',
+      due: '2026-12-01',
+      contract: structuredClone(baseContract),
+      lines: [{ id: 'l-1', name: '精纺面料', style: 'FAB-01', img: 'clay' as const, qty: 100, unit: '米', price: 20 }],
+    };
+    state.orders = [
+      {
+        id: 'o-fab-1',
+        code: 'SO-F-001',
+        type: 'fabric',
+        customerId: '',
+        customer: '成衣 / 接收人',
+        season: 'AW27',
+        currency: 'CNY',
+        due: '2026-12-01',
+        qty: 100,
+        lines: 1,
+        amount: 2000,
+        progress: 0,
+        state: '已批准待履约',
+        tone: 'ok',
+        owner: '面料业务',
+        ownerId: 'u-sales',
+        img: 'fabric',
+        checklist: [],
+        handoffAt: null,
+        createdAt: '2026-10-01T00:00:00Z',
+        updatedAt: '2026-10-01T00:00:00Z',
+        governance: {
+          contract: structuredClone(baseContract),
+          status: 'approved',
+          effectiveVersion: 1,
+          approvedSnapshot: structuredClone(snap),
+          changeDraft: {
+            contract: { ...structuredClone(baseContract), internalSupply: { group: 'garment', receiverId: 'u-recv', markupPercent: 15.25 } },
+            orderPatch: { season: 'AW27', currency: 'CNY', due: '2026-12-05' },
+            lines: structuredClone(snap.lines),
+            reason: '调整交期',
+            status: 'draft',
+          },
+          rounds: [
+            {
+              id: 'r-1',
+              kind: 'initial',
+              status: 'approved',
+              requesterId: 'u-sales',
+              reviewerIds: ['u-leader'],
+              submittedAt: '2026-10-01T00:00:00Z',
+              snapshot: structuredClone(snap),
+              reason: '',
+            },
+          ],
+        },
+      },
+    ];
+    state.agentProposals = [
+      {
+        id: 'p-create',
+        ownerId: 'u-sales',
+        owner: '面料业务',
+        state: 'pending',
+        createdAt: '2026-10-01T00:00:00Z',
+        summary: ['创建内部面料订单，内部加价 12.5%'],
+        command: {
+          type: 'order.create',
+          payload: {
+            type: 'fabric',
+            ownerId: 'u-sales',
+            governance: structuredClone(baseContract),
+          },
+        },
+      },
+      {
+        id: 'p-save',
+        ownerId: 'u-sales',
+        owner: '面料业务',
+        state: 'pending',
+        createdAt: '2026-10-01T00:00:00Z',
+        summary: ['保存合同草稿，内部加成率：18%'],
+        command: {
+          type: 'order.governance.saveDraft',
+          payload: {
+            orderId: 'o-fab-1',
+            input: { ...structuredClone(baseContract), internalSupply: { group: 'garment', receiverId: 'u-recv', markupPercent: 18 } },
+          },
+        },
+      },
+      {
+        id: 'p-wrap',
+        ownerId: 'u-sales',
+        owner: '面料业务',
+        state: 'pending',
+        createdAt: '2026-10-01T00:00:00Z',
+        summary: ['包装提议 markupPercent: 9.5%'],
+        command: {
+          type: 'agent.proposal.create',
+          payload: {
+            command: {
+              type: 'order.create',
+              payload: {
+                governance: { internalSupply: { group: 'garment', receiverId: 'u-recv', markupPercent: 9.5 } },
+              },
+            },
+          },
+        },
+      },
+    ];
+
+    const before = structuredClone(state);
+    const salesView = projectState(state, actor(['orders:read', 'orders:write'], 'u-sales'), empty, 'owner').state;
+    const gov = salesView.orders[0].governance!;
+    expect(gov.contract.internalSupply).toEqual({ group: 'garment', receiverId: 'u-recv' });
+    expect('markupPercent' in gov.contract.internalSupply!).toBe(false);
+    expect('markupPercent' in gov.approvedSnapshot!.contract.internalSupply!).toBe(false);
+    expect('markupPercent' in gov.changeDraft!.contract.internalSupply!).toBe(false);
+    expect('markupPercent' in gov.rounds[0].snapshot.contract.internalSupply!).toBe(false);
+
+    const serializedProposals = JSON.stringify(salesView.agentProposals);
+    expect(serializedProposals).not.toContain('markupPercent');
+    expect(serializedProposals).not.toContain('12.5');
+    expect(serializedProposals).not.toContain('18%');
+    expect(serializedProposals).not.toContain('9.5');
+    expect(salesView.agentProposals![0].summary[0]).toContain('已隐藏');
+    expect(salesView.agentProposals![1].summary[0]).toContain('已隐藏');
+    expect(salesView.agentProposals![2].summary[0]).toContain('已隐藏');
+
+    // Persisted source state must remain completely untouched
+    expect(state).toEqual(before);
+
+    // Actor with sensitive:profit retains full markupPercent everywhere
+    const profitView = projectState(state, actor(['orders:read', 'orders:write', 'sensitive:profit'], 'u-sales'), empty, 'owner').state;
+    const pGov = profitView.orders[0].governance!;
+    expect(pGov.contract.internalSupply?.markupPercent).toBe(12.5);
+    expect(pGov.approvedSnapshot?.contract.internalSupply?.markupPercent).toBe(12.5);
+    expect(pGov.changeDraft?.contract.internalSupply?.markupPercent).toBe(15.25);
+    expect(pGov.rounds[0].snapshot.contract.internalSupply?.markupPercent).toBe(12.5);
+    expect((profitView.agentProposals![0].command as any).payload.governance.internalSupply.markupPercent).toBe(12.5);
+    expect((profitView.agentProposals![1].command as any).payload.input.internalSupply.markupPercent).toBe(18);
+    expect((profitView.agentProposals![2].command as any).payload.command.payload.governance.internalSupply.markupPercent).toBe(9.5);
   });
 });

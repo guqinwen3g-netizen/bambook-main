@@ -411,12 +411,168 @@ export const maskSupplierPayeeSnapshot = (value: string, payee?: { accountName?:
 };
 export const PROCUREMENT_PRICE_MASKED_TEXT = '已隐藏';
 const ALLOWED_QUOTE_APPROVAL_DETAIL_LABELS = new Set(['报价', '客户', '金额', '贸易与付款', '有效期', '低于 MOQ']);
-const QUOTE_COST_TEXT = /(?:参考成本|单位成本|采购成本|核算成本|目标(?:销售)?毛利(?:率)?|成本加成(?:率)?|净利润(?:率)?|净利(?:率)?|毛利率|毛利额|毛利|利润率|利润|加价(?:率)?|加成(?:率)?|底价(?:线)?|底线|成本|(?<![A-Za-z-])(?:gross\s+profit|net\s+profit|unit\s+cost|margin(?:\s+floor)?|markup|profit|cost)(?![A-Za-z-]))(?:\s*(?:[:：=(（]|<=|>=|≤|≥|<|>|小于|大于|仅剩|偏低|偏高|已降至|已涨至|降至|涨至|调整为|为|是|低于|高于|不足|不到|约|仅|只有|(?<![A-Za-z])(?:below|under|above|is|at|of)(?![A-Za-z]))){0,4}\s*[+\-~≈]?\d[\d,]*(?:\.\d+)?(?:\s*%|(?!\d)(?!\s+(?:exhibition|fair|show|season|event|campaign|collection|trip|pcs|pieces|units|sets|meters|metres|yards)\b))/gi;
+const QUOTE_COST_TEXT = /(?:参考成本|单位成本|采购成本|核算成本|目标(?:销售)?毛利(?:率)?|成本加成(?:率)?|净利润(?:率)?|净利(?:率)?|毛利率|毛利额|毛利|利润率|利润|加价(?:率)?|加成(?:率)?|底价(?:线)?|底线|成本|(?<![A-Za-z-])(?:gross\s+profit|net\s+profit|unit\s+cost|margin(?:\s+floor)?|markup|profit|cost)(?![A-Za-z-]))(?:\s*(?:[:：=(（]|<=|>=|≤|≥|<|>|小于|大于|仅剩|偏低|偏高|已降至|已涨至|降至|涨至|调整为|为|是|低于|高于|不足|不到|约|仅|只有|(?<![A-Za-z])(?:below|under|above|is|at|of)(?![A-Za-z]))){0,4}\s*[+\-~≈]?\d[\d,]*(?:\.\d+)?(?:\s*%|(?!(?:\d|[.,]\d))(?!\s+(?:exhibition|fair|show|season|event|campaign|collection|trip|pcs|pieces|units|sets|meters|metres|yards)\b))/gi;
 export const canReadProcurementPrice = (actor: TokenPayload) => hasScope(actor, 'procurement:write') || hasScope(actor, 'reports:admin');
 export const canReadProductCost = (actor: TokenPayload) => canReadProcurementPrice(actor) || hasScope(actor, 'pricing:read') || hasScope(actor, 'sensitive:cost');
 export const canReadProductSourcePrice = (actor: TokenPayload) => hasScope(actor, 'suppliers:read') && canReadProductCost(actor);
 export const canReadQuotationCost = (actor: TokenPayload) => hasScope(actor, 'pricing:read') || hasScope(actor, 'reports:admin') || hasScope(actor, 'quotations:approve') || hasScope(actor, 'sensitive:cost');
 export const isProcurementPriceCommand = (type?: string) => typeof type === 'string' && (type.startsWith('fulfillment.procurement.') || type.startsWith('rfq.') || type === 'sourcing.purchase.transfer');
+const INTERNAL_SUPPLY_MARKUP_TEXT = /(?:内部(?:供料)?(?:加成|加价)(?:率|比例)?|markupPercent|internal\s+markup)\s*(?:[:：=]|为|是|调整为|至|→)?\s*-?\d+(?:\.\d+)?\s*%?/gi;
+const isInternalSupplyMarkupCommand = (type?: string) => type === 'order.create' || type === 'order.governance.saveDraft';
+const maskInternalSupplyMarkupText = (text: string) => text.replace(INTERNAL_SUPPLY_MARKUP_TEXT, PROCUREMENT_PRICE_MASKED_TEXT);
+function stripInternalSupplyMarkupFromContract<T>(contract: T): T {
+  if (!isPlainObject(contract)) return contract;
+  const supply = contract.internalSupply;
+  if (!isPlainObject(supply) || !Object.prototype.hasOwnProperty.call(supply, 'markupPercent')) return contract;
+  const { markupPercent: _markup, ...safeSupply } = supply;
+  return { ...contract, internalSupply: safeSupply } as T;
+}
+function stripInternalSupplyMarkupValue(value: unknown, insideInternalSupply = false, budget: MaskVisitBudget = { count: 0 }, seen?: WeakSet<object>): unknown {
+  const activeDepth = new WeakMap<object, number>();
+  const walk = (node: unknown, depth: number, inSupply: boolean): { value: unknown; changed: boolean } => {
+    if (typeof node === 'string') {
+      const next = maskInternalSupplyMarkupText(node);
+      return { value: next, changed: next !== node };
+    }
+    if (!node || typeof node !== 'object') return { value: node, changed: false };
+    if (!Array.isArray(node) && !isPlainObject(node)) return { value: redactNonPlainObject(node), changed: true };
+    if (++budget.count > MAX_MASK_NODE_VISITS) return { value: '[RedactedObject]', changed: true };
+    if (seen?.has(node)) return { value: '[Circular]', changed: true };
+    if (activeDepth.has(node)) return { value: '[Circular]', changed: true };
+    if (depth >= MAX_MASK_RECURSION_DEPTH) return { value: '[RedactedObject]', changed: true };
+    activeDepth.set(node, depth);
+    try {
+      if (Array.isArray(node)) {
+        let changed = false;
+        const out = node.map(item => {
+          const child = walk(item, depth + 1, inSupply);
+          if (child.changed) changed = true;
+          return child.value;
+        });
+        return { value: changed ? out : node, changed };
+      }
+      let changed = false;
+      const entries: Array<[string, unknown]> = [];
+      for (const [key, item] of Object.entries(node)) {
+        if (inSupply && key === 'markupPercent') {
+          changed = true;
+          continue;
+        }
+        const child = walk(item, depth + 1, inSupply || key === 'internalSupply');
+        if (child.changed) changed = true;
+        entries.push([key, child.value]);
+      }
+      return { value: changed ? Object.fromEntries(entries) : node, changed };
+    } finally {
+      activeDepth.delete(node);
+    }
+  };
+  return walk(value, 0, insideInternalSupply).value;
+}
+/**
+ * 掩码内部供料加成率（sensitive:profit）。只改投影副本，不动原状态。
+ * 覆盖 order.governance.{contract,approvedSnapshot.contract,changeDraft.contract,rounds[].snapshot.contract}.internalSupply
+ * 与 agentProposals[] 中 order.create / order.governance.saveDraft（含 agent.proposal.create 包装链）的 payload 与 summary。
+ */
+export function maskInternalSupplyMarkup(next: MistState) {
+  if (next.orders?.length) {
+    let ordersChanged = false;
+    const projectedOrders = next.orders.map(order => {
+      const gov = order.governance;
+      if (!gov) return order;
+      const nextContract = stripInternalSupplyMarkupFromContract(gov.contract);
+      const nextApprovedSnapshot = gov.approvedSnapshot
+        ? (() => {
+            const c = stripInternalSupplyMarkupFromContract(gov.approvedSnapshot.contract);
+            return c !== gov.approvedSnapshot.contract ? { ...gov.approvedSnapshot, contract: c } : gov.approvedSnapshot;
+          })()
+        : gov.approvedSnapshot;
+      const nextChangeDraft = gov.changeDraft
+        ? (() => {
+            const c = stripInternalSupplyMarkupFromContract(gov.changeDraft.contract);
+            return c !== gov.changeDraft.contract ? { ...gov.changeDraft, contract: c } : gov.changeDraft;
+          })()
+        : gov.changeDraft;
+      let roundsChanged = false;
+      const nextRounds = gov.rounds?.length
+        ? gov.rounds.map(round => {
+            if (!round.snapshot) return round;
+            const c = stripInternalSupplyMarkupFromContract(round.snapshot.contract);
+            if (c === round.snapshot.contract) return round;
+            roundsChanged = true;
+            return { ...round, snapshot: { ...round.snapshot, contract: c } };
+          })
+        : gov.rounds;
+      if (
+        nextContract === gov.contract
+        && nextApprovedSnapshot === gov.approvedSnapshot
+        && nextChangeDraft === gov.changeDraft
+        && !roundsChanged
+      ) {
+        return order;
+      }
+      ordersChanged = true;
+      return {
+        ...order,
+        governance: {
+          ...gov,
+          contract: nextContract,
+          ...(gov.approvedSnapshot ? { approvedSnapshot: nextApprovedSnapshot } : {}),
+          ...(gov.changeDraft ? { changeDraft: nextChangeDraft } : {}),
+          ...(roundsChanged ? { rounds: nextRounds } : {}),
+        },
+      };
+    });
+    if (ordersChanged) next.orders = projectedOrders;
+  }
+  if (next.agentProposals?.length) {
+    let proposalsChanged = false;
+    const projectedProposals = next.agentProposals.map(p => {
+      if (p.command === undefined) return p;
+      if (!isPlainObject(p.command)) {
+        proposalsChanged = true;
+        return {
+          ...p,
+          summary: maskProposalSummary(p.summary, maskInternalSupplyMarkupText, item => stripInternalSupplyMarkupValue(item)) as typeof p.summary,
+          command: { type: '', payload: {} },
+        };
+      }
+      const rawType = p.command.type;
+      const cmdType = typeof rawType === 'string' ? rawType : '';
+      const rawPayload = p.command.payload;
+      const unwrapped = unwrapProposalCommand(rawType, rawPayload);
+      const isInvalidType = typeof rawType !== 'string' || !rawType.trim();
+      const isProposalWrapper = cmdType === 'agent.proposal.create';
+      const failClosed = unwrapped.tooDeep || unwrapped.invalid || isInvalidType;
+      const isTarget = isInternalSupplyMarkupCommand(unwrapped.targetType);
+      if (!isTarget && !(failClosed && (isProposalWrapper || isInvalidType))) return p;
+      const safeSummary = maskProposalSummary(
+        p.summary,
+        maskInternalSupplyMarkupText,
+        item => stripInternalSupplyMarkupValue(item),
+      ) as typeof p.summary;
+      const maskedPayload = isPlainObject(rawPayload)
+        ? stripInternalSupplyMarkupValue(rawPayload)
+        : {};
+      const summaryChanged = Array.isArray(p.summary)
+        ? (safeSummary.length !== p.summary.length || safeSummary.some((item, index) => item !== p.summary[index]))
+        : typeof p.summary === 'string'
+          ? (safeSummary.length !== 1 || safeSummary[0] !== p.summary)
+          : false;
+      if (!summaryChanged && maskedPayload === rawPayload) return p;
+      proposalsChanged = true;
+      return {
+        ...p,
+        summary: safeSummary,
+        command: {
+          type: cmdType,
+          payload: isPlainObject(maskedPayload) ? maskedPayload : {},
+        },
+      };
+    });
+    if (proposalsChanged) next.agentProposals = projectedProposals;
+  }
+}
 export const maskProcurementPriceText = (text: string) =>
   text.replace(PROCUREMENT_PRICE_PREFIX_TEXT, PROCUREMENT_PRICE_MASKED_TEXT).replace(PROCUREMENT_PRICE_SUFFIX_TEXT, PROCUREMENT_PRICE_MASKED_TEXT);
 export const maskQuotationCostText = (text: string) => maskProcurementPriceText(text).replace(QUOTE_COST_TEXT, PROCUREMENT_PRICE_MASKED_TEXT);
@@ -974,6 +1130,8 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
   }
   // 敏感字段 sensitive:tax_base：退税计税金额与供应商专票税额只给持码人；其余人按 0 返回并标 taxMasked，界面显示“已隐藏”。
   if (!hasScope(actor, 'sensitive:tax_base' as PermissionScope)) maskTaxBase(next);
+  // 敏感字段 sensitive:profit：内部供料加成率（markupPercent）只给持码人；其余人从订单治理快照与提议命令中剥离，不改原状态。
+  if (!hasScope(actor, 'sensitive:profit' as PermissionScope)) maskInternalSupplyMarkup(next);
   // 2026-12-09/10 H2 服务端读侧掩码：无采购写权限且无 reports:admin 的只读岗位（如 QC）在 API/MCP 层即脱敏采购单价、合同快照、询价报价及关联事件/提议，防止绕过界面读取。
   if (!canReadProcurementPrice(actor)) {
     if (next.fulfillment?.purchases?.length) {

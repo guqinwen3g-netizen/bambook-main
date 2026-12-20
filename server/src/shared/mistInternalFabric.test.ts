@@ -55,15 +55,16 @@ function fixture(sourceQty = 100.3) {
 describe('current Mist internal fabric contract', () => {
   it('accepts decimal internal markups without binary floating-point rejection and rejects invalid precision or bounds', () => {
     const f = fixture();
+    const profitFabric = { ...f.fabric, can: (scope: string) => scope === 'sensitive:profit' };
     for (const markupPercent of [0, 10.12, 14.57, 100]) {
       const input = f.contract(true); input.internalSupply!.markupPercent = markupPercent;
-      const { orderId } = f.create('fabric', undefined, 10, f.fabric, input);
+      const { orderId } = f.create('fabric', undefined, 10, profitFabric, input);
       expect(f.state.orders.find(o => o.id === orderId)!.governance!.contract.internalSupply!.markupPercent).toBe(markupPercent);
     }
     for (const markupPercent of [-1, 100.01, 10.123, NaN, Infinity]) {
       const input = f.contract(true); input.internalSupply!.markupPercent = markupPercent;
       const before = structuredClone(f.state);
-      expect(() => f.create('fabric', undefined, 10, f.fabric, input)).toThrow('内部加成率');
+      expect(() => f.create('fabric', undefined, 10, profitFabric, input)).toThrow('内部加成率');
       expect(f.state).toEqual(before);
     }
   });

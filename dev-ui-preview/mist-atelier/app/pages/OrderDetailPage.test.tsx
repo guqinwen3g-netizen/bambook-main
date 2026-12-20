@@ -13,8 +13,8 @@ import { Nav } from '../nav';
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
 const store = vi.hoisted(() => ({ state: null as MistState | null, workspace:{id:'workspace',revision:1}, loading: false, error: '', run: vi.fn(), dismissError: vi.fn(), refresh: vi.fn(), uploadFile: vi.fn(), downloadFile: vi.fn() }));
 vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => store, useOptionalMistWorkspace: () => store }));
-const permissions=vi.hoisted(()=>({ordersWrite:true,invoicesWrite:true,shippingRead:true,quotationsRead:true,pricingRead:true,documentCenterRead:true,procurementRead:true,qcRead:true}));
-vi.mock('../runtime/auth',()=>{const session=()=>({user:{id:'sales',displayName:'业务员甲'},sessionKey:'detail-session',hasPermission:(p:string)=>p==='orders:write'?permissions.ordersWrite:p==='invoices:write'?permissions.invoicesWrite:p==='shipments:read'?permissions.shippingRead:p==='quotations:read'?permissions.quotationsRead:p==='pricing:read'?permissions.pricingRead:true,canAccessView:(view:string)=>view==='shipments'?permissions.shippingRead:view==='quotations'?permissions.quotationsRead:view==='pricing'?permissions.pricingRead:view==='document-center'?permissions.documentCenterRead:view==='procurement'?permissions.procurementRead:view==='qc-workbench'?permissions.qcRead:true});return{useOptionalMistSession:session,useMistSession:session};});
+const permissions=vi.hoisted(()=>({ordersWrite:true,invoicesWrite:true,shippingRead:true,quotationsRead:true,pricingRead:true,documentCenterRead:true,procurementRead:true,qcRead:true,sensitiveProfit:true}));
+vi.mock('../runtime/auth',()=>{const session=()=>({user:{id:'sales',displayName:'业务员甲'},sessionKey:'detail-session',hasPermission:(p:string)=>p==='orders:write'?permissions.ordersWrite:p==='invoices:write'?permissions.invoicesWrite:p==='shipments:read'?permissions.shippingRead:p==='quotations:read'?permissions.quotationsRead:p==='pricing:read'?permissions.pricingRead:p==='sensitive:profit'?permissions.sensitiveProfit:true,canAccessView:(view:string)=>view==='shipments'?permissions.shippingRead:view==='quotations'?permissions.quotationsRead:view==='pricing'?permissions.pricingRead:view==='document-center'?permissions.documentCenterRead:view==='procurement'?permissions.procurementRead:view==='qc-workbench'?permissions.qcRead:true});return{useOptionalMistSession:session,useMistSession:session};});
 import {MistPresentedErrorContext} from '../runtime/errorPresentation';
 import { OrderDetailPage } from './OrderDetailPage';
 
@@ -27,7 +27,7 @@ function render() {
 }
 beforeEach(() => {
   store.workspace={id:'workspace',revision:1};
-  sequence = 0;presentedError=undefined;store.error='';permissions.ordersWrite=true;permissions.invoicesWrite=true;permissions.shippingRead=true;permissions.quotationsRead=true;permissions.pricingRead=true;permissions.documentCenterRead=true;permissions.procurementRead=true;permissions.qcRead=true;go.mockClear();store.run.mockReset();store.dismissError.mockReset();store.uploadFile.mockReset();store.downloadFile.mockReset();
+  sequence = 0;presentedError=undefined;store.error='';permissions.ordersWrite=true;permissions.invoicesWrite=true;permissions.shippingRead=true;permissions.quotationsRead=true;permissions.pricingRead=true;permissions.documentCenterRead=true;permissions.procurementRead=true;permissions.qcRead=true;permissions.sensitiveProfit=true;go.mockClear();store.run.mockReset();store.dismissError.mockReset();store.uploadFile.mockReset();store.downloadFile.mockReset();
   const empty = createMistState(context, 'empty');
   empty.customers.push({ id: 'customer-a', code: 'C-A', name: '客户甲', country: '', city: '', industry: '', owner: '业务员甲', grade: 'A', currency: 'USD', terms: '', incoterm: '', categories: '', creditLimit: 0, since: '2026-01-01' });
   const result = applyMistCommand(empty, { type: 'order.create', payload: { type: 'garment', customerId: 'customer-a', season: 'AW28', currency: 'USD', due: '2026-10-30', ownerId:'sales', lines: [{ name: '精确金额条目', style: 'ROUND-01', img: 'coat', fulfillmentMode:'cmt', cmtIncludedItems:[], qty: 1.005, unit: '件', price: 1 }] } }, context);
@@ -2949,4 +2949,146 @@ it('W165 P2-1: localizes orderChangeRows labels and known enum values in en-US w
   } finally {
     setInterfaceLanguage('zh-CN');
   }
+});
+
+it('W177: hides internalSupply.markupPercent, omits it from save payload, and suppresses false diff when lacking sensitive:profit', async () => {
+  const members = [
+    { id: 'sales', name: '业务员甲', active: true, groups: ['fabric' as const] },
+    { id: 'garment-recv', name: '成衣接收', active: true, groups: ['garment' as const] },
+  ];
+  const fabCtx = { ...context, members };
+  const fabricOrder = {
+    id: 'fab-w177',
+    code: 'SO-F-W177',
+    type: 'fabric' as const,
+    customerId: '',
+    customer: '成衣 / 成衣接收',
+    season: 'AW27',
+    lines: 1,
+    qty: 100,
+    amount: 2000,
+    currency: 'CNY',
+    due: '2026-12-01',
+    progress: 0,
+    state: '已批准待履约',
+    tone: 'ok' as const,
+    owner: '业务员甲',
+    ownerId: 'sales',
+    img: 'fabric' as const,
+    checklist: [],
+    handoffAt: null,
+    createdAt: context.now,
+    updatedAt: context.now,
+    governance: {
+      status: 'approved' as const,
+      effectiveVersion: 1,
+      rounds: [],
+      contract: {
+        kind: 'internal' as const,
+        poNumber: '',
+        confirmationFileIds: [],
+        internalPurpose: '大货备料',
+        receiver: '成衣 / 成衣接收',
+        paymentMethod: 'OTHER' as const,
+        depositPercent: 0,
+        paymentNote: '内部结算',
+        incoterm: 'EXW',
+        deliveryPlace: '仓库',
+        internalSupply: { group: 'garment' as const, receiverId: 'garment-recv', markupPercent: 12.5 },
+      },
+      approvedSnapshot: {
+        orderId: 'fab-w177',
+        code: 'SO-F-W177',
+        type: 'fabric' as const,
+        customerId: '',
+        customer: '成衣 / 成衣接收',
+        season: 'AW27',
+        currency: 'CNY',
+        due: '2026-12-01',
+        contract: {
+          kind: 'internal' as const,
+          poNumber: '',
+          confirmationFileIds: [],
+          internalPurpose: '大货备料',
+          receiver: '成衣 / 成衣接收',
+          paymentMethod: 'OTHER' as const,
+          depositPercent: 0,
+          paymentNote: '内部结算',
+          incoterm: 'EXW',
+          deliveryPlace: '仓库',
+          internalSupply: { group: 'garment' as const, receiverId: 'garment-recv', markupPercent: 12.5 },
+        },
+        lines: [{ id: 'fl-1', name: '精纺面料', style: 'F-1', img: 'clay' as const, qty: 100, unit: '米', price: 20 }],
+      },
+      changeDraft: {
+        status: 'draft' as const,
+        reason: '调整用途',
+        orderPatch: { season: 'AW27', currency: 'CNY', due: '2026-12-01' },
+        contract: {
+          kind: 'internal' as const,
+          poNumber: '',
+          confirmationFileIds: [],
+          internalPurpose: '修订用途',
+          receiver: '成衣 / 成衣接收',
+          paymentMethod: 'OTHER' as const,
+          depositPercent: 0,
+          paymentNote: '内部结算',
+          incoterm: 'EXW',
+          deliveryPlace: '仓库',
+          internalSupply: { group: 'garment' as const, receiverId: 'garment-recv' },
+        },
+        lines: [{ id: 'fl-1', name: '精纺面料', style: 'F-1', img: 'clay' as const, qty: 100, unit: '米', price: 20 }],
+      },
+    },
+  };
+  store.state = createMistState(fabCtx, 'empty');
+  store.state.members = [
+    { userId: 'sales', name: '业务员甲', email: 'sales@example.com', addedAt: context.now },
+    { userId: 'garment-recv', name: '成衣接收', email: 'recv@example.com', addedAt: context.now },
+  ];
+  store.state.memberGroups = [
+    { userId: 'sales', groups: ['fabric'], updatedAt: context.now, actor: 'admin' },
+    { userId: 'garment-recv', groups: ['garment'], updatedAt: context.now, actor: 'admin' },
+  ];
+  store.state.orders = [fabricOrder as any];
+  store.state.orderLines = [{ id: 'fl-1', orderId: 'fab-w177', name: '精纺面料', style: 'F-1', img: 'clay', qty: 100, unit: '米', price: 20, made: 0, qc: 0 }];
+  orderId = 'fab-w177';
+  store.run.mockResolvedValue({ revision: 2, result: { orderId: 'fab-w177' } });
+
+  // Unauthorized user: no false diff for 内部加价比例, read-only 已隐藏 field, omitted from payload
+  permissions.sensitiveProfit = false;
+  render();
+  expect(host.textContent).not.toContain('内部加价比例');
+  expect(host.textContent).not.toContain('未配置');
+
+  await act(async () => {
+    getByRole(host, 'button', { name: '合同与审批资料' }).click();
+  });
+  const dlg = getByRole(document.body, 'dialog', { name: '拟议合同变更' });
+  const markupInput = getByLabelText(dlg, '内部加成率') as HTMLInputElement;
+  expect(markupInput.value).toBe('已隐藏');
+  expect(markupInput.disabled).toBe(true);
+  await act(async () => {
+    getByRole(dlg, 'button', { name: '保存变更草稿' }).click();
+  });
+  expect(store.run).toHaveBeenCalledTimes(1);
+  const sentPayload = store.run.mock.calls[0][0];
+  expect(sentPayload.type).toBe('order.governance.saveDraft');
+  expect('markupPercent' in sentPayload.payload.input.internalSupply).toBe(false);
+
+  // Authorized user: sees editable 15 markup and sees diff
+  store.run.mockReset();
+  permissions.sensitiveProfit = true;
+  fabricOrder.governance.changeDraft.contract.internalSupply = { group: 'garment', receiverId: 'garment-recv', markupPercent: 15 };
+  act(() => root.unmount());
+  root = createRoot(host);
+  render();
+  expect(host.textContent).toContain('内部加价比例');
+  await act(async () => {
+    getByRole(host, 'button', { name: '合同与审批资料' }).click();
+  });
+  const authDlg = getByRole(document.body, 'dialog', { name: '拟议合同变更' });
+  const authMarkupInput = getByLabelText(authDlg, '内部加成率') as HTMLInputElement;
+  expect(authMarkupInput.value).toBe('15');
+  expect(authMarkupInput.disabled).toBe(false);
 });

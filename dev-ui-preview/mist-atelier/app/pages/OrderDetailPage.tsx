@@ -67,8 +67,15 @@ function orderContractSource(order:MistOrder,lines:MistOrderLine[]){
  return stableJson({id:order.id,type:order.type,customerId:order.customerId,season:order.season,currency:order.currency,due:order.due,orderDate:order.orderDate,ownerId:order.ownerId,governance:order.governance,lines:lines.filter(line=>line.orderId===order.id).map(line=>({...editableLineSnapshot(line),closure:(line as ClosableLine).closure}))});
 }
 
+function stripHiddenMarkupFromContract(contract: OrderGovernanceInput, canEditMarkup: boolean): OrderGovernanceInput {
+ if (canEditMarkup || !contract.internalSupply || !Object.prototype.hasOwnProperty.call(contract.internalSupply, 'markupPercent')) return contract;
+ const { markupPercent: _markup, ...safeSupply } = contract.internalSupply;
+ return { ...contract, internalSupply: safeSupply };
+}
+
 function OrderContractDialog({order,open,submit=false,onClose}:{order:MistOrder&{governance?:OrderGovernanceFields};open:boolean;submit?:boolean;onClose:()=>void}){
- const w=useMistWorkspace(),toast=useToast(),session=useOptionalMistSession(),{go}=useNav(),members=workspaceMembers(w.workspace,w.state,session?.user);const [contract,setContract]=React.useState<OrderGovernanceInput>(()=>createOrderGovernance({id:()=>'',now:'',actorName:''}).contract),[reason,setReason]=React.useState(''),[initialSnapshot,setInitialSnapshot]=React.useState<string|null>(null),[failure,setFailure]=React.useState(''),[saved,setSaved]=React.useState(false),[busy,setBusy]=React.useState(false);
+ const w=useMistWorkspace(),toast=useToast(),session=useOptionalMistSession(),{go}=useNav(),members=workspaceMembers(w.workspace,w.state,session?.user);
+ const canEditMarkup=!!session?.hasPermission('sensitive:profit');const [contract,setContract]=React.useState<OrderGovernanceInput>(()=>createOrderGovernance({id:()=>'',now:'',actorName:''}).contract),[reason,setReason]=React.useState(''),[initialSnapshot,setInitialSnapshot]=React.useState<string|null>(null),[failure,setFailure]=React.useState(''),[saved,setSaved]=React.useState(false),[busy,setBusy]=React.useState(false);
  const active=React.useRef(true),lock=React.useRef(false);React.useEffect(()=>{active.current=true;return()=>{active.current=false;};},[]);
  const source=React.useRef(''),liveSource=React.useRef({state:w.state,revision:w.workspace?.revision});
  React.useLayoutEffect(()=>{liveSource.current={state:w.state,revision:w.workspace?.revision};},[w.state,w.workspace?.revision]);
@@ -90,7 +97,8 @@ function OrderContractDialog({order,open,submit=false,onClose}:{order:MistOrder&
   lock.current=true;setBusy(true);setFailure('');setSaved(false);
   unsaved.release();
   try{
-   const receipt=await w.run({type:'order.governance.saveDraft',payload:{orderId:order.id,input:contract,...(current.governance?.changeDraft?{lines:current.governance.changeDraft.lines,orderPatch:current.governance.changeDraft.orderPatch}:{}),...(current.governance?.status==='approved'?{reason}: {})}},{expectedRevision:checked.revision});
+   const safeContract=stripHiddenMarkupFromContract(contract,canEditMarkup);
+   const receipt=await w.run({type:'order.governance.saveDraft',payload:{orderId:order.id,input:safeContract,...(current.governance?.changeDraft?{lines:current.governance.changeDraft.lines,orderPatch:current.governance.changeDraft.orderPatch}:{}),...(current.governance?.status==='approved'?{reason}: {})}},{expectedRevision:checked.revision});
    if(!active.current)return;
    if(submitting){
     setSaved(true);
@@ -107,7 +115,7 @@ function OrderContractDialog({order,open,submit=false,onClose}:{order:MistOrder&
  return <><Dialog open={open} onClose={requestClose} title={uiText(order.governance?.status==='approved'?'拟议合同变更':'合同与审批资料')} width={820} footer={<><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={disabled||missing.length>0} onClick={()=>void save()}>{uiText(submitting?'保存并提交主单审批':order.governance?.status==='approved'?'保存变更草稿':'保存合同资料')}</Button></>}>
   {failure&&<Banner tone="bad" title={uiText(saved?'资料已保存，审批未提交':'资料未保存')}>{failure.includes('订单审批负责人')?<>{uiText('还没有可审批本单的订单审批人')}{' '}{session?.hasRole?.('owner','admin')||session?.hasPermission('users:admin')?<Button size="sm" onClick={()=>unsaved.guard(()=>{onClose();go('settings',undefined,{section:'approvals'});})}>{uiText('设置审批资格')}</Button>:uiText('请管理员在 设置 · 审批资格 中指定')}</>:failure}</Banner>}{missing.length>0&&<Banner tone="warn" title={uiText('提交审批前请补齐')}>{missing.join('、')}</Banner>}<FormGrid>
    <Field label={uiText("订单用途")}><Select aria-label={uiText("订单用途")} value={contract.kind} disabled={disabled||!!order.replacementSource||domesticOrder} onChange={e=>setContract(c=>{const kind=e.target.value as OrderGovernanceInput['kind'];if(kind===c.kind||(domesticOrder&&kind==='internal'))return c;const {internalSupply:_old,...rest}=c;return {...rest,kind,...(kind==='internal'?{paymentMethod:'OTHER' as const,depositPercent:0,preShipmentPercent:0,paymentNote:'',incoterm:'内部交接',deliveryPlace:''}:{paymentMethod:'TT' as const,depositPercent:null,preShipmentPercent:null,paymentNote:'',incoterm:'',deliveryPlace:''})};})} options={[{value:'external',label:'外部客户订单'},{value:'internal',label:'内部用途订单'}]}/></Field>
-   {contract.kind==='external'?<Field label={uiText("PO / 合同号")} required={requiredFields.includes('poNumber')}><TextInput aria-label={uiText("PO / 合同号")} value={contract.poNumber} onChange={e=>setContract(c=>({...c,poNumber:e.target.value}))}/></Field>:<InternalSupplyFields type={order.type} value={contract} members={members} onChange={setContract} disabled={disabled}/>}
+   {contract.kind==='external'?<Field label={uiText("PO / 合同号")} required={requiredFields.includes('poNumber')}><TextInput aria-label={uiText("PO / 合同号")} value={contract.poNumber} onChange={e=>setContract(c=>({...c,poNumber:e.target.value}))}/></Field>:<InternalSupplyFields type={order.type} value={contract} members={members} onChange={setContract} disabled={disabled} canEditMarkup={canEditMarkup}/>}
    {contract.kind==='external'&&!order.replacementSource&&<><Field label={uiText("付款条款")} required={requiredFields.includes('paymentNote')} full><OptionInput ariaLabel="付款条款" multiline options={CUSTOMER_PAYMENT_TERMS} value={contract.paymentNote} onChange={note=>setContract(c=>({...c,...paymentTermPatch(note)}))}/></Field><Field label={uiText("付款方式")}><Select aria-label={uiText("付款方式")} value={contract.paymentMethod} onChange={e=>setContract(c=>({...c,paymentMethod:e.target.value as OrderGovernanceInput['paymentMethod']}))} options={withCurrent(PAYMENT_METHODS,contract.paymentMethod)}/></Field><Field label={uiText("定金比例（%）")}><TextInput aria-label={uiText("定金比例（%）")} type="number" min="0" max="100" step="0.01" value={contract.depositPercent??''} onChange={e=>setContract(c=>({...c,depositPercent:e.target.value===''?null:Number(e.target.value)}))}/></Field>
    {contract.paymentMethod==='TT'&&<Field label={uiText("出运前累计收款（%）")} required={contract.kind==='external'&&!order.replacementSource}><TextInput aria-label={uiText("出运前累计收款（%）")} type="number" min="0" max="100" step="0.01" value={contract.preShipmentPercent??''} onChange={e=>setContract(c=>({...c,preShipmentPercent:e.target.value===''?null:Number(e.target.value)}))}/></Field>}</>}
    <Field label={uiText(contract.kind==='internal'?'交付方式':domesticOrder?'国内交付方式':'贸易术语')} required={requiredFields.includes('incoterm')}><OptionInput ariaLabel={contract.kind==='internal'?'交付方式':domesticOrder?'国内交付方式':'贸易术语'} strict={contract.kind==='external'&&!domesticOrder} options={contract.kind==='internal'||domesticOrder?INTERNAL_DELIVERY:INCOTERMS} value={contract.incoterm} onChange={incoterm=>setContract(c=>({...c,incoterm}))}/></Field><Field label={uiText(contract.kind==='internal'?'交付地点':domesticOrder?'交货地点':'指定地点 / 港口')} required={requiredFields.includes('deliveryPlace')}>{contract.kind==='external'&&!domesticOrder&&incotermPlaces(contract.incoterm).length?<OptionInput ariaLabel="指定地点 / 港口" options={incotermPlaces(contract.incoterm)} value={contract.deliveryPlace} onChange={deliveryPlace=>setContract(c=>({...c,deliveryPlace}))}/>:<TextInput aria-label={uiText(contract.kind==='internal'?'交付地点':domesticOrder?'交货地点':'指定地点 / 港口')} value={contract.deliveryPlace} onChange={e=>setContract(c=>({...c,deliveryPlace:e.target.value}))}/>}</Field>{order.type==='garment'&&<><Field label={uiText("数量口径")}><Select aria-label={uiText("数量口径")} value={contract.quantityBasis||''} placeholder={uiText("待核对")} onChange={e=>setContract(c=>({...c,quantityBasis:(e.target.value||undefined) as OrderGovernanceInput['quantityBasis']}))} options={[{value:'total',label:'按总量'},{value:'size',label:'按尺码'}]}/></Field>{contract.quantityBasis&&<Field label={uiText("数量依据")} required><TextInput aria-label={uiText("数量依据")} value={contract.quantityBasisNote||''} onChange={e=>setContract(c=>({...c,quantityBasisNote:e.target.value}))}/></Field>}</>}{!order.replacementSource&&<><Field label={uiText("溢装上限 %")}><TextInput aria-label={uiText("溢装上限 %")} readOnly={!!order.replacementSource} type="number" min="0" max="10" step="0.1" value={contract.overPercent??''} onChange={e=>setContract(c=>({...c,overPercent:e.target.value===''?null:Number(e.target.value)}))}/></Field><Field label={uiText("短装下限 %")}><TextInput aria-label={uiText("短装下限 %")} readOnly={!!order.replacementSource} type="number" min="0" max="10" step="0.1" value={contract.shortPercent??''} onChange={e=>setContract(c=>({...c,shortPercent:e.target.value===''?null:Number(e.target.value)}))}/></Field></>}{(order.replacementSource||contract.kind==='internal')&&<Field label={uiText(order.replacementSource?'补发约定':'交接约定')} required={requiredFields.includes('paymentNote')} full><TextArea aria-label={uiText(order.replacementSource?'补发约定':'交接约定')} readOnly={!!order.replacementSource} value={contract.paymentNote} onChange={e=>setContract(c=>({...c,paymentNote:e.target.value}))}/></Field>}
@@ -121,7 +129,7 @@ function editableLineSnapshot(line:MistOrderLine):OrderGovernanceLine{
  return{id:line.id,name:line.name,...(line.nameEn?{nameEn:line.nameEn}:{}),style:line.style,img:line.img,qty:line.qty,unit:line.unit,price:line.price,...(line.due?{due:line.due}:{}),...(line.note?{note:line.note}:{}),...(source.sourceProductId?{sourceProductId:source.sourceProductId}:{}),...(source.sourceDevId?{sourceDevId:source.sourceDevId}:{}),...(source.sourceVersionId?{sourceVersionId:source.sourceVersionId}:{}),...(source.breakdown?{breakdown:structuredClone(source.breakdown)}:{}),...(source.sampleGate?{sampleGate:structuredClone(source.sampleGate)}:{}),...(source.fulfillmentMode?{fulfillmentMode:source.fulfillmentMode,cmtIncludedItems:source.cmtIncludedItems}: {})};
 }
 function OrderLineDialog({order,line,lines,onClose}:{order:MistOrder;line:MistOrderLine|null;lines:MistOrderLine[];onClose:()=>void}){
- const workspace=useMistWorkspace(),toast=useToast();
+ const workspace=useMistWorkspace(),toast=useToast(),session=useOptionalMistSession(),canEditMarkup=!!session?.hasPermission('sensitive:profit');
  const [fulfillment,setFulfillment]=React.useState<FulfillmentFields>({});
  const [sampleGate,setSampleGate]=React.useState<OrderLineSampleGate>({});
  const [values,setValues]=React.useState({quantity:'',price:'',nameEn:'',due:'',note:'',reason:''}),[breakdown,setBreakdown]=React.useState<OrderLineBreakdown|undefined>(),[initialSnapshot,setInitialSnapshot]=React.useState<string|null>(null),[failure,setFailure]=React.useState(''),[busy,setBusy]=React.useState(false);
@@ -155,7 +163,8 @@ function OrderLineDialog({order,line,lines,onClose}:{order:MistOrder;line:MistOr
   const ticket=generation.current;lock.current=true;setBusy(true);setFailure('');
   unsaved.release();
   try{
-   await workspace.run({type:'order.governance.saveDraft',payload:{orderId:order.id,input:proposal?.contract||current.governance?.contract||createOrderGovernance({id:()=>'',now:'',actorName:''}).contract,lines:baseLines.map(item=>{if(item.id!==line.id)return item;const {breakdown:_old,nameEn:_name,due:_due,note:_note,sampleGate:_oldGate,...rest}=item;const nameEn=values.nameEn.trim(),lineDue=values.due.trim(),lineNote=values.note.trim(),normalizedGate=normalizeOrderLineSampleGate(order.type,sampleGate);return {...rest,...(nameEn?{nameEn}:item.nameEn?{nameEn:''}:{}),...(lineDue?{due:lineDue}:{}),...(lineNote?{note:lineNote}:{}),qty:quantity,price,...(order.type==='garment'?fulfillment:{}),...(breakdown?{breakdown}:{}),...(normalizedGate?{sampleGate:normalizedGate}:{})};}),...(proposal?{orderPatch:proposal.orderPatch}:{}),...(approved?{reason:values.reason}:{})}},{expectedRevision:checked.revision});
+   const safeInput=stripHiddenMarkupFromContract(proposal?.contract||current.governance?.contract||createOrderGovernance({id:()=>'',now:'',actorName:''}).contract,canEditMarkup);
+   await workspace.run({type:'order.governance.saveDraft',payload:{orderId:order.id,input:safeInput,lines:baseLines.map(item=>{if(item.id!==line.id)return item;const {breakdown:_old,nameEn:_name,due:_due,note:_note,sampleGate:_oldGate,...rest}=item;const nameEn=values.nameEn.trim(),lineDue=values.due.trim(),lineNote=values.note.trim(),normalizedGate=normalizeOrderLineSampleGate(order.type,sampleGate);return {...rest,...(nameEn?{nameEn}:item.nameEn?{nameEn:''}:{}),...(lineDue?{due:lineDue}:{}),...(lineNote?{note:lineNote}:{}),qty:quantity,price,...(order.type==='garment'?fulfillment:{}),...(breakdown?{breakdown}:{}),...(normalizedGate?{sampleGate:normalizedGate}:{})};}),...(proposal?{orderPatch:proposal.orderPatch}:{}),...(approved?{reason:values.reason}:{})}},{expectedRevision:checked.revision});
    if(live.current&&ticket===generation.current){toast(approved?'条目变更草稿已保存，原批准内容继续生效':'订单条目已保存');onClose();}
   }catch(error){if(live.current&&ticket===generation.current){unsaved.restore();const message=error instanceof Error?error.message:'条目未保存，请重试';setFailure(message);workspace.dismissError?.(message);}}
   finally{if(live.current&&ticket===generation.current){lock.current=false;setBusy(false);}}
@@ -193,7 +202,7 @@ const formatOrderQtyWithUnit = (qty: number, unit: string | undefined): string =
 };
 const KNOWN_INCOTERM_VALUES = new Set([...INTERNAL_DELIVERY, ...INCOTERMS].map(option => option.value));
 type OrderChangeRow={id:string;label:string;before:string;after:string};
-function orderChangeRows(governance:OrderGovernanceFields|undefined,files:ReadonlyArray<{id:string;name:string}>,state?:import('../../../../server/src/shared/mistWorkspace').MistState|null):OrderChangeRow[]{
+function orderChangeRows(governance:OrderGovernanceFields|undefined,files:ReadonlyArray<{id:string;name:string}>,state?:import('../../../../server/src/shared/mistWorkspace').MistState|null,profitHidden=false):OrderChangeRow[]{
  const before=governance?.approvedSnapshot,after=governance?.changeDraft;if(!before||!after)return[];
  const rows:OrderChangeRow[]=[];
  const add=(id:string,label:string,oldValue:string,newValue:string,changed=oldValue!==newValue)=>{if(changed)rows.push({id,label,before:oldValue||'—',after:newValue||'—'});};
@@ -228,8 +237,10 @@ function orderChangeRows(governance:OrderGovernanceFields|undefined,files:Readon
  add('kind',uiText('订单用途'),purpose(before.contract.kind),purpose(after.contract.kind));
  add('internal-purpose',uiText('内部用途'),before.contract.internalPurpose,after.contract.internalPurpose);
  add('receiver',uiText('接收团队 / 负责人'),before.contract.receiver,after.contract.receiver,before.contract.receiver!==after.contract.receiver||before.contract.internalSupply?.receiverId!==after.contract.internalSupply?.receiverId);
- const markup=(value:number|undefined)=>value==null?uiText('未配置'):value+'%';
- add('internal-markup',uiText('内部加价比例'),markup(before.contract.internalSupply?.markupPercent),markup(after.contract.internalSupply?.markupPercent));
+ if(!profitHidden){
+  const markup=(value:number|undefined)=>value==null?uiText('未配置'):value+'%';
+  add('internal-markup',uiText('内部加价比例'),markup(before.contract.internalSupply?.markupPercent),markup(after.contract.internalSupply?.markupPercent));
+ }
  add('po',uiText('PO / 合同号'),before.contract.poNumber,after.contract.poNumber);
  const oldFiles=before.contract.confirmationFileIds,newFiles=after.contract.confirmationFileIds,fileNames=(ids:string[])=>ids.map(id=>files.find(file=>file.id===id)?.name||uiText('附件不可用')).join(interfaceLocale()==='en-US'?', ':'、');
  add('files',uiText('合同附件'),fileNames(oldFiles),fileNames(newFiles),[...oldFiles].sort().join('|')!==[...newFiles].sort().join('|'));
@@ -275,6 +286,7 @@ export function OrderDetailPage() {
   usePendingRecoveryClaim(!!pending);
   const session = useOptionalMistSession(),members=workspaceMembers(workspace.workspace,state,session?.user);
   const canWriteOrders=!!session?.hasPermission('orders:write');
+  const canViewProfit=!!session?.hasPermission('sensitive:profit');
   const canOpenView=(view:View)=>!!session?.canAccessView?.(view);
   const canReadShipping=canOpenView('shipments' as View);
   const canReadDocumentCenter=canOpenView('document-center' as View);
@@ -292,7 +304,7 @@ export function OrderDetailPage() {
   const teams = useTeamOrigins('order', route.id ?? '');
   const lines = (state?.orderLines ?? []).filter(line => line.orderId === order?.id);
   const governance=(order as (MistOrder&{governance?:OrderGovernanceFields})|undefined)?.governance;
-  const changeRows=orderChangeRows(governance,state?.files||[],state);
+  const changeRows=orderChangeRows(governance,state?.files||[],state,!canViewProfit);
   const approved=governance?.status==='approved';
   const internal=governance?.contract.kind==='internal';
   const locked=!!order&&orderLocked(order as MistOrder&{governance?:OrderGovernanceFields});
@@ -429,7 +441,7 @@ export function OrderDetailPage() {
     if(typeof revision!=='number'||!Number.isSafeInteger(revision)){setFailure('订单资料不可用，请重新打开后核对');return;}
     const command:Parameters<typeof run>[0]=approved&&!governance?.changeDraft&&edit.season===order.season&&edit.due===order.due&&(edit.orderDate||'')===(order.orderDate||'')
       ?{type:'order.update',payload:{orderId:order.id,ownerId:edit.ownerId}}
-      :{type:'order.governance.saveDraft',payload:{orderId:order.id,input:governance?.changeDraft?.contract||governance?.contract||createOrderGovernance({id:()=>'',now:'',actorName:''}).contract,...(governance?.changeDraft?{lines:governance.changeDraft.lines}:{}),orderPatch:{...governance?.changeDraft?.orderPatch,season:edit.season,due:edit.due,orderDate:edit.orderDate,ownerId:edit.ownerId},...(approved?{reason:edit.reason}:{})}};
+      :{type:'order.governance.saveDraft',payload:{orderId:order.id,input:stripHiddenMarkupFromContract(governance?.changeDraft?.contract||governance?.contract||createOrderGovernance({id:()=>'',now:'',actorName:''}).contract,canViewProfit),...(governance?.changeDraft?{lines:governance.changeDraft.lines}:{}),orderPatch:{...governance?.changeDraft?.orderPatch,season:edit.season,due:edit.due,orderDate:edit.orderDate,ownerId:edit.ownerId},...(approved?{reason:edit.reason}:{})}};
     editUnsaved.release();
     void act(command,()=>{closeEdit();toast(approved?'变更草稿已保存，原批准内容继续生效':'订单资料已保存');},{expectedRevision:revision},()=>{editUnsaved.restore();});
   };

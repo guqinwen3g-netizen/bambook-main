@@ -711,3 +711,124 @@ it('W147 N2: resets RegisterExpense picked/manual and voiding/paying fields back
   await act(async () => { resolvePay({ revision: 3, result: { id: 'pay-n2' } }); });
   expect(queryByRole(document.body, 'dialog', { name: '转应付 FY-2026-0001' })).toBeNull();
 });
+
+it('W177: marks internal supply markup hidden and avoids silent inflated margins when profitHidden is true', async () => {
+  state.orders.push(
+    {
+      id: 'int-fab-src',
+      code: 'SO-F-INT-1',
+      customer: '成衣 / 接收人',
+      currency: 'CNY',
+      amount: 1000,
+      governance: {
+        status: 'approved',
+        contract: { kind: 'internal', internalSupply: { group: 'garment', receiverId: 'u-recv' } },
+      },
+    } as any,
+    {
+      id: 'gar-recv',
+      code: 'SO-G-RECV-1',
+      customer: '客户乙',
+      currency: 'CNY',
+      amount: 5000,
+      governance: { status: 'approved', contract: { kind: 'external' } },
+    } as any,
+  );
+  state.internalFabricAllocations = [
+    {
+      id: 'alloc-1',
+      orderId: 'gar-recv',
+      lineId: 'gl-1',
+      fabricOrderId: 'int-fab-src',
+      fabricLineId: 'fl-1',
+      metres: '50',
+      status: 'active',
+      revision: 1,
+      updatedAt: ctx.now,
+      updatedBy: 'u-1',
+      updatedByName: '业务',
+      history: [],
+    },
+  ] as any;
+  state.fulfillment.purchases.push(
+    {
+      id: 'po-fab-src',
+      code: 'PO-F-SRC',
+      orderId: 'int-fab-src',
+      supplier: '面料厂',
+      state: 'approved',
+      quantity: 50,
+      price: 20,
+      currency: 'CNY',
+      kind: 'material',
+      domain: 'fabric',
+    } as any,
+    {
+      id: 'po-gar-cmt',
+      code: 'PO-G-CMT',
+      orderId: 'gar-recv',
+      supplier: '成衣厂',
+      state: 'approved',
+      quantity: 100,
+      price: 15,
+      currency: 'CNY',
+      kind: 'processing',
+      domain: 'garment',
+    } as any,
+  );
+
+  act(() => root.unmount());
+  root = createRoot(host);
+  act(() =>
+    root.render(
+      <MistRoot>
+        <ToastProvider>
+          <OrderActualCostPanel state={state} asOf="2026-10-18" canWrite={false} busy={false} run={run} profitHidden />
+        </ToastProvider>
+      </MistRoot>,
+    ),
+  );
+
+  // Banner and summary StatCard must indicate markup is hidden rather than silently displaying inflated margin
+  expect(host.querySelector('[data-internal-markup-hidden]')?.textContent).toContain('内部加成率：已隐藏');
+  const marginStat = [...host.querySelectorAll('.mist-stat')].find(n => n.textContent?.includes('实际毛利'));
+  expect(marginStat?.textContent).toContain('已隐藏');
+
+  // Affected garment order row hides margin & rate in table and drawer
+  const table = getByRole(host, 'table', { name: '订单实际核算' });
+  const headers = [...table.querySelectorAll('[role="columnheader"]')].map(h => h.textContent);
+  const garRow = [...table.querySelectorAll('[role="row"]')].find(r => r.textContent?.includes('SO-G-RECV-1'))!;
+  const garCells = garRow.querySelectorAll('[role="cell"],[role="gridcell"]');
+  expect(garCells[headers.findIndex(h => h?.includes('实际毛利'))]!.textContent).toBe('已隐藏');
+  expect(garCells[headers.indexOf('毛利率')]!.textContent).toBe('已隐藏');
+
+  await click(garRow);
+  const garDetail = document.querySelector('[data-order-cost-detail="gar-recv"]') as HTMLElement;
+  expect(garDetail.textContent).toContain('内部加成率');
+  expect(garDetail.textContent).toContain('已隐藏');
+
+  // Internal supply source order drawer shows 内部加成率: 已隐藏 instead of silently dropping internalSale
+  await act(async () => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+  const fabRow = [...table.querySelectorAll('[role="row"]')].find(r => r.textContent?.includes('SO-F-INT-1'))!;
+  await click(fabRow);
+  const fabDetail = document.querySelector('[data-order-cost-detail="int-fab-src"]') as HTMLElement;
+  expect(fabDetail.textContent).toContain('内部加成率');
+  expect(fabDetail.textContent).toContain('已隐藏');
+
+  // Authorized viewer (profitHidden=false) sees no hidden banner and sees numeric markup/margin
+  act(() => root.unmount());
+  root = createRoot(host);
+  state.orders.find(o => o.id === 'int-fab-src')!.governance!.contract.internalSupply!.markupPercent = 10;
+  act(() =>
+    root.render(
+      <MistRoot>
+        <ToastProvider>
+          <OrderActualCostPanel state={state} asOf="2026-10-18" canWrite={false} busy={false} run={run} profitHidden={false} />
+        </ToastProvider>
+      </MistRoot>,
+    ),
+  );
+  expect(host.querySelector('[data-internal-markup-hidden]')).toBeNull();
+  const authMarginStat = [...host.querySelectorAll('.mist-stat')].find(n => n.textContent?.includes('实际毛利'));
+  expect(authMarginStat?.textContent).not.toContain('已隐藏');
+});
