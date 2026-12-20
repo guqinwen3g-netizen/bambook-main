@@ -777,7 +777,6 @@ it('W121: translates AdminAccounts success/decision toasts and AdminRoles toasts
     });
     api.listRoles.mockResolvedValue({ roles: [{ id: 'role-sales@c1', name: 'Sales', permissions: ['orders:read'], isSystem: false }] });
     api.createRole.mockResolvedValueOnce({ role: { id: 'role-new', name: 'Merchandiser', permissions: ['orders:read'], isSystem: false } });
-    api.updateRolePermissions.mockResolvedValueOnce({ ok: true });
     root = createRoot(host);
     await act(async () => root.render(<MistRoot><ToastProvider><AdminRoles /></ToastProvider></MistRoot>));
 
@@ -789,6 +788,25 @@ it('W121: translates AdminAccounts success/decision toasts and AdminRoles toasts
     await act(async () => [...document.querySelectorAll('button')].find(b => b.textContent?.includes('Create role'))!.click());
     expect(mockCtx.toasts).toHaveLength(1);
     expect(mockCtx.toasts[0][0]).toBe('Created role "Merchandiser". You can assign it to members under Accounts.');
+    expect(mockCtx.toasts[0][0]).not.toMatch(/[\u4e00-\u9fff]/);
+
+    // Grant access success toast in AdminAccounts (en-US, zero CJK)
+    act(() => root.unmount());
+    mockCtx.companyId = undefined;
+    mockCtx.workspace = {
+      workspace: { id: 'w-en', name: 'Demo Co', ownerId: 'owner', access: { canManageMembers: true } },
+      state: { members: [], memberGroups: [] },
+      changeMember: vi.fn().mockResolvedValue({}),
+      run: undefined,
+    };
+    root = createRoot(host);
+    await act(async () => root.render(<MistRoot><ToastProvider><AdminAccounts /></ToastProvider></MistRoot>));
+    mockCtx.toasts = [];
+    const aliceRow = [...host.querySelectorAll<HTMLElement>('[role="row"]')].find(el => el.textContent?.includes('Alice'))!;
+    await act(async () => aliceRow.click());
+    await act(async () => button('Grant access').click());
+    expect(mockCtx.toasts).toHaveLength(1);
+    expect(mockCtx.toasts[0][0]).toBe('Granted access to this company');
     expect(mockCtx.toasts[0][0]).not.toMatch(/[\u4e00-\u9fff]/);
   } finally {
     await act(async () => { setInterfaceLanguage('zh-CN'); });

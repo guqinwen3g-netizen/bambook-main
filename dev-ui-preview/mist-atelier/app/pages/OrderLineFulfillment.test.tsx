@@ -92,6 +92,30 @@ it('W121: translates units with uiUnit in en-US and avoids dangling spaces for e
     expect(host.textContent).toContain('Close based on departed 120');
     expect(host.textContent).not.toContain('Close based on departed 120 ');
     expect(item.line.unit).toBe('项');
+
+    // 4) Approved overShips quota with empty displayUnit ('项') in en-US and with '项' in zh-CN
+    const overApproved = buildFixture('项', 120, 80);
+    (overApproved.line as any).overShips = [
+      { id: 'os-1', status: 'approved', quantity: 120, max: 105, excess: 15, reason: 'Buyer approved', requesterName: 'Alice' },
+    ];
+    await act(async () => root.render(<MistRoot><ToastProvider><OrderLineFulfillment state={overApproved.state} order={overApproved.order} line={overApproved.line} go={vi.fn()} /></ToastProvider></MistRoot>));
+    const overElEn = host.querySelector('[data-line-overship-approved]')?.textContent;
+    expect(overElEn).toBe('Total available to ship 120 (exceeds overfill limit 15)');
+    expect(overElEn).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(overElEn).not.toContain('  ');
+
+    // 5) Same approved overShips with '件' -> 'pcs' in en-US
+    const overApprovedPcs = buildFixture('件', 120, 80);
+    (overApprovedPcs.line as any).overShips = [
+      { id: 'os-2', status: 'approved', quantity: 120, max: 105, excess: 15, reason: 'Buyer approved', requesterName: 'Alice' },
+    ];
+    await act(async () => root.render(<MistRoot><ToastProvider><OrderLineFulfillment state={overApprovedPcs.state} order={overApprovedPcs.order} line={overApprovedPcs.line} go={vi.fn()} /></ToastProvider></MistRoot>));
+    expect(host.querySelector('[data-line-overship-approved]')?.textContent).toBe('Total available to ship 120 pcs (exceeds overfill limit 15 pcs)');
+
+    // 6) In zh-CN, approved overShips keeps full Chinese wording and unit with zero extra spaces
+    setInterfaceLanguage('zh-CN');
+    await act(async () => root.render(<MistRoot><ToastProvider><OrderLineFulfillment state={overApproved.state} order={overApproved.order} line={overApproved.line} go={vi.fn()} /></ToastProvider></MistRoot>));
+    expect(host.querySelector('[data-line-overship-approved]')?.textContent).toBe('累计可出 120 项（超出溢装上限 15 项）');
   } finally {
     setInterfaceLanguage('zh-CN');
   }

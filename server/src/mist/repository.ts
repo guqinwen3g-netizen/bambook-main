@@ -1562,7 +1562,7 @@ export class MistRepository {
       if(source.attachmentOrigins?.length) await this.assertTaskAttachmentOrigins(db,row,actor,source,visible);
       if(source.attachments?.length){
         const privacy=this.filePrivacy(row);
-        if(source.attachments.some(file=>!file.sha256 || restrictedUploadContent(row.state,actor,fileOwner(row),privacy,file.sha256,file.size)))return;
+        if(source.attachments.some(file=>!file.sha256 || !/^[a-f0-9]{64}$/.test(file.sha256) || file.storageKey!==`${row.id}/${file.id}` || restrictedUploadContent(row.state,actor,fileOwner(row),privacy,file.sha256,file.size)))return;
       }
       return source;
     } catch(error) {
