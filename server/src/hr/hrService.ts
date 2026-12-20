@@ -330,6 +330,7 @@ export function createHrService(prisma: PrismaClient) {
         position: true,
       },
       orderBy: { employeeNo: 'asc' },
+      take: 500,
     });
     let rows = profiles.map(profileView);
     if (query.q) {
@@ -715,7 +716,7 @@ export function createHrService(prisma: PrismaClient) {
     }
     if (query.date) where.date = query.date;
     if (query.status) where.status = query.status;
-    const rows = await db.attendanceRecord.findMany({ where, orderBy: [{ date: 'desc' }, { userId: 'asc' }] });
+    const rows = await db.attendanceRecord.findMany({ where, orderBy: [{ date: 'desc' }, { userId: 'asc' }], take: 1000 });
     // 补充员工姓名
     const userIds = [...new Set(rows.map((r: any) => r.userId))] as string[];
     const users = await db.userAccount.findMany({ where: { id: { in: userIds } } });
@@ -877,7 +878,7 @@ export function createHrService(prisma: PrismaClient) {
     const where: any = { deletedAt: null };
     if (query.userId) where.userId = query.userId;
     if (query.status) where.status = query.status;
-    const rows = await db.leaveRequest.findMany({ where, orderBy: { createdAt: 'desc' } });
+    const rows = await db.leaveRequest.findMany({ where, orderBy: { createdAt: 'desc' }, take: 500 });
     const userIds = [...new Set(rows.flatMap((r: any) => [r.userId, r.approverId]).filter(Boolean))] as string[];
     const users = await db.userAccount.findMany({ where: { id: { in: userIds } } });
     const nameOf = new Map(users.map((u: any) => [u.id, u.displayName]));
@@ -1085,7 +1086,7 @@ export function createHrService(prisma: PrismaClient) {
   }
 
   async function listPayrollRuns() {
-    return db.payrollRun.findMany({ orderBy: { period: 'desc' } });
+    return db.payrollRun.findMany({ orderBy: { period: 'desc' }, take: 200 });
   }
 
   async function getPayrollRun(runId: string) {
@@ -1145,6 +1146,7 @@ export function createHrService(prisma: PrismaClient) {
     const cycles = await db.performanceCycle.findMany({
       orderBy: { period: 'desc' },
       include: { reviews: true },
+      take: 100,
     });
     return cycles.map((c: any) => ({
       ...c,
@@ -1234,7 +1236,7 @@ export function createHrService(prisma: PrismaClient) {
     if (query.cycleId) where.cycleId = query.cycleId;
     if (query.userId) where.userId = query.userId;
     if (query.status) where.status = query.status;
-    const rows = await db.performanceReview.findMany({ where, orderBy: { createdAt: 'desc' } });
+    const rows = await db.performanceReview.findMany({ where, orderBy: { createdAt: 'desc' }, take: 500 });
     const userIds = [...new Set(rows.flatMap((r: any) => [r.userId, r.reviewerId]).filter(Boolean))] as string[];
     const users = await db.userAccount.findMany({ where: { id: { in: userIds } } });
     const nameOf = new Map(users.map((u: any) => [u.id, u.displayName]));
@@ -1309,6 +1311,7 @@ export function createHrService(prisma: PrismaClient) {
       where,
       include: { enrollments: true },
       orderBy: { createdAt: 'desc' },
+      take: 200,
     });
     return courses.map((c: any) => ({
       ...c,
@@ -1378,7 +1381,7 @@ export function createHrService(prisma: PrismaClient) {
     const where: any = {};
     if (query.courseId) where.courseId = query.courseId;
     if (query.userId) where.userId = query.userId;
-    const rows = await db.trainingEnrollment.findMany({ where, orderBy: { createdAt: 'desc' } });
+    const rows = await db.trainingEnrollment.findMany({ where, orderBy: { createdAt: 'desc' }, take: 500 });
     const userIds = [...new Set(rows.map((r: any) => r.userId))] as string[];
     const users = await db.userAccount.findMany({ where: { id: { in: userIds } } });
     const nameOf = new Map(users.map((u: any) => [u.id, u.displayName]));

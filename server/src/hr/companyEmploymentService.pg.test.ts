@@ -238,21 +238,23 @@ describe.skipIf(!url)('company employment lifecycle on PostgreSQL', () => {
       expect(await db.team.findUniqueOrThrow({ where: { id: tb } })).toEqual(otherTeam);
       expect((await db.team.findUniqueOrThrow({ where: { id: teamId } })).deletedAt).not.toBeNull();
       const ownGrants = await call('get', '/teams/' + teamId + '/grants'), foreignGrants = await call('get', '/teams/' + tb + '/grants');
-      // The SaaS surface deliberately keeps standalone legacy grant endpoints closed.
-      expect(ownGrants.status).toBe(403);
-      expect(foreignGrants.status).toBe(403);
+      // Company-scoped grant audit reads are allowed only for teams belonging to the current company.
+      expect(ownGrants.status).toBe(200);
+      expect(ownGrants.body.grants.map((g: any) => g.id).sort()).toEqual([historical, own].sort());
+      expect(foreignGrants.status).toBe(404);
       expect((await request(app)[method]('/api/hr' + path).set('Authorization', 'Bearer ' + tokens[a]).send({})).status).toBe(409);
     } finally {
       await db.teamDataGrant.deleteMany({ where: { id: { in: [own, foreign, historical] } } });
       await db.team.delete({ where: { id: teamId } });
     }
   });
-  it('keeps grant creation and deletion unavailable through the HR company adapter', async () => {
+  it('keeps grant creation and deletion unavailable through the HR company adapter while scoping findMany', async () => {
     const scoped = companyHrClient(db), before = await db.teamDataGrant.findMany({ where: { teamId: ta } });
     await runWithCompanyContext(a, async () => {
       await expect(scoped.teamDataGrant.create({ data: { teamId: ta, entityType: 'relation', entityId: 'unreviewed', grantedBy: owner } })).rejects.toMatchObject({ code: 'TENANT_ROUTE_UNAVAILABLE' });
       await expect(scoped.teamDataGrant.deleteMany({ where: { teamId: ta } })).rejects.toMatchObject({ code: 'TENANT_ROUTE_UNAVAILABLE' });
-      await expect(scoped.teamDataGrant.findMany({ where: { teamId: ta } })).rejects.toMatchObject({ code: 'TENANT_ROUTE_UNAVAILABLE' });
+      expect(await scoped.teamDataGrant.findMany({ where: { teamId: ta } })).toEqual(before);
+      expect(await scoped.teamDataGrant.findMany({ where: { teamId: tb } })).toEqual([]);
     });
     expect(await db.teamDataGrant.findMany({ where: { teamId: ta } })).toEqual(before);
   });

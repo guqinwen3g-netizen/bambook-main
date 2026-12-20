@@ -6,6 +6,7 @@ import { addExistingTeamMember, listTeamMemberCandidates } from './teamMembershi
 import { departmentBusinessAttributes } from './departmentBusinessAttributes';
 import { PrismaClient,type Prisma,type Department } from '@prisma/client';
 import { extractActorFromRequest } from '../auth/middleware';
+import { currentCompanyId } from '../auth/requestCompanyContext';
 import { requirePermission } from '../auth/permissionGuard';
 import { hasScope } from '../auth/permissionService';
 import { createModuleAuthGuard } from '../auth/moduleGuard';
@@ -39,6 +40,65 @@ function pickChangedFields(body: unknown, allowedFields: readonly string[]): str
 
 function genId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function asOptionalQueryString(
+  value: unknown,
+  label: string,
+  maxLen = 200,
+): { ok: true; value: string | undefined } | { ok: false; message: string } {
+  if (value === undefined) return { ok: true, value: undefined };
+  if (typeof value !== 'string') {
+    return { ok: false, message: `${label} 参数须为文本。` };
+  }
+  if (value.length > maxLen) {
+    return { ok: false, message: `${label} 参数长度不能超过 ${maxLen} 个字符。` };
+  }
+  return { ok: true, value: value === '' ? undefined : value };
+}
+
+function parseOptionalQueryStrings<const K extends string>(
+  query: Record<string, unknown>,
+  keys: readonly K[],
+  maxLen = 200,
+): { ok: true; values: Record<K, string | undefined> } | { ok: false; message: string } {
+  const values = {} as Record<K, string | undefined>;
+  for (const key of keys) {
+    const parsed = asOptionalQueryString(query[key], key, maxLen);
+    if (!parsed.ok) return parsed;
+    values[key] = parsed.value;
+  }
+  return { ok: true, values };
+}
+
+function parseOptionalPositiveIntQuery(
+  value: unknown,
+  label: string,
+): { ok: true; value: number | undefined } | { ok: false; message: string } {
+  if (value === undefined || value === '') return { ok: true, value: undefined };
+  if (typeof value !== 'string' || !/^\d+$/.test(value.trim())) {
+    return { ok: false, message: `${label} 须为正整数。` };
+  }
+  const n = Number(value.trim());
+  if (!Number.isSafeInteger(n) || n < 1) {
+    return { ok: false, message: `${label} 须为正整数。` };
+  }
+  return { ok: true, value: n };
+}
+
+function validateOptionalLeaderId(
+  leaderId: unknown,
+): { ok: true; value: string | null | undefined } | { ok: false; message: string } {
+  if (leaderId === undefined) return { ok: true, value: undefined };
+  if (leaderId === null) return { ok: true, value: null };
+  if (typeof leaderId !== 'string') {
+    return { ok: false, message: '负责人 ID 须为文本。' };
+  }
+  const trimmed = leaderId.trim();
+  if (trimmed.length > 200) {
+    return { ok: false, message: '负责人 ID 长度不能超过 200 个字符。' };
+  }
+  return { ok: true, value: trimmed || null };
 }
 
 export function createHRRouter(options: HRRouterOptions) {
@@ -93,7 +153,7 @@ export function createHRRouter(options: HRRouterOptions) {
       const department = await createOrganizationDepartment(prisma, req.body || {},{...departmentAuthority(req),audit:departmentAudit(req,'create')});
       res.json({ ok: true, department });
     } catch (error) {
-      if (error instanceof OrganizationError) return res.status(error.status).json({ ok: false, error: 'VALIDATION_FAILED', message: error.message });
+      if (error instanceof OrganizationError) return res.status(error.status).json({ ok: false, error: error.code || 'VALIDATION_FAILED', message: error.message });
       const result = safeRouteError(error, { fallbackCode: 'HR_DEPARTMENT_CREATE_FAILED' });
       res.status(result.status).json({ ok: false, error: result.code, message: result.message });
     }
@@ -155,6 +215,7 @@ export function createHRRouter(options: HRRouterOptions) {
             companyMembers: { where: { companyId }, select: { status: true } },
           },
           orderBy: { createdAt: 'desc' },
+          take: 500,
         });
         rawPeople = companyPeople.map(u => {
           const sortedRoles = [...u.roles].sort((a, b) =>
@@ -180,6 +241,7 @@ export function createHRRouter(options: HRRouterOptions) {
             primaryDepartment: true,
           },
           orderBy: { createdAt: 'desc' },
+          take: 500,
         });
       }
       const users = rawPeople.filter(u => {
@@ -248,6 +310,7 @@ export function createHRRouter(options: HRRouterOptions) {
           members: true,
         },
         orderBy: { createdAt: 'desc' },
+        take: 500,
       });
       const activeMemberUserIds = [...new Set(teams.flatMap(t => t.members.filter(m => !m.leftAt).map(m => m.userId)))];
       // companyHrClient 自动按当前公司 active 成员过滤 userAccount，与 /teams/mine 口径一致。
@@ -322,6 +385,10 @@ export function createHRRouter(options: HRRouterOptions) {
       if (!fieldCheck.ok) {
         return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: fieldCheck.message });
       }
+      const leaderCheck = validateOptionalLeaderId(leaderId);
+      if (!leaderCheck.ok) {
+        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: leaderCheck.message });
+      }
       if (!(await isAssignableDepartment(departmentId))) {
         return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请选择所属部门，不能直接归属公司。' });
       }
@@ -330,7 +397,7 @@ export function createHRRouter(options: HRRouterOptions) {
           id: genId('team'),
           name: fieldCheck.normalizedName!,
           description: fieldCheck.normalizedDescription ?? null,
-          leaderId: leaderId || null,
+          leaderId: leaderCheck.value ?? null,
           departmentId: departmentId || null,
         },
       });
@@ -393,6 +460,10 @@ export function createHRRouter(options: HRRouterOptions) {
       if (!fieldCheck.ok) {
         return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: fieldCheck.message });
       }
+      const leaderCheck = validateOptionalLeaderId(leaderId);
+      if (!leaderCheck.ok) {
+        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: leaderCheck.message });
+      }
       const normalizedName = fieldCheck.normalizedName;
       const existing = await prisma.team.findFirst({ where: { id }, select: { id: true, status: true, deletedAt: true, updatedAt: true } });
       if (!existing) {
@@ -422,7 +493,7 @@ export function createHRRouter(options: HRRouterOptions) {
         data: {
           ...(normalizedName !== undefined && { name: normalizedName }),
           ...(fieldCheck.normalizedDescription !== undefined && { description: fieldCheck.normalizedDescription }),
-          ...(leaderId !== undefined && { leaderId: leaderId || null }),
+          ...(leaderCheck.value !== undefined && { leaderId: leaderCheck.value }),
           ...(departmentId !== undefined && { departmentId: departmentId || null }),
           ...(normalizedStatus !== undefined && { status: normalizedStatus }),
           ...(existingUpdatedAt ? { updatedAt: new Date(Math.max(Date.now(), existingUpdatedAt.getTime() + 1)) } : {}),
@@ -511,8 +582,35 @@ export function createHRRouter(options: HRRouterOptions) {
   // 组内授权列表（含已撤销，审计视图，分页）
   router.get('/teams/:id/grants', async (req: Request, res: Response) => {
     try {
-      const activeOnly = req.query.activeOnly === 'true';
-      const grants = await teamShareSvc.listTeamGrants(req.params.id, activeOnly);
+      const actor = extractActorFromRequest(req);
+      const ctxCompanyId = currentCompanyId();
+      const companyId = ctxCompanyId !== undefined ? ctxCompanyId : actor?.companyId;
+      if ((requireAuth && !companyId) || companyId === null || (typeof companyId === 'string' && !companyId.trim())) {
+        return res.status(403).json({ ok: false, error: 'TENANT_ROUTE_UNAVAILABLE', message: '当前会话未绑定公司，无法访问小组授权数据。' });
+      }
+      const activeOnlyParam = asOptionalQueryString(req.query.activeOnly, 'activeOnly', 16);
+      if (!activeOnlyParam.ok) {
+        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: activeOnlyParam.message });
+      }
+      if (activeOnlyParam.value !== undefined && activeOnlyParam.value !== 'true' && activeOnlyParam.value !== 'false') {
+        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: 'activeOnly 参数仅支持 true 或 false。' });
+      }
+      const limitParam = parseOptionalPositiveIntQuery(req.query.limit, 'limit');
+      if (!limitParam.ok) {
+        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: limitParam.message });
+      }
+      const team = await prisma.team.findFirst({
+        where: { id: req.params.id },
+        select: { id: true },
+      });
+      if (!team) {
+        return res.status(404).json({ ok: false, error: 'TEAM_NOT_FOUND', message: '小组不存在。' });
+      }
+      const activeOnly = activeOnlyParam.value === 'true';
+      const grants = await teamShareSvc.listTeamGrants(req.params.id, activeOnly, {
+        companyId: companyId || undefined,
+        limit: limitParam.value,
+      });
       res.json({ ok: true, grants });
     } catch (err: any) {
       const r = safeRouteError(err, { fallbackCode: 'HR_TEAM_GRANTS_FETCH_FAILED' });
@@ -524,6 +622,12 @@ export function createHRRouter(options: HRRouterOptions) {
   // → 关联客户 + 派生订单 + 金额/状态统计。纯展示层聚合，不动任何权限接口。
   router.get('/teams/:id/overview', async (req: Request, res: Response) => {
     try {
+      const actor = extractActorFromRequest(req);
+      const ctxCompanyId = currentCompanyId();
+      const companyId = ctxCompanyId !== undefined ? ctxCompanyId : actor?.companyId;
+      if ((requireAuth && !companyId) || companyId === null || (typeof companyId === 'string' && !companyId.trim())) {
+        return res.status(403).json({ ok: false, error: 'TENANT_ROUTE_UNAVAILABLE', message: '当前会话未绑定公司，无法访问小组经营概况。' });
+      }
       const teamId = req.params.id;
       const team = await prisma.team.findFirst({
         where: { id: teamId, status: 'active', deletedAt: null },
@@ -531,12 +635,17 @@ export function createHRRouter(options: HRRouterOptions) {
       });
       if (!team) return res.status(404).json({ ok: false, error: 'TEAM_NOT_FOUND', message: '小组不存在、已停用或已解散' });
 
-      const grants = await teamShareSvc.listTeamGrants(teamId, true); // 仅生效授权
+      const grants = await teamShareSvc.listTeamGrants(teamId, true, {
+        companyId: companyId || undefined,
+        limit: 500,
+      }); // 仅生效授权
       const relationIds = grants.filter(g => g.entityType === 'relation').map(g => g.entityId);
       const relations = relationIds.length > 0
         ? await prisma.relation.findMany({
             where: { id: { in: relationIds }, deletedAt: null },
             select: { id: true, name: true, stage: true, tier: true, ownerId: true },
+            orderBy: { id: 'asc' },
+            take: 500,
           })
         : [];
       const orders = relationIds.length > 0
@@ -611,7 +720,11 @@ export function createHRRouter(options: HRRouterOptions) {
   });
   router.post('/teams/:id/members', async (req, res) => {
     try {
-      const member = await addExistingTeamMember(prisma, req.params.id, req.body?.userId, async (tx, member) => {
+      const userId = req.body?.userId;
+      if (typeof userId !== 'string' || !userId.trim() || userId.length > 200) {
+        return res.status(400).json({ ok: false, error: 'INVALID_MEMBERSHIP', message: '请选择已有用户。' });
+      }
+      const member = await addExistingTeamMember(prisma, req.params.id, userId, async (tx, member) => {
         await writeRouteAuditLog({ prisma: tx as any, actorId: actorIdFromRequest(req), companyId: extractActorFromRequest(req)?.companyId, source: 'route:hr:add_team_member', operation: 'add_team_member', targetType: 'TeamMember', targetId: member.id, after: { teamId: member.teamId, userId: member.userId }, ip: req.ip || null });
       });
       invalidateTeamMembershipCache();
@@ -633,25 +746,31 @@ export function createHRRouter(options: HRRouterOptions) {
       if ((existing.deletedAt !== null && existing.deletedAt !== undefined) || existing.status === 'dissolved') {
         return res.status(409).json({ ok: false, error: 'TEAM_DISSOLVED', message: '小组已解散，无法移除成员。' });
       }
-      const result = await prisma.teamMember.updateMany({
-        where: { teamId: id, userId, leftAt: null, team: { deletedAt: null, status: { not: 'dissolved' } } },
-        data: { leftAt: new Date() },
-      });
-      if (result.count > 0) {
+      const removed = await prisma.$transaction(async (tx) => {
+        const result = await tx.teamMember.updateMany({
+          where: { teamId: id, userId, leftAt: null, team: { deletedAt: null, status: { not: 'dissolved' } } },
+          data: { leftAt: new Date() },
+        });
+        if (result.count === 0) return false;
+        const cleared = await tx.team.updateMany({
+          where: { id, leaderId: userId, deletedAt: null, status: { not: 'dissolved' } },
+          data: { leaderId: null },
+        });
         await writeRouteAuditLog({
-          prisma,
+          prisma: tx as any,
           actorId: actorIdFromRequest(req),
           companyId: extractActorFromRequest(req)?.companyId,
           source: 'route:hr:remove_team_member',
           operation: 'remove_team_member',
           targetType: 'TeamMember',
           targetId: `${id}:${userId}`,
-          after: { teamId: id, userId, removed: true },
+          after: { teamId: id, userId, removed: true, ...(cleared.count > 0 ? { leaderCleared: true } : {}) },
           ip: req.ip || null,
         });
-        invalidateTeamMembershipCache();
-      }
-      res.json({ ok: true, removed: result.count > 0 });
+        return true;
+      });
+      if (removed) invalidateTeamMembershipCache();
+      res.json({ ok: true, removed });
     } catch (err: any) {
       const r = safeRouteError(err, { fallbackCode: 'HR_TEAM_MEMBER_REMOVE_FAILED' });
       res.status(r.status).json({ ok: false, error: r.code, message: r.message });
@@ -711,8 +830,11 @@ export function createHRRouter(options: HRRouterOptions) {
   // ── C3a 员工档案 ──
   router.get('/employees', async (req: Request, res: Response) => {
     try {
-      const { status, deptId, q } = req.query as any;
-      const employees = await employment(req).listProfiles({ status, deptId, q });
+      const parsed = parseOptionalQueryStrings(req.query as Record<string, unknown>, ['status', 'deptId', 'q']);
+      if (!parsed.ok) {
+        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: parsed.message });
+      }
+      const employees = await employment(req).listProfiles(parsed.values);
       res.json({ ok: true, employees });
     } catch (err: any) {
       const r = safeRouteError(err, { fallbackCode: 'HR_EMPLOYEES_FETCH_FAILED' });
@@ -751,19 +873,15 @@ export function createHRRouter(options: HRRouterOptions) {
   // ── C3a 生命周期事件 ──
   router.get('/employment-events', async (req: Request, res: Response) => {
     try {
-      const { userId, type, limit } = req.query as any;
-      let parsedLimit: number | undefined;
-      if (limit !== undefined && limit !== '') {
-        if (typeof limit !== 'string' || !/^\d+$/.test(limit.trim())) {
-          return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: 'limit 须为正整数。' });
-        }
-        const n = Number(limit.trim());
-        if (!Number.isSafeInteger(n) || n < 1) {
-          return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: 'limit 须为正整数。' });
-        }
-        parsedLimit = n;
+      const parsed = parseOptionalQueryStrings(req.query as Record<string, unknown>, ['userId', 'type']);
+      if (!parsed.ok) {
+        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: parsed.message });
       }
-      const events = await employment(req).listEmploymentEvents({ userId, type, limit: parsedLimit });
+      const parsedLimit = parseOptionalPositiveIntQuery(req.query.limit, 'limit');
+      if (!parsedLimit.ok) {
+        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: parsedLimit.message });
+      }
+      const events = await employment(req).listEmploymentEvents({ ...parsed.values, limit: parsedLimit.value });
       res.json({ ok: true, events });
     } catch (err: any) {
       const r = safeRouteError(err, { fallbackCode: 'HR_EVENTS_FETCH_FAILED' });
@@ -785,8 +903,11 @@ export function createHRRouter(options: HRRouterOptions) {
   // ── C3b 考勤 ──
   router.get('/attendance', async (req: Request, res: Response) => {
     try {
-      const { userId, month, date, status } = req.query as any;
-      const records = await hr.listAttendance({ userId, month, date, status });
+      const parsed = parseOptionalQueryStrings(req.query as Record<string, unknown>, ['userId', 'month', 'date', 'status']);
+      if (!parsed.ok) {
+        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: parsed.message });
+      }
+      const records = await hr.listAttendance(parsed.values);
       res.json({ ok: true, records });
     } catch (err: any) {
       const r = safeRouteError(err, { fallbackCode: 'HR_ATTENDANCE_FETCH_FAILED' });
@@ -796,8 +917,11 @@ export function createHRRouter(options: HRRouterOptions) {
 
   router.get('/attendance/summary', async (req: Request, res: Response) => {
     try {
-      const { month } = req.query as any;
-      const summary = await hr.attendanceSummary(month);
+      const monthParam = asOptionalQueryString(req.query.month, 'month');
+      if (!monthParam.ok) {
+        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: monthParam.message });
+      }
+      const summary = await hr.attendanceSummary(monthParam.value ?? '');
       res.json({ ok: true, summary });
     } catch (err: any) {
       const r = safeRouteError(err, { fallbackCode: 'HR_ATTENDANCE_SUMMARY_FAILED' });
@@ -821,7 +945,7 @@ export function createHRRouter(options: HRRouterOptions) {
         select: { id: true },
       });
       if (!attendanceUser) {
-        throw new HrError('VALIDATION_FAILED', `userId 不存在：${attendanceUserId}`);
+        throw new HrError('VALIDATION_FAILED', 'userId 不存在，请核对后重试。');
       }
       const { record } = await hr.upsertAttendance(req.body || {});
       return { payload: { record } };
@@ -831,8 +955,11 @@ export function createHRRouter(options: HRRouterOptions) {
   // ── C3b 请假 ──
   router.get('/leave-requests', async (req: Request, res: Response) => {
     try {
-      const { userId, status } = req.query as any;
-      const requests = await hr.listLeaveRequests({ userId, status });
+      const parsed = parseOptionalQueryStrings(req.query as Record<string, unknown>, ['userId', 'status']);
+      if (!parsed.ok) {
+        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: parsed.message });
+      }
+      const requests = await hr.listLeaveRequests(parsed.values);
       res.json({ ok: true, requests });
     } catch (err: any) {
       const r = safeRouteError(err, { fallbackCode: 'HR_LEAVE_FETCH_FAILED' });
@@ -999,8 +1126,11 @@ export function createHRRouter(options: HRRouterOptions) {
 
   router.get('/performance-reviews', async (req: Request, res: Response) => {
     try {
-      const { cycleId, userId, status } = req.query as any;
-      const reviews = await hr.listPerformanceReviews({ cycleId, userId, status });
+      const parsed = parseOptionalQueryStrings(req.query as Record<string, unknown>, ['cycleId', 'userId', 'status']);
+      if (!parsed.ok) {
+        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: parsed.message });
+      }
+      const reviews = await hr.listPerformanceReviews(parsed.values);
       res.json({ ok: true, reviews });
     } catch (err: any) {
       const r = safeRouteError(err, { fallbackCode: 'HR_REVIEWS_FETCH_FAILED' });
@@ -1035,7 +1165,7 @@ export function createHRRouter(options: HRRouterOptions) {
     }, async () => {
       const { review } = await hr.confirmPerformanceReview(req.params.id, {
         ...req.body,
-        reviewerId: req.body?.reviewerId ?? actorIdFromRequest(req) ?? null,
+        reviewerId: actorIdFromRequest(req),
       });
       return { payload: { review } };
     });
@@ -1044,8 +1174,11 @@ export function createHRRouter(options: HRRouterOptions) {
   // ── C3e 培训 ──
   router.get('/training-courses', async (req: Request, res: Response) => {
     try {
-      const { status } = req.query as any;
-      const courses = await hr.listTrainingCourses({ status });
+      const statusParam = asOptionalQueryString(req.query.status, 'status');
+      if (!statusParam.ok) {
+        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: statusParam.message });
+      }
+      const courses = await hr.listTrainingCourses({ status: statusParam.value });
       res.json({ ok: true, courses });
     } catch (err: any) {
       const r = safeRouteError(err, { fallbackCode: 'HR_COURSES_FETCH_FAILED' });
@@ -1082,8 +1215,11 @@ export function createHRRouter(options: HRRouterOptions) {
 
   router.get('/training-enrollments', async (req: Request, res: Response) => {
     try {
-      const { courseId, userId } = req.query as any;
-      const enrollments = await hr.listEnrollments({ courseId, userId });
+      const parsed = parseOptionalQueryStrings(req.query as Record<string, unknown>, ['courseId', 'userId']);
+      if (!parsed.ok) {
+        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: parsed.message });
+      }
+      const enrollments = await hr.listEnrollments(parsed.values);
       res.json({ ok: true, enrollments });
     } catch (err: any) {
       const r = safeRouteError(err, { fallbackCode: 'HR_ENROLLMENTS_FETCH_FAILED' });
