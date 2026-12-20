@@ -3325,9 +3325,9 @@ export class MistRepository {
       const lease=prior.mailSyncLease;
       if(!lease)return;
       if(meta.id!==lease.workspaceId)fail('MAIL_SYNC_STOPPED','收件操作已停止或邮箱授权已变化',409);
-      if(typeof db.$queryRawUnsafe!=='function'){await this.own(db,prior,workspaceId,'emails:write');return;}
+      if(this.isLocalDb()||typeof db.$queryRawUnsafe!=='function'){await this.own(db,prior,workspaceId,'emails:write');return;}
       const rows=await db.$queryRawUnsafe(
-        `SELECT elem AS account FROM "MistWorkspace" w, jsonb_array_elements(CASE WHEN jsonb_typeof(w."state"->'email'->'accounts') = 'array' THEN w."state"->'email'->'accounts' ELSE '[]'::jsonb END) AS elem WHERE w."id" = $1::uuid AND w."companyId" = $2::uuid AND elem->>'id' = $3 LIMIT 1`,
+        `SELECT t.elem AS account FROM "MistWorkspace" w, jsonb_array_elements(CASE WHEN jsonb_typeof(w."state"->'email'->'accounts') = 'array' THEN w."state"->'email'->'accounts' ELSE '[]'::jsonb END) WITH ORDINALITY AS t(elem, ord) WHERE w."id" = $1::uuid AND w."companyId" = $2::uuid AND t.elem->>'id' = $3 ORDER BY t.ord LIMIT 1`,
         workspaceId,
         actor.companyId,
         lease.accountId,
