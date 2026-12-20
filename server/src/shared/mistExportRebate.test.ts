@@ -1179,6 +1179,14 @@ describe('Wave 154 Backend Pack B: P0/P1/P2 退税精度、退货分摊与权限
     expect(errMsg).not.toContain('已作废');
     expect(errMsg).not.toContain('不是人民币');
     expect(errMsg).not.toContain('税额为零');
+    // 消除存在性 Oracle：不存在的 billId 与他单存在的 billId 报错完全一致
+    let missingMsg = '';
+    try {
+      f.run({ type: 'rebate.claim.file', payload: { customsId: f.customs.id, billIds: ['b-nonexistent'], filedAt: '2026-10-16', batchRef: 'PROBE-MISS' } });
+    } catch (e: any) {
+      missingMsg = String(e.message);
+    }
+    expect(missingMsg).toBe(errMsg);
   });
 
   it('P2-14: rebateRateBasisPoints 零浮点漂移；splitByWeight 大权重缩放不溢出；rebateRateFor 校验非法日期', async () => {
@@ -1194,5 +1202,58 @@ describe('Wave 154 Backend Pack B: P0/P1/P2 退税精度、退货分摊与权限
     expect(rebateRateFor(f.state, '6203.3100', '2026-02-31')).toBeUndefined();
     expect(rebateRateFor(f.state, '6203.3100', '2026-10-13 garbage')).toBeUndefined();
     expect(rebateRateFor(f.state, '6203.3100', '2026-10-13')?.rate).toBe('13');
+  });
+
+  it('红队回归: 极小正数权重舍入为 0 不误抛；claim.file/receive/withdraw 强校验 actorId；无时区裸时间戳显式拒绝；items 极小 inputTax 归零阻断；规范化排序', () => {
+    // 1) SHOULD_FIX-1: 合法极小正数权重（0 < v < 1e-46）不误抛 DATA_INVALID
+    expect(splitByWeight(100, [1e-50, 100])).toEqual([0, 100]);
+    expect(splitByWeight(100, [1e-100, 1e-200])).toEqual([0, 0]);
+    expect(splitByWeight(100, [Number.MIN_VALUE, 1])).toEqual([0, 100]);
+    expect(() => splitByWeight(100, [1e300, 1])).toThrowError(expect.objectContaining({ code: 'DATA_INVALID' }));
+
+    // 2) SHOULD_FIX-3: claim.file / claim.receive / claim.withdraw 缺 actorId 或纯空白均抛 FORBIDDEN
+    const f = setup();
+    f.run({ type: 'rebate.rate.save', payload: { hsCode: '6203.31', rate: '13', effectiveFrom: '2020-01-01', basis: '公告' } });
+    for (const badId of [undefined, '', '   ']) {
+      expect(() => f.run({ type: 'rebate.claim.file', payload: { customsId: f.customs.id, billIds: ['b2'], filedAt: '2026-10-16', batchRef: 'NO-ACTOR' } }, { actorId: badId })).toThrow(/需要真实账号/);
+    }
+    const claimId = f.run({ type: 'rebate.claim.file', payload: { customsId: f.customs.id, billIds: ['b2'], filedAt: '2026-10-16', batchRef: 'OK-ACTOR' } }).id;
+    for (const badId of [undefined, '', '   ']) {
+      expect(() => f.run({ type: 'rebate.claim.receive', payload: { id: claimId, receiptId: 'r-tax', amount: 6500 } }, { actorId: badId })).toThrow(/需要真实账号/);
+      expect(() => f.run({ type: 'rebate.claim.withdraw', payload: { id: claimId, reason: '无身份撤回' } }, { actorId: badId })).toThrow(/需要真实账号/);
+    }
+
+    // 3) SHOULD_FIX-4: 无时区裸时间戳显式拒绝，带 Z 的 UTC 时间戳跨 TZ 恒定解析为上海业务日
+    f.state.receipts.push({ id: 'r-naive-space', code: 'BR-NS', date: '2026-10-16 18:00:00', payer: '国家金库', amount: 6500, remaining: 6500, currency: 'CNY', ref: '裸时间', state: 'unmatched' });
+    f.state.receipts.push({ id: 'r-naive-t', code: 'BR-NT', date: '2026-10-16T18:00:00', payer: '国家金库', amount: 6500, remaining: 6500, currency: 'CNY', ref: '裸时间T', state: 'unmatched' });
+    expect(() => f.run({ type: 'rebate.claim.receive', payload: { id: claimId, receiptId: 'r-naive-space', amount: 6500 } })).toThrow(/日期格式无效/);
+    expect(() => f.run({ type: 'rebate.claim.receive', payload: { id: claimId, receiptId: 'r-naive-t', amount: 6500 } })).toThrow(/日期格式无效/);
+    expect(rebateRateFor(f.state, '6203.3100', '2026-12-20 18:00:00')).toBeUndefined();
+    expect(rebateRateFor(f.state, '6203.3100', '2026-12-20T18:00:00')).toBeUndefined();
+    // 2026-12-20T23:00:00Z = 上海 2026-12-21 07:00，匹配 effectiveFrom = 2026-12-21 的新版本（不匹配仅按 UTC 切日的结果）
+    f.run({ type: 'rebate.rate.save', payload: { hsCode: '6203.31', rate: '9', effectiveFrom: '2026-12-21', basis: '新公告' } });
+    expect(rebateRateFor(f.state, '6203.3100', '2026-12-20T23:00:00Z')?.rate).toBe('9');
+    expect(rebateRateFor(f.state, '6203.3100', '2026-12-20T15:59:59Z')?.rate).toBe('13');
+
+    // 4) NIT-1: items 模式下 capPairByRemaining 将极小 inputTax 舍入为 0 而 taxable > 0 时，与 header 一致阻断
+    const fTiny = setup();
+    const bill = fTiny.state.payables!.bills.find(b => b.id === 'b1')!;
+    const po = fTiny.state.fulfillment.purchases.find(p => p.id === bill.lines[0].purchaseId)!;
+    fTiny.customs.items = [{ no: 1, hsCode: '6203.3100', lineKeys: [`${po.lineId}:one`] }] as any;
+    bill.amount = 100001;
+    bill.taxAmount = 1; // 100000 taxable / 1 inputTax
+    bill.lines[0].amount = 100001;
+    fTiny.run({ type: 'rebate.rate.save', payload: { hsCode: '6203.31', rate: '13', effectiveFrom: '2020-01-01', basis: '公告' } });
+    // 其他申报占用 99999 taxable，仅剩 1 taxable / 1 inputTax；交叉比较 taxable 更紧，1/100000 * 100 -> 0 分 inputTax！
+    fTiny.state.exportRebate!.claims.push({
+      id: 'cl-tiny-other', code: 'RB-TINY', customsId: 'cus-tiny', customsCode: 'DEC-T', declarationNo: 'D-T',
+      shipmentId: 'shp-t', shipmentCode: 'SHP-T', orderIds: [], hsCode: '6203.31', exportDate: '2026-10-12',
+      rateId: 'rt-t', rate: '13', lines: [], billAllocations: [{ billId: bill.id, billCode: bill.code, invoiceNo: bill.invoiceNo, taxable: 99999, inputTaxCap: 0, rebate: 0 }],
+      taxable: 99999, expected: 0, filedAt: '2026-10-12', batchRef: 'T', fileIds: [], note: '', state: 'filed', receipts: [], createdAt: '2026-10-12T00:00:00Z', actor: '财务', actorId: 'fin-t',
+    });
+    const tinyPlan = rebatePlan(fTiny.state, fTiny.customs, '2026-10-13', [bill]);
+    expect(tinyPlan.bills[0].taxable).toBe(100);
+    expect(tinyPlan.bills[0].inputTaxCap).toBe(0);
+    expect(tinyPlan.blockers.some(b => b.includes('无可拆配数量'))).toBe(true);
   });
 });

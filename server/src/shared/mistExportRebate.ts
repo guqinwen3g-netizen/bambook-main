@@ -120,13 +120,15 @@ const addRat = (a: [bigint, bigint], num: bigint, den: bigint): [bigint, bigint]
   const g = gcdBigInt(n, d);
   return [n / g, d / g];
 };
-/** 严格解析日历日：接受合法 YYYY-MM-DD，或按严格业务时间语法解析后转为上海业务日。 */
+/** 严格解析日历日：接受合法 YYYY-MM-DD，或含明确时区偏移（Z / ±HH:MM）的严格业务时间戳（按上海业务日解析，避免受宿主 TZ 影响）。 */
 const normalizeCalendarDay = (value: unknown): string => {
   if (typeof value !== 'string') return '';
   const trimmed = value.trim();
   if (!trimmed) return '';
   if (isCalendarDay(trimmed)) return trimmed;
-  return parseStrictBusinessInstant(trimmed) !== null ? platformBusinessDate(trimmed) : '';
+  if (!/(?:Z|[+-]\d{2}:\d{2})$/.test(trimmed)) return '';
+  const stamp = parseStrictBusinessInstant(trimmed);
+  return stamp !== null ? platformBusinessDate(new Date(stamp)) : '';
 };
 const QTY_SCALE_DIGITS = 6;
 const QTY_SCALE = BigInt(1000000);
@@ -164,7 +166,8 @@ const numberToScaledBigInt = (v: number, scaleDigits: number, label: string): bi
   digitsStr = digitsStr.replace(/^0+/, '') || '0';
   if (digitsStr === '0') return ZERO;
   const shift = exp + scaleDigits;
-  if (Math.abs(shift) > 40) fail(`${label}超出安全计算范围`, 'DATA_INVALID');
+  if (shift < 0 && -shift > digitsStr.length) return ZERO;
+  if (shift > 40) fail(`${label}超出安全计算范围`, 'DATA_INVALID');
   let scaled: bigint;
   if (shift >= 0) {
     scaled = BigInt(digitsStr) * (BigInt(10) ** BigInt(shift));
@@ -176,6 +179,7 @@ const numberToScaledBigInt = (v: number, scaleDigits: number, label: string): bi
 const microsToQty = (micros: bigint, label = '数量'): number => {
   const abs = micros < ZERO ? -micros : micros;
   const whole = abs / QTY_SCALE;
+  if (whole > MAX_SAFE_BIGINT) fail(`${label}超出安全计算范围`, 'DATA_INVALID');
   const frac = abs % QTY_SCALE;
   const str = frac === ZERO
     ? whole.toString()
@@ -227,7 +231,13 @@ export function rebateRateFor(root: Pick<Root, 'exportRebate'>, hsCode: string, 
     if (r.voided || !code.startsWith(digits(r.hsCode))) return false;
     const eff = normalizeCalendarDay(r.effectiveFrom);
     return !!eff && eff <= dayStr;
-  }).sort((a, b) => digits(b.hsCode).length - digits(a.hsCode).length || b.effectiveFrom.localeCompare(a.effectiveFrom) || b.createdAt.localeCompare(a.createdAt))[0];
+  }).sort((a, b) => {
+    const lenDiff = digits(b.hsCode).length - digits(a.hsCode).length;
+    if (lenDiff !== 0) return lenDiff;
+    const effA = normalizeCalendarDay(a.effectiveFrom), effB = normalizeCalendarDay(b.effectiveFrom);
+    if (effA !== effB) return effA < effB ? 1 : -1;
+    return a.createdAt === b.createdAt ? 0 : a.createdAt < b.createdAt ? 1 : -1;
+  })[0];
 }
 /** 报关单是否全部适用 0% 退税率（未登记退税率不视为 0%，仍需提醒财务核对）。 */
 export function isZeroRebateCustoms(root: Pick<Root, 'exportRebate'>, customs: Pick<FulfillmentCustoms, 'hsCode' | 'items'>, exportDate: string): boolean {
@@ -450,7 +460,7 @@ export function netShipmentLineQty(
     const qtyMicros = qtyToMicros(requireNonNegativeFinite(sl.quantity, '数量'));
     bucketMap.set(key, (bucketMap.get(key) || ZERO) + qtyMicros);
   }
-  const keys = [...bucketMap.keys()].sort((a, b) => a.localeCompare(b));
+  const keys = [...bucketMap.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const weights = keys.map(k => bucketMap.get(k)!);
   const retAlloc = splitQtyMicrosByWeight(qtyToMicros(ret), weights);
   let branchNetMicros = ZERO;
@@ -868,17 +878,24 @@ export function rebatePlan(root: Root, customs: FulfillmentCustoms, exportDate: 
         if (calculated > cap) part.taxLimited = true;
       });
     }
+    const finalTaxable = safeSumMinor(parts.map(p => mistMoneyMinor(p.taxable)), '计税金额');
     if (!parts.length && !own.length) {
       own.push(
         alloc.returnedQuantity > 0 && alloc.allocatedQuantity <= 0
           ? `${bill.invoiceNo} 对应货物在本票出运已全额售后退货（净出口数量为 0），不能申报出口退税`
           : `${bill.invoiceNo} 的货物不在本报关单的商品项中`,
       );
+    } else if (parts.length && !own.length && (finalTaxable <= 0 || inputTaxCap <= 0)) {
+      own.push(
+        alloc.returnedQuantity > 0 && alloc.allocatedQuantity <= 0
+          ? `${bill.invoiceNo} 对应货物在本票出运已全额售后退货（净出口数量为 0），不能申报出口退税`
+          : `${bill.invoiceNo} 在本票出运中无可拆配数量`,
+      );
     }
     own.forEach(b => blockers.add(b));
     return {
       bill,
-      taxable: safeSumMinor(parts.map(p => mistMoneyMinor(p.taxable)), '计税金额'),
+      taxable: finalTaxable,
       rebate: safeSumMinor(parts.map(p => mistMoneyMinor(p.rebate)), '应退税额'),
       inputTaxCap,
       taxLimited: parts.some(p => !!p.taxLimited),
@@ -1087,6 +1104,7 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
       return { id: rate.id };
     }
     case 'rebate.claim.file': {
+      const filerId = requireActorId(c);
       const customsId = text(p.customsId, '报关单'), customs = (root.fulfillment?.customs || []).find(x => x.id === customsId) || fail('报关单不存在', 'NOT_FOUND');
       if (customs.status !== 'cleared') fail('报关单尚未海关放行，不能申报退税', 'PRECONDITION');
       const shipment = root.fulfillment.shipments.find(x => x.id === customs.shipmentId);
@@ -1106,10 +1124,9 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
         const bill = candidates.find(b => b.id === id);
         if (!bill) {
           const any = (root.payables?.bills || []).find(b => b.id === id);
-          if (!any) fail('发票不存在', 'PRECONDITION');
-          // 跨单防探测：非本票出运订单关联的发票统一泛化提示，不回显他单发票号或状态明细。
-          const isOrderBill = any.lines.some(l => orderSet.has(purchases.find(po => po.id === l.purchaseId)?.orderId || ''));
-          if (!isOrderBill) fail('所选发票不属于本票出运的订单采购，或当前不可用于申报退税', 'PRECONDITION');
+          // 跨单防探测（含存在性 Oracle）：不存在与非本票出运订单关联的发票统一泛化提示，不回显他单存在性、发票号或状态明细。
+          const isOrderBill = !!any && any.lines.some(l => orderSet.has(purchases.find(po => po.id === l.purchaseId)?.orderId || ''));
+          if (!any || !isOrderBill) fail('所选发票不属于本票出运的订单采购，或当前不可用于申报退税', 'PRECONDITION');
           if (any.state !== 'open') fail(`${any.invoiceNo} 已作废`, 'PRECONDITION');
           if (billHeld(any)) fail(`${any.invoiceNo} 还在等待关联已确认结算，关联入账前不能申报出口退税`, 'PRECONDITION');
           if (any.currency !== 'CNY') fail(`${any.invoiceNo} 不是人民币发票`, 'PRECONDITION');
@@ -1162,7 +1179,6 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
       const taxable = safeSumMinor(lines.map(l => mistMoneyMinor(l.taxable)), '计税金额合计'), expected = safeSumMinor(lines.map(l => mistMoneyMinor(l.rebate)), '应退税额合计');
       const batchRef = text(p.batchRef, '申报批次号 / 受理回执号', true, 120);
       const id = c.id(), code = nextCode('RB', s.claims, c.now);
-      const filerId = typeof c.actorId === 'string' ? c.actorId.trim() : '';
       s.claims.push({
         id, code, customsId: customs.id, customsCode: customs.code, declarationNo: customs.declarationNo, shipmentId: customs.shipmentId, shipmentCode: shipment?.code || '', orderIds: shipmentOrderIds(root, customs.shipmentId),
         hsCode: byItems ? [...new Set(plan.bills.flatMap(r => r.parts.map(x => x.hsCode)))].join('、') : customs.hsCode,
@@ -1171,7 +1187,7 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
         ...(byItems ? { byItems: true, rateIds: plan.rates.map(r => r.id) } : {}),
         lines, billAllocations, taxable: major(taxable), expected: major(expected),
         filedAt, batchRef, fileIds: files(root, p.fileIds), note: text(p.note, '备注', false, 1000),
-        state: 'filed', receipts: [], createdAt: c.now, actor: c.actorName, ...(filerId ? { actorId: filerId } : {}),
+        state: 'filed', receipts: [], createdAt: c.now, actor: c.actorName, actorId: filerId,
       });
       event(root, c, id, `登记退税申报 ${code}：报关单 ${customs.declarationNo} · ${lines.length} 张专票 · 应退 ${major(expected).toFixed(2)} CNY（${byItems ? `按 ${plan.rates.length} 个退税率逐项计算` : rate.rate + '%'}${plan.returnedQuantity ? `，已扣减售后实物退货 ${plan.returnedQuantity}` : ''}）`);
       return { id };
@@ -1194,6 +1210,7 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
       return { id: claim.id };
     }
     case 'rebate.claim.receive': {
+      requireActorId(c);
       const claim = claimOf(s, p.id);
       if (claim.state === 'withdrawn' || claim.state === 'received') fail(claim.state === 'withdrawn' ? '申报已撤回' : '该申报已到账结清', 'PRECONDITION');
       const receiptId = text(p.receiptId, '到账流水'), receipt = root.receipts.find(r => r.id === receiptId) || fail('到账流水不存在', 'NOT_FOUND');
@@ -1244,6 +1261,7 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
       return { id: entry.id };
     }
     case 'rebate.claim.withdraw': {
+      requireActorId(c);
       const claim = claimOf(s, p.id);
       if (claim.state === 'withdrawn') fail('申报已撤回', 'PRECONDITION');
       if (claim.state === 'approved' && !c.can?.(REBATE_SCOPES.approve)) fail('撤回已核准的退税申报须具备税务核准权限（tax:approve）', 'FORBIDDEN');
