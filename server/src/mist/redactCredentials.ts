@@ -14,6 +14,7 @@ export const DISPLAY_TOKEN_PATTERN_SOURCE =
 
 const CREDENTIAL_TEST_RE = new RegExp(CREDENTIAL_PATTERN_SOURCE);
 const CREDENTIAL_REPLACE_RE = new RegExp(CREDENTIAL_PATTERN_SOURCE, 'g');
+const CREDENTIAL_SCAN_RE = new RegExp(CREDENTIAL_PATTERN_SOURCE, 'g');
 export const DISPLAY_TOKEN_RE = new RegExp(DISPLAY_TOKEN_PATTERN_SOURCE);
 const CREDENTIAL_TAIL_RE =
   /(?:(?<![A-Za-z0-9])(?:[Bb](?:[Mm](?:[AaCcSsTt](?:1(?:_[A-Za-z0-9_-]*)?)?)?)?|[Bb](?:[Ee](?:[Aa](?:[Rr](?:[Ee](?:[Rr](?:\s+[A-Za-z0-9._~+/=-]*)?)?)?)?)?)?|s(?:k(?:-[A-Za-z0-9_-]*)?)?))$/;
@@ -92,9 +93,9 @@ export function createCredentialDeltaFilter(onDelta: (chunk: string) => void) {
       let split = full.length - rawHold;
       // Never split inside an already-complete credential (e.g. "bma1_Bearer " where tail regex matches "Bearer ").
       if (rawHold > 0 && split > prefix.length) {
-        const scanRe = new RegExp(CREDENTIAL_PATTERN_SOURCE, 'g');
+        CREDENTIAL_SCAN_RE.lastIndex = 0;
         let match: RegExpExecArray | null;
-        while ((match = scanRe.exec(full)) !== null) {
+        while ((match = CREDENTIAL_SCAN_RE.exec(full)) !== null) {
           const mStart = match.index;
           const mEnd = mStart + match[0].length;
           if (mStart < split && mEnd > split) {

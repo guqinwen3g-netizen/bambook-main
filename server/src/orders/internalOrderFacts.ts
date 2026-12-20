@@ -109,7 +109,7 @@ export async function assertActorBusinessTeam(db: any, actor: TokenPayload, fami
     where: {
       userId: actor.userId,
       leftAt: null,
-      ...(scopedCompany ? { team: { status: 'active', deletedAt: null, department: { companyId: scopedCompany } } } : {}),
+      team: { status: 'active', deletedAt: null, ...(scopedCompany ? { department: { companyId: scopedCompany } } : {}) },
     },
     include: { team: { include: { department: true } } },
   });

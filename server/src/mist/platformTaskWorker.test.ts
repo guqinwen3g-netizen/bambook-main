@@ -2530,4 +2530,22 @@ it('W163-P2-1: recordAgentTaskReadsBatch acquires FOR UPDATE lock before reading
   expect(finalSources.some((s: any) => s.path === 'orders' && s.id === orderA)).toBe(true);
   expect(finalSources.some((s: any) => s.path === 'orders' && s.id === orderB)).toBe(true);
   expect(finalSources.some((s: any) => s.path === 'orders' && s.id === orderC)).toBe(true);
+
+  // W164-NIT-3: mismatched workspaceId must fail closed with FORBIDDEN (403), even for empty payloads.
+  await expect(
+    f.repository.recordAgentTaskReadsBatch(
+      taskActor!,
+      '00000000-0000-4000-8000-00000000dead',
+      [{ object: { type: 'order', id: orderA, data: f.workspace.state.orders[0], truncated: false } }],
+      snapshot,
+    ),
+  ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+  await expect(
+    f.repository.recordAgentTaskReadsBatch(
+      taskActor!,
+      '00000000-0000-4000-8000-00000000dead',
+      [],
+      snapshot,
+    ),
+  ).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
 });
