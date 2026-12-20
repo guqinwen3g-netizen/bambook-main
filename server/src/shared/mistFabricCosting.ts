@@ -1343,6 +1343,15 @@ export function calculateFabricCost(
   ) {
     fail('所选多个百分比后整理项均需填写复合材料价，请在 finishAddonBackingPrices 中按项目分别填写', 'VALIDATION');
   }
+  if (
+    percentAddons.length > 1 &&
+    defaultBackingPrice !== undefined &&
+    defaultBackingPrice !== null &&
+    requiredBackingCount === 0 &&
+    percentAddons.some(addon => !hasPerAddonBacking(addon.id))
+  ) {
+    fail('所选多个百分比后整理项无法明确归属顶层复合材料价，请在 finishAddonBackingPrices 中按项目分别填写', 'VALIDATION');
+  }
   for (const [idx, addon] of percentAddons.entries()) {
     const requiresBacking = requiredBackingFlags[idx];
     const perAddonBacking = hasPerAddonBacking(addon.id) ? finishBackingMap![addon.id] : undefined;

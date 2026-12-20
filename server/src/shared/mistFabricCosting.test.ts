@@ -1348,13 +1348,72 @@ describe('mistFabricCosting 确定性面料工艺核价引擎', () => {
     expect(mixed.percentFinishTotal).toBe(12.3);
     expect(mixed.finalExFactoryPriceCny).toBe(78.3);
 
-    // 2. 两个均不需要复合材料价的多选项 + 顶层 backingMaterialPrice = 24 -> 两者均不回退
-    const bothOptional = calculateFabricCost(std, SYNTHETIC_MATERIALS, {
+    // 2. W135 P2-2: 两个均不需要复合材料价的多选项 + 显式传入顶层 backingMaterialPrice 且未按项全部指定时 -> 拒绝静默丢弃，抛出 VALIDATION
+    try {
+      calculateFabricCost(std, SYNTHETIC_MATERIALS, {
+        ...baseInput,
+        finishAddonIds: ['fin-opt-1', 'fin-opt-2'],
+        backingMaterialPrice: 24,
+      });
+      expect.unreachable('expected FabricCostError VALIDATION');
+    } catch (err) {
+      expect(err).toBeInstanceOf(FabricCostError);
+      expect((err as FabricCostError).code).toBe('VALIDATION');
+      expect((err as FabricCostError).message).toMatch(/finishAddonBackingPrices/);
+    }
+    try {
+      calculateFabricCost(std, SYNTHETIC_MATERIALS, {
+        ...baseInput,
+        finishAddonIds: ['fin-opt-1', 'fin-opt-2'],
+        backingMaterialPrice: 24,
+        finishAddonBackingPrices: { 'fin-opt-1': 12 },
+      });
+      expect.unreachable('expected FabricCostError VALIDATION');
+    } catch (err) {
+      expect(err).toBeInstanceOf(FabricCostError);
+      expect((err as FabricCostError).code).toBe('VALIDATION');
+      expect((err as FabricCostError).message).toMatch(/finishAddonBackingPrices/);
+    }
+    // 顶层 backingMaterialPrice = 0 同样属显式传入，存在未指定项时也须拒收
+    try {
+      calculateFabricCost(std, SYNTHETIC_MATERIALS, {
+        ...baseInput,
+        finishAddonIds: ['fin-opt-1', 'fin-opt-2'],
+        backingMaterialPrice: 0,
+      });
+      expect.unreachable('expected FabricCostError VALIDATION');
+    } catch (err) {
+      expect(err).toBeInstanceOf(FabricCostError);
+      expect((err as FabricCostError).code).toBe('VALIDATION');
+      expect((err as FabricCostError).message).toMatch(/finishAddonBackingPrices/);
+    }
+    // 按项填写 finishAddonBackingPrices（含不传顶层价仅填部分项、或全部指定）均正常通过
+    const optionalSplit = calculateFabricCost(std, SYNTHETIC_MATERIALS, {
+      ...baseInput,
+      finishAddonIds: ['fin-opt-1', 'fin-opt-2'],
+      finishAddonBackingPrices: { 'fin-opt-1': 12 },
+    });
+    expect(optionalSplit.percentFinishFees.map(f => ({ id: f.id, backing: f.backingMaterialPrice }))).toEqual([
+      { id: 'fin-opt-1', backing: 12 },
+      { id: 'fin-opt-2', backing: 0 },
+    ]);
+    const optionalAllSpecified = calculateFabricCost(std, SYNTHETIC_MATERIALS, {
       ...baseInput,
       finishAddonIds: ['fin-opt-1', 'fin-opt-2'],
       backingMaterialPrice: 24,
+      finishAddonBackingPrices: { 'fin-opt-1': 12, 'fin-opt-2': 0 },
     });
-    expect(bothOptional.percentFinishFees.map(f => f.backingMaterialPrice)).toEqual([0, 0]);
+    expect(optionalAllSpecified.percentFinishFees.map(f => ({ id: f.id, backing: f.backingMaterialPrice }))).toEqual([
+      { id: 'fin-opt-1', backing: 12 },
+      { id: 'fin-opt-2', backing: 0 },
+    ]);
+    // 显式传 null 视同未传入顶层价，不报错且两者均为 0
+    const optionalNullTop = calculateFabricCost(std, SYNTHETIC_MATERIALS, {
+      ...baseInput,
+      finishAddonIds: ['fin-opt-1', 'fin-opt-2'],
+      backingMaterialPrice: null as any,
+    });
+    expect(optionalNullTop.percentFinishFees.map(f => f.backingMaterialPrice)).toEqual([0, 0]);
 
     // 3. 多个需复合材料价项未分填 finishAddonBackingPrices 而只传顶层 backingMaterialPrice -> 显式报错提示分别填写
     expect(() => calculateFabricCost(std, SYNTHETIC_MATERIALS, {
