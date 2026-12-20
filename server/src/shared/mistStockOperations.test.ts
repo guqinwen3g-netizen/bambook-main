@@ -575,3 +575,88 @@ describe('W82-Fix-A P1-2: warehouse rename rewrites position prefixes atomically
     expect(f.stock().reservations!.find(r => r.id === resId)?.releasedAt).toBeTruthy();
   });
 });
+
+describe('Wave 167 P1-6 & P2-6: atomic validation before mutation and safe stockUnitCost', () => {
+  it('leaves state unchanged when release reason is blank', () => {
+    const f = fixture();
+    const resId = f.run({ type: 'fulfillment.stock.reserve', payload: { stockId: 's', orderId: 'o', lineId: 'l', quantity: 10, purpose: '备货' } }).id!;
+    const before = structuredClone(f.root);
+    expect(() => f.run({ type: 'fulfillment.stock.release', payload: { stockId: 's', reservationId: resId, reason: '   ' } })).toThrow('释放原因');
+    expect(f.root).toEqual(before);
+  });
+
+  it('leaves state unchanged when transfer.receive note is blank', () => {
+    const f = fixture();
+    const trId = f.run({ type: 'fulfillment.stock.transfer', payload: { stockId: 's', quantity: 40, sourceLocation: 'A-02', toWarehouseId: 'w2', toLocation: 'N-01', carrier: '顺丰', note: '调仓' } }).id!;
+    const before = structuredClone(f.root);
+    expect(() => f.run({ type: 'fulfillment.stock.transfer.receive', payload: { id: trId, note: '   ' } })).toThrow('到仓点收依据');
+    expect(f.root).toEqual(before);
+  });
+
+  it('leaves state unchanged when count.decide note is blank, second line fails, or cumulative multi-location loss eats reservations', () => {
+    const f = fixture();
+    f.root.fulfillment.stock.push({ ...structuredClone(f.stock()), id: 's2', location: 'B-01', positions: [{ location: 'B-01', available: 20 }], quantity: 20, available: 20 } as any);
+    const countId = f.run({ type: 'fulfillment.stock.count', payload: { lines: [{ stockId: 's', location: 'A-01', counted: 55 }, { stockId: 's2', location: 'B-01', counted: 25 }], note: '双批盘点' } }).id!;
+    // 1) blank note
+    const beforeBlank = structuredClone(f.root);
+    expect(() => f.run({ type: 'fulfillment.stock.count.decide', payload: { id: countId, decision: 'approved', note: '   ' } }, reviewer)).toThrow('审批意见');
+    expect(f.root).toEqual(beforeBlank);
+    // 2) second line book drift must not leave first line mutated
+    f.root.fulfillment.stock.find(s => s.id === 's2')!.positions![0].available = 18;
+    f.root.fulfillment.stock.find(s => s.id === 's2')!.available = 18;
+    const beforeDrift = structuredClone(f.root);
+    expect(() => f.run({ type: 'fulfillment.stock.count.decide', payload: { id: countId, decision: 'approved', note: '同意' } }, reviewer)).toThrow('账面已变化');
+    expect(f.root).toEqual(beforeDrift);
+    // 3) cumulative loss across two locations of the same lot must not exceed freeQuantity
+    const f2 = fixture();
+    f2.run({ type: 'fulfillment.stock.reserve', payload: { stockId: 's', orderId: 'o2', lineId: 'l2', quantity: 50, purpose: '预留50' } });
+    // free = 50; A-01 loses 30, A-02 loses 30 => total loss 60 > free 50
+    const count2 = f2.run({ type: 'fulfillment.stock.count', payload: { lines: [{ stockId: 's', location: 'A-01', counted: 30 }, { stockId: 's', location: 'A-02', counted: 10 }], note: '双库位盘亏' } }).id!;
+    const beforeMulti = structuredClone(f2.root);
+    expect(() => f2.run({ type: 'fulfillment.stock.count.decide', payload: { id: count2, decision: 'approved', note: '同意' } }, reviewer)).toThrow('已预留货物');
+    expect(f2.root).toEqual(beforeMulti);
+  });
+
+  it('returns undefined from stockUnitCost when blended unit cost exceeds MAX_SAFE_INTEGER minor units', () => {
+    const f = fixture();
+    f.root.fulfillment.purchases = [
+      { id: 'po-greige', orderId: 'o', lineId: 'l', unit: '米', kind: 'material', materialKind: 'greige', state: 'approved', price: 100000000, currency: 'CNY' } as any,
+      { id: 'po-proc', orderId: 'o', lineId: 'l', unit: '米', kind: 'processing', domain: 'fabric', state: 'approved', price: 10, currency: 'CNY', stageInputPurchaseIds: ['po-greige'] } as any,
+    ];
+    f.root.fulfillment.receipts = [
+      { id: 'r-g', purchaseId: 'po-greige', quantity: 100000000, destination: 'factory', at: ctx.now, actor: '仓库' } as any,
+      { id: 'r-p', purchaseId: 'po-proc', quantity: 0.0001, destination: 'warehouse', at: ctx.now, actor: '仓库' } as any,
+    ];
+    (f.root.fulfillment as any).fabricStageAllocations = [
+      { id: 'a1', inputPurchaseId: 'po-greige', outputPurchaseId: 'po-proc', quantity: 100000000, accepted: 100000000, at: ctx.now, actor: '仓库' },
+    ];
+    const stock = f.stock();
+    stock.purchaseId = 'po-proc';
+    stock.receiptId = 'r-p';
+    expect(stockUnitCost(f.root, stock)).toBeUndefined();
+  });
+
+  it('W167 Red Team #2: rejects duplicate (stockId, location) and single-position over-deduction in count.decide pass 1 with zero mutation', () => {
+    const f = fixture();
+    f.root.fulfillment.stock.push({ ...structuredClone(f.stock()), id: 's2', location: 'B-01', positions: [{ location: 'B-01', available: 20 }], quantity: 20, available: 20 } as any);
+    const countId = f.run({ type: 'fulfillment.stock.count', payload: { lines: [{ stockId: 's', location: 'A-01', counted: 55 }, { stockId: 's2', location: 'B-01', counted: 10 }], note: '双行盘点' } }).id!;
+    const count = f.root.fulfillment.stockCounts!.find(c => c.id === countId)!;
+
+    // 1) Duplicate (stockId, location) injected after submit -> blocked in pass 1 before mutating s
+    const dupCount = structuredClone(count);
+    dupCount.id = 'sc-dup';
+    dupCount.lines.push({ stockId: 's', location: 'A-01', counted: 50, book: 60, difference: -10 });
+    f.root.fulfillment.stockCounts!.push(dupCount);
+    const beforeDup = structuredClone(f.root);
+    expect(() => f.run({ type: 'fulfillment.stock.count.decide', payload: { id: 'sc-dup', decision: 'approved', note: '批准' } }, reviewer)).toThrow('同一批次同一库位不能重复调整');
+    expect(f.root).toEqual(beforeDup);
+
+    // 2) Single-position loss exceeding available (e.g. legacy/tampered book/difference mismatch) -> blocked in pass 1 before mutating s
+    count.lines[1].book = 20;
+    count.lines[1].counted = -5;
+    count.lines[1].difference = -25;
+    const beforeOver = structuredClone(f.root);
+    expect(() => f.run({ type: 'fulfillment.stock.count.decide', payload: { id: countId, decision: 'approved', note: '批准' } }, reviewer)).toThrow('库位可用数量不足');
+    expect(f.root).toEqual(beforeOver);
+  });
+});

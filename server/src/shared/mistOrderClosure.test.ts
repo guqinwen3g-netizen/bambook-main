@@ -305,11 +305,11 @@ describe('invoicing headroom uses the actual amounts of issued invoices',()=>{
   issueCi(f,'m');const invoice=f.state.invoices[0];expect(invoice.amount).toBe(15);
   // 单价改为 1 与 2 后，按开票时单价 10:5 分摊。
   f.state.orderLines[0].price=1;f.state.orderLines[1].price=2;
-  expect(orderInvoicedByLine(f.state,'order').amount).toEqual(new Map([['line',1000],['line-b',500]]));
+  expect(orderInvoicedByLine(f.state,'order').amount).toEqual(new Map([['line',BigInt(1000)],['line-b',BigInt(500)]]));
   // 没有开票时单价的旧记录按当前单价 1:2 分摊，尾差使合计等于发票金额。
   delete (invoice as {issuedLinePrices?:unknown}).issuedLinePrices;invoice.amount=10;
   const split=orderInvoicedByLine(f.state,'order');
-  expect(split.amount).toEqual(new Map([['line',333],['line-b',667]]));expect(split.qty).toEqual(new Map([['line',1],['line-b',1]]));
+  expect(split.amount).toEqual(new Map([['line',BigInt(333)],['line-b',BigInt(667)]]));expect(split.qty).toEqual(new Map([['line',1],['line-b',1]]));
  });
  it('enforces shipped over-tolerance cap with BigInt lineAmountMinor only when allowShippedOverTolerance is enabled',()=>{
   const f=approved([{id:'line',style:'A',name:'面料',qty:1,price:7}]);
@@ -349,7 +349,7 @@ describe('invoicing headroom uses the actual amounts of issued invoices',()=>{
   f.state.invoices.push({id:'inv-proto',code:'INV-PROTO',orderId:'order',order:'SO-1',customer:'客户',due:'2026-12-01',amount:24,open:24,currency:'USD',financeStatus:'confirmed',sourceDocumentId:'doc-proto',issuedLinePrices:{}} as never);
   const split=orderInvoicedByLine(f.state,'order');
   expect(split.qty).toEqual(new Map([['toString',2]]));
-  expect(split.amount).toEqual(new Map([['toString',2400]]));
+  expect(split.amount).toEqual(new Map([['toString',BigInt(2400)]]));
  });
 
  it('W158 P2-6: toleranceRange uses BigInt 10^8 half-up scaling (qty=100.5, overPercent=0.01 => 100.5101) and rejects overflow / invalid shortPercent',()=>{
@@ -359,5 +359,31 @@ describe('invoicing headroom uses the actual amounts of issued invoices',()=>{
   expect(()=>toleranceRange(1e305,{overPercent:3})).toThrow(expect.objectContaining({name:'MistCommandError',code:'VALIDATION'}));
   expect(()=>toleranceRange(100,{shortPercent:120})).toThrow(expect.objectContaining({name:'MistCommandError',code:'VALIDATION'}));
   expect(()=>toleranceRange(100,{shortPercent:-5})).toThrow(expect.objectContaining({name:'MistCommandError',code:'VALIDATION'}));
+ });
+
+ it('W167 P2-1: accumulates invoiced amount/unattributed as BigInt and shipment/invoice qty via 4-decimal BigInt',()=>{
+  const f=approved([{id:'line',style:'A',name:'面料',qty:1,price:10}]);
+  f.state.fulfillment.shipments.push(
+   {id:'s1',code:'S1',customerId:'customer',customer:'客户',domain:'fabric',consignee:'客户',mode:'sea',portOfLoading:'',portOfDischarge:'',incoterm:'',plannedDate:'2026-11-25',booking:'',lines:[{lineId:'line',orderId:'order',quantity:0.1,factoryConfirmedAt:f.c.now}],note:'',fileIds:[],state:'departed',requestedBy:'单证',requesterId:'docs',createdAt:f.c.now} as never,
+   {id:'s2',code:'S2',customerId:'customer',customer:'客户',domain:'fabric',consignee:'客户',mode:'sea',portOfLoading:'',portOfDischarge:'',incoterm:'',plannedDate:'2026-11-26',booking:'',lines:[{lineId:'line',orderId:'order',quantity:0.2,factoryConfirmedAt:f.c.now}],note:'',fileIds:[],state:'departed',requestedBy:'单证',requesterId:'docs',createdAt:f.c.now} as never,
+  );
+  f.state.fulfillment.documents.push(
+   {id:'d1',shipmentId:'s1',orderId:'order',type:'CI',number:'CI-1',version:1,title:'CI1',dueDate:'2026-11-25',content:'',fileIds:[],status:'issued',issuedAt:f.c.now,createdAt:f.c.now,actor:'单证'} as never,
+   {id:'d2',shipmentId:'s2',orderId:'order',type:'CI',number:'CI-2',version:1,title:'CI2',dueDate:'2026-11-26',content:'',fileIds:[],status:'issued',issuedAt:f.c.now,createdAt:f.c.now,actor:'单证'} as never,
+  );
+  f.state.invoices.push(
+   {id:'i1',code:'INV-1',orderId:'order',order:'SO-1',customer:'客户',due:'2026-12-01',amount:1,open:1,currency:'USD',financeStatus:'confirmed',sourceDocumentId:'d1',issuedLinePrices:{line:10}} as never,
+   {id:'i2',code:'INV-2',orderId:'order',order:'SO-1',customer:'客户',due:'2026-12-02',amount:2,open:2,currency:'USD',financeStatus:'confirmed',sourceDocumentId:'d2',issuedLinePrices:{line:10}} as never,
+   {id:'i3',code:'INV-3',orderId:'order',order:'SO-1',customer:'客户',due:'2026-12-03',amount:3.5,open:3.5,currency:'USD',financeStatus:'confirmed'} as never,
+  );
+  const res=orderInvoicedByLine(f.state,'order');
+  expect(typeof res.unattributed).toBe('bigint');
+  expect(res.unattributed).toBe(BigInt(350));
+  expect(res.amount.get('line')).toBe(BigInt(300));
+  expect(res.qty.get('line')).toBe(0.3);
+  const status=lineToleranceStatus(f.state,f.state.orders[0],f.state.orderLines[0]);
+  expect(status.planned).toBe(0.3);
+  expect(status.remaining).toBe(0.7);
+  expect(shipmentToleranceCheck(f.state.orderLines[0],f.state.orders[0].governance?.contract,1.0301)).toMatchObject({verdict:'over',excess:0.0001});
  });
 });

@@ -12,7 +12,7 @@ import {ownerChangeText,resolveMember} from './mistAccounts';
 import {assertOrderLineSource,normalizeOrderLineSource} from './mistOrderSource';
 import {normalizeOrderLineSampleGate,orderLineSampleGateSummary,type OrderLineSampleGate} from './mistOrderSampleGate';
 import {breakdownSummary,lineQuantityFromBreakdown,type OrderLineBreakdown} from './mistOrderBreakdown';
-import {CLOSE_SETTLEMENT_HINT,closureLabel,closureSource,orderLineClosures,lineShipmentFacts,normalizeTolerancePercent,toleranceRange,toleranceText,type ClosableLine,type OrderLineClosure,lineShipLimit,overShipLabel,pendingOverShip,assertOrderLineOpen,type OverShipRequest} from './mistOrderClosure';
+import {CLOSE_SETTLEMENT_HINT,closureLabel,closureSource,orderLineClosures,lineShipmentFacts,normalizeTolerancePercent,toleranceRange,toleranceText,tolScaled4,type ClosableLine,type OrderLineClosure,lineShipLimit,overShipLabel,pendingOverShip,assertOrderLineOpen,type OverShipRequest} from './mistOrderClosure';
 import {assertOrderChangeAllowed,createOrderChangeTasks,orderChangeImpact,orderChangeImpactDetails} from './mistOrderChangeImpact';
 import {emailAccountAccessible,type EmailMessage} from './mistEmail';
 import {domesticOrderContractRequiredFields,type TradeScope} from './mistDomesticTrade';
@@ -119,9 +119,11 @@ export function normalizeOrderLineNote(value:unknown):string|undefined{
  return s||undefined;
 }
 function snapshotLine(line:MistOrderLine):OrderGovernanceLine{const r=line as MistOrderLine&OrderGovernanceLine;return{id:r.id,name:r.name,...(r.nameEn?{nameEn:r.nameEn}:{}),style:r.style,img:r.img,qty:r.qty,unit:r.unit,price:r.price,...(r.due?{due:r.due}:{}),...(r.note?{note:r.note}:{}),...(r.fulfillmentMode!==undefined?{fulfillmentMode:r.fulfillmentMode}:{}),...(r.cmtIncludedItems!==undefined?{cmtIncludedItems:[...r.cmtIncludedItems]}:{}),...(r.sourceProductId?{sourceProductId:r.sourceProductId}:{}),...(r.sourceDevId?{sourceDevId:r.sourceDevId}:{}),...(r.sourceVersionId?{sourceVersionId:r.sourceVersionId}:{}),...(r.breakdown?{breakdown:structuredClone(r.breakdown)}:{}),...(r.sampleGate?{sampleGate:structuredClone(r.sampleGate)}:{})};}
+const CLOSE_MARK='#close:',OVER_MARK='#overship:',CANCEL_MARK='#cancel:';
+function hasReservedReviewMark(id:string){return id.includes(CLOSE_MARK)||id.includes(OVER_MARK)||id.includes(CANCEL_MARK);}
 function validateLines(root:MistState,order:GovernedOrder,lines:OrderGovernanceLine[]){
  if(!Array.isArray(lines)||!lines.length||lines.length>200)fail('至少需要一个订单条目');const seen=new Set<string>();
- return lines.map(input=>{const id=text(input.id,'条目ID',true,200);const {breakdown:_raw,...plain}=input,fromBreakdown=lineQuantityFromBreakdown(order.type,input,`条目「${typeof input.name==='string'?input.name:id}」`),line:OrderGovernanceLine=fromBreakdown.breakdown?{...plain,qty:fromBreakdown.qty!,breakdown:fromBreakdown.breakdown}:plain;if(seen.has(id))fail('条目ID重复');seen.add(id);const existing=root.orderLines.find(l=>l.id===id);if(existing&&existing.orderId!==order.id)fail('条目不属于当前订单');if(!Number.isFinite(line.qty)||line.qty<=0)fail('条目数量须为正数');if(!Number.isFinite(line.price)||line.price<0)fail('条目单价无效');lineAmount(line.qty,line.price);const nameEn=normalizeOrderLineNameEn(line.nameEn),lineDue=normalizeOptionalOrderDate(line.due,'条目交期'),lineNote=normalizeOrderLineNote(line.note),sampleGate=normalizeOrderLineSampleGate(order.type,line.sampleGate);return{id,name:text(line.name,'品名',true),...(nameEn?{nameEn}:{}),style:text(line.style,'款号',true),unit:text(line.unit,'单位',true,40),img:line.img,qty:line.qty,price:line.price,...(lineDue?{due:lineDue}:{}),...(lineNote?{note:lineNote}:{}),...(order.type==='garment'?normalizeGarmentFulfillment(line,false):{}),...(line.sourceProductId?{sourceProductId:line.sourceProductId}:{}),...(line.sourceDevId?{sourceDevId:line.sourceDevId}:{}),...(line.sourceVersionId?{sourceVersionId:line.sourceVersionId}:{}),...(line.breakdown?{breakdown:line.breakdown}:{}),...(sampleGate?{sampleGate}:{})};});
+ return lines.map(input=>{const id=text(input.id,'条目ID',true,200);if(hasReservedReviewMark(id))fail('条目ID不能包含审批保留分隔符');const {breakdown:_raw,...plain}=input,fromBreakdown=lineQuantityFromBreakdown(order.type,input,`条目「${typeof input.name==='string'?input.name:id}」`),line:OrderGovernanceLine=fromBreakdown.breakdown?{...plain,qty:fromBreakdown.qty!,breakdown:fromBreakdown.breakdown}:plain;if(seen.has(id))fail('条目ID重复');seen.add(id);const existing=root.orderLines.find(l=>l.id===id);if(existing&&existing.orderId!==order.id)fail('条目不属于当前订单');if(!Number.isFinite(line.qty)||line.qty<=0)fail('条目数量须为正数');if(!Number.isFinite(line.price)||line.price<0)fail('条目单价无效');lineAmount(line.qty,line.price);const nameEn=normalizeOrderLineNameEn(line.nameEn),lineDue=normalizeOptionalOrderDate(line.due,'条目交期'),lineNote=normalizeOrderLineNote(line.note),sampleGate=normalizeOrderLineSampleGate(order.type,line.sampleGate);return{id,name:text(line.name,'品名',true),...(nameEn?{nameEn}:{}),style:text(line.style,'款号',true),unit:text(line.unit,'单位',true,40),img:line.img,qty:line.qty,price:line.price,...(lineDue?{due:lineDue}:{}),...(lineNote?{note:lineNote}:{}),...(order.type==='garment'?normalizeGarmentFulfillment(line,false):{}),...(line.sourceProductId?{sourceProductId:line.sourceProductId}:{}),...(line.sourceDevId?{sourceDevId:line.sourceDevId}:{}),...(line.sourceVersionId?{sourceVersionId:line.sourceVersionId}:{}),...(line.breakdown?{breakdown:line.breakdown}:{}),...(sampleGate?{sampleGate}:{})};});
 }
 /** A draft saved before closure is not permission to change the now-locked quantity when submitted or approved. */
 function assertClosureQuantities(root:MistState,orderId:string,lines:OrderGovernanceLine[]){
@@ -183,7 +185,10 @@ function reviewAmount(snapshot:OrderGovernanceSnapshot):string{
   const minor=snapshot.lines.reduce((sum,line)=>sum+BigInt(mistMoneyMinor(lineAmount(line.qty,line.price))),BigInt(0));
   if(snapshot.contract.kind==='internal'&&snapshot.lines.every(line=>line.price===0))return '未定价';
   return `${snapshot.currency} ${(minor/BigInt(100)).toLocaleString('en-US')}.${String(minor%BigInt(100)).padStart(2,'0')}`;
- }catch{return '金额待核对';}
+ }catch(error){
+  if(error instanceof MistCommandError)return '金额待核对';
+  throw error;
+ }
 }
 function confirmationEmailSummary(root:MistState,id:string):string{
  const message=root.email?.messages?.find(m=>m.id===id);
@@ -219,12 +224,27 @@ export function getOrderGovernanceReviews(root:MistState):MistReviewTask[]{
 export function applyOrderGovernanceCommand(root:MistState,command:OrderGovernanceCommand,context:MistContext):MistCommandResult{
  if(!command||typeof command.type!=='string'||!isRecord(command.payload))fail('操作格式无效');
  if(command.type==='order.governance.decide'&&(typeof command.payload.id!=='string'||!command.payload.id.trim()))fail('订单审批标识无效');
- if(command.type==='order.governance.decide'&&command.payload.id.includes(CLOSE_MARK))return decideClosure(root,command.payload,context);
+ if(command.type==='order.governance.decide'){
+  const decisionId=command.payload.id;
+  if(!root.orders.some(o=>o.id===decisionId)){
+   const matched=matchReviewDecisionEntity(root,decisionId);
+   if(matched){
+    if(matched.mark===CLOSE_MARK)return decideClosure(root,command.payload,context);
+    if(matched.mark===OVER_MARK)return decideOverShip(root,command.payload,context);
+    return decideCancel(root,command.payload,context);
+   }
+   const closeAt=decisionId.lastIndexOf(CLOSE_MARK),overAt=decisionId.lastIndexOf(OVER_MARK),cancelAt=decisionId.lastIndexOf(CANCEL_MARK);
+   const lastAt=Math.max(closeAt,overAt,cancelAt);
+   if(lastAt>=0){
+    if(lastAt===closeAt)return decideClosure(root,command.payload,context);
+    if(lastAt===overAt)return decideOverShip(root,command.payload,context);
+    return decideCancel(root,command.payload,context);
+   }
+  }
+ }
  if(command.type==='order.governance.closeLine')return closeLine(root,command.payload,context);
- if(command.type==='order.governance.decide'&&command.payload.id.includes(OVER_MARK))return decideOverShip(root,command.payload,context);
  if(command.type==='order.governance.requestOverShip'&&getOrder(root,command.payload.orderId).replacementSource)fail('补发数量按批准处置执行，不能另增溢装');
  if(command.type==='order.governance.requestOverShip')return requestOverShip(root,command.payload,context);
- if(command.type==='order.governance.decide'&&command.payload.id.includes(CANCEL_MARK))return decideCancel(root,command.payload,context);
  if(command.type==='order.governance.void')return voidOrder(root,command.payload,context);
  if(command.type==='order.governance.requestCancel')return requestCancel(root,command.payload,context);
  if(command.type==='order.governance.saveDraft'&&!isRecord(command.payload.input))fail('合同资料格式无效');
@@ -272,8 +292,44 @@ export function applyOrderGovernanceCommand(root:MistState,command:OrderGovernan
  const isChangeRound=round!.kind==='change',approvalWord=p.decision==='approved'?'通过':'退回';
  round!.status=p.decision;round!.decidedBy=context.actorId;round!.decidedName=context.actorName;round!.decidedAt=context.now;round!.note=note;root.tasks.filter(t=>t.kind==='order-approval'&&t.target.id===id).forEach(t=>t.done=true);event(root,context,order,(isChangeRound?'订单变更审批':'订单审批')+approvalWord+'：'+note);notifyMist(root,context,{title:order.code+(isChangeRound?' 变更审批':' 主单审批')+approvalWord,detail:note,target:{view:'orders/detail',id}},[round!.requesterId]);order.updatedAt=context.now;return{id,orderId:id};
 }
+function splitReviewEntity(id:string,mark:string,label:string):[string,string]{
+ const index=id.lastIndexOf(mark);
+ if(index<=0||index+mark.length>=id.length)fail(label+'审批标识无效');
+ return[id.slice(0,index),id.slice(index+mark.length)];
+}
+function matchReviewDecisionEntity(root:MistState,id:string):{mark:typeof CLOSE_MARK|typeof OVER_MARK|typeof CANCEL_MARK;orderId:string;entityId:string}|null{
+ const marks=[CLOSE_MARK,OVER_MARK,CANCEL_MARK] as const;
+ const matched=root.orders
+  .flatMap(o=>marks.filter(mark=>id.startsWith(o.id+mark)).map(mark=>({mark,orderId:o.id,entityId:id.slice(o.id.length+mark.length)})))
+  .sort((a,b)=>b.orderId.length-a.orderId.length)[0];
+ return matched&&matched.entityId?matched:null;
+}
+function resolveReviewEntity(root:MistState,id:string,mark:string,label:string):[string,string]{
+ const matched=root.orders
+  .filter(o=>id.startsWith(o.id+mark))
+  .sort((a,b)=>b.id.length-a.id.length)[0];
+ if(matched){
+  const entityId=id.slice(matched.id.length+mark.length);
+  if(!entityId)fail(label+'审批标识无效');
+  return[matched.id,entityId];
+ }
+ return splitReviewEntity(id,mark,label);
+}
+const OVER_SHIP_SCALE4=BigInt(10000);
+const OVER_SHIP_MAX_SCALED4=BigInt(999999999)*OVER_SHIP_SCALE4;
+function parseOverShipQtyScaled4(value:unknown):bigint{
+ if(typeof value!=='number'&&typeof value!=='string')fail('拟出数量须为正数，最多四位小数且不超过 999999999');
+ if(typeof value==='string'&&!value.trim())fail('拟出数量须为正数，最多四位小数且不超过 999999999');
+ const num=Number(value);
+ if(!Number.isFinite(num)||num<=0)fail('拟出数量须为正数');
+ const s=typeof value==='string'?value.trim():String(num);
+ if(!/^\d{1,9}(\.\d{1,4})?$/.test(s))fail('拟出数量须为正数，最多四位小数且不超过 999999999');
+ const [whole,frac='']=s.split('.');
+ const scaled=BigInt(whole)*OVER_SHIP_SCALE4+BigInt(frac.padEnd(4,'0'));
+ if(scaled<=BigInt(0)||scaled>OVER_SHIP_MAX_SCALED4)fail('拟出数量须为正数，最多四位小数且不超过 999999999');
+ return scaled;
+}
 /* ── BB-ORD-5：条目按实际结案 ── */
-const CLOSE_MARK='#close:';
 export const closureReviewEntity=(orderId:string,lineId:string)=>orderId+CLOSE_MARK+lineId;
 function closableLine(root:MistState,order:GovernedOrder,lineId:string){const line=root.orderLines.find(l=>l.id===lineId&&l.orderId===order.id) as ClosableLine|undefined;return line||fail('条目不存在','NOT_FOUND');}
 function activeLineShippingPlans(root:MistState,lineId:string){return (root.fulfillment?.shippingPlans||[]).filter(plan=>plan.state==='planned'&&Array.isArray(plan.lines)&&plan.lines.some(l=>l.lineId===lineId));}
@@ -296,7 +352,7 @@ function closeLine(root:MistState,p:{orderId:string;lineId:string;reason:string}
  return{id:order.id,orderId:order.id,lineId:line.id,closure:closure.status,...(within?{}:{reviewId:'order-close:'+closure.id})};
 }
 function decideClosure(root:MistState,p:{id:string;decision:'approved'|'rejected';note:string},context:MistContext):MistCommandResult{
- const [orderId,lineId]=p.id.split(CLOSE_MARK),order=getOrder(root,orderId),line=closableLine(root,order,lineId),c=line.closure;
+ const [orderId,lineId]=resolveReviewEntity(root,p.id,CLOSE_MARK,'结案'),order=getOrder(root,orderId),line=closableLine(root,order,lineId),c=line.closure;
  assertOrderWritable(order);
  if(!c||c.status!=='pending')fail('没有待决定的结案申请');
  if(!context.actorId||context.actorId===c!.requesterId)fail('申请人不能审批自己的结案申请','FORBIDDEN');
@@ -316,24 +372,24 @@ function closureReviews(root:MistState):MistReviewTask[]{
 }
 
 /* ── BB-ORD-6：超量出运申请 ── */
-const OVER_MARK='#overship:';
 export const overShipReviewEntity=(orderId:string,requestId:string)=>orderId+OVER_MARK+requestId;
 function requestOverShip(root:MistState,p:{orderId:string;lineId:string;quantity:number;reason:string},context:MistContext):MistCommandResult{
  const order=getOrder(root,p.orderId),g=governance(order),line=closableLine(root,order,p.lineId);
  assertOrderWritable(order);if(g.status!=='approved')fail('订单主单尚未批准，不能申请超量出运','PRECONDITION');assertOrderLineOpen(line);
  if(pendingOverShip(line))fail('该条目已有待审批的超量出运申请','PRECONDITION');
- const quantity=Number(p.quantity);if(!Number.isFinite(quantity)||quantity<=0)fail('拟出数量须为正数');
+ const quantityScaled=parseOverShipQtyScaled4(p.quantity);
  const reason=text(p.reason,'超量原因',true,500),limit=lineShipLimit(line,g.contract);
- if(quantity<=limit.limit)fail(`拟出数量未超出当前可出上限 ${limit.limit}，无需申请`);
+ const limitScaled=tolScaled4(limit.limit),maxScaled=tolScaled4(limit.max);
+ if(quantityScaled<=limitScaled)fail(`拟出数量未超出当前可出上限 ${limit.limit}，无需申请`);
  const eligible=reviewers(context,order.type).filter(id=>id!==context.actorId);if(!context.actorId||!eligible.length)fail('超量出运须审批，但尚未配置除申请人外的订单审批负责人','PRECONDITION');
- const r:OverShipRequest={id:context.id(),status:'pending',quantity:Math.round(quantity*10000)/10000,ordered:line.qty,max:limit.max,excess:Math.round((quantity-limit.max)*10000)/10000,reason,requesterId:context.actorId,requesterName:context.actorName,requestedAt:context.now,reviewerIds:eligible};
+ const r:OverShipRequest={id:context.id(),status:'pending',quantity:Number(quantityScaled)/10000,ordered:line.qty,max:limit.max,excess:Number(quantityScaled-maxScaled)/10000,reason,requesterId:context.actorId,requesterName:context.actorName,requestedAt:context.now,reviewerIds:eligible};
  line.overShips=[...(line.overShips||[]),r];
  event(root,context,order,`提交超量出运申请：${line.style} 拟累计出运 ${r.quantity} ${line.unit}（订单 ${line.qty}，溢装上限 ${r.max}，超出 ${r.excess}），${reason}`);order.updatedAt=context.now;
  return{id:order.id,orderId:order.id,lineId:line.id,reviewId:'order-overship:'+r.id};
 }
 function findOverShip(root:MistState,order:GovernedOrder,requestId:string){for(const line of root.orderLines as ClosableLine[]){if(line.orderId!==order.id)continue;const r=(line.overShips||[]).find(x=>x.id===requestId);if(r)return{line,r};}return fail('超量出运申请不存在','NOT_FOUND');}
 function decideOverShip(root:MistState,p:{id:string;decision:'approved'|'rejected';note:string},context:MistContext):MistCommandResult{
- const [orderId,requestId]=p.id.split(OVER_MARK),order=getOrder(root,orderId),{line,r}=findOverShip(root,order,requestId);
+ const [orderId,requestId]=resolveReviewEntity(root,p.id,OVER_MARK,'超量出运'),order=getOrder(root,orderId),{line,r}=findOverShip(root,order,requestId);
  assertOrderWritable(order);
  if(r.status!=='pending')fail('没有待决定的超量出运申请');
  if(!context.actorId||context.actorId===r.requesterId)fail('申请人不能审批自己的超量出运申请','FORBIDDEN');
@@ -352,7 +408,6 @@ function overShipReviews(root:MistState):MistReviewTask[]{
 }
 
 /* ── BB-ORD-7：作废草稿 / 取消已批准订单 ── */
-const CANCEL_MARK='#cancel:';
 export const cancelReviewEntity=(orderId:string,cancelId:string)=>orderId+CANCEL_MARK+cancelId;
 export const ORDER_TERMINAL_STATES=['已作废','已取消'];
 /** 已作废 / 已取消订单只读；取消审批中锁定。 */
@@ -419,7 +474,7 @@ function requestCancel(root:MistState,p:{orderId:string;reason:string},context:M
  return{id:order.id,orderId:order.id,reviewId:'order-cancel:'+c.id};
 }
 function decideCancel(root:MistState,p:{id:string;decision:'approved'|'rejected';note:string},context:MistContext):MistCommandResult{
- const [orderId,cancelId]=p.id.split(CANCEL_MARK),order=getOrder(root,orderId),g=governance(order),c=g.cancellation;
+ const [orderId,cancelId]=resolveReviewEntity(root,p.id,CANCEL_MARK,'取消订单'),order=getOrder(root,orderId),g=governance(order),c=g.cancellation;
  if(!c||c.id!==cancelId||c.status!=='pending')fail('没有待决定的取消订单申请');
  if(!context.actorId||context.actorId===c!.requesterId)fail('申请人不能审批自己的取消订单申请','FORBIDDEN');
  const effective=resolveEffectiveReviewers(c!.reviewerIds,reviewers(context,order.type),{excludedIds:[c!.requesterId]});

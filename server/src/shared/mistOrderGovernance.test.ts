@@ -534,3 +534,88 @@ describe('order governance payload guards (W111)', () => {
     }
   });
 });
+
+describe('Wave 167 P1-2 & P2-9: over-ship fixed-point bounds, composite review IDs, and reviewAmount errors', () => {
+  it('validates over-ship quantity with 4-decimal fixed-point BigInt <= 999999999 before comparing with limit', () => {
+    const f = fixture();
+    const leader = { ...f.c, actorId: 'leader', actorName: '主管' };
+    f.order.governance = createOrderGovernance(f.c, { ...f.contract, overPercent: 3 });
+    f.run({ type: 'order.governance.saveDraft', payload: { orderId: 'order', input: { ...f.contract, overPercent: 3 } } });
+    f.run({ type: 'order.governance.submit', payload: { orderId: 'order' } });
+    f.run({ type: 'order.governance.decide', payload: { id: 'order', decision: 'approved', note: '通过' } }, leader);
+    // limit.limit = 10 * 1.03 = 10.3
+    const before = structuredClone(f.state);
+    for (const badQty of [10.30001, 1e9, 999999999.0001, 1000000000, 0, -5, NaN, Infinity]) {
+      expect(() =>
+        f.run({ type: 'order.governance.requestOverShip', payload: { orderId: 'order', lineId: 'line', quantity: badQty, reason: '超量申请' } }),
+      ).toThrow(MistCommandError);
+      expect(f.state).toEqual(before);
+    }
+    const ok = f.run({ type: 'order.governance.requestOverShip', payload: { orderId: 'order', lineId: 'line', quantity: 10.3001, reason: '最小步长超量' } });
+    expect(ok.reviewId).toBeTruthy();
+    const req = (f.state.orderLines[0] as any).overShips[0];
+    expect(req).toMatchObject({ quantity: 10.3001, max: 10.3, excess: 0.0001 });
+  });
+
+  it('uses lastIndexOf for composite review entity IDs containing delimiters and rejects empty halves', () => {
+    const f = fixture();
+    const leader = { ...f.c, actorId: 'leader', actorName: '主管' };
+    f.order.id = 'ord#close:1#overship:2#cancel:3';
+    f.state.orderLines[0].orderId = f.order.id;
+    f.run({ type: 'order.governance.saveDraft', payload: { orderId: f.order.id, input: { ...f.contract, shortPercent: 0 } } });
+    f.run({ type: 'order.governance.submit', payload: { orderId: f.order.id } });
+    f.run({ type: 'order.governance.decide', payload: { id: f.order.id, decision: 'approved', note: '通过' } }, leader);
+    f.run({ type: 'order.governance.closeLine', payload: { orderId: f.order.id, lineId: 'line', reason: '短装结案' } });
+    expect(() =>
+      f.run({ type: 'order.governance.decide', payload: { id: '#close:line', decision: 'approved', note: '无效ID' } }, leader),
+    ).toThrow('结案审批标识无效');
+    expect(() =>
+      f.run({ type: 'order.governance.decide', payload: { id: `${f.order.id}#close:`, decision: 'approved', note: '无效ID' } }, leader),
+    ).toThrow('结案审批标识无效');
+    const closed = f.run({ type: 'order.governance.decide', payload: { id: closureReviewEntity(f.order.id, 'line'), decision: 'approved', note: '同意' } }, leader);
+    expect(closed).toMatchObject({ orderId: f.order.id, lineId: 'line', closure: 'closed' });
+  });
+
+  it('reviewAmount catches only MistCommandError and rethrows unexpected exceptions', () => {
+    const f = fixture();
+    f.run({ type: 'order.governance.submit', payload: { orderId: 'order' } });
+    const round = f.order.governance!.rounds[0];
+    // MistCommandError case (invalid line price precision) -> fallback string
+    round.snapshot.lines[0].price = 1.2345;
+    expect(getOrderGovernanceReviews(f.state)[0].details.find(d => d.label === '合同金额')?.value).toBe('金额待核对');
+    // Unexpected TypeError / Error -> must propagate, not be swallowed
+    Object.defineProperty(round.snapshot.lines[0], 'qty', {
+      get() { throw new Error('unexpected boom'); },
+      enumerable: true,
+      configurable: true,
+    });
+    expect(() => getOrderGovernanceReviews(f.state)).toThrow('unexpected boom');
+  });
+
+  it('W167 Red Team #1: rejects reserved review delimiters in saveDraft line.id and resolves legacy dirty line IDs by known orderId prefix', () => {
+    const f = fixture();
+    const baseLine = { ...f.state.orderLines[0] };
+    const before = structuredClone(f.state);
+    for (const badId of ['line#close:1', 'line#overship:2', 'line#cancel:3']) {
+      expect(() =>
+        f.run({ type: 'order.governance.saveDraft', payload: { orderId: 'order', input: f.contract, lines: [{ ...baseLine, id: badId }] } }),
+      ).toThrow('条目ID不能包含审批保留分隔符');
+      expect(f.state).toEqual(before);
+    }
+    // Valid IDs with '#' or ':' alone remain allowed.
+    expect(() =>
+      f.run({ type: 'order.governance.saveDraft', payload: { orderId: 'order', input: f.contract, lines: [{ ...baseLine, id: 'line#1:a' }] } }),
+    ).not.toThrow();
+
+    // Legacy dirty line.id containing a delimiter must not self-lock during closure decide.
+    const legacy = fixture();
+    const leader = { ...legacy.c, actorId: 'leader', actorName: '主管' };
+    legacy.state.orderLines[0].id = 'legacy#close:99';
+    legacy.order.governance = createOrderGovernance(legacy.c, { ...legacy.contract, shortPercent: 0 });
+    legacy.run({ type: 'order.governance.submit', payload: { orderId: 'order' } });
+    legacy.run({ type: 'order.governance.decide', payload: { id: 'order', decision: 'approved', note: '通过' } }, leader);
+    legacy.run({ type: 'order.governance.closeLine', payload: { orderId: 'order', lineId: 'legacy#close:99', reason: '历史脏ID结案' } });
+    const decided = legacy.run({ type: 'order.governance.decide', payload: { id: closureReviewEntity('order', 'legacy#close:99'), decision: 'approved', note: '同意' } }, leader);
+    expect(decided).toMatchObject({ orderId: 'order', lineId: 'legacy#close:99', closure: 'closed' });
+  });
+});
