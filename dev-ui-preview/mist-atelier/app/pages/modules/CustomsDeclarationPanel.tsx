@@ -103,8 +103,8 @@ export function CustomsClassificationLedger({ state, domain, needle, can, locked
   const rows = all.filter(c => (showVoided || !c.voided) && (!needle || `${c.code} ${c.hsCode} ${c.declaredName} ${c.styles.join(' ')} ${(c.colors||[]).join(' ')}`.toLowerCase().includes(needle)));
   const pagination = useTablePagination(rows.length, JSON.stringify([scopeKey, domain, needle, showVoided]));
   const pagedRows = rows.slice(pagination.start, pagination.end);
-  const liveRef = React.useRef({ state, scopeKey });
-  liveRef.current = { state, scopeKey };
+  const liveRef = React.useRef({ state, scopeKey, run });
+  liveRef.current = { state, scopeKey, run };
   const guardClassification = (source: CustomsClassification) => {
     const sourceScopeKey = scopeKey;
     const basis = generatedDocFingerprint(source);
@@ -115,7 +115,7 @@ export function CustomsClassificationLedger({ state, domain, needle, can, locked
       if (!current || current.voided || generatedDocFingerprint(current) !== basis) {
         return Promise.reject(new Error('商品归类已更新，请重新打开后核对'));
       }
-      return run(command);
+      return checked.run(command);
     };
   };
   const voidSpec = (c: CustomsClassification): ModuleEditorSpec => {

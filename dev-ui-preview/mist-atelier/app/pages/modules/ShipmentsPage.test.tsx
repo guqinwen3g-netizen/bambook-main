@@ -15,7 +15,7 @@ vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:session.id,displayName:'经办人'},sessionKey:'s',hasPermission:(p:string)=>!session.denied.has(p),canAccessView:()=>true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 import {MistPresentedErrorContext} from '../../runtime/errorPresentation';
 import {PageNavigationGuardContext,usePageNavigationController} from '../../../../../components/mist/pageNavigation';
-import {ShipmentsPage,shipmentStage} from './ShipmentsPage';
+import { ShipmentsPage, groupShipmentLines, shipmentStage } from './ShipmentsPage';
 import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
 let host:HTMLElement,root:Root;let presentedError:string|undefined;const go=vi.fn();
@@ -2226,4 +2226,29 @@ it('W122 S14/NIT-1/NIT-2: renders uiUnit("个") as pcs in dispatchOptions, toler
     await act(async () => { setInterfaceLanguage('zh-CN'); });
     localStorage.removeItem('bambook.device.locale');
   }
+});
+
+it('W122 RT: groupShipmentLines shallow-clones without mutating input lines, sources, or allocations', () => {
+  const firstAlloc = { kind: 'factory' as const, quantity: 100 };
+  const secondAlloc = { kind: 'factory' as const, quantity: 50 };
+  const whAlloc = { kind: 'warehouse' as const, stockId: 'stk-1', quantity: 25 };
+  const firstLine = { orderId: 'o1', lineId: 'l1', productionId: 'p1', quantity: 100, factoryConfirmedAt: '2026-10-01', sources: [firstAlloc] };
+  const secondLine = { orderId: 'o1', lineId: 'l1', productionId: 'p1', quantity: 50, factoryConfirmedAt: '2026-10-05', sources: [secondAlloc] };
+  const thirdLine = { orderId: 'o1', lineId: 'l1', productionId: 'p1', quantity: 25, factoryConfirmedAt: '2026-10-03', sources: [whAlloc] };
+  const input = [firstLine, secondLine, thirdLine];
+  const snapshot = structuredClone(input);
+
+  const grouped = groupShipmentLines(input);
+  expect(grouped).toHaveLength(1);
+  expect(grouped[0].quantity).toBe(175);
+  expect(grouped[0].factoryConfirmedAt).toBe('2026-10-05');
+  expect(grouped[0].sources).toEqual([
+    { kind: 'factory', quantity: 150 },
+    { kind: 'warehouse', stockId: 'stk-1', quantity: 25 },
+  ]);
+  expect(grouped[0]).not.toBe(firstLine);
+  expect(grouped[0].sources).not.toBe(firstLine.sources);
+  expect(grouped[0].sources![0]).not.toBe(firstAlloc);
+  expect(grouped[0].sources![1]).not.toBe(whAlloc);
+  expect(input).toEqual(snapshot);
 });

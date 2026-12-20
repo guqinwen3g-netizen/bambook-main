@@ -1319,10 +1319,65 @@ it('W122 S6: closes detail drawer and clears open dialog when switching business
   expect(getByRole(document.body, 'dialog', { name: '编辑报关资料' })).toBeTruthy();
 
   // Switch domain via Segmented control
+  go.mockClear();
   await click(getByRole(host, 'button', { name: /面料业务/ }));
   expect(queryByRole(document.body, 'dialog', { name: '编辑报关资料' })).toBeNull();
   expect(host.querySelector('[data-customs-detail="cus-g1"]')).toBeNull();
   expect(document.body.querySelector('.mist-drawer[data-open="true"]')).toBeNull();
+  expect(go).toHaveBeenCalledWith('customs', undefined, expect.anything(), { keepScroll: true });
+});
+
+it('W122 RT S1: excludes held, void, foreign-currency, missing-file, and fully-claimed non-split masked bills, while masking mixed same-declaration bills', async () => {
+  const st = store.state!;
+  st.orders.push(
+    { id: 'ord-clean', code: 'ORD-CLEAN', customerId: 'c1', customer: 'Alpha', type: 'garment', currency: 'USD' } as any,
+    { id: 'ord-mix', code: 'ORD-MIX', customerId: 'c2', customer: 'Beta', type: 'garment', currency: 'USD' } as any,
+  );
+  st.fulfillment.purchases.push(
+    { id: 'po-clean', code: 'PO-CLEAN', orderId: 'ord-clean', lineId: 'l-clean', quantity: 100 } as any,
+    { id: 'po-mix', code: 'PO-MIX', orderId: 'ord-mix', lineId: 'l-mix', quantity: 100 } as any,
+  );
+  st.files.push({ id: 'file-ok', name: 'ok.pdf', mime: 'application/pdf', size: 100 } as any);
+  st.fulfillment.shipments.push(
+    shipment('clean', { state: 'departed', departedAt: '2026-10-14T08:00:00Z', lines: [{ orderId: 'ord-clean', lineId: 'l-clean', quantity: 100, factoryConfirmedAt: '2026-10-10' }] }),
+    shipment('mix', { state: 'departed', departedAt: '2026-10-14T08:00:00Z', lines: [{ orderId: 'ord-mix', lineId: 'l-mix', quantity: 100, factoryConfirmedAt: '2026-10-10' }] }),
+  );
+  st.fulfillment.customs.push(
+    customs('clean', 'cleared', { declarationNo: 'DEC-CLEAN', hsCode: '6202130000' }),
+    customs('mix', 'cleared', { declarationNo: 'DEC-MIX', hsCode: '6202130000' }),
+  );
+  const mk = (id: string, po: string, patch: Record<string, unknown> = {}) => ({
+    id, code: id.toUpperCase(), supplierId: 'sup', supplier: 'Mill', state: 'open', invoiceType: 'vat-special',
+    invoiceNo: `FP-${id}`, invoiceDate: '2026-10-10', due: '2026-11-10', dueBasis: '', terms: [],
+    currency: 'CNY', amount: 11300, taxAmount: 0, taxRate: '', taxMasked: true, fileIds: ['file-ok'],
+    note: '', registeredAt: '2026-10-10T00:00:00Z', registeredBy: '财务',
+    lines: [{ purchaseId: po, amount: 11300 }], ...patch,
+  }) as any;
+  st.exportRebate = {
+    rates: [{ id: 'rate-1', code: 'RR-1', hsCode: '6202.13', rate: '13', effectiveFrom: '2020-03-20', basis: '公告', createdAt: '2026-10-01T00:00:00Z', actor: '财务' } as any],
+    claims: [{ id: 'cl-full', customsId: 'cus-other', state: 'filed', lines: [{ billId: 'b-full', isSplit: false }] } as any],
+  };
+  (st as any).payables = {
+    bills: [
+      mk('b-clean-ok', 'po-clean', { taxMasked: false, taxAmount: 1300, taxRate: '13%' }),
+      mk('b-held', 'po-clean', { lines: [{ purchaseId: 'po-clean', amount: 11300, awaitingSettlement: true }] }),
+      mk('b-void', 'po-clean', { state: 'void' }),
+      mk('b-usd', 'po-clean', { currency: 'USD' }),
+      mk('b-nofile', 'po-clean', { fileIds: ['missing'] }),
+      mk('b-full', 'po-clean'),
+      mk('b-mix-ok', 'po-mix', { taxMasked: false, taxAmount: 1300, taxRate: '13%' }),
+      mk('b-mix-mask', 'po-mix'),
+    ],
+  };
+
+  render(undefined, 'rebate');
+  const table = getByRole(host, 'table', { name: '退税资料核对' });
+  const rows = [...table.querySelectorAll('.mist-tr')];
+  const cleanRow = rows.find(r => r.textContent?.includes('DEC-CLEAN'))!;
+  const mixRow = rows.find(r => r.textContent?.includes('DEC-MIX'))!;
+  expect(cleanRow.textContent).toContain('预计 1,300.00 CNY');
+  expect(cleanRow.textContent).not.toContain('已隐藏');
+  expect(mixRow.textContent).toContain('预计 已隐藏');
 });
 
 it('W122 S7: rejects classification edit and void when the source record changed concurrently', async () => {

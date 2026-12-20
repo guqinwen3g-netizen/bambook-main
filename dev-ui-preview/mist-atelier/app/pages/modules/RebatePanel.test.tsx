@@ -6,7 +6,7 @@ import { getAllByRole, getByRole, queryByRole } from '@testing-library/dom';
 import { MistRoot, ToastProvider } from '../../../../../components/mist';
 import { createMistState, type MistState } from '../../../../../server/src/shared/mistWorkspace';
 import type { ModuleEditorSpec } from './ModuleWorkbench';
-import { RebateClaimBlock, RebateDeadlinesCard, RebateRatesCard } from './RebatePanel';
+import { RebateClaimBlock, RebateDeadlinesCard, RebateRatesCard, customsCandidateTaxMasked } from './RebatePanel';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -400,4 +400,97 @@ it('W108: paginates RebateDeadlinesCard and RebateRatesCard at 20/page with scop
   expect(deadTable().textContent).toContain('1 / 2');
   expect(dataRows(rateTable())).toHaveLength(20);
   expect(rateTable().textContent).toContain('1 / 2');
+});
+
+it('W122 RT: shares customsCandidateTaxMasked between RebateClaimBlock and CustomsPage and excludes non-candidate masked bills', () => {
+  const base = buildState();
+  const sOpen = { ...base.fulfillment.shipments[0], id: 's-open', code: 'SHP-OPEN', lines: [{ orderId: 'o-open', lineId: 'l-open', quantity: 100, factoryConfirmedAt: '2026-10-10' }] };
+  const cOpen = { ...base.fulfillment.customs[0], id: 'cus-open', code: 'CUS-OPEN', shipmentId: 's-open', declarationNo: 'DEC-OPEN', status: 'cleared' as const, hsCode: '6202.1300' };
+  const st: MistState = {
+    ...base,
+    orders: [
+      { id: 'o-open', code: 'ORD-OPEN', customerId: 'c1', customer: 'Alpha', type: 'garment', currency: 'USD' } as any,
+      { id: 'o-other', code: 'ORD-OTHER', customerId: 'c2', customer: 'Beta', type: 'garment', currency: 'USD' } as any,
+    ],
+    files: [{ id: 'f-open', name: 'inv-open.pdf', mimeType: 'application/pdf', size: 10, storageKey: 'k', createdAt: '2026-10-10T00:00:00Z' }],
+    fulfillment: {
+      ...base.fulfillment,
+      purchases: [
+        { id: 'po-open', code: 'PO-OPEN', orderId: 'o-open', lineId: 'l-open', quantity: 100 } as any,
+        { id: 'po-other', code: 'PO-OTHER', orderId: 'o-other', lineId: 'l-other', quantity: 100 } as any,
+      ],
+      shipments: [sOpen],
+      customs: [cOpen],
+    },
+    exportRebate: {
+      rates: [{ id: 'rt-1', code: 'RR-1', hsCode: '6202.13', rate: '13', effectiveFrom: '2020-03-20', basis: '公告', createdAt: '2026-10-01T00:00:00Z', actor: '财务' }],
+      claims: [],
+    },
+    payables: {
+      ...base.payables!,
+      bills: [
+        { id: 'b-open', code: 'AP-OPEN', supplierId: 'sup', supplier: 'Mill', invoiceType: 'vat-special', invoiceNo: 'FP-OPEN', invoiceDate: '2026-10-10', due: '2026-11-10', dueBasis: '', terms: [], currency: 'CNY', amount: 11300, taxAmount: 1300, taxRate: '13%', fileIds: ['f-open'], note: '', state: 'open', registeredAt: '2026-10-10T00:00:00Z', registeredBy: '财务', lines: [{ purchaseId: 'po-open', amount: 11300 }] } as any,
+        { id: 'b-other-mask', code: 'AP-OTHER', supplierId: 'sup', supplier: 'Mill', invoiceType: 'vat-special', invoiceNo: 'FP-OTHER', invoiceDate: '2026-10-10', due: '2026-11-10', dueBasis: '', terms: [], currency: 'CNY', amount: 11300, taxAmount: 0, taxRate: '', taxMasked: true, fileIds: ['f-open'], note: '', state: 'open', registeredAt: '2026-10-10T00:00:00Z', registeredBy: '财务', lines: [{ purchaseId: 'po-other', amount: 11300 }] } as any,
+      ],
+    },
+  };
+
+  // Unrelated masked bill does NOT hide RebateClaimBlock preview or block filing
+  expect(customsCandidateTaxMasked(st, 'cus-open', sOpen, [st.payables!.bills[0]])).toBe(false);
+  act(() => {
+    root.render(
+      <MistRoot><ToastProvider>
+        <RebateClaimBlock state={st} customs={cOpen} canWrite canApprove canReconcile locked={false} open={vi.fn()} run={vi.fn()} />
+      </ToastProvider></MistRoot>,
+    );
+  });
+  expect(host.textContent).toContain('1,300.00 CNY');
+  expect(host.textContent).not.toContain('已隐藏');
+
+  // Non-candidate masked variants (held, void, USD, missing file, fully claimed non-split) do NOT false-positive
+  const makeBill = (patch: Record<string, unknown>) => ({
+    id: 'b-m', code: 'AP-M', supplierId: 'sup', supplier: 'Mill', invoiceType: 'vat-special', invoiceNo: 'FP-M',
+    invoiceDate: '2026-10-10', due: '2026-11-10', dueBasis: '', terms: [], currency: 'CNY',
+    amount: 11300, taxAmount: 0, taxRate: '', taxMasked: true, fileIds: ['f-open'], note: '', state: 'open',
+    registeredAt: '2026-10-10T00:00:00Z', registeredBy: '财务', lines: [{ purchaseId: 'po-open', amount: 11300 }], ...patch,
+  }) as any;
+  expect(customsCandidateTaxMasked({ ...st, payables: { ...st.payables!, bills: [makeBill({ lines: [{ purchaseId: 'po-open', amount: 11300, awaitingSettlement: true }] })] } }, 'cus-open', sOpen, [])).toBe(false);
+  expect(customsCandidateTaxMasked({ ...st, payables: { ...st.payables!, bills: [makeBill({ state: 'void' })] } }, 'cus-open', sOpen, [])).toBe(false);
+  expect(customsCandidateTaxMasked({ ...st, payables: { ...st.payables!, bills: [makeBill({ currency: 'USD' })] } }, 'cus-open', sOpen, [])).toBe(false);
+  expect(customsCandidateTaxMasked({ ...st, payables: { ...st.payables!, bills: [makeBill({ fileIds: ['missing-file'] })] } }, 'cus-open', sOpen, [])).toBe(false);
+  const fullClaimed = {
+    ...st,
+    payables: { ...st.payables!, bills: [makeBill({})] },
+    exportRebate: { ...st.exportRebate!, claims: [{ id: 'cl-other', customsId: 'cus-other', state: 'filed', lines: [{ billId: 'b-m', isSplit: false }] } as any] },
+  };
+  expect(customsCandidateTaxMasked(fullClaimed, 'cus-open', sOpen, [])).toBe(false);
+
+  // Split claim (isSplit: true) and withdrawn claim stay conservatively masked
+  const splitClaimed = {
+    ...st,
+    payables: { ...st.payables!, bills: [makeBill({})] },
+    exportRebate: { ...st.exportRebate!, claims: [{ id: 'cl-split', customsId: 'cus-other', state: 'filed', lines: [{ billId: 'b-m', isSplit: true }] } as any] },
+  };
+  expect(customsCandidateTaxMasked(splitClaimed, 'cus-open', sOpen, [])).toBe(true);
+  const withdrawnClaimed = {
+    ...st,
+    payables: { ...st.payables!, bills: [makeBill({})] },
+    exportRebate: { ...st.exportRebate!, claims: [{ id: 'cl-w', customsId: 'cus-other', state: 'withdrawn', lines: [{ billId: 'b-m', isSplit: false }] } as any] },
+  };
+  expect(customsCandidateTaxMasked(withdrawnClaimed, 'cus-open', sOpen, [])).toBe(true);
+
+  // Drawer renders 已隐藏 and disables filing when the declaration's own bill is masked
+  const ownMasked: MistState = {
+    ...st,
+    payables: { ...st.payables!, bills: [makeBill({})] },
+  };
+  act(() => {
+    root.render(
+      <MistRoot><ToastProvider>
+        <RebateClaimBlock state={ownMasked} customs={cOpen} canWrite canApprove canReconcile locked={false} open={vi.fn()} run={vi.fn()} />
+      </ToastProvider></MistRoot>,
+    );
+  });
+  expect(host.textContent).toContain('已隐藏');
+  expect((getByRole(host, 'button', { name: '登记退税申报' }) as HTMLButtonElement).disabled).toBe(true);
 });

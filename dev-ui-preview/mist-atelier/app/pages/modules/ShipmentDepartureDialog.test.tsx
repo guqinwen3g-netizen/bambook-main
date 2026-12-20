@@ -218,3 +218,48 @@ it('W122 S8: blocks departure submit when another operator adds or removes shipm
  expect(store.run).toHaveBeenCalledTimes(1);
  expect(close).toHaveBeenCalledTimes(1);
 });
+
+it('W122 RT S8: allows multi-element reorder, duplicate dedupe, user own attachment draft edits, and uses domestic wording',async()=>{
+ // 1. Multi-element reorder & duplicate dedupe do not false-block
+ close.mockClear();store.run.mockReset();store.run.mockResolvedValueOnce({});
+ shipment={...shipment,fileIds:['f1','f2','f1']};
+ store.state={...store.state!,fulfillment:{...store.state!.fulfillment,shipments:[structuredClone(shipment)]}};
+ act(()=>root.unmount());root=createRoot(host);render();
+ const basis=getByRole(document.body,'textbox',{name:'实际离港 / 起飞依据'}) as HTMLTextAreaElement;
+ act(()=>{Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(basis,'已核对承运人离港通知');basis.dispatchEvent(new Event('input',{bubbles:true}));});
+ store.state={...store.state!,fulfillment:{...store.state!.fulfillment,shipments:[{...shipment,fileIds:['f2','f1']}]}};
+ render();
+ await act(async()=>getByRole(document.body,'button',{name:'登记离港'}).click());
+ expect(store.run).toHaveBeenCalledTimes(1);
+ expect(close).toHaveBeenCalledTimes(1);
+
+ // 2. User uploading own draft attachment while server baseline is unchanged proceeds normally
+ close.mockClear();store.run.mockReset();store.run.mockResolvedValueOnce({});
+ store.uploadFile.mockResolvedValueOnce({id:'f-user',name:'user.pdf',size:64,mime:'application/pdf'});
+ shipment={...shipment,fileIds:['f1']};
+ store.state={...store.state!,fulfillment:{...store.state!.fulfillment,shipments:[structuredClone(shipment)]}};
+ act(()=>root.unmount());root=createRoot(host);render();
+ const basis2=getByRole(document.body,'textbox',{name:'实际离港 / 起飞依据'}) as HTMLTextAreaElement;
+ act(()=>{Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(basis2,'上传新凭据后离港');basis2.dispatchEvent(new Event('input',{bubbles:true}));});
+ const fileInput=document.body.querySelector('input[type="file"]') as HTMLInputElement;
+ const file=new File(['proof'],'user.pdf',{type:'application/pdf'});
+ await act(async()=>{Object.defineProperty(fileInput,'files',{value:[file],configurable:true});fileInput.dispatchEvent(new Event('change',{bubbles:true}));});
+ await act(async()=>getByRole(document.body,'button',{name:'登记离港'}).click());
+ expect(store.run).toHaveBeenCalledTimes(1);
+ expect(close).toHaveBeenCalledTimes(1);
+
+ // 3. Domestic shipment shows domestic conflict wording
+ close.mockClear();store.run.mockReset();
+ shipment={...shipment,tradeScope:'domestic',fileIds:['f1']};
+ store.state={...store.state!,fulfillment:{...store.state!.fulfillment,shipments:[structuredClone(shipment)]}};
+ act(()=>root.unmount());root=createRoot(host);
+ act(()=>root.render(<MistRoot><ToastProvider><Nav.Provider value={{route:{view:'shipments',id:'shipment'},go:vi.fn(),theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><ShipmentDepartureDialog shipment={shipment} domestic onClose={close}/></Nav.Provider></ToastProvider></MistRoot>));
+ const basis3=getByRole(document.body,'textbox',{name:'实际发货依据'}) as HTMLTextAreaElement;
+ act(()=>{Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(basis3,'内销发货依据');basis3.dispatchEvent(new Event('input',{bubbles:true}));});
+ store.state={...store.state!,fulfillment:{...store.state!.fulfillment,shipments:[{...shipment,fileIds:['f1','f-other']}]}};
+ act(()=>root.render(<MistRoot><ToastProvider><Nav.Provider value={{route:{view:'shipments',id:'shipment'},go:vi.fn(),theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><ShipmentDepartureDialog shipment={shipment} domestic onClose={close}/></Nav.Provider></ToastProvider></MistRoot>));
+ await act(async()=>getByRole(document.body,'button',{name:'登记发货'}).click());
+ expect(store.run).not.toHaveBeenCalled();
+ expect(document.body.textContent).toContain('发货附件已更新，请重新打开后核对');
+ expect(document.body.textContent).not.toContain('出运附件已更新');
+});
