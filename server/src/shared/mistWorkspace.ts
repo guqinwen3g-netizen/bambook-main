@@ -2038,10 +2038,12 @@ function convertLeadToCrm(state:MistState,p:Extract<MarketCommand,{type:'market.
   let customerId=p.customerId||lead.customerId||'';
   if(customerId){if(!state.customers.some(c=>c.id===customerId))throw new MistCommandError('NOT_FOUND','客户不存在',404);}
   else{
-    const same=state.customers.find(c=>c.name.trim().toLowerCase()===lead.company.trim().toLowerCase());
-    if(same){
-      const canSeeSame=!context.readableCustomerIds||context.readableCustomerIds.includes(same.id);
-      throw new MistCommandError('CONFLICT',canSeeSame?`已有同名客户 ${same.name}（${same.code}），请选择该客户`:'公司已有同名客户，请联系客户管理或主管核对归属',409);
+    const normalizedCompany=lead.company.trim().toLowerCase();
+    const matches=state.customers.filter(c=>c.name.trim().toLowerCase()===normalizedCompany);
+    if(matches.length){
+      const canSee=(c:MistCustomer)=>!context.readableCustomerIds||context.readableCustomerIds.includes(c.id);
+      const same=matches.find(canSee);
+      throw new MistCommandError('CONFLICT',same?`已有同名客户 ${same.name}（${same.code}），请选择该客户`:'公司已有同名客户，请联系客户管理或主管核对归属',409);
     }
     const created=applyMarketCommand(state,{type:'market.customer.create',payload:{input:{name:lead.company,country:'',city:'',industry:'',ownerId:lead.ownerId||context.actorId||'',grade:'',currency:lead.currency||'USD',terms:'',incoterm:'',categories:'',creditLimit:0,since:mistBusinessDate(context.now)}}},context);customerId=String(created.customerId||created.id);
     applyMarketCommand(state,{type:'market.contact.save',payload:{kind:'customer',parentId:customerId,name:lead.name,role:'',email:lead.email,phone:lead.phone,primary:true}},context);
