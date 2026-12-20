@@ -1,0 +1,141 @@
+// @vitest-environment jsdom
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { getByLabelText, getByRole } from '@testing-library/dom';
+import { MistRoot, ToastProvider } from '../../../../components/mist';
+import { createMistState, type MistState } from '../../../../server/src/shared/mistWorkspace';
+
+const store = vi.hoisted(() => ({
+  state: null as MistState | null,
+  workspace: { id: 'ws-prod', revision: 0 } as { id: string; revision?: number },
+  saving: false,
+  pending: null as any,
+  pendingCreate: null as any,
+  run: vi.fn(),
+  recover: vi.fn(),
+  uploadFile: vi.fn(),
+}));
+const auth = vi.hoisted(() => ({
+  user: { id: 'merchandiser-1', displayName: '跟单' },
+  sessionKey: 'prod-session-1',
+  hasPermission: vi.fn(() => true),
+}));
+
+vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => store }));
+vi.mock('../runtime/auth', () => ({ useMistSession: () => auth, useOptionalMistSession: () => auth }));
+
+import { ProductionIntakeEditor } from './ProductionIntakeEditor';
+import { Nav } from '../nav';
+
+let host: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  root = createRoot(host);
+  const state = createMistState({ id: () => crypto.randomUUID(), now: '2026-10-13T00:00:00Z', actorName: '跟单' }, 'empty');
+  state.orders.push({ id: 'o-p1', code: 'SO-P1', type: 'garment', customerId: 'c1', customer: 'Buyer', state: '已下单', due: '2026-12-30', currency: 'USD', amount: 1000, fileIds: [], createdAt: '2026-10-01T00:00:00Z' } as any);
+  state.orderLines.push({ id: 'l-p1', orderId: 'o-p1', style: 'ST-1', name: '夹克', qty: 100, unit: '件', price: 10 } as any);
+  state.productions.push({ id: 'prod-1', code: 'MO-1', orderId: 'o-p1', lineId: 'l-p1', factory: '常熟工厂', qty: 100, pct: 0, state: '进行中' } as any);
+  store.state = state;
+  store.workspace = { id: 'ws-prod', revision: 0 };
+  store.saving = false;
+  store.pending = null;
+  store.pendingCreate = null;
+  store.run.mockReset();
+  store.recover.mockReset();
+  auth.sessionKey = 'prod-session-1';
+  auth.user = { id: 'merchandiser-1', displayName: '跟单' };
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+});
+
+function setValue(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  act(() => {
+    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(el, value);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+
+function render(productionId = 'prod-1', onClose = vi.fn()) {
+  act(() => root.render(
+    <Nav.Provider value={{ route: { view: 'production' }, go: vi.fn(), back: vi.fn(), canBack: false } as any}>
+      <MistRoot>
+        <ToastProvider>
+          <ProductionIntakeEditor productionId={productionId} initial={false} onClose={onClose} />
+        </ToastProvider>
+      </MistRoot>
+    </Nav.Provider>,
+  ));
+  return onClose;
+}
+
+it('W146: locks opened expectedRevision (incl. 0), retries with original revision on failure, supports legacy mock without revision, and resets on scope switch', async () => {
+  // 1. Capture revision 0, advance to 6 before submit, fail keeps form and retries with 0
+  const onClose = render('prod-1');
+  setValue(getByLabelText(host, '进度截至日') as HTMLInputElement, '2026-10-15');
+  await act(async () => getByRole(host, 'button', { name: '下一步' }).click());
+  setValue(getByLabelText(host, '资料来源') as HTMLInputElement, '工厂邮件');
+  setValue(getByLabelText(host, '事实依据') as HTMLTextAreaElement, '已完成裁剪 30 件');
+  await act(async () => getByRole(host, 'button', { name: '下一步' }).click());
+
+  store.workspace = { id: 'ws-prod', revision: 6 };
+  render('prod-1', onClose);
+  store.run.mockRejectedValueOnce(new Error('版本冲突'));
+  await act(async () => getByRole(host, 'button', { name: '保存实际进度' }).click());
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'fulfillment.production.observe', payload: expect.objectContaining({ productionId: 'prod-1' }) }),
+    { expectedRevision: 0 },
+  );
+  expect(onClose).not.toHaveBeenCalled();
+
+  store.run.mockResolvedValueOnce({ result: {}, revision: 1 });
+  await act(async () => getByRole(host, 'button', { name: '保存实际进度' }).click());
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'fulfillment.production.observe' }),
+    { expectedRevision: 0 },
+  );
+  expect(onClose).toHaveBeenCalledTimes(1);
+
+  // 2. Scope switch resets form and captures new workspace revision (5), ignoring later advance to 9
+  const onClose2 = vi.fn();
+  store.workspace = { id: 'ws-prod-2', revision: 5 };
+  auth.sessionKey = 'prod-session-2';
+  render('prod-1', onClose2);
+  setValue(getByLabelText(host, '进度截至日') as HTMLInputElement, '2026-10-16');
+  await act(async () => getByRole(host, 'button', { name: '下一步' }).click());
+  setValue(getByLabelText(host, '资料来源') as HTMLInputElement, '微信截图');
+  setValue(getByLabelText(host, '事实依据') as HTMLTextAreaElement, '缝制 50%');
+  await act(async () => getByRole(host, 'button', { name: '下一步' }).click());
+  store.workspace = { id: 'ws-prod-2', revision: 9 };
+  render('prod-1', onClose2);
+  store.run.mockResolvedValueOnce({ result: {} });
+  await act(async () => getByRole(host, 'button', { name: '保存实际进度' }).click());
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'fulfillment.production.observe' }),
+    { expectedRevision: 5 },
+  );
+  expect(onClose2).toHaveBeenCalledTimes(1);
+
+  // 3. Legacy workspace without revision keeps single-arg call
+  const onClose3 = vi.fn();
+  store.workspace = { id: 'ws-prod-legacy' };
+  auth.sessionKey = 'prod-session-3';
+  render('prod-1', onClose3);
+  setValue(getByLabelText(host, '进度截至日') as HTMLInputElement, '2026-10-17');
+  await act(async () => getByRole(host, 'button', { name: '下一步' }).click());
+  setValue(getByLabelText(host, '资料来源') as HTMLInputElement, '电话');
+  setValue(getByLabelText(host, '事实依据') as HTMLTextAreaElement, '质检中');
+  await act(async () => getByRole(host, 'button', { name: '下一步' }).click());
+  store.run.mockResolvedValueOnce({ result: {} });
+  await act(async () => getByRole(host, 'button', { name: '保存实际进度' }).click());
+  expect(store.run.mock.calls.at(-1)!.length).toBe(1);
+});

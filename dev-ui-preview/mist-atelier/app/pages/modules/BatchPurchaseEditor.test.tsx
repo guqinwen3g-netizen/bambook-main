@@ -8,6 +8,11 @@ import { createMistState } from '../../../../../server/src/shared/mistWorkspace'
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { BatchPurchaseEditor, supplierBatchDefaults } from './BatchPurchaseEditor';
 
+const optionalWorkspace = vi.hoisted(() => ({ current: undefined as { workspace?: { id?: string; revision?: number } } | undefined }));
+const optionalSession = vi.hoisted(() => ({ current: null as { sessionKey?: string; user?: { id?: string } } | null }));
+vi.mock('../../runtime/workspace', () => ({ useOptionalMistWorkspace: () => optionalWorkspace.current }));
+vi.mock('../../runtime/auth', () => ({ useOptionalMistSession: () => optionalSession.current }));
+
 let host: HTMLDivElement;
 let root: Root;
 
@@ -429,5 +434,68 @@ it('W130: preserves dynamic supplier names in BatchPurchaseEditor vendor and rec
   } finally {
     act(() => { setInterfaceLanguage('zh-CN'); });
     localStorage.removeItem('bambook.device.locale');
+  }
+});
+
+it('W146: locks opened expectedRevision (incl. 0), retries with original revision on failure, resets on scope switch, and preserves single-arg legacy calls', async () => {
+  const prevWs = optionalWorkspace.current;
+  const prevSes = optionalSession.current;
+  try {
+    const state = makeState();
+    const run = vi.fn();
+    optionalSession.current = { sessionKey: 's1', user: { id: 'buyer-1' } };
+    optionalWorkspace.current = { workspace: { id: 'ws-b1', revision: 0 } };
+    const renderEditor = () => act(() => root.render(
+      <MistRoot>
+        <ToastProvider>
+          <BatchPurchaseEditor state={state} domain="garment" entry="purchase" day="2026-10-13" run={run} onCancel={vi.fn()} onCreated={vi.fn()} />
+        </ToastProvider>
+      </MistRoot>,
+    ));
+    renderEditor();
+    setValue(getByLabelText(host, '采购内容') as HTMLSelectElement, 'finished');
+    setValue(getByLabelText(host, '供应商') as HTMLSelectElement, 'sup-overseas');
+    setValue(getByLabelText(host, '主要交付地点') as HTMLInputElement, '上海仓库');
+    const table = getByRole(host, 'table', { name: '来源订单条目' });
+    const checks = [...table.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+    await act(async () => checks[0].click());
+    await act(async () => checks[1].click());
+    setValue(getByLabelText(host, '批量填入统一单价') as HTMLInputElement, '20');
+    await act(async () => getByRole(host, 'button', { name: '批量填单价' }).click());
+
+    // Advance workspace revision before submit -> MUST still send opened revision 0
+    optionalWorkspace.current = { workspace: { id: 'ws-b1', revision: 8 } };
+    renderEditor();
+    run.mockRejectedValueOnce(new Error('采购保存冲突'));
+    await act(async () => getByRole(host, 'button', { name: /保存合并草稿/ }).click());
+    expect(run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'fulfillment.procurement.saveBatch' }),
+      { expectedRevision: 0 },
+    );
+    expect(host.textContent).toContain('采购保存冲突');
+
+    // Retry keeps opened revision 0
+    run.mockResolvedValueOnce({ result: { id: 'po-b1' }, revision: 1 });
+    await act(async () => getByRole(host, 'button', { name: /保存合并草稿/ }).click());
+    expect(run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'fulfillment.procurement.saveBatch' }),
+      { expectedRevision: 0 },
+    );
+
+    // Scope switch adopts new workspace revision
+    optionalSession.current = { sessionKey: 's2', user: { id: 'buyer-2' } };
+    optionalWorkspace.current = { workspace: { id: 'ws-b2', revision: 5 } };
+    renderEditor();
+    optionalWorkspace.current = { workspace: { id: 'ws-b2', revision: 12 } };
+    renderEditor();
+    run.mockResolvedValueOnce({ result: { id: 'po-b2' } });
+    await act(async () => getByRole(host, 'button', { name: /保存合并草稿/ }).click());
+    expect(run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'fulfillment.procurement.saveBatch' }),
+      { expectedRevision: 5 },
+    );
+  } finally {
+    optionalWorkspace.current = prevWs;
+    optionalSession.current = prevSes;
   }
 });

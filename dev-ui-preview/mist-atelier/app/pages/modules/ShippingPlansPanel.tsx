@@ -60,6 +60,8 @@ type PlanStateFilter = 'planned' | 'converted' | 'cancelled' | 'all';
 type EditorLine = { key: string; orderId: string; lineId: string; productionId?: string; quantity: number | string; note: string };
 
 const round4 = (n: number) => Math.round(n * 10000) / 10000;
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
 
 const DISCRETE_GARMENT_UNITS = new Set(['件', '套', '条', '双']);
 function requiresIntegerGarmentQty(type: 'garment' | 'fabric' | undefined, unit: string | undefined): boolean {
@@ -324,6 +326,7 @@ export function ShippingPlansPanel({
   const [editorState, setEditorState] = React.useState<{
     plan?: FulfillmentShippingPlan;
     presetLines?: EditorLine[];
+    openedRevision?: number;
   } | null>(null);
   const [cancelTarget, setCancelTarget] = React.useState<FulfillmentShippingPlan | null>(null);
   const [cancelReason, setCancelReason] = React.useState('');
@@ -334,6 +337,66 @@ export function ShippingPlansPanel({
   const mountedRef = React.useRef(true);
   const preselectedLineRef = React.useRef('');
   const appliedInitialPlanRef = React.useRef('');
+  const renderedRevision = validRevision(workspace?.revision);
+  const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  renderedRevisionRef.current = renderedRevision;
+  const activeScopeRef = React.useRef(scopeKey);
+  const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const cancelRevisionRef = React.useRef<number | undefined>(undefined);
+  const prevLayoutScopeRef = React.useRef(scopeKey);
+
+  if (activeScopeRef.current !== scopeKey) {
+    activeScopeRef.current = scopeKey;
+    opEpochRef.current += 1;
+    cancelBusyRef.current = false;
+    cancelRevisionRef.current = undefined;
+    lastReceiptRevisionRef.current = undefined;
+    consumedRevisionRef.current = undefined;
+  }
+  if (
+    renderedRevision !== undefined &&
+    consumedRevisionRef.current !== undefined &&
+    renderedRevision > consumedRevisionRef.current
+  ) {
+    consumedRevisionRef.current = undefined;
+  }
+  const computeLiveRevision = () => {
+    const fromWorkspace = renderedRevisionRef.current;
+    const fromReceipt = lastReceiptRevisionRef.current;
+    const candidate = fromWorkspace !== undefined && fromReceipt !== undefined
+      ? Math.max(fromWorkspace, fromReceipt)
+      : (fromReceipt ?? fromWorkspace);
+    const consumed = consumedRevisionRef.current;
+    if (candidate !== undefined && consumed !== undefined && candidate <= consumed) return undefined;
+    return candidate;
+  };
+  const noteReceiptRevision = (result: unknown, usedRevision: number | undefined) => {
+    const rev = validRevision((result as { revision?: unknown } | null | undefined)?.revision);
+    if (rev !== undefined) {
+      if (consumedRevisionRef.current !== undefined && rev > consumedRevisionRef.current) {
+        consumedRevisionRef.current = undefined;
+      }
+      lastReceiptRevisionRef.current = lastReceiptRevisionRef.current === undefined
+        ? rev
+        : Math.max(lastReceiptRevisionRef.current, rev);
+      return;
+    }
+    if (usedRevision !== undefined) {
+      consumedRevisionRef.current = consumedRevisionRef.current === undefined
+        ? usedRevision
+        : Math.max(consumedRevisionRef.current, usedRevision);
+    }
+  };
+  const openEditor = (next: { plan?: FulfillmentShippingPlan; presetLines?: EditorLine[] }) => {
+    setEditorState({ ...next, openedRevision: computeLiveRevision() });
+  };
+  const openCancelDialog = (plan: FulfillmentShippingPlan) => {
+    cancelRevisionRef.current = computeLiveRevision();
+    setCancelTarget(plan);
+    setCancelReason('');
+    setCancelError('');
+  };
 
   React.useEffect(() => {
     mountedRef.current = true;
@@ -343,12 +406,11 @@ export function ShippingPlansPanel({
     };
   }, []);
 
-  const prevScopeRef = React.useRef(scopeKey);
-  React.useEffect(() => {
-    if (prevScopeRef.current === scopeKey) return;
-    prevScopeRef.current = scopeKey;
-    opEpochRef.current += 1;
+  React.useLayoutEffect(() => {
+    if (prevLayoutScopeRef.current === scopeKey) return;
+    prevLayoutScopeRef.current = scopeKey;
     cancelBusyRef.current = false;
+    cancelRevisionRef.current = undefined;
     setCancelBusy(false);
     setCustomerFilter(initialCustomerId || 'all');
     setFactoryFilter('all');
@@ -596,13 +658,14 @@ export function ShippingPlansPanel({
     }
     setSelectionError('');
     const presetLines: EditorLine[] = picked.map((row, idx) => buildPresetLine(row, idx));
-    setEditorState({ presetLines });
+    openEditor({ presetLines });
   };
 
   const cancelUnsaved = useUnsavedGuard({ dirty: !!cancelTarget && cancelReason.trim().length > 0 });
   const requestCloseCancel = () => {
     if (cancelBusy || cancelBusyRef.current) return;
     cancelUnsaved.guard(() => {
+      cancelRevisionRef.current = undefined;
       setCancelTarget(null);
       setCancelReason('');
       setCancelError('');
@@ -615,28 +678,34 @@ export function ShippingPlansPanel({
       return;
     }
     const epoch = opEpochRef.current;
+    const capturedScope = activeScopeRef.current;
+    const expectedRevision = validRevision(cancelRevisionRef.current);
+    const isCurrent = () => mountedRef.current && opEpochRef.current === epoch && activeScopeRef.current === capturedScope;
     cancelBusyRef.current = true;
     setCancelBusy(true);
     setCancelError('');
     cancelUnsaved.release();
     try {
-      await run({
-        type: 'fulfillment.shippingPlans.cancel',
+      const command = {
+        type: 'fulfillment.shippingPlans.cancel' as const,
         payload: { id: cancelTarget.id, reason: cancelReason.trim() },
-      });
-      if (!mountedRef.current || opEpochRef.current !== epoch) return;
+      };
+      const receipt = await (expectedRevision !== undefined ? run(command, { expectedRevision }) : run(command));
+      if (!isCurrent()) return;
+      noteReceiptRevision(receipt, expectedRevision);
+      cancelRevisionRef.current = undefined;
       toast(uiText('出运计划已取消'));
       setCancelTarget(null);
       setCancelReason('');
     } catch (e) {
-      if (!mountedRef.current || opEpochRef.current !== epoch) return;
+      if (!isCurrent()) return;
       cancelUnsaved.restore();
       setCancelError(e instanceof Error ? e.message : '取消失败');
     } finally {
-      if (opEpochRef.current === epoch) {
+      if (opEpochRef.current === epoch && activeScopeRef.current === capturedScope) {
         cancelBusyRef.current = false;
       }
-      if (mountedRef.current && opEpochRef.current === epoch) {
+      if (isCurrent()) {
         setCancelBusy(false);
       }
     }
@@ -747,10 +816,10 @@ export function ShippingPlansPanel({
         <span className="mist-row" style={{ justifyContent: 'flex-end', gap: 6, flexWrap: 'wrap' }}>
           {plan.state === 'planned' && canPlan && (
             <>
-              <Button size="sm" variant="quiet" icon={Pencil} disabled={locked} title={locked ? uiText('正在保存，请稍候') : undefined} onClick={() => setEditorState({ plan })}>
+              <Button size="sm" variant="quiet" icon={Pencil} disabled={locked} title={locked ? uiText('正在保存，请稍候') : undefined} onClick={() => openEditor({ plan })}>
                 {uiText('编辑')}
               </Button>
-              <Button size="sm" variant="quiet" icon={X} disabled={locked} title={locked ? uiText('正在保存，请稍候') : undefined} onClick={() => { setCancelTarget(plan); setCancelReason(''); setCancelError(''); }}>
+              <Button size="sm" variant="quiet" icon={X} disabled={locked} title={locked ? uiText('正在保存，请稍候') : undefined} onClick={() => openCancelDialog(plan)}>
                 {uiText('取消计划')}
               </Button>
               <Button
@@ -919,7 +988,7 @@ export function ShippingPlansPanel({
           ]}
         />
         {canPlan && (
-          <Button variant={selectedLineIds.length > 0 ? undefined : 'primary'} icon={Plus} disabled={locked} title={locked ? uiText('正在保存，请稍候') : undefined} data-ai-guide="shipping-plans.create" data-ai-guide-label={uiText('新建出运计划')} onClick={() => setEditorState({})}>
+          <Button variant={selectedLineIds.length > 0 ? undefined : 'primary'} icon={Plus} disabled={locked} title={locked ? uiText('正在保存，请稍候') : undefined} data-ai-guide="shipping-plans.create" data-ai-guide-label={uiText('新建出运计划')} onClick={() => openEditor({})}>
             {uiText('新建出运计划')}
           </Button>
         )}
@@ -936,7 +1005,7 @@ export function ShippingPlansPanel({
               icon={Plus}
               disabled={locked}
               title={locked ? uiText('正在保存，请稍候') : undefined}
-              onClick={() => setEditorState({ presetLines: [buildPresetLine(focusedPoolRow, 0)] })}
+              onClick={() => openEditor({ presetLines: [buildPresetLine(focusedPoolRow, 0)] })}
             >
               {uiText('立即编入出运计划')}
             </Button>
@@ -998,7 +1067,7 @@ export function ShippingPlansPanel({
               <EmptyState
                 icon={CalendarClock}
                 title={ui`还没有${uiText(domain === 'fabric' ? '面料' : '成衣')}出运计划`}
-                action={canPlan ? <Button icon={Plus} disabled={locked} title={locked ? uiText('正在保存，请稍候') : undefined} onClick={() => setEditorState({})}>{uiText('新建出运计划')}</Button> : undefined}
+                action={canPlan ? <Button icon={Plus} disabled={locked} title={locked ? uiText('正在保存，请稍候') : undefined} onClick={() => openEditor({})}>{uiText('新建出运计划')}</Button> : undefined}
               />
             )
           }
@@ -1050,6 +1119,9 @@ export function ShippingPlansPanel({
           domain={domain}
           plan={editorState.plan}
           presetLines={editorState.presetLines}
+          openedRevision={editorState.openedRevision}
+          scopeKey={scopeKey}
+          onReceiptRevision={noteReceiptRevision}
           defaultCustomerId={customerFilter !== 'all' ? customerFilter : undefined}
           onClose={() => setEditorState(null)}
           onSaved={() => {
@@ -1096,6 +1168,9 @@ function ShippingPlanEditorDialog({
   domain,
   plan,
   presetLines,
+  openedRevision,
+  scopeKey = '',
+  onReceiptRevision,
   defaultCustomerId,
   onClose,
   onSaved,
@@ -1105,13 +1180,16 @@ function ShippingPlanEditorDialog({
   domain: 'garment' | 'fabric';
   plan?: FulfillmentShippingPlan;
   presetLines?: EditorLine[];
+  openedRevision?: number;
+  scopeKey?: string;
+  onReceiptRevision?: (result: unknown, usedRevision: number | undefined) => void;
   defaultCustomerId?: string;
   onClose: () => void;
   onSaved: () => void;
 }) {
   const locale = useInterfaceLanguage();
   const englishReady = isEnglishCatalogueLoaded();
-  const { run, saving, pending } = useMistWorkspace();
+  const { workspace, run, saving, pending } = useMistWorkspace();
   const [targetDate, setTargetDate] = React.useState(plan?.targetDate || today());
   const [consignee, setConsignee] = React.useState(plan?.consignee || '');
   const [portOfDischarge, setPortOfDischarge] = React.useState(plan?.portOfDischarge || '');
@@ -1140,6 +1218,18 @@ function ShippingPlanEditorDialog({
   const busyRef = React.useRef(false);
   const opEpochRef = React.useRef(0);
   const mountedRef = React.useRef(true);
+  const activeScopeRef = React.useRef(scopeKey);
+  const capturedRevisionRef = React.useRef<number | undefined>(
+    validRevision(openedRevision) ?? validRevision(workspace?.revision),
+  );
+  const prevDialogScopeRef = React.useRef(scopeKey);
+
+  if (activeScopeRef.current !== scopeKey) {
+    activeScopeRef.current = scopeKey;
+    opEpochRef.current += 1;
+    busyRef.current = false;
+    capturedRevisionRef.current = undefined;
+  }
 
   React.useEffect(() => {
     mountedRef.current = true;
@@ -1148,6 +1238,15 @@ function ShippingPlanEditorDialog({
       opEpochRef.current += 1;
     };
   }, []);
+  React.useLayoutEffect(() => {
+    if (prevDialogScopeRef.current === scopeKey) return;
+    prevDialogScopeRef.current = scopeKey;
+    busyRef.current = false;
+    capturedRevisionRef.current = undefined;
+    setBusy(false);
+    setFailure('');
+    onClose();
+  }, [scopeKey, onClose]);
 
   const currentSnapshot = React.useMemo(
     () =>
@@ -1370,12 +1469,15 @@ function ShippingPlanEditorDialog({
       return;
     }
     const epoch = opEpochRef.current;
+    const capturedScope = activeScopeRef.current;
+    const expectedRevision = validRevision(capturedRevisionRef.current);
+    const isCurrent = () => mountedRef.current && opEpochRef.current === epoch && activeScopeRef.current === capturedScope;
     busyRef.current = true;
     setBusy(true);
     unsaved.release();
     try {
-      await run({
-        type: 'fulfillment.shippingPlans.save',
+      const command = {
+        type: 'fulfillment.shippingPlans.save' as const,
         payload: {
           ...(plan ? { id: plan.id } : {}),
           targetDate: targetDate.trim(),
@@ -1385,18 +1487,20 @@ function ShippingPlanEditorDialog({
           lines: cleaned,
           ...(note.trim() ? { note: note.trim() } : {}),
         },
-      });
-      if (!mountedRef.current || opEpochRef.current !== epoch) return;
+      };
+      const receipt = await (expectedRevision !== undefined ? run(command, { expectedRevision }) : run(command));
+      if (!isCurrent()) return;
+      onReceiptRevision?.(receipt, expectedRevision);
       onSaved();
     } catch (e) {
-      if (!mountedRef.current || opEpochRef.current !== epoch) return;
+      if (!isCurrent()) return;
       unsaved.restore();
       setFailure(e instanceof Error ? e.message : '出运计划未保存');
     } finally {
-      if (opEpochRef.current === epoch) {
+      if (opEpochRef.current === epoch && activeScopeRef.current === capturedScope) {
         busyRef.current = false;
       }
-      if (mountedRef.current && opEpochRef.current === epoch) {
+      if (isCurrent()) {
         setBusy(false);
       }
     }

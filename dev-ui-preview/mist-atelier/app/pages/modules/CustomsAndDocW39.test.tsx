@@ -38,7 +38,7 @@ vi.mock('../../runtime/auth', () => {
 });
 
 import { DocumentCenterPage, voidBlocker } from './DocumentCenterPage';
-import { CustomsItemsBlock, safeCustomsItemMinor } from './CustomsDeclarationPanel';
+import { CustomsClassificationLedger, CustomsItemsBlock, safeCustomsItemMinor } from './CustomsDeclarationPanel';
 import { LetterOfCreditLedger } from './LetterOfCredits';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -741,6 +741,102 @@ describe('W39-2.2: CustomsDeclarationPanel 已申报锁、同步防双击锁与�
       });
       expect((getByRole(host, 'button', { name: '重新生成商品项' }) as HTMLButtonElement).disabled).toBe(false);
       expect(host.textContent).not.toContain('旧工作空间错误');
+    } finally {
+      store.workspace = origWorkspace;
+    }
+  });
+
+  it('W146: locks opened expectedRevision in CustomsItemsBlock (executeAction & adjustItemSpec) and CustomsClassificationLedger, including 0 boundary, retry, missing revision, and scope isolation', async () => {
+    const origWorkspace = store.workspace;
+    try {
+      const st = store.state!;
+      const item: CustomsDeclarationItem = {
+        no: 1, hsCode: '6202930000', declaredName: '大衣', elements: '机织|大衣|女式|100%涤纶|无品牌',
+        quantity: 10, unit: '件', legalQty: 10, legalUnit: '件', secondQty: 5, secondUnit: '千克',
+        unitPrice: 100, amount: 1000, currency: 'USD', origin: 'CHN', destination: 'DEU',
+      } as any;
+      const rec: FulfillmentCustoms = {
+        id: 'cus-w146', code: 'CD-W146', shipmentId: 's-1', status: 'draft', declarationNo: '',
+        broker: '', hsCode: '6202.9300.00', origin: 'CHN', tradeMode: '一般贸易', declaredAt: '', clearedAt: '',
+        evidence: '', note: '', fileIds: [], items: [item], createdAt: '2026-10-13T00:00:00Z',
+      } as any;
+
+      const openMock = vi.fn();
+      const runMock = vi.fn();
+
+      // 1. Legacy mock without revision -> single-arg executeAction
+      store.workspace = { id: 'ws-c0' } as any;
+      renderNode(
+        <CustomsItemsBlock record={rec} state={st} can locked={false} run={runMock} open={openMock} onClassify={vi.fn()} />,
+        { view: 'customs' },
+      );
+      runMock.mockResolvedValueOnce({ result: {} });
+      await act(async () => { getByRole(host, 'button', { name: '重新生成商品项' }).click(); });
+      expect(runMock.mock.calls.at(-1)!.length).toBe(1);
+
+      // 2. revision=0 boundary on executeAction & adjustItemSpec (background advance before submit)
+      runMock.mockClear();
+      openMock.mockClear();
+      store.workspace = { id: 'ws-c1', revision: 0 };
+      renderNode(
+        <CustomsItemsBlock record={rec} state={st} can locked={false} run={runMock} open={openMock} onClassify={vi.fn()} />,
+        { view: 'customs' },
+      );
+      await act(async () => { getByRole(host, 'button', { name: '调整商品项 1' }).click(); });
+      const adjustSpec = openMock.mock.calls[0][0];
+      store.workspace = { id: 'ws-c1', revision: 7 };
+      renderNode(
+        <CustomsItemsBlock record={rec} state={st} can locked={false} run={runMock} open={openMock} onClassify={vi.fn()} />,
+        { view: 'customs' },
+      );
+      runMock.mockRejectedValueOnce(new Error('版本冲突'));
+      await expect(adjustSpec.submit(adjustSpec.initialValues)).rejects.toThrow('版本冲突');
+      expect(runMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ type: 'fulfillment.customs.item.adjust' }),
+        { expectedRevision: 0 },
+      );
+      runMock.mockResolvedValueOnce({ result: {} });
+      await adjustSpec.submit(adjustSpec.initialValues);
+      expect(runMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ type: 'fulfillment.customs.item.adjust' }),
+        { expectedRevision: 0 },
+      );
+
+      // Scope switch rejects stale dialog submission
+      store.workspace = { id: 'ws-c2', revision: 3 };
+      renderNode(
+        <CustomsItemsBlock record={rec} state={st} can locked={false} run={runMock} open={openMock} onClassify={vi.fn()} />,
+        { view: 'customs' },
+      );
+      await expect(adjustSpec.submit(adjustSpec.initialValues)).rejects.toThrow('报关资料已更新');
+
+      // 3. CustomsClassificationLedger create dialog locks opened expectedRevision
+      openMock.mockClear();
+      runMock.mockClear();
+      store.workspace = { id: 'ws-hs', revision: 4 };
+      renderNode(
+        <CustomsClassificationLedger state={st} domain="garment" needle="" can locked={false} open={openMock} run={runMock} scopeKey="s1" />,
+        { view: 'customs' },
+      );
+      await act(async () => { getAllByRole(host, 'button', { name: '新建归类' })[0].click(); });
+      const clsSpec = openMock.mock.calls[0][0];
+      store.workspace = { id: 'ws-hs', revision: 11 };
+      renderNode(
+        <CustomsClassificationLedger state={st} domain="garment" needle="" can locked={false} open={openMock} run={runMock} scopeKey="s1" />,
+        { view: 'customs' },
+      );
+      runMock.mockResolvedValueOnce({ result: {} });
+      await clsSpec.submit({ ...clsSpec.initialValues, hsCode: '6202930000', declaredName: '女大衣', styles: 'ST-1' });
+      expect(runMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ type: 'fulfillment.customs.classify.save' }),
+        { expectedRevision: 4 },
+      );
+      store.workspace = { id: 'ws-hs', revision: 12 };
+      renderNode(
+        <CustomsClassificationLedger state={st} domain="garment" needle="" can locked={false} open={openMock} run={runMock} scopeKey="s2" />,
+        { view: 'customs' },
+      );
+      await expect(clsSpec.submit({ ...clsSpec.initialValues, hsCode: '6202930000', declaredName: '女大衣', styles: 'ST-1' })).rejects.toThrow('工作区已切换');
     } finally {
       store.workspace = origWorkspace;
     }

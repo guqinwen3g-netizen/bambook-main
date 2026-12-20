@@ -15,6 +15,21 @@ import { field, number, text } from './fulfillmentKit';
 import { ActionBar, DetailBlock, businessWhen, useTablePagination, type ReasonedAction } from './pageKit';
 import { CUSTOMS_ELEMENT_OPTIONS, CUSTOMS_UNITS, localizedUnitOptions } from '../../runtime/tradeOptions';
 import { useMistWorkspace } from '../../runtime/workspace';
+import { useOptionalMistSession } from '../../runtime/auth';
+
+type MistRunFn = (c: MistCommand, options?: { expectedRevision?: number }) => Promise<unknown>;
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+const runAtRevision = (
+  run: MistRunFn,
+  command: MistCommand,
+  expectedRevision: number | undefined,
+  options?: { expectedRevision?: number },
+) => {
+  const rev = validRevision(options?.expectedRevision) ?? validRevision(expectedRevision);
+  if (rev !== undefined) return run(command, { ...options, expectedRevision: rev });
+  return options ? run(command, options) : run(command);
+};
 
 const hsText = (hs: string) => hs.length === 10 ? `${hs.slice(0, 4)}.${hs.slice(4, 6)}.${hs.slice(6)}` : hs;
 /** 将整数分（bigint，默认非负；传入负数时保留负号）格式化为千分位两位小数金额文本。 */
@@ -72,7 +87,7 @@ export const translateCustomsBlocker = (message: string, locale: string) => {
   return translated.replace(LEGAL_UNIT_PATTERN, (_, prefix: string, unit: string, suffix: string) => `${prefix}${uiUnit(unit) || unit}${suffix}`);
 };
 
-export function classificationSpec(family: CustomsFamily, run: (c: MistCommand) => Promise<unknown>, old?: CustomsClassification, seed?: { hsCode: string; declaredName: string; styles: string[] }): ModuleEditorSpec {
+export function classificationSpec(family: CustomsFamily, run: MistRunFn, old?: CustomsClassification, seed?: { hsCode: string; declaredName: string; styles: string[] }, expectedRevision?: number): ModuleEditorSpec {
   const labels = CUSTOMS_ELEMENT_LABELS[family], defaults = defaultLegalUnits(family === 'garment' ? '6203' : '5112');
   return {
     title: old ? `修改商品归类 ${old.code}` : `新建${uiText(CUSTOMS_FAMILY_LABEL[family])}商品归类`, submitLabel: old ? '保存修改' : '建立归类',
@@ -89,12 +104,70 @@ export function classificationSpec(family: CustomsFamily, run: (c: MistCommand) 
       field('note', '备注', 'textarea', false),
     ],
     initialValues: { hsCode: old?.hsCode || seed?.hsCode || '', declaredName: old?.declaredName || seed?.declaredName || '', styles: old?.styles.join(', ') || seed?.styles.join(', ') || '', colors:old?.colors?.join(', ')||'', brandType: old?.brandType || '0', preference: old?.preference || '0', ...Object.fromEntries(labels.map((_, i) => [elementKey(i), old?.elements[i] || (labels[i] === '品牌' ? '无品牌' : '')])), legalUnit: old?.legalUnit || '', secondUnit: old ? old.secondUnit : defaults.secondUnit, note: old?.note || '' },
-    submit: (v: ModuleValues) => run({ type: 'fulfillment.customs.classify.save', payload: { ...(old ? { id: old.id } : {}), family, hsCode: text(v, 'hsCode'), declaredName: text(v, 'declaredName'), styles: text(v, 'styles').split(/[,，、\s]+/).filter(Boolean), ...(family==='fabric'?{colors:text(v,'colors').split(/[,，、]/).map(value=>value.trim()).filter(Boolean)}:{}), brandType: text(v, 'brandType'), preference: text(v, 'preference'), elements: labels.map((_, i) => text(v, elementKey(i))), legalUnit: text(v, 'legalUnit'), secondUnit: text(v, 'secondUnit'), note: text(v, 'note') } } as MistCommand),
+    submit: (v: ModuleValues) => runAtRevision(run, { type: 'fulfillment.customs.classify.save', payload: { ...(old ? { id: old.id } : {}), family, hsCode: text(v, 'hsCode'), declaredName: text(v, 'declaredName'), styles: text(v, 'styles').split(/[,，、\s]+/).filter(Boolean), ...(family==='fabric'?{colors:text(v,'colors').split(/[,，、]/).map(value=>value.trim()).filter(Boolean)}:{}), brandType: text(v, 'brandType'), preference: text(v, 'preference'), elements: labels.map((_, i) => text(v, elementKey(i))), legalUnit: text(v, 'legalUnit'), secondUnit: text(v, 'secondUnit'), note: text(v, 'note') } } as MistCommand, expectedRevision),
   };
 }
 
-export function CustomsClassificationLedger({ state, domain, needle, can, locked, open, run, onSwitchDomain, scopeKey = '' }: { state: MistState; domain: CustomsFamily; needle: string; can: boolean; locked: boolean; open: (spec: ModuleEditorSpec) => void; run: (c: MistCommand) => Promise<unknown>; onSwitchDomain?: (next: CustomsFamily) => void; scopeKey?: string }) {
+export function CustomsClassificationLedger({ state, domain, needle, can, locked, open, run, onSwitchDomain, scopeKey = '' }: { state: MistState; domain: CustomsFamily; needle: string; can: boolean; locked: boolean; open: (spec: ModuleEditorSpec) => void; run: MistRunFn; onSwitchDomain?: (next: CustomsFamily) => void; scopeKey?: string }) {
   const locale = useInterfaceLanguage();
+  const { workspace } = useMistWorkspace();
+  const workspaceId = workspace?.id ?? '';
+  const ledgerScope = `${workspaceId}\0${scopeKey}`;
+  const renderedRevision = validRevision(workspace?.revision);
+  const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  renderedRevisionRef.current = renderedRevision;
+  const activeScopeRef = React.useRef(ledgerScope);
+  const scopeEpochRef = React.useRef(0);
+  const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const mountedRef = React.useRef(true);
+  if (activeScopeRef.current !== ledgerScope) {
+    activeScopeRef.current = ledgerScope;
+    scopeEpochRef.current += 1;
+    lastReceiptRevisionRef.current = undefined;
+    consumedRevisionRef.current = undefined;
+  }
+  if (
+    renderedRevision !== undefined &&
+    consumedRevisionRef.current !== undefined &&
+    renderedRevision > consumedRevisionRef.current
+  ) {
+    consumedRevisionRef.current = undefined;
+  }
+  const computeLiveRevision = () => {
+    const fromWorkspace = renderedRevisionRef.current;
+    const fromReceipt = lastReceiptRevisionRef.current;
+    const candidate = fromWorkspace !== undefined && fromReceipt !== undefined
+      ? Math.max(fromWorkspace, fromReceipt)
+      : (fromReceipt ?? fromWorkspace);
+    const consumed = consumedRevisionRef.current;
+    if (candidate !== undefined && consumed !== undefined && candidate <= consumed) return undefined;
+    return candidate;
+  };
+  const noteReceiptRevision = (result: unknown, usedRevision: number | undefined) => {
+    const rev = validRevision((result as { revision?: unknown } | null | undefined)?.revision);
+    if (rev !== undefined) {
+      if (consumedRevisionRef.current !== undefined && rev > consumedRevisionRef.current) {
+        consumedRevisionRef.current = undefined;
+      }
+      lastReceiptRevisionRef.current = lastReceiptRevisionRef.current === undefined
+        ? rev
+        : Math.max(lastReceiptRevisionRef.current, rev);
+      return;
+    }
+    if (usedRevision !== undefined) {
+      consumedRevisionRef.current = consumedRevisionRef.current === undefined
+        ? usedRevision
+        : Math.max(consumedRevisionRef.current, usedRevision);
+    }
+  };
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+    };
+  }, []);
   const [showVoided, setShowVoided] = React.useState(false);
   const allClassifications = readCustomsClassifications(state);
   const all = allClassifications.filter(c => c.family === domain);
@@ -103,23 +176,55 @@ export function CustomsClassificationLedger({ state, domain, needle, can, locked
   const rows = all.filter(c => (showVoided || !c.voided) && (!needle || `${c.code} ${c.hsCode} ${c.declaredName} ${c.styles.join(' ')} ${(c.colors||[]).join(' ')}`.toLowerCase().includes(needle)));
   const pagination = useTablePagination(rows.length, JSON.stringify([scopeKey, domain, needle, showVoided]));
   const pagedRows = rows.slice(pagination.start, pagination.end);
-  const liveRef = React.useRef({ state, scopeKey, run });
-  liveRef.current = { state, scopeKey, run };
-  const guardClassification = (source: CustomsClassification) => {
+  const liveRef = React.useRef({ state, scopeKey, ledgerScope, run });
+  liveRef.current = { state, scopeKey, ledgerScope, run };
+  const guardClassification = (source: CustomsClassification): { runner: MistRunFn; openedRevision: number | undefined } => {
     const sourceScopeKey = scopeKey;
+    const sourceLedgerScope = ledgerScope;
+    const sourceEpoch = scopeEpochRef.current;
+    const openedRevision = computeLiveRevision();
     const basis = generatedDocFingerprint(source);
-    return (command: MistCommand) => {
+    const runner: MistRunFn = (command, options) => {
       const checked = liveRef.current;
-      if (checked.scopeKey !== sourceScopeKey) return Promise.reject(new Error('商品归类已更新，请重新打开后核对'));
+      if (scopeEpochRef.current !== sourceEpoch || checked.ledgerScope !== sourceLedgerScope || checked.scopeKey !== sourceScopeKey) {
+        return Promise.reject(new Error('商品归类已更新，请重新打开后核对'));
+      }
       const current = readCustomsClassifications(checked.state).find(x => x.id === source.id);
       if (!current || current.voided || generatedDocFingerprint(current) !== basis) {
         return Promise.reject(new Error('商品归类已更新，请重新打开后核对'));
       }
-      return checked.run(command);
+      const usedRevision = validRevision(options?.expectedRevision) ?? openedRevision;
+      return Promise.resolve(runAtRevision(checked.run, command, openedRevision, options)).then(res => {
+        if (mountedRef.current && scopeEpochRef.current === sourceEpoch && activeScopeRef.current === sourceLedgerScope) {
+          noteReceiptRevision(res, usedRevision);
+        }
+        return res;
+      });
     };
+    return { runner, openedRevision };
+  };
+  const openNewClassification = () => {
+    const sourceScopeKey = scopeKey;
+    const sourceLedgerScope = ledgerScope;
+    const sourceEpoch = scopeEpochRef.current;
+    const openedRevision = computeLiveRevision();
+    const runner: MistRunFn = (command, options) => {
+      const checked = liveRef.current;
+      if (scopeEpochRef.current !== sourceEpoch || checked.ledgerScope !== sourceLedgerScope || checked.scopeKey !== sourceScopeKey) {
+        return Promise.reject(new Error('工作区已切换，请重新打开后核对'));
+      }
+      const usedRevision = validRevision(options?.expectedRevision) ?? openedRevision;
+      return Promise.resolve(runAtRevision(checked.run, command, openedRevision, options)).then(res => {
+        if (mountedRef.current && scopeEpochRef.current === sourceEpoch && activeScopeRef.current === sourceLedgerScope) {
+          noteReceiptRevision(res, usedRevision);
+        }
+        return res;
+      });
+    };
+    open(classificationSpec(domain, runner, undefined, undefined, openedRevision));
   };
   const voidSpec = (c: CustomsClassification): ModuleEditorSpec => {
-    const guardedRun = guardClassification(c);
+    const { runner: guardedRun } = guardClassification(c);
     return { title: `作废商品归类 ${c.code}`, submitLabel: '作废', submitVariant: 'danger', description: '作废后不再用于新生成的申报商品项；已生成的保留原样。', fields: [field('reason', '作废原因', 'textarea')], initialValues: { reason: '' }, submit: v => guardedRun({ type: 'fulfillment.customs.classify.void', payload: { id: c.id, reason: text(v, 'reason') } } as MistCommand) };
   };
   const columns: Column<CustomsClassification>[] = [
@@ -128,17 +233,17 @@ export function CustomsClassificationLedger({ state, domain, needle, can, locked
     { key: 'elements', header: '申报要素', hideOnMobile: true, render: c => <small>{[c.brandType, c.preference, ...c.elements].join('|')}</small> },
     { key: 'unit', header: '法定单位', width: '100px', hideOnMobile: true, render: c => [uiUnit(c.legalUnit), uiUnit(c.secondUnit)].filter(Boolean).join(' / ') },
     { key: 'styles', header: '适用款号', width: 'minmax(120px,1fr)', render: c => c.styles.join(locale === 'en-US' ? ', ' : '、')+(c.family==='fabric'?` · ${c.colors?.length?c.colors.join(locale === 'en-US' ? ', ' : '、'):uiText('全部颜色')}`:'') },
-    ...(can ? [{ key: 'act', header: '', width: '150px', align: 'right' as const, render: (c: CustomsClassification) => c.voided ? <span className="mist-muted">{c.voided.reason}</span> : <span className="mist-row"><Button size="sm" icon={Pencil} disabled={locked} aria-label={ui`修改 ${c.code}`} onClick={() => open(classificationSpec(c.family, guardClassification(c), c))}>{uiText("修改")}</Button><Button size="sm" variant="danger" icon={Ban} disabled={locked} aria-label={ui`作废 ${c.code}`} onClick={() => open(voidSpec(c))}>{uiText("作废")}</Button></span> }] : []),
+    ...(can ? [{ key: 'act', header: '', width: '150px', align: 'right' as const, render: (c: CustomsClassification) => c.voided ? <span className="mist-muted">{c.voided.reason}</span> : <span className="mist-row"><Button size="sm" icon={Pencil} disabled={locked} aria-label={ui`修改 ${c.code}`} onClick={() => { const g = guardClassification(c); open(classificationSpec(c.family, g.runner, c, undefined, g.openedRevision)); }}>{uiText("修改")}</Button><Button size="sm" variant="danger" icon={Ban} disabled={locked} aria-label={ui`作废 ${c.code}`} onClick={() => open(voidSpec(c))}>{uiText("作废")}</Button></span> }] : []),
   ];
   return <div className="mist-section"><Card data-customs-classifications>
     <CardHeader title={ui`${uiText(CUSTOMS_FAMILY_LABEL[domain])}商品归类 · ${all.filter(c => !c.voided).length}`}
-      tools={<span className="mist-row"><Button size="sm" onClick={() => setShowVoided(v => !v)}>{uiText(showVoided ? '隐藏已作废' : '显示已作废')}</Button>{can && <Button size="sm" variant="primary" icon={Plus} disabled={locked} onClick={() => open(classificationSpec(domain, run))}>{uiText("新建归类")}</Button>}</span>} />
-    <DataTable ariaLabel={uiText("商品归类库")} rows={pagedRows} rowKey={c => c.id} columns={columns} footer={pagination.pages > 1 ? <Pagination page={pagination.page} pages={pagination.pages} onChange={pagination.setPage} /> : undefined} empty={all.length ? <EmptyState compact title={uiText('没有符合条件的归类')} /> : otherCount > 0 && onSwitchDomain ? <EmptyState compact title={ui`尚未建立${uiText(CUSTOMS_FAMILY_LABEL[domain])}商品归类`} description={ui`${uiText(CUSTOMS_FAMILY_LABEL[otherDomain])}业务已有 ${otherCount} 条有效归类`} action={<span className="mist-row"><Button size="sm" onClick={() => onSwitchDomain(otherDomain)}>{ui`切换到${uiText(CUSTOMS_FAMILY_LABEL[otherDomain])}业务`}</Button>{can && <Button size="sm" icon={Plus} disabled={locked} onClick={() => open(classificationSpec(domain, run))}>{uiText("新建归类")}</Button>}</span>} /> : <EmptyState compact title={uiText('尚未建立商品归类')} action={can ? <Button size="sm" icon={Plus} disabled={locked} onClick={() => open(classificationSpec(domain, run))}>{uiText("新建归类")}</Button> : undefined} />} />
+      tools={<span className="mist-row"><Button size="sm" onClick={() => setShowVoided(v => !v)}>{uiText(showVoided ? '隐藏已作废' : '显示已作废')}</Button>{can && <Button size="sm" variant="primary" icon={Plus} disabled={locked} onClick={openNewClassification}>{uiText("新建归类")}</Button>}</span>} />
+    <DataTable ariaLabel={uiText("商品归类库")} rows={pagedRows} rowKey={c => c.id} columns={columns} footer={pagination.pages > 1 ? <Pagination page={pagination.page} pages={pagination.pages} onChange={pagination.setPage} /> : undefined} empty={all.length ? <EmptyState compact title={uiText('没有符合条件的归类')} /> : otherCount > 0 && onSwitchDomain ? <EmptyState compact title={ui`尚未建立${uiText(CUSTOMS_FAMILY_LABEL[domain])}商品归类`} description={ui`${uiText(CUSTOMS_FAMILY_LABEL[otherDomain])}业务已有 ${otherCount} 条有效归类`} action={<span className="mist-row"><Button size="sm" onClick={() => onSwitchDomain(otherDomain)}>{ui`切换到${uiText(CUSTOMS_FAMILY_LABEL[otherDomain])}业务`}</Button>{can && <Button size="sm" icon={Plus} disabled={locked} onClick={openNewClassification}>{uiText("新建归类")}</Button>}</span>} /> : <EmptyState compact title={uiText('尚未建立商品归类')} action={can ? <Button size="sm" icon={Plus} disabled={locked} onClick={openNewClassification}>{uiText("新建归类")}</Button> : undefined} />} />
   </Card></div>;
 }
 
 /** 手工微调一个商品项：只改申报品名、要素与法定数量；商品编号、成交数量与总价随归类与出运，不在这里改。 */
-export function adjustItemSpec(c: FulfillmentCustoms, item: CustomsDeclarationItem, run: (c: MistCommand) => Promise<unknown>): ModuleEditorSpec {
+export function adjustItemSpec(c: FulfillmentCustoms, item: CustomsDeclarationItem, run: MistRunFn, expectedRevision?: number): ModuleEditorSpec {
   const auto = generatedItem(item);
   return {
     title: `调整申报商品项 ${item.no}`, submitLabel: '保存调整',
@@ -151,48 +256,141 @@ export function adjustItemSpec(c: FulfillmentCustoms, item: CustomsDeclarationIt
     ],
     initialValues: { declaredName: item.declaredName, elements: item.elements, legalQty: item.legalQty, ...(item.secondUnit ? { secondQty: item.secondQty ?? '' } : {}), reason: '' },
     issue: v => customsQuantityProblem(Number(v.legalQty), item.legalUnit, '法定数量') || (item.secondUnit ? customsQuantityProblem(Number(v.secondQty), item.secondUnit, '第二数量') : ''),
-    submit: v => run({ type: 'fulfillment.customs.item.adjust', payload: { id: c.id, no: item.no, declaredName: text(v, 'declaredName'), elements: text(v, 'elements'), legalQty: number(v, 'legalQty'), ...(item.secondUnit ? { secondQty: number(v, 'secondQty') } : {}), reason: text(v, 'reason') } } as MistCommand),
+    submit: v => runAtRevision(run, { type: 'fulfillment.customs.item.adjust', payload: { id: c.id, no: item.no, declaredName: text(v, 'declaredName'), elements: text(v, 'elements'), legalQty: number(v, 'legalQty'), ...(item.secondUnit ? { secondQty: number(v, 'secondQty') } : {}), reason: text(v, 'reason') } } as MistCommand, expectedRevision),
   };
 }
 
-export function CustomsItemsBlock({ record: c, state, can, locked, run, open, onClassify }: { record: FulfillmentCustoms; state: MistState; can: boolean; locked: boolean; run: (c: MistCommand) => Promise<unknown>; open: (spec: ModuleEditorSpec) => void; onClassify: () => void }) {
+export function CustomsItemsBlock({ record: c, state, can, locked, run, open, onClassify }: { record: FulfillmentCustoms; state: MistState; can: boolean; locked: boolean; run: MistRunFn; open: (spec: ModuleEditorSpec) => void; onClassify: () => void }) {
   const locale = useInterfaceLanguage();
   const { workspace } = useMistWorkspace();
+  const session = useOptionalMistSession();
   const workspaceId = workspace?.id ?? '';
-  const recordKey = `${workspaceId}\0${c.id}`;
+  const workspaceScopeKey = `${session?.sessionKey ?? session?.user?.id ?? ''}\0${workspaceId}`;
+  const recordKey = `${workspaceScopeKey}\0${c.id}`;
+  const renderedRevision = validRevision(workspace?.revision);
+  const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  renderedRevisionRef.current = renderedRevision;
+  const runRef = React.useRef(run);
+  runRef.current = run;
   const [actionError, setActionError] = React.useState('');
   const [, bumpInFlight] = React.useState(0);
   const mountedRef = React.useRef(true);
-  const inFlightIdsRef = React.useRef<Set<string>>(new Set());
+  const inFlightIdsRef = React.useRef<Map<string, symbol>>(new Map());
   const currentKeyRef = React.useRef(recordKey);
   currentKeyRef.current = recordKey;
-  const workspaceIdRef = React.useRef(workspaceId);
+  const activeWorkspaceScopeRef = React.useRef(workspaceScopeKey);
+  const activeScopeRef = React.useRef(recordKey);
   const opEpochRef = React.useRef(0);
+  const dialogEpochRef = React.useRef(0);
+  const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const prevLayoutKeyRef = React.useRef(recordKey);
+  if (activeWorkspaceScopeRef.current !== workspaceScopeKey) {
+    activeWorkspaceScopeRef.current = workspaceScopeKey;
+    opEpochRef.current += 1;
+    dialogEpochRef.current += 1;
+    lastReceiptRevisionRef.current = undefined;
+    consumedRevisionRef.current = undefined;
+  }
+  if (activeScopeRef.current !== recordKey) {
+    activeScopeRef.current = recordKey;
+    dialogEpochRef.current += 1;
+  }
+  if (
+    renderedRevision !== undefined &&
+    consumedRevisionRef.current !== undefined &&
+    renderedRevision > consumedRevisionRef.current
+  ) {
+    consumedRevisionRef.current = undefined;
+  }
+  const computeLiveRevision = () => {
+    const fromWorkspace = renderedRevisionRef.current;
+    const fromReceipt = lastReceiptRevisionRef.current;
+    const candidate = fromWorkspace !== undefined && fromReceipt !== undefined
+      ? Math.max(fromWorkspace, fromReceipt)
+      : (fromReceipt ?? fromWorkspace);
+    const consumed = consumedRevisionRef.current;
+    if (candidate !== undefined && consumed !== undefined && candidate <= consumed) return undefined;
+    return candidate;
+  };
+  const noteReceiptRevision = (result: unknown, usedRevision: number | undefined) => {
+    const rev = validRevision((result as { revision?: unknown } | null | undefined)?.revision);
+    if (rev !== undefined) {
+      if (consumedRevisionRef.current !== undefined && rev > consumedRevisionRef.current) {
+        consumedRevisionRef.current = undefined;
+      }
+      lastReceiptRevisionRef.current = lastReceiptRevisionRef.current === undefined
+        ? rev
+        : Math.max(lastReceiptRevisionRef.current, rev);
+      return;
+    }
+    if (usedRevision !== undefined) {
+      consumedRevisionRef.current = consumedRevisionRef.current === undefined
+        ? usedRevision
+        : Math.max(consumedRevisionRef.current, usedRevision);
+    }
+  };
   React.useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       opEpochRef.current += 1;
+      dialogEpochRef.current += 1;
     };
   }, []);
-  React.useEffect(() => {
-    if (workspaceIdRef.current !== workspaceId) {
-      workspaceIdRef.current = workspaceId;
-      opEpochRef.current += 1;
-    }
+  React.useLayoutEffect(() => {
+    if (prevLayoutKeyRef.current === recordKey) return;
+    prevLayoutKeyRef.current = recordKey;
     setActionError('');
-  }, [workspaceId, c.id]);
+  }, [recordKey]);
   const submitting = inFlightIdsRef.current.has(recordKey);
+  const guardDialogRun = (): { runner: MistRunFn; openedRevision: number | undefined } => {
+    const capturedKey = recordKey;
+    const capturedEpoch = opEpochRef.current;
+    const capturedDialogEpoch = dialogEpochRef.current;
+    const openedRevision = computeLiveRevision();
+    const runner: MistRunFn = (command, options) => {
+      if (
+        opEpochRef.current !== capturedEpoch ||
+        dialogEpochRef.current !== capturedDialogEpoch ||
+        currentKeyRef.current !== capturedKey
+      ) {
+        return Promise.reject(new Error('报关资料已更新，请重新打开后核对'));
+      }
+      const usedRevision = validRevision(options?.expectedRevision) ?? openedRevision;
+      return Promise.resolve(runAtRevision(runRef.current, command, openedRevision, options)).then(res => {
+        if (
+          mountedRef.current &&
+          opEpochRef.current === capturedEpoch &&
+          dialogEpochRef.current === capturedDialogEpoch &&
+          currentKeyRef.current === capturedKey
+        ) {
+          noteReceiptRevision(res, usedRevision);
+        }
+        return res;
+      });
+    };
+    return { runner, openedRevision };
+  };
   const executeAction = (command: MistCommand) => {
     const capturedKey = recordKey;
     const capturedEpoch = opEpochRef.current;
+    const capturedRevision = computeLiveRevision();
     if (locked || inFlightIdsRef.current.has(capturedKey)) return;
-    inFlightIdsRef.current.add(capturedKey);
+    const token = Symbol('customs-items-action');
+    inFlightIdsRef.current.set(capturedKey, token);
     setActionError('');
     bumpInFlight(v => v + 1);
     void (async () => {
       try {
-        await run(command);
+        const receipt = await runAtRevision(run, command, capturedRevision);
+        if (
+          mountedRef.current &&
+          opEpochRef.current === capturedEpoch &&
+          currentKeyRef.current === capturedKey
+        ) {
+          noteReceiptRevision(receipt, capturedRevision);
+        }
       } catch (err) {
         if (
           mountedRef.current &&
@@ -202,7 +400,9 @@ export function CustomsItemsBlock({ record: c, state, can, locked, run, open, on
           setActionError(err instanceof Error && err.message ? err.message : '报关操作未完成');
         }
       } finally {
-        inFlightIdsRef.current.delete(capturedKey);
+        if (inFlightIdsRef.current.get(capturedKey) === token) {
+          inFlightIdsRef.current.delete(capturedKey);
+        }
         if (mountedRef.current && currentKeyRef.current === capturedKey) {
           bumpInFlight(v => v + 1);
         }
@@ -237,7 +437,7 @@ export function CustomsItemsBlock({ record: c, state, can, locked, run, open, on
     { key: 'name', header: '商品名称及规格型号', width: 'minmax(200px,2fr)', render: i => <div className="mist-col" style={{ gap: 2 }}><b>{i.declaredName}</b><small className="mist-muted">{i.elements}</small>{i.adjusted && <small data-customs-item-adjusted={i.no}><Pill tone="warn">{uiText("手工调整")}</Pill> {i.adjusted.fields.map(k => uiText(CUSTOMS_FIELD_LABEL[k])).join(locale === 'en-US' ? ', ' : '、')} · {i.adjusted.actor} · {i.adjusted.reason}</small>}</div> },
     { key: 'qty', header: '数量及单位', width: 'minmax(120px,1fr)', render: i => <div className="mist-col" style={{ gap: 2 }}><span>{qtyWithUnit(i.quantity, i.unit)}</span><small className="mist-muted">{uiText("法定 ")}{qtyWithUnit(i.legalQty, i.legalUnit)}{i.secondUnit ? <> · {qtyWithUnit(i.secondQty ?? '—', i.secondUnit)}</> : ''}</small></div> },
     { key: 'price', header: '单价 / 总价', width: '140px', align: 'right', render: i => { const lineMinor = safeCustomsItemMinor(i.amount); return <div className="mist-col" style={{ gap: 2 }}><span>{typeof i.unitPrice === 'number' && Number.isFinite(i.unitPrice) && i.unitPrice >= 0 ? i.unitPrice : '—'}</span><b>{i.currency} {lineMinor === null ? '—' : formatMinorBig(lineMinor)}</b></div>; } },
-    ...(editable ? [{ key: 'act', header: '', width: '84px', align: 'right' as const, render: (i: CustomsDeclarationItem) => <Button size="sm" icon={Pencil} disabled={busy} aria-label={ui`调整商品项 ${i.no}`} onClick={() => open(adjustItemSpec(c, i, run))}>{uiText("调整")}</Button> }] : []),
+    ...(editable ? [{ key: 'act', header: '', width: '84px', align: 'right' as const, render: (i: CustomsDeclarationItem) => <Button size="sm" icon={Pencil} disabled={busy} aria-label={ui`调整商品项 ${i.no}`} onClick={() => { const g = guardDialogRun(); open(adjustItemSpec(c, i, g.runner, g.openedRevision)); }}>{uiText("调整")}</Button> }] : []),
   ];
   return <DetailBlock title={uiText("申报商品项")} aside={items.length ? <span className="mist-muted">{c.itemsBy} · {c.itemsAt?businessWhen(c.itemsAt):'—'}</span> : undefined}>
     {items.length > 0 ? <>
@@ -250,7 +450,7 @@ export function CustomsItemsBlock({ record: c, state, can, locked, run, open, on
     {c.status !== 'cleared' && draft && draft.blockers.length > 0 && <Banner tone="warn" title={uiText("还不能生成")}>{draft.blockers.map(b => translateCustomsBlocker(b, locale)).join(locale === 'en-US' ? '; ' : '；')}</Banner>}
     {can && c.status !== 'cleared' && <ActionBar busy={busy} actions={[
       { label: items.length ? '重新生成商品项' : '生成申报商品项', icon: ListChecks, primary: editable && (!items.length || stale), reason, guideKey: 'customs.items-generate', onClick: () => executeAction({ type: 'fulfillment.customs.items', payload: { id: c.id } } as MistCommand) },
-      ...(seed && editable ? [{ label: '为本票款号建立归类', icon: Plus, onClick: () => open(classificationSpec(family, run, undefined, seed)) }] : []),
+      ...(seed && editable ? [{ label: '为本票款号建立归类', icon: Plus, onClick: () => { const g = guardDialogRun(); open(classificationSpec(family, g.runner, undefined, seed, g.openedRevision)); } }] : []),
       { label: '维护商品归类', onClick: onClassify },
     ] as ReasonedAction[]} />}
     {s && <ActionBar busy={busy} actions={[

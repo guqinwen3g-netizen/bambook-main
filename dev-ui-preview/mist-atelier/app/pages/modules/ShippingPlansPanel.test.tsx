@@ -335,6 +335,7 @@ describe('ShippingPlansPanel pre-indexing and ShippingPlanEditorDialog useUnsave
           lines: expect.arrayContaining([expect.objectContaining({ lineId: 'l1', quantity: 55 })]),
         }),
       }),
+      { expectedRevision: 0 },
     );
   });
 
@@ -776,5 +777,104 @@ describe('ShippingPlansPanel pre-indexing and ShippingPlanEditorDialog useUnsave
     await click(getByRole(editor, 'button', { name: '保存计划', exact: true }));
     expect(store.run).not.toHaveBeenCalled();
     expect(editor.textContent).toContain('存在重复的订单条目，请合并或移除重复行');
+  });
+
+  it('W146: locks opened expectedRevision on save & cancel dialogs, retries with original revision, handles 0 & missing revision, resets on scope switch, and gates consumedRevisionRef', async () => {
+    const prevWorkspace = store.workspace;
+    try {
+      store.state = seedState();
+
+      // 1. Missing revision (legacy mock) keeps single-arg call
+      store.workspace = { id: 'w-legacy' } as any;
+      renderPanel();
+      await click(getByRole(host, 'button', { name: '新建出运计划', exact: true }));
+      const legacyDlg = getByRole(document.body, 'dialog', { name: '新建出运计划' });
+      const legacySelect = getByRole(legacyDlg, 'combobox', { name: '计划条目 1' }) as HTMLSelectElement;
+      act(() => {
+        legacySelect.value = 'prod:o1:l1:p1';
+        legacySelect.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      store.run.mockResolvedValueOnce({ result: {} });
+      await click(getByRole(legacyDlg, 'button', { name: '保存计划', exact: true }));
+      expect(store.run).toHaveBeenLastCalledWith(
+        expect.objectContaining({ type: 'fulfillment.shippingPlans.save' }),
+      );
+      expect(store.run.mock.calls.at(-1)!.length).toBe(1);
+
+      // 2. Editor dialog: capture rev=0, advance to 6 before submit, reject keeps dialog & retries with 0
+      store.run.mockClear();
+      store.workspace = { id: 'w-sp', revision: 0 };
+      renderPanel();
+      await click(getByRole(host, 'button', { name: '编辑', exact: true }));
+      const editDlg = getByRole(document.body, 'dialog', { name: '编辑出运计划 SPL-2612-001' });
+      store.workspace = { id: 'w-sp', revision: 6 };
+      renderPanel();
+      store.run.mockRejectedValueOnce(new Error('计划冲突'));
+      await click(getByRole(editDlg, 'button', { name: '保存修改', exact: true }));
+      expect(store.run).toHaveBeenLastCalledWith(
+        expect.objectContaining({ type: 'fulfillment.shippingPlans.save', payload: expect.objectContaining({ id: 'spl-1' }) }),
+        { expectedRevision: 0 },
+      );
+      expect(getByRole(document.body, 'dialog', { name: '编辑出运计划 SPL-2612-001' })).toBeTruthy();
+      store.run.mockResolvedValueOnce({ result: {} });
+      await click(getByRole(editDlg, 'button', { name: '保存修改', exact: true }));
+      expect(store.run).toHaveBeenLastCalledWith(
+        expect.objectContaining({ type: 'fulfillment.shippingPlans.save', payload: expect.objectContaining({ id: 'spl-1' }) }),
+        { expectedRevision: 0 },
+      );
+
+      // 3. consumedRevisionRef on a fresh scope: success without receipt revision keeps rev=0 consumed; strictly higher rev=2 clears it
+      store.workspace = { id: 'w-sp-consumed', revision: 0 };
+      renderPanel();
+      await click(getByRole(host, 'button', { name: '取消计划', exact: true }));
+      const cancelDlg0 = getByRole(document.body, 'dialog', { name: /取消出运计划/ });
+      typeInto(getByRole(cancelDlg0, 'textbox', { name: '取消原因' }) as HTMLTextAreaElement, '消费基准');
+      store.run.mockResolvedValueOnce({ result: {} });
+      await click(getByRole(cancelDlg0, 'button', { name: '确认取消', exact: true }));
+      expect(store.run).toHaveBeenLastCalledWith(
+        { type: 'fulfillment.shippingPlans.cancel', payload: { id: 'spl-1', reason: '消费基准' } },
+        { expectedRevision: 0 },
+      );
+
+      store.workspace = { id: 'w-sp-consumed', revision: 0 };
+      renderPanel();
+      await click(getByRole(host, 'button', { name: '取消计划', exact: true }));
+      const cancelDlg1 = getByRole(document.body, 'dialog', { name: /取消出运计划/ });
+      typeInto(getByRole(cancelDlg1, 'textbox', { name: '取消原因' }) as HTMLTextAreaElement, '取消测试1');
+      store.run.mockResolvedValueOnce({ result: {} });
+      await click(getByRole(cancelDlg1, 'button', { name: '确认取消', exact: true }));
+      expect(store.run.mock.calls.at(-1)!.length).toBe(1);
+
+      // Advance to revision=2 -> clears consumed, capture rev=2, advance to 9 before submit, fail & retry keeps 2
+      store.workspace = { id: 'w-sp-consumed', revision: 2 };
+      renderPanel();
+      await click(getByRole(host, 'button', { name: '取消计划', exact: true }));
+      const cancelDlg2 = getByRole(document.body, 'dialog', { name: /取消出运计划/ });
+      typeInto(getByRole(cancelDlg2, 'textbox', { name: '取消原因' }) as HTMLTextAreaElement, '取消测试2');
+      store.workspace = { id: 'w-sp-consumed', revision: 9 };
+      renderPanel();
+      store.run.mockRejectedValueOnce(new Error('取消版本冲突'));
+      await click(getByRole(cancelDlg2, 'button', { name: '确认取消', exact: true }));
+      expect(store.run).toHaveBeenLastCalledWith(
+        { type: 'fulfillment.shippingPlans.cancel', payload: { id: 'spl-1', reason: '取消测试2' } },
+        { expectedRevision: 2 },
+      );
+      expect(getByRole(document.body, 'dialog', { name: /取消出运计划/ })).toBeTruthy();
+      store.run.mockResolvedValueOnce({ result: {}, revision: 3 });
+      await click(getByRole(cancelDlg2, 'button', { name: '确认取消', exact: true }));
+      expect(store.run).toHaveBeenLastCalledWith(
+        { type: 'fulfillment.shippingPlans.cancel', payload: { id: 'spl-1', reason: '取消测试2' } },
+        { expectedRevision: 2 },
+      );
+
+      // 4. Scope change closes open cancel dialog cleanly
+      await click(getByRole(host, 'button', { name: '取消计划', exact: true }));
+      expect(getByRole(document.body, 'dialog', { name: /取消出运计划/ })).toBeTruthy();
+      store.workspace = { id: 'w-sp-2', revision: 1 };
+      renderPanel();
+      expect(queryByRole(document.body, 'dialog', { name: /取消出运计划/ })).toBeNull();
+    } finally {
+      store.workspace = prevWorkspace;
+    }
   });
 });
