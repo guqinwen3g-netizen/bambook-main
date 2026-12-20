@@ -18,6 +18,7 @@ import {
   MarketDetailCard,
   MarketHistory,
   MarketProductLinks,
+  isMarketRevisionConflict,
   marketCsv,
   marketField,
   marketFormValues,
@@ -68,6 +69,7 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
   const parent = source === 'campaign' ? w.market.campaigns.find(x => x.id === parentId) : w.market.shows.find(x => x.id === parentId);
   const convert = (r: MarketLead): ModuleEditorSpec => {
     const same = w.state?.customers.find(c => c.name.trim().toLowerCase() === r.company.trim().toLowerCase());
+    const expectedRevision = w.workspace?.revision;
     return {
       title: '转入 CRM · ' + r.company,
       submitLabel: '转入 CRM',
@@ -84,14 +86,22 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
       ],
       submit: async v => {
         if (v.withOpportunity && (!marketText(v, 'title').trim() || !['garment', 'fabric'].includes(marketText(v, 'domain')) || !marketText(v, 'expectedDate'))) throw new Error('请填写商机名称、业务板块与预计成交日');
-        return w.command({
-          type: 'market.lead.convertToCrm',
-          payload: {
-            id: r.id,
-            customerId: marketText(v, 'customerId') || undefined,
-            opportunity: v.withOpportunity ? { title: marketText(v, 'title'), domain: marketText(v, 'domain') as 'garment' | 'fabric', amount: marketText(v, 'amount'), currency: marketText(v, 'currency'), expectedDate: marketText(v, 'expectedDate') } : null,
-          },
-        });
+        try {
+          return await w.command({
+            type: 'market.lead.convertToCrm',
+            payload: {
+              id: r.id,
+              customerId: marketText(v, 'customerId') || undefined,
+              opportunity: v.withOpportunity ? { title: marketText(v, 'title'), domain: marketText(v, 'domain') as 'garment' | 'fabric', amount: marketText(v, 'amount'), currency: marketText(v, 'currency'), expectedDate: marketText(v, 'expectedDate') } : null,
+            },
+          }, expectedRevision === undefined ? undefined : { expectedRevision });
+        } catch (err) {
+          if (isMarketRevisionConflict(err)) {
+            w.dismissError?.(err instanceof Error ? err.message : '');
+            throw new Error('资料已刷新，请关闭后重新打开。');
+          }
+          throw err;
+        }
       },
     };
   };
@@ -118,6 +128,7 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
     <ModuleWorkbench
       title={ui`${parent?.name || uiText('来源未找到')} · 线索`}
       rows={rows}
+      pageSize={20}
       create={can && parent ? leadInput(w, source, parentId) : undefined}
       edit={can ? r => r.status !== 'Converted' ? leadInput(w, source, parentId, r) : undefined : undefined}
       columns={[
@@ -243,12 +254,13 @@ export function MarketingPage() {
     {w.error && <FailureNotice title="数据未加载" detail={w.error} retry={() => void w.refresh()} />}
     {w.loading && <div className="mist-col" style={{ gap: 12, padding: '16px 0', maxWidth: 680 }} role="status" aria-busy="true" aria-label={uiText('正在加载…')}><Skeleton height={18} width="36%" /><Skeleton height={12} /><Skeleton height={12} width="72%" /></div>}
   </MistPage>;
-  if (tab === 'leads') return <MistPage><PageHeader eyebrow={uiText('客户与市场 · 线索')} title={uiText('营销推广')} />{tabs}<LeadPool state={w.state} today={marketBusinessDate(businessNow())} onOpen={l => l.source === 'campaign' ? w.go('marketing', undefined, { section: 'campaign-leads:' + l.parentId }) : w.go('seasons', l.parentId, { section: 'shows' })} /></MistPage>;
+  if (tab === 'leads') return <MistPage><PageHeader eyebrow={uiText('客户与市场 · 线索')} title={uiText('营销推广')} />{tabs}<LeadPool state={w.state} today={marketBusinessDate(businessNow())} scopeKey={w.workspace?.id ?? ''} onOpen={l => l.source === 'campaign' ? w.go('marketing', undefined, { section: 'campaign-leads:' + l.parentId }) : w.go('seasons', l.parentId, { section: 'shows' })} /></MistPage>;
   if (tab === 'lookbooks') return <ModuleWorkbench
     title="营销推广"
     eyebrow={uiText("客户与市场 · 产品画册")}
     tabs={tabs}
     rows={w.market.lookbooks}
+    pageSize={20}
     preview
     create={can ? lookbookInput() : undefined}
     edit={can ? r => r.status === 'Draft' ? lookbookInput(r) : undefined : undefined}

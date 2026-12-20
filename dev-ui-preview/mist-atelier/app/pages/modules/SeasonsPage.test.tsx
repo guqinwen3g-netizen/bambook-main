@@ -74,6 +74,7 @@ describe('季节性与趋势', () => {
     await click(button('客户业务', d)); expect(go).toHaveBeenCalledWith('crm', expect.any(String), expect.objectContaining({ customerId: expect.any(String) }));
   });
   it('展会线索：逾期提醒、已转客户直达商机、转入 CRM 走真实命令', async () => {
+    bridge.current.workspace = { id: 'ws-seasons', revision: 7 };
     const pv = show('Première Vision');
     await mount(pv.id, 'shows', 'full');
     const d = host.querySelector(`[data-show-detail="${pv.id}"]`)!;
@@ -85,7 +86,7 @@ describe('季节性与趋势', () => {
     expect(dialog.textContent).toContain('新建客户：Studio Rossi Milano');
     await click(button('转入 CRM', dialog as HTMLElement));
     const lead = state.market.leads.find(l => l.name === 'Anna Rossi')!;
-    expect(bridge.current.run).toHaveBeenCalledWith(expect.objectContaining({ type: 'market.lead.convertToCrm', payload: expect.objectContaining({ id: lead.id }) }));
+    expect(bridge.current.run).toHaveBeenCalledWith(expect.objectContaining({ type: 'market.lead.convertToCrm', payload: expect.objectContaining({ id: lead.id }) }), { expectedRevision: 7 });
   });
   it('旧的展会线索深链落到展会页签', async () => {
     const pv = show('Première Vision');
@@ -302,5 +303,121 @@ describe('季节性与趋势', () => {
     await click(host.querySelector('button[aria-label="下一页"]') as HTMLButtonElement);
     expect(host.textContent).toContain('2 / 2');
     expect(rowsOf('展会列表')).toHaveLength(2);
+  });
+
+  it('W126: 季节详情订单与报价各自独立分页，展会详情线索按 20 条/页分页', async () => {
+    const s = season('AW27');
+    const orderTpl = state.orders[0];
+    state.orders = Array.from({ length: 8 }, (_, i) => ({
+      ...orderTpl,
+      id: `ord-s-${i + 1}`,
+      code: `SO-AW27-${i + 1}`,
+      season: s.code,
+    }));
+    const quoteTpl = state.market.quotations[0];
+    state.market.quotations = Array.from({ length: 22 }, (_, i) => ({
+      ...quoteTpl,
+      id: `qt-s-${i + 1}`,
+      code: `QT-AW27-${String(i + 1).padStart(2, '0')}`,
+      season: s.code,
+      status: 'Draft',
+      convertedOrderId: null,
+    }));
+    await mount(s.id, undefined, 'full');
+    const sd = host.querySelector(`[data-season-detail="${s.id}"]`)!;
+    const ordersBox = sd.querySelector('[data-season-orders]')!;
+    expect(ordersBox.textContent).toContain('SO-AW27-6');
+    expect(ordersBox.textContent).not.toContain('SO-AW27-7');
+    expect(sd.textContent).not.toContain('未显示');
+    await click(ordersBox.querySelector('button[aria-label="下一页"]') as HTMLButtonElement);
+    expect(sd.querySelector('[data-season-orders]')!.textContent).toContain('SO-AW27-7');
+    expect(sd.querySelector('[data-season-orders]')!.textContent).toContain('SO-AW27-8');
+    expect(go).not.toHaveBeenCalled();
+
+    const quotesBox = sd.querySelector('[data-season-quotations]')!;
+    expect(quotesBox.querySelectorAll('.mist-quote-line')).toHaveLength(20);
+    expect(quotesBox.textContent).toContain('1 / 2');
+    await click(quotesBox.querySelector('button[aria-label="下一页"]') as HTMLButtonElement);
+    expect(sd.querySelector('[data-season-quotations]')!.textContent).toContain('2 / 2');
+    expect(sd.querySelector('[data-season-quotations]')!.querySelectorAll('.mist-quote-line')).toHaveLength(2);
+    // 订单分页保持在第 2 页，互不干扰
+    expect(sd.querySelector('[data-season-orders]')!.textContent).toContain('2 / 2');
+
+    await act(async () => root!.unmount());
+    host.remove();
+
+    const pv = show('Première Vision');
+    const leadTpl = state.market.leads.find(l => l.source === 'show' && l.parentId === pv.id)!;
+    state.market.leads = Array.from({ length: 23 }, (_, i) => ({
+      ...leadTpl,
+      id: `sl-pg-${i + 1}`,
+      name: `ShowLead-${String(i + 1).padStart(2, '0')}`,
+      status: 'New',
+      followUpDate: `2026-11-${String(Math.min(28, i + 1)).padStart(2, '0')}`,
+    }));
+    await mount(pv.id, 'shows', 'full');
+    const xd = host.querySelector(`[data-show-detail="${pv.id}"]`)!;
+    expect(xd.querySelectorAll('[data-show-leads] [role="listitem"]')).toHaveLength(20);
+    expect(xd.textContent).toContain('1 / 2');
+    await click(xd.querySelector('button[aria-label="下一页"]') as HTMLButtonElement);
+    expect(xd.textContent).toContain('2 / 2');
+    expect(xd.querySelectorAll('[data-show-leads] [role="listitem"]')).toHaveLength(3);
+  });
+
+  it('W126-R2: 展会转 CRM 锁定开窗 revision（含 0）、409 提示关闭重开、且缺少 marketing:write 显示行内说明', async () => {
+    const pv = show('Première Vision');
+    const lead = state.market.leads.find(l => l.name === 'Anna Rossi')!;
+
+    // 1) revision === 0
+    bridge.current.workspace = { id: 'ws-seasons', revision: 0 };
+    await mount(pv.id, 'shows', 'full');
+    const rossi0 = [...host.querySelectorAll('[data-show-leads] [role="listitem"]')].find(r => r.textContent?.includes('Anna Rossi'))!;
+    await click(button('转入 CRM', rossi0));
+    const dlg0 = document.body.querySelector('[role="dialog"]')!;
+    await click(button('转入 CRM', dlg0 as HTMLElement));
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'market.lead.convertToCrm', payload: expect.objectContaining({ id: lead.id }) }),
+      { expectedRevision: 0 },
+    );
+    await act(async () => root!.unmount());
+    host.remove();
+
+    // 2) 开窗后 revision 递增仍锁定旧值；409 REVISION_CONFLICT 提示关闭重开并调用 dismissError(originalMessage)
+    const dismissError = vi.fn();
+    bridge.current.dismissError = dismissError;
+    bridge.current.workspace = { id: 'ws-seasons', revision: 5 };
+    await mount(pv.id, 'shows', 'full');
+    const rossi = [...host.querySelectorAll('[data-show-leads] [role="listitem"]')].find(r => r.textContent?.includes('Anna Rossi'))!;
+    await click(button('转入 CRM', rossi));
+    bridge.current.workspace = { id: 'ws-seasons', revision: 6 };
+    const Page = MARKET_PAGES.seasons;
+    await act(async () => root!.render(<Nav.Provider value={{ route: { view: 'seasons', id: pv.id, section: 'shows', detail: 'full' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><Page /></Nav.Provider>));
+    bridge.current.run.mockRejectedValueOnce(Object.assign(new Error('raw season rev conflict'), { status: 409, code: 'REVISION_CONFLICT' }));
+    const dlg = document.body.querySelector('[role="dialog"]')!;
+    await click(button('转入 CRM', dlg as HTMLElement));
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'market.lead.convertToCrm', payload: expect.objectContaining({ id: lead.id }) }),
+      { expectedRevision: 5 },
+    );
+    expect(dismissError).toHaveBeenCalledWith('raw season rev conflict');
+    expect(dlg.textContent).toContain('资料已刷新，请关闭后重新打开。');
+
+    // 3) 409 CONFLICT 原样透传，409 REQUEST_CONFLICT 不丢失 mistPendingCommand
+    bridge.current.run.mockRejectedValueOnce(Object.assign(new Error('已有同名客户 Acme（C1），请选择该客户'), { status: 409, code: 'CONFLICT' }));
+    await click(button('转入 CRM', dlg as HTMLElement));
+    expect(dlg.textContent).toContain('已有同名客户 Acme（C1），请选择该客户');
+    expect(dlg.textContent).not.toContain('资料已刷新，请关闭后重新打开。');
+
+    bridge.current.run.mockRejectedValueOnce(Object.assign(new Error('原请求处理中'), { status: 409, code: 'REQUEST_CONFLICT', mistPendingCommand: { requestId: 'r-1', workspaceId: 'ws-seasons', actorId: 'demo-buyer' } }));
+    await click(button('转入 CRM', dlg as HTMLElement));
+    expect(dlg.textContent).toContain('原请求处理中');
+    expect(dlg.textContent).not.toContain('资料已刷新，请关闭后重新打开。');
+    await act(async () => root!.unmount());
+    host.remove();
+
+    // 3) 仅缺 marketing:write 时显示行内说明
+    perms.deny.add('marketing:write');
+    await mount(pv.id, 'shows', 'full');
+    expect(host.querySelector(`[data-show-detail="${pv.id}"]`)!.textContent).toContain('需要营销写权限');
   });
 });

@@ -2247,6 +2247,8 @@ export class MistRepository {
         if (earlyScope && (['market.lead.convertToCrm', 'market.lead.transition', 'market.showLead.transition', 'market.lead.save', 'market.showLead.save'].includes(effectiveCommand?.type) || effectiveCommand?.type === 'market.attachment.set' && ['lead', 'showLead'].includes(effectiveCommand?.payload?.kind))) {
           const payload = effectiveCommand.payload;
           const lead = row.state.market.leads.find(item => item.id === payload?.id);
+          // 线索池为共享读（UI 与种子默认不填 ownerId）：无主线索允许受限业务员跟进/认领转化为自己名下客户（L97）；
+          // 一旦已有负责人则严格限制在 earlyScope.userIds 内，且改绑/转化他人 customerId 仍一律 404。
           if (lead?.ownerId && !earlyScope.userIds.includes(lead.ownerId)) fail('NOT_FOUND', '线索不在当前可维护范围内', 404);
           if (['market.lead.save', 'market.showLead.save'].includes(effectiveCommand.type)) {
             const rawOwnerId = payload?.input?.ownerId;

@@ -546,4 +546,16 @@ describe('ModuleWorkbench validation vs save error titles',()=>{
    expect(alert.textContent).toContain('Failed to save');expect(alert.textContent).toContain('Page submit rejected');expect(alert.textContent).not.toContain('Action could not be completed');
   }finally{writeDevice('locale',original);}
  });
+
+ it('W126-R2: resets page to 1 when parent filterKey changes between active filter states',async()=>{
+  const manyRows=Array.from({length:25},(_,i)=>({id:`fk-${i+1}`,name:`Item ${i+1}`,detail:''}));
+  const renderWith=(filterKey:string)=>act(async()=>root!.render(<MistRoot><ToastProvider><ModuleWorkbench title="业务台账" rows={manyRows} columns={columns} pageSize={10} filtersActive filterKey={filterKey}/></ToastProvider></MistRoot>));
+  host=document.createElement('div');document.body.append(host);root=createRoot(host);
+  await renderWith('filter-a');
+  expect(host.textContent).toContain('1 / 3');
+  await act(async()=>(host.querySelector('button[aria-label="下一页"]') as HTMLButtonElement).click());
+  expect(host.textContent).toContain('2 / 3');
+  await renderWith('filter-b');
+  expect(host.textContent).toContain('1 / 3');
+ });
 });

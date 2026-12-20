@@ -188,13 +188,16 @@ export type MarketCommand =
  | {type:'market.lookbook.status';payload:{id:string;status:MarketLookbook['status']}};
 
 export function createMarketState(_context:MistContext,_rootState:Partial<MistState>):MarketState { return {products:[],suppliers:[],relations:[],seasons:[],trends:[],shows:[],campaigns:[],leads:[],quotations:[],lookbooks:[]}; }
-/** 报价转订单：建订单需 orders:write（主门禁），还须持有报价转化权 quotations:convert（2026-11 补判定点）。 */
+/** 报价转订单：建订单需 orders:write（主门禁），还须持有报价转化权 quotations:convert（2026-11 补判定点）。
+ *  线索转 CRM 统一走 market.lead.convertToCrm，刻意按 relations:write + marketing:write 放行而不额外要求 seasons:write：
+ *  内置业务/主管/超管三者同持；若自定义岗位只负责跟进并转化线索而不负责排展季，仍可合法转化展会来源线索。 */
 export const QUOTATION_CONVERT_SCOPE='quotations:convert';
 export const marketCommandExtraPermissions=(command:{type:string}):string[]=>command.type==='market.quotation.convert'?[QUOTATION_CONVERT_SCOPE]:command.type==='market.lead.convertToCrm'?['marketing:write']:command.type==='market.season.review'?['reports:admin','orders:read']:[];
 export function marketCommandPermission(command:MarketCommand):string|null {
  // Restoring a hold must not let an archive editor bypass controlled shipment release.
  if(command.type==='market.relation.hold')return 'relations:admin';
  if(command.type==='market.import'){try{if(command.payload?.kind==='openingReceivable'||command.payload?.kind==='openingPayable')throw 0;return mistImportPermission(command.payload?.kind);}catch{throw new MistCommandError('VALIDATION','导入类型无效');}}
+ // 建档/关联客户归 relations:write；配合 marketCommandExtraPermissions 中的 marketing:write，不再叠加 seasons:write。
  if(command.type.startsWith('market.customer.')||command.type==='market.lead.convertToCrm')return 'relations:write';
  if(command.type==='market.contact.delete')return command.payload?.kind==='supplier'?'suppliers:write':'relations:write';
  if(command.type==='market.attachment.set'){const scopes:Record<string,string>={product:'products',supplier:'suppliers',relation:'relations',season:'seasons',trend:'seasons',show:'seasons',campaign:'marketing',lead:'marketing',showLead:'seasons',quotation:'quotations',lookbook:'marketing'};const kind=command.payload?.kind;const scope=typeof kind==='string'&&Object.prototype.hasOwnProperty.call(scopes,kind)?scopes[kind]:undefined;if(!scope)throw new MistCommandError('VALIDATION','附件对象类型无效');return scope+':write';}
