@@ -31,7 +31,7 @@ import type { MarketStore } from '../ai/marketQuotes';
 import { resolveEnvProviderChain, testLlmProvider } from '../ai/llmProviders';
 import { SYSTEM_ROLE_IDS } from '../_shared/rolePermissionMatrix';
 import { handleMcpMessage, isFileTextValidationError, taskMcpTools, MCP_BATCH_MAX, MCP_PROTOCOL_VERSIONS, MCP_SOURCE_RULES, type McpRepository } from './agentMcp';
-import { AGENT_DELEGATION_HEADER, agentRouteAllowed, createAgentDelegation, isAgentActor, type AgentDelegation } from './agentDelegation';
+import { AGENT_DELEGATION_HEADER, agentRouteAllowed, createAgentDelegation, isAgentActor, type AgentActor, type AgentDelegation } from './agentDelegation';
 import { agentCatalog, agentGet, agentQuery, agentRelated } from './agentRead';
 import {SERVICE_KEY_HEADER, personalIdentityId} from './agentIdentities';
 import type { MistVoiceService } from './voice/service';
@@ -734,9 +734,22 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       options.delegationGuard?.(req);
       if([header,serviceKey,taskKey,controlKey].filter(v=>v!==undefined).length!==1)fail('AGENT_KEY_INVALID','请只使用一种Agent凭据',401);
       let agent;
+      const applyAuthView = (target: AgentActor, auth: Partial<Pick<TokenPayload, 'roles' | 'roleIds' | 'permissions' | 'departmentIds' | 'authorizationLoaded'>> | void): AgentActor => {
+        if (!auth || typeof auth !== 'object') return target;
+        return {
+          ...target,
+          ...(auth.roles !== undefined ? { roles: [...auth.roles] } : {}),
+          ...(auth.roleIds !== undefined ? { roleIds: [...auth.roleIds] } : {}),
+          ...(auth.permissions !== undefined ? { permissions: [...auth.permissions] } : {}),
+          ...(auth.departmentIds !== undefined ? { departmentIds: [...auth.departmentIds] } : {}),
+          ...(auth.authorizationLoaded !== undefined ? { authorizationLoaded: auth.authorizationLoaded } : {}),
+        };
+      };
       if(controlKey!==undefined){
         if(!/^\/mcp\/?$/.test(req.path))fail('AGENT_FORBIDDEN','任务连接只供MCP使用',403);
-        agent=await delegation.hydrateServiceActor(await repository.resolveAgentTaskControl(controlKey));await repository.authorizeTaskControlConnection(agent);
+        agent=await delegation.hydrateServiceActor(await repository.resolveAgentTaskControl(controlKey));
+        const controlAuth=await repository.authorizeTaskControlConnection(agent);
+        agent=applyAuthView(agent,controlAuth);
         const control=agent.agentTaskControlLease!;
         if(isOversizedMcpBatch(req)){rejectOversizedMcpBatch(req,res,agent);return;}
         if(req.method==='GET'&&!req.get('Mcp-Session-Id')){res.status(405).set('Allow','POST').end();return;}
@@ -776,14 +789,15 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
               req.body=rewrittenToolCalls[0];
             }
             if(businessCalls.length===1){
-              agent=await delegation.hydrateServiceActor(await repository.taskSessionActor(agent,workerId,delegation.makeTaskCredential));agent.agentTaskWorkerId=workerId;
+              agent=applyAuthView(await delegation.hydrateServiceActor(await repository.taskSessionActor(agent,workerId,delegation.makeTaskCredential)),controlAuth);agent.agentTaskWorkerId=workerId;
               req.headers['x-bambook-task-operation']='session_'+createHash('sha256').update(workerId+':'+JSON.stringify(businessCalls[0].id)).digest('hex');
             }else await repository.pulseTaskSession(agent,workerId);
           }else await repository.pulseTaskSession(agent,workerId);
         }
       }
       else if(taskKey!==undefined){
-        agent=await delegation.hydrateServiceActor(await repository.resolveAgentTaskCredential(taskKey));await repository.authorizeAgentTaskConnection(agent);
+        agent=await delegation.hydrateServiceActor(await repository.resolveAgentTaskCredential(taskKey));
+        agent=applyAuthView(agent,await repository.authorizeAgentTaskConnection(agent));
         if(isOversizedMcpBatch(req)){rejectOversizedMcpBatch(req,res,agent);return;}
       }
       else if(serviceKey!==undefined){
@@ -791,12 +805,16 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
         if(isOversizedMcpBatch(req)){rejectOversizedMcpBatch(req,res,agent);return;}
         const items=mcpBodyItems(req.body);
         const onlyTaskToolCalls=req.method==='POST'&&/^\/mcp\/?$/.test(req.path)&&items.length>0&&(!Array.isArray(req.body)||items.length===req.body.length)&&items.every(item=>item.method==='tools/call'&&item.params?.name==='bambook_task');
-        if(req.path.includes('/agent-tasks')||onlyTaskToolCalls)await repository.authorizeAgentTaskConnection(agent);
-        else await repository.authorizeAgentConnection(agent);
+        if(req.path.includes('/agent-tasks')||onlyTaskToolCalls)agent=applyAuthView(agent,await repository.authorizeAgentTaskConnection(agent));
+        else agent=applyAuthView(agent,await repository.authorizeAgentConnection(agent));
       }
       else {
         if (typeof header !== 'string') fail('AGENT_DELEGATION_INVALID', '工作助手委托无效', 401);
-        agent=await delegation.authenticate(header, actor=>repository.authorizeAgentConnection(actor),true);
+        let delegatedAuth: Awaited<ReturnType<typeof repository.authorizeAgentConnection>> | undefined;
+        agent=await delegation.authenticate(header, async actor=>{
+          delegatedAuth=await repository.authorizeAgentConnection(actor);
+        },true);
+        agent=applyAuthView(agent,delegatedAuth);
         if(isOversizedMcpBatch(req)){rejectOversizedMcpBatch(req,res,agent);return;}
       }
       if (!agentRouteAllowed(req.method, req.path)) fail('AGENT_FORBIDDEN', '工作助手委托只能读取业务数据，不能调用此接口', 403);

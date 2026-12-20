@@ -1,5 +1,5 @@
 import{expect,it}from'vitest';
-import{compactPlatformTaskSteps,isBatchableSafeDraftPlan,isParallelReadBatch,newPlatformTaskStep,parsePlatformTaskBatch,parsePlatformTaskPlan,PLATFORM_TASK_BATCH_LIMIT,PLATFORM_TASK_DRAFT_BATCH_LIMIT,platformTaskHistory,resolvePlatformFileContinuation,shortPdfTailPlan}from'./platformTaskPlan';
+import{compactPlatformTaskSteps,isBatchableSafeDraftPlan,isParallelReadBatch,newPlatformTaskStep,parsePlatformTaskBatch,parsePlatformTaskPlan,PLATFORM_TASK_BATCH_LIMIT,PLATFORM_TASK_DRAFT_BATCH_LIMIT,PLATFORM_TASK_FOLD_CHUNK_SIZE,PLATFORM_TASK_HISTORY_BUDGET,platformTaskHistory,resolvePlatformFileContinuation,shortPdfTailPlan}from'./platformTaskPlan';
 import{platformReasoning}from'../ai/platformModel';
 
 it('accepts only a bound business tool decision, without thoughts, owner impersonation or model request IDs',()=>{
@@ -309,4 +309,62 @@ it('W88-Fix-A blocks bms1_/BMS1_ and aft1./AFT1. in progress/answer/plain-text o
   expect(parsePlatformTaskBatch(tradeText, { allowPlainTextFinish: true })).toEqual({
     plans: [{ name: 'bambook_task', arguments: { action: 'finish', outcome: 'succeeded', result: tradeText } }],
   });
+});
+
+it('W118 bounds history at 120k while keeping the latest step and folds earlier drafts on stable step-index chunks for KV cache', () => {
+  expect(PLATFORM_TASK_HISTORY_BUDGET).toBe(120_000);
+  expect(PLATFORM_TASK_FOLD_CHUNK_SIZE).toBe(4);
+
+  // Budget check: total accumulated history stops at ~120k, never dropping the latest single result.
+  const mkQuery = (i: number, len: number) => ({
+    ...newPlatformTaskStep({ name: 'bambook_query', arguments: { type: 'order', q: `Q-${i}` } }, i),
+    result: { revision: i, body: 'z'.repeat(len) },
+  });
+  const manySteps = Array.from({ length: 6 }, (_, i) => mkQuery(i, 35_000));
+  const bounded = platformTaskHistory(manySteps);
+  expect(bounded.recent.length).toBeGreaterThanOrEqual(3);
+  expect(bounded.recent.length).toBeLessThan(6);
+  expect(bounded.omitted).toBe(6 - bounded.recent.length);
+  expect(bounded.recent.at(-1)?.operationId).toBe(manySteps.at(-1)?.id);
+
+  // Chunk stability check: for totals 8, 9, 10, 11 (same frozen boundary=4), steps 0..3 stay byte-identical.
+  const mkDraft = (i: number) => ({
+    ...newPlatformTaskStep({
+      name: 'bambook_execute',
+      arguments: {
+        command: {
+          type: 'order.create',
+          payload: {
+            customerId: `cust-${i}`,
+            currency: 'USD',
+            governance: { poNumber: `PO-CHUNK-${i}`, note: 'detail '.repeat(60) },
+            lines: [{ name: `item-${i}`, qty: 100, price: 2 }],
+          },
+        },
+      },
+    }, i),
+    result: { status: 'awaiting_confirmation', proposalId: `prop-${i}`, receipt: { requestId: `mcp-${i}`, result: { id: `prop-${i}` } } },
+  });
+  const baseDrafts = Array.from({ length: 12 }, (_, i) => mkDraft(i));
+  const h8 = platformTaskHistory(baseDrafts.slice(0, 8));
+  const h9 = platformTaskHistory(baseDrafts.slice(0, 9));
+  const h10 = platformTaskHistory(baseDrafts.slice(0, 10));
+  const h11 = platformTaskHistory(baseDrafts.slice(0, 11));
+  const h12 = platformTaskHistory(baseDrafts.slice(0, 12));
+
+  // Steps 0..3 are frozen at total=8..11, and step 4 stays unfolded until total reaches 12 (next chunk).
+  expect(JSON.stringify(h8.recent.slice(0, 4))).toBe(JSON.stringify(h9.recent.slice(0, 4)));
+  expect(JSON.stringify(h9.recent.slice(0, 4))).toBe(JSON.stringify(h10.recent.slice(0, 4)));
+  expect(JSON.stringify(h10.recent.slice(0, 4))).toBe(JSON.stringify(h11.recent.slice(0, 4)));
+  expect(h11.recent[4].arguments).not.toHaveProperty('compactedArgs');
+  expect(h12.recent[4].arguments).toHaveProperty('compactedArgs', true);
+  expect(JSON.stringify(h11.recent.slice(0, 4))).toBe(JSON.stringify(h12.recent.slice(0, 4)));
+
+  // Single latest step exceeding 120k budget (< PLATFORM_TASK_RESULT_LIMIT) is still retained, omitting older history.
+  const olderSmall = mkQuery(100, 1000);
+  const singleOversized = mkQuery(101, 130_000);
+  const oversizedHistory = platformTaskHistory([olderSmall, singleOversized]);
+  expect(oversizedHistory.recent).toHaveLength(1);
+  expect(oversizedHistory.recent[0].operationId).toBe(singleOversized.id);
+  expect(oversizedHistory.omitted).toBe(1);
 });

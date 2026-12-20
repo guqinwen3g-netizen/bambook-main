@@ -1809,4 +1809,106 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
   });
+
+  it('W118 R2 applies live DB auth view to x-bambook-delegation and controlKey mixed [tools/call, tools/list] batches', async () => {
+    let liveDelegationAuth = {
+      roles: [],
+      permissions: ['ai:chat', 'orders:read'],
+      departmentIds: [],
+      authorizationLoaded: true as const,
+    };
+    const placeholderActor = (extra: Record<string, unknown>) => ({
+      userId: 'u-prod',
+      roles: [],
+      permissions: [],
+      departmentIds: [],
+      authorizationLoaded: true as const,
+      actorKind: 'agent' as const,
+      agentSessionId: 'sess-prod',
+      agentMode: 'read' as const,
+      permissionCeiling: ['*'],
+      ...extra,
+    });
+    const mockRepo: any = {
+      authorizeAgentConnection: vi.fn(async () => ({ ...liveDelegationAuth })),
+      resolveAgentTaskControl: vi.fn(async () =>
+        placeholderActor({ agentTaskControlLease: { taskId: 'task-1', workspaceId: 'ws-1', hash: 'h'.repeat(64) } }),
+      ),
+      authorizeTaskControlConnection: vi.fn(async () => ({
+        roles: [],
+        permissions: ['ai:chat', 'orders:read'],
+        departmentIds: [],
+        authorizationLoaded: true as const,
+      })),
+      taskSessionActor: vi.fn(async () =>
+        placeholderActor({
+          agentTaskLease: { workspaceId: 'ws-1', taskId: 'task-1', runId: 'run-1', grantHash: 'g'.repeat(64), serviceLease: {} },
+        }),
+      ),
+      reserveAgentTaskRequest: vi.fn(async () => true),
+      recordAgentTaskRead: vi.fn(async () => undefined),
+      pulseTaskSession: vi.fn(async () => undefined),
+      getForAgent: vi.fn(async () => ({
+        workspace: { id: 'ws-1', name: '模拟公司', revision: 1, state: { orders: [] } },
+        actor: { userId: 'u-prod', roles: [], permissions: ['ai:chat', 'orders:read'], authorizationLoaded: true },
+      })),
+    };
+    const delegation = {
+      // Simulate production defaultAgentDelegation().resolve returning placeholder empty roles/permissions
+      authenticate: vi.fn(async (_header: string, check: (actor: any) => Promise<void>) => {
+        const actor = placeholderActor({ agentWorkspaceId: 'ws-1', agentLease: { v: 2 } });
+        await check(actor);
+        return actor;
+      }),
+      hydrateServiceActor: async (a: any) => ({ ...placeholderActor({}), ...a, roles: [], permissions: [], authorizationLoaded: true }),
+      verifyTaskSession: () => 'worker-1',
+      makeTaskCredential: () => 'bmt1_x',
+    };
+    const app = express();
+    app.use(express.json());
+    app.use('/api/mist', createMistRouter({
+      repository: mockRepo,
+      delegation: delegation as any,
+      authenticate: (_req, _res, next) => next(),
+    }));
+
+    // 1. Authorized x-bambook-delegation sees orders tools even when resolve returned placeholder empty permissions
+    const allowedRes = await request(app)
+      .post('/api/mist/mcp')
+      .set('x-bambook-delegation', 'bmd1_dummy_delegation')
+      .send({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+      .expect(200);
+    const allowedNames = allowedRes.body.result.tools.map((t: any) => t.name);
+    expect(allowedNames).toContain('bambook_query');
+    expect(allowedNames).toContain('bambook_get_orders');
+    expect(allowedNames).not.toContain('bambook_fabric_cost_calc');
+
+    // 2. Revoking orders:read in live DB immediately prunes business object tools on next tools/list
+    liveDelegationAuth = { roles: [], permissions: ['ai:chat'], departmentIds: [], authorizationLoaded: true };
+    const revokedRes = await request(app)
+      .post('/api/mist/mcp')
+      .set('x-bambook-delegation', 'bmd1_dummy_delegation')
+      .send({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
+      .expect(200);
+    const revokedNames = revokedRes.body.result.tools.map((t: any) => t.name);
+    expect(revokedNames).not.toContain('bambook_query');
+    expect(revokedNames).not.toContain('bambook_get_orders');
+    expect(revokedNames).toEqual(['bambook_workspaces', 'bambook_commands', 'bambook_manual', 'bambook_audit', 'bambook_file_text']);
+
+    // 3. controlKey mixed batch [tools/call, tools/list] preserves controlAuth across taskSessionActor re-hydrate
+    const mixedRes = await request(app)
+      .post('/api/mist/mcp')
+      .set('x-bambook-task-control', 'bmc1_dummy_token')
+      .set('Mcp-Session-Id', 'bms1_valid')
+      .send([
+        { jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'bambook_query', arguments: { type: 'order' } } },
+        { jsonrpc: '2.0', id: 11, method: 'tools/list' },
+      ])
+      .expect(200);
+    const mixedListReply = mixedRes.body.find((entry: any) => entry.id === 11);
+    const mixedNames = mixedListReply.result.tools.map((t: any) => t.name);
+    expect(mixedNames).toContain('bambook_query');
+    expect(mixedNames).toContain('bambook_get_orders');
+    expect(mixedNames).not.toContain('bambook_fabric_cost_calc');
+  });
 });
