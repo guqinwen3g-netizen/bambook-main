@@ -92,3 +92,28 @@ it('W148: locks expectedRevision on handover.account with 0 boundary, consumed/a
  await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent?.trim()==='整体交接')!.click();});
  expect(seam.workspace.run.mock.calls.at(-1)).toHaveLength(1);
 });
+
+it('W148-R2 BLOCKER-2: captures draftRevisionRef when selecting fromId/editing and retains expectedRevision 1 across rev 5 background bump and retry',async()=>{
+ const f=internalDeliveryFixture();f.send(6);
+ const directory=f.context.members!.map(m=>({id:m.id,name:m.name,groups:m.groups})) as any;
+ const target=directory.find((m:any)=>m.id!=='warehouse');
+ seam.workspace={run:vi.fn(),pending:false,workspace:{id:'ws-hb',revision:1}};
+ act(()=>root.render(<MistRoot><MemberHandover state={f.state} directory={directory} busy={false}/></MistRoot>));
+ const from=host.querySelector('select[aria-label="交接原负责人"]') as HTMLSelectElement;
+ const to=host.querySelector('select[aria-label="交接新负责人"]') as HTMLSelectElement;
+ const reason=host.querySelector('textarea[aria-label="成员交接原因"]') as HTMLTextAreaElement;
+ act(()=>{
+  from.value='warehouse';from.dispatchEvent(new Event('change',{bubbles:true}));
+  to.value=target.id;to.dispatchEvent(new Event('change',{bubbles:true}));
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(reason,'跨部门调岗');
+  reason.dispatchEvent(new Event('input',{bubbles:true}));
+ });
+ seam.workspace={...seam.workspace,workspace:{id:'ws-hb',revision:5}};
+ act(()=>root.render(<MistRoot><MemberHandover state={f.state} directory={directory} busy={false}/></MistRoot>));
+ seam.workspace.run.mockRejectedValueOnce(new Error('暂时冲突'));
+ await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent?.trim()==='整体交接')!.click();});
+ expect(seam.workspace.run).toHaveBeenLastCalledWith(expect.objectContaining({type:'handover.account'}),{expectedRevision:1});
+ seam.workspace.run.mockResolvedValueOnce({revision:6});
+ await act(async()=>{[...host.querySelectorAll('button')].find(b=>b.textContent?.trim()==='整体交接')!.click();});
+ expect(seam.workspace.run).toHaveBeenLastCalledWith(expect.objectContaining({type:'handover.account'}),{expectedRevision:1});
+});

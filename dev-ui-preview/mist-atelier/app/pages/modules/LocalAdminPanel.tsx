@@ -58,7 +58,7 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
   const session = useMistSession();
   const toast = useToast();
   const localMode = (session as { localMode?: boolean }).localMode === true;
-  const scope = `${session.sessionKey ?? session.user?.id ?? ''}\0${workspace.workspace?.id ?? ''}`;
+  const scope = `${session.sessionKey || session.user?.id || ''}\0${workspace.workspace?.id ?? ''}`;
   const renderedRevision = validRevision(workspace.workspace?.revision);
   const currentScope = React.useRef(scope);
   const scopeEpochRef = React.useRef(0);
@@ -66,6 +66,7 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
   const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
   const ackRevisionRef = React.useRef<number | undefined>(undefined);
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const draftRevisionRef = React.useRef<RevisionToken | null>(null);
   const savingRef = React.useRef(false);
   const recoveringRef = React.useRef(false);
   const recoverSeq = React.useRef(0);
@@ -79,6 +80,7 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      savingRef.current = false;
       recoverSeq.current += 1;
       recoveringRef.current = false;
     };
@@ -89,6 +91,7 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
       scopeEpochRef.current += 1;
       ackRevisionRef.current = undefined;
       consumedRevisionRef.current = undefined;
+      draftRevisionRef.current = null;
       renderedRevisionRef.current = renderedRevision;
       dirty.current.clear();
       savingRef.current = false;
@@ -165,15 +168,28 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
   const values = draft.scope === scope ? draft.values : readDraft(workspace.state?.settings);
   const blocked = !localMode || !workspace.state || workspace.loading || workspace.saving || !!workspace.pending || !!workspace.pendingCreate || busy;
   const edit = (key: DraftKey, value: string) => {
-    dirty.current.add(key);
-    setDraft(previous => ({ scope, values: { ...(previous.scope === scope ? previous.values : readDraft(workspace.state?.settings)), [key]: value } }));
+    const baseline = readDraft(workspace.state?.settings);
+    if (draftRevisionRef.current === null) {
+      draftRevisionRef.current = captureRevision();
+    }
+    const baseValues = draft.scope === scope ? draft.values : baseline;
+    const nextValues = { ...baseValues, [key]: value };
+    if (value === baseline[key]) {
+      dirty.current.delete(key);
+    } else {
+      dirty.current.add(key);
+    }
+    if (dirty.current.size === 0) {
+      draftRevisionRef.current = null;
+    }
+    setDraft({ scope, values: nextValues });
     setError('');
   };
   const save = async () => {
     if (blocked || savingRef.current) return;
     const problem = validateLocalCompanyDraft(values);
     if (problem) { setError(problem); return; }
-    const token = captureRevision();
+    const token = draftRevisionRef.current ?? captureRevision();
     const boundScope = token.scope;
     const normalized = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, value.trim()])) as DraftValues;
     normalized.defaultCurrency = normalized.defaultCurrency.toUpperCase();
@@ -189,6 +205,7 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
     try {
       await runWithLock({ type: 'settings.update', payload }, token);
       if (!isTokenCurrent(token)) return;
+      draftRevisionRef.current = null;
       dirty.current.clear(); setDraft({ scope: boundScope, values: normalized });
       toast(uiText('本地公司资料已保存'));
     } catch (failure) {

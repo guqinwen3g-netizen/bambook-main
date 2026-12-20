@@ -119,3 +119,34 @@ it('W148: locks expectedRevision on settings.update with 0 boundary, consumed/an
   await click('保存资料');
   expect(bridge.run.mock.calls.at(-1)).toHaveLength(1);
 });
+
+it('W148-R2 BLOCKER-1: captures draftRevisionRef on first dirty edit, keeps it across background bump, and clears when reverted to baseline', async () => {
+  bridge.workspace = { ...bridge.workspace, workspace: { id: 'workspace-d1', name: '本地业务空间', revision: 1 } };
+  render();
+  input('公司中文抬头', '编辑中公司');
+  bridge.workspace = { ...bridge.workspace, workspace: { id: 'workspace-d1', name: '本地业务空间', revision: 5 } };
+  render();
+  bridge.run.mockRejectedValueOnce(new Error('暂时失败'));
+  await click('保存资料');
+  expect(bridge.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'settings.update' }), { expectedRevision: 1 });
+  // Retry keeps original draft revision 1
+  bridge.run.mockResolvedValueOnce({ revision: 6 });
+  await click('保存资料');
+  expect(bridge.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'settings.update' }), { expectedRevision: 1 });
+
+  // Revert-to-baseline clears draftRevisionRef so next edit re-syncs to latest rev
+  bridge.workspace = {
+    ...bridge.workspace,
+    workspace: { id: 'workspace-d1', name: '本地业务空间', revision: 7 },
+    state: { ...bridge.workspace.state, settings: { ...bridge.workspace.state.settings, companyProfile: { ...profile, legalName: '编辑中公司' } } },
+  };
+  render();
+  input('公司中文抬头', '临时修改');
+  input('公司中文抬头', '编辑中公司');
+  bridge.workspace = { ...bridge.workspace, workspace: { id: 'workspace-d1', name: '本地业务空间', revision: 9 } };
+  render();
+  input('公司中文抬头', '重新修改');
+  bridge.run.mockResolvedValueOnce({ result: {} });
+  await click('保存资料');
+  expect(bridge.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'settings.update' }), { expectedRevision: 9 });
+});

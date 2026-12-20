@@ -48,7 +48,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
   const workspace = useMistWorkspace(), { state, run, uploadFile, saving, pending } = workspace, toast = useToast(), session = useOptionalMistSession();
   const [draft, setDraft] = React.useState<Draft | null>(null), [disable, setDisable] = React.useState<MistSealView | null>(null), [reason, setReason] = React.useState('');
   const [failure, setFailure] = React.useState(''), [uploading, setUploading] = React.useState(false);
-  const scopeKey = `${session?.sessionKey ?? session?.user?.id ?? ''}\0${workspace.workspace?.id ?? ''}`;
+  const scopeKey = `${session?.sessionKey || session?.user?.id || ''}\0${workspace.workspace?.id ?? ''}`;
   const renderedRevision = validRevision(workspace.workspace?.revision);
   const scopeRef = React.useRef(scopeKey);
   const scopeEpochRef = React.useRef(0);

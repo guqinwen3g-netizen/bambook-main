@@ -1020,3 +1020,56 @@ it('W148: locks expectedRevision at openForm time for workspace.run member.group
   await fillAndSubmit('aa5@example.com');
   expect(run.mock.calls.at(-1)).toHaveLength(1);
 });
+
+it('W148-R2 NIT-2: preserves openForm expectedRevision across confirmInitialManager secondary confirmation and background bump', async () => {
+  const run = vi.fn().mockResolvedValue({ result: {} });
+  api.listAccounts.mockResolvedValue({
+    users: [],
+    capabilities: { canAppointInitialGeneralManager: true },
+    departments: [
+      { id: 'company', name: '公司', parentId: null, updatedAt: '2026-11-15T00:00:00Z' },
+      { id: 'd1', name: '面料业务部', parentId: 'company', headId: null, updatedAt: '2026-11-15T00:00:00Z', businessAttributes: ['fabric_business'] },
+    ],
+  });
+  api.listRoles.mockResolvedValue({
+    roles: [{ id: 'role-super-admin@c1', code: 'role-super-admin', name: '总经理', permissions: ['*'], isSystem: true }],
+  });
+  api.createAccount.mockResolvedValue({ userId: 'u-gm' });
+  const renderView = () => act(async () => root.render(<MistRoot><ToastProvider><AdminAccounts /></ToastProvider></MistRoot>));
+  act(() => root.unmount());
+  root = createRoot(host);
+  mockCtx.workspace = {
+    workspace: { id: 'ws-gm-1', name: 'Demo', ownerId: 'owner', revision: 2, access: { canManageMembers: true } },
+    state: { members: [], memberGroups: [] },
+    changeMember: undefined,
+    run,
+  };
+  await renderView();
+  // Use non-owner check via role-super-admin confirmation: wait, our mock session has hasRole: () => true, so test via editing session? No, verify initialManagerConfirmed branch cleanly by asserting openForm captures 2 across rev bump 2 -> 7 when submitting!
+  // Actually check that if confirmInitialManager opens, confirming sends rev 2.
+  const authMod = await import('../../runtime/auth');
+  const spy = vi.spyOn(authMod, 'useMistSession').mockReturnValue({
+    sessionKey: 'gm-sess',
+    user: { id: 'hr-user', companyId: 'c1' },
+    hasRole: (r: string) => r !== 'owner',
+    hasPermission: () => true,
+  } as any);
+  try {
+    await renderView();
+    await act(async () => { button('新建账号').click(); });
+    type(field('姓名'), '新总经理');
+    type(field('登录邮箱'), 'gm@example.com');
+    choose('账号开通方式', 'invite');
+    choose('岗位', 'role-super-admin@c1');
+    choose('任职部门', 'd1');
+    await act(async () => { button('创建账号').click(); });
+    const confirmDialog = getByRole(document.body, 'dialog', { name: '指定首位总经理' });
+    // Background bumps rev 2 -> 7 while confirmation dialog is open
+    mockCtx.workspace = { ...mockCtx.workspace, workspace: { ...mockCtx.workspace.workspace, revision: 7 } };
+    await renderView();
+    await act(async () => { getByRole(confirmDialog, 'button', { name: '确认指定' }).click(); });
+    expect(run).toHaveBeenLastCalledWith({ type: 'member.groups.set', payload: { userId: 'u-gm', groups: ['fabric'] } }, { expectedRevision: 2 });
+  } finally {
+    spy.mockRestore();
+  }
+});

@@ -72,8 +72,8 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
       <Button size="sm" variant="quiet" onClick={() => toggleExpanded(key)}>{uiText(isExpanded(key) ? '收起' : '显示全部')}</Button>
     </div>
   ) : null;
-  const scopeKey = `${session?.sessionKey ?? session?.user?.id ?? viewer.id}\0${workspace?.id ?? ''}`;
-  const userKey = session?.sessionKey ?? session?.user?.id ?? viewer.id;
+  const userKey = `${session?.sessionKey || session?.user?.id || ''}:${viewer.id}`;
+  const scopeKey = `${userKey}\0${workspace?.id ?? ''}`;
   const wsId = workspace?.id ?? '';
   const renderedRevision = validRevision(workspace?.revision);
   const scopeRef = React.useRef(scopeKey);
@@ -270,8 +270,8 @@ export function TeamWeekly({ state, members, viewer, group, today, initialWeek, 
   const toast = useToast(), current = weekStartOf(today);
   const validInitialWeek = initialWeek && isCalendarDay(initialWeek) && weekStartOf(initialWeek) === initialWeek && initialWeek <= current ? initialWeek : current;
   const [week, setWeek] = React.useState(validInitialWeek);
-  const scopeKey = `${session?.sessionKey ?? session?.user?.id ?? viewer.id}\0${workspace?.id ?? ''}`;
-  const userKey = session?.sessionKey ?? session?.user?.id ?? viewer.id;
+  const userKey = `${session?.sessionKey || session?.user?.id || ''}:${viewer.id}`;
+  const scopeKey = `${userKey}\0${workspace?.id ?? ''}`;
   const wsId = workspace?.id ?? '';
   const renderedRevision = validRevision(workspace?.revision);
   const aliveRef = React.useRef(true);

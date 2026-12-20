@@ -37,7 +37,7 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
   const { workspace, run, uploadFile, saving, pending, pendingCreate } = useMistWorkspace(), session = useMistSession(), { go } = useNav();
   const [dialog, setDialog] = React.useState<ModuleEditorSpec | null>(null), [busy, setBusy] = React.useState(''), [error, setError] = React.useState('');
   const me = session.user?.id || '', canEmail = session.hasPermission('emails:write');
-  const scopeKey = `${session.sessionKey ?? me}\0${workspace?.id ?? ''}`;
+  const scopeKey = `${session.sessionKey || me}\0${workspace?.id ?? ''}`;
   const renderedRevision = validRevision(workspace?.revision);
   const scopeRef = React.useRef(scopeKey);
   const scopeEpochRef = React.useRef(0);

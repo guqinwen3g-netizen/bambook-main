@@ -328,6 +328,28 @@ it('W148: locks expectedRevision on open for seal.save and seal.disable across b
     store.run.mockResolvedValueOnce({ result: {} });
     await click(getByRole(dialog, 'button', { name: '保存' }));
     expect(store.run.mock.calls.at(-1)).toHaveLength(1);
+
+    // NIT-2: uploadFile inside open register dialog keeps open-time expectedRevision for seal.save
+    store.workspaceId = 'ws-upload';
+    store.revision = 4;
+    await render(true);
+    await click(getByRole(host, 'button', { name: '登记印章' }));
+    dialog = getByRole(document.body, 'dialog', { name: '登记印章' });
+    const nameInput = getByRole(dialog, 'textbox', { name: '印章名称' }) as HTMLInputElement;
+    act(() => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, '合同章'); nameInput.dispatchEvent(new Event('input', { bubbles: true })); });
+    store.uploadFile.mockResolvedValueOnce({ id: 'png-up-1', name: 'seal.png', mimeType: 'image/png', size: 10, storageKey: 'k', createdAt: '' });
+    const fileInput = dialog.querySelector('input[type=file]') as HTMLInputElement;
+    Object.defineProperty(fileInput, 'files', { configurable: true, value: [new File(['png'], 'seal.png', { type: 'image/png' })] });
+    await act(async () => { fileInput.dispatchEvent(new Event('change', { bubbles: true })); });
+    await click(getByRole(dialog, 'checkbox', { name: '陈晓' }));
+    store.revision = 5;
+    await render(true);
+    store.run.mockResolvedValueOnce({ result: {} });
+    await click(getByRole(dialog, 'button', { name: '保存' }));
+    expect(store.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'seal.save', payload: expect.objectContaining({ name: '合同章', fileId: 'png-up-1' }) }),
+      { expectedRevision: 4 },
+    );
   } finally {
     store.revision = undefined;
     store.workspaceId = 'ws';

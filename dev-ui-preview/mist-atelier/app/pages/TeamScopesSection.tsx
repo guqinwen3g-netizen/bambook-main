@@ -64,7 +64,7 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
   useInterfaceLanguage();
   const session = useOptionalMistSession();
   const workspace = useMistWorkspace(), state = workspace.state, id = workspace.workspace?.id;
-  const scopeKey = `${session?.sessionKey ?? session?.user?.id ?? ''}\0${id ?? ''}`;
+  const scopeKey = `${session?.sessionKey || session?.user?.id || ''}\0${id ?? ''}`;
   const renderedRevision = validRevision(workspace.workspace?.revision);
   const [rows, setRows] = React.useState<Row[] | null>(null), [error, setError] = React.useState(''), [teamId, setTeamId] = React.useState('');
   const [conditions, setConditions] = React.useState<Condition[]>([]), [picks, setPicks] = React.useState<TeamScopeRef[]>([]), [exclusions, setExclusions] = React.useState<TeamScopeRef[]>([]), [note, setNote] = React.useState('');
@@ -96,6 +96,7 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
   const workspaceIdRef = React.useRef(id);
   const teamIdRef = React.useRef(teamId);
   const editBaselineRef = React.useRef<{ teamId: string; fingerprint: string } | null>(null);
+  const editRevisionRef = React.useRef<RevisionToken | null>(null);
   const syncBaselineTeamRef = React.useRef<string | null>(null);
   const savingRef = React.useRef(false);
   React.useLayoutEffect(() => {
@@ -118,6 +119,7 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
       teamIdRef.current = '';
       ackRevisionRef.current = undefined;
       consumedRevisionRef.current = undefined;
+      editRevisionRef.current = null;
       renderedRevisionRef.current = renderedRevision;
       editBaselineRef.current = null;
       syncBaselineTeamRef.current = null;
@@ -239,11 +241,15 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
     currentSnapshot !== initialSnapshot.snapshot,
   );
   const unsaved = useUnsavedGuard({ dirty });
+  const ensureEditRevision = () => {
+    if (editRevisionRef.current === null) editRevisionRef.current = captureRevision();
+  };
   const edit = (row: Row) => {
     const nextConditions = (row.scope?.conditions ?? []).map(c => ({ customerId: c.customerId ?? '', line: c.line ?? '', season: c.season ?? '', supplierId: c.supplierId ?? '' }));
     const nextPicks = (row.scope?.picks ?? []).map(r => ({ kind: r.kind, id: r.id }));
     const nextExclusions = (row.scope?.exclusions ?? []).map(r => ({ kind: r.kind, id: r.id }));
     editBaselineRef.current = { teamId: row.id, fingerprint: scopeFingerprint(row.scope) };
+    editRevisionRef.current = captureRevision();
     syncBaselineTeamRef.current = null;
     setConflict('');
     setTeamId(row.id); setNote(''); setPreview(null); setPreviewError('');
@@ -284,9 +290,9 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
   const refKey = (r: TeamScopeRef) => `${r.kind}:${r.id}`, labelOf = (r: TeamScopeRef) => records.find(x => refKey(x) === refKey(r))?.label ?? `${KIND_LABEL[r.kind]} ${r.id}`;
   const refPicker = (label: string, list: TeamScopeRef[], set: (next: TeamScopeRef[]) => void) => <Field label={uiText(label)}>
     <div className="mist-col" style={{ gap: 6 }}>
-      {list.map(r => <span key={refKey(r)} className="mist-row"><span>{uiText(labelOf(r))}</span>{canEdit && <Button size="sm" variant="quiet" icon={Trash2} disabled={busy} aria-label={uiText(`移出 ${labelOf(r)}`)} onClick={() => set(list.filter(x => refKey(x) !== refKey(r)))} />}</span>)}
+      {list.map(r => <span key={refKey(r)} className="mist-row"><span>{uiText(labelOf(r))}</span>{canEdit && <Button size="sm" variant="quiet" icon={Trash2} disabled={busy} aria-label={uiText(`移出 ${labelOf(r)}`)} onClick={() => { ensureEditRevision(); set(list.filter(x => refKey(x) !== refKey(r))); }} />}</span>)}
       {canEdit && <Select aria-label={uiText(`添加${label}`)} value="" disabled={busy} placeholder={uiText(`添加${label}`)} options={records.filter(r => !list.some(x => refKey(x) === refKey(r))).map(r => ({ value: refKey(r), label: r.label }))}
-        onChange={event => { const r = records.find(x => refKey(x) === event.target.value); if (r) set([...list, { kind: r.kind, id: r.id }]); }} />}
+        onChange={event => { const r = records.find(x => refKey(x) === event.target.value); if (r) { ensureEditRevision(); set([...list, { kind: r.kind, id: r.id }]); } }} />}
     </div>
   </Field>;
   const save = async () => {
@@ -295,7 +301,7 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
       setPreviewError(conflict);
       return;
     }
-    const token = captureRevision();
+    const token = editRevisionRef.current ?? captureRevision();
     const targetWorkspaceId = id;
     const targetTeamId = teamId;
     const baseline = editBaselineRef.current;
@@ -321,6 +327,7 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
       }
       await runWithLock({ type: 'teamScope.save', payload: { ...input, ...(note.trim() ? { note: note.trim() } : {}) } } as any, token);
       if (!isTokenCurrent(token) || workspaceIdRef.current !== targetWorkspaceId) return;
+      editRevisionRef.current = null;
       syncBaselineTeamRef.current = targetTeamId;
       setNote('');
       setConflict('');
@@ -349,13 +356,13 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
       <div className="mist-col" style={{gap:20}}>
       {conflict && <Banner tone="warn" title={uiText(conflict)} actions={<Button size="sm" variant="quiet" disabled={busy} onClick={() => unsaved.guard(() => edit(team))}>{uiText('重新读取')}</Button>} />}
       {conditions.map((c, index) => <FormGrid key={index} cols={3}>
-        <Field label={uiText('客户')}><Select aria-label={uiText(`条件 ${index + 1} 客户`)} value={c.customerId} disabled={!canEdit || busy} options={customers} onChange={event => setConditions(list => list.map((x, i) => i === index ? { ...x, customerId: event.target.value } : x))} /></Field>
-        <Field label={uiText('业务线')}><Select aria-label={uiText(`条件 ${index + 1} 业务线`)} value={c.line} disabled={!canEdit || busy} options={[{ value: '', label: '不限' }, { value: 'fabric', label: '面料' }, { value: 'garment', label: '成衣' }]} onChange={event => setConditions(list => list.map((x, i) => i === index ? { ...x, line: event.target.value } : x))} /></Field>
-        <Field label={uiText('季节')}><TextInput aria-label={uiText(`条件 ${index + 1} 季节`)} value={c.season} placeholder="SS27" disabled={!canEdit || busy} onChange={event => setConditions(list => list.map((x, i) => i === index ? { ...x, season: event.target.value } : x))} /></Field>
-        <Field label={uiText('供应商 / 工厂')}><Select aria-label={uiText(`条件 ${index + 1} 供应商`)} value={c.supplierId} disabled={!canEdit || busy} options={suppliers} onChange={event => setConditions(list => list.map((x, i) => i === index ? { ...x, supplierId: event.target.value } : x))} /></Field>
-        {canEdit && <Field label={uiText('操作')}><Button size="sm" variant="quiet" icon={Trash2} disabled={busy} onClick={() => setConditions(list => list.filter((_, i) => i !== index))}>{uiText('删除条件')}</Button></Field>}
+        <Field label={uiText('客户')}><Select aria-label={uiText(`条件 ${index + 1} 客户`)} value={c.customerId} disabled={!canEdit || busy} options={customers} onChange={event => { ensureEditRevision(); setConditions(list => list.map((x, i) => i === index ? { ...x, customerId: event.target.value } : x)); }} /></Field>
+        <Field label={uiText('业务线')}><Select aria-label={uiText(`条件 ${index + 1} 业务线`)} value={c.line} disabled={!canEdit || busy} options={[{ value: '', label: '不限' }, { value: 'fabric', label: '面料' }, { value: 'garment', label: '成衣' }]} onChange={event => { ensureEditRevision(); setConditions(list => list.map((x, i) => i === index ? { ...x, line: event.target.value } : x)); }} /></Field>
+        <Field label={uiText('季节')}><TextInput aria-label={uiText(`条件 ${index + 1} 季节`)} value={c.season} placeholder="SS27" disabled={!canEdit || busy} onChange={event => { ensureEditRevision(); setConditions(list => list.map((x, i) => i === index ? { ...x, season: event.target.value } : x)); }} /></Field>
+        <Field label={uiText('供应商 / 工厂')}><Select aria-label={uiText(`条件 ${index + 1} 供应商`)} value={c.supplierId} disabled={!canEdit || busy} options={suppliers} onChange={event => { ensureEditRevision(); setConditions(list => list.map((x, i) => i === index ? { ...x, supplierId: event.target.value } : x)); }} /></Field>
+        {canEdit && <Field label={uiText('操作')}><Button size="sm" variant="quiet" icon={Trash2} disabled={busy} onClick={() => { ensureEditRevision(); setConditions(list => list.filter((_, i) => i !== index)); }}>{uiText('删除条件')}</Button></Field>}
       </FormGrid>)}
-      {canEdit && <Button size="sm" style={{alignSelf:"flex-start"}} icon={Plus} disabled={busy} onClick={() => setConditions(list => [...list, blank()])}>{uiText('添加条件')}</Button>}
+      {canEdit && <Button size="sm" style={{alignSelf:"flex-start"}} icon={Plus} disabled={busy} onClick={() => { ensureEditRevision(); setConditions(list => [...list, blank()]); }}>{uiText('添加条件')}</Button>}
       {refPicker('手选业务', picks, setPicks)}
       {refPicker('排除', exclusions, setExclusions)}
       <div className="mist-col" aria-live="polite" style={{ gap: 6 }}>
@@ -367,7 +374,7 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
         </> : <small className="mist-muted">{uiText(previewError || '正在匹配')}</small>}
       </div>
       {canEdit && <div className="mist-row" style={{alignItems:'end'}}>
-        <Field label={uiText('调整说明')}><TextInput aria-label={uiText('调整说明')} value={note} disabled={busy} onChange={event => setNote(event.target.value)} /></Field>
+        <Field label={uiText('调整说明')}><TextInput aria-label={uiText('调整说明')} value={note} disabled={busy} onChange={event => { ensureEditRevision(); setNote(event.target.value); }} /></Field>
         <Button variant="primary" loading={busy} disabled={busy || !!workspace.pending || !!conflict} onClick={() => void save()}>{uiText('保存范围')}</Button>
       </div>}
       {!!team.scope?.history.length && <div className="mist-col"><b>{uiText('调整记录')}</b>{team.scope.history.slice(0, 20).map(h => <small key={h.at + h.summary}>{businessWhen(h.at)} · {h.actorName} · {uiText(h.summary)}{h.note ? ' · ' + h.note : ''}</small>)}</div>}

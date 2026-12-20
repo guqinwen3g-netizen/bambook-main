@@ -20,7 +20,7 @@ export function WorkspaceMembers({ busy: outerBusy }: { busy: boolean }) {
   const workspace = useMistWorkspace(), session = useMistSession();
   const envelope = workspace.workspace, state = workspace.state, owner = envelope?.access?.canManageMembers === true, company = envelope?.access?.companyLibrary === true, manager = envelope?.access?.canManageCompany ?? owner;
   const [account, setAccount] = React.useState(''), [busy, setBusy] = React.useState(false), [error, setError] = React.useState('');
-  const scope = `${session.sessionKey ?? session.user?.id ?? ''}\0${envelope?.id ?? ''}`;
+  const scope = `${session.sessionKey || session.user?.id || ''}\0${envelope?.id ?? ''}`;
   const renderedRevision = validRevision(envelope?.revision);
   const liveScope = React.useRef(scope), scopeEpochRef = React.useRef(0), mounted = React.useRef(true), inFlight = React.useRef(false);
   const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);

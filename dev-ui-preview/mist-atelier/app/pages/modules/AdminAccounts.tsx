@@ -138,7 +138,7 @@ export function AdminAccounts() {
   const [busy, setBusy] = React.useState(false), [formError, setFormError] = React.useState('');
   const [confirmInitialManager, setConfirmInitialManager] = React.useState(false);
   const submitLock = React.useRef(false);
-  const scopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${workspace.workspace?.id ?? ''}`;
+  const scopeKey = `${session.sessionKey || session.user?.id || ''}\0${workspace.workspace?.id ?? ''}`;
   const renderedRevision = validRevision(workspace.workspace?.revision);
   const scopeRef = React.useRef(scopeKey);
   const scopeEpochRef = React.useRef(0);
