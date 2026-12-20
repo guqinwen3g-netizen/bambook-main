@@ -180,19 +180,19 @@ export const organizationApi = {
 export function departmentOptions(departments: OrgDepartment[], { includeRoot = false } = {}) {
   const active = departments.filter(d => !d.status || d.status === 'active');
   const roots = active.filter(d => !d.parentId), visited = new Set<string>();
-  const options: Array<{ value: string; label: string }> = [];
+  const options: Array<{ value: string; label: string; preserveLabel: true }> = [];
   const walk = (parentId: string, path: string[]) => {
     for (const department of active.filter(d => d.parentId === parentId).sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))) {
       if (visited.has(department.id)) continue;
       visited.add(department.id);
       const names = [...path, department.name];
-      options.push({ value: department.id, label: names.join(' / ') });
+      options.push({ value: department.id, label: names.join(' / '), preserveLabel: true });
       walk(department.id, names);
     }
   };
   for (const root of roots) {
     visited.add(root.id);
-    if (includeRoot) options.push({ value: root.id, label: root.name });
+    if (includeRoot) options.push({ value: root.id, label: root.name, preserveLabel: true });
     walk(root.id, roots.length > 1 || includeRoot ? [root.name] : []);
   }
   return options;

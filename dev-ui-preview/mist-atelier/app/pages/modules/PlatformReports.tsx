@@ -24,7 +24,7 @@ import { isDomesticOrder } from '../../../../../server/src/shared/mistDomesticTr
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { View } from '../../../../../types';
 
-const money = (n: number) => new Intl.NumberFormat(interfaceLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n);
+const money = (n: number) => Number.isFinite(n) ? new Intl.NumberFormat(interfaceLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n) : '—';
 const minor = (n: number) => mistMoneyMinor(n);
 const signedMinor = (n: number): bigint | null => {
   if (!Number.isFinite(n)) return null;
@@ -178,14 +178,14 @@ export function buildOrderMarginCny(state: MistState, basis: FxBasis, month: str
     const costRate = (c: string) => basis === 'actual' && c === o.currency && c !== 'CNY' ? (rates.has(c + '（采购）') ? rates.get(c + '（采购）') : (rates.set(c + '（采购）', fxRateFor(state, c, basis, { month, asOf })), rates.get(c + '（采购）'))) : rateOf(c);
     for (const p of approved) {
       const r = costRate(p.currency);
-      if (r) {
+      if (r && Number.isFinite(r.rate)) {
         const value = p.quantity > 0 && p.price > 0 ? purchaseLineAmountMinor(p.quantity, p.price) : 0;
         cost += Math.round(value * r.rate);
       }
     }
-    const missing = [...rates.entries()].filter(([, r]) => !r).map(([c]) => c), revenue = minor(o.amount);
+    const missing = [...rates.entries()].filter(([, r]) => !r || !Number.isFinite(r.rate)).map(([c]) => c), revenue = minor(o.amount);
     const status: OrderMarginCnyRow['status'] = missing.length ? 'norate' : approved.length ? 'ok' : 'nocost';
-    const revenueCny = actual ? actual.cnyMinor : fx ? Math.round(revenue * fx.rate) : null, rebateBase = orderRebate(state, o.id), rebateUsed = orderRebateEffective(state, o.id), rebate = { ...rebateBase, used: rebateUsed }, rebateMinor = minor(rebateUsed);
+    const revenueCny = actual && Number.isFinite(actual.cnyMinor) ? actual.cnyMinor : fx && Number.isFinite(fx.rate) ? Math.round(revenue * fx.rate) : null, rebateBase = orderRebate(state, o.id), rebateUsed = orderRebateEffective(state, o.id), rebate = { ...rebateBase, used: rebateUsed }, rebateMinor = minor(rebateUsed);
     const marginEx = status === 'ok' && revenueCny !== null ? revenueCny - cost : null, marginIn = marginEx === null ? null : marginEx + rebateMinor;
     return { id: o.id, code: o.code, customer: o.customer, currency: o.currency, revenue: revenue / 100, fx, revenueCny: revenueCny === null ? null : revenueCny / 100, costCny: status === 'norate' ? null : cost / 100,
       marginEx: marginEx === null ? null : marginEx / 100, rateEx: marginEx === null || !revenueCny ? null : marginEx / revenueCny, rebate, marginIn: marginIn === null ? null : marginIn / 100, rateIn: marginIn === null || !revenueCny ? null : marginIn / revenueCny,
@@ -430,7 +430,16 @@ export function PlatformReportsPage() {
   );
   // 多币种合计每个币种一行，避免大字号下金额从中间折断。
   const totals = (rows: Array<{ currency: string }>, pick: (r: any) => number): React.ReactNode => {
-    const lines = [...new Set(rows.map(r => r.currency))].map(c => `${c} ${money(rows.filter(r => r.currency === c).reduce((s, r) => s + minor(pick(r)), 0) / 100)}`);
+    const lines = [...new Set(rows.map(r => r.currency))].map(c => {
+      let sum: bigint | null = BigInt(0);
+      for (const r of rows) {
+        if (r.currency !== c) continue;
+        const cents = signedMinor(pick(r));
+        if (cents === null) { sum = null; break; }
+        sum += cents;
+      }
+      return sum === null ? `${c} —` : `${c} ${money(Number(sum) / 100)}`;
+    });
     return lines.length > 1
       ? <span className="mist-stat-lines">{lines.map(l => <span key={l}>{l}</span>)}</span>
       : lines[0]
@@ -559,13 +568,13 @@ export function PlatformReportsPage() {
     {state && <ReportSchedules state={state} canAdmin={canSeeMargin} asOf={asOf} />}
     <Tabs<ReportTab> value={tab} onChange={next => go('reports', undefined, { section: next })} options={[{ value: 'sales', label: '客户销售额', guideKey: 'reports.tab.sales', guideLabel: uiText('客户销售额') }, ...(canSeeMargin ? [{ value: 'margin' as const, label: '订单毛利', guideKey: 'reports.tab.margin', guideLabel: uiText('订单毛利') }, { value: 'actual' as const, label: '订单核算', guideKey: 'reports.tab.actual', guideLabel: uiText('订单核算') }] : []), { value: 'aging', label: '应收账龄', guideKey: 'reports.tab.aging', guideLabel: uiText('应收账龄') }, ...(canSeeMargin ? [{ value: 'cash' as const, label: '资金月报', guideKey: 'reports.tab.cash', guideLabel: uiText('资金月报') }] : []), { value: 'orders', label: '订单进度与逾期', count: overdueOrderCount || undefined, guideKey: 'reports.tab.orders', guideLabel: uiText('订单进度与逾期') }]} />
     <section className="mist-section" data-report-results>{tab === 'sales' ? <>
-      <Toolbar><Field label={uiText("统计日期")}><Select aria-label={uiText("统计日期")} value={salesBasis} onChange={e => setSalesBasis(e.target.value as SalesBasis)} options={(Object.keys(SALES_BASIS_LABEL) as SalesBasis[]).map(k => ({ value: k, label: SALES_BASIS_LABEL[k] }))} /></Field><Field label={uiText("起日")}><TextInput type="date" value={from} onChange={e => setFrom(e.target.value)} /></Field><Field label={uiText("止日")}><TextInput type="date" value={to} onChange={e => setTo(e.target.value)} /></Field>{currencyFilter}</Toolbar>
+      <Toolbar><Field label={uiText("统计日期")}><Select aria-label={uiText("统计日期")} value={salesBasis} onChange={e => setSalesBasis(e.target.value as SalesBasis)} options={(Object.keys(SALES_BASIS_LABEL) as SalesBasis[]).map(k => ({ value: k, label: SALES_BASIS_LABEL[k] }))} /></Field><Field label={uiText("起日")}><TextInput aria-label={uiText("起日")} type="date" value={from} onChange={e => setFrom(e.target.value)} /></Field><Field label={uiText("止日")}><TextInput aria-label={uiText("止日")} type="date" value={to} onChange={e => setTo(e.target.value)} /></Field>{currencyFilter}</Toolbar>
       {invalid && <Banner tone="bad" title={uiText("起始日期不能晚于结束日期")} />}
       <StatGrid cols={3}><StatCard icon={Package} label={uiText("订单金额")} value={totals(sales, r => r.amount)} /><StatCard icon={Receipt} label={uiText("已收")} value={totals(sales, r => r.received)} /><StatCard icon={Clock} label={uiText("未收")} value={totals(sales, r => r.open)} /></StatGrid>
       <section className="mist-section"><Card><DataTable ariaLabel={uiText("客户销售额")} rows={pagedSales} rowKey={r => r.id} loading={workspace.loading} columns={salesColumns} sort={effectiveSort} onSortChange={handleSortChange} sortRowsExternally minWidth={900} empty={<EmptyState title={uiText("当前范围没有订单")} description={uiText("调整日期或币种后重新查看。")} action={from || to || currency ? <Button onClick={() => { setFrom(''); setTo(''); setCurrency(''); }}>{uiText("清除筛选")}</Button> : undefined} />} footer={paginationFooter} /></Card></section>
       <p className="mist-note">{ui`按${uiText(SALES_BASIS_LABEL[salesBasis])}统计；“已收”仅计银行核销实收，贷项、扣费与核销调整单列“非现金冲减”。`}</p>
     </> : tab === 'margin' ? <>
-      <Toolbar><Field label={uiText("订单创建起日")}><TextInput type="date" value={from} onChange={e => setFrom(e.target.value)} /></Field><Field label={uiText("订单创建止日")}><TextInput type="date" value={to} onChange={e => setTo(e.target.value)} /></Field>{currencyFilter}
+      <Toolbar><Field label={uiText("订单创建起日")}><TextInput aria-label={uiText("订单创建起日")} type="date" value={from} onChange={e => setFrom(e.target.value)} /></Field><Field label={uiText("订单创建止日")}><TextInput aria-label={uiText("订单创建止日")} type="date" value={to} onChange={e => setTo(e.target.value)} /></Field>{currencyFilter}
         <Field label={uiText("折算口径")}><span data-ai-guide="reports.fx-basis" data-ai-guide-label={uiText("折算口径")} style={{ display: 'flex', flexDirection: 'column', width: '100%', minWidth: 0 }}><Select aria-label={uiText("折算口径")} value={view} onChange={e => setView(e.target.value as MarginView)} options={[{ value: 'actual', label: '人民币 · 实际结汇' }, { value: 'period', label: '人民币 · 月末暂估' }, { value: 'quote', label: '人民币 · 报价预计' }, { value: 'none', label: '原币（不折算）' }]} /></span></Field>
         {(view === 'period' || view === 'actual') && <Field label={uiText("暂估月份")}><TextInput type="month" aria-label={uiText("暂估月份")} value={fxMonth} onChange={e => setFxMonth(e.target.value)} /></Field>}</Toolbar>
       {invalid && <Banner tone="bad" title={uiText("起始日期不能晚于结束日期")} />}
@@ -586,7 +595,7 @@ export function PlatformReportsPage() {
         <p className="mist-note">{uiText(FX_BASIS_LABEL[view])} · {uiText("合同采购额口径（实际结算扣款后采购额及费用见“订单核算”）；少收结清退税按实收计入含退税毛利。")}</p>
       </>}
     </> : tab === 'cash' ? <>
-      <Toolbar><Field label={uiText("起日")}><TextInput type="date" value={from} onChange={e => setFrom(e.target.value)} /></Field><Field label={uiText("止日")}><TextInput type="date" value={to} onChange={e => setTo(e.target.value)} /></Field>{currencyFilter}</Toolbar>
+      <Toolbar><Field label={uiText("起日")}><TextInput aria-label={uiText("起日")} type="date" value={from} onChange={e => setFrom(e.target.value)} /></Field><Field label={uiText("止日")}><TextInput aria-label={uiText("止日")} type="date" value={to} onChange={e => setTo(e.target.value)} /></Field>{currencyFilter}</Toolbar>
       {invalid && <Banner tone="bad" title={uiText("起始日期不能晚于结束日期")} />}
       {cashError ? <FailureNotice title={uiText("资金月报计算失败")} detail={uiText(cashError)} /> : <section className="mist-section"><Card><DataTable ariaLabel={uiText("资金月报")} rows={pagedCash} rowKey={r => r.month + '|' + r.currency} loading={workspace.loading} minWidth={916} columns={cashColumns} sort={effectiveSort} onSortChange={handleSortChange} sortRowsExternally empty={<EmptyState title={uiText("当前范围没有资金记录")} action={from || to || currency ? <Button onClick={() => { setFrom(''); setTo(''); setCurrency(''); }}>{uiText("清除筛选")}</Button> : undefined} />} footer={paginationFooter} /></Card></section>}
       <p className="mist-note">{uiText("净流入 = 收款 − 付款（不含账户间结汇转入/转出）。")}{!rebateShown && rebateClaimsReceived > 0 ? uiText(" 收款不含出口退税到账。") : ''}</p>
