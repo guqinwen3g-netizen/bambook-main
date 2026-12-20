@@ -730,6 +730,81 @@ function orderQuantityFromLines(
   }
 }
 
+type FactDomain =
+  | 'orders'
+  | 'invoices'
+  | 'payables'
+  | 'risks'
+  | 'claims'
+  | 'customers'
+  | 'quotations'
+  | 'purchases'
+  | 'productions'
+  | 'samples'
+  | 'developments'
+  | 'shipments'
+  | 'emails'
+  | 'suppliers'
+  | 'products'
+  | 'qc'
+  | 'stock'
+  | 'pricing';
+
+const DEFAULT_PRIORITY_VIEWS: ReadonlyArray<string> = [
+  'orders/detail', 'crm', 'suppliers', 'products', 'quotations', 'pricing',
+  'production-board', 'qc-workbench', 'procurement', 'inventory', 'shipments',
+  'invoices', 'payment-vouchers', 'claims', 'risks',
+];
+
+const BROAD_FALLBACK_RE = /(所有|全部|盘点|汇总|总览|营收|收汇|应收|应付|付款|收款|在手|履约|风险|索赔|客诉|报表|订单|发票|出运|采购|业务|客户|开发|报价|生产|样品|邮件|内部供料|交付|供应商|工厂|产品|档案|出运计划|质检|验货|库存|仓存|核价|\b(?:summary|overview|revenue|risk|orders|invoices|customers|business|quotations|productions|samples|claims|payables|receipts|emails|suppliers|products|qc|inventory|stock|pricing)\b)/i;
+
+const BROAD_OR_CROSS_MODULE_INTENT_RE =
+  /(所有|全部|盘点|汇总|总览|概览|待办|今天|风险|下一步|核实|异常|阻塞|进度|营收|收汇|在手|履约|报表|全局|跨模块|关联|全流程|闭环|\b(?:summary|overview|all|today|todo|risk|risks|next|revenue|verify|verified|status|report)\b)/i;
+
+const POSSIBLE_CODE_RE = /[A-Z]{2,}[-_][A-Z0-9]+|[A-Za-z]+\d+|\d+[A-Za-z]+|\d{4,}/i;
+
+const DOMAIN_RULES: ReadonlyArray<{ domain: FactDomain; pattern: RegExp; views: ReadonlyArray<string> }> = [
+  { domain: 'orders', pattern: /(订单|内部供料|交付|合同|\b(?:order|orders)\b)/i, views: ['orders/detail'] },
+  { domain: 'invoices', pattern: /(发票|应收|收汇|开票|回款|水单|\b(?:invoice|invoices)\b)/i, views: ['invoices'] },
+  { domain: 'payables', pattern: /(应付|付款|账单|收款|核销|凭证|到账|回款|水单|\b(?:payable|payables|receipt|receipts|voucher|payment)\b)/i, views: ['payment-vouchers'] },
+  { domain: 'risks', pattern: /(风险|预警|风控|\b(?:risk|risks)\b)/i, views: ['risks'] },
+  { domain: 'claims', pattern: /(索赔|客诉|售后|\b(?:claim|claims)\b)/i, views: ['claims'] },
+  { domain: 'customers', pattern: /(客户|\b(?:crm|customer|customers|buyer)\b)/i, views: ['crm'] },
+  { domain: 'quotations', pattern: /(报价|询价|\b(?:quotation|quotations|quote|quotes)\b)/i, views: ['quotations'] },
+  { domain: 'purchases', pattern: /(采购|买布|下单|\b(?:purchase|purchases|procurement)\b)/i, views: ['procurement'] },
+  { domain: 'productions', pattern: /(生产|大货|排产|车间|裁剪|缝制|完工|\b(?:production|productions)\b)/i, views: ['production-board'] },
+  { domain: 'samples', pattern: /(样品|样衣|产前样|船样|开发样|\b(?:sample|samples)\b)/i, views: ['samples'] },
+  { domain: 'developments', pattern: /(开发|打样|立项|研发|\b(?:dev|developments)\b)/i, views: ['development/detail'] },
+  { domain: 'shipments', pattern: /(出运|船务|发货|提单|订舱|报关|离港|装箱|出运计划|\b(?:shipment|shipments|shipping|customs)\b)/i, views: ['shipments'] },
+  { domain: 'emails', pattern: /(邮件|邮箱|来信|收件|发件|\b(?:email|emails|mail)\b)/i, views: ['emails'] },
+  { domain: 'suppliers', pattern: /(供应商|工厂|织厂|染厂|\b(?:supplier|suppliers|factory)\b)/i, views: ['suppliers'] },
+  { domain: 'products', pattern: /(产品|档案|面料档案|品名|\b(?:sku|product|products)\b)/i, views: ['products'] },
+  { domain: 'qc', pattern: /(质检|验货|四分制|巡检|尾检|\b(?:aql|qc|inspection)\b)/i, views: ['qc-workbench'] },
+  { domain: 'stock', pattern: /(库存|仓存|现货|批次|缸号|入库|出库|\b(?:stock|inventory)\b)/i, views: ['inventory'] },
+  { domain: 'pricing', pattern: /(核价|报价标准|成本标准|原料价|工费|\b(?:pricing|cost\s*standard)\b)/i, views: ['pricing'] },
+];
+
+function resolveScanDomains(message: string, recordLabel?: string): { domains: ReadonlySet<FactDomain> | null; fallbackViews: ReadonlyArray<string> } {
+  if (recordLabel || !message.trim()) {
+    return { domains: null, fallbackViews: DEFAULT_PRIORITY_VIEWS };
+  }
+  if (BROAD_OR_CROSS_MODULE_INTENT_RE.test(message) || POSSIBLE_CODE_RE.test(message)) {
+    return { domains: null, fallbackViews: DEFAULT_PRIORITY_VIEWS };
+  }
+  const matched = new Set<FactDomain>();
+  const views = new Set<string>();
+  for (const rule of DOMAIN_RULES) {
+    if (rule.pattern.test(message)) {
+      matched.add(rule.domain);
+      for (const view of rule.views) views.add(view);
+    }
+  }
+  if (!matched.size) {
+    return { domains: null, fallbackViews: DEFAULT_PRIORITY_VIEWS };
+  }
+  return { domains: matched, fallbackViews: [...views] };
+}
+
 function buildSummary(state: MistWorkspaceEnvelope['state'], actor: TokenPayload): Record<string, number> {
   const summary: Record<string, number> = {};
   if (hasScope(actor, 'orders:read')) summary.orders = state.orders.length;
@@ -1308,140 +1383,485 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     return { selected, summary };
   }
 
-  // 自动匹配路径：仅构建当前账号拥有读权限的集合，并跳过示例邮件（autoSkip）。
-  const allowed: Fact[] = [];
-  if (hasScope(actor, 'orders:read')) {
-    for (const r of state.orders) allowed.push(buildOrderFact(r));
-    for (const d of state.internalDeliveries ?? []) {
-      if (!d.cancelled) allowed.push(buildInternalDeliveryFact(d));
-    }
-  }
-  if (hasScope(actor, 'invoices:read')) {
-    for (const r of state.invoices) allowed.push(buildInvoiceFact(r));
-    if (hasScope(actor, 'vouchers:read')) {
-      for (const b of state.payables?.bills ?? []) {
-        if (b.state !== 'void') allowed.push(buildPayableBillFact(b));
-      }
-      for (const r of state.payables?.requests ?? []) {
-        if (r.state !== 'cancelled' && r.state !== 'rejected') allowed.push(buildPaymentRequestFact(r));
-      }
-      for (const r of state.receipts ?? []) allowed.push(buildReceiptFact(r));
-    }
-  }
-  if (hasScope(actor, 'risk:read')) {
-    for (const r of state.platform?.risks ?? []) allowed.push(buildRiskFact(r));
-  }
-  if (hasScope(actor, 'aftersales:read')) {
-    for (const c of state.platform?.claims ?? []) allowed.push(buildClaimFact(c));
-  }
-  if (hasScope(actor, 'relations:read')) {
-    for (const r of state.customers) allowed.push(buildCustomerFact(r));
-  }
-  if (hasScope(actor, 'quotations:read')) {
-    for (const q of state.market?.quotations ?? []) allowed.push(buildQuotationFact(q));
-  }
-  if (hasScope(actor, 'procurement:read')) {
-    for (const p of state.fulfillment?.purchases ?? []) {
-      if (p.state !== 'cancelled') allowed.push(buildPurchaseFact(p));
-    }
-  }
-  if (hasScope(actor, 'production:read')) {
-    for (const p of state.productions ?? []) {
-      if (!p.closed) allowed.push(buildProductionFact(p));
-    }
-  }
-  if (hasScope(actor, 'products:read')) {
-    for (const s of state.fulfillment?.samples ?? []) allowed.push(buildSampleFact(s));
-    for (const d of state.devs) allowed.push(buildDevelopmentFact(d));
-  }
-  if (hasScope(actor, 'shipments:read')) {
-    for (const x of state.fulfillment?.shipments ?? []) {
-      if (x.state !== 'cancelled') allowed.push(buildShipmentFact(x));
-    }
-  }
-  if (hasScope(actor, 'emails:read')) {
-    for (const m of state.email?.messages ?? []) {
-      if (m.folder !== 'trash' && m.example !== true) allowed.push(buildEmailFact(m));
-    }
-  }
-  if (hasScope(actor, 'suppliers:read')) {
-    for (const s of state.market?.suppliers ?? []) allowed.push(buildSupplierFact(s));
-  }
-  if (hasScope(actor, 'products:read')) {
-    for (const p of state.market?.products ?? []) allowed.push(buildProductFact(p));
-  }
+  // 自动匹配路径：1) 仅当问题明确命中单/少领域且无泛化/跨模块/编号意图时剪枝集合；
+  // 2) 所有候选均延迟构建 Fact（避免对未命中大数组执行字符串拼接、正则清洗、金额计算等）。
   if (hasScope(actor, 'shipments:read')) {
     let activePlanCount = 0;
     for (const p of state.fulfillment?.shippingPlans ?? []) {
-      if (p.state !== 'cancelled') {
-        activePlanCount += 1;
-        allowed.push(buildShippingPlanFact(p));
-      }
+      if (p.state !== 'cancelled') activePlanCount += 1;
     }
     if (activePlanCount > 0) summary.shippingPlans = activePlanCount;
   }
   if (hasScope(actor, 'qc:read')) {
-    const qcTasks = state.fulfillment?.qcTasks ?? [];
-    if (qcTasks.length > 0) summary.qcTasks = qcTasks.length;
-    for (const t of qcTasks) allowed.push(buildQcTaskFact(t));
+    const qcCount = state.fulfillment?.qcTasks?.length ?? 0;
+    if (qcCount > 0) summary.qcTasks = qcCount;
   }
   if (hasScope(actor, 'inventory:read')) {
-    const stockRows = state.fulfillment?.stock ?? [];
-    if (stockRows.length > 0) summary.stock = stockRows.length;
-    for (const st of stockRows) allowed.push(buildStockFact(st));
+    const stockCount = state.fulfillment?.stock?.length ?? 0;
+    if (stockCount > 0) summary.stock = stockCount;
   }
-  if (hasScope(actor, 'pricing:read')) {
-    for (const std of state.platform?.fabricCostStandards ?? []) allowed.push(buildFabricCostStandardFact(std));
+
+  const domainPlan = resolveScanDomains(message, recordLabel);
+  const shouldScan = (domain: FactDomain) => domainPlan.domains === null || domainPlan.domains.has(domain);
+
+  const q = message.toLowerCase();
+  const hasQuery = q.length > 0;
+  const normalizeLabel = (value: string) => value.trim().slice(0, 80).toLowerCase();
+  const hitKey = (k: string | undefined | null): boolean =>
+    Boolean(hasQuery && k && k.length >= 3 && q.includes(k.toLowerCase()));
+  const hitAnyLineOrder = <T>(
+    items: ReadonlyArray<T> | undefined,
+    getOrderCode: (item: T) => string | undefined,
+  ): boolean => {
+    if (!hasQuery || !items?.length) return false;
+    for (const item of items) {
+      if (hitKey(getOrderCode(item))) return true;
+    }
+    return false;
+  };
+  const anyOrderCodeInSet = <T>(
+    items: ReadonlyArray<T> | undefined,
+    getOrderCode: (item: T) => string | undefined,
+    codes: ReadonlySet<string>,
+  ): boolean => {
+    if (!items?.length) return false;
+    for (const item of items) {
+      const oc = getOrderCode(item);
+      if (oc && codes.has(oc)) return true;
+    }
+    return false;
+  };
+  const exactKey = (k: string | undefined | null, targetLower: string): boolean => {
+    if (!k) return false;
+    const normalized = normalizeLabel(k);
+    return normalized.length >= 3 && normalized === targetLower;
+  };
+  const exactAnyOrder = <T>(
+    items: ReadonlyArray<T> | undefined,
+    getOrderCode: (item: T) => string | undefined,
+    targetLower: string,
+  ): boolean => {
+    if (!items?.length) return false;
+    for (const item of items) {
+      if (exactKey(getOrderCode(item), targetLower)) return true;
+    }
+    return false;
+  };
+
+  type LazyEntry = {
+    id: string;
+    view: string;
+    label: () => string;
+    matchesKeyExact: (targetLower: string) => boolean;
+    matchesMessage: () => boolean;
+    matchesOrderCodes: (codes: ReadonlySet<string>) => boolean;
+    build: () => Fact;
+  };
+  const entries: LazyEntry[] = [];
+
+  if (shouldScan('orders') && hasScope(actor, 'orders:read')) {
+    for (const r of state.orders) {
+      const receiver = (r as any).governance?.contract?.internalSupply?.receiver as string | undefined;
+      entries.push({
+        id: 'orders:' + r.id,
+        view: 'orders/detail',
+        label: () => r.code,
+        matchesKeyExact: target => exactKey(r.code, target) || exactKey(r.customer, target) || exactKey(receiver, target),
+        matchesMessage: () => hitKey(r.code) || hitKey(r.customer) || hitKey(receiver),
+        matchesOrderCodes: codes => codes.has(r.code),
+        build: () => buildOrderFact(r),
+      });
+    }
+    for (const d of state.internalDeliveries ?? []) {
+      if (d.cancelled) continue;
+      entries.push({
+        id: 'internalDeliveries:' + d.id,
+        view: 'orders/detail',
+        label: () => `${d.orderCode} · ${d.lineName}`,
+        matchesKeyExact: target =>
+          exactKey(d.orderCode, target) || exactKey(d.productionCode, target) || exactKey(d.lineName, target) || exactKey(d.receiver, target),
+        matchesMessage: () => hitKey(d.orderCode) || hitKey(d.productionCode) || hitKey(d.lineName) || hitKey(d.receiver),
+        matchesOrderCodes: codes => Boolean(d.orderCode && codes.has(d.orderCode)),
+        build: () => buildInternalDeliveryFact(d),
+      });
+    }
+  }
+  if (hasScope(actor, 'invoices:read')) {
+    if (shouldScan('invoices')) {
+      for (const r of state.invoices) {
+        entries.push({
+          id: 'invoices:' + r.id,
+          view: 'invoices',
+          label: () => r.code,
+          matchesKeyExact: target => exactKey(r.code, target) || exactKey(r.order, target) || exactKey(r.customer, target),
+          matchesMessage: () => hitKey(r.code) || hitKey(r.order) || hitKey(r.customer),
+          matchesOrderCodes: codes => Boolean(r.order && codes.has(r.order)),
+          build: () => buildInvoiceFact(r),
+        });
+      }
+    }
+    if (shouldScan('payables') && hasScope(actor, 'vouchers:read')) {
+      for (const b of state.payables?.bills ?? []) {
+        if (b.state === 'void') continue;
+        entries.push({
+          id: 'payableBills:' + b.id,
+          view: 'payment-vouchers',
+          label: () => b.code,
+          matchesKeyExact: target =>
+            exactKey(b.code, target) || exactKey(b.invoiceNo, target) || exactKey(b.supplier, target)
+            || exactAnyOrder(b.lines, l => purchaseOrderCodeOf(l.purchaseId), target),
+          matchesMessage: () =>
+            hitKey(b.code) || hitKey(b.invoiceNo) || hitKey(b.supplier)
+            || hitAnyLineOrder(b.lines, l => purchaseOrderCodeOf(l.purchaseId)),
+          matchesOrderCodes: codes => anyOrderCodeInSet(b.lines, l => purchaseOrderCodeOf(l.purchaseId), codes),
+          build: () => buildPayableBillFact(b),
+        });
+      }
+      for (const r of state.payables?.requests ?? []) {
+        if (r.state === 'cancelled' || r.state === 'rejected') continue;
+        entries.push({
+          id: 'paymentRequests:' + r.id,
+          view: 'payment-vouchers',
+          label: () => r.code,
+          matchesKeyExact: target => exactKey(r.code, target) || exactKey(r.supplier, target),
+          matchesMessage: () => hitKey(r.code) || hitKey(r.supplier),
+          matchesOrderCodes: () => false,
+          build: () => buildPaymentRequestFact(r),
+        });
+      }
+      for (const r of state.receipts ?? []) {
+        entries.push({
+          id: 'receipts:' + r.id,
+          view: 'payment-vouchers',
+          label: () => r.code,
+          matchesKeyExact: target =>
+            exactKey(r.code, target) || exactKey(r.payer, target) || exactKey(r.ref, target)
+            || exactAnyOrder(receiptOrderCodesOf(r.id), oc => oc, target),
+          matchesMessage: () =>
+            hitKey(r.code) || hitKey(r.payer) || hitKey(r.ref)
+            || hitAnyLineOrder(receiptOrderCodesOf(r.id), oc => oc),
+          matchesOrderCodes: codes => anyOrderCodeInSet(receiptOrderCodesOf(r.id), oc => oc, codes),
+          build: () => buildReceiptFact(r),
+        });
+      }
+    }
+  }
+  if (shouldScan('risks') && hasScope(actor, 'risk:read')) {
+    for (const r of state.platform?.risks ?? []) {
+      entries.push({
+        id: 'risks:' + r.id,
+        view: 'risks',
+        label: () => r.title,
+        matchesKeyExact: target => exactKey(r.title, target) || exactKey(orderCodeOf(r.orderId), target),
+        matchesMessage: () => hitKey(r.title) || hitKey(orderCodeOf(r.orderId)),
+        matchesOrderCodes: codes => {
+          const oc = orderCodeOf(r.orderId);
+          return Boolean(oc && codes.has(oc));
+        },
+        build: () => buildRiskFact(r),
+      });
+    }
+  }
+  if (shouldScan('claims') && hasScope(actor, 'aftersales:read')) {
+    for (const c of state.platform?.claims ?? []) {
+      entries.push({
+        id: 'claims:' + c.id,
+        view: 'claims',
+        label: () => c.code,
+        matchesKeyExact: target =>
+          exactKey(c.code, target) || exactKey(orderCodeOf(c.orderId), target) || exactKey(c.problem?.slice(0, 40), target),
+        matchesMessage: () => hitKey(c.code) || hitKey(orderCodeOf(c.orderId)) || hitKey(c.problem?.slice(0, 40)),
+        matchesOrderCodes: codes => {
+          const oc = orderCodeOf(c.orderId);
+          return Boolean(oc && codes.has(oc));
+        },
+        build: () => buildClaimFact(c),
+      });
+    }
+  }
+  if (shouldScan('customers') && hasScope(actor, 'relations:read')) {
+    for (const r of state.customers) {
+      entries.push({
+        id: 'customers:' + r.id,
+        view: 'crm',
+        label: () => r.name,
+        matchesKeyExact: target => exactKey(r.code, target) || exactKey(r.name, target),
+        matchesMessage: () => hitKey(r.code) || hitKey(r.name),
+        matchesOrderCodes: codes => anyOrderCodeInSet(customerOrderCodesOf(r.id), oc => oc, codes),
+        build: () => buildCustomerFact(r),
+      });
+    }
+  }
+  if (shouldScan('quotations') && hasScope(actor, 'quotations:read')) {
+    for (const qItem of state.market?.quotations ?? []) {
+      entries.push({
+        id: 'quotations:' + qItem.id,
+        view: 'quotations',
+        label: () => qItem.code,
+        matchesKeyExact: target =>
+          exactKey(qItem.code, target)
+          || exactKey(customerNameOf(qItem.customerId), target)
+          || exactKey(orderCodeOf(qItem.convertedOrderId ?? undefined), target)
+          || exactAnyOrder(qItem.lines, l => orderCodeOf(l.conversion?.orderId), target),
+        matchesMessage: () =>
+          hitKey(qItem.code)
+          || hitKey(customerNameOf(qItem.customerId))
+          || hitKey(orderCodeOf(qItem.convertedOrderId ?? undefined))
+          || hitAnyLineOrder(qItem.lines, l => orderCodeOf(l.conversion?.orderId)),
+        matchesOrderCodes: codes => {
+          const converted = orderCodeOf(qItem.convertedOrderId ?? undefined);
+          return Boolean(converted && codes.has(converted))
+            || anyOrderCodeInSet(qItem.lines, l => orderCodeOf(l.conversion?.orderId), codes);
+        },
+        build: () => buildQuotationFact(qItem),
+      });
+    }
+  }
+  if (shouldScan('purchases') && hasScope(actor, 'procurement:read')) {
+    for (const p of state.fulfillment?.purchases ?? []) {
+      if (p.state === 'cancelled') continue;
+      entries.push({
+        id: 'purchases:' + p.id,
+        view: 'procurement',
+        label: () => p.code,
+        matchesKeyExact: target => exactKey(p.code, target) || exactKey(orderCodeOf(p.orderId), target) || exactKey(p.supplier, target),
+        matchesMessage: () => hitKey(p.code) || hitKey(orderCodeOf(p.orderId)) || hitKey(p.supplier),
+        matchesOrderCodes: codes => {
+          const oc = orderCodeOf(p.orderId);
+          return Boolean(oc && codes.has(oc));
+        },
+        build: () => buildPurchaseFact(p),
+      });
+    }
+  }
+  if (shouldScan('productions') && hasScope(actor, 'production:read')) {
+    for (const p of state.productions ?? []) {
+      if (p.closed) continue;
+      entries.push({
+        id: 'productions:' + p.id,
+        view: 'production-board',
+        label: () => p.code,
+        matchesKeyExact: target =>
+          exactKey(p.code, target) || exactKey(p.name, target) || exactKey(p.order || orderCodeOf(p.orderId), target) || exactKey(p.factory, target),
+        matchesMessage: () =>
+          hitKey(p.code) || hitKey(p.name) || hitKey(p.order || orderCodeOf(p.orderId)) || hitKey(p.factory),
+        matchesOrderCodes: codes => {
+          const oc = p.order || orderCodeOf(p.orderId);
+          return Boolean(oc && codes.has(oc));
+        },
+        build: () => buildProductionFact(p),
+      });
+    }
+  }
+  if (hasScope(actor, 'products:read')) {
+    if (shouldScan('samples')) {
+      for (const s of state.fulfillment?.samples ?? []) {
+        const orderId = s.source && 'orderId' in s.source ? (s.source as any).orderId : undefined;
+        entries.push({
+          id: 'samples:' + s.id,
+          view: 'samples',
+          label: () => `${s.code} ${s.name}`.trim(),
+          matchesKeyExact: target => exactKey(s.code, target) || exactKey(s.name, target) || exactKey(orderCodeOf(orderId), target),
+          matchesMessage: () => hitKey(s.code) || hitKey(s.name) || hitKey(orderCodeOf(orderId)),
+          matchesOrderCodes: codes => {
+            const oc = orderCodeOf(orderId);
+            return Boolean(oc && codes.has(oc));
+          },
+          build: () => buildSampleFact(s),
+        });
+      }
+    }
+    if (shouldScan('developments')) {
+      for (const d of state.devs) {
+        entries.push({
+          id: 'developments:' + d.id,
+          view: 'development/detail',
+          label: () => d.code + ' ' + d.name,
+          matchesKeyExact: target => exactKey(d.code, target) || exactKey(d.name, target),
+          matchesMessage: () => hitKey(d.code) || hitKey(d.name),
+          matchesOrderCodes: () => false,
+          build: () => buildDevelopmentFact(d),
+        });
+      }
+    }
+    if (shouldScan('products')) {
+      for (const p of state.market?.products ?? []) {
+        entries.push({
+          id: 'products:' + p.id,
+          view: 'products',
+          label: () => `${p.sku} ${p.name}`.trim(),
+          matchesKeyExact: target =>
+            exactKey(p.sku, target) || exactKey(p.name, target) || exactKey(p.nameEn, target)
+            || exactKey(p.supplierCode, target) || exactKey(p.composition, target),
+          matchesMessage: () =>
+            hitKey(p.sku) || hitKey(p.name) || hitKey(p.nameEn) || hitKey(p.supplierCode) || hitKey(p.composition),
+          matchesOrderCodes: () => false,
+          build: () => buildProductFact(p),
+        });
+      }
+    }
+  }
+  if (shouldScan('shipments') && hasScope(actor, 'shipments:read')) {
+    for (const x of state.fulfillment?.shipments ?? []) {
+      if (x.state === 'cancelled') continue;
+      entries.push({
+        id: 'shipments:' + x.id,
+        view: 'shipments',
+        label: () => x.code,
+        matchesKeyExact: target =>
+          exactKey(x.code, target) || exactKey(x.customer, target) || exactAnyOrder(x.lines, l => orderCodeOf(l.orderId), target),
+        matchesMessage: () =>
+          hitKey(x.code) || hitKey(x.customer) || hitAnyLineOrder(x.lines, l => orderCodeOf(l.orderId)),
+        matchesOrderCodes: codes => anyOrderCodeInSet(x.lines, l => orderCodeOf(l.orderId), codes),
+        build: () => buildShipmentFact(x),
+      });
+    }
+    for (const p of state.fulfillment?.shippingPlans ?? []) {
+      if (p.state === 'cancelled') continue;
+      entries.push({
+        id: 'shippingPlans:' + p.id,
+        view: 'shipments',
+        label: () => p.code,
+        matchesKeyExact: target =>
+          exactKey(p.code, target) || exactKey(p.customer, target) || exactKey(p.consignee, target)
+          || exactAnyOrder(p.lines, l => orderCodeOf(l.orderId), target),
+        matchesMessage: () =>
+          hitKey(p.code) || hitKey(p.customer) || hitKey(p.consignee)
+          || hitAnyLineOrder(p.lines, l => orderCodeOf(l.orderId)),
+        matchesOrderCodes: codes => anyOrderCodeInSet(p.lines, l => orderCodeOf(l.orderId), codes),
+        build: () => buildShippingPlanFact(p),
+      });
+    }
+  }
+  if (shouldScan('emails') && hasScope(actor, 'emails:read')) {
+    for (const m of state.email?.messages ?? []) {
+      if (m.folder === 'trash' || m.example === true) continue;
+      const emailOrderCode = (l: { kind: string; id: string }) => (l.kind === 'order' ? orderCodeOf(l.id) : undefined);
+      entries.push({
+        id: 'emails:' + m.id,
+        view: 'emails',
+        label: () => m.subject || '（无主题邮件）',
+        matchesKeyExact: target =>
+          exactKey(m.subject, target) || exactKey(m.from?.name, target) || exactKey(m.from?.address, target)
+          || exactAnyOrder(m.links, emailOrderCode, target),
+        matchesMessage: () =>
+          hitKey(m.subject) || hitKey(m.from?.name) || hitKey(m.from?.address)
+          || hitAnyLineOrder(m.links, emailOrderCode),
+        matchesOrderCodes: codes => anyOrderCodeInSet(m.links, emailOrderCode, codes),
+        build: () => buildEmailFact(m),
+      });
+    }
+  }
+  if (shouldScan('suppliers') && hasScope(actor, 'suppliers:read')) {
+    for (const s of state.market?.suppliers ?? []) {
+      entries.push({
+        id: 'suppliers:' + s.id,
+        view: 'suppliers',
+        label: () => s.name,
+        matchesKeyExact: target => exactKey(s.code, target) || exactKey(s.name, target) || exactKey(s.type, target),
+        matchesMessage: () => hitKey(s.code) || hitKey(s.name) || hitKey(s.type),
+        matchesOrderCodes: () => false,
+        build: () => buildSupplierFact(s),
+      });
+    }
+  }
+  if (shouldScan('qc') && hasScope(actor, 'qc:read')) {
+    for (const t of state.fulfillment?.qcTasks ?? []) {
+      const orderId = t.source.kind === 'orderLine' ? t.source.orderId : undefined;
+      entries.push({
+        id: 'qcTasks:' + t.id,
+        view: 'qc-workbench',
+        label: () => t.code,
+        matchesKeyExact: target => exactKey(t.code, target) || exactKey(t.factory, target) || exactKey(t.assignee, target) || exactKey(orderCodeOf(orderId), target),
+        matchesMessage: () => hitKey(t.code) || hitKey(t.factory) || hitKey(t.assignee) || hitKey(orderCodeOf(orderId)),
+        matchesOrderCodes: codes => {
+          const oc = orderCodeOf(orderId);
+          return Boolean(oc && codes.has(oc));
+        },
+        build: () => buildQcTaskFact(t),
+      });
+    }
+  }
+  if (shouldScan('stock') && hasScope(actor, 'inventory:read')) {
+    for (const st of state.fulfillment?.stock ?? []) {
+      entries.push({
+        id: 'stock:' + st.id,
+        view: 'inventory',
+        label: () => (st.batchNumber ? `${st.batchNumber} ${st.name}`.trim() : st.name),
+        matchesKeyExact: target =>
+          exactKey(st.batchNumber, target) || exactKey(st.name, target) || exactKey(st.location, target)
+          || exactKey(st.dyeLot, target) || exactKey(orderCodeOf(st.orderId), target),
+        matchesMessage: () =>
+          hitKey(st.batchNumber) || hitKey(st.name) || hitKey(st.location) || hitKey(st.dyeLot) || hitKey(orderCodeOf(st.orderId)),
+        matchesOrderCodes: codes => {
+          const oc = orderCodeOf(st.orderId);
+          return Boolean(oc && codes.has(oc));
+        },
+        build: () => buildStockFact(st),
+      });
+    }
+  }
+  if (shouldScan('pricing') && hasScope(actor, 'pricing:read')) {
+    for (const std of state.platform?.fabricCostStandards ?? []) {
+      entries.push({
+        id: 'fabricCostStandards:' + std.id,
+        view: 'pricing',
+        label: () => `${std.supplierName} v${std.version}`.trim(),
+        matchesKeyExact: target => exactKey(std.supplierName, target) || exactKey(`v${std.version}`, target) || exactKey(std.effectiveFrom, target),
+        matchesMessage: () => hitKey(std.supplierName) || hitKey(`v${std.version}`) || hitKey(std.effectiveFrom),
+        matchesOrderCodes: () => false,
+        build: () => buildFabricCostStandardFact(std),
+      });
+    }
   }
 
   const picked = new Map<string, Fact>();
   const matchedOrders = new Set<string>();
+  const pickEntry = (entry: LazyEntry) => {
+    const existing = picked.get(entry.id);
+    if (existing) {
+      for (const oc of existing.orderCodes) matchedOrders.add(oc);
+      return;
+    }
+    const fact = entry.build();
+    picked.set(fact.source.id, fact);
+    for (const oc of fact.orderCodes) matchedOrders.add(oc);
+  };
+
   if (recordLabel) {
-    // 仅在已经过权限与行级数据范围裁剪的 allowed 集合内匹配当前详情页单据，绝不越权暴露他人记录。
+    // 仅在已经过权限与行级数据范围裁剪的 entries 集合内匹配当前详情页单据，绝不越权暴露他人记录。
     const targetLabel = recordLabel.slice(0, 80).toLowerCase();
     const viewHint = pageContext?.view ?? currentView;
     const viewBase = viewHint?.split(':')[0]?.split('/')[0];
-    const normalizeLabel = (value: string) => value.trim().slice(0, 80).toLowerCase();
     const matchesView = (factView: string) =>
       !viewHint || factView === viewHint || (Boolean(viewBase) && factView.split('/')[0] === viewBase);
-    const nonSkipped = allowed.filter(f => !f.autoSkip);
-    let contextHits = nonSkipped.filter(f => matchesView(f.source.view) && normalizeLabel(f.source.label) === targetLabel);
+    let contextHits = entries.filter(e => matchesView(e.view) && normalizeLabel(e.label()) === targetLabel);
     if (!contextHits.length && viewHint) {
-      contextHits = nonSkipped.filter(f =>
-        matchesView(f.source.view)
-        && f.matchKeys.some(k => {
-          const normalized = normalizeLabel(k);
-          return normalized.length >= 3 && normalized === targetLabel;
-        }),
-      );
+      contextHits = entries.filter(e => matchesView(e.view) && e.matchesKeyExact(targetLabel));
     }
     if (!contextHits.length) {
-      contextHits = nonSkipped.filter(f => normalizeLabel(f.source.label) === targetLabel);
+      contextHits = entries.filter(e => normalizeLabel(e.label()) === targetLabel);
     }
-    for (const f of contextHits.slice(0, 3)) {
-      picked.set(f.source.id, f);
-      for (const oc of f.orderCodes) matchedOrders.add(oc);
-    }
+    for (const e of contextHits.slice(0, 3)) pickEntry(e);
   }
 
-  const q = message.toLowerCase();
-  const direct = q ? allowed.filter(f => !f.autoSkip && f.matchKeys.some(k => k.length >= 3 && q.includes(k.toLowerCase()))) : [];
-  for (const f of direct) {
-    picked.set(f.source.id, f);
-    for (const oc of f.orderCodes) matchedOrders.add(oc);
-  }
-  if (matchedOrders.size) {
-    for (const f of allowed) {
-      if (picked.size >= 12) break;
-      if (f.orderCodes.some(oc => matchedOrders.has(oc))) picked.set(f.source.id, f);
+  if (hasQuery) {
+    for (const e of entries) {
+      if (e.matchesMessage()) pickEntry(e);
     }
   }
-  if (!picked.size && /(所有|全部|盘点|汇总|总览|营收|收汇|应收|应付|付款|收款|在手|履约|风险|索赔|客诉|报表|订单|发票|出运|采购|业务|客户|开发|报价|生产|样品|邮件|内部供料|交付|供应商|工厂|产品|档案|出运计划|质检|验货|库存|仓存|核价|summary|overview|revenue|risk|orders|invoices|customers|business|quotations|productions|samples|claims|payables|receipts|emails|suppliers|products|qc|inventory|stock|pricing)/i.test(message)) {
-    const priority = ['orders/detail', 'crm', 'suppliers', 'products', 'quotations', 'pricing', 'production-board', 'qc-workbench', 'procurement', 'inventory', 'shipments', 'invoices', 'payment-vouchers', 'claims', 'risks'];
-    for (const view of priority) {
-      for (const f of allowed) {
+  if (matchedOrders.size) {
+    for (const e of entries) {
+      if (picked.size >= 12) break;
+      if (picked.has(e.id)) continue;
+      if (e.matchesOrderCodes(matchedOrders)) picked.set(e.id, e.build());
+    }
+  }
+  if (!picked.size && (domainPlan.domains !== null || BROAD_FALLBACK_RE.test(message))) {
+    for (const view of domainPlan.fallbackViews) {
+      for (const e of entries) {
         if (picked.size >= 8) break;
-        if (f.source.view === view) picked.set(f.source.id, f);
+        if (e.view === view && !picked.has(e.id)) picked.set(e.id, e.build());
       }
     }
   }
@@ -1654,9 +2074,6 @@ export async function runMistAssistant(
   const body = parseBody(input.body);
   const hasPageTargets = Boolean(body.pageTargets?.length);
   const isFastContinuation = body.continuationMode === true && hasPageTargets;
-  const context = isFastContinuation
-    ? { selected: [] as Array<{ source: MistAssistantSource; data: Record<string, unknown> }>, summary: {} as Record<string, number> }
-    : sources(workspace, actor, body.sourceIds, body.message, body.currentView, body.pageContext);
   const assistantStatus = getMistAssistantStatus(deps);
   if (!assistantStatus.configured) deny('MIST_ASSISTANT_NOT_CONFIGURED', '服务器尚未配置可用模型，请联系管理员配置模型后重试', 503);
 
@@ -1665,6 +2082,9 @@ export async function runMistAssistant(
   if (inFlight >= ASSISTANT_PER_USER_LIMIT) {
     deny('MIST_ASSISTANT_BUSY', '当前已有进行中的小竹问答，请等待当前回答完成后再提问', 429);
   }
+  const context = isFastContinuation
+    ? { selected: [] as Array<{ source: MistAssistantSource; data: Record<string, unknown> }>, summary: {} as Record<string, number> }
+    : sources(workspace, actor, body.sourceIds, body.message, body.currentView, body.pageContext);
   activeByUser.set(userKey, inFlight + 1);
 
   const controller = new AbortController();

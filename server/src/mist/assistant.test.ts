@@ -1537,4 +1537,114 @@ describe('runMistScopedCompletion direct lane', () => {
     expect(chunks.join('')).not.toMatch(/sk-streamsecret999|bma1_tok_888/);
     expect(chunks.join('')).toContain('<redacted>');
   });
+
+  it('W118: skips sources() scan when unconfigured (503) or per-user busy (429)', async () => {
+    const f = fixture();
+    const touched: string[] = [];
+    const trap = (obj: Record<string, unknown>, key: string) => {
+      const value = obj[key];
+      Object.defineProperty(obj, key, {
+        configurable: true,
+        enumerable: true,
+        get() {
+          touched.push(key);
+          return value;
+        },
+      });
+    };
+    const state = f.workspace.state as unknown as Record<string, unknown>;
+    for (const key of ['orders', 'invoices', 'customers', 'orderLines', 'fulfillment', 'payables', 'receipts', 'allocations', 'devs', 'email']) {
+      trap(state, key);
+    }
+
+    // 1) Unconfigured (503) must fail before sources() reads any workspace collection
+    await expect(
+      runMistAssistant({ ...f, body: { message: '汇总所有订单' } }, { ...f.deps, providers: () => [] }),
+    ).rejects.toMatchObject({ code: 'MIST_ASSISTANT_NOT_CONFIGURED', status: 503 });
+    expect(touched).toEqual([]);
+
+    // 2) Per-user busy (429) must reject before sources() reads any workspace collection
+    let release!: () => void;
+    const blockingComplete = vi.fn(() => new Promise<string>(resolve => { release = () => resolve('完成'); }));
+    const deps = { ...f.deps, complete: blockingComplete };
+    const first = runMistAssistant({ ...f, body: { message: '第一个请求' } }, deps);
+    await vi.waitFor(() => expect(blockingComplete).toHaveBeenCalledTimes(1));
+    touched.length = 0;
+
+    await expect(
+      runMistAssistant({ ...f, body: { message: '第二个并发请求' } }, deps),
+    ).rejects.toMatchObject({ code: 'MIST_ASSISTANT_BUSY', status: 429 });
+    expect(touched).toEqual([]);
+
+    release();
+    await first;
+  });
+
+  it('W118: prunes unrelated collections on clear single-domain queries while keeping full recall on broad/code/unknown queries', async () => {
+    const f = fixture();
+    const fullActor = {
+      ...f.actor,
+      permissions: ['ai:chat', 'orders:read', 'invoices:read', 'vouchers:read', 'risk:read', 'relations:read', 'suppliers:read', 'products:read', 'shipments:read', 'qc:read', 'inventory:read', 'pricing:read', 'emails:read'],
+    } as unknown as TokenPayload;
+    f.workspace.state.customers.push({ id: 'cust-w118', name: 'Cedar Test', code: 'C-118', country: 'GB', city: '', industry: '', owner: '测试人', ownerId: '', grade: 'A', currency: 'USD', terms: '', incoterm: '', categories: '', creditLimit: 0, since: '' } as never);
+    f.workspace.state.fulfillment.stock.push({ id: 'stk-w118', orderId: 'order', lineId: 'l1', name: '精纺坯布', batchNumber: 'LOT-A', unit: '米', quantity: 300, available: 260, location: 'A-01', owner: '仓管', createdAt: '2026-12-01T00:00:00Z' } as never);
+    f.workspace.state.fulfillment.qcTasks.push({ id: 'qc-w118', code: 'QC-A', source: { kind: 'orderLine', orderId: 'order', lineId: 'l1' }, domain: 'fabric', kind: 'production', factory: '华东织厂', location: '仓A', contact: '', due: '2026-12-20', requestedBy: '测试', assignee: '质检', state: 'pending', reportIds: [], createdAt: '2026-12-01T00:00:00Z' } as never);
+    (f.workspace.state.fulfillment as any).shippingPlans = [{ id: 'sp-w118', code: 'SP-A', customerId: 'cust-w118', customer: 'Cedar Test', domain: 'fabric', targetDate: '2026-12-28', state: 'planned', lines: [] }];
+    f.workspace.state.platform.fabricCostStandards = [{ id: 'fcs-w118', supplierName: '华东核价标准', version: 1, active: true, effectiveFrom: '2026-01-01', orderTiers: [], baseFeeMatrix: { primaryFiberThreshold: 50, primaryFiberKeys: ['wool'], yarnCountTiers: [] }, weightRules: { baseMinGsm: 200, baseMaxGsm: 400, heavyTiers: [] }, seriesAddons: [], specialBlendAddons: [], finishAddons: [], updatedAt: '2026-12-01T00:00:00Z', updatedBy: '管理员' } as never];
+    f.workspace.state.email.messages.push({ id: 'em-w118', accountId: 'acc', folder: 'inbox', threadId: 't1', from: { name: 'Buyer', address: 'b@x.test' }, to: [], cc: [], subject: 'SO-TEST 跟进邮件', body: '确认交期', at: '2026-12-04T00:00:00Z', attachments: [], read: false, starred: false, important: false, category: { label: '', source: 'none', detail: '' }, extracted: [], links: [{ kind: 'order', id: 'order' }], followUpTaskIds: [], submissions: [], example: false });
+
+    const touched: string[] = [];
+    const trap = (obj: Record<string, unknown>, key: string) => {
+      const value = obj[key];
+      Object.defineProperty(obj, key, {
+        configurable: true,
+        enumerable: true,
+        get() {
+          touched.push(key);
+          return value;
+        },
+      });
+    };
+    const state = f.workspace.state as unknown as Record<string, unknown>;
+    for (const key of ['customers', 'payables', 'receipts', 'allocations', 'devs', 'email', 'internalDeliveries']) {
+      trap(state, key);
+    }
+
+    // 1) Pure single-domain inventory query: skips unrelated collections, grounds stock directly, keeps summary counts
+    touched.length = 0;
+    const stockRes = await runMistAssistant({ workspace: f.workspace, actor: fullActor, body: { message: '有哪些库存现货' } }, f.deps);
+    expect(stockRes.sources.map(s => s.id)).toEqual(['stock:stk-w118']);
+    expect(touched).toEqual([]);
+    const stockFacts = JSON.parse(f.complete.mock.calls.at(-1)![0].messages[0].content.split('\n').slice(1).join('\n'));
+    expect(stockFacts.summary).toMatchObject({ orders: 1, invoices: 1, shippingPlans: 1, qcTasks: 1, stock: 1, fabricCostStandards: 1 });
+
+    // 2) Pure single-domain pricing query: skips unrelated collections and returns pricing standards
+    touched.length = 0;
+    const pricingRes = await runMistAssistant({ workspace: f.workspace, actor: fullActor, body: { message: '有哪些核价标准' } }, f.deps);
+    expect(pricingRes.sources.map(s => s.id)).toEqual(['fabricCostStandards:fcs-w118']);
+    expect(touched).toEqual([]);
+
+    // 3) Generic verification query MUST NOT prune collections (keeps full scan)
+    touched.length = 0;
+    await runMistAssistant({ workspace: f.workspace, actor: fullActor, body: { message: '哪些信息需要核实' } }, f.deps);
+    expect(touched).toEqual(expect.arrayContaining(['customers', 'payables', 'receipts', 'email']));
+
+    // 3b) Broad overview query keeps full scan and recalls cross-module orders + invoices
+    touched.length = 0;
+    const overviewRes = await runMistAssistant({ workspace: f.workspace, actor: fullActor, body: { message: '汇总全部待办' } }, f.deps);
+    expect(overviewRes.sources.map(s => s.id)).toEqual(expect.arrayContaining(['orders:order', 'invoices:invoice']));
+    expect(touched).toEqual(expect.arrayContaining(['customers', 'payables', 'receipts', 'email']));
+
+    // 4) Unrecognized domain query mentioning a customer name keeps full scan and recalls customer + linked order
+    touched.length = 0;
+    const nameRes = await runMistAssistant({ workspace: f.workspace, actor: fullActor, body: { message: '查一下 Cedar Test' } }, f.deps);
+    expect(nameRes.sources.map(s => s.id)).toContain('customers:cust-w118');
+    expect(touched).toContain('customers');
+
+    // 5) Code query mentioning SO-TEST keeps full scan and expands linked cross-module records (invoice + email + stock + qc)
+    touched.length = 0;
+    const codeRes = await runMistAssistant({ workspace: f.workspace, actor: fullActor, body: { message: '查看 SO-TEST 的发票和相关情况' } }, f.deps);
+    expect(codeRes.sources.map(s => s.id)).toEqual(expect.arrayContaining(['orders:order', 'invoices:invoice']));
+    expect(touched).toContain('email');
+  });
 });
