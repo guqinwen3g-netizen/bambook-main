@@ -264,37 +264,40 @@ describe('W36 Track 1: Fine-grained view:section guide routing & continuity', ()
     expect(api!.activeGuide?.steps[0].target).toBe('company-profile.legal-name');
     expect(host.querySelector<HTMLElement>('.mist-guide-spotlight')?.dataset.aiGuideSpotlight).toBe('company-profile.legal-name');
 
+    const flushAsyncSection = async () => {
+      // 1) Fire child's 20ms setTimeout and flush React commit + MutationObserver microtask
+      act(() => { vi.advanceTimersByTime(30); });
+      await act(async () => { await Promise.resolve(); });
+      // 2) Fire the rAF-throttled MutationObserver check (aiGuide.ts requestAnimationFrame)
+      act(() => { vi.advanceTimersByTime(20); });
+      await act(async () => { await Promise.resolve(); });
+    };
+
     // 2. Switch same-view section: company-settings:profile -> company-settings:seals
     act(() => root.render(<MultiSectionHarness viewKey="company-settings:seals" />));
-    // Child DOM hasn't switched yet -> waits cleanly instead of re-latching old profile anchors
-    act(() => { vi.advanceTimersByTime(30); });
-    await act(async () => { await Promise.resolve(); });
+    await flushAsyncSection();
     expect(api!.activeGuide?.steps[0].target).toBe('admin.seals-register');
     expect(host.querySelector<HTMLElement>('.mist-guide-spotlight')?.dataset.aiGuideSpotlight).toBe('admin.seals-register');
     expect(host.querySelector('.mist-guide-banner')?.textContent).toContain('已进入「印章管理」· 继续引导');
 
     // 3. Switch to payment-vouchers:accounts -> then payment-vouchers:payables (topbar voucher-export stays mounted!)
     act(() => root.render(<MultiSectionHarness viewKey="payment-vouchers:accounts" />));
-    act(() => { vi.advanceTimersByTime(30); });
-    await act(async () => { await Promise.resolve(); });
+    await flushAsyncSection();
     expect(api!.activeGuide?.steps[0].target).toBe('finance.fx-period-rate');
 
     act(() => root.render(<MultiSectionHarness viewKey="payment-vouchers:payables" />));
-    act(() => { vi.advanceTimersByTime(30); });
-    await act(async () => { await Promise.resolve(); });
+    await flushAsyncSection();
     expect(api!.activeGuide?.steps[0].target).toBe('finance.payables.register-bill');
     expect(api!.activeGuide?.steps.some(s => s.target === 'finance.voucher-export')).toBe(false);
     expect(host.querySelector('.mist-guide-banner')?.textContent).toContain('已进入「应付待办」· 继续引导');
 
     // 4. Switch to shipments:plans -> shipments:execution
     act(() => root.render(<MultiSectionHarness viewKey="shipments:plans" />));
-    act(() => { vi.advanceTimersByTime(30); });
-    await act(async () => { await Promise.resolve(); });
+    await flushAsyncSection();
     expect(api!.activeGuide?.steps[0].target).toBe('shipping-plans.create');
 
     act(() => root.render(<MultiSectionHarness viewKey="shipments:execution" />));
-    act(() => { vi.advanceTimersByTime(30); });
-    await act(async () => { await Promise.resolve(); });
+    await flushAsyncSection();
     expect(api!.activeGuide?.steps[0].target).toBe('shipments.create');
     expect(host.querySelector('.mist-guide-banner')?.textContent).toContain('已进入「出运执行」· 继续引导');
   });
