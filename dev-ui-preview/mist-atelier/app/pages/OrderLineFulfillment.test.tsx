@@ -82,27 +82,43 @@ it('W121: translates units with uiUnit in en-US and avoids dangling spaces for e
     expect(host.querySelector('[data-line-verdict="over"]')?.textContent).toBe('Exceeds overfill limit 15 pcs');
     expect(ea.line.unit).toBe('个');
 
-    // 3) '项' -> '' in en-US: zero dangling spaces, raw line.unit remains '项'
+    // 3) '项' -> 'items' via uiUnit (W122) without mutating raw line.unit
     const item = buildFixture('项', 120, 80);
     const onCloseLine = vi.fn().mockResolvedValue({});
     await act(async () => root.render(<MistRoot><ToastProvider><OrderLineFulfillment state={item.state} order={item.order} line={item.line} go={vi.fn()} onCloseLine={onCloseLine} /></ToastProvider></MistRoot>));
+    expect(host.querySelector('[data-line-range]')?.textContent).toBe('95 – 105 items');
+    expect(host.querySelector('[data-line-verdict="over"]')?.textContent).toBe('Exceeds overfill limit 15 items');
+    expect(host.querySelector('.mist-num')?.textContent).toBe('120 items');
+    expect(host.textContent).toContain('Close based on departed 120 items');
+    expect(host.textContent).not.toContain('  ');
+    expect(item.line.unit).toBe('项');
+
+    // 3b) empty displayUnit ('') in en-US: zero dangling spaces
+    const blank = buildFixture('', 120, 80);
+    await act(async () => root.render(<MistRoot><ToastProvider><OrderLineFulfillment state={blank.state} order={blank.order} line={blank.line} go={vi.fn()} onCloseLine={onCloseLine} /></ToastProvider></MistRoot>));
     expect(host.querySelector('[data-line-range]')?.textContent).toBe('95 – 105');
     expect(host.querySelector('[data-line-verdict="over"]')?.textContent).toBe('Exceeds overfill limit 15');
     expect(host.querySelector('.mist-num')?.textContent).toBe('120');
     expect(host.textContent).toContain('Close based on departed 120');
     expect(host.textContent).not.toContain('Close based on departed 120 ');
-    expect(item.line.unit).toBe('项');
 
-    // 4) Approved overShips quota with empty displayUnit ('项') in en-US and with '项' in zh-CN
+    // 4) Approved overShips quota with '项' -> 'items' in en-US, empty unit '', and '项' in zh-CN
     const overApproved = buildFixture('项', 120, 80);
     (overApproved.line as any).overShips = [
       { id: 'os-1', status: 'approved', quantity: 120, max: 105, excess: 15, reason: 'Buyer approved', requesterName: 'Alice' },
     ];
     await act(async () => root.render(<MistRoot><ToastProvider><OrderLineFulfillment state={overApproved.state} order={overApproved.order} line={overApproved.line} go={vi.fn()} /></ToastProvider></MistRoot>));
     const overElEn = host.querySelector('[data-line-overship-approved]')?.textContent;
-    expect(overElEn).toBe('Total available to ship 120 (exceeds overfill limit 15)');
+    expect(overElEn).toBe('Total available to ship 120 items (exceeds overfill limit 15 items)');
     expect(overElEn).not.toMatch(/[\u4e00-\u9fff]/);
     expect(overElEn).not.toContain('  ');
+
+    const overApprovedBlank = buildFixture('', 120, 80);
+    (overApprovedBlank.line as any).overShips = [
+      { id: 'os-1b', status: 'approved', quantity: 120, max: 105, excess: 15, reason: 'Buyer approved', requesterName: 'Alice' },
+    ];
+    await act(async () => root.render(<MistRoot><ToastProvider><OrderLineFulfillment state={overApprovedBlank.state} order={overApprovedBlank.order} line={overApprovedBlank.line} go={vi.fn()} /></ToastProvider></MistRoot>));
+    expect(host.querySelector('[data-line-overship-approved]')?.textContent).toBe('Total available to ship 120 (exceeds overfill limit 15)');
 
     // 5) Same approved overShips with '件' -> 'pcs' in en-US
     const overApprovedPcs = buildFixture('件', 120, 80);
