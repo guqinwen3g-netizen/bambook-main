@@ -379,6 +379,19 @@ describe('加密', () => {
     expect(svc.hasEncryptionKey()).toBe(true);
     const saved = await svc.set('api_key', 'secret', { encrypted: true });
     expect(saved.row.encrypted).toBe(true);
+
+    // 32-char multi-byte UTF-8 (96 bytes) must be rejected; 32-byte ASCII accepted
+    process.env.SYSTEM_CONFIG_ENCRYPTION_KEY = '中'.repeat(32);
+    __resetEncryptionKeyCache_for_tests();
+    expect(svc.hasEncryptionKey()).toBe(false);
+    await expect(svc.set('api_key', 'secret', { encrypted: true }))
+      .rejects.toThrow(/64 hex chars/);
+
+    process.env.SYSTEM_CONFIG_ENCRYPTION_KEY = 'k'.repeat(32);
+    __resetEncryptionKeyCache_for_tests();
+    expect(svc.hasEncryptionKey()).toBe(true);
+    const savedAscii = await svc.set('api_key', 'secret', { encrypted: true });
+    expect(savedAscii.row.encrypted).toBe(true);
   });
 });
 

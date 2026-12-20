@@ -15,6 +15,7 @@
  *   - 授权双重门禁（§6.1）：canManageTeam（组长/销售主管/admin）∧ 对实体有行级写权限
  *   - 物理删组被禁止：解散走事务化软删
  */
+import { randomUUID } from 'node:crypto';
 import type { PrismaClient } from '@prisma/client';
 import type { TokenPayload } from '../auth/service';
 import { createPermissionService } from '../auth/permissionService';
@@ -317,10 +318,15 @@ export function createTeamShareService(prisma: PrismaClient) {
         return fail('FORBIDDEN', '仅组长、销售主管或管理员可管理该组的共享授权');
       }
 
-      // 组状态校验（防向已解散组建授权，T-25）
-      const team = await prisma.team.findUnique({ where: { id: teamId }, select: { id: true, deletedAt: true } });
+      // 组状态校验（防向已解散/已停用组建授权，T-25）
+      const team = await prisma.team.findUnique({ where: { id: teamId }, select: { id: true, deletedAt: true, status: true } });
       if (!team) return fail('TEAM_NOT_FOUND', '小组不存在');
-      if (team.deletedAt !== null && team.deletedAt !== undefined) return fail('TEAM_DISSOLVED', '小组已解散，无法授权');
+      if ((team.deletedAt !== null && team.deletedAt !== undefined) || team.status === 'dissolved') {
+        return fail('TEAM_DISSOLVED', '小组已解散，无法授权');
+      }
+      if (team.status !== undefined && team.status !== 'active') {
+        return fail('INVALID_GRANT', '小组已停用，无法授权');
+      }
 
       // 门禁 2 + 实体存在性（T-24 / T-14：实体须存在且未软删）
       const uniqueItems: GrantInput[] = [];
@@ -459,8 +465,14 @@ export function createTeamShareService(prisma: PrismaClient) {
       const companyId = effectiveCompanyId(actor.companyId);
       if (companyId === null) return fail('TEAM_NOT_FOUND', '小组不存在');
       const team = companyId
-        ? await prisma.team.findFirst({ where: { id: teamId, department: { companyId } }, select: { id: true, deletedAt: true, updatedAt: true } })
-        : await prisma.team.findUnique({ where: { id: teamId }, select: { id: true, deletedAt: true, updatedAt: true } });
+        ? await prisma.team.findFirst({
+            where: { id: teamId, department: { companyId } },
+            select: { id: true, deletedAt: true, updatedAt: true, department: { select: { companyId: true } } },
+          })
+        : await prisma.team.findUnique({
+            where: { id: teamId },
+            select: { id: true, deletedAt: true, updatedAt: true, department: { select: { companyId: true } } },
+          });
       if (!team) return fail('TEAM_NOT_FOUND', '小组不存在');
       if (team.deletedAt !== null && team.deletedAt !== undefined) {
         return fail('TEAM_DISSOLVED', '小组已解散（幂等保护，T-05）');
@@ -470,6 +482,7 @@ export function createTeamShareService(prisma: PrismaClient) {
           return fail('TEAM_VERSION_CONFLICT', '小组资料已更新，请重新打开后核对。');
         }
       }
+      const auditCompanyId = companyId ?? (team as any).department?.companyId ?? null;
 
       const { revokedGrants } = await prisma.$transaction(async (tx) => {
         // 1. 原子软删组（防并发重复解散 TOCTOU；带 expectedUpdatedAt 时校验版本）
@@ -499,10 +512,22 @@ export function createTeamShareService(prisma: PrismaClient) {
           where: { teamId, revokedAt: null },
           data: { revokedAt: new Date(), revokedBy: actor.userId, revokeReason: 'team dissolved' },
         });
+        // 3. 同事务写入 fail-closed 审计（审计写入失败则整事务回滚，避免无留痕解散）
+        await tx.auditLog.create({
+          data: {
+            id: `alog_${randomUUID()}`,
+            actorId: actor.userId,
+            action: 'team_dissolve',
+            targetType: 'Team',
+            targetId: teamId,
+            companyId: auditCompanyId,
+            detail: { operatorId: actor.userId, teamId, revokedGrants: revoked.count } as any,
+            ip: ip || null,
+          },
+        });
         return { revokedGrants: revoked.count };
       });
 
-      await audit('team_dissolve', { operatorId: actor.userId, teamId, revokedGrants }, ip);
       userTeamsCache.clear(); // 组解散影响全体组员缓存
 
       logger.info('[TeamShare] team dissolved', { teamId, revokedGrants, by: actor.userId });
@@ -533,7 +558,7 @@ export function createTeamShareService(prisma: PrismaClient) {
   /** 实体被共享给的组（详情页 chips，§8.3；权限=该数据可见者） */
   async function getEntityTeamShares(entityType: GrantEntityType, entityId: string): Promise<TeamShareChip[]> {
     const grants = await prisma.teamDataGrant.findMany({
-      where: { entityType, entityId, revokedAt: null, team: { deletedAt: null } },
+      where: { entityType, entityId, revokedAt: null, team: { deletedAt: null, status: 'active' } },
       include: { team: { select: { id: true, name: true } } },
       orderBy: { grantedAt: 'desc' },
     });

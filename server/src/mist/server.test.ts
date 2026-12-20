@@ -189,16 +189,17 @@ describe('Mist server production hardening: trust proxy, CORS & security headers
           component: 'MIST_SERVER',
           method: 'POST',
           path: '/api/auth/login',
-          message: 'PG_INTERNAL_SECRET_PASSWORD_LEAK',
+          errorMessage: 'PG_INTERNAL_SECRET_PASSWORD_LEAK',
         }),
       );
+      expect(loggerErrSpy.mock.calls[0][1]).not.toHaveProperty('message');
       expect(consoleErrSpy).not.toHaveBeenCalled();
 
-      // W162 P2-7: credentials in error message or URL are redacted in structured logger.error
+      // W162 P2-7: query strings are stripped from path and credentials in errorMessage are redacted
       loggerErrSpy.mockClear();
       db.userAccount.findFirst.mockRejectedValueOnce(new Error('upstream failed with sk-live-secretToken12345'));
       const redacted = await request(app)
-        .post('/api/auth/login?token=bmt1_abc123SECRET')
+        .post('/api/auth/login?token=secret-jwt&code=otp123')
         .send({ email: 'a@b.com', password: 'Password123!' });
       expect(redacted.status).toBe(500);
       expect(loggerErrSpy).toHaveBeenCalledWith(
@@ -206,10 +207,13 @@ describe('Mist server production hardening: trust proxy, CORS & security headers
         expect.objectContaining({
           component: 'MIST_SERVER',
           method: 'POST',
-          path: '/api/auth/login?token=<redacted>',
-          message: 'upstream failed with <redacted>',
+          path: '/api/auth/login',
+          errorMessage: 'upstream failed with <redacted>',
         }),
       );
+      expect(JSON.stringify(loggerErrSpy.mock.calls[0])).not.toContain('secret-jwt');
+      expect(JSON.stringify(loggerErrSpy.mock.calls[0])).not.toContain('otp123');
+      expect(JSON.stringify(loggerErrSpy.mock.calls[0])).not.toContain('?token=');
     } finally {
       loggerErrSpy.mockRestore();
       consoleErrSpy.mockRestore();

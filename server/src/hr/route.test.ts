@@ -1209,7 +1209,7 @@ describe('W142 Pack C: HR team PATCH / DELETE / dissolve optimistic locking', ()
       expect(res.status, `name=${JSON.stringify(badName)}`).toBe(400);
       expect(res.body.error).toBe('VALIDATION_FAILED');
     }
-    for (const badDesc of [123, true, { x: 1 }, ['x']]) {
+    for (const badDesc of [123, true, { x: 1 }, ['x'], 'a'.repeat(201)]) {
       const res = await request(app)
         .post('/hr/teams')
         .set('Authorization', `Bearer ${owner}`)
@@ -1222,14 +1222,14 @@ describe('W142 Pack C: HR team PATCH / DELETE / dissolve optimistic locking', ()
     const okRes = await request(app)
       .post('/hr/teams')
       .set('Authorization', `Bearer ${owner}`)
-      .send({ name: '  Valid Team  ', description: null, departmentId: 'd1' });
+      .send({ name: '  Valid Team  ', description: 'a'.repeat(200), departmentId: 'd1' });
     expect(okRes.status).toBe(200);
     expect(prisma.team.create).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ name: 'Valid Team', description: null, departmentId: 'd1' }),
+      data: expect.objectContaining({ name: 'Valid Team', description: 'a'.repeat(200), departmentId: 'd1' }),
     }));
   });
 
-  it('W162 P2-5: DELETE /hr/teams/:id emits only team_dissolve audit without duplicate delete_team write', async () => {
+  it('W162 P2-5: DELETE /hr/teams/:id emits only team_dissolve audit (with Team target & companyId) and fails closed on audit error', async () => {
     const { prisma, auditLogs } = makeTeamLockPrisma();
     const app = makeApp(prisma);
     const owner = ownerToken(TEST_COMPANY_ID);
@@ -1242,9 +1242,25 @@ describe('W142 Pack C: HR team PATCH / DELETE / dissolve optimistic locking', ()
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ ok: true, deleted: true, dissolved: true });
     expect(auditLogs).toHaveLength(1);
-    expect(auditLogs[0].action).toBe('team_dissolve');
+    expect(auditLogs[0]).toMatchObject({
+      action: 'team_dissolve',
+      targetType: 'Team',
+      targetId: 't1',
+      companyId: TEST_COMPANY_ID,
+    });
     expect(prisma.team.updateMany).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ deletedAt: expect.any(BigInt), status: 'dissolved' }),
     }));
+
+    // Fail-closed: audit failure inside $transaction propagates as 500 rather than silent 200
+    prisma.team.findFirst.mockResolvedValueOnce({ id: 't1', deletedAt: null, updatedAt: ts });
+    prisma.team.updateMany.mockResolvedValueOnce({ count: 1 });
+    prisma.auditLog.create.mockRejectedValueOnce(new Error('AUDIT_TX_FAILURE'));
+    const failRes = await request(app)
+      .delete('/hr/teams/t1')
+      .set('Authorization', `Bearer ${owner}`);
+    expect(failRes.status).toBe(500);
+    expect(failRes.body.ok).toBe(false);
+    expect(failRes.body.error).toBe('INTERNAL_ERROR');
   });
 });

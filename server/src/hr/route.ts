@@ -297,8 +297,13 @@ export function createHRRouter(options: HRRouterOptions) {
         return { ok: false, message: '小组名称不能超过 100 个字符。' };
       }
     }
-    if (description !== undefined && description !== null && typeof description !== 'string') {
-      return { ok: false, message: '小组说明须为文本。' };
+    if (description !== undefined && description !== null) {
+      if (typeof description !== 'string') {
+        return { ok: false, message: '小组说明须为文本。' };
+      }
+      if (description.trim().length > 200) {
+        return { ok: false, message: '小组说明不能超过 200 个字符。' };
+      }
     }
     return { ok: true, normalizedName };
   }

@@ -74,7 +74,7 @@ function loadEncryptionKey(): Buffer {
       _keyBuf = Buffer.from(hex, 'hex');
       return _keyBuf;
     }
-    if (hex.length === 32) {
+    if (Buffer.byteLength(hex, 'utf8') === 32) {
       _keyBuf = Buffer.from(hex, 'utf8');
       return _keyBuf;
     }

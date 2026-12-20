@@ -262,12 +262,13 @@ export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;h
     if (isClientParseError) {
       return res.status(Number(error?.status) || 400).json({ ok: false, error: { code: 'INVALID_REQUEST', message: '请求格式无效' } });
     }
+    const safePath = redactCredentials(String(req.originalUrl ?? req.url ?? '').split(/[?#]/, 1)[0]);
     logger.error('[mist-server] unhandled route error', {
       component: 'MIST_SERVER',
       method: req.method,
-      path: redactCredentials(req.originalUrl),
+      path: safePath,
       code: typeof error?.code === 'string' || typeof error?.code === 'number' ? error.code : undefined,
-      message: redactCredentials(error instanceof Error ? error.message : String(error)),
+      errorMessage: redactCredentials(error instanceof Error ? error.message : String(error)),
     });
     return res.status(500).json({ ok: false, error: { code: 'INTERNAL_ERROR', message: '服务暂时不可用，请稍后重试' } });
   });
