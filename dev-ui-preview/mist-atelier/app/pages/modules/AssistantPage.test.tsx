@@ -628,7 +628,7 @@ it('shows unconfigured status without sending a model request',async()=>{mock.fe
 it('does not expose order records without the order read permission',async()=>{mock.readOrders=false;mock.fetch.mockResolvedValue(response({configured:true,models:['test-model']}));await mount();await click('引用业务记录');expect(document.body.textContent).not.toContain('SO-SELECTED');expect(button('加入问题')).toBeUndefined();expect(document.body.textContent).toContain('无权查看此类记录');});
 it('starts only one model request when Send is clicked twice in the same turn',async()=>{let finish!:(result:any)=>void;mock.fetch.mockImplementation((url:string)=>url.endsWith('/status')?Promise.resolve(response({configured:true,models:['test-model']})):new Promise(resolve=>{finish=resolve;}));await mount();await question('One request');const send=button('发送')!;await act(async()=>{send.click();send.click();});expect(mock.fetch.mock.calls.filter(([url])=>!String(url).endsWith('/status'))).toHaveLength(1);await act(async()=>finish(response({text:'One answer',mode:'read_only',revision:1,sources:[]})));expect(host.textContent).toContain('One answer');});
 it('rejects model responses with mismatched source identities',async()=>{mock.fetch.mockImplementation(async(url:string)=>response(url.endsWith('/status')?{configured:true,models:['test-model']}:{text:'Untrusted source answer',mode:'read_only',revision:1,sources:[{id:'orders:order',entityId:'another-order',view:'orders/detail',label:'Wrong source'}]}));await mount();await click('引用业务记录');await click('加入问题');await question('Check source');await click('发送');expect(host.textContent).toContain('助手响应格式无效');expect(host.textContent).not.toContain('Untrusted source answer');});
-it('saves a reviewed model response only after the user submits the draft form',async()=>{mock.workspace.run.mockResolvedValue({result:{id:'draft'}});mock.fetch.mockImplementation(async(url:string)=>response(url.endsWith('/status')?{configured:true,models:['test-model']}:{text:'Reviewable model draft',mode:'read_only',revision:1,sources:[]}));await mount();await question('Draft a follow up');await click('发送');expect(mock.workspace.run).not.toHaveBeenCalled();await click('保存草稿');const title=document.querySelector('input[aria-label="标题"]') as HTMLInputElement;await act(async()=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(title,'审核后的跟进草稿');title.dispatchEvent(new Event('input',{bubbles:true}));});const save=[...document.querySelectorAll('button')].find(b=>b.textContent==='保存')!;await act(async()=>save.click());expect(mock.workspace.run).toHaveBeenCalledWith({type:'platform.assistant.saveDraft',payload:{title:'审核后的跟进草稿',content:'Reviewable model draft',orderId:''}});});
+it('saves a reviewed model response only after the user submits the draft form',async()=>{mock.workspace.run.mockResolvedValue({result:{id:'draft'}});mock.fetch.mockImplementation(async(url:string)=>response(url.endsWith('/status')?{configured:true,models:['test-model']}:{text:'Reviewable model draft',mode:'read_only',revision:1,sources:[]}));await mount();await question('Draft a follow up');await click('发送');expect(mock.workspace.run).not.toHaveBeenCalled();await click('保存草稿');const title=document.querySelector('input[aria-label="标题"]') as HTMLInputElement;await act(async()=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(title,'审核后的跟进草稿');title.dispatchEvent(new Event('input',{bubbles:true}));});const save=[...document.querySelectorAll('button')].find(b=>b.textContent==='保存')!;await act(async()=>save.click());expect(mock.workspace.run).toHaveBeenCalledWith({type:'platform.assistant.saveDraft',payload:{title:'审核后的跟进草稿',content:'Reviewable model draft',orderId:''}},{expectedRevision:1});});
 it('cancels a pending model call while retaining the original question',async()=>{let signal:AbortSignal|undefined;mock.fetch.mockImplementation((url:string,options:any)=>url.endsWith('/status')?Promise.resolve(response({configured:true,models:['test-model']})):new Promise((_,reject)=>{signal=options.signal;signal!.addEventListener('abort',()=>reject(Object.assign(new Error('aborted'),{name:'AbortError'})));}));await mount();const field=await question('Keep after cancellation');await click('发送');await click('停止生成');expect(signal?.aborted).toBe(true);expect(field.value).toBe('Keep after cancellation');expect(mock.workspace.run).not.toHaveBeenCalled();});
 it('shows the shared platform model without offering personal connection on the business Q&A page',async()=>{mock.fetch.mockImplementation(async()=>response({configured:true,models:['平台 ChatGPT 订阅 · gpt-6-luna'],mode:'read_only',subscription:{provider:'chatgpt',connected:true}}));await mount();expect(host.textContent).toContain('平台模型已连接');expect(host.textContent).not.toContain('gpt-6-luna');expect(host.textContent).not.toContain('连接我的 ChatGPT 账号');expect(mock.fetch).toHaveBeenCalledTimes(1);});
 it('sends with Enter, keeps Shift+Enter for a new line, and fills a suggested prompt',async()=>{mock.fetch.mockImplementation(async(url:string)=>response(url.endsWith('/status')?{configured:true,models:['test-model']}:{text:'Enter answer',mode:'read_only',revision:1,sources:[]}));await mount();await click('哪些订单交期临近，需要优先跟进？');const field=host.querySelector('textarea') as HTMLTextAreaElement;expect(field.value).toBe('哪些订单交期临近，需要优先跟进？');await act(async()=>{field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',shiftKey:true,bubbles:true}));});expect(mock.fetch.mock.calls.filter(([url])=>!String(url).endsWith('/status'))).toHaveLength(0);await act(async()=>{field.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));});expect(host.textContent).toContain('Enter answer');expect(mock.fetch.mock.calls.filter(([url])=>!String(url).endsWith('/status'))).toHaveLength(1);});
@@ -2153,5 +2153,199 @@ describe('W58 Track B: drawer attachment handoff, offline status banner, expande
     } finally {
       await act(async () => { setInterfaceLanguage('zh-CN'); });
     }
+  });
+});
+
+describe('W149 AssistantPage saveDraft expectedRevision locking', () => {
+  it('captures open-time revision (including 0), retains on failure retry, consumes stale revision, clears on workspace switch, and omits invalid revisions', async () => {
+    mock.workspace.workspace = { id: 'workspace', name: 'Test workspace', revision: 0 };
+    mock.workspace.isCurrent = () => true;
+    mock.fetch.mockImplementation(async (url: string) =>
+      response(url.endsWith('/status') ? { configured: true, models: ['test-model'] } : { text: 'Draft body', mode: 'read_only', revision: 0, sources: [] }),
+    );
+    await mount();
+    await question('Draft question');
+    await click('发送');
+    await click('保存草稿');
+    // Background bump to 4 while draft dialog stays open must keep open-time revision 0
+    mock.workspace.workspace = { id: 'workspace', name: 'Test workspace', revision: 4 };
+    await act(async () => root!.render(view()));
+    const setTitle = async (value: string) => {
+      const title = document.querySelector('input[aria-label="标题"]') as HTMLInputElement;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(title, value);
+        title.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    };
+    await setTitle('草稿一');
+    mock.workspace.run.mockRejectedValueOnce(new Error('保存冲突'));
+    await click('保存');
+    expect(mock.workspace.run).toHaveBeenLastCalledWith(
+      { type: 'platform.assistant.saveDraft', payload: { title: '草稿一', content: 'Draft body', orderId: '' } },
+      { expectedRevision: 0 },
+    );
+
+    // Retry reuses original 0; success without receipt revision consumes 0
+    mock.workspace.run.mockResolvedValueOnce({ result: { id: 'draft-1' } });
+    await click('保存');
+    expect(mock.workspace.run).toHaveBeenLastCalledWith(
+      { type: 'platform.assistant.saveDraft', payload: { title: '草稿一', content: 'Draft body', orderId: '' } },
+      { expectedRevision: 0 },
+    );
+
+    // Workspace switch clears monotonic/consumed refs; invalid revision (-2) stays single-arg
+    mock.workspace.workspace = { id: 'workspace-b', name: 'Other workspace', revision: -2 };
+    await act(async () => root!.render(view()));
+    mock.fetch.mockImplementation(async (url: string) =>
+      response(url.endsWith('/status') ? { configured: true, models: ['test-model'] } : { text: 'Other draft', mode: 'read_only', revision: 0, sources: [] }),
+    );
+    await question('Other question');
+    await click('发送');
+    await click('保存草稿');
+    await setTitle('无锁草稿');
+    mock.workspace.run.mockResolvedValueOnce({ result: { id: 'draft-2' } });
+    await click('保存');
+    expect(mock.workspace.run).toHaveBeenLastCalledWith(
+      { type: 'platform.assistant.saveDraft', payload: { title: '无锁草稿', content: 'Other draft', orderId: '' } },
+    );
+    expect(mock.workspace.run.mock.calls.at(-1)?.length).toBe(1);
+  });
+
+  it('W149-R3: hard-asserts shortcut decide, AgentProposalDialog receipt sync & consumed drop, A->B->A isolation, and user.id switch under fixed sessionKey', async () => {
+    const convId = 'c_w149_r3';
+    const mkLowProposal = (id: string) => ({
+      id,
+      state: 'pending',
+      owner: 'Test',
+      ownerId: 'actor',
+      createdAt: '2026-10-16T08:00:00Z',
+      summary: [`低风险提议 ${id}`],
+      command: { type: 'platform.assistant.saveDraft', payload: { title: id, content: 'c', orderId: '' } },
+    });
+    const prop1 = mkLowProposal('prop-r3-1');
+    const prop2 = mkLowProposal('prop-r3-2');
+    const prop3 = mkLowProposal('prop-r3-3');
+    const prop4 = mkLowProposal('prop-r3-4');
+    const task = {
+      id: 'task-w149-r3',
+      identityId: 'pa',
+      executor: 'platform',
+      conversationId: convId,
+      name: '待确认任务',
+      instructions: '执行草稿',
+      state: 'waiting_human',
+      version: 1,
+      questions: [],
+      waitingProposalIds: [prop1.id, prop2.id, prop3.id, prop4.id],
+      canControl: true,
+      createdAt: '2026-10-16T08:00:00Z',
+      updatedAt: '2026-10-16T08:00:00Z',
+    };
+    sessionStorage.setItem('mist.xiaozhu.conversation:actor:workspace', convId);
+    mock.workspace.state.agentProposals = [prop1, prop2, prop3, prop4];
+    mock.workspace.workspace = { id: 'workspace', name: 'Test workspace', revision: 0 };
+    mock.workspace.isCurrent = () => true;
+    mock.fetch.mockImplementation(async (url: string) =>
+      response(url.endsWith('/status') ? { configured: true, models: ['test-model'] } : { text: 'Draft body', mode: 'read_only', revision: 0, sources: [] }),
+    );
+    mock.api.mockImplementation(async (url: string) => {
+      if (url.includes('/agent-identities')) return { items: [{ id: 'pa', kind: 'personal', state: 'active' }] };
+      if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+      if (url.endsWith('/agent-tasks')) return { items: [task], nextCursor: null };
+      return { items: [], nextCursor: null };
+    });
+    await mount();
+
+    // 1) Shortcut inline decide on LOW_RISK prop1 sends { expectedRevision: 0 } and advances monotonic receipt to 5
+    const cards = () => [...host.querySelectorAll('.mist-xz-card')];
+    const cardBtn = (card: Element, label: string) => {
+      const btn = [...card.querySelectorAll('button')].find(b => b.textContent?.trim() === label) as HTMLButtonElement | undefined;
+      expect(btn, label).toBeTruthy();
+      return btn!;
+    };
+    const dialogBtn = (label: string) => {
+      const dlg = document.body.querySelector('[data-agent-proposal-dialog]')?.closest('[role="dialog"]');
+      expect(dlg).toBeTruthy();
+      const btn = [...dlg!.querySelectorAll('button')].find(b => b.textContent?.trim() === label) as HTMLButtonElement | undefined;
+      expect(btn, label).toBeTruthy();
+      return btn!;
+    };
+
+    mock.workspace.run.mockResolvedValueOnce({ revision: 5, result: {} });
+    await act(async () => cardBtn(cards()[0], '确认执行').click());
+    expect(mock.workspace.run).toHaveBeenLastCalledWith(
+      { type: 'agent.proposal.confirm', payload: { id: prop1.id } },
+      { expectedRevision: 0 },
+    );
+
+    // 2) Open AgentProposalDialog for prop2 -> sends monotonic 5; resolve undefined (consumed 5) -> parent drops controlled revision to undefined
+    await act(async () => cardBtn(cards()[1], '查看并确认').click());
+    mock.workspace.run.mockResolvedValueOnce(undefined);
+    await act(async () => dialogBtn('确认执行').click());
+    expect(mock.workspace.run).toHaveBeenLastCalledWith(
+      { type: 'agent.proposal.confirm', payload: { id: prop2.id } },
+      { expectedRevision: 5 },
+    );
+
+    // 3) Open AgentProposalDialog for prop3 while workspace.revision is still stale 5 -> MUST NOT send stale 5!
+    await act(async () => cardBtn(cards()[2], '查看并确认').click());
+    mock.workspace.run.mockResolvedValueOnce(undefined);
+    await act(async () => dialogBtn('确认执行').click());
+    expect(mock.workspace.run).toHaveBeenLastCalledWith(
+      { type: 'agent.proposal.confirm', payload: { id: prop3.id } },
+      undefined,
+    );
+
+    // 4) A -> B -> A in-flight shortcut decide does not leak revision 99 back into A
+    mock.workspace.workspace = { id: 'workspace', name: 'Test workspace', revision: 6 };
+    await act(async () => root!.render(view()));
+    let resolveStale!: (v: unknown) => void;
+    mock.workspace.run.mockImplementationOnce(() => new Promise(r => { resolveStale = r; }));
+    await act(async () => cardBtn(cards()[3], '确认执行').click());
+    expect(mock.workspace.run).toHaveBeenLastCalledWith(
+      { type: 'agent.proposal.confirm', payload: { id: prop4.id } },
+      { expectedRevision: 6 },
+    );
+    mock.workspace.workspace = { id: 'workspace-b', name: 'B', revision: 1 };
+    await act(async () => root!.render(view()));
+    mock.workspace.workspace = { id: 'workspace', name: 'Test workspace', revision: 6 };
+    await act(async () => root!.render(view()));
+    await act(async () => { resolveStale({ revision: 99, result: {} }); });
+
+    // Open draft editor -> submit uses 6 (NOT leaked 99 from discarded A->B->A request)
+    const openDraftBtn = [...document.body.querySelectorAll('button')].find(b => b.textContent?.trim() === '草稿' || b.getAttribute('aria-label') === '草稿') as HTMLButtonElement | undefined;
+    expect(openDraftBtn).toBeTruthy();
+    await act(async () => openDraftBtn!.click());
+    const newDraftBtn = [...document.body.querySelectorAll('button')].find(b => b.textContent?.trim() === '新建草稿') as HTMLButtonElement | undefined;
+    expect(newDraftBtn).toBeTruthy();
+    await act(async () => newDraftBtn!.click());
+    const titleInput = document.body.querySelector('input[aria-label="标题"]') as HTMLInputElement;
+    const contentInput = document.body.querySelector('textarea[aria-label="草稿内容"]') as HTMLTextAreaElement;
+    expect(titleInput).toBeTruthy();
+    expect(contentInput).toBeTruthy();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(titleInput, 'A草稿');
+      titleInput.dispatchEvent(new Event('input', { bubbles: true }));
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(contentInput, 'A正文');
+      contentInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    mock.workspace.run.mockResolvedValueOnce({ result: { id: 'd-ok' } });
+    await click('保存');
+    expect(mock.workspace.run).toHaveBeenLastCalledWith(
+      { type: 'platform.assistant.saveDraft', payload: { title: 'A草稿', content: 'A正文', orderId: '' } },
+      { expectedRevision: 6 },
+    );
+
+    // 5) Fixed sessionKey + switching session.user?.id closes open draft dialog immediately
+    const openDraftBtn2 = [...document.body.querySelectorAll('button')].find(b => b.textContent?.trim() === '草稿' || b.getAttribute('aria-label') === '草稿') as HTMLButtonElement | undefined;
+    expect(openDraftBtn2).toBeTruthy();
+    await act(async () => openDraftBtn2!.click());
+    const newDraftBtn2 = [...document.body.querySelectorAll('button')].find(b => b.textContent?.trim() === '新建草稿') as HTMLButtonElement | undefined;
+    expect(newDraftBtn2).toBeTruthy();
+    await act(async () => newDraftBtn2!.click());
+    expect(document.body.querySelector('input[aria-label="标题"]')).toBeTruthy();
+    mock.userId = 'actor-switched';
+    await act(async () => root!.render(view()));
+    expect(document.body.querySelector('input[aria-label="标题"]')).toBeNull();
   });
 });

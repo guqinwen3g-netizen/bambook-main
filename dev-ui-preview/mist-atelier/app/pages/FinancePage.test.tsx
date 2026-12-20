@@ -10,7 +10,7 @@ import {platformBusinessDate} from '../../../../server/src/shared/mistPlatform';
 import {Nav} from '../nav';
 const store=vi.hoisted(()=>({value:null as any}));
 vi.mock('../runtime/workspace',()=>({useMistWorkspace:()=>store.value}));
-vi.mock('../runtime/auth', () => { const useMistSession = ()=>({hasPermission:(p:string)=>store.value?.canWrite!==false&&!store.value?.denied?.has(p)}); return { useMistSession, useOptionalMistSession: useMistSession }; });
+vi.mock('../runtime/auth', () => { const useMistSession = ()=>({sessionKey:store.value?.sessionKey??'fin-session',user:{id:store.value?.userId??'finance'},hasPermission:(p:string)=>store.value?.canWrite!==false&&!store.value?.denied?.has(p)}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 import {FinancePage,parseMistReceiptCsv,financeAllocationAmount} from './FinancePage';
 import {fmt} from '../data';
 import {MistPresentedErrorContext} from '../runtime/errorPresentation';
@@ -896,4 +896,130 @@ it('W104: sorts full receipt and invoice lists before pagination and uses mutex 
   await act(async () => getByRole(invTable(), 'columnheader', { name: '票面金额' }).click());
   expect(invRows()[0].textContent).toContain('INV-MAX-22');
   expect(invRows()[0].textContent).toContain('888,888.00');
+});
+
+it('W149: locks open-time expectedRevision (including 0) for dialogs, retains on failure retry, advances via receipt, consumes stale revisions, and omits invalid revisions', async () => {
+  const run = store.value.run;
+  store.value.workspace = { id: 'space-a', ownerId: 'owner-a', revision: 0 };
+  render();
+
+  // 1) Open receipt drawer at revision 0; background bump to 5 ignored while open
+  await click('登记到账');
+  store.value.workspace = { id: 'space-a', ownerId: 'owner-a', revision: 5 };
+  render();
+  input('付款方', '测试付款方');
+  input('到账金额', '100');
+  run.mockRejectedValueOnce(new Error('临时错误'));
+  await click('保存收款');
+  expect(run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'finance.importReceipts' }),
+    { expectedRevision: 0 },
+  );
+
+  // 2) Failure retains drawer and original revision 0 on retry; receipt advances monotonic revision to 6
+  run.mockResolvedValueOnce({ requestId: 'req-1', revision: 6, result: { imported: 0 } });
+  await click('保存收款');
+  expect(run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'finance.importReceipts' }),
+    { expectedRevision: 0 },
+  );
+
+  // 3) Inline confirm uses live monotonic revision 6 even while prop is 5; missing receipt revision consumes 6
+  await act(async () => getByRole(host, 'radio', { name: /INV-EUR/ }).click());
+  run.mockResolvedValueOnce({ requestId: 'req-2', result: {} });
+  await click('确认核销');
+  expect(run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'finance.reconcile' }),
+    { expectedRevision: 6 },
+  );
+
+  // 4) Stale revision 6 omitted; strictly greater 7 clears consumed and sends 7
+  store.value.workspace = { id: 'space-a', ownerId: 'owner-a', revision: 6 };
+  render();
+  run.mockResolvedValueOnce({ requestId: 'req-3', result: {} });
+  await click('确认核销');
+  expect(run.mock.calls.at(-1)?.length).toBe(1);
+
+  store.value.workspace = { id: 'space-a', ownerId: 'owner-a', revision: 7 };
+  render();
+  run.mockResolvedValueOnce({ requestId: 'req-4', result: {} });
+  await click('确认核销');
+  expect(run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'finance.reconcile' }),
+    { expectedRevision: 7 },
+  );
+
+  // 5) Scope switch clears consumed/monotonic refs; invalid revision (-1) stays single-arg
+  store.value.workspace = { id: 'space-b', ownerId: 'owner-b', revision: -1 };
+  render();
+  await act(async () => getByRole(host, 'radio', { name: /INV-EUR/ }).click());
+  run.mockResolvedValueOnce({ requestId: 'req-5', result: {} });
+  await click('确认核销');
+  expect(run.mock.calls.at(-1)?.length).toBe(1);
+});
+
+it('W149-R2: isolates A->B->A in-flight execute, closes drawer on session switch, works under StrictMode, and recaptures previewInvoice on direct invoice switch', async () => {
+  const renderStrict = () => act(() => root.render(
+    <React.StrictMode>
+      <MistRoot><ToastProvider><Nav.Provider value={{ route, go, theme: 'light', toggleTheme: vi.fn(), openAI: vi.fn(), openPalette: vi.fn() }}><FinancePage /></Nav.Provider></ToastProvider></MistRoot>
+    </React.StrictMode>,
+  ));
+  store.value.workspace = { id: 'space-a', ownerId: 'owner-a', revision: 2 };
+  store.value.sessionKey = 'sess-1';
+  store.value.state.invoices.push({
+    ...store.value.state.invoices[0],
+    id: 'invoice-b',
+    code: 'INV-B',
+    financeStatus: 'pending',
+    open: 0,
+  });
+  store.value.state.invoices[0].financeStatus = 'pending';
+  store.value.state.invoices[0].open = 0;
+
+  // 1) StrictMode + session switch closes open receipt drawer
+  renderStrict();
+  await click('登记到账');
+  expect(document.body.querySelector('input[aria-label="付款方"]')).toBeTruthy();
+  store.value.sessionKey = 'sess-2';
+  renderStrict();
+  expect(document.body.querySelector('input[aria-label="付款方"]')).toBeNull();
+
+  // 2) A -> B -> A in-flight execute does not pollute revision or close new dialog
+  let resolveOld!: (v: any) => void;
+  store.value.run.mockImplementationOnce(() => new Promise(r => { resolveOld = r; }));
+  store.value.workspace = { id: 'space-a', ownerId: 'owner-a', revision: 4 };
+  renderStrict();
+  await click('登记到账');
+  input('付款方', '旧会话付款方');
+  input('到账金额', '80');
+  await click('保存收款');
+  store.value.workspace = { id: 'space-b', ownerId: 'owner-b', revision: 1 };
+  renderStrict();
+  store.value.workspace = { id: 'space-a', ownerId: 'owner-a', revision: 4 };
+  renderStrict();
+  await act(async () => { resolveOld({ requestId: 'old-a', revision: 99, result: { imported: 1 } }); });
+  // Next open captures 4 (NOT leaked 99 from discarded A->B->A request)
+  await click('登记到账');
+  input('付款方', '新会话付款方');
+  input('到账金额', '50');
+  store.value.run.mockResolvedValueOnce({ requestId: 'new-a', revision: 5, result: { imported: 0 } });
+  await click('保存收款');
+  expect(store.value.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'finance.importReceipts' }),
+    { expectedRevision: 4 },
+  );
+
+  // 3) previewInvoice direct route switch (invoice -> invoice-b) recaptures opening revision
+  route = { view: 'payment-vouchers', id: 'invoice' };
+  store.value.workspace = { id: 'space-a', ownerId: 'owner-a', revision: 10 };
+  renderStrict();
+  route = { view: 'payment-vouchers', id: 'invoice-b' };
+  store.value.workspace = { id: 'space-a', ownerId: 'owner-a', revision: 15 };
+  renderStrict();
+  store.value.run.mockResolvedValueOnce({ requestId: 'inv-confirm', revision: 16, result: {} });
+  await click('确认应收');
+  expect(store.value.run).toHaveBeenLastCalledWith(
+    { type: 'finance.receivable.confirm', payload: { invoiceId: 'invoice-b' } },
+    { expectedRevision: 15 },
+  );
 });
