@@ -226,3 +226,29 @@ it('W127: renders state.contacts (role, tone) and market.relations.contacts (rol
   expect(enRelRegion.textContent).not.toContain('Additional information');
   expect(enRelRegion.textContent).not.toMatch(/[\u4e00-\u9fff]/);
 });
+
+it('W130: preserves dynamic operator names in AgentAuditHistory select under en-US while translating All operators', async () => {
+  seam.api.mockResolvedValue({
+    items: [entry('op-1', '订单管理', 'u-1'), entry('op-2', '采购管理', 'u-2')],
+    nextCursor: null,
+    canReadCompany: true,
+  });
+  await act(async () => {
+    setInterfaceLanguage('en-US');
+    await ensureEnglishCatalogue();
+  });
+  try {
+    act(paint); await flush();
+    const scopeSelect = getByRole(host, 'combobox', { name: 'Activity scope' }) as HTMLSelectElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(scopeSelect, 'company');
+      scopeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flush();
+    const personSelect = getByRole(host, 'combobox', { name: 'Handled by' }) as HTMLSelectElement;
+    expect([...personSelect.options].map(o => o.textContent)).toEqual(['All operators', '订单管理', '采购管理']);
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
+});

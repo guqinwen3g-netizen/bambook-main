@@ -347,7 +347,7 @@ export function ProductionPage() {
       if (productionRiskText(item)) domainRiskCount++;
     }
     const domainOrders = domain === 'fabric' ? prodIndex.fabricOrders : prodIndex.garmentOrders;
-    const domainOrderOptions = [{ value: 'all', label: '全部' }, ...domainOrders.map(order => ({ value: order.id, label: order.code }))];
+    const domainOrderOptions = [{ value: 'all', label: '全部' }, ...domainOrders.map(order => ({ value: order.id, label: order.code, preserveLabel: true }))];
     return { domainItems, units, unreleased, nokCount, activeCount, domainRiskCount, domainOrderOptions };
   }, [prodIndex, domain]);
   const draftDirty = Boolean(selected && canPlan && draftInitialSnapshot !== null && stableJson(draft) !== draftInitialSnapshot);

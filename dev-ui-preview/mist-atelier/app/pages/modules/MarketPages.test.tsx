@@ -340,4 +340,51 @@ describe('quotation editor source concurrency',()=>{
    localStorage.removeItem('bambook.device.locale');
   }
  });
+ it('W130: preserves dynamic supplierId and versionId labels in ProductsPage editors under en-US while translating static options',async()=>{
+  const state=bridge.current.state;
+  state.market.suppliers=[
+   {id:'sup-live',code:'SL',name:'订单管理',type:'面料',country:'CN',address:'',capabilities:'',capacity:10,capacityUnit:'米',leadDays:7,status:'active',blockReason:'',contacts:[],fileIds:[],note:'',createdAt:'',updatedAt:''},
+   {id:'sup-svc',code:'SV',name:'采购管理',type:'服务商',country:'CN',address:'',capabilities:'',capacity:0,capacityUnit:'',leadDays:7,status:'active',blockReason:'',contacts:[],fileIds:[],note:'',createdAt:'',updatedAt:''},
+  ];
+  state.market.products=[{...state.market.products[0],supplierId:'sup-svc'}];
+  state.devs=[{id:'dev-1',code:'DEV-1',name:'测试开发'}];
+  state.versions=[{id:'ver-1',devId:'dev-1',label:'待审批',factory:'订单管理',qc:{result:'pass'},qcDecision:null}];
+  await act(async()=>{setInterfaceLanguage('en-US');await ensureEnglishCatalogue();});
+  try{
+   await mount('products');
+   // 1) 编辑数字档案：supplierId 保留当前服务商原名 + 翻译静态 "未指定" 与 "原供应商" 模板
+   const row=[...host.querySelectorAll<HTMLElement>('[role="row"][tabindex]')][0];
+   expect(row).toBeTruthy();
+   await act(async()=>row.click());
+   await click('Edit');
+   const supplierSelect=[...host.querySelectorAll('select')].find(el=>el.getAttribute('aria-label')==='Vendor') as HTMLSelectElement;
+   if(supplierSelect){
+    expect([...supplierSelect.options].map(o=>o.textContent)).toEqual([
+     'Not specified',
+     '订单管理',
+     '采购管理 · Original supplier (Service providers cannot supply production goods or processing)',
+    ]);
+   }else{
+    await click('Next');
+    const stepSelect=host.querySelector('select[aria-label="Vendor"]') as HTMLSelectElement;
+    expect(stepSelect).toBeTruthy();
+    expect([...stepSelect.options].map(o=>o.textContent)).toEqual([
+     'Not specified',
+     '订单管理',
+     '采购管理 · Original supplier (Service providers cannot supply production goods or processing)',
+    ]);
+   }
+   await act(async()=>root!.unmount());root=undefined;host.remove();
+
+   // 2) 从开发版本建档：versionId 保留动态 dev/label/factory 原名
+   await mount('products');
+   await click('Create from development version');
+   const versionSelect=document.body.querySelector('select') as HTMLSelectElement;
+   expect(versionSelect).toBeTruthy();
+   expect([...versionSelect.options].map(o=>o.textContent)).toEqual(['DEV-1 / 待审批 / 订单管理']);
+  }finally{
+   act(()=>{setInterfaceLanguage('zh-CN');});
+   localStorage.removeItem('bambook.device.locale');
+  }
+ });
 });

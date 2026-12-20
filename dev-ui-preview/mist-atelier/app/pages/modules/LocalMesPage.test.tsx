@@ -155,3 +155,22 @@ it('W107: paginates local MES processing records at 20/page with filter reset an
  expect(host.textContent).toContain('1 / 2');
  expect(rowsOf()).toHaveLength(20);
 });
+
+it('W130: preserves dynamic processor names in en-US while translating All Processors option', async () => {
+ state.workspace.state.fulfillment.purchases.push(
+  contract('w130-a', 100, 50, { domain: 'garment', supplier: '订单管理', due: '2026-11-01' }),
+  contract('w130-b', 100, 50, { domain: 'garment', supplier: '采购管理', due: '2026-12-01' }),
+ );
+ await act(async () => { setInterfaceLanguage('en-US'); await ensureEnglishCatalogue(); });
+ try {
+  render();
+  const trigger = [...host.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="menu"]')].find(b => b.textContent?.includes('Processor'));
+  expect(trigger).toBeTruthy();
+  await act(async () => trigger!.click());
+  const items = [...document.body.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].map(el => el.textContent?.trim());
+  expect(items).toEqual(['All Processors', '订单管理', '采购管理']);
+ } finally {
+  act(() => { setInterfaceLanguage('zh-CN'); });
+  localStorage.removeItem('bambook.device.locale');
+ }
+});

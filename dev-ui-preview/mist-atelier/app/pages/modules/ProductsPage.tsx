@@ -49,7 +49,11 @@ function productSupplierOptions(suppliers: MarketSupplier[], currentId?: string)
   const day = supplierBusinessDay(businessNow());
   return suppliers.filter(s => s.id === currentId || !productionSupplierUnavailableReason(s, day)).map(s => {
     const reason = productionSupplierUnavailableReason(s, day);
-    return { value: s.id, label: reason ? `${s.name} · 原供应商（${reason}）` : s.name };
+    return {
+      value: s.id,
+      label: reason ? ui`${s.name} · 原供应商（${uiText(reason)}）` : s.name,
+      preserveLabel: true,
+    };
   });
 }
 
@@ -147,7 +151,7 @@ export function ProductPage() {
     title: '从开发版本建档',
     initialValues: { versionId: versions[0]?.id || '', sku: '', name: '' },
     fields: [
-      marketField('versionId', '准确开发版本', { type: 'select', required: true, options: versions.map(v => ({ value: v.id, label: `${w.state?.devs.find(d => d.id === v.devId)?.code} / ${v.label} / ${v.factory}` })) }),
+      marketField('versionId', '准确开发版本', { type: 'select', required: true, options: versions.map(v => ({ value: v.id, label: `${w.state?.devs.find(d => d.id === v.devId)?.code} / ${v.label} / ${v.factory}`, preserveLabel: true })) }),
       marketField('sku', '公司产品编码', { required: true }),
       marketField('name', '产品名称', { required: true }),
     ],

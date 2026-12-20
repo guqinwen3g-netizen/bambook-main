@@ -140,6 +140,7 @@ function DevListTabPage({tab}:{tab:DevelopmentListTab}){
     const options=list.filter(item=>!!item.id).map(item=>({
       value:item.id,
       label: mapNumber(nameCounts, item.name) > 1 ? `${item.name} · ${item.id}` : item.name,
+      preserveLabel: true,
     }));
     return{customerById:byId,customerIdByUniqueName:uniqueByName,customerOptions:options};
   },[state?.customers,state?.customers?.length]);
@@ -246,7 +247,7 @@ function DevListTabPage({tab}:{tab:DevelopmentListTab}){
     {state&&domain&&mode!=='board'&&<Pipeline<StageFilter> value={stage} onChange={chooseStage} items={[{value:-1,label:'全部',count:scoped.length,color:'var(--mist-ink-2)'},...STAGES.map((label,index)=>({value:index,label,count:stageCounts[index],color:STAGE_COLORS[index]})),{value:'draft',label:'草稿',count:draftRows.length,color:'var(--mist-ink-3)'}]} />}
     <Toolbar right={domain&&!drafting?<Segmented ariaLabel={uiText("视图")} value={mode} onChange={value=>setMode(value as 'list'|'board')} options={[{value:'list',icon:List,ariaLabel:'列表视图',guideKey:'development.view.list',guideLabel:uiText('列表视图')},{value:'board',icon:Columns3,ariaLabel:'看板视图',guideKey:'development.view.board',guideLabel:uiText('看板视图')}]} />:undefined}>
       <span data-ai-guide="development.search" data-ai-guide-label={uiText("搜索开发案")} style={{ display: 'inline-flex', minWidth: 0, maxWidth: '100%' }}><SearchField value={q} onChange={setQ} placeholder={uiText(tab==='sourcing'?'面料需求、编号或答复':drafting?'草稿名称、客户款号或客户':'名称、客户款式或编号')} /></span>
-      {!drafting&&<Dropdown label={uiText("负责人")} value={owner} onChange={setOwner} options={[{value:'all',label:'全部'},...owners.map(([id,name])=>({value:id,label:(ownerNameCounts.get(name)||0)>1?`${name} · ${id}`:name}))]} />}
+      {!drafting&&<Dropdown label={uiText("负责人")} value={owner} onChange={setOwner} options={[{value:'all',label:'全部'},...owners.map(([id,name])=>({value:id,label:(ownerNameCounts.get(name)||0)>1?`${name} · ${id}`:name,preserveLabel:true}))]} />}
       {domain&&<Dropdown label={uiText("客户")} value={customer} onChange={setCustomer} options={[{value:'all',label:'全部客户'},...customerOptions]} />}
       {domain&&<Dropdown label={uiText("发起方")} value={initiator} onChange={setInitiator} options={[{value:'all',label:'全部'},{value:'customer',label:'客户要求'},{value:'internal',label:'内部需求'}]} />}
       {domain&&<Dropdown label={uiText(domain==='fabric'?'面料分类':'品类')} value={category} onChange={setCategory} options={[{value:'all',label:'全部'},...categories.map(name=>({value:name,label:name}))]} />}

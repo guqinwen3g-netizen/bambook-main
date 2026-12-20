@@ -1159,7 +1159,7 @@ export function ShipmentsPage() {
       const c = shipmentIndex.customerById.get(customerFilter);
       if (c) map.set(c.id, c.name);
     }
-    return [{ value: 'all', label: '全部客户' }, ...[...map.entries()].sort((a, b) => a[1].localeCompare(b[1])).map(([value, label]) => ({ value, label }))];
+    return [{ value: 'all', label: '全部客户' }, ...[...map.entries()].sort((a, b) => a[1].localeCompare(b[1])).map(([value, label]) => ({ value, label, preserveLabel: true }))];
   }, [domainRows, customerFilter, shipmentIndex.customerById]);
   const factoryOptions = React.useMemo(() => {
     const names = new Set<string>();
@@ -1167,7 +1167,7 @@ export function ShipmentsPage() {
       const derived = shipmentIndex.shipmentDerivedById.get(s.id);
       if (derived) for (const f of derived.factories) names.add(f);
     }
-    return [{ value: 'all', label: '全部工厂' }, ...[...names].sort().map(name => ({ value: name, label: name }))];
+    return [{ value: 'all', label: '全部工厂' }, ...[...names].sort().map(name => ({ value: name, label: name, preserveLabel: true }))];
   }, [domainRows, shipmentIndex.shipmentDerivedById]);
   const domainPlansCount = shipmentIndex.domainPlansCount[domain];
   const needle = query.trim().toLowerCase();

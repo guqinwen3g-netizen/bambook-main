@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import React,{act} from 'react';import {createRoot,type Root} from 'react-dom/client';import {beforeEach,afterEach,it,expect,vi} from 'vitest';import {getByRole,getByLabelText,queryByRole,getByText,getAllByRole} from '@testing-library/dom';
 import {MistRoot} from '../../../../components/mist';
+import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../services/interfaceLanguage';
 const seam=vi.hoisted(()=>({api:vi.fn(),copy:vi.fn(),identity:'A',userId:'finance'}));
 vi.mock('../runtime/auth',()=>({useMistSession:()=>({sessionKey:seam.identity,user:{id:seam.userId}})}));
 vi.mock('../runtime/workspace',()=>({useMistWorkspace:()=>({workspace:{id:'workspace'}}),mistApiRequest:(...args:any[])=>seam.api(...args)}));
@@ -95,4 +96,19 @@ it('exposes accessible Switch ariaLabel when configuring and protects one-time c
   await act(async()=>getByRole(document.body,'button',{name:'确认关闭'}).click());
   expect(queryByRole(document.body,'dialog',{name:'长期Agent凭据'})).toBeNull();
   expect(document.body.innerHTML).not.toContain('secret-guard-key');
+});
+
+it('W130: preserves dynamic owner names in AgentIdentities select under en-US while translating placeholder',async()=>{
+  seam.userId='admin';
+  seam.api.mockResolvedValue({...page(false),owners:[{id:'u-1',name:'订单管理'},{id:'u-2',name:'采购管理'}]});
+  await act(async()=>{setInterfaceLanguage('en-US');await ensureEnglishCatalogue();});
+  try{
+    act(()=>paint(true));await flush();
+    await act(async()=>getByRole(host,'button',{name:'New Agent identity'}).click());
+    const ownerSelect=getByLabelText(document.body,'Responsible person',{selector:'select'}) as HTMLSelectElement;
+    expect([...ownerSelect.options].map(o=>o.textContent)).toEqual(['Please select','订单管理','采购管理']);
+  }finally{
+    act(()=>{setInterfaceLanguage('zh-CN');});
+    localStorage.removeItem('bambook.device.locale');
+  }
 });

@@ -6,7 +6,7 @@ import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {getAllByRole,getByRole,queryByRole,getByText,getAllByText,queryByText} from '@testing-library/dom';
 import {Button,Card,MistRoot,ToastProvider,type Column} from '../../../../../components/mist';
 import {readDevice,writeDevice} from '../../runtime/devicePreferences';
-import {ensureEnglishCatalogue} from '../../../../../services/interfaceLanguage';
+import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
 import {MistPresentedErrorContext} from '../../runtime/errorPresentation';
 import {ModuleWorkbench,buildModuleXlsxFile,ModuleEditorDialog,ModuleEditorPage,moduleEditorSections,moduleVisibleFields,type ModuleEditorSpec} from './ModuleWorkbench';
 
@@ -557,5 +557,46 @@ describe('ModuleWorkbench validation vs save error titles',()=>{
   expect(host.textContent).toContain('2 / 3');
   await renderWith('filter-b');
   expect(host.textContent).toContain('1 / 3');
+ });
+
+ it('W130: passes preserveLabel through ModuleField select options in dialog and page editors under en-US',async()=>{
+  const original=readDevice('locale');
+  await act(async()=>{setInterfaceLanguage('en-US');await ensureEnglishCatalogue();});
+  try{
+   const dynamicOptions=[
+    {value:'',label:'未指定'},
+    {value:'all',label:'全部'},
+    {value:'dyn-1',label:'订单管理',preserveLabel:true},
+    {value:'dyn-2',label:'采购管理',preserveLabel:true},
+   ];
+   const dialogSpec:ModuleEditorSpec={
+    title:'新建数字档案',submitLabel:'保存',submit:vi.fn(),
+    fields:[{key:'supplierId',label:'供应商',type:'select',options:dynamicOptions}],
+    initialValues:{supplierId:'dyn-1'},
+   };
+   host=document.createElement('div');document.body.append(host);root=createRoot(host);
+   await act(async()=>root!.render(<MistRoot><ToastProvider><ModuleEditorDialog spec={dialogSpec} onClose={vi.fn()}/></ToastProvider></MistRoot>));
+   const dialogSelect=document.body.querySelector('select') as HTMLSelectElement;
+   expect([...dialogSelect.options].map(o=>o.textContent)).toEqual(['Not specified','All','订单管理','采购管理']);
+   expect(document.body.querySelector('.mist-select-value')?.textContent).toBe('订单管理');
+
+   const pageSpec:ModuleEditorSpec={
+    title:'新建数字档案',submitLabel:'保存',submit:vi.fn(),
+    fields:[
+     {key:'supplierId',label:'供应商',type:'select',options:dynamicOptions},
+     {key:'sku',label:'公司产品编码'},
+     {key:'name',label:'名称'},
+     {key:'note',label:'备注'},
+    ],
+    initialValues:{supplierId:'dyn-2',sku:'SKU-1',name:'测试',note:''},
+   };
+   await act(async()=>root!.render(<MistRoot><ToastProvider><ModuleEditorPage spec={pageSpec} onClose={vi.fn()}/></ToastProvider></MistRoot>));
+   const pageSelect=host.querySelector('select') as HTMLSelectElement;
+   expect([...pageSelect.options].map(o=>o.textContent)).toEqual(['Not specified','All','订单管理','采购管理']);
+   expect(host.querySelector('.mist-select-value')?.textContent).toBe('采购管理');
+  }finally{
+   act(()=>{setInterfaceLanguage('zh-CN');writeDevice('locale',original);});
+   localStorage.removeItem('bambook.device.locale');
+  }
  });
 });
