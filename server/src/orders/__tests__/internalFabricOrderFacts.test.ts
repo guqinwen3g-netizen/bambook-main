@@ -42,8 +42,16 @@ describe('internal header persistence uses real schema facts', () => {
     expect(await normalizeInternalOrderInput({}, actor, { contactPhone: '123' }, { orderPurpose: null })).toEqual({});
   });
   it('uses actual organizational identities without an external customer or PO', async () => {
-    const result = await normalizeInternalOrderInput(db(), actor, { type: 'Fabric', orderPurpose: 'internal_fabric_supply', internalPurpose: ' PP 与正式成衣供料 ', internalDemandTeamId: 'demand', internalReceiverId: 'receiver' });
+    const storage = db();
+    const result = await normalizeInternalOrderInput(storage, actor, { type: 'Fabric', orderPurpose: 'internal_fabric_supply', internalPurpose: ' PP 与正式成衣供料 ', internalDemandTeamId: 'demand', internalReceiverId: 'receiver' });
     expect(result).toEqual({ orderPurpose: 'internal_fabric_supply', internalPurpose: 'PP 与正式成衣供料', internalDemandTeamId: 'demand', internalReceiverId: 'receiver', customer: '实际成衣组', customerRelationId: null, poNumber: null });
+    expect(storage.teamMember.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        userId: actor.userId,
+        leftAt: null,
+        team: { status: 'active', deletedAt: null },
+      }),
+    }));
   });
   it('requires actual creator domain and a current receiver member', async () => {
     const denied = db(); denied.teamMember.findMany.mockResolvedValue([]);
@@ -84,7 +92,15 @@ describe('internal header persistence uses real schema facts', () => {
     // 需求团队归属其他公司 → 拒绝
     await expect(runWithCompanyContext(COMPANY_A, () => normalizeInternalOrderInput(makeTenantDb('dept-f', 'dept-g', COMPANY_B), companyActor, input))).rejects.toMatchObject({ code: 'CONFLICT' });
     // 本公司 UserRole 完整匹配 → 通过
-    await expect(runWithCompanyContext(COMPANY_A, () => normalizeInternalOrderInput(makeTenantDb('dept-f', 'dept-g'), companyActor, input)))
+    const okTenantDb = makeTenantDb('dept-f', 'dept-g');
+    await expect(runWithCompanyContext(COMPANY_A, () => normalizeInternalOrderInput(okTenantDb, companyActor, input)))
       .resolves.toMatchObject({ orderPurpose: 'internal_fabric_supply', internalDemandTeamId: 'demand', internalReceiverId: 'receiver' });
+    expect(okTenantDb.teamMember.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        userId: companyActor.userId,
+        leftAt: null,
+        team: { status: 'active', deletedAt: null, department: { companyId: COMPANY_A } },
+      }),
+    }));
   });
 });

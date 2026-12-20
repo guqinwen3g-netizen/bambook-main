@@ -1263,4 +1263,88 @@ describe('W142 Pack C: HR team PATCH / DELETE / dissolve optimistic locking', ()
     expect(failRes.body.ok).toBe(false);
     expect(failRes.body.error).toBe('INTERNAL_ERROR');
   });
+
+  it('W164 P2-1: normalizes blank/padded team descriptions in POST/PATCH and filters active teams in GET /hr/teams/:id/overview', async () => {
+    const updatedAt = new Date('2026-12-20T00:00:00.000Z');
+    const prisma: any = {
+      department: {
+        findUnique: vi.fn().mockResolvedValue({ id: 'd1', parentId: 'root', status: 'active' }),
+        findFirst: vi.fn().mockResolvedValue({ id: 'd1', parentId: 'root', status: 'active' }),
+      },
+      team: {
+        create: vi.fn(async ({ data }: any) => ({ ...data, status: 'active', updatedAt })),
+        findFirst: vi.fn().mockResolvedValue({ id: 't1', name: 'Team 1', description: null, status: 'active', deletedAt: null, updatedAt }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      auditLog: { create: vi.fn(async ({ data }: any) => data) },
+    };
+    const app = makeApp(prisma);
+    const owner = ownerToken(TEST_COMPANY_ID);
+
+    // POST normalizes whitespace-only description to null and trims surrounding whitespace.
+    for (const rawDesc of ['', '   \t\n ', null]) {
+      const res = await request(app)
+        .post('/hr/teams')
+        .set('Authorization', `Bearer ${owner}`)
+        .send({ name: 'Team Blank', description: rawDesc, departmentId: 'd1' });
+      expect(res.status).toBe(200);
+      expect(prisma.team.create).toHaveBeenLastCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ name: 'Team Blank', description: null }),
+      }));
+    }
+    const postTrimRes = await request(app)
+      .post('/hr/teams')
+      .set('Authorization', `Bearer ${owner}`)
+      .send({ name: 'Team Trim', description: '  小组说明  ', departmentId: 'd1' });
+    expect(postTrimRes.status).toBe(200);
+    expect(prisma.team.create).toHaveBeenLastCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ name: 'Team Trim', description: '小组说明' }),
+    }));
+
+    // PATCH normalizes whitespace-only description to null, trims surrounding whitespace, and omits when undefined.
+    const patchBlank = await request(app)
+      .patch('/hr/teams/t1')
+      .set('Authorization', `Bearer ${owner}`)
+      .send({ description: '   ' });
+    expect(patchBlank.status).toBe(200);
+    expect(prisma.team.updateMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ description: null }),
+    }));
+
+    const patchNull = await request(app)
+      .patch('/hr/teams/t1')
+      .set('Authorization', `Bearer ${owner}`)
+      .send({ description: null });
+    expect(patchNull.status).toBe(200);
+    expect(prisma.team.updateMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ description: null }),
+    }));
+
+    const patchTrim = await request(app)
+      .patch('/hr/teams/t1')
+      .set('Authorization', `Bearer ${owner}`)
+      .send({ description: '  新说明  ' });
+    expect(patchTrim.status).toBe(200);
+    expect(prisma.team.updateMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ description: '新说明' }),
+    }));
+
+    const patchOmit = await request(app)
+      .patch('/hr/teams/t1')
+      .set('Authorization', `Bearer ${owner}`)
+      .send({ name: 'Renamed' });
+    expect(patchOmit.status).toBe(200);
+    const omitData = prisma.team.updateMany.mock.calls[prisma.team.updateMany.mock.calls.length - 1][0].data;
+    expect('description' in omitData).toBe(false);
+
+    // GET /hr/teams/:id/overview filters status: 'active' and deletedAt: null.
+    prisma.team.findFirst.mockResolvedValueOnce(null);
+    const overviewRes = await request(app)
+      .get('/hr/teams/t-inactive/overview')
+      .set('Authorization', `Bearer ${owner}`);
+    expect(overviewRes.status).toBe(404);
+    expect(prisma.team.findFirst).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ id: 't-inactive', status: 'active', deletedAt: null }),
+    }));
+  });
 });

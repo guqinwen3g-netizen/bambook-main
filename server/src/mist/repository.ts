@@ -1778,8 +1778,10 @@ export class MistRepository {
   }
   /** 批量登记单轮只读步骤的回源证据：单事务落库全部 readSources；传入由本仓储 getForAgent 签发的同账号快照时跳过重复整库 JSONB 读取与投影。 */
   async recordAgentTaskReadsBatch(prior:TokenPayload,workspaceId:string,payloads:unknown[],snapshot?:{state:MistState}){
-    if(!isAgentActor(prior)||!prior.agentTaskLease||!payloads.length)return;
+    if(!isAgentActor(prior)||!prior.agentTaskLease)return;
     const lease=prior.agentTaskLease;
+    if(lease.workspaceId!==workspaceId)fail('FORBIDDEN','请使用本任务执行连接',403);
+    if(!payloads.length)return;
     return this.connectionTransaction(async db=>{
       const meta=snapshot?AGENT_READ_SNAPSHOT.get(snapshot):undefined;
       let actor:TokenPayload;
@@ -1792,8 +1794,8 @@ export class MistRepository {
         actor=owned.actor;
         visible=this.accessView(owned.row,actor,scopeOf(owned.row)).state;
       }
-      await lockTaskRecord(db,workspaceId,lease.taskId);
-      const c=(await taskRecord(db,workspaceId,lease.taskId)).value;
+      await lockTaskRecord(db,lease.workspaceId,lease.taskId);
+      const c=(await taskRecord(db,lease.workspaceId,lease.taskId)).value;
       let sources=c.sources;
       let full:{type:string;id:string}|undefined;
       for(const data of payloads){

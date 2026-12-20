@@ -22,8 +22,12 @@ beforeEach(() => { state.permissions = ['procurement:write']; state.roles = ['sa
   state.pending = false; state.mainFingerprint = 'a'.repeat(64); state.onLock = undefined; });
 describe('supplier contract fresh exact source authority', () => {
   it('lets the actual fabric business member operate an exact visible approved line without an admin role', async () => {
-    const result = await authorizeSupplierSources(db(), actor(), ['line-1'], { mode: 'write', lock: true, formal: true });
+    const tx = db();
+    const result = await authorizeSupplierSources(tx, actor(), ['line-1'], { mode: 'write', lock: true, formal: true });
     expect(result.sources[0]).toMatchObject({ orderId: 'order-1', orderLineId: 'line-1', businessLine: 'fabric', mainApprovalId: 'main-approved' });
+    expect(tx.teamMember.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { userId: 'business', leftAt: null, team: { status: 'active', deletedAt: null } },
+    }));
   });
   it('requires the actual grant and the original credential ceiling together', async () => {
     await expect(authorizeSupplierSources(db(), actor(['procurement:read']), ['line-1'], { mode: 'write', lock: true }))

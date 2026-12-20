@@ -1131,3 +1131,74 @@ it('W163-P2-2: aborts runAutomation on timeout/stop, skips write transaction whe
     vi.useRealTimers();
   }
 });
+
+it('W164-NIT-2: stop() unblocks active wait, isolates throwing abort calls, aborts remaining jobs, and drains', async () => {
+  vi.useFakeTimers();
+  try {
+    let releaseActive!: () => void;
+    const worker = new MistAutomationWorker({
+      dueAutomations: vi.fn(async () => ({
+        jobs: [
+          { workspaceId: 'ws-a', id: 'j-a', version: 1, authority: { ownerId: 'u-a', issuedAt: now, credentialVersion: 'cv' } },
+        ],
+      })),
+      runAutomation: vi.fn(async () => {
+        await new Promise<void>(resolve => { releaseActive = resolve; });
+        return { fired: false };
+      }),
+    } as unknown as MistRepository, {
+      make: () => 'bma1_test',
+      jobTimeoutMs: 10_000,
+      stopDrainMs: 25,
+    });
+
+    const tickPromise = worker.tick();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Force the active inFlight controller.abort() to throw synchronously (simulating a throwing abort hook).
+    const activeKey = JSON.stringify(['ws-a', 'j-a']);
+    const activeEntry = (worker as any).inFlight.get(activeKey);
+    expect(activeEntry).toBeTruthy();
+    const origActiveAbort = activeEntry.controller.abort.bind(activeEntry.controller);
+    const activeAbortSpy = vi.spyOn(activeEntry.controller, 'abort').mockImplementation(() => {
+      origActiveAbort();
+      throw new Error('sync active abort boom');
+    });
+
+    // Add a second throwing entry and a third healthy entry to verify stop() isolates errors across the full loop.
+    const throwingCtrl = new AbortController();
+    const throwingAbortSpy = vi.spyOn(throwingCtrl, 'abort').mockImplementation(() => {
+      throw new Error('sync second abort boom');
+    });
+    let resolveSecond!: () => void;
+    const secondPromise = new Promise<'done'>(resolve => { resolveSecond = () => resolve('done'); });
+
+    const healthyCtrl = new AbortController();
+    let resolveThird!: () => void;
+    const thirdPromise = new Promise<'done'>(resolve => { resolveThird = () => resolve('done'); });
+
+    // Rebuild Map insertion order so throwingCtrl runs before healthyCtrl.
+    const map: Map<string, any> = (worker as any).inFlight;
+    map.set(JSON.stringify(['ws-b', 'j-throw']), { promise: secondPromise, controller: throwingCtrl });
+    map.set(JSON.stringify(['ws-c', 'j-ok']), { promise: thirdPromise, controller: healthyCtrl });
+
+    let stopResolved = false;
+    const stopPromise = worker.stop().then(() => { stopResolved = true; });
+    await Promise.resolve();
+    // Active wait was unblocked before abort threw, and both subsequent entries were processed.
+    expect(activeAbortSpy).toHaveBeenCalled();
+    expect(throwingAbortSpy).toHaveBeenCalledTimes(1);
+    expect(healthyCtrl.signal.aborted).toBe(true);
+
+    // Drain proceeds boundedly and resolves immediately once all in-flight jobs settle.
+    releaseActive();
+    resolveSecond();
+    resolveThird();
+    await Promise.all([stopPromise, tickPromise]);
+    expect(stopResolved).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});

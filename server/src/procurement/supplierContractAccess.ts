@@ -61,7 +61,12 @@ export async function authorizeSupplierSources(tx: SupplierContractTx, prior: To
   if (lines.length !== ids.length || lines.some(line => !before.some(old => old.id === line.id && old.orderId === line.orderId)))
     return supplierFail('SOURCE_CHANGED', '来源归属已变化，请刷新重载。', 409);
   const sources: SupplierSourceProof[] = [];
-  const memberships = options.mode === 'write' ? await tx.teamMember.findMany({ where: { userId: actor.userId, leftAt: null }, include: { team: { include: { department: true } } } }) : [];
+  const memberships = options.mode === 'write'
+    ? await tx.teamMember.findMany({
+        where: { userId: actor.userId, leftAt: null, team: { status: 'active', deletedAt: null } },
+        include: { team: { include: { department: true } } },
+      })
+    : [];
   for (const line of lines.sort((a, b) => a.id.localeCompare(b.id))) {
     const order = await tx.order.findFirst({ where: { id: line.orderId, deletedAt: null, AND: [scope] } });
     if (!order) return supplierFail('NOT_FOUND', '来源订单不存在或不在当前业务范围。', 404);

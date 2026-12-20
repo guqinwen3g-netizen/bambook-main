@@ -286,7 +286,7 @@ export function createHRRouter(options: HRRouterOptions) {
     name: unknown,
     description: unknown,
     options: { nameRequired: boolean },
-  ): { ok: true; normalizedName?: string } | { ok: false; message: string } {
+  ): { ok: true; normalizedName?: string; normalizedDescription?: string | null } | { ok: false; message: string } {
     let normalizedName: string | undefined;
     if (options.nameRequired || name !== undefined) {
       if (typeof name !== 'string' || !name.trim()) {
@@ -297,15 +297,22 @@ export function createHRRouter(options: HRRouterOptions) {
         return { ok: false, message: '小组名称不能超过 100 个字符。' };
       }
     }
-    if (description !== undefined && description !== null) {
-      if (typeof description !== 'string') {
-        return { ok: false, message: '小组说明须为文本。' };
-      }
-      if (description.trim().length > 200) {
-        return { ok: false, message: '小组说明不能超过 200 个字符。' };
+    let normalizedDescription: string | null | undefined;
+    if (description !== undefined) {
+      if (description === null) {
+        normalizedDescription = null;
+      } else {
+        if (typeof description !== 'string') {
+          return { ok: false, message: '小组说明须为文本。' };
+        }
+        const trimmedDescription = description.trim();
+        if (trimmedDescription.length > 200) {
+          return { ok: false, message: '小组说明不能超过 200 个字符。' };
+        }
+        normalizedDescription = trimmedDescription || null;
       }
     }
-    return { ok: true, normalizedName };
+    return { ok: true, normalizedName, normalizedDescription };
   }
 
   router.post('/teams', async (req: Request, res: Response) => {
@@ -322,7 +329,7 @@ export function createHRRouter(options: HRRouterOptions) {
         data: {
           id: genId('team'),
           name: fieldCheck.normalizedName!,
-          description: description || null,
+          description: fieldCheck.normalizedDescription ?? null,
           leaderId: leaderId || null,
           departmentId: departmentId || null,
         },
@@ -414,7 +421,7 @@ export function createHRRouter(options: HRRouterOptions) {
         },
         data: {
           ...(normalizedName !== undefined && { name: normalizedName }),
-          ...(description !== undefined && { description }),
+          ...(fieldCheck.normalizedDescription !== undefined && { description: fieldCheck.normalizedDescription }),
           ...(leaderId !== undefined && { leaderId: leaderId || null }),
           ...(departmentId !== undefined && { departmentId: departmentId || null }),
           ...(normalizedStatus !== undefined && { status: normalizedStatus }),
@@ -519,7 +526,7 @@ export function createHRRouter(options: HRRouterOptions) {
     try {
       const teamId = req.params.id;
       const team = await prisma.team.findFirst({
-        where: { id: teamId, deletedAt: null },
+        where: { id: teamId, status: 'active', deletedAt: null },
         select: { id: true, name: true, description: true, leaderId: true, departmentId: true },
       });
       if (!team) return res.status(404).json({ ok: false, error: 'TEAM_NOT_FOUND', message: '小组不存在或已解散' });

@@ -53,10 +53,18 @@ export class MistAutomationWorker {
     this.stopped = true;
     clearInterval(this.timer);
     this.timer = undefined;
-    for (const entry of this.inFlight.values()) {
-      entry.controller.abort();
+    try {
+      this.cancelActiveWait?.();
+    } catch {
+      // Isolate synchronous abort listener errors so remaining jobs still abort and drain proceeds.
     }
-    this.cancelActiveWait?.();
+    for (const entry of this.inFlight.values()) {
+      try {
+        entry.controller.abort();
+      } catch {
+        // Isolate synchronous abort listener errors so remaining jobs still abort and drain proceeds.
+      }
+    }
     await this.scanDone;
     if (this.inFlight.size === 0) return;
     const drainMs = Number.isFinite(this.options.stopDrainMs) && this.options.stopDrainMs! >= 0
@@ -148,8 +156,8 @@ export class MistAutomationWorker {
               clearTimeout(timeoutTimer);
               timeoutTimer = undefined;
             }
-            abandonWait('stop');
             resolveWait?.('stopped');
+            abandonWait('stop');
           };
           try {
             const timeoutPromise = new Promise<'timeout'>(resolve => {
