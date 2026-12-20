@@ -12,6 +12,13 @@ import { stableJson } from '../../../../../server/src/shared/stableJson';
 const LINES: Array<{ value: ApprovalBusinessLine; label: string }> = [{ value: 'fabric', label: '面料' }, { value: 'garment', label: '成衣' }];
 const KINDS: Array<{ value: SupplierAuthorityKind; label: string }> = [{ value: 'purchase', label: '采购合同' }, { value: 'processing', label: '加工合同' }];
 const message = (e: unknown, fallback: string) => e instanceof Error ? e.message : fallback;
+type NoticeText = { text: string; dynamic: boolean };
+const errorNotice = (e: unknown, fallback: string): NoticeText =>
+  e instanceof Error && e.message
+    ? { text: e.message, dynamic: true }
+    : { text: fallback, dynamic: false };
+const staticNotice = (text: string): NoticeText => ({ text, dynamic: false });
+const renderNotice = (notice: NoticeText) => <span>{notice.dynamic ? notice.text : uiText(notice.text)}</span>;
 /** 一行 = 一项审批资格：订单（按业务域）或供应商承诺（按合同类型 × 业务域）。version 只对供应商承诺有意义。 */
 type Row = { id: string; label: string; scope: string; area: 'order' | 'supplier'; line: ApprovalBusinessLine; kind?: SupplierAuthorityKind; userIds: string[]; version?: number; unavailable?: string; unavailableDynamic?: boolean };
 type Loaded = { users: ApprovalCandidate[]; rows: Row[] };
@@ -19,7 +26,7 @@ type Loaded = { users: ApprovalCandidate[]; rows: Row[] };
 export function AdminApprovalAuthorities() {
   const session = useMistSession(), toast = useToast();
   const [data, setData] = React.useState<Loaded | null>(null), [loading, setLoading] = React.useState(true), [error, setError] = React.useState('');
-  const [editing, setEditing] = React.useState<Row | null>(null), [picked, setPicked] = React.useState<string[]>([]), [reason, setReason] = React.useState(''), [formError, setFormError] = React.useState(''), [busy, setBusy] = React.useState(false);
+  const [editing, setEditing] = React.useState<Row | null>(null), [picked, setPicked] = React.useState<string[]>([]), [reason, setReason] = React.useState(''), [formError, setFormError] = React.useState<NoticeText | null>(null), [busy, setBusy] = React.useState(false);
   const [initialSnapshot, setInitialSnapshot] = React.useState<string | null>(null);
   const serial = React.useRef(0);
   const submitSeq = React.useRef(0);
@@ -75,7 +82,7 @@ export function AdminApprovalAuthorities() {
     setEditing(null);
     setPicked([]);
     setReason('');
-    setFormError('');
+    setFormError(null);
     setBusy(false);
     setInitialSnapshot(null);
   }, [session.sessionKey]);
@@ -87,7 +94,7 @@ export function AdminApprovalAuthorities() {
     setEditing(row);
     setPicked(row.userIds);
     setReason('');
-    setFormError('');
+    setFormError(null);
     requestKeyRef.current = null;
     setInitialSnapshot(stableJson({ picked: [...row.userIds].sort(), reason: '' }));
   };
@@ -97,13 +104,13 @@ export function AdminApprovalAuthorities() {
   };
   const save = async () => {
     if (!editing || busy || submitLock.current) return;
-    if (editing.area === 'supplier' && !reason.trim()) { setFormError('请填写配置理由'); return; }
+    if (editing.area === 'supplier' && !reason.trim()) { setFormError(staticNotice('请填写配置理由')); return; }
     const submittedEditing = editing;
     const boundSession = session.sessionKey;
     const seq = ++submitSeq.current;
     const isCurrent = () => aliveRef.current && seq === submitSeq.current && activeSessionRef.current === boundSession;
     submitLock.current = true;
-    setBusy(true); setFormError('');
+    setBusy(true); setFormError(null);
     unsaved.release();
     try {
       if (submittedEditing.area === 'order') await organizationApi.setOrderApprovalAuthorities(submittedEditing.line, picked);
@@ -118,7 +125,7 @@ export function AdminApprovalAuthorities() {
     } catch (e) {
       if (!isCurrent()) return;
       unsaved.restore();
-      setFormError(message(e, '审批资格保存失败'));
+      setFormError(errorNotice(e, '审批资格保存失败'));
     } finally {
       if (seq === submitSeq.current) {
         submitLock.current = false;
@@ -140,11 +147,11 @@ export function AdminApprovalAuthorities() {
     <Drawer open={!!editing} onClose={requestClose} title={editing ? ui`调整${uiText(editing.label)}审批人` : ''} sub={editing ? uiText(editing.scope) : undefined}
       footer={<div className="mist-row"><Button variant="primary" loading={busy} onClick={() => void save()}>{uiText("保存")}</Button><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button></div>}>
       <div className="mist-col">
-      {formError && <Banner tone="bad" title={uiText("未保存")}>{uiText(formError)}</Banner>}
+      {formError && <Banner tone="bad" title={uiText("未保存")}>{renderNotice(formError)}</Banner>}
       <div className="mist-col" role="group" aria-label={ui`${uiText(editing?.label ?? '')}审批人`}>{[...(data?.users ?? [])].sort((a, b) => Number(editing?.userIds.includes(b.id)) - Number(editing?.userIds.includes(a.id))).map(user =>
-        <Checkbox key={user.id} label={uiText(user.displayName)} checked={picked.includes(user.id)} disabled={busy}
+        <Checkbox key={user.id} label={<span>{user.displayName}</span>} checked={picked.includes(user.id)} disabled={busy}
           onChange={on => setPicked(on ? [...picked, user.id] : picked.filter(id => id !== user.id))} />)}</div>
-      {editing?.area === 'supplier' && <Field label={uiText("配置理由")} required full><TextArea aria-label={uiText("配置理由")} value={reason} disabled={busy} onChange={e => setReason(e.target.value)} /></Field>}
+      {editing?.area === 'supplier' && <Field label={uiText("配置理由")} required full><TextArea aria-label={uiText("配置理由")} maxLength={2000} value={reason} disabled={busy} onChange={e => setReason(e.target.value)} /></Field>}
       </div>
     </Drawer>
     {unsaved.dialog}

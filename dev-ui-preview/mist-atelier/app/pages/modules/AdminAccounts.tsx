@@ -9,6 +9,7 @@ import { Banner, Button, Card, CardHeader, Checkbox, DataTable, Dialog, Drawer, 
 import { stableJson } from '../../../../../server/src/shared/stableJson';
 import { useMistSession } from '../../runtime/auth';
 import { useMistWorkspace } from '../../runtime/workspace';
+import { businessToday } from '../../runtime/businessClock';
 import { ACCOUNT_STATUS, departmentOptions, organizationApi, type AccountInvitation, type AdminAccount, type AdminRole, type AuditLogRow, type OrgDepartment, type OrgTeam } from '../../runtime/organization';
 import { passwordOk } from '../../runtime/passwordRule';
 import { JOB_TEMPLATES } from '../../runtime/jobPermissions';
@@ -21,6 +22,13 @@ const SUPER_ADMIN = new Set(['role-super-admin', '老板', '超级管理员', 'S
 const isSuperAdmin = (role: AdminRole) => SUPER_ADMIN.has(role.id.split('@')[0]) || SUPER_ADMIN.has(role.name);
 const when = (at: string | null | undefined) => at ? new Date(at).toLocaleString(interfaceLocale(), {timeZone:'Asia/Shanghai',  hour12: false }) : '—';
 const message = (e: unknown, fallback: string) => e instanceof Error ? e.message : fallback;
+type NoticeText = { text: string; dynamic: boolean };
+const errorNotice = (e: unknown, fallback: string): NoticeText =>
+  e instanceof Error && e.message
+    ? { text: e.message, dynamic: true }
+    : { text: fallback, dynamic: false };
+const staticNotice = (text: string): NoticeText => ({ text, dynamic: false });
+const renderNotice = (notice: NoticeText) => <span>{notice.dynamic ? notice.text : uiText(notice.text)}</span>;
 
 type Directory = { users: AdminAccount[]; departments: OrgDepartment[]; roles: AdminRole[]; teams: OrgTeam[]; canAppointInitialGeneralManager: boolean };
 function useDirectory() {
@@ -98,7 +106,13 @@ function JobSelect({ roles, value, onChange, owner, disabled }: { roles: AdminRo
   const options = roles
     .filter(role => (owner || !isSuperAdmin(role) || value.includes(role.id)) && (!isRetiredSystemRole(role) || value.includes(role.id)))
     .sort((a, b) => Number(isRetiredSystemRole(a)) - Number(isRetiredSystemRole(b)) || ROLE_LAYER_ORDER[roleLayer(a)] - ROLE_LAYER_ORDER[roleLayer(b)])
-    .map(role => ({ value: role.id, label: isRetiredSystemRole(role) ? `${role.name}（历史岗位，建议切换）` : `${ROLE_LAYER_LABEL[roleLayer(role)]} · ${role.name}` }));
+    .map(role => ({
+      value: role.id,
+      label: isRetiredSystemRole(role)
+        ? (interfaceLocale() === 'en-US' ? `${role.name} (Legacy role)` : `${role.name}（历史岗位，建议切换）`)
+        : `${uiText(ROLE_LAYER_LABEL[roleLayer(role)])} · ${role.name}`,
+      preserveLabel: true,
+    }));
   return <Select aria-label={uiText("岗位")} value={value[0] ?? ''} disabled={disabled} placeholder={uiText("选择岗位")} onChange={e => onChange(e.target.value ? [e.target.value] : [])} options={options} />;
 }
 
@@ -139,10 +153,10 @@ export function AdminAccounts() {
   const [query, setQuery] = React.useState(''), [status, setStatus] = React.useState('');
   const [selected, setSelected] = React.useState<string | null>(null), [form, setForm] = React.useState<Form | null>(null);
   const [initialFormSnapshot, setInitialFormSnapshot] = React.useState<string | null>(null);
-  const [busy, setBusy] = React.useState(false), [formError, setFormError] = React.useState('');
+  const [busy, setBusy] = React.useState(false), [formError, setFormError] = React.useState<NoticeText | null>(null);
   const [confirmInitialManager, setConfirmInitialManager] = React.useState(false);
   const submitLock = React.useRef(false);
-  const scopeKey = `${session.sessionKey || session.user?.id || ''}\0${workspace.workspace?.id ?? ''}`;
+  const scopeKey = `${session.sessionKey || session.user?.id || ''}\0${session.user?.companyId ?? ''}\0${workspace.workspace?.id ?? ''}`;
   const renderedRevision = validRevision(workspace.workspace?.revision);
   const scopeRef = React.useRef(scopeKey);
   const scopeEpochRef = React.useRef(0);
@@ -206,7 +220,7 @@ export function AdminAccounts() {
   const unsaved = useUnsavedGuard({ dirty });
   const openForm = React.useCallback((next: Form) => {
     formRevisionRef.current = captureRevision();
-    setFormError('');
+    setFormError(null);
     setForm(next);
     setInitialFormSnapshot(formSnapshot(next));
     unsaved.restore();
@@ -215,7 +229,7 @@ export function AdminAccounts() {
     formRevisionRef.current = null;
     setForm(null);
     setInitialFormSnapshot(null);
-    setFormError('');
+    setFormError(null);
     setConfirmInitialManager(false);
   }, []);
   const requestCloseForm = React.useCallback(() => {
@@ -233,8 +247,8 @@ export function AdminAccounts() {
     }
   }, [autoCreate, canAdminAccounts, !!data, openForm]);
   const [confirm, setConfirm] = React.useState<{ kind: 'disable' | 'enable' | 'reset' | 'reject'; account: AdminAccount } | null>(null), [reason, setReason] = React.useState('');
-  const [decisionError, setDecisionError] = React.useState('');
-  React.useEffect(() => { setDecisionError(''); }, [confirm?.kind, confirm?.account.id]);
+  const [decisionError, setDecisionError] = React.useState<NoticeText | null>(null);
+  React.useEffect(() => { setDecisionError(null); }, [confirm?.kind, confirm?.account.id]);
   const [temporary, setTemporary] = React.useState<{ name: string; password: string } | null>(null);
   const [invited, setInvited] = React.useState<{ name: string; email: string; invitation: AccountInvitation } | null>(null);
   const companyMode = !!session.user?.companyId;
@@ -272,11 +286,13 @@ export function AdminAccounts() {
       setBusy(false);
       setForm(null);
       setInitialFormSnapshot(null);
-      setFormError('');
+      setFormError(null);
       setConfirmInitialManager(false);
       setConfirm(null);
       setReason('');
-      setDecisionError('');
+      setDecisionError(null);
+      setTemporary(null);
+      setInvited(null);
       setSort(null);
       return;
     }
@@ -298,10 +314,12 @@ export function AdminAccounts() {
   const pending = (data?.users ?? []).filter(u => u.status === 'pending');
   const current = data?.users.find(u => u.id === selected) ?? null;
 
-  const grant = async (userId: string, name: string, onError?: (text: string) => void) => {
+  const grant = async (userId: string, name: string, onError?: (text: string) => void, isCurrent: () => boolean = () => mountedRef.current) => {
     try { await workspace.changeMember!('add', userId); return true; }
     catch (e) {
-      const text = `${ui`账号已生效，但授权进入「${envelope?.name}」未完成`}${colonSep}${uiText(message(e, '请稍后在账号详情重试'))}`;
+      if (!isCurrent()) return false;
+      const errDetail = e instanceof Error && e.message ? e.message : uiText('请稍后在账号详情重试');
+      const text = `${ui`账号已生效，但授权进入「${envelope?.name}」未完成`}${colonSep}${errDetail}`;
       if (onError) onError(text);
       else toast(text, 'bad');
       return false;
@@ -312,18 +330,18 @@ export function AdminAccounts() {
     const f = form;
     const selectedRole = data?.roles.find(r => r.id === f.roles[0]);
     const deptOptional = departmentOptionalForRole(selectedRole);
-    if (!f.roles.length) return setFormError('请选择岗位');
-    if (!deptOptional && !f.departmentId) return setFormError('请选择任职部门（不能直接归属公司）');
+    if (!f.roles.length) return setFormError(staticNotice('请选择岗位'));
+    if (!deptOptional && !f.departmentId) return setFormError(staticNotice('请选择任职部门（不能直接归属公司）'));
     const identityEditable = f.mode === 'create' || (f.mode === 'edit' && f.account?.identityEditable !== false);
-    if (identityEditable && !f.displayName.trim()) return setFormError('请填写姓名');
-    if (identityEditable && !f.email.trim()) return setFormError('请填写登录邮箱');
-    if (f.mode === 'create' && f.deliveryMode === 'password' && !passwordOk(f.password)) return setFormError('初始密码须包含字母和数字，且至少 8 位');
+    if (identityEditable && !f.displayName.trim()) return setFormError(staticNotice('请填写姓名'));
+    if (identityEditable && !f.email.trim()) return setFormError(staticNotice('请填写登录邮箱'));
+    if (f.mode === 'create' && f.deliveryMode === 'password' && !passwordOk(f.password)) return setFormError(staticNotice('初始密码须包含字母和数字，且至少 8 位'));
     const initialAppointment = (f.mode === 'create' || f.mode === 'edit') && !owner && data?.canAppointInitialGeneralManager === true &&
       data.roles.some(role => f.roles.includes(role.id) && isSuperAdmin(role));
     if (initialAppointment && !initialManagerConfirmed) { setConfirmInitialManager(true); return; }
     const lockToken = formRevisionRef.current ?? captureRevision();
     submitLock.current = true;
-    setBusy(true); setFormError('');
+    setBusy(true); setFormError(null);
     unsaved.release();
     try {
       let userId = f.account?.id ?? '', invitation: AccountInvitation | undefined;
@@ -337,10 +355,13 @@ export function AdminAccounts() {
         await organizationApi.saveAccountAssignment(userId, { displayName: f.displayName.trim(), email: f.email.trim(), departmentId, roles: f.roles });
       } else {
         await organizationApi.updateAccount(userId, { displayName: f.displayName.trim(), email: f.email.trim(), departmentId });
+        if (!isTokenCurrent(lockToken)) return;
         await organizationApi.setRoles(userId, f.roles, departmentId);
       }
+      if (!isTokenCurrent(lockToken)) return;
       const partialErrors: string[] = [];
-      const granted = f.mode !== 'edit' && f.grant && canGrant ? await grant(userId, f.displayName, err => partialErrors.push(err)) : false;
+      const granted = f.mode !== 'edit' && f.grant && canGrant ? await grant(userId, f.displayName, err => partialErrors.push(err), () => isTokenCurrent(lockToken)) : false;
+      if (!isTokenCurrent(lockToken)) return;
       if (hrWrite && userId) {
         const before = new Set(f.originalTeamIds), after = new Set(f.teamIds);
         const toAdd = f.teamIds.filter(tid => !before.has(tid));
@@ -350,6 +371,7 @@ export function AdminAccounts() {
             ...toAdd.map(tid => organizationApi.addMember(tid, userId)),
             ...toRemove.map(tid => organizationApi.removeMember(tid, userId)),
           ]);
+          if (!isTokenCurrent(lockToken)) return;
           if (results.some(r => r.status === 'rejected')) partialErrors.push(uiText('账号已保存，但部分小组同步未完成，请在人事管理确认'));
         }
       }
@@ -365,7 +387,9 @@ export function AdminAccounts() {
                 expectedUpdatedAt: prevDept.updatedAt,
               });
             } catch (headErr) {
-              partialErrors.push(`${uiText('账号已保存，但原部门主管卸任未完成')}${colonSep}${uiText(message(headErr, '请在人事管理重试'))}`);
+              if (!isTokenCurrent(lockToken)) return;
+              const errDetail = headErr instanceof Error && headErr.message ? headErr.message : uiText('请在人事管理重试');
+              partialErrors.push(`${uiText('账号已保存，但原部门主管卸任未完成')}${colonSep}${errDetail}`);
             }
           }
         }
@@ -381,13 +405,15 @@ export function AdminAccounts() {
                   expectedUpdatedAt: targetDept.updatedAt,
                 });
               } catch (headErr) {
-                partialErrors.push(`${uiText('账号已保存，但部门主管设置未完成')}${colonSep}${uiText(message(headErr, '请在人事管理重试'))}`);
+                if (!isTokenCurrent(lockToken)) return;
+                const errDetail = headErr instanceof Error && headErr.message ? headErr.message : uiText('请在人事管理重试');
+                partialErrors.push(`${uiText('账号已保存，但部门主管设置未完成')}${colonSep}${errDetail}`);
               }
             }
           }
         }
       }
-      let groupAssignError = '';
+      let groupAssignNotice: NoticeText | null = null;
       if (userId && workspace.workspace?.id && workspace.run && (owner || hrWrite) && isTokenCurrent(lockToken)) {
         const hasConfiguredGroups = (workspace.state?.memberGroups ?? []).some(g => g.userId === userId && g.groups.length > 0);
         if (!hasConfiguredGroups) {
@@ -402,14 +428,14 @@ export function AdminAccounts() {
             try {
               await runWithLock(workspace.run, { type: 'member.groups.set', payload: { userId, groups: inferred } }, lockToken);
             } catch (groupErr) {
-              groupAssignError = message(groupErr, '请前往小组范围补配');
+              groupAssignNotice = errorNotice(groupErr, '请前往小组范围补配');
             }
           }
         }
       }
       if (!isTokenCurrent(lockToken)) return;
-      if (groupAssignError) {
-        const detail = uiText(groupAssignError);
+      if (groupAssignNotice) {
+        const detail = groupAssignNotice.dynamic ? groupAssignNotice.text : uiText(groupAssignNotice.text);
         partialErrors.push(`${uiText('账号已创建，但自动分配业务小组失败，请前往小组范围补配')}${locale === 'en-US' ? ` (${detail})` : `（${detail}）`}`);
       }
       const savedMessage = f.mode === 'create'
@@ -427,33 +453,42 @@ export function AdminAccounts() {
       }
       formRevisionRef.current = null;
       setConfirmInitialManager(false); setForm(null); setInitialFormSnapshot(null); setSelected(userId); await load();
+      if (!isTokenCurrent(lockToken)) return;
       if (f.mode === 'edit' && userId === session.user?.id) await session.refresh?.();
-    } catch (e) { if (isTokenCurrent(lockToken)) { unsaved.restore(); setConfirmInitialManager(false); setFormError(message(e, '保存未完成')); } }
+    } catch (e) { if (isTokenCurrent(lockToken)) { unsaved.restore(); setConfirmInitialManager(false); setFormError(errorNotice(e, '保存未完成')); } }
     finally { if (isTokenCurrent(lockToken)) { submitLock.current = false; setBusy(false); } }
   };
   const decide = async () => {
-    if (!confirm || busy) return;
+    if (!confirm || busy || submitLock.current) return;
     const { kind, account } = confirm;
     if (kind === 'reject' && !reason.trim()) return;
-    setBusy(true); setDecisionError('');
+    const lockToken = captureRevision();
+    submitLock.current = true;
+    setBusy(true); setDecisionError(null);
     try {
       if (kind === 'disable') await organizationApi.disable(account.id);
       else if (kind === 'enable') await organizationApi.updateAccount(account.id, { status: 'active' });
       else if (kind === 'reject') await organizationApi.reject(account.id, reason.trim());
-      else { const result = await organizationApi.resetPassword(account.id); if (result.temporaryPassword) setTemporary({ name: account.displayName, password: result.temporaryPassword }); }
+      else {
+        const result = await organizationApi.resetPassword(account.id);
+        if (!isTokenCurrent(lockToken)) return;
+        if (result.temporaryPassword) setTemporary({ name: account.displayName, password: result.temporaryPassword });
+      }
+      if (!isTokenCurrent(lockToken)) return;
       toast(uiText({ disable: '账号已停用，历史记录保留', enable: '账号已重新启用', reject: '已拒绝注册申请', reset: '密码已重置' }[kind]));
       setConfirm(null); setReason(''); await load();
-    } catch (e) { setDecisionError(message(e, '操作未完成')); }
-    finally { setBusy(false); }
+    } catch (e) { if (isTokenCurrent(lockToken)) setDecisionError(errorNotice(e, '操作未完成')); }
+    finally { if (isTokenCurrent(lockToken)) { submitLock.current = false; setBusy(false); } }
   };
 
   const ledDepartmentsOf = (userId: string) => (data?.departments ?? []).filter(d => d.parentId && d.headId === userId);
   const departmentDisplay = (u: AdminAccount) => {
     const primaryRole = data?.roles.find(r => r.id === u.roleIds[0]);
     const led = ledDepartmentsOf(u.id);
-    const base = u.department ?? (departmentOptionalForRole(primaryRole) ? '公司顶层' : led.length ? led.map(d => d.name).join(listSep) : null);
-    if (!base && !led.length) return <span className="mist-note">{uiText("未分配")}</span>;
-    return <span className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}><span>{uiText(base || '未分配')}</span>{led.length > 0 && <Pill tone="accent">{uiText("部门主管")}</Pill>}</span>;
+    const base = u.department ?? (departmentOptionalForRole(primaryRole) ? null : led.length ? led.map(d => d.name).join(listSep) : null);
+    const display = base ?? (departmentOptionalForRole(primaryRole) ? uiText('公司顶层') : null);
+    if (!display && !led.length) return <span className="mist-note">{uiText("未分配")}</span>;
+    return <span className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}><span>{display || uiText('未分配')}</span>{led.length > 0 && <Pill tone="accent">{uiText("部门主管")}</Pill>}</span>;
   };
   const columns: Column<AdminAccount>[] = [
     { key: 'name', header: '姓名 / 邮箱', width: 'minmax(200px,2fr)', render: u => <><b>{u.displayName}</b><div className="mist-note">{u.email}</div></>, sortValue: u => u.displayName },
@@ -477,7 +512,7 @@ export function AdminAccounts() {
     </Toolbar>
     <Card><DataTable ariaLabel={uiText("公司账号")} rows={pagedUsers} rowKey={u => u.id} loading={loading && !data} selectedKey={selected} onRowClick={u => setSelected(u.id)} columns={columns} sort={effectiveSort} onSortChange={next => { setSort(next); setPage(1); }} sortRowsExternally
       empty={<EmptyState title={uiText(data?.users.length ? '没有符合条件的账号' : '还没有公司账号')} action={(query||status)&&<Button variant="quiet" onClick={()=>{setQuery('');setStatus('');}}>{uiText('清除筛选')}</Button>} />} footer={pages > 1 ? <Pagination page={page} pages={pages} onChange={setPage} /> : undefined} /></Card>
-    <Drawer open={!!current && !form} onClose={() => setSelected(null)} title={uiText(current?.displayName ?? '')} sub={uiText(current?.email)}
+    <Drawer open={!!current && !form} onClose={() => setSelected(null)} title={current?.displayName ? <span>{current.displayName}</span> : ''} sub={current?.email ? <span>{current.email}</span> : undefined}
       footer={current && <>
         {current.status === 'pending' && <><Button variant="primary" onClick={() => openForm({ ...blank(), mode: 'approve', account: current, displayName: current.displayName, email: current.email, departmentId: normalizeFormDepartmentId(current.departmentId), roles: current.roleIds })}>{uiText("审批通过")}</Button><Button onClick={() => setConfirm({ kind: 'reject', account: current })}>{uiText("拒绝")}</Button></>}
         {current.status === 'active' && <><Button onClick={() => { const existingTeams = userTeamIds(current.id); const normalizedDepartmentId = normalizeFormDepartmentId(current.departmentId); const dept = normalizedDepartmentId ? data?.departments.find(d => d.id === normalizedDepartmentId) : undefined; openForm({ ...blank(), mode: 'edit', account: current, displayName: current.displayName, email: current.email, departmentId: normalizedDepartmentId, isDepartmentHead: !!dept && !!dept.parentId && dept.headId === current.id, roles: current.roleIds, teamIds: existingTeams, originalTeamIds: existingTeams }); }}>{uiText("修改资料与岗位")}</Button><Button icon={KeyRound} onClick={() => setConfirm({ kind: 'reset', account: current })}>{uiText("重置密码")}</Button><Button variant="danger" disabled={self} onClick={() => setConfirm({ kind: 'disable', account: current })}>{uiText(self ? '不能停用自己' : '停用账号')}</Button></>}
@@ -495,16 +530,16 @@ export function AdminAccounts() {
         ]} />
         {!companyMode && envelope && current.status === 'active' && <div className="mist-section">{envelope.ownerId === current.id ? <Banner tone="neutral" title={ui`「${envelope.name}」的所有者`} /> : memberIds.has(current.id)
           ? <Banner tone="ok" title={ui`已授权进入「${envelope.name}」`}>{uiText("能办理哪些业务仍按其岗位与任职部门决定。")}</Banner>
-          : <Banner tone="warn" title={ui`尚未授权进入「${envelope.name}」`} actions={canGrant ? <Button size="sm" disabled={busy} onClick={async () => { if (submitLock.current) return; submitLock.current = true; setBusy(true); try { if (await grant(current.id, current.displayName)) toast(uiText('已授权进入本公司')); } finally { submitLock.current = false; setBusy(false); } }}>{uiText("授权进入")}</Button> : undefined}>{uiText(canGrant ? '授权只让对方进入这家公司，不增加任何业务权限。' : '请公司所有者在“公司管理 · 数据访问”中授权。')}</Banner>}</div>}
+          : <Banner tone="warn" title={ui`尚未授权进入「${envelope.name}」`} actions={canGrant ? <Button size="sm" disabled={busy} onClick={async () => { if (busy || submitLock.current) return; const lockToken = captureRevision(); submitLock.current = true; setBusy(true); try { if (await grant(current.id, current.displayName, undefined, () => isTokenCurrent(lockToken)) && isTokenCurrent(lockToken)) toast(uiText('已授权进入本公司')); } finally { if (isTokenCurrent(lockToken)) { submitLock.current = false; setBusy(false); } } }}>{uiText("授权进入")}</Button> : undefined}>{uiText(canGrant ? '授权只让对方进入这家公司，不增加任何业务权限。' : '请公司所有者在“公司管理 · 数据访问”中授权。')}</Banner>}</div>}
       </>}
     </Drawer>
-    <Drawer open={!!form && !confirmInitialManager} onClose={requestCloseForm} title={uiText(form?.mode === 'create' ? '新建账号' : form?.mode === 'approve' ? '审批注册申请' : '修改资料与岗位')} sub={uiText(form?.account?.email)}
+    <Drawer open={!!form && !confirmInitialManager} onClose={requestCloseForm} title={uiText(form?.mode === 'create' ? '新建账号' : form?.mode === 'approve' ? '审批注册申请' : '修改资料与岗位')} sub={form?.account?.email ? <span>{form.account.email}</span> : undefined}
       footer={<div className="mist-row"><Button variant="primary" loading={busy} onClick={() => void submit()}>{uiText(form?.mode === 'create' ? '创建账号' : form?.mode === 'approve' ? '通过审批' : '保存')}</Button><Button disabled={busy} onClick={requestCloseForm}>{uiText("取消")}</Button></div>}>
       {form && data && <>
-        {formError && <Banner tone="bad" title={uiText("未保存")}>{uiText(formError)}</Banner>}
+        {formError && <Banner tone="bad" title={uiText("未保存")}>{renderNotice(formError)}</Banner>}
         <FormGrid>
-          <Field label={uiText("姓名")} required><TextInput aria-label={uiText("姓名")} value={form.displayName} disabled={busy || form.mode === 'approve' || form.account?.identityEditable === false} onChange={e => setForm({ ...form, displayName: e.target.value })} /></Field>
-          <Field label={uiText("登录邮箱")} required><TextInput aria-label={uiText("登录邮箱")} type="email" value={form.email} disabled={busy || form.mode === 'approve' || form.account?.identityEditable === false} onChange={e => setForm({ ...form, email: e.target.value })} /></Field>
+          <Field label={uiText("姓名")} required><TextInput aria-label={uiText("姓名")} maxLength={120} value={form.displayName} disabled={busy || form.mode === 'approve' || form.account?.identityEditable === false} onChange={e => setForm({ ...form, displayName: e.target.value })} /></Field>
+          <Field label={uiText("登录邮箱")} required><TextInput aria-label={uiText("登录邮箱")} type="email" maxLength={254} value={form.email} disabled={busy || form.mode === 'approve' || form.account?.identityEditable === false} onChange={e => setForm({ ...form, email: e.target.value })} /></Field>
           {form.mode === 'create' && <Field label={uiText("账号开通方式")} required hint={uiText(form.deliveryMode === 'invite' ? '员工通过邮件链接自己设置密码，链接 48 小时内有效。' : '员工首次登录后须先修改初始密码。')}><Select aria-label={uiText("账号开通方式")} value={form.deliveryMode} disabled={busy} onChange={e => setForm({ ...form, deliveryMode: e.target.value === 'invite' ? 'invite' : 'password', password: '' })} options={[{ value: 'password', label: '设置初始密码' }, { value: 'invite', label: '发送邀请邮件' }]} /></Field>}
           {form.mode === 'create' && form.deliveryMode === 'password' && <Field label={uiText("初始密码")} required hint={uiText("至少 8 位，含字母和数字")}><TextInput aria-label={uiText("初始密码")} type="password" autoComplete="new-password" value={form.password} disabled={busy} onChange={e => setForm({ ...form, password: e.target.value })} /></Field>}
           {(() => {
@@ -529,22 +564,22 @@ export function AdminAccounts() {
         </FormGrid>
       </>}
     </Drawer>
-    <Dialog open={confirmInitialManager} onClose={() => !busy && setConfirmInitialManager(false)} tone="warn" title={uiText('指定首位总经理')}
-      description={ui`${form?.displayName ?? ''} 将获得全公司业务与审批权限。后续总经理岗位由总经理维护。`}
+    <Dialog open={confirmInitialManager} onClose={() => !busy && !submitLock.current && setConfirmInitialManager(false)} tone="warn" title={uiText('指定首位总经理')}
+      description={<span>{ui`${form?.displayName ?? ''} 将获得全公司业务与审批权限。后续总经理岗位由总经理维护。`}</span>}
       footer={<div className="mist-row"><Button variant="primary" loading={busy} onClick={() => void submit(true)}>{uiText('确认指定')}</Button><Button disabled={busy} onClick={() => setConfirmInitialManager(false)}>{uiText('取消')}</Button></div>}>
       <KeyValue items={[{ label: '登录邮箱', value: form?.email }, { label: uiText('组织归属'), value: data?.departments.find(department => department.id === form?.departmentId)?.name || uiText('公司顶层') }]} />
     </Dialog>
-    <Dialog open={!!confirm} onClose={() => !busy && setConfirm(null)} tone={confirm?.kind === 'disable' || confirm?.kind === 'reject' ? 'bad' : 'warn'}
+    <Dialog open={!!confirm} onClose={() => !busy && !submitLock.current && setConfirm(null)} tone={confirm?.kind === 'disable' || confirm?.kind === 'reject' ? 'bad' : 'warn'}
       title={uiText(confirm ? { disable: '停用账号', enable: '重新启用账号', reset: '重置密码', reject: '拒绝注册申请' }[confirm.kind] : '')}
-      description={uiText(confirm ? { disable: `${confirm.account.displayName} 将无法登录，已登录的会话随即失效；历史单据与小组记录保留。`, enable: `${confirm.account.displayName} 可以再次登录，岗位与部门保持不变。`, reset: `将为 ${confirm.account.displayName} 生成临时密码，只显示一次，请当面或经内部渠道转交，并提醒对方登录后在“设置 · 安全”中修改。`, reject: `${confirm.account.displayName} 的申请将被拒绝，请写明原因。` }[confirm.kind] : undefined)}
+      description={confirm ? <span>{confirm.kind === 'disable' ? ui`${confirm.account.displayName} 将无法登录，已登录的会话随即失效；历史单据与小组记录保留。` : confirm.kind === 'enable' ? uiText(`${confirm.account.displayName} 可以再次登录，岗位与部门保持不变。`) : confirm.kind === 'reset' ? ui`将为 ${confirm.account.displayName} 生成临时密码，只显示一次，请当面或经内部渠道转交，并提醒对方登录后在“设置 · 安全”中修改。` : ui`${confirm.account.displayName} 的申请将被拒绝，请写明原因。`}</span> : undefined}
       footer={<div className="mist-row"><Button variant={confirm?.kind === 'disable' || confirm?.kind === 'reject' ? 'danger' : 'primary'} loading={busy} disabled={confirm?.kind === 'reject' && !reason.trim()} onClick={() => void decide()}>{uiText("确认")}</Button><Button disabled={busy} onClick={() => setConfirm(null)}>{uiText("取消")}</Button></div>}>
-      {decisionError && <Banner tone="bad" title={uiText("操作未完成")}>{uiText(decisionError)}</Banner>}
-      {confirm?.kind === 'reject' && <Field label={uiText("拒绝原因")} required><TextArea value={reason} onChange={e => setReason(e.target.value)} /></Field>}
+      {decisionError && <Banner tone="bad" title={uiText("操作未完成")}>{renderNotice(decisionError)}</Banner>}
+      {confirm?.kind === 'reject' && <Field label={uiText("拒绝原因")} required><TextArea aria-label={uiText("拒绝原因")} maxLength={500} value={reason} onChange={e => setReason(e.target.value)} /></Field>}
     </Dialog>
-    <Dialog open={!!invited} onClose={() => setInvited(null)} tone={invited?.invitation.status === 'sent' ? undefined : 'warn'} title={uiText(invited?.invitation.status === 'sent' ? '邀请邮件已提交发送' : '账号已创建，邀请邮件未发出')} description={uiText(invited?.invitation.message)} footer={<Button variant="primary" onClick={() => setInvited(null)}>{uiText("知道了")}</Button>}>
+    <Dialog open={!!invited} onClose={() => setInvited(null)} tone={invited?.invitation.status === 'sent' ? undefined : 'warn'} title={uiText(invited?.invitation.status === 'sent' ? '邀请邮件已提交发送' : '账号已创建，邀请邮件未发出')} description={invited?.invitation.message ? <span>{invited.invitation.message}</span> : undefined} footer={<Button variant="primary" onClick={() => setInvited(null)}>{uiText("知道了")}</Button>}>
       <KeyValue items={[{ label: '账号', value: invited ? `${invited.name} · ${invited.email}` : '' }, { label: '邮件状态', value: invited?.invitation.status === 'sent' ? '已提交给邮件服务，请对方查收（含垃圾邮件）' : invited?.invitation.status === 'cooldown' ? '发送过于频繁，稍后可重发' : '未确认发出；可改用“重置密码”生成临时密码当面转交' }]} />
     </Dialog>
-    <Dialog open={!!temporary} onClose={() => setTemporary(null)} title={uiText("临时密码")} description={ui`请转交 ${temporary?.name ?? ''}；对方用它登录后会被要求先设置新密码。关闭后不再显示。`} footer={<Button variant="primary" onClick={() => setTemporary(null)}>{uiText("已转交")}</Button>}>
+    <Dialog open={!!temporary} onClose={() => setTemporary(null)} title={uiText("临时密码")} description={<span>{ui`请转交 ${temporary?.name ?? ''}；对方用它登录后会被要求先设置新密码。关闭后不再显示。`}</span>} footer={<Button variant="primary" onClick={() => setTemporary(null)}>{uiText("已转交")}</Button>}>
       <Mono>{temporary?.password}</Mono>
     </Dialog>
     {unsaved.dialog}
@@ -572,16 +607,58 @@ export function AdminRoles() {
   const locale = useInterfaceLanguage();
   const session = useMistSession(), toast = useToast(), owner = session.hasRole('owner');
   const { data, loading, error, load } = useDirectory();
-  const [catalog, setCatalog] = React.useState<Array<{ scope: string; description: string | null }> | null>(null), [catalogError, setCatalogError] = React.useState('');
+  const roleScopeKey = `${session.sessionKey || session.user?.id || ''}\0${session.user?.companyId ?? ''}`;
+  const mountedRef = React.useRef(true);
+  const scopeRef = React.useRef(roleScopeKey);
+  const scopeEpochRef = React.useRef(0);
+  const submitLock = React.useRef(false);
+  const catalogSeq = React.useRef(0);
+  const captureScope = React.useCallback(() => ({ scope: scopeRef.current, epoch: scopeEpochRef.current }), []);
+  const isScopeCurrent = React.useCallback((token: { scope: string; epoch: number }) =>
+    mountedRef.current && scopeRef.current === token.scope && scopeEpochRef.current === token.epoch, []);
+  const [catalog, setCatalog] = React.useState<Array<{ scope: string; description: string | null }> | null>(null), [catalogError, setCatalogError] = React.useState<NoticeText | null>(null);
   const [editing, setEditing] = React.useState<{ role: AdminRole; next: string[] } | null>(null);
   const [draft, setDraft] = React.useState<RoleDraft | null>(null), [initialDraftSnapshot, setInitialDraftSnapshot] = React.useState<string | null>(null), [removing, setRemoving] = React.useState<AdminRole | null>(null);
-  const [confirming, setConfirming] = React.useState(false), [busy, setBusy] = React.useState(false), [saveError, setSaveError] = React.useState('');
+  const [confirming, setConfirming] = React.useState(false), [busy, setBusy] = React.useState(false), [saveError, setSaveError] = React.useState<NoticeText | null>(null);
+  React.useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      catalogSeq.current += 1;
+      submitLock.current = false;
+    };
+  }, []);
+  React.useLayoutEffect(() => {
+    if (scopeRef.current !== roleScopeKey) {
+      scopeRef.current = roleScopeKey;
+      scopeEpochRef.current += 1;
+      catalogSeq.current += 1;
+      submitLock.current = false;
+      setBusy(false);
+      setCatalog(null);
+      setCatalogError(null);
+      setEditing(null);
+      setDraft(null);
+      setInitialDraftSnapshot(null);
+      setRemoving(null);
+      setConfirming(false);
+      setSaveError(null);
+    }
+  }, [roleScopeKey]);
   const counts = (roleId: string) => (data?.users ?? []).filter(u => u.status === 'active' && u.roleIds.includes(roleId)).length;
   const holders = (roleId: string) => (data?.users ?? []).filter(u => (u.status === 'active' || u.status === 'pending') && u.roleIds.includes(roleId));
   const loadCatalog = async () => {
     if (catalog) return;
-    try { setCatalogError(''); setCatalog((await organizationApi.listPermissions()).permissions ?? []); }
-    catch (e) { setCatalogError(message(e, '权限目录读取失败')); }
+    const token = captureScope();
+    const seq = ++catalogSeq.current;
+    try {
+      setCatalogError(null);
+      const result = await organizationApi.listPermissions();
+      if (isScopeCurrent(token) && seq === catalogSeq.current) setCatalog(result.permissions ?? []);
+    }
+    catch (e) {
+      if (isScopeCurrent(token) && seq === catalogSeq.current) setCatalogError(errorNotice(e, '权限目录读取失败'));
+    }
   };
   const added = editing ? editing.next.filter(p => !editing.role.permissions.includes(p)) : [];
   const removed = editing ? editing.role.permissions.filter(p => !editing.next.includes(p)) : [];
@@ -590,17 +667,17 @@ export function AdminRoles() {
   const currentDraftSnapshot = React.useMemo(() => (draft ? roleDraftSnapshot(draft) : null), [draft]);
   const draftDirty = Boolean(draft && initialDraftSnapshot !== null && currentDraftSnapshot !== initialDraftSnapshot);
   const draftUnsaved = useUnsavedGuard({ dirty: draftDirty });
-  const openEditor = async (role: AdminRole) => { setSaveError(''); setEditing({ role, next: [...role.permissions] }); editUnsaved.restore(); await loadCatalog(); };
+  const openEditor = async (role: AdminRole) => { setSaveError(null); setEditing({ role, next: [...role.permissions] }); editUnsaved.restore(); await loadCatalog(); };
   const openCreate = async () => {
     const next: RoleDraft = { mode: 'create', name: '', description: '', template: '', permissions: [] };
-    setSaveError(''); setDraft(next); setInitialDraftSnapshot(roleDraftSnapshot(next)); draftUnsaved.restore(); await loadCatalog();
+    setSaveError(null); setDraft(next); setInitialDraftSnapshot(roleDraftSnapshot(next)); draftUnsaved.restore(); await loadCatalog();
   };
   const openRename = (role: AdminRole) => {
     const next: RoleDraft = { mode: 'rename', role, name: role.name, description: role.description ?? '', template: '', permissions: [] };
-    setSaveError(''); setDraft(next); setInitialDraftSnapshot(roleDraftSnapshot(next)); draftUnsaved.restore();
+    setSaveError(null); setDraft(next); setInitialDraftSnapshot(roleDraftSnapshot(next)); draftUnsaved.restore();
   };
-  const requestCloseEditing = () => { if (!busy) editUnsaved.guard(() => { setConfirming(false); setEditing(null); setSaveError(''); }); };
-  const requestCloseDraft = () => { if (!busy) draftUnsaved.guard(() => { setDraft(null); setInitialDraftSnapshot(null); setSaveError(''); }); };
+  const requestCloseEditing = () => { if (!busy && !submitLock.current) editUnsaved.guard(() => { setConfirming(false); setEditing(null); setSaveError(null); }); };
+  const requestCloseDraft = () => { if (!busy && !submitLock.current) draftUnsaved.guard(() => { setDraft(null); setInitialDraftSnapshot(null); setSaveError(null); }); };
   const describe = (scope: string) => scopeLabel(scope, catalog?.find(c => c.scope === scope)?.description);
   const templates = (data?.roles ?? []).filter(r => !isSuperAdmin(r));
   const scopes = React.useMemo(() => (catalog ?? []).map(c => c.scope).filter(sc => sc !== '*'), [catalog]);
@@ -609,39 +686,58 @@ export function AdminRoles() {
     return templates.find(r => r.id === id)?.permissions.filter(sc => sc !== '*') ?? [];
   };
   const save = async () => {
-    if (!editing || busy) return;
-    setBusy(true); setSaveError('');
+    if (!editing || busy || submitLock.current) return;
+    const token = captureScope();
+    const targetRole = editing.role;
+    submitLock.current = true;
+    setBusy(true); setSaveError(null);
     editUnsaved.release();
     try {
-      await organizationApi.updateRolePermissions(editing.role.id, { addPermissions: added, removePermissions: removed });
-      toast(ui`已调整「${editing.role.name}」的权限`); setConfirming(false); setEditing(null); await load();
-    } catch (e) { editUnsaved.restore(); setSaveError(message(e, '权限未保存')); setConfirming(false); }
-    finally { setBusy(false); }
+      await organizationApi.updateRolePermissions(targetRole.id, { addPermissions: added, removePermissions: removed });
+      if (!isScopeCurrent(token)) return;
+      toast(ui`已调整「${targetRole.name}」的权限`); setConfirming(false); setEditing(null); await load();
+    } catch (e) { if (isScopeCurrent(token)) { editUnsaved.restore(); setSaveError(errorNotice(e, '权限未保存')); setConfirming(false); } }
+    finally { if (isScopeCurrent(token)) { submitLock.current = false; setBusy(false); } }
   };
   const saveDraft = async () => {
-    if (!draft || busy) return;
+    if (!draft || busy || submitLock.current) return;
     const name = draft.name.trim();
-    if (!name) return setSaveError('请填写岗位名称');
-    if (draft.mode === 'create' && !draft.permissions.length) return setSaveError('请至少选择一项权限');
-    setBusy(true); setSaveError('');
+    if (!name) return setSaveError(staticNotice('请填写岗位名称'));
+    if (draft.mode === 'create' && !draft.permissions.length) return setSaveError(staticNotice('请至少选择一项权限'));
+    const token = captureScope();
+    const currentDraft = draft;
+    submitLock.current = true;
+    setBusy(true); setSaveError(null);
     draftUnsaved.release();
     try {
-      if (draft.mode === 'create') { await organizationApi.createRole({ name, description: draft.description.trim(), permissions: draft.permissions }); toast(ui`已新建岗位「${name}」，可在“账号”中分配给成员`); }
-      else if (draft.role) { await organizationApi.updateRole(draft.role.id, { name, description: draft.description.trim() }); toast(ui`已保存岗位「${name}」`); }
+      if (currentDraft.mode === 'create') {
+        await organizationApi.createRole({ name, description: currentDraft.description.trim(), permissions: currentDraft.permissions });
+        if (!isScopeCurrent(token)) return;
+        toast(ui`已新建岗位「${name}」，可在“账号”中分配给成员`);
+      } else if (currentDraft.role) {
+        await organizationApi.updateRole(currentDraft.role.id, { name, description: currentDraft.description.trim() });
+        if (!isScopeCurrent(token)) return;
+        toast(ui`已保存岗位「${name}」`);
+      }
       setDraft(null); setInitialDraftSnapshot(null); await load();
-    } catch (e) { draftUnsaved.restore(); setSaveError(message(e, '岗位未保存')); }
-    finally { setBusy(false); }
+    } catch (e) { if (isScopeCurrent(token)) { draftUnsaved.restore(); setSaveError(errorNotice(e, '岗位未保存')); } }
+    finally { if (isScopeCurrent(token)) { submitLock.current = false; setBusy(false); } }
   };
   const remove = async () => {
-    if (!removing || busy) return;
-    setBusy(true); setSaveError('');
-    try { await organizationApi.deleteRole(removing.id); toast(ui`已删除岗位「${removing.name}」`); setRemoving(null); await load(); }
-    catch (e) { setSaveError(message(e, '岗位未删除')); }
-    finally { setBusy(false); }
+    if (!removing || busy || submitLock.current) return;
+    const token = captureScope();
+    const targetRole = removing;
+    submitLock.current = true;
+    setBusy(true); setSaveError(null);
+    try {
+      await organizationApi.deleteRole(targetRole.id);
+      if (!isScopeCurrent(token)) return;
+      toast(ui`已删除岗位「${targetRole.name}」`); setRemoving(null); await load();
+    } catch (e) { if (isScopeCurrent(token)) setSaveError(errorNotice(e, '岗位未删除')); }
+    finally { if (isScopeCurrent(token)) { submitLock.current = false; setBusy(false); } }
   };
   const removingHolders = removing ? holders(removing.id) : [];
   const visibleRoles = (data?.roles ?? []).filter(r => !isRetiredSystemRole(r) || holders(r.id).length > 0);
-  const roleScopeKey = session.sessionKey || session.user?.id || '';
   const rolePagination = useTablePagination(visibleRoles.length, roleScopeKey);
   return <>
     {error && <FailureNotice title={"岗位读取失败"} detail={error} retry={() => void load()} />}
@@ -653,42 +749,42 @@ export function AdminRoles() {
       { key: 'permissions', header: '权限', width: 'minmax(260px,3fr)', render: r => r.permissions.includes('*') ? <span className="mist-note">{uiText("全部权限")}</span> : r.permissions.length ? <span>{jobSummary(r.permissions) || ui`${r.permissions.length} 项权限`}</span> : <span className="mist-note">{uiText("无")}</span> },
       ...(owner ? [{ key: 'edit', header: '', width: '260px', render: (r: AdminRole) => isSuperAdmin(r) ? <span className="mist-note">{uiText("不可调整")}</span> : <div className="mist-row" style={{ flexWrap: 'wrap' }} onClick={e => e.stopPropagation()}>
         <Button size="sm" icon={ShieldCheck} onClick={() => void openEditor(r)}>{uiText("调整权限")}</Button>
-        {!r.isSystem && <><Button size="sm" icon={Pencil} aria-label={ui`编辑「${r.name}」`} onClick={() => openRename(r)}>{uiText("编辑")}</Button><Button size="sm" variant="quiet" icon={Trash2} aria-label={ui`删除「${r.name}」`} onClick={() => { setSaveError(''); setRemoving(r); }}>{uiText("删除")}</Button></>}
+        {!r.isSystem && <><Button size="sm" icon={Pencil} aria-label={ui`编辑「${r.name}」`} onClick={() => openRename(r)}>{uiText("编辑")}</Button><Button size="sm" variant="quiet" icon={Trash2} aria-label={ui`删除「${r.name}」`} onClick={() => { setSaveError(null); setRemoving(r); }}>{uiText("删除")}</Button></>}
       </div> }] : [{ key: 'view', header: '', width: '120px', render: (r: AdminRole) => <Button size="sm" onClick={() => void openEditor(r)}>{uiText("查看权限")}</Button> }]),
     ]} empty={<EmptyState title={uiText("没有岗位")} />} footer={rolePagination.pages > 1 ? <Pagination page={rolePagination.page} pages={rolePagination.pages} onChange={rolePagination.setPage} /> : undefined} /></Card>
 
-    <Drawer open={!!editing} onClose={requestCloseEditing} title={editing ? ui`${editing.role.name} · 权限` : ''} size="lg" sub={uiText(editing ? `${counts(editing.role.id)} 人在岗` : undefined)}
+    <Drawer open={!!editing} onClose={requestCloseEditing} title={editing ? <span>{ui`${editing.role.name} · 权限`}</span> : ''} size="lg" sub={uiText(editing ? `${counts(editing.role.id)} 人在岗` : undefined)}
       footer={<div className="mist-row">{owner && editing && !isSuperAdmin(editing.role) && <Button variant="primary" disabled={!catalog || (!added.length && !removed.length)} onClick={() => setConfirming(true)}>{ui`保存（新增 ${added.length} · 移除 ${removed.length}）`}</Button>}<Button disabled={busy} onClick={requestCloseEditing}>{uiText("取消")}</Button></div>}>
       {editing && <>
-        {saveError && <Banner tone="bad" title={uiText("未保存")}>{uiText(saveError)}</Banner>}
-        {isSuperAdmin(editing.role) ? <Pill plain>{uiText("全部权限")}</Pill> : catalogError ? <Banner tone="bad" title={uiText("权限目录读取失败")}>{uiText(catalogError)}</Banner> : !catalog ? <LoadingRows label="读取权限目录…" /> :
+        {saveError && <Banner tone="bad" title={uiText("未保存")}>{renderNotice(saveError)}</Banner>}
+        {isSuperAdmin(editing.role) ? <Pill plain>{uiText("全部权限")}</Pill> : catalogError ? <Banner tone="bad" title={uiText("权限目录读取失败")}>{renderNotice(catalogError)}</Banner> : !catalog ? <LoadingRows label="读取权限目录…" /> :
           <JobPermissionEditor catalog={scopes} value={editing.next} readOnly={busy || !owner} onChange={next => setEditing({ ...editing, next })} />}
       </>}
     </Drawer>
-    <Dialog open={confirming} onClose={() => !busy && setConfirming(false)} tone="warn" title={uiText(editing ? `确认调整「${editing.role.name}」的权限` : '')}
+    <Dialog open={confirming} onClose={() => !busy && !submitLock.current && setConfirming(false)} tone="warn" title={editing ? <span>{ui`确认调整「${editing.role.name}」的权限`}</span> : ''}
       description={editing ? ui`影响 ${counts(editing.role.id)} 名在岗人员。` : undefined}
       footer={<div className="mist-row"><Button variant="primary" loading={busy} onClick={() => void save()}>{uiText("确认调整")}</Button><Button disabled={busy} onClick={() => setConfirming(false)}>{uiText("返回修改")}</Button></div>}>
       {added.length > 0 && <><b>{uiText("新增")}</b><ul>{added.map(sc => <li key={sc}>{describe(sc)}</li>)}</ul></>}
       {removed.length > 0 && <><b>{uiText("移除")}</b><ul>{removed.map(sc => <li key={sc}>{describe(sc)}</li>)}</ul></>}
     </Dialog>
 
-    <Drawer open={!!draft} size={draft?.mode === 'create' ? 'lg' : undefined} onClose={requestCloseDraft} title={draft?.mode === 'create' ? uiText('新建岗位') : draft?.role ? ui`编辑「${draft.role.name}」` : ''}
+    <Drawer open={!!draft} size={draft?.mode === 'create' ? 'lg' : undefined} onClose={requestCloseDraft} title={draft?.mode === 'create' ? uiText('新建岗位') : draft?.role ? <span>{ui`编辑「${draft.role.name}」`}</span> : ''}
       footer={<div className="mist-row"><Button variant="primary" loading={busy} onClick={() => void saveDraft()}>{draft?.mode === 'create' ? ui`创建岗位（${draft.permissions.length} 项权限）` : uiText('保存')}</Button><Button disabled={busy} onClick={requestCloseDraft}>{uiText("取消")}</Button></div>}>
       {draft && <>
-        {saveError && <Banner tone="bad" title={uiText("未保存")}>{uiText(saveError)}</Banner>}
+        {saveError && <Banner tone="bad" title={uiText("未保存")}>{renderNotice(saveError)}</Banner>}
         <FormGrid cols={1}>
           <Field label={uiText("岗位名称")} required><TextInput aria-label={uiText("岗位名称")} value={draft.name} maxLength={40} onChange={e => setDraft({ ...draft, name: e.target.value })} /></Field>
           <Field label={uiText("说明")}><TextArea aria-label={uiText("岗位说明")} value={draft.description} maxLength={200} onChange={e => setDraft({ ...draft, description: e.target.value })} /></Field>
-          {draft.mode === 'create' && <Field label={uiText("参照")}><Select aria-label={uiText("参照岗位")} value={draft.template} onChange={e => setDraft({ ...draft, template: e.target.value, permissions: e.target.value ? applyTemplate(e.target.value) : [] })} options={[{ value: '', label: uiText('从空白开始') }, ...templates.map(r => ({ value: r.id, label: r.name })), ...JOB_TEMPLATES.filter(t => !templates.some(r => r.name === t.name)).map(t => ({ value: TEMPLATE_PREFIX + t.id, label: locale === 'en-US' ? `Common role · ${uiText(t.name)}` : `常见岗位 · ${t.name}` }))]} /></Field>}
+          {draft.mode === 'create' && <Field label={uiText("参照")}><Select aria-label={uiText("参照岗位")} value={draft.template} onChange={e => setDraft({ ...draft, template: e.target.value, permissions: e.target.value ? applyTemplate(e.target.value) : [] })} options={[{ value: '', label: uiText('从空白开始') }, ...templates.map(r => ({ value: r.id, label: r.name, preserveLabel: true })), ...JOB_TEMPLATES.filter(t => !templates.some(r => r.name === t.name)).map(t => ({ value: TEMPLATE_PREFIX + t.id, label: locale === 'en-US' ? `Common role · ${uiText(t.name)}` : `常见岗位 · ${t.name}`, preserveLabel: true }))]} /></Field>}
         </FormGrid>
-        {draft.mode === 'create' && (catalogError ? <Banner tone="bad" title={uiText("权限目录读取失败")}>{uiText(catalogError)}</Banner> : !catalog ? <LoadingRows label="读取权限目录…" /> :
+        {draft.mode === 'create' && (catalogError ? <Banner tone="bad" title={uiText("权限目录读取失败")}>{renderNotice(catalogError)}</Banner> : !catalog ? <LoadingRows label="读取权限目录…" /> :
           <JobPermissionEditor catalog={scopes} value={draft.permissions} readOnly={busy} onChange={permissions => setDraft({ ...draft, permissions })} />)}
       </>}
     </Drawer>
-    <Dialog open={!!removing} onClose={() => !busy && setRemoving(null)} tone="warn" title={removing ? ui`删除岗位「${removing.name}」？` : ''}
+    <Dialog open={!!removing} onClose={() => !busy && !submitLock.current && setRemoving(null)} tone="warn" title={removing ? <span>{ui`删除岗位「${removing.name}」？`}</span> : ''}
       description={uiText(removingHolders.length ? `还有 ${removingHolders.length} 人在此岗位，请先为他们调岗后再删除。` : '删除后不可恢复；该岗位的权限组合一并移除，记入审计。')}
       footer={<div className="mist-row"><Button variant="danger" loading={busy} disabled={removingHolders.length > 0} onClick={() => void remove()}>{uiText("删除岗位")}</Button><Button disabled={busy} onClick={() => setRemoving(null)}>{uiText("取消")}</Button></div>}>
-      {saveError && <Banner tone="bad" title={uiText("未删除")}>{uiText(saveError)}</Banner>}
+      {saveError && <Banner tone="bad" title={uiText("未删除")}>{renderNotice(saveError)}</Banner>}
       {removingHolders.length > 0 && <ul>{removingHolders.slice(0, 8).map(u => { const st = uiText(ACCOUNT_STATUS[u.status]?.label ?? u.status); return <li key={u.id}>{locale === 'en-US' ? `${u.displayName} (${st})` : `${u.displayName}（${st}）`}</li>; })}</ul>}
     </Dialog>
     {editUnsaved.dialog}
@@ -706,14 +802,23 @@ export function AdminAuditLog() {
   const session = useMistSession(), sessionKey = session.sessionKey;
   const liveSession = React.useRef(sessionKey);
   liveSession.current = sessionKey;
+  const mountedRef = React.useRef(true);
+  const exportLockRef = React.useRef<string | undefined>(undefined);
+  React.useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      exportLockRef.current = undefined;
+    };
+  }, []);
   // Keep actor names bound to the directory of the active session.
-  const [directory, setDirectory] = React.useState<{ sessionKey: string; names: Record<string, string>; error?: string }>();
+  const [directory, setDirectory] = React.useState<{ sessionKey: string; names: Record<string, string>; error?: NoticeText }>();
   React.useEffect(() => {
     let live = true;
     organizationApi.listAccounts().then(result => {
       if (live) setDirectory({ sessionKey, names: Object.fromEntries((result.users ?? []).map(user => [user.id, user.displayName])) });
     }).catch(err => {
-      if (live) setDirectory({ sessionKey, names: {}, error: message(err, '操作人名单读取失败，暂显示编号') });
+      if (live) setDirectory({ sessionKey, names: {}, error: errorNotice(err, '操作人名单读取失败，暂显示编号') });
     });
     return () => { live = false; };
   }, [sessionKey]);
@@ -721,7 +826,7 @@ export function AdminAuditLog() {
   const person = (id: string | null | undefined) => {
     if (!id) return '—';
     const name = directory?.sessionKey === sessionKey ? directory.names[id] : undefined;
-    return name ? <span title={uiText(id)}>{name}</span> : <span title={directoryError ? uiText('操作人名单读取失败，暂显示编号') : undefined}><Mono>{id}</Mono></span>;
+    return name ? <span title={id}>{name}</span> : <span title={directoryError ? uiText('操作人名单读取失败，暂显示编号') : undefined}><Mono>{id}</Mono></span>;
   };
 
   const [page, setPage] = React.useState(0), [targetType, setTargetType] = React.useState('');
@@ -747,29 +852,31 @@ export function AdminAuditLog() {
   const [exportError, setExportError] = React.useState<{ key: string; error: string }>();
   const exporting = exportingFor === sessionKey;
   const exportCsv = async () => {
-    if (exporting) return;
+    if (exporting || exportLockRef.current === sessionKey) return;
+    exportLockRef.current = sessionKey;
     setExportingFor(sessionKey);
     setExportError(undefined);
     try {
       const blob = await organizationApi.exportAuditLogs({ targetType });
-      if (liveSession.current !== sessionKey) return;
+      if (!mountedRef.current || liveSession.current !== sessionKey) return;
       const url = URL.createObjectURL(blob), link = document.createElement('a');
       link.href = url;
-      link.download = `审计日志-${new Date().toISOString().slice(0, 10)}.csv`;
+      link.download = `审计日志-${businessToday()}.csv`;
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 0);
     } catch (failure) {
-      if (liveSession.current === sessionKey) setExportError({ key: readKey, error: message(failure, '审计日志导出未完成') });
+      if (mountedRef.current && liveSession.current === sessionKey) setExportError({ key: readKey, error: message(failure, '审计日志导出未完成') });
     } finally {
-      setExportingFor(current => current === sessionKey ? undefined : current);
+      if (exportLockRef.current === sessionKey) exportLockRef.current = undefined;
+      if (mountedRef.current) setExportingFor(current => current === sessionKey ? undefined : current);
     }
   };
 
   return <>
     {listing?.error && <FailureNotice title="审计日志读取失败" detail={listing.error} retry={() => void load()} />}
-    {directoryError && !listing?.error && <Banner tone="warn" title={uiText('操作人名单读取失败，暂显示编号')}>{directoryError}</Banner>}
+    {directoryError && !listing?.error && <Banner tone="warn" title={uiText('操作人名单读取失败，暂显示编号')}>{renderNotice(directoryError)}</Banner>}
     {exportError?.key === readKey && <FailureNotice title="审计日志导出未完成" detail={exportError.error} retry={() => void exportCsv()} />}
-    <Toolbar right={total === undefined ? undefined : <span className="mist-note">{uiText("共 ")}{total}{uiText(" 条 · 第 ")}{uiText(page + 1)} / {Math.max(1, Math.ceil(total / size))}{uiText(" 页")}</span>}>
+    <Toolbar right={total === undefined ? undefined : <span className="mist-note">{uiText("共 ")}{total}{uiText(" 条 · 第 ")}{page + 1} / {Math.max(1, Math.ceil(total / size))}{uiText(" 页")}</span>}>
       <Field label={uiText("对象")}><Select aria-label={uiText("审计对象")} value={targetType} onChange={e => { setPage(0); setTargetType(e.target.value); }} options={[{ value: '', label: '全部对象' }, ...Object.entries(AUDIT_TARGETS).map(([value, label]) => ({ value, label }))]} /></Field>
       {session.hasPermission('users:admin') && session.hasPermission('audit:export') && <Button icon={Download} loading={exporting} disabled={loading || exporting} onClick={() => void exportCsv()}>{uiText("导出 CSV")}</Button>}
       <Button disabled={total === undefined || page === 0} onClick={() => setPage(page - 1)}>{uiText("上一页")}</Button><Button disabled={total === undefined || (page + 1) * size >= total} onClick={() => setPage(page + 1)}>{uiText("下一页")}</Button>
