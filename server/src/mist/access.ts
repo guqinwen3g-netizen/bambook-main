@@ -237,7 +237,7 @@ export const maskSupplierPayeeSnapshot = (value: string, payee?: { accountName?:
 };
 export const PROCUREMENT_PRICE_MASKED_TEXT = '已隐藏';
 const ALLOWED_QUOTE_APPROVAL_DETAIL_LABELS = new Set(['报价', '客户', '金额', '贸易与付款', '有效期', '低于 MOQ']);
-const QUOTE_COST_TEXT = /(?:参考成本|单位成本|采购成本|核算成本|目标(?:销售)?毛利(?:率)?|成本加成(?:率)?|毛利(?:率)?|加成(?:率)?|底价(?:线)?|底线|成本)\s*(?:[:：=]|为|是|降至|涨至|调整为)?\s*-?\d[\d,]*(?:\.\d+)?\s*%?/gi;
+const QUOTE_COST_TEXT = /(?:参考成本|单位成本|采购成本|核算成本|目标(?:销售)?毛利(?:率)?|成本加成(?:率)?|毛利(?:率)?|加成(?:率)?|底价(?:线)?|底线|成本|(?<![A-Za-z])(?:unit\s+cost|margin(?:\s+floor)?|markup|cost)(?![A-Za-z]))(?:[\s:：=]|为|是|降至|涨至|调整为|低于|高于|不足|不到|约|仅|只有){0,6}-?\d[\d,]*(?:\.\d+)?\s*%?/gi;
 export const canReadProcurementPrice = (actor: TokenPayload) => hasScope(actor, 'procurement:write') || hasScope(actor, 'reports:admin');
 export const canReadProductCost = (actor: TokenPayload) => canReadProcurementPrice(actor) || hasScope(actor, 'pricing:read') || hasScope(actor, 'sensitive:cost');
 export const canReadProductSourcePrice = (actor: TokenPayload) => hasScope(actor, 'suppliers:read') && canReadProductCost(actor);

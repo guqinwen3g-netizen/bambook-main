@@ -739,4 +739,48 @@ describe('Wave 151 BE Pack A regressions (P0-2, P1-6, P2-12)',()=>{
   const fbRes=run(s,{type:'market.quotation.feedback.add',payload:{quotationId:qid,expectedTarget:targetFromMasked,input:fbInput}},restrictedCtx);
   expect(fbRes.feedbackId).toBeTruthy();
  });
+
+ it('Wave 151 Pack A R3: blocks cross-currency cost reuse, disambiguates duplicate-source lines fail-closed, eliminates 200/403 cost oracle on both create and edit',()=>{
+  const {s,ctx}=setup();
+  const restrictedCtx:MistContext={...ctx,can:scope=>['products:read','products:write','quotations:read','quotations:write'].includes(scope)};
+  const pid=run(s,{type:'market.product.save',payload:{input:{...productInput,cost:'42.50',currency:'USD'}}},ctx).id!;
+
+  // 1) 盲试预言机消除：即使猜中 old.cost 也一律 403；新建报价无报价成本权传非空 cost 也一律 403
+  expect(()=>run(s,{type:'market.product.save',payload:{id:pid,input:{...productInput,cost:'42.50'}}},restrictedCtx)).toThrowError(expect.objectContaining({code:'FORBIDDEN'}));
+  expect(()=>run(s,{type:'market.quotation.save',payload:{input:{...quoteInput(pid),currency:'EUR',lines:[{productId:pid,sourceDevId:'',sourceVersionId:'',name:'面料',style:'P1',specification:'150cm',qty:'3',unit:'米',price:'60.00',cost:'40.00'}]}}},restrictedCtx)).toThrowError(expect.objectContaining({code:'FORBIDDEN'}));
+
+  // 2) 跨币种编辑（USD -> CNY）：不复用旧币种成本，自动回落 productCost(null) -> '' / unverified
+  const usdQuoteInput={...quoteInput(pid),currency:'USD',lines:[{productId:pid,sourceDevId:'',sourceVersionId:'',name:'面料',style:'P1',specification:'150cm',qty:'3',unit:'米',price:'60.00',cost:'42.50'}]};
+  const usdQid=run(s,{type:'market.quotation.save',payload:{input:usdQuoteInput}},ctx).id!;
+  run(s,{type:'market.quotation.save',payload:{id:usdQid,input:{...usdQuoteInput,currency:'CNY',lines:[{...usdQuoteInput.lines[0],cost:''}]}}},restrictedCtx);
+  const cnyLine=s.market.quotations.find(q=>q.id===usdQid)!.lines[0];
+  expect(cnyLine.cost).toBe('');
+  expect(cnyLine.costBasis).toBe('unverified');
+
+  // 3) 即使猜中 oldLine.cost (40.00) 编辑 EUR 报价也一律 403，不构成 200/403 预言机
+  const eurQid=run(s,{type:'market.quotation.save',payload:{input:{...quoteInput(pid),currency:'EUR',lines:[{productId:pid,sourceDevId:'',sourceVersionId:'',name:'面料',style:'P1',specification:'150cm',qty:'3',unit:'米',price:'60.00',cost:'40.00'}]}}},ctx).id!;
+  expect(()=>run(s,{type:'market.quotation.save',payload:{id:eurQid,input:{...quoteInput(pid),currency:'EUR',lines:[{productId:pid,sourceDevId:'',sourceVersionId:'',name:'面料',style:'P1',specification:'150cm',qty:'3',unit:'米',price:'60.00',cost:'40.00'}]}}},restrictedCtx)).toThrowError(expect.objectContaining({code:'FORBIDDEN'}));
+
+  // 4) 同源同单位多行：区分规格时重排仍精准保留各自成本；同规格且成本不同时删行 fail-closed 不串行
+  const multiQid=run(s,{type:'market.quotation.save',payload:{input:{...quoteInput(pid),currency:'EUR',lines:[
+   {productId:pid,sourceDevId:'',sourceVersionId:'',name:'A款',style:'P1',specification:'厚款',qty:'2',unit:'米',price:'80.00',cost:'50.00'},
+   {productId:pid,sourceDevId:'',sourceVersionId:'',name:'B款',style:'P1',specification:'薄款',qty:'3',unit:'米',price:'40.00',cost:'20.00'},
+  ]}}},ctx).id!;
+  run(s,{type:'market.quotation.save',payload:{id:multiQid,input:{...quoteInput(pid),currency:'EUR',lines:[
+   {productId:pid,sourceDevId:'',sourceVersionId:'',name:'B款',style:'P1',specification:'薄款',qty:'3',unit:'米',price:'40.00',cost:''},
+   {productId:pid,sourceDevId:'',sourceVersionId:'',name:'A款',style:'P1',specification:'厚款',qty:'2',unit:'米',price:'80.00',cost:''},
+  ]}}},restrictedCtx);
+  expect(s.market.quotations.find(q=>q.id===multiQid)!.lines.map(l=>[l.name,l.cost])).toEqual([['B款','20.00'],['A款','50.00']]);
+
+  const ambigQid=run(s,{type:'market.quotation.save',payload:{input:{...quoteInput(pid),currency:'EUR',lines:[
+   {productId:pid,sourceDevId:'',sourceVersionId:'',name:'同款',style:'P1',specification:'同规',qty:'2',unit:'米',price:'80.00',cost:'50.00'},
+   {productId:pid,sourceDevId:'',sourceVersionId:'',name:'同款',style:'P1',specification:'同规',qty:'3',unit:'米',price:'80.00',cost:'20.00'},
+  ]}}},ctx).id!;
+  run(s,{type:'market.quotation.save',payload:{id:ambigQid,input:{...quoteInput(pid),currency:'EUR',lines:[
+   {productId:pid,sourceDevId:'',sourceVersionId:'',name:'同款',style:'P1',specification:'同规',qty:'5',unit:'米',price:'80.00',cost:''},
+  ]}}},restrictedCtx);
+  const ambigLine=s.market.quotations.find(q=>q.id===ambigQid)!.lines[0];
+  expect(ambigLine.cost).toBe('');
+  expect(ambigLine.costBasis).toBe('unverified');
+ });
 });

@@ -1576,4 +1576,15 @@ describe('Wave 32 Track 2: P0-2 八岗位审批提级/Agent 通知读投影白�
     // 原始状态零污染
     expect(state).toEqual(snapshot);
   });
+
+  it('Wave 151 Pack A R3: masks Chinese comparator and English cost/margin/markup phrases linearly without harming plain text', async () => {
+    const { maskQuotationCostText } = await import('./access');
+    const masked = maskQuotationCostText('毛利率低于 18.5%，成本约 12.40，底价不足 15，unit cost 11.2, margin floor 18.5%, markup 25%, cost: 9.8；交期 30 天，MOQ 500');
+    expect(masked).not.toMatch(/18\.5|12\.40|15|11\.2|25%|9\.8/);
+    expect(masked).toContain('已隐藏');
+    expect(masked).toContain('交期 30 天');
+    expect(masked).toContain('MOQ 500');
+    const stress = maskQuotationCostText('成本' + ' '.repeat(20000) + '12.3');
+    expect(typeof stress).toBe('string');
+  });
 });
