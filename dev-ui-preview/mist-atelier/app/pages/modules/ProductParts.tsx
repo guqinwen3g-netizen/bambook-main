@@ -198,10 +198,10 @@ function CustomerCodeDialog({ product, snap: propSnap, revLock, onClose }: { pro
     }
   };
   return <>
-    <Dialog open onClose={requestClose} title={uiText("客户编码表")} description={uiText(`${product.sku} · ${product.name}`)} footer={<><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" disabled={busy} onClick={save}>{uiText(busy ? '保存中…' : '保存')}</Button></>}>
+    <Dialog open onClose={requestClose} title={uiText("客户编码表")} description={<span>{`${product.sku} · ${product.name}`}</span>} footer={<><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" disabled={busy} onClick={save}>{uiText(busy ? '保存中…' : '保存')}</Button></>}>
       <div className="mist-col">
         {rows.map((r, i) => <div key={r.customerId} className="mist-row mist-product-code-row">
-          <Field label={uiText(i === 0 ? '客户' : '')}><Select aria-label={uiText("客户")} disabled={busy} value={r.customerId} onChange={e => setRows(old => old.map((x, j) => j === i ? { ...x, customerId: e.target.value } : x))} options={customers.filter(c => c.id === r.customerId || !rows.some(x => x.customerId === c.id)).map(c => ({ value: c.id, label: c.name }))} /></Field>
+          <Field label={uiText(i === 0 ? '客户' : '')}><Select aria-label={uiText("客户")} disabled={busy} value={r.customerId} onChange={e => setRows(old => old.map((x, j) => j === i ? { ...x, customerId: e.target.value } : x))} options={customers.filter(c => c.id === r.customerId || !rows.some(x => x.customerId === c.id)).map(c => ({ value: c.id, label: c.name, preserveLabel: true }))} /></Field>
           <Field label={uiText(i === 0 ? '客户编码' : '')}><TextInput aria-label={uiText("客户编码")} disabled={busy} value={r.code} maxLength={80} onChange={e => setRows(old => old.map((x, j) => j === i ? { ...x, code: e.target.value } : x))} /></Field>
           <Button icon={Trash2} aria-label={uiText("删除客户编码")} disabled={busy} onClick={() => setRows(old => old.filter((_, j) => j !== i))} />
         </div>)}
@@ -245,8 +245,8 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
     return { title: src ? `更新 ${name(src.supplierId)} 报价` : '添加供应来源', submitLabel: '保存',
       initialValues: { supplierId: src?.supplierId || '', supplierCode: src?.supplierCode || '', price: src?.price || '', currency: src?.currency || product.currency, moq: src?.moq || '', leadDays: src?.leadDays || '', note: '',quoteDate:src?.quoteTerms?.date||'',priceUnit:src?.quoteTerms?.unit||product.unit,moqUnit:src?.quoteTerms?.moqUnit||product.unit,conditions:src?.quoteTerms?.conditions||'',quoteFiles:(src?.quoteTerms?.fileIds||[]).join(',') },
       fields: [{ key: 'supplierId', label: '供应商', type: 'select', required: true, readonly: !!src, options: [{ value: '', label: '请选择' }, ...(market?.suppliers || []).filter(s => supplierStatusOn(s, today) === 'active' || s.id === src?.supplierId).filter(s => !!src || !sources.some(x => x.supplierId === s.id)).map(s => ({ value: s.id, label: s.name }))] },
-        { key: 'supplierCode', label: '供应商编码' }, { key: 'price', label: isTrim?'供应报价':`报价（每${product.unit}）`, type: 'number', required: true, min: 0 }, { key: 'currency', label: '币种', required: true },
-        { key: 'moq', label: isTrim?'起订量':`MOQ（${product.unit}）`, type: 'number', min: 0 }, { key: 'leadDays', label: '交期（天）', type: 'number', min: 0, step: 1 }, ...(isTrim?[
+        { key: 'supplierCode', label: '供应商编码' }, { key: 'price', label: isTrim?'供应报价':`报价（每${product.unit}）`, type: 'number', required: true, min: 0, step: '0.01' }, { key: 'currency', label: '币种', required: true },
+        { key: 'moq', label: isTrim?'起订量':`MOQ（${product.unit}）`, type: 'number', min: 0, step: '0.01' }, { key: 'leadDays', label: '交期（天）', type: 'number', min: 0, max: 365, step: 1 }, ...(isTrim?[
           {key:'quoteDate',label:'报价日期',type:'date' as const,required:true},{key:'priceUnit',label:'计价单位',required:true},
           {key:'moqUnit',label:'起订量单位',requiredIf:(v:Record<string,unknown>)=>!!String(v.moq||'')},
           {key:'conditions',label:'适用条件',type:'textarea' as const},{key:'quoteFiles',label:'报价依据附件',type:'files' as const}

@@ -288,7 +288,7 @@ export function ProductPage() {
     columns={[
       { key: 'name', header: '产品', width: 'minmax(170px,1.2fr)', sortValue: r => r.name, render: r => <ObjectCell thumb={<ProductThumb product={r} />} name={r.name} meta={<><Mono>{r.sku}</Mono> · {uiText(marketLabels[r.category])}</>} /> },
       { key: 'codes', header: '供应商码 / 客户编码', width: 'minmax(110px,0.7fr)', render: r => <span className="mist-col mist-product-codes"><span>{r.supplierCode ? <Mono>{r.supplierCode}</Mono> : '—'}</span><small>{uiText(r.customerCodes?.length ? `${r.customerCodes.length} 个客户编码` : '—')}</small></span> },
-      { key: 'spec', header: '关键规格', width: 'minmax(120px,1fr)', render: r => productSpecSummary(r) },
+      { key: 'spec', header: '关键规格', width: 'minmax(120px,1fr)', render: r => { const summary = productSpecSummary(r); return summary === '规格未登记' ? uiText(summary) : <span>{summary}</span>; } },
       { key: 'price', header: '计价单位与参考价', width: 'minmax(110px,0.8fr)', render: r => <span className="mist-num">{productPriceText(r)}</span> },
       { key: 'status', header: '状态', width: '84px', render: r => marketStatus(r.status) },
     ]}

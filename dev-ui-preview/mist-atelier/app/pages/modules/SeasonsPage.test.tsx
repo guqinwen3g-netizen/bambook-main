@@ -187,14 +187,14 @@ describe('季节性与趋势', () => {
     await act(async () => root!.unmount()); host.remove();
     perms.deny.clear();
     await mount(s.id, undefined, 'full');
-    await click(button('作废'));
+    await click(button('作废此条'));
     const dlg = document.body.querySelector('[role="dialog"]') as HTMLElement;
     const reason = dlg.querySelector('textarea') as HTMLTextAreaElement;
     act(() => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(reason, '录入错误');
       reason.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    await click(button('作废', dlg));
+    await click(button('作废此条', dlg));
     expect(bridge.current.run).toHaveBeenCalledWith(expect.objectContaining({ type: 'market.season.void' }));
     expect(go).toHaveBeenCalledWith('seasons', undefined, { section: 'seasons' });
   });
@@ -213,7 +213,7 @@ describe('季节性与趋势', () => {
       expect(tl.textContent).not.toContain('SS99');
       expect(tl.innerHTML).not.toContain('NaN');
       const dlg = document.body.querySelector('[role="dialog"]') as HTMLElement;
-      expect(button('作废', dlg)).toBeTruthy();
+      expect(button('作废此条', dlg)).toBeTruthy();
 
       // Navigating route.id -> undefined closes compact drawer
       const Page = MARKET_PAGES.seasons;
@@ -482,12 +482,12 @@ describe('季节性与趋势', () => {
     let resolveVoid!: (v: unknown) => void;
     bridge.current.workspace = { id: 'ws-A', revision: 3 };
     await repaintFull(s.id);
-    await click(button('作废'));
+    await click(button('作废此条'));
     const voidDlg = document.body.querySelector('[role="dialog"]') as HTMLElement;
     const reason = voidDlg.querySelector('textarea') as HTMLTextAreaElement;
     act(() => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(reason, '并发作废'); reason.dispatchEvent(new Event('input', { bubbles: true })); });
     bridge.current.run.mockImplementationOnce(() => new Promise(res => { resolveVoid = res; }));
-    await click(button('作废', voidDlg));
+    await click(button('作废此条', voidDlg));
 
     bridge.current.workspace = { id: 'ws-B', revision: 9 };
     await repaintFull(s.id);

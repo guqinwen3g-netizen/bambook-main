@@ -236,7 +236,7 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
     const snap = revLock.capture();
     return {
     title: `为 ${r.name} 关联供应商身份`, submitLabel: '关联', description: '供应商的关系档案并入本客户（别名、附件保留）；联系人与业务仍分开维护。',
-    initialValues: { supplierId: '' }, fields: [{ key: 'supplierId', label: '供应商', type: 'select', required: true, options: linkable.map(s => ({ value: s.id, label: `${s.code} · ${s.name}` })) }],
+    initialValues: { supplierId: '' }, fields: [{ key: 'supplierId', label: '供应商', type: 'select', required: true, options: linkable.map(s => ({ value: s.id, label: `${s.code} · ${s.name}`, preserveLabel: true })) }],
     submit: v => runWithLock({ type: 'market.relation.linkSupplier', payload: { id: r.id, supplierId: String(v.supplierId ?? '') } }, snap),
   }; };
   const linkableCustomers = (state?.customers || []).filter(c => !all.some(r => r.customerId === c.id && r.supplierId));
@@ -244,7 +244,7 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
     const workspaceId = workspace?.id, actorId = session.user?.id, snap = revLock.capture();
     return {
     title: `为 ${r.name} 关联客户身份`, submitLabel: '关联', description: '该供应商的关系档案并入所选客户的关系档案，别名与附件保留。',
-    initialValues: { customerId: '' }, fields: [{ key: 'customerId', label: '客户', type: 'select', required: true, options: linkableCustomers.map(c => ({ value: c.id, label: `${c.code} · ${c.name}` })) }],
+    initialValues: { customerId: '' }, fields: [{ key: 'customerId', label: '客户', type: 'select', required: true, options: linkableCustomers.map(c => ({ value: c.id, label: `${c.code} · ${c.name}`, preserveLabel: true })) }],
     submit: async v => {
       const res = await runWithLock({ type: 'market.relation.linkCustomer', payload: { id: r.id, customerId: String(v.customerId ?? '') } }, snap);
       const id = String((res.result as { id?: string }).id || '');
@@ -295,7 +295,7 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
   const columns: Column<MarketRelation>[] = [
     { key: 'name', header: '组织', width: 'minmax(180px,1.4fr)', render: r => <ObjectCell name={r.name} meta={r.aliases.length ? r.aliases.join(' · ') : [customer(r)?.code, supplier(r)?.code].filter(Boolean).join(' · ') || '—'} /> },
     { key: 'identity', header: '身份', width: '120px', render: r => <span className="mist-row" style={{ gap: 4, flexWrap: 'wrap' }}>{identityPills(r)}</span> },
-    { key: 'country', header: '地区', width: '80px', hideOnMobile: true, render: r => r.country || '—' },
+    { key: 'country', header: '地区', width: '80px', hideOnMobile: true, render: r => r.country ? <span>{r.country}</span> : '—' },
     { key: 'contacts', header: '联系人', width: '72px', align: 'right', hideOnMobile: true, render: r => isCustomerMasked(r) && !r.supplierId ? <span className="mist-muted">—</span> : <span className="mist-num">{uiText((isCustomerMasked(r) ? 0 : relationContacts(state, r).length) + (r.customerId && r.supplierId ? supplier(r)?.contacts.length || 0 : 0))}</span> },
     { key: 'business', header: '在手', width: '64px', align: 'right', render: r => <span className="mist-num">{business.get(r.id)?.total || 0}</span> },
     { key: 'status', header: '状态', width: '88px', render: r => r.hold ? <Pill tone="bad">{uiText("已冻结")}</Pill> : r.status === 'archived' ? <Pill>{uiText("已归档")}</Pill> : <Pill tone="ok">{uiText("正常")}</Pill> },

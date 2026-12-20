@@ -261,11 +261,11 @@ it('W147 Pack A: FollowUpPanel 与 OpportunityPanel 捕获打开时刻 expectedR
   expect(store.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'crm.followUp.save' }), { expectedRevision: 0 });
 
   // 作废跟进记录：当前 renderedRevision=5 (> consumed 0)，锁 5
-  await act(async () => button('作废')!.click());
+  await act(async () => button('作废此条')!.click());
   const voidDialog = [...document.querySelectorAll('[role="dialog"]')].at(-1)!;
   await fillText(voidDialog, '作废原因', '重复录入');
   store.run.mockResolvedValueOnce({ revision: 6, result: { id: 'fu-1' } });
-  await act(async () => [...voidDialog.querySelectorAll('button')].find(b => b.textContent?.trim() === '作废')!.click());
+  await act(async () => [...voidDialog.querySelectorAll('button')].find(b => b.textContent?.trim() === '作废此条')!.click());
   expect(store.run).toHaveBeenLastCalledWith({ type: 'crm.followUp.void', payload: { id: 'fu-1', reason: '重复录入' } }, { expectedRevision: 5 });
 
   // OpportunityPanel: 新建 / 推进 / 重开 锁定 + A->B->C 切换清理
