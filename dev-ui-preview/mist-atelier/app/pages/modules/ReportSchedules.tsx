@@ -138,7 +138,7 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
     fields: [{ key: 'kind', label: '报表', type: 'select', required: true, options: kinds.map(k => ({ value: k, label: REPORT_SCHEDULE_KINDS[k] })) },
       { key: 'every', label: '频率', type: 'select', required: true, options: [{ value: 'week', label: '每周' }, { value: 'month', label: '每月' }] },
       { key: 'weekday', label: '星期', type: 'select', required: true, options: WEEKDAY.map((label, i) => ({ value: String(i + 1), label })), when: { key: 'every', values: ['week'] } },
-      { key: 'monthday', label: '每月几号', type: 'number', required: true, min: 1, step: 1, when: { key: 'every', values: ['month'] } },
+      { key: 'monthday', label: '每月几号', type: 'number', required: true, min: 1, max: 28, step: 1, when: { key: 'every', values: ['month'] }, validate: (val, values) => values.every === 'month' && (!Number.isInteger(Number(val)) || Number(val) < 1 || Number(val) > 28) ? '每月日期须为 1–28 号' : undefined },
       { key: 'to', label: '收件人', required: true, hint: '多个邮箱用逗号分隔' }, { key: 'note', label: '邮件说明', type: 'textarea' }],
     initialValues: { kind: s?.kind || kinds[0], every: s?.every || 'week', weekday: String(s?.every === 'week' ? s.day : 1), monthday: s?.every === 'month' ? s.day : 1, to: s?.to || '', note: s?.note || '' },
     submit: v => {
@@ -169,7 +169,7 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
       { key: 'when', header: '频率', width: '110px', render: r => r.every === 'week' ? ui`每${uiText(WEEKDAY[r.day - 1])}` : ui`每月 ${r.day} 号` },
       { key: 'to', header: '收件人', width: 'minmax(160px,1.6fr)', render: r => <span className="mist-cell-sub">{r.to}</span> },
       { key: 'state', header: '本期', width: '100px', render: r => due.has(r.id) ? <Pill tone="warn">{uiText('待发送')}</Pill> : <Pill tone="ok">{uiText(r.lastPeriod ? '已发' : '未到期')}</Pill> },
-      { key: 'act', header: '', width: '220px', render: r => <span className="mist-row">
+      { key: 'act', header: '', width: '260px', render: r => <span className="mist-row">
         {due.has(r.id) && <Button size="sm" variant="primary" icon={Mail} loading={busy === r.id} disabled={locked || !canEmail} title={!canEmail ? uiText('需要邮件写权限') : undefined} onClick={() => void send(r)}>{uiText('生成并发送')}</Button>}
         <Button size="sm" variant="quiet" disabled={locked} onClick={() => setDialog(spec(r, captureRevision()))}>{uiText('修改')}</Button>
         <Button size="sm" variant="quiet" icon={Square} disabled={locked} onClick={() => { const token = captureRevision(); setDialog({ title: ui`停用 ${uiText(REPORT_SCHEDULE_KINDS[r.kind])}`, submitLabel: '停用', submitVariant: 'danger', fields: [], initialValues: {}, submit: () => { if (!isTokenCurrent(token)) return Promise.reject(new Error('工作区已切换，请重新打开后核对')); return runWithLock({ type: 'report.schedule.stop', payload: { id: r.id } }, token); } }); }}>{uiText('停用')}</Button>

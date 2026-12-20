@@ -513,3 +513,78 @@ it('W122-R2: hides truncation banner when the truncated repeating event is priva
   await act(async () => mineOnlyCheckbox.click());
   expect(host.textContent).not.toContain('部分重复日程超出单次展开上限');
 });
+
+it('W163: closes inline editor on Escape only when no overlay is open, restores focus to trigger or create button, and renders whole-sentence count', async () => {
+  await mount();
+  expect(host.textContent).toContain('1 项安排');
+
+  // Open from create button, Escape closes and returns focus to create button
+  const createBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === '新建日程')!;
+  await act(async () => createBtn.click());
+  expect(document.querySelector('[data-calendar-editor]')).not.toBeNull();
+
+  // When a floating overlay is present, Escape does NOT close the inline editor
+  const popup = document.createElement('div');
+  popup.className = 'mist-select-menu';
+  document.body.append(popup);
+  try {
+    await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
+    expect(document.querySelector('[data-calendar-editor]')).not.toBeNull();
+  } finally {
+    popup.remove();
+  }
+
+  // A static [role="listbox"] (e.g. inline non-floating list) or hidden dialog must NOT block Escape
+  const staticListbox = document.createElement('div');
+  staticListbox.setAttribute('role', 'listbox');
+  staticListbox.style.position = 'static';
+  document.body.append(staticListbox);
+  const hiddenDialog = document.createElement('div');
+  hiddenDialog.setAttribute('role', 'dialog');
+  hiddenDialog.style.display = 'none';
+  document.body.append(hiddenDialog);
+  try {
+    // Without visible overlay, Escape closes editor and returns focus to trigger
+    await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
+    expect(document.querySelector('[data-calendar-editor]')).toBeNull();
+    expect(document.activeElement).toBe(createBtn);
+  } finally {
+    staticListbox.remove();
+    hiddenDialog.remove();
+  }
+
+  // Open from event title link, dirty edit then Escape triggers unsaved confirmation dialog instead of closing immediately
+  const eventLink = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === '已保存的评审')!;
+  await act(async () => eventLink.click());
+  await fill('日程名称', '未保存标题');
+  await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  expect(document.querySelector('[data-calendar-editor]')).not.toBeNull();
+
+  // Escape while dialog is open must not close editor directly
+  await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
+  expect(document.querySelector('[data-calendar-editor]')).not.toBeNull();
+
+  // Dismiss unsaved dialog then cancel -> focus returns to event link
+  const keepBtn = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(b => b.textContent?.includes('继续编辑'));
+  if (keepBtn) await act(async () => keepBtn.click());
+  const discardBtn = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(b => b.textContent?.includes('放弃'));
+  if (discardBtn) await act(async () => discardBtn.click());
+  if (document.querySelector('[data-calendar-editor]')) {
+    await click('取消');
+    const confirmDiscard = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(b => b.textContent?.includes('放弃'));
+    if (confirmDiscard) await act(async () => confirmDiscard.click());
+  }
+  expect(document.querySelector('[data-calendar-editor]')).toBeNull();
+  expect(document.activeElement).toBe(eventLink);
+
+  // Deleting an event unmounts its trigger; focus falls back to create button safely
+  const eventLink2 = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === '已保存的评审')!;
+  await act(async () => eventLink2.click());
+  await click('删除日程');
+  const deleteDialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  await act(async () => [...deleteDialog.querySelectorAll('button')].find(b => b.textContent === '删除')!.click());
+  expect(document.querySelector('[data-calendar-editor]')).toBeNull();
+  expect(host.textContent).toContain('0 项安排');
+  expect(document.activeElement).toBe(createBtn);
+});

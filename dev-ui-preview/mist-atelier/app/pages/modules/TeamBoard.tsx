@@ -69,7 +69,7 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
   const sliceList = <T,>(key: string, items: T[]) => isExpanded(key) ? items : items.slice(0, TEAM_PREVIEW_LIMIT);
   const renderOverflow = (key: string, totalCount: number, prefix?: string) => totalCount > TEAM_PREVIEW_LIMIT ? (
     <div className="mist-row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
-      {!isExpanded(key) ? <span className="mist-note">{prefix ? <>{uiText(prefix)}{' · '}</> : null}{uiText("另有 ")}{totalCount - TEAM_PREVIEW_LIMIT}{uiText(" 条。")}</span> : <span />}
+      {!isExpanded(key) ? <span className="mist-note">{prefix ? <>{uiText(prefix)}{' · '}</> : null}{ui`另有 ${totalCount - TEAM_PREVIEW_LIMIT} 条。`}</span> : <span />}
       <Button size="sm" variant="quiet" onClick={() => toggleExpanded(key)}>{uiText(isExpanded(key) ? '收起' : '显示全部')}</Button>
     </div>
   ) : null;
@@ -210,9 +210,9 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
       <DataTable ariaLabel={uiText("团队在手")} rows={rows} rowKey={r => r.id} selectedKey={open || undefined} onRowClick={r => setOpen(r.id)} columns={columns} minWidth={1040}
         empty={<EmptyState icon={Users} title={uiText("范围内没有成员")} description={uiText("所有者可在 设置 · 公司 授权成员并设置业务组。")} action={viewer.owner ? <Button size="sm" onClick={() => go('settings', undefined, { section: 'workspace' })}>{uiText("前往公司设置")}</Button> : undefined} compact />} />
     </Card></section>
-    <Drawer open={!!row} onClose={() => setOpen(null)} size="xl" title={row ? `${row.name}${row.self ? uiText('（本人）') : ''}` : uiText('成员')} sub={row ? ui`${uiText(ATTENTION[row.attention].label)} · 客户 ${row.customers} · 在手订单 ${row.orders.length}` : undefined}>
+    <Drawer open={!!row} onClose={() => setOpen(null)} size="xl" title={row ? <span>{row.name}{row.self ? uiText('（本人）') : ''}</span> : uiText('成员')} sub={row ? ui`${uiText(ATTENTION[row.attention].label)} · 客户 ${row.customers} · 在手订单 ${row.orders.length}` : undefined}>
       {row && <div className="mist-col" data-team-member={row.id}>
-        {row.former && <Banner tone="bad" icon={AlertTriangle} title={uiText("该账号已不在本公司")} actions={viewer.owner ? <Button size="sm" onClick={() => go('settings', undefined, { section: 'workspace' })}>{uiText("去办理成员交接")}</Button> : undefined}>{uiText("名下客户、订单与待办没有人跟进。")}{uiText(viewer.owner ? '' : '请公司所有者在 设置 · 公司 办理成员交接。')}</Banner>}
+        {row.former && <Banner tone="bad" icon={AlertTriangle} title={uiText("该账号已不在本公司")} actions={viewer.owner ? <Button size="sm" onClick={() => go('settings', undefined, { section: 'workspace' })}>{uiText("去办理成员交接")}</Button> : undefined}>{uiText("名下客户、订单与待办没有人跟进。")}{viewer.owner ? null : <>{isEn ? ' ' : ''}{uiText('请公司所有者在 设置 · 公司 办理成员交接。')}</>}</Banner>}
         {row.reasons.length > 0 && !row.former && <Banner tone={row.attention === 'bad' ? 'bad' : 'warn'} title={uiText("需要关注")}>{row.reasons.map(uiText).join(interfaceLocale() === 'en-US' ? '; ' : '；')}</Banner>}
         {!can && !row.former && !row.self && <span className="mist-note">{uiText("督办需要客户管理主管权限。")}</span>}
         <DetailBlock title={ui`在手订单 · ${row.orders.length}`} aside={row.openAmount.length ? <span className="mist-muted">{sums(row.openAmount)}</span> : undefined}>
@@ -227,7 +227,7 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
         {row.receivables.length > 0 && <DetailBlock title={ui`逾期应收 · ${row.receivables.length}`} aside={<span className="mist-muted">{sums(row.overdueReceivable)}</span>}>
           <DataTable ariaLabel={ui`${row.name} 逾期应收`} minWidth={560} rows={row.receivables} rowKey={i => i.id} onRowClick={i => go('invoices', i.id)} columns={[
             { key: 'code', header: '发票', render: i => <div className="mist-col" style={{ gap: 2 }}><b>{i.code}</b><small className="mist-muted">{i.customer}</small></div> },
-            { key: 'due', header: '到期', width: '140px', render: i => <div className="mist-col" style={{ gap: 2 }}><span>{i.due}</span><Pill tone={i.days > 30 ? 'bad' : 'warn'}>{uiText("逾期 ")}{i.days}{uiText(" 天")}</Pill></div> },
+            { key: 'due', header: '到期', width: '140px', render: i => <div className="mist-col" style={{ gap: 2 }}><span>{i.due}</span><Pill tone={i.days > 30 ? 'bad' : 'warn'}>{ui`逾期 ${i.days} 天`}</Pill></div> },
             { key: 'open', header: '未收', width: '130px', align: 'right', render: i => `${i.currency} ${money(i.open)}` },
             { key: 'act', header: '', width: '96px', align: 'right', render: i => nudgeButton(row, { target: { view: 'invoices', id: i.id }, label: ui`发票 ${i.code}`, title: clampNudgeTitle(isEn ? `Invoice ${i.code}: follow up payment date` : ui`催收 ${i.code}，登记客户承诺付款日`) }) },
           ]} />
@@ -235,7 +235,7 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
         <DetailBlock title={ui`未完成待办 · ${row.tasks.length}`}>
           {row.tasks.length ? <div className="mist-col">{sliceList('tasks', row.tasks).map(t => <div key={t.id} className="mist-row" style={{ justifyContent: 'space-between' }}>
             <TextLink onClick={() => goTo(t.target)}>{t.title}</TextLink>
-            <span className="mist-row">{t.nudge && <Pill tone="accent">{t.nudge.by}{uiText(" 督办")}</Pill>}<Pill tone={t.overdue ? 'bad' : 'neutral'}>{t.due ? (t.overdue ? ui`已逾期 · ${t.due}` : t.due) : uiText('未定期限')}</Pill></span>
+            <span className="mist-row">{t.nudge && <Pill tone="accent">{ui`${t.nudge.by} 督办`}</Pill>}<Pill tone={t.overdue ? 'bad' : 'neutral'}>{t.due ? (t.overdue ? ui`已逾期 · ${t.due}` : t.due) : uiText('未定期限')}</Pill></span>
           </div>)}{renderOverflow('tasks', row.tasks.length)}</div> : <span className="mist-note">{uiText("没有未完成待办。")}</span>}
         </DetailBlock>
         {(row.devs.length > 0 || row.fabrics.length > 0) && <DetailBlock title={ui`在途开发 · ${row.devs.length} · 寻样 · ${row.fabrics.length}`}>
@@ -370,7 +370,7 @@ export function TeamWeekly({ state, members, viewer, group, today, initialWeek, 
   };
   /** 已结束的周：本人存档过就显示存档版本（数据冻结在生成那一刻），否则显示实时计算并可存档。 */
   const archived = myTeamReport(state, viewer.id, week);
-  if (archived?.unavailable) return <div className="mist-col" data-team-weekly={week}><div className="mist-row" style={{flexWrap:'wrap'}}><Button size="sm" icon={ChevronLeft} aria-label={uiText('上一周')} onClick={()=>setWeek(addBusinessDays(week,-7))}/><b>{archived.weekStart}{uiText(' 至 ')}{archived.weekEnd}</b><Button size="sm" icon={ChevronRight} aria-label={uiText('下一周')} disabled={week>=current} onClick={()=>setWeek(addBusinessDays(week,7))}/></div><Banner tone="warn" title={uiText('存档当前不可查看')}/></div>;
+  if (archived?.unavailable) return <div className="mist-col" data-team-weekly={week}><div className="mist-row" style={{flexWrap:'wrap'}}><Button size="sm" icon={ChevronLeft} aria-label={uiText('上一周')} onClick={()=>setWeek(addBusinessDays(week,-7))}/><b>{ui`${archived.weekStart} 至 ${archived.weekEnd}`}</b><Button size="sm" icon={ChevronRight} aria-label={uiText('下一周')} disabled={week>=current} onClick={()=>setWeek(addBusinessDays(week,7))}/></div><Banner tone="warn" title={uiText('存档当前不可查看')}/></div>;
   const live = teamWeeklyReport(state, members, viewer, week, today, group);
   const report = archived ? archived.report : live, t = report.totals;
   const text = archived ? archived.text : teamWeeklyText(report);
@@ -418,12 +418,12 @@ export function TeamWeekly({ state, members, viewer, group, today, initialWeek, 
     <div className="mist-section mist-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
       <span className="mist-row" style={{ flexWrap: 'wrap' }}>
         <Button size="sm" icon={ChevronLeft} aria-label={uiText("上一周")} onClick={() => setWeek(addBusinessDays(week, -7))} />
-        <b style={{ whiteSpace: 'nowrap' }}>{report.weekStart}{uiText(" 至 ")}{report.weekEnd}</b>
-        {week === current && <Pill tone="accent">{uiText("本周 · 统计到 ")}{today}</Pill>}
+        <b style={{ whiteSpace: 'nowrap' }}>{ui`${report.weekStart} 至 ${report.weekEnd}`}</b>
+        {week === current && <Pill tone="accent">{ui`本周 · 统计到 ${today}`}</Pill>}
         <Button size="sm" icon={ChevronRight} aria-label={uiText("下一周")} disabled={week >= current} onClick={() => setWeek(addBusinessDays(week, 7))} />
         {archived && <>
           <Pill tone="ok">{ui`已存档 · ${uiText(archived.scope)}`}</Pill>
-          <small className="mist-muted">{uiText("由 ")}{archived.generatedBy}{uiText(" 于 ")}{businessWhen(archived.generatedAt)}</small>
+          <small className="mist-muted">{ui`由 ${archived.generatedBy} 于 ${businessWhen(archived.generatedAt)}`}</small>
         </>}
       </span>
       <span className="mist-row" style={{ flexWrap: 'wrap' }}>

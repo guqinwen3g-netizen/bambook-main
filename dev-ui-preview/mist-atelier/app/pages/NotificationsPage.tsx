@@ -86,7 +86,7 @@ export function NotificationsPage() {
   };
   const canOpen = (n: MistNotification) => !!n.target?.view && session.canAccessView(notificationPermissionView(n.target.view) as View);
   const open = (n: MistNotification) => {
-    if (busyRef.current || (busy && !opensOriginalAgentTask(n))) return;
+    if (!canOpen(n) || busyRef.current || (busy && !opensOriginalAgentTask(n))) return;
     const token = Symbol('notice-open'), bound = scopeKey;
     busyRef.current = true; lockTokenRef.current = token;
     clearFailure();
@@ -112,11 +112,11 @@ export function NotificationsPage() {
   };
   const canConfigureNotifications = canOpenCompanyAdmin(view => session.canAccessView(view));
   const columns: Column<MistNotification>[] = [
-    { key: 'title', header: '通知', width: 'minmax(240px,3fr)', render: n => { const t = when(n.at); const title = uiText(n.title); return <><ObjectCell name={n.readAt ? title : <strong>{title}</strong>} meta={n.detail} /><span className="mist-cell-sm-label mist-muted"><time className="mist-num" dateTime={n.at} title={t}>{t}</time></span></>; } },
+    { key: 'title', header: '通知', width: 'minmax(240px,3fr)', render: n => { const t = when(n.at); const title = uiText(n.title); return <><ObjectCell name={n.readAt ? title : <strong>{title}</strong>} meta={uiText(n.detail)} /><span className="mist-cell-sm-label mist-muted"><time className="mist-num" dateTime={n.at} title={t}>{t}</time></span></>; } },
     { key: 'kind', header: '类型', width: '104px', hideOnMobile: true, render: n => <Pill tone={TONE[category(n)]}>{uiText(NOTIFICATION_CATEGORY_LABEL[category(n)])}</Pill> },
     { key: 'at', header: '时间', width: '120px', hideOnMobile: true, render: n => { const t = when(n.at); return <time className="mist-num" dateTime={n.at} title={t}>{t}</time>; } },
     { key: 'state', header: '状态', width: '88px', render: n => <Pill tone={n.readAt ? 'neutral' : 'warn'}>{uiText(n.readAt ? '已读' : '未读')}</Pill> },
-    { key: 'open', header: '', width: '96px', render: n => <Button size="sm" variant="quiet" iconRight={ArrowUpRight} disabled={!canOpen(n)||(busy&&!opensOriginalAgentTask(n))} title={uiText(canOpen(n) ? undefined : '当前账号没有该对象的查看权限')} onClick={event => { event.stopPropagation(); open(n); }}>{uiText(canOpen(n) ? '打开' : '无权限')}</Button> },
+    { key: 'open', header: '', width: '96px', render: n => <Button size="sm" variant="quiet" iconRight={ArrowUpRight} disabled={!canOpen(n)||(busy&&!opensOriginalAgentTask(n))} title={canOpen(n) ? undefined : uiText('当前账号没有该对象的查看权限')} onClick={event => { event.stopPropagation(); open(n); }}>{uiText(canOpen(n) ? '打开' : '无权限')}</Button> },
   ];
   return <MistPage>
     <style>{`[data-notifications-table] .mist-table[data-fit="stack"] .mist-cell-sm-label { display: block; font-size: 12px; }`}</style>
