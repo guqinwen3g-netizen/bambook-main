@@ -2,7 +2,7 @@ import React from 'react';
 import { ArrowRight, ChevronDown, FileText, PanelLeftClose, PanelLeftOpen, PenLine, RefreshCw, SquarePen, Trash2 } from 'lucide-react';
 import { isTaskAttachment, TASK_ATTACHMENT_BYTES, TASK_ATTACHMENT_COUNT, TASK_ATTACHMENT_TOTAL_BYTES, type TaskAttachment } from '../../../../../server/src/shared/mistTaskAttachments';
 import { AGENT_TASK_INTENT_KINDS, type AgentTaskView } from '../../../../../server/src/shared/mistAgentTasks';
-import { interfaceLocale, ui, uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
+import { interfaceLocale, ui, uiText, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { businessToday } from '../../runtime/businessClock';
 import { shiftCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
 import { resolveManualRole, type ManualRoleKey } from '../../runtime/manual';
@@ -129,7 +129,7 @@ export function AssistantPage() {
   const [automations, setAutomations] = React.useState(false), [automationSeed, setAutomationSeed] = React.useState(''), [newRule] = React.useState(0), [proposalId, setProposalId] = React.useState(''), [picker, setPicker] = React.useState(false), [drafts, setDrafts] = React.useState(false);
   const rulesOpen = !tasksOpen && (rulesRoute || automations);
   React.useEffect(() => { if (tasksOpen) setAutomations(false); }, [tasksOpen]);
-  const active = React.useRef<AbortController | null>(null), generation = React.useRef(0), streamGenRef = React.useRef(0), live = React.useRef(''), sendLock = React.useRef<symbol | null>(null), field = React.useRef<HTMLTextAreaElement>(null), end = React.useRef<HTMLDivElement>(null);
+  const active = React.useRef<AbortController | null>(null), coworkRequestRef = React.useRef<AbortController | null>(null), generation = React.useRef(0), streamGenRef = React.useRef(0), live = React.useRef(''), sendLock = React.useRef<symbol | null>(null), field = React.useRef<HTMLTextAreaElement>(null), end = React.useRef<HTMLDivElement>(null);
   const composerDock = React.useRef<HTMLDivElement>(null);
   const proposalActionRef = React.useRef<object | null>(null);
   const removeActionRef = React.useRef<object | null>(null);
@@ -165,9 +165,13 @@ export function AssistantPage() {
     if (active.current) {
       active.current.abort();
       active.current = null;
-      sendLock.current = null;
-      setBusy(false);
     }
+    if (coworkRequestRef.current) {
+      coworkRequestRef.current.abort();
+      coworkRequestRef.current = null;
+    }
+    sendLock.current = null;
+    setBusy(false);
     setInterruptedReplies({});
   };
   const openConversation = (id: string, fromTaskOrigin = false) => {
@@ -306,15 +310,17 @@ export function AssistantPage() {
   const liveConversation = React.useRef(conversationId); liveConversation.current = conversationId;
   const legacyTargets = React.useRef(new Map<string, string>());
   React.useEffect(() => { legacyTargets.current.clear(); }, [scope]);
-  const attachmentLimitMessage = '最多 6 个附件，单个不超过 8 MiB，总计不超过 24 MiB';
+  const attachmentLimitKey = '最多 6 个附件，单个不超过 8 MiB，总计不超过 24 MiB';
+  const attachmentLimitMessage = uiText(attachmentLimitKey);
   const withinAttachmentLimits = (attachments: ReadonlyArray<{ size: number }>) => {
     if (attachments.length <= TASK_ATTACHMENT_COUNT && attachments.every(file => file.size > 0 && file.size <= TASK_ATTACHMENT_BYTES)
       && attachments.reduce((sum, file) => sum + file.size, 0) <= TASK_ATTACHMENT_TOTAL_BYTES) return true;
-    setAttachmentError(attachmentLimitMessage);
+    setAttachmentError(attachmentLimitKey);
     return false;
   };
+  const attachmentTypeKey = '请选择图片、PDF、Excel 或其他受支持的文档';
   const addFiles = (incoming: File[]) => {
-    if (incoming.some(file => !isTaskAttachment(file.name))) { setAttachmentError('请选择图片、PDF、Excel 或其他受支持的文档'); return; }
+    if (incoming.some(file => !isTaskAttachment(file.name))) { setAttachmentError(attachmentTypeKey); return; }
     const next = [...files, ...incoming];
     if (!withinAttachmentLimits([...next, ...attachmentRefs])) return;
     setAttachmentError(''); setFiles(next);
@@ -444,9 +450,9 @@ export function AssistantPage() {
     try { await w.downloadTaskAttachment(task.id, file); }
     catch (problem) { if (live.current === scope) toast(problem instanceof Error ? problem.message : uiText('附件读取失败'), 'bad'); }
   };
-  const request = async (path: string, init: RequestInit = {}) => { const result = await fetch(path, { ...init, headers: { ...getAuthHeaders(), ...(init.headers as Record<string, string> ?? {}) }, credentials: 'include' }); const body = await result.json().catch(() => null); if (!result.ok) throw new Error(body?.error?.message ?? body?.message ?? '助手请求未完成'); if (!body) throw new Error('助手没有返回可核对的结果'); return body; };
-  const check = React.useCallback(async () => { if (!w.workspace?.id) return; const epoch = ++generation.current, bound = scope; setChecking(true); setError(''); try { const result = await request('/api/mist/workspaces/' + encodeURIComponent(w.workspace.id) + '/assistant/status'); const status = result.status ?? result; if (typeof status.configured !== 'boolean') throw new Error('模型配置状态响应无效'); if (live.current === bound && generation.current === epoch) setConfiguration(status); } catch (e) { if (live.current === bound && generation.current === epoch) setError(e instanceof Error ? e.message : '无法读取模型配置'); } finally { if (live.current === bound && generation.current === epoch) setChecking(false); } }, [w.workspace?.id, scope]);
-  React.useEffect(() => { streamGenRef.current++; active.current?.abort(); active.current = null; sendLock.current = null; proposalActionRef.current = null; removeActionRef.current = null; generation.current++; setConfiguration(null); setChecking(false); setError(''); setAttachmentError(''); setBusy(false); setPicker(false); setRemoving(undefined); setRemovingBusy(false); setRemoveError(''); setInterruptedReplies({}); return () => { streamGenRef.current++; active.current?.abort(); generation.current++; }; }, [scope]);
+  const request = async (path: string, init: RequestInit = {}) => { const result = await fetch(path, { ...init, headers: { ...getAuthHeaders(), ...(init.headers as Record<string, string> ?? {}) }, credentials: 'include' }); const body = await result.json().catch(() => null); if (!result.ok) throw new Error(uiText(body?.error?.message ?? body?.message ?? '助手请求未完成')); if (!body) throw new Error(uiText('助手没有返回可核对的结果')); return body; };
+  const check = React.useCallback(async () => { if (!w.workspace?.id) return; const epoch = ++generation.current, bound = scope; setChecking(true); setError(''); try { const result = await request('/api/mist/workspaces/' + encodeURIComponent(w.workspace.id) + '/assistant/status'); const status = result.status ?? result; if (typeof status.configured !== 'boolean') throw new Error(uiText('模型配置状态响应无效')); if (live.current === bound && generation.current === epoch) setConfiguration(status); } catch (e) { if (live.current === bound && generation.current === epoch) setError(e instanceof Error ? e.message : uiText('无法读取模型配置')); } finally { if (live.current === bound && generation.current === epoch) setChecking(false); } }, [w.workspace?.id, scope]);
+  React.useEffect(() => { streamGenRef.current++; active.current?.abort(); active.current = null; coworkRequestRef.current?.abort(); coworkRequestRef.current = null; sendLock.current = null; proposalActionRef.current = null; removeActionRef.current = null; generation.current++; setConfiguration(null); setChecking(false); setError(''); setAttachmentError(''); setBusy(false); setPicker(false); setRemoving(undefined); setRemovingBusy(false); setRemoveError(''); setInterruptedReplies({}); return () => { streamGenRef.current++; active.current?.abort(); coworkRequestRef.current?.abort(); generation.current++; }; }, [scope]);
   React.useEffect(() => {
     if (!w.workspace?.id || !canChat || cowork.checkingAvailability || cowork.available) return;
     void check();
@@ -479,19 +485,19 @@ export function AssistantPage() {
           const hasTotal = q.total !== null && q.total !== undefined && q.total !== '';
           const amount = hasTotal ? Number(q.total) : NaN;
           const totalText = Number.isFinite(amount) ? `${platformMoney(amount)} ${q.currency}` : '—';
-          return { id: 'quotations:' + q.id, entityId: q.id, label: q.code, detail: `${q.status} · ${totalText}`, view: 'quotations' };
+          return { id: 'quotations:' + q.id, entityId: q.id, label: q.code, detail: `${uiText(q.status)} · ${totalText}`, view: 'quotations' };
         })
       : kind === 'purchases' ? (w.state?.fulfillment.purchases ?? []).filter(p => p.state !== 'cancelled').map(p => ({ id: 'purchases:' + p.id, entityId: p.id, label: p.code + ' · ' + p.supplier, detail: p.description, view: 'procurement' }))
       : kind === 'productions' ? (w.state?.productions ?? []).filter(p => !p.closed).map(p => ({ id: 'productions:' + p.id, entityId: p.id, label: p.code + ' · ' + p.name, detail: `${p.factory} · ${p.pct}%`, view: 'production-board' }))
-      : kind === 'qcTasks' ? (w.state?.fulfillment.qcTasks ?? []).map(t => ({ id: 'qcTasks:' + t.id, entityId: t.id, label: t.code, detail: [t.factory, t.state, t.due].filter(Boolean).join(' · '), view: 'qc-workbench' }))
-      : kind === 'stock' ? (w.state?.fulfillment.stock ?? []).map(st => ({ id: 'stock:' + st.id, entityId: st.id, label: st.batchNumber ? `${st.batchNumber} · ${st.name}` : st.name, detail: `${st.available}/${st.quantity} ${st.unit} · ${st.location}`, view: 'inventory' }))
-      : kind === 'shipments' ? (w.state?.fulfillment.shipments ?? []).filter(x => x.state !== 'cancelled').map(x => ({ id: 'shipments:' + x.id, entityId: x.id, label: x.code + ' · ' + x.customer, detail: x.state, view: 'shipments' }))
-      : kind === 'shippingPlans' ? (w.state?.fulfillment.shippingPlans ?? []).filter(p => p.state !== 'cancelled').map(p => ({ id: 'shippingPlans:' + p.id, entityId: p.id, label: p.code + ' · ' + p.customer, detail: [p.targetDate, p.state].filter(Boolean).join(' · '), view: 'shipments' }))
-      : kind === 'developments' ? (w.state?.devs ?? []).map(d => ({ id: 'developments:' + d.id, entityId: d.id, label: d.code + ' · ' + d.name, detail: d.state, view: 'development/detail' }))
+      : kind === 'qcTasks' ? (w.state?.fulfillment.qcTasks ?? []).map(t => ({ id: 'qcTasks:' + t.id, entityId: t.id, label: t.code, detail: [t.factory, uiText(t.state), t.due].filter(Boolean).join(' · '), view: 'qc-workbench' }))
+      : kind === 'stock' ? (w.state?.fulfillment.stock ?? []).map(st => ({ id: 'stock:' + st.id, entityId: st.id, label: st.batchNumber ? `${st.batchNumber} · ${st.name}` : st.name, detail: `${st.available}/${st.quantity} ${uiUnit(st.unit)} · ${st.location}`, view: 'inventory' }))
+      : kind === 'shipments' ? (w.state?.fulfillment.shipments ?? []).filter(x => x.state !== 'cancelled').map(x => ({ id: 'shipments:' + x.id, entityId: x.id, label: x.code + ' · ' + x.customer, detail: uiText(x.state), view: 'shipments' }))
+      : kind === 'shippingPlans' ? (w.state?.fulfillment.shippingPlans ?? []).filter(p => p.state !== 'cancelled').map(p => ({ id: 'shippingPlans:' + p.id, entityId: p.id, label: p.code + ' · ' + p.customer, detail: [p.targetDate, uiText(p.state)].filter(Boolean).join(' · '), view: 'shipments' }))
+      : kind === 'developments' ? (w.state?.devs ?? []).map(d => ({ id: 'developments:' + d.id, entityId: d.id, label: d.code + ' · ' + d.name, detail: uiText(d.state), view: 'development/detail' }))
       : kind === 'fabricCostStandards' ? (w.state?.platform?.fabricCostStandards ?? []).map(std => ({ id: 'fabricCostStandards:' + std.id, entityId: std.id, label: `${std.supplierName} v${std.version}`, detail: [std.effectiveFrom, std.active ? uiText('启用') : uiText('停用')].filter(Boolean).join(' · '), view: 'pricing' }))
-      : kind === 'orders' ? (w.state?.orders ?? []).map(o => ({ id: 'orders:' + o.id, entityId: o.id, label: o.code + ' · ' + o.customer, detail: o.state + ' · ' + platformMoney(o.amount) + ' ' + o.currency, view: 'orders/detail' }))
+      : kind === 'orders' ? (w.state?.orders ?? []).map(o => ({ id: 'orders:' + o.id, entityId: o.id, label: o.code + ' · ' + o.customer, detail: uiText(o.state) + ' · ' + platformMoney(o.amount) + ' ' + o.currency, view: 'orders/detail' }))
       : kind === 'invoices' ? (w.state?.invoices ?? []).map(i => ({ id: 'invoices:' + i.id, entityId: i.id, label: i.code + ' · ' + i.customer, detail: uiText('未收') + ' ' + platformMoney(i.open) + ' ' + i.currency, view: 'invoices' }))
-      : (w.platform?.risks ?? []).map(r => ({ id: 'risks:' + r.id, entityId: r.id, label: r.title, detail: platformLabel[r.state], view: 'risks' }))
+      : (w.platform?.risks ?? []).map(r => ({ id: 'risks:' + r.id, entityId: r.id, label: r.title, detail: uiText(platformLabel[r.state]), view: 'risks' }))
   ).filter(r => canReadSource && (!query || (r.label + ' ' + r.detail).toLowerCase().includes(query.toLowerCase())));
   const toggle = (r: { id: string; label: string }) => setSelected(list => list.some(s => s.id === r.id) ? list.filter(s => s.id !== r.id) : list.length >= 12 ? list : [...list, { id: r.id, label: r.label }]);
   // 早期无编号的对话继续提问时换一个新编号，避免新提问因时间间隔被归到别处而从眼前消失。
@@ -529,7 +535,7 @@ export function AssistantPage() {
         setStatusChoices(undefined);
       }
     } catch {
-      if (!controller.signal.aborted && live.current === bound && sendLock.current === token && liveConversation.current === conversationId) setError('任务暂时无法核对');
+      if (!controller.signal.aborted && live.current === bound && sendLock.current === token && liveConversation.current === conversationId) setError(uiText('任务暂时无法核对'));
     } finally {
       if (active.current === controller) active.current = null;
       if (live.current === bound && sendLock.current === token) { sendLock.current = null; setBusy(false); }
@@ -549,7 +555,17 @@ export function AssistantPage() {
       if (sendLock.current || busy || !question.trim()) return;
       setAttachmentError('');
       const boundScope = scope;
+      const boundConversationId = conversationId;
+      const streamGen = ++streamGenRef.current;
+      const controller = new AbortController();
       const token = Symbol('cowork');
+      const isCoworkCurrent = () =>
+        !controller.signal.aborted
+        && live.current === boundScope
+        && liveConversation.current === boundConversationId
+        && streamGenRef.current === streamGen
+        && sendLock.current === token;
+      coworkRequestRef.current = controller;
       sendLock.current = token;
       setBusy(true);
       const trimmedQuestion = question.trim();
@@ -560,11 +576,12 @@ export function AssistantPage() {
         setError('');
         try {
           await cowork.resume(pausedControllable[0]);
-          if (live.current === boundScope && sendLock.current === token) clearDraft(conversationId, liveConversation.current);
+          if (isCoworkCurrent()) clearDraft(boundConversationId, liveConversation.current);
         } catch (problem) {
-          if (live.current === boundScope && sendLock.current === token) setError(problem instanceof Error ? problem.message : '任务暂无法恢复，请重试');
+          if (isCoworkCurrent()) setError(problem instanceof Error ? problem.message : uiText('任务暂无法恢复，请重试'));
         } finally {
-          if (live.current === boundScope && sendLock.current === token) {
+          if (coworkRequestRef.current === controller) coworkRequestRef.current = null;
+          if (live.current === boundScope && streamGenRef.current === streamGen && sendLock.current === token) {
             sendLock.current = null;
             setBusy(false);
           }
@@ -576,9 +593,9 @@ export function AssistantPage() {
         const target = sendTarget();
         let refs = attachmentRefs.map(({ taskId, fileId }) => ({ taskId, fileId }));
         // 同一对话追问未新传文件时，自动沿用本对话最近一轮可访问附件，避免小竹丢失上文文件。
-        if (!files.length && !refs.length && target === conversationId) {
+        if (!files.length && !refs.length && target === boundConversationId) {
           const priorWithFiles = [...visibleTasks].reverse().find(
-            t => t.conversationId === conversationId && !t.contentRestricted && (t.attachments?.length ?? 0) > 0,
+            t => t.conversationId === boundConversationId && !t.contentRestricted && (t.attachments?.length ?? 0) > 0,
           );
           if (priorWithFiles?.attachments?.length) {
             refs = priorWithFiles.attachments.slice(0, TASK_ATTACHMENT_COUNT).map(file => ({ taskId: priorWithFiles.id, fileId: file.id }));
@@ -586,19 +603,22 @@ export function AssistantPage() {
         }
         atBottomRef.current = true;
         const sent = await cowork.send(text, visibleTasks, target, selectedTaskIntentRefs(filterTaskIntentSources(selected)), files, refs);
-        if (sent && live.current === boundScope && sendLock.current === token) {
-          if (liveConversation.current === conversationId) {
+        if (sent && live.current === boundScope) {
+          if (isCoworkCurrent()) {
             if (messages.length) setMessages([]);
             setInterruptedReplies({});
+            voice.followTask(sent);
+            clearDraft(boundConversationId, liveConversation.current);
+            if (sent.conversationId && sent.conversationId !== boundConversationId) openConversation(sent.conversationId);
+          } else if (liveConversation.current !== boundConversationId) {
+            clearDraft(boundConversationId, liveConversation.current);
           }
-          voice.followTask(sent);
-          clearDraft(conversationId, liveConversation.current);
-          if (sent.conversationId && sent.conversationId !== conversationId && liveConversation.current === conversationId) openConversation(sent.conversationId);
         }
       } catch (problem) {
-        if (live.current === boundScope && sendLock.current === token) setError(problem instanceof Error ? problem.message : '任务引用格式无效');
+        if (isCoworkCurrent()) setError(problem instanceof Error ? problem.message : uiText('任务引用格式无效'));
       } finally {
-        if (live.current === boundScope && sendLock.current === token) {
+        if (coworkRequestRef.current === controller) coworkRequestRef.current = null;
+        if (live.current === boundScope && streamGenRef.current === streamGen && sendLock.current === token) {
           sendLock.current = null;
           setBusy(false);
         }
@@ -1062,7 +1082,7 @@ export function AssistantPage() {
         ]} onChange={e => { setKind(e.target.value); setQuery(''); }} />
         <TextInput aria-label={uiText(pickingAttachments ? '附件文件名' : '业务关键词')} placeholder={uiText(pickingAttachments ? '附件文件名' : '编号、客户或状态')} value={query} onChange={e => setQuery(e.target.value)} />
       </Toolbar>
-      {pickingAttachments && attachmentError === attachmentLimitMessage && <Banner tone="warn" title={uiText(attachmentLimitMessage)} />}
+      {pickingAttachments && attachmentError === attachmentLimitKey && <Banner tone="warn" title={attachmentLimitMessage} />}
       {pickingAttachments ? <>{attachmentChoices.size ? <div className="mist-chat-picks">{[...attachmentChoices.values()].map(({ task, file }) => {
         const on = attachmentRefs.some(ref => ref.fileId === file.id);
         return <div key={file.id} className="mist-chat-pick" data-on={on || undefined}>

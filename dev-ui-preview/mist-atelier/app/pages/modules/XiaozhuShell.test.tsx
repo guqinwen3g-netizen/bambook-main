@@ -2,7 +2,8 @@
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
-import { XiaozhuComposer } from './XiaozhuShell';
+import { XiaozhuComposer, greeting } from './XiaozhuShell';
+import { bindBusinessClock } from '../../runtime/businessClock';
 
 it('selects or drops several files and opens business references with @ in the same draft', async () => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -177,6 +178,52 @@ it('W109: shows readable attachment sizes, preserves DOM identity on removal, an
     }
   } finally {
     errorSpy.mockRestore();
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+it('W122 NIT-4/NIT-5: triggers @ reference picker after English punctuation (,;:) and derives default greeting from businessNow()', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const reference = vi.fn();
+  const render = (value: string) => (
+    <XiaozhuComposer value={value} onChange={() => {}} onSend={() => {}}
+      ready={false} busy={false} sources={[]} onRemoveSource={() => {}} onAttach={reference}
+      files={[]} onAddFiles={() => {}} onRemoveFile={() => {}}
+      attachmentRefs={[]} onRemoveAttachmentRef={() => {}}
+      voice={{ state: 'idle' } as any}
+      voiceAvailable={false} field={{ current: null }} placeholder="向助手提问" />
+  );
+  try {
+    for (const prefix of ['check,', 'note;', 'ref:']) {
+      await act(async () => root.render(render(prefix)));
+      const textarea = host.querySelector('textarea')!;
+      textarea.setSelectionRange(prefix.length, prefix.length);
+      const event = new KeyboardEvent('keydown', { key: '@', bubbles: true, cancelable: true });
+      await act(async () => textarea.dispatchEvent(event));
+      expect(event.defaultPrevented).toBe(true);
+    }
+    expect(reference).toHaveBeenCalledTimes(3);
+
+    // Mid-word email address should not trigger @ reference picker
+    await act(async () => root.render(render('user')));
+    const textarea = host.querySelector('textarea')!;
+    textarea.setSelectionRange(4, 4);
+    const emailAt = new KeyboardEvent('keydown', { key: '@', bubbles: true, cancelable: true });
+    await act(async () => textarea.dispatchEvent(emailAt));
+    expect(emailAt.defaultPrevented).toBe(false);
+    expect(reference).toHaveBeenCalledTimes(3);
+
+    // greeting() default time uses businessNow() (01:00 UTC = 09:00 Beijing -> 早上好; 13:00 UTC = 21:00 Beijing -> 晚上好)
+    bindBusinessClock({ mode: 'fixed', at: '2026-12-20T01:00:00.000Z', timezone: 'Asia/Shanghai' });
+    expect(greeting('林')).toBe('早上好，林');
+    bindBusinessClock({ mode: 'fixed', at: '2026-12-20T13:00:00.000Z', timezone: 'Asia/Shanghai' });
+    expect(greeting('林')).toBe('晚上好，林');
+  } finally {
+    bindBusinessClock(undefined);
     await act(async () => root.unmount());
     host.remove();
   }

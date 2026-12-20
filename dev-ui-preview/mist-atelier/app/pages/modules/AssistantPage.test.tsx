@@ -9,6 +9,7 @@ import {Nav} from '../../nav';
 import {linkRecords, type RecordRef} from '../../runtime/xiaozhuRecords';
 import {useXiaozhuCowork} from '../../runtime/xiaozhuCowork';
 import {resolveCurrentAiSource} from '../../WorkspaceApp';
+import {ensureEnglishCatalogue, setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
 const mock=vi.hoisted(()=>({api:vi.fn(),workspace:null as any,fetch:vi.fn(),sessionKey:'session-a',userId:'actor',readOrders:true,roles:[] as string[],roleLabels:[] as Array<{id?:string;name:string}>}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>mock.workspace,useOptionalMistWorkspace:()=>mock.workspace??undefined,mistApiRequest:(...a:any[])=>mock.api(...a)}));
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({sessionKey:mock.sessionKey,user:{id:mock.userId,roles:mock.roles,roleLabels:mock.roleLabels},hasPermission:(scope:string)=>scope!=='orders:read'||mock.readOrders}); return { useMistSession, useOptionalMistSession: useMistSession }; });
@@ -1918,5 +1919,125 @@ describe('W58 Track B: drawer attachment handoff, offline status banner, expande
     await act(async () => { fileInput.dispatchEvent(new Event('change', { bubbles: true })); });
     expect(host.textContent).not.toContain('最多 6 个附件，单个不超过 8 MiB，总计不超过 24 MiB');
     expect(host.textContent).toContain('valid.pdf');
+  });
+
+  it('W122 S13: unlocks busy/sendLock when switching or creating a conversation during an in-flight cowork.send and blocks stale cross-writes', async () => {
+    const convA = 'c_w122_s13_a';
+    const convB = 'c_w122_s13_b';
+    sessionStorage.setItem('mist.xiaozhu.conversation:actor:workspace', convA);
+    const taskA = {
+      id: 'task-s13-a', identityId: 'personal', executor: 'platform', conversationId: convA,
+      name: '会话A', instructions: '会话A问题', result: '会话A结果', state: 'succeeded',
+      canControl: false, waitingProposalIds: [],
+      createdAt: '2026-12-01T01:00:00Z', updatedAt: '2026-12-01T01:01:00Z',
+    };
+    const taskB = {
+      id: 'task-s13-b', identityId: 'personal', executor: 'platform', conversationId: convB,
+      name: '会话B', instructions: '会话B问题', result: '会话B结果', state: 'succeeded',
+      canControl: false, waitingProposalIds: [],
+      createdAt: '2026-12-01T02:00:00Z', updatedAt: '2026-12-01T02:01:00Z',
+    };
+    let resolvePost!: (val: unknown) => void;
+    let rejectPost!: (err: Error) => void;
+    let postAttempt = 0;
+    mock.fetch.mockResolvedValue(response({ configured: true, models: ['test-model'] }));
+    mock.api.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.includes('/agent-identities')) return { items: [{ id: 'personal', kind: 'personal', state: 'active' }] };
+      if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+      if (init?.method === 'POST' && url.endsWith('/personal-agent/tasks')) {
+        postAttempt += 1;
+        return new Promise((resolve, reject) => {
+          resolvePost = resolve;
+          rejectPost = reject;
+        });
+      }
+      return { items: url.endsWith('/agent-tasks') ? [taskA, taskB] : [], nextCursor: null };
+    });
+
+    await mount();
+    await question('来自会话A的在途提问');
+    await click('发送');
+    expect(postAttempt).toBe(1);
+    expect((host.querySelector('textarea') as HTMLTextAreaElement).disabled).toBe(true);
+
+    // Switch A -> B while cowork.send is still pending
+    const convBButton = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('会话B'));
+    expect(convBButton).toBeTruthy();
+    await act(async () => { convBButton!.click(); });
+
+    // B must be unlocked immediately
+    const fieldB = host.querySelector('textarea') as HTMLTextAreaElement;
+    expect(fieldB.disabled).toBe(false);
+    await question('会话B新草稿');
+
+    // Stale A response resolves with a different conversationId: must not overwrite B draft or jump back to A
+    await act(async () => {
+      resolvePost({
+        item: {
+          ...taskA,
+          id: 'task-s13-stale',
+          conversationId: convA,
+          instructions: '来自会话A的在途提问',
+          result: '迟到回复',
+        },
+      });
+    });
+    expect(host.textContent).toContain('会话B结果');
+    expect(host.textContent).not.toContain('迟到回复');
+    expect((host.querySelector('textarea') as HTMLTextAreaElement).value).toBe('会话B新草稿');
+
+    // Now test newConversation() unlocking when cowork.send rejects later
+    await click('发送');
+    expect(postAttempt).toBe(2);
+    expect((host.querySelector('textarea') as HTMLTextAreaElement).disabled).toBe(true);
+    await click('新对话');
+    expect((host.querySelector('textarea') as HTMLTextAreaElement).disabled).toBe(false);
+    await question('新会话草稿');
+    await act(async () => {
+      rejectPost(new Error('旧会话迟到报错'));
+    });
+    expect(host.textContent).not.toContain('旧会话迟到报错');
+    expect((host.querySelector('textarea') as HTMLTextAreaElement).value).toBe('新会话草稿');
+  });
+
+  it('W122 S14: localizes stock unit via uiUnit (pcs for 个) and attachment errors in en-US', async () => {
+    await ensureEnglishCatalogue();
+    setInterfaceLanguage('en-US');
+    try {
+      mock.workspace.state.fulfillment = {
+        ...mock.workspace.state.fulfillment,
+        stock: [
+          { id: 'stk-1', name: 'Test Button', batchNumber: 'B-001', available: 10, quantity: 20, unit: '个', location: 'A1' },
+        ],
+      };
+      mock.fetch.mockResolvedValue(response({ configured: true, models: ['test-model'] }));
+      mock.api.mockImplementation(async (url: string) => {
+        if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+        return { items: [], nextCursor: null };
+      });
+      await mount();
+
+      // Attachment error localized in EN
+      const fileInput = host.querySelector('input[type="file"]') as HTMLInputElement;
+      const badFile = new File(['exe'], 'virus.exe', { type: 'application/octet-stream' });
+      Object.defineProperty(fileInput, 'files', { configurable: true, value: [badFile] });
+      await act(async () => { fileInput.dispatchEvent(new Event('change', { bubbles: true })); });
+      expect(host.textContent).toContain('Choose an image, PDF, Excel workbook, or another supported document');
+
+      // @ reference list stock unit 个 renders as pcs (not empty string)
+      const attachBtn = host.querySelector('button[aria-label="Reference business records"]') as HTMLButtonElement;
+      expect(attachBtn).toBeTruthy();
+      await act(async () => { attachBtn.click(); });
+      const select = document.querySelector<HTMLSelectElement>('select[aria-label="Search type"]')
+        ?? Array.from(document.querySelectorAll('select')).find(s => Array.from(s.options).some(o => o.value === 'stock'))!;
+      expect(select).toBeTruthy();
+      await act(async () => {
+        select.value = 'stock';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      expect(document.body.textContent).toContain('10/20 pcs · A1');
+    } finally {
+      await act(async () => { setInterfaceLanguage('zh-CN'); });
+    }
   });
 });
