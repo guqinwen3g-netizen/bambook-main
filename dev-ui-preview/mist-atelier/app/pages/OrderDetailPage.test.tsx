@@ -13,8 +13,8 @@ import { Nav } from '../nav';
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
 const store = vi.hoisted(() => ({ state: null as MistState | null, workspace:{id:'workspace',revision:1}, loading: false, error: '', run: vi.fn(), dismissError: vi.fn(), refresh: vi.fn(), uploadFile: vi.fn(), downloadFile: vi.fn() }));
 vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => store }));
-const permissions=vi.hoisted(()=>({ordersWrite:true,shippingRead:true,quotationsRead:true,pricingRead:true,documentCenterRead:true,procurementRead:true,qcRead:true}));
-vi.mock('../runtime/auth',()=>{const session=()=>({user:{id:'sales',displayName:'业务员甲'},sessionKey:'detail-session',hasPermission:(p:string)=>p==='orders:write'?permissions.ordersWrite:p==='shipments:read'?permissions.shippingRead:p==='quotations:read'?permissions.quotationsRead:p==='pricing:read'?permissions.pricingRead:true,canAccessView:(view:string)=>view==='shipments'?permissions.shippingRead:view==='quotations'?permissions.quotationsRead:view==='pricing'?permissions.pricingRead:view==='document-center'?permissions.documentCenterRead:view==='procurement'?permissions.procurementRead:view==='qc-workbench'?permissions.qcRead:true});return{useOptionalMistSession:session,useMistSession:session};});
+const permissions=vi.hoisted(()=>({ordersWrite:true,invoicesWrite:true,shippingRead:true,quotationsRead:true,pricingRead:true,documentCenterRead:true,procurementRead:true,qcRead:true}));
+vi.mock('../runtime/auth',()=>{const session=()=>({user:{id:'sales',displayName:'业务员甲'},sessionKey:'detail-session',hasPermission:(p:string)=>p==='orders:write'?permissions.ordersWrite:p==='invoices:write'?permissions.invoicesWrite:p==='shipments:read'?permissions.shippingRead:p==='quotations:read'?permissions.quotationsRead:p==='pricing:read'?permissions.pricingRead:true,canAccessView:(view:string)=>view==='shipments'?permissions.shippingRead:view==='quotations'?permissions.quotationsRead:view==='pricing'?permissions.pricingRead:view==='document-center'?permissions.documentCenterRead:view==='procurement'?permissions.procurementRead:view==='qc-workbench'?permissions.qcRead:true});return{useOptionalMistSession:session,useMistSession:session};});
 import {MistPresentedErrorContext} from '../runtime/errorPresentation';
 import { OrderDetailPage } from './OrderDetailPage';
 
@@ -27,7 +27,7 @@ function render() {
 }
 beforeEach(() => {
   store.workspace={id:'workspace',revision:1};
-  sequence = 0;presentedError=undefined;store.error='';permissions.ordersWrite=true;permissions.shippingRead=true;permissions.quotationsRead=true;permissions.pricingRead=true;permissions.documentCenterRead=true;permissions.procurementRead=true;permissions.qcRead=true;go.mockClear();store.run.mockReset();store.dismissError.mockReset();store.uploadFile.mockReset();store.downloadFile.mockReset();
+  sequence = 0;presentedError=undefined;store.error='';permissions.ordersWrite=true;permissions.invoicesWrite=true;permissions.shippingRead=true;permissions.quotationsRead=true;permissions.pricingRead=true;permissions.documentCenterRead=true;permissions.procurementRead=true;permissions.qcRead=true;go.mockClear();store.run.mockReset();store.dismissError.mockReset();store.uploadFile.mockReset();store.downloadFile.mockReset();
   const empty = createMistState(context, 'empty');
   empty.customers.push({ id: 'customer-a', code: 'C-A', name: '客户甲', country: '', city: '', industry: '', owner: '业务员甲', grade: 'A', currency: 'USD', terms: '', incoterm: '', categories: '', creditLimit: 0, since: '2026-01-01' });
   const result = applyMistCommand(empty, { type: 'order.create', payload: { type: 'garment', customerId: 'customer-a', season: 'AW28', currency: 'USD', due: '2026-10-30', ownerId:'sales', lines: [{ name: '精确金额条目', style: 'ROUND-01', img: 'coat', fulfillmentMode:'cmt', cmtIncludedItems:[], qty: 1.005, unit: '件', price: 1 }] } }, context);
@@ -2598,4 +2598,174 @@ it('W138-Pack-C: omits expectedRevision when legacy workspace mock has no revisi
   store.run.mockClear();
   await act(async () => getByRole(host, 'button', { name: '提交变更审批' }).click());
   expect(store.run).toHaveBeenCalledWith({ type: 'order.governance.submit', payload: { orderId } });
+});
+
+it('W138-Pack-C R2: handles sealed PI->SC advance, retry-safe sealPick/discard/invoice, draft disappearance, closeLine lock, invalid revisions, and invoice permission loss', async () => {
+  const actor = lineEditorFixture('approved', 4, 12);
+  const state = store.state!;
+  const order = state.orders[0];
+  const line = state.orderLines[0];
+
+  // 1) Sealed PI->SC: failure retains sealPick state & revision 5, retry succeeds with rev 6, subsequent SC sends 6
+  (state as any).seals = [{
+    id: 'seal-r2', name: '公司合同章', kind: 'contract', status: 'active', userIds: ['sales'],
+    createdAt: context.now, createdBy: 'admin', updatedAt: context.now,
+  }];
+  store.workspace = { id: 'workspace', revision: 5 };
+  render();
+  await act(async () => getByRole(host, 'button', { name: '客户单据' }).click());
+  const docDialog = getByRole(document.body, 'dialog', { name: /客户单据/ });
+  store.workspace = { id: 'workspace', revision: 9 };
+  render();
+  await act(async () => within(within(docDialog).getByRole('row', { name: /形式发票/ })).getByRole('button', { name: '生成' }).click());
+  const sealDialog = getByRole(document.body, 'dialog', { name: '形式发票' });
+  const sealSelect = getByLabelText(sealDialog, '加盖印章') as HTMLSelectElement;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(sealSelect, 'seal-r2');
+    sealSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  const sealReason = getByLabelText(sealDialog, /用印事由/) as HTMLInputElement;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(sealReason, '寄送客户确认');
+    sealReason.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  store.run.mockReset().mockRejectedValueOnce(new Error('暂时网络波动'));
+  await act(async () => getByRole(sealDialog, 'button', { name: '生成' }).click());
+  expect(store.run).toHaveBeenCalledWith(
+    { type: 'order.document.generate', payload: { orderId, kind: 'PI', sealId: 'seal-r2', sealReason: '寄送客户确认' } },
+    { expectedRevision: 5 },
+  );
+  // sealPick stays open with user input intact and error banner visible
+  expect(sealDialog.textContent).toContain('暂时网络波动');
+  expect((getByLabelText(sealDialog, '加盖印章') as HTMLSelectElement).value).toBe('seal-r2');
+  expect((getByLabelText(sealDialog, /用印事由/) as HTMLInputElement).value).toBe('寄送客户确认');
+  store.run.mockReset().mockResolvedValueOnce({ requestId: 'pi-ok', revision: 6, result: {} });
+  await act(async () => getByRole(sealDialog, 'button', { name: '生成' }).click());
+  expect(store.run).toHaveBeenCalledWith(
+    { type: 'order.document.generate', payload: { orderId, kind: 'PI', sealId: 'seal-r2', sealReason: '寄送客户确认' } },
+    { expectedRevision: 5 },
+  );
+  expect(queryByRole(document.body, 'dialog', { name: '形式发票' })).toBeNull();
+  // Subsequent SC uses advanced documentRevisionRef (6)
+  await act(async () => within(within(docDialog).getByRole('row', { name: /销售合同/ })).getByRole('button', { name: '生成' }).click());
+  const scSealDialog = getByRole(document.body, 'dialog', { name: '销售合同' });
+  store.run.mockReset().mockResolvedValueOnce({ requestId: 'sc-ok', revision: 7, result: {} });
+  await act(async () => getByRole(scSealDialog, 'button', { name: '生成' }).click());
+  expect(store.run).toHaveBeenCalledWith(
+    { type: 'order.document.generate', payload: { orderId, kind: 'SC' } },
+    { expectedRevision: 6 },
+  );
+  await act(async () => getByRole(docDialog, 'button', { name: /关闭/ }).click());
+
+  // 2) discardChange: failure keeps dialog open & retries with original expectedRevision; draft disappearing closes dialog permanently
+  store.state = applyMistCommand(store.state!, {
+    type: 'order.governance.saveDraft',
+    payload: {
+      orderId,
+      input: order.governance!.contract,
+      lines: [{ id: line.id, name: line.name, style: line.style, img: line.img, fulfillmentMode: line.fulfillmentMode, cmtIncludedItems: line.cmtIncludedItems, qty: 4, unit: '件', price: 18 }],
+      reason: '测试放弃重试',
+    },
+  }, actor).state;
+  store.workspace = { id: 'workspace', revision: 10 };
+  render();
+  await act(async () => getByRole(host, 'button', { name: '放弃变更草稿' }).click());
+  const discardDialog = getByRole(document.body, 'dialog', { name: '放弃变更草稿' });
+  store.workspace = { id: 'workspace', revision: 14 };
+  render();
+  store.run.mockReset().mockRejectedValueOnce(new Error('放弃失败请重试'));
+  await act(async () => getByRole(discardDialog, 'button', { name: '放弃' }).click());
+  expect(store.run).toHaveBeenCalledWith(
+    { type: 'order.governance.discardChange', payload: { orderId } },
+    { expectedRevision: 10 },
+  );
+  expect(getByRole(document.body, 'dialog', { name: '放弃变更草稿' }).textContent).toContain('放弃失败请重试');
+  store.run.mockReset().mockResolvedValueOnce({ requestId: 'discard-ok', revision: 11, result: {} });
+  await act(async () => getByRole(discardDialog, 'button', { name: '放弃' }).click());
+  expect(store.run).toHaveBeenCalledWith(
+    { type: 'order.governance.discardChange', payload: { orderId } },
+    { expectedRevision: 10 },
+  );
+  expect(queryByRole(document.body, 'dialog', { name: '放弃变更草稿' })).toBeNull();
+
+  // Reopen discard dialog, then remove changeDraft externally -> must close and stay closed when a new draft appears
+  await act(async () => getByRole(host, 'button', { name: '放弃变更草稿' }).click());
+  expect(getByRole(document.body, 'dialog', { name: '放弃变更草稿' })).toBeTruthy();
+  const savedDraft = store.state!.orders[0].governance!.changeDraft;
+  delete store.state!.orders[0].governance!.changeDraft;
+  render();
+  expect(queryByRole(document.body, 'dialog', { name: '放弃变更草稿' })).toBeNull();
+  store.state!.orders[0].governance!.changeDraft = savedDraft;
+  render();
+  expect(queryByRole(document.body, 'dialog', { name: '放弃变更草稿' })).toBeNull();
+  delete store.state!.orders[0].governance!.changeDraft;
+
+  // 3) DomesticInvoiceDialog: failure keeps original revision on retry; losing invoices:write closes dialog & clears ref
+  const domOrder = store.state!.orders[0];
+  domOrder.tradeScope = 'domestic';
+  domOrder.currency = 'CNY';
+  domOrder.governance!.status = 'approved';
+  store.state!.invoices = [];
+  store.workspace = { id: 'workspace', revision: 12 };
+  render();
+  await act(async () => getByRole(host, 'button', { name: '开具国内发票' }).click());
+  const invDialog = getByRole(document.body, 'dialog', { name: '开具国内含税发票' });
+  store.workspace = { id: 'workspace', revision: 15 };
+  render();
+  store.run.mockReset().mockRejectedValueOnce(new Error('开票服务繁忙'));
+  await act(async () => getByRole(invDialog, 'button', { name: '开具国内发票' }).click());
+  expect(store.run).toHaveBeenCalledWith(
+    expect.objectContaining({ type: 'finance.domesticInvoice.issue' }),
+    { expectedRevision: 12 },
+  );
+  expect(invDialog.textContent).toContain('开票服务繁忙');
+  store.run.mockReset().mockResolvedValueOnce({ requestId: 'inv-ok', revision: 13, result: {} });
+  await act(async () => getByRole(invDialog, 'button', { name: '开具国内发票' }).click());
+  expect(store.run).toHaveBeenCalledWith(
+    expect.objectContaining({ type: 'finance.domesticInvoice.issue' }),
+    { expectedRevision: 12 },
+  );
+  expect(queryByRole(document.body, 'dialog', { name: '开具国内含税发票' })).toBeNull();
+
+  store.workspace = { id: 'workspace', revision: 16 };
+  render();
+  await act(async () => getByRole(host, 'button', { name: '开具国内发票' }).click());
+  expect(getByRole(document.body, 'dialog', { name: '开具国内含税发票' })).toBeTruthy();
+  permissions.invoicesWrite = false;
+  render();
+  expect(queryByRole(document.body, 'dialog', { name: '开具国内含税发票' })).toBeNull();
+  permissions.invoicesWrite = true;
+
+  // 4) order.governance.closeLine locks open-time revision (including rev 0 and background bump)
+  domOrder.tradeScope = 'export';
+  domOrder.currency = 'USD';
+  store.workspace = { id: 'workspace', revision: 0 };
+  render();
+  await act(async () => getByRole(host, 'row', { name: /精确金额条目/ }).click());
+  const lineDrawer = getByRole(document.body, 'dialog', { name: '精确金额条目' });
+  await act(async () => getByRole(lineDrawer, 'button', { name: '按实际完工结案' }).click());
+  const closeDialog = getByRole(document.body, 'dialog', { name: '按实际完工结案' });
+  store.workspace = { id: 'workspace', revision: 4 };
+  render();
+  const closeReason = getByLabelText(closeDialog, /结案原因/) as HTMLTextAreaElement;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(closeReason, '客户同意结案');
+    closeReason.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  store.run.mockReset().mockResolvedValueOnce({ requestId: 'close-ok', revision: 1, result: {} });
+  await act(async () => getByRole(closeDialog, 'button', { name: /确认结案|提交结案审批/ }).click());
+  expect(store.run).toHaveBeenCalledWith(
+    { type: 'order.governance.closeLine', payload: { orderId, lineId: line.id, reason: '客户同意结案' } },
+    { expectedRevision: 0 },
+  );
+
+  // 5) validRevision rejects negative / NaN / Infinity / fractional numbers
+  store.state!.orders[0].governance!.changeDraft = savedDraft;
+  for (const invalid of [-1, Number.NaN, Number.POSITIVE_INFINITY, 1.5]) {
+    store.workspace = { id: 'workspace', revision: invalid };
+    render();
+    store.run.mockReset().mockResolvedValueOnce({ requestId: 'inv-rev', revision: 1, result: {} });
+    await act(async () => getByRole(host, 'button', { name: '提交变更审批' }).click());
+    expect(store.run).toHaveBeenCalledWith({ type: 'order.governance.submit', payload: { orderId } });
+  }
 });
