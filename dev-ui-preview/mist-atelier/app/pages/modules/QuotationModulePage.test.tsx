@@ -352,4 +352,35 @@ describe('W27 QuotationModulePage cold deep-link hydration (state=null -> loaded
     expect(host.textContent).toContain('12,300.00');
     expect(host.textContent).not.toContain('12300.00');
   });
+
+  it('W178: renders raw quotation line name verbatim in step 2 DataTable under en-US', async () => {
+    const { setInterfaceLanguage, ensureEnglishCatalogue } = await import('../../../../../services/interfaceLanguage');
+    bridge.current = { ...bridge.current, state: loadedState, loading: false };
+    const customer = loadedState.customers[0];
+    const product = loadedState.market.products.find(p => p.status === 'active')!;
+    product.name = '确认关闭';
+    try {
+      await renderRoute({ view: 'quotations', section: 'new-for-customer', customerId: customer.id });
+      await fillControl('贸易术语', 'FOB');
+      await fillControl('贸易术语指定地点', '上海');
+      await fillControl('付款条件', 'T/T 30% 定金，70% 发货前付清');
+      await act(async () => getByRole(host, 'button', { name: '下一步' }).click());
+
+      await fillControl('条目1来源', 'p:' + product.id);
+      await fillControl('条目1数量', '100');
+      await fillControl('条目1单价', '12.30');
+      await act(async () => {
+        setInterfaceLanguage('en-US');
+        await ensureEnglishCatalogue();
+      });
+      await renderRoute({ view: 'quotations', section: 'new-for-customer', customerId: customer.id });
+      await act(async () => getByRole(host, 'button', { name: 'Next' }).click());
+
+      const table = getByRole(host, 'table', { name: 'Quote items to be saved' });
+      expect(table.textContent).toContain('确认关闭');
+    } finally {
+      act(() => { setInterfaceLanguage('zh-CN'); });
+      localStorage.removeItem('bambook.device.locale');
+    }
+  });
 });

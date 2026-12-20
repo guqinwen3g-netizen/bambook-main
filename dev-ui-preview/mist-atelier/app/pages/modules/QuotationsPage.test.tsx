@@ -1073,3 +1073,117 @@ it('W135-fix: untouched QuotationConvertDialog stays clean when refresh blocks a
   await renderWb();
   expect(document.body.querySelectorAll('[role="dialog"]').length).toBe(0);
 });
+
+it('W178: locks act() against double-click, drops A->B->A stale failures, and aborts printDocument fetch on scope switch/unmount', async () => {
+  const q = code('QT-26-001');
+  q.status = 'Draft';
+  q.approval = undefined;
+  q.validUntil = '2026-12-31';
+  state.settings.companyProfile = { legalName: '模拟纺织公司' } as any;
+  const docFile = {
+    id: 'quote-pdf-1',
+    name: 'QT-26-001.pdf',
+    mimeType: 'application/pdf',
+    size: 123,
+    storageKey: 'w/quote-pdf-1',
+    createdAt: '2026-10-14T00:00:00Z',
+  };
+  state.files.push(docFile);
+  q.documents = [
+    {
+      id: 'qdoc-1',
+      quotationId: q.id,
+      revision: q.revision || 1,
+      draft: true,
+      fileId: docFile.id,
+      fileName: docFile.name,
+      sha256: 'abc',
+      bytes: 123,
+      templateVersion: 1,
+      snapshotFingerprint: 'fp',
+      snapshot: {} as any,
+      generatedAt: '2026-10-14T02:00:00Z',
+      generatedBy: '顾言',
+      generatedById: 'demo-sales',
+    },
+  ];
+
+  let resolveGen!: () => void;
+  const run = vi.fn(() => new Promise(resolve => { resolveGen = () => resolve({ result: { id: q.id } }); }));
+  let rejectDl!: (e: Error) => void;
+  const downloadFile = vi.fn(() => new Promise<void>((_, reject) => { rejectDl = reject; }));
+  const capturedSignals: AbortSignal[] = [];
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((_url: any, init?: any) => {
+    if (init?.signal) capturedSignals.push(init.signal);
+    return new Promise(() => {});
+  });
+  const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
+
+  bridge.current = {
+    ...bridge.current,
+    workspace: { id: 'ws-a', revision: 1 },
+    run,
+    downloadFile,
+    fileUrl: (f: { id: string }) => `/api/files/${f.id}`,
+  };
+
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  const wbRoute = { view: 'quotations', id: q.id, detail: 'full' as const };
+  const renderWb = () => act(async () => {
+    root!.render(
+      <MistRoot>
+        <ToastProvider>
+          <Nav.Provider value={{ route: wbRoute, go, theme: 'light', toggleTheme: vi.fn(), openAI: vi.fn(), openPalette: vi.fn() }}>
+            <QuotationWorkbench onCreate={vi.fn()} onEdit={vi.fn()} onRevise={vi.fn()} attachments={() => null} history={() => null} />
+          </Nav.Provider>
+        </ToastProvider>
+      </MistRoot>,
+    );
+  });
+
+  try {
+    await renderWb();
+
+    // 1) Double-click generateDocument fires run only once
+    const genBtn = button('生成草稿水印版')!;
+    expect(genBtn).toBeTruthy();
+    await act(async () => { genBtn.click(); genBtn.click(); });
+    expect(run).toHaveBeenCalledTimes(1);
+    await act(async () => { resolveGen(); });
+
+    // 2) Double-click downloadDocument fires downloadFile only once; A->B->A stale rejection does not surface
+    const dlBtn = button('下载')!;
+    expect(dlBtn).toBeTruthy();
+    await act(async () => { dlBtn.click(); dlBtn.click(); });
+    expect(downloadFile).toHaveBeenCalledTimes(1);
+    bridge.current = { ...bridge.current, workspace: { id: 'ws-b', revision: 2 } };
+    await renderWb();
+    bridge.current = { ...bridge.current, workspace: { id: 'ws-a', revision: 3 } };
+    await renderWb();
+    await act(async () => { rejectDl(new Error('公司A迟到下载失败')); });
+    expect(document.body.textContent).not.toContain('公司A迟到下载失败');
+
+    // 3) printDocument passes AbortSignal and aborts on scope switch
+    const printBtn = button('打印')!;
+    expect(printBtn).toBeTruthy();
+    await act(async () => { printBtn.click(); });
+    expect(capturedSignals.length).toBe(1);
+    expect(capturedSignals[0].aborted).toBe(false);
+    bridge.current = { ...bridge.current, workspace: { id: 'ws-b', revision: 4 } };
+    await renderWb();
+    expect(capturedSignals[0].aborted).toBe(true);
+
+    // 4) printDocument aborts on unmount
+    await act(async () => { printBtn.click(); });
+    expect(capturedSignals.length).toBe(2);
+    expect(capturedSignals[1].aborted).toBe(false);
+    await act(async () => { root!.unmount(); });
+    root = undefined;
+    expect(capturedSignals[1].aborted).toBe(true);
+  } finally {
+    fetchSpy.mockRestore();
+    openSpy.mockRestore();
+  }
+});

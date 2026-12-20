@@ -809,6 +809,7 @@ export function QuotationCostingPage() {
                               ...(w.state?.market.suppliers || []).filter(s=>!isServiceSupplier(s)).map((s) => ({
                                 value: s.id,
                                 label: s.code + " · " + s.name,
+                                preserveLabel: true,
                               })),
                             ]}
                           />

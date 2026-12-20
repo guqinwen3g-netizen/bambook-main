@@ -5,7 +5,7 @@ import type { MistCommand, MistOrder, MistState } from '../../../../../server/sr
 import { isActiveMistInvoice, lineAmountMinor, mistMoneyMinor } from '../../../../../server/src/shared/mistWorkspacePure';
 import { lineShipLimit, lineShipmentFacts } from '../../../../../server/src/shared/mistOrderClosure';
 import { DOMESTIC_VAT_RATES, domesticInvoiceEligibleOrders, domesticInvoiceTaxSplit, isDomesticShipment } from '../../../../../server/src/shared/mistDomesticTrade';
-import { businessToday } from '../../runtime/businessClock';
+import { businessDate, businessToday } from '../../runtime/businessClock';
 import { fmt } from '../../data';
 import { useUnsavedGuard } from './useUnsavedGuard';
 import { useMistWorkspace } from '../../runtime/workspace';
@@ -344,7 +344,8 @@ export function DomesticInvoiceDialog({
                   { value: '', label: '不指定发运 · 按订单直接开票' },
                   ...orderShipments.map(s => ({
                     value: s.id,
-                    label: `${s.code} · ${s.plannedDate || s.createdAt.slice(0, 10)}`,
+                    label: `${s.code} · ${s.plannedDate || businessDate(s.createdAt)}`,
+                    preserveLabel: true,
                   })),
                 ]}
               />
