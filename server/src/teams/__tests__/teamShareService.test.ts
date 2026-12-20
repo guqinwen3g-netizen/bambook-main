@@ -30,6 +30,7 @@ const MANAGER = { userId: 'user_mgr', roles: ['manager'], roleIds: [], departmen
 const SALES = { userId: 'user_1', roles: ['sales'], roleIds: ['role-sales'], departmentIds: ['dept_1'], permissions: [] } as any;
 
 function makePrisma(overrides: Record<string, any> = {}) {
+  const auditLogCreate = overrides.auditLogCreate ?? vi.fn().mockResolvedValue({});
   return {
     teamMember: {
       findMany: overrides.teamMemberFindMany ?? vi.fn().mockResolvedValue([
@@ -38,7 +39,7 @@ function makePrisma(overrides: Record<string, any> = {}) {
       findFirst: overrides.teamMemberFindFirst ?? vi.fn().mockResolvedValue(null),
     },
     team: {
-      findUnique: overrides.teamFindUnique ?? vi.fn().mockResolvedValue({ id: 'team_1', deletedAt: null }),
+      findUnique: overrides.teamFindUnique ?? vi.fn().mockResolvedValue({ id: 'team_1', deletedAt: null, status: 'active' }),
       findFirst: overrides.teamFindFirst ?? vi.fn().mockResolvedValue(null),
       update: overrides.teamUpdate ?? vi.fn().mockResolvedValue({}),
       updateMany: overrides.teamUpdateMany ?? vi.fn().mockResolvedValue({ count: 1 }),
@@ -55,7 +56,7 @@ function makePrisma(overrides: Record<string, any> = {}) {
       findFirst: overrides.relationFindFirst ?? vi.fn().mockResolvedValue({ id: 'REL__1', ownerId: 'user_1', departmentId: 'dept_1', salesRepIds: ['user_1'] }),
     },
     auditLog: {
-      create: vi.fn().mockResolvedValue({}),
+      create: auditLogCreate,
     },
     $transaction: overrides.$transaction ?? vi.fn(async (fn: any) => fn({
       teamDataGrant: {
@@ -65,6 +66,9 @@ function makePrisma(overrides: Record<string, any> = {}) {
       team: {
         update: overrides.teamUpdate ?? vi.fn().mockResolvedValue({}),
         updateMany: overrides.teamUpdateMany ?? vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      auditLog: {
+        create: auditLogCreate,
       },
     })),
   } as any;
@@ -164,12 +168,30 @@ describe('grantEntitiesToTeam 授权', () => {
 
   it('T-25：向已解散组建授权 → TEAM_DISSOLVED', async () => {
     const prisma = makePrisma({
-      teamFindUnique: vi.fn().mockResolvedValue({ id: 'team_1', deletedAt: BigInt(1) }),
+      teamFindUnique: vi.fn().mockResolvedValue({ id: 'team_1', deletedAt: BigInt(1), status: 'dissolved' }),
     });
     const svc = createTeamShareService(prisma);
     const r = await svc.grantEntitiesToTeam(MANAGER, 'team_1', [{ entityType: 'relation', entityId: 'REL__1', permission: 'read' }]);
     expect(r.ok).toBe(false);
     expect(r.error!.code).toBe('TEAM_DISSOLVED');
+  });
+
+  it('W162: 向停用组（inactive）或 status=dissolved 组授权被拒', async () => {
+    const inactivePrisma = makePrisma({
+      teamFindUnique: vi.fn().mockResolvedValue({ id: 'team_1', deletedAt: null, status: 'inactive' }),
+    });
+    const inactiveRes = await createTeamShareService(inactivePrisma).grantEntitiesToTeam(MANAGER, 'team_1', [{ entityType: 'relation', entityId: 'REL__1', permission: 'read' }]);
+    expect(inactiveRes.ok).toBe(false);
+    expect(inactiveRes.error!.code).toBe('INVALID_GRANT');
+    expect(inactivePrisma.$transaction).not.toHaveBeenCalled();
+
+    const dissolvedStatusPrisma = makePrisma({
+      teamFindUnique: vi.fn().mockResolvedValue({ id: 'team_1', deletedAt: null, status: 'dissolved' }),
+    });
+    const dissolvedRes = await createTeamShareService(dissolvedStatusPrisma).grantEntitiesToTeam(MANAGER, 'team_1', [{ entityType: 'relation', entityId: 'REL__1', permission: 'read' }]);
+    expect(dissolvedRes.ok).toBe(false);
+    expect(dissolvedRes.error!.code).toBe('TEAM_DISSOLVED');
+    expect(dissolvedStatusPrisma.$transaction).not.toHaveBeenCalled();
   });
 
   it('T-14：实体已软删 → ENTITY_NOT_FOUND', async () => {
@@ -253,22 +275,48 @@ describe('revokeGrant 撤销', () => {
 // ═══════════════════════════════════════════════════════════════
 
 describe('dissolveTeam 解散', () => {
-  it('T-04：事务内批量 revoke + 软删组 + 审计', async () => {
+  it('T-04：事务内批量 revoke + 软删组 + fail-closed 同事务审计', async () => {
     const grantUpdateMany = vi.fn().mockResolvedValue({ count: 3 });
     const teamUpdateMany = vi.fn().mockResolvedValue({ count: 1 });
-    const prisma = makePrisma({ grantUpdateMany, teamUpdateMany });
+    const auditLogCreate = vi.fn().mockResolvedValue({ id: 'alog_1' });
+    const prisma = makePrisma({
+      grantUpdateMany,
+      teamUpdateMany,
+      auditLogCreate,
+      teamFindUnique: vi.fn().mockResolvedValue({ id: 'team_1', deletedAt: null, department: { companyId: 'co-1' } }),
+    });
     const svc = createTeamShareService(prisma);
-    const r = await svc.dissolveTeam(MANAGER, 'team_1');
+    const r = await svc.dissolveTeam(MANAGER, 'team_1', '127.0.0.1');
     expect(r.ok).toBe(true);
     expect((r.data as any).revokedGrants).toBe(3);
     expect(teamUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
       where: { id: 'team_1', deletedAt: null },
-      data: expect.objectContaining({ deletedAt: expect.any(BigInt) }),
+      data: expect.objectContaining({ deletedAt: expect.any(BigInt), status: 'dissolved' }),
     }));
     expect(grantUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
       where: { teamId: 'team_1', revokedAt: null },
       data: expect.objectContaining({ revokeReason: 'team dissolved' }),
     }));
+    expect(auditLogCreate).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        actorId: MANAGER.userId,
+        action: 'team_dissolve',
+        targetType: 'Team',
+        targetId: 'team_1',
+        companyId: 'co-1',
+        ip: '127.0.0.1',
+        detail: { operatorId: MANAGER.userId, teamId: 'team_1', revokedGrants: 3 },
+      }),
+    });
+  });
+
+  it('W162: dissolveTeam 审计写入失败时 fail-closed 返回 INTERNAL_ERROR', async () => {
+    const auditLogCreate = vi.fn().mockRejectedValue(new Error('AUDIT_DOWN'));
+    const prisma = makePrisma({ auditLogCreate });
+    const svc = createTeamShareService(prisma);
+    const r = await svc.dissolveTeam(MANAGER, 'team_1');
+    expect(r.ok).toBe(false);
+    expect(r.error!.code).toBe('INTERNAL_ERROR');
   });
 
   it('并发重复解散（updateMany count=0）→ TEAM_DISSOLVED 且不改授权行', async () => {
@@ -559,10 +607,10 @@ describe('getActiveGrantedRelationIds 归属解析', () => {
     expect(noCompany).toEqual([]);
     expect(co1Cached).toEqual(['REL_CO1']);
     expect(teamMemberFindMany).toHaveBeenCalledTimes(2);
-    expect(teamMemberFindMany.mock.calls[0][0].where.team).toEqual({ deletedAt: null, department: { companyId: 'co-1' } });
-    expect(teamMemberFindMany.mock.calls[1][0].where.team).toEqual({ deletedAt: null, department: { companyId: 'co-2' } });
-    expect(grantFindMany.mock.calls[0][0].where.team).toEqual({ deletedAt: null, department: { companyId: 'co-1' } });
-    expect(grantFindMany.mock.calls[1][0].where.team).toEqual({ deletedAt: null, department: { companyId: 'co-2' } });
+    expect(teamMemberFindMany.mock.calls[0][0].where.team).toEqual({ deletedAt: null, status: 'active', department: { companyId: 'co-1' } });
+    expect(teamMemberFindMany.mock.calls[1][0].where.team).toEqual({ deletedAt: null, status: 'active', department: { companyId: 'co-2' } });
+    expect(grantFindMany.mock.calls[0][0].where.team).toEqual({ deletedAt: null, status: 'active', department: { companyId: 'co-1' } });
+    expect(grantFindMany.mock.calls[1][0].where.team).toEqual({ deletedAt: null, status: 'active', department: { companyId: 'co-2' } });
   });
 
   it('W78-Fix-NeonBE: 无 ALS 时按 actor.companyId 分桶隔离并精准失效缓存，dissolveTeam 限定 department.companyId', async () => {
@@ -591,8 +639,8 @@ describe('getActiveGrantedRelationIds 归属解析', () => {
     expect(await svc.resolveVisibleRelationIds(actorCoA)).toEqual(['REL_A']);
     expect(await svc.resolveVisibleRelationIds(actorGlobal)).toEqual(['REL_A']);
     expect(teamMemberFindMany).toHaveBeenCalledTimes(2);
-    expect(teamMemberFindMany.mock.calls[0][0].where.team).toEqual({ deletedAt: null, department: { companyId: 'co-a' } });
-    expect(teamMemberFindMany.mock.calls[1][0].where.team).toEqual({ deletedAt: null });
+    expect(teamMemberFindMany.mock.calls[0][0].where.team).toEqual({ deletedAt: null, status: 'active', department: { companyId: 'co-a' } });
+    expect(teamMemberFindMany.mock.calls[1][0].where.team).toEqual({ deletedAt: null, status: 'active' });
 
     // hasBizReadAccess & resolveRelationAccess 走 co-a 缓存桶不回源
     expect(await svc.hasBizReadAccess(actorCoA, 'REL_A')).toBe(true);
@@ -606,7 +654,7 @@ describe('getActiveGrantedRelationIds 归属解析', () => {
     expect(teamMemberFindMany).toHaveBeenCalledTimes(2); // global 桶仍命中
     expect(await svc.resolveVisibleRelationIds(actorCoA)).toEqual(['REL_A']);
     expect(teamMemberFindMany).toHaveBeenCalledTimes(3); // co-a 桶已失效并重新查库
-    expect(teamMemberFindMany.mock.calls[2][0].where.team).toEqual({ deletedAt: null, department: { companyId: 'co-a' } });
+    expect(teamMemberFindMany.mock.calls[2][0].where.team).toEqual({ deletedAt: null, status: 'active', department: { companyId: 'co-a' } });
 
     // grantEntitiesToTeam 同样失效 co-a 桶（存在性 + hasRelationWriteAccess 共两次 findFirst）
     prisma.relation.findFirst.mockResolvedValue({ id: 'REL_A', ownerId: 'user_1', departmentId: 'dept_1', salesRepIds: ['user_1'] });
@@ -620,10 +668,39 @@ describe('getActiveGrantedRelationIds 归属解析', () => {
     expect(dissolved.ok).toBe(true);
     expect(teamFindFirst).toHaveBeenCalledWith({
       where: { id: 'team_a', department: { companyId: 'co-a' } },
-      select: { id: true, deletedAt: true, updatedAt: true },
+      select: { id: true, deletedAt: true, updatedAt: true, department: { select: { companyId: true } } },
     });
     expect(teamUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
       where: { id: 'team_a', deletedAt: null, department: { companyId: 'co-a' } },
+      data: expect.objectContaining({ deletedAt: expect.any(BigInt), status: 'dissolved' }),
+    }));
+  });
+
+  it('W162 P1-4: excludes inactive/dissolved teams from teamScope on fresh lookups', async () => {
+    const teamMemberFindMany = vi.fn().mockImplementation(async ({ where }: any) => {
+      if (where.team?.status !== 'active') return [{ teamId: 'team_inactive' }];
+      return [];
+    });
+    const grantFindMany = vi.fn().mockResolvedValue([]);
+    const prisma = makePrisma({ teamMemberFindMany, grantFindMany });
+    const svc = createTeamShareService(prisma);
+
+    const ids = await svc.getActiveGrantedRelationIds('user_1', { fresh: true, companyId: 'co-1' });
+    expect(ids).toEqual([]);
+    expect(teamMemberFindMany).toHaveBeenCalledWith({
+      where: { userId: 'user_1', leftAt: null, team: { deletedAt: null, status: 'active', department: { companyId: 'co-1' } } },
+      select: { teamId: true },
+    });
+    expect(grantFindMany).not.toHaveBeenCalled();
+  });
+
+  it('W162: getEntityTeamShares excludes inactive/dissolved teams via status=active filter', async () => {
+    const grantFindMany = vi.fn().mockResolvedValue([]);
+    const svc = createTeamShareService(makePrisma({ grantFindMany }));
+    const chips = await svc.getEntityTeamShares('relation', 'REL__1');
+    expect(chips).toEqual([]);
+    expect(grantFindMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { entityType: 'relation', entityId: 'REL__1', revokedAt: null, team: { deletedAt: null, status: 'active' } },
     }));
   });
 });

@@ -90,7 +90,11 @@ export function companyHrClient(client: PrismaClient): PrismaClient {
             next.data = await validateWriteRow(args.data, isCreate);
           }
         }
-        if (!['create', 'createMany'].includes(op)) next.where = { ...args.where, AND: [args.where?.AND ?? {}, scope] };
+        if (!['create', 'createMany'].includes(op)) {
+          const prevAnd = args.where?.AND;
+          const andList = Array.isArray(prevAnd) ? prevAnd : prevAnd ? [prevAnd] : [];
+          next.where = { ...args.where, AND: [...andList, scope] };
+        }
         if (key === 'userAccount' && args.where?.primaryDeptId !== undefined) {
           delete next.where.primaryDeptId;
           next.where.AND.push({ roles: { some: { departmentId: args.where.primaryDeptId, role: { companyId } } } });

@@ -2,6 +2,7 @@ import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMistServer } from './server';
 import { sessionRevocationStore } from '../auth/__tests__/sessionRevocationStore';
+import { logger } from '../lib/logger';
 
 const SAVED_ENV = {
   NODE_ENV: process.env.NODE_ENV,
@@ -173,12 +174,50 @@ describe('Mist server production hardening: trust proxy, CORS & security headers
     expect(tooLarge.body.error.code).toBe('BODY_TOO_LARGE');
 
     // asyncHandler 捕获裸 async 路由异常并流入 Mist server 错误中间件 → 500 且绝不泄露内部原文
-    const internal = await request(app)
-      .post('/api/auth/login')
-      .send({ email: 'a@b.com', password: 'Password123!' });
-    expect(internal.status).toBe(500);
-    expect(internal.body.error.code).toBe('INTERNAL_ERROR');
-    expect(JSON.stringify(internal.body)).not.toContain('PG_INTERNAL_SECRET_PASSWORD_LEAK');
+    const consoleErrSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const loggerErrSpy = vi.spyOn(logger, 'error').mockImplementation(() => logger);
+    try {
+      const internal = await request(app)
+        .post('/api/auth/login')
+        .send({ email: 'a@b.com', password: 'Password123!' });
+      expect(internal.status).toBe(500);
+      expect(internal.body.error.code).toBe('INTERNAL_ERROR');
+      expect(JSON.stringify(internal.body)).not.toContain('PG_INTERNAL_SECRET_PASSWORD_LEAK');
+      expect(loggerErrSpy).toHaveBeenCalledWith(
+        '[mist-server] unhandled route error',
+        expect.objectContaining({
+          component: 'MIST_SERVER',
+          method: 'POST',
+          path: '/api/auth/login',
+          errorMessage: 'PG_INTERNAL_SECRET_PASSWORD_LEAK',
+        }),
+      );
+      expect(loggerErrSpy.mock.calls[0][1]).not.toHaveProperty('message');
+      expect(consoleErrSpy).not.toHaveBeenCalled();
+
+      // W162 P2-7: query strings are stripped from path and credentials in errorMessage are redacted
+      loggerErrSpy.mockClear();
+      db.userAccount.findFirst.mockRejectedValueOnce(new Error('upstream failed with sk-live-secretToken12345'));
+      const redacted = await request(app)
+        .post('/api/auth/login?token=secret-jwt&code=otp123')
+        .send({ email: 'a@b.com', password: 'Password123!' });
+      expect(redacted.status).toBe(500);
+      expect(loggerErrSpy).toHaveBeenCalledWith(
+        '[mist-server] unhandled route error',
+        expect.objectContaining({
+          component: 'MIST_SERVER',
+          method: 'POST',
+          path: '/api/auth/login',
+          errorMessage: 'upstream failed with <redacted>',
+        }),
+      );
+      expect(JSON.stringify(loggerErrSpy.mock.calls[0])).not.toContain('secret-jwt');
+      expect(JSON.stringify(loggerErrSpy.mock.calls[0])).not.toContain('otp123');
+      expect(JSON.stringify(loggerErrSpy.mock.calls[0])).not.toContain('?token=');
+    } finally {
+      loggerErrSpy.mockRestore();
+      consoleErrSpy.mockRestore();
+    }
   });
 
   it('gzip-compresses JSON >= 1KB and skips small payloads, SSE, binary downloads, HEAD/204/304, and pre-encoded bodies', async () => {

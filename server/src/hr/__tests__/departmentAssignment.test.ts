@@ -48,7 +48,7 @@ describe('department assignment boundary', () => {
       const response = await request(app)[method]('/hr/teams' + (method === 'patch' ? '/local-team' : '')).set('Authorization', companyAuthorization).send({ name: 'Group', departmentId: 'foreign-dept' });
       expect(response.status).toBe(400);
     }
-    expect(lookup).toHaveBeenCalledWith({ where: { id: 'foreign-dept', AND: [{}, { companyId: 'company-a' }] } });
+    expect(lookup).toHaveBeenCalledWith({ where: { id: 'foreign-dept', AND: [{ companyId: 'company-a' }] } });
     expect(write).not.toHaveBeenCalled();
   });
   it('sends the merged positions endpoints to 岗位与权限 without writing', async () => {
