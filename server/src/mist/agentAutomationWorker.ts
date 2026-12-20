@@ -166,8 +166,13 @@ export class MistAutomationWorker {
           try {
             const timeoutPromise = new Promise<'timeout'>(resolve => {
               timeoutTimer = setTimeout(() => {
-                abandonWait('timeout');
-                resolve('timeout');
+                try {
+                  abandonWait('timeout');
+                } catch (error) {
+                  console.warn(`[agent-automation] timeout abort failed: ${safeErrorTag(error)}`);
+                } finally {
+                  resolve('timeout');
+                }
               }, timeoutMs);
               (timeoutTimer as { unref?: () => void }).unref?.();
             });

@@ -166,9 +166,10 @@ describe('manualKnowledge software operation retrieval', () => {
     for (const q of ['面料核价', '工艺核价', '核价标准', '用毛率', '原料单价', '偏差比价']) {
       expect(needsSoftwareGuide(q)).toBe(true);
     }
-    const costing = searchManualGuides('面料工艺核价标准和原料单价在哪配置？小竹算价工具叫什么？', { currentView: 'pricing' });
+    const costing = searchManualGuides('面料工艺核价标准和原料单价在哪配置？小竹服务端算价工具怎么用？', { currentView: 'pricing' });
     expect(costing[0]?.id).toBe('builtin:fabric-costing-engine');
-    expect(costing[0]?.content).toContain('bambook_fabric_cost_calc');
+    expect(costing[0]?.content).toContain('服务端只读算价工具');
+    expect(costing[0]?.content).not.toContain('bambook_fabric_cost_calc');
     expect(costing[0]?.content).toContain('核价管理权限');
     expect(costing[0]?.content).not.toContain('pricing:admin');
     expect(costing[0]?.content).toContain('绝不泄露');
@@ -220,7 +221,8 @@ describe('manualKnowledge software operation retrieval', () => {
 
     const colloquialCost = searchManualGuides('新手问怎么算布价和算面料成本？', { currentView: 'pricing' });
     expect(colloquialCost[0]?.id).toBe('builtin:fabric-costing-engine');
-    expect(colloquialCost[0]?.content).toContain('bambook_fabric_cost_calc');
+    expect(colloquialCost[0]?.content).toContain('服务端只读算价工具');
+    expect(colloquialCost[0]?.content).not.toContain('bambook_fabric_cost_calc');
 
     const colloquialPlan = searchManualGuides('大货还没做完能不能先排船期把多张单合并发货？', { currentView: 'shipments' });
     expect(colloquialPlan[0]?.id).toBe('builtin:shipping-plans');
@@ -1279,10 +1281,11 @@ describe('manualKnowledge software operation retrieval', () => {
     expect(wiki71).toContain('被引用原料禁删保护');
     expect(wiki71).toContain('需人工复核');
     expect(wiki50).toContain('需人工复核');
-    const fabricHit = searchManualGuides('面料工艺核价超克重上限或特殊加工触发 needsManualReview 后怎么传递到退税定价试算和报价主管审批？为什么删除被启用核价标准引用的原料会被拦截？', { currentView: 'pricing' })
+    const fabricHit = searchManualGuides('面料工艺核价超克重上限或特殊加工触发需人工复核后怎么传递到退税定价试算和报价主管审批？为什么删除被启用核价标准引用的原料会被拦截？', { currentView: 'pricing' })
       .find(h => h.id === 'builtin:fabric-costing-engine');
     expect(fabricHit).toBeTruthy();
-    expect(fabricHit!.content).toContain('needsManualReview');
+    expect(fabricHit!.content).not.toContain('needsManualReview');
+    expect(fabricHit!.content).not.toContain('bambook_fabric_cost_calc');
     expect(fabricHit!.content).toContain('需人工复核');
     expect(fabricHit!.content).toContain('拦截删除');
     expect(fabricHit!.content).toContain('启用中的供应商面料核价标准');
@@ -1708,8 +1711,6 @@ describe('manualKnowledge software operation retrieval', () => {
       'sales.md': { query: '我是新来的业务员，外贸内销跟单第一天怎么做？', currentView: 'crm' },
       'sales_manager.md': { query: '我是新来的部门主管，本组审批手写签字和带风险放行第一天怎么做？', currentView: 'approvals' },
       'qc.md': { query: '我是新来的质检 QC，产前样和大货尾查第一天怎么做？', currentView: 'qc-workbench' },
-      'procurement.md': { query: '我是新来的采购，采购合同和面料委外第一天怎么做？', currentView: 'procurement' },
-      'production_qc.md': { query: '我是新来的质检 QC，产前样和大货尾查第一天怎么做？', currentView: 'qc-workbench' },
       'logistics.md': { query: '我是新来的后勤船务单证，出运计划和报关第一天怎么做？', currentView: 'shipments' },
       'finance.md': { query: '我是新来的财务会计，收款核销和付款结账第一天怎么做？', currentView: 'payment-vouchers' },
       'admin.md': { query: '我是新来的总经理管理员，建厂初始化和审批授权第一天怎么做？', currentView: 'company-settings' },
@@ -1750,9 +1751,10 @@ describe('manualKnowledge software operation retrieval', () => {
     const uiAgentHits = searchManualGuides('小竹 UI-Agent 极光指针免点击自动执行、4 轮跨页续接、语音唤起界面演示和安全门禁怎么用？', { currentView: 'assistant', limit: 3 });
     expect(uiAgentHits[0]?.id).toBe('builtin:xiaozhu-ui-agent-and-voice');
 
-    // Keep zero permission codes across every builtin guide
+    // Keep zero permission codes and no leaked internal fabric-costing identifiers across every builtin guide
     for (const hit of listBuiltinGuides()) {
       expect(hit.content, hit.id).not.toMatch(PERM_CODE_RE);
+      expect(`${hit.title}\n${hit.module}\n${hit.source}\n${hit.content}`, hit.id).not.toMatch(/bambook_fabric_cost_calc|needsManualReview/);
     }
 
     // Anti-blinding: business queries mentioning role words must NOT become pure software guides

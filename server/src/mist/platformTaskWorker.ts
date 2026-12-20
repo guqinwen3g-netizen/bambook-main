@@ -262,7 +262,7 @@ function compactTaskState(task: PlatformTaskContext['task']) {
 
 type InvokeToolOptions={draftBatchContinue?:boolean;waitingProposalCount?:number;signal?:AbortSignal;onError?:(code:string)=>void};
 
-function formatMcpReply(step:PlatformTaskStep,reply:any,beforeWrite:boolean){
+export function formatMcpReply(step:PlatformTaskStep,reply:any,beforeWrite:boolean){
   if(reply?.error)return{error:true,message:'工具请求未完成，请核对参数和原操作。'};
   const result=reply?.result;if(result?.isError)return{error:true,message:redactCredentials(String(result.content?.[0]?.text??'操作未完成')).slice(0,2000)};
   const data=result?.structuredContent;
@@ -292,7 +292,7 @@ function formatMcpReply(step:PlatformTaskStep,reply:any,beforeWrite:boolean){
     const slim={status,message,summary,replayed,receipt:receipt?{requestId:receipt.requestId,revision:receipt.revision,result:{id:receipt.result?.id}}:undefined};
     return{ok:true,data:slim,raw:safeData};
   }
-  if(beforeWrite&&(safeData as any)?.truncated===true&&step.plan.name!=='bambook_execute')return{ok:true,data:{...(safeData as object),readHint:'结果未列全，不算回源读取；用bambook_get读取要核对的具体对象。'},raw:safeData};
+  if(beforeWrite&&typeof safeData==='object'&&safeData!==null&&!Array.isArray(safeData)&&(safeData as Record<string,unknown>).truncated===true&&step.plan.name!=='bambook_execute')return{ok:true,data:{...(safeData as Record<string,unknown>),readHint:'结果未列全，不算回源读取；用bambook_get读取要核对的具体对象。'},raw:safeData};
   return{ok:true,data:safeData,raw:safeData};
 }
 
@@ -301,7 +301,7 @@ const NON_READ_ONLY_TOOLS = new Set(['bambook_execute', 'bambook_task', 'bambook
 const isParallelFileTextBatch = (plans: readonly PlatformTaskPlan[]): boolean =>
   plans.length > 1 && plans.length <= TASK_ATTACHMENT_COUNT && plans.every(plan => plan.name === 'bambook_file_text');
 
-function createSharedReadSnapshotRepo(repository: MistRepository, actor: AgentActor, workspaceId: string) {
+export function createSharedReadSnapshotRepo(repository: MistRepository, actor: AgentActor, workspaceId: string) {
   let snapshot: Awaited<ReturnType<MistRepository['getForAgent']>> | undefined;
   let pending: Promise<Awaited<ReturnType<MistRepository['getForAgent']>>> | undefined;
   const load = () => {
@@ -446,7 +446,7 @@ export async function invokeParallelReadSteps(repository:MistRepository,actor:Ag
 /** Opt-in platform tasks only; no legacy/external task is automatically taken over. */
 export class MistPlatformTaskWorker{
   private enabled=false;private timer?:ReturnType<typeof setInterval>;private initial?:ReturnType<typeof setTimeout>;private scanning=false;private scanDone:Promise<void>=Promise.resolve();
-  private runs=new Map<string,{abort:AbortController;done:Promise<void>}>();private readonly owners=new Map<string,string>();private readonly complete:(input:LlmCompletionInput)=>Promise<string>;private readonly id='platform-'+randomUUID();
+  private runs=new Map<string,{taskId:string;abort:AbortController;done:Promise<void>}>();private readonly owners=new Map<string,string>();private readonly complete:(input:LlmCompletionInput)=>Promise<string>;private readonly id='platform-'+randomUUID();
   private wakeTimer?:ReturnType<typeof setTimeout>;
   private wakeRequested=false;
   private conditionCursor?:{createdAt:string;id:string};
@@ -486,9 +486,8 @@ export class MistPlatformTaskWorker{
   /** 按 taskId 索引中止匹配运行中的任务（支持仅按 taskId 调用场景）。 */
   abortTaskById(taskId:string,reason:PlatformTaskAbortReason='cancelled'):number{
     let count=0;
-    for(const [key,run] of this.runs){
-      const sep=key.indexOf(':');
-      if(sep<0||key.slice(sep+1)!==taskId)continue;
+    for(const run of this.runs.values()){
+      if(run.taskId!==taskId)continue;
       if(!run.abort.signal.aborted)run.abort.abort(new PlatformTaskAbortedError(reason));
       count++;
     }
@@ -548,7 +547,7 @@ export class MistPlatformTaskWorker{
         while(runnable.length&&startsLeft>0&&this.runs.size<capacity&&this.enabled){
           let pick=0;for(let i=1;i<runnable.length;i++)if((load.get(runnable[i].ownerId)??0)<(load.get(runnable[pick].ownerId)??0))pick=i;
           const job=runnable.splice(pick,1)[0],key=job.workspaceId+':'+job.taskId;
-          const abort=new AbortController(),run={abort,done:Promise.resolve()};
+          const abort=new AbortController(),run={taskId:job.taskId,abort,done:Promise.resolve()};
           this.runs.set(key,run);this.owners.set(key,job.ownerId);
           const unregisterAbort=platformTaskStream.registerAbort(key,reason=>{
             if(!abort.signal.aborted)abort.abort(new PlatformTaskAbortedError(reason));

@@ -157,18 +157,34 @@ export function decodeXml(text: string): string {
   });
 }
 function attr(tag: string, name: string): string | undefined {
-  const needle = `${name}="`;
   let pos = 0;
-  while (pos < tag.length) {
-    const idx = tag.indexOf(needle, pos);
-    if (idx === -1) return undefined;
-    const prev = idx === 0 ? 32 : tag.charCodeAt(idx - 1);
-    if (prev === 32 || prev === 9 || prev === 10 || prev === 13) {
-      const valStart = idx + needle.length;
-      const valEnd = tag.indexOf('"', valStart);
-      return valEnd === -1 ? undefined : decodeXml(tag.slice(valStart, valEnd));
+  const len = tag.length;
+  const isWs = (c: number) => c === 32 || c === 9 || c === 10 || c === 13;
+  while (pos < len) {
+    while (pos < len && isWs(tag.charCodeAt(pos))) pos++;
+    if (pos >= len) return undefined;
+    const ch = tag.charCodeAt(pos);
+    if (ch === 47 || ch === 62) return undefined;
+    const nameStart = pos;
+    while (pos < len) {
+      const c = tag.charCodeAt(pos);
+      if (isWs(c) || c === 61 || c === 47 || c === 62) break;
+      pos++;
     }
-    pos = idx + needle.length;
+    if (pos === nameStart) return undefined;
+    const attrName = tag.slice(nameStart, pos);
+    while (pos < len && isWs(tag.charCodeAt(pos))) pos++;
+    if (pos >= len || tag.charCodeAt(pos) !== 61) continue;
+    pos++;
+    while (pos < len && isWs(tag.charCodeAt(pos))) pos++;
+    if (pos >= len) return undefined;
+    const quote = tag[pos];
+    if (quote !== '"' && quote !== "'") return undefined;
+    const valStart = pos + 1;
+    const valEnd = tag.indexOf(quote, valStart);
+    if (valEnd === -1) return undefined;
+    if (attrName === name) return decodeXml(tag.slice(valStart, valEnd));
+    pos = valEnd + 1;
   }
   return undefined;
 }
