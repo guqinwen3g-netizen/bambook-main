@@ -1,5 +1,6 @@
 import { MistMailStateWorker } from './mail/stateWorker';
-import { samePublicOrigin, publicOriginAllowed } from '../shared/bambookPublicOrigins';
+import { samePublicOrigin, publicOriginAllowed, publicEntryForHost, publicHostname } from '../shared/bambookPublicOrigins';
+import { normalizeGuardPath } from '../auth/normalizeGuardPath';
 import { createAuthRouter } from '../auth/route';
 import {createCurrentSessionGuard} from '../auth/currentSessionRevocation';
 import { createDbVerificationStore } from '../auth/verificationDb';
@@ -160,16 +161,52 @@ export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;h
       },
     });
   });
-  app.use(corsMiddleware);
-  app.use(express.json({ limit: '4mb' })); app.use(cookieParser());
-  app.use(createJsonGzipMiddleware());
-  // Cloudflare Tunnel / 反向代理前缀兼容：剥离 /bambook 前缀（同 index.ts:201-206），保持 /api/* 路由契约统一。
+  // Cloudflare Tunnel / 反向代理前缀兼容：最先剥离 /bambook/api 前缀（同 index.ts），保持后续预检、CORS 与 /api/* 路由契约统一。
   app.use((req, _res, next) => {
     if (req.url === '/bambook/api' || req.url.startsWith('/bambook/api/') || req.url.startsWith('/bambook/api?')) {
       req.url = req.url.slice('/bambook'.length);
     }
     next();
   });
+  // 在 express.json({ limit: '4mb' }) 之前完成不依赖 actor 的 Host / Origin 预检，避免无效或跨入口请求先行缓冲解析大请求体。
+  app.use((req, res, next) => {
+    const requestHost = String(req.headers.host ?? '');
+    if (requestHost && !publicHostname(requestHost)) {
+      res.status(400).set('Cache-Control', 'no-store').json({ ok: false, error: { code: 'INVALID_HOST', message: '请求主机头无效' } });
+      return;
+    }
+    const entry = publicEntryForHost(requestHost);
+    if (entry) {
+      if (!publicOriginAllowed(requestHost, req.headers.origin)) {
+        res.status(403).set('Cache-Control', 'no-store').json({ ok: false, error: 'PUBLIC_ORIGIN_DENIED', message: '请从当前入口操作。' });
+        return;
+      }
+      const normPath = normalizeGuardPath(req.path);
+      if (normPath !== '/api/health' && normPath !== '/api/mist/session' && normPath !== '/api/auth/logout') {
+        if (entry === 'company' && /^\/api\/platform(?:\/|$)/.test(normPath)) {
+          res.status(403).set('Cache-Control', 'no-store').json({ ok: false, error: 'PLATFORM_ENTRY_ONLY', message: '请从平台管理入口操作。' });
+          return;
+        }
+        if (entry === 'platform') {
+          const hasAgentHeader = [AGENT_DELEGATION_HEADER, SERVICE_KEY_HEADER, TASK_HEADER, TASK_CONTROL_HEADER].some(h => req.headers[h] !== undefined);
+          if (/^\/api\/mist(?:\/|$)/.test(normPath)) {
+            const isPlatformModelPath = /^\/api\/mist\/ai\/platform-model(?:\/|$)/.test(req.path);
+            if (!isPlatformModelPath || hasAgentHeader) {
+              res.status(403).set('Cache-Control', 'no-store').json({ ok: false, error: 'COMPANY_ENTRY_ONLY', message: '请从公司入口操作。' });
+              return;
+            }
+          } else if (/^\/api\/auth\/(?:register|send-code)(?:\/|$)/.test(normPath)) {
+            res.status(403).set('Cache-Control', 'no-store').json({ ok: false, error: 'COMPANY_ENTRY_ONLY', message: '请从公司入口注册。' });
+            return;
+          }
+        }
+      }
+    }
+    next();
+  });
+  app.use(corsMiddleware);
+  app.use(express.json({ limit: '4mb' })); app.use(cookieParser());
+  app.use(createJsonGzipMiddleware());
   const filesRoot = local ? path.join(local.database.directory, 'files') : (process.env.MIST_FILES_DIR || path.resolve(__dirname, '../../private/mist-files'));
   const buildId = options.build ?? resolveSafeBuildId();
   const healthDbTimeoutMs = options.healthDbTimeoutMs ?? DEFAULT_HEALTH_DB_TIMEOUT_MS;

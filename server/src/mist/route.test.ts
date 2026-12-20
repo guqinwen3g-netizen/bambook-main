@@ -2231,4 +2231,151 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
     }
     expect(limitedStatus).toBe(429);
   });
+
+  it('W177: platformAdmin rejects mixed companyMembers/roles with 403 PLATFORM_IDENTITY_ONLY', async () => {
+    const selectedArgs: any[] = [];
+    let account: any = { platformRole: 'platform_admin', status: 'active', deletedAt: null, companyMembers: [{ id: 'cm-1' }], roles: [] };
+    const prisma = {
+      userAccount: {
+        findUnique: vi.fn(async (args: any) => {
+          selectedArgs.push(args);
+          return account;
+        }),
+      },
+      auditLog: { create: vi.fn(async () => ({})) },
+    };
+    const a = express();
+    a.use(express.json());
+    a.use('/api/mist', createMistRouter({
+      prisma,
+      repository: {} as any,
+      platformProviders: { list: () => ({ providers: [], order: [] }) } as any,
+      authenticate: (req, _res, next) => {
+        (req as any).actor = { userId: 'mixed-admin', roles: [], permissions: [], departmentIds: [], authorizationLoaded: true, platformOnly: true };
+        next();
+      },
+    }));
+
+    const memberRes = await request(a).get('/api/mist/ai/platform-model');
+    expect(memberRes.status).toBe(403);
+    expect(memberRes.body.error.code).toBe('PLATFORM_IDENTITY_ONLY');
+    expect(selectedArgs[0].select.companyMembers).toEqual({ select: { id: true }, take: 1 });
+    expect(selectedArgs[0].select.roles).toEqual({ select: { id: true }, take: 1 });
+
+    account = { platformRole: 'platform_admin', status: 'active', deletedAt: null, companyMembers: [], roles: [{ id: 'r-1' }] };
+    const roleRes = await request(a).get('/api/mist/ai/platform-model');
+    expect(roleRes.status).toBe(403);
+    expect(roleRes.body.error.code).toBe('PLATFORM_IDENTITY_ONLY');
+
+    account = { platformRole: 'platform_admin', status: 'active', deletedAt: null, companyMembers: [], roles: [] };
+    const okRes = await request(a).get('/api/mist/ai/platform-model');
+    expect(okRes.status).toBe(200);
+  });
+
+  it('W177: checks getForAgent before fileText and mail.receivingViews', async () => {
+    const wsId = '00000000-0000-4000-8000-000000000777';
+    const order: string[] = [];
+    let deny = true;
+    const fileTextSpy = vi.fn(async () => { order.push('fileText'); return { kind: 'text', text: 'ok' }; });
+    const receivingSpy = vi.fn(async () => { order.push('receivingViews'); return []; });
+    const mailStateSpy = vi.fn(async () => { order.push('mailStateViews'); return []; });
+    const getForAgentSpy = vi.fn(async () => {
+      order.push('getForAgent');
+      if (deny) throw new MistApiError('FORBIDDEN', 'denied', 403);
+      return { workspace: { id: wsId, name: 'Mock', revision: 1 }, actor: testActor('owner') };
+    });
+    const recordReadSpy = vi.fn(async () => undefined);
+    const a = express();
+    a.use(express.json());
+    a.use('/api/mist', createMistRouter({
+      repository: {
+        getForAgent: getForAgentSpy,
+        fileText: fileTextSpy,
+        mailStateViews: mailStateSpy,
+        recordAgentTaskRead: recordReadSpy,
+      } as any,
+      mail: { receivingViews: receivingSpy } as any,
+      authenticate: (req, _res, next) => {
+        (req as any).actor = { ...testActor('owner'), actorKind: 'agent', agentWorkspaceId: wsId };
+        next();
+      },
+    }));
+
+    // Denied agent requests fail fast without disk/parse or mail I/O
+    expect((await request(a).get(`/api/mist/workspaces/${wsId}/agent/files/f-1/text`)).status).toBe(403);
+    expect(fileTextSpy).not.toHaveBeenCalled();
+    expect((await request(a).get(`/api/mist/workspaces/${wsId}/agent/mail-receiving`)).status).toBe(403);
+    expect(receivingSpy).not.toHaveBeenCalled();
+    expect(mailStateSpy).not.toHaveBeenCalled();
+
+    // Allowed requests invoke getForAgent strictly before fileText / receivingViews
+    deny = false;
+    order.length = 0;
+    expect((await request(a).get(`/api/mist/workspaces/${wsId}/agent/files/f-1/text`)).status).toBe(200);
+    expect(order).toEqual(['getForAgent', 'fileText']);
+
+    order.length = 0;
+    expect((await request(a).get(`/api/mist/workspaces/${wsId}/agent/mail-receiving`)).status).toBe(200);
+    expect(order).toEqual(['getForAgent', 'receivingViews', 'mailStateViews']);
+  });
+
+  it('W177: rate-limits provider connection test and chatgpt subscription login per user (429)', async () => {
+    const startLogin = vi.fn(async () => ({ loginId: 'login-1', state: 'pending', userCode: 'ABCD-1234' }));
+    const fetchSpy = vi.fn(async () => new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchSpy);
+    const a = express();
+    a.use(express.json());
+    a.use('/api/mist', createMistRouter({
+      prisma: {
+        userAccount: { findUnique: async () => ({ platformRole: 'platform_admin', status: 'active', deletedAt: null, companyMembers: [], roles: [] }) },
+        auditLog: { create: async () => ({}) },
+      },
+      repository: {
+        currentActor: async (act: any) => act,
+      } as any,
+      subscriptions: { startLogin, status: () => ({ connected: false }) } as any,
+      platformProviders: {
+        get: () => ({ id: 'p-1', name: 'Mock', baseUrl: 'https://llm.example.test/v1', apiKey: 'sk-mock-key-1234', model: 'm-1', enabled: true }),
+      } as any,
+      rateLimits: { providerTestMaxPerMin: 2, subscriptionLoginMaxPerMin: 2 },
+      authenticate: (req, _res, next) => {
+        const uid = String(req.headers['x-test-user'] || 'u1');
+        (req as any).actor = { userId: uid, roles: [], permissions: ['ai:chat'], departmentIds: [], authorizationLoaded: true, platformOnly: uid === 'admin' };
+        next();
+      },
+    }));
+
+    try {
+      expect((await request(a).post('/api/mist/ai/platform-model/providers/p-1/test').set('x-test-user', 'admin').send({})).status).toBe(200);
+      expect((await request(a).post('/api/mist/ai/platform-model/providers/p-1/test').set('x-test-user', 'admin').send({})).status).toBe(200);
+      const testLimited = await request(a).post('/api/mist/ai/platform-model/providers/p-1/test').set('x-test-user', 'admin').send({});
+      expect(testLimited.status).toBe(429);
+      expect(testLimited.body.error.code).toBe('MIST_PROVIDER_TEST_RATE_LIMITED');
+      expect(Number(testLimited.headers['retry-after'])).toBeGreaterThanOrEqual(1);
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+      expect((await request(a).post('/api/mist/ai/subscriptions/chatgpt/login').set('x-test-user', 'u1').send({})).status).toBe(201);
+      expect((await request(a).post('/api/mist/ai/subscriptions/chatgpt/login').set('x-test-user', 'u1').send({})).status).toBe(201);
+      const loginLimited = await request(a).post('/api/mist/ai/subscriptions/chatgpt/login').set('x-test-user', 'u1').send({});
+      expect(loginLimited.status).toBe(429);
+      expect(loginLimited.body.error.code).toBe('MIST_SUBSCRIPTION_LOGIN_RATE_LIMITED');
+      expect(Number(loginLimited.headers['retry-after'])).toBeGreaterThanOrEqual(1);
+      expect(startLogin).toHaveBeenCalledTimes(2);
+
+      // Independent per-user bucket
+      expect((await request(a).post('/api/mist/ai/subscriptions/chatgpt/login').set('x-test-user', 'u2').send({})).status).toBe(201);
+      expect(startLogin).toHaveBeenCalledTimes(3);
+
+      // Platform admin chatgpt login shares the same per-user sliding window limiter
+      expect((await request(a).post('/api/mist/ai/platform-model/chatgpt/login').set('x-test-user', 'admin').send({})).status).toBe(201);
+      expect((await request(a).post('/api/mist/ai/platform-model/chatgpt/login').set('x-test-user', 'admin').send({})).status).toBe(201);
+      const platformLoginLimited = await request(a).post('/api/mist/ai/platform-model/chatgpt/login').set('x-test-user', 'admin').send({});
+      expect(platformLoginLimited.status).toBe(429);
+      expect(platformLoginLimited.body.error.code).toBe('MIST_SUBSCRIPTION_LOGIN_RATE_LIMITED');
+      expect(Number(platformLoginLimited.headers['retry-after'])).toBeGreaterThanOrEqual(1);
+      expect(startLogin).toHaveBeenCalledTimes(5);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

@@ -58,6 +58,7 @@ export function resolveTrustProxy(env: NodeJS.ProcessEnv = process.env): boolean
 /**
  * 统一 HTTP 安全响应头（主 API 与 Mist 共用）。
  * - 始终附带 X-Content-Type-Options / X-Frame-Options / Referrer-Policy
+ * - 仅对 API 路径（/api、/api/*、/bambook/api、/bambook/api/*）附加严格 CSP，避免影响潜在静态 SPA 资源或说明页播放
  * - HTTPS 请求（含受信任反向代理转发的 X-Forwarded-Proto: https）补 Strict-Transport-Security
  */
 export function createSecurityHeadersMiddleware(): RequestHandler {
@@ -65,6 +66,15 @@ export function createSecurityHeadersMiddleware(): RequestHandler {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    const rawPath = (req.path || req.url.split('?', 1)[0] || '/').toLowerCase().replace(/\/{2,}/g, '/');
+    const isApiPath =
+      rawPath === '/api' ||
+      rawPath.startsWith('/api/') ||
+      rawPath === '/bambook/api' ||
+      rawPath.startsWith('/bambook/api/');
+    if (isApiPath) {
+      res.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'");
+    }
     if (req.secure) {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     }

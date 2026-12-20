@@ -213,6 +213,8 @@ export type MistRouterRateLimits = {
   uploadMaxConcurrentPerUser?: number;
   mailSendMaxPerMin?: number;
   mailSyncMaxPerMin?: number;
+  providerTestMaxPerMin?: number;
+  subscriptionLoginMaxPerMin?: number;
   maxTrackedKeys?: number;
   sseMaxPerUser?: number;
   sseMaxGlobal?: number;
@@ -676,6 +678,16 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     options.rateLimits?.mailSyncMaxPerMin ?? 20,
     'MIST_MAIL_SYNC_RATE_LIMITED',
     '手动同步邮件过于频繁，请稍后再试',
+  );
+  const checkProviderTestRateLimit = createBoundedUserRateLimiter(
+    options.rateLimits?.providerTestMaxPerMin ?? 10,
+    'MIST_PROVIDER_TEST_RATE_LIMITED',
+    '模型连接测试过于频繁，请稍后再试',
+  );
+  const checkSubscriptionLoginRateLimit = createBoundedUserRateLimiter(
+    options.rateLimits?.subscriptionLoginMaxPerMin ?? 10,
+    'MIST_SUBSCRIPTION_LOGIN_RATE_LIMITED',
+    '订阅登录请求过于频繁，请稍后再试',
   );
   const authenticate = options.authenticate ?? requireAuth;
   const delegation = options.delegation ?? defaultAgentDelegation();
@@ -1283,8 +1295,19 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
         fail('SESSION_STATUS_UNAVAILABLE', '暂时无法核验登录状态，请稍后重试', 503);
       }
       if (revoked) fail('SESSION_REVOKED', '当前设备已退出，请重新登录', 401);
-      const current = await options.prisma.userAccount.findUnique({ where: { id: a.userId }, select: { platformRole: true, status: true, deletedAt: true, metadata: true } });
+      const current = await options.prisma.userAccount.findUnique({
+        where: { id: a.userId },
+        select: {
+          platformRole: true,
+          status: true,
+          deletedAt: true,
+          metadata: true,
+          companyMembers: { select: { id: true }, take: 1 },
+          roles: { select: { id: true }, take: 1 },
+        },
+      });
       assertCurrentAccount(current, a);
+      if (current.companyMembers?.length || current.roles?.length) fail('PLATFORM_IDENTITY_ONLY', '客户公司账号不能作为平台人员账号使用。', 403);
       if (current.platformRole !== 'platform_admin') fail('FORBIDDEN', '仅平台管理员可配置平台模型', 403);
     } else if (!a?.userId || !(a.roles ?? []).some(role => role === 'owner' || role === (SYSTEM_ROLE_IDS.SUPER_ADMIN as unknown))) fail('FORBIDDEN', '仅管理员可配置平台模型', 403);
     return a;
@@ -1322,7 +1345,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   // Platform market reference quotes: readable by any signed-in account; values are references with source and time.
   router.get('/market/quotes', run(async (req, res) => { if (!actor(req)?.userId) fail('UNAUTHENTICATED', '请先登录', 401); const store = options.marketStore; res.set('Cache-Control', 'private, max-age=300').json({ latest: store?.latest() ?? null, history: (store?.history(30) ?? []).map(s => ({ fetchedAt: s.fetchedAt, fx: s.fx.map(q => ({ currency: q.currency, settlementBuy: q.settlementBuy })), materials: s.materials.map(m => ({ key: m.key, price: m.price, date: m.date })) })) }); }));
   router.get('/ai/platform-model', subscriptionCall(async (req, res) => { await platformAdmin(req); res.json(platformView()); }));
-  router.post('/ai/platform-model/chatgpt/login', subscriptionCall(async (req, res) => { await platformAdmin(req); exactBody(req.body ?? {}, []); res.status(201).json({ login: await subscriptions().startLogin(PLATFORM_SUBJECT) }); }));
+  router.post('/ai/platform-model/chatgpt/login', subscriptionCall(async (req, res) => { const admin = await platformAdmin(req); checkSubscriptionLoginRateLimit(admin.userId); exactBody(req.body ?? {}, []); res.status(201).json({ login: await subscriptions().startLogin(PLATFORM_SUBJECT) }); }));
   router.get('/ai/platform-model/chatgpt/login/:loginId', subscriptionCall(async (req, res) => { await platformAdmin(req); res.json({ login: subscriptions().getLogin(PLATFORM_SUBJECT, req.params.loginId), ...platformView() }); }));
   router.post('/ai/platform-model/chatgpt/disconnect', subscriptionCall(async (req, res) => { await platformAdmin(req); exactBody(req.body ?? {}, []); subscriptions().disconnect(PLATFORM_SUBJECT); res.json(platformView()); }));
   const mutateProviders = async <T>(work: (store: ReturnType<typeof providerStore>) => { value: T; audit: () => Promise<void> }): Promise<{ value: T; view: ReturnType<typeof platformView> }> => {
@@ -1386,7 +1409,8 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     res.json(view);
   }));
   router.post('/ai/platform-model/providers/:id/test', subscriptionCall(async (req, res) => {
-    await platformAdmin(req);
+    const admin = await platformAdmin(req);
+    checkProviderTestRateLimit(admin.userId);
     exactBody(req.body ?? {}, []);
     const provider = providerStore().get(req.params.id);
     const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 20000), started = Date.now();
@@ -1431,7 +1455,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     } finally { clearTimeout(timer); }
   }));
   router.get('/ai/subscriptions', subscriptionCall(async (req, res) => { res.json({ chatgpt: subscriptions().status(personalSubject((await aiActor(req)).userId)) }); }));
-  router.post('/ai/subscriptions/chatgpt/login', subscriptionCall(async (req, res) => { const a = await aiActor(req); exactBody(req.body ?? {}, []); res.status(201).json({ login: await subscriptions().startLogin(personalSubject(a.userId)) }); }));
+  router.post('/ai/subscriptions/chatgpt/login', subscriptionCall(async (req, res) => { const a = await aiActor(req); checkSubscriptionLoginRateLimit(a.userId); exactBody(req.body ?? {}, []); res.status(201).json({ login: await subscriptions().startLogin(personalSubject(a.userId)) }); }));
   router.get('/ai/subscriptions/chatgpt/login/:loginId', subscriptionCall(async (req, res) => { const a = await aiActor(req); res.json({ login: subscriptions().getLogin(personalSubject(a.userId), req.params.loginId), chatgpt: subscriptions().status(personalSubject(a.userId)) }); }));
   router.post('/ai/subscriptions/chatgpt/disconnect', subscriptionCall(async (req, res) => { const a = await aiActor(req); exactBody(req.body ?? {}, []); res.json({ chatgpt: subscriptions().disconnect(personalSubject(a.userId)) }); }));
   const connectionReply=(result:any)=>({...result,payload:undefined,...(result.payload?{delegation:delegation.signManaged(result.payload),readable:agentCatalog({userId:result.payload.sub,roles:[],permissions:result.payload.ceil,departmentIds:[],permissionCeiling:result.payload.ceil,authorizationLoaded:true})}:{} )});
@@ -1828,13 +1852,13 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   router.get('/workspaces/:id/agent/files/:fileId/text',run(async(req,res)=>{
     const currentActor=applyAgentReadRateLimit(req);
     exactBody(req.query,['maxChars','cursor']);
+    const {workspace}=await repository.getForAgent(currentActor,req.params.id);
     const raw=req.query.maxChars,maxChars=raw===undefined?undefined:/^\d+$/.test(String(raw))?Number(raw):NaN;
     let object;try{object=await repository.fileText(currentActor,req.params.id,req.params.fileId,maxChars,req.query.cursor);}catch(error){if(isFileTextValidationError(error))fail('INVALID_INPUT',error.message,400);throw error;}
-    const {workspace}=await repository.getForAgent(currentActor,req.params.id);
     const result={workspace:{id:workspace.id,name:workspace.name,revision:workspace.revision},object};
     await repository.recordAgentTaskRead(currentActor,req.params.id,result);res.setHeader('Cache-Control','private, no-store');res.json(result);
   }));
-  router.get('/workspaces/:id/agent/mail-receiving',run(async(req,res)=>{const currentActor=applyAgentReadRateLimit(req);exactBody(req.query,[]);const items=await mail.receivingViews(currentActor,req.params.id);const {workspace}=await repository.getForAgent(currentActor,req.params.id);const result={workspace:{id:workspace.id,revision:workspace.revision},results:items,stateResults:await repository.mailStateViews(currentActor,req.params.id),serviceAvailable:options.mailReceiver?.running===true};await repository.recordAgentTaskRead(currentActor,req.params.id,result);res.setHeader('Cache-Control','private, no-store');res.json(result);}));
+  router.get('/workspaces/:id/agent/mail-receiving',run(async(req,res)=>{const currentActor=applyAgentReadRateLimit(req);exactBody(req.query,[]);const {workspace}=await repository.getForAgent(currentActor,req.params.id);const items=await mail.receivingViews(currentActor,req.params.id);const result={workspace:{id:workspace.id,revision:workspace.revision},results:items,stateResults:await repository.mailStateViews(currentActor,req.params.id),serviceAvailable:options.mailReceiver?.running===true};await repository.recordAgentTaskRead(currentActor,req.params.id,result);res.setHeader('Cache-Control','private, no-store');res.json(result);}));
   router.get('/workspaces/:id/email/states',run(async(req,res)=>{exactBody(req.query,[]);res.setHeader('Cache-Control','private, no-store');res.json({serviceAvailable:options.mailReceiver?.running===true,items:await repository.mailStateViews(actor(req),req.params.id)});}));
   router.get('/workspaces/:id/email/receiving',run(async(req,res)=>{exactBody(req.query,[]);res.setHeader('Cache-Control','private, no-store');res.json({serviceAvailable:options.mailReceiver?.running===true,items:await mail.receivingViews(actor(req),req.params.id)});}));
   router.put('/workspaces/:id/email/accounts/:accountId/receiving',run(async(req,res)=>{const body=exactBody(req.body??{},['enabled','requestId','version','sourceGeneration']);if(body.enabled===true&&!options.mailReceiver?.running)fail('MAIL_RECEIVER_UNAVAILABLE','自动收件服务未运行，请稍后重试',503);res.setHeader('Cache-Control','private, no-store');res.json({item:await mail.setReceiving(actor(req),req.params.id,req.params.accountId,body)});}));
