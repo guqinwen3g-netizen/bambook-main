@@ -113,6 +113,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-purchase-cancel',
       'tutorial-risk-lifecycle',
       'tutorial-receive-return',
+      'tutorial-quote-to-order',
     ],
   },
   sales_manager: {
@@ -419,6 +420,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-quote-convert',
     'tutorial-order-contract',
     'tutorial-order-overship',
+    'tutorial-quote-to-order',
   ],
   '52-产前样送检与确认': [
     'tutorial-pps-send',
@@ -462,6 +464,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-quote-approve',
     'tutorial-quote-return-resubmit',
     'tutorial-quote-send',
+    'tutorial-quote-to-order',
   ],
   '72-财务核销结账与报表': [
     'tutorial-finance-ci-confirm-reconcile',

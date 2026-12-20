@@ -1,0 +1,407 @@
+{
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 55,
+        "y": 538,
+        "width": 54,
+        "height": 20
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 1289,
+        "y": 123,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 562,
+        "y": 276,
+        "width": 399,
+        "height": 42
+      },
+      "value": "Northwind Atelier"
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 1326,
+        "y": 836,
+        "width": 73,
+        "height": 40
+      }
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 562,
+        "y": 336,
+        "width": 812,
+        "height": 42
+      },
+      "value": "GA-2712 · 轻量填充马甲"
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 574,
+        "y": 497,
+        "width": 375,
+        "height": 40
+      },
+      "value": "600"
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 574,
+        "y": 577,
+        "width": 375,
+        "height": 40
+      },
+      "value": "24.00"
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 1326,
+        "y": 836,
+        "width": 73,
+        "height": 40
+      }
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 1285,
+        "y": 836,
+        "width": 113,
+        "height": 40
+      }
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 1078,
+        "y": 683,
+        "width": 300,
+        "height": 40
+      }
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 1171,
+        "y": 709,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "12.webp",
+      "target": {
+        "x": 574,
+        "y": 501,
+        "width": 339,
+        "height": 40
+      },
+      "value": "2026-12-20"
+    },
+    {
+      "image": "13.webp",
+      "target": {
+        "x": 562,
+        "y": 580,
+        "width": 399,
+        "height": 42
+      },
+      "value": "SUP-0002 · 远山服装"
+    },
+    {
+      "image": "14.webp",
+      "target": {
+        "x": 987,
+        "y": 581,
+        "width": 375,
+        "height": 40
+      },
+      "value": "21.00"
+    },
+    {
+      "image": "15.webp",
+      "target": {
+        "x": 574,
+        "y": 660,
+        "width": 788,
+        "height": 81
+      },
+      "value": "FOB 上海，含大货包装与基础检品，不含海运保险"
+    },
+    {
+      "image": "16.webp",
+      "target": {
+        "x": 574,
+        "y": 383,
+        "width": 788,
+        "height": 81
+      },
+      "value": "远山服装 AW27 成品确认报价单（模拟演示依据），有效期 30 天"
+    },
+    {
+      "image": "17.webp",
+      "target": {
+        "x": 1326,
+        "y": 836,
+        "width": 73,
+        "height": 40
+      }
+    },
+    {
+      "image": "18.webp",
+      "target": {
+        "x": 987,
+        "y": 219,
+        "width": 375,
+        "height": 40
+      },
+      "value": "15"
+    },
+    {
+      "image": "19.webp",
+      "target": {
+        "x": 574,
+        "y": 378,
+        "width": 788,
+        "height": 81
+      },
+      "value": "重点客户首单让利至 12.5% 毛利率，低于 15% 底价线，已提请主管特批"
+    },
+    {
+      "image": "20.webp",
+      "target": {
+        "x": 1326,
+        "y": 836,
+        "width": 73,
+        "height": 40
+      }
+    },
+    {
+      "image": "21.webp",
+      "target": {
+        "x": 1312,
+        "y": 836,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "22.webp",
+      "target": {
+        "x": 280,
+        "y": 82,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "23.webp",
+      "target": {
+        "x": 538,
+        "y": 275,
+        "width": 136,
+        "height": 40
+      }
+    },
+    {
+      "image": "24.webp",
+      "target": {
+        "x": 300,
+        "y": 275,
+        "width": 82,
+        "height": 40
+      }
+    },
+    {
+      "image": "25.webp",
+      "target": {
+        "x": 1019,
+        "y": 531,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "26.webp",
+      "target": {
+        "x": 55,
+        "y": 576,
+        "width": 54,
+        "height": 20
+      }
+    },
+    {
+      "image": "27.webp",
+      "target": {
+        "x": 626,
+        "y": 408,
+        "width": 153,
+        "height": 38
+      },
+      "value": "已批准"
+    },
+    {
+      "image": "28.webp",
+      "target": {
+        "x": 1197,
+        "y": 123,
+        "width": 82,
+        "height": 40
+      }
+    },
+    {
+      "image": "29.webp",
+      "target": {
+        "x": 899,
+        "y": 493,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "30.webp",
+      "target": {
+        "x": 1289,
+        "y": 123,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "31.webp",
+      "target": {
+        "x": 382,
+        "y": 365,
+        "width": 676,
+        "height": 69
+      }
+    },
+    {
+      "image": "32.webp",
+      "target": {
+        "x": 382,
+        "y": 375,
+        "width": 676,
+        "height": 66
+      }
+    },
+    {
+      "image": "33.webp",
+      "target": {
+        "x": 394,
+        "y": 506,
+        "width": 271,
+        "height": 40
+      },
+      "value": "2027-02-20"
+    },
+    {
+      "image": "34.webp",
+      "target": {
+        "x": 945,
+        "y": 609,
+        "width": 113,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "2df05657e45652abeb5355b1596055ee489cfcac",
+    "capturedAt": "2026-12-20T00:36:21.190Z",
+    "quoteCode": "QT-26-006",
+    "orderCode": "SO-G-26-001",
+    "assertions": {
+      "missingCostBasis": {
+        "status": 409,
+        "code": "CONFLICT",
+        "message": "报价条目或商业条件已变化，请重新载入后核算"
+      },
+      "unapprovedSend": {
+        "status": 422,
+        "code": "PRECONDITION",
+        "message": "此报价须先取得业务负责人审批"
+      },
+      "unapprovedConvert": {
+        "status": 422,
+        "code": "VALIDATION",
+        "message": "仅客户已接受的报价可转订单"
+      },
+      "salesSelfApprove403": {
+        "status": 403,
+        "code": "FORBIDDEN",
+        "message": "当前账号没有执行此操作的权限"
+      },
+      "pendingFormalDoc": {
+        "status": 422,
+        "code": "PRECONDITION",
+        "message": "报价审批中，审批通过前只能生成草稿水印版"
+      },
+      "csvExportFilename": "订单台账-2026-12-20.csv",
+      "duplicateConvert": {
+        "status": 422,
+        "code": "PRECONDITION",
+        "message": "条目「轻量填充马甲」已转入订单 SO-G-26-001，不能再转"
+      },
+      "demo-finance_save403": {
+        "status": 403,
+        "code": "FORBIDDEN",
+        "message": "当前账号没有执行此操作的权限"
+      },
+      "demo-finance_convert403": {
+        "status": 403,
+        "code": "FORBIDDEN",
+        "message": "当前账号没有执行此操作的权限"
+      },
+      "demo-qc_save403": {
+        "status": 403,
+        "code": "FORBIDDEN",
+        "message": "当前账号没有执行此操作的权限"
+      },
+      "demo-qc_convert403": {
+        "status": 403,
+        "code": "FORBIDDEN",
+        "message": "当前账号没有执行此操作的权限"
+      },
+      "demo-warehouse_save403": {
+        "status": 403,
+        "code": "FORBIDDEN",
+        "message": "当前账号没有执行此操作的权限"
+      },
+      "demo-warehouse_convert403": {
+        "status": 403,
+        "code": "FORBIDDEN",
+        "message": "当前账号没有执行此操作的权限"
+      },
+      "demo-admin_save403": {
+        "status": 403,
+        "code": "FORBIDDEN",
+        "message": "当前账号没有执行此操作的权限"
+      },
+      "demo-admin_convert403": {
+        "status": 403,
+        "code": "FORBIDDEN",
+        "message": "当前账号没有执行此操作的权限"
+      }
+    }
+  }
+}
