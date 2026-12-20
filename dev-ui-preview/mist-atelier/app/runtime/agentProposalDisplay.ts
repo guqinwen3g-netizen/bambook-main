@@ -77,7 +77,11 @@ export type ProposalGroupSummary = {
 
 /** 返回提议所属业务类型的简短中文标签，供批量确认按类型计数展示。 */
 export function proposalCategoryLabel(commandType: string): string {
-  return uiText(PROPOSAL_CATEGORY_LABELS[commandType] ?? '其他提议');
+  return uiText(
+    Object.prototype.hasOwnProperty.call(PROPOSAL_CATEGORY_LABELS, commandType)
+      ? PROPOSAL_CATEGORY_LABELS[commandType]
+      : '其他提议',
+  );
 }
 
 /** 按命令类型汇总提议数量，保持首次出现顺序。 */

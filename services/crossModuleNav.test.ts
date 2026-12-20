@@ -320,4 +320,16 @@ describe('parseNotificationLink（通知 link → 结构化导航目标）', () 
     expect(parseNotificationLink(null)).toBeNull();
     expect(parseNotificationLink('')).toBeNull();
   });
+
+  it('拒绝原型链路径段并忽略危险 query 参数键', () => {
+    for (const path of ['/toString', '/constructor', '/__proto__', '/prototype', '/valueOf', '/hasOwnProperty']) {
+      expect(parseNotificationLink(path)).toBeNull();
+    }
+    const r = parseNotificationLink('/orders?id=O-1&__proto__=polluted&constructor=bad&prototype=evil&relationId=R-1');
+    expect(r).toEqual({ view: View.Orders, tab: undefined, id: 'O-1', params: { relationId: 'R-1' } });
+    expect(Object.prototype.hasOwnProperty.call(r!.params, '__proto__')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(r!.params, 'constructor')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(r!.params, 'prototype')).toBe(false);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
 });

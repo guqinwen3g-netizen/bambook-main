@@ -82,7 +82,9 @@ export const CREDIT_TRIGGER_TYPE_LABELS: Record<string, string> = {
 };
 
 export const creditTriggerTypeLabel = (triggerType?: string | null): string =>
-  (triggerType && CREDIT_TRIGGER_TYPE_LABELS[triggerType]) || triggerType || '—';
+  (triggerType && Object.prototype.hasOwnProperty.call(CREDIT_TRIGGER_TYPE_LABELS, triggerType)
+    ? CREDIT_TRIGGER_TYPE_LABELS[triggerType]
+    : undefined) || triggerType || '—';
 
 // ───────────────────────────────────────────────────────────────────
 // REQ2-15 客户破产货权处置（DR-055；镜像 server/src/credit/bankruptcyService.ts）
@@ -104,7 +106,9 @@ export const BANKRUPTCY_ACTION_LABELS: Record<string, string> = {
 };
 
 export const bankruptcyActionLabel = (actionType?: string | null): string =>
-  (actionType && BANKRUPTCY_ACTION_LABELS[actionType]) || actionType || '—';
+  (actionType && Object.prototype.hasOwnProperty.call(BANKRUPTCY_ACTION_LABELS, actionType)
+    ? BANKRUPTCY_ACTION_LABELS[actionType]
+    : undefined) || actionType || '—';
 
 /** 损益汇总（净损失 = 申报债权额 − 转卖回收 − 部分回款 + 退运成本） */
 export interface BankruptcySummary {

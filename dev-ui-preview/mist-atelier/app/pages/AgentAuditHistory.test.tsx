@@ -252,3 +252,27 @@ it('W130: preserves dynamic operator names in AgentAuditHistory select under en-
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W180-B: guards all label and reference lookups against prototype keys', async () => {
+  const changes = [
+    { path: ['k:email', 'k:messages', 'i:constructor', 'k:folder'], label: '文件夹', operation: 'replace', before: 'constructor', after: 'toString' },
+    { path: ['k:payables', 'k:settlements', 'i:__proto__', 'k:status'], label: '结算状态', operation: 'replace', before: '__proto__', after: 'constructor' },
+    { path: ['k:orders', 'i:toString', 'k:state'], label: '状态', operation: 'replace', before: 'toString', after: '__proto__' },
+    { path: ['k:orders', 'i:o-1', 'k:kind'], label: '类型', operation: 'replace', before: 'constructor', after: 'toString' },
+    { path: ['k:orders', 'i:o-2', 'k:target'], label: '目标', operation: 'replace', before: { view: 'orders', id: 'toString' }, after: { view: 'orders', id: 'constructor' } },
+    { path: ['k:orders', 'i:o-3', 'k:note'], label: '对象', operation: 'replace', before: { id: '__proto__' }, after: { constructor: 'toString', toString: 'val' } },
+  ];
+  seam.api.mockImplementation((url: string) =>
+    Promise.resolve(url.includes('/one?') ? detail('proto-access', changes) : { items: [entry()], nextCursor: null, canReadCompany: false }),
+  );
+  act(paint); await flush();
+  await act(async () => getByText(host, '保存日程').click()); await flush();
+  const region = getByRole(document.body, 'region', { name: '实际变更' });
+  expect(region.textContent).toContain('constructor');
+  expect(region.textContent).toContain('toString');
+  expect(region.textContent).toContain('__proto__');
+  expect(region.textContent).toContain('关联记录');
+  expect(region.textContent).toContain('补充信息');
+  expect(region.textContent).not.toContain('function ');
+  expect(region.textContent).not.toContain('[native code]');
+});

@@ -187,4 +187,10 @@ describe('agentProposalDisplay', () => {
       { type: 'development.saveDraft', label: '开发草稿', count: 1 },
     ]);
   });
+
+  it('guards proposalCategoryLabel against prototype keys', () => {
+    for (const key of ['__proto__', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty']) {
+      expect(proposalCategoryLabel(key)).toBe('其他提议');
+    }
+  });
 });
