@@ -446,7 +446,8 @@ describe('Wave 1 hardening: generated draft freshness, DFT guards and B/L integr
     const ci = generate(f, { type: 'fulfillment.documents.generate', payload: { shipmentId, type: 'CI', orderId: f.orderId, dueDate: '2026-12-01' } });
     f.state.orderLines[0].price = 15;
     expect(() => f.run({ type: 'fulfillment.documents.issue', payload: { id: ci.result.id! } })).toThrow('重新生成CI草稿');
-    // Regenerate CI and issue succeeds
+    // Regenerate CI after order approval snapshot reflects the new price and issue succeeds
+    f.state.orders.find(o => o.id === f.orderId)!.governance!.approvedSnapshot!.lines[0].price = 15;
     generate(f, { type: 'fulfillment.documents.generate', payload: { shipmentId, type: 'CI', orderId: f.orderId, dueDate: '2026-12-01' } });
     f.run({ type: 'fulfillment.documents.issue', payload: { id: ci.result.id! } });
 
@@ -467,6 +468,8 @@ describe('Wave 1 hardening: generated draft freshness, DFT guards and B/L integr
     const ttOrder = { ...structuredClone(first), id: 'order-tt', code: 'SO-TT' };
     Object.assign(ttOrder.governance!.contract, { paymentMethod: 'TT', paymentNote: 'T/T 见提单' });
     const ttLine = { ...structuredClone(f.state.orderLines[0]), id: 'line-tt', orderId: ttOrder.id };
+    Object.assign(ttOrder.governance!.approvedSnapshot!, { orderId: ttOrder.id, code: ttOrder.code, contract: structuredClone(ttOrder.governance!.contract) });
+    ttOrder.governance!.approvedSnapshot!.lines[0].id = ttLine.id;
     f.state.orders.push(ttOrder);
     f.state.orderLines.push(ttLine);
     shipment.lines.push({ ...shipment.lines[0], orderId: ttOrder.id, lineId: ttLine.id, productionId: 'prod-tt' });

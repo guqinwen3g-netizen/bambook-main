@@ -184,7 +184,12 @@ describe('后勤场景：分批、合票、取消、单据重开和退关', () =
     f.run({ type: 'fulfillment.customs.amend', payload: { id: customsId, kind: 'amend', reason: '海关回执更正收货人', fileIds: ['contract'] } }, 'logistics');
     expect(f.state.fulfillment.customs[0]).toMatchObject({ declarationNo: original.declarationNo, clearedAt: original.clearedAt, amendments: [{ kind: 'amend', reason: '海关回执更正收货人' }] });
     f.run({ type: 'fulfillment.customs.amend', payload: { id: customsId, kind: 'withdraw', reason: '海关确认退关', fileIds: [] } }, 'logistics');
+    expect(f.state.fulfillment.shipments[0].documentsSentAt).toBeUndefined();
+    expect(f.state.fulfillment.customs[0]).toMatchObject({ status: 'draft', declaredAt: '', clearedAt: '' });
+    expect(f.state.fulfillment.customs[0].amendments![1]).toMatchObject({ kind: 'withdraw', previousDeclaredAt: original.declaredAt, previousClearedAt: original.clearedAt });
     f.run({ type: 'fulfillment.shipments.ready', payload: { id } }, 'logistics');
+    expect(() => f.depart(id)).toThrow('对客发送');
+    f.run({ type: 'fulfillment.shipments.sent', payload: { id, at: f.context.now } });
     expect(() => f.depart(id)).toThrow('清关尚未完成');
     f.customs(id, 'submitted', customsId);
     expect(() => f.depart(id)).toThrow('清关尚未完成');

@@ -65,6 +65,22 @@ function makeDocFixture() {
   const line1 = { id: 'line-w39-1', orderId: order1.id, name: '羊毛大衣', style: 'ST-W39-1', img: 'coat', qty: 20, unit: '件', price: 100, made: 20, qc: 20 };
   const line2 = { id: 'line-w39-2', orderId: order2.id, name: '风衣', style: 'ST-W39-2', img: 'coat', qty: 30, unit: '件', price: 100, made: 30, qc: 30 };
   state.orderLines.push(line1 as never, line2 as never);
+  const attachApprovedSnapshot = (order: typeof order1, line: typeof line1) => {
+    (order.governance as Record<string, unknown>).approvedSnapshot = {
+      orderId: order.id,
+      code: order.code,
+      type: order.type,
+      customerId: order.customerId,
+      customer: order.customer,
+      season: (order as { season?: string }).season,
+      currency: order.currency,
+      due: order.due,
+      contract: structuredClone(order.governance.contract),
+      lines: [{ id: line.id, name: line.name, style: line.style, img: line.img, qty: line.qty, unit: line.unit, price: line.price }],
+    };
+  };
+  attachApprovedSnapshot(order1, line1);
+  attachApprovedSnapshot(order2, line2);
 
   state.files.push(
     { id: 'f-ci-1', name: 'ci-1.pdf', mimeType: 'application/pdf', size: 120, storageKey: 'ws/f-ci-1', createdAt: ctx.now },

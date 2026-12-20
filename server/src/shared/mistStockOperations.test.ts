@@ -497,4 +497,37 @@ describe('W82-Fix-A P1-2: warehouse rename rewrites position prefixes atomically
     f3.run({ type: 'fulfillment.claimInventory.warehouse.save', payload: { id: 'w2', code: 'NB', name: '宁波安全新名', address: '宁波', active: true } });
     expect(f3.root.fulfillment.stockMovements.find(m => m.id === 'mv-settled')?.sourceLocation).toBe('宁波仓 · OLD-1');
   });
+
+  it('replaces warehouse shipment reservations when orderId or lineId changes with identical stockId and quantity (P0-4)', () => {
+    const f = fixture();
+    Object.assign(f.root.fulfillment.purchases[0], { state: 'approved' });
+    f.stock().receiptId = 'receipt';
+    Object.assign(f.stock(), { quantity: 100, available: 100, onHand: 100 });
+    f.stock().positions = [{ location: 'A-01', available: 100 }];
+    f.root.fulfillment.receipts.push({ id: 'receipt', purchaseId: 'po', quantity: 100, destination: 'warehouse' } as any);
+    const shipment: FulfillmentShipment = {
+      id: 'shp-rebind', code: 'SHP-REBIND', consignee: '收货人', state: 'preparing',
+      lines: [{ orderId: 'o', lineId: 'l', productionId: 'p', quantity: 40, factoryConfirmedAt: '2026-11-03',
+        sources: [{ kind: 'warehouse', stockId: 's', quantity: 40 }] }],
+    } as FulfillmentShipment;
+    f.root.fulfillment.shipments.push(shipment);
+    replaceWarehouseShipmentReservations(f.root, shipment, ctx);
+    expect(f.stock().reservations).toHaveLength(1);
+    expect(f.stock().reservations![0]).toMatchObject({ orderId: 'o', lineId: 'l', quantity: 40 });
+
+    // Rebind the same stockId and quantity to a different lineId/orderId
+    f.root.orders.push({ id: 'o2', code: 'SO-2', type: 'fabric' } as any);
+    f.root.orderLines.push({ id: 'l2', orderId: 'o2', name: '面料', unit: '米' } as any);
+    Object.assign(f.root.fulfillment.purchases[0], { orderId: 'o2', lineId: 'l2' });
+    Object.assign(f.stock(), { orderId: 'o2', lineId: 'l2' });
+    f.root.productions[0].orderId = 'o2';
+    f.root.productions[0].lineId = 'l2';
+    shipment.lines[0].orderId = 'o2';
+    shipment.lines[0].lineId = 'l2';
+    replaceWarehouseShipmentReservations(f.root, shipment, ctx);
+    expect(f.stock().reservations).toHaveLength(2);
+    expect(f.stock().reservations![0]).toMatchObject({ orderId: 'o', lineId: 'l', quantity: 40, releasedAt: ctx.now });
+    expect(f.stock().reservations![1]).toMatchObject({ orderId: 'o2', lineId: 'l2', quantity: 40 });
+    expect(f.stock().reservations![1].releasedAt).toBeUndefined();
+  });
 });

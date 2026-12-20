@@ -1192,3 +1192,222 @@ describe('fulfillment payload guards (W111)', () => {
     }
   });
 });
+
+describe('Wave 151 Pack B: fulfillment state machine & safety hardening', () => {
+  it('P0-1: blocks receive/sendWarehouse when all branches are closed, updates only active branch when mixed, and skips closed branch on rejectReceived', () => {
+    const f = setup();
+    f.root.fulfillment.warehouses.push({ id: 'wh-p01', code: 'SH', name: '上海仓', address: '', active: true } as any);
+    const id = purchase(f, 'processing');
+    approve(f, id);
+    const activeBranch = f.root.productions.find(job => job.sourcePurchaseId === id)!;
+    activeBranch.col = 'cut';
+    activeBranch.pct = 15;
+
+    // ① 全部分支均已关闭：拦截 receive 与 sendWarehouse
+    activeBranch.closed = { at: f.ctx.now, actor: '主管', reason: '分支已关闭' };
+    expect(() => f.run({
+      type: 'fulfillment.procurement.receive',
+      payload: { id, quantity: 5, rejected: 0, destination: 'warehouse', location: '上海仓', date: '2026-10-13', evidence: '实收5', fileIds: [] },
+    })).toThrow('生产分支已关闭');
+    expect(() => f.run({
+      type: 'fulfillment.procurement.sendWarehouse',
+      payload: { id, warehouseId: 'wh-p01', quantity: 5, evidence: '发仓5' },
+    })).toThrow('生产分支已关闭');
+
+    // ② 「旧已关闭分支 + 活跃分支」并存：仅更新活跃分支且委外终期 QC 仍生效锁定 pendingBranchQc
+    delete activeBranch.closed;
+    const closedLegacyId = 'prod-legacy-closed';
+    f.root.productions.unshift({
+      ...structuredClone(activeBranch),
+      id: closedLegacyId,
+      code: 'FUL-LEGACY-CLOSED',
+      col: 'cut',
+      pct: 10,
+      closed: { at: f.ctx.now, actor: '主管', reason: '历史关闭分支' },
+    });
+    f.root.fulfillment.qcTasks.push(
+      {
+        id: 'qc-closed', code: 'QC-CL', kind: 'production', domain: 'garment',
+        source: { kind: 'orderLine', orderId: activeBranch.orderId, lineId: activeBranch.lineId, productionId: closedLegacyId },
+        factory: activeBranch.factory, location: '工厂', contact: '', due: '2026-10-13',
+        requestedBy: '业务员', requesterId: 'business', assignee: '', state: 'reported', reportIds: [], createdAt: f.ctx.now,
+      },
+      {
+        id: 'qc-active', code: 'QC-AC', kind: 'production', domain: 'garment',
+        source: { kind: 'orderLine', orderId: activeBranch.orderId, lineId: activeBranch.lineId, productionId: activeBranch.id },
+        factory: activeBranch.factory, location: '工厂', contact: '', due: '2026-10-13',
+        requestedBy: '业务员', requesterId: 'business', assignee: '', state: 'reported', reportIds: [], createdAt: f.ctx.now,
+      },
+    );
+    const receiptId = f.run({
+      type: 'fulfillment.procurement.receive',
+      payload: { id, quantity: 5, rejected: 0, destination: 'warehouse', location: '上海仓', date: '2026-10-13', evidence: '实收5', fileIds: [] },
+    }).id!;
+    expect(f.root.productions.find(j => j.id === closedLegacyId)).toMatchObject({ col: 'cut', pct: 10 });
+    expect(f.root.fulfillment.qcTasks.find(t => t.id === 'qc-closed')!.state).toBe('reported');
+    expect(f.root.productions.find(j => j.id === activeBranch.id)).toMatchObject({ col: 'qc', pct: 50 });
+    expect(f.root.fulfillment.qcTasks.find(t => t.id === 'qc-active')!.state).toBe('working');
+    expect(f.root.fulfillment.stock[0]).toMatchObject({ available: 0, locked: 5, pendingBranchQc: true });
+
+    // ③ 收货后活跃分支也关闭，再执行 rejectReceived 不篡改已关闭分支
+    const live = f.root.productions.find(j => j.id === activeBranch.id)!;
+    live.col = 'cut';
+    live.pct = 25;
+    live.closed = { at: f.ctx.now, actor: '主管', reason: '收货后关闭' };
+    f.root.fulfillment.qcTasks.find(t => t.id === 'qc-active')!.state = 'reported';
+    f.root.fulfillment.stock[0].available = 5;
+    f.root.fulfillment.stock[0].locked = 0;
+    delete f.root.fulfillment.stock[0].pendingBranchQc;
+    f.root.fulfillment.stock[0].positions = [{ location: '上海仓', available: 5 }];
+    f.run({
+      type: 'fulfillment.procurement.rejectReceived',
+      payload: { receiptId, quantity: 2, sourceLocation: '上海仓', location: '待退区', evidence: '复检拒收2' },
+    });
+    expect(f.root.productions.find(j => j.id === activeBranch.id)).toMatchObject({ col: 'cut', pct: 25 });
+    expect(f.root.productions.find(j => j.id === closedLegacyId)).toMatchObject({ col: 'cut', pct: 10 });
+    expect(f.root.fulfillment.qcTasks.find(t => t.id === 'qc-active')!.state).toBe('reported');
+    expect(f.root.fulfillment.qcTasks.find(t => t.id === 'qc-closed')!.state).toBe('reported');
+  });
+
+  it('P0-2/3: re-checks supplier status and relation hold across procurement save(switch), submit, decide(approve), send, amend, and amend.decide(approve)', () => {
+    const f = setup();
+    const o = f.root.orders[0], line = f.root.orderLines[0];
+    f.root.market.suppliers.push({
+      id: 'supplier-held', code: 'SUP2', name: '冻结供应商', type: '工厂', country: '', address: '上海',
+      capabilities: '缝制', capacity: 20, capacityUnit: '件', leadDays: 5, status: 'active', blockReason: '',
+      contacts: [], fileIds: [], note: '', createdAt: f.ctx.now, updatedAt: f.ctx.now,
+    });
+    const rel = { id: 'rel-1', customerId: 'customer', supplierId: 'supplier-held', name: '往来单位', hold: { reason: '合规审查中', at: f.ctx.now, actor: '主管' } };
+    f.root.market.relations.push(rel as any);
+
+    const id = purchase(f);
+    // save switching to a held supplier is blocked
+    const p = f.root.fulfillment.purchases[0];
+    expect(() => f.run({ type: 'fulfillment.procurement.save', payload: { ...p, supplierId: 'supplier-held' } })).toThrow('往来已冻结');
+    // save keeping the same supplier on an existing draft works even if supplier is held later
+    f.root.market.relations.push({ id: 'rel-sup1', customerId: 'other-c', supplierId: 'supplier', name: '主供应商往来', hold: { reason: '尽调复核', at: f.ctx.now, actor: '主管' } } as any);
+    const setHold = (reason: string | null) => {
+      const r = f.root.market.relations.find(x => x.id === 'rel-sup1')!;
+      r.hold = reason ? { reason, at: f.ctx.now, actor: '主管' } : null as any;
+    };
+    expect(() => f.run({ type: 'fulfillment.procurement.save', payload: { ...p, note: '仅改备注' } })).not.toThrow();
+
+    // submit blocks when supplier is held or paused/blocked
+    expect(() => f.run({ type: 'fulfillment.procurement.submit', payload: { id } })).toThrow('往来已冻结');
+    setHold(null);
+    f.root.market.suppliers[0].status = 'paused';
+    expect(() => f.run({ type: 'fulfillment.procurement.submit', payload: { id } })).toThrow('已暂停合作');
+    f.root.market.suppliers[0].status = 'active';
+    f.run({ type: 'fulfillment.procurement.submit', payload: { id } });
+
+    // decide(approve) blocks on hold/paused, while decide(rejected) remains allowed
+    setHold('审批前冻结');
+    expect(() => f.run({ type: 'fulfillment.procurement.decide', payload: { id, decision: 'approved', note: '尝试批准' } }, { ...f.ctx, actorId: 'reviewer' })).toThrow('往来已冻结');
+    f.run({ type: 'fulfillment.procurement.decide', payload: { id, decision: 'rejected', note: '冻结期间退回' } }, { ...f.ctx, actorId: 'reviewer' });
+
+    // Unhold -> resubmit & approve -> hold again -> send blocked
+    setHold(null);
+    f.run({ type: 'fulfillment.procurement.save', payload: { ...f.root.fulfillment.purchases[0], note: '重提备注' } });
+    f.run({ type: 'fulfillment.procurement.submit', payload: { id } });
+    f.run({ type: 'fulfillment.procurement.decide', payload: { id, decision: 'approved', note: '批准' } }, { ...f.ctx, actorId: 'reviewer' });
+    f.root.market.suppliers[0].status = 'blocked';
+    expect(() => f.run({ type: 'fulfillment.procurement.send', payload: { id, at: f.ctx.now, evidence: '发出', fileIds: [] } })).toThrow('已停用');
+    f.root.market.suppliers[0].status = 'active';
+    f.run({ type: 'fulfillment.procurement.send', payload: { id, at: f.ctx.now, evidence: '发出', fileIds: [] } });
+    f.run({ type: 'fulfillment.procurement.confirm', payload: { id, at: f.ctx.now, confirmedDue: f.root.fulfillment.purchases[0].due, evidence: '确认', fileIds: [] } });
+
+    // amend blocked on hold; amend.decide(approve) blocked if held/paused after submit, reject still allowed
+    setHold('变更前冻结');
+    expect(() => f.run({ type: 'fulfillment.procurement.amend', payload: { id, quantity: 12, price: 2, due: '2026-11-05', reason: '加量', evidence: '同意', fileIds: [] } })).toThrow('往来已冻结');
+    setHold(null);
+    const amendId = f.run({ type: 'fulfillment.procurement.amend', payload: { id, quantity: 12, price: 2, due: '2026-11-05', reason: '加量', evidence: '同意', fileIds: [] } }).id!;
+    f.root.market.suppliers[0].status = 'paused';
+    expect(() => f.run({ type: 'fulfillment.procurement.amend.decide', payload: { id: amendId, decision: 'approved', note: '批准变更' } }, { ...f.ctx, actorId: 'reviewer' })).toThrow('已暂停合作');
+    f.run({ type: 'fulfillment.procurement.amend.decide', payload: { id: amendId, decision: 'rejected', note: '暂停期间退回' } }, { ...f.ctx, actorId: 'reviewer' });
+  });
+
+  it('P0-2/3 & P1-7: blocks sendWarehouse, receive, and ordinary CI issue when order is not approved or cancelled', () => {
+    const f = setup();
+    const id = purchase(f);
+    approve(f, id);
+    f.root.fulfillment.warehouses.push({ id: 'wh-1', code: 'SH', name: '上海仓', address: '', active: true } as any);
+    terms(f);
+    const shId = shipment(f);
+    const ciId = document(f, shId, 'CI');
+
+    const order = f.root.orders[0];
+    const savedGov = structuredClone(order.governance);
+    order.governance!.status = 'draft';
+    expect(() => f.run({ type: 'fulfillment.procurement.sendWarehouse', payload: { id, warehouseId: 'wh-1', quantity: 2, evidence: '发仓' } })).toThrow('订单主单尚未批准');
+    expect(() => f.run({ type: 'fulfillment.procurement.receive', payload: { id, quantity: 2, rejected: 0, destination: 'warehouse', location: '上海仓', date: '2026-10-13', evidence: '收货', fileIds: [] } })).toThrow('订单主单尚未批准');
+    expect(() => f.run({ type: 'fulfillment.documents.issue', payload: { id: ciId } })).toThrow('订单主单尚未批准');
+
+    order.governance = savedGov;
+    order.governance!.status = 'cancelled';
+    expect(() => f.run({ type: 'fulfillment.procurement.sendWarehouse', payload: { id, warehouseId: 'wh-1', quantity: 2, evidence: '发仓' } })).toThrow('已取消');
+    expect(() => f.run({ type: 'fulfillment.procurement.receive', payload: { id, quantity: 2, rejected: 0, destination: 'warehouse', location: '上海仓', date: '2026-10-13', evidence: '收货', fileIds: [] } })).toThrow('已取消');
+    expect(() => f.run({ type: 'fulfillment.documents.issue', payload: { id: ciId } })).toThrow('已取消');
+  });
+
+  it('P1-7: blocks shipments.depart when cleared customs items have become stale', () => {
+    const f = setup();
+    terms(f);
+    const o = f.root.orders[0], l = f.root.orderLines[0];
+    f.root.productions.push({ id: 'prod-stale', code: 'PROD-STALE', orderId: o.id, lineId: l.id, order: o.code, name: l.name, factory: '工厂', qty: 10, due: '2026-11-01', pct: 100, img: 'coat', col: 'done' });
+    prepareBranch(f, 'prod-stale');
+    const qc = f.run({ type: 'fulfillment.qc.request', payload: { source: { kind: 'orderLine', orderId: o.id, lineId: l.id, productionId: 'prod-stale' }, domain: 'garment', kind: 'production', factory: '工厂', location: '现场', contact: '', due: '2026-10-13' } }).id!;
+    f.run({ type: 'fulfillment.qc.claim', payload: { id: qc, domain: 'garment' } });
+    f.run({ type: 'fulfillment.qc.report', payload: { id: qc, domain: 'garment', result: 'pass', report: 'QC-STALE', opinion: '大货通过', measurements: [], sizeChecks: [{ size: 'M', inspected: 1, result: 'pass', evidence: '抽检' }], fileIds: [], reviewedAt: f.ctx.now } });
+    const shId = shipment(f);
+    f.run({ type: 'fulfillment.shipments.pack', payload: { id: shId, lines: [{ lineId: l.id, carton: '1', quantity: 10, netWeight: 1, grossWeight: 2, volume: 0.1, note: '' }] } });
+    for (const type of ['CI', 'PL'] as const) f.run({ type: 'fulfillment.documents.issue', payload: { id: document(f, shId, type) } });
+    f.run({ type: 'fulfillment.shipments.ready', payload: { id: shId } });
+    f.run({ type: 'fulfillment.shipments.sent', payload: { id: shId, at: '2026-10-13T08:00:00Z' } });
+    const logistics = { ...f.ctx, can: (scope: string) => scope === 'customs:clear' };
+    f.run({ type: 'fulfillment.customs.classify.save', payload: { family: 'garment', hsCode: '6203310000', declaredName: '男式衬衫', brandType: '0', preference: '0', elements: ['机织', '衬衫', '男式', '棉', '无品牌'], styles: ['SH1'], legalUnit: '件', secondUnit: '' } }, logistics);
+    const cusId = f.run({ type: 'fulfillment.customs.save', payload: { shipmentId: shId, status: 'draft', declarationNo: 'DEC-STALE', broker: '报关行', hsCode: '6203310000', origin: 'CN', tradeMode: 'FOB', declaredAt: '2026-10-12', clearedAt: '', evidence: '', fileIds: [], note: '' } }, logistics).id!;
+    f.run({ type: 'fulfillment.customs.items', payload: { id: cusId } }, logistics);
+    f.run({ type: 'fulfillment.customs.save', payload: { id: cusId, shipmentId: shId, status: 'cleared', declarationNo: 'DEC-STALE', broker: '报关行', hsCode: '6203310000', origin: 'CN', tradeMode: 'FOB', declaredAt: '2026-10-12', clearedAt: '2026-10-13', evidence: '放行回执', fileIds: [], note: '' } }, logistics);
+    // Alter packing weight after clearance so customs items become stale
+    f.root.fulfillment.packing[0].grossWeight = 99;
+    expect(() => f.run({ type: 'fulfillment.shipments.depart', payload: { id: shId, at: f.ctx.now, evidence: '尝试离港', fileIds: [] } }, logistics)).toThrow('先办理退关并重新生成申报商品项');
+    expect(f.root.fulfillment.shipments[0].state).toBe('ready');
+  });
+
+  it('P1-8 & P1-10: customs withdraw archives/clears dates and documentsSentAt; shipments.cancel requires actorId', () => {
+    const f = setup();
+    terms(f);
+    const id = shipment(f);
+    const sh = f.root.fulfillment.shipments[0];
+    sh.state = 'ready';
+    sh.documentsSentAt = '2026-10-13T08:00:00.000Z';
+    const logistics = { ...f.ctx, can: (scope: string) => scope === 'customs:clear' };
+    f.root.fulfillment.customs.push({
+      id: 'cus-w151', shipmentId: id, code: 'CUS-W151', status: 'cleared',
+      declarationNo: 'D-W151', broker: '报关行', hsCode: '6203', origin: 'CN', tradeMode: 'FOB',
+      declaredAt: '2026-10-12', clearedAt: '2026-10-13', evidence: '放行', fileIds: [], note: '',
+    } as never);
+    f.run({ type: 'fulfillment.customs.amend', payload: { id: 'cus-w151', kind: 'amend', reason: '更正备注', fileIds: [] } }, logistics);
+    expect(f.root.fulfillment.shipments[0].documentsSentAt).toBe('2026-10-13T08:00:00.000Z');
+    expect(f.root.fulfillment.customs[0].declaredAt).toBe('2026-10-12');
+    expect(f.root.fulfillment.customs[0].clearedAt).toBe('2026-10-13');
+
+    f.run({ type: 'fulfillment.customs.amend', payload: { id: 'cus-w151', kind: 'withdraw', reason: '海关退关', fileIds: [] } }, logistics);
+    expect(f.root.fulfillment.shipments[0].state).toBe('preparing');
+    expect(f.root.fulfillment.shipments[0].documentsSentAt).toBeUndefined();
+    expect(f.root.fulfillment.customs[0]).toMatchObject({ status: 'draft', declaredAt: '', clearedAt: '' });
+    expect(f.root.fulfillment.customs[0].amendments!.at(-1)).toMatchObject({
+      kind: 'withdraw', previousDeclaredAt: '2026-10-12', previousClearedAt: '2026-10-13',
+    });
+
+    // P1-10: shipments.cancel rejects missing actorId with FORBIDDEN
+    try {
+      f.run({ type: 'fulfillment.shipments.cancel', payload: { id, reason: '无账号取消' } }, { ...f.ctx, actorId: '' });
+      throw new Error('expected FORBIDDEN');
+    } catch (err) {
+      expect(err).toBeInstanceOf(MistCommandError);
+      expect((err as MistCommandError).code).toBe('FORBIDDEN');
+    }
+    expect(f.root.fulfillment.shipments[0].state).toBe('preparing');
+  });
+});
