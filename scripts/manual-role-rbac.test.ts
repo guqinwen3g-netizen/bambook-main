@@ -507,6 +507,11 @@ const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
     command: { type: 'market.relation.hold', payload: {} },
     basis: '展会线索转 CRM（relations:write + marketing:write）、关系建档编辑/联系人/双身份关联/附件/归档恢复（relations:write）由业务员或主管办理；冻结/解冻往来与在手业务交接（relations:admin）仅部门主管与管理员具备，仅部门主管默认同时持有全部权限',
   },
+  'tutorial-season-ops': {
+    requiredScopes: ['seasons:write', 'reports:admin', 'orders:read'],
+    command: { type: 'market.season.review', payload: {} },
+    basis: '季节企划与里程碑、流行趋势、展会与展会线索录入跟进（seasons:write）由业务员或主管办理；生成/更新季末回顾快照需同时持有 seasons:write + reports:admin + orders:read，仅部门主管默认同时具备',
+  },
   'tutorial-dashboard-and-datacenter': {
     requiredScopes: ['dashboard:read', 'relations:admin', 'knowledge:read'],
     command: { type: 'team.weekly.archive', payload: { weekStart: '2026-12-07' } },
@@ -551,12 +556,12 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     }
   });
 
-  it('全部 102 节课均有权限声明、与后端 mistCommandPermission 对齐，且各岗位手册零超权课程', () => {
+  it('全部 103 节课均有权限声明、与后端 mistCommandPermission 对齐，且各岗位手册零超权课程', () => {
     const catalog = readLessonCatalog({ git: false });
     expect(catalog.issues).toEqual([]);
-    expect(catalog.lessons).toHaveLength(102);
+    expect(catalog.lessons).toHaveLength(103);
 
-    // 1. 全量覆盖全部 102 课，并双向核对声明的后端命令权限
+    // 1. 全量覆盖全部 103 课，并双向核对声明的后端命令权限
     const catalogIds = new Set(catalog.lessons.map(row => row.id));
     expect(new Set(Object.keys(LESSON_PERMISSION_SPECS))).toEqual(catalogIds);
 
@@ -811,6 +816,20 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     expect(hasPermission(SYSTEM_ROLE_IDS.LOGISTICS, 'relations:write')).toBe(false);
     expect(hasPermission(SYSTEM_ROLE_IDS.FINANCE, 'relations:write')).toBe(false);
 
+    // 季节企划复核、流行趋势与展会线索全链路：仅部门主管默认同时持有 seasons:write + reports:admin + orders:read
+    expect(ROLE_VISUAL_CONFIG.sales_manager.lessons).toContain('tutorial-season-ops');
+    for (const nonSeasonReviewRole of ['sales', 'qc', 'logistics', 'finance', 'admin'] as const) {
+      expect(ROLE_VISUAL_CONFIG[nonSeasonReviewRole].lessons).not.toContain('tutorial-season-ops');
+    }
+    expect(hasPermission(SYSTEM_ROLE_IDS.SALES_MANAGER, 'seasons:write')).toBe(true);
+    expect(hasPermission(SYSTEM_ROLE_IDS.SALES_MANAGER, 'reports:admin')).toBe(true);
+    expect(hasPermission(SYSTEM_ROLE_IDS.SALES_MANAGER, 'orders:read')).toBe(true);
+    expect(hasPermission(SYSTEM_ROLE_IDS.SALES, 'reports:admin')).toBe(false);
+    expect(hasPermission(SYSTEM_ROLE_IDS.ADMIN, 'seasons:write')).toBe(false);
+    expect(hasPermission(SYSTEM_ROLE_IDS.FINANCE, 'seasons:write')).toBe(false);
+    expect(hasPermission(SYSTEM_ROLE_IDS.QC, 'seasons:write')).toBe(false);
+    expect(hasPermission(SYSTEM_ROLE_IDS.LOGISTICS, 'seasons:write')).toBe(false);
+
     // 小竹与外部 Agent / MCP 全链路课含管理员开设服务身份（users:write），仅管理员岗位挂载
     expect(ROLE_VISUAL_CONFIG.admin.lessons).toContain('tutorial-agent-and-mcp');
     for (const nonAdminRole of ['sales', 'sales_manager', 'qc', 'logistics', 'finance'] as const) {
@@ -860,10 +879,10 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     }
   });
 
-  it('全部 102 份 wiki/lessons/*.json 显式声明合法 8 轨道且同轨无重复 order 碰撞', () => {
+  it('全部 103 份 wiki/lessons/*.json 显式声明合法 8 轨道且同轨无重复 order 碰撞', () => {
     const lessonDir = path.join(WIKI, 'lessons');
     const files = fs.readdirSync(lessonDir).filter(f => f.endsWith('.json')).sort();
-    expect(files).toHaveLength(102);
+    expect(files).toHaveLength(103);
     expect(MANUAL_TRACKS).toHaveLength(8);
 
     const validTracks = new Set<string>(MANUAL_TRACKS);

@@ -70,6 +70,7 @@ describe('manual-embeds declarative mapping & handoff topology', () => {
       'tutorial-risk-lifecycle',
       'tutorial-receive-return',
       'tutorial-season-crm',
+      'tutorial-season-ops',
       'tutorial-internal-and-transfer',
       'tutorial-dashboard-and-datacenter',
       'tutorial-product-archive-ops',
