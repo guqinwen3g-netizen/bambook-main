@@ -702,9 +702,310 @@ it('keeps filled value visible through zoom-out and crossfade without flicker, p
  const hiddenPreloaded:string[]=[];
  hDom.window.Image=function(this:any){return {decoding:'',set src(val:string){hiddenPreloaded.push(val);}};} as any;
  (hDom.window.document.querySelector('[data-lesson]') as HTMLElement).hidden=true;
+  try{
+   hDom.window.eval(lessonRuntime);
+   await vi.advanceTimersByTimeAsync(300);
+   expect(hiddenPreloaded).toHaveLength(0);
+  }finally{hDom.window.close();vi.useRealTimers();}
+});
+
+it('P1-1: clears spotlight/cursor/dim/camera on double-Esc and pause, restores loaded step on refresh, and handles lightbox resume safely',async()=>{
+ vi.useFakeTimers();
+ const second=lessons.find(l=>l.id==='tutorial-quote-send')!;
+ const rows=[
+  {id:settlement.id,lesson:settlement,capture:loadCapture(WIKI,settlement),contentSha256:'a'.repeat(64)},
+  {id:second.id,lesson:second,capture:loadCapture(WIKI,second),contentSha256:'b'.repeat(64)},
+ ];
+ const dom=new JSDOM(`<input id="q">${renderLessonShowcase(rows,{title:'状态恢复测试',variant:'chapter',showcaseId:'p11-sc'})}`,{runScripts:'outside-only',pretendToBeVisual:true});
+ readyImages(dom.window);
  try{
-  hDom.window.eval(lessonRuntime);
+  dom.window.eval(lessonRuntime);
+  const panes=[...dom.window.document.querySelectorAll<HTMLElement>('[data-showcase-pane]')];
+  const tabs=[...dom.window.document.querySelectorAll<HTMLButtonElement>('[data-showcase-tab]')];
+  const p0=panes[0];
+  const pq=(s:string)=>p0.querySelector(s) as HTMLElement;
+  await vi.advanceTimersByTimeAsync(1200);
+  expect(pq('[data-spot]').hidden).toBe(false);
+  expect(pq('[data-shot]').hasAttribute('data-dim')).toBe(true);
+
+  // Double Escape on the same loaded frame clears spotlight/cursor/tip/dim, resets camera to scale(1), updates status copy, and resize does NOT pop spotlight back open.
+  pq('[data-play]').click();
+  await vi.advanceTimersByTimeAsync(1200);
+  expect(pq('[data-cursor]').hidden).toBe(false);
+  p0.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+  expect(pq('[data-play]').getAttribute('aria-label')).toBe('继续');
+  p0.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+  expect(pq('[data-spot]').hidden).toBe(true);
+  expect(pq('[data-tip]').hidden).toBe(true);
+  expect(pq('[data-cursor]').hidden).toBe(true);
+  expect(pq('[data-shot]').hasAttribute('data-dim')).toBe(false);
+  expect(pq('[data-camera]').style.transform).toContain('scale(1)');
+  expect(pq('[data-player-state]').textContent).toBe('已停止演示，点「播放演示」或切换步骤继续');
+  dom.window.dispatchEvent(new dom.window.Event('resize'));
+  expect(pq('[data-spot]').hidden).toBe(true);
+  expect(pq('[data-tip]').hidden).toBe(true);
+  expect(pq('[data-shot]').hasAttribute('data-dim')).toBe(false);
+  // Playing or switching step clears dismissedByEsc and restores normal state.
+  pq('[data-play]').click();
+  await vi.advanceTimersByTimeAsync(200);
+  expect(pq('[data-play]').getAttribute('data-state')).toBe('playing');
+  p0.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+  p0.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+  expect(pq('[data-spot]').hidden).toBe(true);
+  pq('[data-step="0"]').click();
+  await vi.advanceTimersByTimeAsync(1200);
+  expect(pq('[data-spot]').hidden).toBe(false);
+  expect(pq('[data-player-state]').textContent).toBe('直接点亮起的位置，一步步跟着操作');
+
+  // Tab switch away calls pause() -> clears overlays & camera; switching back calls refresh() -> restores spotlight cleanly without dropping completed state.
+  pq('[data-step="0"]').click();
+  await vi.advanceTimersByTimeAsync(1200);
+  expect(pq('[data-spot]').hidden).toBe(false);
+  tabs[1].click();
+  expect(pq('[data-spot]').hidden).toBe(true);
+  expect(pq('[data-tip]').hidden).toBe(true);
+  expect(pq('[data-cursor]').hidden).toBe(true);
+  expect(pq('[data-shot]').hasAttribute('data-dim')).toBe(false);
+  expect(pq('[data-camera]').style.transform).toContain('scale(1)');
+  tabs[0].click();
+  expect(pq('[data-spot]').hidden).toBe(false);
+  expect(pq('[data-hotspot]').hidden).toBe(false);
+  expect(pq('[data-tip]').hidden).toBe(false);
+  expect(pq('[data-shot]').hasAttribute('data-dim')).toBe(true);
+ }finally{dom.window.close();vi.useRealTimers();}
+
+ // Completed step preserved across tab switch pause -> refresh.
+ vi.useFakeTimers();
+ const cDom=new JSDOM(`<input id="q">${renderLessonShowcase(rows,{title:'已完成保留测试',variant:'chapter',showcaseId:'p11-done-sc'})}`,{runScripts:'outside-only',pretendToBeVisual:true});
+ readyImages(cDom.window);
+ try{
+  cDom.window.eval(lessonRuntime);
+  const panes=[...cDom.window.document.querySelectorAll<HTMLElement>('[data-showcase-pane]')];
+  const tabs=[...cDom.window.document.querySelectorAll<HTMLButtonElement>('[data-showcase-tab]')];
+  const p0=panes[0];
+  const pq=(s:string)=>p0.querySelector(s) as HTMLElement;
+  await vi.advanceTimersByTimeAsync(1200);
+  pq('[data-replay]').click();
+  let safety=0;
+  while(!pq('[data-step="0"]').classList.contains('done') && safety++<120){await vi.advanceTimersByTimeAsync(100);}
+  expect(pq('[data-step="0"]').classList.contains('done')).toBe(true);
+  tabs[1].click();
+  tabs[0].click();
+  expect(pq('[data-step="0"]').classList.contains('done')).toBe(true);
+  expect(pq('[data-spot]').hidden).toBe(false);
+  expect(pq('[data-shot]').hasAttribute('data-practice')).toBe(false);
+ }finally{cDom.window.close();vi.useRealTimers();}
+
+ // Lightbox: restores playback only when paused BY lightbox, never when manually paused.
+ vi.useFakeTimers();
+ const lbDom=new JSDOM(renderLesson(settlement,loadCapture(WIKI,settlement)),{runScripts:'outside-only',pretendToBeVisual:true});
+ readyImages(lbDom.window);
+ const lq=(s:string)=>lbDom.window.document.querySelector(s) as HTMLElement;
+ try{
+  lbDom.window.eval(lessonRuntime);
+  await vi.advanceTimersByTimeAsync(1200);
+  lq('[data-play]').click();
   await vi.advanceTimersByTimeAsync(300);
-  expect(hiddenPreloaded).toHaveLength(0);
- }finally{hDom.window.close();vi.useRealTimers();}
+  expect(lq('[data-play]').getAttribute('aria-label')).toBe('暂停');
+  lq('[data-lightbox-open]').click();
+  expect(lq('[data-play]').getAttribute('aria-label')).toBe('继续');
+  expect(lq('[data-player-state]').textContent).toBe('已暂停');
+  lq('[data-lightbox-close]').click();
+  expect(lq('[data-play]').getAttribute('aria-label')).toBe('暂停');
+  expect(lq('[data-player-state]').textContent).toBe('演示中…');
+
+  // Manual pause before opening lightbox -> stays paused on close!
+  lq('[data-play]').click();
+  expect(lq('[data-play]').getAttribute('aria-label')).toBe('继续');
+  lq('[data-lightbox-open]').click();
+  lq('[data-lightbox-close]').click();
+  expect(lq('[data-play]').getAttribute('aria-label')).toBe('继续');
+  expect(lq('[data-player-state]').textContent).toBe('已暂停');
+ }finally{lbDom.window.close();vi.useRealTimers();}
+});
+
+it('P1-2 & NIT-13: guards finish() immediately, replays from step 0 from done state, preserves valueBox on sameSrc until reveal, hides progressNote on restart, and clears polling timers on stop',async()=>{
+ // Same-frame consecutive steps keep valueBox visible until revealTarget clears it cleanly.
+ vi.useFakeTimers();
+ const sameCap=loadCapture(WIKI,settlement);
+ const sameLesson={
+  ...settlement,
+  id:'tutorial-same-frame',
+  steps:settlement.steps.slice(0,2).map((s:any,idx:number)=>idx===0?{...s,kind:'type',fill:'SAME-VAL'}:{...s,kind:'click'}),
+ };
+ const sameFrameCap={
+  ...sameCap,
+  frames:[
+   {...sameCap.frames[0],image:'01.webp',value:'SAME-VAL'},
+   {...sameCap.frames[1],image:'01.webp',value:''},
+  ],
+ };
+ const sDom=new JSDOM(renderLesson(sameLesson,sameFrameCap),{runScripts:'outside-only',pretendToBeVisual:true});
+ readyImages(sDom.window);
+ const sq=(s:string)=>sDom.window.document.querySelector(s) as HTMLElement;
+ try{
+  sDom.window.eval(lessonRuntime);
+  await vi.advanceTimersByTimeAsync(1200);
+  sq('[data-play]').click();
+  let guard=0;
+  while(!sq('[data-step="0"]').classList.contains('done') && guard++<120){await vi.advanceTimersByTimeAsync(100);}
+  expect(sq('[data-value]').hidden).toBe(false);
+  expect(sq('[data-value]').textContent).toBe('SAME-VAL');
+  // Advance past zoom-out into step 1's wait(250) on the SAME 01.webp frame: valueBox stays visible before revealTarget.
+  await vi.advanceTimersByTimeAsync(600);
+  expect(sq('[data-step-status]').textContent).toContain('第 2 步');
+  expect(sq('[data-value]').hidden).toBe(false);
+  expect(sq('[data-value]').textContent).toBe('SAME-VAL');
+  // Once step 1 revealTarget fires, stale valueBox clears cleanly.
+  await vi.advanceTimersByTimeAsync(300);
+  expect(sq('[data-spot]').hidden).toBe(false);
+  expect(sq('[data-value]').hidden).toBe(true);
+  expect(sq('[data-value]').textContent).toBe('');
+ }finally{sDom.window.close();vi.useRealTimers();}
+
+ // finish() disables next button synchronously before swap finishes, done-state playAll restarts at step 0, and restart hides progressNote.
+ vi.useFakeTimers();
+ const {dom,q,click}=make();
+ try{
+  click('[data-step="6"]');
+  await vi.advanceTimersByTimeAsync(1200);
+  const nextBtn=q('[data-lesson-next]') as HTMLButtonElement;
+  expect(nextBtn.disabled).toBe(false);
+  click('[data-lesson-next]');
+  // Synchronously disabled before result crossfade finishes.
+  expect(nextBtn.disabled).toBe(true);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(q('[data-lesson-done]').hidden).toBe(false);
+  expect(q('[data-progress-note]').hidden).toBe(false);
+
+  // Clicking play from done state resets to step 0 and plays from step 0.
+  click('[data-play]');
+  expect(q('[data-step-status]').textContent).toContain('第 1 步');
+  expect(q('[data-lesson-done]').hidden).toBe(true);
+  await vi.advanceTimersByTimeAsync(200);
+  expect((q('[data-img-next]') as HTMLImageElement).getAttribute('src')).toContain('01.webp');
+  await vi.advanceTimersByTimeAsync(400);
+  expect((q('[data-img]') as HTMLImageElement).getAttribute('src')).toContain('01.webp');
+  click('[data-play]');
+
+  // Finish again, then click restart -> progressNote is explicitly hidden.
+  click('[data-step="6"]');
+  await vi.advanceTimersByTimeAsync(1200);
+  click('[data-lesson-next]');
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(q('[data-progress-note]').hidden).toBe(false);
+  click('[data-lesson-restart]');
+  expect(q('[data-progress-note]').hidden).toBe(true);
+  expect(q('[data-step-status]').textContent).toContain('第 1 步');
+
+  // Pending timers are cancelled immediately on step switch/stop.
+  click('[data-play]');
+  await vi.advanceTimersByTimeAsync(200);
+  expect(vi.getTimerCount()).toBeGreaterThan(0);
+  const lessonEl=q('[data-lesson]');
+  lessonEl.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+  lessonEl.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+  expect(vi.getTimerCount()).toBe(0);
+ }finally{dom.window.close();vi.useRealTimers();}
+});
+
+it('P2-8: clamps mobile showTip vertically inside .shot bounds at focusZoom 3.2',async()=>{
+ vi.useFakeTimers();
+ const baseCap=loadCapture(WIKI,settlement);
+ const H=baseCap.viewport.height, W=baseCap.viewport.width;
+ // With shotH=360, focusZoom=3.2, imgAspect=0.625 (k=1.6):
+ // Case 0 (rawTop < 12): tall target spanning full height so bottomY>=0.7, topY<0 -> clamps to exact 12px.
+ // Case 1 (flip by space): bottomY=0.68 (<0.7), tipH=120, spaceBelow=103.2 < 120, spaceAbove=186 >= 120 -> flips above cleanly (66px).
+ // Case 2 (rawTop > shotH - tipH - 12): tipH=120, bottomY=0.68 (spaceBelow=103.2 > spaceAbove=78) -> stays below and clamps to exact 228px.
+ const targetHForY=(yNormStart:number,yNormEnd:number)=>({x:Math.round(W*0.4),y:Math.round(H*yNormStart),width:Math.round(W*0.2),height:Math.round(H*(yNormEnd-yNormStart))});
+ const clampLesson={
+  ...settlement,
+  id:'tutorial-mobile-tip-clamp',
+  steps:[
+   {...settlement.steps[0],tip:'高目标顶部钳制'},
+   {...settlement.steps[1],tip:'下方空间不足自动翻转'},
+   {...settlement.steps[2],tip:'双侧不足底部钳制'},
+  ],
+ };
+ const clampCap={
+  ...baseCap,
+  frames:[
+   // Full-height tall target: topY < 0, bottomY > 1 -> rawTop < 12, clamps to 12px.
+   {...baseCap.frames[0],target:targetHForY(0.0,0.95)},
+   // Bottom-clamped zoom (ty = k - z = -1.6): screenY = 2*y - 1 -> topY=0.55, bottomY=0.68.
+   {...baseCap.frames[1],target:targetHForY(0.775,0.84)},
+   // Top-clamped zoom (cy=0.2475 <= 0.25 => ty=0): screenY=2*y -> topY=0.30 (spaceAbove=96), bottomY=0.69 (spaceBelow=99.6 > 96, < tipH=220) -> stays below, clamps to exact 128px.
+   {...baseCap.frames[2],target:targetHForY(0.15,0.345)},
+  ],
+ };
+ const f1TopY=(2*(clampCap.frames[1].target.y/H)-1);
+ const dom=new JSDOM(renderLesson(clampLesson,clampCap),{runScripts:'outside-only',pretendToBeVisual:true});
+ readyImages(dom.window);
+ dom.window.matchMedia=(query:string)=>({matches:query.includes('700px'),media:query,addEventListener:()=>{},removeEventListener:()=>{}} as any);
+ const doc=dom.window.document;
+ const shot=doc.querySelector('[data-shot]') as HTMLElement;
+ const tip=doc.querySelector('[data-tip]') as HTMLElement;
+ let curShotH=360, curTipH=60;
+ Object.defineProperty(shot,'clientWidth',{configurable:true,get:()=>360});
+ Object.defineProperty(shot,'clientHeight',{configurable:true,get:()=>curShotH});
+ Object.defineProperty(tip,'offsetHeight',{configurable:true,get:()=>curTipH});
+ try{
+  dom.window.eval(lessonRuntime);
+  // Case 0: rawTop < 12 -> clamps to exact 12px (3.333%).
+  await vi.advanceTimersByTimeAsync(1200);
+  expect(parseFloat(tip.style.top)).toBeCloseTo((12/360)*100,2);
+  expect(tip.style.transform).toContain(', 0)');
+
+  // Case 1: bottomY=0.68 (<0.7), tipH=120 -> spaceBelow=103.2 < 120, spaceAbove=186 >= 120 -> flips above cleanly.
+  curTipH=120;
+  (doc.querySelector('[data-step="1"]') as HTMLButtonElement).click();
+  await vi.advanceTimersByTimeAsync(1200);
+  expect(parseFloat(tip.style.top)).toBeCloseTo(((f1TopY*360-120-12)/360)*100,2);
+
+  // Case 2: tipH=220, spaceBelow=103.2 >= spaceAbove=103.2 -> stays below, rawTop=256.8 > maxTop=128 -> clamps to exact 128px.
+  curTipH=220;
+  (doc.querySelector('[data-step="2"]') as HTMLButtonElement).click();
+  await vi.advanceTimersByTimeAsync(1200);
+  expect(parseFloat(tip.style.top)).toBeCloseTo((128/360)*100,2);
+
+  // Case 3: extreme small viewport shotH=100, tipH=120 -> maxTop=Math.max(12,-32)=12 -> clamps to exact 12px (12%).
+  curShotH=100; curTipH=120;
+  dom.window.dispatchEvent(new dom.window.Event('resize'));
+  expect(parseFloat(tip.style.top)).toBeCloseTo(12,2);
+ }finally{dom.window.close();vi.useRealTimers();}
+});
+
+it('BLOCKER-1: starting replay or play during finish() 450ms crossfade keeps playback active instead of being forced idle',async()=>{
+ // Case A: playAll() finishing -> user clicks replay mid-crossfade -> stays playing.
+ vi.useFakeTimers();
+ const {dom,q,click}=make();
+ try{
+  click('[data-step="6"]');
+  await vi.advanceTimersByTimeAsync(1200);
+  click('[data-play]');
+  let guard=0;
+  while((q('[data-img-next]') as HTMLImageElement).hidden && guard++<120){await vi.advanceTimersByTimeAsync(50);}
+  expect((q('[data-img-next]') as HTMLImageElement).hidden).toBe(false);
+  click('[data-replay]');
+  await vi.advanceTimersByTimeAsync(600);
+  expect(q('[data-play]').getAttribute('data-state')).toBe('playing');
+  expect(q('[data-play]').textContent).toBe('❚❚ 暂停');
+  expect(q('[data-lesson-done]').hidden).toBe(true);
+ }finally{dom.window.close();vi.useRealTimers();}
+
+ // Case B: hotspot click on last step finishing -> user clicks play mid-crossfade -> stays playing.
+ vi.useFakeTimers();
+ const h=make();
+ try{
+  h.click('[data-step="6"]');
+  await vi.advanceTimersByTimeAsync(1200);
+  h.click('[data-hotspot]');
+  await vi.advanceTimersByTimeAsync(400);
+  expect((h.q('[data-img-next]') as HTMLImageElement).hidden).toBe(false);
+  h.click('[data-play]');
+  await vi.advanceTimersByTimeAsync(600);
+  expect(h.q('[data-play]').getAttribute('data-state')).toBe('playing');
+  expect(h.q('[data-play]').textContent).toBe('❚❚ 暂停');
+  expect(h.q('[data-lesson-done]').hidden).toBe(true);
+ }finally{h.dom.window.close();vi.useRealTimers();}
 });
