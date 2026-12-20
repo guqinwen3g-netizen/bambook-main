@@ -25,6 +25,76 @@ export function quoteOriginStorageKey(userId: string | null | undefined, workspa
 }
 const STAGE_TONE: Record<CrmStage, Tone> = { intent: 'neutral', sampling: 'accent', quoting: 'ai', won: 'ok', lost: 'bad' };
 const OPEN: CrmStage[] = ['intent', 'sampling', 'quoting'];
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+type LockSnapshot = { scope: string; epoch: number; expectedRevision: number | undefined };
+function useRevisionLock(scopeKey: string, renderedRevision: number | undefined, onScopeChange?: () => void) {
+  const [, bump] = React.useState(0);
+  const mountedRef = React.useRef(true);
+  const activeScopeRef = React.useRef(scopeKey);
+  const prevScopeRef = React.useRef(scopeKey);
+  const scopeEpochRef = React.useRef(0);
+  const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  const ackRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const onScopeChangeRef = React.useRef(onScopeChange);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  React.useLayoutEffect(() => {
+    onScopeChangeRef.current = onScopeChange;
+  });
+  React.useLayoutEffect(() => {
+    if (prevScopeRef.current !== scopeKey) {
+      prevScopeRef.current = scopeKey;
+      activeScopeRef.current = scopeKey;
+      scopeEpochRef.current += 1;
+      ackRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+      renderedRevisionRef.current = renderedRevision;
+      onScopeChangeRef.current?.();
+      return;
+    }
+    renderedRevisionRef.current = renderedRevision;
+    if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+  }, [scopeKey, renderedRevision]);
+  const isCurrent = (boundScope: string, capturedEpoch: number) =>
+    mountedRef.current && activeScopeRef.current === boundScope && scopeEpochRef.current === capturedEpoch;
+  const resolveRevision = (liveInput: number | undefined): number | undefined => {
+    const live = validRevision(liveInput);
+    const consumed = consumedRevisionRef.current;
+    const activeConsumed = consumed !== undefined && live !== undefined && live > consumed ? undefined : consumed;
+    const ack = ackRevisionRef.current;
+    const candidate = live !== undefined && ack !== undefined ? Math.max(live, ack) : (ack ?? live);
+    if (activeConsumed !== undefined && candidate !== undefined && candidate <= activeConsumed) return undefined;
+    return candidate;
+  };
+  const capture = (): LockSnapshot => ({
+    scope: activeScopeRef.current,
+    epoch: scopeEpochRef.current,
+    expectedRevision: resolveRevision(renderedRevisionRef.current),
+  });
+  const recordReceipt = (sentRevision: number | undefined, receipt: unknown, boundScope: string, capturedEpoch: number) => {
+    if (!isCurrent(boundScope, capturedEpoch)) return;
+    const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
+    let changed = false;
+    if (nextRev !== undefined) {
+      const prevAck = ackRevisionRef.current;
+      const effective = prevAck !== undefined && prevAck > nextRev ? prevAck : nextRev;
+      if (ackRevisionRef.current !== effective) { ackRevisionRef.current = effective; changed = true; }
+      if (consumedRevisionRef.current !== undefined && effective > consumedRevisionRef.current) { consumedRevisionRef.current = undefined; changed = true; }
+    } else if (sentRevision !== undefined) {
+      const nextConsumed = consumedRevisionRef.current !== undefined ? Math.max(consumedRevisionRef.current, sentRevision) : sentRevision;
+      if (consumedRevisionRef.current !== nextConsumed) { consumedRevisionRef.current = nextConsumed; changed = true; }
+      if (ackRevisionRef.current !== undefined && ackRevisionRef.current <= nextConsumed) { ackRevisionRef.current = undefined; changed = true; }
+    }
+    if (changed) bump(n => n + 1);
+  };
+  return { isCurrent, capture, recordReceipt };
+}
 const when = (at: string) => { const d = new Date(at); return Number.isFinite(d.getTime()) ? d.toLocaleString(interfaceLocale(), {timeZone:'Asia/Shanghai',  month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—'; };
 const linkValue = (link: CrmLink | null) => link ? `${link.kind}:${link.id}` : '';
 const parseLink = (value: string): CrmLink | null => { const [kind, ...rest] = value.split(':'); return kind && rest.length ? { kind: kind as CrmLink['kind'], id: rest.join(':') } : null; };
@@ -77,29 +147,44 @@ function linkOptions(state: MistState, customerId: string, withOpportunity = tru
 }
 
 export function FollowUpPanel({ customer, state, can, compact, openSignal, onOpenSignalConsumed }: { customer: MistCustomer; state: MistState; can: boolean; compact?: boolean; openSignal?: number; onOpenSignalConsumed?: () => void }) {
-  const { run } = useMistWorkspace(), { go } = useNav();
+  const work = useMistWorkspace(), { go } = useNav(), session = useOptionalMistSession();
   const [dialog, setDialog] = React.useState<ModuleEditorSpec | null>(null);
   const lastSignal = React.useRef(0);
+  const scopeKey = `${session?.sessionKey ?? session?.user?.id ?? ''}\0${work.workspace?.id ?? ''}\0${customer.id}`;
+  const renderedRevision = validRevision(work.workspace?.revision);
+  const liveWorkRef = React.useRef(work);
+  React.useLayoutEffect(() => { liveWorkRef.current = work; }, [work]);
+  const lock = useRevisionLock(scopeKey, renderedRevision, () => { setDialog(null); });
+  const runWithLock = async (command: Parameters<typeof work.run>[0], snap: LockSnapshot) => {
+    if (!lock.isCurrent(snap.scope, snap.epoch)) throw new Error('当前上下文已切换，请重新操作');
+    const runFn = liveWorkRef.current.run;
+    const receipt = snap.expectedRevision !== undefined
+      ? await runFn(command, { expectedRevision: snap.expectedRevision })
+      : await runFn(command);
+    if (!lock.isCurrent(snap.scope, snap.epoch)) return undefined;
+    lock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
+    return receipt;
+  };
   const rows = state.crm.followUps.filter(row => row.customerId === customer.id);
-  const voidSpec = (row: CrmFollowUp): ModuleEditorSpec => ({ title: '作废跟进记录', submitLabel: '作废', submitVariant: 'danger', fields: [field('reason', '作废原因', 'textarea')], initialValues: { reason: '' }, submit: v => run({ type: 'crm.followUp.void', payload: { id: row.id, reason: text(v, 'reason') } }) });
+  const voidSpec = (row: CrmFollowUp, snap: LockSnapshot): ModuleEditorSpec => ({ title: '作废跟进记录', submitLabel: '作废', submitVariant: 'danger', fields: [field('reason', '作废原因', 'textarea')], initialValues: { reason: '' }, submit: v => runWithLock({ type: 'crm.followUp.void', payload: { id: row.id, reason: text(v, 'reason') } }, snap) });
   const nextOpen = rows.filter(row => !row.voided).map(row => state.tasks.find(task => task.id === row.nextTaskId)).filter(task => task && !task.done).sort((a, b) => a!.due.localeCompare(b!.due))[0];
-  const spec = (): ModuleEditorSpec => ({ title: '记录跟进', submitLabel: '保存跟进', description: customer.name,
+  const spec = (snap: LockSnapshot): ModuleEditorSpec => ({ title: '记录跟进', submitLabel: '保存跟进', description: customer.name,
     fields: [field('method', '方式', 'select', true, Object.entries(CRM_METHOD_LABEL).map(([value, label]) => ({ value, label }))), field('at', '实际时间', 'datetime-local'), field('content', '跟进内容', 'textarea'), { ...field('nextDate', '下次跟进日', 'date', false), hint: '留空表示暂不安排' }, field('link', '关联对象', 'select', false, [{ value: '', label: '不关联' }, ...linkOptions(state, customer.id)])],
     initialValues: { method: 'call', at: localNow(), content: '', nextDate: '', link: '' },
-    submit: v => run({ type: 'crm.followUp.save', payload: { customerId: customer.id, method: text(v, 'method') as CrmFollowUp['method'], content: text(v, 'content'), at: businessInputInstant(text(v, 'at')), nextDate: text(v, 'nextDate'), link: parseLink(text(v, 'link')) } }) });
+    submit: v => runWithLock({ type: 'crm.followUp.save', payload: { customerId: customer.id, method: text(v, 'method') as CrmFollowUp['method'], content: text(v, 'content'), at: businessInputInstant(text(v, 'at')), nextDate: text(v, 'nextDate'), link: parseLink(text(v, 'link')) } }, snap) });
   React.useEffect(() => { if (!can) setDialog(null); }, [can]);
   React.useEffect(() => {
     if (openSignal && openSignal !== lastSignal.current) {
       lastSignal.current = openSignal;
-      if (can) setDialog(spec());
+      if (can) setDialog(spec(lock.capture()));
       onOpenSignalConsumed?.();
     }
   }, [openSignal, can]);
   const shown = compact ? rows.slice(0, 4) : rows;
   const target = (row: CrmFollowUp) => row.link ? crmLinkTarget(state, customer.id, row.link) : null;
   return <Card>
-    <CardHeader title={uiText("跟进记录")} sub={uiText(nextOpen ? `下次跟进 ${nextOpen.due}` : rows.length ? '没有待跟进安排' : undefined)} tools={can ? <Button size="sm" icon={MessageSquarePlus} onClick={() => setDialog(spec())}>{uiText("记录跟进")}</Button> : undefined} />
-    {shown.length ? <Timeline events={shown.map(row => { const t = target(row); return { avatar: row.actor?.trim() || undefined, who: `${row.actor} · ${uiText(CRM_METHOD_LABEL[row.method])}`, when: when(row.at), text: <span className="mist-col" style={{ gap: 4 }}><span style={{ whiteSpace: 'pre-wrap', ...(row.voided ? { textDecoration: 'line-through' } : {}) }}>{row.content}</span>{row.voided ? <span className="mist-note">{uiText('已作废：')}{row.voided.reason}</span> : can && <span><Button size="sm" variant="quiet" onClick={() => setDialog(voidSpec(row))}>{uiText('作废')}</Button></span>}{(t || row.nextDate || row.collection) && <span className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}>{t && row.link && <Pill tone="accent">{uiText(CRM_LINK_LABEL[row.link.kind])} · {uiText(t.label)}</Pill>}{row.collection && <Pill tone={row.collection.level === 3 ? 'bad' : 'warn'}>{uiText(CRM_COLLECTION_LEVEL_LABEL[row.collection.level])}{row.collection.promisedDate ? (row.collection.promisedAmount?.trim() ? uiText(` · 承诺 ${row.collection.promisedDate} 付 ${row.collection.promisedAmount.trim()} ${row.collection.currency}`) : ` · ${ui`承诺 ${row.collection.promisedDate}`}`) : ''}</Pill>}{row.nextDate && <Pill tone={state.tasks.find(task => task.id === row.nextTaskId)?.done ? 'ok' : 'warn'}><CalendarClock size={12} />{uiText(" 下次 ")}{row.nextDate}</Pill>}</span>}</span> }; })} />
+    <CardHeader title={uiText("跟进记录")} sub={uiText(nextOpen ? `下次跟进 ${nextOpen.due}` : rows.length ? '没有待跟进安排' : undefined)} tools={can ? <Button size="sm" icon={MessageSquarePlus} onClick={() => setDialog(spec(lock.capture()))}>{uiText("记录跟进")}</Button> : undefined} />
+    {shown.length ? <Timeline events={shown.map(row => { const t = target(row); return { avatar: row.actor?.trim() || undefined, who: `${row.actor} · ${uiText(CRM_METHOD_LABEL[row.method])}`, when: when(row.at), text: <span className="mist-col" style={{ gap: 4 }}><span style={{ whiteSpace: 'pre-wrap', ...(row.voided ? { textDecoration: 'line-through' } : {}) }}>{row.content}</span>{row.voided ? <span className="mist-note">{uiText('已作废：')}{row.voided.reason}</span> : can && <span><Button size="sm" variant="quiet" onClick={() => setDialog(voidSpec(row, lock.capture()))}>{uiText('作废')}</Button></span>}{(t || row.nextDate || row.collection) && <span className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}>{t && row.link && <Pill tone="accent">{uiText(CRM_LINK_LABEL[row.link.kind])} · {uiText(t.label)}</Pill>}{row.collection && <Pill tone={row.collection.level === 3 ? 'bad' : 'warn'}>{uiText(CRM_COLLECTION_LEVEL_LABEL[row.collection.level])}{row.collection.promisedDate ? (row.collection.promisedAmount?.trim() ? uiText(` · 承诺 ${row.collection.promisedDate} 付 ${row.collection.promisedAmount.trim()} ${row.collection.currency}`) : ` · ${ui`承诺 ${row.collection.promisedDate}`}`) : ''}</Pill>}{row.nextDate && <Pill tone={state.tasks.find(task => task.id === row.nextTaskId)?.done ? 'ok' : 'warn'}><CalendarClock size={12} />{uiText(" 下次 ")}{row.nextDate}</Pill>}</span>}</span> }; })} />
       : <EmptyState compact icon={MessageSquarePlus} title={uiText("还没有跟进记录")} />}
     {compact && rows.length > shown.length && <div style={{ padding: '0 20px 16px' }}><Button variant="quiet" size="sm" onClick={() => go('crm', customer.id, { customerId: customer.id, section: 'followups' })}>{uiText("查看全部 ")}{rows.length}{uiText(" 条")}</Button></div>}
     <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />
@@ -107,26 +192,41 @@ export function FollowUpPanel({ customer, state, can, compact, openSignal, onOpe
 }
 
 export function OpportunityPanel({ customer, state, can }: { customer: MistCustomer; state: MistState; can: boolean }) {
-  const { run, saving, workspace } = useMistWorkspace(), { go } = useNav(), session = useOptionalMistSession();
+  const work = useMistWorkspace(), { saving, workspace } = work, { go } = useNav(), session = useOptionalMistSession();
   const members = workspaceMembers(workspace, state, session?.user);
   const [dialog, setDialog] = React.useState<ModuleEditorSpec | null>(null), [picked, setPicked] = React.useState<string | null>(null);
+  const scopeKey = `${session?.sessionKey ?? session?.user?.id ?? ''}\0${workspace?.id ?? ''}\0${customer.id}`;
+  const renderedRevision = validRevision(workspace?.revision);
+  const liveWorkRef = React.useRef(work);
+  React.useLayoutEffect(() => { liveWorkRef.current = work; }, [work]);
+  const lock = useRevisionLock(scopeKey, renderedRevision, () => { setDialog(null); setPicked(null); });
+  const runWithLock = async (command: Parameters<typeof work.run>[0], snap: LockSnapshot) => {
+    if (!lock.isCurrent(snap.scope, snap.epoch)) throw new Error('当前上下文已切换，请重新操作');
+    const runFn = liveWorkRef.current.run;
+    const receipt = snap.expectedRevision !== undefined
+      ? await runFn(command, { expectedRevision: snap.expectedRevision })
+      : await runFn(command);
+    if (!lock.isCurrent(snap.scope, snap.epoch)) return undefined;
+    lock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
+    return receipt;
+  };
   React.useEffect(() => { if (!can) setDialog(null); }, [can]);
   const rows = state.crm.opportunities.filter(row => row.customerId === customer.id).sort((a, b) => Number(OPEN.includes(b.stage)) - Number(OPEN.includes(a.stage)) || a.expectedDate.localeCompare(b.expectedDate));
   const selected = rows.find(row => row.id === picked);
   const totals = openOpportunityTotals(rows);
   const invalidOpen = invalidOpenOpportunities(rows);
   const pickOptions = (kind: 'development' | 'quotation' | 'order') => [emptyOption, ...linkOptions(state, customer.id, false).filter(option => option.value.startsWith(kind + ':')).map(option => ({ value: option.value.split(':').slice(1).join(':'), label: option.label }))];
-  const editSpec = (row?: CrmOpportunity): ModuleEditorSpec => ({ title: row ? '编辑商机' : '新建商机', submitLabel: row ? '保存商机' : '建立商机', description: customer.name,
+  const editSpec = (row: CrmOpportunity | undefined, snap: LockSnapshot): ModuleEditorSpec => ({ title: row ? '编辑商机' : '新建商机', submitLabel: row ? '保存商机' : '建立商机', description: customer.name,
     fields: [field('title', '商机名称'), field('domain', '业务板块', 'select', true, [{ value: 'garment', label: '成衣' }, { value: 'fabric', label: '面料' }]), { ...field('amount', '预计金额'), hint: '最多两位小数' }, { ...field('currency', '币种', 'choice', true, withCurrent(CURRENCIES, customer.currency)), strict: true }, field('expectedDate', '预计成交日', 'date'), { ...field('ownerId', '负责人', 'select', true, memberSelectOptions(members, { current: row ? { id: row.ownerId, name: row.owner } : undefined })) },
       // mar21：一个商机可关联多轮开发、报价与多张订单，逐项勾选。
       ...(['development', 'quotation', 'order'] as const).flatMap(kind => pickOptions(kind).filter(o => o.value).map(o => ({ ...field(`${kind}:${o.value}`, `${({ development: '开发案', quotation: '报价', order: '订单' })[kind]} · ${o.label}`, 'checkbox', false) }))), field('note', '说明', 'textarea', false)],
     initialValues: { title: row?.title || '', domain: row?.domain || 'garment', amount: row?.amount || '', currency: row?.currency || customer.currency, expectedDate: row?.expectedDate || '', ownerId: row?.ownerId || (members.some(m => m.id === customer.ownerId) ? customer.ownerId : defaultMemberId(members, session?.user?.id)), ...Object.fromEntries([...(row?.devIds || []).map(id => `development:${id}`), ...(row?.quotationIds || []).map(id => `quotation:${id}`), ...(row?.orderIds || []).map(id => `order:${id}`)].map(k => [k, true])), orderId: row?.orderIds[0] || '', note: row?.note || '' },
-    submit: async v => { const amount = text(v, 'amount'); if (parseMinorUnits(amount) === null) throw new Error(uiText('预计金额须为最多两位小数的非负数')); const picked = (kind: string) => Object.keys(v).filter(k => k.startsWith(kind + ':') && v[k] === true).map(k => k.slice(kind.length + 1)); const receipt = await run({ type: 'crm.opportunity.save', payload: { ...(row ? { id: row.id } : {}), input: { customerId: customer.id, title: text(v, 'title'), domain: text(v, 'domain') as CrmOpportunity['domain'], amount, currency: text(v, 'currency'), expectedDate: text(v, 'expectedDate'), ownerId: text(v, 'ownerId'), note: text(v, 'note'), devIds: picked('development'), quotationIds: picked('quotation'), orderIds: picked('order') } } }); const id = receipt.result.id; if (typeof id === 'string') setPicked(id); } });
-  const reopenSpec = (row: CrmOpportunity): ModuleEditorSpec => ({ title: `重新打开 ${row.title}`, submitLabel: '重新打开', fields: [field('stage', '重开阶段', 'select', true, (['intent', 'sampling', 'quoting'] as const).map(value => ({ value, label: CRM_STAGE_LABEL[value] }))), field('note', '重开原因', 'textarea')], initialValues: { stage: 'quoting', note: '' },
-    submit: v => run({ type: 'crm.opportunity.reopen', payload: { id: row.id, stage: text(v, 'stage') as 'intent' | 'sampling' | 'quoting', note: text(v, 'note') } }) });
-  const stageSpec = (row: CrmOpportunity, stage: CrmStage): ModuleEditorSpec => ({ title: `${row.title} · ${stage === 'lost' ? '标记流失' : `推进到${CRM_STAGE_LABEL[stage]}`}`, submitLabel: stage === 'lost' ? '确认流失' : '确认推进', description: stage === 'won' ? '已关联实际订单，确认后商机结束。' : stage === 'lost' ? '流失后商机结束，原因会保留在阶段记录中。' : '阶段变更会留下记录。',
+    submit: async v => { const amount = text(v, 'amount'); if (parseMinorUnits(amount) === null) throw new Error(uiText('预计金额须为最多两位小数的非负数')); const pickedIds = (kind: string) => Object.keys(v).filter(k => k.startsWith(kind + ':') && v[k] === true).map(k => k.slice(kind.length + 1)); const receipt = await runWithLock({ type: 'crm.opportunity.save', payload: { ...(row ? { id: row.id } : {}), input: { customerId: customer.id, title: text(v, 'title'), domain: text(v, 'domain') as CrmOpportunity['domain'], amount, currency: text(v, 'currency'), expectedDate: text(v, 'expectedDate'), ownerId: text(v, 'ownerId'), note: text(v, 'note'), devIds: pickedIds('development'), quotationIds: pickedIds('quotation'), orderIds: pickedIds('order') } } }, snap); if (!lock.isCurrent(snap.scope, snap.epoch)) return; const id = (receipt as { result?: { id?: unknown } } | undefined)?.result?.id; if (typeof id === 'string') setPicked(id); } });
+  const reopenSpec = (row: CrmOpportunity, snap: LockSnapshot): ModuleEditorSpec => ({ title: `重新打开 ${row.title}`, submitLabel: '重新打开', fields: [field('stage', '重开阶段', 'select', true, (['intent', 'sampling', 'quoting'] as const).map(value => ({ value, label: CRM_STAGE_LABEL[value] }))), field('note', '重开原因', 'textarea')], initialValues: { stage: 'quoting', note: '' },
+    submit: v => runWithLock({ type: 'crm.opportunity.reopen', payload: { id: row.id, stage: text(v, 'stage') as 'intent' | 'sampling' | 'quoting', note: text(v, 'note') } }, snap) });
+  const stageSpec = (row: CrmOpportunity, stage: CrmStage, snap: LockSnapshot): ModuleEditorSpec => ({ title: `${row.title} · ${stage === 'lost' ? '标记流失' : `推进到${CRM_STAGE_LABEL[stage]}`}`, submitLabel: stage === 'lost' ? '确认流失' : '确认推进', description: stage === 'won' ? '已关联实际订单，确认后商机结束。' : stage === 'lost' ? '流失后商机结束，原因会保留在阶段记录中。' : '阶段变更会留下记录。',
     fields: [{ ...field('note', stage === 'lost' ? '流失原因' : '说明', 'textarea', stage === 'lost' || (stage === 'quoting' && !row.quotationIds.length)), ...(stage === 'quoting' && !row.quotationIds.length ? { hint: '未关联报价时须说明报价依据' } : {}) }], initialValues: { note: '' },
-    submit: v => run({ type: 'crm.opportunity.stage', payload: { id: row.id, stage, note: text(v, 'note') } }) });
+    submit: v => runWithLock({ type: 'crm.opportunity.stage', payload: { id: row.id, stage, note: text(v, 'note') } }, snap) });
   const next = (row: CrmOpportunity): CrmStage | null => row.stage === 'intent' ? 'sampling' : row.stage === 'sampling' ? 'quoting' : row.stage === 'quoting' ? 'won' : null;
   const canDev = session ? session.hasPermission('products:write') : true;
   const canQuote = session ? session.hasPermission('quotations:write') : true;
@@ -142,7 +242,7 @@ export function OpportunityPanel({ customer, state, can }: { customer: MistCusto
     return undefined;
   };
   return <Card>
-    <CardHeader title={uiText("商机")} sub={uiText(rows.length ? `${rows.filter(row => OPEN.includes(row.stage)).length} 个进行中` : undefined)} tools={can ? <Button size="sm" icon={Plus} onClick={() => setDialog(editSpec())}>{uiText("新建商机")}</Button> : undefined} />
+    <CardHeader title={uiText("商机")} sub={uiText(rows.length ? `${rows.filter(row => OPEN.includes(row.stage)).length} 个进行中` : undefined)} tools={can ? <Button size="sm" icon={Plus} onClick={() => setDialog(editSpec(undefined, lock.capture()))}>{uiText("新建商机")}</Button> : undefined} />
     {totals.length > 0 && <div style={{ padding: '0 20px 12px' }}><SummaryBar items={totals.map(t => ({ label: ui`进行中 · ${t.currency}`, value: Number.isFinite(t.amount) ? fmt(t.amount, 2) : '—', unit: t.currency, hint: ui`${t.count} 个商机` }))} /></div>}
     {invalidOpen.length > 0 && <div style={{ padding: '0 20px 12px' }}><Banner variant="status" tone="warn" title={ui`${invalidOpen.length} 个进行中商机金额格式无效，未计入合计`}>{invalidOpen.map(row => row.title).join(interfaceLocale() === 'en-US' ? ', ' : '、')}</Banner></div>}
     <DataTable ariaLabel={uiText("客户商机")} rows={rows} rowKey={row => row.id} selectedKey={selected?.id} onRowClick={row => setPicked(row.id)} density="comfy"
@@ -155,7 +255,7 @@ export function OpportunityPanel({ customer, state, can }: { customer: MistCusto
       ]} />
     <Drawer open={!!selected} onClose={() => setPicked(null)} title={selected ? <>{selected.title}</> : uiText('商机')} sub={selected ? <>{customer.name} · {uiText(CRM_STAGE_LABEL[selected.stage])}</> : undefined} size="lg">
       {selected && <OpportunityDetail row={selected} state={state} customer={customer} can={can} canDev={canDev} canQuote={canQuote} busy={saving} next={next(selected)}
-        onEdit={() => setDialog(editSpec(selected))} onStage={stage => setDialog(stageSpec(selected, stage))} onReopen={() => setDialog(reopenSpec(selected))}
+        onEdit={() => setDialog(editSpec(selected, lock.capture()))} onStage={stage => setDialog(stageSpec(selected, stage, lock.capture()))} onReopen={() => setDialog(reopenSpec(selected, lock.capture()))}
         onDevelop={() => go('development/new', undefined, { customerId: customer.id, section: selected.domain })}
         onQuote={() => {
           const approved = approvedVersionFor(selected);

@@ -56,7 +56,7 @@ describe('营销推广工作台', () => {
     const d = document.querySelector('[role="dialog"]')!; expect(d.textContent).toContain('不能直接恢复');
     bridge.current.run.mockRejectedValueOnce(new Error('版本冲突，请重新载入')); await click('确认', d);
     expect(d.textContent).toContain('版本冲突，请重新载入'); await click('确认', d);
-    expect(bridge.current.run).toHaveBeenLastCalledWith({ type: 'market.campaign.status', payload: { id: c.id, status: 'Completed' } });
+    expect(bridge.current.run).toHaveBeenLastCalledWith({ type: 'market.campaign.status', payload: { id: c.id, status: 'Completed' } }, { expectedRevision: 1 });
   });
   it('只读账号可看活动但不能编辑、推进或发送', async () => {
     bridge.permissions = false; const c = state.market.campaigns.find(c => c.name.startsWith('AW27'))!; await mount(c.id);
@@ -545,5 +545,67 @@ describe('营销推广工作台', () => {
       { type: 'market.lookbook.document', payload: { id: b.id } },
       { expectedRevision: 5 },
     );
+  });
+
+  it('W147 Pack A: CampaignWorkbench 状态流转捕获打开时刻 expectedRevision、失败保留原版本重试、0/无版本兼容、consumedRevision 防重放与 A->B->C 无死锁', async () => {
+    const c = state.market.campaigns.find(x => x.name.startsWith('AW27'))!;
+    c.status = 'Draft';
+    bridge.current.workspace = { id: 'ws-c-1', revision: 4 };
+    await mount(c.id, 'campaigns');
+
+    // 1) 打开时刻锁定 4，期间后台推进到 9，仍发 4；失败保留弹窗与重试
+    await click('开始活动');
+    const d1 = document.querySelector('[role="dialog"]')!;
+    bridge.current.workspace = { id: 'ws-c-1', revision: 9 };
+    await act(async () => root!.render(<Nav.Provider value={{ route: { view: 'marketing', id: c.id, section: 'campaigns' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><MARKET_PAGES.marketing /></Nav.Provider>));
+    bridge.current.run.mockRejectedValueOnce(new Error('暂时网络错误'));
+    await click('确认', d1);
+    expect(d1.textContent).toContain('暂时网络错误');
+    expect(bridge.current.run).toHaveBeenLastCalledWith({ type: 'market.campaign.status', payload: { id: c.id, status: 'Active' } }, { expectedRevision: 4 });
+
+    // 重试仍发 4，回执无 revision -> consumedRevision = 4
+    bridge.current.run.mockResolvedValueOnce({ result: { id: c.id } });
+    await click('确认', d1);
+    expect(bridge.current.run).toHaveBeenLastCalledWith({ type: 'market.campaign.status', payload: { id: c.id, status: 'Active' } }, { expectedRevision: 4 });
+
+    // 2) revision 倒退回 4（<= consumed）省略 expectedRevision（单参调用）
+    bridge.current.workspace = { id: 'ws-c-1', revision: 4 };
+    await act(async () => root!.render(<Nav.Provider value={{ route: { view: 'marketing', id: c.id, section: 'campaigns' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><MARKET_PAGES.marketing /></Nav.Provider>));
+    await click('开始活动');
+    const d2 = document.querySelector('[role="dialog"]')!;
+    bridge.current.run.mockResolvedValueOnce({ revision: 12, result: { id: c.id } });
+    await click('确认', d2);
+    expect(bridge.current.run.mock.calls.at(-1)).toEqual([{ type: 'market.campaign.status', payload: { id: c.id, status: 'Active' } }]);
+
+    // 3) 0 边界与单调推进 + A -> B -> C 切作用域清理
+    bridge.current.workspace = { id: 'ws-c-2', revision: 0 };
+    await act(async () => root!.render(<Nav.Provider value={{ route: { view: 'marketing', id: c.id, section: 'campaigns' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><MARKET_PAGES.marketing /></Nav.Provider>));
+    await click('开始活动');
+    const d3 = document.querySelector('[role="dialog"]')!;
+    bridge.current.run.mockResolvedValueOnce({ revision: 2, result: { id: c.id } });
+    await click('确认', d3);
+    expect(bridge.current.run).toHaveBeenLastCalledWith({ type: 'market.campaign.status', payload: { id: c.id, status: 'Active' } }, { expectedRevision: 0 });
+
+    // 切到 C，再确认无旧弹窗且以 C 的 revision 正常提交
+    let resolveStale!: (v: unknown) => void;
+    bridge.current.run.mockImplementationOnce(() => new Promise(res => { resolveStale = res; }));
+    await click('开始活动');
+    await click('确认', document.querySelector('[role="dialog"]')!);
+    bridge.current.workspace = { id: 'ws-c-3', revision: 7 };
+    await act(async () => root!.render(<Nav.Provider value={{ route: { view: 'marketing', id: c.id, section: 'campaigns' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><MARKET_PAGES.marketing /></Nav.Provider>));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await act(async () => { resolveStale({ revision: 99, result: { id: c.id } }); });
+    await click('开始活动');
+    bridge.current.run.mockResolvedValueOnce({ revision: 8, result: { id: c.id } });
+    await click('确认', document.querySelector('[role="dialog"]')!);
+    expect(bridge.current.run).toHaveBeenLastCalledWith({ type: 'market.campaign.status', payload: { id: c.id, status: 'Active' } }, { expectedRevision: 7 });
+
+    // 无 revision 旧 mock 保持单参调用
+    bridge.current.workspace = { id: 'ws-c-legacy' };
+    await act(async () => root!.render(<Nav.Provider value={{ route: { view: 'marketing', id: c.id, section: 'campaigns' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><MARKET_PAGES.marketing /></Nav.Provider>));
+    await click('开始活动');
+    bridge.current.run.mockResolvedValueOnce({ result: { id: c.id } });
+    await click('确认', document.querySelector('[role="dialog"]')!);
+    expect(bridge.current.run.mock.calls.at(-1)).toEqual([{ type: 'market.campaign.status', payload: { id: c.id, status: 'Active' } }]);
   });
 });

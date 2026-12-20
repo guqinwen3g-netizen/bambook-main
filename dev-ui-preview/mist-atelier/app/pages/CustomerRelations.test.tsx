@@ -6,7 +6,7 @@ import {MistRoot,ToastProvider} from '../../../../components/mist';
 import {createMistState,type MistState} from '../../../../server/src/shared/mistWorkspace';
 import type {CrmOpportunity} from '../../../../server/src/shared/mistCrm';
 import {Nav} from '../nav';
-const store=vi.hoisted(()=>({state:null as MistState|null,loading:false,error:'',saving:false,pending:null,run:vi.fn(),refresh:vi.fn(),uploadFile:vi.fn(),downloadFile:vi.fn()}));
+const store=vi.hoisted(()=>({state:null as MistState|null,workspace:undefined as {id:string;revision?:number}|undefined,loading:false,error:'',saving:false,pending:null,run:vi.fn(),refresh:vi.fn(),uploadFile:vi.fn(),downloadFile:vi.fn()}));
 vi.mock('../runtime/workspace',()=>({useMistWorkspace:()=>store}));
 import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../services/interfaceLanguage';
 import {CustomerMailPanel,FollowUpPanel,OpportunityPanel,openOpportunityTotals} from './CustomerRelations';
@@ -16,7 +16,7 @@ const ctx={id:()=>'id-'+(++n),now:'2026-10-14T02:00:00Z',actorName:'顾言'} as 
 const wrap=(node:React.ReactNode)=>act(()=>root.render(<MistRoot><ToastProvider><Nav.Provider value={{route:{view:'crm'},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}>{node}</Nav.Provider></ToastProvider></MistRoot>));
 const button=(label:string)=>[...document.querySelectorAll('button')].find(b=>b.textContent?.trim()===label) as HTMLButtonElement|undefined;
 const opp=(id:string,patch:Partial<CrmOpportunity>):CrmOpportunity=>({id,customerId:store.state!.customers[0].id,title:'商机 '+id,domain:'garment',stage:'intent',amount:'100.50',currency:'USD',expectedDate:'2026-12-01',owner:'顾言',note:'',lossReason:'',devIds:[],quotationIds:[],orderIds:[],history:[{at:'2026-10-01T00:00:00Z',actor:'顾言',from:null,to:'intent',note:'建立商机'}],createdAt:'2026-10-01T00:00:00Z',updatedAt:'2026-10-01T00:00:00Z',...patch});
-beforeEach(()=>{store.state=createMistState(ctx,'demo');store.state.crm.opportunities=[];store.state.crm.followUps=[];store.run.mockReset();store.run.mockResolvedValue({result:{id:'x'}});go.mockReset();host=document.createElement('div');document.body.append(host);root=createRoot(host);});
+beforeEach(()=>{store.state=createMistState(ctx,'demo');store.workspace=undefined;store.state.crm.opportunities=[];store.state.crm.followUps=[];store.run.mockReset();store.run.mockResolvedValue({result:{id:'x'}});go.mockReset();host=document.createElement('div');document.body.append(host);root=createRoot(host);});
 afterEach(()=>{act(()=>root.unmount());host.remove();});
 
 it('totals open opportunities per currency without mixing currencies or closed deals',()=>{
@@ -218,4 +218,104 @@ it('W123-S10: rejects >2 decimal, negative, signed, and >12-digit amounts strict
   } finally {
     s.members = prevMembers;
   }
+});
+
+it('W147 Pack A: FollowUpPanel 与 OpportunityPanel 捕获打开时刻 expectedRevision、失败重试、0/无版本兼容、consumedRevision 防重放与 A->B->C 切换清理', async () => {
+  const s = store.state!;
+  s.members = [{ userId: 'u1', name: '顾言' } as any];
+  const custA = { ...s.customers[0], id: 'cust-a', ownerId: 'u1' };
+  const custB = { ...s.customers[0], id: 'cust-b', name: 'B客户', ownerId: 'u1' };
+  const custC = { ...s.customers[0], id: 'cust-c', name: 'C客户', ownerId: 'u1' };
+  s.crm.followUps = [{
+    id: 'fu-1', customerId: custA.id, method: 'call', content: '首次沟通',
+    at: '2026-10-14T02:00:00Z', nextDate: '', nextTaskId: '', link: null, actor: '顾言', createdAt: '2026-10-14T02:00:00Z',
+  }];
+  s.crm.opportunities = [
+    opp('opp-1', { customerId: custA.id, title: '主商机', stage: 'intent', ownerId: 'u1' }),
+    opp('opp-lost', { customerId: custA.id, title: '流失商机', stage: 'lost', lossReason: '暂缓', ownerId: 'u1' }),
+  ];
+
+  const fillText = async (scope: Element, label: string, val: string) => {
+    const el = scope.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[aria-label="${label}"]`)!;
+    const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(el, val);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+
+  // FollowUpPanel: 打开时刻锁 0 -> 后台推进到 5 -> 失败保留原版本 0 重试 -> 无 revision 回执触发 consumedRevision
+  store.workspace = { id: 'ws-crm-1', revision: 0 };
+  wrap(<FollowUpPanel customer={custA} state={s} can />);
+  await act(async () => button('记录跟进')!.click());
+  const fuDialog = [...document.querySelectorAll('[role="dialog"]')].at(-1)!;
+  store.workspace = { id: 'ws-crm-1', revision: 5 };
+  wrap(<FollowUpPanel customer={custA} state={s} can />);
+  await fillText(fuDialog, '跟进内容', '锁定测试内容');
+  store.run.mockRejectedValueOnce(new Error('网络抖动'));
+  await act(async () => button('保存跟进', )!.click());
+  expect(fuDialog.textContent).toContain('网络抖动');
+  expect(store.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'crm.followUp.save' }), { expectedRevision: 0 });
+  store.run.mockResolvedValueOnce({ result: { id: 'fu-new' } });
+  await act(async () => button('保存跟进')!.click());
+  expect(store.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'crm.followUp.save' }), { expectedRevision: 0 });
+
+  // 作废跟进记录：当前 renderedRevision=5 (> consumed 0)，锁 5
+  await act(async () => button('作废')!.click());
+  const voidDialog = [...document.querySelectorAll('[role="dialog"]')].at(-1)!;
+  await fillText(voidDialog, '作废原因', '重复录入');
+  store.run.mockResolvedValueOnce({ revision: 6, result: { id: 'fu-1' } });
+  await act(async () => [...voidDialog.querySelectorAll('button')].find(b => b.textContent?.trim() === '作废')!.click());
+  expect(store.run).toHaveBeenLastCalledWith({ type: 'crm.followUp.void', payload: { id: 'fu-1', reason: '重复录入' } }, { expectedRevision: 5 });
+
+  // OpportunityPanel: 新建 / 推进 / 重开 锁定 + A->B->C 切换清理
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  store.workspace = { id: 'ws-crm-2', revision: 3 };
+  wrap(<OpportunityPanel customer={custA} state={s} can />);
+  await act(async () => button('新建商机')!.click());
+  const oppCreate = [...document.querySelectorAll('[role="dialog"]')].at(-1)!;
+  store.workspace = { id: 'ws-crm-2', revision: 8 };
+  wrap(<OpportunityPanel customer={custA} state={s} can />);
+  await fillText(oppCreate, '商机名称', '锁测试商机');
+  await fillText(oppCreate, '预计金额', '100.00');
+  await fillText(oppCreate, '预计成交日', '2026-12-31');
+  store.run.mockResolvedValueOnce({ result: { id: 'opp-created' } });
+  await act(async () => button('建立商机')!.click());
+  expect(store.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'crm.opportunity.save' }), { expectedRevision: 3 });
+
+  // 推进商机：打开时 8 -> 后台推到 12 -> 仍发 8
+  await act(async () => { [...host.querySelectorAll('*')].find(el => el.textContent === '主商机')?.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+  await act(async () => button('推进到打样')!.click());
+  store.workspace = { id: 'ws-crm-2', revision: 12 };
+  wrap(<OpportunityPanel customer={custA} state={s} can />);
+  store.run.mockResolvedValueOnce({ revision: 13, result: { id: 'opp-1' } });
+  await act(async () => button('确认推进')!.click());
+  expect(store.run).toHaveBeenLastCalledWith({ type: 'crm.opportunity.stage', payload: { id: 'opp-1', stage: 'sampling', note: '' } }, { expectedRevision: 8 });
+
+  // 重开商机：使用单调 ack 13（即使 prop 仍为 12）
+  await act(async () => { [...host.querySelectorAll('*')].find(el => el.textContent === '流失商机')?.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+  await act(async () => button('重新打开')!.click());
+  const reopenDialog = [...document.querySelectorAll('[role="dialog"]')].at(-1)!;
+  await fillText(reopenDialog, '重开原因', '客户重启');
+  store.run.mockResolvedValueOnce({ revision: 14, result: { id: 'opp-lost' } });
+  await act(async () => [...reopenDialog.querySelectorAll('button')].find(b => b.textContent?.trim() === '重新打开')!.click());
+  expect(store.run).toHaveBeenLastCalledWith({ type: 'crm.opportunity.reopen', payload: { id: 'opp-lost', stage: 'quoting', note: '客户重启' } }, { expectedRevision: 13 });
+
+  // A -> B -> C 切作用域清理：无旧弹窗、无死锁，C 使用自身 revision
+  await act(async () => button('新建商机')!.click());
+  expect(document.querySelectorAll('[role="dialog"]').length).toBeGreaterThan(0);
+  store.workspace = { id: 'ws-crm-b', revision: 1 };
+  wrap(<OpportunityPanel customer={custB} state={s} can />);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  store.workspace = { id: 'ws-crm-c', revision: 0 };
+  wrap(<OpportunityPanel customer={custC} state={s} can />);
+  await act(async () => button('新建商机')!.click());
+  const cDialog = [...document.querySelectorAll('[role="dialog"]')].at(-1)!;
+  await fillText(cDialog, '商机名称', 'C客户商机');
+  await fillText(cDialog, '预计金额', '50.00');
+  await fillText(cDialog, '预计成交日', '2026-12-31');
+  store.run.mockResolvedValueOnce({ revision: 1, result: { id: 'opp-c' } });
+  await act(async () => button('建立商机')!.click());
+  expect(store.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'crm.opportunity.save' }), { expectedRevision: 0 });
 });

@@ -99,3 +99,52 @@ it('W92-S7: guards generate against double-clicks and workspace saving/pending, 
  render('c-ok');
  expect((getByRole(host,'button',{name:'生成对账单',exact:true}) as HTMLButtonElement).disabled).toBe(true);
 });
+
+it('W147 Pack A: CustomerStatementCard 携带 expectedRevision、0 边界、consumedRevision 防重放、单调推进与 A->B->C 无死锁',async()=>{
+ const state=createMistState({id:()=>'',now:'2026-11-13T12:00:00Z',actorName:'Finance'},'empty') as any;
+ state.settings.companyProfile={legalName:'雾织贸易'};
+ state.customers=[{id:'c-ok',name:'正常客户'}];
+ state.orders=[{id:'o-ok',code:'SO-OK',customerId:'c-ok',customer:'正常客户',currency:'USD',state:'生产中',governance:{status:'approved'}}];
+ state.invoices=[{id:'i-ok',code:'CI-OK',orderId:'o-ok',customerId:'c-ok',currency:'USD',amount:100,open:100,issuedAt:'2026-11-01',due:'2026-12-01'}];
+ bridge.canWrite=true;
+ const run=vi.fn();
+ // 1) revision === 0 -> expectedRevision: 0，失败后重试仍发 0
+ bridge.value={...bridge.value,workspace:{id:'ws-s-1',revision:0},state,run,saving:false,pending:null};
+ render('c-ok');
+ run.mockRejectedValueOnce(new Error('生成失败'));
+ await act(async()=>getByRole(host,'button',{name:'生成对账单',exact:true}).click());
+ expect(run).toHaveBeenLastCalledWith({type:'finance.statement.generate',payload:{customerId:'c-ok'}},{expectedRevision:0});
+ // 成功后回执无 revision -> consumedRevision=0
+ run.mockResolvedValueOnce({result:{id:'st-1'}});
+ await act(async()=>getByRole(host,'button',{name:'生成对账单',exact:true}).click());
+ expect(run).toHaveBeenLastCalledWith({type:'finance.statement.generate',payload:{customerId:'c-ok'}},{expectedRevision:0});
+ // prop 仍停留在 0 -> 省略 expectedRevision（单参调用）
+ run.mockResolvedValueOnce({revision:5,result:{id:'st-2'}});
+ await act(async()=>getByRole(host,'button',{name:'生成对账单',exact:true}).click());
+ expect(run.mock.calls.at(-1)).toEqual([{type:'finance.statement.generate',payload:{customerId:'c-ok'}}]);
+ // prop 滞后于 ack 5（仍为 2） -> 单调发 5
+ bridge.value={...bridge.value,workspace:{id:'ws-s-1',revision:2},state,run,saving:false,pending:null};
+ render('c-ok');
+ run.mockResolvedValueOnce({revision:6,result:{id:'st-3'}});
+ await act(async()=>getByRole(host,'button',{name:'生成对账单',exact:true}).click());
+ expect(run).toHaveBeenLastCalledWith({type:'finance.statement.generate',payload:{customerId:'c-ok'}},{expectedRevision:5});
+ // 2) A -> B -> C 切作用域期间旧请求未决，不得死锁 C
+ let finishStale!:(v:unknown)=>void;
+ run.mockImplementationOnce(()=>new Promise(r=>{finishStale=r;}));
+ await act(async()=>getByRole(host,'button',{name:'生成对账单',exact:true}).click());
+ bridge.value={...bridge.value,workspace:{id:'ws-s-2',revision:1},state,run,saving:false,pending:null};
+ render('c-ok');
+ expect((getByRole(host,'button',{name:'生成对账单',exact:true}) as HTMLButtonElement).disabled).toBe(false);
+ await act(async()=>finishStale({revision:99,result:{id:'stale'}}));
+ bridge.value={...bridge.value,workspace:{id:'ws-s-3',revision:3},state,run,saving:false,pending:null};
+ render('c-ok');
+ run.mockResolvedValueOnce({revision:4,result:{id:'st-c'}});
+ await act(async()=>getByRole(host,'button',{name:'生成对账单',exact:true}).click());
+ expect(run).toHaveBeenLastCalledWith({type:'finance.statement.generate',payload:{customerId:'c-ok'}},{expectedRevision:3});
+ // 3) 无 revision 旧 mock -> 单参调用
+ bridge.value={...bridge.value,workspace:{id:'ws-s-legacy'},state,run,saving:false,pending:null};
+ render('c-ok');
+ run.mockResolvedValueOnce({result:{id:'st-leg'}});
+ await act(async()=>getByRole(host,'button',{name:'生成对账单',exact:true}).click());
+ expect(run.mock.calls.at(-1)).toEqual([{type:'finance.statement.generate',payload:{customerId:'c-ok'}}]);
+});

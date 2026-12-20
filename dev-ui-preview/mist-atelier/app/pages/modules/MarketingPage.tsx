@@ -17,6 +17,76 @@ import { ActionBar, DetailBlock, DetailBody, ListDetail } from './pageKit';
 import { FailureNotice } from '../../runtime/FailureNotice';
 
 const PAGE_SIZE = 20;
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+type LockSnapshot = { scope: string; epoch: number; expectedRevision: number | undefined };
+function useRevisionLock(scopeKey: string, renderedRevision: number | undefined, onScopeChange?: () => void) {
+  const [, bump] = React.useState(0);
+  const mountedRef = React.useRef(true);
+  const activeScopeRef = React.useRef(scopeKey);
+  const prevScopeRef = React.useRef(scopeKey);
+  const scopeEpochRef = React.useRef(0);
+  const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  const ackRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const onScopeChangeRef = React.useRef(onScopeChange);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  React.useLayoutEffect(() => {
+    onScopeChangeRef.current = onScopeChange;
+  });
+  React.useLayoutEffect(() => {
+    if (prevScopeRef.current !== scopeKey) {
+      prevScopeRef.current = scopeKey;
+      activeScopeRef.current = scopeKey;
+      scopeEpochRef.current += 1;
+      ackRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+      renderedRevisionRef.current = renderedRevision;
+      onScopeChangeRef.current?.();
+      return;
+    }
+    renderedRevisionRef.current = renderedRevision;
+    if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+  }, [scopeKey, renderedRevision]);
+  const isCurrent = (boundScope: string, capturedEpoch: number) =>
+    mountedRef.current && activeScopeRef.current === boundScope && scopeEpochRef.current === capturedEpoch;
+  const resolveRevision = (liveInput: number | undefined): number | undefined => {
+    const live = validRevision(liveInput);
+    const consumed = consumedRevisionRef.current;
+    const activeConsumed = consumed !== undefined && live !== undefined && live > consumed ? undefined : consumed;
+    const ack = ackRevisionRef.current;
+    const candidate = live !== undefined && ack !== undefined ? Math.max(live, ack) : (ack ?? live);
+    if (activeConsumed !== undefined && candidate !== undefined && candidate <= activeConsumed) return undefined;
+    return candidate;
+  };
+  const capture = (): LockSnapshot => ({
+    scope: activeScopeRef.current,
+    epoch: scopeEpochRef.current,
+    expectedRevision: resolveRevision(renderedRevisionRef.current),
+  });
+  const recordReceipt = (sentRevision: number | undefined, receipt: unknown, boundScope: string, capturedEpoch: number) => {
+    if (!isCurrent(boundScope, capturedEpoch)) return;
+    const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
+    let changed = false;
+    if (nextRev !== undefined) {
+      const prevAck = ackRevisionRef.current;
+      const effective = prevAck !== undefined && prevAck > nextRev ? prevAck : nextRev;
+      if (ackRevisionRef.current !== effective) { ackRevisionRef.current = effective; changed = true; }
+      if (consumedRevisionRef.current !== undefined && effective > consumedRevisionRef.current) { consumedRevisionRef.current = undefined; changed = true; }
+    } else if (sentRevision !== undefined) {
+      const nextConsumed = consumedRevisionRef.current !== undefined ? Math.max(consumedRevisionRef.current, sentRevision) : sentRevision;
+      if (consumedRevisionRef.current !== nextConsumed) { consumedRevisionRef.current = nextConsumed; changed = true; }
+      if (ackRevisionRef.current !== undefined && ackRevisionRef.current <= nextConsumed) { ackRevisionRef.current = undefined; changed = true; }
+    }
+    if (changed) bump(n => n + 1);
+  };
+  return { isCurrent, capture, recordReceipt };
+}
 export const CAMPAIGN_STATUS: Record<MarketCampaign['status'], { label: string; tone: Tone }> = {
   Draft: { label: '策划中', tone: 'neutral' }, Active: { label: '进行中', tone: 'accent' }, Paused: { label: '已暂停', tone: 'warn' }, Completed: { label: '已完成', tone: 'ok' }, Cancelled: { label: '已取消', tone: 'neutral' },
 };
@@ -56,6 +126,20 @@ export function CampaignWorkbench({ tabs, input, onEdit, products, attachments, 
   }).sort((a, b) => campaignReminder(b, leads, day).overdue - campaignReminder(a, leads, day).overdue || a.endDate.localeCompare(b.endDate));
   const [page, setPage] = React.useState(1);
   const scopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${w.workspace?.id ?? ''}`;
+  const renderedRevision = validRevision(w.workspace?.revision);
+  const liveWorkRef = React.useRef(w);
+  React.useLayoutEffect(() => { liveWorkRef.current = w; }, [w]);
+  const lock = useRevisionLock(scopeKey, renderedRevision, () => { setDialog(null); });
+  const runWithLock = async (command: Parameters<typeof w.run>[0], snap: LockSnapshot) => {
+    if (!lock.isCurrent(snap.scope, snap.epoch)) throw new Error('当前上下文已切换，请重新操作');
+    const runFn = liveWorkRef.current.run;
+    const receipt = snap.expectedRevision !== undefined
+      ? await runFn(command, { expectedRevision: snap.expectedRevision })
+      : await runFn(command);
+    if (!lock.isCurrent(snap.scope, snap.epoch)) return undefined;
+    lock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
+    return receipt;
+  };
   const pages = Math.max(1, Math.ceil(shown.length / PAGE_SIZE));
   const pageFilterKey = JSON.stringify([scopeKey, query, stage, reminder]);
   const prevPageFilterKeyRef = React.useRef(pageFilterKey);
@@ -83,8 +167,9 @@ export function CampaignWorkbench({ tabs, input, onEdit, products, attachments, 
   );
   const transition = (c: MarketCampaign, next: MarketCampaign['status']) => {
     if (!can || busy || !CAMPAIGN_NEXT[c.status].includes(next)) return;
+    const snap = lock.capture();
     setDialog({ title: `${uiText(transitionText(c.status, next))} · ${c.name}`, submitLabel: '确认', description: next === 'Completed' || next === 'Cancelled' ? '这是活动记录的终态，不能直接恢复。线索与客户业务仍保留；本操作不发送邮件或代表外部推广已执行。' : '只更新本公司的活动状态，不发送邮件或启动外部推广。',
-      initialValues: {}, fields: [], submit: () => w.run({ type: 'market.campaign.status', payload: { id: c.id, status: next } }) });
+      initialValues: {}, fields: [], submit: () => runWithLock({ type: 'market.campaign.status', payload: { id: c.id, status: next } }, snap) });
   };
   const columns: Column<MarketCampaign>[] = [
     { key: 'name', header: '活动 / 负责人', width: 'minmax(180px,1.4fr)', render: c => <ObjectCell name={c.name} meta={<><Mono>{c.code}</Mono> · {c.owner}</>} /> },

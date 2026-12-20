@@ -35,6 +35,76 @@ const CUSTOMER_TABS = ['overview', 'quotes', 'orders', 'shipments', 'dev', 'foll
 const QUOTE_TONE: Record<ReturnType<typeof quotationStage>, Tone> = { draft: 'neutral', pending: 'warn', sent: 'accent', accepted: 'ok', closed: 'neutral', converted: 'ok' };
 const SHIPMENT_STATE_LABEL: Record<string, { label: string; tone: Tone }> = { preparing: { label: '备货中', tone: 'neutral' }, ready: { label: '已备妥', tone: 'accent' }, departed: { label: '已出运', tone: 'ok' } };
 const PAGE_SIZE = 20;
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+type LockSnapshot = { scope: string; epoch: number; expectedRevision: number | undefined };
+function useRevisionLock(scopeKey: string, renderedRevision: number | undefined, onScopeChange?: () => void) {
+  const [, bump] = React.useState(0);
+  const mountedRef = React.useRef(true);
+  const activeScopeRef = React.useRef(scopeKey);
+  const prevScopeRef = React.useRef(scopeKey);
+  const scopeEpochRef = React.useRef(0);
+  const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  const ackRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const onScopeChangeRef = React.useRef(onScopeChange);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  React.useLayoutEffect(() => {
+    onScopeChangeRef.current = onScopeChange;
+  });
+  React.useLayoutEffect(() => {
+    if (prevScopeRef.current !== scopeKey) {
+      prevScopeRef.current = scopeKey;
+      activeScopeRef.current = scopeKey;
+      scopeEpochRef.current += 1;
+      ackRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+      renderedRevisionRef.current = renderedRevision;
+      onScopeChangeRef.current?.();
+      return;
+    }
+    renderedRevisionRef.current = renderedRevision;
+    if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+  }, [scopeKey, renderedRevision]);
+  const isCurrent = (boundScope: string, capturedEpoch: number) =>
+    mountedRef.current && activeScopeRef.current === boundScope && scopeEpochRef.current === capturedEpoch;
+  const resolveRevision = (liveInput: number | undefined): number | undefined => {
+    const live = validRevision(liveInput);
+    const consumed = consumedRevisionRef.current;
+    const activeConsumed = consumed !== undefined && live !== undefined && live > consumed ? undefined : consumed;
+    const ack = ackRevisionRef.current;
+    const candidate = live !== undefined && ack !== undefined ? Math.max(live, ack) : (ack ?? live);
+    if (activeConsumed !== undefined && candidate !== undefined && candidate <= activeConsumed) return undefined;
+    return candidate;
+  };
+  const capture = (): LockSnapshot => ({
+    scope: activeScopeRef.current,
+    epoch: scopeEpochRef.current,
+    expectedRevision: resolveRevision(renderedRevisionRef.current),
+  });
+  const recordReceipt = (sentRevision: number | undefined, receipt: unknown, boundScope: string, capturedEpoch: number) => {
+    if (!isCurrent(boundScope, capturedEpoch)) return;
+    const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
+    let changed = false;
+    if (nextRev !== undefined) {
+      const prevAck = ackRevisionRef.current;
+      const effective = prevAck !== undefined && prevAck > nextRev ? prevAck : nextRev;
+      if (ackRevisionRef.current !== effective) { ackRevisionRef.current = effective; changed = true; }
+      if (consumedRevisionRef.current !== undefined && effective > consumedRevisionRef.current) { consumedRevisionRef.current = undefined; changed = true; }
+    } else if (sentRevision !== undefined) {
+      const nextConsumed = consumedRevisionRef.current !== undefined ? Math.max(consumedRevisionRef.current, sentRevision) : sentRevision;
+      if (consumedRevisionRef.current !== nextConsumed) { consumedRevisionRef.current = nextConsumed; changed = true; }
+      if (ackRevisionRef.current !== undefined && ackRevisionRef.current <= nextConsumed) { ackRevisionRef.current = undefined; changed = true; }
+    }
+    if (changed) bump(n => n + 1);
+  };
+  return { isCurrent, capture, recordReceipt };
+}
 function useTablePagination(rowCount: number, pageFilterKey: string) {
   const [page, setPage] = React.useState(1);
   const pages = Math.max(1, Math.ceil(rowCount / PAGE_SIZE));
@@ -85,14 +155,15 @@ export function CustomerPage() {
   const requestedId = route.id ?? route.customerId;
   const customer = requestedId ? state?.customers.find(item => item.id === requestedId) : undefined;
   const [tab, setTab] = React.useState('overview');
-  const [creating, setCreating] = React.useState(false);
+  const [createSpec, setCreateSpec] = React.useState<ModuleEditorSpec | null>(null);
+  const creating = createSpec !== null;
   const canChangeOwner = session.localMode || session.hasPermission('relations:admin');
   const canGrade = session.hasPermission(CUSTOMER_GRADE_SCOPE), canCredit = session.hasPermission(CUSTOMER_CREDIT_SCOPE);
   const canCreate = session.hasPermission('relations:write'), canDevelop=session.hasPermission('products:write')&&session.canAccessView(View.Development), canQuote=session.hasPermission('quotations:write')&&session.canAccessView(View.Quotations), canOrder=session.hasPermission('orders:write')&&session.canAccessView(View.Orders), canShipments=session.hasPermission('shipments:read')&&session.canAccessView(View.Shipments), canMail=session.hasPermission('emails:write');
   const [followUpSignal, setFollowUpSignal] = React.useState(0);
   const manageableCustomers = workspace?.access?.manageableCustomerIds;
   const canMaintainCustomer = canCreate && (manageableCustomers ? !!customer && manageableCustomers.includes(customer.id) : !!session.localMode || canChangeOwner || customer?.ownerId === session.user?.id);
-  React.useEffect(()=>{if(!canCreate)setCreating(false);if(!canMaintainCustomer){setEdit(null);setDeleteContact(false);}},[canCreate,canMaintainCustomer]);
+  React.useEffect(()=>{if(!canCreate)setCreateSpec(null);if(!canMaintainCustomer){setEdit(null);setDeleteContact(false);}},[canCreate,canMaintainCustomer]);
   const [contact, setContact] = React.useState<CustomerContactDraft | null>(null);
   const [contactOrigin, setContactOrigin] = React.useState<string | null>(null);
   const [contactInitialSnapshot, setContactInitialSnapshot] = React.useState<string | null>(null);
@@ -120,8 +191,27 @@ export function CustomerPage() {
   const showFailure = (message: string) => { if (message === failure) localFailure.current?.scrollIntoView?.({ block: 'nearest' }); setFailure(message); };
   const routeScope = useRouteScope();
   const actionScope = JSON.stringify([session.sessionKey, session.user?.id, workspace?.id, customer?.id]);
-  const activeScope = React.useRef(actionScope); activeScope.current = actionScope;
-  const live = React.useRef({ state, workspace, pending }); live.current = { state, workspace, pending };
+  const activeScope = React.useRef(actionScope);
+  const live = React.useRef({ state, workspace, pending, run, dismissError, go });
+  React.useLayoutEffect(() => {
+    activeScope.current = actionScope;
+    live.current = { state, workspace, pending, run, dismissError, go };
+  }, [actionScope, state, workspace, pending, run, dismissError, go]);
+  const lock = useRevisionLock(actionScope, validRevision(workspace?.revision), () => {
+    setCreateSpec(null);
+    busyRef.current = false;
+    setBusy(false);
+  });
+  const runWithLock = async (command: MistCommand, snap: LockSnapshot) => {
+    if (!lock.isCurrent(snap.scope, snap.epoch)) throw new Error('当前上下文已切换，请重新操作');
+    const runFn = live.current.run;
+    const receipt = snap.expectedRevision !== undefined
+      ? await runFn(command, { expectedRevision: snap.expectedRevision })
+      : await runFn(command);
+    if (!lock.isCurrent(snap.scope, snap.epoch)) return undefined;
+    lock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
+    return receipt;
+  };
   React.useEffect(() => { const position=route.sourcePosition;const saved=position?.view==='crm'&&position.scope===actionScope&&position.customerId===customer?.id&&CUSTOMER_TABS.includes(position.tab)?position.tab:undefined;setTab(saved||(route.section&&CUSTOMER_TABS.includes(route.section)?route.section:'overview')); setContact(null); setContactOrigin(null); setContactInitialSnapshot(null); setEdit(null); setEditCreditLimit(''); setEditOrigin(null); setEditInitialSnapshot(null); setDeleteContact(false); busyRef.current = false; setBusy(false); setFailure(''); }, [customer?.id, route.section, route.sourcePosition, actionScope]);
   const selectTab = (next:string) => { setTab(next); if(customer&&(requestedId||state?.customers.length===1))rememberMistSource(route,{view:'crm',scope:actionScope,customerId:customer.id,tab:next}); };
   const orders = (state?.orders ?? []).filter(item => item.customerId === customer?.id);
@@ -155,19 +245,26 @@ export function CustomerPage() {
   const execute = async (command: MistCommand, done: () => void, expectedRevision: number, onError?: () => void) => {
     if (busyRef.current || busy || live.current.pending) { onError?.(); return; }
     const bound = actionScope, available = () => routeScope.isCurrent() && activeScope.current === bound;
+    const snap = lock.capture();
     busyRef.current = true;
     setBusy(true); setFailure('');
-    try { await run(command, { expectedRevision }); if (available()) done(); }
+    try {
+      const receipt = await live.current.run(command, { expectedRevision });
+      if (lock.isCurrent(snap.scope, snap.epoch)) {
+        lock.recordReceipt(expectedRevision, receipt, snap.scope, snap.epoch);
+      }
+      if (available()) done();
+    }
     catch (problem) { if (available()) {
       onError?.();
       const message = problem instanceof Error ? problem.message : '操作失败，请重试'; showFailure(message);
       // Only the live modal owns this confirmed failure. Unknown results keep their original recovery notice.
-      if (!(problem as { mistPendingCommand?: unknown })?.mistPendingCommand) dismissError?.(message); // The provider checks its synchronous durable intent; rendered pending can lag a rejection.
+      if (!(problem as { mistPendingCommand?: unknown })?.mistPendingCommand) live.current.dismissError?.(message); // The provider checks its synchronous durable intent; rendered pending can lag a rejection.
     } } finally { if (available()) { busyRef.current = false; setBusy(false); } }
   };
   const checkedWorkspace = () => {
     const current = live.current.workspace;
-    if (!current || !Number.isSafeInteger(current.revision)) { showFailure('公司资料尚未读取，请重试。'); return null; }
+    if (!current || validRevision(current.revision) === undefined) { showFailure('公司资料尚未读取，请重试。'); return null; }
     return current;
   };
   const checkedContact = () => {
@@ -217,7 +314,7 @@ export function CustomerPage() {
     contactUnsaved.release();
     await execute({ type: 'market.contact.delete', payload: { kind:'customer',parentId:customer.id,id:contact.id } }, () => { if (!wasDirty) contactUnsaved.restore(); setDeleteContact(false); setContact(null); setContactOrigin(null); setContactInitialSnapshot(null); toast('联系人已删除'); }, current.revision, () => { contactUnsaved.restore(); });
   };
-  const createSpec:ModuleEditorSpec={
+  const buildCreateSpec = (snap: LockSnapshot): ModuleEditorSpec => ({
     title:'新建客户',submitLabel:'创建客户档案',
     initialValues:{name:'',code:'',country:'',city:'',industry:'',ownerId:defaultMemberId(members,session.user?.id),grade:'',currency:state?.settings.companyProfile?.defaultCurrency||'USD',terms:'',incoterm:'',categories:'',since:'',creditLimit:canCredit?'':0},
     fields:[
@@ -233,21 +330,23 @@ export function CustomerPage() {
       const rawCredit=value('creditLimit').trim();
       const creditLimit=canCredit?(rawCredit===''?Number.NaN:Number(rawCredit)):0;
       if(canCredit&&(!Number.isFinite(creditLimit)||creditLimit<0))throw new Error('信用额度须为大于或等于 0 的有效数字');
-      const receipt=await run({type:'market.customer.create',payload:{input:{name:value('name'),code:value('code'),country:value('country'),city:value('city'),industry:value('industry'),ownerId:value('ownerId'),grade:value('grade'),currency:value('currency'),terms:value('terms'),incoterm:value('incoterm'),categories:value('categories'),since:value('since'),creditLimit}}});
-      const id=receipt.result.customerId;
+      const receipt=await runWithLock({type:'market.customer.create',payload:{input:{name:value('name'),code:value('code'),country:value('country'),city:value('city'),industry:value('industry'),ownerId:value('ownerId'),grade:value('grade'),currency:value('currency'),terms:value('terms'),incoterm:value('incoterm'),categories:value('categories'),since:value('since'),creditLimit}}},snap);
+      if(!lock.isCurrent(snap.scope,snap.epoch))return;
+      const id=(receipt as {result?:{customerId?:unknown}}|undefined)?.result?.customerId;
       if(typeof id!=='string'||!id)throw new Error('保存回执没有客户编号，请核对原操作结果');
-      setCreating(false);go('crm',id,{customerId:id});
+      setCreateSpec(null);live.current.go('crm',id,{customerId:id});
     },
-  };
-  const createCustomerButton = canCreate ? <Button variant="primary" icon={Plus} disabled={unavailable} data-ai-guide="crm.create" data-ai-guide-label={uiText("新建客户")} onClick={() => setCreating(true)}>{uiText("新建客户")}</Button> : null;
+  });
+  const openCreate = () => { setCreateSpec(buildCreateSpec(lock.capture())); };
+  const createCustomerButton = canCreate ? <Button variant="primary" icon={Plus} disabled={unavailable} data-ai-guide="crm.create" data-ai-guide-label={uiText("新建客户")} onClick={openCreate}>{uiText("新建客户")}</Button> : null;
   const listActions = <>{canCreate && <BaseDataImportButton kind="customer" disabled={unavailable} />}{createCustomerButton}</>;
   const calendarSource = route.sourcePosition?.view === 'calendar' && !!session.sessionKey && route.sourcePosition.scope === `${session.sessionKey}:${workspace?.id || ''}` ? route.sourcePosition : undefined;
   const detailBackButton = calendarSource
     ? <Button variant="quiet" icon={ArrowLeft} onClick={() => go('calendar', undefined, { sourcePosition: calendarSource })}>{uiText("返回日历")}</Button>
     : <Button variant="quiet" icon={ArrowLeft} onClick={() => go('crm')}>{uiText("客户列表")}</Button>;
   const detailCustomerActions = <>{detailBackButton}<Select aria-label={uiText("选择客户")} value={customer?.id || ''} disabled={unavailable || creating} onChange={event => { if (event.target.value) go('crm', event.target.value, { customerId: event.target.value }); }} options={[{ value: '', label: '选择客户' }, ...(state?.customers || []).map(c => ({ value: c.id, label: c.name + ' · ' + c.code }))]} /></>;
-  const customerActions = <>{detailCustomerActions}{canCreate && <BaseDataImportButton kind="customer" disabled={unavailable} />}{canCreate && <Button icon={Plus} disabled={unavailable} onClick={() => setCreating(true)}>{uiText("新建客户")}</Button>}</>;
-  if(creating&&canCreate)return <ModuleEditorPage spec={createSpec} onClose={()=>setCreating(false)}/>;
+  const customerActions = <>{detailCustomerActions}{canCreate && <BaseDataImportButton kind="customer" disabled={unavailable} />}{canCreate && <Button icon={Plus} disabled={unavailable} onClick={openCreate}>{uiText("新建客户")}</Button>}</>;
+  if(createSpec&&canCreate)return <ModuleEditorPage spec={createSpec} onClose={()=>setCreateSpec(null)}/>;
   // 未指定客户时始终先进入客户管理列表主页（0 / 1 / N 个客户统一入口），不再因单客户自动跳入详情。
   if(!requestedId&&state)return <CustomerList state={state} currentUserId={session.user?.id} actions={listActions} onOpen={id=>go('crm',id,{customerId:id})}/>;
   const emailValid = (email?:string):email is string => !!email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
