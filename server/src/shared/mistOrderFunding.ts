@@ -48,7 +48,7 @@ export interface OrderFundingIndex {
   readonly claimRecoveryByReceipt: ReadonlyMap<string, Array<{ amount: number }>>;
   readonly lcLinkByReceipt: ReadonlyMap<string, { lc: MistLetterOfCredit; presentation: MistLcPresentation }>;
   readonly lcPresentationNonLcCache: Map<string, { maxNonLc: bigint; totalNonLc: bigint; totalLinkedMinor: bigint; honouredMinor: bigint }>;
-  readonly receiptUseCache: Map<string, { customers: Map<string, CustomerFundingUse>; reserved: bigint }>;
+  readonly receiptUseCache: Map<string, { customers: Map<string, CustomerFundingUse>; reserved: bigint; unattributed: bigint }>;
   readonly orderCoveredCache: Map<string, number>;
   readonly orderCollectibleCache: Map<string, number>;
   readonly creditAppliedByInvoice: ReadonlyMap<string, bigint>;
@@ -313,7 +313,7 @@ function receiptFundingUse(root: Root, receipt: Root['receipts'][number], index?
     const { assigned, held } = customerFundingTotals(customer);
     reserved += assigned > held ? assigned : held;
   }
-  const result = { customers, reserved };
+  const result = { customers, reserved, unattributed };
   if (index) index.receiptUseCache.set(receipt.id, result);
   return result;
 }
@@ -768,27 +768,15 @@ export function assertOrderShipmentPaymentCovered(root:Root,orderId:string){
    }
   }
   if(targetReceipt){
-   const {customers,reserved}=receiptFundingUse(next,targetReceipt);
+   const {customers,reserved,unattributed}=receiptFundingUse(next,targetReceipt);
    const receiptAmountBig=BigInt(mistMoneyMinor(targetReceipt.amount));
    if(reserved>receiptAmountBig){
-    const canTaxBase=Boolean(context.can?.('sensitive:tax_base'));
-    const orderIds=new Set(root.orders.map(o=>o.id));
-    const customerIds=new Set(root.customers.map(c=>c.id));
+    // 无 sensitive:tax_base 的退税水单已在 L749 拦截；receiptFundingUse 已确保归属与同币种核销的订单/发票存在。
+    // 此处仅在跨客户占用、工厂追偿占用或未归因（非订单/crossCurrency 无有效客户）时返回脱敏通用提示，
+    // 单客户同方及持有 sensitive:tax_base 的退税场景保留详细金额提示（兼容现有单客 UX 断言）。
     const hasForeignCustomer=[...customers.keys()].some(cid=>cid!==row!.customerId);
-    const hasRebate=!canTaxBase&&rebateReceiptUsedMinorBig(next,targetReceipt.id)>BigInt(0);
     const hasClaimRecovery=claimRecoveryReceiptUsedMinorBig(next,targetReceipt.id)>BigInt(0);
-    const hasUnattributedOrHidden=next.allocations.some(a=>{
-     if(a.receiptId!==targetReceipt!.id)return false;
-     const inv=next.invoices.find(i=>i.id===a.invoiceId);
-     if(!inv)return true;
-     const crossCurrency=a.receiptAmount!==undefined&&a.receiptCurrency===targetReceipt!.currency;
-     if((inv as {devId?:string}).devId||(inv as {sampleRequestId?:string}).sampleRequestId||(inv as {opening?:unknown}).opening||crossCurrency){
-      const cid=mistInvoiceCustomerId(next,inv);
-      return !cid||!customerIds.has(cid)||cid!==row!.customerId;
-     }
-     return !inv.orderId||!orderIds.has(inv.orderId);
-    })||(next.orderFunding?.assignments||[]).some(a=>a.state==='active'&&a.receiptId===targetReceipt!.id&&!!a.orderId&&!orderIds.has(a.orderId));
-    if(hasForeignCustomer||hasRebate||hasClaimRecovery||hasUnattributedOrHidden){
+    if(hasForeignCustomer||hasClaimRecovery||unattributed>BigInt(0)){
      fail('此到账可用金额不足，归属与核销合计超出到账金额，请核对资金归属记录','PRECONDITION');
     }
     fail(`此到账金额 ${moneyTextBig(receiptAmountBig,targetReceipt!.currency)}，归属与核销合计将达 ${moneyTextBig(reserved,targetReceipt!.currency)}，超出到账金额，不能重复计入；请核对本次金额或该到账已有的归属`,'PRECONDITION');
@@ -803,24 +791,21 @@ export function assertOrderShipmentPaymentCovered(root:Root,orderId:string){
     const afterCovered=BigInt(orderFundingCoveredMinor(next,row!.orderId));
     const {nonCash,netCap}=orderCollectibleBreakdownBigInt(next,targetOrder);
     if(nonCash>BigInt(0)&&afterCovered>netCap){
+     // 仅检查本订单自身触及的异常（缺失/仅 partialReceipts 到账、本单跨客归属、本单触及无权退税水单）；
+     // 不探测共享水单上无关他客的占用，避免造成“借本单净上限反探他客共用”的反向 oracle。
      const canTaxBase=Boolean(context.can?.('sensitive:tax_base'));
      const receiptIds=new Set(root.receipts.map(r=>r.id));
      const touchedReceiptIds=new Set<string>();
      for(const a of next.orderFunding?.assignments||[])if(a.state==='active'&&a.orderId===row!.orderId)touchedReceiptIds.add(a.receiptId);
-     const orderInvoices=next.invoices.filter(i=>i.orderId===row!.orderId);
-     const orderInvoiceIds=new Set(orderInvoices.map(i=>i.id));
+     const orderInvoiceIds=new Set(next.invoices.filter(i=>i.orderId===row!.orderId).map(i=>i.id));
      for(const al of next.allocations)if(orderInvoiceIds.has(al.invoiceId))touchedReceiptIds.add(al.receiptId);
-     for(const inv of orderInvoices)for(const bc of inv.bankCharges||[])if(!bc.reversed&&bc.receiptId)touchedReceiptIds.add(bc.receiptId);
      const hasForeignOrderAssignment=(next.orderFunding?.assignments||[]).some(a=>a.state==='active'&&a.orderId===row!.orderId&&a.customerId!==targetOrder!.customerId);
-     const hasRestrictedReceipt=[...touchedReceiptIds].some(rid=>{
+     const hasOrderAnomalyReceipt=[...touchedReceiptIds].some(rid=>{
       if(!receiptIds.has(rid))return true;
       if(!canTaxBase&&rebateReceiptUsedMinorBig(next,rid)>BigInt(0))return true;
-      if(claimRecoveryReceiptUsedMinorBig(next,rid)>BigInt(0))return true;
-      if((next.orderFunding?.assignments||[]).some(a=>a.state==='active'&&a.receiptId===rid&&a.customerId!==targetOrder!.customerId))return true;
-      if(next.allocations.some(al=>{if(al.receiptId!==rid)return false;const inv=next.invoices.find(i=>i.id===al.invoiceId);return !inv||mistInvoiceCustomerId(next,inv)!==targetOrder!.customerId;}))return true;
       return false;
      });
-     if(hasRestrictedReceipt||hasForeignOrderAssignment){
+     if(hasOrderAnomalyReceipt||hasForeignOrderAssignment){
       fail(`订单 ${targetOrder.code} 当前剩余可归属空间不足，请缩减归属金额或改登为客户余额`,'PRECONDITION');
      }
      const remainingRoom=netCap>beforeCovered?netCap-beforeCovered:BigInt(0);

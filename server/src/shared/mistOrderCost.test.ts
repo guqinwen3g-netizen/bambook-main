@@ -891,5 +891,9 @@ describe('订单实际成本与费用分摊', () => {
       deductions: [],
     } as any;
     expect(() => orderActualCost(sBigPo, 'o-bp', 'period', '2026-10', '2026-10-18')).toThrow('金额超出安全整数范围');
+    // Unrelated order without internalSupply must NOT fail due to o-bp's huge billedGross
+    sBigPo.orders.push({ id: 'o-ok', code: 'SO-OK', customer: 'C', currency: 'CNY', amount: 100, tradeScope: 'domestic' } as any);
+    sBigPo.fulfillment.purchases.push({ id: 'po-ok', code: 'PO-OK', orderId: 'o-ok', supplier: 'S', state: 'approved', quantity: 1, price: 40, currency: 'CNY', kind: 'finished', domain: 'garment' } as any);
+    expect(orderActualCost(sBigPo, 'o-ok', 'period', '2026-10', '2026-10-18')).toMatchObject({ status: 'ok', purchaseCny: 40, revenueCny: 100, marginEx: 60 });
   });
 });

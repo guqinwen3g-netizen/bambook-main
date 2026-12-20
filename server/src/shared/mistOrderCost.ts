@@ -304,8 +304,6 @@ export type OrderActualCost = {
    */
   internalSale?: { revenueCny: number; profitCny: number; markupPercent: number } | null;
 };
-/** Markup on internal fabric supply agreed on the fabric order; undefined = at cost. */
-const internalMarkup = (root: MistState, fabricOrderId: string) => root.orders.find(o => o.id === fabricOrderId)?.governance?.contract.internalSupply?.markupPercent;
 /** 单个订单的实际核算；金额单位为元，人民币按 basis 口径折算。 */
 export function orderActualCost(root: MistState, orderId: string, basis: FxBasis, month: string, asOf: string,materialCostBasis?:ReadonlyArray<InternalFabricCostBasis>|null,claimCostBasis?:ReadonlyArray<OrderClaimCostBasis>|null): OrderActualCost {
   const order = root.orders.find(o => o.id === orderId); if (!order) return fail('订单不存在或不可见', 'NOT_FOUND');
@@ -434,6 +432,10 @@ export function orderActualCost(root: MistState, orderId: string, basis: FxBasis
   const transferMissing = new Set<string>();
   let transferEstimated = false;
   for (const p of (root.fulfillment?.purchases || []).filter(p => !p.cancellation && p.state === 'approved')) {
+    const isOwnPurchase = p.orderId === orderId;
+    const sourceOrder = isOwnPurchase ? o : root.orders.find(ord => ord.id === p.orderId);
+    const hasInternalSupply = Boolean(sourceOrder?.governance?.contract.internalSupply);
+    if (!isOwnPurchase && !hasInternalSupply) continue;
     let billedGross = BigInt(0), billedCost = BigInt(0), deducted = BigInt(0), billedVatDeducted = false;
     for (const b of bills) {
       const mine = b.lines.filter(l => l.purchaseId === p.id).reduce((n, l) => n + BigInt(mistMoneyMinor(l.amount)), BigInt(0));
@@ -479,25 +481,27 @@ export function orderActualCost(root: MistState, orderId: string, basis: FxBasis
         })();
     // Staged fabric costs read as 坯布 + 染整 on the same item, so both stages are named on their cost lines.
     const stage = p.domain === 'fabric' ? p.kind === 'processing' ? p.stageTerms?.intermediate ? '前道加工 ' : '染整加工 ' : p.materialKind === 'greige' ? '坯布 ' : '' : '';
-    const unbilled = contract > billedGross ? contract - billedGross : BigInt(0), share = (minor: bigint) => internalFabricCostShare(root, p.id, orderId, safeMinorNum(minor), materialCostBasis), suffix = p.orderId === orderId ? '' : ' 内部面料';
-    if (share(billedCost)) purchases.push(line('pur:' + p.id, `${stage}${p.code} ${p.supplier}${suffix} 已到票`, p.currency, share(billedCost), billedVatDeducted ? { note: '不含税成本（已扣除可抵扣进项税）' } : {}));
-    if (share(deducted)) purchases.push(line('ded:' + p.id, `${p.code}${suffix} 供应商索赔扣款`, p.currency, -share(deducted)));
-    if (share(unbilled)) purchases.push(line('est:' + p.id, `${stage}${p.code} ${p.supplier}${suffix} 未到票（按合同暂估）`, p.currency, share(unbilled), { estimated: true, ...(domestic ? { note: '含税暂估' } : {}) }));
+    const unbilled = contract > billedGross ? contract - billedGross : BigInt(0), share = (minor: bigint) => internalFabricCostShare(root, p.id, orderId, safeMinorNum(minor), materialCostBasis), suffix = isOwnPurchase ? '' : ' 内部面料';
+    const sharedBilledCost = share(billedCost), sharedDeducted = share(deducted), sharedUnbilled = share(unbilled);
+    if (sharedBilledCost) purchases.push(line('pur:' + p.id, `${stage}${p.code} ${p.supplier}${suffix} 已到票`, p.currency, sharedBilledCost, billedVatDeducted ? { note: '不含税成本（已扣除可抵扣进项税）' } : {}));
+    if (sharedDeducted) purchases.push(line('ded:' + p.id, `${p.code}${suffix} 供应商索赔扣款`, p.currency, -sharedDeducted));
+    if (sharedUnbilled) purchases.push(line('est:' + p.id, `${stage}${p.code} ${p.supplier}${suffix} 未到票（按合同暂估）`, p.currency, sharedUnbilled, { estimated: true, ...(domestic ? { note: '含税暂估' } : {}) }));
     // ord39：本单使用的内部面料按内部价计成本，加成部分记为面料组的内部利润。
-    const markup = p.orderId !== orderId ? internalMarkup(root, p.orderId) : undefined;
-    if (markup) { const baseBig = BigInt(share(billedCost)) - BigInt(share(deducted)) + BigInt(share(unbilled)), extraBig = mulPercentMinorBig(baseBig, markup); if (extraBig !== BigInt(0)) purchases.push(lineBig('mk:' + p.id, `${p.code} 内部面料加成 ${markup}%（面料组利润）`, p.currency, extraBig, { estimated: share(unbilled) > 0 })); }
-    if (markupOwn && p.orderId === orderId) for (const target of root.orders.filter(t => t.id !== orderId)) {
+    const markup = !isOwnPurchase ? sourceOrder?.governance?.contract.internalSupply?.markupPercent : undefined;
+    if (markup) { const baseBig = BigInt(sharedBilledCost) - BigInt(sharedDeducted) + BigInt(sharedUnbilled), extraBig = mulPercentMinorBig(baseBig, markup); if (extraBig !== BigInt(0)) purchases.push(lineBig('mk:' + p.id, `${p.code} 内部面料加成 ${markup}%（面料组利润）`, p.currency, extraBig, { estimated: sharedUnbilled > 0 })); }
+    if (markupOwn && isOwnPurchase) for (const target of root.orders.filter(t => t.id !== orderId)) {
       // Mirror the recipient's cost components and per-line FX rounding exactly. Contract-only
       // totals lose final settlement/deduction changes and introduce cross-destination cent drift.
       const targetShare = (minor: bigint) => internalFabricCostShare(root, p.id, target.id, safeMinorNum(minor), materialCostBasis);
-      const parts = [BigInt(targetShare(billedCost)), -BigInt(targetShare(deducted)), BigInt(targetShare(unbilled))];
+      const targetBilled = targetShare(billedCost), targetDeducted = targetShare(deducted), targetUnbilled = targetShare(unbilled);
+      const parts = [BigInt(targetBilled), -BigInt(targetDeducted), BigInt(targetUnbilled)];
       const extra = mulPercentMinorBig(parts.reduce((n, v) => n + v, BigInt(0)), markupOwn);
       if (![...parts, extra].some(v => v !== BigInt(0))) continue;
       const rate = p.currency === 'CNY' ? { rate: 1, estimated: false } : fxRateFor(root, p.currency, basis, { month, asOf, orderId: target.id });
       if (!rate) { transferMissing.add(p.currency); continue; }
       internalRevenueMinor += [...parts, extra].reduce((n, v) => n + fxMinorBig(v, rate.rate), BigInt(0));
       internalProfitMinor += fxMinorBig(extra, rate.rate);
-      transferEstimated ||= !!rate.estimated || targetShare(unbilled) > 0;
+      transferEstimated ||= !!rate.estimated || targetUnbilled > 0;
     }
   }
   const expenses: OrderCostLine[] = [];
