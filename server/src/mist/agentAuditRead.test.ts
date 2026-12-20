@@ -486,4 +486,40 @@ describe('Audit deltas use current section, field and row visibility',()=>{
     expect(deepMasked.commandRestricted).toBe(true);
     expect(deepMasked.command.payload).toBeUndefined();
   });
+
+  it('W177: masks internalSupply.markupPercent in audit payloads for order.create, saveDraft, and nested proposals without sensitive:profit', () => {
+    const s = empty();
+    s.members = [{ userId: 'u-recv', name: '接收人', id: 'u-recv' } as any];
+    s.orders = [{ id: 'o-1', code: 'SO-F-1', type: 'fabric', ownerId: 'sales-actor' } as any];
+    const cases = [
+      {
+        type: 'order.create',
+        payload: { type: 'fabric', governance: { kind: 'internal', internalSupply: { group: 'garment', receiverId: 'u-recv', markupPercent: 12.5 } } },
+      },
+      {
+        type: 'order.governance.saveDraft',
+        payload: { orderId: 'o-1', input: { kind: 'internal', internalSupply: { group: 'garment', receiverId: 'u-recv', markupPercent: 15 } } },
+      },
+      {
+        type: 'agent.proposal.create',
+        payload: {
+          command: {
+            type: 'order.create',
+            payload: { type: 'fabric', governance: { kind: 'internal', internalSupply: { group: 'garment', receiverId: 'u-recv', markupPercent: 9.75 } } },
+          },
+        },
+      },
+    ];
+    for (const cmd of cases) {
+      const a = audit(s, s, cmd, 'sales-actor');
+      const salesDetail = view(a, s, actor(['orders:read', 'orders:write'], 'sales-actor'));
+      expect(salesDetail.commandAvailable).toBe(true);
+      expect(salesDetail.commandRestricted).toBe(true);
+      expect(JSON.stringify(salesDetail.command.payload)).not.toContain('markupPercent');
+
+      const profitDetail = view(a, s, actor(['orders:read', 'orders:write', 'sensitive:profit'], 'sales-actor'));
+      expect(profitDetail.commandRestricted).toBe(false);
+      expect(JSON.stringify(profitDetail.command.payload)).toContain('markupPercent');
+    }
+  });
 });

@@ -619,3 +619,314 @@ describe('Wave 167 P1-2 & P2-9: over-ship fixed-point bounds, composite review I
     expect(decided).toMatchObject({ orderId: 'order', lineId: 'legacy#close:99', closure: 'closed' });
   });
 });
+
+describe('W177 internalSupply.markupPercent write-side governance guards', () => {
+  function internalFixture() {
+    let n = 0;
+    const members = [
+      { id: 'fabric-sales', name: '面料业务', active: true, groups: ['fabric' as const] },
+      { id: 'garment-recv', name: '成衣接收', active: true, groups: ['garment' as const] },
+      { id: 'finance-user', name: '财务', active: true, groups: ['fabric' as const] },
+      { id: 'leader', name: '审批主管', active: true, groups: ['fabric' as const, 'garment' as const] },
+    ];
+    const baseAuthority = { supplier: {}, orderReviewerIds: { garment: ['leader'], fabric: ['leader'] } };
+    const salesCtx: MistContext = {
+      id: () => `w177-${++n}`,
+      now: '2026-10-20T08:00:00Z',
+      actorName: '面料业务',
+      actorId: 'fabric-sales',
+      members,
+      authority: baseAuthority,
+      can: scope => scope === 'orders:read' || scope === 'orders:write',
+    };
+    const financeCtx: MistContext = {
+      ...salesCtx,
+      actorName: '财务',
+      actorId: 'finance-user',
+      can: scope => scope === 'orders:read' || scope === 'orders:write' || scope === 'sensitive:profit',
+    };
+    const leaderCtx: MistContext = {
+      ...salesCtx,
+      actorName: '审批主管',
+      actorId: 'leader',
+      can: scope => scope === 'orders:read' || scope === 'orders:write' || scope === 'sensitive:profit',
+    };
+    const state = createMistState(salesCtx, 'empty');
+    const baseContract: OrderGovernanceInput = {
+      kind: 'internal',
+      poNumber: '',
+      confirmationFileIds: [],
+      internalPurpose: '成衣大货备料',
+      receiver: '成衣 / 成衣接收',
+      paymentMethod: 'OTHER',
+      depositPercent: 0,
+      paymentNote: '内部结算',
+      incoterm: 'EXW',
+      deliveryPlace: '仓库',
+      internalSupply: { group: 'garment', receiverId: 'garment-recv', markupPercent: 12.5 },
+    };
+    const order = {
+      id: 'fab-order',
+      code: 'SO-F-W177',
+      type: 'fabric' as const,
+      customerId: '',
+      customer: '成衣 / 成衣接收',
+      season: 'AW27',
+      lines: 1,
+      qty: 100,
+      amount: 2000,
+      currency: 'CNY',
+      due: '2026-12-01',
+      progress: 0,
+      state: '订单草稿',
+      tone: 'neutral' as const,
+      owner: '面料业务',
+      ownerId: 'fabric-sales',
+      img: 'fabric' as const,
+      checklist: [],
+      handoffAt: null,
+      createdAt: salesCtx.now,
+      updatedAt: salesCtx.now,
+      governance: createOrderGovernance(financeCtx, baseContract),
+    };
+    state.orders.push(order);
+    state.orderLines.push({
+      id: 'fab-line',
+      orderId: order.id,
+      name: '精纺面料',
+      style: 'FAB-1',
+      img: 'clay',
+      qty: 100,
+      unit: '米',
+      price: 20,
+      made: 0,
+      qc: 0,
+    });
+    const run = (command: OrderGovernanceCommand, actor = salesCtx) => applyOrderGovernanceCommand(state, command, actor);
+    const strippedContract = (overrides: Partial<OrderGovernanceInput> = {}): OrderGovernanceInput => {
+      const copy = structuredClone(order.governance!.contract);
+      if (copy.internalSupply) delete copy.internalSupply.markupPercent;
+      return { ...copy, ...overrides };
+    };
+    return { state, order, baseContract, salesCtx, financeCtx, leaderCtx, run, strippedContract };
+  }
+
+  it('rejects order.create / createOrderGovernance with explicit markupPercent when lacking sensitive:profit (403)', () => {
+    const f = internalFixture();
+    for (const badMarkup of [0, 12.5, null]) {
+      expect(() =>
+        createOrderGovernance(f.salesCtx, {
+          ...f.baseContract,
+          internalSupply: { group: 'garment', receiverId: 'garment-recv', markupPercent: badMarkup as any },
+        }),
+      ).toThrowError(expect.objectContaining({ code: 'FORBIDDEN', status: 403 }));
+    }
+    expect(() =>
+      createOrderGovernance(f.salesCtx, {
+        ...f.baseContract,
+        internalSupply: { group: 'garment', receiverId: 'garment-recv' },
+      }),
+    ).not.toThrow();
+    expect(
+      createOrderGovernance(f.financeCtx, f.baseContract).contract.internalSupply?.markupPercent,
+    ).toBe(12.5);
+  });
+
+  it('preserves markupPercent when unauthorized user edits draft, rejected, and approved->changeDraft orders without sending markupPercent', () => {
+    const f = internalFixture();
+    // 1) Draft edit omitting markupPercent preserves 12.5
+    f.run({
+      type: 'order.governance.saveDraft',
+      payload: {
+        orderId: 'fab-order',
+        input: f.strippedContract({ internalPurpose: '修订用途' }),
+        orderPatch: { due: '2026-12-10' },
+        lines: [{ ...f.state.orderLines[0], qty: 120 }],
+      },
+    }, f.salesCtx);
+    expect(f.order.governance!.contract.internalSupply?.markupPercent).toBe(12.5);
+    expect(f.order.governance!.contract.internalPurpose).toBe('修订用途');
+    expect(f.state.orderLines[0].qty).toBe(120);
+
+    // 2) Rejected edit omitting markupPercent preserves 12.5
+    f.run({ type: 'order.governance.submit', payload: { orderId: 'fab-order' } }, f.salesCtx);
+    f.run({ type: 'order.governance.decide', payload: { id: 'fab-order', decision: 'rejected', note: '补充数量' } }, f.leaderCtx);
+    expect(f.order.governance!.status).toBe('rejected');
+    f.run({
+      type: 'order.governance.saveDraft',
+      payload: {
+        orderId: 'fab-order',
+        input: f.strippedContract({ internalPurpose: '退回后重填' }),
+        lines: [{ ...f.state.orderLines[0], qty: 130 }],
+      },
+    }, f.salesCtx);
+    expect(f.order.governance!.contract.internalSupply?.markupPercent).toBe(12.5);
+
+    // 3) Submit & approve preserves 12.5
+    f.run({ type: 'order.governance.submit', payload: { orderId: 'fab-order' } }, f.salesCtx);
+    f.run({ type: 'order.governance.decide', payload: { id: 'fab-order', decision: 'approved', note: '通过' } }, f.leaderCtx);
+    expect(f.order.governance!.contract.internalSupply?.markupPercent).toBe(12.5);
+    expect(f.order.governance!.approvedSnapshot!.contract.internalSupply?.markupPercent).toBe(12.5);
+
+    // 4) Approved -> changeDraft by unauthorized user omitting markupPercent preserves 12.5 through submit & approve
+    f.run({
+      type: 'order.governance.saveDraft',
+      payload: {
+        orderId: 'fab-order',
+        input: f.strippedContract(),
+        orderPatch: { due: '2026-12-20' },
+        lines: [{ ...f.state.orderLines[0], qty: 140 }],
+        reason: '调整交期与数量',
+      },
+    }, f.salesCtx);
+    expect(f.order.governance!.changeDraft!.contract.internalSupply?.markupPercent).toBe(12.5);
+    f.run({ type: 'order.governance.submit', payload: { orderId: 'fab-order' } }, f.salesCtx);
+    f.run({ type: 'order.governance.decide', payload: { id: 'fab-order', decision: 'approved', note: '同意变更' } }, f.leaderCtx);
+    expect(f.order.governance!.contract.internalSupply?.markupPercent).toBe(12.5);
+    expect(f.order.governance!.approvedSnapshot!.contract.internalSupply?.markupPercent).toBe(12.5);
+    expect(f.state.orderLines[0].qty).toBe(140);
+  });
+
+  it('preserves finance-edited or finance-cleared changeDraft markupPercent when unauthorized user later edits qty', () => {
+    const f = internalFixture();
+    f.run({ type: 'order.governance.submit', payload: { orderId: 'fab-order' } }, f.salesCtx);
+    f.run({ type: 'order.governance.decide', payload: { id: 'fab-order', decision: 'approved', note: '通过' } }, f.leaderCtx);
+
+    // Finance sets changeDraft markupPercent 12.5 -> 18
+    f.run({
+      type: 'order.governance.saveDraft',
+      payload: {
+        orderId: 'fab-order',
+        input: { ...f.order.governance!.contract, internalSupply: { group: 'garment', receiverId: 'garment-recv', markupPercent: 18 } },
+        reason: '调整内部加成',
+      },
+    }, f.financeCtx);
+    expect(f.order.governance!.changeDraft!.contract.internalSupply?.markupPercent).toBe(18);
+    // Unauthorized sales updates qty omitting markupPercent -> keeps 18 (not reverted to 12.5!)
+    f.run({
+      type: 'order.governance.saveDraft',
+      payload: {
+        orderId: 'fab-order',
+        input: f.strippedContract(),
+        lines: [{ ...f.state.orderLines[0], qty: 110 }],
+        reason: '微调数量',
+      },
+    }, f.salesCtx);
+    expect(f.order.governance!.changeDraft!.contract.internalSupply?.markupPercent).toBe(18);
+
+    // Finance clears markupPercent in changeDraft
+    f.run({
+      type: 'order.governance.saveDraft',
+      payload: {
+        orderId: 'fab-order',
+        input: { ...f.order.governance!.changeDraft!.contract, internalSupply: { group: 'garment', receiverId: 'garment-recv' } },
+        reason: '改为按成本价',
+      },
+    }, f.financeCtx);
+    expect(f.order.governance!.changeDraft!.contract.internalSupply?.markupPercent).toBeUndefined();
+    // Unauthorized sales updates qty omitting markupPercent -> keeps undefined (does not resurrect 12.5!)
+    f.run({
+      type: 'order.governance.saveDraft',
+      payload: {
+        orderId: 'fab-order',
+        input: f.strippedContract(),
+        lines: [{ ...f.state.orderLines[0], qty: 115 }],
+        reason: '再微调数量',
+      },
+    }, f.salesCtx);
+    expect(f.order.governance!.changeDraft!.contract.internalSupply?.markupPercent).toBeUndefined();
+  });
+
+  it('rejects explicit markupPercent writes/clears or dropping internalSupply with configured markup by unauthorized user (403)', () => {
+    const f = internalFixture();
+    const before = structuredClone(f.state);
+    for (const attempted of [0, 12.5, 25, null]) {
+      expect(() =>
+        f.run({
+          type: 'order.governance.saveDraft',
+          payload: {
+            orderId: 'fab-order',
+            input: { ...f.strippedContract(), internalSupply: { group: 'garment', receiverId: 'garment-recv', markupPercent: attempted as any } },
+          },
+        }, f.salesCtx),
+      ).toThrowError(expect.objectContaining({ code: 'FORBIDDEN', status: 403 }));
+    }
+    // Switching to external / removing internalSupply when markupPercent is configured must also be rejected
+    expect(() =>
+      f.run({
+        type: 'order.governance.saveDraft',
+        payload: {
+          orderId: 'fab-order',
+          input: { ...f.strippedContract(), kind: 'external', internalSupply: undefined },
+        },
+      }, f.salesCtx),
+    ).toThrowError(expect.objectContaining({ code: 'FORBIDDEN', status: 403 }));
+    expect(f.state).toEqual(before);
+  });
+
+  it('rejects falsy/non-record internalSupply (false, "", 0, []) on draft, rejected, approved->changeDraft and normalize', () => {
+    const f = internalFixture();
+    const invalidValues: unknown[] = [false, '', 0, []];
+
+    // 1) Draft state with configured markupPercent -> 403 FORBIDDEN, state untouched
+    const draftBefore = structuredClone(f.state);
+    for (const badSupply of invalidValues) {
+      expect(() =>
+        f.run({
+          type: 'order.governance.saveDraft',
+          payload: {
+            orderId: 'fab-order',
+            input: { ...f.strippedContract(), internalSupply: badSupply as any },
+          },
+        }, f.salesCtx),
+      ).toThrowError(expect.objectContaining({ code: 'FORBIDDEN', status: 403 }));
+      expect(f.state).toEqual(draftBefore);
+    }
+
+    // 2) Rejected state with configured markupPercent -> 403 FORBIDDEN, state untouched
+    f.run({ type: 'order.governance.submit', payload: { orderId: 'fab-order' } }, f.salesCtx);
+    f.run({ type: 'order.governance.decide', payload: { id: 'fab-order', decision: 'rejected', note: '退回核对' } }, f.leaderCtx);
+    const rejectedBefore = structuredClone(f.state);
+    for (const badSupply of invalidValues) {
+      expect(() =>
+        f.run({
+          type: 'order.governance.saveDraft',
+          payload: {
+            orderId: 'fab-order',
+            input: { ...f.strippedContract(), internalSupply: badSupply as any },
+          },
+        }, f.salesCtx),
+      ).toThrowError(expect.objectContaining({ code: 'FORBIDDEN', status: 403 }));
+      expect(f.state).toEqual(rejectedBefore);
+    }
+
+    // 3) Approved state -> changeDraft with configured markupPercent -> 403 FORBIDDEN, state untouched
+    f.run({
+      type: 'order.governance.saveDraft',
+      payload: { orderId: 'fab-order', input: f.strippedContract({ internalPurpose: '重新提交' }) },
+    }, f.salesCtx);
+    f.run({ type: 'order.governance.submit', payload: { orderId: 'fab-order' } }, f.salesCtx);
+    f.run({ type: 'order.governance.decide', payload: { id: 'fab-order', decision: 'approved', note: '通过' } }, f.leaderCtx);
+    const approvedBefore = structuredClone(f.state);
+    for (const badSupply of invalidValues) {
+      expect(() =>
+        f.run({
+          type: 'order.governance.saveDraft',
+          payload: {
+            orderId: 'fab-order',
+            input: { ...f.strippedContract(), internalSupply: badSupply as any },
+            reason: '试图抹除',
+          },
+        }, f.salesCtx),
+      ).toThrowError(expect.objectContaining({ code: 'FORBIDDEN', status: 403 }));
+      expect(f.state).toEqual(approvedBefore);
+    }
+
+    // 4) Even with sensitive:profit (or createOrderGovernance), non-record internalSupply fails VALIDATION
+    for (const badSupply of invalidValues) {
+      expect(() =>
+        createOrderGovernance(f.financeCtx, { ...f.baseContract, internalSupply: badSupply as any }),
+      ).toThrowError(expect.objectContaining({ code: 'VALIDATION' }));
+    }
+  });
+});

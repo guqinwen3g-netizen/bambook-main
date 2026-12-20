@@ -73,6 +73,7 @@ function normalize(input:Partial<OrderGovernanceInput>|undefined):OrderGovernanc
  if(i.confirmationEmailIds!==undefined&&(!Array.isArray(i.confirmationEmailIds)||i.confirmationEmailIds.length>100))fail('确认邮件格式无效');
  const confirmationEmailIds=[...new Set((i.confirmationEmailIds||[]).map(id=>text(id,'邮件ID',true,200)))];
  if(confirmationEmailIds.length>20)fail('确认邮件最多关联 20 封');
+ if(i.internalSupply!==undefined&&i.internalSupply!==null&&!isRecord(i.internalSupply))fail('内部面料接收方无效');
  if(i.internalSupply&&((i.kind||'external')!=='internal'||i.internalSupply.group!=='garment'||typeof i.internalSupply.receiverId!=='string'||!i.internalSupply.receiverId.trim()))fail('内部面料接收方无效');
  const markup=i.internalSupply?.markupPercent;if(markup!=null&&(typeof markup!=='number'||!Number.isFinite(markup)||markup<0||markup>100||!/^\d+(?:\.\d{1,2})?$/.test(String(markup))))fail('内部加成率须为 0–100，最多两位小数');
  return{...(i.internalSupply?{internalSupply:{group:'garment' as const,receiverId:i.internalSupply.receiverId,...(markup!=null?{markupPercent:markup}:{})}}:{}),kind:i.kind||'external',poNumber:text(i.poNumber||'','PO/合同号'),confirmationFileIds:[...new Set((i.confirmationFileIds||[]).map(id=>text(id,'附件ID',true,200)))],...(confirmationEmailIds.length?{confirmationEmailIds}:{}),internalPurpose:text(i.internalPurpose||'','内部用途'),receiver:text(i.receiver||'','接收团队或负责人'),paymentMethod:i.paymentMethod||'TT',depositPercent:i.depositPercent??null,paymentNote:text(i.paymentNote||'','付款条款'),incoterm:text(i.incoterm||'','贸易术语'),deliveryPlace:text(i.deliveryPlace||'','指定地点'),...tolerance(i),...(i.quantityBasis?{quantityBasis:i.quantityBasis,quantityBasisNote:text(i.quantityBasisNote,'数量依据',true)}:{}),...(i.preShipmentPercent!=null?{preShipmentPercent:i.preShipmentPercent}:{})};
@@ -93,7 +94,11 @@ export function assertOrderConfirmationEmails(root:MistState,input:OrderGovernan
   }
  }
 }
-export function createOrderGovernance(_context:MistContext,input?:Partial<OrderGovernanceInput>):OrderGovernanceFields{return{contract:normalize(input),status:'draft',rounds:[],effectiveVersion:0};}
+const hasOwnKey=(value:unknown,key:string)=>isRecord(value)&&Object.prototype.hasOwnProperty.call(value,key);
+export function createOrderGovernance(context:MistContext,input?:Partial<OrderGovernanceInput>):OrderGovernanceFields{
+ if(!context.can?.('sensitive:profit')&&hasOwnKey(input?.internalSupply,'markupPercent')&&(input!.internalSupply as Record<string,unknown>).markupPercent!==undefined){throw new MistCommandError('FORBIDDEN','无权设置内部加成率',403);}
+ return{contract:normalize(input),status:'draft',rounds:[],effectiveVersion:0};
+}
 export function orderGovernancePermission(command:OrderGovernanceCommand){if(!['order.governance.saveDraft','order.governance.submit','order.governance.decide','order.governance.discardChange','order.governance.closeLine','order.governance.requestOverShip','order.governance.void','order.governance.requestCancel'].includes(command.type))fail('未知订单治理操作');return 'orders:write';}
 function getOrder(root:MistState,id:string):GovernedOrder{return root.orders.find(o=>o.id===id)||fail('订单不存在','NOT_FOUND');}
 function governance(order:GovernedOrder):OrderGovernanceFields{return order.governance||fail('订单合同与审批资料尚未初始化','PRECONDITION');}
@@ -251,7 +256,18 @@ export function applyOrderGovernanceCommand(root:MistState,command:OrderGovernan
  if(command.type==='order.governance.saveDraft'&&command.payload.orderPatch!==undefined&&!isRecord(command.payload.orderPatch))fail('订单修改资料格式无效');
  const id=command.type==='order.governance.decide'?command.payload.id:command.payload.orderId,order=getOrder(root,id);if(!order.governance&&command.type==='order.governance.saveDraft')order.governance=createOrderGovernance(context);const g=governance(order);orderGovernancePermission(command);assertOrderWritable(order);
  if(command.type==='order.governance.saveDraft'){
-  if(g.status==='pending'||g.changeDraft?.status==='pending')fail('审批中订单内容已锁定');const p=command.payload,contract=normalizeInternalSupply(normalize(p.input),{type:order.type,ownerId:p.orderPatch?.ownerId??order.ownerId},context);assertOrderPurposeChangeAllowed(root,order,contract);const existingEmailIds=new Set([...(g.contract.confirmationEmailIds||[]),...(g.changeDraft?.contract.confirmationEmailIds||[])]);idsExist(root,contract,context,existingEmailIds);
+  if(g.status==='pending'||g.changeDraft?.status==='pending')fail('审批中订单内容已锁定');const p=command.payload;
+  const canEditMarkup=Boolean(context.can?.('sensitive:profit'));
+  const baseContract=g.status==='approved'&&g.changeDraft?g.changeDraft.contract:g.contract;
+  const existingMarkup=baseContract.internalSupply?.markupPercent;
+  let effectiveInput:OrderGovernanceInput=p.input;
+  if(!canEditMarkup){
+   const rawSupply=isRecord(p.input.internalSupply)?p.input.internalSupply:undefined;
+   if(rawSupply&&hasOwnKey(rawSupply,'markupPercent')&&rawSupply.markupPercent!==undefined)throw new MistCommandError('FORBIDDEN','无权修改内部加成率',403);
+   if(existingMarkup!=null&&!rawSupply)throw new MistCommandError('FORBIDDEN','当前订单已配置内部加成率，无权取消内部供料',403);
+   if(existingMarkup!=null&&rawSupply)effectiveInput={...p.input,internalSupply:{...rawSupply,markupPercent:existingMarkup} as OrderGovernanceInput['internalSupply']};
+  }
+  const contract=normalizeInternalSupply(normalize(effectiveInput),{type:order.type,ownerId:p.orderPatch?.ownerId??order.ownerId},context);assertOrderPurposeChangeAllowed(root,order,contract);const existingEmailIds=new Set([...(g.contract.confirmationEmailIds||[]),...(g.changeDraft?.contract.confirmationEmailIds||[])]);idsExist(root,contract,context,existingEmailIds);
   const nextOrderDate=p.orderPatch&&'orderDate' in p.orderPatch?normalizeOptionalOrderDate(p.orderPatch.orderDate,'下单日期'):order.orderDate;
   const orderPatch={season:p.orderPatch?.season===undefined?order.season:text(p.orderPatch.season,'季节'),currency:p.orderPatch?.currency===undefined?order.currency:currency(p.orderPatch.currency),due:p.orderPatch?.due===undefined?order.due:date(p.orderPatch.due),...(nextOrderDate?{orderDate:nextOrderDate}:{})};
   if(order.tradeScope==='domestic'&&orderPatch.currency!=='CNY')fail('纯内销订单币种须为人民币（CNY）');
