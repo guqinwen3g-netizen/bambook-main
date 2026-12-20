@@ -11,6 +11,8 @@ import { ADVANCE_INVOICE_REMIND_DAYS, backfillBillOptions, legacyPaymentPlanOpti
 import { parseMoneyMinor } from '../../../../server/src/shared/mistReconcileMath';
 import { DetailBlock } from './modules/pageKit';
 import { InlineReviewBar } from './InlineReviewBar';
+import { useUnsavedGuard } from './modules/useUnsavedGuard';
+import { stableJson } from '../../../../server/src/shared/stableJson';
 
 const money = (amount: number, currency: string) => `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`;
 const cents = (value: string) => parseMoneyMinor(value) ?? NaN;
@@ -42,31 +44,58 @@ export function SettlementAdvance({ state, settlement: st, busy, canRequest, onR
 
 export function AdvanceRequestDialog({ state, settlement: st, busy, allowed, failure, onClose, execute, onDone }: Common & { settlement: SettlementView }) {
   const room = settlementAdvanceRoomMinor(state, st.id) / 100;
-  const [amount, setAmount] = React.useState(String(room)), [reason, setReason] = React.useState(''), [local, setLocal] = React.useState('');
+  const initialAmount = String(room);
+  const [amount, setAmount] = React.useState(initialAmount), [reason, setReason] = React.useState(''), [local, setLocal] = React.useState('');
+  const [initialSnapshot, setInitialSnapshot] = React.useState(() => stableJson({ amount: initialAmount, reason: '' }));
+  const prevIdRef = React.useRef(st.id);
+  React.useEffect(() => {
+    if (prevIdRef.current !== st.id) {
+      prevIdRef.current = st.id;
+      const nextAmount = String(settlementAdvanceRoomMinor(state, st.id) / 100);
+      setAmount(nextAmount); setReason(''); setLocal('');
+      setInitialSnapshot(stableJson({ amount: nextAmount, reason: '' }));
+    }
+  }, [st.id, state]);
+  const unsaved = useUnsavedGuard({ dirty: stableJson({ amount, reason }) !== initialSnapshot });
+  const requestClose = () => { if (!busy) unsaved.guard(onClose); };
   const submit = () => {
     if (busy || !allowed) return;
     const value = cents(amount);
     if (!(value > 0)) return setLocal('申请金额必须大于零。');
     if (value > Math.round(room * 100)) return setLocal('申请金额超过不等票可申请额度。');
     if (!reason.trim()) return setLocal('请填写未收票原因');
-    setLocal(''); execute({ type: 'payable.request.submit', payload: { purpose: 'settlement', settlementId: st.id, amount: value / 100, reason } }, onDone);
+    setLocal(''); execute({ type: 'payable.request.submit', payload: { purpose: 'settlement', settlementId: st.id, amount: value / 100, reason } }, r => { unsaved.release(); onDone(r); });
   };
   const message = local || failure;
-  return <Dialog open onClose={() => { if (!busy) onClose(); }} width={600} title={uiText("不等票申请付款")} description={ui`${st.code} · ${st.purchaseCode} · ${st.supplier}`}
-    footer={<><Button disabled={busy} onClick={onClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy || !allowed} data-ai-guide="finance.payment-request.submit" data-ai-guide-label={uiText("提交审批")} onClick={submit}>{uiText("提交审批")}</Button></>}>
+  return <><Dialog open onClose={requestClose} width={600} title={uiText("不等票申请付款")} description={ui`${st.code} · ${st.purchaseCode} · ${st.supplier}`}
+    footer={<><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy || !allowed} data-ai-guide="finance.payment-request.submit" data-ai-guide-label={uiText("提交审批")} onClick={submit}>{uiText("提交审批")}</Button></>}>
     <div className="mist-col">
       {message && <Banner tone="bad" title={uiText("还不能提交")}>{message}</Banner>}
       <Facts items={[{label:'结算净额',value:money(st.net,st.currency)},{label:'不等票可申请',value:money(room,st.currency)}]}/>
       <Field label={uiText("申请金额")} required><TextInput aria-label={uiText("不等票申请金额")} type="number" min="0.01" step="0.01" value={amount} onChange={e => setAmount(e.target.value)} /></Field>
       <Field label={uiText("未收票原因")} required><TextArea aria-label={uiText("未收票原因")} rows={2} value={reason} onChange={e => setReason(e.target.value)} /></Field>
     </div>
-  </Dialog>;
+  </Dialog>{unsaved.dialog}</>;
 }
 
 /** 历史补登：系统上线前已付的款，按凭证补到计划这一期；不走审批，记录操作人。 */
 export function BackfillDialog({ state, plan, busy, allowed, failure, onClose, execute, onDone }: Common & { plan: PrepaymentPlanView }) {
   const day = platformBusinessDate(businessNow()), bills = plan.stage === 'prepayment' ? [] : backfillBillOptions(state, plan.id);
-  const [amount, setAmount] = React.useState(String(plan.available)), [date, setDate] = React.useState(''), [reference, setReference] = React.useState(''), [billId, setBillId] = React.useState(bills[0]?.bill.id || ''), [note, setNote] = React.useState(''), [local, setLocal] = React.useState(''), [accountId, setAccountId] = React.useState('');
+  const initialAmount = String(plan.available), initialBillId = bills[0]?.bill.id || '';
+  const [amount, setAmount] = React.useState(initialAmount), [date, setDate] = React.useState(''), [reference, setReference] = React.useState(''), [billId, setBillId] = React.useState(initialBillId), [note, setNote] = React.useState(''), [local, setLocal] = React.useState(''), [accountId, setAccountId] = React.useState('');
+  const [initialSnapshot, setInitialSnapshot] = React.useState(() => stableJson({ amount: initialAmount, date: '', reference: '', billId: initialBillId, note: '', accountId: '' }));
+  const prevIdRef = React.useRef(plan.id);
+  React.useEffect(() => {
+    if (prevIdRef.current !== plan.id) {
+      prevIdRef.current = plan.id;
+      const nextBills = plan.stage === 'prepayment' ? [] : backfillBillOptions(state, plan.id);
+      const nextAmount = String(plan.available), nextBillId = nextBills[0]?.bill.id || '';
+      setAmount(nextAmount); setDate(''); setReference(''); setBillId(nextBillId); setNote(''); setLocal(''); setAccountId('');
+      setInitialSnapshot(stableJson({ amount: nextAmount, date: '', reference: '', billId: nextBillId, note: '', accountId: '' }));
+    }
+  }, [plan.id, plan.stage, plan.available, state]);
+  const unsaved = useUnsavedGuard({ dirty: stableJson({ amount, date, reference, billId, note, accountId }) !== initialSnapshot });
+  const requestClose = () => { if (!busy) unsaved.guard(onClose); };
   const submit = () => {
     if (busy || !allowed || (plan.stage !== 'prepayment' && !bills.length)) return;
     const value = cents(amount);
@@ -74,11 +103,11 @@ export function BackfillDialog({ state, plan, busy, allowed, failure, onClose, e
     if (value > Math.round(plan.available * 100)) return setLocal('补登金额超过计划剩余（已扣除申请和已补登）。');
     if (!date || !reference.trim()) return setLocal('请填写实际付款日期和付款凭证号。');
     if (plan.stage !== 'prepayment' && !billId) return setLocal('进度款 / 尾款须对应已登记的供应商票据。');
-    setLocal(''); execute({ type: 'payable.payment.backfill', payload: { planId: plan.id, date, amount: value / 100, reference, note, ...(accountId ? { accountId } : {}), ...(plan.stage !== 'prepayment' ? { billId } : {}) } }, onDone);
+    setLocal(''); execute({ type: 'payable.payment.backfill', payload: { planId: plan.id, date, amount: value / 100, reference, note, ...(accountId ? { accountId } : {}), ...(plan.stage !== 'prepayment' ? { billId } : {}) } }, r => { unsaved.release(); onDone(r); });
   };
   const message = local || failure;
-  return <Dialog open onClose={() => { if (!busy) onClose(); }} width={620} title={uiText("历史付款补登")} description={ui`${plan.code} · ${paymentPlanStageLabel(plan.stage)} · ${plan.purchaseCode} · 剩余 ${money(plan.available, plan.currency)}。只用于系统上线前已经付掉的款：不再走付款申请和审批，补登记录标“历史补登”并留操作人，错了可冲回。`}
-    footer={<><Button disabled={busy} onClick={onClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy || !allowed || (plan.stage !== 'prepayment' && !bills.length)} data-ai-guide="finance.payment-plan.confirm" data-ai-guide-label={uiText("确认补登")} onClick={submit}>{uiText("确认补登")}</Button></>}>
+  return <><Dialog open onClose={requestClose} width={620} title={uiText("历史付款补登")} description={ui`${plan.code} · ${paymentPlanStageLabel(plan.stage)} · ${plan.purchaseCode} · 剩余 ${money(plan.available, plan.currency)}。只用于系统上线前已经付掉的款：不再走付款申请和审批，补登记录标“历史补登”并留操作人，错了可冲回。`}
+    footer={<><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy || !allowed || (plan.stage !== 'prepayment' && !bills.length)} data-ai-guide="finance.payment-plan.confirm" data-ai-guide-label={uiText("确认补登")} onClick={submit}>{uiText("确认补登")}</Button></>}>
     <div className="mist-col">
       {message && <Banner tone="bad" title={uiText("还不能补登")}>{message}</Banner>}
       {plan.stage !== 'prepayment' && (bills.length ? <Field label={uiText("对应票据")} required><Select aria-label={uiText("对应票据")} value={billId} options={bills.map(o => ({ value: o.bill.id, label: `${o.bill.code} · 发票 ${o.bill.invoiceNo} · 可补登 ${money(o.room, o.bill.currency)}` }))} onChange={e => setBillId(e.target.value)} /></Field>
@@ -91,24 +120,37 @@ export function BackfillDialog({ state, plan, busy, allowed, failure, onClose, e
       <PayingAccountField state={state} currency={plan.currency} date={date} value={accountId} onChange={setAccountId} />
       <Field label={uiText("补登说明")}><TextArea aria-label={uiText("补登说明")} rows={2} value={note} onChange={e => setNote(e.target.value)} /></Field>
     </div>
-  </Dialog>;
+  </Dialog>{unsaved.dialog}</>;
 }
 
 /** 审批规则前登记的旧付款：事后对应到付款计划，用于计划的已付跟踪。 */
 export function PlanLinkDialog({ state, payment, busy, allowed, failure, onClose, execute, onDone }: Common & { payment: SupplierPaymentView }) {
   const options = legacyPaymentPlanOptions(state, payment);
-  const [planId, setPlanId] = React.useState(options[0]?.id || ''), [note, setNote] = React.useState(''), [local, setLocal] = React.useState('');
-  const submit = () => { if (busy || !allowed || !options.length) return; if (!planId) return setLocal('请选择付款计划。'); setLocal(''); execute({ type: 'payable.payment.plan', payload: { supplierPaymentId: payment.id, planId, note } }, onDone); };
+  const initialPlanId = options[0]?.id || '';
+  const [planId, setPlanId] = React.useState(initialPlanId), [note, setNote] = React.useState(''), [local, setLocal] = React.useState('');
+  const [initialSnapshot, setInitialSnapshot] = React.useState(() => stableJson({ planId: initialPlanId, note: '' }));
+  const prevIdRef = React.useRef(payment.id);
+  React.useEffect(() => {
+    if (prevIdRef.current !== payment.id) {
+      prevIdRef.current = payment.id;
+      const nextPlanId = legacyPaymentPlanOptions(state, payment)[0]?.id || '';
+      setPlanId(nextPlanId); setNote(''); setLocal('');
+      setInitialSnapshot(stableJson({ planId: nextPlanId, note: '' }));
+    }
+  }, [payment.id, payment, state]);
+  const unsaved = useUnsavedGuard({ dirty: stableJson({ planId, note }) !== initialSnapshot });
+  const requestClose = () => { if (!busy) unsaved.guard(onClose); };
+  const submit = () => { if (busy || !allowed || !options.length) return; if (!planId) return setLocal('请选择付款计划。'); setLocal(''); execute({ type: 'payable.payment.plan', payload: { supplierPaymentId: payment.id, planId, note } }, r => { unsaved.release(); onDone(r); }); };
   const message = local || failure;
-  return <Dialog open onClose={() => { if (!busy) onClose(); }} width={600} title={uiText("旧付款对应付款计划")} description={ui`${payment.code} · ${payment.supplier} · ${money(payment.amount, payment.currency)}。审批规则前登记的付款，对应后计入计划的已付；不改变付款和分配。`}
-    footer={<><Button disabled={busy} onClick={onClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy || !allowed || !options.length} data-ai-guide="finance.payment-link.confirm" data-ai-guide-label={uiText("确认对应")} onClick={submit}>{uiText("确认对应")}</Button></>}>
+  return <><Dialog open onClose={requestClose} width={600} title={uiText("旧付款对应付款计划")} description={ui`${payment.code} · ${payment.supplier} · ${money(payment.amount, payment.currency)}。审批规则前登记的付款，对应后计入计划的已付；不改变付款和分配。`}
+    footer={<><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy || !allowed || !options.length} data-ai-guide="finance.payment-link.confirm" data-ai-guide-label={uiText("确认对应")} onClick={submit}>{uiText("确认对应")}</Button></>}>
     <div className="mist-col">
       {message && <Banner tone="bad" title={uiText("还不能对应")}>{message}</Banner>}
       {options.length ? <Field label={uiText("付款计划")} required><Select aria-label={uiText("付款计划")} value={planId} options={options.map(p => ({ value: p.id, label: `${p.code} · ${paymentPlanStageLabel(p.stage || 'prepayment')} · ${p.purchaseCode} · ${money(p.amount, p.currency)}` }))} onChange={e => setPlanId(e.target.value)} /></Field>
         : <Banner tone="warn" title={uiText("没有可对应的计划")}>{uiText("须为同一供应商、同币种的有效计划：预付款计划对应同合同的预付款，进度款 / 尾款计划须这笔付款已分配到该合同的票据，且计划剩余额度足够。")}</Banner>}
       <Field label={uiText("对应说明")}><TextArea aria-label={uiText("对应说明")} rows={2} value={note} onChange={e => setNote(e.target.value)} /></Field>
     </div>
-  </Dialog>;
+  </Dialog>{unsaved.dialog}</>;
 }
 
 /** 付款列表“分配情况”列：先付款显示是否已收票。 */

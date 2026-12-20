@@ -94,11 +94,11 @@ it('queues a CI receivable as pending finance confirmation outside open balance,
   expect(store.value.run).not.toHaveBeenCalledWith({type:'finance.receivable.confirm',payload:{invoiceId:'p'}});
   expect(getByRole(document.body,'dialog',{name:'确认应收 · CI-P'})).toBeTruthy();
   await act(async()=>getByRole(getByRole(document.body,'dialog',{name:/确认应收/}),'button',{name:'确认应收'}).click());
-  expect(store.value.run).toHaveBeenLastCalledWith({type:'finance.receivable.confirm',payload:{invoiceId:'p'}});
+  expect(store.value.run).toHaveBeenLastCalledWith({type:'finance.receivable.confirm',payload:{invoiceId:'p'}},{expectedRevision:1});
   await click('驳回 CI');
   fillForm('驳回原因','金额与合同不符');
   await act(async()=>getByRole(getByRole(document.body,'dialog',{name:'驳回 CI 应收'}),'button',{name:'驳回并退回更正'}).click());
-  expect(store.value.run).toHaveBeenLastCalledWith({type:'finance.receivable.reject',payload:{invoiceId:'p',reason:'金额与合同不符'}});
+  expect(store.value.run).toHaveBeenLastCalledWith({type:'finance.receivable.reject',payload:{invoiceId:'p',reason:'金额与合同不符'}},{expectedRevision:1});
 });
 it('does not offer confirm or reject to an account without finance invoice write permission',()=>{
   pendingCi();store.canWrite=false;route.id='p';render();
@@ -210,9 +210,9 @@ it('records a remittance bank charge on the receivable detail and explains it in
  const row=invoiceLedgerRows(store.value.state).find(r=>r.id==='a')!;expect(invoiceFinancialFacts(store.value.state,row)).toMatchObject({charged:5,unexplained:0});
  route.id='a';render();const block=[...host.querySelectorAll('[data-bank-charge]')];expect(block).toHaveLength(1);expect(block[0].textContent).toContain('5.00 USD');expect(block[0].textContent).toContain('中转行扣费');
  await click('登记银行扣费');getByRole(document.body,'dialog',{name:'登记银行扣费 · CI-A'});fillForm('扣费依据','金额与合同不符');await click('登记扣费');
- expect(store.value.run).toHaveBeenCalledWith(expect.objectContaining({type:'finance.receivable.bankCharge',payload:expect.objectContaining({invoiceId:'a',reason:'金额与合同不符'})}));
+ expect(store.value.run).toHaveBeenCalledWith(expect.objectContaining({type:'finance.receivable.bankCharge',payload:expect.objectContaining({invoiceId:'a',reason:'金额与合同不符'})}),{expectedRevision:1});
  await click('冲回');const reverse=getByRole(document.body,'dialog',{name:'冲回银行扣费 · CI-A'});fillForm('冲回原因','金额与合同不符');await act(async()=>getAllByRole(reverse,'button',{name:'冲回'})[0].click());
- expect(store.value.run).toHaveBeenCalledWith({type:'finance.receivable.bankCharge.reverse',payload:{invoiceId:'a',chargeId:'c1',reason:'金额与合同不符'}});
+ expect(store.value.run).toHaveBeenCalledWith({type:'finance.receivable.bankCharge.reverse',payload:{invoiceId:'a',chargeId:'c1',reason:'金额与合同不符'}},{expectedRevision:1});
 });
 
 function pendingAcceptance(){
@@ -549,4 +549,74 @@ it('W123 SHOULD_FIX #8: 仅核销跨币种到账时禁用登记银行扣费并�
     act(() => { setInterfaceLanguage('zh-CN'); });
     localStorage.removeItem('bambook.device.locale');
   }
+});
+
+it('W139 Pack E: locks open-time expectedRevision (including 0) across invoice dialogs, keeps stale revision on failure, clears on workspace switch, and tolerates legacy mocks without revision', async () => {
+  // 1) revision === 0 boundary + background advance before submit + failure retry keeps open revision
+  const s = store.value.state;
+  s.invoices.push({ id: 'open-0', code: 'OPEN-0', orderId: '', order: '', customerId: 'customer', customer: '客户', amount: 100, open: 100, currency: 'USD', due: '2099-01-01', financeStatus: 'confirmed', opening: { originalAmount: 100, registeredAt: '2026-10-01', registeredBy: '财务' } });
+  s.allocations = [];
+  s.platform.creditApplications = [];
+  store.value = { ...store.value, workspace: { id: 'space-a', revision: 0 } };
+  store.value.run.mockRejectedValueOnce(new Error('版本冲突'));
+  route.id = 'open-0';
+  render();
+  await click('作废期初登记');
+  const voidDlg = getByRole(document.body, 'dialog', { name: '作废期初应收' });
+  fillForm('作废原因', '重复录入');
+  store.value = { ...store.value, workspace: { id: 'space-a', revision: 7 } };
+  render();
+  await act(async () => getByRole(voidDlg, 'button', { name: '作废' }).click());
+  expect(store.value.run).toHaveBeenLastCalledWith({ type: 'opening.receivable.void', payload: { invoiceId: 'open-0', reason: '重复录入' } }, { expectedRevision: 0 });
+  expect(voidDlg.textContent).toContain('版本冲突');
+  // Retry still sends the original open-time revision 0
+  store.value.run.mockResolvedValueOnce({ revision: 8, result: {} });
+  await act(async () => getByRole(voidDlg, 'button', { name: '作废' }).click());
+  expect(store.value.run).toHaveBeenLastCalledWith({ type: 'opening.receivable.void', payload: { invoiceId: 'open-0', reason: '重复录入' } }, { expectedRevision: 0 });
+
+  // 2) crm.followUp.save sends open-time revision even after background advance
+  s.invoices[0].open = 70;
+  store.value = { ...store.value, workspace: { id: 'space-a', revision: 3 } };
+  route.id = 'a';
+  render();
+  await click('登记催收');
+  const collectDlg = getByRole(document.body, 'dialog', { name: '登记催收 · CI-A' });
+  fillForm('沟通内容', '已邮件提醒付款');
+  store.value = { ...store.value, workspace: { id: 'space-a', revision: 9 } };
+  render();
+  await act(async () => getByRole(collectDlg, 'button', { name: '保存催收' }).click());
+  expect(store.value.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'crm.followUp.save', payload: expect.objectContaining({ content: '已邮件提醒付款', link: { kind: 'invoice', id: 'a' } }) }),
+    { expectedRevision: 3 },
+  );
+
+  // 3) confirmSpec sends open-time revision even after background advance
+  pendingCi();
+  store.value = { ...store.value, workspace: { id: 'space-a', revision: 4 } };
+  route.id = 'p';
+  render();
+  await act(async () => getAllByRole(document.body, 'button', { name: '确认应收', exact: true }).find(b => !b.closest('[role=dialog]'))!.click());
+  const confirmDlg = getByRole(document.body, 'dialog', { name: '确认应收 · CI-P' });
+  store.value = { ...store.value, workspace: { id: 'space-a', revision: 6 } };
+  render();
+  await act(async () => getByRole(confirmDlg, 'button', { name: '确认应收' }).click());
+  expect(store.value.run).toHaveBeenLastCalledWith({ type: 'finance.receivable.confirm', payload: { invoiceId: 'p' } }, { expectedRevision: 4 });
+
+  // Workspace switch closes open dialog and drops stale revision
+  await click('驳回 CI');
+  expect(getByRole(document.body, 'dialog', { name: '驳回 CI 应收' })).toBeTruthy();
+  store.value = { ...store.value, workspace: { id: 'space-b', revision: 20 } };
+  render();
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+  // 4) Legacy mock without revision omits expectedRevision
+  store.value = { ...store.value, workspace: { id: 'space-legacy' } };
+  store.value.run.mockClear();
+  render();
+  await click('驳回 CI');
+  fillForm('驳回原因', '旧测试兼容');
+  await act(async () => getByRole(getByRole(document.body, 'dialog', { name: '驳回 CI 应收' }), 'button', { name: '驳回并退回更正' }).click());
+  expect(store.value.run).toHaveBeenCalledTimes(1);
+  expect(store.value.run.mock.calls[0]).toHaveLength(1);
+  expect(store.value.run.mock.calls[0][0]).toEqual({ type: 'finance.receivable.reject', payload: { invoiceId: 'p', reason: '旧测试兼容' } });
 });

@@ -16,6 +16,9 @@ vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => store.value }))
 vi.mock('../runtime/auth', () => { const useMistSession = () => ({ canAccessView: () => store.value?.canAccessSuppliers !== false, user:{id:store.value?.userId||'finance'}, hasPermission: (scope: string) => store.value?.canWrite !== false && (!store.value?.permissions || store.value.permissions.includes(scope)) }); return { useMistSession, useOptionalMistSession: useMistSession }; });
 import { FinancePayables, apMoney, apUnitPrice, termsPrepayment } from './FinancePayables';
 import { DeductionList, PrepaymentMoveDialog } from './FinanceCloseout';
+import { SettlementSubmitDialog, SettlementConfirmDialog } from './FinanceSettlements';
+import { AdvanceRequestDialog, BackfillDialog, PlanLinkDialog } from './FinancePayments';
+import { SupplierInvoiceTypeDialog } from './SupplierInvoiceTypeDialog';
 import { signPads } from '../runtime/signTestUtils';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 let host: HTMLElement, root: Root, route: { view: string; id?: string; section?: string };
@@ -2191,4 +2194,185 @@ it('W123 SHOULD_FIX #7: FinanceSettlements 与 FinancePayables 严格使用 pars
     expect(preDlg.textContent).toContain('申请金额必须大于零。');
   }
   expect(store.value.state.payables.requests).toHaveLength(0);
+});
+
+it('W139 Pack E: locks open-time expectedRevision (including 0) in FinancePayables, retains it on failure, advances to receipt.revision on success, and clears on cancel/scope change', async () => {
+  // 1) revision === 0 boundary + background advance + failure keeps open-time revision
+  store.value.workspace = { id: 'space-rev', revision: 0, supportsSignedSettlementAllowance: true };
+  store.value.run.mockRejectedValueOnce(new Error('应付版本冲突'));
+  render();
+  await click('登记付款计划');
+  const planDlg = dialog('登记付款计划');
+  select('来源合同', po.id);
+  select('付款触发条件', '合同签订后');
+  input('计划金额', '1000');
+  // Background sync advances revision from 0 -> 5 while dialog is open
+  store.value.workspace = { ...store.value.workspace, revision: 5 };
+  render();
+  await click('登记计划', planDlg);
+  expect(store.value.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'payable.plan.register' }),
+    { expectedRevision: 0 },
+  );
+  expect(planDlg.textContent).toContain('应付版本冲突');
+  // Retry still sends open-time revision 0 and succeeds returning revision 12
+  store.value.run.mockImplementationOnce(async (command: any) => {
+    const r = applyMistCommand(store.value.state, command, ctx);
+    store.value.state = r.state;
+    // Deliberately DO NOT bump store.value.workspace.revision yet to verify receipt.revision advance!
+    return { requestId: 'req-2', revision: 12, result: r.result };
+  });
+  await click('登记计划', planDlg);
+  expect(store.value.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'payable.plan.register' }),
+    { expectedRevision: 0 },
+  );
+
+  // 2) Sequential operation immediately after success uses receipt.revision (12), NOT stale 5
+  store.value.workspace = {
+    id: 'space-rev',
+    revision: 20,
+    supportsSignedSettlementAllowance: true,
+    financialDisposals: [
+      { returnId: 'ret-1', purchaseId: po.id, purchaseCode: po.code, supplier: po.supplier, quantity: 1, unit: '米', currency: 'CNY', referenceAmount: 10, decision: 'scrap', disposalEvidence: '报废1', report: 'QC-1', settlementConfirmed: true, noRecovery: { actor: '主管', evidence: '不追偿' } },
+      { returnId: 'ret-2', purchaseId: po.id, purchaseCode: po.code, supplier: po.supplier, quantity: 2, unit: '米', currency: 'CNY', referenceAmount: 20, decision: 'scrap', disposalEvidence: '报废2', report: 'QC-2', settlementConfirmed: true, noRecovery: { actor: '主管', evidence: '不追偿' } },
+    ],
+  };
+  route = { view: 'payment-vouchers', section: 'payables' };
+  render();
+  const reviewBtns = getAllByRole(host, 'button', { name: '核对' });
+  await act(async () => reviewBtns[0].click());
+  const d1 = dialog('核对退料财务处理');
+  text('核对依据', '依据一');
+  store.value.run.mockResolvedValueOnce({ requestId: 'd1', revision: 25, result: { id: 'rv-1' } });
+  await click('确认', d1);
+  expect(store.value.run).toHaveBeenLastCalledWith(
+    { type: 'payable.disposal.review', payload: { returnId: 'ret-1', evidence: '依据一' } },
+    { expectedRevision: 20 },
+  );
+  // Immediately open second disposal review while workspace prop is still 20 -> must pick up receipt.revision 25
+  await act(async () => getAllByRole(host, 'button', { name: '核对' })[1].click());
+  const d2 = dialog('核对退料财务处理');
+  text('核对依据', '依据二');
+  store.value.run.mockResolvedValueOnce({ requestId: 'd2', revision: 26, result: { id: 'rv-2' } });
+  await click('确认', d2);
+  expect(store.value.run).toHaveBeenLastCalledWith(
+    { type: 'payable.disposal.review', payload: { returnId: 'ret-2', evidence: '依据二' } },
+    { expectedRevision: 25 },
+  );
+});
+
+it('W139 Pack E: guards unsaved edits in SettlementSubmitDialog, SettlementConfirmDialog, AdvanceRequestDialog, BackfillDialog, PlanLinkDialog, and SupplierInvoiceTypeDialog', async () => {
+  const s = store.value.state;
+  const stRes = applyMistCommand(s, { type: 'payable.plan.register', payload: { purchaseId: po.id, stage: 'prepayment', amount: 1000, trigger: '签订', basis: '条款' } }, ctx);
+  store.value.state = stRes.state;
+  const plan = { ...store.value.state.payables.plans[0], paid: 0, requested: 0, available: 1000, purchaseCode: po.code, supplier: po.supplier, currency: po.currency, state: 'active' as const };
+  const fakeSettlement = {
+    id: 'st-guard', code: 'ST-GUARD', purchaseId: po.id, purchaseCode: po.code, supplierId: po.supplierId, supplier: po.supplier,
+    currency: po.currency, unit: po.unit, price: po.price, receiptIds: [], quantity: 10, rejected: 0, amount: 500, net: 500, suggested: 0, available: 0,
+    invoiced: 0, uninvoiced: 500, final: false, disputes: [], note: '', fileIds: [], state: 'pending' as const, submitterId: 'other', submittedBy: '业务员', submittedAt: ctx.now,
+  };
+  const fakePayment = {
+    id: 'pm-guard', code: 'PM-GUARD', supplierId: po.supplierId, supplier: po.supplier, currency: po.currency,
+    date: day, amount: 500, allocated: 0, unallocated: 500, aheadOpen: 0, reference: 'REF-1', actor: '财务', createdAt: ctx.now, fileIds: [],
+  };
+  const fakeBill = {
+    id: 'bl-guard', code: 'BL-GUARD', supplierId: po.supplierId, supplier: po.supplier, invoiceNo: 'INV-1', invoiceDate: day,
+    currency: po.currency, amount: 500, taxAmount: 0, taxRate: '13%', due: day, dueBasis: '合同', note: '', lines: [], fileIds: [], state: 'open' as const,
+    registeredAt: ctx.now, registeredBy: '财务', registeredById: 'finance',
+  };
+
+  const verifyGuard = async (node: React.ReactElement, dialogTitle: string, mutate: (dlg: HTMLElement) => void) => {
+    await act(async () => root.render(<MistRoot><ToastProvider>{node}</ToastProvider></MistRoot>));
+    const dlg = dialog(dialogTitle);
+    mutate(dlg);
+    await click('取消', dlg);
+    const guardDlg = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+    await click('继续编辑', guardDlg);
+    expect(queryByRole(document.body, 'dialog', { name: dialogTitle })).not.toBeNull();
+    await click('取消', dlg);
+    await click('放弃更改离开', getByRole(document.body, 'dialog', { name: '离开此页面？' }));
+  };
+
+  const onClose = vi.fn();
+  const exec = vi.fn();
+
+  // 1) SettlementSubmitDialog
+  onClose.mockClear();
+  await verifyGuard(
+    <SettlementSubmitDialog open state={store.value.state} busy={false} canSettle failure="" onClose={onClose} execute={exec} onDone={vi.fn()} />,
+    '提交结算',
+    dlg => { const el = getByLabelText(dlg, '结算说明') as HTMLTextAreaElement; act(() => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(el, '未保存说明'); el.dispatchEvent(new Event('input', { bubbles: true })); }); },
+  );
+  expect(onClose).toHaveBeenCalledTimes(1);
+
+  // 2) SettlementConfirmDialog
+  onClose.mockClear();
+  await verifyGuard(
+    <SettlementConfirmDialog settlement={fakeSettlement as any} busy={false} canConfirm failure="" onClose={onClose} execute={exec} onDone={vi.fn()} />,
+    '确认结算',
+    dlg => { const el = getByLabelText(dlg, '复核意见') as HTMLTextAreaElement; act(() => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(el, '未保存复核意见'); el.dispatchEvent(new Event('input', { bubbles: true })); }); },
+  );
+  expect(onClose).toHaveBeenCalledTimes(1);
+
+  // 3) AdvanceRequestDialog
+  onClose.mockClear();
+  await verifyGuard(
+    <AdvanceRequestDialog state={store.value.state} settlement={{ ...fakeSettlement, state: 'confirmed' } as any} busy={false} allowed failure="" onClose={onClose} execute={exec} onDone={vi.fn()} />,
+    '不等票申请付款',
+    dlg => { const el = getByLabelText(dlg, '未收票原因') as HTMLTextAreaElement; act(() => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(el, '工厂排期开票'); el.dispatchEvent(new Event('input', { bubbles: true })); }); },
+  );
+  expect(onClose).toHaveBeenCalledTimes(1);
+
+  // 4) BackfillDialog
+  onClose.mockClear();
+  await verifyGuard(
+    <BackfillDialog state={store.value.state} plan={plan as any} busy={false} allowed failure="" onClose={onClose} execute={exec} onDone={vi.fn()} />,
+    '历史付款补登',
+    dlg => { const el = getByLabelText(dlg, '付款凭证号') as HTMLInputElement; act(() => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, 'V-999'); el.dispatchEvent(new Event('input', { bubbles: true })); }); },
+  );
+  expect(onClose).toHaveBeenCalledTimes(1);
+
+  // 5) PlanLinkDialog
+  onClose.mockClear();
+  await verifyGuard(
+    <PlanLinkDialog state={store.value.state} payment={fakePayment as any} busy={false} allowed failure="" onClose={onClose} execute={exec} onDone={vi.fn()} />,
+    '旧付款对应付款计划',
+    dlg => { const el = getByLabelText(dlg, '对应说明') as HTMLTextAreaElement; act(() => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(el, '历史转账说明'); el.dispatchEvent(new Event('input', { bubbles: true })); }); },
+  );
+  expect(onClose).toHaveBeenCalledTimes(1);
+
+  // 6) SupplierInvoiceTypeDialog: unsaved guard + open-time expectedRevision lock
+  onClose.mockClear();
+  store.value.workspace = { id: 'space-type', revision: 4 };
+  await verifyGuard(
+    <SupplierInvoiceTypeDialog bill={fakeBill as any} onClose={onClose} />,
+    '核对票种',
+    dlg => { const el = getByLabelText(dlg, '核对依据') as HTMLTextAreaElement; act(() => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(el, '纸质专票核对'); el.dispatchEvent(new Event('input', { bubbles: true })); }); },
+  );
+  expect(onClose).toHaveBeenCalledTimes(1);
+
+  // SupplierInvoiceTypeDialog sends open-time expectedRevision even after background bump
+  onClose.mockClear();
+  store.value.run.mockClear();
+  store.value.run.mockResolvedValueOnce({ revision: 9, result: {} });
+  store.value.workspace = { id: 'space-type-2', revision: 0 };
+  await act(async () => root.render(<MistRoot><ToastProvider><SupplierInvoiceTypeDialog bill={fakeBill as any} onClose={onClose} /></ToastProvider></MistRoot>));
+  const typeDlg = dialog('核对票种');
+  act(() => {
+    const sel = getByLabelText(typeDlg, '发票类型') as HTMLSelectElement;
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(sel, 'vat-general');
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+    const area = getByLabelText(typeDlg, '核对依据') as HTMLTextAreaElement;
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(area, '普票原件核对');
+    area.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  store.value.workspace = { id: 'space-type-2', revision: 8 };
+  await act(async () => root.render(<MistRoot><ToastProvider><SupplierInvoiceTypeDialog bill={fakeBill as any} onClose={onClose} /></ToastProvider></MistRoot>));
+  await click('保存', typeDlg);
+  expect(store.value.run).toHaveBeenLastCalledWith(
+    { type: 'payable.bill.classify', payload: { id: 'bl-guard', invoiceType: 'vat-general', reason: '普票原件核对', fileIds: [] } },
+    { expectedRevision: 0 },
+  );
+  expect(onClose).toHaveBeenCalledTimes(1);
 });

@@ -95,6 +95,11 @@ function approveOrder(id: string) {
 }
 
 async function mount(id?: string) {
+  if (root) {
+    await act(async () => root!.unmount());
+    root = undefined;
+  }
+  host?.remove();
   bridge.route = { view: 'claims', id };
   host = document.createElement('div');
   document.body.append(host);
@@ -261,6 +266,7 @@ describe('ClaimsPage credit apply & refund alignment', () => {
 
     await mount(claimId);
     await click('登记实际退款');
+    const firstRefundRev = bridge.current.workspace.revision;
     const dialog = getByRole(document.body, 'dialog', { name: '登记退款' });
     const accountSelect = getByRole(dialog, 'combobox', { name: '付款账户' }) as HTMLSelectElement;
     expect([...accountSelect.options].map(o => o.value)).toEqual(['', 'ba-usd-1']);
@@ -276,7 +282,7 @@ describe('ClaimsPage credit apply & refund alignment', () => {
     expect(bridge.current.run).toHaveBeenLastCalledWith({
       type: 'platform.credit.refund',
       payload: { creditId, amount: 15, date: '2026-10-14', reference: 'TT-REFUND-1', accountId: 'ba-usd-1' },
-    });
+    }, { expectedRevision: firstRefundRev });
     const pv = bridge.current.state.payments.at(-1);
     expect(pv).toMatchObject({ amount: 15, currency: 'USD', accountId: 'ba-usd-1' });
     const usdBal = mistBankAccountBalances(bridge.current.state).accounts.find(a => a.account.id === 'ba-usd-1');
@@ -288,6 +294,7 @@ describe('ClaimsPage credit apply & refund alignment', () => {
     });
     await act(async () => publish());
     await click('登记实际退款');
+    const secondRefundRev = bridge.current.workspace.revision;
     const dialog2 = getByRole(document.body, 'dialog', { name: '登记退款' });
     const accountSelect2 = getByRole(dialog2, 'combobox', { name: '付款账户' }) as HTMLSelectElement;
     expect([...accountSelect2.options].map(o => o.value)).toEqual(['', 'ba-usd-1', 'ba-usd-2']);
@@ -308,7 +315,7 @@ describe('ClaimsPage credit apply & refund alignment', () => {
     expect(bridge.current.run).toHaveBeenLastCalledWith({
       type: 'platform.credit.refund',
       payload: { creditId, amount: 5, date: '2026-04-01', reference: 'TT-REFUND-2' },
-    });
+    }, { expectedRevision: secondRefundRev });
     expect(queryByRole(document.body, 'dialog')).toBeNull();
   });
 
@@ -541,5 +548,100 @@ describe('ClaimsPage credit apply & refund alignment', () => {
     } finally {
       localStorage.removeItem('bambook.device.locale');
     }
+  });
+
+  it('W139 Pack E: forwards open-time expectedRevision (including 0) through w.command, retains it on failure, clears on workspace switch, and supports legacy mocks without revision', async () => {
+    const claim = bridge.current.state.platform.claims.find((c: any) => c.id === claimId)!;
+    claim.dispositions.push(
+      { id: 'd-w139-draft', kind: 'Allowance', amount: 12, quantity: 0, unit: '', returnDisposition: '', basis: '草稿折让', fileIds: [], state: 'Draft' },
+      { id: 'd-w139-approved', kind: 'Allowance', amount: 10, quantity: 0, unit: '', returnDisposition: '', basis: '批准折让', fileIds: [], state: 'approved', reviewDecision: 'approved', requesterId: 'operator', reviewerId: 'reviewer', submittedAt: context.now, snapshot: JSON.stringify({ kind: 'Allowance', amount: 10, quantity: 0, unit: '', destination: '', basis: '批准折让' }) },
+      { id: 'd-w139-pending', kind: 'Allowance', amount: 8, quantity: 0, unit: '', returnDisposition: '', basis: '待审折让', fileIds: [], state: 'pending', requesterId: 'operator', reviewerId: 'reviewer', submittedAt: context.now },
+    );
+
+    // 1) revision === 0 boundary + background advance + failure retry preserves open-time revision
+    bridge.current.workspace = { id: 'ws-claims', revision: 0 };
+    bridge.current.run.mockRejectedValueOnce(new Error('索赔版本冲突'));
+    await mount(claimId);
+    await click('抵扣发票');
+    const applyDlg = getByRole(document.body, 'dialog', { name: '用贷项抵扣发票' });
+    await setControl(getByRole(applyDlg, 'combobox', { name: '同客户同币种发票' }) as HTMLSelectElement, sourceInvoiceId);
+    await setControl(getByRole(applyDlg, 'spinbutton', { name: '抵扣金额' }) as HTMLInputElement, '10');
+    bridge.current.workspace = { id: 'ws-claims', revision: 5 };
+    await act(async () => publish());
+    await click('保存', applyDlg);
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'platform.credit.apply', payload: { creditId, invoiceId: sourceInvoiceId, amount: 10 } },
+      { expectedRevision: 0 },
+    );
+    expect(applyDlg.textContent).toContain('索赔版本冲突');
+    // Retry keeps open revision 0
+    await click('保存', applyDlg);
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'platform.credit.apply', payload: { creditId, invoiceId: sourceInvoiceId, amount: 10 } },
+      { expectedRevision: 0 },
+    );
+
+    // 2) submit, execute (Allowance), decide, and cancel all send open-time revision after background bump
+    bridge.current.run.mockClear();
+    bridge.current.workspace = { id: 'ws-claims', revision: 11 };
+    await act(async () => publish());
+    await click('提交审批');
+    bridge.current.workspace = { id: 'ws-claims', revision: 15 };
+    await act(async () => publish());
+    await click('确认提交', getByRole(document.body, 'dialog', { name: '提交索赔处置审批' }));
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'platform.claim.submit', payload: { id: 'd-w139-draft' } },
+      { expectedRevision: 11 },
+    );
+
+    bridge.current.run.mockClear();
+    bridge.current.workspace = { id: 'ws-claims', revision: 21 };
+    await act(async () => publish());
+    await click('生成履行单据');
+    bridge.current.workspace = { id: 'ws-claims', revision: 25 };
+    await act(async () => publish());
+    await click('确认提交', getByRole(document.body, 'dialog', { name: '生成履行单据' }));
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'platform.claim.execute', payload: { id: 'd-w139-approved' } },
+      { expectedRevision: 21 },
+    );
+
+    bridge.actor = 'reviewer';
+    bridge.current.run.mockClear();
+    bridge.current.workspace = { id: 'ws-claims', revision: 31 };
+    await act(async () => publish());
+    const pendingCard = [...host.querySelectorAll<HTMLElement>('.mist-card')].find(el => !el.querySelector('.mist-card') && el.textContent?.includes('待审折让'))!;
+    await click('记录审批决定', pendingCard);
+    const decideDlg = getByRole(document.body, 'dialog', { name: '决定索赔处置' });
+    await setControl(getByRole(decideDlg, 'combobox', { name: '决定' }) as HTMLSelectElement, 'approved');
+    await setControl(getByRole(decideDlg, 'textbox', { name: '审批意见' }) as HTMLTextAreaElement, '同意');
+    bridge.current.workspace = { id: 'ws-claims', revision: 39 };
+    await act(async () => publish());
+    await click('保存', decideDlg);
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'platform.claim.decide', payload: { id: 'd-w139-pending', decision: 'approved', note: '同意' } },
+      { expectedRevision: 31 },
+    );
+    bridge.actor = 'operator';
+    await act(async () => publish());
+
+    // Workspace switch closes open dialog
+    await click('撤销案件');
+    expect(getByRole(document.body, 'dialog', { name: '撤销客诉案件' })).toBeTruthy();
+    bridge.current.workspace = { id: 'ws-claims-2', revision: 42 };
+    await act(async () => publish());
+    expect(queryByRole(document.body, 'dialog')).toBeNull();
+
+    // 3) Legacy mock without revision omits expectedRevision
+    bridge.current.run.mockClear();
+    bridge.current.workspace = { id: 'ws-claims-legacy' };
+    await act(async () => publish());
+    await click('撤销案件');
+    const cancelDlg = getByRole(document.body, 'dialog', { name: '撤销客诉案件' });
+    await setControl(getByRole(cancelDlg, 'textbox', { name: '撤销原因' }) as HTMLTextAreaElement, '旧mock测试');
+    await click('保存', cancelDlg);
+    expect(bridge.current.run).toHaveBeenCalledTimes(1);
+    expect(bridge.current.run.mock.calls[0]).toHaveLength(1);
+    expect(bridge.current.run.mock.calls[0][0]).toEqual({ type: 'platform.claim.cancel', payload: { id: claimId, reason: '旧mock测试' } });
   });
 });
