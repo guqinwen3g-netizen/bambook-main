@@ -608,6 +608,10 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
           ...(p.documents?.length ? {
             documents: p.documents.map(doc => ({
               ...doc,
+              fileName: '',
+              sha256: '',
+              bytes: 0,
+              snapshotFingerprint: '',
               snapshot: doc.snapshot ? {
                 ...doc.snapshot,
                 total: '0',
