@@ -157,18 +157,20 @@ export function decodeXml(text: string): string {
   });
 }
 function attr(tag: string, name: string): string | undefined {
-  const needle = `${name}="`;
+  const prefix = `${name}=`;
   let pos = 0;
   while (pos < tag.length) {
-    const idx = tag.indexOf(needle, pos);
+    const idx = tag.indexOf(prefix, pos);
     if (idx === -1) return undefined;
     const prev = idx === 0 ? 32 : tag.charCodeAt(idx - 1);
-    if (prev === 32 || prev === 9 || prev === 10 || prev === 13) {
-      const valStart = idx + needle.length;
-      const valEnd = tag.indexOf('"', valStart);
+    const quoteIdx = idx + prefix.length;
+    const quote = quoteIdx < tag.length ? tag[quoteIdx] : '';
+    if ((prev === 32 || prev === 9 || prev === 10 || prev === 13) && (quote === '"' || quote === "'")) {
+      const valStart = quoteIdx + 1;
+      const valEnd = tag.indexOf(quote, valStart);
       return valEnd === -1 ? undefined : decodeXml(tag.slice(valStart, valEnd));
     }
-    pos = idx + needle.length;
+    pos = idx + prefix.length;
   }
   return undefined;
 }

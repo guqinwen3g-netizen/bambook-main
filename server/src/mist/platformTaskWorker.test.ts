@@ -7,7 +7,7 @@ import{tmpdir}from'node:os';import path from'node:path';import{randomUUID}from'n
 import{createMistLocalRuntime}from'./local';import{createMistServer}from'./server';
 import{SERVICE_KEY_HEADER}from'./agentIdentities';
 import type{MistPlatformTaskWorker}from'./platformTaskWorker';
-import {invokeParallelReadSteps,invokePlatformTaskTool,platformTaskClock}from'./platformTaskWorker';
+import {createSharedReadSnapshotRepo,formatMcpReply,invokeParallelReadSteps,invokePlatformTaskTool,platformTaskClock}from'./platformTaskWorker';
 import {platformTaskStream}from'./platformTaskStream';
 import type{MistRepository}from'./repository';
 import{createLlmCompleter,type LlmCompletionInput}from'../ai/llmProviders';
@@ -2581,17 +2581,63 @@ it('W165 P2-9 & NIT-12: pauses draft batch before non-draft step and matches tas
   expect(afterPause.waitingProposalIds).toHaveLength(1);
   expect(complete).toHaveBeenCalledTimes(1);
 
-  // NIT-12: abortTaskById must match exact taskId after the workspace separator instead of suffix matching across colons
+  // NIT-12: abortTaskById must match stored entry.taskId directly (independent of ':' in workspaceId or taskId)
   const ctrlColon = new AbortController();
   const ctrlExact = new AbortController();
+  const ctrlWsColon = new AbortController();
   const runsMap: Map<string, any> = (f.worker as any).runs;
-  runsMap.set('ws-1:foo:bar', { abort: ctrlColon, done: Promise.resolve() });
-  runsMap.set('ws-2:bar', { abort: ctrlExact, done: Promise.resolve() });
+  runsMap.set('ws-1:foo:bar', { taskId: 'foo:bar', abort: ctrlColon, done: Promise.resolve() });
+  runsMap.set('ws-2:bar', { taskId: 'bar', abort: ctrlExact, done: Promise.resolve() });
+  runsMap.set('ws:3:baz', { taskId: 'baz', abort: ctrlWsColon, done: Promise.resolve() });
   expect(f.worker.abortTaskById('bar')).toBe(1);
   expect(ctrlColon.signal.aborted).toBe(false);
   expect(ctrlExact.signal.aborted).toBe(true);
+  expect(ctrlWsColon.signal.aborted).toBe(false);
   expect(f.worker.abortTaskById('foo:bar')).toBe(1);
   expect(ctrlColon.signal.aborted).toBe(true);
+  expect(f.worker.abortTaskById('3:baz')).toBe(0);
+  expect(ctrlWsColon.signal.aborted).toBe(false);
+  expect(f.worker.abortTaskById('baz')).toBe(1);
+  expect(ctrlWsColon.signal.aborted).toBe(true);
   runsMap.delete('ws-1:foo:bar');
   runsMap.delete('ws-2:bar');
+  runsMap.delete('ws:3:baz');
+});
+
+it('W169: formatMcpReply ignores truncated hint for non-object and array safeData', () => {
+  const step = { id: 's1', plan: { name: 'bambook_list', arguments: {} } } as any;
+  const arrWithTruncated = Object.assign([{ id: '1' }], { truncated: true });
+  for (const val of [null, 'plain-text', 42, true, arrWithTruncated, ['a', 'b']]) {
+    const out = formatMcpReply(step, { result: { structuredContent: val } }, true);
+    expect(out).toEqual({ ok: true, data: val, raw: val });
+  }
+  const objTruncated = { items: [{ id: '1' }], truncated: true };
+  const outObj = formatMcpReply(step, { result: { structuredContent: objTruncated } }, true);
+  expect(outObj).toEqual({
+    ok: true,
+    data: { items: [{ id: '1' }], truncated: true, readHint: '结果未列全，不算回源读取；用bambook_get读取要核对的具体对象。' },
+    raw: objTruncated,
+  });
+});
+
+it('W169: createSharedReadSnapshotRepo clears pending after rejection so the next call retries', async () => {
+  const snap = { workspace: { id: 'ws-1', revision: 1 } } as any;
+  const getForAgent = vi.fn()
+    .mockRejectedValueOnce(new Error('transient read error'))
+    .mockResolvedValueOnce(snap);
+  const reader = createSharedReadSnapshotRepo({ getForAgent } as unknown as MistRepository, {} as any, 'ws-1');
+
+  await expect(reader.mcpRepository.getForAgent({} as any, 'ws-1')).rejects.toThrow('transient read error');
+  expect(reader.getSnapshot()).toBeUndefined();
+  expect(getForAgent).toHaveBeenCalledTimes(1);
+
+  const firstOk = await reader.mcpRepository.getForAgent({} as any, 'ws-1');
+  expect(firstOk).toBe(snap);
+  expect(reader.getSnapshot()).toBe(snap);
+  expect(getForAgent).toHaveBeenCalledTimes(2);
+
+  // Once resolved, subsequent calls reuse the cached snapshot.
+  const secondOk = await reader.mcpRepository.getForAgent({} as any, 'ws-1');
+  expect(secondOk).toBe(snap);
+  expect(getForAgent).toHaveBeenCalledTimes(2);
 });
