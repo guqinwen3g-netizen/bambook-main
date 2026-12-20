@@ -22,21 +22,44 @@ export function teamViewFabricDestinations(destinations:ScopedFabricDestinations
   const lines=new Set(state?.orderLines.map(line=>line.id)),allocations=new Set((state?.internalFabricAllocations??[]).filter(row=>row.status==='active').map(row=>row.id));
   return Object.fromEntries(Object.entries(destinations).filter(([lineId])=>lines.has(lineId)).map(([lineId,rows])=>[lineId,rows.filter(row=>allocations.has(row.allocationId))]));
 }
-const KEY = (userId: string) => `mist.teamView:${userId}`;
+const prefScopeKey = (userId: string, scopeId?: string) => (scopeId ? `${scopeId}:${userId}` : userId);
+const KEY = (userId: string, scopeId?: string) => `mist.teamView:${prefScopeKey(userId, scopeId)}`;
 const memory = new Map<string, string>();
 const listeners = new Set<() => void>();
-function read(userId: string | undefined) { if (!userId) return ALL_TEAMS; if (memory.has(userId)) return memory.get(userId)!; try { return localStorage.getItem(KEY(userId)) || ALL_TEAMS; } catch { return ALL_TEAMS; } }
-export function setTeamView(userId: string | undefined, teamId: string) {
+export function clearTeamViewMemory() {
+  memory.clear();
+  for (const fn of listeners) fn();
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('bambook:mist:session-cleared', clearTeamViewMemory);
+}
+function read(userId: string | undefined, scopeId?: string) {
+  if (!userId) return ALL_TEAMS;
+  const cacheKey = prefScopeKey(userId, scopeId);
+  if (memory.has(cacheKey)) return memory.get(cacheKey)!;
+  try { return localStorage.getItem(KEY(userId, scopeId)) || ALL_TEAMS; } catch { return ALL_TEAMS; }
+}
+export function setTeamView(userId: string | undefined, teamId: string, scopeId?: string) {
   if (!userId) return;
-  memory.set(userId, teamId);
-  try { if (teamId === ALL_TEAMS) localStorage.removeItem(KEY(userId)); else localStorage.setItem(KEY(userId), teamId); } catch { /* 偏好不可写时只影响记忆，不影响本次切换 */ }
+  const cacheKey = prefScopeKey(userId, scopeId);
+  memory.set(cacheKey, teamId);
+  try {
+    const storageKey = KEY(userId, scopeId);
+    if (teamId === ALL_TEAMS) localStorage.removeItem(storageKey);
+    else localStorage.setItem(storageKey, teamId);
+  } catch { /* 偏好不可写时只影响记忆，不影响本次切换 */ }
   for (const fn of listeners) fn();
 }
 /** 当前视角：记住的小组已不在本人小组中时回到“全部”。 */
-export function useTeamView(userId: string | undefined, teams: OwnTeam[]) {
-  const stored = React.useSyncExternalStore(fn => { listeners.add(fn); return () => { listeners.delete(fn); }; }, () => read(userId), () => ALL_TEAMS);
+export function useTeamView(userId: string | undefined, teams: OwnTeam[], scopeId?: string) {
+  const stored = React.useSyncExternalStore(
+    fn => { listeners.add(fn); return () => { listeners.delete(fn); }; },
+    () => read(userId, scopeId),
+    () => ALL_TEAMS,
+  );
   const teamId = stored !== ALL_TEAMS && teams.some(team => team.id === stored) ? stored : ALL_TEAMS;
-  return { teamId, team: teams.find(team => team.id === teamId), select: (id: string) => setTeamView(userId, id) };
+  const select = React.useCallback((id: string) => setTeamView(userId, id, scopeId), [userId, scopeId]);
+  return { teamId, team: teams.find(team => team.id === teamId), select };
 }
 
 type TeamViews = Record<string, TeamScopeRef[]>;
@@ -114,8 +137,8 @@ export function useTeamOrigins(kind: TeamScopeNodeKind, id: string): string[] {
 }
 /** 列表批量用：返回按记录查小组名的函数。 */
 export function useTeamOriginLookup(): (kind: TeamScopeNodeKind, id: string) => string[] {
-  const {teams, state, views} = React.useContext(OwnTeams);
-  return (kind, id) => teamOrigins(state, teams, kind, id, views);
+  const { teams, state, views } = React.useContext(OwnTeams);
+  return React.useCallback((kind: TeamScopeNodeKind, id: string) => teamOrigins(state, teams, kind, id, views), [state, teams, views]);
 }
 
 const originCache = new WeakMap<MistState, Map<string, Map<string, string[]>>>();

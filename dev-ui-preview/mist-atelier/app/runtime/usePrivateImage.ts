@@ -7,6 +7,14 @@ const images = new Map<string, Entry>();
 const staleEntries = new Set<Entry>();
 let currentScope = '', cachedBytes = 0;
 const MAX_CACHE_BYTES = 48 * 1024 * 1024;
+const MAX_CUTOUT_POLL_ATTEMPTS = 10;
+const CUTOUT_POLL_DELAYS_MS = [3000, 5000, 8000];
+
+/** Extract the session identity prefix (sessionKey:userId) so different scopeHints share the same pool without clearing each other. */
+function sessionScopeOf(scope: string): string {
+  const split = scope.lastIndexOf(':');
+  return split === -1 ? scope : scope.slice(0, split);
+}
 
 function revokeEntry(entry: Entry) {
   if (entry.revoked) return;
@@ -49,12 +57,12 @@ function release(entry: Entry) {
     trim();
   }
 }
-function selectScope(scope: string) {
-  if (currentScope === scope) return;
+function selectScope(sessionScope: string) {
+  if (currentScope === sessionScope) return;
   for (const [key, entry] of [...images]) remove(key, entry, true);
   for (const entry of [...staleEntries]) { entry.controller.abort(); revokeEntry(entry); }
   staleEntries.clear();
-  currentScope = scope;
+  currentScope = sessionScope;
 }
 function trim() {
   if (cachedBytes <= MAX_CACHE_BYTES) return;
@@ -62,8 +70,8 @@ function trim() {
     remove(key, entry); if (cachedBytes <= MAX_CACHE_BYTES) break;
   }
 }
-function acquire(scope: string, path: string, background = false) {
-  selectScope(scope);
+function acquire(scope: string, path: string, background = false, sessionScope = sessionScopeOf(scope)) {
+  selectScope(sessionScope);
   const key = `${scope}:${path}`;
   let entry = images.get(key);
   if (!entry) {
@@ -84,21 +92,22 @@ function acquire(scope: string, path: string, background = false) {
 }
 
 /** Preload authenticated images into the same session cache consumed by list and detail views. */
-export async function prefetchPrivateImages(scope: string, paths: string[], concurrency = 6, signal?: AbortSignal) {
+export async function prefetchPrivateImages(scope: string, paths: string[], concurrency = 6, signal?: AbortSignal, sessionScope?: string) {
   if (signal?.aborted) return;
-  selectScope(scope);
+  const resolvedSessionScope = sessionScope ?? sessionScopeOf(scope);
+  selectScope(resolvedSessionScope);
   const queue = [...new Set(paths.filter(Boolean))];
   await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
-    while (currentScope === scope && !signal?.aborted && queue.length) {
+    while (currentScope === resolvedSessionScope && !signal?.aborted && queue.length) {
       const path = queue.shift()!;
-      const { key, entry } = acquire(scope, path, true);
+      const { key, entry } = acquire(scope, path, true, resolvedSessionScope);
       try { await entry.promise; } catch { remove(key, entry); }
     }
   }));
 }
 
 /** Keep speculative image traffic behind interactive page/data requests. */
-export function schedulePrivateImagePrefetch(scope: string, paths: string[]) {
+export function schedulePrivateImagePrefetch(scope: string, paths: string[], sessionScope?: string) {
   const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
   if (!paths.length || connection?.saveData || /(^|-)2g$/.test(connection?.effectiveType || '')) return () => {};
   let stopped = false, running = false, timer: number | undefined, idle: number | undefined;
@@ -114,7 +123,7 @@ export function schedulePrivateImagePrefetch(scope: string, paths: string[]) {
         if (controller.signal.aborted) controller = new AbortController();
         running = true;
         const current = controller;
-        void prefetchPrivateImages(scope, paths, 1, current.signal).catch(() => undefined).finally(() => { running = false; if (current.signal.aborted) schedule(); });
+        void prefetchPrivateImages(scope, paths, 1, current.signal, sessionScope).catch(() => undefined).finally(() => { running = false; if (current.signal.aborted) schedule(); });
       };
       if (window.requestIdleCallback) idle = window.requestIdleCallback(run);
       else run();
@@ -127,7 +136,7 @@ export function schedulePrivateImagePrefetch(scope: string, paths: string[]) {
     stopped = true; controller.abort();
     document.removeEventListener('visibilitychange', onVisibility);
     if (timer !== undefined) window.clearTimeout(timer);
-    if (idle !== undefined) window.cancelIdleCallback(idle);
+    if (idle !== undefined && window.cancelIdleCallback) window.cancelIdleCallback(idle);
   };
 }
 export function clearPrivateImages() {
@@ -137,7 +146,8 @@ export function clearPrivateImages() {
   currentScope = '';
 }
 
-export function usePrivateImageResourceForScope(path:string|undefined,scope:string){
+export function usePrivateImageResourceForScope(path: string | undefined, scope: string, sessionScope?: string) {
+  const resolvedSessionScope = sessionScope ?? sessionScopeOf(scope);
   const key = `${scope}:${path || ''}`;
   const [image, setImage] = React.useState<{ key: string; url: string }>();
   const [failure, setFailure] = React.useState<string>();
@@ -145,7 +155,7 @@ export function usePrivateImageResourceForScope(path:string|undefined,scope:stri
   React.useEffect(() => {
     if (!path) return;
     setFailure(undefined);
-    let active = true, retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let active = true, retryTimer: ReturnType<typeof setTimeout> | undefined, pollCount = 0;
     const held = new Set<Entry>();
     const releaseOthers = (keep?: Entry) => {
       for (const entry of [...held]) {
@@ -155,7 +165,7 @@ export function usePrivateImageResourceForScope(path:string|undefined,scope:stri
       }
     };
     const load = () => {
-      const acquired = acquire(scope, path);
+      const acquired = acquire(scope, path, false, resolvedSessionScope);
       acquired.entry.users++;
       held.add(acquired.entry);
       void acquired.entry.promise.then(url => {
@@ -166,12 +176,14 @@ export function usePrivateImageResourceForScope(path:string|undefined,scope:stri
         releaseOthers(acquired.entry);
         setImage({ key, url });
         setFailure(undefined);
-        if (acquired.entry.pending) {
+        if (acquired.entry.pending && pollCount < MAX_CUTOUT_POLL_ATTEMPTS) {
+          const delay = CUTOUT_POLL_DELAYS_MS[Math.min(pollCount, CUTOUT_POLL_DELAYS_MS.length - 1)];
+          pollCount++;
           retryTimer = setTimeout(() => {
             if (!active) return;
             markStale(acquired.key, acquired.entry);
             load();
-          }, 3000);
+          }, delay);
         }
       }).catch(() => {
         remove(acquired.key, acquired.entry);
@@ -182,15 +194,16 @@ export function usePrivateImageResourceForScope(path:string|undefined,scope:stri
     load();
     return () => {
       active = false;
-      if (retryTimer) clearTimeout(retryTimer);
+      if (retryTimer !== undefined) clearTimeout(retryTimer);
       releaseOthers();
     };
-  }, [key, path, scope, attempt]);
+  }, [key, path, scope, resolvedSessionScope, attempt]);
   return { src: image?.key === key ? image.url : undefined, failed: failure === key, retry: () => setAttempt(value => value + 1) };
 }
 export function usePrivateImageResource(path: string | undefined, scopeHint = '') {
   const session = useMistSession();
-  return usePrivateImageResourceForScope(path,`${session.sessionKey}:${session.user?.id || ''}:${scopeHint}`);
+  const sessionScope = `${session.sessionKey}:${session.user?.id || ''}`;
+  return usePrivateImageResourceForScope(path, `${sessionScope}:${scopeHint}`, sessionScope);
 }
 
 export function usePrivateImage(path: string | undefined, scopeHint = ''): string | undefined { return usePrivateImageResource(path, scopeHint).src; }

@@ -37,7 +37,9 @@ export type MistReviewQueue = {
 
 async function call(path: string, body?: unknown) {
   const response = await fetch('/api/mist/reviews' + path, { method: body ? 'POST' : 'GET', headers: getAuthHeaders(), credentials: 'include', ...(body ? { body: JSON.stringify(body) } : {}) });
-  const data = await response.json().catch(() => null); if (!response.ok) throw Object.assign(new Error(data?.error?.message || '审批记录读取失败'), { status: response.status }); return data;
+  const data = await response.json().catch(() => null);
+  if (!response.ok) throw Object.assign(new Error(data?.error?.message || '审批记录读取失败'), { status: response.status, code: data?.error?.code });
+  return data;
 }
 
 const REVIEW_POLL_INTERVAL_MS = 30_000;
@@ -194,7 +196,12 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
       if (identity !== ref.current) return false;
       persist(null); toast(next.decision === 'approved' ? '已批准，决定已保存' : '已退回，决定已保存'); await refresh(); await refreshCurrentWorkspace(next.workspaceId, result.receipt?.revision); return true;
     } catch (e: any) {
-      if (identity === ref.current) { recheckSessionOnUnauthorized(e); if (e.status >= 400 && e.status < 500) persist(null); setError((e instanceof Error ? e.message : '操作未完成') + (e.status ? '' : '；请核对原审批请求')); }
+      if (identity === ref.current) {
+        recheckSessionOnUnauthorized(e);
+        const settled = e?.status >= 400 && e?.status < 500 && ![408, 429].includes(e?.status) && e?.code !== 'REQUEST_CONFLICT';
+        if (settled) persist(null);
+        setError((e instanceof Error ? e.message : '操作未完成') + (settled ? '' : '；请核对原审批请求'));
+      }
       return false;
     } finally { if (identity === ref.current) { locked.current = false; setBusy(false); } }
   };

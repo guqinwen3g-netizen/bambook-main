@@ -889,7 +889,7 @@ function mailServer(options: { dropAfterCommit?: number; dropBeforeCommit?: numb
 }
 const sendAction = (requestKey = 'compose-key-0001', extra: Record<string, unknown> = {}) => ({ kind: 'send' as const, requestKey, input: { accountId: 'acc', to: 'buyer@preview.test', subject: '样品确认', body: '正文' }, ...extra });
 const stored = () => localStorage.getItem('bambook.mist.pending:actor-a');
-const claims = () => JSON.parse(localStorage.getItem('bambook.mist.mail-receipts:actor-a') || '[]').map((row: any) => [row.requestKey, row.sendId]);
+const claims = () => JSON.parse(localStorage.getItem('bambook.mist.mail-receipts.v2:' + encodeURIComponent('actor-a') + ':' + encodeURIComponent(A)) || '[]').map((row: any) => [row.requestKey, row.sendId]);
 const sendPosts = () => calls.filter(call => call.method === 'POST' && call.url.endsWith('/email/sends')).length;
 const setSend = (id: string, patch: Record<string, unknown>) => { const value = clone(stores.get(A)!); Object.assign((value.state as any).email.sends.find((row: any) => row.id === id), patch); value.revision++; stores.set(A, value); };
 const remount = async () => { await act(async () => root.unmount()); root = createRoot(host); await mount(); };
@@ -1841,4 +1841,164 @@ it('W97: useOptionalMistWorkspace returns undefined outside MistWorkspaceProvide
   await mount();
   await act(async () => root.render(<MistWorkspaceProvider><Probe /><InsideProbe /></MistWorkspaceProvider>));
   expect(inside).toBe(api);
+});
+
+it('W165: isolates mail receipt claim ledgers per (userId, workspaceId) and migrates legacy records safely', async () => {
+  // Seed legacy key containing one claim for A and one claim for B
+  const legacyKey = 'bambook.mist.mail-receipts:actor-a';
+  localStorage.setItem(legacyKey, JSON.stringify([
+    { workspaceId: A, requestKey: 'legacy-a-0001', sendId: 'send-legacy-a', accountId: 'acc', closedAt: '2026-12-01T00:00:00Z' },
+    { workspaceId: B, requestKey: 'legacy-b-0001', sendId: 'send-legacy-b', accountId: 'acc', closedAt: '2026-12-01T00:00:00Z' },
+  ]));
+  // Seed 500 claims already in B's scoped bucket
+  const keyB = 'bambook.mist.mail-receipts.v2:' + encodeURIComponent('actor-a') + ':' + encodeURIComponent(B);
+  const rowsB = Array.from({ length: 500 }, (_, i) => ({
+    workspaceId: B, requestKey: `b-req-${i}`, sendId: `b-send-${i}`, accountId: 'acc', closedAt: '2026-12-02T00:00:00Z',
+  }));
+  localStorage.setItem(keyB, JSON.stringify(rowsB));
+  // Pre-seed 500 claims in A's scoped bucket
+  const keyA = 'bambook.mist.mail-receipts.v2:' + encodeURIComponent('actor-a') + ':' + encodeURIComponent(A);
+  const rowsA = Array.from({ length: 500 }, (_, i) => ({
+    workspaceId: A, requestKey: `a-req-${i}`, sendId: `a-send-${i}`, accountId: 'acc', closedAt: '2026-12-02T00:00:00Z',
+  }));
+  localStorage.setItem(keyA, JSON.stringify(rowsA));
+
+  await mount();
+  mailServer();
+  await act(async () => { await api.mail!(sendAction('a-new-0001')); });
+
+  // A's scoped bucket capped at 500 and has the new claim
+  const savedA = JSON.parse(localStorage.getItem(keyA) || '[]');
+  expect(savedA).toHaveLength(500);
+  expect(savedA.some((row: any) => row.requestKey === 'a-new-0001')).toBe(true);
+  // B's scoped bucket is completely untouched
+  expect(JSON.parse(localStorage.getItem(keyB) || '[]')).toHaveLength(500);
+  expect(JSON.parse(localStorage.getItem(keyB) || '[]')[0].requestKey).toBe('b-req-0');
+  // Legacy key dropped A's entry while preserving B's entry
+  const remainingLegacy = JSON.parse(localStorage.getItem(legacyKey) || '[]');
+  expect(remainingLegacy).toEqual([
+    expect.objectContaining({ workspaceId: B, requestKey: 'legacy-b-0001' }),
+  ]);
+});
+
+it('W165-R2: prevents mail receipt key collisions for colon-containing userId/workspaceId and filters foreign rows in scoped buckets', async () => {
+  const userWithColon = 'actor:1';
+  const wsWithColon = 'ws:alpha';
+  const otherUser = 'actor';
+  const otherWs = '1:ws:alpha';
+  const keyOne = 'bambook.mist.mail-receipts.v2:' + encodeURIComponent(userWithColon) + ':' + encodeURIComponent(wsWithColon);
+  const keyOther = 'bambook.mist.mail-receipts.v2:' + encodeURIComponent(otherUser) + ':' + encodeURIComponent(otherWs);
+  const legacyKey = 'bambook.mist.mail-receipts:' + userWithColon;
+  expect(keyOne).not.toBe(keyOther);
+  expect(keyOne).not.toBe(legacyKey);
+  expect(keyOne).not.toBe('bambook.mist.mail-receipts:' + otherUser);
+
+  // Foreign workspace row injected into keyOne must be filtered out on read/write
+  localStorage.setItem(keyOne, JSON.stringify([
+    { workspaceId: otherWs, requestKey: 'foreign-req', sendId: 'foreign-send', accountId: 'acc', closedAt: '2026-12-01T00:00:00Z' },
+  ]));
+  localStorage.setItem(keyOther, JSON.stringify([
+    { workspaceId: otherWs, requestKey: 'other-req', sendId: 'other-send', accountId: 'acc', closedAt: '2026-12-01T00:00:00Z' },
+  ]));
+  localStorage.setItem(legacyKey, JSON.stringify([
+    { workspaceId: wsWithColon, requestKey: 'legacy-ws-1', sendId: 'legacy-send-1', accountId: 'acc', closedAt: '2026-12-01T00:00:00Z' },
+    { workspaceId: otherWs, requestKey: 'legacy-other', sendId: 'legacy-send-other', accountId: 'acc', closedAt: '2026-12-01T00:00:00Z' },
+  ]));
+
+  const wsEnv = workspace(wsWithColon, userWithColon);
+  (wsEnv.state as any).email = { sends: [] };
+  stores.set(wsWithColon, wsEnv);
+  auth.session = { sessionKey: 'session-colon', user: { id: userWithColon }, status: 'authenticated' };
+  await mount();
+  intercept = request => {
+    if (request.url.endsWith('/email/sends') && request.method === 'POST') {
+      const body = JSON.parse(String(request.init.body));
+      const value = clone(stores.get(wsWithColon)!);
+      const sendRow = { id: 'send-colon-1', requestKey: body.requestKey, createdById: userWithColon, accountId: body.input.accountId, subject: body.input.subject, to: body.input.to, cc: '', bcc: '', body: body.input.body, status: 'sent' };
+      (value.state as any).email.sends.push(sendRow);
+      value.revision++;
+      stores.set(wsWithColon, value);
+      return response({ workspace: value, send: { id: sendRow.id, status: 'sent' } });
+    }
+    return undefined;
+  };
+  await act(async () => { await api.mail!(sendAction('colon-req-0001')); });
+
+  const savedOne = JSON.parse(localStorage.getItem(keyOne) || '[]');
+  expect(savedOne.every((row: any) => row.workspaceId === wsWithColon)).toBe(true);
+  expect(savedOne.map((row: any) => row.requestKey)).toEqual(['legacy-ws-1', 'colon-req-0001']);
+  expect(JSON.parse(localStorage.getItem(keyOther) || '[]')).toEqual([
+    expect.objectContaining({ workspaceId: otherWs, requestKey: 'other-req' }),
+  ]);
+  expect(JSON.parse(localStorage.getItem(legacyKey) || '[]')).toEqual([
+    expect.objectContaining({ workspaceId: otherWs, requestKey: 'legacy-other' }),
+  ]);
+});
+
+it('W165: triggers session.refresh() on 401 in archiveWorkspace and createWorkspace, strips lowercase content-type on FormData, and guards stale dismissRejection', async () => {
+  const now = vi.spyOn(Date, 'now').mockReturnValue(9_000_000);
+  const refreshSpy = vi.fn(async () => undefined);
+  auth.session = { sessionKey: 'session-w165', user: { id: 'actor-a' }, status: 'authenticated', refresh: refreshSpy };
+  try {
+    await mount();
+
+    // 1. archiveWorkspace -> 401 triggers session.refresh()
+    intercept = request => request.method === 'POST' && request.url.endsWith('/archive') ? failure(401, 'UNAUTHORIZED') : undefined;
+    await act(async () => { await capture(api.archiveWorkspace!()); });
+    expect(refreshSpy).toHaveBeenCalledTimes(1);
+
+    // Clear pending so createWorkspace can run
+    localStorage.clear();
+    await remount();
+
+    // 2. createWorkspace -> 401 triggers session.refresh()
+    now.mockReturnValue(9_006_000);
+    intercept = request => request.method === 'POST' && request.url === BASE ? failure(401, 'UNAUTHORIZED') : undefined;
+    await act(async () => { await capture(api.createWorkspace('401测试公司', 'empty')); });
+    expect(refreshSpy).toHaveBeenCalledTimes(2);
+
+    // Clear pending-create
+    localStorage.clear();
+    await remount();
+
+    // 3. FormData upload deletes lowercase 'content-type' header
+    const authHeadersMod = await import('../../../../services/authHeaders');
+    const origGetAuthHeaders = vi.spyOn(authHeadersMod, 'getAuthHeaders').mockReturnValue({ 'content-type': 'application/json', Authorization: 'Bearer tok' } as any);
+    let seenHeaders: Record<string, string> | undefined;
+    intercept = request => {
+      if (request.method === 'POST' && request.url.endsWith('/files')) {
+        seenHeaders = request.init.headers as Record<string, string>;
+        const value = clone(stores.get(A)!);
+        value.revision++;
+        const file = { id: 'f-lc', name: 'note.txt', size: 3, mime: 'text/plain', storageKey: A + '/f-lc', uploadedAt: '2026-12-20T00:00:00Z', uploadedBy: 'actor-a' };
+        value.state.files.push(file as any);
+        stores.set(A, value);
+        const body = request.init.body as FormData;
+        return response({ workspace: value, receipt: { requestId: body.get('requestId'), revision: value.revision, result: { fileId: 'f-lc' } } });
+      }
+      return undefined;
+    };
+    try {
+      await act(async () => { await api.uploadFile(new File(['abc'], 'note.txt', { type: 'text/plain' })); });
+      expect(seenHeaders).toBeDefined();
+      expect(Object.keys(seenHeaders!).some(k => k.toLowerCase() === 'content-type')).toBe(false);
+    } finally {
+      origGetAuthHeaders.mockRestore();
+    }
+
+    // 4. Stale dismissRejection captured before switching workspace does not clear rejection in new workspace
+    intercept = request => request.url.endsWith('/commands') ? failure(409, 'PRECONDITION') : undefined;
+    await act(async () => { await capture(api.run(command('旧公司拒绝'))); });
+    expect(api.error).toBe('请求被拒绝');
+    const staleDismiss = api.dismissRejection!;
+    await act(async () => { await api.switchWorkspace(B); });
+    await act(async () => { await capture(api.run(command('新公司拒绝'))); });
+    expect(api.error).toBe('请求被拒绝');
+    await act(async () => { staleDismiss(); });
+    expect(api.error).toBe('请求被拒绝');
+    await act(async () => { api.dismissRejection?.(); });
+    expect(api.error).toBe('');
+  } finally {
+    now.mockRestore();
+  }
 });

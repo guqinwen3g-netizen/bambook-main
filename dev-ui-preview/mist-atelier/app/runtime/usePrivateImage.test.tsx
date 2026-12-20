@@ -155,3 +155,132 @@ it('does not revoke a pending cutout blob URL while sibling images still use it 
   vi.useRealTimers();
  }
 });
+
+it('W165: caps pending cutout polling at 10 retries with 3s -> 5s -> 8s backoff', async () => {
+ (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+ vi.useFakeTimers();
+ const fetcher = vi.fn().mockImplementation(async () => ({
+  ok: true,
+  headers: { get: () => 'pending' },
+  blob: async () => new Blob(['original']),
+ }));
+ vi.stubGlobal('fetch', fetcher);
+ let blobSeq = 0;
+ URL.createObjectURL = vi.fn(() => `blob:pending-${++blobSeq}`);
+ URL.revokeObjectURL = vi.fn();
+ login.sessionKey = 'backoff:local:1';
+ login.user.id = 'actor-backoff';
+ const host = document.createElement('div'), root = createRoot(host);
+ function Image() { const src = usePrivateImage('/private/cutout-forever', 'workspace-a'); return src ? <img src={src} /> : null; }
+ try {
+  await act(async () => root.render(<Image />));
+  expect(fetcher).toHaveBeenCalledTimes(1);
+
+  // 1st retry at 3s
+  await act(async () => { await vi.advanceTimersByTimeAsync(2999); });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  expect(fetcher).toHaveBeenCalledTimes(2);
+
+  // 2nd retry at 5s
+  await act(async () => { await vi.advanceTimersByTimeAsync(4999); });
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  expect(fetcher).toHaveBeenCalledTimes(3);
+
+  // 3rd retry at 8s
+  await act(async () => { await vi.advanceTimersByTimeAsync(7999); });
+  expect(fetcher).toHaveBeenCalledTimes(3);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  expect(fetcher).toHaveBeenCalledTimes(4);
+
+  // Advance well beyond remaining retries (7 * 8s = 56s + extra minute)
+  await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+  expect(fetcher).toHaveBeenCalledTimes(11);
+  expect(host.querySelector('img')?.getAttribute('src')).toBe('blob:pending-11');
+ } finally {
+  await act(async () => root.unmount());
+  vi.useRealTimers();
+ }
+});
+
+it('W165: keeps caches and in-flight requests alive across different scopeHints in the same session, and clears when user/session changes', async () => {
+ (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+ const resolvers = new Map<string, (r: Response) => void>();
+ const fetcher = vi.fn().mockImplementation((url: string) => new Promise<Response>(resolve => { resolvers.set(url, resolve); }));
+ vi.stubGlobal('fetch', fetcher);
+ URL.createObjectURL = vi.fn((blob: Blob) => `blob:${blob.size}`);
+ const revokeSpy = vi.fn();
+ URL.revokeObjectURL = revokeSpy;
+ // Realistic colon-containing sessionKey matching auth.tsx local mode
+ login.sessionKey = 'inst:local:1';
+ login.user.id = 'user-1';
+ const host = document.createElement('div'), root = createRoot(host);
+ function Dual() {
+  const a = usePrivateImage('/private/a', 'ws-a');
+  const b = usePrivateImage('/private/b', 'ws-b');
+  return <>{a && <img data-id="a" src={a} />}{b && <img data-id="b" src={b} />}</>;
+ }
+ try {
+  await act(async () => root.render(<Dual />));
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(fetcher.mock.calls[0][1].signal.aborted).toBe(false);
+  expect(fetcher.mock.calls[1][1].signal.aborted).toBe(false);
+
+  await act(async () => {
+   resolvers.get('/private/a')!({ ok: true, blob: async () => new Blob(['a']) } as Response);
+   resolvers.get('/private/b')!({ ok: true, blob: async () => new Blob(['bb']) } as Response);
+  });
+  expect(host.querySelector('[data-id="a"]')?.getAttribute('src')).toBe('blob:1');
+  expect(host.querySelector('[data-id="b"]')?.getAttribute('src')).toBe('blob:2');
+  expect(revokeSpy).not.toHaveBeenCalled();
+
+  // Switching user within same sessionKey prefix clears both scopeHints
+  login.user.id = 'user-2';
+  await act(async () => root.render(<Dual />));
+  expect(revokeSpy).toHaveBeenCalledWith('blob:1');
+  expect(revokeSpy).toHaveBeenCalledWith('blob:2');
+ } finally {
+  await act(async () => root.unmount());
+ }
+});
+
+it('W165: handles missing cancelIdleCallback cleanly when stopping scheduled prefetch', async () => {
+ vi.useFakeTimers();
+ const ric = vi.fn(() => 42);
+ vi.stubGlobal('requestIdleCallback', ric);
+ vi.stubGlobal('cancelIdleCallback', undefined);
+ const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+ const stop = schedulePrivateImagePrefetch('idle-no-cancel:u1:ws1', ['/private/x']);
+ try {
+  await vi.advanceTimersByTimeAsync(300);
+  expect(ric).toHaveBeenCalledTimes(1);
+  expect(() => stop()).not.toThrow();
+ } finally {
+  hidden.mockRestore();
+  vi.useRealTimers();
+ }
+});
+
+it('W165-R2: honors explicit sessionScope in prefetchPrivateImages even when scopeHint contains colons', async () => {
+ (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+ const fetcher = vi.fn().mockResolvedValue({ ok: true, blob: async () => new Blob(['img']) });
+ vi.stubGlobal('fetch', fetcher);
+ URL.createObjectURL = vi.fn(() => 'blob:explicit');
+ URL.revokeObjectURL = vi.fn();
+ login.sessionKey = 'inst:local:2';
+ login.user.id = 'actor-explicit';
+ const sessionScope = `${login.sessionKey}:${login.user.id}`;
+ const path = '/private/colon-hint';
+ await prefetchPrivateImages(`${sessionScope}:ws:sub`, [path], 1, undefined, sessionScope);
+ expect(fetcher).toHaveBeenCalledTimes(1);
+ const host = document.createElement('div'), root = createRoot(host);
+ function View() { const src = usePrivateImage(path, 'ws:sub'); return src ? <img src={src} /> : null; }
+ try {
+  await act(async () => root.render(<View />));
+  expect(host.querySelector('img')?.getAttribute('src')).toBe('blob:explicit');
+  expect(fetcher).toHaveBeenCalledTimes(1);
+ } finally {
+  await act(async () => root.unmount());
+ }
+});
