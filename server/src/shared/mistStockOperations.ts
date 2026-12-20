@@ -96,14 +96,19 @@ function decimalToScale4(value: number): bigint | null {
 }
 const event = (root: MistState, ctx: MistContext, id: string, message: string) => root.events.unshift({ id: ctx.id(), entityType: 'inventory', entityId: id, actor: ctx.actorName, at: ctx.now, text: message, fileIds: [] });
 const ordinary = (stock: FulfillmentStock) => { if (stock.sourceKind === 'claimReturn') fail('退回隔离库存仅可按案件实际处置'); };
+export const MAX_STOCK_COUNTS = 5000;
+export const MAX_STOCK_TRANSFERS = 5000;
+export const MAX_STOCK_MOVEMENTS = 50000;
 /** Count reviewers: the company's order reviewers for the lot's business line, excluding the counter. */
 const countReviewers = (root: MistState, ctx: Pick<MistContext, 'authority' | 'actorId'>, stockIds: string[]) => {
+  const actorId = ctx.actorId?.trim() || '';
   const domains = new Set(stockIds.map(id => root.orders.find(o => o.id === root.fulfillment.stock.find(s => s.id === id)?.orderId)?.type).filter(Boolean) as Array<'fabric' | 'garment'>);
-  return [...new Set([...domains].flatMap(d => ctx.authority?.orderReviewerIds?.[d] || []))].filter(id => id && id !== ctx.actorId);
+  return [...new Set([...domains].flatMap(d => ctx.authority?.orderReviewerIds?.[d] || []))].filter(id => id && id !== actorId);
 };
 
 export function applyStockOperation(root: MistState, command: StockOperationCommand, ctx: MistContext): MistCommandResult {
-  if (!ctx.actorId) fail('需要真实账号', 'FORBIDDEN');
+  const actorId = ctx.actorId?.trim() || '';
+  if (!actorId) fail('需要真实账号', 'FORBIDDEN');
   const f = root.fulfillment, p = command.payload as any;
   switch (command.type) {
     case 'fulfillment.stock.receiveOther': {
@@ -167,10 +172,13 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
       }
       if (inferredFromWarehouseId && to.id === inferredFromWarehouseId) fail('调入仓库与原仓库相同，请用移位');
       if (quantity > freeQuantity(stock)) fail(`可调拨数量不足（可用 ${freeQuantity(stock)} ${stock.unit}）`);
+      const ops = stockOps(root);
+      if (ops.stockTransfers.length >= MAX_STOCK_TRANSFERS) fail(`调拨单数量已达上限（${MAX_STOCK_TRANSFERS} 条），请联系管理员归档后再建`, 'PRECONDITION');
+      if (f.stockMovements.length >= MAX_STOCK_MOVEMENTS) fail(`库存流水数量已达上限（${MAX_STOCK_MOVEMENTS} 条），请联系管理员归档后再建`, 'PRECONDITION');
       const from = removeAtPosition(stock, quantity, p.sourceLocation);
       const fromWarehouseId = positionWarehouseId(root, stock, from);
       // In transit the goods leave the lot's positions; the open transfer carries them until received (see stockInTransit).
-      const ops = stockOps(root), id = ctx.id();
+      const id = ctx.id();
       ops.stockTransfers.push({ id, code: code('TRF', ops.stockTransfers, ctx), stockId: stock.id, ...(fromWarehouseId ? { fromWarehouseId } : {}), fromLocation: from, toWarehouseId: to.id, toLocation, quantity, carrier, note, state: 'inTransit', sentAt: ctx.now, sentBy: ctx.actorName });
       f.stockMovements.push({ id: ctx.id(), stockId: stock.id, kind: 'transferOut', quantity, location: to.name, sourceLocation: from, person: carrier, note, at: ctx.now, actor: ctx.actorName, transferId: id });
       event(root, ctx, stock.id, `调拨出库 ${quantity} ${stock.unit} → ${to.name}（在途）`);
@@ -220,17 +228,19 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
         return { stockId: stock.id, location, counted, book, difference: sum([counted, -book]) };
       });
       const ops = stockOps(root), id = ctx.id(), differs = lines.some(l => l.difference !== 0);
-      const reviewers = differs ? countReviewers(root, ctx, lines.map(l => l.stockId)) : [];
+      if (ops.stockCounts.length >= MAX_STOCK_COUNTS) fail(`盘点单数量已达上限（${MAX_STOCK_COUNTS} 条），请联系管理员归档后再建`, 'PRECONDITION');
+      const reviewers = differs ? countReviewers(root, { authority: ctx.authority, actorId }, lines.map(l => l.stockId)) : [];
       if (differs && !reviewers.length) fail('盘点有差异，尚无除盘点人外的审批人', 'PRECONDITION');
-      ops.stockCounts.push({ id, code: code('STK', ops.stockCounts, ctx), ...(p.warehouseId ? { warehouseId: p.warehouseId } : {}), lines, note: text(p.note, '盘点说明'), state: differs ? 'pending' : 'approved', requesterId: ctx.actorId!, requester: ctx.actorName, at: ctx.now, reviewerIds: reviewers });
+      ops.stockCounts.push({ id, code: code('STK', ops.stockCounts, ctx), ...(p.warehouseId ? { warehouseId: p.warehouseId } : {}), lines, note: text(p.note, '盘点说明'), state: differs ? 'pending' : 'approved', requesterId: actorId, requester: ctx.actorName, at: ctx.now, reviewerIds: reviewers });
       event(root, ctx, lines[0].stockId, differs ? `盘点有差异，待审批调整` : '盘点无差异');
       return { id };
     }
     case 'fulfillment.stock.count.decide': {
       const ops = stockOps(root), count = ops.stockCounts.find(x => x.id === p.id);
       if (!count || count.state !== 'pending') return fail('盘点单已处理或不存在', 'CONFLICT');
-      const effective = resolveEffectiveReviewers(count.reviewerIds, countReviewers(root, { authority: ctx.authority, actorId: count.requesterId }, count.lines.map(l => l.stockId)), { excludedIds: [count.requesterId] });
-      if (ctx.actorId === count.requesterId || !effective.reviewerIds.includes(ctx.actorId!)) fail('当前账号不在本次及当前有效审批名单', 'FORBIDDEN');
+      const requesterId = count.requesterId?.trim() || '';
+      const effective = resolveEffectiveReviewers(count.reviewerIds, countReviewers(root, { authority: ctx.authority, actorId: requesterId }, count.lines.map(l => l.stockId)), { excludedIds: [requesterId] });
+      if (actorId === requesterId || !effective.reviewerIds.includes(actorId)) fail('当前账号不在本次及当前有效审批名单', 'FORBIDDEN');
       if (!['approved', 'rejected'].includes(p.decision)) fail('请选择审批结论');
       if (p.decision === 'approved') for (const line of count.lines.filter(l => l.difference !== 0)) {
         const stock = stockOf(root, line.stockId);const unresolved=unresolvedCommercialLoanSource(root,stock);if(unresolved)fail(unresolved);
@@ -243,9 +253,9 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
         if (stock.onHand !== undefined) stock.onHand = sum([stock.onHand, line.difference]);
         f.stockMovements.push({ id: ctx.id(), stockId: stock.id, kind: 'adjust', quantity: line.difference, location: line.location, person: count.requester, note: `${count.code} 盘${line.difference > 0 ? '盈' : '亏'}：${count.note}`, at: ctx.now, actor: ctx.actorName, countId: count.id });
       }
-      if (effective.fallbackActive && !count.reviewerIds.includes(ctx.actorId!)) count.reviewerIds = [...count.reviewerIds, ctx.actorId!];
+      if (effective.fallbackActive && !count.reviewerIds.includes(actorId)) count.reviewerIds = [...count.reviewerIds, actorId];
       count.state = p.decision;
-      count.decision = { actorId: ctx.actorId!, actor: ctx.actorName, at: ctx.now, decision: p.decision, note: text(p.note, '审批意见') };
+      count.decision = { actorId, actor: ctx.actorName, at: ctx.now, decision: p.decision, note: text(p.note, '审批意见') };
       event(root, ctx, count.lines[0].stockId, `${count.code} 盘点调整${p.decision === 'approved' ? '已批准' : '已退回'}`);
       notifyMist(root, ctx, { title: `${count.code} 盘点调整审批${p.decision === 'approved' ? '已批准' : '已退回'}`, detail: `${ctx.actorName}：${count.decision.note}`, target: { view: 'inventory', id: count.lines[0]?.stockId || '' }, category: 'general' }, [count.requesterId]);
       return { id: count.id };
@@ -363,7 +373,8 @@ export function warehouseShipmentIssueBlocker(root: MistState, shipment: Fulfill
 }
 
 export function issueWarehouseShipment(root: MistState, shipment: FulfillmentShipment, stockId: string, ctx: MistContext, evidence: string): string {
-  if (!ctx.actorId) fail('需要真实账号', 'FORBIDDEN');
+  const actorId = ctx.actorId?.trim() || '';
+  if (!actorId) fail('需要真实账号', 'FORBIDDEN');
   if (shipment.state === 'cancelled' || shipment.state === 'departed') fail('本票不可再办理仓库出运', 'PRECONDITION');
   const allocation = warehouseAllocations(shipment).find(row => row.stockId === stockId);
   if (!allocation) return fail('本票未分配该库存批次', 'PRECONDITION');
@@ -392,14 +403,15 @@ export function issueWarehouseShipment(root: MistState, shipment: FulfillmentShi
   }
   hold.issued = quantity;
   if (stock.onHand !== undefined) stock.onHand = sum([stock.onHand, -quantity]);
-  (shipment.warehouseIssues ??= []).push({ stockId, at: ctx.now, actor: ctx.actorName, actorId: ctx.actorId!, evidence: basis });
+  (shipment.warehouseIssues ??= []).push({ stockId, at: ctx.now, actor: ctx.actorName, actorId, evidence: basis });
   event(root, ctx, stockId, `${shipment.code} 出库交运 ${quantity} ${stock.unit}`);
   return stockId;
 }
 
 /** Restores the physical positions when a pre-departure warehouse handover is reversed. */
 export function reverseWarehouseShipmentIssue(root: MistState, shipment: FulfillmentShipment, stockId: string, ctx: MistContext, evidence: string): string {
-  if (!ctx.actorId) fail('需要真实账号', 'FORBIDDEN');
+  const actorId = ctx.actorId?.trim() || '';
+  if (!actorId) fail('需要真实账号', 'FORBIDDEN');
   if (shipment.state === 'cancelled' || shipment.state === 'departed') fail('已取消或已离港的本票不能撤回仓库出库', 'PRECONDITION');
   const allocation = warehouseAllocations(shipment).find(row => row.stockId === stockId);
   if (!allocation) return fail('本票未分配该库存批次', 'PRECONDITION');
@@ -422,7 +434,7 @@ export function reverseWarehouseShipmentIssue(root: MistState, shipment: Fulfill
   }
   hold.issued = 0;
   if (stock.onHand !== undefined) stock.onHand = sum([stock.onHand, quantity]);
-  summary.reversed = { at: ctx.now, actor: ctx.actorName, actorId: ctx.actorId!, evidence: basis };
+  summary.reversed = { at: ctx.now, actor: ctx.actorName, actorId, evidence: basis };
   event(root, ctx, stockId, `${shipment.code} 撤回出库交运 ${quantity} ${stock.unit}`);
   return stockId;
 }

@@ -232,4 +232,22 @@ describe('Wave 61-Fix-A: 索赔追偿减免审批、浮点小数校验与缺失�
   c2.dispositions.push({id:'rep-bad-d',kind:'Replace',amount:0,quantity:1.23456,unit:'米',returnDisposition:'Scrap',basis:'补发',fileIds:[],state:'Executed',replacementShipments:[]} as any);
   expect(()=>claimLedger(f.state,c2 as any)).toThrow(expect.objectContaining({code:'DATA_INVALID'}));
  });
+ it('W160: allows mixed recovery noncash settle alongside receipt allocation, rejects receiptId on settle, and trims actorId',()=>{
+  const f=fixture();
+  expect(()=>f.run({type:'platform.claim.recovery.open',payload:{claimId:f.claimId,supplierId:f.supplierId,currency:'USD',requested:100,basis:'空白账号'}},{...f.ctx,actorId:'   '})).toThrow('须记录实际登录账号');
+  const id=f.run({type:'platform.claim.recovery.open',payload:{claimId:f.claimId,supplierId:f.supplierId,currency:'USD',requested:100,basis:'补货+转账'}},{...f.ctx,actorId:'  sales-1  '}).id;
+  const getRec=()=>f.claim().coordination!.recoveries.find(r=>r.id===id)!;
+  expect(getRec().createdById).toBe('sales-1');
+  f.run({type:'platform.claim.recovery.agree',payload:{id,agreed:100,method:'mixed',note:'工厂确认 60 转账 + 40 免费补货'}});
+  expect(()=>f.run({type:'platform.claim.recovery.settle',payload:{id,amount:40,receiptId:'rcpt-x',reference:'不应绕过',date:'2026-10-14'}},f.finance)).toThrow('对应到账');
+  const receiptId=bankReceipt(f,60);
+  f.run({type:'platform.claim.recovery.receipt.allocate',payload:{id,receiptId,amount:60}},f.finance);
+  expect(getRec().state).toBe('Agreed');
+  f.run({type:'platform.claim.recovery.settle',payload:{id,amount:40,reference:'RPL-2026-01',date:'2026-10-14'}},{...f.finance,actorId:'  fin-1  '});
+  expect(getRec()).toMatchObject({state:'Settled',settled:100});
+  expect(getRec().settlements).toHaveLength(2);
+  expect(getRec().settlements![0].kind).toBe('receipt');
+  expect(getRec().settlements![1]).toMatchObject({kind:'noncash',amount:40,reference:'RPL-2026-01',byId:'fin-1'});
+  expect(()=>assertClaimRecoveriesSettled(f.claim())).not.toThrow();
+ });
 });

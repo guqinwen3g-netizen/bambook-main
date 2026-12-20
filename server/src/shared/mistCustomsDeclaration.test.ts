@@ -258,4 +258,33 @@ describe('报关申报资料',()=>{
     f.run('fulfillment.customs.item.adjust', { ...adjBase, legalQty: '500', secondQty: '478.5' });
     expect(f.state.fulfillment.customs[0].items![0]).toMatchObject({ legalQty: 500, secondQty: 478.5 });
   });
+
+  it('W160: handles scientific-notation unit prices and computes item unitPrice with integer scaling', () => {
+    const f = fixture();
+    f.run('fulfillment.customs.classify.save', suit);
+    const s = f.state;
+    const shipment = s.fulfillment.shipments[0];
+    const line = s.orderLines.find(l => l.id === shipment.lines[0].lineId)!;
+    const order = s.orders.find(o => o.id === line.orderId)!;
+
+    // 1000 * 1e-4 = 0.10 -> unitPrice = 0.0001（无科学计数法 split 错误）
+    const customs = s.fulfillment.customs.find(c => c.id === f.customsId)!;
+    order.replacementSource = { claimId: 'clm-1', dispositionId: 'disp-1', sourceOrderId: 'o0' } as any;
+    line.price = 0;
+    shipment.lines[0].quantity = 1000;
+    customs.replacementReviews = [{ schemaVersion: 1, orderId: order.id, lineId: line.id, unitPrice: 1e-4, originalDeclarationNo: 'DEC-1', returnReference: 'RET-1', taxHandling: '不退税', basis: '样衣残值', fileIds: ['f1'], actorId: f.ctx.actorId, actor: f.ctx.actorName, at: f.ctx.now }];
+    const draftSci = draftCustomsDeclaration(s, shipment);
+    expect(draftSci.blockers).toEqual([]);
+    expect(draftSci.items[0].amount).toBe(0.1);
+    expect(draftSci.items[0].unitPrice).toBe(0.0001);
+
+    // 非整除金额：BigInt 定点缩放无二次浮点舍入误差
+    delete order.replacementSource;
+    delete customs.replacementReviews;
+    line.price = 3.33;
+    shipment.lines[0].quantity = 3;
+    const draftNormal = draftCustomsDeclaration(s, shipment);
+    expect(draftNormal.items[0].amount).toBe(9.99);
+    expect(draftNormal.items[0].unitPrice).toBe(3.33);
+  });
 });

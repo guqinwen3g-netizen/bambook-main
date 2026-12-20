@@ -688,4 +688,15 @@ describe('交接后处于 Escalated 状态的风险升级撤回解死锁（P1-3�
     expect(over.basis).toContain('USD 20.00');
     expect(over.basis).toContain('超出 0.01');
   });
+
+  it('W160: days() uses riskBusinessDay for ISO timestamps instead of slicing UTC prefix', () => {
+    const { state } = demo();
+    // 2026-10-13T18:00:00Z 在上海是 2026-10-14 02:00:00（修复前直接 slice(0,10) 会错算为逾期 1 天）
+    state.customers.push({ id: 'c-tz', name: '跨时区客户', code: 'CTZ', country: '', city: '', industry: '', owner: '顾言', ownerId: 'id-顾言', grade: '', currency: 'USD', terms: '', incoterm: '', categories: '', creditLimit: 0, since: '' });
+    state.invoices.push({ id: 'inv-tz', code: 'INV-TZ', orderId: '', order: '', customer: '跨时区客户', customerId: 'c-tz', due: '2026-10-13T18:00:00Z', amount: 100, open: 100, currency: 'USD', financeStatus: 'confirmed' } as MistState['invoices'][number]);
+    const sig = riskSignals(state, '2026-10-14').find(x => x.key === 'invoice-overdue:inv-tz');
+    expect(sig?.title).toContain('逾期 0 天');
+    const sigNextDay = riskSignals(state, '2026-10-15').find(x => x.key === 'invoice-overdue:inv-tz');
+    expect(sigNextDay?.title).toContain('逾期 1 天');
+  });
 });

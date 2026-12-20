@@ -51,6 +51,45 @@ describe('electronic seal image access revocation on disable (P1-7)', () => {
     expect(sealImageAllowed({ ...seal, status: 'revoked' as MistSeal['status'] }, 'clerk', false, false)).toBe(false);
   });
 
+  it('W160: adds hidden sealUse fileId when the underlying document is not visible', () => {
+    let seq = 0;
+    const ctx: MistContext = {
+      id: () => `s-${++seq}`,
+      now: '2026-12-10T06:00:00Z',
+      actorId: 'admin',
+      actorName: '管理员',
+      members: [
+        { id: 'admin', name: '管理员', active: true, groups: ['fabric'] },
+        { id: 'clerk', name: '用印人', active: true, groups: ['fabric'] },
+        { id: 'viewer', name: '旁观者', active: true, groups: ['fabric'] },
+      ],
+    };
+    const root = createMistState(ctx, 'empty');
+    root.seals = [{ id: 'seal-1', name: '公章', kind: 'company', fileId: 'seal-img', userIds: ['clerk'], status: 'active', createdAt: ctx.now, createdBy: '管理员', updatedAt: ctx.now }];
+    root.sealUses = [{ id: 'use-1', sealId: 'seal-1', sealName: '公章', documentKind: 'CI', documentId: 'doc-secret', documentNumber: 'CI-1', fileId: 'stamped-secret-pdf', actorId: 'clerk', actor: '用印人', at: ctx.now, reason: '出口报关' }];
+
+    // 旁观者看不到 doc-secret：记录本身移除，且 stamped-secret-pdf 进入 hidden
+    const nextViewer = structuredClone(root);
+    const hiddenViewer = projectSeals(root, nextViewer, 'viewer', false, false);
+    expect(nextViewer.sealUses).toEqual([]);
+    expect(hiddenViewer.has('stamped-secret-pdf')).toBe(true);
+
+    // 管理员/用印人看不到 doc-secret：保留不含 fileId 的记录，同时 stamped-secret-pdf 也进入 hidden
+    const nextClerk = structuredClone(root);
+    const hiddenClerk = projectSeals(root, nextClerk, 'clerk', false, false);
+    expect(nextClerk.sealUses).toHaveLength(1);
+    expect(nextClerk.sealUses![0]).not.toHaveProperty('fileId');
+    expect(hiddenClerk.has('stamped-secret-pdf')).toBe(true);
+
+    // 若能看到 doc-secret：保留完整记录且不加入 hidden
+    const nextVisible = structuredClone(root);
+    nextVisible.fulfillment.documents.push({ id: 'doc-secret', number: 'CI-1' } as any);
+    const hiddenVisible = projectSeals(root, nextVisible, 'viewer', false, false);
+    expect(nextVisible.sealUses).toHaveLength(1);
+    expect(nextVisible.sealUses![0].fileId).toBe('stamped-secret-pdf');
+    expect(hiddenVisible.has('stamped-secret-pdf')).toBe(false);
+  });
+
   it('validates non-empty 8-byte PNG magic header (P2-5)', () => {
     expect(isValidSealPngBytes(new Uint8Array([]))).toBe(false);
     expect(isValidSealPngBytes(new Uint8Array([0x89, 0x50, 0x4e, 0x47]))).toBe(false);

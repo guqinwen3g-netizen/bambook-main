@@ -55,7 +55,11 @@ export const ORDER_DUE_NEAR_DAYS = 7;
 const ORDER_DONE_OR_CLOSED_STATES = new Set(['履约完成', '已完成', '已出运', '已取消', '已作废']);
 const r4 = (v: number) => Math.round(v * 10000) / 10000;
 const DAY = 86400000;
-const days = (from: string, to: string) => Math.round((Date.parse(to.slice(0, 10) + 'T00:00:00Z') - Date.parse(from.slice(0, 10) + 'T00:00:00Z')) / DAY);
+const toRiskDay = (value: string): string => {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  return Number.isFinite(Date.parse(value)) ? riskBusinessDay(value) : value.slice(0, 10);
+};
+const days = (from: string, to: string) => Math.round((Date.parse(toRiskDay(to) + 'T00:00:00Z') - Date.parse(toRiskDay(from) + 'T00:00:00Z')) / DAY);
 /** 旧记录只有 orderId / Acknowledged / Resolved：按订单来源、其他类型读取，不改写历史。已不在现行类型表里的旧类型同样按其他显示。 */
 export function riskType(r: RiskRecord): RiskType { return r.type && RISK_TYPES.includes(r.type) ? r.type : 'other'; }
 export function riskSource(state: MistState | null, r: RiskRecord): { kind: RiskSourceKind; id: string; label: string } | null {

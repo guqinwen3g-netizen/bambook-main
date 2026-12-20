@@ -255,6 +255,7 @@ export function applyDomesticTradeCommand(root: MistState, command: DomesticTrad
   const today = platformBusinessDate(c.now);
   const issuedAt = p.issuedAt ? day(p.issuedAt, '开票日期') : today;
   if (issuedAt > today) fail('开票日期不能在未来');
+  if (due < issuedAt) fail('到期日不能早于开票日期');
   const toBusinessDay = (value: unknown): string => {
     if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(value)) return '';
     if (value.length === 10) return isCalendarDay(value) ? value : '';
@@ -275,7 +276,7 @@ export function applyDomesticTradeCommand(root: MistState, command: DomesticTrad
         && i.vatInvoiceNo.trim().toUpperCase() === normalizedVatNo,
     );
     if (duplicate) {
-      fail(`税务发票号 ${vatInvoiceNo} 已被有效发票 ${duplicate.code} 使用，请勿重复开具`, 'CONFLICT');
+      fail('该税务发票号已被其他有效发票使用', 'CONFLICT');
     }
   }
   const note = text(p.note, '开票备注', false, 1000);
@@ -305,7 +306,7 @@ export function applyDomesticTradeCommand(root: MistState, command: DomesticTrad
     amount: grossMinor / 100,
     open: 0,
     currency: 'CNY',
-    issuedById: c.actorId,
+    issuedById: c.actorId?.trim() || undefined,
     issuedAt,
     financeStatus: 'pending',
     invoiceKind: 'domestic_vat',

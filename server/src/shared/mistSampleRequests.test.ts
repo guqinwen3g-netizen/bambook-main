@@ -125,6 +125,9 @@ describe('ord19 客户索样申请 / ord18 样品费', () => {
     expect(() =>
       f.run({ type: 'sample.request.invoice', payload: { id, number: 'SF-MISS', due: '2026-12-01', fileIds: ['missing'] } }),
     ).toThrow(expect.objectContaining({ code: 'NOT_FOUND' }));
+    expect(() =>
+      f.run({ type: 'sample.request.invoice', payload: { id, number: 'SF-EARLY', due: '2026-11-03', fileIds: ['inv-file'] } }),
+    ).toThrow('到期日不能早于开票日期');
     expect(f.state).toEqual(before);
 
     const invoiceId = f.run({
@@ -132,5 +135,20 @@ describe('ord19 客户索样申请 / ord18 样品费', () => {
       payload: { id, number: 'SF-OK', due: '2026-12-01', fileIds: [' inv-file ', 'inv-file'] },
     }).invoiceId;
     expect(f.state.invoices.find(i => i.id === invoiceId)?.fileIds).toEqual(['inv-file']);
+  });
+
+  it('W160: sample.request.invoice checks case-insensitive duplicate numbers and trims actorId', () => {
+    const f = fixture();
+    const id = f.run(request(), { actorId: '  sales-trim  ' }).id;
+    expect(readSampleRequests(f.state).find(r => r.id === id)?.requesterId).toBe('sales-trim');
+    expect(f.state.tasks.find(t => t.kind === 'sample-request:' + id)?.assigneeIds).toEqual(['sales-trim']);
+    f.run({ type: 'sample.request.fulfill', payload: { id, sampleId: f.sampleId, quantity: 2, complete: true } });
+    const invId = f.run({ type: 'sample.request.invoice', payload: { id, number: 'sf-dup-01', due: '2026-11-04', fileIds: ['inv-file'] } }, { actorId: '  sales-trim  ' }).invoiceId;
+    expect(f.state.invoices.find(i => i.id === invId)?.issuedById).toBe('sales-trim');
+    const id2 = f.run(request()).id;
+    f.run({ type: 'sample.request.fulfill', payload: { id: id2, sampleId: f.sampleId, quantity: 2, complete: true } });
+    expect(() =>
+      f.run({ type: 'sample.request.invoice', payload: { id: id2, number: 'SF-DUP-01', due: '2026-12-01', fileIds: ['inv-file'] } }),
+    ).toThrow(expect.objectContaining({ code: 'CONFLICT', message: '发票编号已使用' }));
   });
 });

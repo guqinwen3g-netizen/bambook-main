@@ -240,8 +240,10 @@ export function projectSeals(full: MistState, next: MistState, actorId: string, 
   if (full.sealUses) {
     const docs = new Set([...(next.fulfillment?.documents || []).map(d => d.id), ...(next.orders || []).flatMap(o => ((o as { documents?: Array<{ id: string }> }).documents || []).map(d => d.id))]);
     const userOf = new Map((full.seals || []).map(seal => [seal.id, seal.userIds]));
+    const visibleUseFileIds = new Set(full.sealUses.filter(use => docs.has(use.documentId) && use.fileId).map(use => use.fileId!));
     next.sealUses = full.sealUses.flatMap(use => {
       if (docs.has(use.documentId)) return [{ ...use }];
+      if (use.fileId && !visibleUseFileIds.has(use.fileId)) hidden.add(use.fileId);
       if (maintainer || use.actorId === actorId || userOf.get(use.sealId)?.includes(actorId)) { const { fileId: _file, ...rest } = use; return [rest]; }
       return [];
     });

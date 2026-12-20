@@ -148,4 +148,17 @@ describe('staged fabric input, output and loss',()=>{
   const labels=orderActualCost(f.state,f.orderId,'period','2026-10','2026-10-13').purchases.map(r=>r.label);
   expect(labels.some(l=>l.startsWith('坯布 '))).toBe(true);expect(labels.some(l=>l.startsWith('染整加工 '))).toBe(true);
  });
+ it('W160: throws DATA_INVALID instead of silently zeroing malformed accepted delivery quantities',()=>{
+  const f=fixture();
+  const receiptId=f.deliver();
+  count(f,receiptId,1000);
+  const receipt=f.state.fulfillment.receipts.find(r=>r.id===receiptId)!;
+  const check=receipt.materialDelivery!.receivingChecks![0];
+  for(const bad of ['NaN','Infinity','-5','abc','']){
+   (check as any).acceptedQuantity=bad;
+   expect(()=>fabricStageBalance(f.state,f.dyeing)).toThrow();
+  }
+  (check as any).acceptedQuantity='1000';
+  expect(fabricStageBalance(f.state,f.dyeing)?.input).toBe(1000);
+ });
 });
