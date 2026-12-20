@@ -156,7 +156,7 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
       rowActions={can ? [{ label: '编辑', disabled: (r: MarketLead) => r.status === 'Converted', disabledReason: (r: MarketLead) => r.status === 'Converted' ? '已转 CRM，请从客户主线跟进' : undefined, run: (r: MarketLead) => { setEditor(leadInput(w, runCommand, revLock.capture(), source, parentId, r)); } }] : []}
       columns={[
         { key: 'name', header: '联系人', width: 'minmax(180px,1fr)', render: r => <ObjectCell name={r.name} meta={r.company} /> },
-        { key: 'demand', header: '需求', width: 'minmax(150px,1fr)', render: r => r.demand },
+        { key: 'demand', header: '需求', width: 'minmax(150px,1fr)', render: r => <span>{r.demand}</span> },
         { key: 'follow', header: '下次跟进', width: '120px', sortValue: r => r.followUpDate, render: r => <span className={leadOverdue(r, day) ? 'mist-tone-bad' : ''}>{r.followUpDate || uiText('未计划')}{leadOverdue(r, day) ? ` · ${uiText('逾期')}` : ''}</span> },
         { key: 'status', header: '状态', width: '100px', render: r => marketStatus(r.status) },
       ]}
@@ -327,7 +327,7 @@ export function MarketingPage() {
     headerActions={can ? <Button variant="primary" icon={Plus} disabled={locked} onClick={() => setEditor(lookbookInput())}>{uiText('新建')}</Button> : undefined}
     columns={[
       { key: 'name', header: '画册', width: 'minmax(170px,1fr)', sortValue: r => r.name, render: r => <ObjectCell name={r.name} meta={ui`${r.productIds.length} 个产品`} /> },
-      { key: 'customer', header: '目标客户', width: '140px', render: r => w.state?.customers.find(c => c.id === r.customerId)?.name || uiText('通用资料') },
+      { key: 'customer', header: '目标客户', width: '140px', render: r => { const customer = w.state?.customers.find(c => c.id === r.customerId); return customer ? <span>{customer.name}</span> : uiText('通用资料'); } },
       { key: 'status', header: '状态', width: '120px', render: r => marketStatus(r.status) },
     ]}
     rowActions={[

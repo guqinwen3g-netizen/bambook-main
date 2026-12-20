@@ -89,8 +89,8 @@ export function LocalMesPage() {
   const overdue = (p: FulfillmentPurchase) => stageOf(p) === 'open' && !!p.due && p.due < day;
   const columns: Column<FulfillmentPurchase>[] = [
     { key: 'code', header: '加工合同', width: 'minmax(128px,1.2fr)', render: p => <div className="mist-col" style={{ gap: 2 }}><Mono>{p.code}</Mono><small className="mist-muted">{orderCode(p.orderId) || uiText('来源订单不可用')}</small></div> },
-    { key: 'supplier', header: '加工方', width: 'minmax(88px,1fr)', hideOnMobile: true, render: p => p.supplier },
-    { key: 'name', header: '加工内容', width: 'minmax(112px,1.4fr)', hideOnMobile: true, render: p => p.description },
+    { key: 'supplier', header: '加工方', width: 'minmax(88px,1fr)', hideOnMobile: true, render: p => <span>{p.supplier}</span> },
+    { key: 'name', header: '加工内容', width: 'minmax(112px,1.4fr)', hideOnMobile: true, render: p => <span>{p.description}</span> },
     { key: 'qty', header: '已交付 / 合同', width: '124px', align: 'right', render: p => <span className={stageOf(p) === 'variance' ? 'mist-tone-bad' : undefined}>{p.received} / {p.quantity} {uiText(p.unit)}</span> },
     { key: 'due', header: '交期', width: '96px', hideOnMobile: true, render: p => <span className={overdue(p) ? 'mist-tone-bad' : undefined}>{p.due || uiText('未定')}</span> },
     { key: 'state', header: '状态', width: '92px', render: p => <Pill tone={STAGE[stageOf(p)].tone}>{uiText(STAGE[stageOf(p)].label)}</Pill> },
@@ -149,8 +149,8 @@ function LocalMesDetail({ purchase: p, state, orderCode, go }: { purchase: Fulfi
       {receipts.length ? <DataTable ariaLabel={uiText("加工实际交付")} rows={receipts} rowKey={receipt => receipt.id} columns={[
         { key: 'date', header: '日期', render: receipt => receipt.date },
         { key: 'quantity', header: '实收 / 拒收', align: 'right', render: receipt => ui`实收 ${receipt.quantity} · 拒收 ${receipt.rejected || 0} ${uiText(p.unit)}` },
-        { key: 'location', header: '实际地点', hideOnMobile: true, render: receipt => receipt.location },
-        { key: 'evidence', header: '交付依据', hideOnMobile: true, render: receipt => receipt.evidence },
+        { key: 'location', header: '实际地点', hideOnMobile: true, render: receipt => <span>{receipt.location}</span> },
+        { key: 'evidence', header: '交付依据', hideOnMobile: true, render: receipt => <span>{receipt.evidence}</span> },
       ]} /> : <span className="mist-note">{uiText("还没有登记实际交付。")}</span>}
     </DetailBlock>
     <div className="mist-row mist-module-actions" style={{ flexWrap: 'wrap' }}>

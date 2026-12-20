@@ -316,8 +316,8 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
     <Toolbar>
       <span data-ai-guide="suppliers.search" data-ai-guide-label={uiText("搜索供应商")} style={{ display: 'inline-flex', maxWidth: '100%' }}><SearchField value={query} onChange={setQuery} placeholder={uiText("搜索名称、编码、工艺、地址或联系人")} /></span>
       <Dropdown label={uiText("评级")} value={gradeFilter} onChange={setGradeFilter} options={[{ value: 'all', label: '全部' }, ...SUPPLIER_GRADES.map(g => ({ value: g, label: g })), { value: 'none', label: '未评级' }]} />
-      <Dropdown label={uiText("国家地区")} value={countryFilter} onChange={setCountryFilter} options={[{ value: 'all', label: '全部' }, ...[...new Set(all.map(x => x.country).filter(Boolean))].sort().map(c => ({ value: c, label: c }))]} />
-      <Dropdown label={uiText("类型")} value={typeFilter} onChange={setTypeFilter} options={[{ value: 'all', label: '全部' }, ...[...SUPPLIER_TYPES, ...legacyTypes].map(t => ({ value: t, label: `${t} · ${all.filter(s => s.type === t).length}` }))]} />
+      <Dropdown label={uiText("国家地区")} value={countryFilter} onChange={setCountryFilter} options={[{ value: 'all', label: '全部' }, ...[...new Set(all.map(x => x.country).filter(Boolean))].sort().map(c => ({ value: c, label: c, preserveLabel: true }))]} />
+      <Dropdown label={uiText("类型")} value={typeFilter} onChange={setTypeFilter} options={[{ value: 'all', label: '全部' }, ...[...SUPPLIER_TYPES, ...legacyTypes].map(t => ({ value: t, label: `${(SUPPLIER_TYPES as readonly string[]).includes(t) ? uiText(t) : t} · ${all.filter(s => s.type === t).length}`, preserveLabel: true }))]} />
       <Dropdown<FlagFilter> label={uiText("提醒")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'certExpired', label: '认证已过期' }, { value: 'certExpiring', label: `认证 ${CERT_NEAR_DAYS} 天内到期` }, { value: 'noCert', label: '未登记认证' }, { value: 'unrated', label: '未评级' }, { value: 'scheduled', label: '即将暂停 / 停用' }]} />
     </Toolbar>
     <ListDetail drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.code} · ${selected.name}` : '供应商档案'} drawerSub={selected?.type}
@@ -433,7 +433,7 @@ function SupplierDetail({ s, state, day, can, canAdmin, canContacts, canProcure,
     </DetailBlock>
     <SupplierMail s={s} state={state} />
     {!!products.length && <DetailBlock title={ui`引用档案 · ${products.length}`}>
-      <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }} data-supplier-products>{products.map(p => <Button key={p.id} variant="quiet" style={{ maxWidth: '100%', height: 'auto', minHeight: 'var(--mist-control-h-sm)', paddingBlock: 6, whiteSpace: 'normal', textAlign: 'left', overflowWrap: 'anywhere' }} onClick={() => onOpen('products', p.id)}><span style={{ minWidth: 0, overflowWrap: 'anywhere' }}><Mono>{p.sku}</Mono> {p.name}{uiText(p.supplierCode ? ` · ${p.supplierCode}` : '')}</span></Button>)}</div>
+      <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }} data-supplier-products>{products.map(p => <Button key={p.id} variant="quiet" style={{ maxWidth: '100%', height: 'auto', minHeight: 'var(--mist-control-h-sm)', paddingBlock: 6, whiteSpace: 'normal', textAlign: 'left', overflowWrap: 'anywhere' }} onClick={() => onOpen('products', p.id)}><span style={{ minWidth: 0, overflowWrap: 'anywhere' }}><Mono>{p.sku}</Mono> {p.name}{p.supplierCode ? ` · ${p.supplierCode}` : ''}</span></Button>)}</div>
     </DetailBlock>}
     <DetailBlock title={uiText("评级历史")}>
       {s.ratings?.length ? <div className="mist-timeline" data-supplier-ratings>{[...s.ratings].reverse().map(r => <div key={r.id} className="mist-tl">

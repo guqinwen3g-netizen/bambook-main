@@ -278,7 +278,7 @@ export function CustomerPage() {
   const detailBackButton = calendarSource
     ? <Button variant="quiet" icon={ArrowLeft} onClick={() => go('calendar', undefined, { sourcePosition: calendarSource })}>{uiText("返回日历")}</Button>
     : <Button variant="quiet" icon={ArrowLeft} onClick={() => go('crm')}>{uiText("客户列表")}</Button>;
-  const detailCustomerActions = <>{detailBackButton}<Select aria-label={uiText("选择客户")} value={customer?.id || ''} disabled={unavailable || creating} onChange={event => { if (event.target.value) go('crm', event.target.value, { customerId: event.target.value }); }} options={[{ value: '', label: '选择客户' }, ...(state?.customers || []).map(c => ({ value: c.id, label: c.name + ' · ' + c.code }))]} /></>;
+  const detailCustomerActions = <>{detailBackButton}<Select aria-label={uiText("选择客户")} value={customer?.id || ''} disabled={unavailable || creating} onChange={event => { if (event.target.value) go('crm', event.target.value, { customerId: event.target.value }); }} options={[{ value: '', label: '选择客户' }, ...(state?.customers || []).map(c => ({ value: c.id, label: c.name + ' · ' + c.code, preserveLabel: true }))]} /></>;
   const customerActions = <>{detailCustomerActions}{canCreate && <BaseDataImportButton kind="customer" disabled={unavailable} />}{canCreate && <Button icon={Plus} disabled={unavailable} onClick={openCreate}>{uiText("新建客户")}</Button>}</>;
   if(createSpec&&canCreate)return <ModuleEditorPage spec={createSpec} onClose={()=>setCreateSpec(null)}/>;
   // 未指定客户时始终先进入客户管理列表主页（0 / 1 / N 个客户统一入口），不再因单客户自动跳入详情。

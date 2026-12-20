@@ -129,7 +129,7 @@ function OpportunityBoard({ state, scopeKey, onOpen }: { state: MistState; scope
     { key: 's', header: '阶段', width: '90px', render: o => <Pill>{CRM_STAGE_LABEL[o.stage]}</Pill>, sortValue: OPPORTUNITY_SORT_COLS[1].sortValue },
     { key: 'a', header: '预计金额', width: '140px', align: 'right', render: o => { const amount = Number(o.amount); return Number.isFinite(amount) ? `${amount.toLocaleString()} ${o.currency}` : '—'; }, sortValue: OPPORTUNITY_SORT_COLS[2].sortValue },
     { key: 'd', header: '预计成交', width: '110px', render: o => o.expectedDate, sortValue: OPPORTUNITY_SORT_COLS[3].sortValue },
-    { key: 'o', header: '负责人', width: '100px', render: o => o.owner, sortValue: OPPORTUNITY_SORT_COLS[4].sortValue },
+    { key: 'o', header: '负责人', width: '100px', render: o => <span>{o.owner}</span>, sortValue: OPPORTUNITY_SORT_COLS[4].sortValue },
   ];
   return <>
     <StatGrid>{funnel.map(f => <StatCard key={f.st} icon={Target} label={uiText(CRM_STAGE_LABEL[f.st])} value={String(f.count)} foot={f.sums || undefined} onClick={() => setStage(f.st)} />)}</StatGrid>
@@ -200,9 +200,9 @@ export function CustomerList({ state, actions, currentUserId, onOpen }: { state:
   );
   const columns: Column<Row>[] = [
     { key: 'name', header: '客户', width: 'minmax(200px,2fr)', render: c => <ObjectCell name={c.name} meta={<Mono>{c.code}</Mono>} />, sortValue: CUSTOMER_SORT_COLS[0].sortValue },
-    { key: 'country', header: '国家 / 城市', width: '140px', hideOnMobile: true, render: c => [c.country, c.city].filter(Boolean).join(' · ') || '—', sortValue: CUSTOMER_SORT_COLS[1].sortValue },
+    { key: 'country', header: '国家 / 城市', width: '140px', hideOnMobile: true, render: c => { const text = [c.country, c.city].filter(Boolean).join(' · '); return text ? <span>{text}</span> : '—'; }, sortValue: CUSTOMER_SORT_COLS[1].sortValue },
     { key: 'grade', header: '等级', width: '72px', hideOnMobile: true, render: c => c.grade || uiText('未评级'), sortValue: CUSTOMER_SORT_COLS[2].sortValue },
-    { key: 'owner', header: '客户经理', width: '110px', hideOnMobile: true, render: c => c.owner || '—', sortValue: CUSTOMER_SORT_COLS[3].sortValue },
+    { key: 'owner', header: '客户经理', width: '110px', hideOnMobile: true, render: c => c.owner ? <span>{c.owner}</span> : '—', sortValue: CUSTOMER_SORT_COLS[3].sortValue },
     { key: 'open', header: '在手订单', width: '88px', align: 'right', hideOnMobile: true, render: c => c.openOrders || '—', sortValue: CUSTOMER_SORT_COLS[4].sortValue },
     { key: 'last', header: '最近下单', width: '110px', hideOnMobile: true, render: c => c.lastOrder || '—', sortValue: CUSTOMER_SORT_COLS[5].sortValue },
     { key: 'st', header: '状态', width: '80px', render: c => c.archived ? <Pill>{uiText('已停用')}</Pill> : <Pill tone="ok">{uiText('合作中')}</Pill> },
