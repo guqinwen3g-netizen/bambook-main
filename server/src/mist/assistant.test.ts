@@ -1892,4 +1892,47 @@ describe('runMistScopedCompletion direct lane', () => {
     await Promise.allSettled(queued);
     releaseDefault();
   });
+
+  it('W163-NIT-4: normalizes invalid or fractional maxQueueLength values in AssistantSlotQueue', async () => {
+    const ac = new AbortController();
+
+    // Negative -> 0 (rejects immediately when active slot is occupied).
+    const negQueue = new AssistantSlotQueue(1, 1, -1);
+    const releaseNeg = await negQueue.acquire('c0', ac.signal, 5_000);
+    await expect(negQueue.acquire('c1', ac.signal, 5_000)).rejects.toMatchObject({
+      status: 429,
+      code: 'MIST_ASSISTANT_QUEUE_FULL',
+    });
+    releaseNeg();
+
+    // Fractional 2.9 -> 2.
+    const fracQueue = new AssistantSlotQueue(1, 1, 2.9);
+    const releaseFrac = await fracQueue.acquire('c0', ac.signal, 5_000);
+    const fracWaiters = [
+      fracQueue.acquire('c1', ac.signal, 5_000),
+      fracQueue.acquire('c2', ac.signal, 5_000),
+    ];
+    await expect(fracQueue.acquire('c3', ac.signal, 5_000)).rejects.toMatchObject({
+      status: 429,
+      code: 'MIST_ASSISTANT_QUEUE_FULL',
+    });
+    ac.abort();
+    await Promise.allSettled(fracWaiters);
+    releaseFrac();
+
+    // NaN / Infinity / -Infinity -> fallback to default 64.
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const fallbackAc = new AbortController();
+      const q = new AssistantSlotQueue(1, 1, bad);
+      const release = await q.acquire('c0', fallbackAc.signal, 5_000);
+      const waiters = Array.from({ length: 64 }, (_, i) => q.acquire(`c-${i}`, fallbackAc.signal, 5_000));
+      await expect(q.acquire('overflow', fallbackAc.signal, 5_000)).rejects.toMatchObject({
+        status: 429,
+        code: 'MIST_ASSISTANT_QUEUE_FULL',
+      });
+      fallbackAc.abort();
+      await Promise.allSettled(waiters);
+      release();
+    }
+  });
 });

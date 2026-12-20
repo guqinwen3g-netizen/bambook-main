@@ -692,7 +692,7 @@ export async function resolveTaskCredential(db: any, token: unknown, now: number
   return raw;
 }
 /**
- * 个人 Agent 用量（平台执行任务的模型轮次），按账号与自然月汇总。只读元数据，不含任务内容。
+ * 个人 Agent 每日用量（上海营业日平台执行任务与模型轮次）；按账号与自然月汇总的计量见下方 platformTaskUsage。
  * 费用按 2026-11-04 定案记到公司；收费与结算本期不做，这里只提供计量。
  */
 export type AgentDailyUsage = { date: string; tasks: number; turns: number; companyTurns: number; limits: ReturnType<typeof agentDailyLimits> };
@@ -756,7 +756,7 @@ async function scanTaskReceipts(db: any, where: Record<string, unknown>, onRow: 
 
 /**
  * 今日（上海营业日）平台任务用量：本人新建任务数、本人与全公司模型调用次数。
- * 任务最长有效 24 小时，今日的调用只可能来自 48 小时内创建的任务，按创建时间限定扫描范围。
+ * 任务最长有效 24 小时，叠加 48 小时缓冲，按创建时间限定在过去 72 小时至未来 24 小时的扫描范围。
  */
 export async function agentDailyUsage(db: any, workspaceId: string, ownerId: string, now: number, env: NodeJS.ProcessEnv = process.env): Promise<AgentDailyUsage> {
   const date = mistBusinessDate(new Date(now)), limits = agentDailyLimits(env);

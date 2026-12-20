@@ -156,11 +156,16 @@ export class AssistantSlotQueue {
   private running = 0;
   private runningByCompany = new Map<string, number>();
   private queue: Waiter[] = [];
+  private readonly maxQueueLength: number;
   constructor(
     private readonly limit: number,
     private readonly perCompanyLimit = limit,
-    private readonly maxQueueLength = ASSISTANT_QUEUE_MAX_LENGTH,
-  ) {}
+    maxQueueLength = ASSISTANT_QUEUE_MAX_LENGTH,
+  ) {
+    this.maxQueueLength = Number.isFinite(maxQueueLength)
+      ? Math.max(0, Math.floor(maxQueueLength))
+      : ASSISTANT_QUEUE_MAX_LENGTH;
+  }
 
   private canStart(companyKey: string): boolean {
     return this.running < this.limit && (this.runningByCompany.get(companyKey) ?? 0) < this.perCompanyLimit;
