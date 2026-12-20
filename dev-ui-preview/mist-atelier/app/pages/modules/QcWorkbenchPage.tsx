@@ -11,7 +11,7 @@ import type { MistCommand, MistQc, MistState } from '../../../../../server/src/s
 import {stableJson} from '../../../../../server/src/shared/stableJson';
 import type { FulfillmentCommand, FulfillmentQcReport, FulfillmentQcTask, FulfillmentSample } from '../../../../../server/src/shared/mistFulfillment';
 import { fulfillmentBranchCode, fulfillmentQcSourceBlocker, fulfillmentSampleRoleLabel, fulfillmentSourceLabel, fulfillmentSourceObjectTitle, qcCancelBlocker, qcTaskUsesFabricTool } from '../../../../../server/src/shared/mistFulfillment';
-import { useMistWorkspace } from '../../runtime/workspace';
+import { useMistWorkspace, type MistWorkspaceContext } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
 import { preferredDomain, rememberPreferredDomain } from '../../runtime/domainPreference';
 import { useNav } from '../../nav';
@@ -140,12 +140,29 @@ function taskSubject(state: MistState, task: FulfillmentQcTask) {
   return production ? `${uiText('生产分支')} ${production.code}` : uiText('订单条目');
 }
 
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+const runWithRevision = (
+  runFn: MistWorkspaceContext['run'],
+  command: MistCommand,
+  expectedRevision: number | undefined,
+) => {
+  const rev = validRevision(expectedRevision);
+  return rev !== undefined ? runFn(command, { expectedRevision: rev }) : runFn(command);
+};
+
 export function QcWorkbenchPage() {
   const locale = useInterfaceLanguage();
   const presentedError=React.useContext(MistPresentedErrorContext);
   const { state, run, error, refresh, loading, saving, pending, workspace } = useMistWorkspace(), session = useMistSession(), { route, go } = useNav(), editor = useEditor(), toast = useToast();
-  const liveSource=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision??0});
-  liveSource.current={state,workspaceId:workspace?.id,revision:workspace?.revision??0};
+  const curWorkspaceId = workspace?.id ?? '';
+  const curUserId = session.user?.id ?? '';
+  const curSessionKey = session.sessionKey ?? '';
+  const scopeKey = `${curSessionKey || curUserId}\0${curWorkspaceId}`;
+  const scopeEpochRef = React.useRef(0);
+  const prevScopeRef = React.useRef({ workspaceId: curWorkspaceId, userId: curUserId, sessionKey: curSessionKey });
+  const liveSource=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision,scopeKey});
+  liveSource.current={state,workspaceId:workspace?.id,revision:workspace?.revision,scopeKey};
   const [domain, setDomain] = React.useState<Domain>(() => session.hasPermission('qc:fabric_chain:write') && !session.hasPermission('qc:garment_chain:write') ? 'fabric' : (preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || 'garment')), [kind, setKind] = React.useState<Kind>('sample');
   const domainTabs = useTabNavigation(['fabric', 'garment'] as const, domain);
   const [query, setQuery] = React.useState(''), [stateFilter, setStateFilter] = React.useState<StateFilter>('all'), [owner, setOwner] = React.useState<Owner>('all'), [mode, setMode] = React.useState<'groups' | 'board'>('groups');
@@ -154,7 +171,16 @@ export function QcWorkbenchPage() {
   selectedRef.current = selected;
   const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null), [drawer, setDrawer] = React.useState(!!route.id), [collapsed, setCollapsed] = React.useState<string[]>([]), [busy, setBusy] = React.useState(false);
   const mountedRef = React.useRef(true);
-  React.useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
+  React.useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; scopeEpochRef.current += 1; }; }, []);
+  React.useEffect(() => {
+    const prev = prevScopeRef.current;
+    const isColdHydrate = !prev.workspaceId && !!curWorkspaceId && prev.userId === curUserId && prev.sessionKey === curSessionKey;
+    const changed = prev.workspaceId !== curWorkspaceId || prev.userId !== curUserId || prev.sessionKey !== curSessionKey;
+    prevScopeRef.current = { workspaceId: curWorkspaceId, userId: curUserId, sessionKey: curSessionKey };
+    if (!changed || isColdHydrate) return;
+    scopeEpochRef.current += 1;
+    setDialog(null);
+  }, [curWorkspaceId, curUserId, curSessionKey, setDialog]);
   const actionLock = React.useRef<symbol | null>(null);
   const full = useListDetailRoute();
   const all = state?.fulfillment.qcTasks || [], day = today();
@@ -193,18 +219,31 @@ export function QcWorkbenchPage() {
   const act = async (command: FulfillmentCommand, done?: string) => {
     if (actionLock.current) return;
     const token = Symbol('qc-workbench-action');
-    const boundWorkspaceId = liveSource.current.workspaceId;
+    const boundScopeKey = liveSource.current.scopeKey;
+    const boundEpoch = scopeEpochRef.current;
     const boundSelected = selectedRef.current;
-    const isCurrent = () => mountedRef.current && liveSource.current.workspaceId === boundWorkspaceId && selectedRef.current === boundSelected;
+    const openedRevision = validRevision(liveSource.current.revision);
+    const isCurrent = () => mountedRef.current && liveSource.current.scopeKey === boundScopeKey && scopeEpochRef.current === boundEpoch && selectedRef.current === boundSelected;
     actionLock.current = token;
     setFailure(''); setBusy(true);
-    try { await run(command); if (isCurrent() && done) toast(done); }
+    try { await runWithRevision(run, command, openedRevision); if (isCurrent() && done) toast(done); }
     catch (e) { if (isCurrent()) setFailure(e instanceof Error ? e.message : String(e)); }
     finally {
       const released = actionLock.current === token;
       if (released) actionLock.current = null;
       if (released && mountedRef.current) setBusy(false);
     }
+  };
+  const runLockedAt = (
+    command: MistCommand,
+    openedRevision: number | undefined,
+    boundScopeKey: string,
+    boundEpoch: number,
+  ) => {
+    if (liveSource.current.scopeKey !== boundScopeKey || scopeEpochRef.current !== boundEpoch) {
+      throw new Error('QC资料或工作区已切换，请重新打开后核对');
+    }
+    return runWithRevision(run, command, openedRevision);
   };
   const sampleDomain = (sample: FulfillmentSample): Domain | undefined => {
     const src = sample.source;
@@ -233,6 +272,9 @@ export function QcWorkbenchPage() {
     return { ...(factory ? { factory } : {}), ...(site ? { location: site } : {}) };
   };
   const request = () => {
+    const openedRevision = validRevision(liveSource.current.revision);
+    const boundScopeKey = liveSource.current.scopeKey;
+    const boundEpoch = scopeEpochRef.current;
     const defaultKind = kind === 'quarantine' ? 'sample' : (route.productionId ? 'production' : kind);
     const defaultProdSource = route.productionId ? 'production:' + route.productionId : '';
     const defaultSampleSource = route.versionId ? (state?.fulfillment.samples.find(item => item.source.kind === 'version' && item.source.versionId === route.versionId) ? 'sample:' + state.fulfillment.samples.find(item => item.source.kind === 'version' && item.source.versionId === route.versionId)!.id : 'version:' + route.versionId) : '';
@@ -261,46 +303,77 @@ export function QcWorkbenchPage() {
         const source = sample ? sample.source : parseSource(state, rawSource);
         if (source.kind !== 'version' && source.kind !== 'orderLine') throw new Error('请选择准确系统实物');
         const taskDomain = source.kind === 'version' ? developmentDomain(state.devs.find(d => d.id === source.devId)!.values) : state.orders.find(o => o.id === source.orderId)!.type;
-        const saved = await run({ type: 'fulfillment.qc.request', payload: { source, ...(sample ? { sampleId: sample.id } : {}), domain: taskDomain, kind: taskKind, factory: text(values, 'factory'), location: text(values, 'location'), contact: text(values, 'contact'), due: text(values, 'due') } });
-        setDomain(taskDomain); setKind(taskKind); setSelected(String(saved.result.id || '')); setDrawer(true); go('qc-workbench', String(saved.result.id || ''));
+        const saved = await runLockedAt({ type: 'fulfillment.qc.request', payload: { source, ...(sample ? { sampleId: sample.id } : {}), domain: taskDomain, kind: taskKind, factory: text(values, 'factory'), location: text(values, 'location'), contact: text(values, 'contact'), due: text(values, 'due') } }, openedRevision, boundScopeKey, boundEpoch);
+        if (mountedRef.current && liveSource.current.scopeKey === boundScopeKey && scopeEpochRef.current === boundEpoch) {
+          setDomain(taskDomain); setKind(taskKind); setSelected(String(saved.result.id || '')); setDrawer(true); go('qc-workbench', String(saved.result.id || ''));
+        }
       },
     });
   };
-  const runDecision=(id:string,baseline:string,workspaceId:string|undefined,command:MistCommand)=>{
-    const current=liveSource.current.state?.fulfillment.qcTasks.find(task=>task.id===id);
-    if(liveSource.current.workspaceId!==workspaceId||!current||decisionFingerprint(current)!==baseline)throw new Error('QC资料已更新，请重新打开后核对');
-    return run(command,{expectedRevision:liveSource.current.revision});
+  const runDecision=(id:string,baseline:string,workspaceId:string|undefined,boundScopeKey:string,boundEpoch:number,command:MistCommand)=>{
+    const checked=liveSource.current,current=checked.state?.fulfillment.qcTasks.find(task=>task.id===id);
+    if(checked.workspaceId!==workspaceId||checked.scopeKey!==boundScopeKey||scopeEpochRef.current!==boundEpoch||!current||decisionFingerprint(current)!==baseline)throw new Error('QC资料已更新，请重新打开后核对');
+    return runWithRevision(run,command,validRevision(checked.revision));
   };
-  const confirmSpec = (task: FulfillmentQcTask): ModuleEditorSpec => {const baseline=decisionFingerprint(task),workspaceId=workspace?.id;return { title: externalCustomer(task, state) ? '记录客户样品确认' : '记录需求方样品确认', submitLabel: '记录确认', fields: [field('result', externalCustomer(task, state) ? '客户决定' : '需求方决定', 'select', true, [emptyOption, { value: 'approved', label: '确认采用' }, { value: 'rejected', label: '不采用' }]), field('note', externalCustomer(task, state) ? '客户确认依据' : '需求方确认依据', 'textarea')], initialValues: { result: '', note: '' }, submit: values => runDecision(task.id,baseline,workspaceId,{ type: 'fulfillment.qc.confirm', payload: { id: task.id, result: text(values, 'result') as 'approved' | 'rejected', note: text(values, 'note') } }) };};
-  const transferSpec = (task: FulfillmentQcTask): ModuleEditorSpec => ({ title: `转交 ${task.code}`, submitLabel: '转交', fields: [field('assigneeId', '接收QC', 'select', true, [emptyOption, ...memberSelectOptions(workspaceMembers(workspace, state, session.user)).filter(option => option.value !== task.assigneeId)]), field('reason', '转交原因', 'textarea')], initialValues: { assigneeId: '', reason: '' }, submit: values => run({ type: 'fulfillment.qc.transfer', payload: { id: task.id, domain: task.domain, assigneeId: text(values, 'assigneeId'), reason: text(values, 'reason') } }) });
+  const confirmSpec = (task: FulfillmentQcTask): ModuleEditorSpec => {const baseline=decisionFingerprint(task),workspaceId=workspace?.id,boundScopeKey=liveSource.current.scopeKey,boundEpoch=scopeEpochRef.current;return { title: externalCustomer(task, state) ? '记录客户样品确认' : '记录需求方样品确认', submitLabel: '记录确认', fields: [field('result', externalCustomer(task, state) ? '客户决定' : '需求方决定', 'select', true, [emptyOption, { value: 'approved', label: '确认采用' }, { value: 'rejected', label: '不采用' }]), field('note', externalCustomer(task, state) ? '客户确认依据' : '需求方确认依据', 'textarea')], initialValues: { result: '', note: '' }, submit: values => runDecision(task.id,baseline,workspaceId,boundScopeKey,boundEpoch,{ type: 'fulfillment.qc.confirm', payload: { id: task.id, result: text(values, 'result') as 'approved' | 'rejected', note: text(values, 'note') } }) };};
+  const transferSpec = (task: FulfillmentQcTask): ModuleEditorSpec => {
+    const openedRevision = validRevision(liveSource.current.revision);
+    const boundScopeKey = liveSource.current.scopeKey;
+    const boundEpoch = scopeEpochRef.current;
+    return { title: `转交 ${task.code}`, submitLabel: '转交', fields: [field('assigneeId', '接收QC', 'select', true, [emptyOption, ...memberSelectOptions(workspaceMembers(workspace, state, session.user)).filter(option => option.value !== task.assigneeId)]), field('reason', '转交原因', 'textarea')], initialValues: { assigneeId: '', reason: '' }, submit: values => runLockedAt({ type: 'fulfillment.qc.transfer', payload: { id: task.id, domain: task.domain, assigneeId: text(values, 'assigneeId'), reason: text(values, 'reason') } }, openedRevision, boundScopeKey, boundEpoch) };
+  };
   const rescheduleSpec = (task: FulfillmentQcTask): ModuleEditorSpec => {
-    const baseline=stableJson(task),sourceWorkspaceId=workspace?.id;
+    const baseline=stableJson(task),sourceWorkspaceId=workspace?.id,boundScopeKey=liveSource.current.scopeKey,boundEpoch=scopeEpochRef.current;
     return { title: `改期 ${task.code}`, submitLabel: '改期', description: task.due ? `原检查日 ${task.due}` : undefined, fields: [field('due', '新检查日', 'date'), field('reason', '改期原因', 'textarea')], initialValues: { due: task.due && task.due >= today() ? task.due : today(), reason: '' }, submit: values => {
       const checked=liveSource.current,current=checked.state?.fulfillment.qcTasks.find(value=>value.id===task.id);
-      if(!current||checked.workspaceId!==sourceWorkspaceId||stableJson(current)!==baseline)throw new Error('QC任务已更新，请重新打开后核对');
-      if(!checked.workspaceId||!Number.isSafeInteger(checked.revision)||checked.revision<0)throw new Error('QC资料未读取，请重新打开后核对');
+      if(!current||checked.workspaceId!==sourceWorkspaceId||checked.scopeKey!==boundScopeKey||scopeEpochRef.current!==boundEpoch||stableJson(current)!==baseline)throw new Error('QC任务已更新，请重新打开后核对');
+      const checkedRevision=validRevision(checked.revision);
+      if(!checked.workspaceId||checkedRevision===undefined)throw new Error('QC资料未读取，请重新打开后核对');
       const command:MistCommand={type:'fulfillment.qc.reschedule',payload:{id:task.id,domain:task.domain,due:text(values,'due'),reason:text(values,'reason')}};
-      return run(command,{expectedRevision:checked.revision});
+      return run(command,{expectedRevision:checkedRevision});
     } };
   };
-  const releaseSpec = (task: FulfillmentQcTask): ModuleEditorSpec => { const rejected = state?.fulfillment.qcReports.find(r => r.id === task.reportIds.at(-1))?.result === 'reject'; return { title: rejected ? '登记来料拒收' : '放行入库', submitLabel: rejected ? '登记拒收' : '放行', fields: [field('evidence', rejected ? '拒收依据' : '放行依据', 'textarea')], initialValues: { evidence: '' }, submit: values => run({ type: 'fulfillment.qc.incoming.close', payload: { id: task.id, evidence: text(values, 'evidence') } }) }; };
+  const releaseSpec = (task: FulfillmentQcTask): ModuleEditorSpec => {
+    const openedRevision = validRevision(liveSource.current.revision);
+    const boundScopeKey = liveSource.current.scopeKey;
+    const boundEpoch = scopeEpochRef.current;
+    const rejected = state?.fulfillment.qcReports.find(r => r.id === task.reportIds.at(-1))?.result === 'reject';
+    return { title: rejected ? '登记来料拒收' : '放行入库', submitLabel: rejected ? '登记拒收' : '放行', fields: [field('evidence', rejected ? '拒收依据' : '放行依据', 'textarea')], initialValues: { evidence: '' }, submit: values => runLockedAt({ type: 'fulfillment.qc.incoming.close', payload: { id: task.id, evidence: text(values, 'evidence') } }, openedRevision, boundScopeKey, boundEpoch) };
+  };
   // QC opens its own patrol / final inspection on a released branch of this business line.
   const patrolPurposes = domain === 'fabric' ? ['坯布下机检', '首缸 / 头匹检', '中期巡检', '成品出货前检', '复查整改'] : ['首件确认', '中期巡检', '尾期检验', '复查整改'];
-  const patrolSpec = (): ModuleEditorSpec => ({ title: '新建巡检', submitLabel: '新建巡检', fields: [field('productionId', '生产分支', 'select', true, [emptyOption, ...(state?.productions || []).filter(job => !job.closed && state?.orders.find(o => o.id === job.orderId)?.type === domain && state.fulfillment.productionFacts?.some(fact => fact.productionId === job.id && fact.release)).map(job => ({ value: job.id, label: `${job.code} · ${job.factory}` }))]), field('purpose', '巡检目的', 'select', true, [emptyOption, ...patrolPurposes.map(value => ({ value, label: value }))]), field('location', '检查地点'), field('contact', '现场联系人', 'text', false), field('due', '预计检查日', 'date')], initialValues: { productionId: '', purpose: '', location: '', contact: '', due: today() },
-    submit: async values => { const saved = await run({ type: 'fulfillment.qc.patrol', payload: { productionId: text(values, 'productionId'), purpose: text(values, 'purpose'), location: text(values, 'location'), contact: text(values, 'contact'), due: text(values, 'due') } }); setKind('patrol'); setSelected(String(saved.result.id || '')); } });
-  const continueSpec = (task: FulfillmentQcTask): ModuleEditorSpec => {const baseline=decisionFingerprint(task),workspaceId=workspace?.id;return { title: task.kind === 'production' ? '确认继续生产' : '业务确认继续', submitLabel: task.kind === 'production' ? '确认继续生产' : '确认继续', fields: [field('note', '业务处理与恢复依据', 'textarea')], initialValues: { note: '' }, submit: values => runDecision(task.id,baseline,workspaceId,{ type: 'fulfillment.qc.continue', payload: { id: task.id, note: text(values, 'note') } }) };};
-  const cancelSpec = (task: FulfillmentQcTask): ModuleEditorSpec => ({
-    title: ui`取消 QC 任务 · ${task.code}`,
-    submitLabel: '确认取消',
-    fields: [field('reason', '取消原因', 'text', false)],
-    initialValues: { reason: '' },
-    submit: async values => {
-      await run({ type: 'fulfillment.qc.cancel', payload: { id: task.id, reason: text(values, 'reason'), sourceKind: task.source.kind } });
-      toast(ui`已取消 ${task.code}`);
-      setSelected('');
-      setDrawer(false);
-    },
-  });
+  const patrolSpec = (): ModuleEditorSpec => {
+    const openedRevision = validRevision(liveSource.current.revision);
+    const boundScopeKey = liveSource.current.scopeKey;
+    const boundEpoch = scopeEpochRef.current;
+    return { title: '新建巡检', submitLabel: '新建巡检', fields: [field('productionId', '生产分支', 'select', true, [emptyOption, ...(state?.productions || []).filter(job => !job.closed && state?.orders.find(o => o.id === job.orderId)?.type === domain && state.fulfillment.productionFacts?.some(fact => fact.productionId === job.id && fact.release)).map(job => ({ value: job.id, label: `${job.code} · ${job.factory}` }))]), field('purpose', '巡检目的', 'select', true, [emptyOption, ...patrolPurposes.map(value => ({ value, label: value }))]), field('location', '检查地点'), field('contact', '现场联系人', 'text', false), field('due', '预计检查日', 'date')], initialValues: { productionId: '', purpose: '', location: '', contact: '', due: today() },
+      submit: async values => {
+        const saved = await runLockedAt({ type: 'fulfillment.qc.patrol', payload: { productionId: text(values, 'productionId'), purpose: text(values, 'purpose'), location: text(values, 'location'), contact: text(values, 'contact'), due: text(values, 'due') } }, openedRevision, boundScopeKey, boundEpoch);
+        if (mountedRef.current && liveSource.current.scopeKey === boundScopeKey && scopeEpochRef.current === boundEpoch) {
+          setKind('patrol'); setSelected(String(saved.result.id || ''));
+        }
+      } };
+  };
+  const continueSpec = (task: FulfillmentQcTask): ModuleEditorSpec => {const baseline=decisionFingerprint(task),workspaceId=workspace?.id,boundScopeKey=liveSource.current.scopeKey,boundEpoch=scopeEpochRef.current;return { title: task.kind === 'production' ? '确认继续生产' : '业务确认继续', submitLabel: task.kind === 'production' ? '确认继续生产' : '确认继续', fields: [field('note', '业务处理与恢复依据', 'textarea')], initialValues: { note: '' }, submit: values => runDecision(task.id,baseline,workspaceId,boundScopeKey,boundEpoch,{ type: 'fulfillment.qc.continue', payload: { id: task.id, note: text(values, 'note') } }) };};
+  const cancelSpec = (task: FulfillmentQcTask): ModuleEditorSpec => {
+    const openedRevision = validRevision(liveSource.current.revision);
+    const boundScopeKey = liveSource.current.scopeKey;
+    const boundEpoch = scopeEpochRef.current;
+    return {
+      title: ui`取消 QC 任务 · ${task.code}`,
+      submitLabel: '确认取消',
+      fields: [field('reason', '取消原因', 'text', false)],
+      initialValues: { reason: '' },
+      submit: async values => {
+        await runLockedAt({ type: 'fulfillment.qc.cancel', payload: { id: task.id, reason: text(values, 'reason'), sourceKind: task.source.kind } }, openedRevision, boundScopeKey, boundEpoch);
+        if (mountedRef.current && liveSource.current.scopeKey === boundScopeKey && scopeEpochRef.current === boundEpoch) {
+          toast(ui`已取消 ${task.code}`);
+          setSelected('');
+          setDrawer(false);
+        }
+      },
+    };
+  };
 
   const metrics = { fabric: qcDomainMetrics(all, 'fabric', state || undefined), garment: qcDomainMetrics(all, 'garment', state || undefined) };
   const stateCount = (value: StateFilter) => value === 'all' ? searched.length : searched.filter(t => t.state === value).length;
@@ -582,9 +655,10 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
   const liveSource=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision});liveSource.current={state,workspaceId:workspace?.id,revision:workspace?.revision};
   const checkedSource=()=>{
     const checked=liveSource.current;
-    if(!checked.state||!checked.workspaceId||typeof checked.revision!=='number'||!Number.isSafeInteger(checked.revision)||checked.revision<0)throw new Error('QC资料未读取，请重新打开后核对');
+    const checkedRevision=validRevision(checked.revision);
+    if(!checked.state||!checked.workspaceId||checkedRevision===undefined)throw new Error('QC资料未读取，请重新打开后核对');
     if(!source.basis||source.workspaceId!==checked.workspaceId||source.basis!==qcReportSource(checked.state,task.id))throw new Error('实物或QC任务已更新，请重新打开后核对');
-    return checked;
+    return {...checked,revision:checkedRevision};
   };
   const initialLotQty = (t: FulfillmentQcTask) => {
     const qty = t.source.kind === 'orderLine' ? state?.productions.find(job => job.id === (t.source as { productionId?: string }).productionId)?.qty : undefined;

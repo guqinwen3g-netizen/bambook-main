@@ -330,7 +330,7 @@ it('gates departure on customer dispatch and export clearance, then records ATD 
   const dialog=getByRole(document.body,'dialog');expect(host.querySelector('[data-list-detail-page]')).toBeTruthy();
   typeInto(getByRole(dialog,'textbox',{name:'实际离港 / 起飞依据'}) as HTMLTextAreaElement,'船公司离港通知');
   await click(getByRole(dialog,'button',{name:'登记离港'}));
-  expect(store.run).toHaveBeenCalledWith(expect.objectContaining({type:'fulfillment.shipments.depart',payload:expect.objectContaining({id:'s',evidence:'船公司离港通知'})}));
+  expect(store.run).toHaveBeenCalledWith(expect.objectContaining({type:'fulfillment.shipments.depart',payload:expect.objectContaining({id:'s',evidence:'船公司离港通知'})}),{expectedRevision:0});
 });
 
 it('lets a business-only user record the customer dispatch without logistics actions',async()=>{
@@ -343,7 +343,7 @@ it('lets a business-only user record the customer dispatch without logistics act
   expect(queryByRole(detail,'button',{name:'登记实际离港'})).toBeNull();
   await click(getByRole(detail,'button',{name:'登记已向客户发送CI/PL'}));
   await click(getByRole(getByRole(document.body,'dialog'),'button',{name:'登记发送'}));
-  expect(store.run).toHaveBeenCalledWith(expect.objectContaining({type:'fulfillment.shipments.sent',payload:expect.objectContaining({id:'s'})}));
+  expect(store.run).toHaveBeenCalledWith(expect.objectContaining({type:'fulfillment.shipments.sent',payload:expect.objectContaining({id:'s'})}),{expectedRevision:0});
 });
 
 it('BB-ORD-6 warns before saving a shipment above the over-ship cap and offers an over-ship request; short shipments are only a hint',async()=>{
@@ -361,7 +361,7 @@ it('BB-ORD-6 warns before saving a shipment above the over-ship cap and offers a
   const request=getByRole(host,'button',{name:'发起超量出运申请'}) as HTMLButtonElement;expect(request.disabled).toBe(true);
   typeInto(getByRole(host,'textbox',{name:'超量原因 COAT-1'}) as HTMLTextAreaElement,'客户要求多发补损');
   await click(request);
-  expect(store.run).toHaveBeenCalledWith({type:'order.governance.requestOverShip',payload:{orderId:'o',lineId:'l',quantity:1050,reason:'客户要求多发补损'}});
+  expect(store.run).toHaveBeenCalledWith({type:'order.governance.requestOverShip',payload:{orderId:'o',lineId:'l',quantity:1050,reason:'客户要求多发补损'}},{expectedRevision:0});
   expect(host.textContent).toContain('已发起超量出运申请');
   await click(getByRole(host,'button',{name:'下一步'}));expect(host.textContent).toContain('请先发起超量出运申请并等待批准');
   s.fulfillment.shipments[0].lines[0].quantity=900;store.state={...s};render();typeInto(qty,'20');
@@ -386,7 +386,7 @@ it('keeps an uploaded departure original through a failed save and submits its f
   expect((getByRole(dialog,'textbox',{name:'实际离港 / 起飞依据'}) as HTMLTextAreaElement).value).toBe('承运人开航确认');
   await click(getByRole(dialog,'button',{name:'登记离港'}));
   expect(store.uploadFile).toHaveBeenCalledTimes(1);
-  expect(store.run).toHaveBeenLastCalledWith({type:'fulfillment.shipments.depart',payload:expect.objectContaining({id:'s',evidence:'承运人开航确认',fileIds:['departure-proof']})});
+  expect(store.run).toHaveBeenLastCalledWith({type:'fulfillment.shipments.depart',payload:expect.objectContaining({id:'s',evidence:'承运人开航确认',fileIds:['departure-proof']})},{expectedRevision:0});
 });
 
 it('allows an L/C shipment without demanding a T/T cash percentage while retaining other departure gates',()=>{
@@ -580,7 +580,7 @@ it('gates an explicit batch on logistics acceptance and offers warehouse issue t
  expect(shipmentStage(state,request)).toBe('intake');
  expect((getByRole(host,'button',{name:'分配装箱'}) as HTMLButtonElement).disabled).toBe(true);
  await click(getByRole(host,'button',{name:'接手本票'}));
- expect(store.run).toHaveBeenCalledWith({type:'fulfillment.shipments.accept',payload:{id:'batch'}});
+ expect(store.run).toHaveBeenCalledWith({type:'fulfillment.shipments.accept',payload:{id:'batch'}},{expectedRevision:0});
  request.accepted = {at:'2026-10-13T09:10:00Z',actor:'后勤',actorId:'logistics'};
  session.denied = new Set(['shipments:write','orders:write']);
  render('batch');
@@ -589,7 +589,7 @@ it('gates an explicit batch on logistics acceptance and offers warehouse issue t
  await click(getByRole(host,'button',{name:'登记出库 · 模拟批次 · A01'}));
  typeInto(getByRole(document.body,'textbox',{name:'出库依据'}) as HTMLTextAreaElement,'模拟批次交运');
  await click(getByRole(document.body,'button',{name:'确认出库'}));
- expect(store.run).toHaveBeenLastCalledWith({type:'fulfillment.shipments.warehouseIssue',payload:{id:'batch',stockId:'lot',evidence:'模拟批次交运'}});
+ expect(store.run).toHaveBeenLastCalledWith({type:'fulfillment.shipments.warehouseIssue',payload:{id:'batch',stockId:'lot',evidence:'模拟批次交运'}},{expectedRevision:0});
 });
 
 async function packingEditorDraft(){
@@ -652,14 +652,14 @@ it('generates PL and CI drafts, previews and issues with optional seal inline on
  const detail=host.querySelector('[data-shipment-detail="doc-ship"]') as HTMLElement;
  // Generate PL directly inline
  await click(getByRole(detail,'button',{name:'生成 PL',exact:true}));
- expect(store.run).toHaveBeenCalledWith({type:'fulfillment.documents.generate',payload:{shipmentId:'doc-ship',type:'PL'}});
+ expect(store.run).toHaveBeenCalledWith({type:'fulfillment.documents.generate',payload:{shipmentId:'doc-ship',type:'PL'}},{expectedRevision:4});
  // Generate CI opens dialog with dueDate and submits
  store.run.mockClear();
  await click(getByRole(detail,'button',{name:'生成 CI',exact:true}));
  const ciDialog=getByRole(document.body,'dialog',{name:'生成 CI'});
  typeInto(ciDialog.querySelector('input[type="date"]') as HTMLInputElement,'2026-12-31');
  await click(getByRole(ciDialog,'button',{name:'生成 CI',exact:true}));
- expect(store.run).toHaveBeenCalledWith({type:'fulfillment.documents.generate',payload:{shipmentId:'doc-ship',type:'CI',orderId:'o',dueDate:'2026-12-31'}});
+ expect(store.run).toHaveBeenCalledWith({type:'fulfillment.documents.generate',payload:{shipmentId:'doc-ship',type:'CI',orderId:'o',dueDate:'2026-12-31'}},{expectedRevision:4});
  // Stale generated CI draft disables issue and surfaces Regenerate button
  const staleDraft:FulfillmentDocument={...doc('ci-stale','doc-ship','CI','draft'),orderId:'o',dueDate:'2026-12-31',fileIds:['ci-pdf'],generated:[{fileId:'ci-pdf',kind:'CI',snapshot:{kind:'PL'} as any,generatedAt:'2026-10-10T08:00:00Z',actor:'后勤'} as any]};
  f.documents.push(staleDraft);
@@ -703,7 +703,7 @@ it('creates a customs draft inline with one click and hides document/customs act
  render('cus-ship');
  const detail=host.querySelector('[data-shipment-detail="cus-ship"]') as HTMLElement;
  await click(getByRole(detail,'button',{name:'一键建报关草稿',exact:true}));
- expect(store.run).toHaveBeenCalledWith({type:'fulfillment.customs.save',payload:expect.objectContaining({shipmentId:'cus-ship',status:'draft',channel:'general'})});
+ expect(store.run).toHaveBeenCalledWith({type:'fulfillment.customs.save',payload:expect.objectContaining({shipmentId:'cus-ship',status:'draft',channel:'general'})},{expectedRevision:0});
  // Once created, shows status and direct link to edit items
  f.customs.push(customs('cus-ship','draft'));
  render('cus-ship');
@@ -736,7 +736,7 @@ it('displays shipping sample quantity basis and allows editing it inline on ship
  await click(getByRole(dialog,'radio',{name:'大货内随货出运'}));
  typeInto(getByRole(dialog,'textbox',{name:'确认依据'}) as HTMLTextAreaElement,'已核对随大货装箱出运');
  await click(getByRole(dialog,'button',{name:'保存数量口径',exact:true}));
- expect(store.run).toHaveBeenCalledWith({type:'fulfillment.samples.shippingBasis',payload:expect.objectContaining({id:'smp-1',kind:'included',evidence:'已核对随大货装箱出运'})});
+ expect(store.run).toHaveBeenCalledWith({type:'fulfillment.samples.shippingBasis',payload:expect.objectContaining({id:'smp-1',kind:'included',evidence:'已核对随大货装箱出运'})},{expectedRevision:0});
 });
 
 it('shows an inline preview error state and failure notice when a document file cannot be loaded or is missing',async()=>{
@@ -877,7 +877,7 @@ it('supports consigneePerShipment checkbox in terms and custom consignee in ship
  expect(store.run).toHaveBeenLastCalledWith({
   type:'fulfillment.documents.save',
   payload:expect.objectContaining({id:'ci-draft',type:'CI',externalRef:'PRLS2612005'}),
- });
+ },{expectedRevision:0});
 });
 
 it('deduplicates source line options in ShippingPlanEditorDialog when editing SPL-* with an active production branch', async () => {
@@ -1146,7 +1146,7 @@ it('sends externalRef atomically in fulfillment.documents.generate on shipment d
   expect(store.run).toHaveBeenCalledWith({
     type: 'fulfillment.documents.generate',
     payload: { shipmentId: 'ci-ext-ship', type: 'CI', orderId: 'o', dueDate: '2026-12-31', externalRef: 'PRLS2612005' },
-  });
+  }, { expectedRevision: 0 });
 
   // Regenerating an existing CI draft with updated externalRef: single generate call, never overwrites new PDF via stale save
   f.documents.push({
@@ -1170,7 +1170,7 @@ it('sends externalRef atomically in fulfillment.documents.generate on shipment d
   expect(store.run).toHaveBeenCalledWith({
     type: 'fulfillment.documents.generate',
     payload: { shipmentId: 'ci-ext-ship', type: 'CI', orderId: 'o', dueDate: '2026-12-31', externalRef: 'PRLS-NEW' },
-  });
+  }, { expectedRevision: 0 });
 
   // Clearing externalRef during regeneration sends explicit empty string in single generate call
   store.run.mockClear();
@@ -1182,7 +1182,7 @@ it('sends externalRef atomically in fulfillment.documents.generate on shipment d
   expect(store.run).toHaveBeenCalledWith({
     type: 'fulfillment.documents.generate',
     payload: { shipmentId: 'ci-ext-ship', type: 'CI', orderId: 'o', dueDate: '2026-12-31', externalRef: '' },
-  });
+  }, { expectedRevision: 0 });
 
   // Reopening V3 after V1/V2 (with externalRef) were voided prefills latest version's externalRef and submits it in a single generate call
   f.documents = [
@@ -1200,7 +1200,7 @@ it('sends externalRef atomically in fulfillment.documents.generate on shipment d
   expect(store.run).toHaveBeenCalledWith({
     type: 'fulfillment.documents.generate',
     payload: { shipmentId: 'ci-ext-ship', type: 'CI', orderId: 'o', dueDate: '2099-01-01', externalRef: 'PRLS-V2' },
-  });
+  }, { expectedRevision: 0 });
 
   // When a draft exists with externalRef cleared, reopening Regenerate keeps it empty rather than resurrecting voided externalRef
   f.documents.push({
@@ -1764,7 +1764,7 @@ it('W85-Fix-A: allows opening domestic invoice dialog on departed/delivered dome
   expect(store.run).toHaveBeenCalledWith(expect.objectContaining({
     type: 'finance.domesticInvoice.issue',
     payload: expect.objectContaining({ orderId: 'o', shipmentId: 'shp-dom-dep', amount: 100 }),
-  }));
+  }), { expectedRevision: 0 });
   expect(queryByRole(document.body, 'dialog')).toBeNull();
 
   // 2) Delivered pure domestic shipment: button visible & opens dialog with shipment preselected
@@ -2029,7 +2029,7 @@ it('W109: gates over-ship approval request on orders:write (disabled button, fai
   expect(store.run).toHaveBeenCalledWith({
     type: 'order.governance.requestOverShip',
     payload: { orderId: 'o', lineId: 'l', quantity: 1050, reason: '客户要求多发补损' },
-  });
+  }, { expectedRevision: 0 });
   expect(host.textContent).toContain('已发起超量出运申请');
 });
 
@@ -2251,4 +2251,118 @@ it('W122 RT: groupShipmentLines shallow-clones without mutating input lines, sou
   expect(grouped[0].sources![0]).not.toBe(firstAlloc);
   expect(grouped[0].sources![1]).not.toBe(whAlloc);
   expect(input).toEqual(snapshot);
+});
+
+it('W144: locks opened expectedRevision for sent, cancel, return, factory handover, and omits missing revision', async () => {
+  const s = store.state!;
+  const f = s.fulfillment;
+  f.shipments.push(
+    shipment('w144-send', { state: 'ready', booking: 'BK-S' }),
+    shipment('w144-cancel', { state: 'draft' }),
+    shipment('w144-hand', {
+      state: 'preparing',
+      booking: 'BK-H',
+      accepted: { at: '2026-10-13T09:00:00Z', actor: '后勤', actorId: 'biz' },
+      handoff: { at: '2026-10-13T08:00:00Z', actor: '业务', actorId: 'biz', scope: true, terms: true, payment: true },
+      lines: [{ orderId: 'o', lineId: 'l', productionId: 'p', quantity: 10, factoryConfirmedAt: '2026-10-09', sources: [{ kind: 'factory', quantity: 10 }] }],
+    }),
+  );
+  f.documents.push(doc('pl-s', 'w144-send', 'PL'));
+  f.packing.push(pack('w144-hand', 10));
+
+  // 1. sent dialog: opened at rev 3, bg advances to 8, fails once, retry keeps rev 3
+  store.workspace.revision = 3;
+  store.run.mockRejectedValueOnce(new Error('409 conflict'));
+  store.run.mockResolvedValueOnce({ result: {} });
+  render('w144-send');
+  await click(getByRole(host, 'button', { name: '登记已向客户发送CI/PL' }));
+  const sentDialog = getByRole(document.body, 'dialog', { name: '登记已向客户发送 CI / PL' });
+  store.workspace.revision = 8;
+  render('w144-send');
+  await click(getByRole(sentDialog, 'button', { name: '登记发送' }));
+  expect(store.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'fulfillment.shipments.sent' }), { expectedRevision: 3 });
+  await click(getByRole(sentDialog, 'button', { name: '登记发送' }));
+  expect(store.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'fulfillment.shipments.sent' }), { expectedRevision: 3 });
+
+  // 2. cancel dialog: opened at rev 8, bg advances to 11 -> sends 8
+  store.run.mockReset(); store.run.mockResolvedValueOnce({ result: {} });
+  render('w144-cancel');
+  await click(getByRole(host, 'button', { name: '取消请求' }));
+  const cancelDialog = getByRole(document.body, 'dialog', { name: '取消本次出运请求' });
+  typeInto(getByRole(cancelDialog, 'textbox', { name: '取消原因' }) as HTMLTextAreaElement, '计划变更');
+  store.workspace.revision = 11;
+  render('w144-cancel');
+  await click(getByRole(cancelDialog, 'button', { name: '确认取消' }));
+  expect(store.run).toHaveBeenCalledWith(expect.objectContaining({ type: 'fulfillment.shipments.cancel' }), { expectedRevision: 8 });
+
+  // 3. factoryHandover dialog: opened at rev 11, bg advances to 14 -> sends 11
+  store.run.mockReset(); store.run.mockResolvedValueOnce({ result: {} });
+  render('w144-hand');
+  await click(getByRole(host, 'button', { name: '登记工厂交运' }));
+  const handDialog = getByRole(document.body, 'dialog', { name: '登记工厂交运' });
+  typeInto(getByRole(handDialog, 'textbox', { name: '交运依据' }) as HTMLTextAreaElement, '工厂签收单');
+  store.workspace.revision = 14;
+  render('w144-hand');
+  await click(getByRole(handDialog, 'button', { name: '确认交运' }));
+  expect(store.run).toHaveBeenCalledWith(expect.objectContaining({ type: 'fulfillment.shipments.factoryHandover' }), { expectedRevision: 11 });
+
+  // 4. return dialog: opened at rev 14, bg advances to 17 -> sends 14
+  store.run.mockReset(); store.run.mockResolvedValueOnce({ result: {} });
+  render('w144-hand');
+  await click(getByRole(host, 'button', { name: '退回业务员' }));
+  const retDialog = getByRole(document.body, 'dialog', { name: '退回业务员修改' });
+  typeInto(getByRole(retDialog, 'textbox', { name: '退回原因' }) as HTMLTextAreaElement, '数量需重核');
+  store.workspace.revision = 17;
+  render('w144-hand');
+  await click(getByRole(retDialog, 'button', { name: '确认退回' }));
+  expect(store.run).toHaveBeenCalledWith(expect.objectContaining({ type: 'fulfillment.shipments.return' }), { expectedRevision: 14 });
+
+  // 5. missing revision omits options (single-arg call)
+  store.run.mockReset(); store.run.mockResolvedValueOnce({ result: {} });
+  (store.workspace as any).revision = undefined;
+  render('w144-cancel');
+  await click(getByRole(host, 'button', { name: '取消请求' }));
+  const legacyDialog = getByRole(document.body, 'dialog', { name: '取消本次出运请求' });
+  typeInto(getByRole(legacyDialog, 'textbox', { name: '取消原因' }) as HTMLTextAreaElement, '兼容旧版');
+  await click(getByRole(legacyDialog, 'button', { name: '确认取消' }));
+  expect(store.run).toHaveBeenCalledTimes(1);
+  expect(store.run.mock.calls[0]).toHaveLength(1);
+});
+
+it('W144: ShipmentEditor.requestOverShip advances revision monotonically on receipt and consumes stale revision when receipt omits revision', async () => {
+  const s = store.state!;
+  s.orderLines[0].qty = 1000;
+  (s.orders[0] as any).governance = { status: 'approved', contract: { overPercent: 3, shortPercent: 3, incoterm: 'FOB' } };
+  s.productions.push({ id: 'p', code: 'PR-1', orderId: 'o', lineId: 'l', order: 'SO-1', name: '大衣', factory: '工厂', qty: 1050, due: '2026-11-01', pct: 100, img: 'coat', col: 'done' });
+  s.fulfillment.productionFacts.push({ productionId: 'p', sizes: [], revision: 1 });
+  s.fulfillment.shippingTerms.push({ orderId: 'o', consignee: 'Cedar', partialAllowed: true, mode: 'sea', confirmedAt: '2026-10-10', evidence: '合同' } as any);
+  s.fulfillment.shipments.push(shipment('w144-existing', { lines: [{ orderId: 'o', lineId: 'l', productionId: 'p', quantity: 1000, factoryConfirmedAt: '2026-10-09' }] }));
+  store.workspace.revision = 5;
+  store.run
+    .mockResolvedValueOnce({ revision: 7, result: {} })
+    .mockResolvedValueOnce({ result: {} })
+    .mockResolvedValueOnce({ result: {} });
+
+  render();
+  await click(getByRole(host, 'button', { name: '新建出运' }));
+  const select = getByRole(host, 'combobox', { name: '来源条目 1' }) as HTMLSelectElement;
+  act(() => { select.value = 'production:p'; select.dispatchEvent(new Event('change', { bubbles: true })); });
+  typeInto(host.querySelector('input[type="number"]') as HTMLInputElement, '50');
+  typeInto(getByRole(host, 'textbox', { name: '超量原因 COAT-1' }) as HTMLTextAreaElement, '多发补损');
+
+  const btn = () => getByRole(host, 'button', { name: '发起超量出运申请' });
+  // 1st click: sends rev 5, receipt returns 7
+  await click(btn());
+  expect(store.run).toHaveBeenNthCalledWith(1, expect.objectContaining({ type: 'order.governance.requestOverShip' }), { expectedRevision: 5 });
+
+  // Stale render (rev 6 < ack 7): still sends 7 (never regresses); receipt omits revision -> consumes 7
+  store.workspace.revision = 6;
+  render();
+  await click(btn());
+  expect(store.run).toHaveBeenNthCalledWith(2, expect.objectContaining({ type: 'order.governance.requestOverShip' }), { expectedRevision: 7 });
+
+  // Immediate repeat with unchanged workspace.revision (6) -> 7 was consumed, omits expectedRevision
+  await click(btn());
+  expect(store.run).toHaveBeenCalledTimes(3);
+  expect(store.run.mock.calls[2]).toHaveLength(1);
 });

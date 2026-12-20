@@ -87,7 +87,7 @@ it.each([{domain:'fabric',category:'羊毛混纺斜纹'},{domain:'garment',categ
   typeInto(getByRole(host,'textbox',{name:'实际检查地点'}) as HTMLInputElement,'样品室');
   await click(getByRole(host,'button',{name:'下一步'}));
   await click(getByRole(host,'button',{name:'发起QC'}));
-  expect(store.run).toHaveBeenCalledWith({type:'fulfillment.qc.request',payload:expect.objectContaining({source:{kind:'version',devId:'dev-domain',versionId:'version-domain'},domain,kind:'sample'})});
+  expect(store.run).toHaveBeenCalledWith({type:'fulfillment.qc.request',payload:expect.objectContaining({source:{kind:'version',devId:'dev-domain',versionId:'version-domain'},domain,kind:'sample'})},{expectedRevision:0});
 });
 it('opens the correct QC domain when arriving from an explicitly typed development version',()=>{
   store.state!.devs.push({id:'dev-domain',code:'DEV-DOMAIN',values:{domain:'fabric',category:'羊毛混纺斜纹'}} as any);
@@ -103,7 +103,7 @@ it('shows the precise returned quantity in an independent quarantine inspection'
   render('held');expect(host.textContent).toContain('退料复检');expect(host.textContent).toContain('布 · 4 米');
   expect(getByRole(host,'button',{name:'认领任务'})).toBeTruthy();
   await click(getByRole(host,'button',{name:'认领任务'}));
-  expect(store.run).toHaveBeenCalledWith({type:'fulfillment.qc.claim',payload:{id:'held',domain:'fabric'}});expect(document.body.textContent).toContain('已认领 ');
+  expect(store.run).toHaveBeenCalledWith({type:'fulfillment.qc.claim',payload:{id:'held',domain:'fabric'}},{expectedRevision:0});expect(document.body.textContent).toContain('已认领 ');
 });
 
 it.each(['resample','abandon','confirmed','archived'] as const)('locks the %s source, retaining history without counting it as open QC work',disposition=>{
@@ -234,7 +234,7 @@ it('lets the current QC transfer to a named member and reschedule with reasons',
   choose(getByRole(dialog,'combobox',{name:/接收QC/}) as HTMLSelectElement,'qc-b');
   typeInto(getByRole(dialog,'textbox',{name:/转交原因/}) as HTMLTextAreaElement,'出差');
   await click(getByRole(dialog,'button',{name:'转交'}));
-  expect(store.run).toHaveBeenCalledWith({type:'fulfillment.qc.transfer',payload:{id:'mine',domain:'garment',assigneeId:'qc-b',reason:'出差'}});
+  expect(store.run).toHaveBeenCalledWith({type:'fulfillment.qc.transfer',payload:{id:'mine',domain:'garment',assigneeId:'qc-b',reason:'出差'}},{expectedRevision:0});
   await click(getByRole(host.querySelector('[data-qc-detail="mine"]') as HTMLElement,'button',{name:'改期'}));
   dialog=getByRole(document.body,'dialog');
   typeInto(getByRole(dialog,'textbox',{name:/改期原因/}) as HTMLTextAreaElement,'工厂延期');
@@ -378,7 +378,7 @@ it('computes the AQL decision in the production report and lets the warehouse re
   await click(getByRole(host,'button',{name:'放行入库'}));
   const dialog=getByRole(document.body,'dialog',{name:'放行入库'});typeInto(within(dialog).getByRole('textbox',{name:'放行依据'}) as HTMLTextAreaElement,'IQC-1 合格');
   await click(within(dialog).getByRole('button',{name:'放行'}));
-  expect(store.run).toHaveBeenCalledWith({type:'fulfillment.qc.incoming.close',payload:{id:'iqc',evidence:'IQC-1 合格'}});
+  expect(store.run).toHaveBeenCalledWith({type:'fulfillment.qc.incoming.close',payload:{id:'iqc',evidence:'IQC-1 合格'}},{expectedRevision:0});
 });
 
 it.each([['套',83],['个',16]] as const)('keeps the incoming %s unit in sampling inputs, submission and saved reports',async(unit,quantity)=>{
@@ -464,7 +464,7 @@ it('shows cancel action on unreported pending/working QC tasks and dispatches fu
  const d=getByRole(document.body,'dialog',{name:'取消 QC 任务 · QC-CANCEL'});
  typeInto(getByRole(d,'textbox',{name:'取消原因'}) as HTMLInputElement,'样品登记错误需删除');
  await click(getByRole(d,'button',{name:'确认取消'}));
- expect(store.run).toHaveBeenCalledWith({type:'fulfillment.qc.cancel',payload:{id:'cancelable',reason:'样品登记错误需删除',sourceKind:'orderLine'}});
+ expect(store.run).toHaveBeenCalledWith({type:'fulfillment.qc.cancel',payload:{id:'cancelable',reason:'样品登记错误需删除',sourceKind:'orderLine'}},{expectedRevision:0});
 });
 it('renders layered object title and concise order/PO source codes without duplicating FUL-PO prefixes',async()=>{
  const s=store.state!;
@@ -1290,7 +1290,7 @@ it('W122: translates cancel task dialog/button, action reasons, and report sampl
     expect(detail.textContent).not.toMatch(HAS_ZH);
     expect(detail.textContent).not.toMatch(HAS_FW_PAREN);
     await click(getByRole(detail as HTMLElement, 'button', { name: 'Claim task' }));
-    expect(store.run).toHaveBeenCalledWith({ type: 'fulfillment.qc.claim', payload: { id: 'qc-en-unclaimed', domain: 'garment' } });
+    expect(store.run).toHaveBeenCalledWith({ type: 'fulfillment.qc.claim', payload: { id: 'qc-en-unclaimed', domain: 'garment' } }, { expectedRevision: 0 });
     expect(document.body.textContent).toContain('Claimed QC-EN-1');
 
     const cancelBtn = getByRole(detail as HTMLElement, 'button', { name: 'Cancel QC task' });
@@ -1300,7 +1300,7 @@ it('W122: translates cancel task dialog/button, action reasons, and report sampl
     expect(dialog.textContent).not.toMatch(HAS_ZH);
     expect(dialog.textContent).not.toMatch(HAS_FW_PAREN);
     await click(getByRole(dialog, 'button', { name: 'Confirm cancel' }));
-    expect(store.run).toHaveBeenCalledWith(expect.objectContaining({ type: 'fulfillment.qc.cancel' }));
+    expect(store.run).toHaveBeenCalledWith(expect.objectContaining({ type: 'fulfillment.qc.cancel' }), { expectedRevision: 0 });
     // ModuleEditorDialog.submit calls toast('已保存') after spec.submit resolves, overwriting the cancel toast in DOM.
     // Assert the cancel and static permission/handover templates directly so no regression can hide behind the dialog toast.
     expect(ui`已取消 ${'QC-EN-1'}`).toBe('Cancelled QC-EN-1');
@@ -1345,4 +1345,80 @@ it('W122: translates cancel task dialog/button, action reasons, and report sampl
     act(() => { setInterfaceLanguage('zh-CN'); });
     localStorage.removeItem('bambook.device.locale');
   }
+});
+
+it('W144: locks opened expectedRevision on transfer, incoming.close, patrol, cancel; preserves on retry; omits missing revision', async () => {
+  const s = store.state!;
+  s.members = [{ userId: 'qc-b', name: 'QC乙' } as any];
+  s.fulfillment.qcTasks.push(
+    task('w144-tr', { code: 'QC-TR', state: 'working', assigneeId: 'qc-a', assignee: 'QC甲' }),
+    task('w144-iqc', { code: 'QC-IQC', kind: 'incoming', state: 'reported', reportIds: ['r-iqc'], incoming: { receiptId: 'rec-1', name: '面料', quantity: 10, unit: '米' } as any }),
+    task('w144-can', { code: 'QC-CAN', state: 'pending', source: { kind: 'orderLine', orderId: 'o1', lineId: 'l1' } }),
+  );
+  s.fulfillment.qcReports.push({ id: 'r-iqc', taskId: 'w144-iqc', report: 'IQC-W144', result: 'pass', measurements: [], fileIds: [], reviewer: 'QC甲', reviewedAt: '2026-10-13T10:00:00Z' } as any);
+  s.orders.push({ id: 'o-patrol', code: 'SO-P', type: 'garment', customerId: 'c', customer: 'Cedar' } as any);
+  s.productions.push({ id: 'p-patrol', code: 'PR-P', orderId: 'o-patrol', lineId: 'l-p', order: 'SO-P', name: '大衣', factory: '华美', qty: 100, due: '2026-12-01', pct: 0, img: '', col: 'doing' } as any);
+  s.fulfillment.productionFacts.push({ productionId: 'p-patrol', sizes: [], revision: 1, release: { at: '2026-10-10T00:00:00Z', actor: '业务', note: '已放行' } } as any);
+  store.workspace = { id: 'w144-ws', revision: 4 } as any;
+
+  // transfer: open at 4, bg advances to 9, fail once, retry -> both send 4
+  store.run.mockRejectedValueOnce(new Error('409 conflict'));
+  store.run.mockResolvedValueOnce({ result: {} });
+  render('w144-tr');
+  await click(getByRole(host.querySelector('[data-qc-detail="w144-tr"]') as HTMLElement, 'button', { name: '转交' }));
+  const trDialog = getByRole(document.body, 'dialog', { name: '转交 QC-TR' });
+  choose(getByRole(trDialog, 'combobox', { name: '接收QC' }) as HTMLSelectElement, 'qc-b');
+  typeInto(getByRole(trDialog, 'textbox', { name: '转交原因' }) as HTMLTextAreaElement, '现场切换');
+  store.workspace = { id: 'w144-ws', revision: 9 } as any;
+  render('w144-tr');
+  await click(getByRole(trDialog, 'button', { name: '转交' }));
+  expect(store.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'fulfillment.qc.transfer' }), { expectedRevision: 4 });
+  await click(getByRole(trDialog, 'button', { name: '转交' }));
+  expect(store.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'fulfillment.qc.transfer' }), { expectedRevision: 4 });
+
+  // incoming.close: open at 9, bg advances to 12 -> sends 9
+  store.run.mockReset(); store.run.mockResolvedValueOnce({ result: {} });
+  render('w144-iqc');
+  await click(getByRole(host, 'button', { name: '放行入库' }));
+  const iqcDialog = getByRole(document.body, 'dialog', { name: '放行入库' });
+  typeInto(getByRole(iqcDialog, 'textbox', { name: '放行依据' }) as HTMLTextAreaElement, '检验合格');
+  store.workspace = { id: 'w144-ws', revision: 12 } as any;
+  render('w144-iqc');
+  await click(getByRole(iqcDialog, 'button', { name: '放行' }));
+  expect(store.run).toHaveBeenCalledWith(expect.objectContaining({ type: 'fulfillment.qc.incoming.close' }), { expectedRevision: 9 });
+
+  // patrol: open at 12, bg advances to 15 -> sends 12
+  store.run.mockReset(); store.run.mockResolvedValueOnce({ result: { id: 'pat-new' } });
+  render('w144-tr', 'list');
+  await click(getByRole(host, 'button', { name: '新建巡检' }));
+  const patrolDialog = getByRole(document.body, 'dialog', { name: '新建巡检' });
+  choose(getByRole(patrolDialog, 'combobox', { name: '生产分支' }) as HTMLSelectElement, 'p-patrol');
+  choose(getByRole(patrolDialog, 'combobox', { name: '巡检目的' }) as HTMLSelectElement, '中期巡检');
+  typeInto(getByRole(patrolDialog, 'textbox', { name: '检查地点' }) as HTMLInputElement, '车间 A');
+  store.workspace = { id: 'w144-ws', revision: 15 } as any;
+  render('w144-tr', 'list');
+  await click(getByRole(patrolDialog, 'button', { name: '新建巡检' }));
+  expect(store.run).toHaveBeenCalledWith(expect.objectContaining({ type: 'fulfillment.qc.patrol' }), { expectedRevision: 12 });
+
+  // cancel: open at 15, bg advances to 18 -> sends 15
+  store.run.mockReset(); store.run.mockResolvedValueOnce({ result: {} });
+  render('w144-can');
+  await click(getByRole(host, 'button', { name: '取消 QC 任务' }));
+  const canDialog = getByRole(document.body, 'dialog', { name: '取消 QC 任务 · QC-CAN' });
+  store.workspace = { id: 'w144-ws', revision: 18 } as any;
+  render('w144-can');
+  await click(getByRole(canDialog, 'button', { name: '确认取消' }));
+  expect(store.run).toHaveBeenCalledWith(expect.objectContaining({ type: 'fulfillment.qc.cancel' }), { expectedRevision: 15 });
+
+  // missing revision must NOT be coerced to 0
+  store.run.mockReset(); store.run.mockResolvedValueOnce({ result: {} });
+  store.workspace = { id: 'w144-ws' } as any;
+  act(() => root.unmount());
+  root = createRoot(host);
+  render('w144-can');
+  await click(getByRole(host, 'button', { name: '取消 QC 任务' }));
+  const canLegacyDialog = getByRole(document.body, 'dialog', { name: '取消 QC 任务 · QC-CAN' });
+  await click(getByRole(canLegacyDialog, 'button', { name: '确认取消' }));
+  expect(store.run).toHaveBeenCalledTimes(1);
+  expect(store.run.mock.calls[0]).toHaveLength(1);
 });

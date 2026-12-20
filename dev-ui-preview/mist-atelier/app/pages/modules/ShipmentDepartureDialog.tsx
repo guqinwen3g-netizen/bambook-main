@@ -7,12 +7,23 @@ import { useMistWorkspace } from '../../runtime/workspace';
 import { DraftFiles, localNow } from './fulfillmentKit';
 import { useUnsavedGuard } from './useUnsavedGuard';
 
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+
 const fileIdsSignature = (ids?: ReadonlyArray<string>) => [...new Set(ids ?? [])].sort().join('\0');
 
 export function ShipmentDepartureDialog({ shipment, domestic, onClose }: { shipment: FulfillmentShipment; domestic?: boolean; onClose: () => void }) {
   const isDomestic = domestic ?? (shipment.tradeScope === 'domestic');
   const workspace = useMistWorkspace();
   const sourceWorkspace = React.useRef(workspace.workspace?.id);
+  const liveWorkspaceIdRef = React.useRef(workspace.workspace?.id);
+  liveWorkspaceIdRef.current = workspace.workspace?.id;
+  const sourceShipmentIdRef = React.useRef(shipment.id);
+  const openedRevisionRef = React.useRef<number | undefined>(validRevision(workspace.workspace?.revision));
+  if (sourceShipmentIdRef.current !== shipment.id) {
+    sourceShipmentIdRef.current = shipment.id;
+    openedRevisionRef.current = validRevision(workspace.workspace?.revision);
+  }
   const current = workspace.state?.fulfillment.shipments.find(row => row.id === shipment.id);
   const invalidSource = sourceWorkspace.current !== workspace.workspace?.id || (!!workspace.state && !current) || !!current?.hiddenCount || current?.state === 'departed' || current?.state === 'cancelled';
   // Receipt recovery or another operator can advance this record while the form still holds its opening snapshot.
@@ -31,7 +42,7 @@ export function ShipmentDepartureDialog({ shipment, domestic, onClose }: { shipm
   const dirty = !invalidSource && (evidence.trim() !== '' || at !== initialAtRef.current || JSON.stringify(fileIds) !== initialFileIdsJsonRef.current);
   const unsaved = useUnsavedGuard({ dirty });
   const blocked = invalidSource || busy || uploading || workspace.saving || !!workspace.pending;
-  const requestClose = () => { if (!blocked) unsaved.guard(onClose); };
+  const requestClose = () => { if (!blocked && !lock.current) unsaved.guard(onClose); };
   const pending = workspace.pending;
   const unconfirmed = pending?.kind === 'command' && pending.workspaceId === sourceWorkspace.current && pending.command?.type === 'fulfillment.shipments.depart' && pending.command.payload.id === shipment.id;
   const submit = async () => {
@@ -41,13 +52,18 @@ export function ShipmentDepartureDialog({ shipment, domestic, onClose }: { shipm
       setFailure(isDomestic ? '发货附件已更新，请重新打开后核对' : '出运附件已更新，请重新打开后核对');
       return;
     }
+    const boundWorkspaceId = sourceWorkspace.current;
+    const expectedRevision = validRevision(openedRevisionRef.current);
+    const command = { type: 'fulfillment.shipments.depart' as const, payload: { id: shipment.id, at: businessInputInstant(at), evidence: evidence.trim(), fileIds } };
     lock.current = true; setBusy(true); setFailure('');
     try {
-      await workspace.run({ type: 'fulfillment.shipments.depart', payload: { id: shipment.id, at: businessInputInstant(at), evidence: evidence.trim(), fileIds } });
-      unsaved.release();
-      if (live.current) onClose();
+      await (expectedRevision !== undefined ? workspace.run(command, { expectedRevision }) : workspace.run(command));
+      if (live.current && liveWorkspaceIdRef.current === boundWorkspaceId) {
+        unsaved.release();
+        onClose();
+      }
     } catch (error) {
-      if (live.current) setFailure(error instanceof Error ? error.message : (isDomestic ? '发货记录未保存' : '离港记录未保存'));
+      if (live.current && liveWorkspaceIdRef.current === boundWorkspaceId) setFailure(error instanceof Error ? error.message : (isDomestic ? '发货记录未保存' : '离港记录未保存'));
     }
     finally { lock.current = false; if (live.current) setBusy(false); }
   };
