@@ -946,6 +946,7 @@ describe('W157 auth security hardening regressions', () => {
     const app = makeApp(prisma);
     const badTokens = [
       auth.signToken({ userId: '', roles: [], permissions: [], departmentIds: [] } as any),
+      auth.signToken({ userId: '   ', roles: [], permissions: [], departmentIds: [] } as any),
       auth.signToken({ userId: 'cust-1', kind: 'customer', roles: [], permissions: [], departmentIds: [] } as any),
     ];
     for (const bad of badTokens) {

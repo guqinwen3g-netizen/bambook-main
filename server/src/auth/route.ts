@@ -648,7 +648,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
     if (!token) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '请先登录。' });
     let prior: ReturnType<typeof auth.verifyToken>;
     try { prior = auth.verifyToken(token); } catch { return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' }); }
-    if (!prior || typeof prior.userId !== 'string' || !prior.userId || (prior as any).kind === 'customer') {
+    if (!prior || typeof prior.userId !== 'string' || !prior.userId.trim() || (prior as any).kind === 'customer') {
       clearSessionCookie(res);
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
     }
@@ -675,7 +675,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
     if (!companyId) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请选择公司。' });
     let prior: ReturnType<typeof auth.verifyToken>;
     try { prior = auth.verifyToken(token); } catch { return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' }); }
-    if (!prior || typeof prior.userId !== 'string' || !prior.userId || (prior as any).kind === 'customer') {
+    if (!prior || typeof prior.userId !== 'string' || !prior.userId.trim() || (prior as any).kind === 'customer') {
       clearSessionCookie(res);
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
     }

@@ -46,10 +46,11 @@ function splitList(value: string | undefined): string[] {
 export function parseAgentPrincipalBindings(): Array<{ apiKey: string; userId: string }> {
   const bindings: Array<{ apiKey: string; userId: string }> = [];
   const rawBindings: Array<{ apiKey: string; userId: string }> = [];
+  const seenKeys = new Set<string>();
   const mapEntries = splitList(process.env.BAMBOOK_AGENT_API_KEY_MAP);
   for (let index = 0; index < mapEntries.length; index++) {
     const entry = mapEntries[index];
-    const idx = entry.indexOf('=');
+    const idx = entry.lastIndexOf('=');
     if (idx <= 0) {
       logger.warn('[agentPrincipal] BAMBOOK_AGENT_API_KEY_MAP 条目格式应为 key=userId，已忽略', {
         index,
@@ -68,9 +69,20 @@ export function parseAgentPrincipalBindings(): Array<{ apiKey: string; userId: s
       });
       continue;
     }
+    if (seenKeys.has(apiKey)) {
+      logger.warn('[agentPrincipal] BAMBOOK_AGENT_API_KEY_MAP 存在重复 API Key，请注意核对配置', {
+        index,
+        length: entry.length,
+        reason: 'duplicate_key',
+        key: redactKey(apiKey),
+      });
+    } else {
+      seenKeys.add(apiKey);
+    }
     rawBindings.push({ apiKey, userId });
   }
-  if (rawBindings.length > 0) {
+  if (mapEntries.length > 0) {
+    if (rawBindings.length === 0) return bindings;
     const { accepted, rejected } = partitionApiKeys(rawBindings.map((b) => b.apiKey));
     if (rejected.length > 0) {
       logger.error(

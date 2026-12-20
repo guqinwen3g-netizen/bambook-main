@@ -123,6 +123,54 @@ describe('parseAgentPrincipalBindings', () => {
       errSpy.mockRestore();
     }
   });
+
+  it('MAP 分支正确解析含尾部 == 的 Base64 API Key，且匹配 VITE_* 时被剔除告警', () => {
+    const errSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+    const b64Key = 'YWJjMTIz==';
+    try {
+      process.env.BAMBOOK_AGENT_API_KEY_MAP = `${b64Key}=usr_b64_agent`;
+      expect(parseAgentPrincipalBindings()).toEqual([{ apiKey: b64Key, userId: 'usr_b64_agent' }]);
+      expect(errSpy).not.toHaveBeenCalled();
+
+      process.env.VITE_BAMBOOK_API_KEY = b64Key;
+      expect(parseAgentPrincipalBindings()).toEqual([]);
+      expect(errSpy).toHaveBeenCalledTimes(1);
+      expect(String(errSpy.mock.calls[0][0])).not.toContain(b64Key);
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it('MAP 分支全畸形条目时 fail-closed 返回空数组，不回退单主体', () => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      process.env.BAMBOOK_AGENT_API_KEY_MAP = 'malformed-entry-no-sep,key-only=';
+      process.env.BAMBOOK_AGENT_API_KEY_ACTOR_ID = 'usr_fallback';
+      process.env.BAMBOOK_SDK_KEY = 'private-sdk-key';
+      expect(parseAgentPrincipalBindings()).toEqual([]);
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('MAP 分支存在重复 API Key 时输出脱敏告警且保留既有语义', () => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const dupKey = 'duplicate-secret-key-999';
+    try {
+      process.env.BAMBOOK_AGENT_API_KEY_MAP = `${dupKey}=usr_1,${dupKey}=usr_2`;
+      expect(parseAgentPrincipalBindings()).toEqual([
+        { apiKey: dupKey, userId: 'usr_1' },
+        { apiKey: dupKey, userId: 'usr_2' },
+      ]);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      const meta = warnSpy.mock.calls[0][1] as Record<string, unknown>;
+      expect(meta).toMatchObject({ index: 1, reason: 'duplicate_key' });
+      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain(dupKey);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
 });
 
 function makePrisma(account: any, rolePermissions: Array<{ permission: { scope: string } }> = []) {
