@@ -4,7 +4,7 @@ import { MistCommandError } from './mistWorkspacePure';
 import { applyPayablesCommand, shortClosureBlocker, supplierSettlements, invoiceableSettlements, payablesCommandPermission, payableBills, payableSources, supplierPayableSummary, supplierPayments, purchasePayableReadback, prepaymentPlans, paymentRequests, purchasePrepaymentReadback, getPayableReviews, payablesCommandPermissions, supplierDeductions, deductibleRecoveries, prepaymentMoves, prepaymentTransferTargets, purchaseContractMinor, purchaseAcceptedMinor } from './mistPayables';
 import { getMistReviewTasks } from './mistWorkspace';
 import { payablesAging, paymentOutlook, supplierStatement } from './mistPayableViews';
-import { settlementAdvanceCreditsMinor, settlementAdvanceRoomMinor, payablesFxPositions, billRecognizedDate, settlementSuggestedPrepaymentMinor, settlementCreditsMinor, roundHalfUpDivBig, settlementDeductionMinor, settlementNetMinor, purchaseInvoicedMinor, billPaidMinor, billDeductedMinor, billOpenMinor, settlementInvoicedMinor, planRequestedMinor, legacyPaymentPlanOptions, backfillBillOptions } from './mistPayables';
+import { settlementAdvanceCreditsMinor, settlementAdvanceRoomMinor, payablesFxPositions, billRecognizedDate, settlementSuggestedPrepaymentMinor, settlementCreditsMinor, roundHalfUpDivBig, settlementDeductionMinor, settlementNetMinor, purchaseInvoicedMinor, billPaidMinor, billDeductedMinor, billOpenMinor, settlementInvoicedMinor, planRequestedMinor, legacyPaymentPlanOptions, backfillBillOptions, paymentRequestRate } from './mistPayables';
 import { orderActualCost } from './mistOrderCost';
 import { assertClosedPeriodsUntouched } from './mistPeriodClose';
 import { ACCOUNTS, monthlyVouchers } from './mistVoucherExport';
@@ -2338,5 +2338,256 @@ describe('W123-Fix-FinanceCore: 预付抵扣守恒、actorId 留痕与 BigInt �
     expect(overflowErr).toBeInstanceOf(MistCommandError);
     expect((overflowErr as MistCommandError).code).toBe('DATA_INVALID');
     expect((overflowErr as MistCommandError).message).toBe('数量汇总超出支持范围');
+  });
+});
+
+describe('Wave 154 BE Pack A: 应付资金守恒、跨月关联保护与状态机收口', () => {
+  it('[P0-1] settlementCreditsMinor 余量封顶避免多重半入负尾差：total=600分、applied=3分、[100,100,100,100,200]', () => {
+    const { state, po1 } = demo();
+    state.payables!.settlements = [{
+      id: 'st-cap', code: 'ST-CAP', purchaseId: po1.id, purchaseCode: po1.code,
+      supplierId: po1.supplierId, supplier: po1.supplier, currency: 'CNY', unit: '米', price: 1,
+      receiptIds: [], quantity: 6, rejected: 0, amount: 6, final: true, disputes: [], note: '', fileIds: [],
+      state: 'confirmed', submitterId: 'sales', submittedBy: '业务员', submittedAt: '2026-10-10T00:00:00.000Z',
+      confirmation: { actorId: 'fin', actor: '财务-林', at: '2026-10-11T00:00:00.000Z', suggestedPrepayment: 0.03, prepaymentApplied: 0.03, adjustReason: '', note: '' },
+    }];
+    const amounts = [1, 1, 1, 1, 2];
+    state.payables!.bills = amounts.map((amount, idx) => ({
+      id: `b-cap-${idx + 1}`, code: `AP-CAP-${idx + 1}`, supplierId: po1.supplierId, supplier: po1.supplier,
+      invoiceNo: `CAP-${idx + 1}`, invoiceDate: today, currency: 'CNY', amount, taxAmount: 0, taxRate: '0%',
+      lines: [{ purchaseId: po1.id, purchaseCode: po1.code, kind: 'material', amount, settlementId: 'st-cap', settlementCode: 'ST-CAP' }],
+      terms: [], due: today, dueBasis: '月结', fileIds: [], note: '', state: 'open',
+      registeredAt: `2026-10-14T0${idx}:00:00.000Z`, registeredBy: '财务-林',
+    }));
+    const credits = settlementCreditsMinor(state, 'st-cap');
+    const values = amounts.map((_, idx) => credits.get(`b-cap-${idx + 1}`) ?? 0);
+    expect(values.every(v => v >= 0)).toBe(true);
+    expect(values.reduce((a, b) => a + b, 0)).toBe(3);
+
+    // 累积比例分摊消除末行正向尾差：total=600分、applied=596分、6×100分，末票 bill.link 不误拒且每张 ≤ 100 分
+    const sTail = structuredClone(state);
+    sTail.payables!.settlements = [{
+      id: 'st-tail', code: 'ST-TAIL', purchaseId: po1.id, purchaseCode: po1.code,
+      supplierId: po1.supplierId, supplier: po1.supplier, currency: 'CNY', unit: '米', price: 1,
+      receiptIds: [], quantity: 6, rejected: 0, amount: 6, final: true, disputes: [], note: '', fileIds: [],
+      state: 'confirmed', submitterId: 'sales', submittedBy: '业务员', submittedAt: '2026-10-10T00:00:00.000Z',
+      confirmation: { actorId: 'fin', actor: '财务-林', at: '2026-10-11T00:00:00.000Z', suggestedPrepayment: 5.96, prepaymentApplied: 5.96, adjustReason: '', note: '' },
+    }];
+    sTail.payables!.bills = Array.from({ length: 6 }, (_, idx) => ({
+      id: `b-tail-${idx + 1}`, code: `AP-TAIL-${idx + 1}`, supplierId: po1.supplierId, supplier: po1.supplier,
+      invoiceNo: `TAIL-${idx + 1}`, invoiceDate: today, currency: 'CNY', amount: 1, taxAmount: 0, taxRate: '0%',
+      lines: [idx < 5
+        ? { purchaseId: po1.id, purchaseCode: po1.code, kind: 'material' as const, amount: 1, settlementId: 'st-tail', settlementCode: 'ST-TAIL' }
+        : { purchaseId: po1.id, purchaseCode: po1.code, kind: 'material' as const, amount: 1, awaitingSettlement: true }],
+      terms: [], due: today, dueBasis: '月结', fileIds: [], note: '', state: 'open' as const,
+      registeredAt: `2026-10-14T0${idx}:00:00.000Z`, registeredBy: '财务-林',
+    }));
+    const linkedTail = applyMistCommand(sTail, { type: 'payable.bill.link', payload: { id: 'b-tail-6', links: [{ purchaseId: po1.id, settlementId: 'st-tail' }] } }, ctx('财务-林', '2026-10-14T09:00:00.000Z')).state;
+    const tailCredits = settlementCreditsMinor(linkedTail, 'st-tail');
+    const tailVals = Array.from({ length: 6 }, (_, idx) => tailCredits.get(`b-tail-${idx + 1}`) ?? 0);
+    expect(tailVals.every(v => v >= 0 && v <= 100)).toBe(true);
+    expect(tailVals.reduce((a, b) => a + b, 0)).toBe(596);
+  });
+
+  it('[P0-2/P0-3] 暂挂票按 linkedAt 排序不抢历史已结账月票据抵扣；bill.void/bill.link 保护已结账历史票据与跨票超付回滚', () => {
+    const { state, po1 } = demo();
+    state.payables!.settlements = [{
+      id: 'st-ord', code: 'ST-ORD', purchaseId: po1.id, purchaseCode: po1.code,
+      supplierId: po1.supplierId, supplier: po1.supplier, currency: 'CNY', unit: '米', price: 1,
+      receiptIds: [], quantity: 1000, rejected: 0, amount: 1000, final: false, disputes: [], note: '', fileIds: [],
+      state: 'confirmed', submitterId: 'sales', submittedBy: '业务员', submittedAt: '2026-09-10T00:00:00.000Z',
+      confirmation: { actorId: 'fin', actor: '财务-林', at: '2026-09-11T00:00:00.000Z', suggestedPrepayment: 200, prepaymentApplied: 200, adjustReason: '', note: '' },
+    }];
+    state.payables!.payments = [{
+      id: 'pay-adv-ord', paymentId: 'v-adv-ord', code: 'PAY-ADV-ORD', supplierId: po1.supplierId, supplier: po1.supplier,
+      date: '2026-09-12', amount: 300, currency: 'CNY', reference: 'ADV-ORD', fileIds: [], note: '',
+      createdAt: '2026-09-12T00:00:00.000Z', actor: '财务-林', purpose: 'settlement', settlementId: 'st-ord',
+    }];
+    state.payables!.bills = [
+      // C: 9 月登记并直接关联，已结账
+      { id: 'b-closed-c', code: 'AP-C', supplierId: po1.supplierId, supplier: po1.supplier, invoiceNo: 'C-1', invoiceDate: '2026-09-20', currency: 'CNY', amount: 400, taxAmount: 0, taxRate: '0%', lines: [{ purchaseId: po1.id, purchaseCode: po1.code, kind: 'material', amount: 400, settlementId: 'st-ord', settlementCode: 'ST-ORD' }], terms: [], due: '2026-10-20', dueBasis: '月结', fileIds: [], note: '', state: 'open', registeredAt: '2026-09-20T00:00:00.000Z', registeredBy: '财务-林' },
+      // B: 9 月先登记为暂挂，10 月再关联（registeredAt 早于 C，linkedAt 晚于 C）
+      { id: 'b-held-b', code: 'AP-B', supplierId: po1.supplierId, supplier: po1.supplier, invoiceNo: 'B-1', invoiceDate: '2026-09-15', currency: 'CNY', amount: 400, taxAmount: 0, taxRate: '0%', lines: [{ purchaseId: po1.id, purchaseCode: po1.code, kind: 'material', amount: 400, awaitingSettlement: true }], terms: [], due: '2026-10-15', dueBasis: '月结', fileIds: [], note: '', state: 'open', registeredAt: '2026-09-15T00:00:00.000Z', registeredBy: '财务-林' },
+      // A: 10 月开放月票据
+      { id: 'b-open-a', code: 'AP-A', supplierId: po1.supplierId, supplier: po1.supplier, invoiceNo: 'A-1', invoiceDate: '2026-10-05', currency: 'CNY', amount: 200, taxAmount: 0, taxRate: '0%', lines: [{ purchaseId: po1.id, purchaseCode: po1.code, kind: 'material', amount: 200, settlementId: 'st-ord', settlementCode: 'ST-ORD' }], terms: [], due: '2026-11-05', dueBasis: '月结', fileIds: [], note: '', state: 'open', registeredAt: '2026-10-05T00:00:00.000Z', registeredBy: '财务-林' },
+    ];
+    state.periodCloses = [{ month: '2026-09', closedAt: '2026-10-01T00:00:00.000Z', closedBy: '财务-林', note: '九月结账' }];
+
+    // C 历史抵扣：prepay = 200 * 400 / 1000 = 80 (8000分)，advance = 300 (30000分)
+    const cBefore = state.payables!.bills.find(b => b.id === 'b-closed-c')!;
+    expect(settlementCreditsMinor(state, 'st-ord').get('b-closed-c')).toBe(8000);
+    expect(settlementAdvanceCreditsMinor(state, 'st-ord').get('b-closed-c')).toBe(30000);
+    const openBefore = billOpenMinor(state, cBefore);
+
+    // 10 月关联 B：按 linkedAt 排序在 C 之后，不抢占 C 抵扣，合法放行
+    const linked = applyMistCommand(state, { type: 'payable.bill.link', payload: { id: 'b-held-b', links: [{ purchaseId: po1.id, settlementId: 'st-ord' }] } }, ctx('财务-林', '2026-10-14T02:00:00.000Z')).state;
+    expect(settlementCreditsMinor(linked, 'st-ord').get('b-closed-c')).toBe(8000);
+    expect(settlementAdvanceCreditsMinor(linked, 'st-ord').get('b-closed-c')).toBe(30000);
+    expect(billOpenMinor(linked, linked.payables!.bills.find(b => b.id === 'b-closed-c')!)).toBe(openBefore);
+
+    // bill.link 若导致已结账历史票据 C 抵扣变动（例如强构造 C.registeredAt 晚于 B.linkedAt）：必须拦截且回滚
+    const linkClosedGuard = structuredClone(state);
+    linkClosedGuard.payables!.bills.find(b => b.id === 'b-closed-c')!.registeredAt = '2026-09-29T00:00:00.000Z';
+    const bBeforeClosedGuard = structuredClone(linkClosedGuard.payables!.bills.find(b => b.id === 'b-held-b')!);
+    let caughtLinkClosed: unknown;
+    try {
+      applyPayablesCommand(linkClosedGuard, { type: 'payable.bill.link', payload: { id: 'b-held-b', links: [{ purchaseId: po1.id, settlementId: 'st-ord' }] } }, ctx('财务-林', '2026-09-20T02:00:00.000Z'));
+    } catch (e) { caughtLinkClosed = e; }
+    expect(caughtLinkClosed).toBeInstanceOf(MistCommandError);
+    expect((caughtLinkClosed as MistCommandError).code).toBe('PRECONDITION');
+    expect((caughtLinkClosed as MistCommandError).message).toContain('2026-09');
+    expect(linkClosedGuard.payables!.bills.find(b => b.id === 'b-held-b')!).toEqual(bBeforeClosedGuard);
+
+    // 构造关联后导致跨票超付（反结账场景，给 B 注入已扣款导致关联后 B 超付），校验预检与回滚
+    const overpayState = structuredClone(state);
+    overpayState.periodCloses = [];
+    overpayState.payables!.deductions = [{ id: 'dd-b', code: 'DD-B', supplierId: po1.supplierId, supplier: po1.supplier, currency: 'CNY', amount: 350, claimId: 'cl', claimCode: 'CL', recoveryId: 'rc', billId: 'b-held-b', billCode: 'AP-B', reference: 'DN', note: '', at: '2026-10-01T00:00:00.000Z', actor: '财务-林' }];
+    const beforeOverpayLink = structuredClone(overpayState.payables!.bills.find(b => b.id === 'b-held-b')!);
+    expect(() => applyPayablesCommand(overpayState, { type: 'payable.bill.link', payload: { id: 'b-held-b', links: [{ purchaseId: po1.id, settlementId: 'st-ord' }] } }, ctx('财务-林', '2026-10-14T02:00:00.000Z'))).toThrow('超付');
+    expect(overpayState.payables!.bills.find(b => b.id === 'b-held-b')!).toEqual(beforeOverpayLink);
+
+    // bill.void 保护已结账历史票据 C：先付抵扣原本被 A 吸收，作废 A 后先付抵扣转至已结账月 C，必须拦截且保持 A 为 open！
+    const voidGuard = structuredClone(state);
+    const stVoid = voidGuard.payables!.settlements![0];
+    stVoid.amount = 600;
+    stVoid.confirmation!.prepaymentApplied = 0;
+    voidGuard.payables!.payments = [{
+      id: 'pay-adv-vg', paymentId: 'v-adv-vg', code: 'PAY-ADV-VG', supplierId: po1.supplierId, supplier: po1.supplier,
+      date: '2026-09-12', amount: 250, currency: 'CNY', reference: 'ADV-VG', fileIds: [], note: '',
+      createdAt: '2026-09-12T00:00:00.000Z', actor: '财务-林', purpose: 'settlement', settlementId: 'st-ord',
+    }];
+    voidGuard.payables!.bills = [
+      { id: 'b-closed-c', code: 'AP-C', supplierId: po1.supplierId, supplier: po1.supplier, invoiceNo: 'C-1', invoiceDate: '2026-09-20', currency: 'CNY', amount: 400, taxAmount: 0, taxRate: '0%', lines: [{ purchaseId: po1.id, purchaseCode: po1.code, kind: 'material', amount: 400, settlementId: 'st-ord', settlementCode: 'ST-ORD' }], terms: [], due: '2026-10-20', dueBasis: '月结', fileIds: [], note: '', state: 'open', registeredAt: '2026-09-20T00:00:00.000Z', registeredBy: '财务-林' },
+      { id: 'b-open-a', code: 'AP-A', supplierId: po1.supplierId, supplier: po1.supplier, invoiceNo: 'A-1', invoiceDate: '2026-10-05', currency: 'CNY', amount: 200, taxAmount: 0, taxRate: '0%', lines: [{ purchaseId: po1.id, purchaseCode: po1.code, kind: 'material', amount: 200, settlementId: 'st-ord', settlementCode: 'ST-ORD' }], terms: [], due: '2026-11-05', dueBasis: '月结', fileIds: [], note: '', state: 'open', registeredAt: '2026-09-10T00:00:00.000Z', registeredBy: '财务-林' },
+    ];
+    let caughtVoid: unknown;
+    try {
+      applyPayablesCommand(voidGuard, { type: 'payable.bill.void', payload: { id: 'b-open-a', reason: '作废开放月票据' } }, ctx('财务-林', '2026-10-14T02:00:00.000Z'));
+    } catch (e) { caughtVoid = e; }
+    expect(caughtVoid).toBeInstanceOf(MistCommandError);
+    expect((caughtVoid as MistCommandError).code).toBe('PRECONDITION');
+    expect((caughtVoid as MistCommandError).message).toContain('2026-09');
+    expect(voidGuard.payables!.bills[1].state).toBe('open');
+  });
+
+  it('[P1-6/P1-7/P1-8/P1-13/P2-15] 冲回/分配缺 actorId 拦截、bill 付款冲回核验票据余额、手工分配预扣待付申请、追偿提示脱敏与汇率日期校验', () => {
+    const { state, po1 } = demo();
+    const noActor: MistContext = { ...ctx('匿名'), actorId: '' };
+    const expectForbidden = (cmd: any) => {
+      let caught: unknown;
+      try { applyPayablesCommand(structuredClone(state), cmd, noActor); } catch (e) { caught = e; }
+      expect(caught).toBeInstanceOf(MistCommandError);
+      expect((caught as MistCommandError).code).toBe('FORBIDDEN');
+    };
+    expectForbidden({ type: 'payable.payment.reverse', payload: { supplierPaymentId: 'x', reason: 'r' } });
+    expectForbidden({ type: 'payable.allocation.reverse', payload: { allocationId: 'x', reason: 'r' } });
+    const blankActor: MistContext = { ...ctx('匿名'), actorId: '   ' };
+    for (const cmd of [
+      { type: 'payable.payment.reverse', payload: { supplierPaymentId: 'x', reason: 'r' } },
+      { type: 'payable.allocation.reverse', payload: { allocationId: 'x', reason: 'r' } },
+    ]) {
+      let caught: unknown;
+      try { applyPayablesCommand(structuredClone(state), cmd as any, blankActor); } catch (e) { caught = e; }
+      expect(caught).toBeInstanceOf(MistCommandError);
+      expect((caught as MistCommandError).code).toBe('FORBIDDEN');
+    }
+
+    // [P1-6] bill 付款冲回：票据被索赔扣款占用导致可申请额度不足时，原申请转为 cancelled 而非悬空 approved
+    let s = run(state, bill(po1.supplierId, [{ purchaseId: po1.id, amount: 1000 }], { invoiceNo: 'REV-BILL-1' })).state;
+    const b1 = payableBills(s, today)[0];
+    const req = as('业务-王', s, { type: 'payable.request.submit', payload: { purpose: 'bill', supplierId: po1.supplierId, currency: 'CNY', lines: [{ billId: b1.id, amount: 600 }], reason: '付 600' } });
+    s = req.state;
+    const reqId = String(req.result.id);
+    s = review(s, reqId).state;
+    const paid = as('财务-林', s, { type: 'payable.payment.register', payload: { requestId: reqId, date: today, amount: 600, reference: 'PAY-REV-600', allocations: [{ billId: b1.id, amount: 600 }] } });
+    s = paid.state;
+    const spId = String(paid.result.id);
+    // 注入索赔扣款 500 -> 冲回后票据未付 1000 - 500 = 500 < 原申请 600
+    s.payables!.deductions!.push({ id: 'dd-cap', code: 'DD-CAP', supplierId: po1.supplierId, supplier: po1.supplier, currency: 'CNY', amount: 500, claimId: 'cl', claimCode: 'CL', recoveryId: 'rc', billId: b1.id, billCode: b1.code, reference: 'DN', note: '', at: today + 'T00:00:00.000Z', actor: '财务-林' });
+    s = as('财务-林', s, { type: 'payable.payment.reverse', payload: { supplierPaymentId: spId, reason: '退票' } }).state;
+    const afterReq = s.payables!.requests!.find(r => r.id === reqId)!;
+    expect(afterReq.state).toBe('cancelled');
+    expect(afterReq.cancelled?.reason).toContain('剩余可申请余额不足');
+
+    // [P1-6] bill 付款冲回：若票据已作废（模拟脏状态），原申请转为 cancelled
+    const sVoidReq = structuredClone(paid.state);
+    sVoidReq.payables!.bills.find(b => b.id === b1.id)!.state = 'void';
+    const afterVoidRev = as('财务-林', sVoidReq, { type: 'payable.payment.reverse', payload: { supplierPaymentId: spId, reason: '退票' } }).state;
+    const voidedReq = afterVoidRev.payables!.requests!.find(r => r.id === reqId)!;
+    expect(voidedReq.state).toBe('cancelled');
+    expect(voidedReq.cancelled?.reason).toContain('已作废');
+
+    // [P1-8] 所属付款已冲回时单独冲回其分配被拦截
+    const allocId = s.payables!.allocations[0].id;
+    expect(() => applyPayablesCommand(s, { type: 'payable.allocation.reverse', payload: { allocationId: allocId, reason: '再次冲回分配' } }, ctx('财务-林'))).toThrow('所属付款已冲回');
+
+    // [P1-7] 手工 payable.payment.allocate 扣减待付申请额度
+    let sAlloc = run(state, bill(po1.supplierId, [{ purchaseId: po1.id, amount: 1000 }], { invoiceNo: 'ALLOC-LOCK-1' })).state;
+    const ba = payableBills(sAlloc, today)[0];
+    sAlloc = as('业务-王', sAlloc, { type: 'payable.request.submit', payload: { purpose: 'bill', supplierId: po1.supplierId, currency: 'CNY', lines: [{ billId: ba.id, amount: 700 }], reason: '待付 700' } }).state;
+    sAlloc.payables!.payments.push({ id: 'sp-unalloc', paymentId: 'v-unalloc', code: 'PAY-UNALLOC', supplierId: po1.supplierId, supplier: po1.supplier, date: today, amount: 500, currency: 'CNY', reference: 'REF-U', fileIds: [], note: '', createdAt: today + 'T00:00:00.000Z', actor: '财务-林' });
+    expect(() => applyPayablesCommand(sAlloc, { type: 'payable.payment.allocate', payload: { supplierPaymentId: 'sp-unalloc', allocations: [{ billId: ba.id, amount: 400 }] } }, ctx('财务-林'))).toThrow('扣除待付申请');
+    expect(applyPayablesCommand(sAlloc, { type: 'payable.payment.allocate', payload: { supplierPaymentId: 'sp-unalloc', allocations: [{ billId: ba.id, amount: 300 }] } }, ctx('财务-林')).applied).toBe(1);
+
+    // [P1-7] payable.payment.register 亦须扣除同票其他在途申请锁定额度
+    let sReg = run(state, bill(po1.supplierId, [{ purchaseId: po1.id, amount: 600 }], { invoiceNo: 'REG-LOCK-1' })).state;
+    const br = payableBills(sReg, today)[0];
+    const r1 = as('业务-王', sReg, { type: 'payable.request.submit', payload: { purpose: 'bill', supplierId: po1.supplierId, currency: 'CNY', lines: [{ billId: br.id, amount: 400 }], reason: 'R1' } });
+    sReg = review(r1.state, String(r1.result.id)).state;
+    const r2 = as('业务-王', sReg, { type: 'payable.request.submit', payload: { purpose: 'bill', supplierId: po1.supplierId, currency: 'CNY', lines: [{ billId: br.id, amount: 200 }], reason: 'R2' } });
+    sReg = review(r2.state, String(r2.result.id)).state;
+    // 注入索赔扣款 100 -> open = 500，付 R1(400) 扣除 R2(200) 后仅剩 300，必须拦截
+    sReg.payables!.deductions!.push({ id: 'dd-reg-lock', code: 'DD-RL', supplierId: po1.supplierId, supplier: po1.supplier, currency: 'CNY', amount: 100, claimId: 'cl', claimCode: 'CL', recoveryId: 'rc', billId: br.id, billCode: br.code, reference: 'DN', note: '', at: today + 'T00:00:00.000Z', actor: '财务-林' });
+    expect(() => as('财务-林', sReg, { type: 'payable.payment.register', payload: { requestId: r1.result.id, date: today, amount: 400, reference: 'PAY-RL-400', allocations: [{ billId: br.id, amount: 400 }] } })).toThrow('扣除待付申请');
+
+    // [P1-13] 追偿扣款跨供应商不回显他供应商名
+    (sAlloc as any).platform = { claims: [{ id: 'cl-sec', code: 'CLM-SEC', state: 'Open', coordination: { recoveries: [{ id: 'rec-sec', supplierId: 'other-sup', supplierName: '敏感他厂名', currency: 'CNY', state: 'Agreed', method: 'deduction', agreed: 100, events: [] }] } }] };
+    let secMsg = '';
+    try { applyPayablesCommand(sAlloc, { type: 'payable.deduction.register', payload: { recoveryId: 'rec-sec', billId: ba.id, amount: 10, reference: 'DN' } }, ctx('财务-林')); } catch (e: any) { secMsg = e.message; }
+    expect(secMsg).toContain('不是追偿工厂');
+    expect(secMsg).not.toContain('敏感他厂名');
+
+    // [P2-15] paymentRequestRate 校验 isCalendarDay（含 CNY 非空日期）
+    expect(() => paymentRequestRate(state, 'USD', '2026-02-30')).toThrow('申请日期格式无效');
+    expect(() => paymentRequestRate(state, 'USD', 'not-a-date')).toThrow('申请日期格式无效');
+    expect(() => paymentRequestRate(state, 'CNY', '2026-02-30')).toThrow('申请日期格式无效');
+    expect(paymentRequestRate(state, 'CNY', '').rate).toBe('1');
+
+    // [P1-10] classify 拒绝缺失/非有限/负数/超精度/超票额税额票据转为 vat-special（显式 0 仍受现有测试契约保护）
+    const sTax = structuredClone(sAlloc);
+    sTax.files.push({ id: 'vat-cls', name: 'vat.pdf', mimeType: 'application/pdf', size: 10, storageKey: 'k/vat-cls', createdAt: today + 'T00:00:00Z' });
+    for (const [badTax, msg] of [
+      [undefined, '明确填写税额'],
+      [-1, '最多两位小数'],
+      [1.234, '最多两位小数'],
+      [1000.01, '不能大于价税合计'],
+    ] as const) {
+      const sBad = structuredClone(sTax);
+      (sBad.payables!.bills[0] as any).taxAmount = badTax;
+      expect(() => applyPayablesCommand(sBad, { type: 'payable.bill.classify', payload: { id: ba.id, invoiceType: 'vat-special', fileIds: ['vat-cls'], reason: '补录专票' } }, ctx('财务-林'))).toThrow(msg);
+    }
+  });
+
+  it('[P1-9] 预付退款日期下界按来源 FIFO 校验（不误拦早先直付，禁止倒签转入资金）与 purchase.cancel 拦截待转抵目标引用', () => {
+    const { state, po1, draft } = demo();
+    draft.state = 'approved';
+    draft.supplierId = po1.supplierId;
+    draft.currency = po1.currency;
+    state.payables!.payments.push({ id: 'pp-early', paymentId: 'v-pp-e', code: 'PAY-PP-E', supplierId: po1.supplierId, supplier: po1.supplier, date: '2026-09-10', amount: 1000, currency: po1.currency, reference: 'PP-E', fileIds: [], note: '', createdAt: '2026-09-10T00:00:00.000Z', actor: '财务-林', purpose: 'prepayment', purchaseId: po1.id });
+    state.payables!.prepaymentMoves!.push({ id: 'pm-in', code: 'PM-IN', kind: 'transfer', purchaseId: 'po-src', purchaseCode: 'PO-SRC', targetPurchaseId: po1.id, targetPurchaseCode: po1.code, supplierId: po1.supplierId, supplier: po1.supplier, currency: po1.currency, amount: 500, date: '2026-10-10', reference: '', reason: '十月转入', at: '2026-10-10T00:00:00.000Z', actor: '财务-林' });
+    state.payables!.settlements!.push({ id: 'st-fin-fifo', code: 'ST-FIFO', purchaseId: po1.id, purchaseCode: po1.code, supplierId: po1.supplierId, supplier: po1.supplier, currency: po1.currency, unit: po1.unit, price: po1.price, receiptIds: [], quantity: 0, rejected: 0, amount: 0, final: true, disputes: [], note: '', fileIds: [], state: 'confirmed', submitterId: 's', submittedBy: 's', submittedAt: '2026-10-11T00:00:00.000Z', confirmation: { actorId: 'fin', actor: '财务-林', at: '2026-10-11T00:00:00.000Z', suggestedPrepayment: 0, prepaymentApplied: 0, adjustReason: '', note: '' } });
+
+    // 退款 1200（必然包含 10-10 转入部分）：不得倒签至 09-20
+    expect(() => applyPayablesCommand(state, { type: 'payable.prepayment.refund', payload: { purchaseId: po1.id, amount: 1200, date: '2026-09-20', reference: 'REF-BACK', reason: '倒签退款' } }, ctx('财务-林'))).toThrow('2026-10-10');
+    // 退款 800（完全落入 09-10 早先直付 1000 内）：允许落在 09-20
+    expect(applyPayablesCommand(structuredClone(state), { type: 'payable.prepayment.refund', payload: { purchaseId: po1.id, amount: 800, date: '2026-09-20', reference: 'REF-EARLY-OK', reason: '退早先直付' } }, ctx('财务-林')).id).toBeTruthy();
+
+    // purchase.cancel 拦截仍被已取消合同作为待执行 targetPurchaseId 引用的目标合同
+    const cancelTargetState = structuredClone(state);
+    cancelTargetState.fulfillment.receipts = [];
+    const srcPo = { ...po1, id: 'po-src-wait', code: 'PO-SRC-WAIT', state: 'cancelled' as const, cancellation: { at: today + 'T00:00:00.000Z', actor: '业务', actorId: 'sales', reason: '取消', prepaid: 500, prepayment: 'transfer' as const, targetPurchaseId: draft.id, targetPurchaseCode: draft.code } };
+    cancelTargetState.fulfillment.purchases.push(srcPo);
+    cancelTargetState.payables!.payments.push({ id: 'pp-src', paymentId: 'v-src', code: 'PAY-SRC', supplierId: po1.supplierId, supplier: po1.supplier, date: today, amount: 500, currency: po1.currency, reference: 'PP-SRC', fileIds: [], note: '', createdAt: today + 'T00:00:00.000Z', actor: '财务-林', purpose: 'prepayment', purchaseId: srcPo.id });
+    expect(() => applyPayablesCommand(cancelTargetState, { type: 'payable.purchase.cancel', payload: { purchaseId: draft.id, reason: '尝试取消待转抵目标' } }, ctx('业务-王'))).toThrow('待转抵目标');
   });
 });
