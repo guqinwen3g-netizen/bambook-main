@@ -38,6 +38,7 @@ export const TEMPLATE_ONLY_PATTERN_KEYS: ReadonlySet<string> = new Set([
   '{0} 章',
   '{0} 倍',
   '致 {0}',
+  '{0}格式不正确',
 ]);
 
 /** Build and cache the English dictionary + interpolation regex table on first demand. */

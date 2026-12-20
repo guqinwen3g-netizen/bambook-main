@@ -287,6 +287,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
     if(form.kind==='dept'&&(form.headId||null)!==form.originalHeadId&&!canAssignHead)return setFormError('当前账号不能设置部门负责人');
     if(form.kind==='dept'&&form.id&&!form.originalUpdatedAt)return setFormError('部门资料不可用，请重新打开后核对。');
     if (form.kind === 'team' && (!form.name.trim() || !form.departmentId)) return setFormError('请填写小组名称并选择所属部门');
+    if (form.kind === 'team' && form.id && !form.originalUpdatedAt) return setFormError('小组资料不可用，请重新打开后核对。');
     const seq = ++submitSeq.current;
     const submittedForm = form;
     submitLock.current = true;
@@ -302,7 +303,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
         if (submittedForm.id) await organizationApi.updateTeam(submittedForm.id, {
           name: submittedForm.name.trim(),
           description: submittedForm.description.trim(),
-          ...(submittedForm.originalUpdatedAt !== undefined ? { expectedUpdatedAt: submittedForm.originalUpdatedAt } : {}),
+          expectedUpdatedAt: submittedForm.originalUpdatedAt!,
         });
         else await organizationApi.createTeam({ name: submittedForm.name.trim(), departmentId: submittedForm.departmentId, description: submittedForm.description.trim() || undefined });
       }

@@ -224,6 +224,7 @@ describe('HrOrganization useUnsavedGuard (W30 P2-3b) & EN M4 polish', () => {
   });
 
   it('guards team create/edit drawer across clean exit, revert-to-clean, dirty block, failure restore, and success release', async () => {
+    mocks.teams.mockResolvedValue({ teams: [{ ...baseTeams[0], updatedAt: '2026-10-01T00:00:00.000Z' }] });
     await mount('org');
     const deptRow = [...host.querySelectorAll<HTMLElement>('[role="row"]')].find(r => r.textContent?.includes('Fabric Dept'))!;
     await act(async () => deptRow.click());
@@ -758,11 +759,11 @@ describe('HrOrganization useUnsavedGuard (W30 P2-3b) & EN M4 polish', () => {
     });
     expect(mocks.dissolveTeam).toHaveBeenLastCalledWith('t1', teamV3);
 
-    // 4. Old mock compatibility: team without updatedAt omits expectedUpdatedAt on edit and passes undefined on dissolve
+    // 4. W162 P2-2: team without updatedAt rejects submission to prevent skipping optimistic concurrency check
     await act(async () => { root!.unmount(); });
     root = undefined;
     mocks.teams.mockResolvedValue({ teams: [{ ...baseTeams[0] }] });
-    mocks.updateTeam.mockResolvedValueOnce({ ok: true });
+    mocks.updateTeam.mockClear();
     await mount('org');
     await act(async () => [...host.querySelectorAll<HTMLElement>('[role="row"]')].find(r => r.textContent?.includes('Fabric Dept'))!.click());
     await act(async () => [...document.querySelectorAll<HTMLElement>('[role="row"]')].find(r => r.textContent?.includes('Team Alpha'))!.click());
@@ -771,7 +772,9 @@ describe('HrOrganization useUnsavedGuard (W30 P2-3b) & EN M4 polish', () => {
       getByRole(document.body, 'button', { name: '保存' }).click();
       await new Promise(r => setTimeout(r, 0));
     });
-    expect(mocks.updateTeam).toHaveBeenLastCalledWith('t1', { name: 'Team Alpha', description: 'Initial note' });
+    expect(mocks.updateTeam).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain('小组资料不可用，请重新打开后核对。');
+    await act(async () => getByRole(document.body, 'button', { name: '取消' }).click());
 
     // 5. ORG_STATUS_CONFLICT disables confirm on retire; load() failure after conflict must NOT claim 资料已刷新
     mocks.retireDepartment.mockRejectedValueOnce(new OrganizationRequestError('部门状态已变更，请刷新后重试。', 409, 'ORG_STATUS_CONFLICT'));

@@ -6,7 +6,8 @@ import { getByRole, queryByRole } from '@testing-library/dom';
 import { MistRoot, ToastProvider } from '../../../../../components/mist';
 import { PageNavigationGuardContext, usePageNavigationController } from '../../../../../components/mist/pageNavigation';
 import { applyMistCommand,createMistState } from '../../../../../server/src/shared/mistWorkspace';
-import { LocalAdminPanel, type LocalCompanyProfile } from './LocalAdminPanel';
+import { LocalAdminPanel, validateLocalCompanyDraft, type LocalCompanyProfile } from './LocalAdminPanel';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 
 const bridge = vi.hoisted(() => ({ localMode: true, sessionKey: 'local-a', workspace: null as any, run: vi.fn(), recover: vi.fn() }));
 vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => bridge.workspace }));
@@ -277,4 +278,36 @@ it('W152: guards navigation and beforeunload when dirty, allows clean/reverted/s
   expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
   await click('放弃更改离开');
   expect(navSpy).toHaveBeenCalledTimes(8);
+});
+
+it('W162 P2-8: re-renders immediately on language switch and translates validation and FailureNotice titles', async () => {
+  try {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    render();
+    expect(host.textContent).toContain('保存资料');
+    input('公司联系邮箱', 'invalid');
+    await click('保存资料');
+    expect(host.textContent).toContain('资料尚未保存');
+    expect(host.textContent).toContain('公司联系邮箱格式不正确');
+
+    await act(async () => {
+      await ensureEnglishCatalogue();
+      setInterfaceLanguage('en-US');
+    });
+    expect(host.textContent).toContain('Save information');
+    expect(host.textContent).toContain('Data not yet saved');
+    expect(host.textContent).toContain('Company Contact Email format is invalid');
+    const notice = host.querySelector('.mist-banner');
+    expect(notice?.textContent).toContain('Company Contact Email format is invalid');
+    expect(notice?.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+
+    expect(validateLocalCompanyDraft({ workspaceName: '', profileName: 'A', profileEmail: '', ...profile })).toBe('Company name must be 1 to 120 characters');
+    expect(validateLocalCompanyDraft({ workspaceName: 'W', profileName: '', profileEmail: '', ...profile })).toBe('Display name must be 1 to 120 characters');
+    expect(validateLocalCompanyDraft({ workspaceName: 'W', profileName: 'A', profileEmail: '', ...profile, email: 'bad' })).toBe('Company Contact Email format is invalid');
+    expect(validateLocalCompanyDraft({ workspaceName: 'W', profileName: 'A', profileEmail: '', ...profile, defaultCurrency: 'US' })).toBe('Settlement currency must be 3 English letters');
+    expect(validateLocalCompanyDraft({ workspaceName: 'W', profileName: 'A', profileEmail: '', ...profile, address: 'x'.repeat(501) })).toBe('Chinese contact address cannot exceed 500 characters');
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
 });

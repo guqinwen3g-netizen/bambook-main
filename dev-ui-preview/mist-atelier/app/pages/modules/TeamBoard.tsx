@@ -9,6 +9,7 @@ import type { MistCommand, MistState, MistTarget } from '../../../../../server/s
 import { MIST_BUSINESS_GROUP_LABEL, type MistBusinessGroup } from '../../../../../server/src/shared/mistAccounts';
 import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
 import { useOptionalMistSession } from '../../runtime/auth';
+import { FailureNotice } from '../../runtime/FailureNotice';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { addBusinessDays, myTeamReport, teamOverview, teamWeeklyReport, teamWeeklyText, formatTeamShipmentQuantities, weekStartOf, type TeamAttention, type TeamMoney, type TeamRow, type TeamWeekRow } from '../../../../../server/src/shared/mistTeam';
 import { platformBusinessDate } from '../../../../../server/src/shared/mistPlatform';
@@ -270,6 +271,7 @@ export function TeamWeekly({ state, members, viewer, group, today, initialWeek, 
   const toast = useToast(), current = weekStartOf(today);
   const validInitialWeek = initialWeek && isCalendarDay(initialWeek) && weekStartOf(initialWeek) === initialWeek && initialWeek <= current ? initialWeek : current;
   const [week, setWeek] = React.useState(validInitialWeek);
+  const [archiveError, setArchiveError] = React.useState('');
   const userKey = `${session?.sessionKey || session?.user?.id || ''}:${viewer.id}`;
   const scopeKey = `${userKey}\0${workspace?.id ?? ''}`;
   const wsId = workspace?.id ?? '';
@@ -308,6 +310,7 @@ export function TeamWeekly({ state, members, viewer, group, today, initialWeek, 
       renderedRevisionRef.current = renderedRevision;
       archiveLockRef.current = false;
       archiveTokenRef.current = null;
+      setArchiveError('');
       if (!isColdHydrate) setWeek(initialWeekRef.current);
       return;
     }
@@ -379,11 +382,14 @@ export function TeamWeekly({ state, members, viewer, group, today, initialWeek, 
     const token = Symbol('team-archive');
     archiveLockRef.current = true;
     archiveTokenRef.current = token;
+    setArchiveError('');
     try {
       const r = await runWithLock(run, { type: 'team.weekly.archive', payload: { weekStart: week } } as MistCommand, revToken);
       if (r !== undefined && isTokenCurrent(revToken) && archiveTokenRef.current === token) toast(uiText('周报已生成并存档'));
-    } catch {
-      // Errors are surfaced by the workspace run handler; keep lock release safe without unhandled rejection.
+    } catch (failure) {
+      if (isTokenCurrent(revToken) && archiveTokenRef.current === token) {
+        setArchiveError(failure instanceof Error ? failure.message : uiText('周报存档失败'));
+      }
     } finally {
       if (archiveTokenRef.current === token) {
         archiveTokenRef.current = null;
@@ -429,6 +435,7 @@ export function TeamWeekly({ state, members, viewer, group, today, initialWeek, 
         <Button size="sm" icon={Download} disabled={!report.rows.length} onClick={exportCsv}>{uiText("导出 CSV")}</Button>
       </span>
     </div>
+    {archiveError && <FailureNotice title={uiText('周报存档失败')} detail={archiveError} retry={() => setArchiveError('')} retryLabel="知道了" />}
     <StatGrid>
       <StatCard icon={Package} label={uiText("新接订单")} value={t.newOrders} unit={uiText("单")} foot={sums(t.newOrderAmount) || uiText(ended ? '暂无记录' : '本周没有新单')} />
       <StatCard icon={Ship} label={uiText("出运")} value={t.shipments} unit={uiText("票")} foot={Array.isArray(t.shippedQuantities) && !t.shippedQuantities.length ? uiText(t.shipments ? '按离港日统计' : ended ? '暂无记录' : '本周暂无出运') : formatTeamShipmentQuantities(t.shippedQuantities, uiText)} />

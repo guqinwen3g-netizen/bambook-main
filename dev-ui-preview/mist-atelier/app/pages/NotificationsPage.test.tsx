@@ -341,4 +341,32 @@ describe('notification center', () => {
       centerHost.remove();
     }
   });
+
+  it('W162 P2-3: blocks row click when user lacks target permission and shows agentTaskNotices error independently', async () => {
+    const refreshAgent = vi.fn();
+    seam.session.canAccessView = (view: string) => view !== 'account-settings';
+    seam.value.state.notifications = [
+      { id: 'n-restricted', recipientIds: ['owner'], category: 'general', title: '受限目标通知', detail: '无权打开明细', at: '2026-10-15T09:00:00Z', readAt: null, target: { view: 'approvals', id: 'a-1' } },
+    ] as any;
+    seam.value.agentTaskNotices = { items: [], error: 'Agent 服务超时', refresh: refreshAgent };
+    seam.value.run = vi.fn(async () => { throw new Error('操作失败'); });
+    render();
+    const row = [...host.querySelectorAll<HTMLElement>('[role="row"]')].find(r => r.textContent?.includes('受限目标通知'))!;
+    expect(row).toBeTruthy();
+    expect(row.querySelector('button')?.disabled).toBe(true);
+    await click(row);
+    expect(seam.value.run).not.toHaveBeenCalled();
+    expect(go).not.toHaveBeenCalled();
+
+    // Even when action error is shown, agentTaskNotices.error remains independently visible
+    expect(host.textContent).toContain('Agent 通知读取失败');
+    expect(host.textContent).toContain('Agent 服务超时');
+    await click(button('全部标为已读'));
+    expect(host.textContent).toContain('通知操作未完成');
+    expect(host.textContent).toContain('操作失败');
+    expect(host.textContent).toContain('Agent 通知读取失败');
+    expect(host.textContent).toContain('Agent 服务超时');
+    await click(button('重新加载'));
+    expect(refreshAgent).toHaveBeenCalledTimes(1);
+  });
 });
