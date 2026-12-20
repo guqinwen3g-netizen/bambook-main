@@ -1,0 +1,378 @@
+{
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 290,
+        "y": 304,
+        "width": 220,
+        "height": 40
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 654,
+        "y": 221,
+        "width": 145,
+        "height": 40
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 494,
+        "y": 350,
+        "width": 452,
+        "height": 40
+      },
+      "value": "跟单助理 · 夜间"
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 482,
+        "y": 429,
+        "width": 476,
+        "height": 42
+      },
+      "value": "顾言"
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 899,
+        "y": 581,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 1176,
+        "y": 339,
+        "width": 49,
+        "height": 32
+      }
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 830,
+        "y": 620,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 1235,
+        "y": 339,
+        "width": 74,
+        "height": 32
+      }
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 899,
+        "y": 522,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 773,
+        "y": 221,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 494,
+        "y": 390,
+        "width": 452,
+        "height": 40
+      },
+      "value": "只读巡检助手"
+    },
+    {
+      "image": "12.webp",
+      "target": {
+        "x": 872,
+        "y": 541,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "13.webp",
+      "target": {
+        "x": 482,
+        "y": 261,
+        "width": 476,
+        "height": 42
+      },
+      "value": "Codex"
+    },
+    {
+      "image": "14.webp",
+      "target": {
+        "x": 1107,
+        "y": 339,
+        "width": 49,
+        "height": 32
+      }
+    },
+    {
+      "image": "15.webp",
+      "target": {
+        "x": 872,
+        "y": 527,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "16.webp",
+      "target": {
+        "x": 1166,
+        "y": 339,
+        "width": 49,
+        "height": 32
+      }
+    },
+    {
+      "image": "17.webp",
+      "target": {
+        "x": 872,
+        "y": 527,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "18.webp",
+      "target": {
+        "x": 773,
+        "y": 221,
+        "width": 109,
+        "height": 40
+      },
+      "value": "MCP 办公助手"
+    },
+    {
+      "image": "19.webp",
+      "target": {
+        "x": 482,
+        "y": 469,
+        "width": 476,
+        "height": 42
+      },
+      "value": "可办理"
+    },
+    {
+      "image": "20.webp",
+      "target": {
+        "x": 872,
+        "y": 572,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "21.webp",
+      "target": {
+        "x": 780,
+        "y": 669,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "22.webp",
+      "target": {
+        "x": 296,
+        "y": 231,
+        "width": 1086,
+        "height": 40
+      }
+    },
+    {
+      "image": "23.webp",
+      "target": {
+        "x": 892,
+        "y": 729,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "24.webp",
+      "target": {
+        "x": 296,
+        "y": 231,
+        "width": 1086,
+        "height": 40
+      }
+    },
+    {
+      "image": "25.webp",
+      "target": {
+        "x": 823,
+        "y": 729,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "26.webp",
+      "target": {
+        "x": 927,
+        "y": 245,
+        "width": 236,
+        "height": 42
+      },
+      "value": "人工确认"
+    },
+    {
+      "image": "27.webp",
+      "target": {
+        "x": 681,
+        "y": 349,
+        "width": 574,
+        "height": 64
+      }
+    },
+    {
+      "image": "28.webp",
+      "target": {
+        "x": 973,
+        "y": 661,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "29.webp",
+      "target": {
+        "x": 1057,
+        "y": 581,
+        "width": 74,
+        "height": 32
+      }
+    },
+    {
+      "image": "30.webp",
+      "target": {
+        "x": 845,
+        "y": 547,
+        "width": 113,
+        "height": 40
+      }
+    },
+    {
+      "image": "31.webp",
+      "target": {
+        "x": 780,
+        "y": 669,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "32.webp",
+      "target": {
+        "x": 1303,
+        "y": 90,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "33.webp",
+      "target": {
+        "x": 872,
+        "y": 661,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "34.webp",
+      "target": {
+        "x": 888,
+        "y": 192,
+        "width": 524,
+        "height": 64
+      }
+    },
+    {
+      "image": "35.webp",
+      "target": {
+        "x": 1242,
+        "y": 832,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "36.webp",
+      "target": {
+        "x": 1048,
+        "y": 758,
+        "width": 364,
+        "height": 40
+      },
+      "value": "先只核对已审批订单与已生效采购合同，暂不包含草稿。"
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "80fdc4e868717daf2d6107612b88c2cc5b064448",
+    "capturedAt": "2026-12-20T02:34:46.637Z",
+    "identityName": "跟单助理 · 夜间",
+    "readConnectionName": "只读巡检助手",
+    "operateConnectionName": "MCP 办公助手",
+    "taskName": "核对本周待出运交期",
+    "hasIdentityId": true,
+    "hasReadConnId": true,
+    "hasOperateConnId": true,
+    "hasTaskId": true,
+    "assertions": {
+      "demo-sales_agentIdentityCompanyList403": 403,
+      "demo-sales_agentIdentityCreate403": 403,
+      "demo-sales_agentIdentityTabHidden": true,
+      "demo-qc_agentIdentityCompanyList403": 403,
+      "demo-qc_agentIdentityCreate403": 403,
+      "demo-qc_agentIdentityTabHidden": true,
+      "demo-finance_agentIdentityCompanyList403": 403,
+      "demo-finance_agentIdentityCreate403": 403,
+      "demo-finance_agentIdentityTabHidden": true,
+      "mcpToolCount": 11,
+      "readOnlyConnExecuteRejected": "tool_error",
+      "oldTokenAfterRenew401": 401,
+      "newTokenAfterRenew200": 200,
+      "tokenAfterRevoke401": 401,
+      "mcpManualCallOk": true,
+      "mcpProposal1Created": true,
+      "mcpProposal2Created": true,
+      "proposal1Confirmed": true,
+      "proposal2Rejected": true,
+      "serviceKeyRead200": true,
+      "serviceKeyWriteRejected": "tool_error",
+      "longTaskClaimedAndAsked": true,
+      "longTaskPausedAndAnswered": true
+    }
+  }
+}

@@ -2765,7 +2765,9 @@
         "agent.proposal.reject"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-agent-and-mcp"
+      ],
       "pages": [
         "20-我的工作审批与日程.md"
       ],
@@ -2786,7 +2788,9 @@
       ],
       "commands": [],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-agent-and-mcp"
+      ],
       "note": "2026-12-11 对齐主线 874e2061：当前实装 14 个 MCP 工具（agentMcp.ts，含 bambook_fabric_cost_calc）、421 条业务命令（agentCommandCatalog.ts）、62 类读取对象（agentRead.ts，含 shipping_plan）；支持单轮并行只读调用、7 类安全草稿单轮至多 25 条连续入队、SSE 15s 保活心跳与保持登录 30 天 Cookie 503 防误清。历史记录（2026-11-05 公司模式 PostgreSQL 独立库走查）：只读连接 MCP initialize/tools/list、查询客户与审计可用，预演与执行被拒；可办理连接预演 task.save 后执行记为提议，本人确认后写入。"
     },
     {
@@ -2804,7 +2808,9 @@
       ],
       "commands": [],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-agent-and-mcp"
+      ],
       "note": "#574 已合入并发布（运行提交 a9a78ee8）：账号页「Agent操作记录」、REST 与 bambook_audit；尚无员工课程；2026-11-05 公司模式（PostgreSQL 独立库）走查：账号页「Agent 操作记录」列出 Agent 提议与人工确认两条，含经办人与时间；2026-11-11 本地模拟租户业务员账号页实看：本次保存报价的 Agent 提议、人工确认及人工拒绝列出经办人与时间；未据此声称已验所有业务和外部客户端。；2026-11-11 本地模拟业务员再次实页核对：本次报价提议与人工拒绝的经办人、时间仍可查；停止任务没有删除已办业务和人审记录。"
     },
     {
@@ -2822,7 +2828,9 @@
       ],
       "commands": [],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-agent-and-mcp"
+      ],
       "note": "2026-12-11 对齐主线 810e9ece：#577/#578 修复并已随生产主线发布，员工可在「我的账号 → Agent 连接」自助新建、续签与撤销连接。历史走查：2026-11-04 本机业务员新建只读连接、续签、撤销（fin54）；2026-11-05 公司模式（PostgreSQL 独立库）新建只读连接、续签后旧凭据立即 401、撤销后新凭据 401，列表状态变为已撤销"
     },
     {
@@ -2840,7 +2848,9 @@
       ],
       "commands": [],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-agent-and-mcp"
+      ],
       "note": "#649 个人 Agent：交办即建平台执行任务，无人值守运行、本人确认回程；原生 Agent 业务员用管理员开设的服务身份。本机用模拟模型走通，真实模型待平台模型配置后复走；2026-11-05 公司模式（PostgreSQL 独立库）走查：责任人在「长期Agent」→连接启用凭据，生成 90 天长期密钥，MCP 用 x-bambook-agent-key 可读取，写入被只读权限拒绝；无人值守长任务与真实模型未测；2026-11-11 本地个人平台任务实际模型：读取报价后缺数量提问，界面暂停后补答，服务重启仍暂停；本人在390视口明确恢复，同一任务/原问题/答复/期限和预算保留，恢复后重新读取本人修改后的报价。此范围已实测；跨日持续值守、周期调度和多租户公平性仍未验。；2026-11-11 首发收尾：界面创建每日/交期/到账规则，实际模型完成3类只读报告；服务重启未重复旧任务，第二笔新到账仅新增1个任务并只报告新事件。本人规则历史准确回程、1440/390及跨账号404通过，界面关闭规则后历史保留且无活跃任务。此范围不代表跨日压力或多租户公平性已验。"
     },
     {
@@ -4082,7 +4092,9 @@
       ],
       "commands": [],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-agent-and-mcp"
+      ],
       "note": "未找到写入命令；REST /agent-identities（AgentIdentities.tsx）；2026-11-05 公司模式（PostgreSQL 独立库）走查：公司负责人新建「跟单助理 · 夜间」（责任人林澈、只读），状态待责任人启用；配置窗口可换责任人、调权限、停用"
     },
     {

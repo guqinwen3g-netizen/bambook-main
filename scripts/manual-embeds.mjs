@@ -302,6 +302,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-purchase-approve',
       'tutorial-payment-approve',
       'tutorial-team-nudge',
+      'tutorial-agent-and-mcp',
     ],
   },
 };
@@ -346,6 +347,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-calendar',
     'tutorial-notifications',
     'tutorial-team-nudge',
+    'tutorial-agent-and-mcp',
   ],
   '30-客户关系智库与供应商管理': [
     'tutorial-crm-customer-create',
@@ -507,18 +509,21 @@ export const SOP_LESSONS = {
     'tutorial-fabric-costing-calc',
     'tutorial-quote-send',
     'tutorial-order-submit',
+    'tutorial-agent-and-mcp',
   ],
   'agent-tasks': [
     'tutorial-xiaozhu-ui-copilot',
     'tutorial-order-excel-import',
     'tutorial-purchase-draft',
     'tutorial-settlement',
+    'tutorial-agent-and-mcp',
   ],
   'agent-connections': [
     'tutorial-xiaozhu-ui-copilot',
     'tutorial-company-profile-seals',
     'tutorial-order-approve',
     'tutorial-payment-approve',
+    'tutorial-agent-and-mcp',
   ],
 };
 
