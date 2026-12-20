@@ -1591,4 +1591,135 @@ describe('Floating AI Copilot (AssistantDrawer) & Tabs/Segmented guideKey pass-t
     expect(guidePageBtnGuideBusy.disabled).toBe(true);
     expect(msgGuideBtnGuideBusy.disabled).toBe(true);
   });
+
+  it('W156: aligns AiGuideOverlay Escape guard with floating role overlays, aria-hidden subtrees, static listbox, and visible .mist-tip', () => {
+    const onGuideClose = vi.fn();
+    const onTakeover = vi.fn();
+    const onDrawerClose = vi.fn();
+
+    type Mode =
+      | 'fixed-listbox'
+      | 'absolute-menu'
+      | 'aria-hidden-menu'
+      | 'aria-hidden-listbox'
+      | 'static-listbox'
+      | 'tooltip';
+
+    function GuideOverlayEscDemo() {
+      const [mode, setMode] = React.useState<Mode>('fixed-listbox');
+      const btnRef = React.useRef<HTMLButtonElement>(null);
+      React.useLayoutEffect(() => {
+        if (btnRef.current) mockRect(btnRef.current, { left: 80, top: 80, width: 120, height: 36 });
+      });
+      return (
+        <MistRoot>
+          <button ref={btnRef} type="button" data-ai-guide="orders.create">新建订单</button>
+          {mode === 'fixed-listbox' && (
+            <div role="listbox" aria-label="自定义浮层" style={{ position: 'fixed', top: 20, left: 20 }}>
+              <button type="button" role="option" aria-selected="false">项 A</button>
+            </div>
+          )}
+          {mode === 'absolute-menu' && (
+            <div role="menu" aria-label="自定义菜单" style={{ position: 'absolute', top: 20, left: 20 }}>
+              <button type="button" role="menuitem">操作 A</button>
+            </div>
+          )}
+          {mode === 'aria-hidden-menu' && (
+            <div aria-hidden="true">
+              <div className="mist-menu" role="menu" aria-label="隐藏菜单" style={{ position: 'fixed', top: 20, left: 20 }}>
+                <button type="button" role="menuitem">隐藏操作</button>
+              </div>
+            </div>
+          )}
+          {mode === 'aria-hidden-listbox' && (
+            <div aria-hidden="true">
+              <div role="listbox" aria-label="隐藏列表" style={{ position: 'absolute', top: 20, left: 20 }}>
+                <button type="button" role="option" aria-selected="false">隐藏项</button>
+              </div>
+            </div>
+          )}
+          {mode === 'static-listbox' && (
+            <div className="mist-register-results" role="listbox" aria-label="静态匹配结果" style={{ position: 'static' }}>
+              <button type="button" role="option" aria-selected="false">竹影纺织</button>
+            </div>
+          )}
+          {mode === 'tooltip' && (
+            <span role="tooltip" aria-hidden="true" className="mist-tip" data-placement="top" style={{ left: 100, top: 60 }}>
+              按钮禁用原因
+            </span>
+          )}
+          <button type="button" data-testid="set-mode" onClick={() => setMode('absolute-menu')} />
+          <button type="button" data-testid="mode-aria-menu" onClick={() => setMode('aria-hidden-menu')} />
+          <button type="button" data-testid="mode-aria-listbox" onClick={() => setMode('aria-hidden-listbox')} />
+          <button type="button" data-testid="mode-static" onClick={() => setMode('static-listbox')} />
+          <button type="button" data-testid="mode-tooltip" onClick={() => setMode('tooltip')} />
+          <AiGuideOverlay
+            steps={[{ target: 'orders.create', title: '新建订单', tip: '点这里' }]}
+            activeIndex={0}
+            onStepChange={() => {}}
+            onClose={onGuideClose}
+            agentMode
+            agentStatus="running"
+            agentStatusText="演示中"
+            onTakeoverAgent={onTakeover}
+          />
+        </MistRoot>
+      );
+    }
+
+    const host = render(<GuideOverlayEscDemo />);
+    const pressEsc = () => {
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      });
+    };
+
+    // 1. 无类名 position: fixed [role="listbox"] 阻断 Esc
+    pressEsc();
+    expect(onTakeover).not.toHaveBeenCalled();
+    expect(onGuideClose).not.toHaveBeenCalled();
+
+    // 2. 无类名 position: absolute [role="menu"] 阻断 Esc
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="set-mode"]')!.click());
+    pressEsc();
+    expect(onTakeover).not.toHaveBeenCalled();
+    expect(onGuideClose).not.toHaveBeenCalled();
+
+    // 3. 可见 .mist-tip（自带 aria-hidden="true"）阻断 Esc，不误触发 onTakeoverAgent 或关闭引导
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="mode-tooltip"]')!.click());
+    pressEsc();
+    expect(onTakeover).not.toHaveBeenCalled();
+    expect(onGuideClose).not.toHaveBeenCalled();
+
+    // 4. aria-hidden="true" 子树内的 .mist-menu 不阻断 Esc
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="mode-aria-menu"]')!.click());
+    pressEsc();
+    expect(onTakeover).toHaveBeenCalledTimes(1);
+
+    // 5. aria-hidden="true" 子树内的 [role="listbox"] 不阻断 Esc
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="mode-aria-listbox"]')!.click());
+    pressEsc();
+    expect(onTakeover).toHaveBeenCalledTimes(2);
+
+    // 6. 静态 position: static 的 .mist-register-results[role="listbox"] 不阻断 Esc（W76 P1-11）
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="mode-static"]')!.click());
+    pressEsc();
+    expect(onTakeover).toHaveBeenCalledTimes(3);
+
+    // 7. AssistantDrawer 同样忽略 aria-hidden="true" 子树内的 .mist-menu
+    host.remove();
+    cleanups.pop()?.();
+    render(
+      <MistRoot>
+        <div aria-hidden="true">
+          <div className="mist-menu" role="menu" aria-label="隐藏菜单" style={{ position: 'fixed', top: 20, left: 20 }}>
+            <button type="button" role="menuitem">隐藏项</button>
+          </div>
+        </div>
+        <AssistantDrawer open onClose={onDrawerClose} messages={[]} onSend={() => {}} />
+      </MistRoot>,
+    );
+    pressEsc();
+    expect(onDrawerClose).toHaveBeenCalledTimes(1);
+  });
 });

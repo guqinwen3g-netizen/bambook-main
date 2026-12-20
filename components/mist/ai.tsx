@@ -6,7 +6,14 @@ import { Portal } from './overlays';
 import { AIBadge, Button, Icon, IconButton } from './primitives';
 import { useMistPortalTarget } from './shell';
 import { AssistantEyes } from './AssistantEyes';
-import type { AiGuideStep } from './AiGuideOverlay';
+import {
+  FLOATING_DROPDOWN_SELECTOR,
+  hasVisibleFloatingDropdown,
+  hasVisibleTooltip,
+  isFloatingRoleOverlay,
+  isOverlayNodeVisible,
+  type AiGuideStep,
+} from './AiGuideOverlay';
 
 export type AssistantChatGuideStep = AiGuideStep & {
   action?: 'highlight' | 'navigate' | 'click' | 'fill' | 'select' | 'confirm_gate';
@@ -589,47 +596,13 @@ export function AssistantDrawer({
     };
   }, [fileDragOver]);
 
-  // Escape 在 capture 阶段收起悬浮小竹；若存在顶层模态弹窗、可见下拉/菜单，或焦点在抽屉外的弹层中，必须放行避免越层抢占
+  // Escape 在 capture 阶段收起悬浮小竹；若存在顶层模态弹窗、可见 tooltip / 下拉/菜单，或焦点在抽屉外的弹层中，必须放行避免越层抢占
   React.useEffect(() => {
     if (!open || isMinimized) return;
-    const isNodeVisible = (node: HTMLElement): boolean => {
-      if (!node.isConnected || node.closest('[hidden], [inert]')) return false;
-      for (let cur: HTMLElement | null = node; cur; cur = cur.parentElement) {
-        const style = window.getComputedStyle(cur);
-        if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
-      }
-      return true;
-    };
-    const FLOATING_DROPDOWN_SELECTOR =
-      '.mist-menu, .mist-palette, .mist-date-picker, .mist-autocomplete-menu, .mist-select-menu, .mist-select-pop, .mist-dropdown-menu, .mist-date-pop';
-    const isFloatingRoleOverlay = (node: HTMLElement): boolean => {
-      if (node.matches(FLOATING_DROPDOWN_SELECTOR)) return isNodeVisible(node);
-      if (!node.isConnected || node.closest('[hidden], [inert]')) return false;
-      if (node.closest('[aria-hidden="true"]')) return false;
-      const pos = window.getComputedStyle(node).position;
-      if (pos !== 'fixed' && pos !== 'absolute') return false;
-      return isNodeVisible(node);
-    };
-    const hasOpenDropdown = (): boolean => {
-      const overlays = document.querySelectorAll<HTMLElement>(
-        `${FLOATING_DROPDOWN_SELECTOR}, [role="listbox"], [role="menu"]`,
-      );
-      for (const node of overlays) {
-        if (isFloatingRoleOverlay(node)) return true;
-      }
-      return false;
-    };
-    const hasVisibleTooltip = (): boolean => {
-      const tips = document.querySelectorAll<HTMLElement>('.mist-tip');
-      for (const node of tips) {
-        if (isNodeVisible(node)) return true;
-      }
-      return false;
-    };
     const hasOpenModal = (): boolean => {
       const modals = document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]');
       for (const node of modals) {
-        if (isNodeVisible(node)) return true;
+        if (isOverlayNodeVisible(node)) return true;
       }
       return false;
     };
@@ -637,7 +610,7 @@ export function AssistantDrawer({
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       const target = event.target instanceof Element ? event.target : null;
       if (target?.closest('.mist-guide-card')) return;
-      if (hasVisibleTooltip() || hasOpenDropdown()) return;
+      if (hasVisibleTooltip() || hasVisibleFloatingDropdown()) return;
       const panel = panelRef.current;
       const targetInsidePanel = Boolean(panel && target && panel.contains(target));
       if (!targetInsidePanel && hasOpenModal()) return;
