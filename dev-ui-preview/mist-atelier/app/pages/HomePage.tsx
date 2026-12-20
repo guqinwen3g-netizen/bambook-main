@@ -8,7 +8,8 @@ import { isRecognizedMistInvoice, mistMoneyMinor, MIST_LOGISTICS_DUTY } from '..
 import {isInternalDeliveryTask} from '../../../../server/src/shared/mistInternalDelivery';
 import {stableJson} from '../../../../server/src/shared/stableJson';
 import { interfaceLocale, uiText, ui, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
-import {businessNow,businessToday} from '../runtime/businessClock';
+import { businessNow, businessToday } from '../runtime/businessClock';
+import { shiftCalendarDay } from '../../../../server/src/shared/mistBusinessClock';
 /** T1 工作台：保留 Mist 的问候、统计、焦点、简报、任务与日程构图。 */
 import React from 'react';
 import { ArrowRight, BadgeCheck, FileText, Layers, Plus, Ship, SlidersHorizontal, Sparkles, Wallet, ArrowUpRight, X } from 'lucide-react';
@@ -107,10 +108,13 @@ function writeQuickstartDismissed(key: string) {
   }
 }
 
-function dateKey(value: Date) { return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`; }
+const parseDay = (date: string) => new Date(`${date}T12:00:00Z`);
 function weekDays(date: string) {
-  const start = new Date(`${date}T12:00:00`); start.setDate(start.getDate() - (start.getDay() + 6) % 7);
-  return Array.from({ length: 7 }, (_, index) => { const day = new Date(start); day.setDate(start.getDate() + index); return { key: dateKey(day), weekday: ['一', '二', '三', '四', '五', '六', '日'][index], day: day.getDate() }; });
+  const start = shiftCalendarDay(date, -((parseDay(date).getUTCDay() + 6) % 7));
+  return Array.from({ length: 7 }, (_, index) => {
+    const key = shiftCalendarDay(start, index);
+    return { key, weekday: ['一', '二', '三', '四', '五', '六', '日'][index], day: Number(key.slice(8, 10)) };
+  });
 }
 const money = (value: number) => value.toLocaleString(interfaceLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 function safeInvoiceMinor(value: number): number | null {
@@ -182,7 +186,7 @@ export function HomePage() {
   const tasks = allTasks.filter(task => (task.kind === 'shipping' && task.permission === MIST_LOGISTICS_DUTY) || inRange(task.due)).slice().sort((a, b) => sort === 'title' ? a.title.localeCompare(b.title, 'zh-CN') : (a.due || '9999').localeCompare(b.due || '9999') || a.title.localeCompare(b.title, 'zh-CN'));
   const queue = mistWorkQueue(state, workOptions);
   const focus = tasks.at(0) ?? queue.at(0);
-  const dev = state?.devs.find(item => item.id === focus?.target.id);
+  const dev = focus?.target.view === 'development/detail' ? state?.devs.find(item => item.id === focus.target.id) : undefined;
   const version = dev ? state?.versions.find(item => item.devId===dev.id&&item.id === (focus?.target.versionId || dev.currentVersionId)) : undefined;
   const focusImageFile=state&&dev?(firstWorkspaceImage(state.files,version?.fileIds)||firstWorkspaceImage(state.files,dev.fileIds)):undefined;
   const focusImage=useWorkspaceImage(focusImageFile,'cutout-display');
@@ -208,7 +212,7 @@ export function HomePage() {
   queue.forEach(item=>taskDeadlines.set(item.id,item.due||''));
   tasks.forEach(item=>taskDeadlines.set(item.id,item.due||''));
   const taskRows: TaskItem[] = [...queueRows, ...tasks.map(task => ({ id: task.id, when: !task.due ? '未定期限' : task.due < today ? '已逾期' : task.due === today ? '今天' : task.due.slice(5), urgent: !!task.due && task.due <= today,
-    title: task.title, meta: [handoverDetails.get(task.id)?.scope,emailTasks.has(task.id) ? uiText('邮件跟进') : task.kind === 'development' ? uiText('开发事项') : task.kind === 'supervision' ? `${uiText('主管督办')}${(task as { nudge?: { by: string } }).nudge?.by ? ' · ' + (task as { nudge?: { by: string } }).nudge!.by : ''}` : uiText('工作事项'), state?.devs.find(dev=>dev.id===task.target.id)?.code||state?.orders.find(order=>order.id===task.target.id)?.code, task.target.versionId ? state?.versions.find(v => v.id === task.target.versionId)?.label : undefined].filter(Boolean).join(' · '),
+    title: task.title, meta: [handoverDetails.get(task.id)?.scope,emailTasks.has(task.id) ? uiText('邮件跟进') : task.kind === 'development' ? uiText('开发事项') : task.kind === 'supervision' ? `${uiText('主管督办')}${(task as { nudge?: { by: string } }).nudge?.by ? ' · ' + (task as { nudge?: { by: string } }).nudge!.by : ''}` : uiText('工作事项'), task.target.view === 'development/detail' ? state?.devs.find(dev=>dev.id===task.target.id)?.code : task.target.view === 'orders/detail' ? state?.orders.find(order=>order.id===task.target.id)?.code : undefined, task.target.versionId ? state?.versions.find(v => v.id === task.target.versionId)?.label : undefined].filter(Boolean).join(' · '),
     status: { tone: task.due && task.due < today ? 'warn' : 'accent', label: task.due && task.due < today ? '已逾期' : '待处理' } as TaskItem['status'] }))].sort((a,b)=>{
       const name=String(a.title).localeCompare(String(b.title),'zh-CN');if(sort==='title')return name;
       const first=taskDeadlines.get(a.id),second=taskDeadlines.get(b.id);
@@ -282,14 +286,14 @@ export function HomePage() {
   const chosenTaskNote=typeof chosenTask?.note==='string'?chosenTask.note.trim():'';
   const taskControlled=isInternalDeliveryTask(chosenTask);
   const visibleCalendar = React.useMemo(
-    () => calendarWithDerived(state).filter(event => calendarVisibleTo(event, me)),
-    [state, me],
+    () => calendarWithDerived(state, { rangeEnd: weekEnd }).filter(event => calendarVisibleTo(event, me)),
+    [state, me, weekEnd],
   );
   const dayCalendar = React.useMemo(
     () => visibleCalendar.filter(event => event.date === day).slice().sort((a, b) => a.time.localeCompare(b.time)),
     [visibleCalendar, day],
   );
-  const dateLabel = new Date(`${today}T12:00:00`).toLocaleDateString(interfaceLocale(), { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
+  const dateLabel = parseDay(today).toLocaleDateString(interfaceLocale(), { timeZone: 'UTC', year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
   return (
     <MistPage>
       <style>{`[data-home-range] .mist-seg { padding-right: 3px; -webkit-mask-image: none; mask-image: none; } [data-home-empty-hero] h2 { max-width: 100%; text-wrap: balance; } [data-home-brief] { display: flex; flex-direction: column; } [data-home-brief] > .mist-brief { flex: 1; } [data-home-role-quickstart] .home-role-quickstart-row { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto; align-items: center; gap: var(--mist-space-2) var(--mist-space-3); padding: var(--mist-space-3) var(--mist-card-pad-x); } [data-home-role-quickstart] .home-role-quickstart-label { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 500; color: var(--mist-ink); } [data-home-role-quickstart] .home-role-quickstart-actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--mist-space-2); flex-wrap: wrap; min-width: 0; } [data-home-role-quickstart] .home-role-quickstart-actions > * { max-width: 100%; } [data-home-role-quickstart] .home-role-quickstart-close { align-self: start; justify-self: end; flex-shrink: 0; } @media (max-width: 760px) { [data-home-role-quickstart] .home-role-quickstart-row { grid-template-columns: minmax(0, 1fr) auto; } [data-home-role-quickstart] .home-role-quickstart-label { grid-column: 1; grid-row: 1; } [data-home-role-quickstart] .home-role-quickstart-close { grid-column: 2; grid-row: 1; } [data-home-role-quickstart] .home-role-quickstart-actions { grid-column: 1 / -1; grid-row: 2; justify-content: flex-start; } }`}</style>

@@ -664,3 +664,23 @@ it('W115: omits dangling labels, avoids leaking byId, trims values and deduplica
   expect(dialog.textContent).toContain('林涛');
   expect(dialog.textContent).toContain('保持一致的备注');
 });
+
+it('W122: guards HeroFocus dev and task row code lookup by target.view and formats eyebrow from UTC noon', () => {
+  const key = businessToday();
+  const state = createMistState(ctx(), 'empty');
+  state.devs = [{ id: 'shared-id', code: 'DEV-COLLIDE', name: '误配开发案', customer: '开发客户', state: '打样中', stage: 1, currentVersionId: 'v-1', fileIds: [], img: 'coat', goal: '' } as any];
+  state.versions = [{ id: 'v-1', devId: 'shared-id', label: 'V1', fileIds: [], qc: null } as any];
+  state.orders = [{ id: 'shared-id', code: 'SO-REAL', customer: '真实客户', state: '生产中', progress: 0, amount: 100, currency: 'USD', due: key, ownerId: 'owner', owner: '当前员工', type: 'garment', season: 'AW26', createdAt: '2026-10-01T00:00:00Z' } as any];
+  state.tasks = [{ id: 't-ord', title: '跟进真实订单', due: key, done: false, kind: 'general', target: { view: 'orders/detail', id: 'shared-id' }, assigneeIds: ['owner'] } as any];
+  seam.value.state = state;
+  render();
+  const heroText = host.querySelector('.mist-hero')?.textContent ?? '';
+  expect(heroText).toContain('跟进真实订单');
+  expect(heroText).not.toContain('误配开发案');
+  expect(heroText).not.toContain('DEV-COLLIDE');
+  const taskMeta = host.querySelector('.mist-task')?.textContent ?? '';
+  expect(taskMeta).toContain('SO-REAL');
+  expect(taskMeta).not.toContain('DEV-COLLIDE');
+  const expectedDateLabel = new Date(`${key}T12:00:00Z`).toLocaleDateString('zh-CN', { timeZone: 'UTC', year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
+  expect(host.querySelector('.mist-page-head')?.textContent).toContain(expectedDateLabel);
+});

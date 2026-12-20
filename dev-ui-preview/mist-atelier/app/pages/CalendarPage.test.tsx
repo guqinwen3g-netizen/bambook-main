@@ -486,3 +486,11 @@ it('W105-R2: rejects incomplete storage identity, clears mineOnly prefs on sessi
     );
   }
 });
+
+it('W122: warns when a repeating event exceeds the safety expansion ceiling inside the visible range', async () => {
+  bridge.current.state.calendar = [
+    { id: 'long-weekly', title: '长期周会', date: '2026-01-01', time: '09:00', note: '', repeat: { every: 'week', until: '2099-12-31' } },
+  ];
+  await mount('2066-01-01');
+  expect(host.textContent).toContain('部分重复日程超出单次展开上限');
+});

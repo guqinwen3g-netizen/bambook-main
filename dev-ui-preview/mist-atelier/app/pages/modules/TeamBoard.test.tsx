@@ -402,3 +402,49 @@ it('W115: clears nudge dialog validation error banner as soon as user edits inpu
   await setTitle('核对订单 SO-G-2026-018 交期并回复客户');
   expect(dialog.querySelector('.mist-banner[data-tone="bad"]')).toBeNull();
 });
+
+it('W122: adds customerId to customer nudge target, expands preview lists past 20, syncs initialWeek prop, and guards archive toast after unmount', async () => {
+  const dormantCustomer = { id: 'cust-w122', code: 'CD-W122', name: '久未客户W122', ownerId: 'demo-sales', owner: '顾言', since: '2025-01-01' } as any;
+  state.customers.push(dormantCustomer);
+  for (let i = 1; i <= 22; i++) {
+    state.devs.push({ id: `dev-w122-${i}`, code: `DV122-${i}`, name: `开发-${i}`, ownerId: 'demo-sales', owner: '顾言', stage: 1, due: '2026-12-01' } as any);
+  }
+  render();
+  await click(rowOf('顾言'));
+  const drawer = document.querySelector('[data-team-member="demo-sales"]') as HTMLElement;
+  expect(drawer.textContent).not.toContain('DV122-22');
+  const expandBtn = getByRole(drawer, 'button', { name: '显示全部' });
+  await click(expandBtn);
+  expect(drawer.textContent).toContain('DV122-22');
+  await click(getByRole(drawer, 'button', { name: '收起' }));
+  expect(drawer.textContent).not.toContain('DV122-22');
+
+  await click(getByRole(drawer, 'button', { name: `督办 客户 ${dormantCustomer.name}` }));
+  const dialog = getByRole(document.body, 'dialog', { name: /督办 顾言/ });
+  await click(getByRole(dialog, 'button', { name: '发出督办' }));
+  expect(run).toHaveBeenCalledWith({
+    type: 'team.nudge',
+    payload: expect.objectContaining({
+      target: { view: 'crm', id: dormantCustomer.id, customerId: dormantCustomer.id },
+    }),
+  });
+
+  // initialWeek prop update syncs displayed week
+  const today = platformBusinessDate(new Date());
+  const w1 = addBusinessDays(weekStartOf(today), -7);
+  const w2 = addBusinessDays(weekStartOf(today), -14);
+  act(() => root.render(<MistRoot><ToastProvider><TeamBoard key="weekly-w122" state={state} members={members} viewer={{ id: 'demo-reviewer', owner: true }} can busy={false} run={run} go={go} initialMode="week" initialWeek={w1} /></ToastProvider></MistRoot>));
+  expect(host.querySelector('[data-team-weekly]')?.getAttribute('data-team-weekly')).toBe(w1);
+  act(() => root.render(<MistRoot><ToastProvider><TeamBoard key="weekly-w122" state={state} members={members} viewer={{ id: 'demo-reviewer', owner: true }} can busy={false} run={run} go={go} initialMode="week" initialWeek={w2} /></ToastProvider></MistRoot>));
+  expect(host.querySelector('[data-team-weekly]')?.getAttribute('data-team-weekly')).toBe(w2);
+  const weekTable = getByRole(host, 'table', { name: '团队周报' });
+  expect(weekTable.getAttribute('style')).toContain('minmax(148px,1.2fr)');
+
+  // Archive finishing after unmount must not throw or emit toast
+  let resolveArchive!: (v: unknown) => void;
+  run.mockImplementationOnce(() => new Promise(res => { resolveArchive = res; }));
+  await click(getByRole(host, 'button', { name: '生成并存档' }));
+  act(() => root.unmount());
+  await act(async () => { resolveArchive({ result: { id: 'late-wr' } }); });
+  root = createRoot(host);
+});

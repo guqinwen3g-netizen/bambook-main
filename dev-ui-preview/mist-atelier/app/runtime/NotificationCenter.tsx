@@ -5,11 +5,12 @@ import { ArrowRight, X } from 'lucide-react';
 import type { MistNotification, MistTarget } from '../../../../server/src/shared/mistWorkspace';
 import type { MistDigestItem } from './notificationPreferences';
 import { opensOriginalAgentTask } from './agentTaskNotices';
+import { businessDate, businessNow } from './businessClock';
 
 /** Times are shown in the company's business time zone, the same zone the server uses for business dates. */
 const BUSINESS_TZ = 'Asia/Shanghai';
-const dayKey = (iso: string) => { const at = new Date(iso); return Number.isFinite(at.getTime()) ? at.toLocaleDateString('en-CA', { timeZone: BUSINESS_TZ }) : ''; };
-export function noticeWhen(iso: string, today = dayKey(new Date().toISOString())) {
+const dayKey = (iso: string) => { const at = new Date(iso); return Number.isFinite(at.getTime()) ? businessDate(at) : ''; };
+export function noticeWhen(iso: string, today = businessDate(businessNow())) {
   const at = new Date(iso); if (!Number.isFinite(at.getTime())) return '';
   const time = at.toLocaleTimeString(interfaceLocale(), { timeZone: BUSINESS_TZ, hour: '2-digit', minute: '2-digit', hour12: false });
   if (dayKey(iso) === today) return time;
@@ -46,7 +47,7 @@ export function NotificationCenter({ open, onClose, items, digest, digestEnabled
   const unread = items.filter(n => !n.readAt).length;
   const [filter, setFilter] = React.useState<Filter>('unread');
   React.useEffect(() => { if (open) setFilter(unread ? 'unread' : 'all'); }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
-  const today = dayKey(new Date().toISOString());
+  const today = businessDate(businessNow());
   const shown = filter === 'unread' ? items.filter(n => !n.readAt) : items;
   const groups = [{ id: 'today', label: '今天', rows: shown.filter(n => dayKey(n.at) === today) }, { id: 'earlier', label: '更早', rows: shown.filter(n => dayKey(n.at) !== today) }].filter(g => g.rows.length);
   return <Drawer open={open} onClose={onClose} title={uiText('通知')}
@@ -79,7 +80,7 @@ export function NotificationToast({ items, onOpen, onOpenAll, onDismiss }: { ite
   const single = items.length === 1 ? items[0] : null;
   const toastTitle = single ? uiText(single.title) : ui`${items.length} 条新通知`;
   const toastWhen = single ? noticeWhen(single.at) : '';
-  const toastMeta = single ? [single.detail, toastWhen].filter(Boolean).join(' · ') : uiText(items.slice(0, 2).map(n => n.title).join('；'));
+  const toastMeta = single ? [single.detail, toastWhen].filter(Boolean).join(' · ') : items.slice(0, 2).map(n => uiText(n.title)).join(interfaceLocale() === 'en-US' ? '; ' : '；');
   return <div className="mist-notice-toast" role="status" aria-live="polite">
     <button type="button" className="mist-notice-row" data-unread onClick={() => single ? onOpen(single) : onOpenAll()}>
       <span className="mist-notice-dot" aria-hidden="true" />

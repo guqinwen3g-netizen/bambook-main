@@ -388,7 +388,7 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
   // mar60：设了提醒的日程，在当天进入提醒窗口后列为待我处理，开始时刻过后自动消失。
   if (me && options.now && state.calendar) {
     const now = Date.parse(options.now);
-    for (const event of expandRepeats(state.calendar)) {
+    for (const event of expandRepeats(state.calendar, { rangeEnd: today })) {
       if (!event.remindMinutes || event.date !== today || !calendarVisibleTo(event, me) || !/^\d{2}:\d{2}$/.test(event.time)) continue;
       const start = Date.parse(`${event.date}T${event.time}:00+08:00`);
       if (now < start - event.remindMinutes * 60000 || now > start) continue;

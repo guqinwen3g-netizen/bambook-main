@@ -9,7 +9,8 @@ const seam = vi.hoisted(() => ({ value: null as any, route: { view: 'notificatio
 vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => seam.value }));
 vi.mock('../runtime/auth', () => { const useMistSession = () => seam.session; return { useMistSession, useOptionalMistSession: useMistSession }; });
 import { NotificationsPage, notificationRows } from './NotificationsPage';
-import { NotificationCenter, NotificationToast } from '../runtime/NotificationCenter';
+import { NotificationCenter, NotificationToast, noticeWhen } from '../runtime/NotificationCenter';
+import { bindBusinessClock } from '../runtime/businessClock';
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root | undefined, host: HTMLElement, count = 0;
@@ -233,5 +234,51 @@ describe('notification center', () => {
     expect(css).toMatch(/\[data-notifications-table\] tr,?\s*\[data-notifications-table\] \.mist-tr \{ scroll-margin-bottom: 96px; \}/);
     render();
     expect(host.querySelector('[data-notifications-table]')).not.toBeNull();
+  });
+
+  it('W122: uses businessNow in noticeWhen and translates toast/page titles, categories and disabled banner separators', async () => {
+    bindBusinessClock({ mode: 'fixed', at: '2026-10-15T16:30:00.000Z', timezone: 'Asia/Shanghai' }); // 2026-10-16 00:30 Shanghai
+    try {
+      expect(noticeWhen('2026-10-15T16:15:00.000Z')).toBe('00:15');
+      expect(noticeWhen('2026-10-15T15:59:00.000Z')).toBe('10/15 23:59');
+      expect(noticeWhen('2026-10-15T15:59:00.000Z', '2026-10-15')).toBe('23:59');
+    } finally {
+      bindBusinessClock(undefined);
+    }
+
+    await ensureEnglishCatalogue();
+    act(() => { setInterfaceLanguage('en-US'); });
+    try {
+      seam.value.state.settings.notifications = { qc: false, shipping: false, suggestions: true };
+      seam.value.state.notifications = [
+        { id: 'en-1', recipientIds: ['owner'], category: 'qc', title: 'QC 报告', detail: 'd1', at: '2026-10-15T07:00:00Z', readAt: null, target: { view: 'qc-workbench', id: 'qc-1' } },
+        { id: 'en-2', recipientIds: ['owner'], category: 'shipping', title: '出运', detail: 'd2', at: '2026-10-15T06:00:00Z', readAt: null, target: { view: 'shipments', id: 'sh-1' } },
+        { id: 'en-3', recipientIds: ['owner'], category: 'general', title: '小竹建议', detail: 'd3', at: '2026-10-15T05:00:00Z', readAt: null, target: { view: 'orders/detail', id: 'o-1' } },
+      ];
+      render();
+      expect(host.textContent).toContain('Closed: QC Report Feedback, Shipment Preparation Reminder');
+      expect(host.textContent).toContain('Xiao Zhu suggestion');
+      expect(host.textContent).not.toContain('小竹建议');
+
+      const toastHost = document.createElement('div');
+      document.body.append(toastHost);
+      const toastRoot = createRoot(toastHost);
+      act(() => toastRoot.render(
+        <MistRoot>
+          <NotificationToast
+            items={seam.value.state.notifications.slice(0, 2)}
+            onOpen={vi.fn()}
+            onOpenAll={vi.fn()}
+            onDismiss={vi.fn()}
+          />
+        </MistRoot>,
+      ));
+      expect(toastHost.querySelector('.mist-notice-meta')?.textContent).toBe('QC report; Shipment');
+      act(() => toastRoot.unmount());
+      toastHost.remove();
+    } finally {
+      act(() => { setInterfaceLanguage('zh-CN'); });
+      localStorage.removeItem('bambook.device.locale');
+    }
   });
 });
