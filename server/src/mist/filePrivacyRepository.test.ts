@@ -46,3 +46,34 @@ it('honors a bounded agent ceiling on the standard text path even when its under
  auth.users.get('owner')!.permissions.push('sensitive:tax_base');const agent={...actor(),actorKind:'agent',agentSessionId:'agent-session',agentMode:'read',agentWorkspaceId:wid,permissionCeiling:['products:read','invoices:read']} as any;
  await expect(repo.fileText(agent,wid,copy.id)).rejects.toMatchObject({status:404});expect((await repo.download(actor(),wid,copy.id)).bytes).toEqual(bytes);expect(db.workspaces.get(wid).revision).toBe(0);
 });
+it('W121: fails closed in privateTaskFiles when a task attachment lacks sha256 or has mismatched storageKey even at same size as a sensitive file',async()=>{
+ auth.users.get('owner')!.permissions.push('ai:chat');
+ repo.setPlatformTaskRuntime(()=>true,async a=>({...actor('owner'),...a,roles:[]}));
+ const {createHash,randomUUID}=await import('node:crypto');
+ const makeServiceCred=(w:string,i:string,k:string)=>`bma1_${w}_${i}_${k}_${'a'.repeat(43)}`;
+ const makeTaskCred=(w:string,t:string,r:string,n:string)=>`bmt1_${w}_${t}_${r}_${createHash('sha256').update(n).digest('base64url')}`;
+ const task=await repo.assignPersonalAgentTask(
+  actor('owner'),wid,
+  {requestId:randomUUID(),name:'Attachment check',instructions:'Read attached note'},
+  makeServiceCred,undefined,
+  [{bytes:Buffer.alloc(bytes.length,65),name:'note.txt',mimeType:'text/plain'}],
+ );
+ const [job]=await repo.duePlatformTasks(Date.now(),5);
+ const leaseActor=await repo.claimPlatformTask(job,'worker-w121',makeTaskCred);
+ expect(leaseActor).not.toBeNull();
+ const fileId=task.attachments![0].id;
+ const receiptKey=[...db.receipts.keys()].find(k=>k.endsWith(`:mist-revision:agent-task:${task.id}`))!;
+ const originalAtt=structuredClone(db.receipts.get(receiptKey).result.__agentTask.attachments[0]);
+ // Sanity check: valid ordinary attachment with matching sha256 and storageKey succeeds
+ expect((await repo.fileText(leaseActor!,wid,fileId)).file.id).toBe(fileId);
+ // 1) Missing sha256 at the same size as the sensitive VAT invoice must be rejected fail-closed with 403
+ const {sha256:_drop,...withoutSha}=originalAtt;
+ db.receipts.get(receiptKey).result.__agentTask.attachments=[withoutSha];
+ await expect(repo.fileText(leaseActor!,wid,fileId)).rejects.toMatchObject({status:403,code:'FORBIDDEN'});
+ // 2) Malformed sha256 must also be rejected fail-closed
+ db.receipts.get(receiptKey).result.__agentTask.attachments=[{...originalAtt,sha256:'not-a-sha256'}];
+ await expect(repo.fileText(leaseActor!,wid,fileId)).rejects.toMatchObject({status:403,code:'FORBIDDEN'});
+ // 3) Mismatched storageKey must also be rejected fail-closed
+ db.receipts.get(receiptKey).result.__agentTask.attachments=[{...originalAtt,storageKey:`other/${fileId}`}];
+ await expect(repo.fileText(leaseActor!,wid,fileId)).rejects.toMatchObject({status:403,code:'FORBIDDEN'});
+});

@@ -202,9 +202,14 @@ export function AdminAccounts() {
   const pending = (data?.users ?? []).filter(u => u.status === 'pending');
   const current = data?.users.find(u => u.id === selected) ?? null;
 
-  const grant = async (userId: string, name: string) => {
+  const grant = async (userId: string, name: string, onError?: (text: string) => void) => {
     try { await workspace.changeMember!('add', userId); return true; }
-    catch (e) { toast(`${ui`账号已生效，但授权进入「${envelope?.name}」未完成`}${colonSep}${uiText(message(e, '请稍后在账号详情重试'))}`, 'bad'); return false; }
+    catch (e) {
+      const text = `${ui`账号已生效，但授权进入「${envelope?.name}」未完成`}${colonSep}${uiText(message(e, '请稍后在账号详情重试'))}`;
+      if (onError) onError(text);
+      else toast(text, 'bad');
+      return false;
+    }
   };
   const submit = async (initialManagerConfirmed = false) => {
     if (!form || busy || submitLock.current) return;
@@ -237,7 +242,8 @@ export function AdminAccounts() {
         await organizationApi.updateAccount(userId, { displayName: f.displayName.trim(), email: f.email.trim(), departmentId });
         await organizationApi.setRoles(userId, f.roles, departmentId);
       }
-      const granted = f.mode !== 'edit' && f.grant && canGrant ? await grant(userId, f.displayName) : false;
+      const partialErrors: string[] = [];
+      const granted = f.mode !== 'edit' && f.grant && canGrant ? await grant(userId, f.displayName, err => partialErrors.push(err)) : false;
       if (hrWrite && userId) {
         const before = new Set(f.originalTeamIds), after = new Set(f.teamIds);
         const toAdd = f.teamIds.filter(tid => !before.has(tid));
@@ -247,7 +253,7 @@ export function AdminAccounts() {
             ...toAdd.map(tid => organizationApi.addMember(tid, userId)),
             ...toRemove.map(tid => organizationApi.removeMember(tid, userId)),
           ]);
-          if (results.some(r => r.status === 'rejected')) toast(uiText('账号已保存，但部分小组同步未完成，请在人事管理确认'), 'bad');
+          if (results.some(r => r.status === 'rejected')) partialErrors.push(uiText('账号已保存，但部分小组同步未完成，请在人事管理确认'));
         }
       }
       if (userId && session.hasPermission('users:admin')) {
@@ -262,7 +268,7 @@ export function AdminAccounts() {
                 expectedUpdatedAt: prevDept.updatedAt,
               });
             } catch (headErr) {
-              toast(`${uiText('账号已保存，但原部门主管卸任未完成')}${colonSep}${uiText(message(headErr, '请在人事管理重试'))}`, 'bad');
+              partialErrors.push(`${uiText('账号已保存，但原部门主管卸任未完成')}${colonSep}${uiText(message(headErr, '请在人事管理重试'))}`);
             }
           }
         }
@@ -278,7 +284,7 @@ export function AdminAccounts() {
                   expectedUpdatedAt: targetDept.updatedAt,
                 });
               } catch (headErr) {
-                toast(`${uiText('账号已保存，但部门主管设置未完成')}${colonSep}${uiText(message(headErr, '请在人事管理重试'))}`, 'bad');
+                partialErrors.push(`${uiText('账号已保存，但部门主管设置未完成')}${colonSep}${uiText(message(headErr, '请在人事管理重试'))}`);
               }
             }
           }
@@ -304,6 +310,10 @@ export function AdminAccounts() {
           }
         }
       }
+      if (groupAssignError) {
+        const detail = uiText(groupAssignError);
+        partialErrors.push(`${uiText('账号已创建，但自动分配业务小组失败，请前往小组范围补配')}${locale === 'en-US' ? ` (${detail})` : `（${detail}）`}`);
+      }
       const savedMessage = f.mode === 'create'
         ? `${granted ? ui`账号已创建并授权进入「${envelope?.name}」` : uiText('账号已创建')}${semiSep}${uiText('对方首次登录须先修改初始密码')}`
         : f.mode === 'approve'
@@ -311,9 +321,9 @@ export function AdminAccounts() {
           : uiText('账号已更新');
       if (invitation) {
         setInvited({ name: f.displayName.trim(), email: f.email.trim(), invitation });
-        if (groupAssignError) toast(`${uiText('账号已创建，但自动分配业务小组失败，请前往小组范围补配')}${colonSep}${uiText(groupAssignError)}`, 'bad');
-      } else if (groupAssignError) {
-        toast(`${savedMessage}${semiSep}${uiText('账号已创建，但自动分配业务小组失败，请前往小组范围补配')}${locale === 'en-US' ? ` (${uiText(groupAssignError)})` : `（${groupAssignError}）`}`, 'bad');
+        if (partialErrors.length) toast(partialErrors.join(semiSep), 'bad');
+      } else if (partialErrors.length) {
+        toast(partialErrors.join(semiSep), 'bad');
       } else {
         toast(savedMessage);
       }
@@ -385,7 +395,7 @@ export function AdminAccounts() {
         ]} />
         {!companyMode && envelope && current.status === 'active' && <div className="mist-section">{envelope.ownerId === current.id ? <Banner tone="neutral" title={ui`「${envelope.name}」的所有者`} /> : memberIds.has(current.id)
           ? <Banner tone="ok" title={ui`已授权进入「${envelope.name}」`}>{uiText("能办理哪些业务仍按其岗位与任职部门决定。")}</Banner>
-          : <Banner tone="warn" title={ui`尚未授权进入「${envelope.name}」`} actions={canGrant ? <Button size="sm" disabled={busy} onClick={async () => { if (submitLock.current) return; submitLock.current = true; setBusy(true); try { if (await grant(current.id, current.displayName)) toast('已授权进入本公司'); } finally { submitLock.current = false; setBusy(false); } }}>{uiText("授权进入")}</Button> : undefined}>{uiText(canGrant ? '授权只让对方进入这家公司，不增加任何业务权限。' : '请公司所有者在“公司管理 · 数据访问”中授权。')}</Banner>}</div>}
+          : <Banner tone="warn" title={ui`尚未授权进入「${envelope.name}」`} actions={canGrant ? <Button size="sm" disabled={busy} onClick={async () => { if (submitLock.current) return; submitLock.current = true; setBusy(true); try { if (await grant(current.id, current.displayName)) toast(uiText('已授权进入本公司')); } finally { submitLock.current = false; setBusy(false); } }}>{uiText("授权进入")}</Button> : undefined}>{uiText(canGrant ? '授权只让对方进入这家公司，不增加任何业务权限。' : '请公司所有者在“公司管理 · 数据访问”中授权。')}</Banner>}</div>}
       </>}
     </Drawer>
     <Drawer open={!!form && !confirmInitialManager} onClose={requestCloseForm} title={uiText(form?.mode === 'create' ? '新建账号' : form?.mode === 'approve' ? '审批注册申请' : '修改资料与岗位')} sub={uiText(form?.account?.email)}
@@ -504,7 +514,7 @@ export function AdminRoles() {
     editUnsaved.release();
     try {
       await organizationApi.updateRolePermissions(editing.role.id, { addPermissions: added, removePermissions: removed });
-      toast(`已调整「${editing.role.name}」的权限`); setConfirming(false); setEditing(null); await load();
+      toast(ui`已调整「${editing.role.name}」的权限`); setConfirming(false); setEditing(null); await load();
     } catch (e) { editUnsaved.restore(); setSaveError(message(e, '权限未保存')); setConfirming(false); }
     finally { setBusy(false); }
   };
@@ -516,8 +526,8 @@ export function AdminRoles() {
     setBusy(true); setSaveError('');
     draftUnsaved.release();
     try {
-      if (draft.mode === 'create') { await organizationApi.createRole({ name, description: draft.description.trim(), permissions: draft.permissions }); toast(`已新建岗位「${name}」，可在“账号”中分配给成员`); }
-      else if (draft.role) { await organizationApi.updateRole(draft.role.id, { name, description: draft.description.trim() }); toast(`已保存岗位「${name}」`); }
+      if (draft.mode === 'create') { await organizationApi.createRole({ name, description: draft.description.trim(), permissions: draft.permissions }); toast(ui`已新建岗位「${name}」，可在“账号”中分配给成员`); }
+      else if (draft.role) { await organizationApi.updateRole(draft.role.id, { name, description: draft.description.trim() }); toast(ui`已保存岗位「${name}」`); }
       setDraft(null); setInitialDraftSnapshot(null); await load();
     } catch (e) { draftUnsaved.restore(); setSaveError(message(e, '岗位未保存')); }
     finally { setBusy(false); }
@@ -525,7 +535,7 @@ export function AdminRoles() {
   const remove = async () => {
     if (!removing || busy) return;
     setBusy(true); setSaveError('');
-    try { await organizationApi.deleteRole(removing.id); toast(`已删除岗位「${removing.name}」`); setRemoving(null); await load(); }
+    try { await organizationApi.deleteRole(removing.id); toast(ui`已删除岗位「${removing.name}」`); setRemoving(null); await load(); }
     catch (e) { setSaveError(message(e, '岗位未删除')); }
     finally { setBusy(false); }
   };

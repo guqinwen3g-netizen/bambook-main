@@ -639,9 +639,9 @@ it('W107: paginates AdminRoles at 20 rows, preserves full count in toolbar, and 
 });
 
 it('W120: renders ACCOUNT_STATUS pills in en-US and uses locale-aware colon separators for grant and department headship failure toasts', async () => {
-  setInterfaceLanguage('en-US');
-  await ensureEnglishCatalogue();
   try {
+    setInterfaceLanguage('en-US');
+    await ensureEnglishCatalogue();
     act(() => root.unmount());
     mockCtx.companyId = undefined;
     mockCtx.workspace = {
@@ -674,27 +674,33 @@ it('W120: renders ACCOUNT_STATUS pills in en-US and uses locale-aware colon sepa
     expect(pillTexts).toEqual(['Department head', 'Active', 'Awaiting approval', 'Disabled', 'Rejected']);
     expect(pillTexts.join(' ')).not.toMatch(/[\u4e00-\u9fff]/);
 
-    // 2) Grant failure toast (:204) uses ASCII ": " instead of Chinese "："
+    // 2) Grant failure toast (:204) uses ASCII ": " instead of Chinese "：" and has zero CJK
     mockCtx.toasts = [];
     const aliceRow = [...host.querySelectorAll<HTMLElement>('[role="row"]')].find(el => el.textContent?.includes('Alice'))!;
     await act(async () => aliceRow.click());
     await act(async () => button('Grant access').click());
-    const grantToast = mockCtx.toasts.find(([text, tone]) => tone === 'bad' && text.includes('grant failed'))?.[0] ?? '';
-    expect(grantToast).toContain(': grant failed');
-    expect(grantToast).not.toContain('：');
+    expect(mockCtx.toasts).toHaveLength(1);
+    const grantToast = mockCtx.toasts[0];
+    expect(grantToast[1]).toBe('bad');
+    expect(grantToast[0]).toContain(': grant failed');
+    expect(grantToast[0]).not.toContain('：');
+    expect(grantToast[0]).not.toMatch(/[\u4e00-\u9fff]/);
     expect(document.querySelector('[role="alert"]')?.textContent).toContain(': grant failed');
 
-    // 3) Releasing old department headship failure toast (:262) uses ASCII ": " instead of "："
+    // 3) Releasing old department headship failure toast is NOT overwritten by a green success toast
     mockCtx.toasts = [];
     api.updateDepartment.mockRejectedValueOnce(new Error('release head failed'));
     await act(async () => button('Edit profile & role').click());
     choose('Department', 'd2');
     await act(async () => button('Save').click());
-    const releaseToast = mockCtx.toasts.find(([text, tone]) => tone === 'bad' && text.includes('release head failed'))?.[0] ?? '';
-    expect(releaseToast).toContain(': release head failed');
-    expect(releaseToast).not.toContain('：');
+    expect(mockCtx.toasts).toHaveLength(1);
+    expect(mockCtx.toasts[0][1]).toBe('bad');
+    expect(mockCtx.toasts[0][0]).toContain(': release head failed');
+    expect(mockCtx.toasts[0][0]).not.toContain('：');
+    expect(mockCtx.toasts[0][0]).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(': release head failed');
 
-    // 4) Assigning new department headship failure toast (:278) uses ASCII ": " instead of "："
+    // 4) Assigning new department headship failure toast is NOT overwritten by a green success toast
     mockCtx.toasts = [];
     api.updateDepartment.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error('set head failed'));
     await act(async () => aliceRow.click());
@@ -703,9 +709,105 @@ it('W120: renders ACCOUNT_STATUS pills in en-US and uses locale-aware colon sepa
     const headCheckbox = document.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
     await act(async () => headCheckbox.click());
     await act(async () => button('Save').click());
-    const setHeadToast = mockCtx.toasts.find(([text, tone]) => tone === 'bad' && text.includes('set head failed'))?.[0] ?? '';
-    expect(setHeadToast).toContain(': set head failed');
-    expect(setHeadToast).not.toContain('：');
+    expect(mockCtx.toasts).toHaveLength(1);
+    expect(mockCtx.toasts[0][1]).toBe('bad');
+    expect(mockCtx.toasts[0][0]).toContain(': set head failed');
+    expect(mockCtx.toasts[0][0]).not.toContain('：');
+    expect(mockCtx.toasts[0][0]).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(': set head failed');
+  } finally {
+    await act(async () => { setInterfaceLanguage('zh-CN'); });
+  }
+});
+
+it('W121: aggregates partial submit failures into one bad toast without green overwrite and avoids malformed ".: " on invite+groupAssign failure in en-US', async () => {
+  try {
+    setInterfaceLanguage('en-US');
+    await ensureEnglishCatalogue();
+    act(() => root.unmount());
+    mockCtx.companyId = undefined;
+    const departments = [
+      { id: 'company', name: 'HQ', parentId: null, updatedAt: '2026-11-15T00:00:00Z' },
+      { id: 'd1', name: 'Fabric Dept', parentId: 'company', headId: null, updatedAt: '2026-11-15T00:00:00Z', businessAttributes: ['fabric_business'] },
+    ];
+    mockCtx.workspace = {
+      workspace: { id: 'w-en', name: 'Demo Co', ownerId: 'owner', access: { canManageMembers: true } },
+      state: { members: [], memberGroups: [] },
+      changeMember: vi.fn().mockRejectedValue(new Error('grant denied')),
+      run: vi.fn().mockRejectedValue(new Error('group assign denied')),
+    };
+    api.listAccounts.mockResolvedValue({ users: [], departments });
+    api.listRoles.mockResolvedValue({ roles: [{ id: 'role-sales@c1', name: 'Sales', permissions: [], isSystem: true }] });
+    api.createAccount.mockResolvedValueOnce({ userId: 'u-new', reactivated: false, invitation: { status: 'unavailable', message: 'Mail disabled' } });
+    root = createRoot(host);
+    await act(async () => root.render(<MistRoot><ToastProvider><AdminAccounts /></ToastProvider></MistRoot>));
+
+    await act(async () => button('Create a new account').click());
+    type(field('Name'), 'New Staff');
+    type(field('Login email'), 'newstaff@example.test');
+    choose('Account setup', 'invite');
+    choose('Department', 'd1');
+    choose('Position', 'role-sales@c1');
+    mockCtx.toasts = [];
+    await act(async () => button('Create account').click());
+
+    expect(mockCtx.toasts).toHaveLength(1);
+    const [text, tone] = mockCtx.toasts[0];
+    expect(tone).toBe('bad');
+    expect(text).toContain('grant denied');
+    expect(text).toContain('group assign denied');
+    expect(text).toContain(' (group assign denied)');
+    expect(text).not.toContain('.: ');
+    expect(text).not.toContain('：');
+    expect(text).not.toMatch(/[\u4e00-\u9fff]/);
+  } finally {
+    await act(async () => { setInterfaceLanguage('zh-CN'); });
+  }
+});
+
+it('W121: translates AdminAccounts success/decision toasts and AdminRoles toasts in en-US with zero CJK', async () => {
+  try {
+    setInterfaceLanguage('en-US');
+    await ensureEnglishCatalogue();
+    act(() => root.unmount());
+    mockCtx.companyId = 'c1';
+    api.listAccounts.mockResolvedValue({
+      users: [{ id: 'u1', displayName: 'Alice', email: 'alice@example.test', status: 'active', departmentId: 'd1', department: 'Dept', roleIds: ['role-sales@c1'] }],
+      departments: [{ id: 'company', name: 'HQ', parentId: null }, { id: 'd1', name: 'Dept', parentId: 'company' }],
+    });
+    api.listRoles.mockResolvedValue({ roles: [{ id: 'role-sales@c1', name: 'Sales', permissions: ['orders:read'], isSystem: false }] });
+    api.createRole.mockResolvedValueOnce({ role: { id: 'role-new', name: 'Merchandiser', permissions: ['orders:read'], isSystem: false } });
+    root = createRoot(host);
+    await act(async () => root.render(<MistRoot><ToastProvider><AdminRoles /></ToastProvider></MistRoot>));
+
+    // Create custom role toast
+    mockCtx.toasts = [];
+    await act(async () => button('Create New Position').click());
+    type(field('Position name'), 'Merchandiser');
+    choose('Reference role', 'role-sales@c1');
+    await act(async () => [...document.querySelectorAll('button')].find(b => b.textContent?.includes('Create role'))!.click());
+    expect(mockCtx.toasts).toHaveLength(1);
+    expect(mockCtx.toasts[0][0]).toBe('Created role "Merchandiser". You can assign it to members under Accounts.');
+    expect(mockCtx.toasts[0][0]).not.toMatch(/[\u4e00-\u9fff]/);
+
+    // Grant access success toast in AdminAccounts (en-US, zero CJK)
+    act(() => root.unmount());
+    mockCtx.companyId = undefined;
+    mockCtx.workspace = {
+      workspace: { id: 'w-en', name: 'Demo Co', ownerId: 'owner', access: { canManageMembers: true } },
+      state: { members: [], memberGroups: [] },
+      changeMember: vi.fn().mockResolvedValue({}),
+      run: undefined,
+    };
+    root = createRoot(host);
+    await act(async () => root.render(<MistRoot><ToastProvider><AdminAccounts /></ToastProvider></MistRoot>));
+    mockCtx.toasts = [];
+    const aliceRow = [...host.querySelectorAll<HTMLElement>('[role="row"]')].find(el => el.textContent?.includes('Alice'))!;
+    await act(async () => aliceRow.click());
+    await act(async () => button('Grant access').click());
+    expect(mockCtx.toasts).toHaveLength(1);
+    expect(mockCtx.toasts[0][0]).toBe('Granted access to this company');
+    expect(mockCtx.toasts[0][0]).not.toMatch(/[\u4e00-\u9fff]/);
   } finally {
     await act(async () => { setInterfaceLanguage('zh-CN'); });
   }
