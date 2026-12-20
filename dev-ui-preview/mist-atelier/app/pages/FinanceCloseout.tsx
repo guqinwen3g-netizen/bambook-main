@@ -187,7 +187,7 @@ export function PrepaymentResidual({ state, purchaseId, busy, canRefund, canMove
 /** 票据上的索赔扣款明细。 */
 export function DeductionList({ rows, busy, canReverse, onReverse, onClaim }: { rows: SupplierDeduction[]; busy: boolean; canReverse: boolean; onReverse: (d: SupplierDeduction) => void; onClaim: (claimId: string) => void }) {
   if (!rows.length) return null;
-  return <DetailBlock title={uiText("索赔扣款")}>{rows.map(d => <div className="mist-row mist-module-actions" key={d.id} data-deduction={d.id}><Mono>{d.code}</Mono><span className="mist-note">{d.claimCode} · {d.reference} · {d.actor} · {fmtDay(d.at)}</span><span className="mist-spacer" /><span className="mist-num">{money(d.amount, d.currency)}</span>
+  return <DetailBlock title={uiText("索赔扣款")}>{rows.map(d => <div className="mist-row mist-module-actions" key={d.id} data-deduction={d.id} style={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}><div className="mist-row" style={{ flex: '1 1 240px', minWidth: 0, gap: 8 }}><Mono>{d.code}</Mono><span className="mist-note">{d.claimCode} · {d.reference} · {d.actor} · {fmtDay(d.at)}</span></div><div className="mist-row" style={{ flex: '0 0 auto', marginLeft: 'auto', gap: 8, flexWrap: 'nowrap' }}><span className="mist-num">{money(d.amount, d.currency)}</span>
     {d.reversed ? <Pill tone="neutral">{uiText("已冲回")}</Pill> : <Button size="sm" disabled={busy || !canReverse} title={uiText(!canReverse ? '需要核销权限（财务）' : undefined)} onClick={() => onReverse(d)}>{uiText("冲回扣款")}</Button>}
-    <Button size="sm" onClick={() => onClaim(d.claimId)}>{uiText("查看案件")}</Button></div>)}</DetailBlock>;
+    <Button size="sm" onClick={() => onClaim(d.claimId)}>{uiText("查看案件")}</Button></div></div>)}</DetailBlock>;
 }

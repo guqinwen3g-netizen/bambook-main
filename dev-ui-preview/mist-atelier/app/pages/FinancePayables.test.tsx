@@ -15,7 +15,7 @@ const store = vi.hoisted(() => ({ value: null as any }));
 vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => store.value }));
 vi.mock('../runtime/auth', () => { const useMistSession = () => ({ canAccessView: () => store.value?.canAccessSuppliers !== false, user:{id:store.value?.userId||'finance'}, hasPermission: (scope: string) => store.value?.canWrite !== false && (!store.value?.permissions || store.value.permissions.includes(scope)) }); return { useMistSession, useOptionalMistSession: useMistSession }; });
 import { FinancePayables, apMoney, apUnitPrice, termsPrepayment } from './FinancePayables';
-import { PrepaymentMoveDialog } from './FinanceCloseout';
+import { DeductionList, PrepaymentMoveDialog } from './FinanceCloseout';
 import { signPads } from '../runtime/signTestUtils';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 let host: HTMLElement, root: Root, route: { view: string; id?: string; section?: string };
@@ -2046,5 +2046,77 @@ it('W116: FinancePayables, FinanceCloseout, and FinanceSettlements render en-US 
     if (colRoot) act(() => colRoot!.unmount());
     colHost?.remove();
     setInterfaceLanguage('zh-CN');
+  }
+});
+
+it('W119: keeps DeductionList action buttons grouped with amount so 查看案件 does not orphan onto a second line', () => {
+  const onReverse = vi.fn();
+  const onClaim = vi.fn();
+  const dedHost = document.createElement('div');
+  document.body.append(dedHost);
+  const dedRoot = createRoot(dedHost);
+  try {
+    act(() => dedRoot.render(
+      <MistRoot><ToastProvider>
+        <DeductionList
+          rows={[{
+            id: 'ded-1',
+            code: 'DD-26-001',
+            billId: 'ap-1',
+            claimId: 'clm-1',
+            claimCode: 'CLM-26-001',
+            recoveryId: 'rec-1',
+            reference: '质量索赔扣款参考号非常长用于测试flex分组布局',
+            amount: 500,
+            currency: 'USD',
+            actor: '林财务',
+            at: '2026-10-14T03:00:00Z',
+          } as any, {
+            id: 'ded-2',
+            code: 'DD-26-002',
+            billId: 'ap-1',
+            claimId: 'clm-2',
+            claimCode: 'CLM-26-002',
+            recoveryId: 'rec-2',
+            reference: '已冲回索赔扣款行',
+            amount: 200,
+            currency: 'USD',
+            actor: '林财务',
+            at: '2026-10-15T03:00:00Z',
+            reversed: { at: '2026-10-16T03:00:00Z', actor: '周主管', reason: '重复登记' },
+          } as any]}
+          busy={false}
+          canReverse
+          onReverse={onReverse}
+          onClaim={onClaim}
+        />
+      </ToastProvider></MistRoot>
+    ));
+    const row = dedHost.querySelector('[data-deduction="ded-1"]') as HTMLElement;
+    expect(row).not.toBeNull();
+    expect(row.style.alignItems).toBe('center');
+    const [leftGroup, rightGroup] = Array.from(row.children) as HTMLElement[];
+    expect(leftGroup.style.minWidth).toBe('0px');
+    expect(leftGroup.style.flex).toBe('1 1 240px');
+    expect(rightGroup.style.flex).toBe('0 0 auto');
+    expect(rightGroup.style.marginLeft).toBe('auto');
+    expect(rightGroup.style.flexWrap).toBe('nowrap');
+    expect(rightGroup.textContent).toContain('500.00 USD');
+    expect(rightGroup.textContent).toContain('冲回扣款');
+    expect(rightGroup.textContent).toContain('查看案件');
+    act(() => (getByRole(rightGroup, 'button', { name: '查看案件' }) as HTMLButtonElement).click());
+    expect(onClaim).toHaveBeenCalledWith('clm-1');
+
+    const revRow = dedHost.querySelector('[data-deduction="ded-2"]') as HTMLElement;
+    expect(revRow).not.toBeNull();
+    const [, revRight] = Array.from(revRow.children) as HTMLElement[];
+    expect(revRight.style.flexWrap).toBe('nowrap');
+    expect(revRight.textContent).toContain('200.00 USD');
+    expect(revRight.textContent).toContain('已冲回');
+    expect(revRight.textContent).toContain('查看案件');
+    expect(revRight.textContent).not.toContain('冲回扣款');
+  } finally {
+    act(() => dedRoot.unmount());
+    dedHost.remove();
   }
 });

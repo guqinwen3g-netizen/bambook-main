@@ -905,6 +905,7 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
   onReverseReceipt: (receipt: FulfillmentReceipt) => void; onRejectReceived: (receipt: FulfillmentReceipt) => void; onReturn: (receipt: FulfillmentReceipt) => void; onReturnReverse: (receipt: FulfillmentReceipt, row: FulfillmentReceiptReturn) => void;
   onAttach: (ids: string[]) => Promise<unknown>; onInventory: () => void; onSupplier?: () => void; onProduction?: (productionId: string, lineId: string) => void; onQc?: (qcTaskId: string | undefined, lineId: string) => void; onShipping?: (orderId: string, customerId: string, lineId: string, domestic: boolean, productionId?: string) => void; onCancel: () => void; onDelete: () => void; onTransfer: () => void; onOpenPurchase: (id: string) => void; onPayables: () => void; onOpenPayableTarget: (id?: string) => void; onSettle?: () => void;
 }) {
+  const locale = useInterfaceLanguage();
   const stage = purchaseStage(p), flags = purchaseFlags(p, day), processing = p.kind === 'processing';
   const reviews = useOptionalMistReviews();
   const groupMembers = purchaseGroupMembers(state.fulfillment.purchases, p);
@@ -1156,7 +1157,11 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
             : locked
               ? uiText('正在处理')
               : undefined;
-        return <div className="mist-row mist-module-actions" key={row.id} data-receipt-return={row.id}><span className="mist-note">{row.date}{uiText(" 退回 ")}{row.quantity} {uiText(p.unit)} · {uiText(row.disposition === 'replace' ? '供应商补发' : '不再补发')}{row.returnNo ? ` · ${row.returnNo}` : ''}{row.freight ? ` · ${uiText('运费')} ${row.freight} ${p.currency}（${uiText(row.freightBy === 'supplier' ? '供应商承担' : '我方承担')}）` : ''}{row.deduction ? ` · ${uiText('扣款')} ${row.deduction} ${p.currency}` : ''} · {row.evidence}</span><span className="mist-spacer" />{row.reversed ? <Pill>{uiText("已冲回")}</Pill> : can && <Button size="sm" variant="quiet" disabled={!!returnReverseReason} title={returnReverseReason} onClick={() => { if (!returnReverseReason) onReturnReverse(r, row); }}>{uiText("冲回")}</Button>}</div>;
+        const reversedColon = locale === 'en-US' ? ': ' : '：';
+        const reversedMeta = row.reversed
+          ? [row.reversed.actor?.trim(), row.reversed.at ? shortWhen(row.reversed.at) : '', row.reversed.reason?.trim()].filter(Boolean).join(' · ')
+          : '';
+        return <div className="mist-row mist-module-actions" key={row.id} data-receipt-return={row.id} style={{ alignItems: 'flex-start', flexWrap: 'nowrap' }}><div className="mist-col" style={{ flex: '1 1 0%', minWidth: 0, gap: 2 }}><div className="mist-note" style={{ display: 'block' }}>{row.date}{uiText(" 退回 ")}{row.quantity} {uiText(p.unit)} · {uiText(row.disposition === 'replace' ? '供应商补发' : '不再补发')}{row.returnNo ? ` · ${row.returnNo}` : ''}{row.freight ? ` · ${uiText('运费')} ${row.freight} ${p.currency}（${uiText(row.freightBy === 'supplier' ? '供应商承担' : '我方承担')}）` : ''}{row.deduction ? ` · ${uiText('扣款')} ${row.deduction} ${p.currency}` : ''} · {row.evidence}</div>{row.reversed && <div className="mist-note" style={{ display: 'block' }}>{uiText('已冲回')}{reversedMeta ? `${reversedColon}${reversedMeta}` : ''}</div>}</div>{row.reversed ? <span style={{ flex: '0 0 auto' }}><Pill>{uiText("已冲回")}</Pill></span> : can && <span style={{ flex: '0 0 auto' }}><Button size="sm" variant="quiet" disabled={!!returnReverseReason} title={returnReverseReason} onClick={() => { if (!returnReverseReason) onReturnReverse(r, row); }}>{uiText("冲回")}</Button></span>}</div>;
       })}
     </div>; })}</DetailBlock>}
     <div className="mist-row mist-module-actions" style={{ flexWrap: 'wrap' }}>
