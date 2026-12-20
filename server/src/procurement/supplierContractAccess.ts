@@ -27,7 +27,10 @@ export async function freshSupplierActor(tx: SupplierContractTx, prior: TokenPay
     return current;
   } catch (error) {
     if (error instanceof SupplierContractError) throw error;
-    if (error instanceof CompanyAccessError) throw new SupplierContractError(error.code, error.message, error.status);
+    if (error instanceof CompanyAccessError) {
+      const status = Number.isInteger(error.status) && error.status >= 400 && error.status < 500 ? error.status : 403;
+      throw new SupplierContractError(error.code, error.message, status);
+    }
     return supplierFail('AUTHORIZATION_UNAVAILABLE', '暂时无法核验当前账号权限，请稍后重试。', 503);
   }
 }

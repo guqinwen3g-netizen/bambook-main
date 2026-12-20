@@ -46,7 +46,7 @@ export async function resolveSupplierApprovers(tx: SupplierContractTx, kind: Sup
       );
       active.push(id);
     } catch (error) {
-      if (!(error instanceof SupplierContractError) || !['FORBIDDEN', 'ACCOUNT_DISABLED', 'NOT_FOUND'].includes(error.code)) throw error;
+      if (!(error instanceof SupplierContractError) || !['FORBIDDEN', 'ACCOUNT_DISABLED', 'NOT_FOUND', 'PLATFORM_IDENTITY_ONLY', 'COMPANY_ACCESS_DENIED'].includes(error.code)) throw error;
     }
   }
   candidates = active;

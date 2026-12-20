@@ -88,6 +88,11 @@ describe('supplier contract fresh exact source authority', () => {
     expect(err401).toBeInstanceOf(SupplierContractError);
     expect(err401).toMatchObject({ code: 'COMPANY_SELECTION_REQUIRED', message: 'select company', statusCode: 401 });
 
+    spy.mockRejectedValueOnce(new CompanyAccessError('COMPANY_ACCESS_DENIED', 'unexpected status', 500));
+    const errClamped = await freshSupplierActor(db() as any, { ...actor(), companyId: 'co-a' }, 'write').catch(e => e);
+    expect(errClamped).toBeInstanceOf(SupplierContractError);
+    expect(errClamped).toMatchObject({ code: 'COMPANY_ACCESS_DENIED', message: 'unexpected status', statusCode: 403 });
+
     spy.mockRejectedValueOnce(new Error('db down'));
     await expect(freshSupplierActor(db() as any, actor(), 'write'))
       .rejects.toMatchObject({ code: 'AUTHORIZATION_UNAVAILABLE', statusCode: 503 });

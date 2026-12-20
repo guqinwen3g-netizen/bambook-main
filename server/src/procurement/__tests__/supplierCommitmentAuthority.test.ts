@@ -8,6 +8,7 @@ vi.mock('../supplierContractAccess', () => ({
   lockSupplierCommand: vi.fn(async () => undefined),
 }));
 
+import { SupplierContractError } from '../supplierContractPolicy';
 import { normalizeSupplierApproverIds, resolveSupplierApprovers, setSupplierApprovalAuthority } from '../supplierCommitmentAuthority';
 import type { SupplierSourceProof } from '../supplierContractAccess';
 
@@ -75,6 +76,26 @@ describe('resolveSupplierApprovers companyId forwarding', () => {
     expect(Object.prototype.hasOwnProperty.call(authorizeSupplierSourcesMock.mock.calls[0][1], 'companyId')).toBe(true);
     expect(authorizeSupplierSourcesMock.mock.calls[0][1].companyId).toBeNull();
   });
+  it('skips candidates failing with PLATFORM_IDENTITY_ONLY or COMPANY_ACCESS_DENIED', async () => {
+    authorizeSupplierSourcesMock.mockImplementation(async (_tx, actor) => {
+      if (actor.userId === 'rev-platform') throw new SupplierContractError('PLATFORM_IDENTITY_ONLY', 'platform', 403);
+      if (actor.userId === 'rev-denied') throw new SupplierContractError('COMPANY_ACCESS_DENIED', 'denied', 403);
+      return { actor, sources: SOURCES };
+    });
+    const tx: any = {
+      systemConfig: {
+        findUnique: vi.fn().mockResolvedValue({
+          version: 1,
+          value: { schemaVersion: 1, userIds: ['rev-platform', 'rev-denied', 'rev-ok'] },
+        }),
+      },
+      companyMember: {
+        findFirst: vi.fn().mockResolvedValue({ userId: 'ok' }),
+      },
+    };
+    const res = await resolveSupplierApprovers(tx, 'purchase', SOURCES, 'co-123');
+    expect(res.eligibleReviewerIds).toEqual(['rev-ok']);
+  });
 });
 
 describe('supplier approval authority input validation and actor check', () => {
@@ -95,13 +116,13 @@ describe('supplier approval authority input validation and actor check', () => {
   });
 
   it.each([
-    'not-array',
-    [''],
-    ['   '],
-    [123],
-    ['x'.repeat(151)],
-    Array.from({ length: 101 }, (_, i) => `u-${i}`),
-  ])('rejects invalid approver ID list %# with 400 INVALID_INPUT', bad => {
+    { bad: 'not-array' },
+    { bad: [''] },
+    { bad: ['   '] },
+    { bad: [123] },
+    { bad: ['x'.repeat(151)] },
+    { bad: Array.from({ length: 101 }, (_, i) => `u-${i}`) },
+  ])('rejects invalid approver ID list %# with 400 INVALID_INPUT', ({ bad }) => {
     expect(() => normalizeSupplierApproverIds(bad)).toThrowError(expect.objectContaining({
       code: 'INVALID_INPUT',
       statusCode: 400,
