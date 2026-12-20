@@ -234,7 +234,7 @@ export function SettlementSubmitDialog({ open, state, initialPurchaseId, initial
       {unavailable && <Banner tone="bad" title={uiText('来源合同已不可用')} />}
       {blocked && <Banner tone="neutral" title={uiText(blocked)}/>}
 
-      <Field label={uiText("来源合同")} required><Select aria-label={uiText("结算合同")} disabled={!!lockedPurchaseId} value={draft.purchaseId} options={[{ value: '', label: '请选择已批准合同' }, ...purchases.map(p => ({ value: p.id, label: `${p.code} · ${p.supplier}` }))]} onChange={e => setDraft({ ...draft, purchaseId: e.target.value, receipts: defaultReceiptsFor(state, e.target.value) })} /></Field>
+      <Field label={uiText("来源合同")} required><Select aria-label={uiText("结算合同")} disabled={!!lockedPurchaseId} value={draft.purchaseId} options={[{ value: '', label: '请选择已批准合同' }, ...purchases.map(p => ({ value: p.id, label: `${p.code} · ${p.supplier}`, preserveLabel: true }))]} onChange={e => setDraft({ ...draft, purchaseId: e.target.value, receipts: defaultReceiptsFor(state, e.target.value) })} /></Field>
       {po && <Facts items={[{label:'合同数量',value:fmtQty(po.quantity,po.unit)},{label:'合同单价',value:unitPrice(po.price,po.currency)},{label:'合同金额',value:money(purchaseContractMinor(po)/100,po.currency)}]}/>}
       {po && <FieldGroup label={uiText("实际收货记录")} required>
         <div className="mist-col" data-ai-guide="settlement.submit-dialog.receipts" data-ai-guide-label={uiText("实际收货记录")}>

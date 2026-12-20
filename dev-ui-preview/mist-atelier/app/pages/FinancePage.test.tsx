@@ -1080,3 +1080,76 @@ it('W166: surfaces failures inside suggestConfirm and previewInvoice dialogs and
   expect(store.value.run).toHaveBeenCalledTimes(1);
   expect(previewDlg.textContent).toContain('应收确认失败');
 });
+
+it('W178: preserves dynamic Select labels, Dialog metadata, import DataTable cells, and raw Banner failure in en-US', async () => {
+  const { setInterfaceLanguage, ensureEnglishCatalogue } = await import('../../../../services/interfaceLanguage');
+  try {
+    await ensureEnglishCatalogue();
+    setInterfaceLanguage('en-US');
+
+    const s = store.value.state;
+    s.customers = [{ id: 'cust-178', name: '确认关闭', currency: 'EUR' }] as any;
+    s.orders = [{ ...s.orders[0], id: 'ord-178', code: '保存', customerId: 'cust-178', customer: '确认关闭', currency: 'EUR' }];
+    s.invoices = [{ ...s.invoices[0], id: 'inv-178', code: '状态', orderId: 'ord-178', order: '保存', customer: '确认关闭', financeStatus: 'pending', open: 0 }];
+    s.bankAccounts = [{
+      id: 'ba-178',
+      code: 'BA-178',
+      name: '取消',
+      bankName: 'ACME Bank',
+      accountNo: '1234567890',
+      currency: 'EUR',
+      openingDate: '2026-01-01',
+      openingBalance: 100,
+    }] as any;
+
+    // 1. Receipt drawer account Select preserves account name '取消' while placeholder translates
+    render();
+    await click('Record receipt');
+    const drawer = getByRole(document.body, 'dialog', { name: 'Record bank receipt' });
+    const currencySel = getByLabelText(drawer, 'Receipt currency') as HTMLSelectElement;
+    act(() => {
+      currencySel.value = 'EUR';
+      currencySel.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const drawerSel = getByLabelText(drawer, 'Receiving bank account') as HTMLSelectElement;
+    const drawerOpts = [...drawerSel.options].map(o => o.textContent || '');
+    expect(drawerOpts.some(t => t.includes('BA-178') && t.includes('取消'))).toBe(true);
+    expect(drawerOpts.some(t => t.includes('Cancel'))).toBe(false);
+    await act(async () => getByRole(drawer, 'button', { name: 'Cancel' }).click());
+
+    // 2. Preview invoice dialog title ('状态') and Banner raw failure ('保存') stay verbatim
+    store.value.run = vi.fn().mockRejectedValueOnce(new Error('保存'));
+    route = { view: 'payment-vouchers', id: 'inv-178' };
+    render();
+    const previewDlg = getByRole(document.body, 'dialog');
+    expect(previewDlg.querySelector('.mist-h2')?.textContent).toBe('状态');
+    await act(async () => getByRole(previewDlg, 'button', { name: 'Confirm receivable' }).click());
+    expect(previewDlg.querySelector('.mist-banner p')?.textContent).toBe('保存');
+    await act(async () => getByRole(previewDlg, 'button', { name: 'Close' }).click());
+
+    // 3. Import bank CSV dialog: description (fileName), Select account, DataTable payer/ref, and Banner raw failure stay verbatim
+    store.value.run = vi.fn().mockRejectedValueOnce(new Error('保存'));
+    route = { view: 'payment-vouchers' };
+    render();
+    const fileInput = host.querySelector('input[type="file"]') as HTMLInputElement;
+    const csv = 'date,payer,amount,currency,ref\n2026-02-01,确认关闭,50.00,EUR,状态\n';
+    const file = new File([csv], '保存', { type: 'text/csv' });
+    Object.defineProperty(file, 'text', { value: async () => csv });
+    Object.defineProperty(fileInput, 'files', { configurable: true, value: [file] });
+    await act(async () => { fileInput.dispatchEvent(new Event('change', { bubbles: true })); });
+    const importDlg = getByRole(document.body, 'dialog', { name: 'Import bank transactions' });
+    expect(importDlg.querySelector('[id$="-description"]')?.textContent).toBe('保存');
+    const importAcctSel = getByLabelText(importDlg, 'Credited Account') as HTMLSelectElement;
+    expect([...importAcctSel.options].some(o => (o.textContent || '').includes('取消'))).toBe(true);
+    expect([...importAcctSel.options].some(o => (o.textContent || '').includes('Cancel'))).toBe(false);
+    const importTable = getByRole(importDlg, 'table', { name: 'Import bank transactions' });
+    expect(importTable.textContent).toContain('确认关闭');
+    expect(importTable.textContent).not.toContain('Confirm close');
+    expect(importTable.textContent).toContain('状态');
+    expect(importTable.textContent).not.toContain('Status');
+    await act(async () => getByRole(importDlg, 'button', { name: /Confirm import/i }).click());
+    expect(importDlg.querySelector('.mist-banner p')?.textContent).toBe('保存');
+  } finally {
+    setInterfaceLanguage('zh-CN');
+  }
+});

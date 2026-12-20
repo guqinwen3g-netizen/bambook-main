@@ -23,7 +23,7 @@ export const defaultPayingAccount = (state: MistState | null | undefined, curren
 export function PayingAccountField({ state, currency, date, value, onChange }: { state: MistState | null | undefined; currency: string; date: string; value: string; onChange: (id: string) => void }) {
   const list = payingAccounts(state, currency, date);
   if (!list.length) return null;
-  return <Field label={uiText('付款账户')}><Select aria-label={uiText('付款账户')} value={value} options={[{ value: '', label: '暂不指定' }, ...list.map(a => ({ value: a.id, label: `${a.name} · ${a.bankName} · 尾号 ${a.accountNo.slice(-4)}` }))]} onChange={e => onChange(e.target.value)} /></Field>;
+  return <Field label={uiText('付款账户')}><Select aria-label={uiText('付款账户')} value={value} options={[{ value: '', label: '暂不指定' }, ...list.map(a => ({ value: a.id, label: `${a.name} · ${a.bankName} · ${ui`尾号 ${a.accountNo.slice(-4)}`}`, preserveLabel: true }))]} onChange={e => onChange(e.target.value)} /></Field>;
 }
 type Execute = (command: PayablesCommand, done: (result: Record<string, unknown>) => void) => void;
 type Common = { state: MistState; busy: boolean; allowed: boolean; failure: string; onClose: () => void; execute: Execute; onDone: (result: Record<string, unknown>) => void };
@@ -146,7 +146,7 @@ export function PlanLinkDialog({ state, payment, busy, allowed, failure, onClose
     footer={<><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy || !allowed || !options.length} data-ai-guide="finance.payment-link.confirm" data-ai-guide-label={uiText("确认对应")} onClick={submit}>{uiText("确认对应")}</Button></>}>
     <div className="mist-col">
       {message && <Banner tone="bad" title={uiText("还不能对应")}>{message}</Banner>}
-      {options.length ? <Field label={uiText("付款计划")} required><Select aria-label={uiText("付款计划")} value={planId} options={options.map(p => ({ value: p.id, label: `${p.code} · ${paymentPlanStageLabel(p.stage || 'prepayment')} · ${p.purchaseCode} · ${money(p.amount, p.currency)}` }))} onChange={e => setPlanId(e.target.value)} /></Field>
+      {options.length ? <Field label={uiText("付款计划")} required><Select aria-label={uiText("付款计划")} value={planId} options={options.map(p => ({ value: p.id, label: `${p.code} · ${uiText(paymentPlanStageLabel(p.stage || 'prepayment'))} · ${p.purchaseCode} · ${money(p.amount, p.currency)}`, preserveLabel: true }))} onChange={e => setPlanId(e.target.value)} /></Field>
         : <Banner tone="warn" title={uiText("没有可对应的计划")}>{uiText("须为同一供应商、同币种的有效计划：预付款计划对应同合同的预付款，进度款 / 尾款计划须这笔付款已分配到该合同的票据，且计划剩余额度足够。")}</Banner>}
       <Field label={uiText("对应说明")}><TextArea aria-label={uiText("对应说明")} rows={2} value={note} onChange={e => setNote(e.target.value)} /></Field>
     </div>
