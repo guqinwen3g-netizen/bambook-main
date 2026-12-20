@@ -170,12 +170,57 @@ describe('localSttService cleanup and resilience', () => {
     const onFinal = vi.fn();
 
     await localSttService.start({ onPartial: vi.fn(), onFinal, onStatus });
-    // Trigger one full chunk (>= 7680 samples at 16kHz) so pushChunk runs
+    // Trigger one full chunk (>= 7680 samples at 16kHz) so pushChunk runs and settles with error BEFORE stop()
     audioHandler?.({ inputBuffer: { getChannelData: () => new Float32Array(8000) } });
+    for (let i = 0; i < 6; i += 1) await Promise.resolve();
 
     const text = await localSttService.stop({ onFinal, onStatus });
     expect(text).toBe('final text');
     expect(onStatus).toHaveBeenCalledWith('error', 'chunk boom');
+    expect(onStatus).not.toHaveBeenCalledWith('stopping', expect.anything());
+    expect(onStatus).not.toHaveBeenCalledWith('idle');
+    expect(onStatus.mock.calls.at(-1)).toEqual(['error', 'chunk boom']);
+    expect(onFinal).not.toHaveBeenCalled();
+  });
+
+  it('treats tail pushPcm { ok: false } response as error and preserves error state during stop', async () => {
+    const close = vi.fn(async () => undefined);
+    const disconnect = vi.fn();
+    let audioHandler: ((event: any) => void) | null = null;
+
+    vi.stubGlobal('navigator', {
+      mediaDevices: {
+        getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [{ stop: vi.fn() }] }),
+      },
+    });
+    vi.stubGlobal('window', {
+      ...(window as any),
+      AudioContext: class {
+        sampleRate = 16000;
+        destination = {};
+        createMediaStreamSource = () => ({ connect: vi.fn(), disconnect });
+        createScriptProcessor = () => ({
+          connect: vi.fn(),
+          disconnect,
+          set onaudioprocess(fn: any) { audioHandler = fn; },
+          get onaudioprocess() { return audioHandler; },
+        });
+        close = close;
+      },
+    });
+
+    pushPcmBridge.mockResolvedValueOnce({ ok: false, error: 'tail not ok' });
+    const onStatus = vi.fn();
+    const onFinal = vi.fn();
+
+    await localSttService.start({ onPartial: vi.fn(), onFinal, onStatus });
+    audioHandler?.({ inputBuffer: { getChannelData: () => new Float32Array(128) } });
+
+    const text = await localSttService.stop({ onFinal, onStatus });
+    expect(text).toBe('final text');
+    expect(finishBridge).toHaveBeenCalledWith('stt-1');
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(onStatus).toHaveBeenCalledWith('error', 'tail not ok');
     expect(onFinal).not.toHaveBeenCalled();
     expect(onStatus).not.toHaveBeenCalledWith('idle');
   });

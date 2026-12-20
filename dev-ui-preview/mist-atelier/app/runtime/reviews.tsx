@@ -38,7 +38,7 @@ export type MistReviewQueue = {
 
 const REVIEW_REQUEST_TIMEOUT_MS = 30_000;
 
-async function withReviewTimeout<T>(callerSignal: AbortSignal | undefined, timeoutMessage: string, operation: (signal: AbortSignal) => Promise<T>, timeoutMs = REVIEW_REQUEST_TIMEOUT_MS): Promise<T> {
+export async function withReviewTimeout<T>(callerSignal: AbortSignal | undefined, timeoutMessage: string, operation: (signal: AbortSignal) => Promise<T>, timeoutMs = REVIEW_REQUEST_TIMEOUT_MS): Promise<T> {
   const controller = new AbortController();
   let timedOut = false;
   const onCallerAbort = () => controller.abort(callerSignal?.reason);
@@ -52,6 +52,10 @@ async function withReviewTimeout<T>(callerSignal: AbortSignal | undefined, timeo
   }, timeoutMs);
   let onAbort = () => {};
   const interrupted = new Promise<never>((_, reject) => {
+    if (controller.signal.aborted) {
+      reject(controller.signal.reason);
+      return;
+    }
     onAbort = () => reject(controller.signal.reason);
     controller.signal.addEventListener('abort', onAbort, { once: true });
   });
@@ -271,7 +275,6 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
       if (e?.status === 404) {
         handedOff = true;
         locked.current = false;
-        setBusy(false);
         await execute(intent);
       } else {
         setError(e instanceof Error ? e.message : '核对失败');

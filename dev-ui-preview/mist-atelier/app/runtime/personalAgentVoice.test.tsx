@@ -521,3 +521,33 @@ it('stops already-resolved MediaStream tracks when statusPromise rejects afterwa
   expect(tracks[0].stop).toHaveBeenCalledOnce();
   expect(Socket.instances).toHaveLength(0);
 });
+
+it('does not produce an unhandled rejection when statusPromise rejects before mediaPromise rejects', async () => {
+  await flush(); // let preflight voice/status set voiceConfiguredRef = true
+  let rejectStatus!: (err: unknown) => void;
+  let rejectMedia!: (err: unknown) => void;
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    seam.api.mockImplementation((url: string, init: any) => {
+      if (init?.method !== 'POST' && url.includes('/voice/status')) {
+        return new Promise((_res, rej) => { rejectStatus = rej; });
+      }
+      return Promise.resolve({ id: 'call', ticket: 't' });
+    });
+    seam.media.mockImplementation(() => new Promise((_res, rej) => { rejectMedia = rej; }));
+
+    await click('start');
+    rejectStatus(new Error('语音状态检查失败'));
+    await flush();
+    expect(latestVoice.state).toBe('error');
+
+    rejectMedia(new Error('麦克风权限被拒绝'));
+    await flush();
+    expect(unhandled).toHaveLength(0);
+    expect(Socket.instances).toHaveLength(0);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+});

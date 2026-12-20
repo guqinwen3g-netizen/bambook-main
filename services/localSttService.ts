@@ -98,7 +98,7 @@ class LocalSttService {
     const started = await window.bambookLocalSTT.start();
     if (epoch !== this.epoch) {
       if (started.ok && started.sessionId) {
-        await window.bambookLocalSTT.stop(started.sessionId).catch(() => undefined);
+        await window.bambookLocalSTT?.stop(started.sessionId).catch(() => undefined);
       }
       return;
     }
@@ -112,10 +112,11 @@ class LocalSttService {
     let source: MediaStreamAudioSourceNode | null = null;
     let processor: ScriptProcessorNode | null = null;
     const cleanupAttempt = async () => {
-      try { processor?.disconnect(); source?.disconnect(); } catch { /* best effort cleanup */ }
-      stream?.getTracks().forEach(track => track.stop());
-      await audioContext?.close().catch(() => undefined);
-      await window.bambookLocalSTT?.stop(started.sessionId).catch(() => undefined);
+      try { processor?.disconnect(); } catch { /* best effort cleanup */ }
+      try { source?.disconnect(); } catch { /* best effort cleanup */ }
+      try { stream?.getTracks().forEach(track => { try { track.stop(); } catch { /* best effort cleanup */ } }); } catch { /* best effort cleanup */ }
+      try { await audioContext?.close(); } catch { /* best effort cleanup */ }
+      try { await window.bambookLocalSTT?.stop(started.sessionId); } catch { /* best effort cleanup */ }
     };
     try {
       stream = await navigator.mediaDevices.getUserMedia({
@@ -224,7 +225,7 @@ class LocalSttService {
     if (!session) return '';
     this.active = null;
     session.stopped = true;
-    callbacks?.onStatus?.('stopping', '正在收尾');
+    if (!session.hadError) callbacks?.onStatus?.('stopping', '正在收尾');
 
     try {
       session.processor.disconnect();
@@ -240,11 +241,12 @@ class LocalSttService {
       if (rest.length && window.bambookLocalSTT) {
         session.pushQueue = session.pushQueue
           .then(async () => {
-            await window.bambookLocalSTT?.pushPcm(
+            const result = await window.bambookLocalSTT?.pushPcm(
               session.sessionId,
               rest.buffer.slice(rest.byteOffset, rest.byteOffset + rest.byteLength),
               TARGET_SAMPLE_RATE,
             );
+            if (result && !result.ok) throw new Error(result.error || '本地 STT 识别失败');
           })
           .catch((error) => {
             session.hadError = true;

@@ -13,7 +13,7 @@ vi.mock('./auth',()=>({useMistSession:()=>bridge.session}));
 vi.mock('./workspace',async()=>{const React=await import('react');const {createMistState}=await import('../../../../server/src/shared/mistWorkspace');const base=createMistState({actorName:'测试',actorId:'actor-a',now:'2026-10-13T00:00:00.000Z',id:()=>crypto.randomUUID()},'empty');const useMistWorkspace=()=>{React.useSyncExternalStore(listener=>{bridge.listeners.add(listener);return()=>{bridge.listeners.delete(listener);};},()=>bridge.version);return{workspace:{id:bridge.workspaceId,name:'本公司',revision:(bridge as any).revision??1,ownerId:'owner-x'},state:{...base,...(bridge.extra||{}),orderStatus:bridge.status},refresh:bridge.refresh};};return{useMistWorkspace,useOptionalMistWorkspace:()=>useMistWorkspace()??undefined};});
 vi.mock('../../../../services/authHeaders',()=>({getAuthHeaders:()=>({'Content-Type':'application/json','X-Test-Actor':bridge.session.user.id})}));
 import {useMistWorkspace} from './workspace';
-import {MistReviewButton,MistReviewProvider,useMistReviews} from './reviews';
+import {MistReviewButton,MistReviewProvider,useMistReviews,withReviewTimeout} from './reviews';
 import {ApprovalsPage,approvalRows,projectedReviewEvidence} from '../pages/ApprovalsPage';
 
 let host:HTMLDivElement,root:Root,serverStatus:'pending'|'approved'|'rejected',postCount:number,rows:any[]|undefined;
@@ -668,4 +668,11 @@ it('aborts hung review POST requests after timeout and releases busy lock', asyn
     intercept = undefined;
     vi.useRealTimers();
   }
+});
+
+it('rejects immediately without hanging when callerSignal is already aborted', async () => {
+  const controller = new AbortController();
+  const reason = new Error('caller cancelled');
+  controller.abort(reason);
+  await expect(withReviewTimeout(controller.signal, '审批记录读取失败', () => new Promise(() => {}))).rejects.toBe(reason);
 });
