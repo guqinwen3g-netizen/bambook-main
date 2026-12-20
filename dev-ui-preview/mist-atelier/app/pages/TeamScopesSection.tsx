@@ -5,7 +5,7 @@
 import React from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { Banner, Button, Field, FormGrid, FormSection, Pill, Select, SettingRow, Skeleton, TextInput } from '../../../../components/mist';
-import { ui, uiText, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
+import { interfaceLocale, ui, uiText, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import type { MistTeamScope, TeamScopeNodeKind, TeamScopePreview, TeamScopeRef } from '../../../../server/src/shared/mistTeamScope';
 import { stableJson } from '../../../../server/src/shared/stableJson';
 import { mistApiRequest, useMistWorkspace } from '../runtime/workspace';
@@ -17,10 +17,23 @@ type Row = { id: string; name: string; scope: MistTeamScope | null; counts: Reco
 type Condition = { customerId: string; line: string; season: string; supplierId: string };
 const KIND_LABEL: Record<TeamScopeNodeKind, string> = { order: '订单', quotation: '报价', development: '开发', opportunity: '商机' };
 const KINDS: TeamScopeNodeKind[] = ['order', 'quotation', 'development', 'opportunity'];
-export const countText = (counts: Record<TeamScopeNodeKind, number> | null | undefined) =>
-  counts
-    ? ui`订单 ${counts.order ?? 0}、报价 ${counts.quotation ?? 0}、开发 ${counts.development ?? 0}、商机 ${counts.opportunity ?? 0}`
-    : uiText('未设置范围');
+export const countText = (counts: Record<TeamScopeNodeKind, number> | null | undefined) => {
+  if (!counts) return uiText('未设置范围');
+  const order = counts.order ?? 0;
+  const quotation = counts.quotation ?? 0;
+  const development = counts.development ?? 0;
+  const opportunity = counts.opportunity ?? 0;
+  const formatted = ui`订单 ${order}、报价 ${quotation}、开发 ${development}、商机 ${opportunity}`;
+  if (interfaceLocale() === 'en-US' && formatted.includes('、')) {
+    return [
+      `${uiText('订单')} ${order}`,
+      `${uiText('报价')} ${quotation}`,
+      `${uiText('开发')} ${development}`,
+      `${uiText('商机')} ${opportunity}`,
+    ].join(', ');
+  }
+  return formatted;
+};
 const blank = (): Condition => ({ customerId: '', line: '', season: '', supplierId: '' });
 const compact = (c: Condition) => Object.fromEntries(Object.entries(c).filter(([, value]) => value.trim())) as Partial<Condition>;
 const scopeFingerprint = (scope: MistTeamScope | null | undefined) => {

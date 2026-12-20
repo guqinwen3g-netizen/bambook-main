@@ -9,11 +9,32 @@ import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../../ser
 import { AdminAccounts, AdminAuditLog, AdminRoles } from './AdminAccounts';
 
 const api = vi.hoisted(() => ({
-  listAccounts: vi.fn(), listRoles: vi.fn(), listPermissions: vi.fn(), teams: vi.fn(), createAccount: vi.fn(), saveAccountAssignment: vi.fn(), updateDepartment: vi.fn(), createRole: vi.fn(), updateRolePermissions: vi.fn(), auditLogs: vi.fn(), exportAuditLogs: vi.fn(),
+  listAccounts: vi.fn(), listRoles: vi.fn(), listPermissions: vi.fn(), teams: vi.fn(), createAccount: vi.fn(), updateAccount: vi.fn(), setRoles: vi.fn(), saveAccountAssignment: vi.fn(), updateDepartment: vi.fn(), createRole: vi.fn(), updateRolePermissions: vi.fn(), auditLogs: vi.fn(), exportAuditLogs: vi.fn(),
 }));
 vi.mock('../../runtime/organization', async orig => ({ ...(await orig<typeof import('../../runtime/organization')>()), organizationApi: api }));
-vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => ({ workspace: null, state: null }) }));
-vi.mock('../../runtime/auth', () => { const useMistSession = () => ({ sessionKey: 'a', user: { id: 'owner', companyId: 'c1' }, hasRole: () => true, hasPermission: () => true }); return { useMistSession, useOptionalMistSession: useMistSession }; });
+const mockCtx = vi.hoisted(() => ({
+  workspace: { workspace: null as any, state: null as any, changeMember: undefined as any, run: undefined as any },
+  companyId: 'c1' as string | undefined,
+  toasts: [] as Array<[string, string | undefined]>,
+}));
+vi.mock('../../../../../components/mist', async orig => {
+  const mod = await orig<typeof import('../../../../../components/mist')>();
+  return {
+    ...mod,
+    useToast: () => {
+      const real = mod.useToast();
+      return (text: string, tone?: 'ok' | 'bad') => {
+        mockCtx.toasts.push([text, tone]);
+        real(text, tone);
+      };
+    },
+  };
+});
+vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => mockCtx.workspace }));
+vi.mock('../../runtime/auth', () => {
+  const useMistSession = () => ({ sessionKey: 'a', user: { id: 'owner', companyId: mockCtx.companyId }, hasRole: () => true, hasPermission: () => true });
+  return { useMistSession, useOptionalMistSession: useMistSession };
+});
 const nav = vi.hoisted(() => ({ route: { view: 'admin-panel' } as any, go: vi.fn() }));
 vi.mock('../../nav', () => ({ useNav: () => ({ route: nav.route, go: nav.go }) }));
 
@@ -34,12 +55,18 @@ beforeEach(async () => {
   api.listPermissions.mockResolvedValue({ permissions: [{ id: 'p1', scope: 'orders:read', description: null }] });
   api.teams.mockResolvedValue({ teams: [] });
   api.createAccount.mockReset();
+  api.updateAccount.mockReset().mockResolvedValue({});
+  api.setRoles.mockReset().mockResolvedValue({});
   api.saveAccountAssignment.mockReset().mockResolvedValue({});
   api.updateDepartment.mockReset().mockResolvedValue({});
   api.createRole.mockReset().mockResolvedValue({ role: { id: 'role-custom', name: '跟单', description: '', isSystem: false, permissions: ['orders:read'] } });
   api.updateRolePermissions.mockReset().mockResolvedValue({ ok: true });
   api.auditLogs.mockReset();
   api.exportAuditLogs.mockReset();
+  mockCtx.workspace = { workspace: null, state: null, changeMember: undefined, run: undefined };
+  mockCtx.companyId = 'c1';
+  mockCtx.toasts = [];
+  setInterfaceLanguage('zh-CN');
   nav.route = { view: 'admin-panel' };
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
   await act(async () => root.render(<MistRoot><ToastProvider><AdminAccounts /></ToastProvider></MistRoot>));
@@ -609,4 +636,77 @@ it('W107: paginates AdminRoles at 20 rows, preserves full count in toolbar, and 
   await act(async () => [...document.querySelectorAll('button')].find(b => b.textContent?.includes('创建岗位'))!.click());
   expect(rowsOf(table())).toHaveLength(20);
   expect(table().textContent).toContain('1 / 2');
+});
+
+it('W120: renders ACCOUNT_STATUS pills in en-US and uses locale-aware colon separators for grant and department headship failure toasts', async () => {
+  setInterfaceLanguage('en-US');
+  await ensureEnglishCatalogue();
+  try {
+    act(() => root.unmount());
+    mockCtx.companyId = undefined;
+    mockCtx.workspace = {
+      workspace: { id: 'w-en', name: 'Demo Co', ownerId: 'owner', access: { canManageMembers: true } },
+      state: { members: [], memberGroups: [] },
+      changeMember: vi.fn().mockRejectedValue(new Error('grant failed')),
+      run: undefined,
+    };
+    const departments = [
+      { id: 'company', name: 'HQ', parentId: null, updatedAt: '2026-11-15T00:00:00Z' },
+      { id: 'd1', name: 'Fabric Dept', parentId: 'company', headId: 'u-active', updatedAt: '2026-11-15T00:00:00Z' },
+      { id: 'd2', name: 'Garment Dept', parentId: 'company', headId: null, updatedAt: '2026-11-15T00:00:00Z' },
+    ];
+    api.listAccounts.mockResolvedValue({
+      users: [
+        { id: 'u-active', displayName: 'Alice', email: 'alice@example.test', status: 'active', departmentId: 'd1', department: 'Fabric Dept', roleIds: ['role-sales@c1'], createdAt: null, lastLoginAt: null },
+        { id: 'u-pending', displayName: 'Bob', email: 'bob@example.test', status: 'pending', departmentId: 'd1', department: 'Fabric Dept', roleIds: ['role-sales@c1'], createdAt: null, lastLoginAt: null },
+        { id: 'u-disabled', displayName: 'Carol', email: 'carol@example.test', status: 'disabled', departmentId: 'd1', department: 'Fabric Dept', roleIds: ['role-sales@c1'], createdAt: null, lastLoginAt: null },
+        { id: 'u-rejected', displayName: 'Dave', email: 'dave@example.test', status: 'rejected', departmentId: 'd1', department: 'Fabric Dept', roleIds: ['role-sales@c1'], createdAt: null, lastLoginAt: null },
+      ],
+      departments,
+    });
+    api.updateAccount.mockResolvedValue({});
+    api.setRoles.mockResolvedValue({});
+    root = createRoot(host);
+    await act(async () => root.render(<MistRoot><ToastProvider><AdminAccounts /></ToastProvider></MistRoot>));
+
+    // 1) Status pills (and department head pill) are translated in en-US with no CJK remnants
+    const pillTexts = [...host.querySelectorAll('.mist-pill')].map(el => el.textContent?.trim());
+    expect(pillTexts).toEqual(['Department head', 'Active', 'Awaiting approval', 'Disabled', 'Rejected']);
+    expect(pillTexts.join(' ')).not.toMatch(/[\u4e00-\u9fff]/);
+
+    // 2) Grant failure toast (:204) uses ASCII ": " instead of Chinese "："
+    mockCtx.toasts = [];
+    const aliceRow = [...host.querySelectorAll<HTMLElement>('[role="row"]')].find(el => el.textContent?.includes('Alice'))!;
+    await act(async () => aliceRow.click());
+    await act(async () => button('Grant access').click());
+    const grantToast = mockCtx.toasts.find(([text, tone]) => tone === 'bad' && text.includes('grant failed'))?.[0] ?? '';
+    expect(grantToast).toContain(': grant failed');
+    expect(grantToast).not.toContain('：');
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(': grant failed');
+
+    // 3) Releasing old department headship failure toast (:262) uses ASCII ": " instead of "："
+    mockCtx.toasts = [];
+    api.updateDepartment.mockRejectedValueOnce(new Error('release head failed'));
+    await act(async () => button('Edit profile & role').click());
+    choose('Department', 'd2');
+    await act(async () => button('Save').click());
+    const releaseToast = mockCtx.toasts.find(([text, tone]) => tone === 'bad' && text.includes('release head failed'))?.[0] ?? '';
+    expect(releaseToast).toContain(': release head failed');
+    expect(releaseToast).not.toContain('：');
+
+    // 4) Assigning new department headship failure toast (:278) uses ASCII ": " instead of "："
+    mockCtx.toasts = [];
+    api.updateDepartment.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error('set head failed'));
+    await act(async () => aliceRow.click());
+    await act(async () => button('Edit profile & role').click());
+    choose('Department', 'd2');
+    const headCheckbox = document.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    await act(async () => headCheckbox.click());
+    await act(async () => button('Save').click());
+    const setHeadToast = mockCtx.toasts.find(([text, tone]) => tone === 'bad' && text.includes('set head failed'))?.[0] ?? '';
+    expect(setHeadToast).toContain(': set head failed');
+    expect(setHeadToast).not.toContain('：');
+  } finally {
+    await act(async () => { setInterfaceLanguage('zh-CN'); });
+  }
 });
