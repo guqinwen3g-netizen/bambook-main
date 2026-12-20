@@ -410,7 +410,7 @@ async function xlsxText(read: (p: string) => Promise<string | undefined>, limit:
   return { text: parts.join('\n\n'), truncated, sheets: sheets.map(s => s.name) };
 }
 
-async function pptxText(read: (p: string) => Promise<string | undefined>): Promise<OfficeText> {
+async function pptxText(read: (p: string) => Promise<string | undefined>, limit: number): Promise<OfficeText> {
   const presentation=await read('ppt/presentation.xml');
   if(!presentation)throw new Error('Missing presentation');
   const targets=partTargets((await read('ppt/_rels/presentation.xml.rels'))??'','ppt');
@@ -421,6 +421,9 @@ async function pptxText(read: (p: string) => Promise<string | undefined>): Promi
     slides.push({ path: targets.get(attr(attrs, 'r:id') || ''), n: slideIndex });
   });
   const parts: string[] = [];
+  let used = 0;
+  const maxSlides = Math.min(slides.length, SLIDES_MAX);
+  let truncated = slides.length > SLIDES_MAX;
   for (const slide of slides.slice(0, SLIDES_MAX)) {
     if(!slide.path)throw new Error('Missing slide relationship');
     const xml = await read(slide.path);
@@ -432,9 +435,18 @@ async function pptxText(read: (p: string) => Promise<string | undefined>): Promi
       const joined = runs.join('');
       if (joined.trim()) paras.push(joined);
     }, false);
-    if (paras.length) parts.push(`## 第 ${slide.n} 页\n${paras.join('\n')}`);
+    if (paras.length) {
+      const block = `## 第 ${slide.n} 页\n${paras.join('\n')}`;
+      const sep = parts.length > 0 ? 2 : 0;
+      parts.push(block);
+      used += sep + block.length;
+      if (used >= limit && slide.n < maxSlides) {
+        truncated = true;
+        break;
+      }
+    }
   }
-  return { text: parts.join('\n\n'), truncated: slides.length > SLIDES_MAX, pages: slides.length };
+  return { text: parts.join('\n\n'), truncated, pages: slides.length };
 }
 
 /** 返回未截断的正文（由调用方统一按 limit 截取）；无法解析时给出原因。 */
@@ -464,7 +476,7 @@ export async function extractOfficeText(kind: OfficeKind, bytes: Uint8Array, lim
       return { text: docxText(xml), truncated: false };
     }
     if (kind === 'xlsx') return await xlsxText(read, limit);
-    return await pptxText(read);
+    return await pptxText(read, limit);
   } catch (error) {
     if (error instanceof OfficeLimit) return { text: '', truncated: false, unreadable: true, reason: error.message };
     return { text: '', truncated: false, unreadable: true, reason: 'Office 文档无法解析' };

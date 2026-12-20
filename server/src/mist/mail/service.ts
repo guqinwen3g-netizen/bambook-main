@@ -15,7 +15,7 @@ import { MIST_FILE_MAX_BYTES } from '../files';
 import { emailAddresses, emailSendEffectiveStatus, emailSendRecipients, type EmailAccount, type EmailAddress, type EmailDraftInput, type EmailFolderSync, type EmailMessage, type EmailMessageFolder, type EmailProblem, type EmailSend, type EmailSyncedMessage } from '../../shared/mistEmail';
 import type { MistState } from '../../shared/mistWorkspace';
 import { MistMailCredentials, PERMANENT_CREDENTIAL_CODES, TRANSIENT_CREDENTIAL_CODES, type MistMailSecret } from './credentials';
-import { classifySmtpError, cleanReply, composeMail, describeMailError, imapSmtpTransport, MAIL_FETCH_MAX_BYTES, smtpRejectedReplies, type MailConnectTarget, type MailFetched, type MailFolderInfo, type MailImapSession, type MailTransport } from './transport';
+import { classifySmtpError, cleanReply, composeMail, describeMailError, imapSmtpTransport, MAIL_FETCH_BATCH_BYTES, MAIL_FETCH_MAX_BYTES, smtpRejectedReplies, type MailConnectTarget, type MailFetched, type MailFolderInfo, type MailImapSession, type MailTransport } from './transport';
 
 /** 每次同步每个文件夹最多拉取的邮件数；剩余部分下次同步继续（按 UID 递增，不重复）。 */
 export const MAIL_SYNC_BATCH = 100;
@@ -746,6 +746,7 @@ export class MistMailService {
                 }
                 rows=[];let totalRawBytes=0;
                 for(const uid of batch){
+                  if(rows.length>0&&totalRawBytes>=MAIL_FETCH_BATCH_BYTES)break;
                   await assertCurrent();
                   if(!session){session=await openImap();await wait(session.open(target.remote));}
                   let single:MailFetched[];
@@ -780,7 +781,7 @@ export class MistMailService {
                     rows.push(item);
                     continue;
                   }
-                  if(totalRawBytes+item.raw.length>MAIL_FETCH_MAX_BYTES&&rows.length>0)break;
+                  if(totalRawBytes+item.raw.length>MAIL_FETCH_BATCH_BYTES&&rows.length>0)break;
                   totalRawBytes+=item.raw.length;
                   rows.push(item);
                 }

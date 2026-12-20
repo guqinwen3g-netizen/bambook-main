@@ -256,3 +256,43 @@ it('handles 20,000 unclosed "[" in custom numFmt formatCode in <100ms and caches
   expect(elapsed).toBeLessThan(100);
   expect(result.text).toBe('## 工作表：S\n46357\t2026-12-01\t46357\t46357');
 });
+
+it('stops reading later PPTX slides once accumulated text reaches limit (W163)', async () => {
+  const { extractOfficeText } = await import('./agentOfficeText');
+  // slide2.xml is intentionally absent from the archive; if pptxText kept iterating past slide 1 it would throw and return unreadable.
+  const deck = await zip({
+    'ppt/presentation.xml':
+      '<p:presentation><p:sldIdLst>' +
+      '<p:sldId id="1" r:id="r1"/>' +
+      '<p:sldId id="2" r:id="r2"/>' +
+      '<p:sldId id="3" r:id="r3"/>' +
+      '</p:sldIdLst></p:presentation>',
+    'ppt/_rels/presentation.xml.rels':
+      '<Relationships>' +
+      '<Relationship Id="r1" Target="slides/slide1.xml"/>' +
+      '<Relationship Id="r2" Target="slides/slide2.xml"/>' +
+      '<Relationship Id="r3" Target="slides/slide3.xml"/>' +
+      '</Relationships>',
+    'ppt/slides/slide1.xml': `<p:sld><a:p><a:r><a:t>${'甲'.repeat(240)}</a:t></a:r></a:p></p:sld>`,
+  });
+  const res = await extractOfficeText('pptx', deck, 200);
+  expect(res.unreadable).toBeUndefined();
+  expect(res.truncated).toBe(true);
+  expect(res.pages).toBe(3);
+  expect(res.text).toContain('## 第 1 页');
+
+  const extracted = await extractFileText({ name: 'deck.pptx', mimeType: '' }, deck, 200);
+  expect(extracted).toMatchObject({ kind: 'pptx', truncated: true, pages: 3 });
+  expect(extracted.text.length).toBeLessThanOrEqual(200);
+
+  // A single slide that fits exactly within limit must not be falsely flagged as truncated.
+  const exactSlide = await zip({
+    'ppt/presentation.xml': '<p:presentation><p:sldIdLst><p:sldId id="1" r:id="r1"/></p:sldIdLst></p:presentation>',
+    'ppt/_rels/presentation.xml.rels': '<Relationships><Relationship Id="r1" Target="slides/slide1.xml"/></Relationships>',
+    'ppt/slides/slide1.xml': `<p:sld><a:p><a:r><a:t>${'乙'.repeat(191)}</a:t></a:r></a:p></p:sld>`,
+  });
+  // "## 第 1 页\n" (9 chars) + 191 chars = 200 chars exactly.
+  const exactRes = await extractOfficeText('pptx', exactSlide, 200);
+  expect(exactRes.text.length).toBe(200);
+  expect(exactRes.truncated).toBe(false);
+});

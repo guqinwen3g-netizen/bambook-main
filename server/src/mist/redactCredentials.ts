@@ -3,20 +3,20 @@
  * 供助手问答、平台任务执行器与实时输出流共用，防止各处正则漂移导致凭据泄露。
  */
 export const CREDENTIAL_PATTERN_SOURCE =
-  '\\b(?:[Bb][Mm][Aa]1|[Bb][Mm][Cc]1|[Bb][Mm][Ss]1|[Bb][Mm][Tt]1)_[A-Za-z0-9_-]+|\\b[Bb][Ee][Aa][Rr][Ee][Rr]\\s+(?=[A-Za-z0-9._~+/=-]*[0-9._~+/=-])[A-Za-z0-9._~+/=-]{12,}|\\bsk-(?:proj-|ant-|live-|test-)?(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{8,}';
+  '(?<![A-Za-z0-9])(?:[Bb][Mm][Aa]1|[Bb][Mm][Cc]1|[Bb][Mm][Ss]1|[Bb][Mm][Tt]1)_[A-Za-z0-9_-]+|(?<![A-Za-z0-9])[Bb][Ee][Aa][Rr][Ee][Rr]\\s+(?=[A-Za-z0-9._~+/=-]*[0-9._~+/=-])[A-Za-z0-9._~+/=-]{12,}|(?<![A-Za-z0-9])sk-(?:proj-|ant-|live-|test-)?(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{8,}';
 
 /**
  * 面向用户/模型展示文本的令牌检测规则：在真实凭据之外，额外拦截内部附件续读游标（aft1. / aft1_）。
  * 不并入 CREDENTIAL_PATTERN_SOURCE，避免 platformTaskWorker 对 bambook_file_text 分页 nextCursor 误报拦截。
  */
 export const DISPLAY_TOKEN_PATTERN_SOURCE =
-  `${CREDENTIAL_PATTERN_SOURCE}|\\b[Aa][Ff][Tt]1[._][A-Za-z0-9_-]+`;
+  `${CREDENTIAL_PATTERN_SOURCE}|(?<![A-Za-z0-9])[Aa][Ff][Tt]1[._][A-Za-z0-9_-]+`;
 
 const CREDENTIAL_TEST_RE = new RegExp(CREDENTIAL_PATTERN_SOURCE);
 const CREDENTIAL_REPLACE_RE = new RegExp(CREDENTIAL_PATTERN_SOURCE, 'g');
 export const DISPLAY_TOKEN_RE = new RegExp(DISPLAY_TOKEN_PATTERN_SOURCE);
 const CREDENTIAL_TAIL_RE =
-  /(?:\b(?:[Bb](?:[Mm](?:[AaCcSsTt](?:1(?:_[A-Za-z0-9_-]*)?)?)?)?|[Bb](?:[Ee](?:[Aa](?:[Rr](?:[Ee](?:[Rr](?:\s+[A-Za-z0-9._~+/=-]*)?)?)?)?)?)?|s(?:k(?:-[A-Za-z0-9_-]*)?)?))$/;
+  /(?:(?<![A-Za-z0-9])(?:[Bb](?:[Mm](?:[AaCcSsTt](?:1(?:_[A-Za-z0-9_-]*)?)?)?)?|[Bb](?:[Ee](?:[Aa](?:[Rr](?:[Ee](?:[Rr](?:\s+[A-Za-z0-9._~+/=-]*)?)?)?)?)?)?|s(?:k(?:-[A-Za-z0-9_-]*)?)?))$/;
 
 export function containsCredential(text: string): boolean {
   if (!text) return false;
@@ -80,24 +80,34 @@ export function credentialTailHoldLength(text: string): number {
 /** Streaming delta filter that holds back partial credential prefixes and redacts complete tokens. */
 export function createCredentialDeltaFilter(onDelta: (chunk: string) => void) {
   let pending = '';
+  let prevIsAlnum = false;
   return {
     push(chunk: string) {
       if (!chunk) return;
       const buf = pending + chunk;
       pending = '';
-      const hold = credentialTailHoldLength(buf);
+      const prefix = prevIsAlnum ? '0' : '';
+      const hold = Math.min(buf.length, credentialTailHoldLength(prefix + buf));
       const ready = hold > 0 ? buf.slice(0, buf.length - hold) : buf;
       pending = hold > 0 ? buf.slice(buf.length - hold) : '';
-      if (ready) onDelta(redactCredentials(ready));
+      if (ready) {
+        const safeOut = redactCredentials(prefix + ready).slice(prefix.length);
+        prevIsAlnum = safeOut.length > 0 ? /[A-Za-z0-9]/.test(safeOut[safeOut.length - 1]) : false;
+        onDelta(safeOut);
+      }
     },
     flush() {
       if (!pending) return;
       const tail = pending;
       pending = '';
-      onDelta(redactCredentials(tail));
+      const prefix = prevIsAlnum ? '0' : '';
+      const safeOut = redactCredentials(prefix + tail).slice(prefix.length);
+      prevIsAlnum = safeOut.length > 0 ? /[A-Za-z0-9]/.test(safeOut[safeOut.length - 1]) : false;
+      onDelta(safeOut);
     },
     reset() {
       pending = '';
+      prevIsAlnum = false;
     },
   };
 }

@@ -182,4 +182,68 @@ describe('redactCredentials (P1-6)', () => {
     // 5. Using redactCredentialsDeep directly in Array.prototype.map must ignore index/array args.
     expect(['bms1_map_a', 'bms1_map_b'].map(redactCredentialsDeep)).toEqual(['<redacted>', '<redacted>']);
   });
+
+  it('W163 redacts underscore-adjacent credentials and display tokens while sparing alphanumeric-adjacent and benign IDs', () => {
+    const underscoreCases: Array<{ input: string; expected: string }> = [
+      { input: 'COMP_bma1_fake_token_001', expected: 'COMP_<redacted>' },
+      { input: 'env_bms1_fake_session_002', expected: 'env_<redacted>' },
+      { input: 'VAR_bmc1_fake_cred_003', expected: 'VAR_<redacted>' },
+      { input: 'TMP_bmt1_fake_task_004', expected: 'TMP_<redacted>' },
+      { input: 'KEY_sk-proj-fakeAlphaNum99', expected: 'KEY_<redacted>' },
+      { input: 'AUTH_Bearer fake.jwt_token+12/34==', expected: 'AUTH_<redacted>' },
+    ];
+    for (const { input, expected } of underscoreCases) {
+      expect(containsCredential(input), input).toBe(true);
+      expect(containsDisplayToken(input), input).toBe(true);
+      expect(redactCredentials(input), input).toBe(expected);
+      expect(redactCredentialsDeep({ [input]: input }), input).toEqual({ [expected]: expected });
+    }
+
+    // Display-only aft1 cursors adjacent to underscore are flagged for display without affecting redactCredentials.
+    for (const cursor of ['prefix_aft1.fakeCursor123', 'prefix_AFT1_fakeCursor456']) {
+      expect(containsDisplayToken(cursor), cursor).toBe(true);
+      expect(containsCredential(cursor), cursor).toBe(false);
+      expect(redactCredentials(cursor), cursor).toBe(cursor);
+    }
+
+    // Negative cases: alphanumeric-adjacent prefixes and ordinary identifiers must not match.
+    const benign = [
+      'foo1bma1_fake_token_001',
+      'bar2bms1_fake_session_002',
+      'baz9sk-proj-fakeAlphaNum99',
+      'abc0Bearer fake.jwt_token+12==',
+      'foo1aft1.fakeCursor123',
+      'task-12345678',
+      'disk-abc123456',
+      'risk-abcdefgh',
+    ];
+    for (const text of benign) {
+      expect(containsCredential(text), text).toBe(false);
+      expect(containsDisplayToken(text), text).toBe(false);
+      expect(redactCredentials(text), text).toBe(text);
+    }
+
+    expect(credentialTailHoldLength('COMP_bma1_fa')).toBe(7);
+    expect(credentialTailHoldLength('env_bms1')).toBe(4);
+    expect(credentialTailHoldLength('KEY_sk-pr')).toBe(5);
+    expect(credentialTailHoldLength('foo1bma1_fa')).toBe(0);
+    expect(credentialTailHoldLength('disk-abc123456')).toBe(0);
+
+    // Streaming split across chunk sizes 1, 2, 3 must redact underscore-adjacent tokens without leaking fragments.
+    const streamSource =
+      'COMP_bma1_fake_001 | env_bms1_fake_002 | KEY_sk-proj-fakeAbc99 | AUTH_Bearer fake.jwt_123456== | foo1bma1_not_a_token | task-12345678 | disk-abc123456 | tail_bms1_fake_003';
+    const expectedStream =
+      'COMP_<redacted> | env_<redacted> | KEY_<redacted> | AUTH_<redacted> | foo1bma1_not_a_token | task-12345678 | disk-abc123456 | tail_<redacted>';
+    for (const step of [1, 2, 3]) {
+      const emitted: string[] = [];
+      const filter = createCredentialDeltaFilter(chunk => emitted.push(chunk));
+      for (let i = 0; i < streamSource.length; i += step) {
+        filter.push(streamSource.slice(i, i + step));
+      }
+      filter.flush();
+      const joined = emitted.join('');
+      expect(joined, `step=${step}`).toBe(expectedStream);
+      expect(joined, `step=${step}`).not.toMatch(/bma1_fake|bms1_fake|sk-proj-fake|fake\.jwt/);
+    }
+  });
 });

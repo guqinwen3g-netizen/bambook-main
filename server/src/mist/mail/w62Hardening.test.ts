@@ -15,7 +15,7 @@ import { MistMailReceiver } from './receiverWorker';
 import { dueReceiving, RECEIVING_FIELD, RECEIVING_HASH, RECEIVING_PREFIX } from './receiverRegistry';
 import { dueMailState, MAIL_STATE_FIELD, MAIL_STATE_HASH, MAIL_STATE_PREFIX } from './stateQueue';
 import { observeMailState } from './stateProtocol';
-import type { MailTransport } from './transport';
+import { MAIL_FETCH_BATCH_BYTES, type MailTransport } from './transport';
 
 const PUBLIC_IP = async () => ['93.184.216.34'];
 const TEST_ENV = { NODE_ENV: 'test', MIST_MAIL_ALLOW_PUBLIC_HOSTS: '1' };
@@ -895,5 +895,86 @@ describe('Wave 62-C2 mail hardening regressions', () => {
     }));
     expect(JSON.stringify(errSpy.mock.calls)).not.toContain('/secret/local/path');
     expect(JSON.stringify(errSpy.mock.calls)).not.toContain('token.key');
+  });
+
+  it('W163: per-UID fallback stops at MAIL_FETCH_BATCH_BYTES (24MiB) before fetching extra UIDs while still allowing a single >24MiB <=64MiB message', async () => {
+    const MiB = 1024 * 1024;
+    expect(MAIL_FETCH_BATCH_BYTES).toBe(24 * MiB);
+
+    const makeSizedRaw = (subject: string, id: string, targetBytes: number): Buffer => {
+      const head = minimalRaw(subject, id);
+      if (head.length >= targetBytes) return head;
+      return Buffer.concat([head, Buffer.alloc(targetBytes - head.length, 0x20)]);
+    };
+
+    const runScenario = async (uids: number[], payloads: Record<number, Buffer>) => {
+      const fetchCalls: number[][] = [];
+      const transport: MailTransport = {
+        imap: async () => ({
+          folders: async () => [{ path: 'INBOX', attribs: [] }],
+          open: async () => ({ uidValidity: 21, uidNext: uids[uids.length - 1] + 1 }),
+          uidsAfter: async () => uids,
+          fetch: async (ids: number[]) => {
+            fetchCalls.push([...ids]);
+            if (ids.length > 1) {
+              throw Object.assign(new Error('Raw fetch budget exceeded'), { code: 'MAIL_MESSAGE_TOO_LARGE' });
+            }
+            const uid = ids[0];
+            return [{ uid, seen: false, starred: false, raw: payloads[uid] }];
+          },
+          hasMessageId: async () => false,
+          append: async () => undefined,
+          close: async () => undefined,
+        }),
+        smtpVerify: async () => undefined,
+        smtpSend: async (_c, _s, _i, e) => ({ response: '250 OK', accepted: e.to, rejected: [] }),
+      };
+      const f = await makeFixture(transport);
+      dirs.push(f.directory);
+      const synced = await f.service.sync(f.actor, f.wsId, f.accountId);
+      const account = synced.workspace!.state.email.accounts.find(a => a.id === f.accountId)!;
+      return {
+        fetchCalls,
+        lastUid: account.folders?.find(x => x.remote === 'INBOX')?.lastUid,
+        remaining: synced.sync.remaining,
+        subjects: synced.workspace!.state.email.messages.map(m => m.subject),
+      };
+    };
+
+    // Case 1: 10MiB + 14MiB hits 24MiB exactly -> uid 3 must NOT be fetched at all.
+    const exact = await runScenario([1, 2, 3], {
+      1: makeSizedRaw('Msg 1', 'w163-1', 10 * MiB),
+      2: makeSizedRaw('Msg 2', 'w163-2', 14 * MiB),
+      3: makeSizedRaw('Msg 3', 'w163-3', 1024),
+    });
+    expect(exact.fetchCalls).toEqual([[1, 2, 3], [1], [2]]);
+    expect(exact.lastUid).toBe(2);
+    expect(exact.remaining).toBe(1);
+    expect(exact.subjects).toContain('Msg 1');
+    expect(exact.subjects).toContain('Msg 2');
+    expect(exact.subjects).not.toContain('Msg 3');
+
+    // Case 2: 15MiB + 10MiB exceeds 24MiB -> uid 2 is dropped and uid 3 must NOT be fetched.
+    const overflow = await runScenario([1, 2, 3], {
+      1: makeSizedRaw('Keep 1', 'w163-o1', 15 * MiB),
+      2: makeSizedRaw('Defer 2', 'w163-o2', 10 * MiB),
+      3: makeSizedRaw('Untouched 3', 'w163-o3', 1024),
+    });
+    expect(overflow.fetchCalls).toEqual([[1, 2, 3], [1], [2]]);
+    expect(overflow.lastUid).toBe(1);
+    expect(overflow.remaining).toBe(2);
+    expect(overflow.subjects).toContain('Keep 1');
+    expect(overflow.subjects).not.toContain('Defer 2');
+
+    // Case 3: First message is 26MiB (>24MiB, <=64MiB) -> still allowed, and uid 2 must NOT be fetched.
+    const singleLarge = await runScenario([1, 2], {
+      1: makeSizedRaw('Large 26M', 'w163-l1', 26 * MiB),
+      2: makeSizedRaw('Next Small', 'w163-l2', 1024),
+    });
+    expect(singleLarge.fetchCalls).toEqual([[1, 2], [1]]);
+    expect(singleLarge.lastUid).toBe(1);
+    expect(singleLarge.remaining).toBe(1);
+    expect(singleLarge.subjects).toContain('Large 26M');
+    expect(singleLarge.subjects).not.toContain('Next Small');
   });
 });
