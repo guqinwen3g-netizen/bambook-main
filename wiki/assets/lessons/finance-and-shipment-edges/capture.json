@@ -81,7 +81,7 @@
       "image": "09.webp",
       "target": {
         "x": 392,
-        "y": 165,
+        "y": 643,
         "width": 86,
         "height": 42
       }
@@ -90,7 +90,7 @@
       "image": "10.webp",
       "target": {
         "x": 1240,
-        "y": 626,
+        "y": 770,
         "width": 49,
         "height": 32
       }
@@ -118,7 +118,7 @@
       "image": "13.webp",
       "target": {
         "x": 364,
-        "y": 172,
+        "y": 94,
         "width": 58,
         "height": 42
       }
@@ -127,7 +127,7 @@
       "image": "14.webp",
       "target": {
         "x": 742,
-        "y": 520,
+        "y": 479,
         "width": 103,
         "height": 32
       }
@@ -136,7 +136,7 @@
       "image": "15.webp",
       "target": {
         "x": 280,
-        "y": 665,
+        "y": 626,
         "width": 760,
         "height": 64
       }
@@ -376,28 +376,28 @@
   ],
   "result": "result.webp",
   "provenance": {
-    "softwareCommit": "d22aefb97aa7841fbaf836e54e53dd93bae0a8d3",
-    "capturedAt": "2026-12-20T04:56:25.362Z",
+    "softwareCommit": "8a4825c05b7b62d9091bc6d7550ae50a8e42799d",
+    "capturedAt": "2026-12-20T10:59:29.308Z",
     "fixtures": {
       "payableFx": {
-        "settleGId": "97640c0a-86c1-49bf-9bc5-b4fd81bb1545",
+        "settleGId": "33d4bb3d-b712-4717-b2aa-f3fe96729384",
         "settleGCode": "ST-2612-001",
-        "settleFId": "2bd9c1f9-3176-41d4-9b4c-63235c1f2948",
+        "settleFId": "893cca51-a6bb-4f77-af52-e3b4945107f3",
         "settleFCode": "ST-2612-002",
-        "billGId": "a2be4fca-9996-4e07-bd2b-7bfe05abe63f",
+        "billGId": "158ed3de-5635-4674-9555-fb113a875ffe",
         "billGCode": "AP-2612-002",
-        "payGId": "41266b34-ee19-42ca-ad02-387742e81538",
+        "payGId": "9195ddea-6ea4-4f7c-ab3f-dbacf0beece1",
         "payGCode": "PAY-261220-03",
-        "reqGId": "e97d4763-2289-4a67-a9da-c8332935cf63",
-        "forwarderId": "38c30efa-2a8f-4755-bdb4-5d646b8ba7c9"
+        "reqGId": "930ce8aa-9c80-4f5b-9c91-cc02cdb7c769",
+        "forwarderId": "fbdd34e4-c877-4346-b6b2-469113f463ca"
       },
       "shipFx": {
         "orderId": "SO-G-2026-018",
         "orderCode": "SO-G-2026-018",
-        "shipmentId": "3c09136a-9f29-4937-b20b-2ef875364391",
+        "shipmentId": "47ceba09-ad25-4933-aa28-14fc7e00b79d",
         "shipmentCode": "SHP-2612-002",
-        "ciDocId": "7f4a69d1-ad9b-4387-b67d-67e36a0b91ed",
-        "plDocId": "4b6bbbd4-ad0f-4e4d-9f3d-a7431f629c6e",
+        "ciDocId": "4ae00405-5d51-45a1-918f-c5f59857e4a8",
+        "plDocId": "f3f4a9b1-f6e9-4225-968c-8f6c3c788f92",
         "ciNumber": "CI-2026-0418B",
         "plNumber": "PL-2026-0418B"
       },

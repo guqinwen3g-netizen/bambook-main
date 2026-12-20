@@ -46,7 +46,6 @@ const VIEWPORT = { width: 1440, height: 900 };
 const FORWARDER_NAME = '东海国际货代';
 const EXPENSE_AMOUNT = '1860.00';
 const EXPENSE_REF = 'DH-2612-008';
-const EXPENSE_INVOICE_NO = '310026480091';
 const EXPENSE_DUE = '2027-01-31';
 const EXPENSE_NOTE = '起运港港杂与报关代垫';
 const DUP_EXPENSE_REF = 'BK-2612-009';
@@ -396,7 +395,19 @@ async function shot(page, file) {
 
 async function runStep(page, out, frames, index, label, locatorFn, actFn, options = {}) {
   const target = (await locatorFn(page)).first();
-  await waitForHitTarget(target);
+  if (options.scrollTop) {
+    await target.waitFor({ state: 'visible', timeout: 15000 });
+    await page.evaluate(() => {
+      window.scrollTo(0, 0);
+      document.querySelectorAll('main, .mist-main, .mist-content, .mist-scroll').forEach(el => { el.scrollTop = 0; });
+    });
+    await page.waitForTimeout(240);
+  } else if (options.noScroll) {
+    await target.waitFor({ state: 'visible', timeout: 15000 });
+    await page.waitForTimeout(180);
+  } else {
+    await waitForHitTarget(target);
+  }
   await page.mouse.move(0, 0);
   await waitToastGone(page);
   await page.waitForTimeout(220);
@@ -840,6 +851,7 @@ async function main() {
       '核对冲回后流水恢复待核销并切换至「付款凭证」页签',
       p => p.getByRole('tab', { name: /付款凭证/ }),
       t => t.click(),
+      { scrollTop: true },
     );
     await S(
       '在付款凭证表中点击 PAY-261220-01 的「冲回」',
@@ -859,8 +871,14 @@ async function main() {
     );
     await S(
       '核对已冲回标记与反向凭证并切至「应付待办」',
-      p => p.getByRole('tab', { name: '应付待办' }),
+      async p => {
+        const revRow = p.getByRole('row', { name: /PAY-261220-04/ }).first();
+        if (await revRow.count()) await revRow.scrollIntoViewIfNeeded().catch(() => {});
+        await p.waitForTimeout(200);
+        return p.getByRole('tab', { name: '应付待办' });
+      },
       t => t.click(),
+      { noScroll: true },
     );
 
     // 校验收汇核销冲正与付款凭证冲回落库事实
@@ -1028,8 +1046,6 @@ async function main() {
           const opt = await sup.first().locator('option').filter({ hasText: FORWARDER_NAME }).getAttribute('value').catch(() => null);
           if (opt) await sup.first().selectOption(opt);
         }
-        const inv = dlg.locator('input[aria-label*="发票"], input[aria-label*="票号"]');
-        if (await inv.count()) await setInputValue(inv.first(), EXPENSE_INVOICE_NO);
         await t.fill(EXPENSE_DUE);
         await dlg.getByRole('button', { name: '转应付', exact: true }).click();
       },
@@ -1057,7 +1073,8 @@ async function main() {
       }, '登记重复银行手续费');
       const wsDup = await readWorkspaceDetail(page);
       dupExpenseCode = dupRes.receipt.result.code || (wsDup.state.orderCosts?.expenses || []).find(e => e.ref === DUP_EXPENSE_REF)?.code || '';
-      await page.goto(`${BASE}/?view=reports&section=actual`, { waitUntil: 'domcontentloaded' });
+      await page.goto(`${BASE}/?view=reports&section=actual`, { waitUntil: 'load' });
+      await page.waitForTimeout(700);
       await waitAppReady(page);
     }
     await S(
