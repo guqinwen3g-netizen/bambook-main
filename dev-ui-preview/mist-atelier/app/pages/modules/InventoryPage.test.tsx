@@ -992,4 +992,115 @@ it('W139: captures opened expectedRevision for transfer, transfer.receive, shipm
     { type: 'fulfillment.inventory.quarantine.recovery', payload: { returnId: qRet, amount: 4, reason: '确认追偿' } },
     { expectedRevision: 6 },
   );
+
+  // 6) shipment.unlink & shipment.correct capture opened revision across background bump
+  const s6 = store.state!;
+  store.state = {
+    ...s6,
+    productions: [...s6.productions, { id: 'p-ul', sourcePurchaseId: 'po-ul', orderId: 'og', lineId: 'lg' } as any],
+    fulfillment: {
+      ...s6.fulfillment,
+      shipments: [
+        ...s6.fulfillment.shipments,
+        { id: 'sh-open', code: 'SHP-OPEN', state: 'preparing', lines: [{ orderId: 'og', lineId: 'lg', productionId: 'p-ul', quantity: 10 }] } as any,
+        { id: 'sh-dep', code: 'SHP-DEP', state: 'departed', lines: [{ orderId: 'og', lineId: 'lg', productionId: 'p-ul', quantity: 10 }] } as any,
+      ],
+      stock: [...s6.fulfillment.stock, stock('stk-ul', { purchaseId: 'po-ul', available: 0 })],
+      stockMovements: [
+        ...s6.fulfillment.stockMovements,
+        movement('mv-ul', 'stk-ul', 'issue', 10, { shipmentLink: { shipmentId: 'sh-open', productionId: 'p-ul', evidence: '原依据', actor: '经办人', at: '2026-10-12' } }),
+        movement('mv-cor', 'stk-ul', 'issue', 10, { shipmentLink: { shipmentId: 'sh-dep', productionId: 'p-ul', evidence: '原依据', actor: '经办人', at: '2026-10-12' } }),
+      ],
+    },
+  };
+  store.workspace = { id: 'ws-inv', revision: 7 };
+  render('stk-ul');
+  await click(getByRole(host, 'button', { name: '解除' }));
+  const ulDlg = getByRole(document.body, 'dialog', { name: '解除出运关联' });
+  typeInto(getByRole(ulDlg, 'textbox', { name: '解除原因' }) as HTMLTextAreaElement, '绑定错单');
+  store.workspace = { id: 'ws-inv', revision: 16 };
+  render('stk-ul');
+  await click(getByRole(ulDlg, 'button', { name: '确认解除' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    { type: 'fulfillment.inventory.shipment.unlink', payload: { issueId: 'mv-ul', reason: '绑定错单' } },
+    { expectedRevision: 7 },
+  );
+
+  store.workspace = { id: 'ws-inv', revision: 8 };
+  render('stk-ul');
+  await click(getByRole(host, 'button', { name: '更正' }));
+  const corDlg = getByRole(document.body, 'dialog', { name: '更正已离港关联' });
+  typeInto(getByRole(corDlg, 'textbox', { name: '更正原因' }) as HTMLTextAreaElement, '核实柜号');
+  typeInto(getByRole(corDlg, 'textbox', { name: '核对依据' }) as HTMLTextAreaElement, '复核提单');
+  store.workspace = { id: 'ws-inv', revision: 17 };
+  render('stk-ul');
+  await click(getByRole(corDlg, 'button', { name: '确认更正' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    { type: 'fulfillment.inventory.shipment.correct', payload: { issueId: 'mv-cor', shipmentId: 'sh-dep', reason: '核实柜号', evidence: '复核提单' } },
+    { expectedRevision: 8 },
+  );
+
+  // 7) claimInventory.receive captures opened revision across background bump
+  const s7 = store.state!;
+  store.state = {
+    ...s7,
+    platform: {
+      ...s7.platform,
+      claims: [...s7.platform.claims, { id: 'cl-lock', code: 'CL-LOCK', orderId: 'og', customerId: 'c', problem: '瑕疵', state: 'Open', dispositions: [], fileIds: [], createdAt: '' } as any],
+      claimGoods: [...s7.platform.claimGoods, { id: 'cg-lock', claimId: 'cl-lock', returnReceiptId: 'rr-lock', quantity: 5, receivedQuantity: 0, unit: '件', source: { style: 'TR-1', quantity: 5, unit: '件' } } as any],
+    },
+    fulfillment: {
+      ...s7.fulfillment,
+      warehouses: s7.fulfillment.warehouses.some(w => w.id === 'wh' && w.active)
+        ? s7.fulfillment.warehouses
+        : [...s7.fulfillment.warehouses, { id: 'wh', code: 'WH-1', name: '松江仓', address: '上海', active: true }],
+      returnReceipts: [...s7.fulfillment.returnReceipts, { id: 'rr-lock', code: 'RR-LOCK', claimId: 'cl-lock', warehouseId: 'wh' } as any],
+    },
+  };
+  store.workspace = { id: 'ws-inv', revision: 9 };
+  act(() => root.render(
+    <MistRoot>
+      <ToastProvider>
+        <Nav.Provider value={{ route: { view: 'inventory', section: 'claim:cl-lock' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+          <InventoryPage />
+        </Nav.Provider>
+      </ToastProvider>
+    </MistRoot>,
+  ));
+  choose(getByRole(host, 'combobox', { name: '退货条目' }) as HTMLSelectElement, 'cg-lock');
+  await click(getByRole(host, 'button', { name: '登记收货' }));
+  typeInto(getByRole(host, 'spinbutton', { name: '本次实收数量（件）' }) as HTMLInputElement, '3');
+  typeInto(getByRole(host, 'textbox', { name: '库位' }) as HTMLInputElement, 'R-1');
+  typeInto(getByRole(host, 'textbox', { name: '退货批号' }) as HTMLInputElement, 'B-LOCK');
+  choose(getByRole(host, 'combobox', { name: '货权' }) as HTMLSelectElement, 'Owned');
+  await click(getByRole(host, 'button', { name: '下一步' }));
+  typeInto(getByRole(host, 'textbox', { name: '货权依据' }) as HTMLTextAreaElement, '售后协议');
+  typeInto(getByRole(host, 'textbox', { name: '收货依据' }) as HTMLTextAreaElement, '签收单');
+  store.workspace = { id: 'ws-inv', revision: 19 };
+  act(() => root.render(
+    <MistRoot>
+      <ToastProvider>
+        <Nav.Provider value={{ route: { view: 'inventory', section: 'claim:cl-lock' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+          <InventoryPage />
+        </Nav.Provider>
+      </ToastProvider>
+    </MistRoot>,
+  ));
+  await click(getByRole(host, 'button', { name: '下一步' }));
+  await click(getByRole(host, 'button', { name: '确认保存' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'fulfillment.claimInventory.receive', payload: expect.objectContaining({ goodsId: 'cg-lock', quantity: 3 }) }),
+    { expectedRevision: 9 },
+  );
+
+  // 8) legacy mock without revision stays compatible for shipment.unlink
+  store.workspace = { id: 'ws-inv' } as any;
+  render('stk-ul');
+  await click(getByRole(host, 'button', { name: '解除' }));
+  const legUlDlg = getByRole(document.body, 'dialog', { name: '解除出运关联' });
+  typeInto(getByRole(legUlDlg, 'textbox', { name: '解除原因' }) as HTMLTextAreaElement, '旧mock兼容');
+  await click(getByRole(legUlDlg, 'button', { name: '确认解除' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    { type: 'fulfillment.inventory.shipment.unlink', payload: { issueId: 'mv-ul', reason: '旧mock兼容' } },
+  );
 });

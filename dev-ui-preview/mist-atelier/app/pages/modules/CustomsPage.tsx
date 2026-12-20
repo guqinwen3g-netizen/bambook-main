@@ -122,8 +122,6 @@ export function CustomsPage() {
   const curUserId = session.user?.id ?? '';
   const curSessionKey = session.sessionKey ?? '';
   const scopeKey = `${curSessionKey || curUserId}\0${curWorkspaceId}`;
-  const dialogRevisionRef = React.useRef<number | undefined>(undefined);
-  const lcLinkRevisionRef = React.useRef<number | undefined>(undefined);
   const activeDialogRevisionRef = React.useRef<number | undefined>(undefined);
   const prevScopeRef = React.useRef({ workspaceId: curWorkspaceId, userId: curUserId, sessionKey: curSessionKey });
   React.useEffect(() => {
@@ -140,8 +138,6 @@ export function CustomsPage() {
       prev.sessionKey === curSessionKey;
     prevScopeRef.current = { workspaceId: curWorkspaceId, userId: curUserId, sessionKey: curSessionKey };
     if (isColdHydrate) return;
-    dialogRevisionRef.current = undefined;
-    lcLinkRevisionRef.current = undefined;
     setTab('declarations');
     setDomainChoice(null);
     setStatusFilter('all');
@@ -154,7 +150,7 @@ export function CustomsPage() {
     setLcLinkDialog(null);
   }, [curWorkspaceId, curUserId, curSessionKey]);
   const f = state?.fulfillment, day = today(), locked = saving || !!pending;
-  const liveCustoms=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision,loading});liveCustoms.current={state,workspaceId:workspace?.id,revision:workspace?.revision,loading};
+  const liveCustoms=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision,loading,scopeKey});liveCustoms.current={state,workspaceId:workspace?.id,revision:workspace?.revision,loading,scopeKey};
   const wrapDialogSpec = (spec: ModuleEditorSpec, openedRevision: number | undefined): ModuleEditorSpec => ({
     ...spec,
     submit: values => {
@@ -169,34 +165,30 @@ export function CustomsPage() {
   });
   const openDialog = (spec: ModuleEditorSpec) => {
     const openedRevision = validRevision(liveCustoms.current.revision);
-    dialogRevisionRef.current = openedRevision;
     setDialog(wrapDialogSpec(spec, openedRevision));
   };
   const closeDialog = () => {
-    dialogRevisionRef.current = undefined;
     setDialog(null);
   };
   const openLcLinkDialog = (spec: ModuleEditorSpec) => {
     const openedRevision = validRevision(liveCustoms.current.revision);
-    lcLinkRevisionRef.current = openedRevision;
     setLcLinkDialog(wrapDialogSpec(spec, openedRevision));
   };
   const closeLcLinkDialog = () => {
-    lcLinkRevisionRef.current = undefined;
     setLcLinkDialog(null);
   };
   const scopedRunner=(source?:FulfillmentCustoms)=>{
-    const sourceWorkspaceId=workspace?.id,basis=source&&state?customsActionBasis(state,source):'';
+    const sourceWorkspaceId=workspace?.id,sourceScopeKey=scopeKey,basis=source&&state?customsActionBasis(state,source):'';
     return(...args:Parameters<MistWorkspaceContext['run']>)=>{
       const [command,options]=args;
       const checked=liveCustoms.current;
       if(!checked.state||!checked.workspaceId||checked.loading)throw new Error('报关资料未读取，请重新打开后核对');
       const liveRevision=validRevision(checked.revision);
       const isCustomsRecordCommand=command.type.startsWith('fulfillment.customs.')&&!command.type.startsWith('fulfillment.customs.classify.');
-      const capturedRevision=isCustomsRecordCommand?undefined:validRevision(activeDialogRevisionRef.current);
+      const capturedRevision=(source&&isCustomsRecordCommand)?undefined:validRevision(activeDialogRevisionRef.current);
       const expectedRevision=validRevision(options?.expectedRevision)??capturedRevision??liveRevision;
       if(source&&expectedRevision===undefined)throw new Error('报关资料未读取，请重新打开后核对');
-      if(checked.workspaceId!==sourceWorkspaceId)throw new Error('报关资料或来源已更新，请重新打开后核对');
+      if(checked.workspaceId!==sourceWorkspaceId||checked.scopeKey!==sourceScopeKey)throw new Error('报关资料或来源已更新，请重新打开后核对');
       if(source&&isCustomsRecordCommand){
         const current=checked.state.fulfillment.customs.find(c=>c.id===source.id);
         if(!current||customsActionBasis(checked.state,current)!==basis)throw new Error('报关资料或来源已更新，请重新打开后核对');

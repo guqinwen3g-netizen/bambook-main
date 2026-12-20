@@ -929,7 +929,7 @@ it('W85-Fix-C: keeps mixed/empty untagged shipments export-scoped, handles missi
   render();
   expect(queryByRole(document.body, 'dialog', { name: '建立报关记录' })).toBeNull();
   expect(store.run).not.toHaveBeenCalled();
-  // Also confirm createSpec binds expectedRevision via scopedRunner
+  // createSpec locks the opened expectedRevision so concurrent shipment/customs updates cannot bypass optimistic locking.
   await click(getByRole(host, 'button', { name: '为 PENDING-WS 建立报关记录' }));
   const dialog2 = getByRole(document.body, 'dialog', { name: '建立报关记录' });
   store.workspace = { id: 'ws-3', revision: 4 };
@@ -937,7 +937,7 @@ it('W85-Fix-C: keeps mixed/empty untagged shipments export-scoped, handles missi
   await click(getByRole(dialog2, 'button', { name: '建立记录' }));
   expect(store.run).toHaveBeenCalledWith(
     { type: 'fulfillment.customs.save', payload: expect.objectContaining({ shipmentId: 'pending-ws', status: 'draft' }) },
-    { expectedRevision: 4 },
+    { expectedRevision: 1 },
   );
 });
 
@@ -1557,6 +1557,48 @@ it('W139: captures opened expectedRevision for rebate, lc, and hs dialogs, prese
     expect(store.run).toHaveBeenLastCalledWith(
       expect.objectContaining({ type: 'rebate.rate.save', payload: expect.objectContaining({ hsCode: '62029400' }) }),
     );
+
+    // 6) openLcLinkDialog (lc.receipt.link) captures opened revision across background bump and keeps it on failure
+    store.state!.letterOfCredits = [{
+      id: 'lc-link-lock', code: 'LC-LINK-LOCK', lcNo: 'LC-LINK-LOCK', customerId: 'c', customer: 'Cedar', orderIds: ['o'],
+      issuingBank: 'HSBC', advisingBank: 'BOC', confirmed: false, availableBy: 'sight', usanceDays: 0,
+      currency: 'USD', amount: 100, tolerancePct: 0, issueDate: '2026-09-01', latestShipmentDate: '2099-01-31',
+      expiryDate: '2099-02-21', expiryPlace: '上海', presentationDays: 21, partialShipment: true, transhipment: false,
+      documentsRequired: 'CI', note: '', fileIds: [], amendments: [],
+      presentations: [{
+        id: 'p-link-1', no: 1, shipmentId: 's', shipmentCode: 'S-1', shipmentDate: '2026-10-10',
+        presentedAt: '2026-10-12', deadline: '2026-10-31', amount: 100, honouredAmount: 100, documents: 'CI',
+        autoDiscrepancies: [], discrepancies: '', result: 'honoured', history: [], createdAt: '2026-10-12T01:00:00Z', actor: '单证',
+      }],
+      createdAt: '2026-09-02T01:00:00Z', actor: '单证',
+    }];
+    store.state!.receipts.push({
+      id: 'rc-link-lock', code: 'RC-LINK-LOCK', date: '2026-10-15', payer: 'Cedar', currency: 'USD',
+      amount: 100, remaining: 100, ref: 'REF-LINK', note: '',
+    } as any);
+    store.workspace = { id: 'workspace', revision: 7 };
+    render(undefined, 'lc');
+    await click(getByRole(getByRole(host, 'table', { name: '信用证台账' }), 'row', { name: /LC-LINK-LOCK/ }));
+    const lcDetail = host.querySelector('[data-lc-detail="lc-link-lock"]') as HTMLElement;
+    await click(getByRole(lcDetail, 'button', { name: '关联到账' }));
+    const lcLinkDlg = getByRole(document.body, 'dialog', { name: /关联到账/ });
+    choose(getByRole(lcLinkDlg, 'combobox', { name: '到账流水' }) as HTMLSelectElement, 'rc-link-lock');
+    store.workspace = { id: 'workspace', revision: 15 };
+    render(undefined, 'lc');
+    store.run.mockRejectedValueOnce(new Error('版本冲突'));
+    await click(getByRole(lcLinkDlg, 'button', { name: '关联' }));
+    expect(store.run).toHaveBeenLastCalledWith(
+      { type: 'lc.receipt.link', payload: { id: 'lc-link-lock', presentationId: 'p-link-1', receiptId: 'rc-link-lock' } },
+      { expectedRevision: 7 },
+    );
+    expect(queryByRole(document.body, 'dialog', { name: /关联到账/ })).toBeTruthy();
+    store.run.mockResolvedValueOnce({ result: {} });
+    await click(getByRole(lcLinkDlg, 'button', { name: '关联' }));
+    expect(store.run).toHaveBeenLastCalledWith(
+      { type: 'lc.receipt.link', payload: { id: 'lc-link-lock', presentationId: 'p-link-1', receiptId: 'rc-link-lock' } },
+      { expectedRevision: 7 },
+    );
+    expect(queryByRole(document.body, 'dialog', { name: /关联到账/ })).toBeNull();
   } finally {
     session.userId = prevUser;
     session.sessionKey = prevSession;
