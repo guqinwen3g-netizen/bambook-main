@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getByRole, queryByRole } from '@testing-library/dom';
 import { MistRoot, ToastProvider } from '../../../components/mist';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../services/interfaceLanguage';
 import { createMistState } from '../../../server/src/shared/mistWorkspace';
 
 const state = vi.hoisted(() => ({
@@ -92,6 +93,7 @@ vi.mock('./pageRegistry', async () => {
       settings: () => <div data-testid="page-settings">设置</div>,
       account: () => <div data-testid="page-account">我的账号</div>,
       orders: () => <div data-testid="page-orders">订单列表</div>,
+      mes: () => <div data-testid="page-mes">历史加工记录</div>,
     }),
   };
 });
@@ -148,12 +150,12 @@ function makeSession(patch: Record<string, unknown> = {}) {
   };
 }
 
-async function renderApp() {
+async function renderApp(locale: 'zh-CN' | 'en-US' = 'zh-CN') {
   await act(async () => {
     root.render(
       <MistRoot>
         <ToastProvider>
-          <WorkspaceApp theme="light" locale="zh-CN" toggleTheme={() => undefined} />
+          <WorkspaceApp theme="light" locale={locale} toggleTheme={() => undefined} />
         </ToastProvider>
       </MistRoot>,
     );
@@ -440,6 +442,105 @@ it('W115: exposes dashboard and team board entries in sidebar and Cmd+K for rela
         palInput.dispatchEvent(new Event('input', { bubbles: true }));
       });
       expect(queryByRole(pal, 'option', { name: new RegExp(q) }), `${tc.label}: ${q}`).toBeNull();
+    }
+  }
+});
+
+it('W132: exposes View.MES in Cmd+K without cluttering sidebar for authorized users and hides it without access or in platform modes', async () => {
+  const openPalette = async (name = '搜索') => {
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true, cancelable: true }));
+    });
+    return getByRole(document.body, 'dialog', { name });
+  };
+  const searchInPalette = async (pal: HTMLElement, q: string) => {
+    const input = getByRole(pal, 'combobox') as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, q);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+
+  // Authorized user (canAccessView('mes') === true, mirroring procurement:read)
+  history.replaceState({ mistDepth: 1 }, '', '/?view=cockpit');
+  state.workspace = makeWorkspace('ws-1');
+  state.session = makeSession({
+    sessionKey: 'session-mes-allow',
+    canAccessView: (v: string) => v === 'cockpit' || v === 'mes' || v === 'procurement',
+    hasPermission: (p: string) => p === 'procurement:read',
+  });
+  await renderApp();
+  const sidebar = host.querySelector('.mist-side');
+  expect(sidebar).not.toBeNull();
+  expect(sidebar!.textContent).not.toContain('历史加工记录');
+
+  const allowPal = await openPalette();
+  for (const q of ['历史加工记录', '加工履行记录', 'MES']) {
+    await searchInPalette(allowPal, q);
+    const opt = queryByRole(allowPal, 'option', { name: /历史加工记录/ });
+    expect(opt, `query: ${q}`).not.toBeNull();
+    expect(opt!.textContent).toContain('数据与工具');
+  }
+  await act(async () => { (getByRole(allowPal, 'option', { name: /历史加工记录/ }) as HTMLElement).click(); });
+  expect(new URLSearchParams(location.search).get('view')).toBe('mes');
+  expect(host.querySelector('[data-testid="page-mes"]')).not.toBeNull();
+
+  // en-US locale: Cmd+K locates translated label & keywords with Data & tools hint
+  await ensureEnglishCatalogue();
+  await act(async () => { setInterfaceLanguage('en-US'); });
+  try {
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    history.replaceState({ mistDepth: 1 }, '', '/?view=cockpit');
+    await renderApp('en-US');
+    const enPal = await openPalette('Search');
+    for (const q of ['Historical Processing Records', 'processing']) {
+      await searchInPalette(enPal, q);
+      const opt = queryByRole(enPal, 'option', { name: /Historical Processing Records/ });
+      expect(opt, `en-US query: ${q}`).not.toBeNull();
+      expect(opt!.textContent).toContain('Data & tools');
+    }
+  } finally {
+    await act(async () => { setInterfaceLanguage('zh-CN'); });
+  }
+
+  // Unauthorized and platform-only/platform-company boundaries must strictly hide View.MES
+  const deniedCases = [
+    {
+      label: 'no mes access',
+      session: makeSession({
+        sessionKey: 'session-mes-deny',
+        canAccessView: (v: string) => v !== 'mes',
+        hasPermission: (p: string) => p !== 'procurement:read',
+      }),
+    },
+    {
+      label: 'platformOnly',
+      session: makeSession({
+        sessionKey: 'session-mes-platform-only',
+        user: { ...state.session.user, platformRole: 'platform_admin', roleIds: [] },
+        canAccessView: () => true,
+      }),
+    },
+    {
+      label: 'platformCompany',
+      session: makeSession({
+        sessionKey: 'session-mes-platform-company',
+        user: { ...state.session.user, platformRole: 'platform_admin', platformCompany: { companyId: 'co-2', companyName: '被支持公司' } },
+        canAccessView: () => true,
+      }),
+    },
+  ];
+  for (const tc of deniedCases) {
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    history.replaceState({ mistDepth: 1 }, '', '/?view=cockpit');
+    state.session = tc.session;
+    await renderApp();
+    const pal = await openPalette();
+    for (const q of ['历史加工记录', '加工履行记录', 'MES']) {
+      await searchInPalette(pal, q);
+      expect(queryByRole(pal, 'option', { name: /历史加工记录/ }), `${tc.label}: ${q}`).toBeNull();
     }
   }
 });

@@ -2,6 +2,8 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { getByRole } from '@testing-library/dom';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { MistRoot } from '../../../../../components/mist';
 import { BusinessCalculators } from './BusinessCalculators';
@@ -73,4 +75,94 @@ it('W92-S9: filters invalid FX rates, avoids NaN CNY, and falls back to the firs
   // All invalid rates hide the FX card cleanly
   renderCalc([{ currency: 'USD', month: '2026-10', rate: '0' }]);
   expect(host.textContent).not.toContain('汇率换算');
+});
+
+it('W132: keeps numeric results and units non-wrapping with tabular-nums and uses 2x2 grid for carton volume summary', () => {
+  act(() => {
+    root.render(
+      <MistRoot>
+        <BusinessCalculators rates={[{ currency: 'USD', month: '2026-10', rate: '7.118' }]} />
+      </MistRoot>,
+    );
+  });
+
+  const summaries = [...host.querySelectorAll('.mist-calc-summary')] as HTMLElement[];
+  expect(summaries.map(el => el.dataset.cols)).toEqual(['1', '1', '1', '1']);
+
+  const setInput = (input: HTMLInputElement, value: string) => {
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+
+  const cartonCard = [...host.querySelectorAll('.mist-card')].find(el => el.textContent?.includes('装箱体积'))!;
+  const cartonInputs = [...cartonCard.querySelectorAll('input[type="number"]')] as HTMLInputElement[];
+  expect(cartonInputs).toHaveLength(5);
+  setInput(cartonInputs[0], '60');
+  setInput(cartonInputs[1], '40');
+  setInput(cartonInputs[2], '50');
+  setInput(cartonInputs[3], '10');
+  setInput(cartonInputs[4], '18.5');
+
+  const cartonSummary = cartonCard.querySelector('.mist-calc-summary') as HTMLElement;
+  expect(cartonSummary.dataset.cols).toBe('2');
+  const cartonNums = [...cartonSummary.querySelectorAll('.mist-calc-num')] as HTMLElement[];
+  expect(cartonNums.map(el => el.textContent)).toEqual(['0.1200 m³', '1.200 m³', '185.00 kg', '200.00 kg']);
+  for (const el of cartonNums) {
+    expect(el.style.whiteSpace).toBe('nowrap');
+    expect(el.style.fontVariantNumeric).toBe('tabular-nums');
+  }
+
+  const gsmCard = [...host.querySelectorAll('.mist-card')].find(el => el.textContent?.includes('面料克重换算'))!;
+  setInput(gsmCard.querySelector('input[type="number"]') as HTMLInputElement, '180');
+  const gsmSummary = gsmCard.querySelector('.mist-calc-summary') as HTMLElement;
+  expect(gsmSummary.dataset.cols).toBe('1');
+  const gsmNums = [...gsmSummary.querySelectorAll('.mist-calc-num')] as HTMLElement[];
+  expect(gsmNums.map(el => el.textContent)).toEqual(['180.0 g/m²', '5.31 oz/yd²']);
+  for (const el of gsmNums) {
+    expect(el.style.whiteSpace).toBe('nowrap');
+    expect(el.style.fontVariantNumeric).toBe('tabular-nums');
+  }
+
+  const yarnInput = getByRole(host, 'spinbutton', { name: '纱线细度' }) as HTMLInputElement;
+  setInput(yarnInput, '40');
+  const yarnCard = yarnInput.closest('.mist-card')!;
+  const yarnSummary = yarnCard.querySelector('.mist-calc-summary') as HTMLElement;
+  expect(yarnSummary.dataset.cols).toBe('3');
+  const yarnNums = [...yarnSummary.querySelectorAll('.mist-calc-num')] as HTMLElement[];
+  expect(yarnNums.map(el => el.textContent)).toEqual(['67.7', '133', '14.8']);
+  for (const el of yarnNums) {
+    expect(el.style.whiteSpace).toBe('nowrap');
+    expect(el.style.fontVariantNumeric).toBe('tabular-nums');
+  }
+
+  const fxInput = getByRole(host, 'spinbutton', { name: '外币金额' }) as HTMLInputElement;
+  setInput(fxInput, '1000');
+  const fxCard = fxInput.closest('.mist-card')!;
+  const fxSummary = fxCard.querySelector('.mist-calc-summary') as HTMLElement;
+  expect(fxSummary.dataset.cols).toBe('2');
+  const fxNums = [...fxSummary.querySelectorAll('.mist-calc-num')] as HTMLElement[];
+  expect(fxNums.map(el => el.textContent)).toEqual(['7,118.00 CNY']);
+  expect(fxNums[0].style.whiteSpace).toBe('nowrap');
+  expect(fxNums[0].style.fontVariantNumeric).toBe('tabular-nums');
+
+  // Empty gross weight displays '—' without wrapping in .mist-calc-num
+  setInput(cartonInputs[4], '');
+  const grossCell = [...cartonSummary.querySelectorAll('.mist-sumbar > div')].find(el => el.textContent?.includes('总毛重'))!;
+  expect(grossCell.querySelector('.mist-sumbar-big')?.textContent).toBe('—');
+  expect(grossCell.querySelector('.mist-calc-num')).toBeNull();
+
+  // Huge FX amount stays inside .mist-calc-num with nowrap and tabular-nums
+  setInput(fxInput, '1000000');
+  const hugeFxNums = [...fxSummary.querySelectorAll('.mist-calc-num')] as HTMLElement[];
+  expect(hugeFxNums.map(el => el.textContent)).toEqual(['7,118,000.00 CNY']);
+  expect(hugeFxNums[0].style.whiteSpace).toBe('nowrap');
+  expect(hugeFxNums[0].style.fontVariantNumeric).toBe('tabular-nums');
+
+  // Container query guard and desktop media boundary in patterns.css
+  const css = readFileSync(resolve(process.cwd(), 'styles/mist/patterns.css'), 'utf8');
+  expect(css).toContain('.mist-calc-summary .mist-sumbar > div { padding: 16px 18px; min-width: 0; container-type: inline-size; overflow: hidden; }');
+  expect(css).toContain('.mist-calc-summary .mist-sumbar-big { font-size: clamp(14px, 10.5cqi, 26px); font-variant-numeric: tabular-nums; max-width: 100%; overflow-x: auto; }');
+  expect(css).toContain('@media (min-width: 761px)');
 });
