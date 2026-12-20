@@ -720,4 +720,46 @@ describe('ClaimsPage credit apply & refund alignment', () => {
     expect((getByRole(refundDlg, 'spinbutton', { name: '退款金额' }) as HTMLInputElement).max).toBe('70');
     await click('取消', refundDlg);
   });
+
+  it('W169: claimCreateSpec captures open-time expectedRevision (including 0), retains it on retry, and omits it when revision is absent', async () => {
+    bridge.current.workspace = { id: 'ws-claims', revision: 0 };
+    bridge.current.run.mockRejectedValueOnce(new Error('建案版本冲突'));
+    await mount();
+    await click('新建', host);
+    await setControl(getByRole(host, 'combobox', { name: '来源订单' }) as HTMLSelectElement, orderId);
+    await setControl(getByRole(host, 'combobox', { name: '来源发票' }) as HTMLSelectElement, sourceInvoiceId);
+    await setControl(getByRole(host, 'textbox', { name: '客诉问题' }) as HTMLTextAreaElement, '起球问题');
+    bridge.current.workspace = { id: 'ws-claims', revision: 7 };
+    await act(async () => publish());
+    await click('下一步', host);
+    await click('确认保存', host);
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'platform.claim.create', payload: { orderId, invoiceId: sourceInvoiceId, problem: '起球问题', fileIds: [] } },
+      { expectedRevision: 0 },
+    );
+    expect(host.textContent).toContain('建案版本冲突');
+    // Retry retains open-time revision 0
+    await click('确认保存', host);
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'platform.claim.create', payload: { orderId, invoiceId: sourceInvoiceId, problem: '起球问题', fileIds: [] } },
+      { expectedRevision: 0 },
+    );
+
+    // Legacy mock without revision omits expectedRevision
+    bridge.current.run.mockClear();
+    bridge.current.workspace = { id: 'ws-claims-legacy' };
+    await mount();
+    await click('新建', host);
+    await setControl(getByRole(host, 'combobox', { name: '来源订单' }) as HTMLSelectElement, orderId);
+    await setControl(getByRole(host, 'combobox', { name: '来源发票' }) as HTMLSelectElement, sourceInvoiceId);
+    await setControl(getByRole(host, 'textbox', { name: '客诉问题' }) as HTMLTextAreaElement, '旧版建案');
+    await click('下一步', host);
+    await click('确认保存', host);
+    expect(bridge.current.run).toHaveBeenCalledTimes(1);
+    expect(bridge.current.run.mock.calls[0]).toHaveLength(1);
+    expect(bridge.current.run.mock.calls[0][0]).toEqual({
+      type: 'platform.claim.create',
+      payload: { orderId, invoiceId: sourceInvoiceId, problem: '旧版建案', fileIds: [] },
+    });
+  });
 });

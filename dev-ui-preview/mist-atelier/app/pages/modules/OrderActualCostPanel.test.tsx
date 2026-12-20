@@ -65,7 +65,7 @@ it('registers an expense split across picked orders and voids one with a reason'
   await click(getByRole(host,'button',{name:'作废 FY-2026-0001'}));
   const v=getByRole(document.body,'dialog',{name:/作废 FY-2026-0001/});
   type(getByRole(v,'textbox',{name:'作废原因'}),'重复登记');
-  await click(getByRole(v,'button',{name:'作废'}));
+  await click(getByRole(v,'button',{name:'作废此条'}));
   expect(run).toHaveBeenLastCalledWith({type:'cost.expense.void',payload:{id:expect.any(String),reason:'重复登记'}});
 });
 it('hides registering and voiding for read-only viewers',()=>{
@@ -182,7 +182,7 @@ it('W28: displays explicit error banners when voiding or converting an expense t
   let voidDlg = getByRole(document.body, 'dialog', { name: /作废 FY-2026-0001/ });
   type(getByRole(voidDlg, 'textbox', { name: '作废原因' }), '录错');
   run.mockRejectedValueOnce(new Error('2026-10 已结账，不能作废该月费用'));
-  await click(getByRole(voidDlg, 'button', { name: '作废' }));
+  await click(getByRole(voidDlg, 'button', { name: '作废此条' }));
   expect(getByRole(voidDlg, 'alert').textContent).toContain('2026-10 已结账，不能作废该月费用');
   expect(presented).toHaveBeenCalledWith('2026-10 已结账，不能作废该月费用');
 
@@ -325,7 +325,7 @@ it('W96: guards doPayable and doVoid against synchronous double clicks and reset
   await click(getByRole(host, 'button', { name: '作废 FY-2026-0001' }));
   const voidDlg = getByRole(document.body, 'dialog', { name: /作废 FY-2026-0001/ });
   type(getByRole(voidDlg, 'textbox', { name: '作废原因' }), '重复');
-  const voidBtn = getByRole(voidDlg, 'button', { name: '作废' });
+  const voidBtn = getByRole(voidDlg, 'button', { name: '作废此条' });
   await act(async () => { voidBtn.click(); voidBtn.click(); });
   expect(run).toHaveBeenCalledTimes(1);
 
@@ -443,7 +443,7 @@ it('W145: captures opened expectedRevision for register/void/payable, keeps on f
   const voidDialog = getByRole(document.body, 'dialog', { name: /作废 FY-2026-0001/ });
   type(getByRole(voidDialog, 'textbox', { name: '作废原因' }), '重复');
   run.mockResolvedValueOnce({});
-  await click(getByRole(voidDialog, 'button', { name: '作废' }));
+  await click(getByRole(voidDialog, 'button', { name: '作废此条' }));
   expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'cost.expense.void' }), { expectedRevision: 6 });
 
   // 3) Payable dialog while prop stays 6 (consumed) omits expectedRevision (single-arg call)
@@ -470,7 +470,7 @@ it('W145: captures opened expectedRevision for register/void/payable, keeps on f
   const voidDialog2 = getByRole(document.body, 'dialog', { name: /作废 FY-2026-0001/ });
   type(getByRole(voidDialog2, 'textbox', { name: '作废原因' }), '异常版本不倒退');
   run.mockResolvedValueOnce({ revision: 9 });
-  await click(getByRole(voidDialog2, 'button', { name: '作废' }));
+  await click(getByRole(voidDialog2, 'button', { name: '作废此条' }));
   expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'cost.expense.void' }), { expectedRevision: 8 });
 
   // 6) Fresh mount with invalid revision (-1) omits expectedRevision (single-arg call)
@@ -481,7 +481,7 @@ it('W145: captures opened expectedRevision for register/void/payable, keeps on f
   const voidDialog3 = getByRole(document.body, 'dialog', { name: /作废 FY-2026-0001/ });
   type(getByRole(voidDialog3, 'textbox', { name: '作废原因' }), '异常版本兼容');
   run.mockResolvedValueOnce({});
-  await click(getByRole(voidDialog3, 'button', { name: '作废' }));
+  await click(getByRole(voidDialog3, 'button', { name: '作废此条' }));
   expect(run.mock.calls.at(-1)).toHaveLength(1);
 });
 
@@ -574,12 +574,12 @@ it('W147: guards RegisterExpense, voiding, and paying dialogs with useUnsavedGua
   await pressEsc();
   await click(getByRole(getByRole(document.body, 'dialog', { name: '离开此页面？' }), 'button', { name: '继续编辑' }));
   run.mockRejectedValueOnce(new Error('已结账'));
-  await click(getByRole(voidDlg, 'button', { name: '作废' }));
+  await click(getByRole(voidDlg, 'button', { name: '作废此条' }));
   await clickTopScrim();
   await click(getByRole(getByRole(document.body, 'dialog', { name: '离开此页面？' }), 'button', { name: '继续编辑' }));
   let resolveVoid!: (v: unknown) => void;
   run.mockImplementationOnce(() => new Promise(res => { resolveVoid = res; }));
-  await click(getByRole(voidDlg, 'button', { name: '作废' }));
+  await click(getByRole(voidDlg, 'button', { name: '作废此条' }));
   await pressEsc();
   await clickTopScrim();
   expect(getByRole(document.body, 'dialog', { name: /作废 FY-2026-0001/ })).toBeTruthy();
@@ -677,7 +677,7 @@ it('W147 N2: resets RegisterExpense picked/manual and voiding/paying fields back
   type(getByRole(voidDlg, 'textbox', { name: '作废原因' }), '双击锁');
   let resolveVoid!: (v: unknown) => void;
   run.mockImplementationOnce(() => new Promise(res => { resolveVoid = res; }));
-  const voidBtn = getByRole(voidDlg, 'button', { name: '作废' });
+  const voidBtn = getByRole(voidDlg, 'button', { name: '作废此条' });
   await act(async () => { voidBtn.click(); voidBtn.click(); });
   expect(run).toHaveBeenCalledTimes(1);
   await pressEsc();

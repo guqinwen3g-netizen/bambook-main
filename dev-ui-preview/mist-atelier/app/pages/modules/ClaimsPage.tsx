@@ -206,8 +206,10 @@ export function ClaimsPage() {
     {(w.platform?.claimGoods ?? []).filter(g => g.claimId === claim.id).map(g => { const receipt = w.state?.fulfillment.returnReceipts.find(row => row.id === g.returnReceiptId), disp = claim.dispositions.find(d => d.id === g.dispositionId), incompatible = !!g.source && !!disp && !allowedClaimReturnDispositions(disp.kind).includes(g.destination as 'Scrap' | 'Repair'), gUnit = uiUnit(g.unit); return <Card key={g.id}><CardHeader title={ui`退回履行 · ${g.quantity} ${gUnit}`.trim()} tools={platformStatus(g.state === 'Ready' && g.destination === 'Repair' ? 'RepairReady' : g.state)} /><div className="mist-card-body">{incompatible && <Banner tone="warn" title={uiText("历史履行记录")}>{uiText("该历史退回去向暂不支持自动完成库存结案，请人工核对处理。")}</Banner>}{g.source ? <><KeyValue items={[{ label: '来源商品', value: g.source.style + ' · ' + g.source.name }, { label: '计划 / 实收', value: `${g.quantity} / ${g.receivedQuantity ?? 0}${gUnit ? ` ${gUnit}` : ''}` }, ...(w.session.hasPermission('inventory:read') ? [{ label: '退货单', value: <Mono>{receipt?.code ?? uiText('退货单缺失')}</Mono> }, { label: '仓库', value: w.state?.fulfillment.warehouses.find(row => row.id === receipt?.warehouseId)?.name ?? '—' }] : [])]} /><div className="mist-row">{inventory && receipt && <Button onClick={() => w.go('inventory', receipt.id, { section: 'claim:' + claim.id })}>{uiText("退货办理")}</Button>}</div>{w.state && g.destination === 'Repair' && !incompatible && <ClaimRepairWork goods={g} state={w.state} busy={locked} canInspect={domain => w.session.hasPermission('qc:inspect') && w.session.hasPermission(`qc:${domain}_chain:write`)} openEditor={openEditor} command={w.command} />}</> : <Banner title={uiText("历史履行记录")}>{uiText("保留既有签收 / 报废事实；本轮不补造库存流水。")}</Banner>}{g.events.length > 0 && <RecordDisclosure title={uiText('履行记录')}>{g.events.map((event, index) => <p key={index}>{event.at.slice(0, 10)} · {platformLabel[event.action as keyof typeof platformLabel] || event.action} · {event.basis}<PlatformSourceFiles ids={event.fileIds} /></p>)}</RecordDisclosure>}</div></Card>; })}
   </>;
   // P2-7：来源发票只列所选订单的有效发票（每个订单一组选项，随订单显示）。
+  const currentRevision = validRevision(w.workspace?.revision);
   const claimCreateSpec = React.useMemo<ModuleEditorSpec | undefined>(() => {
     if (!can) return undefined;
+    const openRevision = currentRevision;
     const invoicesByOrder = new Map<string, MistInvoice[]>();
     for (const invoice of w.state?.invoices ?? []) {
       if (!isActiveMistInvoice(invoice) || !invoice.orderId) continue;
@@ -224,9 +226,9 @@ export function ClaimsPage() {
         platformField('problem', '客诉问题', 'textarea'), evidence,
       ],
       initialValues: { orderId: '', ...Object.fromEntries(orders.map(o => ['invoice:' + o.id, ''])), problem: '', fileId: '' },
-      submit: v => commandRef.current({ type: 'platform.claim.create', payload: { orderId: platformStr(v, 'orderId'), invoiceId: platformStr(v, 'invoice:' + platformStr(v, 'orderId')), problem: platformStr(v, 'problem'), fileIds: ids(v) } }),
+      submit: v => runWithRevision({ type: 'platform.claim.create', payload: { orderId: platformStr(v, 'orderId'), invoiceId: platformStr(v, 'invoice:' + platformStr(v, 'orderId')), problem: platformStr(v, 'problem'), fileIds: ids(v) } }, openRevision),
     };
-  }, [can, w.state?.invoices, w.state?.invoices.length, w.state?.orders, w.state?.orders.length, evidence, locale, englishReady]);
+  }, [can, currentRevision, runWithRevision, w.state?.invoices, w.state?.invoices.length, w.state?.orders, w.state?.orders.length, evidence, locale, englishReady]);
   React.useLayoutEffect(() => {
     const root = hostRef.current;
     if (!root) return;

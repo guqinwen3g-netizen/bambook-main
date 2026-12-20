@@ -685,7 +685,7 @@ export function OrderDetailPage() {
             primaryNext={label:activePurchases.length?'查看采购进度':'新建采购合同',icon:Package,primary:!headerHasPrimary,onClick:()=>go('procurement',undefined,{orderLineId:uncoveredLine.id,section:'order:'+order.id,customerId:order.customerId})};
           }
         }else{
-          ownershipHint=activePurchases.length?'待采购负责人推进':'待采购负责人建单';
+          ownershipHint=activePurchases.length?'待业务负责人推进':'待业务负责人建单';
         }
       }else if(directPurchaseRoute&&!allDirectReceived){
         if(canReadProcurement){
@@ -698,7 +698,7 @@ export function OrderDetailPage() {
             primaryNext={label:'去采购收货',icon:Package,primary:!headerHasPrimary,onClick:()=>go('procurement',undefined,{...(targetLineId?{orderLineId:targetLineId}:{}),section:'order:'+order.id,customerId:order.customerId})};
           }
         }else{
-          ownershipHint='待采购负责人收货';
+          ownershipHint='待业务负责人收货';
         }
       }else if(directPurchaseRoute&&directIqcNeeded&&!directIqcPassed){
         if(canReadQc){

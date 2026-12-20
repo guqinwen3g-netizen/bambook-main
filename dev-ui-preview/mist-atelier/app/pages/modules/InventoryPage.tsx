@@ -745,7 +745,7 @@ export function InventoryPage() {
         <span className="mist-eyebrow">{ui`工厂发仓待入库 · ${inTransitTransfers.length} 笔`}</span>
         <DataTable ariaLabel={uiText('工厂发仓待入库')} rows={pagedInTransitTransfers} rowKey={row => row.transfer.id} footer={transfersPagination.pages > 1 ? <Pagination page={transfersPagination.page} pages={transfersPagination.pages} onChange={transfersPagination.setPage} /> : undefined} columns={[
           { key: 'code', header: '采购单', render: row => <><Mono>{row.purchase.code}</Mono> · {row.purchase.supplier}</> },
-          { key: 'wh', header: '目标仓库', render: row => warehouseName(row.transfer.warehouseId) },
+          { key: 'wh', header: '目标仓库', render: row => { const wh = warehouseName(row.transfer.warehouseId); return <span>{wh === '仓库不可用' ? uiText(wh) : wh}</span>; } },
           { key: 'qty', header: '在途待收', align: 'right', render: row => { const u = uiUnit(row.purchase.unit); return `${row.remaining}${u ? ` ${u}` : ''}`; } },
           { key: 'act', header: '', align: 'right', render: row => canReceivePurchase ? <Button size="sm" disabled={locked} onClick={() => {
             const snap = revLock.capture();
@@ -766,7 +766,7 @@ export function InventoryPage() {
                 return runWithLock({ type: 'fulfillment.procurement.receive', payload: { id: row.purchase.id, factoryTransferId: row.transfer.id, warehouseId: row.transfer.warehouseId, destination: 'warehouse', quantity, rejected, location: text(v, 'location'), date: text(v, 'date'), evidence: text(v, 'evidence'), fileIds: [] } }, snap);
               },
             });
-          }}>{uiText('登记入库')}</Button> : <span className="mist-note">{uiText('待采购/仓管验收')}</span> },
+          }}>{uiText('登记入库')}</Button> : <span className="mist-note">{uiText('待业务跟单验收')}</span> },
         ]} />
       </div></Card></div>;
     })()}

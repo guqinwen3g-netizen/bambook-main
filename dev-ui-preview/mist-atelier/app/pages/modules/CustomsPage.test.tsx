@@ -1423,7 +1423,7 @@ it('W122 S7: rejects classification edit and void when the source record changed
   (voidedState.fulfillment as any).customsClassifications[0].voided = { at: '2026-10-02T01:00:00Z', actor: '他人', reason: '已作废' };
   store.state = voidedState;
   render(undefined, 'hs');
-  await click(getByRole(voidDialog, 'button', { name: '作废' }));
+  await click(getByRole(voidDialog, 'button', { name: '作废此条' }));
   expect(store.run).not.toHaveBeenCalled();
   expect(document.body.textContent).toContain('商品归类已更新，请重新打开后核对');
   await click(getByRole(voidDialog, 'button', { name: '取消' }));
@@ -1509,7 +1509,7 @@ it('W139: captures opened expectedRevision for rebate, lc, and hs dialogs, prese
     typeInto(getByRole(hsDlg, 'textbox', { name: '作废原因' }) as HTMLTextAreaElement, '重复');
     store.workspace = { id: 'workspace', revision: 9 };
     render(undefined, 'hs');
-    await click(getByRole(hsDlg, 'button', { name: '作废' }));
+    await click(getByRole(hsDlg, 'button', { name: '作废此条' }));
     expect(store.run).toHaveBeenLastCalledWith(
       { type: 'fulfillment.customs.classify.void', payload: { id: 'cls-lock', reason: '重复' } },
       { expectedRevision: 3 },

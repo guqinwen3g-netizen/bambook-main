@@ -1,6 +1,6 @@
 import {recoveryOtherFulfilledMinor,type ClaimRecoverySettlement} from '../../../../../server/src/shared/mistClaimRecoveryReceipts';
 import { interfaceLocale, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
-import { uiText, ui } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, uiUnit } from '../../../../../services/interfaceLanguage';
 import {businessNow} from '../../runtime/businessClock';
 import {businessWhen,RecordDisclosure} from './pageKit';
 /** 售后索赔协同：通知相关人员 → 质检核实（工厂参与）→ 客户处置（原审批）→ 两笔账（客户 / 工厂追偿）→ 两边都落实才结束。 */
@@ -128,13 +128,13 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
   const executed = claim.dispositions.some(d => d.state === 'Executed' && !d.supersededById);
   const hasRecovery = ledger ? ledger.hasRecovery : recoveries.some(r => r.state !== 'Withdrawn');
   const steps = [
-    { label: '通知', done: !!notice, note: notice ? undefined : '待通知' },
+    { label: '通知', done: !!notice, note: notice ? undefined : uiText('待通知') },
     { label: '质检核实', done: !!check, note: check ? uiText(CLAIM_RESULT_LABEL[check.result]) : uiText('待核实'), noteTone: !check && claim.dispositions.length ? 'bad' as const : undefined },
     { label: '处置审批', done: approved > 0, note: approved ? `${approved} ${uiText('条已批准')}` : uiText('尚无已批准方案') },
     ledger
-      ? { label: '对客处理', done: ledger.customerSettled, note: ledger.customerSettled ? (executed ? customerMoney?'已执行并结清':'已完成' : '处置未采用') : ledger.customerMoneyOpen ? '款项待结清' : ledger.customerGoodsOpen ? '货物待处理' : claim.dispositions.length ? '还有方案待审批或待执行' : '—' }
+      ? { label: '对客处理', done: ledger.customerSettled, note: ledger.customerSettled ? uiText(executed ? customerMoney ? '已执行并结清' : '已完成' : '处置未采用') : ledger.customerMoneyOpen ? uiText('款项待结清') : ledger.customerGoodsOpen ? uiText('货物待处理') : claim.dispositions.length ? uiText('还有方案待审批或待执行') : '—' }
       : { label: '对客处理', done: false, note: '—' },
-    ...(hasRecovery?[{label:'工厂补偿',done:ledger?!ledger.recoveryOpen:false,note:ledger?(ledger.recoveryOpen?'还在等工厂':'已落实或已批准放弃'):'—'}]:[]),
+    ...(hasRecovery ? [{ label: '工厂补偿', done: ledger ? !ledger.recoveryOpen : false, note: ledger ? uiText(ledger.recoveryOpen ? '还在等工厂' : '已落实或已批准放弃') : '—' }] : []),
   ];
 
   const notify = () => openLockedEditor(submit => ({
@@ -252,7 +252,7 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
           ...(notice ? [{ label: '相关工厂', value: notice.supplierName }, { label: '通知方式', value: notice.factoryChannel + ' · ' + notice.by }, { label: '备注', value: notice.note || notice.internalNote || '—' }] : []),
           ...(!check ? [] : [
           { label: '质检结论', value: <Pill tone={RESULT_TONE[check.result]}>{uiText(CLAIM_RESULT_LABEL[check.result])}</Pill> },
-          { label: '影响范围', value: check.scope + (check.affectedQuantity ? ' · ' + check.affectedQuantity + ' ' + check.unit : '') },
+          { label: '影响范围', value: check.scope + (check.affectedQuantity ? ' · ' + check.affectedQuantity + ' ' + uiUnit(check.unit) : '') },
           { label: '货物位置', value: uiText(CLAIM_LOCATION_LABEL[check.goodsLocation]) },
           { label: '减损办法', value: check.mitigation || '—' }, { label: '工厂回复', value: check.factoryResponse || '—' }, { label: '核实人', value: check.by + ' · ' + when(check.at) },
           ]),
