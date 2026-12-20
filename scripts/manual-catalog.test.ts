@@ -69,9 +69,9 @@ it('does not publish unvalidated private strings as optional review metadata',()
 });
 
 it('validates all currently delivered courses and preserves their undeclared verification state',()=>{
-  const c=readLessonCatalog({git:false});expect(c.issues).toEqual([]);expect(c.totals).toEqual({lessons:95,steps:1183,images:1278});
+  const c=readLessonCatalog({git:false});expect(c.issues).toEqual([]);expect(c.totals).toEqual({lessons:96,steps:1225,images:1321});
   expect(c.tracks.map(t=>[t.name,t.lessons])).toEqual([
-    ['01 建厂初始化与组织治理',7],
+    ['01 建厂初始化与组织治理',8],
     ['02 客户、开发与核价报价',19],
     ['03 接单、变更与主单审批',13],
     ['04 采购、委外与库存发料',13],

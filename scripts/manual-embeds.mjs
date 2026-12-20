@@ -302,6 +302,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-purchase-approve',
       'tutorial-payment-approve',
       'tutorial-team-nudge',
+      'tutorial-hr-and-org',
     ],
   },
 };
@@ -335,6 +336,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-admin-org-accounts-auth',
     'tutorial-member-handover-account',
     'tutorial-order-approve',
+    'tutorial-hr-and-org',
   ],
   '20-我的工作审批与日程': [
     'tutorial-approvals-center',

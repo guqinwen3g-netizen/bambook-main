@@ -1,0 +1,502 @@
+{
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 55,
+        "y": 760,
+        "width": 54,
+        "height": 20
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 280,
+        "y": 322,
+        "width": 1118,
+        "height": 64
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 1111,
+        "y": 832,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 1060,
+        "y": 115,
+        "width": 151,
+        "height": 40
+      },
+      "value": "欧洲演示组"
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 1284,
+        "y": 832,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 1048,
+        "y": 369,
+        "width": 364,
+        "height": 64
+      }
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 1048,
+        "y": 522,
+        "width": 272,
+        "height": 42
+      },
+      "value": "沈明远"
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 1330,
+        "y": 523,
+        "width": 82,
+        "height": 40
+      }
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 1338,
+        "y": 832,
+        "width": 74,
+        "height": 40
+      }
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 1048,
+        "y": 433,
+        "width": 364,
+        "height": 64
+      }
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 1363,
+        "y": 409,
+        "width": 49,
+        "height": 32
+      }
+    },
+    {
+      "image": "12.webp",
+      "target": {
+        "x": 830,
+        "y": 477,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "13.webp",
+      "target": {
+        "x": 1242,
+        "y": 832,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "14.webp",
+      "target": {
+        "x": 830,
+        "y": 477,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "15.webp",
+      "target": {
+        "x": 55,
+        "y": 798,
+        "width": 54,
+        "height": 20
+      }
+    },
+    {
+      "image": "16.webp",
+      "target": {
+        "x": 290,
+        "y": 392,
+        "width": 220,
+        "height": 40
+      }
+    },
+    {
+      "image": "17.webp",
+      "target": {
+        "x": 1317,
+        "y": 459,
+        "width": 57,
+        "height": 20
+      }
+    },
+    {
+      "image": "18.webp",
+      "target": {
+        "x": 290,
+        "y": 437,
+        "width": 220,
+        "height": 40
+      }
+    },
+    {
+      "image": "19.webp",
+      "target": {
+        "x": 1300,
+        "y": 328,
+        "width": 74,
+        "height": 32
+      }
+    },
+    {
+      "image": "20.webp",
+      "target": {
+        "x": 562,
+        "y": 464,
+        "width": 97,
+        "height": 32
+      }
+    },
+    {
+      "image": "21.webp",
+      "target": {
+        "x": 562,
+        "y": 488,
+        "width": 261,
+        "height": 42
+      },
+      "value": "Northwind Atelier AB"
+    },
+    {
+      "image": "22.webp",
+      "target": {
+        "x": 837,
+        "y": 488,
+        "width": 261,
+        "height": 42
+      },
+      "value": "成衣"
+    },
+    {
+      "image": "23.webp",
+      "target": {
+        "x": 574,
+        "y": 739,
+        "width": 692,
+        "height": 40
+      },
+      "value": "按欧洲客户成衣业务线协作"
+    },
+    {
+      "image": "24.webp",
+      "target": {
+        "x": 1288,
+        "y": 740,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "25.webp",
+      "target": {
+        "x": 55,
+        "y": 760,
+        "width": 54,
+        "height": 20
+      }
+    },
+    {
+      "image": "26.webp",
+      "target": {
+        "x": 387,
+        "y": 161,
+        "width": 52,
+        "height": 42
+      }
+    },
+    {
+      "image": "27.webp",
+      "target": {
+        "x": 464,
+        "y": 246,
+        "width": 99,
+        "height": 42
+      },
+      "value": "成衣一部"
+    },
+    {
+      "image": "28.webp",
+      "target": {
+        "x": 292,
+        "y": 247,
+        "width": 150,
+        "height": 40
+      },
+      "value": "欧洲演示组"
+    },
+    {
+      "image": "29.webp",
+      "target": {
+        "x": 292,
+        "y": 247,
+        "width": 150,
+        "height": 40
+      },
+      "value": ""
+    },
+    {
+      "image": "30.webp",
+      "target": {
+        "x": 280,
+        "y": 348,
+        "width": 1118,
+        "height": 64
+      }
+    },
+    {
+      "image": "31.webp",
+      "target": {
+        "x": 1313,
+        "y": 341,
+        "width": 99,
+        "height": 32
+      }
+    },
+    {
+      "image": "32.webp",
+      "target": {
+        "x": 1060,
+        "y": 121,
+        "width": 115,
+        "height": 40
+      },
+      "value": "2026-03-02"
+    },
+    {
+      "image": "33.webp",
+      "target": {
+        "x": 1249,
+        "y": 121,
+        "width": 115,
+        "height": 40
+      },
+      "value": "2026-06-02"
+    },
+    {
+      "image": "34.webp",
+      "target": {
+        "x": 1048,
+        "y": 200,
+        "width": 175,
+        "height": 42
+      },
+      "value": "固定期限"
+    },
+    {
+      "image": "35.webp",
+      "target": {
+        "x": 1249,
+        "y": 201,
+        "width": 115,
+        "height": 40
+      },
+      "value": "2029-03-01"
+    },
+    {
+      "image": "36.webp",
+      "target": {
+        "x": 1060,
+        "y": 361,
+        "width": 151,
+        "height": 40
+      },
+      "value": "上海虹口"
+    },
+    {
+      "image": "37.webp",
+      "target": {
+        "x": 1284,
+        "y": 832,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "38.webp",
+      "target": {
+        "x": 1313,
+        "y": 345,
+        "width": 99,
+        "height": 32
+      }
+    },
+    {
+      "image": "39.webp",
+      "target": {
+        "x": 1237,
+        "y": 120,
+        "width": 175,
+        "height": 42
+      },
+      "value": "调岗"
+    },
+    {
+      "image": "40.webp",
+      "target": {
+        "x": 1048,
+        "y": 280,
+        "width": 175,
+        "height": 42
+      },
+      "value": "面料二部"
+    },
+    {
+      "image": "41.webp",
+      "target": {
+        "x": 1060,
+        "y": 360,
+        "width": 340,
+        "height": 81
+      },
+      "value": "跨业务线轮岗支援面料二部"
+    },
+    {
+      "image": "42.webp",
+      "target": {
+        "x": 1257,
+        "y": 832,
+        "width": 86,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "80fdc4e868717daf2d6107612b88c2cc5b064448",
+    "capturedAt": "2026-12-20T02:27:49.902Z",
+    "edition": "company-isolated-postgres",
+    "ports": {
+      "pg": "ephemeral",
+      "main": "ephemeral",
+      "mist": "ephemeral",
+      "web": "ephemeral",
+      "touched3001": false,
+      "touched5432": false
+    },
+    "assertions": {
+      "edition": {
+        "mode": "company",
+        "localMode": false
+      },
+      "emptyScopeRejected": {
+        "status": 422,
+        "body": {
+          "code": "VALIDATION",
+          "message": "第 1 条范围条件：至少要限定客户、业务线或供应商/工厂之一"
+        }
+      },
+      "positive": {
+        "teamCreated": "欧洲演示组",
+        "teamMembers": 1,
+        "tempTeamDissolved": true,
+        "mgrGroups": [
+          "garment"
+        ],
+        "savedScopeConditions": 1,
+        "savedScopeHistory": 1,
+        "employeeNo": "E0001",
+        "employmentStatus": "Regular",
+        "contractEnd": "2029-03-01",
+        "eventsCount": 3,
+        "transferredToDept": "面料二部"
+      },
+      "overflow1280": {
+        "hr-org": 0,
+        "hr-people": 0,
+        "settings-access": 0,
+        "settings-teams": 0
+      },
+      "rbac": {
+        "finance": {
+          "hrRead": 200,
+          "hrCreateTeam": 403,
+          "hrSaveEmployee": 403,
+          "hrRecordEvent": 403,
+          "teamScopeSave": 403,
+          "memberGroupsSet": 403,
+          "teamScopeTabHidden": true,
+          "createDeptBtnHidden": true
+        },
+        "manager": {
+          "hrRead": 403,
+          "hrCreateTeam": 403,
+          "hrSaveEmployee": 403,
+          "hrRecordEvent": 403,
+          "teamScopeSave": 403,
+          "memberGroupsSet": 403,
+          "teamScopeTabHidden": true,
+          "createDeptBtnHidden": true
+        },
+        "sales": {
+          "hrRead": 403,
+          "hrCreateTeam": 403,
+          "hrSaveEmployee": 403,
+          "hrRecordEvent": 403,
+          "teamScopeSave": 403,
+          "memberGroupsSet": 403,
+          "teamScopeTabHidden": true,
+          "createDeptBtnHidden": true
+        },
+        "qc": {
+          "hrRead": 403,
+          "hrCreateTeam": 403,
+          "hrSaveEmployee": 403,
+          "hrRecordEvent": 403,
+          "teamScopeSave": 403,
+          "memberGroupsSet": 403,
+          "teamScopeTabHidden": true,
+          "createDeptBtnHidden": true
+        },
+        "logistics": {
+          "hrRead": 403,
+          "hrCreateTeam": 403,
+          "hrSaveEmployee": 403,
+          "hrRecordEvent": 403,
+          "teamScopeSave": 403,
+          "memberGroupsSet": 403,
+          "teamScopeTabHidden": true,
+          "createDeptBtnHidden": true
+        }
+      }
+    }
+  }
+}
