@@ -64,6 +64,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-supplier-profile',
       'tutorial-email-workspace-ai-extract',
       'tutorial-product-archive-create',
+      'tutorial-product-archive-ops',
       'tutorial-dev-create-sample',
       'tutorial-dev-confirm',
       'tutorial-fabric-costing-calc',
@@ -162,6 +163,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-season-crm',
       'tutorial-internal-and-transfer',
       'tutorial-dashboard-and-datacenter',
+      'tutorial-product-archive-ops',
     ],
   },
   qc: {
@@ -372,6 +374,7 @@ export const CHAPTER_LESSONS = {
   ],
   '40-数字档案产品开发与寻样': [
     'tutorial-product-archive-create',
+    'tutorial-product-archive-ops',
     'tutorial-dev-create-sample',
     'tutorial-dev-confirm',
     'tutorial-dev-rounds',
