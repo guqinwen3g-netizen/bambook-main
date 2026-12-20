@@ -153,7 +153,7 @@ export function uiText<T>(source: T): T {
   }
   const { catalogue, patterns } = englishBundle;
   const key = source.trim();
-  let translated: string | undefined = catalogue[key];
+  let translated: string | undefined = Object.prototype.hasOwnProperty.call(catalogue, key) ? catalogue[key] : undefined;
   if (translated === undefined) {
     translated = lruGet(cache, key);
   }
@@ -198,7 +198,7 @@ export function ui(strings: TemplateStringsArray, ...values: unknown[]): string 
   const key = strings.reduce((text, part, i) => text + (i ? `{${i - 1}}` : '') + part, '');
   let translated = key;
   if (interfaceLocale() === 'en-US') {
-    if (englishBundle) translated = englishBundle.catalogue[key] ?? key;
+    if (englishBundle) translated = Object.prototype.hasOwnProperty.call(englishBundle.catalogue, key) ? englishBundle.catalogue[key] : key;
     else if (!isBundleLoadBlocked()) void ensureEnglishCatalogue().catch(() => {});
   }
   return translated.replace(/\{(\d+)\}/g, (_, index) => String(values[Number(index)] ?? ''));

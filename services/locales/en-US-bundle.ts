@@ -105,7 +105,7 @@ export const TEMPLATE_ONLY_PATTERN_KEYS: ReadonlySet<string> = new Set([
 /** Build and cache the English dictionary + interpolation regex table on first demand. */
 export function getEnglishBundle(): EnglishBundle {
   if (compiled) return compiled;
-  const catalogue: Record<string, string> = { ...english, ...reviewedEnglish };
+  const catalogue: Record<string, string> = Object.assign(Object.create(null), english, reviewedEnglish);
   const patterns: EnglishPattern[] = Object.entries(catalogue)
     .filter(([key]) => /\{\d+\}/.test(key) && !TEMPLATE_ONLY_PATTERN_KEYS.has(key))
     .sort(([a], [b]) => b.replace(/\{\d+\}/g, '').length - a.replace(/\{\d+\}/g, '').length)

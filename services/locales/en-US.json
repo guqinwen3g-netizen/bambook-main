@@ -6841,5 +6841,6 @@
   "邮箱格式无效：{0}": "Invalid email format: {0}",
   "督办事项请写 2–60 个字": "Enter 2–60 characters for the follow-up item",
   "说明不超过 200 字": "Note must not exceed 200 characters",
-  "新建数字档案": "New digital archive"
+  "新建数字档案": "New digital archive",
+  "请至少给一个合同行选择已确认结算。": "Select a confirmed settlement for at least one contract line."
 }

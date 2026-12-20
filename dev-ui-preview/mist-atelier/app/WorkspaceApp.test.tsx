@@ -672,7 +672,10 @@ it('W179: renders clean 404 fallback without throwing for prototype-key view par
       expect(host.textContent, rawView).toContain('页面不存在');
       expect(host.textContent, rawView).toContain('没有找到此页面');
       expect(host.textContent, rawView).not.toContain('function Object');
+      expect(document.title, rawView).not.toContain('function Object');
+      expect(document.title, rawView).not.toContain('[object Object]');
       expect(typeof state.guideProps?.pageLabel, rawView).toBe('string');
+      expect(state.guideProps?.pageLabel, rawView).not.toContain('function Object');
       expect(errorSpy, rawView).not.toHaveBeenCalled();
     }
   } finally {

@@ -5420,4 +5420,17 @@ describe('W126 regex safety guards & B2 reconciliation/collection terminology', 
       setInterfaceLanguage('zh-CN');
     }
   });
+
+  it('W179: blocks Object.prototype key leaks in uiText/ui and translates W178 settlement validation', async () => {
+    setInterfaceLanguage('en-US');
+    try {
+      await ensureEnglishCatalogue();
+      for (const protoKey of ['constructor', '__proto__', 'toString', 'valueOf', 'hasOwnProperty']) {
+        expect(uiText(protoKey)).toBe(protoKey);
+      }
+      expect(uiText('请至少给一个合同行选择已确认结算。')).toBe('Select a confirmed settlement for at least one contract line.');
+    } finally {
+      setInterfaceLanguage('zh-CN');
+    }
+  });
 });

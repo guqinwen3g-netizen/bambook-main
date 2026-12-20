@@ -18,7 +18,10 @@ export function pageDocumentTitle(view: string, context: TitleContext = {}): str
   else {
     const details: Record<string, string> = { 'orders/new': '新建订单', 'orders/detail': '订单详情', 'development/new': '新建开发案', 'development/detail': '开发案详情' };
     const base = view.split('/')[0];
-    label = details[view] ?? PAGE_LABELS[base] ?? getModuleByView(base as View)?.productLabel.replace('（开发中）', '');
+    const hasOwn = (rec: Record<string, string>, key: string) => Object.prototype.hasOwnProperty.call(rec, key);
+    label = (hasOwn(details, view) ? details[view] : undefined)
+      ?? (hasOwn(PAGE_LABELS, base) ? PAGE_LABELS[base] : undefined)
+      ?? getModuleByView(base as View)?.productLabel.replace('（开发中）', '');
   }
   return label ? `${BAMBOOK_BRAND.name} · ${label}` : BAMBOOK_BRAND.name;
 }
