@@ -962,7 +962,7 @@ describe('F2 后台安全加固：erase-personal-data、权限目录写禁令、
     const prisma: any = {
       $queryRaw: vi.fn(async (strings: TemplateStringsArray) => {
         const sql = strings.join('?');
-        if (sql.includes('FROM "Company"') && sql.includes('FOR UPDATE')) events.push('lock:company');
+        if (sql.includes('FROM "Company"') && sql.includes('FOR NO KEY UPDATE')) events.push('lock:company');
         if (sql.includes('FROM "UserAccount"') && sql.includes('FOR UPDATE')) events.push('lock:user');
         return [];
       }),

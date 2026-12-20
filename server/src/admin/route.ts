@@ -45,6 +45,7 @@ function auditId(): string {
 const PERMISSION_SCOPE_RE = /^[a-z][a-z0-9_.-]*(?::[a-z0-9_.-]+)+$/;
 const ALLOWED_USER_STATUSES = new Set(['active', 'pending', 'disabled', 'rejected']);
 const MAX_DISPLAY_NAME_LENGTH = 120;
+const MAX_USER_ROLES = 50;
 const MAX_REJECT_REASON_LENGTH = 500;
 const MAX_PERMISSION_DESCRIPTION_LENGTH = 200;
 const LEGACY_UNSCOPED_ADMIN_RE = /^\/(suggestions|knowledge-acl|tool-permissions|knowledge-documents)(?:\/|$)/;
@@ -189,9 +190,20 @@ async function departmentExists(prisma: PrismaClient, departmentId: string | nul
 // 不变量的运行时延伸）。两类写操作仅 owner（SuperAdmin）可执行。
 // 名字仅作兜底（id 是唯一真源）：角色改名（§10.4.1 系统管理员→领导、超级管理员→老板）
 // 不得削弱本防线，故新名与旧名一并保留。
-const SUPER_ADMIN_ROLE_NAMES = new Set(['老板', '超级管理员', 'superadmin', 'super-admin']);
+const INVISIBLE_ROLE_CHAR_RE = /[\u200B-\u200D\uFEFF\u00AD]/g;
+function normalizeRoleCompareKey(name: string): string {
+  return name
+    .normalize('NFKC')
+    .replace(INVISIBLE_ROLE_CHAR_RE, '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, '');
+}
+const SUPER_ADMIN_ROLE_KEYS = new Set(
+  ['老板', '超级管理员', '总经理', 'superadmin'].map(normalizeRoleCompareKey),
+);
 function isSuperAdminRole(role: { id: string; name?: string | null }): boolean {
-  return systemRoleCode(role.id) === SYSTEM_ROLE_IDS.SUPER_ADMIN || SUPER_ADMIN_ROLE_NAMES.has((role.name ?? '').trim().toLowerCase());
+  return systemRoleCode(role.id) === SYSTEM_ROLE_IDS.SUPER_ADMIN || SUPER_ADMIN_ROLE_KEYS.has(normalizeRoleCompareKey(role.name ?? ''));
 }
 function actorIsOwner(req: Request): boolean {
   const roles: unknown[] = (req as any).actor?.roles ?? [];
@@ -211,11 +223,15 @@ function systemRank(id: string): number {
 }
 /** 自定义角色名称 1–40 字、说明至多 200 字。 */
 function parseRoleText(body: any): { ok: true; name: string; description: string | null } | { ok: false; message: string } {
-  const name = typeof body?.name === 'string' ? body.name.trim().replace(/\s+/g, ' ') : '';
+  const name = typeof body?.name === 'string'
+    ? body.name.normalize('NFKC').replace(INVISIBLE_ROLE_CHAR_RE, '').trim().replace(/\s+/g, ' ')
+    : '';
   if (!name) return { ok: false, message: '请填写岗位名称。' };
   if (name.length > 40) return { ok: false, message: '岗位名称不超过 40 个字。' };
   if (body?.description !== undefined && body.description !== null && typeof body.description !== 'string') return { ok: false, message: '岗位说明须为文字。' };
-  const description = typeof body?.description === 'string' ? body.description.trim() : '';
+  const description = typeof body?.description === 'string'
+    ? body.description.normalize('NFKC').replace(INVISIBLE_ROLE_CHAR_RE, '').trim()
+    : '';
   if (description.length > 200) return { ok: false, message: '岗位说明不超过 200 个字。' };
   return { ok: true, name, description: description || null };
 }
@@ -345,20 +361,20 @@ export function createAdminRouter(options: AdminRouterOptions) {
     return role;
   }
 
-  /** 角色名在本公司内唯一（去首尾空格、忽略大小写）；“老板”等保留名不可占用。返回冲突角色名。 */
+  /** 角色名在本公司内唯一（NFKC、剔除零宽字符、忽略大小写与空白/分隔符）；“老板/总经理”等保留名不可占用。返回冲突角色名。 */
   async function roleNameConflict(
     name: string,
     exceptId?: string,
     companyId?: string | null,
     client: Pick<PrismaClient, 'role'> = options.prisma,
   ): Promise<string | null> {
-    const key = name.trim().toLowerCase();
-    if (SUPER_ADMIN_ROLE_NAMES.has(key)) return name;
+    const key = normalizeRoleCompareKey(name);
+    if (SUPER_ADMIN_ROLE_KEYS.has(key)) return name;
     const roles = await client.role.findMany({
       where: companyId ? { companyId } : {},
       select: { id: true, name: true },
     });
-    return roles.find(r => r.id !== exceptId && r.name.trim().toLowerCase() === key)?.name ?? null;
+    return roles.find(r => r.id !== exceptId && normalizeRoleCompareKey(r.name) === key)?.name ?? null;
   }
 
   const requireAuth = options.requireAuth ?? true;
@@ -572,6 +588,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const deliveryMode = req.body?.deliveryMode ?? 'password';
     if (deliveryMode !== 'password' && deliveryMode !== 'invite') return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', field: 'deliveryMode', message: '请选择账号开通方式。' });
     if (!displayName) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', field: 'displayName', message: '请填写姓名。' });
+    if (displayName.length > MAX_DISPLAY_NAME_LENGTH) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', field: 'displayName', message: '姓名不超过 120 个字。' });
     if (!email) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', field: 'email', message: '请填写登录邮箱。' });
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) return res.status(400).json({ ok: false, error: 'INVALID_EMAIL', field: 'email', message: '登录邮箱格式不正确。' });
     // 邀请方式由员工经邮件链接自设密码；账号先持有不外泄的随机密码，不能用于登录。
@@ -598,12 +615,15 @@ export function createAdminRouter(options: AdminRouterOptions) {
     let requestedRoles: string[] = [];
     if (roles !== undefined && roles !== null) {
       if (Array.isArray(roles)) {
-        if (roles.some((r: unknown) => typeof r !== 'string' || !r.trim())) {
+        if (roles.length > MAX_USER_ROLES || roles.some((r: unknown) => typeof r !== 'string' || !r.trim())) {
           return res.status(400).json({ ok: false, error: 'INVALID_ROLE', message: '请选择有效岗位。' });
         }
         requestedRoles = [...new Set(roles.map((r: string) => r.trim()))];
       } else if (typeof roles === 'string') {
-        if (roles.trim()) requestedRoles = [roles.trim()];
+        if (!roles.trim()) {
+          return res.status(400).json({ ok: false, error: 'INVALID_ROLE', message: '请选择有效岗位。' });
+        }
+        requestedRoles = [roles.trim()];
       } else {
         return res.status(400).json({ ok: false, error: 'INVALID_ROLE', message: '请选择有效岗位。' });
       }
@@ -639,7 +659,8 @@ export function createAdminRouter(options: AdminRouterOptions) {
         let currentExisting: any = null;
         if (companyId) {
           if (typeof (tx as any).$queryRaw === 'function') {
-            await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR UPDATE`;
+            // 使用 FOR NO KEY UPDATE 串行化席位与首位总经理校验，避免与 AuditLog 等外键 FOR KEY SHARE 产生 AB-BA 40P01 死锁。
+            await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR NO KEY UPDATE`;
           }
           if (initialAppointment) {
             const eligibility = await initialGeneralManagerEligibility(tx, companyId, extractActorFromRequest(req)!.userId);
@@ -1032,7 +1053,8 @@ export function createAdminRouter(options: AdminRouterOptions) {
     try {
       await options.prisma.$transaction(async (tx: any) => {
         if (companyId && typeof tx.$queryRaw === 'function') {
-          await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR UPDATE`;
+          // 使用 FOR NO KEY UPDATE 避免与 AuditLog_companyId_fkey 的 FOR KEY SHARE 产生 AB-BA 40P01 死锁。
+          await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR NO KEY UPDATE`;
         }
         if (typeof tx.$queryRaw === 'function') {
           await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR UPDATE`;
@@ -1203,7 +1225,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const fallbackRole = typeof rawRequestedRole === 'string' && rawRequestedRole.trim() ? rawRequestedRole.trim() : 'role-sales';
     let finalRoles: string[];
     if (roles !== undefined && roles !== null) {
-      if (!Array.isArray(roles) || roles.some((r: unknown) => typeof r !== 'string' || !r.trim())) {
+      if (!Array.isArray(roles) || roles.length > MAX_USER_ROLES || roles.some((r: unknown) => typeof r !== 'string' || !r.trim())) {
         return res.status(400).json({ ok: false, error: 'INVALID_ROLE', message: '请选择有效岗位。' });
       }
       const trimmedRoles = [...new Set(roles.map((r: string) => r.trim()))];
@@ -1236,7 +1258,8 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const approvingCompanyId = actorCompanyId(req);
     await options.prisma.$transaction(async tx => {
       if (approvingCompanyId && typeof (tx as any).$queryRaw === 'function') {
-        await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${approvingCompanyId}::uuid FOR UPDATE`;
+        // 使用 FOR NO KEY UPDATE 避免与 AuditLog_companyId_fkey 的 FOR KEY SHARE 产生 AB-BA 40P01 死锁。
+        await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${approvingCompanyId}::uuid FOR NO KEY UPDATE`;
       }
       if (typeof (tx as any).$queryRaw === 'function') {
         await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR UPDATE`;
@@ -1338,7 +1361,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     if (reason !== undefined && reason !== null && (typeof reason !== 'string' || reason.length > MAX_REJECT_REASON_LENGTH)) {
       return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', field: 'reason', message: '拒绝原因须为文字且不超过 500 个字。' });
     }
-    const normalizedReason = typeof reason === 'string' ? reason : null;
+    const normalizedReason = typeof reason === 'string' ? (reason.trim() || null) : null;
     const target = await options.prisma.userAccount.findUnique({ where: { id } });
     if (!target) {
       return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '用户不存在。' });
@@ -1402,7 +1425,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
       return res.json({ ok: true });
     }
     const { roles, departmentId } = req.body || {};
-    if (!Array.isArray(roles)) {
+    if (!Array.isArray(roles) || roles.length > MAX_USER_ROLES) {
       return res.status(400).json({ ok: false, error: 'INVALID_ROLE', message: '请选择有效岗位。' });
     }
     if (!isValidDepartmentIdParam(departmentId)) {
@@ -1521,7 +1544,8 @@ export function createAdminRouter(options: AdminRouterOptions) {
     try {
       await options.prisma.$transaction(async tx => {
         if (companyId && typeof (tx as any).$queryRaw === 'function') {
-          await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR UPDATE`;
+          // 使用 FOR NO KEY UPDATE（与 AuditLog_companyId_fkey 的 FOR KEY SHARE 兼容），消除与并发 Role 行锁写审计事务的 AB-BA 40P01 死锁。
+          await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR NO KEY UPDATE`;
         }
         if (typeof tx.role?.findMany === 'function') {
           const txConflict = await roleNameConflict(input.name, undefined, companyId, tx);
@@ -1562,13 +1586,14 @@ export function createAdminRouter(options: AdminRouterOptions) {
     try {
       await options.prisma.$transaction(async tx => {
         if (companyId && typeof (tx as any).$queryRaw === 'function') {
-          await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR UPDATE`;
+          // 使用 FOR NO KEY UPDATE（与 AuditLog_companyId_fkey 的 FOR KEY SHARE 兼容），消除与并发 Role 行锁写审计事务的 AB-BA 40P01 死锁。
+          await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR NO KEY UPDATE`;
         }
         if (typeof (tx as any).$queryRaw === 'function') {
           await tx.$queryRaw`SELECT id FROM "Role" WHERE id = ${role.id} FOR UPDATE`;
         }
         const current = typeof tx.role?.findUnique === 'function'
-          ? await tx.role.findUnique({ where: { id: role.id }, select: { updatedAt: true, companyId: true, isSystem: true } })
+          ? await tx.role.findUnique({ where: { id: role.id }, select: { name: true, description: true, updatedAt: true, companyId: true, isSystem: true } })
           : role;
         if (!current || (companyId && current.companyId !== companyId)) {
           throw new RoleWriteRejectedError('岗位不存在。', 404, 'NOT_FOUND');
@@ -1590,8 +1615,14 @@ export function createAdminRouter(options: AdminRouterOptions) {
           action: 'update_role',
           targetType: 'Role',
           targetId: role.id,
-          companyId: role.companyId ?? companyId,
-          detail: { before: { name: role.name, description: role.description }, after: { name: input.name, description: input.description } },
+          companyId: current.companyId ?? companyId,
+          detail: {
+            before: {
+              name: current.name ?? role.name,
+              description: current.description !== undefined ? current.description : role.description,
+            },
+            after: { name: input.name, description: input.description },
+          },
         });
       });
     } catch (e: any) {

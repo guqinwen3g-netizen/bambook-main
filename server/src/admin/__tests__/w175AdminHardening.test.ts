@@ -446,7 +446,7 @@ describe('W175-BE-AdminHardening', () => {
     });
     expect(queries).toHaveLength(2);
     expect(queries[0]).toContain('"Company"');
-    expect(queries[0]).toContain('FOR UPDATE');
+    expect(queries[0]).toContain('FOR NO KEY UPDATE');
     expect(queries[1]).toContain('"UserAccount"');
     expect(queries[1]).toContain('FOR UPDATE');
   });
@@ -512,5 +512,181 @@ describe('W175-BE-AdminHardening', () => {
       data: expect.objectContaining({ departmentId: null }),
     }));
     expect(invalidateSpy).toHaveBeenCalledWith('u-p');
+  });
+
+  it('[RedTeam BLOCKER] POST /roles and PATCH /roles/:id lock Company FOR NO KEY UPDATE (avoiding AuditLog FK 40P01 deadlock)', async () => {
+    const customRole = { id: 'role-custom-lock', name: '旧名', description: '旧说明', isSystem: false, companyId: COMPANY_A, updatedAt: new Date('2026-12-01T00:00:00.000Z') };
+    const lockSql: string[] = [];
+    const audits: any[] = [];
+    const tx: any = {
+      $queryRaw: vi.fn(async (strings: TemplateStringsArray) => {
+        lockSql.push(strings.join('?'));
+        return [{ id: 'ok' }];
+      }),
+      role: {
+        findUnique: vi.fn().mockResolvedValue({ ...customRole, name: '锁定前名', description: '锁定前说明' }),
+        findMany: vi.fn().mockResolvedValue([customRole]),
+        create: vi.fn().mockResolvedValue({}),
+        update: vi.fn().mockResolvedValue({}),
+      },
+      rolePermission: { create: vi.fn().mockResolvedValue({}) },
+      auditLog: { create: vi.fn(async ({ data }: any) => { audits.push(data); return data; }) },
+    };
+    const prisma: any = {
+      role: {
+        findUnique: vi.fn().mockResolvedValue(customRole),
+        findMany: vi.fn().mockResolvedValue([customRole]),
+      },
+      permission: { findMany: vi.fn().mockResolvedValue([{ id: 'p-1', scope: 'orders:read' }]) },
+      $transaction: vi.fn(async (fn: any) => fn(tx)),
+    };
+    const app = makeApp(prisma);
+    const auth = `Bearer ${makeToken({ companyId: COMPANY_A })}`;
+
+    const createRes = await request(app).post('/admin/roles').set('Authorization', auth).send({ name: '新自定义岗', permissions: ['orders:read'] });
+    expect(createRes.status).toBe(201);
+    expect(lockSql[0]).toContain('FROM "Company"');
+    expect(lockSql[0]).toContain('FOR NO KEY UPDATE');
+
+    lockSql.length = 0;
+    const patchRes = await request(app).patch(`/admin/roles/${customRole.id}`).set('Authorization', auth).send({ name: '新名称', description: '新说明' });
+    expect(patchRes.status).toBe(200);
+    expect(lockSql[0]).toContain('FROM "Company"');
+    expect(lockSql[0]).toContain('FOR NO KEY UPDATE');
+    expect(lockSql[1]).toContain('FROM "Role"');
+    expect(lockSql[1]).toContain('FOR UPDATE');
+    // [RedTeam NIT #4] PATCH /roles/:id selects locked name/description for audit `before` snapshot
+    expect(tx.role.findUnique).toHaveBeenCalledWith({
+      where: { id: customRole.id },
+      select: { name: true, description: true, updatedAt: true, companyId: true, isSystem: true },
+    });
+    expect(audits[1].detail.before).toEqual({ name: '锁定前名', description: '锁定前说明' });
+    expect(audits[1].detail.after).toEqual({ name: '新名称', description: '新说明' });
+  });
+
+  it('[RedTeam SHOULD_FIX #1] enforces MAX_USER_ROLES=50 across admin role endpoints and company assignment', async () => {
+    const tooManyRoles = Array.from({ length: 51 }, (_, i) => `role-${i}`);
+    const prisma: any = {
+      userAccount: {
+        findFirst: vi.fn().mockResolvedValue(null),
+        findUnique: vi.fn().mockResolvedValue({ id: 'u-1', status: 'pending', primaryDeptId: null, metadata: {}, displayName: 'U', email: null }),
+      },
+      role: { findUnique: vi.fn(), findFirst: vi.fn() },
+      department: { findUnique: vi.fn().mockResolvedValue({ id: 'dept-1', parentId: 'root', status: 'active' }) },
+      $transaction: vi.fn(),
+    };
+    const app = makeApp(prisma);
+    const auth = `Bearer ${makeToken()}`;
+
+    const rCreate = await request(app).post('/admin/users').set('Authorization', auth).send({
+      displayName: 'Many Roles', email: 'many@example.test', password: 'StrongPassword#2026', roles: tooManyRoles,
+    });
+    expect([rCreate.status, rCreate.body.error]).toEqual([400, 'INVALID_ROLE']);
+
+    const rApprove = await request(app).post('/admin/users/u-1/approve').set('Authorization', auth).send({ roles: tooManyRoles });
+    expect([rApprove.status, rApprove.body.error]).toEqual([400, 'INVALID_ROLE']);
+
+    const rPatchRoles = await request(app).patch('/admin/users/u-1/roles').set('Authorization', auth).send({ roles: tooManyRoles });
+    expect([rPatchRoles.status, rPatchRoles.body.error]).toEqual([400, 'INVALID_ROLE']);
+
+    await expect(saveCompanyAccountAssignment(prisma, {
+      companyId: COMPANY_A,
+      userId: 'u-1',
+      actorId: 'owner-1',
+      actorIsOwner: true,
+      roles: tooManyRoles,
+    })).rejects.toMatchObject({ statusCode: 400, code: 'INVALID_ROLE' });
+
+    expect(prisma.role.findUnique).not.toHaveBeenCalled();
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('[RedTeam SHOULD_FIX #2] blocks NFKC/zero-width/separator reserved role name bypasses and 总经理', async () => {
+    const prisma: any = {
+      role: {
+        findMany: vi.fn().mockResolvedValue([{ id: 'role-existing', name: '样衣跟单' }]),
+        findUnique: vi.fn().mockResolvedValue({ id: 'role-existing', name: '样衣跟单', description: null, isSystem: false, companyId: null }),
+      },
+      permission: { findMany: vi.fn().mockResolvedValue([{ id: 'p-1', scope: 'orders:read' }]) },
+      $transaction: vi.fn(),
+    };
+    const app = makeApp(prisma);
+    const auth = `Bearer ${makeToken()}`;
+
+    for (const bypass of ['ｓｕｐｅｒ\u200Badmin', 'Super_Admin', 'super admin', 'super-admin', '总\uFEFF经理', '总经理', '老\u00AD板', '超级_管理员']) {
+      const res = await request(app).post('/admin/roles').set('Authorization', auth).send({ name: bypass, permissions: ['orders:read'] });
+      expect([res.status, res.body.error], bypass).toEqual([409, 'DUPLICATE_ROLE_NAME']);
+    }
+    const blankInvisible = await request(app).post('/admin/roles').set('Authorization', auth).send({ name: '\u200B\u200C\uFEFF\u00AD', permissions: ['orders:read'] });
+    expect([blankInvisible.status, blankInvisible.body.error]).toEqual([400, 'VALIDATION_FAILED']);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('[RedTeam SHOULD_FIX #3 & NIT #1/#2/#3] enforces POST /users limits, trims reject reason, and trims assignment departmentId', async () => {
+    const tx: any = {
+      $queryRaw: vi.fn().mockResolvedValue([{ id: 'ok' }]),
+      userAccount: {
+        findUnique: vi.fn().mockResolvedValue({ id: 'u-p', status: 'pending', displayName: 'Old', email: 'u@example.test', primaryDeptId: null, metadata: {} }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+        update: vi.fn().mockResolvedValue({}),
+      },
+      companyMember: { findUnique: vi.fn().mockResolvedValue({ companyId: COMPANY_A, userId: 'u-p', status: 'active' }), count: vi.fn().mockResolvedValue(1) },
+      userRole: { findMany: vi.fn().mockResolvedValue([]), deleteMany: vi.fn().mockResolvedValue({ count: 0 }), create: vi.fn().mockResolvedValue({}) },
+      role: { findMany: vi.fn().mockResolvedValue([{ id: `role-sales@${COMPANY_A}`, companyId: COMPANY_A, code: 'role-sales' }]) },
+      department: {
+        findFirst: vi.fn().mockResolvedValue({ id: 'dept-trimmed', companyId: COMPANY_A, status: 'active', parentId: 'root' }),
+        updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+      },
+      employeeProfile: { findFirst: vi.fn().mockResolvedValue(null) },
+      teamMember: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
+      team: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
+      auditLog: { create: vi.fn().mockResolvedValue({}) },
+    };
+    const prisma: any = {
+      userAccount: {
+        findFirst: vi.fn().mockResolvedValue(null),
+        findUnique: vi.fn().mockResolvedValue({ id: 'u-p', status: 'pending', metadata: {} }),
+      },
+      department: { findUnique: vi.fn().mockResolvedValue({ id: 'dept-1', parentId: 'root', status: 'active' }) },
+      $transaction: vi.fn(async (fn: any) => fn(tx)),
+    };
+    const app = makeApp(prisma);
+    const auth = `Bearer ${makeToken()}`;
+
+    // SHOULD_FIX #3: POST /users displayName > 120 chars
+    const longName = await request(app).post('/admin/users').set('Authorization', auth).send({
+      displayName: 'n'.repeat(121), email: 'long@example.test', password: 'StrongPassword#2026',
+    });
+    expect(longName.status).toBe(400);
+    expect(longName.body).toMatchObject({ ok: false, error: 'VALIDATION_FAILED', field: 'displayName' });
+
+    // NIT #1: POST /users whitespace-only string roles
+    const blankRole = await request(app).post('/admin/users').set('Authorization', auth).send({
+      displayName: 'Valid', email: 'blankrole@example.test', password: 'StrongPassword#2026', roles: '   ',
+    });
+    expect(blankRole.status).toBe(400);
+    expect(blankRole.body.error).toBe('INVALID_ROLE');
+
+    // NIT #2: POST /users/:id/reject trims reason and normalizes blank to null
+    expect((await request(app).post('/admin/users/u-p/reject').set('Authorization', auth).send({ reason: '  资料不全  ' })).status).toBe(200);
+    expect(tx.userAccount.updateMany.mock.calls[0][0].data.metadata.rejectReason).toBe('资料不全');
+    expect((await request(app).post('/admin/users/u-p/reject').set('Authorization', auth).send({ reason: '   ' })).status).toBe(200);
+    expect(tx.userAccount.updateMany.mock.calls[1][0].data.metadata.rejectReason).toBeNull();
+
+    // NIT #3: saveCompanyAccountAssignment trims departmentId before lookup/write
+    await saveCompanyAccountAssignment(prisma, {
+      companyId: COMPANY_A,
+      userId: 'u-p',
+      actorId: 'owner-1',
+      actorIsOwner: true,
+      roles: [`role-sales@${COMPANY_A}`],
+      departmentId: '  dept-trimmed  ',
+    });
+    expect(tx.department.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ id: 'dept-trimmed' }),
+    }));
+    expect(tx.userRole.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ departmentId: 'dept-trimmed' }),
+    }));
   });
 });
