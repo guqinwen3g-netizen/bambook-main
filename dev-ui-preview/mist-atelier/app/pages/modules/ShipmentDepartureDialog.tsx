@@ -7,6 +7,8 @@ import { useMistWorkspace } from '../../runtime/workspace';
 import { DraftFiles, localNow } from './fulfillmentKit';
 import { useUnsavedGuard } from './useUnsavedGuard';
 
+const fileIdsSignature = (ids: ReadonlyArray<string>) => [...new Set(ids)].sort().join('\0');
+
 export function ShipmentDepartureDialog({ shipment, domestic, onClose }: { shipment: FulfillmentShipment; domestic?: boolean; onClose: () => void }) {
   const isDomestic = domestic ?? (shipment.tradeScope === 'domestic');
   const workspace = useMistWorkspace();
@@ -19,6 +21,9 @@ export function ShipmentDepartureDialog({ shipment, domestic, onClose }: { shipm
   const [fileIds, setFileIds] = React.useState([...shipment.fileIds]);
   const initialAtRef = React.useRef(at);
   const initialFileIdsJsonRef = React.useRef(JSON.stringify(shipment.fileIds));
+  const initialFileIdsSigRef = React.useRef(fileIdsSignature(shipment.fileIds));
+  const liveCurrentRef = React.useRef(current);
+  liveCurrentRef.current = current;
   const [busy, setBusy] = React.useState(false), [uploading, setUploading] = React.useState(false), [failure, setFailure] = React.useState('');
   const live = React.useRef(true), lock = React.useRef(false);
   React.useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
@@ -30,6 +35,11 @@ export function ShipmentDepartureDialog({ shipment, domestic, onClose }: { shipm
   const unconfirmed = pending?.kind === 'command' && pending.workspaceId === sourceWorkspace.current && pending.command?.type === 'fulfillment.shipments.depart' && pending.command.payload.id === shipment.id;
   const submit = async () => {
     if (blocked || lock.current || !at || !evidence.trim()) return;
+    const latestFileIds = liveCurrentRef.current ? liveCurrentRef.current.fileIds : shipment.fileIds;
+    if (fileIdsSignature(latestFileIds) !== initialFileIdsSigRef.current) {
+      setFailure('出运附件已更新，请重新打开后核对');
+      return;
+    }
     lock.current = true; setBusy(true); setFailure('');
     try {
       await workspace.run({ type: 'fulfillment.shipments.depart', payload: { id: shipment.id, at: businessInputInstant(at), evidence: evidence.trim(), fileIds } });

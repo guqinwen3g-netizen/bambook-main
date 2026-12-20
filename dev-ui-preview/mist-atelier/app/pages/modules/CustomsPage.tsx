@@ -24,6 +24,7 @@ import { countPackingPackages } from '../../../../../server/src/shared/mistPacki
 import { generatedDocFingerprint } from '../../../../../server/src/shared/mistGeneratedDocument';
 import { REBATE_TONE, RebateClaimBlock, RebateDeadlinesCard, RebateRatesCard, rebateSummary } from './RebatePanel';
 import { REBATE_STATE_LABEL } from '../../../../../server/src/shared/mistExportRebate';
+import { billHeld } from '../../../../../server/src/shared/mistPayables';
 import { isDomesticOrder } from '../../../../../server/src/shared/mistDomesticTrade';
 import { LetterOfCreditLedger, lcOrderDomain } from './LetterOfCredits';
 import { readLetterOfCredits } from '../../../../../server/src/shared/mistLetterOfCredit';
@@ -101,6 +102,27 @@ export function rebateEvidence(root: MistState, c: FulfillmentCustoms) {
 const openText = (open: Array<{ currency: string; amount: number }>) => open.map(row => `${row.currency} ${fmt(row.amount, 2)}`).join(' / ');
 /** Bind the reviewed record/originals and the declaration facts read by the form, without unrelated workspace changes. */
 const customsActionBasis=(root:MistState,c:FulfillmentCustoms)=>{const shipment=root.fulfillment.shipments.find(s=>s.id===c.shipmentId);return generatedDocFingerprint({customs:c,shipment,declaration:shipment?draftCustomsDeclaration(root,shipment):null});};
+
+/** Determine whether this declaration's candidate or linked open CNY VAT special invoices are tax-masked. */
+function customsCandidateTaxMasked(
+  root: MistState,
+  shipment: FulfillmentShipment | undefined,
+  candidates: ReadonlyArray<{ taxMasked?: boolean }>,
+): boolean {
+  if (candidates.some(b => b.taxMasked)) return true;
+  if (!shipment || !root.payables?.bills?.length) return false;
+  const orderIds = new Set(shipment.lines.map(l => l.orderId));
+  if (!orderIds.size) return false;
+  const purchaseOrderById = new Map(root.fulfillment.purchases.map(p => [p.id, p.orderId]));
+  return root.payables.bills.some(b =>
+    !!b.taxMasked
+    && b.state === 'open'
+    && !billHeld(b)
+    && b.invoiceType === 'vat-special'
+    && b.currency === 'CNY'
+    && b.lines.some(l => orderIds.has(purchaseOrderById.get(l.purchaseId) || '')),
+  );
+}
 
 export function CustomsPage() {
   useInterfaceLanguage();
@@ -339,7 +361,7 @@ export function CustomsPage() {
   const selected = tab === 'lc' ? undefined : rows.find(c => c.id === picked) || (picked ? records.find(c => c.id === picked) : undefined);
 
   const pick = (c: FulfillmentCustoms) => { setPicked(c.id); setDrawer(true); const { view, id: _id, ...target } = route; go(view, c.id, target, { keepScroll: true }); };
-  const changeDomain = (value: Domain) => { setDomainChoice(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: workspace?.id }); setStatusFilter('all'); setPicked(null); };
+  const changeDomain = (value: Domain) => { setDomainChoice(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: workspace?.id }); setStatusFilter('all'); setPicked(null); setDrawer(false); setDialog(null); setLcLinkDialog(null); };
   const changeTab = (value: Tab) => { setTab(value); setPicked(null); setDrawer(false); setDialog(null); setLcLinkDialog(null); };
   const eligibleShipments = () => eligible;
   const payload = (c: FulfillmentCustoms | undefined, patch: Partial<FulfillmentCustoms>) => ({ ...(c ? { id: c.id } : {}), shipmentId: c?.shipmentId || '', status: c?.status || 'draft', declarationNo: c?.declarationNo || '', broker: c?.broker || '', hsCode: c?.hsCode || '', origin: c?.origin || '', tradeMode: c?.tradeMode || '', declaredAt: c?.declaredAt || '', clearedAt: c?.clearedAt || '', evidence: c?.evidence || '', fileIds: c?.fileIds || [], note: c?.note || '', ...(c?.channel ? { channel: c.channel } : {}), ...patch });
@@ -369,15 +391,15 @@ export function CustomsPage() {
     { key: 'code', header: '报关记录', width: 'minmax(180px,1.5fr)', render: c => { const s = shipmentOf(c); return <div className="mist-col" style={{ gap: 2 }}><span className="mist-mono" style={{ whiteSpace: 'nowrap' }}>{c.declarationNo || c.code}</span><small className="mist-muted">{uiText(c.declarationNo ? c.code : '尚无报关单号')}{s ? ` · ${s.code}` : ''}</small></div>; } },
     { key: 'shipment', header: '出运', width: 'minmax(150px,1.3fr)', hideOnMobile: true, render: c => { const s = shipmentOf(c); return <div className="mist-col" style={{ gap: 2 }}><Mono>{s?.code || uiText('出运不可用')}</Mono><small className="mist-muted">{s ? `${s.customer} · ${uiText(MODE_LABEL[s.mode])} → ${s.portOfDischarge}` : ''}</small></div>; } },
     { key: 'hs', header: 'HS / 报关行', width: 'minmax(120px,1fr)', hideOnMobile: true, render: c => <div className="mist-col" style={{ gap: 2 }}><span>{c.hsCode || uiText('待核实')}</span><small className="mist-muted">{c.broker || uiText('未定报关行')}</small></div> },
-    { key: 'date', header: '申报 / 放行', width: '120px', hideOnMobile: true, render: c => <div className="mist-col" style={{ gap: 2 }}><span>{c.declaredAt || uiText('未申报')}</span><small className="mist-muted">{c.clearedAt ? ui`放行 ${c.clearedAt}` : shipmentOf(c)?.plannedDate ? ui`计划出运 ${shipmentOf(c)!.plannedDate}` : ''}</small></div> },
-    { key: 'status', header: '状态', width: '118px', render: c => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={CUSTOMS_TONE[c.status]}>{uiText(CUSTOMS_LABEL[c.status])}</Pill>{flagsOf(c).map(flag => <small key={flag.key} className={flag.key === 'unpacked' ? 'mist-muted' : 'mist-tone-bad'}>{uiText(flag.label)}</small>)}</div> },
+    { key: 'date', header: '申报 / 放行', width: '144px', hideOnMobile: true, render: c => <div className="mist-col" style={{ gap: 2 }}><span>{c.declaredAt || uiText('未申报')}</span><small className="mist-muted">{c.clearedAt ? ui`放行 ${c.clearedAt}` : shipmentOf(c)?.plannedDate ? ui`计划出运 ${shipmentOf(c)!.plannedDate}` : ''}</small></div> },
+    { key: 'status', header: '状态', width: '148px', render: c => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={CUSTOMS_TONE[c.status]}>{uiText(CUSTOMS_LABEL[c.status])}</Pill>{flagsOf(c).map(flag => <small key={flag.key} className={flag.key === 'unpacked' ? 'mist-muted' : 'mist-tone-bad'}>{uiText(flag.label)}</small>)}</div> },
   ];
   const rebateColumns: Column<FulfillmentCustoms>[] = [
     { key: 'code', header: '报关单', width: 'minmax(180px,1.5fr)', render: c => <div className="mist-col" style={{ gap: 2 }}><span className="mist-mono" style={{ whiteSpace: 'nowrap' }}>{c.declarationNo}</span><small className="mist-muted">{shipmentOf(c)?.code} · {shipmentOf(c)?.customer}</small></div> },
     { key: 'release', header: '报关单放行', width: '120px', hideOnMobile: true, render: c => c.status === 'cleared' ? <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone="ok">{uiText("已放行")}</Pill><small className="mist-muted">{c.clearedAt}</small></div> : <Pill tone="warn">{uiText("待放行")}</Pill> },
     { key: 'collect', header: '收汇', width: 'minmax(130px,1.1fr)', hideOnMobile: true, render: c => { const e = evidenceOf(c); return e.replacement?<Pill>{uiText("无需收款")}</Pill>:e.collected ? <Pill tone="ok">{uiText("已全部收汇")}</Pill> : !e.cis.length ? <span className="mist-muted">{uiText("未签发 CI")}</span> : e.open.length ? <span className="mist-tone-bad">{uiText("未收 ")}{openText(e.open)}</span> : <span className="mist-muted">{uiText("CI 应收不可用")}</span>; } },
-    { key: 'vat', header: '增值税专票', width: '110px', hideOnMobile: true, render: c => { const v = evidenceOf(c).vat; return v.claim ? ui`已配 ${v.claim.lines.length} 张` : v.candidates.length ? ui`可配 ${v.candidates.length} 张` : <span className="mist-muted">{uiText("未登记")}</span>; } },
-    { key: 'claim', header: '退税申报', width: 'minmax(130px,1.1fr)', render: c => { if (!canTaxRead) return <span className="mist-muted">{uiText('无权查看')}</span>; const taxBillsMasked = !!state?.payables?.bills?.some(b => b.taxMasked); const v = evidenceOf(c).vat, hasRate = v.byItems ? (!!v.plan?.rates.length && !v.plan.blockers.some(b => b.includes('退税率'))) : !!v.rate; return v.claim ? <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={REBATE_TONE[v.claim.state]}>{uiText(REBATE_STATE_LABEL[v.claim.state])}</Pill><small className="mist-muted">{uiText("应退 ")}{v.claim.taxMasked ? uiText('已隐藏') : `${fmt(v.claim.expected, 2)} CNY`}</small></div> : hasRate && v.candidates.length && (taxBillsMasked || v.preview > 0) ? <div className="mist-col" style={{ gap: 2 }}><span className="mist-muted">{uiText("未申报")}</span><small className="mist-muted">{uiText("预计 ")}{taxBillsMasked ? uiText('已隐藏') : `${fmt(v.preview, 2)} CNY`}</small></div> : <span className="mist-muted">{uiText(hasRate ? '未申报' : '缺退税率')}</span>; } },
+    { key: 'vat', header: '增值税专票', width: '140px', hideOnMobile: true, render: c => { const v = evidenceOf(c).vat; return v.claim ? ui`已配 ${v.claim.lines.length} 张` : v.candidates.length ? ui`可配 ${v.candidates.length} 张` : <span className="mist-muted">{uiText("未登记")}</span>; } },
+    { key: 'claim', header: '退税申报', width: 'minmax(130px,1.1fr)', render: c => { if (!canTaxRead) return <span className="mist-muted">{uiText('无权查看')}</span>; const v = evidenceOf(c).vat, candidateMasked = !!state && customsCandidateTaxMasked(state, shipmentOf(c), v.candidates), hasRate = v.byItems ? (!!v.plan?.rates.length && !v.plan.blockers.some(b => b.includes('退税率'))) : !!v.rate; return v.claim ? <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={REBATE_TONE[v.claim.state]}>{uiText(REBATE_STATE_LABEL[v.claim.state])}</Pill><small className="mist-muted">{uiText("应退 ")}{v.claim.taxMasked ? uiText('已隐藏') : `${fmt(v.claim.expected, 2)} CNY`}</small></div> : hasRate && (v.candidates.length > 0 || candidateMasked) && (candidateMasked || v.preview > 0) ? <div className="mist-col" style={{ gap: 2 }}><span className="mist-muted">{uiText("未申报")}</span><small className="mist-muted">{uiText("预计 ")}{candidateMasked ? uiText('已隐藏') : `${fmt(v.preview, 2)} CNY`}</small></div> : <span className="mist-muted">{uiText(hasRate ? '未申报' : '缺退税率')}</span>; } },
     { key: 'ready', header: '资料', width: '90px', align: 'right', hideOnMobile: true, render: c => `${evidenceOf(c).ready} / 3` },
   ];
 
@@ -399,7 +421,6 @@ export function CustomsPage() {
   const exportRows = () => {
     if (tab === 'rebate' && state) {
       const headers = ['报关记录', '报关单号', '出运', '客户', '放行状态', '放行日', '收汇状态', '增值税专票', '退税状态', '应退金额', '资料齐备'].map(uiText);
-      const taxBillsMasked = !!state.payables?.bills?.some(b => b.taxMasked);
       const dataRows = rows.map(c => {
         const s = shipmentOf(c);
         const e = evidenceOf(c);
@@ -428,9 +449,10 @@ export function CustomsPage() {
             rebateStateText = uiText(REBATE_STATE_LABEL[v.claim.state]);
             rebateAmountText = v.claim.taxMasked ? uiText('已隐藏') : `${fmt(v.claim.expected, 2)} CNY`;
           } else {
+            const candidateMasked = customsCandidateTaxMasked(state, s, v.candidates);
             rebateStateText = uiText(hasRate ? '未申报' : '缺退税率');
-            rebateAmountText = hasRate && v.candidates.length && v.preview > 0
-              ? (taxBillsMasked ? uiText('已隐藏') : ui`预计 ${fmt(v.preview, 2)} CNY`)
+            rebateAmountText = hasRate && (v.candidates.length > 0 || candidateMasked) && (candidateMasked || v.preview > 0)
+              ? (candidateMasked ? uiText('已隐藏') : ui`预计 ${fmt(v.preview, 2)} CNY`)
               : '';
           }
         }

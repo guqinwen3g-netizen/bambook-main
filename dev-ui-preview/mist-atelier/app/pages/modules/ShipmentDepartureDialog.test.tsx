@@ -187,3 +187,34 @@ it('W96 #21: translates failure message via uiText when rendering Banner',async(
   localStorage.removeItem('bambook.device.locale');
  }
 });
+
+it('W122 S8: blocks departure submit when another operator adds or removes shipment attachments after dialog open',async()=>{
+ shipment={...shipment,fileIds:['f1']};
+ store.state!.fulfillment.shipments=[structuredClone(shipment)];
+ render();
+ const basis=getByRole(document.body,'textbox',{name:'实际离港 / 起飞依据'}) as HTMLTextAreaElement;
+ act(()=>{Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(basis,'已核对承运人离港通知');basis.dispatchEvent(new Event('input',{bubbles:true}));});
+
+ // Another operator adds f2
+ store.state={...store.state!,fulfillment:{...store.state!.fulfillment,shipments:[{...shipment,fileIds:['f1','f2']}]}};
+ render();
+ await act(async()=>getByRole(document.body,'button',{name:'登记离港'}).click());
+ expect(store.run).not.toHaveBeenCalled();
+ expect(document.body.textContent).toContain('出运附件已更新，请重新打开后核对');
+ expect(close).not.toHaveBeenCalled();
+
+ // Another operator removes f1
+ store.state={...store.state!,fulfillment:{...store.state!.fulfillment,shipments:[{...shipment,fileIds:[]}]}};
+ render();
+ await act(async()=>getByRole(document.body,'button',{name:'登记离港'}).click());
+ expect(store.run).not.toHaveBeenCalled();
+ expect(document.body.textContent).toContain('出运附件已更新，请重新打开后核对');
+
+ // Same attachment set (even reordered) proceeds normally
+ store.run.mockResolvedValueOnce({});
+ store.state={...store.state!,fulfillment:{...store.state!.fulfillment,shipments:[{...shipment,fileIds:['f1']}]}};
+ render();
+ await act(async()=>getByRole(document.body,'button',{name:'登记离港'}).click());
+ expect(store.run).toHaveBeenCalledTimes(1);
+ expect(close).toHaveBeenCalledTimes(1);
+});
