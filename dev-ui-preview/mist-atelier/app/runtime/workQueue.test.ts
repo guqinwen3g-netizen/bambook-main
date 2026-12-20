@@ -3,7 +3,7 @@ import {projectState} from '../../../../server/src/mist/access';
 import {materialDeliveryFixture} from '../../../../server/src/mist/__tests__/materialDelivery';
 import { describe, expect, it } from 'vitest';
 import { createMistState } from '../../../../server/src/shared/mistWorkspace';
-import { mistEmailFollowUpTaskIds, mistMyTasks, mistMyWork, mistWorkQueue, type MistWorkOptions } from './workQueue';
+import { mistEmailFollowUpTaskIds, mistMyTasks, mistMyWork, mistWorkModule, mistWorkQueue, type MistWorkOptions } from './workQueue';
 
 let n = 0;
 const ctx = () => ({ id: () => `id-${++n}`, now: '2026-10-15T08:00:00.000Z', actorName: '当前员工' });
@@ -686,4 +686,14 @@ it('W95 R2: omits ghost due reminders for cash/margin report schedules when lack
   'report-schedule:rs-margin:2026-11-09',
   'report-schedule:rs-sales:2026-11-09',
  ]);
+});
+
+it('W179: mistWorkModule guards MODULE_ALIAS against Object.prototype keys', () => {
+ expect(mistWorkModule('invoices')).toBe('payment-vouchers');
+ expect(mistWorkModule('invoices/inv-1')).toBe('payment-vouchers');
+ expect(mistWorkModule(undefined)).toBe('cockpit');
+ for (const key of ['constructor', '__proto__', 'toString', 'valueOf', 'hasOwnProperty']) {
+  expect(mistWorkModule(key), key).toBe(key);
+  expect(mistWorkModule(`${key}/foo`), `${key}/foo`).toBe(key);
+ }
 });

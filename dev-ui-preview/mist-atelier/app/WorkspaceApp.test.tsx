@@ -102,6 +102,10 @@ vi.mock('./pageRegistry', async () => {
       settings: () => <div data-testid="page-settings">设置</div>,
       account: () => <div data-testid="page-account">我的账号</div>,
       orders: () => <div data-testid="page-orders">订单列表</div>,
+      'orders/new': () => <div data-testid="page-orders-new">新建订单</div>,
+      'document-center': () => <div data-testid="page-document-center">单证中心</div>,
+      'business-tools': () => <div data-testid="page-business-tools">外贸工具</div>,
+      bom: () => <div data-testid="page-bom">成本核算</div>,
       mes: () => <div data-testid="page-mes">历史加工记录</div>,
     }),
   };
@@ -652,5 +656,47 @@ it('W163: renders FailureNotice retryLabel and translates detail in the shell st
   } finally {
     state.homeExtra = null;
     act(() => setInterfaceLanguage('zh-CN'));
+  }
+});
+
+it('W179: renders clean 404 fallback without throwing for prototype-key view params', async () => {
+  const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  try {
+    for (const rawView of ['constructor', '__proto__', 'toString', 'valueOf', 'hasOwnProperty', 'constructor/foo']) {
+      await act(async () => {
+        root.unmount();
+        root = createRoot(host);
+      });
+      history.replaceState({ mistDepth: 0 }, '', `/?view=${encodeURIComponent(rawView)}`);
+      await renderApp();
+      expect(host.textContent, rawView).toContain('页面不存在');
+      expect(host.textContent, rawView).toContain('没有找到此页面');
+      expect(host.textContent, rawView).not.toContain('function Object');
+      expect(typeof state.guideProps?.pageLabel, rawView).toBe('string');
+      expect(errorSpy, rawView).not.toHaveBeenCalled();
+    }
+  } finally {
+    errorSpy.mockRestore();
+  }
+});
+
+it('W179: resolves URL view aliases directly on initial load', async () => {
+  const cases: Array<[string, string, string]> = [
+    ['documents', 'document-center', 'page-document-center'],
+    ['tools', 'business-tools', 'page-business-tools'],
+    ['home', 'cockpit', 'page-cockpit'],
+    ['cost-accounting', 'bom', 'page-bom'],
+    ['orders/create', 'orders/new', 'page-orders-new'],
+  ];
+  for (const [rawView, canonicalView, testId] of cases) {
+    await act(async () => {
+      root.unmount();
+      root = createRoot(host);
+    });
+    history.replaceState({ mistDepth: 0 }, '', `/?view=${encodeURIComponent(rawView)}`);
+    await renderApp();
+    expect(host.querySelector(`[data-testid="${testId}"]`), rawView).not.toBeNull();
+    expect(host.textContent, rawView).not.toContain('没有找到此页面');
+    expect(state.guideProps?.currentView, rawView).toBe(canonicalView);
   }
 });

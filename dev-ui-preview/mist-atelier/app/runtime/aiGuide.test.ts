@@ -20,6 +20,7 @@ import {
   isDisallowedGuideTarget,
   normalizeGuideView,
   resolveGuideElement,
+  resolveGuideSectionLabel,
   scanVisibleGuideTargets,
   useAiGuide,
   type AiGuideContinuationContext,
@@ -2233,5 +2234,16 @@ describe('W58 Track B: checkbox scanning, rich control scanner, multi-row dedup 
     }
     expect(isStepViewMismatched('documents', 'document-center:letterhead', normalizeGuideView)).toBe(false);
     expect(isStepViewMismatched('documents', 'orders', normalizeGuideView)).toBe(true);
+  });
+
+  it('W179: guards GUIDE_VIEW_LABELS and PAGE_GUIDE_PRESETS lookups against Object.prototype keys', () => {
+    const sampleTargets: GuideTargetDescriptor[] = [
+      { key: 'custom.action', label: '操作', kind: 'button', disabled: false, active: false },
+    ];
+    for (const view of ['constructor', '__proto__', 'toString', 'valueOf', 'hasOwnProperty', 'constructor:foo', 'toString:bar']) {
+      expect(resolveGuideSectionLabel(view), `sectionLabel:${view}`).toBe('');
+      expect(() => buildLocalPageGuideSteps(view, sampleTargets), `buildLocal:${view}`).not.toThrow();
+      expect(buildLocalPageGuideSteps(view, sampleTargets).map(step => step.target), `targets:${view}`).toEqual(['custom.action']);
+    }
   });
 });
