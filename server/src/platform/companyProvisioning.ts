@@ -57,7 +57,14 @@ export type CreateCompanyInput = {
  * 不预置经营记录，首次进入时按现有逻辑建立空白公司库。
  */
 export async function createCompany(tx: Prisma.TransactionClient, input: CreateCompanyInput) {
-  if (input.ownerUserId && (await tx.userAccount.findUnique({ where: { id: input.ownerUserId }, select: { platformRole: true } }))?.platformRole) throw new Error('平台人员账号不能成为公司负责人。');
+  if (input.ownerUserId) {
+    const owner = await tx.userAccount.findUnique({
+      where: { id: input.ownerUserId },
+      select: { status: true, deletedAt: true, platformRole: true },
+    });
+    if (!owner || owner.deletedAt != null || owner.status !== 'active') throw new Error('负责人账号不可用或未启用。');
+    if (owner.platformRole) throw new Error('平台人员账号不能成为公司负责人。');
+  }
   const company = await tx.company.create({
     data: {
       id: randomUUID(),

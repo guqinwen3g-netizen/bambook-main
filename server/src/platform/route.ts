@@ -10,7 +10,7 @@ import { isTokenRevoked, revokeAllSessions } from '../auth/sessionRevocation';
 import { createCompany, companyRoleId } from './companyProvisioning';
 import { companyAdministratorIds } from '../auth/companyAdministration';
 import { passwordProblem } from '../auth/passwordPolicy';
-import { platformSettingsRouter, readCompanyDefaults } from './settings';
+import { platformSettingsRouter, readCompanyDefaults, MAX_SEAT_LIMIT } from './settings';
 import { SYSTEM_ROLE_IDS, SYSTEM_ROLE_META, type SystemRoleId } from '../_shared/rolePermissionMatrix';
 import { logger } from '../lib/logger';
 import { CompanyAccessError } from '../auth/companyAccess';
@@ -19,6 +19,7 @@ import { createPlatformCompanySettings } from './companySettings';
 import { clearSessionCookie, SessionExpiredError, sessionLifetime, sessionOf, type SessionClaims, writeSession } from '../auth/sessionLifetime';
 import {issueLogoutTicket} from '../auth/currentSessionRevocation';
 import { asyncHandler } from '../lib/asyncHandler';
+import { formatSafeErrorWithUrls } from '../mist/redactLogError';
 import { DEFAULT_LIST_TAKE, MAX_LIST_TAKE, parseListPagination, slicePaginatedRows } from '../shared/pagination';
 
 type PlatformRouterOptions = AccountAccessOptions & {
@@ -129,7 +130,7 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
         logger.error('[platform] session audit write failed', {
           action,
           targetId,
-          error: error instanceof Error ? error.message : String(error),
+          error: formatSafeErrorWithUrls(error),
         });
         return false;
       },
@@ -263,7 +264,7 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
         })),
       });
     } catch (error) {
-      logger.error('[platform] list companies failed', { error: (error as Error).message });
+      logger.error('[platform] list companies failed', { error: formatSafeErrorWithUrls(error) });
       return res.status(500).json({ ok: false, error: 'INTERNAL_ERROR', message: '读取公司列表失败。' });
     }
   }));
@@ -310,7 +311,7 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
       return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请填写有效的管理员登录邮箱。' });
     }
 
-    if (body.seatLimit != null && (!Number.isSafeInteger(body.seatLimit) || body.seatLimit < 1)) return res.status(400).json({ ok: false, error: 'INVALID_SEAT_LIMIT', message: '席位上限须为正整数。' });
+    if (body.seatLimit != null && (!Number.isSafeInteger(body.seatLimit) || body.seatLimit < 1 || body.seatLimit > MAX_SEAT_LIMIT)) return res.status(400).json({ ok: false, error: 'INVALID_SEAT_LIMIT', message: `席位上限须为 1 至 ${MAX_SEAT_LIMIT} 之间的整数。` });
 
     const existingCompany = await options.prisma.company.findUnique({ where: { slug }, select: { id: true } });
     if (existingCompany) {
@@ -386,7 +387,7 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
         }
         return res.status(409).json({ ok: false, error: 'COMPANY_EXISTS', message: '公司标识或管理员邮箱已被占用（含已删除账号），请核对后重试。' });
       }
-      logger.error('[platform] create company failed', { slug, error: (error as Error).message });
+      logger.error('[platform] create company failed', { slug, error: formatSafeErrorWithUrls(error) });
       return res.status(500).json({ ok: false, error: 'INTERNAL_ERROR', message: '创建公司失败。' });
     }
   }));
@@ -412,11 +413,11 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
       data.plan = body.plan.trim();
     }
     if (body.seatLimit !== undefined) {
-      if (body.seatLimit !== null && (!Number.isSafeInteger(body.seatLimit) || body.seatLimit < 1)) return res.status(400).json({ ok: false, error: 'INVALID_SEAT_LIMIT', message: '席位上限须为正整数。' });
+      if (body.seatLimit !== null && (!Number.isSafeInteger(body.seatLimit) || body.seatLimit < 1 || body.seatLimit > MAX_SEAT_LIMIT)) return res.status(400).json({ ok: false, error: 'INVALID_SEAT_LIMIT', message: `席位上限须为 1 至 ${MAX_SEAT_LIMIT} 之间的整数。` });
       data.seatLimit = body.seatLimit;
     }
-    if (typeof body.name === 'string' && body.name.trim()) {
-      if (body.name.trim().length > 120) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '公司名称不能超过120字。' });
+    if (body.name !== undefined) {
+      if (typeof body.name !== 'string' || !body.name.trim() || body.name.trim().length > 120) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '公司名称须为1至120字。' });
       data.name = body.name.trim();
     }
     if (!Object.keys(data).length) {
@@ -424,7 +425,8 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
     }
     try {
       const { updated, affectedUserIds } = await options.prisma.$transaction(async tx => {
-        await tx.$queryRawUnsafe('SELECT "id" FROM "Company" WHERE "id"=$1::uuid FOR UPDATE', id);
+        // 使用 FOR NO KEY UPDATE（与 AuditLog_companyId_fkey 的 FOR KEY SHARE 兼容），消除 AB-BA 40P01 死锁。
+        await tx.$queryRawUnsafe('SELECT "id" FROM "Company" WHERE "id"=$1::uuid FOR NO KEY UPDATE', id);
         if (typeof data.seatLimit === 'number' && data.seatLimit < await tx.companyMember.count({ where: { companyId: id, status: 'active', user: { status: 'active', deletedAt: null } } })) throw Object.assign(new Error('席位上限不能少于当前有效成员数。'), { code: 'SEAT_LIMIT_BELOW_USAGE' });
         const company = await tx.company.update({ where: { id }, data });
         const members = data.status !== undefined
@@ -441,7 +443,7 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
     } catch (error: any) {
       if (error?.code === 'P2025') return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '公司不存在。' });
       if (error?.code === 'SEAT_LIMIT_BELOW_USAGE') return res.status(409).json({ ok: false, error: error.code, message: error.message });
-      logger.error('[platform] update company failed', { id, error: (error as Error).message });
+      logger.error('[platform] update company failed', { id, error: formatSafeErrorWithUrls(error) });
       return res.status(500).json({ ok: false, error: 'INTERNAL_ERROR', message: '更新公司失败。' });
     }
   }));
@@ -484,7 +486,7 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
         })),
       });
     } catch (error) {
-      logger.error('[platform] list members failed', { error: (error as Error).message });
+      logger.error('[platform] list members failed', { error: formatSafeErrorWithUrls(error) });
       return res.status(500).json({ ok: false, error: 'INTERNAL_ERROR', message: '读取成员失败。' });
     }
   }));
@@ -515,22 +517,38 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
         return res.status(409).json({ ok: false, error: 'ACCOUNT_INACTIVE', message: '该账号未启用。' });
       }
       const joined = await options.prisma.$transaction(async tx => {
-        await tx.$queryRawUnsafe('SELECT "id" FROM "Company" WHERE "id"=$1::uuid FOR UPDATE', companyId);
-        const current = await tx.company.findUniqueOrThrow({ where: { id: companyId } });
+        // 使用 FOR NO KEY UPDATE（与 AuditLog_companyId_fkey 的 FOR KEY SHARE 兼容），消除 AB-BA 40P01 死锁。
+        await tx.$queryRawUnsafe('SELECT "id" FROM "Company" WHERE "id"=$1::uuid FOR NO KEY UPDATE', companyId);
+        await tx.$queryRawUnsafe('SELECT "id" FROM "UserAccount" WHERE "id"=$1 FOR UPDATE', user.id);
+        const current = await tx.company.findUnique({ where: { id: companyId } });
+        if (!current) return 'company_not_found';
         if (current.status !== 'active') return 'inactive';
+        const lockedUser = await tx.userAccount.findUnique({
+          where: { id: user.id },
+          select: { id: true, status: true, deletedAt: true, platformRole: true, metadata: true },
+        });
+        if (!lockedUser || lockedUser.deletedAt != null) return 'account_not_found';
+        if (lockedUser.platformRole) return 'platform_identity_only';
+        if (lockedUser.status !== 'active') return 'account_inactive';
         const membership = await tx.companyMember.findUnique({ where: { companyId_userId: { companyId, userId: user.id } } });
         if (membership?.status !== 'active' && current.seatLimit !== null && await tx.companyMember.count({ where: { companyId, status: 'active', user: { status: 'active', deletedAt: null } } }) >= current.seatLimit) return 'full';
         await tx.companyMember.upsert({ where: { companyId_userId: { companyId, userId: user.id } }, update: { status: 'active' }, create: { id: randomUUID(), companyId, userId: user.id, status: 'active', joinedAt: new Date(), invitedBy: admin.userId } });
-        // 移除后重新加入：作废移除前签发的令牌，避免旧的本公司会话复活。
-        if (membership && membership.status !== 'active') { const row = await tx.userAccount.findUniqueOrThrow({ where: { id: user.id }, select: { metadata: true } }); await tx.userAccount.update({ where: { id: user.id }, data: { metadata: revokeAllSessions(row.metadata) as any } }); }
+        // 移除后重新加入：基于已加锁的最新行作废移除前签发的令牌，避免旧的本公司会话复活或覆盖并发改密元数据。
+        if (membership && membership.status !== 'active') {
+          await tx.userAccount.update({ where: { id: user.id }, data: { metadata: revokeAllSessions(lockedUser.metadata) as any } });
+        }
         await writeCompanyAudit(tx, admin.userId, 'platform.company.member.add', companyId, { userId: user.id, email });
         return 'joined';
       });
+      if (joined === 'company_not_found') return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '公司不存在。' });
+      if (joined === 'account_not_found') return res.status(404).json({ ok: false, error: 'ACCOUNT_NOT_FOUND', message: '该邮箱还没有账号，请先创建账号。' });
+      if (joined === 'platform_identity_only') return res.status(403).json({ ok: false, error: 'PLATFORM_IDENTITY_ONLY', message: '平台人员不能加入客户公司。' });
+      if (joined === 'account_inactive') return res.status(409).json({ ok: false, error: 'ACCOUNT_INACTIVE', message: '该账号未启用。' });
       if (joined !== 'joined') return res.status(409).json({ ok: false, error: joined === 'full' ? 'SEAT_LIMIT_REACHED' : 'COMPANY_UNAVAILABLE', message: joined === 'full' ? '公司席位已用完，请先增加席位。' : '公司未启用，不能添加成员。' });
       invalidateAccountStatusCache(user.id);
       return res.json({ ok: true, member: { userId: user.id, displayName: user.displayName, email } });
     } catch (error) {
-      logger.error('[platform] add member failed', { error: (error as Error).message });
+      logger.error('[platform] add member failed', { error: formatSafeErrorWithUrls(error) });
       return res.status(500).json({ ok: false, error: 'INTERNAL_ERROR', message: '添加成员失败。' });
     }
   }));
@@ -543,13 +561,23 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
     }
     try {
       const { id: companyId, userId } = req.params;
-      const removed = await options.prisma.$transaction(async tx => {
-        await tx.$queryRawUnsafe('SELECT "id" FROM "Company" WHERE "id"=$1::uuid FOR UPDATE', companyId);
+      const outcome = await options.prisma.$transaction(async tx => {
+        // 使用 FOR NO KEY UPDATE（与 AuditLog_companyId_fkey 的 FOR KEY SHARE 兼容），消除 AB-BA 40P01 死锁。
+        await tx.$queryRawUnsafe('SELECT "id" FROM "Company" WHERE "id"=$1::uuid FOR NO KEY UPDATE', companyId);
+        await tx.$queryRawUnsafe('SELECT "id" FROM "UserAccount" WHERE "id"=$1 FOR UPDATE', userId);
+        const membership = await tx.companyMember.findUnique({ where: { companyId_userId: { companyId, userId } } });
+        if (!membership) return 'not_found';
+        if (membership.status === 'left') return 'already_left';
         const ownerRole = await tx.userRole.findFirst({ where: { userId, role: { companyId, code: SYSTEM_ROLE_IDS.SUPER_ADMIN } } });
-        if (ownerRole && await tx.companyMember.count({ where: { companyId, status: 'active', userId: { not: userId }, user: { status: 'active', deletedAt: null, roles: { some: { role: { companyId, code: SYSTEM_ROLE_IDS.SUPER_ADMIN } } } } } }) === 0) return false;
+        if (ownerRole && await tx.companyMember.count({ where: { companyId, status: 'active', userId: { not: userId }, user: { status: 'active', deletedAt: null, roles: { some: { role: { companyId, code: SYSTEM_ROLE_IDS.SUPER_ADMIN } } } } } }) === 0) return 'last_owner';
         const company = await tx.company.findUnique({ where: { id: companyId }, select: { settings: true } });
         const administrators = companyAdministratorIds(company?.settings);
-        if (administrators.includes(userId) && await tx.companyMember.count({ where: { companyId, status: 'active', userId: { not: userId }, user: { status: 'active', deletedAt: null }, OR: [{ userId: { in: administrators } }, { user: { roles: { some: { role: { companyId, code: SYSTEM_ROLE_IDS.SUPER_ADMIN } } } } }] } }) === 0) return false;
+        if (administrators.includes(userId) && await tx.companyMember.count({ where: { companyId, status: 'active', userId: { not: userId }, user: { status: 'active', deletedAt: null }, OR: [{ userId: { in: administrators } }, { user: { roles: { some: { role: { companyId, code: SYSTEM_ROLE_IDS.SUPER_ADMIN } } } } }] } }) === 0) return 'last_owner';
+        const account = await tx.userAccount.findUnique({
+          where: { id: userId },
+          select: { metadata: true, primaryDeptId: true, primaryDepartment: { select: { companyId: true } } },
+        });
+        if (!account) return 'not_found';
         await tx.companyMember.update({ where: { companyId_userId: { companyId, userId } }, data: { status: 'left' } });
         const now = new Date();
         await tx.userRole.deleteMany({ where: { userId, role: { companyId } } });
@@ -567,10 +595,6 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
             data: { settings: { ...prevSettings, administratorIds: administrators.filter(id => id !== userId) } as any },
           });
         }
-        const account = await tx.userAccount.findUniqueOrThrow({
-          where: { id: userId },
-          select: { metadata: true, primaryDeptId: true, primaryDepartment: { select: { companyId: true } } },
-        });
         const clearPrimaryDept = Boolean(
           account.primaryDeptId && (
             account.primaryDepartment
@@ -586,15 +610,17 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
           },
         });
         await writeCompanyAudit(tx, admin.userId, 'platform.company.member.remove', companyId, { userId });
-        return true;
+        return 'removed';
       });
-      if (!removed) return res.status(409).json({ ok: false, error: 'LAST_OWNER', message: '不能移除公司的最后一位管理员或总经理，请先安排接替人。' });
+      if (outcome === 'not_found') return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '成员关系不存在。' });
+      if (outcome === 'already_left') return res.status(409).json({ ok: false, error: 'ALREADY_REMOVED', message: '该成员已移出公司。' });
+      if (outcome === 'last_owner') return res.status(409).json({ ok: false, error: 'LAST_OWNER', message: '不能移除公司的最后一位管理员或总经理，请先安排接替人。' });
       invalidateAccountStatusCache(userId);
       invalidateTeamMembershipCache();
       return res.json({ ok: true });
     } catch (error: any) {
       if (error?.code === 'P2025') return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '成员关系不存在。' });
-      logger.error('[platform] remove member failed', { error: (error as Error).message });
+      logger.error('[platform] remove member failed', { error: formatSafeErrorWithUrls(error) });
       return res.status(500).json({ ok: false, error: 'INTERNAL_ERROR', message: '移除成员失败。' });
     }
   }));

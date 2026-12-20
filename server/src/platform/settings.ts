@@ -5,8 +5,11 @@ import { createAuthService } from '../auth/service';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { invalidateAccountStatusCache } from '../auth/accountStatusGuard';
 import { revokeAllSessions } from '../auth/sessionRevocation';
+import { DEFAULT_LIST_TAKE, MAX_LIST_TAKE, parseListPagination, slicePaginatedRows } from '../shared/pagination';
 
 const CONFIG_ID = 'platform::company-defaults';
+export const MAX_SEAT_LIMIT = 2_147_483_647;
+const MAX_AUDIT_PAGE = 1000;
 export const COMPANY_DEFAULTS = { plan: 'standard', seatLimit: null as number | null };
 export async function readCompanyDefaults(db: Pick<Prisma.TransactionClient, 'systemConfig'>) {
   const row = await db.systemConfig.findUnique({ where: { id: CONFIG_ID } });
@@ -24,7 +27,7 @@ export function platformSettingsRouter(db: PrismaClient, authorize: (req: Reques
     try {
       const actor = await authorize(req, res); if (!actor) return;
       const { plan, seatLimit, version } = req.body ?? {};
-      if (typeof plan !== 'string' || !plan.trim() || plan.trim().length > 80 || !(seatLimit === null || Number.isSafeInteger(seatLimit) && seatLimit > 0) || !Number.isSafeInteger(version) || version < 0) {
+      if (typeof plan !== 'string' || !plan.trim() || plan.trim().length > 80 || !(seatLimit === null || (Number.isSafeInteger(seatLimit) && seatLimit > 0 && seatLimit <= MAX_SEAT_LIMIT)) || !Number.isSafeInteger(version) || version < 0) {
         res.status(400).json({ ok: false, message: '请填写服务方案、有效席位上限和配置版本。' }); return;
       }
       const result = await db.$transaction(async tx => {
@@ -43,8 +46,22 @@ export function platformSettingsRouter(db: PrismaClient, authorize: (req: Reques
   router.get('/staff', async (req, res, next) => {
     try {
       if (!await authorize(req, res)) return;
-      const staff = await db.userAccount.findMany({ where: { platformRole: 'platform_admin', deletedAt: null, companyMembers: { none: {} }, roles: { none: {} } }, orderBy: { createdAt: 'asc' }, select: { id: true, displayName: true, email: true, status: true, lastLoginAt: true, metadata:true } });
-      res.json({ ok: true, staff:staff.map(({metadata,...row})=>({...row,invitation:invitationSummary(metadata)})) });
+      const pagination = parseListPagination(req.query as Record<string, unknown>, DEFAULT_LIST_TAKE, MAX_LIST_TAKE);
+      if (!pagination.ok) { res.status(400).json({ ok: false, error: 'INVALID_PAGINATION', message: pagination.message }); return; }
+      const rows = await db.userAccount.findMany({
+        where: { platformRole: 'platform_admin', deletedAt: null, companyMembers: { none: {} }, roles: { none: {} } },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        take: pagination.take + 1,
+        ...(pagination.skip !== undefined ? { skip: pagination.skip } : {}),
+        select: { id: true, displayName: true, email: true, status: true, lastLoginAt: true, metadata: true },
+      });
+      const paged = slicePaginatedRows(rows, pagination.take, pagination.skip);
+      res.json({
+        ok: true,
+        hasMore: paged.hasMore,
+        pagination: paged.pagination,
+        staff: paged.items.map(({ metadata, ...row }) => ({ ...row, invitation: invitationSummary(metadata) })),
+      });
     } catch (e) { next(e); }
   });
   router.post('/staff', async (req, res, next) => {
@@ -99,7 +116,7 @@ export function platformSettingsRouter(db: PrismaClient, authorize: (req: Reques
     try {
       if (!await authorize(req, res)) return;
       const page = Number(req.query.page ?? 1);
-      if (!Number.isSafeInteger(page) || page < 1 || page > 100000) { res.status(400).json({ ok: false, message: '页码无效。' }); return; }
+      if (!Number.isSafeInteger(page) || page < 1 || page > MAX_AUDIT_PAGE) { res.status(400).json({ ok: false, message: '页码无效。' }); return; }
       const where = {
         OR: [
           { action: { startsWith: 'platform.' } },

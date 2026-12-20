@@ -21,8 +21,22 @@ const stable = (value: any): string => value && typeof value === 'object'
 export function createPlatformCompanySettings(prisma: PrismaClient) {
   async function authorize(db: any, prior: TokenPayload, companyId: string) {
     const user = await loadUserWithRoles(db, prior.userId);
-    if (!user || user.status !== 'active' || user.deletedAt != null || user.platformRole !== 'platform_admin') return fail('FORBIDDEN', '需要平台管理员身份。', 403);
-    if (isTokenRevoked(user.metadata, (prior as any).iat, prior.credentialVersion)) fail('SESSION_REVOKED', '登录已失效，请重新登录。', 401);
+    if (!user || user.status !== 'active' || user.deletedAt != null) return fail('FORBIDDEN', '需要平台管理员身份。', 403);
+    const issuedAt = typeof prior.credentialIssuedAt === 'number' && Number.isFinite(prior.credentialIssuedAt)
+      ? prior.credentialIssuedAt
+      : typeof (prior as any).iat === 'number' && Number.isFinite((prior as any).iat)
+        ? (prior as any).iat
+        : undefined;
+    if (isTokenRevoked(user.metadata, issuedAt, prior.credentialVersion)) fail('SESSION_REVOKED', '登录已失效，请重新登录。', 401);
+    if ((user as any).companyMembers?.length || user.roles?.length) fail('PLATFORM_IDENTITY_ONLY', '客户公司账号不能作为平台人员账号使用。', 403);
+    if ((user as any).companyMembers === undefined) {
+      const membershipCheck = await db.userAccount.findFirst({
+        where: { id: user.id, deletedAt: null },
+        select: { companyMembers: { select: { id: true }, take: 1 } },
+      });
+      if (membershipCheck?.companyMembers?.length) fail('PLATFORM_IDENTITY_ONLY', '客户公司账号不能作为平台人员账号使用。', 403);
+    }
+    if (user.platformRole !== 'platform_admin') return fail('FORBIDDEN', '需要平台管理员身份。', 403);
     if (prior.platformCompany && prior.platformCompany.companyId !== companyId) fail('PLATFORM_COMPANY_ACCESS_DENIED', '当前管理的公司不一致。', 403);
     const company = await db.company.findFirst({ where: { id: companyId } });
     if (!company) fail('NOT_FOUND', '公司不存在。', 404);
@@ -67,7 +81,8 @@ export function createPlatformCompanySettings(prisma: PrismaClient) {
       if (input.patch.notifications !== undefined && (!input.patch.notifications || typeof input.patch.notifications !== 'object' || Array.isArray(input.patch.notifications) || Object.entries(input.patch.notifications).some(([key, value]) => !['qc', 'shipping', 'suggestions', 'digest'].includes(key) || typeof value !== 'boolean'))) fail('VALIDATION_FAILED', '通知设置无效。');
       const { user, company } = await authorize(db, prior, companyId);
       // Lock the company before choosing or initializing its default workspace.
-      await db.$queryRawUnsafe('SELECT "id" FROM "Company" WHERE "id" = $1::uuid FOR UPDATE', companyId);
+      // 使用 FOR NO KEY UPDATE（与 AuditLog_companyId_fkey 的 FOR KEY SHARE 兼容），消除 AB-BA 40P01 死锁。
+      await db.$queryRawUnsafe('SELECT "id" FROM "Company" WHERE "id" = $1::uuid FOR NO KEY UPDATE', companyId);
       let row = await findWorkspace(db, companyId);
       const hash = createHash('sha256').update(stable({ actorId: user.id, companyId, revision: input.expectedRevision, patch: input.patch })).digest('hex');
       if (row) {

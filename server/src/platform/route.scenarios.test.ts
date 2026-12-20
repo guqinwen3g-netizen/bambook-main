@@ -274,7 +274,7 @@ describe('platform company REST scenarios without a database', () => {
     f.db.permission = { createMany: vi.fn(async () => ({ count: 0 })), findMany: vi.fn(async () => []) };
     f.db.rolePermission = { createMany: vi.fn(async () => ({ count: 0 })) };
     f.db.department.upsert = vi.fn(async ({ create }: any) => create);
-    f.db.userAccount.create = vi.fn(async ({ data }: any) => data);
+    f.db.userAccount.create = vi.fn(async ({ data }: any) => { const row = { ...data, deletedAt: null, platformRole: null }; f.users.push(row); return row; });
     f.db.$transaction = vi.fn(async (work: any) => work({ ...f.db, auditLog: { create: txAuditCreate } }));
     f.db.systemConfig = { findUnique: vi.fn(async () => null) };
 
