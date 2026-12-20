@@ -70,7 +70,7 @@ function linkOptions(state: MistState, customerId: string, withOpportunity = tru
   return [
     ...(withOpportunity ? state.crm.opportunities.filter(row => row.customerId === customerId).map(row => ({ value: `opportunity:${row.id}`, label: `商机 · ${row.title}` })) : []),
     ...state.devs.filter(row => row.customerId === customerId).map(row => ({ value: `development:${row.id}`, label: `开发案 · ${row.code} ${row.name}` })),
-    ...state.market.quotations.filter(row => row.customerId === customerId).map(row => ({ value: `quotation:${row.id}`, label: `报价 · ${row.code}` })),
+    ...state.market.quotations.filter(row => row.customerId === customerId).map(row => ({ value: `quotation:${row.id}`, label: ui`报价 · ${row.code}`, preserveLabel: true })),
     ...state.orders.filter(row => row.customerId === customerId).map(row => ({ value: `order:${row.id}`, label: `订单 · ${row.code}` })),
     // Receivables of this customer (order, development fee, sample fee and opening balance), so collection calls can be recorded here too.
     ...state.invoices.filter(row => isRecognizedMistInvoice(row) && row.open > 0 && mistInvoiceCustomerId(state, row) === customerId).map(row => ({ value: `invoice:${row.id}`, label: `应收 · ${row.code} · ${row.open} ${row.currency}` })),

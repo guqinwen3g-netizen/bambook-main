@@ -6779,5 +6779,11 @@
   "由 {0} 于 {1}": "By {0} on {1}",
   "客户 · {0}": "Customer · {0}",
   "供应商 · {0}": "Supplier · {0}",
-  "出运 · {0} · {1}": "Shipment · {0} · {1}"
+  "出运 · {0} · {1}": "Shipment · {0} · {1}",
+  "设置分区": "Settings sections",
+  "还没有面料出运": "No fabric shipments yet",
+  "还没有成衣出运": "No garment shipments yet",
+  "新建成衣订单": "New garment order",
+  "面料经手人": "Fabric handler",
+  "成衣经手人": "Garment handler"
 }

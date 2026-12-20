@@ -2039,7 +2039,7 @@ export function FabricCostStandardsPanel() {
     { key: 'name', header: uiText('核价标准名称'), width: 'minmax(120px, 1.2fr)', render: s => s.supplierName },
     { key: 'ver', header: uiText('版本'), width: '56px', render: s => <Mono>V{s.version}</Mono> },
     { key: 'eff', header: uiText('生效日期'), width: '100px', render: s => s.effectiveFrom },
-    { key: 'active', header: uiText('状态'), width: '76px', render: s => <Pill tone={s.active ? 'ok' : 'neutral'}>{uiText(s.active ? '启用' : '停用')}</Pill> },
+    { key: 'active', header: uiText('状态'), width: '76px', render: s => <Pill tone={s.active ? 'ok' : 'neutral'}>{uiText(s.active ? '已启用' : '已停用')}</Pill> },
     {
       key: 'rules',
       header: uiText('规则规模'),

@@ -5263,6 +5263,12 @@ describe('W126 regex safety guards & B2 reconciliation/collection terminology', 
       '当前设置已同步',
       '已全部标为已读',
       '工作区已切换，请重新打开后核对',
+      '设置分区',
+      '还没有面料出运',
+      '还没有成衣出运',
+      '新建成衣订单',
+      '面料经手人',
+      '成衣经手人',
     ];
     const addedTemplates = [
       '{0} 项安排',
@@ -5343,6 +5349,13 @@ describe('W126 regex safety guards & B2 reconciliation/collection terminology', 
       expect(ui`${'收件箱'}邮件`).toBe('收件箱 emails');
       expect(ui`新建${'PO'}`).toBe('Create New PO');
       expect(ui`客户 ${'Acme'}`).toBe('Client Acme');
+      expect(ui`${3} 张发票`).toBe('3 invoices');
+      expect(ui`订单 ${'SO-1'}`).toBe('Order SO-1');
+      expect(ui`${'2026-12-01'} 至 ${'2026-12-10'}`).toBe('2026-12-01 to 2026-12-10');
+      expect(uiText('在用')).toBe('Active');
+      expect(uiText('已启用')).toBe('Active');
+      expect(uiText('已停用')).toBe('Disabled');
+      expect(uiText('新建面料订单')).toBe('New fabric order');
 
       // Existing uiText('逾期 58 天') remains intact
       expect(uiText('逾期 58 天')).toBe('Overdue by 58 days');
