@@ -535,11 +535,8 @@ describe('W173 mail security & reliability hardening', () => {
         fileIds: [],
       },
     });
-    expect(sendRes.status).toBe(200);
-    expect(sentRaw).toHaveLength(1);
-    const sentText = sentRaw[0].toString('utf8');
-    expect(sentText).not.toContain('<private-account-a@example.test>');
-    expect(sentText).not.toMatch(/^In-Reply-To:/im);
-    expect(sentText).not.toMatch(/^References:/im);
+    expect(sendRes.status).toBe(409);
+    expect(sendRes.body?.error?.code).toBe('CONFLICT');
+    expect(sentRaw).toHaveLength(0);
   });
 });

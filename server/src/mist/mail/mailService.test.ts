@@ -1229,4 +1229,413 @@ describe('智能邮箱真实收发（服务端）', () => {
     expect(sentRaw).not.toContain('../');
     expect(sentRaw).not.toContain('evil');
   });
+
+  it('W174: bindCredential re-reads account inside lock for fresh credentialSet orphan cleanup, removed, ownership, and transport changes', async () => {
+    const deferred = <T,>() => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>(r => { resolve = r; });
+      return { promise, resolve };
+    };
+    const makeAccount = (overrides: Record<string, any> = {}) => ({
+      id: 'acc-w174', address: 'ops@example.test', displayName: 'Ops', kind: 'personal',
+      ownerId: 'u1', memberIds: [], aliases: [], signature: '', connection: 'not_connected',
+      credentialSet: false, removed: false, example: false,
+      transport: { ...transport(), username: 'ops@example.test' },
+      ...overrides,
+    });
+    const runCase = async (
+      initial: Record<string, any>,
+      afterVerify: Record<string, any>,
+      options: { failWrite?: boolean; freshActorId?: string } = {},
+    ) => {
+      let current = makeAccount(initial);
+      const verifyEntered = deferred<void>();
+      const verifyRelease = deferred<void>();
+      const t: MailTransport = {
+        async imap() {
+          return {
+            async folders() { return [{ path: 'INBOX', attribs: [] }]; },
+            async open() { return { uidValidity: 1, uidNext: 1 }; },
+            async uidsAfter() { return []; },
+            async fetch() { return []; },
+            async hasMessageId() { return false; },
+            async append() {},
+            async close() {},
+          };
+        },
+        async smtpVerify() {
+          verifyEntered.resolve();
+          await verifyRelease.promise;
+        },
+        async smtpSend(_c, _s, _i, env) { return { response: '250 OK', accepted: env.to, rejected: [], rejectedReplies: [] }; },
+      };
+      let currentActorId = 'u1';
+      const repo: any = {
+        mailSnapshot: vi.fn(async () => ({ actor: { userId: currentActorId, permissions: [] }, state: { email: { accounts: [current], messages: [], sends: [] }, files: [] } })),
+        executeMail: vi.fn(async () => {
+          if (options.failWrite) throw new Error('write-failed');
+          return { receipt: { result: { id: 'acc-w174' } } };
+        }),
+        invalidateMailReceiving: vi.fn(async () => undefined),
+        mailFiles: () => ({ read: vi.fn(), write: vi.fn(), remove: vi.fn() }),
+      };
+      const creds: any = { save: vi.fn(async () => undefined), remove: vi.fn(async () => undefined), load: vi.fn(async () => null) };
+      const svc = new MistMailService(repo, creds, t, { NODE_ENV: 'test', MIST_LOCAL_WORKSPACE: '1', MIST_MAIL_ALLOWED_HOSTS: '127.0.0.1' });
+      const pending = svc.bindCredential({ userId: 'u1' } as any, 'ws-w174', 'acc-w174', 'pw-next');
+      await Promise.race([
+        verifyEntered.promise,
+        pending.then(() => { throw new Error('bindCredential settled before verify'); }),
+      ]);
+      current = makeAccount(afterVerify);
+      if (options.freshActorId) currentActorId = options.freshActorId;
+      verifyRelease.resolve();
+      return { pending, creds };
+    };
+
+    // 1a) credentialSet flipped false -> true during verify: write failure must NOT delete existing credential file
+    const c1 = await runCase({ credentialSet: false }, { credentialSet: true }, { failWrite: true });
+    await expect(c1.pending).rejects.toThrow('write-failed');
+    expect(c1.creds.save).toHaveBeenCalledOnce();
+    expect(c1.creds.remove).not.toHaveBeenCalled();
+
+    // 1b) credentialSet flipped true -> false during verify: write failure MUST clean up orphaned credential file
+    const c2 = await runCase({ credentialSet: true }, { credentialSet: false }, { failWrite: true });
+    await expect(c2.pending).rejects.toThrow('write-failed');
+    expect(c2.creds.save).toHaveBeenCalledOnce();
+    expect(c2.creds.remove).toHaveBeenCalledOnce();
+
+    // 1c) transport changed during verify: rejects with 409 CONFLICT without saving
+    const c3 = await runCase(
+      { credentialSet: false },
+      { credentialSet: false, transport: { ...transport(), smtpPort: 465, smtpSecure: true, username: 'ops@example.test' } },
+    );
+    await expect(c3.pending).rejects.toMatchObject({ status: 409, code: 'CONFLICT' });
+    expect(c3.creds.save).not.toHaveBeenCalled();
+
+    // 1d) account removed during verify: rejects with 422 PRECONDITION without saving
+    const c4 = await runCase({ credentialSet: false }, { credentialSet: false, removed: { at: '2026-10-16T08:00:00Z', actor: 'u1', reason: 'done' } });
+    await expect(c4.pending).rejects.toMatchObject({ status: 422, code: 'PRECONDITION' });
+    expect(c4.creds.save).not.toHaveBeenCalled();
+
+    // 1e) ownership changed during verify: rejects with 403 FORBIDDEN without saving
+    const c5 = await runCase({ credentialSet: false, ownerId: 'u1' }, { credentialSet: false, ownerId: 'u2' });
+    await expect(c5.pending).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+    expect(c5.creds.save).not.toHaveBeenCalled();
+  });
+
+  it('W174: coordinates retry/deliverLocked with bindCredential rotation and concurrent disconnect without stale secrets or deadlock', async () => {
+    const deferred = <T,>() => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>(r => { resolve = r; });
+      return { promise, resolve };
+    };
+    let storedPassword = 'pw-v1';
+    let credentialSet = true;
+    const smtpPasswords: string[] = [];
+    const writeCalls: string[] = [];
+    let sendStatus: 'failed' | 'sending' = 'failed';
+    let recipStatus: 'failed' | 'pending' = 'failed';
+    const makeState = () => ({
+      email: {
+        accounts: [{
+          id: 'acc-1', address: 'sales@example.test', displayName: 'Sales', kind: 'personal',
+          ownerId: 'u1', memberIds: [], aliases: [], signature: '', connection: credentialSet ? 'connected' : 'not_connected',
+          credentialSet, removed: false, example: false,
+          transport: { ...transport(), username: 'sales@example.test' },
+        }],
+        messages: [],
+        sends: [{
+          id: 'send-w174', requestKey: 'rk-w174', accountId: 'acc-1', from: 'sales@example.test',
+          to: 'buyer@partner.test', cc: '', bcc: '', subject: 'S', body: 'B', links: [], fileIds: ['f-1'],
+          messageId: '<w174@example.test>', response: '', status: sendStatus,
+          recipients: [{ address: 'buyer@partner.test', role: 'to', status: recipStatus, reply: '' }],
+          attempts: [{ at: '2026-10-16T08:00:00Z', actor: 'u1', outcome: sendStatus, code: 'X', message: 'm' }],
+          createdBy: 'u1', createdById: 'u1', createdAt: '2026-10-16T08:00:00Z', updatedAt: '2026-10-16T08:00:00Z',
+        }],
+      },
+      files: [{ id: 'f-1', name: 'doc.txt', mimeType: 'text/plain', size: 2 }],
+    });
+
+    const t: MailTransport = {
+      async imap() {
+        return {
+          async folders() { return [{ path: 'INBOX', attribs: [] }]; },
+          async open() { return { uidValidity: 1, uidNext: 1 }; },
+          async uidsAfter() { return []; },
+          async fetch() { return []; },
+          async hasMessageId() { return false; },
+          async append() {},
+          async close() {},
+        };
+      },
+      async smtpVerify() {},
+      async smtpSend(_c, secret, _i, env) {
+        smtpPasswords.push(secret.password);
+        return { response: '250 OK', accepted: env.to, rejected: [], rejectedReplies: [] };
+      },
+    };
+
+    let onBeginHook: (() => Promise<void>) | undefined;
+    let onReadFileHook: (() => Promise<void>) | undefined;
+    let onRemoveCredHook: (() => Promise<void>) | undefined;
+    const repo: any = {
+      mailSnapshot: vi.fn(async () => ({ actor: { userId: 'u1', permissions: [] }, state: makeState() })),
+      executeMail: vi.fn(async (_prior: any, _ws: string, cmd: { type: string; payload: any }) => {
+        writeCalls.push(cmd.type + ':' + (cmd.payload?.mode || cmd.payload?.outcome || ''));
+        if (cmd.type === 'email.server.send.begin') {
+          sendStatus = 'sending';
+          recipStatus = 'pending';
+          if (onBeginHook) await onBeginHook();
+          return { receipt: { result: { id: 'send-w174', status: 'sending' } } };
+        }
+        if (cmd.type === 'email.server.account' && cmd.payload?.credentialSet === false) credentialSet = false;
+        if (cmd.type === 'email.server.account' && cmd.payload?.credentialSet === true) credentialSet = true;
+        return { receipt: { result: { status: cmd.payload?.outcome === 'accepted' ? 'sent' : 'failed', recipients: [] } } };
+      }),
+      invalidateMailReceiving: vi.fn(async () => undefined),
+      mailFiles: () => ({
+        read: vi.fn(async () => {
+          if (onReadFileHook) await onReadFileHook();
+          return Buffer.from('ok');
+        }),
+        write: vi.fn(),
+        remove: vi.fn(),
+      }),
+    };
+    const creds: any = {
+      load: vi.fn(async () => (credentialSet ? { username: 'sales@example.test', password: storedPassword } : null)),
+      save: vi.fn(async (_ws: string, _acc: string, secret: { password: string }) => { storedPassword = secret.password; }),
+      remove: vi.fn(async () => {
+        if (onRemoveCredHook) await onRemoveCredHook();
+        storedPassword = '';
+      }),
+    };
+    const svc = new MistMailService(repo, creds, t, { NODE_ENV: 'test', MIST_LOCAL_WORKSPACE: '1', MIST_MAIL_ALLOWED_HOSTS: '127.0.0.1' });
+
+    // 2a) Password rotated between retry preload and deliverLocked: stale pw-v1 must NOT be reused
+    onBeginHook = async () => {
+      onBeginHook = undefined;
+      await svc.bindCredential({ userId: 'u1' } as any, 'ws-1', 'acc-1', 'pw-v2');
+    };
+    const rotatedRes = await svc.retry({ userId: 'u1' } as any, 'ws-1', 'send-w174', false);
+    expect(rotatedRes.send.status).toBe('sent');
+    expect(smtpPasswords).toEqual(['pw-v2']);
+    expect(creds.load).toHaveBeenCalledTimes(2);
+
+    // 2b) Active disconnect blocks retry before email.server.send.begin with 409 MAIL_BUSY
+    sendStatus = 'failed';
+    recipStatus = 'failed';
+    writeCalls.length = 0;
+    const removeEntered = deferred<void>();
+    const removeRelease = deferred<void>();
+    onRemoveCredHook = async () => {
+      removeEntered.resolve();
+      await removeRelease.promise;
+    };
+    const pendingDisconnect = svc.disconnect({ userId: 'u1' } as any, 'ws-1', 'acc-1');
+    await removeEntered.promise;
+    await expect(svc.retry({ userId: 'u1' } as any, 'ws-1', 'send-w174', false)).rejects.toMatchObject({ status: 409, code: 'MAIL_BUSY' });
+    expect(writeCalls).toEqual([]);
+    removeRelease.resolve();
+    onRemoveCredHook = undefined;
+    await pendingDisconnect;
+
+    // 2c) Disconnect occurs during compose() (after secret loaded, before smtpSend): aborts with MAIL_CREDENTIAL_CHANGED and zero smtpSend
+    await svc.bindCredential({ userId: 'u1' } as any, 'ws-1', 'acc-1', 'pw-v3');
+    sendStatus = 'failed';
+    recipStatus = 'failed';
+    smtpPasswords.length = 0;
+    writeCalls.length = 0;
+    onReadFileHook = async () => {
+      onReadFileHook = undefined;
+      await svc.disconnect({ userId: 'u1' } as any, 'ws-1', 'acc-1');
+    };
+    const abortedRes = await svc.retry({ userId: 'u1' } as any, 'ws-1', 'send-w174', false);
+    expect(abortedRes.send.status).toBe('failed');
+    expect(smtpPasswords).toEqual([]);
+    expect(repo.executeMail).toHaveBeenLastCalledWith(
+      expect.anything(),
+      'ws-1',
+      expect.objectContaining({
+        type: 'email.server.send.finish',
+        payload: expect.objectContaining({ outcome: 'failed', code: 'MAIL_CREDENTIAL_CHANGED' }),
+      }),
+    );
+  });
+
+  it('W174 R2: bindCredential catch skips stale error write on removed, reconfigured, or transferred mailbox and rejects concurrent disconnect during smtpVerify', async () => {
+    const deferred = <T,>() => {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>(r => { resolve = r; });
+      return { promise, resolve };
+    };
+    const makeAccount = (overrides: Record<string, any> = {}) => ({
+      id: 'acc-r2', address: 'shared-r2@example.test', displayName: 'Shared R2', kind: 'shared',
+      ownerId: 'u1', memberIds: [], aliases: [], signature: '', connection: 'not_connected',
+      credentialSet: false, removed: false, example: false, sourceGeneration: 1,
+      transport: { ...transport(), username: 'shared-r2@example.test' },
+      ...overrides,
+    });
+    const runFailCase = async (mutate: () => Record<string, any>) => {
+      let current = makeAccount();
+      const verifyEntered = deferred<void>();
+      const verifyRelease = deferred<void>();
+      const t: MailTransport = {
+        async imap() {
+          return {
+            async folders() { return [{ path: 'INBOX', attribs: [] }]; },
+            async open() { return { uidValidity: 1, uidNext: 1 }; },
+            async uidsAfter() { return []; },
+            async fetch() { return []; },
+            async hasMessageId() { return false; },
+            async append() {},
+            async close() {},
+          };
+        },
+        async smtpVerify() {
+          verifyEntered.resolve();
+          await verifyRelease.promise;
+          throw Object.assign(new Error('auth failed'), { code: 'EAUTH' });
+        },
+        async smtpSend(_c, _s, _i, env) { return { response: '250 OK', accepted: env.to, rejected: [], rejectedReplies: [] }; },
+      };
+      const writes: any[] = [];
+      const repo: any = {
+        mailSnapshot: vi.fn(async () => ({ actor: { userId: 'u1', permissions: [] }, state: { email: { accounts: [current], messages: [], sends: [] }, files: [] } })),
+        executeMail: vi.fn(async (_prior: any, _ws: string, cmd: any) => { writes.push(cmd); return { receipt: { result: { id: 'acc-r2' } } }; }),
+        invalidateMailReceiving: vi.fn(async () => undefined),
+        mailFiles: () => ({ read: vi.fn(), write: vi.fn(), remove: vi.fn() }),
+      };
+      const creds: any = { save: vi.fn(async () => undefined), remove: vi.fn(async () => undefined), load: vi.fn(async () => null) };
+      const svc = new MistMailService(repo, creds, t, { NODE_ENV: 'test', MIST_LOCAL_WORKSPACE: '1', MIST_MAIL_ALLOWED_HOSTS: '127.0.0.1' });
+      const pending = svc.bindCredential({ userId: 'u1' } as any, 'ws-r2', 'acc-r2', 'pw-bad');
+      await Promise.race([
+        verifyEntered.promise,
+        pending.then(() => { throw new Error('settled early'); }),
+      ]);
+      // Concurrent disconnect during bindCredential smtpVerify must fail fast with 409 MAIL_BUSY
+      await expect(svc.disconnect({ userId: 'u1' } as any, 'ws-r2', 'acc-r2')).rejects.toMatchObject({ status: 409, code: 'MAIL_BUSY' });
+      current = makeAccount(mutate());
+      verifyRelease.resolve();
+      await expect(pending).rejects.toMatchObject({ status: 422, code: 'MAIL_AUTH_FAILED' });
+      return writes;
+    };
+
+    // (a) mailbox removed during verify
+    expect(await runFailCase(() => ({ removed: { at: '2026-10-16T08:00:00Z', actor: 'u1', reason: 'done' } }))).toEqual([]);
+    // (b) transport reconfigured during verify
+    expect(await runFailCase(() => ({ transport: { ...transport(), smtpPort: 465, smtpSecure: true, username: 'shared-r2@example.test' } }))).toEqual([]);
+    // (c) shared ownership transferred away during verify
+    expect(await runFailCase(() => ({ ownerId: 'u2' }))).toEqual([]);
+    // (d) sourceGeneration changed during verify
+    expect(await runFailCase(() => ({ sourceGeneration: 2 }))).toEqual([]);
+  });
+
+  it('W174 R2: cleans up activeCredentialChanges when credentials.save throws, rejects snapshot race in retry, and skips appendSent when credentials change during smtpSend', async () => {
+    let storedPassword = 'pw-1';
+    let credentialSet = true;
+    let sendStatus: 'failed' | 'sending' = 'failed';
+    let recipStatus: 'failed' | 'pending' = 'failed';
+    let appendCalls = 0;
+    let smtpCalls = 0;
+    const makeState = () => ({
+      email: {
+        accounts: [{
+          id: 'acc-r2b', address: 'ops@example.test', displayName: 'Ops', kind: 'personal',
+          ownerId: 'u1', memberIds: [], aliases: [], signature: '', connection: credentialSet ? 'connected' : 'not_connected',
+          credentialSet, removed: false, example: false, sourceGeneration: 1,
+          transport: { ...transport(), username: 'ops@example.test' },
+        }],
+        messages: [],
+        sends: [{
+          id: 'send-r2b', requestKey: 'rk-r2b', accountId: 'acc-r2b', from: 'ops@example.test',
+          to: 'buyer@partner.test', cc: '', bcc: '', subject: 'S', body: 'B', links: [], fileIds: [],
+          messageId: '<r2b@example.test>', response: '', status: sendStatus,
+          recipients: [{ address: 'buyer@partner.test', role: 'to', status: recipStatus, reply: '' }],
+          attempts: [{ at: '2026-10-16T08:00:00Z', actor: 'u1', outcome: sendStatus, code: 'X', message: 'm' }],
+          createdBy: 'u1', createdById: 'u1', createdAt: '2026-10-16T08:00:00Z', updatedAt: '2026-10-16T08:00:00Z',
+        }],
+      },
+      files: [],
+    });
+    let onSmtpSendHook: (() => Promise<void>) | undefined;
+    let onSnapshotHook: (() => Promise<void>) | undefined;
+    const t: MailTransport = {
+      async imap() {
+        return {
+          async folders() { return [{ path: 'INBOX', attribs: [] }, { path: 'Sent', attribs: ['\\Sent'] }]; },
+          async open() { return { uidValidity: 1, uidNext: 1 }; },
+          async uidsAfter() { return []; },
+          async fetch() { return []; },
+          async hasMessageId() { return false; },
+          async append() { appendCalls += 1; },
+          async close() {},
+        };
+      },
+      async smtpVerify() {},
+      async smtpSend(_c, _s, _i, env) {
+        smtpCalls += 1;
+        if (onSmtpSendHook) await onSmtpSendHook();
+        return { response: '250 OK', accepted: env.to, rejected: [], rejectedReplies: [] };
+      },
+    };
+    const repo: any = {
+      mailSnapshot: vi.fn(async () => {
+        const snap = { actor: { userId: 'u1', permissions: [] }, state: makeState() };
+        if (onSnapshotHook) await onSnapshotHook();
+        return snap;
+      }),
+      executeMail: vi.fn(async (_prior: any, _ws: string, cmd: any) => {
+        if (cmd.type === 'email.server.send.begin') {
+          sendStatus = 'sending';
+          recipStatus = 'pending';
+          return { receipt: { result: { id: 'send-r2b', status: 'sending' } } };
+        }
+        if (cmd.type === 'email.server.account' && cmd.payload?.credentialSet === false) credentialSet = false;
+        if (cmd.type === 'email.server.account' && cmd.payload?.credentialSet === true) credentialSet = true;
+        return { receipt: { result: { status: cmd.payload?.outcome === 'accepted' ? 'sent' : 'failed', firstCopy: true, recipients: [] } } };
+      }),
+      invalidateMailReceiving: vi.fn(async () => undefined),
+      mailFiles: () => ({ read: vi.fn(), write: vi.fn(), remove: vi.fn() }),
+    };
+    const creds: any = {
+      load: vi.fn(async () => (credentialSet ? { username: 'ops@example.test', password: storedPassword } : null)),
+      save: vi.fn(async (_ws: string, _acc: string, secret: { password: string }) => { storedPassword = secret.password; }),
+      remove: vi.fn(async () => { storedPassword = ''; }),
+    };
+    const svc = new MistMailService(repo, creds, t, { NODE_ENV: 'test', MIST_LOCAL_WORKSPACE: '1', MIST_MAIL_ALLOWED_HOSTS: '127.0.0.1' });
+
+    // 1) credentials.save() throws -> activeCredentialChanges is cleaned up in finally, so subsequent retry works
+    creds.save.mockRejectedValueOnce(new Error('disk full'));
+    await expect(svc.bindCredential({ userId: 'u1' } as any, 'ws-1', 'acc-r2b', 'pw-fail')).rejects.toThrow('disk full');
+    sendStatus = 'failed';
+    recipStatus = 'failed';
+    const afterSaveErr = await svc.retry({ userId: 'u1' } as any, 'ws-1', 'send-r2b', false);
+    expect(afterSaveErr.send.status).toBe('sent');
+    expect(smtpCalls).toBe(1);
+    expect(appendCalls).toBe(1);
+
+    // 2) bindCredential completes while retry's mailSnapshot is in flight -> rejected with 409 MAIL_BUSY before send.begin/smtpSend
+    sendStatus = 'failed';
+    recipStatus = 'failed';
+    const smtpBeforeRace = smtpCalls;
+    onSnapshotHook = async () => {
+      onSnapshotHook = undefined;
+      await svc.bindCredential({ userId: 'u1' } as any, 'ws-1', 'acc-r2b', 'pw-rotated');
+    };
+    await expect(svc.retry({ userId: 'u1' } as any, 'ws-1', 'send-r2b', false)).rejects.toMatchObject({ status: 409, code: 'MAIL_BUSY' });
+    expect(smtpCalls).toBe(smtpBeforeRace);
+
+    // 3) disconnect occurs during smtpSend -> appendSent is skipped
+    sendStatus = 'failed';
+    recipStatus = 'failed';
+    appendCalls = 0;
+    onSmtpSendHook = async () => {
+      onSmtpSendHook = undefined;
+      await svc.disconnect({ userId: 'u1' } as any, 'ws-1', 'acc-r2b');
+    };
+    const sentWhileDisconnected = await svc.retry({ userId: 'u1' } as any, 'ws-1', 'send-r2b', false);
+    expect(sentWhileDisconnected.send.status).toBe('sent');
+    expect(appendCalls).toBe(0);
+  });
 });

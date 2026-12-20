@@ -411,12 +411,23 @@ async function connectImapWithRequiredStartTls(options: Record<string, any>, sig
   const imap = new Imap({ ...options, tls: false, autotls: 'always' });
   return new Promise((resolve, reject) => {
     let settled = false;
+    let parser: any;
     const isEncrypted = () => Boolean(imap?._sock?.encrypted);
+    const onUntagged = (info: any) => {
+      if (info?.type === 'preauth' && !isEncrypted()) failConnect(tlsRequiredError());
+    };
+    const removeUntagged = (target: any) => {
+      if (!target) return;
+      if (typeof target.removeListener === 'function') target.removeListener('untagged', onUntagged);
+      else if (typeof target.off === 'function') target.off('untagged', onUntagged);
+    };
     const cleanup = () => {
       imap.removeListener?.('ready', onReady);
       imap.removeListener?.('error', onError);
       imap.removeListener?.('close', onClose);
       imap.removeListener?.('end', onEnd);
+      removeUntagged(parser);
+      if (imap._parser !== parser) removeUntagged(imap._parser);
       signal?.removeEventListener('abort', onAbort);
     };
     const clearTimers = () => {
@@ -475,10 +486,10 @@ async function connectImapWithRequiredStartTls(options: Record<string, any>, sig
     signal?.addEventListener('abort', onAbort, { once: true });
     if (signal?.aborted) { failConnect(Object.assign(new Error('IMAP connection timed out'), { code: 'ETIMEDOUT' })); return; }
     imap.connect();
+    parser = imap._parser;
+    if (settled) return;
     // Fail closed immediately on unencrypted PREAUTH (node-imap otherwise stalls until authTimeout without emitting 'ready').
-    imap._parser?.on?.('untagged', (info: any) => {
-      if (info?.type === 'preauth' && !isEncrypted()) failConnect(tlsRequiredError());
-    });
+    parser?.on?.('untagged', onUntagged);
   });
 }
 

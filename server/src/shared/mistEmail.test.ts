@@ -341,3 +341,293 @@ describe('email command payload guards (W111)', () => {
     }
   });
 });
+
+describe('cross-mailbox reply/forward isolation (W174)', () => {
+  function twoMailboxFixture() {
+    const f = fixture('empty');
+    const baseTransport = {
+      imapHost: 'mail.example.test',
+      imapPort: 993,
+      imapSecure: true,
+      smtpHost: 'mail.example.test',
+      smtpPort: 587,
+      smtpSecure: false,
+    };
+    const accA = f.run({
+      type: 'email.account.save',
+      payload: { input: { address: 'alpha@example.test', displayName: 'Alpha', kind: 'personal', memberIds: [], aliases: [], signature: '', transport: { ...baseTransport, username: 'alpha@example.test' } } },
+    }) as { id: string };
+    const accB = f.run({
+      type: 'email.account.save',
+      payload: { input: { address: 'beta@example.test', displayName: 'Beta', kind: 'personal', memberIds: [], aliases: [], signature: '', transport: { ...baseTransport, username: 'beta@example.test' } } },
+    }) as { id: string };
+    for (const id of [accA.id, accB.id]) {
+      f.run({ type: 'email.server.account', payload: { id, credentialSet: true, connection: 'connected', lastError: null } });
+    }
+    f.run({
+      type: 'email.server.sync',
+      payload: {
+        accountId: accA.id,
+        source: 1,
+        at: f.ctx.now,
+        folders: [{ remote: 'INBOX', folder: 'inbox', uidValidity: 1, lastUid: 1, lastSyncAt: f.ctx.now }],
+        files: [],
+        lastError: null,
+        messages: [{
+          remote: { folder: 'INBOX', uid: 1, uidValidity: 1 },
+          folder: 'inbox',
+          read: false,
+          messageId: '<msg-alpha@example.test>',
+          inReplyTo: '<root-alpha@example.test>',
+          references: ['<root-alpha@example.test>'],
+          from: { name: 'Buyer', address: 'buyer@example.invalid' },
+          to: [{ name: 'Alpha', address: 'alpha@example.test' }],
+          cc: [],
+          subject: 'Alpha Private Thread',
+          body: 'alpha body',
+          at: f.ctx.now,
+          attachments: [],
+        }],
+      },
+    });
+    const msgA = f.state.email.messages.find(m => m.accountId === accA.id)!;
+    return { f, accA: accA.id, accB: accB.id, msgA };
+  }
+
+  it('rejects cross-mailbox replyToId in draft save and send.begin, and cross-mailbox forwardOfId in send.begin', () => {
+    const { f, accA, accB, msgA } = twoMailboxFixture();
+    const baseInput = {
+      accountId: accB,
+      from: 'beta@example.test',
+      to: 'buyer@example.invalid',
+      cc: '',
+      bcc: '',
+      subject: 'Re: spoof',
+      body: 'hi',
+      template: '',
+      links: [],
+      fileIds: [],
+    };
+
+    try {
+      f.run({ type: 'email.draft.save', payload: { input: { ...baseInput, replyToId: msgA.id } } });
+      throw new Error('expected CONFLICT');
+    } catch (err) {
+      expect(err).toBeInstanceOf(MistCommandError);
+      expect((err as MistCommandError).code).toBe('CONFLICT');
+    }
+
+    try {
+      f.run({ type: 'email.server.send.begin', payload: { mode: 'new', requestKey: 'w174-cross-reply-1', input: { ...baseInput, replyToId: msgA.id }, messageId: '<msg-s1@example.test>' } });
+      throw new Error('expected CONFLICT');
+    } catch (err) {
+      expect(err).toBeInstanceOf(MistCommandError);
+      expect((err as MistCommandError).code).toBe('CONFLICT');
+    }
+
+    try {
+      f.run({ type: 'email.server.send.begin', payload: { mode: 'new', requestKey: 'w174-cross-fwd-1', input: baseInput, forwardOfId: msgA.id, messageId: '<msg-s2@example.test>' } });
+      throw new Error('expected CONFLICT');
+    } catch (err) {
+      expect(err).toBeInstanceOf(MistCommandError);
+      expect((err as MistCommandError).code).toBe('CONFLICT');
+    }
+
+    // Same-mailbox reply and forward still succeed
+    const sameInput = { ...baseInput, accountId: accA, from: 'alpha@example.test' };
+    const saved = f.run({ type: 'email.draft.save', payload: { input: { ...sameInput, replyToId: msgA.id } } }) as { id: string };
+    expect(f.state.email.drafts.find(d => d.id === saved.id)?.replyToId).toBe(msgA.id);
+    const begun = f.run({
+      type: 'email.server.send.begin',
+      payload: { mode: 'new', requestKey: 'w174-same-ok-1', input: { ...sameInput, replyToId: msgA.id }, forwardOfId: msgA.id, messageId: '<msg-s3@example.test>' },
+    }) as { id: string };
+    expect(f.state.email.sends.find(s => s.id === begun.id)).toMatchObject({ replyToId: msgA.id, forwardOfId: msgA.id });
+  });
+
+  it('guards recordSent against legacy cross-mailbox replyToId and forwardOfId without leaking thread/headers/events', () => {
+    const { f, accB, msgA } = twoMailboxFixture();
+    const eventsBefore = f.state.events.length;
+    f.state.email.sends.unshift({
+      id: 'legacy-send-1',
+      requestKey: 'legacy-rk-1',
+      accountId: accB,
+      replyToId: msgA.id,
+      forwardOfId: msgA.id,
+      from: 'beta@example.test',
+      to: 'buyer@example.invalid',
+      cc: '',
+      bcc: '',
+      subject: 'Legacy Send',
+      body: 'body',
+      links: [],
+      fileIds: [],
+      messageId: '<legacy-beta@example.test>',
+      status: 'sending',
+      recipients: [{ address: 'buyer@example.invalid', role: 'to', status: 'pending', reply: '', at: null }],
+      attempts: [],
+      response: '',
+      createdBy: '顾言',
+      createdById: 'sales',
+      createdAt: f.ctx.now,
+      updatedAt: f.ctx.now,
+    });
+    const res = f.run({
+      type: 'email.server.send.finish',
+      payload: { id: 'legacy-send-1', outcome: 'accepted', code: 'SMTP_ACCEPTED', message: 'ok', accepted: ['buyer@example.invalid'] },
+    }) as { sentMessageId: string };
+    const sent = f.state.email.messages.find(m => m.id === res.sentMessageId)!;
+    expect(sent.accountId).toBe(accB);
+    expect(sent.threadId).toBe(sent.id);
+    expect(sent.threadId).not.toBe(msgA.threadId);
+    expect(sent.inReplyTo).toBeUndefined();
+    expect(sent.references).toBeUndefined();
+    expect(sent.forwardOfId).toBeUndefined();
+    const newEvents = f.state.events.slice(0, f.state.events.length - eventsBefore);
+    expect(newEvents.some(e => e.entityId === msgA.id)).toBe(false);
+  });
+
+  it('returns NOT_FOUND (not CONFLICT) for unauthorized cross-user replyToId and forwardOfId', () => {
+    const empty = fixture('empty');
+    empty.state.members = [{ userId: 'user-a', name: 'User A' }, { userId: 'user-b', name: 'User B' }];
+    (empty.state as any).memberIds = ['user-a', 'user-b'];
+    const baseTransport = {
+      imapHost: 'mail.example.test',
+      imapPort: 993,
+      imapSecure: true,
+      smtpHost: 'mail.example.test',
+      smtpPort: 587,
+      smtpSecure: false,
+    };
+    const ctxA: MistContext = { ...empty.ctx, actorId: 'user-a', actorName: 'User A', can: () => false };
+    const ctxB: MistContext = { ...empty.ctx, actorId: 'user-b', actorName: 'User B', can: () => false };
+    let s = empty.state;
+    const runAs = (command: MistCommand, ctx: MistContext) => { const r = applyMistCommand(s, command, ctx); s = r.state; return r.result; };
+    const accA = runAs({ type: 'email.account.save', payload: { input: { address: 'a-priv@example.test', displayName: 'A', kind: 'personal', memberIds: [], aliases: [], signature: '', transport: { ...baseTransport, username: 'a-priv@example.test' } } } }, ctxA) as { id: string };
+    const accB = runAs({ type: 'email.account.save', payload: { input: { address: 'b-priv@example.test', displayName: 'B', kind: 'personal', memberIds: [], aliases: [], signature: '', transport: { ...baseTransport, username: 'b-priv@example.test' } } } }, ctxB) as { id: string };
+    runAs({ type: 'email.server.account', payload: { id: accA.id, credentialSet: true, connection: 'connected', lastError: null } }, ctxA);
+    runAs({ type: 'email.server.account', payload: { id: accB.id, credentialSet: true, connection: 'connected', lastError: null } }, ctxB);
+    runAs({
+      type: 'email.server.sync',
+      payload: {
+        accountId: accA.id,
+        source: 1,
+        at: empty.ctx.now,
+        folders: [{ remote: 'INBOX', folder: 'inbox', uidValidity: 1, lastUid: 1, lastSyncAt: empty.ctx.now }],
+        files: [],
+        lastError: null,
+        messages: [{
+          remote: { folder: 'INBOX', uid: 1, uidValidity: 1 },
+          folder: 'inbox',
+          read: false,
+          messageId: '<priv-a-msg@example.test>',
+          inReplyTo: '',
+          references: [],
+          from: { name: 'Ext', address: 'ext@example.invalid' },
+          to: [{ name: 'A', address: 'a-priv@example.test' }],
+          cc: [],
+          subject: 'Private A',
+          body: 'secret',
+          at: empty.ctx.now,
+          attachments: [],
+        }],
+      },
+    }, ctxA);
+    const msgAId = s.email.messages.find(m => m.accountId === accA.id)!.id;
+    const inputB = { accountId: accB.id, from: 'b-priv@example.test', to: 'ext@example.invalid', cc: '', bcc: '', subject: 'Probe', body: 'x', template: '', links: [], fileIds: [] };
+
+    for (const cmd of [
+      { type: 'email.draft.save', payload: { input: { ...inputB, replyToId: msgAId } } },
+      { type: 'email.server.send.begin', payload: { mode: 'new', requestKey: 'w174-unauth-reply', input: { ...inputB, replyToId: msgAId }, messageId: '<probe-1@example.test>' } },
+      { type: 'email.server.send.begin', payload: { mode: 'new', requestKey: 'w174-unauth-fwd', input: inputB, forwardOfId: msgAId, messageId: '<probe-2@example.test>' } },
+    ] as MistCommand[]) {
+      try {
+        runAs(cmd, ctxB);
+        throw new Error('expected NOT_FOUND');
+      } catch (err) {
+        expect(err).toBeInstanceOf(MistCommandError);
+        expect((err as MistCommandError).code).toBe('NOT_FOUND');
+      }
+    }
+  });
+
+  it('preserves inaccessible drafts in recordSent (cross-user private draft and revoked shared-mailbox draft)', () => {
+    const empty = fixture('empty');
+    empty.state.members = [{ userId: 'user-a', name: 'User A' }, { userId: 'user-b', name: 'User B' }];
+    (empty.state as any).memberIds = ['user-a', 'user-b'];
+    const baseTransport = {
+      imapHost: 'mail.example.test',
+      imapPort: 993,
+      imapSecure: true,
+      smtpHost: 'mail.example.test',
+      smtpPort: 587,
+      smtpSecure: false,
+    };
+    const ctxA: MistContext = { ...empty.ctx, actorId: 'user-a', actorName: 'User A', can: p => p === 'emails:admin' };
+    const ctxB: MistContext = { ...empty.ctx, actorId: 'user-b', actorName: 'User B', can: p => p === 'emails:admin' };
+    let s = empty.state;
+    const runAs = (command: MistCommand, ctx: MistContext) => { const r = applyMistCommand(s, command, ctx); s = r.state; return r.result; };
+
+    const privA = runAs({ type: 'email.account.save', payload: { input: { address: 'priv-a@example.test', displayName: 'Priv A', kind: 'personal', memberIds: [], aliases: [], signature: '', transport: { ...baseTransport, username: 'priv-a@example.test' } } } }, ctxA) as { id: string };
+    const sharedS = runAs({ type: 'email.account.save', payload: { input: { address: 'shared-s@example.test', displayName: 'Shared S', kind: 'shared', memberIds: ['user-a'], aliases: [], signature: '', transport: { ...baseTransport, username: 'shared-s@example.test' } } } }, ctxB) as { id: string };
+    runAs({ type: 'email.server.account', payload: { id: privA.id, credentialSet: true, connection: 'connected', lastError: null } }, ctxA);
+    runAs({ type: 'email.server.account', payload: { id: sharedS.id, credentialSet: true, connection: 'connected', lastError: null } }, ctxB);
+
+    // Scenario A: Member B finishes a send on sharedS referencing A's private draft -> A's draft MUST stay
+    const draftA = runAs({ type: 'email.draft.save', payload: { input: { accountId: privA.id, from: 'priv-a@example.test', to: 'buyer@example.invalid', cc: '', bcc: '', subject: 'Private Draft', body: 'keep', template: '', links: [], fileIds: [] } } }, ctxA) as { id: string };
+    s.email.sends.unshift({
+      id: 'send-shared-ref-priv-a',
+      requestKey: 'rk-cross-user-draft',
+      accountId: sharedS.id,
+      draftId: draftA.id,
+      from: 'shared-s@example.test',
+      to: 'buyer@example.invalid',
+      cc: '',
+      bcc: '',
+      subject: 'Shared Send',
+      body: 'body',
+      links: [],
+      fileIds: [],
+      messageId: '<shared-ref-priv-a@example.test>',
+      status: 'sending',
+      recipients: [{ address: 'buyer@example.invalid', role: 'to', status: 'pending', reply: '', at: null }],
+      attempts: [],
+      response: '',
+      createdBy: 'User A',
+      createdById: 'user-a',
+      createdAt: empty.ctx.now,
+      updatedAt: empty.ctx.now,
+    });
+    runAs({ type: 'email.server.send.finish', payload: { id: 'send-shared-ref-priv-a', outcome: 'accepted', code: 'SMTP_ACCEPTED', message: 'ok', accepted: ['buyer@example.invalid'] } }, ctxB);
+    expect(s.email.drafts.some(d => d.id === draftA.id)).toBe(true);
+
+    // Scenario B: Member A previously created a draft on sharedS and sent via privA, then is revoked from sharedS -> S's draft MUST stay on finish
+    const draftS = runAs({ type: 'email.draft.save', payload: { input: { accountId: sharedS.id, from: 'shared-s@example.test', to: 'buyer@example.invalid', cc: '', bcc: '', subject: 'Shared Draft', body: 'keep-s', template: '', links: [], fileIds: [] } } }, ctxA) as { id: string };
+    s.email.sends.unshift({
+      id: 'send-priv-a-ref-shared',
+      requestKey: 'rk-revoked-shared-draft',
+      accountId: privA.id,
+      draftId: draftS.id,
+      from: 'priv-a@example.test',
+      to: 'buyer@example.invalid',
+      cc: '',
+      bcc: '',
+      subject: 'Priv A Send',
+      body: 'body',
+      links: [],
+      fileIds: [],
+      messageId: '<priv-a-ref-shared@example.test>',
+      status: 'sending',
+      recipients: [{ address: 'buyer@example.invalid', role: 'to', status: 'pending', reply: '', at: null }],
+      attempts: [],
+      response: '',
+      createdBy: 'User A',
+      createdById: 'user-a',
+      createdAt: empty.ctx.now,
+      updatedAt: empty.ctx.now,
+    });
+    // Revoke user-a from sharedS
+    runAs({ type: 'email.account.save', payload: { id: sharedS.id, input: { address: 'shared-s@example.test', displayName: 'Shared S', kind: 'shared', memberIds: [], aliases: [], signature: '', transport: { ...baseTransport, username: 'shared-s@example.test' } } } }, ctxB);
+    runAs({ type: 'email.server.send.finish', payload: { id: 'send-priv-a-ref-shared', outcome: 'accepted', code: 'SMTP_ACCEPTED', message: 'ok', accepted: ['buyer@example.invalid'] } }, ctxA);
+    expect(s.email.drafts.some(d => d.id === draftS.id)).toBe(true);
+  });
+});
