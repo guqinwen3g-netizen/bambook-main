@@ -773,19 +773,25 @@ async function main() {
       l => l.click(),
       { waitAfter: 1000 });
 
-    // 关闭「内部交付」抽屉，回到干净订单详情后再切采购管理
-    for (let i = 0; i < 3; i++) {
-      const closeBtn = page.locator('[role="dialog"] button[aria-label="关闭"], [role="dialog"] .mist-drawer-close').last();
+    // 关闭「登记拒收退回」弹窗与外层「内部交付」抽屉，保留停留在 SO-G-26-001 详情页展示退回结果
+    for (let i = 0; i < 4; i++) {
+      const dlg = page.locator('[role="dialog"]').last();
+      if (!(await dlg.isVisible().catch(() => false))) break;
+      const closeBtn = dlg.locator('button[aria-label="关闭"], .mist-drawer-close').first();
       if (await closeBtn.isVisible().catch(() => false)) {
         await closeBtn.click();
         await page.waitForTimeout(350);
       } else {
         await page.keyboard.press('Escape').catch(() => {});
-        await page.waitForTimeout(300);
+        await page.waitForTimeout(350);
       }
     }
-    await page.goto(BASE + '/', { waitUntil: 'domcontentloaded' });
-    await waitAppReady(page);
+    await page.locator('[role="dialog"]').first().waitFor({ state: 'hidden', timeout: 8000 }).catch(() => {});
+    const panel = page.locator('[data-internal-delivery-panel]').first();
+    await panel.waitFor({ state: 'visible', timeout: 10000 });
+    await panel.scrollIntoViewIfNeeded();
+    await panel.getByText('部分接收', { exact: false }).first().waitFor({ state: 'visible', timeout: 8000 });
+    await page.waitForTimeout(350);
 
     // ════════════════════════════════════════════════════════════════
     // 2) 阶段二（sourcing-transfer）：采购管理将已批准未收货加工合同整单转交

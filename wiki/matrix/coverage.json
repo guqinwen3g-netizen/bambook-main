@@ -2700,6 +2700,7 @@
       ],
       "impl": "walked",
       "lessons": [
+        "tutorial-internal-fabric-allocate-receive",
         "tutorial-internal-and-transfer"
       ],
       "pages": [

@@ -194,7 +194,7 @@
       "image": "21.webp",
       "target": {
         "x": 55,
-        "y": 652,
+        "y": 545,
         "width": 54,
         "height": 20
       }
@@ -288,7 +288,7 @@
       "image": "31.webp",
       "target": {
         "x": 55,
-        "y": 576,
+        "y": 469,
         "width": 54,
         "height": 20
       }
@@ -453,8 +453,8 @@
   ],
   "result": "result.webp",
   "provenance": {
-    "softwareCommit": "575efdb9d00ca87f711d07da8b9dfbe1660458b5",
-    "capturedAt": "2026-12-20T02:00:32.345Z",
+    "softwareCommit": "d97ece77277b87283a6e1abdb2c09a4969698a5f",
+    "capturedAt": "2026-12-20T02:23:05.389Z",
     "internalOrderCode": "SO-G-26-001",
     "transferredFrom": "CG-G-2612-002",
     "transferredTo": "CG-G-2612-006",
