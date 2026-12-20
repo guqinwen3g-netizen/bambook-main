@@ -246,4 +246,39 @@ describe('redactCredentials (P1-6)', () => {
       expect(joined, `step=${step}`).not.toMatch(/bma1_fake|bms1_fake|sk-proj-fake|fake\.jwt/);
     }
   });
+
+  it('W163-R2 never splits inside a complete credential when tail regex hits _Bearer across streaming chunks', () => {
+    const cases = [
+      'bma1_Bearer is my token',
+      'bms1_Bearer ',
+      'sk-1234567_Bearer is my token',
+      'sk-proj-1234_Bearer x',
+      'prefix bma1_Bearer next_sk-proj-1234_Bearer end',
+    ];
+    for (const input of cases) {
+      const expected = redactCredentials(input);
+      expect(expected, input).toContain('<redacted>');
+      for (const step of [1, 2, 3, input.length]) {
+        const emitted: string[] = [];
+        const filter = createCredentialDeltaFilter(chunk => emitted.push(chunk));
+        for (let i = 0; i < input.length; i += step) {
+          filter.push(input.slice(i, i + step));
+        }
+        filter.flush();
+        expect(emitted.join(''), `${input} (step=${step})`).toBe(expected);
+      }
+    }
+
+    // Alphanumeric-adjacent prefix before a fake token with _Bearer must still match full-string redaction.
+    const benign = 'foo1bma1_Bearer is ok';
+    for (const step of [1, 2, 3]) {
+      const emitted: string[] = [];
+      const filter = createCredentialDeltaFilter(chunk => emitted.push(chunk));
+      for (let i = 0; i < benign.length; i += step) {
+        filter.push(benign.slice(i, i + step));
+      }
+      filter.flush();
+      expect(emitted.join(''), `benign step=${step}`).toBe(redactCredentials(benign));
+    }
+  });
 });

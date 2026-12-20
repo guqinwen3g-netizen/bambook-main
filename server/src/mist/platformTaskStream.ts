@@ -11,19 +11,19 @@ const STREAM_PRUNE_INTERVAL_MS = 10 * 1000;
 const PLAIN_SCAN_OVERLAP_CHARS = 128;
 
 // 兼容常量：待 W88-Fix-A 合入 redactCredentials.ts 导出 DISPLAY_TOKEN_RE 后统一复用。
-const AFT_CURSOR_SOURCE = '\\b[Aa][Ff][Tt]1[._][A-Za-z0-9_-]+';
-const BMS_TOKEN_SOURCE = '\\b[Bb][Mm][Ss]1_[A-Za-z0-9_-]+';
+const AFT_CURSOR_SOURCE = '(?<![A-Za-z0-9])[Aa][Ff][Tt]1[._][A-Za-z0-9_-]+';
+const BMS_TOKEN_SOURCE = '(?<![A-Za-z0-9])[Bb][Mm][Ss]1_[A-Za-z0-9_-]+';
 const STREAM_EXTRA_SENSITIVE_SOURCE = `${AFT_CURSOR_SOURCE}|${BMS_TOKEN_SOURCE}`;
 const STREAM_EXTRA_SENSITIVE_TEST_RE = new RegExp(STREAM_EXTRA_SENSITIVE_SOURCE);
 const STREAM_EXTRA_SENSITIVE_REPLACE_RE = new RegExp(STREAM_EXTRA_SENSITIVE_SOURCE, 'g');
-const AFT_CURSOR_TAIL_RE = /\b[Aa](?:[Ff](?:[Tt](?:1(?:[._][A-Za-z0-9_-]*)?)?)?)?$/;
-const BMS_TOKEN_TAIL_RE = /\b[Bb](?:[Mm](?:[Ss](?:1(?:_[A-Za-z0-9_-]*)?)?)?)?$/;
-const BEARER_ALPHA_ONLY_TAIL_RE = /\b[Bb][Ee][Aa][Rr][Ee][Rr]\s+[A-Za-z]{12,}$/;
+const AFT_CURSOR_TAIL_RE = /(?<![A-Za-z0-9])[Aa](?:[Ff](?:[Tt](?:1(?:[._][A-Za-z0-9_-]*)?)?)?)?$/;
+const BMS_TOKEN_TAIL_RE = /(?<![A-Za-z0-9])[Bb](?:[Mm](?:[Ss](?:1(?:_[A-Za-z0-9_-]*)?)?)?)?$/;
+const BEARER_ALPHA_ONLY_TAIL_RE = /(?<![A-Za-z0-9])[Bb][Ee][Aa][Rr][Ee][Rr]\s+[A-Za-z]{12,}$/;
 const OTHER_SENSITIVE_PREFIX_RE = /[Bb][Mm][AaCcSsTt]1_|[Ss][Kk]-|[Aa][Ff][Tt]1[._]/;
 const ALPHA_ONLY_CHUNK_RE = /^[A-Za-z]+$/;
 
 function boundaryPrefix(prevChar: string): string {
-  return prevChar && /\w/.test(prevChar) ? '0' : ' ';
+  return prevChar && /[A-Za-z0-9]/.test(prevChar) ? '0' : ' ';
 }
 
 function containsStreamSensitive(text: string): boolean {

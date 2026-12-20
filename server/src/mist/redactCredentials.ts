@@ -87,7 +87,24 @@ export function createCredentialDeltaFilter(onDelta: (chunk: string) => void) {
       const buf = pending + chunk;
       pending = '';
       const prefix = prevIsAlnum ? '0' : '';
-      const hold = Math.min(buf.length, credentialTailHoldLength(prefix + buf));
+      const full = prefix + buf;
+      const rawHold = credentialTailHoldLength(full);
+      let split = full.length - rawHold;
+      // Never split inside an already-complete credential (e.g. "bma1_Bearer " where tail regex matches "Bearer ").
+      if (rawHold > 0 && split > prefix.length) {
+        const scanRe = new RegExp(CREDENTIAL_PATTERN_SOURCE, 'g');
+        let match: RegExpExecArray | null;
+        while ((match = scanRe.exec(full)) !== null) {
+          const mStart = match.index;
+          const mEnd = mStart + match[0].length;
+          if (mStart < split && mEnd > split) {
+            split = mEnd;
+          } else if (mStart >= split) {
+            break;
+          }
+        }
+      }
+      const hold = Math.max(0, Math.min(buf.length, full.length - split));
       const ready = hold > 0 ? buf.slice(0, buf.length - hold) : buf;
       pending = hold > 0 ? buf.slice(buf.length - hold) : '';
       if (ready) {

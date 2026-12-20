@@ -504,8 +504,8 @@ describe('createFinishResultStreamer', () => {
     const cases: Array<[string, string]> = [
       ['dra', 'ft1.0 ready'],
       ['dr', 'aft1.0 ready'],
-      ['my_s', 'k-abcdefgh1 ok'],
-      ['foo_b', 'ma1_abc ok'],
+      ['my1s', 'k-abcdefgh1 ok'],
+      ['foo1b', 'ma1_abc ok'],
       ['subB', 'earer 123456789012 ok'],
     ];
     for (const [first, second] of cases) {
@@ -705,6 +705,70 @@ describe('createFinishResultStreamer', () => {
     } finally {
       for (const fn of unsubs) fn();
       platformTaskStream.closeAll();
+    }
+  });
+
+  it('W163-R2 intercepts underscore-adjacent credentials and display tokens across JSON and plain streaming chunks', () => {
+    const jsonCases: Array<{ chunks: string[]; secretRe: RegExp }> = [
+      {
+        chunks: ['{"action":"finish","result":"COMP_', 'bma1_fake_secret_001', ' ok"}'],
+        secretRe: /bma1_fake_secret_001/,
+      },
+      {
+        chunks: ['{"action":"finish","result":"prefix_', 'aft1.fakeCursor123', ' ok"}'],
+        secretRe: /aft1\.fakeCursor123/,
+      },
+      {
+        chunks: ['{"action":"finish","result":"env_', 'bms1_fake_session_002', ' ok"}'],
+        secretRe: /bms1_fake_session_002/,
+      },
+      {
+        chunks: ['{"action":"finish","result":"KEY_', 'sk-proj-fakeAlphaNum99', ' ok"}'],
+        secretRe: /sk-proj-fakeAlphaNum99/,
+      },
+      {
+        chunks: ['{"action":"finish","result":"AUTH_', 'Bearer fake.jwt_token_1234', ' ok"}'],
+        secretRe: /Bearer fake\.jwt_token_1234/,
+      },
+      {
+        chunks: ['{"name":"bambook_task","arguments":{"action":"finish","result":"my_s', 'k-abcdefgh1 ok"}}'],
+        secretRe: /sk-abcdefgh1/,
+      },
+      {
+        chunks: ['{"name":"bambook_task","arguments":{"action":"finish","result":"foo_b', 'ma1_abc ok"}}'],
+        secretRe: /bma1_abc/,
+      },
+    ];
+    for (const tc of jsonCases) {
+      let discarded = false;
+      const emitted: string[] = [];
+      const streamer = createFinishResultStreamer(
+        chunk => emitted.push(chunk),
+        () => { discarded = true; emitted.length = 0; },
+      );
+      for (const ch of tc.chunks) streamer.push(ch);
+      expect(discarded, tc.chunks.join('')).toBe(true);
+      expect(emitted.join(''), tc.chunks.join('')).not.toMatch(tc.secretRe);
+    }
+
+    const plainCases: Array<{ chunks: string[]; secretRe: RegExp }> = [
+      { chunks: ['COMP_', 'bma1_fake_secret_001', ' ok'], secretRe: /bma1_fake_secret_001/ },
+      { chunks: ['prefix_', 'aft1.fakeCursor123', ' ok'], secretRe: /aft1\.fakeCursor123/ },
+      { chunks: ['env_', 'bms1_fake_session_002', ' ok'], secretRe: /bms1_fake_session_002/ },
+      { chunks: ['KEY_', 'sk-proj-fakeAlphaNum99', ' ok'], secretRe: /sk-proj-fakeAlphaNum99/ },
+      { chunks: ['AUTH_', 'Bearer fake.jwt_token_1234', ' ok'], secretRe: /Bearer fake\.jwt_token_1234/ },
+    ];
+    for (const tc of plainCases) {
+      let discarded = false;
+      const emitted: string[] = [];
+      const streamer = createFinishResultStreamer(
+        chunk => emitted.push(chunk),
+        () => { discarded = true; emitted.length = 0; },
+        { allowPlainTextFinish: true },
+      );
+      for (const ch of tc.chunks) streamer.push(ch);
+      expect(discarded, `plain: ${tc.chunks.join('')}`).toBe(true);
+      expect(emitted.join(''), `plain: ${tc.chunks.join('')}`).not.toMatch(tc.secretRe);
     }
   });
 });
