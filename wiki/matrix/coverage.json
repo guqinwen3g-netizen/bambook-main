@@ -654,8 +654,10 @@
         "market.quotation.costing.save"
       ],
       "impl": "walked",
-      "lessons": [],
-      "note": "现有课程从已提交审批的报价开始，未覆盖新建与核价；2026-11-04 本机业务员走查：三步建报价（商业条件、条目带入档案成本与参考价、核对保存），条目核算显示毛利；2026-11-11 本地模拟租户：业务员创建并关联 RFQ，实际个人 Agent 核对附件、提出数量/有效期调整，经本人确认后读回同一报价草稿；单价、汇率、准确来源版本及原文件历史保留。本次不覆盖成本核算、审批、实际对客发送或转单。；2026-11-11 隔离PostgreSQL真实公司模式：业务员界面记录准确QC通过版本的需求方认可，再通过标准命令建立正毛利报价、生成正式PDF、登记模拟客户接受并转单。产品成本按来源带入，未据此扩大为全部专业核价分支；PDF正文完整读回、版式已看，无内部成本外泄。"
+      "lessons": [
+        "tutorial-quote-to-order"
+      ],
+      "note": "现有课程从已提交审批的报价开始，未覆盖新建与核价；2026-11-04 本机业务员走查：三步建报价（商业条件、条目带入档案成本与参考价、核对保存），条目核算显示毛利；2026-11-11 本地模拟租户：业务员创建并关联 RFQ，实际个人 Agent 核对附件、提出数量/有效期调整，经本人确认后读回同一报价草稿；单价、汇率、准确来源版本及原文件历史保留。本次不覆盖成本核算、审批、实际对客发送或转单。；2026-11-11 隔离PostgreSQL真实公司模式：业务员界面记录准确QC通过版本的需求方认可，再通过标准命令建立正毛利报价、生成正式PDF、登记模拟客户接受并转单。产品成本按来源带入，未据此扩大为全部专业核价分支；PDF正文完整读回、版式已看，无内部成本外泄。；2026-12-20 第 94 课实景录课（tutorial-quote-to-order，34 步 + result.webp）：覆盖新建报价（Northwind Atelier + GA-2712）并冻结 15% 成衣底价线 + 远山服装供应商报价 3 步条目核算快照（21.00 USD 成本 / 24.00 USD 拟报价 / 12.5% 毛利）。"
     },
     {
       "id": "quote-submit",
@@ -675,8 +677,10 @@
         "market.quotation.submit"
       ],
       "impl": "walked",
-      "lessons": [],
-      "note": "2026-11-04 本机走查：低于成衣 15% 底价线须审批，提交后进主管审批"
+      "lessons": [
+        "tutorial-quote-to-order"
+      ],
+      "note": "2026-11-04 本机走查：低于成衣 15% 底价线须审批，提交后进主管审批；2026-12-20 第 94 课实景录课（tutorial-quote-to-order）：低于 15% 成衣底价线锁定发送/正式版并提交主管批准，同步验证未批拦截与业务员自审 403。"
     },
     {
       "id": "quote-create-submit",
@@ -2853,8 +2857,10 @@
       ],
       "commands": [],
       "impl": "walked",
-      "lessons": [],
-      "note": "只读浏览与筛选订单台账；原挂接的 Excel 批量导入课程已拆归 order-excel-import，本项待按需录制或归入基础导航演示"
+      "lessons": [
+        "tutorial-quote-to-order"
+      ],
+      "note": "只读浏览与筛选订单台账；原挂接的 Excel 批量导入课程已拆归 order-excel-import；2026-12-20 第 94 课实景录课（tutorial-quote-to-order）：覆盖订单管理按「主单审批 → 已批准」筛选浏览并转入新订单详情。"
     },
     {
       "id": "order-list-export",
@@ -2873,8 +2879,10 @@
       ],
       "commands": [],
       "impl": "walked",
-      "lessons": [],
-      "note": "只读；本地生成 CSV（OrderListPage.tsx:90）；2026-11-04 本机走查"
+      "lessons": [
+        "tutorial-quote-to-order"
+      ],
+      "note": "只读；本地生成 CSV（OrderListPage.tsx:90）；2026-11-04 本机走查；2026-12-20 第 94 课实景录课（tutorial-quote-to-order）：在「主单审批 → 已批准」筛选后点击「导出」→ 确认导出弹窗（5 条记录）→ 真实下载订单台账 CSV。"
     },
     {
       "id": "order-from-quotation",
@@ -2893,8 +2901,10 @@
         "market.quotation.convert"
       ],
       "impl": "walked",
-      "lessons": [],
-      "note": "OrderSourceDialog.tsx:71；与 quote-convert 同命令，入口不同；2026-11-04 本机走查：正式报价单生成、登记发送与客户接受后转订单；发现客户专属开发款可报给其他客户、到转单才被拒，已改为保存报价时即拦截"
+      "lessons": [
+        "tutorial-quote-to-order"
+      ],
+      "note": "OrderSourceDialog.tsx:71；与 quote-convert 同命令，入口不同；2026-11-04 本机走查：正式报价单生成、登记发送与客户接受后转订单；发现客户专属开发款可报给其他客户、到转单才被拒，已改为保存报价时即拦截；2026-12-20 第 94 课实景录课（tutorial-quote-to-order）：从订单管理 → 新建订单 → 从报价转单 → 选中 QT-26-006 条目并填交期转为订单草稿 SO-G-26-001，并验证重复转单拦截与 4 岗位 403。"
     },
     {
       "id": "order-internal-inbox",
