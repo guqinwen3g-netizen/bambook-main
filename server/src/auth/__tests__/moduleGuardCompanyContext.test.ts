@@ -20,6 +20,21 @@ describe('module auth guard company context', () => {
   it('company accounts keep their own company and no platform context', async () => {
     expect(await run({ userId: 'u', roles: [], permissions: [], departmentIds: [], companyId: 'c1' })).toEqual({ companyId: 'c1', platform: undefined });
   });
+  it('wraps authenticated actor without companyId and platformCompany in null company context (fail-closed)', async () => {
+    expect(await run({ userId: 'u', roles: [], permissions: [], departmentIds: [] })).toEqual({ companyId: null, platform: undefined });
+  });
+  it('keeps undefined context only for unauthenticated dev pass-through', async () => {
+    const result = await new Promise<{ companyId: unknown; platform: unknown }>(resolve => {
+      const guard = createModuleAuthGuard({ requireAuth: false, apiKeys: new Set() } as any);
+      guard({ __actor: undefined, headers: {}, query: {} } as any, {} as any, () => resolve({ companyId: currentCompanyId(), platform: currentPlatformCompanyContext() }));
+    });
+    expect(result).toEqual({ companyId: undefined, platform: undefined });
+    const devWithActor = await new Promise<{ companyId: unknown; platform: unknown }>(resolve => {
+      const guard = createModuleAuthGuard({ requireAuth: false, apiKeys: new Set() } as any);
+      guard({ __actor: { userId: 'u', roles: [], permissions: [], departmentIds: [] }, headers: {}, query: {} } as any, {} as any, () => resolve({ companyId: currentCompanyId(), platform: currentPlatformCompanyContext() }));
+    });
+    expect(devWithActor).toEqual({ companyId: null, platform: undefined });
+  });
 });
 
 describe('ambient platform company context only applies to the platform admin', () => {

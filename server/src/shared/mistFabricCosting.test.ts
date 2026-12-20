@@ -1316,4 +1316,80 @@ describe('mistFabricCosting 确定性面料工艺核价引擎', () => {
       compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }],
     })).toThrow(/须为布尔值/);
   });
+
+  it('W126-S1: avoids double-applying top-level backingMaterialPrice across multiple percent addons, requires per-addon prices when multiple require backing, and rejects negative customSpecialAddons', () => {
+    const std = makeSyntheticStandard({
+      finishAddons: [
+        { id: 'fin-bond-a', name: '复合底布 A', kind: 'percent', percent: 10, requiresBackingMaterialPrice: true },
+        { id: 'fin-bond-b', name: '复合底布 B', kind: 'percent', percent: 15, requiresBackingMaterialPrice: true },
+        { id: 'fin-opt-1', name: '普通百分比整理 1', kind: 'percent', percent: 5 },
+        { id: 'fin-opt-2', name: '普通百分比整理 2', kind: 'percent', percent: 8 },
+      ],
+    });
+    const baseInput = {
+      meterWeightGsm: 400,
+      yarnCount: 10,
+      colorCount: 1,
+      orderMeters: 1000,
+      compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }],
+    };
+    // baseExFactory = 0.4 * 100 * 1.15 + 20 = 66
+
+    // 1. A (需复合材料价) + B (不需) 仅传顶层 backingMaterialPrice = 24 -> 仅 A 回退使用 24，B 保持 0 不重复叠加
+    const mixed = calculateFabricCost(std, SYNTHETIC_MATERIALS, {
+      ...baseInput,
+      finishAddonIds: ['fin-bond-a', 'fin-opt-1'],
+      backingMaterialPrice: 24,
+    });
+    expect(mixed.percentFinishFees).toEqual([
+      { id: 'fin-bond-a', name: '复合底布 A', percent: 10, backingMaterialPrice: 24, feePerMeter: 9 },
+      { id: 'fin-opt-1', name: '普通百分比整理 1', percent: 5, backingMaterialPrice: 0, feePerMeter: 3.3 },
+    ]);
+    expect(mixed.percentFinishTotal).toBe(12.3);
+    expect(mixed.finalExFactoryPriceCny).toBe(78.3);
+
+    // 2. 两个均不需要复合材料价的多选项 + 顶层 backingMaterialPrice = 24 -> 两者均不回退
+    const bothOptional = calculateFabricCost(std, SYNTHETIC_MATERIALS, {
+      ...baseInput,
+      finishAddonIds: ['fin-opt-1', 'fin-opt-2'],
+      backingMaterialPrice: 24,
+    });
+    expect(bothOptional.percentFinishFees.map(f => f.backingMaterialPrice)).toEqual([0, 0]);
+
+    // 3. 多个需复合材料价项未分填 finishAddonBackingPrices 而只传顶层 backingMaterialPrice -> 显式报错提示分别填写
+    expect(() => calculateFabricCost(std, SYNTHETIC_MATERIALS, {
+      ...baseInput,
+      finishAddonIds: ['fin-bond-a', 'fin-bond-b'],
+      backingMaterialPrice: 24,
+    })).toThrow(/分别填写/);
+    expect(() => calculateFabricCost(std, SYNTHETIC_MATERIALS, {
+      ...baseInput,
+      finishAddonIds: ['fin-bond-a', 'fin-bond-b'],
+      backingMaterialPrice: 24,
+      finishAddonBackingPrices: { 'fin-bond-a': 20 },
+    })).toThrow(/分别填写/);
+
+    // 4. 分填 finishAddonBackingPrices 时正常核算，且未要求项不吃顶层 backingMaterialPrice
+    const split = calculateFabricCost(std, SYNTHETIC_MATERIALS, {
+      ...baseInput,
+      finishAddonIds: ['fin-bond-a', 'fin-bond-b', 'fin-opt-1'],
+      backingMaterialPrice: 50,
+      finishAddonBackingPrices: { 'fin-bond-a': 20, 'fin-bond-b': 30 },
+    });
+    expect(split.percentFinishFees.map(f => ({ id: f.id, backing: f.backingMaterialPrice }))).toEqual([
+      { id: 'fin-bond-a', backing: 20 },
+      { id: 'fin-bond-b', backing: 30 },
+      { id: 'fin-opt-1', backing: 0 },
+    ]);
+
+    // 5. 与前端 W68 契约对齐：拒绝负的其它特殊加工金额
+    expect(() => calculateFabricCost(std, SYNTHETIC_MATERIALS, {
+      ...baseInput,
+      customSpecialAddons: [{ name: '非法减费', feePerMeter: -5 }],
+    })).toThrow(FabricCostError);
+    expect(() => calculateFabricCost(std, SYNTHETIC_MATERIALS, {
+      ...baseInput,
+      customSpecialAddons: [{ name: '免费测试', feePerMeter: 0 }],
+    })).not.toThrow();
+  });
 });

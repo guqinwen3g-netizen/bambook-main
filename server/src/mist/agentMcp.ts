@@ -166,7 +166,7 @@ const TOOLS = [
         hasSelvedgeText: { type: 'boolean', description: '可选：是否包含边字加工' },
         seriesAddonId: str('可选：特定系列加价项 id'),
         finishAddonIds: { type: 'array', items: str('后整理附加项 id'), description: '可选：特殊品种/后整理多选 id 列表' },
-        backingMaterialPrice: { type: 'number', description: '可选：百分比类后整理（如复合类）对应的复合材料价（CNY/米）；若所选后整理要求复合材料价则须传入大于零的正数' },
+        backingMaterialPrice: { type: 'number', description: '可选：百分比类后整理（如复合类）对应的复合材料价（CNY/米）；若所选后整理要求复合材料价则须传入大于零的正数。多选百分比后整理时顶层 backingMaterialPrice 仅回退至唯一必填项，其余须经 finishAddonBackingPrices 传入' },
         finishAddonBackingPrices: { type: 'object', description: '可选：按后整理 id 分别传入复合材料价（CNY/米，要求复合材料价的复合类后整理须传入大于零的正数）' },
         customSpecialAddons: {
           type: 'array',

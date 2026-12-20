@@ -266,7 +266,7 @@ export function FabricCostCalculatorPanel({
     if (!activeStandards.some(s => s.id === standardId)) {
       setStandardId(activeStandards[0]?.id || '');
     }
-  }, [activeStandards.map(s => s.id).join(',')]);
+  }, [activeStandards.map(s => s.id).join(','), standardId]);
 
   const selectedStandard = activeStandards.find(s => s.id === standardId);
 
@@ -307,7 +307,7 @@ export function FabricCostCalculatorPanel({
     setSavedSnapshot(null);
     setCalcDirty(false);
     setViewingSnapshotId('');
-    setStandardId(activeStandards[0]?.id || '');
+    setStandardId('');
     setFabricName('');
     setMeterWeightGsm('');
     setYarnCount('');
@@ -599,13 +599,25 @@ export function FabricCostCalculatorPanel({
     setSeriesAddonId(snap.input.seriesAddonId || '');
     setFinishAddonIds([...(snap.input.finishAddonIds || [])]);
     const restoredBackingPrices: Record<string, string> = {};
-    if (snap.input.finishAddonBackingPrices) {
+    if (snap.input.finishAddonBackingPrices && Object.keys(snap.input.finishAddonBackingPrices).length > 0) {
       for (const [addonId, price] of Object.entries(snap.input.finishAddonBackingPrices)) {
         if (price !== undefined && price !== null) restoredBackingPrices[addonId] = String(price);
       }
     } else if (snap.input.backingMaterialPrice !== undefined && (snap.input.finishAddonIds?.length ?? 0) > 0) {
-      for (const addonId of snap.input.finishAddonIds || []) {
-        restoredBackingPrices[addonId] = String(snap.input.backingMaterialPrice);
+      const snapStd = standards.find(s => s.id === snap.standardId);
+      const selectedIds = snap.input.finishAddonIds || [];
+      const snapPercentAddons = snapStd
+        ? (snapStd.finishAddons ?? []).filter(f => f.kind === 'percent' && selectedIds.includes(f.id))
+        : [];
+      if (snapPercentAddons.length === 1) {
+        restoredBackingPrices[snapPercentAddons[0].id] = String(snap.input.backingMaterialPrice);
+      } else if (snapPercentAddons.length > 1) {
+        const requiredAddons = snapPercentAddons.filter(addon => addon.requiresBackingMaterialPrice === true);
+        if (requiredAddons.length === 1) {
+          restoredBackingPrices[requiredAddons[0].id] = String(snap.input.backingMaterialPrice);
+        }
+      } else if (!snapStd && selectedIds.length === 1) {
+        restoredBackingPrices[selectedIds[0]] = String(snap.input.backingMaterialPrice);
       }
     }
     setFinishAddonBackingPrices(restoredBackingPrices);

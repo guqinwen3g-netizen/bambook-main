@@ -14,6 +14,11 @@ const ORG_MODELS = new Set([
   'employeeProfile',
 ]);
 
+/** Explicitly allowlisted operations permitted when a session has companyId === null. */
+const UNSCOPED_ALLOWED_OPS: Readonly<Record<string, ReadonlySet<string>>> = {
+  auditLog: new Set(['create']),
+};
+
 /** Enforce company ownership for the organizational models used by HR. */
 export function companyHrClient(client: PrismaClient): PrismaClient {
   const wrap = (db: any): any => new Proxy(db, { get(target, key) {
@@ -27,9 +32,13 @@ export function companyHrClient(client: PrismaClient): PrismaClient {
         const companyId = currentCompanyId();
         if (!companyId) {
           if (companyId === undefined) return fn.call(model, args);
-          // Explicitly unscoped sessions (companyId === null or empty) fail closed on org models.
+          // Explicitly unscoped sessions (companyId === null or empty) fail closed unless allowlisted.
           if (ORG_MODELS.has(String(key))) {
             throw new CompanyAccessError('TENANT_ROUTE_UNAVAILABLE', '当前会话未绑定公司，无法访问组织数据。');
+          }
+          const modelName = String(key);
+          if (!Object.prototype.hasOwnProperty.call(UNSCOPED_ALLOWED_OPS, modelName) || !UNSCOPED_ALLOWED_OPS[modelName].has(String(operation))) {
+            throw new CompanyAccessError('TENANT_ROUTE_UNAVAILABLE', '当前会话未绑定公司，无法访问此人事数据。');
           }
           return fn.call(model, args);
         }

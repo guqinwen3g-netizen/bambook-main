@@ -5,54 +5,60 @@ import { createAuthService } from '../auth/service';
 import { lookupErrorCode } from '../shared/errorCodes';
 import { createHRRouter } from './route';
 
+const TEST_COMPANY_ID = '00000000-0000-4000-8000-0000000000c1';
+
 // HR 路由要求 owner/admin 角色（与 admin 路由同模式），用 owner token 通过守卫
-function ownerToken() {
+function ownerToken(companyId?: string | null) {
   return createAuthService().signToken({
     userId: 'owner-1',
     displayName: 'Owner',
     roles: ['owner'],
     permissions: [],
     departmentIds: [],
+    ...(companyId !== undefined ? { companyId } : {}),
   });
 }
 
 // K1 测试身份：财务（legacy finance → FINANCE，持 hr:read 但无 sensitive:salary）
-function financeToken() {
+function financeToken(companyId?: string | null) {
   return createAuthService().signToken({
     userId: 'fin-1',
     displayName: 'Finance',
     roles: ['finance'],
     permissions: [],
     departmentIds: [],
+    ...(companyId !== undefined ? { companyId } : {}),
   });
 }
 
 // K1 测试身份：系统管理员（legacy admin → ADMIN，持 hr:read|hr:write 但无 sensitive:salary）
-function adminToken() {
+function adminToken(companyId?: string | null) {
   return createAuthService().signToken({
     userId: 'admin-1',
     displayName: 'Admin',
     roles: ['admin'],
     permissions: [],
     departmentIds: [],
+    ...(companyId !== undefined ? { companyId } : {}),
   });
 }
 
 // K1 测试身份：被显式授权薪酬明细的指定 HR（JWT permissions 携带 sensitive:salary）
-function hrSalaryToken() {
+function hrSalaryToken(companyId?: string | null) {
   return createAuthService().signToken({
     userId: 'hr-1',
     displayName: 'HR Salary',
     roles: [],
     permissions: ['hr:read', 'hr:write', 'sensitive:salary'],
     departmentIds: [],
+    ...(companyId !== undefined ? { companyId } : {}),
   });
 }
 
-function makeApp(prisma: any) {
+function makeApp(prisma: any, opts: { requireAuth?: boolean } = {}) {
   const app = express();
   app.use(express.json());
-  app.use('/hr', createHRRouter({ prisma }));
+  app.use('/hr', createHRRouter({ prisma, requireAuth: opts.requireAuth ?? true }));
   return app;
 }
 
@@ -74,6 +80,7 @@ describe('HR personnel route filters erased users', () => {
       metadata: null,
       // Personnel list only shows sign-in accounts (passwordHash present).
       passwordHash: 'synthetic-hash',
+      companyMembers: [{ status: 'active' }],
       lastLoginAt: null,
       lastLoginIp: null,
       createdAt: new Date('2026-01-01T00:00:00Z'),
@@ -86,6 +93,7 @@ describe('HR personnel route filters erased users', () => {
       displayName: 'Disabled User',
       email: 'disabled@example.com',
       status: 'disabled',
+      companyMembers: [{ status: 'suspended' }],
       metadata: { disabledBy: 'owner-1', disabledAt: '2026-02-01T00:00:00Z' },
       deletedAt: BigInt(123),
     };
@@ -107,8 +115,11 @@ describe('HR personnel route filters erased users', () => {
       },
       department: {
         findMany: vi.fn().mockResolvedValue([
-          { id: 'dept-sales', name: '业务部', parentId: null, status: 'active' },
+          { id: 'dept-sales', name: '业务部', parentId: null, status: 'active', companyId: TEST_COMPANY_ID },
         ]),
+      },
+      role: {
+        findMany: vi.fn().mockResolvedValue([]),
       },
       jobPosition: {
         findMany: vi.fn().mockResolvedValue([]),
@@ -117,11 +128,11 @@ describe('HR personnel route filters erased users', () => {
 
     const res = await request(makeApp(prisma))
       .get('/hr/personnel')
-      .set('Authorization', `Bearer ${ownerToken()}`);
+      .set('Authorization', `Bearer ${ownerToken(TEST_COMPANY_ID)}`);
 
     expect(res.status).toBe(200);
     expect(prisma.userAccount.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { OR: [{ deletedAt: null }, { status: 'disabled' }] },
+      where: { companyMembers: { some: { companyId: TEST_COMPANY_ID, status: { in: ['active', 'suspended'] } } } },
     }));
     // 关键断言：erased 用户被过滤，active + disabled 用户保留
     expect(res.body.personnel).toHaveLength(2);
@@ -146,6 +157,7 @@ describe('HR personnel route filters erased users', () => {
       metadata: null,
       // Personnel list only shows sign-in accounts (passwordHash present).
       passwordHash: 'synthetic-hash',
+      companyMembers: [{ status: 'active' }],
       lastLoginAt: null,
       lastLoginIp: null,
       createdAt: new Date('2026-01-01T00:00:00Z'),
@@ -158,6 +170,7 @@ describe('HR personnel route filters erased users', () => {
       displayName: '已抹除用户 modeonly',
       email: null,
       status: 'disabled',
+      companyMembers: [{ status: 'suspended' }],
       metadata: { deletionMode: 'erase-personal-data' },
       deletedAt: BigInt(456),
     };
@@ -166,12 +179,13 @@ describe('HR personnel route filters erased users', () => {
         findMany: vi.fn().mockResolvedValue([normalUser, erasedByModeOnly]),
       },
       department: { findMany: vi.fn().mockResolvedValue([]) },
+      role: { findMany: vi.fn().mockResolvedValue([]) },
       jobPosition: { findMany: vi.fn().mockResolvedValue([]) },
     };
 
     const res = await request(makeApp(prisma))
       .get('/hr/personnel')
-      .set('Authorization', `Bearer ${ownerToken()}`);
+      .set('Authorization', `Bearer ${ownerToken(TEST_COMPANY_ID)}`);
 
     expect(res.status).toBe(200);
     expect(res.body.personnel).toHaveLength(1);
@@ -232,34 +246,43 @@ describe('K1 · 工资保密门禁（sensitive:salary）', () => {
     expect(res.status).toBe(403);
   });
 
-  it('指定 HR（sensitive:salary 已授权）读薪资结构 → 200', async () => {
+  it('指定 HR（sensitive:salary 已授权）读薪资结构通过敏感门，并被纵深隔离门拦为 403 TENANT_ROUTE_UNAVAILABLE', async () => {
     const prisma = makeSalaryPrisma();
-    const res = await request(makeApp(prisma))
-      .get('/hr/salary-structures/user-1')
-      .set('Authorization', `Bearer ${hrSalaryToken()}`);
-    expect(res.status).toBe(200);
-    expect(res.body.ok).toBe(true);
-    expect(prisma.salaryStructure.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { userId: 'user-1' } }),
-    );
+    for (const token of [hrSalaryToken(TEST_COMPANY_ID), hrSalaryToken()]) {
+      const res = await request(makeApp(prisma))
+        .get('/hr/salary-structures/user-1')
+        .set('Authorization', `Bearer ${token}`);
+      expect(res.status).toBe(403);
+      expect(res.body.error).toBe('TENANT_ROUTE_UNAVAILABLE');
+      expect(res.body.code).not.toBe('INSUFFICIENT_SCOPE');
+    }
+    expect(prisma.salaryStructure.findMany).not.toHaveBeenCalled();
   });
 
-  it('指定 HR（sensitive:salary 已授权）读工资单列表 → 200', async () => {
+  it('指定 HR（sensitive:salary 已授权）读工资单列表通过敏感门，并被纵深隔离门拦为 403 TENANT_ROUTE_UNAVAILABLE', async () => {
     const prisma = makeSalaryPrisma();
-    const res = await request(makeApp(prisma))
-      .get('/hr/payroll-runs')
-      .set('Authorization', `Bearer ${hrSalaryToken()}`);
-    expect(res.status).toBe(200);
-    expect(res.body.ok).toBe(true);
+    for (const token of [hrSalaryToken(TEST_COMPANY_ID), hrSalaryToken()]) {
+      const res = await request(makeApp(prisma))
+        .get('/hr/payroll-runs')
+        .set('Authorization', `Bearer ${token}`);
+      expect(res.status).toBe(403);
+      expect(res.body.error).toBe('TENANT_ROUTE_UNAVAILABLE');
+      expect(res.body.code).not.toBe('INSUFFICIENT_SCOPE');
+    }
+    expect(prisma.payrollRun.findMany).not.toHaveBeenCalled();
   });
 
-  it('SuperAdmin（owner 特判全通）读工资单列表 → 200', async () => {
+  it('SuperAdmin（owner 特判全通）读工资单列表通过敏感门，并被纵深隔离门拦为 403 TENANT_ROUTE_UNAVAILABLE', async () => {
     const prisma = makeSalaryPrisma();
-    const res = await request(makeApp(prisma))
-      .get('/hr/payroll-runs')
-      .set('Authorization', `Bearer ${ownerToken()}`);
-    expect(res.status).toBe(200);
-    expect(res.body.ok).toBe(true);
+    for (const token of [ownerToken(TEST_COMPANY_ID), ownerToken()]) {
+      const res = await request(makeApp(prisma))
+        .get('/hr/payroll-runs')
+        .set('Authorization', `Bearer ${token}`);
+      expect(res.status).toBe(403);
+      expect(res.body.error).toBe('TENANT_ROUTE_UNAVAILABLE');
+      expect(res.body.code).not.toBe('INSUFFICIENT_SCOPE');
+    }
+    expect(prisma.payrollRun.findMany).not.toHaveBeenCalled();
   });
 
   it('非薪酬接口不受敏感门影响：财务读员工列表（hr:read）→ 200', async () => {
@@ -268,8 +291,11 @@ describe('K1 · 工资保密门禁（sensitive:salary）', () => {
     };
     const res = await request(makeApp(prisma))
       .get('/hr/employees')
-      .set('Authorization', `Bearer ${financeToken()}`);
+      .set('Authorization', `Bearer ${financeToken(TEST_COMPANY_ID)}`);
     expect(res.status).toBe(200);
+    expect(prisma.employeeProfile.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ companyId: TEST_COMPANY_ID }),
+    }));
   });
 });
 
@@ -294,8 +320,12 @@ describe('★ Task 4b F1 · 组端点与「未归因 ⇒ 500」甄别腿的执�
    * （分支出处 src/teams/teamShareService.ts:412-441，逐条对应下面 5 个用例）。
    */
   function teamPrisma(opts: { team?: any; txError?: Error } = {}) {
+    const row = opts.team === undefined ? null : opts.team;
     return {
-      team: { findUnique: vi.fn().mockResolvedValue(opts.team === undefined ? null : opts.team) },
+      team: {
+        findUnique: vi.fn().mockResolvedValue(row),
+        findFirst: vi.fn().mockResolvedValue(row),
+      },
       $transaction: opts.txError
         ? vi.fn().mockRejectedValue(opts.txError)
         : vi.fn().mockResolvedValue({ revokedGrants: 0 }),
@@ -320,24 +350,24 @@ describe('★ Task 4b F1 · 组端点与「未归因 ⇒ 500」甄别腿的执�
   }
 
   /** 5 个可达结果 × 2 个端点（断言在表里，两处各自独立跑） */
-  const TEAM_OUTCOMES: Array<[string, number, () => any, { token?: string; requireAuth?: boolean }]> = [
+  const TEAM_OUTCOMES: Array<[string, number, () => any, { token?: string; requireAuth?: boolean }, string?]> = [
     // 401：没有身份 ⇒「未认证」（RFC 9110 §15.5.2）
     ['未登录（无 actor）', 401, () => teamPrisma(), { requireAuth: false }],
     // 403：已认证、持 hr:write，但不是主管/管理员 ⇒「无权限」（§15.5.3）
-    ['已登录但角色不足', 403, () => teamPrisma(), { token: hrSalaryToken() }],
+    ['已登录但角色不足', 403, () => teamPrisma(), { token: hrSalaryToken(TEST_COMPANY_ID) }],
     // 404：组查不到 ⇒「目标不存在」（§15.5.5）
-    ['组不存在', 404, () => teamPrisma({ team: null }), { token: ownerToken() }],
+    ['组不存在', 404, () => teamPrisma({ team: null }), { token: ownerToken(TEST_COMPANY_ID) }, 'TEAM_NOT_FOUND'],
     // 409：组已软删 ⇒ 与资源当前状态冲突（§15.5.12，幂等保护 T-05）
-    ['组已解散（重复解散）', 409, () => teamPrisma({ team: { id: 'team-1', deletedAt: BigInt(123) } }), { token: ownerToken() }],
+    ['组已解散（重复解散）', 409, () => teamPrisma({ team: { id: 'team-1', deletedAt: BigInt(123) } }), { token: ownerToken(TEST_COMPANY_ID) }, 'TEAM_DISSOLVED'],
     // 500：事务炸了 ⇒ 服务端故障（§15.6.1）。这条同时钉住「真源显式登记的 INTERNAL_ERROR 走 500」
     ['事务异常（INTERNAL_ERROR）', 500,
       () => teamPrisma({ team: { id: 'team-1', deletedAt: null }, txError: new Error('tx blew up') }),
-      { token: ownerToken() }],
+      { token: ownerToken(TEST_COMPANY_ID) }, 'INTERNAL_ERROR'],
   ];
 
   for (const method of ['delete', 'post'] as const) {
     const endpoint = method === 'delete' ? 'DELETE /hr/teams/:id' : 'POST /hr/teams/:id/dissolve';
-    for (const [label, expected, mkPrisma, opts] of TEAM_OUTCOMES) {
+    for (const [label, expected, mkPrisma, opts, expectedError] of TEAM_OUTCOMES) {
       it(`${endpoint} · ${label} → ${expected}（期望值按 HTTP 语义核定，非抄现值）`, async () => {
         const res = await callTeamEndpoint(method, mkPrisma(), opts);
         expect(res.status).toBe(expected);
@@ -345,6 +375,7 @@ describe('★ Task 4b F1 · 组端点与「未归因 ⇒ 500」甄别腿的执�
         // 外发码原样透传（响应体也是契约的一部分）
         expect(typeof res.body.error).toBe('string');
         expect(res.body.error).toMatch(/^[A-Z_]+$/);
+        if (expectedError) expect(res.body.error).toBe(expectedError);
       });
     }
   }
@@ -360,20 +391,44 @@ describe('★ Task 4b F1 · 组端点与「未归因 ⇒ 500」甄别腿的执�
       p.$transaction = vi.fn(async (fn: any) => (typeof fn === 'function' ? fn(p) : Promise.all(fn)));
       return p;
     },
+    /** 公司隔离在用端点（PUT/DELETE /hr/employees/:userId）的假 prisma */
+    employmentPrisma: (profile: any) => {
+      const p: any = {
+        $queryRaw: vi.fn().mockResolvedValue([]),
+        company: { findUnique: vi.fn().mockResolvedValue({ id: TEST_COMPANY_ID, status: 'active' }) },
+        companyMember: {
+          findUnique: vi.fn().mockResolvedValue({
+            companyId: TEST_COMPANY_ID,
+            userId: 'u-1',
+            status: 'active',
+            user: { status: 'active', deletedAt: null, roles: [] },
+          }),
+          count: vi.fn().mockResolvedValue(0),
+        },
+        employeeProfile: {
+          findUnique: vi.fn().mockResolvedValue(profile),
+          update: vi.fn().mockResolvedValue(profile),
+        },
+        auditLog: { create: vi.fn().mockResolvedValue({ id: 'alog_1' }) },
+      };
+      p.$transaction = vi.fn(async (fn: any) => (typeof fn === 'function' ? fn(p) : Promise.all(fn)));
+      return p;
+    },
   };
 
   async function callHr(
-    method: 'get' | 'post' | 'put',
+    method: 'get' | 'post' | 'put' | 'delete',
     path: string,
     prisma: any,
     body?: any,
+    token: string = ownerToken(TEST_COMPANY_ID),
   ) {
     const app = express();
     app.use(express.json());
     app.use('/hr', createHRRouter({ prisma }));
     const r = request(app);
-    const call = method === 'get' ? r.get(path) : method === 'put' ? r.put(path) : r.post(path);
-    return call.set('Authorization', `Bearer ${ownerToken()}`).send(body ?? {});
+    const call = method === 'get' ? r.get(path) : method === 'put' ? r.put(path) : method === 'delete' ? r.delete(path) : r.post(path);
+    return call.set('Authorization', `Bearer ${token}`).send(body ?? {});
   }
 
   it('★ 服务抛**普通 Error**（非业务形状）→ 500 + 注册表文案，原始错误文本不外发', async () => {
@@ -405,32 +460,35 @@ describe('★ Task 4b F1 · 组端点与「未归因 ⇒ 500」甄别腿的执�
     expect(res.body.error).toBe('VALIDATION_FAILED');
   });
 
-  it('业务 HrError「LEAVE_NOT_FOUND」→ 404（目标不存在，`*_NOT_FOUND` 档）', async () => {
-    const res = await callHr('post', '/hr/leave-requests/lv_1/decide', mk.leavePrisma(null), { decision: 'Approved' });
+  it('业务 HrError「PROFILE_NOT_FOUND」→ 404（目标不存在，`*_NOT_FOUND` 档），且旧请假决策端点认证会话返回 403 TENANT_ROUTE_UNAVAILABLE', async () => {
+    const res = await callHr('delete', '/hr/employees/u-1', mk.employmentPrisma(null));
     expect(res.status).toBe(404);
-    expect(res.body.error).toBe('LEAVE_NOT_FOUND');
+    expect(res.body.error).toBe('PROFILE_NOT_FOUND');
+
+    for (const token of [ownerToken(TEST_COMPANY_ID), ownerToken()]) {
+      const legacy = await callHr('post', '/hr/leave-requests/lv_1/decide', mk.leavePrisma(null), { decision: 'Approved' }, token);
+      expect(legacy.status).toBe(403);
+      expect(legacy.body.error).toBe('TENANT_ROUTE_UNAVAILABLE');
+    }
   });
 
   it('业务 HrError「INVALID_TRANSITION」→ 409（与当前状态冲突，§15.5.12）', async () => {
     const res = await callHr(
-      'post', '/hr/leave-requests/lv_1/decide',
-      mk.leavePrisma({ id: 'lv_1', status: 'Approved', deletedAt: null }),
-      { decision: 'Approved' },
+      'delete', '/hr/employees/u-1',
+      mk.employmentPrisma({ id: 'ep-1', userId: 'u-1', employmentStatus: 'Regular', deletedAt: null }),
     );
     expect(res.status).toBe(409);
     expect(res.body.error).toBe('INVALID_TRANSITION');
   });
 
   it('★ 未登记码的**业务** HrError → 仍是 409（归因成立了才谈档位，不是 500）', async () => {
-    // STATUS_VIA_EVENT_ONLY 不在真源登记表里（真源只显式登记 5 支码）。
-    // 它由 HrError 抛出 ⇒ 「已经是业务冲突、只是没细分」⇒ 409；
-    // 与上一条对照的是：同样「认不出」，非 HrError 才答 500（F2 的边界）。
-    const prisma = {
-      userAccount: { findUnique: vi.fn().mockResolvedValue({ id: 'u-1' }) },
-      employeeProfile: { findFirst: vi.fn().mockResolvedValue({ userId: 'u-1', employmentStatus: 'Regular', deletedAt: null }) },
-      auditLog: { create: vi.fn().mockResolvedValue({ id: 'alog_1' }) },
-    };
-    const res = await callHr('put', '/hr/employees/u-1', prisma, { employmentStatus: 'Resigned' });
+    // companyEmploymentService.ts:159 对修改 regularDate 抛出 STATUS_VIA_EVENT_ONLY（未指定 status 时落入默认 409 冲突档）。
+    const res = await callHr(
+      'put',
+      '/hr/employees/u-1',
+      mk.employmentPrisma({ id: 'ep-1', userId: 'u-1', hireDate: '2026-01-01', regularDate: '2026-04-01', employmentStatus: 'Regular', deletedAt: null }),
+      { regularDate: '2026-06-01' },
+    );
     expect(res.status).toBe(409);
     expect(res.body.error).toBe('STATUS_VIA_EVENT_ONLY');
   });
@@ -447,14 +505,14 @@ describe('HR 考勤写入外键校验（POST /hr/attendance）', () => {
         where.id === 'user-exists' ? { id: 'user-exists' } : null,
       ),
     },
+    userRole: { findMany: vi.fn().mockResolvedValue([]) },
     attendanceRecord: { upsert: vi.fn().mockResolvedValue({ id: 'att_1', userId: 'user-exists', date: '2026-09-03' }) },
     auditLog: { create: vi.fn().mockResolvedValue({ id: 'alog_1' }) },
   };
 
   it('userId 不存在 → 400 中文错误，不落库不写审计', async () => {
-    const res = await request(makeApp(prisma))
+    const res = await request(makeApp(prisma, { requireAuth: false }))
       .post('/hr/attendance')
-      .set('Authorization', `Bearer ${ownerToken()}`)
       .send({ userId: 'user-ghost', date: '2026-09-03', status: 'Normal' });
     expect(res.status).toBe(400);
     expect(res.body.ok).toBe(false);
@@ -464,32 +522,43 @@ describe('HR 考勤写入外键校验（POST /hr/attendance）', () => {
   });
 
   it('userId 缺失 → 400', async () => {
-    const res = await request(makeApp(prisma))
+    const res = await request(makeApp(prisma, { requireAuth: false }))
       .post('/hr/attendance')
-      .set('Authorization', `Bearer ${ownerToken()}`)
       .send({ date: '2026-09-03' });
     expect(res.status).toBe(400);
     expect(res.body.message).toContain('userId 必填');
   });
 
   it('userId 存在 → 通过校验并落库 → 200', async () => {
-    const res = await request(makeApp(prisma))
+    const res = await request(makeApp(prisma, { requireAuth: false }))
       .post('/hr/attendance')
-      .set('Authorization', `Bearer ${ownerToken()}`)
       .send({ userId: 'user-exists', date: '2026-09-03', checkIn: '09:00', checkOut: '18:00' });
     expect(res.status).toBe(200);
     expect(res.body.ok).toBe(true);
     expect(prisma.attendanceRecord.upsert).toHaveBeenCalled();
+  });
+
+  it('带 JWT（含或不含 companyId）访问旧考勤接口均被纵深隔离门拦为 403 TENANT_ROUTE_UNAVAILABLE', async () => {
+    prisma.attendanceRecord.upsert.mockClear();
+    for (const token of [ownerToken(TEST_COMPANY_ID), ownerToken()]) {
+      const res = await request(makeApp(prisma))
+        .post('/hr/attendance')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ userId: 'user-exists', date: '2026-09-03', checkIn: '09:00', checkOut: '18:00' });
+      expect(res.status).toBe(403);
+      expect(res.body.error).toBe('TENANT_ROUTE_UNAVAILABLE');
+    }
+    expect(prisma.attendanceRecord.upsert).not.toHaveBeenCalled();
   });
 });
 
 it('returns own active teams with active roster names and avatars', async () => {
   const teams = vi.fn().mockResolvedValueOnce([{team:{id:'team-1',name:'Team One',status:'active'}}]).mockResolvedValueOnce([{teamId:'team-1',userId:'active-user'},{teamId:'team-1',userId:'disabled-user'}]);
   const people = vi.fn().mockResolvedValue([{id:'active-user',displayName:'Active',avatarUrl:'/api/avatar/active'}]);
-  const app = makeApp({teamMember:{findMany:teams},userAccount:{findMany:people}});
-  const response = await request(app).get('/hr/teams/mine').set('Authorization',`Bearer ${ownerToken()}`);
+  const app = makeApp({teamMember:{findMany:teams},userAccount:{findMany:people},userRole:{findMany:vi.fn().mockResolvedValue([])}});
+  const response = await request(app).get('/hr/teams/mine').set('Authorization',`Bearer ${ownerToken(TEST_COMPANY_ID)}`);
   expect(response.status).toBe(200);
-  expect(teams.mock.calls[0][0].where).toMatchObject({userId:'owner-1',leftAt:null,team:{status:'active',deletedAt:null}});
+  expect(teams.mock.calls[0][0].where).toMatchObject({userId:'owner-1',leftAt:null,team:{status:'active',deletedAt:null,department:{companyId:TEST_COMPANY_ID}}});
   expect(people.mock.calls[0][0].where).toMatchObject({status:'active',deletedAt:null});
   expect(response.body.teams[0].members).toEqual([{id:'active-user',name:'Active',avatarUrl:'/api/avatar/active'}]);
 });
@@ -540,6 +609,7 @@ describe('HR route F2 hardening: single UserAccount query & guarded team dissolv
     const prisma: any = {
       team: {
         findUnique: vi.fn().mockResolvedValue({ id: 'team-1', name: 'T1', deletedAt: null }),
+        findFirst: vi.fn().mockResolvedValue({ id: 'team-1', name: 'T1', deletedAt: null }),
         update: vi.fn().mockResolvedValue({ id: 'team-1' }),
       },
       teamShareGrant: { updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
@@ -562,12 +632,15 @@ describe('HR route F2 hardening: single UserAccount query & guarded team dissolv
 
     const delRes = await request(app)
       .delete('/hr/teams/team-1')
-      .set('Authorization', `Bearer ${ownerToken()}`);
+      .set('Authorization', `Bearer ${ownerToken(TEST_COMPANY_ID)}`);
     expect([200, 500]).toContain(delRes.status);
 
     // 模拟 dissolveTeam 路径抛出异常，确认 asyncHandler 兜底且正常响应 500
     const brokenPrisma: any = {
-      team: { findUnique: vi.fn().mockRejectedValue(new Error('UNEXPECTED_DB_CRASH')) },
+      team: {
+        findUnique: vi.fn().mockRejectedValue(new Error('UNEXPECTED_DB_CRASH')),
+        findFirst: vi.fn().mockRejectedValue(new Error('UNEXPECTED_DB_CRASH')),
+      },
     };
     const brokenApp = express();
     brokenApp.use(express.json());
@@ -578,7 +651,7 @@ describe('HR route F2 hardening: single UserAccount query & guarded team dissolv
     });
     const dissolveRes = await request(brokenApp)
       .post('/hr/teams/team-1/dissolve')
-      .set('Authorization', `Bearer ${ownerToken()}`);
+      .set('Authorization', `Bearer ${ownerToken(TEST_COMPANY_ID)}`);
     expect(dissolveRes.status).toBe(500);
     expect(dissolveRes.body.ok).toBe(false);
   });
@@ -855,44 +928,50 @@ describe('W101 · 薪酬写操作审计日志脱敏（不落盘原始薪资金�
     };
     prisma.$transaction = vi.fn(async (fn: any) => fn(prisma));
 
-    const app = makeApp(prisma);
-    const authHeader = `Bearer ${hrSalaryToken()}`;
+    // 配对负向回归：带 JWT（含或不含 companyId）均被纵深隔离门拦截且零落库
+    const authApp = makeApp(prisma);
+    for (const token of [hrSalaryToken(TEST_COMPANY_ID), hrSalaryToken()]) {
+      const blocked = await request(authApp)
+        .post('/hr/salary-structures')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ userId: 'emp-1', baseSalary: 28500, effectiveFrom: '2026-10-01' });
+      expect(blocked.status).toBe(403);
+      expect(blocked.body.error).toBe('TENANT_ROUTE_UNAVAILABLE');
+    }
+    expect(prisma.salaryStructure.create).not.toHaveBeenCalled();
+
+    // 无 JWT（requireAuth: false）仅用于验证路由内部 6 条审计脱敏结构
+    const app = makeApp(prisma, { requireAuth: false });
 
     const setSal = await request(app)
       .post('/hr/salary-structures')
-      .set('Authorization', authHeader)
       .send({ userId: 'emp-1', baseSalary: 28500, positionAllowance: 3200, effectiveFrom: '2026-10-01', '28500': true, bonus_28500: 1 });
     expect(setSal.status).toBe(200);
     expect(setSal.body.structure.baseSalary).toBe(28500);
 
     const createRun = await request(app)
       .post('/hr/payroll-runs')
-      .set('Authorization', authHeader)
       .send({ period: '2026-10', note: 'SECRET_BONUS_NOTE' });
     expect(createRun.status).toBe(200);
 
     const genRun = await request(app)
       .post('/hr/payroll-runs/run_1/generate')
-      .set('Authorization', authHeader)
       .send({});
     expect(genRun.status).toBe(200);
 
     const patchItem = await request(app)
       .patch('/hr/payroll-items/item_1')
-      .set('Authorization', authHeader)
       .send({ bonus: 6666, deduction: 333, bonus_6666: true });
     expect(patchItem.status).toBe(200);
     expect(patchItem.body.item.bonus).toBe(6666);
 
     const confirmRun = await request(app)
       .post('/hr/payroll-runs/run_1/confirm')
-      .set('Authorization', authHeader)
       .send({});
     expect(confirmRun.status).toBe(200);
 
     const paidRun = await request(app)
       .post('/hr/payroll-runs/run_1/pay')
-      .set('Authorization', authHeader)
       .send({});
     expect(paidRun.status).toBe(200);
 

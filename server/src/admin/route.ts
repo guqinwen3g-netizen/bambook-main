@@ -280,6 +280,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
   /** 当前会话所属公司；历史令牌没有公司上下文时返回 null（保持原有全局行为）。 */
   function actorCompanyId(req: Request): string | null {
     const actor = (req as any).actor;
+    if (actor?.platformOnly === true) return null;
     if (typeof actor?.companyId === 'string' && actor.companyId) return actor.companyId;
     // 平台人员进入公司后台：按所进入的公司收窄（正常令牌里 companyId 已等于它，这里防御缺省）。
     const entered = actor?.platformCompany?.companyId;
@@ -288,6 +289,14 @@ export function createAdminRouter(options: AdminRouterOptions) {
 
   // 统一认证守卫：JWT（走 jwt.verify 验签）优先，API-Key 次之
   router.use(createModuleAuthGuard({ requireAuth, apiKeys }));
+
+  // 纵深防御：未选公司的平台会话（platformOnly）即使绕过 tenantSurfaceGuard 独立挂载，也禁止访问任何后台接口。
+  router.use((req: Request, res: Response, next) => {
+    if ((req as any).actor?.platformOnly === true) {
+      return res.status(403).json({ ok: false, error: 'COMPANY_SELECTION_REQUIRED', message: '请先选择公司再管理账号。' });
+    }
+    return next();
+  });
 
   // 所有 admin 路由要求 users:admin 权限点（原 owner/admin 角色组；写类 scope，API-Key 不足以通过；
   // API-Key 即使通过 moduleGuard 也会因无 actor 在此处被挡 → 401）
@@ -320,8 +329,9 @@ export function createAdminRouter(options: AdminRouterOptions) {
 
   /**
    * 公司边界：/users/:id 下的所有操作只允许本公司成员。
-   * - 尚未归属任何公司的账号（如自助注册待审批）照常放行，审批流程需要；
-   * - 已属于别家公司的账号一律按不存在处理（404），不暴露其存在。
+   * - 公司会话下，未归属本公司或尚无公司成员关系的账号一律按不存在处理（404），不暴露其存在；
+   * - 平台未选公司会话（platformOnly）已在上方 router 全局中间件统一拒绝（403 COMPANY_SELECTION_REQUIRED）；
+   * - 仅非 platformOnly 且无 companyId 的传统单租户/平台运维独立挂载会话保留原放行语义。
    */
   router.use('/users/:id', async (req: Request, res: Response, next) => {
     try {
