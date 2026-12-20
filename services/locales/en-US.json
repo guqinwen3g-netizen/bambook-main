@@ -6830,5 +6830,8 @@
   "作废此条 {0}": "Void {0}",
   "移至": "Move to",
   "已在第一列": "Already in first column",
-  "已在最后一列": "Already in last column"
+  "已在最后一列": "Already in last column",
+  "请业务负责人先建立供应商档案": "Ask the sales owner to create the supplier profile first",
+  "加工交付": "Processing delivery",
+  "直送加工方": "Ship directly to processor"
 }
