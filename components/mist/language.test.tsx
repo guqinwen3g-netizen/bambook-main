@@ -4697,10 +4697,15 @@ describe('W122 LocalePack closure', () => {
       ['（汇率 {0}，单位系数 {1}；{2}）', ' (FX {0}, unit factor {1}; {2})'],
       ['本行整笔：{0} {1} × {2} {3} = {4} {5}；按本行 {6} {7} 分摊；单位计入 {8} {9}/{10}；{11}', 'Line total: {0} {1} × {2} {3} = {4} {5}; allocated over {6} {7}; unit cost {8} {9}/{10}; {11}'],
       ['每{0}：{1} {2} × {3} {4}；损耗 {5}%；单位计入 {6} {7}/{8}；{9}', 'Per {0}: {1} {2} × {3} {4}; loss {5}%; unit cost {6} {7}/{8}; {9}'],
+      ['按码单录入', 'Add by roll list'],
+      ['界面主题', 'Theme'],
+      ['撤销操作', 'Undo'],
+      ['已发布', 'Published'],
     ];
 
     for (const [k, v] of expectedEntries) {
       expect(opsW118English[k], k).toBe(v);
+      expect(reviewedEnglish[k], `reviewedEnglish missing/mismatch for ${k}`).toBe(v);
       expect(k.trim(), `leading/trailing space in key: ${JSON.stringify(k)}`).toBe(k);
       expect(HAS_ZH.test(v), `CJK in EN value for ${k}: ${v}`).toBe(false);
       expect(HAS_FULLWIDTH.test(v), `Fullwidth punctuation in EN value for ${k}: ${v}`).toBe(false);
@@ -4708,7 +4713,7 @@ describe('W122 LocalePack closure', () => {
     }
 
     // Also verify AST integrity of en-US-ops-w118.ts
-    expect(Object.keys(opsW118English).length).toBe(235);
+    expect(Object.keys(opsW118English).length).toBe(239);
     for (const k of Object.keys(opsW118English)) {
       expect(k.trim(), `dead key whitespace: ${JSON.stringify(k)}`).toBe(k);
     }
@@ -4717,7 +4722,10 @@ describe('W122 LocalePack closure', () => {
       setInterfaceLanguage('en-US');
       await ensureEnglishCatalogue();
       expect(uiText('原邮件')).toBe('Original message');
+      expect(uiText('按码单录入')).toBe('Add by roll list');
       expect(uiText('仅显示前 60 / 85')).toBe('Showing first 60 / 85');
+      expect(uiText('展会 · PV Paris（至 2027-02-11）')).toBe('Trade show · PV Paris (until 2027-02-11)');
+      expect(uiText('展会 · PV Paris')).toBe('Trade show · PV Paris');
       expect(ui`展会 · ${'PV Paris'}（至 ${'2027-02-11'}）`).toBe('Trade show · PV Paris (until 2027-02-11)');
       expect(ui`展会 · ${'PV Paris'}`).toBe('Trade show · PV Paris');
       expect(ui`（汇率 ${'7.2'}，单位系数 ${'1'}；${'BOC'}）`).toBe(' (FX 7.2, unit factor 1; BOC)');
@@ -4728,6 +4736,38 @@ describe('W122 LocalePack closure', () => {
       // Anti-hijack spot checks: unrelated strings must NOT be matched by new patterns
       expect(uiText('原邮件附件已下载')).toBe('原邮件附件已下载');
       expect(uiText('展示会 · Demo')).toBe('展示会 · Demo');
+    } finally {
+      setInterfaceLanguage('zh-CN');
+    }
+  });
+});
+
+describe('W123 LocalePoisonAndUnits regression', () => {
+  it('restores poisoned keys, aligns Receipts, drops dead keys, and maps uiUnit(票) without breaking KPI suffix', async () => {
+    expect(Object.prototype.hasOwnProperty.call(reviewedEnglish, ' · 品名')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(reviewedEnglish, ' · 款号')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(english, ' · {0} 笔流水未归属账户')).toBe(false);
+    expect(english['收款']).toBe('Receipts');
+    try {
+      setInterfaceLanguage('zh-CN');
+      expect(uiUnit('票')).toBe('票');
+      expect(uiUnit(' 票 ')).toBe('票');
+
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+      expect(uiText('主题')).toBe('Subject');
+      expect(uiText('界面主题')).toBe('Theme');
+      expect(uiText('撤销')).toBe('Revoke');
+      expect(uiText('撤销操作')).toBe('Undo');
+      expect(uiText('方式')).toBe('Method');
+      expect(uiText('操作')).toBe('Action');
+      expect(uiText('发布')).toBe('Publish');
+      expect(uiText('已发布')).toBe('Published');
+      expect(uiText('收款')).toBe('Receipts');
+      expect(uiUnit('票')).toBe('shipments');
+      expect(uiUnit(' 票 ')).toBe('shipments');
+      // KPI counter suffix in reviewedEnglish remains empty
+      expect(uiText('票')).toBe('');
     } finally {
       setInterfaceLanguage('zh-CN');
     }

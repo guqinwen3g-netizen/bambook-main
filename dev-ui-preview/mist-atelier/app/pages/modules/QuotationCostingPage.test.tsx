@@ -1016,6 +1016,9 @@ it("W122 LocalePack: renders Snapshot, componentEvidence, conversion, and kinds 
         name: "已确认第1项整笔费用仅归属本报价行，未重复计入其他行",
       }).click(),
     );
+    field("成本计价单位", "公斤");
+    field("单位换算系数", "0.5");
+    field("折算依据", "0.5 kg per pc");
     field("适用规格", "Spec 150cm");
     field("来源日期", "2026-10-14");
     field("来源供应商", bridge.w.state.market.suppliers[0].id);
@@ -1033,6 +1036,7 @@ it("W122 LocalePack: renders Snapshot, componentEvidence, conversion, and kinds 
     // Scenario B: breakdown mode + per_unit components covering yarn, weaving, cmt, packaging
     await click("新建核算");
     field("核算路径", "breakdown");
+    field("成本计价单位", "件");
     const addDetailed = async (idx: number, kind: string, desc: string, qty: string, price: string, basis: string) => {
       await click("增加成本项");
       field(`成本${idx}类型`, kind);
@@ -1082,7 +1086,9 @@ it("W122 LocalePack: renders Snapshot, componentEvidence, conversion, and kinds 
     expect(snapTexts).toContain("Weaving · Twill weave");
     expect(snapTexts).toContain("CMT processing · Cut sew");
     expect(snapTexts).toContain("Packaging · Polybag");
-    expect(snapTexts).toContain("Line total: 1.0000");
+    expect(snapTexts).toContain("Line total: 1.0000 shipments");
+    expect(snapTexts).toContain("(FX ");
+    expect(snapTexts).toContain("unit factor 0.500000; 0.5 kg per pc)");
     expect(snapTexts).toContain("allocated over");
     expect(snapTexts).toContain("unit cost");
     expect(snapTexts).toContain("Per pcs:");

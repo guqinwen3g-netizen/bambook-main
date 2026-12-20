@@ -179,13 +179,14 @@ export function uiText<T>(source: T): T {
   return (source.slice(0, source.length - source.trimStart().length) + translated + source.slice(source.trimEnd().length)) as T;
 }
 
-/** Translate a measurement unit label, mapping count units ('个' / '项') instead of empty KPI counter suffixes. */
+/** Translate a measurement unit label, mapping count units ('个' / '项' / '票') instead of empty KPI counter suffixes. */
 export function uiUnit(unit?: string | null): string {
   const raw = (unit ?? '').trim();
   if (!raw) return '';
   if (interfaceLocale() !== 'en-US') return raw;
   if (raw === '个') return 'pcs';
   if (raw === '项') return 'items';
+  if (raw === '票') return 'shipments';
   return uiText(raw).trim();
 }
 

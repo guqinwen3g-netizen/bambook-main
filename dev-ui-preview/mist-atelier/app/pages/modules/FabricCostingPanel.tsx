@@ -2331,7 +2331,7 @@ export function FabricCostStandardsPanel() {
                     },
                     {
                       key: 'action',
-                      header: uiText('方式'),
+                      header: uiText('操作'),
                       width: '68px',
                       render: r => (
                         <Pill tone={r.action === 'update' ? 'warn' : 'neutral'}>

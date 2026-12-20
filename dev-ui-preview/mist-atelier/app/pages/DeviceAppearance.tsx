@@ -14,7 +14,7 @@ export function DeviceAppearance() {
   React.useEffect(() => onThemePreference(setTheme), []);
   return <>
     <LanguageSetting />
-    <ChoiceCards<ThemePreference> ariaLabel={uiText('主题')} value={theme} onChange={writeThemePreference} options={[
+    <ChoiceCards<ThemePreference> ariaLabel={uiText('界面主题')} value={theme} onChange={writeThemePreference} options={[
       { value: 'light', title: '浅色', icon: Sun }, { value: 'dark', title: '深色', icon: Moon }, { value: 'system', title: '跟随系统', icon: Laptop },
     ]} />
     <SettingRow title={uiText('列表密度')} control={<Select aria-label={uiText('列表密度')} value={density} onChange={event => writeDevice('density', event.target.value as DeviceValues['density'])} options={[

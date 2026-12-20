@@ -132,7 +132,7 @@ function PricingApplyCard({rows,canWrite,disabled}:{rows:PlatformPricing[];canWr
 function MarketReferenceCard(){
  const m=useMarketQuotes();if(!m)return null;
  return <Card><CardHeader title={uiText('市场参考')} tools={<span className="mist-note">{uiText('抓取 ')}{beijingMinute(m.fetchedAt)}</span>}/><div className="mist-card-body mist-col">
-  <DataTable ariaLabel={uiText('中行结汇价')} rows={m.fx} rowKey={q=>q.currency} density="comfy" columns={[{key:'c',header:'币种',render:q=>q.currency},{key:'b',header:'中行现汇买入（结汇）',align:'right',render:q=>q.settlementBuy},{key:'r',header:'中行折算价（对照）',align:'right',render:q=>q.centralReference??'—'},{key:'t',header:'发布',render:q=>beijingMinute(q.publishedAt)}]}/>
+  <DataTable ariaLabel={uiText('中行结汇价')} rows={m.fx} rowKey={q=>q.currency} density="comfy" columns={[{key:'c',header:'币种',render:q=>q.currency},{key:'b',header:'中行现汇买入（结汇）',align:'right',render:q=>q.settlementBuy},{key:'r',header:'中行折算价（对照）',align:'right',render:q=>q.centralReference??'—'},{key:'t',header:'已发布',render:q=>beijingMinute(q.publishedAt)}]}/>
   {m.materials.length>0&&<DataTable ariaLabel={uiText('原料现货价')} rows={m.materials} rowKey={q=>q.key} density="comfy" columns={[{key:'n',header:'原料',render:q=>`${q.name} ${q.spec}`},{key:'m',header:'市场',render:q=>q.market},{key:'p',header:'现货成交价',align:'right',render:q=>`${q.price.toLocaleString('en-US')} ${q.unit}`},{key:'d',header:'日期',render:q=>q.date},{key:'s',header:'来源',render:q=>{const href=safeHttpUrl(q.url);return href?<a href={href} target="_blank" rel="noopener noreferrer">{uiText('查看')}</a>:<span>—</span>;}}]}/>}
   {m.missing.length>0&&<span className="mist-note">{uiText('未取到：')}{m.missing.join('、')}</span>}
  </div></Card>;
