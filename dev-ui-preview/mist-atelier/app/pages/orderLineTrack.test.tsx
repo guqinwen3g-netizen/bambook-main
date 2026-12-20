@@ -10,6 +10,7 @@ import {garmentMaterialFingerprint} from '../../../../server/src/shared/mistInte
 import { materialDeliveryFixture } from '../../../../server/src/mist/__tests__/materialDelivery';
 import { internalDeliveryFixture } from '../../../../server/src/mist/__tests__/internalDelivery';
 import { currentLineStage, lineStages, lineTrackLabel, orderLineFlags } from './orderLineTrack';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let host: HTMLElement, root: Root, s: MistState;
@@ -252,4 +253,88 @@ it('W78-Fix-A: includes patrol QC tasks in inspection stage blockers with patrol
     caption: '待业务恢复',
     target: { view: 'qc-workbench', id: 'patrol-1', section: 'patrol' },
   });
+});
+
+it('W122: renders lineStages and OrderLineFulfillment captions with uiUnit in en-US (including 项 -> items) and no CJK/fullwidth parens', async () => {
+  const HAS_ZH = /[\u4e00-\u9fff]/;
+  const HAS_FW_PAREN = /[（）]/;
+  try {
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    const o = order('garment');
+    const lItem = { ...line('garment'), id: 'l-item', unit: '项', qty: 100 } as MistOrderLine;
+    s.fulfillment.shipments.push({
+      id: 'shp-item', code: 'SHP-ITEM', state: 'departed', plannedDate: '2026-10-16',
+      lines: [{ orderId: o.id, lineId: lItem.id, quantity: 120 }],
+    } as never);
+    s.productions.push({ ...job('garment', 'done'), id: 'p-item', lineId: lItem.id });
+    s.fulfillment.productionFacts = [{ productionId: 'p-item', revision: 1, sizes: [], completion: { quantity: 120, sizeQuantities: [] } }] as never;
+
+    const stages = lineStages(s, o, lItem);
+    const completion = stages.find(stage => stage.key === 'completion')!;
+    const shipment = stages.find(stage => stage.key === 'shipment')!;
+    expect(completion.caption).toBe('120 items completed');
+    expect(shipment.caption).toBe('Departed 120 / 100 items');
+    expect(shipment.caption).not.toMatch(HAS_ZH);
+    expect(shipment.caption).not.toMatch(HAS_FW_PAREN);
+
+    act(() => root.render(<MistRoot><ToastProvider><OrderLineFulfillment state={s} order={o} line={lItem} go={vi.fn()} /></ToastProvider></MistRoot>));
+    const nav = getByRole(host, 'navigation', { name: 'Line progress' });
+    expect(nav.textContent).toContain('Departed 120 / 100 items');
+    expect(nav.textContent).toContain('120 items completed');
+    expect(nav.textContent).not.toMatch(HAS_ZH);
+    expect(nav.textContent).not.toMatch(HAS_FW_PAREN);
+
+    // 2) preShipPending (both unscheduled and scheduled branches) in en-US
+    const preOrder = { ...order('fabric'), id: 'o-pre', code: 'SO-PRE' } as MistOrder;
+    const preLine = { ...line('fabric'), id: 'l-pre', orderId: preOrder.id, unit: '米', qty: 100, sampleGate: { pioneerRequired: false, headSampleRequired: true } } as MistOrderLine;
+    s.orders.push(preOrder);
+    s.orderLines.push(preLine);
+    s.fulfillment.purchases.push({ id: 'pu-pre', code: 'PU-PRE', orderId: preOrder.id, lineId: preLine.id, kind: 'material', state: 'approved', quantity: 100, received: 0 } as never);
+    s.productions.push({ ...job('fabric', 'done'), id: 'p-pre', orderId: preOrder.id, lineId: preLine.id });
+    s.fulfillment.productionFacts.push({ productionId: 'p-pre', revision: 1, sizes: [], release: { at: context.now, actor: 'Sales', note: 'ok' }, completion: { quantity: 100, sizeQuantities: [] } } as never);
+
+    let preStages = lineStages(s, preOrder, preLine);
+    expect(preStages.find(st => st.key === 'material')!.caption).toBe('PO approved · Completed');
+    expect(preStages.find(st => st.key === 'shipment')!.caption).toBe('Awaiting Head-end sample (Not registered)');
+    expect(preStages.find(st => st.key === 'shipment')!.caption).not.toMatch(HAS_ZH);
+    expect(preStages.find(st => st.key === 'shipment')!.caption).not.toMatch(HAS_FW_PAREN);
+
+    s.fulfillment.shipments.push({ id: 'shp-pre', code: 'SHP-PRE', state: 'ready', plannedDate: '2026-10-20', lines: [{ orderId: preOrder.id, lineId: preLine.id, quantity: 40 }] } as never);
+    preStages = lineStages(s, preOrder, preLine);
+    expect(preStages.find(st => st.key === 'shipment')!.caption).toBe('Scheduled 40 m · awaiting Head-end sample');
+    expect(preStages.find(st => st.key === 'shipment')!.caption).not.toMatch(HAS_ZH);
+
+    // 3) Direct fabric receipt progress (L113/L115) in en-US
+    const dfOrder = { ...order('fabric'), id: 'o-df', code: 'SO-DF' } as MistOrder;
+    const dfLine = { ...line('fabric'), id: 'l-df', orderId: dfOrder.id, unit: '米', qty: 1000 } as MistOrderLine;
+    s.fulfillment.purchases.push({ id: 'pu-df', code: 'PU-DF', orderId: dfOrder.id, lineId: dfLine.id, kind: 'material', materialKind: 'fabric', state: 'approved', quantity: 1000, unit: '米', received: 400 } as never);
+    expect(lineStages(s, dfOrder, dfLine).find(st => st.key === 'completion')!.caption).toBe('Received 400 / 1000 m');
+    s.fulfillment.purchases.find(p => p.id === 'pu-df')!.received = 1000;
+    expect(lineStages(s, dfOrder, dfLine).find(st => st.key === 'completion')!.caption).toBe('1000 m fully received');
+
+    // 4) Internal delivery (L287) in en-US
+    const f = internalDeliveryFixture();
+    const deliveryId = f.send();
+    const intOrder = f.state.orders.find(row => row.id === f.target.orderId)!;
+    const intLine = f.state.orderLines.find(row => row.id === f.target.lineId)!;
+    f.run({ type: 'order.internal.receive', payload: { id: deliveryId, accepted: 6, rejected: 0, expectedRevision: 0, evidence: 'Partial' } }, 'warehouse');
+    const intCaption = lineStages(f.state, intOrder, intLine).at(-1)!.caption!;
+    expect(intCaption).toBe('Received 6 / 10 pcs');
+    expect(intCaption).not.toMatch(HAS_ZH);
+
+    // 5) Empty fabric stage captions in en-US
+    const emptyStages = lineStages(createMistState(context, 'empty'), order('fabric'), line('fabric'));
+    expect(emptyStages.find(st => st.key === 'inspection')!.caption).toBe('No production opened');
+    expect(emptyStages.find(st => st.key === 'completion')!.caption).toBe('Completion not recorded');
+    for (const st of emptyStages) {
+      expect(st.caption ?? '').not.toMatch(HAS_ZH);
+      expect(st.caption ?? '').not.toMatch(HAS_FW_PAREN);
+    }
+  } finally {
+    await act(async () => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
 });

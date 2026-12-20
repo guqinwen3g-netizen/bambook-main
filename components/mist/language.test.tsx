@@ -4405,6 +4405,7 @@ describe('Wave 70-Fix-A i18n EN coverage & hijack closure', () => {
     try {
       setInterfaceLanguage('zh-CN');
       expect(uiUnit('个')).toBe('个');
+      expect(uiUnit('项')).toBe('项');
       expect(uiUnit(' 米 ')).toBe('米');
       expect(uiUnit('件')).toBe('件');
       expect(uiUnit('')).toBe('');
@@ -4415,6 +4416,8 @@ describe('Wave 70-Fix-A i18n EN coverage & hijack closure', () => {
       await ensureEnglishCatalogue();
       expect(uiUnit('个')).toBe('pcs');
       expect(uiUnit(' 个 ')).toBe('pcs');
+      expect(uiUnit('项')).toBe('items');
+      expect(uiUnit(' 项 ')).toBe('items');
       expect(uiUnit('米')).toBe('m');
       expect(uiUnit('件')).toBe('pcs');
       expect(uiUnit('')).toBe('');
@@ -4422,6 +4425,7 @@ describe('Wave 70-Fix-A i18n EN coverage & hijack closure', () => {
       expect(uiUnit(null)).toBe('');
       // KPI counter suffix in reviewedEnglish remains empty
       expect(uiText('个')).toBe('');
+      expect(uiText('项')).toBe('');
       // Action verbs vs timeline past participles stay separated
       expect(uiText('借出样品')).toBe('Lend');
       expect(uiText('寄出样品')).toBe('Send');
@@ -4602,6 +4606,15 @@ describe('W116 global EN traps and customs search placeholder', () => {
       expect(uiText('暂无操作记录')).toBe('No activity');
       expect(uiText('生产进度')).toBe('Production');
       expect(uiText('待核对')).toBe('Pending review');
+      // W122 R2 anti-hijack guards: no generic 需要{0}权限, {0} {1} 已完工, or 待{0}（{1}） regexes
+      // (Note: pre-existing "{0}权限" pattern in en-US-reviewed.ts is locked and out of W122 scope.)
+      expect(uiText('需要付款登记权限')).not.toContain('permission required');
+      expect(uiText('需要付款登记权限')).not.toBe('付款登记 permission required');
+      expect(uiText('需要面料QC权限')).toBe('Fabric QC permission required');
+      expect(uiText('需要成衣QC权限')).toBe('Garment QC permission required');
+      expect(uiText('采购已批 · 已完工')).toBe('PO approved · Completed');
+      expect(uiText('采购已批 · 已进生产')).toBe('PO approved · In production');
+      expect(uiText('待确认（补充说明）')).toBe('待确认（补充说明）');
     } finally {
       setInterfaceLanguage('zh-CN');
     }

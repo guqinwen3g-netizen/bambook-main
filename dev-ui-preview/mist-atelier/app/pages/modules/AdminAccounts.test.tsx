@@ -812,3 +812,136 @@ it('W121: translates AdminAccounts success/decision toasts and AdminRoles toasts
     await act(async () => { setInterfaceLanguage('zh-CN'); });
   }
 });
+
+it('W122: translates AdminAccounts validation errors and AdminRoles drawers/dialogs in en-US without CJK or fullwidth parens', async () => {
+  const HAS_ZH = /[\u4e00-\u9fff]/;
+  const HAS_FW_PAREN = /[（）]/;
+  try {
+    setInterfaceLanguage('en-US');
+    await ensureEnglishCatalogue();
+    act(() => root.unmount());
+    mockCtx.companyId = 'c1';
+    api.listAccounts.mockResolvedValue({
+      users: [{ id: 'u1', displayName: 'Alice', email: 'alice@example.test', status: 'active', departmentId: 'd1', department: 'Dept', roleIds: ['role-custom@c1'] }],
+      departments: [{ id: 'company', name: 'HQ', parentId: null }, { id: 'd1', name: 'Dept', parentId: 'company' }],
+    });
+    api.listRoles.mockResolvedValue({
+      roles: [
+        { id: 'role-sales@c1', name: 'Sales', permissions: ['orders:read'], isSystem: true },
+        { id: 'role-custom@c1', name: 'Merchandiser', permissions: ['orders:read'], isSystem: false },
+      ],
+    });
+    api.listPermissions.mockResolvedValue({
+      permissions: [
+        { id: 'p1', scope: 'orders:read', description: null },
+        { id: 'p2', scope: 'orders:write', description: null },
+      ],
+    });
+    root = createRoot(host);
+    await act(async () => root.render(<MistRoot><ToastProvider><AdminAccounts /></ToastProvider></MistRoot>));
+
+    // 1) Missing role
+    await act(async () => button('Create a new account').click());
+    await act(async () => button('Create account').click());
+    let banner = document.querySelector('.mist-drawer .mist-banner')!;
+    expect(banner.textContent).toContain('Select a role');
+    expect(banner.textContent).not.toMatch(HAS_ZH);
+    expect(banner.textContent).not.toMatch(HAS_FW_PAREN);
+
+    // 2) Missing department for business role
+    choose('Position', 'role-sales@c1');
+    await act(async () => button('Create account').click());
+    banner = document.querySelector('.mist-drawer .mist-banner')!;
+    expect(banner.textContent).toContain('Select a department (cannot assign directly to company)');
+    expect(banner.textContent).not.toMatch(HAS_ZH);
+    expect(banner.textContent).not.toMatch(HAS_FW_PAREN);
+
+    // 3) Weak initial password
+    choose('Department', 'd1');
+    type(field('Name'), 'Bob');
+    type(field('Login email'), 'bob@example.test');
+    type(field('Initial password'), 'short');
+    await act(async () => button('Create account').click());
+    banner = document.querySelector('.mist-drawer .mist-banner')!;
+    expect(banner.textContent).toContain('Initial password must be at least 8 characters and include letters and numbers');
+    expect(banner.textContent).not.toMatch(HAS_ZH);
+    expect(banner.textContent).not.toMatch(HAS_FW_PAREN);
+
+    // 4) AdminRoles: permission save button, create/rename drawers, delete role dialog with holders
+    act(() => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(<MistRoot><ToastProvider><AdminRoles /></ToastProvider></MistRoot>));
+
+    // Rename drawer title
+    const editBtn = host.querySelector<HTMLButtonElement>('button[aria-label=\'Edit "Merchandiser"\']')!;
+    await act(async () => editBtn.click());
+    let drawerEl = document.querySelector('.mist-drawer')!;
+    expect(drawerEl.textContent).toContain('Edit "Merchandiser"');
+    expect(drawerEl.textContent).not.toMatch(HAS_ZH);
+    expect(drawerEl.textContent).not.toMatch(HAS_FW_PAREN);
+    await act(async () => button('Cancel').click());
+
+    // Create drawer validation, reference select options, and button text
+    await act(async () => button('Create New Position').click());
+    await act(async () => [...document.querySelectorAll('button')].find(b => b.textContent?.includes('Create role'))!.click());
+    drawerEl = document.querySelector('.mist-drawer')!;
+    const createBanner = drawerEl.querySelector('.mist-banner')!;
+    expect(createBanner.textContent).toContain('Enter a role name');
+    expect(createBanner.textContent).not.toMatch(HAS_ZH);
+    expect(createBanner.textContent).not.toMatch(HAS_FW_PAREN);
+    const refSelect = drawerEl.querySelector<HTMLSelectElement>('select[aria-label="Reference role"]')!;
+    const refLabels = [...refSelect.options].map(o => o.textContent);
+    expect(refLabels).toContain('Start from blank');
+    expect(refLabels).toContain('Common role · Merchandiser');
+    expect(refLabels).toContain('Common role · Documents & customs');
+    expect(refLabels).toContain('Common role · Cashier');
+    expect(refLabels).toContain('Common role · Accountant');
+    expect(refLabels).toContain('Common role · HR & admin');
+    expect(refLabels).toContain('Common role · Read-only view');
+    for (const label of refLabels) {
+      expect(label).not.toMatch(HAS_ZH);
+      expect(label).not.toMatch(HAS_FW_PAREN);
+    }
+    const createFoot = drawerEl.querySelector('.mist-drawer-foot')!;
+    expect(createFoot.textContent).toContain('Create role (0 permissions)');
+    expect(createFoot.textContent).not.toMatch(HAS_ZH);
+    expect(createFoot.textContent).not.toMatch(HAS_FW_PAREN);
+    const roleTableHeaders = [...host.querySelectorAll('th, [role="columnheader"]')].map(th => th.textContent?.trim());
+    expect(roleTableHeaders).toContain('Active');
+    expect(roleTableHeaders.join(' ')).not.toMatch(HAS_ZH);
+    type(field('Position name'), 'QA Lead');
+    await act(async () => [...document.querySelectorAll('button')].find(b => b.textContent?.includes('Create role'))!.click());
+    expect(drawerEl.querySelector('.mist-banner')!.textContent).toContain('Select at least one permission');
+    expect(drawerEl.querySelector('.mist-banner')!.textContent).not.toMatch(HAS_ZH);
+    expect(drawerEl.querySelector('.mist-drawer-foot')!.textContent).toContain('Create role (0 permissions)');
+    await act(async () => button('Cancel').click());
+    const discardBtn = [...document.querySelectorAll('button')].find(b => b.textContent?.includes('Discard'));
+    if (discardBtn) await act(async () => discardBtn.click());
+
+    // Permission editor save button (+1 · -0)
+    await act(async () => [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Adjustment permission')!.click());
+    const ordersRow = [...document.querySelectorAll<HTMLElement>('.mist-drawer .mist-row')]
+      .find(el => el.querySelector('span')?.textContent?.trim() === 'Orders')!;
+    const processBtn = [...ordersRow.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Process')!;
+    await act(async () => processBtn.click());
+    const savePermBtn = [...document.querySelectorAll('.mist-drawer button')].find(b => b.textContent?.includes('Save (+'))!;
+    expect(savePermBtn.textContent?.trim()).toBe('Save (+1 · -0)');
+    expect(savePermBtn.textContent).not.toMatch(HAS_ZH);
+    expect(savePermBtn.textContent).not.toMatch(HAS_FW_PAREN);
+    await act(async () => button('Cancel').click());
+    const discardBtn2 = [...document.querySelectorAll('button')].find(b => b.textContent?.includes('Discard'));
+    if (discardBtn2) await act(async () => discardBtn2.click());
+
+    // Delete dialog with holder using half-width parens
+    const delBtn = host.querySelector<HTMLButtonElement>('button[aria-label=\'Delete "Merchandiser"\']')!;
+    await act(async () => delBtn.click());
+    const delDialog = getByRole(document.body, 'dialog');
+    expect(delDialog.textContent).toContain('Delete role "Merchandiser"?');
+    expect(delDialog.textContent).toContain('1 member(s) still hold this role');
+    expect(delDialog.textContent).toContain('Alice (Active)');
+    expect(delDialog.textContent).not.toMatch(HAS_ZH);
+    expect(delDialog.textContent).not.toMatch(HAS_FW_PAREN);
+  } finally {
+    await act(async () => { setInterfaceLanguage('zh-CN'); });
+  }
+});

@@ -4,7 +4,7 @@ import {createRoot,type Root} from 'react-dom/client';
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {getByRole,getAllByRole,getByLabelText,queryByRole,within} from '@testing-library/dom';
 import {MistRoot,ToastProvider} from '../../../../../components/mist';
-import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
+import {ensureEnglishCatalogue,setInterfaceLanguage,ui,uiText} from '../../../../../services/interfaceLanguage';
 import {PageNavigationGuardContext,usePageNavigationController} from '../../../../../components/mist/pageNavigation';
 import {createMistState,type MistState} from '../../../../../server/src/shared/mistWorkspace';
 import type {FulfillmentQcTask} from '../../../../../server/src/shared/mistFulfillment';
@@ -1238,6 +1238,109 @@ it('W120: renders QC task units with uiUnit in en-US and avoids dangling spaces 
     const prodEmp = host.querySelector('[data-qc-detail="qc-p-empty"]')!.textContent!;
     expect(prodEmp).toContain('PRD-EMP · 40');
     expect(prodEmp).not.toContain('PRD-EMP · 40 ');
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
+});
+
+it('W122: translates cancel task dialog/button, action reasons, and report sampling/4-point facts in en-US without CJK or fullwidth parens', async () => {
+  const HAS_ZH = /[\u4e00-\u9fff]/;
+  const HAS_FW_PAREN = /[（）]/;
+  const enBase = { factory: 'Demo Factory', location: 'Hall A', requestedBy: 'Sales Rep' };
+  store.state!.orders.push({ id: 'o-en', code: 'ORD-EN', type: 'garment', customer: 'Demo Co' } as any);
+  store.state!.orderLines.push({ id: 'l-en', orderId: 'o-en', name: 'Coat', qty: 100, unit: '个' } as any);
+  store.state!.fulfillment.qcTasks.push(
+    task('qc-en-unclaimed', { ...enBase, code: 'QC-EN-1', domain: 'garment', kind: 'sample', state: 'pending', source: { kind: 'orderLine', orderId: 'o-en', lineId: 'l-en' } }),
+    task('qc-en-other', { ...enBase, code: 'QC-EN-2', domain: 'garment', kind: 'sample', state: 'working', assignee: 'QC Bob', assigneeId: 'qc-b', source: { kind: 'orderLine', orderId: 'o-en', lineId: 'l-en' } }),
+    task('qc-en-disposed', { ...enBase, code: 'QC-EN-D', domain: 'fabric', kind: 'incoming', state: 'reported', assignee: 'QC Bob', assigneeId: 'qc-a', source: { kind: 'orderLine', orderId: 'o-en', lineId: 'l-en' }, incoming: { name: 'Button', quantity: 10, unit: '个', releasedAt: '2026-10-12T05:00:00Z' } as any }),
+    task('qc-en-done', {
+      ...enBase, code: 'QC-EN-3', domain: 'fabric', kind: 'production', state: 'reported', assignee: 'QC Bob', assigneeId: 'qc-b',
+      source: { kind: 'orderLine', orderId: 'o-en', lineId: 'l-en' },
+      reportIds: ['rep-en-aql'],
+    }),
+  );
+  store.state!.fulfillment.qcReports.push({
+    id: 'rep-en-aql', taskId: 'qc-en-done', result: 'pass', report: 'REP-EN-1', opinion: 'Looks good',
+    measurements: [], fileIds: [], reviewer: 'QC Bob', reviewedAt: '2026-10-13T10:00:00Z',
+    aql: {
+      lotSize: 100, inspected: 20, critical: 0, major: 1, minor: 2, defects: 'Loose thread',
+      outcome: { sampleSize: 20, major: { accept: 1, reject: 2 }, minor: { accept: 2, reject: 3 }, result: 'pass' },
+    } as any,
+    fabricInspection: {
+      widthInches: 58, limit: 40,
+      rolls: [{ roll: 'R1', dyeLot: 'D1', yards: 100, points: 10 }],
+      outcome: { totalYards: 100, pointsPer100: 6.2, result: 'pass', rejectedRolls: [] },
+      lab: { shade: '4-5', shrinkageWarp: 1.5, shrinkageWeft: 1.2, colourfastness: '4' },
+    } as any,
+    garmentChecks: { packaging: 'pass', labelling: 'pass', needleDetection: 'pass', note: 'Checked' } as any,
+    fabricMeasurements: [{ property: 'GSM', actual: 280, unit: 'g/m²' }],
+  } as any);
+  try {
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+
+    // 1) Unclaimed task: "Claim the task first", real Claim DOM toast, Cancel QC task button & dialog
+    render('qc-en-unclaimed');
+    let detail = host.querySelector('[data-qc-detail="qc-en-unclaimed"]')!;
+    expect(detail.textContent).toContain('Claim the task first');
+    expect(detail.textContent).toContain('Cancel QC task');
+    expect(detail.textContent).not.toMatch(HAS_ZH);
+    expect(detail.textContent).not.toMatch(HAS_FW_PAREN);
+    await click(getByRole(detail as HTMLElement, 'button', { name: 'Claim task' }));
+    expect(store.run).toHaveBeenCalledWith({ type: 'fulfillment.qc.claim', payload: { id: 'qc-en-unclaimed', domain: 'garment' } });
+    expect(document.body.textContent).toContain('Claimed QC-EN-1');
+
+    const cancelBtn = getByRole(detail as HTMLElement, 'button', { name: 'Cancel QC task' });
+    await click(cancelBtn);
+    const dialog = getByRole(document.body, 'dialog');
+    expect(dialog.textContent).toContain('Cancel QC task · QC-EN-1');
+    expect(dialog.textContent).not.toMatch(HAS_ZH);
+    expect(dialog.textContent).not.toMatch(HAS_FW_PAREN);
+    await click(getByRole(dialog, 'button', { name: 'Confirm cancel' }));
+    expect(store.run).toHaveBeenCalledWith(expect.objectContaining({ type: 'fulfillment.qc.cancel' }));
+    // ModuleEditorDialog.submit calls toast('已保存') after spec.submit resolves, overwriting the cancel toast in DOM.
+    // Assert the cancel and static permission/handover templates directly so no regression can hide behind the dialog toast.
+    expect(ui`已取消 ${'QC-EN-1'}`).toBe('Cancelled QC-EN-1');
+    expect(uiText('需要面料QC权限')).toBe('Fabric QC permission required');
+    expect(uiText('需要成衣QC权限')).toBe('Garment QC permission required');
+    expect(uiText('已出结论，不能转交；需复验请追加报告')).toBe('Result already submitted; cannot transfer. Add a re-inspection report if needed.');
+    expect(uiText('已出结论，不能改期；需复验请追加报告')).toBe('Result already submitted; cannot reschedule. Add a re-inspection report if needed.');
+
+    // 2) Disposed incoming batch: real DOM reason with zero CJK
+    render('qc-en-disposed');
+    detail = host.querySelector('[data-qc-detail="qc-en-disposed"]')!;
+    expect(detail.textContent).toContain('This batch has already been disposed of');
+    expect(detail.textContent).not.toMatch(HAS_ZH);
+    expect(detail.textContent).not.toMatch(HAS_FW_PAREN);
+
+    // 3) Claimed by another QC: claimReason, reportReason, handoverReason (zero CJK, zero fullwidth parens)
+    render('qc-en-other');
+    detail = host.querySelector('[data-qc-detail="qc-en-other"]')!;
+    expect(detail.textContent).toContain('Claimed by QC Bob');
+    expect(detail.textContent).toContain('Only the assigned QC (QC Bob) can submit');
+    expect(detail.textContent).toContain('Only the assigned QC (QC Bob) can transfer');
+    expect(detail.textContent).toContain('Only the assigned QC (QC Bob) can reschedule');
+    expect(detail.textContent).not.toMatch(HAS_ZH);
+    expect(detail.textContent).not.toMatch(HAS_FW_PAREN);
+
+    // 4) Reported AQL + 4-point inspection (singular "1 roll") + garmentChecks + fabricMeasurements (zero CJK, zero fullwidth parens)
+    render('qc-en-done');
+    const reportEl = host.querySelector('[data-qc-report="rep-en-aql"]')!;
+    expect(reportEl.textContent).toContain('Lot 100 pcs · Inspected 20 pcs (required 20 pcs)');
+    expect(reportEl.textContent).toContain('Critical 0 · Major 1 (Ac 1) · Minor 2 (Ac 2)');
+    expect(reportEl.textContent).toContain('1 roll · 100 yd · 6.2 pts/100 sq yd (limit 40)');
+    expect(reportEl.textContent).toContain('Sampling result');
+    expect(reportEl.textContent).toContain('Inspection result');
+    expect(reportEl.textContent).toContain('Inspected dye lots');
+    expect(reportEl.textContent).toContain('Shade variation');
+    expect(reportEl.textContent).toContain('Care label / hangtag');
+    expect(reportEl.textContent).toContain('Test property');
+    expect(reportEl.textContent).toContain('Measured value');
+    expect(reportEl.textContent).not.toMatch(HAS_ZH);
+    expect(reportEl.textContent).not.toMatch(HAS_FW_PAREN);
   } finally {
     act(() => { setInterfaceLanguage('zh-CN'); });
     localStorage.removeItem('bambook.device.locale');
