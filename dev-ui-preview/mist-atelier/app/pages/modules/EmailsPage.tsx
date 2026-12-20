@@ -913,6 +913,7 @@ export function applyEmailTemplateBody(currentBody: string, templateBody: string
 }
 
 function ComposePane({ state, initial, locked, guardRef, onClose, onSave, onSend }: { state: MistState; initial: Compose; locked: boolean; guardRef?: React.MutableRefObject<{ guard: (proceed: () => void) => void; release: () => void; restore: () => void } | null>; onClose: () => void; onSave: (input: EmailDraftInput, id?: string) => Promise<boolean>; onSend: (input: EmailDraftInput, requestKey: string) => Promise<void> }) {
+  const locale = useInterfaceLanguage();
   const [v, setV] = React.useState<EmailDraftInput>(initial.input), [showCc, setShowCc] = React.useState(!!(initial.input.cc || initial.input.bcc)), [picking, setPicking] = React.useState(false);
   /** 同一次编辑的发送请求编号保持不变：网络中断后再点发送，服务端按编号识别为同一封，不会重复投递。 */
   const [requestKey] = React.useState(newRequestKey);
@@ -1010,7 +1011,7 @@ function ComposePane({ state, initial, locked, guardRef, onClose, onSave, onSend
       <div className="mist-row"><span className="mist-eyebrow">{uiText("从公司文件添加附件")}{v.fileIds.length ? <> {ui`· 已选 ${v.fileIds.length}`}</> : ''}</span><span className="mist-spacer" /><TextLink onClick={() => setPicking(false)}>{uiText("完成")}</TextLink></div>
       <SearchField value={fileQuery} onChange={setFileQuery} placeholder={uiText('搜索文件名')} />
       {files.length ? <div className="mist-col mist-mail-files">{files.map(file => <Checkbox key={file.id} checked={v.fileIds.includes(file.id)} onChange={on => toggleFile(file.id, on)} label={<span>{file.name}</span>} />)}</div> : <span className="mist-note">{uiText("公司还没有文件；请先在业务对象中上传。")}</span>}
-      {filesTruncated && <span className="mist-note">{ui`仅显示前 60 / ${matchedFiles.length}`}</span>}
+      {filesTruncated && <span className="mist-note">{locale === 'en-US' ? `Showing first 60 / ${matchedFiles.length}` : `仅显示前 60 / ${matchedFiles.length}`}</span>}
     </div>}
     {v.links.length > 0 && <div className="mist-col" style={{ gap: 6, marginTop: 16 }}>
       <span className="mist-eyebrow">{uiText("关联业务（随原邮件）")}</span>

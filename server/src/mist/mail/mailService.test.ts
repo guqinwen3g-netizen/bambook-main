@@ -1125,5 +1125,17 @@ describe('智能邮箱真实收发（服务端）', () => {
     expect(retryResult.send.status).toBe('sent');
     expect(smtpCalls).toBe(1);
     expect(writeCalls).toEqual(['email.server.send.begin:retry', 'email.server.send.finish:accepted']);
+
+    // 3) [NIT-2] retry 前置校验（secret）抛错后锁正确释放，后续重调不报 409 MAIL_BUSY
+    currentStatus = 'failed';
+    recipientStatus = 'failed';
+    writeCalls.length = 0;
+    creds.load.mockResolvedValueOnce(null);
+    await expect(svc.retry({} as any, 'ws-1', 'send-1', false)).rejects.toMatchObject({ status: 422, code: 'MAIL_CREDENTIAL_MISSING' });
+    expect(writeCalls).toEqual([]);
+    const afterFailureRetry = await svc.retry({} as any, 'ws-1', 'send-1', false);
+    expect(afterFailureRetry.send.status).toBe('sent');
+    expect(smtpCalls).toBe(2);
+    expect(writeCalls).toEqual(['email.server.send.begin:retry', 'email.server.send.finish:accepted']);
   });
 });

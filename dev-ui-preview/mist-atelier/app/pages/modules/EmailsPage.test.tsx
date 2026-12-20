@@ -1429,7 +1429,8 @@ it('W122 S14/NIT-1/NIT-7: localizes itemOf fallbacks, reply quote header, omitte
 
     // File picker truncation count hint (> 60 files)
     await click(button('Company files')!);
-    expect(host.textContent).toContain('60 / 65');
+    expect(host.textContent).toContain('Showing first 60 / 65');
+    expect(host.textContent).not.toContain('仅显示前');
   } finally {
     act(() => setInterfaceLanguage('zh-CN'));
     localStorage.removeItem('bambook.device.locale');
