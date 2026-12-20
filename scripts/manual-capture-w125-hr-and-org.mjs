@@ -46,7 +46,7 @@ const ADMIN_EMAIL = `admin@${DEMO_DOMAIN}`;
 const ADMIN_PASSWORD = 'DemoAdmin2026!';
 const STAFF_PASSWORD = 'DemoStaff2026!';
 const TARGET_CUSTOMER_NAME = 'Northwind Atelier AB';
-const TARGET_TEAM_NAME = '欧洲演示组';
+const TARGET_TEAM_NAME = '欧洲客户组';
 const TEMP_TEAM_NAME = '临时筹备组';
 const HIRE_DATE = '2026-03-02';
 const REGULAR_DATE = '2026-06-02';
@@ -190,10 +190,10 @@ async function seedDemoCompany() {
     data: { id: adminId, displayName: '林知行', email: ${JSON.stringify(ADMIN_EMAIL)}, passwordHash: pwAdmin, status: 'active' },
   });
   const { company } = await createCompany(prisma as any, {
-    slug: 'demo-trade-w125',
-    name: '模拟演示外贸有限公司',
-    legalName: '模拟演示外贸有限公司',
-    englishName: 'Demo Textile Trading Co., Ltd.',
+    slug: 'cloudweave-trade-w125',
+    name: '云织外贸有限公司',
+    legalName: '云织外贸有限公司',
+    englishName: 'CloudWeave Textile Trading Co., Ltd.',
     seatLimit: 30,
     plan: 'standard',
     ownerUserId: adminId,
@@ -238,7 +238,7 @@ async function seedDemoCompany() {
   });
 
   const staff = [
-    { id: mgrId, name: '沈明远', email: 'manager@${DEMO_DOMAIN}', deptId: deptGarment.id, role: SYSTEM_ROLE_IDS.SALES, jobTitle: '业务主管' },
+    { id: mgrId, name: '沈明远', email: 'manager@${DEMO_DOMAIN}', deptId: deptGarment.id, role: SYSTEM_ROLE_IDS.SALES_MANAGER, jobTitle: '业务主管' },
     { id: salesAId, name: '周澄', email: 'sales.a@${DEMO_DOMAIN}', deptId: deptGarment.id, role: SYSTEM_ROLE_IDS.SALES, jobTitle: '业务员' },
     { id: salesBId, name: '陈安', email: 'sales.b@${DEMO_DOMAIN}', deptId: deptFabric.id, role: SYSTEM_ROLE_IDS.SALES, jobTitle: '业务员' },
     { id: finId, name: '许宁', email: 'finance@${DEMO_DOMAIN}', deptId: deptShared.id, role: SYSTEM_ROLE_IDS.FINANCE, jobTitle: '财务' },
@@ -261,7 +261,7 @@ async function seedDemoCompany() {
     data: { id: 'team-garment-a', name: '北美客户组', description: '成衣一部北美客户协作组', departmentId: deptGarment.id, status: 'active' },
   });
   const tempTeam = await prisma.team.create({
-    data: { id: 'team-temp-prep', name: ${JSON.stringify(TEMP_TEAM_NAME)}, description: '筹备期临时协作组（演示解散）', departmentId: deptGarment.id, status: 'active' },
+    data: { id: 'team-temp-prep', name: ${JSON.stringify(TEMP_TEAM_NAME)}, description: '筹备期临时协作组', departmentId: deptGarment.id, status: 'active' },
   });
   await prisma.teamMember.create({
     data: { id: crypto.randomUUID(), teamId: tempTeam.id, userId: salesAId, role: 'member' },
@@ -434,7 +434,7 @@ async function getCompanyWorkspace(page) {
   if (!ws) {
     const created = await apiJson(page, '/api/mist/workspaces', {
       method: 'POST',
-      body: JSON.stringify({ name: '模拟演示外贸有限公司' }),
+      body: JSON.stringify({ name: '云织外贸有限公司' }),
     });
     if (created.status >= 400) {
       const def = await apiJson(page, '/api/mist/workspaces/default');
@@ -661,7 +661,7 @@ async function main() {
             },
           ],
         },
-      }, '预置演示成衣订单');
+      }, '预置成衣订单');
 
       // 重新载入确保前端状态同步最新客户与订单
       await page.goto(base, { waitUntil: 'domcontentloaded' });
@@ -675,9 +675,9 @@ async function main() {
       await step('打开人事管理', p => navItem(p, '管理', '人事管理'), l => l.click(), { afterMs: 700 });
       await step('点开成衣一部', p => p.locator('main [role=row]', { hasText: '成衣一部' }).first(), l => l.click(), { afterMs: 600 });
       await step('点击新建小组', p => p.getByRole('dialog').last().getByRole('button', { name: '新建小组', exact: true }), l => l.click(), { afterMs: 500 });
-      await step('填写小组名称：欧洲演示组', p => p.getByRole('dialog').last().getByLabel(/小组名称/), l => l.fill(TARGET_TEAM_NAME), { value: TARGET_TEAM_NAME });
+      await step('填写小组名称：欧洲客户组', p => p.getByRole('dialog').last().getByLabel(/小组名称/), l => l.fill(TARGET_TEAM_NAME), { value: TARGET_TEAM_NAME });
       await step('保存新建小组', p => p.getByRole('dialog').last().getByRole('button', { name: '保存', exact: true }), l => l.click(), { afterMs: 1100 });
-      await step('打开欧洲演示组抽屉', p => p.getByRole('dialog').last().locator('[role=row]', { hasText: TARGET_TEAM_NAME }).first(), l => l.click(), { afterMs: 900 });
+      await step('打开欧洲客户组抽屉', p => p.getByRole('dialog').last().locator('[role=row]', { hasText: TARGET_TEAM_NAME }).first(), l => l.click(), { afterMs: 900 });
       await step('选择要加入的成员：沈明远', p => p.getByRole('dialog').last().getByLabel('选择成员', { exact: true }), async l => {
         const val = await l.evaluate(sel => {
           const opt = [...sel.options].find(o => o.text.includes('沈明远'));
@@ -708,7 +708,7 @@ async function main() {
 
       // ══ Part C：org-team-scope（公司管理 → 小组范围）══
       await step('切换到小组范围分区', p => p.locator('main').getByRole('button', { name: '小组范围', exact: true }), l => l.click(), { afterMs: 900 });
-      await step('调整欧洲演示组范围', p => {
+      await step('调整欧洲客户组范围', p => {
         const row = p.locator('main .mist-setting-row', { hasText: TARGET_TEAM_NAME }).first();
         return row.getByRole('button', { name: '调整范围', exact: true });
       }, l => l.click(), { afterMs: 700 });
@@ -738,7 +738,7 @@ async function main() {
         });
         await l.selectOption(val);
       }, { value: '成衣一部', afterMs: 600 });
-      await step('按小组关键词搜索：欧洲演示组', p => p.locator('main').getByLabel('搜索人员', { exact: true }), l => l.fill(TARGET_TEAM_NAME), { value: TARGET_TEAM_NAME, afterMs: 600 });
+      await step('按小组关键词搜索：欧洲客户组', p => p.locator('main').getByLabel('搜索人员', { exact: true }), l => l.fill(TARGET_TEAM_NAME), { value: TARGET_TEAM_NAME, afterMs: 600 });
       await step('清空搜索查看成衣一部全员', p => p.locator('main').getByLabel('搜索人员', { exact: true }), l => l.fill(''), { value: '', afterMs: 600 });
 
       // ══ Part E：hr-employee-file（建立员工档案：入职、转正、固定期限合同）══
@@ -751,9 +751,8 @@ async function main() {
       await step('填写工作地点', p => p.getByRole('dialog').last().getByLabel(/工作地点/), l => l.fill(WORK_LOCATION), { value: WORK_LOCATION });
       await step('保存员工档案', p => p.getByRole('dialog').last().getByRole('button', { name: '保存', exact: true }), l => l.click(), { afterMs: 1200 });
 
-      // ══ Part F：hr-employment-event（办理调岗/调部门在职变动）══
+      // ══ Part F：hr-employment-event（办理调岗/调部门在职变动；抽屉默认已选中调岗并展开岗位/部门）══
       await step('点击办理在职变动', p => p.getByRole('dialog').last().getByRole('button', { name: '办理在职变动', exact: true }), l => l.click(), { afterMs: 500 });
-      await step('选择变动类型：调岗', p => p.getByRole('dialog').last().getByLabel('变动类型', { exact: true }), l => l.selectOption('Transfer'), { value: '调岗', afterMs: 400 });
       await step('选择调入部门：面料二部', p => p.getByRole('dialog').last().getByLabel('调入部门', { exact: true }), async l => {
         const val = await l.evaluate(sel => {
           const opt = [...sel.options].find(o => o.text.includes('面料二部'));
@@ -780,9 +779,9 @@ async function main() {
       const allTeams = teamsRes.body?.teams || [];
       const euroTeam = allTeams.find(t => t.name === TARGET_TEAM_NAME);
       const tempTeam = allTeams.find(t => t.name === TEMP_TEAM_NAME);
-      if (!euroTeam || euroTeam.status === 'dissolved') throw new Error('正向断言失败：欧洲演示组未正常创建');
+      if (!euroTeam || euroTeam.status === 'dissolved') throw new Error('正向断言失败：欧洲客户组未正常创建');
       const euroActiveMembers = (euroTeam.members || []).filter(m => !m.leftAt).map(m => m.userId);
-      if (!euroActiveMembers.includes('user-demo-mgr')) throw new Error('正向断言失败：沈明远未加入欧洲演示组');
+      if (!euroActiveMembers.includes('user-demo-mgr')) throw new Error('正向断言失败：沈明远未加入欧洲客户组');
       if (tempTeam && tempTeam.status !== 'dissolved') throw new Error('正向断言失败：临时筹备组未解散');
 
       const wsFinal = await getCompanyWorkspace(page);

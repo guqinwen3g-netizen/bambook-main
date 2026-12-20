@@ -39,7 +39,7 @@
         "width": 151,
         "height": 40
       },
-      "value": "欧洲演示组"
+      "value": "欧洲客户组"
     },
     {
       "image": "05.webp",
@@ -261,7 +261,7 @@
         "width": 150,
         "height": 40
       },
-      "value": "欧洲演示组"
+      "value": "欧洲客户组"
     },
     {
       "image": "29.webp",
@@ -362,16 +362,6 @@
     {
       "image": "39.webp",
       "target": {
-        "x": 1237,
-        "y": 120,
-        "width": 175,
-        "height": 42
-      },
-      "value": "调岗"
-    },
-    {
-      "image": "40.webp",
-      "target": {
         "x": 1048,
         "y": 280,
         "width": 175,
@@ -380,7 +370,7 @@
       "value": "面料二部"
     },
     {
-      "image": "41.webp",
+      "image": "40.webp",
       "target": {
         "x": 1060,
         "y": 360,
@@ -390,7 +380,7 @@
       "value": "跨业务线轮岗支援面料二部"
     },
     {
-      "image": "42.webp",
+      "image": "41.webp",
       "target": {
         "x": 1257,
         "y": 832,
@@ -401,8 +391,8 @@
   ],
   "result": "result.webp",
   "provenance": {
-    "softwareCommit": "80fdc4e868717daf2d6107612b88c2cc5b064448",
-    "capturedAt": "2026-12-20T02:27:49.902Z",
+    "softwareCommit": "b94f5052140b1e3d65946e1e7c81b56bd954d58d",
+    "capturedAt": "2026-12-20T02:47:12.656Z",
     "edition": "company-isolated-postgres",
     "ports": {
       "pg": "ephemeral",
@@ -425,7 +415,7 @@
         }
       },
       "positive": {
-        "teamCreated": "欧洲演示组",
+        "teamCreated": "欧洲客户组",
         "teamMembers": 1,
         "tempTeamDissolved": true,
         "mgrGroups": [

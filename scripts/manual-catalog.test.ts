@@ -69,7 +69,7 @@ it('does not publish unvalidated private strings as optional review metadata',()
 });
 
 it('validates all currently delivered courses and preserves their undeclared verification state',()=>{
-  const c=readLessonCatalog({git:false});expect(c.issues).toEqual([]);expect(c.totals).toEqual({lessons:96,steps:1225,images:1321});
+  const c=readLessonCatalog({git:false});expect(c.issues).toEqual([]);expect(c.totals).toEqual({lessons:96,steps:1224,images:1320});
   expect(c.tracks.map(t=>[t.name,t.lessons])).toEqual([
     ['01 建厂初始化与组织治理',8],
     ['02 客户、开发与核价报价',19],
