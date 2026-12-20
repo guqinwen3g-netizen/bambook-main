@@ -950,6 +950,11 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     return orderCodesByReceiptId.get(receiptId) ?? [];
   };
 
+  const receiverNameOf = (receiver: string | undefined | null): string | undefined => {
+    if (!receiver || !receiver.includes('/')) return undefined;
+    const tail = receiver.split('/').pop()?.trim();
+    return tail || undefined;
+  };
   const buildOrderFact = (r: MistWorkspaceEnvelope['state']['orders'][number]): Fact => {
     const contract = (r as any).governance?.contract;
     const internalSupply = contract?.internalSupply
@@ -963,7 +968,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     return {
       source: { id: 'orders:' + r.id, label: r.code, view: 'orders/detail', entityId: r.id },
       scope: 'orders:read',
-      matchKeys: [r.code, r.customer, ...(internalSupply?.receiver ? [internalSupply.receiver] : [])].filter(Boolean) as string[],
+      matchKeys: [r.code, r.customer, internalSupply?.receiver, receiverNameOf(internalSupply?.receiver)].filter(Boolean) as string[],
       orderCodes: [r.code],
       data: {
         order: r.code, type: r.type, customer: r.customer, owner: r.owner, state: r.state,
@@ -1467,6 +1472,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
   };
   const entries: LazyEntry[] = [];
   const registeredDomains = new Set<FactDomain>();
+  let internalDeliveriesRegistered = false;
   const explicitOrderDomain = domainPlan.domains === null || /(订单|内部供料|交付|合同|这单|此单|该单|\b(?:order|orders)\b)/i.test(message);
 
   const registerDomains = (include: (domain: FactDomain) => boolean, includeInternalDeliveries: boolean) => {
@@ -1480,12 +1486,13 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
       for (const r of state.orders) {
         const contract = (r as any).governance?.contract;
         const receiver = contract?.internalSupply ? (contract.receiver as string | undefined) : undefined;
+        const receiverName = receiverNameOf(receiver);
         entries.push({
           id: 'orders:' + r.id,
           view: 'orders/detail',
           label: () => r.code,
-          matchesKeyExact: target => exactKey(r.code, target) || exactKey(r.customer, target) || exactKey(receiver, target),
-          matchesMessage: () => hitKey(r.code) || hitKey(r.customer) || hitKey(receiver),
+          matchesKeyExact: target => exactKey(r.code, target) || exactKey(r.customer, target) || exactKey(receiver, target) || exactKey(receiverName, target),
+          matchesMessage: () => hitKey(r.code) || hitKey(r.customer) || hitKey(receiver) || hitKey(receiverName),
           matchesOrderCodes: codes => codes.has(r.code),
           build: () => buildOrderFact(r),
         });
@@ -1837,7 +1844,6 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     }
   };
 
-  let internalDeliveriesRegistered = false;
   registerDomains(shouldScan, explicitOrderDomain);
 
   const picked = new Map<string, Fact>();

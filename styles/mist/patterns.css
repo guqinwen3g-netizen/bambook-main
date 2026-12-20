@@ -408,8 +408,7 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 @media (min-width: 1181px) and (max-width: 1320px) {
   .mist-split[data-list-detail]:not([data-preview-summary]):has(> .mist-preview > .mist-preview-b) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 }
-/* 审批中心双栏：桌面宽屏下左侧列表吸顶并独立滚动，右侧长详情底部留足避让「小竹」浮标的安全区。 */
-.mist-page:has(.mist-approvals-list) { padding-bottom: 48px; }
+/* 审批中心双栏：底部安全区由 .mist-scroll 统一提供，桌面宽屏下左侧列表吸顶并独立滚动，右侧详情保留 scroll-margin-bottom。 */
 .mist-page:has(.mist-approvals-list) [data-approval] { scroll-margin-bottom: 96px; }
 @media (min-width: 1181px) {
   .mist-split > .mist-approvals-list {

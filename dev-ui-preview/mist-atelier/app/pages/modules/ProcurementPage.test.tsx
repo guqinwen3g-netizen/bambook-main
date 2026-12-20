@@ -1893,3 +1893,50 @@ it('W113: avoids double periods in cancellation banner, deduplicates shared Acti
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W119: renders reversed receipt return inline with actor and reason anchored beside the status pill', () => {
+  const s = store.state!;
+  s.fulfillment.purchases = [purchase('ret-rev-1', {
+    ...approved({ received: 8, offlineSend: { at: '2026-10-04T00:00:00Z', actor: '经办人', evidence: 'ok', fileIds: [], revision: 1 }, supplierConfirmation: { at: '2026-10-05T00:00:00Z', actor: '经办人', evidence: 'ok', confirmedDue: '2026-10-30', fileIds: [], revision: 1 } }),
+    state: 'approved',
+  })];
+  s.fulfillment.receipts = [{
+    id: 'rc-rev-1',
+    purchaseId: 'ret-rev-1',
+    date: '2026-10-12',
+    quantity: 8,
+    rejected: 2,
+    destination: 'warehouse',
+    location: '主仓 A',
+    evidence: '收货单 RC-1',
+    fileIds: [],
+    actor: '仓管',
+    createdAt: '2026-10-12T00:00:00Z',
+    returns: [{
+      id: 'ret-row-rev',
+      quantity: 2,
+      disposition: 'replace',
+      date: '2026-10-13',
+      evidence: '退回原厂复检，这是一段比较长的退换登记凭证说明用于验证右侧状态标签不会单独换到第二行靠左显示',
+      actor: '采购员',
+      at: '2026-10-13T01:00:00Z',
+      reversed: {
+        at: '2026-10-14T02:30:00Z',
+        actor: '周主管',
+        reason: '供应商已改发良品冲销退换记录',
+      },
+    }],
+  }];
+  store.state = { ...s };
+  render('ret-rev-1');
+  const row = host.querySelector('[data-receipt-return="ret-row-rev"]') as HTMLElement;
+  expect(row).not.toBeNull();
+  expect(row.style.alignItems).toBe('flex-start');
+  expect(row.style.flexWrap).toBe('nowrap');
+  expect(row.textContent).toContain('已冲回：周主管');
+  expect(row.textContent).toContain('供应商已改发良品冲销退换记录');
+  const pill = row.querySelector('.mist-pill') as HTMLElement;
+  expect(pill).not.toBeNull();
+  expect(pill.textContent).toBe('已冲回');
+  expect(pill.parentElement?.style.flex).toBe('0 0 auto');
+});

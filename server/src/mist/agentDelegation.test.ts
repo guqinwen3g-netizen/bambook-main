@@ -255,3 +255,102 @@ it('exposes receipts and the payable chain so an Agent can find ids for settleme
   // 无应付读权限的岗位不能按类型读取。
   expect(() => agentQuery(state, actor('local-qc'), { type: 'payable_bill' })).toThrow(/无权读取/);
 });
+
+describe('hydrateServiceActor 保留真实授权并严守上限与租户边界', () => {
+  const makeRawServiceActor = (overrides: Partial<TokenPayload & Record<string, any>> = {}) => ({
+    userId: 'owner-1',
+    companyId: 'company-raw',
+    roles: [],
+    permissions: [],
+    departmentIds: [],
+    authorizationLoaded: true,
+    permissionCeiling: ['orders:read', 'products:read'],
+    credentialVersion: 'cred-raw',
+    iat: 1_700_000_123,
+    actorKind: 'agent' as const,
+    agentMode: 'operate' as const,
+    agentSessionId: 'identity-1',
+    agentWorkspaceId: 'ws-1',
+    agentIdentity: { id: 'identity-1', name: 'Read Agent' },
+    agentServiceLease: { id: 'identity-1', workspaceId: 'ws-1', hash: 'h1', ownerId: 'owner-1', issuedAt: 1_700_000_123_000, expiresAt: 1_700_009_999_000 },
+    ...overrides,
+  });
+
+  it('preserves resolved grants while strictly keeping raw ceiling, tenant, credentialVersion, iat and agent leases', async () => {
+    const resolved: TokenPayload = {
+      userId: 'owner-1',
+      companyId: 'company-resolved',
+      roles: ['sales'],
+      permissions: ['orders:read', 'finance:write'],
+      departmentIds: ['dept-1'],
+      authorizationLoaded: true,
+      credentialVersion: 'cred-resolved',
+      iat: 1_600_000_000,
+    } as TokenPayload;
+    const d = createAgentDelegation({ rootSecret: () => 'hydrate-secret', resolve: () => resolved });
+    const raw = makeRawServiceActor();
+    const hydrated = await d.hydrateServiceActor(raw);
+
+    expect(hydrated.roles).toEqual(['sales']);
+    expect(hydrated.permissions).toEqual(['orders:read', 'finance:write']);
+    expect(hydrated.departmentIds).toEqual(['dept-1']);
+    expect(hydrated.authorizationLoaded).toBe(true);
+    expect(hydrated.companyId).toBe('company-raw');
+    expect(hydrated.credentialVersion).toBe('cred-raw');
+    expect(hydrated.iat).toBe(1_700_000_123);
+    expect(hydrated.agentIdentity).toEqual({ id: 'identity-1', name: 'Read Agent' });
+    expect(hydrated.agentServiceLease).toEqual(raw.agentServiceLease);
+    expect(hydrated.permissionCeiling).toEqual(['orders:read', 'products:read']);
+    expect(hydrated.permissionCeiling).not.toBe(raw.permissionCeiling);
+    // Effective grants are bounded by raw.permissionCeiling and cannot gain ungranted scopes.
+    expect(hasScope(hydrated, 'orders:read')).toBe(true);
+    expect(hasScope(hydrated, 'products:read')).toBe(false);
+    expect(hasScope(hydrated, 'finance:write')).toBe(false);
+  });
+
+  it('keeps personal-workspace undefined companyId and intersects non-wildcard ceilings without widening', async () => {
+    const resolved: TokenPayload = {
+      userId: 'owner-1',
+      companyId: 'company-resolved',
+      roles: ['sales'],
+      permissions: ['orders:read', 'products:read'],
+      departmentIds: [],
+      authorizationLoaded: true,
+      permissionCeiling: ['orders:read'],
+    } as TokenPayload;
+    const d = createAgentDelegation({ rootSecret: () => 'hydrate-secret', resolve: () => resolved });
+    const hydrated = await d.hydrateServiceActor(makeRawServiceActor({ companyId: undefined }));
+
+    expect(hydrated.companyId).toBeUndefined();
+    expect(hydrated.permissionCeiling).toEqual(['orders:read']);
+    expect(hasScope(hydrated, 'orders:read')).toBe(true);
+    expect(hasScope(hydrated, 'products:read')).toBe(false);
+  });
+
+  it('fails closed when resolved account is missing, mismatched, empty or unloaded even if raw carries elevated grants', async () => {
+    const missing = createAgentDelegation({ rootSecret: () => 'hydrate-secret', resolve: () => null as any });
+    await expect(missing.hydrateServiceActor(makeRawServiceActor())).rejects.toMatchObject({ status: 401 });
+
+    const mismatched = createAgentDelegation({
+      rootSecret: () => 'hydrate-secret',
+      resolve: () => ({ userId: 'other-user', roles: ['admin'], permissions: ['*'], departmentIds: [], authorizationLoaded: true }),
+    });
+    await expect(mismatched.hydrateServiceActor(makeRawServiceActor())).rejects.toMatchObject({ status: 401 });
+
+    const disabledOrEmpty = createAgentDelegation({
+      rootSecret: () => 'hydrate-secret',
+      resolve: () => ({ userId: 'owner-1', roles: [], permissions: [], departmentIds: [], authorizationLoaded: false }),
+    });
+    const hydrated = await disabledOrEmpty.hydrateServiceActor(makeRawServiceActor({
+      roles: ['admin'],
+      permissions: ['*'],
+      departmentIds: ['dept-forged'],
+      authorizationLoaded: true,
+    }));
+    expect(hydrated.roles).toEqual([]);
+    expect(hydrated.permissions).toEqual([]);
+    expect(hydrated.departmentIds).toEqual([]);
+    expect(hydrated.authorizationLoaded).toBe(false);
+    expect(hasScope(hydrated, 'orders:read')).toBe(false);
+  });
+});

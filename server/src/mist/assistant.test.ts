@@ -1705,7 +1705,7 @@ describe('runMistScopedCompletion direct lane', () => {
       status: 'approved',
       contract: { kind: 'internal', receiver: '成衣 / 陆遥同学', internalSupply: { group: 'garment', receiverId: 'u-9', markupPercent: 5 } },
     };
-    const recvRes = await runMistAssistant({ workspace: f.workspace, actor: fullActor, body: { message: '陆遥同学 的订单' } }, f.deps);
+    const recvRes = await runMistAssistant({ workspace: f.workspace, actor: fullActor, body: { message: '查一下 陆遥同学' } }, f.deps);
     expect(recvRes.sources.map(s => s.id)).toContain('orders:order');
 
     // 6) Explicit invalid / forbidden sourceIds must not leak per-user concurrency slot

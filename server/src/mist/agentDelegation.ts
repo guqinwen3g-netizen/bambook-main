@@ -138,7 +138,28 @@ export function createAgentDelegation(options: AgentDelegationOptions) {
   function makeTaskControl(workspaceId:string,taskId:string,generation:string){const root=createHmac('sha256',options.rootSecret()).update('bambook-task-control/v1').digest();const secret=createHmac('sha256',root).update(JSON.stringify([workspaceId,taskId,generation])).digest('base64url');return `bmc1_${workspaceId}_${taskId}_${secret}`;}
   function taskSession(taskId:string,controlHash:string,nonce:string=randomUUID()){const root=createHmac('sha256',options.rootSecret()).update('bambook-task-session/v1').digest();const secret=createHmac('sha256',root).update(JSON.stringify([taskId,controlHash,nonce])).digest('base64url');return `bms1_${nonce}_${secret}`;}
   function verifyTaskSession(taskId:string,controlHash:string,session:unknown){if(typeof session!=='string'||session.length>160)deny('任务会话无效，请重新连接',400,'AGENT_TASK_SESSION_INVALID');const match=/^bms1_([0-9a-f-]{36})_([A-Za-z0-9_-]{43})$/.exec(session as string);if(!match)deny('任务会话无效，请重新连接',400,'AGENT_TASK_SESSION_INVALID');const expected=taskSession(taskId,controlHash,match![1]);if(expected.length!==(session as string).length||!timingSafeEqual(Buffer.from(expected),Buffer.from(session as string)))deny('任务会话无效，请重新连接',400,'AGENT_TASK_SESSION_INVALID');return createHmac('sha256',options.rootSecret()).update(session as string).digest('hex');}
-  const hydrateServiceActor=async(raw:AgentActor):Promise<AgentActor>=>({...await options.resolve(raw.userId),...raw});
+  const hydrateServiceActor = async (raw: AgentActor): Promise<AgentActor> => {
+    const resolved = await options.resolve(raw.userId);
+    if (!resolved?.userId || resolved.userId !== raw.userId) deny('工作助手委托对应的账号无效');
+    const {
+      roles: _rawRoles,
+      permissions: _rawPermissions,
+      departmentIds: _rawDepartmentIds,
+      authorizationLoaded: _rawAuthorizationLoaded,
+      permissionCeiling: _rawCeiling,
+      ...rawIdentity
+    } = raw;
+    const permissionCeiling = raw.permissionCeiling === undefined
+      ? resolved.permissionCeiling !== undefined ? [...resolved.permissionCeiling] : undefined
+      : resolved.permissionCeiling === undefined || resolved.permissionCeiling.includes('*')
+        ? [...raw.permissionCeiling]
+        : raw.permissionCeiling.filter(scope => resolved.permissionCeiling!.includes(scope));
+    return {
+      ...resolved,
+      ...rawIdentity,
+      ...(permissionCeiling !== undefined ? { permissionCeiling } : {}),
+    } as AgentActor;
+  };
   return { issue, verify, authenticate,prepareManaged,signManaged,makeServiceCredential,makeTaskCredential,makeTaskControl,taskSession,verifyTaskSession,hydrateServiceActor,timestamp:now };
 }
 export type AgentDelegation = ReturnType<typeof createAgentDelegation>;
