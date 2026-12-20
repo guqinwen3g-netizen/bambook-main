@@ -149,4 +149,16 @@ it('W148-R2 BLOCKER-1: captures draftRevisionRef on first dirty edit, keeps it a
   bridge.run.mockResolvedValueOnce({ result: {} });
   await click('保存资料');
   expect(bridge.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'settings.update' }), { expectedRevision: 9 });
+
+  // Same-act consecutive edits on two fields preserve both via functional setDraft updater
+  const legalEl = getByRole(host, 'textbox', { name: '公司中文抬头' }) as HTMLInputElement;
+  const emailEl = getByRole(host, 'textbox', { name: '公司联系邮箱' }) as HTMLInputElement;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(legalEl, '同批公司名');
+    legalEl.dispatchEvent(new Event('input', { bubbles: true }));
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(emailEl, 'batch@example.com');
+    emailEl.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(legalEl.value).toBe('同批公司名');
+  expect(emailEl.value).toBe('batch@example.com');
 });

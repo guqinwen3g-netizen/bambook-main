@@ -172,8 +172,6 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
     if (draftRevisionRef.current === null) {
       draftRevisionRef.current = captureRevision();
     }
-    const baseValues = draft.scope === scope ? draft.values : baseline;
-    const nextValues = { ...baseValues, [key]: value };
     if (value === baseline[key]) {
       dirty.current.delete(key);
     } else {
@@ -182,7 +180,7 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
     if (dirty.current.size === 0) {
       draftRevisionRef.current = null;
     }
-    setDraft({ scope, values: nextValues });
+    setDraft(previous => ({ scope, values: { ...(previous.scope === scope ? previous.values : baseline), [key]: value } }));
     setError('');
   };
   const save = async () => {

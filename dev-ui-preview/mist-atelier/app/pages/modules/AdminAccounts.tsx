@@ -636,7 +636,7 @@ export function AdminRoles() {
   };
   const removingHolders = removing ? holders(removing.id) : [];
   const visibleRoles = (data?.roles ?? []).filter(r => !isRetiredSystemRole(r) || holders(r.id).length > 0);
-  const roleScopeKey = session.sessionKey ?? session.user?.id ?? '';
+  const roleScopeKey = session.sessionKey || session.user?.id || '';
   const rolePagination = useTablePagination(visibleRoles.length, roleScopeKey);
   return <>
     {error && <FailureNotice title={"岗位读取失败"} detail={error} retry={() => void load()} />}

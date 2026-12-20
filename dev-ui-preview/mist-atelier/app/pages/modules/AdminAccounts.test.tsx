@@ -1045,8 +1045,6 @@ it('W148-R2 NIT-2: preserves openForm expectedRevision across confirmInitialMana
     run,
   };
   await renderView();
-  // Use non-owner check via role-super-admin confirmation: wait, our mock session has hasRole: () => true, so test via editing session? No, verify initialManagerConfirmed branch cleanly by asserting openForm captures 2 across rev bump 2 -> 7 when submitting!
-  // Actually check that if confirmInitialManager opens, confirming sends rev 2.
   const authMod = await import('../../runtime/auth');
   const spy = vi.spyOn(authMod, 'useMistSession').mockReturnValue({
     sessionKey: 'gm-sess',
