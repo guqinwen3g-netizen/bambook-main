@@ -85,3 +85,37 @@ it('does not publish a stale save after changing the active local space', async 
 it('does not display an old recovery failure in another workspace',async()=>{let reject!:(error:Error)=>void;bridge.workspace.pending={requestId:'old'};bridge.recover.mockImplementation(()=>new Promise((_,no)=>{reject=no;}));render();await click('核对原请求');bridge.workspace={...bridge.workspace,pending:null,workspace:{id:'workspace-b',name:'另一家公司'}};render();await act(async()=>reject(new Error('旧空间恢复错误')));expect(host.textContent).not.toContain('旧空间恢复错误');});
 it('W93 NICE: prevents duplicate concurrent recover() calls on same-tick double click',async()=>{let finish!:()=>void;bridge.workspace.pending={requestId:'same-req'};bridge.recover.mockImplementation(()=>new Promise(r=>{finish=r;}));render();const btn=getByRole(host,'button',{name:'核对原请求'});await act(async()=>{btn.click();btn.click();});expect(bridge.recover).toHaveBeenCalledTimes(1);await act(async()=>{finish();await new Promise(r=>setTimeout(r,0));});await act(async()=>btn.click());expect(bridge.recover).toHaveBeenCalledTimes(2);});
 it('W93 R2: recoverSeq guards ABA workspace switch so stale failure never clobbers a new recovery',async()=>{let rejectFirst!:(err:Error)=>void;let rejectSecond!:(err:Error)=>void;bridge.workspace.pending={requestId:'req-a1'};bridge.recover.mockImplementationOnce(()=>new Promise((_,no)=>{rejectFirst=no;})).mockImplementationOnce(()=>new Promise((_,no)=>{rejectSecond=no;}));render();await click('核对原请求');expect(bridge.recover).toHaveBeenCalledTimes(1);bridge.workspace={...bridge.workspace,workspace:{id:'workspace-b',name:'另一家公司'}};render();bridge.workspace={...bridge.workspace,workspace:{id:'workspace-a',name:'本地业务空间'},pending:{requestId:'req-a2'}};render();await click('核对原请求');expect(bridge.recover).toHaveBeenCalledTimes(2);await act(async()=>{rejectFirst(new Error('旧ABA核对失败'));await new Promise(r=>setTimeout(r,0));});expect(host.textContent).not.toContain('旧ABA核对失败');await act(async()=>{rejectSecond(new Error('新核对失败'));await new Promise(r=>setTimeout(r,0));});expect(host.textContent).toContain('新核对失败');});
+
+it('W148: locks expectedRevision on settings.update with 0 boundary, consumed/anti-regression, failure retry, and legacy undefined mock', async () => {
+  // Revision 0 boundary
+  bridge.workspace = { ...bridge.workspace, workspace: { id: 'workspace-a', name: '本地业务空间', revision: 0 } };
+  render();
+  input('公司中文抬头', '测试公司');
+  bridge.run.mockRejectedValueOnce(new Error('保存失败'));
+  await click('保存资料');
+  expect(bridge.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'settings.update' }), { expectedRevision: 0 });
+  // Failure keeps dirty input and retries with same rev 0
+  bridge.run.mockResolvedValueOnce({ result: {} });
+  await click('保存资料');
+  expect(bridge.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'settings.update' }), { expectedRevision: 0 });
+
+  // 0 consumed -> single-arg call until strictly > 0
+  bridge.run.mockResolvedValueOnce({ revision: 6 });
+  await click('保存资料');
+  expect(bridge.run.mock.calls.at(-1)).toHaveLength(1);
+
+  // Receipt revision 6 holds monotonically against prop regression to 4
+  bridge.workspace = { ...bridge.workspace, workspace: { id: 'workspace-a', name: '本地业务空间', revision: 4 } };
+  render();
+  bridge.run.mockResolvedValueOnce({ result: {} });
+  await click('保存资料');
+  expect(bridge.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'settings.update' }), { expectedRevision: 6 });
+
+  // Scope switch clears revision lock; undefined revision preserves single-arg legacy call
+  bridge.workspace = { ...bridge.workspace, workspace: { id: 'workspace-b', name: '另一家公司' } };
+  render();
+  input('公司中文抬头', '旧mock公司');
+  bridge.run.mockResolvedValueOnce({ result: {} });
+  await click('保存资料');
+  expect(bridge.run.mock.calls.at(-1)).toHaveLength(1);
+});

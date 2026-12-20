@@ -33,7 +33,7 @@ it('lists groups with their match counts, previews edits and saves through the a
   expect(api.request).toHaveBeenLastCalledWith('/api/mist/workspaces/w1/team-scopes/preview', expect.objectContaining({ method: 'POST', body: JSON.stringify({ teamId: 't1', conditions: [{ customerId: 'customer-2' }], picks: [], exclusions: [] }) }));
   expect(host.textContent).toContain('订单 SO-G-2026-012');
   await act(async () => ([...host.querySelectorAll('button')].find(b => b.textContent === '保存范围') as HTMLButtonElement).click());
-  expect(api.run).toHaveBeenCalledWith({ type: 'teamScope.save', payload: { teamId: 't1', conditions: [{ customerId: 'customer-2' }], picks: [], exclusions: [] } });
+  expect(api.run).toHaveBeenCalledWith({ type: 'teamScope.save', payload: { teamId: 't1', conditions: [{ customerId: 'customer-2' }], picks: [], exclusions: [] } }, { expectedRevision: 3 });
 });
 
 it('opens the linked team and returns to the actual selected group without overriding later choices', async () => {
@@ -388,4 +388,49 @@ it('W121: triggers TeamScopesSection countText en-US fallback branch when templa
     vi.doUnmock('../../../../services/interfaceLanguage');
     vi.resetModules();
   }
+});
+
+it('W148: captures expectedRevision before pre-check fetch, handles 0 boundary, consumed/anti-regression, and legacy undefined mock', async () => {
+  let n = 0;
+  api.state = createMistState({ id: () => `lock-${++n}`, now: '2026-10-13T00:00:00Z', actorName: 'boss' } as any, 'empty');
+  const teamPayload = { teams: [{ id: 't1', name: '面料一组', scope: { conditions: [{ id: 'c', line: 'fabric' }], picks: [], exclusions: [], history: [] }, counts }] };
+  let finishCheck!: (v: unknown) => void;
+  api.revision = 0;
+  api.request.mockImplementation(async (path: string) => path.endsWith('/team-scopes') ? teamPayload : { preview: { counts, readonlyCounts: {}, items: [], warnings: [] } });
+  api.run.mockResolvedValue({ result: {} });
+  const host = document.createElement('div');
+  root = createRoot(host);
+  const paint = () => root.render(<MistRoot><TeamScopesSection canEdit /></MistRoot>);
+  await act(async () => paint());
+  await act(async () => ([...host.querySelectorAll('button')].find(b => b.textContent === '调整范围') as HTMLButtonElement).click());
+
+  // Hold pre-check fetch open while revision bumps 0 -> 4 in background
+  api.request.mockImplementationOnce(() => new Promise(resolve => { finishCheck = resolve; }));
+  const savePromise = act(async () => {
+    ([...host.querySelectorAll('button')].find(b => b.textContent === '保存范围') as HTMLButtonElement).click();
+  });
+  api.revision = 4;
+  await act(async () => paint());
+  await act(async () => finishCheck(teamPayload));
+  await savePromise;
+  expect(api.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'teamScope.save' }), { expectedRevision: 0 });
+
+  // 0 consumed; receipt rev 6 holds against prop 4 -> wait, prop is 4 (> 0 so cleared consumed 0!)
+  // Re-test consumed directly: set rev 5, succeed without receipt.revision, keep rev 5 -> next call omits
+  api.revision = 5;
+  await act(async () => paint());
+  api.run.mockResolvedValueOnce({ result: {} });
+  await act(async () => ([...host.querySelectorAll('button')].find(b => b.textContent === '保存范围') as HTMLButtonElement).click());
+  expect(api.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'teamScope.save' }), { expectedRevision: 5 });
+
+  api.run.mockResolvedValueOnce({ revision: 9 });
+  await act(async () => ([...host.querySelectorAll('button')].find(b => b.textContent === '保存范围') as HTMLButtonElement).click());
+  expect(api.run.mock.calls.at(-1)).toHaveLength(1);
+
+  // Monotonic anti-regression: receipt 9 holds against prop 6
+  api.revision = 6;
+  await act(async () => paint());
+  api.run.mockResolvedValueOnce({ result: {} });
+  await act(async () => ([...host.querySelectorAll('button')].find(b => b.textContent === '保存范围') as HTMLButtonElement).click());
+  expect(api.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'teamScope.save' }), { expectedRevision: 9 });
 });

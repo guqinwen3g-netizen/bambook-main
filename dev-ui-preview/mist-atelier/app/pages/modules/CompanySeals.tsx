@@ -26,6 +26,9 @@ export const usableSeals = (state: MistState | null | undefined, userId: string 
 // 只收 PNG：SVG 可携带脚本，印章会进入对外 PDF。
 const ACCEPT = 'image/png';
 type Draft = { id?: string; name: string; kind: SealKind; fileId: string; userIds: string[] };
+type RevisionToken = { scope: string; epoch: number; expectedRevision: number | undefined };
+const validRevision = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 
 function SealImage({ fileId, state }: { fileId?: string; state: MistState }) {
   const { readFile, loading } = useMistWorkspace(), file = fileId ? state.files.find(f => f.id === fileId) : undefined;
@@ -45,22 +48,98 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
   const workspace = useMistWorkspace(), { state, run, uploadFile, saving, pending } = workspace, toast = useToast(), session = useOptionalMistSession();
   const [draft, setDraft] = React.useState<Draft | null>(null), [disable, setDisable] = React.useState<MistSealView | null>(null), [reason, setReason] = React.useState('');
   const [failure, setFailure] = React.useState(''), [uploading, setUploading] = React.useState(false);
-  const workspaceId = workspace.workspace?.id;
-  const scopeRef = React.useRef(workspaceId);
+  const scopeKey = `${session?.sessionKey ?? session?.user?.id ?? ''}\0${workspace.workspace?.id ?? ''}`;
+  const renderedRevision = validRevision(workspace.workspace?.revision);
+  const scopeRef = React.useRef(scopeKey);
+  const scopeEpochRef = React.useRef(0);
+  const mountedRef = React.useRef(true);
+  const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  const ackRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const draftRevisionRef = React.useRef<RevisionToken | null>(null);
+  const disableRevisionRef = React.useRef<RevisionToken | null>(null);
   const busyRef = React.useRef(false);
   const opEpochRef = React.useRef(0);
-  React.useEffect(() => {
-    if (scopeRef.current === workspaceId) return;
-    scopeRef.current = workspaceId;
-    opEpochRef.current++;
-    busyRef.current = false;
-    setDraft(null);
-    setDisable(null);
-    setReason('');
-    setFailure('');
-    setUploading(false);
-  }, [workspaceId]);
-  React.useEffect(() => () => { opEpochRef.current++; busyRef.current = false; }, []);
+  React.useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      opEpochRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+  React.useLayoutEffect(() => {
+    if (scopeRef.current !== scopeKey) {
+      scopeRef.current = scopeKey;
+      scopeEpochRef.current += 1;
+      opEpochRef.current += 1;
+      ackRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+      draftRevisionRef.current = null;
+      disableRevisionRef.current = null;
+      renderedRevisionRef.current = renderedRevision;
+      busyRef.current = false;
+      setDraft(null);
+      setDisable(null);
+      setReason('');
+      setFailure('');
+      setUploading(false);
+      return;
+    }
+    renderedRevisionRef.current = renderedRevision;
+    if (ackRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision >= ackRevisionRef.current) {
+      ackRevisionRef.current = undefined;
+    }
+    if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+  }, [scopeKey, renderedRevision]);
+  const captureRevision = (): RevisionToken => {
+    const live = renderedRevisionRef.current;
+    const ack = ackRevisionRef.current;
+    const consumed = consumedRevisionRef.current;
+    let expectedRevision: number | undefined;
+    if (ack !== undefined && (consumed === undefined || ack > consumed)) {
+      expectedRevision = live !== undefined && live > ack ? live : ack;
+    } else if (consumed !== undefined) {
+      expectedRevision = live !== undefined && live > consumed ? live : undefined;
+    } else {
+      expectedRevision = live;
+    }
+    return { scope: scopeRef.current, epoch: scopeEpochRef.current, expectedRevision };
+  };
+  const isTokenCurrent = (token: RevisionToken) =>
+    mountedRef.current && scopeRef.current === token.scope && scopeEpochRef.current === token.epoch;
+  const runWithLock = async (command: Parameters<typeof run>[0], lockToken: RevisionToken) => {
+    const consumed = consumedRevisionRef.current;
+    const effectiveRevision =
+      lockToken.expectedRevision !== undefined && (consumed === undefined || lockToken.expectedRevision > consumed)
+        ? lockToken.expectedRevision
+        : undefined;
+    const receipt = effectiveRevision !== undefined
+      ? await run(command, { expectedRevision: effectiveRevision })
+      : await run(command);
+    if (isTokenCurrent(lockToken)) {
+      const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
+      const currentConsumed = consumedRevisionRef.current;
+      if (nextRev !== undefined) {
+        if (currentConsumed === undefined || nextRev > currentConsumed) {
+          if (currentConsumed !== undefined) consumedRevisionRef.current = undefined;
+          const live = renderedRevisionRef.current;
+          const effective = Math.max(nextRev, ackRevisionRef.current ?? 0, live ?? 0);
+          ackRevisionRef.current = live === undefined || effective > live ? effective : undefined;
+        }
+      } else if (effectiveRevision !== undefined) {
+        consumedRevisionRef.current = currentConsumed === undefined
+          ? effectiveRevision
+          : Math.max(currentConsumed, effectiveRevision);
+        if (ackRevisionRef.current !== undefined && ackRevisionRef.current <= consumedRevisionRef.current) {
+          ackRevisionRef.current = undefined;
+        }
+      }
+    }
+    return receipt;
+  };
   if (!state) return null;
   // 与负责人选择同一份公司名册（含公司库创建人），只能从在册成员中指定用印人。
   const seals = sealsOf(state), uses = sealUsesOf(state), members = workspaceMembers(workspace.workspace, state, session?.user);
@@ -71,47 +150,85 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     const knownName = state.memberGroups?.find(g => g.userId === id)?.name || uses.find(u => u.actorId === id)?.actor;
     return knownName ? ui`${knownName}（已移除）` : uiText('已移除成员');
   };
+  const openCreateDraft = () => {
+    draftRevisionRef.current = captureRevision();
+    setFailure('');
+    setDraft({ name: '', kind: 'company', fileId: '', userIds: [] });
+  };
+  const openEditDraft = (s: MistSealView) => {
+    draftRevisionRef.current = captureRevision();
+    setFailure('');
+    setDraft({ id: s.id, name: s.name, kind: s.kind, fileId: s.fileId ?? '', userIds: [...s.userIds] });
+  };
+  const closeDraft = () => {
+    if (busy || busyRef.current) return;
+    draftRevisionRef.current = null;
+    setDraft(null);
+    setFailure('');
+  };
+  const openDisableDialog = (s: MistSealView) => {
+    disableRevisionRef.current = captureRevision();
+    setFailure('');
+    setReason('');
+    setDisable(s);
+  };
+  const closeDisableDialog = () => {
+    if (busy || busyRef.current) return;
+    disableRevisionRef.current = null;
+    setDisable(null);
+    setReason('');
+    setFailure('');
+  };
   const upload = async (files: File[]) => {
     const file = files[0]; if (!file || !draft || busyRef.current || busy) return;
     if (draft.id) { setFailure('更换印章图片请停用原章后新建'); return; }
     if (file.type !== 'image/png') { setFailure('印章图片须为透明底 PNG'); return; }
     if (file.size > SEAL_IMAGE_MAX_BYTES) { setFailure('印章图片须为不超过 2 MB 的透明底 PNG'); return; }
+    const boundScope = scopeRef.current, boundEpoch = scopeEpochRef.current;
     const token = ++opEpochRef.current;
     busyRef.current = true;
     setUploading(true); setFailure('');
-    try { const stored = await uploadFile(file); if (opEpochRef.current === token) setDraft(d => d && { ...d, fileId: stored.id }); }
-    catch (e) { if (opEpochRef.current === token) setFailure(e instanceof Error ? e.message : '印章图片上传失败'); }
-    finally { if (opEpochRef.current === token) { busyRef.current = false; setUploading(false); } }
+    try { const stored = await uploadFile(file); if (mountedRef.current && scopeRef.current === boundScope && scopeEpochRef.current === boundEpoch && opEpochRef.current === token) setDraft(d => d && { ...d, fileId: stored.id }); }
+    catch (e) { if (mountedRef.current && scopeRef.current === boundScope && scopeEpochRef.current === boundEpoch && opEpochRef.current === token) setFailure(e instanceof Error ? e.message : '印章图片上传失败'); }
+    finally { if (mountedRef.current && scopeRef.current === boundScope && scopeEpochRef.current === boundEpoch && opEpochRef.current === token) { busyRef.current = false; setUploading(false); } }
   };
   const save = async () => {
     if (!draft || busyRef.current || busy) return;
     if (!draft.name.trim()) return setFailure('请填写印章名称');
     if (!draft.fileId) return setFailure('请上传印章图片');
     if (!draft.userIds.length) return setFailure('请至少指定一名用印人');
+    const lockToken = draftRevisionRef.current ?? captureRevision();
     const token = ++opEpochRef.current;
     busyRef.current = true;
     setFailure('');
-    try { await run({ type: 'seal.save', payload: { ...(draft.id ? { id: draft.id } : {}), name: draft.name.trim(), kind: draft.kind, fileId: draft.fileId, userIds: draft.userIds } } as never); if (opEpochRef.current === token) { setDraft(null); toast('印章已保存'); } }
-    catch (e) { if (opEpochRef.current === token) setFailure(e instanceof Error ? e.message : '印章保存失败'); }
-    finally { if (opEpochRef.current === token) busyRef.current = false; }
+    try {
+      await runWithLock({ type: 'seal.save', payload: { ...(draft.id ? { id: draft.id } : {}), name: draft.name.trim(), kind: draft.kind, fileId: draft.fileId, userIds: draft.userIds } } as never, lockToken);
+      if (isTokenCurrent(lockToken) && opEpochRef.current === token) { draftRevisionRef.current = null; setDraft(null); toast('印章已保存'); }
+    }
+    catch (e) { if (isTokenCurrent(lockToken) && opEpochRef.current === token) setFailure(e instanceof Error ? e.message : '印章保存失败'); }
+    finally { if (isTokenCurrent(lockToken) && opEpochRef.current === token) busyRef.current = false; }
   };
   const confirmDisable = async () => {
     if (!disable || busyRef.current || busy) return;
     if (!reason.trim()) return setFailure('请填写停用原因');
+    const lockToken = disableRevisionRef.current ?? captureRevision();
     const token = ++opEpochRef.current;
     busyRef.current = true;
     setFailure('');
-    try { await run({ type: 'seal.disable', payload: { id: disable.id, reason: reason.trim() } } as never); if (opEpochRef.current === token) { setDisable(null); setReason(''); toast('印章已停用'); } }
-    catch (e) { if (opEpochRef.current === token) setFailure(e instanceof Error ? e.message : '印章停用失败'); }
-    finally { if (opEpochRef.current === token) busyRef.current = false; }
+    try {
+      await runWithLock({ type: 'seal.disable', payload: { id: disable.id, reason: reason.trim() } } as never, lockToken);
+      if (isTokenCurrent(lockToken) && opEpochRef.current === token) { disableRevisionRef.current = null; setDisable(null); setReason(''); toast('印章已停用'); }
+    }
+    catch (e) { if (isTokenCurrent(lockToken) && opEpochRef.current === token) setFailure(e instanceof Error ? e.message : '印章停用失败'); }
+    finally { if (isTokenCurrent(lockToken) && opEpochRef.current === token) busyRef.current = false; }
   };
   const columns: Column<MistSealView>[] = [
     { key: 'seal', header: '印章', width: 'minmax(220px,2fr)', render: s => <span className="mist-row" style={{ gap: 12 }}><SealImage fileId={s.fileId} state={state} /><span className="mist-col" style={{ gap: 2 }}><span>{s.name}</span><span className="mist-note">{uiText(SEAL_KIND_LABEL[s.kind])}</span></span></span> },
     { key: 'users', header: '用印人', width: 'minmax(160px,1.4fr)', render: s => s.userIds.map(nameOf).join('、') },
     { key: 'status', header: '状态', width: '96px', render: s => <Pill tone={s.status === 'active' ? 'ok' : 'neutral'}>{uiText(s.status === 'active' ? '启用' : '已停用')}</Pill> },
     ...(canManage ? [{ key: 'act', header: '', width: '150px', render: (s: MistSealView) => s.status === 'active' ? <span className="mist-row" style={{ gap: 4, justifyContent: 'flex-end' }}>
-      <Button size="sm" variant="quiet" disabled={busy} onClick={() => { setFailure(''); setDraft({ id: s.id, name: s.name, kind: s.kind, fileId: s.fileId ?? '', userIds: [...s.userIds] }); }}>{uiText('编辑')}</Button>
-      <Button size="sm" variant="quiet" icon={Ban} disabled={busy} onClick={() => { setFailure(''); setReason(''); setDisable(s); }}>{uiText('停用')}</Button></span> : null }] : []),
+      <Button size="sm" variant="quiet" disabled={busy} onClick={() => openEditDraft(s)}>{uiText('编辑')}</Button>
+      <Button size="sm" variant="quiet" icon={Ban} disabled={busy} onClick={() => openDisableDialog(s)}>{uiText('停用')}</Button></span> : null }] : []),
   ];
   const useColumns: Column<MistSealUseView>[] = [
     { key: 'at', header: '时间', width: '150px', render: u => <span className="mist-num">{businessWhen(u.at)}</span> },
@@ -126,15 +243,15 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
   ];
   return <>
     <FormSection title={uiText('印章')}>
-      {canManage && <div className="mist-row" style={{ justifyContent: 'flex-end' }}><Button icon={Plus} disabled={busy} data-ai-guide="admin.seals-register" data-ai-guide-label={uiText('登记印章')} onClick={() => { setFailure(''); setDraft({ name: '', kind: 'company', fileId: '', userIds: [] }); }}>{uiText('登记印章')}</Button></div>}
+      {canManage && <div className="mist-row" style={{ justifyContent: 'flex-end' }}><Button icon={Plus} disabled={busy} data-ai-guide="admin.seals-register" data-ai-guide-label={uiText('登记印章')} onClick={openCreateDraft}>{uiText('登记印章')}</Button></div>}
       <DataTable ariaLabel={uiText('印章')} rows={[...seals].sort((a, b) => (a.status === b.status ? 0 : a.status === 'active' ? -1 : 1))} rowKey={s => s.id} columns={columns}
         empty={<EmptyState title={uiText(canManage ? '还没有登记印章' : '公司还没有登记印章')} />} />
     </FormSection>
     <FormSection title={uiText('用印记录')}>
       <DataTable ariaLabel={uiText('用印记录')} rows={[...uses].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 200)} rowKey={u => u.id} columns={useColumns} empty={<EmptyState compact title={uiText('暂无用印记录')} />} />
     </FormSection>
-    <Dialog open={!!draft} onClose={() => { if (!busy && !busyRef.current) setDraft(null); }} title={uiText(draft?.id ? '编辑印章' : '登记印章')} icon={Stamp} width={620}
-      footer={<><Button disabled={busy} onClick={() => setDraft(null)}>{uiText('取消')}</Button><Button variant="primary" loading={saving} disabled={busy} onClick={() => void save()}>{uiText('保存')}</Button></>}>
+    <Dialog open={!!draft} onClose={closeDraft} title={uiText(draft?.id ? '编辑印章' : '登记印章')} icon={Stamp} width={620}
+      footer={<><Button disabled={busy} onClick={closeDraft}>{uiText('取消')}</Button><Button variant="primary" loading={saving} disabled={busy} onClick={() => void save()}>{uiText('保存')}</Button></>}>
       {draft && <div className="mist-col">
         {failure && <Banner tone="bad" title={uiText('未能保存')}>{uiText(failure)}</Banner>}
         <FormGrid>
@@ -156,8 +273,8 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
         </FormGrid>
       </div>}
     </Dialog>
-    <Dialog open={!!disable} onClose={() => { if (!busy && !busyRef.current) setDisable(null); }} title={uiText('停用印章')} tone="bad" width={520}
-      footer={<><Button disabled={busy} onClick={() => setDisable(null)}>{uiText('取消')}</Button><Button variant="danger" loading={saving} disabled={busy} onClick={() => void confirmDisable()}>{uiText('停用')}</Button></>}>
+    <Dialog open={!!disable} onClose={closeDisableDialog} title={uiText('停用印章')} tone="bad" width={520}
+      footer={<><Button disabled={busy} onClick={closeDisableDialog}>{uiText('取消')}</Button><Button variant="danger" loading={saving} disabled={busy} onClick={() => void confirmDisable()}>{uiText('停用')}</Button></>}>
       {disable && <div className="mist-col">
         {failure && <Banner tone="bad" title={uiText('未能停用')}>{uiText(failure)}</Banner>}
         <Field label={uiText('停用原因')} required><TextArea aria-label={uiText('停用原因')} rows={3} maxLength={200} value={reason} disabled={busy} onChange={e => setReason(e.target.value)} /></Field>

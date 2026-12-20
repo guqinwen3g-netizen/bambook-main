@@ -945,3 +945,78 @@ it('W122: translates AdminAccounts validation errors and AdminRoles drawers/dial
     await act(async () => { setInterfaceLanguage('zh-CN'); });
   }
 });
+
+it('W148: locks expectedRevision at openForm time for workspace.run member.groups.set across background bumps, retries, 0 boundary, consumed/anti-regression, legacy undefined mock, and scope switch', async () => {
+  const run = vi.fn();
+  api.listAccounts.mockResolvedValue({
+    users: [],
+    departments: [
+      { id: 'company', name: '公司', parentId: null, updatedAt: '2026-11-15T00:00:00Z' },
+      { id: 'd1', name: '面料业务部', parentId: 'company', headId: null, updatedAt: '2026-11-15T00:00:00Z', businessAttributes: ['fabric_business'] },
+    ],
+  });
+  api.listRoles.mockResolvedValue({ roles: [{ id: 'role-sales@c1', name: '业务员', permissions: [], isSystem: true }] });
+  api.createAccount.mockResolvedValue({ userId: 'u-new' });
+  const renderView = () => act(async () => root.render(<MistRoot><ToastProvider><AdminAccounts /></ToastProvider></MistRoot>));
+  const fillAndSubmit = async (email: string) => {
+    type(field('姓名'), '新同事');
+    type(field('登录邮箱'), email);
+    choose('账号开通方式', 'invite');
+    choose('岗位', 'role-sales@c1');
+    choose('任职部门', 'd1');
+    await act(async () => { button('创建账号').click(); });
+  };
+
+  // Remount with revision 5 and workspace.run mock
+  act(() => root.unmount());
+  root = createRoot(host);
+  mockCtx.workspace = { workspace: { id: 'ws-aa-1', name: 'Demo', ownerId: 'owner', revision: 5, access: { canManageMembers: true } }, state: { members: [], memberGroups: [] }, changeMember: undefined, run };
+  await renderView();
+
+  // Open drawer at rev 5, background bumps to 6, submit still sends rev 5
+  await act(async () => { button('新建账号').click(); });
+  mockCtx.workspace = { ...mockCtx.workspace, workspace: { ...mockCtx.workspace.workspace, revision: 6 } };
+  await renderView();
+  api.createAccount.mockRejectedValueOnce(new Error('后端暂不可用'));
+  await fillAndSubmit('aa1@example.com');
+  // Retry after failure keeps the same openForm revision 5
+  run.mockResolvedValueOnce({ result: {} }); // no receipt.revision -> consumes 5
+  await act(async () => { button('创建账号').click(); });
+  expect(run).toHaveBeenLastCalledWith({ type: 'member.groups.set', payload: { userId: 'u-new', groups: ['fabric'] } }, { expectedRevision: 5 });
+
+  // Prop still 5 -> consumed 5 omits expectedRevision
+  mockCtx.workspace = { ...mockCtx.workspace, workspace: { ...mockCtx.workspace.workspace, revision: 5 } };
+  await renderView();
+  await act(async () => { button('新建账号').click(); });
+  run.mockResolvedValueOnce({ revision: 9 });
+  await fillAndSubmit('aa2@example.com');
+  expect(run).toHaveBeenLastCalledWith({ type: 'member.groups.set', payload: { userId: 'u-new', groups: ['fabric'] } });
+  expect(run.mock.calls.at(-1)).toHaveLength(1);
+
+  // Monotonic anti-regression: receipt 9 holds against prop 4
+  mockCtx.workspace = { ...mockCtx.workspace, workspace: { ...mockCtx.workspace.workspace, revision: 4 } };
+  await renderView();
+  await act(async () => { button('新建账号').click(); });
+  run.mockResolvedValueOnce({ result: {} });
+  await fillAndSubmit('aa3@example.com');
+  expect(run).toHaveBeenLastCalledWith({ type: 'member.groups.set', payload: { userId: 'u-new', groups: ['fabric'] } }, { expectedRevision: 9 });
+
+  // Scope switch closes open drawer and resets lock; revision 0 boundary
+  await act(async () => { button('新建账号').click(); });
+  expect(document.querySelector('.mist-drawer')).toBeTruthy();
+  mockCtx.workspace = { ...mockCtx.workspace, workspace: { ...mockCtx.workspace.workspace, id: 'ws-aa-2', revision: 0 } };
+  await renderView();
+  expect(document.querySelector('.mist-drawer')).toBeNull();
+  await act(async () => { button('新建账号').click(); });
+  run.mockResolvedValueOnce({ result: {} });
+  await fillAndSubmit('aa4@example.com');
+  expect(run).toHaveBeenLastCalledWith({ type: 'member.groups.set', payload: { userId: 'u-new', groups: ['fabric'] } }, { expectedRevision: 0 });
+
+  // Legacy undefined revision mock -> single-arg call
+  mockCtx.workspace = { ...mockCtx.workspace, workspace: { id: 'ws-aa-3', name: 'Legacy', ownerId: 'owner', access: { canManageMembers: true } } };
+  await renderView();
+  await act(async () => { button('新建账号').click(); });
+  run.mockResolvedValueOnce({ result: {} });
+  await fillAndSubmit('aa5@example.com');
+  expect(run.mock.calls.at(-1)).toHaveLength(1);
+});

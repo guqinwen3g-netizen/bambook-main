@@ -20,6 +20,9 @@ import { useTablePagination } from './pageKit';
 
 const PAGE_SIZE = 20;
 const WEEKDAY = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+type RevisionToken = { scope: string; epoch: number; expectedRevision: number | undefined };
+const validRevision = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 /** 与页面导出相同的列；毛利按原币口径（含成本，只给报表管理者）。 */
 export function reportSheet(state: MistState, kind: ReportScheduleKind, asOf: string): { name: string; headers: string[]; rows: unknown[][] } {
   if (kind === 'sales') return { name: uiText('客户销售额'), headers: ['客户', '币种', '订单数', '订单金额', '已开票', '已收', '未收'].map(h => uiText(h)), rows: buildCustomerSales(state).map(r => [r.customer, r.currency, r.orders, r.amount, r.invoiced, r.received, r.open]) };
@@ -34,47 +37,124 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
   const { workspace, run, uploadFile, saving, pending, pendingCreate } = useMistWorkspace(), session = useMistSession(), { go } = useNav();
   const [dialog, setDialog] = React.useState<ModuleEditorSpec | null>(null), [busy, setBusy] = React.useState(''), [error, setError] = React.useState('');
   const me = session.user?.id || '', canEmail = session.hasPermission('emails:write');
+  const scopeKey = `${session.sessionKey ?? me}\0${workspace?.id ?? ''}`;
+  const renderedRevision = validRevision(workspace?.revision);
+  const scopeRef = React.useRef(scopeKey);
+  const scopeEpochRef = React.useRef(0);
+  const mountedRef = React.useRef(true);
+  const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  const ackRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const runSeqRef = React.useRef(0);
-  const prevScopeRef = React.useRef<{ workspaceId?: string; userId: string }>({ workspaceId: workspace?.id, userId: me });
-  React.useEffect(() => {
-    const prev = prevScopeRef.current;
-    prevScopeRef.current = { workspaceId: workspace?.id, userId: me };
-    const wsChanged = prev.workspaceId !== undefined && prev.workspaceId !== workspace?.id;
-    const userChanged = prev.userId !== '' && prev.userId !== me;
-    if (wsChanged || userChanged) { runSeqRef.current += 1; setDialog(null); setBusy(''); setError(''); }
-  }, [workspace?.id, me]);
-  React.useEffect(() => () => { runSeqRef.current += 1; }, []);
+  React.useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      runSeqRef.current += 1;
+    };
+  }, []);
+  React.useLayoutEffect(() => {
+    if (scopeRef.current !== scopeKey) {
+      scopeRef.current = scopeKey;
+      scopeEpochRef.current += 1;
+      runSeqRef.current += 1;
+      ackRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+      renderedRevisionRef.current = renderedRevision;
+      setDialog(null);
+      setBusy('');
+      setError('');
+      return;
+    }
+    renderedRevisionRef.current = renderedRevision;
+    if (ackRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision >= ackRevisionRef.current) {
+      ackRevisionRef.current = undefined;
+    }
+    if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+  }, [scopeKey, renderedRevision]);
+  const captureRevision = (): RevisionToken => {
+    const live = renderedRevisionRef.current;
+    const ack = ackRevisionRef.current;
+    const consumed = consumedRevisionRef.current;
+    let expectedRevision: number | undefined;
+    if (ack !== undefined && (consumed === undefined || ack > consumed)) {
+      expectedRevision = live !== undefined && live > ack ? live : ack;
+    } else if (consumed !== undefined) {
+      expectedRevision = live !== undefined && live > consumed ? live : undefined;
+    } else {
+      expectedRevision = live;
+    }
+    return { scope: scopeRef.current, epoch: scopeEpochRef.current, expectedRevision };
+  };
+  const isTokenCurrent = (token: RevisionToken) =>
+    mountedRef.current && scopeRef.current === token.scope && scopeEpochRef.current === token.epoch;
+  const runWithLock = async (command: Parameters<typeof run>[0], token: RevisionToken) => {
+    const consumed = consumedRevisionRef.current;
+    const effectiveRevision =
+      token.expectedRevision !== undefined && (consumed === undefined || token.expectedRevision > consumed)
+        ? token.expectedRevision
+        : undefined;
+    const receipt = effectiveRevision !== undefined
+      ? await run(command, { expectedRevision: effectiveRevision })
+      : await run(command);
+    if (isTokenCurrent(token)) {
+      const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
+      const currentConsumed = consumedRevisionRef.current;
+      if (nextRev !== undefined) {
+        if (currentConsumed === undefined || nextRev > currentConsumed) {
+          if (currentConsumed !== undefined) consumedRevisionRef.current = undefined;
+          const live = renderedRevisionRef.current;
+          const effective = Math.max(nextRev, ackRevisionRef.current ?? 0, live ?? 0);
+          ackRevisionRef.current = live === undefined || effective > live ? effective : undefined;
+        }
+      } else if (effectiveRevision !== undefined) {
+        consumedRevisionRef.current = currentConsumed === undefined
+          ? effectiveRevision
+          : Math.max(currentConsumed, effectiveRevision);
+        if (ackRevisionRef.current !== undefined && ackRevisionRef.current <= consumedRevisionRef.current) {
+          ackRevisionRef.current = undefined;
+        }
+      }
+    }
+    return receipt;
+  };
   const rows = readReportSchedules(state).filter(s => s.ownerId === me && s.active && (canAdmin || !REPORT_SCHEDULE_ADMIN_KINDS.includes(s.kind)));
   const pagination = useTablePagination(rows.length, JSON.stringify([workspace?.id ?? '', me, canAdmin]), PAGE_SIZE);
   const pagedRows = rows.slice(pagination.start, pagination.end);
   const due = new Map(dueReportSchedules(state, me, asOf, canAdmin).map(d => [d.schedule.id, d]));
   const kinds = (Object.keys(REPORT_SCHEDULE_KINDS) as ReportScheduleKind[]).filter(k => canAdmin || !REPORT_SCHEDULE_ADMIN_KINDS.includes(k));
   const locked = saving || !!pending || !!pendingCreate || !!busy;
-  const spec = (s?: MistReportSchedule): ModuleEditorSpec => ({ title: s ? '修改报表订阅' : '订阅报表', submitLabel: '保存',
+  const spec = (s: MistReportSchedule | undefined, token: RevisionToken): ModuleEditorSpec => ({ title: s ? '修改报表订阅' : '订阅报表', submitLabel: '保存',
     fields: [{ key: 'kind', label: '报表', type: 'select', required: true, options: kinds.map(k => ({ value: k, label: REPORT_SCHEDULE_KINDS[k] })) },
       { key: 'every', label: '频率', type: 'select', required: true, options: [{ value: 'week', label: '每周' }, { value: 'month', label: '每月' }] },
       { key: 'weekday', label: '星期', type: 'select', required: true, options: WEEKDAY.map((label, i) => ({ value: String(i + 1), label })), when: { key: 'every', values: ['week'] } },
       { key: 'monthday', label: '每月几号', type: 'number', required: true, min: 1, step: 1, when: { key: 'every', values: ['month'] } },
       { key: 'to', label: '收件人', required: true, hint: '多个邮箱用逗号分隔' }, { key: 'note', label: '邮件说明', type: 'textarea' }],
     initialValues: { kind: s?.kind || kinds[0], every: s?.every || 'week', weekday: String(s?.every === 'week' ? s.day : 1), monthday: s?.every === 'month' ? s.day : 1, to: s?.to || '', note: s?.note || '' },
-    submit: v => run({ type: 'report.schedule.save', payload: { ...(s ? { id: s.id } : {}), kind: String(v.kind) as ReportScheduleKind, every: v.every === 'month' ? 'month' : 'week', day: Number(v.every === 'month' ? v.monthday : v.weekday), to: String(v.to ?? ''), note: String(v.note ?? '') } }) });
+    submit: v => {
+      if (!isTokenCurrent(token)) return Promise.reject(new Error('工作区已切换，请重新打开后核对'));
+      return runWithLock({ type: 'report.schedule.save', payload: { ...(s ? { id: s.id } : {}), kind: String(v.kind) as ReportScheduleKind, every: v.every === 'month' ? 'month' : 'week', day: Number(v.every === 'month' ? v.monthday : v.weekday), to: String(v.to ?? ''), note: String(v.note ?? '') } }, token);
+    } });
   const send = async (s: MistReportSchedule) => {
     if (locked || !canEmail || (!canAdmin && REPORT_SCHEDULE_ADMIN_KINDS.includes(s.kind))) return;
     const seq = ++runSeqRef.current;
+    const boundScope = scopeRef.current, boundEpoch = scopeEpochRef.current;
     const targetScope = `${session.user?.id || ''}:${workspace?.id || ''}`;
     setBusy(s.id); setError('');
     try {
       const period = reportSchedulePeriod(s, asOf).period, sheet = reportSheet(state, s.kind, asOf);
       const xlsx = await buildModuleXlsxFile(`${sheet.name}-${period}.xlsx`, [sheet]);
-      if (runSeqRef.current !== seq) return;
+      if (!mountedRef.current || scopeRef.current !== boundScope || scopeEpochRef.current !== boundEpoch || runSeqRef.current !== seq) return;
       const file = await uploadFile(xlsx);
-      if (runSeqRef.current !== seq) return;
+      if (!mountedRef.current || scopeRef.current !== boundScope || scopeEpochRef.current !== boundEpoch || runSeqRef.current !== seq) return;
       setComposeIntent({ to: s.to, subject: `${sheet.name} · ${period}`, body: `${s.note ? s.note + '\n\n' : ''}${ui`附件为截至 ${asOf} 的${sheet.name}。`}\n`, fileIds: [file.id], afterSent: { type: 'report.schedule.sent', payload: { id: s.id, period } } }, targetScope);
       go('emails');
-    } catch (e) { if (runSeqRef.current === seq) setError(e instanceof Error ? e.message : uiText('未能生成报表')); } finally { if (runSeqRef.current === seq) setBusy(''); }
+    } catch (e) { if (mountedRef.current && scopeRef.current === boundScope && scopeEpochRef.current === boundEpoch && runSeqRef.current === seq) setError(e instanceof Error ? e.message : uiText('未能生成报表')); } finally { if (mountedRef.current && scopeRef.current === boundScope && scopeEpochRef.current === boundEpoch && runSeqRef.current === seq) setBusy(''); }
   };
   return <Card className="mist-section">
-    <CardHeader title={uiText('定时发送')} tools={<Button size="sm" icon={Plus} disabled={locked} onClick={() => setDialog(spec())}>{uiText('订阅报表')}</Button>} />
+    <CardHeader title={uiText('定时发送')} tools={<Button size="sm" icon={Plus} disabled={locked} onClick={() => setDialog(spec(undefined, captureRevision()))}>{uiText('订阅报表')}</Button>} />
     {error && <FailureNotice title={'未完成'} detail={error} />}
     {rows.length === 0 ? <EmptyState compact title={uiText('还没有订阅')} /> : <DataTable ariaLabel={uiText('报表订阅')} rows={pagedRows} rowKey={r => r.id} density="compact" footer={pagination.pages > 1 ? <Pagination page={pagination.page} pages={pagination.pages} onChange={pagination.setPage} /> : undefined} columns={[
       { key: 'kind', header: '报表', width: 'minmax(120px,1fr)', render: r => uiText(REPORT_SCHEDULE_KINDS[r.kind]) },
@@ -83,8 +163,8 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
       { key: 'state', header: '本期', width: '100px', render: r => due.has(r.id) ? <Pill tone="warn">{uiText('待发送')}</Pill> : <Pill tone="ok">{uiText(r.lastPeriod ? '已发' : '未到期')}</Pill> },
       { key: 'act', header: '', width: '220px', render: r => <span className="mist-row">
         {due.has(r.id) && <Button size="sm" variant="primary" icon={Mail} loading={busy === r.id} disabled={locked || !canEmail} title={!canEmail ? uiText('需要邮件写权限') : undefined} onClick={() => void send(r)}>{uiText('生成并发送')}</Button>}
-        <Button size="sm" variant="quiet" disabled={locked} onClick={() => setDialog(spec(r))}>{uiText('修改')}</Button>
-        <Button size="sm" variant="quiet" icon={Square} disabled={locked} onClick={() => setDialog({ title: ui`停用 ${uiText(REPORT_SCHEDULE_KINDS[r.kind])}`, submitLabel: '停用', submitVariant: 'danger', fields: [], initialValues: {}, submit: () => run({ type: 'report.schedule.stop', payload: { id: r.id } }) })}>{uiText('停用')}</Button>
+        <Button size="sm" variant="quiet" disabled={locked} onClick={() => setDialog(spec(r, captureRevision()))}>{uiText('修改')}</Button>
+        <Button size="sm" variant="quiet" icon={Square} disabled={locked} onClick={() => { const token = captureRevision(); setDialog({ title: ui`停用 ${uiText(REPORT_SCHEDULE_KINDS[r.kind])}`, submitLabel: '停用', submitVariant: 'danger', fields: [], initialValues: {}, submit: () => { if (!isTokenCurrent(token)) return Promise.reject(new Error('工作区已切换，请重新打开后核对')); return runWithLock({ type: 'report.schedule.stop', payload: { id: r.id } }, token); } }); }}>{uiText('停用')}</Button>
       </span> },
     ]} />}
     <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />

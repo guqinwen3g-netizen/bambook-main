@@ -128,3 +128,36 @@ describe('成员整体交接', () => {
     expect(host.querySelector('[data-member-handover]')).toBeNull();
   });
 });
+
+it('W148: locks expectedRevision on member.groups.set with 0 boundary, consumed/anti-regression, legacy undefined mock, and scope switch reset', async () => {
+  seam.workspace.run = vi.fn().mockRejectedValueOnce(new Error('临时故障'));
+  seam.workspace.workspace = { id: 'space-g1', ownerId: 'owner', revision: 0, access: { role: 'owner', canManageMembers: true, canManageCompany: true, hidden: [] } };
+  act(() => paint());
+  const toggleFabric = async () => {
+    const group = host.querySelector<HTMLElement>('[role="group"][aria-label="管理业务线"]')!;
+    const cb = [...group.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')][0]!;
+    await act(async () => { cb.click(); });
+  };
+  await toggleFabric();
+  expect(seam.workspace.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'member.groups.set' }), { expectedRevision: 0 });
+  // Failure keeps state; retry sends same rev 0
+  seam.workspace.run.mockResolvedValueOnce({ result: {} });
+  await toggleFabric();
+  expect(seam.workspace.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'member.groups.set' }), { expectedRevision: 0 });
+  // 0 consumed -> single-arg until strictly > 0
+  seam.workspace.run.mockResolvedValueOnce({ revision: 5 });
+  await toggleFabric();
+  expect(seam.workspace.run.mock.calls.at(-1)).toHaveLength(1);
+  // Receipt 5 holds against prop 3
+  seam.workspace.workspace = { ...seam.workspace.workspace, revision: 3 };
+  act(() => paint());
+  seam.workspace.run.mockResolvedValueOnce({ result: {} });
+  await toggleFabric();
+  expect(seam.workspace.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'member.groups.set' }), { expectedRevision: 5 });
+  // Scope switch clears lock; undefined revision preserves single-arg call
+  seam.workspace.workspace = { id: 'space-g2', ownerId: 'owner', access: { role: 'owner', canManageMembers: true, canManageCompany: true, hidden: [] } };
+  act(() => paint());
+  seam.workspace.run.mockResolvedValueOnce({ result: {} });
+  await toggleFabric();
+  expect(seam.workspace.run.mock.calls.at(-1)).toHaveLength(1);
+});

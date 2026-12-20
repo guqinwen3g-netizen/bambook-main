@@ -8,10 +8,15 @@ import { Banner, Button, Field, FormGrid, FormSection, Pill, Select, SettingRow,
 import { interfaceLocale, ui, uiText, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import type { MistTeamScope, TeamScopeNodeKind, TeamScopePreview, TeamScopeRef } from '../../../../server/src/shared/mistTeamScope';
 import { stableJson } from '../../../../server/src/shared/stableJson';
+import { useOptionalMistSession } from '../runtime/auth';
 import { mistApiRequest, useMistWorkspace } from '../runtime/workspace';
 import { businessWhen } from './modules/pageKit';
 import { FailureNotice } from '../runtime/FailureNotice';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
+
+type RevisionToken = { scope: string; epoch: number; expectedRevision: number | undefined };
+const validRevision = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 
 type Row = { id: string; name: string; scope: MistTeamScope | null; counts: Record<TeamScopeNodeKind, number> | null };
 type Condition = { customerId: string; line: string; season: string; supplierId: string };
@@ -57,7 +62,10 @@ const SCOPE_CONFLICT_MESSAGE = '规则已更新，请核对后重试';
 
 export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { canEdit: boolean; initialTeamId?: string; onReturnToTeam?: (teamId: string) => void }) {
   useInterfaceLanguage();
+  const session = useOptionalMistSession();
   const workspace = useMistWorkspace(), state = workspace.state, id = workspace.workspace?.id;
+  const scopeKey = `${session?.sessionKey ?? session?.user?.id ?? ''}\0${id ?? ''}`;
+  const renderedRevision = validRevision(workspace.workspace?.revision);
   const [rows, setRows] = React.useState<Row[] | null>(null), [error, setError] = React.useState(''), [teamId, setTeamId] = React.useState('');
   const [conditions, setConditions] = React.useState<Condition[]>([]), [picks, setPicks] = React.useState<TeamScopeRef[]>([]), [exclusions, setExclusions] = React.useState<TeamScopeRef[]>([]), [note, setNote] = React.useState('');
   const [initialSnapshot, setInitialSnapshot] = React.useState<{ teamId: string; snapshot: string } | null>(null);
@@ -80,31 +88,105 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
   );
   const mountedRef = React.useRef(true);
   const loadSeqRef = React.useRef(0);
+  const scopeRef = React.useRef(scopeKey);
+  const scopeEpochRef = React.useRef(0);
+  const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  const ackRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const workspaceIdRef = React.useRef(id);
-  workspaceIdRef.current = id;
   const teamIdRef = React.useRef(teamId);
-  teamIdRef.current = teamId;
   const editBaselineRef = React.useRef<{ teamId: string; fingerprint: string } | null>(null);
   const syncBaselineTeamRef = React.useRef<string | null>(null);
   const savingRef = React.useRef(false);
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       loadSeqRef.current += 1;
+      savingRef.current = false;
     };
   }, []);
-  React.useEffect(() => {
-    editBaselineRef.current = null;
-    syncBaselineTeamRef.current = null;
-    setTeamId('');
-    setConditions([]);
-    setPicks([]);
-    setExclusions([]);
-    setNote('');
-    setInitialSnapshot(null);
-    setConflict('');
-  }, [id]);
+  React.useLayoutEffect(() => {
+    teamIdRef.current = teamId;
+  }, [teamId]);
+  React.useLayoutEffect(() => {
+    if (scopeRef.current !== scopeKey) {
+      scopeRef.current = scopeKey;
+      scopeEpochRef.current += 1;
+      loadSeqRef.current += 1;
+      workspaceIdRef.current = id;
+      teamIdRef.current = '';
+      ackRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+      renderedRevisionRef.current = renderedRevision;
+      editBaselineRef.current = null;
+      syncBaselineTeamRef.current = null;
+      savingRef.current = false;
+      setBusy(false);
+      setTeamId('');
+      setConditions([]);
+      setPicks([]);
+      setExclusions([]);
+      setNote('');
+      setInitialSnapshot(null);
+      setConflict('');
+      return;
+    }
+    workspaceIdRef.current = id;
+    renderedRevisionRef.current = renderedRevision;
+    if (ackRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision >= ackRevisionRef.current) {
+      ackRevisionRef.current = undefined;
+    }
+    if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+  }, [scopeKey, renderedRevision, id]);
+  const captureRevision = (): RevisionToken => {
+    const live = renderedRevisionRef.current;
+    const ack = ackRevisionRef.current;
+    const consumed = consumedRevisionRef.current;
+    let expectedRevision: number | undefined;
+    if (ack !== undefined && (consumed === undefined || ack > consumed)) {
+      expectedRevision = live !== undefined && live > ack ? live : ack;
+    } else if (consumed !== undefined) {
+      expectedRevision = live !== undefined && live > consumed ? live : undefined;
+    } else {
+      expectedRevision = live;
+    }
+    return { scope: scopeRef.current, epoch: scopeEpochRef.current, expectedRevision };
+  };
+  const isTokenCurrent = (token: RevisionToken) =>
+    mountedRef.current && scopeRef.current === token.scope && scopeEpochRef.current === token.epoch;
+  const runWithLock = async (command: Parameters<typeof workspace.run>[0], token: RevisionToken) => {
+    const consumed = consumedRevisionRef.current;
+    const effectiveRevision =
+      token.expectedRevision !== undefined && (consumed === undefined || token.expectedRevision > consumed)
+        ? token.expectedRevision
+        : undefined;
+    const receipt = effectiveRevision !== undefined
+      ? await workspace.run(command, { expectedRevision: effectiveRevision })
+      : await workspace.run(command);
+    if (isTokenCurrent(token)) {
+      const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
+      const currentConsumed = consumedRevisionRef.current;
+      if (nextRev !== undefined) {
+        if (currentConsumed === undefined || nextRev > currentConsumed) {
+          if (currentConsumed !== undefined) consumedRevisionRef.current = undefined;
+          const live = renderedRevisionRef.current;
+          const effective = Math.max(nextRev, ackRevisionRef.current ?? 0, live ?? 0);
+          ackRevisionRef.current = live === undefined || effective > live ? effective : undefined;
+        }
+      } else if (effectiveRevision !== undefined) {
+        consumedRevisionRef.current = currentConsumed === undefined
+          ? effectiveRevision
+          : Math.max(currentConsumed, effectiveRevision);
+        if (ackRevisionRef.current !== undefined && ackRevisionRef.current <= consumedRevisionRef.current) {
+          ackRevisionRef.current = undefined;
+        }
+      }
+    }
+    return receipt;
+  };
   const reconcileLoadedRows = React.useCallback((nextRows: Row[]) => {
     const activeTeamId = teamIdRef.current;
     if (!activeTeamId) return;
@@ -213,6 +295,7 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
       setPreviewError(conflict);
       return;
     }
+    const token = captureRevision();
     const targetWorkspaceId = id;
     const targetTeamId = teamId;
     const baseline = editBaselineRef.current;
@@ -226,7 +309,7 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
     try {
       const checkSeq = ++loadSeqRef.current;
       const latestData = await mistApiRequest(`/api/mist/workspaces/${encodeURIComponent(targetWorkspaceId)}/team-scopes`);
-      if (!mountedRef.current || workspaceIdRef.current !== targetWorkspaceId || teamIdRef.current !== targetTeamId) return;
+      if (!isTokenCurrent(token) || workspaceIdRef.current !== targetWorkspaceId || teamIdRef.current !== targetTeamId) return;
       const latestRows: Row[] = Array.isArray(latestData?.teams) ? latestData.teams : [];
       if (checkSeq === loadSeqRef.current) setRows(latestRows);
       const latestRow = latestRows.find(row => row.id === targetTeamId);
@@ -236,8 +319,8 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
         setPreviewError(SCOPE_CONFLICT_MESSAGE);
         return;
       }
-      await workspace.run({ type: 'teamScope.save', payload: { ...input, ...(note.trim() ? { note: note.trim() } : {}) } } as any);
-      if (!mountedRef.current || workspaceIdRef.current !== targetWorkspaceId) return;
+      await runWithLock({ type: 'teamScope.save', payload: { ...input, ...(note.trim() ? { note: note.trim() } : {}) } } as any, token);
+      if (!isTokenCurrent(token) || workspaceIdRef.current !== targetWorkspaceId) return;
       syncBaselineTeamRef.current = targetTeamId;
       setNote('');
       setConflict('');
@@ -245,10 +328,12 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
       await load();
     }
     catch (failure) {
-      unsaved.restore();
-      if (mountedRef.current) setPreviewError(failure instanceof Error ? failure.message : '小组范围未保存');
+      if (isTokenCurrent(token)) {
+        unsaved.restore();
+        setPreviewError(failure instanceof Error ? failure.message : '小组范围未保存');
+      }
     }
-    finally { savingRef.current = false; if (mountedRef.current) setBusy(false); }
+    finally { if (isTokenCurrent(token)) { savingRef.current = false; setBusy(false); } }
   };
   return <>
     {onReturnToTeam && team && <Button variant="quiet" size="sm" disabled={busy} onClick={() => unsaved.guard(() => onReturnToTeam(team.id))}>{uiText('返回小组')}</Button>}

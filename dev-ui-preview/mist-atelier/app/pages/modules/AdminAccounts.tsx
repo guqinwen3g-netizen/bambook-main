@@ -120,6 +120,9 @@ const ACCOUNT_SORT_COLS: Array<Pick<Column<AdminAccount>, 'key' | 'sortValue'>> 
   { key: 'name', sortValue: u => u.displayName },
   { key: 'login', sortValue: u => u.lastLoginAt ?? '' },
 ];
+type RevisionToken = { scope: string; epoch: number; expectedRevision: number | undefined };
+const validRevision = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 
 export function AdminAccounts() {
   const locale = useInterfaceLanguage();
@@ -135,16 +138,77 @@ export function AdminAccounts() {
   const [busy, setBusy] = React.useState(false), [formError, setFormError] = React.useState('');
   const [confirmInitialManager, setConfirmInitialManager] = React.useState(false);
   const submitLock = React.useRef(false);
+  const scopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${workspace.workspace?.id ?? ''}`;
+  const renderedRevision = validRevision(workspace.workspace?.revision);
+  const scopeRef = React.useRef(scopeKey);
+  const scopeEpochRef = React.useRef(0);
+  const mountedRef = React.useRef(true);
+  const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  const ackRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const formRevisionRef = React.useRef<RevisionToken | null>(null);
+  const captureRevision = React.useCallback((): RevisionToken => {
+    const live = renderedRevisionRef.current;
+    const ack = ackRevisionRef.current;
+    const consumed = consumedRevisionRef.current;
+    let expectedRevision: number | undefined;
+    if (ack !== undefined && (consumed === undefined || ack > consumed)) {
+      expectedRevision = live !== undefined && live > ack ? live : ack;
+    } else if (consumed !== undefined) {
+      expectedRevision = live !== undefined && live > consumed ? live : undefined;
+    } else {
+      expectedRevision = live;
+    }
+    return { scope: scopeRef.current, epoch: scopeEpochRef.current, expectedRevision };
+  }, []);
+  const isTokenCurrent = React.useCallback((token: RevisionToken) =>
+    mountedRef.current && scopeRef.current === token.scope && scopeEpochRef.current === token.epoch, []);
+  const runWithLock = async (
+    executor: NonNullable<typeof workspace.run>,
+    command: Parameters<NonNullable<typeof workspace.run>>[0],
+    token: RevisionToken,
+  ) => {
+    const consumed = consumedRevisionRef.current;
+    const effectiveRevision =
+      token.expectedRevision !== undefined && (consumed === undefined || token.expectedRevision > consumed)
+        ? token.expectedRevision
+        : undefined;
+    const receipt = effectiveRevision !== undefined
+      ? await executor(command, { expectedRevision: effectiveRevision })
+      : await executor(command);
+    if (isTokenCurrent(token)) {
+      const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
+      const currentConsumed = consumedRevisionRef.current;
+      if (nextRev !== undefined) {
+        if (currentConsumed === undefined || nextRev > currentConsumed) {
+          if (currentConsumed !== undefined) consumedRevisionRef.current = undefined;
+          const live = renderedRevisionRef.current;
+          const effective = Math.max(nextRev, ackRevisionRef.current ?? 0, live ?? 0);
+          ackRevisionRef.current = live === undefined || effective > live ? effective : undefined;
+        }
+      } else if (effectiveRevision !== undefined) {
+        consumedRevisionRef.current = currentConsumed === undefined
+          ? effectiveRevision
+          : Math.max(currentConsumed, effectiveRevision);
+        if (ackRevisionRef.current !== undefined && ackRevisionRef.current <= consumedRevisionRef.current) {
+          ackRevisionRef.current = undefined;
+        }
+      }
+    }
+    return receipt;
+  };
   const currentFormSnapshot = React.useMemo(() => (form ? formSnapshot(form) : null), [form]);
   const dirty = Boolean(form && initialFormSnapshot !== null && currentFormSnapshot !== initialFormSnapshot);
   const unsaved = useUnsavedGuard({ dirty });
   const openForm = React.useCallback((next: Form) => {
+    formRevisionRef.current = captureRevision();
     setFormError('');
     setForm(next);
     setInitialFormSnapshot(formSnapshot(next));
     unsaved.restore();
-  }, [unsaved.restore]);
+  }, [captureRevision, unsaved.restore]);
   const closeFormImmediate = React.useCallback(() => {
+    formRevisionRef.current = null;
     setForm(null);
     setInitialFormSnapshot(null);
     setFormError('');
@@ -169,7 +233,6 @@ export function AdminAccounts() {
   React.useEffect(() => { setDecisionError(''); }, [confirm?.kind, confirm?.account.id]);
   const [temporary, setTemporary] = React.useState<{ name: string; password: string } | null>(null);
   const [invited, setInvited] = React.useState<{ name: string; email: string; invitation: AccountInvitation } | null>(null);
-  React.useEffect(() => { setForm(null); setInitialFormSnapshot(null); setConfirmInitialManager(false); }, [session.sessionKey]);
   const companyMode = !!session.user?.companyId;
   const envelope = workspace.workspace, canGrant = !companyMode && envelope?.access?.canManageMembers === true && !!workspace.changeMember;
   const memberIds = new Set((workspace.state?.members ?? []).map(m => m.userId));
@@ -182,16 +245,45 @@ export function AdminAccounts() {
     const matched = data?.departments.find(d => d.id === deptId);
     return matched && !matched.parentId ? '' : deptId;
   };
-  const scopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${workspace.workspace?.id ?? ''}`;
   const [sort, setSort] = React.useState<DataTableSort | null>(null);
   const prevSortScopeRef = React.useRef(scopeKey);
   const effectiveSort = prevSortScopeRef.current !== scopeKey ? null : sort;
-  React.useEffect(() => {
-    if (prevSortScopeRef.current !== scopeKey) {
+  React.useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      submitLock.current = false;
+    };
+  }, []);
+  React.useLayoutEffect(() => {
+    if (scopeRef.current !== scopeKey) {
+      scopeRef.current = scopeKey;
+      scopeEpochRef.current += 1;
       prevSortScopeRef.current = scopeKey;
+      ackRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+      formRevisionRef.current = null;
+      renderedRevisionRef.current = renderedRevision;
+      submitLock.current = false;
+      setBusy(false);
+      setForm(null);
+      setInitialFormSnapshot(null);
+      setFormError('');
+      setConfirmInitialManager(false);
+      setConfirm(null);
+      setReason('');
+      setDecisionError('');
       setSort(null);
+      return;
     }
-  }, [scopeKey]);
+    renderedRevisionRef.current = renderedRevision;
+    if (ackRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision >= ackRevisionRef.current) {
+      ackRevisionRef.current = undefined;
+    }
+    if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+  }, [scopeKey, renderedRevision]);
   const users = React.useMemo(
     () => (data?.users ?? []).filter(u => (!status || u.status === status) && (!query.trim() || [u.displayName, u.email, u.department ?? ''].join(' ').toLowerCase().includes(query.trim().toLowerCase()))),
     [data?.users, status, query],
@@ -225,6 +317,7 @@ export function AdminAccounts() {
     const initialAppointment = (f.mode === 'create' || f.mode === 'edit') && !owner && data?.canAppointInitialGeneralManager === true &&
       data.roles.some(role => f.roles.includes(role.id) && isSuperAdmin(role));
     if (initialAppointment && !initialManagerConfirmed) { setConfirmInitialManager(true); return; }
+    const lockToken = formRevisionRef.current ?? captureRevision();
     submitLock.current = true;
     setBusy(true); setFormError('');
     unsaved.release();
@@ -291,7 +384,7 @@ export function AdminAccounts() {
         }
       }
       let groupAssignError = '';
-      if (userId && workspace.workspace?.id && workspace.run && (owner || hrWrite)) {
+      if (userId && workspace.workspace?.id && workspace.run && (owner || hrWrite) && isTokenCurrent(lockToken)) {
         const hasConfiguredGroups = (workspace.state?.memberGroups ?? []).some(g => g.userId === userId && g.groups.length > 0);
         if (!hasConfiguredGroups) {
           const deptAttrs = data?.departments.find(d => d.id === f.departmentId)?.businessAttributes ?? [];
@@ -303,13 +396,14 @@ export function AdminAccounts() {
           ];
           if (inferred.length) {
             try {
-              await workspace.run({ type: 'member.groups.set', payload: { userId, groups: inferred } });
+              await runWithLock(workspace.run, { type: 'member.groups.set', payload: { userId, groups: inferred } }, lockToken);
             } catch (groupErr) {
               groupAssignError = message(groupErr, '请前往小组范围补配');
             }
           }
         }
       }
+      if (!isTokenCurrent(lockToken)) return;
       if (groupAssignError) {
         const detail = uiText(groupAssignError);
         partialErrors.push(`${uiText('账号已创建，但自动分配业务小组失败，请前往小组范围补配')}${locale === 'en-US' ? ` (${detail})` : `（${detail}）`}`);
@@ -327,10 +421,11 @@ export function AdminAccounts() {
       } else {
         toast(savedMessage);
       }
+      formRevisionRef.current = null;
       setConfirmInitialManager(false); setForm(null); setInitialFormSnapshot(null); setSelected(userId); await load();
       if (f.mode === 'edit' && userId === session.user?.id) await session.refresh?.();
-    } catch (e) { unsaved.restore(); setConfirmInitialManager(false); setFormError(message(e, '保存未完成')); }
-    finally { submitLock.current = false; setBusy(false); }
+    } catch (e) { if (isTokenCurrent(lockToken)) { unsaved.restore(); setConfirmInitialManager(false); setFormError(message(e, '保存未完成')); } }
+    finally { if (isTokenCurrent(lockToken)) { submitLock.current = false; setBusy(false); } }
   };
   const decide = async () => {
     if (!confirm || busy) return;

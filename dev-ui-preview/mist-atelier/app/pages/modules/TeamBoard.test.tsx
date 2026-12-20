@@ -9,7 +9,7 @@ import {MistRoot,ToastProvider} from '../../../../../components/mist';
 import {createMistState,type MistState} from '../../../../../server/src/shared/mistWorkspace';
 import {MIST_DEMO_ACCOUNTS} from '../../../../../server/src/shared/mistAccounts';
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../../services/interfaceLanguage';
-const store=vi.hoisted(()=>({state:null as any,workspace:undefined as {id:string}|undefined,loading:false,error:'',saving:false,pending:null,run:vi.fn(),refresh:vi.fn(),uploadFile:vi.fn(),downloadFile:vi.fn()}));
+const store=vi.hoisted(()=>({state:null as any,workspace:undefined as {id:string;revision?:number}|undefined,loading:false,error:'',saving:false,pending:null,run:vi.fn(),refresh:vi.fn(),uploadFile:vi.fn(),downloadFile:vi.fn()}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
 import { applyTeamCommand } from '../../../../../server/src/shared/mistTeam';
 import { TeamBoard, clampNudgeTitle } from './TeamBoard';
@@ -537,4 +537,50 @@ it('W122-R2: keeps all 5 EN default nudge titles <= 60 chars and accepted by app
   } finally {
     act(() => setInterfaceLanguage('zh-CN'));
   }
+});
+
+it('W148: locks expectedRevision for TeamBoard nudge and TeamWeekly archive across background bumps, failure retry, 0 boundary, consumed/anti-regression, and scope switch', async () => {
+  const today = platformBusinessDate(new Date());
+  const lastWeek = addBusinessDays(weekStartOf(today), -7);
+  store.workspace = { id: 'ws-lock-1', revision: 5 };
+  render();
+  await click(rowOf('顾言'));
+  const drawer = document.querySelector('[data-team-member="demo-sales"]') as HTMLElement;
+  await click(getByRole(drawer, 'button', { name: '督办 订单 SO-G-2026-018' }));
+  // Background bump 5 -> 6 while nudge dialog is open still sends 5
+  store.workspace = { id: 'ws-lock-1', revision: 6 };
+  render();
+  let dialog = getByRole(document.body, 'dialog', { name: /督办 顾言/ });
+  run.mockRejectedValueOnce(new Error('暂时冲突'));
+  await click(getByRole(dialog, 'button', { name: '发出督办' }));
+  expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'team.nudge' }), { expectedRevision: 5 });
+  // Failure retains dialog; retry sends same rev 5
+  dialog = getByRole(document.body, 'dialog', { name: /督办 顾言/ });
+  run.mockResolvedValueOnce({ result: { id: 'n1' } });
+  await click(getByRole(dialog, 'button', { name: '发出督办' }));
+  expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'team.nudge' }), { expectedRevision: 5 });
+
+  // Switch workspace -> closes dialog & drawer, 0 boundary
+  await click(getByRole(drawer, 'button', { name: '督办 订单 SO-G-2026-018' }));
+  expect(getByRole(document.body, 'dialog', { name: /督办 顾言/ })).toBeTruthy();
+  store.workspace = { id: 'ws-lock-2', revision: 0 };
+  render();
+  expect(queryByRole(document.body, 'dialog', { name: /督办 顾言/ })).toBeNull();
+  expect(document.querySelector('[data-team-member="demo-sales"]')).toBeNull();
+
+  // TeamWeekly archive at rev 0, consumed 0, receipt rev 4 monotonic anti-regression
+  act(() => root.render(<MistRoot><ToastProvider><TeamBoard key="w148-weekly" state={state} members={members} viewer={{ id: 'demo-reviewer', owner: true }} can busy={false} run={run} go={go} initialMode="week" initialWeek={lastWeek} /></ToastProvider></MistRoot>));
+  run.mockResolvedValueOnce({ result: {} });
+  await click(getByRole(host, 'button', { name: '生成并存档' }));
+  expect(run).toHaveBeenLastCalledWith({ type: 'team.weekly.archive', payload: { weekStart: lastWeek } }, { expectedRevision: 0 });
+  // 0 consumed -> single-arg until strictly > 0
+  run.mockResolvedValueOnce({ revision: 4 });
+  await click(getByRole(host, 'button', { name: '生成并存档' }));
+  expect(run.mock.calls.at(-1)).toHaveLength(1);
+  // Receipt 4 holds against prop 2
+  store.workspace = { id: 'ws-lock-2', revision: 2 };
+  act(() => root.render(<MistRoot><ToastProvider><TeamBoard key="w148-weekly" state={state} members={members} viewer={{ id: 'demo-reviewer', owner: true }} can busy={false} run={run} go={go} initialMode="week" initialWeek={lastWeek} /></ToastProvider></MistRoot>));
+  run.mockResolvedValueOnce({ result: {} });
+  await click(getByRole(host, 'button', { name: '生成并存档' }));
+  expect(run).toHaveBeenLastCalledWith({ type: 'team.weekly.archive', payload: { weekStart: lastWeek } }, { expectedRevision: 4 });
 });
