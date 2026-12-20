@@ -146,3 +146,60 @@ it('W92-S11: uses follow-up actor for timeline avatar and translates CRM labels 
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W123-S10: rejects >2 decimal amounts strictly, warns on invalid open opportunities, and translates stage action in EN mode', async () => {
+  expect(openOpportunityTotals([
+    opp('valid', { amount: '10.25' }),
+    opp('three-dec', { amount: '10.123' }),
+    opp('four-dec', { amount: '0.9999' }),
+  ])).toEqual([{ currency: 'USD', amount: 10.25, count: 1 }]);
+
+  const s = store.state!;
+  s.crm.opportunities.push(
+    opp('bad-dec', { title: '三位小数商机', stage: 'intent', amount: '10.123' }),
+    opp('ok-quoting', { title: '正常报价商机', stage: 'quoting', amount: '20.00' }),
+  );
+  try {
+    await ensureEnglishCatalogue();
+    act(() => setInterfaceLanguage('en-US'));
+    wrap(<OpportunityPanel customer={s.customers[0]} state={s} can />);
+    expect(host.textContent).toContain('三位小数商机');
+    expect(host.textContent).toContain('1 个进行中商机金额格式无效，未计入合计');
+
+    // Open normal quoting opportunity and confirm the stage advance button translates cleanly via ui template
+    await act(async () => { [...host.querySelectorAll('*')].find(el => el.textContent === '正常报价商机')?.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+    const drawer = document.querySelector('[role="dialog"]')!;
+    expect(drawer.textContent).toContain('Move to Ordered');
+    expect(drawer.textContent).not.toContain('推进到Ordered');
+  } finally {
+    act(() => setInterfaceLanguage('zh-CN'));
+    localStorage.removeItem('bambook.device.locale');
+  }
+
+  // Attempting to create an opportunity with 3 decimals shows an inline error and never dispatches
+  const prevMembers = s.members;
+  s.members = [{ userId: 'u1', name: '顾言' } as any];
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  try {
+    wrap(<OpportunityPanel customer={{ ...s.customers[0], ownerId: 'u1' }} state={s} can />);
+    await act(async () => button('新建商机')!.click());
+    const dialogs = [...document.querySelectorAll('[role="dialog"]')];
+    const dialog = dialogs[dialogs.length - 1]!;
+    const setVal = async (label: string, val: string) => {
+      const el = dialog.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, val);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    };
+    await setVal('商机名称', '非法金额商机');
+    await setVal('预计金额', '10.123');
+    await setVal('预计成交日', '2026-12-31');
+    await act(async () => button('建立商机')!.click());
+    expect(store.run).not.toHaveBeenCalled();
+    expect(dialog.textContent).toContain('预计金额须为最多两位小数的数字');
+  } finally {
+    s.members = prevMembers;
+  }
+});

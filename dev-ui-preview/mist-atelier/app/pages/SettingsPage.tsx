@@ -88,7 +88,13 @@ export function SettingsPage() {
     try {
       await workspace.run({ type: 'settings.update', payload: patch });
       if (activeScope.current !== current) return false;
-      for (const key of Object.keys(patch) as Array<keyof SettingsPatch>) if (key in dirty.current && latest.current?.values[key as TextKey] === patch[key]) delete dirty.current[key as TextKey];
+      for (const key of Object.keys(patch) as Array<keyof SettingsPatch>) {
+        if (key in dirty.current) {
+          const textKey = key as TextKey;
+          const expected = patch[textKey];
+          if (typeof expected === 'string' && latest.current?.values[textKey]?.trim() === expected.trim()) delete dirty.current[textKey];
+        }
+      }
       if (success) toast(success);
       return true;
     } catch (failure) {
@@ -124,19 +130,21 @@ export function SettingsPage() {
     local && { id: 'local', label: '本机设置', icon: Laptop },
   ].filter(Boolean)) as Array<{ id: CompanySection; label: string; icon: typeof Users; guideKey?: string; guideLabel?: string }>;
   const parentRegisterGuard = React.useContext(PageNavigationGuardContext);
-  const activeGuardsRef = React.useRef<Array<(proceed: () => void) => void>>([]);
+  const activeGuardsRef = React.useRef<Array<{ guard: (proceed: () => void) => void; group?: 'profile' }>>([]);
   const [profileResetKey, setProfileResetKey] = React.useState(0);
-  const makeGuardRegistrar = React.useCallback((onConfirmedLeave?: () => void) => (guard: (proceed: () => void) => void) => {
+  const profileConfirmedLeaveRef = React.useRef<(() => void) | null>(null);
+  const makeGuardRegistrar = React.useCallback((onConfirmedLeave?: () => void, group?: 'profile') => (guard: (proceed: () => void) => void) => {
     const wrapped = (proceed: () => void) => {
       guard(() => {
         onConfirmedLeave?.();
         proceed();
       });
     };
-    activeGuardsRef.current.push(wrapped);
+    const entry = { guard: wrapped, group };
+    activeGuardsRef.current.push(entry);
     const unregisterParent = parentRegisterGuard?.(wrapped);
     return () => {
-      activeGuardsRef.current = activeGuardsRef.current.filter(item => item !== wrapped);
+      activeGuardsRef.current = activeGuardsRef.current.filter(item => item !== entry);
       unregisterParent?.();
     };
   }, [parentRegisterGuard]);
@@ -150,9 +158,10 @@ export function SettingsPage() {
   }, []);
   const registerProfileGuard = React.useMemo(
     () => makeGuardRegistrar(() => {
+      profileConfirmedLeaveRef.current?.();
       setProfileResetKey(key => key + 1);
       resetWorkspaceName();
-    }),
+    }, 'profile'),
     [makeGuardRegistrar, resetWorkspaceName],
   );
   const requested = companySection(nav?.route?.view ?? '', nav?.route?.section, nav?.route?.id);
@@ -172,17 +181,28 @@ export function SettingsPage() {
       setChosen(next);
       if (nav?.go) nav.go(nav.route?.view || 'company-settings', undefined, { section: next });
     };
-    const guard = activeGuardsRef.current[activeGuardsRef.current.length - 1];
-    if (guard) {
-      guard(apply);
-      return;
-    }
-    apply();
+    const guards = [...activeGuardsRef.current];
+    let profileReset = false;
+    profileConfirmedLeaveRef.current = () => { profileReset = true; };
+    const runGuards = (index: number) => {
+      if (index >= guards.length) {
+        profileConfirmedLeaveRef.current = null;
+        apply();
+        return;
+      }
+      const entry = guards[index];
+      if (profileReset && entry.group === 'profile') {
+        runGuards(index + 1);
+        return;
+      }
+      entry.guard(() => runGuards(index + 1));
+    };
+    runGuards(0);
   };
   const workspaceSection = sec === 'profile' || sec === 'access' || sec === 'teams' || sec === 'notify' || sec === 'activity';
   const showsWorkspaceError = workspaceSection || sec === 'seals' || sec === 'accounts' || sec === 'agents' || sec === 'local';
   const displayError = (workspaceSection ? error : '') || (showsWorkspaceError ? workspace.error : '');
-  const workspaceNameDirty = !member && !!settings && draft?.scope === scope && draft.values.workspaceName !== settings.workspaceName;
+  const workspaceNameDirty = !member && !!settings && draft?.scope === scope && draft.values.workspaceName.trim() !== settings.workspaceName.trim();
   const activityEvents = React.useMemo(
     () => (sec === 'activity' ? state?.events.filter(item => item.entityType === 'settings') ?? [] : []),
     [sec, state?.events],

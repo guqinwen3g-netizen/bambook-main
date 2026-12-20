@@ -906,4 +906,48 @@ describe('W67-Fix-A: DetailBlock hierarchy, bare attachments/history & Suppliers
     ]);
     expect(ratings.textContent).toMatch(/A · 2026 Q4.*B · 2026 Q3.*C · 2026 Q2.*D · 2026 Q1/);
   });
+
+  it('W123-S11: masks bank accountNo and hides SWIFT for unauthorized roles while keeping authorized roles visible', async () => {
+    const supplier = named('华盛毛纺');
+    supplier.bankAccounts = [{
+      id: 'bank-mask-1', currency: 'USD', accountName: '测试收款方', bankName: '测试银行',
+      accountNo: '6222021001122334455', swift: 'ICBKCNBJ', verification: '合同核对',
+      state: 'active', addedAt: '2026-10-10T00:00:00Z', addedBy: '财务',
+    }];
+
+    // Non-finance / non-editor role cannot see full account number or SWIFT
+    bridge.denied.add('invoices:write');
+    bridge.denied.add('vouchers:read');
+    bridge.denied.add('vouchers:write');
+    await mount(supplier.id, 'full');
+    const maskedBank = host.querySelector('[data-supplier-bank]')!.textContent!;
+    expect(maskedBank).toContain('****4455');
+    expect(maskedBank).not.toContain('6222021001122334455');
+    expect(maskedBank).not.toContain('ICBKCNBJ');
+
+    // Authorized finance reader (vouchers:read) sees full account number and SWIFT
+    await act(async () => root!.unmount()); root = undefined; host.remove();
+    bridge.denied.delete('vouchers:read');
+    await mount(supplier.id, 'full');
+    const visibleBank = host.querySelector('[data-supplier-bank]')!.textContent!;
+    expect(visibleBank).toContain('6222021001122334455');
+    expect(visibleBank).toContain('ICBKCNBJ');
+  });
+
+  it('W123-S11: translates supplier status, type, and fallback labels in EN mode', async () => {
+    const supplier = named('华盛毛纺');
+    supplier.ratings = [];
+    supplier.leadDays = 0;
+    try {
+      await ensureEnglishCatalogue();
+      act(() => setInterfaceLanguage('en-US'));
+      await mount(supplier.id);
+      const previewText = host.querySelector('aside.mist-preview')!.textContent!;
+      expect(previewText).toContain('Unrated');
+      expect(previewText).not.toContain('未评级');
+    } finally {
+      act(() => setInterfaceLanguage('zh-CN'));
+      localStorage.removeItem('bambook.device.locale');
+    }
+  });
 });

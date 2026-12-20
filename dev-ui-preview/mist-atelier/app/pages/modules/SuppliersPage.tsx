@@ -39,6 +39,13 @@ const STATUS_TONE: Record<MarketSupplier['status'], Tone> = { active: 'ok', paus
 const GRADE_TONE: Record<string, Tone> = { A: 'ok', B: 'accent', C: 'warn', D: 'bad' };
 const gradeTone = (grade: string): Tone => (Object.hasOwn(GRADE_TONE, grade) ? GRADE_TONE[grade] : 'neutral');
 const daysBetween = (from: string, to: string) => Math.round((Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / 86400000);
+/** 与服务端 access.ts / agentRead.ts 口径一致：未授权账号仅显示账号末 4 位，短号或已脱敏号统一折叠为 ****。 */
+function maskBankAccountNo(accountNo: string): string {
+  const compact = typeof accountNo === 'string' ? accountNo.replace(/\s+/g, '') : '';
+  if (!compact) return '';
+  if (/^\*+$/.test(compact) || /^•+$/.test(compact)) return '****';
+  return compact.length <= 4 ? '****' : `****${compact.slice(-4)}`;
+}
 
 export function certificateState(c: SupplierCertificate, day: string): { tone: Tone; label: string; key: 'expired' | 'expiring' | 'valid' } {
   const left = daysBetween(day, c.validUntil);
@@ -237,18 +244,19 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
     };
   };
   const columns: Column<MarketSupplier>[] = [
-    { key: 'name', header: '供应商', width: 'minmax(170px,1.3fr)', render: s => <ObjectCell name={s.name} meta={<><Mono>{s.code}</Mono> · {s.type}</>} /> },
+    { key: 'name', header: '供应商', width: 'minmax(170px,1.3fr)', render: s => <ObjectCell name={s.name} meta={<><Mono>{s.code}</Mono> · {uiText(s.type)}</>} /> },
     { key: 'grade', header: '评级', width: '64px', render: s => { const g = supplierGrade(s); return g ? <Pill tone={gradeTone(g.grade)}>{g.grade}</Pill> : <span className="mist-muted">—</span>; } },
     { key: 'certs', header: '认证', width: 'minmax(120px,1fr)', hideOnMobile: true, render: s => { const certs = s.certificates || [], worst = certs.map(c => certificateState(c, day)).sort((a, b) => ['expired', 'expiring', 'valid'].indexOf(a.key) - ['expired', 'expiring', 'valid'].indexOf(b.key))[0]; return certs.length ? <span className="mist-col" style={{ gap: 2 }}><span>{certs.map(c => c.name.split(' ')[0]).join(' · ')}</span>{worst && worst.key !== 'valid' && <small className={worst.tone === 'bad' ? 'mist-tone-bad' : 'mist-tone-warn'}>{uiText(worst.label)}</small>}</span> : <span className="mist-muted">{uiText("未登记")}</span>; } },
     { key: 'open', header: '在手', width: '64px', align: 'right', render: s => <span className="mist-num">{perf.get(s.id)?.open.length || 0}</span> },
     { key: 'ontime', header: '准交率', width: '80px', align: 'right', hideOnMobile: true, render: s => { const p = perf.get(s.id); return p?.completed.length ? <span className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span className="mist-num">{rate(p.onTime, p.completed.length)}</span><small className="mist-muted">{p.onTime}/{p.completed.length}{uiText(" 单")}</small></span> : <span className="mist-muted">—</span>; } },
-    { key: 'status', header: '状态', width: '92px', render: s => { const now = statusNow(s), scheduled = supplierFlags(s, day).find(f => f.key === 'scheduled'); return <span className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={STATUS_TONE[now]}>{STATUS_LABEL[now]}</Pill>{scheduled && <small className="mist-tone-warn">{uiText(scheduled.label)}</small>}</span>; } },
+    { key: 'status', header: '状态', width: '92px', render: s => { const now = statusNow(s), scheduled = supplierFlags(s, day).find(f => f.key === 'scheduled'); return <span className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={STATUS_TONE[now]}>{uiText(STATUS_LABEL[now])}</Pill>{scheduled && <small className="mist-tone-warn">{uiText(scheduled.label)}</small>}</span>; } },
   ];
   const empty = !state ? <EmptyState icon={Building2} title={uiText("供应商资料未读取")} /> : all.length
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的供应商")} action={<Button onClick={clearFilters}>{uiText("清除筛选")}</Button>} />
     : <EmptyState icon={Building2} title={uiText("还没有供应商")} action={can ? <Button icon={Plus} onClick={() => setDialog(profileSpec())}>{uiText("新增供应商")}</Button> : undefined} />;
+  const canReadBankAccount = session.hasPermission('invoices:write') || session.hasPermission('vouchers:read') || session.hasPermission('vouchers:write');
   const detail = selected && state
-    ? <SupplierDetail s={selected} state={state} day={day} can={can} canAdmin={canAdmin} canContacts={canContacts} locked={locked} perf={perf.get(selected.id)!} canProcure={session.hasPermission('procurement:write')} canReadProcurement={canReadProcurement} canReadPayables={canReadPayables} canBank={session.hasPermission('invoices:write')} onBank={currency => setDialog(bankSpec(selected, currency))} onBankDisable={a => setDialog(bankDisableSpec(selected, a))} onRfq={() => go('procurement', undefined, { section: 'rfq:' + selected.id })}
+    ? <SupplierDetail s={selected} state={state} day={day} can={can} canAdmin={canAdmin} canContacts={canContacts} locked={locked} perf={perf.get(selected.id)!} canProcure={session.hasPermission('procurement:write')} canReadProcurement={canReadProcurement} canReadPayables={canReadPayables} canBank={session.hasPermission('invoices:write')} canReadBankAccount={canReadBankAccount} onBank={currency => setDialog(bankSpec(selected, currency))} onBankDisable={a => setDialog(bankDisableSpec(selected, a))} onRfq={() => go('procurement', undefined, { section: 'rfq:' + selected.id })}
         onEdit={() => setDialog(profileSpec(selected))} onRate={() => setDialog(rateSpec(selected))} onCert={c => setDialog(certSpec(selected, c))} onDeleteCert={c => setDialog(deleteCertSpec(selected, c))}
         onStatus={n => setDialog(statusSpec(selected, n))} onContact={c => setDialog(contactSpec(selected, c))} onContactDelete={c => setDialog(contactSpec(selected,c,true))} onOpen={(view, id, extra) => (extra ? go(view, id, extra) : go(view, id))}
         attachments={attachments(selected, !can)} history={history(selected.id)} />
@@ -257,12 +265,12 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
     const now = statusNow(selected), g = supplierGrade(selected), p = perf.get(selected.id), certs = selected.certificates || [], contact = selected.contacts.find(c => c.primary);
     const alerts = supplierFlags(selected, day).filter(f => f.key === 'certExpired' || f.key === 'certExpiring' || f.key === 'scheduled');
     return <PreviewSummary openLabel="打开供应商档案" onOpen={() => full.open(selected.id)} data={{
-      code: selected.code, status: <Pill tone={STATUS_TONE[now]}>{STATUS_LABEL[now]}</Pill>, title: selected.name,
-      description: [selected.type, selected.country].filter(Boolean).join(' · '),
+      code: selected.code, status: <Pill tone={STATUS_TONE[now]}>{uiText(STATUS_LABEL[now])}</Pill>, title: selected.name,
+      description: [uiText(selected.type), selected.country].filter(Boolean).join(' · '),
       facts: [
-        { label: '评级', value: g ? g.grade : '未评级' }, { label: '认证', value: certs.length ? `${certs.length} 项` : '未登记' },
-        ...(!isServiceSupplier(selected)?[{ label: '在手采购', value: `${p?.open.length || 0} 单` }, { label: '准交率', value: p?.completed.length ? rate(p.onTime, p.completed.length) : '暂无完成单' },
-        { label: '通常交付周期', value: selected.leadDays > 0 ? `${selected.leadDays} 天` : '未填' }]:[]), { label: '主联系人', value: contact ? contact.name : selected.contacts.length ? '未指定' : '未登记' },
+        { label: '评级', value: g ? g.grade : uiText('未评级') }, { label: '认证', value: certs.length ? ui`${certs.length} 项` : uiText('未登记') },
+        ...(!isServiceSupplier(selected)?[{ label: '在手采购', value: ui`${p?.open.length || 0} 单` }, { label: '准交率', value: p?.completed.length ? rate(p.onTime, p.completed.length) : uiText('暂无完成单') },
+        { label: '通常交付周期', value: selected.leadDays > 0 ? ui`${selected.leadDays} 天` : uiText('未填') }]:[]), { label: '主联系人', value: contact ? contact.name : selected.contacts.length ? uiText('未指定') : uiText('未登记') },
       ],
       extra: alerts.length ? <div className="mist-row" style={{ flexWrap: 'wrap' }}>{alerts.map(f => <Pill key={f.key} tone={f.tone}>{uiText(f.label)}</Pill>)}</div> : undefined,
     }} />;
@@ -318,8 +326,8 @@ function SupplierCertificateFiles({ids,files}:{ids:string[];files:MistFile[]}){
   </div>;
 }
 
-function SupplierDetail({ s, state, day, can, canAdmin, canContacts, canProcure, canReadProcurement, canReadPayables, canBank, onBank, onBankDisable, onRfq, locked, perf, onEdit, onRate, onCert, onDeleteCert, onStatus, onContact, onContactDelete, onOpen, attachments, history }: {
-  s: MarketSupplier; state: MistState; day: string; can: boolean; canAdmin: boolean; canContacts: boolean; canProcure: boolean; canReadProcurement: boolean; canReadPayables: boolean; canBank: boolean; onBank: (currency?: string) => void; onBankDisable: (a: NonNullable<MarketSupplier['bankAccounts']>[number]) => void; onRfq: () => void; locked: boolean; perf: ReturnType<typeof supplierPerformance>;
+function SupplierDetail({ s, state, day, can, canAdmin, canContacts, canProcure, canReadProcurement, canReadPayables, canBank, canReadBankAccount, onBank, onBankDisable, onRfq, locked, perf, onEdit, onRate, onCert, onDeleteCert, onStatus, onContact, onContactDelete, onOpen, attachments, history }: {
+  s: MarketSupplier; state: MistState; day: string; can: boolean; canAdmin: boolean; canContacts: boolean; canProcure: boolean; canReadProcurement: boolean; canReadPayables: boolean; canBank: boolean; canReadBankAccount: boolean; onBank: (currency?: string) => void; onBankDisable: (a: NonNullable<MarketSupplier['bankAccounts']>[number]) => void; onRfq: () => void; locked: boolean; perf: ReturnType<typeof supplierPerformance>;
   onEdit: () => void; onRate: () => void; onCert: (c?: SupplierCertificate) => void; onDeleteCert: (c: SupplierCertificate) => void; onStatus: (s: MarketSupplier['status']) => void;
   onContact: (c?: MarketSupplier['contacts'][number]) => void; onContactDelete: (c: MarketSupplier['contacts'][number]) => void; onOpen: (view: string, id?: string, extra?: Record<string, string | undefined>) => void; attachments: React.ReactNode; history: React.ReactNode;
 }) {
@@ -329,17 +337,17 @@ function SupplierDetail({ s, state, day, can, canAdmin, canContacts, canProcure,
   const writeReason = !can ? '没有供应商写权限' : false, adminReason = !canAdmin ? '评级与合作状态须由主管（供应商管理权限）办理' : false;
   const primary = s.contacts.find(c => c.primary);
   const banner: { tone: Tone; title: string; text: string } | null =
-    now !== 'active' ? { tone: now === 'paused' ? 'warn' : 'bad', title: `${STATUS_LABEL[now]} · ${s.statusFrom} 起`, text: `${s.blockReason}。不能新建采购单或引用建档；${perf.open.length ? `在手业务 ${perf.open.length} 单继续执行。` : '当前没有在手业务。'}` }
-    : s.status !== 'active' ? { tone: 'warn', title: `将于 ${s.statusFrom} ${s.status === 'paused' ? '暂停合作' : '停用'}`, text: `${s.blockReason}。生效前仍可正常下单。` }
-    : flags.some(f => f.key === 'certExpired') ? { tone: 'warn', title: '有认证已过期', text: '请向供应商索取新证书并更新有效期；客户要求该认证的订单下单前须核对。' } : null;
+    now !== 'active' ? { tone: now === 'paused' ? 'warn' : 'bad', title: `${uiText(STATUS_LABEL[now])} · ${ui`${s.statusFrom} 起`}`, text: `${s.blockReason}${uiText('。不能新建采购单或引用建档；')}${perf.open.length ? ui`在手业务 ${perf.open.length} 单继续执行。` : uiText('当前没有在手业务。')}` }
+    : s.status !== 'active' ? { tone: 'warn', title: ui`将于 ${s.statusFrom} ${uiText(s.status === 'paused' ? '暂停合作' : '停用')}`, text: `${s.blockReason}${uiText('。生效前仍可正常下单。')}` }
+    : flags.some(f => f.key === 'certExpired') ? { tone: 'warn', title: uiText('有认证已过期'), text: uiText('请向供应商索取新证书并更新有效期；客户要求该认证的订单下单前须核对。') } : null;
   return <DetailBody data-supplier-detail={s.id} heading={<div><span className="mist-mono mist-muted">{s.code}</span><div className="mist-h2" style={{ fontSize: 19, marginTop: 4, overflowWrap: 'anywhere' }}>{s.name}</div></div>}>
     <div className="mist-row" style={{ flexWrap: 'wrap' }}>
-      <Pill tone={STATUS_TONE[now]}>{STATUS_LABEL[now]}</Pill>
-      <Pill>{s.type}</Pill>
+      <Pill tone={STATUS_TONE[now]}>{uiText(STATUS_LABEL[now])}</Pill>
+      <Pill>{uiText(s.type)}</Pill>
       {grade ? <Pill tone={gradeTone(grade.grade)}>{uiText("评级 ")}{grade.grade}</Pill> : <Pill>{uiText("未评级")}</Pill>}
       {flags.filter(f => f.key === 'certExpired' || f.key === 'certExpiring').map(f => <Pill key={f.key} tone={f.tone}>{uiText(f.label)}</Pill>)}
     </div>
-    {banner && <Banner tone={banner.tone} title={uiText(banner.title)}>{banner.text}</Banner>}
+    {banner && <Banner tone={banner.tone} title={banner.title}>{banner.text}</Banner>}
     <ActionBar busy={locked} groupReasons actions={[
       { label: '编辑档案', icon: Pencil, onClick: onEdit, reason: writeReason },
       { label: '评级', icon: Award, onClick: onRate, reason: adminReason, guideKey: 'suppliers.rate', guideLabel: '评级' },
@@ -350,20 +358,20 @@ function SupplierDetail({ s, state, day, can, canAdmin, canContacts, canProcure,
       { label: now === 'active' ? '取消计划' : '恢复合作', icon: Play, onClick: () => onStatus('active'), primary: true, reason: adminReason, hidden: s.status === 'active' },
     ]} />
     <Facts items={[
-      { label: service?'经营地址':'生产地址', value: `${s.country} ${s.address}`.trim() || '未填' },
-      { label: '默认结算币种', value: s.defaultCurrency || '未指定' },
-      ...(!service? [{ label: '月产能', value: s.capacity > 0 ? <span className="mist-num">{s.capacity}{s.capacityUnit ? ` ${s.capacityUnit}` : ''}</span> : '未填' },
-      { label: '通常交付周期', value: s.leadDays > 0 ? `${s.leadDays} 天` : '未填' },
-      { label: '准交率', value: perf.completed.length ? `${rate(perf.onTime, perf.completed.length)}（${perf.onTime}/${perf.completed.length} 单）` : '暂无完成单' },
-      { label: '来料无退货', value: perf.receipts ? `${perf.clean}/${perf.receipts} 批` : '暂无到货' }]:[]),
-      { label: '主联系人', value: primary ? `${primary.name}${primary.role ? ' · ' + primary.role : ''}` : s.contacts.length ? '未指定' : '未登记' },
-      ...MIST_BUSINESS_GROUPS.map(g => ({ label: `${MIST_BUSINESS_GROUP_LABEL[g]}经手人`, value: s.handlers?.[g]?.name || '未指定' })),
+      { label: service?'经营地址':'生产地址', value: `${s.country} ${s.address}`.trim() || uiText('未填') },
+      { label: '默认结算币种', value: s.defaultCurrency || uiText('未指定') },
+      ...(!service? [{ label: '月产能', value: s.capacity > 0 ? <span className="mist-num">{s.capacity}{s.capacityUnit ? ` ${uiText(s.capacityUnit)}` : ''}</span> : uiText('未填') },
+      { label: '通常交付周期', value: s.leadDays > 0 ? ui`${s.leadDays} 天` : uiText('未填') },
+      { label: '准交率', value: perf.completed.length ? `${rate(perf.onTime, perf.completed.length)}（${perf.onTime}/${perf.completed.length} ${uiText('单')}）` : uiText('暂无完成单') },
+      { label: '来料无退货', value: perf.receipts ? ui`${perf.clean}/${perf.receipts} 批` : uiText('暂无到货') }]:[]),
+      { label: '主联系人', value: primary ? `${primary.name}${primary.role ? ' · ' + primary.role : ''}` : s.contacts.length ? uiText('未指定') : uiText('未登记') },
+      ...MIST_BUSINESS_GROUPS.map(g => ({ label: ui`${uiText(MIST_BUSINESS_GROUP_LABEL[g])}经手人`, value: s.handlers?.[g]?.name || uiText('未指定') })),
     ]} />
     <DetailBlock title={uiText(service?"服务内容":"产能与工艺")}>{s.capabilities?.trim() ? <p className="mist-sub" style={{ margin: 0, overflowWrap: 'anywhere' }}>{s.capabilities}</p> : <span className="mist-muted">{uiText('未填')}</span>}{s.note && <span className="mist-note" style={{ overflowWrap: 'anywhere' }}>{s.note}</span>}</DetailBlock>
     <DetailBlock title={uiText("收款账户")} aside={canBank ? <Button variant="quiet" icon={Plus} disabled={locked} onClick={() => onBank()}>{uiText("登记")}</Button> : undefined}>
       {(s.bankAccounts || []).some(a => a.state === 'active') ? <div className="mist-col" style={{ gap: 0 }} role="list" aria-label={ui`${s.name} 收款账户`} data-supplier-bank>{(s.bankAccounts || []).filter(a => a.state === 'active').map(a => <div key={a.id} role="listitem" className="mist-col mist-quote-line" style={{ gap: 4, padding: '10px 0' }}>
         <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><strong style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{a.accountName}</strong><span className="mist-spacer" /><Pill tone="neutral">{a.currency}</Pill>{Date.parse(day) - Date.parse(businessDay(a.addedAt)) < PAYEE_RECENT_DAYS * 86400000 && <Pill tone="warn">{uiText('近期变更')}</Pill>}</div>
-        <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><small className="mist-muted" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{a.bankName} · <Mono>{a.accountNo}</Mono>{a.swift ? <> · SWIFT <Mono>{a.swift}</Mono></> : null}{uiText(' · ')}{a.addedBy} {businessDay(a.addedAt)}</small><span className="mist-spacer" />
+        <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><small className="mist-muted" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{a.bankName} · <Mono>{canReadBankAccount ? a.accountNo : maskBankAccountNo(a.accountNo)}</Mono>{canReadBankAccount && a.swift ? <> · SWIFT <Mono>{a.swift}</Mono></> : null}{uiText(' · ')}{a.addedBy} {businessDay(a.addedAt)}</small><span className="mist-spacer" />
           {canBank && <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}><Button variant="quiet" disabled={locked} onClick={() => onBank(a.currency)}>{uiText('变更')}</Button><Button variant="danger" disabled={locked} onClick={() => onBankDisable(a)}>{uiText('停用')}</Button></div>}</div>
       </div>)}</div> : <span className="mist-muted">{uiText("未登记收款账户")}</span>}
     </DetailBlock>

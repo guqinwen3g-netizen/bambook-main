@@ -684,4 +684,68 @@ describe('W67-Fix-D: SettingsPage workspaceName guard, workspace.error visibilit
       localStorage.removeItem('bambook.device.locale');
     }
   });
+
+  it('W123-S13: clears workspaceName dirty state after saving trimmed value and chains all section guards', async () => {
+    let currentRoute: Route = { view: 'company-settings', section: 'profile' };
+    let navCtrl!: ReturnType<typeof usePageNavigationController>;
+
+    function StatefulApp() {
+      const [route, setRoute] = React.useState<Route>(currentRoute);
+      navCtrl = usePageNavigationController();
+      const go = React.useCallback((view: string, id?: string, target?: { section?: string }) => {
+        navCtrl.attempt(() => {
+          currentRoute = { view, id, ...(target ?? {}) };
+          setRoute(currentRoute);
+        });
+      }, [navCtrl]);
+      seam.nav = { route, go };
+      return (
+        <PageNavigationGuardContext.Provider value={navCtrl.register}>
+          <MistRoot>
+            <ToastProvider>
+              <SettingsPage />
+            </ToastProvider>
+          </MistRoot>
+        </PageNavigationGuardContext.Provider>
+      );
+    }
+
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    act(() => root!.render(<StatefulApp />));
+
+    // Edit with surrounding whitespace and save via blur; server echoes trimmed value
+    seam.value.run.mockImplementationOnce(async () => {
+      seam.value = { ...seam.value, state: { ...seam.value.state, settings: { ...seam.value.state.settings, workspaceName: '修剪后名称' } } };
+      return { result: {} };
+    });
+    input('公司显示名称', '  修剪后名称  ');
+    await blur(host.querySelector<HTMLInputElement>('input[aria-label="公司显示名称"]')!);
+    expect(seam.value.run).toHaveBeenCalledWith({ type: 'settings.update', payload: { workspaceName: '修剪后名称' } });
+    await act(async () => root!.render(<StatefulApp />));
+
+    // Guard must clear cleanly after saving trimmed value
+    await click(button('通知'));
+    expect(document.body.textContent).not.toContain('离开此页面？');
+    expect(currentRoute.section).toBe('notify');
+
+    // Return to profile, dirty BOTH workspaceName (SettingsUnsavedBridge) and companyProfile legalName
+    await click(button('公司资料与单据抬头'));
+    input('公司显示名称', '未保存名称');
+    const legalInput = host.querySelector<HTMLInputElement>('input[aria-label="公司全称"]');
+    if (legalInput) {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(legalInput, '未保存全称');
+        legalInput.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    }
+    await click(button('通知'));
+    expect(document.body.textContent).toContain('离开此页面？');
+    // Confirming leave once must navigate directly without triggering a second dialog
+    const leaveBtn = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(b => b.textContent?.trim() === '放弃更改离开')!;
+    await click(leaveBtn);
+    expect(currentRoute.section).toBe('notify');
+    expect(document.body.textContent).not.toContain('离开此页面？');
+  });
 });

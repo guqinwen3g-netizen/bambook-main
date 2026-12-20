@@ -590,4 +590,44 @@ describe('HrOrganization useUnsavedGuard (W30 P2-3b) & EN M4 polish', () => {
       localStorage.removeItem('bambook.device.locale');
     }
   });
+
+  it('W123-S14: guides user to reopen on 409 conflict while preserving draft, filters disabled accounts from expiring contracts, and translates status pills', async () => {
+    mocks.employees.mockResolvedValueOnce({
+      employees: [
+        { userId: 'u1', employeeNo: 'EMP-001', displayName: 'Alice Lin', employmentStatus: 'Regular', contractEnd: '2026-12-25' },
+        { userId: 'u2', employeeNo: 'EMP-002', displayName: 'Bob Chen', employmentStatus: 'Regular', contractEnd: '2026-12-24' },
+      ],
+    });
+    try {
+      await ensureEnglishCatalogue();
+      await act(async () => setInterfaceLanguage('en-US'));
+      await mount('people');
+      expect(host.textContent).toContain('Employment contract expiring within 30 days · 1');
+      const expiringBanner = host.querySelector('.mist-banner')!;
+      expect(expiringBanner.textContent).toContain('Alice Lin');
+      expect(expiringBanner.textContent).not.toContain('Bob Chen');
+      expect(host.textContent).toContain('Regular');
+      expect(host.textContent).toContain('Disabled');
+      expect(host.textContent).not.toContain('已停用');
+    } finally {
+      await act(async () => { root!.unmount(); setInterfaceLanguage('zh-CN'); });
+      localStorage.removeItem('bambook.device.locale');
+    }
+
+    root = createRoot(host);
+    const { OrganizationRequestError } = await import('../../runtime/organization');
+    mocks.updateDepartment.mockRejectedValueOnce(new OrganizationRequestError('版本冲突', 409));
+    await mount('org');
+    const deptRow = [...host.querySelectorAll<HTMLElement>('[role="row"]')].find(r => r.textContent?.includes('Fabric Dept'))!;
+    await act(async () => deptRow.click());
+    await act(async () => getByRole(document.body, 'button', { name: '修改部门' }).click());
+    await setControlValue(findFieldControl('部门名称'), 'Fabric Dept Draft');
+    await act(async () => {
+      getByRole(document.body, 'button', { name: '保存' }).click();
+      await new Promise(r => setTimeout(r, 0));
+    });
+    expect(document.body.textContent).toContain('版本冲突');
+    expect(document.body.textContent).toContain('资料已刷新，请关闭后重新打开核对');
+    expect((findFieldControl('部门名称') as HTMLInputElement).value).toBe('Fabric Dept Draft');
+  });
 });

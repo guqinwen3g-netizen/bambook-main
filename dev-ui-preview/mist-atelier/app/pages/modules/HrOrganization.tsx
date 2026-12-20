@@ -296,6 +296,9 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
           if (aliveRef.current) setBusy(false);
         }
         await load();
+        if (staleConflict && aliveRef.current && seq === submitSeq.current) {
+          setFormError(ui`${msg}；资料已刷新，请关闭后重新打开核对`);
+        }
       }
     } finally {
       if (seq === submitSeq.current) {
@@ -329,13 +332,17 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
     { key: 'department', header: '任职部门', width: 'minmax(112px,1fr)', render: p => p.department ?? <span className="mist-note">{uiText("未分配")}</span> },
     { key: 'team', header: '小组', width: 'minmax(112px,1fr)', hideOnMobile: true, render: p => teamNamesOf(p.id) || <span className="mist-note">{uiText("未入组")}</span> },
     { key: 'position', header: '岗位', width: 'minmax(120px,1.2fr)', render: p => p.roles.join(listSep) || <span className="mist-note">{uiText("未设岗位")}</span>, sortValue: p => p.roles.join() },
-    { key: 'employment', header: '在职', width: '90px', render: p => { const e = employeeOf(p.id); return e ? <Pill tone={STATUS_TONE[e.employmentStatus] ?? 'neutral'}>{EMPLOYMENT_STATUS[e.employmentStatus] ?? e.employmentStatus}</Pill> : <span className="mist-note">{uiText("未建档")}</span>; }, sortValue: p => employeeOf(p.id)?.employmentStatus ?? '' },
-    { key: 'status', header: '账号', width: '90px', render: p => <Pill tone={ACCOUNT_STATUS[p.status]?.tone ?? 'neutral'}>{ACCOUNT_STATUS[p.status]?.label ?? p.status}</Pill> },
+    { key: 'employment', header: '在职', width: '90px', render: p => { const e = employeeOf(p.id); return e ? <Pill tone={STATUS_TONE[e.employmentStatus] ?? 'neutral'}>{uiText(EMPLOYMENT_STATUS[e.employmentStatus] ?? e.employmentStatus)}</Pill> : <span className="mist-note">{uiText("未建档")}</span>; }, sortValue: p => employeeOf(p.id)?.employmentStatus ?? '' },
+    { key: 'status', header: '账号', width: '90px', render: p => <Pill tone={ACCOUNT_STATUS[p.status]?.tone ?? 'neutral'}>{uiText(ACCOUNT_STATUS[p.status]?.label ?? p.status)}</Pill> },
   ];
   const teamsIn = (departmentId: string) => (data?.teams ?? []).filter(t => t.departmentId === departmentId);
-  // fin69：30 天内到期（含已过期未续）的劳动合同。
+  // fin69：30 天内到期（含已过期未续）的劳动合同，排除已停用账号与离职员工。
   const today = businessToday(), soon = shiftCalendarDay(today, 30);
-  const expiring = (data?.employees ?? []).filter(e => e.contractEnd && e.contractEnd <= soon && !['Resigned', 'Terminated'].includes(e.employmentStatus)).sort((a, b) => (a.contractEnd || '').localeCompare(b.contractEnd || ''));
+  const expiring = (data?.employees ?? []).filter(e => {
+    const account = person(e.userId);
+    if (account && account.status !== 'active') return false;
+    return e.contractEnd && e.contractEnd <= soon && !['Resigned', 'Terminated'].includes(e.employmentStatus);
+  }).sort((a, b) => (a.contractEnd || '').localeCompare(b.contractEnd || ''));
   return <>
     {part === 'people' && expiring.length > 0 && <Banner tone="warn" title={ui`劳动合同 30 天内到期 · ${expiring.length} 人`}>{expiring.slice(0, 6).map(e => <span key={e.userId} className="mist-row" style={{ gap: 6 }}><TextLink onClick={() => setOpen({ kind: 'person', id: e.userId })}>{e.displayName || e.employeeNo}</TextLink><span className={e.contractEnd! < today ? 'mist-tone-bad' : 'mist-note'}>{e.contractEnd}</span></span>)}</Banner>}
     <section className="mist-section">{part === 'org' ? <>
