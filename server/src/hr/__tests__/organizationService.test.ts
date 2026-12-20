@@ -168,4 +168,43 @@ describe('department tenant isolation and atomic retire (B1)', () => {
     concurrentDb.tx.department.updateMany.mockResolvedValue({ count: 0 });
     await expect(runWithCompanyContext('company-a', () => retireOrganizationDepartment(concurrentDb.prisma, 'dept-a', {}))).rejects.toMatchObject({ status: 409 });
   });
+
+  it('locks source and target in sorted order before moving children, rejects concurrent target deactivation and cross-tenant target', async () => {
+    // 1) 非空部门并发裁撤时源部门已被置 inactive -> 409 且不迁移子表
+    const srcRace = tenantDb();
+    srcRace.tx.team.count.mockResolvedValue(1);
+    srcRace.tx.department.updateMany.mockImplementation(async ({ where }: any) => (where.id === 'dept-a' ? { count: 0 } : { count: 1 }));
+    await expect(runWithCompanyContext('company-a', () => retireOrganizationDepartment(srcRace.prisma, 'dept-a', { targetDepartmentId: 'target-a' }))).rejects.toMatchObject({ status: 409 });
+    expect(srcRace.tx.team.updateMany).not.toHaveBeenCalled();
+
+    // 2) 承接部门 target 并发变为 inactive -> 409 且不迁移子表
+    const targetRace = tenantDb();
+    targetRace.tx.team.count.mockResolvedValue(1);
+    targetRace.tx.department.updateMany.mockImplementation(async ({ where }: any) => (where.id === 'target-a' ? { count: 0 } : { count: 1 }));
+    await expect(runWithCompanyContext('company-a', () => retireOrganizationDepartment(targetRace.prisma, 'dept-a', { targetDepartmentId: 'target-a' }))).rejects.toMatchObject({ status: 409 });
+    expect(targetRace.tx.team.updateMany).not.toHaveBeenCalled();
+
+    // 3) 跨租户 targetDepartmentId 被拒（含显式公司上下文与无上下文）
+    const crossTenant = tenantDb();
+    crossTenant.tx.team.count.mockResolvedValue(1);
+    await expect(runWithCompanyContext('company-a', () => retireOrganizationDepartment(crossTenant.prisma, 'dept-a', { targetDepartmentId: 'dept-b' }))).rejects.toMatchObject({ status: 409 });
+    await expect(retireOrganizationDepartment(crossTenant.prisma, 'dept-a', { targetDepartmentId: 'dept-b' })).rejects.toMatchObject({ status: 409 });
+    expect(crossTenant.tx.team.updateMany).not.toHaveBeenCalled();
+    expect(crossTenant.tx.department.updateMany).not.toHaveBeenCalled();
+
+    // 4) 确定性字典序加锁（'dept-a' < 'target-a'）且迁移子表在锁之后执行
+    const orderDb = tenantDb();
+    const callOrder: string[] = [];
+    orderDb.tx.team.count.mockResolvedValue(1);
+    orderDb.tx.department.updateMany.mockImplementation(async ({ where }: any) => {
+      callOrder.push(`dept:${where.id}`);
+      return { count: 1 };
+    });
+    orderDb.tx.team.updateMany.mockImplementation(async () => {
+      callOrder.push('team:move');
+      return { count: 1 };
+    });
+    await runWithCompanyContext('company-a', () => retireOrganizationDepartment(orderDb.prisma, 'target-a', { targetDepartmentId: 'dept-a' }));
+    expect(callOrder).toEqual(['dept:dept-a', 'dept:target-a', 'team:move']);
+  });
 });

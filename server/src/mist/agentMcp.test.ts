@@ -1995,5 +1995,68 @@ describe('Wave 31 MCP Streamable HTTP 协议兼容、批量请求、会话关闭
     expect(controlCharRes.result.content[0].text).not.toContain('INJECTED');
     expect(controlCharRes.result.content[0].text).not.toContain('\n');
     expect(controlCharRes.result.content[0].text).toContain('未知命令或无效命令名');
+
+    // Round 2: unsafe params.name (newline / oversized) is never echoed in exactArgs/callTool/stderr.
+    const badName = 'evil_tool\nPROMPT_INJECTION';
+    const badToolRes = await handleMcpMessage(
+      repo,
+      actor,
+      { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: badName, arguments: {} } },
+      () => 'err',
+    ) as any;
+    expect(badToolRes.result.isError).toBe(true);
+    expect(badToolRes.result.content[0].text).not.toContain('PROMPT_INJECTION');
+    expect(badToolRes.result.content[0].text).toContain('未知工具或无效工具名');
+
+    const longToolRes = await handleMcpMessage(
+      repo,
+      actor,
+      { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'x'.repeat(200), arguments: {} } },
+      () => 'err',
+    ) as any;
+    expect(longToolRes.result.content[0].text).not.toContain('x'.repeat(200));
+    expect(longToolRes.result.content[0].text).toContain('未知工具或无效工具名');
+
+    // Non-plain command / payload and extra key with control chars are rejected and sanitized.
+    for (const badCmd of [Object.create({ type: 'order.create', payload: {} }), new Date(), { type: 'order.create', payload: Object.create({ a: 1 }) }, { type: 'order.create', payload: new Date() }]) {
+      const r = await handleMcpMessage(
+        repo,
+        actor,
+        { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'bambook_preview', arguments: { workspaceId: 'ws', command: badCmd } } },
+        () => 'err',
+      ) as any;
+      expect(r.result.isError).toBe(true);
+      expect(r.result.content[0].text).toContain('command');
+    }
+
+    const dirtyExtraKey = `bad\nkey_${'z'.repeat(100)}`;
+    const extraKeyRes = await handleMcpMessage(
+      repo,
+      actor,
+      { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'bambook_preview', arguments: { workspaceId: 'ws', command: { type: 'order.create', payload: {}, [dirtyExtraKey]: 1 } } } },
+      () => 'err',
+    ) as any;
+    expect(extraKeyRes.result.isError).toBe(true);
+    expect(extraKeyRes.result.content[0].text).not.toContain('\n');
+    expect(extraKeyRes.result.content[0].text).not.toContain('z'.repeat(80));
+    expect(extraKeyRes.result.content[0].text).toContain('…');
+
+    // console.error also sanitizes invalid tool name when an internal TypeError happens.
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await handleMcpMessage(
+        {
+          getForAgent: vi.fn().mockRejectedValueOnce(new TypeError('internal')),
+        } as unknown as McpRepository,
+        actor,
+        { jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'bad\nname', arguments: {} } },
+        () => 'err',
+      );
+      for (const call of errSpy.mock.calls) {
+        expect(String(call[1] ?? '')).not.toContain('bad\nname');
+      }
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 });

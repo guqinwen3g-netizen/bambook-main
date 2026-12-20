@@ -65,8 +65,53 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 export function exactBody(body: unknown, allowed: string[]) {
-  if (!isPlainObject(body) || Object.keys(body).some(key => !allowed.includes(key))) fail('INVALID_INPUT', '请求字段无效；身份只能来自登录会话', 400);
+  if (!isPlainObject(body) || Object.keys(body).some(key => key === '__proto__' || key === 'constructor' || key === 'prototype' || !allowed.includes(key))) fail('INVALID_INPUT', '请求字段无效；身份只能来自登录会话', 400);
   return body as Record<string, any>;
+}
+export function createSlidingWindowRateLimiter(opts: { maxPerWindow: number; windowMs: number; maxTrackedKeys: number; code: string; message: string }) {
+  const windowMap = new Map<string, number[]>();
+  const maxKeys = Math.max(1, Math.floor(opts.maxTrackedKeys));
+  return {
+    trackedKeys: () => windowMap.size,
+    check(userId: string, weight = 1) {
+      if (!(opts.windowMs > 0) || !(opts.maxPerWindow > 0) || !Number.isFinite(opts.maxPerWindow)) return;
+      const key = userId || 'anonymous';
+      const cost = Math.max(1, Math.floor(Number.isFinite(weight) ? weight : 1));
+      const now = Date.now();
+      const recent = (windowMap.get(key) ?? []).filter(ts => now - ts < opts.windowMs);
+      if (recent.length + cost > opts.maxPerWindow) {
+        if (recent.length > 0) {
+          windowMap.delete(key);
+          windowMap.set(key, recent);
+        } else {
+          windowMap.delete(key);
+        }
+        const needToFree = recent.length + cost - opts.maxPerWindow;
+        const evictIdx = Math.min(Math.max(0, recent.length - 1), Math.max(0, needToFree - 1));
+        const oldest = recent[evictIdx] ?? now;
+        const retryAfterSeconds = Math.max(1, Math.ceil((oldest + opts.windowMs - now) / 1000));
+        const error = new MistApiError(opts.code, opts.message, 429) as MistApiError & { retryAfterSeconds?: number };
+        error.retryAfterSeconds = retryAfterSeconds;
+        throw error;
+      }
+      for (let i = 0; i < cost; i++) recent.push(now);
+      windowMap.delete(key);
+      windowMap.set(key, recent);
+      if (windowMap.size > maxKeys) {
+        for (const [k, list] of windowMap) {
+          if (k === key) continue;
+          if (list.length === 0 || now - list[list.length - 1] >= opts.windowMs) {
+            windowMap.delete(k);
+          }
+        }
+        for (const k of windowMap.keys()) {
+          if (windowMap.size <= maxKeys) break;
+          if (k === key) continue;
+          windowMap.delete(k);
+        }
+      }
+    },
+  };
 }
 const KNOWN_SAFE_PROVIDER_TEST_MESSAGES = new Set([
   '模型服务认证失败，请检查密钥配置',
@@ -549,41 +594,14 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     platformTaskStream.abort(`${workspaceId}:${taskId}`, reason);
   };
   const createBoundedUserRateLimiter = (maxPerWindow: number, code: string, message: string) => {
-    const windowMap = new Map<string, number[]>();
-    return (userId: string, weight = 1) => {
-      if (!(RATE_WINDOW_MS > 0) || !(maxPerWindow > 0) || !Number.isFinite(maxPerWindow)) return;
-      const key = userId || 'anonymous';
-      const cost = Math.max(1, Math.floor(Number.isFinite(weight) ? weight : 1));
-      const now = Date.now();
-      const recent = (windowMap.get(key) ?? []).filter(ts => now - ts < RATE_WINDOW_MS);
-      if (recent.length + cost > maxPerWindow) {
-        windowMap.delete(key);
-        windowMap.set(key, recent);
-        const needToFree = recent.length + cost - maxPerWindow;
-        const evictIdx = Math.min(Math.max(0, recent.length - 1), Math.max(0, needToFree - 1));
-        const oldest = recent[evictIdx] ?? now;
-        const retryAfterSeconds = Math.max(1, Math.ceil((oldest + RATE_WINDOW_MS - now) / 1000));
-        const error = new MistApiError(code, message, 429) as MistApiError & { retryAfterSeconds?: number };
-        error.retryAfterSeconds = retryAfterSeconds;
-        throw error;
-      }
-      for (let i = 0; i < cost; i++) recent.push(now);
-      windowMap.delete(key);
-      windowMap.set(key, recent);
-      if (windowMap.size > MAX_TRACKED_KEYS) {
-        for (const [k, list] of windowMap) {
-          if (k === key) continue;
-          if (list.length === 0 || now - list[list.length - 1] >= RATE_WINDOW_MS) {
-            windowMap.delete(k);
-          }
-        }
-        for (const k of windowMap.keys()) {
-          if (windowMap.size <= MAX_TRACKED_KEYS) break;
-          if (k === key) continue;
-          windowMap.delete(k);
-        }
-      }
-    };
+    const limiter = createSlidingWindowRateLimiter({
+      maxPerWindow,
+      windowMs: RATE_WINDOW_MS,
+      maxTrackedKeys: MAX_TRACKED_KEYS,
+      code,
+      message,
+    });
+    return (userId: string, weight = 1) => limiter.check(userId, weight);
   };
   const checkAssistantRateLimit = createBoundedUserRateLimiter(
     options.rateLimits?.assistantMaxPerMin ?? 20,
