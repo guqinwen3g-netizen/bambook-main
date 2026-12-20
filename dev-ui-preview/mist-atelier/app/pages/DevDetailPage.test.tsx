@@ -819,20 +819,195 @@ describe('W144 DevDetailPage expectedRevision locking',()=>{
     );
   });
 
-  it('locks roundEdit, product, revise, minor and qcDecide dialog open revisions and covers inline notice & sync',async()=>{
-    bridge.current.state.versions[0]={...bridge.current.state.versions[0],qc:{result:'reject',reviewer:'评审 A',reviewedAt:'2026-10-12T01:00:00Z',report:'QC-va',opinion:'袖长超差'}};
+  it('locks roundEdit, product, revise, minor, qcDecide, notice and sync open revisions',async()=>{
+    bridge.current.state.devs=[{...record,values:{...record.values,domain:'garment'}}];
+    bridge.current.state.settings={...bridge.current.state.settings,companyProfile:{legalName:'测试公司'}};
+    bridge.current.state.market={suppliers:[{id:'sup-a',name:'工厂 va',type:'成衣加工',capabilities:'缝制',status:'active'}]};
     bridge.current.state.rounds=[{id:'round-1',devId:'dev-a',number:1,label:'第 1 轮',requirements:'原要求',targetDate:'2026-10-30',versionIds:['va'],referenceVersionIds:[],fileIds:[],createdAt:'2026-10-12T00:00:00Z',createdBy:'业务员'}];
+    bridge.current.state.versions[0]={...bridge.current.state.versions[0],returnedAt:null,roundId:'round-1',roundNumber:1,task:{commonRequirements:'旧要求',extraRequirements:'',sampleForm:'成衣',sampleQuantity:1,sampleUnit:'件',dueDate:'2026-10-30',syncedAt:'2026-10-12T00:00:00Z',syncedBy:'业务员'},qc:{result:'conditional',reviewer:'评审 A',reviewedAt:'2026-10-12T01:00:00Z',report:'QC-va',opinion:'可转'}};
     bridge.current.workspace={id:'ws-dev',revision:5};
     await mount('va');
-    await click('放弃本版');
+
+    // 1) roundEdit
+    await click('修改共同要求');
+    bridge.current.workspace={id:'ws-dev',revision:7};
+    await redraw('va');
+    await fill('本轮共同要求','新要求');
+    bridge.current.run.mockResolvedValueOnce({requestId:'re',revision:8,result:{devId:'dev-a'}});
+    await click('保存共同要求');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      {type:'development.round.updateRequirements',payload:{devId:'dev-a',roundId:'round-1',requirements:'新要求'}},
+      {expectedRevision:5},
+    );
+
+    // 2) sync (uses liveRevision = max(workspace=7, receipt=8) = 8)
+    bridge.current.run.mockResolvedValueOnce({requestId:'sy',revision:9,result:{devId:'dev-a'}});
+    await click('同步 R1-A-1');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      {type:'development.version.syncRequirements',payload:{devId:'dev-a',versionId:'va'}},
+      {expectedRevision:8},
+    );
+
+    // Restore returnedAt for notice / product / minor / revise checks
+    bridge.current.state.versions[0]={...bridge.current.state.versions[0],returnedAt:'2026-10-12T00:00:00Z'};
+    await redraw('va');
+
+    // 3) notice.generate (uses liveRevision = 9)
+    bridge.current.run.mockResolvedValueOnce({requestId:'nt',revision:10,result:{devId:'dev-a'}});
+    await click('生成通知单');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      {type:'development.notice.generate',payload:{devId:'dev-a',versionId:'va'}},
+      {expectedRevision:9},
+    );
+
+    // 4) product conversion (captures 10, advances workspace to 12 before submit)
+    await click('转为产品档案');
     bridge.current.workspace={id:'ws-dev',revision:12};
     await redraw('va');
+    await fill('产品名称','测试款');
+    await fill('公司产品编码','SKU-10');
+    bridge.current.run.mockResolvedValueOnce({requestId:'pd',revision:13,result:{productId:'p-1'}});
+    await click('建立产品档案');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({type:'market.product.fromVersion',payload:expect.objectContaining({versionId:'va',sku:'SKU-10'})}),
+      {expectedRevision:10},
+    );
+
+    // 5) minor (captures 13, advances workspace to 15 before submit)
+    await act(async()=>document.querySelector<HTMLButtonElement>('button[aria-label="更多"]')!.click());
+    await click('记录小调整');
+    bridge.current.workspace={id:'ws-dev',revision:15};
+    await redraw('va');
+    await fill('改了什么','领口微调');
+    bridge.current.run.mockResolvedValueOnce({requestId:'mn',revision:16,result:{devId:'dev-a'}});
+    await click('生成小版本');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      {type:'development.version.recordMinor',payload:{devId:'dev-a',versionId:'va',change:'领口微调'}},
+      {expectedRevision:13},
+    );
+
+    // 6) revise (captures 16, advances workspace to 18 before submit)
+    await act(async()=>document.querySelector<HTMLButtonElement>('button[aria-label="更多"]')!.click());
+    await click('基于本版发起修改');
+    bridge.current.workspace={id:'ws-dev',revision:18};
+    await redraw('va');
+    await fill('本次修改要求','重新打样');
+    bridge.current.run.mockResolvedValueOnce({requestId:'rv',revision:19,result:{devId:'dev-a'}});
+    await click('建立新版本');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      {type:'development.revise',payload:{devId:'dev-a',versionId:'va',note:'重新打样'}},
+      {expectedRevision:16},
+    );
+
+    // 7) qcDecide (reject version, captures 19, advances workspace to 21)
+    bridge.current.state.versions[0]={...bridge.current.state.versions[0],qc:{result:'reject',reviewer:'评审 A',reviewedAt:'2026-10-12T01:00:00Z',report:'QC-va',opinion:'袖长超差'}};
+    await redraw('va');
+    await click('放弃本版');
+    bridge.current.workspace={id:'ws-dev',revision:21};
+    await redraw('va');
     await fill('放弃原因','工艺不足');
-    bridge.current.run.mockResolvedValueOnce({requestId:'dec',revision:13,result:{devId:'dev-a'}});
+    bridge.current.run.mockResolvedValueOnce({requestId:'dec',revision:22,result:{devId:'dev-a'}});
     await click('确认放弃本版');
     expect(bridge.current.run).toHaveBeenLastCalledWith(
       expect.objectContaining({type:'development.qc.decide',payload:expect.objectContaining({decision:'abandon'})}),
-      {expectedRevision:5},
+      {expectedRevision:19},
+    );
+  });
+
+  it('locks stage handover on form open, preserves on 409 retry, clears lock on cancel/reopen and on recoverWrite',async()=>{
+    bridge.current.state.versions[0]={...bridge.current.state.versions[0],sample:'',returnedAt:null,qc:null,stages:[{factoryId:'weaver',process:'织造',factory:'吴江织造'},{factoryId:'sup-a',process:'染整',factory:'工厂 va'}]};
+    bridge.current.workspace={id:'ws-dev',revision:3};
+    const setInput=async(name:string,value:string)=>{const el=host.querySelector(`[aria-label="${name}"]`) as HTMLInputElement|HTMLTextAreaElement;await act(async()=>{Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value')!.set!.call(el,value);el.dispatchEvent(new Event('input',{bubbles:true}));});};
+    await mount('va');
+
+    // Open handover form at revision 3, then background advances to 7
+    await click('登记 吴江织造 交接');
+    bridge.current.workspace={id:'ws-dev',revision:7};
+    await redraw('va');
+    await setInput('交接数量','2');
+    await setInput('交接依据','坯样寄出');
+
+    // First submit fails with 409 -> still sends captured 3, retry also sends 3
+    bridge.current.run.mockRejectedValueOnce(new Error('409 conflict'));
+    await click('保存交接');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({type:'development.stage.handover'}),
+      {expectedRevision:3},
+    );
+    bridge.current.run.mockRejectedValueOnce(new Error('409 again'));
+    await click('保存交接');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({type:'development.stage.handover'}),
+      {expectedRevision:3},
+    );
+
+    // Cancel clears the deadlocked revision; reopening captures live revision 7
+    await click('取消');
+    await click('登记 吴江织造 交接');
+    await setInput('交接数量','2.5');
+    await setInput('交接依据','核对后重寄');
+    bridge.current.run.mockResolvedValueOnce({requestId:'ho-ok',revision:8,result:{devId:'dev-a'}});
+    await click('保存交接');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({type:'development.stage.handover',payload:expect.objectContaining({quantity:2.5})}),
+      {expectedRevision:7},
+    );
+
+    // recoverWrite on a pending handover clears handover lock and advances receipt revision
+    await click('登记 吴江织造 交接');
+    bridge.current.pending={kind:'command',expectedRevision:8,command:{type:'development.stage.handover',payload:{devId:'dev-a',versionId:'va'}}};
+    bridge.current.recover=vi.fn(async()=>{bridge.current.pending=null;return{requestId:'ho-rec',revision:9,result:{devId:'dev-a'}};});
+    bridge.current.workspace={id:'ws-dev',revision:8};
+    await redraw('va');
+    await click('核对原操作结果');
+    await setInput('交接数量','3');
+    await setInput('交接依据','恢复后再登记');
+    bridge.current.run.mockResolvedValueOnce({requestId:'ho-next',revision:10,result:{devId:'dev-a'}});
+    await click('保存交接');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({type:'development.stage.handover',payload:expect.objectContaining({quantity:3})}),
+      {expectedRevision:9},
+    );
+  });
+
+  it('keeps confirmRevisionRef monotonic when saveConfirmationDraft receives an older or missing receipt during external advance',async()=>{
+    bridge.current.workspace={id:'ws-dev',revision:2};
+    await mount('va');
+    await fill('实际确认人','张总');
+
+    // Case 1: in-flight draft save gets older receipt revision 4 while workspace advanced to 10 and user keeps editing
+    let resolveOlder!: (v:any)=>void;
+    bridge.current.run.mockImplementationOnce(()=>new Promise(r=>{resolveOlder=r;}));
+    await click('存为草稿');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({type:'development.saveConfirmationDraft'}),
+      {expectedRevision:2},
+    );
+    bridge.current.workspace={id:'ws-dev',revision:10};
+    await redraw('va');
+    await fill('确认依据','飞行期补充依据');
+    await act(async()=>{resolveOlder({requestId:'d-old',revision:4,result:{devId:'dev-a'}});});
+
+    // Next save must use 10 (never regress to older receipt revision 4)
+    let resolveMissing!: (v:any)=>void;
+    bridge.current.run.mockImplementationOnce(()=>new Promise(r=>{resolveMissing=r;}));
+    await click('存为草稿');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({type:'development.saveConfirmationDraft'}),
+      {expectedRevision:10},
+    );
+
+    // Case 2: in-flight draft save gets receipt WITHOUT revision while workspace advanced to 12 and user keeps editing
+    bridge.current.workspace={id:'ws-dev',revision:12};
+    await redraw('va');
+    await fill('所属组织','飞行期补充组织');
+    await act(async()=>{resolveMissing({requestId:'d-missing',result:{devId:'dev-a'}});});
+
+    bridge.current.run.mockResolvedValueOnce({requestId:'d-final',revision:13,result:{devId:'dev-a'}});
+    await click('存为草稿');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({type:'development.saveConfirmationDraft'}),
+      {expectedRevision:12},
     );
   });
 });

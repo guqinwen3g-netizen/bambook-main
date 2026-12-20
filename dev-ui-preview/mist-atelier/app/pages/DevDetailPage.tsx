@@ -112,15 +112,18 @@ export function DevDetailPage(){
   const workspaceScopeKey=JSON.stringify([qcSession?.sessionKey||'',qcSession?.user?.id||'',qcSession?.user?.companyId||'',workspace?.id||'']);
   const scopeKey=JSON.stringify([workspaceScopeKey,dev?.id||'',version?.id||'']);
   const workspaceRevision=validRevision(workspace?.revision);
+  const workspaceRevisionRef=React.useRef(workspaceRevision);
+  workspaceRevisionRef.current=workspaceRevision;
   const fabricRequirements=version?.fabricRequirements||dev?.values.fabricRequirements;
   const reportUploadScope=React.useRef<string|null>(null);
   const live=React.useRef(true),busyRef=React.useRef(false);
   const scopeEpochRef=React.useRef(0),activeScopeRef=React.useRef(scopeKey),activeWorkspaceScopeRef=React.useRef(workspaceScopeKey);
   const lastReceiptRevisionRef=React.useRef<number|undefined>(undefined),consumedRevisionRef=React.useRef<number|undefined>(undefined);
-  const dialogRevisionRef=React.useRef<number|undefined>(undefined),roundEditRevisionRef=React.useRef<number|undefined>(undefined),handoverRevisionRef=React.useRef<number|undefined>(undefined),confirmRevisionRef=React.useRef<number|undefined>(undefined);
+  const dialogRevisionRef=React.useRef<number|undefined>(undefined),roundEditRevisionRef=React.useRef<number|undefined>(undefined),handoverRevisionRef=React.useRef<number|undefined>(undefined),handoverOpenedRef=React.useRef(false),confirmRevisionRef=React.useRef<number|undefined>(undefined);
   const computeLiveRevision=()=>{
+    const fromWorkspace=workspaceRevisionRef.current;
     const fromReceipt=lastReceiptRevisionRef.current;
-    const candidate=workspaceRevision!==undefined&&fromReceipt!==undefined?Math.max(workspaceRevision,fromReceipt):(fromReceipt??workspaceRevision);
+    const candidate=fromWorkspace!==undefined&&fromReceipt!==undefined?Math.max(fromWorkspace,fromReceipt):(fromReceipt??fromWorkspace);
     const consumed=consumedRevisionRef.current;
     if(candidate!==undefined&&consumed!==undefined&&candidate<=consumed)return undefined;
     return candidate;
@@ -136,13 +139,14 @@ export function DevDetailPage(){
     activeScopeRef.current=scopeKey;
     dialogRevisionRef.current=undefined;
     roundEditRevisionRef.current=undefined;
+    handoverOpenedRef.current=false;
     handoverRevisionRef.current=undefined;
     confirmRevisionRef.current=computeLiveRevision();
     scopeResetPending=true;
   }
   const liveRevision=computeLiveRevision;
   const noteReceiptRevision=(result:unknown,usedRevision:number|undefined)=>{
-    if(usedRevision===undefined&&workspaceRevision===undefined)return;
+    if(usedRevision===undefined&&workspaceRevisionRef.current===undefined)return;
     const rev=validRevision((result as {revision?:unknown}|null)?.revision);
     if(rev!==undefined){
       lastReceiptRevisionRef.current=lastReceiptRevisionRef.current===undefined?rev:Math.max(lastReceiptRevisionRef.current,rev);
@@ -258,7 +262,7 @@ export function DevDetailPage(){
       }else receipt=await runWithRevision({type:'development.update',payload:{devId:dev.id,patch:{goal:edit.goal,due:edit.due,factories:edit.factories.split(/[、,，\n]/).map(value=>value.trim()).filter(Boolean)}}},usedRevision);
       if(kind!=='revise'&&kind!=='minor'&&isSameScope())noteReceiptRevision(receipt,usedRevision);
       if((kind==='draft'||kind==='confirm')&&isSameScope()&&version&&submittedConfirmSnapshot!==null){
-        confirmRevisionRef.current=usedRevision===undefined&&workspaceRevision===undefined?undefined:validRevision(receipt?.revision);
+        confirmRevisionRef.current=usedRevision===undefined&&workspaceRevisionRef.current===undefined?undefined:liveRevision();
         setConfirmBaseline({versionId:version.id,snapshot:submittedConfirmSnapshot});
         unsaved.restore();
       }
@@ -275,7 +279,8 @@ export function DevDetailPage(){
     busyRef.current=true;setBusy(true);
     try{
       const receipt=await recover();if(!receipt||!live.current)return;
-      if(isSameScope()&&validRevision(receipt.revision)!==undefined)noteReceiptRevision(receipt,undefined);
+      const expected=validRevision(original.expectedRevision);
+      if(isSameScope())noteReceiptRevision(receipt,expected);
       let feedback='';
       if(original.kind==='upload'){
         const id=receipt.result.fileId||receipt.result.id;
@@ -284,8 +289,12 @@ export function DevDetailPage(){
         reportUploadScope.current=null;
       }else if(isSameScope()){
         closeDialog();
+        if(original.command?.type==='development.stage.handover'){
+          handoverOpenedRef.current=false;
+          handoverRevisionRef.current=undefined;
+        }
         if((original.command?.type==='development.confirm'||original.command?.type==='development.saveConfirmationDraft')&&version){
-          confirmRevisionRef.current=workspaceRevision===undefined?undefined:validRevision(receipt.revision);
+          confirmRevisionRef.current=expected===undefined&&workspaceRevisionRef.current===undefined?undefined:liveRevision();
           setConfirmBaseline({versionId:version.id,snapshot:currentConfirmSnapshotRef.current});
           unsaved.restore();
         }
@@ -332,14 +341,16 @@ export function DevDetailPage(){
     try{const receipt=await runWithRevision({type:'development.version.syncRequirements',payload:{devId:dev.id,versionId:target.id}},usedRevision);if(isSameScope()){noteReceiptRevision(receipt,usedRevision);toast(`${target.label} 已同步共同要求`);}}
     catch(cause){if(isSameScope())toast(cause instanceof Error?cause.message:`${target.label} 尚未同步`);}finally{if(scopeEpochRef.current===epoch){busyRef.current=false;if(live.current)setBusy(false);}}
   };
+  const openHandover=()=>{handoverOpenedRef.current=true;handoverRevisionRef.current=liveRevision();};
+  const closeHandover=()=>{handoverOpenedRef.current=false;handoverRevisionRef.current=undefined;};
   const recordHandover=async(input:{stageIndex:number;quantity:number;unit:string;date:string;note:string})=>{
     if(!dev||!version||busyRef.current)return;
     const epoch=scopeEpochRef.current,originalScope=activeScopeRef.current;
-    if(handoverRevisionRef.current===undefined)handoverRevisionRef.current=liveRevision();
+    if(!handoverOpenedRef.current){handoverOpenedRef.current=true;handoverRevisionRef.current=liveRevision();}
     const usedRevision=handoverRevisionRef.current;
     const isSameScope=()=>live.current&&scopeEpochRef.current===epoch&&activeScopeRef.current===originalScope;
     busyRef.current=true;setBusy(true);setFailure('');
-    try{const receipt=await runWithRevision({type:'development.stage.handover',payload:{devId:dev.id,versionId:version.id,...input}},usedRevision);if(isSameScope()){handoverRevisionRef.current=undefined;noteReceiptRevision(receipt,usedRevision);toast('前道交接已登记');}}
+    try{const receipt=await runWithRevision({type:'development.stage.handover',payload:{devId:dev.id,versionId:version.id,...input}},usedRevision);if(isSameScope()){closeHandover();noteReceiptRevision(receipt,usedRevision);toast('前道交接已登记');}}
     catch(cause){
       // Re-throw so DevStageChainCard keeps its form open and displays the inline error notice.
       if(isSameScope())setFailure(cause instanceof Error?cause.message:'交接尚未保存');
@@ -434,7 +445,7 @@ export function DevDetailPage(){
           <div className="mist-vers" role="group" aria-label={uiText("版本")}>{versions.map(item=><button key={item.id} type="button" aria-pressed={version?.id===item.id} disabled={busy} onClick={()=>chooseVersion(item.id)}>{uiText(item.label)}{(flag=>flag&&<> <Pill tone={flag.tone}>{uiText(flag.label)}</Pill></>)(versionQcFlag(item))}</button>)}</div>
           {state&&version&&(source=><div className="mist-row" data-selection={version.label} style={{padding:'10px 22px 0',gap:8,flexWrap:'wrap',fontSize:12.5}}><span className="mist-muted">{uiText("正在查看")}</span><span>{uiText(source.roundLabel)} · {uiText(source.factory)} · <Mono>{uiText(version.label)}</Mono></span><span className="mist-spacer" /><TextLink onClick={()=>locateInTimeline(version.label)}>{uiText("在时间线中定位")}</TextLink></div>)(versionSource(state,dev,version))}
           <KeyValue items={[{label:'工厂',value:version?.factory||uiText('待安排')},{label:'样品',value:version?(()=>{const unit=uiUnit(fabricDomain?version.sampleUnit||dev.values.sampleUnit||'单位待登记':(!version.returnedAt&&version.task?.sampleUnit)||'件');return `${version.sample||uiText('未登记')} · ${unit?`${version.sampleQuantity} ${unit}`:version.sampleQuantity}`;})():uiText('未建立版本')},...(fabricDomain?[{label:'实物形态',value:uiText(version?.sampleForm||dev.values.sampleForm||'待登记')}]:[{label:'尺码',value:version?.size||dev.values.sizeBase}]),{label:'面料',value:version?.fabric||dev.fabric}]} />
-          {version&&<DevStageChainCard version={version} today={localConfirmationTime().slice(0,10)} canWrite={canWrite&&!factoryWorkBlocker} busy={busy} onHandover={recordHandover}/>}
+          {version&&<DevStageChainCard version={version} today={localConfirmationTime().slice(0,10)} canWrite={canWrite&&!factoryWorkBlocker} busy={busy} onHandover={recordHandover} onHandoverOpen={openHandover} onHandoverClose={closeHandover}/>}
           {canWrite&&<CardFooter><span className="mist-spacer" /><Button size="sm" disabled={!version||busy||!!sampleBlocker} title={uiText(sampleBlocker)} icon={PackageCheck} data-ai-guide="dev-detail.sample" data-ai-guide-label={uiText("登记返样")} onClick={openSample}>{uiText("登记返样")}</Button></CardFooter>}
           {version?.minor&&<div className="mist-section" data-minor={version.label}><Banner variant="status" tone="neutral" title={ui`小版本 · 沿用 ${parentVersion?.label||uiText('大版本')} 实物与 QC 结论`}>{uiText("本次调整：")}{version.minor.change}{uiText("。需求方确认须对 ")}{uiText(version.label)}{uiText(" 单独记录，不继承 ")}{parentVersion?.label||uiText('大版本')}{uiText(" 的确认。")}</Banner></div>}
           {!!childMinors.length&&<p className="mist-note" style={{padding:'0 22px 12px'}}>{uiText("本版小调整：")}{childMinors.map(item=>`${item.label}（${item.minor!.change}）`).join('；')}</p>}

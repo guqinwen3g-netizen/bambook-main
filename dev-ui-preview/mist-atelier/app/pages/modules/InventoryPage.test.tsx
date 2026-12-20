@@ -12,7 +12,7 @@ import {Nav} from '../../nav';
 import * as clock from '../../runtime/businessClock';
 const store=vi.hoisted(()=>({state:null as MistState|null,workspace:null as any,loading:false,error:'',saving:false,pending:null,run:vi.fn(),refresh:vi.fn(),uploadFile:vi.fn(),downloadFile:vi.fn()}));
 const session=vi.hoisted(()=>({denied:new Set<string>()}));
-vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
+vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store,useOptionalMistWorkspace:()=>store}));
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:'biz',displayName:'经办人'},sessionKey:'s',hasPermission:(p:string)=>!session.denied.has(p),canAccessView:()=>true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 vi.mock('../../../../../services/apiService',()=>({apiService:{}}));
 import {exactProductMinor,InventoryPage} from './InventoryPage';
@@ -1102,5 +1102,90 @@ it('W139: captures opened expectedRevision for transfer, transfer.receive, shipm
   await click(getByRole(legUlDlg, 'button', { name: '确认解除' }));
   expect(store.run).toHaveBeenLastCalledWith(
     { type: 'fulfillment.inventory.shipment.unlink', payload: { issueId: 'mv-ul', reason: '旧mock兼容' } },
+  );
+});
+
+it('W144: passes opened revision into repairRecordSpec, repairDispatchSpec, repairReturnSpec and repairHandbackSpec from InventoryPage (including 0 boundary)', async () => {
+  const s = store.state!;
+  s.customers.push({ id: 'c', name: '客户甲' } as any);
+  s.market.suppliers.push({ id: 'sup-ext', name: '外修厂', status: 'active' } as any);
+  s.fulfillment.warehouses.push({ id: 'wh-ext', code: 'WH-EXT', name: '外修仓', address: '苏州', active: true, supplierId: 'sup-ext' });
+  s.platform.claims.push({ id: 'cl-rep', code: 'CL-REP', orderId: 'og', invoiceId: 'inv-1', state: 'Processing', fileIds: [], dispositions: [{ id: 'dp-rep', kind: 'Repair', state: 'Executed', returnDisposition: 'Repair', quantity: 2, unit: '件', fileIds: [] }] } as any);
+  const goods: any = { id: 'cg-rep', claimId: 'cl-rep', dispositionId: 'dp-rep', destination: 'Repair', quantity: 2, receivedQuantity: 2, unit: '件', state: 'Received', source: { customerId: 'c', orderId: 'og', lineId: 'lg', style: 'TR-1', name: '风衣', quantity: 2, unit: '件' }, events: [], repairs: [], repairDispatches: [] };
+  s.platform.claimGoods.push(goods);
+  s.fulfillment.stock.push(stock('stk-rep', { sourceKind: 'claimReturn', claimId: 'cl-rep', dispositionId: 'dp-rep', goodsId: 'cg-rep', purchaseId: undefined, receiptId: undefined, name: '退回风衣', unit: '件', quantity: 2, available: 0, onHand: 2, locked: 2, batchNumber: 'RET-REP', owner: '客户货权' }));
+  s.fulfillment.receivedRecords.push({ id: 'rec-rep', goodsId: 'cg-rep', stockId: 'stk-rep', warehouseId: 'wh', location: 'A-1', batchNumber: 'RET-REP', quantity: 2, unit: '件', ownership: 'Transferred', ownershipDate: '2026-10-13', ownershipEvidence: '协议', receivedAt: '2026-10-13', basis: '签收', fileIds: [], source: { orderId: 'og', lineId: 'lg', shipmentId: 'sh-1' }, at: '2026-10-13T08:00:00Z', actor: '仓库', actorId: 'w' } as any);
+
+  // 1) repairRecordSpec at revision 0, then background advances to 6 before submit
+  store.workspace = { id: 'ws-inv', revision: 0 };
+  render('stk-rep');
+  await click(getByRole(host, 'button', { name: '登记维修' }));
+  store.workspace = { id: 'ws-inv', revision: 6 };
+  render('stk-rep');
+  choose(getByRole(host, 'combobox', { name: '维修工厂' }) as HTMLSelectElement, 'sup-ext');
+  typeInto(getByRole(host, 'textbox', { name: '维修人员' }) as HTMLInputElement, '张师傅');
+  typeInto(getByRole(host, 'textbox', { name: '维修记录' }) as HTMLTextAreaElement, '修好领口');
+  await click(getByRole(host, 'button', { name: '下一步' }));
+  await click(getByRole(host, 'button', { name: '下一步' }));
+  await click(getByRole(host, 'button', { name: '确认保存' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'fulfillment.claimInventory.repair.record' }),
+    { expectedRevision: 0 },
+  );
+
+  // 2) repairDispatchSpec at revision 6, advance to 9 before submit
+  store.workspace = { id: 'ws-inv', revision: 6 };
+  render('stk-rep');
+  await click(getByRole(host, 'button', { name: '外送维修' }));
+  store.workspace = { id: 'ws-inv', revision: 9 };
+  render('stk-rep');
+  choose(getByRole(host, 'combobox', { name: '外修地点' }) as HTMLSelectElement, 'wh-ext');
+  typeInto(getByRole(host, 'textbox', { name: '外修库位' }) as HTMLInputElement, 'B-1');
+  typeInto(getByRole(host, 'textbox', { name: '接收人' }) as HTMLInputElement, '李工');
+  await click(getByRole(host, 'button', { name: '下一步' }));
+  typeInto(getByRole(host, 'textbox', { name: '交接凭据' }) as HTMLInputElement, 'OUT-9');
+  typeInto(getByRole(host, 'textbox', { name: '送修依据' }) as HTMLTextAreaElement, '外送返修');
+  await click(getByRole(host, 'button', { name: '下一步' }));
+  await click(getByRole(host, 'button', { name: '确认保存' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'fulfillment.claimInventory.repair.dispatch' }),
+    { expectedRevision: 6 },
+  );
+
+  // 3) repairReturnSpec at revision 9, advance to 12 before submit
+  goods.repairDispatches.push({ id: 'trip-rep', receivedEventId: 'rec-rep', stockId: 'stk-rep', batchNumber: 'RET-REP', originWarehouseId: 'wh', originWarehouseName: '松江仓', originLocation: 'A-1', quantity: 2, unit: '件', supplierId: 'sup-ext', supplierName: '外修厂', warehouseId: 'wh-ext', warehouseName: '外修仓', address: '苏州', location: 'B-1', date: '2026-10-13', recipient: '李工', reference: 'OUT-9', basis: '外送', fileIds: [], at: '2026-10-13T08:00:00Z', actor: '仓库', actorId: 'w', movementId: 'mv-out' });
+  store.workspace = { id: 'ws-inv', revision: 9 };
+  render('stk-rep');
+  await click(getByRole(host, 'button', { name: '送修返库' }));
+  store.workspace = { id: 'ws-inv', revision: 12 };
+  render('stk-rep');
+  typeInto(getByRole(host, 'textbox', { name: '收货人' }) as HTMLInputElement, '王仓管');
+  typeInto(getByRole(host, 'textbox', { name: '返库凭据' }) as HTMLInputElement, 'IN-12');
+  await click(getByRole(host, 'button', { name: '下一步' }));
+  typeInto(getByRole(host, 'textbox', { name: '返库依据' }) as HTMLTextAreaElement, '修好返库');
+  await click(getByRole(host, 'button', { name: '下一步' }));
+  await click(getByRole(host, 'button', { name: '确认保存' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'fulfillment.claimInventory.repair.return' }),
+    { expectedRevision: 9 },
+  );
+
+  // 4) repairHandbackSpec at revision 12, advance to 15 before submit
+  goods.repairDispatches[0].returned = { date: '2026-10-14', warehouseId: 'wh', warehouseName: '松江仓', location: 'A-1', recipient: '王仓管', reference: 'IN-12', basis: '返库', fileIds: [], at: '2026-10-14T08:00:00Z', actor: '仓库', actorId: 'w', movementId: 'mv-in' };
+  goods.repairs.push({ id: 'job-rep', receivedEventId: 'rec-rep', externalDispatchId: 'trip-rep', stockId: 'stk-rep', batchNumber: 'RET-REP', quantity: 2, unit: '件', domain: 'garment', warehouseId: 'wh', place: '松江仓', supplierId: 'sup-ext', supplierName: '外修厂', technician: '张师傅', completedAt: '2026-10-14', basis: '已修', fileIds: [], at: '2026-10-14T08:30:00Z', actor: '仓库', actorId: 'w', qc: { id: 'qc-pass', result: 'pass', checkedAt: '2026-10-14', basis: '复检合格', fileIds: [], at: '2026-10-14T09:00:00Z', actor: 'QC', actorId: 'qc' } });
+  store.workspace = { id: 'ws-inv', revision: 12 };
+  render('stk-rep');
+  await click(getByRole(host, 'button', { name: '登记交还' }));
+  store.workspace = { id: 'ws-inv', revision: 15 };
+  render('stk-rep');
+  typeInto(getByRole(host, 'textbox', { name: '客户接收人' }) as HTMLInputElement, '赵经理');
+  typeInto(getByRole(host, 'textbox', { name: '交接凭据' }) as HTMLInputElement, 'HB-15');
+  typeInto(getByRole(host, 'textbox', { name: '交接记录' }) as HTMLTextAreaElement, '交还客户');
+  await click(getByRole(host, 'button', { name: '下一步' }));
+  await click(getByRole(host, 'button', { name: '下一步' }));
+  await click(getByRole(host, 'button', { name: '确认保存' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'fulfillment.claimInventory.repair.handback' }),
+    { expectedRevision: 12 },
   );
 });
