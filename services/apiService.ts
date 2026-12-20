@@ -1,6 +1,6 @@
 import { authenticatedEventStream } from './authenticatedEventStream';
 import { publicEntryApiBase } from './publicEntryApi';
-import { businessNowDate } from '../lib/businessClock';
+import { businessTodayKey } from '../lib/businessClock';
 import { parseShipmentCiSources, parseSourceDocumentSet, type SourceDocumentSetData, type ShipmentCiSources, type ShipmentDocumentSourceBinding } from './documentSourceContracts';
 import type { SavedOrderRow } from '../types';
 import { getAuthState, hasPermission, subscribe } from './authService';
@@ -1525,7 +1525,7 @@ export const apiService = {
     if (params.from) query.set('from', params.from);
     if (params.to) query.set('to', params.to);
     const url = buildApiUrl(`/v1/finance/reports/statement?${query.toString()}`, endpoint);
-    await downloadAuthenticatedBlob(url, `客户对账单_${businessNowDate().toISOString().slice(0, 10)}.xlsx`, {
+    await downloadAuthenticatedBlob(url, `客户对账单_${businessTodayKey()}.xlsx`, {
       headers: this.getAuthHeaders(),
       onError: res => new Error(`客户对账单导出失败：HTTP ${res.status}`),
     });
@@ -1537,7 +1537,7 @@ export const apiService = {
     if (params.from) query.set('from', params.from);
     if (params.to) query.set('to', params.to);
     const url = buildApiUrl(`/v1/finance/reports/supplier-statement?${query.toString()}`, endpoint);
-    await downloadAuthenticatedBlob(url, `供应商对账单_${businessNowDate().toISOString().slice(0, 10)}.xlsx`, {
+    await downloadAuthenticatedBlob(url, `供应商对账单_${businessTodayKey()}.xlsx`, {
       headers: this.getAuthHeaders(),
       onError: res => new Error(`供应商对账单导出失败：HTTP ${res.status}`),
     });
@@ -1548,7 +1548,7 @@ export const apiService = {
     const query = new URLSearchParams({ type, format: 'xlsx' });
     if (asOf) query.set('asOf', asOf);
     const url = buildApiUrl(`/v1/finance/reports/aging?${query.toString()}`, endpoint);
-    await downloadAuthenticatedBlob(url, `账龄分析_${businessNowDate().toISOString().slice(0, 10)}.xlsx`, {
+    await downloadAuthenticatedBlob(url, `账龄分析_${businessTodayKey()}.xlsx`, {
       headers: this.getAuthHeaders(),
       onError: res => new Error(`账龄分析导出失败：HTTP ${res.status}`),
     });
@@ -1992,7 +1992,7 @@ export const apiService = {
     if (params?.dateTo) query.set('dateTo', params.dateTo);
     if (params?.search) query.set('search', params.search);
     const url = buildApiUrl(`/v1/procurement?${query.toString()}`, endpoint);
-    await downloadAuthenticatedBlob(url, `采购台账_${businessNowDate().toISOString().slice(0, 10)}.xlsx`, {
+    await downloadAuthenticatedBlob(url, `采购台账_${businessTodayKey()}.xlsx`, {
       headers: this.getAuthHeaders(),
       onError: res => new Error(`采购台账导出失败：HTTP ${res.status}`),
     });
@@ -2011,7 +2011,7 @@ export const apiService = {
     if (params?.businessLine) query.set('businessLine', params.businessLine);
     if (params?.search) query.set('search', params.search);
     const url = buildApiUrl(`/v2/orders?${query.toString()}`, endpoint);
-    await downloadAuthenticatedBlob(url, `订单台账_${businessNowDate().toISOString().slice(0, 10)}.xlsx`, {
+    await downloadAuthenticatedBlob(url, `订单台账_${businessTodayKey()}.xlsx`, {
       headers: this.getAuthHeaders(),
       onError: res => new Error(`订单台账导出失败：HTTP ${res.status}`),
     });
@@ -2026,7 +2026,7 @@ export const apiService = {
     if (params?.quotationId) query.set('quotationId', params.quotationId);
     if (params?.search) query.set('search', params.search);
     const url = buildApiUrl(`/v1/bom?${query.toString()}`, endpoint);
-    await downloadAuthenticatedBlob(url, `BOM台账_${businessNowDate().toISOString().slice(0, 10)}.xlsx`, {
+    await downloadAuthenticatedBlob(url, `BOM台账_${businessTodayKey()}.xlsx`, {
       headers: this.getAuthHeaders(),
       onError: res => new Error(`BOM台账导出失败：HTTP ${res.status}`),
     });
@@ -2042,7 +2042,7 @@ export const apiService = {
     if (params?.dateFrom) query.set('dateFrom', params.dateFrom);
     if (params?.dateTo) query.set('dateTo', params.dateTo);
     const url = buildApiUrl(`/v1/mes/plans?${query.toString()}`, endpoint);
-    await downloadAuthenticatedBlob(url, `生产计划台账_${businessNowDate().toISOString().slice(0, 10)}.xlsx`, {
+    await downloadAuthenticatedBlob(url, `生产计划台账_${businessTodayKey()}.xlsx`, {
       headers: this.getAuthHeaders(),
       onError: res => new Error(`生产计划台账导出失败：HTTP ${res.status}`),
     });
@@ -2057,7 +2057,7 @@ export const apiService = {
     if (params?.dateTo) query.set('dateTo', params.dateTo);
     if (params?.search) query.set('search', params.search);
     const url = buildApiUrl(`/v1/quotations?${query.toString()}`, endpoint);
-    await downloadAuthenticatedBlob(url, `报价台账_${businessNowDate().toISOString().slice(0, 10)}.xlsx`, {
+    await downloadAuthenticatedBlob(url, `报价台账_${businessTodayKey()}.xlsx`, {
       headers: this.getAuthHeaders(),
       onError: res => new Error(`报价台账导出失败：HTTP ${res.status}`),
     });
@@ -2075,7 +2075,7 @@ export const apiService = {
     if (params?.shipmentNumber) query.set('shipmentNumber', params.shipmentNumber);
     if (params?.search) query.set('search', params.search);
     const url = buildApiUrl(`/v1/shipping?${query.toString()}`, endpoint);
-    await downloadAuthenticatedBlob(url, `运单台账_${businessNowDate().toISOString().slice(0, 10)}.xlsx`, {
+    await downloadAuthenticatedBlob(url, `运单台账_${businessTodayKey()}.xlsx`, {
       headers: this.getAuthHeaders(),
       onError: res => new Error(`运单台账导出失败：HTTP ${res.status}`),
     });
@@ -2154,7 +2154,7 @@ export const apiService = {
     if (params?.search) query.set('search', params.search);
     if (params?.lowStockOnly) query.set('lowStockOnly', 'true');
     const url = buildApiUrl(`/v1/inventory/items?${query.toString()}`, endpoint);
-    await downloadAuthenticatedBlob(url, `库存台账_${businessNowDate().toISOString().slice(0, 10)}.xlsx`, {
+    await downloadAuthenticatedBlob(url, `库存台账_${businessTodayKey()}.xlsx`, {
       headers: this.getAuthHeaders(),
       onError: res => new Error(`库存台账导出失败：HTTP ${res.status}`),
     });
@@ -3943,7 +3943,7 @@ export const apiService = {
     if (params?.isOrganization !== undefined) query.set('isOrganization', String(params.isOrganization));
     const qs = query.toString();
     const url = buildApiUrl(`/v2/relations/export.csv${qs ? `?${qs}` : ''}`, endpoint);
-    await downloadAuthenticatedBlob(url, `relations-${businessNowDate().toISOString().slice(0, 10)}.csv`, {
+    await downloadAuthenticatedBlob(url, `relations-${businessTodayKey()}.csv`, {
       headers: this.getAuthHeaders(),
       onError: async res => {
         // 受控导出常见失败为 403（无 data:export:full scope）——尽力解析服务端 JSON 错误文案
@@ -4763,7 +4763,7 @@ export const apiService = {
     const finish = versions && Object.keys(versions).length ? customsDownloadFence(endpoint, isCurrent) : { check: () => {}, dispose: () => {} };
     await downloadAuthenticatedBlob(
       buildApiUrl('/v1/customs/trade-documents/batch-download', endpoint),
-      `trade-documents_${businessNowDate().toISOString().slice(0, 10)}.zip`,
+      `trade-documents_${businessTodayKey()}.zip`,
       {
         method: 'POST',
         headers: { ...this.getAuthHeaders(), 'Content-Type': 'application/json' },

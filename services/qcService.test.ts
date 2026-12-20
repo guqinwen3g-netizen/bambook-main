@@ -28,4 +28,28 @@ describe('qcService exportAssignmentsXlsx filename decoding', () => {
     expect(click).toHaveBeenCalledTimes(1);
     expect(revokeObjectUrl).toHaveBeenCalledWith('blob:mock');
   });
+
+  it('uses Asia/Shanghai business day in default filename at 00:30 CST (16:30 UTC prev day)', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-10-08T16:30:00.000Z'));
+      vi.stubGlobal('fetch', vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        blob: async () => new Blob(['data']),
+      })));
+      vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock');
+      vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+      vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+      const appendSpy = vi.spyOn(document.body, 'appendChild');
+
+      await qcService.exportAssignmentsXlsx({}, 'https://example.test/api');
+
+      const anchor = appendSpy.mock.calls.find(([node]) => node instanceof HTMLAnchorElement)?.[0] as HTMLAnchorElement | undefined;
+      expect(anchor?.download).toBe('QC任务台账_2026-10-09.xlsx');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

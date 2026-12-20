@@ -332,6 +332,34 @@ describe('buildChangeRequestDraft', () => {
     expect(r.ok).toBe(false);
   });
 
+  it('pause: uses Asia/Shanghai business day instead of UTC date at 00:30 CST (16:30 UTC prev day)', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-10-08T16:30:00.000Z'));
+      const utcToday = buildChangeRequestDraft(ORDER_CTX, {
+        changeType: 'pause',
+        pauseReason: 'x',
+        pauseOwnerId: 'U9',
+        expectedResumeDate: '2026-10-08',
+        changeReason: REASON,
+        impactSummary: IMPACT,
+      });
+      expect(utcToday.ok).toBe(false);
+
+      const beijingToday = buildChangeRequestDraft(ORDER_CTX, {
+        changeType: 'pause',
+        pauseReason: 'x',
+        pauseOwnerId: 'U9',
+        expectedResumeDate: '2026-10-09',
+        changeReason: REASON,
+        impactSummary: IMPACT,
+      });
+      expect(beijingToday.ok).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('pause: 缺责任人 → fail-closed', () => {
     const r = buildChangeRequestDraft(ORDER_CTX, {
       changeType: 'pause',

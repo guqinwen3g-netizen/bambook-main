@@ -867,7 +867,7 @@ function StockDetail({ stock, issueBlocker, state, can, locked, canClaims, canQc
     {reservations.length > 0 && <DetailBlock title={uiText(reservations.some(isSampleLoanHold)?'预留与借样':'预留')}>
       <DataTable ariaLabel={uiText('预留')} rows={reservations} rowKey={r => r.id} columns={[
         { key: 'line', header: '订单条目', render: r => <SourceLink source={{ kind: 'orderLine', orderId: r.orderId, lineId: r.lineId }} /> },
-        { key: 'purpose', header: '用途', hideOnMobile: true, render: r => r.purpose },
+        { key: 'purpose', header: '用途', hideOnMobile: true, render: r => <span>{r.purpose}</span> },
         { key: 'qty', header: '占用', align: 'right', render: r => qtyWithUnit(reservationOpen(r)) },
         { key: 'act', header: '', align: 'right', render: r => isSampleLoanHold(r)?<span className="mist-muted">{uiText('按原借出归还')}</span>:r.shipmentId?<span className="mist-muted">{uiText('随原出运释放')}</span>:canReserve ? <Button size="sm" disabled={locked} onClick={() => onReleaseReservation(r.id)}>{uiText('释放')}</Button> : '—' },
       ]} />

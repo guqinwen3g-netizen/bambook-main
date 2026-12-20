@@ -1,4 +1,4 @@
-import { businessNowDate } from '../lib/businessClock';
+import { businessTodayKey } from '../lib/businessClock';
 /**
  * Email Intelligence Service — F5 邮件智能化前端服务
  *
@@ -277,7 +277,7 @@ export function deriveTemplateVars(context: { to?: string; senderName?: string }
   const customerName = displayMatch?.[1]?.trim()
     || (nameSource.includes('@') ? nameSource.split('@')[0].trim() : nameSource.trim());
   if (customerName) vars.customerName = customerName;
-  vars.date = businessNowDate().toISOString().slice(0, 10);
+  vars.date = businessTodayKey();
   vars.today = vars.date;
   return vars;
 }

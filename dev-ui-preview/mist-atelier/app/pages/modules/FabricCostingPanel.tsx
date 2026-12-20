@@ -685,7 +685,7 @@ export function FabricCostCalculatorPanel({
 
   const snapshotCols: Column<FabricCostSnapshot>[] = [
     { key: 'code', header: uiText('核价编号'), render: s => <Mono>{s.code}</Mono> },
-    { key: 'fabric', header: uiText('品名 / 规格'), render: s => s.fabricName || ui`${s.input.meterWeightGsm} g/m · ${s.input.yarnCount} 支` },
+    { key: 'fabric', header: uiText('品名 / 规格'), render: s => s.fabricName ? <span>{s.fabricName}</span> : ui`${s.input.meterWeightGsm} g/m · ${s.input.yarnCount} 支` },
     { key: 'std', header: uiText('核价标准'), hideOnMobile: true, render: s => <span>{`${s.standardName} V${s.standardVersion}`}</span> },
     { key: 'price', header: uiText('含税出厂价'), align: 'right', render: s => <span className="mist-num">{fmt2(s.result.finalExFactoryPriceCny)} {uiText('CNY/米')}</span> },
     {

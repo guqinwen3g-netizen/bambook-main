@@ -1,6 +1,6 @@
 import { normalizeDevelopmentQcMeasurements, type DevelopmentQcMeasurement } from '../server/src/development/developmentQcMeasurements';
 export type { DevelopmentQcMeasurement } from '../server/src/development/developmentQcMeasurements';
-import { businessNowDate } from '../lib/businessClock';
+import { businessTodayKey } from '../lib/businessClock';
 /**
  * QC API service — QC 双链域（DR-029）+ 验货报告双签（质量门禁 §9.3-②）。
  * Communicates with /api/v1/qc endpoints.
@@ -858,7 +858,7 @@ export const qcService = {
     const blob = await res.blob();
     const cd = res.headers.get('Content-Disposition') || '';
     const m = cd.match(/filename\*=UTF-8''([^;]+)/i) || cd.match(/filename="?([^";]+)"?/i);
-    let filename = `QC任务台账_${businessNowDate().toISOString().slice(0, 10)}.xlsx`;
+    let filename = `QC任务台账_${businessTodayKey()}.xlsx`;
     if (m && m[1]) {
       try {
         filename = decodeURIComponent(m[1]);
