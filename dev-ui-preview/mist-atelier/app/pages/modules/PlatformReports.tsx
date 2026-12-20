@@ -5,7 +5,7 @@ import {businessNow} from '../../runtime/businessClock';
 /** 报表中心：客户销售额、订单毛利、应收账龄、订单进度与逾期。销售额与账龄按币种分别统计、不折算；订单毛利可按所选口径（实际结汇 / 月末暂估 / 报价预计）折算人民币，并列不含 / 含出口退税。 */
 import React from 'react';
 import { Clock, Download, Package, Printer, Receipt, RefreshCw, TrendingUp } from 'lucide-react';
-import { Banner, Button, Card, CardHeader, DataTable, EmptyState, Field, MistPage, PageHeader, Pagination, Pill, Select, sortTableRows, StatCard, StatGrid, Tabs, TextInput, Toolbar, type Column, type DataTableSort } from '../../../../../components/mist';
+import { Banner, Button, Card, CardHeader, DataTable, EmptyState, Field, MistPage, PageHeader, Pagination, Pill, Select, sortTableRows, StatCard, StatGrid, Tabs, TextInput, TextLink, Toolbar, type Column, type DataTableSort } from '../../../../../components/mist';
 import { platformBusinessDate } from '../../../../../server/src/shared/mistPlatform';
 import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { isActiveMistInvoice, isRecognizedMistInvoice, mistMoneyMinor, purchaseLineAmountMinor } from '../../../../../server/src/shared/mistWorkspacePure';
@@ -431,7 +431,11 @@ export function PlatformReportsPage() {
   // 多币种合计每个币种一行，避免大字号下金额从中间折断。
   const totals = (rows: Array<{ currency: string }>, pick: (r: any) => number): React.ReactNode => {
     const lines = [...new Set(rows.map(r => r.currency))].map(c => `${c} ${money(rows.filter(r => r.currency === c).reduce((s, r) => s + minor(pick(r)), 0) / 100)}`);
-    return lines.length > 1 ? <span className="mist-stat-lines">{lines.map(l => <span key={l}>{l}</span>)}</span> : lines[0] ?? '—';
+    return lines.length > 1
+      ? <span className="mist-stat-lines">{lines.map(l => <span key={l}>{l}</span>)}</span>
+      : lines[0]
+        ? <span style={{ whiteSpace: 'nowrap', fontSize: 'min(1em, 11cqi)' }}>{lines[0]}</span>
+        : '—';
   };
   const shownCurrencies = tab === 'cash' && !currencies.includes('CNY') ? ['CNY', ...currencies] : currencies;
   const currencyFilter = <Field label={uiText("币种")}><span data-ai-guide="reports.filter-currency" data-ai-guide-label={uiText("币种")} style={{ display: 'inline-flex', width: '100%' }}><Select aria-label={uiText("币种")} value={currency} onChange={e => setCurrency(e.target.value)} options={[{ value: '', label: '全部币种（分别统计）' }, ...shownCurrencies.map(c => ({ value: c, label: c }))]} /></span></Field>;
@@ -440,7 +444,7 @@ export function PlatformReportsPage() {
     locale === 'en-US' ? <span title={uiText(zhLabel)}>{enShort}</span> : zhLabel
   );
   const salesColumns: Column<CustomerSalesRow>[] = [
-    { key: 'customer', header: '客户', width: 'minmax(150px,1.8fr)', render: r => <div className="mist-col" style={{ gap: 2 }}>{r.customerId ? <Button variant="quiet" onClick={() => openSource('crm', r.customerId, { customerId: r.customerId })}>{r.customer}</Button> : r.customer}<small className="mist-muted">{r.currency}</small></div>, sortValue: r => r.customer },
+    { key: 'customer', header: '客户', width: 'minmax(150px,1.8fr)', render: r => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}>{r.customerId ? <TextLink style={{ textAlign: 'left' }} onClick={() => openSource('crm', r.customerId, { customerId: r.customerId })}>{r.customer}</TextLink> : r.customer}<small className="mist-muted">{r.currency}</small></div>, sortValue: r => r.customer },
     { key: 'orders', header: compactHeader('订单数', 'Orders'), width: '68px', align: 'right', render: r => r.orders, sortValue: r => r.orders },
     { key: 'amount', header: '订单金额', width: 'minmax(108px,1fr)', align: 'right', render: r => money(r.amount), sortValue: r => r.amount },
     { key: 'invoiced', header: '已开票', width: 'minmax(104px,1fr)', align: 'right', render: r => money(r.invoiced), sortValue: r => r.invoiced },
@@ -449,7 +453,7 @@ export function PlatformReportsPage() {
     { key: 'open', header: compactHeader('未收', 'Open'), width: 'minmax(104px,1fr)', align: 'right', render: r => money(r.open), sortValue: r => r.open },
   ];
   const marginColumns: Column<OrderMarginRow>[] = [
-    { key: 'code', header: '订单', width: 'minmax(140px,1.3fr)', render: r => <div className="mist-col" style={{ gap: 2 }}><Button variant="quiet" onClick={() => openSource('orders/detail', r.id)}>{r.code}</Button><small className="mist-muted">{r.customer}</small></div>, sortValue: r => r.code },
+    { key: 'code', header: '订单', width: 'minmax(140px,1.3fr)', render: r => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><TextLink style={{ textAlign: 'left' }} onClick={() => openSource('orders/detail', r.id)}>{r.code}</TextLink><small className="mist-muted">{r.customer}</small></div>, sortValue: r => r.code },
     { key: 'revenue', header: '销售收入', width: 'minmax(112px,1fr)', align: 'right', render: r => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span>{money(r.revenue)}</span><small className="mist-muted">{r.currency}</small></div>, sortValue: r => r.revenue },
     { key: 'cost', header: '采购成本', width: 'minmax(106px,1fr)', align: 'right', render: r => r.purchases ? money(r.cost) : <span className="mist-note">—</span>, sortValue: r => r.cost },
     { key: 'margin', header: '毛利', width: 'minmax(106px,1fr)', align: 'right', render: r => r.margin === null ? <span className="mist-note">—</span> : <b className={r.margin < 0 ? 'mist-tone-bad' : undefined}>{money(r.margin)}</b>, sortValue: r => r.margin ?? -Infinity },
@@ -458,7 +462,7 @@ export function PlatformReportsPage() {
     { key: 'status', header: '说明', width: 'minmax(146px,1.3fr)', render: r => <><Pill tone={MARGIN_STATUS[r.status].tone}>{uiText(MARGIN_STATUS[r.status].label)}</Pill>{r.domestic && <div className="mist-note">{uiText("含税估算")}</div>}{r.foreign && <div className="mist-note">{uiText("另有 ")}{r.foreign}</div>}{r.pending > 0 && <div className="mist-note">{r.pending}{uiText(" 张采购未批准，未计入")}</div>}</> },
   ];
   const cnyColumns: Column<OrderMarginCnyRow>[] = [
-    { key: 'code', header: '订单', width: 'minmax(126px,1.2fr)', render: r => <div className="mist-col" style={{ gap: 2 }}><Button variant="quiet" onClick={() => openSource('orders/detail', r.id)}>{r.code}</Button><small className="mist-muted">{r.customer}</small></div>, sortValue: r => r.code },
+    { key: 'code', header: '订单', width: 'minmax(126px,1.2fr)', render: r => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><TextLink style={{ textAlign: 'left' }} onClick={() => openSource('orders/detail', r.id)}>{r.code}</TextLink><small className="mist-muted">{r.customer}</small></div>, sortValue: r => r.code },
     { key: 'revenue', header: '收入', width: 'minmax(142px,1.3fr)', align: 'right', render: r => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span>{uiText(r.revenueCny === null ? '—' : money(r.revenueCny))}</span><small className="mist-muted">{r.currency} {money(r.revenue)}</small><small className={r.fx ? (r.estimated ? 'mist-tone-warn' : 'mist-muted') : 'mist-tone-bad'}>{r.fx ? <>{uiText(r.fx.label)}{r.estimated ? ` · ${uiText('暂估')}` : ''}</> : <>{uiText('缺 ')}{r.currency}{uiText(' 汇率')}</>}</small></div>, sortValue: r => r.revenueCny ?? -Infinity },
     { key: 'cost', header: compactHeader('采购成本', 'Pur. cost'), width: 'minmax(96px,0.95fr)', align: 'right', render: r => r.costCny === null || !r.purchases ? <span className="mist-note">—</span> : money(r.costCny), sortValue: r => r.costCny ?? 0 },
     { key: 'ex', header: compactHeader('毛利 · 不含退税', 'GP (ex. rebate)'), width: 'minmax(106px,1fr)', align: 'right', render: r => r.marginEx === null ? <span className="mist-note">—</span> : <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><b className={r.marginEx < 0 ? 'mist-tone-bad' : undefined}>{money(r.marginEx)}</b><small className="mist-muted">{percent(r.rateEx)}{r.domestic ? ` · ${uiText('含税估算')}` : ''}</small></div>, sortValue: r => r.marginEx ?? -Infinity },
@@ -467,12 +471,12 @@ export function PlatformReportsPage() {
     { key: 'status', header: '说明', width: 'minmax(108px,1fr)', render: r => <><Pill tone={CNY_STATUS[r.status].tone}>{uiText(CNY_STATUS[r.status].label)}</Pill>{r.domestic && <div className="mist-note">{uiText("含税估算")}</div>}{r.missing.length > 0 && <div className="mist-note">{uiText("缺 ")}{r.missing.join('、')}</div>}{r.pending > 0 && <div className="mist-note">{r.pending}{uiText(" 张采购未批准，未计入")}</div>}</> },
   ];
   const agingColumns: Column<AgingRow>[] = [
-    { key: 'customer', header: '客户', width: 'minmax(136px,1.5fr)', render: r => <div className="mist-col" style={{ gap: 2 }}>{r.customerId ? <Button variant="quiet" onClick={() => openSource('crm', r.customerId, { customerId: r.customerId })}>{r.customer}</Button> : r.customer}<small className="mist-muted">{r.currency}</small></div>, sortValue: r => r.customer },
+    { key: 'customer', header: '客户', width: 'minmax(136px,1.5fr)', render: r => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}>{r.customerId ? <TextLink style={{ textAlign: 'left' }} onClick={() => openSource('crm', r.customerId, { customerId: r.customerId })}>{r.customer}</TextLink> : r.customer}<small className="mist-muted">{r.currency}</small></div>, sortValue: r => r.customer },
     ...AGING_BUCKETS.map(b => ({ key: b.key, header: compactHeader(b.label, AGING_EN_SHORT[b.key]), width: 'minmax(92px,1fr)', align: 'right' as const, render: (r: AgingRow) => r[b.key] ? <span className={b.key === 'over' || b.key === 'd90' ? 'mist-tone-bad' : undefined}>{money(r[b.key])}</span> : <span className="mist-note">—</span>, sortValue: (r: AgingRow) => r[b.key] })),
     { key: 'total', header: compactHeader('未收合计', 'Total'), width: 'minmax(98px,1.05fr)', align: 'right', render: r => <b>{money(r.total)}</b>, sortValue: r => r.total },
   ];
   const progressColumns: Column<OrderProgressRow>[] = [
-    { key: 'code', header: '订单', width: 'minmax(140px,1fr)', render: r => <Button variant="quiet" onClick={() => openSource('orders/detail', r.id)}>{r.code}</Button>, sortValue: r => r.code },
+    { key: 'code', header: '订单', width: 'minmax(140px,1fr)', render: r => <TextLink style={{ textAlign: 'left' }} onClick={() => openSource('orders/detail', r.id)}>{r.code}</TextLink>, sortValue: r => r.code },
     { key: 'customer', header: '客户', width: 'minmax(140px,1.5fr)', render: r => r.customer },
     { key: 'due', header: '交期', width: '110px', render: r => r.due || '—', sortValue: r => r.due },
     { key: 'progress', header: '生产进度', width: '80px', align: 'right', render: r => r.progress + '%', sortValue: r => r.progress },
@@ -566,15 +570,15 @@ export function PlatformReportsPage() {
         {(view === 'period' || view === 'actual') && <Field label={uiText("暂估月份")}><TextInput type="month" aria-label={uiText("暂估月份")} value={fxMonth} onChange={e => setFxMonth(e.target.value)} /></Field>}</Toolbar>
       {invalid && <Banner tone="bad" title={uiText("起始日期不能晚于结束日期")} />}
       {view === 'none' ? <>
-        <StatGrid>{marginTotals.length ? marginTotals.map(t => <StatCard key={t.currency} icon={TrendingUp} label={ui`${t.currency} 毛利 · ${t.orders} 单`} value={t.margin === null ? uiText('待核对') : `${money(t.margin)}（${percent(t.rate)}）`} />) : <StatCard icon={TrendingUp} label={uiText("毛利")} value="—" foot={margin.length ? uiText("暂无可算订单") : undefined} />}</StatGrid>
+        <StatGrid>{marginTotals.length ? marginTotals.map(t => <StatCard key={t.currency} icon={TrendingUp} label={ui`${t.currency} 毛利 · ${t.orders} 单`} value={t.margin === null ? uiText('待核对') : money(t.margin)} foot={t.margin === null ? undefined : ui`毛利率 ${percent(t.rate)}`} />) : <StatCard icon={TrendingUp} label={uiText("毛利")} value="—" foot={margin.length ? uiText("暂无可算订单") : undefined} />}</StatGrid>
         <section className="mist-section"><Card><DataTable ariaLabel={uiText("订单毛利")} rows={pagedMargin} rowKey={r => r.id} loading={workspace.loading} columns={marginColumns} sort={effectiveSort} onSortChange={handleSortChange} sortRowsExternally minWidth={920} empty={<EmptyState title={uiText("当前范围没有已生效订单")} description={uiText("草稿、待审批或被退回的订单不计入毛利。")} action={from || to || currency ? <Button onClick={() => { setFrom(''); setTo(''); setCurrency(''); }}>{uiText("清除筛选")}</Button> : undefined} />} footer={paginationFooter} /></Card></section>
         <p className="mist-note">{uiText("合同采购额口径（未计结算扣款、费用与退税；实际结算扣款后采购额见“订单核算”）。")}</p>
       </> : <>
         <StatGrid>
           <StatCard icon={Package} label={ui`收入 CNY · ${cnyOk.length} 单`} value={cnyTotals.revenue === null ? uiText('待核对') : money(cnyTotals.revenue)} />
-          <StatCard icon={TrendingUp} label={uiText("毛利 · 不含退税")} value={cnyTotals.ex === null ? uiText('待核对') : `${money(cnyTotals.ex)}（${percent(cnyTotals.revenue ? cnyTotals.ex / cnyTotals.revenue : null)}）`} />
+          <StatCard icon={TrendingUp} label={uiText("毛利 · 不含退税")} value={cnyTotals.ex === null ? uiText('待核对') : money(cnyTotals.ex)} foot={cnyTotals.ex === null ? undefined : ui`毛利率 ${percent(cnyTotals.revenue ? cnyTotals.ex / cnyTotals.revenue : null)}`} />
           <StatCard icon={Receipt} label={uiText("出口退税（核准 / 应退）")} value={rebateShown ? (cnyTotals.rebate === null ? uiText('待核对') : money(cnyTotals.rebate)) : uiText(rebateHidden)} />
-          <StatCard icon={TrendingUp} label={uiText("毛利 · 含退税")} value={rebateShown ? (cnyTotals.inc === null ? uiText('待核对') : `${money(cnyTotals.inc)}（${percent(cnyTotals.revenue ? cnyTotals.inc / cnyTotals.revenue : null)}）`) : uiText(rebateHidden)} />
+          <StatCard icon={TrendingUp} label={uiText("毛利 · 含退税")} value={rebateShown ? (cnyTotals.inc === null ? uiText('待核对') : money(cnyTotals.inc)) : uiText(rebateHidden)} foot={rebateShown && cnyTotals.inc !== null ? ui`毛利率 ${percent(cnyTotals.revenue ? cnyTotals.inc / cnyTotals.revenue : null)}` : undefined} />
         </StatGrid>
         {cnyTotals.estimated > 0 && <Banner tone="warn" title={ui`${cnyTotals.estimated} 单${uiText(view === 'actual' ? '含暂估部分' : '按暂估 / 预计汇率折算')}`}>{uiText(view === 'actual' ? '已收未结汇（外币留存）与未收部分按所选月份的月末汇率暂估；结汇并分配到对应到账后转为实际汇率。' : view === 'period' ? '月末暂估汇率仅用于管理报表，结汇后以实际结汇口径为准。' : '报价预计汇率取订单来源报价版本上的报价汇率，仅反映报价时的预期。')}</Banner>}
         {view === 'actual' && unallocated.length > 0 && <Banner tone="accent" title={ui`有结汇未对应到账：${unallocated.map(u => ui`${u.currency} ${money(u.amount)}（${u.count} 笔）`).join(locale === 'en-US' ? ', ' : '、')}`}>{uiText("未对应到账的结汇不计入任何订单。请在“账户与余额 → 锁汇 / 结汇”为该结汇补登对应到账。")}</Banner>}
@@ -588,7 +592,7 @@ export function PlatformReportsPage() {
       <p className="mist-note">{uiText("净流入 = 收款 − 付款（不含账户间结汇转入/转出）。")}{!rebateShown && rebateClaimsReceived > 0 ? uiText(" 收款不含出口退税到账。") : ''}</p>
     </> : tab === 'actual' ? (state ? <><p className="mist-note">{uiText("实际结算扣款后采购额口径，含费用、红冲与坏账（合同采购额预估见“订单毛利”）。")}</p><OrderActualCostPanel key={route.id || ''} initialOrderId={route.id} state={state} rebate={rebateView} materialCostBasis={workspace.workspace?.costMaterialBasis === null ? null : workspace.workspace?.costMaterialBasis??(workspace.workspace?.access?.hidden.some(section=>section.key==='inventory')?null:undefined)} claimCostBasis={workspace.workspace?.costClaimBasis===null?null:workspace.workspace?.access?.hidden.some(section=>section.key==='claims')?workspace.workspace.costClaimBasis??null:undefined} asOf={asOf} canWrite={!!session.localMode || session.hasPermission('invoices:write')} busy={workspace.loading || workspace.saving || !!workspace.pending} run={c => workspace.run(c)} onErrorPresented={workspace.dismissError} onOpenFx={session.canAccessView('payment-vouchers' as any) ? () => go('payment-vouchers', undefined, { section: 'accounts' }) : undefined} /></> : <EmptyState title={uiText("正在读取数据")} compact />) : tab === 'aging' ? <>
       <Toolbar right={<span className="mist-note">{uiText("截至 ")}{asOf}</span>}>{currencyFilter}</Toolbar>
-      <StatGrid>{AGING_BUCKETS.map(b => <StatCard key={b.key} icon={Clock} label={uiText(b.label)} value={totals(aging, r => r[b.key])} />)}</StatGrid>
+      <StatGrid cols={3}>{AGING_BUCKETS.map(b => <StatCard key={b.key} icon={Clock} label={uiText(b.label)} value={totals(aging, r => r[b.key])} />)}</StatGrid>
       <section className="mist-section"><Card><DataTable ariaLabel={uiText("应收账龄")} rows={pagedAging} rowKey={r => r.id} loading={workspace.loading} columns={agingColumns} sort={effectiveSort} onSortChange={handleSortChange} sortRowsExternally minWidth={920} empty={<EmptyState title={uiText("没有未收应收")} description={uiText("有效发票均已收清。")} action={currency ? <Button onClick={() => setCurrency('')}>{uiText("清除筛选")}</Button> : undefined} />} footer={paginationFooter} /></Card></section>
       {(session.canAccessView(View.Invoices) || session.canAccessView(View.PaymentVouchers)) && <div className="mist-row">{session.canAccessView(View.Invoices) && <Button onClick={() => openSource('invoices')}>{uiText("查看发票")}</Button>}{session.canAccessView(View.PaymentVouchers) && <Button onClick={() => openSource('payment-vouchers')}>{uiText("查看到账与核销")}</Button>}</div>}
     </> : <>

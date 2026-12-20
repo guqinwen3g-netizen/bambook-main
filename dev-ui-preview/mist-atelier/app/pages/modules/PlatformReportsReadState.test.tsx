@@ -226,7 +226,8 @@ it('W84 P3 #6: hides zero-order currency KPI cards in original-currency margin m
   render('margin');
   const mixedStats = host.querySelector('.mist-stats')!;
   expect(mixedStats.textContent).toContain('CNY 毛利 · 1 单');
-  expect(mixedStats.textContent).toContain('400.00（40.0%）');
+  expect(mixedStats.querySelector('.mist-stat-v')?.textContent).toBe('400.00');
+  expect(mixedStats.querySelector('.mist-stat-foot')?.textContent).toContain('毛利率 40.0%');
   expect(mixedStats.textContent).not.toContain('USD 毛利 · 0 单');
   expect(mixedStats.textContent).not.toContain('0.00（—）');
 });
@@ -540,4 +541,69 @@ it('W118: uses wide MistPage, keeps all 5 report tables <= 940px minWidth withou
     act(() => { setInterfaceLanguage('zh-CN'); });
     localStorage.removeItem('bambook.device.locale');
   }
+});
+
+it('W123 polish: aligns link cells left with TextLink, keeps single-currency totals nowrap, uses 3-col aging grid, and moves margin % into StatCard foot', async () => {
+  seam.error = '';
+  const base = createMistState({ id: () => '', now: '2026-11-18T04:00:00Z', actorName: '财务' }, 'empty');
+  seam.state = {
+    ...base,
+    customers: [{ id: 'c-w123', name: 'Polaris Apparel' }],
+    orders: [
+      { id: 'o-w123', code: 'SO-W123-01', customerId: 'c-w123', customer: 'Polaris Apparel', type: 'garment', qty: 10, amount: 23250, currency: 'USD', createdAt: '2026-11-10T04:00:00Z', due: '2026-12-20', progress: 40, state: '生产中', tone: 'neutral', governance: { status: 'approved' } },
+    ],
+    invoices: [
+      { id: 'inv-w123', code: 'INV-W123', orderId: 'o-w123', customerId: 'c-w123', customer: 'Polaris Apparel', currency: 'USD', amount: 23250, open: 23250, due: '2026-12-01' },
+    ],
+    fulfillment: {
+      ...base.fulfillment,
+      purchases: [{ id: 'po-w123', code: 'PO-W123', orderId: 'o-w123', state: 'approved', quantity: 10, price: 1395, currency: 'USD' }],
+    },
+    fxPeriodRates: [{ id: 'fx-usd-11', currency: 'USD', month: '2026-11', rate: '7.00' }],
+  } as any;
+
+  // sales: TextLink + flex-start + single-currency nowrap
+  render('sales');
+  const salesBtn = getByRole(host, 'button', { name: 'Polaris Apparel' });
+  expect(salesBtn.classList.contains('mist-link')).toBe(true);
+  expect((salesBtn.parentElement as HTMLElement).style.alignItems).toBe('flex-start');
+  const firstStatSpan = host.querySelector('.mist-stat-v > span') as HTMLElement | null;
+  expect(firstStatSpan).toBeTruthy();
+  expect(firstStatSpan!.textContent).toBe('USD 23,250.00');
+  expect(firstStatSpan!.style.whiteSpace).toBe('nowrap');
+
+  // margin (CNY): TextLink + flex-start + % in foot
+  render('margin');
+  const cnyOrderBtn = getByRole(host, 'button', { name: 'SO-W123-01' });
+  expect(cnyOrderBtn.classList.contains('mist-link')).toBe(true);
+  expect((cnyOrderBtn.parentElement as HTMLElement).style.alignItems).toBe('flex-start');
+  const cnyStats = [...host.querySelectorAll('.mist-stat')];
+  const exCard = cnyStats.find(el => el.textContent?.includes('毛利 · 不含退税'))!;
+  expect(exCard.querySelector('.mist-stat-v')?.textContent).toBe('65,100.00');
+  expect(exCard.querySelector('.mist-stat-foot')?.textContent).toContain('毛利率 40.0%');
+  const inCard = cnyStats.find(el => el.textContent?.includes('毛利 · 含退税'))!;
+  expect(inCard.querySelector('.mist-stat-v')?.textContent).toBe('65,100.00');
+  expect(inCard.querySelector('.mist-stat-foot')?.textContent).toContain('毛利率 40.0%');
+
+  // margin (original currency): TextLink + flex-start + % in foot
+  const fxBasis = getByRole(host, 'combobox', { name: '折算口径' }) as HTMLSelectElement;
+  await act(async () => {
+    fxBasis.value = 'none';
+    fxBasis.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  const origOrderBtn = getByRole(host, 'button', { name: 'SO-W123-01' });
+  expect(origOrderBtn.classList.contains('mist-link')).toBe(true);
+  expect((origOrderBtn.parentElement as HTMLElement).style.alignItems).toBe('flex-start');
+  const origCard = host.querySelector('.mist-stat')!;
+  expect(origCard.querySelector('.mist-stat-v')?.textContent).toBe('9,300.00');
+  expect(origCard.querySelector('.mist-stat-foot')?.textContent).toContain('毛利率 40.0%');
+
+  // aging: 3-column symmetric grid + TextLink + flex-start
+  render('aging');
+  const agingGrid = host.querySelector('.mist-stats') as HTMLElement;
+  expect(agingGrid.style.getPropertyValue('--mist-stat-cols')).toBe('3');
+  expect(agingGrid.querySelectorAll('.mist-stat')).toHaveLength(6);
+  const agingBtn = getByRole(host, 'button', { name: 'Polaris Apparel' });
+  expect(agingBtn.classList.contains('mist-link')).toBe(true);
+  expect((agingBtn.parentElement as HTMLElement).style.alignItems).toBe('flex-start');
 });

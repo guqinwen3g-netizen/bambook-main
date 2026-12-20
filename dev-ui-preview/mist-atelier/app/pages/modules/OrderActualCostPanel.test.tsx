@@ -115,6 +115,7 @@ it('shows an internal order as cost only and keeps it out of the business revenu
   expect(row.textContent).toContain('内部订单');expect(row.textContent).toContain('134.00');expect(row.textContent).not.toContain('-134');
   const internalCount=state.orders.filter(o=>(o as any).governance?.contract?.kind==='internal'&&(!o.governance||o.governance.status==='approved')).length;
   expect(internalCount).toBeGreaterThan(1);expect(host.textContent).toContain(`内部订单成本 · ${internalCount} 单`);
+  expect((host.querySelector('.mist-stats') as HTMLElement).style.getPropertyValue('--mist-stat-cols')).toBe('5');
   expect(getStatValue()).toBe(external);
   await click(row);
   const detail=document.querySelector('[data-order-cost-detail="int-order"]') as HTMLElement;
@@ -356,4 +357,46 @@ it('W96: localizes OrderActualCostPanel labels and separators in en-US', async (
   } finally {
     setInterfaceLanguage('zh-CN');
   }
+});
+
+it('W123 polish: keeps actual cost table, expense ledger, and drawer CostBlock track minimums non-overflowing with wide label/status columns', async () => {
+  const parseMinTracks = (table: HTMLElement) => {
+    const colsVar = table.style.getPropertyValue('--mist-cols');
+    const tokens = colsVar.match(/minmax\([^)]+\)|[^\s]+/g) || [];
+    const mins = tokens.map(tok => {
+      const mm = tok.match(/^minmax\(\s*(\d+(?:\.\d+)?)px\s*,/);
+      if (mm) return Number(mm[1]);
+      const px = tok.match(/^(\d+(?:\.\d+)?)px$/);
+      if (px) return Number(px[1]);
+      return 96;
+    });
+    return { mins, sum: mins.reduce((a, b) => a + b, 0) + Math.max(0, mins.length - 1) * 14 + 36 };
+  };
+  state.orders = state.orders.filter(o => (o as any).governance?.contract?.kind !== 'internal');
+  state = applyMistCommand(state, {
+    type: 'cost.expense.register',
+    payload: { category: 'bank', date: '2026-10-15', currency: 'USD', amount: 35, scope: 'shipment', shipmentId: state.fulfillment.shipments[0].id, basis: 'volume' },
+  } as MistCommand, ctx).state;
+  render();
+
+  // 4-column StatGrid when no internal orders
+  expect((host.querySelector('.mist-stats') as HTMLElement).style.getPropertyValue('--mist-stat-cols')).toBe('4');
+
+  const actualTable = getByRole(host, 'table', { name: '订单实际核算' });
+  const actualTracks = parseMinTracks(actualTable);
+  expect(actualTracks.mins[7]).toBeGreaterThanOrEqual(160);
+  expect(actualTracks.sum).toBeLessThanOrEqual(1000);
+
+  const expTable = getByRole(host, 'table', { name: '费用台账' });
+  const expTracks = parseMinTracks(expTable);
+  expect(expTracks.mins[1]).toBeGreaterThanOrEqual(100);
+  expect(expTracks.sum).toBeLessThanOrEqual(900);
+
+  const firstRow = getAllByRole(actualTable, 'row')[1];
+  await click(firstRow);
+  const detail = document.querySelector('[data-order-cost-detail]') as HTMLElement;
+  const revTable = getByRole(detail, 'table', { name: '收入' });
+  const revTracks = parseMinTracks(revTable);
+  expect(revTracks.mins[0]).toBeGreaterThanOrEqual(220);
+  expect(revTracks.sum).toBeLessThanOrEqual(524);
 });
