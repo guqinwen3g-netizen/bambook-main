@@ -62,14 +62,14 @@ it('fails the manual route closed when generation fails and rejects symlinked pu
  try{expect((await request('/manual/assets/linked.webp')).status).toBe(404);}finally{port=original;await linked.close();}
 });
 
-it('builds all 94 real courses with matching standalone version metadata and versioned image URLs',()=>{
+it('builds all 95 real courses with matching standalone version metadata and versioned image URLs',()=>{
  const output=path.join(root,'actual-manual');fs.mkdirSync(output);
  execFileSync(process.execPath,[path.join(repo,'scripts/wiki-build.mjs'),'--out-dir',output],{cwd:repo,stdio:'pipe'});
  const manifest=JSON.parse(fs.readFileSync(path.join(output,'manual-version.json'),'utf8'));
- expect(manifest.totals).toEqual({lessons:94,steps:1152,images:1246});expect(manifest.build.commit).toMatch(/^[a-f0-9]{40}$/);expect(manifest.courses.every((c:any)=>c.provenance.status==='registered'&&/^[a-f0-9]{40}$/.test(c.provenance.softwareCommit))).toBe(true);
- const html=fs.readFileSync(path.join(output,'index.html'),'utf8');expect(html.match(/data-lesson data-frames=/g)).toHaveLength(94);expect(html).toMatch(/\/[a-f0-9]{64}\/01\.webp/);
+ expect(manifest.totals).toEqual({lessons:95,steps:1182,images:1277});expect(manifest.build.commit).toMatch(/^[a-f0-9]{40}$/);expect(manifest.courses.every((c:any)=>c.provenance.status==='registered'&&/^[a-f0-9]{40}$/.test(c.provenance.softwareCommit))).toBe(true);
+ const html=fs.readFileSync(path.join(output,'index.html'),'utf8');expect(html.match(/data-lesson data-frames=/g)).toHaveLength(95);expect(html).toMatch(/\/[a-f0-9]{64}\/01\.webp/);
  const dom=new JSDOM(html),doc=dom.window.document;
- expect(doc.querySelectorAll('.lesson-sop')).toHaveLength(94);
+ expect(doc.querySelectorAll('.lesson-sop')).toHaveLength(95);
  const textSopCount=fs.readdirSync(path.join(repo,'wiki/sop')).filter(file=>file.endsWith('.md')).length;
  expect(doc.querySelectorAll('.sop-text')).toHaveLength(textSopCount);
  expect([...doc.querySelectorAll('.chapter.role-manual')].map(node=>node.id)).toEqual(['role-sales','role-sales_manager','role-qc','role-logistics','role-finance','role-admin']);

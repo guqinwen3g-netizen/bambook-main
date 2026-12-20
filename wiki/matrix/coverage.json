@@ -2609,7 +2609,9 @@
         "platform.pricing.save"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-reports-and-costing"
+      ],
       "pages": [
         "71-定价试算与市场参考.md"
       ],
@@ -3608,7 +3610,9 @@
       ],
       "commands": [],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-reports-and-costing"
+      ],
       "note": "2026-11-11 本地主管核对有效订单、离港日及开票日、空区间与币种；从报表打开客户再返回保留条件，实际 CSV / Excel 与订单及有效发票一致。"
     },
     {
@@ -3628,7 +3632,9 @@
       ],
       "commands": [],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-reports-and-costing"
+      ],
       "note": "2026-11-11 本地财务复核实际收付款、净流入、仅资金流水使用的币种和无效区间，核对 CSV 与 Excel。"
     },
     {
@@ -3648,7 +3654,9 @@
       ],
       "commands": [],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-reports-and-costing"
+      ],
       "note": "只读；需毛利可见权限，PlatformReports.tsx:207；2026-11-04 本机老板走查：订单毛利口径与订单核算一致（fin37）"
     },
     {
@@ -3670,7 +3678,9 @@
         "cost.expense.void"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-reports-and-costing"
+      ],
       "note": "OrderActualCostPanel.tsx，经 PlatformReports.tsx:235；2026-11-04 本机老板走查：报表中心订单核算（fin37）"
     },
     {
@@ -3689,7 +3699,9 @@
       ],
       "commands": [],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-reports-and-costing"
+      ],
       "note": "2026-11-11 财务按美元核对应收账龄、导出 Excel 并回发票页。"
     },
     {
@@ -3708,7 +3720,9 @@
       ],
       "commands": [],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-reports-and-costing"
+      ],
       "note": "2026-11-11 主管筛选逾期订单、导出 CSV 并打开原单。"
     },
     {
