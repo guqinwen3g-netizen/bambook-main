@@ -171,6 +171,7 @@ it('W140: retains revoke dialog, error, and captured version on 409 conflict, th
   writes=seam.api.mock.calls.filter(([,init])=>init?.method==='POST').map(([,init])=>JSON.parse(init.body));
   expect(writes).toHaveLength(3);
   expect(writes[2]).toEqual({requestId:expect.any(String),version:4});
+  expect(writes[2].requestId).not.toBe(writes[0].requestId);
   expect(queryByRole(document.body,'dialog',{name:'撤销密钥'})).toBeNull();
 });
 

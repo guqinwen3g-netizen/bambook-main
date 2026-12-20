@@ -203,6 +203,16 @@ describe('W140 CompanyProfileSection optimistic revision locking', () => {
       { expectedRevision: 6 },
     );
 
+    // 1b. Subsequent external workspace.revision update (3 -> 12) syncs expectedRevision to 12
+    seam.value = { ...seam.value, workspace: { ...seam.value.workspace, revision: 12 } };
+    await act(async () => paint());
+    input('联系电话', '1021');
+    await click(button('保存公司资料'));
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { companyProfile: { phone: '1021' } } },
+      { expectedRevision: 12 },
+    );
+
     // 2. Receipt returns valid 0
     seam.value.run.mockImplementationOnce(async (command: MistCommand) => {
       const next = applyMistCommand(seam.value.state, command, ctx()).state;
@@ -219,20 +229,38 @@ describe('W140 CompanyProfileSection optimistic revision locking', () => {
       { expectedRevision: 0 },
     );
 
-    // 3. Receipt omits revision -> cleared to undefined and re-captured from workspace.workspace.revision on next edit/save
+    // 3. Receipt omits revision while workspace.revision lags at old 14 -> must NOT re-capture stale 14
+    seam.value = { ...seam.value, workspace: { ...seam.value.workspace, revision: 14 } };
+    await act(async () => paint());
     seam.value.run.mockImplementationOnce(async (command: MistCommand) => {
       const next = applyMistCommand(seam.value.state, command, ctx()).state;
-      seam.value = { ...seam.value, state: next, workspace: { ...seam.value.workspace, revision: 12 } };
+      seam.value = { ...seam.value, state: next }; // workspace.revision stays stale at 14
       paint();
       return { requestId: 'r3', result: {} };
     });
-    input('联系电话', '105');
-    await click(button('保存公司资料'));
     input('联系电话', '106');
     await click(button('保存公司资料'));
     expect(seam.value.run).toHaveBeenLastCalledWith(
       { type: 'settings.update', payload: { companyProfile: { phone: '106' } } },
-      { expectedRevision: 12 },
+      { expectedRevision: 14 },
+    );
+
+    // Next edit/save while workspace.revision is STILL stuck at stale 14 omits expectedRevision
+    seam.value.run.mockClear();
+    input('联系电话', '107');
+    await click(button('保存公司资料'));
+    expect(seam.value.run).toHaveBeenCalledTimes(1);
+    expect(seam.value.run.mock.calls[0]).toHaveLength(1);
+    expect(seam.value.run.mock.calls[0][0]).toEqual({ type: 'settings.update', payload: { companyProfile: { phone: '107' } } });
+
+    // Once workspace.revision genuinely advances to 20, next edit/save re-captures 20
+    seam.value = { ...seam.value, workspace: { ...seam.value.workspace, revision: 20 } };
+    await act(async () => paint());
+    input('联系电话', '108');
+    await click(button('保存公司资料'));
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { companyProfile: { phone: '108' } } },
+      { expectedRevision: 20 },
     );
   });
 
@@ -282,5 +310,116 @@ describe('W140 CompanyProfileSection optimistic revision locking', () => {
       { expectedRevision: 15 },
     );
     expect(navCtrl.hasGuard()).toBe(false);
+  });
+
+  it('recovers from 409 conflict when clicking 重新读取 by clearing dirty draft and syncing refreshed revision', async () => {
+    seam.value.run.mockRejectedValueOnce(new Error('版本冲突，请重新读取'));
+    seam.value.refresh = vi.fn(async () => {
+      const refreshed = structuredClone(seam.value.state);
+      refreshed.settings.companyProfile = { legalName: '最新公司', phone: '900' };
+      seam.value = { ...seam.value, state: refreshed, workspace: { ...seam.value.workspace, revision: 9 } };
+      paint();
+    });
+    mount();
+
+    input('联系电话', '123');
+    input('收款银行名称', '旧银行草稿');
+    input('银行信息变更原因', '旧变更原因');
+    await click(button('保存公司资料'));
+    expect(host.textContent).toContain('版本冲突，请重新读取');
+
+    await click(button('重新读取'));
+    expect(seam.value.refresh).toHaveBeenCalledTimes(1);
+    expect(valueOf('公司中文抬头')).toBe('最新公司');
+    expect(valueOf('联系电话')).toBe('900');
+    expect(valueOf('收款银行名称')).toBe('');
+    expect(host.querySelector('textarea[aria-label="银行信息变更原因"]')).toBeNull();
+    expect(host.querySelector('[data-company-profile]')?.textContent).not.toContain('公司资料未保存');
+    expect(host.querySelector('[data-company-profile]')?.textContent).not.toContain('版本冲突，请重新读取');
+
+    seam.value.run.mockResolvedValueOnce({ requestId: 'req-fresh', revision: 10, result: {} });
+    input('联系电话', '901');
+    await click(button('保存公司资料'));
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { companyProfile: { phone: '901' } } },
+      { expectedRevision: 9 },
+    );
+  });
+
+  it('clears dirty and syncs expectedRevision when reverting edits back to baseline value', async () => {
+    mount();
+    input('联系电话', '555');
+    // Revert back to baseline value ('000')
+    input('联系电话', '000');
+
+    // External push arrives with newer settings and revision 9
+    const pushed = structuredClone(seam.value.state);
+    pushed.settings.companyProfile = { legalName: '新抬头', phone: '800' };
+    seam.value = { ...seam.value, state: pushed, workspace: { ...seam.value.workspace, revision: 9 } };
+    await act(async () => paint());
+
+    expect(valueOf('公司中文抬头')).toBe('新抬头');
+    expect(valueOf('联系电话')).toBe('800');
+
+    input('联系电话', '801');
+    await click(button('保存公司资料'));
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { companyProfile: { phone: '801' } } },
+      { expectedRevision: 9 },
+    );
+  });
+
+  it('ignores stale save receipt or rejection after A -> B -> A workspace switch', async () => {
+    let resolveA!: (value: any) => void;
+    let rejectA2!: (reason: any) => void;
+    seam.value.run = vi.fn()
+      .mockImplementationOnce(() => new Promise(resolve => { resolveA = resolve; }))
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectA2 = reject; }));
+
+    const stateA = createMistState(ctx(), 'empty');
+    stateA.settings.companyProfile = { legalName: '公司A', phone: '100' };
+    const stateB = createMistState(ctx(), 'empty');
+    stateB.settings.companyProfile = { legalName: '公司B', phone: '200' };
+    const stateA2 = createMistState(ctx(), 'empty');
+    stateA2.settings.companyProfile = { legalName: '公司A新版', phone: '300' };
+
+    seam.value = { ...seam.value, state: stateA, workspace: { id: 'ws-a', name: 'A', revision: 1 } };
+    mount();
+
+    // Start save in A
+    input('联系电话', '111');
+    await click(button('保存公司资料'));
+
+    // Switch A -> B -> A
+    seam.value = { ...seam.value, state: stateB, workspace: { id: 'ws-b', name: 'B', revision: 5 } };
+    await act(async () => paint());
+    seam.value = { ...seam.value, state: stateA2, workspace: { id: 'ws-a', name: 'A', revision: 8 } };
+    await act(async () => paint());
+    expect(valueOf('联系电话')).toBe('300');
+
+    // Old A save resolves -> must not overwrite new A draft, saved flag, or revision
+    await act(async () => { resolveA({ requestId: 'old-a', revision: 2, result: {} }); });
+    expect(valueOf('联系电话')).toBe('300');
+    expect(host.textContent).not.toContain('已保存');
+
+    // Start another save in new A, switch A -> B -> A, reject old save -> must not show error in new A
+    input('联系电话', '301');
+    await click(button('保存公司资料'));
+    seam.value = { ...seam.value, state: stateB, workspace: { id: 'ws-b', name: 'B', revision: 5 } };
+    await act(async () => paint());
+    seam.value = { ...seam.value, state: stateA2, workspace: { id: 'ws-a', name: 'A', revision: 9 } };
+    await act(async () => paint());
+    await act(async () => { rejectA2(new Error('旧请求过期错误')); });
+    expect(host.textContent).not.toContain('旧请求过期错误');
+    expect(valueOf('联系电话')).toBe('300');
+
+    // New A save still sends fresh revision 9
+    seam.value.run.mockResolvedValueOnce({ requestId: 'fresh-a', revision: 10, result: {} });
+    input('联系电话', '302');
+    await click(button('保存公司资料'));
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { companyProfile: { phone: '302' } } },
+      { expectedRevision: 9 },
+    );
   });
 });

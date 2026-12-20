@@ -76,17 +76,32 @@ export function validateCompanyProfile(values: MistCompanyProfile): { key?: Comp
 
 const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+const normalizeFieldValue = (key: CompanyProfileKey, raw: string): string =>
+  key === 'defaultCurrency' ? raw.trim().toUpperCase() : raw.trim();
 
 export function CompanyProfileSection({ member, active = true }: { member: boolean; active?: boolean }) {
   const workspace = useMistWorkspace(), session = useMistSession(), toast = useToast(), nav = useNav();
   const scope = `${session.sessionKey}:${workspace.workspace?.id ?? ''}`, activeScope = React.useRef(scope); activeScope.current = scope;
   const stored = workspace.state?.settings.companyProfile;
+  const storedRef = React.useRef(stored);
+  storedRef.current = stored;
   const renderedRevision = validRevision(workspace.workspace?.revision);
   const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
   renderedRevisionRef.current = renderedRevision;
   const expectedRevisionRef = React.useRef<number | undefined>(renderedRevision);
   const prevRenderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const prevScopeRef = React.useRef(scope);
+  const opEpochRef = React.useRef(0);
+  const syncToRenderedRevision = (rev: number | undefined) => {
+    prevRenderedRevisionRef.current = rev;
+    if (rev !== undefined && consumedRevisionRef.current === rev) {
+      expectedRevisionRef.current = undefined;
+    } else {
+      consumedRevisionRef.current = undefined;
+      expectedRevisionRef.current = rev;
+    }
+  };
   const host = React.useRef<HTMLDivElement>(null), dirty = React.useRef(new Set<CompanyProfileKey>()), working = React.useRef(false), mounted = React.useRef(false);
   const [draft, setDraft] = React.useState(() => ({ scope, values: readCompanyProfile(stored) }));
   const [bankChangeReason, setBankChangeReason] = React.useState('');
@@ -96,6 +111,8 @@ export function CompanyProfileSection({ member, active = true }: { member: boole
   React.useEffect(() => {
     if (prevScopeRef.current !== scope) {
       prevScopeRef.current = scope;
+      opEpochRef.current += 1;
+      consumedRevisionRef.current = undefined;
       prevRenderedRevisionRef.current = renderedRevisionRef.current;
       expectedRevisionRef.current = renderedRevisionRef.current;
     }
@@ -106,7 +123,7 @@ export function CompanyProfileSection({ member, active = true }: { member: boole
   React.useEffect(() => {
     if (renderedRevision !== prevRenderedRevisionRef.current) {
       prevRenderedRevisionRef.current = renderedRevision;
-      if (dirty.current.size === 0) expectedRevisionRef.current = renderedRevision;
+      if (dirty.current.size === 0) syncToRenderedRevision(renderedRevision);
     }
     setDraft(previous => { const values = readCompanyProfile(stored); if (previous.scope === scope) for (const key of dirty.current) values[key] = previous.values[key]; return { scope, values }; });
   }, [stored, scope, renderedRevision]);
@@ -133,11 +150,44 @@ export function CompanyProfileSection({ member, active = true }: { member: boole
   const unsaved = useUnsavedGuard({ dirty: hasUnsavedChanges });
   const returnId = nav?.route?.section === 'company' && nav.route.id ? nav.route.id : undefined;
   const edit = (key: CompanyProfileKey, value: string) => {
-    if (dirty.current.size === 0 && (expectedRevisionRef.current === undefined || renderedRevision !== prevRenderedRevisionRef.current)) {
-      prevRenderedRevisionRef.current = renderedRevision;
-      expectedRevisionRef.current = renderedRevision;
+    if (normalizeFieldValue(key, value) === normalizeFieldValue(key, baseline[key])) {
+      dirty.current.delete(key);
+      if (dirty.current.size === 0) syncToRenderedRevision(renderedRevisionRef.current);
+    } else {
+      if (dirty.current.size === 0 && (
+        (expectedRevisionRef.current === undefined && (renderedRevision === undefined || renderedRevision !== consumedRevisionRef.current))
+        || renderedRevision !== prevRenderedRevisionRef.current
+      )) {
+        syncToRenderedRevision(renderedRevision);
+      }
+      dirty.current.add(key);
     }
-    dirty.current.add(key); setSaved(false); setProblem(current => current?.key === key || !current?.key ? null : current); setDraft(previous => ({ scope, values: { ...(previous.scope === scope ? previous.values : readCompanyProfile(stored)), [key]: value } }));
+    setSaved(false); setProblem(current => current?.key === key || !current?.key ? null : current); setDraft(previous => ({ scope, values: { ...(previous.scope === scope ? previous.values : readCompanyProfile(stored)), [key]: value } }));
+  };
+  const reload = async () => {
+    if (locked || working.current) return;
+    const token = ++opEpochRef.current;
+    dirty.current.clear();
+    consumedRevisionRef.current = undefined;
+    syncToRenderedRevision(renderedRevisionRef.current);
+    setProblem(null);
+    setSaved(false);
+    setBankChangeReason('');
+    setDraft({ scope: activeScope.current, values: readCompanyProfile(storedRef.current) });
+    try {
+      await workspace.refresh();
+      if (mounted.current && opEpochRef.current === token && dirty.current.size === 0) {
+        consumedRevisionRef.current = undefined;
+        syncToRenderedRevision(renderedRevisionRef.current);
+        setDraft({ scope: activeScope.current, values: readCompanyProfile(storedRef.current) });
+      }
+    } catch (failure) {
+      if (mounted.current && opEpochRef.current === token) {
+        const message = failure instanceof Error ? failure.message : '公司资料读取失败';
+        setProblem({ message });
+        toast(message, 'bad');
+      }
+    }
   };
   const save = async () => {
     if (locked || working.current) return;
@@ -145,7 +195,13 @@ export function CompanyProfileSection({ member, active = true }: { member: boole
     const invalid = validateCompanyProfile(normalized);
     if (invalid) { setProblem(invalid); const target = invalid.key && host.current?.querySelector<HTMLInputElement>(`input[aria-label="${label(invalid.key)}"]`); if (target) { target.focus(); target.scrollIntoView?.({ block: 'center' }); } return; }
     const changed = KEYS.filter(key => dirty.current.has(key) && normalized[key] !== (stored?.[key] ?? ''));
-    if (!changed.length) { dirty.current.clear(); setDraft({ scope, values: readCompanyProfile(stored) }); toast('公司资料没有改动'); return; }
+    if (!changed.length) {
+      dirty.current.clear();
+      syncToRenderedRevision(renderedRevisionRef.current);
+      setDraft({ scope, values: readCompanyProfile(stored) });
+      toast('公司资料没有改动');
+      return;
+    }
     const bankModified = BANK_PROFILE_KEYS.some(key => changed.includes(key));
     const trimmedReason = bankChangeReason.trim();
     if (bankModified && !trimmedReason) {
@@ -160,25 +216,33 @@ export function CompanyProfileSection({ member, active = true }: { member: boole
     }
     // 只提交改动的字段；服务端按字段合并，未提交的字段保持原值。
     const companyProfile = Object.fromEntries(changed.map(key => [key, normalized[key]])) as Partial<MistCompanyProfile>;
-    const expectedRevision = validRevision(expectedRevisionRef.current ?? renderedRevision);
+    const fallbackRevision = renderedRevision !== consumedRevisionRef.current ? renderedRevision : undefined;
+    const expectedRevision = validRevision(expectedRevisionRef.current ?? fallbackRevision);
     if (expectedRevisionRef.current === undefined && expectedRevision !== undefined) expectedRevisionRef.current = expectedRevision;
     const command = { type: 'settings.update' as const, payload: { companyProfile, ...(bankModified ? { bankChangeReason: trimmedReason } : {}) } };
-    const bound = scope; working.current = true; setBusy(true); setProblem(null);
+    const bound = scope, token = ++opEpochRef.current; working.current = true; setBusy(true); setProblem(null);
     unsaved.release();
     try {
       const receipt = expectedRevision === undefined
         ? await workspace.run(command)
         : await workspace.run(command, { expectedRevision });
-      if (!mounted.current || activeScope.current !== bound) return;
-      expectedRevisionRef.current = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
+      if (!mounted.current || opEpochRef.current !== token) return;
+      const nextRevision = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
+      if (nextRevision !== undefined) {
+        consumedRevisionRef.current = undefined;
+        expectedRevisionRef.current = nextRevision;
+      } else {
+        consumedRevisionRef.current = expectedRevision;
+        expectedRevisionRef.current = undefined;
+      }
       dirty.current.clear();
       setDraft({ scope: bound, values: normalized });
       setBankChangeReason('');
       setSaved(true); toast('公司资料已保存');
     } catch (failure) {
       // 保存失败保留草稿（dirty 不清），恢复未保存守卫，用户可修正后重试。
-      if (mounted.current && activeScope.current === bound) { unsaved.restore(); const message = failure instanceof Error ? failure.message : '公司资料保存失败'; setProblem({ message }); toast(message, 'bad'); }
-    } finally { if (mounted.current && activeScope.current === bound) { working.current = false; setBusy(false); } }
+      if (mounted.current && opEpochRef.current === token) { unsaved.restore(); const message = failure instanceof Error ? failure.message : '公司资料保存失败'; setProblem({ message }); toast(message, 'bad'); }
+    } finally { if (mounted.current && opEpochRef.current === token) { working.current = false; setBusy(false); } }
   };
   const fieldGuideKeys: Partial<Record<CompanyProfileKey, string>> = {
     legalName: 'company-profile.legal-name',
@@ -201,7 +265,7 @@ export function CompanyProfileSection({ member, active = true }: { member: boole
       {member && empty && <Banner tone="neutral" title={uiText("公司资料待补全")}>{uiText("请联系管理员")}</Banner>}
       {!member && empty && <Banner tone="neutral" title={uiText("尚未填写公司资料")}>{uiText("报价单、采购合同、CI/PL 等对外单据依赖此处抬头。")}</Banner>}
       {!member && !empty && !stored?.legalName?.trim() && <Banner tone="warn" title={uiText("缺少公司中文抬头")}>{uiText("报价单与合同需要中文抬头，补全后才能生成。")}</Banner>}
-      {problem && !problem.key && <FailureNotice title="公司资料未保存" detail={problem.message} retry={locked ? undefined : () => { setProblem(null); void workspace.refresh(); }} retryLabel="重新读取" />}
+      {problem && !problem.key && <FailureNotice title="公司资料未保存" detail={problem.message} retry={locked ? undefined : () => void reload()} retryLabel="重新读取" />}
       </div>}
       <FormGrid>{COMPANY_FIELDS.map(field)}</FormGrid>
     </FormSection>
