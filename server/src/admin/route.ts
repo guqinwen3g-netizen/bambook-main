@@ -43,6 +43,11 @@ function auditId(): string {
 }
 
 const PERMISSION_SCOPE_RE = /^[a-z][a-z0-9_.-]*(?::[a-z0-9_.-]+)+$/;
+const ALLOWED_USER_STATUSES = new Set(['active', 'pending', 'disabled', 'rejected']);
+const MAX_DISPLAY_NAME_LENGTH = 120;
+const MAX_USER_ROLES = 50;
+const MAX_REJECT_REASON_LENGTH = 500;
+const MAX_PERMISSION_DESCRIPTION_LENGTH = 200;
 const LEGACY_UNSCOPED_ADMIN_RE = /^\/(suggestions|knowledge-acl|tool-permissions|knowledge-documents)(?:\/|$)/;
 const ADMIN_ROLE_TAKE_LIMIT = 500;
 const ADMIN_PERMISSION_TAKE_LIMIT = 1000;
@@ -136,7 +141,7 @@ function withRouteErrorGuard(handler: (req: Request, res: Response) => Promise<u
   };
 }
 
-async function generateUserAccountId(prisma: PrismaClient, email: string, displayName: string): Promise<string> {
+async function generateUserAccountId(prisma: Pick<PrismaClient, 'userAccount'>, email: string, displayName: string): Promise<string> {
   const source = (email?.split('@')[0] || displayName || 'user').toLowerCase();
   const slug = source
     .replace(/[^a-z0-9]+/g, '-')
@@ -155,10 +160,14 @@ async function generateUserAccountId(prisma: PrismaClient, email: string, displa
  * 角色解析：id 优先（DR-041 容器角色如 role-sales），name 兜底（中文角色名/旧枚举名）。
  * 前端角色选择器以 Role.id 为值下发；兼容历史调用方按 name 传参。
  */
-async function resolveRoleByNameOrId(prisma: PrismaClient, nameOrId: string) {
+async function resolveRoleByNameOrId(prisma: Pick<PrismaClient, 'role'>, nameOrId: string) {
   const byId = await (prisma.role.findUnique?.({ where: { id: nameOrId } }) ?? Promise.resolve(null)).catch(() => null);
   if (byId) return byId;
   return prisma.role.findFirst({ where: { name: nameOrId } });
+}
+
+function isValidDepartmentIdParam(value: unknown): value is string | null | undefined {
+  return value === undefined || value === null || (typeof value === 'string' && value.trim().length > 0);
 }
 
 /**
@@ -181,9 +190,20 @@ async function departmentExists(prisma: PrismaClient, departmentId: string | nul
 // 不变量的运行时延伸）。两类写操作仅 owner（SuperAdmin）可执行。
 // 名字仅作兜底（id 是唯一真源）：角色改名（§10.4.1 系统管理员→领导、超级管理员→老板）
 // 不得削弱本防线，故新名与旧名一并保留。
-const SUPER_ADMIN_ROLE_NAMES = new Set(['老板', '超级管理员', 'SuperAdmin', 'super-admin']);
-function isSuperAdminRole(role: { id: string; name: string }): boolean {
-  return systemRoleCode(role.id) === SYSTEM_ROLE_IDS.SUPER_ADMIN || SUPER_ADMIN_ROLE_NAMES.has(role.name);
+const INVISIBLE_ROLE_CHAR_RE = /[\u200B-\u200D\uFEFF\u00AD]/g;
+function normalizeRoleCompareKey(name: string): string {
+  return name
+    .normalize('NFKC')
+    .replace(INVISIBLE_ROLE_CHAR_RE, '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, '');
+}
+const SUPER_ADMIN_ROLE_KEYS = new Set(
+  ['老板', '超级管理员', '总经理', 'superadmin'].map(normalizeRoleCompareKey),
+);
+function isSuperAdminRole(role: { id: string; name?: string | null }): boolean {
+  return systemRoleCode(role.id) === SYSTEM_ROLE_IDS.SUPER_ADMIN || SUPER_ADMIN_ROLE_KEYS.has(normalizeRoleCompareKey(role.name ?? ''));
 }
 function actorIsOwner(req: Request): boolean {
   const roles: unknown[] = (req as any).actor?.roles ?? [];
@@ -203,11 +223,15 @@ function systemRank(id: string): number {
 }
 /** 自定义角色名称 1–40 字、说明至多 200 字。 */
 function parseRoleText(body: any): { ok: true; name: string; description: string | null } | { ok: false; message: string } {
-  const name = typeof body?.name === 'string' ? body.name.trim().replace(/\s+/g, ' ') : '';
+  const name = typeof body?.name === 'string'
+    ? body.name.normalize('NFKC').replace(INVISIBLE_ROLE_CHAR_RE, '').trim().replace(/\s+/g, ' ')
+    : '';
   if (!name) return { ok: false, message: '请填写岗位名称。' };
   if (name.length > 40) return { ok: false, message: '岗位名称不超过 40 个字。' };
   if (body?.description !== undefined && body.description !== null && typeof body.description !== 'string') return { ok: false, message: '岗位说明须为文字。' };
-  const description = typeof body?.description === 'string' ? body.description.trim() : '';
+  const description = typeof body?.description === 'string'
+    ? body.description.normalize('NFKC').replace(INVISIBLE_ROLE_CHAR_RE, '').trim()
+    : '';
   if (description.length > 200) return { ok: false, message: '岗位说明不超过 200 个字。' };
   return { ok: true, name, description: description || null };
 }
@@ -337,15 +361,20 @@ export function createAdminRouter(options: AdminRouterOptions) {
     return role;
   }
 
-  /** 角色名在本公司内唯一（去首尾空格、忽略大小写）；“老板”等保留名不可占用。返回冲突角色名。 */
-  async function roleNameConflict(name: string, exceptId?: string, companyId?: string | null): Promise<string | null> {
-    const key = name.toLowerCase();
-    if (SUPER_ADMIN_ROLE_NAMES.has(name)) return name;
-    const roles = await options.prisma.role.findMany({
+  /** 角色名在本公司内唯一（NFKC、剔除零宽字符、忽略大小写与空白/分隔符）；“老板/总经理”等保留名不可占用。返回冲突角色名。 */
+  async function roleNameConflict(
+    name: string,
+    exceptId?: string,
+    companyId?: string | null,
+    client: Pick<PrismaClient, 'role'> = options.prisma,
+  ): Promise<string | null> {
+    const key = normalizeRoleCompareKey(name);
+    if (SUPER_ADMIN_ROLE_KEYS.has(key)) return name;
+    const roles = await client.role.findMany({
       where: companyId ? { companyId } : {},
       select: { id: true, name: true },
     });
-    return roles.find(r => r.id !== exceptId && r.name.trim().toLowerCase() === key)?.name ?? null;
+    return roles.find(r => r.id !== exceptId && normalizeRoleCompareKey(r.name) === key)?.name ?? null;
   }
 
   const requireAuth = options.requireAuth ?? true;
@@ -547,7 +576,6 @@ export function createAdminRouter(options: AdminRouterOptions) {
       department: companyId ? (u.roles[0] as any)?.department?.name ?? null : u.primaryDepartment?.name || null,
       metadata: publicAccountMetadata(u.metadata),
       lastLoginAt: u.lastLoginAt,
-      lastLoginIp: u.lastLoginIp,
       createdAt: u.createdAt,
       updatedAt: u.updatedAt,
     })).filter(u => !status || u.status === status) });
@@ -560,6 +588,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const deliveryMode = req.body?.deliveryMode ?? 'password';
     if (deliveryMode !== 'password' && deliveryMode !== 'invite') return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', field: 'deliveryMode', message: '请选择账号开通方式。' });
     if (!displayName) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', field: 'displayName', message: '请填写姓名。' });
+    if (displayName.length > MAX_DISPLAY_NAME_LENGTH) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', field: 'displayName', message: '姓名不超过 120 个字。' });
     if (!email) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', field: 'email', message: '请填写登录邮箱。' });
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) return res.status(400).json({ ok: false, error: 'INVALID_EMAIL', field: 'email', message: '登录邮箱格式不正确。' });
     // 邀请方式由员工经邮件链接自设密码；账号先持有不外泄的随机密码，不能用于登录。
@@ -568,8 +597,12 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const weak = passwordProblem(password);
     if (weak) return res.status(400).json({ ok: false, error: 'WEAK_PASSWORD', field: 'password', message: weak });
     const companyId = actorCompanyId(req);
-    if (!(await departmentExists(options.prisma, departmentId, companyId))) {
-      return res.status(400).json({ ok: false, error: 'INVALID_DEPARTMENT', message: `部门不存在或已停用：${departmentId}` });
+    if (!isValidDepartmentIdParam(departmentId)) {
+      return res.status(400).json({ ok: false, error: 'INVALID_DEPARTMENT', message: '请选择有效部门。' });
+    }
+    const normalizedDeptId = typeof departmentId === 'string' ? departmentId.trim() : null;
+    if (!(await departmentExists(options.prisma, normalizedDeptId, companyId))) {
+      return res.status(400).json({ ok: false, error: 'INVALID_DEPARTMENT', message: '部门不存在或已停用。' });
     }
     const existing =
       (await options.prisma.userAccount.findFirst({ where: { email: { equals: email, mode: 'insensitive' } } })) ??
@@ -579,13 +612,28 @@ export function createAdminRouter(options: AdminRouterOptions) {
     if (existing && existing.status !== 'disabled' && existing.deletedAt === null) {
       return res.status(409).json({ ok: false, error: 'DUPLICATE', field: 'email', message: existing.status === 'pending' ? '该邮箱已有待审批的注册申请，请在账号列表中审批。' : '该邮箱已被在用账号使用，请换一个邮箱。' });
     }
-    const requestedRoles = [...new Set<string>(Array.isArray(roles) ? roles : (typeof roles === 'string' && roles ? [roles] : []))];
+    let requestedRoles: string[] = [];
+    if (roles !== undefined && roles !== null) {
+      if (Array.isArray(roles)) {
+        if (roles.length > MAX_USER_ROLES || roles.some((r: unknown) => typeof r !== 'string' || !r.trim())) {
+          return res.status(400).json({ ok: false, error: 'INVALID_ROLE', message: '请选择有效岗位。' });
+        }
+        requestedRoles = [...new Set(roles.map((r: string) => r.trim()))];
+      } else if (typeof roles === 'string') {
+        if (!roles.trim()) {
+          return res.status(400).json({ ok: false, error: 'INVALID_ROLE', message: '请选择有效岗位。' });
+        }
+        requestedRoles = [roles.trim()];
+      } else {
+        return res.status(400).json({ ok: false, error: 'INVALID_ROLE', message: '请选择有效岗位。' });
+      }
+    }
     if (companyId && requestedRoles.length > 1) return res.status(400).json({ ok: false, error: 'INVALID_ROLE', message: '每个账号只设一个岗位。' });
     const resolvedRoles: Array<{ id: string }> = [];
     for (const roleNameOrId of requestedRoles) {
         const role = companyId ? await roleInCompany(req, roleNameOrId) : await resolveRoleByNameOrId(options.prisma, roleNameOrId);
         if (!role) {
-          return res.status(400).json({ ok: false, error: 'INVALID_ROLE', message: `岗位不存在：${roleNameOrId}` });
+          return res.status(400).json({ ok: false, error: 'INVALID_ROLE', message: '岗位不存在。' });
         }
         // 公司管理员只能授予本公司角色，避免把别家公司的角色或全局模板挂到本公司成员上。
         if (companyId && (role as any).companyId !== companyId) {
@@ -604,43 +652,44 @@ export function createAdminRouter(options: AdminRouterOptions) {
 
     // 管理员知道初始密码；邀请账号尚无本人密码。两种方式都须本人设好密码后才能使用业务。
     const firstLogin = { forceChangePassword: true, forceChangeReason: deliveryMode === 'invite' ? 'invite' : 'initial' };
-    const reactivatedMetadata = existing ? { ...((existing.metadata as any) || {}) } : {};
-    delete reactivatedMetadata.deletedAt;
-    delete reactivatedMetadata.deletedBy;
-    delete reactivatedMetadata.deletionMode;
-    delete reactivatedMetadata.personnelOnly;
     let user: any;
     try {
       user = await options.prisma.$transaction(async tx => {
         let lockedCompany: any = null;
+        let currentExisting: any = null;
         if (companyId) {
           if (typeof (tx as any).$queryRaw === 'function') {
-            await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR UPDATE`;
+            // 使用 FOR NO KEY UPDATE 串行化席位与首位总经理校验，避免与 AuditLog 等外键 FOR KEY SHARE 产生 AB-BA 40P01 死锁。
+            await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR NO KEY UPDATE`;
           }
           if (initialAppointment) {
             const eligibility = await initialGeneralManagerEligibility(tx, companyId, extractActorFromRequest(req)!.userId);
             if (eligibility !== 'allowed') throw new RoleWriteRejectedError(eligibility === 'configured' ? '公司已配置过总经理，请由总经理或平台管理员办理。' : '只有本公司管理员可以指定首位总经理。', eligibility === 'configured' ? 409 : 403, eligibility === 'configured' ? 'GENERAL_MANAGER_CONFIGURED' : 'FORBIDDEN');
           }
+        }
+        if (existing) {
+          if (typeof (tx as any).$queryRaw === 'function') {
+            await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${existing.id} FOR UPDATE`;
+          }
+          currentExisting = typeof tx.userAccount?.findUnique === 'function'
+            ? await tx.userAccount.findUnique({ where: { id: existing.id } })
+            : existing;
+          if (!currentExisting) {
+            throw new RoleWriteRejectedError('该邮箱对应的账号状态已变化，请重试。', 409, 'DUPLICATE');
+          }
+          if (currentExisting.platformRole) {
+            throw new RoleWriteRejectedError('平台人员不能作为公司账号使用。', 403, 'PLATFORM_IDENTITY_ONLY');
+          }
+          if (currentExisting.status !== 'disabled' && currentExisting.deletedAt === null) {
+            throw new RoleWriteRejectedError(
+              currentExisting.status === 'pending' ? '该邮箱已有待审批的注册申请，请在账号列表中审批。' : '该邮箱已被在用账号使用，请换一个邮箱。',
+              409,
+              'DUPLICATE',
+            );
+          }
+        }
+        if (companyId) {
           if (existing) {
-            if (typeof (tx as any).$queryRaw === 'function') {
-              await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${existing.id} FOR UPDATE`;
-            }
-            const currentExisting = typeof tx.userAccount?.findUnique === 'function'
-              ? await tx.userAccount.findUnique({ where: { id: existing.id } })
-              : existing;
-            if (!currentExisting) {
-              throw new RoleWriteRejectedError('该邮箱对应的账号状态已变化，请重试。', 409, 'DUPLICATE');
-            }
-            if (currentExisting.platformRole) {
-              throw new RoleWriteRejectedError('平台人员不能作为公司账号使用。', 403, 'PLATFORM_IDENTITY_ONLY');
-            }
-            if (currentExisting.status !== 'disabled' && currentExisting.deletedAt === null) {
-              throw new RoleWriteRejectedError(
-                currentExisting.status === 'pending' ? '该邮箱已有待审批的注册申请，请在账号列表中审批。' : '该邮箱已被在用账号使用，请换一个邮箱。',
-                409,
-                'DUPLICATE',
-              );
-            }
             // 严禁跨租户重激活劫持：仅当该账号唯一归属于本公司、且从未拥有其他公司成员关系或跨公司/全局角色时，才允许在本公司内重激活。
             const memberships = await tx.companyMember.findMany({
               where: { userId: currentExisting.id },
@@ -676,6 +725,11 @@ export function createAdminRouter(options: AdminRouterOptions) {
             }
           }
         }
+        const reactivatedMetadata: Record<string, unknown> = currentExisting ? { ...((currentExisting.metadata as any) || {}) } : {};
+        delete reactivatedMetadata.deletedAt;
+        delete reactivatedMetadata.deletedBy;
+        delete reactivatedMetadata.deletionMode;
+        delete reactivatedMetadata.personnelOnly;
         const created = existing
         ? await tx.userAccount.update({
           where: { id: existing.id },
@@ -684,7 +738,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
             email,
             passwordHash,
             status: 'active',
-            primaryDeptId: departmentId || null,
+            primaryDeptId: normalizedDeptId,
             deletedAt: null,
             metadata: {
               ...revokeAllSessions(reactivatedMetadata),
@@ -694,12 +748,12 @@ export function createAdminRouter(options: AdminRouterOptions) {
           },
         })
         : await tx.userAccount.create({
-          data: { id: await generateUserAccountId(options.prisma, email, displayName), displayName, email, passwordHash, primaryDeptId: departmentId || null, metadata: firstLogin },
+          data: { id: await generateUserAccountId(tx, email, displayName), displayName, email, passwordHash, primaryDeptId: normalizedDeptId, metadata: firstLogin },
         });
         await tx.userRole.deleteMany({
           where: companyId ? { userId: created.id, role: { companyId } } : { userId: created.id },
         });
-        for (const role of resolvedRoles) await tx.userRole.create({ data: { id: `ur_${created.id}_${role.id}`, userId: created.id, roleId: role.id, departmentId: departmentId || null } });
+        for (const role of resolvedRoles) await tx.userRole.create({ data: { id: `ur_${created.id}_${role.id}`, userId: created.id, roleId: role.id, departmentId: normalizedDeptId } });
         // 公司管理员新建的账号直接成为本公司成员。
         if (companyId) {
           await tx.companyMember.upsert({
@@ -718,7 +772,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
             targetType: 'UserAccount',
             targetId: created.id,
             companyId,
-            detail: { companyId, departmentId, roleIds: resolvedRoles.map(role => role.id) },
+            detail: { companyId, departmentId: normalizedDeptId, roleIds: resolvedRoles.map(role => role.id) },
           });
         } else {
           await createAdminAuditLog(tx, req, {
@@ -762,42 +816,66 @@ export function createAdminRouter(options: AdminRouterOptions) {
       await saveCompanyAccountAssignment(options.prisma, { companyId, userId: id, actorId: (req as any).actor.userId, actorIsOwner: actorIsOwner(req), actorIsPlatform: !!extractActorFromRequest(req)?.platformCompany, departmentId, displayName, email });
       return res.json({ ok: true });
     }
-    if (departmentId !== undefined && !(await departmentExists(options.prisma, departmentId, companyId))) {
-      return res.status(400).json({ ok: false, error: 'INVALID_DEPARTMENT', message: `部门不存在或已停用：${departmentId}` });
+    if (!isValidDepartmentIdParam(departmentId)) {
+      return res.status(400).json({ ok: false, error: 'INVALID_DEPARTMENT', message: '请选择有效部门。' });
+    }
+    const normalizedDeptId = departmentId === undefined ? undefined : (departmentId === null ? null : departmentId.trim());
+    if (normalizedDeptId !== undefined && !(await departmentExists(options.prisma, normalizedDeptId, companyId))) {
+      return res.status(400).json({ ok: false, error: 'INVALID_DEPARTMENT', message: '部门不存在或已停用。' });
     }
     const data: any = {};
-    if (displayName !== undefined) data.displayName = displayName;
+    if (displayName !== undefined) {
+      if (typeof displayName !== 'string' || !displayName.trim() || displayName.trim().length > MAX_DISPLAY_NAME_LENGTH) {
+        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', field: 'displayName', message: '请填写有效姓名（不超过 120 个字）。' });
+      }
+      data.displayName = displayName.trim();
+    }
     let normalizedEmail: string | undefined;
     if (email !== undefined) {
       if (typeof email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) || email.trim().length > 254) {
         return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', field: 'email', message: '请填写有效邮箱。' });
       }
       normalizedEmail = email.trim().toLowerCase();
-      if (typeof options.prisma.userAccount?.findFirst === 'function') {
-        const duplicate = await options.prisma.userAccount.findFirst({
+      data.email = normalizedEmail;
+    }
+    if (status !== undefined) {
+      if (typeof status !== 'string' || !ALLOWED_USER_STATUSES.has(status)) {
+        return res.status(400).json({ ok: false, error: 'INVALID_STATUS', field: 'status', message: '账号状态无效。' });
+      }
+      data.status = status;
+    }
+    if (normalizedDeptId !== undefined) data.primaryDeptId = normalizedDeptId;
+    if (status === 'active') data.deletedAt = null;
+    let notFound = false;
+    let duplicateEmail = false;
+    const runUpdate = async (tx: any) => {
+      if (typeof tx.$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR UPDATE`;
+      }
+      let previousEmail: string | null | undefined;
+      const updateData: any = { ...data };
+      if (typeof tx.userAccount?.findUnique === 'function') {
+        const target = await tx.userAccount.findUnique({ where: { id }, select: { status: true, metadata: true, email: true } });
+        if (!target) {
+          notFound = true;
+          return;
+        }
+        previousEmail = target.email;
+        if (status !== undefined && target.status !== status) {
+          updateData.metadata = revokeAllSessions(target.metadata);
+        }
+      }
+      if (normalizedEmail !== undefined && typeof tx.userAccount?.findFirst === 'function') {
+        const duplicate = await tx.userAccount.findFirst({
           where: { email: { equals: normalizedEmail, mode: 'insensitive' }, id: { not: id } },
           select: { id: true },
         });
         if (duplicate) {
-          return res.status(409).json({ ok: false, error: 'DUPLICATE', field: 'email', message: '该邮箱已被其他账号使用，请换一个邮箱。' });
+          duplicateEmail = true;
+          return;
         }
       }
-      data.email = normalizedEmail;
-    }
-    if (status !== undefined) data.status = status;
-    if (departmentId !== undefined) data.primaryDeptId = departmentId;
-    if (status === 'active') data.deletedAt = null;
-    let previousEmail: string | null | undefined;
-    if (status !== undefined || normalizedEmail !== undefined) {
-      if (typeof options.prisma.userAccount?.findUnique === 'function') {
-        const target = await options.prisma.userAccount.findUnique({ where: { id }, select: { status: true, metadata: true, email: true } });
-        if (!target) return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '用户不存在。' });
-        previousEmail = target.email;
-        if (status !== undefined && target.status !== status) data.metadata = revokeAllSessions(target.metadata);
-      }
-    }
-    const runUpdate = async (tx: any) => {
-      await tx.userAccount.update({ where: { id }, data });
+      await tx.userAccount.update({ where: { id }, data: updateData });
       if (normalizedEmail !== undefined && normalizedEmail !== previousEmail?.trim().toLowerCase() && typeof tx.userVerificationCode?.deleteMany === 'function') {
         const oldEmail = previousEmail?.trim().toLowerCase();
         await tx.userVerificationCode.deleteMany({
@@ -815,6 +893,12 @@ export function createAdminRouter(options: AdminRouterOptions) {
       await options.prisma.$transaction(runUpdate);
     } else {
       await runUpdate(options.prisma);
+    }
+    if (notFound) {
+      return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '用户不存在。' });
+    }
+    if (duplicateEmail) {
+      return res.status(409).json({ ok: false, error: 'DUPLICATE', field: 'email', message: '该邮箱已被其他账号使用，请换一个邮箱。' });
     }
     if (status !== undefined) invalidateAccountStatusCache(id);
     res.json({ ok: true });
@@ -909,12 +993,16 @@ export function createAdminRouter(options: AdminRouterOptions) {
       return res.status(400).json({ ok: false, error: 'SELF_DISABLE_FORBIDDEN', message: '不能停用当前登录账号。' });
     }
 
-    const target = await options.prisma.userAccount.findUnique({ where: { id } });
-    if (!target) {
-      return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '用户不存在。' });
-    }
-
+    let notFound = false;
     const runDisable = async (tx: any) => {
+      if (typeof tx.$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR UPDATE`;
+      }
+      const target = await tx.userAccount.findUnique({ where: { id } });
+      if (!target) {
+        notFound = true;
+        return;
+      }
       await tx.userAccount.update({
         where: { id },
         data: {
@@ -932,6 +1020,9 @@ export function createAdminRouter(options: AdminRouterOptions) {
       await options.prisma.$transaction(runDisable);
     } else {
       await runDisable(options.prisma);
+    }
+    if (notFound) {
+      return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '用户不存在。' });
     }
 
     // REQ2-13（DR-056-③）：停用即时失效——组合根状态守卫缓存同步失效
@@ -962,7 +1053,8 @@ export function createAdminRouter(options: AdminRouterOptions) {
     try {
       await options.prisma.$transaction(async (tx: any) => {
         if (companyId && typeof tx.$queryRaw === 'function') {
-          await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR UPDATE`;
+          // 使用 FOR NO KEY UPDATE 避免与 AuditLog_companyId_fkey 的 FOR KEY SHARE 产生 AB-BA 40P01 死锁。
+          await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR NO KEY UPDATE`;
         }
         if (typeof tx.$queryRaw === 'function') {
           await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR UPDATE`;
@@ -1129,21 +1221,34 @@ export function createAdminRouter(options: AdminRouterOptions) {
       return res.status(400).json({ ok: false, error: 'INVALID_STATUS', message: '该用户不在待审批状态。' });
     }
 
-    const requestedRole = (target.metadata as any)?.requestedRole as string | undefined;
-    const finalRoles: string[] = Array.isArray(roles) && roles.length
-      ? roles
-      : (requestedRole ? [requestedRole] : ['role-sales']);
-    if (actorCompanyId(req) && new Set(finalRoles).size > 1) return res.status(400).json({ ok: false, error: 'INVALID_ROLE', message: '每个账号只设一个岗位。' });
+    const rawRequestedRole = (target.metadata as any)?.requestedRole;
+    const fallbackRole = typeof rawRequestedRole === 'string' && rawRequestedRole.trim() ? rawRequestedRole.trim() : 'role-sales';
+    let finalRoles: string[];
+    if (roles !== undefined && roles !== null) {
+      if (!Array.isArray(roles) || roles.length > MAX_USER_ROLES || roles.some((r: unknown) => typeof r !== 'string' || !r.trim())) {
+        return res.status(400).json({ ok: false, error: 'INVALID_ROLE', message: '请选择有效岗位。' });
+      }
+      const trimmedRoles = [...new Set(roles.map((r: string) => r.trim()))];
+      finalRoles = trimmedRoles.length ? trimmedRoles : [fallbackRole];
+    } else {
+      finalRoles = [fallbackRole];
+    }
+    if (actorCompanyId(req) && finalRoles.length > 1) return res.status(400).json({ ok: false, error: 'INVALID_ROLE', message: '每个账号只设一个岗位。' });
 
-    const finalDeptId = departmentId || target.primaryDeptId || null;
+    if (!isValidDepartmentIdParam(departmentId)) {
+      return res.status(400).json({ ok: false, error: 'INVALID_DEPARTMENT', message: '请选择有效部门。' });
+    }
+    const finalDeptId = departmentId === undefined
+      ? (target.primaryDeptId ?? null)
+      : (departmentId === null ? null : departmentId.trim());
     if (!(await departmentExists(options.prisma, finalDeptId, actorCompanyId(req)))) {
-      return res.status(400).json({ ok: false, error: 'INVALID_DEPARTMENT', message: `部门不存在或已停用：${finalDeptId}` });
+      return res.status(400).json({ ok: false, error: 'INVALID_DEPARTMENT', message: '部门不存在或已停用。' });
     }
     const resolvedApproveRoles: Array<{ id: string }> = [];
     for (const roleNameOrId of finalRoles) {
       const role = actorCompanyId(req) ? await roleInCompany(req, roleNameOrId) : await resolveRoleByNameOrId(options.prisma, roleNameOrId);
       if (!role) {
-        return res.status(400).json({ ok: false, error: 'INVALID_ROLE', message: `岗位不存在：${roleNameOrId}` });
+        return res.status(400).json({ ok: false, error: 'INVALID_ROLE', message: '岗位不存在。' });
       }
       if (isSuperAdminRole(role) && !actorIsOwner(req)) {
         return res.status(403).json({ ok: false, error: 'FORBIDDEN', message: '总经理岗位只能由总经理授予。' });
@@ -1153,7 +1258,8 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const approvingCompanyId = actorCompanyId(req);
     await options.prisma.$transaction(async tx => {
       if (approvingCompanyId && typeof (tx as any).$queryRaw === 'function') {
-        await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${approvingCompanyId}::uuid FOR UPDATE`;
+        // 使用 FOR NO KEY UPDATE 避免与 AuditLog_companyId_fkey 的 FOR KEY SHARE 产生 AB-BA 40P01 死锁。
+        await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${approvingCompanyId}::uuid FOR NO KEY UPDATE`;
       }
       if (typeof (tx as any).$queryRaw === 'function') {
         await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR UPDATE`;
@@ -1212,6 +1318,8 @@ export function createAdminRouter(options: AdminRouterOptions) {
 
     });
 
+    invalidateAccountStatusCache(id);
+
     let department: { id: string; name: string } | null = null;
     if (finalDeptId) {
       department = await options.prisma.department.findUnique({
@@ -1250,6 +1358,10 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const { id } = req.params;
     if (await rejectIfSuperAdminTarget(req, res, id)) return;
     const { reason } = req.body || {};
+    if (reason !== undefined && reason !== null && (typeof reason !== 'string' || reason.length > MAX_REJECT_REASON_LENGTH)) {
+      return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', field: 'reason', message: '拒绝原因须为文字且不超过 500 个字。' });
+    }
+    const normalizedReason = typeof reason === 'string' ? (reason.trim() || null) : null;
     const target = await options.prisma.userAccount.findUnique({ where: { id } });
     if (!target) {
       return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '用户不存在。' });
@@ -1276,7 +1388,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
           metadata: {
             ...(current.metadata as any || {}),
             rejectedAt: new Date().toISOString(),
-            rejectReason: typeof reason === 'string' ? reason : null,
+            rejectReason: normalizedReason,
           },
         },
       });
@@ -1291,7 +1403,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
         targetType: 'UserAccount',
         targetId: id,
         companyId: rejectingCompanyId,
-        detail: { reason: reason || null },
+        detail: { reason: normalizedReason },
       });
     };
     if (typeof options.prisma.$transaction === 'function') {
@@ -1313,7 +1425,16 @@ export function createAdminRouter(options: AdminRouterOptions) {
       return res.json({ ok: true });
     }
     const { roles, departmentId } = req.body || {};
-    if (!(await departmentExists(options.prisma, departmentId, actorCompanyId(req)))) return res.status(400).json({ ok: false, error: 'INVALID_DEPARTMENT', message: '请选择本公司部门。' });
+    if (!Array.isArray(roles) || roles.length > MAX_USER_ROLES) {
+      return res.status(400).json({ ok: false, error: 'INVALID_ROLE', message: '请选择有效岗位。' });
+    }
+    if (!isValidDepartmentIdParam(departmentId)) {
+      return res.status(400).json({ ok: false, error: 'INVALID_DEPARTMENT', message: '请选择有效部门。' });
+    }
+    const normalizedDeptId = departmentId === undefined ? undefined : (departmentId === null ? null : departmentId.trim());
+    if (normalizedDeptId !== undefined && !(await departmentExists(options.prisma, normalizedDeptId, companyId))) {
+      return res.status(400).json({ ok: false, error: 'INVALID_DEPARTMENT', message: '部门不存在或已停用。' });
+    }
     // 存在性前置：对不存在用户返 200 会静默吞掉前端/调用方的 ID 错误（与 disable/approve/reject 同标准 404）
     const target = await options.prisma.userAccount.findUnique({ where: { id } });
     if (!target) {
@@ -1324,33 +1445,54 @@ export function createAdminRouter(options: AdminRouterOptions) {
     // 业务性拒绝在事务内抛出（RoleWriteRejectedError）整体回滚，校验全部前置到写入之前。
     try {
       await options.prisma.$transaction(async (tx) => {
+        if (typeof (tx as any).$queryRaw === 'function') {
+          await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR UPDATE`;
+        }
+        const current = typeof tx.userAccount?.findUnique === 'function'
+          ? await tx.userAccount.findUnique({ where: { id }, select: { id: true, primaryDeptId: true } })
+          : target;
+        if (!current) {
+          throw new RoleWriteRejectedError('用户不存在。', 404, 'NOT_FOUND');
+        }
         // 先整体解析+校验（不写库），再原子写入——非法角色/SuperAdmin 授予在写任何行之前拒绝
         const resolvedMap = new Map<string, { id: string; name: string }>();
-        if (Array.isArray(roles)) {
-          for (const roleNameOrId of new Set(roles)) {
-            if (typeof roleNameOrId !== 'string' || !roleNameOrId.trim()) {
-              throw new RoleWriteRejectedError(`角色不存在：${String(roleNameOrId)}`, 400, 'INVALID_ROLE');
-            }
-            const role = companyId ? await roleInCompany(req, roleNameOrId) : await resolveRoleByNameOrId(options.prisma, roleNameOrId);
-            if (!role) {
-              throw new RoleWriteRejectedError(`角色不存在：${roleNameOrId}`, 400, 'INVALID_ROLE');
-            }
-            if (isSuperAdminRole(role) && !actorIsOwner(req)) {
-              throw new RoleWriteRejectedError('SuperAdmin 角色仅 SuperAdmin(owner) 可授予。', 403, 'FORBIDDEN');
-            }
-            resolvedMap.set(role.id, role);
+        const normalizedRoles: string[] = [];
+        for (const roleNameOrId of roles) {
+          if (typeof roleNameOrId !== 'string' || !roleNameOrId.trim()) {
+            throw new RoleWriteRejectedError('请选择有效岗位。', 400, 'INVALID_ROLE');
           }
+          normalizedRoles.push(roleNameOrId.trim());
+        }
+        const uniqueRoles = [...new Set(normalizedRoles)];
+        for (const roleNameOrId of uniqueRoles) {
+          const role = await resolveRoleByNameOrId(tx, roleNameOrId);
+          if (!role) {
+            throw new RoleWriteRejectedError('岗位不存在。', 400, 'INVALID_ROLE');
+          }
+          if (isSuperAdminRole(role) && !actorIsOwner(req)) {
+            throw new RoleWriteRejectedError('SuperAdmin 角色仅 SuperAdmin(owner) 可授予。', 403, 'FORBIDDEN');
+          }
+          resolvedMap.set(role.id, role);
         }
         const resolved = Array.from(resolvedMap.values());
-        await tx.userRole.deleteMany({ where: { userId: id, ...(companyId ? { role: { companyId } } : {}) } });
+        if (id === (req as any).actor?.userId && typeof tx.userRole?.findMany === 'function') {
+          const previousLinks = await tx.userRole.findMany({ where: { userId: id }, include: { role: true } });
+          const hadOwner = previousLinks.some((ur: any) => ur.role ? isSuperAdminRole(ur.role) : systemRoleCode(ur.roleId) === SYSTEM_ROLE_IDS.SUPER_ADMIN);
+          const wantsOwner = resolved.some(role => isSuperAdminRole(role));
+          if (hadOwner && !wantsOwner) {
+            throw new RoleWriteRejectedError('不能移除自己的总经理权限。', 409, 'SELF_OWNER_REQUIRED');
+          }
+        }
+        const effectiveDeptId = normalizedDeptId === undefined ? (current.primaryDeptId ?? null) : normalizedDeptId;
+        await tx.userRole.deleteMany({ where: { userId: id } });
         for (const role of resolved) {
-          await tx.userRole.create({ data: { id: `ur_${id}_${role.id}_${crypto.randomUUID()}`, userId: id, roleId: role.id, departmentId: departmentId || null } });
+          await tx.userRole.create({ data: { id: `ur_${id}_${role.id}_${crypto.randomUUID()}`, userId: id, roleId: role.id, departmentId: effectiveDeptId } });
         }
         await createAdminAuditLog(tx, req, {
           action: 'update_roles',
           targetType: 'UserAccount',
           targetId: id,
-          detail: { roles: Array.isArray(roles) ? [...new Set(roles)] : roles },
+          detail: { roles: uniqueRoles },
         });
       });
     } catch (e: any) {
@@ -1392,22 +1534,40 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const scopes = [...new Set((requested as string[]).map(scope => scope.trim()))];
     if (!scopes.length) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请至少选择一项权限。' });
     if (scopes.includes('*')) return res.status(400).json({ ok: false, error: 'INVALID_PERMISSION', message: '全部权限只属于“总经理”岗位，自定义岗位须逐项组合权限。' });
-    const conflict = await roleNameConflict(input.name, undefined, actorCompanyId(req));
+    const companyId = actorCompanyId(req);
+    const conflict = await roleNameConflict(input.name, undefined, companyId);
     if (conflict) return res.status(409).json({ ok: false, error: 'DUPLICATE_ROLE_NAME', message: `已有同名岗位「${conflict}」，请换一个名称。` });
     const permissions = await options.prisma.permission.findMany({ where: { scope: { in: scopes } } });
     const unknown = scopes.filter(scope => !permissions.some(p => p.scope === scope));
     if (unknown.length) return res.status(400).json({ ok: false, error: 'INVALID_PERMISSION', message: '包含未收录的权限项，请刷新权限目录后重试。' });
     const id = `role-custom-${crypto.randomBytes(6).toString('hex')}`;
-    await options.prisma.$transaction(async tx => {
-      await tx.role.create({ data: { id, companyId: actorCompanyId(req), name: input.name, description: input.description, isSystem: false } });
-      for (const perm of permissions) await tx.rolePermission.create({ data: { id: `rp_${id}_${perm.id}`, roleId: id, permissionId: perm.id } });
-      await createAdminAuditLog(tx, req, {
-        action: 'create_role',
-        targetType: 'Role',
-        targetId: id,
-        detail: { name: input.name, description: input.description, permissions: permissions.map(p => p.scope).sort() },
+    try {
+      await options.prisma.$transaction(async tx => {
+        if (companyId && typeof (tx as any).$queryRaw === 'function') {
+          // 使用 FOR NO KEY UPDATE（与 AuditLog_companyId_fkey 的 FOR KEY SHARE 兼容），消除与并发 Role 行锁写审计事务的 AB-BA 40P01 死锁。
+          await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR NO KEY UPDATE`;
+        }
+        if (typeof tx.role?.findMany === 'function') {
+          const txConflict = await roleNameConflict(input.name, undefined, companyId, tx);
+          if (txConflict) {
+            throw new RoleWriteRejectedError(`已有同名岗位「${txConflict}」，请换一个名称。`, 409, 'DUPLICATE_ROLE_NAME');
+          }
+        }
+        await tx.role.create({ data: { id, companyId, name: input.name, description: input.description, isSystem: false } });
+        for (const perm of permissions) await tx.rolePermission.create({ data: { id: `rp_${id}_${perm.id}`, roleId: id, permissionId: perm.id } });
+        await createAdminAuditLog(tx, req, {
+          action: 'create_role',
+          targetType: 'Role',
+          targetId: id,
+          detail: { name: input.name, description: input.description, permissions: permissions.map(p => p.scope).sort() },
+        });
       });
-    });
+    } catch (e: any) {
+      if (e instanceof RoleWriteRejectedError) {
+        return res.status(e.statusCode).json({ ok: false, error: e.code, message: e.message });
+      }
+      throw e;
+    }
     res.status(201).json({ ok: true, role: { id, name: input.name, description: input.description, isSystem: false, permissions: permissions.map(p => p.scope).sort() } });
   }));
 
@@ -1420,16 +1580,20 @@ export function createAdminRouter(options: AdminRouterOptions) {
     if (isSystemRole(role)) return res.status(409).json({ ok: false, error: 'SYSTEM_ROLE', message: '系统岗位不能改名或删除，只能调整权限。' });
     const input = parseRoleText(req.body);
     if (!input.ok) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: input.message });
-    const conflict = await roleNameConflict(input.name, role.id, actorCompanyId(req));
-    if (conflict) return res.status(409).json({ ok: false, error: 'DUPLICATE_ROLE_NAME', message: `已有同名岗位「${conflict}」，请换一个名称。` });
     const companyId = actorCompanyId(req);
+    const conflict = await roleNameConflict(input.name, role.id, companyId);
+    if (conflict) return res.status(409).json({ ok: false, error: 'DUPLICATE_ROLE_NAME', message: `已有同名岗位「${conflict}」，请换一个名称。` });
     try {
       await options.prisma.$transaction(async tx => {
+        if (companyId && typeof (tx as any).$queryRaw === 'function') {
+          // 使用 FOR NO KEY UPDATE（与 AuditLog_companyId_fkey 的 FOR KEY SHARE 兼容），消除与并发 Role 行锁写审计事务的 AB-BA 40P01 死锁。
+          await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR NO KEY UPDATE`;
+        }
         if (typeof (tx as any).$queryRaw === 'function') {
           await tx.$queryRaw`SELECT id FROM "Role" WHERE id = ${role.id} FOR UPDATE`;
         }
         const current = typeof tx.role?.findUnique === 'function'
-          ? await tx.role.findUnique({ where: { id: role.id }, select: { updatedAt: true, companyId: true, isSystem: true } })
+          ? await tx.role.findUnique({ where: { id: role.id }, select: { name: true, description: true, updatedAt: true, companyId: true, isSystem: true } })
           : role;
         if (!current || (companyId && current.companyId !== companyId)) {
           throw new RoleWriteRejectedError('岗位不存在。', 404, 'NOT_FOUND');
@@ -1440,13 +1604,25 @@ export function createAdminRouter(options: AdminRouterOptions) {
         if (expected.date && (!current.updatedAt || new Date(current.updatedAt).getTime() !== expected.date.getTime())) {
           throw new RoleWriteRejectedError('岗位信息已被其他操作更新，请刷新后重试。', 409, 'VERSION_CONFLICT');
         }
+        if (typeof tx.role?.findMany === 'function') {
+          const txConflict = await roleNameConflict(input.name, role.id, companyId, tx);
+          if (txConflict) {
+            throw new RoleWriteRejectedError(`已有同名岗位「${txConflict}」，请换一个名称。`, 409, 'DUPLICATE_ROLE_NAME');
+          }
+        }
         await tx.role.update({ where: { id: role.id }, data: { name: input.name, description: input.description } });
         await createAdminAuditLog(tx, req, {
           action: 'update_role',
           targetType: 'Role',
           targetId: role.id,
-          companyId: role.companyId ?? companyId,
-          detail: { before: { name: role.name, description: role.description }, after: { name: input.name, description: input.description } },
+          companyId: current.companyId ?? companyId,
+          detail: {
+            before: {
+              name: current.name ?? role.name,
+              description: current.description !== undefined ? current.description : role.description,
+            },
+            after: { name: input.name, description: input.description },
+          },
         });
       });
     } catch (e: any) {
@@ -1563,7 +1739,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const [logs, total] = await Promise.all([
       options.prisma.auditLog.findMany({
         where,
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: built.limit,
         skip: built.offset,
       }),
@@ -1590,7 +1766,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
       const offset = rows.length;
       const built = buildAuditLogQuery({ ...(req.query as any), limit: String(take), offset: String(offset) });
       if (!built.ok) return res.status(built.status).json({ ok: false, error: built.error, message: built.message });
-      const page = await options.prisma.auditLog.findMany({ where: companyAuditWhere(req, built.where), orderBy: { createdAt: 'desc' }, take, skip: offset, include: { actor: { select: { id: true, displayName: true, email: true } } } });
+      const page = await options.prisma.auditLog.findMany({ where: companyAuditWhere(req, built.where), orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take, skip: offset, include: { actor: { select: { id: true, displayName: true, email: true } } } });
       if (remaining <= 0) {
         if (page.length > 0) truncated = true;
         break;
@@ -1730,18 +1906,22 @@ export function createAdminRouter(options: AdminRouterOptions) {
     if (!normalizedScope || normalizedScope.length > 100 || !PERMISSION_SCOPE_RE.test(normalizedScope)) {
       return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: 'scope 须为有效的权限代码（如 orders:read）。' });
     }
+    if (description !== undefined && description !== null && (typeof description !== 'string' || description.length > MAX_PERMISSION_DESCRIPTION_LENGTH)) {
+      return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', field: 'description', message: '权限说明须为文字且不超过 200 个字。' });
+    }
+    const normalizedDescription = typeof description === 'string' ? (description.trim() || null) : null;
     const existing = await options.prisma.permission.findUnique({ where: { scope: normalizedScope } });
     if (existing) {
       return res.status(409).json({ ok: false, error: 'DUPLICATE', message: 'Permission scope already exists.' });
     }
     const id = `perm_${crypto.randomUUID()}`;
-    await options.prisma.permission.create({ data: { id, scope: normalizedScope, description: description || null } });
+    await options.prisma.permission.create({ data: { id, scope: normalizedScope, description: normalizedDescription } });
     await createAdminAuditLog(options.prisma, req, {
       action: 'create_permission',
       targetType: 'Permission',
       targetId: id,
       companyId: null,
-      detail: { scope: normalizedScope, description: description || null },
+      detail: { scope: normalizedScope, description: normalizedDescription },
     });
     res.json({ ok: true, id });
   }));

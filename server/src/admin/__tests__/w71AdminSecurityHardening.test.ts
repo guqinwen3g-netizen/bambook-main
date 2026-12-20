@@ -395,13 +395,14 @@ describe('W71-Fix-B admin/route.ts security and fail-closed hardening', () => {
       create: vi.fn().mockResolvedValue({}),
     };
     const auditLog = { create: vi.fn().mockResolvedValue({}) };
+    const role = { findUnique: vi.fn().mockResolvedValue({ id: 'role-sales', name: '业务员' }) };
     const prisma: any = {
       knowledgeAcl: { create: vi.fn().mockResolvedValue({}) },
       userAccount: { findUnique: vi.fn().mockResolvedValue({ id: 'u1', status: 'active', platformRole: null }) },
-      role: { findUnique: vi.fn().mockResolvedValue({ id: 'role-sales', name: '业务员' }) },
+      role,
       userRole,
       auditLog,
-      $transaction: vi.fn(async (fn: any) => fn({ userRole, auditLog })),
+      $transaction: vi.fn(async (fn: any) => fn({ role, userRole, auditLog })),
     };
     const app = makeApp(prisma);
     const auth = `Bearer ${makeToken({})}`;

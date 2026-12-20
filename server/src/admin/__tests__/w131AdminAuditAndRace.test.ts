@@ -489,7 +489,8 @@ describe('W131 Pkg-B: admin audit companyId, DELETE role TOCTOU, permission vali
       .set('Authorization', auth)
       .send({ name: '改名后' });
     expect([sysFlipNoTs.status, sysFlipNoTs.body.error]).toEqual([409, 'SYSTEM_ROLE']);
-    expect(prismaSysFlip.$queryRaw).toHaveBeenCalledTimes(1);
+    // Locks Company first, then Role FOR UPDATE
+    expect(prismaSysFlip.$queryRaw).toHaveBeenCalledTimes(2);
     expect(prismaSysFlip.role.update).not.toHaveBeenCalled();
 
     // 2. PATCH /roles/:id/permissions on system role with non-* permissions -> 200

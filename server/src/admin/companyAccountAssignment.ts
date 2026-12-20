@@ -6,6 +6,7 @@ import { initialGeneralManagerEligibility } from './initialGeneralManager';
 import { invalidateTeamMembershipCache } from '../teams/teamShareService';
 
 /** 允许归属公司顶层（departmentId 为 null）的系统岗位：公司级与跨部门共享职能岗位。 */
+const MAX_USER_ROLES = 50;
 const TOP_LEVEL_ROLE_CODES = new Set<string>([
   SYSTEM_ROLE_IDS.SUPER_ADMIN,
   SYSTEM_ROLE_IDS.ADMIN,
@@ -22,15 +23,20 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
   companyId: string; userId: string; actorId: string; actorIsOwner: boolean; actorIsPlatform?: boolean;
   roles?: unknown; departmentId?: string | null; displayName?: unknown; email?: unknown;
 }) {
-  if (input.roles !== undefined && (!Array.isArray(input.roles) || input.roles.some(role => typeof role !== 'string'))) throw new CompanyAccountError('请选择有效岗位。', 400, 'INVALID_ROLE');
+  if (input.roles !== undefined && (!Array.isArray(input.roles) || input.roles.length > MAX_USER_ROLES || input.roles.some(role => typeof role !== 'string' || !role.trim()))) throw new CompanyAccountError('请选择有效岗位。', 400, 'INVALID_ROLE');
   if (input.departmentId !== undefined && input.departmentId !== null && (typeof input.departmentId !== 'string' || !input.departmentId.trim())) throw new CompanyAccountError('请选择有效部门。', 400, 'INVALID_DEPARTMENT');
+  const normalizedInputDepartmentId = input.departmentId === undefined
+    ? undefined
+    : (input.departmentId === null ? null : input.departmentId.trim());
   const suppliedName = input.displayName !== undefined, suppliedEmail = input.email !== undefined;
-  if (suppliedName && (typeof input.displayName !== 'string' || !input.displayName.trim())) throw new CompanyAccountError('请填写姓名。', 400, 'VALIDATION_FAILED');
+  if (suppliedName && (typeof input.displayName !== 'string' || !input.displayName.trim() || input.displayName.trim().length > 120)) throw new CompanyAccountError('请填写有效姓名（不超过 120 个字）。', 400, 'VALIDATION_FAILED');
   if (suppliedEmail && (typeof input.email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email.trim()) || input.email.trim().length > 254)) throw new CompanyAccountError('请填写有效邮箱。', 400, 'VALIDATION_FAILED');
   await prisma.$transaction(async tx => {
     const platformActor = input.actorIsPlatform ? await tx.userAccount.findUnique({ where: { id: input.actorId }, select: { platformRole: true, status: true, deletedAt: true } }) : null;
     if (input.actorIsPlatform && (!platformActor || platformActor.platformRole !== 'platform_admin' || platformActor.status !== 'active' || platformActor.deletedAt != null)) throw new CompanyAccountError('平台管理权限已失效。', 403, 'FORBIDDEN');
-    await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${input.companyId}::uuid FOR UPDATE`;
+    // 使用 FOR NO KEY UPDATE 串行化本公司写操作，同时避免与 AuditLog 等子表外键 INSERT 的 FOR KEY SHARE 产生 AB-BA 40P01 死锁。
+    await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${input.companyId}::uuid FOR NO KEY UPDATE`;
+    await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${input.userId} FOR UPDATE`;
     const target = await tx.userAccount.findUnique({ where: { id: input.userId } });
     const member = await tx.companyMember.findUnique({ where: { companyId_userId: { companyId: input.companyId, userId: input.userId } } });
     if (!target || !member || !['active', 'pending', 'suspended'].includes(member.status)) throw new CompanyAccountError('账号不存在。', 404, 'NOT_FOUND');
@@ -51,7 +57,7 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
     if (roles.length !== roleIds.length) throw new CompanyAccountError('岗位不存在。', 400, 'INVALID_ROLE');
     if (roleIds.length > 1) throw new CompanyAccountError('每个账号只设一个岗位。', 400, 'INVALID_ROLE');
     const rawBeforeDepartment = previous.find(role => role.departmentId)?.departmentId ?? null;
-    const rawDepartmentId = input.departmentId === undefined ? rawBeforeDepartment : input.departmentId;
+    const rawDepartmentId = normalizedInputDepartmentId === undefined ? rawBeforeDepartment : normalizedInputDepartmentId;
     const topLevelTarget = allowsCompanyTopLevel(roles);
     let departmentId = rawDepartmentId;
     let normalizedFromRoot = false;
