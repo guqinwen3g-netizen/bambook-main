@@ -349,8 +349,8 @@ describe('quotation editor source concurrency',()=>{
   state.market.products=[{...state.market.products[0],supplierId:'sup-svc'}];
   state.devs=[{id:'dev-1',code:'DEV-1',name:'测试开发'}];
   state.versions=[{id:'ver-1',devId:'dev-1',label:'待审批',factory:'订单管理',qc:{result:'pass'},qcDecision:null}];
-  await act(async()=>{setInterfaceLanguage('en-US');await ensureEnglishCatalogue();});
   try{
+   await act(async()=>{setInterfaceLanguage('en-US');await ensureEnglishCatalogue();});
    await mount('products');
    // 1) 编辑数字档案：supplierId 保留当前服务商原名 + 翻译静态 "未指定" 与 "原供应商" 模板
    const row=[...host.querySelectorAll<HTMLElement>('[role="row"][tabindex]')][0];

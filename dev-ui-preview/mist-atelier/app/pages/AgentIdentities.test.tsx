@@ -101,8 +101,8 @@ it('exposes accessible Switch ariaLabel when configuring and protects one-time c
 it('W130: preserves dynamic owner names in AgentIdentities select under en-US while translating placeholder',async()=>{
   seam.userId='admin';
   seam.api.mockResolvedValue({...page(false),owners:[{id:'u-1',name:'订单管理'},{id:'u-2',name:'采购管理'}]});
-  await act(async()=>{setInterfaceLanguage('en-US');await ensureEnglishCatalogue();});
   try{
+    await act(async()=>{setInterfaceLanguage('en-US');await ensureEnglishCatalogue();});
     act(()=>paint(true));await flush();
     await act(async()=>getByRole(host,'button',{name:'New Agent identity'}).click());
     const ownerSelect=getByLabelText(document.body,'Responsible person',{selector:'select'}) as HTMLSelectElement;

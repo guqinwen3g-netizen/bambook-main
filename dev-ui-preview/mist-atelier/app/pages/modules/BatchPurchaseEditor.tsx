@@ -201,7 +201,7 @@ export function BatchPurchaseEditor({
   );
 
   const suppliers = React.useMemo(
-    () => state.market.suppliers.filter(s => !productionSupplierUnavailableReason(s, day)).map(s => ({ value: s.id, label: s.name })),
+    () => state.market.suppliers.filter(s => !productionSupplierUnavailableReason(s, day)).map(s => ({ value: s.id, label: s.name, preserveLabel: true })),
     [state.market.suppliers, day],
   );
   const orderScopedRows = orderFilter === 'all' ? rows : rows.filter(r => r.orderId === orderFilter);

@@ -575,8 +575,12 @@ describe('DevListPage fabricOpen unsaved guard, memoized cover/counts and langua
       {id:'d-1',code:'DV-1',name:'样衣A',style:'S-1',owner:'订单管理',ownerId:'u-1',stage:0,due:'2026-12-01',tone:'neutral',state:'进行中',ver:'V1',goal:'',factory:'',fac:0,img:'coat',values:{domain:'garment',category:'外套'}},
       {id:'d-2',code:'DV-2',name:'样衣B',style:'S-2',owner:'采购管理',ownerId:'u-2',stage:0,due:'2026-12-02',tone:'neutral',state:'进行中',ver:'V1',goal:'',factory:'',fac:0,img:'coat',values:{domain:'garment',category:'外套'}},
     ];
-    await act(async()=>{setInterfaceLanguage('en-US');await ensureEnglishCatalogue();});
+    bridge.current.state.members=[
+      {userId:'u-1',name:'订单管理'},
+      {userId:'u-2',name:'采购管理'},
+    ];
     try{
+      await act(async()=>{setInterfaceLanguage('en-US');await ensureEnglishCatalogue();});
       await mount({view:'development',section:'garment'});
       const readMenu=async(chipText:string)=>{
         const trigger=[...host.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="menu"]')].find(b=>b.textContent?.includes(chipText));
@@ -588,6 +592,16 @@ describe('DevListPage fabricOpen unsaved guard, memoized cover/counts and langua
       };
       expect(await readMenu('Owner')).toEqual(['All','订单管理','采购管理']);
       expect(await readMenu('Customer')).toEqual(['All customers','订单管理','采购管理']);
+
+      // Sourcing dialog owner Select (SHOULD_FIX-2)
+      await act(async()=>root!.unmount());host.remove();
+      await mount({view:'development',section:'sourcing'});
+      const createBtn=[...host.querySelectorAll<HTMLButtonElement>('button')].find(b=>b.getAttribute('data-ai-guide')==='development.create');
+      expect(createBtn).toBeTruthy();
+      await act(async()=>createBtn!.click());
+      const ownerSelect=document.body.querySelector('select[aria-label="Owner"]') as HTMLSelectElement;
+      expect(ownerSelect).toBeTruthy();
+      expect([...ownerSelect.options].map(o=>o.textContent)).toEqual(['Select Person in Charge','订单管理','采购管理']);
     }finally{
       act(()=>{setInterfaceLanguage('zh-CN');});
       localStorage.removeItem('bambook.device.locale');

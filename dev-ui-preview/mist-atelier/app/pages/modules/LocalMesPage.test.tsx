@@ -161,8 +161,8 @@ it('W130: preserves dynamic processor names in en-US while translating All Proce
   contract('w130-a', 100, 50, { domain: 'garment', supplier: '订单管理', due: '2026-11-01' }),
   contract('w130-b', 100, 50, { domain: 'garment', supplier: '采购管理', due: '2026-12-01' }),
  );
- await act(async () => { setInterfaceLanguage('en-US'); await ensureEnglishCatalogue(); });
  try {
+  await act(async () => { setInterfaceLanguage('en-US'); await ensureEnglishCatalogue(); });
   render();
   const trigger = [...host.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="menu"]')].find(b => b.textContent?.includes('Processor'));
   expect(trigger).toBeTruthy();

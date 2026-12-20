@@ -561,8 +561,8 @@ describe('ModuleWorkbench validation vs save error titles',()=>{
 
  it('W130: passes preserveLabel through ModuleField select options in dialog and page editors under en-US',async()=>{
   const original=readDevice('locale');
-  await act(async()=>{setInterfaceLanguage('en-US');await ensureEnglishCatalogue();});
   try{
+   await act(async()=>{setInterfaceLanguage('en-US');await ensureEnglishCatalogue();});
    const dynamicOptions=[
     {value:'',label:'未指定'},
     {value:'all',label:'全部'},
@@ -595,8 +595,7 @@ describe('ModuleWorkbench validation vs save error titles',()=>{
    expect([...pageSelect.options].map(o=>o.textContent)).toEqual(['Not specified','All','订单管理','采购管理']);
    expect(host.querySelector('.mist-select-value')?.textContent).toBe('采购管理');
   }finally{
-   act(()=>{setInterfaceLanguage('zh-CN');writeDevice('locale',original);});
-   localStorage.removeItem('bambook.device.locale');
+   act(()=>{writeDevice('locale',original);});
   }
  });
 });

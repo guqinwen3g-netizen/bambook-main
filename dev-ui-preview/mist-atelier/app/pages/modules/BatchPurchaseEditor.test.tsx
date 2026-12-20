@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getByLabelText, getByRole, queryByRole } from '@testing-library/dom';
 import { MistRoot, ToastProvider } from '../../../../../components/mist';
 import { createMistState } from '../../../../../server/src/shared/mistWorkspace';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { BatchPurchaseEditor, supplierBatchDefaults } from './BatchPurchaseEditor';
 
 let host: HTMLDivElement;
@@ -392,4 +393,41 @@ it('W46: exposes fabric processing stage terms and clears deliverToSupplierId wh
       ],
     }),
   });
+});
+
+it('W130: preserves dynamic supplier names in BatchPurchaseEditor vendor and receiving processor selects under en-US', async () => {
+  const ctx = { id: () => `bpe-w130-${Math.random()}`, now: '2026-10-13T00:00:00Z', actorName: '采购' };
+  const state = createMistState(ctx, 'empty');
+  state.orders = [{ id: 'fo-w130', code: 'SO-W130', type: 'fabric', customerId: 'c1', customer: 'Test Customer', state: '已下单', due: '2026-11-30', currency: 'CNY', total: 1000, createdAt: '2026-10-10T00:00:00Z', governance: { status: 'approved' } } as any];
+  state.orderLines = [{ id: 'fl-w130', orderId: 'fo-w130', style: 'F-1', name: '斜纹坯布', specification: '', qty: 100, unit: '米', price: 10, amount: 1000, status: 'pending' } as any];
+  state.market.suppliers = [
+    { id: 'sup-a', code: 'SA', name: '订单管理', type: '面料', country: 'CN', address: '', capabilities: '', capacity: 1000, capacityUnit: '米', leadDays: 7, status: 'active', blockReason: '', contacts: [], fileIds: [], note: '', createdAt: '', updatedAt: '' },
+    { id: 'sup-b', code: 'SB', name: '采购管理', type: '染整', country: 'CN', address: '', capabilities: '', capacity: 1000, capacityUnit: '米', leadDays: 7, status: 'active', blockReason: '', contacts: [], fileIds: [], note: '', createdAt: '', updatedAt: '' },
+  ];
+  try {
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    await act(async () => root.render(
+      <MistRoot>
+        <ToastProvider>
+          <BatchPurchaseEditor state={state} domain="fabric" entry="processing" day="2026-10-13" run={vi.fn()} onCancel={vi.fn()} onCreated={vi.fn()} />
+        </ToastProvider>
+      </MistRoot>,
+    ));
+    const vendorSelect = getByLabelText(host, 'Vendor') as HTMLSelectElement;
+    expect([...vendorSelect.options].map(o => o.textContent)).toEqual(['Please select', '订单管理', '采购管理']);
+
+    const intermediateBox = [...host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find(
+      el => el.closest('label')?.textContent?.includes('Upstream processing'),
+    );
+    expect(intermediateBox).toBeTruthy();
+    await act(async () => intermediateBox!.click());
+    const deliverSelect = getByLabelText(host, 'Receiving processor') as HTMLSelectElement;
+    expect([...deliverSelect.options].map(o => o.textContent)).toEqual(['Unspecified', '订单管理', '采购管理']);
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
 });

@@ -428,7 +428,7 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
             ...lots.map(stock => {
                 const alreadyAllocated = mapNumber(stockIndex.allocatedByStockId, stock.id);
                 const available = round(stock.available + alreadyAllocated);
-                return {value:stock.id,label:ui`仓库发货 · ${stock.name} · ${stock.location} · 可用 ${available} ${uiUnit(unit)}`};
+                return {value:stock.id,label:ui`仓库发货 · ${stock.name} · ${stock.location} · 可用 ${available} ${uiUnit(unit)}`,preserveLabel:true};
             }),
         ];
     };
@@ -743,7 +743,7 @@ function PackingEditor({ shipment, onClose }: {
         }catch(error){if(released)unsaved.restore();setFailure(error instanceof Error?error.message:'装箱分配未保存');}
         finally{busyRef.current=false;setBusy(false);}
     };
-    const options = shipment.lines.map(l => ({ value: l.lineId + '::' + (l.productionId || ''), label: state?.orderLines.find(o => o.id === l.lineId)?.name + ' · ' + (state?.productions.find(p => p.id === l.productionId)?.code || state?.orderLines.find(o => o.id === l.lineId)?.style) }));
+    const options = shipment.lines.map(l => ({ value: l.lineId + '::' + (l.productionId || ''), label: state?.orderLines.find(o => o.id === l.lineId)?.name + ' · ' + (state?.productions.find(p => p.id === l.productionId)?.code || state?.orderLines.find(o => o.id === l.lineId)?.style), preserveLabel: true }));
     const cartonRangeRe = /^([A-Za-z_-]*?)(\d+)\s*[-–~]\s*([A-Za-z_-]*?)(\d+)$/;
     const rangeCartons = !physicalLocked ? rows.map(r => r.carton.trim()).filter(c => { const m = c.match(cartonRangeRe); return !!m && (!m[3] || m[3] === m[1]) && Number(m[4]) > Number(m[2]); }) : [];
     const rangeLabel = shipment.domain === 'fabric' ? '按码单录入' : '按箱号段录入';

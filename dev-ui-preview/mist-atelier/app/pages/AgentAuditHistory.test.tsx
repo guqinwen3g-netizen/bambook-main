@@ -233,11 +233,11 @@ it('W130: preserves dynamic operator names in AgentAuditHistory select under en-
     nextCursor: null,
     canReadCompany: true,
   });
-  await act(async () => {
-    setInterfaceLanguage('en-US');
-    await ensureEnglishCatalogue();
-  });
   try {
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
     act(paint); await flush();
     const scopeSelect = getByRole(host, 'combobox', { name: 'Activity scope' }) as HTMLSelectElement;
     await act(async () => {
