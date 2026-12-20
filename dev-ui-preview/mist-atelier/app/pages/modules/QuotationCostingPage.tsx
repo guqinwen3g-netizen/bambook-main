@@ -1,5 +1,5 @@
 import {useEditorStepFocus} from '../../runtime/editorFocus';
-import { uiText, ui } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 /** Quote-entry professional costing; internal, manual and auditable, not AI prediction. */
 import React from "react";
 import {isServiceSupplier} from "../../../../../server/src/shared/mistSupplierStatus";
@@ -101,47 +101,25 @@ function AllocationSummary({
   currency: string;
 }) {
   if (!allocation) return null;
+  const u = uiUnit(unit);
   return (
-    <Banner title={uiText("本报价行整笔费用分摊")}>{uiText("整笔合计 ")}{allocation.total} {currency}{uiText(" ÷ 本行报价数量")}{uiText(" ")}
-      {allocation.quantity} {uiText(unit)}{uiText(" ＝ 单位分摊 ")}{allocation.unitCost} {currency}/
-      {uiText(unit)}</Banner>
+    <Banner title={uiText("本报价行整笔费用分摊")}>
+      {uiText("整笔合计")} {allocation.total} {currency} {uiText("÷ 本行报价数量")} {allocation.quantity} {u} {uiText("＝ 单位分摊")} {allocation.unitCost} {currency}/{u}
+    </Banner>
   );
 }
 function componentEvidence(
   x: QuoteCostResult["components"][number],
   input: QuoteCostInput,
 ) {
-  return (
-    (x.scope === "per_line" ? "本行整笔：" : "每" + input.unit + "：") +
-    x.quantity +
-    " " +
-    x.unit +
-    " × " +
-    x.unitPrice +
-    " " +
-    input.currency +
-    (x.scope === "per_line"
-      ? " = " +
-        x.lineAmount +
-        " " +
-        input.currency +
-        "；按本行 " +
-        input.allocationQuantity +
-        " " +
-        input.unit +
-        " 分摊"
-      : "；损耗 " + x.lossPercent + "%") +
-    "；单位计入 " +
-    x.amount +
-    " " +
-    input.currency +
-    "/" +
-    input.unit +
-    "；" +
-    x.basis
-  );
+  const unit = uiUnit(input.unit);
+  const compUnit = uiUnit(x.unit);
+  return x.scope === "per_line"
+    ? ui`本行整笔：${x.quantity} ${compUnit} × ${x.unitPrice} ${input.currency} = ${x.lineAmount} ${input.currency}；按本行 ${input.allocationQuantity} ${unit} 分摊；单位计入 ${x.amount} ${input.currency}/${unit}；${x.basis}`
+    : ui`每${unit}：${x.quantity} ${compUnit} × ${x.unitPrice} ${input.currency}；损耗 ${x.lossPercent}%；单位计入 ${x.amount} ${input.currency}/${unit}；${x.basis}`;
 }
 function Snapshot({ r }: { r: QuoteCostSnapshot }) {
+  useInterfaceLanguage();
   const { go } = useNav();
   return (
     <Card data-cost-snapshot={r.id}>
@@ -156,12 +134,12 @@ function Snapshot({ r }: { r: QuoteCostSnapshot }) {
             {
               label: "来源路径",
               value:
-                r.input.mode === "supplier" ? "供应商成品报价" : "专业逐项拆解",
+                r.input.mode === "supplier" ? uiText("供应商成品报价") : uiText("专业逐项拆解"),
             },
             { label: "本次适用规格", value: r.input.sourceSpecification },
             {
               label: "币种 / 单位",
-              value: r.input.currency + " / " + r.input.unit + (r.input.conversion ? ` → ${r.input.conversion.currency} / ${r.input.conversion.unit}（汇率 ${r.input.conversion.rate}，单位系数 ${r.input.conversion.unitFactor}；${r.input.conversion.basis}）` : ""),
+              value: r.input.currency + " / " + uiUnit(r.input.unit) + (r.input.conversion ? ` → ${r.input.conversion.currency} / ${uiUnit(r.input.conversion.unit)}${ui`（汇率 ${r.input.conversion.rate}，单位系数 ${r.input.conversion.unitFactor}；${r.input.conversion.basis}）`}` : ""),
             },
             {
               label: "单位参考成本",
@@ -178,8 +156,8 @@ function Snapshot({ r }: { r: QuoteCostSnapshot }) {
             {
               label: "是否写入报价",
               value: r.appliedPrice
-                ? "已人工选择写入"
-                : "仅保存依据，不改拟报价",
+                ? uiText("已人工选择写入")
+                : uiText("仅保存依据，不改拟报价"),
             },
           ]}
         />
@@ -188,7 +166,7 @@ function Snapshot({ r }: { r: QuoteCostSnapshot }) {
             { label: "来源条件", value: r.input.sourceTerms },
             {
               label: "本次适用数量",
-              value: r.target.line.qty + " " + r.target.line.unit,
+              value: r.target.line.qty + " " + uiUnit(r.target.line.unit),
             },
             {
               label: "供应商成品基价",
@@ -198,23 +176,23 @@ function Snapshot({ r }: { r: QuoteCostSnapshot }) {
                     " " +
                     r.input.currency +
                     "/" +
-                    r.input.unit
-                  : "逐项拆解，不加成品基价",
+                    uiUnit(r.input.unit)
+                  : uiText("逐项拆解，不加成品基价"),
             },
             {
               label: "来源日期 / 有效期",
               value:
                 r.input.sourceDate +
                 " / " +
-                (r.input.sourceValidUntil || "未记录"),
+                (r.input.sourceValidUntil || uiText("未记录")),
             },
             { label: "成本依据", value: r.input.basis },
             {
               label: "定价策略",
               value:
                 (r.input.method === "markup"
-                  ? "成本加成率"
-                  : "目标销售毛利率") +
+                  ? uiText("成本加成率")
+                  : uiText("目标销售毛利率")) +
                 " " +
                 r.input.targetPercent +
                 "% · " +
@@ -224,7 +202,7 @@ function Snapshot({ r }: { r: QuoteCostSnapshot }) {
               label: "供应商",
               value: r.supplier
                 ? r.supplier.code + " · " + r.supplier.name
-                : "拆解路径，无成品报价基数",
+                : uiText("拆解路径，无成品报价基数"),
             },
             {
               label: "报价条款快照",
@@ -234,13 +212,13 @@ function Snapshot({ r }: { r: QuoteCostSnapshot }) {
               label: "凭据附件",
               value:
                 r.files.map((f) => f.name).join("；") ||
-                "没有选取附件，依据为人工登记",
+                uiText("没有选取附件，依据为人工登记"),
             },
           ]}
         />
         <AllocationSummary
           allocation={r.result.allocation}
-          unit={uiText(r.input.unit)}
+          unit={r.input.unit}
           currency={r.input.currency}
         />
         {r.historyEvidence && (
@@ -262,7 +240,7 @@ function Snapshot({ r }: { r: QuoteCostSnapshot }) {
                 render: (x) => (
                   <span className="mist-col">
                     <span>
-                      {kinds[x.kind]} · {x.description}
+                      {uiText(kinds[x.kind])} · {x.description}
                     </span>
                     <small className="mist-note">
                       {componentEvidence(x, r.input)}
@@ -285,6 +263,7 @@ function Snapshot({ r }: { r: QuoteCostSnapshot }) {
   );
 }
 export function QuotationCostingPage() {
+  const locale = useInterfaceLanguage();
   const w = useMistWorkspace(),
     session = useMistSession(),
     { route, go } = useNav(),
@@ -322,8 +301,8 @@ export function QuotationCostingPage() {
       q && line ? quotationCostingTarget(q, line) : "",
     ),
     [applyPrice, setApplyPrice] = useRouteDraft(false),
-    [failure, setFailure] = useRouteDraft(""),
-    [busy, setBusy] = useRouteDraft(false);
+    [failure, setFailure] = useRouteDraft("");
+  const [busy, setBusy] = React.useState(false);
   const [hydrated, setHydrated] = useRouteDraft(() => Boolean(q && line));
   const stepRef=useEditorStepFocus(step);
   const [historyReference, setHistoryReference] = useRouteDraft<
@@ -418,6 +397,7 @@ export function QuotationCostingPage() {
   React.useLayoutEffect(() => {
     lock.current = false;
     lockOwner.current = null;
+    setBusy(false);
     unsaved.restore();
   }, [scope.version, key, unsaved.restore]);
   let calculation: ReturnType<typeof calculateQuoteCosting> | null = null,
@@ -473,6 +453,10 @@ export function QuotationCostingPage() {
     const startedKey = key;
     const token = Symbol();
     const released = dirtyRef.current;
+    const isActive = () =>
+      lockOwner.current === token &&
+      scope.isCurrent() &&
+      activeKey.current === startedKey;
     lockOwner.current = token;
     lock.current = true;
     setBusy(true);
@@ -496,22 +480,22 @@ export function QuotationCostingPage() {
         r.result.lineId !== line.id
       )
         throw Error("回执缺少准确核算快照，请核对原请求");
-      if (scope.isCurrent() && activeKey.current === startedKey) {
+      if (isActive()) {
         setEditing(false);
         setInitialSnapshot(null);
       }
     } catch (e) {
-      if (scope.isCurrent() && activeKey.current === startedKey) {
+      if (isActive()) {
         if (released) unsaved.restore();
         setFailure(e instanceof Error ? e.message : "核算未保存");
       }
     } finally {
+      if (isActive()) {
+        setBusy(false);
+      }
       if (lockOwner.current === token) {
         lockOwner.current = null;
         lock.current = false;
-      }
-      if (scope.isCurrent() && activeKey.current === startedKey) {
-        setBusy(false);
       }
     }
   };
@@ -520,6 +504,10 @@ export function QuotationCostingPage() {
     const startedKey = key;
     const token = Symbol();
     const released = dirtyRef.current;
+    const isActive = () =>
+      lockOwner.current === token &&
+      scope.isCurrent() &&
+      activeKey.current === startedKey;
     lockOwner.current = token;
     lock.current = true;
     setBusy(true);
@@ -534,22 +522,22 @@ export function QuotationCostingPage() {
         r.result.lineId !== line?.id
       )
         throw Error("原请求回执不属于当前报价条目，请返回原业务核对");
-      if (scope.isCurrent() && activeKey.current === startedKey) {
+      if (isActive()) {
         setEditing(false);
         setInitialSnapshot(null);
       }
     } catch (e) {
-      if (scope.isCurrent() && activeKey.current === startedKey) {
+      if (isActive()) {
         if (released) unsaved.restore();
         setFailure(e instanceof Error ? e.message : "核对未完成");
       }
     } finally {
+      if (isActive()) {
+        setBusy(false);
+      }
       if (lockOwner.current === token) {
         lockOwner.current = null;
         lock.current = false;
-      }
-      if (scope.isCurrent() && activeKey.current === startedKey) {
-        setBusy(false);
       }
     }
   };
@@ -578,13 +566,13 @@ export function QuotationCostingPage() {
       <MistPage>
         <PageHeader title={uiText(route.section === "cost-history" ? "报价核算历史" : "报价条目核算")} />
         {w.error && (
-          <FailureNotice title={"读取失败"} detail={w.error} retry={() =>
+          <FailureNotice title={uiText("读取失败")} detail={uiText(w.error)} retry={() =>
                   void w.refresh().catch((e) => {
                     if (scope.isCurrent()) setFailure(e.message);
-                  })} retryLabel="重试读取" />
+                  })} retryLabel={uiText("重试读取")} />
         )}
         {failure && (
-          <FailureNotice title={"重试未完成"} detail={failure} />
+          <FailureNotice title={uiText("重试未完成")} detail={uiText(failure)} />
         )}
         <EmptyState
           title={uiText(w.loading ? route.section === "cost-history" ? "正在读取报价资料" : "正在读取准确条目" : !w.state ? "报价资料未读取" : "未找到指定报价条目")}
@@ -611,9 +599,9 @@ export function QuotationCostingPage() {
   return (
     <MistPage>
       <Button icon={ArrowLeft} onClick={back}>{uiText("返回报价")}</Button>
-      <PageHeader description={ui`${line.name} · ${line.qty} ${line.unit} · ${q.currency}`}
+      <PageHeader description={ui`${line.name} · ${line.qty} ${uiUnit(line.unit)} · ${q.currency}`}
         title={uiText("报价条目核算")}
-        eyebrow={<Mono>{uiText(q.code + " · " + line.style)}</Mono>}
+        eyebrow={<Mono>{q.code + " · " + line.style}</Mono>}
         actions={
           !editing && can && !frozen ? (
             <Button onClick={begin}>{uiText("新建核算")}</Button>
@@ -621,13 +609,13 @@ export function QuotationCostingPage() {
         }
       />
       {w.error && (
-        <FailureNotice title={"读取失败"} detail={w.error} retry={() =>
+        <FailureNotice title={uiText("读取失败")} detail={uiText(w.error)} retry={() =>
                 void w.refresh().catch((e) => {
                   if (scope.isCurrent()) setFailure(e.message);
-                })} retryLabel="重试读取" />
+                })} retryLabel={uiText("重试读取")} />
       )}
       {failure && (
-        <FailureNotice title={"核算未完成"} detail={failure} />
+        <FailureNotice title={uiText("核算未完成")} detail={uiText(failure)} />
       )}
       {w.pending && !w.saving && (
         <Banner
@@ -642,7 +630,7 @@ export function QuotationCostingPage() {
         <Banner variant="status" title={uiText(can ? "本版本只读" : "没有报价写权限")}>{uiText("审批中、已发送或已转单的报价不能改核算；需要改价时从报价主线建立适用新版本。")}</Banner>
       )}
       {isEditing ? (
-        <div ref={stepRef} className="mist-wizard" role="group" aria-label={uiText('第 ')+(step+1)+uiText(' 步')+' · '+uiText(['成本来源与拆解','本次报价策略','核对并冻结'][step])} tabIndex={-1}>
+        <div ref={stepRef} className="mist-wizard" role="group" aria-label={(locale === 'en-US' ? `Step ${step + 1}` : `第 ${step + 1} 步`)+' · '+uiText(['成本来源与拆解','本次报价策略','核对并冻结'][step])} tabIndex={-1}>
           <VerticalSteps
             current={String(step)}
             onSelect={(v) => {
@@ -791,7 +779,7 @@ export function QuotationCostingPage() {
                   }
                 />
                 {input.components.some((r) => r.scope === "per_line") && (
-                  <Banner title={uiText("分摊数量绑定准确报价行")}>{uiText("当前 ")}{line.qty} {uiText(line.unit)}{uiText("，仅本行，不使用整份报价数量或将同一费用再次分给其他行。报价数量变化须重新核算；税费、MOQ、可否退还及费用范围仍须人工写入依据，不自动认定。")}</Banner>
+                  <Banner title={uiText("分摊数量绑定准确报价行")}>{uiText("当前")} {line.qty} {uiUnit(line.unit)}{uiText("，仅本行，不使用整份报价数量或将同一费用再次分给其他行。报价数量变化须重新核算；税费、MOQ、可否退还及费用范围仍须人工写入依据，不自动认定。")}</Banner>
                 )}
                 {input.components.map((r, i) => (
                   <FormSection key={i} title={ui`第${i + 1}项成本`}>
@@ -833,7 +821,7 @@ export function QuotationCostingPage() {
                                 "commission",
                                 "other",
                               ].includes(k),
-                          ).map((value) => ({ value, label: kinds[value] }))}
+                          ).map((value) => ({ value, label: uiText(kinds[value]) }))}
                           onChange={(e) =>
                             patchRow(i, {
                               kind: e.target
@@ -1035,7 +1023,7 @@ export function QuotationCostingPage() {
                         value: !calculation
                           ? "—"
                           : calculation.result.marginPercent === null
-                            ? "无有效售价"
+                            ? uiText("无有效售价")
                             : calculation.result.marginPercent + "%",
                       },
                     ]}
@@ -1046,11 +1034,12 @@ export function QuotationCostingPage() {
                         label: "来源路径 / 基价",
                         value:
                           input.mode === "supplier"
-                            ? "供应商成品报价 " +
+                            ? uiText("供应商成品报价") +
+                              " " +
                               input.supplierPrice +
                               " " +
                               input.currency
-                            : "逐项专业拆解，无成品基价",
+                            : uiText("逐项专业拆解，无成品基价"),
                       },
                       { label: "来源条件", value: input.sourceTerms },
                       {
@@ -1058,7 +1047,7 @@ export function QuotationCostingPage() {
                         value:
                           input.sourceDate +
                           " / " +
-                          (input.sourceValidUntil || "未记录"),
+                          (input.sourceValidUntil || uiText("未记录")),
                       },
                       {
                         label: "成本项复核",
@@ -1070,24 +1059,23 @@ export function QuotationCostingPage() {
                                 "：" +
                                 componentEvidence(x, input),
                             )
-                            .join("；") || "没有额外成本项",
+                            .join("；") || uiText("没有额外成本项"),
                       },
                       { label: "成本依据", value: input.basis },
                       { label: "本次策略", value: input.strategyBasis },
                       {
                         label: "适用规格 / 单位",
-                        value: input.sourceSpecification + " / " + input.unit,
+                        value: input.sourceSpecification + " / " + uiUnit(input.unit),
                       },
                     ]}
                   />
                   <AllocationSummary
                     allocation={calculation?.result.allocation}
-                    unit={uiText(input.unit)}
+                    unit={input.unit}
                     currency={input.currency}
                   />
                   {historyReference && (
-                    <Banner title={uiText("本次同时冻结人工历史依据")}>{uiText("来源报价 / 条目：")}{historyReference.quotationId} /{uiText(" ")}
-                      {historyReference.lineId}{uiText("；采用理由：")}{historyReference.reason}{uiText("。不自动采用历史价格。")}</Banner>
+                    <Banner title={uiText("本次同时冻结人工历史依据")}>{uiText("来源报价 / 条目：")}{historyReference.quotationId} / {historyReference.lineId}{uiText("；采用理由：")}{historyReference.reason}{uiText("。不自动采用历史价格。")}</Banner>
                   )}
                   <Checkbox
                     label={uiText("我确认将人工拟报价写入这条报价行")}
@@ -1100,7 +1088,7 @@ export function QuotationCostingPage() {
               </>
             )}
             <FormFooter>
-              <span className="mist-note">{uiText("第")}{step + 1}{uiText("/3步")}</span>
+              <span className="mist-note">{locale === 'en-US' ? `Step ${step + 1}/3` : `第${step + 1}/3步`}</span>
               <span className="mist-spacer" />
               {lineSnapshots.length > 0 && (
                 <Button disabled={busy} onClick={cancelEditing}>{uiText("取消")}</Button>

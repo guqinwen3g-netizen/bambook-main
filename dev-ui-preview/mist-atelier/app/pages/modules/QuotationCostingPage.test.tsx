@@ -9,6 +9,7 @@ import {
   type MistContext,
 } from "../../../../../server/src/shared/mistWorkspace";
 import { MistRoot } from "../../../../../components/mist";
+import { ensureEnglishCatalogue, setInterfaceLanguage } from "../../../../../services/interfaceLanguage";
 import { PageNavigationGuardContext, usePageNavigationController } from "../../../../../components/mist/pageNavigation";
 import { Nav } from "../../nav";
 const bridge = vi.hoisted(() => ({
@@ -801,4 +802,185 @@ it("W68: renders step indicator cleanly without calling uiText on a number and g
   field("目标百分比", "abc");
   expect(host.textContent).not.toContain("undefined USD");
   expect(host.textContent).not.toContain("undefined%");
+});
+
+it("W122: resets busy lock across route switches and workspace switches so buttons never stay permanently disabled", async () => {
+  let resolve!: (v: any) => void;
+  bridge.w.run.mockImplementation(() => new Promise((r) => (resolve = r)));
+  render();
+  await fill();
+  await click("下一步");
+
+  const originalRoute = { ...route };
+  const saveBtn = () => getByRole(host, "button", { name: "保存核算" }) as HTMLButtonElement;
+  expect(saveBtn().disabled).toBe(false);
+  act(() => {
+    saveBtn().click();
+  });
+  expect(saveBtn().disabled).toBe(true);
+
+  // Switch away to cost-history while save is still in flight, then switch back to the exact costing route
+  route = { ...originalRoute, section: "cost-history" };
+  render();
+  route = originalRoute;
+  render();
+
+  // After returning, form resets and buttons are NOT locked by stale route-draft busy state
+  expect((getByRole(host, "button", { name: "下一步" }) as HTMLButtonElement).disabled).toBe(false);
+
+  // Even after the old in-flight promise settles, nothing locks
+  await act(async () =>
+    resolve({
+      result: { id: route.id, lineId: q().lines[0].id, snapshotId: "late-snap" },
+    }),
+  );
+  expect((getByRole(host, "button", { name: "下一步" }) as HTMLButtonElement).disabled).toBe(false);
+
+  // Workspace switch while save is still in flight also clears busy
+  let resolveWs!: (v: any) => void;
+  bridge.w.run.mockImplementation(() => new Promise((r) => (resolveWs = r)));
+  await fill();
+  await click("下一步");
+  act(() => {
+    saveBtn().click();
+  });
+  expect(saveBtn().disabled).toBe(true);
+  bridge.w = { ...bridge.w, workspace: { id: "other-workspace" } };
+  render();
+  expect((getByRole(host, "button", { name: "下一步" }) as HTMLButtonElement).disabled).toBe(false);
+  await act(async () => resolveWs({ result: { id: route.id, lineId: q().lines[0].id, snapshotId: "ws-snap" } }));
+});
+
+it("W122: stale T1 settling after W1 -> W2 -> W1 cannot unlock or overwrite active T2", async () => {
+  const deferred = () => {
+    let resolve!: (v: any) => void;
+    let reject!: (e: unknown) => void;
+    const promise = new Promise<any>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  };
+  const saveBtn = () => getByRole(host, "button", { name: "保存核算" }) as HTMLButtonElement;
+
+  // Case A: stale T1 rejects after T2 starts on W1
+  const t1 = deferred();
+  const t2 = deferred();
+  bridge.w.workspace = { id: "W1" };
+  bridge.w.run.mockReturnValueOnce(t1.promise).mockReturnValueOnce(t2.promise);
+  render();
+  await fill();
+  await click("下一步");
+  act(() => saveBtn().click());
+  expect(saveBtn().disabled).toBe(true);
+
+  // W1 -> W2 -> W1
+  bridge.w = { ...bridge.w, workspace: { id: "W2" } };
+  render();
+  bridge.w = { ...bridge.w, workspace: { id: "W1" } };
+  render();
+  await fill();
+  await click("下一步");
+  act(() => saveBtn().click());
+  expect(saveBtn().disabled).toBe(true);
+
+  // Old T1 rejects -> must NOT unlock T2, show old error, or affect wizard
+  await act(async () => {
+    t1.reject(new Error("OLD_T1_ERR"));
+    await t1.promise.catch(() => {});
+  });
+  expect(saveBtn().disabled).toBe(true);
+  expect(host.textContent).not.toContain("OLD_T1_ERR");
+  expect(host.querySelector(".mist-wizard")).not.toBeNull();
+
+  // T2 resolves -> completes cleanly and unlocks
+  await act(async () => {
+    t2.resolve({ result: { id: route.id, lineId: q().lines[0].id, snapshotId: "t2-snap" } });
+  });
+  expect(host.querySelector(".mist-wizard")).toBeNull();
+
+  // Case B: stale T3 resolves after T4 starts on W1 -> must NOT exit editing or unlock T4
+  const t3 = deferred();
+  const t4 = deferred();
+  bridge.w.run.mockReturnValueOnce(t3.promise).mockReturnValueOnce(t4.promise);
+  await click("新建核算");
+  await fill();
+  await click("下一步");
+  act(() => saveBtn().click());
+  expect(saveBtn().disabled).toBe(true);
+
+  bridge.w = { ...bridge.w, workspace: { id: "W2" } };
+  render();
+  bridge.w = { ...bridge.w, workspace: { id: "W1" } };
+  render();
+  await fill();
+  await click("下一步");
+  act(() => saveBtn().click());
+  expect(saveBtn().disabled).toBe(true);
+
+  await act(async () => {
+    t3.resolve({ result: { id: route.id, lineId: q().lines[0].id, snapshotId: "t3-snap" } });
+  });
+  expect(host.querySelector(".mist-wizard")).not.toBeNull();
+  expect(saveBtn().disabled).toBe(true);
+
+  await act(async () => {
+    t4.resolve({ result: { id: route.id, lineId: q().lines[0].id, snapshotId: "t4-snap" } });
+  });
+  expect(host.querySelector(".mist-wizard")).toBeNull();
+});
+
+it("W122: re-renders QuotationCostingPage and Snapshot immediately when switching to en-US", async () => {
+  try {
+    render();
+    await click("增加成本项");
+    field("成本1计入范围", "per_line");
+    field("成本1名称", "本行运费");
+    field("成本1用量", "1");
+    field("成本1单位", "票");
+    field("成本1单价", "100");
+    field("成本1依据", "仅本行");
+    act(() =>
+      getByRole(host, "checkbox", {
+        name: "已确认第1项不包含在供应商成品价中",
+      }).click(),
+    );
+    act(() =>
+      getByRole(host, "checkbox", {
+        name: "已确认第1项整笔费用仅归属本报价行，未重复计入其他行",
+      }).click(),
+    );
+    await fill();
+    await click("下一步");
+    await click("保存核算");
+    expect(host.textContent).toContain("核算记录");
+    expect(host.textContent).toContain("整笔合计");
+
+    await act(async () => {
+      setInterfaceLanguage("en-US");
+      await ensureEnglishCatalogue();
+    });
+
+    // Live re-render without remounting translates both page and Snapshot
+    expect(host.textContent).toContain("Quotation Entry Accounting");
+    expect(host.textContent).toContain("Costing record");
+    expect(host.textContent).toContain("Total sum");
+    expect(host.textContent).toContain("÷ Quoted quantity for this line");
+    expect(host.textContent).toContain("= Unit allocation");
+    expect(host.textContent).toContain("Source Date / Validity");
+    expect(host.textContent).toContain("Source Supplier");
+
+    // Step indicator & wizard aria-label render cleanly in en-US with no Chinese step text
+    await click("Create New Accounting");
+    const wizard = host.querySelector(".mist-wizard")!;
+    expect(wizard.getAttribute("aria-label")).toMatch(/^Step 1 · /);
+    expect(wizard.getAttribute("aria-label")).not.toMatch(/第|步/);
+    expect(host.textContent).toContain("Step 1/3");
+    expect(host.textContent).not.toMatch(/第\d+\/3步/);
+  } finally {
+    act(() => {
+      setInterfaceLanguage("zh-CN");
+    });
+    localStorage.removeItem("bambook.device.locale");
+  }
 });
