@@ -3,7 +3,7 @@ import { platformDataIssueChecks, platformDataIssues } from './PlatformPages';
 
 const base = () => ({
   orders: [{ id: 'o1', code: 'SO-1', customerId: 'c1' }], orderLines: [{ id: 'l1', orderId: 'o1', style: 'A', name: 'A' }],
-  invoices: [{ id: 'i1', code: 'CI-1', orderId: 'o1' }], receipts: [{ id: 'r1', code: 'RC-1', accountId: 'acc' }],
+  invoices: [{ id: 'i1', code: 'CI-1', orderId: 'o1' }], receipts: [{ id: 'r1', code: 'RC-1' }] as Array<{ id: string; code: string; accountId?: string }>,
   allocations: [{ id: 'a1', invoiceId: 'i1', receiptId: 'r1' }], bankAccounts: [] as unknown[],
   customers: [{ id: 'c1' }], devs: [], versions: [], productions: [] as any[],
   market: { suppliers: [{ id: 'sup1' }] },
@@ -21,13 +21,16 @@ describe('data center integrity checks', () => {
     s.fulfillment.purchases.push({ id: 'p2', code: 'PO-2', orderId: 'gone', state: 'approved', supplierId: 'sup1' }, { id: 'p3', code: 'PO-3', orderId: 'gone', state: 'cancelled', supplierId: 'sup1' });
     s.fulfillment.shipments.push({ id: 's2', code: 'SHP-2', state: 'departed' }, { id: 's3', code: 'SHP-3', state: 'ready' });
     s.bankAccounts = [{ id: 'acc' }];
+    s.receipts[0].accountId = 'acc';
     s.receipts.push({ id: 'r2', code: 'RC-2' });
     expect(platformDataIssues(s).map(i => `${i.kind}:${i.code}`)).toEqual(['订单条目:B', '发票:CI-2', '核销明细:a2', '采购合同:PO-2', '出运:SHP-2', '到账流水:RC-2']);
   });
 
-  it('only checks receipt accounts once the company has registered bank accounts', () => {
+  it('only checks unassigned receipt accounts once the company has registered bank accounts, and flags bound dangling accounts even when bankAccounts is empty', () => {
     const s = base(); s.receipts.push({ id: 'r2', code: 'RC-2' });
     expect(platformDataIssues(s)).toEqual([]);
+    s.receipts.push({ id: 'r3', code: 'RC-3', accountId: 'missing-acc' });
+    expect(platformDataIssues(s).map(i => i.id)).toEqual(['receipt-account:r3']);
   });
 
   it('flags the remaining foreign keys: production, document, customer, supplier and QC source', () => {
@@ -56,11 +59,11 @@ describe('data center integrity checks', () => {
     expect(platformDataIssues(s, { hidden: ['orders', 'relations', 'suppliers', 'shipments', 'products', 'production', 'procurement'] })).toEqual([]);
     // 客户与供应商档案全公司共享、不按行级范围裁剪：目标缺失即为不存在，仍须判定。
     expect(platformDataIssues(s, { rowScoped: true }).map(i => `${i.kind}:${i.code}`)).toEqual(['订单:SO-1', '采购合同:PO-1', '发票:CI-1']);
-    expect(platformDataIssueChecks(s, { rowScoped: true })).toEqual(['订单→客户', '采购合同→供应商', '发票→客户']);
+    expect(platformDataIssueChecks(s, { rowScoped: true })).toEqual(['订单→客户', '采购合同→供应商', '发票→客户', '供应商票据→供应商', '报价→客户']);
   });
 
   it('describes the checked scope so an empty result is not read as a full pass', () => {
-    expect(platformDataIssueChecks(base())).toEqual(['订单条目→订单', '发票→订单', '核销明细→发票/到账', '采购合同→订单', '出运→CI', '到账流水→公司账户', '生产→订单', '生产→采购合同', '单据→出运', '订单→客户', '采购合同→供应商', '发票→客户', '质检任务→来源对象']);
+    expect(platformDataIssueChecks(base())).toEqual(['订单条目→订单', '发票→订单', '核销明细→发票/到账', '采购合同→订单', '出运→CI', '到账流水→公司账户', '生产→订单', '生产→采购合同', '单据→出运', '订单→客户', '采购合同→供应商', '发票→客户', '质检任务→来源对象', '供应商票据→供应商', '供应商票据→采购合同', '报价→客户']);
   });
 
   it('excludes domestic departed shipments without export CI and opening invoices without source orders', () => {

@@ -1322,10 +1322,10 @@ describe('manualKnowledge software operation retrieval', () => {
     // 8. H2 供应商回签合同、线下发出凭据与合同变更附件对 QC 原件级隐藏（保留技术资料包）
     expect(wiki10).toContain('供应商回签合同、线下发出凭据、合同变更附件');
     expect(wiki10).toContain('原件级隐藏');
-    expect(wiki10).toContain('技术资料包');
+    expect(wiki10).toContain('收货交接凭证与检验报告附件');
     expect(wiki70).toContain('供应商回签合同、线下发出凭据、合同变更附件');
     expect(wiki70).toContain('原件级隐藏');
-    expect(wiki70).toContain('技术资料包');
+    expect(wiki70).toContain('收货交接凭证与 QC 检验报告附件');
     const h2Hit = searchManualGuides('H2 规则下供应商回签合同、线下发出凭据和合同变更附件对 QC 为什么原件级隐藏？技术资料包还能看吗？', { currentView: 'qc-workbench' })
       .find(h => h.id === 'builtin:team-privacy-scope');
     expect(h2Hit).toBeTruthy();
