@@ -522,3 +522,31 @@ it('translates space-joined approval title suffixes without mutating record code
     setInterfaceLanguage('zh-CN');
   }
 });
+
+it.each([
+  { status: 408, code: 'TIMEOUT', keep: true },
+  { status: 429, code: 'RATE_LIMIT', keep: true },
+  { status: 409, code: 'REQUEST_CONFLICT', keep: true },
+  { status: 400, code: 'BAD_REQUEST', keep: false },
+  { status: 422, code: 'VALIDATION', keep: false },
+])('W165: approval decision HTTP $status ($code) keepPending=$keep', async ({ status, code, keep }) => {
+  intercept = (_url, init) => init.method === 'POST'
+    ? Promise.resolve(response({ ok: false, error: { code, message: `status-${status}-${code}` } }, status))
+    : undefined;
+  try {
+    await render();
+    await prepareDecision();
+    await click('批准');
+    if (keep) {
+      expect(localStorage.getItem(key)).not.toBeNull();
+      expect(activeReviews.intent).not.toBeNull();
+      expect(activeReviews.error).toContain('请核对原审批请求');
+    } else {
+      expect(localStorage.getItem(key)).toBeNull();
+      expect(activeReviews.intent).toBeNull();
+      expect(activeReviews.error).toBe(`status-${status}-${code}`);
+    }
+  } finally {
+    intercept = undefined;
+  }
+});

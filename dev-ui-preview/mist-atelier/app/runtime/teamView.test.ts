@@ -1,8 +1,11 @@
+// @vitest-environment jsdom
+import React, { act } from 'react';
+import { createRoot } from 'react-dom/client';
 import { expect, it } from 'vitest';
 import { createMistState } from '../../../../server/src/shared/mistWorkspace';
 import { applyDataScope } from '../../../../server/src/shared/mistDataScope';
 import { orderFundingCoveredAmount } from '../../../../server/src/shared/mistOrderFunding';
-import { ALL_TEAMS, teamOrigins, teamViewState, teamViewFabricDestinations,teamViewMaterialDeliveryTargets } from './teamView';
+import { ALL_TEAMS, setTeamView, teamOrigins, teamViewState, teamViewFabricDestinations, teamViewMaterialDeliveryTargets, useTeamOriginLookup, useTeamView } from './teamView';
 
 it('keeps direct handoff options only for source purchases retained in the selected group view',()=>{
  const targets={visible:[{value:'processing',label:'Factory',remaining:'20'}],hidden:[{value:'other',label:'Other'}]},state:any={fulfillment:{purchases:[{id:'visible'}]}};
@@ -71,4 +74,46 @@ it('preserves authorized order deposits when selecting a group before any invoic
  expect(JSON.stringify(group.partialReceipts)).not.toContain('BANK-PRIVATE');expect(group.partialReceipts?.[0]).not.toHaveProperty('amount');expect(group.partialReceipts?.[0]).not.toHaveProperty('remaining');
  const outside=teamViewState(received,'t2','demo-sales',{t2:[]});
  expect(outside.partialReceipts).toEqual([]);expect(outside.orderFunding?.assignments).toEqual([]);
+});
+
+it('W165: isolates teamView preferences by (userId, scopeId), clears memory on session-cleared, and keeps useTeamOriginLookup stable', async () => {
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  localStorage.clear();
+  const teams = [{ id: 't1', name: 'Team 1' }, { id: 't2', name: 'Team 2' }];
+  setTeamView('u1', 't1', 'co-a');
+  setTeamView('u1', 't2', 'co-b');
+  expect(localStorage.getItem('mist.teamView:co-a:u1')).toBe('t1');
+  expect(localStorage.getItem('mist.teamView:co-b:u1')).toBe('t2');
+
+  let viewA = '';
+  let viewB = '';
+  const seenLookups: Array<(kind: any, id: string) => string[]> = [];
+  function Probe() {
+    viewA = useTeamView('u1', teams, 'co-a').teamId;
+    viewB = useTeamView('u1', teams, 'co-b').teamId;
+    seenLookups.push(useTeamOriginLookup());
+    return null;
+  }
+
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(React.createElement(Probe)));
+    expect(viewA).toBe('t1');
+    expect(viewB).toBe('t2');
+
+    // Removing localStorage proves memory holds it until session-cleared
+    localStorage.removeItem('mist.teamView:co-a:u1');
+    await act(async () => root.render(React.createElement(Probe)));
+    expect(viewA).toBe('t1');
+    expect(seenLookups[1]).toBe(seenLookups[0]);
+
+    // session-cleared wipes module-level memory Map and notifies subscribers
+    await act(async () => { window.dispatchEvent(new Event('bambook:mist:session-cleared')); });
+    expect(viewA).toBe(ALL_TEAMS);
+    expect(viewB).toBe('t2');
+  } finally {
+    await act(async () => root.unmount());
+    localStorage.clear();
+  }
 });

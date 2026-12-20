@@ -234,10 +234,10 @@ function validateReceiptState(value: MistWorkspaceEnvelope, acknowledged: MistRu
 /** 本机发送结案登记：每个发送意图（原 requestKey）核实后记下它认领的回执（send.id）。只存编号，不含正文与凭据。 */
 type MailClaim = { workspaceId: string; requestKey: string; sendId: string; accountId: string; closedAt: string; alias?: boolean };
 const MAIL_CLAIMS = 'bambook.mist.mail-receipts:';
+const mailClaimsKey = (userId: string, workspaceId: string) => MAIL_CLAIMS + userId + ':' + workspaceId;
+const legacyMailClaimsKey = (userId: string) => MAIL_CLAIMS + userId;
 const MAIL_REVIEW = 'MAIL_RECEIPT_MISMATCH', MAIL_MANUAL = 'MAIL_MANUAL_REVIEW';
-function readMailClaims(userId: string): MailClaim[] {
-  let raw: string | null;
-  try { raw = localStorage.getItem(MAIL_CLAIMS + userId); } catch { throw new RequestError('发送回执与原请求不符：本机发送结案记录不可读，无法确认回执是否已被其他发送意图认领；不算已发送，也不会重发，已停在待人工核对', 409, MAIL_REVIEW); }
+function parseMailClaims(raw: string | null): MailClaim[] {
   if (!raw) return [];
   try {
     const rows = JSON.parse(raw);
@@ -245,11 +245,36 @@ function readMailClaims(userId: string): MailClaim[] {
     return rows as MailClaim[];
   } catch { throw new RequestError('发送回执与原请求不符：本机发送结案记录格式无效，无法确认回执是否已被其他发送意图认领；不算已发送，也不会重发，已停在待人工核对', 409, MAIL_REVIEW); }
 }
+function readMailClaims(userId: string, workspaceId: string): MailClaim[] {
+  let scopedRaw: string | null, legacyRaw: string | null;
+  try {
+    scopedRaw = localStorage.getItem(mailClaimsKey(userId, workspaceId));
+    legacyRaw = localStorage.getItem(legacyMailClaimsKey(userId));
+  } catch { throw new RequestError('发送回执与原请求不符：本机发送结案记录不可读，无法确认回执是否已被其他发送意图认领；不算已发送，也不会重发，已停在待人工核对', 409, MAIL_REVIEW); }
+  const scopedRows = parseMailClaims(scopedRaw);
+  const legacyRows = parseMailClaims(legacyRaw).filter(row => row.workspaceId === workspaceId);
+  if (!legacyRows.length) return scopedRows;
+  const seen = new Set(scopedRows.map(row => `${row.workspaceId}\u0000${row.requestKey}`));
+  return [...legacyRows.filter(row => !seen.has(`${row.workspaceId}\u0000${row.requestKey}`)), ...scopedRows];
+}
 function writeMailClaim(userId: string, claim: MailClaim) {
-  const rows = readMailClaims(userId).filter(row => !(row.workspaceId === claim.workspaceId && row.requestKey === claim.requestKey));
+  const rows = readMailClaims(userId, claim.workspaceId).filter(row => !(row.workspaceId === claim.workspaceId && row.requestKey === claim.requestKey));
   rows.push(claim);
-  try { localStorage.setItem(MAIL_CLAIMS + userId, JSON.stringify(rows.slice(-500))); }
+  try { localStorage.setItem(mailClaimsKey(userId, claim.workspaceId), JSON.stringify(rows.slice(-500))); }
   catch { throw new RequestError('无法保存本机发送结案记录；发送结果尚未确认，请稍后再核对原请求'); }
+  // 兼容迁移：新分桶落盘成功后清理旧键中属于本公司的记录，保留其他公司的旧记录。
+  try {
+    const legacyKey = legacyMailClaimsKey(userId);
+    const legacyRaw = localStorage.getItem(legacyKey);
+    if (legacyRaw) {
+      const legacyRows = parseMailClaims(legacyRaw);
+      const remaining = legacyRows.filter(row => row.workspaceId !== claim.workspaceId);
+      if (remaining.length !== legacyRows.length) {
+        if (remaining.length) localStorage.setItem(legacyKey, JSON.stringify(remaining));
+        else localStorage.removeItem(legacyKey);
+      }
+    }
+  } catch { /* 旧键清理失败不影响已落盘的新分桶结案记录。 */ }
 }
 const mailAddresses = (value: unknown) => [...new Set((String(value ?? '').match(/[^\s<>,;，；"']+@[^\s<>,;，；"']+/g) || []).map(item => item.toLowerCase()))].sort().join(',');
 const mailSubject = (value: unknown) => String(value ?? '').trim() || '（无主题）';
@@ -262,7 +287,7 @@ function mailSendAcknowledged(data: any, value: MistWorkspaceEnvelope, intent: P
   if (!row) stop('回执对应的发送记录不在本公司');
   // 服务端确认的关联：回执写明 recoveredFor = 本次 requestKey，且本公司的原记录已持久登记该别名。
   const alias = row.requestKey !== intent.requestId && data?.send?.recoveredFor === intent.requestId && Array.isArray(row.aliasKeys) && row.aliasKeys.includes(intent.requestId);
-  const owner = readMailClaims(userId).find(item => item.workspaceId === intent.workspaceId && item.sendId === id && item.requestKey !== intent.requestId);
+  const owner = readMailClaims(userId, intent.workspaceId).find(item => item.workspaceId === intent.workspaceId && item.sendId === id && item.requestKey !== intent.requestId);
   if (owner && !alias) stop('该回执已被其他发送意图认领');
   if (row.requestKey !== intent.requestId && !alias) stop('回执属于其他发送请求，服务端没有确认它是本次请求的结果');
   if (row.createdById !== userId) stop('发送人不一致');
@@ -304,7 +329,11 @@ function createNotice(intent: MistPendingCreate) { return `公司“${intent.nam
 export async function mistApiRequest(path: string, init: RequestInit = {}): Promise<any> { return request(path, init); }
 async function request(path: string, init: RequestInit = {}): Promise<any> {
   const headers = { ...getAuthHeaders(), ...(init.headers as Record<string, string> | undefined) };
-  if (init.body instanceof FormData) delete headers['Content-Type'];
+  if (init.body instanceof FormData) {
+    for (const headerName of Object.keys(headers)) {
+      if (headerName.toLowerCase() === 'content-type') delete headers[headerName];
+    }
+  }
   return runWithDeadline(init.signal, deadlineMsForRequest(init), '请求超时，请检查网络或核对操作结果', async signal => {
     let response: Response;
     // A dropped connection or timeout leaves the outcome unknown (status 0), so writes stay pending for recovery.
@@ -738,8 +767,16 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
   const performLifecycle=React.useCallback(async(intent:Pending,bound:Authority)=>{
     const restoring=pendingRef.current?.requestId===intent.requestId;persist(intent,bound);setError('');
     try{const data=await request(BASE+'/'+encodeURIComponent(intent.workspaceId)+'/'+intent.kind,{method:'POST',body:JSON.stringify({requestId:intent.requestId,expectedRevision:intent.expectedRevision})});return await adoptLifecycle(data,intent,bound);}
-    catch(failure){if(mounted.current&&live.current.key===bound.key){const known=!restoring&&failure instanceof RequestError&&failure.status>=400&&failure.status<500&&![408,429].includes(failure.status)&&failure.code!=='REQUEST_CONFLICT';if(known)clearPending(bound);setError((failure instanceof Error?failure.message:'公司操作失败')+(known?'':'；请核对原请求'));}throw failure;}
-  },[persist,adoptLifecycle,clearPending]);
+    catch(failure){
+      if(mounted.current&&live.current.key===bound.key&&live.current.userId===bound.userId&&live.current.status==='authenticated'){
+        const known=!restoring&&failure instanceof RequestError&&failure.status>=400&&failure.status<500&&![408,429].includes(failure.status)&&failure.code!=='REQUEST_CONFLICT';
+        if(known)clearPending(bound);
+        recheckSessionOnUnauthorized(failure,bound);
+        setError((failure instanceof Error?failure.message:'公司操作失败')+(known?'':'；请核对原请求'));
+      }
+      throw failure;
+    }
+  },[persist,adoptLifecycle,clearPending,recheckSessionOnUnauthorized]);
   const refreshArchived=React.useCallback(async()=>{try{await readArchived(authority);}catch(failure){recheckSessionOnUnauthorized(failure,authority);if(live.current.key===authority.key)setError(failure instanceof Error?failure.message:'回收站读取失败');throw failure;}},[authority.key,authority.userId,authority.status,readArchived,recheckSessionOnUnauthorized]);
   const changeMember=React.useCallback(async(action:'add'|'remove',account:string)=>{
     assertSource(authority,boundEpoch,boundWorkspaceId);if(pendingRef.current||pendingCreateRef.current||navigating.current)throw new RequestError('请先核对未完成操作');
@@ -921,7 +958,7 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
       if (intent.mail!.review) throw new RequestError('这封邮件待人工核对：' + intent.mail!.review + '。系统不会把它算作已发送，也不会自动重发；请在已发送 / 待发送中核对后关闭本记录', 409, MAIL_MANUAL);
       const token = lock(); setError('');
       try {
-        const claimed = readMailClaims(authority.userId!).find(item => item.workspaceId === intent.workspaceId && item.requestKey === intent.requestId);
+        const claimed = readMailClaims(authority.userId!, intent.workspaceId).find(item => item.workspaceId === intent.workspaceId && item.requestKey === intent.requestId);
         if (claimed) {
           // 本机已结案（例如结案后、清理待核对记录前刷新或重启）：只读取本公司核对原回执，不再提交发送。
           const next = await readWorkspace(BASE + '/' + encodeURIComponent(intent.workspaceId), authority, intent.workspaceId); assertSource(authority, boundEpoch, boundWorkspaceId);
@@ -1060,11 +1097,12 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
       if (mounted.current && live.current.key === authority.key && live.current.userId === authority.userId && live.current.status === 'authenticated') {
         const known = !previous && (!submitted || !responded && failure instanceof RequestError && failure.status >= 400 && failure.status < 500 && ![408, 429].includes(failure.status) && failure.code !== 'REQUEST_CONFLICT');
         if (known && pendingCreateRef.current?.slug === intent.slug) clearCreate(authority);
+        recheckSessionOnUnauthorized(failure, authority);
         setError((failure instanceof Error ? failure.message : '创建公司失败') + (known ? '' : '；' + createNotice(intent)));
       }
       throw failure;
     } finally { unlock(token, authority); }
-  }, [authority.key, authority.userId, authority.status, boundEpoch, assertIdentity, lock, refreshWorkspaceList, put, rememberSelection, persistCreate, clearCreate, unlock]);
+  }, [authority.key, authority.userId, authority.status, boundEpoch, assertIdentity, lock, refreshWorkspaceList, put, rememberSelection, persistCreate, clearCreate, unlock, recheckSessionOnUnauthorized]);
   const changeArchive=React.useCallback(async(kind:'archive'|'restore',id?:string)=>{
     assertIdentity(authority);if(pendingRef.current||pendingCreateRef.current||navigating.current)throw new RequestError('请先核对未完成操作');
     if(kind==='archive')assertSource(authority,boundEpoch,boundWorkspaceId);const row=kind==='archive'?snapshot.current:archivedWorkspaces.find(row=>row.id===id);if(!row)throw new RequestError('公司不存在，请刷新回收站');
@@ -1077,7 +1115,13 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
     recheckSessionOnUnauthorized(failure, authority);
   }, [authority.key, authority.userId, authority.companyId, authority.status, recheckSessionOnUnauthorized]);
   const agentTaskNotices=useAgentTaskNotices(noticeScope,visible?.id,mistApiRequest,JSON.stringify([session.user?.id,visible?.id]),onNoticeUnauthorized);
-  const dismissRejection = React.useCallback(() => { const message = rejection.current; if (!message) return; rejection.current = ''; setError(previous => previous === message ? '' : previous); }, []);
+  const dismissRejection = React.useCallback(() => {
+    if (!mounted.current || live.current.key !== authority.key || live.current.userId !== authority.userId || live.current.status !== 'authenticated' || scopeEpoch.current !== boundEpoch) return;
+    const message = rejection.current;
+    if (!message) return;
+    rejection.current = '';
+    setError(previous => previous === message ? '' : previous);
+  }, [authority.key, authority.userId, authority.status, boundEpoch]);
   const contextValue = React.useMemo<MistWorkspaceContext>(() => ({
     dismissRejection,
     agentTaskNotices,
