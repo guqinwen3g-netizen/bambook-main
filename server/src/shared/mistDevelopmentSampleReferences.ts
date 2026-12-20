@@ -40,9 +40,17 @@ export function applyDevelopmentReferenceCommand(state:MistState,command:Develop
   if(!Array.isArray(fileIds)||fileIds.length>100||new Set(fileIds).size!==fileIds.length||fileIds.some(id=>!sample.fileIds.includes(id)||!state.files.some(f=>f.id===id)))fail('原件须来自当前参考实物');
   const refs=dev!.sampleReferences||=[],existing=refs.find(r=>r.sampleId===sample.id),facts=developmentReferenceFacts(sample,fileIds),sourceHash=developmentReferenceSourceHash(sample),hash=creditDocumentFingerprint({facts,purpose});
   if(existing&&!existing.withdrawn&&existing.snapshots.at(-1)?.hash===hash&&existing.snapshots.at(-1)?.sourceHash===sourceHash)return{devId:dev!.id,referenceId:existing.id,id:existing.id,unchanged:true};
-  if(!existing&&refs.length>=100)fail('本案最多引用100件实物');if((existing?.snapshots.length||0)>=100)fail('参考复核历史已达上限');
+  if(!existing&&refs.length>=100)fail('本案最多引用100件实物');
+  let keepSnapshots=existing?.snapshots;
+  if(existing&&existing.snapshots.length>=100){
+   const referencedSnapshotIds=new Set((state.fulfillment.sampleMovements||[]).filter(m=>m.referenceTransfer?.devId===dev!.id&&m.referenceTransfer.referenceId===existing.id).map(m=>m.referenceTransfer!.snapshotId));
+   const excess=existing.snapshots.length-99,evictIndices:number[]=[];
+   for(let i=0;i<existing.snapshots.length&&evictIndices.length<excess;i++){if(!referencedSnapshotIds.has(existing.snapshots[i].id))evictIndices.push(i);}
+   if(evictIndices.length<excess)fail('参考复核历史已达上限，且全部快照均被寄送记录引用');
+   const evictSet=new Set(evictIndices);keepSnapshots=existing.snapshots.filter((_,idx)=>!evictSet.has(idx));
+  }
   const snapshot:DevelopmentReferenceSnapshot={id:ctx.id(),facts,purpose,sourceHash,hash,at:ctx.now,by:ctx.actorName,byId:ctx.actorId!};
-  if(existing){if(existing.withdrawn){(existing.withdrawalHistory||=[]).push({...existing.withdrawn});delete existing.withdrawn;}existing.purpose=purpose;existing.snapshots.push(snapshot);}
+  if(existing){if(existing.withdrawn){(existing.withdrawalHistory||=[]).push({...existing.withdrawn});delete existing.withdrawn;}existing.purpose=purpose;existing.snapshots=[...keepSnapshots!,snapshot];}
   else (dev!.sampleReferences||=[]).push({id:ctx.id(),sampleId:sample.id,purpose,linkedAt:ctx.now,linkedBy:ctx.actorName,linkedById:ctx.actorId!,snapshots:[snapshot]});
   const ref=dev!.sampleReferences!.find(r=>r.sampleId===sample.id)!;dev!.updatedAt=ctx.now;event(state,ctx,dev!,existing?'复核参考实物':'引用参考实物');return{devId:dev!.id,id:ref.id,referenceId:ref.id,snapshotId:snapshot.id};
  }
@@ -54,29 +62,49 @@ export function applyDevelopmentReferenceCommand(state:MistState,command:Develop
   const p=command.payload;exact(p,['devId','taskVersionId','items','sentAt','expectedReturn','delivery','postage','note']);const version=state.versions.find(v=>v.id===p.taskVersionId&&v.devId===dev!.id&&dev!.versionIds.includes(v.id));
   if(!version?.task||version.minor)fail('请选择本案准确工厂任务');const blocked=developmentFactoryWorkBlocker(state,dev!,version!);if(blocked)fail(blocked,'PRECONDITION');if(version!.archivedAt||version!.qcDecision&&version!.qcDecision.kind!=='rework')fail('工厂任务已结束，请先核对');
   const supplier=state.market.suppliers.find(s=>s.id===version!.factoryId);if(!supplier)fail('工厂资料不存在');const unavailable=productionSupplierUnavailableReason(supplier!,platformBusinessDate(ctx.now));if(unavailable)fail(unavailable,'PRECONDITION');
-  const occurredAt=day(p.sentAt,'实际寄送日',ctx),delivery=normalizeDevelopmentDelivery(p.delivery),postage=normalizeDevelopmentPostage(p.postage),dispatchId=ctx.id(),movementIds:string[]=[];
+  const occurredAt=day(p.sentAt,'实际寄送日',ctx),delivery=normalizeDevelopmentDelivery(p.delivery),postage=normalizeDevelopmentPostage(p.postage),note=text(p.note===undefined?'':p.note,'寄送说明',false),dispatchId=ctx.id(),movementIds:string[]=[];
   const taskCreatedAt=(version!.roundId?state.rounds?.find(r=>r.id===version!.roundId&&r.devId===dev!.id)?.createdAt:undefined)||dev!.createdAt;
   if(taskCreatedAt&&Number.isFinite(Date.parse(taskCreatedAt))&&occurredAt<platformBusinessDate(taskCreatedAt))fail('寄送日不得早于工厂任务建立日');
   if(p.expectedReturn!==undefined&&p.expectedReturn!==''&&(typeof p.expectedReturn!=='string'||!isCalendarDay(p.expectedReturn)||p.expectedReturn<occurredAt))fail('预计归还日格式无效或早于寄送日');
-  for(const item of list(p.items,v=>JSON.stringify([v.referenceId,v.sourceLocation]))){
+  const planned=list(p.items,v=>JSON.stringify([v.referenceId,v.sourceLocation])).map(item=>{
    exact(item,['referenceId','quantity','sourceLocation']);const ref=refOf(dev!,item.referenceId);if(ref.withdrawn)fail('参考关系已撤回');const sample=sampleOf(state,ref.sampleId),snapshot=ref.snapshots.at(-1)!;
    if(snapshot.sourceHash!==developmentReferenceSourceHash(sample))fail('参考实物资料已变化，请重新核对引用','REVISION_CONFLICT',409);
-   // The original source and its shipping/incoming custody blockers remain authoritative.
-   const result=applyFulfillmentSampleMove(state,{id:sample.id,kind:'lend',quantity:qty(item.quantity),person:delivery.recipient,location:delivery.address,sourceLocation:item.sourceLocation,...(p.expectedReturn?{expectedReturn:p.expectedReturn}:{}),note:text(p.note||'','寄送说明',false)},ctx,{externalBorrower:true,loanStartedOn:occurredAt});
-   const move=state.fulfillment.sampleMovements.find(m=>m.id===result.id)!;move.carrier=delivery.carrier;move.trackingNo=delivery.trackingNo;move.destination=delivery.address;move.referenceTransfer={devId:dev!.id,taskVersionId:version!.id,referenceId:ref.id,snapshotId:snapshot.id,dispatchId,supplierId:supplier!.id,supplierName:supplier!.name,direction:'out',occurredAt,delivery};movementIds.push(move.id);
+   return{ref,sample,snapshot,quantity:qty(item.quantity),sourceLocation:item.sourceLocation};
+  });
+  const prevFulfillment=structuredClone(state.fulfillment),prevEvents=structuredClone(state.events),prevNotifications=state.notifications?structuredClone(state.notifications):undefined;
+  try{
+   for(const {ref,sample,snapshot,quantity,sourceLocation} of planned){
+    // The original source and its shipping/incoming custody blockers remain authoritative.
+    const result=applyFulfillmentSampleMove(state,{id:sample.id,kind:'lend',quantity,person:delivery.recipient,location:delivery.address,sourceLocation,...(p.expectedReturn?{expectedReturn:p.expectedReturn}:{}),note},ctx,{externalBorrower:true,loanStartedOn:occurredAt});
+    const move=state.fulfillment.sampleMovements.find(m=>m.id===result.id)!;move.carrier=delivery.carrier;move.trackingNo=delivery.trackingNo;move.destination=delivery.address;move.referenceTransfer={devId:dev!.id,taskVersionId:version!.id,referenceId:ref.id,snapshotId:snapshot.id,dispatchId,supplierId:supplier!.id,supplierName:supplier!.name,direction:'out',occurredAt,delivery};movementIds.push(move.id);
+   }
+  }catch(err){
+   state.fulfillment=prevFulfillment;state.events=prevEvents;
+   if(prevNotifications!==undefined)state.notifications=prevNotifications;else delete (state as Partial<MistState>).notifications;
+   throw err;
   }
   const first=state.fulfillment.sampleMovements.find(m=>m.id===movementIds[0])!;first.referenceTransfer!.postage=postage;
   if(postage.amount>0){const expenseId=ctx.id();(dev!.billing||={makingFees:[]}).expenses||=[];dev!.billing.expenses.push({id:expenseId,versionId:version!.id,amount:postage.amount,currency:postage.currency,description:'参考实物寄厂邮费 · '+supplier!.name+' · '+(delivery.trackingNo||delivery.evidence),date:occurredAt,at:ctx.now,actor:ctx.actorName,sourceDispatchId:dispatchId,sourceMovementIds:[...movementIds]});first.referenceTransfer!.expenseId=expenseId;}
   dev!.updatedAt=ctx.now;event(state,ctx,dev!,'参考实物寄厂 '+version!.label);return{devId:dev!.id,id:dispatchId,dispatchId,movementIds};
  }
- const pReturn=command.payload;exact(pReturn,['devId','dispatchId','items','receivedAt','delivery','note']);const occurredAt=day(pReturn.receivedAt,'实际归还日',ctx),delivery=normalizeDevelopmentDelivery(pReturn.delivery),returnBatchId=ctx.id(),movementIds:string[]=[];
- for(const item of list(pReturn.items,v=>JSON.stringify([v.loanId,v.location]))){
+ const pReturn=command.payload;exact(pReturn,['devId','dispatchId','items','receivedAt','delivery','note']);const occurredAt=day(pReturn.receivedAt,'实际归还日',ctx),delivery=normalizeDevelopmentDelivery(pReturn.delivery),note=text(pReturn.note===undefined?'':pReturn.note,'归还说明',false),returnBatchId=ctx.id(),movementIds:string[]=[];
+ const plannedReturn=list(pReturn.items,v=>JSON.stringify([v.loanId,v.location])).map(item=>{
   exact(item,['loanId','quantity','location']);const loan=state.fulfillment.sampleMovements.find(m=>m.id===item.loanId&&m.kind==='lend'),out=loan?.referenceTransfer;
   if(!loan||!out||out.direction!=='out'||out.devId!==dev!.id||out.dispatchId!==pReturn.dispatchId)fail('归还须引用本案同票准确原借出');if(occurredAt<out!.occurredAt)fail('归还日不得早于实际借出日');
   const ref=refOf(dev!,out!.referenceId);if(ref.sampleId!==loan!.sampleId)fail('原借出实物与参考关系不一致');sampleOf(state,loan!.sampleId);
-  // Returns depend on the original loan and remaining quantity, not an obsolete comparison snapshot.
-  const result=applyFulfillmentSampleMove(state,{id:loan!.sampleId,kind:'return',loanId:loan!.id,quantity:qty(item.quantity),person:ctx.actorName,location:text(item.location,'归还位置',false,200),note:text(pReturn.note||'','归还说明',false)},ctx);
-  const move=state.fulfillment.sampleMovements.find(m=>m.id===result.id)!;move.carrier=delivery.carrier;move.trackingNo=delivery.trackingNo;move.destination=delivery.address;move.referenceTransfer={...out!,direction:'return',occurredAt,delivery,returnBatchId};delete move.referenceTransfer.postage;delete move.referenceTransfer.expenseId;movementIds.push(move.id);
+  return{loan:loan!,out:out!,quantity:qty(item.quantity),location:text(item.location,'归还位置',false,200)};
+ });
+ const prevFulfillment=structuredClone(state.fulfillment),prevEvents=structuredClone(state.events),prevNotifications=state.notifications?structuredClone(state.notifications):undefined;
+ try{
+  for(const {loan,out,quantity,location} of plannedReturn){
+   // Returns depend on the original loan and remaining quantity, not an obsolete comparison snapshot.
+   const result=applyFulfillmentSampleMove(state,{id:loan.sampleId,kind:'return',loanId:loan.id,quantity,person:ctx.actorName,location,note},ctx);
+   const move=state.fulfillment.sampleMovements.find(m=>m.id===result.id)!;move.carrier=delivery.carrier;move.trackingNo=delivery.trackingNo;move.destination=delivery.address;move.referenceTransfer={...out,direction:'return',occurredAt,delivery,returnBatchId};delete move.referenceTransfer.postage;delete move.referenceTransfer.expenseId;movementIds.push(move.id);
+  }
+ }catch(err){
+  state.fulfillment=prevFulfillment;state.events=prevEvents;
+  if(prevNotifications!==undefined)state.notifications=prevNotifications;else delete (state as Partial<MistState>).notifications;
+  throw err;
  }
  dev!.updatedAt=ctx.now;event(state,ctx,dev!,'参考实物归还');return{devId:dev!.id,id:returnBatchId,returnBatchId,movementIds};
 }
@@ -85,7 +113,7 @@ export function applyDevelopmentReferenceCommand(state:MistState,command:Develop
 export function developmentReferenceReadKeys(state:MistState,command:DevelopmentReferenceCommand):string[][]{
  const p=command.payload,dev=state.devs.find(d=>d.id===p.devId),base=[['k:devs','i:'+p.devId,'k:closure']];
  const refKey=(id:string)=>['k:devs','i:'+p.devId,'k:sampleReferences','i:'+id];
- if(command.type==='development.reference.add')return[...base,['k:devs','i:'+p.devId,'k:sampleReferences'],['k:fulfillment','k:samples','i:'+command.payload.sampleId],...(command.payload.fileIds||[]).map(id=>['k:files','i:'+id])];
+ if(command.type==='development.reference.add'){const existing=dev?.sampleReferences?.find(r=>r.sampleId===command.payload.sampleId);return[...base,['k:devs','i:'+p.devId,'k:sampleReferences'],['k:fulfillment','k:samples','i:'+command.payload.sampleId],...(existing&&existing.snapshots.length>=100?[['k:fulfillment','k:sampleMovements']]:[]),...(command.payload.fileIds||[]).map(id=>['k:files','i:'+id])];}
  if(command.type==='development.reference.remove'){
   const id=command.payload.referenceId;return[...base,refKey(id),...developmentReferenceLoans(state,p.devId,id).flatMap(loan=>[['k:fulfillment','k:sampleMovements','i:'+loan.id],['k:fulfillment','k:samples','i:'+loan.sampleId,'k:available']])];
  }

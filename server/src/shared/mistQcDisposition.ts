@@ -5,7 +5,7 @@
  * - chargeback: a supplier deduction for the defect; the next settlement of that purchase carries it as a dispute line for finance.
  * Each disposition is append-only on the task; earlier reports and decisions are never rewritten.
  */
-import { MistCommandError, isRecord } from './mistWorkspacePure';
+import { MistCommandError, isRecord, mistMoneyMinor, purchaseLineAmountMinor } from './mistWorkspacePure';
 import { assertMistOrderOpen } from './mistOrderGovernance';
 import type { MistContext, MistState, MistCommandResult } from './mistWorkspace';
 import { resolveEffectiveReviewers, reviewDecision, type MistReviewTask } from './mistReview';
@@ -112,7 +112,10 @@ export function applyQcDispositionCommand(root: MistState, command: QcDispositio
     const purchase = f.purchases.find(x => x.id === (p.purchaseId || branch?.sourcePurchaseId));
     if (!purchase || purchase.state !== 'approved' || purchase.orderId !== source.orderId || purchase.lineId !== source.lineId) fail('请选择本条目已批准的工厂合同');
     if ((root.payables?.settlements || []).some(s => s.purchaseId === purchase!.id && s.state === 'confirmed' && s.final)) fail(`${purchase!.code} 已最终结算，扣款请走售后索赔`);
-    row.purchaseId = purchase!.id; row.purchaseCode = purchase!.code; row.amount = money(p.amount, '扣款金额'); row.currency = purchase!.currency;
+    const amount = money(p.amount, '扣款金额');
+    const contractMinor = purchaseLineAmountMinor(purchase!.quantity, purchase!.price);
+    if (mistMoneyMinor(amount) > contractMinor) fail(`扣款金额不能超过采购合同 ${purchase!.code} 金额（${(contractMinor / 100).toFixed(2)} ${purchase!.currency}）`);
+    row.purchaseId = purchase!.id; row.purchaseCode = purchase!.code; row.amount = amount; row.currency = purchase!.currency;
   }
   (task.dispositions ||= []).push(row);
   const label = QC_DISPOSITION_LABEL[p.kind];

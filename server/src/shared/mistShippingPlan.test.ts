@@ -5,7 +5,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { applyMistCommand, createMistState, mistCommandPermission, type MistCommand, type MistContext, type MistState } from './mistWorkspace';
 import { fulfillmentCommandPermission } from './mistFulfillment';
-import { computeShipmentPlanConversion, shippingPlanLineAvailableQty, shippingPlanLineStats, shippingPlanReadiness } from './mistShippingPlan';
+import { computeShipmentPlanConversion, releaseShippingPlansForShipment, shippingPlanLineAvailableQty, shippingPlanLineStats, shippingPlanReadiness } from './mistShippingPlan';
 import { applyDataScope, scopedTargetViolation } from './mistDataScopeCore';
 import { projectState } from '../mist/access';
 import { MistRepository } from '../mist/repository';
@@ -1138,6 +1138,42 @@ describe('Wave 61-Fix-A (P1-7): 退回修改出运单与余量计划联动及分
         type: 'fulfillment.shippingPlans.save',
         payload: { targetDate: '2027-01-15', lines: [{ orderId: f.o1.orderId, lineId: f.o1.lineId, quantity: badQty as any }] },
       })).toThrow(/计划数量/);
+    }
+  });
+
+  it('Wave 167: rethrows non-MistCommandError in releaseShippingPlansForShipment and uses exact 4-decimal integer comparison', () => {
+    const f = makeFixture();
+    const planId = f.run({
+      type: 'fulfillment.shippingPlans.save',
+      payload: {
+        targetDate: '2027-01-20',
+        lines: [{ orderId: f.o1.orderId, lineId: f.o1.lineId, quantity: 100 }],
+      },
+    }).id!;
+    const plan = f.state.fulfillment.shippingPlans!.find(p => p.id === planId)!;
+    plan.state = 'converted';
+    plan.shipmentId = 'shp-w167';
+    const testCtx: MistContext = { id: () => 'w167-id', now: '2026-12-20T00:00:00Z', actorId: 'rep-1', actorName: '业务甲' };
+    // Force exact remaining boundary: 0.0001 overshoot must NOT be restored
+    const exactRemaining = shippingPlanLineStats(f.state, f.o1.lineId, planId).remaining;
+    plan.lines[0].quantity = Number((exactRemaining + 0.0001).toFixed(4));
+    const released = releaseShippingPlansForShipment(f.state, 'shp-w167', testCtx);
+    expect(released).toHaveLength(0);
+    expect(plan.state).toBe('cancelled');
+
+    // Non-MistCommandError thrown during order open check must propagate instead of being swallowed
+    plan.state = 'converted';
+    plan.shipmentId = 'shp-w167-err';
+    const order = f.state.orders.find(o => o.id === f.o1.orderId)!;
+    const origGov = order.governance;
+    Object.defineProperty(order, 'governance', {
+      configurable: true,
+      get() { throw new TypeError('unexpected boom'); },
+    });
+    try {
+      expect(() => releaseShippingPlansForShipment(f.state, 'shp-w167-err', testCtx)).toThrow(TypeError);
+    } finally {
+      Object.defineProperty(order, 'governance', { configurable: true, writable: true, value: origGov });
     }
   });
 });

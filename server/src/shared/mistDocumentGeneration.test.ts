@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { applyMistCommand, type MistCommand, type MistContext, type MistState } from './mistWorkspace';
-import { applyDocumentGeneration, prepareGeneratedSnapshot, documentGenerationBlocker } from './mistDocumentGeneration';
+import { applyDocumentGeneration, prepareGeneratedSnapshot, documentGenerationBlocker, generatedDocumentIssueProblem } from './mistDocumentGeneration';
 import { generatedDocFingerprint, amountInWords } from './mistGeneratedDocument';
 import { renderGeneratedDocumentHtml } from '../templates/generatedDocument';
 import { fixture } from '../mist/__tests__/professionalFulfillment';
@@ -683,5 +683,43 @@ describe('Wave 23 Track 2: atomic CI externalRef during generation', () => {
     f.state.fulfillment.shipments.push(shipment);
     f.state.fulfillment.documents.push({ id: 'bl-dom', shipmentId: shipment.id, orderId: f.orderId, type: 'BL', number: 'BL-DOM-1', version: 1, title: '提单', dueDate: '2026-11-30', content: '', fileIds: [], status: 'draft', createdAt: f.context.now, actor: '单证' });
     expect(() => applyDocumentGeneration(f.state, { type: 'fulfillment.documents.bl', payload: { id: 'bl-dom', blNo: 'BL-DOM-1', kind: 'telex' } }, f.context)).toThrow('纯内销发运不适用出口单据');
+  });
+
+  it('Wave 167: validates B/L confirmDraft/release before mutating d.bl, rethrows non-MistCommandError in issue check, and sums PL weights in fixed-point', () => {
+    const { f, shipmentId } = ready();
+    const id = f.run({ type: 'fulfillment.documents.save', payload: { shipmentId, orderId: '', type: 'BL', number: '待补', title: '提单', dueDate: '', content: '船公司提单', fileIds: [] } }).id!;
+    // Rejects empty confirmDraft even when combined with release
+    expect(() => f.run({ type: 'fulfillment.documents.bl', payload: { id, blNo: 'COSU001', kind: 'telex', originals: 0, confirmDraft: '', release: '已电放' } })).toThrow('草稿核对依据');
+    const docAfterReject = f.state.fulfillment.documents.find(x => x.id === id)!;
+    expect(docAfterReject.bl).toBeUndefined();
+    // Valid draft confirmation followed by invalid release must NOT overwrite blNo or audit fields
+    f.run({ type: 'fulfillment.documents.bl', payload: { id, blNo: 'COSU001', kind: 'telex', originals: 0, confirmDraft: '草稿确认' } });
+    const snapshotBl = structuredClone(f.state.fulfillment.documents.find(x => x.id === id)!.bl);
+    expect(() => f.run({ type: 'fulfillment.documents.bl', payload: { id, blNo: 'COSU999', kind: 'telex', originals: 0, release: '   ' } })).toThrow('电放依据');
+    expect(() => f.run({ type: 'fulfillment.documents.bl', payload: { id, blNo: 'COSU999', kind: 'telex', originals: 0, confirmDraft: '' } })).toThrow('草稿核对依据');
+    expect(f.state.fulfillment.documents.find(x => x.id === id)!.bl).toEqual(snapshotBl);
+
+    // PL fixed-point weight/volume accumulation avoids 0.01 kg float drift (1.005 * 2 = 2.01, 0.14 * 3 = 0.42)
+    const line = f.state.fulfillment.shipments.find(s => s.id === shipmentId)!.lines[0];
+    f.state.fulfillment.packing = [
+      { id: 'p-1', shipmentId, lineId: line.lineId, productionId: line.productionId, carton: '1', quantity: 2, netWeight: 1.005, grossWeight: 1.14, volume: 0.1, note: '' },
+      { id: 'p-2', shipmentId, lineId: line.lineId, productionId: line.productionId, carton: '2', quantity: 2, netWeight: 1.005, grossWeight: 1.14, volume: 0.2, note: '' },
+      { id: 'p-3', shipmentId, lineId: line.lineId, productionId: line.productionId, carton: '3', quantity: 2, netWeight: 0.14, grossWeight: 1.14, volume: 0.1, note: '' },
+      { id: 'p-4', shipmentId, lineId: line.lineId, productionId: line.productionId, carton: '4', quantity: 2, netWeight: 0.14, grossWeight: 1.14, volume: 0.2, note: '' },
+      { id: 'p-5', shipmentId, lineId: line.lineId, productionId: line.productionId, carton: '5', quantity: 2, netWeight: 0.14, grossWeight: 1.14, volume: 0.1, note: '' },
+    ];
+    const pl = prepareGeneratedSnapshot(f.state, { type: 'fulfillment.documents.generate', payload: { shipmentId, type: 'PL' } }, f.context);
+    expect(pl.table!.totals).toMatchObject({ nw: '2.43', gw: '5.70', cbm: '0.7' });
+
+    // generatedDocumentIssueProblem must rethrow unexpected non-MistCommandError (e.g. TypeError)
+    const { result } = generate(f, { type: 'fulfillment.documents.generate', payload: { shipmentId, type: 'SO' } });
+    const soDoc = f.state.fulfillment.documents.find(d => d.id === result.id)!;
+    const origLines = f.state.fulfillment.shipments.find(s => s.id === shipmentId)!.lines;
+    (f.state.fulfillment.shipments.find(s => s.id === shipmentId) as any).lines = null;
+    try {
+      expect(() => generatedDocumentIssueProblem(f.state, soDoc)).toThrow(TypeError);
+    } finally {
+      f.state.fulfillment.shipments.find(s => s.id === shipmentId)!.lines = origLines;
+    }
   });
 });

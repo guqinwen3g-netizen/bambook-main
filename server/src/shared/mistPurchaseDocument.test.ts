@@ -134,4 +134,14 @@ describe('preparePurchaseDocumentSnapshot BigInt cent summation', () => {
     expect(snapshot.lines?.map(l => l.amount)).toEqual(['1.01', '35.86', '0.10', '0.20']);
     expect(snapshot.total).toBe('37.17');
   });
+
+  it('Wave 167: refuses to merge consolidated purchase document members with mismatched currencies', () => {
+    const f = createConsolidatedFixture([
+      { qty: 10, price: 5 },
+      { qty: 10, price: 6 },
+    ]);
+    const second = f.state.fulfillment.purchases.find(p => p.id !== f.primaryId)!;
+    second.revisionHistory!.at(-1)!.snapshot.currency = 'USD';
+    expect(() => preparePurchaseDocumentSnapshot(f.state, { id: f.primaryId }, f.ctx)).toThrow('币种不一致');
+  });
 });

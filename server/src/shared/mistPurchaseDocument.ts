@@ -98,6 +98,9 @@ export function preparePurchaseDocumentSnapshot(root: MistState, payload: unknow
       const mLine = root.orderLines.find(l => l.id === rev.snapshot.lineId && l.orderId === mOrder?.id) as (MistOrderLine & { breakdown?: OrderLineBreakdown }) | undefined;
       if (!mOrder || !mLine) return fail('无法核对合并合同明细来源');
       const snap = structuredClone(rev.snapshot);
+      if (!snap.currency || !contract.currency || snap.currency !== contract.currency) {
+        return fail('合并合同内明细币种不一致，无法合并生成采购单据');
+      }
       cleanPurchaseNote(root, member.id, snap);
       const amtMinor = BigInt(purchaseLineAmountMinor(snap.quantity, snap.price));
       grandTotalMinor += amtMinor;
