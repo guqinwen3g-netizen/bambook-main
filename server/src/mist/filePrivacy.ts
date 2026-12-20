@@ -14,9 +14,11 @@ export type FilePrivacyContext = {
 };
 const storedDigest = (file: { sha256?: string } | undefined) => file?.sha256 && /^[a-f0-9]{64}$/.test(file.sha256) ? file.sha256 : undefined;
 
+const hasTaxAmount = (taxAmount: unknown) => typeof taxAmount === 'number' && Number.isFinite(taxAmount) && taxAmount !== 0;
+
 export function taxOriginalFileIds(state: MistState): Set<string> {
   return new Set([
-    ...(state.payables?.bills || []).filter(bill => bill.invoiceType === 'vat-special' || bill.taxAmount > 0).flatMap(bill => bill.fileIds || []),
+    ...(state.payables?.bills || []).filter(bill => bill.invoiceType === 'vat-special' || hasTaxAmount(bill.taxAmount)).flatMap(bill => bill.fileIds || []),
     ...(state.exportRebate?.claims || []).flatMap(claim => claim.fileIds || []),
   ]);
 }
