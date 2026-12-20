@@ -6,6 +6,8 @@ import { Banner, Card, CardHeader, DataTable, EmptyState, Facts, Mono, Paginatio
 import type { MistCommand, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import type { FulfillmentCustoms } from '../../../../../server/src/shared/mistFulfillment';
 import { REBATE_STATE_LABEL, rebateBillRemainingMinor, rebateBillTaxableMinor, rebateCandidateBills, rebateClaimForCustoms, rebateClaimTotals, rebateExportDate, rebatePlan, rebateRateFor, readRebate, type RebateClaim, type RebateRate } from '../../../../../server/src/shared/mistExportRebate';
+import { billHeld } from '../../../../../server/src/shared/mistPayables';
+import type { FulfillmentShipment } from '../../../../../server/src/shared/mistFulfillment';
 import { lcLinkedReceiptIds } from '../../../../../server/src/shared/mistLetterOfCredit';
 import { parseMoneyMinor } from '../../../../../server/src/shared/mistReconcileMath';
 import { fmt } from '../../data';
@@ -49,6 +51,38 @@ export const REBATE_ACCESS_TEXT: Record<Exclude<RebateAccess, 'full'>, string> =
 export function rebateAccess(state: MistState, hidden?: ReadonlyArray<{ key: string }>): RebateAccess {
   if (hidden?.some(section => section.key === 'exportRebate')) return 'denied';
   return state.exportRebate?.claims?.some(c => c.taxMasked) || state.payables?.bills?.some(b => b.taxMasked) ? 'masked' : 'full';
+}
+
+/** Determine whether this declaration's candidate or linked open, unheld, file-attached CNY VAT special invoices are tax-masked. */
+export function customsCandidateTaxMasked(
+  root: MistState,
+  customsId: string,
+  shipment: FulfillmentShipment | undefined,
+  candidates: ReadonlyArray<{ taxMasked?: boolean }>,
+): boolean {
+  if (candidates.some(b => b.taxMasked)) return true;
+  if (!shipment || !root.payables?.bills?.length) return false;
+  const orderIds = new Set(shipment.lines.map(l => l.orderId));
+  if (!orderIds.size) return false;
+  const fileIds = new Set(root.files.map(file => file.id));
+  const purchaseOrderById = new Map(root.fulfillment.purchases.map(p => [p.id, p.orderId]));
+  const fullyClaimedBillIds = new Set<string>();
+  for (const cl of root.exportRebate?.claims || []) {
+    if (cl.state === 'withdrawn' || cl.customsId === customsId) continue;
+    for (const line of cl.lines || []) {
+      if (line.isSplit !== true) fullyClaimedBillIds.add(line.billId);
+    }
+  }
+  return root.payables.bills.some(b =>
+    !!b.taxMasked
+    && b.state === 'open'
+    && !billHeld(b)
+    && b.invoiceType === 'vat-special'
+    && b.currency === 'CNY'
+    && !fullyClaimedBillIds.has(b.id)
+    && b.fileIds.some(id => fileIds.has(id))
+    && b.lines.some(l => orderIds.has(purchaseOrderById.get(l.purchaseId) || '')),
+  );
 }
 export const REBATE_TONE: Record<RebateClaim['state'], Tone> = { filed: 'accent', approved: 'warn', received: 'ok', withdrawn: 'neutral' };
 
@@ -186,7 +220,8 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
   const rateText = byItems ? (plan?.rates.length ? ui`按商品项：${[...new Set(plan.rates.map(r => r.rate + '%'))].join(' / ')}` : uiText('按商品项（待登记）')) : rate ? ui`${rate.rate}% · ${rate.effectiveFrom} 起` : uiText('未登记');
   if (!claim) {
     // 专票税额已按 sensitive:tax_base 隐藏时无法核对计税金额，不提供配单入口（服务端同样按完整数据重新计算）。
-    const masked = !!state.payables?.bills?.some(b => b.taxMasked);
+    const shipment = state.fulfillment.shipments.find(s => s.id === c.shipmentId);
+    const masked = customsCandidateTaxMasked(state, c.id, shipment, candidates);
     const reason = !canWrite
       ? '需要退税申报权限'
       : masked
@@ -232,7 +267,7 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
         { label: '出口日期', value: exportDate || uiText('未离港') },
         { label: '适用退税率', value: rateText },
         { label: '可配专票', value: ui`${candidates.length} 张` },
-        { label: '预计应退', value: previewKnown && candidates.length ? (masked ? uiText(MASKED) : cny(preview)) : '—' },
+        { label: '预计应退', value: masked ? uiText(MASKED) : previewKnown && candidates.length ? cny(preview) : '—' },
       ]} />
       {planError && <Banner tone="bad" title={uiText('退税试算异常')}>{uiText(planError)}</Banner>}
       {skippedCount > 0 && <Banner tone="warn" title={ui`有 ${skippedCount} 张专票金额异常，已跳过`} />}

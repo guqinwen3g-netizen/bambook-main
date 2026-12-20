@@ -10,6 +10,7 @@ import type { FulfillmentCustoms } from '../../../../../server/src/shared/mistFu
 import { CUSTOMS_BRAND_TYPES, CUSTOMS_ELEMENT_LABELS, CUSTOMS_FIELD_LABEL, CUSTOMS_FAMILY_LABEL, CUSTOMS_PREFERENCES, classificationForStyle, customsItemsStale, customsQuantityProblem, customsQuantityStep, defaultLegalUnits, hsDigits, draftCustomsDeclaration, generatedItem, readCustomsClassifications, type CustomsClassification, type CustomsDeclarationItem, type CustomsFamily } from '../../../../../server/src/shared/mistCustomsDeclaration';
 import { downloadModuleXlsx, type ModuleEditorSpec, type ModuleValues } from './ModuleWorkbench';
 import { documentGenerationBlocker } from '../../../../../server/src/shared/mistDocumentGeneration';
+import { generatedDocFingerprint } from '../../../../../server/src/shared/mistGeneratedDocument';
 import { field, number, text } from './fulfillmentKit';
 import { ActionBar, DetailBlock, businessWhen, useTablePagination, type ReasonedAction } from './pageKit';
 import { CUSTOMS_ELEMENT_OPTIONS, CUSTOMS_UNITS } from '../../runtime/tradeOptions';
@@ -102,14 +103,32 @@ export function CustomsClassificationLedger({ state, domain, needle, can, locked
   const rows = all.filter(c => (showVoided || !c.voided) && (!needle || `${c.code} ${c.hsCode} ${c.declaredName} ${c.styles.join(' ')} ${(c.colors||[]).join(' ')}`.toLowerCase().includes(needle)));
   const pagination = useTablePagination(rows.length, JSON.stringify([scopeKey, domain, needle, showVoided]));
   const pagedRows = rows.slice(pagination.start, pagination.end);
-  const voidSpec = (c: CustomsClassification): ModuleEditorSpec => ({ title: `作废商品归类 ${c.code}`, submitLabel: '作废', submitVariant: 'danger', description: '作废后不再用于新生成的申报商品项；已生成的保留原样。', fields: [field('reason', '作废原因', 'textarea')], initialValues: { reason: '' }, submit: v => run({ type: 'fulfillment.customs.classify.void', payload: { id: c.id, reason: text(v, 'reason') } } as MistCommand) });
+  const liveRef = React.useRef({ state, scopeKey, run });
+  liveRef.current = { state, scopeKey, run };
+  const guardClassification = (source: CustomsClassification) => {
+    const sourceScopeKey = scopeKey;
+    const basis = generatedDocFingerprint(source);
+    return (command: MistCommand) => {
+      const checked = liveRef.current;
+      if (checked.scopeKey !== sourceScopeKey) return Promise.reject(new Error('商品归类已更新，请重新打开后核对'));
+      const current = readCustomsClassifications(checked.state).find(x => x.id === source.id);
+      if (!current || current.voided || generatedDocFingerprint(current) !== basis) {
+        return Promise.reject(new Error('商品归类已更新，请重新打开后核对'));
+      }
+      return checked.run(command);
+    };
+  };
+  const voidSpec = (c: CustomsClassification): ModuleEditorSpec => {
+    const guardedRun = guardClassification(c);
+    return { title: `作废商品归类 ${c.code}`, submitLabel: '作废', submitVariant: 'danger', description: '作废后不再用于新生成的申报商品项；已生成的保留原样。', fields: [field('reason', '作废原因', 'textarea')], initialValues: { reason: '' }, submit: v => guardedRun({ type: 'fulfillment.customs.classify.void', payload: { id: c.id, reason: text(v, 'reason') } } as MistCommand) };
+  };
   const columns: Column<CustomsClassification>[] = [
     { key: 'code', header: '归类 / 商品编号', width: 'minmax(150px,1fr)', render: c => <div className="mist-col" style={{ gap: 2 }}><Mono>{hsText(c.hsCode)}</Mono><small className="mist-muted">{c.code}{uiText(c.voided ? ' · 已作废' : '')}</small></div> },
     { key: 'name', header: '申报品名', width: 'minmax(140px,1.2fr)', render: c => c.declaredName },
     { key: 'elements', header: '申报要素', hideOnMobile: true, render: c => <small>{[c.brandType, c.preference, ...c.elements].join('|')}</small> },
     { key: 'unit', header: '法定单位', width: '100px', hideOnMobile: true, render: c => [uiUnit(c.legalUnit), uiUnit(c.secondUnit)].filter(Boolean).join(' / ') },
     { key: 'styles', header: '适用款号', width: 'minmax(120px,1fr)', render: c => c.styles.join(locale === 'en-US' ? ', ' : '、')+(c.family==='fabric'?` · ${c.colors?.length?c.colors.join(locale === 'en-US' ? ', ' : '、'):uiText('全部颜色')}`:'') },
-    ...(can ? [{ key: 'act', header: '', width: '150px', align: 'right' as const, render: (c: CustomsClassification) => c.voided ? <span className="mist-muted">{c.voided.reason}</span> : <span className="mist-row"><Button size="sm" icon={Pencil} disabled={locked} aria-label={ui`修改 ${c.code}`} onClick={() => open(classificationSpec(c.family, run, c))}>{uiText("修改")}</Button><Button size="sm" variant="danger" icon={Ban} disabled={locked} aria-label={ui`作废 ${c.code}`} onClick={() => open(voidSpec(c))}>{uiText("作废")}</Button></span> }] : []),
+    ...(can ? [{ key: 'act', header: '', width: '150px', align: 'right' as const, render: (c: CustomsClassification) => c.voided ? <span className="mist-muted">{c.voided.reason}</span> : <span className="mist-row"><Button size="sm" icon={Pencil} disabled={locked} aria-label={ui`修改 ${c.code}`} onClick={() => open(classificationSpec(c.family, guardClassification(c), c))}>{uiText("修改")}</Button><Button size="sm" variant="danger" icon={Ban} disabled={locked} aria-label={ui`作废 ${c.code}`} onClick={() => open(voidSpec(c))}>{uiText("作废")}</Button></span> }] : []),
   ];
   return <div className="mist-section"><Card data-customs-classifications>
     <CardHeader title={ui`${uiText(CUSTOMS_FAMILY_LABEL[domain])}商品归类 · ${all.filter(c => !c.voided).length}`}

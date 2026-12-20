@@ -15,7 +15,7 @@ vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:session.id,displayName:'经办人'},sessionKey:'s',hasPermission:(p:string)=>!session.denied.has(p),canAccessView:()=>true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 import {MistPresentedErrorContext} from '../../runtime/errorPresentation';
 import {PageNavigationGuardContext,usePageNavigationController} from '../../../../../components/mist/pageNavigation';
-import {ShipmentsPage,shipmentStage} from './ShipmentsPage';
+import { ShipmentsPage, groupShipmentLines, shipmentStage } from './ShipmentsPage';
 import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
 let host:HTMLElement,root:Root;let presentedError:string|undefined;const go=vi.fn();
@@ -2138,4 +2138,117 @@ it('W111-Fix: step-1 over-ship validation notice does not claim unsaved request,
   await click(getByRole(host, 'button', { name: '提交后勤' }));
   expect(host.textContent).toContain('出运请求未保存');
   expect(host.textContent).toContain('保存失败测试');
+});
+
+it('W122 S14/NIT-1/NIT-2: renders uiUnit("个") as pcs in dispatchOptions, toleranceNotices (with check.min unit), and PackingEditor with randomUUID fallback', async () => {
+  const s = store.state!;
+  s.orderLines = [{
+    ...s.orderLines[0],
+    id: 'l',
+    orderId: 'o',
+    style: 'BAG-1',
+    name: 'Tote',
+    qty: 1000,
+    unit: '个',
+  } as any];
+  (s.orders[0] as any).governance = {
+    contract: { incoterm: 'FOB', portOfLoading: '上海', portOfDischarge: '鹿特丹', overPercent: 5, shortPercent: 5, approved: { at: '2026-10-01T00:00:00Z', by: 'boss' } },
+  };
+  s.productions = [{
+    id: 'p-bag', orderId: 'o', lineId: 'l', code: 'PR-BAG', order: 'SO-1', name: 'Tote', factory: 'F1', qty: 1000,
+    due: '2026-10-20', pct: 100, img: 'coat', col: 'done',
+  } as any];
+  s.fulfillment.productionFacts = [{
+    productionId: 'p-bag', sizes: [], revision: 1,
+    completion: { quantity: 1000, at: '2026-10-09T08:00:00Z', actor: 'QC' },
+  } as any];
+  (s.fulfillment as any).stock = [{
+    id: 'stk-1', orderId: 'o', lineId: 'l', productionId: 'p-bag', name: 'Tote lot',
+    location: 'A-1', unit: '个', quantity: 500, available: 500,
+  }];
+  store.workspace.shipmentStockOptions = [{
+    id: 'stk-1', lineId: 'l', productionId: 'p-bag', name: 'Tote lot', location: 'A-1', available: 500,
+  }];
+  store.state = { ...s };
+
+  try {
+    await act(async () => { await ensureEnglishCatalogue(); setInterfaceLanguage('en-US'); });
+    render();
+    await click(getAllByRole(host, 'button', { name: /New shipment/i })[0]);
+    act(() => fireEvent.change(getByRole(host, 'combobox', { name: /Source Entry 1/i }), { target: { value: 'production:p-bag' } }));
+    const dispatchSelect = getByRole(host, 'combobox', { name: /Dispatch|Shipping/i }) as HTMLSelectElement;
+    const optionTexts = [...dispatchSelect.options].map(o => o.textContent || '');
+    expect(optionTexts.some(t => t.includes('1000 pcs'))).toBe(true);
+    expect(optionTexts.some(t => t.includes('500 pcs'))).toBe(true);
+    expect(optionTexts.join(' ')).not.toContain('个');
+
+    // Short-ship notice includes check.min unit
+    act(() => fireEvent.change(dispatchSelect, { target: { value: 'factory' } }));
+    const qtyInput = getByRole(host, 'spinbutton', { name: /Quantity/i }) as HTMLInputElement;
+    typeInto(qtyInput, '900');
+    const shortBanner = host.querySelector('[data-short-ship="l"]') as HTMLElement;
+    expect(shortBanner).toBeTruthy();
+    expect(shortBanner.textContent).toContain('900 pcs');
+    expect(shortBanner.textContent).toContain('950 pcs');
+    expect(shortBanner.textContent).not.toContain('个');
+
+    // Over-ship notice includes numeric current shipment qty (not passed through uiText) and pcs unit
+    typeInto(qtyInput, '1100');
+    const overSection = host.querySelector('[data-over-ship="l"]') as HTMLElement;
+    expect(overSection).toBeTruthy();
+    expect(overSection.textContent).toContain('1100 pcs');
+    expect(overSection.textContent).toContain('1100');
+    expect(overSection.textContent).toContain('50 pcs');
+    expect(overSection.textContent).not.toContain('个');
+
+    // PackingEditor translates unit and works without crypto.randomUUID
+    const existing = shipment('pk-en', {
+      state: 'preparing',
+      lines: [{ orderId: 'o', lineId: 'l', productionId: 'p-bag', quantity: 1000, factoryConfirmedAt: '2026-10-09' }],
+    });
+    s.fulfillment.shipments = [existing];
+    store.state = { ...s };
+    const origRandomUUID = crypto.randomUUID;
+    Object.defineProperty(crypto, 'randomUUID', { value: undefined, configurable: true });
+    try {
+      render('pk-en');
+      await click(getByRole(host, 'button', { name: /Pack/i }));
+      expect(host.querySelector('[data-packing-editor]')!.textContent).toContain('1000 pcs');
+      expect(host.querySelector('[data-packing-editor]')!.textContent).not.toContain('个');
+      await click(getByRole(host, 'button', { name: /Add Packing Line/i }));
+      const qtyPackInputs = getAllByRole(host, 'spinbutton', { name: /（pcs）/i });
+      expect(qtyPackInputs.length).toBe(2);
+      expect([...host.querySelectorAll('.mist-suffix, .mist-input')].some(el => el.textContent?.includes('pcs'))).toBe(true);
+    } finally {
+      Object.defineProperty(crypto, 'randomUUID', { value: origRandomUUID, configurable: true });
+    }
+  } finally {
+    await act(async () => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
+});
+
+it('W122 RT: groupShipmentLines shallow-clones without mutating input lines, sources, or allocations', () => {
+  const firstAlloc = { kind: 'factory' as const, quantity: 100 };
+  const secondAlloc = { kind: 'factory' as const, quantity: 50 };
+  const whAlloc = { kind: 'warehouse' as const, stockId: 'stk-1', quantity: 25 };
+  const firstLine = { orderId: 'o1', lineId: 'l1', productionId: 'p1', quantity: 100, factoryConfirmedAt: '2026-10-01', sources: [firstAlloc] };
+  const secondLine = { orderId: 'o1', lineId: 'l1', productionId: 'p1', quantity: 50, factoryConfirmedAt: '2026-10-05', sources: [secondAlloc] };
+  const thirdLine = { orderId: 'o1', lineId: 'l1', productionId: 'p1', quantity: 25, factoryConfirmedAt: '2026-10-03', sources: [whAlloc] };
+  const input = [firstLine, secondLine, thirdLine];
+  const snapshot = structuredClone(input);
+
+  const grouped = groupShipmentLines(input);
+  expect(grouped).toHaveLength(1);
+  expect(grouped[0].quantity).toBe(175);
+  expect(grouped[0].factoryConfirmedAt).toBe('2026-10-05');
+  expect(grouped[0].sources).toEqual([
+    { kind: 'factory', quantity: 150 },
+    { kind: 'warehouse', stockId: 'stk-1', quantity: 25 },
+  ]);
+  expect(grouped[0]).not.toBe(firstLine);
+  expect(grouped[0].sources).not.toBe(firstLine.sources);
+  expect(grouped[0].sources![0]).not.toBe(firstAlloc);
+  expect(grouped[0].sources![1]).not.toBe(whAlloc);
+  expect(input).toEqual(snapshot);
 });

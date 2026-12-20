@@ -1225,3 +1225,221 @@ it('W116: renders uiUnit and translated segmented labels in en-US without dangli
   expect(zhRows[1].textContent).toContain('5 / 0');
   expect(zhRows[1].textContent?.endsWith(' ')).toBe(false);
 });
+
+it('W122 S1: scopes taxMasked preview hiding to each declaration rather than globally masking unrelated claims and CSV exports', async () => {
+  const st = store.state!;
+  st.orders.push(
+    { id: 'ord-open', code: 'ORD-OPEN', customerId: 'c1', customer: 'Alpha', type: 'garment', currency: 'USD' } as any,
+    { id: 'ord-mask', code: 'ORD-MASK', customerId: 'c2', customer: 'Beta', type: 'garment', currency: 'USD' } as any,
+  );
+  st.fulfillment.purchases.push(
+    { id: 'po-open', code: 'PO-OPEN', orderId: 'ord-open', lineId: 'l-open', quantity: 100, supplier: 'Mill A', status: 'confirmed' } as any,
+    { id: 'po-mask', code: 'PO-MASK', orderId: 'ord-mask', lineId: 'l-mask', quantity: 100, supplier: 'Mill B', status: 'confirmed' } as any,
+  );
+  st.files.push(
+    { id: 'file-open', name: 'inv-open.pdf', mime: 'application/pdf', size: 100 } as any,
+    { id: 'file-mask', name: 'inv-mask.pdf', mime: 'application/pdf', size: 100 } as any,
+  );
+  st.fulfillment.shipments.push(
+    shipment('open', { state: 'departed', departedAt: '2026-10-14T08:00:00Z', lines: [{ orderId: 'ord-open', lineId: 'l-open', quantity: 100, factoryConfirmedAt: '2026-10-10' }] }),
+    shipment('mask', { state: 'departed', departedAt: '2026-10-14T08:00:00Z', lines: [{ orderId: 'ord-mask', lineId: 'l-mask', quantity: 100, factoryConfirmedAt: '2026-10-10' }] }),
+  );
+  st.fulfillment.customs.push(
+    customs('open', 'cleared', { declarationNo: 'DEC-OPEN', hsCode: '6202130000' }),
+    customs('mask', 'cleared', { declarationNo: 'DEC-MASK', hsCode: '6202130000' }),
+  );
+  st.exportRebate = {
+    rates: [{ id: 'rate-1', code: 'RR-1', hsCode: '6202.13', rate: '13', effectiveFrom: '2020-03-20', basis: '公告', createdAt: '2026-10-01T00:00:00Z', actor: '财务' } as any],
+    claims: [],
+  };
+  (st as any).payables = {
+    bills: [
+      {
+        id: 'bill-open', code: 'AP-OPEN', supplierId: 'sup-a', supplier: 'Mill A', state: 'open', invoiceType: 'vat-special', invoiceNo: 'FP-OPEN',
+        invoiceDate: '2026-10-10', due: '2026-11-10', dueBasis: '', terms: [], currency: 'CNY', amount: 11300, taxAmount: 1300, taxRate: '13%',
+        fileIds: ['file-open'], note: '', registeredAt: '2026-10-10T00:00:00Z', registeredBy: '财务',
+        lines: [{ purchaseId: 'po-open', amount: 11300 }],
+      },
+      {
+        id: 'bill-mask', code: 'AP-MASK', supplierId: 'sup-b', supplier: 'Mill B', state: 'open', invoiceType: 'vat-special', invoiceNo: 'FP-MASK',
+        invoiceDate: '2026-10-10', due: '2026-11-10', dueBasis: '', terms: [], currency: 'CNY', amount: 11300, taxAmount: 0, taxRate: '', taxMasked: true,
+        fileIds: ['file-mask'], note: '', registeredAt: '2026-10-10T00:00:00Z', registeredBy: '财务',
+        lines: [{ purchaseId: 'po-mask', amount: 11300 }],
+      },
+    ],
+  };
+
+  render(undefined, 'rebate');
+  const table = getByRole(host, 'table', { name: '退税资料核对' });
+  const rows = [...table.querySelectorAll('.mist-tr')];
+  const openRow = rows.find(r => r.textContent?.includes('DEC-OPEN'))!;
+  const maskRow = rows.find(r => r.textContent?.includes('DEC-MASK'))!;
+  expect(openRow.textContent).toContain('预计 1,300.00 CNY');
+  expect(openRow.textContent).not.toContain('已隐藏');
+  expect(maskRow.textContent).toContain('预计 已隐藏');
+
+  let capturedBlob: Blob | null = null;
+  const origCreateObjectURL = URL.createObjectURL;
+  const origRevokeObjectURL = URL.revokeObjectURL;
+  URL.createObjectURL = vi.fn((blob: Blob) => { capturedBlob = blob; return 'blob:test'; });
+  URL.revokeObjectURL = vi.fn();
+  const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  const listener = (e: Event) => { e.preventDefault(); (e as CustomEvent).detail.run(); };
+  document.addEventListener(GENERATED_EXPORT_EVENT, listener);
+  try {
+    await click(getByRole(host, 'button', { name: '导出' }));
+    const csv = await new Promise<string>((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(String(fr.result));
+      fr.onerror = () => reject(fr.error);
+      fr.readAsText(capturedBlob!);
+    });
+    const csvLines = csv.split('\r\n');
+    const openCsv = csvLines.find(l => l.includes('DEC-OPEN'))!;
+    const maskCsv = csvLines.find(l => l.includes('DEC-MASK'))!;
+    expect(openCsv).toContain('"预计 1,300.00 CNY"');
+    expect(openCsv).not.toContain('"已隐藏"');
+    expect(maskCsv).toContain('"已隐藏"');
+  } finally {
+    document.removeEventListener(GENERATED_EXPORT_EVENT, listener);
+    URL.createObjectURL = origCreateObjectURL;
+    URL.revokeObjectURL = origRevokeObjectURL;
+    clickSpy.mockRestore();
+  }
+});
+
+it('W122 S6: closes detail drawer and clears open dialog when switching business domain', async () => {
+  const f = store.state!.fulfillment;
+  f.shipments.push(shipment('g1', { domain: 'garment' }), shipment('f1', { domain: 'fabric' }));
+  f.customs.push(customs('g1', 'draft'), customs('f1', 'draft'));
+  render('cus-g1', 'declarations');
+  expect(host.querySelector('[data-customs-detail="cus-g1"]')).toBeTruthy();
+
+  await click(getByRole(host, 'button', { name: '编辑报关资料' }));
+  expect(getByRole(document.body, 'dialog', { name: '编辑报关资料' })).toBeTruthy();
+
+  // Switch domain via Segmented control
+  go.mockClear();
+  await click(getByRole(host, 'button', { name: /面料业务/ }));
+  expect(queryByRole(document.body, 'dialog', { name: '编辑报关资料' })).toBeNull();
+  expect(host.querySelector('[data-customs-detail="cus-g1"]')).toBeNull();
+  expect(document.body.querySelector('.mist-drawer[data-open="true"]')).toBeNull();
+  expect(go).toHaveBeenCalledWith('customs', undefined, expect.anything(), { keepScroll: true });
+});
+
+it('W122 RT S1: excludes held, void, foreign-currency, missing-file, and fully-claimed non-split masked bills, while masking mixed same-declaration bills', async () => {
+  const st = store.state!;
+  st.orders.push(
+    { id: 'ord-clean', code: 'ORD-CLEAN', customerId: 'c1', customer: 'Alpha', type: 'garment', currency: 'USD' } as any,
+    { id: 'ord-mix', code: 'ORD-MIX', customerId: 'c2', customer: 'Beta', type: 'garment', currency: 'USD' } as any,
+  );
+  st.fulfillment.purchases.push(
+    { id: 'po-clean', code: 'PO-CLEAN', orderId: 'ord-clean', lineId: 'l-clean', quantity: 100 } as any,
+    { id: 'po-mix', code: 'PO-MIX', orderId: 'ord-mix', lineId: 'l-mix', quantity: 100 } as any,
+  );
+  st.files.push({ id: 'file-ok', name: 'ok.pdf', mime: 'application/pdf', size: 100 } as any);
+  st.fulfillment.shipments.push(
+    shipment('clean', { state: 'departed', departedAt: '2026-10-14T08:00:00Z', lines: [{ orderId: 'ord-clean', lineId: 'l-clean', quantity: 100, factoryConfirmedAt: '2026-10-10' }] }),
+    shipment('mix', { state: 'departed', departedAt: '2026-10-14T08:00:00Z', lines: [{ orderId: 'ord-mix', lineId: 'l-mix', quantity: 100, factoryConfirmedAt: '2026-10-10' }] }),
+  );
+  st.fulfillment.customs.push(
+    customs('clean', 'cleared', { declarationNo: 'DEC-CLEAN', hsCode: '6202130000' }),
+    customs('mix', 'cleared', { declarationNo: 'DEC-MIX', hsCode: '6202130000' }),
+  );
+  const mk = (id: string, po: string, patch: Record<string, unknown> = {}) => ({
+    id, code: id.toUpperCase(), supplierId: 'sup', supplier: 'Mill', state: 'open', invoiceType: 'vat-special',
+    invoiceNo: `FP-${id}`, invoiceDate: '2026-10-10', due: '2026-11-10', dueBasis: '', terms: [],
+    currency: 'CNY', amount: 11300, taxAmount: 0, taxRate: '', taxMasked: true, fileIds: ['file-ok'],
+    note: '', registeredAt: '2026-10-10T00:00:00Z', registeredBy: '财务',
+    lines: [{ purchaseId: po, amount: 11300 }], ...patch,
+  }) as any;
+  st.exportRebate = {
+    rates: [{ id: 'rate-1', code: 'RR-1', hsCode: '6202.13', rate: '13', effectiveFrom: '2020-03-20', basis: '公告', createdAt: '2026-10-01T00:00:00Z', actor: '财务' } as any],
+    claims: [{ id: 'cl-full', customsId: 'cus-other', state: 'filed', lines: [{ billId: 'b-full', isSplit: false }] } as any],
+  };
+  (st as any).payables = {
+    bills: [
+      mk('b-clean-ok', 'po-clean', { taxMasked: false, taxAmount: 1300, taxRate: '13%' }),
+      mk('b-held', 'po-clean', { lines: [{ purchaseId: 'po-clean', amount: 11300, awaitingSettlement: true }] }),
+      mk('b-void', 'po-clean', { state: 'void' }),
+      mk('b-usd', 'po-clean', { currency: 'USD' }),
+      mk('b-nofile', 'po-clean', { fileIds: ['missing'] }),
+      mk('b-full', 'po-clean'),
+      mk('b-mix-ok', 'po-mix', { taxMasked: false, taxAmount: 1300, taxRate: '13%' }),
+      mk('b-mix-mask', 'po-mix'),
+    ],
+  };
+
+  render(undefined, 'rebate');
+  const table = getByRole(host, 'table', { name: '退税资料核对' });
+  const rows = [...table.querySelectorAll('.mist-tr')];
+  const cleanRow = rows.find(r => r.textContent?.includes('DEC-CLEAN'))!;
+  const mixRow = rows.find(r => r.textContent?.includes('DEC-MIX'))!;
+  expect(cleanRow.textContent).toContain('预计 1,300.00 CNY');
+  expect(cleanRow.textContent).not.toContain('已隐藏');
+  expect(mixRow.textContent).toContain('预计 已隐藏');
+});
+
+it('W122 S7: rejects classification edit and void when the source record changed concurrently', async () => {
+  const st = store.state!;
+  (st.fulfillment as any).customsClassifications = [
+    {
+      id: 'cls-1', code: 'HSC-001', family: 'garment', hsCode: '6203429000',
+      declaredName: '长裤', styles: ['ST-1'], brandType: '0', preference: '0',
+      elements: ['机织', '长裤', '男式', '棉100%', '无品牌', 'ST-1'],
+      legalUnit: '件', secondUnit: '千克', note: '', actor: 'ops',
+      createdAt: '2026-10-01T00:00:00Z', updatedAt: '2026-10-01T00:00:00Z',
+    },
+    {
+      id: 'cls-2', code: 'HSC-002', family: 'garment', hsCode: '6205200090',
+      declaredName: '衬衫', styles: ['ST-2'], brandType: '0', preference: '0',
+      elements: ['机织', '衬衫', '男式', '棉100%', '无品牌', 'ST-2'],
+      legalUnit: '件', secondUnit: '千克', note: '', actor: 'ops',
+      createdAt: '2026-10-01T00:00:00Z', updatedAt: '2026-10-01T00:00:00Z',
+    },
+  ];
+  render(undefined, 'hs');
+
+  // 1) Concurrent edit blocks save
+  await click(getByRole(host, 'button', { name: '修改 HSC-001' }));
+  const editDialog = getByRole(document.body, 'dialog', { name: '修改商品归类 HSC-001' });
+  const nextEditState = structuredClone(st);
+  (nextEditState.fulfillment as any).customsClassifications[0].declaredName = '他人已改品名';
+  (nextEditState.fulfillment as any).customsClassifications[0].updatedAt = '2026-10-02T00:00:00Z';
+  store.state = nextEditState;
+  render(undefined, 'hs');
+  await click(getByRole(editDialog, 'button', { name: '保存修改' }));
+  expect(store.run).not.toHaveBeenCalled();
+  expect(document.body.textContent).toContain('商品归类已更新，请重新打开后核对');
+  await click(getByRole(editDialog, 'button', { name: '取消' }));
+
+  // 2) Concurrent void blocks void
+  store.state = structuredClone(nextEditState);
+  render(undefined, 'hs');
+  await click(getByRole(host, 'button', { name: '作废 HSC-001' }));
+  const voidDialog = getByRole(document.body, 'dialog', { name: '作废商品归类 HSC-001' });
+  typeInto(getByRole(voidDialog, 'textbox', { name: '作废原因' }) as HTMLTextAreaElement, '重复归类');
+  const voidedState = structuredClone(store.state);
+  (voidedState.fulfillment as any).customsClassifications[0].voided = { at: '2026-10-02T01:00:00Z', actor: '他人', reason: '已作废' };
+  store.state = voidedState;
+  render(undefined, 'hs');
+  await click(getByRole(voidDialog, 'button', { name: '作废' }));
+  expect(store.run).not.toHaveBeenCalled();
+  expect(document.body.textContent).toContain('商品归类已更新，请重新打开后核对');
+  await click(getByRole(voidDialog, 'button', { name: '取消' }));
+
+  // 3) Unrelated classification update still allows saving HSC-002
+  store.run.mockResolvedValueOnce({ id: 'cls-2' });
+  await click(getByRole(host, 'button', { name: '修改 HSC-002' }));
+  const okDialog = getByRole(document.body, 'dialog', { name: '修改商品归类 HSC-002' });
+  const unrelatedState = structuredClone(store.state);
+  (unrelatedState.fulfillment as any).customsClassifications[0].note = '无关备注';
+  store.state = unrelatedState;
+  render(undefined, 'hs');
+  await click(getByRole(okDialog, 'button', { name: '保存修改' }));
+  expect(store.run).toHaveBeenCalledTimes(1);
+  expect(store.run).toHaveBeenCalledWith(expect.objectContaining({
+    type: 'fulfillment.customs.classify.save',
+    payload: expect.objectContaining({ id: 'cls-2' }),
+  }), expect.anything());
+});
