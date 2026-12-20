@@ -858,7 +858,7 @@ it('W156 Pack3: covers opacity:0 tooltip check, disabled opener focus fallback, 
   const emptyDdMenu = emptyDdHost.querySelector<HTMLElement>('[role="menu"]')!;
   expect(emptyDdMenu.tabIndex).toBe(-1);
   expect(document.activeElement).toBe(emptyDdMenu);
-  act(() => { document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 2 })); });
+  act(() => { document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 2 })); });
   expect(emptyDdHost.querySelector('[role="menu"]')).not.toBeNull();
   key(emptyDdMenu, 'Escape');
   expect(emptyDdHost.querySelector('[role="menu"]')).toBeNull();
@@ -890,9 +890,10 @@ it('W156 Pack3: covers opacity:0 tooltip check, disabled opener focus fallback, 
   expect(document.activeElement?.textContent).toBe('第一项');
   cleanups.pop()!();
 
-  // 5. CommandPalette: empty result EmptyState wrapped in role="status"
+  // 5. CommandPalette: empty result EmptyState wrapped in role="status" outside role="listbox"
   const cpHost = render(<MistRoot><CommandPalette open onClose={() => {}} items={[]} /></MistRoot>);
-  const emptyStatus = cpHost.querySelector('[role="listbox"] [role="status"]');
+  expect(cpHost.querySelector('[role="listbox"] [role="status"]')).toBeNull();
+  const emptyStatus = cpHost.querySelector('[role="status"]');
   expect(emptyStatus?.textContent).toContain('未找到匹配结果');
   cleanups.pop()!();
 

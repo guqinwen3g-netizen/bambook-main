@@ -3,7 +3,14 @@ import React from 'react';
 import { createPortal } from 'react-dom';
 import type { LucideIcon } from 'lucide-react';
 import { AlertCircle, ChevronDown, CircleCheck, Search, X } from 'lucide-react';
-import { useMistPortalTarget } from './shell';
+import {
+  FLOATING_DROPDOWN_SELECTOR,
+  hasVisibleFloatingDropdown,
+  hasVisibleTooltip,
+  isFloatingRoleOverlay,
+  isOverlayNodeVisible,
+  useMistPortalTarget,
+} from './shell';
 import { EmptyState, Icon, IconButton, Kbd, Tile } from './primitives';
 import { installUiSoundActivation, playFeedbackSound } from '../../services/uiSoundService';
 
@@ -49,15 +56,6 @@ function hasExpandedAiFloat(): boolean {
   return false;
 }
 
-function isElementVisible(el: HTMLElement): boolean {
-  if (!el.isConnected || el.closest('[hidden], [inert]')) return false;
-  for (let cur: HTMLElement | null = el; cur; cur = cur.parentElement) {
-    const style = window.getComputedStyle(cur);
-    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
-  }
-  return true;
-}
-
 function isFocusableElementVisible(el: HTMLElement): boolean {
   if (!el.isConnected || el.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
   for (let cur: HTMLElement | null = el; cur; cur = cur.parentElement) {
@@ -82,12 +80,15 @@ function tryFocusElement(el: HTMLElement | null): boolean {
 }
 
 const FLOATING_OVERLAY_SELECTOR =
-  '.mist-menu, .mist-palette, .mist-date-picker, .mist-autocomplete-menu, .mist-select-menu, .mist-select-pop, .mist-dropdown-menu, .mist-date-pop, .mist-guide-card, [role="dialog"]';
+  `${FLOATING_DROPDOWN_SELECTOR}, .mist-guide-card, [role="dialog"][aria-modal="true"]`;
 
-function hasVisibleTooltip(): boolean {
-  const tips = document.querySelectorAll<HTMLElement>('.mist-tip');
-  for (const el of tips) {
-    if (isElementVisible(el)) return true;
+function hasOtherVisibleFloatingDropdown(owner: HTMLElement): boolean {
+  const overlays = document.querySelectorAll<HTMLElement>(
+    `${FLOATING_DROPDOWN_SELECTOR}, [role="listbox"], [role="menu"]`,
+  );
+  for (const el of overlays) {
+    if (el === owner || owner.contains(el)) continue;
+    if (isFloatingRoleOverlay(el)) return true;
   }
   return false;
 }
@@ -107,7 +108,7 @@ export function useModalFocus(open: boolean, onClose: () => void, ref: React.Ref
     const h = (e: KeyboardEvent) => {
       if (!isTop() || ownedMenu(node, e.target as Node)) return;
       if (e.key === 'Escape') {
-        if (e.defaultPrevented || hasVisibleTooltip()) return;
+        if (e.defaultPrevented || hasVisibleTooltip() || hasOtherVisibleFloatingDropdown(node)) return;
         const topModal = modalStack.at(-1);
         if (hasExpandedAiFloat() && (inFloatingCopilot(e.target as Node) || !topModal || topModal.classList.contains('mist-ai-float'))) return;
         e.preventDefault(); e.stopImmediatePropagation(); cb.current(); return;
@@ -169,7 +170,7 @@ export function Dialog({ open, onClose, title, description, icon, tone = 'accent
   if (!open) return null;
   return <Portal><div className="mist-scrim" onClick={onClose} />
     <div ref={ref} id={id} tabIndex={-1} className="mist-dialog" role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} aria-describedby={description ? `${id}-description` : undefined} style={width ? { width: `min(${width}px, 92vw)` } : undefined}>
-      <div className="mist-dialog-h">{icon && <Tile icon={icon} tone={tone} />}<div style={{ flex: 1 }}><div id={`${id}-title`} className="mist-h2">{uiText(title)}</div>{description && <p id={`${id}-description`}>{uiText(description)}</p>}</div><IconButton icon={X} label={uiText("关闭")} size="sm" onClick={onClose} /></div>
+      <div className="mist-dialog-h">{icon && <Tile icon={icon} tone={tone} />}<div style={{ flex: 1 }}><div id={`${id}-title`} className="mist-h2">{uiText(title)}</div>{description && <p id={`${id}-description`}>{uiText(description)}</p>}</div><IconButton icon={X} label="关闭" size="sm" onClick={onClose} /></div>
       {children && <div className="mist-dialog-body"><InModalContext.Provider value={true}>{uiText(children)}</InModalContext.Provider></div>}
       {footer && <div className="mist-dialog-foot">{footer}</div>}
     </div></Portal>;
@@ -185,7 +186,7 @@ export function Drawer({ open, onClose, title, sub, leading, tone, size, childre
   if (!open) return null;
   return <Portal><div className="mist-scrim" onClick={onClose} />
     <aside ref={ref} id={id} tabIndex={-1} className="mist-drawer" role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} aria-describedby={sub ? `${id}-description` : undefined} data-size={size === 'lg' || size === 'xl' ? size : undefined}>
-      <div className="mist-drawer-h" data-tone={tone}>{leading}<div><b id={`${id}-title`}>{uiText(title)}</b>{sub && <small id={`${id}-description`}>{uiText(sub)}</small>}</div><IconButton icon={X} label={uiText("关闭")} onClick={onClose} /></div>
+      <div className="mist-drawer-h" data-tone={tone}>{leading}<div><b id={`${id}-title`}>{uiText(title)}</b>{sub && <small id={`${id}-description`}>{uiText(sub)}</small>}</div><IconButton icon={X} label="关闭" onClick={onClose} /></div>
       <InModalContext.Provider value={true}>{bodyless ? children : <div className="mist-drawer-body">{uiText(children)}</div>}
       {footer && <div className="mist-drawer-foot">{footer}</div>}</InModalContext.Provider>
     </aside></Portal>;
@@ -294,14 +295,16 @@ export function CommandPalette({ open, onClose, items, query, onQueryChange, pla
           else if (e.key === 'End') { if (flat.length) { e.preventDefault(); setActive(flat.length - 1); } }
           else if (e.key === 'Enter') { e.preventDefault(); exec(safeActive >= 0 ? flat[safeActive] : undefined); }
         }} /><Kbd>ESC</Kbd></div>
-      <div className="mist-palette-list" id={listboxId} role="listbox" aria-label={uiText("搜索结果")}>
-        {noDirectMatch && <div role="status"><EmptyState icon={Search} title={uiText("未找到匹配结果")} compact /></div>}
-        {flat.length ? groups.map((g, gi) => <div key={g} className="mist-palette-grp" role="group" aria-labelledby={`${id}-grp-${gi}`}><small id={`${id}-grp-${gi}`}>{uiText(g)}</small>
-          {filtered.filter(x => x.group === g).slice(0, 6).map(it => { const idx = flat.indexOf(it); const isActive = idx === safeActive; return (
-            <button key={it.id} id={`${id}-opt-${idx}`} ref={isActive ? activeItemRef : undefined} type="button" role="option" aria-selected={isActive} className="mist-palette-it" data-active={isActive || undefined} onMouseEnter={() => setActive(idx)} onClick={() => exec(it)}>
-              <span className="mist-tile">{it.image ? <img src={it.image} alt="" /> : it.icon && <Icon icon={it.icon} size="sm" />}</span>{it.preserveLabel ? it.label : uiText(it.label)}{it.hint && <small className={it.hintMono ? 'mist-mono' : undefined}>{it.preserveHint ? it.hint : uiText(it.hint)}</small>}
-            </button>); })}
-        </div>) : !noDirectMatch && <div role="status"><EmptyState icon={Search} title={uiText("未找到匹配结果")} compact /></div>}
+      <div className="mist-palette-list">
+        {(noDirectMatch || !flat.length) && <div role="status"><EmptyState icon={Search} title="未找到匹配结果" compact /></div>}
+        <div id={listboxId} role="listbox" aria-label={uiText("搜索结果")}>
+          {flat.length > 0 && groups.map((g, gi) => <div key={g} className="mist-palette-grp" role="group" aria-labelledby={`${id}-grp-${gi}`}><small id={`${id}-grp-${gi}`}>{uiText(g)}</small>
+            {filtered.filter(x => x.group === g).slice(0, 6).map(it => { const idx = flat.indexOf(it); const isActive = idx === safeActive; return (
+              <button key={it.id} id={`${id}-opt-${idx}`} ref={isActive ? activeItemRef : undefined} type="button" role="option" aria-selected={isActive} className="mist-palette-it" data-active={isActive || undefined} onMouseEnter={() => setActive(idx)} onClick={() => exec(it)}>
+                <span className="mist-tile">{it.image ? <img src={it.image} alt="" /> : it.icon && <Icon icon={it.icon} size="sm" />}</span>{it.preserveLabel ? it.label : uiText(it.label)}{it.hint && <small className={it.hintMono ? 'mist-mono' : undefined}>{it.preserveHint ? it.hint : uiText(it.hint)}</small>}
+              </button>); })}
+          </div>)}
+        </div>
       </div>
       <div className="mist-palette-ft"><span>{uiText("↑↓ 选择")}</span><span>{uiText("↵ 打开")}</span><span>{uiText("⌘K 随时唤起")}</span></div>
     </div></Portal>;
@@ -309,7 +312,7 @@ export function CommandPalette({ open, onClose, items, query, onQueryChange, pla
 
 /* ───────────── Dropdown (Chip + Menu) ───────────── */
 /** 筛选下拉：portal 菜单；方向键/Home/End 导航，Esc 回到触发器，Tab 接续下一控件。 */
-export function Dropdown<V extends string>({ label, value, options, onChange }: { label: React.ReactNode; value: V; options: Array<{ value: V; label: string; preserveLabel?: boolean }>; onChange: (v: V) => void }) {
+export function Dropdown<V extends string>({ label, preserveLabel = false, value, options, onChange }: { label: React.ReactNode; preserveLabel?: boolean; value: V; options: Array<{ value: V; label: string; preserveLabel?: boolean }>; onChange: (v: V) => void }) {
   const [open, setOpen] = React.useState(false);
   const [active, setActive] = React.useState(0);
   const [position, setPosition] = React.useState<React.CSSProperties>({ left: 0, top: 0 });
@@ -351,9 +354,9 @@ export function Dropdown<V extends string>({ label, value, options, onChange }: 
   }, [open, target]);
   React.useEffect(() => {
     if (!open) return;
-    const h = (e: MouseEvent) => { if (e.button !== 0) return; if (!trigger.current?.contains(e.target as Node) && !menu.current?.contains(e.target as Node)) setOpen(false); };
-    document.addEventListener('mousedown', h);
-    return () => document.removeEventListener('mousedown', h);
+    const h = (e: PointerEvent) => { if (e.button !== 0) return; if (!trigger.current?.contains(e.target as Node) && !menu.current?.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener('pointerdown', h);
+    return () => document.removeEventListener('pointerdown', h);
   }, [open]);
   const optionLabel = (option: { label: string; preserveLabel?: boolean }) => option.preserveLabel ? option.label : uiText(option.label);
   const current = options.find(o => o.value === value);
@@ -363,7 +366,7 @@ export function Dropdown<V extends string>({ label, value, options, onChange }: 
     <div className="mist-menu-wrap">
       <button ref={trigger} id={`${id}-trigger`} type="button" className="mist-chip" aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined}
         data-ai-guide-options={aiGuideOptions} data-ai-guide-value={aiGuideValue}
-        onClick={() => open ? close() : show()} onKeyDown={e => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); show(); } }}>{uiText(label)}<b>{current ? optionLabel(current) : undefined}</b><Icon icon={ChevronDown} size="xs" /></button>
+        onClick={() => open ? close() : show()} onKeyDown={e => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); show(); } }}>{preserveLabel ? label : uiText(label)}<b>{current ? optionLabel(current) : undefined}</b><Icon icon={ChevronDown} size="xs" /></button>
       {open && <Portal><div ref={menu} id={id} tabIndex={-1} className="mist-menu" role="menu" aria-labelledby={`${id}-trigger`} style={position}
         data-mist-owner={trigger.current?.closest('[role="dialog"]')?.id || undefined}
         onKeyDown={e => {
@@ -391,8 +394,8 @@ export function Dropdown<V extends string>({ label, value, options, onChange }: 
 
 /* ───────────── ActionMenu (IconButton + Menu) ───────────── */
 /** 行内“更多”菜单：图标按钮触发，portal 菜单；方向键导航，Esc 关闭并回到触发器。 */
-export type ActionMenuItem = { label: string; icon?: LucideIcon; tone?: 'bad'; onSelect: () => void };
-export function ActionMenu({ label, icon, items, className, size = 'sm' }: { label: string; icon: LucideIcon; items: ActionMenuItem[]; className?: string; size?: 'sm' | 'md' }) {
+export type ActionMenuItem = { label: string; preserveLabel?: boolean; icon?: LucideIcon; tone?: 'bad'; onSelect: () => void };
+export function ActionMenu({ label, preserveLabel = false, icon, items, className, size = 'sm' }: { label: string; preserveLabel?: boolean; icon: LucideIcon; items: ActionMenuItem[]; className?: string; size?: 'sm' | 'md' }) {
   const [open, setOpen] = React.useState(false), [active, setActive] = React.useState(0);
   const [position, setPosition] = React.useState<React.CSSProperties>({ left: 0, top: 0 });
   const id = React.useId();
@@ -411,16 +414,16 @@ export function ActionMenu({ label, icon, items, className, size = 'sm' }: { lab
   }, [open, target]);
   React.useEffect(() => {
     if (!open) return;
-    const h = (e: MouseEvent) => { if (!wrap.current?.contains(e.target as Node) && !menu.current?.contains(e.target as Node)) setOpen(false); };
-    document.addEventListener('mousedown', h); return () => document.removeEventListener('mousedown', h);
+    const h = (e: PointerEvent) => { if (e.button !== 0) return; if (!wrap.current?.contains(e.target as Node) && !menu.current?.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener('pointerdown', h); return () => document.removeEventListener('pointerdown', h);
   }, [open]);
   const move = (i: number) => { setActive(i); menu.current?.querySelectorAll<HTMLButtonElement>('button')[i]?.focus(); };
   return <span ref={wrap} className={'mist-menu-wrap' + (className ? ' ' + className : '')} data-open={open || undefined}>
-    <IconButton size={size} icon={icon} label={label} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined} onClick={e => { e.stopPropagation(); byPointer.current = e.detail > 0; open ? close() : setOpen(true); }} />
-    {open && <Portal><div ref={menu} id={id} className="mist-menu mist-action-menu" role="menu" tabIndex={-1} aria-label={uiText(label)} style={position}
+    <IconButton size={size} icon={icon} label={label} preserveLabel={preserveLabel} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined} onClick={e => { e.stopPropagation(); byPointer.current = e.detail > 0; open ? close() : setOpen(true); }} />
+    {open && <Portal><div ref={menu} id={id} className="mist-menu mist-action-menu" role="menu" tabIndex={-1} aria-label={preserveLabel ? label : uiText(label)} style={position}
       data-mist-owner={trigger()?.closest('[role="dialog"]')?.id || undefined}
       onKeyDown={e => { if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) { e.preventDefault(); if (!items.length) return; const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : (() => { const down = e.key === 'ArrowDown'; return active < 0 ? (down ? 0 : items.length - 1) : (active + (down ? 1 : -1) + items.length) % items.length; })(); move(next); } else if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); close(); } }}>
-      {items.map((it, i) => <button key={`${it.label}-${i}`} type="button" role="menuitem" tabIndex={i === active ? 0 : -1} data-tone={it.tone} onFocus={() => setActive(i)} onClick={e => { e.stopPropagation(); close(false); it.onSelect(); }}>{it.icon && <Icon icon={it.icon} size="sm" />}{uiText(it.label)}</button>)}
+      {items.map((it, i) => <button key={`${it.label}-${i}`} type="button" role="menuitem" tabIndex={i === active ? 0 : -1} data-tone={it.tone} onFocus={() => setActive(i)} onClick={e => { e.stopPropagation(); close(false); it.onSelect(); }}>{it.icon && <Icon icon={it.icon} size="sm" />}{it.preserveLabel ? it.label : uiText(it.label)}</button>)}
     </div></Portal>}
   </span>;
 }
@@ -499,15 +502,9 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
       if (modalStack.length > 0 || hasVisibleTooltip() || hasExpandedAiFloat()) return;
       const target = e.target instanceof Element ? e.target : null;
       if (inFloatingCopilot(target)) return;
-      const hasOpenOverlay = Array.from(document.querySelectorAll<HTMLElement>(
-        `${FLOATING_OVERLAY_SELECTOR}, [role="menu"], [role="listbox"]`,
-      )).some(el => {
-        if (el.closest('[aria-hidden="true"]')) return false;
-        if (el.matches(FLOATING_OVERLAY_SELECTOR)) return isElementVisible(el);
-        const pos = window.getComputedStyle(el).position;
-        if (pos !== 'fixed' && pos !== 'absolute') return false;
-        return isElementVisible(el);
-      });
+      const hasOpenOverlay = hasVisibleFloatingDropdown() || Array.from(document.querySelectorAll<HTMLElement>(
+        FLOATING_OVERLAY_SELECTOR,
+      )).some(el => !el.closest('[aria-hidden="true"]') && isOverlayNodeVisible(el));
       if (hasOpenOverlay) return;
       e.preventDefault();
       dismiss();

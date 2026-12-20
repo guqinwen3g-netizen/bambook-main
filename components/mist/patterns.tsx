@@ -48,7 +48,7 @@ export function TaskList({ items, onOpen }: { items: TaskItem[]; onOpen: (t: Tas
       <button key={t.id} type="button" className="mist-task" onClick={() => onOpen(t)}>
         <span className="mist-task-when" data-urgent={t.urgent || undefined}>{uiText(t.when)}</span>
         <div style={{ minWidth: 0 }}><div className="mist-task-t">{t.title}</div>{t.meta && <div className="mist-task-d">{t.meta}</div>}</div>
-        {t.status ? <Pill tone={t.status.tone}>{uiText(t.status.label)}</Pill> : <span />}
+        {t.status ? <Pill tone={t.status.tone}>{t.status.label}</Pill> : <span />}
         {t.people ? <AvatarStack people={t.people} /> : <span />}
         <span className="mist-go"><Icon icon={ArrowRight} size="sm" /></span>
       </button>
@@ -211,8 +211,8 @@ export function VersionPicker({ versions, value, onChange }: { versions: string[
 }
 
 /** 商品展台（抠图 + 浅色舞台）。 */
-export function ObjectStage({ src, alt, preserveAlt = false, size, topLeft, topRight, caption }: { src: string; alt: string; preserveAlt?: boolean; size?: 'md' | 'lg'; topLeft?: React.ReactNode; topRight?: React.ReactNode; caption?: React.ReactNode }) {
-  return <div className="mist-stage" data-size={size === 'lg' ? 'lg' : undefined}><img key={src} src={src} alt={preserveAlt ? alt : uiText(alt)} />{topLeft && <span className="mist-stage-tl">{topLeft}</span>}{topRight && <span className="mist-stage-tr">{topRight}</span>}{caption && <span className="mist-stage-cap">{uiText(caption)}</span>}</div>;
+export function ObjectStage({ src, alt, preserveAlt = false, size, topLeft, topRight, caption, preserveCaption = false }: { src: string; alt: string; preserveAlt?: boolean; size?: 'md' | 'lg'; topLeft?: React.ReactNode; topRight?: React.ReactNode; caption?: React.ReactNode; preserveCaption?: boolean }) {
+  return <div className="mist-stage" data-size={size === 'lg' ? 'lg' : undefined}><img key={src} src={src} alt={preserveAlt ? alt : uiText(alt)} />{topLeft && <span className="mist-stage-tl">{topLeft}</span>}{topRight && <span className="mist-stage-tr">{topRight}</span>}{caption && <span className="mist-stage-cap">{preserveCaption ? caption : uiText(caption)}</span>}</div>;
 }
 
 /** 单据汇总条（订单/发票/核销页顶部的 3–4 个大数字）。 */
@@ -264,7 +264,7 @@ export function Kanban<T>({ columns, itemKey, renderCard, onMove, canMove, onOpe
         const prevCol = colIndex > 0 ? columns[colIndex - 1] : undefined;
         const nextCol = colIndex < columns.length - 1 ? columns[colIndex + 1] : undefined;
         return (
-          <section key={c.id} className="mist-kb-col" data-over={over === c.id || undefined}
+          <section key={c.id} className="mist-kb-col" aria-label={c.title} data-over={over === c.id || undefined}
             onDragOver={e => { if (onMove) { e.preventDefault(); setOver(c.id); } }}
             onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(null); }}
             onDrop={() => { clearPendingFocus(); const current = dragRef.current; dragRef.current = null; setDrag(null); setOver(null); if (current && current.fromColumn !== c.id && onMove) onMove(current.key, c.id); }}>
@@ -299,8 +299,8 @@ export function Kanban<T>({ columns, itemKey, renderCard, onMove, canMove, onOpe
                 <div key={k} className="mist-kb-item" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                   {cardNode}
                   <div className="mist-kb-move" style={{ display: 'flex', justifyContent: 'flex-end', gap: 2 }}>
-                    <IconButton icon={ChevronLeft} size="sm" label={prevCol ? `${uiText('移至')} ${prevCol.title}` : uiText('已在第一列')} disabled={!prevCol} onClick={() => prevCol && onMove!(k, prevCol.id)} />
-                    <IconButton icon={ChevronRight} size="sm" label={nextCol ? `${uiText('移至')} ${nextCol.title}` : uiText('已在最后一列')} disabled={!nextCol} onClick={() => nextCol && onMove!(k, nextCol.id)} />
+                    <IconButton icon={ChevronLeft} size="sm" label={prevCol ? `${uiText('移至')} ${prevCol.title}` : uiText('已在第一列')} preserveLabel disabled={!prevCol} onClick={() => prevCol && onMove!(k, prevCol.id)} />
+                    <IconButton icon={ChevronRight} size="sm" label={nextCol ? `${uiText('移至')} ${nextCol.title}` : uiText('已在最后一列')} preserveLabel disabled={!nextCol} onClick={() => nextCol && onMove!(k, nextCol.id)} />
                   </div>
                 </div>
               );

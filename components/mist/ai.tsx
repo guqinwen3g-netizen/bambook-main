@@ -33,6 +33,7 @@ export type ChatMessage =
       content?: React.ReactNode;
       copyText?: string;
       sources?: string[];
+      preserveSources?: boolean;
       actions?: React.ReactNode;
       guideSteps?: readonly AssistantChatGuideStep[];
     }
@@ -325,6 +326,7 @@ function useFormDockHeight(enabled = true): number {
 /** 右下角精致 AI 微光悬浮胶囊，供关闭态常驻唤出或最小化折收态复用。 */
 export function AiFloatingTrigger({
   label = '小竹',
+  preserveLabel = false,
   icon = AssistantEyes,
   shortcutHint,
   onClick,
@@ -333,6 +335,7 @@ export function AiFloatingTrigger({
   dockHeight: providedDockHeight,
 }: {
   label?: string;
+  preserveLabel?: boolean;
   icon?: LucideIcon;
   shortcutHint?: string;
   onClick: () => void;
@@ -351,12 +354,12 @@ export function AiFloatingTrigger({
         type="button"
         className="mist-ai-capsule"
         data-guide-active={guideActive ? 'true' : undefined}
-        aria-label={uiText(ariaLabel ?? label)}
+        aria-label={ariaLabel ? uiText(ariaLabel) : (preserveLabel ? label : uiText(label))}
         style={triggerStyle}
         onClick={onClick}
       >
         <AIBadge icon={icon} />
-        <span className="mist-ai-capsule-label">{uiText(label)}</span>
+        <span className="mist-ai-capsule-label">{preserveLabel ? label : uiText(label)}</span>
         {shortcutHint && <span className="mist-ai-capsule-kbd" aria-hidden="true">{shortcutHint}</span>}
       </button>
     </Portal>
@@ -850,7 +853,7 @@ export function AssistantDrawer({
           shortcutHint={shortcutHint}
           guideActive={guideActive}
           dockHeight={dockHeight}
-          ariaLabel={uiText('唤出小竹')}
+          ariaLabel="唤出小竹"
           onClick={onOpen}
         />
       );
@@ -861,17 +864,18 @@ export function AssistantDrawer({
   // 最小化/引导折收态：折收为右下角微光悬浮胶囊，点此随时展开继续对话
   if (isMinimized) {
     const capsuleLabel = guideActive
-      ? uiText('引导中 · 展开小竹')
+      ? '引导中 · 展开小竹'
       : contextParts.length > 0
         ? `${uiText(title)} · ${contextParts[0]}`
-        : uiText('展开小竹');
+        : '展开小竹';
     return (
       <AiFloatingTrigger
         label={capsuleLabel}
+        preserveLabel={!guideActive && contextParts.length > 0}
         icon={icon}
         guideActive={guideActive}
         dockHeight={dockHeight}
-        ariaLabel={uiText('展开小竹')}
+        ariaLabel="展开小竹"
         onClick={() => setMinimized(false)}
       />
     );
@@ -951,16 +955,16 @@ export function AssistantDrawer({
           </div>
           <div className="mist-ai-float-tools">
             {onClear && !busy && messages.some(m => m.role === 'user') && (
-              <IconButton icon={Trash2} label={uiText('清空对话')} size="sm" onClick={() => { showVoiceNotice(''); onClear(); }} />
+              <IconButton icon={Trash2} label="清空对话" size="sm" onClick={() => { showVoiceNotice(''); onClear(); }} />
             )}
             {onOpenManual && (
-              <IconButton icon={BookOpen} label={uiText('使用手册')} size="sm" onClick={onOpenManual} />
+              <IconButton icon={BookOpen} label="使用手册" size="sm" onClick={onOpenManual} />
             )}
-            <IconButton icon={Minus} label={uiText('收起为胶囊')} size="sm" onClick={() => setMinimized(true)} />
+            <IconButton icon={Minus} label="收起为胶囊" size="sm" onClick={() => setMinimized(true)} />
             {onExpand && (
-              <IconButton icon={Maximize2} label={uiText('完整版')} size="sm" onClick={onExpand} />
+              <IconButton icon={Maximize2} label="完整版" size="sm" onClick={onExpand} />
             )}
-            <IconButton icon={X} label={uiText('关闭')} size="sm" onClick={onClose} />
+            <IconButton icon={X} label="关闭" size="sm" onClick={onClose} />
           </div>
         </div>
 
@@ -986,7 +990,7 @@ export function AssistantDrawer({
                   return (
                     <div key={i} className="mist-msg" data-role="assistant">
                       <div className="mist-msg-bubble">{m.content}</div>
-                      {m.sources && <div className="mist-msg-src">{m.sources.map(s => <span key={s}><Icon icon={Link2} size="xs" />{uiText(s)}</span>)}</div>}
+                      {m.sources && <div className="mist-msg-src">{m.sources.map(s => <span key={s}><Icon icon={Link2} size="xs" />{m.preserveSources ? s : uiText(s)}</span>)}</div>}
                       {hasFooter && (
                         <div className="mist-msg-acts">
                           {m.guideSteps?.length && onStartGuide && (

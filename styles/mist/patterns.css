@@ -139,12 +139,15 @@
 .mist-root:has(.mist-form-dock:not(:empty)):has(> .mist-ai-capsule):not(:has(> .mist-palette, > .mist-drawer)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 76px) + 76px); }
 @media (min-width: 1081px) {
   .mist-root:has(> .mist-drawer):not(:has(> .mist-drawer[data-size="lg"], > .mist-drawer[data-size="xl"])):has(> .mist-ai-capsule):not(:has(> .mist-palette)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 0px) + 76px); }
+  .mist-root:has(.mist-form-dock:not(:empty)):has(> .mist-drawer):not(:has(> .mist-drawer[data-size="lg"], > .mist-drawer[data-size="xl"])):has(> .mist-ai-capsule):not(:has(> .mist-palette)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 76px) + 76px); }
 }
 @media (min-width: 1241px) {
   .mist-root:has(> .mist-drawer[data-size="lg"]):has(> .mist-ai-capsule):not(:has(> .mist-palette)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 0px) + 76px); }
+  .mist-root:has(.mist-form-dock:not(:empty)):has(> .mist-drawer[data-size="lg"]):has(> .mist-ai-capsule):not(:has(> .mist-palette)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 76px) + 76px); }
 }
 @media (min-width: 1441px) {
   .mist-root:has(> .mist-drawer[data-size="xl"]):has(> .mist-ai-capsule):not(:has(> .mist-palette)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 0px) + 76px); }
+  .mist-root:has(.mist-form-dock:not(:empty)):has(> .mist-drawer[data-size="xl"]):has(> .mist-ai-capsule):not(:has(> .mist-palette)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 76px) + 76px); }
 }
 .mist-root:has(> .mist-ai-float:not([data-positioned="custom"])):not(:has(> .mist-drawer)) .mist-shell-notices { right: 436px; }
 @media (max-width: 1080px) { .mist-root:has(> .mist-ai-float:not([data-positioned="custom"])):not(:has(> .mist-drawer)) .mist-shell-notices { right: 24px; bottom: auto; top: 20px; } }
@@ -323,7 +326,7 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-task:hover .mist-go, .mist-tr:hover .mist-go, .mist-related button:hover .mist-go { transform: translateX(3px); color: var(--mist-accent-ink); }
 
 /* ════ 周历 / 日程 ════ */
-.mist-week { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; padding: 16px 18px 6px; }
+.mist-week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; padding: 16px 18px 6px; }
 .mist-week button { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 0; border-radius: var(--mist-r-md); font-size: 11px; color: var(--mist-ink-3); }
 .mist-week button:hover { background: var(--mist-card-2); }
 .mist-week button b { font-size: 16px; font-weight: var(--mist-fw-medium); color: var(--mist-ink); font-variant-numeric: tabular-nums; }
@@ -846,7 +849,7 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
   .mist-topbar[data-has-back] .mist-crumbs > :not(b):not(.mist-crumb-sep:last-of-type) { display: none; }
   .mist-topbar[data-has-back] .mist-crumbs > .mist-crumb-sep { display: none; }
   .mist-top-actions { gap: 0; }
-  .mist-top-actions .mist-icon-btn[aria-label^="切换"] { display: none; }
+  .mist-top-actions .mist-icon-btn[data-topbar-theme] { display: none; }
   .mist-app:has(.mist-topbar[data-has-back]) .mist-scroll .mist-back { display: none; }
   /* iOS 聚焦字号小于 16px 的输入框会自动放大页面：手机端输入控件统一 16px。 */
   .mist-root :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, textarea) { font-size: 16px !important; }
@@ -1063,7 +1066,7 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-season-axis > span { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; }
 .mist-season-axis .mist-season-today { top: 14px; bottom: auto; height: 8px; }
 .mist-season-axis .mist-season-today b { position: absolute; top: -14px; left: 4px; font-weight: var(--mist-fw-medium); color: var(--mist-accent); white-space: nowrap; }
-.mist-season-row { display: grid; grid-template-columns: 124px 1fr; gap: 8px; align-items: center; padding: 6px 0; background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; border-radius: var(--mist-r-sm); }
+.mist-season-row { display: grid; grid-template-columns: 124px minmax(0, 1fr); gap: 8px; align-items: center; padding: 6px 0; background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; border-radius: var(--mist-r-sm); }
 .mist-season-row:not(:last-child) { border-bottom: 1px solid var(--mist-line); }
 .mist-season-row:hover { background: var(--mist-fill); }
 .mist-season-row[aria-pressed="true"] { background: var(--mist-accent-tint); }

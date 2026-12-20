@@ -138,8 +138,8 @@
   --mist-accent-tint: rgba(52,118,141,.09);
   --mist-accent-tint-2: rgba(52,118,141,.16);
 
-  --mist-ok: #409660;   --mist-ok-tint: rgba(64,150,96,.12);   --mist-ok-ink: #2F7A4B;
-  --mist-warn: #C4A445; --mist-warn-tint: rgba(196,164,69,.16); --mist-warn-ink: #866C1E;
+  --mist-ok: #409660;   --mist-ok-tint: rgba(64,150,96,.12);   --mist-ok-ink: #266B40;
+  --mist-warn: #C4A445; --mist-warn-tint: rgba(196,164,69,.16); --mist-warn-ink: #755C14;
   --mist-bad: #BC4950;  --mist-bad-tint: rgba(188,73,80,.11);   --mist-bad-ink: #9F383F;
   --mist-ai: #57998D;   --mist-ai-tint: rgba(135,191,179,.20);  --mist-ai-ink: #2D625D;
   --mist-ai-badge: #B9DED2; --mist-ai-badge-ink: #204E49;

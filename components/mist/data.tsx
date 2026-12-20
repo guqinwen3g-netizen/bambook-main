@@ -249,7 +249,7 @@ export function DataTable<T>({
       {loading ? Array.from({ length: 4 }, (_, i) => (
         <div key={i} className="mist-tr" role="row">{columns.map((c, ci) => <span key={c.key} role="cell" data-hide-sm={c.hideOnMobile || undefined} data-col={ci}><span className="mist-skel" style={{ width: '70%' }} /></span>)}</div>
       )) : sorted.length === 0 ? (
-        <div className="mist-tr mist-tr-empty" role="row"><div role="cell">{empty ?? <EmptyState title={uiText("暂无数据")} compact />}</div></div>
+        <div className="mist-tr mist-tr-empty" role="row"><div role="cell">{empty ?? <EmptyState title="暂无数据" compact />}</div></div>
       ) : sorted.map((r, i) => {
         const k = rowKey(r);
         return (
@@ -383,9 +383,11 @@ export function Donut({ slices, centerLabel, caption }: { slices: DonutSlice[]; 
   let offset = 25;
   const firstValue = safeValues.length > 0 ? safeValues[0] : 0;
   const main = Math.round(firstValue / total * 100);
+  const localizedCenterLabel = centerLabel ? uiText(centerLabel) : undefined;
+  const donutAriaLabel = localizedCenterLabel ? `${localizedCenterLabel} ${main}%` : `${main}%`;
   return (
     <div className="mist-donut">
-      <svg viewBox="0 0 42 42" role="img" aria-label={uiText(`${centerLabel ?? ''} ${main}%`)}>
+      <svg viewBox="0 0 42 42" role="img" aria-label={donutAriaLabel}>
         <circle cx="21" cy="21" r="15.9" fill="none" stroke="var(--mist-sunken)" strokeWidth="5" />
         {slices.map((s, i) => {
           const pct = safeValues[i] / total * 100;
@@ -394,7 +396,7 @@ export function Donut({ slices, centerLabel, caption }: { slices: DonutSlice[]; 
           return s.color === 'transparent' ? null : el;
         })}
         <text x="21" y="22.5" textAnchor="middle" fontSize="7" fill="var(--mist-ink)" fontFamily="Urbanist" fontWeight="300">{main}%</text>
-        {centerLabel && <text x="21" y="28" textAnchor="middle" fontSize="2.8" fill="var(--mist-ink-3)">{centerLabel}</text>}
+        {localizedCenterLabel && <text x="21" y="28" textAnchor="middle" fontSize="2.8" fill="var(--mist-ink-3)">{localizedCenterLabel}</text>}
       </svg>
       <div className="mist-legend">
         {slices.map((s, i) => <div key={i}><i style={{ background: s.color === 'transparent' ? 'var(--mist-fill-2)' : s.color }} />{uiText(s.label)}<b>{s.display ?? (Number.isFinite(s.value) ? s.value.toLocaleString() : '—')}</b></div>)}
