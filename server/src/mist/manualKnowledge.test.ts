@@ -1783,4 +1783,50 @@ describe('manualKnowledge software operation retrieval', () => {
     expect(clean).toContain('https://bambook.sylway.cloud/app');
     expect(clean).toContain('mailto:support@example.com');
   });
+
+  it('W176: guards VIEW_LABELS against Object.prototype keys, normalizes view aliases, and includes cockpit on all home builtin guides', () => {
+    // 1. Prototype keys never return Object.prototype functions
+    for (const protoKey of ['toString', 'valueOf', 'constructor', '__proto__', 'hasOwnProperty']) {
+      expect(viewDisplayLabel(protoKey)).toBeUndefined();
+      const hits = searchManualGuides('unmatched_xyz_999', { currentView: protoKey, limit: 3 });
+      expect(hits).toEqual([]);
+    }
+
+    // 2. Canonical alias normalization matches display labels and search scoring identically
+    expect(viewDisplayLabel('home')).toBe('我的工作');
+    expect(viewDisplayLabel('cockpit')).toBe('我的工作');
+    expect(viewDisplayLabel('documents')).toBe(viewDisplayLabel('document-center'));
+    expect(viewDisplayLabel('tools')).toBe(viewDisplayLabel('business-tools'));
+    expect(viewDisplayLabel('cost-accounting')).toBe(viewDisplayLabel('bom'));
+    expect(viewDisplayLabel('DOCUMENTS')).toBe(viewDisplayLabel('document-center'));
+    expect(viewDisplayLabel('cockpit:section')).toBe('我的工作');
+    expect(viewDisplayLabel('documents:archive')).toBe(viewDisplayLabel('document-center'));
+    expect(viewDisplayLabel(':section')).toBeUndefined();
+
+    const homeHits = searchManualGuides('审批与放行', { currentView: 'home', limit: 5 });
+    const cockpitHits = searchManualGuides('审批与放行', { currentView: 'cockpit', limit: 5 });
+    expect(cockpitHits.map(h => h.id)).toEqual(homeHits.map(h => h.id));
+
+    const docAliasHits = searchManualGuides('单据中心', { currentView: 'documents', limit: 5 });
+    const docCanonHits = searchManualGuides('单据中心', { currentView: 'document-center', limit: 5 });
+    expect(docAliasHits.map(h => h.id)).toEqual(docCanonHits.map(h => h.id));
+
+    const toolAliasHits = searchManualGuides('汇率', { currentView: 'tools', limit: 5 });
+    const toolCanonHits = searchManualGuides('汇率', { currentView: 'business-tools', limit: 5 });
+    expect(toolAliasHits.map(h => h.id)).toEqual(toolCanonHits.map(h => h.id));
+
+    const costAliasHits = searchManualGuides('利润', { currentView: 'cost-accounting', limit: 5 });
+    const costCanonHits = searchManualGuides('利润', { currentView: 'bom', limit: 5 });
+    expect(costAliasHits.map(h => h.id)).toEqual(costCanonHits.map(h => h.id));
+
+    // 3. Every builtin guide previously tied to 'home' is now also discoverable via 'cockpit'
+    const homeSource = fs.readFileSync(path.resolve(__dirname, 'manualKnowledge.ts'), 'utf8');
+    const viewsLines = homeSource
+      .split('\n')
+      .filter(line => /^\s*views:\s*\[.*'home'/.test(line));
+    expect(viewsLines.length).toBeGreaterThanOrEqual(8);
+    for (const line of viewsLines) {
+      expect(line, line).toContain("'cockpit'");
+    }
+  });
 });
