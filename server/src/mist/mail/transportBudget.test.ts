@@ -388,4 +388,29 @@ describe('IMAP raw receive resource budget', () => {
     expect(streams[1].listenerCount('data')).toBe(0);
     expect(messages[1].listenerCount('body')).toBe(0);
   });
+  it('W173: marks session.destroyed after oversized single fetch destroy and force close', async () => {
+    const f = connection({ 1: 1 }, 65);
+    const session = await imapSmtpTransport.imap(config, { password: 'test' } as any, false);
+    expect(session.destroyed).toBe(false);
+    const rows = await session.fetch([1]);
+    expect(rows[0].omittedReason).toBe('oversized');
+    expect(f.destroy).toHaveBeenCalledOnce();
+    expect(session.destroyed).toBe(true);
+
+    const f2 = connection({ 1: 10 }, 1);
+    const session2 = await imapSmtpTransport.imap(config, { password: 'test' } as any, false);
+    expect(session2.destroyed).toBe(false);
+    await session2.close(true);
+    expect(f2.destroy).toHaveBeenCalledOnce();
+    expect(session2.destroyed).toBe(true);
+  });
+  it('W173: rejects invalid afterUid cursor before calling imap.search', async () => {
+    const search = vi.fn();
+    connect.mockResolvedValue({ imap: { search } });
+    const session = await imapSmtpTransport.imap(config, { password: 'test' } as any, false);
+    await expect(session.uidsAfter(-1)).rejects.toMatchObject({ code: 'MAIL_INVALID_UID' });
+    await expect(session.uidsAfter(1.5)).rejects.toMatchObject({ code: 'MAIL_INVALID_UID' });
+    await expect(session.uidsAfter(Number.NaN)).rejects.toMatchObject({ code: 'MAIL_INVALID_UID' });
+    expect(search).not.toHaveBeenCalled();
+  });
 });

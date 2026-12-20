@@ -142,7 +142,7 @@ function generatedFileReadRecord(row:any){
 }
 /** Bank account numbers are masked to the last four digits (short/masked inputs collapse to ****); everything else stays readable. */
 function maskAccountNo(raw:unknown){
-  const compact=typeof raw==='string'?raw.replace(/\s+/g,''):'';
+  const compact=typeof raw==='string'?raw.replace(/[\s-]+/g,''):'';
   if(!compact)return'';
   if(/^\*+$/.test(compact))return'****';
   return compact.length<=4?'****':'****'+compact.slice(-4);
@@ -170,14 +170,14 @@ function supplierReadRecord(row:any){
     }),
   };
 }
-const SENSITIVE_PAYEE_LABEL_RE=/账户|账号|SWIFT/i;
+const SENSITIVE_PAYEE_LABEL_RE=/账户|账号|SWIFT|Bank\s+Account|IBAN|Account\s+No/i;
 const SENSITIVE_PAYEE_VALUE_RE=/SWIFT[:：\s]+[A-Za-z0-9-]+/i;
 const MIN_SUBSTRING_SECRET_LEN=6;
 const MAX_COMPACT_SECRET_LEN=128;
 function escapeRegExp(s:string){return s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');}
 function maskWithOptionalSpaces(text:string,compactSecret:string,replacement:string){
   if(!compactSecret||compactSecret.length>MAX_COMPACT_SECRET_LEN||/^\*+$/.test(compactSecret))return text;
-  return text.replace(new RegExp([...compactSecret].map(escapeRegExp).join('\\s*'),'gi'),replacement);
+  return text.replace(new RegExp([...compactSecret].map(escapeRegExp).join('[\\s-]*'),'gi'),replacement);
 }
 /** Linear-time split for a trailing single-level parenthetical note (CN or ASCII) without regex backtracking. */
 function splitTrailingNote(value:string):[string,string]{
@@ -209,7 +209,7 @@ function splitInlineSwift(seg:string):string|null{
 }
 function maskPayeeSnapshotValue(value:string,payee?:{accountName?:unknown;bankName?:unknown;accountNo?:unknown;swift?:unknown}){
   const [body,note]=splitTrailingNote(value);
-  const acctCompact=typeof payee?.accountNo==='string'?payee.accountNo.replace(/\s+/g,''):'';
+  const acctCompact=typeof payee?.accountNo==='string'?payee.accountNo.replace(/[\s-]+/g,''):'';
   const swiftCompact=typeof payee?.swift==='string'?payee.swift.replace(/\s+/g,''):'';
   const maskUnsegmented=(text:string)=>{
     let next=text.replace(/SWIFT[:：\s]+[A-Za-z0-9-]+/gi,'SWIFT ****');
@@ -223,7 +223,7 @@ function maskPayeeSnapshotValue(value:string,payee?:{accountName?:unknown;bankNa
   };
   const maskedNote=note?maskUnsegmented(note):'';
   if(!body.includes('·')){
-    const trimmed=body.trim(),compact=trimmed.replace(/\s+/g,'');
+    const trimmed=body.trim(),compact=trimmed.replace(/[\s-]+/g,'');
     if(acctCompact&&compact===acctCompact)return maskAccountNo(trimmed)+maskedNote;
     return maskUnsegmented(trimmed)+maskedNote;
   }
@@ -252,7 +252,7 @@ function maskPayeeSnapshotValue(value:string,payee?:{accountName?:unknown;bankNa
     if(acctCompact){
       for(let i=nonSwiftIndices.length-1;i>=0;i--){
         const segIdx=nonSwiftIndices[i];
-        if(outSegments[segIdx].replace(/\s+/g,'')===acctCompact){targetIdx=segIdx;break;}
+        if(outSegments[segIdx].replace(/[\s-]+/g,'')===acctCompact){targetIdx=segIdx;break;}
       }
     }
     if(targetIdx<0){
@@ -283,14 +283,14 @@ function paymentRequestReadRecord(row:any){
     };
   }
   if(Array.isArray(row.snapshot)){
-    const acctCompact=typeof rawPayee?.accountNo==='string'?rawPayee.accountNo.replace(/\s+/g,''):'';
+    const acctCompact=typeof rawPayee?.accountNo==='string'?rawPayee.accountNo.replace(/[\s-]+/g,''):'';
     const swiftCompact=typeof rawPayee?.swift==='string'?rawPayee.swift.replace(/\s+/g,''):'';
     next={
       ...next,
       snapshot:row.snapshot.map((entry:any)=>{
         if(!entry||typeof entry!=='object'||typeof entry.value!=='string')return entry;
         const label=typeof entry.label==='string'?entry.label:'';
-        const valueCompact=entry.value.replace(/\s+/g,'');
+        const valueCompact=entry.value.replace(/[\s-]+/g,'');
         const labelMatches=SENSITIVE_PAYEE_LABEL_RE.test(label);
         const valueMatches=
           SENSITIVE_PAYEE_VALUE_RE.test(entry.value)||
@@ -298,10 +298,12 @@ function paymentRequestReadRecord(row:any){
           (swiftCompact.length>=MIN_SUBSTRING_SECRET_LEN&&!/^\*+$/.test(swiftCompact)&&valueCompact.toUpperCase().includes(swiftCompact.toUpperCase()));
         if(!labelMatches&&!valueMatches)return entry;
         let masked=maskPayeeSnapshotValue(entry.value,rawPayee);
-        if(/账户|账号/.test(label)&&!masked.includes('·')){
+        if(/账户|账号|Bank\s+Account|IBAN|Account\s+No/i.test(label)&&!masked.includes('·')){
           const trimmed=masked.trim();
           const digitsOnly=trimmed.replace(/[\s-]/g,'');
           if(!/^\*+$/.test(trimmed)&&!/^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?(?: \d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?)*$/.test(trimmed)&&/^\d[\d\s-]{5,}$/.test(trimmed)&&digitsOnly.length>=8){
+            masked=maskAccountNo(digitsOnly);
+          }else if(/IBAN/i.test(label)&&/^[A-Za-z]{2}\d{2}[A-Za-z0-9\s-]{8,}$/.test(trimmed)&&digitsOnly.length>=12){
             masked=maskAccountNo(digitsOnly);
           }else{
             masked=masked.replace(/(?<![A-Za-z0-9-])(?:\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?|\d[\d -]{6,}\d)(?![A-Za-z0-9-])/g,match=>{
@@ -309,6 +311,12 @@ function paymentRequestReadRecord(row:any){
               const digits=match.replace(/[\s-]/g,'');
               return digits.length>=8?maskAccountNo(digits):match;
             });
+            if(/IBAN/i.test(label)){
+              masked=masked.replace(/(?<![A-Za-z0-9-])[A-Za-z]{2}\d{2}[A-Za-z0-9 -]{8,}[A-Za-z0-9](?![A-Za-z0-9-])/g,match=>{
+                const compact=match.replace(/[\s-]/g,'');
+                return compact.length>=12?maskAccountNo(compact):match;
+              });
+            }
           }
         }
         if(/SWIFT/i.test(label)&&!masked.includes('****')&&/^[A-Za-z0-9\s-]+$/.test(masked.trim())&&masked.trim()){
@@ -365,6 +373,11 @@ function stripApprovalMarginDetails(approval: any): any {
   if (!approval || typeof approval !== 'object' || !Array.isArray(approval.details)) return approval;
   return { ...approval, details: approval.details.filter((d: any) => !isSensitiveMarginApprovalDetail(d)) };
 }
+function stripLineMarginFloor(line: any) {
+  return line && typeof line === 'object' && 'marginFloor' in line
+    ? (({ marginFloor: _mf, ...rest }) => rest)(line)
+    : line;
+}
 function quotationReadRecord(row: any, actor?: TokenPayload) {
   const base = Array.isArray(row.documents)
     ? { ...row, documents: row.documents.map(({ snapshot: _snapshot, ...document }: any) => document) }
@@ -373,7 +386,16 @@ function quotationReadRecord(row: any, actor?: TokenPayload) {
   return {
     ...base,
     ...(Array.isArray(base.lines)
-      ? { lines: base.lines.map((line: any) => (line && typeof line === 'object' && 'marginFloor' in line ? (({ marginFloor: _mf, ...rest }) => rest)(line) : line)) }
+      ? { lines: base.lines.map(stripLineMarginFloor) }
+      : {}),
+    ...(Array.isArray(base.feedback)
+      ? {
+          feedback: base.feedback.map((entry: any) =>
+            entry && typeof entry === 'object' && entry.target && typeof entry.target === 'object' && Array.isArray(entry.target.lines)
+              ? { ...entry, target: { ...entry.target, lines: entry.target.lines.map(stripLineMarginFloor) } }
+              : entry,
+          ),
+        }
       : {}),
     ...(base.approval ? { approval: stripApprovalMarginDetails(base.approval) } : {}),
     ...(Array.isArray(base.approvalHistory)
@@ -843,7 +865,10 @@ function buildColdStartHint(state: MistState, actor: TokenPayload, readableTypes
 export function agentQuery(state: MistState, actor: TokenPayload, input: { type?: unknown; q?: unknown; limit?: unknown },options:{excludeTypes?:readonly string[]}={}) {
   if (input.q !== undefined && typeof input.q !== 'string') deny('INVALID_INPUT', 'q 须为查询文字');
   const q = typeof input.q === 'string' ? input.q.trim().toLowerCase().slice(0, 200) : '';
-  const limitRaw = input.limit === undefined ? 10 : Number(input.limit);
+  if (input.limit !== undefined && typeof input.limit !== 'number' && typeof input.limit !== 'string') deny('INVALID_INPUT', 'limit 须为正整数');
+  const limitStr = typeof input.limit === 'string' ? input.limit.trim() : undefined;
+  if (limitStr !== undefined && !/^\d+$/.test(limitStr)) deny('INVALID_INPUT', 'limit 须为正整数');
+  const limitRaw = input.limit === undefined ? 10 : Number(limitStr ?? input.limit);
   if (!Number.isInteger(limitRaw) || limitRaw < 1) deny('INVALID_INPUT', 'limit 须为正整数');
   const limit = Math.min(limitRaw, QUERY_LIMIT_MAX);
   const explicitType = input.type !== undefined && input.type !== '';

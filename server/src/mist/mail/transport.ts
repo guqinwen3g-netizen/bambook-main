@@ -18,6 +18,7 @@ export interface MailImapSession {
   hasMessageId(messageId: string): Promise<boolean>;
   append(path: string, raw: Buffer): Promise<void>;
   close(force?:boolean): Promise<void>;
+  destroyed?: boolean;
   metadata?(uids: number[]): Promise<MailMetadata[]>;
   updateFlag?(uid: number, flag: 'read' | 'starred', value: boolean): Promise<void>;
   canMove?(): boolean;
@@ -50,11 +51,44 @@ export type MailComposeInput = {
   from: { name: string; address: string }; to: string[]; cc: string[]; subject: string; text: string; messageId: string; date: Date;
   inReplyTo?: string; references?: string[]; attachments: Array<{ filename: string; contentType: string; content: Buffer }>;
 };
+const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]+/g;
+const MIME_TYPE_RE = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i;
+const RFC5322_MSG_ID_RE = /^<[^\s<>\u0000-\u001f\u007f]+>$/;
+const MAIL_HEADER_ID_MAX = 300;
+const MAIL_MIME_TYPE_MAX = 160;
+const stripHeaderControlChars = (value: unknown) => String(value ?? '').replace(CONTROL_CHARS_RE, ' ').trim();
+const sanitizeMessageIdToken = (value: unknown): string | undefined => {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > MAIL_HEADER_ID_MAX || !RFC5322_MSG_ID_RE.test(trimmed)) return undefined;
+  return trimmed;
+};
+const sanitizeMailMimeType = (value: unknown): string => {
+  if (typeof value !== 'string') return 'application/octet-stream';
+  const trimmed = value.trim();
+  return trimmed.length <= MAIL_MIME_TYPE_MAX && MIME_TYPE_RE.test(trimmed) ? trimmed : 'application/octet-stream';
+};
 /** 一次性生成原始 MIME：SMTP 投递与写入"已发送"使用同一份字节与 Message-ID。密送只进投递信封，不写入信头。 */
 export async function composeMail(input: MailComposeInput): Promise<Buffer> {
+  const messageId = sanitizeMessageIdToken(input.messageId);
+  if (!messageId) throw Object.assign(new Error('Invalid Message-ID header'), { code: 'MAIL_INVALID_HEADER' });
+  const inReplyTo = sanitizeMessageIdToken(input.inReplyTo);
+  const references = input.references?.map(sanitizeMessageIdToken).filter((item): item is string => Boolean(item));
+  const attachments = input.attachments.map(att => ({
+    ...att,
+    contentType: sanitizeMailMimeType(att.contentType),
+  }));
   const composer = new MailComposer({
-    from: input.from, to: input.to, cc: input.cc.length ? input.cc : undefined, subject: input.subject, text: input.text, messageId: input.messageId, date: input.date,
-    inReplyTo: input.inReplyTo, references: input.references?.length ? input.references : undefined, attachments: input.attachments,
+    from: { name: stripHeaderControlChars(input.from.name), address: input.from.address },
+    to: input.to,
+    cc: input.cc.length ? input.cc : undefined,
+    subject: stripHeaderControlChars(input.subject),
+    text: input.text,
+    messageId,
+    date: input.date,
+    inReplyTo,
+    references: references?.length ? references : undefined,
+    attachments,
   });
   return new Promise((resolve, reject) => composer.compile().build((error, message) => error ? reject(error) : resolve(message)));
 }
@@ -116,7 +150,9 @@ export async function retryPreDataConnect<T>(
 }
 
 class ImapSimpleSession implements MailImapSession {
+  private _destroyed = false;
   constructor(private readonly connection: any) {}
+  get destroyed() { return this._destroyed; }
   private operation<T>(start: (finish: (error?: unknown, value?: T) => void) => void, onAbort?: () => void): Promise<T> {
     return new Promise((resolve, reject) => {
       let settled = false;
@@ -176,6 +212,7 @@ class ImapSimpleSession implements MailImapSession {
     return this.operation<number[]>(finish => this.connection.imap.search([['HEADER', 'MESSAGE-ID', messageId]], (error: unknown, ids: number[]) => error ? finish(error) : finish(undefined, [...new Set((ids || []).map(Number).filter(uid => Number.isSafeInteger(uid) && uid > 0))].sort((a, b) => a - b).slice(0, MAIL_SEARCH_MAX_UIDS))));
   }
   uidsAfter(afterUid: number): Promise<number[]> {
+    if (!Number.isSafeInteger(afterUid) || afterUid < 0) return Promise.reject(Object.assign(new Error('Invalid IMAP UID cursor'), { code: 'MAIL_INVALID_UID' }));
     return this.operation<number[]>(finish => this.connection.imap.search([['UID', `${afterUid + 1}:*`]], (error: Error | null, uids: number[]) => error ? finish(error) : finish(undefined, [...new Set((uids || []).map(Number).filter(uid => Number.isSafeInteger(uid) && uid > afterUid))].sort((a, b) => a - b).slice(0, MAIL_SEARCH_MAX_UIDS))));
   }
   /** Query sizes first; messages exceeding 64MiB become omitted placeholders (advancing lastUid without wedging), and normal messages fetch within the per-request raw-byte budget. */
@@ -227,7 +264,7 @@ class ImapSimpleSession implements MailImapSession {
     const fetched = await this.operation<MailFetched[]>(finish => {
       const rows: MailFetched[] = [], pending: Promise<void>[] = []; let received = 0, failed = false;
       const clearBuffers = () => { for (const chunks of buffers) chunks.length = 0; rows.length = 0; };
-      const stop = (error: unknown) => { if (failed) return; failed = true; cleanupAllMessages(true); clearBuffers(); this.connection.imap.destroy?.(); finish(error); };
+      const stop = (error: unknown) => { if (failed) return; failed = true; cleanupAllMessages(true); clearBuffers(); this._destroyed = true; this.connection.imap.destroy?.(); finish(error); };
       const fetch = this.connection.imap.fetch(chosen, { bodies: '', markSeen: false });
       fetch.on('message', (message: any) => {
         const chunks: Buffer[] = []; buffers.push(chunks); let uid = 0, flags: string[] = [];
@@ -247,7 +284,7 @@ class ImapSimpleSession implements MailImapSession {
             const streamBudget = chosen.length > 1 ? MAIL_FETCH_BATCH_BYTES : MAIL_FETCH_MAX_BYTES;
             if (received > streamBudget) {
               if (chosen.length === 1) {
-                failed = true; cleanupAllMessages(true); clearBuffers(); this.connection.imap.destroy?.();
+                failed = true; cleanupAllMessages(true); clearBuffers(); this._destroyed = true; this.connection.imap.destroy?.();
                 const info = sizes.get(chosen[0]);
                 finish(undefined, [{ uid: chosen[0], seen: info?.seen ?? false, starred: info?.starred ?? false, raw: Buffer.alloc(0), size: received, omitted: OVERSIZED_OMITTED, omittedReason: 'oversized' }]);
                 return;
@@ -318,7 +355,7 @@ class ImapSimpleSession implements MailImapSession {
       Promise.resolve(this.connection.append(raw, { mailbox: path, flags: [SEEN] })).then(() => finish(), error => finish(error));
     });
   }
-  async close(force = false) { try { if (force) this.connection.imap.destroy(); else this.connection.end(); } catch { /* already closed */ } }
+  async close(force = false) { try { if (force) { this._destroyed = true; this.connection.imap.destroy(); } else this.connection.end(); } catch { /* already closed */ } }
 }
 
 /** servername 显式取原主机名：连接地址被钉成 IP 时仍按原主机名做 SNI 与证书校验；原主机本身是 IP 时不发 SNI（按 IP 校验证书）。 */
@@ -361,13 +398,95 @@ function smtpSession(config: MailConnectTarget, secret: MistMailSecret, insecure
   });
 }
 
+function tlsRequiredError(): Error {
+  return Object.assign(new Error('IMAP server did not upgrade to TLS via STARTTLS; refusing plaintext login'), { code: 'MAIL_TLS_REQUIRED', source: 'tls' });
+}
+
+/** Connect non-implicit-TLS IMAP with mandatory STARTTLS upgrade: refuses LOGIN/AUTHENTICATE and ready unless socket is TLS-encrypted. */
+async function connectImapWithRequiredStartTls(options: Record<string, any>, signal?: AbortSignal): Promise<any> {
+  if (signal?.aborted) throw Object.assign(new Error('IMAP connection timed out'), { code: 'ETIMEDOUT' });
+  // Lazy load so implicit-TLS tests mocking only `imap-simple` do not require `imap` directly.
+  const imapModule: any = await import('imap');
+  const Imap = imapModule.default ?? imapModule;
+  const imap = new Imap({ ...options, tls: false, autotls: 'always' });
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const isEncrypted = () => Boolean(imap?._sock?.encrypted);
+    const cleanup = () => {
+      imap.removeListener?.('ready', onReady);
+      imap.removeListener?.('error', onError);
+      imap.removeListener?.('close', onClose);
+      imap.removeListener?.('end', onEnd);
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const clearTimers = () => {
+      if (imap._tmrConn) clearTimeout(imap._tmrConn);
+      if (imap._tmrAuth) clearTimeout(imap._tmrAuth);
+      if (imap._tmrKeepalive) clearTimeout(imap._tmrKeepalive);
+    };
+    const destroySocket = () => {
+      try { imap._sock?.destroy?.(); } catch { /* closed */ }
+      try { imap.destroy?.(); } catch { /* closed */ }
+    };
+    const failConnect = (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      imap.on?.('error', () => undefined);
+      clearTimers();
+      destroySocket();
+      reject(error);
+    };
+    const onAbort = () => failConnect(Object.assign(new Error('IMAP connection timed out'), { code: 'ETIMEDOUT' }));
+    const onError = (error: unknown) => failConnect(error);
+    const onEnd = () => failConnect(new Error('Connection ended unexpectedly'));
+    const onClose = () => failConnect(new Error('Connection closed unexpectedly'));
+    const onReady = () => {
+      if (settled) return;
+      if (!isEncrypted()) {
+        failConnect(tlsRequiredError());
+        return;
+      }
+      settled = true;
+      cleanup();
+      const connection = new (imaps as any).ImapSimple(imap);
+      (connection as any).on?.('error', () => undefined);
+      resolve(connection);
+    };
+    // Prevent node-imap from falling through to plaintext LOGIN/AUTHENTICATE when STARTTLS is absent or stripped.
+    const originalEnqueue = imap._enqueue.bind(imap);
+    imap._enqueue = (fullcmd: string, promote?: any, cb?: any) => {
+      if (/^(LOGIN|AUTHENTICATE)\b/i.test(String(fullcmd || '')) && !isEncrypted()) {
+        failConnect(tlsRequiredError());
+        return;
+      }
+      return originalEnqueue(fullcmd, promote, cb);
+    };
+    // Avoid a redundant second STARTTLS attempt if a server still advertises STARTTLS post-upgrade.
+    const originalServerSupports = imap.serverSupports.bind(imap);
+    imap.serverSupports = (cap: string) => {
+      if (isEncrypted() && String(cap).toUpperCase() === 'STARTTLS') return false;
+      return originalServerSupports(cap);
+    };
+    imap.once('ready', onReady);
+    imap.once('error', onError);
+    imap.once('close', onClose);
+    imap.once('end', onEnd);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    imap.connect();
+  });
+}
+
 export const imapSmtpTransport: MailTransport = {
   async imap(config, secret, insecureTls, signal) {
     return retryPreDataConnect(async () => {
-      const connection = await imaps.connect({ imap: {
-        user: secret.username, password: secret.password, host: config.imapHost, port: config.imapPort, tls: config.imapSecure, autotls: config.imapSecure ? 'never' : 'required',
+      const imapOptions = {
+        user: secret.username, password: secret.password, host: config.imapHost, port: config.imapPort, tls: config.imapSecure, autotls: config.imapSecure ? 'never' : 'always',
         authTimeout: 15000, connTimeout: 15000, socketTimeout: 60000, tlsOptions: mailTls(config.imapServername || config.imapHost, insecureTls),
-      } } as any);
+      };
+      const connection = config.imapSecure
+        ? await imaps.connect({ imap: imapOptions } as any)
+        : await connectImapWithRequiredStartTls(imapOptions, signal);
       // 断线等异步错误不能让进程退出；当前操作会因连接失效而得到明确错误。
       (connection as any).on?.('error', () => undefined);
       if (signal?.aborted) {
@@ -398,6 +517,7 @@ export function describeMailError(error: any, stage: 'imap' | 'smtp'): { code: s
   if(code==='MAIL_MESSAGE_TOO_LARGE')return{code,message:'邮件原件超过64MB上限，请在原邮箱处理后再同步'};
   if(code==='MAIL_MESSAGE_SIZE_UNKNOWN')return{code,message:'收信服务器未提供有效的邮件大小，将跳过异常邮件或稍后重试'};
   if(code==='MAIL_EMPTY_BODY_UNEXPECTED')return{code,message:'收信服务器返回空邮件正文，将稍后重试'};
+  if(code==='MAIL_TLS_REQUIRED')return{code,message:`${label}不支持加密连接（STARTTLS），已拒绝明文登录`};
   if (code === 'EAUTH' || /AUTHENTICATIONFAILED|authentication/i.test(text) || /auth/i.test(detail) && /fail|invalid/i.test(detail)) return { code: 'MAIL_AUTH_FAILED', message: `${label}拒绝登录：用户名或密码不正确` };
   if (/SELF_SIGNED|CERT|UNABLE_TO_VERIFY|DEPTH_ZERO/i.test(code + ' ' + detail)) return { code: 'MAIL_TLS_UNTRUSTED', message: `${label}证书不受信任，连接已中止` };
   if (code === 'ETIMEDOUT' || /timeout/i.test(text + ' ' + detail)) return { code: 'MAIL_TIMEOUT', message: `${label}连接超时` };

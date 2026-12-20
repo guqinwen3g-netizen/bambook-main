@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import { promises as fs } from 'node:fs';
@@ -8,8 +9,32 @@ import { createMistServer } from '../server';
 import type { EmailTransport } from '../../shared/mistEmail';
 
 const imapConnect = vi.hoisted(() => vi.fn());
+const imapCtorOptions = vi.hoisted(() => [] as any[]);
 const smtpOptions = vi.hoisted(() => [] as any[]);
-vi.mock('imap-simple', () => ({ default: { connect: imapConnect } }));
+vi.mock('imap', () => {
+  const { EventEmitter: EE } = require('node:events');
+  return {
+    default: class MockImap extends EE {
+      _sock = { encrypted: true, destroy: vi.fn() };
+      constructor(options: any) { super(); imapCtorOptions.push(options); }
+      _enqueue() { /* noop */ }
+      serverSupports() { return false; }
+      connect() { queueMicrotask(() => this.emit('ready')); }
+      destroy() { /* noop */ }
+    },
+  };
+});
+vi.mock('imap-simple', () => ({
+  default: {
+    connect: imapConnect,
+    ImapSimple: class MockImapSimple {
+      constructor(public imap: any) {}
+      on() { return this; }
+      getBoxes() { return Promise.resolve({ INBOX: { attribs: [] } }); }
+      end() { /* noop */ }
+    },
+  },
+}));
 vi.mock('nodemailer/lib/smtp-connection', () => ({ default: class {
   constructor(options: any) { smtpOptions.push(options); }
   on() { return this; } once() { return this; }
@@ -31,7 +56,7 @@ beforeEach(async () => {
   directory = await fs.mkdtemp(path.join(os.tmpdir(), 'mist-mail-pin-'));
   vi.stubEnv('MIST_LOCAL_WORKSPACE', '1'); vi.stubEnv('NODE_ENV', 'test'); vi.stubEnv('MIST_MAIL_ALLOWED_HOSTS', ''); vi.stubEnv('MIST_MAIL_ALLOW_PUBLIC_HOSTS', ''); vi.stubEnv('MIST_MAIL_INSECURE_TLS_HOSTS', ''); vi.stubEnv('MIST_MAIL_ALLOWED_RECIPIENT_DOMAINS', '');
   vi.stubEnv('MIST_MAIL_CREDENTIAL_KEY', 'test-only-mail-public-host-key-32-characters');
-  imapConnect.mockReset(); smtpOptions.length = 0;
+  imapConnect.mockReset(); imapCtorOptions.length = 0; smtpOptions.length = 0;
 });
 afterEach(async () => { vi.unstubAllEnvs(); await fs.rm(directory, { recursive: true, force: true }); });
 
@@ -203,7 +228,7 @@ describe('白名单与显式公网接入策略', () => {
     const t = await setup(resolve, imapSmtpTransport, 'imap.public.test', { imapPort: 143, imapSecure: false, smtpHost: 'smtp.public.test' });
     const bound = await t.owner.put(W + t.ws.id + '/email/accounts/' + t.id + '/credential').send({ password: SECRET }).expect(200);
     expect(resolve.mock.calls.map(([host]) => host)).toEqual(['imap.public.test', 'smtp.public.test']);
-    expect(imapConnect.mock.calls[0][0].imap).toMatchObject({ host: '93.184.216.34', tls: false, autotls: 'required', tlsOptions: { servername: 'imap.public.test', rejectUnauthorized: true, minVersion: 'TLSv1.2' } });
+    expect(imapCtorOptions[0]).toMatchObject({ host: '93.184.216.34', tls: false, autotls: 'always', tlsOptions: { servername: 'imap.public.test', rejectUnauthorized: true, minVersion: 'TLSv1.2' } });
     expect(smtpOptions[0]).toMatchObject({ host: '2001:4860:4860::25', secure: false, requireTLS: true, servername: 'smtp.public.test', tls: { servername: 'smtp.public.test', rejectUnauthorized: true, minVersion: 'TLSv1.2' } });
     const stored = await fs.readFile(path.join(directory, 'mail-credentials', t.ws.id, t.id + '.json'), 'utf8');
     expect(JSON.parse(stored)).toMatchObject({ v: 2, aad: true, iv: expect.any(String), tag: expect.any(String), data: expect.any(String) });
