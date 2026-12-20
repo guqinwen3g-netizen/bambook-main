@@ -24,7 +24,8 @@ function loadPlaywright() {
   const candidates = [
     process.env.PLAYWRIGHT_MODULE,
     'playwright',
-    '/Users/qinwengu/SYLWAY/node_modules/playwright',
+    path.join(fileURLToPath(new URL('..', import.meta.url)), 'node_modules', 'playwright'),
+    path.join(process.cwd(), 'node_modules', 'playwright'),
   ].filter(Boolean);
   for (const mod of candidates) {
     try {

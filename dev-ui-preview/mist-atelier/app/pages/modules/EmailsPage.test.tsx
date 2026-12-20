@@ -335,9 +335,9 @@ it('auto-detects Gmail and supports one-click Alibaba Mail setup without exposin
   await click(button('邮箱账号')!);
   await click(button('接入邮箱')!);
   expect(document.body.querySelector('[aria-label="IMAP 服务器"]')).toBeNull();
-  type('邮箱地址','guqinwen3g@gmail.com');type('密码或授权码','abcd efgh ijkl mnop');
+  type('邮箱地址','demo.sender@gmail.com');type('密码或授权码','abcd efgh ijkl mnop');
   await click(button('保存并验证登录')!);
-  expect(store.run.mock.calls[0][0]).toMatchObject({type:'email.account.save',payload:{input:{address:'guqinwen3g@gmail.com',displayName:'guqinwen3g',transport:{imapHost:'imap.gmail.com',imapPort:993,imapSecure:true,smtpHost:'smtp.gmail.com',smtpPort:465,smtpSecure:true,username:'guqinwen3g@gmail.com'}}}});
+  expect(store.run.mock.calls[0][0]).toMatchObject({type:'email.account.save',payload:{input:{address:'demo.sender@gmail.com',displayName:'demo.sender',transport:{imapHost:'imap.gmail.com',imapPort:993,imapSecure:true,smtpHost:'smtp.gmail.com',smtpPort:465,smtpSecure:true,username:'demo.sender@gmail.com'}}}});
   expect(store.mail).toHaveBeenCalledWith({kind:'bind',accountId:'acc-preset',password:'abcd efgh ijkl mnop'});
 });
 

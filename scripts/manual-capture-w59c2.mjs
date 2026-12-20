@@ -23,7 +23,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(
   fs.existsSync(path.join(ROOT, 'node_modules/playwright/package.json'))
     ? path.join(ROOT, 'package.json')
-    : '/Users/qinwengu/SYLWAY/package.json',
+    : path.join(process.cwd(), 'package.json'),
 );
 const { chromium } = require('playwright');
 
@@ -872,7 +872,7 @@ async function runPart1c(browser, ctxArg) {
  * 仅服务本机回环、零触碰任何现有库，运行完毕在 finally 彻底停服并删除临时目录。
  */
 async function withIsolatedOrgStack(fn) {
-  const SYLWAY_ROOT = fs.existsSync(path.join(ROOT, 'node_modules/vite/package.json')) ? ROOT : '/Users/qinwengu/SYLWAY';
+  const SYLWAY_ROOT = fs.existsSync(path.join(ROOT, 'node_modules/vite/package.json')) ? ROOT : process.cwd();
   const SERVER_ROOT = path.join(SYLWAY_ROOT, 'server');
   const PG_BIN = '/opt/homebrew/bin';
   const PG_PORT = 55439;

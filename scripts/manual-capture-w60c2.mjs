@@ -23,7 +23,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(
   fs.existsSync(path.join(ROOT, 'node_modules/playwright/package.json'))
     ? path.join(ROOT, 'package.json')
-    : '/Users/qinwengu/SYLWAY/package.json',
+    : path.join(process.cwd(), 'package.json'),
 );
 const { chromium } = require('playwright');
 

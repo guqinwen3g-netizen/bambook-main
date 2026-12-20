@@ -30,10 +30,10 @@ describe('resolveError', () => {
   });
 
   it('未预期异常：Prisma 原文一个字都不许进响应', () => {
-    const raw = 'PrismaClientKnownRequestError: Invalid `prisma.riskAlert.findMany()` invocation in /Users/panda1/bambook-main-api/server/src/risk/riskService.ts:244: Unknown argument `deletedAts`';
+    const raw = 'PrismaClientKnownRequestError: Invalid `prisma.riskAlert.findMany()` invocation in /app/server/src/risk/riskService.ts:244: Unknown argument `deletedAts`';
     const r = resolveError(new Error(raw), 'ALERT_LIST_FAILED');
     expect(JSON.stringify(r)).not.toContain('Prisma');
-    expect(JSON.stringify(r)).not.toContain('bambook-main-api');
+    expect(JSON.stringify(r)).not.toContain('/app/server/src');
     expect(JSON.stringify(r)).not.toContain('deletedAts');
     expect(r.status).toBe(500);
     expect(r.code).toBe('ALERT_LIST_FAILED');

@@ -115,7 +115,7 @@ describe('★ routeError 真源语义', () => {
   });
 
   it('★ 未预期异常 → 通用文案，绝不回显原始信息', () => {
-    const e = new Error('PrismaClientKnownRequestError: Invalid `prisma.order.findMany()` invocation in /Users/panda1/bambook-main-api/src/orders/route.ts:42');
+    const e = new Error('PrismaClientKnownRequestError: Invalid `prisma.order.findMany()` invocation in /app/server/src/orders/route.ts:42');
     const r = safeRouteError(e, { fallbackCode: 'ENTITY_SEARCH_FAILED' });
     expect(r.status).toBe(500);
     expect(r.code).toBe('ENTITY_SEARCH_FAILED');
@@ -123,7 +123,8 @@ describe('★ routeError 真源语义', () => {
     expect(r.passthrough).toBe(false);
     // 原始信息一个字都不能出现在响应里
     expect(r.message).not.toContain('Prisma');
-    expect(r.message).not.toContain('bambook-main-api');
+    expect(r.message).not.toContain('/app/server/src');
+    expect(JSON.stringify(r)).not.toContain('/app/server/src');
     expect(JSON.stringify(r)).not.toContain('prisma.');
   });
 
