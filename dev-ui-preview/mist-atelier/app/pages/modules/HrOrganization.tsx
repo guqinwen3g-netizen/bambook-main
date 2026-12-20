@@ -319,7 +319,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
   };
   const decide = async () => {
     if (!confirm) return;
-    // 待后端配合：retireDepartment（server/src/hr/organizationService.ts:116-187）与 dissolveTeam（server/src/teams/teamShareService.ts:438-484）
+    // 待后端配合：retireOrganizationDepartment（server/src/hr/organizationService.ts:116-187）与 dissolveTeam（server/src/teams/teamShareService.ts:438-484）
     // 暂不接受 expectedUpdatedAt 等乐观锁版本字段，当前仅依赖服务端 status/deletedAt 原子条件防并发重复执行。
     const ok = confirm.kind === 'retire' ? await run(() => organizationApi.retireDepartment(confirm.department.id, confirm.target || undefined), '部门已裁撤')
       : confirm.kind === 'dissolve' ? await run(() => organizationApi.dissolveTeam(confirm.team.id), '小组已解散，成员保留在原部门')
