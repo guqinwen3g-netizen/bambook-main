@@ -169,21 +169,46 @@ export function FinancePayables() {
   const reasonUnsaved = useUnsavedGuard({ dirty: !!reasonDraft && reasonDraft.reason.trim() !== '' });
   const [working, setWorking] = React.useState(false), [operationFailure, setFailure] = React.useState(''), [recovering,setRecovering]=React.useState(false);
   const busy = working || loading || saving || !!pending;
-  const actionKey=`${session.sessionKey??session.user?.id??''}:${workspace?.id??''}:${route.id??''}`,actionScope=React.useRef(actionKey),mounted=React.useRef(true);actionScope.current=actionKey;
+  const actionKey=`${session.sessionKey??session.user?.id??''}:${workspace?.id??''}:${route.id??''}`,actionScope=React.useRef(actionKey),scopeEpochRef=React.useRef(0),execLockRef=React.useRef(false),mounted=React.useRef(true);
+  const dialogRevisions = React.useRef<Record<string, number | undefined>>({});
   const propRevision = validRevision(workspace?.revision);
   const lastPropRevisionRef = React.useRef<{ scope: string; rev: number | undefined }>({ scope: actionKey, rev: propRevision });
   const liveRevisionRef = React.useRef<number | undefined>(propRevision);
-  if (lastPropRevisionRef.current.scope !== actionKey || lastPropRevisionRef.current.rev !== propRevision) {
+  if (actionScope.current !== actionKey) {
+    actionScope.current = actionKey;
+    scopeEpochRef.current += 1;
+    execLockRef.current = false;
+    dialogRevisions.current = {};
+  }
+  if (lastPropRevisionRef.current.scope !== actionKey) {
     lastPropRevisionRef.current = { scope: actionKey, rev: propRevision };
     liveRevisionRef.current = propRevision;
+  } else if (lastPropRevisionRef.current.rev !== propRevision) {
+    lastPropRevisionRef.current = { scope: actionKey, rev: propRevision };
+    if (propRevision === undefined) {
+      liveRevisionRef.current = undefined;
+    } else if (liveRevisionRef.current === undefined || propRevision > liveRevisionRef.current) {
+      liveRevisionRef.current = propRevision;
+    }
   }
-  const dialogRevisions = React.useRef<Record<string, number | undefined>>({});
   const captureRevision = (key: string) => { dialogRevisions.current[key] = liveRevisionRef.current; };
   const clearRevision = (key: string) => { delete dialogRevisions.current[key]; };
-  const unresolved=React.useRef<{scope:string;requestId:string;workspaceId:string;actorId:string;revisionKey?:string;expectedRevision?:number;done:(result:Record<string,unknown>)=>void}|null>(null);
+  const advanceRevision = (receiptRev: number | undefined, revisionKey?: string) => {
+    if (receiptRev === undefined) return;
+    if (liveRevisionRef.current === undefined || receiptRev > liveRevisionRef.current) {
+      liveRevisionRef.current = receiptRev;
+    }
+    if (revisionKey && Object.prototype.hasOwnProperty.call(dialogRevisions.current, revisionKey)) {
+      const currentDialogRev = dialogRevisions.current[revisionKey];
+      if (currentDialogRev === undefined || receiptRev > currentDialogRev) {
+        dialogRevisions.current[revisionKey] = receiptRev;
+      }
+    }
+  };
+  const unresolved=React.useRef<{epoch:number;scope:string;requestId:string;workspaceId:string;actorId:string;revisionKey?:string;expectedRevision?:number;done:(result:Record<string,unknown>)=>void}|null>(null);
   const billFailureRef=React.useRef<HTMLDivElement>(null);
   React.useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
-  React.useEffect(()=>{dialogRevisions.current={};setWorking(false);setRecovering(false);setFailure('');setQuery('');setBillDraft(null);setBillInitialSnapshot(null);setPayDraft(null);setPayInitialSnapshot(null);setReasonDraft(null);setPlanDraft(null);setPreDraft(null);setPreInitialSnapshot(null);setSettleOpen(false);setResubmitSettlement(null);setConfirmId('');setUnlinkPlanId('');setLinkId('');setDeductId('');setMoveDraft(null);setAdvanceId('');setBackfillId('');setPlanLinkId('');setInvoiceTypeId('');setDisposalDraft(null);},[actionKey]);
+  React.useEffect(()=>{dialogRevisions.current={};execLockRef.current=false;setWorking(false);setRecovering(false);setFailure('');setQuery('');setBillDraft(null);setBillInitialSnapshot(null);setPayDraft(null);setPayInitialSnapshot(null);setReasonDraft(null);setPlanDraft(null);setPreDraft(null);setPreInitialSnapshot(null);setSettleOpen(false);setResubmitSettlement(null);setConfirmId('');setUnlinkPlanId('');setLinkId('');setDeductId('');setMoveDraft(null);setAdvanceId('');setBackfillId('');setPlanLinkId('');setInvoiceTypeId('');setDisposalDraft(null);},[actionKey]);
   const settlementPurchaseId = state?.fulfillment?.purchases?.find(purchase => purchase.id === route.id)?.id;
   React.useEffect(() => {
     if (!settlementPurchaseId) return;
@@ -346,8 +371,9 @@ export function FinancePayables() {
 
   const execute = async (command: PayablesCommand, done: (result: Record<string, unknown>) => void, signature?: { svg: string }, onError?: () => void, revisionKey?: string) => {
     if (payablesCommandPermissions(command).some(permission => !session.hasPermission(permission as any))) { onError?.(); setFailure('没有办理此项财务动作的权限。'); return; }
-    if (busy) { onError?.(); return; } setWorking(true); setFailure('');
-    const scope=actionScope.current,available=()=>mounted.current&&actionScope.current===scope;
+    if (busy || execLockRef.current) { onError?.(); return; }
+    execLockRef.current = true; setWorking(true); setFailure('');
+    const scope=actionScope.current,capturedEpoch=scopeEpochRef.current,available=()=>mounted.current&&scopeEpochRef.current===capturedEpoch;
     const expectedRevision = revisionKey && Object.prototype.hasOwnProperty.call(dialogRevisions.current, revisionKey)
       ? dialogRevisions.current[revisionKey]
       : liveRevisionRef.current;
@@ -360,21 +386,23 @@ export function FinancePayables() {
       if (available()) {
         const receiptRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
         if (expectedRevision !== undefined && receiptRev !== undefined) {
-          liveRevisionRef.current = receiptRev;
-          if (revisionKey) dialogRevisions.current[revisionKey] = receiptRev;
+          advanceRevision(receiptRev, revisionKey);
         }
         done(receipt.result as Record<string, unknown>);
       }
     } catch (problem) { if(available()){
       onError?.();
       const intent=(problem as {mistPendingCommand?:{requestId:string;workspaceId:string;actorId:string}})?.mistPendingCommand;
-      if(intent)unresolved.current={...intent,scope,revisionKey,expectedRevision,done};
+      if(intent)unresolved.current={...intent,epoch:capturedEpoch,scope,revisionKey,expectedRevision,done};
       const message=intent?'':problem instanceof Error ? problem.message : '操作失败，请重试';
       setFailure(message);
       // This page presents confirmed failures locally or through usePageFailure.
       // An uncertain command must keep its original workspace recovery notice.
       if(!intent)dismissError?.(message);
-    } } finally { if(available())setWorking(false); }
+    } } finally {
+      if (scopeEpochRef.current === capturedEpoch) execLockRef.current = false;
+      if (available()) setWorking(false);
+    }
   };
   const pendingPayable=pending?.kind==='command'&&!!pending.command?.type.startsWith('payable.');
   const failure=pendingPayable?'':operationFailure;
@@ -383,19 +411,18 @@ export function FinancePayables() {
   // Failures inside an open dialog stay there; otherwise they go to the shell card.
   usePageFailure('操作没有完成', failure && !actionDialogOpen ? failure : '');
   const recoverPayable=async()=>{
-    if(!pendingPayable||saving||working)return;
-    const scope=actionScope.current,intent=pending,original=unresolved.current;
-    const available=()=>mounted.current&&actionScope.current===scope;
-    setWorking(true);setRecovering(true);setFailure('');
+    if(!pendingPayable||saving||working||execLockRef.current)return;
+    const scope=actionScope.current,capturedEpoch=scopeEpochRef.current,intent=pending,original=unresolved.current;
+    const available=()=>mounted.current&&scopeEpochRef.current===capturedEpoch;
+    execLockRef.current=true;setWorking(true);setRecovering(true);setFailure('');
     try{
       const receipt=await recover();
       if(!available())return;
       if(!receipt||receipt.requestId!==intent.requestId)return;
-      if(original?.scope===scope&&original.requestId===intent.requestId&&original.workspaceId===intent.workspaceId&&original.actorId===session.user?.id){
+      if(original?.epoch===capturedEpoch&&original?.scope===scope&&original.requestId===intent.requestId&&original.workspaceId===intent.workspaceId&&original.actorId===session.user?.id){
         const receiptRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
         if (original.expectedRevision !== undefined && receiptRev !== undefined) {
-          liveRevisionRef.current = receiptRev;
-          if (original.revisionKey) dialogRevisions.current[original.revisionKey] = receiptRev;
+          advanceRevision(receiptRev, original.revisionKey);
         }
         unresolved.current=null;original.done(receipt.result as Record<string,unknown>);
       }
@@ -403,7 +430,10 @@ export function FinancePayables() {
       // identifies its exact source. Only this known create result has a route.
       else if(intent.command?.type==='payable.settlement.submit'&&intent.command.payload.purchaseId===route.id&&intent.workspaceId===workspace?.id&&intent.actorId===session.user?.id){clearRevision('settle');setSettleOpen(false);setView('settlements');open(String(receipt.result.id));}
     }catch(problem){if(available())setFailure(problem instanceof Error?problem.message:'原操作仍待核对');}
-    finally{if(available()){setWorking(false);setRecovering(false);}}
+    finally{
+      if(scopeEpochRef.current===capturedEpoch)execLockRef.current=false;
+      if(available()){setWorking(false);setRecovering(false);}
+    }
   };
 
   /** 勾选合同时的默认关联：有可开票结算就关联第一笔，金额取结算未开票额。 */

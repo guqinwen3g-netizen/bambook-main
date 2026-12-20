@@ -2375,4 +2375,231 @@ it('W139 Pack E: guards unsaved edits in SettlementSubmitDialog, SettlementConfi
     { expectedRevision: 0 },
   );
   expect(onClose).toHaveBeenCalledTimes(1);
+
+  // SupplierInvoiceTypeDialog failure retains dialog & old expectedRevision, sync lock blocks double-submit and close while in-flight
+  onClose.mockClear();
+  store.value.run.mockClear();
+  let rejectInflight!: (err: Error) => void;
+  store.value.run.mockImplementationOnce(() => new Promise((_res, rej) => { rejectInflight = rej; }));
+  store.value.workspace = { id: 'space-type-3', revision: 3 };
+  await act(async () => root.render(<MistRoot><ToastProvider><SupplierInvoiceTypeDialog bill={fakeBill as any} onClose={onClose} /></ToastProvider></MistRoot>));
+  const typeDlg3 = dialog('核对票种');
+  act(() => {
+    const sel = getByLabelText(typeDlg3, '发票类型') as HTMLSelectElement;
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(sel, 'vat-general');
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+    const area = getByLabelText(typeDlg3, '核对依据') as HTMLTextAreaElement;
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(area, '冲突测试');
+    area.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  store.value.workspace = { id: 'space-type-3', revision: 7 };
+  await act(async () => root.render(<MistRoot><ToastProvider><SupplierInvoiceTypeDialog bill={fakeBill as any} onClose={onClose} /></ToastProvider></MistRoot>));
+  const saveBtn3 = getByRole(typeDlg3, 'button', { name: '保存' }) as HTMLButtonElement;
+  await act(async () => { saveBtn3.click(); saveBtn3.click(); });
+  expect(store.value.run).toHaveBeenCalledTimes(1);
+  // Closing while in-flight must be blocked
+  await act(async () => (getByRole(typeDlg3, 'button', { name: '取消' }) as HTMLButtonElement).click());
+  expect(onClose).not.toHaveBeenCalled();
+  await act(async () => rejectInflight(new Error('票种版本冲突')));
+  expect(typeDlg3.textContent).toContain('票种版本冲突');
+  // Retry still sends original open-time revision 3
+  store.value.run.mockResolvedValueOnce({ revision: 10, result: {} });
+  await click('保存', typeDlg3);
+  expect(store.value.run).toHaveBeenLastCalledWith(
+    { type: 'payable.bill.classify', payload: { id: 'bl-guard', invoiceType: 'vat-general', reason: '冲突测试', fileIds: [] } },
+    { expectedRevision: 3 },
+  );
+  expect(onClose).toHaveBeenCalledTimes(1);
+
+  // SupplierInvoiceTypeDialog legacy mock without revision calls run with 1 argument
+  onClose.mockClear();
+  store.value.run.mockClear();
+  store.value.run.mockResolvedValueOnce({ result: {} });
+  store.value.workspace = { id: 'space-type-legacy' };
+  await act(async () => root.render(<MistRoot><ToastProvider><SupplierInvoiceTypeDialog bill={fakeBill as any} onClose={onClose} /></ToastProvider></MistRoot>));
+  const typeDlgLegacy = dialog('核对票种');
+  act(() => {
+    const sel = getByLabelText(typeDlgLegacy, '发票类型') as HTMLSelectElement;
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(sel, 'vat-general');
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+    const area = getByLabelText(typeDlgLegacy, '核对依据') as HTMLTextAreaElement;
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(area, '旧mock');
+    area.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await click('保存', typeDlgLegacy);
+  expect(store.value.run).toHaveBeenCalledTimes(1);
+  expect(store.value.run.mock.calls[0]).toHaveLength(1);
+  expect(onClose).toHaveBeenCalledTimes(1);
+});
+
+it('W139 Pack E R2: monotonic revision guard, cancel/scope reset (A->B->A), legacy 1-arg run, and SettlementConfirmDialog signature/decision dirty toggle', async () => {
+  const disposals = [
+    { returnId: 'ret-m1', purchaseId: po.id, purchaseCode: po.code, supplier: po.supplier, quantity: 1, unit: '米', currency: 'CNY', referenceAmount: 10, decision: 'scrap', disposalEvidence: 'e1', report: 'Q1', settlementConfirmed: true, noRecovery: { actor: '主管', evidence: '不追偿' } },
+    { returnId: 'ret-m2', purchaseId: po.id, purchaseCode: po.code, supplier: po.supplier, quantity: 2, unit: '米', currency: 'CNY', referenceAmount: 20, decision: 'scrap', disposalEvidence: 'e2', report: 'Q2', settlementConfirmed: true, noRecovery: { actor: '主管', evidence: '不追偿' } },
+  ];
+  // 1) Cancel clears old captured revision; next open reads fresh revision
+  store.value.workspace = { id: 'space-mono', revision: 10, supportsSignedSettlementAllowance: true, financialDisposals: disposals };
+  route = { view: 'payment-vouchers', section: 'payables' };
+  render();
+  await act(async () => getAllByRole(host, 'button', { name: '核对' })[0].click());
+  await click('取消', dialog('核对退料财务处理'));
+  store.value.workspace = { ...store.value.workspace, revision: 15 };
+  render();
+  await act(async () => getAllByRole(host, 'button', { name: '核对' })[0].click());
+  text('核对依据', '新版依据');
+  store.value.run.mockResolvedValueOnce({ requestId: 'm1', revision: 16, result: { id: 'rv-m1' } });
+  await click('确认', dialog('核对退料财务处理'));
+  expect(store.value.run).toHaveBeenLastCalledWith(
+    { type: 'payable.disposal.review', payload: { returnId: 'ret-m1', evidence: '新版依据' } },
+    { expectedRevision: 15 },
+  );
+
+  // 2) Lagging propRevision (15 -> 10 while liveRevision is already 16) must NOT regress liveRevisionRef
+  store.value.workspace = { ...store.value.workspace, revision: 10 };
+  render();
+  await act(async () => getAllByRole(host, 'button', { name: '核对' })[0].click());
+  text('核对依据', '推进至20');
+  store.value.run.mockResolvedValueOnce({ requestId: 'm2', revision: 20, result: { id: 'rv-m2' } });
+  await click('确认', dialog('核对退料财务处理'));
+  expect(store.value.run).toHaveBeenLastCalledWith(
+    { type: 'payable.disposal.review', payload: { returnId: 'ret-m1', evidence: '推进至20' } },
+    { expectedRevision: 16 },
+  );
+  // Prop ticks belatedly from 10 -> 11 (still behind liveRevision 20)
+  store.value.workspace = { ...store.value.workspace, revision: 11 };
+  render();
+  await act(async () => getAllByRole(host, 'button', { name: '核对' })[1].click());
+  text('核对依据', '不能倒退到11');
+  // Also return a stale receipt revision 18 (< 20) to verify receipt monotonicity
+  store.value.run.mockResolvedValueOnce({ requestId: 'm3', revision: 18, result: { id: 'rv-m3' } });
+  await click('确认', dialog('核对退料财务处理'));
+  expect(store.value.run).toHaveBeenLastCalledWith(
+    { type: 'payable.disposal.review', payload: { returnId: 'ret-m2', evidence: '不能倒退到11' } },
+    { expectedRevision: 20 },
+  );
+  // Next open still uses 20 (NOT regressed to 18 or 11)
+  await act(async () => getAllByRole(host, 'button', { name: '核对' })[1].click());
+  text('核对依据', '确认仍为20');
+  store.value.run.mockResolvedValueOnce({ requestId: 'm4', revision: 21, result: { id: 'rv-m4' } });
+  await click('确认', dialog('核对退料财务处理'));
+  expect(store.value.run).toHaveBeenLastCalledWith(
+    { type: 'payable.disposal.review', payload: { returnId: 'ret-m2', evidence: '确认仍为20' } },
+    { expectedRevision: 20 },
+  );
+
+  // 3) Stale recoverPayable receipt (11 < live 25) must NOT regress liveRevisionRef
+  store.value.run.mockClear();
+  store.value.workspace = { ...store.value.workspace, revision: 25 };
+  store.value.pending = null;
+  render();
+  const pendingIntent = { requestId: 'rec-stale', workspaceId: 'space-mono', actorId: 'finance' };
+  store.value.run.mockRejectedValueOnce(Object.assign(new Error('network lost'), { mistPendingCommand: pendingIntent }));
+  await act(async () => getAllByRole(host, 'button', { name: '核对' })[0].click());
+  text('核对依据', '待恢复');
+  await click('确认', dialog('核对退料财务处理'));
+  store.value.pending = { ...pendingIntent, expectedRevision: 25, kind: 'command', command: { type: 'payable.disposal.review', payload: { returnId: 'ret-m1', evidence: '待恢复' } } };
+  store.value.recover = vi.fn().mockResolvedValueOnce({ requestId: 'rec-stale', revision: 11, result: { id: 'rv-rec' } });
+  render();
+  await click('核对原操作结果', dialog('核对退料财务处理'));
+  store.value.pending = null;
+  render();
+  await act(async () => getAllByRole(host, 'button', { name: '核对' })[1].click());
+  text('核对依据', '恢复后不倒退');
+  store.value.run.mockResolvedValueOnce({ requestId: 'post-rec', revision: 26, result: { id: 'rv-post-rec' } });
+  await click('确认', dialog('核对退料财务处理'));
+  expect(store.value.run).toHaveBeenLastCalledWith(
+    { type: 'payable.disposal.review', payload: { returnId: 'ret-m2', evidence: '恢复后不倒退' } },
+    { expectedRevision: 25 },
+  );
+
+  // 4) A -> B -> A race: late promise from first A must NOT overwrite revision in second A
+  let resolveOldA!: (val: any) => void;
+  store.value.workspace = { id: 'space-A', revision: 30, supportsSignedSettlementAllowance: true, financialDisposals: disposals };
+  render();
+  await act(async () => getAllByRole(host, 'button', { name: '核对' })[0].click());
+  text('核对依据', 'old-A');
+  store.value.run.mockImplementationOnce(() => new Promise(res => { resolveOldA = res; }));
+  await click('确认', dialog('核对退料财务处理'));
+  // Switch A -> B -> A
+  store.value.workspace = { id: 'space-B', revision: 1, supportsSignedSettlementAllowance: true, financialDisposals: disposals };
+  render();
+  store.value.workspace = { id: 'space-A', revision: 40, supportsSignedSettlementAllowance: true, financialDisposals: disposals };
+  render();
+  // Resolve stale first-A promise with bogus revision 99
+  await act(async () => resolveOldA({ requestId: 'old-a', revision: 99, result: { id: 'rv-old-a' } }));
+  await act(async () => getAllByRole(host, 'button', { name: '核对' })[0].click());
+  text('核对依据', 'new-A');
+  store.value.run.mockResolvedValueOnce({ requestId: 'new-a', revision: 41, result: { id: 'rv-new-a' } });
+  await click('确认', dialog('核对退料财务处理'));
+  expect(store.value.run).toHaveBeenLastCalledWith(
+    { type: 'payable.disposal.review', payload: { returnId: 'ret-m1', evidence: 'new-A' } },
+    { expectedRevision: 40 },
+  );
+
+  // 5) Legacy mock without revision sends 1 arg
+  store.value.run.mockClear();
+  store.value.workspace = { id: 'space-legacy-2', supportsSignedSettlementAllowance: true, financialDisposals: disposals };
+  render();
+  await act(async () => getAllByRole(host, 'button', { name: '核对' })[0].click());
+  text('核对依据', '无版本mock');
+  store.value.run.mockResolvedValueOnce({ requestId: 'leg', result: { id: 'rv-leg' } });
+  await click('确认', dialog('核对退料财务处理'));
+  expect(store.value.run).toHaveBeenCalledTimes(1);
+  expect(store.value.run.mock.calls[0]).toHaveLength(1);
+
+  // 6) SettlementConfirmDialog: signature draw/clear dirty toggle, decision reset to '' deletes key, fail keeps guard, success releases guard
+  const stWithDispute = {
+    id: 'st-sig', code: 'ST-SIG', purchaseId: po.id, purchaseCode: po.code, supplierId: po.supplierId, supplier: po.supplier,
+    currency: po.currency, unit: po.unit, price: po.price, receiptIds: [], quantity: 10, rejected: 0, amount: 500, net: 500, suggested: 0, available: 0,
+    invoiced: 0, uninvoiced: 500, final: false, disputes: [{ id: 'disp-1', description: '色差争议', amount: 50 }], note: '', fileIds: [],
+    state: 'pending' as const, submitterId: 'other', submittedBy: '业务员', submittedAt: ctx.now,
+  };
+  const onClose = vi.fn();
+  const onDone = vi.fn();
+  const exec = vi.fn();
+  await act(async () => root.render(<MistRoot><ToastProvider><SettlementConfirmDialog settlement={stWithDispute as any} busy={false} canConfirm failure="" onClose={onClose} execute={exec} onDone={onDone} /></ToastProvider></MistRoot>));
+  const cd = dialog('确认结算');
+  // Toggle decision to 'declined' (dirty) then back to '' (clean -> closes immediately without prompt!)
+  select('色差争议 决定', 'declined');
+  select('色差争议 决定', '');
+  await click('取消', cd);
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+  expect(onClose).toHaveBeenCalledTimes(1);
+
+  // Draw signature -> dirty -> cancel prompts -> clear signature -> clean -> cancel skips prompt
+  onClose.mockClear();
+  await signPads(cd);
+  await click('取消', cd);
+  expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+  await click('继续编辑', getByRole(document.body, 'dialog', { name: '离开此页面？' }));
+  const origMatchMedia = window.matchMedia;
+  window.matchMedia = vi.fn().mockImplementation(q => ({ matches: q.includes('reduced-motion'), media: q, onchange: null, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn() }));
+  try {
+    await click('重签', cd);
+  } finally {
+    window.matchMedia = origMatchMedia;
+  }
+  await click('取消', cd);
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+  expect(onClose).toHaveBeenCalledTimes(1);
+
+  // Submit failure keeps guard dirty; submit success releases guard cleanly
+  onClose.mockClear();
+  select('色差争议 决定', 'declined');
+  input('色差争议 不采纳理由', '核对无误');
+  await signPads(cd);
+  await click('确认结算', cd);
+  expect(exec).toHaveBeenCalledTimes(1);
+  // Simulate failure (done callback NOT called) -> guard stays active
+  await click('取消', cd);
+  expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+  await click('继续编辑', getByRole(document.body, 'dialog', { name: '离开此页面？' }));
+  // Invoke done callback (simulate success) -> unsaved.release() + onDone()
+  const doneCb = exec.mock.calls[0][1];
+  await act(async () => doneCb({}));
+  expect(onDone).toHaveBeenCalledTimes(1);
+  // Guard must be released after success
+  await click('取消', cd);
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+  expect(onClose).toHaveBeenCalledTimes(1);
 });

@@ -632,7 +632,38 @@ describe('ClaimsPage credit apply & refund alignment', () => {
     await act(async () => publish());
     expect(queryByRole(document.body, 'dialog')).toBeNull();
 
-    // 3) Legacy mock without revision omits expectedRevision
+    // 3) BLOCKER #1: platform.claim.close captures open-time revision in ClaimsPage openDialog (not ModuleWorkbench confirmTitle), keeps it on failure, and closes on workspace switch
+    const closeTarget = bridge.current.state.platform.claims.find((c: any) => c.id === claimId)!;
+    closeTarget.state = 'Processing';
+    bridge.current.run.mockClear();
+    bridge.current.run.mockRejectedValueOnce(new Error('结案版本冲突'));
+    bridge.current.workspace = { id: 'ws-claims', revision: 50 };
+    await act(async () => publish());
+    await click('关闭已结清案件', host);
+    const closeDlg = getByRole(document.body, 'dialog', { name: `关闭案件 ${closeTarget.code}` });
+    bridge.current.workspace = { id: 'ws-claims', revision: 55 };
+    await act(async () => publish());
+    await click('关闭已结清案件', closeDlg);
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'platform.claim.close', payload: { id: claimId } },
+      { expectedRevision: 50 },
+    );
+    expect(closeDlg.textContent).toContain('结案版本冲突');
+    // Retry still sends open-time revision 50
+    bridge.current.run.mockResolvedValueOnce({ requestId: 'close-ok', revision: 56, result: { id: claimId } });
+    await click('关闭已结清案件', closeDlg);
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'platform.claim.close', payload: { id: claimId } },
+      { expectedRevision: 50 },
+    );
+    // Workspace switch closes the close-claim dialog
+    await click('关闭已结清案件', host);
+    expect(getByRole(document.body, 'dialog', { name: `关闭案件 ${closeTarget.code}` })).toBeTruthy();
+    bridge.current.workspace = { id: 'ws-claims-close-switch', revision: 60 };
+    await act(async () => publish());
+    expect(queryByRole(document.body, 'dialog')).toBeNull();
+
+    // 4) Legacy mock without revision omits expectedRevision
     bridge.current.run.mockClear();
     bridge.current.workspace = { id: 'ws-claims-legacy' };
     await act(async () => publish());

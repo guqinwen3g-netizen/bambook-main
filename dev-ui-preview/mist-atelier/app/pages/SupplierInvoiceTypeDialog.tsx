@@ -22,23 +22,33 @@ export function SupplierInvoiceTypeDialog({bill,onClose}:{bill:SupplierBill;onCl
  if(openKeyRef.current!==openKey){
   openKeyRef.current=openKey;
   openRevisionRef.current=validRevision(workspace.workspace?.revision);
+  lock.current=false;
  }
  React.useEffect(()=>{
   const nextType:SupplierInvoiceType|''=bill.invoiceType||'';
   const nextFiles=[...bill.fileIds];
-  setInvoiceType(nextType);setReason('');setFileIds(nextFiles);setFailure('');
+  setInvoiceType(nextType);setReason('');setFileIds(nextFiles);setFailure('');setWorking(false);
   setInitialSnapshot(invoiceTypeSnapshot(nextType,'',nextFiles));
  },[bill.id,workspace.workspace?.id]);
  const unsaved=useUnsavedGuard({dirty:invoiceTypeSnapshot(invoiceType,reason,fileIds)!==initialSnapshot});
  const busy=working||uploading||workspace.saving||!!workspace.pending;
- const requestClose=()=>{if(!busy)unsaved.guard(onClose);};
+ const requestClose=()=>{if(!busy&&!lock.current)unsaved.guard(onClose);};
  const save=async()=>{
-  if(busy||lock.current||!invoiceType||!reason.trim())return;lock.current=true;setWorking(true);setFailure('');
+  if(busy||lock.current||!invoiceType||!reason.trim())return;
+  const capturedOpenKey=openKeyRef.current;
+  const stillCurrent=()=>live.current&&openKeyRef.current===capturedOpenKey;
+  lock.current=true;setWorking(true);setFailure('');
   const command={type:'payable.bill.classify' as const,payload:{id:bill.id,invoiceType,reason:reason.trim(),fileIds}};
   const expectedRevision=openRevisionRef.current;
-  try{await (expectedRevision!==undefined?workspace.run(command,{expectedRevision}):workspace.run(command));if(live.current){unsaved.release();onClose();}}
-  catch(error){if(live.current)setFailure(error instanceof Error?error.message:'票种未保存');}
-  finally{lock.current=false;if(live.current)setWorking(false);}
+  try{
+   await (expectedRevision!==undefined?workspace.run(command,{expectedRevision}):workspace.run(command));
+   if(stillCurrent()){unsaved.release();onClose();}
+  }catch(error){
+   if(stillCurrent())setFailure(error instanceof Error?error.message:'票种未保存');
+  }finally{
+   if(openKeyRef.current===capturedOpenKey)lock.current=false;
+   if(stillCurrent())setWorking(false);
+  }
  };
  return <><Dialog open title={uiText('核对票种')} onClose={requestClose} footer={<><Button disabled={busy} onClick={requestClose}>{uiText('取消')}</Button><Button variant="primary" loading={working} disabled={busy||!invoiceType||!reason.trim()||invoiceType==='vat-special'&&!fileIds.length} onClick={()=>void save()}>{uiText('保存')}</Button></>}>
   {failure&&<Banner tone="bad" title={uiText('票种未保存')}>{uiText(failure)}</Banner>}

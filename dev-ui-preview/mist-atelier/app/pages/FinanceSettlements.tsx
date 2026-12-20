@@ -305,7 +305,12 @@ export function SettlementConfirmDialog({ settlement: st, busy, canConfirm, fail
   const adoptedMinor = st.disputes.reduce((sum, row) => sum + (decisions[row.id]?.decision === 'adopted' ? (parseMoneyMinor(row.amount) ?? Math.round(row.amount * 100)) : 0), 0);
   const changeDeduction = (next: string) => { const amount = cents(next || '0'); if (value === suggested && Number.isFinite(amount)) setApplied(String(Math.min(parseMoneyMinor(st.suggested) ?? Math.round(st.suggested * 100), Math.max(0, gross - amount)) / 100)); setDeduction(next); };
   const changeDecision = (id: string, decision: '' | 'adopted' | 'declined') => {
-    const next = { ...decisions, [id]: { decision, reason: decision === 'declined' ? decisions[id]?.reason || '' : '' } };
+    const next = { ...decisions };
+    if (!decision) {
+      delete next[id];
+    } else {
+      next[id] = { decision, reason: decision === 'declined' ? decisions[id]?.reason || '' : '' };
+    }
     setDecisions(next);
     changeDeduction(String(Math.min(st.disputes.reduce((sum, row) => sum + (next[row.id]?.decision === 'adopted' ? (parseMoneyMinor(row.amount) ?? Math.round(row.amount * 100)) : 0), 0), gross) / 100));
   };
