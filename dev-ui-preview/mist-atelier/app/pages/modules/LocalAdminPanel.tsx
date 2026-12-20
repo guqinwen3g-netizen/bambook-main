@@ -252,8 +252,8 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
       {!workspace.state ? <div className="mist-col" style={{ gap: 12, padding: '12px 0', maxWidth: 680 }} role="status" aria-busy="true" aria-label={uiText('正在读取本地空间')}><Skeleton height={18} width="36%" /><Skeleton height={12} /><Skeleton height={12} width="72%" /></div> : <>
         <FormSection title={uiText("本机身份")}>
           <FormGrid>
-            <Field label={uiText("显示姓名")} required><TextInput aria-label={uiText("显示姓名")} value={values.profileName} disabled={blocked} onChange={event => edit('profileName', event.target.value)} /></Field>
-            <Field label={uiText("显示邮箱")}><TextInput aria-label={uiText("显示邮箱")} type="email" value={values.profileEmail} disabled={blocked} onChange={event => edit('profileEmail', event.target.value)} /></Field>
+            <Field label={uiText("显示姓名")} required><TextInput aria-label={uiText("显示姓名")} maxLength={120} value={values.profileName} disabled={blocked} onChange={event => edit('profileName', event.target.value)} /></Field>
+            <Field label={uiText("显示邮箱")}><TextInput aria-label={uiText("显示邮箱")} type="email" maxLength={240} value={values.profileEmail} disabled={blocked} onChange={event => edit('profileEmail', event.target.value)} /></Field>
             <Field label={uiText("当前设备时区")}><TextInput value={Intl.DateTimeFormat().resolvedOptions().timeZone} readOnly /></Field>
           </FormGrid>
         </FormSection>
@@ -283,14 +283,14 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
         {!workspace.state ? <div className="mist-col" style={{ gap: 12, padding: '12px 0', maxWidth: 680 }} role="status" aria-busy="true" aria-label={uiText('正在读取本地空间')}><Skeleton height={18} width="36%" /><Skeleton height={12} /><Skeleton height={12} width="72%" /></div> : <>
           {(section === 'company' || section === 'export') && <FormSection title={uiText(section === 'company' ? '公司抬头与联系方式' : '出口与收款资料')}>
             <FormGrid>{fields.map(field => <Field key={field.key} label={uiText(field.label)} hint={uiText(field.hint)} full={field.key === 'address' || field.key === 'englishAddress'}>
-              <TextInput aria-label={uiText(field.label)} type={field.type ?? 'text'} value={values[field.key]} disabled={blocked} onChange={event => edit(field.key, event.target.value)} />
+              <TextInput aria-label={uiText(field.label)} type={field.type ?? 'text'} maxLength={field.key.toLowerCase().includes('address') ? 500 : 240} value={values[field.key]} disabled={blocked} onChange={event => edit(field.key, event.target.value)} />
             </Field>)}</FormGrid>
           </FormSection>}
           {section === 'workspace' && <FormSection title={uiText("本公司")}>
             <FormGrid>
-              <Field label={uiText("公司名称")} required><TextInput aria-label={uiText("公司名称")} value={values.workspaceName} disabled={blocked} onChange={event => edit('workspaceName', event.target.value)} /></Field>
-              <Field label={uiText("显示姓名")} required><TextInput aria-label={uiText("显示姓名")} value={values.profileName} disabled={blocked} onChange={event => edit('profileName', event.target.value)} /></Field>
-              <Field label={uiText("显示邮箱")}><TextInput aria-label={uiText("显示邮箱")} type="email" value={values.profileEmail} disabled={blocked} onChange={event => edit('profileEmail', event.target.value)} /></Field>
+              <Field label={uiText("公司名称")} required><TextInput aria-label={uiText("公司名称")} maxLength={120} value={values.workspaceName} disabled={blocked} onChange={event => edit('workspaceName', event.target.value)} /></Field>
+              <Field label={uiText("显示姓名")} required><TextInput aria-label={uiText("显示姓名")} maxLength={120} value={values.profileName} disabled={blocked} onChange={event => edit('profileName', event.target.value)} /></Field>
+              <Field label={uiText("显示邮箱")}><TextInput aria-label={uiText("显示邮箱")} type="email" maxLength={240} value={values.profileEmail} disabled={blocked} onChange={event => edit('profileEmail', event.target.value)} /></Field>
               <Field label={uiText("当前设备时区")}><TextInput value={Intl.DateTimeFormat().resolvedOptions().timeZone} readOnly /></Field>
             </FormGrid>
           </FormSection>}

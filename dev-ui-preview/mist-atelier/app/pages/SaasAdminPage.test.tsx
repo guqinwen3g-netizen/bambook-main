@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import React,{act} from 'react';import{createRoot,type Root}from'react-dom/client';import{afterEach,beforeEach,expect,it,vi}from'vitest';import{ToastProvider}from'../../../../components/mist';import{SaasAdminPage,memberState,servicePlanLabel}from'./SaasAdminPage';
+import React,{act} from 'react';import{createRoot,type Root}from'react-dom/client';import{afterEach,beforeEach,expect,it,vi}from'vitest';import{ToastProvider}from'../../../../components/mist';import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
+import {SaasAdminPage,memberState,servicePlanLabel}from'./SaasAdminPage';
 const m=vi.hoisted(()=>({session:{sessionKey:'one',user:{platformRole:'platform_admin'} as any},api:{list:vi.fn(),members:vi.fn(),create:vi.fn(),update:vi.fn(),addMember:vi.fn(),removeMember:vi.fn(),resendMember:vi.fn(),companySettings:vi.fn()},enter:vi.fn(),go:vi.fn()}));
 vi.mock('../runtime/auth',()=>({useMistSession:()=>m.session}));vi.mock('../runtime/platformAdmin',()=>({platformAdminApi:m.api,enterCompanyManagement:m.enter}));vi.mock('../nav',()=>({useNav:()=>({go:m.go})}));
 const company={id:'c1',name:'雾织贸易',slug:'mistweave',status:'active',plan:'standard',seatLimit:10,members:1,workspaces:1,createdAt:'2026-10-19T00:00:00Z'};
@@ -344,4 +345,226 @@ it('W107: paginates company list and company members at 20 rows, resets on filte
  expect(rowsOf(table())).toHaveLength(20);
  // Stats still show full company count (41 = 21 active + 20 suspended)
  expect(host.textContent).toContain('41');
+});
+
+it('W175: preserves dynamic custom plan, drawer title, slug, and dynamic errors verbatim in en-US while keeping static labels translated',async()=>{
+ try{
+  const catalogueCompany={...company,id:'c-i18n',name:'确认关闭',slug:'尚未填写',plan:'财务报表金额无效',legalName:null};
+  m.api.list.mockResolvedValue({companies:[catalogueCompany]});
+  m.api.companySettings.mockResolvedValue({snapshot:{settings:{}}});
+  m.api.members.mockRejectedValueOnce(new Error('确认关闭'));
+  await act(async()=>{
+   setInterfaceLanguage('en-US');
+   await ensureEnglishCatalogue();
+  });
+  await render();
+  await wait(()=>expect(document.querySelector('button[aria-label*="确认关闭"]')).toBeTruthy());
+
+  // DataTable keeps custom plan and Mono slug verbatim while avoiding dictionary translation
+  const companyTable=host.querySelector('[role="table"]')!;
+  expect(companyTable.textContent).toContain('财务报表金额无效');
+  expect(companyTable.textContent).not.toContain('Invalid financial report amount');
+  expect(companyTable.querySelector('.mist-mono')?.textContent).toBe('尚未填写');
+  expect(companyTable.querySelector('.mist-mono')?.textContent).not.toBe('Not filled in yet');
+
+  await act(async()=>(document.querySelector('button[aria-label*="确认关闭"]') as HTMLButtonElement).click());
+
+  // Drawer title/sub keep dynamic company name and slug verbatim
+  const drawer=document.querySelector('aside[role="dialog"]')!;
+  const drawerTitle=drawer.querySelector('.mist-drawer-h b');
+  const drawerSub=drawer.querySelector('.mist-drawer-h small');
+  expect(drawerTitle?.textContent).toBe('确认关闭');
+  expect(drawerTitle?.textContent).not.toBe('Confirm close');
+  expect(drawerSub?.textContent).toBe('尚未填写');
+  expect(drawerSub?.textContent).not.toBe('Not filled in yet');
+  // Static fallback label for legalName stays translated
+  expect(drawer.textContent).toContain('Not filled in yet');
+  // Dynamic error message inside Banner stays verbatim (not translated to 'Confirm close')
+  await wait(()=>expect(drawer.querySelector('.mist-banner')?.textContent).toContain('确认关闭'));
+  expect(drawer.querySelector('.mist-banner')?.textContent).not.toContain('Confirm close');
+
+  // Dynamic savedCustomPlan option keeps preserveLabel verbatim while static plan options translate
+  const planSelect=document.querySelector('aside[role="dialog"] select[aria-label="Service Plan"], aside[role="dialog"] select[aria-label="服务方案"]') as HTMLSelectElement;
+  expect(planSelect).toBeTruthy();
+  const optionLabels=[...planSelect.options].map(o=>o.textContent?.trim());
+  expect(optionLabels).toEqual(['Standard','财务报表金额无效','Custom']);
+  expect(planSelect.value).toBe('财务报表金额无效');
+  expect(planSelect.selectedOptions[0]?.textContent?.trim()).toBe('财务报表金额无效');
+ }finally{
+  act(()=>{setInterfaceLanguage('zh-CN');});
+  localStorage.removeItem('bambook.device.locale');
+ }
+});
+
+it('W175: sets maxLength on inputs matching backend platform constraints and validates initialPassword UTF-8 byte length without silent truncation',async()=>{
+ const customCompany={...company,id:'c-custom',plan:'pro-plan'};
+ m.api.list.mockResolvedValue({companies:[customCompany]});
+ await render();
+ await wait(()=>expect(text('开通公司')).toBeTruthy());
+
+ // Create dialog inputs
+ await act(async()=>text('开通公司').click());
+ expect((document.querySelector('[aria-label="公司名称"]') as HTMLInputElement).maxLength).toBe(120);
+ expect((document.querySelector('[aria-label="公司标识"]') as HTMLInputElement).maxLength).toBe(50);
+ expect((document.querySelector('[aria-label="公司管理员姓名"]') as HTMLInputElement).maxLength).toBe(120);
+ expect((document.querySelector('[aria-label="管理员登录邮箱"]') as HTMLInputElement).maxLength).toBe(254);
+ const deliverySelect=document.querySelector('[aria-label="账号开通方式"]') as HTMLSelectElement;
+ await act(async()=>{Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value')!.set!.call(deliverySelect,'password');deliverySelect.dispatchEvent(new Event('change',{bubbles:true}));});
+ const passwordInput=document.querySelector('[aria-label="初始密码"]') as HTMLInputElement;
+ expect(passwordInput.maxLength).toBe(-1);
+
+ // Fill valid company fields, then test >72 ASCII chars and >72 UTF-8 bytes (multi-byte <72 chars)
+ await act(async()=>{
+  fill('公司名称','字节校验公司');
+  fill('公司标识','byte-check');
+  fill('公司管理员姓名','林测');
+  fill('管理员登录邮箱','byte@example.invalid');
+  fill('初始密码','A'.repeat(72)+'1');
+ });
+ await act(async()=>text('确认开通').click());
+ expect(m.api.create).not.toHaveBeenCalled();
+ expect(document.body.textContent).toContain('密码不能超过 72 字节，请缩短后重试。');
+
+ await act(async()=>fill('初始密码','密'.repeat(25)+'a1'));
+ expect(('密'.repeat(25)+'a1').length).toBe(27);
+ expect(new TextEncoder().encode('密'.repeat(25)+'a1').length).toBe(77);
+ await act(async()=>text('确认开通').click());
+ expect(m.api.create).not.toHaveBeenCalled();
+ expect(document.body.textContent).toContain('密码不能超过 72 字节，请缩短后重试。');
+
+ await act(async()=>text('取消').click());
+ await act(async()=>text('放弃更改离开').click());
+
+ // Drawer inputs: custom plan and add member email
+ await act(async()=>text('管理').click());
+ const planSelect=document.querySelector('[aria-label="服务方案"]') as HTMLSelectElement;
+ await act(async()=>{Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value')!.set!.call(planSelect,'__custom__');planSelect.dispatchEvent(new Event('change',{bubbles:true}));});
+ expect((document.querySelector('[aria-label="自定义服务方案"]') as HTMLInputElement).maxLength).toBe(80);
+ expect((document.querySelector('[aria-label="添加成员邮箱"]') as HTMLInputElement).maxLength).toBe(254);
+});
+
+it('W175: suppresses stale nav/toast/reload/state updates after identity switch or unmount and guards double-submit',async()=>{
+ m.enter.mockReset();
+ m.go.mockReset();
+ let resolveEnter!:(v:any)=>void;
+ m.enter.mockImplementationOnce(()=>new Promise(r=>{resolveEnter=r;}));
+ await render();
+ await wait(()=>expect(text('管理')).toBeTruthy());
+ await act(async()=>text('管理').click());
+
+ // Same-tick double-click on enterCompanyManagement only fires once
+ const enterBtn=text('进入公司后台');
+ await act(async()=>{enterBtn.click();enterBtn.click();});
+ expect(m.enter).toHaveBeenCalledTimes(1);
+
+ // Identity changes before enter resolves -> nav.go must NOT run
+ m.session={sessionKey:'two',user:{platformRole:'platform_admin'}};
+ await render();
+ await act(async()=>{resolveEnter({});await Promise.resolve();});
+ expect(m.go).not.toHaveBeenCalled();
+
+ // Unmount before enter resolves -> nav.go must NOT run
+ let resolveEnterUnmount!:(v:any)=>void;
+ m.enter.mockImplementationOnce(()=>new Promise(r=>{resolveEnterUnmount=r;}));
+ await wait(()=>expect(text('管理')).toBeTruthy());
+ await act(async()=>text('管理').click());
+ await act(async()=>text('进入公司后台').click());
+ await act(async()=>root.unmount());
+ await act(async()=>{resolveEnterUnmount({});await Promise.resolve();});
+ expect(m.go).not.toHaveBeenCalled();
+
+ // Remount and verify addMember & restore membership skip stale reload/toast on identity switch
+ root=createRoot(host);
+ m.session={sessionKey:'three',user:{platformRole:'platform_admin'}};
+ m.api.members.mockResolvedValue({members:[{userId:'u-left',displayName:'离岗甲',email:'left@example.invalid',memberStatus:'left',accountStatus:'active'}]});
+ let resolveAdd!:(v:any)=>void;
+ m.api.addMember.mockImplementationOnce(()=>new Promise(r=>{resolveAdd=r;}));
+ await act(async()=>root.render(<ToastProvider><SaasAdminPage/></ToastProvider>));
+ await wait(()=>expect(text('管理')).toBeTruthy());
+ await act(async()=>text('管理').click());
+ await wait(()=>expect(text('恢复归属')).toBeTruthy());
+ const listCallsBefore=m.api.list.mock.calls.length;
+ const memberCallsBefore=m.api.members.mock.calls.length;
+ await act(async()=>fill('添加成员邮箱','new@example.invalid'));
+ const joinBtn=text('加入公司');
+ await act(async()=>{joinBtn.click();joinBtn.click();});
+ expect(m.api.addMember).toHaveBeenCalledTimes(1);
+ m.session={sessionKey:'four',user:{platformRole:null}};
+ await act(async()=>root.render(<ToastProvider><SaasAdminPage/></ToastProvider>));
+ await act(async()=>{resolveAdd({});await Promise.resolve();});
+ expect(m.api.list.mock.calls.length).toBe(listCallsBefore);
+ expect(m.api.members.mock.calls.length).toBe(memberCallsBefore);
+ expect(document.body.textContent).not.toContain('成员已加入公司');
+
+ // Restore membership stale identity check
+ m.session={sessionKey:'five',user:{platformRole:'platform_admin'}};
+ let resolveRestore!:(v:any)=>void;
+ m.api.addMember.mockImplementationOnce(()=>new Promise(r=>{resolveRestore=r;}));
+ await act(async()=>root.render(<ToastProvider><SaasAdminPage/></ToastProvider>));
+ await wait(()=>expect(text('管理')).toBeTruthy());
+ await act(async()=>text('管理').click());
+ await wait(()=>expect(text('恢复归属')).toBeTruthy());
+ const listCallsRestoreBefore=m.api.list.mock.calls.length;
+ const memberCallsRestoreBefore=m.api.members.mock.calls.length;
+ await act(async()=>text('恢复归属').click());
+ m.session={sessionKey:'six',user:{platformRole:null}};
+ await act(async()=>root.render(<ToastProvider><SaasAdminPage/></ToastProvider>));
+ await act(async()=>{resolveRestore({});await Promise.resolve();});
+ expect(m.api.list.mock.calls.length).toBe(listCallsRestoreBefore);
+ expect(m.api.members.mock.calls.length).toBe(memberCallsRestoreBefore);
+
+ // Resend invitation stale identity check
+ m.session={sessionKey:'seven',user:{platformRole:'platform_admin'}};
+ m.api.members.mockResolvedValue({members:[{userId:'u-active',displayName:'在岗乙',email:'active@example.invalid',memberStatus:'active',accountStatus:'active'}]});
+ let resolveResend!:(v:any)=>void;
+ m.api.resendMember.mockImplementationOnce(()=>new Promise(r=>{resolveResend=r;}));
+ await act(async()=>root.render(<ToastProvider><SaasAdminPage/></ToastProvider>));
+ await wait(()=>expect(text('管理')).toBeTruthy());
+ await act(async()=>text('管理').click());
+ await wait(()=>expect(text('重发邀请')).toBeTruthy());
+ await act(async()=>text('重发邀请').click());
+ m.session={sessionKey:'eight',user:{platformRole:null}};
+ await act(async()=>root.render(<ToastProvider><SaasAdminPage/></ToastProvider>));
+ await act(async()=>{resolveResend({invitation:{status:'sent',message:'旧邀请回执'}});await Promise.resolve();});
+ expect(document.body.textContent).not.toContain('旧邀请回执');
+});
+
+it('W175: prevents stale A->B->A mutation from clearing busy state or showing error while new request is active',async()=>{
+ let rejectFirst!:(err:Error)=>void;
+ let resolveSecond!:(val:any)=>void;
+ m.api.update
+  .mockImplementationOnce(()=>new Promise((_res,rej)=>{rejectFirst=rej;}))
+  .mockImplementationOnce(()=>new Promise(res=>{resolveSecond=res;}));
+ m.session={sessionKey:'sess-A',user:{platformRole:'platform_admin'}};
+ await render();
+ await wait(()=>expect(text('管理')).toBeTruthy());
+ await act(async()=>text('管理').click());
+ await act(async()=>fill('席位上限','20'));
+ await act(async()=>text('保存服务设置').click());
+ expect(m.api.update).toHaveBeenCalledTimes(1);
+
+ // Switch A -> B -> A while req #1 is still in flight
+ m.session={sessionKey:'sess-B',user:{platformRole:'platform_admin'}};
+ await render();
+ m.session={sessionKey:'sess-A',user:{platformRole:'platform_admin'}};
+ await render();
+ await wait(()=>expect(text('管理')).toBeTruthy());
+ await act(async()=>text('管理').click());
+ await act(async()=>fill('席位上限','30'));
+ await act(async()=>text('保存服务设置').click());
+ expect(m.api.update).toHaveBeenCalledTimes(2);
+ expect(text('保存服务设置').disabled).toBe(true);
+
+ // Stale req #1 rejects after returning to sess-A: must NOT clear busy state or display stale error
+ await act(async()=>{rejectFirst(new Error('旧请求失败'));await Promise.resolve();});
+ expect(document.body.textContent).not.toContain('旧请求失败');
+ expect(text('保存服务设置').disabled).toBe(true);
+
+ // Clicking save again while req #2 is active must still be blocked by busyRef
+ await act(async()=>text('保存服务设置').click());
+ expect(m.api.update).toHaveBeenCalledTimes(2);
+
+ // Active req #2 resolves cleanly and releases busy state
+ await act(async()=>{resolveSecond({ok:true});await Promise.resolve();});
+ await wait(()=>expect(text('保存服务设置').disabled).toBe(false));
 });

@@ -311,3 +311,24 @@ it('W162 P2-8: re-renders immediately on language switch and translates validati
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W175: sets maxLength on inputs matching backend constraints in both full and embedded modes', async () => {
+  render();
+  expect((getByRole(host, 'textbox', { name: '公司中文抬头' }) as HTMLInputElement).maxLength).toBe(240);
+  expect((getByRole(host, 'textbox', { name: '中文联系地址' }) as HTMLInputElement).maxLength).toBe(500);
+  expect((getByRole(host, 'textbox', { name: '英文联系地址' }) as HTMLInputElement).maxLength).toBe(500);
+  expect((getByRole(host, 'textbox', { name: '公司联系邮箱' }) as HTMLInputElement).maxLength).toBe(240);
+
+  await click('出口与收款');
+  expect((getByRole(host, 'textbox', { name: '银行地址' }) as HTMLInputElement).maxLength).toBe(500);
+  expect((getByRole(host, 'textbox', { name: '收款账号' }) as HTMLInputElement).maxLength).toBe(240);
+
+  await click('本公司');
+  expect((getByRole(host, 'textbox', { name: '公司名称' }) as HTMLInputElement).maxLength).toBe(120);
+  expect((getByRole(host, 'textbox', { name: '显示姓名' }) as HTMLInputElement).maxLength).toBe(120);
+  expect((getByRole(host, 'textbox', { name: '显示邮箱' }) as HTMLInputElement).maxLength).toBe(240);
+
+  act(() => root.render(<MistRoot><ToastProvider><LocalAdminPanel embedded /></ToastProvider></MistRoot>));
+  expect((getByRole(host, 'textbox', { name: '显示姓名' }) as HTMLInputElement).maxLength).toBe(120);
+  expect((getByRole(host, 'textbox', { name: '显示邮箱' }) as HTMLInputElement).maxLength).toBe(240);
+});
