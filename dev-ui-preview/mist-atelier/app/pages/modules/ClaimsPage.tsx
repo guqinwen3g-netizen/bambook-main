@@ -231,6 +231,8 @@ export function ClaimsPage() {
       observer.observe(root, { childList: true });
       const pageEl = root.querySelector('.mist-page');
       if (pageEl) observer.observe(pageEl, { childList: true });
+      const headEl = root.querySelector('.mist-page-head');
+      if (headEl) observer.observe(headEl, { childList: true });
       const actsEl = root.querySelector('.mist-page-head-acts');
       if (actsEl) observer.observe(actsEl, { childList: true });
       const toolbarEl = root.querySelector('.mist-toolbar');

@@ -490,13 +490,21 @@ describe('ClaimsPage credit apply & refund alignment', () => {
     const longProblem = '超长客诉问题描述'.repeat(12);
     claim.problem = longProblem;
     const srcSnapshot = { schemaVersion: 1, claimId, dispositionId: 'd-w118-pcs', invoiceId: sourceInvoiceId, documentId: 'doc', orderId, lineId: 'l1', shipmentId: 's1', productionId: '', customerId: 'c-1', currency: 'USD', name: '配件', style: 'ST-2', unit: '个', quantity: 4, unitPrice: 1, sourceQuantity: 10, sourceAmount: 10, orderApprovedVersion: 1 };
+    const emptySnapshot = { ...srcSnapshot, dispositionId: 'd-w118-empty', unit: '', sourceQuantity: 7 };
     claim.dispositions.push(
       { id: 'd-w118-pcs', kind: 'Replace', amount: 0, quantity: 4, unit: '个', returnDisposition: 'Scrap', basis: '补发计数', fileIds: [], state: 'Draft', goodsSource: srcSnapshot },
+      { id: 'd-w118-empty', kind: 'Replace', amount: 0, quantity: 2, unit: '', returnDisposition: 'Scrap', basis: '空单位测试', fileIds: [], state: 'Draft', goodsSource: emptySnapshot },
     );
-    bridge.current.state.platform.claimGoods.push({
-      id: 'g-w118-pcs', claimId, dispositionId: 'd-w118-pcs', orderId, quantity: 4, unit: '个', receivedQuantity: 1, destination: 'Scrap', state: 'AwaitingReturn', events: [],
-      source: srcSnapshot,
-    });
+    bridge.current.state.platform.claimGoods.push(
+      {
+        id: 'g-w118-pcs', claimId, dispositionId: 'd-w118-pcs', orderId, quantity: 4, unit: '个', receivedQuantity: 1, destination: 'Scrap', state: 'AwaitingReturn', events: [],
+        source: srcSnapshot,
+      },
+      {
+        id: 'g-w118-empty', claimId, dispositionId: 'd-w118-empty', orderId, quantity: 2, unit: '', receivedQuantity: 1, destination: 'Scrap', state: 'AwaitingReturn', events: [],
+        source: emptySnapshot,
+      },
+    );
     const { ensureEnglishCatalogue } = await import('../../../../../services/interfaceLanguage');
     localStorage.setItem('bambook.device.locale', '"en-US"');
     await ensureEnglishCatalogue();
@@ -507,12 +515,29 @@ describe('ClaimsPage credit apply & refund alignment', () => {
       expect(clamped?.style.webkitLineClamp).toBe('2');
       expect(host.querySelector('[data-ai-guide="claims.search"]')).not.toBeNull();
       expect(host.querySelector('[data-ai-guide="claims.export"]')).not.toBeNull();
+      expect(host.querySelector('[data-ai-guide="claims.create"]')).not.toBeNull();
+
+      // MutationObserver re-tags primary create button when .mist-page-head-acts updates asynchronously
+      const acts = host.querySelector('.mist-page-head-acts')!;
+      const oldPrimary = acts.querySelector('button[data-variant="primary"]')!;
+      const newPrimary = oldPrimary.cloneNode(true) as HTMLButtonElement;
+      newPrimary.removeAttribute('data-ai-guide');
+      newPrimary.removeAttribute('data-ai-guide-label');
+      await act(async () => {
+        oldPrimary.replaceWith(newPrimary);
+        await Promise.resolve();
+      });
+      expect(newPrimary.getAttribute('data-ai-guide')).toBe('claims.create');
 
       await mount(claimId);
       expect(host.textContent).toContain('4 pcs');
       expect(host.textContent).toContain('4 / 1 pcs');
       expect(host.textContent).toContain('10 pcs');
       expect(host.textContent).not.toContain('4 个');
+      // Empty unit leaves no trailing/double whitespace
+      expect(host.textContent).toContain('2 / 1');
+      expect(host.textContent).not.toContain('2 / 1 ');
+      expect(host.textContent).not.toContain('Return fulfillment · 2 ');
     } finally {
       localStorage.removeItem('bambook.device.locale');
     }

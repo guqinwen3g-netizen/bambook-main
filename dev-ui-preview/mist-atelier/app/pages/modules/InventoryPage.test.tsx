@@ -803,8 +803,25 @@ it('W118: paginates in-transit factory transfers, resets on filter change, uses 
   expect(getAllByRole(transferTable(), 'row').slice(1)).toHaveLength(20);
   expect(transferTable().textContent).toContain('1 / 2');
 
-  const qtySpan = host.querySelector<HTMLSpanElement>('.mist-num');
-  expect(qtySpan?.style.whiteSpace).not.toBe('nowrap');
+  // 第 2 页行减少到 20 条时自动 clamp 回 1 / 1 并隐藏分页栏
+  await click(getByRole(transferTable(), 'button', { name: '下一页' }));
+  expect(transferTable().textContent).toContain('2 / 2');
+  const prevState = store.state!;
+  store.state = {
+    ...prevState,
+    fulfillment: {
+      ...prevState.fulfillment,
+      purchases: [{ ...po, warehouseTransfers: po.warehouseTransfers.slice(0, 20) }],
+    },
+  };
+  render();
+  expect(getAllByRole(transferTable(), 'row').slice(1)).toHaveLength(20);
+  expect(queryByRole(transferTable(), 'button', { name: '下一页' })).toBeNull();
+
+  const stockTableZh = getByRole(host, 'table', { name: '库存批次列表' });
+  const qtySpan = stockTableZh.querySelector<HTMLSpanElement>('[role="cell"] .mist-num, td .mist-num');
+  expect(qtySpan).not.toBeNull();
+  expect(qtySpan?.style.whiteSpace).toBe('normal');
 
   localStorage.setItem('bambook.device.locale', '"en-US"');
   const { ensureEnglishCatalogue } = await import('../../../../../services/interfaceLanguage');
