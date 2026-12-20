@@ -1,6 +1,8 @@
+import { execFileSync } from 'node:child_process';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import tls from 'node:tls';
 import { promises as fs } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
@@ -13,44 +15,121 @@ const SECRET = 'S3cret-w173-only';
 const W = '/api/mist/workspaces/';
 const publicMailHost = async () => ['93.184.216.34'];
 
-function startRawImapServer(mode: 'no-starttls' | 'reject-starttls') {
+function startRawImapServer(
+  mode: 'no-starttls' | 'reject-starttls' | 'preauth' | 'starttls-loop-cap',
+  tlsCreds?: { key: Buffer; cert: Buffer },
+) {
   const receivedCommands: string[] = [];
-  const server = net.createServer(socket => {
+  const plaintextCommands: string[] = [];
+  const encryptedCommands: string[] = [];
+  const sockets = new Set<net.Socket>();
+  const server = net.createServer(rawSocket => {
+    sockets.add(rawSocket);
+    rawSocket.once('close', () => sockets.delete(rawSocket));
+    let encrypted = false;
     let buffer = '';
-    const cap = mode === 'reject-starttls' ? 'IMAP4rev1 STARTTLS AUTH=PLAIN' : 'IMAP4rev1 AUTH=PLAIN';
-    socket.write(`* OK [CAPABILITY ${cap}] Plain IMAP ready\r\n`);
-    socket.on('data', chunk => {
-      buffer += chunk.toString('utf8');
-      let idx: number;
-      while ((idx = buffer.indexOf('\r\n')) >= 0) {
-        const line = buffer.slice(0, idx);
-        buffer = buffer.slice(idx + 2);
-        receivedCommands.push(line);
-        const space = line.indexOf(' ');
-        const tag = space >= 0 ? line.slice(0, space) : '*';
-        const rest = space >= 0 ? line.slice(space + 1) : line;
-        if (/^CAPABILITY\b/i.test(rest)) {
-          socket.write(`* CAPABILITY ${cap}\r\n`);
-          socket.write(`${tag} OK CAPABILITY completed\r\n`);
-        } else if (/^STARTTLS\b/i.test(rest)) {
-          socket.write(`${tag} NO STARTTLS unavailable\r\n`);
-        } else {
-          socket.write(`${tag} NO Not allowed\r\n`);
+    const attach = (sock: net.Socket) => {
+      sock.on('data', chunk => {
+        buffer += chunk.toString('utf8');
+        let idx: number;
+        while ((idx = buffer.indexOf('\r\n')) >= 0) {
+          const line = buffer.slice(0, idx);
+          buffer = buffer.slice(idx + 2);
+          receivedCommands.push(line);
+          if (encrypted) encryptedCommands.push(line);
+          else plaintextCommands.push(line);
+          const space = line.indexOf(' ');
+          const tag = space >= 0 ? line.slice(0, space) : '*';
+          const rest = space >= 0 ? line.slice(space + 1) : line;
+          if (/^CAPABILITY\b/i.test(rest)) {
+            const cap =
+              mode === 'reject-starttls' || mode === 'starttls-loop-cap'
+                ? 'IMAP4rev1 STARTTLS AUTH=PLAIN'
+                : 'IMAP4rev1 AUTH=PLAIN';
+            sock.write(`* CAPABILITY ${cap}\r\n`);
+            sock.write(`${tag} OK CAPABILITY completed\r\n`);
+          } else if (/^STARTTLS\b/i.test(rest)) {
+            if (mode === 'starttls-loop-cap' && tlsCreds && !encrypted) {
+              sock.write(`${tag} OK Begin TLS negotiation now\r\n`);
+              buffer = '';
+              encrypted = true;
+              rawSocket.removeAllListeners('data');
+              const tlsSocket = new tls.TLSSocket(rawSocket, {
+                isServer: true,
+                key: tlsCreds.key,
+                cert: tlsCreds.cert,
+              });
+              sockets.add(tlsSocket);
+              tlsSocket.once('close', () => sockets.delete(tlsSocket));
+              tlsSocket.on('error', () => undefined);
+              attach(tlsSocket);
+            } else {
+              sock.write(`${tag} NO STARTTLS unavailable\r\n`);
+            }
+          } else if (/^LOGIN\b/i.test(rest) && encrypted) {
+            sock.write(`${tag} OK [CAPABILITY IMAP4rev1 STARTTLS] Logged in\r\n`);
+          } else if (/^LIST\b/i.test(rest) && encrypted) {
+            sock.write('* LIST () "/" "INBOX"\r\n');
+            sock.write(`${tag} OK LIST completed\r\n`);
+          } else if (/^LOGOUT\b/i.test(rest)) {
+            sock.write('* BYE Bye\r\n');
+            sock.write(`${tag} OK LOGOUT completed\r\n`);
+            sock.end();
+          } else {
+            sock.write(`${tag} NO Not allowed\r\n`);
+          }
         }
-      }
-    });
-    socket.on('error', () => undefined);
+      });
+      sock.on('error', () => undefined);
+    };
+    if (mode === 'preauth') {
+      rawSocket.write('* PREAUTH [CAPABILITY IMAP4rev1] Ready without auth\r\n');
+    } else {
+      const cap =
+        mode === 'reject-starttls' || mode === 'starttls-loop-cap'
+          ? 'IMAP4rev1 STARTTLS AUTH=PLAIN'
+          : 'IMAP4rev1 AUTH=PLAIN';
+      rawSocket.write(`* OK [CAPABILITY ${cap}] IMAP ready\r\n`);
+    }
+    attach(rawSocket);
   });
-  return new Promise<{ port: number; receivedCommands: string[]; close: () => Promise<void> }>(resolve => {
+  return new Promise<{
+    port: number;
+    receivedCommands: string[];
+    plaintextCommands: string[];
+    encryptedCommands: string[];
+    close: () => Promise<void>;
+  }>(resolve => {
     server.listen(0, '127.0.0.1', () => {
       const addr = server.address() as net.AddressInfo;
       resolve({
         port: addr.port,
         receivedCommands,
-        close: () => new Promise<void>(done => server.close(() => done())),
+        plaintextCommands,
+        encryptedCommands,
+        close: () =>
+          new Promise<void>(done => {
+            for (const sock of sockets) sock.destroy();
+            sockets.clear();
+            server.close(() => done());
+          }),
       });
     });
   });
+}
+
+async function generateSelfSignedCert(dir: string) {
+  const keyPath = path.join(dir, 'key.pem');
+  const certPath = path.join(dir, 'cert.pem');
+  execFileSync(
+    'openssl',
+    ['req', '-x509', '-newkey', 'rsa:2048', '-keyout', keyPath, '-out', certPath, '-days', '1', '-nodes', '-subj', '/CN=127.0.0.1'],
+    { stdio: 'ignore' },
+  );
+  return {
+    key: await fs.readFile(keyPath),
+    cert: await fs.readFile(certPath),
+  };
 }
 
 let directory: string;
@@ -98,6 +177,7 @@ describe('W173 mail security & reliability hardening', () => {
     vi.stubEnv('NODE_ENV', 'test');
     vi.stubEnv('MIST_MAIL_ALLOWED_HOSTS', '127.0.0.1');
     vi.stubEnv('MIST_MAIL_INSECURE_TLS_HOSTS', '127.0.0.1');
+    vi.stubEnv('MIST_MAIL_ALLOWED_RECIPIENT_DOMAINS', '');
   });
   afterEach(async () => {
     vi.unstubAllEnvs();
@@ -135,6 +215,43 @@ describe('W173 mail security & reliability hardening', () => {
         ),
       ).rejects.toThrow(/STARTTLS/i);
       expect(srv.receivedCommands.some(cmd => /\b(LOGIN|AUTHENTICATE)\b/i.test(cmd) || cmd.includes(SECRET))).toBe(false);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('P1-1c: upgrades via STARTTLS and logs in over TLS without looping even when server keeps advertising STARTTLS', async () => {
+    const creds = await generateSelfSignedCert(directory);
+    const srv = await startRawImapServer('starttls-loop-cap', creds);
+    let session: MailImapSession | undefined;
+    try {
+      session = await imapSmtpTransport.imap(
+        { imapHost: '127.0.0.1', imapPort: srv.port, imapSecure: false, smtpHost: '127.0.0.1', smtpPort: 587, smtpSecure: false, username: 'alice@example.test' },
+        { username: 'alice@example.test', password: SECRET },
+        true,
+      );
+      expect(srv.plaintextCommands.some(cmd => /\b(LOGIN|AUTHENTICATE)\b/i.test(cmd) || cmd.includes(SECRET))).toBe(false);
+      expect(srv.plaintextCommands.filter(cmd => /\bSTARTTLS\b/i.test(cmd))).toHaveLength(1);
+      expect(srv.encryptedCommands.some(cmd => /\bSTARTTLS\b/i.test(cmd))).toBe(false);
+      expect(srv.encryptedCommands.some(cmd => /\bLOGIN\b/i.test(cmd) && cmd.includes(SECRET))).toBe(true);
+    } finally {
+      await session?.close(true).catch(() => undefined);
+      await srv.close();
+    }
+  });
+
+  it('P1-1d: immediately rejects unencrypted PREAUTH greeting with MAIL_TLS_REQUIRED', async () => {
+    const srv = await startRawImapServer('preauth');
+    try {
+      const startedAt = Date.now();
+      await expect(
+        imapSmtpTransport.imap(
+          { imapHost: '127.0.0.1', imapPort: srv.port, imapSecure: false, smtpHost: '127.0.0.1', smtpPort: 587, smtpSecure: false, username: 'alice@example.test' },
+          { username: 'alice@example.test', password: SECRET },
+          true,
+        ),
+      ).rejects.toMatchObject({ code: 'MAIL_TLS_REQUIRED' });
+      expect(Date.now() - startedAt).toBeLessThan(3000);
     } finally {
       await srv.close();
     }
@@ -262,6 +379,64 @@ describe('W173 mail security & reliability hardening', () => {
     }
   });
 
+  it('BLOCKER-2: reconnects cleanly for folder 2 after folder 1 fails with MAIL_EMPTY_BODY_UNEXPECTED/ECONNRESET', async () => {
+    const sentRaw = await composeMail({
+      from: { name: 'Sales', address: 'sales@sylway.cloud' },
+      to: ['buyer@example.test'],
+      cc: [],
+      subject: 'Healthy sent',
+      text: 'ok',
+      messageId: '<healthy-sent@example.test>',
+      date: new Date('2026-10-16T08:00:00Z'),
+      attachments: [],
+    });
+
+    let imapConnects = 0;
+    const transport: MailTransport = {
+      async imap() {
+        imapConnects++;
+        let open = '';
+        let dead = false;
+        return {
+          get destroyed() { return dead; },
+          async folders() { return [{ path: 'INBOX', attribs: [] }, { path: 'Sent', attribs: ['\\Sent'] }]; },
+          async open(p) {
+            if (dead) throw Object.assign(new Error('closed'), { code: 'ECONNRESET' });
+            open = p;
+            return { uidValidity: 1, uidNext: 2 };
+          },
+          async uidsAfter(after) {
+            if (dead) throw Object.assign(new Error('closed'), { code: 'ECONNRESET' });
+            return after < 1 ? [1] : [];
+          },
+          async fetch() {
+            if (open === 'INBOX') {
+              dead = true;
+              throw Object.assign(new Error('Unexpected empty body'), { code: 'MAIL_EMPTY_BODY_UNEXPECTED' });
+            }
+            if (dead) throw Object.assign(new Error('closed'), { code: 'ECONNRESET' });
+            return [{ uid: 1, seen: true, raw: sentRaw }];
+          },
+          async hasMessageId() { return false; },
+          async append() { /* noop */ },
+          async close(force) { if (force) dead = true; },
+        };
+      },
+      async smtpVerify() { /* noop */ },
+      async smtpSend() { return { response: '250 OK', accepted: [], rejected: [] }; },
+    };
+
+    const t = await setupServer(transport);
+    const accId = await t.account('sales@sylway.cloud');
+    await t.bind(accId);
+    const connectsBeforeSync = imapConnects;
+    const synced = await t.sync(accId);
+    expect(synced.body.sync.failedFolders).toEqual(['INBOX']);
+    expect(synced.body.sync.added).toBe(1);
+    expect(imapConnects - connectsBeforeSync).toBe(2);
+    expect(synced.body.workspace.state.email.messages.some((m: any) => m.messageId === '<healthy-sent@example.test>')).toBe(true);
+  });
+
   it('P2-1: sanitizes headers, RFC 5322 message IDs, and attachment contentType in composeMail', async () => {
     await expect(
       composeMail({
@@ -360,14 +535,11 @@ describe('W173 mail security & reliability hardening', () => {
         fileIds: [],
       },
     });
-    if (sendRes.status === 200) {
-      const sentText = sentRaw[0].toString('utf8');
-      expect(sentText).not.toContain('<private-account-a@example.test>');
-      expect(sentText).not.toMatch(/^In-Reply-To:/im);
-      expect(sentText).not.toMatch(/^References:/im);
-    } else {
-      expect(sendRes.status).toBeGreaterThanOrEqual(400);
-      expect(sentRaw).toHaveLength(0);
-    }
+    expect(sendRes.status).toBe(200);
+    expect(sentRaw).toHaveLength(1);
+    const sentText = sentRaw[0].toString('utf8');
+    expect(sentText).not.toContain('<private-account-a@example.test>');
+    expect(sentText).not.toMatch(/^In-Reply-To:/im);
+    expect(sentText).not.toMatch(/^References:/im);
   });
 });

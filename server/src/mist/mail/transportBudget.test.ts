@@ -411,6 +411,18 @@ describe('IMAP raw receive resource budget', () => {
     await expect(session.uidsAfter(-1)).rejects.toMatchObject({ code: 'MAIL_INVALID_UID' });
     await expect(session.uidsAfter(1.5)).rejects.toMatchObject({ code: 'MAIL_INVALID_UID' });
     await expect(session.uidsAfter(Number.NaN)).rejects.toMatchObject({ code: 'MAIL_INVALID_UID' });
+    await expect(session.uidsAfter(0xffffffff)).rejects.toMatchObject({ code: 'MAIL_INVALID_UID' });
     expect(search).not.toHaveBeenCalled();
+  });
+  it('W173 R2: marks session.destroyed when connection drops mid-operation with ECONNRESET', async () => {
+    const imap = Object.assign(new EventEmitter(), {
+      fetch: () => { const f = new EventEmitter(); queueMicrotask(() => imap.emit('end')); return f; },
+      destroy: vi.fn(),
+    });
+    connect.mockResolvedValue({ imap });
+    const session = await imapSmtpTransport.imap(config, { password: 'test' } as any, false);
+    expect(session.destroyed).toBe(false);
+    await expect(session.fetch([1])).rejects.toMatchObject({ code: 'ECONNRESET' });
+    expect(session.destroyed).toBe(true);
   });
 });

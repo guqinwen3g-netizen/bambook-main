@@ -1424,5 +1424,41 @@ describe('agentRead Track M extensions', () => {
     expect(() => agentQuery(state, salesActor, { type: 'quotation', limit: '1.5' })).toThrow(/limit/);
     expect(agentQuery(state, salesActor, { type: 'quotation', limit: 2 }).results.length).toBeLessThanOrEqual(2);
     expect(agentQuery(state, salesActor, { type: 'quotation', limit: '2' }).results.length).toBeLessThanOrEqual(2);
+
+    // W173 R2 BLOCKER-1 & SHOULD_FIX-1: ReDoS immunity on hyphenated SWIFT and IBAN + no trailing bank-name swallow
+    state.payables.requests.push({
+      id: 'pr-redos',
+      code: 'PR-REDOS-1',
+      status: 'pending',
+      amount: '500',
+      currency: 'EUR',
+      payee: { accountName: 'Demo', bankName: 'Deutsche Bank', accountNo: 'DE89370400440532013000', swift: '-'.repeat(25) + 'X' },
+      snapshot: [
+        { label: 'Note', value: '-'.repeat(35) + 'Y' },
+        { label: 'IBAN', value: 'DE89 3704 0044 0532 0130 00 Deutsche Bank' },
+        { label: 'IBAN', value: 'BE68 5390 0754 7034 Bank' },
+        { label: 'IBAN', value: ' DE89-'.repeat(6000) },
+      ],
+    } as any);
+    const t0 = performance.now();
+    const prRedos = agentGet(state, salesActor, 'payment_request', 'pr-redos').data as any;
+    const elapsedMs = performance.now() - t0;
+    expect(elapsedMs).toBeLessThan(100);
+    expect(prRedos.snapshot[1].value).toBe('****3000 Deutsche Bank');
+    expect(prRedos.snapshot[2].value).toBe('****7034 Bank');
+
+    // Standalone IBAN ReDoS bound (<20ms)
+    state.payables.requests.push({
+      id: 'pr-iban-perf',
+      code: 'PR-IBAN-PERF',
+      status: 'pending',
+      amount: '1',
+      currency: 'EUR',
+      payee: { accountName: 'Demo', bankName: 'Demo', accountNo: '' },
+      snapshot: [{ label: 'IBAN', value: ' DE89-'.repeat(6000) }],
+    } as any);
+    const tIban = performance.now();
+    agentGet(state, salesActor, 'payment_request', 'pr-iban-perf');
+    expect(performance.now() - tIban).toBeLessThan(50);
   });
 });

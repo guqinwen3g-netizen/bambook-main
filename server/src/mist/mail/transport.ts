@@ -157,7 +157,7 @@ class ImapSimpleSession implements MailImapSession {
     return new Promise((resolve, reject) => {
       let settled = false;
       const imap = this.connection.imap;
-      const closed = () => finish(Object.assign(new Error('IMAP connection closed before acknowledgement'), { code: 'ECONNRESET' }));
+      const closed = () => { this._destroyed = true; finish(Object.assign(new Error('IMAP connection closed before acknowledgement'), { code: 'ECONNRESET' })); };
       const finish = (error?: unknown, value?: T) => {
         if (settled) return; settled = true;
         imap?.removeListener?.('end', closed); imap?.removeListener?.('close', closed); imap?.removeListener?.('error', finish);
@@ -212,7 +212,7 @@ class ImapSimpleSession implements MailImapSession {
     return this.operation<number[]>(finish => this.connection.imap.search([['HEADER', 'MESSAGE-ID', messageId]], (error: unknown, ids: number[]) => error ? finish(error) : finish(undefined, [...new Set((ids || []).map(Number).filter(uid => Number.isSafeInteger(uid) && uid > 0))].sort((a, b) => a - b).slice(0, MAIL_SEARCH_MAX_UIDS))));
   }
   uidsAfter(afterUid: number): Promise<number[]> {
-    if (!Number.isSafeInteger(afterUid) || afterUid < 0) return Promise.reject(Object.assign(new Error('Invalid IMAP UID cursor'), { code: 'MAIL_INVALID_UID' }));
+    if (!Number.isSafeInteger(afterUid) || afterUid < 0 || afterUid >= 0xffffffff) return Promise.reject(Object.assign(new Error('Invalid IMAP UID cursor'), { code: 'MAIL_INVALID_UID' }));
     return this.operation<number[]>(finish => this.connection.imap.search([['UID', `${afterUid + 1}:*`]], (error: Error | null, uids: number[]) => error ? finish(error) : finish(undefined, [...new Set((uids || []).map(Number).filter(uid => Number.isSafeInteger(uid) && uid > afterUid))].sort((a, b) => a - b).slice(0, MAIL_SEARCH_MAX_UIDS))));
   }
   /** Query sizes first; messages exceeding 64MiB become omitted placeholders (advancing lastUid without wedging), and normal messages fetch within the per-request raw-byte budget. */
@@ -473,7 +473,12 @@ async function connectImapWithRequiredStartTls(options: Record<string, any>, sig
     imap.once('close', onClose);
     imap.once('end', onEnd);
     signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) { failConnect(Object.assign(new Error('IMAP connection timed out'), { code: 'ETIMEDOUT' })); return; }
     imap.connect();
+    // Fail closed immediately on unencrypted PREAUTH (node-imap otherwise stalls until authTimeout without emitting 'ready').
+    imap._parser?.on?.('untagged', (info: any) => {
+      if (info?.type === 'preauth' && !isEncrypted()) failConnect(tlsRequiredError());
+    });
   });
 }
 

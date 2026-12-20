@@ -176,8 +176,9 @@ const MIN_SUBSTRING_SECRET_LEN=6;
 const MAX_COMPACT_SECRET_LEN=128;
 function escapeRegExp(s:string){return s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');}
 function maskWithOptionalSpaces(text:string,compactSecret:string,replacement:string){
-  if(!compactSecret||compactSecret.length>MAX_COMPACT_SECRET_LEN||/^\*+$/.test(compactSecret))return text;
-  return text.replace(new RegExp([...compactSecret].map(escapeRegExp).join('[\\s-]*'),'gi'),replacement);
+  const normalized=compactSecret.replace(/[\s-]+/g,'');
+  if(!normalized||normalized.length>MAX_COMPACT_SECRET_LEN||/^\*+$/.test(normalized))return text;
+  return text.replace(new RegExp([...normalized].map(escapeRegExp).join('[\\s-]*'),'gi'),replacement);
 }
 /** Linear-time split for a trailing single-level parenthetical note (CN or ASCII) without regex backtracking. */
 function splitTrailingNote(value:string):[string,string]{
@@ -210,7 +211,7 @@ function splitInlineSwift(seg:string):string|null{
 function maskPayeeSnapshotValue(value:string,payee?:{accountName?:unknown;bankName?:unknown;accountNo?:unknown;swift?:unknown}){
   const [body,note]=splitTrailingNote(value);
   const acctCompact=typeof payee?.accountNo==='string'?payee.accountNo.replace(/[\s-]+/g,''):'';
-  const swiftCompact=typeof payee?.swift==='string'?payee.swift.replace(/\s+/g,''):'';
+  const swiftCompact=typeof payee?.swift==='string'?payee.swift.replace(/[\s-]+/g,''):'';
   const maskUnsegmented=(text:string)=>{
     let next=text.replace(/SWIFT[:：\s]+[A-Za-z0-9-]+/gi,'SWIFT ****');
     if(acctCompact.length>=MIN_SUBSTRING_SECRET_LEN&&!/^\*+$/.test(acctCompact)){
@@ -284,7 +285,7 @@ function paymentRequestReadRecord(row:any){
   }
   if(Array.isArray(row.snapshot)){
     const acctCompact=typeof rawPayee?.accountNo==='string'?rawPayee.accountNo.replace(/[\s-]+/g,''):'';
-    const swiftCompact=typeof rawPayee?.swift==='string'?rawPayee.swift.replace(/\s+/g,''):'';
+    const swiftCompact=typeof rawPayee?.swift==='string'?rawPayee.swift.replace(/[\s-]+/g,''):'';
     next={
       ...next,
       snapshot:row.snapshot.map((entry:any)=>{
@@ -303,20 +304,25 @@ function paymentRequestReadRecord(row:any){
           const digitsOnly=trimmed.replace(/[\s-]/g,'');
           if(!/^\*+$/.test(trimmed)&&!/^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?(?: \d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?)*$/.test(trimmed)&&/^\d[\d\s-]{5,}$/.test(trimmed)&&digitsOnly.length>=8){
             masked=maskAccountNo(digitsOnly);
-          }else if(/IBAN/i.test(label)&&/^[A-Za-z]{2}\d{2}[A-Za-z0-9\s-]{8,}$/.test(trimmed)&&digitsOnly.length>=12){
-            masked=maskAccountNo(digitsOnly);
           }else{
+            if(/IBAN/i.test(label)){
+              // Bounded ISO 13616 pattern (linear-time, no nested ambiguity); run before numeric masking so the country prefix is included.
+              masked=masked.replace(/(?<![A-Za-z0-9-])[A-Za-z]{2}\d{2}(?:[A-Za-z0-9]{10,30}|(?:[ -][A-Za-z0-9]{4}){2,7}(?:[ -][A-Za-z0-9]{1,3})?)(?![A-Za-z0-9-])/g,match=>{
+                const trailingWord=/([ -][A-Za-z]{3,})$/.exec(match);
+                let ibanPart=match,suffix='';
+                if(trailingWord){
+                  const withoutWord=match.slice(0,-trailingWord[1].length);
+                  if(withoutWord.replace(/[\s-]/g,'').length>=14){ibanPart=withoutWord;suffix=trailingWord[1];}
+                }
+                const compact=ibanPart.replace(/[\s-]/g,'');
+                return compact.length>=12?maskAccountNo(compact)+suffix:match;
+              });
+            }
             masked=masked.replace(/(?<![A-Za-z0-9-])(?:\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?|\d[\d -]{6,}\d)(?![A-Za-z0-9-])/g,match=>{
               if(/^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?$/.test(match))return match;
               const digits=match.replace(/[\s-]/g,'');
               return digits.length>=8?maskAccountNo(digits):match;
             });
-            if(/IBAN/i.test(label)){
-              masked=masked.replace(/(?<![A-Za-z0-9-])[A-Za-z]{2}\d{2}[A-Za-z0-9 -]{8,}[A-Za-z0-9](?![A-Za-z0-9-])/g,match=>{
-                const compact=match.replace(/[\s-]/g,'');
-                return compact.length>=12?maskAccountNo(compact):match;
-              });
-            }
           }
         }
         if(/SWIFT/i.test(label)&&!masked.includes('****')&&/^[A-Za-z0-9\s-]+$/.test(masked.trim())&&masked.trim()){
