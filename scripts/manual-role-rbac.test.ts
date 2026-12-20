@@ -472,6 +472,11 @@ const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
     requiredScopes: ['aftersales:write'],
     command: { type: 'platform.claim.create', payload: {} },
   },
+  'tutorial-internal-and-transfer': {
+    requiredScopes: ['orders:write', 'procurement:write'],
+    command: { type: 'order.internal.send', payload: {} },
+    basis: '跨岗协同：业务员与部门主管具备 orders:write 与 procurement:write（内部交付、内部接收点收、拒收退回、合同转交、短料结案）；不追偿决定由部门主管凭 aftersales:approve 完成，财务核对无补偿由财务凭 invoices:reconcile 完成。财务、QC、后勤与管理员无 orders:write / procurement:write 不得挂载',
+  },
   'tutorial-risk-lifecycle': {
     requiredScopes: ['risk:read'],
     command: { type: 'platform.risk.save', payload: {} },
@@ -522,12 +527,12 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     }
   });
 
-  it('全部 96 节课均有权限声明、与后端 mistCommandPermission 对齐，且各岗位手册零超权课程', () => {
+  it('全部 97 节课均有权限声明、与后端 mistCommandPermission 对齐，且各岗位手册零超权课程', () => {
     const catalog = readLessonCatalog({ git: false });
     expect(catalog.issues).toEqual([]);
-    expect(catalog.lessons).toHaveLength(96);
+    expect(catalog.lessons).toHaveLength(97);
 
-    // 1. 全量覆盖全部 96 课，并双向核对声明的后端命令权限
+    // 1. 全量覆盖全部 97 课，并双向核对声明的后端命令权限
     const catalogIds = new Set(catalog.lessons.map(row => row.id));
     expect(new Set(Object.keys(LESSON_PERMISSION_SPECS))).toEqual(catalogIds);
 
@@ -669,6 +674,11 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     for (const nonReconciler of ['sales', 'sales_manager', 'qc', 'logistics', 'admin'] as const) {
       expect(ROLE_VISUAL_CONFIG[nonReconciler].lessons).not.toContain('tutorial-settlement-deduction');
     }
+
+    // 内部交付接收、合同转交、短料结案与报废不追偿：主课需 orders:write + procurement:write，财务/QC/后勤/管理员不得挂载
+    for (const nonWriter of ['finance', 'qc', 'logistics', 'admin'] as const) {
+      expect(ROLE_VISUAL_CONFIG[nonWriter].lessons).not.toContain('tutorial-internal-and-transfer');
+    }
     expect(ROLE_VISUAL_CONFIG.finance.lessons).toContain('tutorial-settlement-deduction');
 
     // 从新建报价到订单管理转单需 quotations:write + orders:write + quotations:convert；财务/QC/后勤/管理员不得挂载
@@ -787,10 +797,10 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     }
   });
 
-  it('全部 96 份 wiki/lessons/*.json 显式声明合法 8 轨道且同轨无重复 order 碰撞', () => {
+  it('全部 97 份 wiki/lessons/*.json 显式声明合法 8 轨道且同轨无重复 order 碰撞', () => {
     const lessonDir = path.join(WIKI, 'lessons');
     const files = fs.readdirSync(lessonDir).filter(f => f.endsWith('.json')).sort();
-    expect(files).toHaveLength(96);
+    expect(files).toHaveLength(97);
     expect(MANUAL_TRACKS).toHaveLength(8);
 
     const validTracks = new Set<string>(MANUAL_TRACKS);

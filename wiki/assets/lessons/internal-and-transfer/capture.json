@@ -1,0 +1,523 @@
+{
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 55,
+        "y": 576,
+        "width": 54,
+        "height": 20
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 348,
+        "y": 519,
+        "width": 81,
+        "height": 17
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 1263,
+        "y": 641,
+        "width": 113,
+        "height": 40
+      }
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 562,
+        "y": 356,
+        "width": 399,
+        "height": 42
+      },
+      "value": "沈禾"
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 1303,
+        "y": 836,
+        "width": 96,
+        "height": 40
+      }
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 574,
+        "y": 356,
+        "width": 788,
+        "height": 101
+      },
+      "value": "展厅陈列样衣 20 件（M/L 各 10 件），经终检合格，交付面料部沈禾点收"
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 1303,
+        "y": 836,
+        "width": 96,
+        "height": 40
+      }
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 1312,
+        "y": 836,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 55,
+        "y": 576,
+        "width": 54,
+        "height": 20
+      }
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 280,
+        "y": 187,
+        "width": 99,
+        "height": 40
+      }
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 298,
+        "y": 251,
+        "width": 75,
+        "height": 15
+      }
+    },
+    {
+      "image": "12.webp",
+      "target": {
+        "x": 888,
+        "y": 537,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "13.webp",
+      "target": {
+        "x": 374,
+        "y": 361,
+        "width": 327,
+        "height": 40
+      },
+      "value": "18"
+    },
+    {
+      "image": "14.webp",
+      "target": {
+        "x": 739,
+        "y": 361,
+        "width": 327,
+        "height": 40
+      },
+      "value": "2"
+    },
+    {
+      "image": "15.webp",
+      "target": {
+        "x": 374,
+        "y": 440,
+        "width": 692,
+        "height": 101
+      },
+      "value": "实物点数 18 件完好收下，2 件 L 码袖口轻微线头拒收退回"
+    },
+    {
+      "image": "16.webp",
+      "target": {
+        "x": 992,
+        "y": 571,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "17.webp",
+      "target": {
+        "x": 298,
+        "y": 752,
+        "width": 75,
+        "height": 15
+      }
+    },
+    {
+      "image": "18.webp",
+      "target": {
+        "x": 888,
+        "y": 537,
+        "width": 113,
+        "height": 40
+      }
+    },
+    {
+      "image": "19.webp",
+      "target": {
+        "x": 374,
+        "y": 440,
+        "width": 692,
+        "height": 101
+      },
+      "value": "2 件拒收样衣已于本日退回远山服装返修处理"
+    },
+    {
+      "image": "20.webp",
+      "target": {
+        "x": 992,
+        "y": 571,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "21.webp",
+      "target": {
+        "x": 55,
+        "y": 545,
+        "width": 54,
+        "height": 20
+      }
+    },
+    {
+      "image": "22.webp",
+      "target": {
+        "x": 393,
+        "y": 187,
+        "width": 100,
+        "height": 42
+      }
+    },
+    {
+      "image": "23.webp",
+      "target": {
+        "x": 298,
+        "y": 621,
+        "width": 89,
+        "height": 15
+      }
+    },
+    {
+      "image": "24.webp",
+      "target": {
+        "x": 1078,
+        "y": 718,
+        "width": 300,
+        "height": 40
+      }
+    },
+    {
+      "image": "25.webp",
+      "target": {
+        "x": 1122,
+        "y": 275,
+        "width": 127,
+        "height": 40
+      }
+    },
+    {
+      "image": "26.webp",
+      "target": {
+        "x": 362,
+        "y": 317,
+        "width": 351,
+        "height": 42
+      },
+      "value": "江南成衣"
+    },
+    {
+      "image": "27.webp",
+      "target": {
+        "x": 739,
+        "y": 318,
+        "width": 327,
+        "height": 40
+      },
+      "value": "86"
+    },
+    {
+      "image": "28.webp",
+      "target": {
+        "x": 739,
+        "y": 398,
+        "width": 291,
+        "height": 40
+      },
+      "value": "2027-02-03"
+    },
+    {
+      "image": "29.webp",
+      "target": {
+        "x": 374,
+        "y": 557,
+        "width": 692,
+        "height": 101
+      },
+      "value": "远山服装排期紧张，经双方书面确认取消原加工单，整单转交江南成衣承接"
+    },
+    {
+      "image": "30.webp",
+      "target": {
+        "x": 992,
+        "y": 688,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "31.webp",
+      "target": {
+        "x": 55,
+        "y": 469,
+        "width": 54,
+        "height": 20
+      }
+    },
+    {
+      "image": "32.webp",
+      "target": {
+        "x": 348,
+        "y": 761,
+        "width": 96,
+        "height": 17
+      }
+    },
+    {
+      "image": "33.webp",
+      "target": {
+        "x": 348,
+        "y": 472,
+        "width": 120,
+        "height": 22
+      }
+    },
+    {
+      "image": "34.webp",
+      "target": {
+        "x": 1064,
+        "y": 469,
+        "width": 127,
+        "height": 40
+      }
+    },
+    {
+      "image": "35.webp",
+      "target": {
+        "x": 494,
+        "y": 463,
+        "width": 452,
+        "height": 81
+      },
+      "value": "华盛毛纺确认 30 米色差纬斜报废料不再补发，成衣单按实收 2350 米短结"
+    },
+    {
+      "image": "36.webp",
+      "target": {
+        "x": 872,
+        "y": 574,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "37.webp",
+      "target": {
+        "x": 55,
+        "y": 728,
+        "width": 68,
+        "height": 20
+      }
+    },
+    {
+      "image": "38.webp",
+      "target": {
+        "x": 280,
+        "y": 187,
+        "width": 553,
+        "height": 128
+      }
+    },
+    {
+      "image": "39.webp",
+      "target": {
+        "x": 298,
+        "y": 582,
+        "width": 170,
+        "height": 17
+      }
+    },
+    {
+      "image": "40.webp",
+      "target": {
+        "x": 802,
+        "y": 422,
+        "width": 74,
+        "height": 32
+      }
+    },
+    {
+      "image": "41.webp",
+      "target": {
+        "x": 362,
+        "y": 360,
+        "width": 351,
+        "height": 42
+      },
+      "value": "不追偿"
+    },
+    {
+      "image": "42.webp",
+      "target": {
+        "x": 374,
+        "y": 440,
+        "width": 692,
+        "height": 101
+      },
+      "value": "经核实属小批量色差损耗且低于起赔门槛，公司决定内部消化不追偿"
+    },
+    {
+      "image": "43.webp",
+      "target": {
+        "x": 992,
+        "y": 571,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "44.webp",
+      "target": {
+        "x": 55,
+        "y": 618,
+        "width": 54,
+        "height": 20
+      }
+    },
+    {
+      "image": "45.webp",
+      "target": {
+        "x": 364,
+        "y": 362,
+        "width": 58,
+        "height": 42
+      }
+    },
+    {
+      "image": "46.webp",
+      "target": {
+        "x": 1162,
+        "y": 539,
+        "width": 49,
+        "height": 32
+      }
+    },
+    {
+      "image": "47.webp",
+      "target": {
+        "x": 494,
+        "y": 534,
+        "width": 452,
+        "height": 81
+      },
+      "value": "已核对 QC 不合格复检报告、报废依据与主管不追偿决定，确认无补偿，原采购结算不变"
+    },
+    {
+      "image": "48.webp",
+      "target": {
+        "x": 899,
+        "y": 644,
+        "width": 59,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "d97ece77277b87283a6e1abdb2c09a4969698a5f",
+    "capturedAt": "2026-12-20T02:23:05.389Z",
+    "internalOrderCode": "SO-G-26-001",
+    "transferredFrom": "CG-G-2612-002",
+    "transferredTo": "CG-G-2612-006",
+    "fabricPoCode": "CG-F-2612-001",
+    "overflowChecks": {
+      "orders": {
+        "scrollWidth": 1280,
+        "clientWidth": 1280
+      },
+      "procurement": {
+        "scrollWidth": 1280,
+        "clientWidth": 1280
+      },
+      "inventory": {
+        "scrollWidth": 1280,
+        "clientWidth": 1280
+      },
+      "financePayables": {
+        "scrollWidth": 1280,
+        "clientWidth": 1280
+      }
+    },
+    "assertions": {
+      "finance_internalSend403": {
+        "status": 403,
+        "code": "FORBIDDEN",
+        "message": "当前账号没有执行此操作的权限"
+      },
+      "finance_transfer403": {
+        "status": 403,
+        "code": "FORBIDDEN",
+        "message": "当前账号没有执行此操作的权限"
+      },
+      "sales_receiveOther403": {
+        "status": 403,
+        "code": "FORBIDDEN",
+        "message": "仅本次指定接收账号可办理点收或更正"
+      },
+      "sales_noRecovery403": {
+        "status": 403,
+        "code": "FORBIDDEN",
+        "message": "当前账号没有执行此操作的权限"
+      },
+      "sales_disposalReview403": {
+        "status": 403,
+        "code": "FORBIDDEN",
+        "message": "当前账号没有执行此操作的权限"
+      },
+      "buyer_shortClose403": {
+        "status": 403,
+        "code": "FORBIDDEN",
+        "message": "仅当前成衣负责人可确认不补发"
+      },
+      "qc_transfer403": {
+        "status": 403,
+        "code": "FORBIDDEN",
+        "message": "当前账号没有执行此操作的权限"
+      },
+      "reviewer_disposalReview403": {
+        "status": 403,
+        "code": "FORBIDDEN",
+        "message": "当前账号没有执行此操作的权限"
+      }
+    }
+  }
+}
