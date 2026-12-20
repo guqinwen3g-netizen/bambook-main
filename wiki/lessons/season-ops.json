@@ -273,5 +273,13 @@
   "nextLesson": {
     "id": "tutorial-season-crm",
     "title": "【业务员/主管】展会线索转 CRM 与关系智库全生命周期管理"
+  },
+  "verification": {
+    "playback": {
+      "status": "passed",
+      "checkedAt": "2026-12-20T03:13:25.046Z",
+      "softwareCommit": "9ad045adf1c252cf7cc2342a567903354ee05b02",
+      "contentSha256": "cfc09741c15cfaf29610b65b2d32705966cd1855861ab3fd358b180cd3fb8c2b"
+    }
   }
 }
