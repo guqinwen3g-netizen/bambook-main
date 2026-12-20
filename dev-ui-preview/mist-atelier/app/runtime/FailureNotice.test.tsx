@@ -3,6 +3,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { Dialog, MistRoot } from '../../../../components/mist';
+import { setInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import { FailureNotice } from './FailureNotice';
 import { usePageFailureHost, usePageFailures } from './errorPresentation';
 
@@ -37,4 +38,25 @@ it('stays in place without a shell and withdraws from the card when the failure 
   expect(host.querySelector('[data-shell-card]')!.textContent).toContain('服务器无响应');
   render(<Shell>{null}</Shell>);
   expect(host.querySelector('[data-shell-card]')!.textContent).toBe('');
+});
+
+it('W152: translates string titles automatically in en-US and keeps non-string ReactNode titles intact', () => {
+  try {
+    act(() => setInterfaceLanguage('en-US'));
+    render(<FailureNotice title="Agent连接读取失败" detail="timeout" retry={vi.fn()} />);
+    expect(host.textContent).toContain('Failed to load Agent connections');
+    expect(host.textContent).toContain('timeout');
+
+    render(<Shell><Dialog open onClose={vi.fn()} title="Task"><FailureNotice title="任务详情读取失败" detail="502" /></Dialog></Shell>);
+    expect(document.querySelector('.mist-dialog')!.textContent).toContain('Failed to load task details');
+
+    render(<FailureNotice title={<span data-custom-title>Custom <strong>Node</strong></span>} detail="fallback" />);
+    expect(host.querySelector('[data-custom-title]')?.textContent).toBe('Custom Node');
+
+    act(() => setInterfaceLanguage('zh-CN'));
+    render(<FailureNotice title="Agent连接读取失败" detail="timeout" />);
+    expect(host.textContent).toContain('Agent连接读取失败');
+  } finally {
+    act(() => setInterfaceLanguage('zh-CN'));
+  }
 });

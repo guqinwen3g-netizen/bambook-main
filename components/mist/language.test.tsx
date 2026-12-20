@@ -5044,7 +5044,7 @@ describe('W126 regex safety guards & B2 reconciliation/collection terminology', 
       const mustNotHijack = [
         '金额无效',
         '核销金额',
-        '确认关闭',
+        '确认某项',
         '- 起订量：',
         '已转 CRM，请从客户主线跟进',
         '合同第 7 条',
@@ -5121,5 +5121,48 @@ describe('W126 regex safety guards & B2 reconciliation/collection terminology', 
     expect(reviewedEnglish['坏账核销']).toBe('Bad-debt write-off');
     expect(reviewedEnglish['核销坏账']).toBe('Write off bad debt');
     expect(reviewedEnglish['核销调整']).toBe('Write-off adjustments');
+  });
+
+  it('W152: covers all 24 missing en-US.json entries with zero Chinese remnants and zero sub-dictionary conflicts', () => {
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    const keys = [
+      '此凭据仅显示一次，关闭后将无法再次查看。',
+      '继续查看',
+      '确认关闭',
+      '关闭连接凭据？',
+      '关闭长期凭据？',
+      '关闭任务连接？',
+      '还没有报价',
+      '未能放弃变更草稿',
+      '请稍后重新读取',
+      '加工履行记录',
+      '当前没有未取消的出运计划',
+      'Agent连接读取失败',
+      '任务详情读取失败',
+      '任务记录读取失败',
+      '通知操作未完成',
+      'Agent 通知读取失败',
+      '辅料操作未完成',
+      '平台设置未完成',
+      '小组范围读取失败',
+      '审计日志导出未完成',
+      '整理未完成',
+      '上传原始凭据',
+      '如：月结30天 / 30%定金',
+      '尚未设置最低毛利率',
+    ];
+    try {
+      setInterfaceLanguage('en-US');
+      for (const key of keys) {
+        expect(Object.prototype.hasOwnProperty.call(english, key), `missing in en-US.json: ${key}`).toBe(true);
+        expect(Object.prototype.hasOwnProperty.call(reviewedEnglish, key), `conflicts with en-US-reviewed.ts: ${key}`).toBe(false);
+        expect(Object.prototype.hasOwnProperty.call(opsW118English, key), `conflicts with en-US-ops-w118.ts: ${key}`).toBe(false);
+        const translated = uiText(key);
+        expect(HAS_ZH.test(translated), `${key} -> ${translated}`).toBe(false);
+        expect(translated.trim().length, `empty translation for ${key}`).toBeGreaterThan(0);
+      }
+    } finally {
+      setInterfaceLanguage('zh-CN');
+    }
   });
 });
