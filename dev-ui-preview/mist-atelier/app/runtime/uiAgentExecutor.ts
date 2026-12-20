@@ -681,6 +681,14 @@ function closeComboboxDropdown(el: HTMLElement, options: readonly HTMLElement[])
   const popup = controlledEl
     ?? options[0]?.closest<HTMLElement>('[role="listbox"], [role="menu"]')
     ?? null;
+
+  // 原生 <input> 型 combobox（如 AutocompleteInput）：监听器绑在 input 而非 portal 弹层上，
+  // 直接 blur 可安全触发 onBlur -> setOpen(false)，绝不对 input 调 click() 或向 document/window 穿透 Escape。
+  if (el instanceof HTMLInputElement) {
+    el.blur?.();
+    return;
+  }
+
   const ownerDialog = el.closest<HTMLElement>('[role="dialog"][aria-modal="true"]');
 
   // <Dialog>/<Drawer> 的 useModalFocus 在 document capture 阶段拦 Escape；
@@ -707,7 +715,8 @@ function closeComboboxDropdown(el: HTMLElement, options: readonly HTMLElement[])
     }
     return;
   }
-  el.dispatchEvent(escapeEvent());
+  // 无可见受控 popup 时绝不派发 bubbles:true 的 Escape（会穿透到 AiGuideOverlay 的 window capture 误触发接管）
+  el.blur?.();
 }
 
 export function setReactControlValue(el: HTMLElement, value: string): boolean {
@@ -1183,7 +1192,7 @@ export class UiAgentExecutor {
   }
 
   private async delay(ms: number, token: number): Promise<boolean> {
-    if (ms <= 0) return !this.isCancelled(token);
+    if (ms <= 0 || this.isCancelled(token)) return !this.isCancelled(token);
     await new Promise<void>(resolve => {
       let timer: number | undefined;
       const finish = () => {
@@ -1594,13 +1603,17 @@ export class UiAgentExecutor {
         setReactControlValue(el, prevValue);
       }
     };
+    const restoreAndClose = () => {
+      restorePrevValue();
+      closeComboboxDropdown(el, findComboboxOptions(el));
+    };
     const ok = await this.typeTextVisibly(el, value, token);
     if (this.isCancelled(token)) {
-      restorePrevValue();
+      restoreAndClose();
       return { outcome: 'cancelled' };
     }
     if (!ok) {
-      restorePrevValue();
+      restoreAndClose();
       return { outcome: 'failed' };
     }
 
@@ -1609,7 +1622,7 @@ export class UiAgentExecutor {
       ? await this.waitForComboboxOptions(el, token, waitMs)
       : (await Promise.resolve(), findComboboxOptions(el));
     if (this.isCancelled(token)) {
-      restorePrevValue();
+      restoreAndClose();
       return { outcome: 'cancelled' };
     }
 
@@ -1620,8 +1633,7 @@ export class UiAgentExecutor {
         return { outcome: 'selected' };
       }
       if (isStrictChoice) {
-        closeComboboxDropdown(el, options);
-        restorePrevValue();
+        restoreAndClose();
         return { outcome: match.kind, suggestions: match.suggestions };
       }
       return { outcome: 'filled' };
@@ -1635,10 +1647,10 @@ export class UiAgentExecutor {
           setReactControlValue(el, match.item);
           return { outcome: 'selected' };
         }
-        restorePrevValue();
+        restoreAndClose();
         return { outcome: match.kind, suggestions: match.suggestions };
       }
-      restorePrevValue();
+      restoreAndClose();
       return { outcome: 'unmatched', suggestions: [] };
     }
 

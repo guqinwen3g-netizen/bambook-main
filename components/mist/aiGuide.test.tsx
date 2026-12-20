@@ -1754,7 +1754,7 @@ describe('Floating AI Copilot (AssistantDrawer) & Tabs/Segmented guideKey pass-t
           <button
             type="button"
             data-ai-guide="w173.top-btn"
-            ref={el => { if (el) mockRect(el, { left: 100, top: 8, width: 120, height: 32 }); }}
+            ref={el => { if (el) mockRect(el, { left: 420, top: 8, width: 120, height: 32 }); }}
           >
             顶部按钮
           </button>
@@ -1786,21 +1786,63 @@ describe('Floating AI Copilot (AssistantDrawer) & Tabs/Segmented guideKey pass-t
       expect(card).not.toBeNull();
       expect(observeSpy).toHaveBeenCalledWith(card);
 
-      // NIT-12: MutationObserver watches 'inert'
-      expect(moFilters.some(filter => filter?.includes('inert'))).toBe(true);
+      // NIT-12: target-tracking MutationObserver (identified by 'data-menu-open') specifically watches 'inert'
+      const targetObserverFilter = moFilters.find(filter => filter?.includes('data-menu-open'));
+      expect(targetObserverFilter).toBeDefined();
+      expect(targetObserverFilter).toContain('inert');
 
-      // P2-7: collectAvoidRects includes .mist-ui-agent-bar (rendered in portal on document.body)
+      // SHOULD_FIX-1: when spotlight.top < 32 (badge flips below), bottom-placed card clears spotlight.bottom + 26px badge area
+      const spotlightEl = document.querySelector<HTMLElement>('.mist-guide-spotlight')!;
+      const spotlightBottom = Number.parseFloat(spotlightEl.style.top || '0') + Number.parseFloat(spotlightEl.style.height || '0');
+      const cardTopBeforeBar = Number.parseFloat(card!.style.top || '0');
+      expect(cardTopBeforeBar).toBeGreaterThanOrEqual(spotlightBottom + 26);
+
+      // P2-7: collectAvoidRects includes .mist-ui-agent-bar (rendered in portal on document.body).
+      // Position agentBar [250..530, 0..110] so naive bottom placement (left ~340, top ~82) collides,
+      // forcing computeGuideCardPosition to place the card clear of it (e.g. right at left ~558).
       const agentBar = document.querySelector<HTMLElement>('.mist-ui-agent-bar');
       expect(agentBar).not.toBeNull();
-      mockRect(agentBar!, { left: 300, top: 10, width: 420, height: 42 });
+      mockRect(agentBar!, { left: 260, top: 10, width: 260, height: 90 });
       mockRect(card!, { left: 0, top: 0, width: 280, height: 180 });
       act(() => {
         window.dispatchEvent(new Event('resize'));
         vi.advanceTimersByTime(32);
       });
-      // Card should not overlap the top bar rect (10..52 + 10px padding -> bottom 62)
       const cardTop = Number.parseFloat(card!.style.top || '0');
-      expect(cardTop).toBeGreaterThanOrEqual(52);
+      const cardLeft = Number.parseFloat(card!.style.left || '0');
+      const avoidsBar = cardTop >= 110 || cardLeft + 280 <= 250 || cardLeft >= 530;
+      expect(avoidsBar).toBe(true);
+
+      // P1-5 (error state): manual click while agentStatus === 'error' must NOT advance or close
+      cleanups.pop()?.();
+      const errHost = render(
+        <MistRoot>
+          <button
+            type="button"
+            data-ai-guide="w173.err-btn"
+            ref={el => { if (el) mockRect(el, { left: 100, top: 80, width: 120, height: 32 }); }}
+          >
+            错误态按钮
+          </button>
+          <AiGuideOverlay
+            steps={[
+              { target: 'w173.err-btn', title: '错误态', tip: '提示', action: 'click' },
+              { target: 'w173.second-btn', title: '第二步', tip: '提示' },
+            ]}
+            activeIndex={0}
+            agentMode
+            agentStatus="error"
+            onStepChange={onStepChange}
+            onClose={onClose}
+            onConfirmGateComplete={onConfirmGateComplete}
+          />
+        </MistRoot>,
+      );
+      act(() => errHost.querySelector<HTMLButtonElement>('[data-ai-guide="w173.err-btn"]')!.click());
+      act(() => vi.advanceTimersByTime(400));
+      expect(onStepChange).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
+      expect(onConfirmGateComplete).not.toHaveBeenCalled();
 
       // P2-8: badge flips below when spotlight.top < 32 (rendered during running/waiting_confirm)
       cleanups.pop()?.();

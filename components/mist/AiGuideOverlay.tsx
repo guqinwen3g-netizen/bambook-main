@@ -1042,13 +1042,21 @@ export function AiGuideOverlay({
         height: window.innerHeight || 800,
       };
       const avoidRects = collectAvoidRects(baseRoot, viewport);
+      const badgeBelow = box.top < 32;
       const cardAnchorBox: AiGuideRect = agentMode
-        ? {
-            left: box.left,
-            top: Math.max(4, box.top - 26),
-            width: box.width,
-            height: box.height + Math.min(26, Math.max(0, box.top - 4)),
-          }
+        ? badgeBelow
+          ? {
+              left: box.left,
+              top: box.top,
+              width: box.width,
+              height: box.height + 26,
+            }
+          : {
+              left: box.left,
+              top: Math.max(4, box.top - 26),
+              width: box.width,
+              height: box.height + Math.min(26, Math.max(0, box.top - 4)),
+            }
         : box;
       setCardPos(computeGuideCardPosition(cardAnchorBox, cardSize, viewport, avoidRects));
     };

@@ -2080,12 +2080,13 @@ describe('W58 Track B: checkbox scanning, rich control scanner, multi-row dedup 
       root.remove();
     }
 
-    // 2) P2-9a: AiGuideProvider forwards currentView to AiGuideOverlay so mismatched step.view suppresses stale spotlight during route change
+    // 2) P2-9a: AiGuideProvider forwards currentView to AiGuideOverlay so mismatched step.view suppresses stale spotlight
+    // without relying on lastShownStepKeyRef (stepIdentityKey changes from '0:first.btn:orders' to '1:shared.btn:orders')
     const hostDiv = document.createElement('div');
     document.body.append(hostDiv);
     const localRoot = createRoot(hostDiv);
     let api: ReturnType<typeof useAiGuide> | null = null;
-    function ViewHarness({ view, mountBtn = true }: { view: string; mountBtn?: boolean }) {
+    function ViewHarness({ view, mountBtn = true, mountFirst = false }: { view: string; mountBtn?: boolean; mountFirst?: boolean }) {
       const Inner = () => {
         api = useAiGuide();
         return null;
@@ -2099,6 +2100,13 @@ describe('W58 Track B: checkbox scanning, rich control scanner, multi-row dedup 
           React.createElement(
             'div',
             { className: 'mist-canvas' },
+            mountFirst
+              ? React.createElement('button', {
+                  type: 'button',
+                  'data-ai-guide': 'first.btn',
+                  ref: (el: HTMLElement | null) => { if (el) setBox(el, 120, 36, 80, 80); },
+                }, '第一步按钮')
+              : null,
             mountBtn
               ? React.createElement('button', {
                   type: 'button',
@@ -2112,19 +2120,25 @@ describe('W58 Track B: checkbox scanning, rich control scanner, multi-row dedup 
       );
     }
     act(() => {
-      localRoot.render(React.createElement(ViewHarness, { view: 'orders', mountBtn: true }));
+      localRoot.render(React.createElement(ViewHarness, { view: 'orders', mountFirst: true, mountBtn: false }));
     });
     act(() => {
       api!.startGuide([
-        { target: 'shared.btn', title: '第一步', tip: '提示', view: 'orders' },
-        { target: 'shared.btn', title: '第二步', tip: '提示', view: 'customers' },
+        { target: 'first.btn', title: '第一步', tip: '提示', view: 'orders' },
+        { target: 'shared.btn', title: '第二步', tip: '提示', view: 'orders' },
       ]);
     });
-    expect(document.querySelector('.mist-guide-spotlight')).not.toBeNull();
-    // Switch view from 'orders' -> 'customs' (exact preset won't adopt shared.btn, so step.view 'orders' stays active with awaitingViewMount=true and currentView='customs') — spotlight must be suppressed
+    expect(api!.activeGuide).not.toBeNull();
+    expect(document.querySelector('.mist-guide-spotlight')?.getAttribute('data-ai-guide-spotlight')).toBe('first.btn');
+    // Switch activeIndex 0 -> 1 AND view 'orders' -> 'customs' while mounting shared.btn:
+    // stepIdentityKey differs from lastShownStepKeyRef, target is not nav.*, awaitingTarget is true,
+    // so ONLY isStepViewMismatched('orders', 'customs') can suppress the spotlight.
     act(() => {
-      localRoot.render(React.createElement(ViewHarness, { view: 'customs', mountBtn: true }));
+      api!.setStepIndex(1);
+      localRoot.render(React.createElement(ViewHarness, { view: 'customs', mountFirst: false, mountBtn: true }));
     });
+    expect(api!.activeGuide).not.toBeNull();
+    expect(document.querySelector('[data-ai-guide="shared.btn"]')).not.toBeNull();
     expect(document.querySelector('.mist-guide-spotlight')).toBeNull();
 
     // 3) P2-9b: MutationObserver during cross-page transition is rAF-throttled and cancelled on cleanup
@@ -2152,8 +2166,12 @@ describe('W58 Track B: checkbox scanning, rich control scanner, multi-row dedup 
     }
     (globalThis as any).MutationObserver = MockMO;
     try {
-      act(() => localRoot.render(React.createElement(ViewHarness, { view: 'customers', mountBtn: false })));
-      act(() => localRoot.render(React.createElement(ViewHarness, { view: 'customs', mountBtn: false })));
+      act(() => localRoot.render(React.createElement(ViewHarness, { view: 'orders', mountFirst: true, mountBtn: false })));
+      act(() => {
+        api!.startGuide([{ target: 'first.btn', title: '订单', tip: '提示', view: 'orders' }]);
+      });
+      expect(api!.activeGuide).not.toBeNull();
+      act(() => localRoot.render(React.createElement(ViewHarness, { view: 'customs', mountFirst: false, mountBtn: false })));
       const activeObservers = observers.filter(o => !o.disconnected);
       expect(activeObservers.length).toBeGreaterThan(0);
       const beforeRaf = rafSpy.mock.calls.length;

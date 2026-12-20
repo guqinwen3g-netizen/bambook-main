@@ -2265,18 +2265,111 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
     execUnmatched.stop();
     await unmatchedRun;
 
-    // 6) P1-4b: fillInputCombobox restores prevValue when stopped mid-typing
-    const execCancel = makeExec(60, 120);
-    const cancelRun = execCancel.start([
+    // 6) P1-4b: fillInputCombobox restores prevValue and fires input/change deterministically when stopped mid-typing
+    const restoreEvents: Array<{ type: string; value: string }> = [];
+    let execCancel: UiAgentExecutor | null = null;
+    let stoppedMidTyping = false;
+    let resolveStopped!: () => void;
+    const stoppedPromise = new Promise<void>(resolve => { resolveStopped = resolve; });
+    const onCancelTestInput = () => {
+      restoreEvents.push({ type: 'input', value: inputCombo.value });
+      if (!stoppedMidTyping && inputCombo.value !== '原有有效客户') {
+        stoppedMidTyping = true;
+        execCancel?.stop();
+        // Wait for typeTextVisibly to unwind and restorePrevValue to run synchronously after isCancelled check
+        resolveStopped();
+      }
+    };
+    const onCancelTestChange = () => {
+      restoreEvents.push({ type: 'change', value: inputCombo.value });
+    };
+    inputCombo.addEventListener('input', onCancelTestInput);
+    inputCombo.addEventListener('change', onCancelTestChange);
+    execCancel = makeExec(20, 120);
+    execCancel.start([
       { target: 'w173.input-combo', title: '客户', tip: '', action: 'fill', value: '新输入的一段很长客户名称测试' },
     ]);
-    await new Promise(r => setTimeout(r, 90));
-    execCancel.stop();
-    await cancelRun;
+    await stoppedPromise;
+    await flushMicrotasks(8);
+    await new Promise(r => setTimeout(r, 30));
+    inputCombo.removeEventListener('input', onCancelTestInput);
+    inputCombo.removeEventListener('change', onCancelTestChange);
+    expect(stoppedMidTyping).toBe(true);
     expect(inputCombo.value).toBe('原有有效客户');
+    expect(restoreEvents.some(e => e.type === 'input' && e.value === '原有有效客户')).toBe(true);
+    expect(restoreEvents.some(e => e.type === 'change' && e.value === '原有有效客户')).toBe(true);
     inputCombo.remove();
 
-    // 7) P1-4c: setReactControlValue closes expanded custom combobox when no option matches
+    // 7) W173 R2 BLOCKER-1: real AutocompleteInput inside modal dialog restores prevValue (firing input/change),
+    // closes dropdown cleanly via blur, never closes outer Dialog, and never leaks Escape to window
+    let dialogOpen = true;
+    let windowEscCount = 0;
+    const onWindowKeyCapture = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        windowEscCount += 1;
+        if (dialogOpen) dialogOpen = false;
+      }
+    };
+    window.addEventListener('keydown', onWindowKeyCapture, true);
+    const acEvents: Array<{ type: string; value: string }> = [];
+    function DialogAutocompleteHarness() {
+      const [val, setVal] = React.useState('华东客户');
+      const wrapRef = React.useRef<HTMLDivElement>(null);
+      React.useLayoutEffect(() => {
+        const input = wrapRef.current?.querySelector<HTMLInputElement>('input');
+        if (input) setBox(input);
+      });
+      return React.createElement(
+        MistRoot,
+        null,
+        React.createElement(
+          'div',
+          { ref: wrapRef, id: 'w173-ac-dialog', role: 'dialog', 'aria-modal': 'true' },
+          React.createElement(AutocompleteInput, {
+            'data-ai-guide': 'w173.ac-input',
+            value: val,
+            options: ['华东客户', '华南客户'],
+            onChange: e => {
+              acEvents.push({ type: 'change', value: e.target.value });
+              setVal(e.target.value);
+            },
+            onInput: e => {
+              acEvents.push({ type: 'input', value: (e.currentTarget as HTMLInputElement).value });
+            },
+          }),
+        ),
+      );
+    }
+    const acHost = render(React.createElement(DialogAutocompleteHarness));
+    const acInput = acHost.querySelector<HTMLInputElement>('input[data-ai-guide="w173.ac-input"]')!;
+    states.length = 0;
+    const execAc = new UiAgentExecutor({
+      stepDelayMs: 0,
+      waitTimeoutMs: 80,
+      getRoot: () => acHost,
+      onStateChange: s => states.push(s),
+    });
+    const acRun = execAc.start([
+      { target: 'w173.ac-input', title: '客户', tip: '', action: 'select', value: '完全不存在的客户' },
+    ]);
+    await act(async () => {
+      await new Promise(r => setTimeout(r, 40));
+    });
+    await flushMicrotasks();
+    window.removeEventListener('keydown', onWindowKeyCapture, true);
+    expect(states[states.length - 1]?.status).toBe('waiting_confirm');
+    expect(acInput.value).toBe('华东客户');
+    expect(acEvents[acEvents.length - 1]?.value).toBe('华东客户');
+    expect(acEvents.some(e => e.type === 'input' && e.value === '华东客户')).toBe(true);
+    expect(acEvents.some(e => e.type === 'change' && e.value === '华东客户')).toBe(true);
+    expect(acInput.getAttribute('aria-expanded')).toBe('false');
+    expect(document.querySelector('[role="listbox"]')).toBeNull();
+    expect(dialogOpen).toBe(true);
+    expect(windowEscCount).toBe(0);
+    execAc.stop();
+    await acRun;
+
+    // 8) P1-4c: setReactControlValue closes expanded custom combobox when no option matches
     const plainCombo = document.createElement('button');
     plainCombo.setAttribute('role', 'combobox');
     plainCombo.setAttribute('aria-expanded', 'false');

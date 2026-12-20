@@ -1952,6 +1952,7 @@ export function AiGuideProvider({
         return;
       }
       if (tryAdoptNewPage(!exactPresets)) {
+        disposed = true;
         observer.disconnect();
         cleanupTimers();
       }
@@ -1986,8 +1987,9 @@ export function AiGuideProvider({
             return;
           }
           if (tryAdoptNewPage(true)) {
+            disposed = true;
             observer.disconnect();
-            window.clearTimeout(settleTimer);
+            cleanupTimers();
           }
         }, SECTION_FALLBACK_WAIT_MS)
       : undefined;
