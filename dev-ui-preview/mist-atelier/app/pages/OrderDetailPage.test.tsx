@@ -2430,3 +2430,172 @@ it('W121: localizes unit in drawer/snapshot/diff/costing-trace, avoids double mi
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W138-Pack-C: passes captured expectedRevision for submit, discardChange, document.generate (with/without seal) and domesticInvoice, including revision 0', async () => {
+  const actor = lineEditorFixture('approved', 4, 12);
+  const state = store.state!;
+  const order = state.orders[0];
+  const line = state.orderLines[0];
+  // Prepare a change draft for submit + discardChange checks.
+  store.state = applyMistCommand(state, {
+    type: 'order.governance.saveDraft',
+    payload: {
+      orderId,
+      input: order.governance!.contract,
+      lines: [{ id: line.id, name: line.name, style: line.style, img: line.img, fulfillmentMode: line.fulfillmentMode, cmtIncludedItems: line.cmtIncludedItems, qty: 4, unit: '件', price: 15 }],
+      reason: '修订单价测试并发锁',
+    },
+  }, actor).state;
+  store.run.mockResolvedValue({ requestId: 'ok', revision: 6, result: {} });
+
+  // 1) discardChange captures open-time revision 5 and ignores background bump to 6
+  store.workspace = { id: 'workspace', revision: 5 };
+  render();
+  await act(async () => getByRole(host, 'button', { name: '放弃变更草稿' }).click());
+  const discardDialog = getByRole(document.body, 'dialog', { name: '放弃变更草稿' });
+  store.workspace = { id: 'workspace', revision: 6 };
+  render();
+  store.run.mockClear();
+  await act(async () => getByRole(discardDialog, 'button', { name: '放弃' }).click());
+  expect(store.run).toHaveBeenCalledWith(
+    { type: 'order.governance.discardChange', payload: { orderId } },
+    { expectedRevision: 5 },
+  );
+
+  // 2) discardChange handles expectedRevision === 0 boundary
+  store.workspace = { id: 'workspace', revision: 0 };
+  render();
+  await act(async () => getByRole(host, 'button', { name: '放弃变更草稿' }).click());
+  const discardZeroDialog = getByRole(document.body, 'dialog', { name: '放弃变更草稿' });
+  store.workspace = { id: 'workspace', revision: 2 };
+  render();
+  store.run.mockClear();
+  await act(async () => getByRole(discardZeroDialog, 'button', { name: '放弃' }).click());
+  expect(store.run).toHaveBeenCalledWith(
+    { type: 'order.governance.discardChange', payload: { orderId } },
+    { expectedRevision: 0 },
+  );
+
+  // 3) order.governance.submit passes render-time revision (including 0)
+  store.workspace = { id: 'workspace', revision: 0 };
+  render();
+  store.run.mockClear();
+  await act(async () => getByRole(host, 'button', { name: '提交变更审批' }).click());
+  expect(store.run).toHaveBeenCalledWith(
+    { type: 'order.governance.submit', payload: { orderId } },
+    { expectedRevision: 0 },
+  );
+
+  store.workspace = { id: 'workspace', revision: 9 };
+  render();
+  store.run.mockClear();
+  await act(async () => getByRole(host, 'button', { name: '提交变更审批' }).click());
+  expect(store.run).toHaveBeenCalledWith(
+    { type: 'order.governance.submit', payload: { orderId } },
+    { expectedRevision: 9 },
+  );
+
+  // 4) order.document.generate (no seal) locks to dialog open revision 5 and advances on own receipt
+  store.workspace = { id: 'workspace', revision: 5 };
+  store.run.mockResolvedValue({ requestId: 'doc-pi', revision: 6, result: {} });
+  render();
+  await act(async () => getByRole(host, 'button', { name: '客户单据' }).click());
+  const docDialog = getByRole(document.body, 'dialog', { name: /客户单据/ });
+  store.workspace = { id: 'workspace', revision: 8 };
+  render();
+  store.run.mockClear();
+  const piRow = within(docDialog).getByRole('row', { name: /形式发票/ });
+  await act(async () => within(piRow).getByRole('button', { name: '生成' }).click());
+  expect(store.run).toHaveBeenCalledWith(
+    { type: 'order.document.generate', payload: { orderId, kind: 'PI' } },
+    { expectedRevision: 5 },
+  );
+  // Own receipt advanced documentRevisionRef to 6 -> subsequent SC uses 6 (not background 8)
+  store.run.mockClear();
+  const scRow = within(docDialog).getByRole('row', { name: /销售合同/ });
+  await act(async () => within(scRow).getByRole('button', { name: '生成' }).click());
+  expect(store.run).toHaveBeenCalledWith(
+    { type: 'order.document.generate', payload: { orderId, kind: 'SC' } },
+    { expectedRevision: 6 },
+  );
+  await act(async () => getByRole(docDialog, 'button', { name: /关闭/ }).click());
+
+  // 5) order.document.generate (with seal) preserves open revision 0 across sealPick dialog
+  (store.state! as any).seals = [{
+    id: 'seal-1', name: '公司合同章', kind: 'contract', status: 'active', userIds: ['sales'],
+    createdAt: context.now, createdBy: 'admin', updatedAt: context.now,
+  }];
+  store.workspace = { id: 'workspace', revision: 0 };
+  render();
+  await act(async () => getByRole(host, 'button', { name: '客户单据' }).click());
+  const docZeroDialog = getByRole(document.body, 'dialog', { name: /客户单据/ });
+  store.workspace = { id: 'workspace', revision: 3 };
+  render();
+  const piZeroRow = within(docZeroDialog).getByRole('row', { name: /形式发票/ });
+  await act(async () => within(piZeroRow).getByRole('button', { name: '生成' }).click());
+  const sealDialog = getByRole(document.body, 'dialog', { name: '形式发票' });
+  store.workspace = { id: 'workspace', revision: 4 };
+  render();
+  store.run.mockClear();
+  await act(async () => getByRole(sealDialog, 'button', { name: '生成' }).click());
+  expect(store.run).toHaveBeenCalledWith(
+    { type: 'order.document.generate', payload: { orderId, kind: 'PI' } },
+    { expectedRevision: 0 },
+  );
+  await act(async () => getByRole(docZeroDialog, 'button', { name: /关闭/ }).click());
+
+  // 6) DomesticInvoiceDialog submit preserves open-time revision (including 0) across background bumps
+  const domOrder = store.state!.orders[0];
+  domOrder.tradeScope = 'domestic';
+  domOrder.currency = 'CNY';
+  delete domOrder.governance!.changeDraft;
+  domOrder.governance!.status = 'approved';
+  store.state!.invoices = [];
+  store.workspace = { id: 'workspace', revision: 7 };
+  render();
+  await act(async () => getByRole(host, 'button', { name: '开具国内发票' }).click());
+  const invDialog = getByRole(document.body, 'dialog', { name: '开具国内含税发票' });
+  store.workspace = { id: 'workspace', revision: 11 };
+  render();
+  store.run.mockClear();
+  await act(async () => getByRole(invDialog, 'button', { name: '开具国内发票' }).click());
+  expect(store.run).toHaveBeenCalledWith(
+    expect.objectContaining({ type: 'finance.domesticInvoice.issue', payload: expect.objectContaining({ orderId }) }),
+    { expectedRevision: 7 },
+  );
+
+  store.workspace = { id: 'workspace', revision: 0 };
+  render();
+  await act(async () => getByRole(host, 'button', { name: '开具国内发票' }).click());
+  const invZeroDialog = getByRole(document.body, 'dialog', { name: '开具国内含税发票' });
+  store.workspace = { id: 'workspace', revision: 5 };
+  render();
+  store.run.mockClear();
+  await act(async () => getByRole(invZeroDialog, 'button', { name: '开具国内发票' }).click());
+  expect(store.run).toHaveBeenCalledWith(
+    expect.objectContaining({ type: 'finance.domesticInvoice.issue', payload: expect.objectContaining({ orderId }) }),
+    { expectedRevision: 0 },
+  );
+});
+
+it('W138-Pack-C: omits expectedRevision when legacy workspace mock has no revision', async () => {
+  const actor = lineEditorFixture('approved', 4, 12);
+  const state = store.state!;
+  const order = state.orders[0];
+  const line = state.orderLines[0];
+  store.state = applyMistCommand(state, {
+    type: 'order.governance.saveDraft',
+    payload: {
+      orderId,
+      input: order.governance!.contract,
+      lines: [{ id: line.id, name: line.name, style: line.style, img: line.img, fulfillmentMode: line.fulfillmentMode, cmtIncludedItems: line.cmtIncludedItems, qty: 4, unit: '件', price: 15 }],
+      reason: '旧 mock 兼容',
+    },
+  }, actor).state;
+  store.workspace = { id: 'workspace' } as { id: string; revision: number };
+  store.run.mockResolvedValue({ requestId: 'legacy', revision: 1, result: {} });
+  render();
+  store.run.mockClear();
+  await act(async () => getByRole(host, 'button', { name: '提交变更审批' }).click());
+  expect(store.run).toHaveBeenCalledWith({ type: 'order.governance.submit', payload: { orderId } });
+});
