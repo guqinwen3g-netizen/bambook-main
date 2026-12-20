@@ -163,8 +163,31 @@ export const Kbd = ({ children }: { children: React.ReactNode }) => <kbd classNa
 export type Option<V extends string> = { value: V; label?: React.ReactNode; icon?: LucideIcon; ariaLabel?: string; ariaControls?: string; count?: number; guideKey?: string; guideLabel?: string };
 /** 分段器：2–4 个互斥视图（今天/本周、列表/看板）。 */
 export function Segmented<V extends string>({ options, value, onChange, ariaLabel }: { options: Option<V>[]; value: V; onChange: (v: V) => void; ariaLabel?: string }) {
+  const ref = React.useRef<HTMLDivElement>(null);
+  const [scrollFade, setScrollFade] = React.useState(false);
+  const optionKey = options.map(o => `${o.value}:${typeof o.label === 'string' ? o.label : ''}`).join('|');
+
+  React.useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const sync = () => {
+      const next = el.scrollWidth > el.clientWidth + 1 && el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+      setScrollFade(prev => (prev === next ? prev : next));
+    };
+    sync();
+    el.addEventListener('scroll', sync, { passive: true });
+    window.addEventListener('resize', sync);
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(sync) : null;
+    observer?.observe(el);
+    return () => {
+      el.removeEventListener('scroll', sync);
+      window.removeEventListener('resize', sync);
+      observer?.disconnect();
+    };
+  }, [optionKey, options.length, value]);
+
   return (
-    <div className="mist-seg" role="group" aria-label={uiText(ariaLabel)} data-mist-scroll="x">
+    <div ref={ref} className="mist-seg" role="group" aria-label={uiText(ariaLabel)} data-mist-scroll="x" data-scroll-fade={scrollFade ? 'true' : undefined}>
       {options.map(o => (
         <button key={o.value} type="button" aria-pressed={o.value === value} aria-label={uiText(o.ariaLabel)}
           data-ai-guide={o.guideKey} data-ai-guide-label={o.guideLabel} onClick={() => onChange(o.value)}>

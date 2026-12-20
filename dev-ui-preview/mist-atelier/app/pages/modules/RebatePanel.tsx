@@ -307,7 +307,7 @@ export function RebateRatesCard({ state, canWrite, locked, open, run, scopeKey, 
     fields: [{ ...field('hsCode', 'HS 编码'), hint: '4–10 位数字' }, field('rate', '退税率（%）', 'choice', true, EXPORT_REBATE_RATES), field('effectiveFrom', '生效日（按出口日期）', 'date'), field('basis', '依据（公告文号 / 文库版本）')],
     initialValues: { hsCode: '', rate: '13', effectiveFrom: today(), basis: '' },
     submit: v => revLock.runLocked(run, { type: 'rebate.rate.save', payload: { hsCode: text(v, 'hsCode'), rate: text(v, 'rate'), effectiveFrom: text(v, 'effectiveFrom'), basis: text(v, 'basis') } }, openedRevision) });
-  const voidSpec = (r: RebateRate, openedRevision: number | undefined): ModuleEditorSpec => ({ title: `作废 HS ${r.hsCode} · ${r.rate}%`, submitLabel: '作废', submitVariant: 'danger', description: '只能作废尚未被申报使用的版本；作废后保留记录。', fields: [field('reason', '作废原因', 'textarea')], initialValues: { reason: '' },
+  const voidSpec = (r: RebateRate, openedRevision: number | undefined): ModuleEditorSpec => ({ title: `作废 HS ${r.hsCode} · ${r.rate}%`, submitLabel: '作废此条', submitVariant: 'danger', description: '只能作废尚未被申报使用的版本；作废后保留记录。', fields: [field('reason', '作废原因', 'textarea')], initialValues: { reason: '' },
     submit: v => revLock.runLocked(run, { type: 'rebate.rate.void', payload: { id: r.id, reason: text(v, 'reason') } }, openedRevision) });
   return <Card>
     <CardHeader title={ui`退税率版本 · ${rates.filter(r => !r.voided).length}`}
@@ -318,7 +318,7 @@ export function RebateRatesCard({ state, canWrite, locked, open, run, scopeKey, 
       { key: 'from', header: '生效日', width: '110px', render: r => r.effectiveFrom },
       { key: 'basis', header: '依据', width: 'minmax(160px,2fr)', hideOnMobile: true, render: r => <div className="mist-col" style={{ gap: 2 }}><span>{r.basis}</span>{r.voided && <small className="mist-muted">{uiText("作废：")}{r.voided.reason}</small>}</div> },
       { key: 'state', header: '状态', width: '96px', render: r => r.voided ? <Pill>{uiText("已作废")}</Pill> : used.has(r.id) ? <Pill tone="ok">{uiText("已使用")}</Pill> : <Pill tone="accent">{uiText("有效")}</Pill> },
-      ...(canWrite ? [{ key: 'act', header: '', width: '80px', align: 'right' as const, render: (r: RebateRate) => !r.voided && !used.has(r.id) ? <TextLink icon={Ban} disabled={locked} title={locked ? uiText('正在提交，请稍候') : undefined} onClick={() => { if (!locked) open(voidSpec(r, revLock.captureRevision())); }}>{uiText("作废")}</TextLink> : null }] : []),
+      ...(canWrite ? [{ key: 'act', header: '', width: '80px', align: 'right' as const, render: (r: RebateRate) => !r.voided && !used.has(r.id) ? <TextLink icon={Ban} disabled={locked} title={locked ? uiText('正在提交，请稍候') : undefined} onClick={() => { if (!locked) open(voidSpec(r, revLock.captureRevision())); }}>{uiText("作废此条")}</TextLink> : null }] : []),
     ]} footer={pagination.pages > 1 ? <Pagination page={pagination.currentPage} pages={pagination.pages} onChange={pagination.setPage} /> : undefined} />
   </Card>;
 }
@@ -389,7 +389,7 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
       {skippedCount > 0 && <Banner tone="warn" title={ui`有 ${skippedCount} 张专票金额异常，已跳过`} />}
       {candidates.length > 0 && <DataTable ariaLabel={ui`${c.code} 可配专票`} minWidth={680} rows={candidates} rowKey={b => b.id} columns={[
         { key: 'no', header: '发票号', render: b => onBill ? <TextLink onClick={() => onBill(b.id)}>{b.invoiceNo}</TextLink> : <Mono>{b.invoiceNo}</Mono> },
-        { key: 'supplier', header: '供应商', hideOnMobile: true, render: b => b.supplier },
+        { key: 'supplier', header: '供应商', hideOnMobile: true, render: b => <span>{b.supplier}</span> },
         ...(hasSplitCandidate ? [{
           key: 'split',
           header: '拆配比例',
@@ -450,7 +450,7 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
     {claim.settled && <p className="mist-sub">{uiText("少收结清：")}{claim.settled.reason}{masked || !totals ? null : <>{uiText("（较应退 ")}{cny(totals.difference)}）</>}</p>}
     <DataTable ariaLabel={ui`${claim.code} 配单专票`} minWidth={claim.byItems || claim.lines.some(l => l.isSplit) ? 760 : 620} rows={claim.lines} rowKey={l => l.billId} columns={[
       { key: 'no', header: '专票', render: l => onBill ? <TextLink onClick={() => onBill(l.billId)}>{l.invoiceNo}</TextLink> : <Mono>{l.invoiceNo}</Mono> },
-      { key: 'supplier', header: '供应商', hideOnMobile: true, render: l => l.supplier },
+      { key: 'supplier', header: '供应商', hideOnMobile: true, render: l => <span>{l.supplier}</span> },
       ...(claim.lines.some(l => l.isSplit) ? [{
         key: 'split',
         header: '拆配比例',

@@ -550,7 +550,7 @@ export function FxPeriodRatesCard() {
       { key: 'rate', label: '汇率（1 单位外币兑人民币）', type: 'text', required: true, hint: '最多 6 位小数，如 7.1234' }, { key: 'source', label: '依据', type: 'choice', options: FX_RATE_SOURCES, required: true }],
     initialValues: { month: lastMonth, currency: currencies[0] || 'USD', rate: '', source: '' },
     submit: v => revLock.runLocked(run, { type: 'fxrate.period.save', payload: { month: String(v.month || ''), currency: String(v.currency || ''), rate: String(v.rate || '').trim(), source: String(v.source || '') } }, openedRevision) });
-  const voidSpec = (r: FxPeriodRate, openedRevision: number | undefined): ModuleEditorSpec => ({ title: `作废 ${r.month} ${r.currency} 月末汇率`, submitLabel: locale === 'en-US' ? '作废此条' : '作废', description: '作废后保留记录，可重新登记正确汇率。', fields: [{ key: 'reason', label: '作废原因', type: 'textarea', required: true }], initialValues: { reason: '' },
+  const voidSpec = (r: FxPeriodRate, openedRevision: number | undefined): ModuleEditorSpec => ({ title: `作废 ${r.month} ${r.currency} 月末汇率`, submitLabel: '作废此条', description: '作废后保留记录，可重新登记正确汇率。', fields: [{ key: 'reason', label: '作废原因', type: 'textarea', required: true }], initialValues: { reason: '' },
     submit: v => revLock.runLocked(run, { type: 'fxrate.period.void', payload: { id: r.id, reason: String(v.reason || '') } }, openedRevision) });
   // 市场参考不参与记账；这里只把两侧摆在一起，偏离超过阈值时提示，由财务决定是否作废重登。
   const market = useMarketQuotes();
@@ -564,7 +564,7 @@ export function FxPeriodRatesCard() {
       { key: 'currency', header: '币种', width: '72px', render: r => r.currency },
       { key: 'rate', header: '汇率', width: '110px', align: 'right', render: r => <span className="mist-num">{r.rate}</span> },
       { key: 'source', header: '依据', width: 'minmax(160px,2fr)', hideOnMobile: true, render: r => <div className="mist-col" style={{ gap: 2 }}><span>{uiText(r.source)}</span><small className="mist-muted">{r.actor} · {r.createdAt.slice(0, 10)}{uiText(r.voided ? ` · 作废：${r.voided.reason}` : '')}</small></div> },
-      { key: 'act', header: '', width: '90px', align: 'right', render: r => r.voided ? <Pill tone="neutral">{uiText("已作废")}</Pill> : canWrite ? <Button size="sm" disabled={busy} onClick={() => setSpec(voidSpec(r, revLock.captureRevision()))}>{locale === 'en-US' ? uiText("作废此条") : "作废"}</Button> : null },
+      { key: 'act', header: '', width: '90px', align: 'right', render: r => r.voided ? <Pill tone="neutral">{uiText("已作废")}</Pill> : canWrite ? <Button size="sm" disabled={busy} onClick={() => setSpec(voidSpec(r, revLock.captureRevision()))}>{uiText("作废此条")}</Button> : null },
     ]} empty={<EmptyState title={uiText("还没有月末汇率")} compact />} footer={pages > 1 ? <Pagination page={page} pages={pages} onChange={setPage} /> : undefined} />
     <ModuleEditorDialog spec={spec} onClose={() => setSpec(null)} />
   </Card>;
@@ -630,7 +630,7 @@ export function FxRevaluationCard() {
   const historyPagination = useTablePagination(history.length, scopeKey);
   const postSpec = (currentView: NonNullable<typeof view>, openedRevision: number | undefined): ModuleEditorSpec => ({ title: `登记 ${month} 期末调汇`, submitLabel: '登记', description: `按 ${currentView.monthEnd} 账面余额冻结明细：未实现 ${cny(currentView.unrealized)}、结汇已实现 ${cny(currentView.realized)}，合计 ${cny(currentView.total)}（正数为收益）。登记后作为外部账务期末调汇凭证依据；有误可作废重登。`,
     fields: [{ key: 'note', label: '备注', type: 'textarea' }], initialValues: { note: '' }, submit: v => revLock.runLocked(run, { type: 'fxrate.reval.post', payload: { month, note: String(v.note || '') } }, openedRevision) });
-  const voidSpec = (r: FxRevaluation, openedRevision: number | undefined): ModuleEditorSpec => ({ title: `作废 ${r.month} 期末调汇`, submitLabel: locale === 'en-US' ? '作废此条' : '作废', description: '作废后保留记录，可重新登记；须从最近一期倒着作废。', fields: [{ key: 'reason', label: '作废原因', type: 'textarea', required: true }], initialValues: { reason: '' },
+  const voidSpec = (r: FxRevaluation, openedRevision: number | undefined): ModuleEditorSpec => ({ title: `作废 ${r.month} 期末调汇`, submitLabel: '作废此条', description: '作废后保留记录，可重新登记；须从最近一期倒着作废。', fields: [{ key: 'reason', label: '作废原因', type: 'textarea', required: true }], initialValues: { reason: '' },
     submit: v => revLock.runLocked(run, { type: 'fxrate.reval.void', payload: { id: r.id, reason: String(v.reason || '') } }, openedRevision) });
   const blockerText = view && view.blockers.length > 0 ? view.blockers.map(b => formatRevalBlocker(b, locale)).join(locale === 'en-US' ? '; ' : '；') : '';
   return <Card>
@@ -648,7 +648,7 @@ export function FxRevaluationCard() {
       { key: 'unrealized', header: '未实现', width: '140px', align: 'right', render: r => gain(r.unrealized) },
       { key: 'realized', header: '结汇已实现', width: '140px', align: 'right', hideOnMobile: true, render: r => gain(r.realized) },
       { key: 'total', header: '合计', width: '140px', align: 'right', render: r => gain(r.total) },
-      { key: 'act', header: '', width: '90px', align: 'right', render: r => r.voided ? <Pill tone="neutral">{uiText("已作废")}</Pill> : canWrite ? <Button size="sm" disabled={busy} onClick={e => { e.stopPropagation(); setSpec(voidSpec(r, revLock.captureRevision())); }}>{locale === 'en-US' ? uiText("作废此条") : "作废"}</Button> : null },
+      { key: 'act', header: '', width: '90px', align: 'right', render: r => r.voided ? <Pill tone="neutral">{uiText("已作废")}</Pill> : canWrite ? <Button size="sm" disabled={busy} onClick={e => { e.stopPropagation(); setSpec(voidSpec(r, revLock.captureRevision())); }}>{uiText("作废此条")}</Button> : null },
     ]} empty={<EmptyState title={uiText("还没有登记期末调汇")} compact />} footer={historyPagination.pages > 1 ? <Pagination page={historyPagination.page} pages={historyPagination.pages} onChange={historyPagination.setPage} /> : undefined} />
     {detail && <Dialog open onClose={() => setDetail(null)} width={1180} title={ui`${detail.code} · ${detail.month} 期末调汇明细`} description={ui`截至 ${detail.monthEnd}；登记时冻结，之后的流水变动不影响本记录。合计 ${cny(detail.total)}。`}>
       <RevalLinesTable lines={detail.lines} label={uiText("期末调汇明细")} scopeKey={scopeKey} filterKey={detail.id} />
@@ -702,7 +702,7 @@ export function PeriodCloseCard() {
     {rows.length ? <DataTable ariaLabel={uiText('结账记录')} rows={rows} rowKey={r => r.month + r.closedAt} density="comfy" columns={[
       { key: 'm', header: '月份', render: r => r.month },
       { key: 's', header: '状态', render: r => <Pill tone={r.reopened ? 'neutral' : 'ok'}>{uiText(r.reopened ? '已反结账' : '已结账')}</Pill> },
-      { key: 'by', header: '结账人 / 日期', render: r => `${r.closedBy} · ${platformBusinessDate(r.closedAt)}` },
+      { key: 'by', header: '结账人 / 日期', render: r => <span>{r.closedBy} · {platformBusinessDate(r.closedAt)}</span> },
       { key: 'n', header: '说明', render: r => {
         if (!r.reopened) return <span>{r.note}</span>;
         const isEn = locale === 'en-US';
