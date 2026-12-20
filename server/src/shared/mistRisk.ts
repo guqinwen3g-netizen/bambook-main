@@ -57,7 +57,8 @@ const r4 = (v: number) => Math.round(v * 10000) / 10000;
 const DAY = 86400000;
 const toRiskDay = (value: string): string => {
   if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
-  return Number.isFinite(Date.parse(value)) ? riskBusinessDay(value) : value.slice(0, 10);
+  if (/(?:Z|[+-]\d{2}:\d{2})$/i.test(value) && Number.isFinite(Date.parse(value))) return riskBusinessDay(value);
+  return value.slice(0, 10);
 };
 const days = (from: string, to: string) => Math.round((Date.parse(toRiskDay(to) + 'T00:00:00Z') - Date.parse(toRiskDay(from) + 'T00:00:00Z')) / DAY);
 /** 旧记录只有 orderId / Acknowledged / Resolved：按订单来源、其他类型读取，不改写历史。已不在现行类型表里的旧类型同样按其他显示。 */
@@ -139,7 +140,7 @@ export function riskSignals(state: MistState | null, day: string): RiskSignal[] 
   if (!state) return [];
   const out: RiskSignal[] = [];
   for (const i of state.invoices) {
-    if (!isRecognizedMistInvoice(i) || !(i.open > 0) || !i.due || i.due >= day) continue;
+    if (!isRecognizedMistInvoice(i) || !(i.open > 0) || !i.due || toRiskDay(i.due) >= day) continue;
     const late = days(i.due, day);
     out.push({ key: 'invoice-overdue:' + i.id, type: 'credit', level: late > 30 ? 'critical' : 'warning', title: `${mistInvoiceCustomerName(state, i)} 应收逾期 ${late} 天`, basis: `${i.code} 到期 ${i.due}，未收 ${i.currency} ${i.open.toFixed(2)}（原币，未换算）。`, source: { kind: 'invoice', id: i.id, label: i.code + ' · ' + i.customer }, orderId: i.orderId, since: i.due });
   }

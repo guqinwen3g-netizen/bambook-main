@@ -178,6 +178,7 @@ export function draftCustomsDeclaration(root: MistState, shipment: FulfillmentSh
         if (qty4 <= BigInt(0)) return 0;
         const absMinor = BigInt(Math.abs(amountMinor));
         const scaled = roundHalfUpDiv(absMinor * BigInt(1000000), qty4);
+        if (scaled > BigInt(Number.MAX_SAFE_INTEGER)) fail('申报单价超出安全范围', 'DATA_INVALID');
         const signed = amountMinor < 0 ? -Number(scaled) : Number(scaled);
         return signed / 10000;
       })()

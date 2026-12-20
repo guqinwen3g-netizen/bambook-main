@@ -558,5 +558,15 @@ describe('W82-Fix-A P1-2: warehouse rename rewrites position prefixes atomically
     expect(() =>
       f.run({ type: 'fulfillment.stock.transfer', payload: { stockId: 's', quantity: 1, sourceLocation: 'A-01', toWarehouseId: 'w2', toLocation: 'N-01', carrier: '车', note: '超限' } }),
     ).toThrow('调拨单数量已达上限');
+
+    // MAX_STOCK_MOVEMENTS 上限拦截 receiveOther / reserve / release
+    f.root.fulfillment.stockTransfers = [];
+    f.root.fulfillment.stockMovements = Array.from({ length: 50000 }, (_, i) => ({ id: `mv-${i}` })) as any;
+    expect(() =>
+      f.run({ type: 'fulfillment.stock.receiveOther', payload: { orderId: 'o', lineId: 'l', reason: 'customer', source: '客供', name: '坯布', unit: '米', quantity: 1, location: 'A-01', evidence: '单据' } }),
+    ).toThrow('库存流水数量已达上限');
+    expect(() =>
+      f.run({ type: 'fulfillment.stock.reserve', payload: { stockId: 's', orderId: 'o', lineId: 'l', quantity: 1, purpose: '备货' } }),
+    ).toThrow('库存流水数量已达上限');
   });
 });

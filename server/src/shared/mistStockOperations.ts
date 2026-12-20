@@ -123,6 +123,7 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
       const rolls = p.rolls === undefined ? undefined : (Array.isArray(p.rolls) && p.rolls.length && p.rolls.length <= 1000 ? (p.rolls as any[]).map((r, i) => ({ roll: text(r?.roll, `第 ${i + 1} 卷卷号`, 60), quantity: qty(r?.quantity, `第 ${i + 1} 卷数量`), ...(r?.weightKg !== undefined && r.weightKg !== null && r.weightKg !== '' ? { weightKg: qty(r.weightKg, `第 ${i + 1} 卷重量`) } : {}) })) : fail('码单格式无效'));
       if (rolls && new Set(rolls.map(r => r.roll)).size !== rolls.length) fail('码单卷号不能重复');
       if (rolls && sumScale4Big(rolls.map(r => r.quantity)) !== signedDecimalToScale4(quantity)) fail('码单合计与入库数量不一致');
+      if (f.stockMovements.length >= MAX_STOCK_MOVEMENTS) fail(`库存流水数量已达上限（${MAX_STOCK_MOVEMENTS} 条），请联系管理员归档后再建`, 'PRECONDITION');
       const id = ctx.id();
       f.stock.push({ id, sourceKind: 'other', otherReceipt: { reason: p.reason, source: text(p.source, '来源单位 / 单号', 200), evidence: text(p.evidence, '入库依据'), ...(unitCost !== undefined ? { unitCost, currency } : {}) },
         orderId: order.id, lineId: line.id, name: text(p.name, '物料名称', 200), unit, quantity, available: quantity, ...(warehouseId ? { warehouseId } : {}), ...(p.dyeLot ? { dyeLot: text(p.dyeLot, '缸号', 60) } : {}), ...(p.shade ? { shade: text(p.shade, '色号', 60) } : {}), ...(rolls ? { rolls } : {}),
@@ -141,6 +142,7 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
       assertOrderLineOpen(line);
       const quantity = qty(p.quantity, '预留数量');
       if (quantity > freeQuantity(stock)) fail(`可预留数量不足（可用 ${freeQuantity(stock)} ${stock.unit}）`);
+      if (f.stockMovements.length >= MAX_STOCK_MOVEMENTS) fail(`库存流水数量已达上限（${MAX_STOCK_MOVEMENTS} 条），请联系管理员归档后再建`, 'PRECONDITION');
       const id = ctx.id(), purpose = text(p.purpose, '预留用途', 500);
       (stock.reservations ||= []).push({ id, orderId: line.orderId, lineId: line.id, purpose, quantity, at: ctx.now, actor: ctx.actorName });
       f.stockMovements.push({ id: ctx.id(), stockId: stock.id, kind: 'reserve', quantity, location: stock.location, person: ctx.actorName, note: purpose, at: ctx.now, actor: ctx.actorName });
@@ -152,6 +154,7 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
       if (!r) return fail('没有有效预留', 'NOT_FOUND');
       if(isSampleLoanHold(r))fail('商业借样占用只能按原借出归还释放');
       if (r.shipmentId) fail('出运预留须从原出运请求释放', 'PRECONDITION');
+      if (f.stockMovements.length >= MAX_STOCK_MOVEMENTS) fail(`库存流水数量已达上限（${MAX_STOCK_MOVEMENTS} 条），请联系管理员归档后再建`, 'PRECONDITION');
       r.releasedAt = ctx.now; r.releasedBy = ctx.actorName; r.releaseReason = text(p.reason, '释放原因', 500);
       f.stockMovements.push({ id: ctx.id(), stockId: stock.id, kind: 'release', quantity: reservationOpen({ ...r, releasedAt: undefined }), location: stock.location, person: ctx.actorName, note: text(p.reason, '释放原因', 500), at: ctx.now, actor: ctx.actorName });
       event(root, ctx, stock.id, `释放预留：${r.releaseReason}`);
@@ -257,7 +260,7 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
       count.state = p.decision;
       count.decision = { actorId, actor: ctx.actorName, at: ctx.now, decision: p.decision, note: text(p.note, '审批意见') };
       event(root, ctx, count.lines[0].stockId, `${count.code} 盘点调整${p.decision === 'approved' ? '已批准' : '已退回'}`);
-      notifyMist(root, ctx, { title: `${count.code} 盘点调整审批${p.decision === 'approved' ? '已批准' : '已退回'}`, detail: `${ctx.actorName}：${count.decision.note}`, target: { view: 'inventory', id: count.lines[0]?.stockId || '' }, category: 'general' }, [count.requesterId]);
+      notifyMist(root, ctx, { title: `${count.code} 盘点调整审批${p.decision === 'approved' ? '已批准' : '已退回'}`, detail: `${ctx.actorName}：${count.decision.note}`, target: { view: 'inventory', id: count.lines[0]?.stockId || '' }, category: 'general' }, requesterId ? [requesterId] : []);
       return { id: count.id };
     }
   }

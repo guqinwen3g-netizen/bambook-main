@@ -246,12 +246,10 @@ export function applyClaimCoordinationCommand(root: MistState, claims: ClaimLike
       if(row.method==='deduction')fail('请在应付票据登记索赔扣款','PRECONDITION');
       const value=amount(v.amount,'本次落实金额'),minor=mistMoneyMinor(value),deducted=recoveryDeductedMinor(root,row.id),previous=recoveryOtherFulfilledMinor(row);
       if(deducted+previous+minor>mistMoneyMinor(row.agreed??0))fail('本次金额超过工厂补偿未落实余额');
-      const isReceipt=command.type==='platform.claim.recovery.receipt.allocate';
-      if(row.method==='payment'&&!isReceipt)fail('请使用对应到账办理工厂付款','PRECONDITION');
-      if(isReceipt&&row.method!=='payment'&&row.method!=='mixed')fail('当前补偿方式不是工厂付款');
-      if(!isReceipt&&row.method==='mixed'&&v.receiptId!==undefined&&v.receiptId!==null&&v.receiptId!=='')fail('请使用对应到账办理工厂付款','PRECONDITION');
+      if((row.method==='payment'||row.method==='mixed')&&command.type!=='platform.claim.recovery.receipt.allocate')fail('请使用对应到账办理工厂付款','PRECONDITION');
+      if(command.type==='platform.claim.recovery.receipt.allocate'&&row.method!=='payment'&&row.method!=='mixed')fail('当前补偿方式不是工厂付款');
       let entry:ClaimRecoverySettlement;
-      if(isReceipt){
+      if(row.method==='payment'||row.method==='mixed'){
         const receiptId=text(v.receiptId,'对应到账'),receipt=root.receipts.find(item=>item.id===receiptId);
         if(!receipt)fail('对应到账不存在','NOT_FOUND');
         const lcLink=lcReceiptLinkedTo(root,receiptId);

@@ -286,5 +286,10 @@ describe('报关申报资料',()=>{
     const draftNormal = draftCustomsDeclaration(s, shipment);
     expect(draftNormal.items[0].amount).toBe(9.99);
     expect(draftNormal.items[0].unitPrice).toBe(3.33);
+
+    // 极小数量 + 合法上限单价导致 scaled > MAX_SAFE_INTEGER 时抛 DATA_INVALID
+    line.price = 999_999_999_999.99;
+    shipment.lines[0].quantity = 0.0001;
+    expect(() => draftCustomsDeclaration(s, shipment)).toThrow(expect.objectContaining({ code: 'DATA_INVALID' }));
   });
 });
