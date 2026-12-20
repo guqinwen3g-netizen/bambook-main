@@ -1443,10 +1443,12 @@ export class MistRepository {
   }
   async dueAutomations(take:number,after?:string){return this.connectionTransaction(db=>dueAutomations(db,take,after));}
   /** 按当前权限判断，再将同一规则版本的任务和运行记录原子提交。 */
-  async runAutomation(prior:TokenPayload,workspaceId:string,id:string,make:MakeServiceCredential,now=Date.now(),scannedVersion?:number){
+  async runAutomation(prior:TokenPayload,workspaceId:string,id:string,make:MakeServiceCredential,now=Date.now(),scannedVersion?:number,signal?:AbortSignal){
+    if (signal?.aborted) return {fired: false};
     let observedVersion: number | undefined;
     try {
       const read = await this.transact(async db => {
+        if (signal?.aborted) return;
         const {value: rule} = await automationRecord(db, workspaceId, id);
         if (!rule.enabled || rule.removed || scannedVersion !== undefined && rule.version !== scannedVersion) return;
         if (rule.ownerId !== prior.userId) fail('NOT_FOUND', '规则不存在', 404);
@@ -1464,8 +1466,9 @@ export class MistRepository {
         if (!shouldCommitAutomation(rule, decision, now)) return;
         return {rule, decision};
       });
-      if (!read) return {fired: false};
+      if (!read || signal?.aborted) return {fired: false};
       const result = await this.connectionTransaction(async db => {
+        if (signal?.aborted) return {fired: false};
         const {row, value} = await automationRecord(db, workspaceId, id);
         if (!value.enabled || value.removed || value.version !== read.rule.version) return {fired: false};
         const {row: workspace, actor} = await this.own(db, prior, workspaceId, 'ai:chat');
@@ -1473,7 +1476,7 @@ export class MistRepository {
         // same authorized workspace snapshot as the task creation transaction.
         const decision = value.trigger === 'daily' ? read.decision
           : evaluateAutomation(value, (await this.preparedView(db, workspace, actor)).state, now);
-        if (!shouldCommitAutomation(value, decision, now)) return {fired: false};
+        if (!shouldCommitAutomation(value, decision, now) || signal?.aborted) return {fired: false};
         let taskId: string | undefined;
         if (decision.fire) {
           if (!this.platformRuntimeAvailable()) fail('PRECONDITION','平台执行器或模型暂不可用',503);
@@ -1492,7 +1495,7 @@ export class MistRepository {
         await writeAutomation(db, row, value, recordAutomationRun(value, decision, taskId, decision.fire?.detail ?? '', now), 'REVISION_CONFLICT');
         return taskId ? {fired: true, taskId} : {fired: false};
       });
-      if(result.fired)this.wakePlatformTasks();
+      if(result.fired && !signal?.aborted)this.wakePlatformTasks();
       return result;
     } catch (error: any) {
       if (['AGENT_TASK_LIMIT','AGENT_DAILY_LIMIT','REVISION_CONFLICT'].includes(error?.code) || error?.status === 503) return {fired: false};
@@ -1789,6 +1792,7 @@ export class MistRepository {
         actor=owned.actor;
         visible=this.accessView(owned.row,actor,scopeOf(owned.row)).state;
       }
+      await lockTaskRecord(db,workspaceId,lease.taskId);
       const c=(await taskRecord(db,workspaceId,lease.taskId)).value;
       let sources=c.sources;
       let full:{type:string;id:string}|undefined;

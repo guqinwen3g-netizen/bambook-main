@@ -5,19 +5,34 @@ import type { AutomationAuthority } from './agentAutomations';
 import type { MistRepository } from './repository';
 
 export const DEFAULT_AUTOMATION_JOB_TIMEOUT_MS = 30_000;
+export const DEFAULT_AUTOMATION_STOP_DRAIN_MS = 5_000;
 export const MAX_GLOBAL_IN_FLIGHT = 8;
+
+type InFlightEntry = {
+  promise: Promise<'done' | 'error'>;
+  controller: AbortController;
+};
+
+function safeErrorTag(error: unknown): string {
+  const raw = error && typeof error === 'object'
+    ? (typeof (error as { code?: unknown }).code === 'string' && (error as { code: string }).code)
+      || (typeof (error as { name?: unknown }).name === 'string' && (error as { name: string }).name)
+      || 'Error'
+    : typeof error;
+  return /^[A-Za-z0-9_.-]{1,64}$/.test(raw) ? raw : 'unknown';
+}
 
 export class MistAutomationWorker {
   private timer?: ReturnType<typeof setInterval>;
   private scanning = false;
   private stopped = false;
   private scanDone: Promise<void> = Promise.resolve();
-  private inFlight = new Set<string>();
+  private inFlight = new Map<string, InFlightEntry>();
   private cancelActiveWait?: () => void;
 
   constructor(
     private repository: MistRepository,
-    private options: { make: MakeServiceCredential; localActor?: (id: string) => Promise<TokenPayload> | TokenPayload; tickMs?: number; maxPages?: number; jobTimeoutMs?: number; maxGlobalInFlight?: number; onError?: (code: string) => void; now?: () => number },
+    private options: { make: MakeServiceCredential; localActor?: (id: string) => Promise<TokenPayload> | TokenPayload; tickMs?: number; maxPages?: number; jobTimeoutMs?: number; stopDrainMs?: number; maxGlobalInFlight?: number; onError?: (code: string) => void; now?: () => number },
   ) {}
 
   private now() { return this.options.now?.() ?? Date.now(); }
@@ -38,8 +53,29 @@ export class MistAutomationWorker {
     this.stopped = true;
     clearInterval(this.timer);
     this.timer = undefined;
+    for (const entry of this.inFlight.values()) {
+      entry.controller.abort();
+    }
     this.cancelActiveWait?.();
     await this.scanDone;
+    if (this.inFlight.size === 0) return;
+    const drainMs = Number.isFinite(this.options.stopDrainMs) && this.options.stopDrainMs! >= 0
+      ? Math.floor(this.options.stopDrainMs!)
+      : DEFAULT_AUTOMATION_STOP_DRAIN_MS;
+    if (drainMs === 0) return;
+    const pending = [...this.inFlight.values()].map(entry => entry.promise);
+    let drainTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        Promise.allSettled(pending),
+        new Promise<void>(resolve => {
+          drainTimer = setTimeout(resolve, drainMs);
+          (drainTimer as { unref?: () => void }).unref?.();
+        }),
+      ]);
+    } finally {
+      if (drainTimer !== undefined) clearTimeout(drainTimer);
+    }
   }
 
   async tick() {
@@ -72,21 +108,36 @@ export class MistAutomationWorker {
             this.options.onError?.('AUTOMATION_GLOBAL_IN_FLIGHT_LIMIT');
             break;
           }
-          this.inFlight.add(jobKey);
-          let timedOut = false;
+          const controller = new AbortController();
+          let waitAbandoned: 'timeout' | 'stop' | undefined;
+          let jobSettled = false;
+          const abandonWait = (reason: 'timeout' | 'stop') => {
+            if (!waitAbandoned) waitAbandoned = reason;
+            if (!jobSettled) controller.abort();
+          };
           const runPromise = (async () => {
             const actor = await this.actor(job.authority);
-            if (this.stopped || timedOut) return;
-            await this.repository.runAutomation(actor, job.workspaceId, job.id, this.options.make, this.now(), job.version);
+            if (this.stopped || waitAbandoned || controller.signal.aborted) return;
+            await this.repository.runAutomation(actor, job.workspaceId, job.id, this.options.make, this.now(), job.version, controller.signal);
           })();
           const settledPromise = runPromise
             .then(
-              () => 'done' as const,
-              () => 'error' as const,
+              () => {
+                jobSettled = true;
+                return 'done' as const;
+              },
+              (error: unknown) => {
+                jobSettled = true;
+                if (waitAbandoned) {
+                  console.warn(`[agent-automation] late rejection after ${waitAbandoned}: ${safeErrorTag(error)}`);
+                }
+                return 'error' as const;
+              },
             )
             .finally(() => {
               this.inFlight.delete(jobKey);
             });
+          this.inFlight.set(jobKey, { promise: settledPromise, controller });
           let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
           let resolveWait: ((v: 'stopped') => void) | undefined;
           const waitCancelPromise = new Promise<'stopped'>(resolve => {
@@ -97,19 +148,23 @@ export class MistAutomationWorker {
               clearTimeout(timeoutTimer);
               timeoutTimer = undefined;
             }
+            abandonWait('stop');
             resolveWait?.('stopped');
           };
           try {
             const timeoutPromise = new Promise<'timeout'>(resolve => {
-              timeoutTimer = setTimeout(() => resolve('timeout'), timeoutMs);
+              timeoutTimer = setTimeout(() => {
+                abandonWait('timeout');
+                resolve('timeout');
+              }, timeoutMs);
               (timeoutTimer as { unref?: () => void }).unref?.();
             });
             const outcome = await Promise.race([settledPromise, timeoutPromise, waitCancelPromise]);
             if (outcome === 'stopped') {
-              timedOut = true;
+              abandonWait('stop');
               break;
             } else if (outcome === 'timeout') {
-              timedOut = true;
+              abandonWait('timeout');
               this.options.onError?.('AUTOMATION_RUN_TIMEOUT');
             } else if (outcome === 'error') {
               this.options.onError?.('AUTOMATION_RUN_FAILED');

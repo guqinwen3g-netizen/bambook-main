@@ -9,7 +9,7 @@ import { SYSTEM_ROLE_IDS } from '../_shared/rolePermissionMatrix';
 import { MemoryMistDatabase, testAuthority } from './__tests__/support';
 import { MistRepository } from './repository';
 import { MistPrivateFiles } from './files';
-import { MAX_GLOBAL_IN_FLIGHT, MistAutomationWorker } from './agentAutomationWorker';
+import { DEFAULT_AUTOMATION_STOP_DRAIN_MS, MAX_GLOBAL_IN_FLIGHT, MistAutomationWorker } from './agentAutomationWorker';
 import { AUTOMATION_FIELD, AUTOMATION_HASH, AUTOMATION_PREFIX, AUTOMATION_REMOVED_HASH, AUTOMATION_RULE_LIMIT, automationInstructions, automationRecord, evaluateAutomation, listAutomations, parseAutomationInput, removeAutomation, saveAutomation, type AutomationRecord } from './agentAutomations';
 import { TASK_FIELD } from './agentTasks';
 
@@ -765,7 +765,9 @@ it('W116-R2 cancels active timeout wait immediately on worker.stop() without emi
     await Promise.resolve();
     expect(vi.getTimerCount()).toBe(1);
 
-    await worker.stop();
+    const stopPromise = worker.stop();
+    await vi.advanceTimersByTimeAsync(DEFAULT_AUTOMATION_STOP_DRAIN_MS);
+    await stopPromise;
     await tickPromise;
 
     expect(errors).toEqual([]);
@@ -1013,4 +1015,119 @@ it('W161-P2-4: sorts due_soon orders by due date ascending then id codepoint ord
   ]);
   expect(decision.fire?.facts.split('\n')[0]).toContain('order earliest-1');
   expect(decision.fire?.facts).not.toContain('late-19');
+});
+
+it('W163-P2-2: aborts runAutomation on timeout/stop, skips write transaction when aborted, warns on late rejection, and bounds stop drain', async () => {
+  // 1. repo.runAutomation skips read/write transactions when signal is already aborted or aborts after probe.
+  const { saved, actor } = await scheduledRule();
+  const preAborted = new AbortController();
+  preAborted.abort();
+  const txSpy = vi.spyOn(db, '$transaction');
+  expect(await repo.runAutomation(actor, workspaceId, saved.id, () => 'bma1_test', now, saved.version, preAborted.signal)).toEqual({ fired: false });
+  expect(txSpy).not.toHaveBeenCalled();
+  expect(storedTasks()).toEqual([]);
+
+  const midAbort = new AbortController();
+  afterScheduleRead(async () => { midAbort.abort(); });
+  txSpy.mockClear();
+  expect(await repo.runAutomation(actor, workspaceId, saved.id, () => 'bma1_test', now, saved.version, midAbort.signal)).toEqual({ fired: false });
+  // Only the read probe transaction runs; the write transaction must never open.
+  expect(txSpy).toHaveBeenCalledTimes(1);
+  expect(storedTasks()).toEqual([]);
+  const [afterMidAbort] = (await repo.listAutomations(clerk(), workspaceId)).items;
+  expect(afterMidAbort.runs).toEqual([]);
+  txSpy.mockRestore();
+
+  // 2. Worker passes AbortSignal, aborts on timeout, warns with redacted tag on late rejection, and bounds stop() drain while preserving inFlight tracking.
+  vi.useFakeTimers();
+  const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    const errors: string[] = [];
+    const seenSignals: AbortSignal[] = [];
+    let rejectSlow!: (err: Error) => void;
+    const worker = new MistAutomationWorker({
+      dueAutomations: vi.fn(async () => ({
+        jobs: [{ workspaceId: 'ws-abort', id: 'auto-abort', version: 1, authority: { ownerId: 'u-1', issuedAt: now, credentialVersion: 'cv' } }],
+      })),
+      runAutomation: vi.fn(async (_actor: unknown, _ws: string, _id: string, _make: unknown, _now: number, _version?: number, signal?: AbortSignal) => {
+        seenSignals.push(signal!);
+        await new Promise<void>((_, reject) => { rejectSlow = reject; });
+        return { fired: false };
+      }),
+    } as unknown as MistRepository, {
+      make: () => 'bma1_test',
+      jobTimeoutMs: 40,
+      stopDrainMs: 25,
+      onError: code => errors.push(code),
+    });
+
+    const tickPromise = worker.tick();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(seenSignals).toHaveLength(1);
+    expect(seenSignals[0].aborted).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(40);
+    await tickPromise;
+    expect(errors).toEqual(['AUTOMATION_RUN_TIMEOUT']);
+    expect(seenSignals[0].aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Bounded stop() waits at most stopDrainMs even while the slow job remains hung, without dropping inFlight tracking.
+    let stopResolved = false;
+    const stopPromise = worker.stop().then(() => { stopResolved = true; });
+    await vi.advanceTimersByTimeAsync(24);
+    expect(stopResolved).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await stopPromise;
+    expect(stopResolved).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    expect((worker as any).inFlight.size).toBe(1);
+
+    // Late rejection emits sanitized warning log without unhandledRejection or leaking sensitive message text, then releases inFlight.
+    const secretErr = Object.assign(new Error('sensitive-token-secret-123'), { code: 'E_LATE_ABORT' });
+    rejectSlow(secretErr);
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    expect(unhandled).toEqual([]);
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(String(warnSpy.mock.calls[0][0])).toContain('E_LATE_ABORT');
+    expect(String(warnSpy.mock.calls[0][0])).not.toContain('sensitive-token-secret-123');
+    expect((worker as any).inFlight.size).toBe(0);
+
+    // Stop also aborts an active non-timed-out job immediately.
+    const stopSignals: AbortSignal[] = [];
+    let releaseStopJob!: () => void;
+    const stopWorker = new MistAutomationWorker({
+      dueAutomations: vi.fn(async () => ({
+        jobs: [{ workspaceId: 'ws-stop', id: 'auto-stop', version: 1, authority: { ownerId: 'u-2', issuedAt: now, credentialVersion: 'cv' } }],
+      })),
+      runAutomation: vi.fn(async (_actor: unknown, _ws: string, _id: string, _make: unknown, _now: number, _version?: number, signal?: AbortSignal) => {
+        stopSignals.push(signal!);
+        await new Promise<void>(resolve => { releaseStopJob = resolve; });
+        return { fired: false };
+      }),
+    } as unknown as MistRepository, {
+      make: () => 'bma1_test',
+      jobTimeoutMs: 10_000,
+      stopDrainMs: 50,
+    });
+    const stopTick = stopWorker.tick();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(stopSignals[0].aborted).toBe(false);
+    const stopCall = stopWorker.stop();
+    await Promise.resolve();
+    expect(stopSignals[0].aborted).toBe(true);
+    releaseStopJob();
+    await Promise.all([stopCall, stopTick]);
+    expect(vi.getTimerCount()).toBe(0);
+    expect((stopWorker as any).inFlight.size).toBe(0);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+    warnSpy.mockRestore();
+    vi.useRealTimers();
+  }
 });

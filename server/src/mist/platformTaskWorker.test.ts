@@ -11,7 +11,7 @@ import {invokeParallelReadSteps,invokePlatformTaskTool,platformTaskClock}from'./
 import {platformTaskStream}from'./platformTaskStream';
 import type{MistRepository}from'./repository';
 import{createLlmCompleter,type LlmCompletionInput}from'../ai/llmProviders';
-import{taskRecord}from'./agentTasks';
+import{TASK_PREFIX,taskRecord}from'./agentTasks';
 import{MistPrivateFiles}from'./files';
 let directory:string;const workers:MistPlatformTaskWorker[]=[];
 beforeEach(async()=>{directory=await mkdtemp(path.join(tmpdir(),'platform-agent-'));vi.stubEnv('MIST_LOCAL_WORKSPACE','1');vi.stubEnv('NODE_ENV','test');});
@@ -2430,4 +2430,104 @@ it('W151-P1-5: retries MODEL_PLAN_SCOPE once with sanitized forbidden-field hint
   expect(seenInvalid[0]).not.toContain('sk-proj-DO-NOT-ECHO-123456');
   expect(seenInvalid[0]).not.toContain('invalid_action');
   expect((await f2.current(t2.id)).state).toBe('succeeded');
+});
+
+it('W163-P2-1: recordAgentTaskReadsBatch acquires FOR UPDATE lock before reading taskRecord and preserves concurrent source updates', async () => {
+  const f = await fixture(async () => tool('bambook_task', { action: 'finish', outcome: 'succeeded', result: 'ok' }), { mode: 'read' });
+  f.worker.start(3_600_000);
+  const orderA = f.workspace.state.orders[0].id;
+  const orderB = f.workspace.state.orders[1].id;
+  const task = await f.create('platform');
+  const taskActor = await f.repository.claimPlatformTask(
+    { workspaceId: f.workspace.id, taskId: task.id, ownerId: 'local-operator', version: task.version },
+    'w-lock',
+    f.local.agentDelegation.makeTaskCredential,
+  );
+  expect(taskActor).toBeTruthy();
+  const { workspace: snapshot } = await f.repository.getForAgent(taskActor!, f.workspace.id);
+
+  // 1. Assert FOR UPDATE lock strictly precedes taskRecord read in recordAgentTaskReadsBatch.
+  const ops: string[] = [];
+  const origTx = f.local.database.$transaction.bind(f.local.database);
+  const taskKey = TASK_PREFIX + task.id;
+  const txSpy = vi.spyOn(f.local.database, '$transaction').mockImplementation(async (fn: any, ...rest: any[]) => {
+    return origTx(async (db: any) => {
+      const origRaw = db.$queryRawUnsafe.bind(db);
+      const origFindUnique = db.mistCommandReceipt.findUnique.bind(db.mistCommandReceipt);
+      db.$queryRawUnsafe = async (sql: string, ...params: unknown[]) => {
+        if (String(sql).includes('FOR UPDATE') && params[1] === taskKey) ops.push('lock');
+        return origRaw(sql, ...params);
+      };
+      db.mistCommandReceipt = {
+        ...db.mistCommandReceipt,
+        findUnique: async (args: any) => {
+          if (args?.where?.workspaceId_requestId?.requestId === taskKey) ops.push('read');
+          return origFindUnique(args);
+        },
+      };
+      return fn(db);
+    }, ...rest);
+  });
+
+  await f.repository.recordAgentTaskReadsBatch(
+    taskActor!,
+    f.workspace.id,
+    [{ object: { type: 'order', id: orderA, data: f.workspace.state.orders[0], truncated: false } }],
+    snapshot,
+  );
+  txSpy.mockRestore();
+
+  const firstLockIdx = ops.indexOf('lock');
+  // Note: taskAccess runs assertTaskLease (unlocked read) first, then lockTaskRecord, then taskRecord read.
+  const firstReadAfterLockIdx = ops.indexOf('read', firstLockIdx + 1);
+  expect(firstLockIdx).toBeGreaterThanOrEqual(0);
+  expect(firstReadAfterLockIdx).toBeGreaterThan(firstLockIdx);
+
+  // 2. Simulate concurrent batch read update arriving before lock completes: both orderA and orderB must persist.
+  let injectedConcurrent = false;
+  const raceSpy = vi.spyOn(f.local.database, '$transaction').mockImplementation(async (fn: any, ...rest: any[]) => {
+    return origTx(async (db: any) => {
+      const origRaw = db.$queryRawUnsafe.bind(db);
+      db.$queryRawUnsafe = async (sql: string, ...params: unknown[]) => {
+        if (!injectedConcurrent && String(sql).includes('FOR UPDATE') && params[1] === taskKey) {
+          injectedConcurrent = true;
+          // Simulate another transaction committing orderB source before this transaction acquires the row lock.
+          const current = await taskRecord(db, f.workspace.id, task.id);
+          await db.mistCommandReceipt.updateMany({
+            where: { id: current.row.id, workspaceId: f.workspace.id },
+            data: {
+              result: {
+                revision: 0,
+                __agentTask: {
+                  ...current.value,
+                  version: current.value.version + 1,
+                  sources: [
+                    ...current.value.sources,
+                    { path: 'orders', id: orderB, partial: false, coverage: [], observedRevision: snapshot.revision },
+                  ],
+                },
+              },
+            },
+          });
+        }
+        return origRaw(sql, ...params);
+      };
+      return fn(db);
+    }, ...rest);
+  });
+
+  const orderC = f.workspace.state.orders[2]?.id ?? orderA;
+  await f.repository.recordAgentTaskReadsBatch(
+    taskActor!,
+    f.workspace.id,
+    [{ object: { type: 'order', id: orderC, data: f.workspace.state.orders[2] ?? f.workspace.state.orders[0], truncated: false } }],
+    snapshot,
+  );
+  raceSpy.mockRestore();
+
+  expect(injectedConcurrent).toBe(true);
+  const finalSources = (await origTx(async (db: any) => taskRecord(db, f.workspace.id, task.id))).value.sources;
+  expect(finalSources.some((s: any) => s.path === 'orders' && s.id === orderA)).toBe(true);
+  expect(finalSources.some((s: any) => s.path === 'orders' && s.id === orderB)).toBe(true);
+  expect(finalSources.some((s: any) => s.path === 'orders' && s.id === orderC)).toBe(true);
 });
