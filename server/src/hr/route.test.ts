@@ -1188,4 +1188,63 @@ describe('W142 Pack C: HR team PATCH / DELETE / dissolve optimistic locking', ()
     expect(prisma.department.findUnique).not.toHaveBeenCalled();
     expect(prisma.department.updateMany).not.toHaveBeenCalled();
   });
+
+  it('W162 P1-5: POST /hr/teams validates name/description types, blank, and 100-char limit consistently with PATCH', async () => {
+    const prisma: any = {
+      department: {
+        findUnique: vi.fn().mockResolvedValue({ id: 'd1', parentId: 'root', status: 'active' }),
+        findFirst: vi.fn().mockResolvedValue({ id: 'd1', parentId: 'root', status: 'active' }),
+      },
+      team: { create: vi.fn(async ({ data }: any) => ({ ...data, status: 'active' })) },
+      auditLog: { create: vi.fn(async ({ data }: any) => data) },
+    };
+    const app = makeApp(prisma);
+    const owner = ownerToken(TEST_COMPANY_ID);
+
+    for (const badName of [undefined, null, '', '   ', 123, { a: 1 }, ['x'], 'a'.repeat(101)]) {
+      const res = await request(app)
+        .post('/hr/teams')
+        .set('Authorization', `Bearer ${owner}`)
+        .send({ name: badName, departmentId: 'd1' });
+      expect(res.status, `name=${JSON.stringify(badName)}`).toBe(400);
+      expect(res.body.error).toBe('VALIDATION_FAILED');
+    }
+    for (const badDesc of [123, true, { x: 1 }, ['x']]) {
+      const res = await request(app)
+        .post('/hr/teams')
+        .set('Authorization', `Bearer ${owner}`)
+        .send({ name: 'Valid Team', description: badDesc, departmentId: 'd1' });
+      expect(res.status, `description=${JSON.stringify(badDesc)}`).toBe(400);
+      expect(res.body.error).toBe('VALIDATION_FAILED');
+    }
+    expect(prisma.team.create).not.toHaveBeenCalled();
+
+    const okRes = await request(app)
+      .post('/hr/teams')
+      .set('Authorization', `Bearer ${owner}`)
+      .send({ name: '  Valid Team  ', description: null, departmentId: 'd1' });
+    expect(okRes.status).toBe(200);
+    expect(prisma.team.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ name: 'Valid Team', description: null, departmentId: 'd1' }),
+    }));
+  });
+
+  it('W162 P2-5: DELETE /hr/teams/:id emits only team_dissolve audit without duplicate delete_team write', async () => {
+    const { prisma, auditLogs } = makeTeamLockPrisma();
+    const app = makeApp(prisma);
+    const owner = ownerToken(TEST_COMPANY_ID);
+    prisma.team.findFirst.mockResolvedValueOnce({ id: 't1', deletedAt: null, updatedAt: ts });
+    prisma.team.updateMany.mockResolvedValueOnce({ count: 1 });
+
+    const res = await request(app)
+      .delete('/hr/teams/t1')
+      .set('Authorization', `Bearer ${owner}`);
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ ok: true, deleted: true, dissolved: true });
+    expect(auditLogs).toHaveLength(1);
+    expect(auditLogs[0].action).toBe('team_dissolve');
+    expect(prisma.team.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ deletedAt: expect.any(BigInt), status: 'dissolved' }),
+    }));
+  });
 });

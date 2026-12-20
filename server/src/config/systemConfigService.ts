@@ -70,7 +70,7 @@ function loadEncryptionKey(): Buffer {
   const envKey = process.env.SYSTEM_CONFIG_ENCRYPTION_KEY;
   if (envKey) {
     const hex = envKey.trim();
-    if (hex.length === 64) {
+    if (/^[0-9a-f]{64}$/i.test(hex)) {
       _keyBuf = Buffer.from(hex, 'hex');
       return _keyBuf;
     }

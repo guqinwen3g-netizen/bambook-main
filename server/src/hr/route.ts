@@ -282,11 +282,33 @@ export function createHRRouter(options: HRRouterOptions) {
     }
   });
 
+  function validateTeamNameAndDescription(
+    name: unknown,
+    description: unknown,
+    options: { nameRequired: boolean },
+  ): { ok: true; normalizedName?: string } | { ok: false; message: string } {
+    let normalizedName: string | undefined;
+    if (options.nameRequired || name !== undefined) {
+      if (typeof name !== 'string' || !name.trim()) {
+        return { ok: false, message: '小组名称不能为空。' };
+      }
+      normalizedName = name.trim();
+      if (normalizedName.length > 100) {
+        return { ok: false, message: '小组名称不能超过 100 个字符。' };
+      }
+    }
+    if (description !== undefined && description !== null && typeof description !== 'string') {
+      return { ok: false, message: '小组说明须为文本。' };
+    }
+    return { ok: true, normalizedName };
+  }
+
   router.post('/teams', async (req: Request, res: Response) => {
     try {
       const { name, description, leaderId, departmentId } = req.body || {};
-      if (!name?.trim()) {
-        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: 'name is required.' });
+      const fieldCheck = validateTeamNameAndDescription(name, description, { nameRequired: true });
+      if (!fieldCheck.ok) {
+        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: fieldCheck.message });
       }
       if (!(await isAssignableDepartment(departmentId))) {
         return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请选择所属部门，不能直接归属公司。' });
@@ -294,7 +316,7 @@ export function createHRRouter(options: HRRouterOptions) {
       const team = await prisma.team.create({
         data: {
           id: genId('team'),
-          name: name.trim(),
+          name: fieldCheck.normalizedName!,
           description: description || null,
           leaderId: leaderId || null,
           departmentId: departmentId || null,
@@ -355,19 +377,11 @@ export function createHRRouter(options: HRRouterOptions) {
         }
         normalizedStatus = trimmedStatus;
       }
-      let normalizedName: string | undefined;
-      if (name !== undefined) {
-        if (typeof name !== 'string' || !name.trim()) {
-          return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '小组名称不能为空。' });
-        }
-        normalizedName = name.trim();
-        if (normalizedName.length > 100) {
-          return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '小组名称不能超过 100 个字符。' });
-        }
+      const fieldCheck = validateTeamNameAndDescription(name, description, { nameRequired: false });
+      if (!fieldCheck.ok) {
+        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: fieldCheck.message });
       }
-      if (description !== undefined && description !== null && typeof description !== 'string') {
-        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '小组说明须为文本。' });
-      }
+      const normalizedName = fieldCheck.normalizedName;
       const existing = await prisma.team.findFirst({ where: { id }, select: { id: true, status: true, deletedAt: true, updatedAt: true } });
       if (!existing) {
         return res.status(404).json({ ok: false, error: 'TEAM_NOT_FOUND', message: '小组不存在。' });
@@ -453,17 +467,6 @@ export function createHRRouter(options: HRRouterOptions) {
       // 认不出的码答 500 —— 与收口前的 `statusMap[code] || 500` 同值（复审 F2：那是恢复，不是改行为）。
       return res.status(hrStatusForBareCode(result.error!.code)).json({ ok: false, error: result.error!.code, message: result.error!.message });
     }
-    await writeRouteAuditLog({
-      prisma,
-      actorId: actorIdFromRequest(req),
-      companyId: actor?.companyId,
-      source: 'route:hr:delete_team',
-      operation: 'delete_team',
-      targetType: 'Team',
-      targetId: req.params.id,
-      after: { deleted: true, ...result.data },
-      ip: req.ip || null,
-    });
     return res.json({ ok: true, deleted: true, ...result.data });
   }));
 

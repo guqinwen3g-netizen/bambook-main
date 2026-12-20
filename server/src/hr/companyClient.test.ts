@@ -127,4 +127,36 @@ describe('W65-Fix-A companyHrClient tenant hardening', () => {
     )).rejects.toMatchObject({ code: 'COMPANY_POSITION_REQUIRED' });
     expect(db.employeeProfile.upsert).not.toHaveBeenCalled();
   });
+
+  it('W162 P1-2: flattens where.AND (undefined, object, array) without 2D nesting or caller mutation', async () => {
+    const db = makeDb();
+    const client: any = companyHrClient(db);
+    const scope = { companyId: 'co-a' };
+
+    await runWithCompanyContext('co-a', () => client.department.findMany({ where: { status: 'active' } }));
+    expect(db.department.findMany.mock.calls[0][0].where).toEqual({
+      status: 'active',
+      AND: [scope],
+    });
+
+    await runWithCompanyContext('co-a', () => client.department.findMany({ where: { AND: { status: 'active' } } }));
+    expect(db.department.findMany.mock.calls[1][0].where).toEqual({
+      AND: [{ status: 'active' }, scope],
+    });
+
+    const callerAnd = [{ status: 'active' }, { parentId: null }];
+    await runWithCompanyContext('co-a', () => client.department.findMany({ where: { AND: callerAnd } }));
+    expect(db.department.findMany.mock.calls[2][0].where).toEqual({
+      AND: [{ status: 'active' }, { parentId: null }, scope],
+    });
+    expect(callerAnd).toEqual([{ status: 'active' }, { parentId: null }]);
+
+    await runWithCompanyContext('co-a', () => client.userAccount.findMany({ where: { AND: [{ status: 'active' }], primaryDeptId: 'dept-a' } }));
+    const userWhere = db.userAccount.findMany.mock.calls[0][0].where;
+    expect(userWhere.primaryDeptId).toBeUndefined();
+    expect(Array.isArray(userWhere.AND)).toBe(true);
+    expect(userWhere.AND).toHaveLength(3);
+    expect(Array.isArray(userWhere.AND[0])).toBe(false);
+    expect(userWhere.AND[2]).toEqual({ roles: { some: { departmentId: 'dept-a', role: { companyId: 'co-a' } } } });
+  });
 });

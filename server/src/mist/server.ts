@@ -28,6 +28,8 @@ import{defaultAgentDelegation}from'./route';
 import type{AgentDelegation}from'./agentDelegation';
 import { MistVoiceService, type VoiceOptions } from './voice/service';
 import { createPlatformVoiceStore } from '../ai/platformVoice';
+import { logger } from '../lib/logger';
+import { redactCredentials } from './redactCredentials';
 import {
   resolveTrustProxy,
   createSecurityHeadersMiddleware,
@@ -143,15 +145,21 @@ export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;h
   const marketStore=createMarketStore(process.env.BAMBOOK_MARKET_DIR?.trim()||(local?path.join(local.database.directory,'market'):undefined));
   app.locals.marketStore=marketStore;app.locals.marketWorker=new MarketQuoteWorker(marketStore,{onError:code=>console.error('[market-quotes]',code)});
   const configured = new Set((local?'':process.env.MIST_CORS_ORIGINS || '').split(',').map(value => value.trim()).filter(Boolean));
-  app.use((req, res, next) => cors({ credentials: true, origin(origin, callback) {
+  const corsMiddleware = cors((req, done) => {
     const requestHost = String(req.headers.host ?? '');
     const isProduction = process.env.NODE_ENV === 'production';
-    if (!publicOriginAllowed(requestHost, origin)) { callback(null, false); return; }
-    if (!origin) { callback(null, true); return; }
-    if (isProduction && isLoopbackOrigin(origin)) { callback(null, false); return; }
-    if ((!isProduction && isLoopbackOrigin(origin)) || configured.has(origin) || samePublicOrigin(requestHost, origin)) callback(null, true);
-    else callback(null, false);
-  } })(req, res, next));
+    done(null, {
+      credentials: true,
+      origin(origin, callback) {
+        if (!publicOriginAllowed(requestHost, origin)) { callback(null, false); return; }
+        if (!origin) { callback(null, true); return; }
+        if (isProduction && isLoopbackOrigin(origin)) { callback(null, false); return; }
+        if ((!isProduction && isLoopbackOrigin(origin)) || configured.has(origin) || samePublicOrigin(requestHost, origin)) callback(null, true);
+        else callback(null, false);
+      },
+    });
+  });
+  app.use(corsMiddleware);
   app.use(express.json({ limit: '4mb' })); app.use(cookieParser());
   app.use(createJsonGzipMiddleware());
   // Cloudflare Tunnel / 反向代理前缀兼容：剥离 /bambook 前缀（同 index.ts:201-206），保持 /api/* 路由契约统一。
@@ -254,11 +262,12 @@ export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;h
     if (isClientParseError) {
       return res.status(Number(error?.status) || 400).json({ ok: false, error: { code: 'INVALID_REQUEST', message: '请求格式无效' } });
     }
-    console.error('[mist-server] unhandled route error', {
+    logger.error('[mist-server] unhandled route error', {
+      component: 'MIST_SERVER',
       method: req.method,
-      path: req.originalUrl,
-      code: error?.code,
-      message: error instanceof Error ? error.message : String(error),
+      path: redactCredentials(req.originalUrl),
+      code: typeof error?.code === 'string' || typeof error?.code === 'number' ? error.code : undefined,
+      message: redactCredentials(error instanceof Error ? error.message : String(error)),
     });
     return res.status(500).json({ ok: false, error: { code: 'INTERNAL_ERROR', message: '服务暂时不可用，请稍后重试' } });
   });

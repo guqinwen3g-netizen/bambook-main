@@ -126,7 +126,9 @@ export function createTeamShareService(prisma: PrismaClient) {
     const companyId = effectiveCompanyId(explicitCompanyId);
     // 明确无公司的会话不加载任何公司的小组数据，避免跨公司泄漏。
     if (companyId === null) return { teamIds: [], grantedRelationIds: [] };
-    const teamScope = companyId ? { deletedAt: null, department: { companyId } } : { deletedAt: null };
+    const teamScope = companyId
+      ? { deletedAt: null, status: 'active', department: { companyId } }
+      : { deletedAt: null, status: 'active' };
     // 用户所在组：未退组（leftAt null）且组未解散（§5.4 失效优先级）
     const memberships = await prisma.teamMember.findMany({
       where: { userId, leftAt: null, team: teamScope },
@@ -478,7 +480,7 @@ export function createTeamShareService(prisma: PrismaClient) {
             ...(companyId ? { department: { companyId } } : {}),
             ...(expectedDate ? { updatedAt: expectedDate } : {}),
           },
-          data: { deletedAt: BigInt(Date.now()) },
+          data: { deletedAt: BigInt(Date.now()), status: 'dissolved' },
         });
         if (deleted.count !== 1) {
           if (expectedDate) {
