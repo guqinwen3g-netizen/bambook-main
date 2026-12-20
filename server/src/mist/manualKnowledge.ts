@@ -791,8 +791,9 @@ function hasOwnKey(obj: object, key: string): boolean {
 function normalizeManualView(view?: string): string | undefined {
   if (typeof view !== 'string') return undefined;
   const trimmed = view.trim().toLowerCase();
-  if (!trimmed) return undefined;
-  return hasOwnKey(MANUAL_VIEW_ALIASES, trimmed) ? MANUAL_VIEW_ALIASES[trimmed] : trimmed;
+  const base = trimmed.split(':')[0]?.trim() ?? '';
+  if (!base) return undefined;
+  return hasOwnKey(MANUAL_VIEW_ALIASES, base) ? MANUAL_VIEW_ALIASES[base] : base;
 }
 
 export function viewDisplayLabel(view?: string): string | undefined {

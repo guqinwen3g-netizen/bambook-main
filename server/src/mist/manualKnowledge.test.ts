@@ -1799,6 +1799,9 @@ describe('manualKnowledge software operation retrieval', () => {
     expect(viewDisplayLabel('tools')).toBe(viewDisplayLabel('business-tools'));
     expect(viewDisplayLabel('cost-accounting')).toBe(viewDisplayLabel('bom'));
     expect(viewDisplayLabel('DOCUMENTS')).toBe(viewDisplayLabel('document-center'));
+    expect(viewDisplayLabel('cockpit:section')).toBe('我的工作');
+    expect(viewDisplayLabel('documents:archive')).toBe(viewDisplayLabel('document-center'));
+    expect(viewDisplayLabel(':section')).toBeUndefined();
 
     const homeHits = searchManualGuides('审批与放行', { currentView: 'home', limit: 5 });
     const cockpitHits = searchManualGuides('审批与放行', { currentView: 'cockpit', limit: 5 });

@@ -1626,5 +1626,105 @@ describe('mistFabricCosting 确定性面料工艺核价引擎', () => {
       expect((err as Error).message).toContain('fiber_a');
       expect((err as Error).message).not.toContain('私密高价羊绒原料X');
     }
+
+    // 6. Redact internal finishAddon name, specialBlendAddon name, and orderTier label
+    const secretRuleStd = makeSyntheticStandard({
+      orderTiers: [
+        {
+          id: 'tier-secret-1',
+          label: '内部保密大客户阶梯甲',
+          colorCondition: { minColors: 1 },
+          minMeters: 100,
+          maxMeters: 2000,
+          maxMetersExclusive: 'bad' as unknown as boolean,
+          processingAdjustment: 0,
+          normalYieldFactor: 1.1,
+        },
+      ],
+      specialBlendAddons: [
+        {
+          id: 'blend-secret-1',
+          name: '内部保密特种混纺规则甲',
+          primaryFiberKey: 'fiber_a',
+          secondaryFiberKey: 'fiber_b',
+          tiers: [{ ratioPercent: 20, feeDelta: -1 }],
+        },
+      ],
+      finishAddons: [
+        { id: 'fin-fixed-secret', name: '内部保密固定后整理', kind: 'fixed', feePerMeter: 1.12345 },
+        { id: 'fin-pct-secret', name: '内部保密比例后整理', kind: 'percent', percent: 999, requiresBackingMaterialPrice: false },
+      ],
+    });
+    const expectRedacted = (fn: () => unknown, secret: string, expectedFallback: string) => {
+      try {
+        fn();
+        expect.unreachable('should have thrown');
+      } catch (err) {
+        const msg = (err as Error).message;
+        expect(msg).toContain(expectedFallback);
+        expect(msg).not.toContain(secret);
+      }
+    };
+    expectRedacted(
+      () => calculateFabricCost(secretRuleStd, SYNTHETIC_MATERIALS, { ...common, compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }] }, { redactSensitiveNames: true }),
+      '内部保密大客户阶梯甲',
+      'tier-secret-1',
+    );
+    const validTierStd = makeSyntheticStandard({
+      orderTiers: [{
+        id: 'tier-secret-2',
+        label: '内部保密阶梯乙',
+        colorCondition: { minColors: 1 },
+        minMeters: 100,
+        processingAdjustment: 0,
+        normalYieldFactor: 1.1,
+        specialFiberYieldFactors: Object.fromEntries(Array.from({ length: 101 }, (_, i) => [`k${i}`, 1.1])),
+      }],
+    });
+    expectRedacted(
+      () => calculateFabricCost(validTierStd, SYNTHETIC_MATERIALS, { ...common, compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }] }, { redactSensitiveNames: true }),
+      '内部保密阶梯乙',
+      'tier-secret-2',
+    );
+    const blendOnlyStd = makeSyntheticStandard({ specialBlendAddons: secretRuleStd.specialBlendAddons, finishAddons: secretRuleStd.finishAddons });
+    expectRedacted(
+      () => calculateFabricCost(blendOnlyStd, SYNTHETIC_MATERIALS, { ...common, compositions: [{ fiberKey: 'fiber_a', ratioPercent: 80 }, { fiberKey: 'fiber_b', ratioPercent: 20 }] }, { redactSensitiveNames: true }),
+      '内部保密特种混纺规则甲',
+      'blend-secret-1',
+    );
+    const badBlendTierStd = makeSyntheticStandard({
+      specialBlendAddons: [{ id: 'blend-secret-2', name: '内部保密特种规则乙', primaryFiberKey: 'fiber_a', secondaryFiberKey: 'fiber_b', tiers: [null as unknown as { ratioPercent: number; feeDelta: number }] }],
+    });
+    expectRedacted(
+      () => calculateFabricCost(badBlendTierStd, SYNTHETIC_MATERIALS, { ...common, compositions: [{ fiberKey: 'fiber_a', ratioPercent: 80 }, { fiberKey: 'fiber_b', ratioPercent: 20 }] }, { redactSensitiveNames: true }),
+      '内部保密特种规则乙',
+      'blend-secret-2',
+    );
+    const tooManyBlendTiersStd = makeSyntheticStandard({
+      specialBlendAddons: [{ id: 'blend-secret-3', name: '内部保密特种规则丙', primaryFiberKey: 'fiber_a', secondaryFiberKey: 'fiber_b', tiers: Array.from({ length: 51 }, (_, i) => ({ ratioPercent: i + 1, feeDelta: 1 })) }],
+    });
+    expectRedacted(
+      () => calculateFabricCost(tooManyBlendTiersStd, SYNTHETIC_MATERIALS, { ...common, compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }] }, { redactSensitiveNames: true }),
+      '内部保密特种规则丙',
+      'blend-secret-3',
+    );
+    expectRedacted(
+      () => calculateFabricCost(blendOnlyStd, SYNTHETIC_MATERIALS, { ...common, compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }], finishAddonIds: ['fin-fixed-secret'] }, { redactSensitiveNames: true }),
+      '内部保密固定后整理',
+      'fin-fixed-secret',
+    );
+    expectRedacted(
+      () => calculateFabricCost(blendOnlyStd, SYNTHETIC_MATERIALS, { ...common, compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }], finishAddonIds: ['fin-pct-secret'] }, { redactSensitiveNames: true }),
+      '内部保密比例后整理',
+      'fin-pct-secret',
+    );
+    const badReqFlagStd = makeSyntheticStandard({
+      finishAddons: [{ id: 'fin-flag-secret', name: '内部保密标记后整理', kind: 'percent', percent: 10, requiresBackingMaterialPrice: 'yes' as unknown as boolean }],
+    });
+    expectRedacted(
+      () => calculateFabricCost(badReqFlagStd, SYNTHETIC_MATERIALS, { ...common, compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }], finishAddonIds: ['fin-flag-secret'] }, { redactSensitiveNames: true }),
+      '内部保密标记后整理',
+      'fin-flag-secret',
+    );
   });
 });

@@ -2620,6 +2620,68 @@ describe('W176 MCP hardening: fabric cost error redaction, proposal summary sani
     });
     expect(badPriceWithCost.isError).toBe(true);
     expect(badPriceWithCost.content[0].text).toContain('内部异常单价料乙');
+
+    // Finish addon names redacted in backing price errors (L1391, L1393, L1396) without sensitive:cost
+    const finishStd = {
+      ...syntheticStandard,
+      id: 'std-w176-finish',
+      finishAddons: [
+        { id: 'fin-req-secret', name: '内部秘密复合工艺甲', kind: 'percent', percent: 10, requiresBackingMaterialPrice: true },
+        { id: 'fin-opt-secret', name: '内部秘密后整理工艺乙', kind: 'percent', percent: 8, requiresBackingMaterialPrice: false },
+      ],
+    };
+    const makeFinishRepo = (actor: any) => ({
+      getForAgent: vi.fn().mockResolvedValue({
+        workspace: {
+          id: 'ws-w176',
+          name: '合成公司',
+          revision: 6,
+          state: { platform: { fabricCostStandards: [finishStd], fabricCostMaterials: secretMaterials }, agentProposals: [] },
+        },
+        actor,
+      }),
+    }) as unknown as McpRepository;
+    const finishNoCostRepo = makeFinishRepo(noCostActor);
+    const finishCostRepo = makeFinishRepo(costActor);
+
+    // L1391: missing backing price on required percent addon
+    const reqMissingNoCost = await call(finishNoCostRepo, noCostActor, 'bambook_fabric_cost_calc', {
+      ...baseArgs, standardId: 'std-w176-finish', compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }], finishAddonIds: ['fin-req-secret'],
+    });
+    expect(reqMissingNoCost.isError).toBe(true);
+    expect(reqMissingNoCost.content[0].text).toContain('fin-req-secret');
+    expect(reqMissingNoCost.content[0].text).not.toContain('内部秘密复合工艺甲');
+    const reqMissingWithCost = await call(finishCostRepo, costActor, 'bambook_fabric_cost_calc', {
+      ...baseArgs, standardId: 'std-w176-finish', compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }], finishAddonIds: ['fin-req-secret'],
+    });
+    expect(reqMissingWithCost.isError).toBe(true);
+    expect(reqMissingWithCost.content[0].text).toContain('内部秘密复合工艺甲');
+
+    // L1393: >4 decimals backing price on required percent addon
+    const reqDecNoCost = await call(finishNoCostRepo, noCostActor, 'bambook_fabric_cost_calc', {
+      ...baseArgs, standardId: 'std-w176-finish', compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }], finishAddonIds: ['fin-req-secret'], backingMaterialPrice: 1.12345,
+    });
+    expect(reqDecNoCost.isError).toBe(true);
+    expect(reqDecNoCost.content[0].text).toContain('fin-req-secret');
+    expect(reqDecNoCost.content[0].text).not.toContain('内部秘密复合工艺甲');
+    const reqDecWithCost = await call(finishCostRepo, costActor, 'bambook_fabric_cost_calc', {
+      ...baseArgs, standardId: 'std-w176-finish', compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }], finishAddonIds: ['fin-req-secret'], backingMaterialPrice: 1.12345,
+    });
+    expect(reqDecWithCost.isError).toBe(true);
+    expect(reqDecWithCost.content[0].text).toContain('内部秘密复合工艺甲');
+
+    // L1396: negative backing price on optional percent addon
+    const optBadNoCost = await call(finishNoCostRepo, noCostActor, 'bambook_fabric_cost_calc', {
+      ...baseArgs, standardId: 'std-w176-finish', compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }], finishAddonIds: ['fin-opt-secret'], backingMaterialPrice: -2,
+    });
+    expect(optBadNoCost.isError).toBe(true);
+    expect(optBadNoCost.content[0].text).toContain('fin-opt-secret');
+    expect(optBadNoCost.content[0].text).not.toContain('内部秘密后整理工艺乙');
+    const optBadWithCost = await call(finishCostRepo, costActor, 'bambook_fabric_cost_calc', {
+      ...baseArgs, standardId: 'std-w176-finish', compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }], finishAddonIds: ['fin-opt-secret'], backingMaterialPrice: -2,
+    });
+    expect(optBadWithCost.isError).toBe(true);
+    expect(optBadWithCost.content[0].text).toContain('内部秘密后整理工艺乙');
   });
 
   it('sanitizes bambook_execute proposal summary lines (blanks, >500 chars, >10 lines, and all-blank fallback)', async () => {
@@ -2629,6 +2691,7 @@ describe('W176 MCP hardening: fabric cost error redaction, proposal summary sani
       '   ',
       '',
       `  ${'长'.repeat(560)}  `,
+      `${'a'.repeat(499)}🧵`,
       ...Array.from({ length: 12 }, (_, i) => `  事件 ${i + 1}  `),
     ];
     (repo.preview as any).mockResolvedValueOnce({ events: previewEvents });
@@ -2642,8 +2705,10 @@ describe('W176 MCP hardening: fabric cost error redaction, proposal summary sani
     const sentSummary = (repo.execute as any).mock.calls[0][2].command.payload.summary as string[];
     expect(sentSummary).toHaveLength(10);
     expect(sentSummary[0]).toBe('长'.repeat(500));
-    expect(sentSummary[1]).toBe('事件 1');
-    expect(sentSummary[9]).toBe('事件 9');
+    expect(sentSummary[1]).toBe('a'.repeat(499));
+    expect(sentSummary[1]).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+    expect(sentSummary[2]).toBe('事件 1');
+    expect(sentSummary[9]).toBe('事件 8');
     expect(sentSummary.every(line => line.trim().length > 0 && line.length <= 500)).toBe(true);
 
     // All-blank preview events fall back to proposalFallbackSummary

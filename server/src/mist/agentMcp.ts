@@ -82,17 +82,23 @@ const PROPOSAL_SUMMARY_MAX_LINES = 10;
 const PROPOSAL_SUMMARY_LINE_MAX_LEN = 500;
 const AUDIT_LIST_ONLY_PARAMS = ['scope', 'actorId', 'proposalId', 'agentSessionId', 'source', 'phase', 'since', 'until', 'cursor'] as const;
 
+function sliceUtf16Safe(text: string, maxLen: number): string {
+  if (text.length <= maxLen) return text;
+  const end = maxLen > 0 && /[\uD800-\uDBFF]/.test(text[maxLen - 1]) ? maxLen - 1 : maxLen;
+  return text.slice(0, end);
+}
+
 function buildPreviewProposalSummary(events: unknown, command: { type: string; payload: Record<string, unknown> }): string[] {
   const lines = Array.isArray(events)
     ? events
         .filter((line): line is string => typeof line === 'string')
         .map(line => line.trim())
         .filter(Boolean)
-        .map(line => line.slice(0, PROPOSAL_SUMMARY_LINE_MAX_LEN))
+        .map(line => sliceUtf16Safe(line, PROPOSAL_SUMMARY_LINE_MAX_LEN))
         .slice(0, PROPOSAL_SUMMARY_MAX_LINES)
     : [];
   if (lines.length > 0) return lines;
-  const fallback = proposalFallbackSummary(command).trim().slice(0, PROPOSAL_SUMMARY_LINE_MAX_LEN);
+  const fallback = sliceUtf16Safe(proposalFallbackSummary(command).trim(), PROPOSAL_SUMMARY_LINE_MAX_LEN);
   return [fallback || '提交业务操作'];
 }
 
