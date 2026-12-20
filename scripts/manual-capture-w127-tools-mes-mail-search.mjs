@@ -753,7 +753,7 @@ async function main() {
 
       await runStep(
         page, out, frames, ++step, '在线预览 PDF 附件内容',
-        p => p.locator('[data-file-preview] canvas').first(),
+        p => p.locator('[data-file-preview] .mist-viewer-body, [data-file-preview] canvas').first(),
         null,
       );
 
