@@ -111,8 +111,9 @@ export function classificationSpec(family: CustomsFamily, run: MistRunFn, old?: 
 export function CustomsClassificationLedger({ state, domain, needle, can, locked, open, run, onSwitchDomain, scopeKey = '' }: { state: MistState; domain: CustomsFamily; needle: string; can: boolean; locked: boolean; open: (spec: ModuleEditorSpec) => void; run: MistRunFn; onSwitchDomain?: (next: CustomsFamily) => void; scopeKey?: string }) {
   const locale = useInterfaceLanguage();
   const { workspace } = useMistWorkspace();
+  const session = useOptionalMistSession();
   const workspaceId = workspace?.id ?? '';
-  const ledgerScope = `${workspaceId}\0${scopeKey}`;
+  const ledgerScope = `${session?.sessionKey ?? session?.user?.id ?? ''}\0${workspaceId}\0${scopeKey}`;
   const renderedRevision = validRevision(workspace?.revision);
   const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
   renderedRevisionRef.current = renderedRevision;
@@ -289,6 +290,7 @@ export function CustomsItemsBlock({ record: c, state, can, locked, run, open, on
     activeWorkspaceScopeRef.current = workspaceScopeKey;
     opEpochRef.current += 1;
     dialogEpochRef.current += 1;
+    inFlightIdsRef.current.clear();
     lastReceiptRevisionRef.current = undefined;
     consumedRevisionRef.current = undefined;
   }

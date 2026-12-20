@@ -867,6 +867,38 @@ describe('ShippingPlansPanel pre-indexing and ShippingPlanEditorDialog useUnsave
         { expectedRevision: 2 },
       );
 
+      // 3b. [B1] After consuming rev=0 without receipt revision, opening create/edit dialog while workspace is still 0 MUST keep single-arg call
+      store.workspace = { id: 'w-sp-b1', revision: 0 };
+      renderPanel();
+      await click(getByRole(host, 'button', { name: '取消计划', exact: true }));
+      const b1Cancel = getByRole(document.body, 'dialog', { name: /取消出运计划/ });
+      typeInto(getByRole(b1Cancel, 'textbox', { name: '取消原因' }) as HTMLTextAreaElement, '消费0');
+      store.run.mockResolvedValueOnce({ result: {} });
+      await click(getByRole(b1Cancel, 'button', { name: '确认取消', exact: true }));
+      expect(store.run).toHaveBeenLastCalledWith(
+        { type: 'fulfillment.shippingPlans.cancel', payload: { id: 'spl-1', reason: '消费0' } },
+        { expectedRevision: 0 },
+      );
+      // Workspace still reports revision=0 -> opening editor dialog MUST NOT fall back to workspace.revision=0
+      store.workspace = { id: 'w-sp-b1', revision: 0 };
+      renderPanel();
+      await click(getByRole(host, 'button', { name: '编辑', exact: true }));
+      const b1Edit = getByRole(document.body, 'dialog', { name: '编辑出运计划 SPL-2612-001' });
+      store.run.mockResolvedValueOnce({ result: {} });
+      await click(getByRole(b1Edit, 'button', { name: '保存修改', exact: true }));
+      expect(store.run.mock.calls.at(-1)!.length).toBe(1);
+      // Also create dialog while rev=0 remains consumed -> single-arg call
+      await click(getByRole(host, 'button', { name: '新建出运计划', exact: true }));
+      const b1Create = getByRole(document.body, 'dialog', { name: '新建出运计划' });
+      const b1Select = getByRole(b1Create, 'combobox', { name: '计划条目 1' }) as HTMLSelectElement;
+      act(() => {
+        b1Select.value = 'prod:o1:l1:p1';
+        b1Select.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      store.run.mockResolvedValueOnce({ result: {} });
+      await click(getByRole(b1Create, 'button', { name: '保存计划', exact: true }));
+      expect(store.run.mock.calls.at(-1)!.length).toBe(1);
+
       // 4. Scope change closes open cancel dialog cleanly
       await click(getByRole(host, 'button', { name: '取消计划', exact: true }));
       expect(getByRole(document.body, 'dialog', { name: /取消出运计划/ })).toBeTruthy();

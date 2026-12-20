@@ -139,3 +139,49 @@ it('W146: locks opened expectedRevision (incl. 0), retries with original revisio
   await act(async () => getByRole(host, 'button', { name: '保存实际进度' }).click());
   expect(store.run.mock.calls.at(-1)!.length).toBe(1);
 });
+
+it('W146 [B2]: keeps monotonic receipt revision on same-workspace productionId switch and advances/omits on repeated saves in same mount', async () => {
+  store.state!.productions.push({ id: 'prod-2', code: 'MO-2', orderId: 'o-p1', lineId: 'l-p1', factory: '杭州工厂', qty: 80, pct: 0, state: '进行中' } as any);
+  store.workspace = { id: 'ws-b2', revision: 10 };
+  auth.sessionKey = 'prod-b2';
+  const fillAndSave = async (prodId: string, source: string) => {
+    const onClose = vi.fn();
+    render(prodId, onClose);
+    setValue(getByLabelText(host, '进度截至日') as HTMLInputElement, '2026-10-18');
+    await act(async () => getByRole(host, 'button', { name: '下一步' }).click());
+    setValue(getByLabelText(host, '资料来源') as HTMLInputElement, source);
+    setValue(getByLabelText(host, '事实依据') as HTMLTextAreaElement, '已核对');
+    await act(async () => getByRole(host, 'button', { name: '下一步' }).click());
+    await act(async () => getByRole(host, 'button', { name: '保存实际进度' }).click());
+    return onClose;
+  };
+
+  // Save #1 at rev=10, receipt advances to 11 while store.workspace.revision stays 10
+  store.run.mockResolvedValueOnce({ result: {}, revision: 11 });
+  const c1 = await fillAndSave('prod-1', '邮件1');
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ payload: expect.objectContaining({ productionId: 'prod-1' }) }),
+    { expectedRevision: 10 },
+  );
+  expect(c1).toHaveBeenCalledTimes(1);
+
+  // Switch productionId in SAME workspace (store.workspace.revision still stale at 10) -> MUST use 11, NOT regress to 10
+  store.run.mockResolvedValueOnce({ result: {} });
+  await act(async () => {
+    render('prod-2', vi.fn());
+  });
+  await act(async () => getByRole(host, 'button', { name: '下一步' }).click());
+  setValue(getByLabelText(host, '资料来源') as HTMLInputElement, '邮件2');
+  setValue(getByLabelText(host, '事实依据') as HTMLTextAreaElement, '已核对2');
+  await act(async () => getByRole(host, 'button', { name: '下一步' }).click());
+  await act(async () => getByRole(host, 'button', { name: '保存实际进度' }).click());
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ payload: expect.objectContaining({ productionId: 'prod-2' }) }),
+    { expectedRevision: 11 },
+  );
+
+  // Previous save returned NO receipt revision -> 11 is consumed while workspace still <=11 -> next save in same mount MUST omit expectedRevision
+  store.run.mockResolvedValueOnce({ result: {} });
+  await act(async () => getByRole(host, 'button', { name: '保存实际进度' }).click());
+  expect(store.run.mock.calls.at(-1)!.length).toBe(1);
+});

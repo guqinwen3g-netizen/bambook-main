@@ -25,13 +25,11 @@ export function MaterialDeliveryPanel({ rows }: { rows: MaterialDeliveryRow[] })
   const scopeEpochRef = React.useRef(0);
   const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
-  const openRevisionRef = React.useRef<number | undefined>(undefined);
   const prevLayoutScopeRef = React.useRef(scopeKey);
 
   if (activeScopeRef.current !== scopeKey) {
     activeScopeRef.current = scopeKey;
     scopeEpochRef.current += 1;
-    openRevisionRef.current = undefined;
     lastReceiptRevisionRef.current = undefined;
     consumedRevisionRef.current = undefined;
   }
@@ -79,7 +77,6 @@ export function MaterialDeliveryPanel({ rows }: { rows: MaterialDeliveryRow[] })
   React.useLayoutEffect(() => {
     if (prevLayoutScopeRef.current === scopeKey) return;
     prevLayoutScopeRef.current = scopeKey;
-    openRevisionRef.current = undefined;
     setDialog(null);
   }, [scopeKey]);
   if (!rows.length) return null;
@@ -100,7 +97,6 @@ export function MaterialDeliveryPanel({ rows }: { rows: MaterialDeliveryRow[] })
         const capturedScope = activeScopeRef.current;
         const capturedEpoch = scopeEpochRef.current;
         const expectedReceivingRevision = row.delivery.receivingChecks?.length || 0;
-        openRevisionRef.current = openedRevision;
         const runLocked = (command: Parameters<typeof workspace.run>[0]) => {
           if (scopeEpochRef.current !== capturedEpoch || activeScopeRef.current !== capturedScope) {
             return Promise.reject(new Error('工作区已切换，请重新打开后核对'));
@@ -111,7 +107,6 @@ export function MaterialDeliveryPanel({ rows }: { rows: MaterialDeliveryRow[] })
           return Promise.resolve(call).then(receipt => {
             if (mountedRef.current && scopeEpochRef.current === capturedEpoch && activeScopeRef.current === capturedScope) {
               noteReceiptRevision(receipt, openedRevision);
-              openRevisionRef.current = undefined;
             }
             return receipt;
           });
@@ -139,6 +134,6 @@ export function MaterialDeliveryPanel({ rows }: { rows: MaterialDeliveryRow[] })
           : row.pending !== '0' && !row.delivery.confirmation && <span className="mist-note" data-receive-owner-hint>{ui`待订单负责人（${receiver || '指定接收人'}）登记点收`}</span>}
       </div>;
     })}
-    <ModuleEditorDialog spec={dialog} onClose={() => { openRevisionRef.current = undefined; setDialog(null); }} />
+    <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />
   </section>;
 }

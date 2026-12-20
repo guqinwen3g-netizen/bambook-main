@@ -24,13 +24,13 @@ const store = vi.hoisted(() => ({
   downloadFile: vi.fn(),
   readFile: vi.fn(),
 }));
-const session = vi.hoisted(() => ({ denied: new Set<string>() }));
+const session = vi.hoisted(() => ({ denied: new Set<string>(), sessionKey: 'w39-session', userId: 'ops' }));
 
 vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => store }));
 vi.mock('../../runtime/auth', () => {
   const useMistSession = () => ({
-    user: { id: 'ops', displayName: '单证 林' },
-    sessionKey: 'w39-session',
+    user: { id: session.userId, displayName: '单证 林' },
+    sessionKey: session.sessionKey,
     hasPermission: (p: string) => !session.denied.has(p),
     canAccessView: () => true,
   });
@@ -726,21 +726,35 @@ describe('W39-2.2: CustomsDeclarationPanel 已申报锁、同步防双击锁与�
       );
       expect((getByRole(host, 'button', { name: '重新生成商品项' }) as HTMLButtonElement).disabled).toBe(false);
 
-      // Return to ws-1 while still pending -> still disabled
+      // Return to ws-1 after workspaceScopeKey switch -> [S1] inFlightIdsRef was cleared on workspace switch so button is UNLOCKED immediately (prevents permanent lockup); stale pre-switch rejection neither releases a new lock nor leaks error
       store.workspace = { id: 'ws-1', revision: 1 };
       renderNode(
         <CustomsItemsBlock record={recA} state={st} can locked={false} run={runMock} open={vi.fn()} onClassify={vi.fn()} />,
         { view: 'customs' },
       );
+      expect((getByRole(host, 'button', { name: '重新生成商品项' }) as HTMLButtonElement).disabled).toBe(false);
+
+      // Start a fresh request on ws-1 with a new token; settling the stale pre-switch request MUST NOT clear the new lock or leak stale error
+      let resolveFresh!: () => void;
+      runMock.mockImplementationOnce(() => new Promise<void>(resolve => { resolveFresh = resolve; }));
+      act(() => {
+        getByRole(host, 'button', { name: '重新生成商品项' }).click();
+      });
+      expect(runMock).toHaveBeenCalledTimes(3);
       expect((getByRole(host, 'button', { name: '重新生成商品项' }) as HTMLButtonElement).disabled).toBe(true);
 
-      // Settle ws-1 request -> MUST unlock button even after opEpoch changed; stale pre-switch error does not leak
       await act(async () => {
         rejectWs1(new Error('旧工作空间错误'));
         await Promise.resolve();
       });
-      expect((getByRole(host, 'button', { name: '重新生成商品项' }) as HTMLButtonElement).disabled).toBe(false);
+      expect((getByRole(host, 'button', { name: '重新生成商品项' }) as HTMLButtonElement).disabled).toBe(true);
       expect(host.textContent).not.toContain('旧工作空间错误');
+
+      await act(async () => {
+        resolveFresh();
+        await Promise.resolve();
+      });
+      expect((getByRole(host, 'button', { name: '重新生成商品项' }) as HTMLButtonElement).disabled).toBe(false);
     } finally {
       store.workspace = origWorkspace;
     }
@@ -810,33 +824,90 @@ describe('W39-2.2: CustomsDeclarationPanel 已申报锁、同步防双击锁与�
       );
       await expect(adjustSpec.submit(adjustSpec.initialValues)).rejects.toThrow('报关资料已更新');
 
-      // 3. CustomsClassificationLedger create dialog locks opened expectedRevision
-      openMock.mockClear();
+      // 2b. [N3] CD / CDA generation via executeAction carry opened expectedRevision (incl. 0)
       runMock.mockClear();
-      store.workspace = { id: 'ws-hs', revision: 4 };
+      store.workspace = { id: 'ws-c1', revision: 0 };
       renderNode(
-        <CustomsClassificationLedger state={st} domain="garment" needle="" can locked={false} open={openMock} run={runMock} scopeKey="s1" />,
+        <CustomsItemsBlock record={rec} state={st} can locked={false} run={runMock} open={openMock} onClassify={vi.fn()} />,
         { view: 'customs' },
       );
-      await act(async () => { getAllByRole(host, 'button', { name: '新建归类' })[0].click(); });
-      const clsSpec = openMock.mock.calls[0][0];
-      store.workspace = { id: 'ws-hs', revision: 11 };
-      renderNode(
-        <CustomsClassificationLedger state={st} domain="garment" needle="" can locked={false} open={openMock} run={runMock} scopeKey="s1" />,
-        { view: 'customs' },
-      );
-      runMock.mockResolvedValueOnce({ result: {} });
-      await clsSpec.submit({ ...clsSpec.initialValues, hsCode: '6202930000', declaredName: '女大衣', styles: 'ST-1' });
-      expect(runMock).toHaveBeenLastCalledWith(
-        expect.objectContaining({ type: 'fulfillment.customs.classify.save' }),
-        { expectedRevision: 4 },
-      );
-      store.workspace = { id: 'ws-hs', revision: 12 };
-      renderNode(
-        <CustomsClassificationLedger state={st} domain="garment" needle="" can locked={false} open={openMock} run={runMock} scopeKey="s2" />,
-        { view: 'customs' },
-      );
-      await expect(clsSpec.submit({ ...clsSpec.initialValues, hsCode: '6202930000', declaredName: '女大衣', styles: 'ST-1' })).rejects.toThrow('工作区已切换');
+      const cdBtn = getByRole(host, 'button', { name: '生成报关单草稿' }) as HTMLButtonElement;
+      const cdaBtn = getByRole(host, 'button', { name: '生成报关委托书' }) as HTMLButtonElement;
+      if (!cdBtn.disabled) {
+        runMock.mockResolvedValueOnce({ result: {}, revision: 1 });
+        await act(async () => { cdBtn.click(); });
+        expect(runMock).toHaveBeenLastCalledWith(
+          { type: 'fulfillment.documents.generate', payload: { shipmentId: 's-1', type: 'CD' } },
+          { expectedRevision: 0 },
+        );
+      }
+      if (!cdaBtn.disabled) {
+        runMock.mockResolvedValueOnce({ result: {}, revision: 2 });
+        await act(async () => { cdaBtn.click(); });
+        expect(runMock).toHaveBeenLastCalledWith(
+          { type: 'fulfillment.documents.generate', payload: { shipmentId: 's-1', type: 'CDA' } },
+          { expectedRevision: 1 },
+        );
+      }
+
+      // 3. CustomsClassificationLedger create + void dialogs lock opened expectedRevision and [S2] react to sessionKey switch
+      const prevSessionKey = session.sessionKey;
+      const stWithCls = structuredClone(st);
+      stWithCls.fulfillment.customsClassifications = [
+        { id: 'cls-w146', code: 'HS-W146', family: 'garment', hsCode: '6202930000', declaredName: '女大衣', styles: ['ST-1'], brandType: '0', preference: '0', elements: ['机织', '大衣', '女式', '100%涤纶', '无品牌'], legalUnit: '件', secondUnit: '千克', note: '', createdAt: '2026-10-13T00:00:00Z' } as any,
+      ];
+      try {
+        openMock.mockClear();
+        runMock.mockClear();
+        session.sessionKey = 'hs-s1';
+        store.workspace = { id: 'ws-hs', revision: 4 };
+        renderNode(
+          <CustomsClassificationLedger state={stWithCls} domain="garment" needle="" can locked={false} open={openMock} run={runMock} scopeKey="s1" />,
+          { view: 'customs' },
+        );
+        await act(async () => { getAllByRole(host, 'button', { name: '新建归类' })[0].click(); });
+        const clsSpec = openMock.mock.calls[0][0];
+        store.workspace = { id: 'ws-hs', revision: 11 };
+        renderNode(
+          <CustomsClassificationLedger state={stWithCls} domain="garment" needle="" can locked={false} open={openMock} run={runMock} scopeKey="s1" />,
+          { view: 'customs' },
+        );
+        runMock.mockResolvedValueOnce({ result: {} });
+        await clsSpec.submit({ ...clsSpec.initialValues, hsCode: '6202930000', declaredName: '女大衣', styles: 'ST-1' });
+        expect(runMock).toHaveBeenLastCalledWith(
+          expect.objectContaining({ type: 'fulfillment.customs.classify.save' }),
+          { expectedRevision: 4 },
+        );
+
+        // [N3] classify.void locks opened expectedRevision (advances to 11 cleared consumed 4)
+        openMock.mockClear();
+        await act(async () => { getByRole(host, 'button', { name: '作废 HS-W146' }).click(); });
+        const voidSpec = openMock.mock.calls[0][0];
+        store.workspace = { id: 'ws-hs', revision: 15 };
+        renderNode(
+          <CustomsClassificationLedger state={stWithCls} domain="garment" needle="" can locked={false} open={openMock} run={runMock} scopeKey="s1" />,
+          { view: 'customs' },
+        );
+        runMock.mockResolvedValueOnce({ result: {} });
+        await voidSpec.submit({ reason: '编码停用' });
+        expect(runMock).toHaveBeenLastCalledWith(
+          { type: 'fulfillment.customs.classify.void', payload: { id: 'cls-w146', reason: '编码停用' } },
+          { expectedRevision: 11 },
+        );
+
+        // [S2] sessionKey change (even with identical scopeKey prop) invalidates stale dialog submission
+        openMock.mockClear();
+        await act(async () => { getAllByRole(host, 'button', { name: '新建归类' })[0].click(); });
+        const clsSpec2 = openMock.mock.calls[0][0];
+        session.sessionKey = 'hs-s2';
+        renderNode(
+          <CustomsClassificationLedger state={stWithCls} domain="garment" needle="" can locked={false} open={openMock} run={runMock} scopeKey="s1" />,
+          { view: 'customs' },
+        );
+        await expect(clsSpec2.submit({ ...clsSpec2.initialValues, hsCode: '6202930000', declaredName: '女大衣', styles: 'ST-1' })).rejects.toThrow('工作区已切换');
+      } finally {
+        session.sessionKey = prevSessionKey;
+      }
     } finally {
       store.workspace = origWorkspace;
     }

@@ -44,13 +44,6 @@ export function ProductionIntakeEditor({ productionId, initial, onClose }: { pro
     lastReceiptRevisionRef.current = undefined;
     consumedRevisionRef.current = undefined;
   }
-  if (activeScopeRef.current !== scope) {
-    activeScopeRef.current = scope;
-    scopeEpochRef.current += 1;
-    lock.current = false;
-    openedRevisionRef.current = renderedRevision;
-  }
-  const capturedRenderEpoch = scopeEpochRef.current;
   if (
     renderedRevision !== undefined &&
     consumedRevisionRef.current !== undefined &&
@@ -68,6 +61,13 @@ export function ProductionIntakeEditor({ productionId, initial, onClose }: { pro
     if (candidate !== undefined && consumed !== undefined && candidate <= consumed) return undefined;
     return candidate;
   };
+  if (activeScopeRef.current !== scope) {
+    activeScopeRef.current = scope;
+    scopeEpochRef.current += 1;
+    lock.current = false;
+    openedRevisionRef.current = computeLiveRevision();
+  }
+  const capturedRenderEpoch = scopeEpochRef.current;
   if (openedRevisionRef.current === undefined) {
     const nextLive = computeLiveRevision();
     if (nextLive !== undefined) openedRevisionRef.current = nextLive;
@@ -121,7 +121,7 @@ export function ProductionIntakeEditor({ productionId, initial, onClose }: { pro
     const command = { type: initial ? 'fulfillment.production.intake' as const : 'fulfillment.production.observe' as const, payload };
     try {
       const receipt = await (expectedRevision !== undefined ? workspace.run(command, { expectedRevision }) : workspace.run(command));
-      if (isCurrent()) { noteReceiptRevision(receipt, expectedRevision); toast(initial ? '承接已提交' : '实际进度已登记'); onClose(); }
+      if (isCurrent()) { noteReceiptRevision(receipt, expectedRevision); openedRevisionRef.current = computeLiveRevision(); toast(initial ? '承接已提交' : '实际进度已登记'); onClose(); }
     }
     catch (problem) { if (isCurrent()) setFailure(problem instanceof Error ? problem.message : '未能保存'); }
     finally {
@@ -159,7 +159,7 @@ export function ProductionIntakeEditor({ productionId, initial, onClose }: { pro
         <Field label={uiText('资料来源')} required full><TextInput aria-label={uiText('资料来源')} value={values.sourceName} disabled={blocked} onChange={e => change('sourceName', e.target.value)} /></Field>
         <Field label={uiText('事实依据')} required full><TextArea aria-label={uiText('事实依据')} value={values.evidence} disabled={blocked} onChange={e => change('evidence', e.target.value)} /></Field>
         {!!existingFiles.length&&<div className="mist-field" data-full role="group" aria-label={uiText('订单已有资料')}><span className="mist-field-label">{uiText('订单已有资料')}</span><div className="mist-col">{existingFiles.map(file=><Checkbox key={file.id} label={file.name} checked={fileIds.includes(file.id)} disabled={blocked} onChange={checked=>setFileIds(ids=>checked?[...new Set([...ids,file.id])]:ids.filter(id=>id!==file.id))}/>)}</div></div>}
-        <div className="mist-field" data-full role="group" aria-label={uiText('原始凭据')}><span className="mist-field-label">{uiText('原始凭据')}</span><DraftFiles ids={fileIds} onChange={ids => { if (alive.current && activeScopeRef.current === scope && scopeEpochRef.current === capturedRenderEpoch) setFileIds(ids); }} disabled={blocked} onBusyChange={setUploading} hint="上传原始凭据" /></div>
+        <div className="mist-field" data-full role="group" aria-label={uiText('原始凭据')}><span className="mist-field-label">{uiText('原始凭据')}</span><DraftFiles ids={fileIds} onChange={ids => { if (alive.current && activeScopeRef.current === scope && scopeEpochRef.current === capturedRenderEpoch) setFileIds(ids); }} disabled={blocked} onBusyChange={next => { if (alive.current && activeScopeRef.current === scope && scopeEpochRef.current === capturedRenderEpoch) setUploading(next); }} hint="上传原始凭据" /></div>
       </FormGrid>}</FormSection>
       <FormFooter><Button disabled={blocked} onClick={onClose}>{uiText('取消')}</Button><span className="mist-spacer" />{step > 0 && <Button disabled={blocked} onClick={() => setStep(step-1)}>{uiText('上一步')}</Button>}{step < 2 ? <Button variant="primary" disabled={blocked} onClick={() => { const error = validateProgress()||(step===1&&(!values.sourceName.trim()||!values.evidence.trim())?'请填写资料来源和事实依据':''); if (error) setFailure(error); else setStep(step+1); }}>{uiText('下一步')}</Button> : <Button variant="primary" disabled={blocked} loading={busy} onClick={() => void save()}>{uiText(initial ? '提交承接' : '保存实际进度')}</Button>}</FormFooter>
     </Card></div>

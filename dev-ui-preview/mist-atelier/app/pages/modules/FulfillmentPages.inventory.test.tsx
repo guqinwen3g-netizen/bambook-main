@@ -10,7 +10,7 @@ import {createClaimReturnReceipt} from '../../../../../server/src/shared/mistCla
 import {Nav} from '../../nav';
 const store=vi.hoisted(()=>({state:null as MistState|null,workspace:{id:'isolated-ui',revision:0},loading:false,error:'',saving:false,pending:null,run:vi.fn(),downloadFile:vi.fn(),uploadFile:vi.fn()}));
 const permissions=vi.hoisted(()=>({inventory:true}));
-vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
+vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store,useOptionalMistWorkspace:()=>store}));
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:'business'},sessionKey:'session',hasPermission:(permission:string)=>permission==='inventory:write'?permissions.inventory:true,canAccessView:()=>true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 vi.mock('../../../../../services/apiService',()=>({apiService:{}}));
 import {InventoryPage} from './FulfillmentPages';
@@ -41,7 +41,7 @@ it('keeps repair stock isolated through failed inspection and hands it back only
  const inspect=(result:'pass'|'fail')=>{const repairId=store.state!.platform.claimGoods[0].repairs!.at(-1)!.id;store.state=applyMistCommand(store.state!,{type:'fulfillment.claimInventory.repair.qc',payload:{goodsId:goods.id,repairId,result,checkedAt:'2026-10-13',basis:result==='pass'?'复检合格':'仍需加固',fileIds:[]}},{...context,actorId:'qc',actorName:'QC',can:()=>true}).state;render();};
  inspect('fail');expect(host.textContent).toContain('复检不合格');expect(queryByRole(host,'button',{name:'登记交还'})).toBeNull();await click(getByRole(host,'button',{name:'登记维修'}));await wizard({'维修工厂':'repair-factory','维修人员':'维修人员甲','维修日期':'2026-10-13','维修记录':'重新加固完成'});await click(getByRole(document.body,'button',{name:'确认保存'}));inspect('pass');
  await click(getByRole(host,'button',{name:'登记交还'}));await wizard({'客户接收人':'客户代理','交还日期':'2026-10-13','交接凭据':'HANDOVER-1','交接记录':'交还原客户两件'});await click(getByRole(document.body,'button',{name:'确认保存'}));
- expect(store.run).toHaveBeenLastCalledWith(expect.objectContaining({type:'fulfillment.claimInventory.repair.handback',payload:expect.objectContaining({goodsId:goods.id,reference:'HANDOVER-1',recipient:'客户代理'})}));expect(store.state!.fulfillment.stock[0]).toMatchObject({onHand:0,locked:0,available:0,ownership:'Transferred',ownerCustomerId:'customer'});expect(store.state!.platform.claimGoods[0].state).toBe('HandedBack');expect(store.state!.platform.claimGoods[0].repairs![0].qc?.result).toBe('fail');
+ expect(store.run).toHaveBeenLastCalledWith(expect.objectContaining({type:'fulfillment.claimInventory.repair.handback',payload:expect.objectContaining({goodsId:goods.id,reference:'HANDOVER-1',recipient:'客户代理'})}),{expectedRevision:2});expect(store.state!.fulfillment.stock[0]).toMatchObject({onHand:0,locked:0,available:0,ownership:'Transferred',ownerCustomerId:'customer'});expect(store.state!.platform.claimGoods[0].state).toBe('HandedBack');expect(store.state!.platform.claimGoods[0].repairs![0].qc?.result).toBe('fail');
 });
 
 it('registers a real warehouse with the existing Mist wizard and returns to the exact case without creating inventory',async()=>{

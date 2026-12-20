@@ -1189,7 +1189,7 @@ function ShippingPlanEditorDialog({
 }) {
   const locale = useInterfaceLanguage();
   const englishReady = isEnglishCatalogueLoaded();
-  const { workspace, run, saving, pending } = useMistWorkspace();
+  const { run, saving, pending } = useMistWorkspace();
   const [targetDate, setTargetDate] = React.useState(plan?.targetDate || today());
   const [consignee, setConsignee] = React.useState(plan?.consignee || '');
   const [portOfDischarge, setPortOfDischarge] = React.useState(plan?.portOfDischarge || '');
@@ -1219,9 +1219,7 @@ function ShippingPlanEditorDialog({
   const opEpochRef = React.useRef(0);
   const mountedRef = React.useRef(true);
   const activeScopeRef = React.useRef(scopeKey);
-  const capturedRevisionRef = React.useRef<number | undefined>(
-    validRevision(openedRevision) ?? validRevision(workspace?.revision),
-  );
+  const capturedRevisionRef = React.useRef<number | undefined>(validRevision(openedRevision));
   const prevDialogScopeRef = React.useRef(scopeKey);
 
   if (activeScopeRef.current !== scopeKey) {
