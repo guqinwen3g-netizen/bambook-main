@@ -66,6 +66,7 @@ function amountOf(value: string, label: string): number {
 }
 
 export function applyOpeningCommand(state: MistState, command: OpeningCommand, context: MistContext) {
+  if (!context.actorId?.trim()) fail('需要真实账号', 'FORBIDDEN');
   const today = platformBusinessDate(context.now);
   if (command.type === 'opening.receivable.import') {
     const created: string[] = [];

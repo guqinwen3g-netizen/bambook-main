@@ -51,6 +51,9 @@ const requireMinor = (value: unknown, label: string): number => {
 };
 
 export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
+  if (typeof month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+    throw new MistCommandError('VALIDATION', '月份格式无效，应为 YYYY-MM');
+  }
   const out: VoucherLine[] = []; let seq = 0;
   const periodRates = new Map(readFxPeriodRates(root)
     .filter(row => row.month === month && !row.voided)
@@ -60,8 +63,8 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
     .filter(row => row.month === prevMonth && !row.voided)
     .map(row => [row.currency, row.rate]));
   const rateText = (currency: string) => currency === 'CNY' ? '1' : periodRates.get(currency);
-  /** 结汇卖出外币按期初记账汇率（上月末汇率）转出，与期末调汇口径一致；无上月末汇率（如建账首月）时回退至当月末汇率。 */
-  const settlementRateText = (currency: string) => currency === 'CNY' ? '1' : prevPeriodRates.get(currency) ?? periodRates.get(currency);
+  /** 结汇卖出外币按期初记账汇率（上月末汇率）转出，与期末调汇口径严格一致；缺上月末汇率时 CNY 列留空。 */
+  const settlementRateText = (currency: string) => currency === 'CNY' ? '1' : prevPeriodRates.get(currency);
   const pair = (date: string, summary: string, currency: string, amount: number, dr: readonly [string, string], cr: readonly [string, string], source: string) => {
     const no = `记-${String(++seq).padStart(4, '0')}`;
     const fxText = rateText(currency), fx = fxText ? Number(fxText) || null : null;

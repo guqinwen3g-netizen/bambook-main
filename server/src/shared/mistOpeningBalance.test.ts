@@ -3,7 +3,7 @@ import { applyMistCommand, createMistState, mistCommandPermission, type MistComm
 import { MIST_DEMO_ACCOUNTS } from './mistAccounts';
 import { customerStatementContent } from './mistCustomerStatement';
 import { teamRow } from './mistTeam';
-import { mistInvoiceCustomerId, mistInvoiceCustomerName, mistPayerMatchesCustomer, mistPayerMatchesInvoice } from './mistOpeningBalance';
+import { applyOpeningCommand, mistInvoiceCustomerId, mistInvoiceCustomerName, mistPayerMatchesCustomer, mistPayerMatchesInvoice } from './mistOpeningBalance';
 import { monthlyVouchers } from './mistVoucherExport';
 import { billOpenMinor } from './mistPayables';
 
@@ -335,5 +335,14 @@ describe('期初未结应收', () => {
       payload: { rows: [row({ reference: 'OK-COMMA', amount: '1,234,567.89', originalAmount: '2,000,000' })] },
     }).imported).toBe(1);
     expect(f.state.invoices[0].amount).toBe(1234567.89);
+  });
+
+  it('W158 P1-5: rejects missing or whitespace actorId on applyOpeningCommand', () => {
+    const f = fixture();
+    for (const actorId of [undefined, '', '   ']) {
+      expect(() => applyOpeningCommand(f.state, { type: 'opening.receivable.void', payload: { invoiceId: 'missing', reason: 'x' } }, { id: () => 'x', now: '2026-10-18T02:00:00Z', actorName: '周敏', actorId })).toThrow(
+        expect.objectContaining({ code: 'FORBIDDEN', message: '需要真实账号' }),
+      );
+    }
   });
 });

@@ -802,4 +802,13 @@ describe('订单实际成本与费用分摊', () => {
       expectValidation({ type: 'cost.expense.register', payload: { ...base, orderIds: [o17.id], basis: 'equal', manual } });
     }
   });
+
+  it('W158 P1-5: rejects missing or whitespace actorId on applyOrderCostCommand', () => {
+    const f = fixture();
+    for (const actorId of [undefined, '', '   ']) {
+      expect(() => applyOrderCostCommand(f.state, { type: 'cost.expense.void', payload: { id: 'missing', reason: 'x' } }, { id: () => 'x', now: '2026-10-18T02:00:00Z', actorName: '财务李', actorId })).toThrow(
+        expect.objectContaining({ code: 'FORBIDDEN', message: '需要真实账号' }),
+      );
+    }
+  });
 });

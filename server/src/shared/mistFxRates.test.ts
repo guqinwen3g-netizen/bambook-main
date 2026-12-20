@@ -382,4 +382,24 @@ describe('月末汇率与报表折算口径', () => {
       expect('fxPeriodRates' in state).toBe(false);
     }
   });
+
+  it('W158 P1-5/P2-7: requires trimmed actorId on applyFxRateCommand and validates YYYY-MM strictly in fxPrevMonth/fxRevaluationPreview', async () => {
+    const { fxPrevMonth, fxRevaluationPreview } = await import('./mistFxRates');
+    const c: MistContext = { id: () => 'fx-w158', now: '2026-10-17T04:00:00Z', actorName: '林舒', actorId: 'demo-finance' };
+    const state = createMistState(c, 'empty');
+    for (const actorId of [undefined, '', '   ']) {
+      expect(() => applyFxRateCommand(state, { type: 'fxrate.period.save', payload: { month: '2026-09', currency: 'USD', rate: '7.10', source: '中行' } }, { ...c, actorId })).toThrow(
+        expect.objectContaining({ code: 'FORBIDDEN', message: '需要真实账号' }),
+      );
+    }
+    for (const badMonth of ['2026-13', '2026-00', 'bad', '']) {
+      expect(() => fxPrevMonth(badMonth)).toThrow(expect.objectContaining({ code: 'VALIDATION', message: '月份格式无效，应为 YYYY-MM' }));
+      expect(() => fxRevaluationPreview(state, badMonth, '2026-10-17')).toThrow(expect.objectContaining({ code: 'VALIDATION', message: '月份格式无效，应为 YYYY-MM' }));
+    }
+    const { mistFxRate } = await import('./mistWorkspacePure');
+    expect(mistFxRate(1000, 7123.45)).toBe('7.123450');
+    expect(() => mistFxRate(0, 100)).toThrow(expect.objectContaining({ code: 'VALIDATION', message: '原币金额须大于零' }));
+    expect(() => mistFxRate(-10, 100)).toThrow(expect.objectContaining({ code: 'VALIDATION' }));
+    expect(() => mistFxRate(1.005, 7)).toThrow(expect.objectContaining({ code: 'VALIDATION' }));
+  });
 });

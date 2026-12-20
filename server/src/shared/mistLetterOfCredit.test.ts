@@ -1,6 +1,6 @@
 import {describe,it,expect} from 'vitest';
 import {applyMistCommand,createMistState,mistCommandPermission,type MistContext,type MistCommand,type MistState} from './mistWorkspace';
-import {applyLcCommand,lcAlerts,lcAvailableMinor,lcCeilingMinor,lcLinkedReceiptIds,lcReceiptLinkedTo,lcStatus,readLetterOfCredits,lcPresentationDeadline,lcAutoDiscrepancies,type LcCommand} from './mistLetterOfCredit';
+import {applyLcCommand,lcAlerts,lcAvailableMinor,lcCeilingMinor,lcDrawnMinor,lcLinkedReceiptIds,lcReceiptLinkedTo,lcStatus,readLetterOfCredits,lcPresentationDeadline,lcAutoDiscrepancies,type LcCommand} from './mistLetterOfCredit';
 import {MistCommandError} from './mistWorkspacePure';
 
 function fixture(){
@@ -163,7 +163,7 @@ describe('信用证不符点处理与承付到账',()=>{
     const lc1 = f.run(save({ lcNo: 'LC-CROSS-1', amount: '50000' })).id;
     const lc2 = f.run(save({ lcNo: 'LC-CROSS-2', amount: '50000' })).id;
     const { presentationId } = f.run(present(lc1, f.shipmentId));
-    expect(() => f.run(present(lc2, f.shipmentId))).toThrow(/已在信用证.*交单/);
+    expect(() => f.run(present(lc2, f.shipmentId))).toThrow('该出运已在其他信用证下交单，不能重复交单');
 
     // 3) 不符点处理：日期不能早于通知日；更正重交不得超过交单期截止
     f.run({ type: 'lc.presentation.result', payload: { id: lc1, presentationId, result: 'discrepant', date: '2026-10-18', discrepancies: '发票抬头拼写' } } as MistCommand);
@@ -237,15 +237,15 @@ describe('信用证不符点处理与承付到账',()=>{
     expect(() => f.run({ type: 'lc.receipt.link', payload: { id: lc1, presentationId: p2, receiptId: 'r-lc-shared' } } as MistCommand)).toThrow(/已关联本信用证第 1 次交单/);
     expect(f.state).toEqual(beforeSameLc);
 
-    // 跨其他信用证关联同一流水必须拒绝
+    // 跨其他信用证关联同一流水必须拒绝且不泄露他单信用证号与交单序号
     const beforeOtherLc = structuredClone(f.state);
-    expect(() => f.run({ type: 'lc.receipt.link', payload: { id: lc2, presentationId: p3, receiptId: 'r-lc-shared' } } as MistCommand)).toThrow(/已关联信用证 LC-DUP-1 第 1 次交单/);
+    expect(() => f.run({ type: 'lc.receipt.link', payload: { id: lc2, presentationId: p3, receiptId: 'r-lc-shared' } } as MistCommand)).toThrow('该到账已关联其他信用证交单，不能重复关联');
     expect(f.state).toEqual(beforeOtherLc);
 
     // 注销 LC1 后，已承付记录保留，流水仍不可被 LC2 重复挂账
     f.run({ type: 'lc.cancel', payload: { id: lc1, date: '2026-10-18', reason: '剩余额度作废' } } as MistCommand);
     expect(lcReceiptLinkedTo(f.state, 'r-lc-shared')).toMatchObject({ lc: { id: lc1 }, presentation: { id: p1 } });
-    expect(() => f.run({ type: 'lc.receipt.link', payload: { id: lc2, presentationId: p3, receiptId: 'r-lc-shared' } } as MistCommand)).toThrow(/已关联信用证 LC-DUP-1/);
+    expect(() => f.run({ type: 'lc.receipt.link', payload: { id: lc2, presentationId: p3, receiptId: 'r-lc-shared' } } as MistCommand)).toThrow('该到账已关联其他信用证交单，不能重复关联');
   });
 
   it('Wave 30 P1-2: enforces bidirectional L/C receipt lock on finance.reconcile and skips conflicting L/C suggestions in finance.acceptSuggestions', () => {
@@ -275,7 +275,7 @@ describe('信用证不符点处理与承付到账',()=>{
 
     // 1) 禁止凭 payerBasis 跨客户核销他人发票
     const snap1 = structuredClone(f.state);
-    expect(() => f.run({ type: 'finance.reconcile', payload: { receiptId: 'r-lc-bound', invoiceId: 'inv-other-cust', amount: 1000, payerBasis: '代付说明' } } as MistCommand)).toThrow(/已关联信用证 LC-BIDIR-1.*不能核销其他客户应收/);
+    expect(() => f.run({ type: 'finance.reconcile', payload: { receiptId: 'r-lc-bound', invoiceId: 'inv-other-cust', amount: 1000, payerBasis: '代付说明' } } as MistCommand)).toThrow('该到账已关联信用证交单，不能核销其他客户应收');
     expect(f.state).toEqual(snap1);
 
     // 2) 禁止核销同客户非本证订单发票及非订单期初应收侵占承付额度
@@ -414,5 +414,64 @@ describe('信用证不符点处理与承付到账',()=>{
     );
     f.state.receipts.push({ id: 'r-dup-bad', code: 'BR-DUP-BAD', date: '2026-10-18', payer: 'Third Party Payer', amount: 5000, remaining: 5000, currency: 'USD', ref: 'DUP-BAD', state: 'suggested', suggest: 'LC-DUP-2' });
     expect(() => f.run({ type: 'lc.receipt.link', payload: { id, presentationId, receiptId: 'r-dup-bad' } } as MistCommand)).toThrow('对应其他客户应收');
+  });
+
+  it('W158 P1-1/P1-3/P1-5/P2-6: enforces non-LC budget on lc.receipt.link, hides other customer name, requires trimmed actorId, and sums lcDrawnMinor with BigInt', () => {
+    const f = fixture();
+    const { id } = f.run(save({ lcNo: 'LC-BUDGET-1', amount: '60000' }));
+    const presentationId = f.run(present(id, f.shipmentId, { amount: '50000' })).presentationId!;
+    f.run({ type: 'lc.presentation.result', payload: { id, presentationId, result: 'honoured', date: '2026-10-18', honouredAmount: '50000' } } as MistCommand);
+
+    const lcOrder = f.state.orders.find(o => o.id === 'SO-G-2026-017')!;
+    const otherCust = f.state.customers.find(c => c.id !== lcOrder.customerId)!;
+    f.state.orders.push({ ...structuredClone(lcOrder), id: 'SO-NON-LC-B', code: 'SO-NON-LC-B', amount: 120000, governance: { status: 'approved', contract: { kind: 'external', paymentMethod: 'TT', depositPercent: 30 } } } as any);
+    f.state.invoices.push(
+      { id: 'inv-lc-b', code: 'CI-LC-B', orderId: lcOrder.id, order: lcOrder.code, customerId: lcOrder.customerId, customer: lcOrder.customer, due: '2026-11-20', issuedAt: '2026-10-15', amount: 50000, open: 49000, currency: 'USD', financeStatus: 'confirmed' },
+      { id: 'inv-non-lc-b', code: 'CI-NON-LC-B', orderId: 'SO-NON-LC-B', order: 'SO-NON-LC-B', customerId: lcOrder.customerId, customer: lcOrder.customer, due: '2026-11-20', issuedAt: '2026-10-15', amount: 100000, open: 1000, currency: 'USD', financeStatus: 'confirmed' },
+    );
+
+    // 1) P1-1: 到账 100,000 已核销 99,000 到非本证、1,000 到本证，关联承付额 50,000 的交单必须被拒绝（PRECONDITION），且不回写 receiptIds
+    f.state.receipts.push({ id: 'r-lc-overused', code: 'BR-LC-OVERUSED', date: '2026-10-18', payer: lcOrder.customer, amount: 100000, remaining: 0, currency: 'USD', ref: 'LC-OVERUSED', state: 'matched' });
+    f.state.allocations.push(
+      { id: 'al-non-lc', receiptId: 'r-lc-overused', invoiceId: 'inv-non-lc-b', amount: 99000, currency: 'USD', at: '2026-10-18T02:00:00Z' } as any,
+      { id: 'al-lc', receiptId: 'r-lc-overused', invoiceId: 'inv-lc-b', amount: 1000, currency: 'USD', at: '2026-10-18T02:00:00Z' } as any,
+    );
+    const snapOverused = structuredClone(f.state);
+    expect(() => f.run({ type: 'lc.receipt.link', payload: { id, presentationId, receiptId: 'r-lc-overused' } } as MistCommand)).toThrow(
+      expect.objectContaining({ code: 'PRECONDITION', message: '该到账已用于非本信用证业务，剩余金额不足以覆盖信用证承付额度' }),
+    );
+    expect(f.state).toEqual(snapOverused);
+
+    // 2) P1-1 边界：到账 100,000 仅占用 50,000 到非本证、1,000 到本证，关联承付额 50,000 的交单允许通过（maxNonLc = 50,000 = totalNonLc）
+    f.state.receipts.push({ id: 'r-lc-exact-ok', code: 'BR-LC-EXACT-OK', date: '2026-10-18', payer: lcOrder.customer, amount: 100000, remaining: 49000, currency: 'USD', ref: 'LC-EXACT-OK', state: 'partial' });
+    f.state.allocations.push(
+      { id: 'al-non-lc-ok', receiptId: 'r-lc-exact-ok', invoiceId: 'inv-non-lc-b', amount: 50000, currency: 'USD', at: '2026-10-18T02:00:00Z' } as any,
+      { id: 'al-lc-ok', receiptId: 'r-lc-exact-ok', invoiceId: 'inv-lc-b', amount: 1000, currency: 'USD', at: '2026-10-18T02:00:00Z' } as any,
+    );
+    f.run({ type: 'lc.receipt.link', payload: { id, presentationId, receiptId: 'r-lc-exact-ok' } } as MistCommand);
+    expect(f.lc.presentations[0].receiptIds).toEqual(['r-lc-exact-ok']);
+
+    // 3) P1-3: 他客户付款方报错不得泄露客户名
+    f.state.receipts.push({ id: 'r-other-cust-name', code: 'BR-OTHER-CUST', date: '2026-10-18', payer: otherCust.name, amount: 1000, remaining: 1000, currency: 'USD', ref: 'OC', state: 'unmatched' });
+    let payerMsg = '';
+    try {
+      f.run({ type: 'lc.receipt.link', payload: { id, presentationId, receiptId: 'r-other-cust-name' } } as MistCommand);
+    } catch (err: any) {
+      payerMsg = err.message;
+    }
+    expect(payerMsg).toBe('该到账付款方属于其他客户，与本信用证客户不一致');
+    expect(payerMsg).not.toContain(otherCust.name);
+
+    // 4) P1-5: 缺失或纯空白 actorId 必须以 FORBIDDEN 拦截
+    for (const actorId of [undefined, '', '   ']) {
+      expect(() => applyMistCommand(f.state, save({ lcNo: 'LC-NO-ACTOR' }), { id: () => 'x', now: '2026-10-18T02:00:00Z', actorId, actorName: '无号' })).toThrow(
+        expect.objectContaining({ code: 'FORBIDDEN', message: '需要真实账号' }),
+      );
+    }
+
+    // 5) P2-6: lcDrawnMinor 使用 BigInt 累加且溢出安全整数范围时抛 VALIDATION
+    expect(() => lcDrawnMinor({
+      presentations: Array.from({ length: 100 }, (_, i) => ({ id: `p-${i}`, result: 'pending', amount: 999999999999 })) as any,
+    })).toThrow('信用证已占用金额超出支持范围');
   });
 });

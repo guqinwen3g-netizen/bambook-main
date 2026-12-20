@@ -213,6 +213,7 @@ const text = (v: unknown, label: string, max = 200, required = false) => { const
 
 export function applyOrderCostCommand(root: MistState, command: OrderCostCommand, c: MistContext): { id: string } {
   if (!command || typeof command.type !== 'string' || !isRecord(command.payload)) fail('操作格式无效');
+  const actorId: string = c.actorId?.trim() || fail('需要真实账号', 'FORBIDDEN');
   const r = root as Root;
   const expenses = r.orderCosts?.expenses || [];
   if (command.type === 'cost.expense.void') {
@@ -266,7 +267,7 @@ export function applyOrderCostCommand(root: MistState, command: OrderCostCommand
   const year = date.slice(0, 4);
   r.orderCosts = r.orderCosts || { expenses: [] };
   const row: OrderExpense = { id: c.id(), code: nextSerialCode(`FY-${year}-`, r.orderCosts.expenses.map(e => e.code), 4), category, vendor: text(p.vendor, '收款方'), ref: text(p.ref, '发票/单据号', 80), date, currency, amount: major(totalMinor), note: text(p.note, '备注', 500),
-    scope: p.scope, ...(p.scope === 'shipment' ? { shipmentId: p.shipmentId, shipmentCode } : {}), basis, shares, createdAt: c.now, createdBy: c.actorName, createdById: c.actorId || '' };
+    scope: p.scope, ...(p.scope === 'shipment' ? { shipmentId: p.shipmentId, shipmentCode } : {}), basis, shares, createdAt: c.now, createdBy: c.actorName, createdById: actorId };
   r.orderCosts.expenses.unshift(row);
   return { id: row.id };
 }
@@ -478,7 +479,9 @@ export function orderActualCost(root: MistState, orderId: string, basis: FxBasis
     let total = BigInt(0);
     for (const r of rows) {
       const entry = tracked.get(r);
-      const cnyBig = entry ? entry.cnyMinor : (r.cny === null ? null : BigInt(Math.round(r.cny * 100)));
+      const cnyBig = entry
+        ? entry.cnyMinor
+        : (r.cny === null ? null : (r.cny < 0 ? -BigInt(mistMoneyMinor(-r.cny)) : BigInt(mistMoneyMinor(r.cny))));
       if (cnyBig === null) return null;
       total += cnyBig;
     }

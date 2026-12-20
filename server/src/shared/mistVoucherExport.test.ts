@@ -1435,4 +1435,30 @@ describe('Wave 142 Pack D: 国内增值税部分退税/冲减累计拆分与尾�
       expect(String(err?.message)).toMatch(/冲回日期早于原单日期/);
     }
   });
+
+  it('W158 P1-2/P2-7: leaves settlement CNY columns null when prevPeriodRates is missing (aligned with fxRevaluationPreview) and rejects invalid months', () => {
+    const state = createMistState(ctx, 'empty');
+    state.bankAccounts = [
+      { id: 'ba-usd', code: 'BA-1', name: 'USD', bankName: '中行', accountNo: '1', currency: 'USD', openingBalance: 1000, openingDate: '2026-09-01' },
+      { id: 'ba-cny', code: 'BA-2', name: 'CNY', bankName: '招行', accountNo: '2', currency: 'CNY', openingBalance: 0, openingDate: '2026-09-01' },
+    ];
+    state.fxRecords = [
+      { id: 'fx-s1', code: 'FX-S1', kind: 'settlement', date: '2026-10-15', bankName: '中行', currency: 'USD', amount: 1000, localCurrency: 'CNY', localAmount: 7120, rate: '7.120000', ref: 'FX-FIRST', note: '', fromAccountId: 'ba-usd', toAccountId: 'ba-cny' },
+    ];
+    // 仅有当月汇率、缺上月末记账汇率时，结汇不得静默回退至当月末汇率
+    state.fxPeriodRates = [
+      { id: 'r-oct', code: 'FXM-OCT', month: '2026-10', currency: 'USD', rate: '7.20', source: '十月末', createdAt: ctx.now, actor: '林舒' },
+    ];
+    const settled = monthlyVouchers(state, '2026-10').filter(l => l.summary.startsWith('结汇 '));
+    expect(settled).toHaveLength(2);
+    expect(settled.map(l => [l.account, l.currency, l.rate, l.debit, l.credit])).toEqual([
+      ['1002', 'CNY', 1, null, null],
+      ['1002', 'USD', null, null, null],
+    ]);
+    for (const badMonth of ['2026-13', '2026-00', 'bad', '']) {
+      expect(() => monthlyVouchers(state, badMonth)).toThrow(
+        expect.objectContaining({ code: 'VALIDATION', message: '月份格式无效，应为 YYYY-MM' }),
+      );
+    }
+  });
 });

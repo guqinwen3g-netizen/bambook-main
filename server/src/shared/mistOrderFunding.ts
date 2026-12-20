@@ -403,7 +403,7 @@ function lcReceiptNonLcUsage(
 }
 
 /** 计算单次 L/C 交单关联的全部到账流水中，超出承付承诺额的可供非本证使用的上限与当前非本证占用（BigInt 精确累加）。 */
-function lcPresentationNonLcBudget(
+export function lcPresentationNonLcBudget(
   root: Root,
   lc: MistLetterOfCredit,
   presentation: MistLcPresentation,
@@ -445,7 +445,7 @@ export function lcReceiptReconciliationProblem(
   const { lc, presentation } = link;
   const customerId = index ? indexedInvoiceCustomerId(index, invoice) : mistInvoiceCustomerId(root, invoice);
   if (customerId !== lc.customerId) {
-    return `该到账已关联信用证 ${lc.lcNo} 第 ${presentation.no} 次交单，不能核销其他客户应收`;
+    return '该到账已关联信用证交单，不能核销其他客户应收';
   }
   if (invoice.orderId && lc.orderIds.includes(invoice.orderId)) return null;
   if (receiptCents === undefined) return null;
@@ -467,7 +467,7 @@ export function lcReceiptReconciliationProblem(
     delta = after - before;
   }
   if (totalNonLc + delta > maxNonLc) {
-    return `该到账已关联信用证 ${lc.lcNo} 第 ${presentation.no} 次交单，核销非本信用证应收金额不得侵占信用证承付额度`;
+    return '该到账已关联信用证交单，核销非本信用证应收金额不得侵占信用证承付额度';
   }
   return null;
 }
@@ -552,8 +552,8 @@ export function assertOrderFundingIntegrity(root:Root){
  }
 
  for(const row of active(root))if(!index.receiptById.has(row.receiptId))fail('归属的到账来源不存在');
- // 报错指明订单：残留的超额状态会卡住所有资金命令，必须能定位到具体订单。
- for(const order of root.orders){const covered=orderFundingCoveredMinor(root,order.id,index),contract=mistMoneyMinor(order.amount);if(covered<=contract)continue;const cap=orderCollectibleMinor(root,order,undefined,index);if(covered>cap)fail(`订单 ${order.code} 已归属与核销 ${moneyText(covered,order.currency)}，超过合同金额${cap>contract?'及已确认发票合计':''} ${moneyText(cap,order.currency)}，请先把超出的 ${moneyText(covered-cap,order.currency)} 改登为客户余额`,'PRECONDITION');}
+ // 报错不回显他单单号与具体超额金额，避免跨单信息泄露。
+ for(const order of root.orders){const covered=orderFundingCoveredMinor(root,order.id,index),contract=mistMoneyMinor(order.amount);if(covered<=contract)continue;const cap=orderCollectibleMinor(root,order,undefined,index);if(covered>cap)fail(`存在订单已归属与核销超过合同金额${cap>contract?'及已确认发票合计':''}，请先将超额部分改登为客户余额`,'PRECONDITION');}
 }
 /** 作废或驳回销售发票前调用：发票撤出后若本订单有效归属超过新的可收上限，须先释放或改登客户余额。 */
 export function assertOrderFundingAfterInvoiceRemoval(root:Root,invoiceId:string){
@@ -733,7 +733,7 @@ export function assertOrderShipmentPaymentCovered(root:Root,orderId:string){
 
  export function applyOrderFundingCommand(root:Root,command:OrderFundingCommand,context:MistContext):MistCommandResult{
  if(!command||typeof command.type!=='string'||!isRecord(command.payload))fail('操作格式无效');
- orderFundingCommandPermission(command);if(!context.actorId)fail('资金归属需要真实操作账号','FORBIDDEN');
+ orderFundingCommandPermission(command);if(!context.actorId?.trim())fail('资金归属需要真实操作账号','FORBIDDEN');
  const assignments=structuredClone(root.orderFunding?.assignments||[]);let row:OrderFundingAssignment;
  let previousAssignment:OrderFundingAssignment|undefined;
  let targetOrder:Root['orders'][number]|null=null;
@@ -757,10 +757,10 @@ export function assertOrderShipmentPaymentCovered(root:Root,orderId:string){
   const lcLink=lcReceiptLinkedTo(next,row!.receiptId);
   if(lcLink){
    const {lc,presentation}=lcLink;
-   if(row!.customerId!==lc.customerId)fail(`该到账已关联信用证 ${lc.lcNo} 第 ${presentation.no} 次交单，不能归属给其他客户`,'PRECONDITION');
+   if(row!.customerId!==lc.customerId)fail('该到账已关联信用证交单，不能归属给其他客户','PRECONDITION');
    if(row!.orderId&&!lc.orderIds.includes(row!.orderId)){
     const {maxNonLc,totalNonLc}=lcPresentationNonLcBudget(next,lc,presentation);
-    if(totalNonLc>maxNonLc)fail(`该到账已关联信用证 ${lc.lcNo} 第 ${presentation.no} 次交单，归属非本信用证订单金额不得侵占信用证承付额度`,'PRECONDITION');
+    if(totalNonLc>maxNonLc)fail('该到账已关联信用证交单，归属非本信用证订单金额不得侵占信用证承付额度','PRECONDITION');
    }
   }
   if(targetReceipt){

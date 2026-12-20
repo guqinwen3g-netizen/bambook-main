@@ -13,6 +13,7 @@ import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import { claimRecoveryReceiptUsedMinor } from './mistClaimRecoveryReceipts';
 import { mistInvoiceCustomerId, mistPayerMatchesInvoice } from './mistOpeningBalance';
 import { relationHoldReason } from './mistRelationHold';
+import { lcPresentationNonLcBudget } from './mistOrderFunding';
 
 export type LcAvailableBy = 'sight' | 'usance';
 export type LcPresentationResult = 'pending' | 'complying' | 'discrepant' | 'honoured' | 'refused';
@@ -119,7 +120,13 @@ export const lcCeilingMinor = (lc: Pick<MistLetterOfCredit, 'amount' | 'toleranc
   return Number(cents);
 };
 /** 已占用 = 未被拒付的交单金额（承付按承付金额）。 */
-export const lcDrawnMinor = (lc: Pick<MistLetterOfCredit, 'presentations'>, exceptId = '') => lc.presentations.filter(p => p.id !== exceptId && p.result !== 'refused').reduce((n, p) => n + mistMoneyMinor(p.result === 'honoured' && p.honouredAmount !== undefined ? p.honouredAmount : p.amount), 0);
+export const lcDrawnMinor = (lc: Pick<MistLetterOfCredit, 'presentations'>, exceptId = '') => {
+  const total = lc.presentations
+    .filter(p => p.id !== exceptId && p.result !== 'refused')
+    .reduce((n, p) => n + BigInt(mistMoneyMinor(p.result === 'honoured' && p.honouredAmount !== undefined ? p.honouredAmount : p.amount)), BigInt(0));
+  if (total > BigInt(Number.MAX_SAFE_INTEGER)) fail('信用证已占用金额超出支持范围');
+  return Number(total);
+};
 export const lcAvailableMinor = (lc: MistLetterOfCredit, exceptId = '') => Math.max(0, lcCeilingMinor(lc) - lcDrawnMinor(lc, exceptId));
 export type LcStatus = 'active' | 'expired' | 'drawn' | 'cancelled';
 export const LC_STATUS_LABEL: Record<LcStatus, string> = { active: '有效', expired: '已过有效期', drawn: '已用完', cancelled: '已注销' };
@@ -173,7 +180,7 @@ export function lcPresentationSourceProblem(
       && other.presentations.some(row => row.shipmentId === shipment.id && row.result !== 'refused')
       && coveredOrderIds.some(orderId => other.orderIds.includes(orderId)),
     );
-    if (duplicate) return { message: `该出运已在信用证 ${duplicate.lcNo} 下交单，不能重复交单`, code: 'CONFLICT' } as const;
+    if (duplicate) return { message: '该出运已在其他信用证下交单，不能重复交单', code: 'CONFLICT' } as const;
   }
   return null;
 }
@@ -195,6 +202,7 @@ function event(root: Root, c: MistContext, lc: MistLetterOfCredit, value: string
 
 export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): { id: string; presentationId?: string } {
   if (!command || typeof command.type !== 'string' || !isRecord(command.payload)) fail('操作格式无效');
+  if (!c.actorId?.trim()) fail('需要真实账号', 'FORBIDDEN');
   const list = root.letterOfCredits || [], today = platformBusinessDate(c.now), p = command.payload as Record<string, unknown>;
   switch (command.type) {
     case 'lc.save': {
@@ -313,7 +321,7 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
         if (existingLink.lc.id === lc.id) {
           fail(`该到账已关联本信用证第 ${existingLink.presentation.no} 次交单，不能重复关联`, 'CONFLICT');
         }
-        fail(`该到账已关联信用证 ${existingLink.lc.lcNo} 第 ${existingLink.presentation.no} 次交单，不能重复关联`, 'CONFLICT');
+        fail('该到账已关联其他信用证交单，不能重复关联', 'CONFLICT');
       }
       if (receipt.currency !== lc.currency) fail('到账币种与信用证不同');
       const lcOrders = new Set(lc.orderIds);
@@ -339,7 +347,7 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
         const matchesOwnCustomer = mistPayerMatchesInvoice(root, { customerId: lc.customerId, customer: lc.customer, orderId: '' }, receipt.payer);
         if (!matchesBank && !matchesOwnCustomer) {
           const otherCustomer = (root.customers || []).find(cust => cust.id !== lc.customerId && mistPayerMatchesInvoice(root, { customerId: cust.id, customer: cust.name, orderId: '' }, receipt.payer));
-          if (otherCustomer) fail(`该到账付款方属于其他客户「${otherCustomer.name}」，与本信用证客户不一致`, 'PRECONDITION');
+          if (otherCustomer) fail('该到账付款方属于其他客户，与本信用证客户不一致', 'PRECONDITION');
           if (receipt.suggest) {
             const suggested = root.invoices.find(x => x.id === receipt.suggest)
               || root.invoices.find(x => x.code === receipt.suggest && !x.voidedAt)
@@ -363,7 +371,10 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
       const existingLinkedMinor = (row.receiptIds || []).reduce((sum, rid) => sum + receiptAppliedForLcMinor(rid), 0);
       const addingMinor = receiptAppliedForLcMinor(receipt.id);
       if (existingLinkedMinor + addingMinor > honouredMinor) fail(`关联到账累计金额超过承付金额 ${fmt(honouredMinor / 100)} ${lc.currency}`);
-      row.receiptIds = [...(row.receiptIds || []), receipt.id];
+      const candidateReceiptIds = [...(row.receiptIds || []), receipt.id];
+      const { maxNonLc, totalNonLc } = lcPresentationNonLcBudget(root, lc, { ...row, receiptIds: candidateReceiptIds });
+      if (totalNonLc > maxNonLc) fail('该到账已用于非本信用证业务，剩余金额不足以覆盖信用证承付额度', 'PRECONDITION');
+      row.receiptIds = candidateReceiptIds;
       event(root, c, lc, `信用证 ${lc.lcNo} 第 ${row.no} 次交单关联到账 ${receipt.code}（${fmt(receipt.amount)} ${receipt.currency}）`);
       return { id: lc.id, presentationId: row.id };
     }

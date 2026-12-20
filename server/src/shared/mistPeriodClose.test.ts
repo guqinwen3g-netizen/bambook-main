@@ -1055,4 +1055,69 @@ describe('Wave 97 Track D: orderFunding 按创建核心与历史操作月锁定 
     dueUpdated.invoices[0].due = '2026-11-15';
     expect(() => assertClosedPeriodsUntouched(reassigned, dueUpdated)).not.toThrow();
   });
+
+  it('W158 P1-4/P1-5: locks invoice without issuedAt via CI date, locks platform.credits core while allowing open-month appends, locks orderFunding customerId with history, and rejects blank actorId', () => {
+    const f = setup();
+    // 1) Invoice without issuedAt falls back to source CI issuedAt month
+    f.state.fulfillment.shipments.push({ id: 'sh-fb', code: 'SH-FB', customerId: 'c1', customer: 'Cedar', domain: 'garment', consignee: 'Cedar', mode: 'sea', portOfLoading: '上海', portOfDischarge: '汉堡', incoterm: 'FOB', plannedDate: '2026-09-25', booking: '', lines: [], note: '', fileIds: [], state: 'ready', requestedBy: '单证', requesterId: 'docs', createdAt: '2026-09-20T02:00:00Z' } as never);
+    f.state.fulfillment.documents.push({ id: 'ci-fb', shipmentId: 'sh-fb', orderId: 'o1', type: 'CI', number: 'CI-FB', version: 1, title: 'CI', dueDate: '2026-10-30', content: 'ok', fileIds: [], status: 'issued', createdAt: '2026-09-20T02:00:00Z', issuedAt: '2026-09-22T02:00:00Z', actor: '单证', invoiceId: 'inv-fb' });
+    f.state.invoices.push({ id: 'inv-fb', code: 'CI-FB', orderId: 'o1', order: 'SO', customer: 'Cedar', due: '2026-10-30', amount: 100, open: 0, currency: 'USD', financeStatus: 'pending', sourceDocumentId: 'ci-fb' });
+
+    // 2) platform.credits core locked in 2026-09, open-month sourceVersion & printVersion appends allowed
+    f.state.platform.credits.push({
+      id: 'cr-sep', code: 'CLM-SEP-1', claimId: 'cl-sep', dispositionId: 'd-sep-1', customerId: 'c1', currency: 'USD',
+      amount: 50, originalAmount: 50, currentAmount: 50, currentVersionId: 'cv-1', sourceInvoiceId: 'inv-fb', schemaVersion: 1,
+      createdAt: '2026-09-18T02:00:00Z',
+      sourceVersions: [{ id: 'cv-1', version: 1, amount: 50, currency: 'USD', claimId: 'cl-sep', claimCode: 'CL-1', invoiceId: 'inv-fb', invoiceCode: 'CI-FB', orderId: 'o1', orderCode: 'SO', customerId: 'c1', customerName: 'Cedar', orderApprovedVersion: 1, lines: [], createdAt: '2026-09-18T02:00:00Z', createdById: 'fin', createdBy: '林舒', reason: 'init' }],
+      printVersions: [],
+    });
+
+    // 3) orderFunding with non-empty history still locks immutable customerId
+    f.state.orderFunding = {
+      assignments: [{
+        id: 'of-hist', receiptId: f.state.receipts[0].id, customerId: 'c1', orderId: null, amount: 20, currency: 'USD',
+        note: 'init', state: 'active', createdAt: '2026-09-20T02:00:00Z', updatedAt: '2026-09-20T02:00:00Z', actor: '林舒',
+        history: [{ at: '2026-09-20T02:00:00Z', actor: '林舒', orderId: null, amount: 20, note: 'init', state: 'active' }],
+      }],
+    };
+
+    f.run({ type: 'finance.period.close', payload: { month: '2026-09', note: '九月结账' } });
+
+    expect(() => f.run({ type: 'finance.receivable.confirm', payload: { invoiceId: 'inv-fb' } })).toThrow(/2026-09 已结账.*请先反结账/);
+
+    // Mutating closed-month credit core or closed-month sourceVersion must throw
+    const badCreditCore = structuredClone(f.state);
+    badCreditCore.platform.credits[0].amount = 40;
+    expect(() => assertClosedPeriodsUntouched(f.state, badCreditCore)).toThrow('2026-09 已结账');
+
+    const badCreditVersion = structuredClone(f.state);
+    badCreditVersion.platform.credits[0].sourceVersions![0].amount = 40;
+    expect(() => assertClosedPeriodsUntouched(f.state, badCreditVersion)).toThrow('2026-09 已结账');
+
+    // Appending open-month sourceVersion & printVersion must succeed
+    const openAppend = structuredClone(f.state);
+    openAppend.platform.credits[0].currentAmount = 80;
+    openAppend.platform.credits[0].currentVersionId = 'cv-2';
+    openAppend.platform.credits[0].sourceVersions!.push({
+      id: 'cv-2', version: 2, previousVersionId: 'cv-1', amount: 80, currency: 'USD', claimId: 'cl-sep', claimCode: 'CL-1',
+      invoiceId: 'inv-fb', invoiceCode: 'CI-FB', orderId: 'o1', orderCode: 'SO', customerId: 'c1', customerName: 'Cedar',
+      orderApprovedVersion: 1, lines: [], createdAt: '2026-10-12T02:00:00Z', createdById: 'fin', createdBy: '林舒', reason: 'add',
+    });
+    openAppend.platform.credits[0].printVersions!.push({
+      id: 'pv-1', version: 1, sourceVersionId: 'cv-2', sourceFingerprint: 'fp', templateId: 'mist.credit-note', templateVersion: 2,
+      snapshot: {} as any, snapshotFingerprint: 'sfp', issuedAt: '2026-10-12T03:00:00Z', issuedById: 'fin', issuedBy: '林舒',
+      fileId: 'f1', fileName: 'cn.pdf', sha256: 'abc', bytes: 100,
+    });
+    expect(() => assertClosedPeriodsUntouched(f.state, openAppend)).not.toThrow();
+
+    // Mutating customerId on orderFunding with non-empty history must throw
+    const badFundingCustomer = structuredClone(f.state);
+    badFundingCustomer.orderFunding!.assignments[0].customerId = 'c-other';
+    expect(() => assertClosedPeriodsUntouched(f.state, badFundingCustomer)).toThrow('2026-09 已结账');
+
+    // P1-5: whitespace actorId rejected
+    expect(() => applyMistCommand(f.state, { type: 'finance.period.reopen', payload: { month: '2026-09', reason: 'x' } }, { ...ctx, actorId: '   ' })).toThrow(
+      expect.objectContaining({ code: 'FORBIDDEN', message: '需要真实账号' }),
+    );
+  });
 });

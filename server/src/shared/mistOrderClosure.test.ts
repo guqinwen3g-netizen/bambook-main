@@ -1,7 +1,7 @@
 import {describe,it,expect} from 'vitest';
 import {applyMistCommand,createMistState,type MistContext,type MistState} from './mistWorkspace';
 import {createOrderGovernance,applyOrderGovernanceCommand,getOrderGovernanceReviews,type OrderGovernanceInput,type OrderGovernanceCommand} from './mistOrderGovernance';
-import {lineToleranceStatus,toleranceText,TOLERANCE_NONE,assertOrderLineOpen,assertShipmentWithinTolerance,shipmentToleranceCheck,approvedOverShip,overShipLabel,orderInvoicedByLine,orderInvoiceCapProblem} from './mistOrderClosure';
+import {lineToleranceStatus,toleranceRange,toleranceText,TOLERANCE_NONE,assertOrderLineOpen,assertShipmentWithinTolerance,shipmentToleranceCheck,approvedOverShip,overShipLabel,orderInvoicedByLine,orderInvoiceCapProblem} from './mistOrderClosure';
 import {assertOrderFundingIntegrity,orderFundingCoveredAmount} from './mistOrderFunding';
 import {applyFulfillmentCommand,type FulfillmentCommand} from './mistFulfillment';
 import {applyPlatformCommand} from './mistPlatform';
@@ -227,7 +227,10 @@ describe('order collectible cap follows finance-confirmed CIs only',()=>{
  const voidCi=(t:ReturnType<typeof overShipped>)=>t.run({type:'fulfillment.documents.void',payload:{id:'ci-a',reason:'单证有误'}} as never);
  it('does not let a CI pending finance confirmation raise the cap above the contract amount',()=>{
   const t=overShipped();
-  expect(()=>t.assign(10300)).toThrow('订单 SO-1 已归属与核销 10,300.00 USD，超过合同金额 10,000.00 USD');
+  let msg='';
+  try{t.assign(10300);}catch(err:any){msg=err.message;}
+  expect(msg).toBe('存在订单已归属与核销超过合同金额，请先将超额部分改登为客户余额');
+  expect(msg).not.toContain('SO-1');expect(msg).not.toContain('10,300');
   t.assign(10000);expect(orderFundingCoveredAmount(t.st,'order')).toBe(10000);
  });
  it('lets a finance-confirmed over-shipped CI be earmarked in full',()=>{
@@ -252,17 +255,20 @@ describe('order collectible cap follows finance-confirmed CIs only',()=>{
  });
  it('keeps finance rejection of a pending over-shipped CI from leaving an over-funded order',()=>{
   const t=overShipped();
-  expect(()=>t.assign(10300)).toThrow('订单 SO-1');
+  expect(()=>t.assign(10300)).toThrow('存在订单已归属与核销超过合同金额，请先将超额部分改登为客户余额');
   t.assign(10000);
   t.run({type:'finance.receivable.reject',payload:{invoiceId:t.invoiceId,reason:'数量待核'}});
   expect(t.st.invoices[0].financeStatus).toBe('rejected');
   expect(()=>assertOrderFundingIntegrity(t.st)).not.toThrow();
   t.assign(100,'order2');expect(orderFundingCoveredAmount(t.st,'order2')).toBe(100);
  });
- it('names the over-funded order when a residual bad state blocks an unrelated funding command',()=>{
+ it('names generalized message without leaking other order code or excess amount when residual bad state blocks an unrelated funding command',()=>{
   const t=overShipped();t.assign(10000);
   t.st.orderFunding!.assignments[0].amount=10300;
-  expect(()=>t.assign(100,'order2')).toThrow('订单 SO-1 已归属与核销 10,300.00 USD，超过合同金额 10,000.00 USD，请先把超出的 300.00 USD 改登为客户余额');
+  let msg='';
+  try{t.assign(100,'order2');}catch(err:any){msg=err.message;}
+  expect(msg).toBe('存在订单已归属与核销超过合同金额，请先将超额部分改登为客户余额');
+  expect(msg).not.toContain('SO-1');expect(msg).not.toContain('10,300');expect(msg).not.toContain('300.00');
  });
 });
 
@@ -344,5 +350,11 @@ describe('invoicing headroom uses the actual amounts of issued invoices',()=>{
   const split=orderInvoicedByLine(f.state,'order');
   expect(split.qty).toEqual(new Map([['toString',2]]));
   expect(split.amount).toEqual(new Map([['toString',2400]]));
+ });
+
+ it('W158 P2-6: toleranceRange uses BigInt 10^8 half-up scaling (qty=100.5, overPercent=0.01 => 100.5101)',()=>{
+  const range=toleranceRange(100.5,{overPercent:0.01,shortPercent:0.01});
+  expect(range.max).toBe(100.5101);
+  expect(range.min).toBe(100.49);
  });
 });

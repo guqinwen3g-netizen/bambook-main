@@ -254,9 +254,14 @@ export function fxRateDeviations(root: Pick<Root, 'fxPeriodRates'>, market: read
 }
 
 export const readFxRevaluations = (root: Pick<Root, 'fxRevaluations'>) => root.fxRevaluations || [];
-const monthEndOf = (month: string) => { const [y, m] = month.split('-').map(Number); return month + '-' + String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, '0'); };
-export const fxPrevMonth = (month: string) => { const [y, m] = month.split('-').map(Number); return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`; };
-const nextMonth = (month: string) => { const [y, m] = month.split('-').map(Number); return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`; };
+const STRICT_MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+function assertValidMonth(month: string): string {
+  if (typeof month !== 'string' || !STRICT_MONTH_RE.test(month)) fail('月份格式无效，应为 YYYY-MM');
+  return month;
+}
+const monthEndOf = (month: string) => { assertValidMonth(month); const [y, m] = month.split('-').map(Number); return month + '-' + String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, '0'); };
+export const fxPrevMonth = (month: string) => { assertValidMonth(month); const [y, m] = month.split('-').map(Number); return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`; };
+const nextMonth = (month: string) => { assertValidMonth(month); const [y, m] = month.split('-').map(Number); return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`; };
 /** 外币（分）× 汇率字符串 → 人民币（分），按绝对值四舍五入，保留符号。 */
 export function fxCnyMinor(amountMinor: number, rate: string): number {
   if (!Number.isSafeInteger(amountMinor)) fail('折算金额（分）须为安全整数');
@@ -364,6 +369,7 @@ function fxRawPositions(root: Root, month: string): { monthEnd: string; raw: FxR
 }
 /** 截至月末的外币货币性项目与当月结汇/购汇/换汇，按“月初汇率记账、月末调汇”计算汇兑损益（不改动任何数据）。 */
 export function fxRevaluationPreview(root: Root, month: string, today: string): FxRevalPreview {
+  assertValidMonth(month);
   const { monthEnd, raw } = fxRawPositions(root, month);
   const prev = fxPrevMonth(month), blockers: string[] = [], missing: string[] = [];
   const currencySet = new Set<string>();
@@ -445,6 +451,7 @@ export function fxRevaluationPreview(root: Root, month: string, today: string): 
 
 export function applyFxRateCommand(root: Root, command: FxRateCommand, c: MistContext): { id: string } {
   if (!command || typeof command.type !== 'string' || !isRecord(command.payload)) fail('操作格式无效');
+  if (!c.actorId?.trim()) fail('需要真实账号', 'FORBIDDEN');
   const list = root.fxPeriodRates ||= [];
   const p = command.payload as Record<string, unknown>;
   if (command.type === 'fxrate.period.save') {
