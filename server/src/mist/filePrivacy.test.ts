@@ -6,7 +6,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import type {TokenPayload} from '../auth/service';
 import {createMistState} from '../shared/mistWorkspace';
 import {MistPrivateFiles} from './files';
-import {prepareFilePrivacy,restrictedSensitiveFiles,restrictedUploadContent} from './filePrivacy';
+import {prepareFilePrivacy,restrictedSensitiveFiles,restrictedUploadContent,taxOriginalFileIds} from './filePrivacy';
 import {projectState} from './access';
 let directory:string,files:MistPrivateFiles;const workspaceId=randomUUID(),now='2026-11-13T12:00:00Z';
 const actor=(id='reader',tax=false):TokenPayload=>({userId:id,displayName:id,roles:[],departmentIds:[],permissions:['products:read','invoices:read','vouchers:read',...(tax?['sensitive:tax_base']:[])]} as TokenPayload);
@@ -106,4 +106,29 @@ it('W89 P2#11: previewReady and readPreview EEXIST branch refuse symlinks',async
  }finally{
   await rm(outsideDir,{recursive:true,force:true});
  }
+});
+it('treats red-credit negative finite taxAmount bills as tax-sensitive while ignoring zero and non-finite values',()=>{
+ const state=empty();
+ state.payables!.bills=[
+  {id:'b-pos',invoiceType:'commercial',taxAmount:100,fileIds:['f-pos']} as any,
+  {id:'b-neg',invoiceType:'commercial',taxAmount:-50.25,fileIds:['f-neg']} as any,
+  {id:'b-zero',invoiceType:'commercial',taxAmount:0,fileIds:['f-zero']} as any,
+  {id:'b-nan',invoiceType:'commercial',taxAmount:Number.NaN,fileIds:['f-nan']} as any,
+  {id:'b-inf',invoiceType:'commercial',taxAmount:Number.POSITIVE_INFINITY,fileIds:['f-inf']} as any,
+  {id:'b-undef',invoiceType:'commercial',taxAmount:undefined,fileIds:['f-undef']} as any,
+  {id:'b-vat-zero',invoiceType:'vat-special',taxAmount:0,fileIds:['f-vat-zero']} as any,
+ ];
+ const ids=taxOriginalFileIds(state);
+ expect([...ids].sort()).toEqual(['f-neg','f-pos','f-vat-zero']);
+});
+it('fails closed when a candidate lacks sha256 with the same size as a known sensitive original, while allowing different-size files',async()=>{
+ const f=await fixture(),privacy=await prepareFilePrivacy(files,workspaceId,f.state);
+ const noDigestSameSize={...f.ordinary,id:'no-digest-same-size',sha256:undefined};
+ const noDigestDiffSize={...f.ordinary,id:'no-digest-diff-size',size:f.original.size+7,sha256:undefined};
+ f.state.files.push(noDigestSameSize,noDigestDiffSize);
+ const denied=restrictedSensitiveFiles(f.state,actor(),'owner',privacy);
+ expect(denied.has(noDigestSameSize.id)).toBe(true);
+ expect(denied.has(noDigestDiffSize.id)).toBe(false);
+ expect(restrictedUploadContent(f.state,actor(),'owner',privacy,'',f.original.size)).toBe(true);
+ expect(restrictedUploadContent(f.state,actor(),'owner',privacy,'',f.original.size+7)).toBe(false);
 });

@@ -1,6 +1,6 @@
 import {afterEach,beforeEach,describe,it,expect,vi} from 'vitest';
 import request from 'supertest';import {mkdtemp,rm} from 'node:fs/promises';import {tmpdir} from 'node:os';import path from 'node:path';import {randomUUID} from 'node:crypto';
-import {createMistLocalRuntime} from './local';import {createMistServer} from './server';import {SERVICE_FIELD,SERVICE_HASH,SERVICE_KEY_HEADER,SERVICE_PREFIX,assertServiceLease,ensurePersonalIdentity,personalIdentityId,serviceActorFromIdentity} from './agentIdentities';
+import {createMistLocalRuntime} from './local';import {createMistServer} from './server';import {SERVICE_FIELD,SERVICE_HASH,SERVICE_KEY_HEADER,SERVICE_PREFIX,assertServiceLease,createIdentity,ensurePersonalIdentity,personalIdentityId,serviceActorFromIdentity} from './agentIdentities';
 import {AGENT_OPERATE_CEILING} from './agentDelegation';
 import {MemoryMistDatabase} from './__tests__/support';
 import {createHash} from 'node:crypto';
@@ -211,5 +211,53 @@ describe('W108 personal identity concurrency race and lease company isolation',(
   const localLease=serviceActorFromIdentity(localStored,localStored.key.hash).agentServiceLease!;
   await expect(assertServiceLease(localDb,localActor,localLease,now)).resolves.toBeUndefined();
   await expect(assertServiceLease(localDb,{...localActor,companyId:companyA},localLease,now)).rejects.toMatchObject({code:'AGENT_KEY_INVALID',status:401});
+ });
+
+ it('rejects createIdentity idempotent retry on symmetric companyId mismatch and allows matching retry',async()=>{
+  const db=new MemoryMistDatabase(),workspaceId=randomUUID(),companyA=randomUUID(),companyB=randomUUID(),now=Date.now();
+  const id=randomUUID(),input={id,name:'财务值守',ownerId:'owner-1',mode:'read'},owner={id:'owner-1',name:'负责人'};
+  const manager=(companyId?:string):any=>({userId:'admin-1',displayName:'管理员',companyId,roles:[],permissions:['users:write'],authorizationLoaded:true,credentialVersion:'v1'});
+
+  const created=await createIdentity(db,manager(companyA),workspaceId,input,owner,now,companyA);
+  expect(created.id).toBe(id);
+
+  // 同公司幂等重试成功
+  const retried=await createIdentity(db,manager(companyA),workspaceId,input,owner,now,companyA);
+  expect(retried).toMatchObject({id,version:1});
+
+  // 跨公司或缺失 companyId 幂等重试均拒回 409
+  await expect(createIdentity(db,manager(companyB),workspaceId,input,owner,now,companyB)).rejects.toMatchObject({code:'AGENT_IDENTITY_CHANGED',status:409});
+  await expect(createIdentity(db,manager(undefined),workspaceId,input,owner,now,undefined)).rejects.toMatchObject({code:'AGENT_IDENTITY_CHANGED',status:409});
+  await expect(createIdentity(db,manager(companyA),workspaceId,input,owner,now,companyB)).rejects.toMatchObject({code:'CONFLICT',status:409});
+
+  // 反向：无 companyId 的本地身份遇带 companyId 的重试亦拒回 409
+  const localDb=new MemoryMistDatabase(),localWs=randomUUID(),localId=randomUUID(),localInput={...input,id:localId};
+  await createIdentity(localDb,manager(undefined),localWs,localInput,owner,now,undefined);
+  await expect(createIdentity(localDb,manager(companyA),localWs,localInput,owner,now,undefined)).rejects.toMatchObject({code:'AGENT_IDENTITY_CHANGED',status:409});
+ });
+
+ it('reuses the existing personal identity key when stored ceiling has the same scopes in different order or with duplicates',async()=>{
+  const db=new MemoryMistDatabase(),workspaceId=randomUUID(),companyId=randomUUID(),now=Date.now(),actor=staff(companyId);
+  const id=personalIdentityId(workspaceId,actor.userId),token=make(workspaceId,id,'gen-reordered');
+  const shuffledCeiling=[...AGENT_OPERATE_CEILING].reverse();
+  const reorderedCeiling=[...shuffledCeiling,shuffledCeiling[0]];
+  await db.mistCommandReceipt.create({
+   data:{
+    id:randomUUID(),workspaceId,requestId:SERVICE_PREFIX+id,actorId:actor.userId,inputHash:SERVICE_HASH,expectedRevision:0,createdAt:new Date(now),
+    result:{revision:0,[SERVICE_FIELD]:{schemaVersion:1,id,workspaceId,companyId,kind:'personal',name:'模拟员工的 Agent',ownerId:actor.userId,ownerName:'模拟员工',mode:'operate',version:2,enabled:true,createdAt:new Date(now).toISOString(),createdBy:actor.userId,lastRequestId:'personal-issue:gen-reordered',lastAction:'issued',key:{generation:'gen-reordered',hash:createHash('sha256').update(token).digest('hex'),issuedAt:now,expiresAt:now+90*86400_000,mode:'operate',ceiling:reorderedCeiling,credentialVersion:'v1'}}},
+   },
+  });
+
+  const view=await ensurePersonalIdentity(db,actor,workspaceId,make,now,companyId);
+  expect(view).toMatchObject({id,version:2,state:'active'});
+  const stored=(await db.mistCommandReceipt.findUnique({where:{workspaceId_requestId:{workspaceId,requestId:SERVICE_PREFIX+id}}})).result[SERVICE_FIELD];
+  expect(stored.key.generation).toBe('gen-reordered');
+
+  // 少一个权限时仍须轮换密钥
+  const narrower={...actor,permissions:AGENT_OPERATE_CEILING.filter(s=>s!=='orders:write')};
+  const rotated=await ensurePersonalIdentity(db,narrower,workspaceId,make,now,companyId);
+  expect(rotated.version).toBe(3);
+  const afterRotate=(await db.mistCommandReceipt.findUnique({where:{workspaceId_requestId:{workspaceId,requestId:SERVICE_PREFIX+id}}})).result[SERVICE_FIELD];
+  expect(afterRotate.key.generation).not.toBe('gen-reordered');
  });
 });

@@ -20,6 +20,7 @@ export type MakeServiceCredential=(workspaceId:string,id:string,generation:strin
 const uuid=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v);
 const hash=(text:string)=>createHash('sha256').update(text).digest('hex');
 const equal=(a:string,b:string)=>a.length===b.length&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
+const sameScopeSet=(a:readonly string[],b:readonly string[])=>{const sa=[...new Set(a)].sort(),sb=[...new Set(b)].sort();return sa.length===sb.length&&sa.every((scope,i)=>scope===sb[i]);};
 function identifier(v:unknown):string{if(!uuid(v))fail('INVALID_INPUT','Agent身份编号无效',400);return v;}
 function requestId(v:unknown):string{if(typeof v!=='string'||!v||v.trim()!==v||v.length>116)fail('INVALID_INPUT','操作编号无效',400);return v;}
 const eventRequest=(id:string,rid:string)=>EVENT_PREFIX+id+':'+hash(rid).slice(0,32);
@@ -55,9 +56,12 @@ export async function createIdentity(db:any,actor:TokenPayload,workspaceId:strin
   if(!serviceCanManage(actor))fail('FORBIDDEN','没有Agent身份管理权限',403);
   const id=identifier(input.id),name=typeof input.name==='string'?input.name.trim():'';
   if(Object.keys(input).some(k=>!['id','name','ownerId','mode'].includes(k))||!name||name.length>60||/[\u0000-\u001f\u007f]/.test(name)||!['read','operate'].includes(input.mode as string))fail('INVALID_INPUT','请填写Agent名称、责任人和权限',400);
+  const actorCompanyId=actor.companyId??null;
+  if(companyId!==undefined&&(companyId??null)!==actorCompanyId)fail('CONFLICT','Agent身份归属公司不一致',409);
+  const expectedCompanyId=companyId??actor.companyId??null;
   const existing=await db.mistCommandReceipt.findUnique({where:{workspaceId_requestId:{workspaceId,requestId:SERVICE_PREFIX+id}}});
-  if(existing){const c=read(existing,workspaceId);if(c.version!==1||c.name!==name||c.ownerId!==owner.id||c.mode!==input.mode||c.createdBy!==actor.userId)fail('AGENT_IDENTITY_CHANGED','Agent身份已更新，请刷新重试',409);return identityView(c,actor,now);}
-  const c:AgentIdentity={schemaVersion:1,id,workspaceId,...(companyId?{companyId}:{}),name,ownerId:owner.id,ownerName:owner.name,mode:input.mode as 'read'|'operate',version:1,enabled:true,createdAt:new Date(now).toISOString(),createdBy:actor.userId,lastRequestId:id,lastAction:'created'};
+  if(existing){const c=read(existing,workspaceId);if(c.version!==1||c.name!==name||c.ownerId!==owner.id||c.mode!==input.mode||c.createdBy!==actor.userId||(c.companyId??null)!==actorCompanyId)fail('AGENT_IDENTITY_CHANGED','Agent身份已更新，请刷新重试',409);return identityView(c,actor,now);}
+  const c:AgentIdentity={schemaVersion:1,id,workspaceId,...(expectedCompanyId!==null?{companyId:expectedCompanyId}:{}),name,ownerId:owner.id,ownerName:owner.name,mode:input.mode as 'read'|'operate',version:1,enabled:true,createdAt:new Date(now).toISOString(),createdBy:actor.userId,lastRequestId:id,lastAction:'created'};
   await db.mistCommandReceipt.create({data:{id:randomUUID(),workspaceId,requestId:SERVICE_PREFIX+id,actorId:owner.id,inputHash:SERVICE_HASH,expectedRevision:0,result:{revision:0,[SERVICE_FIELD]:c},createdAt:new Date(now)}});
   await appendEvent(db,c,actor,'created',id,now);
   return identityView(c,actor,now);
@@ -112,9 +116,10 @@ export async function ensurePersonalIdentity(db:any,actor:TokenPayload,workspace
   }else{
     c=validateExisting(row);
   }
-  const key=c.key,live=key&&!key.revokedAt&&key.expiresAt>now+24*60*60_000&&key.credentialVersion===actor.credentialVersion&&AGENT_OPERATE_CEILING.filter(scope=>hasScope(actor,scope as any)).join()===key.ceiling.join();
+  const currentCeiling=AGENT_OPERATE_CEILING.filter(scope=>hasScope(actor,scope as any));
+  const key=c.key,live=key&&!key.revokedAt&&key.expiresAt>now+24*60*60_000&&key.credentialVersion===actor.credentialVersion&&sameScopeSet(currentCeiling,key.ceiling);
   if(live)return identityView(c,actor,now);
-  const generation=randomUUID(),token=make(workspaceId,c.id,generation),ceiling=AGENT_OPERATE_CEILING.filter(scope=>hasScope(actor,scope as any)),rid='personal-issue:'+generation;
+  const generation=randomUUID(),token=make(workspaceId,c.id,generation),ceiling=currentCeiling,rid='personal-issue:'+generation;
   const nextKey:Key={generation,hash:hash(token),issuedAt:now,expiresAt:now+SERVICE_KEY_TTL_MS,mode:'operate',ceiling,...(actor.credentialVersion?{credentialVersion:actor.credentialVersion}:{})};
   const next:AgentIdentity={...c,name,ownerName:actor.displayName||c.ownerName,key:nextKey,version:c.version+1,lastRequestId:rid,lastExpectedVersion:c.version,lastAction:'issued'};
   await save(db,row,c,next);await appendEvent(db,next,actor,'issued',rid,now);
