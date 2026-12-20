@@ -16,9 +16,26 @@ const storedDigest = (file: { sha256?: string } | undefined) => file?.sha256 && 
 
 export const hasTaxAmount = (taxAmount: unknown) => typeof taxAmount === 'number' && Number.isFinite(taxAmount) && taxAmount !== 0;
 
+function billTaxOriginalFileIds(bill: NonNullable<MistState['payables']>['bills'][number]): string[] {
+  const history = bill.invoiceTypeHistory || [];
+  if (bill.invoiceType === 'vat-special' || hasTaxAmount(bill.taxAmount)) {
+    return [
+      ...(bill.fileIds || []),
+      ...history.flatMap(entry => entry.fileIds || []),
+    ].filter(Boolean);
+  }
+  // 专票被 classify 改为非专票且 taxAmount 归零后，历史专票条目关联的原件仍须受 sensitive:tax_base 保护，
+  // 同时避免误标后续仅挂在非专票条目上的新附件。若历史专票缺少原件列表或仅留存 previousType，则 fail-closed 覆盖 bill.fileIds。
+  const vatHistoryEntries = history.filter(entry => entry.invoiceType === 'vat-special');
+  const hadVatPrevious = history.some(entry => entry.previousType === 'vat-special');
+  if (!vatHistoryEntries.length && !hadVatPrevious) return [];
+  const vatHistoryFileIds = vatHistoryEntries.flatMap(entry => entry.fileIds || []).filter(Boolean);
+  return vatHistoryFileIds.length > 0 ? vatHistoryFileIds : (bill.fileIds || []).filter(Boolean);
+}
+
 export function taxOriginalFileIds(state: MistState): Set<string> {
   return new Set([
-    ...(state.payables?.bills || []).filter(bill => bill.invoiceType === 'vat-special' || hasTaxAmount(bill.taxAmount)).flatMap(bill => bill.fileIds || []),
+    ...(state.payables?.bills || []).flatMap(billTaxOriginalFileIds),
     ...(state.exportRebate?.claims || []).flatMap(claim => claim.fileIds || []),
   ]);
 }

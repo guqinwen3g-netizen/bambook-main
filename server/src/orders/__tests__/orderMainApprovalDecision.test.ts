@@ -156,4 +156,47 @@ describe('main approval first decision and explicit correction facts', () => {
     await expect(service.withdraw({ ...input, reason: '另一撤回原因' })).rejects.toMatchObject({ code: 'ORDER_APPROVAL_CONFLICT' });
     await expect(service.withdraw({ ...input, requestKey: 'different-new-key' })).rejects.toMatchObject({ code: 'APPROVAL_ALREADY_DECIDED' });
   });
+  it('W150: returns 404 ORDER_NOT_FOUND for invisible orders before status, version, or assignee checks', async () => {
+    const f = fixture(), service = createOrderMainApprovalService(f.db);
+    auth.visible = false;
+    f.approval.status = 'approved';
+    f.approval.eligibleReviewerIds = ['other-lead'];
+    await expect(service.decide({ ...f.command, decision: 'approved', reviewContentVersion: '0'.repeat(64) }))
+      .rejects.toMatchObject({ code: 'ORDER_NOT_FOUND', statusCode: 404 });
+    expect(f.tx.approvalRequest.updateMany).not.toHaveBeenCalled();
+
+    // Also when pending and unassigned
+    f.approval.status = 'pending';
+    await expect(service.decide({ ...f.command, decision: 'approved' }))
+      .rejects.toMatchObject({ code: 'ORDER_NOT_FOUND', statusCode: 404 });
+    expect(f.tx.approvalRequest.updateMany).not.toHaveBeenCalled();
+  });
+  it('W150: writes companyId on both approve and reject audit logs', async () => {
+    const approveFix = fixture();
+    const tenantActor = { ...auth.actor, companyId: 'co-approve' } as any;
+    auth.actor = tenantActor;
+    await createOrderMainApprovalService(approveFix.db).decide({ ...approveFix.command, decision: 'approved', trustedActor: tenantActor });
+    expect(approveFix.audits.find(row => row.action === 'transition_order_status')?.companyId).toBe('co-approve');
+    expect(approveFix.audits.find(row => row.action === 'approve_order_main_approval')?.companyId).toBe('co-approve');
+
+    const rejectFix = fixture();
+    const rejectActor = { ...auth.actor, companyId: 'co-reject' } as any;
+    auth.actor = rejectActor;
+    await createOrderMainApprovalService(rejectFix.db).decide({ ...rejectFix.command, decision: 'rejected', trustedActor: rejectActor });
+    expect(rejectFix.audits.find(row => row.action === 'reject_order_main_approval')?.companyId).toBe('co-reject');
+  });
+  it('W150: enforces actor order visibility on listHistory and fails closed with 404', async () => {
+    const f = fixture(), service = createOrderMainApprovalService(f.db);
+    await expect(service.listHistory('order')).rejects.toMatchObject({ code: 'ORDER_NOT_FOUND', statusCode: 404 });
+    expect(f.tx.approvalRequest.findMany).not.toHaveBeenCalled();
+
+    auth.visible = false;
+    await expect(service.listHistory('order', auth.actor as any)).rejects.toMatchObject({ code: 'ORDER_NOT_FOUND', statusCode: 404 });
+    expect(f.tx.approvalRequest.findMany).not.toHaveBeenCalled();
+
+    auth.visible = true;
+    const rows = await service.listHistory('order', auth.actor as any);
+    expect(rows).toHaveLength(1);
+    expect(f.tx.approvalRequest.findMany).toHaveBeenCalledTimes(1);
+  });
 });

@@ -124,8 +124,11 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
     return { assignments, users: users.filter((user: any) => eligible.has(user.id)).map(({ roles, ...user }: any) => ({ ...user, isOwner: roles.some(owner) })) };
   }
 
-  // 内部服务方法，当前未直接挂载 HTTP 路由；若对外暴露，调用方须先校验订单读权限与租户范围。
-  async function listHistory(orderId: string) {
+  // 内部服务方法，当前未直接挂载 HTTP 路由；未传 actor 或订单不可见时 fail-closed 返回 404。
+  async function listHistory(orderId: string, actor?: TokenPayload | null) {
+    if (!actor?.userId) throw new OrderMainApprovalError('ORDER_NOT_FOUND', 404, '关联订单不在当前可操作范围。');
+    const visible = await prisma.order.findFirst({ where: { id: orderId, deletedAt: null, AND: [await freshOrderLineScope(prisma, actor)] }, select: { id: true } });
+    if (!visible) throw new OrderMainApprovalError('ORDER_NOT_FOUND', 404, '关联订单不在当前可操作范围。');
     const items = await prisma.approvalRequest.findMany({ where: { actionType: ORDER_MAIN_APPROVAL_ACTION, targetType: 'Order', targetId: orderId },
       include: { requester: { select: { id: true, displayName: true } }, reviewer: { select: { id: true, displayName: true } } },
       orderBy: { createdAt: 'desc' } });
@@ -178,22 +181,22 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
         throw new OrderMainApprovalError('APPROVAL_NOT_FOUND', 404, '主单审批不存在。');
       await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${target.targetId} FOR UPDATE`;
       await tx.$queryRaw`SELECT "id" FROM "ApprovalRequest" WHERE "id" = ${input.approvalId} FOR UPDATE`;
+      const currentActor = await currentOrderLineWriteActor(tx, prior, 'update');
+      if (!hasScope({ ...currentActor, roles: [] }, 'orders:write')) throw new OrderMainApprovalError('FORBIDDEN', 403, '当前账号没有订单审批写权限。');
       const approval = await tx.approvalRequest.findUnique({ where: { id: input.approvalId } });
       if (!approval || approval.actionType !== ORDER_MAIN_APPROVAL_ACTION || approval.targetType !== 'Order' || !approval.targetId)
         throw new OrderMainApprovalError('APPROVAL_NOT_FOUND', 404, '主单审批不存在。');
+      // 对照 withdraw：先校验目标订单可见性与租户范围，再校验审批状态、版本与指派资格，避免跨租户错误预言机。
+      const visible = await tx.order.findFirst({ where: { id: target.targetId, deletedAt: null, AND: [await freshOrderLineScope(tx, currentActor)] } });
+      if (!visible || approval.targetId !== visible.id) throw new OrderMainApprovalError('ORDER_NOT_FOUND', 404, '关联订单不在当前可操作范围。');
       if (approval.status !== 'pending') throw new OrderMainApprovalError('APPROVAL_ALREADY_DECIDED', 409, '该主单审批已由其他审批人处理。');
       // 传入时必须精确匹配（含空串拦截）；当前无直接 HTTP 路由调用 decide，缺省仅兼容既有调用契约。
       if (input.reviewContentVersion !== undefined && input.reviewContentVersion !== approvalReviewContentVersion(approval))
         throw new OrderMainApprovalError('ORDER_APPROVAL_CONTENT_CHANGED', 409, '审批内容已变化，请重新审阅本次原件。');
       if (!asIds(approval.eligibleReviewerIds).includes(input.actorId)) throw new OrderMainApprovalError('APPROVAL_NOT_ASSIGNED', 403, '你不在该订单提交时冻结的审批授权名单中。');
       const payload: any = approval.payload || {};
-      if (approval.targetId !== target.targetId) throw new OrderMainApprovalError('ORDER_APPROVAL_CONTENT_CHANGED', 409, '审批来源已变化，请重新加载。');
       const order = await tx.order.findUnique({ where: { id: approval.targetId }, include: { lines: { orderBy: { lineNumber: 'asc' } } } });
       if (!order || order.deletedAt) throw new OrderMainApprovalError('ORDER_NOT_FOUND', 404, '关联订单不存在。');
-      const currentActor = await currentOrderLineWriteActor(tx, prior, 'update');
-      if (!hasScope({ ...currentActor, roles: [] }, 'orders:write')) throw new OrderMainApprovalError('FORBIDDEN', 403, '当前账号没有订单审批写权限。');
-      const visible = await tx.order.findFirst({ where: { id: order.id, deletedAt: null, AND: [await freshOrderLineScope(tx, currentActor)] } });
-      if (!visible) throw new OrderMainApprovalError('ORDER_NOT_FOUND', 404, '关联订单不在当前可操作范围。');
       const currentReviewers = await resolveEligibleReviewerIds(tx, orderApprovalBusinessLine(order), currentActor?.companyId ?? prior.companyId);
       if (!currentReviewers.includes(input.actorId)) throw new OrderMainApprovalError('APPROVAL_NOT_ASSIGNED', 403, '当前账号已不具备该业务域的主单审批资格。');
       const frozenEvidence = verifyOrderMainFrozenEvidence(approval, order);
@@ -233,7 +236,8 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
         await syncOrderEntityReferences(prisma, committedOrder, { source: 'order:main-approval' }, tx);
         await writeRouteAuditLog({ prisma: tx, actorId: input.actorId, source: 'api:order-main-approval',
           operation: 'transition_order_status', targetType: 'Order', targetId: order.id,
-          before: { status: 'Pending' }, after: { status: 'Confirmed', transitionId } });
+          before: { status: 'Pending' }, after: { status: 'Confirmed', transitionId },
+          companyId: currentActor?.companyId ?? prior.companyId });
         const event = { id: `bev_OrderConfirmed_${transitionId}`, type: 'OrderConfirmed', sourceEntityType: 'Order',
           sourceEntityId: order.id, orderId: order.id, payload: { poNumber: order.poNumber, fromStatus: 'Pending',
             customer: order.customer, transitionId }, actorId: input.actorId, transactionId: transitionId, occurredAt: Date.now() };
@@ -249,7 +253,8 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
         operation: input.decision === 'approved' ? 'approve_order_main_approval' : 'reject_order_main_approval',
         targetType: 'ApprovalRequest', targetId: approval.id,
         after: { orderId: order.id, round: payload.round, businessLine: payload.businessLine, decision: input.decision, note,
-          rejectionReason: input.decision === 'rejected' ? rejectionReason : null, requestedChanges: input.decision === 'rejected' ? requestedChanges : null } });
+          rejectionReason: input.decision === 'rejected' ? rejectionReason : null, requestedChanges: input.decision === 'rejected' ? requestedChanges : null },
+        companyId: currentActor?.companyId ?? prior.companyId });
       return tx.approvalRequest.findUnique({ where: { id: approval.id }, include: { requester: { select: { id: true, displayName: true } }, reviewer: { select: { id: true, displayName: true } } } });
     }, { isolationLevel: 'Serializable' }); }
     catch (error) {
