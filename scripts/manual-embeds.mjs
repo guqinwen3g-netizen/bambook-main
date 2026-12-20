@@ -158,6 +158,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-team-nudge',
       'tutorial-risk-lifecycle',
       'tutorial-receive-return',
+      'tutorial-dashboard-and-datacenter',
     ],
   },
   qc: {
@@ -302,6 +303,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-purchase-approve',
       'tutorial-payment-approve',
       'tutorial-team-nudge',
+      'tutorial-dashboard-and-datacenter',
     ],
   },
 };
@@ -335,6 +337,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-admin-org-accounts-auth',
     'tutorial-member-handover-account',
     'tutorial-order-approve',
+    'tutorial-dashboard-and-datacenter',
   ],
   '20-我的工作审批与日程': [
     'tutorial-approvals-center',
@@ -346,6 +349,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-calendar',
     'tutorial-notifications',
     'tutorial-team-nudge',
+    'tutorial-dashboard-and-datacenter',
   ],
   '30-客户关系智库与供应商管理': [
     'tutorial-crm-customer-create',
@@ -474,6 +478,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-finance-export-rebate-claim',
     'tutorial-finance-fx-period-close',
     'tutorial-reports-and-costing',
+    'tutorial-dashboard-and-datacenter',
   ],
   '75-风险合规与售后索赔': [
     'tutorial-risk-claim-coordination',

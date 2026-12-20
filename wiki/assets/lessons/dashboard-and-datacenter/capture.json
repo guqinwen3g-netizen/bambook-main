@@ -1,0 +1,404 @@
+{
+  "lessonId": "tutorial-dashboard-and-datacenter",
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 55,
+        "y": 356,
+        "width": 54,
+        "height": 20
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 280,
+        "y": 222,
+        "width": 266,
+        "height": 124
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 564,
+        "y": 222,
+        "width": 266,
+        "height": 124
+      }
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 55,
+        "y": 356,
+        "width": 54,
+        "height": 20
+      }
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 1132,
+        "y": 222,
+        "width": 266,
+        "height": 124
+      }
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 280,
+        "y": 450,
+        "width": 1118,
+        "height": 64
+      }
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 1280,
+        "y": 636,
+        "width": 96,
+        "height": 40
+      }
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 55,
+        "y": 356,
+        "width": 54,
+        "height": 20
+      }
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 364,
+        "y": 161,
+        "width": 29,
+        "height": 42
+      }
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 280,
+        "y": 278,
+        "width": 266,
+        "height": 142
+      }
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 280,
+        "y": 606,
+        "width": 1118,
+        "height": 64
+      }
+    },
+    {
+      "image": "12.webp",
+      "target": {
+        "x": 688,
+        "y": 96,
+        "width": 724,
+        "height": 66
+      }
+    },
+    {
+      "image": "13.webp",
+      "target": {
+        "x": 1376,
+        "y": 31,
+        "width": 38,
+        "height": 38
+      }
+    },
+    {
+      "image": "14.webp",
+      "target": {
+        "x": 280,
+        "y": 542,
+        "width": 1118,
+        "height": 64
+      }
+    },
+    {
+      "image": "15.webp",
+      "target": {
+        "x": 1322,
+        "y": 287,
+        "width": 72,
+        "height": 32
+      }
+    },
+    {
+      "image": "16.webp",
+      "target": {
+        "x": 374,
+        "y": 365,
+        "width": 327,
+        "height": 40
+      },
+      "value": "核对 SO-G-2026-018 剩余尾货出货安排并回复客户"
+    },
+    {
+      "image": "17.webp",
+      "target": {
+        "x": 374,
+        "y": 468,
+        "width": 692,
+        "height": 101
+      },
+      "value": "交期已逾期，请核实工厂最新排期并在订单内留痕反馈。"
+    },
+    {
+      "image": "18.webp",
+      "target": {
+        "x": 992,
+        "y": 599,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "19.webp",
+      "target": {
+        "x": 1354,
+        "y": 295,
+        "width": 41,
+        "height": 16
+      }
+    },
+    {
+      "image": "20.webp",
+      "target": {
+        "x": 1376,
+        "y": 31,
+        "width": 38,
+        "height": 38
+      }
+    },
+    {
+      "image": "21.webp",
+      "target": {
+        "x": 1343,
+        "y": 225,
+        "width": 52,
+        "height": 32
+      }
+    },
+    {
+      "image": "22.webp",
+      "target": {
+        "x": 280,
+        "y": 278,
+        "width": 39,
+        "height": 32
+      }
+    },
+    {
+      "image": "23.webp",
+      "target": {
+        "x": 1047,
+        "y": 278,
+        "width": 110,
+        "height": 32
+      }
+    },
+    {
+      "image": "24.webp",
+      "target": {
+        "x": 569,
+        "y": 285,
+        "width": 92,
+        "height": 18
+      }
+    },
+    {
+      "image": "25.webp",
+      "target": {
+        "x": 1298,
+        "y": 278,
+        "width": 100,
+        "height": 32
+      }
+    },
+    {
+      "image": "26.webp",
+      "target": {
+        "x": 899,
+        "y": 493,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "27.webp",
+      "target": {
+        "x": 55,
+        "y": 656,
+        "width": 54,
+        "height": 20
+      }
+    },
+    {
+      "image": "28.webp",
+      "target": {
+        "x": 741,
+        "y": 467,
+        "width": 71,
+        "height": 32
+      }
+    },
+    {
+      "image": "29.webp",
+      "target": {
+        "x": 55,
+        "y": 656,
+        "width": 54,
+        "height": 20
+      }
+    },
+    {
+      "image": "30.webp",
+      "target": {
+        "x": 1289,
+        "y": 98,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "31.webp",
+      "target": {
+        "x": 848,
+        "y": 461,
+        "width": 550,
+        "height": 64
+      }
+    },
+    {
+      "image": "32.webp",
+      "target": {
+        "x": 1254,
+        "y": 385,
+        "width": 122,
+        "height": 32
+      }
+    },
+    {
+      "image": "33.webp",
+      "target": {
+        "x": 899,
+        "y": 493,
+        "width": 59,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "80fdc4e868717daf2d6107612b88c2cc5b064448",
+    "capturedAt": "2026-12-20T02:23:59.962Z"
+  },
+  "assertions": {
+    "today": "2026-12-20",
+    "currentWeek": "2026-12-14",
+    "lastWeek": "2026-12-07",
+    "rbac": {
+      "demo-sales": {
+        "role": "业务员",
+        "hasTeamTab": 0,
+        "nudgeStatus": 403,
+        "weeklyStatus": 403,
+        "dataCenterScopeCheck": {
+          "isRowScoped": false,
+          "hiddenKeys": [
+            "bankAccounts",
+            "teamReports",
+            "employees"
+          ],
+          "skippedBankCheck": true
+        }
+      },
+      "demo-finance": {
+        "role": "财务",
+        "hasTeamTab": 0,
+        "nudgeStatus": 403,
+        "weeklyStatus": 403
+      },
+      "demo-qc": {
+        "role": "QC",
+        "hasTeamTab": 0,
+        "nudgeStatus": 403,
+        "weeklyStatus": 403
+      },
+      "demo-warehouse": {
+        "role": "后勤",
+        "hasTeamTab": 0,
+        "nudgeStatus": 403,
+        "weeklyStatus": 403
+      }
+    },
+    "guards": {
+      "duplicateNudge": {
+        "status": 409,
+        "message": "已给 顾言 督办过订单 SO-G-2026-018（督办：核对 SO-G-2026-018 剩余尾货出货安排并回复客户），待对方完成后再督办"
+      },
+      "currentWeekArchive": {
+        "status": 422,
+        "message": "这一周还没结束，结束后才能存档"
+      },
+      "duplicateArchive": {
+        "status": 409,
+        "message": "2026-12-07 这周的周报已于 2026-12-20 存档"
+      }
+    },
+    "exports": {
+      "weekly": {
+        "filename": "团队周报-2026-12-07.csv",
+        "bytes": 728,
+        "header": "﻿\"成员\",\"新接订单\",\"新单金额\",\"出运票数\",\"出运数量\",\"回款\",\"新开发案\",\"客户跟进\",\"赢单\",\"流失\",\"完成待办\",\"收到督办\",\"完成督办\",\"逾期督办\",\"当前过交期订单\",\"当前逾期应收\""
+      },
+      "issues": {
+        "filename": "数据关联问题-3.csv",
+        "bytes": 161,
+        "lines": 3
+      }
+    },
+    "overflow1280": {
+      "dashboard": 0,
+      "team": 0,
+      "data-center": 0
+    },
+    "dataIssues": {
+      "beforeDisabled": true,
+      "detectedCard": "关联问题2"
+    },
+    "dashboardOverview": {
+      "stats": [
+        "履行中订单8",
+        "逾期未完成订单5",
+        "逾期未收发票3",
+        "待处理风险2",
+        "进行中客诉0",
+        "在手采购2",
+        "待出运0",
+        "可用库存批次2"
+      ],
+      "tabs": [
+        "业务全景",
+        "团队"
+      ]
+    }
+  }
+}
