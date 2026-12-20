@@ -2180,3 +2180,41 @@ it('W110: reserves bottom safe clearance via [data-order-detail] and enforces ex
   expect(diffScroll!.getAttribute('data-mist-scroll')).toBe('x');
   expect(diffScroll!.style.getPropertyValue('--mist-table-min')).toBe('480px');
 });
+
+it('W120: renders 个 as pcs and omits dangling spaces for empty units in en-US SummaryBar, lines table, and line editor', async () => {
+  await ensureEnglishCatalogue();
+  setInterfaceLanguage('en-US');
+  try {
+    lineEditorFixture('approved', 1200, 11);
+    const state = store.state!;
+    state.orderLines[0].unit = '个';
+    render();
+    const linesTable = getByRole(host, 'table', { name: 'Order Item' });
+    expect(linesTable.querySelector('[data-col="1"] .mist-num')?.textContent).toBe('1,200 pcs');
+    const summaryVals = Array.from(host.querySelectorAll('.mist-sumbar .mist-sumbar-big .mist-num')).map(el => el.textContent?.trim());
+    expect(summaryVals.some(t => t === '1,200pcs' || t === '1,200 pcs')).toBe(true);
+    expect(host.textContent).not.toContain('1,200 个');
+
+    // Open line editor and verify hint uses 'pcs'
+    await act(async () => getByRole(host, 'row', { name: /精确金额条目/ }).click());
+    await act(async () => getByRole(document.body, 'button', { name: 'Edit Item' }).click());
+    const editDialog = getByRole(document.body, 'dialog', { name: 'Edit item' });
+    expect(editDialog.textContent).not.toMatch(/1,200\s*个/);
+    const qtyField = getByRole(editDialog, 'spinbutton', { name: 'Order Quantity' }).closest('.mist-field');
+    expect(qtyField?.textContent).toContain('pcs');
+    await act(async () => getByRole(editDialog, 'button', { name: 'Cancel' }).click());
+
+    // Empty unit: no dangling spaces, no empty <small> unit tag
+    state.orderLines[0].unit = '';
+    render();
+    const linesTableEmpty = getByRole(host, 'table', { name: 'Order Item' });
+    expect(linesTableEmpty.querySelector('[data-col="1"] .mist-num')?.textContent).toBe('1,200');
+    const totalQtyVal = Array.from(host.querySelectorAll('.mist-sumbar > div')).find(el => el.textContent?.includes('Total Quantity'));
+    expect(totalQtyVal).toBeTruthy();
+    expect(totalQtyVal!.querySelector('.mist-sumbar-big small')).toBeNull();
+    expect(totalQtyVal!.querySelector('.mist-sumbar-big .mist-num')?.textContent).toBe('1,200');
+  } finally {
+    setInterfaceLanguage('zh-CN');
+    localStorage.removeItem('bambook.device.locale');
+  }
+});

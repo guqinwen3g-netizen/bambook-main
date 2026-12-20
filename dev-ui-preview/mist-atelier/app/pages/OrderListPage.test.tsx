@@ -14,6 +14,7 @@ const store = vi.hoisted(() => ({ state: null as MistState | null, canWrite:true
 vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => store, useOptionalMistWorkspace: () => store }));
 vi.mock('../runtime/auth', () => { const useMistSession = () => ({ status:'authenticated', sessionKey:'order-test', user:{id:'test-user',displayName:'负责人'}, hasPermission:(scope:string)=>scope.endsWith(':read')||store.canWrite,canAccessView:()=>true }); return { useMistSession, useOptionalMistSession: useMistSession }; });
 import { OrderListPage, downloadMistCsv, formatOrderDueLabel } from './OrderListPage';
+import { TeamViewScope } from '../runtime/teamView';
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import { GENERATED_EXPORT_EVENT, type GeneratedExportRequest } from '../runtime/exportRequests';
 import { OrderDetailPage } from './OrderDetailPage';
@@ -573,5 +574,78 @@ it('W108: never writes previous workspace page into the new workspace sessionSto
     store.workspace = prevWorkspace;
     sessionStorage.removeItem(w1Key);
     sessionStorage.removeItem(w2Key);
+  }
+});
+
+it('W120: keeps 8-column min width including chrome <= 940px, uses uiUnit for 个 and empty units, and joins team origins by locale', async () => {
+  await ensureEnglishCatalogue();
+  const gov = createOrderGovernance({ now: '2026-10-13T00:00:00.000Z', actorName: 'Tester', id: () => 't' });
+  const baseOrder = store.state!.orders[0];
+  store.state!.orders = [
+    { ...baseOrder, id: 'ord-w120-a', code: 'SO-W120-A', type: 'garment', lines: 1, qty: 25, amount: 12500, currency: 'USD', state: '生产中', governance: { ...gov, status: 'approved' as const } },
+    { ...baseOrder, id: 'ord-w120-b', code: 'SO-W120-B', type: 'garment', lines: 1, qty: 40, amount: 800, currency: 'USD', state: '生产中', governance: { ...gov, status: 'approved' as const } },
+  ];
+  store.state!.orderLines = [
+    { id: 'line-w120-a', orderId: 'ord-w120-a', name: 'Item A', style: 'SKU-A', img: 'coat', qty: 25, unit: '个', price: 500, made: 0, qc: 0 },
+    { id: 'line-w120-b', orderId: 'ord-w120-b', name: 'Item B', style: 'SKU-B', img: 'coat', qty: 40, unit: '', price: 20, made: 0, qc: 0 },
+  ];
+  store.state!.teamScopes = [
+    { teamId: 't1', teamName: 'Alpha', updatedAt: '', updatedById: '', updatedBy: '', history: [], conditions: [], picks: [{ kind: 'order', id: 'ord-w120-a', mode: 'collaborate' }], exclusions: [] },
+    { teamId: 't2', teamName: 'Beta', updatedAt: '', updatedById: '', updatedBy: '', history: [], conditions: [], picks: [{ kind: 'order', id: 'ord-w120-a', mode: 'readonly' }], exclusions: [] },
+  ] as any;
+  const teams = [
+    { id: 't1', name: 'Alpha', role: 'member' },
+    { id: 't2', name: 'Beta', role: 'member' },
+  ] as any;
+
+  try {
+    // 1. Check en-US: uiUnit('个') -> 'pcs', empty unit has no dangling space, teams joined with ', ', total min width <= 940px
+    act(() => setInterfaceLanguage('en-US'));
+    render(
+      <TeamViewScope teamId="all" actorId="test-user" teams={teams}>
+        <OrderListPage />
+      </TeamViewScope>,
+      { view: 'orders', section: 'garment' },
+    );
+    const table = getByRole(host, 'table', { name: 'Orders' });
+    const colsVar = table.style.getPropertyValue('--mist-cols');
+    const tracks = colsVar.match(/minmax\([^)]+\)|[^\s]+/g) ?? [];
+    expect(tracks).toHaveLength(8);
+    const trackMinSum = tracks.reduce((sum, track) => {
+      const m = /^minmax\(\s*(\d+(?:\.\d+)?)px/.exec(track) ?? /^(\d+(?:\.\d+)?)px$/.exec(track);
+      if (!m) throw new Error(`Unexpected track width: ${track}`);
+      return sum + Number(m[1]);
+    }, 0);
+    const gap = 14;
+    const padding = 36;
+    expect(trackMinSum + (tracks.length - 1) * gap + padding).toBeLessThanOrEqual(940);
+
+    const rowA = getByRole(table, 'row', { name: /SO-W120-A/ });
+    expect(rowA.textContent).toContain('25 pcs');
+    expect(rowA.textContent).not.toContain('个');
+    expect(rowA.querySelector('.mist-team-origin')?.textContent).toBe(' · Alpha, Beta');
+
+    const rowB = getByRole(table, 'row', { name: /SO-W120-B/ });
+    const qtyCellB = rowB.querySelector('[data-col="1"] .mist-num');
+    expect(qtyCellB?.textContent).toBe('40');
+
+    const activeCardEn = Array.from(host.querySelectorAll('.mist-stat')).find(el => el.textContent?.includes('Active orders'))!;
+    expect(activeCardEn.querySelector('.mist-stat-foot')?.textContent).toContain('25 pcs');
+    expect(activeCardEn.querySelector('.mist-stat-foot')?.textContent).not.toContain('个');
+
+    // 2. Check zh-CN: teams joined with '、' and '个' preserved
+    act(() => setInterfaceLanguage('zh-CN'));
+    render(
+      <TeamViewScope teamId="all" actorId="test-user" teams={teams}>
+        <OrderListPage />
+      </TeamViewScope>,
+      { view: 'orders', section: 'garment' },
+    );
+    const rowAZh = getByRole(host, 'row', { name: /SO-W120-A/ });
+    expect(rowAZh.textContent).toContain('25 个');
+    expect(rowAZh.querySelector('.mist-team-origin')?.textContent).toBe(' · Alpha、Beta');
+  } finally {
+    act(() => setInterfaceLanguage('zh-CN'));
+    localStorage.removeItem('bambook.device.locale');
   }
 });

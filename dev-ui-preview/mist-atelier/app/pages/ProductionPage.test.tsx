@@ -924,4 +924,57 @@ describe('W67-Fix-B ProductionPage hardening', () => {
    localStorage.removeItem('bambook.device.locale');
   }
  });
+
+ it('W120: translates offline intake status, pending placeholders, and unregistered sizes in en-US', async () => {
+  await act(async () => {
+   setInterfaceLanguage('en-US');
+   await ensureEnglishCatalogue();
+  });
+  try {
+   const s = bridge.state!;
+   s.orders[0].type = 'garment';
+   const branch = s.productions[1];
+   const fact = s.fulfillment.productionFacts.find(row => row.productionId === branch.id)!;
+   fact.release = undefined;
+   fact.completion = undefined;
+   fact.sizes = [];
+   const obs = {
+    id: 'obs-w120', asOf: '2026-09-10', sourceName: 'Factory phone call', evidence: 'Checked floor',
+    fileIds: [], stage: null, percent: null, quantity: null,
+    recordedAt: '2026-09-10T08:00:00Z', recordedBy: 'Sales', recordedById: 'sales',
+   };
+   fact.observations = [obs];
+   const cases: Array<{ status: 'pending' | 'approved' | 'rejected'; expected: string }> = [
+    { status: 'pending', expected: 'Awaiting confirmation' },
+    { status: 'approved', expected: 'Confirmed' },
+    { status: 'rejected', expected: 'Returned' },
+   ];
+   for (const { status, expected } of cases) {
+    fact.intakes = [{
+     id: `intake-w120-${status}`, status, requesterId: 'sales', reviewerIds: ['reviewer'],
+     submittedAt: '2026-09-10T08:00:00Z', snapshot: obs,
+     scope: { orderId: branch.orderId, lineId: branch.lineId, factory: branch.factory, quantity: branch.qty, unit: '件' },
+    }];
+    await mount({ view: 'production-board', productionId: branch.id });
+    const kvValues = [...document.querySelectorAll('.mist-kv dd')].map(el => el.textContent?.trim());
+    expect(kvValues).toContain('In production');
+    expect(kvValues).toContain(expected);
+    expect(kvValues).toContain('Pending review');
+    expect(kvValues).toContain('Progress pending');
+    expect(kvValues).toContain('Not registered');
+    expect(kvValues).not.toContain('已开产');
+    expect(kvValues).not.toContain('待确认');
+    expect(kvValues).not.toContain('已确认');
+    expect(kvValues).not.toContain('已退回');
+    expect(kvValues).not.toContain('待核');
+    expect(kvValues).not.toContain('进度待核');
+    expect(kvValues).not.toContain('未登记');
+   }
+  } finally {
+   await act(async () => {
+    setInterfaceLanguage('zh-CN');
+   });
+   localStorage.removeItem('bambook.device.locale');
+  }
+ });
 });

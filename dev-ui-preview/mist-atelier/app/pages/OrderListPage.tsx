@@ -1,5 +1,5 @@
 import { addToMap } from '../../../../server/src/shared/numericMap';
-import { uiText, ui, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
+import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import { useTeamOriginLookup } from '../runtime/teamView';
 import {businessNow,businessToday} from '../runtime/businessClock';
 import {OrderProductThumb} from './OrderProductThumb';
@@ -261,7 +261,7 @@ export function OrderListPage() {
       setPage(pages);
     }
   }, [filterScopeKey, pageFilterKey, page, pages, ready, setPage]);
-  const quantityLabel=(order:MistOrder)=>{const totals=orderIndex.unitTotalsByOrderId.get(order.id);return totals?.length?totals.map(([unit,total])=>`${fmt(total)} ${uiText(unit)}`).join(' · '):uiText('未记录数量');};
+  const quantityLabel=(order:MistOrder)=>{const totals=orderIndex.unitTotalsByOrderId.get(order.id);return totals?.length?totals.map(([unit,total])=>{const u=uiUnit(unit);return u?`${fmt(total)} ${u}`:fmt(total);}).join(' · '):uiText('未记录数量');};
   const teamsOf = useTeamOriginLookup();
   const { incoming, incomingPending } = React.useMemo(() => {
     const list = (state?.internalDeliveries || []).filter(row => row.receiverId === session.user?.id);
@@ -269,14 +269,15 @@ export function OrderListPage() {
     return { incoming: list, incomingPending: pending };
   }, [state?.internalDeliveries, session.user?.id]);
   const sortedRows = React.useMemo(() => sortTableRows(rows, orderSortCols, sort), [rows, orderSortCols, sort]);
+  // 8-column min grid width: 176+82+118+148+96+48+120+16 = 804px + gap(7*14=98px) + padding(36px) = 938px <= 940px
   const cols: Column<MistOrder>[] = [
-    { key: 'id', header: '订单', width: 'minmax(220px,2fr)', sortValue: orderSortCols[0].sortValue, render: order => <ObjectCell thumb={<OrderProductThumb orderId={order.id} category={order.type}/>} name={<Mono>{order.code}</Mono>} meta={<>{`${order.customer} · ${order.season}`}{teamsOf('order', order.id).length ? <span className="mist-team-origin">{` · ${teamsOf('order', order.id).join('、')}`}</span> : null}</>} /> },
-    { key: 'qty', header: '数量', width: '90px', align: 'right', hideOnMobile: true, sortValue: orderSortCols[1].sortValue, render: order => <><span className="mist-num">{quantityLabel(order)}</span><span className="mist-cell-sub">{order.lines} {countUnit(order.lines, '个条目', 'line item', 'line items')}</span></> },
-    { key: 'amt', header: '金额', width: '130px', align: 'right', sortValue: orderSortCols[2].sortValue, render: order => internalUnpriced(order) ? <span className="mist-muted">{uiText('内部供给')}</span> : <><b className="mist-cell-strong mist-num">{fmt(order.amount, 2)}</b><span className="mist-cell-sub">{order.currency}</span></> },
-    { key: 'prog', header: '条目阶段', width: 'minmax(190px,1.6fr)', hideOnMobile: true, render: order => { if (!state) return null;if(orderLocked(order))return <span className="mist-muted">—</span>; const flags = orderLineFlags(state, order), shown = flags.tracks.slice(0, 2); const notes = [flags.business && ui`待业务动作 ${flags.business}`, flags.nok && `QC NOK ${flags.nok}`, flags.toShip && ui`待出运 ${flags.toShip}`, flags.toDeliver && ui`待内部交付 ${flags.toDeliver}`].filter(Boolean) as string[];
+    { key: 'id', header: '订单', width: 'minmax(176px,2fr)', sortValue: orderSortCols[0].sortValue, render: order => <ObjectCell thumb={<OrderProductThumb orderId={order.id} category={order.type}/>} name={<Mono>{order.code}</Mono>} meta={<>{`${order.customer} · ${order.season}`}{teamsOf('order', order.id).length ? <span className="mist-team-origin">{` · ${teamsOf('order', order.id).join(locale === 'en-US' ? ', ' : '、')}`}</span> : null}</>} /> },
+    { key: 'qty', header: '数量', width: '82px', align: 'right', hideOnMobile: true, sortValue: orderSortCols[1].sortValue, render: order => <><span className="mist-num">{quantityLabel(order)}</span><span className="mist-cell-sub">{order.lines} {countUnit(order.lines, '个条目', 'line item', 'line items')}</span></> },
+    { key: 'amt', header: '金额', width: '118px', align: 'right', sortValue: orderSortCols[2].sortValue, render: order => internalUnpriced(order) ? <span className="mist-muted">{uiText('内部供给')}</span> : <><b className="mist-cell-strong mist-num">{fmt(order.amount, 2)}</b><span className="mist-cell-sub">{order.currency}</span></> },
+    { key: 'prog', header: '条目阶段', width: 'minmax(148px,1.5fr)', hideOnMobile: true, render: order => { if (!state) return null;if(orderLocked(order))return <span className="mist-muted">—</span>; const flags = orderLineFlags(state, order), shown = flags.tracks.slice(0, 2); const notes = [flags.business && ui`待业务动作 ${flags.business}`, flags.nok && `QC NOK ${flags.nok}`, flags.toShip && ui`待出运 ${flags.toShip}`, flags.toDeliver && ui`待内部交付 ${flags.toDeliver}`].filter(Boolean) as string[];
       return <div className="mist-col" style={{ gap: 4 }} data-order-stages={order.id}><div className="mist-row" style={{ gap: 4, flexWrap: 'wrap' }}>{shown.map(({ line, stages }) => { const stage = currentLineStage(stages); return <Pill key={line.id} tone={!stage ? 'ok' : stage.state === 'blocked' ? 'bad' : stage.state === 'now' ? 'accent' : 'neutral'}>{line.style} · {uiText(stage ? stage.label : order.governance?.contract.kind==='internal'?'内部交付完成':'已出运')}</Pill>; })}{flags.tracks.length > 2 && <span className="mist-muted">+{uiText(flags.tracks.length - 2)}</span>}</div>{notes.length > 0 && <span className={flags.nok ? 'mist-cell-sub mist-tone-bad' : 'mist-cell-sub'}>{notes.join(' · ')}</span>}</div>; } },
-    { key: 'due', header: '交期', width: 'minmax(86px,155px)', hideOnMobile: true, sortValue: orderSortCols[3].sortValue, render: order => { const summary = dueText(order); return <b className="mist-cell-strong mist-num" style={{ display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={uiText(summary)}>{uiText(formatOrderDueLabel(summary))}</b>; } },
-    { key: 'owner', header: '负责人', width: '56px', hideOnMobile: true, render: order => <Avatar name={order.owner} identityKey={order.ownerId} size="sm" /> },
+    { key: 'due', header: '交期', width: 'minmax(96px,140px)', hideOnMobile: true, sortValue: orderSortCols[3].sortValue, render: order => { const summary = dueText(order); return <b className="mist-cell-strong mist-num" style={{ display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={uiText(summary)}>{uiText(formatOrderDueLabel(summary))}</b>; } },
+    { key: 'owner', header: '负责人', width: '48px', hideOnMobile: true, render: order => <Avatar name={order.owner} identityKey={order.ownerId} size="sm" /> },
     { key: 'state', header: '状态', width: '120px', render: order => <><Pill tone={approvalOf(order)==='approved'||isTerminatedOrder(order)?order.tone:'warn'}>{uiText(approvalOf(order)==='approved'?order.state:approvalLabel(order))}</Pill>{approvalOf(order)==='approved'&&<span className="mist-cell-sub">{uiText("主单已批准")}</span>}</> },
     { key: 'go', header: '', width: '16px', hideOnMobile: true, render: () => <span className="mist-go"><Icon icon={ChevronRight} size="sm" /></span> },
   ];
@@ -289,7 +290,7 @@ export function OrderListPage() {
     {importOpen && <React.Suspense fallback={<div className="mist-row" role="status" aria-live="polite" style={{ padding: '8px 0' }}><span className="mist-muted">{uiText('正在加载批量导入…')}</span></div>}><LazyOrderExcelImportDialog open={importOpen} onClose={() => setImportOpen(false)} defaultType={tab} canWrite={canWrite} /></React.Suspense>}
     {incoming.length>0&&<Button onClick={()=>go('orders',undefined,{section:'internal-deliveries'})}>{uiText('内部接收')} · {incomingPending}</Button>}
     <StatGrid>
-      <StatCard icon={ClipboardList} label={uiText("在途订单")} value={active.length} unit={countUnit(active.length, '单', 'order', 'orders')} foot={[...unitTotals].map(([unit, quantity]) => `${fmt(quantity)} ${uiText(unit)}`).join(' · ') || '暂无在途条目'} />
+      <StatCard icon={ClipboardList} label={uiText("在途订单")} value={active.length} unit={countUnit(active.length, '单', 'order', 'orders')} foot={[...unitTotals].map(([unit, quantity]) => { const u = uiUnit(unit); return u ? `${fmt(quantity)} ${u}` : fmt(quantity); }).join(' · ') || '暂无在途条目'} />
       <StatCard icon={Ship} label={uiText("已出运")} value={shipped.length} unit={countUnit(shipped.length, '单', 'order', 'orders')} foot={[shipped.map(order => order.code).join(' · '), partialShipped === 1 ? uiText('另有 1 单部分出运') : partialShipped ? ui`另有 ${partialShipped} 单部分出运` : ''].filter(Boolean).join(' · ') || '暂无已出运订单'} />
       <StatCard icon={Wallet} label={uiText("在途金额")} value={amounts.length ? fmt(amounts[0].amount, 2) : '—'} unit={amounts.length ? uiText(amounts[0].currency) : ''} foot={amounts.length > 1 ? amounts.slice(1).map(item => `${fmt(item.amount, 2)} ${item.currency}`).join(' · ') : amounts.length ? uiText('按原币种统计') : uiText('暂无在途金额')} />
       <StatCard icon={AlertTriangle} label={uiText("逾期收款")} value={overdue.length} unit={countUnit(overdue.length, '笔', 'item', 'items')} foot={overdue.length ? '需跟进' : '暂无逾期'} onClick={() => go('payment-vouchers',undefined,{section:`overdue:${tab}`,customerId})} />
