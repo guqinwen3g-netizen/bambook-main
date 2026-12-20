@@ -531,7 +531,7 @@ export function FabricCostCalculatorPanel({
     try {
       return { result: calculateFabricCost(selectedStandard, materials, builtInput.input), problem: '' };
     } catch (e) {
-      return { result: null, problem: e instanceof Error ? uiText(e.message) : uiText('参数无效') };
+      return { result: null, problem: e instanceof Error ? e.message : uiText('参数无效') };
     }
   }, [selectedStandard, materials, builtInput]);
 
@@ -568,7 +568,7 @@ export function FabricCostCalculatorPanel({
     } catch (e) {
       if (aliveRef.current && activeWorkspaceRef.current === bound) {
         calcUnsaved.restore();
-        setError(e instanceof Error ? uiText(e.message) : uiText('核价快照保存失败'));
+        setError(e instanceof Error ? e.message : uiText('核价快照保存失败'));
       }
       return null;
     } finally {
@@ -874,10 +874,11 @@ export function FabricCostCalculatorPanel({
                             value={comp.materialId}
                             disabled={disabled}
                             options={[
-                              { value: '', label: uiText('手动填写') },
+                              { value: '', label: '手动填写' },
                               ...materials.map(m => ({
                                 value: m.id,
                                 label: `${m.name}（${m.fiberKey} · ${m.pricePerKg}）`,
+                                preserveLabel: true,
                               })),
                             ]}
                             onChange={e => selectCompMaterial(comp.key, e.target.value)}
@@ -960,10 +961,11 @@ export function FabricCostCalculatorPanel({
                       value={seriesAddonId}
                       disabled={disabled}
                       options={[
-                        { value: '', label: uiText('无') },
+                        { value: '', label: '无' },
                         ...selectedStandard.seriesAddons.map(s => ({
                           value: s.id,
                           label: ui`${s.name}（${signed(s.feePerMeter)} 元/米）`,
+                          preserveLabel: true,
                         })),
                       ]}
                       onChange={e => {
@@ -1145,7 +1147,7 @@ export function FabricCostCalculatorPanel({
             ]}
           />
           <div className="mist-card-body mist-col" data-fabric-cost-result>
-            {preview.problem && <Banner tone="warn" title={uiText('参数待补全')}>{preview.problem}</Banner>}
+            {preview.problem && <Banner tone="warn" title={uiText('参数待补全')}><span>{preview.problem}</span></Banner>}
             {preview.result?.needsManualReview && (
               <Banner tone="warn" title={uiText('需人工复核')}>
                 {preview.result.reviewReasons.map((r, i) => (
@@ -1614,7 +1616,7 @@ export function FabricCostStandardsPanel() {
     if (next.fatalError) {
       matImportRevisionRef.current = undefined;
       setMatImportParsed(null);
-      setMatImportReadError(uiText(next.fatalError));
+      setMatImportReadError(next.fatalError);
     } else {
       matImportRevisionRef.current = validRevision(w.workspace?.revision);
       setMatImportReadError('');
@@ -1653,7 +1655,7 @@ export function FabricCostStandardsPanel() {
       setMatImportActiveSheet('');
       setMatImportParsed(null);
       setMatImportReadError(
-        e instanceof Error ? uiText(e.message) : uiText('表格解析失败，请确认格式为 .xlsx / .xls / .csv'),
+        e instanceof Error ? e.message : uiText('表格解析失败，请确认格式为 .xlsx / .xls / .csv'),
       );
     } finally {
       if (isCurrent()) setMatImportPickerKey(k => k + 1);
@@ -1679,7 +1681,7 @@ export function FabricCostStandardsPanel() {
     } catch (e) {
       if (!isCurrent()) return;
       setMatImportParsed(null);
-      setMatImportReadError(e instanceof Error ? uiText(e.message) : uiText('工作表切换失败'));
+      setMatImportReadError(e instanceof Error ? e.message : uiText('工作表切换失败'));
     }
   };
 
@@ -1726,7 +1728,7 @@ export function FabricCostStandardsPanel() {
           });
         } catch (e) {
           if (!isCurrent()) break;
-          const msg = e instanceof Error ? uiText(e.message) : uiText('原料保存失败');
+          const msg = e instanceof Error ? e.message : uiText('原料保存失败');
           out.push({
             rowNumber: row.rowNumber,
             name: row.name,
@@ -1882,7 +1884,7 @@ export function FabricCostStandardsPanel() {
     } catch (e) {
       if (aliveRef.current && activeWorkspaceRef.current === bound) {
         matUnsaved.restore();
-        setError(e instanceof Error ? uiText(e.message) : uiText('原料参考单价保存失败'));
+        setError(e instanceof Error ? e.message : uiText('原料参考单价保存失败'));
       }
     } finally {
       if (busyRef.current === token) {
@@ -1909,7 +1911,7 @@ export function FabricCostStandardsPanel() {
       setMatDeleteTarget(null);
     } catch (e) {
       if (aliveRef.current && activeWorkspaceRef.current === bound) {
-        setError(e instanceof Error ? uiText(e.message) : uiText('删除失败'));
+        setError(e instanceof Error ? e.message : uiText('删除失败'));
       }
     } finally {
       if (busyRef.current === token) {
@@ -1961,7 +1963,7 @@ export function FabricCostStandardsPanel() {
     } catch (e) {
       if (aliveRef.current && activeWorkspaceRef.current === bound) {
         stdUnsaved.restore();
-        setError(e instanceof Error ? uiText(e.message) : uiText('核价标准保存失败'));
+        setError(e instanceof Error ? e.message : uiText('核价标准保存失败'));
       }
     } finally {
       if (busyRef.current === token) {
@@ -1986,7 +1988,7 @@ export function FabricCostStandardsPanel() {
       toast(uiText(std.active ? '核价标准已停用' : '核价标准已启用'));
     } catch (e) {
       if (aliveRef.current && activeWorkspaceRef.current === bound) {
-        setError(e instanceof Error ? uiText(e.message) : uiText('状态切换失败'));
+        setError(e instanceof Error ? e.message : uiText('状态切换失败'));
       }
     } finally {
       if (busyRef.current === token) {
@@ -2243,7 +2245,7 @@ export function FabricCostStandardsPanel() {
                 disabled={matImporting}
                 onClick={() =>
                   void downloadFabricMaterialTemplate().catch(err =>
-                    toast(err instanceof Error ? uiText(err.message) : uiText('模板下载失败'), 'bad'),
+                    toast(err instanceof Error ? err.message : uiText('模板下载失败'), 'bad'),
                   )
                 }
               >
@@ -2271,7 +2273,7 @@ export function FabricCostStandardsPanel() {
         }
       >
         <div className="mist-col" style={{ gap: 12 }}>
-          {matImportReadError && <Banner tone="bad" title={uiText('表格无法解析')}>{matImportReadError}</Banner>}
+          {matImportReadError && <Banner tone="bad" title={uiText('表格无法解析')}><span>{matImportReadError}</span></Banner>}
 
           {matImportWorkbook && matImportWorkbook.sheetNames.length >= 2 && !matImportParsed && !matImportResults && (
             <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }} data-material-import-sheet-picker>
@@ -2488,7 +2490,7 @@ export function FabricCostStandardsPanel() {
                           </Pill>
                           {r.error && (
                             <span className="mist-cell-sub mist-tone-bad" style={{ color: 'var(--mist-bad-ink)' }}>
-                              {uiText(r.error)}
+                              {r.error}
                             </span>
                           )}
                         </div>
@@ -2536,8 +2538,8 @@ export function FabricCostStandardsPanel() {
                 disabled={busy}
                 value={stdDraft.supplierId}
                 options={[
-                  { value: '', label: uiText('不关联') },
-                  ...suppliers.map(s => ({ value: s.id, label: s.name })),
+                  { value: '', label: '不关联' },
+                  ...suppliers.map(s => ({ value: s.id, label: s.name, preserveLabel: true })),
                 ]}
                 onChange={e => setStdDraft(d => ({ ...d, supplierId: e.target.value }))}
               />
@@ -3175,8 +3177,8 @@ export function FabricCostStandardsPanel() {
                       disabled={busy}
                       value={f.kind}
                       options={[
-                        { value: 'fixed', label: uiText('固定元/米') },
-                        { value: 'percent', label: uiText('百分比 %') },
+                        { value: 'fixed', label: '固定元/米' },
+                        { value: 'percent', label: '百分比 %' },
                       ]}
                       onChange={e => {
                         const nextKind = e.target.value as 'fixed' | 'percent';

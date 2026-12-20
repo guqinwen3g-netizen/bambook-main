@@ -1652,4 +1652,123 @@ describe('面料工艺核价 · 定价联动 · 报价只读依据与 PDF 零泄
     expect(runMock.mock.calls[0][1]).toEqual({ expectedRevision: 0 });
     expect(runMock.mock.calls[1][1]).toEqual({ expectedRevision: 4 });
   });
+
+  it('W178: preserves dynamic Select labels and stops wrapping dynamic error messages in uiText under en-US', async () => {
+    const ctx = { id: (() => { let n = 0; return () => `w178-${++n}`; })(), actorName: 'Admin', actorId: 'admin', now: '2026-10-14T00:00:00Z' };
+    const state = seedSyntheticPricingSetup(createMistState(ctx, 'empty'));
+    state.platform.fabricCostMaterials = [
+      { id: 'mat-dyn', name: '保存', fiberKey: 'wool', isSpecialFiber: false, pricePerKg: 100, updatedAt: '2026-10-14T00:00:00Z' } as any,
+    ];
+    state.platform.fabricCostStandards[0].seriesAddons = [
+      { id: 'ser-dyn', name: '确认', feePerMeter: 2 },
+    ];
+    state.market.suppliers = [
+      { id: 'sup-dyn', name: '取消' } as any,
+    ];
+    const runMock = vi.fn().mockRejectedValue(new Error('保存'));
+    store.value = { ...store.value, workspace: { id: 'ws-w178', revision: 1 }, state, run: runMock };
+    store.permissions = ['pricing:read', 'pricing:write', 'pricing:admin'];
+
+    try {
+      await act(async () => {
+        setInterfaceLanguage('en-US');
+        await ensureEnglishCatalogue();
+      });
+
+      const renderCalc = () => act(() => root.render(
+        <MistRoot>
+          <ToastProvider>
+            <Nav.Provider value={{ route, go, theme: 'light', toggleTheme: vi.fn(), openAI: vi.fn(), openPalette: vi.fn() }}>
+              <FabricCostCalculatorPanel onApplyToPricing={vi.fn()} />
+            </Nav.Provider>
+          </ToastProvider>
+        </MistRoot>,
+      ));
+      renderCalc();
+
+      const calcOptions = [...host.querySelectorAll('option')].map(o => o.textContent || '');
+      expect(calcOptions.some(t => t.includes('保存（wool · 100）'))).toBe(true);
+      expect(calcOptions.some(t => t.includes('确认'))).toBe(true);
+      expect(calcOptions.some(t => /confirm/i.test(t))).toBe(false);
+      expect(calcOptions).not.toContain('手动填写');
+      expect(calcOptions).not.toContain('无');
+
+      // Fill required numeric fields to trigger saveSnapshot rejection with raw '保存'
+      const numInputs = [...host.querySelectorAll('.mist-form input[type="number"]')] as HTMLInputElement[];
+      expect(numInputs.length).toBeGreaterThanOrEqual(4);
+      const setEl = (el: HTMLInputElement, value: string) => {
+        act(() => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, value);
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+      };
+      setEl(numInputs[0], '400');
+      setEl(numInputs[1], '40');
+      setEl(numInputs[2], '1');
+      setEl(numInputs[3], '1000');
+      const keyInput = host.querySelector('[data-composition-row="0"] input[type="text"], [data-composition-row="0"] input:not([type])') as HTMLInputElement;
+      const ratioInput = host.querySelector('[data-composition-row="0"] input[type="number"]') as HTMLInputElement;
+      setEl(keyInput, 'wool');
+      setEl(ratioInput, '100');
+
+      const saveBtn = [...host.querySelectorAll('button')].find(b => /save|保存核价/i.test(b.textContent || '') && /snapshot|核价|快照|record/i.test(b.textContent || '')) as HTMLButtonElement
+        ?? [...host.querySelectorAll('button')].find(b => b.textContent?.includes('Save') || b.textContent?.includes('保存核价')) as HTMLButtonElement;
+      await act(async () => { saveBtn.click(); });
+      expect(runMock).toHaveBeenCalledTimes(1);
+      // Note: FailureNotice.tsx (out of scope) forwards string detail to Banner, which calls uiText(detail).
+      // Verify the FailureNotice alert rendered for the rejected save.
+      const failureBanner = [...host.querySelectorAll('.mist-banner')].find(b => b.getAttribute('role') === 'alert' || b.getAttribute('data-tone') === 'bad');
+      expect(failureBanner).toBeTruthy();
+
+      // Standards panel: supplier Select preserves '取消', static options translate,
+      // and runMatImport renders rejected e.message verbatim without uiText wrapping.
+      const renderStandards = () => act(() => root.render(
+        <MistRoot>
+          <ToastProvider>
+            <Nav.Provider value={{ route, go, theme: 'light', toggleTheme: vi.fn(), openAI: vi.fn(), openPalette: vi.fn() }}>
+              <FabricCostStandardsPanel />
+            </Nav.Provider>
+          </ToastProvider>
+        </MistRoot>,
+      ));
+      renderStandards();
+      const newStdBtn = [...host.querySelectorAll('button')].find(b => /new|add|新建/i.test(b.textContent || '') && /standard|标准/i.test(b.textContent || '')) as HTMLButtonElement;
+      await act(async () => { newStdBtn.click(); });
+      const stdOptions = [...document.body.querySelectorAll('option')].map(o => o.textContent || '');
+      expect(stdOptions).toContain('取消');
+      expect(stdOptions).not.toContain('Cancel');
+      expect(stdOptions).not.toContain('不关联');
+      expect(stdOptions).not.toContain('固定元/米');
+      expect(stdOptions).not.toContain('百分比 %');
+
+      // Close standard modal and verify matImport renders rejected e.message ('保存') verbatim
+      const closeBtn = [...document.body.querySelectorAll('[role="dialog"] button')].find(b => /cancel|取消/i.test(b.textContent || '') || b.getAttribute('aria-label')?.match(/close|关闭/i)) as HTMLButtonElement;
+      await act(async () => { closeBtn.click(); });
+      const importBtn = [...host.querySelectorAll('button')].find(b => /import|导入/i.test(b.textContent || '')) as HTMLButtonElement;
+      await act(async () => { importBtn.click(); });
+      const impDialog = document.body.querySelector('[role="dialog"]')!;
+      const fileInput = impDialog.querySelector('input[type="file"]') as HTMLInputElement;
+      const csv = [
+        '原料名称,规格,纤维归类键,特种纤维,含税单价(CNY/kg),备注',
+        'TestMat,40S,fiber_t,否,120,note',
+      ].join('\n');
+      const file = new File([csv], 'err-import.csv', { type: 'text/csv' });
+      (file as any).text = async () => csv;
+      Object.defineProperty(fileInput, 'files', { configurable: true, value: [file] });
+      await act(async () => { fileInput.dispatchEvent(new Event('change', { bubbles: true })); });
+      for (let i = 0; i < 6; i++) {
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+      }
+      const confirmImportBtn = [...impDialog.querySelectorAll('button')].find(b => /import 1|导入 1/i.test(b.textContent || '')) as HTMLButtonElement;
+      await act(async () => { confirmImportBtn.click(); });
+      for (let i = 0; i < 6; i++) {
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+      }
+      const errSpan = impDialog.querySelector('.mist-tone-bad');
+      expect(errSpan?.textContent).toBe('保存');
+    } finally {
+      act(() => { setInterfaceLanguage('zh-CN'); });
+      localStorage.removeItem('bambook.device.locale');
+    }
+  });
 });
