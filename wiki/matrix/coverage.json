@@ -3062,7 +3062,9 @@
         "market.relation.status"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-season-crm"
+      ],
       "note": "2026-11-05 本机走查：晴川面辅料合作伙伴建档"
     },
     {
@@ -3082,7 +3084,9 @@
         "market.contact.save"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-season-crm"
+      ],
       "note": "2026-11-05 本机走查：往来组织联系人维护"
     },
     {
@@ -3102,7 +3106,9 @@
         "market.relation.hold"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-season-crm"
+      ],
       "note": "RelationsPage.tsx:92-93，adminOnly；2026-11-04 本机走查：冻结 / 解冻，订单、报价、采购入口拦截"
     },
     {
@@ -3122,7 +3128,9 @@
         "market.relation.linkSupplier"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-season-crm"
+      ],
       "note": "2026-11-05 本机走查：Harbour Loom 客户关联供应商档案（仅客户型档案提供入口）"
     },
     {
@@ -3142,7 +3150,9 @@
         "handover.customer"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-season-crm"
+      ],
       "note": "2026-11-05 本机走查：周敏把 Cedar & Crown 及四笔订单、商机由顾言移交沈禾，待办随之改派"
     },
     {
@@ -3162,7 +3172,9 @@
         "market.attachment.set"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-season-crm"
+      ],
       "note": "2026-11-05 本机走查：附件上传与变更历史"
     },
     {
@@ -3265,7 +3277,9 @@
         "market.lead.convertToCrm"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-season-crm"
+      ],
       "note": "2026-11-05 本机走查：线索转客户并建商机；2026-11-09 复走，客户、联系人、商机与下次跟进待办接续"
     },
     {
