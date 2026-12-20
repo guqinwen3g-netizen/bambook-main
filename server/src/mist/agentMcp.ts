@@ -1020,43 +1020,50 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 const MAX_ERROR_SUMMARY_LENGTH = 160;
+const MAX_ERROR_MESSAGE_SCAN_LENGTH = 1024;
 const SAFE_ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 const SAFE_ERROR_CODE_PATTERN = /^[A-Za-z0-9_.-]{1,64}$/;
-const SAFE_PROP_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_$-]{0,39}$/;
-const SENSITIVE_PROP_NAME_PATTERN = /password|passwd|secret|token|apikey|api_key|auth|cookie|email|phone|mobile|address|bank|iban|swift|cred/i;
+// 不依赖前置 \b，防止 ERR_bms1_... / x_sk-... 等下划线拼接绕过凭据检测。
+const LOG_CREDENTIAL_SUBSTRING_RE = /(?:bma1|bmc1|bms1|bmt1|aft1)[._]|sk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{8,}/i;
 
-/** 构造脱敏后的受控错误日志摘要：严禁携带原始 error 对象、stack、凭据、邮箱或客户原文。 */
+const safeReadErrorProp = (error: unknown, key: 'name' | 'code' | 'message' | 'stack'): unknown => {
+  if (!error || typeof error !== 'object') return undefined;
+  try {
+    return (error as Record<string, unknown>)[key];
+  } catch {
+    return undefined;
+  }
+};
+
+const hasLogCredentialHint = (value: string): boolean =>
+  containsDisplayToken(value) || LOG_CREDENTIAL_SUBSTRING_RE.test(value);
+
+/** 构造脱敏后的受控错误日志摘要：严禁携带原始 error 对象、stack、凭据、邮箱、属性反射或客户原文。 */
 function summarizeMcpError(
   error: unknown,
   options: { cmdType: string; toolName?: string; shape: boolean },
 ): { errorName: string; cmdType: string; code: string; summary: string; tool?: string } {
-  const rawName = error instanceof Error ? error.name : '';
-  const errorName = rawName && SAFE_ERROR_NAME_PATTERN.test(rawName) && !containsDisplayToken(rawName)
+  const rawName = error instanceof Error ? safeReadErrorProp(error, 'name') : undefined;
+  const errorName = typeof rawName === 'string' && SAFE_ERROR_NAME_PATTERN.test(rawName) && !hasLogCredentialHint(rawName)
     ? rawName
     : error instanceof TypeError
       ? 'TypeError'
       : error instanceof Error
         ? 'Error'
         : 'UnknownError';
-  const rawCode = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
-  const code = typeof rawCode === 'string' && SAFE_ERROR_CODE_PATTERN.test(rawCode) && !containsDisplayToken(rawCode)
+  const rawCode = safeReadErrorProp(error, 'code');
+  const code = typeof rawCode === 'string' && SAFE_ERROR_CODE_PATTERN.test(rawCode) && !hasLogCredentialHint(rawCode)
     ? rawCode
     : typeof rawCode === 'number' && Number.isSafeInteger(rawCode)
       ? String(rawCode)
       : 'UNKNOWN';
-  const rawMessage = error instanceof Error ? redactCredentials(String(error.message || '')) : '';
-  const cleanedMessage = rawMessage.replace(/[\x00-\x1f\x7f\u2028\u2029]+/g, ' ').trim();
-  const readMatch = /Cannot read properties of (undefined|null)(?:\s*\(reading '([^'\r\n]+)'\))?/i.exec(cleanedMessage);
+  const rawMessageValue = error instanceof Error ? safeReadErrorProp(error, 'message') : undefined;
+  const boundedMessage = typeof rawMessageValue === 'string' ? rawMessageValue.slice(0, MAX_ERROR_MESSAGE_SCAN_LENGTH) : '';
+  const cleanedMessage = redactCredentials(boundedMessage).replace(/[\x00-\x1f\x7f\u2028\u2029]+/g, ' ').trim();
+  const readMatch = /Cannot read properties of (undefined|null)/i.exec(cleanedMessage);
   let summary: string;
   if (readMatch) {
-    const base = readMatch[1].toLowerCase();
-    const prop = readMatch[2];
-    const safeProp = prop && SAFE_PROP_NAME_PATTERN.test(prop) && !SENSITIVE_PROP_NAME_PATTERN.test(prop) && !containsDisplayToken(prop)
-      ? prop
-      : '';
-    summary = safeProp
-      ? `Cannot read properties of ${base} (reading '${safeProp}')`
-      : `Cannot read properties of ${base}`;
+    summary = `Cannot read properties of ${readMatch[1].toLowerCase()}`;
   } else if (/Cannot destructure property/i.test(cleanedMessage)) {
     summary = 'Cannot destructure property of undefined/null';
   } else if (/is not iterable/i.test(cleanedMessage)) {
@@ -1066,7 +1073,7 @@ function summarizeMcpError(
   } else {
     summary = options.shape ? 'command payload TypeError' : 'internal TypeError';
   }
-  const safeCmdType = options.cmdType && !containsDisplayToken(options.cmdType) ? options.cmdType : '[invalid]';
+  const safeCmdType = COMMANDS.has(options.cmdType) ? options.cmdType : '[invalid]';
   const entry: { errorName: string; cmdType: string; code: string; summary: string; tool?: string } = {
     errorName,
     cmdType: safeCmdType,
@@ -1074,8 +1081,7 @@ function summarizeMcpError(
     summary: summary.slice(0, MAX_ERROR_SUMMARY_LENGTH),
   };
   if (options.toolName !== undefined) {
-    const safeTool = safeToolName(options.toolName);
-    entry.tool = safeTool && !containsDisplayToken(safeTool) ? safeTool : '[invalid]';
+    entry.tool = TOOL_ALLOWED_KEYS.has(options.toolName) ? options.toolName : '[invalid]';
   }
   return entry;
 }
@@ -1112,14 +1118,16 @@ async function handleSingleMcpMessage(repository: McpRepository, actor: TokenPay
       } catch (error) {
         // 业务和权限错误作为工具结果返回，Agent 能据此修正；不暴露内部细节。
         // 仅当共享业务域契约读取命令 payload 属性时触发 TypeError 才归类为缺字段，避免掩盖仓储/基础设施内部故障。
-        const stack = error instanceof TypeError ? String(error.stack || '') : '';
+        const rawStack = error instanceof TypeError ? safeReadErrorProp(error, 'stack') : undefined;
+        const stack = typeof rawStack === 'string' ? rawStack : '';
+        const rawErrMsg = error instanceof TypeError ? safeReadErrorProp(error, 'message') : undefined;
         const shape = error instanceof TypeError
           && (name === 'bambook_preview' || name === 'bambook_execute')
           && /[\\/]shared[\\/]mist[A-Za-z0-9_-]*\.[jt]s/.test(stack)
-          && /Cannot read properties of (?:undefined|null)|is not iterable|Cannot destructure property/i.test(String(error.message || ''));
+          && /Cannot read properties of (?:undefined|null)|is not iterable|Cannot destructure property/i.test(typeof rawErrMsg === 'string' ? rawErrMsg.slice(0, MAX_ERROR_MESSAGE_SCAN_LENGTH) : '');
         const rawCmdType = typeof (args as any)?.command?.type === 'string' ? String((args as any).command.type) : '';
         const cmdType = safeCommandType(rawCmdType);
-        const logCmdType = cmdType && !containsDisplayToken(cmdType) ? cmdType : '';
+        const logCmdType = COMMANDS.has(rawCmdType) ? rawCmdType : '';
         if (shape) {
           console.error(
             '[agent-mcp] command payload raised TypeError',
@@ -1127,8 +1135,7 @@ async function handleSingleMcpMessage(repository: McpRepository, actor: TokenPay
             summarizeMcpError(error, { cmdType: logCmdType, shape: true }),
           );
         } else if (error instanceof TypeError) {
-          const safeTool = safeToolName(name);
-          const logTool = safeTool && !containsDisplayToken(safeTool) ? safeTool : '';
+          const logTool = TOOL_ALLOWED_KEYS.has(name) ? name : '';
           console.error(
             '[agent-mcp] internal TypeError',
             logTool || '[invalid]',

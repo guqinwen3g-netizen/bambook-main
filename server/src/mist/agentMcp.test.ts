@@ -2104,6 +2104,7 @@ describe('Wave 31 MCP Streamable HTTP 协议兼容、批量请求、会话关闭
       expect(shapeRes.result.isError).toBe(true);
       expect(errSpy).toHaveBeenCalledTimes(1);
       const shapeLog = errSpy.mock.calls[0];
+      expect(shapeLog).toHaveLength(3);
       expect(shapeLog[0]).toBe('[agent-mcp] command payload raised TypeError');
       expect(shapeLog[1]).toBe('order.create');
       expect(shapeLog[2]).toEqual({
@@ -2127,45 +2128,55 @@ describe('Wave 31 MCP Streamable HTTP 协议兼容、批量请求、会话关闭
         expect(shapeSerialized).not.toContain(forbidden);
       }
 
-      // 2. Safe non-sensitive shape TypeError retains controlled metadata.
-      errSpy.mockClear();
-      const safeShapeErr = Object.assign(
-        new TypeError("Cannot read properties of undefined (reading 'items')"),
-        {
-          code: 'ERR_SHAPE',
-          stack: 'TypeError: x\n    at fn (/app/server/src/shared/mistOrders.ts:12:5)',
-        },
-      );
-      const safeShapeRepo = {
-        getForAgent: vi.fn().mockResolvedValue({ workspace: { revision: 3, state: {} } }),
-        preview: vi.fn().mockRejectedValueOnce(safeShapeErr),
-      } as unknown as McpRepository;
-      await handleMcpMessage(
-        safeShapeRepo,
-        actor,
-        { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'bambook_preview', arguments: { workspaceId: 'ws', command: { type: 'order.create', payload: {} } } } },
-        () => 'err',
-      );
-      expect(errSpy).toHaveBeenCalledTimes(1);
-      expect(errSpy.mock.calls[0][2]).toEqual({
-        errorName: 'TypeError',
-        cmdType: 'order.create',
-        code: 'ERR_SHAPE',
-        summary: "Cannot read properties of undefined (reading 'items')",
-      });
+      // 2. Shape TypeError never reflects reading '<prop>' dynamic identifiers (even seemingly plain ones).
+      for (const [idx, leakedProp] of ['items', 'AcmeCorp', 'AKIAIOSFODNN7EXAMPLE', 'smtpPass', 'privateKey'].entries()) {
+        errSpy.mockClear();
+        const propErr = Object.assign(
+          new TypeError(`Cannot read properties of undefined (reading '${leakedProp}')`),
+          {
+            code: idx === 0 ? 'ERR_SHAPE' : 'ERR_bms1_bypass_123',
+            name: idx === 0 ? 'TypeError' : 'ERR_bms1_name_123',
+            stack: 'TypeError: x\n    at fn (/app/server/src/shared/mistOrders.ts:12:5)',
+          },
+        );
+        const propRepo = {
+          getForAgent: vi.fn().mockResolvedValue({ workspace: { revision: 3, state: {} } }),
+          preview: vi.fn().mockRejectedValueOnce(propErr),
+        } as unknown as McpRepository;
+        await handleMcpMessage(
+          propRepo,
+          actor,
+          { jsonrpc: '2.0', id: 20 + idx, method: 'tools/call', params: { name: 'bambook_preview', arguments: { workspaceId: 'ws', command: { type: 'order.create', payload: {} } } } },
+          () => 'err',
+        );
+        expect(errSpy).toHaveBeenCalledTimes(1);
+        const propLog = errSpy.mock.calls[0];
+        expect(propLog).toHaveLength(3);
+        expect(propLog[2]).toEqual({
+          errorName: 'TypeError',
+          cmdType: 'order.create',
+          code: idx === 0 ? 'ERR_SHAPE' : 'UNKNOWN',
+          summary: 'Cannot read properties of undefined',
+        });
+        const propSerialized = JSON.stringify(propLog);
+        expect(propSerialized).not.toContain(leakedProp);
+        expect(propSerialized).not.toContain('ERR_bms1_bypass_123');
+        expect(propSerialized).not.toContain('ERR_bms1_name_123');
+      }
 
-      // 3. Internal non-shape TypeError with token-poisoned tool name and command.type + sensitive message/stack.
+      // 3. Internal non-shape TypeError with underscore-prefixed token / unknown tool name / sensitive message & stack.
       errSpy.mockClear();
       const internalErr = Object.assign(
         new TypeError('DB failed for alice@example.com bma1_token_999 Bearer abcdefghijklmno123 客户合同原件'),
         {
-          code: 'INTERNAL_BOOM',
+          name: 'ERR_bms1_internal_999',
+          code: 'ERR_bms1_code_999',
           stack: 'TypeError: DB failed\n    at repo (/app/server/src/mist/repository.ts:99:1)',
         },
       );
       let reads = 0;
       const throwingArgs: Record<string, unknown> = {
-        command: { type: 'bms1_cmd_secret_token_999', payload: {} },
+        command: { type: 'x_bms1_cmd_secret_token_999', payload: {} },
       };
       Object.defineProperty(throwingArgs, 'boom', {
         enumerable: true,
@@ -2177,18 +2188,19 @@ describe('Wave 31 MCP Streamable HTTP 协议兼容、批量请求、会话关闭
       const internalRes = await handleMcpMessage(
         shapeRepo,
         actor,
-        { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'bms1_tool_secret_token_999', arguments: throwingArgs } },
+        { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'AcmeCorp_Secret', arguments: throwingArgs } },
         () => 'err',
       ) as any;
       expect(internalRes.result.isError).toBe(true);
       expect(errSpy).toHaveBeenCalledTimes(1);
       const internalLog = errSpy.mock.calls[0];
+      expect(internalLog).toHaveLength(3);
       expect(internalLog[0]).toBe('[agent-mcp] internal TypeError');
       expect(internalLog[1]).toBe('[invalid]');
       expect(internalLog[2]).toEqual({
         errorName: 'TypeError',
         cmdType: '[invalid]',
-        code: 'INTERNAL_BOOM',
+        code: 'UNKNOWN',
         summary: 'internal TypeError',
         tool: '[invalid]',
       });
@@ -2199,18 +2211,52 @@ describe('Wave 31 MCP Streamable HTTP 协议兼容、批量请求、会话关闭
         'repository.ts',
         'alice@example.com',
         'bma1_token_999',
-        'bms1_cmd_secret_token_999',
-        'bms1_tool_secret_token_999',
+        'x_bms1_cmd_secret_token_999',
+        'ERR_bms1_internal_999',
+        'ERR_bms1_code_999',
+        'AcmeCorp_Secret',
         'abcdefghijklmno123',
         '客户合同原件',
       ]) {
         expect(internalSerialized).not.toContain(forbidden);
       }
+
+      // 4. Hostile getters on error.name / error.code / error.message do not throw inside catch.
+      errSpy.mockClear();
+      const hostileErr = new TypeError('placeholder');
+      Object.defineProperty(hostileErr, 'name', { get() { throw new Error('getter name boom'); } });
+      Object.defineProperty(hostileErr, 'code', { get() { throw new Error('getter code boom'); } });
+      Object.defineProperty(hostileErr, 'message', { get() { throw new Error('getter msg boom'); } });
+      let hReads = 0;
+      const hostileArgs: Record<string, unknown> = {};
+      Object.defineProperty(hostileArgs, 'boom', {
+        enumerable: true,
+        get() {
+          if (++hReads >= 2) throw hostileErr;
+          return 'ok';
+        },
+      });
+      const hostileRes = await handleMcpMessage(
+        shapeRepo,
+        actor,
+        { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'bambook_preview', arguments: hostileArgs } },
+        () => 'err',
+      ) as any;
+      expect(hostileRes.result.isError).toBe(true);
+      expect(errSpy).toHaveBeenCalledTimes(1);
+      expect(errSpy.mock.calls[0]).toHaveLength(3);
+      expect(errSpy.mock.calls[0][2]).toEqual({
+        errorName: 'TypeError',
+        cmdType: '[invalid]',
+        code: 'UNKNOWN',
+        summary: 'internal TypeError',
+        tool: 'bambook_preview',
+      });
     } finally {
       errSpy.mockRestore();
     }
 
-    // 4. expectedRevision descriptions advise explicit passing for concurrent writes, while task-lease guard stays strict.
+    // 5. expectedRevision descriptions advise explicit passing for concurrent writes, while task-lease guard stays strict on both preview & execute.
     const tools = mcpToolsForActor(actor);
     const previewDesc = (tools.find(t => t.name === 'bambook_preview')!.inputSchema.properties as any).expectedRevision.description;
     const executeDesc = (tools.find(t => t.name === 'bambook_execute')!.inputSchema.properties as any).expectedRevision.description;
@@ -2218,33 +2264,59 @@ describe('Wave 31 MCP Streamable HTTP 协议兼容、批量请求、会话关闭
     expect(executeDesc).toContain('并发写建议传 expectedRevision');
 
     const leasePreview = vi.fn().mockResolvedValue({ revision: 10, events: [] });
+    const leaseExecute = vi.fn().mockResolvedValue({ receipt: { requestId: 'mcp-exec-lease', revision: 7, expectedRevision: 6, result: { id: 'prop-lease' } }, replayed: false });
     const leaseRepo = {
       getForAgent: vi.fn().mockResolvedValue({ workspace: { revision: 10, state: {} } }),
       agentTaskExpectedRevision: vi.fn().mockResolvedValue({ revision: 6, staleOrderLineIds: [] }),
+      receipt: vi.fn().mockRejectedValue(new MistApiError('NOT_FOUND', 'not found', 404)),
       preview: leasePreview,
+      execute: leaseExecute,
     } as unknown as McpRepository;
     const leaseActor = { ...actor, agentTaskLease: { taskId: 't-1', leaseId: 'l-1' } };
     const omittedRevRes = await handleMcpMessage(
       leaseRepo,
       leaseActor,
-      { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'bambook_preview', arguments: { workspaceId: 'ws', command: { type: 'order.create', payload: {} } } } },
+      { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'bambook_preview', arguments: { workspaceId: 'ws', command: { type: 'order.create', payload: {} } } } },
       () => 'err',
     ) as any;
     expect(omittedRevRes.result.isError).toBeUndefined();
     expect(leasePreview.mock.calls[0][2].expectedRevision).toBe(6);
 
+    const execLeaseRes = await handleMcpMessage(
+      leaseRepo,
+      leaseActor,
+      { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'bambook_execute', arguments: { workspaceId: 'ws', requestId: 'exec-lease', command: { type: 'order.create', payload: {} } } } },
+      () => 'err',
+    ) as any;
+    expect(execLeaseRes.result.isError).toBeUndefined();
+    expect(leasePreview.mock.calls[1][2].expectedRevision).toBe(6);
+    expect(leaseExecute.mock.calls[0][2].expectedRevision).toBe(6);
+
     const compatPreview = vi.fn().mockResolvedValue({ revision: 10, events: [] });
+    const compatExecute = vi.fn().mockResolvedValue({ receipt: { requestId: 'mcp-exec-compat', revision: 11, expectedRevision: 10, result: { id: 'prop-compat' } }, replayed: false });
     const compatRepo = {
       getForAgent: vi.fn().mockResolvedValue({ workspace: { revision: 10, state: {} } }),
+      receipt: vi.fn().mockRejectedValue(new MistApiError('NOT_FOUND', 'not found', 404)),
       preview: compatPreview,
+      execute: compatExecute,
     } as unknown as McpRepository;
     const compatRes = await handleMcpMessage(
       compatRepo,
       actor,
-      { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'bambook_preview', arguments: { workspaceId: 'ws', command: { type: 'order.create', payload: {} } } } },
+      { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'bambook_preview', arguments: { workspaceId: 'ws', command: { type: 'order.create', payload: {} } } } },
       () => 'err',
     ) as any;
     expect(compatRes.result.isError).toBeUndefined();
     expect(compatPreview.mock.calls[0][2].expectedRevision).toBe(10);
+
+    const execCompatRes = await handleMcpMessage(
+      compatRepo,
+      actor,
+      { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'bambook_execute', arguments: { workspaceId: 'ws', requestId: 'exec-compat', command: { type: 'order.create', payload: {} } } } },
+      () => 'err',
+    ) as any;
+    expect(execCompatRes.result.isError).toBeUndefined();
+    expect(compatPreview.mock.calls[1][2].expectedRevision).toBe(10);
+    expect(compatExecute.mock.calls[0][2].expectedRevision).toBe(10);
   });
 });
