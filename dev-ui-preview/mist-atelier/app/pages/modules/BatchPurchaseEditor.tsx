@@ -38,8 +38,13 @@ import { CURRENCIES, SUPPLIER_PAYMENT_TERMS, UNITS, localizedUnitOptions } from 
 import { OptionInput } from '../OptionInput';
 import { PresetTextInput } from './SpecInputs';
 import { useUnsavedGuard } from './useUnsavedGuard';
+import { useOptionalMistWorkspace } from '../../runtime/workspace';
+import { useOptionalMistSession } from '../../runtime/auth';
 import { parsePurchaseContent, purchaseChoices, sourceOrderBlocker } from './purchaseContent';
 import { emptyOption, today } from './fulfillmentKit';
+
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
 
 type Domain = 'garment' | 'fabric';
 type Entry = 'purchase' | 'processing';
@@ -118,12 +123,85 @@ export function BatchPurchaseEditor({
   day: string;
   initialOrderId?: string;
   initialLineId?: string;
-  run: (command: MistCommand) => Promise<{ result: Record<string, unknown> }>;
+  run: (command: MistCommand, options?: { expectedRevision?: number }) => Promise<{ result: Record<string, unknown>; revision?: number }>;
   onCancel: () => void;
   onCreated: (id: string, kind: 'material' | 'finished' | 'processing') => void;
 }) {
   useInterfaceLanguage();
   const toast = useToast();
+  const mistWorkspace = useOptionalMistWorkspace();
+  const mistSession = useOptionalMistSession();
+  const workspaceScopeKey = `${mistSession?.sessionKey ?? mistSession?.user?.id ?? ''}\0${mistWorkspace?.workspace?.id ?? ''}`;
+  const scopeKey = `${workspaceScopeKey}\0${domain}\0${entry}\0${initialOrderId ?? ''}\0${initialLineId ?? ''}`;
+  const renderedRevision = validRevision(mistWorkspace?.workspace?.revision);
+  const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  renderedRevisionRef.current = renderedRevision;
+  const mountedRef = React.useRef(true);
+  const busyRef = React.useRef(false);
+  const activeWorkspaceScopeRef = React.useRef(workspaceScopeKey);
+  const activeScopeRef = React.useRef(scopeKey);
+  const scopeEpochRef = React.useRef(0);
+  const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const openedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  const prevLayoutScopeRef = React.useRef(scopeKey);
+
+  if (activeWorkspaceScopeRef.current !== workspaceScopeKey) {
+    activeWorkspaceScopeRef.current = workspaceScopeKey;
+    lastReceiptRevisionRef.current = undefined;
+    consumedRevisionRef.current = undefined;
+  }
+  if (
+    renderedRevision !== undefined &&
+    consumedRevisionRef.current !== undefined &&
+    renderedRevision > consumedRevisionRef.current
+  ) {
+    consumedRevisionRef.current = undefined;
+  }
+  const computeLiveRevision = () => {
+    const fromWorkspace = renderedRevisionRef.current;
+    const fromReceipt = lastReceiptRevisionRef.current;
+    const candidate = fromWorkspace !== undefined && fromReceipt !== undefined
+      ? Math.max(fromWorkspace, fromReceipt)
+      : (fromReceipt ?? fromWorkspace);
+    const consumed = consumedRevisionRef.current;
+    if (candidate !== undefined && consumed !== undefined && candidate <= consumed) return undefined;
+    return candidate;
+  };
+  if (activeScopeRef.current !== scopeKey) {
+    activeScopeRef.current = scopeKey;
+    scopeEpochRef.current += 1;
+    busyRef.current = false;
+    openedRevisionRef.current = computeLiveRevision();
+  }
+  if (openedRevisionRef.current === undefined) {
+    const nextLive = computeLiveRevision();
+    if (nextLive !== undefined) openedRevisionRef.current = nextLive;
+  }
+  const noteReceiptRevision = (result: unknown, usedRevision: number | undefined) => {
+    const rev = validRevision((result as { revision?: unknown } | null | undefined)?.revision);
+    if (rev !== undefined) {
+      if (consumedRevisionRef.current !== undefined && rev > consumedRevisionRef.current) {
+        consumedRevisionRef.current = undefined;
+      }
+      lastReceiptRevisionRef.current = lastReceiptRevisionRef.current === undefined
+        ? rev
+        : Math.max(lastReceiptRevisionRef.current, rev);
+      return;
+    }
+    if (usedRevision !== undefined) {
+      consumedRevisionRef.current = consumedRevisionRef.current === undefined
+        ? usedRevision
+        : Math.max(consumedRevisionRef.current, usedRevision);
+    }
+  };
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+    };
+  }, []);
   const eligibleOrders = React.useMemo(
     () => state.orders.filter(o => o.type === domain && !sourceOrderBlocker(o)),
     [state.orders, domain],
@@ -157,6 +235,13 @@ export function BatchPurchaseEditor({
   const [error, setError] = React.useState('');
   const [dirty, setDirty] = React.useState(false);
   const unsaved = useUnsavedGuard({ dirty });
+  React.useLayoutEffect(() => {
+    if (prevLayoutScopeRef.current === scopeKey) return;
+    prevLayoutScopeRef.current = scopeKey;
+    busyRef.current = false;
+    setBusy(false);
+    setError('');
+  }, [scopeKey]);
 
   const purchasedByLine = React.useMemo(() => {
     const map = new Map<string, number>();
@@ -301,7 +386,10 @@ export function BatchPurchaseEditor({
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (busy) return;
+    if (busy || busyRef.current) return;
+    const capturedScope = activeScopeRef.current;
+    const capturedEpoch = scopeEpochRef.current;
+    const isCurrent = () => mountedRef.current && scopeEpochRef.current === capturedEpoch && activeScopeRef.current === capturedScope;
     setError('');
     try {
       if (selectedRows.length < 2) throw new Error('合并采购至少勾选 2 个订单条目');
@@ -364,8 +452,8 @@ export function BatchPurchaseEditor({
           ...(Object.keys(stageTerms).length ? { stageTerms } : {}),
         };
       });
-      setBusy(true);
-      const res = await run({
+      const expectedRevision = validRevision(openedRevisionRef.current) ?? computeLiveRevision();
+      const command: MistCommand = {
         type: 'fulfillment.procurement.saveBatch',
         payload: {
           kind,
@@ -381,7 +469,13 @@ export function BatchPurchaseEditor({
           fileIds: [],
           items,
         },
-      });
+      };
+      busyRef.current = true;
+      setBusy(true);
+      const res = await (expectedRevision !== undefined ? run(command, { expectedRevision }) : run(command));
+      if (!isCurrent()) return;
+      noteReceiptRevision(res, expectedRevision);
+      openedRevisionRef.current = computeLiveRevision();
       const groupCode = String(res.result.groupCode || '');
       const id = String(res.result.id || '');
       unsaved.release();
@@ -390,9 +484,12 @@ export function BatchPurchaseEditor({
       if (id) onCreated(id, kind);
       else onCancel();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (isCurrent()) setError(e instanceof Error ? e.message : String(e));
     } finally {
-      setBusy(false);
+      if (scopeEpochRef.current === capturedEpoch && activeScopeRef.current === capturedScope) {
+        busyRef.current = false;
+      }
+      if (isCurrent()) setBusy(false);
     }
   };
 

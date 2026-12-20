@@ -8,10 +8,77 @@ import { ModuleEditorDialog, type ModuleEditorSpec } from './modules/ModuleWorkb
 import { field, text,RecordFiles } from './modules/fulfillmentKit';
 import { RecordDisclosure, shortWhen } from './modules/pageKit';
 
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+
 export function MaterialDeliveryPanel({ rows }: { rows: MaterialDeliveryRow[] }) {
   const workspace = useMistWorkspace(), session = useOptionalMistSession();
   const [dialog, setDialog] = React.useState<ModuleEditorSpec | null>(null);
-  React.useEffect(() => { setDialog(null); }, [workspace.workspace?.id, session?.sessionKey]);
+  const scopeKey = `${workspace.workspace?.id ?? ''}\0${session?.sessionKey ?? session?.user?.id ?? ''}`;
+  const renderedRevision = validRevision(workspace.workspace?.revision);
+  const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  renderedRevisionRef.current = renderedRevision;
+  const workspaceRunRef = React.useRef(workspace.run);
+  workspaceRunRef.current = workspace.run;
+  const mountedRef = React.useRef(true);
+  const activeScopeRef = React.useRef(scopeKey);
+  const scopeEpochRef = React.useRef(0);
+  const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const prevLayoutScopeRef = React.useRef(scopeKey);
+
+  if (activeScopeRef.current !== scopeKey) {
+    activeScopeRef.current = scopeKey;
+    scopeEpochRef.current += 1;
+    lastReceiptRevisionRef.current = undefined;
+    consumedRevisionRef.current = undefined;
+  }
+  if (
+    renderedRevision !== undefined &&
+    consumedRevisionRef.current !== undefined &&
+    renderedRevision > consumedRevisionRef.current
+  ) {
+    consumedRevisionRef.current = undefined;
+  }
+  const computeLiveRevision = () => {
+    const fromWorkspace = renderedRevisionRef.current;
+    const fromReceipt = lastReceiptRevisionRef.current;
+    const candidate = fromWorkspace !== undefined && fromReceipt !== undefined
+      ? Math.max(fromWorkspace, fromReceipt)
+      : (fromReceipt ?? fromWorkspace);
+    const consumed = consumedRevisionRef.current;
+    if (candidate !== undefined && consumed !== undefined && candidate <= consumed) return undefined;
+    return candidate;
+  };
+  const noteReceiptRevision = (result: unknown, usedRevision: number | undefined) => {
+    const rev = validRevision((result as { revision?: unknown } | null | undefined)?.revision);
+    if (rev !== undefined) {
+      if (consumedRevisionRef.current !== undefined && rev > consumedRevisionRef.current) {
+        consumedRevisionRef.current = undefined;
+      }
+      lastReceiptRevisionRef.current = lastReceiptRevisionRef.current === undefined
+        ? rev
+        : Math.max(lastReceiptRevisionRef.current, rev);
+      return;
+    }
+    if (usedRevision !== undefined) {
+      consumedRevisionRef.current = consumedRevisionRef.current === undefined
+        ? usedRevision
+        : Math.max(consumedRevisionRef.current, usedRevision);
+    }
+  };
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+    };
+  }, []);
+  React.useLayoutEffect(() => {
+    if (prevLayoutScopeRef.current === scopeKey) return;
+    prevLayoutScopeRef.current = scopeKey;
+    setDialog(null);
+  }, [scopeKey]);
   if (!rows.length) return null;
   const locked = workspace.saving || !!workspace.pending;
   return <section className="mist-col" data-material-deliveries>
@@ -25,16 +92,39 @@ export function MaterialDeliveryPanel({ rows }: { rows: MaterialDeliveryRow[] })
       const canReceive = row.pending !== '0' && !row.delivery.confirmation && !!workspace.state && materialReceiverIds(workspace.state, row).includes(session?.user?.id || '') && !!session?.hasPermission('orders:write');
       const status = row.outstanding === '0' ? '已退回' : row.pending !== '0' ? row.accepted !== '0' || row.rejected !== '0' ? '部分点收' : '待接收' : row.rejected !== '0' ? row.accepted !== '0' ? '部分接收' : '已拒收' : '已接收';
       const partial = row.kind === 'direct' || row.returned === '0' || !!row.delivery.receivingChecks?.length;
-      const receive = () => setDialog(partial ? {
-        title: '物料点收', submitLabel: '保存点收', fields: [field('acceptedQuantity', '接收数量', 'number'), field('rejectedQuantity', '拒收数量', 'number'), field('evidence', '工厂点收依据', 'textarea')],
-        initialValues: { acceptedQuantity: '', rejectedQuantity: 0, evidence: '' },
-        submit: values => {
-          const acceptedQuantity = Number(values.acceptedQuantity), rejectedQuantity = Number(values.rejectedQuantity);
-          if (acceptedQuantity + rejectedQuantity <= 0) throw new Error('接收与拒收数量至少有一项大于零');
-          if (acceptedQuantity + rejectedQuantity > Number(row.pending)) throw new Error('本次点收超过待接收数量');
-          return workspace.run({ type: 'fulfillment.materials.confirm', payload: { id: row.id, kind: row.kind, acceptedQuantity, rejectedQuantity, expectedReceivingRevision: row.delivery.receivingChecks?.length || 0, evidence: text(values, 'evidence') } });
-        },
-      } : { title: '确认物料接收', submitLabel: '确认接收', fields: [field('evidence', '工厂点收依据', 'textarea')], initialValues: { evidence: '' }, submit: values => workspace.run({ type: 'fulfillment.materials.confirm', payload: { id: row.id, kind: row.kind, evidence: text(values, 'evidence') } }) });
+      const receive = () => {
+        const openedRevision = computeLiveRevision();
+        const capturedScope = activeScopeRef.current;
+        const capturedEpoch = scopeEpochRef.current;
+        const expectedReceivingRevision = row.delivery.receivingChecks?.length || 0;
+        const runLocked = (command: Parameters<typeof workspace.run>[0]) => {
+          if (scopeEpochRef.current !== capturedEpoch || activeScopeRef.current !== capturedScope) {
+            return Promise.reject(new Error('工作区已切换，请重新打开后核对'));
+          }
+          const call = openedRevision !== undefined
+            ? workspaceRunRef.current(command, { expectedRevision: openedRevision })
+            : workspaceRunRef.current(command);
+          return Promise.resolve(call).then(receipt => {
+            if (mountedRef.current && scopeEpochRef.current === capturedEpoch && activeScopeRef.current === capturedScope) {
+              noteReceiptRevision(receipt, openedRevision);
+            }
+            return receipt;
+          });
+        };
+        setDialog(partial ? {
+          title: '物料点收', submitLabel: '保存点收', fields: [field('acceptedQuantity', '接收数量', 'number'), field('rejectedQuantity', '拒收数量', 'number'), field('evidence', '工厂点收依据', 'textarea')],
+          initialValues: { acceptedQuantity: '', rejectedQuantity: 0, evidence: '' },
+          submit: values => {
+            const acceptedQuantity = Number(values.acceptedQuantity), rejectedQuantity = Number(values.rejectedQuantity);
+            if (acceptedQuantity + rejectedQuantity <= 0) throw new Error('接收与拒收数量至少有一项大于零');
+            if (acceptedQuantity + rejectedQuantity > Number(row.pending)) throw new Error('本次点收超过待接收数量');
+            return runLocked({ type: 'fulfillment.materials.confirm', payload: { id: row.id, kind: row.kind, acceptedQuantity, rejectedQuantity, expectedReceivingRevision, evidence: text(values, 'evidence') } });
+          },
+        } : {
+          title: '确认物料接收', submitLabel: '确认接收', fields: [field('evidence', '工厂点收依据', 'textarea')], initialValues: { evidence: '' },
+          submit: values => runLocked({ type: 'fulfillment.materials.confirm', payload: { id: row.id, kind: row.kind, evidence: text(values, 'evidence') } }),
+        });
+      };
       return <div className="mist-col" key={row.kind + row.id} data-material-delivery={row.id}>
         <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><Mono>{purchase?.code || row.sourcePurchaseCode || uiText('来源采购')}</Mono><span>{row.kind === 'direct' ? row.quantity : row.outstanding} {uiText(row.unit)}</span><Pill tone={row.outstanding === '0' ? 'neutral' : row.pending !== '0' || row.rejected !== '0' ? 'warn' : 'ok'}>{uiText(status)}</Pill></div>
         <Facts cols={2} items={[{ label: '加工单', value: contract?.code || '来源不可用' }, { label: '加工厂', value: row.delivery.supplier }, { label: '接收负责人', value: receiver }, { label: '已接收', value: `${row.accepted} ${row.unit}` }, { label: '已拒收', value: `${row.rejected} ${row.unit}` }, { label: '待接收', value: `${row.pending} ${row.unit}` }, ...(row.returned !== '0' ? [{ label: '已退回', value: `${row.returned} ${row.unit}` }] : [])]} />

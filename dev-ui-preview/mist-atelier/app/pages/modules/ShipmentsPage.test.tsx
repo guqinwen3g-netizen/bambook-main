@@ -801,7 +801,7 @@ it('switches to shipping plans tab, creates cross-PO plans from backlog pool, an
     expect.objectContaining({orderId:'o2',lineId:'l2',quantity:20}),
    ],
   }),
- });
+ },{expectedRevision:0});
 
  // 点击转正式出运办理，带入预填草稿与条目交期辨识，并支持在 consigneePerShipment 下自定义本票收货方提交
  s.fulfillment.shippingTerms.push({orderId:'o',consignee:'Cedar HQ',consigneePerShipment:true,partialAllowed:true,mode:'sea',confirmedAt:'2026-10-12',evidence:'主合同允许每票指定收货方'});

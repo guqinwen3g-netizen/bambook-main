@@ -13,7 +13,7 @@ import * as mistPayables from '../../../../../server/src/shared/mistPayables';
 import {Nav} from '../../nav';
 const store=vi.hoisted(()=>({state:null as MistState|null,workspace:null as any,loading:false,error:'',saving:false,pending:null,run:vi.fn(),refresh:vi.fn(),uploadFile:vi.fn(),downloadFile:vi.fn(),recover:vi.fn()}));
 const session=vi.hoisted(()=>({id:'buyer',denied:new Set<string>(),deniedViews:new Set<string>()}));
-vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
+vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store,useOptionalMistWorkspace:()=>store}));
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:session.id,displayName:'经办人'},sessionKey:'s',hasPermission:(p:string)=>!session.denied.has(p),canAccessView:(v:string)=>!session.deniedViews.has(v)}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 import {ProcurementPage,factoryDueFor,formatSafeMinor,isDomesticSupplier,safeExactMinor,safeProratedMinor,safePurchaseLineMinor} from './ProcurementPage';
 import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';

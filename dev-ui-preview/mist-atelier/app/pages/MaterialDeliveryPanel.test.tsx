@@ -103,3 +103,109 @@ it('does not offer another count after the direct delivery is fully disposed', (
   store.state = f.state; render(); expect(host.textContent).toContain('部分接收');
   expect(queryByRole(host, 'button', { name: '登记点收' })).toBeNull();
 });
+
+it('W146: locks opened expectedRevision (incl. 0), preserves expectedReceivingRevision, retains on failure retry, closes on scope change, and gates consumedRevisionRef strictly', async () => {
+  const prevWorkspace = store.workspace;
+  const prevSession = auth.sessionKey;
+  try {
+    // 1. revision === 0 boundary + background advance before submit + preserve expectedReceivingRevision
+    store.workspace = { id: 'ws-m1', revision: 0 } as any;
+    render();
+    await act(async () => getByRole(host, 'button', { name: '登记点收', exact: true }).click());
+    const dialog = getByRole(document.body, 'dialog', { name: '物料点收' });
+    await fill(getByRole(dialog, 'spinbutton', { name: '接收数量' }) as HTMLInputElement, '10');
+    await fill(getByRole(dialog, 'textbox', { name: '工厂点收依据' }) as HTMLTextAreaElement, 'Zero boundary count');
+    store.workspace = { id: 'ws-m1', revision: 5 } as any;
+    render();
+    store.run.mockRejectedValueOnce(new Error('版本冲突'));
+    await act(async () => getByRole(dialog, 'button', { name: '保存点收', exact: true }).click());
+    expect(store.run).toHaveBeenLastCalledWith(
+      { type: 'fulfillment.materials.confirm', payload: { id: deliveryId, kind: 'issue', acceptedQuantity: 10, rejectedQuantity: 0, expectedReceivingRevision: 0, evidence: 'Zero boundary count' } },
+      { expectedRevision: 0 },
+    );
+    expect(getByRole(document.body, 'dialog', { name: '物料点收' })).toBeTruthy();
+
+    // Retry keeps opened revision 0
+    store.run.mockResolvedValueOnce({ result: {} });
+    await act(async () => getByRole(dialog, 'button', { name: '保存点收', exact: true }).click());
+    expect(store.run).toHaveBeenLastCalledWith(
+      { type: 'fulfillment.materials.confirm', payload: { id: deliveryId, kind: 'issue', acceptedQuantity: 10, rejectedQuantity: 0, expectedReceivingRevision: 0, evidence: 'Zero boundary count' } },
+      { expectedRevision: 0 },
+    );
+
+    // 2. consumedRevisionRef on a fresh workspace where revision stays at 0 after success without receipt revision
+    store.workspace = { id: 'ws-m-consumed', revision: 0 } as any;
+    render();
+    await act(async () => getByRole(host, 'button', { name: '登记点收', exact: true }).click());
+    const dConsumed1 = getByRole(document.body, 'dialog', { name: '物料点收' });
+    await fill(getByRole(dConsumed1, 'spinbutton', { name: '接收数量' }) as HTMLInputElement, '1');
+    await fill(getByRole(dConsumed1, 'textbox', { name: '工厂点收依据' }) as HTMLTextAreaElement, 'First count no receipt');
+    store.run.mockResolvedValueOnce({ result: {} });
+    await act(async () => getByRole(dConsumed1, 'button', { name: '保存点收', exact: true }).click());
+    expect(store.run).toHaveBeenLastCalledWith(
+      { type: 'fulfillment.materials.confirm', payload: { id: deliveryId, kind: 'issue', acceptedQuantity: 1, rejectedQuantity: 0, expectedReceivingRevision: 0, evidence: 'First count no receipt' } },
+      { expectedRevision: 0 },
+    );
+
+    // Same revision=0 remains consumed -> single-arg call
+    store.workspace = { id: 'ws-m-consumed', revision: 0 } as any;
+    render();
+    await act(async () => getByRole(host, 'button', { name: '登记点收', exact: true }).click());
+    const d2 = getByRole(document.body, 'dialog', { name: '物料点收' });
+    await fill(getByRole(d2, 'spinbutton', { name: '接收数量' }) as HTMLInputElement, '2');
+    await fill(getByRole(d2, 'textbox', { name: '工厂点收依据' }) as HTMLTextAreaElement, 'Stale rev check');
+    store.run.mockResolvedValueOnce({ result: {} });
+    await act(async () => getByRole(d2, 'button', { name: '保存点收', exact: true }).click());
+    expect(store.run).toHaveBeenLastCalledWith(
+      { type: 'fulfillment.materials.confirm', payload: { id: deliveryId, kind: 'issue', acceptedQuantity: 2, rejectedQuantity: 0, expectedReceivingRevision: 0, evidence: 'Stale rev check' } },
+    );
+
+    // Strictly higher revision=2 clears consumed -> sends { expectedRevision: 2 }
+    store.workspace = { id: 'ws-m-consumed', revision: 2 } as any;
+    render();
+    await act(async () => getByRole(host, 'button', { name: '登记点收', exact: true }).click());
+    const d3 = getByRole(document.body, 'dialog', { name: '物料点收' });
+    await fill(getByRole(d3, 'spinbutton', { name: '接收数量' }) as HTMLInputElement, '3');
+    await fill(getByRole(d3, 'textbox', { name: '工厂点收依据' }) as HTMLTextAreaElement, 'Advanced rev check');
+    store.run.mockResolvedValueOnce({ result: {}, revision: 3 });
+    await act(async () => getByRole(d3, 'button', { name: '保存点收', exact: true }).click());
+    expect(store.run).toHaveBeenLastCalledWith(
+      { type: 'fulfillment.materials.confirm', payload: { id: deliveryId, kind: 'issue', acceptedQuantity: 3, rejectedQuantity: 0, expectedReceivingRevision: 0, evidence: 'Advanced rev check' } },
+      { expectedRevision: 2 },
+    );
+
+    // 3. Scope switch closes open dialog and resets revision state
+    await act(async () => getByRole(host, 'button', { name: '登记点收', exact: true }).click());
+    expect(getByRole(document.body, 'dialog', { name: '物料点收' })).toBeTruthy();
+    store.workspace = { id: 'ws-m2', revision: 1 } as any;
+    auth.sessionKey = 'session-2';
+    render();
+    expect(queryByRole(document.body, 'dialog', { name: '物料点收' })).toBeNull();
+  } finally {
+    store.workspace = prevWorkspace;
+    auth.sessionKey = prevSession;
+  }
+});
+
+it('W146: locks opened expectedRevision on full confirmation path (partial=false)', async () => {
+  const prevWorkspace = store.workspace;
+  try {
+    f.run({ type: 'fulfillment.inventory.move', payload: { id: f.state.fulfillment.stock[0].id, kind: 'return', issueId: deliveryId, quantity: 5, location: 'A-01', person: 'factory', note: 'Returned' } });
+    store.state = f.state;
+    store.workspace = { id: 'ws-full', revision: 4 } as any;
+    render();
+    await act(async () => getByRole(host, 'button', { name: '确认接收', exact: true }).click());
+    const dialog = getByRole(document.body, 'dialog', { name: '确认物料接收' });
+    await fill(getByRole(dialog, 'textbox', { name: '工厂点收依据' }) as HTMLTextAreaElement, 'Full receipt 15m');
+    store.workspace = { id: 'ws-full', revision: 9 } as any;
+    render();
+    store.run.mockResolvedValueOnce({ result: {} });
+    await act(async () => getByRole(dialog, 'button', { name: '确认接收', exact: true }).click());
+    expect(store.run).toHaveBeenLastCalledWith(
+      { type: 'fulfillment.materials.confirm', payload: { id: deliveryId, kind: 'issue', evidence: 'Full receipt 15m' } },
+      { expectedRevision: 4 },
+    );
+  } finally {
+    store.workspace = prevWorkspace;
+  }
+});
