@@ -230,12 +230,21 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
   const [busy, setBusy] = React.useState(false), [downloading, setDownloading] = React.useState(false), [error, setError] = React.useState(''), [doneCount, setDoneCount] = React.useState<number | null>(null);
   const input = React.useRef<HTMLInputElement>(null);
   const submitRef = React.useRef(false);
+  const lastErrorRef = React.useRef('');
   const opEpochRef = React.useRef(0);
   const chooseEpochRef = React.useRef(0);
   const downloadEpochRef = React.useRef(0);
   const mountedRef = React.useRef(true);
   const workspaceId = workspace.workspace?.id;
   const workspaceIdRef = React.useRef(workspaceId);
+  const clearDrawerError = React.useCallback((dismissWorkspace = true) => {
+    const previousError = lastErrorRef.current;
+    lastErrorRef.current = '';
+    setError('');
+    if (dismissWorkspace && previousError) {
+      workspace.dismissError?.(previousError);
+    }
+  }, [workspace.dismissError]);
   React.useEffect(() => {
     if (workspaceIdRef.current === workspaceId) return;
     workspaceIdRef.current = workspaceId;
@@ -243,6 +252,7 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
     chooseEpochRef.current++;
     downloadEpochRef.current++;
     submitRef.current = false;
+    lastErrorRef.current = '';
     setOpen(false);
     setParsed(null);
     setError('');
@@ -261,13 +271,13 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
     };
   }, []);
   const label = MIST_IMPORT_KIND_LABEL[kind], fields = MIST_IMPORT_FIELDS[kind];
-  const close = () => { if (busy || submitRef.current) return; chooseEpochRef.current++; setOpen(false); setParsed(null); setError(''); setDoneCount(null); };
+  const close = () => { if (busy || submitRef.current) return; chooseEpochRef.current++; setOpen(false); setParsed(null); clearDrawerError(); setDoneCount(null); };
   const handleDownloadTemplate = async () => {
     if (downloading) return;
     const boundWorkspace = workspaceIdRef.current;
     const token = ++downloadEpochRef.current;
     setDownloading(true);
-    setError('');
+    clearDrawerError();
     try {
       await downloadBaseDataTemplate(kind);
     } catch (problem) {
@@ -284,7 +294,7 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
     if (!file) return;
     const boundWorkspace = workspaceIdRef.current;
     const token = ++chooseEpochRef.current;
-    setError(''); setDoneCount(null);
+    clearDrawerError(); setDoneCount(null);
     try {
       const next = await readImportFile(kind, file);
       if (!mountedRef.current || chooseEpochRef.current !== token || workspaceIdRef.current !== boundWorkspace) return;
@@ -312,14 +322,24 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
     if (submitRef.current || blocked || !parsed) return;
     const token = ++opEpochRef.current;
     submitRef.current = true;
-    setBusy(true); setError('');
+    setBusy(true); clearDrawerError();
     try {
       const receipt = await workspace.run(kind === 'openingReceivable' ? { type: 'opening.receivable.import', payload: { rows: parsed.rows } } : kind === 'openingPayable' ? { type: 'opening.payable.import', payload: { rows: parsed.rows } } : { type: 'market.import', payload: { kind, rows: parsed.rows } });
       if (opEpochRef.current !== token) return;
       const count = (receipt as { result?: { imported?: number } })?.result?.imported ?? parsed.rows.length;
       setDoneCount(count); setParsed(null);
     } catch (problem) {
-      if (opEpochRef.current === token) setError(problem instanceof Error ? problem.message : '导入未完成');
+      if (opEpochRef.current === token) {
+        const message = problem instanceof Error ? problem.message : '导入未完成';
+        setError(message);
+        const isPending = Boolean((problem as { mistPendingCommand?: unknown })?.mistPendingCommand);
+        const status = (problem as { status?: unknown })?.status;
+        const isServerOrNetworkError = typeof status === 'number' && (status === 0 || status >= 500 || status === 408 || status === 429);
+        if (!isPending && !isServerOrNetworkError) {
+          lastErrorRef.current = message;
+          workspace.dismissError?.(message);
+        }
+      }
     } finally {
       if (opEpochRef.current === token) { submitRef.current = false; setBusy(false); }
     }
@@ -331,11 +351,11 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
   const preview = parsed?.rows.slice(0, 5) || [], shown = fields.filter(f => preview.some(r => r[f.key])).slice(0, 6);
   return <>
     <Button icon={Upload} disabled={disabled} onClick={() => setOpen(true)}>{uiText(buttonLabel)}</Button>
-    <Drawer open={open} onClose={close} title={ui`批量导入${uiText(label)}`} sub={uiText(kind === 'openingReceivable' ? '登记系统启用前已开票、仍未收回的客户欠款；整批校验，全部通过才导入' : kind === 'openingPayable' ? '登记系统启用前已收票、仍未付清的供应商票据；整批校验，全部通过才导入' : '上线时一次录入现有资料；整批校验，全部通过才导入')}
+    <Drawer open={open} size="xl" onClose={close} title={ui`批量导入${uiText(label)}`} sub={uiText(kind === 'openingReceivable' ? '登记系统启用前已开票、仍未收回的客户欠款；整批校验，全部通过才导入' : kind === 'openingPayable' ? '登记系统启用前已收票、仍未付清的供应商票据；整批校验，全部通过才导入' : '上线时一次录入现有资料；整批校验，全部通过才导入')}
       footer={<><Button onClick={close} disabled={busy}>{uiText("关闭")}</Button><Button variant="primary" disabled={!!blocked} title={blocked || undefined} onClick={() => void submit()}>{parsed?.rows.length ? ui`导入 ${parsed.rows.length} 行` : uiText('导入')}</Button></>}>
       <ol className="mist-import-steps" style={{ display: 'grid', gap: 12, margin: 0, paddingLeft: 18 }}>
         <li>{uiText("下载模板，按“填写说明”逐行填写（带 * 的列必填）。也可直接用已有表格，只要表头与模板列名一致。")}<div style={{ marginTop: 6 }}><Button icon={FileSpreadsheet} disabled={downloading} onClick={() => void handleDownloadTemplate()}>{ui`下载${uiText(label)}模板`}</Button></div></li>
-        <li>{uiText("选择填好的 Excel（.xlsx / .xls）或 CSV 文件。")}<div style={{ marginTop: 6 }}><Button icon={Upload} disabled={busy} onClick={() => input.current?.click()}>{uiText("选择文件")}</Button>{parsed && <span style={{ marginLeft: 8 }}>{parsed.file} · {ui`共 ${parsed.rows.length} 行`}</span>}</div>
+        <li>{uiText("选择填好的 Excel（.xlsx / .xls）或 CSV 文件。")}<div style={{ marginTop: 6 }}><Button icon={Upload} disabled={busy} onClick={() => input.current?.click()}>{uiText("选择文件")}</Button>{parsed && <span style={{ marginLeft: 8 }}>{parsed.file} · <span style={{ whiteSpace: 'nowrap' }}>{ui`共 ${parsed.rows.length} 行`}</span></span>}</div>
           {parsed && parsed.sheetNames && parsed.sheetNames.length >= 2 && (
             <div className="mist-row" style={{ gap: 8, marginTop: 8, alignItems: 'center' }} data-base-import-sheet-picker>
               <span className="mist-cell-sub">{uiText('工作表')}</span>
@@ -348,7 +368,7 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
                   onChange={e => {
                     const nextSheet = e.target.value;
                     chooseEpochRef.current++;
-                    setError('');
+                    clearDrawerError();
                     setDoneCount(null);
                     try {
                       const matrix = parsed.selectSheet ? parsed.selectSheet(nextSheet) : parsed.sheets?.[nextSheet];
@@ -387,10 +407,10 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
         </Banner>
       )}
       {parsed && blocked && !busy && (parsed.missing.length > 0 || !parsed.rows.length || parsed.rows.length > MIST_IMPORT_MAX_ROWS || !parsed.invalidDates.length) && <Banner tone="warn" title={blocked} />}
-      {preview.length > 0 && shown.length > 0 && <div style={{ marginTop: 12, overflowX: 'auto' }}><table className="mist-mini-table" aria-label={uiText("导入预览")} style={{ width: '100%', borderCollapse: 'collapse' }}>
-        <thead><tr><th>{uiText("行")}</th>{shown.map(f => <th key={f.key} style={{ textAlign: 'left' }}>{uiText(f.label)}</th>)}</tr></thead>
-        <tbody>{preview.map(r => <tr key={r.__row}><td>{r.__row}</td>{shown.map(f => <td key={f.key}>{r[f.key]}</td>)}</tr>)}</tbody>
-      </table>{parsed!.rows.length > preview.length && <small>{ui`仅显示前 ${preview.length} 行`}</small>}</div>}
+      {preview.length > 0 && shown.length > 0 && <div style={{ marginTop: 12 }}><div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}><table className="mist-mini-table" aria-label={uiText("导入预览")} style={{ width: '100%', minWidth: 'max-content', borderCollapse: 'collapse' }}>
+        <thead><tr><th style={{ textAlign: 'left', whiteSpace: 'nowrap', padding: '6px 10px' }}>{uiText("行")}</th>{shown.map(f => <th key={f.key} style={{ textAlign: 'left', whiteSpace: 'nowrap', padding: '6px 10px' }}>{uiText(f.label)}</th>)}</tr></thead>
+        <tbody>{preview.map(r => <tr key={r.__row}><td style={{ whiteSpace: 'nowrap', padding: '6px 10px' }}>{r.__row}</td>{shown.map(f => <td key={f.key} style={{ whiteSpace: 'nowrap', padding: '6px 10px' }}>{r[f.key]}</td>)}</tr>)}</tbody>
+      </table></div>{parsed!.rows.length > preview.length && <small style={{ display: 'block', marginTop: 6 }}>{ui`仅显示前 ${preview.length} 行`}</small>}</div>}
       {error && <Banner tone="bad" title={uiText("导入未执行")}><span style={{ whiteSpace: 'pre-wrap' }}>{formatBaseDataImportError(error)}</span></Banner>}
       {doneCount !== null && <Banner tone="ok" title={ui`已导入 ${doneCount} 条${uiText(label)}`} />}
     </Drawer>
