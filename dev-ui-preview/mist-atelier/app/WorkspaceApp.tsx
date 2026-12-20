@@ -735,6 +735,12 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   },[session.status,canAI,workspace.loading,platformOnly,platformCompany,warmAiHotPages]);
   React.useEffect(()=>{aiMounted.current=true;return()=>{aiMounted.current=false;aiController.current?.abort();continuationControllerRef.current?.abort();continuationControllerRef.current=null;pendingAssistantPromptRef.current=null;aiRun.current=null;};},[]);
   React.useEffect(()=>{aiController.current?.abort();aiController.current=null;continuationControllerRef.current?.abort();continuationControllerRef.current=null;pendingAssistantPromptRef.current=null;aiRun.current=null;aiHistory.current=[];lastUserIntentRef.current='';setAiBusy(false);setAiUseRouteSource(false);},[aiScope]);
+  React.useEffect(()=>{
+    if(!aiGuide.activeGuide&&continuationControllerRef.current){
+      continuationControllerRef.current.abort();
+      continuationControllerRef.current=null;
+    }
+  },[aiGuide.activeGuide]);
   React.useEffect(()=>setAiUseRouteSource(false),[route.view,route.id]);
   const canManageCompany = workspace.workspace?.access?.canManageCompany ?? workspace.workspace?.access?.role === 'owner';
   const canTeamDashboard = !platformOnly && !platformCompany && session.canAccessView(View.Dashboard) && (canManageCompany || session.hasPermission('relations:admin'));
@@ -1078,7 +1084,11 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       if(available()&&aiRun.current===token){
         const aborted=error instanceof Error&&error.name==='AbortError';
         if(streamed&&streamedText.trim()&&!invalidDonePayload){
-          const statusNote=aborted?uiText('已停止生成'):`${uiText('连接中断')}：${formatAssistantErrorMessage(error,'回复未完成')}`;
+          const formattedError=formatAssistantErrorMessage(error,'回复未完成');
+          const disconnectPrefix=uiText('连接中断');
+          const statusNote=aborted
+            ?uiText('已停止生成')
+            :(formattedError.startsWith(disconnectPrefix)?formattedError:`${disconnectPrefix}：${formattedError}`);
           const partialMsg=renderReply(streamedText,false,undefined,undefined,{copyable:true,statusNote,retry:true});
           setMsgs(items=>items.length?[...items.slice(0,-1),partialMsg]:[...items,partialMsg]);
         }else if(aborted){
@@ -1093,7 +1103,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     finally{if(available()&&aiRun.current===token){aiRun.current=null;aiController.current=null;setAiBusy(false);}}
   };
   const stopAI=()=>{aiController.current?.abort();};
-  const clearAI=()=>{if(aiBusy)return;aiHistory.current=[];setMsgs([]);};
+  const clearAI=()=>{if(aiBusy)return;continuationControllerRef.current?.abort();continuationControllerRef.current=null;aiHistory.current=[];setMsgs([]);};
   const copyAiReply=(text:string)=>{
     if(!navigator.clipboard?.writeText){toast(uiText('复制失败，请手动选择文字'),'bad');return;}
     void navigator.clipboard.writeText(text).then(()=>toast(uiText('已复制')),()=>toast(uiText('复制失败，请手动选择文字'),'bad'));
@@ -1117,6 +1127,8 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   const conversation=useAssistantConversation(aiScope, aiStorageScope);
   // 抽屉是小竹的快捷形态；进入完整版时把这段对话或刚拖入的附件/草稿接到小竹页并切到独立新会话，避免被上次历史任务覆盖或切进幽灵草稿槽。
   const expandAI=(carryPending = false)=>{
+    continuationControllerRef.current?.abort();
+    continuationControllerRef.current=null;
     const history=aiHistory.current;
     if(history.length)conversation.setMessages(old=>[...old,...history]);
     aiHistory.current=[];
@@ -1228,6 +1240,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
           controller.signal.removeEventListener('abort', onOuterAbort);
         }
         if (!aiMounted.current || aiCurrent.current !== scopeAtStart || controller.signal.aborted) return null;
+        if (timedOut) throw new Error('continuation timeout');
         if (response.status === 429 && attempt === 0) {
           const canRetry = await waitRetryDelay(CONTINUATION_RETRY_DELAY_MS);
           if (!canRetry || !aiMounted.current || aiCurrent.current !== scopeAtStart) return null;

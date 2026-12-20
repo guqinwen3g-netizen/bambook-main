@@ -180,6 +180,14 @@ describe('isValidAssistantResult', () => {
         expect(allowed, `Missing prefix "${prefix}" for view "${view}"`).toContain(prefix);
       }
     }
+    // 反向断言：确保 VIEW_ALLOWED_PREFIXES 与后端双向完全一致，无多余/过期 view 或 prefix
+    for (const [view, allowed] of Object.entries(VIEW_ALLOWED_PREFIXES)) {
+      const backendPrefixes = discovered.get(view);
+      expect(backendPrefixes, `Extra view "${view}" in VIEW_ALLOWED_PREFIXES not emitted by backend`).toBeDefined();
+      for (const prefix of allowed) {
+        expect(backendPrefixes!.has(prefix), `Extra prefix "${prefix}" for view "${view}" not emitted by backend`).toBe(true);
+      }
+    }
   });
 
   it('W151 P0-2: aligns GUIDE_TARGET_KEY_RE with backend PAGE_TARGET_KEY_RE for multi-row field suffixes', () => {

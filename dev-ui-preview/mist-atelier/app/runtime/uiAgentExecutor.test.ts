@@ -1570,7 +1570,10 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
       // 2) navigate 遇 useUnsavedGuard 未保存确认弹窗 -> 立即转为 waiting_confirm，不在旧页盲续跑
       const guardDialog = document.createElement('div');
       guardDialog.setAttribute('role', 'dialog');
-      guardDialog.textContent = '离开此页面？当前未保存的填写内容将会丢失';
+      guardDialog.setAttribute('aria-modal', 'true');
+      const guardTitle = document.createElement('h2');
+      guardTitle.textContent = '离开此页面？';
+      guardDialog.append(guardTitle);
       setBox(guardDialog, 320, 160, 100, 100);
       const navExec = new UiAgentExecutor({
         stepDelayMs: 0,
@@ -1734,6 +1737,254 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
       });
       expect(freeExec.getState().status).toBe('completed');
       expect(freeInput.value).toBe('允许自由值');
+
+      // 8) Red-team BLOCKER 1: 模态 Dialog 内自定义下拉无匹配 data-mist-owner 时严禁派发 Escape，改为点击按钮收起；有匹配 owner 时向 portal 弹层派发 Escape
+      const modalNoOwner = document.createElement('div');
+      modalNoOwner.id = 'dlg-no-owner';
+      modalNoOwner.setAttribute('role', 'dialog');
+      modalNoOwner.setAttribute('aria-modal', 'true');
+      let modalEscaped = false;
+      modalNoOwner.addEventListener('keydown', (e: KeyboardEvent) => {
+        if (e.key === 'Escape') modalEscaped = true;
+      });
+      const innerCombo = document.createElement('button');
+      innerCombo.type = 'button';
+      innerCombo.setAttribute('role', 'combobox');
+      innerCombo.setAttribute('aria-expanded', 'false');
+      innerCombo.setAttribute('aria-controls', 'inner-lb-unowned');
+      innerCombo.dataset.aiGuide = 'w151.modal-combo-unowned';
+      innerCombo.textContent = '请选择';
+      setBox(innerCombo, 160, 32, 40, 40);
+      const unownedLb = document.createElement('div');
+      unownedLb.id = 'inner-lb-unowned';
+      unownedLb.setAttribute('role', 'listbox');
+      const unownedOpt = document.createElement('div');
+      unownedOpt.setAttribute('role', 'option');
+      unownedOpt.textContent = '唯一候选';
+      setBox(unownedOpt, 160, 28, 40, 80);
+      unownedLb.append(unownedOpt);
+      setBox(unownedLb, 160, 40, 40, 80);
+      let toggleClicks = 0;
+      innerCombo.addEventListener('click', () => {
+        toggleClicks += 1;
+        const expanded = innerCombo.getAttribute('aria-expanded') === 'true';
+        innerCombo.setAttribute('aria-expanded', expanded ? 'false' : 'true');
+        if (!expanded) document.body.append(unownedLb);
+        else unownedLb.remove();
+      });
+      modalNoOwner.append(innerCombo);
+      setBox(modalNoOwner, 320, 200, 20, 20);
+      root.append(modalNoOwner);
+      const unownedExec = new UiAgentExecutor({ stepDelayMs: 0, waitTimeoutMs: 160, getRoot: () => root });
+      await act(async () => {
+        unownedExec.start([{ target: 'w151.modal-combo-unowned', title: '选选项', tip: '未匹配', action: 'select', value: '不存在' }]);
+        await new Promise(resolve => setTimeout(resolve, 60));
+      });
+      expect(unownedExec.getState().status).toBe('waiting_confirm');
+      expect(modalEscaped).toBe(false);
+      expect(toggleClicks).toBe(2);
+      expect(innerCombo.getAttribute('aria-expanded')).toBe('false');
+      unownedExec.stop();
+      modalNoOwner.remove();
+      unownedLb.remove();
+
+      const modalOwned = document.createElement('div');
+      modalOwned.id = 'dlg-owned';
+      modalOwned.setAttribute('role', 'dialog');
+      modalOwned.setAttribute('aria-modal', 'true');
+      const ownedCombo = document.createElement('button');
+      ownedCombo.type = 'button';
+      ownedCombo.setAttribute('role', 'combobox');
+      ownedCombo.setAttribute('aria-expanded', 'false');
+      ownedCombo.setAttribute('aria-controls', 'inner-lb-owned');
+      ownedCombo.dataset.aiGuide = 'w151.modal-combo-owned';
+      ownedCombo.textContent = '请选择';
+      setBox(ownedCombo, 160, 32, 40, 40);
+      const ownedLb = document.createElement('div');
+      ownedLb.id = 'inner-lb-owned';
+      ownedLb.setAttribute('role', 'listbox');
+      ownedLb.dataset.mistOwner = 'dlg-owned';
+      const ownedOpt = document.createElement('div');
+      ownedOpt.setAttribute('role', 'option');
+      ownedOpt.textContent = '甲选项';
+      setBox(ownedOpt, 160, 28, 40, 80);
+      ownedLb.append(ownedOpt);
+      setBox(ownedLb, 160, 40, 40, 80);
+      let ownedPopupEscaped = false;
+      ownedLb.addEventListener('keydown', (e: KeyboardEvent) => {
+        if (e.key === 'Escape') {
+          ownedPopupEscaped = true;
+          ownedCombo.setAttribute('aria-expanded', 'false');
+          ownedLb.remove();
+        }
+      });
+      ownedCombo.addEventListener('click', () => {
+        ownedCombo.setAttribute('aria-expanded', 'true');
+        document.body.append(ownedLb);
+      });
+      modalOwned.append(ownedCombo);
+      setBox(modalOwned, 320, 200, 20, 20);
+      root.append(modalOwned);
+      const ownedExec = new UiAgentExecutor({ stepDelayMs: 0, waitTimeoutMs: 160, getRoot: () => root });
+      await act(async () => {
+        ownedExec.start([{ target: 'w151.modal-combo-owned', title: '选选项', tip: '未匹配', action: 'select', value: '不存在' }]);
+        await new Promise(resolve => setTimeout(resolve, 60));
+      });
+      expect(ownedExec.getState().status).toBe('waiting_confirm');
+      expect(ownedPopupEscaped).toBe(true);
+      ownedExec.stop();
+      modalOwned.remove();
+      ownedLb.remove();
+
+      // 9) Red-team BLOCKER 2: 搜索型 action=select 允许输入触发候选；显式 data-strict 不被截断的 data-ai-guide-options 抢跑拦截
+      const searchCombo = document.createElement('input');
+      searchCombo.setAttribute('role', 'combobox');
+      searchCombo.setAttribute('aria-controls', 'w151-search-lb');
+      searchCombo.name = 'searchCustomer';
+      setBox(searchCombo, 180, 32, 20, 220);
+      const searchLb = document.createElement('div');
+      searchLb.id = 'w151-search-lb';
+      searchLb.setAttribute('role', 'listbox');
+      let searchChosen = '';
+      searchCombo.addEventListener('input', () => {
+        if (searchCombo.value.includes('极光') && !searchLb.isConnected) {
+          const opt = document.createElement('div');
+          opt.setAttribute('role', 'option');
+          opt.textContent = '极光纺织有限公司';
+          setBox(opt, 180, 28, 20, 260);
+          opt.addEventListener('click', () => {
+            searchChosen = '极光纺织有限公司';
+            searchCombo.value = searchChosen;
+            searchLb.remove();
+          });
+          searchLb.append(opt);
+          setBox(searchLb, 180, 40, 20, 260);
+          document.body.append(searchLb);
+        }
+      });
+      root.append(searchCombo);
+      const searchExec = new UiAgentExecutor({ stepDelayMs: 0, waitTimeoutMs: 200, getRoot: () => root });
+      await act(async () => {
+        searchExec.start([{ target: 'field:searchCustomer', title: '搜客户', tip: '输入后点选', action: 'select', value: '极光纺织' }]);
+        await new Promise(resolve => setTimeout(resolve, 80));
+      });
+      expect(searchExec.getState().status).toBe('completed');
+      expect(searchChosen).toBe('极光纺织有限公司');
+      searchCombo.remove();
+      searchLb.remove();
+
+      const truncStrict = document.createElement('input');
+      truncStrict.setAttribute('role', 'combobox');
+      truncStrict.setAttribute('data-strict', 'true');
+      truncStrict.setAttribute('aria-controls', 'w151-trunc-lb');
+      truncStrict.dataset.aiGuideOptions = JSON.stringify(['项1', '项2']);
+      truncStrict.name = 'truncStrictField';
+      setBox(truncStrict, 180, 32, 20, 260);
+      const truncLb = document.createElement('div');
+      truncLb.id = 'w151-trunc-lb';
+      truncLb.setAttribute('role', 'listbox');
+      let truncChosen = '';
+      truncStrict.addEventListener('focus', () => {
+        setTimeout(() => {
+          const opt = document.createElement('div');
+          opt.setAttribute('role', 'option');
+          opt.textContent = '第15项真实选项';
+          setBox(opt, 180, 28, 20, 300);
+          opt.addEventListener('click', () => {
+            truncChosen = '第15项真实选项';
+            truncLb.remove();
+          });
+          truncLb.append(opt);
+          setBox(truncLb, 180, 40, 20, 300);
+          document.body.append(truncLb);
+        }, 15);
+      });
+      root.append(truncStrict);
+      const truncExec = new UiAgentExecutor({ stepDelayMs: 0, waitTimeoutMs: 200, getRoot: () => root });
+      await act(async () => {
+        truncExec.start([{ target: 'field:truncStrictField', title: '选第15项', tip: '优先真实DOM', action: 'select', value: '第15项真实选项' }]);
+        await new Promise(resolve => setTimeout(resolve, 140));
+      });
+      expect(truncExec.getState().status).toBe('completed');
+      expect(truncChosen).toBe('第15项真实选项');
+      truncStrict.remove();
+      truncLb.remove();
+
+      // 10) Red-team BLOCKER 3 + SHOULD_FIX 2/3: prefetchedNext 失效时回退 waitForElement；普通弹窗正文含「未保存」不误判；home->cockpit 别名不误判
+      const bodyMentionDialog = document.createElement('div');
+      bodyMentionDialog.setAttribute('role', 'dialog');
+      bodyMentionDialog.setAttribute('aria-modal', 'true');
+      const okTitle = document.createElement('h2');
+      okTitle.textContent = '订单详情';
+      const bodyP = document.createElement('p');
+      bodyP.textContent = '这里有备注说明未保存草稿如何处理';
+      bodyMentionDialog.append(okTitle, bodyP);
+      setBox(bodyMentionDialog, 320, 160, 100, 100);
+      document.body.append(bodyMentionDialog);
+      const aliasPrevUrl = window.location.pathname + window.location.search;
+      window.history.replaceState(null, '', '/?view=cockpit');
+      try {
+        const aliasExec = new UiAgentExecutor({
+          stepDelayMs: 0,
+          waitTimeoutMs: 120,
+          getRoot: () => root,
+          onNavigate: () => {},
+        });
+        await act(async () => {
+          aliasExec.start([
+            { target: 'nav.home', title: '回首页', tip: '别名等价', action: 'navigate', value: 'home' },
+            { target: 'field:plainNote', title: '填备注', tip: '应正常继续', action: 'fill', value: 'ALIAS_OK' },
+          ]);
+          await new Promise(resolve => setTimeout(resolve, 60));
+        });
+        expect(aliasExec.getState().status).toBe('completed');
+        expect(input.value).toBe('ALIAS_OK');
+      } finally {
+        bodyMentionDialog.remove();
+        window.history.replaceState(null, '', aliasPrevUrl);
+      }
+
+      // prefetchedNext 元素在预取返回后、下一步消费前的 delay 期间变为 detached -> 确定性回退 waitForElement
+      let staleWaitCalls = 0;
+      const origWait2 = (UiAgentExecutor.prototype as unknown as { waitForElement: (...args: unknown[]) => Promise<HTMLElement | null> }).waitForElement;
+      const spyWait2 = vi.spyOn(UiAgentExecutor.prototype as unknown as { waitForElement: (...args: unknown[]) => Promise<HTMLElement | null> }, 'waitForElement').mockImplementation(function (this: UiAgentExecutor, ...args: unknown[]) {
+        if (args[0] === 'field:plainNote') {
+          staleWaitCalls += 1;
+          const resultPromise = origWait2.apply(this, args);
+          if (staleWaitCalls === 1) {
+            return resultPromise.then(el => {
+              // 模拟预取完成后立即发生路由重渲染：旧节点被卸载、挂载新节点
+              el?.remove();
+              const fresh = document.createElement('input');
+              fresh.name = 'plainNote';
+              setBox(fresh, 160, 32, 20, 20);
+              root.append(fresh);
+              return el;
+            });
+          }
+          return resultPromise;
+        }
+        return origWait2.apply(this, args);
+      });
+      try {
+        const staleExec = new UiAgentExecutor({
+          stepDelayMs: 0,
+          waitTimeoutMs: 160,
+          getRoot: () => root,
+          onNavigate: () => {},
+        });
+        await act(async () => {
+          staleExec.start([
+            { target: 'nav.orders', title: '订单', tip: '切页', action: 'navigate', value: 'orders' },
+            { target: 'field:plainNote', title: '填新节点', tip: '回退重找', action: 'fill', value: 'FRESH_NODE' },
+          ]);
+          await new Promise(resolve => setTimeout(resolve, 120));
+        });
+        expect(staleWaitCalls).toBe(2);
+        expect(root.querySelector<HTMLInputElement>('input[name="plainNote"]')?.value).toBe('FRESH_NODE');
+      } finally {
+        spyWait2.mockRestore();
+      }
     } finally {
       root.remove();
     }

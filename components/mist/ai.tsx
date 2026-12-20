@@ -540,6 +540,7 @@ export function AssistantDrawer({
     if (!expanded) {
       dragCleanupRef.current?.(true);
       stopVoiceSession(true);
+      showVoiceNotice('');
       if (wasExpandedRef.current) {
         const previous = restoreFocusRef.current;
         restoreFocusRef.current = null;
@@ -561,7 +562,7 @@ export function AssistantDrawer({
     }
     wasExpandedRef.current = true;
     inputRef.current?.focus?.({ preventScroll: true });
-  }, [open, isMinimized, stopVoiceSession]);
+  }, [open, isMinimized, stopVoiceSession, showVoiceNotice]);
 
   React.useEffect(() => {
     if (busy) stopVoiceSession(true);
@@ -957,7 +958,7 @@ export function AssistantDrawer({
           </div>
           <div className="mist-ai-float-tools">
             {onClear && !busy && messages.some(m => m.role === 'user') && (
-              <IconButton icon={Trash2} label={uiText('清空对话')} size="sm" onClick={onClear} />
+              <IconButton icon={Trash2} label={uiText('清空对话')} size="sm" onClick={() => { showVoiceNotice(''); onClear(); }} />
             )}
             {onOpenManual && (
               <IconButton icon={BookOpen} label={uiText('使用手册')} size="sm" onClick={onOpenManual} />

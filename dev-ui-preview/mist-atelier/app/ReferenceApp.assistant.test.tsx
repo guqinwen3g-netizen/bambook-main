@@ -597,6 +597,17 @@ it('W50 voice input: renders wave indicator, streams interimResults, auto-sends 
         field.dispatchEvent(new Event('input', { bubbles: true }));
       });
       expect(drawer.querySelector('[role="alert"]')).toBeNull();
+
+      // 再次触发权限被拒 -> 点击收起为胶囊（最小化）时自动清除持久 alert
+      await click(getByRole(drawer, 'button', { name: uiText('语音输入') }));
+      await act(async () => {
+        instances[4].onerror?.({ error: 'service-not-allowed' });
+      });
+      expect(drawer.querySelector('[role="alert"]')?.textContent).toContain('请允许麦克风权限后重试');
+      await click(getByRole(drawer, 'button', { name: uiText('收起为胶囊') }));
+      await click(getByRole(document.body, 'button', { name: uiText('展开小竹') }));
+      const reopenedDrawer = document.body.querySelector<HTMLElement>('.mist-ai-float')!;
+      expect(reopenedDrawer.querySelector('[role="alert"]')).toBeNull();
     } finally {
       vi.useRealTimers();
     }
@@ -1004,6 +1015,7 @@ it('W151 P1-8: aborts stalled drawer SSE streams after SSE_IDLE_TIMEOUT_MS and r
     });
     expect(drawer.textContent).toContain('半截流式内容');
     expect(drawer.textContent).toContain('连接中断');
+    expect(drawer.textContent).not.toContain('连接中断：连接中断');
     expect(queryByRole(drawer, 'button', { name: uiText('停止生成') })).toBeNull();
     expect(queryByRole(drawer, 'button', { name: uiText('重试此问题') })).not.toBeNull();
 
