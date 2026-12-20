@@ -283,5 +283,13 @@
   "nextLesson": {
     "id": "tutorial-finance-fx-period-close",
     "title": "【财务】月末汇率维护、银行结汇与顺序执行月末结账"
+  },
+  "verification": {
+    "playback": {
+      "status": "passed",
+      "checkedAt": "2026-12-20T01:29:31.521Z",
+      "softwareCommit": "4ebc64a0fd1b5d7c1520de68ade37d1f1ce7e65c",
+      "contentSha256": "0b53242092808899c04c463319244c9e1a71c440ec587bf71cc7665e62cb5e01"
+    }
   }
 }
