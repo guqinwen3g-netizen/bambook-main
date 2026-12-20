@@ -168,6 +168,8 @@ export class MistAutomationWorker {
               timeoutTimer = setTimeout(() => {
                 try {
                   abandonWait('timeout');
+                } catch (error) {
+                  console.warn(`[agent-automation] timeout abort failed: ${safeErrorTag(error)}`);
                 } finally {
                   resolve('timeout');
                 }

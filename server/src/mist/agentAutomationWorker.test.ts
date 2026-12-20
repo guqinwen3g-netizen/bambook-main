@@ -48,17 +48,21 @@ describe('MistAutomationWorker timeout handling', () => {
     );
     expect(activeEntry).toBeTruthy();
 
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const origAbort = activeEntry!.controller.abort.bind(activeEntry!.controller);
     const abortSpy = vi.spyOn(activeEntry!.controller, 'abort').mockImplementation(() => {
       origAbort();
       throw new Error('sync timeout abort boom');
     });
 
-    // The throw escapes the setTimeout callback, but finally still resolves timeoutPromise so Promise.race does not hang.
-    expect(() => vi.advanceTimersByTime(50)).toThrow('sync timeout abort boom');
+    // Synchronous throw in setTimeout callback must be caught (no uncaughtException) with sanitized tag, and finally resolves timeoutPromise.
+    expect(() => vi.advanceTimersByTime(50)).not.toThrow();
     await tickPromise;
 
     expect(abortSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(String(warnSpy.mock.calls[0]?.[0] ?? '')).toContain('[agent-automation] timeout abort failed: Error');
+    expect(String(warnSpy.mock.calls[0]?.[0] ?? '')).not.toContain('sync timeout abort boom');
     expect(onError).toHaveBeenCalledWith('AUTOMATION_RUN_TIMEOUT');
     expect(vi.getTimerCount()).toBe(0);
 

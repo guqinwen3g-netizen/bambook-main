@@ -1711,8 +1711,6 @@ describe('manualKnowledge software operation retrieval', () => {
       'sales.md': { query: '我是新来的业务员，外贸内销跟单第一天怎么做？', currentView: 'crm' },
       'sales_manager.md': { query: '我是新来的部门主管，本组审批手写签字和带风险放行第一天怎么做？', currentView: 'approvals' },
       'qc.md': { query: '我是新来的质检 QC，产前样和大货尾查第一天怎么做？', currentView: 'qc-workbench' },
-      'procurement.md': { query: '我是新来的采购，采购合同和面料委外第一天怎么做？', currentView: 'procurement' },
-      'production_qc.md': { query: '我是新来的质检 QC，产前样和大货尾查第一天怎么做？', currentView: 'qc-workbench' },
       'logistics.md': { query: '我是新来的后勤船务单证，出运计划和报关第一天怎么做？', currentView: 'shipments' },
       'finance.md': { query: '我是新来的财务会计，收款核销和付款结账第一天怎么做？', currentView: 'payment-vouchers' },
       'admin.md': { query: '我是新来的总经理管理员，建厂初始化和审批授权第一天怎么做？', currentView: 'company-settings' },

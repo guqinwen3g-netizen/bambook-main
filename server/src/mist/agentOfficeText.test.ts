@@ -327,4 +327,34 @@ it('supports valid XML 1.0 single-quoted attributes and matches the opening quot
   expect(r.kind).toBe('xlsx');
   expect(r.sheets).toEqual(['客户 "A" 表']);
   expect(r.text).toBe('## 工作表：客户 "A" 表\n品名\t含\'单"双引号\n2026-12-01\tok');
+
+  // Red-team adversarial cases: attribute-like text inside quoted values must never hijack subsequent attributes,
+  // and whitespace around '=' (e.g. name = 'v') must parse cleanly.
+  const adversarialFiles = {
+    'xl/workbook.xml':
+      `<workbook><sheets>` +
+      `<sheet name="报告 state='hidden' r:id='rId2'" sheetId="1" r:id="rId1"/>` +
+      `<sheet name = '表 r:id="rId1"' sheetId = '2' r:id = 'rId2'/>` +
+      `</sheets></workbook>`,
+    'xl/_rels/workbook.xml.rels':
+      `<Relationships>` +
+      `<Relationship Id = 'rId1' Target = 'worksheets/sheet1.xml'/>` +
+      `<Relationship Id="rId2" Target="worksheets/sheet2.xml"/>` +
+      `</Relationships>`,
+    'xl/styles.xml':
+      `<styleSheet>` +
+      `<numFmts><numFmt numFmtId = '164' formatCode = 'yyyy-mm-dd'/></numFmts>` +
+      `<cellXfs><xf numFmtId = '164'/></cellXfs>` +
+      `</styleSheet>`,
+    'xl/worksheets/sheet1.xml':
+      `<worksheet><sheetData><row r = '1'><c r = 'A1' t = 'inlineStr'><is><t>来自Sheet1</t></is></c><c r = 'B1' s = '0'><v>46357</v></c></row></sheetData></worksheet>`,
+    'xl/worksheets/sheet2.xml':
+      `<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>来自Sheet2</t></is></c></row></sheetData></worksheet>`,
+  };
+  const adv = await extractFileText({ name: 'adv-attrs.xlsx', mimeType: '' }, await zip(adversarialFiles), 2000);
+  expect(adv.kind).toBe('xlsx');
+  expect(adv.sheets).toEqual([`报告 state='hidden' r:id='rId2'`, `表 r:id="rId1"`]);
+  expect(adv.text).toBe(
+    `## 工作表：报告 state='hidden' r:id='rId2'\n来自Sheet1\t2026-12-01\n\n## 工作表：表 r:id="rId1"\n来自Sheet2`,
+  );
 });

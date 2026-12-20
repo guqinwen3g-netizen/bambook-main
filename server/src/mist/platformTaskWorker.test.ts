@@ -2618,6 +2618,13 @@ it('W169: formatMcpReply ignores truncated hint for non-object and array safeDat
     data: { items: [{ id: '1' }], truncated: true, readHint: '结果未列全，不算回源读取；用bambook_get读取要核对的具体对象。' },
     raw: objTruncated,
   });
+  const nullProtoTruncated = Object.assign(Object.create(null), { items: [{ id: '1' }], truncated: true });
+  const outNullProto = formatMcpReply(step, { result: { structuredContent: nullProtoTruncated } }, true);
+  expect(outNullProto).toEqual({
+    ok: true,
+    data: { items: [{ id: '1' }], truncated: true, readHint: '结果未列全，不算回源读取；用bambook_get读取要核对的具体对象。' },
+    raw: nullProtoTruncated,
+  });
 });
 
 it('W169: createSharedReadSnapshotRepo clears pending after rejection so the next call retries', async () => {
