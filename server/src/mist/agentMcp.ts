@@ -10,7 +10,8 @@ import { BATCHABLE_SAFE_DRAFT_COMMANDS } from './platformTaskPlan';
  *   高风险确认须本人重新输入登录密码（2026-10-30、2026-11-02 用户定案）。
  * - 经 Agent 的写入由仓储在业务事件经办人后标注“经 Agent”，与人工操作同处可查。
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import type { PermissionScope } from '../_shared/rolePermissionMatrix';
 import type { TokenPayload } from '../auth/service';
 import { hasScope } from '../auth/permissionService';
 import type { MistState,MistWorkspaceEnvelope } from '../shared/mistWorkspace';
@@ -287,23 +288,168 @@ function exactArgs(name: string, args: Record<string, unknown>) {
     throw new ToolInputError(`参数名不被接受：${unknown.join('、')}；${name} 只允许：${list}${hintSuffix}`);
   }
 }
+const OBJECT_ENUM_TOOLS = new Set(['bambook_query', 'bambook_get', 'bambook_related']);
+const ACTOR_TOOLS_CACHE_MAX = 256;
+type ToolDef = (typeof TOOLS)[number];
+const ACTOR_TOOLS_CACHE = new Map<string, { mcp: ToolDef[]; task: ToolDef[] }>();
+
+function isUnhydratedServiceCeilingActor(actor: TokenPayload): boolean {
+  // serviceActorFromIdentity emits empty roles/permissions with authorizationLoaded=true and a non-empty permissionCeiling;
+  // hydrateServiceActor currently spreads raw over resolved fields before tools/list runs.
+  return isAgentActor(actor)
+    && Boolean(actor.agentServiceLease || actor.agentTaskLease || actor.agentTaskControlLease)
+    && actor.authorizationLoaded === true
+    && (!actor.roles || actor.roles.length === 0)
+    && (!actor.permissions || actor.permissions.length === 0)
+    && Array.isArray(actor.permissionCeiling)
+    && actor.permissionCeiling.length > 0;
+}
+
+function hasToolScope(actor: TokenPayload, scope: PermissionScope): boolean {
+  if (isUnhydratedServiceCeilingActor(actor)) {
+    return actor.permissionCeiling!.includes('*') || actor.permissionCeiling!.includes(scope);
+  }
+  return hasScope(actor, scope);
+}
+
+function objectTypeAllowed(actor: TokenPayload, t: (typeof AGENT_OBJECT_TYPES)[number]): boolean {
+  if (!hasToolScope(actor, t.scope)) return false;
+  return !t.extraScopes?.length || t.extraScopes.every(scope => hasToolScope(actor, scope));
+}
+
+function withObjectTypeEnum(tool: ToolDef, allowedTypes: readonly string[]): ToolDef {
+  if (!OBJECT_ENUM_TOOLS.has(tool.name)) return tool;
+  const props: Record<string, any> = { ...tool.inputSchema.properties };
+  if (props.type && typeof props.type === 'object') {
+    props.type = { ...props.type, enum: [...allowedTypes] };
+  }
+  if (props.relatedType && typeof props.relatedType === 'object') {
+    props.relatedType = { ...props.relatedType, enum: [...allowedTypes] };
+  }
+  return {
+    ...tool,
+    inputSchema: {
+      ...tool.inputSchema,
+      properties: props,
+    },
+  } as ToolDef;
+}
+
+function bindTaskTool(tool: ToolDef): ToolDef {
+  const properties: Record<string, unknown> = { ...tool.inputSchema.properties };
+  delete properties.workspaceId;
+  delete properties.taskId;
+  return {
+    ...tool,
+    inputSchema: {
+      ...tool.inputSchema,
+      properties,
+      required: (tool.inputSchema.required ?? []).filter(k => !['workspaceId', 'taskId'].includes(k)),
+      additionalProperties: false,
+    },
+  } as ToolDef;
+}
+
+const UNFILTERED_TASK_TOOLS: ToolDef[] = TOOLS.filter(t => t.name !== 'bambook_workspaces').map(bindTaskTool);
+
+/** 基于角色、权限与委托模式的稳定缓存键（不含 userId 明文）。 */
+export function actorToolCacheKey(actor: TokenPayload): string {
+  const mode = isAgentActor(actor) ? (actor.agentMode ?? 'read') : 'human';
+  const lease = hasTaskLease(actor) ? 'task' : 'direct';
+  const roles = [...(actor.roles ?? [])].sort().join(',');
+  const perms = [...(actor.permissions ?? [])].sort().join(',');
+  const ceiling = actor.permissionCeiling ? [...actor.permissionCeiling].sort().join(',') : '*';
+  const loaded = actor.authorizationLoaded === true ? '1' : '0';
+  const preview = canPreview(actor) ? '1' : '0';
+  const execute = canOperate(actor) ? '1' : '0';
+  const hasUid = !isAgentActor(actor) && actor?.userId ? '1' : '0';
+  return createHash('sha256')
+    .update(`${mode}|${lease}|${loaded}|${preview}|${execute}|${hasUid}|${roles}|${perms}|${ceiling}`)
+    .digest('hex')
+    .slice(0, 24);
+}
+
+function cachedToolsForActor(actor: TokenPayload): { mcp: ToolDef[]; task: ToolDef[] } {
+  const key = actorToolCacheKey(actor);
+  const existing = ACTOR_TOOLS_CACHE.get(key);
+  if (existing) {
+    // Refresh insertion order for FIFO/LRU eviction.
+    ACTOR_TOOLS_CACHE.delete(key);
+    ACTOR_TOOLS_CACHE.set(key, existing);
+    return existing;
+  }
+  const allowTask = hasTaskLease(actor);
+  const allowPreview = canPreview(actor);
+  const allowExecute = canOperate(actor);
+  const allowedTypes = AGENT_OBJECT_TYPES.filter(t => objectTypeAllowed(actor, t)).map(t => t.type);
+  const allowedTypeSet = new Set(allowedTypes);
+  const allowPricing = allowedTypeSet.has('fabric_cost_standard');
+  const allowOrders = allowedTypeSet.has('order');
+  const allowEmails = allowedTypeSet.has('email');
+  const fullEnum = allowedTypes.length === AGENT_OBJECT_TYPES.length;
+  const mcp: ToolDef[] = [];
+  for (const tool of TOOLS) {
+    if (tool.name === 'bambook_task' && !allowTask) continue;
+    if (tool.name === 'bambook_preview' && !allowPreview) continue;
+    if (tool.name === 'bambook_execute' && !allowExecute) continue;
+    if (tool.name === 'bambook_fabric_cost_calc' && !allowPricing) continue;
+    if (tool.name === 'bambook_get_orders' && !allowOrders) continue;
+    if (tool.name === 'bambook_mail_receiving' && !allowEmails) continue;
+    if (OBJECT_ENUM_TOOLS.has(tool.name)) {
+      if (allowedTypes.length === 0) continue;
+      mcp.push(fullEnum ? tool : withObjectTypeEnum(tool, allowedTypes));
+      continue;
+    }
+    mcp.push(tool);
+  }
+  const task = mcp.filter(t => t.name !== 'bambook_workspaces').map(bindTaskTool);
+  const entry = { mcp, task };
+  if (ACTOR_TOOLS_CACHE.size >= ACTOR_TOOLS_CACHE_MAX) {
+    const oldestKey = ACTOR_TOOLS_CACHE.keys().next().value;
+    if (oldestKey !== undefined) ACTOR_TOOLS_CACHE.delete(oldestKey);
+  }
+  ACTOR_TOOLS_CACHE.set(key, entry);
+  return entry;
+}
+
 /** One bound catalog for both a standard task client and the platform model executor. */
 export function taskMcpTools(actor?: TokenPayload) {
-  const base = actor ? mcpToolsForActor(actor) : TOOLS;
-  return base.filter(t => t.name !== 'bambook_workspaces').map(t => {
-    const properties: Record<string, unknown> = { ...t.inputSchema.properties };
-    delete properties.workspaceId;
-    delete properties.taskId;
+  return (actor ? cachedToolsForActor(actor).task : UNFILTERED_TASK_TOOLS).slice();
+}
+
+/**
+ * 序列化供平台任务模型提示词使用的工具清单：
+ * - 去除 MCP `annotations`；
+ * - 将 `bambook_query` / `bambook_get` / `bambook_related` 重复出现的 4 份对象类型 enum 合并提取为一次「可用对象类型」说明。
+ */
+export function formatTaskToolsForPrompt(actor?: TokenPayload): string {
+  const tools = taskMcpTools(actor);
+  let objectTypes: string[] = [];
+  const compact = tools.map(({ annotations: _annotations, ...tool }) => {
+    if (!OBJECT_ENUM_TOOLS.has(tool.name)) return tool;
+    const props: Record<string, any> = { ...tool.inputSchema.properties };
+    for (const field of ['type', 'relatedType'] as const) {
+      const spec = props[field];
+      if (spec && typeof spec === 'object' && Array.isArray(spec.enum)) {
+        if (!objectTypes.length) objectTypes = spec.enum.filter((v: unknown): v is string => typeof v === 'string');
+        const { enum: _enum, ...rest } = spec;
+        props[field] = {
+          ...rest,
+          ...(typeof rest.description === 'string' && rest.description ? {} : { description: '取值见可用对象类型' }),
+        };
+      }
+    }
     return {
-      ...t,
+      ...tool,
       inputSchema: {
-        ...t.inputSchema,
-        properties,
-        required: (t.inputSchema.required ?? []).filter(k => !['workspaceId', 'taskId'].includes(k)),
-        additionalProperties: false,
+        ...tool.inputSchema,
+        properties: props,
       },
     };
   });
+  return objectTypes.length
+    ? `可用对象类型：${objectTypes.join('、')}\n工具：${JSON.stringify(compact)}`
+    : `工具：${JSON.stringify(compact)}`;
 }
 const NEED_HINTS: Record<string, string> = {
   workspaceId: '请先调用 bambook_workspaces 获取当前账号可访问的工作区 id',
@@ -365,17 +511,9 @@ const hasTaskLease = (actor: TokenPayload) =>
 const canOperate = (actor: TokenPayload) => isAgentActor(actor) && actor.agentMode === 'operate';
 const canPreview = (actor: TokenPayload) => (isAgentActor(actor) ? actor.agentMode === 'operate' : Boolean(actor?.userId));
 
-/** 按连接模式与租约类型动态裁剪工具目录：只读不暴露写/预演，非任务租约不暴露 bambook_task，已鉴权本人账号开放零副作用预演但绝不开放执行。 */
+/** 按连接模式、租约类型与真实读写权限动态裁剪工具目录及对象类型枚举：只读不暴露写/预演，非任务租约不暴露 bambook_task，无权限不暴露对应工具和对象类型。 */
 export function mcpToolsForActor(actor: TokenPayload) {
-  const allowTask = hasTaskLease(actor);
-  const allowPreview = canPreview(actor);
-  const allowExecute = canOperate(actor);
-  return TOOLS.filter(tool => {
-    if (tool.name === 'bambook_task' && !allowTask) return false;
-    if (tool.name === 'bambook_preview' && !allowPreview) return false;
-    if (tool.name === 'bambook_execute' && !allowExecute) return false;
-    return true;
-  });
+  return cachedToolsForActor(actor).mcp.slice();
 }
 
 async function callTool(repository: McpRepository, actor: TokenPayload, name: string, args: Record<string, unknown>): Promise<unknown> {
@@ -795,6 +933,7 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
                 && sameActor
                 && sameCompany
                 && concurrentProposal
+                && !concurrentProposal.unavailable
                 && stableJson(concurrentProposal.command) === stableJson({ type: command.type, payload: command.payload })
               ) {
                 return formatConfirmResponse(concurrentProposal, concurrentProposal.summary, latestReceipt, true);

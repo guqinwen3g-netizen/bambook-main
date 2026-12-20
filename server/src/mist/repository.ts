@@ -387,7 +387,14 @@ export class MistRepository {
         const readable=this.proposalReadable(row,actor,p.command)&&proposalAccess?.get(p.id)?.visible===true;
         return{id:p.id,state:p.state,...(readable&&p.note?{note:p.note}:{}),...(readable&&p.produced?{produced:{fileId:p.produced.fileId,fileName:p.produced.fileName}}:{})};
       });
-      return{task,locale:c.locale??'zh-CN',businessAt:this.context(actor,row.state).now,hasTaskHistory:!!c.conversationHistory?.taskIds.length,requiresRead:platformTaskRequiresRead(c),...(c.platform?.requiresReadBeforeWrite?{requiresReadBeforeWrite:true}:{}),steps:structuredClone(c.platform?.steps??[]),decisions};});
+      const steps=structuredClone(c.platform?.steps??[]);
+      const hasPendingStep=steps.length>0&&steps[steps.length-1].result===undefined;
+      let dailyRoom:boolean|undefined;
+      if(!hasPendingStep){
+        try{assertDailyRoom(await agentDailyUsage(db,row.id,actor.userId,Date.now()),false);dailyRoom=true;}
+        catch(e:any){if(e?.code==='AGENT_DAILY_LIMIT')dailyRoom=false;else throw e;}
+      }
+      return{task,locale:c.locale??'zh-CN',businessAt:this.context(actor,row.state).now,hasTaskHistory:!!c.conversationHistory?.taskIds.length,requiresRead:platformTaskRequiresRead(c),...(c.platform?.requiresReadBeforeWrite?{requiresReadBeforeWrite:true}:{}),steps,decisions,actor:{...prior,...actor},...(dailyRoom!==undefined?{dailyRoom}:{})};});
   }
   async platformTaskReadRequirements(prior:AgentActor,options?:{lightweight?:boolean}){
     const lease=prior.agentTaskLease;

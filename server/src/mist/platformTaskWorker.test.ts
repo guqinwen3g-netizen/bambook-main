@@ -201,19 +201,19 @@ it('rechecks reused history immediately before the first model request', async (
  const {item:child}=(await f.human.post(endpoint).send({
   requestId:randomUUID(),name:'续核资料',instructions:'续核原资料。',conversationId,historyTaskIds:[previous.id],
  }).expect(201)).body;
- const verifyRoom=f.repository.platformTaskDailyRoom.bind(f.repository);
- const room=vi.spyOn(f.repository,'platformTaskDailyRoom').mockImplementationOnce(async actor=>{
-  const permitted=await verifyRoom(actor);
+ const verifyContext=f.repository.platformTaskContext.bind(f.repository);
+ const ctxSpy=vi.spyOn(f.repository,'platformTaskContext').mockImplementationOnce(async actor=>{
+  const ctx=await verifyContext(actor);
   await f.local.database.$transaction(async db=>{
    const row=await db.mistWorkspace.findUnique({where:{id:f.workspace.id}});
    await db.mistWorkspace.update({where:{id:f.workspace.id},data:{state:{
     ...row.state,orders:row.state.orders.filter((order:{id:string})=>order.id!==orderId),
    }}});
   });
-  return permitted;
+  return ctx;
  });
  await f.drain();
- expect(room).toHaveBeenCalledOnce();
+ expect(ctxSpy).toHaveBeenCalledOnce();
  expect(complete).toHaveBeenCalledTimes(1);
  expect(await f.current(child.id)).toMatchObject({state:'access_changed',result:''});
 });
@@ -1768,12 +1768,12 @@ it('P2-13 re-checks platformTaskDailyRoom before MODEL_PLAN_INVALID retry', asyn
   const f = await fixture(complete);
   f.worker.start(3_600_000);
   const task = await f.create('platform');
+  // First turn dailyRoom is checked inside platformTaskContext; retry re-checks platformTaskDailyRoom.
   const roomSpy = vi.spyOn(f.repository, 'platformTaskDailyRoom')
-    .mockResolvedValueOnce(true)
     .mockResolvedValueOnce(false);
   await f.drain();
 
-  expect(roomSpy).toHaveBeenCalledTimes(2);
+  expect(roomSpy).toHaveBeenCalledTimes(1);
   expect(complete).toHaveBeenCalledTimes(1);
   const current = await f.current(task.id);
   expect(current.state).not.toBe('succeeded');
@@ -2243,4 +2243,87 @@ it('W88-Fix-C red-team: preserves parallel read order on partial replay, guards 
     { createdAt: '2026-01-01T00:00:00.000Z', id: 'cur-1' },
     undefined,
   ]);
+});
+
+it('W118 pre-reads attachments with maxChars 8000, skips redundant dailyRoom tx on normal turns, and uses actor-scoped deduplicated prompt tools', async () => {
+  const seenSystemPrompts: string[] = [];
+  const complete = vi.fn(async (input: LlmCompletionInput) => {
+    seenSystemPrompts.push(String(input.systemPrompt));
+    return tool('bambook_task', { action: 'finish', outcome: 'succeeded', result: '已核对附件与只读权限。' });
+  });
+  const f = await fixture(complete, { mode: 'read' });
+  const dailyRoomSpy = vi.spyOn(f.repository, 'platformTaskDailyRoom');
+  const saveBatchSpy = vi.spyOn(f.repository, 'savePlatformTaskPlan');
+  f.worker.start(3_600_000);
+
+  const task = await f.create('platform');
+  await f.drain();
+
+  expect(await f.current(task.id)).toMatchObject({ state: 'succeeded' });
+  expect(dailyRoomSpy).toHaveBeenCalledTimes(0);
+  expect(seenSystemPrompts[0]).toContain('可用对象类型：');
+  expect(seenSystemPrompts[0]).not.toContain('"bambook_execute"');
+  expect(seenSystemPrompts[0]).not.toContain('"bambook_preview"');
+  expect(seenSystemPrompts[0].match(/"payable_bill"/g) ?? []).toHaveLength(0);
+  expect(seenSystemPrompts[0].match(/"order_line"/g) ?? []).toHaveLength(0);
+
+  // Verify attachment pre-read uses 8000-char window
+  const savedPlans: Array<{ name: string; arguments: Record<string, unknown> }> = [];
+  const origSavePlan = f.repository.savePlatformTaskPlan.bind(f.repository);
+  saveBatchSpy.mockImplementation(async (actor, plan) => {
+    savedPlans.push(plan);
+    return origSavePlan(actor, plan);
+  });
+  const { MistPlatformTaskWorker } = await import('./platformTaskWorker');
+  const attachmentWorker = new MistPlatformTaskWorker({
+    duePlatformTaskConditions: async () => [],
+    duePlatformTasks: async () => [],
+    pulsePlatformTask: async () => {},
+    claimPlatformTask: async () => ({
+      userId: 'u-att',
+      actorKind: 'agent',
+      agentSessionId: 's-att',
+      agentMode: 'read',
+      agentExecutor: 'platform',
+      authorizationLoaded: true,
+      permissions: ['ai:chat', 'orders:read'],
+      agentTaskLease: { workspaceId: 'w-att', taskId: 't-att', runId: 'run-1234', grantHash: 'h', serviceLease: {} as any },
+    }),
+    platformTaskContext: async () => ({
+      task: {
+        id: 't-att',
+        name: '附件预读',
+        instructions: '读附件',
+        mode: 'read',
+        state: 'running',
+        waitingProposalIds: [],
+        attachments: [{ id: 'file-1', name: 'spec.txt', mimeType: 'text/plain', size: 10000 }],
+      },
+      locale: 'zh-CN',
+      requiresRead: false,
+      steps: [],
+      decisions: [],
+      dailyRoom: true,
+    }),
+    savePlatformTaskPlan: async (_actor: any, plan: any) => {
+      savedPlans.push(plan);
+      return { id: 'step-att', at: new Date().toISOString(), plan };
+    },
+    releasePlatformTask: async () => {},
+  } as unknown as MistRepository, {
+    complete: async () => '',
+    makeCredential: () => 'tok',
+    configured: () => true,
+  });
+  workers.push(attachmentWorker);
+  attachmentWorker.start(3_600_000);
+  try {
+    await (attachmentWorker as any).perform(
+      { workspaceId: 'w-att', taskId: 't-att', ownerId: 'u-att' },
+      new AbortController(),
+    ).catch(() => {});
+  } finally {
+    await attachmentWorker.stop();
+  }
+  expect(savedPlans[0]).toEqual({ name: 'bambook_file_text', arguments: { fileId: 'file-1', maxChars: 8000 } });
 });

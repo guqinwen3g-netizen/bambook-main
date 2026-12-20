@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { extractSingleJsonObjectDetail, stripThinkingBlocks } from '../shared/jsonExtract';
+import type { TokenPayload } from '../auth/service';
 import type {AgentTaskView} from '../shared/mistAgentTasks';
 import type { MarketQuotation } from '../shared/mistMarket';
 import type{ResponseLocale}from'./responseLanguage';
@@ -11,6 +12,8 @@ export type PlatformTaskStep={id:string;plan:PlatformTaskPlan;result?:unknown;at
 export type PlatformTaskProgress={steps:PlatformTaskStep[];nextRunAt:number;requiresRead?:boolean;requiresReadBeforeWrite?:boolean;checkpointBeforeIssue?:string;retryAt?:number;failures?:number;issue?:'model_unavailable'|'model_response_invalid'};
 export const PLATFORM_TASK_TURN_LIMIT=240;
 export const PLATFORM_TASK_RESULT_LIMIT=160_000;
+export const PLATFORM_TASK_HISTORY_BUDGET=120_000;
+export const PLATFORM_TASK_FOLD_CHUNK_SIZE=4;
 export const PLATFORM_TASK_BATCH_LIMIT=6;
 export const PLATFORM_TASK_DRAFT_BATCH_LIMIT=25;
 export const PLATFORM_TASK_BATCH_TEXT_LIMIT=180_000;
@@ -33,7 +36,7 @@ export const BATCHABLE_SAFE_DRAFT_COMMANDS:ReadonlySet<string>=new Set([
   'market.quotation.save',
   'development.saveDraft',
 ]);
-export type PlatformTaskContext={task:AgentTaskView;locale:ResponseLocale;businessAt?:string;hasTaskHistory?:boolean;requiresRead:boolean;requiresReadBeforeWrite?:boolean;steps:PlatformTaskStep[];decisions:Array<{id:string;state:string;note?:string;produced?:{fileId:string;fileName:string}}>};
+export type PlatformTaskContext={task:AgentTaskView;locale:ResponseLocale;businessAt?:string;hasTaskHistory?:boolean;requiresRead:boolean;requiresReadBeforeWrite?:boolean;steps:PlatformTaskStep[];decisions:Array<{id:string;state:string;note?:string;produced?:{fileId:string;fileName:string}}>;actor?:TokenPayload;dailyRoom?:boolean};
 const names=new Set(['bambook_task','bambook_query','bambook_get','bambook_get_orders','bambook_related','bambook_commands','bambook_manual','bambook_fabric_cost_calc','bambook_preview','bambook_execute','bambook_audit','bambook_mail_receiving','bambook_file_text']);
 
 export function isBatchableSafeDraftPlan(plan:PlatformTaskPlan):boolean{
@@ -252,7 +255,7 @@ function compactDraftPayloadHint(commandType: string, payload: unknown): Record<
 
 function compactHistoryStepView(
   step: PlatformTaskStep,
-  distanceFromLatest: number,
+  inFrozenChunk: boolean,
   options: { canFoldCommands?: boolean } = {},
 ): { args: unknown; result: unknown } {
   const fileRead = step.plan.name === 'bambook_file_text';
@@ -266,8 +269,8 @@ function compactHistoryStepView(
     displayedResult = rest;
   }
 
-  // In multi-draft batch runs, earlier already-queued safe drafts only need compact identifiers + proposalId.
-  if (distanceFromLatest >= 4 && isBatchableSafeDraftPlan(step.plan)) {
+  // Fold earlier already-queued safe drafts on stable chunk boundaries so the KV cache prefix stays frozen across consecutive turns.
+  if (inFrozenChunk && isBatchableSafeDraftPlan(step.plan)) {
     const r = displayedResult as { status?: unknown; proposalId?: unknown; receipt?: { result?: { id?: unknown } } } | undefined;
     if (r?.status === 'awaiting_confirmation') {
       const cmd = step.plan.arguments.command as { type: string; payload?: unknown };
@@ -280,9 +283,9 @@ function compactHistoryStepView(
     }
   }
 
-  // Older large command-catalog dumps (> 4KB) beyond 6 steps back are folded only after a newer catalog or a write step has occurred,
-  // preventing the model from losing the schema mid-discovery and looping on bambook_commands.
-  if (distanceFromLatest >= 6 && options.canFoldCommands && step.plan.name === 'bambook_commands' && !step.compacted) {
+  // Older large command-catalog dumps (> 4KB) inside frozen chunks are folded only after a newer catalog or a write step has occurred,
+  // preventing both amnesia loops mid-discovery and per-turn KV cache prefix invalidation.
+  if (inFrozenChunk && options.canFoldCommands && step.plan.name === 'bambook_commands' && !step.compacted) {
     const r = displayedResult as { commands?: unknown[] } | undefined;
     if (Array.isArray(r?.commands) && JSON.stringify(displayedResult).length > 4000) {
       const prefix = typeof step.plan.arguments.prefix === 'string' ? step.plan.arguments.prefix : '';
@@ -300,22 +303,27 @@ function compactHistoryStepView(
 
 /** Model context is explicit about omitted history; it cannot silently become full-read evidence. */
 export function platformTaskHistory(steps:PlatformTaskStep[]){
-  let remaining=240_000;const recent:Array<{operationId:string;name:string;arguments:unknown;result:unknown;compacted?:boolean;quotationAmountScope?:ReturnType<typeof quotationAmountScope>}>=[];
+  let remaining=PLATFORM_TASK_HISTORY_BUDGET;const recent:Array<{operationId:string;name:string;arguments:unknown;result:unknown;compacted?:boolean;quotationAmountScope?:ReturnType<typeof quotationAmountScope>}>=[];
   const readResults = new Map<string,string>();
   const completedSteps = steps.filter(s => s.result !== undefined);
   const completedTotal = completedSteps.length;
+  // Advance the folding boundary in fixed step-index chunks (always keeping at least the latest 4 completed steps unfolded)
+  // so earlier serialized history stays byte-stable for prefix KV caching across turns.
+  const frozenBefore = Math.floor(Math.max(0, completedTotal - PLATFORM_TASK_FOLD_CHUNK_SIZE) / PLATFORM_TASK_FOLD_CHUNK_SIZE) * PLATFORM_TASK_FOLD_CHUNK_SIZE;
   let seenCompleted = 0;
   let seenCommandsAfter = false;
   let seenExecuteAfter = false;
   for(const step of [...steps].reverse()){
     if(step.result===undefined)continue;
     const distanceFromLatest = seenCompleted++;
+    const completedIndex = completedTotal - 1 - distanceFromLatest;
+    const inFrozenChunk = completedIndex < frozenBefore;
     const read = ['bambook_get','bambook_get_orders','bambook_query','bambook_related','bambook_file_text','bambook_commands','bambook_manual','bambook_fabric_cost_calc'].includes(step.plan.name);
     const key=read&&!step.compacted
       ? createHash('sha256').update(JSON.stringify([step.plan.name,step.plan.arguments,step.result])).digest('hex')
       : undefined;
     const duplicateOf=key&&readResults.get(key);
-    const compact = compactHistoryStepView(step, distanceFromLatest, {
+    const compact = compactHistoryStepView(step, inFrozenChunk, {
       canFoldCommands: seenCommandsAfter || seenExecuteAfter,
     });
     if (step.plan.name === 'bambook_commands') seenCommandsAfter = true;
@@ -324,8 +332,9 @@ export function platformTaskHistory(steps:PlatformTaskStep[]){
     const amounts = !duplicateOf && !step.compacted && step.plan.name === 'bambook_get' && step.plan.arguments.type === 'quotation'
       ? quotationAmountScope(step.result) : undefined;
     const item={operationId:step.id,name:step.plan.name,arguments:compact.args,result,compacted:step.compacted,...(amounts ? { quotationAmountScope: amounts } : {})},size=JSON.stringify(item).length;
-    if(size>remaining)break;
-    recent.unshift(item);remaining-=size;
+    // Always retain the very latest completed tool result (within PLATFORM_TASK_RESULT_LIMIT) so the model cannot loop re-reading it.
+    if(size>remaining && recent.length>0)break;
+    recent.unshift(item);remaining=Math.max(0,remaining-size);
     if(key&&!duplicateOf)readResults.set(key,step.id);
   }
   return{recent,omitted:completedTotal-recent.length,operations:steps.map(s=>({operationId:s.id,name:s.plan.name,completed:s.result!==undefined}))};
