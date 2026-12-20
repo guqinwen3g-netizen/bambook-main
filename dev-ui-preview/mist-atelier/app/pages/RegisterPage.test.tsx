@@ -92,6 +92,7 @@ it('finds a company by name and submits a join request for it', async () => {
   await settle();
   expect(api.searchRegistrationCompanies.mock.calls.at(-1)?.[0]).toBe('雾织贸易');
   expect(host.textContent).not.toContain('雾织纺织');
+  expect(host.querySelector('[role="listbox"]')).toBeTruthy();
   await act(async () => (host.querySelector('[role="option"]') as HTMLButtonElement).click());
   await submit();
   expect(field('工作邮箱')).toBeTruthy();
@@ -109,6 +110,8 @@ it('shows a clear empty result and offers the company code instead', async () =>
   await submit();
   await settle();
   expect(host.textContent).toContain('暂未确认公司');
+  expect(host.querySelector('[role="listbox"]')).toBeNull();
+  expect(host.querySelector('.mist-register-results')?.hasAttribute('aria-label')).toBe(false);
   await click('使用公司代码');
   await type(field('公司代码'), 'wuzhimaoyi');
   await submit();
@@ -161,9 +164,11 @@ it('never flashes an empty match while pending and keeps a settled result withou
   expect(host.textContent).not.toContain('暂未确认');
   await settle();
   expect(host.textContent).toContain('核对中');
+  expect(host.querySelector('[role="listbox"]')).toBeNull();
   expect(host.textContent).not.toContain('暂未确认');
   await act(async () => resolve([{ id: 'co-1', name: '雾织贸易', business: null }]));
   await settle(2000);
+  expect(host.querySelector('[role="listbox"]')).toBeTruthy();
   expect(host.querySelector('[role="option"]')?.textContent).toContain('雾织贸易');
   expect(api.searchRegistrationCompanies).toHaveBeenCalledTimes(1);
 });

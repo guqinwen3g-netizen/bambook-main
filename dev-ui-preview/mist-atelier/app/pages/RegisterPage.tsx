@@ -178,7 +178,7 @@ export function RegisterPage() {
       <p className="mist-auth-switch"><TextLink onClick={() => { setUseCode(false); setError(''); }}>{uiText("使用公司名称")}</TextLink></p>
     </> : <>
       <Field label={uiText("公司名称")}><TextInput icon={Search} placeholder={uiText("输入公司名称")} value={query} maxLength={60} autoFocus onChange={e => { setQuery(e.target.value); setSelected(null); setError(''); }} onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)} /></Field>
-      <div className="mist-register-results" role="listbox" aria-label={uiText("匹配的公司")} aria-busy={search.loading}>
+      <div className="mist-register-results" role={search.results.length > 0 ? 'listbox' : undefined} aria-label={search.results.length > 0 ? uiText("匹配的公司") : undefined} aria-busy={search.loading}>
         {search.results.map(c => <button key={c.id} type="button" role="option" aria-selected={selected?.id === c.id} className="mist-register-result" data-on={selected?.id === c.id || undefined} onClick={() => { setSelected(c); setError(''); }}>
           <Icon icon={Building2} size="sm" /><span>{c.name}</span>{businessLabel(c.business) && <small>{businessLabel(c.business)}</small>}{selected?.id === c.id && <Icon icon={Check} size="sm" />}
         </button>)}
