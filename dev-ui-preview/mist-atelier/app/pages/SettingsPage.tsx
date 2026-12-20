@@ -26,6 +26,8 @@ import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { useTablePagination } from './modules/pageKit';
 
 const PAGE_SIZE = 20;
+const validRevision = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 
 function SettingsUnsavedBridge({ dirty }: { dirty: boolean }) {
   return useUnsavedGuard({ dirty }).dialog;
@@ -56,21 +58,39 @@ export function SettingsPage() {
     if (section && ['appearance', 'account', 'security'].includes(section)) nav?.go('account', undefined, { section: section === 'account' ? 'profile' : section });
   }, [nav?.route?.section]);
   const scope = `${session.sessionKey}:${workspace.workspace?.id ?? ''}`, activeScope = React.useRef(scope); activeScope.current = scope;
+  const currentRevision = validRevision(workspace.workspace?.revision) ? workspace.workspace.revision : undefined;
+  const currentRevisionRef = React.useRef<number | undefined>(undefined);
+  currentRevisionRef.current = currentRevision;
+  const expectedRevisionRef = React.useRef<number | undefined>(undefined);
+  const lastSeenRevisionRef = React.useRef<number | undefined>(undefined);
   const [draft, setDraft] = React.useState<{ scope: string; values: TextValues } | null>(null);
   const dirty = React.useRef<Partial<Record<TextKey, boolean>>>({}), working = React.useRef(false);
+  const hasDirtyText = () => Object.values(dirty.current).some(Boolean);
   const latest = React.useRef(draft); latest.current = draft;
   React.useEffect(() => {
-    dirty.current = {}; working.current = false; setError('');
+    dirty.current = {}; working.current = false;
+    expectedRevisionRef.current = undefined;
+    lastSeenRevisionRef.current = undefined;
+    setError('');
     setDraft(state?.settings ? { scope, values: { workspaceName: state.settings.workspaceName } } : null);
   }, [scope]);
   React.useEffect(() => {
     if (!state?.settings) return;
+    // 严格区分 clean sync 与 dirty pin：
+    // - clean（无脏文本编辑且无进行中写入）时，随外部 currentRevision 变化（含 undefined）同步更新，避免永久 409 死循环；
+    // - dirty 或保存中锁定打开/编辑时刻版本，不被后台推送覆盖。
+    // lastSeenRevisionRef 用于防止保存刚返回 receipt.revision 时、React 尚未重渲染导致的旧 workspace.revision 回退覆盖。
+    const revisionChanged = currentRevision !== lastSeenRevisionRef.current;
+    if (revisionChanged) lastSeenRevisionRef.current = currentRevision;
+    if (!hasDirtyText() && !working.current && (revisionChanged || expectedRevisionRef.current === undefined)) {
+      expectedRevisionRef.current = currentRevision;
+    }
     setDraft(previous => {
       const values = { workspaceName: state.settings.workspaceName };
       if (previous?.scope === scope) for (const key of Object.keys(dirty.current) as TextKey[]) if (dirty.current[key]) values[key] = previous.values[key];
       return { scope, values };
     });
-  }, [state?.settings, scope]);
+  }, [state?.settings, scope, currentRevision]);
   const settings = state?.settings;
   const values = draft?.scope === scope ? draft.values : settings;
   const access = workspace.workspace?.access, member = !(access?.canManageCompany ?? access?.role !== 'member');
@@ -79,14 +99,25 @@ export function SettingsPage() {
   const settingsLocked = busy || member;
   const edit = (key: TextKey, value: string) => {
     if (!values) return;
+    if (expectedRevisionRef.current === undefined && currentRevision !== undefined) {
+      expectedRevisionRef.current = currentRevision;
+      lastSeenRevisionRef.current = currentRevision;
+    }
     dirty.current[key] = true; setDraft({ scope, values: { ...values, [key]: value } });
   };
   const save = async (patch: SettingsPatch, success?: string) => {
     if (!state || busy || working.current) return false;
     if (patch.workspaceName !== undefined && (!patch.workspaceName.trim() || patch.workspaceName.trim().length > 120)) { setError('公司显示名称须为1至120字'); return false; }
+    if (expectedRevisionRef.current === undefined && currentRevision !== undefined) {
+      expectedRevisionRef.current = currentRevision;
+      lastSeenRevisionRef.current = currentRevision;
+    }
+    const expectedRevision = expectedRevisionRef.current;
     working.current = true; const current = scope; setError('');
     try {
-      await workspace.run({ type: 'settings.update', payload: patch });
+      const receipt = expectedRevision !== undefined
+        ? await workspace.run({ type: 'settings.update', payload: patch }, { expectedRevision })
+        : await workspace.run({ type: 'settings.update', payload: patch });
       if (activeScope.current !== current) return false;
       for (const key of Object.keys(patch) as Array<keyof SettingsPatch>) {
         if (key in dirty.current) {
@@ -98,10 +129,32 @@ export function SettingsPage() {
           }
         }
       }
+      // 在清理 dirty.current 之后按当前状态更新锁版本：
+      // - 回到 clean 态时取 receiptRevision 与最新已知版本的较大值，防飞行期后台推进被旧回执倒退覆盖；
+      // - 飞行期继续键入仍处 dirty 态时锚定 receiptRevision，保留并发冲突检测。
+      const receiptRevision = validRevision(receipt?.revision) ? receipt.revision : undefined;
+      if (!hasDirtyText()) {
+        const latestRevision = currentRevisionRef.current;
+        if (receiptRevision !== undefined && latestRevision !== undefined) {
+          expectedRevisionRef.current = Math.max(receiptRevision, latestRevision);
+        } else {
+          expectedRevisionRef.current = receiptRevision ?? latestRevision;
+        }
+      } else {
+        expectedRevisionRef.current = receiptRevision;
+      }
       if (success) toast(success);
       return true;
     } catch (failure) {
-      if (activeScope.current === current) { const message = failure instanceof Error ? failure.message : '设置保存失败'; setError(message); toast(message, 'bad'); }
+      if (activeScope.current === current) {
+        // clean 态即时操作（notify / saveCurrency）失败时同步最新已知版本，避免飞行期间后台推进导致的 409 死锁；
+        // dirty 态草稿失败仍保留原 expectedRevision 供用户核对/重试。
+        if (!hasDirtyText()) {
+          expectedRevisionRef.current = currentRevisionRef.current;
+          lastSeenRevisionRef.current = currentRevisionRef.current;
+        }
+        const message = failure instanceof Error ? failure.message : '设置保存失败'; setError(message); toast(message, 'bad');
+      }
       return false;
     } finally { if (activeScope.current === current) working.current = false; }
   };
@@ -208,6 +261,8 @@ export function SettingsPage() {
   settingsRef.current = state?.settings;
   const resetWorkspaceName = React.useCallback(() => {
     delete dirty.current.workspaceName;
+    expectedRevisionRef.current = currentRevisionRef.current;
+    lastSeenRevisionRef.current = currentRevisionRef.current;
     setError('');
     setDraft(settingsRef.current ? { scope: activeScope.current, values: { workspaceName: settingsRef.current.workspaceName } } : null);
   }, []);
@@ -254,7 +309,7 @@ export function SettingsPage() {
   return (
     <MistPage>
       <PageHeader title={uiText("公司管理")} />
-      {displayError && <FailureNotice title="设置未完成" detail={displayError} retry={() => { setError(''); void workspace.refresh(); }} retryLabel="重新读取" />}
+      {displayError && <FailureNotice title="设置未完成" detail={displayError} retry={() => { setError(''); if (!hasDirtyText() && !working.current) { expectedRevisionRef.current = currentRevisionRef.current; lastSeenRevisionRef.current = currentRevisionRef.current; } void workspace.refresh(); }} retryLabel="重新读取" />}
       {!sec ? <Banner variant="status" tone="neutral" title={uiText("当前账号没有公司管理权限")} /> : <PageNavigationGuardContext.Provider value={registerSectionGuard}><div className="mist-wizard">
         <VerticalSteps mode="page" current={sec} onSelect={id => selectSection(id as CompanySection)} steps={steps} />
         <div className="mist-col" style={{ minWidth: 0 }}>

@@ -762,3 +762,509 @@ describe('W67-Fix-D: SettingsPage workspaceName guard, workspace.error visibilit
     expect(navCtrl.hasGuard()).toBe(false);
   });
 });
+
+describe('W138-Pack-F: SettingsPage settings.update expectedRevision optimistic lock', () => {
+  it('keeps initial expectedRevision across background revision bumps and failed saves, then advances to receipt revision on success', async () => {
+    seam.value = {
+      ...seam.value,
+      workspace: { ...seam.value.workspace, revision: 3 },
+    };
+    render();
+
+    // Edit workspaceName at revision 3, then simulate background sync bumping revision to 7
+    const field = input('公司显示名称', '并发编辑名称');
+    seam.value = {
+      ...seam.value,
+      workspace: { ...seam.value.workspace, revision: 7 },
+    };
+    await act(async () => paint());
+
+    // First save fails -> must send stale expectedRevision 3 and keep it for retry
+    seam.value.run.mockRejectedValueOnce(new Error('版本冲突，请重试'));
+    await blur(field);
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { workspaceName: '并发编辑名称' } },
+      { expectedRevision: 3 },
+    );
+    expect(host.textContent).toContain('版本冲突，请重试');
+
+    // Retry while background revision is even higher (9) -> still sends 3, succeeds with receipt revision 10
+    seam.value = {
+      ...seam.value,
+      workspace: { ...seam.value.workspace, revision: 9 },
+    };
+    await act(async () => paint());
+    seam.value.run.mockImplementationOnce(async (command: MistCommand) => {
+      seam.value.state = applyMistCommand(seam.value.state, command, ctx()).state;
+      return { requestId: 'req-ok', revision: 10, result: {} };
+    });
+    await blur(host.querySelector<HTMLInputElement>('input[aria-label="公司显示名称"]')!);
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { workspaceName: '并发编辑名称' } },
+      { expectedRevision: 3 },
+    );
+
+    // Subsequent settings.update advances to receipt revision 10
+    await click(button('通知'));
+    const controls = host.querySelectorAll<HTMLInputElement>('input[role="switch"]');
+    seam.value.run.mockImplementationOnce(async (command: MistCommand) => {
+      seam.value.state = applyMistCommand(seam.value.state, command, ctx()).state;
+      return { requestId: 'req-notify', revision: 11, result: {} };
+    });
+    await click(controls[0]);
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { notifications: { qc: false } } },
+      { expectedRevision: 10 },
+    );
+  });
+
+  it('captures revision 0 without treating it as falsy, clears when receipt omits revision, and resets on workspace switch', async () => {
+    seam.value = {
+      ...seam.value,
+      workspace: { ...seam.value.workspace, revision: 0 },
+    };
+    render();
+
+    // Edit at revision 0, then bump background revision to 2
+    const field = input('公司显示名称', '零版本名称');
+    seam.value = {
+      ...seam.value,
+      workspace: { ...seam.value.workspace, revision: 2 },
+    };
+    await act(async () => paint());
+
+    // Save succeeds without receipt.revision -> clears lock so next save re-captures current revision (2)
+    seam.value.run.mockImplementationOnce(async (command: MistCommand) => {
+      seam.value.state = applyMistCommand(seam.value.state, command, ctx()).state;
+      return { result: {} };
+    });
+    await blur(field);
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { workspaceName: '零版本名称' } },
+      { expectedRevision: 0 },
+    );
+
+    // Next edit captures refreshed workspace revision 2
+    await act(async () => paint());
+    const select = host.querySelector<HTMLSelectElement>('select[aria-label="默认币种"]')!;
+    await act(async () => {
+      select.value = 'EUR';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { companyProfile: { defaultCurrency: 'EUR' } } },
+      { expectedRevision: 2 },
+    );
+
+    // Switch to a new workspace at revision 0 -> old lock is discarded and 0 is captured
+    const nextState = createMistState(ctx(), 'empty');
+    nextState.settings.workspaceName = '第二公司';
+    seam.value = {
+      ...seam.value,
+      state: nextState,
+      workspace: { id: 'workspace-two', name: '第二公司', ownerId: 'owner', revision: 0 },
+    };
+    await act(async () => paint());
+    const nextField = input('公司显示名称', '新空间名称');
+    await blur(nextField);
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { workspaceName: '新空间名称' } },
+      { expectedRevision: 0 },
+    );
+  });
+
+  it('syncs expectedRevision on clean state when external refresh advances revision (notify, currency, workspaceName)', async () => {
+    seam.value = {
+      ...seam.value,
+      workspace: { ...seam.value.workspace, revision: 3 },
+    };
+    render();
+
+    // No local edit -> external refresh updates settings and pushes revision to 5
+    const refreshed = createMistState(ctx(), 'empty');
+    refreshed.settings.workspaceName = '外部更新名称';
+    seam.value = {
+      ...seam.value,
+      state: refreshed,
+      workspace: { ...seam.value.workspace, revision: 5 },
+    };
+    await act(async () => paint());
+
+    // Direct notify switch must use 5, not stale 3
+    await click(button('通知'));
+    const controls = host.querySelectorAll<HTMLInputElement>('input[role="switch"]');
+    seam.value.run.mockImplementationOnce(async (command: MistCommand) => {
+      seam.value.state = applyMistCommand(seam.value.state, command, ctx()).state;
+      seam.value = { ...seam.value, workspace: { ...seam.value.workspace, revision: 6 } };
+      return { requestId: 'r-notify', revision: 6, result: {} };
+    });
+    await click(controls[0]);
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { notifications: { qc: false } } },
+      { expectedRevision: 5 },
+    );
+
+    // Another external refresh bumps revision to 8 -> currency change uses 8
+    seam.value = {
+      ...seam.value,
+      workspace: { ...seam.value.workspace, revision: 8 },
+    };
+    await click(button('公司资料与单据抬头'));
+    await act(async () => paint());
+    seam.value.run.mockImplementationOnce(async (command: MistCommand) => {
+      seam.value.state = applyMistCommand(seam.value.state, command, ctx()).state;
+      seam.value = { ...seam.value, workspace: { ...seam.value.workspace, revision: 9 } };
+      return { requestId: 'r-cur', revision: 9, result: {} };
+    });
+    const select = host.querySelector<HTMLSelectElement>('select[aria-label="默认币种"]')!;
+    await act(async () => {
+      select.value = 'EUR';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { companyProfile: { defaultCurrency: 'EUR' } } },
+      { expectedRevision: 8 },
+    );
+
+    // External bump to 11 before editing workspaceName -> save uses 11
+    seam.value = {
+      ...seam.value,
+      workspace: { ...seam.value.workspace, revision: 11 },
+    };
+    await act(async () => paint());
+    const nameInput = input('公司显示名称', '最新基准名称');
+    await blur(nameInput);
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { workspaceName: '最新基准名称' } },
+      { expectedRevision: 11 },
+    );
+  });
+
+  it('keeps receipt revision when workspace.revision lags behind, then follows later external revision pushes', async () => {
+    seam.value = {
+      ...seam.value,
+      workspace: { ...seam.value.workspace, revision: 9 },
+    };
+    render();
+
+    // First save succeeds with receipt.revision=10 while workspace.revision lags at 9
+    seam.value.run.mockImplementationOnce(async (command: MistCommand) => {
+      seam.value.state = applyMistCommand(seam.value.state, command, ctx()).state;
+      return { requestId: 'r-10', revision: 10, result: {} };
+    });
+    const field = input('公司显示名称', '推进名称');
+    await blur(field);
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { workspaceName: '推进名称' } },
+      { expectedRevision: 9 },
+    );
+
+    // Re-render while workspace.revision is still 9 -> must NOT regress to 9, keeps 10
+    await act(async () => paint());
+    await click(button('通知'));
+    const controls = host.querySelectorAll<HTMLInputElement>('input[role="switch"]');
+    seam.value.run.mockImplementationOnce(async (command: MistCommand) => {
+      seam.value.state = applyMistCommand(seam.value.state, command, ctx()).state;
+      return { requestId: 'r-11', revision: 11, result: {} };
+    });
+    await click(controls[0]);
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { notifications: { qc: false } } },
+      { expectedRevision: 10 },
+    );
+
+    // External push advances workspace.revision to 12 -> next save uses 12
+    seam.value = {
+      ...seam.value,
+      workspace: { ...seam.value.workspace, revision: 12 },
+    };
+    await act(async () => paint());
+    await click(controls[1]);
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { notifications: { shipping: false } } },
+      { expectedRevision: 12 },
+    );
+  });
+
+  it('re-syncs expectedRevision after resetWorkspaceName discards a dirty draft', async () => {
+    seam.value = {
+      ...seam.value,
+      workspace: { ...seam.value.workspace, revision: 3 },
+    };
+    let currentRoute: Route = { view: 'company-settings', section: 'profile' };
+    function StatefulApp() {
+      const [route, setRoute] = React.useState<Route>(currentRoute);
+      const navCtrl = usePageNavigationController();
+      const go = React.useCallback((view: string, id?: string, target?: { section?: string }) => {
+        navCtrl.attempt(() => {
+          currentRoute = { view, id, ...(target ?? {}) };
+          setRoute(currentRoute);
+        });
+      }, [navCtrl]);
+      seam.nav = { route, go };
+      return (
+        <PageNavigationGuardContext.Provider value={navCtrl.register}>
+          <MistRoot>
+            <ToastProvider>
+              <SettingsPage />
+            </ToastProvider>
+          </MistRoot>
+        </PageNavigationGuardContext.Provider>
+      );
+    }
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    act(() => root!.render(<StatefulApp />));
+
+    // Dirty at revision 3, external push advances revision to 6
+    input('公司显示名称', '被放弃的名称');
+    seam.value = {
+      ...seam.value,
+      workspace: { ...seam.value.workspace, revision: 6 },
+    };
+    await act(async () => root!.render(<StatefulApp />));
+
+    // Switch section and confirm leave -> triggers resetWorkspaceName(), syncing lock to 6
+    await click(button('通知'));
+    const leaveBtn = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(b => b.textContent?.trim() === '放弃更改离开')!;
+    await click(leaveBtn);
+
+    // Return to profile, edit and save -> must send expectedRevision 6
+    await click(button('公司资料与单据抬头'));
+    const nextField = input('公司显示名称', '重新编辑的名称');
+    await blur(nextField);
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { workspaceName: '重新编辑的名称' } },
+      { expectedRevision: 6 },
+    );
+  });
+
+  it('uses refreshed revision after a clean 409 conflict on notify/saveCurrency (in-flight bump and retry button)', async () => {
+    const refresh = vi.fn(async () => {
+      seam.value = {
+        ...seam.value,
+        workspace: { ...seam.value.workspace, revision: 7 },
+      };
+    });
+    seam.value = {
+      ...seam.value,
+      refresh,
+      workspace: { ...seam.value.workspace, revision: 3 },
+    };
+    render();
+    await click(button('通知'));
+    const controls = host.querySelectorAll<HTMLInputElement>('input[role="switch"]');
+
+    // Scenario A: in-flight bump to 5 during a failing notify save -> immediate retry uses 5
+    let rejectInFlight!: (err: Error) => void;
+    seam.value.run.mockImplementationOnce(() => new Promise((_, reject) => { rejectInFlight = reject; }));
+    await click(controls[0]);
+    seam.value = {
+      ...seam.value,
+      workspace: { ...seam.value.workspace, revision: 5 },
+    };
+    await act(async () => paint());
+    await act(async () => { rejectInFlight(new Error('409 冲突')); });
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { notifications: { qc: false } } },
+      { expectedRevision: 3 },
+    );
+    await click(controls[0]);
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { notifications: { qc: false } } },
+      { expectedRevision: 5 },
+    );
+
+    // Scenario B: FailureNotice retry refreshes revision to 7 -> saveCurrency uses 7
+    await click(button('公司资料与单据抬头'));
+    seam.value.run.mockRejectedValueOnce(new Error('409 币种冲突'));
+    const select = host.querySelector<HTMLSelectElement>('select[aria-label="默认币种"]')!;
+    await act(async () => {
+      select.value = 'CNY';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await click(button('重新读取'));
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await act(async () => paint());
+    await act(async () => {
+      select.value = 'EUR';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { companyProfile: { defaultCurrency: 'EUR' } } },
+      { expectedRevision: 7 },
+    );
+  });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5, undefined])(
+    'omits expectedRevision when workspace.revision is invalid (%s)',
+    async invalidRevision => {
+      seam.value = {
+        ...seam.value,
+        workspace: { ...seam.value.workspace, revision: invalidRevision },
+      };
+      render();
+      await click(button('通知'));
+      const controls = host.querySelectorAll<HTMLInputElement>('input[role="switch"]');
+      await click(controls[0]);
+      expect(seam.value.run).toHaveBeenCalledTimes(1);
+      expect(seam.value.run.mock.calls[0]).toHaveLength(1);
+      expect(seam.value.run.mock.calls[0][0]).toEqual({
+        type: 'settings.update',
+        payload: { notifications: { qc: false } },
+      });
+    },
+  );
+
+  it('ignores stale pending receipt after switching workspace scope', async () => {
+    seam.value = {
+      ...seam.value,
+      workspace: { ...seam.value.workspace, revision: 3 },
+    };
+    render();
+    let resolveStale!: (value: unknown) => void;
+    seam.value.run.mockImplementationOnce(() => new Promise(resolve => { resolveStale = resolve; }));
+    const field = input('公司显示名称', '旧空间名称');
+    await blur(field);
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { workspaceName: '旧空间名称' } },
+      { expectedRevision: 3 },
+    );
+
+    // Switch to workspace-two at revision 0 while first save is still pending
+    const nextState = createMistState(ctx(), 'empty');
+    nextState.settings.workspaceName = '新空间';
+    seam.value = {
+      ...seam.value,
+      state: nextState,
+      workspace: { id: 'workspace-two', name: '新空间', ownerId: 'owner', revision: 0 },
+    };
+    await act(async () => paint());
+
+    // Old workspace receipt resolves late with revision 99 -> must NOT pollute workspace-two
+    await act(async () => {
+      resolveStale({ requestId: 'stale-req', revision: 99, result: {} });
+    });
+
+    const nextField = input('公司显示名称', '新空间已改名');
+    await blur(nextField);
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { workspaceName: '新空间已改名' } },
+      { expectedRevision: 0 },
+    );
+  });
+
+  it('prevents older receipt revision from regressing past in-flight bump when clean, and pins receipt revision when still dirty', async () => {
+    // Subcase A: clean after save -> in-flight push to 12 beats older receipt 10
+    seam.value = {
+      ...seam.value,
+      workspace: { ...seam.value.workspace, revision: 9 },
+    };
+    render();
+    let resolveFirst!: (value: unknown) => void;
+    seam.value.run.mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve; }));
+    const field = input('公司显示名称', '飞行中名称');
+    await blur(field);
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { workspaceName: '飞行中名称' } },
+      { expectedRevision: 9 },
+    );
+
+    // Background pushes workspace.revision to 12 while save is in flight
+    seam.value = {
+      ...seam.value,
+      workspace: { ...seam.value.workspace, revision: 12 },
+    };
+    await act(async () => paint());
+
+    // Older receipt 10 returns -> clean state keeps Math.max(10, 12) = 12
+    await act(async () => {
+      seam.value = {
+        ...seam.value,
+        state: applyMistCommand(seam.value.state, { type: 'settings.update', payload: { workspaceName: '飞行中名称' } }, ctx()).state,
+      };
+      resolveFirst({ requestId: 'r-old', revision: 10, result: {} });
+    });
+    await act(async () => paint());
+    await click(button('通知'));
+    const controls = host.querySelectorAll<HTMLInputElement>('input[role="switch"]');
+    await click(controls[0]);
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { notifications: { qc: false } } },
+      { expectedRevision: 12 },
+    );
+
+    // Subcase B: user continues typing while save is in flight -> remains dirty and pins receipt revision 10
+    act(() => root!.unmount());
+    host.remove();
+    seam.value = {
+      ...seam.value,
+      state: createMistState(ctx(), 'empty'),
+      workspace: { id: 'workspace-one', name: '第一公司', ownerId: 'owner', revision: 9 },
+    };
+    seam.value.run.mockClear();
+    render();
+    let resolveSecond!: (value: unknown) => void;
+    seam.value.run.mockImplementationOnce(() => new Promise(resolve => { resolveSecond = resolve; }));
+    const dirtyField = input('公司显示名称', '第一次输入');
+    await blur(dirtyField);
+
+    // While in flight, background pushes to 12 AND user types a newer value
+    seam.value = {
+      ...seam.value,
+      workspace: { ...seam.value.workspace, revision: 12 },
+    };
+    await act(async () => paint());
+    input('公司显示名称', '飞行中继续输入');
+
+    // Receipt 10 returns -> dirty state remains anchored at 10 (not bumped to 12)
+    await act(async () => {
+      resolveSecond({ requestId: 'r-dirty', revision: 10, result: {} });
+    });
+    await blur(host.querySelector<HTMLInputElement>('input[aria-label="公司显示名称"]')!);
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { workspaceName: '飞行中继续输入' } },
+      { expectedRevision: 10 },
+    );
+  });
+
+  it('omits expectedRevision when clean revision transitions 9 -> undefined, then recaptures 0 on undefined -> 0', async () => {
+    seam.value = {
+      ...seam.value,
+      workspace: { ...seam.value.workspace, revision: 9 },
+    };
+    render();
+
+    // 9 -> undefined: clean sync clears lock and omits expectedRevision
+    seam.value = {
+      ...seam.value,
+      workspace: { ...seam.value.workspace, revision: undefined },
+    };
+    await act(async () => paint());
+    await click(button('通知'));
+    const controls = host.querySelectorAll<HTMLInputElement>('input[role="switch"]');
+    seam.value.run.mockImplementationOnce(async (command: MistCommand) => {
+      seam.value.state = applyMistCommand(seam.value.state, command, ctx()).state;
+      return { result: {} };
+    });
+    await click(controls[0]);
+    expect(seam.value.run.mock.calls[0]).toHaveLength(1);
+    expect(seam.value.run.mock.calls[0][0]).toEqual({
+      type: 'settings.update',
+      payload: { notifications: { qc: false } },
+    });
+
+    // undefined -> 0: recaptures 0 and sends { expectedRevision: 0 }
+    seam.value = {
+      ...seam.value,
+      workspace: { ...seam.value.workspace, revision: 0 },
+    };
+    await act(async () => paint());
+    await click(controls[1]);
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { notifications: { shipping: false } } },
+      { expectedRevision: 0 },
+    );
+  });
+});
