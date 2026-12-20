@@ -379,6 +379,68 @@ describe('多人保存冲突自动重试：只在最新状态上重新执行可�
     expect(merged.receipt.revision).toBe(2);
     expect(db.workspaces.get(created.id).state.fulfillment.shippingTerms.map((t: any) => t.orderId).sort()).toEqual([f.orderId, 'o-other'].sort());
   });
+
+  it('W176: ordinary agent proposal confirmation checks shipmentReadKeys against sourceRevision even with latest revision', async () => {
+    const all = [...new Set(MIST_READ_SECTIONS.flatMap(section => section.permissions)), 'orders:write', 'shipments:write', 'ai:chat', 'ai:write:medium'];
+    auth.users.get('owner')!.permissions = all; auth.users.get('other')!.permissions = all;
+    const repo = repoFor(db, contract), created = await repo.create(owner, { name: 'Proposal read keys', seed: 'empty' });
+    const f = shipmentFixture();
+    f.approveOrder();
+    const state = structuredClone(f.state);
+    const otherOrder = structuredClone(state.orders[0]);
+    otherOrder.id = 'o-other'; otherOrder.code = 'SO-OTHER';
+    state.orders.push(otherOrder);
+    state.memberIds = ['other'];
+    db.workspaces.get(created.id).state = state;
+
+    const agent = { ...owner, actorKind: 'agent' as const, agentSessionId: 'sess-w176', agentMode: 'operate' as const };
+    const createdProp = await repo.execute(agent, created.id, {
+      requestId: 'prop-terms-1', expectedRevision: 0,
+      command: {
+        type: 'agent.proposal.create',
+        payload: {
+          command: { type: 'fulfillment.shipments.sourceTerms', payload: { orderId: f.orderId, consignee: '甲仓', partialAllowed: true, mode: 'sea', confirmedAt: '2026-10-13', evidence: '甲合同' } },
+          summary: ['登记出运条款'],
+        },
+      } as any,
+    });
+    const propId = createdProp.receipt.result.id as string;
+    const stored = db.workspaces.get(created.id).state.agentProposals.find((p: any) => p.id === propId);
+    expect(stored.taskId).toBeUndefined();
+    expect(stored.sourceRevision).toBe(0);
+
+    // 1. 无关订单更新不影响确认：针对 o-other 的提议在 f.orderId 未变时正常确认（而针对 f.orderId 的 propId 不受 o-other 更新影响）
+    const targetItemId = db.workspaces.get(created.id).state.orders.find((o: any) => o.id === f.orderId).checklist[0].id;
+    const createdOtherProp = await repo.execute(agent, created.id, {
+      requestId: 'prop-terms-other', expectedRevision: createdProp.receipt.revision,
+      command: {
+        type: 'agent.proposal.create',
+        payload: {
+          command: { type: 'fulfillment.shipments.sourceTerms', payload: { orderId: 'o-other', consignee: '乙仓', partialAllowed: true, mode: 'sea', confirmedAt: '2026-10-13', evidence: '乙合同' } },
+          summary: ['登记无关订单出运条款'],
+        },
+      } as any,
+    });
+    const unrelated = await repo.execute(other, created.id, {
+      requestId: 'update-target-order-unrelated-to-other', expectedRevision: createdOtherProp.receipt.revision,
+      command: { type: 'order.checklist', payload: { orderId: f.orderId, itemId: targetItemId, done: true } } as any,
+    });
+    // 2. f.orderId 的更新对针对 o-other 的提议无交集：即使传入最新 revision 也正常确认
+    const otherPropId = createdOtherProp.receipt.result.id as string;
+    const okConfirmed = await repo.execute(owner, created.id, {
+      requestId: 'confirm-unrelated-ok', expectedRevision: unrelated.receipt.revision,
+      command: { type: 'agent.proposal.confirm', payload: { id: otherPropId } } as any,
+    });
+    expect(okConfirmed.receipt.revision).toBe(unrelated.receipt.revision + 1);
+    expect(db.workspaces.get(created.id).state.agentProposals.find((p: any) => p.id === otherPropId).state).toBe('confirmed');
+
+    // 3. 关联订单 f.orderId 已在 rev 3 更新（仅 hit shipmentReadKeys 读键，未改 shippingTerms），即使确认请求传最新 revision，也须 409 REVISION_CONFLICT
+    await expect(repo.execute(owner, created.id, {
+      requestId: 'confirm-stale-read-key', expectedRevision: okConfirmed.receipt.revision,
+      command: { type: 'agent.proposal.confirm', payload: { id: propId } } as any,
+    })).rejects.toMatchObject({ status: 409, code: 'REVISION_CONFLICT' });
+    expect(db.workspaces.get(created.id).state.agentProposals.find((p: any) => p.id === propId).state).toBe('pending');
+  });
 });
 
 it('allocates distinct supplier codes for concurrent creators and keeps the code on receipt replay',async()=>{

@@ -506,13 +506,17 @@ describe('External Agent confirmation uses the proposed source version',()=>{
     const customer=workspace.state.customers.find((c:any)=>c.ownerId==='demo-sales')!;
     expect(customer).toBeDefined();
     const command={type:'customer.update',payload:{id:customer.id,patch:{terms:'T/T 30% 预付'}}};
+    const sourceRevision=workspace.revision;
     const result=await tool('bambook_execute',{workspaceId:workspace.id,command});
     expect(result.isError).not.toBe(true);expect(result.structuredContent.status).toBe('awaiting_confirmation');
     const base='/api/mist/workspaces/'+workspace.id;
     const current=async()=>(await client.get(base).expect(200)).body.workspace;
     const run=async(command:any)=>client.post(base+'/commands').send({requestId:randomUUID(),expectedRevision:(await current()).revision,command});
     const id=result.structuredContent.receipt.result.id;
-    return{client,base,current,run,id,customer};
+    const createdProposal=(await current()).state.agentProposals.find((p:any)=>p.id===id);
+    expect(createdProposal.taskId).toBeUndefined();
+    expect(createdProposal.sourceRevision).toBe(sourceRevision);
+    return{client,base,current,run,id,customer,sourceRevision};
   }
   it('refuses confirmation after another writer changes the same proposed customer field',async()=>{
     const f=await proposalFixture();
