@@ -6839,5 +6839,6 @@
   "收件人最多 20 个": "Up to 20 recipients allowed",
   "邮箱格式无效：{0}": "Invalid email format: {0}",
   "督办事项请写 2–60 个字": "Enter 2–60 characters for the follow-up item",
-  "说明不超过 200 字": "Note must not exceed 200 characters"
+  "说明不超过 200 字": "Note must not exceed 200 characters",
+  "新建数字档案": "New digital archive"
 }
