@@ -214,7 +214,9 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, run,onErrorP
     }
   }
   const purchaseOrderIdById = new Map((state.fulfillment?.purchases || []).map(p => [p.id, p.orderId]));
+  const rowHasMarkupLine = (r: OrderActualCost) => r.purchases.some(l => l.key.startsWith('mk:'));
   const rowUsesInternalSupply = (r: OrderActualCost) => {
+    if (rowHasMarkupLine(r)) return true;
     if (r.internal || !hasInternalSupply) return false;
     if (affectedFromAllocations.has(r.orderId)) return true;
     return r.purchases.some(l => {
@@ -224,20 +226,31 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, run,onErrorP
       return !!srcOrderId && srcOrderId !== r.orderId && internalSupplyOrderIds.has(srcOrderId);
     });
   };
-  const rows = orders.map(o => orderActualCost(state, o.id, basis, month, asOf,materialCostBasis,claimCostBasis)).sort((a, b) => (STATUS_ORDER[a.status] - STATUS_ORDER[b.status]) || (rateOf(a) ?? 0) - (rateOf(b) ?? 0) || a.code.localeCompare(b.code));
   const marginHiddenForRow = (r: OrderActualCost) => profitHidden && rowUsesInternalSupply(r);
+  const rows = orders.map(o => orderActualCost(state, o.id, basis, month, asOf,materialCostBasis,claimCostBasis)).sort((a, b) => {
+    const statusDiff = STATUS_ORDER[a.status] - STATUS_ORDER[b.status];
+    if (statusDiff) return statusDiff;
+    const aHidden = marginHiddenForRow(a), bHidden = marginHiddenForRow(b);
+    if (aHidden !== bHidden) return aHidden ? 1 : -1;
+    if (!aHidden) {
+      const rateDiff = (rateOf(a) ?? 0) - (rateOf(b) ?? 0);
+      if (rateDiff) return rateDiff;
+    }
+    return a.code.localeCompare(b.code);
+  });
   const ok = rows.filter(r => r.status === 'ok' && !r.internal), internalRows = rows.filter(r => r.status === 'ok' && r.internal), total = (pick: (r: OrderActualCost) => number | null, list = ok) => sumCny(list, pick);
   const anyMarginAffected = profitHidden && ok.some(rowUsesInternalSupply);
-  const t = { revenue: total(r => r.revenueCny), purchase: total(r => r.purchaseCny), expense: total(r => r.expenseCny), margin: total(marginOf), internalCost: total(r => r.costCny, internalRows) };
+  const anyInternalCostAffected = profitHidden && internalRows.some(rowUsesInternalSupply);
+  const t = { revenue: total(r => r.revenueCny), purchase: anyMarginAffected ? null : total(r => r.purchaseCny), expense: total(r => r.expenseCny), margin: anyMarginAffected ? null : total(marginOf), internalCost: anyInternalCostAffected ? null : total(r => r.costCny, internalRows) };
   const expenses = showVoided ? orderExpenses(state) : activeExpenses(state);
   const detail = rows.find(r => r.orderId === open);
   const columns: Column<OrderActualCost>[] = [
     { key: 'code', header: '订单', width: 'minmax(120px, 1.25fr)', render: r => <div className="mist-col" style={{ gap: 2 }}><b>{r.code}</b><small className="mist-muted">{r.customer}</small></div> },
     { key: 'rev', header: '收入 CNY', width: 'minmax(90px, 0.95fr)', align: 'right', render: r => r.internal ? <Pill tone="neutral">{uiText("内部订单")}</Pill> : cnyCell(r.revenueCny) },
-    { key: 'pur', header: '采购 CNY', width: 'minmax(90px, 0.95fr)', align: 'right', render: r => cnyCell(r.purchaseCny) },
+    { key: 'pur', header: '采购 CNY', width: 'minmax(90px, 0.95fr)', align: 'right', render: r => marginHiddenForRow(r) ? <span className="mist-note">{uiText('已隐藏')}</span> : cnyCell(r.purchaseCny) },
     { key: 'exp', header: '费用 CNY', width: 'minmax(88px, 0.9fr)', align: 'right', render: r => r.expenses.length ? cnyCell(r.expenseCny) : <span className="mist-note">{uiText("未登记")}</span> },
     { key: 'rebate', header: '退税', width: 'minmax(88px, 0.9fr)', align: 'right', render: r => r.internal ? '—' : r.domestic ? <span className="mist-note" style={{ whiteSpace: 'normal' }}>{uiText('内销不适用')}</span> : !shown ? <span className="mist-note" style={{ whiteSpace: 'normal' }}>{uiText(hiddenText)}</span> : r.rebate.used ? money(r.rebate.used) : '—' },
-    { key: 'margin', header: shown ? '实际毛利（含退税）' : '实际毛利（不含退税）', width: 'minmax(110px, 1.15fr)', align: 'right', render: r => { if (r.internal) return <span className="mist-note">{uiText("成本 ")}{cnyCell(r.costCny)}</span>; if (marginHiddenForRow(r)) return <span className="mist-note">{uiText('已隐藏')}</span>; const m = marginOf(r); return m === null ? <span className="mist-note">—</span> : <b className={m < 0 ? 'mist-tone-bad' : undefined}>{money(m)}</b>; }, sortValue: r => r.internal || marginHiddenForRow(r) ? -Infinity : marginOf(r) ?? -Infinity },
+    { key: 'margin', header: shown ? '实际毛利（含退税）' : '实际毛利（不含退税）', width: 'minmax(110px, 1.15fr)', align: 'right', render: r => { if (r.internal) return marginHiddenForRow(r) ? <span className="mist-note">{uiText('已隐藏')}</span> : <span className="mist-note">{uiText("成本 ")}{cnyCell(r.costCny)}</span>; if (marginHiddenForRow(r)) return <span className="mist-note">{uiText('已隐藏')}</span>; const m = marginOf(r); return m === null ? <span className="mist-note">—</span> : <b className={m < 0 ? 'mist-tone-bad' : undefined}>{money(m)}</b>; }, sortValue: r => r.internal || marginHiddenForRow(r) ? -Infinity : marginOf(r) ?? -Infinity },
     { key: 'rate', header: '毛利率', width: '68px', align: 'right', render: r => marginHiddenForRow(r) ? <span className="mist-note">{uiText('已隐藏')}</span> : pct(rateOf(r)) },
     { key: 'status', header: '状态', width: 'minmax(150px, 1.6fr)', render: r => <>{r.status === 'norate' ? <Pill tone="warn">{ui`缺 ${r.missing.join(listSep)} 汇率`}</Pill> : r.status === 'nocost' ? <Pill tone="neutral">{uiText("无已批准采购")}</Pill> : r.estimated ? <Pill tone="neutral">{uiText("含暂估")}</Pill> : <Pill tone="ok">{uiText("无暂估")}</Pill>}{r.pendingPurchases > 0 && <div className="mist-note">{ui`${r.pendingPurchases} 张采购未批准，未计入`}</div>}</> },
   ];
@@ -251,7 +264,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, run,onErrorP
     { key: 'state', header: '', width: 'minmax(84px, 0.8fr)', render: e => e.voided ? <Pill tone="neutral">{uiText("已作废")}</Pill> : canWrite && !expensePayableBill(state, e) ? <Button size="sm" variant="quiet" disabled={busy || voidBusy} aria-label={ui`作废此条 ${e.code}`} onClick={() => { voidingRevisionRef.current = captureRevision(); voidUnsaved.restore(); setVoidError(''); setReason(''); setVoiding(e); }}>{uiText("作废此条")}</Button> : null },
   ];
   const exportCsv = (format: 'csv' | 'xlsx' = 'csv') => (format === 'xlsx' ? (name: string, headers: string[], rows: unknown[][]) => downloadModuleXlsx(name.replace(/\.csv$/, '.xlsx'), [{ name: '订单核算', headers, rows }]) : downloadModuleCsv)(`订单核算-${FX_BASIS_LABEL[basis]}-${asOf}.csv`, ['订单', '客户', '类型', '收入CNY', '采购CNY', '费用CNY', '退税CNY', '毛利不含退税', '毛利含退税', '毛利率%', '状态'],
-    rows.map(r => { const mHidden = marginHiddenForRow(r); return [r.code, r.customer, r.internal ? '内部订单' : '对外订单', r.internal ? '' : r.revenueCny ?? '', r.purchaseCny ?? '', r.expenseCny ?? '', r.internal ? '' : r.domestic ? '内销不适用' : shown ? r.rebate.used : hiddenText, mHidden ? '已隐藏' : r.marginEx ?? '', mHidden ? '已隐藏' : shown ? r.marginIn ?? '' : hiddenText, mHidden ? '已隐藏' : rateOf(r) === null ? '' : (rateOf(r)! * 100).toFixed(1), r.status === 'norate' ? '缺汇率' : r.status === 'nocost' ? '无已批准采购' : r.estimated ? '含暂估' : '无暂估']; }));
+    rows.map(r => { const mHidden = marginHiddenForRow(r); return [r.code, r.customer, r.internal ? '内部订单' : '对外订单', r.internal ? '' : r.revenueCny ?? '', mHidden ? '已隐藏' : r.purchaseCny ?? '', r.expenseCny ?? '', r.internal ? '' : r.domestic ? '内销不适用' : shown ? r.rebate.used : hiddenText, mHidden ? '已隐藏' : r.marginEx ?? '', mHidden ? '已隐藏' : shown ? r.marginIn ?? '' : hiddenText, mHidden ? '已隐藏' : rateOf(r) === null ? '' : (rateOf(r)! * 100).toFixed(1), r.status === 'norate' ? '缺汇率' : r.status === 'nocost' ? '无已批准采购' : r.estimated ? '含暂估' : '无暂估']; }));
   const closeVoid = () => { voidUnsaved.release(); voidingRevisionRef.current = undefined; setVoiding(null); setReason(''); setVoidError(''); };
   const closePaying = () => { payUnsaved.release(); payingRevisionRef.current = undefined; setPaying(null); setPayInitialSnapshot(null); setPayError(''); };
   const requestCloseVoid = () => { if (busy || voidBusy || voidLockRef.current) return; voidUnsaved.guard(closeVoid); };
@@ -282,7 +295,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, run,onErrorP
     } catch (e) {
       if (!live.current || activeScopeRef.current !== boundScope || epoch !== epochRef.current) return;
       if (wasDirty) payUnsaved.restore();
-      const message = e instanceof Error && e.message ? e.message : '操作失败，请重试';
+      const message = e instanceof Error && e.message ? e.message : uiText('操作失败，请重试');
       setPayError(message);
       onErrorPresented?.(message);
     } finally {
@@ -315,7 +328,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, run,onErrorP
     } catch (e) {
       if (!live.current || activeScopeRef.current !== boundScope || epoch !== epochRef.current) return;
       if (wasDirty) voidUnsaved.restore();
-      const message = e instanceof Error && e.message ? e.message : '操作失败，请重试';
+      const message = e instanceof Error && e.message ? e.message : uiText('操作失败，请重试');
       setVoidError(message);
       onErrorPresented?.(message);
     } finally {
@@ -329,13 +342,13 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, run,onErrorP
       {basis !== 'quote' && <Field label={uiText("暂估月份")}><TextInput type="month" aria-label={uiText("核算暂估月份")} value={month} onChange={e => setMonth(e.target.value)} /></Field>}
     </Toolbar>
     {basis !== 'quote' && rows.some(r => r.status === 'norate') && <div className="mist-section"><Banner tone="warn" title={uiText("部分订单缺少折算汇率")} actions={onOpenFx ? <Button size="sm" onClick={onOpenFx}>{uiText("去维护汇率 / 结汇")}</Button> : undefined}>{uiText("在「财务管理 › 账户与余额」维护月末汇率或登记结汇后，即可自动核算人民币收入与毛利。")}</Banner></div>}
-    {profitHidden && hasInternalSupply && <div className="mist-section" data-internal-markup-hidden><Banner tone="warn" title={markupHiddenLabel} /></div>}
+    {profitHidden && (hasInternalSupply || rows.some(rowHasMarkupLine)) && <div className="mist-section" data-internal-markup-hidden><Banner tone="warn" title={markupHiddenLabel} /></div>}
     <StatGrid cols={internalRows.length > 0 ? 5 : 4}>
       <StatCard icon={Wallet} label={ui`收入 CNY · ${ok.length} 单`} value={statCny(t.revenue)} />
-      <StatCard icon={Receipt} label={uiText("采购成本")} value={statCny(t.purchase)} />
+      <StatCard icon={Receipt} label={uiText("采购成本")} value={anyMarginAffected ? uiText('已隐藏') : statCny(t.purchase)} foot={anyMarginAffected ? markupHiddenLabel : undefined} />
       <StatCard icon={Truck} label={uiText("分摊费用")} value={statCny(t.expense)} />
       <StatCard icon={TrendingUp} label={uiText(shown ? "实际毛利 · 含退税" : "实际毛利 · 不含退税")} value={anyMarginAffected ? uiText('已隐藏') : statCny(t.margin)} foot={anyMarginAffected ? markupHiddenLabel : ui`毛利率 ${pct(t.revenue && t.margin !== null ? t.margin / t.revenue : null)}`} />
-      {internalRows.length > 0 && <StatCard icon={Receipt} label={ui`内部订单成本 · ${internalRows.length} 单`} value={statCny(t.internalCost)} />}
+      {internalRows.length > 0 && <StatCard icon={Receipt} label={ui`内部订单成本 · ${internalRows.length} 单`} value={anyInternalCostAffected ? uiText('已隐藏') : statCny(t.internalCost)} foot={anyInternalCostAffected ? markupHiddenLabel : undefined} />}
     </StatGrid>
     <section className="mist-section"><Card><CardHeader title={uiText("订单实际核算")} />
       <DataTable ariaLabel={uiText("订单实际核算")} rows={rows} rowKey={r => r.orderId} columns={columns} minWidth={940} onRowClick={r => setOpen(r.orderId)} empty={<EmptyState title={uiText("没有已生效订单")} compact />} />
@@ -347,7 +360,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, run,onErrorP
       {detail && <div className="mist-content-flow" data-order-cost-detail={detail.orderId}>
         {(detail.internal ? (['purchases', 'expenses'] as const) : (['revenue', 'purchases', 'expenses'] as const)).map(k => <CostBlock key={k} title={uiText({ revenue: '收入', purchases: '采购成本', expenses: '分摊费用' }[k])} rows={k === 'purchases' && profitHidden ? detail.purchases.filter(line => !line.key.startsWith('mk:')) : detail[k]} />)}
         {!!detail.includedCredits?.length&&<CostBlock title={uiText('已含贷项')} rows={detail.includedCredits}/>}
-        {detail.internal ? <Card><CardBody><Facts items={[{label:uiText('实际成本'),value:cnyCell(detail.costCny)},...(!profitHidden&&detail.internalSale?[{label:ui`内部收入（加成 ${detail.internalSale.markupPercent}%）`,value:cnyCell(detail.internalSale.revenueCny)},{label:uiText('内部利润'),value:cnyCell(detail.internalSale.profitCny)}]:profitHidden&&orderById.get(detail.orderId)?.governance?.contract?.internalSupply?[{label:uiText('内部加成率'),value:uiText('已隐藏')}]:[])]}/></CardBody></Card> : <>
+        {detail.internal ? <Card><CardBody><Facts items={[{label:uiText('实际成本'),value:marginHiddenForRow(detail)?uiText('已隐藏'):cnyCell(detail.costCny)},...(!profitHidden&&detail.internalSale?[{label:ui`内部收入（加成 ${detail.internalSale.markupPercent}%）`,value:cnyCell(detail.internalSale.revenueCny)},{label:uiText('内部利润'),value:cnyCell(detail.internalSale.profitCny)}]:profitHidden&&(orderById.get(detail.orderId)?.governance?.contract?.internalSupply||marginHiddenForRow(detail))?[{label:uiText('内部加成率'),value:uiText('已隐藏')}]:[])]}/></CardBody></Card> : <>
         <Card><CardHeader title={uiText("出口退税")} sub={detail.domestic ? uiText('内销不适用') : shown ? ui`应退 ${money(detail.rebate.expected)} · 核准 ${money(detail.rebate.approved)} · 已到账 ${money(detail.rebate.received)}` : uiText(hiddenText)} /></Card>
         <Card><CardBody><Facts items={[
           ...(marginHiddenForRow(detail)?[{label:uiText('内部加成率'),value:uiText('已隐藏')}]:[]),
@@ -359,13 +372,13 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, run,onErrorP
     </Drawer>
     {register && <RegisterExpense key={scopeKey} state={state} asOf={asOf} busy={busy} openedRevision={registerRevisionRef.current} resolveSubmitRevision={resolveSubmitRevision} run={run} onCommitted={(usedRevision, receipt) => { recordCommitted(usedRevision, receipt); }} onErrorPresented={onErrorPresented} onClose={closeRegister} onDone={() => { registerRevisionRef.current = undefined; setRegister(false); toast('费用已登记并分摊'); }} />}
     <Dialog open={!!voiding} onClose={requestCloseVoid} tone="bad" title={ui`作废 ${voiding?.code ?? ''}`} description={uiText("作废后不再计入订单成本，原记录保留。")} footer={<><Button disabled={busy || voidBusy} onClick={requestCloseVoid}>{uiText("取消")}</Button><Button variant="danger" loading={voidBusy} disabled={busy || voidBusy || !reason.trim()} onClick={() => void doVoid()}>{uiText("作废此条")}</Button></>}>
-      {voidError && <Banner tone="bad" title={uiText(voidError)} />}
+      {voidError && <Banner tone="bad" title="操作未完成"><span>{voidError}</span></Banner>}
       <Field label={uiText("作废原因")}><TextInput aria-label={uiText("作废原因")} value={reason} onChange={e => setReason(e.target.value)} /></Field>
     </Dialog>
     <Dialog open={!!paying} onClose={requestClosePaying} title={ui`转应付 ${paying?.code ?? ''}`} description={paying ? ui`${uiText(EXPENSE_CATEGORIES[paying.category])} · ${paying.amount} ${paying.currency}。生成应付票据后在「财务管理 › 应付待办」按票申请付款；成本仍按费用台账计，不重复计入。` : undefined} footer={<><Button disabled={busy || payableBusy} onClick={requestClosePaying}>{uiText("取消")}</Button><Button variant="primary" loading={payableBusy} disabled={busy || payableBusy || !payForm.supplierId || !payForm.invoiceNo.trim() || !payForm.due} onClick={() => void doPayable()}>{uiText("转应付")}</Button></>}>
-      {payError && <Banner tone="bad" title={uiText(payError)} />}
+      {payError && <Banner tone="bad" title="操作未完成"><span>{payError}</span></Banner>}
       <FormGrid>
-        <Field label={uiText("收款供应商")} required hint={uiText("货代、报关行等须先在供应商管理建档")}><Select aria-label={uiText("收款供应商")} value={payForm.supplierId} onChange={e => setPayForm({ ...payForm, supplierId: e.target.value })} options={[{ value: '', label: '选择供应商' }, ...eligibleSuppliers.map(x => ({ value: x.id, label: `${x.code} · ${x.name}` }))]} /></Field>
+        <Field label={uiText("收款供应商")} required hint={uiText("货代、报关行等须先在供应商管理建档")}><Select aria-label={uiText("收款供应商")} value={payForm.supplierId} onChange={e => setPayForm({ ...payForm, supplierId: e.target.value })} options={[{ value: '', label: '选择供应商' }, ...eligibleSuppliers.map(x => ({ value: x.id, label: `${x.code} · ${x.name}`, preserveLabel: true }))]} /></Field>
         <Field label={uiText("发票号")} required><TextInput aria-label={uiText("发票号")} value={payForm.invoiceNo} onChange={e => setPayForm({ ...payForm, invoiceNo: e.target.value })} /></Field>
         <Field label={uiText("付款到期日")} required><TextInput aria-label={uiText("付款到期日")} type="date" value={payForm.due} onChange={e => setPayForm({ ...payForm, due: e.target.value })} /></Field>
         <Field label={uiText("税额")}><TextInput aria-label={uiText("税额")} type="number" step="0.01" value={payForm.taxAmount} onChange={e => setPayForm({ ...payForm, taxAmount: e.target.value })} /></Field>
@@ -400,7 +413,7 @@ function RegisterExpense({ state, asOf, busy, openedRevision, resolveSubmitRevis
   const shipments = state.fulfillment.shipments.filter(s => s.state !== 'cancelled');
   const orders = state.orders.filter(o => !o.governance || o.governance.status === 'approved');
   const [v, setV] = React.useState({ category: 'freight' as ExpenseCategory, vendor: '', ref: '', date: asOf, currency: 'USD', amount: '', note: '', scope: (shipments.length ? 'shipment' : 'orders') as 'shipment' | 'orders', shipmentId: '', basis: 'volume' as AllocationBasis });
-  const [picked, setPicked] = React.useState<string[]>([]), [manual, setManual] = React.useState<Record<string, string>>({}), [error, setError] = React.useState('');
+  const [picked, setPicked] = React.useState<string[]>([]), [manual, setManual] = React.useState<Record<string, string>>({}), [validationError, setValidationError] = React.useState(''), [serverError, setServerError] = React.useState('');
   const [initialSnapshot] = React.useState(() => expenseDraftSnapshot(v, picked, manual));
   const dirty = expenseDraftSnapshot(v, picked, manual) !== initialSnapshot;
   const regUnsaved = useUnsavedGuard({ dirty });
@@ -416,12 +429,14 @@ function RegisterExpense({ state, asOf, busy, openedRevision, resolveSubmitRevis
     if (busy || submitting || submitLockRef.current) return;
     const trimmedAmount = v.amount.trim();
     if (!/^\d{1,12}(\.\d{1,2})?$/.test(trimmedAmount)) {
-      setError('金额须为最多两位小数的非负数');
+      setServerError('');
+      setValidationError('金额须为最多两位小数的非负数');
       return;
     }
     const numericAmount = Number(trimmedAmount);
     if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
-      setError('费用金额须大于 0');
+      setServerError('');
+      setValidationError('费用金额须大于 0');
       return;
     }
     const token = Symbol('registerExpense');
@@ -430,7 +445,8 @@ function RegisterExpense({ state, asOf, busy, openedRevision, resolveSubmitRevis
     submitLockRef.current = token;
     if (wasDirty) regUnsaved.release();
     setSubmitting(true);
-    setError('');
+    setValidationError('');
+    setServerError('');
     try {
       const cmd = { type: 'cost.expense.register', payload: { ...v, amount: trimmedAmount, ...(v.scope === 'shipment' ? { shipmentId: v.shipmentId } : { orderIds: picked }), ...(v.basis === 'manual' ? { manual: scopeOrders.map(orderId => ({ orderId, amount: manual[orderId] ?? '' })) } : {}) } } as MistCommand;
       const receipt = usedRevision === undefined ? await run(cmd) : await run(cmd, { expectedRevision: usedRevision });
@@ -439,12 +455,13 @@ function RegisterExpense({ state, asOf, busy, openedRevision, resolveSubmitRevis
         onCommitted(usedRevision, receipt);
         onDone();
       }
-    } catch (e) { if(live.current){if (wasDirty) regUnsaved.restore(); const message=e instanceof Error?e.message:'登记失败';setError(message);onErrorPresented?.(message);} }
+    } catch (e) { if(live.current){if (wasDirty) regUnsaved.restore(); const message=e instanceof Error&&e.message?e.message:uiText('登记失败');setServerError(message);onErrorPresented?.(message);} }
     finally { if (submitLockRef.current === token) submitLockRef.current = null; if (live.current) setSubmitting(false); }
   };
   return <><Dialog open onClose={requestClose} title={uiText("登记费用")} width={640}
     footer={<><Button disabled={busy || submitting} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={submitting} disabled={busy || submitting || !v.amount.trim() || !scopeOrders.length} onClick={() => void submit()}>{uiText("登记并分摊")}</Button></>}>
-    {error && <Banner tone="bad" title={uiText(error)} />}
+    {validationError && <Banner tone="bad" title={validationError} />}
+    {serverError && <Banner tone="bad" title="操作未完成"><span>{serverError}</span></Banner>}
     <FormGrid>
       <Field label={uiText("费用类别")}><Select aria-label={uiText("费用类别")} value={v.category} onChange={e => set({ category: e.target.value as ExpenseCategory })} options={Object.entries(EXPENSE_CATEGORIES).map(([value, label]) => ({ value, label }))} /></Field>
       <Field label={uiText("费用日期")}><TextInput type="date" aria-label={uiText("费用日期")} value={v.date} max={asOf} onChange={e => set({ date: e.target.value })} /></Field>
@@ -455,8 +472,8 @@ function RegisterExpense({ state, asOf, busy, openedRevision, resolveSubmitRevis
       <Field label={uiText("分摊范围")}><Select aria-label={uiText("分摊范围")} value={v.scope} onChange={e => { const scope = e.target.value as 'shipment' | 'orders'; set({ scope, basis: scope === 'shipment' ? 'volume' : 'value' }); }} options={[{ value: 'shipment', label: '按出运' }, { value: 'orders', label: '按订单' }]} /></Field>
       <Field label={uiText("分摊口径")}><Select aria-label={uiText("分摊口径")} value={v.basis} onChange={e => set({ basis: e.target.value as AllocationBasis })} options={bases.map(b => ({ value: b, label: ALLOCATION_BASES[b] }))} /></Field>
     </FormGrid>
-    {v.scope === 'shipment' ? <Field label={uiText("出运")} required><Select aria-label={uiText("出运")} value={v.shipmentId} onChange={e => set({ shipmentId: e.target.value })} options={[{value:'',label:'请选择出运'},...shipments.map(s => ({ value: s.id, label: `${s.code} · ${s.customer}` }))]} /></Field>
-      : <div className="mist-col" role="group" aria-label={uiText("选择订单")} style={{ gap: 4, maxHeight: 200, overflow: 'auto' }}>{orders.map(o => <Checkbox key={o.id} checked={picked.includes(o.id)} onChange={c => setPicked(p => c ? [...p, o.id] : p.filter(x => x !== o.id))} label={uiText(`${o.code} · ${o.customer} · ${o.currency}`)} />)}</div>}
+    {v.scope === 'shipment' ? <Field label={uiText("出运")} required><Select aria-label={uiText("出运")} value={v.shipmentId} onChange={e => set({ shipmentId: e.target.value })} options={[{value:'',label:'请选择出运'},...shipments.map(s => ({ value: s.id, label: `${s.code} · ${s.customer}`, preserveLabel: true }))]} /></Field>
+      : <div className="mist-col" role="group" aria-label={uiText("选择订单")} style={{ gap: 4, maxHeight: 200, overflow: 'auto' }}>{orders.map(o => <Checkbox key={o.id} checked={picked.includes(o.id)} onChange={c => setPicked(p => c ? [...p, o.id] : p.filter(x => x !== o.id))} label={<span>{`${o.code} · ${o.customer} · ${o.currency}`}</span>} />)}</div>}
     {v.basis === 'manual' && <div className="mist-col" style={{ gap: 4 }}>{scopeOrders.map(id => <Field key={id} label={ui`${code(id)} 分摊金额`}><TextInput aria-label={ui`${code(id)} 分摊金额`} inputMode="decimal" value={manual[id] ?? ''} onChange={e => setManual(m => ({ ...m, [id]: e.target.value }))} /></Field>)}</div>}
     <Field label={uiText("备注")}><TextInput aria-label={uiText("费用备注")} value={v.note} onChange={e => set({ note: e.target.value })} /></Field>
   </Dialog>{regUnsaved.dialog}</>;

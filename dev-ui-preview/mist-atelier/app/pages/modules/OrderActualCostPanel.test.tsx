@@ -869,3 +869,266 @@ it('W177: marks internal supply markup hidden and avoids silent inflated margins
   expect(fabDetail2.textContent).toContain('内部加成率');
   expect(fabDetail2.textContent).toContain('已隐藏');
 });
+
+it('W181-B: masks purchaseCny, mixed-row purchase StatCard, internal cost with mk:, and CSV/XLSX exports when profitHidden while keeping authorized viewer intact', async () => {
+  const ModuleWorkbench = await import('./ModuleWorkbench');
+  const csvSpy = vi.spyOn(ModuleWorkbench, 'downloadModuleCsv').mockImplementation(() => {});
+  const xlsxSpy = vi.spyOn(ModuleWorkbench, 'downloadModuleXlsx').mockImplementation(() => {});
+  try {
+    state = structuredClone(state);
+    state.orders = [
+      {
+        id: 'ord-normal',
+        code: 'SO-N-001',
+        customer: '普通客户',
+        currency: 'CNY',
+        amount: 2000,
+        state: '生产中',
+        governance: { status: 'approved', contract: { kind: 'external' } },
+      } as any,
+      {
+        id: 'int-fab-src',
+        code: 'SO-F-INT-B',
+        customer: '成衣组',
+        currency: 'CNY',
+        amount: 0,
+        state: '备料',
+        governance: {
+          status: 'approved',
+          contract: {
+            kind: 'internal',
+            internalSupply: { group: 'garment', receiverId: 'u-recv', markupPercent: 10 },
+          },
+        },
+      } as any,
+      {
+        id: 'gar-recv',
+        code: 'SO-G-RECV-B',
+        customer: 'Acme',
+        currency: 'CNY',
+        amount: 5000,
+        state: '生产中',
+        governance: { status: 'approved', contract: { kind: 'external' } },
+      } as any,
+      {
+        id: 'int-recv',
+        code: 'SO-I-RECV-B',
+        customer: '研发打样组',
+        currency: 'CNY',
+        amount: 0,
+        state: '备料',
+        governance: { status: 'approved', contract: { kind: 'internal' } },
+      } as any,
+    ];
+    state.fulfillment.purchases = [
+      {
+        id: 'po-norm',
+        code: 'PO-N-1',
+        orderId: 'ord-normal',
+        supplier: '常规厂',
+        state: 'approved',
+        quantity: 10,
+        price: 50,
+        currency: 'CNY',
+        kind: 'finished',
+        domain: 'garment',
+      } as any,
+      {
+        id: 'po-fab-src',
+        code: 'PO-F-SRC',
+        orderId: 'int-fab-src',
+        supplier: '面料厂',
+        state: 'approved',
+        quantity: 100,
+        price: 20,
+        currency: 'CNY',
+        kind: 'material',
+        domain: 'fabric',
+      } as any,
+      {
+        id: 'po-gar-cmt',
+        code: 'PO-G-CMT',
+        orderId: 'gar-recv',
+        supplier: '成衣厂',
+        state: 'approved',
+        quantity: 100,
+        price: 15,
+        currency: 'CNY',
+        kind: 'processing',
+        domain: 'garment',
+      } as any,
+    ];
+    // 50% of po-fab-src (1000) goes to gar-recv (+100 markup => 2600 purchaseCny), 50% (1000) goes to int-recv (+100 markup => 1100 costCny)
+    const unmaskedBasis = [
+      { purchaseId: 'po-fab-src', weights: [{ orderId: 'gar-recv', weight: '1' }, { orderId: 'int-recv', weight: '1' }] },
+    ];
+    const renderView = (profitHidden: boolean) => act(() => root.render(
+      <MistRoot><ToastProvider>
+        <OrderActualCostPanel state={state} asOf="2026-10-18" canWrite={false} busy={false} run={run} profitHidden={profitHidden} materialCostBasis={unmaskedBasis} />
+      </ToastProvider></MistRoot>,
+    ));
+
+    // 1) Unauthorized viewer (profitHidden=true) with unmasked state & mixed rows
+    renderView(true);
+    const purStat = [...host.querySelectorAll('.mist-stat')].find(n => n.textContent?.includes('采购成本'))!;
+    expect(purStat.textContent).toContain('已隐藏');
+    expect(purStat.textContent).not.toContain('3,100.00');
+    expect(purStat.textContent).not.toContain('3,000.00');
+    const intStat = [...host.querySelectorAll('.mist-stat')].find(n => n.textContent?.includes('内部订单成本'))!;
+    expect(intStat.textContent).toContain('已隐藏');
+    expect(intStat.textContent).not.toContain('1,100.00');
+    expect(intStat.textContent).not.toContain('1,000.00');
+
+    const table = getByRole(host, 'table', { name: '订单实际核算' });
+    const headers = [...table.querySelectorAll('[role="columnheader"]')].map(h => h.textContent);
+    const purIdx = headers.indexOf('采购 CNY');
+    const marginIdx = headers.findIndex(h => h?.includes('实际毛利'));
+    const rateIdx = headers.indexOf('毛利率');
+    const normRow = [...table.querySelectorAll('[role="row"]')].find(r => r.textContent?.includes('SO-N-001'))!;
+    const garRow = [...table.querySelectorAll('[role="row"]')].find(r => r.textContent?.includes('SO-G-RECV-B'))!;
+    const intRecvRow = [...table.querySelectorAll('[role="row"]')].find(r => r.textContent?.includes('SO-I-RECV-B'))!;
+    expect(normRow.querySelectorAll('[role="cell"],[role="gridcell"]')[purIdx]!.textContent).toBe('500.00');
+    expect(garRow.querySelectorAll('[role="cell"],[role="gridcell"]')[purIdx]!.textContent).toBe('已隐藏');
+    expect(garRow.querySelectorAll('[role="cell"],[role="gridcell"]')[marginIdx]!.textContent).toBe('已隐藏');
+    expect(garRow.querySelectorAll('[role="cell"],[role="gridcell"]')[rateIdx]!.textContent).toBe('已隐藏');
+    expect(intRecvRow.querySelectorAll('[role="cell"],[role="gridcell"]')[purIdx]!.textContent).toBe('已隐藏');
+    expect(intRecvRow.querySelectorAll('[role="cell"],[role="gridcell"]')[marginIdx]!.textContent).toBe('已隐藏');
+
+    // Internal consumer drawer hides 实际成本 and strips mk: lines
+    await click(intRecvRow);
+    const intDetail = document.querySelector('[data-order-cost-detail="int-recv"]') as HTMLElement;
+    expect(intDetail.textContent).toContain('实际成本');
+    expect(intDetail.textContent).toContain('已隐藏');
+    expect(intDetail.textContent).not.toContain('1,100.00');
+    expect(intDetail.textContent).not.toContain('面料组利润');
+    expect(intDetail.textContent).not.toContain('加成 10%');
+
+    // CSV & XLSX exports mask affected rows' purchaseCny & margins
+    await click(getByRole(host, 'button', { name: '导出 CSV' }));
+    await click(getByRole(host, 'button', { name: '导出 Excel' }));
+    const csvRows = csvSpy.mock.calls[0][2] as unknown[][];
+    const xlsxRows = xlsxSpy.mock.calls[0][1][0].rows as unknown[][];
+    for (const exported of [csvRows, xlsxRows]) {
+      const eNorm = exported.find(r => r[0] === 'SO-N-001')!;
+      const eGar = exported.find(r => r[0] === 'SO-G-RECV-B')!;
+      const eInt = exported.find(r => r[0] === 'SO-I-RECV-B')!;
+      expect(eNorm[4]).toBe(500);
+      expect(eGar[4]).toBe('已隐藏');
+      expect(eGar[7]).toBe('已隐藏');
+      expect(eGar[8]).toBe('已隐藏');
+      expect(eGar[9]).toBe('已隐藏');
+      expect(eInt[4]).toBe('已隐藏');
+    }
+
+    // 2) Authorized viewer (profitHidden=false) keeps full numbers everywhere
+    csvSpy.mockClear();
+    xlsxSpy.mockClear();
+    renderView(false);
+    const authPurStat = [...host.querySelectorAll('.mist-stat')].find(n => n.textContent?.includes('采购成本'))!;
+    expect(authPurStat.textContent).toContain('3,100.00');
+    const authIntStat = [...host.querySelectorAll('.mist-stat')].find(n => n.textContent?.includes('内部订单成本'))!;
+    expect(authIntStat.textContent).toContain('1,100.00');
+    const authTable = getByRole(host, 'table', { name: '订单实际核算' });
+    const authGarRow = [...authTable.querySelectorAll('[role="row"]')].find(r => r.textContent?.includes('SO-G-RECV-B'))!;
+    expect(authGarRow.querySelectorAll('[role="cell"],[role="gridcell"]')[purIdx]!.textContent).toBe('2,600.00');
+    await click(getByRole(host, 'button', { name: '导出 CSV' }));
+    const authCsvGar = (csvSpy.mock.calls[0][2] as unknown[][]).find(r => r[0] === 'SO-G-RECV-B')!;
+    expect(authCsvGar[4]).toBe(2600);
+  } finally {
+    csvSpy.mockRestore();
+    xlsxSpy.mockRestore();
+  }
+});
+
+it('W181-B: preserves colliding business labels in en-US and separates local validation errors from raw server errors', async () => {
+  const { setInterfaceLanguage, ensureEnglishCatalogue } = await import('../../../../../services/interfaceLanguage');
+  try {
+    await ensureEnglishCatalogue();
+    setInterfaceLanguage('en-US');
+    state = structuredClone(state);
+    state.market.suppliers = [
+      { ...state.market.suppliers[0], id: 'sup-col', code: '确认关闭', name: '确认关闭', status: 'active' },
+    ];
+    state.fulfillment.shipments = [
+      { ...state.fulfillment.shipments[0], id: 'ship-col', code: 'SHP-COL', customer: '确认关闭', state: 'departed', lines: [{ orderId: state.orders[0].id, lineId: state.orderLines[0]?.id || 'l1', quantity: 1 }] } as any,
+    ];
+    state.orders = [
+      { ...state.orders[0], id: 'ord-col', code: 'SO-COL', customer: '确认关闭', currency: 'USD', governance: { status: 'approved', contract: { kind: 'external' } } } as any,
+    ];
+    state = applyMistCommand(state, {
+      type: 'cost.expense.register',
+      payload: { category: 'freight', vendor: '确认关闭', ref: 'FW-COL', date: '2026-10-15', currency: 'USD', amount: 120, scope: 'orders', orderIds: ['ord-col'], basis: 'equal' },
+    } as MistCommand, ctx).state;
+    render();
+
+    // 1) Payable dialog: supplier select preserves colliding business label while placeholder translates; server error stays verbatim
+    const payBtn = [...host.querySelectorAll('button')].find(b => b.getAttribute('aria-label')?.includes('FY-2026-0001') && /payable|AP|转应付/i.test(b.getAttribute('aria-label') || ''))!;
+    await click(payBtn);
+    const payDlg = getByRole(document.body, 'dialog', { name: /FY-2026-0001/i });
+    const supSelect = payDlg.querySelector('select') as HTMLSelectElement;
+    expect(supSelect.options[0].textContent).not.toBe('选择供应商');
+    expect(supSelect.options[1].textContent).toBe('确认关闭 · 确认关闭');
+    expect(supSelect.options[1].textContent).not.toContain('Confirm close');
+    type(payDlg.querySelector('input[type="date"]')!, '2026-11-15');
+    run.mockRejectedValueOnce(new Error('确认关闭'));
+    const paySubmit = [...payDlg.querySelectorAll('button')].find(b => b.getAttribute('data-variant') === 'primary')!;
+    await click(paySubmit);
+    const payAlert = getByRole(payDlg, 'alert');
+    expect(payAlert.textContent).toContain('Action could not be completed');
+    expect(payAlert.textContent).toContain('确认关闭');
+    expect(payAlert.textContent).not.toContain('Confirm close');
+    await click([...payDlg.querySelectorAll('button')].find(b => b.getAttribute('data-variant') !== 'primary')!);
+    const discardPayDlg = [...document.body.querySelectorAll('[role="dialog"]')].find(d => d !== payDlg)!;
+    await click([...discardPayDlg.querySelectorAll('button')].find(b => b.getAttribute('data-variant') === 'danger' || /discard|leave/i.test(b.textContent || ''))!);
+
+    // 2) Void dialog: server error stays verbatim under translated title
+    const voidBtn = [...host.querySelectorAll('button')].find(b => b.getAttribute('aria-label')?.includes('FY-2026-0001') && /void|作废/i.test(b.getAttribute('aria-label') || ''))!;
+    await click(voidBtn);
+    const voidDlg = getByRole(document.body, 'dialog', { name: /FY-2026-0001/i });
+    type(getByRole(voidDlg, 'textbox'), 'dup');
+    run.mockRejectedValueOnce(new Error('确认关闭'));
+    await click([...voidDlg.querySelectorAll('button')].find(b => b.getAttribute('data-variant') === 'danger')!);
+    const voidAlert = getByRole(voidDlg, 'alert');
+    expect(voidAlert.textContent).toContain('Action could not be completed');
+    expect(voidAlert.textContent).toContain('确认关闭');
+    expect(voidAlert.textContent).not.toContain('Confirm close');
+    await click([...voidDlg.querySelectorAll('button')].find(b => b.getAttribute('data-variant') !== 'danger')!);
+    const discardDlg = [...document.body.querySelectorAll('[role="dialog"]')].find(d => d !== voidDlg)!;
+    await click([...discardDlg.querySelectorAll('button')].find(b => b.getAttribute('data-variant') === 'danger' || /discard|leave/i.test(b.textContent || ''))!);
+
+    // 3) RegisterExpense dialog: shipment Select preserveLabel, order Checkbox verbatim, local validation translated, server error verbatim
+    const regOpen = [...host.querySelectorAll('button')].find(b => b.getAttribute('data-variant') === 'primary')!;
+    await click(regOpen);
+    const regDlg = getByRole(document.body, 'dialog');
+    const selects = [...regDlg.querySelectorAll('select')];
+    const shipSelect = selects.at(-1)!;
+    expect(shipSelect.options[0].textContent).not.toBe('请选择出运');
+    expect(shipSelect.options[1].textContent).toBe('SHP-COL · 确认关闭');
+    expect(shipSelect.options[1].textContent).not.toContain('Confirm close');
+    type(shipSelect, 'ship-col');
+
+    const amountInput = regDlg.querySelector('input[inputmode="decimal"]') as HTMLInputElement;
+    type(amountInput, '0');
+    const regSubmit = [...regDlg.querySelectorAll('button')].find(b => b.getAttribute('data-variant') === 'primary')!;
+    await click(regSubmit);
+    expect(getByRole(regDlg, 'alert').textContent).toContain('Expense amount must be greater than 0');
+
+    type(amountInput, '10');
+    run.mockRejectedValueOnce(new Error('确认关闭'));
+    await click(regSubmit);
+    const regAlert = getByRole(regDlg, 'alert');
+    expect(regAlert.textContent).toContain('Action could not be completed');
+    expect(regAlert.textContent).toContain('确认关闭');
+    expect(regAlert.textContent).not.toContain('Confirm close');
+    expect(regAlert.textContent).not.toContain('Expense amount must be greater than 0');
+
+    // Switch scope to orders and verify Checkbox label preserves colliding customer name
+    const scopeSelect = selects[2];
+    type(scopeSelect, 'orders');
+    const orderCheckbox = regDlg.querySelector('label.mist-check') as HTMLElement;
+    expect(orderCheckbox.textContent).toBe('SO-COL · 确认关闭 · USD');
+    expect(orderCheckbox.textContent).not.toContain('Confirm close');
+  } finally {
+    setInterfaceLanguage('zh-CN');
+  }
+});

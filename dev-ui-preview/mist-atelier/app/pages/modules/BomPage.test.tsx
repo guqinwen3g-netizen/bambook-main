@@ -405,3 +405,36 @@ it('W147-R2: closes Create/Edit wizard on same-route A->B switch, locks Edit dra
   await act(async () => { rejectLate(new Error('公司A迟到错误')); });
   expect(document.body.textContent).not.toContain('公司A迟到错误');
 });
+
+it('W181-B: preserves colliding anchor labels in en-US and displays raw server errors in confirm dialog without double uiText', async () => {
+  await ensureEnglishCatalogue();
+  setInterfaceLanguage('en-US');
+  state.orders.push({ id: 'ord-col', code: 'SO-COL', type: 'garment', customerId: 'c-1', customer: '确认关闭', currency: 'USD', state: '生产中' } as any);
+  await renderBom();
+
+  // 1) Create wizard anchor select preserves colliding customer name verbatim while placeholder translates
+  const createBtn = [...host.querySelectorAll('button')].find(b => b.getAttribute('data-variant') === 'primary')!;
+  await act(async () => createBtn.click());
+  const anchorSelect = host.querySelector('select') as HTMLSelectElement;
+  expect(anchorSelect.options[0].textContent).not.toBe('请选择');
+  const collidingOpt = [...anchorSelect.options].find(o => o.textContent?.includes('SO-COL'))!;
+  expect(collidingOpt.textContent).toContain('确认关闭');
+  expect(collidingOpt.textContent).not.toContain('Confirm close');
+  await act(async () => getByRole(host, 'button', { name: /back/i }).click());
+
+  // 2) Confirm dialog displays server error colliding with catalogue key verbatim under translated title
+  bridge.current.run.mockRejectedValueOnce(new Error('确认关闭'));
+  await act(async () => {
+    const row = [...host.querySelectorAll<HTMLElement>('[role="row"][tabindex]')].find(el => el.textContent?.includes('大衣参考成本'))!;
+    row.click();
+  });
+  const confirmAction = [...document.body.querySelectorAll('button')].find(b => /confirm/i.test(b.textContent || ''))!;
+  await act(async () => confirmAction.click());
+  const dlg = getByRole(document.body, 'dialog');
+  const submitBtn = [...dlg.querySelectorAll('button')].find(b => b.getAttribute('data-variant') === 'primary')!;
+  await act(async () => submitBtn.click());
+  const alert = getByRole(dlg, 'alert');
+  expect(alert.textContent).toContain('Action could not be completed');
+  expect(alert.textContent).toContain('确认关闭');
+  expect(alert.textContent).not.toContain('Confirm close');
+});
