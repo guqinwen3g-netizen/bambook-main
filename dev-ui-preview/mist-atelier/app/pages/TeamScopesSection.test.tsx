@@ -336,3 +336,33 @@ it('renders countText and TeamScopesSection in en-US with zero CJK remnants', as
     setInterfaceLanguage('zh-CN');
   }
 });
+
+it('W120: adapts countText separator and labels cleanly between zh-CN and en-US', async () => {
+  try {
+    setInterfaceLanguage('zh-CN');
+    expect(countText(counts)).toBe('订单 2、报价 1、开发 0、商机 0');
+    expect(countText(null)).toBe('未设置范围');
+
+    let n = 0;
+    api.state = createMistState({ id: () => `lang-${++n}`, now: '2026-10-13T00:00:00Z', actorName: 'boss' } as any, 'empty');
+    api.request.mockImplementation(async () => ({
+      teams: [{ id: 't1', name: 'Group A', scope: null, counts }],
+    }));
+    const host = document.createElement('div');
+    root = createRoot(host);
+    await act(async () => root.render(<MistRoot><TeamScopesSection canEdit /></MistRoot>));
+    expect(host.textContent).toContain('订单 2、报价 1、开发 0、商机 0');
+
+    await ensureEnglishCatalogue();
+    await act(async () => { setInterfaceLanguage('en-US'); });
+    expect(countText(counts)).toBe('Orders 2, Quotations 1, Developments 0, Opportunities 0');
+    expect(countText(counts)).not.toContain('、');
+    expect(host.textContent).toContain('Orders 2, Quotations 1, Developments 0, Opportunities 0');
+    expect(host.textContent).not.toContain('、');
+
+    await act(async () => { setInterfaceLanguage('zh-CN'); });
+    expect(host.textContent).toContain('订单 2、报价 1、开发 0、商机 0');
+  } finally {
+    setInterfaceLanguage('zh-CN');
+  }
+});

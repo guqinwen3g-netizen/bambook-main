@@ -122,7 +122,10 @@ const ACCOUNT_SORT_COLS: Array<Pick<Column<AdminAccount>, 'key' | 'sortValue'>> 
 ];
 
 export function AdminAccounts() {
-  useInterfaceLanguage();
+  const locale = useInterfaceLanguage();
+  const colonSep = locale === 'en-US' ? ': ' : '：';
+  const semiSep = locale === 'en-US' ? '; ' : '；';
+  const listSep = locale === 'en-US' ? ', ' : '、';
   const session = useMistSession(), workspace = useMistWorkspace(), toast = useToast(), { route, go } = useNav();
   const { data, loading, error, load } = useDirectory();
   const owner = session.hasRole('owner'), canAdminAccounts = session.hasPermission('users:admin'), hrRead = session.hasPermission('hr:read') || session.hasPermission('hr:write'), hrWrite = session.hasPermission('hr:write');
@@ -201,7 +204,7 @@ export function AdminAccounts() {
 
   const grant = async (userId: string, name: string) => {
     try { await workspace.changeMember!('add', userId); return true; }
-    catch (e) { toast(`账号已生效，但授权进入「${envelope?.name}」未完成：${message(e, '请稍后在账号详情重试')}`, 'bad'); return false; }
+    catch (e) { toast(`${ui`账号已生效，但授权进入「${envelope?.name}」未完成`}${colonSep}${uiText(message(e, '请稍后在账号详情重试'))}`, 'bad'); return false; }
   };
   const submit = async (initialManagerConfirmed = false) => {
     if (!form || busy || submitLock.current) return;
@@ -244,7 +247,7 @@ export function AdminAccounts() {
             ...toAdd.map(tid => organizationApi.addMember(tid, userId)),
             ...toRemove.map(tid => organizationApi.removeMember(tid, userId)),
           ]);
-          if (results.some(r => r.status === 'rejected')) toast('账号已保存，但部分小组同步未完成，请在人事管理确认', 'bad');
+          if (results.some(r => r.status === 'rejected')) toast(uiText('账号已保存，但部分小组同步未完成，请在人事管理确认'), 'bad');
         }
       }
       if (userId && session.hasPermission('users:admin')) {
@@ -259,7 +262,7 @@ export function AdminAccounts() {
                 expectedUpdatedAt: prevDept.updatedAt,
               });
             } catch (headErr) {
-              toast(`账号已保存，但原部门主管卸任未完成：${message(headErr, '请在人事管理重试')}`, 'bad');
+              toast(`${uiText('账号已保存，但原部门主管卸任未完成')}${colonSep}${uiText(message(headErr, '请在人事管理重试'))}`, 'bad');
             }
           }
         }
@@ -275,7 +278,7 @@ export function AdminAccounts() {
                   expectedUpdatedAt: targetDept.updatedAt,
                 });
               } catch (headErr) {
-                toast(`账号已保存，但部门主管设置未完成：${message(headErr, '请在人事管理重试')}`, 'bad');
+                toast(`${uiText('账号已保存，但部门主管设置未完成')}${colonSep}${uiText(message(headErr, '请在人事管理重试'))}`, 'bad');
               }
             }
           }
@@ -302,15 +305,15 @@ export function AdminAccounts() {
         }
       }
       const savedMessage = f.mode === 'create'
-        ? `${granted ? `账号已创建并授权进入「${envelope?.name}」` : '账号已创建'}；对方首次登录须先修改初始密码`
+        ? `${granted ? ui`账号已创建并授权进入「${envelope?.name}」` : uiText('账号已创建')}${semiSep}${uiText('对方首次登录须先修改初始密码')}`
         : f.mode === 'approve'
-          ? (granted ? `已通过审批并授权进入「${envelope?.name}」` : '已通过注册审批')
-          : '账号已更新';
+          ? (granted ? ui`已通过审批并授权进入「${envelope?.name}」` : uiText('已通过注册审批'))
+          : uiText('账号已更新');
       if (invitation) {
         setInvited({ name: f.displayName.trim(), email: f.email.trim(), invitation });
-        if (groupAssignError) toast(`${uiText('账号已创建，但自动分配业务小组失败，请前往小组范围补配')}：${groupAssignError}`, 'bad');
+        if (groupAssignError) toast(`${uiText('账号已创建，但自动分配业务小组失败，请前往小组范围补配')}${colonSep}${uiText(groupAssignError)}`, 'bad');
       } else if (groupAssignError) {
-        toast(`${savedMessage}；${uiText('账号已创建，但自动分配业务小组失败，请前往小组范围补配')}（${groupAssignError}）`, 'bad');
+        toast(`${savedMessage}${semiSep}${uiText('账号已创建，但自动分配业务小组失败，请前往小组范围补配')}${locale === 'en-US' ? ` (${uiText(groupAssignError)})` : `（${groupAssignError}）`}`, 'bad');
       } else {
         toast(savedMessage);
       }
@@ -329,7 +332,7 @@ export function AdminAccounts() {
       else if (kind === 'enable') await organizationApi.updateAccount(account.id, { status: 'active' });
       else if (kind === 'reject') await organizationApi.reject(account.id, reason.trim());
       else { const result = await organizationApi.resetPassword(account.id); if (result.temporaryPassword) setTemporary({ name: account.displayName, password: result.temporaryPassword }); }
-      toast({ disable: '账号已停用，历史记录保留', enable: '账号已重新启用', reject: '已拒绝注册申请', reset: '密码已重置' }[kind]);
+      toast(uiText({ disable: '账号已停用，历史记录保留', enable: '账号已重新启用', reject: '已拒绝注册申请', reset: '密码已重置' }[kind]));
       setConfirm(null); setReason(''); await load();
     } catch (e) { setDecisionError(message(e, '操作未完成')); }
     finally { setBusy(false); }
@@ -339,7 +342,7 @@ export function AdminAccounts() {
   const departmentDisplay = (u: AdminAccount) => {
     const primaryRole = data?.roles.find(r => r.id === u.roleIds[0]);
     const led = ledDepartmentsOf(u.id);
-    const base = u.department ?? (departmentOptionalForRole(primaryRole) ? '公司顶层' : led.length ? led.map(d => d.name).join('、') : null);
+    const base = u.department ?? (departmentOptionalForRole(primaryRole) ? '公司顶层' : led.length ? led.map(d => d.name).join(listSep) : null);
     if (!base && !led.length) return <span className="mist-note">{uiText("未分配")}</span>;
     return <span className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}><span>{uiText(base || '未分配')}</span>{led.length > 0 && <Pill tone="accent">{uiText("部门主管")}</Pill>}</span>;
   };
@@ -347,7 +350,7 @@ export function AdminAccounts() {
     { key: 'name', header: '姓名 / 邮箱', width: 'minmax(200px,2fr)', render: u => <><b>{u.displayName}</b><div className="mist-note">{u.email}</div></>, sortValue: u => u.displayName },
     { key: 'department', header: uiText('组织归属'), render: departmentDisplay },
     { key: 'roles', header: '岗位', width: 'minmax(180px,1.6fr)', render: u => u.roleIds.length ? <span className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}>{u.roleIds.map(id => { const r = data?.roles.find(item => item.id === id); const layer = roleLayer(r); return <span key={id} className="mist-row" style={{ gap: 4, flexWrap: 'wrap' }}><span>{r?.name ?? id}</span>{(layer === 'company' || layer === 'shared') && <Pill tone={ROLE_LAYER_TONE[layer]}>{uiText(ROLE_LAYER_LABEL[layer])}</Pill>}</span>; })}</span> : <span className="mist-note">{uiText("未设岗位")}</span> },
-    { key: 'status', header: '状态', width: '96px', render: u => <Pill tone={ACCOUNT_STATUS[u.status]?.tone ?? 'neutral'}>{ACCOUNT_STATUS[u.status]?.label ?? u.status}</Pill> },
+    { key: 'status', header: '状态', width: '96px', render: u => <Pill tone={ACCOUNT_STATUS[u.status]?.tone ?? 'neutral'}>{uiText(ACCOUNT_STATUS[u.status]?.label ?? u.status)}</Pill> },
     { key: 'login', header: '最近登录', width: '150px', render: u => when(u.lastLoginAt), sortValue: u => u.lastLoginAt ?? '' },
   ];
   const userTeamIds = (userId: string) => (data?.teams ?? []).filter(t => t.status === 'active' && t.members.some(m => m.userId === userId && !m.leftAt)).map(t => t.id);
