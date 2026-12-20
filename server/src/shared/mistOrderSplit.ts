@@ -37,6 +37,8 @@ export function orderDownstreamFacts(root: Root, orderId: string): string[] {
   has('出运计划', f.shippingPlans, r => r.state !== 'cancelled' && (r.lines || []).some((l: any) => l.orderId === orderId || (!!l.lineId && lineIds.has(l.lineId))));
   has('出运条款', f.shippingTerms, r => r.orderId === orderId);
   has('单证', f.documents, r => r.orderId === orderId);
+  const order = root.orders.find(o => o.id === orderId) as (Governed & { documents?: unknown[] }) | undefined;
+  if (Array.isArray(order?.documents) && order.documents.length > 0 && !out.includes('单证')) out.push('单证');
   has('发票', root.invoices, r => r.orderId === orderId);
   has('资金归属', root.orderFunding?.assignments, r => r.orderId === orderId);
   has('信用证', root.letterOfCredits, r => (r.orderIds || []).includes(orderId));
@@ -83,6 +85,7 @@ export function applyOrderSplitCommand(root: Root, command: OrderSplitCommand, c
     const due = p.due ? day(p.due) : order.due;
     const next: Governed = { ...structuredClone(order), id, code, due, governance: { contract: structuredClone(g.contract), status: 'draft', rounds: [], effectiveVersion: 0 }, progress: 0, state: '订单草稿', tone: 'neutral',
       checklist: MIST_ORDER_CHECKLIST.map((label, index) => ({ id: id + '-check-' + index, label, done: false, note: '' })), handoffAt: null, createdAt: c.now, updatedAt: c.now };
+    delete (next as { documents?: unknown }).documents;
     root.orders.unshift(next);
     const movements: MistOrderFlow['lines'] = [];
     for (const { line, qty } of picks) {

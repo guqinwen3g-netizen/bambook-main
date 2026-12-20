@@ -1,4 +1,3 @@
-import { addToMap, mapNumber } from './numericMap';
 import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
 import { lcReceiptLinkedTo, type MistLcPresentation, type MistLetterOfCredit } from './mistLetterOfCredit';
 import { mistInvoiceCustomerId } from './mistOpeningBalance';
@@ -769,9 +768,29 @@ export function assertOrderShipmentPaymentCovered(root:Root,orderId:string){
    }
   }
   if(targetReceipt){
-   const {reserved}=receiptFundingUse(next,targetReceipt);
+   const {customers,reserved}=receiptFundingUse(next,targetReceipt);
    const receiptAmountBig=BigInt(mistMoneyMinor(targetReceipt.amount));
    if(reserved>receiptAmountBig){
+    const canTaxBase=Boolean(context.can?.('sensitive:tax_base'));
+    const orderIds=new Set(root.orders.map(o=>o.id));
+    const customerIds=new Set(root.customers.map(c=>c.id));
+    const hasForeignCustomer=[...customers.keys()].some(cid=>cid!==row!.customerId);
+    const hasRebate=!canTaxBase&&rebateReceiptUsedMinorBig(next,targetReceipt.id)>BigInt(0);
+    const hasClaimRecovery=claimRecoveryReceiptUsedMinorBig(next,targetReceipt.id)>BigInt(0);
+    const hasUnattributedOrHidden=next.allocations.some(a=>{
+     if(a.receiptId!==targetReceipt!.id)return false;
+     const inv=next.invoices.find(i=>i.id===a.invoiceId);
+     if(!inv)return true;
+     const crossCurrency=a.receiptAmount!==undefined&&a.receiptCurrency===targetReceipt!.currency;
+     if((inv as {devId?:string}).devId||(inv as {sampleRequestId?:string}).sampleRequestId||(inv as {opening?:unknown}).opening||crossCurrency){
+      const cid=mistInvoiceCustomerId(next,inv);
+      return !cid||!customerIds.has(cid)||cid!==row!.customerId;
+     }
+     return !inv.orderId||!orderIds.has(inv.orderId);
+    })||(next.orderFunding?.assignments||[]).some(a=>a.state==='active'&&a.receiptId===targetReceipt!.id&&!!a.orderId&&!orderIds.has(a.orderId));
+    if(hasForeignCustomer||hasRebate||hasClaimRecovery||hasUnattributedOrHidden){
+     fail('此到账可用金额不足，归属与核销合计超出到账金额，请核对资金归属记录','PRECONDITION');
+    }
     fail(`此到账金额 ${moneyTextBig(receiptAmountBig,targetReceipt!.currency)}，归属与核销合计将达 ${moneyTextBig(reserved,targetReceipt!.currency)}，超出到账金额，不能重复计入；请核对本次金额或该到账已有的归属`,'PRECONDITION');
    }
   }
@@ -784,6 +803,26 @@ export function assertOrderShipmentPaymentCovered(root:Root,orderId:string){
     const afterCovered=BigInt(orderFundingCoveredMinor(next,row!.orderId));
     const {nonCash,netCap}=orderCollectibleBreakdownBigInt(next,targetOrder);
     if(nonCash>BigInt(0)&&afterCovered>netCap){
+     const canTaxBase=Boolean(context.can?.('sensitive:tax_base'));
+     const receiptIds=new Set(root.receipts.map(r=>r.id));
+     const touchedReceiptIds=new Set<string>();
+     for(const a of next.orderFunding?.assignments||[])if(a.state==='active'&&a.orderId===row!.orderId)touchedReceiptIds.add(a.receiptId);
+     const orderInvoices=next.invoices.filter(i=>i.orderId===row!.orderId);
+     const orderInvoiceIds=new Set(orderInvoices.map(i=>i.id));
+     for(const al of next.allocations)if(orderInvoiceIds.has(al.invoiceId))touchedReceiptIds.add(al.receiptId);
+     for(const inv of orderInvoices)for(const bc of inv.bankCharges||[])if(!bc.reversed&&bc.receiptId)touchedReceiptIds.add(bc.receiptId);
+     const hasForeignOrderAssignment=(next.orderFunding?.assignments||[]).some(a=>a.state==='active'&&a.orderId===row!.orderId&&a.customerId!==targetOrder!.customerId);
+     const hasRestrictedReceipt=[...touchedReceiptIds].some(rid=>{
+      if(!receiptIds.has(rid))return true;
+      if(!canTaxBase&&rebateReceiptUsedMinorBig(next,rid)>BigInt(0))return true;
+      if(claimRecoveryReceiptUsedMinorBig(next,rid)>BigInt(0))return true;
+      if((next.orderFunding?.assignments||[]).some(a=>a.state==='active'&&a.receiptId===rid&&a.customerId!==targetOrder!.customerId))return true;
+      if(next.allocations.some(al=>{if(al.receiptId!==rid)return false;const inv=next.invoices.find(i=>i.id===al.invoiceId);return !inv||mistInvoiceCustomerId(next,inv)!==targetOrder!.customerId;}))return true;
+      return false;
+     });
+     if(hasRestrictedReceipt||hasForeignOrderAssignment){
+      fail(`订单 ${targetOrder.code} 当前剩余可归属空间不足，请缩减归属金额或改登为客户余额`,'PRECONDITION');
+     }
      const remainingRoom=netCap>beforeCovered?netCap-beforeCovered:BigInt(0);
      fail(`订单 ${targetOrder.code} 扣除贷项抵扣、核销更正等非现金冲减后，有效可收净上限为 ${moneyTextBig(netCap,targetOrder.currency)}，当前剩余可归属空间 ${moneyTextBig(remainingRoom,targetOrder.currency)}，本次归属后累计将达 ${moneyTextBig(afterCovered,targetOrder.currency)}；请缩减归属金额或改登为客户余额`,'PRECONDITION');
     }
@@ -825,7 +864,7 @@ export function advanceBalances(root: Root): AdvanceBalance[] {
  for (const receipt of root.receipts) if (!receiptCodeById.has(receipt.id)) receiptCodeById.set(receipt.id, receipt.code);
  const neededPairs = new Set<string>();
  for (const row of rows) if (row.orderId) neededPairs.add(`${row.receiptId}\0${row.orderId}`);
- const appliedByPair = new Map<string, number>();
+ const appliedByPair = new Map<string, bigint>();
  if (neededPairs.size > 0) {
   const invoiceOrders = new Map<string, string[]>();
   for (const invoice of root.invoices) {
@@ -839,7 +878,7 @@ export function advanceBalances(root: Root): AdvanceBalance[] {
    if (!orderIds) continue;
    for (const orderId of orderIds) {
     const key = `${allocation.receiptId}\0${orderId}`;
-    if (neededPairs.has(key)) addToMap(appliedByPair, key, mistAllocationReceiptMinor(allocation));
+    if (neededPairs.has(key)) addBig(appliedByPair, key, BigInt(mistAllocationReceiptMinor(allocation)));
    }
   }
  }
@@ -858,10 +897,11 @@ export function advanceBalances(root: Root): AdvanceBalance[] {
  };
  const result: AdvanceBalance[] = [];
  for (const row of rows) {
-  const applied = row.orderId ? mapNumber(appliedByPair, `${row.receiptId}\0${row.orderId}`) : 0;
-  const earmarked = mistMoneyMinor(row.amount);
-  const remaining = Math.max(0, earmarked - applied);
-  if (remaining > 0) {
+  const appliedBig = row.orderId ? mapBig(appliedByPair, `${row.receiptId}\0${row.orderId}`) : BigInt(0);
+  const earmarkedBig = BigInt(mistMoneyMinor(row.amount));
+  const remainingBig = earmarkedBig > appliedBig ? earmarkedBig - appliedBig : BigInt(0);
+  if (remainingBig > BigInt(0)) {
+   const appliedCappedBig = appliedBig < earmarkedBig ? appliedBig : earmarkedBig;
    const entry: AdvanceBalance = {
     assignmentId: row.id,
     receiptId: row.receiptId,
@@ -869,9 +909,9 @@ export function advanceBalances(root: Root): AdvanceBalance[] {
     customerId: row.customerId,
     orderId: row.orderId,
     currency: row.currency,
-    earmarked: earmarked / 100,
-    applied: Math.min(applied, earmarked) / 100,
-    remaining: remaining / 100,
+    earmarked: safeMinorNumber(earmarkedBig, '预收归属金额') / 100,
+    applied: safeMinorNumber(appliedCappedBig, '预收已核销金额') / 100,
+    remaining: safeMinorNumber(remainingBig, '预收剩余金额') / 100,
    };
    if (row.orderId) {
     const order = index.orderById.get(row.orderId);
@@ -882,11 +922,10 @@ export function advanceBalances(root: Root): AdvanceBalance[] {
      const netRemaining = netCap > orderAllocated ? netCap - orderAllocated : BigInt(0);
      const orderExcess = orderCovered > netCap ? orderCovered - netCap : BigInt(0);
      if (orderExcess > BigInt(0) || netRemaining === BigInt(0)) {
-      const remBig = BigInt(remaining);
-      const reassignableMinor = netRemaining === BigInt(0) ? remBig : (remBig < orderExcess ? remBig : orderExcess);
+      const reassignableMinor = netRemaining === BigInt(0) ? remainingBig : (remainingBig < orderExcess ? remainingBig : orderExcess);
       entry.reassignToCustomerRecommended = true;
-      entry.reassignableAmount = Number(reassignableMinor) / 100;
-      entry.orderNetRemaining = Number(netRemaining) / 100;
+      entry.reassignableAmount = safeMinorNumber(reassignableMinor, '建议改登金额') / 100;
+      entry.orderNetRemaining = safeMinorNumber(netRemaining, '订单剩余可收净额') / 100;
       entry.reassignHint = netRemaining === BigInt(0)
        ? `订单 ${order.code} 已无剩余可收空间，建议将 ${moneyTextBig(reassignableMinor, row.currency)} 改登回客户余额或释放`
        : `订单 ${order.code} 仅余 ${moneyTextBig(netRemaining, row.currency)} 可收空间，建议将超出的 ${moneyTextBig(reassignableMinor, row.currency)} 改登回客户余额或释放`;

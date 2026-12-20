@@ -441,12 +441,22 @@ describe('Wave 70-Fix-E: defensive currency match and integer minor guards',()=>
   expect(orderFundingReconciliationLimit(s,'r-huge','inv-tail')).toBe(0);
   expect(orderFundingReconciliationLimit(s,'r-huge','inv-tail',idx)).toBe(0);
 
-  // applyOrderFundingCommand 写入超额归属同样以精确 BigInt 输出 .03 尾数（1.01 + 0.02 = 1.03）
+  // applyOrderFundingCommand 写入跨客户超额归属须脱敏（不泄露其他客户占用总额）
   s.orderFunding.assignments.push({
    id:'a-tail-2',receiptId:'r-huge',customerId:'c-big-99',orderId:'o-tail',amount:0.01,currency:'USD',
    note:'tail2',state:'active' as const,createdAt:'',updatedAt:'',actor:'财务',history:[],
   });
-  expect(()=>applyOrderFundingCommand(s,{type:'funding.assign',payload:{id:'a-tail-2',receiptId:'r-huge',customerId:'c-big-99',orderId:'o-tail',amount:0.02,note:'tail2'}},f.context)).toThrow('归属与核销合计将达 98,999,999,999,902.03 USD');
+  let crossMsg='';
+  try{applyOrderFundingCommand(s,{type:'funding.assign',payload:{id:'a-tail-2',receiptId:'r-huge',customerId:'c-big-99',orderId:'o-tail',amount:0.02,note:'tail2'}},f.context);}catch(err:any){crossMsg=err.message;}
+  expect(crossMsg).toBe('此到账可用金额不足，归属与核销合计超出到账金额，请核对资金归属记录');
+  expect(crossMsg).not.toContain('98,999');
+  expect(crossMsg).not.toContain('902.03');
+
+  // 单客户同方归属超额保留精确 BigInt .03 尾数提示（1.01 + 0.02 = 1.03）
+  const singleState=structuredClone(s);
+  singleState.orders.forEach((o:any)=>{o.customerId='c-big-99';});
+  singleState.orderFunding!.assignments.forEach(a=>{a.customerId='c-big-99';});
+  expect(()=>applyOrderFundingCommand(singleState,{type:'funding.assign',payload:{id:'a-tail-2',receiptId:'r-huge',customerId:'c-big-99',orderId:'o-tail',amount:0.02,note:'tail2'}},f.context)).toThrow('归属与核销合计将达 98,999,999,999,902.03 USD');
  });
 
  it('Wave 99 Track B (R2): preserves 1-cent odd tail beyond MAX_SAFE_INTEGER independently for rebate and claim recovery in both non-indexed and indexed paths',()=>{
@@ -502,7 +512,11 @@ describe('Wave 70-Fix-E: defensive currency match and integer minor guards',()=>
   try{assertOrderFundingIntegrity(s);}catch(err:any){intMsgCr=err.message;}
   expect(intMsgCr).toBe('存在到账的归属与核销合计超出到账金额，不能重复计入，请核对资金归属记录');
   expect(intMsgCr).not.toContain('98,999');
-  expect(()=>applyOrderFundingCommand(s,{type:'funding.assign',payload:{receiptId:'r-cr',customerId:'c',orderId:null,amount:0.02,note:'核验追偿非索引BigInt累加'}},f.context)).toThrow('归属与核销合计将达 98,999,999,999,902.03 USD');
+  let crAssignMsg='';
+  try{applyOrderFundingCommand(s,{type:'funding.assign',payload:{receiptId:'r-cr',customerId:'c',orderId:null,amount:0.02,note:'核验追偿脱敏'}},f.context);}catch(err:any){crAssignMsg=err.message;}
+  expect(crAssignMsg).toBe('此到账可用金额不足，归属与核销合计超出到账金额，请核对资金归属记录');
+  expect(crAssignMsg).not.toContain('98,999');
+  expect(crAssignMsg).not.toContain('902.03');
   const crIdx=createOrderFundingIndex(s);
   expect(orderFundingNonCustomerReceiptLimit(s,'r-cr')).toBe(0);
   expect(orderFundingNonCustomerReceiptLimit(s,'r-cr',crIdx)).toBe(0);
@@ -717,5 +731,63 @@ describe('Wave 70-Fix-E: defensive currency match and integer minor guards',()=>
   expect(reconMsg).toBe('该到账已关联信用证交单，核销非本信用证应收金额不得侵占信用证承付额度');
   expect(reconMsg).not.toContain('SECRET-LC-999');
   expect(reconMsg).not.toContain('7');
+ });
+
+ it('W167: redacts net-cap error on restricted receipts and preserves BigInt precision in advanceBalances', () => {
+  const f = setup();
+  const s = f.state;
+  s.customers.push({ id: 'c-other', name: 'Other Corp', code: 'OC', country: '', city: '', industry: '', owner: '', grade: '', currency: 'USD', terms: '', incoterm: '', categories: '', creditLimit: 0, since: '' });
+  s.receipts = [
+   { id: 'r-shared', code: 'R-SHARED', payer: '代付', currency: 'USD', amount: 100, remaining: 100, state: 'unmatched', date: '2026-10-13', ref: 'sh' },
+   { id: 'r-own', code: 'R-OWN', payer: '客户', currency: 'USD', amount: 100, remaining: 100, state: 'unmatched', date: '2026-10-13', ref: 'own' },
+  ];
+  s.invoices = [{ id: 'inv-o', code: 'IO', orderId: 'o', order: 'O', customer: '客户', due: '2026-12-01', amount: 100, open: 80, currency: 'USD', financeStatus: 'confirmed', writeoffs: [{ id: 'w1', kind: 'correction', amount: 20, currency: 'USD', reason: '红冲', at: f.context.now, actor: '财务' }] } as any];
+  // 1) Order netCap = 80; r-shared is also assigned to foreign customer c-other (restricted)
+  s.orderFunding = {
+   assignments: [
+    { id: 'a-other', receiptId: 'r-shared', customerId: 'c-other', orderId: null, amount: 10, currency: 'USD', note: '他客', state: 'active', createdAt: '', updatedAt: '', actor: '财务', history: [] },
+    { id: 'a-own', receiptId: 'r-shared', customerId: 'c', orderId: 'o', amount: 70, currency: 'USD', note: '本客', state: 'active', createdAt: '', updatedAt: '', actor: '财务', history: [] },
+   ],
+  };
+  let netCapMsg = '';
+  try {
+   applyOrderFundingCommand(s, { type: 'funding.assign', payload: { receiptId: 'r-own', customerId: 'c', orderId: 'o', amount: 15, note: '超净上限' } }, f.context);
+  } catch (err: any) { netCapMsg = err.message; }
+  expect(netCapMsg).toBe('订单 O 当前剩余可归属空间不足，请缩减归属金额或改登为客户余额');
+  expect(netCapMsg).not.toContain('80.00');
+  expect(netCapMsg).not.toContain('85.00');
+  expect(netCapMsg).not.toContain('10.00');
+
+  // 2) Single-customer order without restricted receipts keeps detailed netCap message
+  s.orderFunding.assignments = s.orderFunding.assignments.filter(a => a.id !== 'a-other');
+  expect(() => applyOrderFundingCommand(s, { type: 'funding.assign', payload: { receiptId: 'r-own', customerId: 'c', orderId: 'o', amount: 15, note: '超净上限' } }, f.context)).toThrow('有效可收净上限为 80.00 USD');
+
+  // 3) advanceBalances appliedByPair accumulates with BigInt without losing 1-cent odd tail beyond MAX_SAFE_INTEGER
+  const maxAllowed = 999_999_999_999;
+  const sBig = setup().state;
+  sBig.orders = [{ id: 'o-b', code: 'O-B', customerId: 'c', currency: 'USD', amount: maxAllowed, governance: { contract: { paymentMethod: 'TT', depositPercent: 0 } } } as any];
+  sBig.receipts = [{ id: 'r-b', code: 'R-B', payer: '客户', currency: 'USD', amount: maxAllowed, remaining: maxAllowed, state: 'unmatched', date: '2026-10-13', ref: 'rb' }];
+  sBig.invoices = [{ id: 'inv-b', code: 'IB', orderId: 'o-b', order: 'O-B', customer: '客户', due: '2026-12-01', amount: maxAllowed, open: maxAllowed, currency: 'USD', financeStatus: 'confirmed' }];
+  sBig.orderFunding = { assignments: [{ id: 'ab', receiptId: 'r-b', customerId: 'c', orderId: 'o-b', amount: maxAllowed, currency: 'USD', note: 'n', state: 'active', createdAt: '', updatedAt: '', actor: '财务', history: [] }] };
+  sBig.allocations = [
+   ...Array.from({ length: 99 }, (_, i) => ({ id: `al-${i}`, receiptId: 'r-b', invoiceId: 'inv-b', amount: maxAllowed, currency: 'USD', createdAt: '', actor: '财务' })),
+   { id: 'al-odd', receiptId: 'r-b', invoiceId: 'inv-b', amount: 0.01, currency: 'USD', createdAt: '', actor: '财务' },
+  ];
+  expect(advanceBalances(sBig)).toEqual([]);
+
+  // 4) advanceBalances handles netCap > MAX_SAFE_INTEGER cleanly without false trapped hint, and throws if covered exceeds MAX_SAFE_INTEGER
+  const sOv = setup().state;
+  sOv.orders = [{ id: 'o-ov', code: 'O-OV', customerId: 'c', currency: 'USD', amount: maxAllowed, governance: { contract: { paymentMethod: 'TT', depositPercent: 0 } } } as any];
+  sOv.receipts = [{ id: 'r-ov', code: 'R-OV', payer: '客户', currency: 'USD', amount: maxAllowed, remaining: maxAllowed, state: 'unmatched', date: '2026-10-13', ref: 'ro' }];
+  sOv.invoices = Array.from({ length: 100 }, (_, i) => ({ id: `inv-ov-${i}`, code: `IOV${i}`, orderId: 'o-ov', order: 'O-OV', customer: '客户', due: '2026-12-01', amount: maxAllowed, open: maxAllowed, currency: 'USD', financeStatus: 'confirmed' as const }));
+  sOv.orderFunding = { assignments: [{ id: 'a-ov', receiptId: 'r-ov', customerId: 'c', orderId: 'o-ov', amount: 100, currency: 'USD', note: 'n', state: 'active', createdAt: '', updatedAt: '', actor: '财务', history: [] }] };
+  expect(advanceBalances(sOv)).toEqual([
+   { assignmentId: 'a-ov', receiptId: 'r-ov', receiptCode: 'R-OV', customerId: 'c', orderId: 'o-ov', currency: 'USD', earmarked: 100, applied: 0, remaining: 100 },
+  ]);
+  sOv.allocations = Array.from({ length: 100 }, (_, i) => ({ id: `al-ov-${i}`, receiptId: 'r-ov', invoiceId: `inv-ov-${i}`, amount: maxAllowed, currency: 'USD', createdAt: '', actor: '财务' }));
+  expect(advanceBalances(sOv)).toEqual([]);
+  sOv.receipts.push({ id: 'r-ov-2', code: 'R-OV-2', payer: '客户', currency: 'USD', amount: maxAllowed, remaining: maxAllowed, state: 'unmatched', date: '2026-10-13', ref: 'ro2' });
+  sOv.allocations = Array.from({ length: 100 }, (_, i) => ({ id: `al-ov2-${i}`, receiptId: 'r-ov-2', invoiceId: `inv-ov-${i}`, amount: maxAllowed, currency: 'USD', createdAt: '', actor: '财务' }));
+  expect(() => advanceBalances(sOv)).toThrow(/超出支持范围/);
  });
 });

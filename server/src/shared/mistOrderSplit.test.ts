@@ -140,4 +140,25 @@ describe('ord30 订单拆分与合并', () => {
     expect(f.state.orders.length).toBe(beforeOrders);
     expect(f.state.orderLines.find(l => l.id === lineA.id)!.qty).toBe(10.00004);
   });
+
+  it('W167: order.documents (已生成 PI/SC) 拦截拆分与合并，且新拆出订单绝不克隆原单 documents 字段', () => {
+    const f = fixture();
+    const x = f.order([{ style: 'A', qty: 10 }, { style: 'B', qty: 20 }]);
+    const y = f.order([{ style: 'C', qty: 15 }]);
+    const ox = f.state.orders.find(o => o.id === x)! as any;
+    const lineA = f.state.orderLines.find(l => l.orderId === x && l.style === 'A')!;
+
+    // 1) 非空 order.documents（已生成 PI/SC）须出现在 orderDownstreamFacts 并拦截 split 与 merge
+    ox.documents = [{ id: 'doc-pi-1', orderKind: 'PI', version: 1, number: 'PI-2026-001' }];
+    expect(orderDownstreamFacts(f.state as any, x)).toContain('单证');
+    expect(() => f.run({ type: 'order.split', payload: { orderId: x, lines: [{ lineId: lineA.id }], reason: '分批' } })).toThrow(/单证/);
+    expect(() => f.run({ type: 'order.merge', payload: { orderId: y, sourceOrderId: x, reason: '合并' } })).toThrow(/来源订单已有单证/);
+    expect(() => f.run({ type: 'order.merge', payload: { orderId: x, sourceOrderId: y, reason: '合并' } })).toThrow(/目标订单已有单证/);
+
+    // 2) 防御性：即便原单存在空 documents 数组，新拆出订单也不得克隆该属性
+    ox.documents = [];
+    const nid = f.run({ type: 'order.split', payload: { orderId: x, lines: [{ lineId: lineA.id }], reason: '分批' } }).id;
+    const splitOrder = f.state.orders.find(o => o.id === nid)!;
+    expect('documents' in splitOrder).toBe(false);
+  });
 });
