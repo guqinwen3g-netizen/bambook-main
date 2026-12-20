@@ -602,10 +602,18 @@ export function AssistantDrawer({
     };
     const FLOATING_DROPDOWN_SELECTOR =
       '.mist-menu, .mist-palette, .mist-date-picker, .mist-autocomplete-menu, .mist-select-menu, .mist-select-pop, .mist-dropdown-menu, .mist-date-pop';
+    const isFloatingRoleOverlay = (node: HTMLElement): boolean => {
+      if (!isNodeVisible(node)) return false;
+      if (node.matches(FLOATING_DROPDOWN_SELECTOR)) return true;
+      const pos = window.getComputedStyle(node).position;
+      return pos === 'fixed' || pos === 'absolute';
+    };
     const hasOpenDropdown = (): boolean => {
-      const overlays = document.querySelectorAll<HTMLElement>(FLOATING_DROPDOWN_SELECTOR);
+      const overlays = document.querySelectorAll<HTMLElement>(
+        `${FLOATING_DROPDOWN_SELECTOR}, [role="listbox"], [role="menu"]`,
+      );
       for (const node of overlays) {
-        if (isNodeVisible(node)) return true;
+        if (isFloatingRoleOverlay(node)) return true;
       }
       return false;
     };
@@ -633,8 +641,18 @@ export function AssistantDrawer({
       if (!targetInsidePanel && hasOpenModal()) return;
       const active = document.activeElement instanceof Element ? document.activeElement : null;
       const outsideOverlaySelector = `[role="dialog"], ${FLOATING_DROPDOWN_SELECTOR}, .mist-guide-card`;
-      if (target && panel && !panel.contains(target) && target.closest(outsideOverlaySelector)) return;
-      if (active && panel && !panel.contains(active) && active.closest(outsideOverlaySelector)) return;
+      const isInsideOutsideOverlay = (el: Element | null): boolean => {
+        if (!el || !panel || panel.contains(el)) return false;
+        if (el.closest(outsideOverlaySelector)) return true;
+        let cur = el.closest<HTMLElement>('[role="listbox"], [role="menu"]');
+        while (cur && !panel.contains(cur)) {
+          if (isFloatingRoleOverlay(cur)) return true;
+          cur = cur.parentElement?.closest<HTMLElement>('[role="listbox"], [role="menu"]') ?? null;
+        }
+        return false;
+      };
+      if (isInsideOutsideOverlay(target)) return;
+      if (isInsideOutsideOverlay(active)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       onCloseRef.current();

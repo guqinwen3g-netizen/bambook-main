@@ -476,7 +476,7 @@ export function ProcurementPage() {
     editor.open(null);
   });
   const runWithLock = async (command: MistCommand, snap: LockSnapshot, options?: Parameters<typeof run>[1]) => {
-    if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面作用域已切换，请重新打开后操作');
+    if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面状态已切换，请重新打开后操作');
     const baseOptions = stripExpectedRevision(options);
     const sendOptions = snap.expectedRevision !== undefined
       ? { ...baseOptions, expectedRevision: snap.expectedRevision }
@@ -486,7 +486,7 @@ export function ProcurementPage() {
     return receipt;
   };
   const runWithChecked = async (command: MistCommand, checkedRevision: unknown, snap: LockSnapshot, options?: Parameters<typeof run>[1]) => {
-    if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面作用域已切换，请重新打开后操作');
+    if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面状态已切换，请重新打开后操作');
     const expectedRevision = revLock.resolveRevision(validRevision(checkedRevision));
     const baseOptions = stripExpectedRevision(options);
     const sendOptions = expectedRevision !== undefined
@@ -497,6 +497,7 @@ export function ProcurementPage() {
     return receipt;
   };
   const childRun = async (command: MistCommand, options?: Parameters<typeof run>[1]) => {
+    if (scopeRef.current !== scopeKey) throw new Error('页面状态已切换，请重新打开后操作');
     const snap = revLock.capture();
     const receipt = options ? await run(command, options) : await run(command);
     revLock.recordReceipt(validRevision(options?.expectedRevision), receipt, snap.scope, snap.epoch);

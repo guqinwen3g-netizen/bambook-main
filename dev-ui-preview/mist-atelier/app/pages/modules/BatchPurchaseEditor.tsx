@@ -684,7 +684,7 @@ export function BatchPurchaseEditor({
                   options={SUPPLIER_PAYMENT_TERMS}
                   value={terms}
                   onChange={v => { setTerms(v); setTermsTouched(true); setDirty(true); }}
-                  placeholder="如：月结30天 / 30%定金"
+                  placeholder={uiText("如：月结30天 / 30%定金")}
                 />
               </Field>
               <Field label={uiText('主要交付地点')} required>

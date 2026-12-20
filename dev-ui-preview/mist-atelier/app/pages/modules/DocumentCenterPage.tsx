@@ -242,7 +242,7 @@ export function DocumentCenterPage() {
     setDrawer(!!routeIdRef.current);
   });
   const runWithLock = async (command: MistCommand, snap: LockSnapshot) => {
-    if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面作用域已切换，请重新打开后操作');
+    if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面状态已切换，请重新打开后操作');
     const receipt = snap.expectedRevision !== undefined
       ? await run(command, { expectedRevision: snap.expectedRevision })
       : await run(command);
@@ -252,7 +252,7 @@ export function DocumentCenterPage() {
   React.useLayoutEffect(() => {
     attachExecRef.current = async (command, options) => {
       const snap = revLock.capture();
-      if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面作用域已切换，请重新打开后关联附件');
+      if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面状态已切换，请重新打开后关联附件');
       const checkedRev = revLock.resolveRevision(options?.expectedRevision);
       if (checkedRev === undefined) throw new Error('单据资料未读取，请重新打开后核对');
       const receipt = await run(command, { expectedRevision: checkedRev });

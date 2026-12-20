@@ -189,7 +189,7 @@ export function QuoteMarginFloorPanel() {
       </FormGrid>
       <div className="mist-row"><span className="mist-note" data-floor-reason>{blocked || '保存后，新保存的报价按此版本判断'}</span><span className="mist-spacer" /><Button variant="primary" loading={busy} disabled={!!blocked} title={uiText(blocked || undefined)} onClick={() => void save()}>{uiText("保存新版本")}</Button></div>
     </div></Card>
-    <Card><CardHeader title={uiText("版本记录")} sub={ui`${floors.length} 个版本`} /><DataTable ariaLabel={uiText("最低毛利率版本记录")} rowKey={r => r.id} rows={[...floors].sort((a, b) => a.family.localeCompare(b.family) || b.version - a.version)} columns={cols} empty="尚未设置最低毛利率" /></Card>
+    <Card><CardHeader title={uiText("版本记录")} sub={ui`${floors.length} 个版本`} /><DataTable ariaLabel={uiText("最低毛利率版本记录")} rowKey={r => r.id} rows={[...floors].sort((a, b) => a.family.localeCompare(b.family) || b.version - a.version)} columns={cols} empty={uiText("尚未设置最低毛利率")} /></Card>
     {unsaved.dialog}
   </div>;
 }
