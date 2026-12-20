@@ -106,7 +106,7 @@ export function seedDemoModules(initial: MistState, context: MistContext): { sta
   relation(c1.name, 'Customer', '瑞典', 'Birger Jarlsgatan 18, Stockholm', ['NORTHWIND ATELIER AB'], c1.id);
   relation(c2.name, 'Customer', '法国', '18 Rue de Turenne, 75004 Paris', ['MAISON LUNE SARL'], c2.id);
   const forwarder = relation('申航国际货代（上海）', 'Agent', '中国', '上海市浦东新区海澜路 168 号', ['Shenhang Logistics']);
-  if (forwarder) run('forwarder contact', { type: 'market.contact.save', payload: { kind: 'relation', parentId: forwarder, name: '周海峰', role: '订舱专员', email: 'booking.sh@cosco-logistics.cn', phone: '021-3512 6600', primary: true } });
+  if (forwarder) run('forwarder contact', { type: 'market.contact.save', payload: { kind: 'relation', parentId: forwarder, name: '周海峰', role: '订舱专员', email: 'booking.sh@shenhang-logistics.example', phone: '021-3512 6600', primary: true } });
   relation('上海东航报关有限公司', 'Partner', '中国', '上海浦东新区机场镇', ['东航报关']);
 
   /* ───────── 季节与趋势 ───────── */
