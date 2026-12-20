@@ -15,7 +15,7 @@ afterEach(() => { act(() => root.unmount()); host.remove(); });
 function Shell({ children }: { children: React.ReactNode }) {
   usePageFailureHost();
   const failures = usePageFailures();
-  return <><div data-page>{children}</div><div data-shell-card>{failures.map(item => <p key={item.id}>{item.title} · {item.detail}</p>)}</div></>;
+  return <><div data-page>{children}</div><div data-shell-card>{failures.map(item => <p key={item.id}>{item.title} · {item.detail}{item.retry ? <button data-retry onClick={item.retry}>{item.retryLabel ?? '重试'}</button> : null}</p>)}</div></>;
 }
 const render = (node: React.ReactNode) => act(() => root.render(<MistRoot>{node}</MistRoot>));
 
@@ -38,6 +38,22 @@ it('stays in place without a shell and withdraws from the card when the failure 
   expect(host.querySelector('[data-shell-card]')!.textContent).toContain('服务器无响应');
   render(<Shell>{null}</Shell>);
   expect(host.querySelector('[data-shell-card]')!.textContent).toBe('');
+});
+
+it('W163: forwards retryLabel to the shell failure and updates when retryLabel changes', () => {
+  const retry = vi.fn();
+  render(<Shell><FailureNotice title="审批未完成" detail="状态冲突" retry={retry} retryLabel="知道了" /></Shell>);
+  const card = host.querySelector('[data-shell-card]')!;
+  expect(card.querySelector('[data-retry]')?.textContent).toBe('知道了');
+  expect(card.textContent).not.toContain('重试');
+  act(() => (card.querySelector('[data-retry]') as HTMLButtonElement).click());
+  expect(retry).toHaveBeenCalledTimes(1);
+
+  render(<Shell><FailureNotice title="审批未完成" detail="状态冲突" retry={retry} retryLabel="重新读取" /></Shell>);
+  expect(card.querySelector('[data-retry]')?.textContent).toBe('重新读取');
+
+  render(<Shell><FailureNotice title="审批未完成" detail="状态冲突" retry={retry} /></Shell>);
+  expect(card.querySelector('[data-retry]')?.textContent).toBe('重试');
 });
 
 it('W152: translates string titles automatically in en-US and keeps non-string ReactNode titles intact', () => {

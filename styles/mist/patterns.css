@@ -555,7 +555,7 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-cmp th[scope="row"] { position: sticky; left: 0; z-index: 1; width: 156px; background: var(--mist-card); color: var(--mist-ink-3); font-weight: var(--mist-fw-regular); }
 .mist-cmp thead th:first-child { position: sticky; left: 0; z-index: 2; width: 156px; }
 .mist-cmp tr[data-group] th { background: var(--mist-card-2); font-size: var(--mist-text-2xs); color: var(--mist-ink-3); font-weight: var(--mist-fw-medium); }
-.mist-cmp td[data-missing] { color: var(--mist-ink-4); }
+.mist-cmp td[data-missing] { color: var(--mist-ink-3); }
 .mist-cmp-src { display: block; font-size: var(--mist-text-2xs); color: var(--mist-ink-3); font-weight: var(--mist-fw-regular); }
 
 /* ════ 单据头（订单/发票/核销）════ */
@@ -824,6 +824,9 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
   .mist-app[data-menu-open] { overflow: hidden; height: 100dvh; }
   .mist-canvas { margin: 0; border-radius: 0; min-height: 100dvh; overflow: clip; }
   .mist-shell-notices { position: fixed; top: auto; bottom: calc(var(--mist-form-footer-height, 0px) + 12px + env(safe-area-inset-bottom)); left: calc(12px + env(safe-area-inset-left)); right: calc(12px + env(safe-area-inset-right)); width: auto; }
+  .mist-root:has(> .mist-drawer) .mist-shell-notices { top: calc(env(safe-area-inset-top, 0px) + 12px); bottom: auto; right: calc(12px + env(safe-area-inset-right)); left: calc(12px + env(safe-area-inset-left)); }
+  .mist-root:has(> .mist-drawer[data-size="lg"]) .mist-shell-notices { top: calc(env(safe-area-inset-top, 0px) + 12px); bottom: auto; right: calc(12px + env(safe-area-inset-right)); left: calc(12px + env(safe-area-inset-left)); }
+  .mist-root:has(> .mist-drawer[data-size="xl"]) .mist-shell-notices { top: calc(env(safe-area-inset-top, 0px) + 12px); bottom: auto; right: calc(12px + env(safe-area-inset-right)); left: calc(12px + env(safe-area-inset-left)); }
   .mist-root:has(> .mist-ai-capsule):not(:has(> .mist-palette, > .mist-drawer)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 0px) + 68px + env(safe-area-inset-bottom)); }
   .mist-root:has(.mist-form-dock:not(:empty)):has(> .mist-ai-capsule):not(:has(> .mist-palette, > .mist-drawer)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 72px) + 68px + env(safe-area-inset-bottom)); }
   .mist-root:has(> .mist-ai-float) .mist-shell-notices { top: calc(56px + env(safe-area-inset-top) + 8px); bottom: auto; right: calc(12px + env(safe-area-inset-right)); left: calc(12px + env(safe-area-inset-left)); }
@@ -1073,6 +1076,12 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-season-dot { position: absolute; top: 50%; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; background: var(--mist-card); box-shadow: 0 0 0 2px var(--mist-accent-ink); }
 .mist-season-dot[data-done] { background: var(--mist-accent-ink); }
 .mist-season-today { position: absolute; top: -2px; bottom: -2px; width: 2px; margin-left: -1px; background: var(--mist-warn); border-radius: 1px; }
+@media (max-width: 640px) {
+  .mist-season-timeline { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .mist-season-axis { margin-left: 0; min-width: 280px; }
+  .mist-season-row { grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 280px; }
+  .mist-season-label { flex-direction: row; align-items: baseline; justify-content: space-between; gap: 8px; padding-left: 0; }
+}
 /* 表格单元格内的移动端标签：手机宽度隐藏表头时说明数字含义。 */
 .mist-cell-sm-label { display: none; }
 @media (max-width: 760px) { .mist-cell-sm-label { display: block; font-size: 12px; } }

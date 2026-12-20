@@ -12,7 +12,7 @@ export function FailureNotice({ title, detail, retry, retryLabel = '重试' }: {
   const inModal = useInModal(), hosted = usePageFailureHosted();
   const text = typeof detail === 'string' ? detail : typeof detail === 'number' ? String(detail) : '';
   const routed = hosted && !inModal && typeof title === 'string';
-  usePageFailure(typeof title === 'string' ? title : '', routed ? text || title as string : '', retry);
+  usePageFailure(typeof title === 'string' ? title : '', routed ? text || title as string : '', retry, retryLabel);
   if (routed) return null;
   return <Banner variant="notice" tone="bad" title={title} actions={retry ? <Button size="sm" onClick={retry}>{uiText(retryLabel)}</Button> : undefined}>{detail}</Banner>;
 }
