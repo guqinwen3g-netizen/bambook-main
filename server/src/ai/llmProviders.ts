@@ -142,6 +142,8 @@ const KIMI_VISION_ATTEMPT_MS = 25_000;
 const STREAM_FIRST_BYTE_TIMEOUT_MS = 30_000;
 const STREAM_IDLE_TIMEOUT_MS = 20_000;
 const DEFAULT_NON_STREAM_TIMEOUT_MS = 60_000;
+const FALLBACK_NON_STREAM_TIMEOUT_MS = 20_000;
+const MIN_STREAM_FALLBACK_BUDGET_MS = 1_500;
 const MAX_NON_STREAM_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_ERROR_RESPONSE_BYTES = 64 * 1024;
 const MAX_STREAM_BUFFER_CHARS = 1024 * 1024;
@@ -160,11 +162,20 @@ function isRetryableWithoutJsonObject(status: number, diagnostic: string): boole
   return !NON_RETRYABLE_JSON_OBJECT_PATTERN.test(diagnostic);
 }
 
+const STREAM_UNSUPPORTED_PATTERN = /stream(?:ing)?\b.{0,40}(?:not\s*support|unsupported|disable|invalid)|不支持.{0,10}流式/i;
+
+function isStreamUnsupportedError(status: number, diagnostic: string): boolean {
+  if (status === 405 || status === 501) return true;
+  if (status !== 400 && status !== 422) return false;
+  return STREAM_UNSUPPORTED_PATTERN.test(diagnostic);
+}
+
 class ProviderHttpError extends Error {
   constructor(
     message: string,
     readonly status: number,
     readonly retryableWithoutJsonObject = false,
+    readonly streamUnsupported = false,
   ) {
     super(message);
     this.name = 'ProviderHttpError';
@@ -220,7 +231,7 @@ function mapProviderNetworkError(err: unknown, signal?: AbortSignal): unknown {
   if (/\bENOTFOUND\b/i.test(`${code} ${msg}`)) {
     return new ProviderNetworkError('无法解析接口域名，请检查接口地址是否正确', code);
   }
-  if (/ECONNREFUSED|EAI_AGAIN|ECONNRESET|EHOSTUNREACH|ENETUNREACH|fetch failed|UND_ERR/i.test(`${code} ${msg}`)) {
+  if (/ECONNREFUSED|EAI_AGAIN|ECONNRESET|EHOSTUNREACH|ENETUNREACH|EPIPE|ERR_STREAM_PREMATURE_CLOSE|ERR_SOCKET_CLOSED|socket hang up|terminated|other side closed|fetch failed|UND_ERR/i.test(`${code} ${msg}`)) {
     return new ProviderNetworkError('无法连接到模型服务，请检查服务地址与网络设置', code);
   }
   return err;
@@ -321,7 +332,12 @@ function resolveProviderAttemptTimeoutMs(params: {
   input: LlmCompletionInput;
 }): number | undefined {
   const { profile, step, remaining, input } = params;
-  if (!remaining.length) return undefined;
+  if (!remaining.length) {
+    if (typeof input.deadlineAt === 'number' && Number.isFinite(input.deadlineAt)) {
+      return Math.max(1, input.deadlineAt - Date.now());
+    }
+    return undefined;
+  }
 
   if (profile === 'agent-task') {
     const hasDeepseekBackup = remaining.some(next => next.kind === 'api'
@@ -382,9 +398,17 @@ export function createLlmCompleter(options: LlmCompleterOptions = {}) {
         failures.push({ providerId, error: 'PROVIDER_CIRCUIT_OPEN' });
         continue;
       }
+      if (typeof input.deadlineAt === 'number' && Number.isFinite(input.deadlineAt) && input.deadlineAt <= Date.now()) {
+        failures.push({ providerId, error: 'PROVIDER_ATTEMPT_TIMEOUT' });
+        break;
+      }
       if (attemptedProvider && input.beforeFallback) {
         await input.beforeFallback();
         input.signal.throwIfAborted();
+        if (typeof input.deadlineAt === 'number' && Number.isFinite(input.deadlineAt) && input.deadlineAt <= Date.now()) {
+          failures.push({ providerId, error: 'PROVIDER_ATTEMPT_TIMEOUT' });
+          break;
+        }
       }
       attemptedProvider = true;
       const remaining = steps.slice(index + 1).filter(next => available(next) && !isCircuitOpen(circuitKeyOf(next)));
@@ -415,7 +439,7 @@ export function createLlmCompleter(options: LlmCompleterOptions = {}) {
       let reply: string;
       try {
         reply = step.kind === 'api'
-          ? await completeWithProvider(step.provider, attempt, { streamFirstByteTimeoutMs, streamIdleTimeoutMs })
+          ? await completeWithProvider(step.provider, attempt, { streamFirstByteTimeoutMs, streamIdleTimeoutMs, hasBackup: remaining.length > 0 })
           : await subscriptions.complete(PLATFORM_SUBJECT, attempt, { reasoning: profile && platformReasoning(profile) });
         input.signal.throwIfAborted();
         recordCircuitSuccess(circuitKey);
@@ -464,10 +488,37 @@ export function testLlmProvider(provider: LlmProviderConfig, signal: AbortSignal
   return completeWithProvider(provider, { systemPrompt: 'Reply with the single word OK.', messages: [{ role: 'user', content: 'ping' }], temperature: 0, signal });
 }
 
+function isStreamFallbackEligible(streamErr: unknown, hasBackup: boolean): boolean {
+  if (streamErr instanceof StreamTimeoutError) return false;
+  if (streamErr instanceof ProviderHttpError) {
+    // 明确表示协议/接口不支持流式（405/501 或 400/422 明确提示不支持 stream）时允许在剩余预算内回退非流式。
+    if (streamErr.status === 405 || streamErr.status === 501 || streamErr.streamUnsupported) return true;
+    // 401/402/403/404/413/429 及不可重试的 400/422：不在同节点盲试非流式。
+    if (
+      streamErr.status === 401 || streamErr.status === 402 || streamErr.status === 403
+      || streamErr.status === 404 || streamErr.status === 413 || streamErr.status === 429
+      || streamErr.status === 400 || streamErr.status === 422
+    ) {
+      return false;
+    }
+    // 有备用 provider 时，流式 5xx / 408 直接转移到备用节点；无备用时允许单节点受限回退一次非流式。
+    return !hasBackup && (streamErr.status >= 500 || streamErr.status === 408);
+  }
+  if (streamErr instanceof ProviderNetworkError) {
+    // 连接断开 / 网络异常：有备用 provider 时直接转移，不在同故障节点盲试非流式。
+    return !hasBackup;
+  }
+  const msg = streamErr instanceof Error ? streamErr.message : '';
+  // 有备用节点时，流式超限错误直接转移；无流式响应体 / 无有效内容允许在剩余预算内回退非流式。
+  if (msg.includes('返回内容过大')) return !hasBackup;
+  if (msg.includes('未返回流式响应') || msg.includes('未返回有效内容')) return true;
+  return !hasBackup;
+}
+
 async function completeWithProvider(
   provider: LlmProviderConfig,
   input: LlmCompletionInput,
-  timeouts: { streamFirstByteTimeoutMs?: number; streamIdleTimeoutMs?: number } = {},
+  timeouts: { streamFirstByteTimeoutMs?: number; streamIdleTimeoutMs?: number; hasBackup?: boolean } = {},
 ): Promise<string> {
   const model = input.model || provider.model;
   // Ark requires temperature=1.0 for Kimi K3.1 Pro on its standard API and Agent Plan.
@@ -480,6 +531,7 @@ async function completeWithProvider(
   ];
   let useJsonObject = Boolean(input.jsonMode && supportsNativeJsonMode(provider.baseUrl, model));
   const disableThinking = Boolean(input.disableThinking && provider.baseUrl === ARK_AGENT_PLAN_URL && model === ARK_DEEPSEEK_FLASH);
+  let nonStreamTimeoutMs = DEFAULT_NON_STREAM_TIMEOUT_MS;
 
   // 流式路径：有 onDelta 时走 stream:true；仅在尚未向 onDelta 输出任何字节时降级非流式。
   if (input.onDelta && !input.images?.length) {
@@ -517,16 +569,22 @@ async function completeWithProvider(
           streamErr = retryStreamErr;
         }
       }
-      // Auth failures (401/403), rate limits (429), and stream first-byte timeouts should failover to the next provider immediately instead of retrying non-stream on the same failing endpoint.
-      if (streamErr instanceof StreamTimeoutError) throw streamErr;
-      if (streamErr instanceof ProviderHttpError && (streamErr.status === 401 || streamErr.status === 403 || streamErr.status === 429)) {
+      // 仅对明确可降级且预算充足的流式失败回退非流式；5xx/连接断开（有备用时）及首字节超时/401/403/429 直接交给外层链转移。
+      if (!isStreamFallbackEligible(streamErr, Boolean(timeouts.hasBackup))) throw streamErr;
+      const remainingBudgetMs = typeof input.deadlineAt === 'number' && Number.isFinite(input.deadlineAt)
+        ? input.deadlineAt - Date.now()
+        : undefined;
+      if (remainingBudgetMs !== undefined && remainingBudgetMs < MIN_STREAM_FALLBACK_BUDGET_MS) {
         throw streamErr;
       }
       if (input.beforeFallback) {
         await input.beforeFallback();
         input.signal.throwIfAborted();
       }
-      // 尚未输出任何字节时流式失败，降级到非流式后仍由外层链负责转移到下一个 provider
+      nonStreamTimeoutMs = remainingBudgetMs !== undefined
+        ? Math.max(1, Math.min(FALLBACK_NON_STREAM_TIMEOUT_MS, remainingBudgetMs))
+        : FALLBACK_NON_STREAM_TIMEOUT_MS;
+      // 尚未输出任何字节时流式失败，降级到非流式（受限超时）后仍由外层链负责转移到下一个 provider
     }
   }
 
@@ -549,48 +607,68 @@ async function completeWithProvider(
     if (disableThinking) {
       body.thinking = { type: 'disabled' };
     }
-    const timeoutSignal = AbortSignal.timeout(DEFAULT_NON_STREAM_TIMEOUT_MS);
+    const remainingBudgetMs = typeof input.deadlineAt === 'number' && Number.isFinite(input.deadlineAt)
+      ? input.deadlineAt - Date.now()
+      : undefined;
+    if (remainingBudgetMs !== undefined && remainingBudgetMs <= 0) {
+      throw new ProviderNetworkError('连接模型服务超时，请检查网络或服务地址', 'ETIMEDOUT');
+    }
+    const effectiveTimeoutMs = remainingBudgetMs !== undefined
+      ? Math.max(1, Math.min(nonStreamTimeoutMs, remainingBudgetMs))
+      : nonStreamTimeoutMs;
+    const nonStreamAbort = new AbortController();
+    let nonStreamTimedOut = false;
+    const nonStreamTimer = setTimeout(() => {
+      nonStreamTimedOut = true;
+      nonStreamAbort.abort(new ProviderNetworkError('连接模型服务超时，请检查网络或服务地址', 'ETIMEDOUT'));
+    }, effectiveTimeoutMs);
+    nonStreamTimer.unref?.();
+    const timeoutSignal = nonStreamAbort.signal;
     const reqSignal = AbortSignal.any([input.signal, timeoutSignal]);
-    let res: Response;
-    try {
-      res = await aiFetch(`${provider.baseUrl}/chat/completions`, {
-        method: 'POST',
-        signal: reqSignal,
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${provider.apiKey}`,
-        },
-        body: JSON.stringify(body),
-      });
-    } catch (err) {
-      if (timeoutSignal.aborted && !input.signal.aborted) {
-        throw new ProviderNetworkError('连接模型服务超时，请检查网络或服务地址', 'ETIMEDOUT');
-      }
-      throw mapProviderNetworkError(err, input.signal);
-    }
-    if (!res.ok) {
-      const rawErr = await readResponseTextLimited(res, MAX_ERROR_RESPONSE_BYTES, { signal: reqSignal, truncate: true }).catch(() => '');
-      let parsedMsg = '';
-      try {
-        const data: any = rawErr ? JSON.parse(rawErr) : null;
-        parsedMsg = String(data?.error?.message || data?.message || '');
-      } catch {
-        if (res.status === 400 || res.status === 422) parsedMsg = rawErr.trim().slice(0, 300);
-      }
-      const safeMessage = mapProviderHttpErrorMessage(res.status, parsedMsg);
-      throw new ProviderHttpError(safeMessage, res.status, isRetryableWithoutJsonObject(res.status, parsedMsg || safeMessage));
-    }
     let rawBody: string;
     try {
-      rawBody = await readResponseTextLimited(res, MAX_NON_STREAM_RESPONSE_BYTES, { signal: reqSignal });
-    } catch (err) {
-      if (err instanceof ResponseBodyTooLargeError) {
-        throw new Error('模型服务返回内容过大，请缩小输入后重试');
+      let res: Response;
+      try {
+        res = await aiFetch(`${provider.baseUrl}/chat/completions`, {
+          method: 'POST',
+          signal: reqSignal,
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${provider.apiKey}`,
+          },
+          body: JSON.stringify(body),
+        });
+      } catch (err) {
+        if (nonStreamTimedOut && !input.signal.aborted) {
+          throw new ProviderNetworkError('连接模型服务超时，请检查网络或服务地址', 'ETIMEDOUT');
+        }
+        throw mapProviderNetworkError(err, input.signal);
       }
-      if (timeoutSignal.aborted && !input.signal.aborted) {
-        throw new ProviderNetworkError('连接模型服务超时，请检查网络或服务地址', 'ETIMEDOUT');
+      if (!res.ok) {
+        const rawErr = await readResponseTextLimited(res, MAX_ERROR_RESPONSE_BYTES, { signal: reqSignal, truncate: true }).catch(() => '');
+        let parsedMsg = '';
+        try {
+          const data: any = rawErr ? JSON.parse(rawErr) : null;
+          parsedMsg = String(data?.error?.message || data?.message || '');
+        } catch {
+          if (res.status === 400 || res.status === 422) parsedMsg = rawErr.trim().slice(0, 300);
+        }
+        const safeMessage = mapProviderHttpErrorMessage(res.status, parsedMsg);
+        throw new ProviderHttpError(safeMessage, res.status, isRetryableWithoutJsonObject(res.status, parsedMsg || safeMessage));
       }
-      throw mapProviderNetworkError(err, input.signal);
+      try {
+        rawBody = await readResponseTextLimited(res, MAX_NON_STREAM_RESPONSE_BYTES, { signal: reqSignal });
+      } catch (err) {
+        if (err instanceof ResponseBodyTooLargeError) {
+          throw new Error('模型服务返回内容过大，请缩小输入后重试');
+        }
+        if (nonStreamTimedOut && !input.signal.aborted) {
+          throw new ProviderNetworkError('连接模型服务超时，请检查网络或服务地址', 'ETIMEDOUT');
+        }
+        throw mapProviderNetworkError(err, input.signal);
+      }
+    } finally {
+      clearTimeout(nonStreamTimer);
     }
     let data: any = {};
     try {
@@ -703,7 +781,12 @@ async function streamChatCompletion(params: {
       void res.body?.cancel().catch(() => {});
     }
     const safeMessage = mapProviderHttpErrorMessage(res.status, detail);
-    throw new ProviderHttpError(safeMessage, res.status, isRetryableWithoutJsonObject(res.status, detail || safeMessage));
+    throw new ProviderHttpError(
+      safeMessage,
+      res.status,
+      isRetryableWithoutJsonObject(res.status, detail || safeMessage),
+      isStreamUnsupportedError(res.status, detail),
+    );
   }
   if (!res.body) {
     clearTimeout(timer);
@@ -748,7 +831,7 @@ async function streamChatCompletion(params: {
   } catch (err) {
     void reader.cancel().catch(() => {});
     if (timeoutKind && !params.signal.aborted) throw new StreamTimeoutError(timeoutKind);
-    throw err;
+    throw mapProviderNetworkError(err, params.signal);
   } finally {
     clearTimeout(timer);
     reader.releaseLock();

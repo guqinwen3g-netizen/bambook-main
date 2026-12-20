@@ -969,3 +969,242 @@ describe('H. 响应体上限、超时信号、json_object 重试鉴权与熔断�
     await expect(complete(BASE_INPUT)).rejects.toThrow('LLM_ALL_PROVIDERS_FAILED');
   });
 });
+
+describe('I. W118 链尾限时、流式 5xx/断连快切与受限非流式降级', () => {
+  const sseOk = (text: string) =>
+    new Response(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\ndata: [DONE]\n`, { status: 200 });
+
+  it('bounds the tail provider node by deadlineAt instead of hanging indefinitely', async () => {
+    vi.useFakeTimers();
+    try {
+      process.env.ARK_API_KEY = 'only-primary';
+      const fetchMock = vi.fn((_url: string, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+      }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const pending = createLlmCompleter({ platformProfile: 'assistant-chat' })({
+        ...BASE_INPUT,
+        deadlineAt: Date.now() + 5_000,
+      });
+      const rejection = expect(pending).rejects.toThrow(/PROVIDER_ATTEMPT_TIMEOUT/);
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await rejection;
+      expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fails over immediately to backup on stream 500/503 and network disconnects without retrying non-stream on the failing node', async () => {
+    process.env.ARK_API_KEY = 'primary-key';
+    process.env.BAMBOOK_LLM_BACKUP_URL = 'https://backup.example/v1';
+    process.env.BAMBOOK_LLM_BACKUP_KEY = 'backup-key';
+
+    const cases: Array<() => Promise<Response>> = [
+      async () => new Response('server error', { status: 500 }),
+      async () => new Response('unavailable', { status: 503 }),
+      async () => { throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } }); },
+      async () => new Response(new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.error(Object.assign(new Error('socket hang up'), { cause: { code: 'ECONNRESET' } }));
+        },
+      }), { status: 200 }),
+    ];
+
+    for (const primaryBehavior of cases) {
+      resetLlmProviderCircuitBreakers();
+      const fetchMock = vi.fn()
+        .mockImplementationOnce(primaryBehavior)
+        .mockResolvedValueOnce(sseOk('backup-stream-ok'));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const reply = await createLlmCompleter({ platformProfile: 'assistant-chat' })({
+        ...BASE_INPUT,
+        deadlineAt: Date.now() + 45_000,
+        onDelta: vi.fn(),
+      });
+      expect(reply).toBe('backup-stream-ok');
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(String(fetchMock.mock.calls[0][0])).toContain('ark.cn-beijing.volces.com');
+      expect(String(fetchMock.mock.calls[1][0])).toBe('https://backup.example/v1/chat/completions');
+    }
+  });
+
+  it('allows bounded non-stream fallback on stream-unsupported statuses (405/501), skips fallback when budget is insufficient, and caps single-node 500 fallback at 20s', async () => {
+    vi.useFakeTimers();
+    try {
+      process.env.ARK_API_KEY = 'primary-key';
+      process.env.BAMBOOK_LLM_BACKUP_URL = 'https://backup.example/v1';
+      process.env.BAMBOOK_LLM_BACKUP_KEY = 'backup-key';
+
+      // 1) 405 & 501 with sufficient budget fall back to non-stream on the same node
+      for (const status of [405, 501]) {
+        resetLlmProviderCircuitBreakers();
+        const fetchMock = vi.fn()
+          .mockResolvedValueOnce(new Response('method not allowed', { status }))
+          .mockResolvedValueOnce(okCompletion(`non-stream-${status}-ok`));
+        vi.stubGlobal('fetch', fetchMock);
+
+        const reply = await createLlmCompleter({ platformProfile: 'assistant-chat' })({
+          ...BASE_INPUT,
+          deadlineAt: Date.now() + 45_000,
+          onDelta: vi.fn(),
+        });
+        expect(reply).toBe(`non-stream-${status}-ok`);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(String(fetchMock.mock.calls[0][0])).toContain('ark.cn-beijing.volces.com');
+        expect(String(fetchMock.mock.calls[1][0])).toContain('ark.cn-beijing.volces.com');
+        expect(JSON.parse(fetchMock.mock.calls[1][1].body).stream).toBe(false);
+      }
+
+      // 2) 405 with insufficient remaining budget (< 1.5s) skips non-stream retry and fails over directly
+      resetLlmProviderCircuitBreakers();
+      const fetchLowBudget = vi.fn()
+        .mockResolvedValueOnce(new Response('method not allowed', { status: 405 }))
+        .mockResolvedValueOnce(sseOk('backup-low-budget'));
+      vi.stubGlobal('fetch', fetchLowBudget);
+
+      const lowBudgetReply = await createLlmCompleter({ platformProfile: 'assistant-chat' })({
+        ...BASE_INPUT,
+        deadlineAt: Date.now() + 1_000,
+        onDelta: vi.fn(),
+      });
+      expect(lowBudgetReply).toBe('backup-low-budget');
+      expect(fetchLowBudget).toHaveBeenCalledTimes(2);
+      expect(String(fetchLowBudget.mock.calls[1][0])).toBe('https://backup.example/v1/chat/completions');
+
+      // 3) Single-node 500 fallback is capped at 20s instead of waiting 60s
+      resetLlmProviderCircuitBreakers();
+      delete process.env.BAMBOOK_LLM_BACKUP_URL;
+      delete process.env.BAMBOOK_LLM_BACKUP_KEY;
+      const fetchCap = vi.fn()
+        .mockResolvedValueOnce(new Response('stream down', { status: 500 }))
+        .mockImplementationOnce((_url: string, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+        }));
+      vi.stubGlobal('fetch', fetchCap);
+
+      const pendingCap = createLlmCompleter({ platformProfile: 'assistant-chat' })({
+        ...BASE_INPUT,
+        deadlineAt: Date.now() + 45_000,
+        onDelta: vi.fn(),
+      });
+      const capRejection = expect(pendingCap).rejects.toThrow(/LLM_ALL_PROVIDERS_FAILED/);
+      await vi.advanceTimersByTimeAsync(19_999);
+      expect(fetchCap).toHaveBeenCalledTimes(2);
+      expect(fetchCap.mock.calls[1][1].signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await capRejection;
+      expect(fetchCap.mock.calls[1][1].signal.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('W118 R2: skips fetch and circuit-breaker trips when deadlineAt is already expired, handles external abort without ETIMEDOUT, and blocks non-stream fallback on partial deltas or 502/504/422/404/terminated/oversized with backup', async () => {
+    process.env.ARK_API_KEY = 'primary-key';
+
+    // 1) Already-expired deadlineAt performs 0 fetches and does not trip the circuit breaker
+    const fetchMockExpired = vi.fn().mockResolvedValue(okCompletion('recovered'));
+    vi.stubGlobal('fetch', fetchMockExpired);
+    const complete = createLlmCompleter({ platformProfile: 'assistant-chat' });
+    for (let i = 0; i < 4; i++) {
+      await expect(complete({ ...BASE_INPUT, deadlineAt: Date.now() })).rejects.toThrow(/PROVIDER_ATTEMPT_TIMEOUT/);
+    }
+    expect(fetchMockExpired).toHaveBeenCalledTimes(0);
+    // Next healthy call still hits primary immediately (circuit was NOT opened)
+    await expect(complete({ ...BASE_INPUT, deadlineAt: Date.now() + 10_000 })).resolves.toBe('recovered');
+    expect(fetchMockExpired).toHaveBeenCalledTimes(1);
+
+    // 2) Partial delta followed by mid-stream disconnect (without onAttemptReset) throws directly with no fallback
+    resetLlmProviderCircuitBreakers();
+    process.env.BAMBOOK_LLM_BACKUP_URL = 'https://backup.example/v1';
+    process.env.BAMBOOK_LLM_BACKUP_KEY = 'backup-key';
+    const encoder = new TextEncoder();
+    const partialBroken = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"半段"}}]}\n'));
+      },
+      pull(controller) {
+        controller.error(new TypeError('terminated'));
+      },
+    });
+    const fetchPartial = vi.fn()
+      .mockResolvedValueOnce(new Response(partialBroken, { status: 200 }))
+      .mockResolvedValueOnce(okCompletion('must-not-run'));
+    vi.stubGlobal('fetch', fetchPartial);
+    const deltas: string[] = [];
+    await expect(createLlmCompleter({ platformProfile: 'assistant-chat' })({
+      ...BASE_INPUT,
+      deadlineAt: Date.now() + 30_000,
+      onDelta: c => deltas.push(c),
+    })).rejects.toThrow();
+    expect(deltas).toEqual(['半段']);
+    expect(fetchPartial).toHaveBeenCalledTimes(1);
+
+    // 3) External signal abort during sendNonStream is not misclassified as ETIMEDOUT
+    resetLlmProviderCircuitBreakers();
+    const stop = new AbortController();
+    const abortReason = Object.assign(new Error('user cancelled'), { name: 'AbortError' });
+    const fetchAbort = vi.fn((_url: string, init?: RequestInit) => new Promise<Response>((_res, rej) => {
+      init?.signal?.addEventListener('abort', () => rej(init.signal?.reason), { once: true });
+    }));
+    vi.stubGlobal('fetch', fetchAbort);
+    const abortPending = createLlmCompleter({ platformProfile: 'assistant-chat' })({
+      ...BASE_INPUT,
+      signal: stop.signal,
+      deadlineAt: Date.now() + 30_000,
+    });
+    await Promise.resolve();
+    stop.abort(abortReason);
+    await expect(abortPending).rejects.toBe(abortReason);
+
+    // 4) 502 / 504 / 422 / 404 / no-cause TypeError('terminated') / oversized SSE with backup all failover directly (2 calls, not 3)
+    const directFailoverCases: Array<() => Promise<Response>> = [
+      async () => new Response('bad gateway', { status: 502 }),
+      async () => new Response('gateway timeout', { status: 504 }),
+      async () => new Response('{"error":{"message":"invalid payload"}}', { status: 422 }),
+      async () => new Response('not found', { status: 404 }),
+      async () => { throw new TypeError('terminated'); },
+      async () => new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode('data: ' + 'z'.repeat(1024 * 1024 + 64)));
+        },
+      }), { status: 200 }),
+    ];
+    for (const primaryFn of directFailoverCases) {
+      resetLlmProviderCircuitBreakers();
+      const fetchDirect = vi.fn()
+        .mockImplementationOnce(primaryFn)
+        .mockResolvedValueOnce(sseOk('backup-direct'));
+      vi.stubGlobal('fetch', fetchDirect);
+      const reply = await createLlmCompleter({ platformProfile: 'assistant-chat' })({
+        ...BASE_INPUT,
+        deadlineAt: Date.now() + 30_000,
+        onDelta: vi.fn(),
+      });
+      expect(reply).toBe('backup-direct');
+      expect(fetchDirect).toHaveBeenCalledTimes(2);
+      expect(String(fetchDirect.mock.calls[1][0])).toBe('https://backup.example/v1/chat/completions');
+    }
+
+    // 5) 400 with explicit stream-unsupported hint still falls back to non-stream cleanly without leaking raw body
+    resetLlmProviderCircuitBreakers();
+    const fetchStreamUnsup = vi.fn()
+      .mockResolvedValueOnce(new Response('{"error":{"message":"stream is not supported for this model"}}', { status: 400 }))
+      .mockResolvedValueOnce(okCompletion('non-stream-after-400-unsupported'));
+    vi.stubGlobal('fetch', fetchStreamUnsup);
+    const unsupReply = await createLlmCompleter({ platformProfile: 'assistant-chat' })({
+      ...BASE_INPUT,
+      deadlineAt: Date.now() + 30_000,
+      onDelta: vi.fn(),
+    });
+    expect(unsupReply).toBe('non-stream-after-400-unsupported');
+    expect(fetchStreamUnsup).toHaveBeenCalledTimes(2);
+    expect(String(fetchStreamUnsup.mock.calls[1][0])).toContain('ark.cn-beijing.volces.com');
+  });
+});
