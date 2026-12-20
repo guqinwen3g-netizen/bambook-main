@@ -2051,5 +2051,13 @@ describe('W176 assistant redaction, markupPercent scope, and guide input cap', (
     expect(res.guideSteps).toBeUndefined();
     expect(res.text.length).toBe(20000);
     expect(res.truncated).toBe(true);
+
+    // Regression: 64k backticks must complete in linear time (no O(N^2) backtracking in GUIDE_BLOCK_RE / GUIDE_FENCE_START_RE).
+    const t0 = performance.now();
+    expect(extractGuideSteps('`'.repeat(64_000), allowed)).toEqual({ text: '`'.repeat(64_000), guideSteps: [] });
+    const withTrailingKeyword = extractGuideSteps('`'.repeat(63_980) + 'bambook-guide', allowed);
+    expect(withTrailingKeyword.guideSteps).toEqual([]);
+    expect(extractGuideSteps('`'.repeat(63_980) + 'x' + 'bambook-guide', allowed).guideSteps).toEqual([]);
+    expect(performance.now() - t0).toBeLessThan(100);
   });
 });

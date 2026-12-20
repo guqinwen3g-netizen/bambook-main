@@ -411,7 +411,7 @@ export const maskSupplierPayeeSnapshot = (value: string, payee?: { accountName?:
 };
 export const PROCUREMENT_PRICE_MASKED_TEXT = '已隐藏';
 const ALLOWED_QUOTE_APPROVAL_DETAIL_LABELS = new Set(['报价', '客户', '金额', '贸易与付款', '有效期', '低于 MOQ']);
-const QUOTE_COST_TEXT = /(?:参考成本|单位成本|采购成本|核算成本|目标(?:销售)?毛利(?:率)?|成本加成(?:率)?|净利润(?:率)?|净利(?:率)?|毛利(?:率)?|利润(?:率)?|加成(?:率)?|底价(?:线)?|底线|成本|(?<![A-Za-z])(?:gross\s+profit|net\s+profit|unit\s+cost|margin(?:\s+floor)?|markup|profit|cost)(?![A-Za-z]))(?:[\s:：=(（]|<=|>=|≤|≥|<|>|小于|大于|仅剩|偏低|偏高|为|是|降至|涨至|调整为|低于|高于|不足|不到|约|仅|只有|(?<![A-Za-z])(?:below|under|above|is|at|of)(?![A-Za-z])){0,6}-?\d[\d,]*(?:\.\d+)?\s*%?/gi;
+const QUOTE_COST_TEXT = /(?:参考成本|单位成本|采购成本|核算成本|目标(?:销售)?毛利(?:率)?|成本加成(?:率)?|净利润(?:率)?|净利(?:率)?|毛利率|毛利额|毛利|利润率|利润|加价(?:率)?|加成(?:率)?|底价(?:线)?|底线|成本|(?<![A-Za-z-])(?:gross\s+profit|net\s+profit|unit\s+cost|margin(?:\s+floor)?|markup|profit|cost)(?![A-Za-z-]))(?:\s*(?:[:：=(（]|<=|>=|≤|≥|<|>|小于|大于|仅剩|偏低|偏高|已降至|已涨至|降至|涨至|调整为|为|是|低于|高于|不足|不到|约|仅|只有|(?<![A-Za-z])(?:below|under|above|is|at|of)(?![A-Za-z]))){0,4}\s*[+\-~≈]?\d[\d,]*(?:\.\d+)?(?:\s*%|(?!\d)(?!\s+(?:exhibition|fair|show|season|event|campaign|collection|trip|pcs|pieces|units|sets|meters|metres|yards)\b))/gi;
 export const canReadProcurementPrice = (actor: TokenPayload) => hasScope(actor, 'procurement:write') || hasScope(actor, 'reports:admin');
 export const canReadProductCost = (actor: TokenPayload) => canReadProcurementPrice(actor) || hasScope(actor, 'pricing:read') || hasScope(actor, 'sensitive:cost');
 export const canReadProductSourcePrice = (actor: TokenPayload) => hasScope(actor, 'suppliers:read') && canReadProductCost(actor);
@@ -721,54 +721,6 @@ export function maskTaxBase(next: MistState) {
     if (next.partialReceipts?.some(r => refundReceipts.has(r.id))) next.partialReceipts = next.partialReceipts.filter(r => !refundReceipts.has(r.id));
   }
 }
-const hasContractMarkup = (contract?: { internalSupply?: { markupPercent?: number } }): boolean =>
-  !!contract?.internalSupply && 'markupPercent' in contract.internalSupply;
-const stripContractMarkup = <T extends { internalSupply?: { group: 'garment'; receiverId: string; markupPercent?: number } }>(contract: T | undefined): T | undefined => {
-  if (!hasContractMarkup(contract)) return contract;
-  const { markupPercent: _markup, ...supply } = contract!.internalSupply!;
-  return { ...contract!, internalSupply: supply };
-};
-/** 剥离内部面料供料约定利润加成率（sensitive:profit）。只改投影副本，不动原状态。 */
-function stripInternalSupplyMarkup(next: MistState) {
-  if (!next.orders?.some(order => {
-    const gov = order.governance;
-    return gov && (
-      hasContractMarkup(gov.contract)
-      || hasContractMarkup(gov.approvedSnapshot?.contract)
-      || hasContractMarkup(gov.changeDraft?.contract)
-      || !!gov.rounds?.some(round => hasContractMarkup(round.snapshot?.contract))
-    );
-  })) return;
-  next.orders = next.orders.map(order => {
-    const gov = order.governance;
-    if (!gov) return order;
-    const contract = stripContractMarkup(gov.contract)!;
-    const nextApprovedContract = gov.approvedSnapshot ? stripContractMarkup(gov.approvedSnapshot.contract) : undefined;
-    const approvedSnapshot = gov.approvedSnapshot && nextApprovedContract !== gov.approvedSnapshot.contract
-      ? { ...gov.approvedSnapshot, contract: nextApprovedContract! }
-      : gov.approvedSnapshot;
-    const nextDraftContract = gov.changeDraft ? stripContractMarkup(gov.changeDraft.contract) : undefined;
-    const changeDraft = gov.changeDraft && nextDraftContract !== gov.changeDraft.contract
-      ? { ...gov.changeDraft, contract: nextDraftContract! }
-      : gov.changeDraft;
-    const rounds = gov.rounds?.some(round => hasContractMarkup(round.snapshot?.contract))
-      ? gov.rounds.map(round => hasContractMarkup(round.snapshot?.contract)
-        ? { ...round, snapshot: { ...round.snapshot, contract: stripContractMarkup(round.snapshot.contract)! } }
-        : round)
-      : gov.rounds;
-    if (contract === gov.contract && approvedSnapshot === gov.approvedSnapshot && changeDraft === gov.changeDraft && rounds === gov.rounds) return order;
-    return {
-      ...order,
-      governance: {
-        ...gov,
-        contract,
-        ...(approvedSnapshot !== undefined ? { approvedSnapshot } : {}),
-        ...(changeDraft !== undefined ? { changeDraft } : {}),
-        ...(rounds !== undefined ? { rounds } : {}),
-      },
-    };
-  });
-}
 export const memberIds = (state: MistState): string[] => Array.isArray(state.memberIds) ? state.memberIds.filter((id: unknown) => typeof id === 'string') : [];
 export const members = (state: MistState): MistMemberRecord[] => Array.isArray(state.members) ? state.members : [];
 export const isOwner = (row: { ownerId: string }, actor: TokenPayload) => row.ownerId === actor.userId;
@@ -1022,8 +974,6 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
   }
   // 敏感字段 sensitive:tax_base：退税计税金额与供应商专票税额只给持码人；其余人按 0 返回并标 taxMasked，界面显示“已隐藏”。
   if (!hasScope(actor, 'sensitive:tax_base' as PermissionScope)) maskTaxBase(next);
-  // 敏感字段 sensitive:profit：内部面料供料加成率（markupPercent）为内部约定利润率，仅向持码人下发。
-  if (!hasScope(actor, 'sensitive:profit' as PermissionScope)) stripInternalSupplyMarkup(next);
   // 2026-12-09/10 H2 服务端读侧掩码：无采购写权限且无 reports:admin 的只读岗位（如 QC）在 API/MCP 层即脱敏采购单价、合同快照、询价报价及关联事件/提议，防止绕过界面读取。
   if (!canReadProcurementPrice(actor)) {
     if (next.fulfillment?.purchases?.length) {

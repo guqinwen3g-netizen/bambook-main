@@ -354,8 +354,8 @@ const BENIGN_DISMISS_TEXT_RE = /^(?:field:)?(?:(?:dialog|modal|drawer|popover|sh
 const SAFE_CLICK_TARGET_RE =
   /^(?:nav\.[a-z0-9._-]+|topbar\.search|[a-z0-9._-]+\.(?:tab|tabs|section)(?:\.[a-z0-9._-]+)?|[a-z0-9._-]+\.(?:open|open-[a-z0-9_-]+|close|dismiss|next|prev|previous|back|filter|filters|search|toggle|expand|collapse|refresh)|(?:orders|quotations|development|crm|calendar|customs|shipments|procurement|samples|products|suppliers)\.create|emails\.compose|(?:dialog|modal|drawer|popover|sheet|panel|confirm|editor|form|overlay)[._:/-](?:cancel|close))$/i;
 const GUIDE_FENCE_KEYWORD = 'bambook-guide';
-const GUIDE_FENCE_START_RE = /`{3,}[ \t]{0,16}bambook-guide/i;
-const GUIDE_BLOCK_RE = /`{3,}[ \t]{0,16}bambook-guide[ \t]*\r?\n?([\s\S]*?)(?:`{3,}|$)/gi;
+const GUIDE_FENCE_START_RE = /(?<!`)`{3,}[ \t]{0,16}bambook-guide/i;
+const GUIDE_BLOCK_RE = /(?<!`)`{3,}[ \t]{0,16}bambook-guide[ \t]*\r?\n?([\s\S]*?)(?:`{3,}|$)/gi;
 
 function isSensitiveGuideToken(raw?: string): boolean {
   const text = String(raw ?? '').replace(/\s+/g, ' ').trim();
@@ -571,8 +571,13 @@ export function extractGuideSteps(
   allowedKeys: ReadonlySet<string>,
   pageTargets?: readonly MistAssistantPageTarget[],
 ): { text: string; guideSteps: MistAssistantGuideStep[] } {
+  // Hard-cap raw LLM output at 64,000 chars before regex scanning so runaway replies cannot stall parsing.
+  // When over the cap, skip GUIDE_BLOCK_RE entirely and degrade safely to bounded plain text with empty guideSteps.
   if (answer.length > MAX_GUIDE_INPUT_LENGTH) {
     return { text: answer.slice(0, MAX_GUIDE_INPUT_LENGTH).trim(), guideSteps: [] };
+  }
+  if (!answer.toLowerCase().includes(GUIDE_FENCE_KEYWORD)) {
+    return { text: answer.trim(), guideSteps: [] };
   }
   const blocks: string[] = [];
   GUIDE_BLOCK_RE.lastIndex = 0;
