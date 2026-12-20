@@ -118,9 +118,13 @@ export function OrderExcelImportDialog({
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const openedRevisionRef = React.useRef<number | undefined>(undefined);
   const unsavedReleaseRef = React.useRef(unsaved.release);
+  const unsavedRestoreRef = React.useRef(unsaved.restore);
+  const hasStagedRowsRef = React.useRef(hasStagedRows);
   React.useLayoutEffect(() => {
     unsavedReleaseRef.current = unsaved.release;
-  }, [unsaved.release]);
+    unsavedRestoreRef.current = unsaved.restore;
+    hasStagedRowsRef.current = hasStagedRows;
+  }, [unsaved.release, unsaved.restore, hasStagedRows]);
   const captureRevision = (): number | undefined => {
     const live = renderedRevisionRef.current;
     const consumed = consumedRevisionRef.current;
@@ -169,7 +173,7 @@ export function OrderExcelImportDialog({
       ackRevisionRef.current = undefined;
       consumedRevisionRef.current = undefined;
       openedRevisionRef.current = open ? validRevision(renderedRevision) : undefined;
-      unsavedReleaseRef.current();
+      if (hasStagedRowsRef.current) unsavedReleaseRef.current();
       setImporting(false);
       setProgress(null);
       setFileName('');
@@ -198,6 +202,7 @@ export function OrderExcelImportDialog({
         parseSeqRef.current += 1;
         parsingRef.current = false;
         openedRevisionRef.current = undefined;
+        setParsing(false);
         setImporting(false);
         setProgress(null);
       }
@@ -217,6 +222,7 @@ export function OrderExcelImportDialog({
     parseSeqRef.current += 1;
     parsingRef.current = false;
     if (recapture) openedRevisionRef.current = captureRevision();
+    unsavedRestoreRef.current();
     setFileName('');
     setWorkbook(null);
     setActiveSheet('');
@@ -252,6 +258,7 @@ export function OrderExcelImportDialog({
         setReadError(uiText(next.fatalError));
       } else {
         setReadError('');
+        unsavedRestoreRef.current();
         setParsed(next);
         setViewTab('orders');
       }
@@ -397,7 +404,7 @@ export function OrderExcelImportDialog({
         }
       }
       if (!alive.current || activeScopeRef.current !== boundScope || epochRef.current !== boundEpoch) return;
-      unsaved.release();
+      if (hasStagedRowsRef.current) unsavedReleaseRef.current();
       setResults(out);
       const okCount = out.filter(r => r.status === 'success').length;
       const failCount = out.length - okCount;

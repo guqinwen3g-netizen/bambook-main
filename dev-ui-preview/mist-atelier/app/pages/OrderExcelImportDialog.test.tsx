@@ -667,8 +667,12 @@ describe('OrderExcelImportDialog 与 OrderListPage 批量导入闭环', () => {
     await flush();
     expect(store.run).toHaveBeenCalledTimes(1); // never started #2
 
-    // Fresh import in ws-b is not wedged
+    // Fresh import in ws-b is not wedged AND unsaved guard must still protect staged preview in ws-b
     await uploadCsv();
+    await act(async () => getByRole(document.body, 'button', { name: '取消' }).click());
+    const wsBGuard = getByRole(document.body, 'dialog', { name: '关闭导入窗口？' });
+    await act(async () => getByRole(wsBGuard, 'button', { name: '继续编辑' }).click());
+    expect(document.body.textContent).toContain('PO-AB-1');
     store.run.mockResolvedValue({ revision: 5, result: { orderId: 'ord-b-ok' } });
     await act(async () => getByRole(document.body, 'button', { name: /生成 2 单草稿订单/ }).click());
     await flush();
@@ -707,6 +711,10 @@ describe('OrderExcelImportDialog 与 OrderListPage 批量导入闭环', () => {
 
     await act(async () => getByRole(document.body, 'button', { name: '继续导入' }).click());
     await uploadCsv();
+    await act(async () => getByRole(document.body, 'button', { name: '取消' }).click());
+    const batch2Guard = getByRole(document.body, 'dialog', { name: '关闭导入窗口？' });
+    await act(async () => getByRole(batch2Guard, 'button', { name: '继续编辑' }).click());
+    expect(document.body.textContent).toContain('PO-AB-1');
     store.run.mockReset();
     store.run
       .mockResolvedValueOnce({ revision: 4, result: { orderId: 'ord-c3' } })
