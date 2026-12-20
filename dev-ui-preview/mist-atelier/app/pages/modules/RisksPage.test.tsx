@@ -426,4 +426,95 @@ describe('Wave 28 风险深链冷启动水合与筛选同步', () => {
     expect(row(resolvedTarget.title)).toBeTruthy();
     expect(host.querySelector('aside.mist-preview')?.textContent).toContain(resolvedTarget.title);
   });
+
+  it('W147 Pack A: 风险登记/接手/方案/升级/撤回/关闭均捕获打开时刻 expectedRevision，支持失败重试、0 边界、单调推进、consumedRevision 防重放与 A->B->C 切换清理', async () => {
+    const r = orderRisk({ id: 'risk-lock', title: '锁测试风险', state: 'Open', level: 'warning', ownerId: bridge.user.id, plan: '' });
+    bridge.current = { ...bridge.current, workspace: { id: 'ws-r-1', revision: 0 } };
+    await mount(r.id, 'ledger');
+
+    // 1) 接手：打开时刻锁定 0 -> 后台推到 4 -> 失败保留原版本 0 重试
+    await click(button('接手', detail(r.id)));
+    const ackDlg = document.body.querySelector('[role="dialog"]')!;
+    bridge.current = { ...bridge.current, workspace: { id: 'ws-r-1', revision: 4 } };
+    await renderRoute({ view: 'risks', id: r.id, section: 'ledger', detail: 'full' });
+    bridge.current.run.mockRejectedValueOnce(new Error('接手冲突'));
+    await click(button('确认接手', ackDlg as HTMLElement));
+    expect(ackDlg.textContent).toContain('接手冲突');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'platform.risk.transition', payload: { id: r.id, state: 'Acknowledged', resolution: '' } },
+      { expectedRevision: 0 },
+    );
+    bridge.current.run.mockResolvedValueOnce({ result: { id: r.id } });
+    await click(button('确认接手', ackDlg as HTMLElement));
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'platform.risk.transition', payload: { id: r.id, state: 'Acknowledged', resolution: '' } },
+      { expectedRevision: 0 },
+    );
+
+    // 2) 制定方案：当前 rendered=4 (> consumed 0)，锁 4，回执推进到 10
+    r.state = 'Acknowledged';
+    await renderRoute({ view: 'risks', id: r.id, section: 'ledger', detail: 'full' });
+    await click(button('制定处置方案', detail(r.id)));
+    await type('处置方案', '加急追产');
+    bridge.current.run.mockResolvedValueOnce({ revision: 10, result: { id: r.id } });
+    await click(button('保存', document.body.querySelector('[role="dialog"]') as HTMLElement));
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'platform.risk.plan', payload: { id: r.id, plan: '加急追产', planDue: '' } },
+      { expectedRevision: 4 },
+    );
+
+    // 3) 关闭风险：prop 滞后为 6 -> 单调使用 ack 10；回执无 revision -> consumed=10
+    r.state = 'InProgress';
+    r.plan = '加急追产';
+    bridge.current = { ...bridge.current, workspace: { id: 'ws-r-1', revision: 6 } };
+    await renderRoute({ view: 'risks', id: r.id, section: 'ledger', detail: 'full' });
+    await click(button('关闭风险', detail(r.id)));
+    await type('关闭依据', '已追回交期');
+    bridge.current.run.mockResolvedValueOnce({ result: { id: r.id } });
+    await click(button('确认关闭', document.body.querySelector('[role="dialog"]') as HTMLElement));
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'platform.risk.transition', payload: { id: r.id, state: 'Resolved', resolution: '已追回交期' } },
+      { expectedRevision: 10 },
+    );
+
+    // 4) 申请审批：prop 仍为 6 (<= consumed 10) -> 单参调用
+    await click(button('申请审批', detail(r.id)));
+    await type('依据与申请范围', '申请临时放行');
+    bridge.current.run.mockResolvedValueOnce({ revision: 12, result: { id: r.id } });
+    await click(button('提交审批', document.body.querySelector('[role="dialog"]') as HTMLElement));
+    expect(bridge.current.run.mock.calls.at(-1)).toEqual([
+      { type: 'platform.risk.escalate', payload: { id: r.id, action: 'release', reason: '申请临时放行' } },
+    ]);
+
+    // 5) 撤回申请：ack=12
+    r.escalations = [{ id: 'esc-1', action: 'release', reason: '申请临时放行', requestedBy: '沈禾', requesterId: bridge.user.id, requestedAt: '2026-10-14T02:00:00Z', approver: '主管', decision: 'pending', decidedBy: '', decidedAt: '', decisionNote: '' }];
+    await renderRoute({ view: 'risks', id: r.id, section: 'ledger', detail: 'full' });
+    await click(button('撤回申请', detail(r.id)));
+    await type('撤回原因', '无需放行');
+    bridge.current.run.mockResolvedValueOnce({ revision: 13, result: { id: r.id } });
+    await click(button('撤回', document.body.querySelector('[role="dialog"]') as HTMLElement));
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'platform.risk.withdraw', payload: { id: r.id, escalationId: 'esc-1', reason: '无需放行' } },
+      { expectedRevision: 12 },
+    );
+
+    // 6) A -> B -> C 切作用域关闭弹窗并重置锁
+    r.escalations = [];
+    await renderRoute({ view: 'risks', id: r.id, section: 'ledger', detail: 'full' });
+    await click(button('申请审批', detail(r.id)));
+    expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
+    bridge.current = { ...bridge.current, workspace: { id: 'ws-r-b', revision: 2 } };
+    await renderRoute({ view: 'risks', id: r.id, section: 'ledger', detail: 'full' });
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+    bridge.current = { ...bridge.current, workspace: { id: 'ws-r-c', revision: 5 } };
+    await renderRoute({ view: 'risks', id: r.id, section: 'ledger', detail: 'full' });
+    await click(button('关闭风险', detail(r.id)));
+    await type('关闭依据', 'C空间关闭');
+    bridge.current.run.mockResolvedValueOnce({ revision: 6, result: { id: r.id } });
+    await click(button('确认关闭', document.body.querySelector('[role="dialog"]') as HTMLElement));
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'platform.risk.transition', payload: { id: r.id, state: 'Resolved', resolution: 'C空间关闭' } },
+      { expectedRevision: 5 },
+    );
+  });
 });

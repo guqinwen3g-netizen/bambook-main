@@ -47,7 +47,7 @@ it('keeps a zero settlement-currency balance from hiding a foreign-currency rece
  const demo=createMistState({id:()=>crypto.randomUUID(),now:'2026-10-13T08:00:00Z',actorName:'示例'});bridge.current.state.customers.push(customer('one'));bridge.current.state.orders=[{...demo.orders[0],id:'foreign',customerId:'one',currency:'EUR',amount:50}];bridge.current.state.invoices=[{...demo.invoices[0],id:'foreign-invoice',orderId:'foreign',currency:'EUR',amount:50,open:25}];await mount('one');const card=[...host.querySelectorAll('.mist-stat')].find(e=>e.textContent?.includes('应收余额'))!;expect(card.textContent).toMatch(/25\.00\s*EUR/);expect(card.textContent).not.toMatch(/0\.00\s*USD/);
 });
 describe('Mist customer creation and selection',()=>{
- it('offers first-customer creation from an empty workspace and navigates by the saved customer ID',async()=>{await mount();expect(host.textContent).toContain('还没有客户档案');await complete();await click('创建客户档案');expect(bridge.current.run).toHaveBeenCalledWith({type:'market.customer.create',payload:{input:expect.objectContaining({name:'新客户贸易公司',ownerId:'local',currency:'USD',country:'中国',city:'上海',terms:'T/T 30% 定金，70% 发货前付清',incoterm:'FOB 上海',since:'2026-10-13',creditLimit:1000})}});expect(go).toHaveBeenCalledWith('crm','created-customer',{customerId:'created-customer'});});
+ it('offers first-customer creation from an empty workspace and navigates by the saved customer ID',async()=>{await mount();expect(host.textContent).toContain('还没有客户档案');await complete();await click('创建客户档案');expect(bridge.current.run).toHaveBeenCalledWith({type:'market.customer.create',payload:{input:expect.objectContaining({name:'新客户贸易公司',ownerId:'local',currency:'USD',country:'中国',city:'上海',terms:'T/T 30% 定金，70% 发货前付清',incoterm:'FOB 上海',since:'2026-10-13',creditLimit:1000})}},{expectedRevision:0});expect(go).toHaveBeenCalledWith('crm','created-customer',{customerId:'created-customer'});});
  it('keeps the new customer form and entered values after a failed save',async()=>{bridge.current.run.mockRejectedValueOnce(new Error('本地保存失败'));await mount();await complete();await click('创建客户档案');expect(host.textContent).toContain('本地保存失败');expect(go).not.toHaveBeenCalled();await click('上一步');expect((host.querySelector('[aria-label="信用额度（结算币种）"]') as HTMLInputElement).value).toBe('1000');await click('上一步');expect((host.querySelector('[aria-label="贸易术语"]') as HTMLSelectElement).value).toBe('FOB');expect((host.querySelector('[aria-label="贸易术语指定地点"]') as HTMLSelectElement).value).toBe('上海');await click('上一步');expect((host.querySelector('[aria-label="客户名称"]') as HTMLInputElement).value).toBe('新客户贸易公司');});
  it('preserves the T7 detail layout and selects an exact different customer',async()=>{bridge.current.state.customers=[customer('a'),customer('b')];await mount('a');expect(host.querySelector('.mist-detail[data-layout="main-rail"]')).not.toBeNull();expect(host.textContent).toContain('客户-a');await fill('选择客户','b');expect(go).toHaveBeenCalledWith('crm','b',{customerId:'b'});expect(bridge.current.run).not.toHaveBeenCalled();});
  it('does not silently substitute the first customer for a missing requested ID',async()=>{bridge.current.state.customers=[customer('a')];await mount('deleted');expect(host.textContent).toContain('没有找到指定客户');expect(host.querySelector('.mist-detail')).toBeNull();expect(queryByRole(host,'button',{name:'新建客户'})).not.toBeNull();});
@@ -166,7 +166,7 @@ it('keeps grade, positive credit and its denomination read-only for an ordinary 
 it('does not expose initial grade or credit grants on the ordinary creation wizard',async()=>{
   bridge.canAdmin=false;bridge.canCredit=false;bridge.localMode=false;await mount();await click('新建客户');await fill('客户名称','Unrated customer');
   for(let n=0;n<4&&queryByRole(host,'button',{name:'下一步',exact:true});n++){expect(host.querySelector('[aria-label="等级"]')).toBeNull();expect(host.querySelector('[aria-label="信用额度（结算币种）"]')).toBeNull();await click('下一步');}
-  await click('创建客户档案');expect(bridge.current.run).toHaveBeenCalledWith(expect.objectContaining({type:'market.customer.create',payload:{input:expect.objectContaining({grade:'',creditLimit:0})}}));
+  await click('创建客户档案');expect(bridge.current.run).toHaveBeenCalledWith(expect.objectContaining({type:'market.customer.create',payload:{input:expect.objectContaining({grade:'',creditLimit:0})}}),{expectedRevision:0});
 });
 it('allows a grade manager to rate without exposing credit grant controls',async()=>{
   bridge.canAdmin=true;bridge.canCredit=false;bridge.localMode=false;bridge.current.state.customers=[{...customer('a'),ownerId:'local',creditLimit:1000}];await mount('a');await click('编辑客户资料');const d=getByRole(document.body,'dialog',{name:'编辑客户资料'});expect((getByRole(d,'combobox',{name:'等级',exact:true})as HTMLSelectElement).disabled).toBe(false);expect((getByRole(d,'spinbutton',{name:'信用额度（结算币种）',exact:true})as HTMLInputElement).readOnly).toBe(true);
@@ -471,7 +471,7 @@ describe('unsaved draft guard for customer profile and contact drawers',()=>{
     expect(bridge.current.run).toHaveBeenCalledWith(expect.objectContaining({
       type: 'market.customer.create',
       payload: { input: expect.objectContaining({ name: '测试额度客户', creditLimit: 0 }) },
-    }));
+    }), { expectedRevision: 0 });
   });
 
   it('W72: locks execute() synchronously with busyRef against double clicks', async () => {
@@ -788,5 +788,48 @@ describe('unsaved draft guard for customer profile and contact drawers',()=>{
     expect(ordTbl().textContent).toContain('2 / 2');
     await renderCust('cust-b', makeState(22));
     expect(ordTbl().textContent).toContain('1 / 2');
+  });
+
+  it('W147 Pack A: 新建客户捕获打开时刻 expectedRevision、后台推进仍发旧版本、失败保留重试、无版本兼容与 A->B->C 切换清理', async () => {
+    bridge.current.workspace = { id: 'ws-create-1', ownerId: 'local', revision: 4, state: bridge.current.state };
+    await mount();
+    await complete();
+
+    // 后台推进到 9 后提交：仍使用打开时刻捕获的 4
+    bridge.current.workspace = { id: 'ws-create-1', ownerId: 'local', revision: 9, state: bridge.current.state };
+    await rerenderCustomer('');
+    bridge.current.run.mockRejectedValueOnce(new Error('网络波动'));
+    await click('创建客户档案');
+    expect(host.textContent).toContain('网络波动');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'market.customer.create' }),
+      { expectedRevision: 4 },
+    );
+
+    // 失败重试仍发 4
+    bridge.current.run.mockResolvedValueOnce({ requestId: 'ok', revision: 5, result: { id: 'c1', customerId: 'c1' } });
+    await click('创建客户档案');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'market.customer.create' }),
+      { expectedRevision: 4 },
+    );
+    expect(go).toHaveBeenCalledWith('crm', 'c1', { customerId: 'c1' });
+
+    // A -> B -> C 切换作用域：关闭旧创建向导并无死锁
+    bridge.current.workspace = { id: 'ws-create-a', ownerId: 'local', revision: 2, state: bridge.current.state };
+    await act(async () => root!.render(<Nav.Provider value={{ route: { view: 'crm' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI }}><CustomerPage /></Nav.Provider>));
+    await click('新建客户');
+    expect(host.textContent).toContain('基本信息');
+    bridge.current.workspace = { id: 'ws-create-b', ownerId: 'local', revision: 6, state: bridge.current.state };
+    await act(async () => root!.render(<Nav.Provider value={{ route: { view: 'crm' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI }}><CustomerPage /></Nav.Provider>));
+    expect(host.textContent).toContain('还没有客户档案');
+
+    // 无 revision 旧 mock 保持单参调用
+    bridge.current.workspace = { id: 'ws-create-c', ownerId: 'local', state: bridge.current.state };
+    await act(async () => root!.render(<Nav.Provider value={{ route: { view: 'crm' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI }}><CustomerPage /></Nav.Provider>));
+    await complete();
+    bridge.current.run.mockResolvedValueOnce({ requestId: 'ok2', result: { id: 'c2', customerId: 'c2' } });
+    await click('创建客户档案');
+    expect(bridge.current.run.mock.calls.at(-1)).toHaveLength(1);
   });
 });

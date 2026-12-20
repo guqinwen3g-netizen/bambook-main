@@ -38,6 +38,77 @@ function formatStatementAmount(value: string | number): string {
   return normalized.toLocaleString(interfaceLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+type LockSnapshot = { scope: string; epoch: number; expectedRevision: number | undefined };
+function useRevisionLock(scopeKey: string, renderedRevision: number | undefined, onScopeChange?: () => void) {
+  const [, bump] = React.useState(0);
+  const mountedRef = React.useRef(true);
+  const activeScopeRef = React.useRef(scopeKey);
+  const prevScopeRef = React.useRef(scopeKey);
+  const scopeEpochRef = React.useRef(0);
+  const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  const ackRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const onScopeChangeRef = React.useRef(onScopeChange);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  React.useLayoutEffect(() => {
+    onScopeChangeRef.current = onScopeChange;
+  });
+  React.useLayoutEffect(() => {
+    if (prevScopeRef.current !== scopeKey) {
+      prevScopeRef.current = scopeKey;
+      activeScopeRef.current = scopeKey;
+      scopeEpochRef.current += 1;
+      ackRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+      renderedRevisionRef.current = renderedRevision;
+      onScopeChangeRef.current?.();
+      return;
+    }
+    renderedRevisionRef.current = renderedRevision;
+    if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+  }, [scopeKey, renderedRevision]);
+  const isCurrent = (boundScope: string, capturedEpoch: number) =>
+    mountedRef.current && activeScopeRef.current === boundScope && scopeEpochRef.current === capturedEpoch;
+  const resolveRevision = (liveInput: number | undefined): number | undefined => {
+    const live = validRevision(liveInput);
+    const consumed = consumedRevisionRef.current;
+    const activeConsumed = consumed !== undefined && live !== undefined && live > consumed ? undefined : consumed;
+    const ack = ackRevisionRef.current;
+    const candidate = live !== undefined && ack !== undefined ? Math.max(live, ack) : (ack ?? live);
+    if (activeConsumed !== undefined && candidate !== undefined && candidate <= activeConsumed) return undefined;
+    return candidate;
+  };
+  const capture = (): LockSnapshot => ({
+    scope: activeScopeRef.current,
+    epoch: scopeEpochRef.current,
+    expectedRevision: resolveRevision(renderedRevisionRef.current),
+  });
+  const recordReceipt = (sentRevision: number | undefined, receipt: unknown, boundScope: string, capturedEpoch: number) => {
+    if (!isCurrent(boundScope, capturedEpoch)) return;
+    const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
+    let changed = false;
+    if (nextRev !== undefined) {
+      const prevAck = ackRevisionRef.current;
+      const effective = prevAck !== undefined && prevAck > nextRev ? prevAck : nextRev;
+      if (ackRevisionRef.current !== effective) { ackRevisionRef.current = effective; changed = true; }
+      if (consumedRevisionRef.current !== undefined && effective > consumedRevisionRef.current) { consumedRevisionRef.current = undefined; changed = true; }
+    } else if (sentRevision !== undefined) {
+      const nextConsumed = consumedRevisionRef.current !== undefined ? Math.max(consumedRevisionRef.current, sentRevision) : sentRevision;
+      if (consumedRevisionRef.current !== nextConsumed) { consumedRevisionRef.current = nextConsumed; changed = true; }
+      if (ackRevisionRef.current !== undefined && ackRevisionRef.current <= nextConsumed) { ackRevisionRef.current = undefined; changed = true; }
+    }
+    if (changed) bump(n => n + 1);
+  };
+  return { isCurrent, capture, recordReceipt };
+}
+
 export function CustomerStatementCard({ customerId }: { customerId?: string }) {
   useInterfaceLanguage();
   const w = useMistWorkspace(), session = useMistSession(), toast = useToast(), state = w.state;
@@ -45,17 +116,22 @@ export function CustomerStatementCard({ customerId }: { customerId?: string }) {
   const [picked, setPicked] = React.useState(customerId || ''), [busy, setBusy] = React.useState(false);
   const [visibleCount, setVisibleCount] = React.useState(8);
   const statementScopeKey = `${session.sessionKey}:${w.workspace?.id || ''}`;
+  const lockScopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${w.workspace?.id ?? ''}\0${customerId ?? ''}`;
   const statementScopeRef = React.useRef(statementScopeKey);
-  statementScopeRef.current = statementScopeKey;
+  const liveWorkRef = React.useRef(w);
   const liveRef = React.useRef(true);
   const generatingRef = React.useRef(false);
   const opEpochRef = React.useRef(0);
+  React.useLayoutEffect(() => {
+    statementScopeRef.current = statementScopeKey;
+    liveWorkRef.current = w;
+  }, [statementScopeKey, w]);
   React.useEffect(() => { liveRef.current = true; return () => { liveRef.current = false; opEpochRef.current++; generatingRef.current = false; }; }, []);
-  React.useEffect(() => {
-    opEpochRef.current++;
+  const lock = useRevisionLock(lockScopeKey, validRevision(w.workspace?.revision), () => {
+    opEpochRef.current += 1;
     generatingRef.current = false;
     setBusy(false);
-  }, [statementScopeKey]);
+  });
   const pdfPreview = usePdfPreviewPrint(statementScopeKey);
   React.useEffect(() => { if (customerId) setPicked(customerId); }, [customerId]);
   React.useEffect(() => { setVisibleCount(8); }, [customerId, w.workspace?.id, session.user?.id]);
@@ -71,23 +147,28 @@ export function CustomerStatementCard({ customerId }: { customerId?: string }) {
   const fileOf = (id: string) => state?.files.find(f => f.id === id);
   const generate = async () => {
     if (generatingRef.current || isBusy || blocker) return;
-    const boundScope = statementScopeRef.current;
+    const snap = lock.capture();
     const token = ++opEpochRef.current;
     const targetId = target;
     const targetName = nameOf(targetId);
     generatingRef.current = true;
     setBusy(true);
     try {
-      await w.run({ type: 'finance.statement.generate', payload: { customerId: targetId } } as never);
-      if (liveRef.current && statementScopeRef.current === boundScope && opEpochRef.current === token) {
+      const cmd = { type: 'finance.statement.generate', payload: { customerId: targetId } } as never;
+      const runFn = liveWorkRef.current.run;
+      const receipt = snap.expectedRevision !== undefined
+        ? await runFn(cmd, { expectedRevision: snap.expectedRevision })
+        : await runFn(cmd);
+      if (lock.isCurrent(snap.scope, snap.epoch) && opEpochRef.current === token) {
+        lock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
         toast(ui`${targetName} 对账单已生成`);
       }
     } catch (cause) {
-      if (liveRef.current && statementScopeRef.current === boundScope && opEpochRef.current === token) {
+      if (lock.isCurrent(snap.scope, snap.epoch) && opEpochRef.current === token) {
         toast(uiText(cause instanceof Error ? cause.message : '对账单尚未生成'));
       }
     } finally {
-      if (liveRef.current && statementScopeRef.current === boundScope && opEpochRef.current === token) {
+      if (lock.isCurrent(snap.scope, snap.epoch) && opEpochRef.current === token) {
         generatingRef.current = false;
         setBusy(false);
       }
