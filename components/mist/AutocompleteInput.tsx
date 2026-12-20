@@ -1,6 +1,7 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
 import type { LucideIcon } from 'lucide-react';
+import { uiText } from '../../services/interfaceLanguage';
 import { Icon } from './primitives';
 import { useMistPortalTarget } from './shell';
 import { cx } from './types';
@@ -155,10 +156,15 @@ export const AutocompleteInput = React.forwardRef<HTMLInputElement, Props>(funct
     document.addEventListener('pointerdown', outside); return () => document.removeEventListener('pointerdown', outside);
   }, [visible]);
   const labelEl = visible && typeof document !== 'undefined'
-    ? document.querySelector(`label[for="${typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(inputId) : inputId.replace(/["\\]/g, '\\$&')}"]`)
+    ? (document.querySelector(`label[for="${typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(inputId) : inputId.replace(/["\\]/g, '\\$&')}"]`)
+      ?? input.current?.labels?.[0]
+      ?? null)
     : null;
   const listboxLabelledBy = rest['aria-labelledby'] || labelEl?.id || undefined;
-  const listboxLabel = listboxLabelledBy ? undefined : (rest['aria-label'] || labelEl?.textContent?.trim() || undefined);
+  const labelText = labelEl?.querySelector('.mist-field-label')?.textContent?.trim() || labelEl?.textContent?.trim() || undefined;
+  const listboxLabel = listboxLabelledBy
+    ? undefined
+    : (rest['aria-label'] || labelText || (typeof rest.placeholder === 'string' && rest.placeholder.trim()) || uiText('建议'));
   return <span className={cx('mist-input', className)} data-disabled={disabled || undefined}>
     {icon && <Icon icon={icon} size="sm" />}
     <input {...rest} id={inputId} ref={setInput} disabled={disabled} readOnly={readOnly} autoComplete={rest.autoComplete ?? 'off'} role="combobox" aria-autocomplete="list" aria-expanded={visible} aria-controls={visible ? menuId : undefined} aria-activedescendant={visible && safeActive >= 0 ? `${menuId}-${safeActive}` : undefined} data-ai-guide-options={aiGuideOptions}

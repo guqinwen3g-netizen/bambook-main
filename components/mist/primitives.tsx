@@ -158,7 +158,7 @@ export function AIBadge({ icon = AssistantEyes, size }: { icon?: LucideIcon; siz
 export const Kbd = ({ children }: { children: React.ReactNode }) => <kbd className="mist-kbd">{uiText(children)}</kbd>;
 
 /* ───────────── Segmented / Tabs ───────────── */
-export type Option<V extends string> = { value: V; label?: React.ReactNode; icon?: LucideIcon; ariaLabel?: string; count?: number; guideKey?: string; guideLabel?: string };
+export type Option<V extends string> = { value: V; label?: React.ReactNode; icon?: LucideIcon; ariaLabel?: string; ariaControls?: string; count?: number; guideKey?: string; guideLabel?: string };
 /** 分段器：2–4 个互斥视图（今天/本周、列表/看板）。 */
 export function Segmented<V extends string>({ options, value, onChange, ariaLabel }: { options: Option<V>[]; value: V; onChange: (v: V) => void; ariaLabel?: string }) {
   return (
@@ -201,7 +201,7 @@ export function useTabNavigation<V extends string>(values: readonly V[], value: 
   return { listProps, tabProps };
 }
 /** 页面级标签：左右键/Home/End 移动焦点，Enter/Space 或点击切换；Tab 进出只停一项。 */
-export function Tabs<V extends string>({ options, value, onChange }: { options: Option<V>[]; value: V; onChange: (v: V) => void }) {
+export function Tabs<V extends string>({ options, value, onChange, ariaLabel }: { options: Option<V>[]; value: V; onChange: (v: V) => void; ariaLabel?: string }) {
   const keyboard = useTabNavigation(options.map(option => option.value), value);
   const activeRef = React.useRef<HTMLButtonElement>(null);
   React.useEffect(() => {
@@ -222,9 +222,10 @@ export function Tabs<V extends string>({ options, value, onChange }: { options: 
     return () => window.removeEventListener('resize', reveal);
   }, [value, options.length]);
   return (
-    <div className="mist-tabs" role="tablist" data-mist-scroll="x" {...keyboard.listProps}>
+    <div className="mist-tabs" role="tablist" aria-label={ariaLabel ? uiText(ariaLabel) : undefined} data-mist-scroll="x" {...keyboard.listProps}>
       {options.map(o => (
         <button key={o.value} ref={o.value === value ? activeRef : undefined} type="button" role="tab" aria-selected={o.value === value}
+          aria-controls={o.ariaControls}
           data-ai-guide={o.guideKey} data-ai-guide-label={o.guideLabel}
           {...keyboard.tabProps(o.value)} onClick={() => onChange(o.value)}>
           {o.icon && <Icon icon={o.icon} size="sm" />}{uiText(o.label)}{o.count != null && <span className="mist-tab-count">{o.count}</span>}

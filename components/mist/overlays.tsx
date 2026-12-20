@@ -49,12 +49,29 @@ function hasExpandedAiFloat(): boolean {
   return false;
 }
 
+function isElementVisible(el: HTMLElement): boolean {
+  if (!el.isConnected || el.closest('[hidden], [inert]')) return false;
+  for (let cur: HTMLElement | null = el; cur; cur = cur.parentElement) {
+    const style = window.getComputedStyle(cur);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+  }
+  return true;
+}
+
+function tryFocusElement(el: HTMLElement | null): boolean {
+  if (!el || !isElementVisible(el) || el.matches(':disabled')) return false;
+  try {
+    el.focus();
+  } catch {
+    return false;
+  }
+  return document.activeElement === el;
+}
+
 function hasVisibleTooltip(): boolean {
   const tips = document.querySelectorAll<HTMLElement>('.mist-tip');
   for (const el of tips) {
-    if (!el.isConnected || el.closest('[hidden], [inert]')) continue;
-    const style = window.getComputedStyle(el);
-    if (style.display !== 'none' && style.visibility !== 'hidden') return true;
+    if (isElementVisible(el)) return true;
   }
   return false;
 }
@@ -99,12 +116,23 @@ export function useModalFocus(open: boolean, onClose: () => void, ref: React.Ref
       document.removeEventListener('keydown', h, true);
       document.removeEventListener('focusin', onFocus);
       const i = modalStack.indexOf(node); if (i >= 0) modalStack.splice(i, 1);
-      if (prev?.isConnected) prev.focus();
+      const restoreFocus = () => {
+        const top = modalStack.at(-1);
+        if (prev && prev !== document.body && prev.isConnected && (!top || top.contains(prev))) {
+          if (tryFocusElement(prev)) return;
+        }
+        if (top) {
+          tryFocusElement(focusableIn(top)[0] ?? top);
+        } else if (prev && prev !== document.body) {
+          const main = document.querySelector<HTMLElement>('main[tabindex], [role="main"][tabindex], .mist-main[tabindex], .mist-page[tabindex]');
+          if (main) tryFocusElement(main);
+        }
+      };
+      restoreFocus();
       // React's close commit may subsequently restore its old BODY selection.
       // Retry only while focus is unclaimed; never override a new page or modal.
       queueMicrotask(() => {
-        const top = modalStack.at(-1);
-        if (document.activeElement === document.body && prev?.isConnected && (!top || top.contains(prev))) prev.focus();
+        if (document.activeElement === document.body || !document.activeElement) restoreFocus();
       });
     };
   }, [open, ref, target]);
@@ -251,13 +279,13 @@ export function CommandPalette({ open, onClose, items, query, onQueryChange, pla
           else if (e.key === 'Enter') { e.preventDefault(); exec(safeActive >= 0 ? flat[safeActive] : undefined); }
         }} /><Kbd>ESC</Kbd></div>
       <div className="mist-palette-list" id={listboxId} role="listbox" aria-label={uiText("搜索结果")}>
-        {noDirectMatch && <EmptyState icon={Search} title={uiText("未找到匹配结果")} compact />}
+        {noDirectMatch && <div role="status"><EmptyState icon={Search} title={uiText("未找到匹配结果")} compact /></div>}
         {flat.length ? groups.map((g, gi) => <div key={g} className="mist-palette-grp" role="group" aria-labelledby={`${id}-grp-${gi}`}><small id={`${id}-grp-${gi}`}>{uiText(g)}</small>
           {filtered.filter(x => x.group === g).slice(0, 6).map(it => { const idx = flat.indexOf(it); const isActive = idx === safeActive; return (
             <button key={it.id} id={`${id}-opt-${idx}`} ref={isActive ? activeItemRef : undefined} type="button" role="option" aria-selected={isActive} className="mist-palette-it" data-active={isActive || undefined} onMouseEnter={() => setActive(idx)} onClick={() => exec(it)}>
               <span className="mist-tile">{it.image ? <img src={it.image} alt="" /> : it.icon && <Icon icon={it.icon} size="sm" />}</span>{it.preserveLabel ? it.label : uiText(it.label)}{it.hint && <small className={it.hintMono ? 'mist-mono' : undefined}>{it.preserveHint ? it.hint : uiText(it.hint)}</small>}
             </button>); })}
-        </div>) : !noDirectMatch && <EmptyState icon={Search} title={uiText("未找到匹配结果")} compact />}
+        </div>) : !noDirectMatch && <div role="status"><EmptyState icon={Search} title={uiText("未找到匹配结果")} compact /></div>}
       </div>
       <div className="mist-palette-ft"><span>{uiText("↑↓ 选择")}</span><span>{uiText("↵ 打开")}</span><span>{uiText("⌘K 随时唤起")}</span></div>
     </div></Portal>;
@@ -300,12 +328,14 @@ export function Dropdown<V extends string>({ label, value, options, onChange }: 
     }
     if (!wasOpenRef.current) {
       wasOpenRef.current = true;
-      menu.current?.querySelectorAll<HTMLButtonElement>('button')[activeRef.current]?.focus();
+      const firstBtn = menu.current?.querySelectorAll<HTMLButtonElement>('button')[activeRef.current];
+      if (firstBtn) firstBtn.focus();
+      else menu.current?.focus();
     }
   }, [open, target]);
   React.useEffect(() => {
     if (!open) return;
-    const h = (e: MouseEvent) => { if (!trigger.current?.contains(e.target as Node) && !menu.current?.contains(e.target as Node)) setOpen(false); };
+    const h = (e: MouseEvent) => { if (e.button !== 0) return; if (!trigger.current?.contains(e.target as Node) && !menu.current?.contains(e.target as Node)) setOpen(false); };
     document.addEventListener('mousedown', h);
     return () => document.removeEventListener('mousedown', h);
   }, [open]);
@@ -318,7 +348,7 @@ export function Dropdown<V extends string>({ label, value, options, onChange }: 
       <button ref={trigger} id={`${id}-trigger`} type="button" className="mist-chip" aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined}
         data-ai-guide-options={aiGuideOptions} data-ai-guide-value={aiGuideValue}
         onClick={() => open ? close() : show()} onKeyDown={e => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); show(); } }}>{uiText(label)}<b>{current ? optionLabel(current) : undefined}</b><Icon icon={ChevronDown} size="xs" /></button>
-      {open && <Portal><div ref={menu} id={id} className="mist-menu" role="menu" aria-labelledby={`${id}-trigger`} style={position}
+      {open && <Portal><div ref={menu} id={id} tabIndex={-1} className="mist-menu" role="menu" aria-labelledby={`${id}-trigger`} style={position}
         data-mist-owner={trigger.current?.closest('[role="dialog"]')?.id || undefined}
         onKeyDown={e => {
           if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
@@ -349,6 +379,7 @@ export type ActionMenuItem = { label: string; icon?: LucideIcon; tone?: 'bad'; o
 export function ActionMenu({ label, icon, items, className, size = 'sm' }: { label: string; icon: LucideIcon; items: ActionMenuItem[]; className?: string; size?: 'sm' | 'md' }) {
   const [open, setOpen] = React.useState(false), [active, setActive] = React.useState(0);
   const [position, setPosition] = React.useState<React.CSSProperties>({ left: 0, top: 0 });
+  const id = React.useId();
   const wrap = React.useRef<HTMLSpanElement>(null), menu = React.useRef<HTMLDivElement>(null), target = useMistPortalTarget();
   // 鼠标打开时焦点放在菜单本身，不给第一项画键盘焦点框；键盘打开仍直接落到第一项。
   const byPointer = React.useRef(false);
@@ -369,10 +400,10 @@ export function ActionMenu({ label, icon, items, className, size = 'sm' }: { lab
   }, [open]);
   const move = (i: number) => { setActive(i); menu.current?.querySelectorAll<HTMLButtonElement>('button')[i]?.focus(); };
   return <span ref={wrap} className={'mist-menu-wrap' + (className ? ' ' + className : '')} data-open={open || undefined}>
-    <IconButton size={size} icon={icon} label={label} aria-haspopup="menu" aria-expanded={open} onClick={e => { e.stopPropagation(); byPointer.current = e.detail > 0; open ? close() : setOpen(true); }} />
-    {open && <Portal><div ref={menu} className="mist-menu mist-action-menu" role="menu" tabIndex={-1} aria-label={uiText(label)} style={position}
+    <IconButton size={size} icon={icon} label={label} aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined} onClick={e => { e.stopPropagation(); byPointer.current = e.detail > 0; open ? close() : setOpen(true); }} />
+    {open && <Portal><div ref={menu} id={id} className="mist-menu mist-action-menu" role="menu" tabIndex={-1} aria-label={uiText(label)} style={position}
       data-mist-owner={trigger()?.closest('[role="dialog"]')?.id || undefined}
-      onKeyDown={e => { if (['ArrowDown', 'ArrowUp'].includes(e.key)) { e.preventDefault(); if (!items.length) return; const down = e.key === 'ArrowDown'; move(active < 0 ? (down ? 0 : items.length - 1) : (active + (down ? 1 : -1) + items.length) % items.length); } else if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); close(); } }}>
+      onKeyDown={e => { if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) { e.preventDefault(); if (!items.length) return; const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : (() => { const down = e.key === 'ArrowDown'; return active < 0 ? (down ? 0 : items.length - 1) : (active + (down ? 1 : -1) + items.length) % items.length; })(); move(next); } else if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); close(); } }}>
       {items.map((it, i) => <button key={`${it.label}-${i}`} type="button" role="menuitem" tabIndex={i === active ? 0 : -1} data-tone={it.tone} onFocus={() => setActive(i)} onClick={e => { e.stopPropagation(); close(false); it.onSelect(); }}>{it.icon && <Icon icon={it.icon} size="sm" />}{uiText(it.label)}</button>)}
     </div></Portal>}
   </span>;
@@ -445,6 +476,24 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   }, [clearTimer]);
   React.useEffect(() => installUiSoundActivation(), []);
 
+  React.useEffect(() => {
+    if (!t) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (modalStack.length > 0 || hasVisibleTooltip() || hasExpandedAiFloat()) return;
+      const target = e.target instanceof Element ? e.target : null;
+      if (inFloatingCopilot(target)) return;
+      const hasOpenOverlay = Array.from(document.querySelectorAll<HTMLElement>(
+        '.mist-menu, .mist-palette, .mist-date-picker, .mist-autocomplete-menu, .mist-select-menu, [role="dialog"], [role="menu"], [role="listbox"], .mist-guide-card',
+      )).some(el => !el.closest('[aria-hidden="true"]') && isElementVisible(el));
+      if (hasOpenOverlay) return;
+      e.preventDefault();
+      dismiss();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [t, dismiss]);
+
   const show = React.useCallback((text: string, tone?: 'ok' | 'bad') => {
     clearTimer();
     hovered.current = false;
@@ -469,6 +518,13 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
           focused.current = false;
           resume();
+        }
+      }}
+      onKeyDown={e => {
+        if (e.key === 'Escape' && !e.defaultPrevented) {
+          e.preventDefault();
+          e.stopPropagation();
+          dismiss();
         }
       }}
     >

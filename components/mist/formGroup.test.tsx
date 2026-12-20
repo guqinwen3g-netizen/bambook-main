@@ -295,3 +295,27 @@ it('W58: sanitizes pasted numbers on inputMode="decimal" and inputMode="numeric"
   expect(numChanges).toEqual(['1500']);
  }finally{act(()=>root.unmount());host.remove();}
 });
+
+it('W156 Pack3: sets UploadZone aria-label fallback and announces rejected dropped files matching accept',async()=>{
+ (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;const host=document.createElement('div'),root=createRoot(host);document.body.append(host);
+ const drop=(zone:HTMLElement,files:File[])=>{
+  const evt=new Event('drop',{bubbles:true,cancelable:true});
+  Object.defineProperty(evt,'dataTransfer',{value:{files}});
+  zone.dispatchEvent(evt);
+ };
+ try{
+  await act(async()=>root.render(<UploadZone accept=".pdf" onFiles={()=>{}}/>));
+  const zone=host.querySelector<HTMLElement>('.mist-upload')!;
+  expect(zone.getAttribute('aria-label')).toBe('拖拽文件到这里，或点击上传');
+  expect(zone.querySelector('[role="alert"]')).toBeNull();
+
+  await act(async()=>drop(zone,[new File(['x'],'notes.txt',{type:'text/plain'})]));
+  expect(zone.querySelector('[role="alert"]')?.textContent).toBe('此文件类型暂不支持');
+
+  await act(async()=>drop(zone,[new File(['p'],'ok.pdf',{type:'application/pdf'})]));
+  expect(zone.querySelector('[role="alert"]')).toBeNull();
+
+  await act(async()=>root.render(<UploadZone title={undefined} ariaLabel="上传附件" accept=".pdf" onFiles={()=>{}}/>));
+  expect(host.querySelector<HTMLElement>('.mist-upload')?.getAttribute('aria-label')).toBe('上传附件');
+ }finally{act(()=>root.unmount());host.remove();}
+});

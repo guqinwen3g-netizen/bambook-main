@@ -39,8 +39,13 @@ export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(function 
     if (select.value !== value) { select.value = value; select.dispatchEvent(new Event('change', { bubbles: true })); }
     close();
   };
+  const activeRef = React.useRef(active);
+  activeRef.current = active;
+  const wasOpenRef = React.useRef(false);
+  const safeActive = items.length ? Math.min(Math.max(active, 0), items.length - 1) : 0;
   React.useEffect(() => () => window.clearTimeout(searchTimer.current), []);
   React.useEffect(() => { if (disabled) setOpen(false); }, [disabled]);
+  React.useEffect(() => { if (open && !items.length) { setOpen(false); setActive(0); } }, [open, items.length]);
   React.useLayoutEffect(() => {
     if (!open) return;
     const place = () => {
@@ -50,8 +55,23 @@ export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(function 
       setPosition({ left: Math.max(8, Math.min(anchor.left, window.innerWidth - width - 8)), top: below + height <= window.innerHeight - 8 ? below : Math.max(8, anchor.top - height - 6), width, minWidth: 0, maxHeight: 'min(360px, calc(100vh - 16px))', overflowY: 'auto' });
     };
     place(); window.addEventListener('resize', place); window.addEventListener('scroll', place, true);
-    menu.current?.querySelectorAll<HTMLButtonElement>('[role="option"]')[active]?.focus();
     return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); };
+  }, [open, portal, items.length]);
+  React.useLayoutEffect(() => {
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    const buttons = menu.current?.querySelectorAll<HTMLButtonElement>('[role="option"]');
+    if (!buttons?.length) return;
+    const clamped = Math.min(Math.max(activeRef.current, 0), buttons.length - 1);
+    if (clamped !== activeRef.current) setActive(clamped);
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      buttons[clamped]?.focus();
+    } else if (menu.current && !menu.current.contains(document.activeElement)) {
+      buttons[clamped]?.focus();
+    }
   }, [open, portal, items.length]);
   React.useEffect(() => {
     if (!open) return;
@@ -60,7 +80,7 @@ export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(function 
   }, [open]);
   const navigate = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
-      event.preventDefault(); const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (active + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+      event.preventDefault(); const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (safeActive + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
       if (items.length) move(next);
     } else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); }
     else if (event.key === 'Tab') {
@@ -92,7 +112,7 @@ export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(function 
     <Icon icon={ChevronDown} size="xs" />
     {open && createPortal(<div ref={menu} id={menuId} className="mist-menu mist-select-menu" role="listbox" aria-labelledby={selectId} style={position}
       data-mist-owner={trigger.current?.closest('[role="dialog"]')?.id || undefined} onKeyDown={navigate}>
-      {items.map((item, index) => <button type="button" role="option" key={`${item.value}:${index}`} tabIndex={index === active ? 0 : -1} aria-selected={currentValue === item.value} onFocus={() => setActive(index)} onMouseEnter={() => setActive(index)} onClick={() => choose(index)}>{item.label}</button>)}
+      {items.map((item, index) => <button type="button" role="option" key={`${item.value}:${index}`} tabIndex={index === safeActive ? 0 : -1} aria-selected={currentValue === item.value} onFocus={() => setActive(index)} onMouseEnter={() => setActive(index)} onClick={() => choose(index)}>{item.label}</button>)}
     </div>, portal ?? document.body)}
   </span>;
 });

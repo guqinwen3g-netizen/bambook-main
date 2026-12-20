@@ -96,3 +96,24 @@ it('scrolls only horizontally via scrollLeft without calling scrollIntoView when
     HTMLElement.prototype.scrollIntoView = orig;
   }
 });
+
+it('W156 Pack3: forwards optional ariaLabel to tablist and ariaControls to tab items while staying backward compatible', async () => {
+  await act(async () => root.render(<Tabs options={options} value="orders" onChange={() => {}} />));
+  const listDefault = host.querySelector<HTMLElement>('[role="tablist"]')!;
+  expect(listDefault.getAttribute('aria-label')).toBeNull();
+  expect(buttons().every(b => b.getAttribute('aria-controls') === null)).toBe(true);
+
+  await act(async () => root.render(
+    <Tabs
+      ariaLabel="单据视图"
+      options={[
+        { value: 'orders', label: '订单', ariaControls: 'panel-orders' },
+        { value: 'payments', label: '付款', ariaControls: 'panel-payments' },
+      ]}
+      value="orders"
+      onChange={() => {}}
+    />,
+  ));
+  expect(host.querySelector<HTMLElement>('[role="tablist"]')?.getAttribute('aria-label')).toBe('单据视图');
+  expect(buttons().map(b => b.getAttribute('aria-controls'))).toEqual(['panel-orders', 'panel-payments']);
+});
