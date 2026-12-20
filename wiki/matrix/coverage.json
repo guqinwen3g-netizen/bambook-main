@@ -2042,7 +2042,9 @@
         "order.fabric.shortClose"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-internal-and-transfer"
+      ],
       "note": "2026-11-04 本机走查：分配 2380 / 实收 2350，30 米短结不补发"
     },
     {
@@ -2097,7 +2099,9 @@
         "payable.disposal.review"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-internal-and-transfer"
+      ],
       "pages": [
         "65-退料处置与财务核对.md"
       ],
@@ -2695,7 +2699,9 @@
         "order.internal.cancel"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-internal-and-transfer"
+      ],
       "pages": [
         "45-内部面料发料与点收.md"
       ],
@@ -2718,7 +2724,9 @@
         "sourcing.purchase.transfer"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-internal-and-transfer"
+      ],
       "note": "2026-11-04 本机采购走查：已批准未收货的加工合同转给其他供应商，原单取消并回链，新单为草稿须重审（修复交付地点仍写原加工厂）"
     },
     {
@@ -2927,7 +2935,9 @@
         "order.internal.cancel"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-internal-and-transfer"
+      ],
       "note": "2026-11-05 本机独立数据副本界面走查：内部成品订单 SO-G-2026-0011 工厂直送 20 件 → 三步「登记内部交付」→ 接收人在「内部接收」点收 18 / 拒收 2（订单变“部分内部交付”）→ 登记拒收退回 2 件。2026-11-05 已修（8c1b8021）：接收账号只列服务端 /internal-receivers 返回的、具订单查看与办理权限的在用成员，提交时服务端同样校验。"
     },
     {

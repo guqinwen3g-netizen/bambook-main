@@ -114,6 +114,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-risk-lifecycle',
       'tutorial-receive-return',
       'tutorial-quote-to-order',
+      'tutorial-internal-and-transfer',
     ],
   },
   sales_manager: {
@@ -158,6 +159,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-team-nudge',
       'tutorial-risk-lifecycle',
       'tutorial-receive-return',
+      'tutorial-internal-and-transfer',
     ],
   },
   qc: {
@@ -262,6 +264,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-prepay-refund',
       'tutorial-settlement-return',
       'tutorial-settlement-deduction',
+      'tutorial-internal-and-transfer',
     ],
   },
   admin: {
@@ -383,6 +386,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-order-lines',
     'tutorial-purchase-draft',
     'tutorial-purchase-cmt',
+    'tutorial-internal-and-transfer',
   ],
   '46-面料分段委外-坯布送染厂': [
     'tutorial-fabric-subcontract-greige-dye',
@@ -449,6 +453,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-receive-reject',
     'tutorial-purchase-cancel',
     'tutorial-receive-return',
+    'tutorial-internal-and-transfer',
   ],
   '70-采购结算票据与付款': [
     'tutorial-settlement',
