@@ -46,6 +46,11 @@ it('projects only current public tool activity and drops credential-like strings
   expect(personalTaskActivity({
     ...view,name:'risk-management 核对',trail:[{...view.trail[0],label:'处理 desk-overview123'}],
   })).toEqual({id:taskId,name:'risk-management 核对',state:'running',executionStage:'tool',currentStep:'处理 desk-overview123'});
+  for (const benign of ['draft1.pdf', 'Draft1_v2.xlsx', '处理 draft1.pdf 报价单', 'craft1_sample']) {
+    expect(personalTaskActivity({
+      ...view,name:benign,trail:[{...view.trail[0],label:benign}],
+    })).toEqual({id:taskId,name:benign,state:'running',executionStage:'tool',currentStep:benign});
+  }
   expect(personalTaskActivity({...view,state:'waiting_time'})).toBeUndefined();
 });
 it('persists exact intent references separately from actual task reads and distinguishes same-label identity in idempotency',async()=>{

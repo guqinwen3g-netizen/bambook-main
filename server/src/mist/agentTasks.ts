@@ -853,7 +853,7 @@ export async function personalTaskActivityCandidates(db: any, workspaceId: strin
 
 // Reuse containsDisplayToken (which uses (?<![A-Za-z0-9]) instead of \b so x_bms1_/x_sk- cannot slip past),
 // plus a narrow fallback keeping dot-separated custom tokens, uppercase sk-, and 8-char Bearer prefixes blocked.
-const ACTIVITY_CREDENTIAL_FALLBACK_RE = /(?:bma1|bmc1|bms1|bmt1|aft1)[._][A-Za-z0-9_-]+|(?<![A-Za-z0-9])(?:Bearer\s+|sk-)[A-Za-z0-9_-]{8,}/i;
+const ACTIVITY_CREDENTIAL_FALLBACK_RE = /(?<![A-Za-z0-9])(?:(?:bma1|bmc1|bms1|bmt1|aft1)[._][A-Za-z0-9_-]+|(?:Bearer\s+|sk-)[A-Za-z0-9_-]{8,})/i;
 
 function activityText(value: string | undefined) {
   if (!value || containsDisplayToken(value) || ACTIVITY_CREDENTIAL_FALLBACK_RE.test(value)) return;
