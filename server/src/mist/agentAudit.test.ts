@@ -46,4 +46,68 @@ describe('Agent audit evidence', () => {
     expect(publicCommandReceiptResult(stored)).toEqual({ revision: 4, result: { id: 'business' }, expectedRevision: 3 });
     expect(stored.__agentAudit).toEqual({ command: 'private' });
   });
+
+  it('W155 MaskUnify: guards redactAgentAuditValue against circular references, non-plain objects, invalid dates and preserves DAG shared refs', () => {
+    class SecretClass {
+      apiKey = 'super-secret';
+      toJSON() { return { apiKey: 'super-secret' }; }
+    }
+    const shared = { amount: 42, token: 'hidden' };
+    const nullProto = Object.create(null);
+    nullProto.note = 'ok';
+    nullProto.password = 'pw';
+
+    const circularObj: Record<string, unknown> = { ok: 1, apiKey: 'secret-1' };
+    circularObj.self = circularObj;
+    const circularArr: unknown[] = ['a'];
+    circularArr.push(circularArr);
+
+    const out = redactAgentAuditValue({
+      when: new Date('2026-12-20T00:00:00Z'),
+      badDate: new Date('invalid'),
+      map: new Map([['k', 'v']]),
+      set: new Set(['x']),
+      cls: new SecretClass(),
+      nullProto,
+      circularObj,
+      circularArr,
+      first: shared,
+      second: shared,
+    });
+
+    expect(out).toEqual({
+      when: '2026-12-20T00:00:00.000Z',
+      badDate: '[InvalidDate]',
+      map: '[RedactedObject]',
+      set: '[RedactedObject]',
+      cls: '[RedactedObject]',
+      nullProto: { note: 'ok', password: '[redacted]' },
+      circularObj: { ok: 1, apiKey: '[redacted]', self: '[Circular]' },
+      circularArr: ['a', '[Circular]'],
+      first: { amount: 42, token: '[redacted]' },
+      second: { amount: 42, token: '[redacted]' },
+    });
+
+    // W155 Neon red-team: fake Date prototype, 30-layer diamond DAG (no 2^30 blowup), 100-layer nesting depth cap
+    const fakeDate = Object.create(Date.prototype);
+    expect(redactAgentAuditValue({ fakeDate })).toEqual({ fakeDate: '[RedactedObject]' });
+
+    let dag: any = { ok: 1, secret: 'top-secret' };
+    for (let i = 0; i < 30; i++) dag = { a: dag, b: dag };
+    const t0 = performance.now();
+    const redactedDag = redactAgentAuditValue(dag);
+    expect(performance.now() - t0).toBeLessThan(200);
+    expect(redactedDag.a).toBe(redactedDag.b);
+
+    let deep: any = { secret: 'hidden' };
+    for (let i = 0; i < 100; i++) deep = { next: deep };
+    const redactedDeep = redactAgentAuditValue(deep);
+    let cur: any = redactedDeep;
+    for (let i = 0; i < 64; i++) cur = cur.next;
+    expect(cur).toBe('[RedactedObject]');
+
+    // Secret key referencing already-memoized shared object must still be redacted
+    const sharedObj = { label: 'visible' };
+    expect(redactAgentAuditValue({ ok: sharedObj, apiKey: sharedObj })).toEqual({ ok: { label: 'visible' }, apiKey: '[redacted]' });
+  });
 });

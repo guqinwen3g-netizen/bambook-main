@@ -5,11 +5,11 @@ import type { MistState } from '../shared/mistWorkspace';
 import { MIST_LOGISTICS_DUTY } from '../shared/mistWorkspacePure';
 import type { AgentAuditDetail, AgentAuditEntry, AgentAuditVisibleChange } from '../shared/mistAgentAudit';
 import { AGENT_AUDIT_FIELD_LABELS, agentAuditActionLabel } from '../shared/mistAgentAudit';
-import { MIST_READ_SECTIONS, canReadProcurementPrice, maskProcurementPriceInput, maskTaxBaseInput } from './access';
+import { MIST_READ_SECTIONS, canReadProcurementPrice, isPlainObject, maskProcurementPriceInput, maskTaxBaseInput, unwrapProposalCommand } from './access';
 import { AGENT_OBJECT_TYPES } from './agentRead';
 import { AGENT_AUDIT_FIELD, AGENT_AUDIT_HASH, agentAuditReceiptId, redactAgentAuditValue, type AgentCommandAudit, type AgentAuditChange } from './agentAudit';
 
-const plain = (v: any) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const plain = (v: any): boolean => isPlainObject(v);
 const own = (v: any, k: string) => plain(v) && Object.prototype.hasOwnProperty.call(v, k);
 function same(a:any,b:any):boolean {
   if(a===b)return true;
@@ -76,12 +76,22 @@ function evidencedInput(payload:Record<string,unknown>,contexts:any[]):Record<st
   return Object.keys(result).length?result:undefined;
 }
 const FIELDS=AGENT_AUDIT_FIELD_LABELS;
-const bodyOf = (a: AgentCommandAudit) => a.command.type === 'agent.proposal.create' && plain(a.command.payload.command) ? a.command.payload.command as AgentCommandAudit['command'] : a.command;
+function unwrapAuditCommand(command: AgentCommandAudit['command']): { command: AgentCommandAudit['command']; ok: boolean } {
+  const res = unwrapProposalCommand(command?.type, command?.payload);
+  if (res.tooDeep || res.invalid || !res.targetPayload) {
+    return { command: { type: '', payload: {} }, ok: false };
+  }
+  return { command: { type: res.targetType, payload: res.targetPayload }, ok: true };
+}
+const bodyOf = (a: AgentCommandAudit): AgentCommandAudit['command'] => unwrapAuditCommand(a.command).command;
 export function agentAuditLabel(type: string) { return agentAuditActionLabel(type); }
 export function auditFromReceipt(row: any, workspaceId: string): AgentCommandAudit | undefined {
   const a = row?.result?.[AGENT_AUDIT_FIELD];
-  if (row?.workspaceId!==workspaceId || row?.inputHash !== AGENT_AUDIT_HASH || !a || a.schemaVersion !== 1 || a.workspaceId !== workspaceId || typeof a.requestId!=='string' || typeof a.actor?.name!=='string' || typeof a.actor?.id!=='string' || row.requestId !== agentAuditReceiptId(a.requestId) || row.actorId !== a.actor.id || !plain(a.command?.payload) || typeof a.command.type !== 'string' || !Array.isArray(a.changes) || typeof a.at!=='string' || !Number.isFinite(Date.parse(a.at))) return;
-  if(a.command.type==='agent.proposal.create'&&(!plain(a.command.payload.command)||typeof a.command.payload.command.type!=='string'||!plain(a.command.payload.command.payload)))return;
+  if (row?.workspaceId!==workspaceId || row?.inputHash !== AGENT_AUDIT_HASH || !plain(a) || a.schemaVersion !== 1 || a.workspaceId !== workspaceId || typeof a.requestId!=='string' || typeof a.actor?.name!=='string' || typeof a.actor?.id!=='string' || row.requestId !== agentAuditReceiptId(a.requestId) || row.actorId !== a.actor.id || !plain(a.command?.payload) || typeof a.command.type !== 'string' || !Array.isArray(a.changes) || typeof a.at!=='string' || !Number.isFinite(Date.parse(a.at))) return;
+  if (a.command.type === 'agent.proposal.create') {
+    const unwrapped = unwrapProposalCommand(a.command.type, a.command.payload);
+    if (unwrapped.tooDeep || unwrapped.invalid || !unwrapped.targetPayload) return;
+  }
   if (!['agent','human_confirmation','human_rejection'].includes(a.source) || !['executed','proposed','confirmed','rejected'].includes(a.phase) || ![a.requestedRevision,a.baseRevision,a.committedRevision].every(n => Number.isSafeInteger(n) && n >= 0)) return;
   if (a.changes.some((c: any) => !['add','remove','replace','reorder'].includes(c.operation) || !Array.isArray(c.path) || !c.path.length || c.path.length > 40 || c.path.some((p: any) => typeof p !== 'string' || !/^[ki]:.+/.test(p)))) return;
   return a;
@@ -160,11 +170,18 @@ function scopeReadable(actor: TokenPayload, scope: string): boolean {
   return hasScope(actor, (scope.split(':')[0] + ':read') as any);
 }
 export function readableCommand(command: AgentCommandAudit['command'], actor: TokenPayload, permission: (c: any)=>string|readonly string[]|null) {
-  if(command.type.startsWith('teamScope.'))return hasScope(actor,'hr:write');
-  if(command.type.startsWith('settings.'))return hasScope(actor,'settings:system:read');
-  if(['finance.account.save','finance.account.close','finance.account.reopen'].includes(command.type))return hasScope(actor,'vouchers:write');
-  if((command.type.startsWith('payable.')||command.type.startsWith('market.supplier.bank.')) && (!hasScope(actor,'invoices:read')||!hasScope(actor,'vouchers:read')))return false;
-  try { const scope=permission(command);if(typeof scope==='string')return scopeReadable(actor,scope);if(Array.isArray(scope))return scope.some(item=>scopeReadable(actor,item));return /^(calendar\.|notification\.|task\.)/.test(command.type)||command.type==='review.escalate'||command.type==='agent.proposal.reject'||command.type==='agent.task.cancel'; } catch{return false;}
+  if (!command || typeof command.type !== 'string') return false;
+  let effective = command;
+  if (command.type === 'agent.proposal.create') {
+    const unwrapped = unwrapAuditCommand(command);
+    if (!unwrapped.ok) return false;
+    effective = unwrapped.command;
+  }
+  if(effective.type.startsWith('teamScope.'))return hasScope(actor,'hr:write');
+  if(effective.type.startsWith('settings.'))return hasScope(actor,'settings:system:read');
+  if(['finance.account.save','finance.account.close','finance.account.reopen'].includes(effective.type))return hasScope(actor,'vouchers:write');
+  if((effective.type.startsWith('payable.')||effective.type.startsWith('market.supplier.bank.')) && (!hasScope(actor,'invoices:read')||!hasScope(actor,'vouchers:read')))return false;
+  try { const scope=permission(effective);if(typeof scope==='string')return scopeReadable(actor,scope);if(Array.isArray(scope))return scope.some(item=>scopeReadable(actor,item));return /^(calendar\.|notification\.|task\.)/.test(effective.type)||effective.type==='review.escalate'||effective.type==='agent.proposal.reject'||effective.type==='agent.task.cancel'; } catch{return false;}
 }
 
 /** Project historical deltas with today's authority AND today's live-record visibility. Never return raw internal JSON. */
@@ -200,13 +217,13 @@ export function projectAgentAudit(a: AgentCommandAudit, input: { actor:TokenPayl
     }
     if(hasValue)allowed.push(record);else restricted=true;
   }
-  const body=bodyOf(a),fullReader=input.unrestricted&&hasScope(actor,'audit:read')&&MIST_READ_SECTIONS.every(s=>s.permissions.every(p=>hasScope(actor,p)));
+  const unwrapped=unwrapAuditCommand(a.command),body=unwrapped.command,fullReader=input.unrestricted&&hasScope(actor,'audit:read')&&MIST_READ_SECTIONS.every(s=>s.permissions.every(p=>hasScope(actor,p)));
   const currentVisibleIds=new Set<string>(),names=new Map<string,string>(),visibleLocations=new Map<string,string>();
   ids(visible,currentVisibleIds,names,visibleLocations);
   const seen=new Set(currentVisibleIds),historicNames=hasScope(actor,'audit:read')?new Map<string,string>():undefined;
   ids(old,seen,historicNames);if(hasSnapshotChanges)ids(next,seen,historicNames);
   const hiddenIds=new Set([...currentLocations].filter(([key])=>!visibleLocations.has(key)).map(([,id])=>id));
-  const canReadInput=readableCommand(body,actor,input.permission);
+  const canReadInput=unwrapped.ok&&readableCommand(body,actor,input.permission);
   const selfAgentControl=(a.command.type==='agent.proposal.reject'||a.command.type==='agent.task.cancel')&&(a.actor.id===actor.userId||fullReader);
   const payloadAllowed=!restricted&&(a.actor.id===actor.userId||fullReader)&&canReadInput&&(selfAgentControl||referencesVisible(body.payload,known,seen,hiddenIds));
   const primaryKind=PRIMARY_TYPES.find(([prefix])=>body.type.startsWith(prefix))?.[1],primaryDefinition=AGENT_OBJECT_TYPES.find(t=>t.type===primaryKind);
@@ -244,7 +261,7 @@ export function projectAgentAudit(a: AgentCommandAudit, input: { actor:TokenPayl
   // 原始填写里的专票税额 / 税率、退税核准与到账金额属于计税依据：无 sensitive:tax_base 时不回传（含本人与全量审计读者）。
   if(projectedPayload&&!hasScope(actor,'sensitive:tax_base' as any))projectedPayload=maskTaxBaseInput(a.command.type,projectedPayload);
   // 采购单价与询价报价属于采购商业敏感信息（H2）：无采购写权限且无 reports:admin 时审计输入里同样不回传明文单价。
-  if(projectedPayload&&!canReadProcurementPrice(actor))projectedPayload=a.command.type==='agent.proposal.create'?maskProcurementPriceInput(body.type,projectedPayload):maskProcurementPriceInput(a.command.type,projectedPayload);
+  if(projectedPayload&&!canReadProcurementPrice(actor))projectedPayload=maskProcurementPriceInput(a.command.type,projectedPayload);
   const commandRestricted=!projectedPayload||!same(projectedPayload,a.command.payload),commandAvailable=projectedPayload!==undefined;
   const selected=allowed.slice(input.offset,input.offset+input.limit),end=input.offset+selected.length;
   if(historicNames){for(const [id,name] of historicNames)if((!currentIds.has(id)||currentVisibleIds.has(id))&&!names.has(id))names.set(id,name);}

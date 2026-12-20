@@ -38,13 +38,69 @@ const secretName = (key: string) => secretKey.test(key.replace(/[_-]/g, ''));
 const stable = (value: unknown): string => value === undefined ? 'undefined' : Array.isArray(value) ? `[${value.map(stable).join(',')}]`
   : value && typeof value === 'object' ? `{${Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + stable((value as Record<string, unknown>)[key])).join(',')}}` : JSON.stringify(value);
 
+const isPlainObject = (v: unknown): v is Record<string, unknown> => {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+};
+
+const MAX_REDACT_DEPTH = 64;
+
 /** Keep business values, redact credentials and inline binary content, including nested proposal commands. */
-export function redactAgentAuditValue(value: unknown, key = ''): any {
+export function redactAgentAuditValue(value: unknown, key = '', seen?: WeakSet<object>): any {
   if (secretName(key)) return '[redacted]';
   if (typeof value === 'string' && /^data:/i.test(value)) return '[inline binary redacted]';
-  if (Array.isArray(value)) return value.map(item => redactAgentAuditValue(item));
-  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined).map(([name, item]) => [name, redactAgentAuditValue(item, name)]));
-  return value;
+  if (!value || typeof value !== 'object') return value;
+  const activeDepth = new WeakMap<object, number>();
+  const memo = new WeakMap<object, unknown>();
+  if (seen) void seen;
+  const walk = (node: unknown, k: string, depth: number): { value: unknown; minBackEdge: number; hitLimit: boolean } => {
+    if (secretName(k)) return { value: '[redacted]', minBackEdge: Infinity, hitLimit: false };
+    if (typeof node === 'string' && /^data:/i.test(node)) return { value: '[inline binary redacted]', minBackEdge: Infinity, hitLimit: false };
+    if (!node || typeof node !== 'object') return { value: node, minBackEdge: Infinity, hitLimit: false };
+    if (node instanceof Date) {
+      try {
+        const ms = Date.prototype.getTime.call(node);
+        return { value: Number.isFinite(ms) ? Date.prototype.toISOString.call(node) : '[InvalidDate]', minBackEdge: Infinity, hitLimit: false };
+      } catch {
+        return { value: '[RedactedObject]', minBackEdge: Infinity, hitLimit: false };
+      }
+    }
+    if (!Array.isArray(node) && !isPlainObject(node)) return { value: '[RedactedObject]', minBackEdge: Infinity, hitLimit: false };
+    const existingDepth = activeDepth.get(node);
+    if (existingDepth !== undefined) return { value: '[Circular]', minBackEdge: existingDepth, hitLimit: false };
+    if (depth >= MAX_REDACT_DEPTH) return { value: '[RedactedObject]', minBackEdge: Infinity, hitLimit: true };
+    if (memo.has(node)) return { value: memo.get(node), minBackEdge: Infinity, hitLimit: false };
+    activeDepth.set(node, depth);
+    let minBackEdge = Infinity;
+    let hitLimit = false;
+    try {
+      let out: unknown;
+      if (Array.isArray(node)) {
+        out = node.map(item => {
+          const child = walk(item, '', depth + 1);
+          if (child.minBackEdge < minBackEdge) minBackEdge = child.minBackEdge;
+          if (child.hitLimit) hitLimit = true;
+          return child.value;
+        });
+      } else {
+        const entries: Array<[string, unknown]> = [];
+        for (const [name, item] of Object.entries(node)) {
+          if (item === undefined) continue;
+          const child = walk(item, name, depth + 1);
+          if (child.minBackEdge < minBackEdge) minBackEdge = child.minBackEdge;
+          if (child.hitLimit) hitLimit = true;
+          entries.push([name, child.value]);
+        }
+        out = Object.fromEntries(entries);
+      }
+      if (minBackEdge >= depth && !hitLimit) memo.set(node, out);
+      return { value: out, minBackEdge, hitLimit };
+    } finally {
+      activeDepth.delete(node);
+    }
+  };
+  return walk(value, key, 0).value;
 }
 
 const records = (value: unknown[]): Map<string, unknown> | undefined => {

@@ -418,4 +418,72 @@ describe('Audit deltas use current section, field and row visibility',()=>{
     expect(relDetail.changes.map(c => c.label)).toEqual(expect.arrayContaining(['角色', '主联系人']));
     expect(relDetail.changes.find(c => c.label === '主联系人')).toMatchObject({ before: false, after: true });
   });
+
+  it('W155 MaskUnify: rejects non-plain objects, unwraps nested agent.proposal.create up to maxDepth, and fails closed on too-deep/circular wrappers', async () => {
+    const { auditFromReceipt, auditEntry, readableCommand } = await import('./agentAuditRead');
+    const { AGENT_AUDIT_FIELD, AGENT_AUDIT_HASH, agentAuditReceiptId } = await import('./agentAudit');
+    const wrap = (depth: number, inner: { type: string; payload: Record<string, unknown> }) => {
+      let cur: any = { command: inner, summary: ['单价 USD 15'] };
+      for (let i = 1; i < depth; i++) cur = { command: { type: 'agent.proposal.create', payload: cur }, summary: [`层${i} USD 15`] };
+      return cur;
+    };
+    const makeReceipt = (command: any) => ({
+      workspaceId: 'workspace',
+      requestId: agentAuditReceiptId('req-1'),
+      actorId: 'sales',
+      inputHash: AGENT_AUDIT_HASH,
+      result: {
+        [AGENT_AUDIT_FIELD]: {
+          schemaVersion: 1,
+          workspaceId: 'workspace',
+          requestId: 'req-1',
+          at: '2026-10-31T08:00:00Z',
+          actor: { id: 'sales', name: 'Sales' },
+          source: 'agent',
+          agentSessionId: 's',
+          phase: 'proposed',
+          command,
+          requestedRevision: 0,
+          baseRevision: 0,
+          committedRevision: 1,
+          changes: [],
+        },
+      },
+    });
+
+    // 1. auditFromReceipt: accepts 2-layer proposal, rejects 10-layer / Date / Map / Set / circular
+    const twoLayerAudit = auditFromReceipt(makeReceipt({ type: 'agent.proposal.create', payload: wrap(2, { type: 'fulfillment.procurement.save', payload: { price: 15 } }) }), 'workspace');
+    expect(twoLayerAudit).toBeDefined();
+    expect(auditEntry(twoLayerAudit!).requestedCommandType).toBe('fulfillment.procurement.save');
+
+    expect(auditFromReceipt(makeReceipt({ type: 'agent.proposal.create', payload: wrap(10, { type: 'fulfillment.procurement.save', payload: { price: 15 } }) }), 'workspace')).toBeUndefined();
+    expect(auditFromReceipt(makeReceipt({ type: 'agent.proposal.create', payload: new Date() }), 'workspace')).toBeUndefined();
+    expect(auditFromReceipt(makeReceipt({ type: 'agent.proposal.create', payload: { command: new Map() } }), 'workspace')).toBeUndefined();
+    expect(auditFromReceipt(makeReceipt({ type: 'agent.proposal.create', payload: { command: { type: 'orders.save', payload: new Set() } } }), 'workspace')).toBeUndefined();
+    const cyc: any = {};
+    cyc.command = { type: 'agent.proposal.create', payload: cyc };
+    expect(auditFromReceipt(makeReceipt({ type: 'agent.proposal.create', payload: cyc }), 'workspace')).toBeUndefined();
+
+    // 2. readableCommand: unwraps 2-layer proposal to enforce target scope, denies 10-layer/invalid/circular
+    const twoLayerBank = { type: 'agent.proposal.create', payload: wrap(2, { type: 'market.supplier.bank.save', payload: { accountNo: '6222021012345678' } }) };
+    expect(readableCommand(twoLayerBank, actor(['suppliers:read']), c => mistCommandPermission(c))).toBe(false);
+    expect(readableCommand(twoLayerBank, actor(['invoices:read', 'vouchers:read']), c => mistCommandPermission(c))).toBe(true);
+    const tenLayerBank = { type: 'agent.proposal.create', payload: wrap(10, { type: 'market.supplier.bank.save', payload: { accountNo: '6222021012345678' } }) };
+    expect(readableCommand(tenLayerBank, actor(['invoices:read', 'vouchers:read', 'audit:read']), c => mistCommandPermission(c))).toBe(false);
+    expect(readableCommand({ type: 'agent.proposal.create', payload: cyc }, actor(['orders:read', 'audit:read']), c => mistCommandPermission(c))).toBe(false);
+
+    // 3. projectAgentAudit: 2-layer procurement proposal masks prices at all layers; 10-layer hides payload completely
+    const s = empty();
+    const twoLayerProc = audit(s, s, { type: 'agent.proposal.create', payload: wrap(2, { type: 'fulfillment.procurement.save', payload: { price: 15, unitPrice: 15, note: 'PO#1 USD 15.00 / 数量 500 USD 12.5 / 报价1 USD 12.50/件' } }) }, 'qc-reader');
+    const procMasked = view(twoLayerProc, s, actor(['procurement:read', 'qc:read'], 'qc-reader'));
+    expect(procMasked.requestedCommandType).toBe('fulfillment.procurement.save');
+    expect(procMasked.commandAvailable).toBe(true);
+    expect(JSON.stringify(procMasked.command.payload)).not.toMatch(/15|12\.5|USD/);
+
+    const tenLayerProc = audit(s, s, { type: 'agent.proposal.create', payload: wrap(10, { type: 'fulfillment.procurement.save', payload: { price: 15 } }) }, 'qc-reader');
+    const deepMasked = view(tenLayerProc, s, actor(['procurement:read', 'procurement:write', 'audit:read'], 'qc-reader'));
+    expect(deepMasked.commandAvailable).toBe(false);
+    expect(deepMasked.commandRestricted).toBe(true);
+    expect(deepMasked.command.payload).toBeUndefined();
+  });
 });

@@ -90,12 +90,15 @@ const PROCUREMENT_PRICE_UNIT = `(?:${PROCUREMENT_CURRENCY_CODE}(?![A-Za-z])|${PR
 const PROCUREMENT_PRICE_NUM = '-?\\d[\\d,]*(?:\\.\\d+)?';
 const PROCUREMENT_PRICE_PER = '(?:\\/[^\\s，。；、（）,;()\\[\\]]+)?';
 const PROCUREMENT_CAD_UNIT_PRICE = `(?<![A-Za-z])CAD(?![A-Za-z])(?:\\s*[:：]\\s*|\\s+|(?=\\d))-?\\d[\\d,]*(?:\\.\\d+)?\\/[^\\s，。；、（）,;()\\[\\]]+`;
-const PROCUREMENT_PRICE_TEXT = new RegExp(
+const PROCUREMENT_PRICE_PREFIX_TEXT = new RegExp(
   `单价\\s*(?:[:：]\\s*)?(?:${PROCUREMENT_PRICE_PREFIX})?${PROCUREMENT_PRICE_NUM}(?:\\s*→\\s*(?:${PROCUREMENT_PRICE_PREFIX})?${PROCUREMENT_PRICE_NUM})?(?:\\s*${PROCUREMENT_PRICE_UNIT}${PROCUREMENT_PRICE_PER}|${PROCUREMENT_PRICE_PER})|`
   + `(?:-?${PROCUREMENT_PRICE_SYMBOL}|${PROCUREMENT_PRICE_SYMBOL}-?)\\s*\\d[\\d,]*(?:\\.\\d+)?${PROCUREMENT_PRICE_PER}|`
   + `${PROCUREMENT_CAD_UNIT_PRICE}|`
-  + `(?<![A-Za-z])-?${PROCUREMENT_PREFIX_CURRENCY}(?:\\s*[:：]\\s*|\\s+|(?=\\d))-?\\d[\\d,]*(?:\\.\\d+)?${PROCUREMENT_PRICE_PER}|`
-  + `(?<![A-Za-z0-9-])${PROCUREMENT_PRICE_NUM}\\s*${PROCUREMENT_PRICE_UNIT}${PROCUREMENT_PRICE_PER}`,
+  + `(?<![A-Za-z])-?${PROCUREMENT_PREFIX_CURRENCY}(?:\\s*[:：]\\s*|\\s+|(?=\\d))-?\\d[\\d,]*(?:\\.\\d+)?${PROCUREMENT_PRICE_PER}`,
+  'gi',
+);
+const PROCUREMENT_PRICE_SUFFIX_TEXT = new RegExp(
+  `(?<![A-Za-z0-9-])${PROCUREMENT_PRICE_NUM}\\s*${PROCUREMENT_PRICE_UNIT}${PROCUREMENT_PRICE_PER}`,
   'gi',
 );
 const TAX_AMOUNT_PREFIX_CUR = `(?:${PROCUREMENT_PRICE_SYMBOL}\\s*|(?<![A-Za-z])${PROCUREMENT_PREFIX_CURRENCY}(?:\\s*[:：]\\s*|\\s+|(?=\\d)))`;
@@ -139,7 +142,7 @@ const maskAccountNumbersInText = (text: string) => text.replace(
     return digits.length >= 6 ? `****${digits.slice(-4)}` : match;
   },
 );
-const maskSupplierBankSummary = (text: string, accountNo?: string, swift?: string) => {
+const maskSupplierBankSwiftAndAccountHints = (text: string, accountNo?: string, swift?: string) => {
   let out = text.includes('·') ? text.replace(/(?<!\s)\s*·\s*SWIFT[:：\s]+[A-Za-z0-9-]+/gi, '') : text;
   out = out.replace(/(?<![A-Za-z0-9])SWIFT[:：\s]+[A-Za-z0-9-]+/gi, 'SWIFT 已隐藏');
   if (typeof swift === 'string') {
@@ -151,32 +154,195 @@ const maskSupplierBankSummary = (text: string, accountNo?: string, swift?: strin
   }
   if (typeof accountNo === 'string') {
     const compact = accountNo.replace(/[\s-]+/g, '');
-    if (compact.length >= 4 && !/^\*+$/.test(compact) && !/^\*+[^*]{1,4}$/.test(compact)) {
+    if (compact.length >= 6 && !/^\*+$/.test(compact) && !/^\*+[^*]{1,4}$/.test(compact)) {
       const flex = compact.split('').map(escapeRegExp).join('[\\s-]*');
       out = out.replace(new RegExp(`(?<![A-Za-z0-9*-])${flex}(?![A-Za-z0-9-])`, 'g'), maskSupplierAccountNo(compact));
+    } else if (compact.length >= 4 && compact.length < 6 && !/^\*+$/.test(compact) && !/^\*+[^*]{1,4}$/.test(compact)) {
+      const flex = compact.split('').map(escapeRegExp).join('[\\s-]*');
+      out = out.replace(new RegExp(`((?:账号|账户|尾号|account(?:\\s*no\\.?)?|acct)[:：\\s]+)${flex}(?![A-Za-z0-9-])`, 'gi'), `$1${maskSupplierAccountNo(compact)}`);
     }
-  }
-  return maskAccountNumbersInText(out);
-};
-const SUPPLIER_BANK_FREE_TEXT_KEYS = new Set(['verification', 'reason', 'note', 'evidence', 'description', 'remark', 'memo']);
-function maskSupplierBankPayload(value: unknown, rawAccountNo?: string, rawSwift?: string): unknown {
-  if (Array.isArray(value)) return value.map(item => maskSupplierBankPayload(item, rawAccountNo, rawSwift));
-  if (!value || typeof value !== 'object') return value;
-  const out: Record<string, unknown> = {};
-  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-    if (key === 'swift') continue;
-    if (key === 'accountNo' && typeof item === 'string') {
-      out[key] = maskSupplierAccountNo(item);
-      continue;
-    }
-    if (SUPPLIER_BANK_FREE_TEXT_KEYS.has(key) && typeof item === 'string') {
-      out[key] = maskSupplierBankSummary(item, rawAccountNo, rawSwift);
-      continue;
-    }
-    out[key] = maskSupplierBankPayload(item, rawAccountNo, rawSwift);
   }
   return out;
+};
+const maskSupplierBankSummary = (text: string, accountNo?: string, swift?: string) =>
+  maskAccountNumbersInText(maskSupplierBankSwiftAndAccountHints(text, accountNo, swift));
+export function isPlainObject(v: unknown): v is Record<string, unknown> {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
 }
+function redactNonPlainObject(value: object): string {
+  if (value instanceof Date) {
+    try {
+      const ms = Date.prototype.getTime.call(value);
+      return Number.isFinite(ms) ? Date.prototype.toISOString.call(value) : '[InvalidDate]';
+    } catch {
+      return '[RedactedObject]';
+    }
+  }
+  return '[RedactedObject]';
+}
+export const MAX_PROPOSAL_UNWRAP_DEPTH = 8;
+const MAX_MASK_RECURSION_DEPTH = 64;
+export type UnwrappedProposalCommand = {
+  targetType: string;
+  targetPayload?: Record<string, unknown>;
+  tooDeep: boolean;
+  invalid: boolean;
+};
+/** 递归解包 agent.proposal.create（有深度上限与环/非普通对象校验，异常一律 fail-closed）。 */
+export function unwrapProposalCommand(type: unknown, payload: unknown, maxDepth = MAX_PROPOSAL_UNWRAP_DEPTH): UnwrappedProposalCommand {
+  if (typeof type !== 'string') return { targetType: '', tooDeep: false, invalid: true };
+  if (type !== 'agent.proposal.create') {
+    if (payload === undefined) return { targetType: type, tooDeep: false, invalid: false };
+    if (!isPlainObject(payload)) return { targetType: type, tooDeep: false, invalid: true };
+    return { targetType: type, targetPayload: payload, tooDeep: false, invalid: false };
+  }
+  if (!isPlainObject(payload)) return { targetType: '', tooDeep: false, invalid: true };
+  const seen = new WeakSet<object>();
+  seen.add(payload);
+  let cursorType: string = type;
+  let cursorPayload: unknown = payload;
+  let depth = 0;
+  while (cursorType === 'agent.proposal.create') {
+    if (depth >= maxDepth) return { targetType: '', tooDeep: true, invalid: true };
+    if (!isPlainObject(cursorPayload)) return { targetType: '', tooDeep: false, invalid: true };
+    const cmd = cursorPayload.command;
+    if (!isPlainObject(cmd) || seen.has(cmd)) return { targetType: '', tooDeep: false, invalid: true };
+    seen.add(cmd);
+    if (typeof cmd.type !== 'string') return { targetType: '', tooDeep: false, invalid: true };
+    const nextType = cmd.type;
+    const nextPayload = cmd.payload;
+    depth++;
+    if (nextType === 'agent.proposal.create') {
+      if (!isPlainObject(nextPayload) || seen.has(nextPayload)) return { targetType: '', tooDeep: false, invalid: true };
+      seen.add(nextPayload);
+    }
+    cursorType = nextType;
+    cursorPayload = nextPayload;
+  }
+  if (cursorPayload === undefined) return { targetType: cursorType, tooDeep: false, invalid: false };
+  if (!isPlainObject(cursorPayload)) return { targetType: '', tooDeep: false, invalid: true };
+  return { targetType: cursorType, targetPayload: cursorPayload, tooDeep: false, invalid: false };
+}
+function maskProposalSummary(summary: unknown, maskText: (text: string) => string, maskOther: (value: unknown) => unknown): unknown[] {
+  if (Array.isArray(summary)) {
+    return summary.map(item => {
+      if (item === summary) return '[Circular]';
+      return typeof item === 'string' ? maskText(item) : maskOther(item);
+    });
+  }
+  if (typeof summary === 'string') return [maskText(summary)];
+  return [];
+}
+const SUPPLIER_BANK_ACCOUNT_KEYS = new Set(['accountNo', 'iban', 'bankAccount', 'beneficiaryAccount', 'payeeAccount']);
+const SUPPLIER_BANK_DROP_KEYS = new Set(['swift', 'bic', 'swiftCode']);
+function collectSupplierBankHints(root: unknown): { accountNos: string[]; swifts: string[] } {
+  const accountNos = new Set<string>();
+  const swifts = new Set<string>();
+  const seen = new WeakSet<object>();
+  const walk = (value: unknown, depth: number) => {
+    if (!value || typeof value !== 'object' || depth >= MAX_MASK_RECURSION_DEPTH || seen.has(value)) return;
+    if (Array.isArray(value)) {
+      seen.add(value);
+      for (const item of value) walk(item, depth + 1);
+      return;
+    }
+    if (!isPlainObject(value)) return;
+    seen.add(value);
+    for (const [key, item] of Object.entries(value)) {
+      if (SUPPLIER_BANK_ACCOUNT_KEYS.has(key) && (typeof item === 'string' || typeof item === 'number')) {
+        const text = String(item).trim();
+        if (text) accountNos.add(text);
+      } else if (SUPPLIER_BANK_DROP_KEYS.has(key) && typeof item === 'string' && item.trim()) {
+        swifts.add(item);
+      }
+      walk(item, depth + 1);
+    }
+  };
+  walk(root, 0);
+  return { accountNos: [...accountNos], swifts: [...swifts] };
+}
+function maskSupplierBankTextWithHints(text: string, accountNos: string[], swifts: string[]): string {
+  const count = Math.max(1, accountNos.length, swifts.length);
+  let out = text;
+  for (let i = 0; i < count; i++) out = maskSupplierBankSwiftAndAccountHints(out, accountNos[i], swifts[i]);
+  return maskAccountNumbersInText(out);
+}
+type SupplierBankMaskContext = {
+  accountNos: string[];
+  swifts: string[];
+  activeDepth: WeakMap<object, number>;
+  memo: WeakMap<object, unknown>;
+  memoCmd: WeakMap<object, unknown>;
+};
+function maskSupplierBankPayload(
+  value: unknown,
+  rawAccountNo?: string | string[],
+  rawSwift?: string | string[],
+  seen?: WeakSet<object>,
+): unknown {
+  const accountNos = Array.isArray(rawAccountNo) ? rawAccountNo : (typeof rawAccountNo === 'string' && rawAccountNo ? [rawAccountNo] : []);
+  const swifts = Array.isArray(rawSwift) ? rawSwift : (typeof rawSwift === 'string' && rawSwift ? [rawSwift] : []);
+  const ctx: SupplierBankMaskContext = {
+    accountNos,
+    swifts,
+    activeDepth: new WeakMap(),
+    memo: new WeakMap(),
+    memoCmd: new WeakMap(),
+  };
+  if (seen) void seen;
+  const walk = (node: unknown, depth: number, preserveCommandType: boolean): { value: unknown; minBackEdge: number; hitLimit: boolean } => {
+    if (typeof node === 'string') return { value: maskSupplierBankTextWithHints(node, ctx.accountNos, ctx.swifts), minBackEdge: Infinity, hitLimit: false };
+    if (!node || typeof node !== 'object') return { value: node, minBackEdge: Infinity, hitLimit: false };
+    if (!Array.isArray(node) && !isPlainObject(node)) return { value: redactNonPlainObject(node), minBackEdge: Infinity, hitLimit: false };
+    if (seen?.has(node)) return { value: '[Circular]', minBackEdge: -1, hitLimit: false };
+    const existingDepth = ctx.activeDepth.get(node);
+    if (existingDepth !== undefined) return { value: '[Circular]', minBackEdge: existingDepth, hitLimit: false };
+    if (depth >= MAX_MASK_RECURSION_DEPTH) return { value: '[RedactedObject]', minBackEdge: Infinity, hitLimit: true };
+    const cache = preserveCommandType ? ctx.memoCmd : ctx.memo;
+    if (cache.has(node)) return { value: cache.get(node), minBackEdge: Infinity, hitLimit: false };
+    ctx.activeDepth.set(node, depth);
+    let minBackEdge = Infinity;
+    let hitLimit = false;
+    try {
+      let out: unknown;
+      if (Array.isArray(node)) {
+        out = node.map(item => {
+          const child = walk(item, depth + 1, false);
+          if (child.minBackEdge < minBackEdge) minBackEdge = child.minBackEdge;
+          if (child.hitLimit) hitLimit = true;
+          return child.value;
+        });
+      } else {
+        const entries: Array<[string, unknown]> = [];
+        for (const [key, item] of Object.entries(node)) {
+          if (SUPPLIER_BANK_DROP_KEYS.has(key)) continue;
+          if (SUPPLIER_BANK_ACCOUNT_KEYS.has(key) && (typeof item === 'string' || typeof item === 'number')) {
+            entries.push([key, maskSupplierAccountNo(String(item))]);
+            continue;
+          }
+          if (preserveCommandType && key === 'type' && typeof item === 'string') {
+            entries.push([key, item]);
+            continue;
+          }
+          const child = walk(item, depth + 1, key === 'command');
+          if (child.minBackEdge < minBackEdge) minBackEdge = child.minBackEdge;
+          if (child.hitLimit) hitLimit = true;
+          entries.push([key, child.value]);
+        }
+        out = Object.fromEntries(entries);
+      }
+      if (minBackEdge >= depth && !hitLimit) cache.set(node, out);
+      return { value: out, minBackEdge, hitLimit };
+    } finally {
+      ctx.activeDepth.delete(node);
+    }
+  };
+  return walk(value, 0, false).value;
+}
+const isSupplierBankOrPayableCommand = (type?: string) =>
+  typeof type === 'string' && (type.startsWith('market.supplier.bank.') || type.startsWith('payable.request.') || type === 'finance.account.save');
 export const maskSupplierPayeeSnapshot = (value: string, payee?: { accountName?: string; bankName?: string; accountNo?: string; swift?: string }) => {
   const noteMatch = /(（[^（）]*）|\([^()]*\))\s*$/.exec(value);
   const note = noteMatch ? noteMatch[0] : '';
@@ -243,20 +409,129 @@ export const canReadProductCost = (actor: TokenPayload) => canReadProcurementPri
 export const canReadProductSourcePrice = (actor: TokenPayload) => hasScope(actor, 'suppliers:read') && canReadProductCost(actor);
 export const canReadQuotationCost = (actor: TokenPayload) => hasScope(actor, 'pricing:read') || hasScope(actor, 'reports:admin') || hasScope(actor, 'quotations:approve') || hasScope(actor, 'sensitive:cost');
 export const isProcurementPriceCommand = (type?: string) => typeof type === 'string' && (type.startsWith('fulfillment.procurement.') || type.startsWith('rfq.') || type === 'sourcing.purchase.transfer');
-export const maskProcurementPriceText = (text: string) => text.replace(PROCUREMENT_PRICE_TEXT, PROCUREMENT_PRICE_MASKED_TEXT);
+export const maskProcurementPriceText = (text: string) =>
+  text.replace(PROCUREMENT_PRICE_PREFIX_TEXT, PROCUREMENT_PRICE_MASKED_TEXT).replace(PROCUREMENT_PRICE_SUFFIX_TEXT, PROCUREMENT_PRICE_MASKED_TEXT);
 export const maskQuotationCostText = (text: string) => maskProcurementPriceText(text).replace(QUOTE_COST_TEXT, PROCUREMENT_PRICE_MASKED_TEXT);
 const PROCUREMENT_PRICE_KEYS = new Set(['price', 'prepaid', 'unitPrice', 'targetPrice', 'amount', 'total']);
 const PROCUREMENT_RETURN_PRICE_KEYS = new Set([...PROCUREMENT_PRICE_KEYS, 'freight', 'deduction']);
-export function maskProcurementPriceInput(type: string, payload: Record<string, unknown>): Record<string, unknown> {
+type ProcurementMaskContext = {
+  hiddenKeys: Set<string>;
+  activeDepth: WeakMap<object, number>;
+  memo: WeakMap<object, unknown>;
+  memoCmd: WeakMap<object, unknown>;
+};
+function stripProcurementPriceValue(
+  value: unknown,
+  hiddenKeys: Set<string>,
+  seen?: WeakSet<object>,
+  preserveCommandType = false,
+): unknown {
+  const ctx: ProcurementMaskContext = {
+    hiddenKeys,
+    activeDepth: new WeakMap(),
+    memo: new WeakMap(),
+    memoCmd: new WeakMap(),
+  };
+  const walk = (node: unknown, depth: number, keepCmdType: boolean): { value: unknown; minBackEdge: number; hitLimit: boolean } => {
+    if (typeof node === 'string') return { value: maskProcurementPriceText(node), minBackEdge: Infinity, hitLimit: false };
+    if (!node || typeof node !== 'object') return { value: node, minBackEdge: Infinity, hitLimit: false };
+    if (!Array.isArray(node) && !isPlainObject(node)) return { value: redactNonPlainObject(node), minBackEdge: Infinity, hitLimit: false };
+    if (seen?.has(node)) return { value: '[Circular]', minBackEdge: -1, hitLimit: false };
+    const existingDepth = ctx.activeDepth.get(node);
+    if (existingDepth !== undefined) return { value: '[Circular]', minBackEdge: existingDepth, hitLimit: false };
+    if (depth >= MAX_MASK_RECURSION_DEPTH) return { value: '[RedactedObject]', minBackEdge: Infinity, hitLimit: true };
+    const cache = keepCmdType ? ctx.memoCmd : ctx.memo;
+    if (cache.has(node)) return { value: cache.get(node), minBackEdge: Infinity, hitLimit: false };
+    ctx.activeDepth.set(node, depth);
+    let minBackEdge = Infinity;
+    let hitLimit = false;
+    try {
+      let out: unknown;
+      if (Array.isArray(node)) {
+        out = node.map(item => {
+          const child = walk(item, depth + 1, false);
+          if (child.minBackEdge < minBackEdge) minBackEdge = child.minBackEdge;
+          if (child.hitLimit) hitLimit = true;
+          return child.value;
+        });
+      } else {
+        const entries: Array<[string, unknown]> = [];
+        for (const [key, item] of Object.entries(node)) {
+          if (ctx.hiddenKeys.has(key)) continue;
+          if (keepCmdType && key === 'type' && typeof item === 'string') {
+            entries.push([key, item]);
+            continue;
+          }
+          const child = walk(item, depth + 1, key === 'command');
+          if (child.minBackEdge < minBackEdge) minBackEdge = child.minBackEdge;
+          if (child.hitLimit) hitLimit = true;
+          entries.push([key, child.value]);
+        }
+        out = Object.fromEntries(entries);
+      }
+      if (minBackEdge >= depth && !hitLimit) cache.set(node, out);
+      return { value: out, minBackEdge, hitLimit };
+    } finally {
+      ctx.activeDepth.delete(node);
+    }
+  };
+  return walk(value, 0, preserveCommandType).value;
+}
+export function maskProcurementPriceInput(type: string, payload: Record<string, unknown>, depth = 0, seen: WeakSet<object> = new WeakSet()): Record<string, unknown> {
+  if (typeof type !== 'string') {
+    return stripProcurementPriceValue(payload, PROCUREMENT_RETURN_PRICE_KEYS, seen) as Record<string, unknown>;
+  }
+  if (type === 'agent.proposal.create') {
+    if (depth >= MAX_PROPOSAL_UNWRAP_DEPTH || !isPlainObject(payload)) {
+      return stripProcurementPriceValue(payload, PROCUREMENT_RETURN_PRICE_KEYS, seen) as Record<string, unknown>;
+    }
+    const unwrapped = unwrapProposalCommand(type, payload, MAX_PROPOSAL_UNWRAP_DEPTH - depth);
+    const failClosed = unwrapped.tooDeep || unwrapped.invalid;
+    if (!failClosed && !isProcurementPriceCommand(unwrapped.targetType)) return payload;
+    const hiddenKeys = !failClosed && unwrapped.targetType === 'fulfillment.procurement.return'
+      ? PROCUREMENT_RETURN_PRICE_KEYS
+      : (failClosed ? PROCUREMENT_RETURN_PRICE_KEYS : PROCUREMENT_PRICE_KEYS);
+    if (seen.has(payload)) return '[Circular]' as unknown as Record<string, unknown>;
+    seen.add(payload);
+    try {
+      return Object.fromEntries(
+        Object.entries(payload).flatMap(([k, item]): Array<[string, unknown]> => {
+          if (hiddenKeys.has(k)) return [];
+          if (k === 'command' && isPlainObject(item)) {
+            const innerType = typeof item.type === 'string' ? item.type : '';
+            const maskedInner = Object.fromEntries(
+              Object.entries(item).flatMap(([ik, iv]): Array<[string, unknown]> => {
+                if (ik === 'type' && typeof iv === 'string') return [[ik, iv]];
+                if (ik === 'payload' && isPlainObject(iv)) {
+                  if (innerType === 'agent.proposal.create') {
+                    if (seen.has(iv)) return [[ik, '[Circular]']];
+                    const nextMasked = failClosed
+                      ? stripProcurementPriceValue(iv, hiddenKeys, seen)
+                      : maskProcurementPriceInput(innerType, iv, depth + 1, seen);
+                    return [[ik, nextMasked]];
+                  }
+                  return [[ik, stripProcurementPriceValue(iv, hiddenKeys, seen)]];
+                }
+                if (hiddenKeys.has(ik)) return [];
+                return [[ik, stripProcurementPriceValue(iv, hiddenKeys, seen)]];
+              }),
+            );
+            return [[k, maskedInner]];
+          }
+          return [[k, stripProcurementPriceValue(item, hiddenKeys, seen)]];
+        }),
+      );
+    } finally {
+      seen.delete(payload);
+    }
+  }
   if (!isProcurementPriceCommand(type)) return payload;
   const hiddenKeys = type === 'fulfillment.procurement.return' ? PROCUREMENT_RETURN_PRICE_KEYS : PROCUREMENT_PRICE_KEYS;
-  const strip = (value: unknown): unknown => typeof value === 'string' ? maskProcurementPriceText(value) : Array.isArray(value) ? value.map(strip)
-    : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).filter(([key]) => !hiddenKeys.has(key)).map(([key, item]) => [key, strip(item)])) : value;
-  return strip(payload) as Record<string, unknown>;
+  return stripProcurementPriceValue(payload, hiddenKeys, seen) as Record<string, unknown>;
 }
 /** 命令输入里属于计税依据的字段：专票税额、税率；退税核准额与到账勾稽额。 */
 const TAX_INPUT_KEYS = new Set(['taxAmount', 'taxRate']);
-const MAX_TAX_BASE_UNWRAP_DEPTH = 8;
+const MAX_TAX_BASE_UNWRAP_DEPTH = MAX_PROPOSAL_UNWRAP_DEPTH;
 type TaxBaseMaskMode = 'rebate' | 'rebate-claim' | 'bill' | 'tax-keys' | 'strict';
 function resolveTaxBaseMaskMode(type: string): TaxBaseMaskMode {
   if (type.startsWith('rebate.claim.')) return 'rebate-claim';
@@ -264,87 +539,101 @@ function resolveTaxBaseMaskMode(type: string): TaxBaseMaskMode {
   if (type.startsWith('payable.bill.')) return 'bill';
   return 'tax-keys';
 }
-function stripTaxBaseValue(value: unknown, mode: TaxBaseMaskMode, key?: string, seen: WeakSet<object> = new WeakSet()): unknown {
-  if (typeof value === 'string') {
-    if (mode === 'strict') return maskBillTaxBaseText(maskTaxBaseText(value));
-    if (mode === 'rebate' || mode === 'rebate-claim') return maskTaxBaseText(value);
-    if (mode === 'bill' && key !== 'invoiceNo') return maskBillTaxBaseText(value);
-    return value;
-  }
-  if (Array.isArray(value)) {
-    if (seen.has(value)) return '[Circular]';
-    seen.add(value);
+function stripTaxBaseValue(value: unknown, mode: TaxBaseMaskMode, key?: string, seen?: WeakSet<object>): unknown {
+  const activeDepth = new WeakMap<object, number>();
+  const memo = new WeakMap<object, unknown>();
+  const maskStr = (text: string, k?: string) => {
+    if (mode === 'strict') return maskTaxBaseText(maskBillTaxBaseText(text));
+    if (mode === 'rebate' || mode === 'rebate-claim') return maskTaxBaseText(text);
+    if (mode === 'bill' && k !== 'invoiceNo') return maskBillTaxBaseText(text);
+    return text;
+  };
+  const dropAmount = mode === 'rebate-claim' || mode === 'strict';
+  const walk = (node: unknown, depth: number, k?: string): { value: unknown; minBackEdge: number; hitLimit: boolean } => {
+    if (typeof node === 'string') return { value: maskStr(node, k), minBackEdge: Infinity, hitLimit: false };
+    if (!node || typeof node !== 'object') return { value: node, minBackEdge: Infinity, hitLimit: false };
+    if (!Array.isArray(node) && !isPlainObject(node)) return { value: redactNonPlainObject(node), minBackEdge: Infinity, hitLimit: false };
+    if (seen?.has(node)) return { value: '[Circular]', minBackEdge: -1, hitLimit: false };
+    const existingDepth = activeDepth.get(node);
+    if (existingDepth !== undefined) return { value: '[Circular]', minBackEdge: existingDepth, hitLimit: false };
+    if (depth >= MAX_MASK_RECURSION_DEPTH) return { value: '[RedactedObject]', minBackEdge: Infinity, hitLimit: true };
+    if (memo.has(node)) return { value: memo.get(node), minBackEdge: Infinity, hitLimit: false };
+    activeDepth.set(node, depth);
+    let minBackEdge = Infinity;
+    let hitLimit = false;
     try {
-      return value.map(item => stripTaxBaseValue(item, mode, undefined, seen));
+      let out: unknown;
+      if (Array.isArray(node)) {
+        out = node.map(item => {
+          const child = walk(item, depth + 1, undefined);
+          if (child.minBackEdge < minBackEdge) minBackEdge = child.minBackEdge;
+          if (child.hitLimit) hitLimit = true;
+          return child.value;
+        });
+      } else {
+        const entries: Array<[string, unknown]> = [];
+        for (const [ek, item] of Object.entries(node)) {
+          if (TAX_INPUT_KEYS.has(ek) || (dropAmount && (ek === 'amount' || ek === 'receiptId'))) continue;
+          const child = walk(item, depth + 1, ek);
+          if (child.minBackEdge < minBackEdge) minBackEdge = child.minBackEdge;
+          if (child.hitLimit) hitLimit = true;
+          entries.push([ek, child.value]);
+        }
+        out = Object.fromEntries(entries);
+      }
+      if (minBackEdge >= depth && !hitLimit) memo.set(node, out);
+      return { value: out, minBackEdge, hitLimit };
     } finally {
-      seen.delete(value);
+      activeDepth.delete(node);
     }
-  }
-  if (value && typeof value === 'object') {
-    if (seen.has(value)) return '[Circular]';
-    seen.add(value);
-    try {
-      const dropAmount = mode === 'rebate-claim' || mode === 'strict';
-      return Object.fromEntries(
-        Object.entries(value)
-          .filter(([k]) => !TAX_INPUT_KEYS.has(k) && !(dropAmount && (k === 'amount' || k === 'receiptId')))
-          .map(([k, item]) => [k, stripTaxBaseValue(item, mode, k, seen)]),
-      );
-    } finally {
-      seen.delete(value);
-    }
-  }
-  return value;
+  };
+  return walk(value, 0, key).value;
 }
 function unwrapProposalTaxBaseMode(payload: Record<string, unknown>, depth: number): TaxBaseMaskMode {
-  let cursor: Record<string, unknown> | undefined = payload;
-  let cursorDepth = depth;
-  while (cursorDepth < MAX_TAX_BASE_UNWRAP_DEPTH) {
-    const cmd = cursor?.command;
-    if (!cmd || typeof cmd !== 'object' || Array.isArray(cmd)) return 'tax-keys';
-    const cmdRecord = cmd as Record<string, unknown>;
-    const nextType = typeof cmdRecord.type === 'string' ? cmdRecord.type : '';
-    if (nextType !== 'agent.proposal.create') return resolveTaxBaseMaskMode(nextType);
-    cursorDepth++;
-    const nextPayload = cmdRecord.payload;
-    cursor = nextPayload && typeof nextPayload === 'object' && !Array.isArray(nextPayload)
-      ? nextPayload as Record<string, unknown>
-      : undefined;
-  }
-  // 超过最大嵌套深度时失败关闭，防止恶意多层嵌套绕过脱敏或引发栈溢出。
-  return 'strict';
+  const unwrapped = unwrapProposalCommand('agent.proposal.create', payload, MAX_TAX_BASE_UNWRAP_DEPTH - depth);
+  if (unwrapped.tooDeep || unwrapped.invalid) return 'strict';
+  return resolveTaxBaseMaskMode(unwrapped.targetType);
 }
-export function maskTaxBaseInput(type: string, payload: Record<string, unknown>, depth = 0): Record<string, unknown> {
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    return stripTaxBaseValue(payload, type === 'agent.proposal.create' ? 'strict' : resolveTaxBaseMaskMode(type)) as Record<string, unknown>;
+export function maskTaxBaseInput(type: string, payload: Record<string, unknown>, depth = 0, seen: WeakSet<object> = new WeakSet()): Record<string, unknown> {
+  if (typeof type !== 'string') {
+    return stripTaxBaseValue(payload, 'strict', undefined, seen) as Record<string, unknown>;
   }
-  if (depth >= MAX_TAX_BASE_UNWRAP_DEPTH) return stripTaxBaseValue(payload, 'strict') as Record<string, unknown>;
+  if (!isPlainObject(payload)) {
+    return stripTaxBaseValue(payload, type === 'agent.proposal.create' ? 'strict' : resolveTaxBaseMaskMode(type), undefined, seen) as Record<string, unknown>;
+  }
   if (type === 'agent.proposal.create') {
+    if (depth >= MAX_TAX_BASE_UNWRAP_DEPTH) return stripTaxBaseValue(payload, 'strict', undefined, seen) as Record<string, unknown>;
+    if (seen.has(payload)) return '[Circular]' as unknown as Record<string, unknown>;
     const outerMode = unwrapProposalTaxBaseMode(payload, depth);
     const dropOuterAmount = outerMode === 'rebate-claim' || outerMode === 'strict';
-    return Object.fromEntries(
-      Object.entries(payload).flatMap(([k, item]): Array<[string, unknown]> => {
-        if (k === 'command' && item && typeof item === 'object' && !Array.isArray(item)) {
-          const innerCmd = item as Record<string, unknown>;
-          const innerType = typeof innerCmd.type === 'string' ? innerCmd.type : '';
-          const maskedInner = Object.fromEntries(
-            Object.entries(innerCmd).flatMap(([ik, iv]): Array<[string, unknown]> => {
-              if (ik === 'type' && typeof iv === 'string') return [[ik, iv]];
-              if (ik === 'payload' && iv && typeof iv === 'object' && !Array.isArray(iv)) {
-                return [[ik, maskTaxBaseInput(innerType, iv as Record<string, unknown>, depth + 1)]];
-              }
-              if (TAX_INPUT_KEYS.has(ik) || (dropOuterAmount && (ik === 'amount' || ik === 'receiptId'))) return [];
-              return [[ik, stripTaxBaseValue(iv, outerMode, ik)]];
-            }),
-          );
-          return [[k, maskedInner]];
-        }
-        if (TAX_INPUT_KEYS.has(k) || (dropOuterAmount && (k === 'amount' || k === 'receiptId'))) return [];
-        return [[k, stripTaxBaseValue(item, outerMode)]];
-      }),
-    );
+    seen.add(payload);
+    try {
+      return Object.fromEntries(
+        Object.entries(payload).flatMap(([k, item]): Array<[string, unknown]> => {
+          if (k === 'command' && isPlainObject(item)) {
+            const innerType = typeof item.type === 'string' ? item.type : '';
+            const maskedInner = Object.fromEntries(
+              Object.entries(item).flatMap(([ik, iv]): Array<[string, unknown]> => {
+                if (ik === 'type' && typeof iv === 'string') return [[ik, iv]];
+                if (ik === 'payload' && isPlainObject(iv)) {
+                  if (innerType === 'agent.proposal.create' && seen.has(iv)) return [[ik, '[Circular]']];
+                  return [[ik, outerMode === 'strict' ? stripTaxBaseValue(iv, 'strict', undefined, seen) : maskTaxBaseInput(innerType, iv, depth + 1, seen)]];
+                }
+                if (TAX_INPUT_KEYS.has(ik) || (dropOuterAmount && (ik === 'amount' || ik === 'receiptId'))) return [];
+                return [[ik, stripTaxBaseValue(iv, outerMode, ik, seen)]];
+              }),
+            );
+            return [[k, maskedInner]];
+          }
+          if (TAX_INPUT_KEYS.has(k) || (dropOuterAmount && (k === 'amount' || k === 'receiptId'))) return [];
+          return [[k, stripTaxBaseValue(item, outerMode, undefined, seen)]];
+        }),
+      );
+    } finally {
+      seen.delete(payload);
+    }
   }
-  return stripTaxBaseValue(payload, resolveTaxBaseMaskMode(type)) as Record<string, unknown>;
+  return stripTaxBaseValue(payload, resolveTaxBaseMaskMode(type), undefined, seen) as Record<string, unknown>;
 }
 /** 被退税到账勾稽占用的到账流水：金额即国库退税到账额。 */
 export function rebateReceiptIds(state: MistState): Set<string> {
@@ -377,21 +666,39 @@ export function maskTaxBase(next: MistState) {
   if (next.events?.some(e => e.entityType === 'rebate')) next.events = next.events.map(e => e.entityType === 'rebate' ? { ...e, text: maskTaxBaseText(e.text) } : e);
   // Agent 提议待执行命令参数均须剥离计税依据字段（taxAmount/taxRate）；退税提议说明与文本同步脱敏；应付票据提议说明按最小破坏原则脱敏税额/税率/未税口径（只改投影副本，不动原状态）。
   if (next.agentProposals?.length) next.agentProposals = next.agentProposals.map(p => {
-    const cmdType = p.command?.type || '';
-    const taxCmd = isTaxBaseCommand(cmdType);
-    const billCmd = cmdType.startsWith('payable.bill.');
-    const hasPayload = p.command?.payload && typeof p.command.payload === 'object' && !Array.isArray(p.command.payload);
+    const cmd = isPlainObject(p.command) ? p.command : undefined;
+    const rawType = cmd?.type;
+    const cmdType = typeof rawType === 'string' ? rawType : '';
+    const rawPayload = cmd?.payload;
+    const hasPayload = isPlainObject(rawPayload);
+    const malformedCommand = p.command !== undefined && !cmd;
+    const isMissingOrInvalidType = typeof rawType !== 'string' || !rawType.trim();
+    const unwrapped = cmd
+      ? unwrapProposalCommand(rawType, rawPayload)
+      : { targetType: '', tooDeep: false, invalid: malformedCommand };
+    const mode: TaxBaseMaskMode = (unwrapped.tooDeep || unwrapped.invalid || isMissingOrInvalidType)
+      ? 'strict'
+      : resolveTaxBaseMaskMode(unwrapped.targetType);
+    const maskSummary = mode !== 'tax-keys';
+    const safeSummary = maskSummary
+      ? maskProposalSummary(
+        p.summary,
+        text => stripTaxBaseValue(text, mode) as string,
+        item => stripTaxBaseValue(item, mode),
+      ) as typeof p.summary
+      : p.summary;
+    const maskedPayload = cmd && hasPayload
+      ? (mode === 'strict' ? stripTaxBaseValue(rawPayload, 'strict') : maskTaxBaseInput(cmdType, rawPayload))
+      : {};
     return {
       ...p,
-      ...(taxCmd ? { summary: p.summary.map(maskTaxBaseText) } : billCmd ? { summary: p.summary.map(maskBillTaxBaseText) } : {}),
-      ...(p.command ? {
+      ...(maskSummary ? { summary: safeSummary } : {}),
+      ...(cmd ? {
         command: {
-          ...p.command,
-          payload: hasPayload
-            ? maskTaxBaseInput(cmdType, p.command.payload as Record<string, unknown>)
-            : {},
+          type: cmdType,
+          payload: isPlainObject(maskedPayload) ? maskedPayload : {},
         },
-      } : {}),
+      } : (malformedCommand ? { command: { type: '', payload: {} } } : {})),
     };
   });
   if (refundReceipts.size) {
@@ -751,17 +1058,49 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
     if (next.events?.some(isProcurementPriceEvent)) {
       next.events = next.events.map(e => isProcurementPriceEvent(e) ? { ...e, text: maskProcurementPriceText(e.text) } : e);
     }
-    if (next.agentProposals?.some(p => isProcurementPriceCommand(p.command?.type))) {
-      next.agentProposals = next.agentProposals.map(p => isProcurementPriceCommand(p.command?.type) ? {
-        ...p,
-        summary: p.summary.map(maskProcurementPriceText),
-        command: {
-          ...p.command,
-          payload: p.command.payload && typeof p.command.payload === 'object' && !Array.isArray(p.command.payload)
-            ? maskProcurementPriceInput(p.command.type, p.command.payload as Record<string, unknown>)
-            : {},
-        },
-      } : p);
+    if (next.agentProposals?.length) {
+      let changed = false;
+      const projectedProposals = next.agentProposals.map(p => {
+        if (p.command === undefined) return p;
+        if (!isPlainObject(p.command)) {
+          changed = true;
+          return {
+            ...p,
+            summary: maskProposalSummary(p.summary, maskProcurementPriceText, item => stripProcurementPriceValue(item, PROCUREMENT_RETURN_PRICE_KEYS)) as typeof p.summary,
+            command: { type: '', payload: {} },
+          };
+        }
+        const rawType = p.command.type;
+        const cmdType = typeof rawType === 'string' ? rawType : '';
+        const rawPayload = p.command.payload;
+        const unwrapped = unwrapProposalCommand(rawType, rawPayload);
+        const isInvalidType = typeof rawType !== 'string' || !rawType.trim();
+        const isProposalWrapper = cmdType === 'agent.proposal.create';
+        const failClosed = unwrapped.tooDeep || unwrapped.invalid || isInvalidType;
+        const isProc = isProcurementPriceCommand(unwrapped.targetType);
+        if (!isProc && !(failClosed && (isProposalWrapper || isInvalidType))) return p;
+        changed = true;
+        const hiddenKeys = !failClosed && unwrapped.targetType === 'fulfillment.procurement.return'
+          ? PROCUREMENT_RETURN_PRICE_KEYS
+          : (failClosed ? PROCUREMENT_RETURN_PRICE_KEYS : PROCUREMENT_PRICE_KEYS);
+        const safeSummary = maskProposalSummary(
+          p.summary,
+          maskProcurementPriceText,
+          item => stripProcurementPriceValue(item, hiddenKeys),
+        ) as typeof p.summary;
+        const maskedPayload = isPlainObject(rawPayload)
+          ? (failClosed ? stripProcurementPriceValue(rawPayload, PROCUREMENT_RETURN_PRICE_KEYS) : maskProcurementPriceInput(cmdType, rawPayload))
+          : {};
+        return {
+          ...p,
+          summary: safeSummary,
+          command: {
+            type: cmdType,
+            payload: isPlainObject(maskedPayload) ? maskedPayload : {},
+          },
+        };
+      });
+      if (changed) next.agentProposals = projectedProposals;
     }
   }
   // 供应商收款账户脱敏：无开票写或凭证读写权限时仅保留账号末 4 位并移除 SWIFT（同步覆盖付款申请冻结账户及审批快照）。
@@ -799,32 +1138,48 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         }),
       };
     }
-    if (next.agentProposals?.some(p => p.command?.type?.startsWith('market.supplier.bank.') || p.command?.type?.startsWith('payable.request.') || p.command?.type === 'finance.account.save')) {
-      next.agentProposals = next.agentProposals.map(p => {
-        const cmdType = p.command?.type || '';
-        if (cmdType.startsWith('market.supplier.bank.') || cmdType === 'finance.account.save') {
-          const rawPayload = p.command.payload && typeof p.command.payload === 'object' && !Array.isArray(p.command.payload)
-            ? p.command.payload as Record<string, unknown>
-            : {};
-          const rawAccountNo = typeof rawPayload.accountNo === 'string' ? rawPayload.accountNo : undefined;
-          const rawSwift = typeof rawPayload.swift === 'string' ? rawPayload.swift : undefined;
+    if (next.agentProposals?.length) {
+      let changed = false;
+      const projectedProposals = next.agentProposals.map(p => {
+        if (p.command === undefined) return p;
+        if (!isPlainObject(p.command)) {
+          changed = true;
           return {
             ...p,
-            summary: p.summary.map(line => maskSupplierBankSummary(line, rawAccountNo, rawSwift)),
-            command: {
-              ...p.command,
-              payload: maskSupplierBankPayload(rawPayload, rawAccountNo, rawSwift) as Record<string, unknown>,
-            },
+            summary: maskProposalSummary(p.summary, line => maskSupplierBankSummary(line), item => maskSupplierBankPayload(item)) as typeof p.summary,
+            command: { type: '', payload: {} },
           };
         }
-        if (cmdType.startsWith('payable.request.')) {
-          return {
-            ...p,
-            summary: p.summary.map(line => maskSupplierBankSummary(line)),
-          };
-        }
-        return p;
+        const rawType = p.command.type;
+        const cmdType = typeof rawType === 'string' ? rawType : '';
+        const rawPayload = p.command.payload;
+        const unwrapped = unwrapProposalCommand(rawType, rawPayload);
+        const isInvalidType = typeof rawType !== 'string' || !rawType.trim();
+        const isProposalWrapper = cmdType === 'agent.proposal.create';
+        const failClosed = unwrapped.tooDeep || unwrapped.invalid || isInvalidType;
+        const isBankCmd = isSupplierBankOrPayableCommand(unwrapped.targetType);
+        if (!isBankCmd && !(failClosed && (isProposalWrapper || isInvalidType))) return p;
+        changed = true;
+        const hints = collectSupplierBankHints(isPlainObject(rawPayload) ? rawPayload : undefined);
+        const maskLine = (line: string) => maskSupplierBankTextWithHints(line, hints.accountNos, hints.swifts);
+        const safeSummary = maskProposalSummary(
+          p.summary,
+          maskLine,
+          item => maskSupplierBankPayload(item, hints.accountNos, hints.swifts),
+        ) as typeof p.summary;
+        const maskedPayload = isPlainObject(rawPayload)
+          ? maskSupplierBankPayload(rawPayload, hints.accountNos, hints.swifts)
+          : {};
+        return {
+          ...p,
+          summary: safeSummary,
+          command: {
+            type: cmdType,
+            payload: isPlainObject(maskedPayload) ? maskedPayload : {},
+          },
+        };
       });
+      if (changed) next.agentProposals = projectedProposals;
     }
   }
   // Warehouse readers without payable access must not receive financial review evidence.
