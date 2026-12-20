@@ -2090,11 +2090,13 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
     expect(res.actor.userId).toBe('owner');
     expect(res.actor.permissions).toContain('ai:chat');
 
-    // Cross-company, invalid UUID, and mismatched/missing agentWorkspaceId are rejected
+    // Cross-company, invalid UUID, and mismatched/missing agentWorkspaceId are rejected (malformed/mismatched agent requests open zero transactions)
     await expect(repo.authorizeAssistantContinuation({ ...testActor('owner'), companyId: otherCompanyId }, companyWsId)).rejects.toMatchObject({ status: 404 });
+    txSpy.mockClear();
     await expect(repo.authorizeAssistantContinuation(companyActor, 'not-a-uuid')).rejects.toMatchObject({ status: 400 });
     await expect(repo.authorizeAssistantContinuation({ ...companyActor, actorKind: 'agent', agentWorkspaceId: otherCompanyId } as any, companyWsId)).rejects.toMatchObject({ status: 404 });
     await expect(repo.authorizeAssistantContinuation({ ...companyActor, actorKind: 'agent' } as any, companyWsId)).rejects.toMatchObject({ status: 404 });
+    expect(txSpy).toHaveBeenCalledTimes(0);
 
     // Revoking ai:chat rejects immediately
     auth.users.get('other')!.permissions = ['products:write'];

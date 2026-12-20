@@ -264,21 +264,35 @@ function resolveTaxBaseMaskMode(type: string): TaxBaseMaskMode {
   if (type.startsWith('payable.bill.')) return 'bill';
   return 'tax-keys';
 }
-function stripTaxBaseValue(value: unknown, mode: TaxBaseMaskMode, key?: string): unknown {
+function stripTaxBaseValue(value: unknown, mode: TaxBaseMaskMode, key?: string, seen: WeakSet<object> = new WeakSet()): unknown {
   if (typeof value === 'string') {
     if (mode === 'strict') return maskBillTaxBaseText(maskTaxBaseText(value));
     if (mode === 'rebate' || mode === 'rebate-claim') return maskTaxBaseText(value);
     if (mode === 'bill' && key !== 'invoiceNo') return maskBillTaxBaseText(value);
     return value;
   }
-  if (Array.isArray(value)) return value.map(item => stripTaxBaseValue(item, mode));
+  if (Array.isArray(value)) {
+    if (seen.has(value)) return '[Circular]';
+    seen.add(value);
+    try {
+      return value.map(item => stripTaxBaseValue(item, mode, undefined, seen));
+    } finally {
+      seen.delete(value);
+    }
+  }
   if (value && typeof value === 'object') {
-    const dropAmount = mode === 'rebate-claim' || mode === 'strict';
-    return Object.fromEntries(
-      Object.entries(value)
-        .filter(([k]) => !TAX_INPUT_KEYS.has(k) && !(dropAmount && (k === 'amount' || k === 'receiptId')))
-        .map(([k, item]) => [k, stripTaxBaseValue(item, mode, k)]),
-    );
+    if (seen.has(value)) return '[Circular]';
+    seen.add(value);
+    try {
+      const dropAmount = mode === 'rebate-claim' || mode === 'strict';
+      return Object.fromEntries(
+        Object.entries(value)
+          .filter(([k]) => !TAX_INPUT_KEYS.has(k) && !(dropAmount && (k === 'amount' || k === 'receiptId')))
+          .map(([k, item]) => [k, stripTaxBaseValue(item, mode, k, seen)]),
+      );
+    } finally {
+      seen.delete(value);
+    }
   }
   return value;
 }
@@ -301,6 +315,9 @@ function unwrapProposalTaxBaseMode(payload: Record<string, unknown>, depth: numb
   return 'strict';
 }
 export function maskTaxBaseInput(type: string, payload: Record<string, unknown>, depth = 0): Record<string, unknown> {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return stripTaxBaseValue(payload, type === 'agent.proposal.create' ? 'strict' : resolveTaxBaseMaskMode(type)) as Record<string, unknown>;
+  }
   if (depth >= MAX_TAX_BASE_UNWRAP_DEPTH) return stripTaxBaseValue(payload, 'strict') as Record<string, unknown>;
   if (type === 'agent.proposal.create') {
     const outerMode = unwrapProposalTaxBaseMode(payload, depth);
@@ -312,7 +329,7 @@ export function maskTaxBaseInput(type: string, payload: Record<string, unknown>,
           const innerType = typeof innerCmd.type === 'string' ? innerCmd.type : '';
           const maskedInner = Object.fromEntries(
             Object.entries(innerCmd).flatMap(([ik, iv]): Array<[string, unknown]> => {
-              if (ik === 'type') return [[ik, iv]];
+              if (ik === 'type' && typeof iv === 'string') return [[ik, iv]];
               if (ik === 'payload' && iv && typeof iv === 'object' && !Array.isArray(iv)) {
                 return [[ik, maskTaxBaseInput(innerType, iv as Record<string, unknown>, depth + 1)]];
               }
@@ -323,7 +340,7 @@ export function maskTaxBaseInput(type: string, payload: Record<string, unknown>,
           return [[k, maskedInner]];
         }
         if (TAX_INPUT_KEYS.has(k) || (dropOuterAmount && (k === 'amount' || k === 'receiptId'))) return [];
-        return [[k, stripTaxBaseValue(item, outerMode, k)]];
+        return [[k, stripTaxBaseValue(item, outerMode)]];
       }),
     );
   }

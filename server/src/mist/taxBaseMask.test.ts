@@ -378,4 +378,35 @@ it('W153-P2-14: maskTaxBaseInput recursively unwraps agent.proposal.create with 
   expect(leaks(maskedRebateView)).toEqual([]);
   expect((maskedRebateView.command.payload as any).summary).toEqual(['核准退税 已隐藏']);
   expect((maskedRebateView.command.payload as any).command.payload).toEqual({ id, ref: '核准 01' });
+
+  // 6) 边界加固：null / 字符串 / 循环引用 / 非字符串 command.type / 外层 invoiceNo 不跳过脱敏
+  expect(maskTaxBaseInput('agent.proposal.create', null as any)).toBeNull();
+  expect(maskTaxBaseInput('agent.proposal.create', '税额 13000；到账 11800.00 CNY' as any)).toBe('已隐藏；到账 已隐藏');
+  expect(maskTaxBaseInput('payable.bill.register', '税额 13000' as any)).toBe('已隐藏');
+
+  const circularPayload: Record<string, unknown> = { note: '税额 13000', amount: 113000 };
+  circularPayload.self = circularPayload;
+  const circularArr: unknown[] = ['税额 13000'];
+  circularArr.push(circularArr);
+  circularPayload.list = circularArr;
+  const circularMasked = maskTaxBaseInput('agent.proposal.create', {
+    command: { type: 'payable.bill.register', payload: circularPayload },
+    invoiceNo: '税额 13000',
+  });
+  expect(circularMasked).toEqual({
+    command: {
+      type: 'payable.bill.register',
+      payload: { note: '已隐藏', amount: 113000, self: '[Circular]', list: ['已隐藏', '[Circular]'] },
+    },
+    invoiceNo: '已隐藏',
+  });
+  expect(leaks(circularMasked)).toEqual([]);
+
+  const nonStringTypeMasked = maskTaxBaseInput('agent.proposal.create', {
+    command: { type: { taxAmount: 13000, taxRate: '13%', label: 'x' }, payload: { taxAmount: 13000, ok: 1 } },
+  });
+  expect(nonStringTypeMasked).toEqual({
+    command: { type: { label: 'x' }, payload: { ok: 1 } },
+  });
+  expect(leaks(nonStringTypeMasked)).toEqual([]);
 });

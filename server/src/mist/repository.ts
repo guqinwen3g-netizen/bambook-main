@@ -1811,9 +1811,9 @@ export class MistRepository {
   async authorizeAssistantStatus(prior:TokenPayload,id:string){await this.transact(db=>this.taskAccess(db,prior,id,'ai:chat'));}
   /** 轻量续接单事务鉴权：在单一 Serializable 事务内完成 ai:chat 权限、租约、公司/成员/回收站校验与版本号读取，避免多次鉴权重载与事务间 TOCTOU 窗口。 */
   async authorizeAssistantContinuation(prior: TokenPayload, id: string): Promise<{ actor: TokenPayload; id: string; revision: number }> {
+    if (isAgentActor(prior) && prior.agentWorkspaceId !== id) fail('NOT_FOUND', '公司不存在或无权访问', 404);
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) fail('INVALID_INPUT', '公司编号无效', 400);
     return this.transact(async db => {
-      if (isAgentActor(prior) && prior.agentWorkspaceId !== id) fail('NOT_FOUND', '公司不存在或无权访问', 404);
-      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) fail('INVALID_INPUT', '公司编号无效', 400);
       const actor = await this.authorize(db, prior, 'ai:chat');
       if (actor.companyId) {
         const head: Pick<MistWorkspaceRow, 'id' | 'companyId' | 'ownerId' | 'revision'> | null = await db.mistWorkspace.findFirst({
