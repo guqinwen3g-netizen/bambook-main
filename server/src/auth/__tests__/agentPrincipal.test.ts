@@ -1,4 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { logger } from '../../lib/logger';
 import {
   loadAgentApiKeyActors,
   parseAgentPrincipalBindings,
@@ -72,9 +73,55 @@ describe('parseAgentPrincipalBindings', () => {
     expect(parseAgentPrincipalBindings()).toEqual([]);
   });
 
-  it('MAP 里的畸形条目被忽略而非整体失败', () => {
-    process.env.BAMBOOK_AGENT_API_KEY_MAP = 'bad-entry,key-a=usr_agent_1';
-    expect(parseAgentPrincipalBindings()).toEqual([{ apiKey: 'key-a', userId: 'usr_agent_1' }]);
+  it('MAP 里的畸形条目被忽略而非整体失败，且告警不泄露原始 entry', () => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      const secretEntry = 'super-secret-raw-token-without-eq';
+      process.env.BAMBOOK_AGENT_API_KEY_MAP = `${secretEntry}, =usr_empty_key,key_empty_user=,key-a=usr_agent_1`;
+      expect(parseAgentPrincipalBindings()).toEqual([{ apiKey: 'key-a', userId: 'usr_agent_1' }]);
+      expect(warnSpy).toHaveBeenCalledTimes(3);
+      const serialized = JSON.stringify(warnSpy.mock.calls);
+      expect(serialized).not.toContain(secretEntry);
+      expect(serialized).not.toContain('key_empty_user=');
+      expect(serialized).not.toContain('=usr_empty_key');
+      expect(warnSpy.mock.calls[0][1]).toMatchObject({ index: 0, length: secretEntry.length, reason: 'missing_separator' });
+      expect(warnSpy.mock.calls[1][1]).toMatchObject({ index: 1, reason: 'empty_key' });
+      expect(warnSpy.mock.calls[2][1]).toMatchObject({ index: 2, reason: 'empty_user_id' });
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('MAP 分支同样剔除与任意 VITE_* 同值的 key 并脱敏告警', () => {
+    const errSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+    const leaked = 'exposed-map-key-123456789';
+    try {
+      process.env.BAMBOOK_AGENT_API_KEY_MAP = `${leaked}=usr_agent_1,safe-map-key-987654321=usr_agent_2`;
+      process.env.VITE_BAMBOOK_API_KEY = leaked;
+      expect(parseAgentPrincipalBindings()).toEqual([
+        { apiKey: 'safe-map-key-987654321', userId: 'usr_agent_2' },
+      ]);
+      expect(errSpy).toHaveBeenCalledTimes(1);
+      const msg = String(errSpy.mock.calls[0][0]);
+      expect(msg).not.toContain(leaked);
+      expect(msg).toContain('expo…');
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it('MAP 分支全部 key 均与 VITE_* 同值时 fail-closed 返回空数组，不回退单主体', () => {
+    const errSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+    try {
+      process.env.BAMBOOK_AGENT_API_KEY_MAP = 'shared-public-key-1=usr_agent_1';
+      process.env.VITE_BAMBOOK_API_KEY = 'shared-public-key-1';
+      process.env.BAMBOOK_AGENT_API_KEY_ACTOR_ID = 'usr_fallback';
+      process.env.BAMBOOK_SDK_KEY = 'private-sdk-key';
+      expect(parseAgentPrincipalBindings()).toEqual([]);
+      expect(errSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 });
 

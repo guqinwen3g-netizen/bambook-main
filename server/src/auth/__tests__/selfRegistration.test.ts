@@ -217,4 +217,31 @@ describe('company search and the redesigned flow', () => {
     expect(joinLimited.body.error).toBe('RATE_LIMITED');
     expect(Number(joinLimited.headers['retry-after'])).toBeGreaterThan(0);
   });
+
+  it('keeps an already-blocked search IP rate limited even after 5000+ other IPs search', async () => {
+    const router = selfRegistrationRouter({
+      prisma,
+      verification: { verifyCode, issueCode: vi.fn() } as any,
+      hashPassword: async p => 'hash:' + p,
+      requireEmailVerification: true,
+    });
+    const invoke = (ip: string) => new Promise<number>((resolve, reject) => {
+      const req: any = { method: 'GET', url: '/register/companies?q=雾织', originalUrl: '/register/companies?q=雾织', query: { q: '雾织' }, ip, headers: {} };
+      const res: any = {
+        statusCode: 200,
+        status(code: number) { this.statusCode = code; return this; },
+        json() { resolve(this.statusCode); return this; },
+        set() { return this; },
+        setHeader() { return this; },
+      };
+      (router as any).handle(req, res, (err: any) => (err ? reject(err) : resolve(res.statusCode)));
+    });
+    for (let i = 0; i < 30; i++) expect(await invoke('10.0.0.1')).toBe(200);
+    expect(await invoke('10.0.0.1')).toBe(429);
+    // 超过旧版 5000 上限的不同 IP 不得清零并解除已封锁 IP 的限流
+    for (let i = 0; i < 5010; i++) {
+      expect(await invoke(`10.${(i >> 8) & 255}.${i & 255}.2`)).toBe(200);
+    }
+    expect(await invoke('10.0.0.1')).toBe(429);
+  });
 });
