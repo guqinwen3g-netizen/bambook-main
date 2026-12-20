@@ -95,11 +95,11 @@ it('marks multi-item rateIds as used in RebateRatesCard and excludes LC/customer
   const row2 = rows.find(r => r.textContent?.includes('620462')) as HTMLElement;
   const row3 = rows.find(r => r.textContent?.includes('540752')) as HTMLElement;
   expect(row1.textContent).toContain('已使用');
-  expect(queryByRole(row1, 'button', { name: '作废' })).toBeNull();
+  expect(queryByRole(row1, 'button', { name: '作废此条' })).toBeNull();
   expect(row2.textContent).toContain('已使用');
-  expect(queryByRole(row2, 'button', { name: '作废' })).toBeNull();
+  expect(queryByRole(row2, 'button', { name: '作废此条' })).toBeNull();
   expect(row3.textContent).toContain('有效');
-  expect(getByRole(row3, 'button', { name: '作废' })).toBeTruthy();
+  expect(getByRole(row3, 'button', { name: '作废此条' })).toBeTruthy();
 
   // 2) RebateClaimBlock：勾稽到账下拉排除 L/C 已挂、客户预收、客户核销流水，仅保留可用 CNY 退税流水
   await act(async () => getByRole(host, 'button', { name: '勾稽到账', exact: true }).click());
@@ -151,7 +151,7 @@ it('W82-Fix-B: disables TextLink actions with title while locked and rejects 3-d
       </ToastProvider></MistRoot>,
     );
   });
-  for (const name of ['登记退税率', '作废', '冲回']) {
+  for (const name of ['登记退税率', '作废此条', '冲回']) {
     const btn = getByRole(host, 'button', { name }) as HTMLButtonElement;
     expect(btn.disabled).toBe(true);
     expect(btn.getAttribute('title')).toBe('正在提交，请稍候');
@@ -527,7 +527,7 @@ it('W145: captures opened expectedRevision across background bumps, merges signa
 
   // RebateRatesCard prop regresses to 2 while ack is 6 -> void sends expectedRevision: 6, missing receipt sets consumed=6
   render(2, 'ws-a', 'filed');
-  await act(async () => getByRole(host, 'button', { name: '作废' }).click());
+  await act(async () => getByRole(host, 'button', { name: '作废此条' }).click());
   run.mockResolvedValueOnce({});
   await opened.at(-1)!.submit({ reason: '作废测试' });
   expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'rebate.rate.void' }), { expectedRevision: 6 });

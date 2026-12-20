@@ -548,11 +548,15 @@ div.mist-note, p.mist-note { display: flex; flex-wrap: wrap; margin-top: 2px; }
   .mist-palette { top: max(12px, env(safe-area-inset-top)); width: calc(100vw - 16px); }
   .mist-palette-list { max-height: min(56dvh, 420px); }
   /* 窄屏横向滚动页签/分段器右侧柔和渐隐提示，避免末项文字硬裁切 */
-  .mist-tabs, .mist-seg, .mist-viewer-tabs {
+  .mist-tabs, .mist-viewer-tabs {
     padding-right: 24px;
     -webkit-mask-image: linear-gradient(to right, black 0, black calc(100% - 28px), transparent 100%);
     mask-image: linear-gradient(to right, black 0, black calc(100% - 28px), transparent 100%);
     scrollbar-width: none;
+  }
+  .mist-seg[data-scroll-fade="true"] {
+    -webkit-mask-image: linear-gradient(to right, black 0, black calc(100% - 28px), transparent 100%);
+    mask-image: linear-gradient(to right, black 0, black calc(100% - 28px), transparent 100%);
   }
   .mist-tabs::-webkit-scrollbar, .mist-seg::-webkit-scrollbar, .mist-viewer-tabs::-webkit-scrollbar { display: none; }
 }

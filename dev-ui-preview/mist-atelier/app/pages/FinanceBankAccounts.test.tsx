@@ -760,13 +760,13 @@ describe('W28 BankAccountDialog & FxDialog locking, useUnsavedGuard & EN i18n', 
 
     store.workspace = { id: 'ws-a', revision: 1 };
     renderCards();
-    await act(async () => { getByRole(host, 'button', { name: '作废' }).click(); });
+    await act(async () => { getByRole(host, 'button', { name: '作废此条' }).click(); });
     dialog = getByRole(document.body, 'dialog', { name: /作废 2026-09 USD 月末汇率/ });
     setField(dialog, '作废原因', '重登');
 
     // Success without receipt.revision -> consumedRevisionRef = 5
     store.run.mockResolvedValueOnce({});
-    await act(async () => { within(dialog).getByRole('button', { name: '作废' }).click(); });
+    await act(async () => { within(dialog).getByRole('button', { name: '作废此条' }).click(); });
     expect(store.run).toHaveBeenLastCalledWith(
       expect.objectContaining({ type: 'fxrate.period.void', payload: expect.objectContaining({ id: 'fxr-1' }) }),
       { expectedRevision: 5 },
