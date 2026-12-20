@@ -3,8 +3,9 @@ import React,{act} from 'react';
 import {createRoot} from 'react-dom/client';
 import {expect,it,vi} from 'vitest';
 import {Sparkles} from 'lucide-react';
-import {AIBrief} from './patterns';
+import {AIBrief, ObjectStage} from './patterns';
 import {Button} from './primitives';
+import {ensureEnglishCatalogue, setInterfaceLanguage} from '../../services/interfaceLanguage';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
 it('keeps summary rows static when they have no action',async()=>{const host=document.createElement('div'),root=createRoot(host);document.body.append(host);await act(async()=>root.render(<AIBrief icon={Sparkles} items={[{strong:'最新动态',text:'订单已交付'}]}/>));expect(host.textContent).toContain('订单已交付');expect(host.querySelector('button')).toBeNull();await act(async()=>root.unmount());host.remove();});
 it('preserves source and question actions when supplied',async()=>{const host=document.createElement('div'),root=createRoot(host),open=vi.fn(),ask=vi.fn();document.body.append(host);await act(async()=>root.render(<AIBrief icon={Sparkles} items={[{strong:'订单',text:'查看来源',onClick:open}]} onAsk={ask}/>));const buttons=host.querySelectorAll('button');await act(async()=>{buttons[0].click();buttons[1].click();});expect(open).toHaveBeenCalledOnce();expect(ask).toHaveBeenCalledOnce();await act(async()=>root.unmount());host.remove();});
@@ -43,4 +44,22 @@ it('links disabled button reason via aria-describedby and supports keyboard focu
   await act(async()=>{wrap.dispatchEvent(touchDown2);wrap.click();});
   expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
   await act(async()=>root.unmount());host.remove();
+});
+it('W168: ObjectStage translates alt by default and preserves business alt when preserveAlt is set',async()=>{
+  const host=document.createElement('div'),root=createRoot(host);document.body.append(host);
+  try{
+    await act(async()=>{
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+      root.render(<><ObjectStage src="/a.png" alt="确认关闭"/><ObjectStage src="/b.png" alt="确认关闭" preserveAlt/></>);
+    });
+    const imgs=host.querySelectorAll('img');
+    expect(imgs[0]?.getAttribute('alt')).toBe('Confirm close');
+    expect(imgs[1]?.getAttribute('alt')).toBe('确认关闭');
+  }finally{
+    await act(async()=>root.unmount());
+    host.remove();
+    act(()=>setInterfaceLanguage('zh-CN'));
+    localStorage.removeItem('bambook.device.locale');
+  }
 });

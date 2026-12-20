@@ -146,4 +146,64 @@ describe('FabricCandidates', () => {
     await act(async () => getByRole(host, 'button', { name: '向供应商询价' }).click());
     expect(go).toHaveBeenCalledWith('procurement', undefined, { section: 'rfq:sup-1' });
   });
+
+  it('W168: keeps business candidate values verbatim in en-US DataTable cells and Select options', async () => {
+    const collidingState = {
+      market: {
+        suppliers: [{ id: 'sup-col', name: '确认关闭' }],
+        products: [{ id: 'prod-col', sku: 'SKU-1', name: '财务报表', category: 'fabric', status: 'active' }],
+      },
+    } as unknown as MistState;
+    const saved = [{
+      id: 'c-col',
+      supplierId: 'sup-col',
+      supplier: '确认关闭',
+      article: '财务报表',
+      price: '作废',
+      currency: 'CNY',
+      moq: '财务报表',
+      leadDays: '确认关闭',
+      note: '',
+    }];
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+      root.render(
+        <MistRoot>
+          <FabricCandidates
+            state={collidingState}
+            rows={[]}
+            saved={saved}
+            chosen="c-col"
+            readOnly
+            onChange={vi.fn()}
+            onChoose={vi.fn()}
+            go={vi.fn()}
+          />
+        </MistRoot>,
+      );
+    });
+    expect(host.textContent).toContain('确认关闭');
+    expect(host.textContent).toContain('财务报表');
+    expect(host.textContent).toContain('作废 CNY');
+
+    await act(async () => {
+      root.render(
+        <MistRoot>
+          <FabricCandidates
+            state={collidingState}
+            rows={[blankFabricCandidate()]}
+            saved={saved}
+            chosen="c-col"
+            readOnly={false}
+            onChange={vi.fn()}
+            onChoose={vi.fn()}
+            go={vi.fn()}
+          />
+        </MistRoot>,
+      );
+    });
+    const pickSelect = getByRole(host, 'combobox', { name: 'Confirm adopted candidate' }) as HTMLSelectElement;
+    expect(pickSelect.options[0]?.textContent).toBe('确认关闭 · 财务报表 · 作废 CNY');
+  });
 });

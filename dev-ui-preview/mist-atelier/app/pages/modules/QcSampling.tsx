@@ -114,20 +114,20 @@ export function FabricInspectionCard({ value, onChange }: { value: FabricDraft; 
       <Select aria-label={uiText('长度单位')} value={value.lengthUnit} options={[{ value: 'yd', label: '长度：码' }, { value: 'm', label: '长度：米' }]} onChange={e => { const next = e.target.value as 'yd' | 'm'; if (next === value.lengthUnit) return; set({ lengthUnit: next, rolls: value.rolls.map(r => { const n = Number(r.yards); return r.yards.trim() && Number.isFinite(n) && n > 0 ? { ...r, yards: String(next === 'm' ? r2(n * 0.9144) : r2(n / 0.9144)) } : r; }) }); }} />
     </div>} />
     <CardBody><FormGrid>
-      <Field label={uiText(value.widthUnit === 'cm' ? '有效门幅（cm）' : '有效门幅（英寸）')}><TextInput aria-label={uiText(value.widthUnit === 'cm' ? '有效门幅（cm）' : '有效门幅（英寸）')} type="number" min={0} step="0.1" value={value.widthInches} onChange={e => set({ widthInches: e.target.value })} /></Field>
-      <Field label={uiText('允收分数（分/100 平方码）')}><TextInput aria-label={uiText('允收分数')} type="number" min={0} step="1" value={value.limit} onChange={e => set({ limit: e.target.value })} /></Field>
+      <Field label={uiText(value.widthUnit === 'cm' ? '有效门幅（cm）' : '有效门幅（英寸）')}><TextInput aria-label={uiText(value.widthUnit === 'cm' ? '有效门幅（cm）' : '有效门幅（英寸）')} type="number" min={0} max={value.widthUnit === 'cm' ? 508 : 200} step="0.1" value={value.widthInches} onChange={e => set({ widthInches: e.target.value })} /></Field>
+      <Field label={uiText('允收分数（分/100 平方码）')}><TextInput aria-label={uiText('允收分数')} type="number" min={0} max={100} step="1" value={value.limit} onChange={e => set({ limit: e.target.value })} /></Field>
     </FormGrid>
     <div className="mist-col">{value.rolls.map((r, i) => <FormGrid key={i}>
       <Field label={uiText('卷号')}><TextInput aria-label={ui`卷号 ${i + 1}`} value={r.roll} onChange={e => setRoll(i, { roll: e.target.value })} /></Field>
       <Field label={uiText('缸号（选填）')}><TextInput aria-label={ui`缸号 ${i + 1}`} value={r.dyeLot} onChange={e => setRoll(i, { dyeLot: e.target.value })} /></Field>
-      <Field label={uiText(value.lengthUnit === 'm' ? '验布米数' : '验布码数')}><TextInput aria-label={ui`${value.lengthUnit === 'm' ? '验布米数' : '验布码数'} ${i + 1}`} type="number" min={0} step="0.1" value={r.yards} onChange={e => setRoll(i, { yards: e.target.value })} /></Field>
+      <Field label={uiText(value.lengthUnit === 'm' ? '验布米数' : '验布码数')}><TextInput aria-label={ui`${value.lengthUnit === 'm' ? '验布米数' : '验布码数'} ${i + 1}`} type="number" min={0} max={value.lengthUnit === 'm' ? 9144 : 10000} step="0.1" value={r.yards} onChange={e => setRoll(i, { yards: e.target.value })} /></Field>
       <Field label={uiText('扣分')} required={!!(r.roll.trim() || r.dyeLot.trim() || r.yards.trim())} error={(r.roll.trim() || r.dyeLot.trim() || r.yards.trim()) && !r.points.trim() ? uiText('请填写扣分') : undefined}><TextInput aria-label={ui`扣分 ${i + 1}`} type="number" min={0} step="1" value={r.points} onChange={e => setRoll(i, { points: e.target.value })} /></Field>
     </FormGrid>)}
       <div className="mist-row"><Button size="sm" disabled={value.rolls.length >= 500} onClick={() => set({ rolls: [...value.rolls, { roll: '', dyeLot: '', yards: '', points: '' }] })}>{uiText('添加一卷')}</Button></div></div>
     <FormGrid>
       <Field label={uiText('色差 / 色光')}><TextInput aria-label={uiText('色差 / 色光')} value={value.shade} onChange={e => set({ shade: e.target.value })} /></Field>
-      <Field label={uiText('经向缩率（%）')}><TextInput aria-label={uiText('经向缩率')} type="number" step="0.1" value={value.shrinkageWarp} onChange={e => set({ shrinkageWarp: e.target.value })} /></Field>
-      <Field label={uiText('纬向缩率（%）')}><TextInput aria-label={uiText('纬向缩率')} type="number" step="0.1" value={value.shrinkageWeft} onChange={e => set({ shrinkageWeft: e.target.value })} /></Field>
+      <Field label={uiText('经向缩率（%）')}><TextInput aria-label={uiText('经向缩率')} type="number" min={-30} max={30} step="0.1" value={value.shrinkageWarp} onChange={e => set({ shrinkageWarp: e.target.value })} /></Field>
+      <Field label={uiText('纬向缩率（%）')}><TextInput aria-label={uiText('纬向缩率')} type="number" min={-30} max={30} step="0.1" value={value.shrinkageWeft} onChange={e => set({ shrinkageWeft: e.target.value })} /></Field>
       <Field label={uiText('色牢度')}><TextInput aria-label={uiText('色牢度')} value={value.colourfastness} onChange={e => set({ colourfastness: e.target.value })} /></Field>
     </FormGrid>
     {outcome && <Facts cols={2} items={[

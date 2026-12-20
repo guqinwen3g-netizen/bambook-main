@@ -261,15 +261,15 @@ export function DevSampleFormsCard({ state, dev, version, disabled, run }: Props
       { key: 'form', header: '形态', render: sample => uiText(sample.form) },
       { key: 'code', header: '样品编号', render: sample => <Mono>{sample.code}</Mono> },
       { key: 'balance', header: '可用 / 入库', align: 'right', render: sample => `${sample.available} / ${sample.quantity} ${uiUnit(sample.unit)}`.trim() },
-      { key: 'location', header: '位置', render: sample => sample.location || '—' },
+      { key: 'location', header: '位置', render: sample => <span>{sample.location || '—'}</span> },
     ]} /> : <EmptyState compact title={uiText("本版尚无入库实物")} />}
     {!!dispatches.length && <div className="mist-section"><CardHeader title={uiText("寄样记录")} />
       <DataTable ariaLabel={uiText("寄样记录")} rows={dispatches.slice().reverse()} rowKey={row => row.id} density="compact" columns={[
         { key: 'sample', header: '实物', render: row => <>{uiText(row.form)} <Mono>{row.sampleCode}</Mono></> },
         { key: 'quantity', header: '数量', align: 'right', render: row => `${row.quantity} ${uiUnit(row.unit)}`.trim() },
         {key:'purpose',header:'用途',render:row=>row.purpose?uiText(SAMPLE_SEND_PURPOSES[row.purpose]):uiText('未注明')},
-        { key: 'recipient', header: '收件方', render: row => row.recipient },
-        { key: 'tracking', header: '运单号', render: row => row.trackingNo || '—' },
+        { key: 'recipient', header: '收件方', render: row => <span>{row.recipient}</span> },
+        { key: 'tracking', header: '运单号', render: row => <span>{row.trackingNo || '—'}</span> },
         { key: 'fee', header: '寄样费', render: row => row.fee ? `${row.fee.amount} ${row.fee.currency}` : <TextLink disabled={off} onClick={() => { const nextFee = { row, amount: '', currency: 'CNY' }; setFee(nextFee); openDialog('fee', sampleDialogSnapshot('fee', form, dispatch, nextFee, receipt)); }}>{uiText("补登费用")}</TextLink> },
         { key: 'receipt', header: '客户签收', render: row => row.receipt ? <span title={row.receipt.feedback || undefined}>{row.receipt.date}{row.receipt.feedback ? ` · ${row.receipt.feedback}` : ''}</span> : <TextLink disabled={off} onClick={() => { const nextReceipt = { row, date: '', feedback: '' }; setReceipt(nextReceipt); openDialog('receipt', sampleDialogSnapshot('receipt', form, dispatch, fee, nextReceipt)); }}>{uiText("登记签收")}</TextLink> },
       ]} /></div>}
@@ -300,8 +300,8 @@ export function DevSampleFormsCard({ state, dev, version, disabled, run }: Props
       {failure && dialog === 'dispatch' && <Banner tone="bad" title={uiText("尚未寄出")}>{uiText(failure)}</Banner>}
       <FormGrid>
         <Field label={uiText('寄送用途')} required><Select aria-label={uiText('寄送用途')} value={dispatch.purpose} options={Object.entries(SAMPLE_SEND_PURPOSES).map(([value,label])=>({value,label:uiText(label)}))} onChange={event=>setDispatch(previous=>({...previous,purpose:event.target.value as SampleSendPurpose}))}/></Field>
-        <Field label={uiText("寄出实物")} required full><Select value={dispatch.sampleId} placeholder={uiText("选择本版实物")} options={samples.map(sample => ({ value: sample.id, label: ui`${uiText(sample.form)} · ${sample.code} · 可用 ${sample.available} ${uiUnit(sample.unit)}`.trim() }))} onChange={event => { const value = event.target.value; setDispatch(previous => ({ ...previous, sampleId: value, sourceLocation: '__choose__' })); }} /></Field>
-        {positions.length > 1 && <Field label={uiText("本次出库位置")} required><Select value={dispatch.sourceLocation} options={[{ value: '__choose__', label: uiText('请选择位置') }, ...positions.map(item => ({ value: item.location, label: ui`${item.location || uiText('位置未记录')} · 可用 ${item.available} ${uiUnit(picked!.unit)}`.trim() }))]} onChange={event => { const value = event.target.value; setDispatch(previous => ({ ...previous, sourceLocation: value })); }} /></Field>}
+        <Field label={uiText("寄出实物")} required full><Select value={dispatch.sampleId} placeholder={uiText("选择本版实物")} options={samples.map(sample => ({ value: sample.id, label: ui`${uiText(sample.form)} · ${sample.code} · 可用 ${sample.available} ${uiUnit(sample.unit)}`.trim(), preserveLabel: true }))} onChange={event => { const value = event.target.value; setDispatch(previous => ({ ...previous, sampleId: value, sourceLocation: '__choose__' })); }} /></Field>
+        {positions.length > 1 && <Field label={uiText("本次出库位置")} required><Select value={dispatch.sourceLocation} options={[{ value: '__choose__', label: uiText('请选择位置') }, ...positions.map(item => ({ value: item.location, label: ui`${item.location || uiText('位置未记录')} · 可用 ${item.available} ${uiUnit(picked!.unit)}`.trim(), preserveLabel: true }))]} onChange={event => { const value = event.target.value; setDispatch(previous => ({ ...previous, sourceLocation: value })); }} /></Field>}
         <Field label={picked && uiUnit(picked.unit) ? ui`寄出数量（${uiUnit(picked.unit)}）` : uiText('寄出数量')} required error={dispatch.quantity && quantityError ? quantityError : undefined}><TextInput type="number" min="0" step={picked && sampleUnitAllowsDecimal(picked.unit) ? 'any' : '1'} value={dispatch.quantity} onChange={event => setDispatch(previous => ({ ...previous, quantity: event.target.value }))} /></Field>
         <Field label={uiText("收件方")} required><TextInput value={dispatch.recipient} onChange={event => setDispatch(previous => ({ ...previous, recipient: event.target.value }))} placeholder={uiText("客户 / 联系人")} /></Field>
         <Field label={uiText("运单号")}><TextInput value={dispatch.trackingNo} onChange={event => setDispatch(previous => ({ ...previous, trackingNo: event.target.value }))} /></Field>

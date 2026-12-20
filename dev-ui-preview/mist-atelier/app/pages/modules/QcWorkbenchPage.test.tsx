@@ -1532,3 +1532,92 @@ it('W145-C: QcDispositionPanel locks open-time expectedRevision (including 0), r
   expect(store.run.mock.calls[0].length).toBe(1);
   expect(store.run.mock.calls[0][0]).toEqual({ type: 'fulfillment.qc.dispose', payload: expect.objectContaining({ id: 'opt-1', kind: 'rework', note: '无版本旧夹具' }) });
 });
+
+it('W168: translates developmentIncoming source label and keeps manual business source labels verbatim in en-US', async () => {
+  store.state!.devs.push({ id: 'dev-w168', code: 'DEV-W168', name: '来样开发案' } as any);
+  store.state!.fulfillment.qcTasks.push(
+    task('qc-w168-incoming', {
+      code: 'QC-W168-IN',
+      kind: 'sample',
+      state: 'working',
+      assignee: 'QC甲',
+      assigneeId: 'qc-a',
+      source: { kind: 'developmentIncoming', devId: 'dev-w168', receiptId: 'rec-w168' } as any,
+    }),
+    task('qc-w168-manual', {
+      code: 'QC-W168-MN',
+      kind: 'sample',
+      state: 'working',
+      assignee: 'QC甲',
+      assigneeId: 'qc-a',
+      source: { kind: 'manual', description: '财务报表' } as any,
+    }),
+    task('qc-w168-collide', {
+      code: 'QC-W168-CL',
+      kind: 'sample',
+      state: 'working',
+      assignee: 'QC甲',
+      assigneeId: 'qc-a',
+      source: { kind: 'manual', description: '确认关闭' } as any,
+    }),
+    task('qc-w168-perm', {
+      code: 'QC-W168-PM',
+      kind: 'sample',
+      state: 'working',
+      assignee: 'QC甲',
+      assigneeId: 'qc-a',
+      source: { kind: 'manual', description: '权限' } as any,
+    }),
+  );
+  try {
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+
+    // 1) developmentIncoming -> translated in both PageHeader description (:899) and side card (:965)
+    render('qc-w168-incoming');
+    await click(getByRole(host, 'button', { name: 'Submit / add re-inspection report' }));
+    const incomingHeader = host.querySelector('.mist-page-head')?.textContent || '';
+    const incomingNote = [...host.querySelectorAll('.mist-note')].map(el => el.textContent || '').join('\n');
+    expect(incomingHeader).toContain('QC-W168-IN · Incoming dev sample · DEV-W168');
+    expect(incomingNote).toContain('Incoming dev sample · DEV-W168');
+
+    // 2) manual "财务报表" -> preserved verbatim in both places
+    act(() => root.unmount());
+    root = createRoot(host);
+    render('qc-w168-manual');
+    await click(getByRole(host, 'button', { name: 'Submit / add re-inspection report' }));
+    const manualHeader = host.querySelector('.mist-page-head')?.textContent || '';
+    const manualNote = [...host.querySelectorAll('.mist-note')].map(el => el.textContent || '').join('\n');
+    expect(manualHeader).toContain('QC-W168-MN · 财务报表');
+    expect(manualNote).toContain('财务报表');
+
+    // 3) manual exact catalogue key "确认关闭" -> preserved verbatim (never hijacked to "Confirm close")
+    act(() => root.unmount());
+    root = createRoot(host);
+    render('qc-w168-collide');
+    await click(getByRole(host, 'button', { name: 'Submit / add re-inspection report' }));
+    const collideHeader = host.querySelector('.mist-page-head')?.textContent || '';
+    const collideNote = [...host.querySelectorAll('.mist-note')].map(el => el.textContent || '').join('\n');
+    expect(collideHeader).toContain('QC-W168-CL · 确认关闭');
+    expect(collideHeader).not.toContain('Confirm close');
+    expect(collideNote).toContain('确认关闭');
+    expect(collideNote).not.toContain('Confirm close');
+
+    // 4) manual pattern-colliding key "权限" -> PageHeader description wrapped in <span> never hits "{0} · 权限" -> "{0} · Permissions"
+    act(() => root.unmount());
+    root = createRoot(host);
+    render('qc-w168-perm');
+    await click(getByRole(host, 'button', { name: 'Submit / add re-inspection report' }));
+    const permHeader = host.querySelector('.mist-page-head')?.textContent || '';
+    const permNote = [...host.querySelectorAll('.mist-note')].map(el => el.textContent || '').join('\n');
+    expect(permHeader).toContain('QC-W168-PM · 权限');
+    expect(permHeader).not.toContain('Permissions');
+    expect(permNote).toContain('权限');
+    expect(permNote).not.toContain('Permissions');
+  } finally {
+    act(() => setInterfaceLanguage('zh-CN'));
+    localStorage.removeItem('bambook.device.locale');
+  }
+});
