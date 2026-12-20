@@ -350,4 +350,38 @@ describe('W118 ReportSchedules', () => {
     await act(async () => getByRole(dialog, 'button', { name: '保存' }).click());
     expect(seam.run.mock.calls.at(-1)).toHaveLength(1);
   });
+
+  it('W163: caps monthly schedule day input at max=31 and widens action column to 260px', async () => {
+    const state = buildFixture();
+    (state as any).reportSchedules = [
+      { id: 'rs-m1', ownerId: 'u-1', kind: 'sales', every: 'month', day: 15, to: 'ops@example.com', note: '', active: true, createdAt: '2026-11-01T00:00:00Z' },
+    ];
+    await act(async () => {
+      root!.render(
+        <MistRoot>
+          <ToastProvider>
+            <Nav.Provider value={{ route: { view: 'reports' }, go: seam.go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+              <ReportSchedules state={state} canAdmin asOf="2026-11-18" />
+            </Nav.Provider>
+          </ToastProvider>
+        </MistRoot>,
+      );
+    });
+    const table = getByRole(host, 'table', { name: '报表订阅' });
+    expect(table.style.getPropertyValue('--mist-cols')).toContain('260px');
+
+    await act(async () => getByRole(host, 'button', { name: '修改' }).click());
+    const dialog = getByRole(document.body, 'dialog', { name: '修改报表订阅' });
+    const monthDayInput = dialog.querySelector<HTMLInputElement>('input[type="number"]')!;
+    expect(monthDayInput.min).toBe('1');
+    expect(monthDayInput.max).toBe('31');
+
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(monthDayInput, '32');
+      monthDayInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => getByRole(dialog, 'button', { name: '保存' }).click());
+    expect(seam.run).not.toHaveBeenCalled();
+    expect(dialog.textContent).toContain('每月几号无效');
+  });
 });

@@ -53,6 +53,11 @@ export function SettingsPage() {
   const workspace = useMistWorkspace(), session = useMistSession(), toast = useToast(), nav = useNav();
   const { state, loading, saving, pending } = workspace;
   const [error, setError] = React.useState('');
+  const [nameError, setNameError] = React.useState('');
+  const validateWorkspaceName = (raw: string) => {
+    const length = raw.trim().length;
+    return !length || length > 120 ? '公司显示名称须为1至120字' : '';
+  };
   React.useEffect(() => {
     const section = nav?.route?.section;
     if (section && ['appearance', 'account', 'security'].includes(section)) nav?.go('account', undefined, { section: section === 'account' ? 'profile' : section });
@@ -72,6 +77,7 @@ export function SettingsPage() {
     expectedRevisionRef.current = undefined;
     lastSeenRevisionRef.current = undefined;
     setError('');
+    setNameError('');
     setDraft(state?.settings ? { scope, values: { workspaceName: state.settings.workspaceName } } : null);
   }, [scope]);
   React.useEffect(() => {
@@ -104,10 +110,15 @@ export function SettingsPage() {
       lastSeenRevisionRef.current = currentRevision;
     }
     dirty.current[key] = true; setDraft({ scope, values: { ...values, [key]: value } });
+    if (key === 'workspaceName' && nameError) setNameError(validateWorkspaceName(value));
   };
   const save = async (patch: SettingsPatch, success?: string) => {
     if (!state || busy || working.current) return false;
-    if (patch.workspaceName !== undefined && (!patch.workspaceName.trim() || patch.workspaceName.trim().length > 120)) { setError('公司显示名称须为1至120字'); return false; }
+    if (patch.workspaceName !== undefined) {
+      const invalid = validateWorkspaceName(patch.workspaceName);
+      if (invalid) { setNameError(invalid); setError(invalid); return false; }
+      setNameError('');
+    }
     if (expectedRevisionRef.current === undefined && currentRevision !== undefined) {
       expectedRevisionRef.current = currentRevision;
       lastSeenRevisionRef.current = currentRevision;
@@ -264,6 +275,7 @@ export function SettingsPage() {
     expectedRevisionRef.current = currentRevisionRef.current;
     lastSeenRevisionRef.current = currentRevisionRef.current;
     setError('');
+    setNameError('');
     setDraft(settingsRef.current ? { scope: activeScope.current, values: { workspaceName: settingsRef.current.workspaceName } } : null);
   }, []);
   const registerProfileGuard = React.useMemo(
@@ -311,7 +323,7 @@ export function SettingsPage() {
       <PageHeader title={uiText("公司管理")} />
       {displayError && <FailureNotice title="设置未完成" detail={displayError} retry={() => { setError(''); if (!hasDirtyText() && !working.current) { expectedRevisionRef.current = currentRevisionRef.current; lastSeenRevisionRef.current = currentRevisionRef.current; } void workspace.refresh(); }} retryLabel="重新读取" />}
       {!sec ? <Banner variant="status" tone="neutral" title={uiText("当前账号没有公司管理权限")} /> : <PageNavigationGuardContext.Provider value={registerSectionGuard}><div className="mist-wizard">
-        <VerticalSteps mode="page" current={sec} onSelect={id => selectSection(id as CompanySection)} steps={steps} />
+        <VerticalSteps mode="page" ariaLabel="设置分区" current={sec} onSelect={id => selectSection(id as CompanySection)} steps={steps} />
         <div className="mist-col" style={{ minWidth: 0 }}>
           {sec === 'accounts' && <AdminAccounts />}
           {sec === 'jobs' && <AdminRoles />}
@@ -324,7 +336,7 @@ export function SettingsPage() {
             {!settings || !values ? <div className="mist-col" style={{ gap: 12, padding: '12px 0', maxWidth: 680 }} role="status" aria-busy="true" aria-label={uiText('正在读取设置')}><Skeleton height={18} width="36%" /><Skeleton height={12} /><Skeleton height={12} width="72%" /></div> : <>
             {member && sec === 'notify' && <Banner variant="status" tone="neutral" title={uiText("公司设置由管理人员维护")}>{uiText("这些设置作用于整个公司，当前账号只能查看。")}</Banner>}
             {sec === 'profile' && <FormSection title={uiText("公司基本设置")}>
-            <FormGrid><Field label={uiText("名称")}><TextInput aria-label={uiText("公司显示名称")} value={values.workspaceName} disabled={settingsLocked} onChange={event => edit('workspaceName', event.target.value)} onBlur={() => saveField('workspaceName')} /></Field><Field label={uiText("默认币种")} hint={uiText("用于新建资料；客户与来源单据的币种优先")}><Select aria-label={uiText("默认币种")} disabled={settingsLocked} value={settings.companyProfile?.defaultCurrency||'USD'} options={[...new Set(['USD','EUR','CNY','GBP','HKD',settings.companyProfile?.defaultCurrency||'USD'])]} onChange={event=>saveCurrency(event.target.value)} /></Field>
+            <FormGrid><Field label={uiText("名称")} required error={nameError || undefined}><TextInput aria-label={uiText("公司显示名称")} required maxLength={120} aria-invalid={nameError ? true : undefined} value={values.workspaceName} disabled={settingsLocked} onChange={event => edit('workspaceName', event.target.value)} onBlur={() => saveField('workspaceName')} /></Field><Field label={uiText("默认币种")} hint={uiText("用于新建资料；客户与来源单据的币种优先")}><Select aria-label={uiText("默认币种")} disabled={settingsLocked} value={settings.companyProfile?.defaultCurrency||'USD'} options={[...new Set(['USD','EUR','CNY','GBP','HKD',settings.companyProfile?.defaultCurrency||'USD'])]} onChange={event=>saveCurrency(event.target.value)} /></Field>
             </FormGrid>
             </FormSection>}
             {sec === 'activity' && <FormSection title={uiText("公司设置变更记录")}>

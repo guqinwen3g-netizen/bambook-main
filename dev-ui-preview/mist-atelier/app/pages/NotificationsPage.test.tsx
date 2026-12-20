@@ -369,4 +369,29 @@ describe('notification center', () => {
     await click(button('重新加载'));
     expect(refreshAgent).toHaveBeenCalledTimes(1);
   });
+
+  it('W163: translates notification detail meta via uiText, avoids calling uiText(undefined) for button title, and blocks open() when unauthorized', async () => {
+    await ensureEnglishCatalogue();
+    act(() => { setInterfaceLanguage('en-US'); });
+    try {
+      seam.session.canAccessView = (view: string) => view !== 'account-settings';
+      seam.value.state.notifications = [
+        { id: 'n-ok', recipientIds: ['owner'], category: 'general', title: 'QC 报告已回传', detail: '当前账号没有该对象的查看权限', at: '2026-10-15T10:00:00Z', readAt: null, target: { view: 'orders/detail', id: 'o-1' } },
+        { id: 'n-deny', recipientIds: ['owner'], category: 'general', title: '受限通知', detail: 'd2', at: '2026-10-15T09:00:00Z', readAt: null, target: { view: 'approvals', id: 'a-1' } },
+      ] as any;
+      render();
+      const metaEl = host.querySelector<HTMLElement>('.mist-obj-meta');
+      expect(metaEl?.textContent).toBe('The current account does not have permission to view this object');
+      const rows = [...host.querySelectorAll<HTMLElement>('[role="row"]')].filter(r => r.querySelector('[role="cell"]'));
+      const okBtn = rows[0].querySelector('button')!;
+      const denyBtn = rows[1].querySelector('button')!;
+      expect(okBtn.getAttribute('title')).toBeNull();
+      expect(denyBtn.getAttribute('title')).toBe('The current account does not have permission to view this object');
+      await click(rows[1]);
+      expect(seam.value.run).not.toHaveBeenCalled();
+    } finally {
+      act(() => { setInterfaceLanguage('zh-CN'); });
+      localStorage.removeItem('bambook.device.locale');
+    }
+  });
 });

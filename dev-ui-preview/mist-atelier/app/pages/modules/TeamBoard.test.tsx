@@ -625,3 +625,24 @@ it('W162 P2-4: surfaces TeamWeekly archive error inline instead of swallowing it
   await click(getByRole(host, 'button', { name: '知道了' }));
   expect(host.textContent).not.toContain('周报存档失败');
 });
+
+it('W163: separates former-member banner sentences with a space and keeps Drawer member name inside a span to bypass uiText lookup', async () => {
+  state.customers[0].ownerId = 'gone';
+  state.customers[0].owner = '工作';
+  render(false, { id: 'demo-sales', owner: false });
+  await click(rowOf('工作'));
+  const drawer = document.querySelector<HTMLElement>('[data-team-member="gone"]')!;
+  const bannerText = drawer.querySelector('.mist-banner')?.textContent ?? '';
+  expect(bannerText).toContain('名下客户、订单与待办没有人跟进。 请公司所有者在 设置 · 公司 办理成员交接。');
+  await ensureEnglishCatalogue();
+  act(() => setInterfaceLanguage('en-US'));
+  try {
+    render(false, { id: 'demo-sales', owner: false });
+    const titleEl = document.querySelector('.mist-drawer-h b');
+    expect(titleEl?.querySelector('span')?.textContent).toBe('工作');
+    expect(titleEl?.textContent).toBe('工作');
+  } finally {
+    act(() => setInterfaceLanguage('zh-CN'));
+    localStorage.removeItem('bambook.device.locale');
+  }
+});
