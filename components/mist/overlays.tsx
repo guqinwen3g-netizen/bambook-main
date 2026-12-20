@@ -148,13 +148,13 @@ export function Drawer({ open, onClose, title, sub, leading, tone, size, childre
 }
 
 /* ───────────── Command Palette ───────────── */
-export type CommandItem = { id: string; group: string; label: string; hint?: string; hintMono?: boolean; icon?: LucideIcon; image?: string; keywords?: string; run: () => void };
+export type CommandItem = { id: string; group: string; label: string; hint?: string; hintMono?: boolean; icon?: LucideIcon; image?: string; keywords?: string; preserveLabel?: boolean; preserveHint?: boolean; run: () => void };
 
 function scoreCommandItem(item: CommandItem, query: string, tokens: readonly string[]): number | null {
   const rawLabel = (item.label || '').toLowerCase();
-  const locLabel = (uiText(item.label) || '').toLowerCase();
+  const locLabel = item.preserveLabel ? rawLabel : (uiText(item.label) || '').toLowerCase();
   const rawHint = (item.hint ?? '').toLowerCase();
-  const locHint = (uiText(item.hint ?? '') || '').toLowerCase();
+  const locHint = item.preserveHint ? rawHint : (uiText(item.hint ?? '') || '').toLowerCase();
   const keywords = (item.keywords ?? '').toLowerCase();
   const group = `${item.group || ''} ${uiText(item.group || '')}`.toLowerCase();
   const labels = rawLabel === locLabel ? [rawLabel] : [rawLabel, locLabel];
@@ -234,7 +234,7 @@ export function CommandPalette({ open, onClose, items, query, onQueryChange, pla
   if (!open) return null;
   const listboxId = `${id}-listbox`;
   const activeOptionId = safeActive >= 0 ? `${id}-opt-${safeActive}` : undefined;
-  const aiGuideOptions = serializeAiGuideOptions(flat.map(it => uiText(it.label)));
+  const aiGuideOptions = serializeAiGuideOptions(flat.map(it => it.preserveLabel ? it.label : uiText(it.label)));
   const exec = (it?: CommandItem) => { if (!it) return; onClose(); it.run(); };
   return <Portal><div className="mist-scrim" onClick={onClose} />
     <div ref={ref} id={id} tabIndex={-1} className="mist-palette" role="dialog" aria-modal="true" aria-label={uiText("搜索")}>
@@ -255,7 +255,7 @@ export function CommandPalette({ open, onClose, items, query, onQueryChange, pla
         {flat.length ? groups.map((g, gi) => <div key={g} className="mist-palette-grp" role="group" aria-labelledby={`${id}-grp-${gi}`}><small id={`${id}-grp-${gi}`}>{uiText(g)}</small>
           {filtered.filter(x => x.group === g).slice(0, 6).map(it => { const idx = flat.indexOf(it); const isActive = idx === safeActive; return (
             <button key={it.id} id={`${id}-opt-${idx}`} ref={isActive ? activeItemRef : undefined} type="button" role="option" aria-selected={isActive} className="mist-palette-it" data-active={isActive || undefined} onMouseEnter={() => setActive(idx)} onClick={() => exec(it)}>
-              <span className="mist-tile">{it.image ? <img src={it.image} alt="" /> : it.icon && <Icon icon={it.icon} size="sm" />}</span>{uiText(it.label)}{it.hint && <small className={it.hintMono ? 'mist-mono' : undefined}>{uiText(it.hint)}</small>}
+              <span className="mist-tile">{it.image ? <img src={it.image} alt="" /> : it.icon && <Icon icon={it.icon} size="sm" />}</span>{it.preserveLabel ? it.label : uiText(it.label)}{it.hint && <small className={it.hintMono ? 'mist-mono' : undefined}>{it.preserveHint ? it.hint : uiText(it.hint)}</small>}
             </button>); })}
         </div>) : !noDirectMatch && <EmptyState icon={Search} title={uiText("未找到匹配结果")} compact />}
       </div>

@@ -4,6 +4,7 @@ import {createRoot,type Root} from 'react-dom/client';
 import {beforeEach,afterEach,it,expect,vi} from 'vitest';
 import {getByRole,getAllByRole,getByText,queryByRole} from '@testing-library/dom';
 import {MistRoot} from '../../../../components/mist';
+import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../services/interfaceLanguage';
 const seam=vi.hoisted(()=>({api:vi.fn(),go:vi.fn(),identity:'A',userId:'A'}));
 vi.mock('../runtime/auth',()=>({useMistSession:()=>({sessionKey:seam.identity,user:{id:seam.userId}})}));
 vi.mock('../runtime/workspace',()=>({mistApiRequest:(...args:any[])=>seam.api(...args),useMistWorkspace:()=>({workspace:{id:'workspace'},state:{members:[]}})}));
@@ -15,7 +16,7 @@ const detail=(accessKey='access-1',changes:any[]=[{path:['k:calendar','i:event',
 const paint=()=>root.render(<MistRoot><AgentAuditHistory/></MistRoot>);
 const flush=async()=>{await act(async()=>{await Promise.resolve();await Promise.resolve();});};
 beforeEach(()=>{(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;seam.identity='A';seam.userId='A';vi.clearAllMocks();localStorage.clear();host=document.createElement('div');document.body.append(host);root=createRoot(host);});
-afterEach(()=>{act(()=>root.unmount());host.remove();localStorage.clear();});
+afterEach(()=>{act(()=>root.unmount());host.remove();act(()=>{setInterfaceLanguage('zh-CN');});localStorage.clear();});
 it('reads the real API list/details without writing, and lets employees inspect before/after values',async()=>{
   seam.api.mockImplementation((url:string)=>Promise.resolve(url.includes('/one?')?detail():{items:[entry()],nextCursor:null,canReadCompany:false}));
   act(paint);await flush();expect(getByRole(host,'table',{name:'Agent 操作记录'})).toBeTruthy();
@@ -132,4 +133,96 @@ it('keeps paged changes intact when fetching original input after loading more c
   await act(async () => getByText(host, '保存日程').click()); await flush();
   const retryBtn = getByRole(document.body, 'button', { name: '重新读取', exact: true });
   expect(retryBtn.closest('.mist-banner-act')).toBeTruthy();
+});
+
+it('W127: renders state.contacts (role, tone) and market.relations.contacts (role, primary) labels in zh-CN and en-US without fallback or CJK leaks', async () => {
+  const customerContactChange = {
+    path: ['k:contacts', 'i:c-1'],
+    label: '联系人',
+    operation: 'add',
+    after: { id: 'c-1', name: 'Li Manager', role: 'Director', tone: 'accent' },
+  };
+  const relationContactChange = {
+    path: ['k:market', 'k:relations', 'i:rel-1', 'k:contacts', 'i:mc-1'],
+    label: '联系人',
+    operation: 'replace',
+    before: { id: 'mc-1', name: 'Wang Buyer', role: 'Buyer', primary: false },
+    after: { id: 'mc-1', name: 'Wang Buyer', role: 'VP Procurement', primary: true },
+  };
+  seam.api.mockImplementation((url: string) => {
+    if (url.includes('/ct-req?')) {
+      return Promise.resolve({
+        ...detail('ct-access', [customerContactChange]),
+        requestId: 'ct-req',
+        commandType: 'contact.save',
+        requestedCommandType: 'contact.save',
+        label: '保存联系人',
+        command: { type: 'contact.save', payload: url.includes('includeCommand=true') ? { name: 'Li Manager', role: 'Director', tone: 'accent' } : undefined },
+      });
+    }
+    if (url.includes('/rel-req?')) {
+      return Promise.resolve({
+        ...detail('rel-access', [relationContactChange]),
+        requestId: 'rel-req',
+        commandType: 'market.contact.save',
+        requestedCommandType: 'market.contact.save',
+        label: '保存联系人',
+        command: { type: 'market.contact.save', payload: url.includes('includeCommand=true') ? { name: 'Wang Buyer', role: 'VP Procurement', primary: true } : undefined },
+      });
+    }
+    return Promise.resolve({
+      items: [
+        { ...entry('ct-req'), commandType: 'contact.save', requestedCommandType: 'contact.save', label: '保存联系人' },
+        { ...entry('rel-req'), commandType: 'market.contact.save', requestedCommandType: 'market.contact.save', label: '保存联系人' },
+      ],
+      nextCursor: null,
+      canReadCompany: false,
+    });
+  });
+
+  // zh-CN: inspect state.contacts (role + tone)
+  act(paint); await flush();
+  await act(async () => getAllByRole(host, 'row')[1].click()); await flush();
+  const ctRegion = getByRole(document.body, 'region', { name: '实际变更' });
+  expect(ctRegion.textContent).toContain('角色');
+  expect(ctRegion.textContent).toContain('状态色');
+  expect(ctRegion.textContent).not.toContain('补充信息');
+  await act(async () => getByRole(document.body, 'button', { name: '原始填写', exact: true }).click()); await flush();
+  expect(getByRole(document.body, 'dialog', { name: '保存联系人' }).textContent).not.toContain('补充信息');
+  await act(async () => getAllByRole(document.body, 'button', { name: '关闭', exact: true })[0].click());
+
+  // zh-CN: inspect market.relations[].contacts (role + primary)
+  await act(async () => getAllByRole(host, 'row')[2].click()); await flush();
+  const relRegion = getByRole(document.body, 'region', { name: '实际变更' });
+  expect(relRegion.textContent).toContain('角色');
+  expect(relRegion.textContent).toContain('主联系人');
+  expect(relRegion.textContent).not.toContain('补充信息');
+  await act(async () => getAllByRole(document.body, 'button', { name: '关闭', exact: true })[0].click());
+
+  // en-US: verify Role / Status color / Primary Contact with zero CJK leaks
+  await act(async () => {
+    setInterfaceLanguage('en-US');
+    await ensureEnglishCatalogue();
+  });
+  act(() => root.unmount());
+  host.remove();
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  act(paint); await flush();
+
+  await act(async () => getAllByRole(host, 'row')[1].click()); await flush();
+  const enCtRegion = getByRole(document.body, 'region', { name: 'Committed changes' });
+  expect(enCtRegion.textContent).toContain('Role');
+  expect(enCtRegion.textContent).toContain('Status color');
+  expect(enCtRegion.textContent).not.toContain('Additional information');
+  expect(enCtRegion.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+  await act(async () => getAllByRole(document.body, 'button', { name: 'Close', exact: true })[0].click());
+
+  await act(async () => getAllByRole(host, 'row')[2].click()); await flush();
+  const enRelRegion = getByRole(document.body, 'region', { name: 'Committed changes' });
+  expect(enRelRegion.textContent).toContain('Role');
+  expect(enRelRegion.textContent).toContain('Primary Contact');
+  expect(enRelRegion.textContent).not.toContain('Additional information');
+  expect(enRelRegion.textContent).not.toMatch(/[\u4e00-\u9fff]/);
 });

@@ -172,7 +172,7 @@
 | `Dialog` | 居中弹窗：只用于需要打断的确认（删除、提交不可撤回操作）。普通编辑用 Drawer 或页内表单。 | `({ open, onClose, title, description, icon, tone = 'accent', children, footer, width }: DialogProps)` |
 | `DrawerProps` | — | `type DrawerProps = { open: boolean; onClose: () => void; title: React.ReactNode; sub?: React.ReactNode; leading?: React.ReactNode; tone?: 'ai'; size?: 'md' \| 'lg'; children: React.ReactNode; footer?: React.ReactNode; bodyless?: boolean };` |
 | `Drawer` | 右侧抽屉：快速查看/编辑记录、AI 助手。不离开当前列表。 | `({ open, onClose, title, sub, leading, tone, size, children, footer, bodyless }: DrawerProps)` |
-| `CommandItem` | — | `type CommandItem = { id: string; group: string; label: string; hint?: string; hintMono?: boolean; icon?: LucideIcon; image?: string; keywords?: string; run: () => void };` |
+| `CommandItem` | — | `type CommandItem = { id: string; group: string; label: string; hint?: string; hintMono?: boolean; icon?: LucideIcon; image?: string; keywords?: string; preserveLabel?: boolean; preserveHint?: boolean; run: () => void };` |
 | `CommandPalette` | ⌘K 命令面板：搜索跳转 + 操作。↑↓ 选择，↵ 执行，Esc 关闭。 | `({ open, onClose, items, query, onQueryChange, placeholder = '搜索开发案、订单、客户，或输入命令…' }: { open: boolean; onClose: () => void; items: CommandItem[]; query?: string; onQueryChange?: (query: string) => void; placeholder?: string })` |
 | `Dropdown` | 筛选下拉：portal 菜单；方向键/Home/End 导航，Esc 回到触发器，Tab 接续下一控件。 | `({ label, value, options, onChange }: { label: React.ReactNode; value: V; options: Array<{ value: V; label: string }>; onChange: (v: V) => void })` |
 | `ActionMenuItem` | 行内“更多”菜单：图标按钮触发，portal 菜单；方向键导航，Esc 关闭并回到触发器。 | `type ActionMenuItem = { label: string; icon?: LucideIcon; tone?: 'bad'; onSelect: () => void };` |

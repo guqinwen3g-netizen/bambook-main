@@ -425,4 +425,56 @@ describe('EmployeeFile double-submit lock, useUnsavedGuard & EN i18n (W29 P1-6b/
     expect(drawer.textContent).toContain('小组');
     expect(drawer.textContent).not.toContain('Team');
   });
+
+  it('W127: renders employment events as a compact drawer list (no 4-col table stack) with clear rows in zh-CN and en-US', async () => {
+    mocks.profile.mockResolvedValue({
+      userId: 'u-emp', employeeNo: 'E-127', displayName: 'Alice Lin', positionId: 'role-2', position: 'Lead',
+      hireDate: '2025-01-01', regularDate: '2025-04-01', contractType: 'FixedTerm', contractEnd: null,
+      employmentStatus: 'Regular', phone: null, emergencyContact: null, workLocation: null, notes: null,
+    } satisfies EmployeeProfile);
+    mocks.employmentEvents.mockResolvedValue({
+      events: [
+        {
+          id: 'ev-transfer', userId: 'u-emp', type: 'Transfer', effectiveDate: '2026-06-01',
+          fromStatus: 'Regular', toStatus: 'Regular', fromDeptId: 'dept-1', toDeptId: null,
+          fromPositionId: 'role-1', toPositionId: 'role-2', reason: 'Annual org adjustment', operatorId: 'hr-1', createdAt: '',
+        },
+        {
+          id: 'ev-onboard', userId: 'u-emp', type: 'Onboard', effectiveDate: '2025-01-01',
+          fromStatus: null, toStatus: 'Probation', fromDeptId: null, toDeptId: null,
+          fromPositionId: null, toPositionId: null, reason: null, operatorId: 'hr-1', createdAt: '',
+        },
+      ] satisfies EmploymentEvent[],
+    });
+
+    await mount();
+    expect(queryByRole(host, 'table', { name: '在职变动记录' })).toBeNull();
+    const list = getByRole(host, 'list', { name: '在职变动记录' });
+    const items = list.querySelectorAll('[role="listitem"]');
+    expect(items).toHaveLength(2);
+    expect(items[0].querySelector('.mist-mono')?.textContent).toBe('2026-06-01');
+    expect(items[0].textContent).toContain('调岗');
+    expect(items[0].textContent).toContain('Sales → （已删除岗位）');
+    expect(items[0].textContent).toContain('部门 Fabric Dept → 公司顶层');
+    expect(items[0].textContent).not.toContain('：');
+    expect(items[0].textContent).toContain('Annual org adjustment');
+    expect(items[0].textContent).toContain('办理人 HR Admin');
+    expect(items[1].querySelector('.mist-mono')?.textContent).toBe('2025-01-01');
+    expect(items[1].textContent).toContain('入职');
+
+    await act(async () => root!.unmount());
+    host.remove();
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    await mount();
+    const enList = getByRole(host, 'list', { name: 'Job Change Records' });
+    expect(enList.querySelectorAll('[role="listitem"]')).toHaveLength(2);
+    expect(enList.textContent).toContain('Handler HR Admin');
+    expect(enList.textContent).toContain('Department Fabric Dept → Company level');
+    expect(enList.textContent).not.toContain('Department:');
+    expect(enList.textContent).not.toContain('：');
+    expect(enList.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+  });
 });
