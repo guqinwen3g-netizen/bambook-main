@@ -129,8 +129,10 @@
       ],
       "commands": [],
       "impl": "walked",
-      "lessons": [],
-      "note": "2026-11-05 本机走查：订单号、客户名、采购号全局搜索跳转"
+      "lessons": [
+        "tutorial-tools-mes-mail-search"
+      ],
+      "note": "2026-11-05 本机走查：订单号、客户名、采购号全局搜索跳转 2026-12-20 录制 MEGA L105b tutorial-tools-mes-mail-search（38 步 + result）：命令面板搜 SO-G-2026-018 直达详情、结果页搜 Northwind 按客户页签筛选、搜 CG-G-2612-003 直达采购详情。"
     },
     {
       "id": "attachments",
@@ -150,8 +152,10 @@
         "order.files.add"
       ],
       "impl": "walked",
-      "lessons": [],
-      "note": "2026-11-05 本机独立数据副本界面走查：订单详情「订单资料」上传 PDF，写入订单 fileIds 并列出；点击名称打开预览（测试文件为占位 PDF，预览提示无法解析）；下载走浏览器下载。教学课未录。"
+      "lessons": [
+        "tutorial-tools-mes-mail-search"
+      ],
+      "note": "2026-11-05 本机独立数据副本界面走查：订单详情「订单资料」上传 PDF，写入订单 fileIds 并列出；点击名称打开预览（测试文件为占位 PDF，预览提示无法解析）；下载走浏览器下载。教学课未录。 2026-12-20 录制 MEGA L105b tutorial-tools-mes-mail-search：订单 SO-G-2026-018「订单资料」真实上传有效 PDF（879B），写入 order.fileIds、在线预览 canvas 渲染正常、下载字节与 SHA-256（8ede6dc7…）完全一致。"
     },
     {
       "id": "calendar",
@@ -241,8 +245,10 @@
         "email.server.sync"
       ],
       "impl": "walked",
-      "lessons": [],
-      "note": "2026-11-06 现网（腾讯云 SaaS，模拟公司诚川纺织）真实 IMAP/SMTP 往返：程野经 Bambook 发信（状态 sent）→ Dovecot 投递到模拟客户邮箱 → 模拟客户经真实 SMTP 回信 → Bambook IMAP 同步后回信进入收件箱。范围仅 sylway.cloud 自建邮件服务（只听本机回环，收件域限 sylway.cloud，不对外投递，按用户 2026-11-02 定案）。对公网真实客户收发需 MX/SPF/DKIM/DMARC、25 端口与 PTR，属对外发送，须用户另行授权。"
+      "lessons": [
+        "tutorial-tools-mes-mail-search"
+      ],
+      "note": "2026-11-06 现网（腾讯云 SaaS，模拟公司诚川纺织）真实 IMAP/SMTP 往返：程野经 Bambook 发信（状态 sent）→ Dovecot 投递到模拟客户邮箱 → 模拟客户经真实 SMTP 回信 → Bambook IMAP 同步后回信进入收件箱。范围仅 sylway.cloud 自建邮件服务（只听本机回环，收件域限 sylway.cloud，不对外投递，按用户 2026-11-02 定案）。对公网真实客户收发需 MX/SPF/DKIM/DMARC、25 端口与 PTR，属对外发送，须用户另行授权。 2026-12-20 录制 MEGA L105b tutorial-tools-mes-mail-search：通过进程内本地回环 MailTransport（绝未对外发信）完整走通接入邮箱与凭据验证加密落盘、二次确认发送（email.server.send.begin/finish，状态 sent）及客户回信同步入箱（email.server.sync）。"
     },
     {
       "id": "org-members",
@@ -3962,8 +3968,10 @@
       ],
       "commands": [],
       "impl": "walked",
-      "lessons": [],
-      "note": "2026-11-05 本机走查：米 / 码 / 英寸换算核对正确"
+      "lessons": [
+        "tutorial-tools-mes-mail-search"
+      ],
+      "note": "2026-11-05 本机走查：米 / 码 / 英寸换算核对正确 2026-12-20 录制 MEGA L105b tutorial-tools-mes-mail-search：业务工具核验 100 m = 109.3613 yd、36 in = 91.4400 cm。"
     },
     {
       "id": "tools-calculators",
@@ -3980,8 +3988,10 @@
       ],
       "commands": [],
       "impl": "walked",
-      "lessons": [],
-      "note": "2026-11-05 本机走查：装箱体积、体积重与克重换算核对正确，非整数箱数被拦截"
+      "lessons": [
+        "tutorial-tools-mes-mail-search"
+      ],
+      "note": "2026-11-05 本机走查：装箱体积、体积重与克重换算核对正确，非整数箱数被拦截 2026-12-20 录制 MEGA L105b tutorial-tools-mes-mail-search：核验装箱体积（60×40×50×10 箱/18.5 kg → 0.1200 m³/1.200 m³/185.00 kg/空运体积重 200.00 kg）、非整数箱数 2.5 拦截、面料克重（180 g/m² ≈ 5.31 oz/yd²）、纱线细度（40 Ne → 67.7 Nm/133 D/14.8 tex）与月末汇率（1000 USD → 7,118.00 CNY）。"
     },
     {
       "id": "admin-accounts",
@@ -4228,8 +4238,10 @@
       ],
       "commands": [],
       "impl": "walked",
-      "lessons": [],
-      "note": "2026-11-05 本机独立数据副本界面走查：历史加工记录列出 4 份成衣加工合同（已交付 / 合同数量、交期、状态与采购回交一致），“已交付”页签只剩 PO-2026-00008。加工方、交期年份筛选只在有两个以上取值时出现，本数据只有一家加工方、一个年份，未走。2026-11-09 补界面测试：两家加工方、两个年份时出现筛选并按加工方、交期年份过滤；只有一个取值时隐藏（LocalMesPage.test.tsx）。"
+      "lessons": [
+        "tutorial-tools-mes-mail-search"
+      ],
+      "note": "2026-11-05 本机独立数据副本界面走查：历史加工记录列出 4 份成衣加工合同（已交付 / 合同数量、交期、状态与采购回交一致），“已交付”页签只剩 PO-2026-00008。加工方、交期年份筛选只在有两个以上取值时出现，本数据只有一家加工方、一个年份，未走。2026-11-09 补界面测试：两家加工方、两个年份时出现筛选并按加工方、交期年份过滤；只有一个取值时隐藏（LocalMesPage.test.tsx）。 2026-12-20 录制 MEGA L105b tutorial-tools-mes-mail-search：真实走通第二份加工合同 CG-G-2612-002（远山服装 · 2027-01-29 · 800 件）审批、质检与交付后，验证「加工方」「交期年份」下拉筛选同时可见并各自精准过滤，切换「已交付」查看 800 / 800 实际交付详情。"
     },
     {
       "id": "mes-export",
@@ -4247,8 +4259,10 @@
       ],
       "commands": [],
       "impl": "walked",
-      "lessons": [],
-      "note": "2026-11-05 本机独立数据副本界面走查：按当前页签导出，先弹确认（文件名、记录条数），确认后下载「加工履行记录.csv」。"
+      "lessons": [
+        "tutorial-tools-mes-mail-search"
+      ],
+      "note": "2026-11-05 本机独立数据副本界面走查：按当前页签导出，先弹确认（文件名、记录条数），确认后下载「加工履行记录.csv」。 2026-12-20 录制 MEGA L105b tutorial-tools-mes-mail-search：在全部合同视图触发确认框（加工履行记录.csv · 2 条记录），确认下载 406B CSV（SHA-256 97d00ed4…）且含 CG-G-2612-002 与 CG-G-2612-003。"
     },
     {
       "id": "platform-company-open",
