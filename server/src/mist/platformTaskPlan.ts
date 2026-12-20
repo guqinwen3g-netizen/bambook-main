@@ -445,45 +445,53 @@ export function platformTaskHistory(steps:PlatformTaskStep[]){
 
   // Repair any dangling duplicateOf caused when S_old fell outside the budget window:
   // promote the earliest kept copy of that readKey back to its full payload and retarget later duplicates.
+  // Repeat until a pass completes with zero evictions so promoting a later step cannot leave an earlier
+  // duplicate pointing at an evicted entry (guaranteed to terminate because each eviction shrinks kept.length).
   const keptIds = new Set(kept.map(e => e.item.operationId));
   const promotedByKey = new Map<string, string>();
-  for (let i = 0; i < kept.length; i++) {
-    const entry = kept[i];
-    if (!entry.duplicateOf || !entry.readKey || keptIds.has(entry.duplicateOf)) continue;
-    const promotedId = promotedByKey.get(entry.readKey);
-    if (promotedId && keptIds.has(promotedId)) {
-      const nextItem: HistoryEntry = {
-        ...entry.item,
-        result: { duplicateOf: promotedId, readHint: '此读取的参数和完整结果与所引用步骤相同，请查看该步骤回执。' },
-      };
-      const nextSize = JSON.stringify(nextItem).length;
-      remaining = Math.max(0, remaining + entry.size - nextSize);
-      kept[i] = { ...entry, item: nextItem, size: nextSize, duplicateOf: promotedId };
-      continue;
-    }
-    const extra = entry.fullSize - entry.size;
-    // Drop oldest unrelated entries if needed to fit the promoted full payload (never drop the sole latest entry).
-    while (extra > remaining && kept.length > 1 && i > 0) {
-      const dropped = kept.shift()!;
-      keptIds.delete(dropped.item.operationId);
-      if (dropped.readKey && promotedByKey.get(dropped.readKey) === dropped.item.operationId) {
-        promotedByKey.delete(dropped.readKey);
+  let evicted = false;
+  do {
+    evicted = false;
+    for (let i = 0; i < kept.length; i++) {
+      const entry = kept[i];
+      if (!entry.duplicateOf || !entry.readKey || keptIds.has(entry.duplicateOf)) continue;
+      const promotedId = promotedByKey.get(entry.readKey);
+      if (promotedId && keptIds.has(promotedId)) {
+        const nextItem: HistoryEntry = {
+          ...entry.item,
+          result: { duplicateOf: promotedId, readHint: '此读取的参数和完整结果与所引用步骤相同，请查看该步骤回执。' },
+        };
+        const nextSize = JSON.stringify(nextItem).length;
+        remaining = Math.max(0, remaining + entry.size - nextSize);
+        kept[i] = { ...entry, item: nextItem, size: nextSize, duplicateOf: promotedId };
+        continue;
       }
-      remaining += dropped.size;
-      i--;
+      const extra = entry.fullSize - entry.size;
+      // Drop oldest unrelated entries if needed to fit the promoted full payload (never drop the sole latest entry).
+      while (extra > remaining && kept.length > 1 && i > 0) {
+        const dropped = kept.shift()!;
+        keptIds.delete(dropped.item.operationId);
+        if (dropped.readKey && promotedByKey.get(dropped.readKey) === dropped.item.operationId) {
+          promotedByKey.delete(dropped.readKey);
+        }
+        remaining += dropped.size;
+        i--;
+        evicted = true;
+      }
+      if (extra <= remaining || kept.length === 1) {
+        remaining = Math.max(0, remaining - extra);
+        kept[i] = { ...entry, item: entry.fullItem, size: entry.fullSize, duplicateOf: undefined };
+        promotedByKey.set(entry.readKey, entry.item.operationId);
+      } else {
+        // Unpromotable stale stub at i === 0 when kept.length > 1: drop it so no dangling duplicateOf remains.
+        const [dropped] = kept.splice(i, 1);
+        keptIds.delete(dropped.item.operationId);
+        remaining += dropped.size;
+        i--;
+        evicted = true;
+      }
     }
-    if (extra <= remaining || kept.length === 1) {
-      remaining = Math.max(0, remaining - extra);
-      kept[i] = { ...entry, item: entry.fullItem, size: entry.fullSize, duplicateOf: undefined };
-      promotedByKey.set(entry.readKey, entry.item.operationId);
-    } else {
-      // Unpromotable stale stub at i === 0 when kept.length > 1: drop it so no dangling duplicateOf remains.
-      const [dropped] = kept.splice(i, 1);
-      keptIds.delete(dropped.item.operationId);
-      remaining += dropped.size;
-      i--;
-    }
-  }
+  } while (evicted);
 
   const recent = kept.map(e => e.item);
   return {

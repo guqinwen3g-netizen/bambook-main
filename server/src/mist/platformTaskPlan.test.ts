@@ -432,4 +432,25 @@ it('W151-P1-4: forward dedup keeps prefix KV-cache bytes stable and repairs dang
     const dup = (entry.result as { duplicateOf?: string } | undefined)?.duplicateOf;
     if (dup) expect(droppedStubIds.has(dup)).toBe(true);
   }
+
+  // Case C (R2 reverse cascading eviction): [S1(50KB), X1(50KB), X2(dup X1), S2(dup S1), Pad(69KB)]
+  // Promoting S2 evicts X1 after X2 already pointed to X1 -> convergence loop must repair X2 as well.
+  const bodyS = { revision: 40, blob: 's'.repeat(50_000) };
+  const bodyX = { revision: 40, blob: 'x'.repeat(50_000) };
+  const planS = { name: 'bambook_get', arguments: { type: 'order', id: 'so-s' } };
+  const planX = { name: 'bambook_get', arguments: { type: 'order', id: 'so-x' } };
+  const s1c = { ...newPlatformTaskStep(planS, 1), result: bodyS };
+  const x1c = { ...newPlatformTaskStep(planX, 2), result: bodyX };
+  const x2c = { ...newPlatformTaskStep(planX, 3), result: structuredClone(bodyX) };
+  const s2c = { ...newPlatformTaskStep(planS, 4), result: structuredClone(bodyS) };
+  const padC = { ...newPlatformTaskStep({ name: 'bambook_query', arguments: { type: 'order', q: 'padC' } }, 5), result: { revision: 40, blob: 'k'.repeat(69_000) } };
+  const cascaded = platformTaskHistory([s1c, x1c, x2c, s2c, padC]);
+  const cascadedIds = new Set(cascaded.recent.map(r => r.operationId));
+  expect(cascadedIds.has(s1c.id)).toBe(false);
+  expect(cascadedIds.has(x1c.id)).toBe(false);
+  expect(cascadedIds.has(padC.id)).toBe(true);
+  for (const entry of cascaded.recent) {
+    const dup = (entry.result as { duplicateOf?: string } | undefined)?.duplicateOf;
+    if (dup) expect(cascadedIds.has(dup)).toBe(true);
+  }
 });
