@@ -342,7 +342,7 @@ export function ProductPage() {
           { label: '成分', value: r.composition || uiText('未填写') },
           { label: '规格', value: r.specification || uiText('未填写') },
           { label: '颜色 / 单位', value: [r.color, r.unit ? uiText(r.unit) : ''].filter(Boolean).join(' / ') || '—' },
-          { label: '参考成本', value: Number(r.cost) > 0 ? r.currency + ' ' + r.cost : uiText('待核实') },
+          { label: '参考成本', value: r.costMasked ? uiText('已隐藏') : Number(r.cost) > 0 ? r.currency + ' ' + r.cost : uiText('待核实') },
           { label: '供应商', value: w.market.suppliers.find(s => s.id === r.supplierId)?.name || uiText('未指定') },
           { label: '供应商编码', value: r.supplierCode || uiText('未填写') },
           { label: '备注', value: r.note || '—' },

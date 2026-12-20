@@ -110,4 +110,20 @@ describe('material use on an exact garment factory version',()=>{
     f.state.versions.find(v=>v.id===first)!.returnedAt=f.ctx.now;
     expect(()=>f.run({type:'development.material.add',payload:use})).toThrow('本版用料已冻结');
   });
+  it('hides supplier quoteTerms and priceHistory terms when hideSupplierTerms is forced even if suppliers are visible',async()=>{
+    const f=fixture();
+    const terms={date:'2026-11-01',unit:'打',moqUnit:'打',conditions:'单款满50打',fileIds:[]};
+    const offer={productId:f.productId,supplierId:f.supplierId,supplierCode:'S-18',price:'3.60',currency:'CNY',moq:'50'};
+    f.run({type:'market.product.source.save',payload:{...offer,quoteTerms:terms}});
+    f.run({type:'market.product.source.save',payload:{...offer,quoteTerms:{...terms,unit:'包',conditions:'每包12个'}}});
+    const raw=structuredClone(f.state);
+    const {projectTrimCatalog}=await import('./mistTrimCatalog');
+    const projected=structuredClone(f.state);
+    expect(projected.market.suppliers.some(s=>s.id===f.supplierId)).toBe(true);
+    projectTrimCatalog(projected,{hideSupplierTerms:true});
+    const p=projected.market.products.find(x=>x.id===f.productId)!;
+    expect(p.sources?.[0].quoteTerms).toBeUndefined();
+    expect(p.priceHistory?.every(h=>!h.previousTerms&&!h.newTerms)).toBe(true);
+    expect(f.state).toEqual(raw);
+  });
 });

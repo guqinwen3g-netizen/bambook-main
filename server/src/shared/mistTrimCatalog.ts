@@ -45,19 +45,20 @@ export function trimQuoteTerms(root:MistState,input:TrimQuoteTerms,hasMinimum:bo
 export const sourcePriceLabel=(source:ProductSource)=>source.price+' '+source.currency+(source.quoteTerms?' / '+source.quoteTerms.unit:'');
 
 /** Keep referenced company-directory and supplier documents within the viewer's projection. */
-export function projectTrimCatalog(state:MistState):void{
+export function projectTrimCatalog(state:MistState,options?:{hideSupplierTerms?:boolean}):void{
   if(!state.market?.products?.some(p=>p.trimProfile||p.sources?.some(s=>s.quoteTerms)||p.priceHistory?.some(h=>h.previousTerms||h.newTerms)))return;
   const relations=new Set((state.market.relations||[]).map(r=>r.id)),suppliers=new Set((state.market.suppliers||[]).map(s=>s.id));
+  const hideAllSupplierTerms=options?.hideSupplierTerms===true;
   const products=state.market.products.map(product=>{
     const profile=product.trimProfile;
     const hideMaker=profile?.manufacturerRelationId&&!relations.has(profile.manufacturerRelationId);
-    const hideTerms=product.sources?.some(s=>s.quoteTerms&&!suppliers.has(s.supplierId));
-    const hideHistory=product.priceHistory?.some(v=>(v.previousTerms||v.newTerms)&&!suppliers.has(v.supplierId));
+    const hideTerms=product.sources?.some(s=>s.quoteTerms&&(hideAllSupplierTerms||!suppliers.has(s.supplierId)));
+    const hideHistory=product.priceHistory?.some(v=>(v.previousTerms||v.newTerms)&&(hideAllSupplierTerms||!suppliers.has(v.supplierId)));
     if(!hideMaker&&!hideTerms&&!hideHistory)return product;
     const p={...product};
     if(hideMaker&&profile){p.trimProfile={...profile};delete p.trimProfile.manufacturerRelationId;}
-    if(hideTerms)p.sources=product.sources?.map(source=>{if(suppliers.has(source.supplierId))return source;const row={...source};delete row.quoteTerms;return row;});
-    if(hideHistory)p.priceHistory=product.priceHistory?.map(h=>{if(suppliers.has(h.supplierId))return h;const row={...h};delete row.previousTerms;delete row.newTerms;return row;});
+    if(hideTerms)p.sources=product.sources?.map(source=>{if(!hideAllSupplierTerms&&suppliers.has(source.supplierId))return source;const row={...source};delete row.quoteTerms;return row;});
+    if(hideHistory)p.priceHistory=product.priceHistory?.map(h=>{if(!hideAllSupplierTerms&&suppliers.has(h.supplierId))return h;const row={...h};delete row.previousTerms;delete row.newTerms;return row;});
     return p;
   });
   state.market={...state.market,products};
