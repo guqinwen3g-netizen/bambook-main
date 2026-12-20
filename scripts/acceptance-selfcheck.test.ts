@@ -1100,11 +1100,13 @@ describe('验收脚本 env 纪律普查（G-3c 第 11 批·复核处置）', () 
     writeFileSync(good, "import { loadEnvForScript } from './lib/acceptance-selfcheck.mjs';\nloadEnvForScript();\nconst { PrismaClient } = req('@prisma/client');\nconst prisma = new PrismaClient();\n");
     const bad5 = join(root, 'acceptance-comment-only-env.mjs');   // ⑤ 只在**行尾注释**里写了 funnel ⇒ 仍是零装载
     writeFileSync(bad5, "const { PrismaClient } = req('@prisma/client');\nconst prisma = new PrismaClient(); // loadEnvForScript() 忘了接\n");
-    const r = discipline([bad1, bad2, bad3, bad4, bad5, good]);
+    const bad6 = join(root, 'acceptance-users-abs-regex.mjs');    // ⑥ 非 MAIN 占位的 /Users/.../apps/Bambook 样本，独立验证 ABS_CHECKOUT_RE
+    writeFileSync(bad6, "loadEnvForScript(SERVER_DIR + '/..');\nconst base = '/Users/sample-user/workspace/apps/Bambook';\nconst { PrismaClient } = req('@prisma/client');\nconst prisma = new PrismaClient();\n");
+    const r = discipline([bad1, bad2, bad3, bad4, bad5, bad6, good]);
     expect(r.noEnv, '⑤ 行尾注释里的那句必须**不算**已装载 env').toEqual([bad1, bad2, bad5]);
     expect(r.lateEnv.length, '③ 接晚了必须单独成一条债').toBe(1);
     expect(r.lateEnv[0]).toContain(bad3);
-    expect(r.absPath).toEqual([bad2, bad4]);   // ④ absPath 臂独立可触发，不与 noEnv 重叠才算真判据
+    expect(r.absPath).toEqual([bad2, bad4, bad6]);   // ④⑥ absPath 臂独立可触发（含非 MAIN 占位的 ABS_CHECKOUT_RE），不与 noEnv 重叠才算真判据
     expect(r.noEnv).not.toContain(good);      // 合规写法不误伤（否则修法会变成"删掉判据"）
     expect(r.lateEnv).not.toContain(good);
     // ★ 棘轮的失效面也要可达：不删真文件，改喂一个 62 条的切片，同一条比较必须判红

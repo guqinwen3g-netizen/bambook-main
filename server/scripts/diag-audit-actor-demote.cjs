@@ -8,7 +8,7 @@
  */
 const fs = require('fs');
 const path = require('path');
-const envFile = path.join('/Users/qinwengu/WorkBuddy/Claw/apps/Bambook/server', '.env.local');
+const envFile = path.resolve(__dirname, '..', '.env.local');
 for (const l of fs.readFileSync(envFile, 'utf8').split('\n')) {
   const m = l.match(/^([A-Z_]+)=(.*)$/);
   if (m) process.env[m[1]] = m[2].replace(/^["']|["']$/g, '');

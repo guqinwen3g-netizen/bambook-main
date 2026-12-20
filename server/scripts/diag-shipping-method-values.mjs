@@ -11,7 +11,7 @@
  */
 import { createRequire } from 'node:module';
 
-const req = createRequire('/Users/qinwengu/WorkBuddy/Claw/apps/Bambook/server/');
+const req = createRequire(new URL('../package.json', import.meta.url));
 const { PrismaClient } = req('@prisma/client');
 const prisma = new PrismaClient();
 

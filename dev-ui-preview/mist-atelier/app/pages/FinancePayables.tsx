@@ -371,7 +371,8 @@ export function FinancePayables() {
 
   const execute = async (command: PayablesCommand, done: (result: Record<string, unknown>) => void, signature?: { svg: string }, onError?: () => void, revisionKey?: string) => {
     if (payablesCommandPermissions(command).some(permission => !session.hasPermission(permission as any))) { onError?.(); setFailure('没有办理此项财务动作的权限。'); return; }
-    if (busy || execLockRef.current) { onError?.(); return; }
+    if (execLockRef.current) return;
+    if (busy) { onError?.(); return; }
     execLockRef.current = true; setWorking(true); setFailure('');
     const scope=actionScope.current,capturedEpoch=scopeEpochRef.current,available=()=>mounted.current&&scopeEpochRef.current===capturedEpoch;
     const expectedRevision = revisionKey && Object.prototype.hasOwnProperty.call(dialogRevisions.current, revisionKey)
