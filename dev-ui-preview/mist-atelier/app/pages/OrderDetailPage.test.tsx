@@ -1896,7 +1896,7 @@ it('W78-Fix-A: reflects blocked/awaiting_business production & patrol QC in 尾�
   // No procurement access -> ownership hint
   permissions.procurementRead = false;
   render();
-  expect(host.querySelector('[data-order-ownership-hint]')?.textContent).toBe('待采购负责人建单');
+  expect(host.querySelector('[data-order-ownership-hint]')?.textContent).toBe('待业务负责人建单');
   permissions.procurementRead = true;
 
   // Line without production branch and not direct fabric shows one-line hint in drawer

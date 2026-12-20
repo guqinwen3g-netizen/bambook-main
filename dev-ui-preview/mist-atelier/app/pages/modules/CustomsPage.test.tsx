@@ -1416,14 +1416,14 @@ it('W122 S7: rejects classification edit and void when the source record changed
   // 2) Concurrent void blocks void
   store.state = structuredClone(nextEditState);
   render(undefined, 'hs');
-  await click(getByRole(host, 'button', { name: '作废 HSC-001' }));
+  await click(getByRole(host, 'button', { name: '作废此条 HSC-001' }));
   const voidDialog = getByRole(document.body, 'dialog', { name: '作废商品归类 HSC-001' });
   typeInto(getByRole(voidDialog, 'textbox', { name: '作废原因' }) as HTMLTextAreaElement, '重复归类');
   const voidedState = structuredClone(store.state);
   (voidedState.fulfillment as any).customsClassifications[0].voided = { at: '2026-10-02T01:00:00Z', actor: '他人', reason: '已作废' };
   store.state = voidedState;
   render(undefined, 'hs');
-  await click(getByRole(voidDialog, 'button', { name: '作废' }));
+  await click(getByRole(voidDialog, 'button', { name: '作废此条' }));
   expect(store.run).not.toHaveBeenCalled();
   expect(document.body.textContent).toContain('商品归类已更新，请重新打开后核对');
   await click(getByRole(voidDialog, 'button', { name: '取消' }));
@@ -1504,12 +1504,12 @@ it('W139: captures opened expectedRevision for rebate, lc, and hs dialogs, prese
     }];
     store.workspace = { id: 'workspace', revision: 3 };
     render(undefined, 'hs');
-    await click(getByRole(host, 'button', { name: '作废 HSC-LOCK' }));
+    await click(getByRole(host, 'button', { name: '作废此条 HSC-LOCK' }));
     const hsDlg = getByRole(document.body, 'dialog', { name: '作废商品归类 HSC-LOCK' });
     typeInto(getByRole(hsDlg, 'textbox', { name: '作废原因' }) as HTMLTextAreaElement, '重复');
     store.workspace = { id: 'workspace', revision: 9 };
     render(undefined, 'hs');
-    await click(getByRole(hsDlg, 'button', { name: '作废' }));
+    await click(getByRole(hsDlg, 'button', { name: '作废此条' }));
     expect(store.run).toHaveBeenLastCalledWith(
       { type: 'fulfillment.customs.classify.void', payload: { id: 'cls-lock', reason: '重复' } },
       { expectedRevision: 3 },

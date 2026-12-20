@@ -1,5 +1,5 @@
 import {GarmentMaterialRows} from '../GarmentMaterials';
-import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import React from 'react';
 import { FlaskConical, Plus, ShoppingCart, Trash2, FileText } from 'lucide-react';
 import { Banner, Button, CardHeader, DataTable, Dialog, EmptyState, Field, KeyValue, Mono, Pill, Select, TextInput, type Column } from '../../../../../components/mist';
@@ -244,8 +244,8 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
     const snap = revLock.capture();
     return { title: src ? `更新 ${name(src.supplierId)} 报价` : '添加供应来源', submitLabel: '保存',
       initialValues: { supplierId: src?.supplierId || '', supplierCode: src?.supplierCode || '', price: src?.price || '', currency: src?.currency || product.currency, moq: src?.moq || '', leadDays: src?.leadDays || '', note: '',quoteDate:src?.quoteTerms?.date||'',priceUnit:src?.quoteTerms?.unit||product.unit,moqUnit:src?.quoteTerms?.moqUnit||product.unit,conditions:src?.quoteTerms?.conditions||'',quoteFiles:(src?.quoteTerms?.fileIds||[]).join(',') },
-      fields: [{ key: 'supplierId', label: '供应商', type: 'select', required: true, readonly: !!src, options: [{ value: '', label: '请选择' }, ...(market?.suppliers || []).filter(s => supplierStatusOn(s, today) === 'active' || s.id === src?.supplierId).filter(s => !!src || !sources.some(x => x.supplierId === s.id)).map(s => ({ value: s.id, label: s.name }))] },
-        { key: 'supplierCode', label: '供应商编码' }, { key: 'price', label: isTrim?'供应报价':`报价（每${product.unit}）`, type: 'number', required: true, min: 0, step: '0.01' }, { key: 'currency', label: '币种', required: true },
+      fields: [{ key: 'supplierId', label: '供应商', type: 'select', required: true, readonly: !!src, options: [{ value: '', label: '请选择' }, ...(market?.suppliers || []).filter(s => supplierStatusOn(s, today) === 'active' || s.id === src?.supplierId).filter(s => !!src || !sources.some(x => x.supplierId === s.id)).map(s => ({ value: s.id, label: s.name, preserveLabel: true }))] },
+        { key: 'supplierCode', label: '供应商编码' }, { key: 'price', label: isTrim?'供应报价':`报价（每${product.unit}）`, type: 'number', required: true, min: 0.01, step: '0.01' }, { key: 'currency', label: '币种', required: true },
         { key: 'moq', label: isTrim?'起订量':`MOQ（${product.unit}）`, type: 'number', min: 0, step: '0.01' }, { key: 'leadDays', label: '交期（天）', type: 'number', min: 0, max: 365, step: 1 }, ...(isTrim?[
           {key:'quoteDate',label:'报价日期',type:'date' as const,required:true},{key:'priceUnit',label:'计价单位',required:true},
           {key:'moqUnit',label:'起订量单位',requiredIf:(v:Record<string,unknown>)=>!!String(v.moq||'')},
@@ -262,13 +262,13 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
     <CardHeader title={uiText('供应来源')} tools={canQuote ? <Button size="sm" icon={Plus} onClick={() => setEditing(spec())}>{uiText('添加')}</Button> : undefined} />
     {sources.length ? <DataTable ariaLabel={uiText('供应来源')} rows={sources} rowKey={r => r.supplierId} density="compact" columns={[
       { key: 'supplier', header: '供应商', width: 'minmax(140px,1fr)', render: r => <span>{name(r.supplierId)}{r.supplierCode ? <small className="mist-cell-sub">{r.supplierCode}</small> : null}</span> },
-      { key: 'price', header: '报价', width: '150px', align: 'right', render: r => r.priceMasked ? <span className="mist-muted">{uiText('已隐藏')}</span> : r.quoteTerms?<Button size="sm" variant="quiet" onClick={()=>setViewingTerms(r.supplierId)}>{r.currency} {r.price} / {r.quoteTerms.unit}</Button>:<span className="mist-num">{r.currency} {r.price}</span> },
-      { key: 'terms', header: 'MOQ / 交期', width: '120px', render: r => [r.moq && `${r.moq} ${uiText(r.quoteTerms?.moqUnit||product.unit)}`, r.leadDays ? ui`${r.leadDays} 天` : ''].filter(Boolean).join(' · ') || '—' },
+      { key: 'price', header: '报价', width: '150px', align: 'right', render: r => r.priceMasked ? <span className="mist-muted">{uiText('已隐藏')}</span> : r.quoteTerms?<Button size="sm" variant="quiet" onClick={()=>setViewingTerms(r.supplierId)}>{r.currency} {r.price} / {uiUnit(r.quoteTerms.unit)}</Button>:<span className="mist-num">{r.currency} {r.price}</span> },
+      { key: 'terms', header: 'MOQ / 交期', width: '120px', render: r => { const moqUnit = uiUnit(r.quoteTerms?.moqUnit || product.unit); return <span>{[r.moq && (moqUnit ? `${r.moq} ${moqUnit}` : `${r.moq}`), r.leadDays ? ui`${r.leadDays} 天` : ''].filter(Boolean).join(' · ') || '—'}</span>; } },
       { key: 'act', header: '', width: '140px', render: r => canQuote ? <span className="mist-row"><Button size="sm" variant="quiet" onClick={() => setEditing(spec(r))}>{uiText('更新报价')}</Button><Button size="sm" variant="quiet" onClick={() => setEditing(removeSpec(r))}>{uiText('移除')}</Button></span> : null },
     ]} /> : <EmptyState compact title={uiText('未登记其他供应来源')} />}
     {currentOffer&&terms&&<Dialog open title={name(currentOffer.supplierId)+' · '+uiText('供应报价')} onClose={()=>setViewingTerms(null)}>
-      <KeyValue items={[{label:'报价日期',value:terms.date},{label:'供应报价',value:currentOffer.currency+' '+currentOffer.price+' / '+terms.unit},
-        ...(currentOffer.moq?[{label:'起订量',value:currentOffer.moq+' '+(terms.moqUnit||'')}]:[]),...(terms.conditions?[{label:'适用条件',value:terms.conditions}]:[])]}/>
+      <KeyValue items={[{label:'报价日期',value:terms.date},{label:'供应报价',value:currentOffer.currency+' '+currentOffer.price+' / '+uiUnit(terms.unit)},
+        ...(currentOffer.moq?[{label:'起订量',value:currentOffer.moq+(uiUnit(terms.moqUnit)?' '+uiUnit(terms.moqUnit):'')}]:[]),...(terms.conditions?[{label:'适用条件',value:terms.conditions}]:[])]}/>
       {terms.fileIds.map(id=>{const file=w.state?.files.find(f=>f.id===id);return file?<FileName key={id} file={file}/>:null;})}
     </Dialog>}
     {!!product.priceHistory?.length && <KeyValue items={product.priceHistory.slice().reverse().slice(0, 8).map(h => ({ label: `${businessDate(h.at)} · ${name(h.supplierId)}`, value: h.from ? `${h.from} → ${h.to}` : h.to }))} />}
