@@ -192,8 +192,8 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
   }));
   const headRoleHint = selectedHead ? uiText('设为部门负责人后，自动获得本部门全部视野与部门主管审批权限') : '';
   const headHint=[selectedHead?.department&&form?.kind==='dept'&&selectedHead.departmentId!==form.id?ui`负责人来自${selectedHead.department}`:'',headRoleHint,hasOldMainReviews?uiText('原主单待审保留原指派'):''].filter(Boolean).join(' · ');
-  const headOptions=headCandidates.map(p=>({value:p.id,label:p.displayName+(p.department?' · '+p.department:'')}));
-  if(form?.kind==='dept'&&form.headId&&!headOptions.some(o=>o.value===form.headId))headOptions.unshift({value:form.headId,label:ui`${selectedHead?.displayName||uiText('原负责人')}（已不可用）`});
+  const headOptions=headCandidates.map(p=>({value:p.id,label:p.displayName+(p.department?' · '+p.department:''),preserveLabel:true}));
+  if(form?.kind==='dept'&&form.headId&&!headOptions.some(o=>o.value===form.headId))headOptions.unshift({value:form.headId,label:ui`${selectedHead?.displayName||uiText('原负责人')}（已不可用）`,preserveLabel:true});
   const activeMembers = (team: OrgTeam) => team.members.filter(m => !m.leftAt);
   const teamsOf = (userId: string) => (data?.teams ?? []).filter(t => activeMembers(t).some(m => m.userId === userId));
   const teamNamesOf = (userId: string) => teamsOf(userId).map(t => t.name).join(listSep);
@@ -373,16 +373,16 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
 
   const deptColumns: Column<OrgDepartment>[] = [
     { key: 'name', header: '部门', width: 'minmax(160px,1.2fr)', render: d => <b>{d.name}</b>, sortValue: d => d.name },
-    { key: 'head', header: '部门负责人', width: '120px', render: d => d.headId ? (person(d.headId)?.displayName || <span className="mist-note">{uiText("已不可用")}</span>) : <span className="mist-note">{uiText("未指定")}</span> },
+    { key: 'head', header: '部门负责人', width: '120px', render: d => { const name = d.headId ? person(d.headId)?.displayName : undefined; return d.headId ? (name ? <span>{name}</span> : <span className="mist-note">{uiText("已不可用")}</span>) : <span className="mist-note">{uiText("未指定")}</span>; } },
     { key: 'attributes', header: '业务属性', width: 'minmax(200px,2fr)', render: d => <AttributePills values={d.businessAttributes} /> },
     { key: 'teams', header: '小组', width: '80px', align: 'right', render: d => data?.teams.filter(t => t.departmentId === d.id).length ?? 0 },
     { key: 'people', header: '人员', width: '80px', align: 'right', render: d => data?.people.filter(p => p.departmentId === d.id && p.status === 'active').length ?? 0 },
   ];
   const personColumns: Column<OrgPerson>[] = [
     { key: 'name', header: '姓名 / 邮箱', width: 'minmax(200px,2fr)', render: p => <><b>{p.displayName}</b><div className="mist-note">{p.email}</div></>, sortValue: p => p.displayName },
-    { key: 'department', header: '任职部门', width: 'minmax(112px,1fr)', render: p => p.department ?? <span className="mist-note">{uiText("未分配")}</span> },
-    { key: 'team', header: '小组', width: 'minmax(112px,1fr)', hideOnMobile: true, render: p => teamNamesOf(p.id) || <span className="mist-note">{uiText("未入组")}</span> },
-    { key: 'position', header: '岗位', width: 'minmax(120px,1.2fr)', render: p => p.roles.join(listSep) || <span className="mist-note">{uiText("未设岗位")}</span>, sortValue: p => p.roles.join() },
+    { key: 'department', header: '任职部门', width: 'minmax(112px,1fr)', render: p => p.department ? <span>{p.department}</span> : <span className="mist-note">{uiText("未分配")}</span> },
+    { key: 'team', header: '小组', width: 'minmax(112px,1fr)', hideOnMobile: true, render: p => { const names = teamNamesOf(p.id); return names ? <span>{names}</span> : <span className="mist-note">{uiText("未入组")}</span>; } },
+    { key: 'position', header: '岗位', width: 'minmax(120px,1.2fr)', render: p => p.roles.length ? <span>{p.roles.join(listSep)}</span> : <span className="mist-note">{uiText("未设岗位")}</span>, sortValue: p => p.roles.join() },
     { key: 'employment', header: '在职', width: '90px', render: p => { const e = employeeOf(p.id); return e ? <Pill tone={STATUS_TONE[e.employmentStatus] ?? 'neutral'}>{uiText(EMPLOYMENT_STATUS[e.employmentStatus] ?? e.employmentStatus)}</Pill> : <span className="mist-note">{uiText("未建档")}</span>; }, sortValue: p => employeeOf(p.id)?.employmentStatus ?? '' },
     { key: 'status', header: '账号', width: '90px', render: p => <Pill tone={ACCOUNT_STATUS[p.status]?.tone ?? 'neutral'}>{uiText(ACCOUNT_STATUS[p.status]?.label ?? p.status)}</Pill> },
   ];
@@ -451,7 +451,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
         {activeMembers(openTeam).length ? activeMembers(openTeam).map(m => { const p = person(m.userId); const displayName = p?.displayName ?? uiText('已移除成员'); return <p key={m.id} className="mist-row"><b style={{ flexShrink: 0 }}>{displayName}</b><span className="mist-note" style={{ flex: 1 }}>{p?.email}</span>{canWrite && <Button size="sm" variant="quiet" disabled={busy} onClick={() => setConfirm({ kind: 'remove', team: openTeam, person: p ?? { id: m.userId, displayName } })}>{uiText("移出")}</Button>}</p>; }) : <EmptyState compact title={uiText("还没有成员")} />}
         {canWrite && <div className="mist-section"><Field label={uiText("加入成员")}>
           {candidatesError && <Banner tone="bad" title={uiText('候选成员读取失败，请重试')}>{candidatesError}</Banner>}
-          <div className="mist-row"><Select aria-label={uiText("选择成员")} value={candidate} disabled={busy || !candidates?.length} placeholder={uiText(candidates === null ? '读取中' : candidatesError ? '读取失败' : candidates.length ? '选择人员' : '没有可加入的人员')} onChange={e => setCandidate(e.target.value)} options={(candidates ?? []).map(c => ({ value: c.id, label: `${c.displayName}（${c.email}）` }))} />
+          <div className="mist-row" style={{ flexWrap: 'wrap' }}><span style={{ display: 'flex', flexDirection: 'column', flex: '1 1 180px', minWidth: 0 }}><Select aria-label={uiText("选择成员")} value={candidate} disabled={busy || !candidates?.length} placeholder={uiText(candidates === null ? '读取中' : candidatesError ? '读取失败' : candidates.length ? '选择人员' : '没有可加入的人员')} onChange={e => setCandidate(e.target.value)} options={(candidates ?? []).map(c => ({ value: c.id, label: `${c.displayName}（${c.email}）`, preserveLabel: true }))} /></span>
             <Button icon={UserPlus} disabled={!candidate || busy} title={uiText(busy ? '正在处理' : !candidate ? '请先选择人员' : undefined)} onClick={() => void run(() => organizationApi.addMember(openTeam.id, candidate), '已加入小组')}>{uiText("加入")}</Button></div>
         </Field></div>}
       </>}
@@ -473,13 +473,13 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
         {formError && <Banner tone="bad" title={uiText("未保存")}>{uiText(formError)}</Banner>}
         {refreshNotice && <Banner tone="warn" title={uiText(refreshNotice)} />}
         {form.kind === 'dept' ? <FormGrid>
-          <Field label={uiText("部门名称")} required full><TextInput value={form.name} disabled={busy} onChange={e => setForm({ ...form, name: e.target.value })} /></Field>
+          <Field label={uiText("部门名称")} required full><TextInput maxLength={100} value={form.name} disabled={busy} onChange={e => setForm({ ...form, name: e.target.value })} /></Field>
           {canAssignHead&&<Field label={uiText('部门负责人')} full hint={headHint||undefined}><Select aria-label={uiText('部门负责人')} value={form.headId} disabled={busy} placeholder={uiText('未指定')} options={headOptions} onChange={e=>setForm({...form,headId:e.target.value})}/></Field>}
           <Field group label={uiText("业务属性")} full hint={uiText("影响本部门全部成员")}><div className="mist-col">{BUSINESS_ATTRIBUTES.map(a => <Checkbox key={a.value} label={uiText(a.label)} checked={form.attributes.includes(a.value)} disabled={busy} onChange={on => setForm({ ...form, attributes: on ? [...form.attributes, a.value] : form.attributes.filter(v => v !== a.value) })} />)}</div></Field>
         </FormGrid> : <FormGrid>
-          <Field label={uiText("小组名称")} required><TextInput value={form.name} disabled={busy} onChange={e => setForm({ ...form, name: e.target.value })} /></Field>
+          <Field label={uiText("小组名称")} required><TextInput maxLength={100} value={form.name} disabled={busy} onChange={e => setForm({ ...form, name: e.target.value })} /></Field>
           <Field label={uiText("所属部门")} required hint={uiText(form.id ? '所属部门不可在此修改。' : undefined)}><Select aria-label={uiText("所属部门")} value={form.departmentId} disabled={busy || !!form.id} placeholder={uiText("选择部门")} onChange={e => setForm({ ...form, departmentId: e.target.value })} options={departmentOptions(data?.departments ?? [])} /></Field>
-          <Field label={uiText("说明")} full><TextArea value={form.description} disabled={busy} onChange={e => setForm({ ...form, description: e.target.value })} /></Field>
+          <Field label={uiText("说明")} full><TextArea maxLength={200} value={form.description} disabled={busy} onChange={e => setForm({ ...form, description: e.target.value })} /></Field>
         </FormGrid>}
       </>}
     </Drawer>

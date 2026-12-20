@@ -139,7 +139,17 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
       { key: 'every', label: '频率', type: 'select', required: true, options: [{ value: 'week', label: '每周' }, { value: 'month', label: '每月' }] },
       { key: 'weekday', label: '星期', type: 'select', required: true, options: WEEKDAY.map((label, i) => ({ value: String(i + 1), label })), when: { key: 'every', values: ['week'] } },
       { key: 'monthday', label: '每月几号', type: 'number', required: true, min: 1, max: 28, step: 1, when: { key: 'every', values: ['month'] }, validate: (val, values) => values.every === 'month' && (!Number.isInteger(Number(val)) || Number(val) < 1 || Number(val) > 28) ? '每月日期须为 1–28 号' : undefined },
-      { key: 'to', label: '收件人', required: true, hint: '多个邮箱用逗号分隔' }, { key: 'note', label: '邮件说明', type: 'textarea' }],
+      { key: 'to', label: '收件人', required: true, hint: '多个邮箱用逗号分隔', maxLength: 5200, validate: val => {
+        const raw = String(val ?? '');
+        if (/[\u0000-\u001f\u007f]/.test(raw)) return '收件人邮箱包含非法控制字符';
+        const list = raw.split(/[,;，；\s]+/).map(x => x.trim()).filter(Boolean);
+        if (!list.length) return '请填写收件人邮箱';
+        if (list.length > 20) return '收件人最多 20 个';
+        for (const x of list) {
+          if (x.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x)) return ui`邮箱格式无效：${x}`;
+        }
+        return undefined;
+      } }, { key: 'note', label: '邮件说明', type: 'textarea', maxLength: 500 }],
     initialValues: { kind: s?.kind || kinds[0], every: s?.every || 'week', weekday: String(s?.every === 'week' ? s.day : 1), monthday: s?.every === 'month' ? s.day : 1, to: s?.to || '', note: s?.note || '' },
     submit: v => {
       if (!isTokenCurrent(token)) return Promise.reject(new Error('工作区已切换，请重新打开后核对'));

@@ -218,7 +218,12 @@ export function ApprovalsPage() {
   const signatureUrl = signatureState && signatureState.key === signatureKey ? signatureState.url : null;
   React.useEffect(() => { if (ready && kind !== 'all' && !kinds.includes(kind)) setKind('all'); }, [ready, tab, kinds.join(',')]);
   const open = (r: Row) => { setDrawer(true); go('approvals', rowKey(r), { section: tab }); };
-  const requester = (r: Row) => r.requesterId === me ? '我' : state?.members?.find(m => m.userId === r.requesterId)?.name ?? (current && r.workspaceId === current.id && current.ownerId === r.requesterId ? '公司所有者' : '其他成员');
+  const requester = (r: Row): React.ReactNode => {
+    if (r.requesterId === me) return uiText('我');
+    const memberName = state?.members?.find(m => m.userId === r.requesterId)?.name;
+    if (memberName !== undefined) return <span>{memberName}</span>;
+    return uiText(current && r.workspaceId === current.id && current.ownerId === r.requesterId ? '公司所有者' : '其他成员');
+  };
   const advanceAfterAction = (acted: Row) => {
     const compact = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 900px)').matches;
     const actedKey = rowKey(acted);
@@ -283,7 +288,7 @@ export function ApprovalsPage() {
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={STATUS[selected.status].tone}>{uiText(STATUS[selected.status].label)}</Pill><Pill tone="neutral">{uiText(APPROVAL_KIND_LABEL[selected.kind])}</Pill>{queuePill(selected)}</div>
     {selected.escalation && <Banner variant="status" tone="accent" title={ui`已由 ${selected.escalation.escalatedByName} 提级上报`}>{selected.escalation.reason} · {when(selected.escalation.escalatedAt)}</Banner>}
     {selected.status === 'pending' && selected.queueRole === 'overdue_escalated' && !selected.escalation && <Banner variant="status" tone="warn" title={uiText('超过 24 小时未处理，已自动提级')}>{uiText('原直管审批人与上级均可立即处理。')}</Banner>}
-    <Facts items={[{ label: '发起人', value: uiText(requester(selected)) }, { label: '提交时间', value: day(selected.submittedAt) }, ...(selected.roundNumber === undefined ? [] : [{ label: '审批轮次', value: reviewRoundLabel(selected.roundNumber) }]), { label: selected.kind==='order'&&selected.id.startsWith('order:')?'提交时审批人':'审批人', value: selected.reviewerIds.includes(me) ? (selected.reviewerIds.length > 1 ? ui`我及另外 ${selected.reviewerIds.length - 1} 人` : uiText('我')) : ui`${selected.reviewerIds.length} 人` }]} />
+    <Facts items={[{ label: '发起人', value: requester(selected) }, { label: '提交时间', value: day(selected.submittedAt) }, ...(selected.roundNumber === undefined ? [] : [{ label: '审批轮次', value: reviewRoundLabel(selected.roundNumber) }]), { label: selected.kind==='order'&&selected.id.startsWith('order:')?'提交时审批人':'审批人', value: selected.reviewerIds.includes(me) ? (selected.reviewerIds.length > 1 ? ui`我及另外 ${selected.reviewerIds.length - 1} 人` : uiText('我')) : ui`${selected.reviewerIds.length} 人` }]} />
     {selected.kind === 'payment' && tierNote(selected) && <Banner variant="status" tone={selected.status === 'pending' ? 'warn' : 'neutral'} title={uiText('付款审批档位')}><span data-payment-tier>{tierNote(selected)}</span></Banner>}
     <DetailBlock title={uiText("审批内容")}>{selected.details.length ? <KeyValue items={selected.details.map(item => {
       const value = item.label === '金额' ? formatDisplayAmount(item.value) : ['处置方式', '退回去向', '审批内容', '订单用途', '客户收款', '溢短装', '数量口径'].includes(item.label) ? uiText(item.value) : item.value;
@@ -357,7 +362,7 @@ export function ApprovalsPage() {
             const riskTone: Tone = risk === 'high' ? 'bad' : risk === 'medium' ? 'warn' : 'neutral';
             const display = formatProposalDisplay(proposal, state);
             return (
-              <div key={proposal.id} className="mist-row" style={{ gap: 8, alignItems: 'center' }} data-proposal-row={proposal.id}>
+              <div key={proposal.id} className="mist-row" style={{ gap: 8, alignItems: 'center', minWidth: 0 }} data-proposal-row={proposal.id}>
                 {batchEnabled && (
                   <Checkbox
                     checked={eligible && selectedProposalSet.has(proposal.id)}
@@ -368,11 +373,11 @@ export function ApprovalsPage() {
                 )}
                 <Button
                   variant="quiet"
-                  style={{ flex: 1, justifyContent: 'space-between' }}
+                  style={{ flex: 1, minWidth: 0, maxWidth: '100%', justifyContent: 'space-between', whiteSpace: 'normal', height: 'auto', minHeight: 'var(--mist-control-h)', paddingBlock: 6 }}
                   onClick={() => setProposalId(proposal.id)}
                 >
-                  <span>{display.title}</span>
-                  <Pill tone={riskTone}>{uiText(AGENT_RISK_LABEL[risk])}</Pill>
+                  <span style={{ minWidth: 0, flex: 1, textAlign: 'left', overflowWrap: 'anywhere', whiteSpace: 'normal' }}>{display.title}</span>
+                  <span style={{ flexShrink: 0 }}><Pill tone={riskTone}>{uiText(AGENT_RISK_LABEL[risk])}</Pill></span>
                 </Button>
               </div>
             );

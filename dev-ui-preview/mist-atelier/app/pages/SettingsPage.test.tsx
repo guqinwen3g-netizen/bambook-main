@@ -1301,4 +1301,56 @@ describe('W138-Pack-F: SettingsPage settings.update expectedRevision optimistic 
     expect(host.textContent).not.toContain('设置未完成');
     expect(host.textContent).not.toContain('公司显示名称须为1至120字');
   });
+
+  it('W172: preserves en-US translation for formatted settings activity templates while isolating raw actor/text from uiText', async () => {
+    await ensureEnglishCatalogue();
+    seam.value.state.events.push(
+      {
+        id: 'evt-costing',
+        entityType: 'settings',
+        entityId: 'settings',
+        actor: '保存',
+        at: '2026-12-20T01:00:00Z',
+        text: '保存条目专业核算 ORD-001 / 12345678-1234-1234-1234-123456789abc（人工依据，成本待审批核实）',
+        fileIds: [],
+      },
+      {
+        id: 'evt-quote',
+        entityType: 'settings',
+        entityId: 'settings',
+        actor: 'Alice',
+        at: '2026-12-20T02:00:00Z',
+        text: 'market.quotation.status',
+        fileIds: [],
+      },
+      {
+        id: 'evt-raw',
+        entityType: 'settings',
+        entityId: 'settings',
+        actor: '取消',
+        at: '2026-12-20T03:00:00Z',
+        text: '保存',
+        fileIds: [],
+      },
+    );
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+    });
+    try {
+      seam.nav = { route: { view: 'company-settings', section: 'activity' }, go: vi.fn() };
+      render();
+      const rows = [...host.querySelectorAll('.mist-tr')];
+      expect(rows).toHaveLength(3);
+      const cells = (row: Element) => [...row.querySelectorAll('[role="cell"]')].map(c => c.textContent);
+      expect(cells(rows[0])[1]).toBe('保存');
+      expect(cells(rows[0])[2]).toBe('Save line costing ORD-001');
+      expect(cells(rows[1])[2]).toBe('Update quotation status');
+      expect(cells(rows[2])[1]).toBe('取消');
+      expect(cells(rows[2])[2]).toBe('保存');
+    } finally {
+      await act(async () => {
+        setInterfaceLanguage('zh-CN');
+      });
+    }
+  });
 });

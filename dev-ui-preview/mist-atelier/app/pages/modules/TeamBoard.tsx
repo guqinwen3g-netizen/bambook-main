@@ -17,7 +17,7 @@ import type { MistMemberOption } from '../../runtime/members';
 import { ModuleEditorDialog, downloadModuleCsv, type ModuleEditorSpec, type ModuleValues } from './ModuleWorkbench';
 import { DetailBlock, businessWhen } from './pageKit';
 
-const money = (n: number) => n.toLocaleString(interfaceLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const money = (n: number) => Number.isFinite(n) ? n.toLocaleString(interfaceLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—';
 const sums = (rows: Array<{ currency: string; amount: number }>) => rows.map(r => `${r.currency} ${money(r.amount)}`).join(' / ');
 const ATTENTION: Record<TeamAttention, { tone: Tone; label: string }> = { bad: { tone: 'bad', label: '需介入' }, warn: { tone: 'warn', label: '需关注' }, ok: { tone: 'ok', label: '正常' } };
 const ORDER_STATUS = { overdue: { tone: 'bad', label: '已过交期' }, soon: { tone: 'warn', label: '7 天内到期' }, ontrack: { tone: 'ok', label: '正常' }, nodue: { tone: 'neutral', label: '未填交期' } } as const;
@@ -41,9 +41,9 @@ export function nudgeSpec(row: TeamRow, n: Nudge, today: string, run: (c: MistCo
     title: ui`督办 ${row.name}`, submitLabel: '发出督办',
     description: ui`对象：${n.label}。同一对象未完成前不能重复督办。`,
     fields: [
-      { key: 'title', label: '督办事项', required: true, hint: '写清要对方做什么，2–60 字' },
+      { key: 'title', label: '督办事项', required: true, hint: '写清要对方做什么，2–60 字', maxLength: NUDGE_TITLE_MAX, validate: val => { const s = String(val ?? '').trim().replace(/\s+/g, ' '); return s.length < 2 || s.length > NUDGE_TITLE_MAX ? '督办事项请写 2–60 个字' : undefined; } },
       { key: 'due', label: '完成期限', type: 'date', required: true },
-      { key: 'note', label: '说明', type: 'textarea', required: false },
+      { key: 'note', label: '说明', type: 'textarea', required: false, maxLength: 200, validate: val => String(val ?? '').trim().length > 200 ? '说明不超过 200 字' : undefined },
     ],
     initialValues: { title: clampNudgeTitle(n.title), due: addDays(today, 2), note: '' },
     submit: (v: ModuleValues) => run({ type: 'team.nudge', payload: { assigneeId: row.id, title: String(v.title ?? ''), due: String(v.due ?? ''), note: String(v.note ?? ''), target: n.target } } as MistCommand),
