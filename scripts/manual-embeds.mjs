@@ -342,6 +342,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-order-approve',
     'tutorial-season-crm',
     'tutorial-dashboard-and-datacenter',
+    'tutorial-platform-admin',
   ],
   '20-我的工作审批与日程': [
     'tutorial-approvals-center',

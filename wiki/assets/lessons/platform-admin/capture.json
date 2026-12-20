@@ -1,0 +1,327 @@
+{
+  "lessonId": "tutorial-platform-admin",
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 858,
+        "y": 478,
+        "width": 173,
+        "height": 14
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 858,
+        "y": 552,
+        "width": 440,
+        "height": 44
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 280,
+        "y": 187,
+        "width": 1118,
+        "height": 124
+      }
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 1289,
+        "y": 123,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 739,
+        "y": 338,
+        "width": 207,
+        "height": 40
+      }
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 482,
+        "y": 521,
+        "width": 231,
+        "height": 42
+      }
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 872,
+        "y": 633,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 899,
+        "y": 518,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 888,
+        "y": 763,
+        "width": 524,
+        "height": 109
+      }
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 858,
+        "y": 298,
+        "width": 440,
+        "height": 32
+      }
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 292,
+        "y": 330,
+        "width": 150,
+        "height": 40
+      }
+    },
+    {
+      "image": "12.webp",
+      "target": {
+        "x": 464,
+        "y": 329,
+        "width": 86,
+        "height": 42
+      }
+    },
+    {
+      "image": "13.webp",
+      "target": {
+        "x": 280,
+        "y": 387,
+        "width": 1118,
+        "height": 44
+      }
+    },
+    {
+      "image": "14.webp",
+      "target": {
+        "x": 1175,
+        "y": 447,
+        "width": 49,
+        "height": 32
+      }
+    },
+    {
+      "image": "15.webp",
+      "target": {
+        "x": 888,
+        "y": 763,
+        "width": 524,
+        "height": 109
+      }
+    },
+    {
+      "image": "16.webp",
+      "target": {
+        "x": 1324,
+        "y": 792,
+        "width": 74,
+        "height": 32
+      }
+    },
+    {
+      "image": "17.webp",
+      "target": {
+        "x": 899,
+        "y": 527,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "18.webp",
+      "target": {
+        "x": 1324,
+        "y": 830,
+        "width": 74,
+        "height": 32
+      }
+    },
+    {
+      "image": "19.webp",
+      "target": {
+        "x": 899,
+        "y": 463,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "20.webp",
+      "target": {
+        "x": 482,
+        "y": 414,
+        "width": 476,
+        "height": 66
+      }
+    },
+    {
+      "image": "21.webp",
+      "target": {
+        "x": 1157,
+        "y": 701,
+        "width": 233,
+        "height": 40
+      }
+    },
+    {
+      "image": "22.webp",
+      "target": {
+        "x": 1324,
+        "y": 830,
+        "width": 74,
+        "height": 32
+      }
+    },
+    {
+      "image": "23.webp",
+      "target": {
+        "x": 888,
+        "y": 770,
+        "width": 524,
+        "height": 102
+      }
+    },
+    {
+      "image": "24.webp",
+      "target": {
+        "x": 910,
+        "y": 455,
+        "width": 113,
+        "height": 40
+      }
+    },
+    {
+      "image": "25.webp",
+      "target": {
+        "x": 910,
+        "y": 455,
+        "width": 113,
+        "height": 40
+      }
+    },
+    {
+      "image": "26.webp",
+      "target": {
+        "x": 899,
+        "y": 463,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "27.webp",
+      "target": {
+        "x": 280,
+        "y": 431,
+        "width": 1118,
+        "height": 64
+      }
+    },
+    {
+      "image": "28.webp",
+      "target": {
+        "x": 858,
+        "y": 478,
+        "width": 184,
+        "height": 14
+      }
+    },
+    {
+      "image": "29.webp",
+      "target": {
+        "x": 910,
+        "y": 585,
+        "width": 113,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "491c48b9a47ab5cf9af65625c5d91c0839b5927b",
+    "capturedAt": "2026-12-20T02:46:57.458Z"
+  },
+  "assertions": {
+    "boundary": {
+      "platformViaCompanyEntry": {
+        "status": 403,
+        "error": "COMPANY_ENTRY_ONLY",
+        "message": "平台账号请从平台管理入口登录。"
+      },
+      "companyViaPlatformEntry": {
+        "status": 403,
+        "error": "PLATFORM_ENTRY_ONLY",
+        "message": "该账号不是平台账号，请从公司登录入口登录。"
+      },
+      "companyAccessPlatformApi": {
+        "status": 403,
+        "error": "PLATFORM_IDENTITY_ONLY"
+      },
+      "resendInvitationDialog": "公司账号邀请账号已保留，邮件入口地址未配置，请联系平台管理员后重发。账号zhouning@qinghe.example邮件状态未确认发送，请检查后重发关闭",
+      "lastOwnerGuardMessage": "操作未完成不能移除公司的最后一位管理员或总经理，请先安排接替人。",
+      "seatLimitReached": {
+        "status": 409,
+        "error": "SEAT_LIMIT_REACHED",
+        "message": "公司席位已用完，请先增加席位。"
+      },
+      "suspendedIsolation": {
+        "dbStatus": "suspended",
+        "suspendedCompanyLoginStatus": 403,
+        "suspendedCompanyLoginMessage": "没有可访问的公司，请联系管理员。",
+        "otherCompanyLoginStatus": 200
+      },
+      "restoredCompany": {
+        "dbStatus": "active",
+        "ownerLoginStatus": 200,
+        "mustChangePassword": true
+      }
+    },
+    "dbChecks": {
+      "createdCompany": {
+        "id": "5f055c1d-fcfb-45b7-96d3-aef1f4d162c6",
+        "slug": "qinghe-textile",
+        "status": "active",
+        "plan": "standard",
+        "seatLimit": null
+      },
+      "afterSeatAndPlan": {
+        "plan": "专业版",
+        "seatLimit": 1
+      }
+    },
+    "overflow1280": {
+      "platform-admin": 0
+    }
+  }
+}
