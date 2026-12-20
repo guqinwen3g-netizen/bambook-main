@@ -603,10 +603,12 @@ export function AssistantDrawer({
     const FLOATING_DROPDOWN_SELECTOR =
       '.mist-menu, .mist-palette, .mist-date-picker, .mist-autocomplete-menu, .mist-select-menu, .mist-select-pop, .mist-dropdown-menu, .mist-date-pop';
     const isFloatingRoleOverlay = (node: HTMLElement): boolean => {
-      if (!isNodeVisible(node)) return false;
-      if (node.matches(FLOATING_DROPDOWN_SELECTOR)) return true;
+      if (node.matches(FLOATING_DROPDOWN_SELECTOR)) return isNodeVisible(node);
+      if (!node.isConnected || node.closest('[hidden], [inert]')) return false;
+      if (node.closest('[aria-hidden="true"]')) return false;
       const pos = window.getComputedStyle(node).position;
-      return pos === 'fixed' || pos === 'absolute';
+      if (pos !== 'fixed' && pos !== 'absolute') return false;
+      return isNodeVisible(node);
     };
     const hasOpenDropdown = (): boolean => {
       const overlays = document.querySelectorAll<HTMLElement>(

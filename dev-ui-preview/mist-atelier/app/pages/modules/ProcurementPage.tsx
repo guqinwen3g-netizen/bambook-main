@@ -497,7 +497,7 @@ export function ProcurementPage() {
     return receipt;
   };
   const childRun = async (command: MistCommand, options?: Parameters<typeof run>[1]) => {
-    if (scopeRef.current !== scopeKey) throw new Error('页面状态已切换，请重新打开后操作');
+    if (!mountedRef.current || scopeRef.current !== scopeKey) throw new Error('页面状态已切换，请重新打开后操作');
     const snap = revLock.capture();
     const receipt = options ? await run(command, options) : await run(command);
     revLock.recordReceipt(validRevision(options?.expectedRevision), receipt, snap.scope, snap.epoch);
