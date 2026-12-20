@@ -149,3 +149,21 @@ it('preserves explicit evidence and source for independent shipping samples crea
  const created=applyMistCommand(f.state,{type:'fulfillment.samples.create',payload:{role:'shipping',shipmentId:'ship',shippingQuantityBasisKind:'independent',shippingQuantityBasisEvidence:'客户额外留样确认',shippingQuantityBasisSource:'打样车间另做留档',source:{kind:'orderLine',orderId:'o',lineId:'l',productionId:'p'},name:'留档船样',category:'成衣',form:'船样',quantity:1,unit:'件',size:'',sizeQuantities:[{size:'M',quantity:1}],color:'Blue',location:'A01',fileIds:[],note:''}} as any,f.context);
  expect(created.state.fulfillment.samples[0].shippingQuantityBasis).toMatchObject({kind:'independent',evidence:'客户额外留样确认',independentSource:'打样车间另做留档'});
 });
+
+it('W167 P1-5: uses BigInt 4-decimal units in openLoans so 1.3 - (0.6 + 0.7) does not false-block included samples',()=>{
+ const f=fixture(),ship=f.state.fulfillment.shipments[0],sample=f.state.fulfillment.samples[0];
+ ship.state='ready';delete ship.departedAt;ship.domain='fabric';ship.lines[0].quantity=2;
+ f.state.fulfillment.packing[0].quantity=2;delete f.state.fulfillment.packing[0].assortment;
+ f.state.orderLines[0].unit='米';sample.unit='米';sample.quantity=1.3;sample.available=1.3;sample.positions=[{location:'A01',available:1.3}];delete sample.sizeQuantities;
+ f.state.fulfillment.sampleMovements.push(
+  {id:'loan-13',sampleId:'sample',kind:'lend',quantity:1.3,person:'Sales',location:'A01',note:'borrow',at:'2026-11-18T01:00:00Z',actor:'Sales'},
+  {id:'ret-06',sampleId:'sample',kind:'return',loanId:'loan-13',quantity:0.6,person:'Sales',location:'A01',note:'partial 1',at:'2026-11-18T02:00:00Z',actor:'Sales'},
+  {id:'ret-07',sampleId:'sample',kind:'return',loanId:'loan-13',quantity:0.7,person:'Sales',location:'A01',note:'partial 2',at:'2026-11-18T03:00:00Z',actor:'Sales'},
+ );
+ confirm(f,'included');
+ expect(sample.shippingQuantityBasis?.custodySnapshot.openLoans).toEqual([]);
+ expect(shipmentSampleCustodyBlocker(f.state,ship)).toBe(false);
+ // Missing 0.0001 must still block accurately.
+ f.state.fulfillment.sampleMovements[2].quantity=0.6999;
+ expect(shipmentSampleCustodyBlocker(f.state,ship)).toMatch(/归还/);
+});

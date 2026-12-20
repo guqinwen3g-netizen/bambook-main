@@ -32,7 +32,7 @@ function currentBasisSource(basis:ShippingSampleQuantityBasis,current:ShippingSa
 const label=(s:string)=>s.normalize('NFC').trim().toLowerCase();
 const units=(n:number):bigint=>{const m=String(n).match(/^(\d+)(?:\.(\d{1,4}))?$/);if(!m)fail('样品数量须为非负数且最多四位小数');return BigInt(m![1])*BigInt(10000)+BigInt((m![2]||'').padEnd(4,'0'));};
 const positions=(sample:FulfillmentSample)=>sample.positions?.length?sample.positions:[{location:sample.location,available:sample.available}];
-const openLoans=(state:MistState,id:string)=>state.fulfillment.sampleMovements.filter(m=>m.sampleId===id&&m.kind==='lend').map(m=>({id:m.id,remaining:m.quantity-state.fulfillment.sampleMovements.filter(r=>r.kind==='return'&&r.loanId===m.id).reduce((n,r)=>n+r.quantity,0)})).filter(m=>m.remaining>0);
+const openLoans=(state:MistState,id:string)=>state.fulfillment.sampleMovements.filter(m=>m.sampleId===id&&m.kind==='lend').map(m=>{const lent=units(m.quantity),returned=state.fulfillment.sampleMovements.filter(r=>r.kind==='return'&&r.loanId===m.id).reduce((n,r)=>n+units(r.quantity),BigInt(0));return{id:m.id,remaining:lent-returned};}).filter(m=>m.remaining>BigInt(0)).map(m=>({id:m.id,remaining:Number(m.remaining)/10000}));
 /** ATD and later physical facts remain authoritative through arrival, delivery and legacy display states. */
 export function shipmentHasDeparted(shipment:{state:string;departedAt?:string;arrival?:unknown;delivered?:unknown}|null|undefined):boolean{
  return !!shipment&&(!!shipment.departedAt||!!shipment.arrival||!!shipment.delivered||['departed','arrived','delivered'].includes(shipment.state));
