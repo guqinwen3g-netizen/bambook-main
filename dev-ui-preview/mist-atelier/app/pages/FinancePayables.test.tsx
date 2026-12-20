@@ -2120,3 +2120,75 @@ it('W119: keeps DeductionList action buttons grouped with amount so 查看案件
     dedHost.remove();
   }
 });
+
+it('W123 SHOULD_FIX #7: FinanceSettlements 与 FinancePayables 严格使用 parseMoneyMinor 拒绝 1.005 与 1e2', async () => {
+  const s = store.value.state;
+  po.quantity = 100; po.price = 10; po.received = 100; po.unit = '米';
+  s.payables.bills = [];
+  s.payables.settlements = [{
+    id: 'st-w123-money', code: 'ST-W123', purchaseId: po.id, purchaseCode: po.code,
+    supplierId: po.supplierId, supplier: po.supplier, currency: po.currency, unit: po.unit, price: po.price,
+    receiptIds: [], quantity: 100, rejected: 0, amount: 1000, final: false,
+    disputes: [{ id: 'd-1', description: '色差折让', amount: 100 }],
+    note: '', fileIds: [], state: 'pending', submitterId: 'sales', submittedBy: '业务员', submittedAt: ctx.now,
+  }];
+  store.value.workspace = { ...store.value.workspace, supportsSignedSettlementAllowance: true };
+  route = { view: 'payment-vouchers', section: 'payables', id: 'st-w123-money' };
+  render();
+  await click('确认结算');
+  const cd = getByRole(document.body, 'dialog', { name: '确认结算' });
+  const decisionSelect = getByRole(cd, 'combobox', { name: '色差折让 决定' }) as HTMLSelectElement;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(decisionSelect, 'adopted');
+    decisionSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  const setInput = (label: string, val: string) => {
+    const el = getByLabelText(cd, label) as HTMLInputElement;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, val);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  };
+  for (const bad of ['1.005', '1e2']) {
+    setInput('价款折让金额', bad);
+    await act(async () => (getByRole(cd, 'button', { name: '确认结算' }) as HTMLButtonElement).click());
+    expect(cd.textContent).toContain('确认扣款须为非负金额，最多两位小数。');
+  }
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(decisionSelect, 'declined');
+    decisionSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  setInput('色差折让 不采纳理由', '已协商下批处理');
+  setInput('价款折让金额', '0');
+  for (const bad of ['1.005', '1e2']) {
+    setInput('本次预付抵扣', bad);
+    await act(async () => (getByRole(cd, 'button', { name: '确认结算' }) as HTMLButtonElement).click());
+    expect(cd.textContent).toContain('预付抵扣格式无效。');
+  }
+  await click('取消', cd);
+
+  // 直接覆盖 FinancePayables.tsx 自身 cents() 路径（登记付款计划与申请预付款）
+  await click('登记付款计划');
+  const planDlg = dialog('登记付款计划');
+  select('来源合同', po.id);
+  select('付款触发条件', '合同签订后');
+  for (const bad of ['1.005', '1e2']) {
+    input('计划金额', bad);
+    await click('登记计划', planDlg);
+    expect(planDlg.textContent).toContain('填写大于零的计划金额');
+  }
+  expect(store.value.state.payables.plans).toHaveLength(0);
+  input('计划金额', '1000');
+  await click('登记计划', planDlg);
+  expect(store.value.state.payables.plans).toHaveLength(1);
+  await click('申请预付款');
+  const preDlg = dialog('申请预付款');
+  text('付款依据', '合同回签');
+  for (const bad of ['1.005', '1e2']) {
+    input('申请金额', bad);
+    await click('提交审批', preDlg);
+    expect(preDlg.textContent).toContain('申请金额必须大于零。');
+  }
+  expect(store.value.state.payables.requests).toHaveLength(0);
+});

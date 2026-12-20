@@ -241,7 +241,7 @@ export type FulfillmentPurchase = {
     fileIds: string[];
     state: 'draft' | 'pending' | 'approved' | 'rejected' | 'cancelled';
     /** 已批准合同未执行即取消（无收货、无结算、无票据）；已付预付须选择退款或转抵。取消后不恢复，需要时重新建单。 */
-    cancellation?: { at: string; actor: string; reason: string; prepaid: number; prepayment?: 'refund' | 'transfer'; targetPurchaseId?: string; targetPurchaseCode?: string };
+    cancellation?: { at: string; actor: string; actorId?: string; reason: string; prepaid: number; prepayment?: 'refund' | 'transfer'; targetPurchaseId?: string; targetPurchaseCode?: string };
     /** 整单转给其他供应商（原合同取消、新供应商草稿重新审批）。 */
     transferredTo?: { purchaseId: string; purchaseCode: string; supplierId: string; supplier: string; reason: string; at: string; actor: string };
     transferredFrom?: { purchaseId: string; purchaseCode: string; supplierId: string; supplier: string; reason: string };

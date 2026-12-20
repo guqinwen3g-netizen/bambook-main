@@ -5,6 +5,7 @@ import { interfaceLocale, uiText, ui, uiUnit } from '../../../../services/interf
 import React from 'react';
 import { Banner, Button, Checkbox, Facts, Field, Mono, ObjectCell, Pill, Select, SignaturePad, TextArea, TextInput, type Column, type SignatureValue, type Tone } from '../../../../components/mist';
 import type { MistState } from '../../../../server/src/shared/mistWorkspace';
+import { parseMoneyMinor } from '../../../../server/src/shared/mistReconcileMath';
 import { purchaseLineAmountMinor } from '../../../../server/src/shared/mistWorkspacePure';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
 import { receiptReturnedQuantity } from '../../../../server/src/shared/mistFulfillment';
@@ -17,7 +18,7 @@ import { useMistWorkspace } from '../runtime/workspace';
 
 const money = (amount: number, currency: string) => Number.isFinite(amount) ? `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}` : '—';
 const unitPrice = (amount: number, currency: string) => Number.isFinite(amount) ? `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 })} ${currency}` : '—';
-const cents = (value: string) => { const n = Number(value); return value.trim() && Number.isFinite(n) ? Math.round(n * 100) : NaN; };
+const cents = (value: string) => parseMoneyMinor(value) ?? NaN;
 const fmtDay = (at?: string) => at ? platformBusinessDate(at) : '';
 const fmtQty = (qty: number, unit?: string | null) => { const u = uiUnit(unit); return u ? `${qty} ${u}` : `${qty}`; };
 const fmtUnitSuffix = (unit?: string | null) => { const u = uiUnit(unit); return u ? ` ${u}` : ''; };
@@ -274,21 +275,21 @@ export function SettlementConfirmDialog({ settlement: st, busy, canConfirm, fail
     setDeductionFiles([...new Set(st.disputes.flatMap(row => proposals.find(proposal => proposal.id === row.qcDispositionId && proposal.purchaseId === st.purchaseId)?.fileIds || []))].filter(id => state?.files.some(file => file.id === id)));
   } }, [st?.id, workspace?.id]);
   if (!st) return null;
-  const value = cents(applied || '0'), deducted = cents(deduction || '0'), gross = Math.round(st.amount * 100), disputed = st.disputes.reduce((sum, row) => sum + Math.round(row.amount * 100), 0);
-  const net = Math.max(0, gross - (Number.isFinite(deducted) ? deducted : 0)), suggested = Math.min(Math.round(st.suggested * 100), net), changed = value !== suggested, locked = busy || uploading;
+  const value = cents(applied || '0'), deducted = cents(deduction || '0'), gross = parseMoneyMinor(st.amount) ?? Math.round(st.amount * 100), disputed = st.disputes.reduce((sum, row) => sum + (parseMoneyMinor(row.amount) ?? Math.round(row.amount * 100)), 0);
+  const net = Math.max(0, gross - (Number.isFinite(deducted) ? deducted : 0)), suggested = Math.min(parseMoneyMinor(st.suggested) ?? Math.round(st.suggested * 100), net), changed = value !== suggested, locked = busy || uploading;
   const undecided = st.disputes.filter(row => !decisions[row.id]?.decision).length;
-  const adoptedMinor = st.disputes.reduce((sum, row) => sum + (decisions[row.id]?.decision === 'adopted' ? Math.round(row.amount * 100) : 0), 0);
-  const changeDeduction = (next: string) => { const amount = cents(next || '0'); if (value === suggested && Number.isFinite(amount)) setApplied(String(Math.min(Math.round(st.suggested * 100), Math.max(0, gross - amount)) / 100)); setDeduction(next); };
+  const adoptedMinor = st.disputes.reduce((sum, row) => sum + (decisions[row.id]?.decision === 'adopted' ? (parseMoneyMinor(row.amount) ?? Math.round(row.amount * 100)) : 0), 0);
+  const changeDeduction = (next: string) => { const amount = cents(next || '0'); if (value === suggested && Number.isFinite(amount)) setApplied(String(Math.min(parseMoneyMinor(st.suggested) ?? Math.round(st.suggested * 100), Math.max(0, gross - amount)) / 100)); setDeduction(next); };
   const changeDecision = (id: string, decision: '' | 'adopted' | 'declined') => {
     const next = { ...decisions, [id]: { decision, reason: decision === 'declined' ? decisions[id]?.reason || '' : '' } };
     setDecisions(next);
-    changeDeduction(String(Math.min(st.disputes.reduce((sum, row) => sum + (next[row.id]?.decision === 'adopted' ? Math.round(row.amount * 100) : 0), 0), gross) / 100));
+    changeDeduction(String(Math.min(st.disputes.reduce((sum, row) => sum + (next[row.id]?.decision === 'adopted' ? (parseMoneyMinor(row.amount) ?? Math.round(row.amount * 100)) : 0), 0), gross) / 100));
   };
   const submit = () => {
     if (undecided) return setLocal(`还有 ${undecided} 笔争议未作决定：逐笔选择采纳扣款，或不采纳并写明理由。`);
     if (st.disputes.some(row => decisions[row.id]?.decision === 'declined' && !decisions[row.id]!.reason.trim())) return setLocal('不采纳的争议须写明理由。');
     if (deducted > 0 && !allowanceSupported) return setLocal('请更新服务后再确认价款折让');
-    if (!Number.isFinite(deducted) || deducted < 0 || Math.abs(Number(deduction) * 100 - deducted) > 0.000001) return setLocal('确认扣款须为非负金额，最多两位小数。');
+    if (!Number.isFinite(deducted) || deducted < 0) return setLocal('确认扣款须为非负金额，最多两位小数。');
     if (deducted > disputed || deducted > gross) return setLocal('确认扣款不得超过登记争议金额或原结算金额。');
     if (!adoptedMinor && deducted > 0) return setLocal('没有采纳任何争议，不能确认扣款。');
     if (adoptedMinor > 0 && deducted <= 0) return setLocal('已采纳争议，须填写确认扣款金额。');
@@ -296,7 +297,7 @@ export function SettlementConfirmDialog({ settlement: st, busy, canConfirm, fail
     if (deducted > 0 && !note.trim()) return setLocal('确认扣款须填写复核意见。');
     if (deducted > 0 && !deductionFiles.length) return setLocal('确认扣款须附供应商同意的依据文件。');
     if (Number.isNaN(value) || value < 0) return setLocal('预付抵扣格式无效。');
-    if (value > Math.round(st.available * 100)) return setLocal('预付抵扣超过合同剩余可抵扣预付。');
+    if (value > (parseMoneyMinor(st.available) ?? Math.round(st.available * 100))) return setLocal('预付抵扣超过合同剩余可抵扣预付。');
     if (value > net) return setLocal('预付抵扣不能超过扣后结算净额。');
     if (changed && !adjust.trim()) return setLocal('抵扣额与建议不同，请写明调整原因。');
     if (!signature) return setLocal('请先手写签字。');

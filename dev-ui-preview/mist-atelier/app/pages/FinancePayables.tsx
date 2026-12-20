@@ -1,3 +1,4 @@
+import { parseMoneyMinor } from '../../../../server/src/shared/mistReconcileMath';
 import { addToMap } from '../../../../server/src/shared/numericMap';
 import {PayableDialog as Dialog,PayableDialogRecovery} from './PayableDialog';
 import {SupplierInvoiceTypeDialog} from './SupplierInvoiceTypeDialog';
@@ -54,7 +55,7 @@ const STATUS: Record<PayableBillView['status'], { tone: Tone; label: string }> =
 const KIND = { material: '采购', finished: '成品采购', processing: '委外加工' } as const;
 export const apMoney = (amount: number, currency: string) => `${Number.isFinite(amount) ? amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—'} ${currency === 'UNKNOWN' ? uiText('待核对') : currency}`;
 export const apUnitPrice = (amount: number, currency: string) => `${Number.isFinite(amount) ? amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 }) : '—'} ${currency}`;
-const cents = (value: string) => { const n = Number(value); return value.trim() && Number.isFinite(n) ? Math.round(n * 100) : NaN; };
+const cents = (value: string) => parseMoneyMinor(value) ?? NaN;
 // `paid` is direct allocation only; bill clearance also includes the recorded credit sources.
 const billClearedMinor = (bill: PayableBillView) => bill.status === 'void' ? 0 : [bill.paid,bill.prepaymentCredit,bill.advanceCredit,bill.deducted].reduce((sum,value)=>sum+Math.round(value*100),0);
 const today = () => platformBusinessDate(businessNow());
