@@ -1923,4 +1923,102 @@ describe('Wave 32 Track 2: P0-2 八岗位审批提级/Agent 通知读投影白�
       invalid: true,
     });
   });
+
+  it('W158 MaskHardening: normalizes supplier bank keys and enforces global node visit budget on adversarial diamond DAGs', () => {
+    // P1-1: case / underscore / hyphen variants of supplier bank account & drop keys
+    const normState = empty();
+    normState.agentProposals = [
+      {
+        id: 'p-bank-norm',
+        ownerId: 'qc-u',
+        state: 'pending',
+        command: {
+          type: 'market.supplier.bank.save',
+          payload: {
+            SWIFT: 'SWFTUS11',
+            SwiftCode: 'SWFTCN22',
+            swift_code: 'SWFTDE33',
+            'swift-code': 'SWFTGB44',
+            BIC: 'BICXFR55',
+            IBAN: 'DE89370400440532013000',
+            account_no: '6222021012345678',
+            'account-no': '6222021099998888',
+            bank_account: '6222021011112222',
+            beneficiary_account: '6222021033334444',
+            payee_account: '6222021055556666',
+            customRef: 'SWFTUS11 / SWFTCN22 / SWFTDE33 / SWFTGB44 / BICXFR55 / 6222021012345678',
+          },
+        },
+        summary: ['汇款至 DE89370400440532013000 / SWFTUS11 / SWFTDE33 / BICXFR55'],
+      },
+    ] as any;
+    const normOut = projectState(normState, actor(['procurement:read', 'suppliers:read', 'qc:read'], 'qc-u'), empty, 'owner').state.agentProposals![0];
+    expect(normOut.command.payload).toEqual({
+      IBAN: '****3000',
+      account_no: '****5678',
+      'account-no': '****8888',
+      bank_account: '****2222',
+      beneficiary_account: '****4444',
+      payee_account: '****6666',
+      customRef: '已隐藏 / 已隐藏 / 已隐藏 / 已隐藏 / 已隐藏 / ****5678',
+    });
+    expect(normOut.summary).toEqual(['汇款至 ****3000 / 已隐藏 / 已隐藏 / 已隐藏']);
+    expect(JSON.stringify(normOut)).not.toMatch(/SWFTUS11|SWFTCN22|SWFTDE33|SWFTGB44|BICXFR55|DE893704|62220210/);
+
+    // P2-1: 20-layer diamond DAG with back-edge to root (defeats memoization without global visit budget)
+    const makeBackEdgeDag = () => {
+      const root: Record<string, unknown> = { price: 9876, taxAmount: 54321, account_no: '6222021077776666', SWIFT: 'BACKEDGE1' };
+      let node: Record<string, unknown> = { leaf: root, price: 9876, taxAmount: 54321, note: 'USD 9876 税额 54321' };
+      for (let i = 0; i < 20; i++) node = { a: node, b: node };
+      root.child = node;
+      return root;
+    };
+
+    // P2-1: 20-layer diamond DAG with 70-layer deep chain at bottom (propagates hitLimit, defeats memoization)
+    const makeDeepTailDag = () => {
+      let tail: Record<string, unknown> = { price: 9876, taxAmount: 54321, account_no: '6222021077776666', SWIFT: 'DEEPTAIL1' };
+      for (let i = 0; i < 70; i++) tail = { next: tail };
+      let node: Record<string, unknown> = { tail, price: 9876, taxAmount: 54321, note: 'USD 9876 税额 54321' };
+      for (let i = 0; i < 20; i++) node = { a: node, b: node };
+      return node;
+    };
+
+    const backProc = makeBackEdgeDag();
+    const backTax = makeBackEdgeDag();
+    const backBank = makeBackEdgeDag();
+    const tailProc = makeDeepTailDag();
+    const tailTax = makeDeepTailDag();
+    const tailBank = makeDeepTailDag();
+
+    const bankState = empty();
+    bankState.agentProposals = [
+      { id: 'p-dag-back', ownerId: 'qc-u', state: 'pending', command: { type: 'market.supplier.bank.save', payload: backBank }, summary: [makeBackEdgeDag()] },
+      { id: 'p-dag-tail', ownerId: 'qc-u', state: 'pending', command: { type: 'market.supplier.bank.save', payload: tailBank }, summary: [makeDeepTailDag()] },
+    ] as any;
+
+    const t0 = performance.now();
+    const outBackProc = maskProcurementPriceInput('fulfillment.procurement.save', backProc);
+    const outBackTax = maskTaxBaseInput('payable.bill.register', backTax);
+    const outTailProc = maskProcurementPriceInput('fulfillment.procurement.save', tailProc);
+    const outTailTax = maskTaxBaseInput('payable.bill.register', tailTax);
+    const outBackWrapProc = maskProcurementPriceInput('agent.proposal.create', {
+      command: { type: 'fulfillment.procurement.save', payload: makeBackEdgeDag() },
+    });
+    const outBackWrapTax = maskTaxBaseInput('agent.proposal.create', {
+      command: { type: 'payable.bill.register', payload: makeBackEdgeDag() },
+    });
+    const outBanks = projectState(bankState, actor(['procurement:read', 'suppliers:read', 'qc:read'], 'qc-u'), empty, 'owner').state.agentProposals!;
+    expect(performance.now() - t0).toBeLessThan(200);
+
+    for (const out of [outBackProc, outBackTax, outTailProc, outTailTax, outBackWrapProc, outBackWrapTax]) {
+      expect(out).toBe('[RedactedObject]');
+      expect(JSON.stringify(out)).not.toMatch(/9876|54321|62220210|BACKEDGE1|DEEPTAIL1/);
+    }
+    for (const p of outBanks) {
+      // projectState normalizes non-plain maskedPayload ('[RedactedObject]') to {}
+      expect(p.command.payload).toEqual({});
+      expect(p.summary).toEqual(['[RedactedObject]']);
+      expect(JSON.stringify(p)).not.toMatch(/9876|54321|62220210|BACKEDGE1|DEEPTAIL1/);
+    }
+  });
 });
