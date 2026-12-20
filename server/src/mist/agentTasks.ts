@@ -10,7 +10,7 @@ import { validConversationId } from './agentConversations';
 import { isAgentActor, type AgentActor } from './agentDelegation';
 import { identityRecord, personalIdentityId, assertServiceLease, serviceActorFromIdentity, type AgentServiceLease } from './agentIdentities';
 import { fail, MistApiError } from './errors';
-import { redactCredentials } from './redactCredentials';
+import { containsDisplayToken, redactCredentials } from './redactCredentials';
 import { taskScopeHash, type TaskSourceRef } from './agentTaskVisibility';
 import {BATCHABLE_SAFE_DRAFT_COMMANDS,compactPlatformTaskSteps,newPlatformTaskStep,PLATFORM_TASK_DRAFT_BATCH_LIMIT,PLATFORM_TASK_PARALLEL_READ_TOOLS,PLATFORM_TASK_TURN_LIMIT,type PlatformTaskPlan,type PlatformTaskProgress} from './platformTaskPlan';
 import{responseLocale,type ResponseLocale}from'./responseLanguage';
@@ -561,6 +561,10 @@ export async function askTaskQuestion(db:any,actor:TokenPayload,lease:AgentTaskL
   if(Object.keys(input).some(k=>!['requestId','question'].includes(k)))fail('INVALID_INPUT','提问字段无效',400);
   const requestId=rid(input.requestId),question=redactCredentials(plain(input.question,2000,'需要补充的资料'));
   await lockTaskRecord(db,lease.workspaceId,lease.taskId);
+  // Intentionally no pastOperation replay: asking transitions to waiting_human and clears the lease,
+  // so same-lease retries must fail at assertTaskLease (401). Checking after assertTaskLease would only
+  // match a later run reusing an old requestId and falsely return running without suspending the task
+  // (event() rejects duplicate requestIds with 409 CONFLICT instead); checking before would bypass fencing.
   const {row,value:c}=await assertTaskLease(db,actor,lease,now);
   if((c.questions??[]).length>=10)fail('AGENT_TASK_LIMIT','任务提问已达上限，请结束后重新安排',422);
   const n=next(c,now,'question',requestId,[question]);n.controlVersion++;n.state='waiting_human';n.runtimeUsedMs=usedRuntime(c,now);n.lease=undefined;
@@ -671,7 +675,11 @@ export async function finishTask(db: any, actor: TokenPayload, lease: AgentTaskL
 }
 export async function finishTaskSession(db:any,actor:TokenPayload,control:AgentTaskControlLease,workerId:string,input:Record<string,unknown>,now:number){
   if(Object.keys(input).some(k=>!['requestId','result','outcome'].includes(k))||!['succeeded','failed','stopped'].includes(String(input.outcome)))fail('INVALID_INPUT','任务结果无效',400);
-  const requestId=rid(input.requestId),result=redactCredentials(plain(input.result,4000,'执行结果'));await lockTaskRecord(db,control.workspaceId,control.taskId);const{row,value:c}=await taskRecord(db,control.workspaceId,control.taskId);await assertTaskControl(db,actor,control,now);
+  const requestId=rid(input.requestId),result=redactCredentials(plain(input.result,4000,'执行结果'));await lockTaskRecord(db,control.workspaceId,control.taskId);const{row,value:c}=await taskRecord(db,control.workspaceId,control.taskId);
+  // Intentionally no pastOperation replay: finishing moves the task to a terminal state and invalidates
+  // the control credential, so resolveTaskControl and assertTaskControl reject retries with 401 by design.
+  // Checking after assertTaskControl is unreachable for terminal replays; checking before would bypass invalidation.
+  await assertTaskControl(db,actor,control,now);
   if(c.state==='waiting_time'||c.state==='waiting_condition')fail('AGENT_TASK_NOT_READY','请到约定时间后重新读取再报告',409);
   const completion=taskCompletion(c,input.outcome);
   if(c.state==='paused'||c.state==='waiting_human'||c.waitingProposalIds.length)fail('AGENT_TASK_NOT_READY','任务已暂停或等待本人确认',409);
@@ -843,8 +851,12 @@ export async function personalTaskActivityCandidates(db: any, workspaceId: strin
   return rows.map((row: unknown) => record(row, workspaceId));
 }
 
+// Reuse containsDisplayToken (which uses (?<![A-Za-z0-9]) instead of \b so x_bms1_/x_sk- cannot slip past),
+// plus a narrow fallback keeping dot-separated custom tokens, uppercase sk-, and 8-char Bearer prefixes blocked.
+const ACTIVITY_CREDENTIAL_FALLBACK_RE = /(?<![A-Za-z0-9])(?:(?:bma1|bmc1|bms1|bmt1|aft1)[._][A-Za-z0-9_-]+|(?:Bearer\s+|sk-)[A-Za-z0-9_-]{8,})/i;
+
 function activityText(value: string | undefined) {
-  if (!value || /\b(?:bma1|bmc1|bms1|bmt1|aft1)[_.][A-Za-z0-9_-]+|\b(?:Bearer\s+|sk-)[A-Za-z0-9_-]{8,}/i.test(value)) return;
+  if (!value || containsDisplayToken(value) || ACTIVITY_CREDENTIAL_FALLBACK_RE.test(value)) return;
   return value.replace(/[\u0000-\u001f\u007f\s]+/gu, ' ').trim() || undefined;
 }
 

@@ -112,7 +112,7 @@ export type AutomationJob = { workspaceId: string; id: string; version: number; 
 export const automationView = (c: AutomationRecord): AutomationView => ({ id: c.id, name: c.name, trigger: c.trigger, time: c.time, instructions: c.instructions, enabled: c.enabled, version: c.version, createdAt: c.createdAt, updatedAt: c.updatedAt, runs: c.runs, ...(c.halted ? { halted: c.halted } : {}) });
 
 const key = (id: string) => { if (!/^[A-Za-z0-9-]{1,80}$/.test(id)) fail('INVALID_INPUT', '规则编号无效', 400); return AUTOMATION_PREFIX + id; };
-const text = (value: unknown, label: string, limit: number) => { if (typeof value !== 'string' || !value.trim() || value.length > limit) fail('INVALID_INPUT', `${label}须为 1–${limit} 字`, 400); return (value as string).trim(); };
+const text = (value: unknown, label: string, limit: number) => { if (typeof value !== 'string' || !value.trim() || value.length > limit || /\u0000/.test(value)) fail('INVALID_INPUT', `${label}须为 1–${limit} 字`, 400); return (value as string).trim(); };
 
 export async function automationRecord(db: any, workspaceId: string, id: string) {
   const row = await db.mistCommandReceipt.findUnique({ where: { workspaceId_requestId: { workspaceId, requestId: key(id) } } });

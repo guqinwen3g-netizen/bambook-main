@@ -2,7 +2,7 @@ import { beforeEach, expect, it } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
 import { MemoryMistDatabase } from './__tests__/support';
 import { createIdentity, identityRecord, identityView, issueServiceKey, revokeServiceKey } from './agentIdentities';
-import { answerTaskQuestion, askTaskQuestion, assertTaskLease, changeTask, checkTaskCondition, checkpointTask, claimTask, createTask, finishTask, heartbeatTask, issueTaskControl, parkTaskForPendingProposals, releasePlatformTask, reserveTaskStep, saveTaskSources, settleTaskProposal, taskRecord, taskView, waitTaskForProposal, waitTaskUntil, type AgentTaskLease } from './agentTasks';
+import { answerTaskQuestion, askTaskQuestion, assertTaskLease, changeTask, checkTaskCondition, checkpointTask, claimTask, createTask, finishTask, finishTaskSession, heartbeatTask, issueTaskControl, parkTaskForPendingProposals, releasePlatformTask, reserveTaskStep, saveTaskSources, settleTaskProposal, taskRecord, taskView, waitTaskForProposal, waitTaskUntil, type AgentTaskLease } from './agentTasks';
 import type { AgentActor } from './agentDelegation';
 import type { TokenPayload } from '../auth/service';
 import {advanceTaskSources, agentDailyUsage, duePlatformTasks, duePlatformTasksPage, listTasks, personalTaskActivity, personalTaskActivityCandidates, platformTaskUsage, TASK_FIELD, TASK_HASH, TASK_PREFIX} from './agentTasks';
@@ -38,6 +38,19 @@ it('projects only current public tool activity and drops credential-like strings
   expect(personalTaskActivity({
     ...view,name:'请使用 sk-test-secret-1234',trail:[{...view.trail[0],label:'aft1.private-cursor',progress:'bms1_private'}],
   })).toEqual({id:taskId,name:'小竹任务',state:'running',executionStage:'tool'});
+  for (const leaked of ['x_bms1_secret_token', 'x_sk-test-secret-1234', 'x_SK-12345678', 'x_bma1.dot_token', 'x_aft1.private-cursor', 'x_Bearer abcdefgh1234', 'ERR_bms1_token']) {
+    expect(personalTaskActivity({
+      ...view,name:leaked,trail:[{...view.trail[0],label:leaked}],
+    })).toEqual({id:taskId,name:'小竹任务',state:'running',executionStage:'tool'});
+  }
+  expect(personalTaskActivity({
+    ...view,name:'risk-management 核对',trail:[{...view.trail[0],label:'处理 desk-overview123'}],
+  })).toEqual({id:taskId,name:'risk-management 核对',state:'running',executionStage:'tool',currentStep:'处理 desk-overview123'});
+  for (const benign of ['draft1.pdf', 'Draft1_v2.xlsx', '处理 draft1.pdf 报价单', 'craft1_sample']) {
+    expect(personalTaskActivity({
+      ...view,name:benign,trail:[{...view.trail[0],label:benign}],
+    })).toEqual({id:taskId,name:benign,state:'running',executionStage:'tool',currentStep:benign});
+  }
   expect(personalTaskActivity({...view,state:'waiting_time'})).toBeUndefined();
 });
 it('persists exact intent references separately from actual task reads and distinguishes same-label identity in idempotency',async()=>{
@@ -789,4 +802,38 @@ it('W161-P2-8: acquires FOR UPDATE task row lock on checkpoint/wait/settle/finis
   expect(finished.lockCalls).toHaveLength(1);
   expect(finished.lockCalls[0].sql).toContain('FOR UPDATE');
   expect(finished.lockCalls[0].params).toEqual([workspaceId, TASK_PREFIX + taskId]);
+});
+
+it('fences askTaskQuestion retries and finishTaskSession terminal retries by state-machine design', async () => {
+  const firstRun = await claim();
+  const askReqId = randomUUID();
+  const questionText = '请提供准确工厂交期。';
+  const waiting = await tx(d => askTaskQuestion(d, service, firstRun.lease, { requestId: askReqId, question: questionText }, now));
+  expect(waiting.state).toBe('waiting_human');
+
+  // Same-lease retry fails at assertTaskLease (401), never replaying.
+  await expect(tx(d => askTaskQuestion(d, service, firstRun.lease, { requestId: askReqId, question: questionText }, now)))
+    .rejects.toMatchObject({ code: 'AGENT_TASK_LEASE_INVALID', status: 401 });
+
+  // After owner answers and a new run claims, reusing the old requestId fails loudly with CONFLICT (409)
+  // rather than silently returning running without suspending the task.
+  await tx(d => answerTaskQuestion(d, actor, workspaceId, taskId, {
+    requestId: randomUUID(),
+    version: waiting.version,
+    questionId: waiting.questions![0].id,
+    answer: '11月25日',
+  }, now));
+  const secondRun = await claim();
+  await expect(tx(d => askTaskQuestion(d, service, secondRun.lease, { requestId: askReqId, question: questionText }, now)))
+    .rejects.toMatchObject({ code: 'CONFLICT', status: 409 });
+
+  // finishTaskSession transitions to terminal state and invalidates control lease on retry (401).
+  const current = (await tx(d => taskRecord(d, workspaceId, taskId))).value;
+  const issued = await tx(d => issueTaskControl(d, actor, workspaceId, taskId, { requestId: randomUUID(), version: current.controlVersion }, (w, t, g) => [w, t, g].join('.'), now, []));
+  const control = { workspaceId, taskId, hash: digest(issued.token) };
+  const finishReqId = randomUUID();
+  const ended = await tx(d => finishTaskSession(d, actor, control, 'worker-1', { requestId: finishReqId, outcome: 'succeeded', result: '已核对完成。' }, now));
+  expect(ended.state).toBe('succeeded');
+  await expect(tx(d => finishTaskSession(d, actor, control, 'worker-1', { requestId: finishReqId, outcome: 'succeeded', result: '已核对完成。' }, now)))
+    .rejects.toMatchObject({ code: 'AGENT_TASK_CONTROL_INVALID', status: 401 });
 });

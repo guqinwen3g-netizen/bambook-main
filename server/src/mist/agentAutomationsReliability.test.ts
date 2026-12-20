@@ -1240,3 +1240,15 @@ it('W165 NIT-1: guards duplicate abandonWait calls and does not emit AUTOMATION_
     vi.useRealTimers();
   }
 });
+
+it('rejects NUL bytes in automation name, instructions, and requestId', async () => {
+  expect(() => parseAutomationInput({ name: '规则\u0000名', trigger: 'daily', time: '09:00', instructions: '汇总待办' }))
+    .toThrowError(expect.objectContaining({ code: 'INVALID_INPUT', status: 400 }));
+  expect(() => parseAutomationInput({ name: '每日汇总', trigger: 'daily', time: '09:00', instructions: '汇总\u0000待办' }))
+    .toThrowError(expect.objectContaining({ code: 'INVALID_INPUT', status: 400 }));
+  const db = new MemoryMistDatabase();
+  const actor = { userId: 'u-nul', displayName: 'Owner', permissions: ['ai:chat'], roles: [], departmentIds: [], authorizationLoaded: true, credentialVersion: 'cv' } as any;
+  await expect(saveAutomation(db as any, actor, randomUUID(), undefined, {
+    name: '每日汇总', trigger: 'daily', time: '09:00', instructions: '汇总待办', requestId: 'req\u00001',
+  }, t0)).rejects.toMatchObject({ code: 'INVALID_INPUT', status: 400 });
+});
