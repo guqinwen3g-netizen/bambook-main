@@ -79,11 +79,29 @@ function safeLogErrorMeta(err: unknown): { errorName: string; code?: string } {
   return { errorName, ...(code ? { code } : {}) };
 }
 
-const EXPECTED_UPDATED_AT_ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+const EXPECTED_UPDATED_AT_ISO_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-](\d{2}):(\d{2}))$/;
 
 function parseExpectedUpdatedAt(value: unknown): { ok: true; date: Date | null } | { ok: false } {
   if (value === undefined || value === null || value === '') return { ok: true, date: null };
-  if (typeof value !== 'string' || !EXPECTED_UPDATED_AT_ISO_RE.test(value)) return { ok: false };
+  if (typeof value !== 'string') return { ok: false };
+  const match = EXPECTED_UPDATED_AT_ISO_RE.exec(value);
+  if (!match) return { ok: false };
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) return { ok: false };
+  if (match[7] !== undefined && (Number(match[7]) > 23 || Number(match[8]) > 59)) return { ok: false };
+  const calendarCheck = new Date(Date.UTC(year, month - 1, day));
+  if (
+    calendarCheck.getUTCFullYear() !== year ||
+    calendarCheck.getUTCMonth() !== month - 1 ||
+    calendarCheck.getUTCDate() !== day
+  ) {
+    return { ok: false };
+  }
   const parsed = new Date(value);
   if (Number.isNaN(parsed.getTime())) return { ok: false };
   return { ok: true, date: parsed };
@@ -1340,22 +1358,20 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const companyId = actorCompanyId(req);
     try {
       await options.prisma.$transaction(async tx => {
-        if (expected.date) {
-          if (typeof (tx as any).$queryRaw === 'function') {
-            await tx.$queryRaw`SELECT id FROM "Role" WHERE id = ${role.id} FOR UPDATE`;
-          }
-          const current = typeof tx.role?.findUnique === 'function'
-            ? await tx.role.findUnique({ where: { id: role.id }, select: { updatedAt: true, companyId: true, isSystem: true } })
-            : role;
-          if (!current || (companyId && current.companyId !== companyId)) {
-            throw new RoleWriteRejectedError('岗位不存在。', 404, 'NOT_FOUND');
-          }
-          if (isSystemRole({ id: role.id, isSystem: current.isSystem })) {
-            throw new RoleWriteRejectedError('系统岗位不能改名或删除，只能调整权限。', 409, 'SYSTEM_ROLE');
-          }
-          if (!current.updatedAt || new Date(current.updatedAt).getTime() !== expected.date.getTime()) {
-            throw new RoleWriteRejectedError('岗位信息已被其他操作更新，请刷新后重试。', 409, 'VERSION_CONFLICT');
-          }
+        if (typeof (tx as any).$queryRaw === 'function') {
+          await tx.$queryRaw`SELECT id FROM "Role" WHERE id = ${role.id} FOR UPDATE`;
+        }
+        const current = typeof tx.role?.findUnique === 'function'
+          ? await tx.role.findUnique({ where: { id: role.id }, select: { updatedAt: true, companyId: true, isSystem: true } })
+          : role;
+        if (!current || (companyId && current.companyId !== companyId)) {
+          throw new RoleWriteRejectedError('岗位不存在。', 404, 'NOT_FOUND');
+        }
+        if (isSystemRole({ id: role.id, isSystem: current.isSystem })) {
+          throw new RoleWriteRejectedError('系统岗位不能改名或删除，只能调整权限。', 409, 'SYSTEM_ROLE');
+        }
+        if (expected.date && (!current.updatedAt || new Date(current.updatedAt).getTime() !== expected.date.getTime())) {
+          throw new RoleWriteRejectedError('岗位信息已被其他操作更新，请刷新后重试。', 409, 'VERSION_CONFLICT');
         }
         await tx.role.update({ where: { id: role.id }, data: { name: input.name, description: input.description } });
         await createAdminAuditLog(tx, req, {
@@ -1716,22 +1732,20 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const companyId = actorCompanyId(req);
     try {
       await options.prisma.$transaction(async tx => {
-        if (expected.date) {
-          if (typeof (tx as any).$queryRaw === 'function') {
-            await tx.$queryRaw`SELECT id FROM "Role" WHERE id = ${id} FOR UPDATE`;
-          }
-          const current = typeof tx.role?.findUnique === 'function'
-            ? await tx.role.findUnique({ where: { id }, select: { updatedAt: true, companyId: true, isSystem: true, name: true } })
-            : role;
-          if (!current || (companyId && current.companyId !== companyId)) {
-            throw new RoleWriteRejectedError('岗位不存在。', 404, 'NOT_FOUND');
-          }
-          if (addScopes.includes('*') && !isSuperAdminRole({ id, name: current.name ?? role.name })) {
-            throw new RoleWriteRejectedError('全部权限只属于“总经理”岗位，其他岗位须逐项组合权限。', 400, 'INVALID_PERMISSION');
-          }
-          if (!current.updatedAt || new Date(current.updatedAt).getTime() !== expected.date.getTime()) {
-            throw new RoleWriteRejectedError('岗位权限已被其他操作更新，请刷新后重试。', 409, 'VERSION_CONFLICT');
-          }
+        if (typeof (tx as any).$queryRaw === 'function') {
+          await tx.$queryRaw`SELECT id FROM "Role" WHERE id = ${id} FOR UPDATE`;
+        }
+        const current = typeof tx.role?.findUnique === 'function'
+          ? await tx.role.findUnique({ where: { id }, select: { updatedAt: true, companyId: true, name: true } })
+          : role;
+        if (!current || (companyId && current.companyId !== companyId)) {
+          throw new RoleWriteRejectedError('岗位不存在。', 404, 'NOT_FOUND');
+        }
+        if (addScopes.includes('*') && !isSuperAdminRole({ id, name: current.name ?? role.name })) {
+          throw new RoleWriteRejectedError('全部权限只属于“总经理”岗位，其他岗位须逐项组合权限。', 400, 'INVALID_PERMISSION');
+        }
+        if (expected.date && (!current.updatedAt || new Date(current.updatedAt).getTime() !== expected.date.getTime())) {
+          throw new RoleWriteRejectedError('岗位权限已被其他操作更新，请刷新后重试。', 409, 'VERSION_CONFLICT');
         }
         for (const perm of resolvedAddPerms) {
           await tx.rolePermission.upsert({

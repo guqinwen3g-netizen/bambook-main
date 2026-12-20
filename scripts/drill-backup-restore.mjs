@@ -23,9 +23,9 @@
  */
 // ★ v3.212：安全闸 / libpq 调用口 / 结构清单全部走 `lib/drill-db.mjs`，
 //   与 `drill-migration-roundtrip.mjs` 共用同一份 —— "只删自己建的那一个库"这句承诺不许有两份实现。
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join, resolve, sep } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { loadEnvForScript } from './lib/acceptance-selfcheck.mjs';
 import { parseDatabaseUrl, assertDrillName, makePg, dbCounts, inventoryLines, diffLines, dbExists, seconds } from './lib/drill-db.mjs';
 
@@ -55,10 +55,25 @@ say(`源库=<本地测试库:${src.db}> 演练库=${DRILL} 主机=${src.host}:${
 if (dbExists(q, DRILL)) { say(`✗ 演练库 ${DRILL} 已存在 ⇒ 拒绝跑（要么换名，要么先由你确认它是我上次留下的）`); process.exit(1); }
 
 // 1) dump 到临时目录（★ 断言不落定时备份目录）
-const DIR = mkdtempSync(join(tmpdir(), 'bambook-drill-'));
-const BACKUP_ROOT = resolve(process.env.SMOKE_BACKUP_DIR || process.env.BACKUP_DIR || join(homedir(), 'BambookBackups'));
-const resolvedDir = resolve(DIR);
-if (resolvedDir === BACKUP_ROOT || resolvedDir.startsWith(BACKUP_ROOT + sep)) { say('✗ 临时目录落在了定时备份区 ⇒ 拒绝'); process.exit(1); }
+const resolveReal = (p) => {
+  const abs = resolve(p);
+  try { return realpathSync(abs); } catch (e) { if (e?.code === 'ENOENT') return abs; throw e; }
+};
+const isInsideDir = (child, parent) => {
+  const rel = relative(parent, child);
+  return rel === '' || (rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel));
+};
+const rawBackup = (process.env.SMOKE_BACKUP_DIR || '').trim() || (process.env.BACKUP_DIR || '').trim() || join(homedir(), 'BambookBackups');
+const backupReal = resolveReal(rawBackup);
+const tmpReal = resolveReal(tmpdir());
+if (isInsideDir(tmpReal, backupReal)) { say('✗ 临时目录落在了定时备份区 ⇒ 拒绝'); process.exit(1); }
+const DIR = mkdtempSync(join(tmpReal, 'bambook-drill-'));
+const dirReal = resolveReal(DIR);
+if (isInsideDir(dirReal, backupReal)) {
+  rmSync(DIR, { recursive: true, force: true });
+  say('✗ 临时目录落在了定时备份区 ⇒ 拒绝');
+  process.exit(1);
+}
 const DUMP = join(DIR, 'drill.dump');
 let t = Date.now();
 pg('pg_dump', ['-Fc', '-f', DUMP, '-d', src.db]);
