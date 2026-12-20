@@ -300,7 +300,7 @@ export function SettlementConfirmDialog({ settlement: st, busy, canConfirm, fail
   } }, [st?.id, workspace?.id]);
   if (!st) return null;
   const value = cents(applied || '0'), deducted = cents(deduction || '0'), gross = parseMoneyMinor(st.amount) ?? Math.round(st.amount * 100), disputed = st.disputes.reduce((sum, row) => sum + (parseMoneyMinor(row.amount) ?? Math.round(row.amount * 100)), 0);
-  const net = Math.max(0, gross - (Number.isFinite(deducted) ? deducted : 0)), suggested = Math.min(parseMoneyMinor(st.suggested) ?? Math.round(st.suggested * 100), net), changed = value !== suggested, locked = busy || uploading;
+  const net = Math.max(0, gross - (Number.isFinite(deducted) ? deducted : 0)), availableMinor = parseMoneyMinor(st.available) ?? Math.round(st.available * 100), suggested = Math.min(parseMoneyMinor(st.suggested) ?? Math.round(st.suggested * 100), net), changed = value !== suggested, locked = busy || uploading;
   const undecided = st.disputes.filter(row => !decisions[row.id]?.decision).length;
   const adoptedMinor = st.disputes.reduce((sum, row) => sum + (decisions[row.id]?.decision === 'adopted' ? (parseMoneyMinor(row.amount) ?? Math.round(row.amount * 100)) : 0), 0);
   const changeDeduction = (next: string) => { const amount = cents(next || '0'); if (value === suggested && Number.isFinite(amount)) setApplied(String(Math.min(parseMoneyMinor(st.suggested) ?? Math.round(st.suggested * 100), Math.max(0, gross - amount)) / 100)); setDeduction(next); };
@@ -354,7 +354,7 @@ export function SettlementConfirmDialog({ settlement: st, busy, canConfirm, fail
         </FieldGroup>}
         {!!st.disputes.length && <Field label={uiText('价款折让金额')} required error={!allowanceSupported ? uiText('请更新服务后再确认价款折让') : undefined}><TextInput aria-label={uiText('价款折让金额')} type="number" min="0" max={Math.min(disputed, gross) / 100} step="0.01" value={deduction} disabled={locked || !canConfirm || !allowanceSupported} onChange={e => changeDeduction(e.target.value)}/></Field>}
         {deducted > 0 && <Field label={uiText('折让文件')} required><DraftFiles ids={deductionFiles} onChange={setDeductionFiles} onBusyChange={setUploading} disabled={busy || !canConfirm} hint=""/></Field>}
-        <Field label={uiText("本次预付抵扣")} required><TextInput aria-label={uiText("本次预付抵扣")} type="number" min="0" step="0.01" value={applied} disabled={locked} onChange={e => setApplied(e.target.value)} /></Field>
+        <Field label={uiText("本次预付抵扣")} required><TextInput aria-label={uiText("本次预付抵扣")} type="number" min="0" max={Math.max(0, Math.min(availableMinor, net)) / 100} step="0.01" value={applied} disabled={locked} onChange={e => setApplied(e.target.value)} /></Field>
         {changed && <Field label={uiText("调整原因")} required><TextInput aria-label={uiText("调整原因")} value={adjust} disabled={locked} onChange={e => setAdjust(e.target.value)} /></Field>}
         <Field label={uiText("复核意见")} required={deducted > 0}><TextArea aria-label={uiText("复核意见")} rows={2} value={note} disabled={locked} onChange={e => setNote(e.target.value)} /></Field>
         <Field label={uiText("确认签字")} required><div data-ai-guide="settlement.confirm-dialog.signature" data-ai-guide-label={uiText("确认签字")}><SignaturePad key={`${workspace?.id||''}:${st.id}`} ariaLabel="确认签字" disabled={locked || !canConfirm} onChange={setSignature} /></div></Field>

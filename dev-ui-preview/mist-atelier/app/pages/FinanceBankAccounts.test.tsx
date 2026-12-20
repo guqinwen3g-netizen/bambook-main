@@ -919,4 +919,79 @@ describe('W28 BankAccountDialog & FxDialog locking, useUnsavedGuard & EN i18n', 
     inputValue(dialog, '入账本币金额', '7123.45');
     expect(dialog.textContent).toContain('成交汇率 7.123450');
   });
+
+  it('W166: sets min="0.01" on FX amounts, inputMode="decimal" on lock rate, uses ok-ink on gain, and clarifies PeriodCloseCard header/punctuation', async () => {
+    renderDialog(newFxDraft('settlement', store.state));
+    let dialog = getByRole(document.body, 'dialog');
+    expect((getByLabelText(dialog, '卖出原币金额') as HTMLInputElement).getAttribute('min')).toBe('0.01');
+    expect((getByLabelText(dialog, '入账本币金额') as HTMLInputElement).getAttribute('min')).toBe('0.01');
+
+    act(() => root.render(<MistRoot><ToastProvider><FxDialog key="lock" state={store.state!} draft={newFxDraft('lock', store.state)} onClose={vi.fn()} /></ToastProvider></MistRoot>));
+    dialog = getByRole(document.body, 'dialog');
+    expect((getByLabelText(dialog, '原币金额') as HTMLInputElement).getAttribute('min')).toBe('0.01');
+    expect((getByLabelText(dialog, '锁定汇率') as HTMLInputElement).getAttribute('inputmode')).toBe('decimal');
+
+    store.state = {
+      ...store.state!,
+      periodCloses: [
+        {
+          month: '2026-08',
+          closedAt: '2026-09-01T00:00:00Z',
+          closedBy: '财务甲',
+          note: '月度核对完成',
+          reopened: { reason: '补登水单', actor: '主管乙', at: '2026-09-02T00:00:00Z' },
+        },
+        {
+          month: '2026-07',
+          closedAt: '2026-08-01T00:00:00Z',
+          closedBy: '财务甲',
+          note: '确认关闭',
+        },
+        {
+          month: '2026-06',
+          closedAt: '2026-07-01T00:00:00Z',
+          closedBy: '财务甲',
+          note: '财务报表',
+          reopened: { reason: '已取消', actor: '确认关闭', at: '2026-07-02T00:00:00Z' },
+        },
+      ],
+    };
+    setInterfaceLanguage('zh-CN');
+    act(() => root.render(<MistRoot><ToastProvider><PeriodCloseCard /></ToastProvider></MistRoot>));
+    let closeTable = getByRole(host, 'table', { name: '结账记录' });
+    expect(getByRole(closeTable, 'columnheader', { name: '结账人 / 日期' })).toBeTruthy();
+    expect(closeTable.textContent).toContain('月度核对完成；反结账：补登水单（主管乙）');
+
+    await ensureEnglishCatalogue();
+    setInterfaceLanguage('en-US');
+    act(() => root.render(<MistRoot><ToastProvider><PeriodCloseCard /></ToastProvider></MistRoot>));
+    closeTable = getByRole(host, 'table', { name: 'Close history' });
+    expect(closeTable.textContent).toContain('月度核对完成; Reopen period: 补登水单 (主管乙)');
+    // Dict-key-colliding user note / reopen reason / actor must NOT be translated by DataTable.
+    expect(closeTable.textContent).toContain('确认关闭');
+    expect(closeTable.textContent).toContain('财务报表; Reopen period: 已取消 (确认关闭)');
+    setInterfaceLanguage('zh-CN');
+
+    const revalState = {
+      ...store.state!,
+      fxRevaluations: [
+        {
+          id: 'rev-1',
+          code: 'FXR-1',
+          month: '2026-08',
+          monthEnd: '2026-08-31',
+          unrealized: 120.5,
+          realized: 0,
+          total: 120.5,
+          lines: [],
+          actor: '财务',
+          createdAt: '2026-09-01T00:00:00Z',
+        },
+      ],
+    };
+    store.state = revalState as any;
+    act(() => root.render(<MistRoot><ToastProvider><FxRevaluationCard /></ToastProvider></MistRoot>));
+    const gainEl = [...host.querySelectorAll<HTMLElement>('.mist-num')].find(el => el.textContent?.includes('120.50'));
+    expect(gainEl?.style.color).toBe('var(--mist-ok-ink)');
+  });
 });

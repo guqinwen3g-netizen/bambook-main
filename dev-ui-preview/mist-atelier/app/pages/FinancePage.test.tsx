@@ -1023,3 +1023,60 @@ it('W149-R2: isolates A->B->A in-flight execute, closes drawer on session switch
     { expectedRevision: 15 },
   );
 });
+
+it('W166: surfaces failures inside suggestConfirm and previewInvoice dialogs and clears stale page failure before opening', async () => {
+  const s = store.value.state;
+  s.receipts[0] = { ...s.receipts[0], state: 'suggested', suggest: 'invoice', confidence: 92 };
+  s.invoices[0] = { ...s.invoices[0], financeStatus: 'confirmed', open: 100 };
+  route = { view: 'payment-vouchers' };
+  render();
+
+  // Trigger a stale page-level failure via inline reconcile, then verify suggestConfirm opens clean.
+  store.value.run.mockClear();
+  store.value.run.mockRejectedValueOnce(new Error('页面旧错-建议'));
+  await click('确认核销');
+  expect(store.value.run).toHaveBeenCalledTimes(1);
+  await click('核对并采纳');
+  const suggestDlg = getByRole(document.body, 'dialog', { name: '采纳匹配建议' });
+  expect(suggestDlg.textContent).not.toContain('页面旧错-建议');
+  store.value.run.mockRejectedValueOnce(new Error('批量核销失败'));
+  await act(async () => getByRole(suggestDlg, 'button', { name: /核销 1 笔/ }).click());
+  expect(store.value.run).toHaveBeenCalledTimes(2);
+  expect(suggestDlg.textContent).toContain('批量核销失败');
+  await act(async () => getByRole(suggestDlg, 'button', { name: '取消' }).click());
+
+  // Add an allocation row so 查看核销票据 is rendered, trigger a stale page-level failure, then open previewInvoice.
+  store.value = { ...store.value, state: { ...s, allocations: [{ id: 'al-w166', receiptId: 'receipt', invoiceId: 'invoice', amount: 10, currency: 'EUR', actor: '财务', createdAt: `${today()}T02:00:00Z` }] } };
+  render();
+  input('本次核销金额', '10');
+  store.value.run.mockClear();
+  store.value.run.mockRejectedValueOnce(new Error('页面旧错-明细'));
+  await click('确认核销');
+  expect(store.value.run).toHaveBeenCalledTimes(1);
+  await click('查看核销票据');
+  let previewDlg = getByRole(document.body, 'dialog', { name: 'INV-EUR' });
+  expect(previewDlg.textContent).not.toContain('页面旧错-明细');
+  await act(async () => getByRole(previewDlg, 'button', { name: '关闭' }).click());
+
+  // Trigger a stale page-level failure, then verify previewInvoice opened via invoices tab row click clears it.
+  store.value.run.mockClear();
+  store.value.run.mockRejectedValueOnce(new Error('页面旧错-列表'));
+  await click('确认核销');
+  expect(store.value.run).toHaveBeenCalledTimes(1);
+  await act(async () => getByRole(host, 'tab', { name: /^发票/ }).click());
+  const invTable = getByRole(host, 'table', { name: '发票' });
+  await act(async () => getAllByRole(invTable, 'row')[1].click());
+  previewDlg = getByRole(document.body, 'dialog', { name: 'INV-EUR' });
+  expect(previewDlg.textContent).not.toContain('页面旧错-列表');
+  await act(async () => getByRole(previewDlg, 'button', { name: '关闭' }).click());
+
+  store.value = { ...store.value, state: { ...s, invoices: s.invoices.map((inv: any, idx: number) => idx === 0 ? { ...inv, financeStatus: 'pending', open: 0 } : inv) } };
+  store.value.run.mockClear();
+  store.value.run.mockRejectedValueOnce(new Error('应收确认失败'));
+  route = { view: 'payment-vouchers', id: 'invoice' };
+  render();
+  previewDlg = getByRole(document.body, 'dialog', { name: 'INV-EUR' });
+  await act(async () => getByRole(previewDlg, 'button', { name: '确认应收' }).click());
+  expect(store.value.run).toHaveBeenCalledTimes(1);
+  expect(previewDlg.textContent).toContain('应收确认失败');
+});

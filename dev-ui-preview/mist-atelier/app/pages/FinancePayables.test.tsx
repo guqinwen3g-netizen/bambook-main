@@ -2640,3 +2640,65 @@ it('W145-C: same-frame double click on execute lock does not prematurely invoke 
   window.dispatchEvent(failedUnload);
   expect(failedUnload.defaultPrevented).toBe(true);
 });
+
+it('W166: surfaces failure inside unlinkPlanId dialog and sets major-unit max on SettlementConfirmDialog prepayment input', async () => {
+  const s = store.value.state;
+  s.payables!.payments = [{
+    id: 'sp-unlink-1',
+    code: 'SP-UNLINK-1',
+    supplierId: po.supplierId,
+    supplier: po.supplier,
+    currency: po.currency,
+    amount: 100,
+    date: day,
+    reference: 'REF-U1',
+    allocations: [],
+    paymentId: 'pay-u1',
+    planId: 'plan-u1',
+    planLinked: true,
+    fileIds: [],
+    recordedBy: '财务',
+    recordedAt: ctx.now,
+  } as any];
+  store.value.run = vi.fn()
+    .mockRejectedValueOnce(new Error('冲回旧错'))
+    .mockRejectedValueOnce(new Error('取消对应失败'));
+  route = { view: 'payment-vouchers', section: 'payables', id: 'sp-unlink-1' };
+  render();
+  // Leave a stale failure from reasonDraft closing without clearing failure.
+  await click('付款冲回');
+  const reverseDlg = getByRole(document.body, 'dialog', { name: '付款冲回' });
+  const reasonEl = getByLabelText(reverseDlg, '冲回原因') as HTMLTextAreaElement;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(reasonEl, '测试原因');
+    reasonEl.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => getByRole(reverseDlg, 'button', { name: '确认冲回' }).click());
+  expect(reverseDlg.textContent).toContain('冲回旧错');
+  await act(async () => getByRole(reverseDlg, 'button', { name: '取消' }).click());
+  await act(async () => getByRole(getByRole(document.body, 'dialog', { name: '离开此页面？' }), 'button', { name: '放弃更改离开' }).click());
+
+  await click('取消计划对应');
+  const unlinkDlg = getByRole(document.body, 'dialog', { name: '取消计划对应' });
+  expect(unlinkDlg.textContent).not.toContain('冲回旧错');
+  await act(async () => getByRole(unlinkDlg, 'button', { name: '确认取消' }).click());
+  expect(unlinkDlg.textContent).toContain('取消对应失败');
+  await act(async () => getByRole(unlinkDlg, 'button', { name: '取消' }).click());
+
+  // SettlementConfirmDialog: st.available is major units (500), net is minor units (30000 cents = 300)
+  const st = {
+    id: 'st-max', code: 'ST-MAX', purchaseId: po.id, purchaseCode: po.code, supplierId: po.supplierId, supplier: po.supplier,
+    currency: po.currency, unit: po.unit, price: po.price, receiptIds: [], quantity: 10, rejected: 0, amount: 300, net: 300, suggested: 200, available: 500,
+    invoiced: 0, uninvoiced: 300, final: false, disputes: [], note: '', fileIds: [],
+    state: 'pending' as const, submitterId: 'other', submittedBy: '业务员', submittedAt: ctx.now,
+  };
+  await act(async () => root.render(<MistRoot><ToastProvider><SettlementConfirmDialog settlement={st as any} busy={false} canConfirm failure="" onClose={vi.fn()} execute={vi.fn()} onDone={vi.fn()} /></ToastProvider></MistRoot>));
+  const inputEl = getByLabelText(getByRole(document.body, 'dialog', { name: '确认结算' }), '本次预付抵扣') as HTMLInputElement;
+  expect(inputEl.getAttribute('max')).toBe('300');
+
+  // When st.available (120) < net (300), max must be 120 (NOT 1.2!)
+  const st2 = { ...st, id: 'st-max-2', available: 120, suggested: 100 };
+  await act(async () => root.render(<MistRoot><ToastProvider><SettlementConfirmDialog settlement={st2 as any} busy={false} canConfirm failure="" onClose={vi.fn()} execute={vi.fn()} onDone={vi.fn()} /></ToastProvider></MistRoot>));
+  const inputEl2 = getByLabelText(getByRole(document.body, 'dialog', { name: '确认结算' }), '本次预付抵扣') as HTMLInputElement;
+  expect(inputEl2.getAttribute('max')).toBe('120');
+});
