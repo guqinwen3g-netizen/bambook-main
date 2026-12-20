@@ -6814,5 +6814,12 @@
   "尚未提出": "Not proposed",
   "从货款中扣": "Deduct from payable",
   "工厂付款": "Factory payment",
-  "工厂免费补货 / 返修": "Free replacement / repair"
+  "工厂免费补货 / 返修": "Free replacement / repair",
+  "标记星标": "Star",
+  "操作未完成，请重试": "Action could not be completed. Please try again",
+  "记录处理结果": "Record resolution",
+  "待选择": "To be selected",
+  "印花": "Printing",
+  "面料贸易": "Fabric trading",
+  "成衣加工": "Garment processing"
 }
