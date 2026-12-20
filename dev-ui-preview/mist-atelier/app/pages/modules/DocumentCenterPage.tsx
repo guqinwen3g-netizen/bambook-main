@@ -532,11 +532,11 @@ export function DocumentCenterPage() {
   const voidSpec = (d: FulfillmentDocument): ModuleEditorSpec => ({ title: `作废 ${d.number} · V${d.version}`, submitLabel: '确认作废', description: d.status === 'draft' ? '作废后该草稿不再显示在有效单据中；原记录保留为历史。' : d.invoiceId ? '作废 CI 会同时作废其财务应收，出运回到单证处理中；已对客发送的需重新发送。' : ['CI','PL','BL','CO','OTHER'].includes(d.type)?'作废后出运回到单证处理中；原版本保留为历史。':undefined, fields: [field('reason', '作废原因', 'textarea')], initialValues: { reason: '' }, submit: v => run({ type: 'fulfillment.documents.void', payload: { id: d.id, reason: text(v, 'reason') } }) });
 
   const columns: Column<FulfillmentDocument>[] = React.useMemo(() => [
-    { key: 'number', header: '单据', width: 'minmax(136px,1.5fr)', render: d => <div className="mist-col" style={{ gap: 2 }}><Mono>{d.number}</Mono><small className="mist-muted">{d.externalRef ? `${d.externalRef} · ${d.title}` : d.title}</small></div> },
-    { key: 'type', header: '类型 · 版本', width: 'minmax(88px,0.9fr)', render: d => { const n = familyCountByKey.get(family(d)) ?? 0; return <div className="mist-col" style={{ gap: 2 }}><span>{documentTypeLabel(d.type)} · V{d.version}</span><small className="mist-muted">{uiText(OWN(d.type) ? '我方出具' : '外部机构')}{n > 1 ? ` ${ui`· 共 ${n} 版`}` : ''}</small></div>; } },
-    { key: 'shipment', header: '出运 / 订单', width: 'minmax(120px,1.2fr)', hideOnMobile: true, render: d => { const ship = shipmentById.get(d.shipmentId); return <div className="mist-col" style={{ gap: 2 }}><Mono>{ship?.code || uiText('出运不可用')}</Mono><small className="mist-muted">{ship?.customer}{d.orderId && orderCodeById.get(d.orderId) ? ` · ${orderCodeById.get(d.orderId)}` : ''}</small></div>; } },
+    { key: 'number', header: '单据', width: 'minmax(120px,1.5fr)', render: d => <div className="mist-col" style={{ gap: 2 }}><Mono>{d.number}</Mono><small className="mist-muted">{d.externalRef ? `${d.externalRef} · ${d.title}` : d.title}</small></div> },
+    { key: 'type', header: '类型 · 版本', width: 'minmax(80px,0.9fr)', render: d => { const n = familyCountByKey.get(family(d)) ?? 0; return <div className="mist-col" style={{ gap: 2 }}><span>{documentTypeLabel(d.type)} · V{d.version}</span><small className="mist-muted">{uiText(OWN(d.type) ? '我方出具' : '外部机构')}{n > 1 ? ` ${ui`· 共 ${n} 版`}` : ''}</small></div>; } },
+    { key: 'shipment', header: '出运 / 订单', width: 'minmax(108px,1.2fr)', hideOnMobile: true, render: d => { const ship = shipmentById.get(d.shipmentId); return <div className="mist-col" style={{ gap: 2 }}><Mono>{ship?.code || uiText('出运不可用')}</Mono><small className="mist-muted">{ship?.customer}{d.orderId && orderCodeById.get(d.orderId) ? ` · ${orderCodeById.get(d.orderId)}` : ''}</small></div>; } },
     { key: 'date', header: '签发 / 创建', width: 'minmax(88px,0.85fr)', hideOnMobile: true, render: d => <div className="mist-col" style={{ gap: 2 }}><span>{uiText(d.issuedAt ? shortWhen(d.issuedAt) : '未签发')}</span><small className="mist-muted">{d.actor} · {shortWhen(d.createdAt)}</small></div> },
-    { key: 'status', header: '状态', width: 'minmax(92px,0.8fr)', render: d => { const st = documentStatus(d); return <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={st.tone}>{uiText(st.label)}</Pill>{d.status === 'draft' && !d.fileIds.length && <small className="mist-muted">{uiText("缺正式文件")}</small>}</div>; } },
+    { key: 'status', header: '状态', width: 'minmax(80px,0.8fr)', render: d => { const st = documentStatus(d); return <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={st.tone}>{uiText(st.label)}</Pill>{d.status === 'draft' && !d.fileIds.length && <small className="mist-muted">{uiText("缺正式文件")}</small>}</div>; } },
   ], [familyCountByKey, shipmentById, orderCodeById, locale, englishReady]);
   const createTitle = uiText(invalidContext ? '来源出运不存在' : !state || shipments.length ? undefined : '没有可出具单据的出运');
   const createButton = can ? <><Button icon={Plus} disabled={locked || invalidContext || !shipments.length} title={createTitle} data-ai-guide="documents.register" data-ai-guide-label={uiText("登记单据")} onClick={() => setDialog(docSpec())}>{uiText("登记单据")}</Button><Button variant="primary" icon={FilePlus2} disabled={locked || invalidContext || !shipments.length} title={createTitle} data-ai-guide="documents.generate" data-ai-guide-label={uiText("生成单据")} onClick={() => setDialog(generateSpec())}>{uiText("生成单据")}</Button></> : undefined;
@@ -544,7 +544,7 @@ export function DocumentCenterPage() {
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的单据")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setQuery(''); setTypeFilter('all'); setStatusFilter('active'); }}>{uiText("清除筛选")}</Button>} />
     : <EmptyState icon={FileText} title={uiText(invalidContext ? '来源出运不存在' : hasContext ? '本票还没有单据' : domain === 'fabric' ? '还没有面料出运单据' : '还没有成衣出运单据')} description={invalidContext ? uiText('来源出运不可用') : undefined} action={createButton && !invalidContext && shipments.length ? <Button icon={FilePlus2} disabled={locked} title={uiText(locked ? '正在处理' : undefined)} onClick={() => setDialog(generateSpec())}>{uiText("生成单据")}</Button> : undefined} />;
   const detail = selected && state
-    ? <DocumentDetail doc={selected} state={state} can={can} canInvoices={canInvoices} locked={locked} onPick={pick} onPrint={file=>void printOriginal(file)}
+    ? <DocumentDetail doc={selected} state={state} workspaceKey={`${session.sessionKey}:${workspace?.id || ''}`} can={can} canInvoices={canInvoices} locked={locked} onPick={pick} onPrint={file=>void printOriginal(file)}
         onEdit={() => setDialog(docSpec(selected))} onVersion={() => setDialog(docSpec(undefined, selected))} onArchive={() => setDialog(archiveSpec(selected))} onVoid={() => setDialog(voidSpec(selected))}
         onIssue={() => setDialog(issueSpec(selected))} onBl={() => setDialog(blSpec(selected))} onRegenerate={() => setDialog(generateSpec(f?.shipments.find(row => row.id === selected.shipmentId), selected.type as OwnDocumentType, selected.orderId || undefined))}
         onAttach={added => attachFiles(root=>root.fulfillment.documents.find(row=>row.id===selected.id),(current,fileIds)=>{if(current.status!=='draft')throw new Error('单据已不在草稿状态，请重新打开后核对附件');return {type:'fulfillment.documents.save',payload:{id:current.id,shipmentId:current.shipmentId,orderId:current.orderId,type:current.type,number:current.number,...(current.externalRef?{externalRef:current.externalRef}:{}),title:current.title,dueDate:current.dueDate,content:current.content,fileIds}};},added)}
@@ -595,15 +595,15 @@ export function DocumentCenterPage() {
   </MistPage>;
 }
 
-function DocumentDetail({ doc: d, state, can, canInvoices, locked, onPick, onEdit, onVersion, onIssue, onArchive, onVoid, onAttach, onShipment, onInvoice, onOrder, onBl, onRegenerate, onPrint }: {
-  doc: FulfillmentDocument; state: MistState; can: boolean; canInvoices: boolean; locked: boolean; onPick: (d: FulfillmentDocument) => void; onPrint: (file: MistFile) => void;
+function DocumentDetail({ doc: d, state, workspaceKey, can, canInvoices, locked, onPick, onEdit, onVersion, onIssue, onArchive, onVoid, onAttach, onShipment, onInvoice, onOrder, onBl, onRegenerate, onPrint }: {
+  doc: FulfillmentDocument; state: MistState; workspaceKey: string; can: boolean; canInvoices: boolean; locked: boolean; onPick: (d: FulfillmentDocument) => void; onPrint: (file: MistFile) => void;
   onBl: () => void; onRegenerate: () => void;
   onEdit: () => void; onVersion: () => void; onIssue: () => void; onArchive: () => void; onVoid: () => void; onAttach: (ids: string[]) => Promise<unknown>; onShipment: () => void; onInvoice: (id: string) => void; onOrder?: (order: MistState['orders'][number]) => void;
 }) {
   useInterfaceLanguage();
   const s = state.fulfillment.shipments.find(row => row.id === d.shipmentId), st = documentStatus(d);
   const versions = state.fulfillment.documents.filter(o => family(o) === family(d)).sort((a, b) => b.version - a.version);
-  const versionPagination = useTablePagination(versions.length, d.id, 20);
+  const versionPagination = useTablePagination(versions.length, `${workspaceKey}\0${family(d)}`, 20);
   const invoice = d.invoiceId ? state.invoices.find(row => row.id === d.invoiceId) : undefined;
   const order = state.orders.find(o => o.id === d.orderId);
   const blocker = d.status === 'draft' ? issueBlocker(state, d) : '';

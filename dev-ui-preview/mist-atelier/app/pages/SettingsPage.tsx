@@ -184,8 +184,8 @@ export function SettingsPage() {
   const displayError = (workspaceSection ? error : '') || (showsWorkspaceError ? workspace.error : '');
   const workspaceNameDirty = !member && !!settings && draft?.scope === scope && draft.values.workspaceName !== settings.workspaceName;
   const activityEvents = React.useMemo(
-    () => state?.events.filter(item => item.entityType === 'settings') ?? [],
-    [state?.events],
+    () => (sec === 'activity' ? state?.events.filter(item => item.entityType === 'settings') ?? [] : []),
+    [sec, state?.events],
   );
   const activityPagination = useTablePagination(activityEvents.length, scope, PAGE_SIZE);
 

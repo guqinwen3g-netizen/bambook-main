@@ -528,7 +528,10 @@ describe('HrOrganization useUnsavedGuard (W30 P2-3b) & EN M4 polish', () => {
 
   it('W118: sets width and hideOnMobile on department/team/position columns and adapts list separator for en-US vs zh-CN', async () => {
     mocks.personnel.mockResolvedValue({
-      departments: [{ id: 'dept-1', name: '业务一部', parentId: null, isRoot: false, businessAttributes: [] }],
+      departments: [
+        { id: 'root', name: '公司', parentId: null, isRoot: true, businessAttributes: [] },
+        { id: 'dept-1', name: '业务一部', parentId: 'root', isRoot: false, businessAttributes: [] },
+      ],
       personnel: [
         { id: 'u-multi', displayName: '多岗员工', email: 'multi@example.com', departmentId: 'dept-1', department: '业务一部', roles: ['Sales', 'Merchandiser'], status: 'active' },
       ],
@@ -549,9 +552,10 @@ describe('HrOrganization useUnsavedGuard (W30 P2-3b) & EN M4 polish', () => {
       expect(table.style.getPropertyValue('--mist-cols')).toBe('minmax(200px,2fr) minmax(112px,1fr) minmax(112px,1fr) minmax(120px,1.2fr) 90px 90px');
       const firstRow = table.querySelector('.mist-tr')!;
       const cells = [...firstRow.querySelectorAll('[role="cell"]')];
-      expect(cells[1].hasAttribute('data-hide-sm')).toBe(true);
+      // Department and position stay visible on mobile cards; only team is secondary/hideable
+      expect(cells[1].hasAttribute('data-hide-sm')).toBe(false);
       expect(cells[2].hasAttribute('data-hide-sm')).toBe(true);
-      expect(cells[3].hasAttribute('data-hide-sm')).toBe(true);
+      expect(cells[3].hasAttribute('data-hide-sm')).toBe(false);
       expect(cells[4].hasAttribute('data-hide-sm')).toBe(false);
       expect(cells[5].hasAttribute('data-hide-sm')).toBe(false);
       expect(cells[2].textContent).toBe('Alpha Team、Beta Team');
@@ -570,6 +574,17 @@ describe('HrOrganization useUnsavedGuard (W30 P2-3b) & EN M4 polish', () => {
       await act(async () => enRow.click());
       expect(document.body.textContent).toContain('Alpha Team, Beta Team');
       expect(document.body.textContent).toContain('Sales, Merchandiser');
+
+      // Verify department drawer people list also uses ', ' in en-US
+      await act(async () => { root!.unmount(); });
+      root = createRoot(host);
+      await mount('org');
+      const deptRow = getByRole(host, 'table').querySelector('.mist-tr')!;
+      await act(async () => deptRow.click());
+      expect(document.body.textContent).toContain('Sales, Merchandiser');
+      expect(document.body.textContent).toContain('Alpha Team, Beta Team');
+      expect(document.body.textContent).not.toContain('Sales、Merchandiser');
+      expect(document.body.textContent).not.toContain('Alpha Team、Beta Team');
     } finally {
       act(() => { setInterfaceLanguage('zh-CN'); });
       localStorage.removeItem('bambook.device.locale');

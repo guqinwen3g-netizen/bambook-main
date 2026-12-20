@@ -653,7 +653,7 @@ describe('W67-Fix-D: SettingsPage workspaceName guard, workspace.error visibilit
       expect(host.textContent).toContain('Company Settings Change Log');
       expect(host.textContent).toContain('6 / 6');
 
-      // Scope switch resets pagination back to page 1
+      // Workspace switch resets pagination back to page 1
       await act(async () => {
         seam.value = { ...seam.value, workspace: { ...seam.value.workspace, id: 'workspace-two' } };
         paint();
@@ -661,6 +661,24 @@ describe('W67-Fix-D: SettingsPage workspaceName guard, workspace.error visibilit
       expect(host.textContent).toContain('1 / 6');
       expect(dataRows()).toHaveLength(20);
       expect(host.textContent).toContain('变更条目-001');
+
+      // Session switch also resets pagination back to page 1
+      await click([...host.querySelectorAll<HTMLButtonElement>('button')].find(b => /下一页|Next page/i.test(b.getAttribute('aria-label') || ''))!);
+      expect(host.textContent).toContain('2 / 6');
+      await act(async () => {
+        seam.session = { ...seam.session, sessionKey: 'two' };
+        paint();
+      });
+      expect(host.textContent).toContain('1 / 6');
+      expect(dataRows()).toHaveLength(20);
+
+      // <= 20 records hide pagination footer
+      await act(async () => {
+        seam.value = { ...seam.value, state: { ...seam.value.state, events: events105.slice(0, 20) } };
+        paint();
+      });
+      expect(dataRows()).toHaveLength(20);
+      expect([...host.querySelectorAll<HTMLButtonElement>('button')].find(b => /下一页|Next page/i.test(b.getAttribute('aria-label') || ''))).toBeUndefined();
     } finally {
       act(() => { setInterfaceLanguage('zh-CN'); });
       localStorage.removeItem('bambook.device.locale');

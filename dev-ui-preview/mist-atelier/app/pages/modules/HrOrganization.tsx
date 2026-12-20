@@ -209,7 +209,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
   }, [scopeKey]);
   const people = React.useMemo(() => {
     const q = query.trim().toLowerCase();
-    const namesOf = (userId: string) => (data?.teams ?? []).filter(t => t.members.some(m => !m.leftAt && m.userId === userId)).map(t => t.name).join('、');
+    const namesOf = (userId: string) => (data?.teams ?? []).filter(t => t.members.some(m => !m.leftAt && m.userId === userId)).map(t => t.name).join(' ');
     return (data?.people ?? []).filter(p => (!deptFilter || p.departmentId === deptFilter) && (!q || [p.displayName, p.email, p.department ?? '', namesOf(p.id)].join(' ').toLowerCase().includes(q)));
   }, [data?.people, data?.teams, deptFilter, query]);
   const peopleSortCols = React.useMemo<Array<Pick<Column<OrgPerson>, 'key' | 'sortValue'>>>(() => [
@@ -326,9 +326,9 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
   ];
   const personColumns: Column<OrgPerson>[] = [
     { key: 'name', header: '姓名 / 邮箱', width: 'minmax(200px,2fr)', render: p => <><b>{p.displayName}</b><div className="mist-note">{p.email}</div></>, sortValue: p => p.displayName },
-    { key: 'department', header: '任职部门', width: 'minmax(112px,1fr)', hideOnMobile: true, render: p => p.department ?? <span className="mist-note">{uiText("未分配")}</span> },
+    { key: 'department', header: '任职部门', width: 'minmax(112px,1fr)', render: p => p.department ?? <span className="mist-note">{uiText("未分配")}</span> },
     { key: 'team', header: '小组', width: 'minmax(112px,1fr)', hideOnMobile: true, render: p => teamNamesOf(p.id) || <span className="mist-note">{uiText("未入组")}</span> },
-    { key: 'position', header: '岗位', width: 'minmax(120px,1.2fr)', hideOnMobile: true, render: p => p.roles.join(listSep) || <span className="mist-note">{uiText("未设岗位")}</span>, sortValue: p => p.roles.join() },
+    { key: 'position', header: '岗位', width: 'minmax(120px,1.2fr)', render: p => p.roles.join(listSep) || <span className="mist-note">{uiText("未设岗位")}</span>, sortValue: p => p.roles.join() },
     { key: 'employment', header: '在职', width: '90px', render: p => { const e = employeeOf(p.id); return e ? <Pill tone={STATUS_TONE[e.employmentStatus] ?? 'neutral'}>{EMPLOYMENT_STATUS[e.employmentStatus] ?? e.employmentStatus}</Pill> : <span className="mist-note">{uiText("未建档")}</span>; }, sortValue: p => employeeOf(p.id)?.employmentStatus ?? '' },
     { key: 'status', header: '账号', width: '90px', render: p => <Pill tone={ACCOUNT_STATUS[p.status]?.tone ?? 'neutral'}>{ACCOUNT_STATUS[p.status]?.label ?? p.status}</Pill> },
   ];
