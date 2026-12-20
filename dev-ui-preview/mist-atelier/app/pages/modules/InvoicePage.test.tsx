@@ -191,7 +191,7 @@ it('generates a customer statement for a customer with open receivables and list
   s.customerStatements=[{id:'st',customerId:'customer',statementNo:'SOA-2026-0001',seq:1,asOf:'2026-10-13',totals:[{currency:'USD',net:'70.00'}],fileId:'soa-file',fileName:'x.pdf',sha256:'',bytes:1,templateVersion:1,snapshotFingerprint:'',snapshot:{} as any,generatedAt:'2026-10-13T02:00:00Z',generatedBy:'财务',generatedById:'f'}];
   render();
   const list=getByRole(host,'list',{name:'已生成的客户对账单'});expect(list.textContent).toContain('SOA-2026-0001');expect(list.textContent).toContain('净欠 70.00 USD');
-  await click('生成对账单');expect(store.value.run).toHaveBeenCalledWith({type:'finance.statement.generate',payload:{customerId:'customer'}});
+  await click('生成对账单');expect(store.value.run).toHaveBeenCalledWith({type:'finance.statement.generate',payload:{customerId:'customer'}},{expectedRevision:1});
   await click('下载');expect(store.value.downloadFile).toHaveBeenCalledWith(expect.objectContaining({id:'soa-file'}));
 });
 it('disables statement generation without invoice write permission',()=>{

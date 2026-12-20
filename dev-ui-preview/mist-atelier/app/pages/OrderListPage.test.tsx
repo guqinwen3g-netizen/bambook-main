@@ -194,7 +194,7 @@ it('sends one same-currency reconciliation, and refreshed shared balances appear
   render(<FinancePage />);
   expect(host.textContent).not.toContain('INV-EUR');
   await click(getByRole(host, 'button', { name: '确认核销' }));
-  expect(store.run).toHaveBeenCalledTimes(1); expect(store.run).toHaveBeenCalledWith({ type: 'finance.reconcile', payload: { receiptId: 'receipt-a', invoiceId: 'invoice-a' } });
+  expect(store.run).toHaveBeenCalledTimes(1); expect(store.run).toHaveBeenCalledWith({ type: 'finance.reconcile', payload: { receiptId: 'receipt-a', invoiceId: 'invoice-a' } }, { expectedRevision: 0 });
   expect(host.querySelector('.mist-toast')).toBeNull();
   store.state = { ...store.state!, receipts: store.state!.receipts.map(item => ({ ...item, remaining: 0, state: 'matched' })), invoices: store.state!.invoices.map(item => item.id === 'invoice-a' ? { ...item, open: 40 } : item) };
   await act(async () => pending.resolve({ requestId: 'r1', revision: 2, result: {} })); render(<FinancePage />);
@@ -255,7 +255,7 @@ it('imports an actual CSV file only after review, and retains its rows if the co
   await act(async () => { picker.dispatchEvent(new Event('change', { bubbles: true })); await new Promise(resolve => setTimeout(resolve, 20)); });
   expect(store.run).not.toHaveBeenCalled(); expect(getByRole(host, 'dialog').textContent).toContain('客户乙');
   store.run.mockRejectedValueOnce(new Error('导入未提交')); await click(getByRole(host, 'button', { name: '确认导入 1 笔' }));
-  expect(store.run).toHaveBeenCalledWith({ type: 'finance.importReceipts', payload: { receipts: [{ date: '2026-10-13', payer: '客户乙', amount: 25.5, currency: 'USD', ref: '引用B' }] } });
+  expect(store.run).toHaveBeenCalledWith({ type: 'finance.importReceipts', payload: { receipts: [{ date: '2026-10-13', payer: '客户乙', amount: 25.5, currency: 'USD', ref: '引用B' }] } }, { expectedRevision: 0 });
   expect(getByRole(host, 'dialog').textContent).toContain('导入未提交'); expect(getByRole(host, 'dialog').textContent).toContain('客户乙');
 });
 it('payment vouchers use their own payment command and keep the form after failure', async () => {

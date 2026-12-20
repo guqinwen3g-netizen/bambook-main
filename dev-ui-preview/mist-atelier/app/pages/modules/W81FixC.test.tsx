@@ -108,7 +108,7 @@ describe('W81-Fix-C targeted checks', () => {
     expect(dlg).toBeTruthy();
     const confirmStop = [...dlg.querySelectorAll('button')].find(b => b.textContent?.trim() === '停用') as HTMLButtonElement;
     await act(async () => confirmStop.click());
-    expect(seam.run).toHaveBeenCalledWith({ type: 'report.schedule.stop', payload: { id: 'rs-1' } });
+    expect(seam.run).toHaveBeenCalledWith({ type: 'report.schedule.stop', payload: { id: 'rs-1' } }, { expectedRevision: 1 });
 
     // pendingCreate must lock actions on ReportSchedules
     seam.pendingCreate = { id: 'pc-1' };

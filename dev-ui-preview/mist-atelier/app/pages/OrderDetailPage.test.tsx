@@ -12,7 +12,7 @@ import type {OrderFundingAssignment} from '../../../../server/src/shared/mistOrd
 import { Nav } from '../nav';
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
 const store = vi.hoisted(() => ({ state: null as MistState | null, workspace:{id:'workspace',revision:1}, loading: false, error: '', run: vi.fn(), dismissError: vi.fn(), refresh: vi.fn(), uploadFile: vi.fn(), downloadFile: vi.fn() }));
-vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => store }));
+vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => store, useOptionalMistWorkspace: () => store }));
 const permissions=vi.hoisted(()=>({ordersWrite:true,invoicesWrite:true,shippingRead:true,quotationsRead:true,pricingRead:true,documentCenterRead:true,procurementRead:true,qcRead:true}));
 vi.mock('../runtime/auth',()=>{const session=()=>({user:{id:'sales',displayName:'业务员甲'},sessionKey:'detail-session',hasPermission:(p:string)=>p==='orders:write'?permissions.ordersWrite:p==='invoices:write'?permissions.invoicesWrite:p==='shipments:read'?permissions.shippingRead:p==='quotations:read'?permissions.quotationsRead:p==='pricing:read'?permissions.pricingRead:true,canAccessView:(view:string)=>view==='shipments'?permissions.shippingRead:view==='quotations'?permissions.quotationsRead:view==='pricing'?permissions.pricingRead:view==='document-center'?permissions.documentCenterRead:view==='procurement'?permissions.procurementRead:view==='qc-workbench'?permissions.qcRead:true});return{useOptionalMistSession:session,useMistSession:session};});
 import {MistPresentedErrorContext} from '../runtime/errorPresentation';

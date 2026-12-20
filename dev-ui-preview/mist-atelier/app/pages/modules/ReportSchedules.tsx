@@ -37,9 +37,13 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
   const { workspace, run, uploadFile, saving, pending, pendingCreate } = useMistWorkspace(), session = useMistSession(), { go } = useNav();
   const [dialog, setDialog] = React.useState<ModuleEditorSpec | null>(null), [busy, setBusy] = React.useState(''), [error, setError] = React.useState('');
   const me = session.user?.id || '', canEmail = session.hasPermission('emails:write');
-  const scopeKey = `${session.sessionKey || me}\0${workspace?.id ?? ''}`;
+  const authKey = `${session.sessionKey || ''}\0${me}`;
+  const workspaceId = workspace?.id ?? '';
+  const scopeKey = `${authKey}\0${workspaceId}`;
   const renderedRevision = validRevision(workspace?.revision);
   const scopeRef = React.useRef(scopeKey);
+  const authRef = React.useRef(authKey);
+  const workspaceIdRef = React.useRef(workspaceId);
   const scopeEpochRef = React.useRef(0);
   const mountedRef = React.useRef(true);
   const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
@@ -55,12 +59,16 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
   }, []);
   React.useLayoutEffect(() => {
     if (scopeRef.current !== scopeKey) {
+      const isColdHydrate = authRef.current === authKey && workspaceIdRef.current === '' && workspaceId !== '';
       scopeRef.current = scopeKey;
+      authRef.current = authKey;
+      workspaceIdRef.current = workspaceId;
+      renderedRevisionRef.current = renderedRevision;
+      if (isColdHydrate) return;
       scopeEpochRef.current += 1;
       runSeqRef.current += 1;
       ackRevisionRef.current = undefined;
       consumedRevisionRef.current = undefined;
-      renderedRevisionRef.current = renderedRevision;
       setDialog(null);
       setBusy('');
       setError('');

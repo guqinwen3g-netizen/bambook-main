@@ -328,7 +328,7 @@ describe('W39-3.1 CRM cloud write unlock, non-order receivables, and cancelled d
         content: '催收打样费发票 INV-DEV-02',
         link: { kind: 'invoice', id: 'inv-dev-fee' },
       }),
-    });
+    }, expect.objectContaining({ expectedRevision: 3 }));
   });
 
   it('skips cancelled developments in opportunity approvedVersionFor and quotation sourceOptions, and returns to customer opportunities when quoting from CRM opportunity', async () => {
