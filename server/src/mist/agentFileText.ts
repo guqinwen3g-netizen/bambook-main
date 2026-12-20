@@ -299,6 +299,7 @@ export function parsePdfInWorker(bytes: Uint8Array, limit: number, startPage = 1
           },
         });
       }, timeoutMs);
+      (timer as { unref?: () => void }).unref?.();
       worker.once('message', (msg: unknown) => {
         if (!msg || typeof msg !== 'object') {
           finish({ ok: true, value: unreadable() });

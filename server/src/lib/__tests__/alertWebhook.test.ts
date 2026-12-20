@@ -118,7 +118,11 @@ describe('alertWebhook · error 级告警外发', () => {
     'http://hooks.example.com/alert',
     'file:///etc/passwd',
     'not-a-valid-url',
-  ])('W158 P2-5: 拒绝非 https Webhook URL (%s) 且不挂载 transport', async (badUrl) => {
+    'https://user:pass@hooks.example.com/alert',
+    'https://user@hooks.example.com/alert',
+    'https://hooks.example.com/alert\r\nX-Injected: 1',
+    'https://hooks.example.com/alert\u0000evil',
+  ])('W158 P2-5: 拒绝非 https / 含凭据 / 含控制字符 Webhook URL (%j) 且不挂载 transport', async (badUrl) => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true });
     vi.stubGlobal('fetch', fetchMock);
     const { logger } = await importFreshLogger({ BAMBOOK_ALERT_WEBHOOK_URL: badUrl });
@@ -128,5 +132,22 @@ describe('alertWebhook · error 级告警外发', () => {
     logger.error('should not send webhook', { component: 'TEST' });
     await new Promise(resolve => setTimeout(resolve, 20));
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('W158 NIT: 安全转换非字符串 component/traceId 并取消 fetch 响应体', async () => {
+    const cancel = vi.fn().mockResolvedValue(undefined);
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, body: { cancel } });
+    vi.stubGlobal('fetch', fetchMock);
+    const { logger } = await importFreshLogger({ BAMBOOK_ALERT_WEBHOOK_URL: 'https://hooks.example.com/alert' });
+
+    const token = 'bma1_non_string_meta_secret';
+    logger.error('meta test', { component: { name: token } as unknown as string, traceId: 12345 as unknown as string });
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledTimes(1));
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const body = JSON.parse(String(init.body));
+    expect(body.component).toContain('<redacted>');
+    expect(body.component).not.toContain(token);
+    expect(body.traceId).toBe('12345');
   });
 });

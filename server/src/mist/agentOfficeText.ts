@@ -87,6 +87,17 @@ function findOpenTag(xml: string, name: string, from: number): { start: number; 
   return undefined;
 }
 
+/** Strictly O(n) scanner for opening/self-closing `<name ...>` tags; stops on unclosed tags. */
+function forEachOpenTag(xml: string, name: string, visit: (attrs: string) => boolean | void): void {
+  let cursor = 0;
+  while (cursor < xml.length) {
+    const open = findOpenTag(xml, name, cursor);
+    if (!open) break;
+    cursor = open.end + 1;
+    if (visit(open.attrs) === false) break;
+  }
+}
+
 /** Strictly O(n) element scanner; breaks immediately on unclosed tags to prevent quadratic rescans. */
 function forEachElement(
   xml: string,
@@ -145,17 +156,32 @@ export function decodeXml(text: string): string {
     return Number.isFinite(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : '';
   });
 }
-const attr = (tag: string, name: string) => { const m = new RegExp(`\\s${name}="([^"]*)"`).exec(tag); return m ? decodeXml(m[1]) : undefined; };
+function attr(tag: string, name: string): string | undefined {
+  const needle = `${name}="`;
+  let pos = 0;
+  while (pos < tag.length) {
+    const idx = tag.indexOf(needle, pos);
+    if (idx === -1) return undefined;
+    const prev = idx === 0 ? 32 : tag.charCodeAt(idx - 1);
+    if (prev === 32 || prev === 9 || prev === 10 || prev === 13) {
+      const valStart = idx + needle.length;
+      const valEnd = tag.indexOf('"', valStart);
+      return valEnd === -1 ? undefined : decodeXml(tag.slice(valStart, valEnd));
+    }
+    pos = idx + needle.length;
+  }
+  return undefined;
+}
 
 /** Resolve package-local relationships only; never fetch an external document. */
 function partTargets(xml: string, directory: string) {
-  const targets = new Map<string,string>();
-  for (const m of xml.matchAll(/<Relationship\b[^>]*>/g)) {
-    const id=attr(m[0],'Id'),target=attr(m[0],'Target');
-    if(!id||!target||attr(m[0],'TargetMode')==='External'||/^[a-z][a-z0-9+.-]*:|^\/\/|\\/i.test(target))continue;
-    const path=posix.normalize(target.startsWith('/')?target.slice(1):directory+'/'+target);
-    if(path.startsWith(directory+'/')&&!path.includes('\0'))targets.set(id,path);
-  }
+  const targets = new Map<string, string>();
+  forEachOpenTag(xml, 'Relationship', (attrs) => {
+    const id = attr(attrs, 'Id'), target = attr(attrs, 'Target');
+    if (!id || !target || attr(attrs, 'TargetMode') === 'External' || /^[a-z][a-z0-9+.-]*:|^\/\/|\\/i.test(target)) return;
+    const path = posix.normalize(target.startsWith('/') ? target.slice(1) : directory + '/' + target);
+    if (path.startsWith(directory + '/') && !path.includes('\0')) targets.set(id, path);
+  });
   return targets;
 }
 
@@ -210,20 +236,41 @@ function reader(zip: JSZip) {
   };
 }
 
-/** Word 正文：段落换行，表格单元格以制表符分隔、行尾换行。 */
+const DOCX_TAGS = new Set(['w:p', 'w:tc', 'w:tr', 'w:t', 'w:tab', 'w:br', 'w:cr']);
+
+/** Word 正文：段落换行，表格单元格以制表符分隔、行尾换行。严格 O(n) 扫描，杜绝未闭合标签回溯。 */
 export function docxText(xml: string): string {
-  let out = '', inText = false, cell = 0;
-  const token = /<(\/?)(w:p|w:tc|w:tr|w:t|w:tab|w:br|w:cr)\b([^>]*?)(\/?)>|([^<]+)|<[^>]*>/g;
-  for (let m; (m = token.exec(xml));) {
-    const [, close, name, , self, text] = m;
-    if (text !== undefined) { if (inText) out += decodeXml(text); continue; }
-    if (!name) continue;
+  let out = '', inText = false, cell = 0, cursor = 0;
+  while (cursor < xml.length) {
+    const lt = xml.indexOf('<', cursor);
+    if (lt === -1) {
+      if (inText) out += decodeXml(xml.slice(cursor));
+      break;
+    }
+    if (lt > cursor && inText) out += decodeXml(xml.slice(cursor, lt));
+    const tagEnd = findTagEnd(xml, lt);
+    if (!tagEnd) break;
+    let nameStart = lt + 1;
+    let close = false;
+    if (nameStart < tagEnd.end && xml.charCodeAt(nameStart) === 47) {
+      close = true;
+      nameStart++;
+    }
+    let nameEnd = nameStart;
+    while (nameEnd < tagEnd.end && !isTagBoundary(xml.charCodeAt(nameEnd))) nameEnd++;
+    const name = xml.slice(nameStart, nameEnd);
+    const self = tagEnd.selfClosing;
+    cursor = tagEnd.end + 1;
+    if (!DOCX_TAGS.has(name)) continue;
     if (name === 'w:t') { inText = !close && !self; continue; }
     if (name === 'w:tab' && !close) out += '\t';
     else if ((name === 'w:br' || name === 'w:cr') && !close) out += '\n';
     else if (name === 'w:p' && close) out += cell > 0 ? ' ' : '\n';
-    else if (name === 'w:tc') { if (close) { cell = Math.max(0, cell - 1); out = out.replace(/ $/, '') + '\t'; } else if (!self) cell++; }
-    else if (name === 'w:tr' && close) out = out.replace(/\t$/, '') + '\n';
+    else if (name === 'w:tc') {
+      if (close) { cell = Math.max(0, cell - 1); out = (out.endsWith(' ') ? out.slice(0, -1) : out) + '\t'; }
+      else if (!self) cell++;
+    }
+    else if (name === 'w:tr' && close) out = (out.endsWith('\t') ? out.slice(0, -1) : out) + '\n';
   }
   return out;
 }
@@ -233,12 +280,19 @@ function dateStyles(styles: string | undefined): Set<number> {
   const dates = new Set<number>();
   if (!styles) return dates;
   const custom = new Map<number, string>();
-  for (const m of styles.matchAll(/<numFmt\b[^>]*>/g)) { const id = Number(attr(m[0], 'numFmtId')), code = attr(m[0], 'formatCode') ?? ''; custom.set(id, code); }
+  forEachOpenTag(styles, 'numFmt', (attrs) => {
+    const id = Number(attr(attrs, 'numFmtId'));
+    const code = attr(attrs, 'formatCode') ?? '';
+    custom.set(id, code);
+  });
   const isDate = (id: number) => (id >= 14 && id <= 22) || (id >= 45 && id <= 47) || (custom.has(id) && /[ymd]/i.test(custom.get(id)!.replace(/"[^"]*"|\[[^\]]*\]|\\./g, '')));
   let xfs = '';
   forEachElement(styles, 'cellXfs', (_attrs, body) => { xfs = body; return false; }, false);
   let index = 0;
-  for (const m of xfs.matchAll(/<xf\b[^>]*>/g)) { if (isDate(Number(attr(m[0], 'numFmtId')))) dates.add(index); index++; }
+  forEachOpenTag(xfs, 'xf', (attrs) => {
+    if (isDate(Number(attr(attrs, 'numFmtId')))) dates.add(index);
+    index++;
+  });
   return dates;
 }
 function serialDate(value: number, date1904: boolean): string {
@@ -323,8 +377,17 @@ async function xlsxText(read: (p: string) => Promise<string | undefined>, limit:
   const sharedXml = (await read('xl/sharedStrings.xml')) ?? '';
   const shared = parseSharedStrings(sharedXml);
   const dates = dateStyles(await read('xl/styles.xml'));
-  const date1904 = /<workbookPr\b[^>]*\sdate1904="(1|true)"/.test(workbook);
-  const sheets = [...workbook.matchAll(/<sheet\b[^>]*>/g)].map(m => ({ name: attr(m[0], 'name') ?? '', rid: attr(m[0], 'r:id'), hidden: /state="(hidden|veryHidden)"/.test(m[0]) })).filter(s => !s.hidden);
+  let date1904 = false;
+  forEachOpenTag(workbook, 'workbookPr', (attrs) => {
+    const val = attr(attrs, 'date1904');
+    if (val === '1' || val === 'true') { date1904 = true; return false; }
+  });
+  const sheets: Array<{ name: string; rid: string | undefined }> = [];
+  forEachOpenTag(workbook, 'sheet', (attrs) => {
+    const state = attr(attrs, 'state');
+    if (state === 'hidden' || state === 'veryHidden') return;
+    sheets.push({ name: attr(attrs, 'name') ?? '', rid: attr(attrs, 'r:id') });
+  });
   const parts: string[] = []; let truncated = sheets.length > SHEETS_MAX, used = 0;
   for (const sheet of sheets.slice(0, SHEETS_MAX)) {
     const path = sheet.rid && target.get(sheet.rid);
@@ -344,7 +407,12 @@ async function pptxText(read: (p: string) => Promise<string | undefined>): Promi
   const presentation=await read('ppt/presentation.xml');
   if(!presentation)throw new Error('Missing presentation');
   const targets=partTargets((await read('ppt/_rels/presentation.xml.rels'))??'','ppt');
-  const slides=[...presentation.matchAll(/<p:sldId\b[^>]*>/g)].map((m,i)=>({path:targets.get(attr(m[0],'r:id')||''),n:i+1}));
+  const slides: Array<{ path: string | undefined; n: number }> = [];
+  let slideIndex = 0;
+  forEachOpenTag(presentation, 'p:sldId', (attrs) => {
+    slideIndex++;
+    slides.push({ path: targets.get(attr(attrs, 'r:id') || ''), n: slideIndex });
+  });
   const parts: string[] = [];
   for (const slide of slides.slice(0, SLIDES_MAX)) {
     if(!slide.path)throw new Error('Missing slide relationship');

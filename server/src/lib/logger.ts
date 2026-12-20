@@ -22,9 +22,11 @@ const ALERT_THROTTLE_DEFAULT_MS = 300_000;
 const ALERT_TIMEOUT_MS = 5_000;
 
 function parseAlertWebhookUrl(raw: string): string | null {
+    if (/[\u0000-\u001f\u007f]/.test(raw)) return null;
     try {
         const parsed = new URL(raw);
         if (parsed.protocol !== 'https:' || !parsed.hostname) return null;
+        if (parsed.username || parsed.password) return null;
         return parsed.toString();
     } catch {
         return null;
@@ -66,7 +68,7 @@ class WebhookAlertTransport extends TransportStream {
 
     private throttleKey(info: AlertLogInfo): string {
         const msg = this.sanitizeText(info.message);
-        const component = redactCredentials(info.component || 'SYSTEM');
+        const component = this.sanitizeText(info.component || 'SYSTEM');
         return `${info.level}:${component}:${msg.slice(0, 200)}`;
     }
 
@@ -82,14 +84,14 @@ class WebhookAlertTransport extends TransportStream {
         if (this.lastSentAt.size > 1000) this.lastSentAt.clear();
 
         const message = this.sanitizeText(info.message);
-        const component = redactCredentials(info.component || 'SYSTEM');
-        const traceId = redactCredentials(info.traceId || 'N/A');
+        const component = this.sanitizeText(info.component || 'SYSTEM');
+        const traceId = this.sanitizeText(info.traceId || 'N/A');
         const stack = typeof info.stack === 'string' ? redactCredentials(info.stack).slice(0, 1000) : undefined;
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), ALERT_TIMEOUT_MS);
         (timer as { unref?: () => void }).unref?.();
         try {
-            await fetch(safeUrl, {
+            const res = await fetch(safeUrl, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 redirect: 'error',
@@ -104,6 +106,7 @@ class WebhookAlertTransport extends TransportStream {
                 }),
                 signal: controller.signal
             });
+            await res?.body?.cancel?.().catch(() => undefined);
         } finally {
             clearTimeout(timer);
         }

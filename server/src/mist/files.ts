@@ -172,6 +172,8 @@ export class MistPrivateFiles {
     const target = this.checked(workspaceId, file.id);
     let directoryExists = false;
     try {
+      const dirStat = await fs.lstat(target.directory);
+      if (dirStat.isSymbolicLink()) fail('INVALID_FILE_PATH', '附件目录无效', 404);
       if (!(await this.checkDirectoryRealpath(workspaceId, target))) fail('INVALID_FILE_PATH', '附件目录无效', 404);
       directoryExists = true;
     } catch (error: any) {

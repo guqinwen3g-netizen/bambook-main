@@ -373,6 +373,12 @@ it('W158 P2-4: enqueueCutout uses bitmap MIME allowlist and remove validates dir
   await expect(qFiles.remove(escapedWs,escapedMeta)).rejects.toMatchObject({code:'INVALID_FILE_PATH',status:404});
   expect(await readdir(outsideDir)).toEqual([escapedId]);
 
+  // remove refuses dangling symlinked workspace directory with 404
+  const danglingWs=randomUUID();
+  const danglingId=randomUUID();
+  await symlink(path.join(outsideDir,'does-not-exist-target'),path.join(directory,danglingWs));
+  await expect(qFiles.remove(danglingWs,{...escapedMeta,id:danglingId,storageKey:`${danglingWs}/${danglingId}`})).rejects.toMatchObject({code:'INVALID_FILE_PATH',status:404});
+
   // remove on missing workspace directory is an idempotent no-op
   const missingWs=randomUUID();
   const missingId=randomUUID();
