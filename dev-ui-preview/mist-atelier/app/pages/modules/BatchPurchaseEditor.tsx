@@ -33,7 +33,7 @@ import { fabricStageWeighed, type FabricStageTerms } from '../../../../../server
 import { isDomesticSupplier, procurementCurrencyProblem } from '../../../../../server/src/shared/mistProcurementCurrency';
 import { productionSupplierUnavailableReason } from '../../../../../server/src/shared/mistSupplierStatus';
 import { relationHoldReason } from '../../../../../server/src/shared/mistRelationHold';
-import { uiText, ui } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { CURRENCIES, SUPPLIER_PAYMENT_TERMS, UNITS, localizedUnitOptions } from '../../runtime/tradeOptions';
 import { OptionInput } from '../OptionInput';
 import { PresetTextInput } from './SpecInputs';
@@ -122,6 +122,7 @@ export function BatchPurchaseEditor({
   onCancel: () => void;
   onCreated: (id: string, kind: 'material' | 'finished' | 'processing') => void;
 }) {
+  useInterfaceLanguage();
   const toast = useToast();
   const eligibleOrders = React.useMemo(
     () => state.orders.filter(o => o.type === domain && !sourceOrderBlocker(o)),

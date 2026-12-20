@@ -929,15 +929,29 @@ export class MistMailService {
       if (!record) fail('NOT_FOUND', '发送记录不存在', 404);
       const account = snapshot.state.email.accounts.find(row => row.id === record.accountId);
       if (!account || account.removed || account.example || !account.transport) fail('PRECONDITION', '发信邮箱不可用，请核对邮箱设置', 422);
-      await this.checkHosts(account); this.checkRecipients(record); await this.secret(workspaceId, account);
+      const target = await this.checkHosts(account); this.checkRecipients(record); const secret = await this.secret(workspaceId, account);
       await this.write(prior, workspaceId, 'email.server.send.begin', { mode: 'retry', id: sendId, confirmUnknown: confirmUnknown === true });
-      return this.deliverLocked(prior, workspaceId, sendId);
+      const transport = account.transport;
+      return this.deliverLocked(prior, workspaceId, sendId, {
+        accountId: account.id,
+        smtpHost: transport.smtpHost,
+        smtpPort: transport.smtpPort,
+        smtpSecure: transport.smtpSecure,
+        username: transport.username,
+        target,
+        secret,
+      });
     });
   }
   private async deliver(prior: TokenPayload, workspaceId: string, sendId: string) {
     return this.exclusive(`send:${workspaceId}:${sendId}`, '该邮件的发送', () => this.deliverLocked(prior, workspaceId, sendId));
   }
-  private async deliverLocked(prior: TokenPayload, workspaceId: string, sendId: string) {
+  private async deliverLocked(
+    prior: TokenPayload,
+    workspaceId: string,
+    sendId: string,
+    preloaded?: { accountId: string; smtpHost: string; smtpPort: number; smtpSecure: boolean; username: string; target: MailConnectTarget; secret: MistMailSecret },
+  ) {
       const { state } = await this.repository.mailSnapshot(prior, workspaceId);
       const record = state.email.sends.find(row => row.id === sendId);
       if (!record) fail('NOT_FOUND', '发送记录不存在', 404);
@@ -947,9 +961,11 @@ export class MistMailService {
       try {
         if (!account || account.removed || account.example || !account.transport) fail('PRECONDITION', '发信邮箱不可用，未发送', 422);
         resolvedAccount = account as EmailAccount & { transport: NonNullable<EmailAccount['transport']> };
-        // 投递前在本次连接处重新检查并钉住地址；同一份目标用于 SMTP 投递和写入远端“已发送”。
-        target = await this.checkHosts(resolvedAccount);
-        secret = await this.secret(workspaceId, resolvedAccount);
+        const t = resolvedAccount.transport;
+        const canReuse = !!preloaded && preloaded.accountId === resolvedAccount.id && preloaded.smtpHost === t.smtpHost && preloaded.smtpPort === t.smtpPort && preloaded.smtpSecure === t.smtpSecure && preloaded.username === t.username;
+        // 投递前在本次连接处重新检查并钉住地址；retry 已在同一锁内校验且发信配置未变时直接复用。
+        target = canReuse ? preloaded.target : await this.checkHosts(resolvedAccount);
+        secret = canReuse ? preloaded.secret : await this.secret(workspaceId, resolvedAccount);
         raw = await this.compose(prior, workspaceId, state, record, resolvedAccount);
       } catch (error: any) {
         const safe = error instanceof MistApiError;

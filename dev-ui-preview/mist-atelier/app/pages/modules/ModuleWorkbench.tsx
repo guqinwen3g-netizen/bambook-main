@@ -77,6 +77,7 @@ function ModuleFilesInput({label,ids,disabled,onChange,onError}:{label:string;id
     {ids.map(id=><div key={id} className="mist-row"><span>{state?.files.find(f=>f.id===id)?.name||uiText('附件不可读')}</span><span className="mist-spacer" />{!disabled&&<Button size="sm" variant="quiet" onClick={()=>onChange(ids.filter(x=>x!==id))}>{uiText('移除')}</Button>}</div>)}</div>;
 }
 export function ModuleEditorDialog({spec,onClose,onSaved}:{spec:ModuleEditorSpec|null;onClose:()=>void;onSaved?:()=>void}){
+  useInterfaceLanguage();
   const workspace=useMistWorkspace(),{saving,pending,pendingCreate}=workspace,toast=useToast(),recovery=useRecoveredModuleCommand(spec,workspace);
   const [values,setValues]=React.useState<ModuleValues>({}),[initialSnapshot,setInitialSnapshot]=React.useState<string|null>(null),[error,setError]=React.useState(''),[errorKind,setErrorKind]=React.useState<'validate'|'save'>('save'),[busy,setBusy]=React.useState(false);
   const clearError=React.useCallback(()=>{setError('');setErrorKind('save');},[]);

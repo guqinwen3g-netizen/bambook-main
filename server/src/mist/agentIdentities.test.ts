@@ -1,6 +1,6 @@
 import {afterEach,beforeEach,describe,it,expect,vi} from 'vitest';
 import request from 'supertest';import {mkdtemp,rm} from 'node:fs/promises';import {tmpdir} from 'node:os';import path from 'node:path';import {randomUUID} from 'node:crypto';
-import {createMistLocalRuntime} from './local';import {createMistServer} from './server';import {SERVICE_FIELD,SERVICE_HASH,SERVICE_KEY_HEADER,SERVICE_PREFIX,assertServiceLease,createIdentity,ensurePersonalIdentity,personalIdentityId,sameScopeSet,serviceActorFromIdentity} from './agentIdentities';
+import {createMistLocalRuntime} from './local';import {createMistServer} from './server';import {SERVICE_FIELD,SERVICE_HASH,SERVICE_KEY_HEADER,SERVICE_PREFIX,assertServiceLease,configureIdentity,createIdentity,ensurePersonalIdentity,issueServiceKey,personalIdentityId,revokeServiceKey,sameScopeSet,serviceActorFromIdentity} from './agentIdentities';
 import {AGENT_OPERATE_CEILING} from './agentDelegation';
 import {MemoryMistDatabase} from './__tests__/support';
 import {createHash} from 'node:crypto';
@@ -270,6 +270,10 @@ describe('W108 personal identity concurrency race and lease company isolation',(
   expect(sameScopeSet('ab' as any,['a','b'])).toBe(false);
   expect(sameScopeSet([1 as any],[1 as any])).toBe(false);
   expect(sameScopeSet(['a',null as any],['a',null as any])).toBe(false);
+  const sparse = new Array<string>(2);
+  sparse[1] = 'a';
+  expect(sameScopeSet(sparse, ['a'])).toBe(false);
+  expect(sameScopeSet(sparse, sparse)).toBe(false);
 
   const db=new MemoryMistDatabase(),workspaceId=randomUUID(),companyId=randomUUID(),now=Date.now(),actor=staff(companyId);
   const id=personalIdentityId(workspaceId,actor.userId),token=make(workspaceId,id,'gen-corrupt');
@@ -286,10 +290,14 @@ describe('W108 personal identity concurrency race and lease company isolation',(
   expect(Array.isArray(stored.key.ceiling)).toBe(true);
  });
 
- it('rejects non-object input in createIdentity cleanly with 400 INVALID_INPUT',async()=>{
-  const db=new MemoryMistDatabase(),workspaceId=randomUUID(),now=Date.now();
+ it('rejects non-object input in identity mutation helpers cleanly with 400 INVALID_INPUT',async()=>{
+  const db=new MemoryMistDatabase(),workspaceId=randomUUID(),id=randomUUID(),now=Date.now();
   const manager:any={userId:'admin-1',displayName:'管理员',roles:[],permissions:['users:write'],authorizationLoaded:true,credentialVersion:'v1'};
-  await expect(createIdentity(db,manager,workspaceId,null as any,{id:'owner-1',name:'负责人'},now)).rejects.toMatchObject({code:'INVALID_INPUT',status:400});
-  await expect(createIdentity(db,manager,workspaceId,[] as any,{id:'owner-1',name:'负责人'},now)).rejects.toMatchObject({code:'INVALID_INPUT',status:400});
+  for(const bad of [null,[],'bad',123]){
+   await expect(createIdentity(db,manager,workspaceId,bad as any,{id:'owner-1',name:'负责人'},now)).rejects.toMatchObject({code:'INVALID_INPUT',status:400});
+   await expect(configureIdentity(db,manager,workspaceId,id,bad as any,{id:'owner-1',name:'负责人'},now)).rejects.toMatchObject({code:'INVALID_INPUT',status:400});
+   await expect(issueServiceKey(db,manager,workspaceId,id,bad as any,make,now)).rejects.toMatchObject({code:'INVALID_INPUT',status:400});
+   await expect(revokeServiceKey(db,manager,workspaceId,id,bad as any,now)).rejects.toMatchObject({code:'INVALID_INPUT',status:400});
+  }
  });
 });

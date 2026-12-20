@@ -133,7 +133,7 @@ export function SettingsPage() {
     local && { id: 'local', label: '本机设置', icon: Laptop },
   ].filter(Boolean)) as Array<{ id: CompanySection; label: string; icon: typeof Users; guideKey?: string; guideLabel?: string }>;
   const parentRegisterGuard = React.useContext(PageNavigationGuardContext);
-  const activeGuardsRef = React.useRef<Array<{ guard: (proceed: () => void) => void; onConfirmedLeave?: () => void }>>([]);
+  const activeGuardsRef = React.useRef<Array<{ onConfirmedLeave?: () => void }>>([]);
   const unregisterParentRef = React.useRef<(() => void) | null>(null);
   const bypassParentOnceRef = React.useRef(false);
   const pendingLeaveRef = React.useRef<(() => void) | null>(null);
@@ -194,8 +194,8 @@ export function SettingsPage() {
       bypassParentOnceRef.current = false;
     }
   }, []);
-  const makeGuardRegistrar = React.useCallback((onConfirmedLeave?: () => void) => (guard: (proceed: () => void) => void) => {
-    const entry = { guard, onConfirmedLeave };
+  const makeGuardRegistrar = React.useCallback((onConfirmedLeave?: () => void) => (_guard: (proceed: () => void) => void) => {
+    const entry = { onConfirmedLeave };
     activeGuardsRef.current.push(entry);
     syncParentGuard();
     return () => {

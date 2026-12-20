@@ -2316,7 +2316,8 @@ export const reviewedEnglish: Record<string, string> = {
   "包装袋": "Polybag",
 
   // PlatformReports.tsx & ReportSchedules.tsx 全部列头、口径提示与订阅文案
-  "{0} 单{1}": "{0} orders · {1}",
+  "{0} 单含暂估部分": "{0} orders include provisional estimates",
+  "{0} 单按暂估 / 预计汇率折算": "{0} orders converted at provisional / estimated rates",
   "待核对账期": "Terms to verify",
   "付款": "Payments",
   "净流入": "Net cash flow",

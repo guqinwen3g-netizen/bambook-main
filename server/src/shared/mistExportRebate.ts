@@ -1051,8 +1051,15 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
         const state = remaining === 0 ? 'matched' : (receipt.state === 'matched' ? (receipt.suggest ? 'suggested' : 'unmatched') : receipt.state);
         nextReceiptState = { remaining, state };
       }
+      // 写回前预校验 basis 与剩余有效 receipts，杜绝异常脏数据污染 entry.reversed 与 claim.settled。
+      const nextBasis = mistMoneyMinor(claim.approved ? claim.approved.amount : claim.expected);
+      const nextReceived = safeSumMinor(
+        claim.receipts.filter(r => !r.reversed && r.id !== entry.id).map(r => mistMoneyMinor(r.amount)),
+        '退税已到账金额',
+      );
+      const nextClaimState: RebateClaim['state'] = nextReceived > 0 && nextReceived >= nextBasis ? 'received' : claim.approved ? 'approved' : 'filed';
       entry.reversed = { at: c.now, actor: c.actorName, reason };
-      delete claim.settled; settleState(claim);
+      delete claim.settled; claim.state = nextClaimState;
       if (receipt && nextReceiptState) {
         receipt.remaining = nextReceiptState.remaining;
         receipt.state = nextReceiptState.state;

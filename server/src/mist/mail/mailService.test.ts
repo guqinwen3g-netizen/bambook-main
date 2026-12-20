@@ -1116,6 +1116,7 @@ describe('智能邮箱真实收发（服务端）', () => {
       await retryPrepRelease.promise;
       return { username: 'sales@sylway.cloud', password: SECRET };
     });
+    creds.load.mockClear();
     const firstRetry = svc.retry({} as any, 'ws-1', 'send-1', false);
     await retryPrepEntered.promise;
     await expect(svc.retry({} as any, 'ws-1', 'send-1', false)).rejects.toMatchObject({ status: 409, code: 'MAIL_BUSY' });
@@ -1124,6 +1125,7 @@ describe('智能邮箱真实收发（服务端）', () => {
     const retryResult = await firstRetry;
     expect(retryResult.send.status).toBe('sent');
     expect(smtpCalls).toBe(1);
+    expect(creds.load).toHaveBeenCalledTimes(1);
     expect(writeCalls).toEqual(['email.server.send.begin:retry', 'email.server.send.finish:accepted']);
 
     // 3) [NIT-2] retry 前置校验（secret）抛错后锁正确释放，后续重调不报 409 MAIL_BUSY

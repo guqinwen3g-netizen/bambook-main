@@ -130,3 +130,37 @@ it('recovers the same running task after a hung status read and ignores its late
     vi.useRealTimers();
   }
 });
+
+it('keeps concurrent 4xx send failures isolated per conversation without overwriting each other', async () => {
+  const initial = api.getMockImplementation()!;
+  let rejectA!: (err: unknown) => void;
+  let rejectB!: (err: unknown) => void;
+  api.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (init?.method !== 'POST') return initial(url, init);
+    const body = JSON.parse(String(init.body));
+    return new Promise((_resolve, reject) => {
+      if (body.conversationId === 'conv-A') rejectA = reject;
+      else if (body.conversationId === 'conv-B') rejectB = reject;
+    });
+  });
+
+  await act(async () => { root.render(<Probe conversationId="conv-A" />); });
+  let pA!: Promise<any>;
+  await act(async () => { pA = cowork.send('请求 A', [], 'conv-A'); });
+
+  await act(async () => { root.render(<Probe conversationId="conv-B" />); });
+  let pB!: Promise<any>;
+  await act(async () => { pB = cowork.send('请求 B', [], 'conv-B'); });
+
+  await act(async () => {
+    rejectA(Object.assign(new Error('会话 A 400 错误'), { status: 400 }));
+    rejectB(Object.assign(new Error('会话 B 422 错误'), { status: 422 }));
+    await Promise.all([pA, pB]);
+  });
+
+  // Currently viewing conv-B: must see B's error, not A's
+  expect(cowork.sendError).toBe('会话 B 422 错误');
+  // Switching back to conv-A: A's error must still be intact
+  await act(async () => { root.render(<Probe conversationId="conv-A" />); });
+  expect(cowork.sendError).toBe('会话 A 400 错误');
+});
