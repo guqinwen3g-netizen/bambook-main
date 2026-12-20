@@ -835,6 +835,7 @@ function isOptionDisabled(opt: HTMLElement): boolean {
 }
 
 const COMBOBOX_OVERLAY_EXCLUDE = '.mist-guide-card, .mist-ui-agent-bar, .mist-ai-float';
+const NON_DROPDOWN_OVERLAY_SELECTOR = '[role="dialog"], [role="alertdialog"], .mist-dialog, .mist-drawer';
 
 function isOptionInFloatingOverlay(opt: HTMLElement): boolean {
   if (opt.closest(COMBOBOX_OVERLAY_EXCLUDE)) return false;
@@ -843,6 +844,7 @@ function isOptionInFloatingOverlay(opt: HTMLElement): boolean {
   const dropdown = opt.closest<HTMLElement>(FLOATING_DROPDOWN_SELECTOR);
   if (dropdown) return isFloatingRoleOverlay(dropdown, COMBOBOX_OVERLAY_EXCLUDE);
   for (let cur: HTMLElement | null = opt; cur; cur = cur.parentElement) {
+    if (cur.matches(NON_DROPDOWN_OVERLAY_SELECTOR) && !cur.matches(FLOATING_DROPDOWN_SELECTOR)) return false;
     const pos = window.getComputedStyle(cur).position;
     if (pos === 'fixed' || pos === 'absolute') return isFloatingRoleOverlay(cur, COMBOBOX_OVERLAY_EXCLUDE);
   }

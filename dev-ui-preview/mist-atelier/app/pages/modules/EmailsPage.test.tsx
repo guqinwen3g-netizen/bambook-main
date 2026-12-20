@@ -2249,13 +2249,15 @@ it('W168: shows inline error banners in FollowUpDialog and MailReviewPanel dialo
   expect([...ownerSelect.options].map(o => o.textContent)).toContain('星标');
   await click([...document.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Cancel')!);
 
-  // 4) MailReviewPanel Drawer & Dialog inline error banners + preserveLabel
+  // 4) MailReviewPanel Drawer & Dialog inline error banners (static failure snapshot, no live cross-talk) + submitFailure clear + preserveLabel
   setInterfaceLanguage('zh-CN');
   const exec = vi.fn();
+  let lastExecFailure = { seq: 1, message: '无关旧错' };
+  const getLastExecFailure = () => lastExecFailure;
   const sPanel = { ...s, email: { ...s.email, messages: [{ ...s.email.messages[0], links: [{ kind: 'customer', id: 'cust-w168' }], submissions: [{ taskId: 'task-w168', link: { kind: 'customer', id: 'cust-w168' }, actor: '业务员', at: '2026-10-01T10:06:00.000Z', review: { id: 'rv-other', fields: [], note: '' }, resolution: null }] }] } };
-  const paintReview = (actionFailure?: string) => act(() => root.render(
+  const paintReview = (msg = sPanel.email.messages[0]) => act(() => root.render(
     <MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'emails', id: 'm-w168' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
-      <MailReviewPanel message={sPanel.email.messages[0]} state={sPanel} can locked={false} actionFailure={actionFailure} exec={exec} onOpen={vi.fn()} />
+      <MailReviewPanel message={msg} state={sPanel} can locked={false} getLastExecFailure={getLastExecFailure} exec={exec} onOpen={vi.fn()} />
     </Nav.Provider></ToastProvider></MistRoot>,
   ));
 
@@ -2269,12 +2271,48 @@ it('W168: shows inline error banners in FollowUpDialog and MailReviewPanel dialo
   await click([...drawer.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === '取消')!);
   await click(button('修改复核')!);
   expect(document.querySelector('[role="dialog"]')!.textContent).not.toContain('复核冲突409');
-  // Drawer: exec returns null -> shows parent actionFailure inside drawer
+  // Drawer: exec returns null WITHOUT advancing seq -> falls back to generic message, never leaks '无关旧错'
   exec.mockResolvedValueOnce(null);
-  paintReview('服务端返回409');
+  await click(button('保存复核')!);
+  expect(document.querySelector('[role="dialog"]')!.textContent).toContain('复核结果未保存');
+  expect(document.querySelector('[role="dialog"]')!.textContent).not.toContain('无关旧错');
+  // Drawer: exec returns null AND advances seq -> captures exact message statically; later clearing lastExecFailure must NOT wipe Banner
+  exec.mockImplementationOnce(async () => { lastExecFailure = { seq: 2, message: '服务端返回409' }; return null; });
   await click(button('保存复核')!);
   expect(document.querySelector('[role="dialog"]')!.textContent).toContain('服务端返回409');
+  lastExecFailure = { seq: 3, message: '' };
+  paintReview();
+  expect(document.querySelector('[role="dialog"]')!.textContent).toContain('服务端返回409');
   await click([...document.querySelector('[role="dialog"]')!.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === '取消')!);
+
+  // submitFailure clears after successful save and after successful analyze (check inline Banner, not transient Toast)
+  const panelBannersText = () => [...host.querySelectorAll('.mist-banner')].map(el => el.textContent || '').join('\n');
+  const submitSelectZh = document.querySelector<HTMLSelectElement>('select[aria-label="提交到业务对象"]')!;
+  act(() => {
+    submitSelectZh.value = 'customer:cust-w168';
+    submitSelectZh.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  exec.mockRejectedValueOnce(new Error('提交失败提示'));
+  await click(button('提交到业务对象')!);
+  expect(panelBannersText()).toContain('提交失败提示');
+  // Successful save clears submitFailure
+  await click(button('修改复核')!);
+  exec.mockResolvedValueOnce({ result: {} });
+  await click(button('保存复核')!);
+  expect(panelBannersText()).not.toContain('提交失败提示');
+  // Set submitFailure again, then successful analyze clears it
+  act(() => {
+    const sel = document.querySelector<HTMLSelectElement>('select[aria-label="提交到业务对象"]')!;
+    sel.value = 'customer:cust-w168';
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  exec.mockRejectedValueOnce(new Error('提交再次失败'));
+  await click(button('提交到业务对象')!);
+  expect(panelBannersText()).toContain('提交再次失败');
+  store.mail.mockResolvedValueOnce({ ok: true });
+  await click(button('重新整理')!);
+  await click(button('开始整理')!);
+  expect(panelBannersText()).not.toContain('提交再次失败');
 
   // Dialog: handling reject -> banner shown inside dialog; reopen clears
   await click(button('记录处理结果')!);

@@ -163,6 +163,8 @@ export function EmailsPage() {
   const purgeRevisionRef = React.useRef<number | undefined>(undefined);
   const draftDeleteRevisionRef = React.useRef<number | undefined>(undefined);
   const followUpRevisionRef = React.useRef<number | undefined>(undefined);
+  const lastExecFailureRef = React.useRef<{ seq: number; message: string }>({ seq: 0, message: '' });
+  const getLastExecFailure = React.useCallback(() => lastExecFailureRef.current, []);
   const scopeSwitchedRef = React.useRef(false);
   const currentRevision = validRevision(workspace?.revision);
   const email = state?.email || { accounts: [], messages: [], drafts: [], sends: [] };
@@ -262,7 +264,11 @@ export function EmailsPage() {
       if (done) toast(receipt.result?.remoteQueued ? ui`${uiText(done)}，待同步原邮箱` : done);
       return receipt;
     } catch (problem) {
-      if (epoch === scopeEpochRef.current) setFailure(problemText(problem, '操作未保存，请重试'));
+      if (epoch === scopeEpochRef.current) {
+        const message = problemText(problem, '操作未保存，请重试');
+        lastExecFailureRef.current = { seq: lastExecFailureRef.current.seq + 1, message };
+        setFailure(message);
+      }
       return null;
     }
   };
@@ -357,7 +363,7 @@ export function EmailsPage() {
       else if (!result.send?.replayed && (!result.send?.id || result.send?.status === 'sent')) { setPicked(null); setDrawer(false); }
     } catch (problem) {
       if (epoch === scopeEpochRef.current) {
-        setPendingSend(null);
+        setPendingSend(cur => (cur === p ? null : cur));
         if (p.source === 'compose') composeGuardRef.current?.restore();
       }
       throw problem;
@@ -654,7 +660,7 @@ export function EmailsPage() {
       ? <DraftDetail draft={selected.draft} state={state} can={can} locked={locked} onEdit={() => editDraft(selected.draft)} onDelete={() => void deleteDraft(selected.id)} onSend={() => sendDraft(selected.draft)} />
       : selected.kind === 'send'
         ? <SendDetail send={selected.send} state={state} can={can} me={me} locked={locked} onRetry={row => void retrySend(row)} onVerify={row => void verifySend(row)} onConfirmResend={setConfirmResend} />
-        : <MessageDetail message={selected.message} state={state} can={can} locked={locked} actionFailure={failure} exec={exec} onOpen={(view, id) => go(view, id)} onRespond={mode => respond(selected.message, mode)} onFollowUp={() => { followUpRevisionRef.current = currentRevision; setFailure(''); setFollowUp(selected.message); }} onDownload={id => void downloadAttachment(id)} />
+        : <MessageDetail message={selected.message} state={state} can={can} locked={locked} getLastExecFailure={getLastExecFailure} exec={exec} onOpen={(view, id) => go(view, id)} onRespond={mode => respond(selected.message, mode)} onFollowUp={() => { followUpRevisionRef.current = currentRevision; setFailure(''); setFollowUp(selected.message); }} onDownload={id => void downloadAttachment(id)} />
     : <div className="mist-mail-read-empty"><EmptyState icon={MailOpen} title={uiText(rows.length ? '选择一封邮件阅读' : '没有可阅读的邮件')} description={loading ? uiText('正在读取邮箱') : undefined} compact /></div>;
   const sendCompose = async (input: EmailDraftInput, requestKey: string) => { if (compose) setPendingSend({ input, requestKey, ...(compose.id ? { draftId: compose.id } : {}), ...(compose.forwardOfId ? { forwardOfId: compose.forwardOfId } : {}), ...(compose.afterSent ? { afterSent: compose.afterSent } : {}), source: 'compose', openedRevision: validRevision(compose.openedRevision ?? currentRevision) }); };
   const saveDraft = async (input: EmailDraftInput, id?: string, expectedCompose?: Compose) => {
@@ -740,13 +746,13 @@ export function EmailsPage() {
     </Dialog>}
     <Dialog open={!!draftDeleting} title={uiText('删除草稿')} onClose={() => { if (deleteDraftLockRef.current) return; draftDeleteRevisionRef.current = undefined; setDraftDeleting(null); }} footer={<><Button onClick={() => { if (deleteDraftLockRef.current) return; draftDeleteRevisionRef.current = undefined; setDraftDeleting(null); }}>{uiText('取消')}</Button><Button variant="danger" disabled={locked} onClick={() => void confirmDeleteDraft()}>{uiText('删除')}</Button></>}>{failure && <Banner tone="bad" title={uiText('操作未完成')}>{uiText(failure)}</Banner>}{uiText('草稿删除后不能恢复。')}</Dialog>
     <Dialog open={purging && activeChosen.length > 0} title={uiText('彻底删除')} onClose={() => { if (purgeLockRef.current) return; purgeRevisionRef.current = undefined; setPurging(false); }} footer={<><Button onClick={() => { if (purgeLockRef.current) return; purgeRevisionRef.current = undefined; setPurging(false); }}>{uiText('取消')}</Button><Button variant="danger" disabled={locked || !activeChosen.length} onClick={() => void confirmPurge()}>{ui`彻底删除 ${activeChosen.length} 封`}</Button></>}>{failure && <Banner tone="bad" title={uiText('操作未完成')}>{uiText(failure)}</Banner>}{uiText('删除后不能恢复。')}</Dialog>
-    {pendingSend && state && <SendConfirmDialog pending={pendingSend} state={state} locked={locked} sending={confirmSending} onCancel={() => setPendingSend(null)} onConfirm={() => { const epoch = scopeEpochRef.current; void confirmSend().catch(problem => { if (epoch === scopeEpochRef.current) { setPendingSend(null); setFailure(problemText(problem, '操作未完成，请重试')); } }); }} />}
+    {pendingSend && state && <SendConfirmDialog pending={pendingSend} state={state} locked={locked} sending={confirmSending} onCancel={() => setPendingSend(null)} onConfirm={() => { const epoch = scopeEpochRef.current; void confirmSend().catch(problem => { if (epoch === scopeEpochRef.current) setFailure(problemText(problem, '操作未完成，请重试')); }); }} />}
     {followUp && state && <FollowUpDialog key={`${intentScope}:${followUp.id}`} message={followUp} me={me} members={(state.members || []).filter(m => { const a = state.email.accounts.find(x => x.id === followUp.accountId); return !a?.ownerId || a.ownerId === m.userId || (a.memberIds || []).includes(m.userId); }).map(m => ({ value: m.userId, label: m.name, preserveLabel: true }))} failure={failure} locked={locked} onClose={() => { if (followUpLockRef.current) return; followUpRevisionRef.current = undefined; setFollowUp(null); }} onSubmit={createFollowUp} />}
   </div>;
 }
 
-function MessageDetail({ message: m, state, can, locked, actionFailure, exec, onOpen, onRespond, onFollowUp, onDownload }: {
-  message: EmailMessage; state: MistState; can: boolean; locked: boolean; actionFailure?: string; exec: Exec; onOpen: (view: string, id: string) => void; onRespond: (mode: 'reply' | 'all' | 'forward') => void; onFollowUp: () => void; onDownload: (fileId: string) => void;
+function MessageDetail({ message: m, state, can, locked, getLastExecFailure, exec, onOpen, onRespond, onFollowUp, onDownload }: {
+  message: EmailMessage; state: MistState; can: boolean; locked: boolean; getLastExecFailure?: () => { seq: number; message: string }; exec: Exec; onOpen: (view: string, id: string) => void; onRespond: (mode: 'reply' | 'all' | 'forward') => void; onFollowUp: () => void; onDownload: (fileId: string) => void;
 }) {
   const locale = useInterfaceLanguage();
   const listSep = locale === 'en-US' ? ', ' : '、';
@@ -836,7 +842,7 @@ function MessageDetail({ message: m, state, can, locked, actionFailure, exec, on
         <Button icon={Link2} disabled={locked || !target} onClick={() => void link({ kind, id: target }, '已关联')}>{uiText("关联")}</Button>
       </div>}
     </DetailBlock>
-    <MailReviewPanel key={m.id} message={m} state={state} can={can} locked={locked} actionFailure={actionFailure} exec={exec} onOpen={onOpen} />
+    <MailReviewPanel key={m.id} message={m} state={state} can={can} locked={locked} getLastExecFailure={getLastExecFailure} exec={exec} onOpen={onOpen} />
     <DetailBlock title={uiText("跟进")} aside={can ? <Button size="sm" icon={CalendarPlus} disabled={locked || m.folder === 'trash'} title={uiText(m.folder === 'trash' ? '已删除的邮件不能生成跟进' : undefined)} onClick={onFollowUp}>{uiText("生成跟进")}</Button> : undefined}>
       {tasks.length ? tasks.map(task => <div key={task.id} className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={task.done ? 'ok' : 'accent'}>{uiText(task.done ? '已完成' : '待跟进')}</Pill><span>{task.title}</span><span className="mist-spacer" /><small className="mist-muted">{uiText("截止 ")}{task.due}</small></div>) : <span className="mist-note">{uiText("还没有跟进待办。")}</span>}
     </DetailBlock>

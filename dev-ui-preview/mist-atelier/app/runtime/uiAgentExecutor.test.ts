@@ -2132,5 +2132,29 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
     guideCard.append(guideMenu);
     document.body.append(guideCard);
     expect(findComboboxOptions(trigger)).toEqual([]);
+    guideCard.remove();
+
+    // 7) Bare [role="option"] inside a non-dropdown fixed .mist-dialog / [role="dialog"] / .mist-drawer must NOT match
+    const plainDialog = document.createElement('div');
+    plainDialog.className = 'mist-dialog';
+    plainDialog.setAttribute('role', 'dialog');
+    plainDialog.style.position = 'fixed';
+    const dialogRowOpt = document.createElement('div');
+    dialogRowOpt.setAttribute('role', 'option');
+    dialogRowOpt.textContent = '对话框内裸选项';
+    plainDialog.append(dialogRowOpt);
+    document.body.append(plainDialog);
+    expect(findComboboxOptions(trigger)).toEqual([]);
+    // A real floating dropdown portal inside the dialog STILL matches
+    const innerDrop = document.createElement('div');
+    innerDrop.className = 'mist-menu mist-select-menu';
+    innerDrop.style.position = 'fixed';
+    const innerDropOpt = document.createElement('div');
+    innerDropOpt.setAttribute('role', 'option');
+    innerDropOpt.textContent = '对话框内真下拉选项';
+    innerDrop.append(innerDropOpt);
+    plainDialog.append(innerDrop);
+    expect(findComboboxOptions(trigger)).toEqual([innerDropOpt]);
+    plainDialog.remove();
   });
 });
