@@ -20,6 +20,14 @@ import { useTablePagination } from './modules/pageKit';
 
 export const bankMoney = (amount: number, currency: string) => `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`;
 export const accountLabel = (a: MistBankAccount) => `${a.name} · ${a.bankName} ${ui`尾号 ${a.accountNo.slice(-4)}`}`;
+const safeBusinessDate = (raw?: string): string => {
+  if (!raw) return '';
+  try {
+    return Number.isFinite(Date.parse(raw)) ? platformBusinessDate(raw) : raw.slice(0, 10);
+  } catch {
+    return raw.slice(0, 10);
+  }
+};
 
 type ScopeParts = { sessionKey: string; userId: string; workspaceId: string };
 const validRevision = (revision: unknown): number | undefined =>
@@ -290,7 +298,7 @@ export function AccountAssignDialog({ state, kind, row, onClose }: { state: Mist
       {message && <Banner tone="bad" title={uiText("还不能保存")}>{uiText(message)}</Banner>}
       {!options.length && <Banner tone="warn" title={ui`没有可用的 ${row.currency} 账户`}>{uiText("请先在“账户与余额”新增 ")}{row.currency}{uiText(" 账户，且期初日期不晚于 ")}{row.date}。</Banner>}
       <FormGrid>
-        <Field label={uiText("银行账户")} required><Select aria-label={uiText("银行账户")} value={accountId} options={[...(changing ? [{ value: '', label: '解除归属' }] : []), ...options.map(a => ({ value: a.id, label: `${a.code} · ${accountLabel(a)}` }))]} onChange={e => setAccountId(e.target.value)} /></Field>
+        <Field label={uiText("银行账户")} required><Select aria-label={uiText("银行账户")} value={accountId} options={[...(changing ? [{ value: '', label: '解除归属' }] : []), ...options.map(a => ({ value: a.id, label: `${a.code} · ${accountLabel(a)}`, preserveLabel: true }))]} onChange={e => setAccountId(e.target.value)} /></Field>
         {changing && <Field label={uiText("调整原因")} required><TextInput aria-label={uiText("调整原因")} value={reason} onChange={e => setReason(e.target.value)} /></Field>}
       </FormGrid>
     </div>
@@ -418,7 +426,7 @@ export function FxDialog({ state, draft, initialLinks, onClose }: { state: MistS
       () => { unsaved.restore(); },
     );
   };
-  const message = local || failure, accountOptions = (pick: (a: MistBankAccount) => boolean) => [{ value: '', label: '请选择账户' }, ...accounts.filter(a => !a.closed && pick(a)).map(a => ({ value: a.id, label: `${a.code} · ${a.currency} · ${accountLabel(a)}` }))];
+  const message = local || failure, accountOptions = (pick: (a: MistBankAccount) => boolean) => [{ value: '', label: '请选择账户' }, ...accounts.filter(a => !a.closed && pick(a)).map(a => ({ value: a.id, label: `${a.code} · ${a.currency} · ${accountLabel(a)}`, preserveLabel: true }))];
   const sellAmountLabel = sellingCny
     ? (from ? ui`卖出金额（${from.currency}）` : uiText('卖出金额'))
     : (from ? ui`卖出原币金额（${from.currency}）` : uiText('卖出原币金额'));
@@ -441,7 +449,7 @@ export function FxDialog({ state, draft, initialLinks, onClose }: { state: MistS
             <Field label={uiText(sellingCny || toForeign ? '入账账户（外币）' : '入账账户（本币）')} required><Select aria-label={uiText("入账账户")} value={form.toAccountId} options={accountOptions(a => !from || a.currency !== from.currency)} onChange={handleToAccountChange} /></Field>
             <Field label={sellAmountLabel} required><TextInput aria-label={sellAmountAria} type="number" min="0.01" step="0.01" value={form.amount} onChange={set('amount')} /></Field>
             <Field label={buyAmountLabel} required hint={derived ? ui`成交汇率 ${derived}` : undefined}><TextInput aria-label={buyAmountAria} type="number" min="0.01" step="0.01" value={form.localAmount} onChange={set('localAmount')} /></Field>
-            <Field label={uiText("交割锁汇合同")}><Select aria-label={uiText("交割锁汇合同")} value={form.lockId} options={[{ value: '', label: '不对应锁汇（即期结汇）' }, ...locks.map(({ r, left }) => ({ value: r.id, label: `${r.code} · ${r.ref} · @${r.rate} · ${ui`剩余 ${bankMoney(left, r.currency)}`}` }))]} onChange={set('lockId')} /></Field>
+            <Field label={uiText("交割锁汇合同")}><Select aria-label={uiText("交割锁汇合同")} value={form.lockId} options={[{ value: '', label: '不对应锁汇（即期结汇）' }, ...locks.map(({ r, left }) => ({ value: r.id, label: `${r.code} · ${r.ref} · @${r.rate} · ${ui`剩余 ${bankMoney(left, r.currency)}`}`, preserveLabel: true }))]} onChange={set('lockId')} /></Field>
           </> : <>
             <Field label={uiText("锁汇银行")} required><OptionInput ariaLabel="锁汇银行" options={BANKS} value={form.bankName} onChange={bankName => setForm({ ...form, bankName })} /></Field>
             <Field label={uiText("原币币种")} required><OptionInput ariaLabel="原币币种" strict options={CURRENCIES.filter(option => option.value !== 'CNY')} value={form.currency} onChange={currency => setForm({ ...form, currency })} /></Field>
@@ -555,7 +563,7 @@ export function FxPeriodRatesCard() {
   // 市场参考不参与记账；这里只把两侧摆在一起，偏离超过阈值时提示，由财务决定是否作废重登。
   const market = useMarketQuotes();
   const deviations = fxRateDeviations(state || {}, market?.fx).filter(d => d.exceeded);
-  const deviationText = (d: typeof deviations[number]) => ui`${d.currency}：登记 ${d.month} ${d.registered}（${uiText(d.registeredSource)}），中行现汇买入价 ${d.reference}（${d.publishedAt.slice(0, 10)} 发布），登记值${uiText(d.deviation > 0 ? '偏高' : '偏低')} ${(Math.abs(d.deviation) * 100).toFixed(2)}%`;
+  const deviationText = (d: typeof deviations[number]) => ui`${d.currency}：登记 ${d.month} ${d.registered}（${uiText(d.registeredSource)}），中行现汇买入价 ${d.reference}（${safeBusinessDate(d.publishedAt)} 发布），登记值${uiText(d.deviation > 0 ? '偏高' : '偏低')} ${(Math.abs(d.deviation) * 100).toFixed(2)}%`;
   return <Card>
     <CardHeader title={ui`月末汇率 · ${rows.filter(r => !r.voided).length}`} tools={canWrite ? <Button size="sm" disabled={busy} data-ai-guide="finance.fx-period-rate" data-ai-guide-label={uiText("登记月末汇率")} onClick={() => setSpec(addSpec(revLock.captureRevision()))}>{uiText("登记月末汇率")}</Button> : undefined} />
     {deviations.length > 0 && <div className="mist-card-body mist-col"><Banner tone="warn" title={uiText(`与市场参考偏离超过 ${FX_DEVIATION_THRESHOLD * 100}%`)}>{deviations.map(deviationText).join(locale === 'en-US' ? '; ' : '；')}</Banner></div>}
@@ -563,7 +571,7 @@ export function FxPeriodRatesCard() {
       { key: 'month', header: '月份', width: '100px', render: r => r.month },
       { key: 'currency', header: '币种', width: '72px', render: r => r.currency },
       { key: 'rate', header: '汇率', width: '110px', align: 'right', render: r => <span className="mist-num">{r.rate}</span> },
-      { key: 'source', header: '依据', width: 'minmax(160px,2fr)', hideOnMobile: true, render: r => <div className="mist-col" style={{ gap: 2 }}><span>{uiText(r.source)}</span><small className="mist-muted">{r.actor} · {r.createdAt.slice(0, 10)}{uiText(r.voided ? ` · 作废：${r.voided.reason}` : '')}</small></div> },
+      { key: 'source', header: '依据', width: 'minmax(160px,2fr)', hideOnMobile: true, render: r => <div className="mist-col" style={{ gap: 2 }}><span>{uiText(r.source)}</span><small className="mist-muted">{r.actor} · {safeBusinessDate(r.createdAt)}{r.voided ? <> · {uiText('作废：')}{locale === 'en-US' ? ' ' : ''}{r.voided.reason}</> : null}</small></div> },
       { key: 'act', header: '', width: '90px', align: 'right', render: r => r.voided ? <Pill tone="neutral">{uiText("已作废")}</Pill> : canWrite ? <Button size="sm" disabled={busy} onClick={() => setSpec(voidSpec(r, revLock.captureRevision()))}>{uiText("作废此条")}</Button> : null },
     ]} empty={<EmptyState title={uiText("还没有月末汇率")} compact />} footer={pages > 1 ? <Pagination page={page} pages={pages} onChange={setPage} /> : undefined} />
     <ModuleEditorDialog spec={spec} onClose={() => setSpec(null)} />
@@ -644,7 +652,7 @@ export function FxRevaluationCard() {
       <span className="mist-note">{uiText("余额按月末截止：银行按流水日期，应收按开票日期、核销按到账日期计入；外币应付按发票日期、付款按付款日计入，合同预付款不重估。须按月连续登记。")}</span>
     </div>
     <DataTable ariaLabel={uiText("已登记期末调汇")} rows={history.slice(historyPagination.start, historyPagination.end)} rowKey={r => r.id} loading={loading} onRowClick={r => setDetail(r)} columns={[
-      { key: 'code', header: '记录', width: 'minmax(140px,1fr)', render: r => <div className="mist-col" style={{ gap: 2 }}><span className="mist-num">{r.code} · {r.month}</span><small className="mist-muted">{r.actor} · {r.createdAt.slice(0, 10)}{uiText(r.note ? ' · ' + r.note : '')}{uiText(r.voided ? ` · 作废：${r.voided.reason}` : '')}</small></div> },
+      { key: 'code', header: '记录', width: 'minmax(140px,1fr)', render: r => <div className="mist-col" style={{ gap: 2 }}><span className="mist-num">{r.code} · {r.month}</span><small className="mist-muted">{r.actor} · {safeBusinessDate(r.createdAt)}{r.note ? <> · {r.note}</> : null}{r.voided ? <> · {uiText('作废：')}{locale === 'en-US' ? ' ' : ''}{r.voided.reason}</> : null}</small></div> },
       { key: 'unrealized', header: '未实现', width: '140px', align: 'right', render: r => gain(r.unrealized) },
       { key: 'realized', header: '结汇已实现', width: '140px', align: 'right', hideOnMobile: true, render: r => gain(r.realized) },
       { key: 'total', header: '合计', width: '140px', align: 'right', render: r => gain(r.total) },

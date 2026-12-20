@@ -9,7 +9,7 @@ import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../servic
 import { applyMistCommand, createMistState, mistBankAccountBalances, type MistContext, type MistState } from '../../../../server/src/shared/mistWorkspace';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
 import { fxPrevMonth } from '../../../../server/src/shared/mistFxRates';
-import { AccountStatusCell, BankAccountDialog, FxDialog, FxPeriodRatesCard, FxRevaluationCard, PeriodCloseCard, accountLabel, editAccountDraft, newAccountDraft, newFxDraft, useBankAccountCommand, type FxDraft } from './FinanceBankAccounts';
+import { AccountAssignDialog, AccountStatusCell, BankAccountDialog, FxDialog, FxPeriodRatesCard, FxRevaluationCard, PeriodCloseCard, accountLabel, editAccountDraft, newAccountDraft, newFxDraft, useBankAccountCommand, type FxDraft } from './FinanceBankAccounts';
 
 const store = vi.hoisted(() => ({
   state: null as MistState | null,
@@ -993,5 +993,187 @@ describe('W28 BankAccountDialog & FxDialog locking, useUnsavedGuard & EN i18n', 
     act(() => root.render(<MistRoot><ToastProvider><FxRevaluationCard /></ToastProvider></MistRoot>));
     const gainEl = [...host.querySelectorAll<HTMLElement>('.mist-num')].find(el => el.textContent?.includes('120.50'));
     expect(gainEl?.style.color).toBe('var(--mist-ok-ink)');
+  });
+});
+
+describe('W178 finance bank accounts polish', () => {
+  it('uses Shanghai platformBusinessDate on UTC-boundary timestamps, keeps dynamic note/void reason verbatim, and preserves dynamic Select labels in en-US', async () => {
+    try {
+      await ensureEnglishCatalogue();
+      setInterfaceLanguage('en-US');
+
+      store.marketQuotes = {
+        fx: [{ currency: 'USD', settlementBuy: 7.0, publishedAt: '2026-01-31T20:00:00Z', source: 'BOC' }],
+      };
+      store.state = {
+        ...store.state!,
+        bankAccounts: [
+          {
+            id: 'ba-usd',
+            code: 'BA-1',
+            name: '确认关闭',
+            bankName: '状态',
+            accountNo: '1234567890123456',
+            currency: 'USD',
+            openingDate: '2026-01-01',
+            openingBalance: 1000,
+          },
+          {
+            id: 'ba-cny',
+            code: 'BA-2',
+            name: '保存',
+            bankName: '取消',
+            accountNo: '9876543210987654',
+            currency: 'CNY',
+            openingDate: '2026-01-01',
+            openingBalance: 5000,
+          },
+        ] as any,
+        fxRecords: [
+          {
+            id: 'lock-1',
+            kind: 'lock',
+            code: 'FXL-1',
+            date: '2026-01-10',
+            bankName: '状态',
+            currency: 'USD',
+            amount: 1000,
+            rate: '7.10',
+            localCurrency: 'CNY',
+            settleBy: '2026-06-30',
+            ref: '确认关闭',
+            note: '',
+            actor: 'Finance',
+            createdAt: '2026-01-10T00:00:00Z',
+          },
+        ] as any,
+        fxPeriodRates: [
+          {
+            id: 'r-utc',
+            currency: 'USD',
+            month: '2026-01',
+            rate: '7.500000',
+            source: '中国人民银行中间价',
+            actor: 'Finance',
+            createdAt: '2026-01-31T20:00:00Z',
+            voided: { reason: '确认关闭', actor: 'Lead', at: '2026-02-01T00:00:00Z' },
+          },
+        ] as any,
+        fxRevaluations: [
+          {
+            id: 'rev-utc',
+            code: 'FXR-UTC',
+            month: '2026-01',
+            monthEnd: '2026-01-31',
+            unrealized: 10,
+            realized: 0,
+            total: 10,
+            lines: [],
+            actor: 'Finance',
+            createdAt: '2026-01-31T20:00:00Z',
+            note: '保存',
+            voided: { reason: '状态', actor: 'Lead', at: '2026-02-01T00:00:00Z' },
+          },
+        ] as any,
+      };
+
+      // 1. FxPeriodRatesCard: deviation publishedAt & createdAt convert UTC 2026-01-31T20:00:00Z -> 2026-02-01; void reason stays verbatim
+      act(() => root.render(<MistRoot><ToastProvider><FxPeriodRatesCard /></ToastProvider></MistRoot>));
+      const periodText = host.textContent || '';
+      expect(periodText).toContain('2026-02-01');
+      expect(periodText).not.toContain('2026-01-31');
+      expect(periodText).toContain('Void: 确认关闭');
+      expect(periodText).not.toContain('Confirm close');
+
+      // 2. FxRevaluationCard: createdAt converts UTC 2026-01-31T20:00:00Z -> 2026-02-01; note & void reason stay verbatim
+      act(() => root.render(<MistRoot><ToastProvider><FxRevaluationCard /></ToastProvider></MistRoot>));
+      const revalTable = getByRole(host, 'table', { name: 'End-of-period exchange adjustments already recorded' });
+      const revalText = revalTable.textContent || '';
+      expect(revalText).toContain('2026-02-01');
+      expect(revalText).toContain('保存');
+      expect(revalText).toContain('Void: 状态');
+      expect(revalText).not.toContain('Status');
+
+      // 3. AccountAssignDialog: dynamic bank account option preserves label verbatim
+      const receiptRow = { id: 'rc-1', code: 'RC-1', date: '2026-02-01', payer: 'ACME', amount: 100, remaining: 100, currency: 'USD', ref: '', state: 'unmatched' } as any;
+      act(() => root.render(<MistRoot><ToastProvider><AccountAssignDialog state={store.state!} kind="receipt" row={receiptRow} onClose={vi.fn()} /></ToastProvider></MistRoot>));
+      const assignDialog = getByRole(document.body, 'dialog');
+      const assignSelect = assignDialog.querySelector('select') as HTMLSelectElement;
+      const assignTexts = [...assignSelect.options].map(o => o.textContent || '');
+      expect(assignTexts.some(t => t.includes('确认关闭') && t.includes('状态'))).toBe(true);
+      expect(assignTexts.some(t => t.includes('Confirm close') || t.includes('Status'))).toBe(false);
+
+      // 4. FxDialog (settlement): accountOptions & lockId options preserve dynamic labels verbatim while placeholders translate
+      const draft = newFxDraft('settlement', store.state!);
+      act(() => root.render(<MistRoot><ToastProvider><FxDialog state={store.state!} draft={draft} onClose={vi.fn()} /></ToastProvider></MistRoot>));
+      const fxDialog = getByRole(document.body, 'dialog');
+      const fxSelects = [...fxDialog.querySelectorAll('select')];
+      const allOptionTexts = fxSelects.flatMap(sel => [...sel.options].map(o => o.textContent || ''));
+      expect(allOptionTexts.some(t => t.includes('确认关闭') && t.includes('状态'))).toBe(true);
+      expect(allOptionTexts.some(t => t.includes('保存') && t.includes('取消'))).toBe(true);
+      expect(allOptionTexts.some(t => t.includes('FXL-1') && t.includes('确认关闭'))).toBe(true);
+      expect(allOptionTexts.some(t => t.includes('Confirm close') || t.includes('Cancel'))).toBe(false);
+
+      // 5. safeBusinessDate: empty & invalid timestamps do not throw RangeError
+      store.marketQuotes = {
+        fx: [{ currency: 'USD', settlementBuy: 7.0, publishedAt: '2026-01-bad', source: 'BOC' }],
+      };
+      store.state = {
+        ...store.state!,
+        fxPeriodRates: [
+          {
+            id: 'r-empty',
+            currency: 'USD',
+            month: '2026-01',
+            rate: '7.500000',
+            source: '中国人民银行中间价',
+            actor: 'Finance',
+            createdAt: '',
+          },
+          {
+            id: 'r-bad',
+            currency: 'EUR',
+            month: '2026-01',
+            rate: '7.900000',
+            source: '中国人民银行中间价',
+            actor: 'Finance',
+            createdAt: '2026-01-bad',
+          },
+        ] as any,
+        fxRevaluations: [
+          {
+            id: 'rev-bad',
+            code: 'FXR-BAD',
+            month: '2026-01',
+            monthEnd: '2026-01-31',
+            unrealized: 10,
+            realized: 0,
+            total: 10,
+            lines: [],
+            actor: 'Finance',
+            createdAt: '2026-01-bad',
+          },
+          {
+            id: 'rev-empty',
+            code: 'FXR-EMPTY',
+            month: '2025-12',
+            monthEnd: '2025-12-31',
+            unrealized: 5,
+            realized: 0,
+            total: 5,
+            lines: [],
+            actor: 'Finance',
+            createdAt: '',
+          },
+        ] as any,
+      };
+      expect(() => act(() => root.render(<MistRoot><ToastProvider><FxPeriodRatesCard /></ToastProvider></MistRoot>))).not.toThrow();
+      expect(host.textContent).toContain('2026-01-ba');
+      expect(() => act(() => root.render(<MistRoot><ToastProvider><FxRevaluationCard /></ToastProvider></MistRoot>))).not.toThrow();
+      expect(host.textContent).toContain('2026-01-ba');
+      expect(host.textContent).toContain('FXR-EMPTY');
+    } finally {
+      setInterfaceLanguage('zh-CN');
+    }
   });
 });

@@ -152,8 +152,8 @@ export function FieldGroup({ label, required, hint, children }: { label: string;
   return <div className="mist-field" role="group" aria-label={uiText(label)}><span className="mist-field-label">{uiText(label)}{required && <em>*</em>}</span>{uiText(children)}{hint && <span className="mist-field-hint">{uiText(hint)}</span>}</div>;
 }
 
-export function SettlementSubmitDialog({ open, state, initialPurchaseId, initialSettlement, busy, canSettle, failure, onClose, execute, onDone }: {
-  open: boolean; state: MistState | null; initialPurchaseId?: string; initialSettlement?: Pick<SettlementView, 'purchaseId' | 'receiptIds' | 'final' | 'disputes' | 'note'> | null; busy: boolean; canSettle: boolean; failure: string; onClose: () => void;
+export function SettlementSubmitDialog({ open, state, initialPurchaseId, initialSettlement, busy, canSettle, failure, failureIsServer, onClose, execute, onDone }: {
+  open: boolean; state: MistState | null; initialPurchaseId?: string; initialSettlement?: Pick<SettlementView, 'purchaseId' | 'receiptIds' | 'final' | 'disputes' | 'note'> | null; busy: boolean; canSettle: boolean; failure: string; failureIsServer?: boolean; onClose: () => void;
   execute: (command: PayablesCommand, done: (result: Record<string, unknown>) => void, local?: string) => void; onDone: (id: string) => void;
 }) {
   const [draft, setDraft] = React.useState<SubmitDraft>({ purchaseId: '', receipts: {}, final: false, disputes: [], note: '' }), [local, setLocal] = React.useState('');
@@ -230,11 +230,11 @@ export function SettlementSubmitDialog({ open, state, initialPurchaseId, initial
   return <><Dialog open={open} onClose={requestClose} width={760} title={uiText("提交结算")}
     footer={<><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button data-ai-guide="settlement.submit-dialog.submit" data-ai-guide-label={uiText("提交复核")} variant="primary" loading={busy} disabled={busy || !canSettle || unavailable || !!blocked} onClick={submit}>{uiText("提交复核")}</Button></>}>
     <div className="mist-col">
-      {message && <Banner tone="bad" title={uiText("还不能提交")}>{message}</Banner>}
+      {message && <Banner tone="bad" title={uiText("还不能提交")}><span>{local ? uiText(local) : failureIsServer === false ? uiText(failure) : failure}</span></Banner>}
       {unavailable && <Banner tone="bad" title={uiText('来源合同已不可用')} />}
       {blocked && <Banner tone="neutral" title={uiText(blocked)}/>}
 
-      <Field label={uiText("来源合同")} required><Select aria-label={uiText("结算合同")} disabled={!!lockedPurchaseId} value={draft.purchaseId} options={[{ value: '', label: '请选择已批准合同' }, ...purchases.map(p => ({ value: p.id, label: `${p.code} · ${p.supplier}` }))]} onChange={e => setDraft({ ...draft, purchaseId: e.target.value, receipts: defaultReceiptsFor(state, e.target.value) })} /></Field>
+      <Field label={uiText("来源合同")} required><Select aria-label={uiText("结算合同")} disabled={!!lockedPurchaseId} value={draft.purchaseId} options={[{ value: '', label: '请选择已批准合同' }, ...purchases.map(p => ({ value: p.id, label: `${p.code} · ${p.supplier}`, preserveLabel: true }))]} onChange={e => setDraft({ ...draft, purchaseId: e.target.value, receipts: defaultReceiptsFor(state, e.target.value) })} /></Field>
       {po && <Facts items={[{label:'合同数量',value:fmtQty(po.quantity,po.unit)},{label:'合同单价',value:unitPrice(po.price,po.currency)},{label:'合同金额',value:money(purchaseContractMinor(po)/100,po.currency)}]}/>}
       {po && <FieldGroup label={uiText("实际收货记录")} required>
         <div className="mist-col" data-ai-guide="settlement.submit-dialog.receipts" data-ai-guide-label={uiText("实际收货记录")}>
@@ -266,8 +266,8 @@ export function SettlementSubmitDialog({ open, state, initialPurchaseId, initial
   </Dialog>{unsaved.dialog}</>;
 }
 
-export function SettlementConfirmDialog({ settlement: st, busy, canConfirm, failure, onClose, execute, onDone }: {
-  settlement: SettlementView | undefined; busy: boolean; canConfirm: boolean; failure: string; onClose: () => void;
+export function SettlementConfirmDialog({ settlement: st, busy, canConfirm, failure, failureIsServer, onClose, execute, onDone }: {
+  settlement: SettlementView | undefined; busy: boolean; canConfirm: boolean; failure: string; failureIsServer?: boolean; onClose: () => void;
   execute: (command: PayablesCommand, done: (result: Record<string, unknown>) => void, signature?: { svg: string }) => void; onDone: () => void;
 }) {
   const { state, workspace } = useMistWorkspace();
@@ -340,7 +340,7 @@ export function SettlementConfirmDialog({ settlement: st, busy, canConfirm, fail
         <Facts items={[{ label: '实收结算数量', value: `${fmtQty(st.quantity, st.unit)} × ${unitPrice(st.price, st.currency)}` }, { label: '结算金额', value: money(st.amount, st.currency) }, ...(st.disputes.length ? [{ label: '扣后结算', value: money(net / 100, st.currency) }] : []), { label: '建议预付抵扣', value: money(suggested / 100, st.currency) }, { label: '合同剩余可抵扣', value: money(st.available, st.currency) }]} />
       </div>
       <div ref={scrollRef} className="mist-settlement-confirm-scroll mist-col" data-settlement-confirm-scroll="">
-        {message && <Banner tone="bad" title={uiText("还不能确认")}>{message}</Banner>}
+        {message && <Banner tone="bad" title={uiText("还不能确认")}><span>{local ? uiText(local) : failureIsServer === false ? uiText(failure) : failure}</span></Banner>}
         {undecided > 0 && <Banner variant="notice" tone="warn" title={ui`还有 ${undecided} 笔争议未作决定`} />}
         <SettlementContractContext state={state} purchaseId={st.purchaseId} compact />
         {!!st.disputes.length && <FieldGroup label={uiText('争议决定')} required>
