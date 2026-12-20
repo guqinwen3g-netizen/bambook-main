@@ -998,10 +998,42 @@ describe('Wave 97 Track D: orderFunding 按创建核心与历史操作月锁定 
     });
     state = exec(state, { type: 'finance.period.close', payload: { month: '2026-09', note: '九月结账' } }, '2026-10-05T02:00:00Z').state;
 
-    // 1) In open month (2026-10), appending the first history entry on legacy record must NOT trip a false closed-period error.
+    // 1) In open month (2026-10), appending the first history entry on legacy record must NOT trip a false closed-period error,
+    //    while deleting or forging mismatched/empty-timestamp/customerId-mutating history must still be blocked.
     const deletedLegacy = structuredClone(state);
     deletedLegacy.orderFunding!.assignments = [];
     expect(() => assertClosedPeriodsUntouched(state, deletedLegacy)).toThrow('2026-09 已结账');
+
+    for (const forge of [
+      (s: MistState) => {
+        const leg = s.orderFunding!.assignments[0];
+        leg.amount = 1;
+        leg.updatedAt = '2026-10-12T02:00:00Z';
+        leg.history = [{ at: '2026-10-12T02:00:00Z', actor: '林舒', orderId: null, amount: 20, note: '伪造开放月history', state: 'active' }];
+      },
+      (s: MistState) => {
+        const leg = s.orderFunding!.assignments[0];
+        leg.orderId = 'o-1';
+        leg.updatedAt = '2026-10-12T02:00:00Z';
+        leg.history = [{ at: '2026-10-12T02:00:00Z', actor: '林舒', orderId: null, amount: 20, note: '伪造orderId', state: 'active' }];
+      },
+      (s: MistState) => {
+        const leg = s.orderFunding!.assignments[0];
+        leg.amount = 1;
+        leg.updatedAt = '2026-10-12T02:00:00Z';
+        leg.history = [{ at: '', actor: '林舒', orderId: null, amount: 1, note: '空时间戳', state: 'active' }];
+      },
+      (s: MistState) => {
+        const leg = s.orderFunding!.assignments[0];
+        leg.customerId = 'c-forged';
+        leg.updatedAt = '2026-10-12T02:00:00Z';
+        leg.history = [{ at: '2026-10-12T02:00:00Z', actor: '林舒', orderId: null, amount: 20, note: '伪造customerId', state: 'active' }];
+      },
+    ]) {
+      const tampered = structuredClone(state);
+      forge(tampered);
+      expect(() => assertClosedPeriodsUntouched(state, tampered)).toThrow('2026-09 已结账');
+    }
 
     const reassigned = exec(state, {
       type: 'funding.assign',

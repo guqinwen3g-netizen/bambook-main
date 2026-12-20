@@ -341,7 +341,9 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
           const otherCustomer = (root.customers || []).find(cust => cust.id !== lc.customerId && mistPayerMatchesInvoice(root, { customerId: cust.id, customer: cust.name, orderId: '' }, receipt.payer));
           if (otherCustomer) fail(`该到账付款方属于其他客户「${otherCustomer.name}」，与本信用证客户不一致`, 'PRECONDITION');
           if (receipt.suggest) {
-            const suggested = root.invoices.find(x => x.id === receipt.suggest || x.code === receipt.suggest);
+            const suggested = root.invoices.find(x => x.id === receipt.suggest)
+              || root.invoices.find(x => x.code === receipt.suggest && !x.voidedAt)
+              || root.invoices.find(x => x.code === receipt.suggest);
             if (suggested && mistInvoiceCustomerId(root, suggested) && mistInvoiceCustomerId(root, suggested) !== lc.customerId) fail('该到账对应其他客户应收，与本信用证客户不一致', 'PRECONDITION');
           }
         }

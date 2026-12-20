@@ -580,4 +580,40 @@ describe('Wave 150 BE Pack B: reconcile dedupe and order.qty precision', () => {
     const res = applyMistCommand(state, { type: 'finance.importReceipts', payload: { receipts: [{ date: '2026-10-13', payer: '客户', amount: 1, currency: 'USD', ref: 'TRIG' }] } }, ctx);
     expect(res.state.orders.find(o => o.id === 'o-qty')!.qty).toBe(0.3);
   });
+
+  it('prefers the active invoice over an earlier voided invoice with the same code in finance.reconcile', () => {
+    const f = approvedOrderFixture(100);
+    f.state.invoices.push(
+      { id: 'inv-void-old', code: 'DUP-CODE-1', orderId: f.orderId, order: 'SO', customer: '客户公司', customerId: f.state.customers[0].id, due: '2026-10-30', amount: 100, open: 0, currency: 'USD', financeStatus: 'rejected', voidedAt: '2026-10-12T00:00:00Z' },
+      { id: 'inv-active-new', code: 'DUP-CODE-1', orderId: f.orderId, order: 'SO', customer: '客户公司', customerId: f.state.customers[0].id, due: '2026-10-30', amount: 100, open: 100, currency: 'USD', financeStatus: 'confirmed' },
+    );
+    f.run({ type: 'finance.importReceipts', payload: { receipts: [{ date: '2026-10-13', payer: '客户公司', amount: 100, currency: 'USD', ref: 'DUP-RECON' }] } });
+    const receiptId = f.state.receipts[0].id;
+
+    // Batch mixing new invoice id and shared code must hit duplicate-invoice guard atomically.
+    const beforeBatch = structuredClone(f.state);
+    expect(() => applyMistCommand(f.state, {
+      type: 'finance.reconcile',
+      payload: { receiptId, lines: [{ invoiceId: 'inv-active-new', amount: 40 }, { invoiceId: 'DUP-CODE-1', amount: 20 }] },
+    }, f.ctx)).toThrow('同一张发票只能列一次');
+    expect(f.state).toEqual(beforeBatch);
+
+    // Single reconcile by shared code must resolve to the active invoice.
+    const single = applyMistCommand(f.state, {
+      type: 'finance.reconcile',
+      payload: { receiptId, invoiceId: 'DUP-CODE-1', amount: 40 },
+    }, f.ctx).state;
+    expect(single.allocations).toHaveLength(1);
+    expect(single.allocations[0].invoiceId).toBe('inv-active-new');
+    expect(single.invoices.find(i => i.id === 'inv-active-new')!.open).toBe(60);
+
+    // Batch reconcile by shared code must also resolve to the active invoice.
+    const batch = applyMistCommand(single, {
+      type: 'finance.reconcile',
+      payload: { receiptId, lines: [{ invoiceId: 'DUP-CODE-1', amount: 60 }] },
+    }, f.ctx).state;
+    expect(batch.allocations).toHaveLength(2);
+    expect(batch.allocations[1].invoiceId).toBe('inv-active-new');
+    expect(batch.invoices.find(i => i.id === 'inv-active-new')!.open).toBe(0);
+  });
 });

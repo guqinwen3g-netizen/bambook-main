@@ -145,15 +145,32 @@ export function assertClosedPeriodsUntouched(before: Root, after: Root) {
     if (m) fail(what ? `${m} 已结账，${what}，请先反结账` : `${m} 已结账，不能补登、修改或冲回该月财务记录；如确需更正，请先反结账`);
   }
   // Protect legacy orderFunding records that had no history entries from silent in-place mutation/deletion
-  // while still allowing an open-month command to append the first history entry (which is tracked by orderFundingCore/History above).
+  // while still allowing an open-month command to append the first history entry matching real command invariants.
   const beforeFunding = new Map((before.orderFunding?.assignments || []).map(a => [a.id, a]));
   const afterFunding = new Map((after.orderFunding?.assignments || []).map(a => [a.id, a]));
+  const safeInstantMonth = (value: unknown) => typeof value === 'string' && value && Number.isFinite(Date.parse(value)) ? instantMonth(value) : '';
   for (const [id, a] of beforeFunding) {
     if ((a.history || []).length > 0) continue;
     const b = afterFunding.get(id);
-    if (b && (b.history || []).length > 0) continue;
     if (b && stableJson(a) === stableJson(b)) continue;
-    const m = [instantMonth(a.updatedAt || a.createdAt), b ? instantMonth(b.updatedAt || b.createdAt) : ''].filter(Boolean).find(x => locked(x));
+    if (b) {
+      const hist = b.history || [];
+      const updatedMonth = safeInstantMonth(b.updatedAt);
+      const last = hist.at(-1);
+      // history entries do not carry customerId, so customerId must stay unchanged on legacy first write.
+      const validOpenMonthFirstWrite = hist.length > 0
+        && !!updatedMonth && !locked(updatedMonth)
+        && hist.every(h => { const hm = safeInstantMonth(h.at); return !!hm && !locked(hm); })
+        && !!last
+        && last.at === b.updatedAt
+        && last.orderId === b.orderId
+        && last.amount === b.amount
+        && last.state === b.state
+        && last.note === b.note
+        && a.customerId === b.customerId;
+      if (validOpenMonthFirstWrite) continue;
+    }
+    const m = [safeInstantMonth(a.updatedAt || a.createdAt), b ? safeInstantMonth(b.updatedAt || b.createdAt) : ''].filter(Boolean).find(x => locked(x));
     if (m) fail(`${m} 已结账，不能补登、修改或冲回该月财务记录；如确需更正，请先反结账`);
   }
 }

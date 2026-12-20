@@ -389,4 +389,30 @@ describe('信用证不符点处理与承付到账',()=>{
       expectValidation(f.state, { type: 'lc.amend', payload: { id, date: '2026-10-10', changes: badChanges } }, afterSave);
     }
   });
+
+  it('prefers the active invoice over an earlier voided invoice with the same code when checking receipt.suggest', () => {
+    const f = fixture();
+    const { id } = f.run(save());
+    const presentationId = f.run(present(id, f.shipmentId, { amount: '10000' })).presentationId!;
+    f.run({ type: 'lc.presentation.result', payload: { id, presentationId, result: 'honoured', date: '2026-10-18', honouredAmount: '10000' } } as MistCommand);
+    const lcOrder = f.state.orders.find(o => o.id === 'SO-G-2026-017')!;
+    const otherCust = f.state.customers.find(c => c.id !== lcOrder.customerId)!;
+
+    // 1) Voided invoice for another customer appears first; active reissued invoice for LC customer appears second -> allow.
+    f.state.invoices.push(
+      { id: 'inv-lc-dup-void-other', code: 'LC-DUP-1', orderId: '', order: '', customer: otherCust.name, customerId: otherCust.id, due: '2026-11-30', amount: 10000, open: 0, currency: 'USD', financeStatus: 'rejected', voidedAt: '2026-10-12T00:00:00Z' },
+      { id: 'inv-lc-dup-active-own', code: 'LC-DUP-1', orderId: lcOrder.id, order: lcOrder.code, customer: lcOrder.customer, customerId: lcOrder.customerId, due: '2026-11-30', amount: 10000, open: 10000, currency: 'USD', financeStatus: 'confirmed' },
+    );
+    f.state.receipts.push({ id: 'r-dup-ok', code: 'BR-DUP-OK', date: '2026-10-18', payer: 'Third Party Payer', amount: 5000, remaining: 5000, currency: 'USD', ref: 'DUP-OK', state: 'suggested', suggest: 'LC-DUP-1' });
+    f.run({ type: 'lc.receipt.link', payload: { id, presentationId, receiptId: 'r-dup-ok' } } as MistCommand);
+    expect(f.lc.presentations[0].receiptIds).toEqual(['r-dup-ok']);
+
+    // 2) Voided invoice for LC customer appears first; active reissued invoice for another customer appears second -> reject.
+    f.state.invoices.push(
+      { id: 'inv-lc-dup-void-own', code: 'LC-DUP-2', orderId: lcOrder.id, order: lcOrder.code, customer: lcOrder.customer, customerId: lcOrder.customerId, due: '2026-11-30', amount: 10000, open: 0, currency: 'USD', financeStatus: 'rejected', voidedAt: '2026-10-12T00:00:00Z' },
+      { id: 'inv-lc-dup-active-other', code: 'LC-DUP-2', orderId: '', order: '', customer: otherCust.name, customerId: otherCust.id, due: '2026-11-30', amount: 10000, open: 10000, currency: 'USD', financeStatus: 'confirmed' },
+    );
+    f.state.receipts.push({ id: 'r-dup-bad', code: 'BR-DUP-BAD', date: '2026-10-18', payer: 'Third Party Payer', amount: 5000, remaining: 5000, currency: 'USD', ref: 'DUP-BAD', state: 'suggested', suggest: 'LC-DUP-2' });
+    expect(() => f.run({ type: 'lc.receipt.link', payload: { id, presentationId, receiptId: 'r-dup-bad' } } as MistCommand)).toThrow('对应其他客户应收');
+  });
 });

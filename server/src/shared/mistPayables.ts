@@ -1661,7 +1661,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
           ...s.payments.filter(x => x.purpose === 'prepayment' && x.purchaseId === po.id && !paymentReversed(root, x.id)).map(x => x.date),
           ...s.prepaymentMoves.filter(m => m.kind === 'transfer' && !m.reversed && m.targetPurchaseId === po.id).map(m => m.date),
         ].filter(Boolean).sort();
-        const minDate = sourceDates[0] || (po.decision?.at ? platformBusinessDate(po.decision.at) : '');
+        const minDate = sourceDates[0] || (po.decision?.at && Number.isFinite(Date.parse(po.decision.at)) ? platformBusinessDate(po.decision.at) : '');
         if (minDate && date < minDate) fail(`到账日期不能早于预付或合同批准日期（${minDate}）`);
         const reference = text(p.reference, '银行流水号 / 参考号', true, 120);
         if (s.prepaymentMoves.some(m => m.kind === 'refund' && !m.reversed && m.supplierId === po.supplierId && key(m.reference) === key(reference))) fail(`流水号 ${reference} 已登记过这家供应商的退款`, 'CONFLICT');
