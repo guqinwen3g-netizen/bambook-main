@@ -76,6 +76,17 @@ import { ConfirmationEmailPicker, confirmationEmailLabel } from './ConfirmationE
 import { GarmentFulfillmentFields, garmentFulfillmentLabel, cmtIncludedLabel } from './GarmentFulfillmentFields';
 import { InternalSupplyFields } from './InternalSupplyFields';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+const draftSnapshot = (
+  form: { type: string; tradeScope: string; customerId: string; season: string; currency: string; due: string; orderDate: string; ownerId: string },
+  contract: OrderGovernanceInput,
+  lines: LineDraft[],
+) => JSON.stringify({
+  form,
+  contract,
+  lines: lines.map(({ key: _key, seed: _seed, ...line }) => line),
+});
 const STEPS = [{ id: 'basic', label: '基本信息' }, { id: 'items', label: '产品条目' }, { id: 'plan', label: '交期与负责' }, { id: 'amounts', label: '核对金额' }, { id: 'review', label: '确认提交' }];
 type LineOrigin = { sourceProductId?: string; sourceDevId?: string; sourceVersionId?: string };
 type LineDraft = MistOrderInput['lines'][number] & { key: string; origin?: LineOrigin; seed?: OrderLineBreakdown };
@@ -89,14 +100,24 @@ export function OrderCreatePage() {
   const { state, loading, error, run, saving, pending, recover, uploadFile, downloadFile }=workspace;
   usePendingRecoveryClaim(!!pending);
   const session = useOptionalMistSession(),members=workspaceMembers(workspace.workspace,state,session?.user),viewerOwner=defaultMemberId(members,session?.user?.id);
-  const scope=`${workspace.workspace?.id||''}:${workspace.workspace?.ownerId||''}:${session?.sessionKey||''}:${session?.user?.id||''}`,activeScope=React.useRef(scope);activeScope.current=scope;
+  const scope=`${workspace.workspace?.id||''}:${workspace.workspace?.ownerId||''}:${session?.sessionKey||''}:${session?.user?.id||''}`;
+  const renderedRevision = validRevision(workspace.workspace?.revision);
+  const activeScope=React.useRef(scope);
+  const renderedRevisionRef=React.useRef<number|undefined>(renderedRevision);
+  const prevScopeRef=React.useRef(scope);
+  const epochRef=React.useRef(0);
+  const ackRevisionRef=React.useRef<number|undefined>(undefined);
+  const consumedRevisionRef=React.useRef<number|undefined>(undefined);
+  const lockedRevisionRef=React.useRef<number|undefined>(undefined);
+  const wasDirtyRef=React.useRef(false);
   const routeVersionId = route.versionId || '';
   const routeId = route.id || '';
   const routeCustomerId = route.customerId || '';
   const resetKey = `${scope}|${routeVersionId}|${routeId}|${routeCustomerId}`;
+  const prevResetKeyRef=React.useRef(resetKey);
   const alive=React.useRef(true);React.useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
   const locked=React.useRef(false);
-  const initialType=route.section==='fabric'?'fabric':'garment';
+  const initialType: 'garment' | 'fabric' = route.section === 'fabric' ? 'fabric' : 'garment';
   const source=React.useMemo<DraftSource|null>(()=>{
     if(!state)return null;
     const unit=initialType==='garment'?'件':'米';
@@ -111,10 +132,50 @@ export function OrderCreatePage() {
   const [contract,setContract]=React.useState<OrderGovernanceInput>(()=>createOrderGovernance({id:()=>'',now:'',actorName:''}).contract);
   const [lines, setLines] = React.useState<LineDraft[]>([newLine(initialType)]);
   const [working, setWorking] = React.useState(false), [failure, setFailure] = React.useState(''), [dirty, setDirty] = React.useState(false);
-  const unsaved = useUnsavedGuard({ dirty });
-  const editForm: typeof setForm = update => { setForm(update); setDirty(true); };
-  const editContract: typeof setContract = update => { setContract(update); setDirty(true); };
-  const editLines: typeof setLines = update => { setLines(update); setDirty(true); };
+  const [initialSnapshot, setInitialSnapshot] = React.useState<string | null>(() => draftSnapshot(form, contract, lines));
+  const currentSnapshot = React.useMemo(() => draftSnapshot(form, contract, lines), [form, contract, lines]);
+  const effectiveDirty = dirty && (initialSnapshot === null || currentSnapshot !== initialSnapshot);
+  const unsaved = useUnsavedGuard({ dirty: effectiveDirty });
+  const resolveLiveRevision = (rev: number | undefined): number | undefined => {
+    const consumed = consumedRevisionRef.current;
+    const activeConsumed = consumed !== undefined && rev !== undefined && rev > consumed ? undefined : consumed;
+    const ack = ackRevisionRef.current;
+    const candidate = rev !== undefined && ack !== undefined ? Math.max(rev, ack) : (ack ?? rev);
+    if (activeConsumed !== undefined && candidate !== undefined && candidate <= activeConsumed) return undefined;
+    return candidate;
+  };
+  const resolveLockedRevision = (lockedRev: number | undefined): number | undefined => {
+    if (lockedRev === undefined) return undefined;
+    const consumed = consumedRevisionRef.current;
+    if (consumed !== undefined && lockedRev <= consumed) return undefined;
+    return lockedRev;
+  };
+  const recordCommitted = (usedRevision: number | undefined, receipt: unknown) => {
+    const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
+    if (nextRev !== undefined) {
+      if (consumedRevisionRef.current !== undefined) {
+        if (nextRev > consumedRevisionRef.current) consumedRevisionRef.current = undefined;
+        else return;
+      }
+      const live = renderedRevisionRef.current;
+      const effective = Math.max(nextRev, live ?? 0, ackRevisionRef.current ?? 0);
+      ackRevisionRef.current = live === undefined || effective > live ? effective : undefined;
+      return;
+    }
+    if (usedRevision !== undefined) {
+      consumedRevisionRef.current = consumedRevisionRef.current === undefined ? usedRevision : Math.max(consumedRevisionRef.current, usedRevision);
+      if (ackRevisionRef.current !== undefined && ackRevisionRef.current <= consumedRevisionRef.current) ackRevisionRef.current = undefined;
+    }
+  };
+  const lockOnFirstEdit = () => {
+    if (!wasDirtyRef.current) {
+      wasDirtyRef.current = true;
+      lockedRevisionRef.current = resolveLiveRevision(renderedRevisionRef.current);
+    }
+  };
+  const editForm: typeof setForm = update => { lockOnFirstEdit(); setForm(update); setDirty(true); };
+  const editContract: typeof setContract = update => { lockOnFirstEdit(); setContract(update); setDirty(true); };
+  const editLines: typeof setLines = update => { lockOnFirstEdit(); setLines(update); setDirty(true); };
   const busy=working||loading||saving||!!pending;
   const index = STEPS.findIndex(item => item.id === step);
   const customer = state?.customers.find(item => item.id === form.customerId);
@@ -127,16 +188,54 @@ export function OrderCreatePage() {
       return [`S${yy}`, `F${yy}`];
     });
   }, []);
-  const dirtyRef = React.useRef(dirty);
-  dirtyRef.current = dirty;
+  const dirtyRef = React.useRef(effectiveDirty);
+  React.useLayoutEffect(() => {
+    const scopeChanged = prevScopeRef.current !== scope;
+    const resetChanged = prevResetKeyRef.current !== resetKey;
+    prevScopeRef.current = scope;
+    prevResetKeyRef.current = resetKey;
+    activeScope.current = scope;
+    renderedRevisionRef.current = renderedRevision;
+    if (scopeChanged) {
+      epochRef.current += 1;
+      ackRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+      lockedRevisionRef.current = undefined;
+      wasDirtyRef.current = false;
+      dirtyRef.current = false;
+      return;
+    }
+    if (resetChanged) {
+      lockedRevisionRef.current = undefined;
+      wasDirtyRef.current = false;
+    }
+    if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+    if (ackRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision >= ackRevisionRef.current) {
+      ackRevisionRef.current = undefined;
+    }
+    dirtyRef.current = effectiveDirty;
+    if (!effectiveDirty) {
+      wasDirtyRef.current = false;
+      lockedRevisionRef.current = undefined;
+    } else if (!wasDirtyRef.current) {
+      wasDirtyRef.current = true;
+      lockedRevisionRef.current = resolveLiveRevision(renderedRevision);
+    }
+  }, [scope, renderedRevision, resetKey, effectiveDirty]);
   const hydratedForScopeRef = React.useRef('');
   React.useEffect(()=>{
-    locked.current=false;setWorking(false);setFailure('');setDone({});setStep('basic');setDirty(false);dirtyRef.current=false;
+    locked.current=false;setWorking(false);setFailure('');setDone({});setStep('basic');setDirty(false);dirtyRef.current=false;wasDirtyRef.current=false;lockedRevisionRef.current=undefined;
     const initialCustomerId=routeCustomerId||source?.customerId||'';
     const initialCustomer=state?.customers.find(item=>item.id===initialCustomerId);
-    setForm({type:initialType,tradeScope:'export',customerId:initialCustomerId,season:'',currency:initialCustomer?.currency||'USD',due:'',orderDate:businessToday(),ownerId:viewerOwner});
-    setLines([source?{...source.line,key:crypto.randomUUID()}:newLine(initialType)]);
-    setContract(applyCustomerContractDefaults(createOrderGovernance({id:()=>'',now:'',actorName:''}).contract,initialCustomer));
+    const nextForm={type:initialType,tradeScope:'export' as const,customerId:initialCustomerId,season:'',currency:initialCustomer?.currency||'USD',due:'',orderDate:businessToday(),ownerId:viewerOwner};
+    const nextLines=[source?{...source.line,key:crypto.randomUUID()}:newLine(initialType)];
+    const nextContract=applyCustomerContractDefaults(createOrderGovernance({id:()=>'',now:'',actorName:''}).contract,initialCustomer);
+    setForm(nextForm);
+    setLines(nextLines);
+    setContract(nextContract);
+    setInitialSnapshot(draftSnapshot(nextForm,nextContract,nextLines));
     hydratedForScopeRef.current=state?resetKey:'';
   },[scope,routeVersionId,routeId,routeCustomerId]);
   React.useEffect(()=>{
@@ -144,11 +243,21 @@ export function OrderCreatePage() {
     hydratedForScopeRef.current=resetKey;
     const initialCustomerId=routeCustomerId||source?.customerId||'';
     const initialCustomer=state.customers.find(item=>item.id===initialCustomerId);
+    const nextForm={...form,customerId:form.customerId||initialCustomerId,currency:initialCustomer?.currency||form.currency,ownerId:form.ownerId||viewerOwner};
+    const nextLines=source?[{...source.line,key:crypto.randomUUID()}]:lines;
+    const nextContract=initialCustomer?applyCustomerContractDefaults(contract,initialCustomer,form.tradeScope):contract;
     setForm(previous=>({...previous,customerId:previous.customerId||initialCustomerId,currency:initialCustomer?.currency||previous.currency,ownerId:previous.ownerId||viewerOwner}));
-    if(source)setLines([{...source.line,key:crypto.randomUUID()}]);
+    if(source)setLines(nextLines);
     if(initialCustomer)setContract(previous=>applyCustomerContractDefaults(previous,initialCustomer,form.tradeScope));
+    setInitialSnapshot(draftSnapshot(nextForm,nextContract,nextLines));
   },[state,resetKey]);
-  React.useEffect(() => { if (state && !form.ownerId && viewerOwner) setForm(previous => ({ ...previous, ownerId: viewerOwner })); }, [viewerOwner, !!state]);
+  React.useEffect(() => {
+    if (state && !form.ownerId && viewerOwner) {
+      const nextForm = { ...form, ownerId: viewerOwner };
+      setForm(previous => ({ ...previous, ownerId: viewerOwner }));
+      if (!dirtyRef.current) setInitialSnapshot(draftSnapshot(nextForm, contract, lines));
+    }
+  }, [viewerOwner, !!state]);
   const validation = (section: string) => {
     if(customerFrozen)return '客户往来已冻结';
     if (section === 'basic' && ((contract.kind==='external'&&!customer) || !form.season.trim() || !form.currency)) return '请选择客户，并填写季节与币种。';
@@ -186,15 +295,23 @@ export function OrderCreatePage() {
     if (busy||locked.current) return;
     const message = ['basic', 'items', 'plan'].map(validation).find(Boolean);
     if (message) { setFailure(message); return; }
-    const bound=scope;locked.current=true;setWorking(true); setFailure('');
+    const bound=scope,boundEpoch=epochRef.current;
+    const usedRevision = (dirtyRef.current && wasDirtyRef.current)
+      ? resolveLockedRevision(lockedRevisionRef.current)
+      : resolveLiveRevision(renderedRevisionRef.current);
+    locked.current=true;setWorking(true); setFailure('');
     try {
       // BB-ORD-2：来源随条目在同一条 order.create 命令中写入并由服务端校验，不再二次补写
       const { tradeScope, orderDate, ...orderForm } = form;
-      const receipt = await run({ type: 'order.create', payload: { ...orderForm, ...(orderDate.trim() ? { orderDate: orderDate.trim() } : {}), ...(contract.kind==='external'&&tradeScope==='domestic'?{tradeScope:'domestic' as const}:{}), governance:contract, lines: lines.map(({ key, origin, seed, nameEn, due, note, ...line }) => ({ ...line, ...(contract.kind==='external'&&tradeScope!=='domestic'&&nameEn?.trim()?{nameEn:nameEn.trim()}:{}), ...(due?.trim()?{due:due.trim()}:{}), ...(note?.trim()?{note:note.trim()}:{}), ...(origin||{}) })) } });
+      const command = { type: 'order.create' as const, payload: { ...orderForm, ...(orderDate.trim() ? { orderDate: orderDate.trim() } : {}), ...(contract.kind==='external'&&tradeScope==='domestic'?{tradeScope:'domestic' as const}:{}), governance:contract, lines: lines.map(({ key, origin, seed, nameEn, due, note, ...line }) => ({ ...line, ...(contract.kind==='external'&&tradeScope!=='domestic'&&nameEn?.trim()?{nameEn:nameEn.trim()}:{}), ...(due?.trim()?{due:due.trim()}:{}), ...(note?.trim()?{note:note.trim()}:{}), ...(origin||{}) })) } };
+      const receipt = usedRevision === undefined ? await run(command) : await run(command, { expectedRevision: usedRevision });
+      if (alive.current && activeScope.current === bound && epochRef.current === boundEpoch) {
+        recordCommitted(usedRevision, receipt);
+      }
       const id = receipt.result.orderId ?? receipt.result.id;
       if (!id) throw new Error('订单已提交，但回执缺少编号。请返回列表核对，勿重复创建。');
-      if(alive.current&&activeScope.current===bound){unsaved.release();setDirty(false);toast('订单草稿已创建，待主单审批'); go('orders/detail', id,{customerId:form.customerId,section:form.type});}
-    } catch (problem) { if(alive.current&&activeScope.current===bound)setFailure(problem instanceof Error ? problem.message : '订单未能创建，请重试'); } finally { if(alive.current&&activeScope.current===bound){locked.current=false;setWorking(false);} }
+      if(alive.current&&activeScope.current===bound&&epochRef.current===boundEpoch){unsaved.release();setDirty(false);wasDirtyRef.current=false;lockedRevisionRef.current=undefined;toast('订单草稿已创建，待主单审批'); go('orders/detail', id,{customerId:form.customerId,section:form.type});}
+    } catch (problem) { if(alive.current&&activeScope.current===bound&&epochRef.current===boundEpoch)setFailure(problem instanceof Error ? problem.message : '订单未能创建，请重试'); } finally { if(alive.current&&activeScope.current===bound&&epochRef.current===boundEpoch){locked.current=false;setWorking(false);} }
   };
   const resolve=async()=>{if(working||saving||locked.current)return;const bound=scope;locked.current=true;setWorking(true);try{const receipt=await recover();if(alive.current&&activeScope.current===bound&&receipt){const id=receipt.result.orderId??receipt.result.id;if(id&&pending?.command?.type==='order.create'){unsaved.release();setDirty(false);go('orders/detail',id,{customerId:form.customerId,section:form.type});}}}catch(error){if(alive.current&&activeScope.current===bound)setFailure(error instanceof Error?error.message:'原请求核对失败');}finally{if(alive.current&&activeScope.current===bound){locked.current=false;setWorking(false);}}};
   const uploadContract=async(files:File[])=>{if(busy||locked.current)return;const bound=scope;locked.current=true;setWorking(true);setFailure('');try{for(const file of files){const stored=await uploadFile(file);if(alive.current&&activeScope.current===bound)editContract(value=>({...value,confirmationFileIds:[...new Set([...value.confirmationFileIds,stored.id])]}));}}catch(error){if(alive.current&&activeScope.current===bound)setFailure(error instanceof Error?error.message:'合同依据上传未完成');}finally{if(alive.current&&activeScope.current===bound){locked.current=false;setWorking(false);}}};
