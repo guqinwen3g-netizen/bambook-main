@@ -2218,3 +2218,215 @@ it('W120: renders 个 as pcs and omits dangling spaces for empty units in en-US 
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W121: localizes unit in drawer/snapshot/diff/costing-trace, avoids double middot for empty season, preserves raw unit in save payload, and formats multi-unit SummaryBar', async () => {
+  await ensureEnglishCatalogue();
+  setInterfaceLanguage('en-US');
+  try {
+    lineEditorFixture('approved', 1200, 11);
+    const state = store.state!;
+    const order = state.orders[0];
+    const line1 = state.orderLines[0];
+    order.season = '   ';
+    line1.unit = '个';
+    (line1 as any).sourceQuotationId = 'qt-w121';
+    (line1 as any).sourceQuotationLineId = 'ql-w121';
+
+    // Second line with a different unit to trigger multi-unit SummaryBar branch
+    state.orderLines.push({
+      id: 'line-w121-b',
+      orderId: order.id,
+      name: 'Woven Trim',
+      style: 'TRIM-01',
+      img: 'clay',
+      qty: 300,
+      unit: '米',
+      price: 2,
+      made: 0,
+      qc: 0,
+    });
+
+    // Change draft modifying line1 unit ('件' -> '个', both localize to 'pcs' in en-US, diff must still trigger on raw unit)
+    // and adding a brand-new line to exercise orderChangeRows :198 and :207
+    order.governance!.approvedSnapshot = {
+      type: order.type,
+      customerId: order.customerId,
+      currency: order.currency,
+      season: '',
+      due: order.due,
+      orderDate: order.orderDate,
+      contract: structuredClone(order.governance!.contract),
+      lines: [
+        { id: line1.id, name: line1.name, style: line1.style, img: line1.img, qty: 1200, unit: '件', price: 11, fulfillmentMode: 'cmt', cmtIncludedItems: [] },
+      ],
+    };
+    order.governance!.changeDraft = {
+      status: 'draft',
+      reason: 'Qty adjustment',
+      contract: structuredClone(order.governance!.contract),
+      orderPatch: { season: '', due: order.due, orderDate: order.orderDate, currency: order.currency, ownerId: order.ownerId },
+      lines: [
+        { id: line1.id, name: line1.name, style: line1.style, img: line1.img, qty: 1200, unit: '个', price: 11, fulfillmentMode: 'cmt', cmtIncludedItems: [] },
+        { id: 'line-w121-b', name: 'Woven Trim', style: 'TRIM-01', img: 'clay', qty: 300, unit: '米', price: 2, fulfillmentMode: 'cmt', cmtIncludedItems: [] },
+      ],
+      updatedAt: context.now,
+      updatedById: 'sales',
+      updatedByName: '业务员甲',
+    };
+    // Approval round snapshot line (:764) with '个' and empty unit
+    order.governance!.rounds.push({
+      id: 'round-w121',
+      kind: 'initial',
+      status: 'approved',
+      submittedAt: context.now,
+      requesterId: 'sales',
+      reviewerIds: ['leader'],
+      decidedName: 'Leader',
+      snapshot: {
+        type: order.type,
+        customerId: order.customerId,
+        currency: 'USD',
+        season: '',
+        due: order.due,
+        contract: structuredClone(order.governance!.contract),
+        lines: [
+          { id: 'snap-l1', style: 'S-1', name: 'Snap Garment', img: 'coat', qty: 4, unit: '个', price: 1.9, fulfillmentMode: 'cmt', cmtIncludedItems: [] },
+          { id: 'snap-l2', style: 'S-2', name: 'Snap Empty', img: 'coat', qty: 5, unit: '', price: 2, fulfillmentMode: 'cmt', cmtIncludedItems: [] },
+        ],
+      },
+    } as any);
+
+    // Quotation costing trace snapshot (:571-572) with '个'
+    state.market.quotations.push({
+      id: 'qt-w121',
+      code: 'QT-W121',
+      revision: 1,
+      customerId: order.customerId,
+      customer: '客户甲',
+      currency: 'USD',
+      total: 100,
+      status: 'Converted',
+      lines: [{ id: 'ql-w121', style: 'ROUND-01', name: line1.name, qty: '1200', unit: '个', price: '11.00', cost: '8.00', amount: '13200.00' }],
+      costingSnapshots: [
+        {
+          id: 'cs-w121',
+          quotationId: 'qt-w121',
+          lineId: 'ql-w121',
+          modelVersion: 'quote-cost-v3',
+          createdAt: '2026-10-12T03:00:00Z',
+          actorId: 'sales',
+          actor: '业务员甲',
+          appliedPrice: true,
+          supplier: null,
+          files: [],
+          input: { mode: 'breakdown', currency: 'USD', unit: '个', sourceSpecification: '', supplierId: '', supplierPrice: '0', sourceDate: '2026-10-12', sourceValidUntil: '', sourceTerms: '', basis: 'Test', fileIds: [], components: [], method: 'margin', targetPercent: '20', strategyBasis: '', proposedPrice: '11.00' },
+          result: { cost: '8.00', approvalCost: '8.00', suggestedPrice: '10.00', suggestedQuotePrice: '10.00', proposedPrice: '11.00', unitDifference: '1.00', marginPercent: '27.27', components: [] },
+          target: { customerId: order.customerId, quoteCode: 'QT-W121', currency: 'USD', deliveryTerms: 'FOB', paymentTerms: 'TT', validUntil: '2026-12-31', line: { id: 'ql-w121', unit: '个' } as any },
+        },
+        {
+          id: 'cs-w121-empty',
+          quotationId: 'qt-w121',
+          lineId: 'ql-w121',
+          modelVersion: 'quote-cost-v3',
+          createdAt: '2026-10-12T04:00:00Z',
+          actorId: 'sales',
+          actor: '业务员甲',
+          appliedPrice: false,
+          supplier: null,
+          files: [],
+          input: { mode: 'breakdown', currency: 'USD', unit: '', sourceSpecification: '', supplierId: '', supplierPrice: '0', sourceDate: '2026-10-12', sourceValidUntil: '', sourceTerms: '', basis: 'Empty unit', fileIds: [], components: [], method: 'margin', targetPercent: '20', strategyBasis: '', proposedPrice: '9.50' },
+          result: { cost: '7.00', approvalCost: '7.00', suggestedPrice: '9.00', suggestedQuotePrice: '9.00', proposedPrice: '9.50', unitDifference: '0.50', marginPercent: '26.32', components: [] },
+          target: { customerId: order.customerId, quoteCode: 'QT-W121', currency: 'USD', deliveryTerms: 'FOB', paymentTerms: 'TT', validUntil: '2026-12-31', line: { id: 'ql-w121', unit: '' } as any },
+        },
+      ],
+    } as any);
+
+    render();
+
+    // 1. Empty/whitespace season produces NO double middot '· ·' on real PageHeader subtitle (.mist-page-head .mist-sub)
+    const pageDesc = host.querySelector('.mist-page-head .mist-sub')?.textContent ?? '';
+    expect(pageDesc).toBe('客户甲 · 2 items · Owner: 业务员甲');
+    expect(pageDesc).not.toContain('· ·');
+    expect(pageDesc).not.toContain('··');
+    expect(pageDesc).not.toContain('负责人');
+
+    // 2. Multi-unit SummaryBar branch: '1,200 pcs · 300 m'
+    const totalQtyCard = Array.from(host.querySelectorAll('.mist-sumbar > div')).find(el => el.textContent?.includes('Total Quantity'));
+    expect(totalQtyCard?.querySelector('.mist-sumbar-big')?.textContent?.trim()).toBe('1,200 pcs · 300 m');
+
+    // 3. Diff table (:198 added line + :207 raw unit '个' -> '件' still produces diff row) renders uiUnit
+    const diffTable = host.querySelector('[aria-label="Differences before and after order changes"]');
+    expect(diffTable?.textContent).toContain('ROUND-01 · Quantity');
+    expect(diffTable?.textContent).toContain('1,200 pcs');
+    expect(diffTable?.textContent).toContain('300 m');
+    expect(diffTable?.textContent).not.toContain('个');
+    expect(diffTable?.textContent).not.toContain('件');
+
+    // 4. Costing trace (:571-572) renders USD/pcs and omits trailing '/' for empty unit
+    await act(async () => { (host.querySelector('[data-order-quotation-cost-trace] button') as HTMLButtonElement).click(); });
+    const traceEl = host.querySelector('[data-quote-costing-snapshot="cs-w121"]');
+    expect(traceEl?.textContent).toContain('8.00 USD/pcs');
+    expect(traceEl?.textContent).toContain('11.00 USD/pcs');
+    expect(traceEl?.textContent).not.toContain('/个');
+    const emptyTraceEl = host.querySelector('[data-quote-costing-snapshot="cs-w121-empty"]');
+    expect(emptyTraceEl?.textContent).toContain('7.00 USD');
+    expect(emptyTraceEl?.textContent).toContain('9.50 USD');
+    expect(emptyTraceEl?.textContent).not.toContain('USD/');
+
+    // 5. Approval round snapshot dialog (:764) renders uiUnit and no dangling space for empty unit
+    const roundBtns = Array.from(host.querySelectorAll('button')).filter(b => b.textContent?.includes('View submitted snapshot'));
+    await act(async () => roundBtns[roundBtns.length - 1].click());
+    const snapDialog = getByRole(document.body, 'dialog', { name: 'Main Order Approval Submission Snapshot' });
+    expect(snapDialog.textContent).toContain('4 pcs × 1.9 USD');
+    expect(snapDialog.textContent).toContain('5 × 2 USD');
+    expect(snapDialog.textContent).not.toContain('5  ×');
+    expect(snapDialog.textContent).not.toContain('个');
+    await act(async () => getByRole(snapDialog, 'button', { name: /Close|关闭/ }).click());
+
+    // 6. Line detail drawer (:731) Quantity row renders '1,200 pcs' (OrderLineFulfillment.tsx is out of scope for W121)
+    await act(async () => getByRole(host, 'row', { name: /精确金额条目/ }).click());
+    const drawer = getByRole(document.body, 'dialog', { name: '精确金额条目' });
+    const drawerQtyVal = getByText(drawer, 'Quantity', { selector: 'dt' }).nextElementSibling?.textContent;
+    expect(drawerQtyVal).toBe('1,200 pcs');
+
+    // 7. Save OrderLineDialog preserves raw Chinese '个' in backend command payload
+    await act(async () => getByRole(drawer, 'button', { name: 'Edit Item' }).click());
+    const editDialog = getByRole(document.body, 'dialog', { name: 'Edit item' });
+    const qtyInput = getByRole(editDialog, 'spinbutton', { name: 'Order Quantity' }) as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(qtyInput, '1250');
+      qtyInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const reasonInput = getByLabelText(editDialog, /Reason for Change/) as HTMLTextAreaElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(reasonInput, 'Update qty');
+      reasonInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    store.run.mockClear();
+    await act(async () => getByRole(editDialog, 'button', { name: 'Save Item' }).click());
+    expect(store.run).toHaveBeenCalledTimes(1);
+    const savedCmd = store.run.mock.calls[0][0];
+    expect(savedCmd.type).toBe('order.governance.saveDraft');
+    expect(savedCmd.payload.lines.find((l: any) => l.id === line1.id).unit).toBe('个');
+    expect(savedCmd.payload.lines.find((l: any) => l.id === line1.id).qty).toBe(1250);
+
+    // 8. Singular line count ('1 item') and empty/whitespace owner omitted cleanly without trailing middot
+    // Note: store.run replaced store.state via applyMistCommand above, so mutate the live state reference.
+    const latestState = store.state!;
+    latestState.orderLines = [latestState.orderLines[0]];
+    latestState.orders[0].owner = '   ';
+    render();
+    const singleDesc = host.querySelector('.mist-page-head .mist-sub')?.textContent ?? '';
+    expect(singleDesc).toBe('客户甲 · 1 item');
+    expect(singleDesc).not.toContain('1 items');
+    expect(singleDesc).not.toContain('Owner');
+    expect(singleDesc).not.toContain('负责人');
+    expect(singleDesc).not.toContain('· ·');
+    const singleQtyCard = Array.from(host.querySelectorAll('.mist-sumbar > div')).find(el => el.textContent?.includes('Total Quantity'));
+    expect(singleQtyCard?.textContent).toContain('1 item');
+    expect(singleQtyCard?.textContent).not.toContain('1 items');
+  } finally {
+    setInterfaceLanguage('zh-CN');
+    localStorage.removeItem('bambook.device.locale');
+  }
+});
