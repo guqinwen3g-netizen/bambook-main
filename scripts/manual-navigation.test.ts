@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import {expect,it,vi} from 'vitest';
 import {JSDOM} from 'jsdom';
 import {manualNavigationRuntime} from './manual-navigation.mjs';
@@ -146,7 +147,7 @@ it('toggles light/dark theme via topbar button, persists to bambook.device.theme
 });
 
 it('shows back-to-top button after 420px scroll and respects prefers-reduced-motion',()=>{
- const html='<input id="q"><main id="content"><section id="start" class="chapter">首页</section></main><button type="button" class="back-to-top" data-back-to-top hidden>顶部</button>';
+ const html='<header class="topbar"><button type="button" class="back-to-top" data-back-to-top hidden>顶部</button><input id="q"></header><main id="content"><section id="start" class="chapter">首页</section></main>';
  const d=new JSDOM(html,{runScripts:'outside-only',url:'https://manual.example/'});
  let y=0,reduced=false;
  Object.defineProperty(d.window,'scrollY',{configurable:true,get:()=>y});
@@ -203,4 +204,32 @@ it('collapses role handoff flow by default on narrow screens and expands/collaps
  d.window.dispatchEvent(new d.window.Event('resize'));
  expect(btn.getAttribute('aria-expanded')).toBe('true');
  d.window.close();
+});
+
+it('docks back-to-top inside sticky topbar without fixed bottom-right overlap over lesson footer controls',()=>{
+ const source=fs.readFileSync(new URL('./wiki-build.mjs',import.meta.url),'utf8');
+ // Must live inside <header class="topbar"> (between .spacer and .search) so it never collides with sticky .lesson-footer buttons across desktop/mobile viewports.
+ const headerMatch=source.match(/<header class="topbar">[\s\S]*?<\/header>/);
+ expect(headerMatch).not.toBeNull();
+ const headerHtml=headerMatch![0];
+ const backToTopBtn='<button type="button" class="back-to-top" id="back-to-top" data-back-to-top';
+ expect(headerHtml).toContain(backToTopBtn);
+ expect(headerHtml.indexOf('<span class="spacer"></span>')).toBeLessThan(headerHtml.indexOf(backToTopBtn));
+ expect(headerHtml.indexOf(backToTopBtn)).toBeLessThan(headerHtml.indexOf('<input class="search"'));
+ expect(source.match(/data-back-to-top/g)).toHaveLength(1);
+ // Must not use position:fixed floating over bottom-right content or inside backdrop-filter topbar.
+ const backToTopRules=source.match(/\.back-to-top\{[^}]*\}/g) ?? [];
+ expect(backToTopRules.length).toBeGreaterThanOrEqual(2);
+ for(const rule of backToTopRules){
+  expect(rule).not.toContain('position:fixed');
+  expect(rule).not.toContain('bottom:');
+ }
+ // Dark mode, responsive alignment/no-shift rules, and print hiding stay intact.
+ expect(source).toContain(':root[data-theme=dark] .back-to-top{background:var(--bg-2);border-color:var(--line);color:var(--ink-2)}');
+ expect(source).toContain('.back-to-top{min-height:40px;height:40px;padding:0 10px}');
+ expect(source).toContain('.topbar .spacer{display:none}');
+ expect(source).toContain('.topbar .brand{font-size:13.5px;margin-right:auto}');
+ expect(source).toContain('.topbar .search{width:min(34vw,138px);flex-shrink:0}');
+ expect(source).toContain('@media (max-width:420px){');
+ expect(source).toContain('.topbar,nav.toc,.back-to-top{display:none}');
 });

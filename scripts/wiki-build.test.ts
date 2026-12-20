@@ -204,7 +204,7 @@ describe('wiki-build full-site visual animation integration', () => {
       expect(themeToggle).not.toBeNull();
       expect(themeToggle?.getAttribute('aria-label')).toBe('切换浅色/深色主题');
       expect(themeToggle?.getAttribute('aria-pressed')).toBe('false');
-      const backToTop = doc.querySelector('button.back-to-top[data-back-to-top]');
+      const backToTop = doc.querySelector('.topbar button.back-to-top[data-back-to-top]');
       expect(backToTop).not.toBeNull();
       expect(backToTop?.hasAttribute('hidden')).toBe(true);
       expect(doc.querySelectorAll('[data-lesson] .lesson-bar [data-speed]')).toHaveLength(89);
