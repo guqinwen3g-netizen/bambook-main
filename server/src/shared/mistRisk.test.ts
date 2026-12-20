@@ -688,4 +688,18 @@ describe('交接后处于 Escalated 状态的风险升级撤回解死锁（P1-3�
     expect(over.basis).toContain('USD 20.00');
     expect(over.basis).toContain('超出 0.01');
   });
+
+  it('W160: days() uses riskBusinessDay only for explicit-TZ ISO timestamps and avoids overdue-0-day alerts', () => {
+    const { state } = demo();
+    // 2026-10-13T18:00:00Z 在上海是 2026-10-14 02:00:00，当天未逾期，不误报“逾期 0 天”
+    state.customers.push({ id: 'c-tz', name: '跨时区客户', code: 'CTZ', country: '', city: '', industry: '', owner: '顾言', ownerId: 'id-顾言', grade: '', currency: 'USD', terms: '', incoterm: '', categories: '', creditLimit: 0, since: '' });
+    state.invoices.push(
+      { id: 'inv-tz', code: 'INV-TZ', orderId: '', order: '', customer: '跨时区客户', customerId: 'c-tz', due: '2026-10-13T18:00:00Z', amount: 100, open: 100, currency: 'USD', financeStatus: 'confirmed' } as MistState['invoices'][number],
+      // 无显式时区时间戳按日期前缀比较，不随宿主机 TZ 漂移
+      { id: 'inv-naive', code: 'INV-NAIVE', orderId: '', order: '', customer: '跨时区客户', customerId: 'c-tz', due: '2026-10-13T18:00:00', amount: 100, open: 100, currency: 'USD', financeStatus: 'confirmed' } as MistState['invoices'][number],
+    );
+    expect(riskSignals(state, '2026-10-14').find(x => x.key === 'invoice-overdue:inv-tz')).toBeUndefined();
+    expect(riskSignals(state, '2026-10-15').find(x => x.key === 'invoice-overdue:inv-tz')?.title).toContain('逾期 1 天');
+    expect(riskSignals(state, '2026-10-14').find(x => x.key === 'invoice-overdue:inv-naive')?.title).toContain('逾期 1 天');
+  });
 });

@@ -87,16 +87,17 @@ export function applySampleRequestCommand(root: Root, command: SampleRequestComm
         if (!/^[A-Z]{3}$/.test(currency)) fail('样品费币种须为三位英文字母');
         fee = { amount: round2(positive(p.feeAmount, '样品费')), currency };
       }
+      const actorId = c.actorId?.trim() || '';
       const row: MistSampleRequest = {
         id: existing?.id || c.id(), code: existing?.code || nextYearCode('SR', list.map(x => x.code), c.now, 3), customerId: customer.id, customer: customer.name, ...(orderId ? { orderId } : {}),
         description: text(p.description, '样品要求'), quantity, unit, recipient: text(p.recipient, '收件人', true, 200), address: text(p.address, '寄送地址', true, 500), neededBy: day(p.neededBy, '需要日期'), note: text(p.note, '备注', false),
-        ...(fee ? { fee } : {}), state: 'open', requesterId: existing?.requesterId || c.actorId || '', requester: existing?.requester || c.actorName, createdAt: existing?.createdAt || c.now, shipments: [],
+        ...(fee ? { fee } : {}), state: 'open', requesterId: existing?.requesterId || actorId, requester: existing?.requester || c.actorName, createdAt: existing?.createdAt || c.now, shipments: [],
       };
       if (existing) Object.assign(existing, row); else list.unshift(row);
       if (existing && !fee) delete existing.fee;
       if (existing && !orderId) delete existing.orderId;
       root.events.unshift({ id: c.id(), entityType: 'sampleRequest', entityId: row.id, actor: c.actorName, at: c.now, text: `${existing ? '修改' : '提交'}索样申请 ${row.code}：${customer.name} · ${row.description} ${quantity} ${unit}`, fileIds: [] });
-      if (!existing) root.tasks.unshift({ id: c.id(), title: `索样 ${row.code} · ${customer.name}：${row.description} ${quantity} ${unit}，${row.neededBy} 前寄出`, due: row.neededBy, done: false, kind: `sample-request:${row.id}`, target: { view: 'samples', section: 'requests', id: row.id }, assigneeIds: c.actorId ? [c.actorId] : [] });
+      if (!existing) root.tasks.unshift({ id: c.id(), title: `索样 ${row.code} · ${customer.name}：${row.description} ${quantity} ${unit}，${row.neededBy} 前寄出`, due: row.neededBy, done: false, kind: `sample-request:${row.id}`, target: { view: 'samples', section: 'requests', id: row.id }, assigneeIds: actorId ? [actorId] : [] });
       return { id: row.id };
     }
     case 'sample.request.fulfill': {
@@ -149,7 +150,10 @@ export function applySampleRequestCommand(root: Root, command: SampleRequestComm
       if (!r.fee) fail('该申请不收样品费', 'PRECONDITION');
       if (r.fee!.invoiceId && root.invoices.some(i => i.id === r.fee!.invoiceId && !i.voidedAt)) fail('样品费已开票', 'CONFLICT');
       const number = text(p.number, '发票编号', true, 60), due = day(p.due, '到期日');
-      if (root.invoices.some(i => i.code === number)) fail('发票编号已使用', 'CONFLICT');
+      const issuedAt = platformBusinessDate(c.now);
+      if (due < issuedAt) fail('到期日不能早于开票日期');
+      const numberKey = number.trim().toUpperCase();
+      if (root.invoices.some(i => i.code.trim().toUpperCase() === numberKey)) fail('发票编号已使用', 'CONFLICT');
       if (!Array.isArray(p.fileIds) || p.fileIds.length > 50) throw new MistCommandError('VALIDATION', '附件格式无效');
       const fileIds = [...new Set((p.fileIds as unknown[]).map(id => {
         if (typeof id !== 'string' || !id.trim() || id.length > 200) throw new MistCommandError('VALIDATION', '附件格式无效');
@@ -159,7 +163,8 @@ export function applySampleRequestCommand(root: Root, command: SampleRequestComm
       }))];
       if (!fileIds.length) fail('请上传核对后的发票原件', 'PRECONDITION');
       const id = c.id();
-      const invoice: MistInvoice = { id, code: number, orderId: '', order: r.code, customer: r.customer, customerId: r.customerId, due, amount: r.fee!.amount, open: 0, currency: r.fee!.currency, fileIds, issuedById: c.actorId, issuedAt: platformBusinessDate(c.now), financeStatus: 'pending', sampleRequestId: r.id };
+      const actorId = c.actorId?.trim() || undefined;
+      const invoice: MistInvoice = { id, code: number, orderId: '', order: r.code, customer: r.customer, customerId: r.customerId, due, amount: r.fee!.amount, open: 0, currency: r.fee!.currency, fileIds, issuedById: actorId, issuedAt, financeStatus: 'pending', sampleRequestId: r.id };
       root.invoices.push(invoice);
       r.fee = { ...r.fee!, invoiceId: id, invoiceCode: number };
       for (const t of root.tasks) if (t.kind === `sample-request-fee:${r.id}` && !t.done) { t.done = true; t.doneAt = c.now; t.doneBy = c.actorName; }

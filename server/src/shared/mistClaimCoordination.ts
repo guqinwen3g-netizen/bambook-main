@@ -70,7 +70,7 @@ function businessDay(instant: string) { const parts = new Intl.DateTimeFormat('e
 function enumOf<T extends string>(v: unknown, allowed: readonly T[], label: string): T { if (!allowed.includes(v as T)) fail(label + '无效'); return v as T; }
 function coordination(claim: ClaimLike): ClaimCoordination { if (!claim.coordination) claim.coordination = { notices: [], verifications: [], recoveries: [] }; return claim.coordination; }
 function active(claim: ClaimLike) { if (claim.state === 'Closed' || claim.state === 'Cancelled') fail('案件已结束，不能继续处理'); }
-function actor(c: MistContext) { if (!c.actorId) fail('须记录实际登录账号', 'PRECONDITION'); return c.actorId!; }
+function actor(c: MistContext) { const id = typeof c.actorId === 'string' ? c.actorId.trim() : ''; if (!id) fail('须记录实际登录账号', 'PRECONDITION'); return id; }
 function supplier(root: MistState, id: string) { const row = (root as MistState & { market?: { suppliers: Array<{ id: string; name: string }> } }).market?.suppliers.find(s => s.id === id); if (!row) fail('请选择供应商档案中的准确工厂', 'NOT_FOUND'); return row!; }
 function claimOf(claims: ClaimLike[], id: string) { const row = claims.find(r => r.id === id); if (!row) fail('客诉案件不存在', 'NOT_FOUND'); return row!; }
 function recoveryOf(claims: ClaimLike[], id: string) { for (const claim of claims) { const row = claim.coordination?.recoveries.find(r => r.id === id); if (row) return { claim, row }; } return fail('工厂追偿记录不存在', 'NOT_FOUND'); }

@@ -616,12 +616,21 @@ describe('纯内销 / 国内贸易轻路径', () => {
       type: 'finance.domesticInvoice.issue',
       payload: { orderId: 'ord-dom', amount: 20000, vatRate: 13, due: '2026-11-30', vatInvoiceNo: '310026-dup-a' },
     });
+    const firstCode = f.state.invoices.find(i => i.id === first.invoiceId!)!.code;
 
-    // 同号（忽略大小写与首尾空白）重复开具被 CONFLICT 拦阻
-    expect(() => f.run({
-      type: 'finance.domesticInvoice.issue',
-      payload: { orderId: 'ord-dom', amount: 10000, vatRate: 13, due: '2026-11-30', vatInvoiceNo: '  310026-DUP-A  ' },
-    })).toThrow(/已被有效发票/);
+    // 同号（忽略大小写与首尾空白）重复开具被 CONFLICT 拦阻，且不回显原发票号
+    let dupError: unknown;
+    try {
+      f.run({
+        type: 'finance.domesticInvoice.issue',
+        payload: { orderId: 'ord-dom', amount: 10000, vatRate: 13, due: '2026-11-30', vatInvoiceNo: '  310026-DUP-A  ' },
+      });
+    } catch (err) {
+      dupError = err;
+    }
+    expect(dupError).toBeInstanceOf(MistCommandError);
+    expect((dupError as MistCommandError).message).toBe('该税务发票号已被其他有效发票使用');
+    expect((dupError as MistCommandError).message).not.toContain(firstCode);
 
     // 驳回作废原发票后，同一税务发票号允许重新开具
     f.run({ type: 'finance.receivable.reject', payload: { invoiceId: first.invoiceId!, reason: '开票信息有误重开' } });
@@ -629,6 +638,17 @@ describe('纯内销 / 国内贸易轻路径', () => {
       type: 'finance.domesticInvoice.issue',
       payload: { orderId: 'ord-dom', amount: 20000, vatRate: 13, due: '2026-11-30', vatInvoiceNo: '310026-dup-a' },
     })).not.toThrow();
+
+    // W160: 到期日不能早于开票日期，且 issuedById 对 actorId 执行 trim
+    expect(() => f.run({
+      type: 'finance.domesticInvoice.issue',
+      payload: { orderId: 'ord-dom', amount: 1000, vatRate: 13, issuedAt: '2026-10-16', due: '2026-10-15' },
+    })).toThrow('到期日不能早于开票日期');
+    const trimmed = f.run(
+      { type: 'finance.domesticInvoice.issue', payload: { orderId: 'ord-dom', amount: 1000, vatRate: 13, issuedAt: '2026-10-16', due: '2026-10-16' } },
+      { ...f.ctx, actorId: '  demo-finance  ' },
+    );
+    expect(f.state.invoices.find(i => i.id === trimmed.invoiceId!)?.issuedById).toBe('demo-finance');
   });
 
   it('W80-Fix-A B1/B3/B4/B5/B6/B7/B9: enforces domestic guards across documents, orders, shipping terms, shipments.sent, shipping plans, and dispatch wording', () => {

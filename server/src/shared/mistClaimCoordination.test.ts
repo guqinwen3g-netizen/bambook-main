@@ -232,4 +232,26 @@ describe('Wave 61-Fix-A: 索赔追偿减免审批、浮点小数校验与缺失�
   c2.dispositions.push({id:'rep-bad-d',kind:'Replace',amount:0,quantity:1.23456,unit:'米',returnDisposition:'Scrap',basis:'补发',fileIds:[],state:'Executed',replacementShipments:[]} as any);
   expect(()=>claimLedger(f.state,c2 as any)).toThrow(expect.objectContaining({code:'DATA_INVALID'}));
  });
+ it('W160: blocks unbacked settle on mixed recovery, closes via deduction+receipt, and trims actorId',()=>{
+  const f=fixture();
+  expect(()=>f.run({type:'platform.claim.recovery.open',payload:{claimId:f.claimId,supplierId:f.supplierId,currency:'USD',requested:100,basis:'空白账号'}},{...f.ctx,actorId:'   '})).toThrow('须记录实际登录账号');
+  const id=f.run({type:'platform.claim.recovery.open',payload:{claimId:f.claimId,supplierId:f.supplierId,currency:'USD',requested:100,basis:'扣款+转账'}},{...f.ctx,actorId:'  sales-1  '}).id;
+  const getRec=()=>f.claim().coordination!.recoveries.find(r=>r.id===id)!;
+  expect(getRec().createdById).toBe('sales-1');
+  f.run({type:'platform.claim.recovery.agree',payload:{id,agreed:100,method:'mixed',note:'工厂确认 40 货款扣款 + 60 银行转账'}});
+
+  // 严禁无 receiptId 的 settle 把 mixed 追偿 100% 虚假核销至 Settled
+  const beforeSettle=JSON.stringify(f.state);
+  expect(()=>f.run({type:'platform.claim.recovery.settle',payload:{id,amount:100,reference:'FAKE-NONCASH',date:'2026-10-14'}},f.finance)).toThrow('请使用对应到账办理工厂付款');
+  expect(JSON.stringify(f.state)).toBe(beforeSettle);
+
+  // 合法的「应付索赔扣款 + 银行到账」组合准确闭合至 Settled
+  (f.state as any).payables={bills:[],payments:[],allocations:[],deductions:[{id:'ded-m1',code:'DED-M1',supplierId:f.supplierId,supplier:'江南成衣',currency:'USD',amount:40,claimId:f.claimId,claimCode:'CLM-1',recoveryId:id,billId:'b-1',billCode:'B-1',reference:'DED-REF',note:'',at:'2026-10-13T02:00:00Z',actor:'财务'}]};
+  const receiptId=bankReceipt(f,60);
+  f.run({type:'platform.claim.recovery.receipt.allocate',payload:{id,receiptId,amount:60}},{...f.finance,actorId:'  fin-1  '});
+  expect(getRec()).toMatchObject({state:'Settled',settled:100});
+  expect(getRec().settlements).toHaveLength(1);
+  expect(getRec().settlements![0]).toMatchObject({kind:'receipt',amount:60,byId:'fin-1'});
+  expect(()=>assertClaimRecoveriesSettled(f.claim())).not.toThrow();
+ });
 });

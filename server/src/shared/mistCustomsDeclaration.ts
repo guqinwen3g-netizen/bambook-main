@@ -74,14 +74,36 @@ export function customsQuantityProblem(quantity: number, unit: string, label = '
 }
 const styleKey = (s: string) => (s || '').trim().toUpperCase();
 const colorKey = (s:string) => (s || '').normalize('NFC').trim().toLowerCase();
+const roundHalfUpDiv = (num: bigint, den: bigint): bigint => (num * BigInt(2) + den) / (den * BigInt(2));
+function decimalToScale4(value: number, label: string, exact = false): bigint {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) fail(`${label}无效`);
+  const match = /^(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(String(value));
+  if (!match) return fail(`${label}无效`);
+  const fracPart = match[2] ?? '', exp = match[3] ? Number(match[3]) : 0;
+  if (!Number.isSafeInteger(exp)) fail(`${label}无效`);
+  const digits = (match[1] + fracPart).replace(/^0+/, '') || '0';
+  if (digits === '0') return BigInt(0);
+  const shift = exp - fracPart.length + 4;
+  if (shift >= 0) {
+    if (shift > 100) fail(`${label}超出安全范围`);
+    return BigInt(digits) * BigInt('1' + '0'.repeat(shift));
+  }
+  const k = -shift;
+  if (exact) {
+    if (k > digits.length || /[^0]/.test(digits.slice(-k))) fail(`${label}最多四位小数`);
+    return BigInt(digits.slice(0, -k));
+  }
+  if (k > digits.length + 1) return BigInt(0);
+  return roundHalfUpDiv(BigInt(digits), BigInt('1' + '0'.repeat(k)));
+}
 /** Allocate the original line's rounded cents without negative items or rounding drift. */
 function splitAmountMinor(quantities:number[],price:number,totalQuantity:number,useDeclared4=false):number[]{
   const totalMinor=useDeclared4?declaredLineAmountMinor(totalQuantity,price):lineAmountMinor(totalQuantity,price);
   const denominator=useDeclared4?BigInt(1000000):BigInt(10000);
   const unitPrice=useDeclared4
-    ?(()=>{const [w,f='']=String(price).split('.');return BigInt(w)*BigInt(10000)+BigInt(f.padEnd(4,'0'));})()
+    ?decimalToScale4(price,'申报单价',true)
     :BigInt(mistMoneyMinor(price));
-  const raw=quantities.map(quantity=>BigInt(Math.round(quantity*10000))*unitPrice);
+  const raw=quantities.map(quantity=>decimalToScale4(quantity,'数量')*unitPrice);
   const result=raw.map(value=>Number(value/denominator));
   let remainder=totalMinor-result.reduce((sum,value)=>sum+value,0);
   const order=raw.map((value,index)=>({index,remainder:value%denominator})).sort((a,b)=>a.remainder===b.remainder?a.index-b.index:a.remainder>b.remainder?-1:1);
@@ -150,7 +172,18 @@ export function draftCustomsDeclaration(root: MistState, shipment: FulfillmentSh
       const problem = value === null ? '' : customsQuantityProblem(value, unit, label);
       if (problem) blockers.push(`${g.cls.declaredName}（${styles.join('/')}）：${problem}`);
     }
-    items.push({ no: items.length + 1, classificationId: g.cls.id, lineKeys: g.lines.map(l => l.key), styles, hsCode: g.cls.hsCode, declaredName: g.cls.declaredName, elements: customsElementsText(g.cls, styles), quantity, unit: g.unit, legalQty: legalQty ?? 0, legalUnit: g.cls.legalUnit, secondQty, secondUnit: g.cls.secondUnit, unitPrice: quantity > 0 ? round(amountMinor / 100 / quantity) : 0, amount: amountMinor / 100, currency: g.currency, origin: '中国', destination: customer?.country || '' });
+    const unitPrice = quantity > 0
+      ? (() => {
+        const qty4 = decimalToScale4(quantity, '成交数量');
+        if (qty4 <= BigInt(0)) return 0;
+        const absMinor = BigInt(Math.abs(amountMinor));
+        const scaled = roundHalfUpDiv(absMinor * BigInt(1000000), qty4);
+        if (scaled > BigInt(Number.MAX_SAFE_INTEGER)) fail('申报单价超出安全范围', 'DATA_INVALID');
+        const signed = amountMinor < 0 ? -Number(scaled) : Number(scaled);
+        return signed / 10000;
+      })()
+      : 0;
+    items.push({ no: items.length + 1, classificationId: g.cls.id, lineKeys: g.lines.map(l => l.key), styles, hsCode: g.cls.hsCode, declaredName: g.cls.declaredName, elements: customsElementsText(g.cls, styles), quantity, unit: g.unit, legalQty: legalQty ?? 0, legalUnit: g.cls.legalUnit, secondQty, secondUnit: g.cls.secondUnit, unitPrice, amount: amountMinor / 100, currency: g.currency, origin: '中国', destination: customer?.country || '' });
   }
   if (items.length > CUSTOMS_MAX_ITEMS) blockers.push(`商品项 ${items.length} 项，超过一份报关单 ${CUSTOMS_MAX_ITEMS} 项上限，请拆分出运`);
   const totals = new Map<string, number>(); for (const i of items) addToMap(totals, i.currency, mistMoneyMinor(i.amount));

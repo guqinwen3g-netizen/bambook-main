@@ -110,7 +110,16 @@ export function fabricStageBalance(root: MistState, processingId: string): Fabri
     if (deliveryContractId(root, row.delivery) !== contract.id) continue;
     const source = root.fulfillment.purchases.find(p => p.id === row.purchaseId);
     if (!isFabricStageSource(source)) continue;
-    const accepted4 = decimalToScale(Number(row.accepted), 4) ?? BigInt(0);
+    const rawAccepted = typeof row.accepted === 'number'
+      ? row.accepted
+      : (typeof row.accepted === 'string' && /^\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(row.accepted.trim()) ? Number(row.accepted.trim()) : NaN);
+    if (!Number.isFinite(rawAccepted) || rawAccepted < 0) {
+      throw new MistCommandError('DATA_INVALID', '来料实收数量无效', 422);
+    }
+    const accepted4 = decimalToScale(rawAccepted, 4);
+    if (accepted4 === null) {
+      throw new MistCommandError('DATA_INVALID', '来料实收数量无效', 422);
+    }
     totals4.set(source!.id, (totals4.get(source!.id) || BigInt(0)) + accepted4);
   }
   const inputs: FabricStageInput[] = [...totals4].map(([id, accepted4]) => {

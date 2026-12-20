@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createMistState, getMistReviewTasks } from './mistWorkspace';
 import { applyFulfillmentCommand, fulfillmentCommandPermission, freeQuantity, type FulfillmentShipment } from './mistFulfillment';
-import { autoIssueForDeparture, issueWarehouseShipment, releaseWarehouseShipmentReservations, replaceWarehouseShipmentReservations, reverseWarehouseShipmentIssue, stockAgeDays, stockInTransit, stockUnitCost, warehouseShipmentIssueBlocker, warehouseShipmentStockOptions } from './mistStockOperations';
+import { applyStockOperation, autoIssueForDeparture, issueWarehouseShipment, releaseWarehouseShipmentReservations, replaceWarehouseShipmentReservations, reverseWarehouseShipmentIssue, stockAgeDays, stockInTransit, stockUnitCost, warehouseShipmentIssueBlocker, warehouseShipmentStockOptions } from './mistStockOperations';
 import { returnCommercialSampleLoan } from './mistCommercialSampleLoan';
 
 let n = 0;
@@ -529,5 +529,49 @@ describe('W82-Fix-A P1-2: warehouse rename rewrites position prefixes atomically
     expect(f.stock().reservations![0]).toMatchObject({ orderId: 'o', lineId: 'l', quantity: 40, releasedAt: ctx.now });
     expect(f.stock().reservations![1]).toMatchObject({ orderId: 'o2', lineId: 'l2', quantity: 40 });
     expect(f.stock().reservations![1].releasedAt).toBeUndefined();
+  });
+
+  it('W160: trims actorId across stock operations and enforces list safety caps on stockCounts and stockTransfers', () => {
+    const f = fixture();
+    expect(() =>
+      applyStockOperation(f.root, { type: 'fulfillment.stock.count', payload: { lines: [{ stockId: 's', location: 'A-01', counted: 60 }], note: '空白账号' } }, { ...ctx, actorId: '   ' }),
+    ).toThrow('需要真实账号');
+
+    const countId = applyStockOperation(
+      f.root,
+      { type: 'fulfillment.stock.count', payload: { lines: [{ stockId: 's', location: 'A-01', counted: 58 }], note: '带空白账号盘点' } },
+      { ...ctx, actorId: '  clerk  ' },
+    ).id!;
+    const count = f.root.fulfillment.stockCounts!.find(c => c.id === countId)!;
+    expect(count.requesterId).toBe('clerk');
+    expect(() =>
+      applyStockOperation(f.root, { type: 'fulfillment.stock.count.decide', payload: { id: countId, decision: 'approved', note: '自批' } }, { ...ctx, actorId: '  clerk  ' }),
+    ).toThrow('当前账号不在');
+
+    // 上限校验
+    f.root.fulfillment.stockCounts = Array.from({ length: 5000 }, (_, i) => ({ id: `sc-${i}` })) as any;
+    expect(() =>
+      f.run({ type: 'fulfillment.stock.count', payload: { lines: [{ stockId: 's', location: 'A-01', counted: 60 }], note: '超限' } }),
+    ).toThrow('盘点单数量已达上限');
+
+    f.root.fulfillment.stockTransfers = Array.from({ length: 5000 }, (_, i) => ({ id: `tr-${i}` })) as any;
+    expect(() =>
+      f.run({ type: 'fulfillment.stock.transfer', payload: { stockId: 's', quantity: 1, sourceLocation: 'A-01', toWarehouseId: 'w2', toLocation: 'N-01', carrier: '车', note: '超限' } }),
+    ).toThrow('调拨单数量已达上限');
+
+    // MAX_STOCK_MOVEMENTS 上限拦截新增入口 receiveOther / reserve / transfer，但放行存量解锁操作 release
+    f.root.fulfillment.stockTransfers = [];
+    const resId = f.run({ type: 'fulfillment.stock.reserve', payload: { stockId: 's', orderId: 'o', lineId: 'l', quantity: 1, purpose: '待释放' } }).id!;
+    f.root.fulfillment.stockMovements = Array.from({ length: 50000 }, (_, i) => ({ id: `mv-${i}` })) as any;
+    expect(() =>
+      f.run({ type: 'fulfillment.stock.receiveOther', payload: { orderId: 'o', lineId: 'l', reason: 'customer', source: '客供', name: '坯布', unit: '米', quantity: 1, location: 'A-01', evidence: '单据' } }),
+    ).toThrow('库存流水数量已达上限');
+    expect(() =>
+      f.run({ type: 'fulfillment.stock.reserve', payload: { stockId: 's', orderId: 'o', lineId: 'l', quantity: 1, purpose: '备货' } }),
+    ).toThrow('库存流水数量已达上限');
+    expect(() =>
+      f.run({ type: 'fulfillment.stock.release', payload: { stockId: 's', reservationId: resId, reason: '触顶时仍允许释放预留' } }),
+    ).not.toThrow();
+    expect(f.stock().reservations!.find(r => r.id === resId)?.releasedAt).toBeTruthy();
   });
 });
