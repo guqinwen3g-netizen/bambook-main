@@ -98,6 +98,8 @@ export const TEMPLATE_ONLY_PATTERN_KEYS: ReadonlySet<string> = new Set([
   '作废此条 {0}',
   // W172 ReportSchedules validation template
   '邮箱格式无效：{0}',
+  // W175 AdminAccounts enable-account template
+  '{0} 可以再次登录，岗位与部门保持不变。',
 ]);
 
 /** Build and cache the English dictionary + interpolation regex table on first demand. */

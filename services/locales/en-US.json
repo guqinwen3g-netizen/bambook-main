@@ -2640,6 +2640,7 @@
   "拒绝注册申请": "Deny Registration Request",
   "{0} 将无法登录，已登录的会话随即失效；历史单据与小组记录保留。": "{0} will not be able to log in, and any active sessions will be immediately invalidated; historical documents and team records will be retained.",
   "{0} 可以再次登录，角色与部门保持不变。": "{0} can log in again, with roles and departments unchanged.",
+  "{0} 可以再次登录，岗位与部门保持不变。": "{0} can log in again, with position and department unchanged.",
   "将为 {0} 生成临时密码，只显示一次，请当面或经内部渠道转交，并提醒对方登录后在“设置 · 安全”中修改。": "A temporary password will be generated for {0}, shown only once. Please hand it over in person or through internal channels, and remind the other party to change it in “Settings · Security” after logging in.",
   "{0} 的申请将被拒绝，请写明原因。": "{0}'s request will be denied; please specify the reason.",
   "拒绝原因": "Reason for Denial",
