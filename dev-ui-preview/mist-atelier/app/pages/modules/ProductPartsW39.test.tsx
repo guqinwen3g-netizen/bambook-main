@@ -290,7 +290,7 @@ describe('W39-1.3 CustomerCodeDialog 同步防重锁与 useUnsavedGuard 守卫',
           customerCodes: [{ customerId: 'c1', code: 'NW-999' }],
         }),
       }),
-    });
+    }, { expectedRevision: 1 });
     expect(queryByRole(document.body, 'dialog', { name: '客户编码表' })).toBeNull();
     expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
   });

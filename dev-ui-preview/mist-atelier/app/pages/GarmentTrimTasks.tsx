@@ -15,17 +15,109 @@ import { useNav } from '../nav';
 import { developmentNoticeBundle } from './developmentNoticeBundle';
 import { ModuleEditorDialog, moduleFileIds, type ModuleEditorSpec } from './modules/ModuleWorkbench';
 import { useRouteScope } from './modules/useRouteDraft';
+import type { MistCommand } from '../../../../server/src/shared/mistWorkspace';
+
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+type LockSnapshot = { scope: string; epoch: number; expectedRevision: number | undefined };
+function useRevisionLock(scopeKey: string, renderedRevision: number | undefined, onScopeChange?: () => void) {
+  const [, bump] = React.useState(0);
+  const mountedRef = React.useRef(true);
+  const activeScopeRef = React.useRef(scopeKey);
+  const prevScopeRef = React.useRef(scopeKey);
+  const scopeEpochRef = React.useRef(0);
+  const renderedRevisionRef = React.useRef<number | undefined>(validRevision(renderedRevision));
+  const ackRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const onScopeChangeRef = React.useRef(onScopeChange);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  React.useLayoutEffect(() => {
+    onScopeChangeRef.current = onScopeChange;
+  });
+  React.useLayoutEffect(() => {
+    const cleanRev = validRevision(renderedRevision);
+    if (prevScopeRef.current !== scopeKey) {
+      prevScopeRef.current = scopeKey;
+      activeScopeRef.current = scopeKey;
+      scopeEpochRef.current += 1;
+      ackRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+      renderedRevisionRef.current = cleanRev;
+      onScopeChangeRef.current?.();
+      return;
+    }
+    renderedRevisionRef.current = cleanRev;
+    if (consumedRevisionRef.current !== undefined && cleanRev !== undefined && cleanRev > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+  }, [scopeKey, renderedRevision]);
+  const isCurrent = React.useCallback(
+    (boundScope: string, capturedEpoch: number) =>
+      mountedRef.current && activeScopeRef.current === boundScope && scopeEpochRef.current === capturedEpoch,
+    [],
+  );
+  const resolveRevision = React.useCallback((liveInput: number | undefined): number | undefined => {
+    const live = validRevision(liveInput);
+    const consumed = consumedRevisionRef.current;
+    const activeConsumed = consumed !== undefined && live !== undefined && live > consumed ? undefined : consumed;
+    const ack = ackRevisionRef.current;
+    const candidate = live !== undefined && ack !== undefined ? Math.max(live, ack) : (ack ?? live);
+    if (activeConsumed !== undefined && candidate !== undefined && candidate <= activeConsumed) return undefined;
+    return candidate;
+  }, []);
+  const capture = React.useCallback((): LockSnapshot => ({
+    scope: activeScopeRef.current,
+    epoch: scopeEpochRef.current,
+    expectedRevision: resolveRevision(renderedRevisionRef.current),
+  }), [resolveRevision]);
+  const recordReceipt = React.useCallback(
+    (sentRevision: number | undefined, receipt: unknown, boundScope: string, capturedEpoch: number) => {
+      if (!isCurrent(boundScope, capturedEpoch)) return;
+      const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
+      let changed = false;
+      if (nextRev !== undefined) {
+        const prevAck = ackRevisionRef.current;
+        const effective = prevAck !== undefined && prevAck > nextRev ? prevAck : nextRev;
+        if (ackRevisionRef.current !== effective) { ackRevisionRef.current = effective; changed = true; }
+        if (consumedRevisionRef.current !== undefined && effective > consumedRevisionRef.current) { consumedRevisionRef.current = undefined; changed = true; }
+      } else if (sentRevision !== undefined) {
+        const nextConsumed = consumedRevisionRef.current !== undefined ? Math.max(consumedRevisionRef.current, sentRevision) : sentRevision;
+        if (consumedRevisionRef.current !== nextConsumed) { consumedRevisionRef.current = nextConsumed; changed = true; }
+        if (ackRevisionRef.current !== undefined && ackRevisionRef.current <= nextConsumed) { ackRevisionRef.current = undefined; changed = true; }
+      }
+      if (changed) bump(n => n + 1);
+    },
+    [isCurrent],
+  );
+  return { capture, recordReceipt, isCurrent };
+}
 
 export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
   const w = useMistWorkspace(), session = useOptionalMistSession(), { go } = useNav(), scope = useRouteScope();
   const [editor, setEditor] = React.useState<ModuleEditorSpec | null>(null);
   const [packaging, setPackaging] = React.useState(''), [generating, setGenerating] = React.useState(''), [failure, setFailure] = React.useState('');
   const lock = React.useRef<symbol | null>(null);
-  React.useEffect(() => {
+  const scopeKey = `${w.workspace?.id ?? ''}\0${session?.sessionKey || session?.user?.id || ''}`;
+  const resetTransient = () => {
     lock.current = null;
+    setEditor(null);
     setGenerating('');
     setPackaging('');
     setFailure('');
+  };
+  const revLock = useRevisionLock(scopeKey, w.workspace?.revision, resetTransient);
+  const runWithLock = async (command: MistCommand, snap: LockSnapshot) => {
+    const receipt = snap.expectedRevision !== undefined
+      ? await w.run(command, { expectedRevision: snap.expectedRevision })
+      : await w.run(command);
+    revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
+    return receipt;
+  };
+  React.useEffect(() => {
+    resetTransient();
   }, [dev.id]);
   const today = supplierBusinessDay(businessNow());
   const allSuppliers = w.state?.market?.suppliers ?? [];
@@ -40,7 +132,7 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
     return file ? <FileName key={id} file={file}/> : null;
   });
   const request = (task?: GarmentTrimTask) => {
-    const revision = w.workspace?.revision;
+    const snap = revLock.capture();
     const requestSuppliers = allSuppliers.filter(row =>
       !supplierBlockReason(row) || (!!task?.supplierId && row.id === task.supplierId && !isServiceSupplier(row)),
     );
@@ -71,17 +163,17 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
         const contact = supplier?.contacts?.find(row => row.primary) ?? supplier?.contacts?.[0];
         return { contact: contact?.name ?? '' };
       },
-      submit: values => w.run({
+      submit: values => runWithLock({
         type: 'development.trimTask.save', payload: {
           devId: dev.id, ...(task ? { taskId: task.id } : {}), requirements: String(values.requirements ?? ''),
           supplierId: String(values.supplierId ?? ''), contact: String(values.contact ?? ''), quantity: String(values.quantity ?? ''),
           unit: String(values.unit ?? ''), dueDate: String(values.dueDate ?? ''), fileIds: moduleFileIds(values.fileIds),
         },
-      }, revision === undefined ? undefined : { expectedRevision: revision }),
+      }, snap),
     });
   };
   const openConfirmation = (task: GarmentTrimTask) => {
-    const revision = w.workspace?.revision;
+    const snap = revLock.capture();
     setEditor({
       title: '确认辅料', submitLabel: '确认', description: task.code + ' · ' + task.supplierName,
       fields: [
@@ -89,37 +181,38 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
         { key: 'color', label: '颜色' }, { key: 'fileIds', label: '最终原件', type: 'files' },
       ],
       initialValues: { name: '', specification: '', color: '', fileIds: '' },
-      submit: values => w.run({
+      submit: values => runWithLock({
         type: 'development.trimTask.confirm', payload: {
           devId: dev.id, taskId: task.id, name: String(values.name ?? ''), specification: String(values.specification ?? ''),
           color: String(values.color ?? ''), fileIds: moduleFileIds(values.fileIds),
         },
-      }, revision === undefined ? undefined : { expectedRevision: revision }),
+      }, snap),
     });
   };
   const catalog = (task: GarmentTrimTask) => {
-    const revision = w.workspace?.revision;
+    const snap = revLock.capture();
     setEditor({
       title: '转为辅料档案', submitLabel: '建立档案', fields: [{ key: 'sku', label: '公司产品编码', required: true }],
       initialValues: { sku: '' }, description: task.confirmed?.name,
-      submit: values => w.run({
+      submit: values => runWithLock({
         type: 'development.trimTask.catalog', payload: { devId: dev.id, taskId: task.id, sku: String(values.sku ?? '') },
-      }, revision === undefined ? undefined : { expectedRevision: revision }),
+      }, snap),
     });
   };
   const generate = async (task: GarmentTrimTask) => {
     if (lock.current || w.saving || w.pending) return;
+    const snap = revLock.capture();
     const token = Symbol('trim-notice');
     lock.current = token;
     setGenerating(task.id);
     setFailure('');
     try {
-      await w.run({ type: 'development.trimTask.notice', payload: { devId: dev.id, taskId: task.id } });
+      await runWithLock({ type: 'development.trimTask.notice', payload: { devId: dev.id, taskId: task.id } }, snap);
     } catch (error) {
-      if (scope.isCurrent()) setFailure(error instanceof Error ? error.message : String(error));
+      if (revLock.isCurrent(snap.scope, snap.epoch) && scope.isCurrent()) setFailure(error instanceof Error ? error.message : String(error));
     } finally {
       if (lock.current === token) lock.current = null;
-      if (scope.isCurrent()) setGenerating(current => current === task.id ? '' : current);
+      if (revLock.isCurrent(snap.scope, snap.epoch) && scope.isCurrent()) setGenerating(current => current === task.id ? '' : current);
     }
   };
   const download = (notice: TrimNotice) => {

@@ -164,7 +164,7 @@ it('asks for a collection date only on a billable CI and never submits hidden co
  store.state!.orders.push({...store.state!.orders[0],id:'free',code:'SO-FREE',replacementSource:{schemaVersion:1,claimId:'claim'}} as any);store.state!.fulfillment.shipments[0].lines.push({orderId:'free',lineId:'free-line',quantity:1} as any);render(undefined,'s');await click(getAllByRole(host,'button',{name:'登记单据'})[0]);const dialog=getByRole(document.body,'dialog');
  const choose=(label:string,value:string)=>act(()=>fireEvent.change(getByRole(dialog,'combobox',{name:label}),{target:{value}}));
  expect(queryByRole(dialog,'combobox',{name:'对应订单'})).toBeNull();expect(queryByLabelText(dialog,'应收到期日')).toBeNull();choose('单据类型','CI');choose('对应订单','o');expect(getByLabelText(dialog,'应收到期日')).toBeTruthy();fireEvent.change(getByLabelText(dialog,'应收到期日'),{target:{value:'2026-11-01'}});choose('单据类型','PL');expect(queryByLabelText(dialog,'应收到期日')).toBeNull();choose('单据类型','CI');choose('对应订单','free');expect(queryByLabelText(dialog,'应收到期日')).toBeNull();
- typeInto(getByRole(dialog,'textbox',{name:'实际单据编号'}) as HTMLInputElement,'CI-FREE');typeInto(getByRole(dialog,'textbox',{name:'标题'}) as HTMLInputElement,'商业发票');typeInto(getByRole(dialog,'textbox',{name:'单据正文'}) as HTMLTextAreaElement,'Replacement, no charge.');await click(getByRole(dialog,'button',{name:'保存为草稿'}));expect(store.run).toHaveBeenLastCalledWith({type:'fulfillment.documents.save',payload:expect.objectContaining({type:'CI',orderId:'free',dueDate:''})});
+ typeInto(getByRole(dialog,'textbox',{name:'实际单据编号'}) as HTMLInputElement,'CI-FREE');typeInto(getByRole(dialog,'textbox',{name:'标题'}) as HTMLInputElement,'商业发票');typeInto(getByRole(dialog,'textbox',{name:'单据正文'}) as HTMLTextAreaElement,'Replacement, no charge.');await click(getByRole(dialog,'button',{name:'保存为草稿'}));expect(store.run).toHaveBeenLastCalledWith({type:'fulfillment.documents.save',payload:expect.objectContaining({type:'CI',orderId:'free',dueDate:''})},{expectedRevision:1});
 });
 
 it('shows company maintenance only to accounts that can read company settings',async()=>{
@@ -191,7 +191,7 @@ it('generates a CI from the shipment with its due date and shows the receivable 
   const dialog=getByRole(document.body,'dialog',{name:'生成单据'});
   typeInto(getByLabelText(dialog,'应收到期日') as HTMLInputElement,'2026-12-01');
   await click(getByRole(dialog,'button',{name:'生成'}));
-  expect(store.run).toHaveBeenCalledWith({type:'fulfillment.documents.generate',payload:{shipmentId:'s',type:'CI',orderId:'o',dueDate:'2026-12-01'}});
+  expect(store.run).toHaveBeenCalledWith({type:'fulfillment.documents.generate',payload:{shipmentId:'s',type:'CI',orderId:'o',dueDate:'2026-12-01'}},{expectedRevision:1});
   store.state!.fulfillment.documents.push(doc('ci','CI',{dueDate:'2026-12-01'}));render('ci','s');
   await click(getByRole(host.querySelector('[data-document-detail="ci"]') as HTMLElement,'button',{name:'签发'}));
   expect(getByRole(document.body,'dialog',{name:/签发/}).textContent).toContain('将生成应收 USD 100.00，到期 2026-12-01');
@@ -218,7 +218,7 @@ it('uses the LC payment condition without turning the presentation period into a
  expect(queryByLabelText(dialog,'应收到期日')).toBeNull();
  expect(getByRole(dialog,'textbox',{name:'合同账期'})).toHaveProperty('value','按信用证条款付款，具体日期待银行确认');
  await click(getByRole(dialog,'button',{name:'生成'}));
- expect(store.run).toHaveBeenCalledWith({type:'fulfillment.documents.generate',payload:{shipmentId:'s',type:'CI',orderId:'o'}});
+ expect(store.run).toHaveBeenCalledWith({type:'fulfillment.documents.generate',payload:{shipmentId:'s',type:'CI',orderId:'o'}},{expectedRevision:1});
 });
 
 it('keeps a CI on acceptance terms without inventing a fixed due date before acceptance',async()=>{
@@ -230,7 +230,7 @@ it('keeps a CI on acceptance terms without inventing a fixed due date before acc
  expect(queryByLabelText(d,'应收到期日')).toBeNull();
  expect((getByRole(d,'textbox',{name:'合同账期'}) as HTMLInputElement).value).toBe('交付验收后30天付款');
  await click(getByRole(d,'button',{name:'生成'}));
- expect(store.run).toHaveBeenCalledWith({type:'fulfillment.documents.generate',payload:{shipmentId:'s',type:'CI',orderId:'o'}});
+ expect(store.run).toHaveBeenCalledWith({type:'fulfillment.documents.generate',payload:{shipmentId:'s',type:'CI',orderId:'o'}},{expectedRevision:1});
 });
 
 it('states amount confirmation rather than delivery acceptance on an LC invoice issue',async()=>{
@@ -324,7 +324,7 @@ it('sends trimmed externalRef atomically in fulfillment.documents.generate on in
  expect(store.run).toHaveBeenCalledWith({
   type: 'fulfillment.documents.generate',
   payload: { shipmentId: 's', type: 'CI', orderId: 'o', dueDate: '2026-12-01', externalRef: 'PRLS2612005' },
- });
+ }, { expectedRevision: 1 });
 });
 
 it('regenerates an existing CI draft with updated or cleared externalRef in a single generate call without clobbering new PDF fileIds', async () => {
@@ -352,7 +352,7 @@ it('regenerates an existing CI draft with updated or cleared externalRef in a si
  expect(store.run).toHaveBeenCalledWith({
   type: 'fulfillment.documents.generate',
   payload: { shipmentId: 's', type: 'CI', orderId: 'o', dueDate: '2026-12-01', externalRef: 'PRLS-NEW' },
- });
+ }, { expectedRevision: 1 });
 
  // Clear externalRef during regeneration: sends empty string so server clears it cleanly without a second save
  store.run.mockClear();
@@ -380,7 +380,7 @@ it('omits externalRef when generating non-CI documents such as PL', async () => 
  expect(store.run).toHaveBeenCalledWith({
   type: 'fulfillment.documents.generate',
   payload: { shipmentId: 's', type: 'PL' },
- });
+ }, { expectedRevision: 1 });
 });
 
 it('prefills externalRef from the latest issued or voided CI when reopening without a draft, without resurrecting it on an already-cleared draft', async () => {
@@ -409,7 +409,7 @@ it('prefills externalRef from the latest issued or voided CI when reopening with
  expect(store.run).toHaveBeenCalledWith({
   type: 'fulfillment.documents.generate',
   payload: { shipmentId: 's', type: 'CI', orderId: 'o', dueDate: '2026-12-01', externalRef: 'PRLS-V2' },
- });
+ }, { expectedRevision: 1 });
 
  // Once a draft exists with externalRef explicitly cleared, regenerating must NOT resurrect the voided version's externalRef.
  store.state!.fulfillment.documents.push(doc('ci-v3', 'CI', { version: 3, status: 'draft', dueDate: '2026-12-01' }));
@@ -881,4 +881,87 @@ it('W139: archiveExternal and void capture opened expectedRevision, retain old r
   expect(store.run).toHaveBeenLastCalledWith(
     { type: 'fulfillment.documents.void', payload: { id: 'ci-legacy', reason: '旧mock兼容' } },
   );
+});
+
+it('W149: documents.save, documents.bl, and documents.generate capture opened expectedRevision (incl. 0), retry with original revision, and handle consumed revisions without receipt revision', async () => {
+  // 1) documents.save (edit draft) captures opened revision 0 across bump 0 -> 5, retains on failure, retries with 0
+  store.workspace = { id: 'ws-w149', revision: 0 };
+  store.state!.fulfillment.documents.push(doc('pl-w149', 'PL', { number: 'PL-149' }));
+  render('pl-w149');
+  await click(getByRole(host.querySelector('[data-document-detail="pl-w149"]') as HTMLElement, 'button', { name: '编辑草稿' }));
+  const saveDlg = getByRole(document.body, 'dialog', { name: '编辑单据草稿' });
+  store.workspace = { id: 'ws-w149', revision: 5 };
+  render('pl-w149');
+  store.run.mockRejectedValueOnce(new Error('版本冲突'));
+  await click(getByRole(saveDlg, 'button', { name: '保存草稿' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'fulfillment.documents.save', payload: expect.objectContaining({ id: 'pl-w149' }) }),
+    { expectedRevision: 0 },
+  );
+  expect(queryByRole(document.body, 'dialog', { name: '编辑单据草稿' })).toBeTruthy();
+  store.run.mockResolvedValueOnce({ result: {} });
+  await click(getByRole(saveDlg, 'button', { name: '保存草稿' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'fulfillment.documents.save', payload: expect.objectContaining({ id: 'pl-w149' }) }),
+    { expectedRevision: 0 },
+  );
+  expect(queryByRole(document.body, 'dialog', { name: '编辑单据草稿' })).toBeNull();
+
+  // 2) consumed revision: receipt above omitted revision, so re-opening at 5 (<= 5) omits expectedRevision; advancing to 6 clears consumed
+  store.workspace = { id: 'ws-w149', revision: 5 };
+  store.state!.fulfillment.documents.push(doc('bl-w149', 'BL', { number: 'BL-149' }));
+  render('bl-w149');
+  await click(getByRole(host.querySelector('[data-document-detail="bl-w149"]') as HTMLElement, 'button', { name: '提单信息' }));
+  const blDlg1 = getByRole(document.body, 'dialog', { name: '提单 BL-149' });
+  store.run.mockResolvedValueOnce({ result: {} });
+  await click(getByRole(blDlg1, 'button', { name: '保存' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'fulfillment.documents.bl', payload: expect.objectContaining({ id: 'bl-w149' }) }),
+    { expectedRevision: 5 },
+  );
+  // Same revision 5 still consumed -> single-arg call
+  await click(getByRole(host.querySelector('[data-document-detail="bl-w149"]') as HTMLElement, 'button', { name: '提单信息' }));
+  const blDlg2 = getByRole(document.body, 'dialog', { name: '提单 BL-149' });
+  store.run.mockResolvedValueOnce({ result: {} });
+  await click(getByRole(blDlg2, 'button', { name: '保存' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'fulfillment.documents.bl', payload: expect.objectContaining({ id: 'bl-w149' }) }),
+  );
+  // Advance to 6 (> 5) -> clears consumed, sends expectedRevision: 6 even after bump to 9
+  store.workspace = { id: 'ws-w149', revision: 6 };
+  render('bl-w149');
+  await click(getByRole(host.querySelector('[data-document-detail="bl-w149"]') as HTMLElement, 'button', { name: '提单信息' }));
+  const blDlg3 = getByRole(document.body, 'dialog', { name: '提单 BL-149' });
+  store.workspace = { id: 'ws-w149', revision: 9 };
+  render('bl-w149');
+  store.run.mockResolvedValueOnce({ result: {} });
+  await click(getByRole(blDlg3, 'button', { name: '保存' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ type: 'fulfillment.documents.bl', payload: expect.objectContaining({ id: 'bl-w149' }) }),
+    { expectedRevision: 6 },
+  );
+
+  // 3) documents.generate captures opened revision across bump and legacy mock without revision omits expectedRevision
+  store.workspace = { id: 'ws-w149', revision: 9 };
+  store.state!.settings.companyProfile = { legalName: '竹语' } as any;
+  store.state!.fulfillment.packing = [pack(10)];
+  render(undefined, 's');
+  await click(getAllByRole(host, 'button', { name: '生成单据' })[0]);
+  const genDlg = getByRole(document.body, 'dialog', { name: '生成单据' });
+  act(() => fireEvent.change(getByRole(genDlg, 'combobox', { name: '单据类型' }), { target: { value: 'PL' } }));
+  store.workspace = { id: 'ws-w149', revision: 12 };
+  render(undefined, 's');
+  store.run.mockResolvedValueOnce({ result: { id: 'gen-149' } });
+  await click(getByRole(genDlg, 'button', { name: '生成' }));
+  expect(store.run).toHaveBeenLastCalledWith(
+    { type: 'fulfillment.documents.generate', payload: { shipmentId: 's', type: 'PL' } },
+    { expectedRevision: 9 },
+  );
+
+  // 4) workspace switch closes open dialog
+  await click(getAllByRole(host, 'button', { name: '生成单据' })[0]);
+  expect(queryByRole(document.body, 'dialog', { name: '生成单据' })).toBeTruthy();
+  store.workspace = { id: 'ws-other', revision: 1 };
+  render(undefined, 's');
+  expect(queryByRole(document.body, 'dialog', { name: '生成单据' })).toBeNull();
 });

@@ -48,6 +48,81 @@ import { isDirectFabricLine, isDirectFabricPurchase, isDirectIqcTaskPassed, isSu
 type ProcurementEditorSpec = ModuleEditorSpec & { approvalFor?: string };
 const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+type LockSnapshot = { scope: string; epoch: number; expectedRevision: number | undefined };
+function useRevisionLock(scopeKey: string, renderedRevision: number | undefined, onScopeChange?: () => void) {
+  const [, bump] = React.useState(0);
+  const mountedRef = React.useRef(true);
+  const activeScopeRef = React.useRef(scopeKey);
+  const prevScopeRef = React.useRef(scopeKey);
+  const scopeEpochRef = React.useRef(0);
+  const renderedRevisionRef = React.useRef<number | undefined>(validRevision(renderedRevision));
+  const ackRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const onScopeChangeRef = React.useRef(onScopeChange);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  React.useLayoutEffect(() => {
+    onScopeChangeRef.current = onScopeChange;
+  });
+  React.useLayoutEffect(() => {
+    const cleanRev = validRevision(renderedRevision);
+    if (prevScopeRef.current !== scopeKey) {
+      prevScopeRef.current = scopeKey;
+      activeScopeRef.current = scopeKey;
+      scopeEpochRef.current += 1;
+      ackRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+      renderedRevisionRef.current = cleanRev;
+      onScopeChangeRef.current?.();
+      return;
+    }
+    renderedRevisionRef.current = cleanRev;
+    if (consumedRevisionRef.current !== undefined && cleanRev !== undefined && cleanRev > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+  }, [scopeKey, renderedRevision]);
+  const isCurrent = React.useCallback(
+    (boundScope: string, capturedEpoch: number) =>
+      mountedRef.current && activeScopeRef.current === boundScope && scopeEpochRef.current === capturedEpoch,
+    [],
+  );
+  const resolveRevision = React.useCallback((liveInput: number | undefined): number | undefined => {
+    const live = validRevision(liveInput);
+    const consumed = consumedRevisionRef.current;
+    const activeConsumed = consumed !== undefined && live !== undefined && live > consumed ? undefined : consumed;
+    const ack = ackRevisionRef.current;
+    const candidate = live !== undefined && ack !== undefined ? Math.max(live, ack) : (ack ?? live);
+    if (activeConsumed !== undefined && candidate !== undefined && candidate <= activeConsumed) return undefined;
+    return candidate;
+  }, []);
+  const capture = React.useCallback((): LockSnapshot => ({
+    scope: activeScopeRef.current,
+    epoch: scopeEpochRef.current,
+    expectedRevision: resolveRevision(renderedRevisionRef.current),
+  }), [resolveRevision]);
+  const recordReceipt = React.useCallback(
+    (sentRevision: number | undefined, receipt: unknown, boundScope: string, capturedEpoch: number) => {
+      if (!isCurrent(boundScope, capturedEpoch)) return;
+      const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
+      let changed = false;
+      if (nextRev !== undefined) {
+        const prevAck = ackRevisionRef.current;
+        const effective = prevAck !== undefined && prevAck > nextRev ? prevAck : nextRev;
+        if (ackRevisionRef.current !== effective) { ackRevisionRef.current = effective; changed = true; }
+        if (consumedRevisionRef.current !== undefined && effective > consumedRevisionRef.current) { consumedRevisionRef.current = undefined; changed = true; }
+      } else if (sentRevision !== undefined) {
+        const nextConsumed = consumedRevisionRef.current !== undefined ? Math.max(consumedRevisionRef.current, sentRevision) : sentRevision;
+        if (consumedRevisionRef.current !== nextConsumed) { consumedRevisionRef.current = nextConsumed; changed = true; }
+        if (ackRevisionRef.current !== undefined && ackRevisionRef.current <= nextConsumed) { ackRevisionRef.current = undefined; changed = true; }
+      }
+      if (changed) bump(n => n + 1);
+    },
+    [isCurrent],
+  );
+  return { capture, resolveRevision, recordReceipt, isCurrent };
+}
 const AMENDMENT_STATE = { pending: '待审批', approved: '已生效', rejected: '已退回', withdrawn: '已撤回' } as const;
 type Domain = FulfillmentPurchase['domain'];
 type Entry = 'purchase' | 'processing';
@@ -178,10 +253,37 @@ export function ProcurementPage() {
   const { state, workspace, run, error, refresh, loading, saving, pending, downloadFile } = useMistWorkspace(), session = useMistSession(), reviews = useOptionalMistReviews(), editor = useEditor(), { go, route } = useNav();
   const toast = useToast();
   const attachFiles=useRecordAttachment();
-  const liveSource=React.useRef({state,revision:workspace?.revision});liveSource.current={state,revision:workspace?.revision};
-  const runAtRevision = (command: MistCommand, openedRevision: number | undefined, options?: Parameters<typeof run>[1]) => {
-    if (openedRevision !== undefined) return run(command, { ...options, expectedRevision: openedRevision });
-    return options ? run(command, options) : run(command);
+  const curWorkspaceId = workspace?.id ?? '';
+  const curUserId = session.user?.id ?? '';
+  const curAuthKey = session.sessionKey || curUserId;
+  const scopeKey = `${curWorkspaceId}\0${curAuthKey}`;
+  const liveSource = React.useRef({ state, revision: workspace?.revision });
+  const scopeRef = React.useRef(scopeKey);
+  const latestScopePartsRef = React.useRef({ workspaceId: curWorkspaceId, authKey: curAuthKey });
+  const settleLockRef = React.useRef<LockSnapshot | null>(null);
+  const resetOnScopeRef = React.useRef<() => void>(() => {});
+  React.useLayoutEffect(() => {
+    liveSource.current = { state, revision: workspace?.revision };
+    scopeRef.current = scopeKey;
+    latestScopePartsRef.current = { workspaceId: curWorkspaceId, authKey: curAuthKey };
+  }, [state, workspace?.revision, scopeKey, curWorkspaceId, curAuthKey]);
+  const revLock = useRevisionLock(scopeKey, workspace?.revision, () => resetOnScopeRef.current());
+  const runWithLock = async (command: MistCommand, snap: LockSnapshot, options?: Parameters<typeof run>[1]) => {
+    const sendOptions = snap.expectedRevision !== undefined
+      ? { ...options, expectedRevision: snap.expectedRevision }
+      : options;
+    const receipt = sendOptions ? await run(command, sendOptions) : await run(command);
+    revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
+    return receipt;
+  };
+  const runWithChecked = async (command: MistCommand, checkedRevision: unknown, snap: LockSnapshot, options?: Parameters<typeof run>[1]) => {
+    const expectedRevision = revLock.resolveRevision(validRevision(checkedRevision));
+    const sendOptions = expectedRevision !== undefined
+      ? { ...options, expectedRevision }
+      : options;
+    const receipt = sendOptions ? await run(command, sendOptions) : await run(command);
+    revLock.recordReceipt(expectedRevision, receipt, snap.scope, snap.epoch);
+    return receipt;
   };
   const [domainChoice, setDomainChoice] = React.useState<Domain | null>(null), [entryChoice, setEntryChoice] = React.useState<Entry | null>(null);
   const [stageFilter, setStageFilter] = React.useState<StageFilter>('all'), [flagFilter, setFlagFilter] = React.useState<FlagFilter>('all'), [query, setQuery] = React.useState('');
@@ -196,12 +298,7 @@ export function ProcurementPage() {
   const mountedRef = React.useRef(true);
   const busyRef = React.useRef(false);
   const opEpochRef = React.useRef(0);
-  const curWorkspaceId = workspace?.id ?? '';
-  const curUserId = session.user?.id ?? '';
-  const scopeKey = `${curWorkspaceId}\0${curUserId}`;
-  const scopeRef = React.useRef(scopeKey);
-  const prevScopeRef = React.useRef({ workspaceId: curWorkspaceId, userId: curUserId });
-  scopeRef.current = scopeKey;
+  const prevScopeRef = React.useRef({ workspaceId: curWorkspaceId, authKey: curAuthKey });
   const isCurrentOp = (epoch: number, expectedScope: string) =>
     mountedRef.current && opEpochRef.current === epoch && scopeRef.current === expectedScope;
   React.useEffect(() => {
@@ -364,33 +461,36 @@ export function ProcurementPage() {
   const locked = !state || saving || !!pending;
   const dialogApproval = dialog?.approvalFor ? all.find(p=>p.id===dialog.approvalFor) : undefined;
   const canDialog = dialog?.approvalFor ? canApprove && !!dialogApproval && dialogApproval.state==='pending' && dialogApproval.reviewerIds.includes(me) : can;
-  React.useEffect(()=>{if(!can){editor.open(null);setBatchOpen(false);}if(!canSettle){setSettlePurchaseId(null);setSettleFailure('');}if(dialog&&!canDialog)setDialog(null);},[can,canSettle,canDialog,dialog]);
+  React.useEffect(()=>{if(!can){editor.open(null);setBatchOpen(false);}if(!canSettle){settleLockRef.current=null;setSettlePurchaseId(null);setSettleFailure('');}if(dialog&&!canDialog)setDialog(null);},[can,canSettle,canDialog,dialog]);
   // ord12：从辅料档案「采购下单」进入时，按档案预填辅料采购（来源订单条目由采购选择）。
   const trimId = route.section?.startsWith('trim:') ? route.section.slice(5) : '', trimOpened = React.useRef('');
-  React.useEffect(() => {
-    const prev = prevScopeRef.current;
-    if (prev.workspaceId === curWorkspaceId && prev.userId === curUserId) return;
-    const isColdHydrate = prev.workspaceId === '' && curWorkspaceId !== '' && prev.userId === curUserId;
-    prevScopeRef.current = { workspaceId: curWorkspaceId, userId: curUserId };
-    if (isColdHydrate) return;
-    opEpochRef.current += 1;
-    busyRef.current = false;
-    setPicked(null);
-    setDrawer(false);
-    setDomainChoice(null);
-    setEntryChoice(null);
-    setStageFilter('all');
-    setFlagFilter('all');
-    setQuery('');
-    setBatchOpen(false);
-    setSettlePurchaseId(null);
-    setSettleWorking(false);
-    setSettleFailure('');
-    trimOpened.current = '';
-    setDialog(null);
-    setFailure('');
-    editor.open(null);
-  }, [curWorkspaceId, curUserId]);
+  React.useLayoutEffect(() => {
+    resetOnScopeRef.current = () => {
+      const prev = prevScopeRef.current;
+      const next = latestScopePartsRef.current;
+      const isColdHydrate = prev.workspaceId === '' && next.workspaceId !== '' && prev.authKey === next.authKey;
+      prevScopeRef.current = next;
+      if (isColdHydrate) return;
+      opEpochRef.current += 1;
+      busyRef.current = false;
+      settleLockRef.current = null;
+      setPicked(null);
+      setDrawer(false);
+      setDomainChoice(null);
+      setEntryChoice(null);
+      setStageFilter('all');
+      setFlagFilter('all');
+      setQuery('');
+      setBatchOpen(false);
+      setSettlePurchaseId(null);
+      setSettleWorking(false);
+      setSettleFailure('');
+      trimOpened.current = '';
+      setDialog(null);
+      setFailure('');
+      editor.open(null);
+    };
+  });
   React.useEffect(() => { const prod = trimId && state ? state.market.products.find(x => x.id === trimId && x.category === 'trimming') : undefined; if (!prod || !can || trimOpened.current === trimId) return; trimOpened.current = trimId;
     const rawPrice = prod.refPrice?.trim() || prod.cost?.trim() || '';
     const parsedPrice = rawPrice ? Number(rawPrice) : NaN;
@@ -422,15 +522,16 @@ export function ProcurementPage() {
   const executeSettle = async (command: PayablesCommand, done: (result: Record<string, unknown>) => void) => {
     if (!canSettle) { setSettleFailure('需要采购经办权限'); return; }
     if (locked || settleWorking || busyRef.current) return;
+    const snap = settleLockRef.current ?? revLock.capture();
     const epoch = opEpochRef.current;
     const expectedScope = scopeRef.current;
     busyRef.current = true;
     setSettleWorking(true); setSettleFailure('');
     try {
-      const receipt = await run(command as any);
-      if (isCurrentOp(epoch, expectedScope)) done(receipt.result as Record<string, unknown>);
+      const receipt = await runWithLock(command as unknown as MistCommand, snap);
+      if (isCurrentOp(epoch, expectedScope) && revLock.isCurrent(snap.scope, snap.epoch)) done(receipt.result as Record<string, unknown>);
     } catch (e) {
-      if (isCurrentOp(epoch, expectedScope)) setSettleFailure(e instanceof Error ? e.message : '操作失败，请重试');
+      if (isCurrentOp(epoch, expectedScope) && revLock.isCurrent(snap.scope, snap.epoch)) setSettleFailure(e instanceof Error ? e.message : '操作失败，请重试');
     } finally {
       if (opEpochRef.current === epoch) {
         busyRef.current = false;
@@ -446,9 +547,9 @@ export function ProcurementPage() {
       busy={locked || settleWorking}
       canSettle={canSettle}
       failure={settleFailure}
-      onClose={() => { setSettlePurchaseId(null); setSettleFailure(''); }}
+      onClose={() => { settleLockRef.current = null; setSettlePurchaseId(null); setSettleFailure(''); }}
       execute={(command, done) => void executeSettle(command, done)}
-      onDone={() => { setSettlePurchaseId(null); setSettleFailure(''); toast('结算已提交，等待财务复核'); }}
+      onDone={() => { settleLockRef.current = null; setSettlePurchaseId(null); setSettleFailure(''); toast('结算已提交，等待财务复核'); }}
     />
   );
   const supplierOptions = (currentId?: string) => (state?.market.suppliers || [])
@@ -464,6 +565,7 @@ export function ProcurementPage() {
     return name.includes(style) ? name : `${style} ${name}`;
   };
   const purchaseSpec = (p?: FulfillmentPurchase): ModuleEditorSpec => {
+    const snap = revLock.capture();
     const baseline=p?stableJson(p):undefined;
     const purchaseSourceOptions = sourceOptions(state, false)
       .filter(option => !option.value || state?.orderLines.some(line => option.value === `line:${line.id}` && state.orders.some(order => order.id === line.orderId && order.type === domain && !sourceOrderBlocker(order))));
@@ -539,21 +641,22 @@ export function ProcurementPage() {
       const command: MistCommand = { type: 'fulfillment.procurement.save', payload: { ...(p ? { id: p.id } : {}), orderId: source.orderId, lineId: source.lineId, kind, ...(kind === 'material' ? { materialKind } : {}), ...(Object.keys(stageTerms).length ? { stageTerms } : {}), ...(kind === 'material' && values.iqcRequired === true ? { iqcRequired: true } : {}), supplierId: supplier.id, supplier: supplier.name, description: text(values, 'description'), quantity: number(values, 'quantity'), unit: text(values, 'unit'), price: number(values, 'price'), currency: text(values, 'currency'), due: text(values, 'due'), terms: text(values, 'terms'), destination: text(values, 'destination'), note: text(values, 'note'), fileIds: p?.fileIds || [] } };
       const epoch = opEpochRef.current;
       const expectedScope = scopeRef.current;
-      const saved = await(p&&checked.revision!==undefined?run(command,{expectedRevision:checked.revision}):run(command));
+      const saved = await (p ? runWithChecked(command, checked.revision, snap) : runWithLock(command, snap));
       const id = String(saved?.result?.id || p?.id || '');
       if (id && isCurrentOp(epoch, expectedScope)) { setPicked(id); setEntryChoice(text(values, 'kind') === 'processing' ? 'processing' : 'purchase'); }
     },
     };
   };
   const sendSpec = (p: FulfillmentPurchase): ModuleEditorSpec => {
-    const openedRevision = validRevision(liveSource.current.revision);
-    return { title: '登记批准合同线下发出', submitLabel: '登记发出', fields: [field('at', '实际发出时间', 'datetime-local'), field('evidence', '发出方式与依据', 'textarea'), field('files', '发出的合同 / 回签件', 'files', false)], initialValues: { at: localNow(), evidence: '', files: '' }, submit: values => runAtRevision({ type: 'fulfillment.procurement.send', payload: { id: p.id, at: businessInputInstant(text(values, 'at')), evidence: text(values, 'evidence'), fileIds: moduleFileIds(values.files) } }, openedRevision) };
+    const snap = revLock.capture();
+    return { title: '登记批准合同线下发出', submitLabel: '登记发出', fields: [field('at', '实际发出时间', 'datetime-local'), field('evidence', '发出方式与依据', 'textarea'), field('files', '发出的合同 / 回签件', 'files', false)], initialValues: { at: localNow(), evidence: '', files: '' }, submit: values => runWithLock({ type: 'fulfillment.procurement.send', payload: { id: p.id, at: businessInputInstant(text(values, 'at')), evidence: text(values, 'evidence'), fileIds: moduleFileIds(values.files) } }, snap) };
   };
   const confirmSpec = (p: FulfillmentPurchase): ModuleEditorSpec => {
-    const openedRevision = validRevision(liveSource.current.revision);
-    return { title: '登记供应商线下确认', submitLabel: '登记确认', fields: [field('at', '实际确认时间', 'datetime-local'), field('confirmedDue', '确认交期', 'date'), field('evidence', '供应商确认依据', 'textarea'), { ...field('dueChangeReason', '交期变更原因', 'textarea', false), hint: '确认交期与合同不同时填写' }, field('files', '供应商回签 / 确认件', 'files', false)], initialValues: { at: localNow(), confirmedDue: p.due, evidence: '', dueChangeReason: '', files: '' }, submit: values => runAtRevision({ type: 'fulfillment.procurement.confirm', payload: { id: p.id, at: businessInputInstant(text(values, 'at')), confirmedDue: text(values, 'confirmedDue'), evidence: text(values, 'evidence'), ...(text(values, 'confirmedDue') !== p.due ? { dueChangeReason: text(values, 'dueChangeReason') } : {}), fileIds: moduleFileIds(values.files) } }, openedRevision) };
+    const snap = revLock.capture();
+    return { title: '登记供应商线下确认', submitLabel: '登记确认', fields: [field('at', '实际确认时间', 'datetime-local'), field('confirmedDue', '确认交期', 'date'), field('evidence', '供应商确认依据', 'textarea'), { ...field('dueChangeReason', '交期变更原因', 'textarea', false), hint: '确认交期与合同不同时填写' }, field('files', '供应商回签 / 确认件', 'files', false)], initialValues: { at: localNow(), confirmedDue: p.due, evidence: '', dueChangeReason: '', files: '' }, submit: values => runWithLock({ type: 'fulfillment.procurement.confirm', payload: { id: p.id, at: businessInputInstant(text(values, 'at')), confirmedDue: text(values, 'confirmedDue'), evidence: text(values, 'evidence'), ...(text(values, 'confirmedDue') !== p.due ? { dueChangeReason: text(values, 'dueChangeReason') } : {}), fileIds: moduleFileIds(values.files) } }, snap) };
   };
   const sendWarehouseSpec = (p: FulfillmentPurchase): ModuleEditorSpec => {
+    const snap = revLock.capture();
     const warehouses = (state?.fulfillment.warehouses || []).filter(w => w.active).map(w => ({ value: w.id, label: `${w.code} · ${w.name}` }));
     return {
       title: '发往仓库', submitLabel: '确认发往仓库',
@@ -563,10 +666,11 @@ export function ProcurementPage() {
         field('evidence', '发往仓库依据', 'textarea'),
       ],
       initialValues: { warehouseId: warehouses.length === 1 ? warehouses[0].value : '', quantity: Math.max(0, round(p.quantity - p.received)), evidence: '' },
-      submit: values => run({ type: 'fulfillment.procurement.sendWarehouse', payload: { id: p.id, warehouseId: text(values, 'warehouseId'), quantity: number(values, 'quantity'), evidence: text(values, 'evidence') } }),
+      submit: values => runWithLock({ type: 'fulfillment.procurement.sendWarehouse', payload: { id: p.id, warehouseId: text(values, 'warehouseId'), quantity: number(values, 'quantity'), evidence: text(values, 'evidence') } }, snap),
     };
   };
   const receiveSpec = (p: FulfillmentPurchase): ModuleEditorSpec => {
+    const snap = revLock.capture();
     const scopedTargets=workspace?.materialDeliveryTargets?.[p.id];
     const linked = scopedTargets!==undefined || !!state && materialDeliveryRequired(state, p.id), targets = (scopedTargets??(linked?materialDeliveryTargets(state!,p.id):[])).map(target=>target.blocker?{...target,label:`${target.label} · ${target.blocker}`} : target);
     // Dyed/finished fabric is physical goods: it can enter our warehouse or go straight on; garment processing stays a service handover.
@@ -619,19 +723,21 @@ export function ProcurementPage() {
         const rolls = destination === 'warehouse' ? parseRolls(text(values, 'rolls')) : undefined;
         const transferId = destination === 'warehouse' ? text(values, 'factoryTransferId') : '';
         const lot = destination !== 'warehouse' ? {} : { ...(transferId ? { factoryTransferId: transferId } : {}), ...(text(values, 'warehouseId') ? { warehouseId: text(values, 'warehouseId') } : {}), ...(text(values, 'dyeLot').trim() ? { dyeLot: text(values, 'dyeLot').trim() } : {}), ...(text(values, 'shade').trim() ? { shade: text(values, 'shade').trim() } : {}), ...(rolls ? { rolls } : {}) };
-        return linked && destination === 'supplier' && quantity > 0 ? run({ type: 'fulfillment.materials.deliver', payload: { ...payload, ...deliveryTargetPayload(text(values, 'targetProductionId')) } }) : run({ type: 'fulfillment.procurement.receive', payload: { ...payload, destination, ...lot, ...(destination === 'warehouse' && text(values, 'contact').trim() ? { contact: text(values, 'contact').trim() } : {}) } });
+        return linked && destination === 'supplier' && quantity > 0 ? runWithLock({ type: 'fulfillment.materials.deliver', payload: { ...payload, ...deliveryTargetPayload(text(values, 'targetProductionId')) } }, snap) : runWithLock({ type: 'fulfillment.procurement.receive', payload: { ...payload, destination, ...lot, ...(destination === 'warehouse' && text(values, 'contact').trim() ? { contact: text(values, 'contact').trim() } : {}) } }, snap);
       },
     };
   };
   const rejectReceivedSpec = (p: FulfillmentPurchase, r: FulfillmentReceipt): ModuleEditorSpec => {
+    const snap = revLock.capture();
     const stock = state?.fulfillment.stock.find(row => row.receiptId === r.id && row.purchaseId === p.id);
     const positions = stock ? fulfillmentPositions(stock) : [];
     return { title: '收货后转为拒收', submitLabel: '确认拒收',
       fields: [{ ...field('quantity', uiUnit(p.unit) ? `转拒收数量（${uiUnit(p.unit)}）` : '转拒收数量', 'number'), min: 0.0001 }, ...(positions.length > 1 ? [field('sourceLocation', '原库存位置', 'select', true, [emptyOption, ...positions.map(row => ({ value: row.location, label: `${row.location} · ${row.available} ${uiUnit(p.unit)}`.trim() }))])] : []), field('location', '拒收货物位置'), field('evidence', '拒收依据', 'textarea')],
       initialValues: { quantity: Math.min(r.quantity, stock?.available || 0, Math.max(0, p.received - p.quantity)) || '', sourceLocation: '', location: '', evidence: '' },
-      submit: values => {const quantity=number(values,'quantity'),problem=garmentDeliveryQuantityProblem({type:p.domain},p.kind,quantity,'转拒收数量');if(problem)throw new Error(problem);return run({ type: 'fulfillment.procurement.rejectReceived', payload: { receiptId: r.id, quantity, location: text(values, 'location'), evidence: text(values, 'evidence'), ...(positions.length > 1 ? { sourceLocation: text(values, 'sourceLocation') } : {}) } });} };
+      submit: values => {const quantity=number(values,'quantity'),problem=garmentDeliveryQuantityProblem({type:p.domain},p.kind,quantity,'转拒收数量');if(problem)throw new Error(problem);return runWithLock({ type: 'fulfillment.procurement.rejectReceived', payload: { receiptId: r.id, quantity, location: text(values, 'location'), evidence: text(values, 'evidence'), ...(positions.length > 1 ? { sourceLocation: text(values, 'sourceLocation') } : {}) } }, snap);} };
   };
   const returnSpec = (p: FulfillmentPurchase, r: FulfillmentReceipt): ModuleEditorSpec => {
+    const snap = revLock.capture();
     const baseline = stableJson({ purchaseState: p.state, receipt: r });
     const freightPositive = (values: ModuleValues) => {
       const raw = String(values.freight ?? '').trim();
@@ -681,21 +787,22 @@ export function ProcurementPage() {
             ...(deduction > 0 ? { deduction } : {}),
           },
         };
-        return checked.revision !== undefined ? run(command, { expectedRevision: checked.revision }) : run(command);
+        return runWithChecked(command, checked.revision, snap);
       },
     };
   };
   const returnReverseSpec = (p: FulfillmentPurchase, r: FulfillmentReceipt, row: FulfillmentReceiptReturn): ModuleEditorSpec => {
-    const openedRevision = validRevision(liveSource.current.revision);
+    const snap = revLock.capture();
     return { title: '冲回退换登记', description: `${row.date} 退回 ${row.quantity} ${p.unit}（${row.disposition === 'replace' ? '供应商补发' : '不再补发'}）。原记录保留并标记已冲回。`, submitLabel: '确认冲回',
-      fields: [field('reason', '冲回原因', 'textarea')], initialValues: { reason: '' }, submit: values => runAtRevision({ type: 'fulfillment.procurement.return.reverse', payload: { receiptId: r.id, returnId: row.id, reason: text(values, 'reason') } }, openedRevision) };
+      fields: [field('reason', '冲回原因', 'textarea')], initialValues: { reason: '' }, submit: values => runWithLock({ type: 'fulfillment.procurement.return.reverse', payload: { receiptId: r.id, returnId: row.id, reason: text(values, 'reason') } }, snap) };
   };
   const reverseReceiptSpec = (p: FulfillmentPurchase, r: FulfillmentReceipt): ModuleEditorSpec => {
-    const openedRevision = validRevision(liveSource.current.revision);
+    const snap = revLock.capture();
     return { title: '冲回误登记交付', description: `${r.date} · 实收 ${r.quantity} / 拒收 ${r.rejected} ${p.unit}（${r.location}）。原记录保留并标记已冲回。`, submitLabel: '确认冲回',
-      fields: [field('reason', '冲回原因', 'textarea')], initialValues: { reason: '' }, submit: values => runAtRevision({ type: 'fulfillment.procurement.receive.reverse', payload: { receiptId: r.id, reason: text(values, 'reason') } }, openedRevision) };
+      fields: [field('reason', '冲回原因', 'textarea')], initialValues: { reason: '' }, submit: values => runWithLock({ type: 'fulfillment.procurement.receive.reverse', payload: { receiptId: r.id, reason: text(values, 'reason') } }, snap) };
   };
   const cancelSpec = (p: FulfillmentPurchase): ModuleEditorSpec => {
+    const snap = revLock.capture();
     const isDraft = p.state === 'draft' || p.state === 'rejected';
     const source=state?purchaseClosureSource(state,p,day):'';
     const r = state ? purchasePrepaymentReadback(state, p.id) : null, prepaid = isDraft ? 0 : (r?.available || 0), targets = state && prepaid > 0 ? prepaymentTransferTargets(state, p.id) : [];
@@ -707,10 +814,11 @@ export function ProcurementPage() {
         const checked=liveSource.current,current=checked.state?.fulfillment.purchases.find(row=>row.id===p.id);
         if(!current||!checked.state||purchaseClosureSource(checked.state,current,day)!==source)throw new Error('采购合同已更新，请重新打开后核对');
         const command:MistCommand={type:'payable.purchase.cancel',payload:{purchaseId:p.id,reason:text(values,'reason'),...(prepaid>0?{prepayment:text(values,'prepayment') as 'refund'|'transfer',...(text(values,'prepayment')==='transfer'?{targetPurchaseId:text(values,'target')}:{})}:{})}};
-        return checked.revision!==undefined?run(command,{expectedRevision:checked.revision}):run(command);
+        return runWithChecked(command,checked.revision,snap);
       } };
   };
   const transferSpec = (p: FulfillmentPurchase): ModuleEditorSpec => {
+    const snap = revLock.capture();
     const source=state?purchaseClosureSource(state,p,day):'';
     const prepaid = state ? purchasePrepaymentReadback(state, p.id).available : 0;
     const options = (state?.market.suppliers || []).filter(s => s.id !== p.supplierId && !productionSupplierUnavailableReason(s, day)).map(s => ({ value: s.id, label: `${s.name} · ${s.type}` }));
@@ -724,11 +832,12 @@ export function ProcurementPage() {
         const command:MistCommand={type:'sourcing.purchase.transfer',payload:{purchaseId:p.id,supplierId:text(values,'supplierId'),price:number(values,'price'),currency:text(values,'currency'),due:text(values,'due'),terms:text(values,'terms'),reason:text(values,'reason')}};
         const epoch = opEpochRef.current;
         const expectedScope = scopeRef.current;
-        const r=await(checked.revision!==undefined?run(command,{expectedRevision:checked.revision}):run(command));const id=String((r.result as {id?:string}).id||'');if(id&&isCurrentOp(epoch,expectedScope))go('procurement',id);
+        const r=await runWithChecked(command,checked.revision,snap);const id=String((r.result as {id?:string}).id||'');if(id&&isCurrentOp(epoch,expectedScope))go('procurement',id);
       } };
   };
   // sup11：已批准合同变更数量、单价或交期，审批通过后生效。
   const amendSpec = (p: FulfillmentPurchase): ModuleEditorSpec => {
+    const snap = revLock.capture();
     const baseline=stableJson(p);
     return { title: `变更合同 ${p.code}`, submitLabel: '提交审批',
     fields: [{ ...field('quantity', uiUnit(p.unit) ? `数量（${uiUnit(p.unit)}）` : '数量', 'number'), min: 0.0001 }, field('price', `单价（${p.currency}）`, 'number'), field('due', '交期', 'date'), field('reason', '变更原因', 'textarea'), field('evidence', '供应商同意依据', 'textarea'), field('files', '供应商确认件', 'files', false)],
@@ -737,12 +846,12 @@ export function ProcurementPage() {
       const checked=liveSource.current,current=checked.state?.fulfillment.purchases.find(row=>row.id===p.id);
       if(!current||stableJson(current)!==baseline)throw new Error('采购合同已更新，请重新打开后核对');
       const command:MistCommand={ type: 'fulfillment.procurement.amend', payload: { id: p.id, quantity: number(values, 'quantity'), price: number(values, 'price'), due: text(values, 'due'), reason: text(values, 'reason'), evidence: text(values, 'evidence'), fileIds: moduleFileIds(values.files) } };
-      return checked.revision!==undefined?run(command,{expectedRevision:checked.revision}):run(command);
+      return runWithChecked(command,checked.revision,snap);
     } };
   };
   const decideSpec = (p: FulfillmentPurchase, decision: 'approved' | 'rejected'): ProcurementEditorSpec => {
-    const openedRevision = validRevision(liveSource.current.revision);
-    return { approvalFor:p.id, title: decision === 'approved' ? '批准采购承诺' : '退回采购', submitLabel: decision === 'approved' ? '批准' : '退回修改', fields: [field('note', '审批意见', 'textarea'), ...(decision === 'approved' ? [signatureField()] : [])], initialValues: { note: '', signature: '' }, submit: async values => { const res = await runAtRevision({ type: 'fulfillment.procurement.decide', payload: { id: p.id, decision, note: text(values, 'note') } }, openedRevision, { signature: moduleSignature(values.signature) }); void reviews?.refresh(); return res; } };
+    const snap = revLock.capture();
+    return { approvalFor:p.id, title: decision === 'approved' ? '批准采购承诺' : '退回采购', submitLabel: decision === 'approved' ? '批准' : '退回修改', fields: [field('note', '审批意见', 'textarea'), ...(decision === 'approved' ? [signatureField()] : [])], initialValues: { note: '', signature: '' }, submit: async values => { const res = await runWithLock({ type: 'fulfillment.procurement.decide', payload: { id: p.id, decision, note: text(values, 'note') } }, snap, { signature: moduleSignature(values.signature) }); void reviews?.refresh(); return res; } };
   };
 
   const stageCount = (value: StageFilter) => stageCounts[value];
@@ -762,16 +871,17 @@ export function ProcurementPage() {
   const detail = selected && state
     ? <PurchaseDetail purchase={selected} state={state} workspaceId={workspace?.id} incoming={Object.values(workspace?.scopedFabricAccess||{}).flatMap(a=>a.deliveries)} day={day} me={me} can={can} canSeePrice={can || session.hasPermission('reports:admin')} canApprove={canApprove} inventory={session.hasPermission('inventory:read')} finance={session.hasPermission('invoices:read')&&session.hasPermission('vouchers:read')} locked={locked}
         onEdit={() => editor.open(purchaseSpec(selected))}
-        onSubmit={() => void act(() => run({ type: 'fulfillment.procurement.submit', payload: { id: selected.id } }), '已提交审批')}
-        onWithdraw={() => void act(() => run({ type: 'fulfillment.procurement.withdraw', payload: { id: selected.id } }), '已撤回申请，可修改后重新提交')}
-        onDecide={decision => setDialog(decideSpec(selected, decision))} onAmend={() => setDialog(amendSpec(selected))} onAmendWithdraw={id => { const openedRevision = validRevision(liveSource.current.revision); void act(() => runAtRevision({ type: 'fulfillment.procurement.amend.withdraw', payload: { id } }, openedRevision), '已撤回变更'); }}
+        onSubmit={() => { const snap = revLock.capture(); void act(() => runWithLock({ type: 'fulfillment.procurement.submit', payload: { id: selected.id } }, snap), '已提交审批'); }}
+        onWithdraw={() => { const snap = revLock.capture(); void act(() => runWithLock({ type: 'fulfillment.procurement.withdraw', payload: { id: selected.id } }, snap), '已撤回申请，可修改后重新提交'); }}
+        onDecide={decision => setDialog(decideSpec(selected, decision))} onAmend={() => setDialog(amendSpec(selected))} onAmendWithdraw={id => { const snap = revLock.capture(); void act(() => runWithLock({ type: 'fulfillment.procurement.amend.withdraw', payload: { id } }, snap), '已撤回变更'); }}
         onSend={() => setDialog(sendSpec(selected))} onConfirm={() => setDialog(confirmSpec(selected))} onSendWarehouse={() => setDialog(sendWarehouseSpec(selected))} onReceive={() => setDialog(receiveSpec(selected))} onReverseReceipt={r => setDialog(reverseReceiptSpec(selected, r))} onRejectReceived={r => setDialog(rejectReceivedSpec(selected, r))}
         onReturn={r => setDialog(returnSpec(selected, r))} onReturnReverse={(r, row) => setDialog(returnReverseSpec(selected, r, row))}
         onDownload={() => {
+          const snap = revLock.capture();
           const members = purchaseGroupMembers(state.fulfillment.purchases, selected);
           const customerPos = [...new Set(members.map(m => state.orders.find(o => o.id === m.orderId)?.governance?.contract.poNumber?.trim()).filter(Boolean) as string[])];
           const generate = (includeCustomerPo?: boolean) => act(async () => {
-            const receipt = await run({ type: 'fulfillment.procurement.document', payload: includeCustomerPo ? { id: selected.id, includeCustomerPo: true } : { id: selected.id } });
+            const receipt = await runWithLock({ type: 'fulfillment.procurement.document', payload: includeCustomerPo ? { id: selected.id, includeCustomerPo: true } : { id: selected.id } }, snap);
             const fileId = receipt.result.fileId;
             if (typeof fileId === 'string') await downloadFile({ id: fileId, name: `${selected.groupCode || selected.code}.pdf`, mimeType: 'application/pdf', size: 0, storageKey: '', createdAt: '' });
           }, '采购单已生成');
@@ -801,7 +911,7 @@ export function ProcurementPage() {
         onShipping={canShipments && (can || session.hasPermission('orders:write') || session.hasPermission('shipments:write')) ? (orderId, customerId, lineId, domestic, productionId) => go('shipments', undefined, { section: domestic ? 'order:' + orderId : 'plans', customerId, orderLineId: lineId, ...(productionId ? { productionId } : {}) }) : undefined}
         onCancel={() => setDialog(cancelSpec(selected))}
         onDelete={() => {
-          const openedRevision = validRevision(liveSource.current.revision);
+          const snap = revLock.capture();
           const branchIds = new Set(state.productions.filter(b => b.sourcePurchaseId === selected.id).map(b => b.id));
           const qcCount = branchIds.size ? state.fulfillment.qcTasks.filter(t => t.source.kind === 'orderLine' && t.source.productionId && branchIds.has(t.source.productionId)).length : 0;
           setDialog({
@@ -819,9 +929,9 @@ export function ProcurementPage() {
               const targetCode = selected.code;
               busyRef.current = true;
               try {
-                await runAtRevision({ type: 'fulfillment.procurement.delete', payload: { id: targetId } }, openedRevision);
-                if (!isCurrentOp(epoch, expectedScope)) return;
-                setPicked(null); setDrawer(false); toast(`已删除 ${targetCode}`);
+                await runWithLock({ type: 'fulfillment.procurement.delete', payload: { id: targetId } }, snap);
+                if (!isCurrentOp(epoch, expectedScope) || !revLock.isCurrent(snap.scope, snap.epoch)) return;
+                setDialog(null); setPicked(null); setDrawer(false); toast(`已删除 ${targetCode}`);
               } finally {
                 if (opEpochRef.current === epoch) busyRef.current = false;
               }
@@ -831,7 +941,7 @@ export function ProcurementPage() {
         onTransfer={() => setDialog(transferSpec(selected))} onOpenPurchase={id => go('procurement', id, route.detail ? { detail: route.detail } : undefined)} onPayables={() => { const plan = state.payables?.plans?.find(x => x.purchaseId === selected.id && (x.stage || 'prepayment') === 'prepayment'); go('payment-vouchers', plan?.id, { section: 'payables' }); }}
         canOpenPayables={session.canAccessView(AppView.PaymentVouchers)}
         onOpenPayableTarget={id => go('payment-vouchers', id, { section: 'payables' })}
-        onSettle={canSettle ? () => { setSettleFailure(''); setSettlePurchaseId(selected.id); } : undefined} />
+        onSettle={canSettle ? () => { settleLockRef.current = revLock.capture(); setSettleFailure(''); setSettlePurchaseId(selected.id); } : undefined} />
     : <EmptyState icon={entry === 'processing' ? Workflow : ShoppingCart} title={uiText(loading ? '正在读取采购' : '未选择单据')} compact />;
 
   const canSeePrice = can || session.hasPermission('reports:admin');
