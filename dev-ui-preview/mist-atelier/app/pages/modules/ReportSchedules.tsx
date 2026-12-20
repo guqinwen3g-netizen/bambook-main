@@ -4,7 +4,7 @@
  */
 import React from 'react';
 import { Mail, Plus, Square } from 'lucide-react';
-import { Button, Card, CardHeader, DataTable, EmptyState, Pill } from '../../../../../components/mist';
+import { Button, Card, CardHeader, DataTable, EmptyState, Pagination, Pill } from '../../../../../components/mist';
 import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { dueReportSchedules, readReportSchedules, REPORT_SCHEDULE_ADMIN_KINDS, REPORT_SCHEDULE_KINDS, reportSchedulePeriod, type MistReportSchedule, type ReportScheduleKind } from '../../../../../server/src/shared/mistReportSchedules';
 import { monthlyFinanceSummary } from '../../../../../server/src/shared/mistFinanceReports';
@@ -14,20 +14,23 @@ import { useNav } from '../../nav';
 import { setComposeIntent } from '../../runtime/composeIntent';
 import { buildModuleXlsxFile, ModuleEditorDialog, type ModuleEditorSpec } from './ModuleWorkbench';
 import { AGING_BUCKETS, buildCustomerSales, buildOrderMargin, buildOrderProgress, buildReceivableAging, PROGRESS_STATUS } from './PlatformReports';
-import { ui, uiText } from '../../../../../services/interfaceLanguage';
+import { ui, uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { FailureNotice } from '../../runtime/FailureNotice';
+import { useTablePagination } from './pageKit';
 
+const PAGE_SIZE = 20;
 const WEEKDAY = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 /** 与页面导出相同的列；毛利按原币口径（含成本，只给报表管理者）。 */
 export function reportSheet(state: MistState, kind: ReportScheduleKind, asOf: string): { name: string; headers: string[]; rows: unknown[][] } {
-  if (kind === 'sales') return { name: '客户销售额', headers: ['客户', '币种', '订单数', '订单金额', '已开票', '已收', '未收'], rows: buildCustomerSales(state).map(r => [r.customer, r.currency, r.orders, r.amount, r.invoiced, r.received, r.open]) };
-  if (kind === 'aging') return { name: '应收账龄', headers: ['客户', '币种', ...AGING_BUCKETS.map(b => b.label), '未收合计'], rows: buildReceivableAging(state, asOf).map(r => [r.customer, r.currency, ...AGING_BUCKETS.map(b => (r as Record<string, unknown>)[b.key]), r.total]) };
-  if (kind === 'orders') return { name: '订单进度', headers: ['订单', '客户', '交期', '进度%', '交期状态', '逾期天数', '当前环节'], rows: buildOrderProgress(state, asOf).map(r => [r.code, r.customer, r.due, r.progress, PROGRESS_STATUS[r.status].label, r.lateDays, r.state]) };
-  if (kind === 'cash') return { name: '资金月报', headers: ['月份', '币种', '收款', '付款', '净流入', '退税到账', '汇兑损益', '费用'], rows: monthlyFinanceSummary(state, '', '').map(r => [r.month, r.currency, r.cashIn, r.cashOut, r.net, r.rebate, r.fx, r.expense]) };
-  return { name: '订单毛利', headers: ['订单', '客户', '币种', '销售收入', '采购成本', '毛利', '毛利率%'], rows: buildOrderMargin(state).map(r => [r.code, r.customer, r.currency, r.revenue, r.purchases ? r.cost : '', r.margin ?? '', r.rate === null ? '' : Math.round(r.rate * 1000) / 10]) };
+  if (kind === 'sales') return { name: uiText('客户销售额'), headers: ['客户', '币种', '订单数', '订单金额', '已开票', '已收', '未收'].map(h => uiText(h)), rows: buildCustomerSales(state).map(r => [r.customer, r.currency, r.orders, r.amount, r.invoiced, r.received, r.open]) };
+  if (kind === 'aging') return { name: uiText('应收账龄'), headers: ['客户', '币种', ...AGING_BUCKETS.map(b => b.label), '未收合计'].map(h => uiText(h)), rows: buildReceivableAging(state, asOf).map(r => [r.customer, r.currency, ...AGING_BUCKETS.map(b => (r as Record<string, unknown>)[b.key]), r.total]) };
+  if (kind === 'orders') return { name: uiText('订单进度'), headers: ['订单', '客户', '交期', '进度%', '交期状态', '逾期天数', '当前环节'].map(h => uiText(h)), rows: buildOrderProgress(state, asOf).map(r => [r.code, r.customer, r.due, r.progress, uiText(PROGRESS_STATUS[r.status].label), r.lateDays, uiText(r.state)]) };
+  if (kind === 'cash') return { name: uiText('资金月报'), headers: ['月份', '币种', '收款', '付款', '净流入', '退税到账', '汇兑损益', '费用'].map(h => uiText(h)), rows: monthlyFinanceSummary(state, '', '').map(r => [r.month, r.currency, r.cashIn, r.cashOut, r.net, r.rebate, r.fx, r.expense]) };
+  return { name: uiText('订单毛利'), headers: ['订单', '客户', '币种', '销售收入', '采购成本', '毛利', '毛利率%'].map(h => uiText(h)), rows: buildOrderMargin(state).map(r => [r.code, r.customer, r.currency, r.revenue, r.purchases ? r.cost : '', r.margin ?? '', r.rate === null ? '' : Math.round(r.rate * 1000) / 10]) };
 }
 
 export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; canAdmin: boolean; asOf: string }) {
+  useInterfaceLanguage();
   const { workspace, run, uploadFile, saving, pending, pendingCreate } = useMistWorkspace(), session = useMistSession(), { go } = useNav();
   const [dialog, setDialog] = React.useState<ModuleEditorSpec | null>(null), [busy, setBusy] = React.useState(''), [error, setError] = React.useState('');
   const me = session.user?.id || '', canEmail = session.hasPermission('emails:write');
@@ -42,6 +45,8 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
   }, [workspace?.id, me]);
   React.useEffect(() => () => { runSeqRef.current += 1; }, []);
   const rows = readReportSchedules(state).filter(s => s.ownerId === me && s.active && (canAdmin || !REPORT_SCHEDULE_ADMIN_KINDS.includes(s.kind)));
+  const pagination = useTablePagination(rows.length, JSON.stringify([workspace?.id ?? '', me, canAdmin]), PAGE_SIZE);
+  const pagedRows = rows.slice(pagination.start, pagination.end);
   const due = new Map(dueReportSchedules(state, me, asOf, canAdmin).map(d => [d.schedule.id, d]));
   const kinds = (Object.keys(REPORT_SCHEDULE_KINDS) as ReportScheduleKind[]).filter(k => canAdmin || !REPORT_SCHEDULE_ADMIN_KINDS.includes(k));
   const locked = saving || !!pending || !!pendingCreate || !!busy;
@@ -71,7 +76,7 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
   return <Card className="mist-section">
     <CardHeader title={uiText('定时发送')} tools={<Button size="sm" icon={Plus} disabled={locked} onClick={() => setDialog(spec())}>{uiText('订阅报表')}</Button>} />
     {error && <FailureNotice title={'未完成'} detail={error} />}
-    {rows.length === 0 ? <EmptyState compact title={uiText('还没有订阅')} /> : <DataTable ariaLabel={uiText('报表订阅')} rows={rows} rowKey={r => r.id} density="compact" columns={[
+    {rows.length === 0 ? <EmptyState compact title={uiText('还没有订阅')} /> : <DataTable ariaLabel={uiText('报表订阅')} rows={pagedRows} rowKey={r => r.id} density="compact" footer={pagination.pages > 1 ? <Pagination page={pagination.page} pages={pagination.pages} onChange={pagination.setPage} /> : undefined} columns={[
       { key: 'kind', header: '报表', width: 'minmax(120px,1fr)', render: r => uiText(REPORT_SCHEDULE_KINDS[r.kind]) },
       { key: 'when', header: '频率', width: '110px', render: r => r.every === 'week' ? ui`每${uiText(WEEKDAY[r.day - 1])}` : ui`每月 ${r.day} 号` },
       { key: 'to', header: '收件人', width: 'minmax(160px,1.6fr)', render: r => <span className="mist-cell-sub">{r.to}</span> },

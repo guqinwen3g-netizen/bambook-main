@@ -1,0 +1,200 @@
+// @vitest-environment jsdom
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getAllByRole, getByRole } from '@testing-library/dom';
+import { MistRoot, ToastProvider } from '../../../../../components/mist';
+import { createMistState, type MistState } from '../../../../../server/src/shared/mistWorkspace';
+import { Nav } from '../../nav';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../../services/interfaceLanguage';
+import { ReportSchedules, reportSheet } from './ReportSchedules';
+
+const seam = vi.hoisted(() => ({
+  workspace: { id: 'ws-rs', revision: 1 } as { id: string; revision: number } | null,
+  userId: 'u-1',
+  saving: false,
+  pending: null as any,
+  pendingCreate: null as any,
+  run: vi.fn(async () => ({ result: { id: 'ok' } })),
+  uploadFile: vi.fn(async () => ({ id: 'f-1' })),
+  go: vi.fn(),
+  deny: new Set<string>(),
+}));
+
+vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => seam }));
+vi.mock('../../runtime/auth', () => ({
+  useMistSession: () => ({
+    user: { id: seam.userId, displayName: 'Tester' },
+    sessionKey: 'sess-rs',
+    hasPermission: (p: string) => !seam.deny.has(p),
+  }),
+}));
+
+let host: HTMLDivElement;
+let root: Root | undefined;
+
+beforeEach(() => {
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  seam.workspace = { id: 'ws-rs', revision: 1 };
+  seam.userId = 'u-1';
+  seam.saving = false;
+  seam.pending = null;
+  seam.pendingCreate = null;
+  seam.run.mockClear();
+  seam.uploadFile.mockClear();
+  seam.go.mockClear();
+  seam.deny.clear();
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+});
+
+afterEach(() => {
+  act(() => root?.unmount());
+  host?.remove();
+  act(() => setInterfaceLanguage('zh-CN'));
+  localStorage.removeItem('bambook.device.locale');
+});
+
+function buildFixture(): MistState {
+  const state = createMistState({ id: () => '', now: '2026-11-18T04:00:00Z', actorName: '财务' }, 'empty');
+  state.orders = [
+    { id: 'o-1', code: 'SO-RS-1', customerId: 'c-1', customer: 'Nordic', type: 'garment', qty: 10, amount: 1000, currency: 'USD', createdAt: '2026-11-10T04:00:00Z', due: '2026-11-10', progress: 60, state: '生产中', tone: 'neutral', governance: { status: 'approved' } },
+  ];
+  state.invoices = [
+    { id: 'i-1', code: 'INV-RS-1', orderId: 'o-1', customerId: 'c-1', customer: 'Nordic', currency: 'USD', amount: 1000, open: 400, due: '2026-11-01' },
+  ];
+  return state;
+}
+
+describe('W118 ReportSchedules', () => {
+  it('localizes reportSheet names, headers, and order status fields in en-US while keeping zh-CN unchanged', async () => {
+    const state = buildFixture();
+    setInterfaceLanguage('zh-CN');
+    expect(reportSheet(state, 'sales', '2026-11-18')).toMatchObject({
+      name: '客户销售额',
+      headers: ['客户', '币种', '订单数', '订单金额', '已开票', '已收', '未收'],
+    });
+    expect(reportSheet(state, 'aging', '2026-11-18')).toMatchObject({
+      name: '应收账龄',
+      headers: ['客户', '币种', '未到期', '逾期 1–30 天', '31–60 天', '61–90 天', '90 天以上', '待核对账期', '未收合计'],
+    });
+    const zhOrders = reportSheet(state, 'orders', '2026-11-18');
+    expect(zhOrders.name).toBe('订单进度');
+    expect(zhOrders.headers).toEqual(['订单', '客户', '交期', '进度%', '交期状态', '逾期天数', '当前环节']);
+    expect(zhOrders.rows[0][4]).toBe('已逾期');
+    expect(zhOrders.rows[0][6]).toBe('生产中');
+    expect(reportSheet(state, 'cash', '2026-11-18')).toMatchObject({
+      name: '资金月报',
+      headers: ['月份', '币种', '收款', '付款', '净流入', '退税到账', '汇兑损益', '费用'],
+    });
+    expect(reportSheet(state, 'margin', '2026-11-18')).toMatchObject({
+      name: '订单毛利',
+      headers: ['订单', '客户', '币种', '销售收入', '采购成本', '毛利', '毛利率%'],
+    });
+
+    await ensureEnglishCatalogue();
+    setInterfaceLanguage('en-US');
+    expect(reportSheet(state, 'sales', '2026-11-18')).toMatchObject({
+      name: 'Customer sales',
+      headers: ['Customer', 'Currency', 'Number of orders', 'Order Amount', 'Invoiced', 'Received', 'Not Received'],
+    });
+    const enAging = reportSheet(state, 'aging', '2026-11-18');
+    expect(enAging.name).toBe('Accounts Receivable Aging');
+    expect(enAging.headers[0]).toBe('Customer');
+    expect(enAging.headers).toContain('Terms to verify');
+    expect(enAging.headers).toContain('Total Uncollected');
+    const enOrders = reportSheet(state, 'orders', '2026-11-18');
+    expect(enOrders.name).toBe('Order Progress');
+    expect(enOrders.headers).toContain('Progress %');
+    expect(enOrders.headers).toContain('Days overdue');
+    expect(enOrders.rows[0][4]).toBe('Overdue');
+    expect(enOrders.rows[0][6]).not.toBe('生产中');
+    expect(reportSheet(state, 'cash', '2026-11-18')).toMatchObject({
+      name: 'Monthly cash report',
+      headers: ['Month', 'Currency', 'Receipts', 'Payments', 'Net cash flow', 'Tax refund received', 'Exchange Gain/Loss', 'Cost'],
+    });
+    expect(reportSheet(state, 'margin', '2026-11-18')).toMatchObject({
+      name: 'Order gross profit',
+      headers: ['Orders', 'Customer', 'Currency', 'Sales revenue', 'Purchase cost', 'Gross profit', 'Margin %'],
+    });
+  });
+
+  it('re-renders reactively on language switch via useInterfaceLanguage()', async () => {
+    const state = buildFixture();
+    (state as any).reportSchedules = [
+      { id: 'rs-live', ownerId: 'u-1', kind: 'sales', every: 'week', day: 1, to: 'live@example.com', note: '', active: true, createdAt: '2026-11-01T00:00:00Z' },
+    ];
+    setInterfaceLanguage('zh-CN');
+    await act(async () => {
+      root!.render(
+        <MistRoot>
+          <ToastProvider>
+            <Nav.Provider value={{ route: { view: 'reports' }, go: seam.go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+              <ReportSchedules state={state} canAdmin asOf="2026-11-18" />
+            </Nav.Provider>
+          </ToastProvider>
+        </MistRoot>,
+      );
+    });
+    expect(host.textContent).toContain('定时发送');
+    expect(host.textContent).toContain('客户销售额');
+
+    // Switch language without re-calling root.render
+    await act(async () => {
+      await ensureEnglishCatalogue();
+      setInterfaceLanguage('en-US');
+    });
+    expect(host.textContent).toContain('Scheduled send');
+    expect(host.textContent).toContain('Customer sales');
+    expect(host.textContent).not.toContain('定时发送');
+
+    await act(async () => {
+      setInterfaceLanguage('zh-CN');
+    });
+    expect(host.textContent).toContain('定时发送');
+    expect(host.textContent).toContain('客户销售额');
+  });
+
+  it('paginates active schedules at 20 rows per page', async () => {
+    const state = buildFixture();
+    (state as any).reportSchedules = Array.from({ length: 23 }, (_, i) => ({
+      id: `rs-${i + 1}`,
+      ownerId: 'u-1',
+      kind: 'sales',
+      every: 'week',
+      day: 1,
+      to: `r${String(i + 1).padStart(2, '0')}@example.com`,
+      note: '',
+      active: true,
+      createdAt: '2026-11-01T00:00:00Z',
+    }));
+    setInterfaceLanguage('zh-CN');
+    await act(async () => {
+      root!.render(
+        <MistRoot>
+          <ToastProvider>
+            <Nav.Provider value={{ route: { view: 'reports' }, go: seam.go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+              <ReportSchedules state={state} canAdmin asOf="2026-11-18" />
+            </Nav.Provider>
+          </ToastProvider>
+        </MistRoot>,
+      );
+    });
+    const table = getByRole(host, 'table', { name: '报表订阅', exact: true });
+    expect(getAllByRole(table, 'row').slice(1)).toHaveLength(20);
+    expect(table.textContent).toContain('1 / 2');
+    expect(table.textContent).toContain('r01@example.com');
+    expect(table.textContent).not.toContain('r23@example.com');
+
+    await act(async () => getByRole(table, 'button', { name: '下一页' }).click());
+    expect(getAllByRole(table, 'row').slice(1)).toHaveLength(3);
+    expect(table.textContent).toContain('2 / 2');
+    expect(table.textContent).toContain('r23@example.com');
+    expect(table.textContent).not.toContain('r01@example.com');
+
+    await act(async () => getByRole(table, 'button', { name: '上一页' }).click());
+    expect(getAllByRole(table, 'row').slice(1)).toHaveLength(20);
+    expect(table.textContent).toContain('1 / 2');
+  });
+});

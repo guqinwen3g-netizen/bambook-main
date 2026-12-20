@@ -376,3 +376,153 @@ it('W105: paginates PlatformReports tables at 20 rows, sorts full dataset before
   await act(async () => progHeader.click());
   expect(within(getAllByRole(progTable(), 'row')[1]).getByText('99%')).toBeTruthy();
 });
+
+it('W118: uses wide MistPage, keeps all 5 report tables <= 940px minWidth without dropping data, and compacts en-US headers with full title tooltips', async () => {
+  const parseMinTracks = (table: HTMLElement) => {
+    const colsVar = table.style.getPropertyValue('--mist-cols');
+    const tokens = colsVar.match(/minmax\([^)]+\)|[^\s]+/g) || [];
+    const mins = tokens.map(tok => {
+      const mm = tok.match(/^minmax\(\s*(\d+(?:\.\d+)?)px\s*,/);
+      if (mm) return Number(mm[1]);
+      const px = tok.match(/^(\d+(?:\.\d+)?)px$/);
+      if (px) return Number(px[1]);
+      return 96;
+    });
+    return { count: mins.length, sum: mins.reduce((a, b) => a + b, 0) + Math.max(0, mins.length - 1) * 14 + 36 };
+  };
+  const checkFits940 = (tableName: string) => {
+    const table = getByRole(host, 'table', { name: tableName, exact: true });
+    const scrollWrap = table.closest('.mist-table-scroll') as HTMLElement | null;
+    expect(scrollWrap).toBeTruthy();
+    const minWidth = Number.parseFloat(scrollWrap!.style.getPropertyValue('--mist-table-min'));
+    expect(minWidth).toBeGreaterThan(0);
+    expect(minWidth).toBeLessThanOrEqual(940);
+    const { sum } = parseMinTracks(table);
+    expect(sum).toBeLessThanOrEqual(minWidth);
+    return table;
+  };
+
+  seam.error = '';
+  const base = createMistState({ id: () => '', now: '2026-11-18T04:00:00Z', actorName: '财务' }, 'empty');
+  seam.state = {
+    ...base,
+    customers: [{ id: 'c-w118', name: 'Nordic Co' }],
+    orders: [
+      { id: 'o-w118', code: 'SO-W118-01', customerId: 'c-w118', customer: 'Nordic Co', type: 'garment', qty: 10, amount: 12000, currency: 'USD', createdAt: '2026-11-10T04:00:00Z', due: '2026-12-20', progress: 40, state: '生产中', tone: 'neutral', governance: { status: 'approved' } },
+      { id: 'o-w118-norate', code: 'SO-W118-EUR', customerId: 'c-w118', customer: 'Nordic Co', type: 'garment', qty: 5, amount: 5000, currency: 'EUR', createdAt: '2026-11-10T04:00:00Z', due: '2026-12-20', progress: 40, state: '生产中', tone: 'neutral', governance: { status: 'approved' } },
+    ],
+    invoices: [
+      { id: 'inv-w118', code: 'INV-W118', orderId: 'o-w118', customerId: 'c-w118', customer: 'Nordic Co', currency: 'USD', amount: 12000, open: 2000, due: '2026-12-01' },
+      { id: 'inv-w118-d30', code: 'INV-W118-D30', orderId: 'o-w118', customerId: 'c-w118', customer: 'Nordic Co', currency: 'USD', amount: 1000, open: 1000, due: '2026-11-01' },
+      { id: 'inv-w118-unk', code: 'INV-W118-UNK', orderId: 'o-w118', customerId: 'c-w118', customer: 'Nordic Co', currency: 'USD', amount: 500, open: 500, due: '' },
+    ],
+    allocations: [{ id: 'al-1', receiptId: 'r-1', invoiceId: 'inv-w118', amount: 9000, currency: 'USD' }],
+    fulfillment: {
+      ...base.fulfillment,
+      purchases: [{ id: 'po-w118', code: 'PO-W118', orderId: 'o-w118', state: 'approved', quantity: 10, price: 800, currency: 'USD' }],
+    },
+    payables: {
+      ...base.payables,
+      bills: [{ id: 'ap-w118', code: 'AP-W118', supplierId: 's-1', supplier: 'Mill', currency: 'USD', state: 'open', amount: 3000, lines: [{ purchaseId: 'po-w118', amount: 3000 }], terms: [], fileIds: [] }],
+    },
+    fxPeriodRates: [{ id: 'fx-usd-11', currency: 'USD', month: '2026-11', rate: '7.20' }],
+    receipts: [{ id: 'r-cash-1', code: 'BR-1', date: '2026-11-05', payer: 'Nordic Co', amount: 9000, remaining: 0, currency: 'USD', ref: 'TT', state: 'matched' }],
+    payments: [{ id: 'p-cash-1', code: 'BP-1', date: '2026-11-06', payee: 'Mill', amount: 3000, currency: 'USD', category: 'purchase' }],
+    fxRecords: [{ id: 'fxr-1', kind: 'settlement', date: '2026-11-07', currency: 'USD', amount: 2000, localCurrency: 'CNY', localAmount: 14400, rate: 7.2, reversed: false }],
+  } as any;
+
+  try {
+    setInterfaceLanguage('zh-CN');
+    render('sales');
+    expect(host.querySelector('.mist-page')?.getAttribute('data-width')).toBe('wide');
+
+    // 1. Customer sales
+    const salesTable = checkFits940('客户销售额');
+    expect(salesTable.textContent).toContain('Nordic Co');
+    expect(salesTable.textContent).toContain('USD');
+    expect(salesTable.textContent).toContain('12,000.00');
+    expect(salesTable.textContent).toContain('9,000.00');
+    expect(salesTable.textContent).toContain('1,000.00'); // non-cash adjustment
+    expect(salesTable.textContent).toContain('2,000.00');
+
+    // 2. Order margin (CNY) - includes fx label & missing rate row
+    render('margin');
+    const cnyTable = checkFits940('订单毛利（人民币）');
+    expect(cnyTable.textContent).toContain('SO-W118-01');
+    expect(cnyTable.textContent).toContain('Nordic Co');
+    expect(cnyTable.textContent).toContain('86,400.00');
+    expect(cnyTable.textContent).toContain('USD 12,000.00');
+    expect(cnyTable.textContent).toContain('@7.20');
+    expect(cnyTable.textContent).toContain('缺 EUR 汇率');
+    expect(cnyTable.textContent).toContain('57,600.00');
+    expect(cnyTable.textContent).toContain('28,800.00');
+    expect(cnyTable.textContent).toContain('33.3%');
+
+    // 3. Order margin (original currency)
+    const fxBasis = getByRole(host, 'combobox', { name: '折算口径' }) as HTMLSelectElement;
+    await act(async () => {
+      fxBasis.value = 'none';
+      fxBasis.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const origTable = checkFits940('订单毛利');
+    expect(origTable.textContent).toContain('SO-W118-01');
+    expect(origTable.textContent).toContain('Nordic Co');
+    expect(origTable.textContent).toContain('USD');
+    expect(origTable.textContent).toContain('12,000.00');
+    expect(origTable.textContent).toContain('8,000.00');
+    expect(origTable.textContent).toContain('4,000.00');
+    expect(origTable.textContent).toContain('33.3%');
+    expect(origTable.textContent).toContain('3,000.00');
+
+    // 4. Monthly cash report
+    render('cash');
+    const cashTable = checkFits940('资金月报');
+    expect(cashTable.textContent).toContain('2026-11');
+    expect(cashTable.textContent).toContain('USD');
+    expect(cashTable.textContent).toContain('9,000.00');
+    expect(cashTable.textContent).toContain('3,000.00');
+    expect(cashTable.textContent).toContain('6,000.00');
+    expect(cashTable.textContent).toContain('结汇转入/出');
+    expect(cashTable.querySelector('[title="结汇转入"]')?.textContent).toContain('14,400.00');
+    expect(cashTable.querySelector('[title="结汇转出"]')?.textContent).toContain('2,000.00');
+
+    // 5. Receivable aging
+    render('aging');
+    const agingTable = checkFits940('应收账龄');
+    expect(agingTable.textContent).toContain('Nordic Co');
+    expect(agingTable.textContent).toContain('USD');
+    expect(agingTable.textContent).toContain('2,000.00');
+    expect(agingTable.textContent).toContain('1,000.00');
+    expect(agingTable.textContent).toContain('500.00');
+    expect(agingTable.textContent).toContain('3,500.00');
+
+    // Verify en-US compact headers preserve full reviewed translations in title tooltips
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    const agingTableEn = getByRole(host, 'table', { name: 'Accounts Receivable Aging', exact: true });
+    expect(agingTableEn.querySelector('[title="Overdue 1–30 days"]')?.textContent).toBe('1–30d');
+    expect(agingTableEn.querySelector('[title="Terms to verify"]')?.textContent).toBe('No terms');
+    expect(agingTableEn.querySelector('[title="Total Uncollected"]')?.textContent).toBe('Total');
+
+    render('cash');
+    const cashTableEn = getByRole(host, 'table', { name: 'Monthly cash report', exact: true });
+    expect(cashTableEn.querySelector('[title="FX settlement in / FX settlement out"]')?.textContent).toBe('FX in / out');
+    expect(cashTableEn.querySelector('[title="FX settlement in"]')?.textContent).toBe('In 14,400.00');
+    expect(cashTableEn.querySelector('[title="FX settlement out"]')?.textContent).toBe('Out 2,000.00');
+
+    render('sales');
+    const salesTableEn = getByRole(host, 'table', { name: 'Customer sales', exact: true });
+    expect(salesTableEn.querySelector('[title="Number of orders"]')?.textContent).toBe('Orders');
+    expect(salesTableEn.querySelector('[title="Non-cash adjustments"]')?.textContent).toBe('Non-cash adj.');
+
+    render('margin');
+    const origTableEn = getByRole(host, 'table', { name: 'Order gross profit', exact: true });
+    expect(origTableEn.querySelector('[title="Gross Profit Margin"]')?.textContent).toBe('Margin %');
+    expect(origTableEn.querySelector('[title="Invoice received"]')?.textContent).toBe('Billed');
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
+});
