@@ -429,9 +429,52 @@ export function purchasePrepaymentAvailableMinor(root: Root, purchaseId: string)
 export function settlementInvoicedMinor(root: Root, settlementId: string, exceptBillId = '') {
   return safeSumMinor(read(root).bills.filter(b => b.state === 'open' && b.id !== exceptBillId).flatMap(b => b.lines).filter(l => l.settlementId === settlementId).map(l => mistMoneyMinor(l.amount)), '结算累计开票金额');
 }
+const lineOrderAt = (bill: Pick<SupplierBill, 'registeredAt'>, line: Pick<SupplierBillLine, 'linkedAt'>) =>
+  line.linkedAt || bill.registeredAt || '';
+const billSettlementOrderAt = (bill: Pick<SupplierBill, 'registeredAt' | 'lines'>, settlementId: string) => {
+  const orderTimes = bill.lines.filter(l => l.settlementId === settlementId).map(l => lineOrderAt(bill, l)).sort();
+  return orderTimes[orderTimes.length - 1] || bill.registeredAt || '';
+};
+function closedBillMonth(root: Root, bill: SupplierBill): string {
+  const closes = (root as Root & { periodCloses?: Array<{ month: string; reopened?: unknown }> }).periodCloses || [];
+  const latest = closes.filter(x => !x.reopened).map(x => x.month).sort().at(-1) || '';
+  if (!latest) return '';
+  const recognized = billRecognizedDate(bill);
+  return recognized && recognized.slice(0, 7) <= latest ? recognized.slice(0, 7) : '';
+}
+type ClosedBillSnapshot = { bill: SupplierBill; month: string; prepay: number; advance: number; open: number };
+function snapshotClosedSiblings(root: Root, excludeId: string, settlementIds: Set<string>): ClosedBillSnapshot[] {
+  if (!settlementIds.size) return [];
+  const out: ClosedBillSnapshot[] = [];
+  for (const other of read(root).bills) {
+    if (other.id === excludeId || other.state !== 'open') continue;
+    if (!other.lines.some(l => l.settlementId && settlementIds.has(l.settlementId))) continue;
+    const m = closedBillMonth(root, other);
+    if (!m) continue;
+    out.push({
+      bill: other,
+      month: m,
+      prepay: billPrepaymentCreditMinor(root, other),
+      advance: billAdvanceCreditMinor(root, other),
+      open: billOpenMinor(root, other),
+    });
+  }
+  return out;
+}
+function assertClosedSiblingsUnchanged(root: Root, snapshots: ClosedBillSnapshot[], action: string) {
+  for (const snap of snapshots) {
+    if (
+      billPrepaymentCreditMinor(root, snap.bill) !== snap.prepay
+      || billAdvanceCreditMinor(root, snap.bill) !== snap.advance
+      || billOpenMinor(root, snap.bill) !== snap.open
+    ) {
+      fail(`${action}会改变已结账月份 ${snap.month} 票据 ${snap.bill.code} 的抵扣或未付余额，请先反结账`, 'PRECONDITION');
+    }
+  }
+}
 /**
  * 结算中的预付抵扣按票额比例计入关联票据：每张票 = 抵扣额 × 本票对应额 ÷ 结算金额（四舍五入到分），
- * 关联票据合计达到结算金额时最后一张承担尾差。作废票据不计。
+ * 并以剩余未分摊抵扣额封顶，避免多重半入导致末行负尾差；关联票据合计达到结算金额时最后一张承担尾差。作废票据不计。
  */
 export function settlementCreditsMinor(root: Root, settlementId: string, asOf = '') {
   const s = read(root), st = s.settlements.find(x => x.id === settlementId), out = new Map<string, number>();
@@ -439,7 +482,12 @@ export function settlementCreditsMinor(root: Root, settlementId: string, asOf = 
   if (asOf && platformBusinessDate(st.confirmation?.at || st.submittedAt) > asOf) return out;
   const applied = confirmedPrepaymentAppliedMinor(st), total = settlementNetMinor(st);
   if (!applied || !total) return out;
-  const lines = s.bills.filter(b => b.state === 'open' && (!asOf || (!!billRecognizedDate(b) && billRecognizedDate(b) <= asOf))).sort((a, b) => (a.registeredAt ?? '').localeCompare(b.registeredAt ?? '') || (a.code ?? '').localeCompare(b.code ?? '')).flatMap(b => b.lines.filter(l => l.settlementId === settlementId).map(l => ({ billId: b.id, amount: mistMoneyMinor(l.amount) })));
+  const lines = s.bills
+    .filter(b => b.state === 'open' && (!asOf || (!!billRecognizedDate(b) && billRecognizedDate(b) <= asOf)))
+    .flatMap(b => b.lines
+      .filter(l => l.settlementId === settlementId)
+      .map(l => ({ billId: b.id, code: b.code ?? '', orderAt: lineOrderAt(b, l), amount: mistMoneyMinor(l.amount) })))
+    .sort((a, b) => a.orderAt.localeCompare(b.orderAt) || a.code.localeCompare(b.code) || a.billId.localeCompare(b.billId));
   const appliedBig = BigInt(applied), totalBig = BigInt(total);
   if (appliedBig < BigInt(0) || totalBig <= BigInt(0)) fail('预付抵扣或结算金额无效', 'DATA_INVALID');
   let cumulative = BigInt(0), credited = BigInt(0);
@@ -447,7 +495,9 @@ export function settlementCreditsMinor(root: Root, settlementId: string, asOf = 
     const amountBig = BigInt(l.amount);
     if (amountBig < BigInt(0)) fail('关联票据金额不能为负数', 'DATA_INVALID');
     cumulative += amountBig;
-    const creditBig = cumulative >= totalBig ? appliedBig - credited : roundHalfUpDivBig(appliedBig * amountBig, totalBig);
+    const remaining = appliedBig - credited;
+    const rawCreditBig = cumulative >= totalBig ? remaining : roundHalfUpDivBig(appliedBig * amountBig, totalBig);
+    const creditBig = rawCreditBig > remaining ? remaining : rawCreditBig;
     if (creditBig < BigInt(0) || creditBig > MAX_SAFE_BIG) fail('预付抵扣分摊计算超出有效范围', 'DATA_INVALID');
     credited += creditBig;
     addToMap(out, l.billId, Number(creditBig));
@@ -468,7 +518,9 @@ export function settlementAdvanceCreditsMinor(root: Root, settlementId: string, 
   const s = read(root), out = new Map<string, number>(); let pool = settlementAdvancePaidMinor(root, settlementId, asOf);
   if (!pool) return out;
   const prepay = settlementCreditsMinor(root, settlementId, asOf);
-  for (const b of s.bills.filter(b => b.state === 'open' && (!asOf || (!!billRecognizedDate(b) && billRecognizedDate(b) <= asOf))).sort((a, b) => (a.registeredAt ?? '').localeCompare(b.registeredAt ?? '') || (a.code ?? '').localeCompare(b.code ?? ''))) {
+  for (const b of s.bills
+    .filter(b => b.state === 'open' && (!asOf || (!!billRecognizedDate(b) && billRecognizedDate(b) <= asOf)) && b.lines.some(l => l.settlementId === settlementId))
+    .sort((a, b) => billSettlementOrderAt(a, settlementId).localeCompare(billSettlementOrderAt(b, settlementId)) || (a.code ?? '').localeCompare(b.code ?? '') || a.id.localeCompare(b.id))) {
     if (!pool) break;
     const lines = b.lines.filter(l => l.settlementId === settlementId);
     if (!lines.length) continue;
@@ -894,6 +946,7 @@ const previousMonth = (month: string) => { const [y, m] = month.split('-').map(N
 /** 申请日的记账汇率：上月末登记的有效月末汇率；没有就拒绝，不改用更早或其他口径的汇率。 */
 export function paymentRequestRate(root: Root, currency: string, date: string): { rate: string; source: string } {
   if (currency === 'CNY') return { rate: '1', source: '人民币' };
+  if (typeof date !== 'string' || !isCalendarDay(date)) fail('申请日期格式无效');
   const month = previousMonth(date.slice(0, 7));
   const row = (root.fxPeriodRates || []).find(r => !r.voided && r.currency === currency && r.month === month);
   if (!row || !/^\d+(\.\d{1,6})?$/.test(row.rate) || !(Number(row.rate) > 0)) fail(`缺少 ${month} 的 ${currency} 月末汇率（申请日 ${date} 的记账汇率），无法判定付款审批档位；请财务先登记月末汇率`, 'PRECONDITION');
@@ -984,7 +1037,7 @@ function assertBillAllocatable(bill: SupplierBill, supplierId: string, currency:
   if (bill.supplierId !== supplierId) fail(`${bill.code} 不是该供应商的票据，不能分配`);
   if (bill.currency !== currency) fail(`${bill.code} 币种为 ${bill.currency}，与付款币种 ${currency} 不同；当前不做汇率换算`);
 }
-function allocate(root: Root, c: MistContext, payment: SupplierPayment, input: unknown) {
+function allocate(root: Root, c: MistContext, payment: SupplierPayment, input: unknown, reserveUnpaidRequests = false) {
   if (input === undefined) return 0;
   if (!Array.isArray(input) || input.length > 100) fail('分配明细格式无效');
   const s = ledger(root); let left = supplierPaymentUnallocatedMinor(root, payment), applied = 0; const seen = new Set<string>();
@@ -994,6 +1047,10 @@ function allocate(root: Root, c: MistContext, payment: SupplierPayment, input: u
     assertBillAllocatable(bill, payment.supplierId, payment.currency);
     const amount = minor(row.amount, '分配金额');
     if (amount > billOpenMinor(root, bill)) fail(`${bill.code} 分配金额超过未付余额`);
+    if (reserveUnpaidRequests) {
+      const room = billOpenMinor(root, bill) - billRequestedUnpaidMinor(root, bill.id);
+      if (amount > room) fail(`${bill.code} 可分配金额 ${fx(major(Math.max(0, room)))} ${bill.currency}（未付余额扣除待付申请），本次分配超出`);
+    }
     if (amount > left) fail('分配合计超过这笔付款的未分配金额');
     s.allocations.push({ id: c.id(), supplierPaymentId: payment.id, billId: bill.id, amount: major(amount), currency: payment.currency, at: c.now, actor: c.actorName });
     left -= amount; applied++;
@@ -1099,6 +1156,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       if(bill.state==='void')fail('已作废票据不能核对票种','PRECONDITION');
       const lock=billRebateLock(root,bill.id);if(lock)fail(lock,'PRECONDITION');
       const invoiceType=supplierInvoiceType(p.invoiceType)||fail('请选择发票类型'),reason=text(p.reason,'核对依据',true,1000),fileIds=files(root,p.fileIds);
+      if (invoiceType === 'vat-special' && (typeof bill.taxAmount !== 'number' || !Number.isFinite(bill.taxAmount))) fail('增值税专票须明确填写税额');
       invoiceOriginals(invoiceType,bill.currency,fileIds);
       bill.invoiceTypeHistory||=[];bill.invoiceTypeHistory.push({previousType:bill.invoiceType,invoiceType,fileIds,reason,at:c.now,actor:c.actorName,actorId:c.actorId});
       bill.invoiceType=invoiceType;bill.fileIds=[...new Set([...bill.fileIds,...fileIds])];
@@ -1114,9 +1172,11 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       const reason = text(p.reason, '作废原因', true, 500);
       const affectedSettlementIds = new Set(bill.lines.map(l => l.settlementId).filter(Boolean) as string[]);
       if (affectedSettlementIds.size > 0) {
+        const closedSnapshots = snapshotClosedSiblings(root, bill.id, affectedSettlementIds);
         const prevState = bill.state;
         try {
           bill.state = 'void';
+          assertClosedSiblingsUnchanged(root, closedSnapshots, '作废票据');
           for (const other of s.bills) {
             if (other.id === bill.id || other.state !== 'open') continue;
             if (!other.lines.some(l => l.settlementId && affectedSettlementIds.has(l.settlementId))) continue;
@@ -1347,6 +1407,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       return { id: request.id };
     }
     case 'payable.payment.reverse': {
+      if (!c.actorId) fail('需要真实账号', 'FORBIDDEN');
       const payment = s.payments.find(x => x.id === text(p.supplierPaymentId, '供应商付款')) || fail('供应商付款不存在', 'NOT_FOUND');
       if (paymentReversed(root, payment.id)) fail(`${payment.code} 已冲回`, 'PRECONDITION');
       if (payment.purpose === 'prepayment' && payment.purchaseId && purchasePrepaidMinor(root, payment.purchaseId) - mistMoneyMinor(payment.amount) < purchasePrepaymentAppliedMinor(root, payment.purchaseId) + purchasePrepaymentMovedOutMinor(root, payment.purchaseId)) fail(`${payment.code} 的预付款已被结算抵扣、退款或转抵，请先冲回相关记录再冲回付款`, 'PRECONDITION');
@@ -1358,26 +1419,53 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       root.payments.push({ id: c.id(), code: nextCode('PAY', root.payments, c.now), date: today, payee: payment.supplier, amount: -payment.amount, currency: payment.currency, ref: `冲回 ${payment.code} · ${reason}`, ...(voucherAccount ? { accountId: voucherAccount } : {}), ...(payment.paymentId ? { reversalOf: payment.paymentId } : {}) } as MistPayment);
       const request = s.requests.find(r => r.id === payment.requestId && r.supplierPaymentId === payment.id);
       let requestCancelled = false;
+      let cancelReason = '';
       if (request) {
         delete request.supplierPaymentId;
         const po = request.purchaseId ? (root.fulfillment?.purchases || []).find(x => x.id === request.purchaseId) : undefined;
         const plan = request.planId ? s.plans.find(x => x.id === request.planId) : undefined;
         if (request.purpose === 'prepayment' && (po?.state === 'cancelled' || plan?.state === 'cancelled')) {
-          const cancelReason = po?.state === 'cancelled'
+          cancelReason = po?.state === 'cancelled'
             ? `付款冲回且关联采购合同 ${po.code} 已取消`
             : `付款冲回且关联付款计划 ${plan?.code || ''} 已取消`;
           request.state = 'cancelled';
           request.cancelled = { at: c.now, actor: c.actorName, reason: cancelReason };
           requestCancelled = true;
+        } else if (request.purpose === 'bill') {
+          for (const line of request.lines) {
+            const bill = s.bills.find(b => b.id === line.billId);
+            if (!bill || bill.state === 'void') {
+              cancelReason = `付款冲回且关联票据 ${line.billCode || line.billId} 已作废或不存在`;
+              break;
+            }
+            if (billHeld(bill)) {
+              cancelReason = `付款冲回且关联票据 ${bill.code} 仍在等待关联结算`;
+              break;
+            }
+            const room = billOpenMinor(root, bill) - billRequestedUnpaidMinor(root, bill.id, request.id);
+            if (mistMoneyMinor(line.amount) > room) {
+              cancelReason = `付款冲回且关联票据 ${bill.code} 剩余可申请余额不足`;
+              break;
+            }
+          }
+          if (cancelReason) {
+            request.state = 'cancelled';
+            request.cancelled = { at: c.now, actor: c.actorName, reason: cancelReason };
+            requestCancelled = true;
+          } else {
+            request.state = 'approved';
+          }
         } else {
           request.state = 'approved';
         }
       }
-      event(root, c, payment.id, `冲回付款 ${payment.code}：${reason}${request ? (requestCancelled ? `；申请 ${request.code} 已随取消合同/计划终止` : `；申请 ${request.code} 回到已批准待付`) : ''}`);
+      event(root, c, payment.id, `冲回付款 ${payment.code}：${reason}${request ? (requestCancelled ? `；申请 ${request.code} 已终止（${cancelReason}）` : `；申请 ${request.code} 回到已批准待付`) : ''}`);
       return { id: rid };
     }
     case 'payable.allocation.reverse': {
+      if (!c.actorId) fail('需要真实账号', 'FORBIDDEN');
       const a = s.allocations.find(x => x.id === text(p.allocationId, '付款分配')) || fail('付款分配不存在', 'NOT_FOUND');
+      if (paymentReversed(root, a.supplierPaymentId)) fail('所属付款已冲回，不能单独冲回该分配', 'PRECONDITION');
       if (allocationReversed(root, a.id)) fail('该分配已冲回', 'PRECONDITION');
       const reason = text(p.reason, '冲回原因', true, 500), rid = c.id();
       s.reversals.push({ id: rid, kind: 'allocation', targetId: a.id, amount: a.amount, currency: a.currency, reason, at: c.now, actor: c.actorName });
@@ -1541,9 +1629,45 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
         if (mistMoneyMinor(line.amount) > left) fail(`${st.code} 未开票金额 ${fx(major(Math.max(0, left)))} ${st.currency}，不足以关联 ${line.purchaseCode} 的 ${fx(line.amount)}；如票额跨多笔结算，请取消登记后按结算分行重新登记`);
         pending.push({ line, st });
       }
+      const affectedSettlementIds = new Set(pending.map(x => x.st.id));
+      const closedSnapshots = snapshotClosedSiblings(root, bill.id, affectedSettlementIds);
+      const lineSnapshots = pending.map(({ line }) => ({
+        line,
+        hasSettlementId: Object.prototype.hasOwnProperty.call(line, 'settlementId'),
+        settlementId: line.settlementId,
+        hasSettlementCode: Object.prototype.hasOwnProperty.call(line, 'settlementCode'),
+        settlementCode: line.settlementCode,
+        hasLinkedAt: Object.prototype.hasOwnProperty.call(line, 'linkedAt'),
+        linkedAt: line.linkedAt,
+        hasLinkedBy: Object.prototype.hasOwnProperty.call(line, 'linkedBy'),
+        linkedBy: line.linkedBy,
+      }));
       const linked: string[] = [];
-      for (const { line, st } of pending) {
-        line.settlementId = st.id; line.settlementCode = st.code; line.linkedAt = c.now; line.linkedBy = c.actorName; linked.push(st.code);
+      try {
+        for (const { line, st } of pending) {
+          line.settlementId = st.id; line.settlementCode = st.code; line.linkedAt = c.now; line.linkedBy = c.actorName; linked.push(st.code);
+        }
+        assertClosedSiblingsUnchanged(root, closedSnapshots, '关联结算');
+        for (const other of s.bills) {
+          if (other.state !== 'open') continue;
+          if (!other.lines.some(l => l.settlementId && affectedSettlementIds.has(l.settlementId))) continue;
+          const committed = billPaidMinor(root, other.id)
+            + billPrepaymentCreditMinor(root, other)
+            + billAdvanceCreditMinor(root, other)
+            + billDeductedMinor(root, other.id)
+            + billRequestedUnpaidMinor(root, other.id);
+          if (committed > mistMoneyMinor(other.amount)) {
+            fail(`关联后结算预付或先付抵扣将导致 ${other.code} 超付，请先冲回相关付款、扣款或撤回付款申请再关联`, 'PRECONDITION');
+          }
+        }
+      } catch (err) {
+        for (const snap of lineSnapshots) {
+          if (snap.hasSettlementId) snap.line.settlementId = snap.settlementId; else delete snap.line.settlementId;
+          if (snap.hasSettlementCode) snap.line.settlementCode = snap.settlementCode; else delete snap.line.settlementCode;
+          if (snap.hasLinkedAt) snap.line.linkedAt = snap.linkedAt; else delete snap.line.linkedAt;
+          if (snap.hasLinkedBy) snap.line.linkedBy = snap.linkedBy; else delete snap.line.linkedBy;
+        }
+        throw err;
       }
       event(root, c, bill.id, `票据 ${bill.code} 关联结算 ${linked.join('、')}${billHeld(bill) ? '（仍有合同行待关联）' : '，已形成可付应付'}`);
       return { id: bill.id };
@@ -1559,7 +1683,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       if (recovery.method !== 'deduction' && recovery.method !== 'mixed') fail('工厂同意的补偿方式不是从货款中扣', 'PRECONDITION');
       if (bill.state === 'void') fail(`${bill.code} 已作废`, 'PRECONDITION');
       if (billHeld(bill)) fail(`${bill.code} 还在等待关联已确认结算，暂不能扣款`, 'PRECONDITION');
-      if (bill.supplierId !== recovery.supplierId) fail(`${bill.code} 不是追偿工厂 ${recovery.supplierName} 的票据`);
+      if (bill.supplierId !== recovery.supplierId) fail(`${bill.code} 不是追偿工厂的票据`);
       if (bill.currency !== recovery.currency) fail(`${bill.code} 币种为 ${bill.currency}，与追偿币种 ${recovery.currency} 不同；当前不做汇率换算`);
       if (typeof recovery.agreed !== 'number' || !Number.isFinite(recovery.agreed) || recovery.agreed <= 0) fail('工厂已同意的追偿金额缺失或无效，请核对追偿记录', 'DATA_INVALID');
       const agreedMinor = mistMoneyMinor(recovery.agreed);
@@ -1657,11 +1781,22 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       const base = { id, code, purchaseId: po.id, purchaseCode: po.code, supplierId: po.supplierId, supplier: po.supplier, currency: po.currency, amount: major(amount), reason, at: c.now, actor: c.actorName, actorId: c.actorId };
       if (command.type === 'payable.prepayment.refund') {
         const date = day(p.date, '到账日期'); if (date > today) fail('到账日期不能在未来');
-        const sourceDates = [
-          ...s.payments.filter(x => x.purpose === 'prepayment' && x.purchaseId === po.id && !paymentReversed(root, x.id)).map(x => x.date),
-          ...s.prepaymentMoves.filter(m => m.kind === 'transfer' && !m.reversed && m.targetPurchaseId === po.id).map(m => m.date),
-        ].filter(Boolean).sort();
-        const minDate = sourceDates[0] || (po.decision?.at && Number.isFinite(Date.parse(po.decision.at)) ? platformBusinessDate(po.decision.at) : '');
+        const sources = [
+          ...s.payments.filter(x => x.purpose === 'prepayment' && x.purchaseId === po.id && !paymentReversed(root, x.id)).map(x => ({ date: x.date, amount: mistMoneyMinor(x.amount) })),
+          ...s.prepaymentMoves.filter(m => m.kind === 'transfer' && !m.reversed && m.targetPurchaseId === po.id).map(m => ({ date: m.date, amount: mistMoneyMinor(m.amount) })),
+        ].filter(x => !!x.date).sort((a, b) => a.date.localeCompare(b.date));
+        const needed = BigInt(purchasePrepaymentAppliedMinor(root, po.id)) + BigInt(purchasePrepaymentMovedOutMinor(root, po.id)) + BigInt(amount);
+        let minDate = '';
+        if (sources.length) {
+          let running = BigInt(0);
+          for (const src of sources) {
+            running += BigInt(src.amount);
+            if (running >= needed) { minDate = src.date; break; }
+          }
+          if (!minDate) minDate = sources[sources.length - 1].date;
+        } else if (po.decision?.at && Number.isFinite(Date.parse(po.decision.at))) {
+          minDate = platformBusinessDate(po.decision.at);
+        }
         if (minDate && date < minDate) fail(`到账日期不能早于预付或合同批准日期（${minDate}）`);
         const reference = text(p.reference, '银行流水号 / 参考号', true, 120);
         if (s.prepaymentMoves.some(m => m.kind === 'refund' && !m.reversed && m.supplierId === po.supplierId && key(m.reference) === key(reference))) fail(`流水号 ${reference} 已登记过这家供应商的退款`, 'CONFLICT');
@@ -1769,6 +1904,14 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       if (s.bills.some(b => b.state === 'open' && b.lines.some(l => l.purchaseId === po.id))) fail(`${po.code} 已登记供应商票据，请先由财务作废票据`, 'PRECONDITION');
       const planIds = new Set(s.plans.filter(x => x.purchaseId === po.id).map(x => x.id));
       if (s.requests.some(r => (r.state === 'pending' || r.state === 'approved') && (r.purchaseId === po.id || (r.planId && planIds.has(r.planId))))) fail(`${po.code} 有待审批或已批准未付的付款申请，请先撤回`, 'PRECONDITION');
+      const pendingInbound = (root.fulfillment?.purchases || []).find(x =>
+        x.id !== po.id
+        && x.state === 'cancelled'
+        && x.cancellation?.prepayment === 'transfer'
+        && x.cancellation.targetPurchaseId === po.id
+        && purchasePrepaymentAvailableMinor(root, x.id) > 0,
+      );
+      if (pendingInbound) fail(`${po.code} 仍被已取消合同 ${pendingInbound.code} 指定为待转抵目标，请先完成或处理该笔预付转抵后再取消`, 'PRECONDITION');
       const reason = text(p.reason, '取消原因', true, 1000), prepaid = purchasePrepaymentAvailableMinor(root, po.id);
       let disposition: Pick<NonNullable<typeof po.cancellation>, 'prepayment' | 'targetPurchaseId' | 'targetPurchaseCode'> = {};
       if (prepaid > 0) {
@@ -1791,7 +1934,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       if (payment.purpose === 'prepayment') fail('预付款等结算确认后抵扣，不能直接分配到票据', 'PRECONDITION');
       if (payment.purpose === 'settlement') fail('按结算先付的款等票据关联结算后自动抵扣，不能直接分配', 'PRECONDITION');
       if (!Array.isArray(p.allocations) || !p.allocations.length) fail('请选择要分配的票据');
-      const applied = allocate(root, c, payment, p.allocations);
+      const applied = allocate(root, c, payment, p.allocations, true);
       event(root, c, payment.id, `分配付款 ${payment.code} 到 ${applied} 张票据`);
       return { id: payment.id, applied };
     }
