@@ -61,6 +61,7 @@ afterEach(() => {
   vi.useRealTimers();
   cleanups.splice(0).reverse().forEach(fn => fn());
   document.body.replaceChildren();
+  window.history.replaceState(null, '', '/');
 });
 
 describe('scanVisibleGuideTargets', () => {
@@ -1249,7 +1250,10 @@ describe('W50 cross-page & modal auto-continuation protocol', () => {
             scopeKey: 'ws-w50:u-1',
             currentView: view,
             agentStepDelayMs: 0,
-            onNavigate: nextView => setView(nextView),
+            onNavigate: nextView => {
+              window.history.replaceState(null, '', `/?view=${encodeURIComponent(nextView)}`);
+              setView(nextView);
+            },
             onRequestContinuation,
           },
           React.createElement(MultiPageBody, {
@@ -1328,7 +1332,9 @@ describe('W50 cross-page & modal auto-continuation protocol', () => {
           {
             scopeKey: 'ws-w50:cap',
             agentStepDelayMs: 0,
-            onNavigate: () => {},
+            onNavigate: nextView => {
+              window.history.replaceState(null, '', `/?view=${encodeURIComponent(nextView)}`);
+            },
             onRequestContinuation,
           },
           React.createElement(Harness),
@@ -1437,7 +1443,9 @@ describe('W50 cross-page & modal auto-continuation protocol', () => {
           {
             scopeKey: 'ws-w50:takeover',
             agentStepDelayMs: 0,
-            onNavigate: () => {},
+            onNavigate: nextView => {
+              window.history.replaceState(null, '', `/?view=${encodeURIComponent(nextView)}`);
+            },
             onRequestContinuation: onContinue,
           },
           React.createElement(TakeoverBody, { note, onNoteChange: setNote }),
@@ -1478,6 +1486,7 @@ describe('W50 cross-page & modal auto-continuation protocol', () => {
       }),
     );
 
+    window.history.replaceState(null, '', '/');
     const containerB = render(React.createElement(TakeoverHarness, { onContinue: inFlightContinuation }));
     act(() => {
       api!.startGuide(
