@@ -262,6 +262,30 @@ describe('admin user status management', () => {
       take: 21,
       skip: 0,
     }));
+
+    // W159: 非字符串 status 查询参数（如 ?status[]=active 或重复参数）不得传入 Prisma where 触发 500
+    prisma.userAccount.findMany.mockResolvedValueOnce([mkUser('u1', 'active')]);
+    const arrayStatusRes = await request(app).get('/admin/users?status[]=active&take=20&skip=0').set('Authorization', auth);
+    expect(arrayStatusRes.status).toBe(200);
+    expect(prisma.userAccount.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: { AND: [{ OR: [{ deletedAt: null }, { status: 'disabled' }] }, { id: { not: 'system' } }] },
+      take: 21,
+      skip: 0,
+    }));
+    prisma.userAccount.findMany.mockResolvedValueOnce([mkUser('u1', 'active')]);
+    const dupStatusRes = await request(app).get('/admin/users?status=active&status=pending&take=20&skip=0').set('Authorization', companyAuth);
+    expect(dupStatusRes.status).toBe(200);
+    expect(prisma.userAccount.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: {
+        AND: [
+          { OR: [{ deletedAt: null }, { status: 'disabled' }] },
+          { id: { not: 'system' } },
+          { companyMembers: { some: { companyId, status: { in: ['active', 'pending', 'suspended'] } } } },
+        ],
+      },
+      take: 21,
+      skip: 0,
+    }));
   });
 
   it('W157 P2-4: sensitive account mutations write audit logs through tx inside the same transaction', async () => {

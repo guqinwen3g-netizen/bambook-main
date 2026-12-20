@@ -8,6 +8,7 @@ import sharp from 'sharp';
 import { MistPrivateFiles, MIST_FILE_MAX_BYTES } from './files';
 import { MistLocalDatabase } from './local';
 import { MistRepository, assertJsonSafe, deepEqualJson, mistChangeKeys } from './repository';
+import { MistApiError } from './errors';
 import { taskRecord } from './agentTasks';
 import { createMistState, applyMistCommand, mistCommandPermission } from '../shared/mistWorkspace';
 import { SYSTEM_ROLE_IDS } from '../_shared/rolePermissionMatrix';
@@ -1088,5 +1089,120 @@ describe('Wave 23 Track 1: getAgentTask 轻量读取与权限等价性 + 种子�
       }),
     } as any, testContract, new MistPrivateFiles(path.join(root, 'files-w109-overflow')), async (_d, a) => a);
     await expect(overflowRepo.create(actor, { name: '溢出错', seed: 'empty' }, true)).rejects.toMatchObject({ code: 'WORKSPACE_SCAN_LIMIT', status: 503 });
+  });
+
+  it('W159: platformTaskCapabilities and assertMailSync use lightweight metadata queries on company workspaces without weakening checks', async () => {
+    const companyId = randomUUID();
+    const workspaceId = randomUUID();
+    const accountId = 'acc-mail-1';
+    const userId = 'u-mail-1';
+    const actor: TokenPayload = { ...testActor(userId), roles: ['sales'], companyId, permissions: ['ai:chat', 'emails:read', 'emails:write'] };
+    const noChatActor: TokenPayload = { ...testActor(userId), roles: ['sales'], companyId, permissions: ['emails:read', 'emails:write'] };
+    const noMailActor: TokenPayload = { ...testActor(userId), roles: ['sales'], companyId, permissions: ['ai:chat'] };
+    const otherTenantActor: TokenPayload = { ...testActor(userId), roles: ['sales'], companyId: randomUUID(), permissions: ['ai:chat', 'emails:read', 'emails:write'] };
+    const { receiveSource, RECEIVING_FIELD, RECEIVING_HASH } = await import('./mail/receiverRegistry');
+    const account = {
+      id: accountId,
+      ownerId: userId,
+      memberIds: [],
+      address: 'sales@example.test',
+      kind: 'personal',
+      credentialSet: true,
+      removed: false,
+      example: false,
+      sourceGeneration: 1,
+      transport: { username: 'sales@example.test', imapHost: 'imap.example.test', imapPort: 993, imapSecure: true },
+    };
+    const sourceHash = receiveSource(account as any);
+    const activeLease = {
+      id: 'lease-1',
+      workspaceId,
+      accountId,
+      actorId: userId,
+      sourceHash,
+      background: false,
+      expiresAt: Date.now() + 60_000,
+    };
+    let currentAccount: any = structuredClone(account);
+    let currentRegistry: any = {
+      id: 'reg-1',
+      workspaceId,
+      actorId: userId,
+      inputHash: RECEIVING_HASH,
+      result: {
+        revision: 0,
+        [RECEIVING_FIELD]: {
+          schemaVersion: 1,
+          workspaceId,
+          accountId,
+          ownerId: userId,
+          sourceHash,
+          version: 1,
+          enabled: true,
+          lease: activeLease,
+        },
+      },
+    };
+    const findFirst = vi.fn(async (args: any) => {
+      if (args?.select) {
+        return { id: workspaceId, companyId, ownerId: 'owner-other' };
+      }
+      throw new Error('must not load full workspace JSONB state');
+    });
+    const queryRawUnsafe = vi.fn(async (_sql: string, wId: string, cId: string, aId: string) => {
+      expect(wId).toBe(workspaceId);
+      expect(cId).toBe(companyId);
+      expect(aId).toBe(accountId);
+      return currentAccount ? [{ account: currentAccount }] : [];
+    });
+    const db = {
+      $transaction: async (fn: (tx: any) => Promise<any>) => fn({
+        mistWorkspace: { findFirst },
+        mistCommandReceipt: { findUnique: async () => currentRegistry },
+        $queryRawUnsafe: queryRawUnsafe,
+      }),
+    };
+    const repo = new MistRepository(db as any, testContract, new MistPrivateFiles(path.join(root, 'files-w159')), async (_db, prior, perm) => {
+      if (perm && typeof perm === 'string' && !(prior.permissions ?? []).includes(perm)) {
+        throw new MistApiError('FORBIDDEN', 'forbidden', 403);
+      }
+      return prior;
+    });
+    repo.setPlatformTaskRuntime(() => true);
+
+    expect(await repo.platformTaskCapabilities(actor, workspaceId)).toEqual({ platformAvailable: true });
+    expect(await repo.platformTaskCapabilities(noChatActor, workspaceId)).toEqual({ platformAvailable: false });
+    await expect(repo.platformTaskCapabilities(otherTenantActor, workspaceId)).rejects.toMatchObject({ status: 404 });
+    expect(findFirst).toHaveBeenCalledWith({ where: { id: workspaceId }, select: { id: true, companyId: true, ownerId: true } });
+    expect(queryRawUnsafe).not.toHaveBeenCalled();
+
+    // assertMailSync without lease does not query JSONB at all
+    await repo.assertMailSync(actor, workspaceId);
+    expect(queryRawUnsafe).not.toHaveBeenCalled();
+    await expect(repo.assertMailSync(noMailActor, workspaceId)).rejects.toMatchObject({ status: 403 });
+    await expect(repo.assertMailSync(otherTenantActor, workspaceId)).rejects.toMatchObject({ status: 404 });
+
+    // assertMailSync with lease projects only the single account and enforces fail-closed lease checks
+    await repo.assertMailSync({ ...actor, mailSyncLease: activeLease }, workspaceId);
+    expect(queryRawUnsafe).toHaveBeenCalledTimes(1);
+
+    currentAccount = { ...account, removed: true };
+    await expect(repo.assertMailSync({ ...actor, mailSyncLease: activeLease }, workspaceId)).rejects.toMatchObject({ code: 'MAIL_SYNC_STOPPED', status: 409 });
+
+    currentAccount = undefined;
+    await expect(repo.assertMailSync({ ...actor, mailSyncLease: activeLease }, workspaceId)).rejects.toMatchObject({ code: 'MAIL_SYNC_STOPPED', status: 409 });
+
+    currentAccount = { ...account, ownerId: 'another-user', memberIds: [] };
+    await expect(repo.assertMailSync({ ...actor, mailSyncLease: activeLease }, workspaceId)).rejects.toMatchObject({ code: 'MAIL_SYNC_STOPPED', status: 409 });
+
+    currentAccount = structuredClone(account);
+    currentRegistry = {
+      ...currentRegistry,
+      result: {
+        revision: 0,
+        [RECEIVING_FIELD]: { ...currentRegistry.result[RECEIVING_FIELD], lease: { ...activeLease, id: 'stolen-lease' } },
+      },
+    };
+    await expect(repo.assertMailSync({ ...actor, mailSyncLease: activeLease }, workspaceId)).rejects.toMatchObject({ code: 'MAIL_SYNC_STOPPED', status: 409 });
   });
 });

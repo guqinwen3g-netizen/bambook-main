@@ -484,7 +484,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     if (!pagination.ok) {
       return res.status(400).json({ ok: false, error: 'INVALID_PAGINATION', message: pagination.message });
     }
-    const { status } = req.query as { status?: string };
+    const status = typeof req.query.status === 'string' ? req.query.status : undefined;
     const companyId = actorCompanyId(req);
     const baseWhere: any = status && !companyId ? { status } : { OR: [{ deletedAt: null }, { status: 'disabled' }] };
     // 下推 id 与状态过滤到 SQL，确保 ?status= 与 take/skip 分页组合不漏行。

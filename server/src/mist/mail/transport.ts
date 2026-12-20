@@ -68,6 +68,8 @@ function flatten(boxes: Record<string, any>, prefix = '', out: MailFolderInfo[] 
   return out;
 }
 export const MAIL_FETCH_MAX_BYTES=64*1024*1024;
+/** Multi-message IMAP fetch batch target; a single legitimate message (e.g. 25MiB attachment encoded to ~33MiB MIME) still honors MAIL_FETCH_MAX_BYTES. */
+export const MAIL_FETCH_BATCH_BYTES=24*1024*1024;
 export const MAIL_SEARCH_MAX_UIDS=500;
 const SEEN = '\\Seen';
 const OVERSIZED_OMITTED = '邮件原件超过 64MiB 上限，未下载正文与附件，请在原邮箱中查看';
@@ -211,7 +213,7 @@ class ImapSimpleSession implements MailImapSession {
         oversized.push({ uid, seen: info.seen, starred: info.starred, raw: Buffer.alloc(0), size, omitted: OVERSIZED_OMITTED, omittedReason: 'oversized' });
         continue;
       }
-      if (planned + size > MAIL_FETCH_MAX_BYTES) break;
+      if (chosen.length > 0 && planned + size > MAIL_FETCH_BATCH_BYTES) break;
       chosen.push(uid); planned += size;
     }
     if (!chosen.length) return oversized.sort((a, b) => a.uid - b.uid);
@@ -242,7 +244,8 @@ class ImapSimpleSession implements MailImapSession {
           const onStreamError = (error: unknown) => { cleanupStream(true); stop(error); };
           const onData = (chunk: Buffer) => {
             if (failed) return; received += chunk.length;
-            if (received > MAIL_FETCH_MAX_BYTES) {
+            const streamBudget = chosen.length > 1 ? MAIL_FETCH_BATCH_BYTES : MAIL_FETCH_MAX_BYTES;
+            if (received > streamBudget) {
               if (chosen.length === 1) {
                 failed = true; cleanupAllMessages(true); clearBuffers(); this.connection.imap.destroy?.();
                 const info = sizes.get(chosen[0]);

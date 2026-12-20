@@ -285,7 +285,14 @@ function dateStyles(styles: string | undefined): Set<number> {
     const code = attr(attrs, 'formatCode') ?? '';
     custom.set(id, code);
   });
-  const isDate = (id: number) => (id >= 14 && id <= 22) || (id >= 45 && id <= 47) || (custom.has(id) && /[ymd]/i.test(custom.get(id)!.replace(/"[^"]*"|\[[^\]]*\]|\\./g, '')));
+  const dateCache = new Map<number, boolean>();
+  const isDate = (id: number) => {
+    const cached = dateCache.get(id);
+    if (cached !== undefined) return cached;
+    const result = (id >= 14 && id <= 22) || (id >= 45 && id <= 47) || (custom.has(id) && /[ymd]/i.test(custom.get(id)!.replace(/"[^"]*"|\[[^\[\]]*\]|\\./g, '')));
+    dateCache.set(id, result);
+    return result;
+  };
   let xfs = '';
   forEachElement(styles, 'cellXfs', (_attrs, body) => { xfs = body; return false; }, false);
   let index = 0;

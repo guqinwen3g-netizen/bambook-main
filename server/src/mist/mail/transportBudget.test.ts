@@ -4,7 +4,7 @@ import type { EmailTransport } from '../../shared/mistEmail';
 
 const connect = vi.hoisted(() => vi.fn());
 vi.mock('imap-simple', () => ({ default: { connect } }));
-import { imapSmtpTransport, MAIL_FETCH_MAX_BYTES, MAIL_SEARCH_MAX_UIDS, retryPreDataConnect } from './transport';
+import { imapSmtpTransport, MAIL_FETCH_BATCH_BYTES, MAIL_FETCH_MAX_BYTES, MAIL_SEARCH_MAX_UIDS, retryPreDataConnect } from './transport';
 
 const config = { imapHost: 'mail.example.test', imapPort: 993, imapSecure: true } as EmailTransport;
 function connection(sizes: Record<number, number>, chunks = 1) {
@@ -90,6 +90,27 @@ describe('IMAP raw receive resource budget', () => {
     const rows = await session.fetch([1]);
     expect(rows).toEqual([expect.objectContaining({ uid: 1, raw: Buffer.alloc(0), omitted: expect.stringContaining('64MiB') })]);
     expect(f.destroy).toHaveBeenCalledOnce();
+  });
+  it('splits multi-message fetch batches at 24MiB while still allowing a legitimate single 34MiB message (25MiB attachment base64)', async () => {
+    expect(MAIL_FETCH_BATCH_BYTES).toBe(24 * 1024 * 1024);
+    const f1 = connection({ 1: 10 * 1024 * 1024, 2: 10 * 1024 * 1024, 3: 10 * 1024 * 1024 });
+    const session1 = await imapSmtpTransport.imap(config, { password: 'test' } as any, false);
+    expect((await session1.fetch([1, 2, 3])).map(row => row.uid)).toEqual([1, 2]);
+    expect(f1.calls[1].ids).toEqual([1, 2]);
+
+    const f2 = connection({ 1: 34 * 1024 * 1024, 2: 1024 }, 34);
+    const session2 = await imapSmtpTransport.imap(config, { password: 'test' } as any, false);
+    const rows2 = await session2.fetch([1, 2]);
+    expect(rows2).toHaveLength(1);
+    expect(rows2[0].uid).toBe(1);
+    expect(rows2[0].omitted).toBeUndefined();
+    expect(rows2[0].raw.length).toBe(34 * 1024 * 1024);
+    expect(f2.calls[1].ids).toEqual([1]);
+
+    const f3 = connection({ 1: 1024, 2: 1024 }, 13);
+    const session3 = await imapSmtpTransport.imap(config, { password: 'test' } as any, false);
+    await expect(session3.fetch([1, 2])).rejects.toMatchObject({ code: 'MAIL_MESSAGE_TOO_LARGE', liedSize: true });
+    expect(f3.destroy).toHaveBeenCalledOnce();
   });
   it('rejects all disconnected IMAP operations cleanly and removes listeners', async () => {
     const makeImap = () => Object.assign(new EventEmitter(), {
