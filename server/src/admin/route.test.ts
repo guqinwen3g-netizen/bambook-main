@@ -1149,6 +1149,38 @@ describe('F2 后台安全加固：erase-personal-data、权限目录写禁令、
     // 不同用户互不影响
     expect((await request(app).get('/admin/audit-logs/export').set('Authorization', `Bearer ${exportToken('u-b')}`)).status).toBe(200);
   });
+
+  it('W180-A: GET /audit-logs/export refreshes LRU order on rate-limited hits so active offenders stay throttled', async () => {
+    const prisma: any = {
+      auditLog: {
+        findMany: vi.fn().mockResolvedValue([]),
+        create: vi.fn().mockResolvedValue({}),
+      },
+    };
+    const app = express();
+    app.use(express.json());
+    app.use('/admin', createAdminRouter({ prisma, auditExportRateLimit: { windowMs: 60_000, maxPerWindow: 1, maxTrackedKeys: 2 } }));
+    const exportToken = (userId: string) => createAuthService().signToken({
+      userId,
+      displayName: userId,
+      roles: ['owner'],
+      permissions: ['users:admin', 'audit:export'],
+      departmentIds: [],
+    } as any);
+    const exportAs = (userId: string) =>
+      request(app).get('/admin/audit-logs/export').set('Authorization', `Bearer ${exportToken(userId)}`);
+
+    expect((await exportAs('u-a')).status).toBe(200); // map: [u-a]
+    expect((await exportAs('u-b')).status).toBe(200); // map: [u-a, u-b]
+    const limited = await exportAs('u-a'); // LRU refresh -> map: [u-b, u-a]
+    expect(limited.status).toBe(429);
+    expect(limited.body.error).toBe('RATE_LIMITED');
+    expect(Number(limited.headers['retry-after'])).toBeGreaterThanOrEqual(1);
+    expect((await exportAs('u-c')).status).toBe(200); // evicts u-b (oldest), keeps u-a -> map: [u-a, u-c]
+    const stillLimited = await exportAs('u-a'); // active offender u-a remains throttled
+    expect(stillLimited.status).toBe(429);
+    expect(Number(stillLimited.headers['retry-after'])).toBeGreaterThanOrEqual(1);
+  });
 });
 
 describe('Wave 28 Track 1: PATCH /admin/users/:id 邮箱大小写查重、P2002→409 兜底与验证码清理', () => {

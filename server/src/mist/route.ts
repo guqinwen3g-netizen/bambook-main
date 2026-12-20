@@ -16,6 +16,7 @@ import { MistCommandError } from '../shared/mistWorkspacePure';
 import { MistRepository, type MistContract } from './repository';
 import { MistPrivateFiles, MIST_FILE_MAX_BYTES } from './files';
 import type { ImagePreviewMode } from './imagePreview';
+import { createSlidingWindowRateLimiter as createSharedSlidingWindowRateLimiter } from '../lib/slidingWindowRateLimiter';
 import { MistApiError, fail } from './errors';
 import { assertCurrentAccount } from './authority';
 import {acquireAssistantUserSlot,getMistAssistantStatus,isAssistantFastContinuationBody,runMistAssistant,type MistAssistantDependencies} from './assistant';
@@ -69,46 +70,19 @@ export function exactBody(body: unknown, allowed: string[]) {
   return body as Record<string, any>;
 }
 export function createSlidingWindowRateLimiter(opts: { maxPerWindow: number; windowMs: number; maxTrackedKeys: number; code: string; message: string }) {
-  const windowMap = new Map<string, number[]>();
-  const maxKeys = Math.max(1, Math.floor(opts.maxTrackedKeys));
+  const limiter = createSharedSlidingWindowRateLimiter({
+    maxPerWindow: opts.maxPerWindow,
+    windowMs: opts.windowMs,
+    maxTrackedKeys: opts.maxTrackedKeys,
+  });
   return {
-    trackedKeys: () => windowMap.size,
+    trackedKeys: limiter.trackedKeys,
     check(userId: string, weight = 1) {
-      if (!(opts.windowMs > 0) || !(opts.maxPerWindow > 0) || !Number.isFinite(opts.maxPerWindow)) return;
-      const key = userId || 'anonymous';
-      const cost = Math.max(1, Math.floor(Number.isFinite(weight) ? weight : 1));
-      const now = Date.now();
-      const recent = (windowMap.get(key) ?? []).filter(ts => now - ts < opts.windowMs);
-      if (recent.length + cost > opts.maxPerWindow) {
-        if (recent.length > 0) {
-          windowMap.delete(key);
-          windowMap.set(key, recent);
-        } else {
-          windowMap.delete(key);
-        }
-        const needToFree = recent.length + cost - opts.maxPerWindow;
-        const evictIdx = Math.min(Math.max(0, recent.length - 1), Math.max(0, needToFree - 1));
-        const oldest = recent[evictIdx] ?? now;
-        const retryAfterSeconds = Math.max(1, Math.ceil((oldest + opts.windowMs - now) / 1000));
+      const verdict = limiter.check(userId, weight);
+      if (!verdict.ok) {
         const error = new MistApiError(opts.code, opts.message, 429) as MistApiError & { retryAfterSeconds?: number };
-        error.retryAfterSeconds = retryAfterSeconds;
+        error.retryAfterSeconds = verdict.retryAfterSeconds;
         throw error;
-      }
-      for (let i = 0; i < cost; i++) recent.push(now);
-      windowMap.delete(key);
-      windowMap.set(key, recent);
-      if (windowMap.size > maxKeys) {
-        for (const [k, list] of windowMap) {
-          if (k === key) continue;
-          if (list.length === 0 || now - list[list.length - 1] >= opts.windowMs) {
-            windowMap.delete(k);
-          }
-        }
-        for (const k of windowMap.keys()) {
-          if (windowMap.size <= maxKeys) break;
-          if (k === key) continue;
-          windowMap.delete(k);
-        }
       }
     },
   };
