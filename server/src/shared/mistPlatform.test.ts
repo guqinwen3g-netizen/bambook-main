@@ -736,4 +736,33 @@ describe('W160 platform hardening', () => {
     r = run(r.state, { type: 'platform.fabricCost.standard.status', payload: { id: stdAId, active: true } }, f.c);
     expect(r.state.platform.fabricCostStandards!.find(s => s.id === stdAId)?.active).toBe(true);
   });
+
+  it('W161-NIT: validates title and content before evicting existing assistantDrafts', () => {
+    const f = fixture();
+    const state = structuredClone(f.state);
+    state.platform.assistantDrafts = Array.from({ length: 50 }, (_, i) => ({
+      id: `keep-${i}`, title: `草稿-${i}`, content: 'preserved', orderId: '', ownerId: 'sales', createdById: 'sales', createdAt: f.c.now,
+    }));
+
+    expect(() => applyPlatformCommand(state, {
+      type: 'platform.assistant.saveDraft',
+      payload: { title: '   ', content: 'valid', orderId: '' },
+    }, { ...f.c, actorId: 'sales' })).toThrow('草稿标题');
+    expect(state.platform.assistantDrafts).toHaveLength(50);
+    expect(state.platform.assistantDrafts[49].id).toBe('keep-49');
+
+    expect(() => applyPlatformCommand(state, {
+      type: 'platform.assistant.saveDraft',
+      payload: { title: 'valid', content: '   ', orderId: '' },
+    }, { ...f.c, actorId: 'sales' })).toThrow('可审阅草稿');
+    expect(state.platform.assistantDrafts).toHaveLength(50);
+    expect(state.platform.assistantDrafts[49].id).toBe('keep-49');
+
+    expect(() => applyPlatformCommand(state, {
+      type: 'platform.assistant.saveDraft',
+      payload: { title: 'valid', content: 'x'.repeat(20_001), orderId: '' },
+    }, { ...f.c, actorId: 'sales' })).toThrow('可审阅草稿');
+    expect(state.platform.assistantDrafts).toHaveLength(50);
+    expect(state.platform.assistantDrafts[49].id).toBe('keep-49');
+  });
 });

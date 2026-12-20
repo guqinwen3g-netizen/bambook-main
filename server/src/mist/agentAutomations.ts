@@ -381,7 +381,14 @@ export function evaluateAutomation(c: AutomationRecord, state: MistState, now: n
     typeof o.due === 'string' && o.due && o.due.slice(0, 10) <= limit
     && !ENDED_ORDER_STATES.includes(o.state)
     && !ENDED_GOVERNANCE_STATUSES.has(o.governance?.status),
-  );
+  ).sort((a: any, b: any) => {
+    const dueA = String(a.due ?? '').slice(0, 10);
+    const dueB = String(b.due ?? '').slice(0, 10);
+    if (dueA !== dueB) return dueA ? (dueB ? (dueA < dueB ? -1 : 1) : -1) : 1;
+    const idA = String(a.id ?? '');
+    const idB = String(b.id ?? '');
+    return idA < idB ? -1 : idA > idB ? 1 : 0;
+  });
   if (!orders.length) return { next };
   const facts = orders.slice(0, FACT_LIMIT);
   return { next, fire: { detail: `${orders.length} 张订单交期临近`, facts: facts.map((o: any) => `order ${cleanFactText(o.id, 100)}：${cleanFactText(o.code, 40)} 交期 ${cleanFactText(o.due, 20)}`).join('\n'),

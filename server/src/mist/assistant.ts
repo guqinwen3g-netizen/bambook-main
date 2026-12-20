@@ -144,6 +144,7 @@ const SCOPED_COMPLETION_GLOBAL_LIMIT = 4;
 const SCOPED_COMPLETION_PER_USER_LIMIT = 2;
 const SCOPED_COMPLETION_PER_COMPANY_LIMIT = 2;
 const ASSISTANT_QUEUE_TIMEOUT_MS = 15_000;
+const ASSISTANT_QUEUE_MAX_LENGTH = 64;
 
 type Waiter = {
   companyKey: string;
@@ -151,11 +152,15 @@ type Waiter = {
   cancel: (error: MistApiError) => void;
 };
 
-class AssistantSlotQueue {
+export class AssistantSlotQueue {
   private running = 0;
   private runningByCompany = new Map<string, number>();
   private queue: Waiter[] = [];
-  constructor(private readonly limit: number, private readonly perCompanyLimit = limit) {}
+  constructor(
+    private readonly limit: number,
+    private readonly perCompanyLimit = limit,
+    private readonly maxQueueLength = ASSISTANT_QUEUE_MAX_LENGTH,
+  ) {}
 
   private canStart(companyKey: string): boolean {
     return this.running < this.limit && (this.runningByCompany.get(companyKey) ?? 0) < this.perCompanyLimit;
@@ -178,6 +183,9 @@ class AssistantSlotQueue {
     }
     if (this.canStart(companyKey)) {
       return Promise.resolve(this.occupy(companyKey));
+    }
+    if (this.queue.length >= this.maxQueueLength) {
+      return Promise.reject(new MistApiError('MIST_ASSISTANT_QUEUE_FULL', '当前提问人数较多，请稍后再试', 429));
     }
     return new Promise<() => void>((resolve, reject) => {
       let settled = false;

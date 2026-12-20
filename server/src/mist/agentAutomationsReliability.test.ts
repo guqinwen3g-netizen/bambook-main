@@ -980,3 +980,37 @@ it('W158 P2-6 enforces MAX_GLOBAL_IN_FLIGHT cap on hung automation jobs while pr
     vi.useRealTimers();
   }
 });
+
+it('W161-P2-4: sorts due_soon orders by due date ascending then id codepoint order before truncating to 20', () => {
+  const c = rule({ trigger: 'due_soon', time: '00:00', primed: true });
+  const nowMs = Date.parse('2026-11-07T03:00:00Z');
+  // 25 orders unsorted: latest due dates first, ties broken deterministically by id codepoint order.
+  const orders = [
+    ...Array.from({ length: 20 }, (_, i) => ({
+      id: `late-${String(i).padStart(2, '0')}`,
+      code: `SO-LATE-${i}`,
+      due: '2026-11-10',
+      state: '生产中',
+    })),
+    { id: 'tie-b', code: 'SO-TIE-B', due: '2026-11-09T12:00:00Z', state: '生产中' },
+    { id: 'tie-a', code: 'SO-TIE-A', due: '2026-11-09T23:59:59Z', state: '生产中' },
+    { id: 'earliest-2', code: 'SO-E2', due: '2026-11-08', state: '生产中' },
+    { id: 'earliest-1', code: 'SO-E1', due: '2026-11-07', state: '生产中' },
+    { id: 'tie-c', code: 'SO-TIE-C', due: '2026-11-09', state: '生产中' },
+  ];
+  const decision = evaluateAutomation(c, { orders } as any, nowMs);
+  expect(decision.fire?.detail).toBe('25 张订单交期临近');
+  expect(decision.fire?.sources).toHaveLength(20);
+  const ids = decision.fire!.sources.map(s => s.id);
+  expect(ids.slice(0, 6)).toEqual(['earliest-1', 'earliest-2', 'tie-a', 'tie-b', 'tie-c', 'late-00']);
+  expect(ids).toEqual([
+    'earliest-1',
+    'earliest-2',
+    'tie-a',
+    'tie-b',
+    'tie-c',
+    ...Array.from({ length: 15 }, (_, i) => `late-${String(i).padStart(2, '0')}`),
+  ]);
+  expect(decision.fire?.facts.split('\n')[0]).toContain('order earliest-1');
+  expect(decision.fire?.facts).not.toContain('late-19');
+});

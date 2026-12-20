@@ -596,6 +596,7 @@ case'platform.credit.issue':{const v=assertCreditIssuePayload(command.payload),n
 case'platform.assistant.saveDraft':{
  const v=command.payload;
  if(v.orderId)source(root,v.orderId);
+ const title=text(v.title,'草稿标题'),content=text(v.content,'可审阅草稿',true,20000);
  const canSafelyEvict=(d:PlatformState['assistantDrafts'][number])=>(!d.orderId&&d.ownerId===actorId)||(Boolean(d.orderId)&&Boolean(v.orderId)&&d.orderId===v.orderId&&(d.createdById===actorId||d.ownerId===actorId));
  const evictOldestOwn=()=>{
   for(let i=p.assistantDrafts.length-1;i>=0;i--){
@@ -612,7 +613,7 @@ case'platform.assistant.saveDraft':{
   if(!evictOldestOwn())fail(`草稿数量已达上限（最多 ${MAX_ASSISTANT_DRAFTS} 条），请联系管理员清理后再试`,'LIMIT_EXCEEDED');
  }
  const id=c.id();
- p.assistantDrafts.unshift({id,title:text(v.title,'草稿标题'),content:text(v.content,'可审阅草稿',true,20000),orderId:v.orderId,createdAt:c.now,createdById:actorId,...(!v.orderId?{ownerId:actorId}:{})});
+ p.assistantDrafts.unshift({id,title,content,orderId:v.orderId,createdAt:c.now,createdById:actorId,...(!v.orderId?{ownerId:actorId}:{})});
  return{id};
 }
 default:return fail('未知平台操作');}}
