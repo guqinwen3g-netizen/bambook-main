@@ -119,7 +119,9 @@ describe('应收 → 多票核销 → 部分冲正', () => {
 describe('锁汇 → 部分结汇 → 冲正', () => {
   it('两种外币间的结汇按各自月末汇率折算人民币，冲正后撤回对应凭证', () => {
     const f = setup(), eur = f.account('EUR', '3333'); f.receipt(100.01, 'USD-EUR');
-    for (const [currency, rate] of [['EUR', '7.8'], ['USD', '7.1']]) f.run({ type: 'fxrate.period.save', payload: { month: '2026-10', currency, rate, source: '月末牌价' } });
+    for (const [month, source] of [['2026-09', '上月牌价'], ['2026-10', '月末牌价']]) {
+      for (const [currency, rate] of [['EUR', '7.8'], ['USD', '7.1']]) f.run({ type: 'fxrate.period.save', payload: { month, currency, rate, source } });
+    }
     const id = String(f.run({ type: 'finance.fx.settle', payload: { date: '2026-10-10', fromAccountId: f.usd, toAccountId: eur,
       amount: 100.01, localAmount: 90.01, ref: 'USD-EUR-SLIP' } }).id);
     const code = f.state.fxRecords!.find(r => r.id === id)!.code;
