@@ -413,3 +413,59 @@ it('W120: formats quote line unit with uiUnit in en-US and avoids trailing space
   localStorage.removeItem('bambook.device.locale');
  }
 });
+
+it('W135: captures workspace revision when editing calculator and applying pricing trial despite background revision bumps', async () => {
+ store.value = { ...store.value, workspace: { id: 'space-a', revision: 4 } };
+ render();
+ fill();
+ store.value = { ...store.value, workspace: { id: 'space-a', revision: 9 } };
+ render();
+ await click('保存定价记录');
+ expect(store.value.run).toHaveBeenCalledWith(
+  { type: 'platform.pricing.save', payload: { orderId: 'order', currency: 'USD', basis: valid.basis, purchaseCostCny: 100, refundRate: 13, exchangeRate: 7.2, profitMargin: 20, commissionRate: 5 } },
+  { expectedRevision: 4 },
+ );
+
+ const state = store.value.state;
+ state.market.quotations = [{
+  id: 'q-rev', code: 'QT-REV-1', customerId: 'customer', currency: 'USD', status: 'Draft',
+  lines: [{ id: 'l-rev', style: 'ST-REV', name: '样衣', qty: '10', unit: '件', price: '20', amount: '200' }],
+ }];
+ state.platform.pricing.push({
+  ...snapshot(), id: 'pr-rev-1', quotationId: 'q-rev', lineId: 'l-rev', orderId: '', appliedAt: undefined,
+ });
+ store.value = { ...store.value, workspace: { id: 'space-a', revision: 3 } };
+ store.value.run.mockClear();
+ render();
+ field('待带回的试算', 'pr-rev-1');
+ field('写入说明', '旧版本写入');
+ store.value = { ...store.value, workspace: { id: 'space-a', revision: 7 } };
+ render();
+ await click('写入报价');
+ expect(store.value.run).toHaveBeenCalledWith(
+  { type: 'platform.pricing.apply', payload: { id: 'pr-rev-1', note: '旧版本写入' } },
+  { expectedRevision: 3 },
+ );
+});
+
+it('W135: guards external route section switches when calculator draft is dirty without looping', async () => {
+ render();
+ fill();
+ route = { view: 'pricing', section: 'orders' };
+ render();
+ expect(document.body.textContent).toContain('离开此页面？');
+ expect((getByLabelText(host, /^采购成本 CNY/) as HTMLInputElement).value).toBe('100');
+
+ await click('继续编辑');
+ expect(document.body.textContent).not.toContain('离开此页面？');
+ expect((getByLabelText(host, /^采购成本 CNY/) as HTMLInputElement).value).toBe('100');
+
+ render();
+ expect(document.body.textContent).not.toContain('离开此页面？');
+
+ route = { view: 'pricing', section: 'snapshots' };
+ render();
+ expect(document.body.textContent).toContain('离开此页面？');
+ await click('放弃更改离开');
+ expect(host.textContent).toContain('保存记录为只读快照');
+});
