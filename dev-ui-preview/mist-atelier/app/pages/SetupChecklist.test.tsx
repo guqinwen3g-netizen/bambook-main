@@ -9,6 +9,7 @@ import {
   SetupChecklist,
   clearNoOpeningBalanceMemory,
   hasConfiguredBusinessDepartment,
+  hasOpeningLedgerRecords,
   readNoOpeningBalanceConfirmed,
   setupItems,
   writeNoOpeningBalanceConfirmed,
@@ -207,5 +208,22 @@ describe('SetupChecklist permission filtering and department onboarding', () => 
       groupButton!.click();
     });
     expect(go).toHaveBeenCalledWith('settings', undefined, { section: 'access' });
+  });
+
+  it('W126: shares hasOpeningLedgerRecords with DataCenter so receipts or payable payments complete opening checklist item', () => {
+    const base = emptyState();
+    expect(hasOpeningLedgerRecords(null)).toBe(false);
+    expect(hasOpeningLedgerRecords(base)).toBe(false);
+    expect(setupItems(base, { id: 'ws-open' }, () => true).find(i => i.id === 'opening')?.done).toBe(false);
+
+    const withReceipt = emptyState();
+    withReceipt.receipts.push({ id: 'rc-1', code: 'RC-1', accountId: '' } as any);
+    expect(hasOpeningLedgerRecords(withReceipt)).toBe(true);
+    expect(setupItems(withReceipt, { id: 'ws-open' }, () => true).find(i => i.id === 'opening')?.done).toBe(true);
+
+    const withSupplierPayment = emptyState();
+    withSupplierPayment.payables = { bills: [], payments: [{ id: 'sp-1', code: 'SP-1' }], allocations: [] } as any;
+    expect(hasOpeningLedgerRecords(withSupplierPayment)).toBe(true);
+    expect(setupItems(withSupplierPayment, { id: 'ws-open' }, () => true).find(i => i.id === 'opening')?.done).toBe(true);
   });
 });

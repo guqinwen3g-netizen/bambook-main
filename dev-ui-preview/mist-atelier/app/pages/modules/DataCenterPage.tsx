@@ -7,7 +7,7 @@ import { isDomesticOrder } from '../../../../../server/src/shared/mistDomesticTr
 import { mistImportPermission, type MistImportKind } from '../../../../../server/src/shared/mistImport';
 import type { View } from '../../../../../types';
 import type { useMistWorkspace } from '../../runtime/workspace';
-import { NO_OPENING_BALANCE_EVENT, noOpeningBalanceStorageKey, readNoOpeningBalanceConfirmed, writeNoOpeningBalanceConfirmed } from '../SetupChecklist';
+import { NO_OPENING_BALANCE_EVENT, hasOpeningLedgerRecords, noOpeningBalanceStorageKey, readNoOpeningBalanceConfirmed, writeNoOpeningBalanceConfirmed } from '../SetupChecklist';
 import { BaseDataImportButton } from './BaseDataImport';
 import { businessWhen } from './pageKit';
 import { downloadModuleCsv } from './ModuleWorkbench';
@@ -226,12 +226,7 @@ export function DataCenterPage() {
 
   const openingReceivableCount = (w.state?.invoices ?? []).filter(i => isOpeningInvoice(i)).length;
   const openingPayableCount = (w.state?.payables?.bills ?? []).filter(b => Boolean((b as { opening?: unknown }).opening)).length;
-  const hasOpeningLedger = Boolean(w.state && (
-    w.state.invoices.length > 0
-    || w.state.receipts.length > 0
-    || (w.state.payables?.bills?.length ?? 0) > 0
-    || (w.state.payables?.payments?.length ?? 0) > 0
-  ));
+  const hasOpeningLedger = hasOpeningLedgerRecords(w.state);
   const canConfirmNoOpening = w.session.hasPermission('users:admin') || w.session.hasPermission('invoices:write');
   const importBusy = w.loading || w.saving || !!w.pending || !w.state;
 
@@ -244,7 +239,7 @@ export function DataCenterPage() {
   ];
 
   const hiddenSections = new Set(issueScope.hidden ?? []);
-  const openingLedgerHidden = hiddenSections.has('receivables') || hiddenSections.has('payables');
+  const openingLedgerHidden = hiddenSections.has('receivables') || hiddenSections.has('receipts') || hiddenSections.has('payables');
   const openingLedgerIncomplete = !w.state || Boolean(issueScope.rowScoped) || openingLedgerHidden;
   const firstWritableImportKind = importSteps.find(step => step.canWrite)?.kind;
   const noOpeningDisabled = !workspaceId || !userId || openingLedgerIncomplete || hasOpeningLedger || !canConfirmNoOpening;

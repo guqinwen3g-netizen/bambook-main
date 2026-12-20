@@ -176,7 +176,7 @@ describe('W31 DataCenterPage one-stop onboarding import and no-opening-balance c
     expect(host.textContent).toContain('基础资料与期初账款一站式迁入');
   });
 
-  it('W32 W31-NEW-4 & 5: translates all 13 overview integrity checks in en-US and keeps step numbers nowrap', async () => {
+  it('W32 W31-NEW-4 & 5: translates all 16 overview integrity checks in en-US and keeps step numbers nowrap', async () => {
     await ensureEnglishCatalogue();
     act(() => setInterfaceLanguage('en-US'));
     try {
@@ -442,7 +442,7 @@ describe('W31 DataCenterPage one-stop onboarding import and no-opening-balance c
     expect(platformDataIssues(state)).toEqual([]);
     expect(platformDataIssueChecks(state)).toHaveLength(16);
 
-    // Matching valid records across all 13 categories yield zero issues
+    // Matching valid records across all 16 categories yield zero issues
     state.customers.push({ id: 'c-ok', name: 'Ok Customer' } as any);
     state.market.suppliers.push({ id: 'sup-ok', name: 'Ok Supplier' } as any);
     // Duplicate order IDs: first order wins (matches .find() parity for domestic inference)
@@ -694,6 +694,7 @@ describe('W31 DataCenterPage one-stop onboarding import and no-opening-balance c
     state.payables = {
       bills: [
         { id: 'ap-ok-opening', code: 'AP-OPEN', supplierId: 'sup-1', state: 'open', opening: { originalAmount: 100 }, lines: [] },
+        { id: 'ap-ok-expense', code: 'AP-EXP', supplierId: 'sup-1', state: 'open', expenseId: 'exp-1', lines: [] },
         { id: 'ap-ok-po', code: 'AP-PO', supplierId: 'sup-1', state: 'open', lines: [{ purchaseId: 'po-1', purchaseCode: 'PO-1', kind: 'finished', amount: 100 }] },
         { id: 'ap-void-bad', code: 'AP-VOID', supplierId: 'sup-gone', state: 'void', lines: [{ purchaseId: 'po-gone', purchaseCode: 'PO-404', kind: 'finished', amount: 100 }] },
         { id: 'ap-bad-sup', code: 'AP-BAD-SUP', supplierId: 'sup-gone', state: 'open', lines: [] },
@@ -767,5 +768,16 @@ describe('W31 DataCenterPage one-stop onboarding import and no-opening-balance c
     await renderPage({ view: 'data-center', section: 'import' });
     expect(host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.disabled).toBe(true);
     expect(host.textContent).toContain('已有账款记录');
+
+    // hidden: ['receipts'] disables no-opening switch when ledger looks empty
+    const emptyLedgerState = createMistState(ctx, 'empty');
+    bridge.workspace = {
+      ...bridge.workspace,
+      state: emptyLedgerState,
+      workspace: { id: 'ws-day1', name: '雾织新公司', revision: 1, access: { hidden: [{ key: 'receipts' }] } },
+    };
+    await renderPage({ view: 'data-center', section: 'import' });
+    expect(host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.disabled).toBe(true);
+    expect(host.textContent).toContain('应收或应付数据当前不可见');
   });
 });

@@ -109,6 +109,15 @@ export function hasConfiguredBusinessDepartment(departments: readonly SetupDepar
     : true;
 }
 
+export function hasOpeningLedgerRecords(state: MistState | null | undefined): boolean {
+  if (!state) return false;
+  return state.invoices.some(i => Boolean((i as { opening?: unknown }).opening))
+    || state.invoices.length > 0
+    || state.receipts.length > 0
+    || (state.payables?.bills?.length ?? 0) > 0
+    || (state.payables?.payments?.length ?? 0) > 0;
+}
+
 export function setupItems(state: MistState, workspace?: Workspace, canAccessView?: CanAccessView, options?: SetupChecklistOptions) {
   const profile = state.settings.companyProfile, members = state.members?.length;
   const departments = options?.departments !== undefined ? (options.departments ?? undefined) : workspaceDepartmentsOf(workspace);
@@ -116,10 +125,7 @@ export function setupItems(state: MistState, workspace?: Workspace, canAccessVie
     ? hasConfiguredBusinessDepartment(departments)
     : (state.teamScopes?.length ?? 0) > 0 || (state.platform?.employees ?? []).some(e => e.active && Boolean(e.department?.trim()));
   const noOpeningConfirmed = options?.noOpeningBalanceConfirmed ?? readNoOpeningBalanceConfirmed(workspaceIdOf(workspace), options?.userId);
-  const openingDone = noOpeningConfirmed
-    || state.invoices.some(i => (i as { opening?: unknown }).opening)
-    || state.invoices.length > 0
-    || (state.payables?.bills || []).length > 0;
+  const openingDone = noOpeningConfirmed || hasOpeningLedgerRecords(state);
   const all = [
     { id: 'profile', label: '维护公司资料与单据抬头', done: !!profile?.legalName && !!profile?.address, go: ['settings', undefined, { section: 'profile' }] as const },
     { id: 'departments', label: '建立业务部门并配置业务属性', done: departmentsDone, go: ['hr', undefined, {}] as const },
