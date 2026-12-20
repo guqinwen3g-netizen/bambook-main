@@ -1332,11 +1332,32 @@ describe('W67-Fix-B ProductionPage hardening', () => {
   await click('快捷登记');
   const sampleDialog = getByRole(document.body, 'dialog', { name: /快捷登记/ });
   await rerenderWithRev(64);
-  bridge.run.mockReset().mockResolvedValueOnce({ requestId: 'sample-ok', revision: 61, result: {} });
+  bridge.run.mockReset().mockResolvedValueOnce({ requestId: 'sample-rebase', revision: 62, result: {} });
   await act(async () => getByRole(sampleDialog, 'button', { name: '登记样品' }).click());
   expect(bridge.run).toHaveBeenCalledWith(
    expect.objectContaining({ type: 'fulfillment.samples.create' }),
    { expectedRevision: 60 },
+  );
+  // 60 -> 62 auto-rebase proves a concurrent commit interleaved at 61, so drawer lock must stay at 60
+  bridge.run.mockReset().mockResolvedValueOnce({ requestId: 'save-after-rebase', revision: 63, result: {} });
+  await click('保存进度');
+  expect(bridge.run).toHaveBeenCalledWith(
+   expect.objectContaining({ type: 'production.update', payload: expect.objectContaining({ id: 'production-b' }) }),
+   { expectedRevision: 60 },
+  );
+
+  // 6b) openQuickSample 60 -> 61 (no interleaved commit) cleanly advances drawer lock to 61
+  bridge.workspace = { id: 'ws-test', revision: 60 };
+  await mount({ view: 'production-board', productionId: 'production-b' });
+  await click('快捷登记');
+  const sampleDialogSeq = getByRole(document.body, 'dialog', { name: /快捷登记/ });
+  bridge.run.mockReset().mockResolvedValueOnce({ requestId: 'sample-seq', revision: 61, result: {} });
+  await act(async () => getByRole(sampleDialogSeq, 'button', { name: '登记样品' }).click());
+  bridge.run.mockReset().mockResolvedValueOnce({ requestId: 'save-after-seq', revision: 62, result: {} });
+  await click('保存进度');
+  expect(bridge.run).toHaveBeenCalledWith(
+   expect.objectContaining({ type: 'production.update', payload: expect.objectContaining({ id: 'production-b' }) }),
+   { expectedRevision: 61 },
   );
  });
 });

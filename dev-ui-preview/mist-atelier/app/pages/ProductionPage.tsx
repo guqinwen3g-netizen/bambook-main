@@ -141,12 +141,12 @@ export function ProductionPage() {
     const matchesBaseline = expectedRevision !== undefined && drawerRevisionRef.current === expectedRevision;
     if (sameDrawer && matchesBaseline && wasClean && !draftDirtyRef.current) {
       const nextRevision = validRevision(receipt?.revision);
-      if (nextRevision !== undefined && nextRevision > expectedRevision) {
-        drawerRevisionRef.current = nextRevision;
-      } else if (nextRevision === undefined) {
-        drawerRevisionRef.current = undefined;
-      }
       if (options?.syncDraft) {
+        if (nextRevision !== undefined && nextRevision > expectedRevision) {
+          drawerRevisionRef.current = nextRevision;
+        } else if (nextRevision === undefined) {
+          drawerRevisionRef.current = undefined;
+        }
         if (options.draftPatch) {
           setDraftState(curr => {
             if (curr.initialSnapshot === null || stableJson(curr.value) !== curr.initialSnapshot) return curr;
@@ -160,6 +160,9 @@ export function ProductionPage() {
           scope: opScope,
           targetRevision: nextRevision !== undefined && nextRevision > expectedRevision ? nextRevision : undefined,
         };
+      } else if (nextRevision === expectedRevision + 1) {
+        // Non-syncDraft ops may only advance the drawer lock when no concurrent commit interleaved.
+        drawerRevisionRef.current = nextRevision;
       }
     }
     return receipt;

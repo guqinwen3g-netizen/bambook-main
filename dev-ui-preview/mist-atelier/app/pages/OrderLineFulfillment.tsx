@@ -38,6 +38,7 @@ export function OrderLineFulfillment({ state, order, line, go, canReadShipping =
   const [openKey, setOpenKey] = React.useState(current?.key), [closing, setClosing] = React.useState(false);
   const closeRevisionRef = React.useRef<number | undefined>(undefined);
   React.useEffect(() => { setOpenKey(current?.key); closeRevisionRef.current = undefined; setClosing(false); }, [line.id, current?.key]);
+  React.useEffect(() => { if (!onCloseLine) { closeRevisionRef.current = undefined; setClosing(false); } }, [!!onCloseLine]);
   const open = stages.find(stage => stage.key === openKey) || current;
   const factories = [...new Set(state.productions.filter(job => job.lineId === line.id && !job.closed).map(job => job.factory))];
   const spec = (line as MistOrderLine & { specification?: string }).specification;
