@@ -282,9 +282,9 @@
     },
     "playback": {
       "status": "passed",
-      "checkedAt": "2026-12-20T02:54:04.759Z",
-      "softwareCommit": "f137a11c9be9fe289ac4480f289f5bc6875a7a0f",
-      "contentSha256": "b50a991ba20d35ce73781d9f8ceb08210ce232dc697ab5a6a9f7605db4c50850"
+      "checkedAt": "2026-12-20T03:06:30.383Z",
+      "softwareCommit": "ef48879b140fe0ffc2420cdff2ca962701667ea2",
+      "contentSha256": "b6d6b3207bb434b5a1d83421cf7866fe9e85d74d07a4622ab3fa22fdae1d672c"
     }
   }
 }
