@@ -54,9 +54,10 @@ export function ClaimRepairWork({goods,state,receivedEventId,busy,canInspect,ope
  },[workspaceId,scopeKey]);
  React.useEffect(()=>{liveRef.current=true;return()=>{liveRef.current=false;};},[]);
  const liveRevision=()=>{
-  const fromReceipt=lastReceiptRevisionRef.current;
+  const sameWorkspace=activeWorkspaceIdRef.current===workspaceId;
+  const fromReceipt=sameWorkspace?lastReceiptRevisionRef.current:undefined;
   const candidate=workspaceRevision!==undefined&&fromReceipt!==undefined?Math.max(workspaceRevision,fromReceipt):(fromReceipt??workspaceRevision);
-  const consumed=consumedRevisionRef.current;
+  const consumed=sameWorkspace?consumedRevisionRef.current:undefined;
   if(candidate!==undefined&&consumed!==undefined&&candidate<=consumed)return undefined;
   return candidate;
  };
@@ -72,7 +73,7 @@ export function ClaimRepairWork({goods,state,receivedEventId,busy,canInspect,ope
   if(!openEditor||!command)return;
   const openedRevision=liveRevision();
   const epoch=scopeEpochRef.current;
-  const scope=activeScopeRef.current;
+  const scope=scopeKey;
   openEditor({title:'返修复检',description:job.batchNumber+' · '+job.quantity+' '+job.unit,fields:[{...field('batch','受检批次','text',false),readonly:true},field('result','复检结果','select',true,[{value:'',label:'请选择'},{value:'pass',label:'合格'},{value:'fail',label:'不合格'}]),field('checkedAt','复检日期','date'),field('basis','复检记录','textarea'),evidence(state,goods)],initialValues:{batch:job.batchNumber+' · '+job.quantity+' '+job.unit,result:'',checkedAt:today(),basis:'',fileId:''},submit:v=>Promise.resolve(runWithRevision(command,{type:'fulfillment.claimInventory.repair.qc',payload:{goodsId:goods.id,repairId:job.id,result:text(v,'result') as 'pass'|'fail',checkedAt:text(v,'checkedAt'),basis:text(v,'basis'),fileIds:ids(v)}},openedRevision)).then(result=>{if(liveRef.current&&scopeEpochRef.current===epoch&&activeScopeRef.current===scope)noteReceiptRevision(result,openedRevision);return result;})});
  };
  return <div className="mist-col">{trips.map(trip=>{return <div className="mist-col" key={trip.id}>

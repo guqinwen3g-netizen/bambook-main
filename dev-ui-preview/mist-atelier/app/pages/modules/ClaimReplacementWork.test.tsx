@@ -238,3 +238,53 @@ it('W147-R2: ReplacementExportReviewBlock isolates late receipts across A->B->A 
  await specReturnedA.submit(payload);
  expect(run).toHaveBeenLastCalledWith(expectedCmd,{expectedRevision:1});
 });
+
+it('W181-C: ClaimReplacementWork under React.StrictMode isolates late receipts across workspace/scope switches and keeps same-scope epoch valid',async()=>{
+ const state=bridge.value.state;
+ const claimA=state.platform.claims[0];
+ const claimB={...structuredClone(claimA),id:'case-b',code:'CLM-B',dispositions:[{...structuredClone(claimA.dispositions[0]),id:'approved-replace-b'}]};
+ const open=vi.fn();
+ let resolveLate!:(v:unknown)=>void;
+ const command=vi.fn()
+  .mockImplementationOnce(()=>new Promise(res=>{resolveLate=res;}))
+  .mockResolvedValueOnce({revision:8})
+  .mockResolvedValueOnce({revision:4})
+  .mockResolvedValueOnce({revision:5});
+ const mountStrict=(claim:any)=>act(()=>root.render(<React.StrictMode><MistRoot><ToastProvider><ClaimReplacementWork state={state} claim={claim} canCreate={true} busy={false} open={open} command={command} onOrder={vi.fn()}/></ToastProvider></MistRoot></React.StrictMode>));
+ const payload={due:'2026-11-01',incoterm:'CPT',deliveryPlace:'柏林',fileId:'proof'};
+ const cmdFor=(dispId:string)=>({type:'platform.claim.replacement.createOrder',payload:{id:dispId,due:'2026-11-01',incoterm:'CPT',deliveryPlace:'柏林',confirmationFileIds:['proof']}});
+
+ bridge.value={...bridge.value,workspace:{id:'ws-rep-a',revision:1}};
+ mountStrict(claimA);
+ await act(async()=>getByRole(host,'button',{name:'生成补发订单'}).click());
+ const specA=open.mock.calls[0][0];
+ const pendingA=specA.submit(payload);
+
+ // Workspace switch A -> B -> A must use B's revision (8) and drop A's late receipt (99).
+ bridge.value={...bridge.value,workspace:{id:'ws-rep-b',revision:8}};
+ mountStrict(claimA);
+ await act(async()=>getByRole(host,'button',{name:'生成补发订单'}).click());
+ const specB=open.mock.calls[1][0];
+ await specB.submit(payload);
+ expect(command).toHaveBeenLastCalledWith(cmdFor('approved-replace'),{expectedRevision:8});
+
+ bridge.value={...bridge.value,workspace:{id:'ws-rep-a',revision:1}};
+ mountStrict(claimA);
+ await act(async()=>{resolveLate({revision:99});await pendingA;});
+
+ // Returned A must send 1 (not poisoned by 99).
+ await act(async()=>getByRole(host,'button',{name:'生成补发订单'}).click());
+ const specReturnedA=open.mock.calls[2][0];
+ await specReturnedA.submit(payload);
+ expect(command).toHaveBeenLastCalledWith(cmdFor('approved-replace'),{expectedRevision:1});
+
+ // Same-scope receipt 4 advances liveRevision under StrictMode.
+ await act(async()=>getByRole(host,'button',{name:'生成补发订单'}).click());
+ const specAdvanced=open.mock.calls[3][0];
+ await specAdvanced.submit(payload);
+ expect(command).toHaveBeenLastCalledWith(cmdFor('approved-replace'),{expectedRevision:4});
+
+ // Scope switch within same workspace also switches claim cleanly without leaking stale epoch.
+ mountStrict(claimB);
+ expect(open).toHaveBeenCalledTimes(4);
+});

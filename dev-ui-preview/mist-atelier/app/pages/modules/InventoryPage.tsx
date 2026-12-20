@@ -711,7 +711,7 @@ export function InventoryPage() {
     {hasClaim && !invalidSource && <div className="mist-section"><Card><div className="mist-card-body mist-col">
       <div className="mist-row" style={{ flexWrap: 'wrap' }}><span className="mist-eyebrow">{uiText("退货收货 · ")}{claim?.code}</span><span className="mist-spacer" /></div>
       <div className="mist-row" style={{ flexWrap: 'wrap' }}>
-        <Select aria-label={uiText("退货条目")} value={selectedGoods} onChange={event => setSelectedGoods(event.target.value)} options={[emptyOption, ...claimGoods.map(goods => ({ value: goods.id, label: `${f?.returnReceipts.find(rt => rt.id === goods.returnReceiptId)?.code || '退货单不可用'} · ${goods.source?.style || ''} · 批准${goods.quantity}${unitSuffix(goods.unit)} / 已收${goods.receivedQuantity || 0}${unitSuffix(goods.unit)}` }))]} />
+        <Select aria-label={uiText("退货条目")} value={selectedGoods} onChange={event => setSelectedGoods(event.target.value)} options={[emptyOption, ...claimGoods.map(goods => ({ value: goods.id, label: `${f?.returnReceipts.find(rt => rt.id === goods.returnReceiptId)?.code || '退货单不可用'} · ${goods.source?.style || ''} · 批准${goods.quantity}${unitSuffix(goods.unit)} / 已收${goods.receivedQuantity || 0}${unitSuffix(goods.unit)}`, preserveLabel: true }))]} />
         {can && <Button variant="primary" icon={PackageMinus} disabled={locked || receivingBlocked} title={uiText(receivingReason || undefined)} onClick={receive}>{uiText("登记收货")}</Button>}
       </div>
       {can && receivingBlocked && receivingReason && !['请先选择退货条目','本条目已全部收货'].includes(receivingReason) && <span className="mist-note">{uiText("登记收货：")}{receivingReason}</span>}
@@ -902,7 +902,8 @@ function StockDetail({ stock, issueBlocker, state, can, locked, canClaims, canQc
     <DetailBlock title={uiText("出入库流水")}>
       {movements.length ? <Timeline events={movements.slice().reverse().map(movement => {
         const isEn = interfaceLocale() === 'en-US';
-        const actionLabel = uiText(movement.kind === 'reject' && movement.quarantineReturnId ? '退供应商' : MOVE_LABEL[movement.kind]);
+        const moveLabel = Object.hasOwn(MOVE_LABEL, movement.kind) ? MOVE_LABEL[movement.kind] : movement.kind;
+        const actionLabel = uiText(movement.kind === 'reject' && movement.quarantineReturnId ? '退供应商' : moveLabel);
         const signedQty = `${movement.kind === 'adjust' && movement.quantity > 0 ? '+' : ''}${movement.quantity}`;
         const qtyText = isEn ? qtyWithUnit(signedQty) : `${signedQty}${stock.unit}`;
         const quarantinedText = movement.quarantinedQuantity

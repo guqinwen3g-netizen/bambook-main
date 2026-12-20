@@ -102,3 +102,59 @@ it('W144: locks expectedRevision on ClaimRepairWork inspect and repair*Spec help
  await thirdSpec.submit({result:'pass',checkedAt:'2026-10-13',basis:'After consumed',fileId:''});
  expect(command.mock.calls.at(-1)).toHaveLength(1);
 });
+
+it('W181-C: under React.StrictMode isolates late receipts across workspace and scope switches and keeps same-scope epoch valid',async()=>{
+ const state=bridge.value.state;
+ const goodsA={id:'goods-a',claimId:'case',repairs:[structuredClone(job)]} as unknown as PlatformClaimGoods;
+ const goodsB={id:'goods-b',claimId:'case',repairs:[{...structuredClone(job),id:'repair-b',batchNumber:'LOT-B'}]} as unknown as PlatformClaimGoods;
+ const openEditor=vi.fn();
+ let resolveLateWs!:(v:unknown)=>void;
+ let resolveLateScope!:(v:unknown)=>void;
+ const command=vi.fn()
+  .mockImplementationOnce(()=>new Promise(res=>{resolveLateWs=res;}))
+  .mockResolvedValueOnce({revision:8})
+  .mockResolvedValueOnce({revision:4})
+  .mockImplementationOnce(()=>new Promise(res=>{resolveLateScope=res;}))
+  .mockResolvedValueOnce({revision:5});
+ const mountStrict=(goods:PlatformClaimGoods)=>act(()=>root.render(<React.StrictMode><MistRoot><ToastProvider><ClaimRepairWork goods={goods} state={state} busy={false} canInspect={()=>true} command={command} openEditor={openEditor}/></ToastProvider></MistRoot></React.StrictMode>));
+ const qcInput={result:'pass',checkedAt:'2026-10-13',basis:'StrictMode check',fileId:''};
+
+ // 1) Workspace switch A -> B -> A must clear receipt cache on B and ignore late receipt from old A epoch.
+ bridge.value={...bridge.value,workspace:{id:'ws-a',revision:1}};
+ mountStrict(goodsA);
+ await act(async()=>getByRole(host,'button',{name:'登记复检'}).click());
+ const specWsA=openEditor.mock.calls[0][0];
+ const pendingWsA=specWsA.submit(qcInput);
+
+ bridge.value={...bridge.value,workspace:{id:'ws-b',revision:8}};
+ mountStrict(goodsA);
+ await act(async()=>getByRole(host,'button',{name:'登记复检'}).click());
+ const specWsB=openEditor.mock.calls[1][0];
+ await specWsB.submit(qcInput);
+ expect(command).toHaveBeenLastCalledWith(expect.objectContaining({type:'fulfillment.claimInventory.repair.qc'}),{expectedRevision:8});
+
+ bridge.value={...bridge.value,workspace:{id:'ws-a',revision:1}};
+ mountStrict(goodsA);
+ await act(async()=>{resolveLateWs({revision:99});await pendingWsA;});
+
+ // Late receipt 99 must NOT poison returned ws-a; normal same-scope receipt 4 must still advance under StrictMode.
+ await act(async()=>getByRole(host,'button',{name:'登记复检'}).click());
+ const specWsAReturn=openEditor.mock.calls[2][0];
+ await specWsAReturn.submit(qcInput);
+ expect(command).toHaveBeenLastCalledWith(expect.objectContaining({type:'fulfillment.claimInventory.repair.qc'}),{expectedRevision:1});
+
+ // Same-scope receipt 4 advances liveRevision even when context stays at revision 1 (StrictMode mount did not bump epoch).
+ await act(async()=>getByRole(host,'button',{name:'登记复检'}).click());
+ const specSameScope=openEditor.mock.calls[3][0];
+ const pendingScopeA=specSameScope.submit(qcInput);
+ expect(command).toHaveBeenLastCalledWith(expect.objectContaining({type:'fulfillment.claimInventory.repair.qc'}),{expectedRevision:4});
+
+ // 2) Within the same workspace, switching goods-a -> goods-b -> goods-a invalidates the late receipt from goods-a.
+ mountStrict(goodsB);
+ mountStrict(goodsA);
+ await act(async()=>{resolveLateScope({revision:88});await pendingScopeA;});
+ await act(async()=>getByRole(host,'button',{name:'登记复检'}).click());
+ const specGoodsAReturn=openEditor.mock.calls[4][0];
+ await specGoodsAReturn.submit(qcInput);
+ expect(command).toHaveBeenLastCalledWith(expect.objectContaining({type:'fulfillment.claimInventory.repair.qc'}),{expectedRevision:4});
+});

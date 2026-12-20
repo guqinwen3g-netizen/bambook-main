@@ -9,6 +9,7 @@ import { applyMistCommand, createMistState, type MistCommand, type MistContext, 
 import { mistBankAccountBalances } from '../../../../../server/src/shared/mistWorkspacePure';
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { ClaimsPage } from './ClaimsPage';
+import { platformLabelText, platformStatus } from './platformShared';
 
 const bridge = vi.hoisted(() => ({
   current: null as any,
@@ -761,5 +762,71 @@ describe('ClaimsPage credit apply & refund alignment', () => {
       type: 'platform.claim.create',
       payload: { orderId, invoiceId: sourceInvoiceId, problem: '旧版建案', fileIds: [] },
     });
+  });
+
+  it('W181-C: guards platformLabelText/platformStatus against prototype keys and renders safeBusinessDate for claimGoods events', async () => {
+    for (const key of ['toString', 'constructor', 'valueOf', 'hasOwnProperty']) {
+      expect(platformLabelText(key)).toBe(key);
+    }
+    const probeHost = document.createElement('div');
+    document.body.append(probeHost);
+    const probeRoot = createRoot(probeHost);
+    try {
+      await act(async () => probeRoot.render(
+        <MistRoot>
+          <ToastProvider>
+            <div>
+              {platformStatus('toString')}
+              {platformStatus('constructor')}
+              {platformStatus('valueOf')}
+            </div>
+          </ToastProvider>
+        </MistRoot>,
+      ));
+      expect(probeHost.textContent).toContain('toString');
+      expect(probeHost.textContent).toContain('constructor');
+      expect(probeHost.textContent).toContain('valueOf');
+      expect(probeHost.textContent).not.toContain('function ');
+    } finally {
+      await act(async () => probeRoot.unmount());
+      probeHost.remove();
+    }
+
+    // Inject prototype-key state/action and cross-midnight UTC timestamps into claimGoods events.
+    const state = bridge.current.state;
+    state.platform.claims.push({
+      id: 'claim-w181c',
+      code: 'CLM-W181C',
+      orderId,
+      invoiceId: sourceInvoiceId,
+      problem: '原型键与跨零点核验',
+      state: 'constructor',
+      fileIds: [],
+      dispositions: [],
+      createdAt: '2026-10-12T18:30:00Z',
+    } as any);
+    state.platform.claimGoods.push({
+      id: 'cg-w181c',
+      claimId: 'claim-w181c',
+      dispositionId: 'disp-w181c',
+      quantity: 2,
+      unit: '件',
+      state: 'toString',
+      destination: 'Scrap',
+      events: [
+        // 2026-10-12T18:30:00Z === 2026-10-13 02:30 Asia/Shanghai (UTC slice would wrongly give 2026-10-12)
+        { at: '2026-10-12T18:30:00Z', action: 'toString', basis: '凌晨入库记录', fileIds: [] },
+        // 2026-10-12T15:30:00Z === 2026-10-12 23:30 Asia/Shanghai (Pacific/Auckland local would wrongly give 2026-10-13)
+        { at: '2026-10-12T15:30:00Z', action: 'constructor', basis: '晚间登记记录', fileIds: [] },
+      ],
+    } as any);
+
+    await mount('claim-w181c');
+    expect(host.textContent).toContain('constructor');
+    expect(host.textContent).toContain('toString');
+    expect(host.textContent).not.toContain('function ');
+    await click('履行记录', host);
+    expect(host.textContent).toContain('2026-10-13 · toString · 凌晨入库记录');
+    expect(host.textContent).toContain('2026-10-12 · constructor · 晚间登记记录');
   });
 });

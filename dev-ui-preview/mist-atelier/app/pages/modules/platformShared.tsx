@@ -23,9 +23,15 @@ export const platformLabel = {
   Scrapped: '已报废', Repairing: '返修中', RepairReady: '待交还', Ready: '待发运', Dispatched: '已发出', HandedBack: '已交还',
 };
 
+export const platformLabelText = (key: string): string => (
+  typeof key === 'string' && Object.hasOwn(platformLabel, key)
+    ? platformLabel[key as keyof typeof platformLabel]
+    : String(key ?? '')
+);
+
 export const platformStatus = (s: string) => (
   <Pill tone={['Closed', 'Resolved', 'Confirmed', 'approved', 'Executed', 'Dispatched', 'HandedBack'].includes(s) ? 'ok' : ['pending', 'Open', 'AwaitingReturn'].includes(s) ? 'warn' : ['rejected', 'Cancelled', 'Voided'].includes(s) ? 'bad' : 'neutral'}>
-    {platformLabel[s as keyof typeof platformLabel] || s}
+    {platformLabelText(s)}
   </Pill>
 );
 

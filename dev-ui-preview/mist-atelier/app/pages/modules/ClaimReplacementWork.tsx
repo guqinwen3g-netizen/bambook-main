@@ -27,9 +27,10 @@ export function ClaimReplacementWork({state,claim,canCreate,busy,open,command,on
  },[workspaceId,scopeKey]);
  React.useEffect(()=>{liveRef.current=true;return()=>{liveRef.current=false;};},[]);
  const liveRevision=()=>{
-  const fromReceipt=lastReceiptRevisionRef.current;
+  const sameWorkspace=activeWorkspaceIdRef.current===workspaceId;
+  const fromReceipt=sameWorkspace?lastReceiptRevisionRef.current:undefined;
   const candidate=workspaceRevision!==undefined&&fromReceipt!==undefined?Math.max(workspaceRevision,fromReceipt):(fromReceipt??workspaceRevision);
-  const consumed=consumedRevisionRef.current;
+  const consumed=sameWorkspace?consumedRevisionRef.current:undefined;
   if(candidate!==undefined&&consumed!==undefined&&candidate<=consumed)return undefined;
   return candidate;
  };
@@ -42,7 +43,7 @@ export function ClaimReplacementWork({state,claim,canCreate,busy,open,command,on
  const openLocked=(build:(submit:(cmd:MistCommand)=>Promise<unknown>)=>ModuleEditorSpec)=>{
   const openedRevision=liveRevision();
   const epoch=scopeEpochRef.current;
-  const scope=activeScopeRef.current;
+  const scope=scopeKey;
   const submit=(cmd:MistCommand)=>{
    const pending=openedRevision!==undefined?command(cmd,{expectedRevision:openedRevision}):command(cmd);
    return Promise.resolve(pending).then(result=>{

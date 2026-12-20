@@ -1320,3 +1320,41 @@ it('W149-R2 B2/B3: warehouse catalog captures revision on click (rev 5 -> 6) and
   await click(getByRole(mv2, 'button', { name: '登记移位' }));
   expect(store.run.mock.calls.at(-1)).toHaveLength(1);
 });
+
+it('W181-C: guards MOVE_LABEL against prototype keys and preserves dynamic claim return select labels in en-US', async () => {
+  // 1) Prototype-chain dangerous movement kinds render literally without crashing or rendering function source.
+  const s = store.state!;
+  s.fulfillment.stock.push(stock('stk-proto', { available: 10 }));
+  s.fulfillment.stockMovements.push(
+    { id: 'mv-proto-1', stockId: 'stk-proto', kind: 'toString' as any, quantity: 2, location: 'A-1', person: 'Ops', note: 'n1', actor: 'Tester', at: '2026-10-13T08:00:00Z' },
+    { id: 'mv-proto-2', stockId: 'stk-proto', kind: 'constructor' as any, quantity: 3, location: 'A-2', person: 'Ops', note: 'n2', actor: 'Tester', at: '2026-10-13T09:00:00Z' },
+  );
+  render('stk-proto');
+  expect(host.textContent).toContain('toString 2');
+  expect(host.textContent).toContain('constructor 3');
+  expect(host.textContent).not.toContain('function ');
+
+  // 2) Return-goods Select option keeps dynamic business labels verbatim via preserveLabel: true in en-US.
+  await act(async () => { await ensureEnglishCatalogue(); setInterfaceLanguage('en-US'); });
+  try {
+    s.platform.claims.push({ id: 'cl-pl', code: 'CL-PL', orderId: 'og', customerId: 'c', problem: 'test', state: 'Open', dispositions: [], fileIds: [], createdAt: '' } as any);
+    s.fulfillment.returnReceipts.push({ id: 'rr-pl', code: '确认关闭', claimId: 'cl-pl', warehouseId: 'wh' } as any);
+    s.platform.claimGoods.push({ id: 'cg-pl', claimId: 'cl-pl', returnReceiptId: 'rr-pl', quantity: 5, receivedQuantity: 1, unit: '件', source: { style: '财务报表', quantity: 5, unit: '件' } } as any);
+    act(() => root.render(
+      <MistRoot>
+        <ToastProvider>
+          <Nav.Provider value={{ route: { view: 'inventory', section: 'claim:cl-pl' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+            <InventoryPage />
+          </Nav.Provider>
+        </ToastProvider>
+      </MistRoot>,
+    ));
+    const sel = host.querySelector('select') as HTMLSelectElement;
+    const opt = [...sel.options].find(o => o.value === 'cg-pl');
+    expect(opt?.textContent).toContain('确认关闭');
+    expect(opt?.textContent).toContain('财务报表');
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
+});
