@@ -134,7 +134,7 @@ describe('main approval first decision and explicit correction facts', () => {
     const f = fixture(), service = createOrderMainApprovalService(f.db);
     await expect(service.decide({ ...f.command, reviewContentVersion: '0'.repeat(64) })).rejects.toMatchObject({ code: 'ORDER_APPROVAL_CONTENT_CHANGED' });
     auth.visible = false;
-    await expect(service.decide(f.command)).rejects.toMatchObject({ code: 'ORDER_NOT_FOUND' });
+    await expect(service.decide(f.command)).rejects.toMatchObject({ code: 'APPROVAL_NOT_FOUND', statusCode: 404 });
     auth.visible = true; auth.actor.permissions = ['orders:read'];
     await expect(service.decide(f.command)).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(f.tx.approvalRequest.updateMany).not.toHaveBeenCalled();
@@ -156,20 +156,41 @@ describe('main approval first decision and explicit correction facts', () => {
     await expect(service.withdraw({ ...input, reason: '另一撤回原因' })).rejects.toMatchObject({ code: 'ORDER_APPROVAL_CONFLICT' });
     await expect(service.withdraw({ ...input, requestKey: 'different-new-key' })).rejects.toMatchObject({ code: 'APPROVAL_ALREADY_DECIDED' });
   });
-  it('W150: returns 404 ORDER_NOT_FOUND for invisible orders before status, version, or assignee checks', async () => {
+  it('W150: returns 404 APPROVAL_NOT_FOUND for invisible orders before locking, status, version, or assignee checks', async () => {
     const f = fixture(), service = createOrderMainApprovalService(f.db);
     auth.visible = false;
     f.approval.status = 'approved';
     f.approval.eligibleReviewerIds = ['other-lead'];
     await expect(service.decide({ ...f.command, decision: 'approved', reviewContentVersion: '0'.repeat(64) }))
-      .rejects.toMatchObject({ code: 'ORDER_NOT_FOUND', statusCode: 404 });
+      .rejects.toMatchObject({ code: 'APPROVAL_NOT_FOUND', statusCode: 404 });
+    expect(f.tx.$queryRaw).not.toHaveBeenCalled();
     expect(f.tx.approvalRequest.updateMany).not.toHaveBeenCalled();
 
     // Also when pending and unassigned
     f.approval.status = 'pending';
     await expect(service.decide({ ...f.command, decision: 'approved' }))
-      .rejects.toMatchObject({ code: 'ORDER_NOT_FOUND', statusCode: 404 });
+      .rejects.toMatchObject({ code: 'APPROVAL_NOT_FOUND', statusCode: 404 });
+    expect(f.tx.$queryRaw).not.toHaveBeenCalled();
     expect(f.tx.approvalRequest.updateMany).not.toHaveBeenCalled();
+  });
+  it('W150: conflict catch re-checks order visibility and returns 404 APPROVAL_NOT_FOUND instead of 409 for invisible orders', async () => {
+    const f = fixture(), service = createOrderMainApprovalService(f.db);
+    f.db.$transaction.mockImplementationOnce(async () => {
+      f.approval.status = 'approved';
+      auth.visible = false;
+      throw new Prisma.PrismaClientKnownRequestError('serialization conflict', { code: 'P2034', clientVersion: 'unit' });
+    });
+    await expect(service.decide(f.command)).rejects.toMatchObject({ code: 'APPROVAL_NOT_FOUND', statusCode: 404 });
+    expect(f.db.$transaction).toHaveBeenCalledTimes(1);
+    expect(f.tx.approvalRequest.updateMany).not.toHaveBeenCalled();
+
+    // Pending conflict on invisible order must also return 404, never 409 ORDER_APPROVAL_CONFLICT
+    const f2 = fixture();
+    f2.db.$transaction.mockImplementationOnce(async () => {
+      auth.visible = false;
+      throw new Prisma.PrismaClientKnownRequestError('serialization conflict', { code: 'P2034', clientVersion: 'unit' });
+    });
+    await expect(createOrderMainApprovalService(f2.db).decide(f2.command)).rejects.toMatchObject({ code: 'APPROVAL_NOT_FOUND', statusCode: 404 });
   });
   it('W150: writes companyId on both approve and reject audit logs', async () => {
     const approveFix = fixture();
@@ -185,18 +206,39 @@ describe('main approval first decision and explicit correction facts', () => {
     await createOrderMainApprovalService(rejectFix.db).decide({ ...rejectFix.command, decision: 'rejected', trustedActor: rejectActor });
     expect(rejectFix.audits.find(row => row.action === 'reject_order_main_approval')?.companyId).toBe('co-reject');
   });
-  it('W150: enforces actor order visibility on listHistory and fails closed with 404', async () => {
+  it('W150: enforces live orders:read (including permissionCeiling) and order visibility on listHistory', async () => {
     const f = fixture(), service = createOrderMainApprovalService(f.db);
     await expect(service.listHistory('order')).rejects.toMatchObject({ code: 'ORDER_NOT_FOUND', statusCode: 404 });
     expect(f.tx.approvalRequest.findMany).not.toHaveBeenCalled();
 
-    auth.visible = false;
-    await expect(service.listHistory('order', auth.actor as any)).rejects.toMatchObject({ code: 'ORDER_NOT_FOUND', statusCode: 404 });
-    expect(f.tx.approvalRequest.findMany).not.toHaveBeenCalled();
+    const loadSpy = vi.spyOn(tokenHelpers, 'loadUserWithRoles').mockResolvedValue({ id: 'lead', status: 'active', deletedAt: null } as any);
+    const buildSpy = vi.spyOn(tokenHelpers, 'buildLoadedAuthTokenPayload');
+    try {
+      // Missing orders:read rejected
+      buildSpy.mockResolvedValueOnce({ userId: 'lead', roles: ['sales'], permissions: ['products:read'], departmentIds: [], authorizationLoaded: true } as any);
+      await expect(service.listHistory('order', { userId: 'lead', permissions: ['orders:read'] } as any)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(f.tx.approvalRequest.findMany).not.toHaveBeenCalled();
 
-    auth.visible = true;
-    const rows = await service.listHistory('order', auth.actor as any);
-    expect(rows).toHaveLength(1);
-    expect(f.tx.approvalRequest.findMany).toHaveBeenCalledTimes(1);
+      // Bounded permissionCeiling revokes orders:read
+      buildSpy.mockResolvedValueOnce({ userId: 'lead', roles: ['sales_manager'], permissions: ['orders:read', 'orders:write'], departmentIds: [], authorizationLoaded: true } as any);
+      await expect(service.listHistory('order', { userId: 'lead', permissionCeiling: ['products:read'] } as any)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(f.tx.approvalRequest.findMany).not.toHaveBeenCalled();
+
+      // Invisible order returns 404
+      buildSpy.mockResolvedValueOnce({ userId: 'lead', roles: ['sales_manager'], permissions: ['orders:read'], departmentIds: [], authorizationLoaded: true } as any);
+      auth.visible = false;
+      await expect(service.listHistory('order', { userId: 'lead', permissions: ['orders:read'] } as any)).rejects.toMatchObject({ code: 'ORDER_NOT_FOUND', statusCode: 404 });
+      expect(f.tx.approvalRequest.findMany).not.toHaveBeenCalled();
+
+      // Authorized and visible succeeds
+      buildSpy.mockResolvedValueOnce({ userId: 'lead', roles: ['sales_manager'], permissions: ['orders:read'], departmentIds: [], authorizationLoaded: true } as any);
+      auth.visible = true;
+      const rows = await service.listHistory('order', { userId: 'lead', permissions: ['orders:read'] } as any);
+      expect(rows).toHaveLength(1);
+      expect(f.tx.approvalRequest.findMany).toHaveBeenCalledTimes(1);
+    } finally {
+      loadSpy.mockRestore();
+      buildSpy.mockRestore();
+    }
   });
 });

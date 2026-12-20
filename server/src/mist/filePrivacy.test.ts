@@ -63,7 +63,7 @@ it('uses current sensitivity when projecting older source snapshots',async()=>{
 });
 it('hides tax-specific free-text explanations while retaining ordinary bill notes and operation identities',async()=>{
  const f=await fixture(),s=f.state;s.payables!.bills[0].state='void';s.payables!.bills[0].voided={at:now,actor:'Finance',reason:'Tax10123.89'};
- s.payables!.bills.push({...s.payables!.bills[0],id:'ordinary-bill',invoiceType:'commercial',taxAmount:0,taxRate:'',fileIds:[],note:'Delivery checked',voided:undefined});
+ s.payables!.bills.push({...s.payables!.bills[0],id:'ordinary-bill',invoiceType:'commercial',taxAmount:0,taxRate:'',fileIds:[],invoiceTypeHistory:undefined,note:'Delivery checked',voided:undefined});
  s.exportRebate={rates:[],claims:[{id:'claim',code:'RC',note:'Tax10123.89',taxable:77876.11,expected:10123.89,fileIds:[],lines:[],receipts:[],approved:{date:'2026-11-13',amount:10123.89,ref:'REF',reason:'Tax10123.89',at:now,actor:'Finance'},state:'approved'} as any]};
  const before=structuredClone(s),privacy=await prepareFilePrivacy(files,workspaceId,s),reader={...actor(),permissions:[...actor().permissions,'tax:read']};
  const next=projectState(s,reader,empty,'owner',undefined,privacy).state;
@@ -260,13 +260,48 @@ it('W150: protects historical vat-special originals after classify to non-vat-sp
  // Authorized tax viewer still has access
  expect(restrictedSensitiveFiles(state,actor('finance',true),'owner',privacy).has(vatOrig.id)).toBe(false);
 
- // Fail-closed fallback when previousType === 'vat-special' lacks a prior vat-special history entry with fileIds
+ // Reverse flow: commercial F0 -> vat-special F1 -> commercial F2 with taxAmount=0 protects only F1
+ const reverseState=empty();
+ reverseState.payables!.bills=[{
+  id:'bill-rev',code:'AP-REV',supplierId:'s1',supplier:'Supplier',
+  invoiceType:'commercial',invoiceNo:'INV-REV',invoiceDate:'2026-11-13',currency:'CNY',
+  amount:1000,taxAmount:0,taxRate:'',lines:[],terms:[],due:'2026-11-13',dueBasis:'Contract',
+  fileIds:['F0','F1','F2'],note:'Historical tax 130.00',state:'void',registeredAt:now,registeredBy:'Finance',
+  voided:{at:now,actor:'Finance',reason:'Void tax 130.00'},
+  invoiceTypeHistory:[
+   {invoiceType:'commercial',fileIds:['F0'],reason:'初始登记',at:now,actor:'Finance',actorId:'finance'},
+   {previousType:'commercial',invoiceType:'vat-special',fileIds:['F1'],reason:'补核专票 130.00',at:now,actor:'Finance',actorId:'finance'},
+   {previousType:'vat-special',invoiceType:'commercial',fileIds:['F2'],reason:'改核普通 130.00',at:now,actor:'Finance',actorId:'finance'},
+  ],
+ }];
+ const reverseIds=taxOriginalFileIds(reverseState);
+ expect(reverseIds.has('F1')).toBe(true);
+ expect(reverseIds.has('F0')).toBe(false);
+ expect(reverseIds.has('F2')).toBe(false);
+ const reverseMasked=projectState(reverseState,actor(),empty,'owner',undefined,privacy).state;
+ expect(reverseMasked.payables!.bills[0]).toMatchObject({note:'',voided:{at:now,actor:'Finance',reason:''}});
+ expect(reverseMasked.payables!.bills[0].invoiceTypeHistory!.map(e=>e.reason)).toEqual(['','','']);
+
+ // Fail-closed fallbacks for partial/missing historical VAT evidence:
  const fallbackState=empty();
  fallbackState.payables!.bills=[
-  {id:'bill-prev-only',invoiceType:'commercial',taxAmount:0,fileIds:['f-fallback'],invoiceTypeHistory:[{previousType:'vat-special',invoiceType:'commercial',fileIds:[],reason:'legacy',at:now,actor:'Finance'}]} as any,
-  {id:'bill-empty-vat-entry',invoiceType:'commercial',taxAmount:0,fileIds:['f-fallback-2'],invoiceTypeHistory:[{invoiceType:'vat-special',fileIds:[],reason:'legacy',at:now,actor:'Finance'}]} as any,
+  // (1) vat-special history entry with empty fileIds alongside other files in bill.fileIds
+  {id:'bill-empty-vat-entry',invoiceType:'commercial',taxAmount:0,fileIds:['f-a','f-b'],invoiceTypeHistory:[
+   {invoiceType:'vat-special',fileIds:[],reason:'legacy',at:now,actor:'Finance'},
+   {previousType:'vat-special',invoiceType:'commercial',fileIds:['f-b'],reason:'changed',at:now,actor:'Finance'},
+  ]} as any,
+  // (2) previousType === 'vat-special' without any prior vat-special entry carrying non-empty fileIds
+  {id:'bill-orphan-prev',invoiceType:'commercial',taxAmount:0,fileIds:['f-prev-a','f-prev-b'],invoiceTypeHistory:[
+   {previousType:'vat-special',invoiceType:'commercial',fileIds:['f-prev-b'],reason:'legacy',at:now,actor:'Finance'},
+  ]} as any,
+  // (3) unattributed initial file in bill.fileIds (e.g. registered without invoiceType) + later vat-special F1 -> commercial F2
+  {id:'bill-unattributed',invoiceType:'commercial',taxAmount:0,fileIds:['f-init','f-vat-1','f-comm-2'],invoiceTypeHistory:[
+   {invoiceType:'vat-special',fileIds:['f-vat-1'],reason:'classify vat',at:now,actor:'Finance'},
+   {previousType:'vat-special',invoiceType:'commercial',fileIds:['f-comm-2'],reason:'classify comm',at:now,actor:'Finance'},
+  ]} as any,
  ];
  const fallbackIds=taxOriginalFileIds(fallbackState);
- expect(fallbackIds.has('f-fallback')).toBe(true);
- expect(fallbackIds.has('f-fallback-2')).toBe(true);
+ for(const id of ['f-a','f-b','f-prev-a','f-prev-b','f-init','f-vat-1','f-comm-2']){
+  expect(fallbackIds.has(id)).toBe(true);
+ }
 });

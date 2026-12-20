@@ -16,21 +16,47 @@ const storedDigest = (file: { sha256?: string } | undefined) => file?.sha256 && 
 
 export const hasTaxAmount = (taxAmount: unknown) => typeof taxAmount === 'number' && Number.isFinite(taxAmount) && taxAmount !== 0;
 
-function billTaxOriginalFileIds(bill: NonNullable<MistState['payables']>['bills'][number]): string[] {
+export type SupplierBillPrivacyTarget = NonNullable<MistState['payables']>['bills'][number];
+
+export function billHasHistoricalVatSpecial(bill: SupplierBillPrivacyTarget): boolean {
   const history = bill.invoiceTypeHistory || [];
+  return history.some(entry => entry.invoiceType === 'vat-special' || entry.previousType === 'vat-special');
+}
+
+function billTaxOriginalFileIds(bill: SupplierBillPrivacyTarget): string[] {
+  const history = bill.invoiceTypeHistory || [];
+  const billFiles = (bill.fileIds || []).filter(Boolean);
   if (bill.invoiceType === 'vat-special' || hasTaxAmount(bill.taxAmount)) {
     return [
-      ...(bill.fileIds || []),
-      ...history.flatMap(entry => entry.fileIds || []),
-    ].filter(Boolean);
+      ...billFiles,
+      ...history.flatMap(entry => entry.fileIds || []).filter(Boolean),
+    ];
   }
+  if (!billHasHistoricalVatSpecial(bill)) return [];
+
   // 专票被 classify 改为非专票且 taxAmount 归零后，历史专票条目关联的原件仍须受 sensitive:tax_base 保护，
-  // 同时避免误标后续仅挂在非专票条目上的新附件。若历史专票缺少原件列表或仅留存 previousType，则 fail-closed 覆盖 bill.fileIds。
-  const vatHistoryEntries = history.filter(entry => entry.invoiceType === 'vat-special');
-  const hadVatPrevious = history.some(entry => entry.previousType === 'vat-special');
-  if (!vatHistoryEntries.length && !hadVatPrevious) return [];
-  const vatHistoryFileIds = vatHistoryEntries.flatMap(entry => entry.fileIds || []).filter(Boolean);
-  return vatHistoryFileIds.length > 0 ? vatHistoryFileIds : (bill.fileIds || []).filter(Boolean);
+  // 同时避免误标仅归属于非专票条目的新/旧附件。若满足以下任一证据缺失条件，fail-closed 覆盖全部 bill.fileIds：
+  // 1. 存在 invoiceType === 'vat-special' 但没有非空 fileIds 的条目；
+  // 2. 存在 history[i].previousType === 'vat-special'，但前序 0..i-1 无任何带非空 fileIds 的 vat-special 条目；
+  // 3. bill.fileIds 中存在未出现在任何 history[*].fileIds 中的未归属初始文件。
+  const vatHistoryFileIds = history
+    .filter(entry => entry.invoiceType === 'vat-special')
+    .flatMap(entry => entry.fileIds || [])
+    .filter(Boolean);
+  const hasEmptyVatEntry = history.some(
+    entry => entry.invoiceType === 'vat-special' && !(entry.fileIds || []).filter(Boolean).length,
+  );
+  const hasOrphanPreviousVat = history.some((entry, idx) =>
+    entry.previousType === 'vat-special'
+    && !history.slice(0, idx).some(prev => prev.invoiceType === 'vat-special' && (prev.fileIds || []).filter(Boolean).length > 0),
+  );
+  const attributedFileIds = new Set(history.flatMap(entry => entry.fileIds || []).filter(Boolean));
+  const hasUnattributedBillFile = billFiles.some(id => !attributedFileIds.has(id));
+
+  if (hasEmptyVatEntry || hasOrphanPreviousVat || hasUnattributedBillFile) {
+    return [...vatHistoryFileIds, ...billFiles];
+  }
+  return vatHistoryFileIds;
 }
 
 export function taxOriginalFileIds(state: MistState): Set<string> {

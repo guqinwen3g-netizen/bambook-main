@@ -17,6 +17,7 @@ import { normalizeGarmentFulfillment } from './internalFabricPolicy';
 import { assertFabricSupplyTermsParty } from './fabricSupplyTermsService';
 import { currentCompanyId } from '../auth/requestCompanyContext';
 import { buildLoadedAuthTokenPayload, loadUserWithRoles } from '../auth/tokenHelpers';
+import { loadOrderQueryReadAccess } from './orderQueryReadAccess';
 
 export const ORDER_MAIN_APPROVAL_ACTION = 'order:main_approval';
 const OWNER_ROLE_IDS = new Set([SYSTEM_ROLE_IDS.SUPER_ADMIN]);
@@ -124,11 +125,12 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
     return { assignments, users: users.filter((user: any) => eligible.has(user.id)).map(({ roles, ...user }: any) => ({ ...user, isOwner: roles.some(owner) })) };
   }
 
-  // 内部服务方法，当前未直接挂载 HTTP 路由；未传 actor 或订单不可见时 fail-closed 返回 404。
+  // 内部服务方法，当前未直接挂载 HTTP 路由；经 loadOrderQueryReadAccess 实时核验账号有效、orders:read（含 permissionCeiling）及订单可见范围。
   async function listHistory(orderId: string, actor?: TokenPayload | null) {
-    if (!actor?.userId) throw new OrderMainApprovalError('ORDER_NOT_FOUND', 404, '关联订单不在当前可操作范围。');
-    const visible = await prisma.order.findFirst({ where: { id: orderId, deletedAt: null, AND: [await freshOrderLineScope(prisma, actor)] }, select: { id: true } });
-    if (!visible) throw new OrderMainApprovalError('ORDER_NOT_FOUND', 404, '关联订单不在当前可操作范围。');
+    if (!actor?.userId) throw new OrderMainApprovalError('ORDER_NOT_FOUND', 404, '关联订单不存在或不在当前可读范围。');
+    const access = await loadOrderQueryReadAccess(prisma, { actor });
+    const visible = await prisma.order.findFirst({ where: { id: orderId, deletedAt: null, AND: [access.orderWhere] }, select: { id: true } });
+    if (!visible) throw new OrderMainApprovalError('ORDER_NOT_FOUND', 404, '关联订单不存在或不在当前可读范围。');
     const items = await prisma.approvalRequest.findMany({ where: { actionType: ORDER_MAIN_APPROVAL_ACTION, targetType: 'Order', targetId: orderId },
       include: { requester: { select: { id: true, displayName: true } }, reviewer: { select: { id: true, displayName: true } } },
       orderBy: { createdAt: 'desc' } });
@@ -175,20 +177,24 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
     let committedEvent: Parameters<typeof persistBusinessEventInTransaction>[1] | undefined;
     let result;
     try { result = await prisma.$transaction(async (tx: any) => {
-      await currentOrderLineWriteActor(tx, prior, 'update');
+      let currentActor = await currentOrderLineWriteActor(tx, prior, 'update');
+      if (!hasScope({ ...currentActor, roles: [] }, 'orders:write')) throw new OrderMainApprovalError('FORBIDDEN', 403, '当前账号没有订单审批写权限。');
       const target = await tx.approvalRequest.findUnique({ where: { id: input.approvalId }, select: { targetId: true, targetType: true, actionType: true } });
       if (!target?.targetId || target.targetType !== 'Order' || target.actionType !== ORDER_MAIN_APPROVAL_ACTION)
         throw new OrderMainApprovalError('APPROVAL_NOT_FOUND', 404, '主单审批不存在。');
+      // 锁前先校验目标订单可见性与租户范围，避免跨租户锁探测与存在性预言机（参照 orderLineWriteAccess）。
+      const preVisible = await tx.order.findFirst({ where: { id: target.targetId, deletedAt: null, AND: [await freshOrderLineScope(tx, currentActor)] }, select: { id: true } });
+      if (!preVisible) throw new OrderMainApprovalError('APPROVAL_NOT_FOUND', 404, '主单审批不存在。');
       await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${target.targetId} FOR UPDATE`;
       await tx.$queryRaw`SELECT "id" FROM "ApprovalRequest" WHERE "id" = ${input.approvalId} FOR UPDATE`;
-      const currentActor = await currentOrderLineWriteActor(tx, prior, 'update');
+      currentActor = await currentOrderLineWriteActor(tx, prior, 'update');
       if (!hasScope({ ...currentActor, roles: [] }, 'orders:write')) throw new OrderMainApprovalError('FORBIDDEN', 403, '当前账号没有订单审批写权限。');
       const approval = await tx.approvalRequest.findUnique({ where: { id: input.approvalId } });
       if (!approval || approval.actionType !== ORDER_MAIN_APPROVAL_ACTION || approval.targetType !== 'Order' || !approval.targetId)
         throw new OrderMainApprovalError('APPROVAL_NOT_FOUND', 404, '主单审批不存在。');
-      // 对照 withdraw：先校验目标订单可见性与租户范围，再校验审批状态、版本与指派资格，避免跨租户错误预言机。
-      const visible = await tx.order.findFirst({ where: { id: target.targetId, deletedAt: null, AND: [await freshOrderLineScope(tx, currentActor)] } });
-      if (!visible || approval.targetId !== visible.id) throw new OrderMainApprovalError('ORDER_NOT_FOUND', 404, '关联订单不在当前可操作范围。');
+      // 锁后二次复检可见性与关联一致性，统一返回 404 APPROVAL_NOT_FOUND 消除状态/指派预言机。
+      const visible = await tx.order.findFirst({ where: { id: target.targetId, deletedAt: null, AND: [await freshOrderLineScope(tx, currentActor)] }, select: { id: true } });
+      if (!visible || approval.targetId !== visible.id) throw new OrderMainApprovalError('APPROVAL_NOT_FOUND', 404, '主单审批不存在。');
       if (approval.status !== 'pending') throw new OrderMainApprovalError('APPROVAL_ALREADY_DECIDED', 409, '该主单审批已由其他审批人处理。');
       // 传入时必须精确匹配（含空串拦截）；当前无直接 HTTP 路由调用 decide，缺省仅兼容既有调用契约。
       if (input.reviewContentVersion !== undefined && input.reviewContentVersion !== approvalReviewContentVersion(approval))
@@ -196,7 +202,7 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
       if (!asIds(approval.eligibleReviewerIds).includes(input.actorId)) throw new OrderMainApprovalError('APPROVAL_NOT_ASSIGNED', 403, '你不在该订单提交时冻结的审批授权名单中。');
       const payload: any = approval.payload || {};
       const order = await tx.order.findUnique({ where: { id: approval.targetId }, include: { lines: { orderBy: { lineNumber: 'asc' } } } });
-      if (!order || order.deletedAt) throw new OrderMainApprovalError('ORDER_NOT_FOUND', 404, '关联订单不存在。');
+      if (!order || order.deletedAt) throw new OrderMainApprovalError('APPROVAL_NOT_FOUND', 404, '主单审批不存在。');
       const currentReviewers = await resolveEligibleReviewerIds(tx, orderApprovalBusinessLine(order), currentActor?.companyId ?? prior.companyId);
       if (!currentReviewers.includes(input.actorId)) throw new OrderMainApprovalError('APPROVAL_NOT_ASSIGNED', 403, '当前账号已不具备该业务域的主单审批资格。');
       const frozenEvidence = verifyOrderMainFrozenEvidence(approval, order);
@@ -259,10 +265,15 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
     }, { isolationLevel: 'Serializable' }); }
     catch (error) {
       if (!isOrderLineStorageConflict(error)) throw error;
-      await currentOrderLineWriteActor(prisma, prior, 'update');
+      const conflictActor = await currentOrderLineWriteActor(prisma, prior, 'update');
+      if (!hasScope({ ...conflictActor, roles: [] }, 'orders:write')) throw new OrderMainApprovalError('FORBIDDEN', 403, '当前账号没有订单审批写权限。');
       const current = await prisma.approvalRequest.findUnique({ where: { id: input.approvalId } });
+      if (!current?.targetId || current.actionType !== ORDER_MAIN_APPROVAL_ACTION || current.targetType !== 'Order')
+        throw new OrderMainApprovalError('APPROVAL_NOT_FOUND', 404, '主单审批不存在。');
+      const visible = await prisma.order.findFirst({ where: { id: current.targetId, deletedAt: null, AND: [await freshOrderLineScope(prisma, conflictActor)] }, select: { id: true } });
+      if (!visible) throw new OrderMainApprovalError('APPROVAL_NOT_FOUND', 404, '主单审批不存在。');
       // Re-read only. Never rerun a losing decision transaction.
-      if (current?.actionType === ORDER_MAIN_APPROVAL_ACTION && current.status !== 'pending')
+      if (current.status !== 'pending')
         throw new OrderMainApprovalError('APPROVAL_ALREADY_DECIDED', 409, '该主单审批已处理，请重新读取实际审批人和结果。');
       throw new OrderMainApprovalError('ORDER_APPROVAL_CONFLICT', 409, '主单审批正在被处理，请刷新后重试。');
     }

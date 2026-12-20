@@ -21,7 +21,7 @@ import { COMPANY_MAINTAIN_SCOPE, LINE_SUPERVISOR_SCOPE } from './companyLibrary'
 import { PERMISSION_SCOPES } from '../_shared/rolePermissionMatrix';
 import { projectSeals } from '../shared/mistSeals';
 import { currentCrmCalendar } from '../shared/mistCrmCalendar';
-import { fileMaintainer, hasTaxAmount, restrictedSensitiveFiles, type FilePrivacyContext } from './filePrivacy';
+import { billHasHistoricalVatSpecial, fileMaintainer, hasTaxAmount, restrictedSensitiveFiles, type FilePrivacyContext } from './filePrivacy';
 /**
  * 公司访问与读投影。
  * - 成员资格只决定"能不能进这家公司"，看到哪些业务数据仍由账号自身现有岗位的读权限决定；
@@ -271,7 +271,7 @@ export function rebateReceiptIds(state: MistState): Set<string> {
  */
 export function maskTaxBase(next: MistState) {
   if (next.payables?.bills?.length) next.payables = { ...next.payables, bills: next.payables.bills.map(b => {
-    const taxDocument = b.invoiceType === 'vat-special' || hasTaxAmount(b.taxAmount);
+    const taxDocument = b.invoiceType === 'vat-special' || hasTaxAmount(b.taxAmount) || billHasHistoricalVatSpecial(b);
     return { ...b, taxAmount: 0, taxRate: '', taxMasked: true,
       // 财务票据自由备注及税务核对原因不能直接恢复被隐藏的税额；业务条款仍在来源合同/结算中。
       ...(taxDocument ? { note: '', ...(b.voided ? { voided: { ...b.voided, reason: '' } } : {}),
