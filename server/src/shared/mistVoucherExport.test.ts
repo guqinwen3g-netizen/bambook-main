@@ -934,3 +934,342 @@ describe('Wave 61-Fix-A: 预付退款冲回科目与严格金额/税率校验', 
     expect(() => monthlyVouchers(badRebate, '2026-10')).toThrow('核准金额超过应退税额');
   });
 });
+
+describe('Wave 142 Pack D: 国内增值税部分退税/冲减累计拆分与尾笔轧差', () => {
+  const toMinor = (v: number | null) => Math.round((v || 0) * 100);
+  const assertAllBalancedAndNonNegative = (rows: ReturnType<typeof monthlyVouchers>) => {
+    for (const row of rows) {
+      expect(row.amount).toBeGreaterThanOrEqual(0);
+      if (row.debit !== null) expect(row.debit).toBeGreaterThanOrEqual(0);
+      if (row.credit !== null) expect(row.credit).toBeGreaterThanOrEqual(0);
+    }
+    for (const no of new Set(rows.map(l => l.no))) {
+      const voucher = rows.filter(l => l.no === no);
+      const dr = voucher.reduce((s, l) => s + toMinor(l.debit), 0);
+      const cr = voucher.reduce((s, l) => s + toMinor(l.credit), 0);
+      expect(dr).toBe(cr);
+    }
+  };
+  const netDebitMinor = (rows: ReturnType<typeof monthlyVouchers>, acc: string) =>
+    rows.filter(l => l.account === acc).reduce((s, l) => s + toMinor(l.debit) - toMinor(l.credit), 0);
+  const makeDomesticInvoice = (overrides: Record<string, unknown> = {}) => ({
+    id: 'dvi-10',
+    code: 'DVI-10',
+    orderId: 'o-dom',
+    order: 'SO-DOM-10',
+    customerId: 'c-dom',
+    customer: '华东客户',
+    due: '2026-11-30',
+    issuedAt: '2026-10-01',
+    amount: 10,
+    open: 10,
+    currency: 'CNY',
+    financeStatus: 'confirmed',
+    invoiceKind: 'domestic_vat',
+    vatRate: 13,
+    taxAmount: 1.15,
+    vatInvoiceNo: '26310010',
+    ...overrides,
+  });
+
+  it('10.00 CNY / 13% 分两次各退 5.00（同月与跨月）累计 net=8.85、tax=1.15 精确归零', () => {
+    // 1) 同月两次各退 5.00（贷项退款 + 贷项抵扣）
+    const sameMonth = createMistState(ctx, 'empty');
+    sameMonth.invoices.push(makeDomesticInvoice() as any);
+    sameMonth.platform.credits.push(
+      { id: 'cn-1', code: 'CN-1', claimId: 'cl-1', sourceInvoiceId: 'dvi-10', customerId: 'c-dom', currency: 'CNY', amount: 5, createdAt: '2026-10-05T02:00:00Z' } as any,
+      { id: 'cn-2', code: 'CN-2', claimId: 'cl-2', sourceInvoiceId: 'dvi-10', customerId: 'c-dom', currency: 'CNY', amount: 5, createdAt: '2026-10-06T02:00:00Z' } as any,
+    );
+    sameMonth.platform.creditApplications.push(
+      { id: 'ca-1', creditId: 'cn-1', invoiceId: 'dvi-10', amount: 5, at: '2026-10-05T04:00:00Z', actor: '林舒' } as any,
+      { id: 'ca-2', creditId: 'cn-2', invoiceId: 'dvi-10', amount: 5, at: '2026-10-12T04:00:00Z', actor: '林舒' } as any,
+    );
+
+    const oct = monthlyVouchers(sameMonth, '2026-10');
+    assertAllBalancedAndNonNegative(oct);
+    expect(oct.filter(l => l.source === 'CN-1').map(l => [l.account, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.revenue[0], 4.42, null],
+      [ACCOUNTS.outputVat[0], 0.58, null],
+      [ACCOUNTS.receivable[0], null, 5],
+    ]);
+    expect(oct.filter(l => l.source === 'CN-2').map(l => [l.account, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.revenue[0], 4.43, null],
+      [ACCOUNTS.outputVat[0], 0.57, null],
+      [ACCOUNTS.receivable[0], null, 5],
+    ]);
+    expect(netDebitMinor(oct, ACCOUNTS.revenue[0])).toBe(0);
+    expect(netDebitMinor(oct, ACCOUNTS.outputVat[0])).toBe(0);
+    expect(netDebitMinor(oct, ACCOUNTS.receivable[0])).toBe(0);
+
+    // 2) 跨月两次各退 5.00（2026-10 退 5.00，2026-11 退 5.00）
+    const crossMonth = createMistState(ctx, 'empty');
+    crossMonth.invoices.push(makeDomesticInvoice() as any);
+    crossMonth.platform.credits.push(
+      { id: 'cn-x1', code: 'CN-X1', claimId: 'cl-1', sourceInvoiceId: 'dvi-10', customerId: 'c-dom', currency: 'CNY', amount: 5, createdAt: '2026-10-05T02:00:00Z' } as any,
+      { id: 'cn-x2', code: 'CN-X2', claimId: 'cl-2', sourceInvoiceId: 'dvi-10', customerId: 'c-dom', currency: 'CNY', amount: 5, createdAt: '2026-11-05T02:00:00Z' } as any,
+    );
+    crossMonth.platform.creditApplications.push(
+      { id: 'ca-x1', creditId: 'cn-x1', paymentId: 'pay-x1', amount: 5, at: '2026-10-10T02:00:00Z', actor: '林舒' } as any,
+      { id: 'ca-x2', creditId: 'cn-x2', paymentId: 'pay-x2', amount: 5, at: '2026-11-10T02:00:00Z', actor: '林舒' } as any,
+    );
+    crossMonth.payments.push(
+      { id: 'pay-x1', code: 'PV-X1', date: '2026-10-10', payee: '华东客户', amount: 5, currency: 'CNY', ref: '退款1' },
+      { id: 'pay-x2', code: 'PV-X2', date: '2026-11-10', payee: '华东客户', amount: 5, currency: 'CNY', ref: '退款2' },
+    );
+    const octX = monthlyVouchers(crossMonth, '2026-10');
+    const novX = monthlyVouchers(crossMonth, '2026-11');
+    assertAllBalancedAndNonNegative(octX);
+    assertAllBalancedAndNonNegative(novX);
+    expect(octX.filter(l => l.source === 'PV-X1').map(l => [l.account, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.revenue[0], 4.42, null],
+      [ACCOUNTS.outputVat[0], 0.58, null],
+      [ACCOUNTS.bank[0], null, 5],
+    ]);
+    expect(novX.filter(l => l.source === 'PV-X2').map(l => [l.account, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.revenue[0], 4.43, null],
+      [ACCOUNTS.outputVat[0], 0.57, null],
+      [ACCOUNTS.bank[0], null, 5],
+    ]);
+    const combinedX = [...octX, ...novX];
+    expect(netDebitMinor(combinedX, ACCOUNTS.revenue[0])).toBe(0);
+    expect(netDebitMinor(combinedX, ACCOUNTS.outputVat[0])).toBe(0);
+  });
+
+  it('分 3 次不均等冲减（3.33 + 3.33 + 3.34）与红冲更正/退货退款/贷项抵扣混合顺序均精确归零且与输入顺序无关', () => {
+    const buildMixed = (reverseOrder: boolean) => {
+      const state = createMistState(ctx, 'empty');
+      state.invoices.push(makeDomesticInvoice({
+        writeoffs: [
+          { id: 'wo-2', kind: 'correction', currency: 'CNY', amount: 3.33, reason: '红冲更正', at: '2026-10-12T04:00:00Z', actor: '林舒' },
+        ],
+      }) as any);
+      const credits = [
+        { id: 'cn-1', code: 'CN-M1', claimId: 'cl-1', sourceInvoiceId: 'dvi-10', customerId: 'c-dom', currency: 'CNY', amount: 3.33, createdAt: '2026-10-08T02:00:00Z' },
+        { id: 'cn-3', code: 'CN-M3', claimId: 'cl-3', sourceInvoiceId: 'dvi-10', customerId: 'c-dom', currency: 'CNY', amount: 3.34, createdAt: '2026-10-15T02:00:00Z' },
+      ];
+      const apps = [
+        { id: 'ca-1', creditId: 'cn-1', invoiceId: 'dvi-10', amount: 3.33, at: '2026-10-08T04:00:00Z', actor: '林舒' },
+        { id: 'ca-3', creditId: 'cn-3', paymentId: 'pay-3', amount: 3.34, at: '2026-10-15T04:00:00Z', actor: '林舒' },
+      ];
+      const payments = [
+        { id: 'pay-3', code: 'PV-M3', date: '2026-10-15', payee: '华东客户', amount: 3.34, currency: 'CNY', ref: '尾笔退货退款' },
+      ];
+      state.platform.credits.push(...(reverseOrder ? [...credits].reverse() : credits) as any);
+      state.platform.creditApplications.push(...(reverseOrder ? [...apps].reverse() : apps) as any);
+      state.payments.push(...(reverseOrder ? [...payments].reverse() : payments));
+      return state;
+    };
+
+    const forward = monthlyVouchers(buildMixed(false), '2026-10');
+    const reversed = monthlyVouchers(buildMixed(true), '2026-10');
+    assertAllBalancedAndNonNegative(forward);
+    assertAllBalancedAndNonNegative(reversed);
+
+    // 乱序输入产出完全一致的拆分金额与科目
+    expect(reversed.map(l => [l.date, l.source, l.account, l.debit, l.credit]))
+      .toEqual(forward.map(l => [l.date, l.source, l.account, l.debit, l.credit]));
+
+    // 逐笔断言：3.33 -> (2.95, 0.38), 3.33 -> (2.94, 0.39), 3.34 -> 尾笔轧差 (2.96, 0.38)
+    expect(forward.filter(l => l.source === 'CN-M1').map(l => [l.account, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.revenue[0], 2.95, null],
+      [ACCOUNTS.outputVat[0], 0.38, null],
+      [ACCOUNTS.receivable[0], null, 3.33],
+    ]);
+    const corrNo = forward.find(l => l.summary.startsWith('红冲更正'))!.no;
+    expect(forward.filter(l => l.no === corrNo).map(l => [l.account, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.revenue[0], 2.94, null],
+      [ACCOUNTS.outputVat[0], 0.39, null],
+      [ACCOUNTS.receivable[0], null, 3.33],
+    ]);
+    expect(forward.filter(l => l.source === 'PV-M3').map(l => [l.account, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.revenue[0], 2.96, null],
+      [ACCOUNTS.outputVat[0], 0.38, null],
+      [ACCOUNTS.bank[0], null, 3.34],
+    ]);
+    expect(netDebitMinor(forward, ACCOUNTS.revenue[0])).toBe(0);
+    expect(netDebitMinor(forward, ACCOUNTS.outputVat[0])).toBe(0);
+  });
+
+  it('乱序输入（多笔红冲与贷项抵扣打乱排列）保持确定性且全额单笔退/0% 税率表现正确', () => {
+    // 1) 多笔同/跨日乱序 writeoffs 与 creditApplications
+    const makeShuffled = (woOrder: number[], caOrder: number[]) => {
+      const state = createMistState(ctx, 'empty');
+      const allWriteoffs = [
+        { id: 'wo-a', kind: 'correction', currency: 'CNY', amount: 2.01, reason: 'A', at: '2026-10-05T02:00:00Z', actor: '林舒' },
+        { id: 'wo-b', kind: 'correction', currency: 'CNY', amount: 2.99, reason: 'B', at: '2026-10-09T02:00:00Z', actor: '林舒' },
+      ];
+      const allCredits = [
+        { id: 'cn-a', code: 'CN-SA', claimId: 'cl-a', sourceInvoiceId: 'dvi-10', customerId: 'c-dom', currency: 'CNY', amount: 1.50, createdAt: '2026-10-04T02:00:00Z' },
+        { id: 'cn-b', code: 'CN-SB', claimId: 'cl-b', sourceInvoiceId: 'dvi-10', customerId: 'c-dom', currency: 'CNY', amount: 3.50, createdAt: '2026-10-12T02:00:00Z' },
+      ];
+      const allApps = [
+        { id: 'ca-a', creditId: 'cn-a', invoiceId: 'dvi-10', amount: 1.50, at: '2026-10-04T02:00:00Z', actor: '林舒' },
+        { id: 'ca-b', creditId: 'cn-b', invoiceId: 'dvi-10', amount: 3.50, at: '2026-10-12T02:00:00Z', actor: '林舒' },
+      ];
+      state.invoices.push(makeDomesticInvoice({ writeoffs: woOrder.map(i => allWriteoffs[i]) }) as any);
+      state.platform.credits.push(...(caOrder.map(i => allCredits[i]) as any));
+      state.platform.creditApplications.push(...(caOrder.map(i => allApps[i]) as any));
+      return monthlyVouchers(state, '2026-10');
+    };
+    const r1 = makeShuffled([0, 1], [0, 1]);
+    const r2 = makeShuffled([1, 0], [1, 0]);
+    assertAllBalancedAndNonNegative(r1);
+    assertAllBalancedAndNonNegative(r2);
+    expect(r2.map(l => [l.date, l.summary, l.account, l.debit, l.credit]))
+      .toEqual(r1.map(l => [l.date, l.summary, l.account, l.debit, l.credit]));
+    expect(netDebitMinor(r1, ACCOUNTS.revenue[0])).toBe(0);
+    expect(netDebitMinor(r1, ACCOUNTS.outputVat[0])).toBe(0);
+
+    // 2) 单笔全额退 + 0% 税率
+    const single = createMistState(ctx, 'empty');
+    single.invoices.push(
+      makeDomesticInvoice({ id: 'dvi-s1', code: 'DVI-S1', amount: 10, vatRate: 13, taxAmount: 1.15 }) as any,
+      makeDomesticInvoice({ id: 'dvi-s0', code: 'DVI-S0', amount: 10, vatRate: 0, taxAmount: 0 }) as any,
+    );
+    single.platform.credits.push(
+      { id: 'cn-s1', code: 'CN-S1', claimId: 'cl-s1', sourceInvoiceId: 'dvi-s1', customerId: 'c-dom', currency: 'CNY', amount: 10, createdAt: '2026-10-08T02:00:00Z' } as any,
+      { id: 'cn-s0', code: 'CN-S0', claimId: 'cl-s0', sourceInvoiceId: 'dvi-s0', customerId: 'c-dom', currency: 'CNY', amount: 10, createdAt: '2026-10-08T02:00:00Z' } as any,
+    );
+    single.platform.creditApplications.push(
+      { id: 'ca-s1', creditId: 'cn-s1', invoiceId: 'dvi-s1', amount: 10, at: '2026-10-08T04:00:00Z', actor: '林舒' } as any,
+      { id: 'ca-s0', creditId: 'cn-s0', invoiceId: 'dvi-s0', amount: 10, at: '2026-10-08T04:00:00Z', actor: '林舒' } as any,
+    );
+    const singleRows = monthlyVouchers(single, '2026-10');
+    assertAllBalancedAndNonNegative(singleRows);
+    expect(singleRows.filter(l => l.source === 'CN-S1').map(l => [l.account, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.revenue[0], 8.85, null],
+      [ACCOUNTS.outputVat[0], 1.15, null],
+      [ACCOUNTS.receivable[0], null, 10],
+    ]);
+    expect(singleRows.filter(l => l.source === 'CN-S0').map(l => [l.account, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.revenue[0], 10, null],
+      [ACCOUNTS.receivable[0], null, 10],
+    ]);
+    expect(netDebitMinor(singleRows, ACCOUNTS.revenue[0])).toBe(0);
+    expect(netDebitMinor(singleRows, ACCOUNTS.outputVat[0])).toBe(0);
+  });
+
+  it('落库 taxAmount 与公式值存在 1 分差异（1.16 / 1.14）或极端 0 税额时尾笔轧差精确归零且无负税额', () => {
+    for (const [taxAmount, firstNet, firstTax, secondNet, secondTax] of [
+      [1.16, 4.42, 0.58, 4.42, 0.58], // 比公式 1.15 高 1 分：8.84 + 1.16
+      [1.14, 4.42, 0.58, 4.44, 0.56], // 比公式 1.15 低 1 分：8.86 + 1.14
+      [0.01, 4.99, 0.01, 5.00, 0.00], // 极端低税额钳制，绝不产生负税额
+      [0.00, 5.00, 0.00, 5.00, 0.00], // vatRate=13 但落库 taxAmount=0，绝不虚构销项税
+    ] as const) {
+      const state = createMistState(ctx, 'empty');
+      state.invoices.push(makeDomesticInvoice({ taxAmount }) as any);
+      state.platform.credits.push(
+        { id: 'cn-1', code: 'CN-D1', claimId: 'cl-1', sourceInvoiceId: 'dvi-10', customerId: 'c-dom', currency: 'CNY', amount: 5, createdAt: '2026-10-05T02:00:00Z' } as any,
+        { id: 'cn-2', code: 'CN-D2', claimId: 'cl-2', sourceInvoiceId: 'dvi-10', customerId: 'c-dom', currency: 'CNY', amount: 5, createdAt: '2026-10-12T02:00:00Z' } as any,
+      );
+      state.platform.creditApplications.push(
+        { id: 'ca-1', creditId: 'cn-1', invoiceId: 'dvi-10', amount: 5, at: '2026-10-05T04:00:00Z', actor: '林舒' } as any,
+        { id: 'ca-2', creditId: 'cn-2', invoiceId: 'dvi-10', amount: 5, at: '2026-10-12T04:00:00Z', actor: '林舒' } as any,
+      );
+      const rows = monthlyVouchers(state, '2026-10');
+      assertAllBalancedAndNonNegative(rows);
+      const c1 = rows.filter(l => l.source === 'CN-D1');
+      const c2 = rows.filter(l => l.source === 'CN-D2');
+      expect(toMinor(c1.find(l => l.account === ACCOUNTS.revenue[0])?.debit ?? 0)).toBe(Math.round(firstNet * 100));
+      expect(toMinor(c1.find(l => l.account === ACCOUNTS.outputVat[0])?.debit ?? 0)).toBe(Math.round(firstTax * 100));
+      expect(toMinor(c2.find(l => l.account === ACCOUNTS.revenue[0])?.debit ?? 0)).toBe(Math.round(secondNet * 100));
+      expect(toMinor(c2.find(l => l.account === ACCOUNTS.outputVat[0])?.debit ?? 0)).toBe(Math.round(secondTax * 100));
+      expect(netDebitMinor(rows, ACCOUNTS.revenue[0])).toBe(0);
+      expect(netDebitMinor(rows, ACCOUNTS.outputVat[0])).toBe(0);
+      expect(netDebitMinor(rows, ACCOUNTS.receivable[0])).toBe(0);
+    }
+  });
+
+  it('超额冲减、部分冲减后冲回再补退及 0.01 分级边界均借贷平衡且无负税额', () => {
+    // 1) 超额冲减（6.00 + 6.00 > 10.00）：发票内 4.00 轧差清零，超额 2.00 独立拆分
+    const over = createMistState(ctx, 'empty');
+    over.invoices.push(makeDomesticInvoice() as any);
+    over.platform.credits.push(
+      { id: 'cn-o1', code: 'CN-O1', claimId: 'cl-1', sourceInvoiceId: 'dvi-10', customerId: 'c-dom', currency: 'CNY', amount: 6, createdAt: '2026-10-05T02:00:00Z' } as any,
+      { id: 'cn-o2', code: 'CN-O2', claimId: 'cl-2', sourceInvoiceId: 'dvi-10', customerId: 'c-dom', currency: 'CNY', amount: 6, createdAt: '2026-10-12T02:00:00Z' } as any,
+    );
+    over.platform.creditApplications.push(
+      { id: 'ca-o1', creditId: 'cn-o1', invoiceId: 'dvi-10', amount: 6, at: '2026-10-05T04:00:00Z', actor: '林舒' } as any,
+      { id: 'ca-o2', creditId: 'cn-o2', invoiceId: 'dvi-10', amount: 6, at: '2026-10-12T04:00:00Z', actor: '林舒' } as any,
+    );
+    const overRows = monthlyVouchers(over, '2026-10');
+    assertAllBalancedAndNonNegative(overRows);
+    // 第一笔 6.00 -> (5.31, 0.69)；第二笔内含 4.00 轧差 (3.54, 0.46) + 超额 2.00 拆分 (1.77, 0.23) = (5.31, 0.69)
+    expect(overRows.filter(l => l.source === 'CN-O1').map(l => [l.account, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.revenue[0], 5.31, null],
+      [ACCOUNTS.outputVat[0], 0.69, null],
+      [ACCOUNTS.receivable[0], null, 6],
+    ]);
+    expect(overRows.filter(l => l.source === 'CN-O2').map(l => [l.account, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.revenue[0], 5.31, null],
+      [ACCOUNTS.outputVat[0], 0.69, null],
+      [ACCOUNTS.receivable[0], null, 6],
+    ]);
+
+    // 2) 部分冲减后冲回再补退：10.00 -> 红冲 5.00 (4.42/0.58) -> 红冲 5.00 (4.43/0.57) -> 冲回第一笔 (4.42/0.58) -> 再退 5.00 (4.42/0.58)
+    const cycle = createMistState(ctx, 'empty');
+    cycle.invoices.push(makeDomesticInvoice({
+      writeoffs: [
+        {
+          id: 'wo-c1', kind: 'correction', currency: 'CNY', amount: 5, reason: '第一次红冲',
+          at: '2026-10-05T02:00:00Z', actor: '林舒',
+          reversed: { at: '2026-10-12T02:00:00Z', actor: '林舒', reason: '撤销第一次红冲' },
+        },
+        {
+          id: 'wo-c2', kind: 'correction', currency: 'CNY', amount: 5, reason: '第二次红冲',
+          at: '2026-10-08T02:00:00Z', actor: '林舒',
+        },
+      ],
+    }) as any);
+    cycle.platform.credits.push(
+      { id: 'cn-c3', code: 'CN-C3', claimId: 'cl-3', sourceInvoiceId: 'dvi-10', customerId: 'c-dom', currency: 'CNY', amount: 5, createdAt: '2026-10-15T02:00:00Z' } as any,
+    );
+    cycle.platform.creditApplications.push(
+      { id: 'ca-c3', creditId: 'cn-c3', invoiceId: 'dvi-10', amount: 5, at: '2026-10-15T04:00:00Z', actor: '林舒' } as any,
+    );
+    const cycleRows = monthlyVouchers(cycle, '2026-10');
+    assertAllBalancedAndNonNegative(cycleRows);
+    const wo1Lines = cycleRows.filter(l => l.date === '2026-10-05' && l.source === 'DVI-10');
+    const wo1RevLines = cycleRows.filter(l => l.date === '2026-10-12' && l.source === 'DVI-10');
+    expect(wo1Lines.map(l => [l.account, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.revenue[0], 4.42, null],
+      [ACCOUNTS.outputVat[0], 0.58, null],
+      [ACCOUNTS.receivable[0], null, 5],
+    ]);
+    // 冲回凭证与原凭证精确镜像对称
+    expect(wo1RevLines.map(l => [l.account, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.receivable[0], 5, null],
+      [ACCOUNTS.revenue[0], null, 4.42],
+      [ACCOUNTS.outputVat[0], null, 0.58],
+    ]);
+    // 再补退 5.00 后整张发票 6001 / 2221.01.02 / 1122 严格归零
+    expect(cycleRows.filter(l => l.source === 'CN-C3').map(l => [l.account, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.revenue[0], 4.42, null],
+      [ACCOUNTS.outputVat[0], 0.58, null],
+      [ACCOUNTS.receivable[0], null, 5],
+    ]);
+    expect(netDebitMinor(cycleRows, ACCOUNTS.revenue[0])).toBe(0);
+    expect(netDebitMinor(cycleRows, ACCOUNTS.outputVat[0])).toBe(0);
+    expect(netDebitMinor(cycleRows, ACCOUNTS.receivable[0])).toBe(0);
+
+    // 3) 0.01 分级边界（0.01 + 0.04 + 9.95 = 10.00）无零额行、借贷平且累计归零
+    const tiny = createMistState(ctx, 'empty');
+    tiny.invoices.push(makeDomesticInvoice() as any);
+    tiny.platform.credits.push(
+      { id: 'cn-t1', code: 'CN-T1', claimId: 'cl-1', sourceInvoiceId: 'dvi-10', customerId: 'c-dom', currency: 'CNY', amount: 0.01, createdAt: '2026-10-02T02:00:00Z' } as any,
+      { id: 'cn-t2', code: 'CN-T2', claimId: 'cl-2', sourceInvoiceId: 'dvi-10', customerId: 'c-dom', currency: 'CNY', amount: 0.04, createdAt: '2026-10-03T02:00:00Z' } as any,
+      { id: 'cn-t3', code: 'CN-T3', claimId: 'cl-3', sourceInvoiceId: 'dvi-10', customerId: 'c-dom', currency: 'CNY', amount: 9.95, createdAt: '2026-10-04T02:00:00Z' } as any,
+    );
+    tiny.platform.creditApplications.push(
+      { id: 'ca-t1', creditId: 'cn-t1', invoiceId: 'dvi-10', amount: 0.01, at: '2026-10-02T04:00:00Z', actor: '林舒' } as any,
+      { id: 'ca-t2', creditId: 'cn-t2', invoiceId: 'dvi-10', amount: 0.04, at: '2026-10-03T04:00:00Z', actor: '林舒' } as any,
+      { id: 'ca-t3', creditId: 'cn-t3', invoiceId: 'dvi-10', amount: 9.95, at: '2026-10-04T04:00:00Z', actor: '林舒' } as any,
+    );
+    const tinyRows = monthlyVouchers(tiny, '2026-10');
+    assertAllBalancedAndNonNegative(tinyRows);
+    expect(tinyRows.every(l => l.amount > 0)).toBe(true);
+    expect(netDebitMinor(tinyRows, ACCOUNTS.revenue[0])).toBe(0);
+    expect(netDebitMinor(tinyRows, ACCOUNTS.outputVat[0])).toBe(0);
+    expect(netDebitMinor(tinyRows, ACCOUNTS.receivable[0])).toBe(0);
+  });
+});
