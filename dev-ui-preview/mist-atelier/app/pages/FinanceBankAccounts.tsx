@@ -303,7 +303,7 @@ export const newFxDraft = (kind: 'lock' | 'settlement', state: MistState | null,
   const from = accounts.find(a => a.currency === (lock?.currency || 'USD')) || accounts.find(a => a.currency !== 'CNY') || accounts[0], to = accounts.find(a => a.currency === (lock?.localCurrency || 'CNY') && a.id !== from?.id && (!from || a.currency !== from.currency));
   return { kind, date: platformBusinessDate(businessNow()), bankName: lock?.bankName || from?.bankName || '', currency: lock?.currency || from?.currency || 'USD', amount: '', rate: '', localCurrency: lock?.localCurrency || 'CNY', settleBy: '', ref: '', note: '', fromAccountId: from?.id || '', toAccountId: to?.id || '', localAmount: '', lockId };
 };
-const amountOk = (v: string) => /^\d+(\.\d{1,2})?$/.test(v.trim()) && Number(v) > 0;
+const amountOk = (v: string) => /^\d{1,12}(\.\d{1,2})?$/.test(v.trim()) && Number(v) > 0;
 const linksTotalMinor = (value: Links) => Object.values(value).reduce((sum, raw) => amountOk(raw) ? sum + Math.round(Number(raw) * 100) : sum, 0);
 const normalizedLinks = (value: Links) => Object.entries(value)
   .filter(([, v]) => v.trim() !== '')
@@ -379,7 +379,15 @@ export function FxDialog({ state, draft, initialLinks, onClose }: { state: MistS
   const sellingCny = isCnyAccount(from);
   const toForeign = Boolean(to && !isCnyAccount(to));
   const locks = (state.fxRecords || []).filter(r => r.kind === 'lock' && !r.reversed && (!from || r.currency === from.currency) && (!to || r.localCurrency === to.currency)).map(r => ({ r, left: mistFxLockUsage(state, r.id).remaining })).filter(x => x.left > 0);
-  const settle = form.kind === 'settlement', derived = settle && amountOk(form.amount) && amountOk(form.localAmount) ? mistFxRate(Number(form.amount), Number(form.localAmount)) : '';
+  const derivedRate = (amount: string, localAmount: string): string => {
+    if (!amountOk(amount) || !amountOk(localAmount)) return '';
+    try {
+      return mistFxRate(Number(amount), Number(localAmount));
+    } catch {
+      return '';
+    }
+  };
+  const settle = form.kind === 'settlement', derived = settle ? derivedRate(form.amount, form.localAmount) : '';
   const submit = () => {
     if (!amountOk(form.amount)) return setLocal(sellingCny ? '卖出金额请填正数，最多两位小数。' : '原币金额请填正数，最多两位小数。');
     if (!form.ref.trim()) return setLocal(settle ? '请填写银行水单号。' : '请填写锁汇合同号。');

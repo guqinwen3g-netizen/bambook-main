@@ -277,7 +277,7 @@ export function fxCnyMinor(amountMinor: number, rate: string): number {
   const out = Number(outBig);
   return amountMinor < 0 && out > 0 ? -out : out;
 }
-/** 应收的开票日期（业务日，YYYY-MM-DD）：票据自带开票日，否则取来源 CI 的签发时间；都没有视为早于任何月份。 */
+/** 应收的开票日期（业务日，YYYY-MM-DD）：票据自带开票日，否则取来源 CI 的签发时间；缺失时返回空串，调汇时不纳入历史已结账月。 */
 export function mistInvoiceDate(root: MistState, invoice: Pick<MistInvoice, 'issuedAt' | 'sourceDocumentId'>): string {
   if (invoice.issuedAt) return invoice.issuedAt.slice(0, 10);
   const doc = invoice.sourceDocumentId ? (root as any).fulfillment?.documents?.find((d: { id: string }) => d.id === invoice.sourceDocumentId) : undefined;
@@ -322,7 +322,8 @@ function fxRawPositions(root: Root, month: string): { monthEnd: string; raw: FxR
     return !revDay || revDay > monthEnd;
   });
   for (const inv of root.invoices || []) {
-    const issued = isRecognizedMistInvoice(inv) && mistInvoiceDate(root, inv) <= monthEnd; invoiceIssued.set(inv.id, issued);
+    const invDate = mistInvoiceDate(root, inv);
+    const issued = isRecognizedMistInvoice(inv) && !!invDate && invDate <= monthEnd; invoiceIssued.set(inv.id, issued);
     if (!issued || cur(inv.currency) === 'CNY') continue;
     const paid = effectiveAllocations.filter(x => x.invoiceId === inv.id).reduce((n, x) => n + signedMinorBig(x.amount, '核销金额'), BigInt(0));
     // Bank charges and write-offs (尾差 / 坏账 / 红冲) and their reversals take effect on their Beijing business date, not today's state.

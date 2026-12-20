@@ -48,7 +48,7 @@ export interface OrderFundingIndex {
   readonly rebateReceiptsByReceipt: ReadonlyMap<string, Array<{ amount: number }>>;
   readonly claimRecoveryByReceipt: ReadonlyMap<string, Array<{ amount: number }>>;
   readonly lcLinkByReceipt: ReadonlyMap<string, { lc: MistLetterOfCredit; presentation: MistLcPresentation }>;
-  readonly lcPresentationNonLcCache: Map<string, { maxNonLc: bigint; totalNonLc: bigint }>;
+  readonly lcPresentationNonLcCache: Map<string, { maxNonLc: bigint; totalNonLc: bigint; totalLinkedMinor: bigint; honouredMinor: bigint }>;
   readonly receiptUseCache: Map<string, { customers: Map<string, CustomerFundingUse>; reserved: bigint }>;
   readonly orderCoveredCache: Map<string, number>;
   readonly orderCollectibleCache: Map<string, number>;
@@ -408,7 +408,7 @@ export function lcPresentationNonLcBudget(
   lc: MistLetterOfCredit,
   presentation: MistLcPresentation,
   index?: OrderFundingIndex,
-): { maxNonLc: bigint; totalNonLc: bigint } {
+): { maxNonLc: bigint; totalNonLc: bigint; totalLinkedMinor: bigint; honouredMinor: bigint } {
   const cacheKey = `${lc.id}\0${presentation.id}`;
   if (index) {
     const cached = index.lcPresentationNonLcCache.get(cacheKey);
@@ -424,7 +424,12 @@ export function lcPresentationNonLcBudget(
     totalLinkedMinor += BigInt(mistMoneyMinor(receipt.amount));
     totalNonLc += lcReceiptNonLcUsage(root, receipt, lc.customerId, lcOrders, index).nonLcUsed;
   }
-  const result = { maxNonLc: totalLinkedMinor > honouredMinor ? totalLinkedMinor - honouredMinor : BigInt(0), totalNonLc };
+  const result = {
+    maxNonLc: totalLinkedMinor > honouredMinor ? totalLinkedMinor - honouredMinor : BigInt(0),
+    totalNonLc,
+    totalLinkedMinor,
+    honouredMinor,
+  };
   if (index) index.lcPresentationNonLcCache.set(cacheKey, result);
   return result;
 }
@@ -548,7 +553,7 @@ export function assertOrderFundingIntegrity(root:Root){
  for(const receipt of root.receipts){
   const {reserved}=receiptFundingUse(root,receipt,index);
   const receiptAmountBig=BigInt(mistMoneyMinor(receipt.amount));
-  if(reserved>receiptAmountBig){fail(`此到账金额 ${moneyTextBig(receiptAmountBig,receipt.currency)}，归属与核销合计将达 ${moneyTextBig(reserved,receipt.currency)}，超出到账金额，不能重复计入；请核对本次金额或该到账已有的归属`,'PRECONDITION');}
+  if(reserved>receiptAmountBig){fail('存在到账的归属与核销合计超出到账金额，不能重复计入，请核对资金归属记录','PRECONDITION');}
  }
 
  for(const row of active(root))if(!index.receiptById.has(row.receiptId))fail('归属的到账来源不存在');

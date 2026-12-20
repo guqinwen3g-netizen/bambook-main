@@ -40,9 +40,12 @@ const tolScaled4=(v:number)=>{
   const neg=s.startsWith('-');
   const [w,f='']=(neg?s.slice(1):s).split('.');
   const raw=BigInt(w)*TOL_SCALE4+BigInt(f.padEnd(4,'0'));
+  if(raw>TOL_MAX_SAFE||raw<-TOL_MAX_SAFE)fail('溢短装数量超出支持范围');
   return neg?-raw:raw;
  }
- return BigInt(Math.round(v*10000));
+ const scaled=Math.round(v*10000);
+ if(!Number.isFinite(scaled)||!Number.isSafeInteger(scaled))fail('溢短装数量超出支持范围');
+ return BigInt(scaled);
 };
 const tolMulPct=(qtyScaled:bigint,factorPctScaled:bigint)=>{
  const num=qtyScaled*factorPctScaled;
@@ -52,7 +55,9 @@ const tolMulPct=(qtyScaled:bigint,factorPctScaled:bigint)=>{
 };
 export function toleranceRange(qty:number,contract:OrderTolerance|undefined|null){
  const t=toleranceOf(contract),q=tolScaled4(qty);
- return{min:tolMulPct(q,TOL_PCT_BASE-tolScaled4(t.short)),max:tolMulPct(q,TOL_PCT_BASE+tolScaled4(t.over))};
+ const short=tolScaled4(t.short),over=tolScaled4(t.over);
+ if(short<BigInt(0)||short>TOL_PCT_BASE||over<BigInt(0))fail('溢短装比例无效');
+ return{min:tolMulPct(q,TOL_PCT_BASE-short),max:tolMulPct(q,TOL_PCT_BASE+over)};
 }
 
 /** 条目出运事实：已排（非取消，含已离港）、已离港、未离港有效出运。 */

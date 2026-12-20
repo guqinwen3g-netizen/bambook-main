@@ -401,5 +401,17 @@ describe('月末汇率与报表折算口径', () => {
     expect(() => mistFxRate(0, 100)).toThrow(expect.objectContaining({ code: 'VALIDATION', message: '原币金额须大于零' }));
     expect(() => mistFxRate(-10, 100)).toThrow(expect.objectContaining({ code: 'VALIDATION' }));
     expect(() => mistFxRate(1.005, 7)).toThrow(expect.objectContaining({ code: 'VALIDATION' }));
+
+    // W158 red-team SHOULD_FIX: 无 issuedAt 且无来源 CI 的脏数据发票不纳入历史已结账月期末调汇
+    state.fxPeriodRates = [
+      { id: 'r-aug', code: 'FXM-AUG', month: '2026-08', currency: 'USD', rate: '7.00', source: '八月', createdAt: c.now, actor: '林舒' },
+      { id: 'r-sep', code: 'FXM-SEP', month: '2026-09', currency: 'USD', rate: '7.10', source: '九月', createdAt: c.now, actor: '林舒' },
+    ];
+    state.invoices.push({
+      id: 'inv-dateless', code: 'CI-DATELESS', orderId: 'o1', order: 'SO-1', customer: 'Cedar',
+      due: '2026-10-30', amount: 1000, open: 1000, currency: 'USD', financeStatus: 'confirmed',
+    });
+    const reval = fxRevaluationPreview(state, '2026-09', '2026-10-17');
+    expect(reval.lines.some(l => l.refId === 'inv-dateless')).toBe(false);
   });
 });

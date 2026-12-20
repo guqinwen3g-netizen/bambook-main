@@ -430,7 +430,10 @@ describe('Wave 70-Fix-E: defensive currency match and integer minor guards',()=>
    ],
   };
   // 校验合计尾数严格为 .01（精确 BigInt），并验证 indexed 与 non-indexed 路径一致
-  expect(()=>assertOrderFundingIntegrity(s)).toThrow('归属与核销合计将达 98,999,999,999,902.01 USD');
+  let intMsg1='';
+  try{assertOrderFundingIntegrity(s);}catch(err:any){intMsg1=err.message;}
+  expect(intMsg1).toBe('存在到账的归属与核销合计超出到账金额，不能重复计入，请核对资金归属记录');
+  expect(intMsg1).not.toContain('98,999');
   const idx=createOrderFundingIndex(s);
   expect(()=>customerReceiptUnappliedMinor(s,'r-huge','c-big-99',false,idx)).toThrow('不一致');
   expect(orderFundingNonCustomerReceiptLimit(s,'r-huge')).toBe(0);
@@ -466,7 +469,10 @@ describe('Wave 70-Fix-E: defensive currency match and integer minor guards',()=>
    }],
   } as any;
   s.platform.claims=[];
-  expect(()=>assertOrderFundingIntegrity(s)).toThrow('归属与核销合计将达 98,999,999,999,902.01 USD');
+  let intMsgRb='';
+  try{assertOrderFundingIntegrity(s);}catch(err:any){intMsgRb=err.message;}
+  expect(intMsgRb).toBe('存在到账的归属与核销合计超出到账金额，不能重复计入，请核对资金归属记录');
+  expect(intMsgRb).not.toContain('98,999');
   const taxCtx:MistContext={...f.context,can:scope=>scope==='sensitive:tax_base'};
   expect(()=>applyOrderFundingCommand(s,{type:'funding.assign',payload:{receiptId:'r-rb',customerId:'c',orderId:null,amount:0.02,note:'核验退税非索引BigInt累加'}},taxCtx)).toThrow('归属与核销合计将达 98,999,999,999,902.03 USD');
   const rbIdx=createOrderFundingIndex(s);
@@ -492,7 +498,10 @@ describe('Wave 70-Fix-E: defensive currency match and integer minor guards',()=>
     }],
    },
   }] as any;
-  expect(()=>assertOrderFundingIntegrity(s)).toThrow('归属与核销合计将达 98,999,999,999,902.01 USD');
+  let intMsgCr='';
+  try{assertOrderFundingIntegrity(s);}catch(err:any){intMsgCr=err.message;}
+  expect(intMsgCr).toBe('存在到账的归属与核销合计超出到账金额，不能重复计入，请核对资金归属记录');
+  expect(intMsgCr).not.toContain('98,999');
   expect(()=>applyOrderFundingCommand(s,{type:'funding.assign',payload:{receiptId:'r-cr',customerId:'c',orderId:null,amount:0.02,note:'核验追偿非索引BigInt累加'}},f.context)).toThrow('归属与核销合计将达 98,999,999,999,902.03 USD');
   const crIdx=createOrderFundingIndex(s);
   expect(orderFundingNonCustomerReceiptLimit(s,'r-cr')).toBe(0);

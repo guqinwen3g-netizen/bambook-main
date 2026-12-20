@@ -372,8 +372,15 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
       const addingMinor = receiptAppliedForLcMinor(receipt.id);
       if (existingLinkedMinor + addingMinor > honouredMinor) fail(`关联到账累计金额超过承付金额 ${fmt(honouredMinor / 100)} ${lc.currency}`);
       const candidateReceiptIds = [...(row.receiptIds || []), receipt.id];
-      const { maxNonLc, totalNonLc } = lcPresentationNonLcBudget(root, lc, { ...row, receiptIds: candidateReceiptIds });
-      if (totalNonLc > maxNonLc) fail('该到账已用于非本信用证业务，剩余金额不足以覆盖信用证承付额度', 'PRECONDITION');
+      const beforeBudget = lcPresentationNonLcBudget(root, lc, row);
+      const afterBudget = lcPresentationNonLcBudget(root, lc, { ...row, receiptIds: candidateReceiptIds });
+      // 分批关联尚未挂满承付额时仅校验单笔自身非本证占用不超过该笔金额，避免多笔混合到账双向死锁；一旦挂满/超出承付额立即严守总预算。
+      const incomingNonLc = afterBudget.totalNonLc - beforeBudget.totalNonLc;
+      if (afterBudget.totalLinkedMinor >= afterBudget.honouredMinor
+        ? afterBudget.totalNonLc > afterBudget.maxNonLc
+        : incomingNonLc > BigInt(mistMoneyMinor(receipt.amount))) {
+        fail('该到账已用于非本信用证业务，剩余金额不足以覆盖信用证承付额度', 'PRECONDITION');
+      }
       row.receiptIds = candidateReceiptIds;
       event(root, c, lc, `信用证 ${lc.lcNo} 第 ${row.no} 次交单关联到账 ${receipt.code}（${fmt(receipt.amount)} ${receipt.currency}）`);
       return { id: lc.id, presentationId: row.id };

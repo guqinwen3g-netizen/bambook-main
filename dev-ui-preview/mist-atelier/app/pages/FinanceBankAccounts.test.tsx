@@ -902,4 +902,21 @@ describe('W28 BankAccountDialog & FxDialog locking, useUnsavedGuard & EN i18n', 
     expect(api.busy).toBe(false);
     expect(onScopeReset).toHaveBeenCalledTimes(4);
   });
+
+  it('W158 red-team BLOCKER: does not crash render on >=13-digit settlement amount and blocks save cleanly', () => {
+    renderDialog(newFxDraft('settlement', store.state));
+    const dialog = getByRole(document.body, 'dialog');
+    inputValue(dialog, '银行水单号', 'FX-OVERFLOW');
+    inputValue(dialog, '卖出原币金额', '1000000000000');
+    inputValue(dialog, '入账本币金额', '7100000000000');
+    expect(dialog.textContent).not.toContain('成交汇率');
+    act(() => getByRole(dialog, 'button', { name: '保存结汇' }).click());
+    expect(dialog.textContent).toContain('原币金额请填正数，最多两位小数');
+    expect(store.run).not.toHaveBeenCalled();
+
+    // 正常 12 位以内金额仍显示精确成交汇率
+    inputValue(dialog, '卖出原币金额', '1000');
+    inputValue(dialog, '入账本币金额', '7123.45');
+    expect(dialog.textContent).toContain('成交汇率 7.123450');
+  });
 });

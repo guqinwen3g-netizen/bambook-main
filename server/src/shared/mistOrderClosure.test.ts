@@ -352,9 +352,12 @@ describe('invoicing headroom uses the actual amounts of issued invoices',()=>{
   expect(split.amount).toEqual(new Map([['toString',2400]]));
  });
 
- it('W158 P2-6: toleranceRange uses BigInt 10^8 half-up scaling (qty=100.5, overPercent=0.01 => 100.5101)',()=>{
+ it('W158 P2-6: toleranceRange uses BigInt 10^8 half-up scaling (qty=100.5, overPercent=0.01 => 100.5101) and rejects overflow / invalid shortPercent',()=>{
   const range=toleranceRange(100.5,{overPercent:0.01,shortPercent:0.01});
   expect(range.max).toBe(100.5101);
   expect(range.min).toBe(100.49);
+  expect(()=>toleranceRange(1e305,{overPercent:3})).toThrow(expect.objectContaining({name:'MistCommandError',code:'VALIDATION'}));
+  expect(()=>toleranceRange(100,{shortPercent:120})).toThrow(expect.objectContaining({name:'MistCommandError',code:'VALIDATION'}));
+  expect(()=>toleranceRange(100,{shortPercent:-5})).toThrow(expect.objectContaining({name:'MistCommandError',code:'VALIDATION'}));
  });
 });

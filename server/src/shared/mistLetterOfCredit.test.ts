@@ -474,4 +474,54 @@ describe('信用证不符点处理与承付到账',()=>{
       presentations: Array.from({ length: 100 }, (_, i) => ({ id: `p-${i}`, result: 'pending', amount: 999999999999 })) as any,
     })).toThrow('信用证已占用金额超出支持范围');
   });
+
+  it('W158 red-team SHOULD_FIX: allows split-linking two 30k mixed receipts (each 5k non-LC + 25k LC) to 50k honoured in either order, and rejects over-budget second receipt', () => {
+    const setupSplit = () => {
+      const f = fixture();
+      const { id } = f.run(save({ lcNo: 'LC-SPLIT-MIX', amount: '60000' }));
+      const presentationId = f.run(present(id, f.shipmentId, { amount: '50000' })).presentationId!;
+      f.run({ type: 'lc.presentation.result', payload: { id, presentationId, result: 'honoured', date: '2026-10-18', honouredAmount: '50000' } } as MistCommand);
+      const lcOrder = f.state.orders.find(o => o.id === 'SO-G-2026-017')!;
+      f.state.orders.push({ ...structuredClone(lcOrder), id: 'SO-NON-LC-S', code: 'SO-NON-LC-S', amount: 120000, governance: { status: 'approved', contract: { kind: 'external', paymentMethod: 'TT', depositPercent: 30 } } } as any);
+      f.state.invoices.push(
+        { id: 'inv-lc-s', code: 'CI-LC-S', orderId: lcOrder.id, order: lcOrder.code, customerId: lcOrder.customerId, customer: lcOrder.customer, due: '2026-11-20', issuedAt: '2026-10-15', amount: 60000, open: 10000, currency: 'USD', financeStatus: 'confirmed' },
+        { id: 'inv-non-lc-s', code: 'CI-NON-LC-S', orderId: 'SO-NON-LC-S', order: 'SO-NON-LC-S', customerId: lcOrder.customerId, customer: lcOrder.customer, due: '2026-11-20', issuedAt: '2026-10-15', amount: 60000, open: 44000, currency: 'USD', financeStatus: 'confirmed' },
+      );
+      f.state.receipts.push(
+        { id: 'r-mix-a', code: 'BR-MIX-A', date: '2026-10-18', payer: lcOrder.customer, amount: 30000, remaining: 0, currency: 'USD', ref: 'MIX-A', state: 'matched' },
+        { id: 'r-mix-b', code: 'BR-MIX-B', date: '2026-10-18', payer: lcOrder.customer, amount: 30000, remaining: 0, currency: 'USD', ref: 'MIX-B', state: 'matched' },
+        { id: 'r-mix-c', code: 'BR-MIX-C', date: '2026-10-18', payer: lcOrder.customer, amount: 30000, remaining: 0, currency: 'USD', ref: 'MIX-C', state: 'matched' },
+      );
+      f.state.allocations.push(
+        { id: 'al-a-non', receiptId: 'r-mix-a', invoiceId: 'inv-non-lc-s', amount: 5000, currency: 'USD', at: '2026-10-18T02:00:00Z' } as any,
+        { id: 'al-a-lc', receiptId: 'r-mix-a', invoiceId: 'inv-lc-s', amount: 25000, currency: 'USD', at: '2026-10-18T02:00:00Z' } as any,
+        { id: 'al-b-non', receiptId: 'r-mix-b', invoiceId: 'inv-non-lc-s', amount: 5000, currency: 'USD', at: '2026-10-18T02:00:00Z' } as any,
+        { id: 'al-b-lc', receiptId: 'r-mix-b', invoiceId: 'inv-lc-s', amount: 25000, currency: 'USD', at: '2026-10-18T02:00:00Z' } as any,
+        { id: 'al-c-non', receiptId: 'r-mix-c', invoiceId: 'inv-non-lc-s', amount: 6000, currency: 'USD', at: '2026-10-18T02:00:00Z' } as any,
+        { id: 'al-c-lc', receiptId: 'r-mix-c', invoiceId: 'inv-lc-s', amount: 24000, currency: 'USD', at: '2026-10-18T02:00:00Z' } as any,
+      );
+      return { f, id, presentationId };
+    };
+
+    // 顺序 A -> B 均成功（totalLinked=60k, maxNonLc=10k, totalNonLc=10k）
+    const ab = setupSplit();
+    ab.f.run({ type: 'lc.receipt.link', payload: { id: ab.id, presentationId: ab.presentationId, receiptId: 'r-mix-a' } } as MistCommand);
+    ab.f.run({ type: 'lc.receipt.link', payload: { id: ab.id, presentationId: ab.presentationId, receiptId: 'r-mix-b' } } as MistCommand);
+    expect(ab.f.lc.presentations[0].receiptIds).toEqual(['r-mix-a', 'r-mix-b']);
+
+    // 顺序 B -> A 均成功
+    const ba = setupSplit();
+    ba.f.run({ type: 'lc.receipt.link', payload: { id: ba.id, presentationId: ba.presentationId, receiptId: 'r-mix-b' } } as MistCommand);
+    ba.f.run({ type: 'lc.receipt.link', payload: { id: ba.id, presentationId: ba.presentationId, receiptId: 'r-mix-a' } } as MistCommand);
+    expect(ba.f.lc.presentations[0].receiptIds).toEqual(['r-mix-b', 'r-mix-a']);
+
+    // A (5k non-LC) + C (6k non-LC) => totalLinked=60k >= 50k, totalNonLc=11k > maxNonLc=10k => 立即阻断
+    const ac = setupSplit();
+    ac.f.run({ type: 'lc.receipt.link', payload: { id: ac.id, presentationId: ac.presentationId, receiptId: 'r-mix-a' } } as MistCommand);
+    const beforeReject = structuredClone(ac.f.state);
+    expect(() => ac.f.run({ type: 'lc.receipt.link', payload: { id: ac.id, presentationId: ac.presentationId, receiptId: 'r-mix-c' } } as MistCommand)).toThrow(
+      expect.objectContaining({ code: 'PRECONDITION', message: '该到账已用于非本信用证业务，剩余金额不足以覆盖信用证承付额度' }),
+    );
+    expect(ac.f.state).toEqual(beforeReject);
+  });
 });
