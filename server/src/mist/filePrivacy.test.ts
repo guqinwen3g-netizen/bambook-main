@@ -6,7 +6,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import type {TokenPayload} from '../auth/service';
 import {createMistState} from '../shared/mistWorkspace';
 import {MistPrivateFiles} from './files';
-import {prepareFilePrivacy,restrictedSensitiveFiles,restrictedUploadContent,taxOriginalFileIds} from './filePrivacy';
+import {prepareFilePrivacy,procurementDocumentFileIds,restrictedSensitiveFiles,restrictedUploadContent,taxOriginalFileIds} from './filePrivacy';
 import {projectState} from './access';
 let directory:string,files:MistPrivateFiles;const workspaceId=randomUUID(),now='2026-11-13T12:00:00Z';
 const actor=(id='reader',tax=false):TokenPayload=>({userId:id,displayName:id,roles:[],departmentIds:[],permissions:['products:read','invoices:read','vouchers:read',...(tax?['sensitive:tax_base']:[])]} as TokenPayload);
@@ -145,4 +145,83 @@ it('fails closed when a candidate lacks sha256 with the same size as a known sen
  expect(denied.has(noDigestDiffSize.id)).toBe(false);
  expect(restrictedUploadContent(f.state,actor(),'owner',privacy,'',f.original.size)).toBe(true);
  expect(restrictedUploadContent(f.state,actor(),'owner',privacy,'',f.original.size+7)).toBe(false);
+});
+it('W122: includes p.fileIds, revisionHistory[].snapshot.fileIds and document snapshot contract.fileIds while excluding ordinary receipt/QC photos',()=>{
+ const state=empty();
+ state.fulfillment.purchases=[{
+  id:'po-1',code:'PO-1',fileIds:['f-po'],
+  revisionHistory:[{revision:1,snapshot:{fileIds:['f-rev']}}],
+  documents:[{id:'d-1',fileId:'f-doc',snapshot:{contract:{fileIds:['f-doc-snap']}}}],
+  offlineSend:{fileIds:['f-send']},
+  supplierConfirmation:{fileIds:['f-confirm']},
+  amendments:[{id:'a-1',fileIds:['f-amend']}],
+ } as any];
+ state.rfqs=[{id:'rfq-1',quotes:[{id:'q-1',fileIds:['f-quote']},{id:'q-old',supersededAt:now,fileIds:['f-quote-old']}]} as any];
+ state.fulfillment.receipts=[{id:'rc-1',purchaseId:'po-1',fileIds:['f-receipt']} as any];
+ state.fulfillment.qcReports=[{id:'qc-1',taskId:'t-1',fileIds:['f-qc']} as any];
+ state.fulfillment.samples=[{id:'smp-1',fileIds:['f-sample']} as any];
+ const ids=procurementDocumentFileIds(state);
+ expect([...ids].sort()).toEqual(['f-amend','f-confirm','f-doc','f-doc-snap','f-po','f-quote','f-quote-old','f-rev','f-send']);
+ expect(ids.has('f-receipt')).toBe(false);
+ expect(ids.has('f-qc')).toBe(false);
+ expect(ids.has('f-sample')).toBe(false);
+});
+it('W122: blocks p.fileIds, revisionHistory snapshot fileIds and sha256 copies for unauthorized readers while keeping authorized access and receipt/QC photos',async()=>{
+ const state=empty();
+ const poBytes=Buffer.from('PO contract unit price 88.50 USD');
+ const revBytes=Buffer.from('PO rev1 quoted price 91.00 USD');
+ const docSnapBytes=Buffer.from('PO doc snapshot price 88.50 EUR');
+ const poFile=await files.write(workspaceId,{bytes:poBytes,name:'po-contract.txt',mimeType:'text/plain'},now);
+ const poCopy=await files.write(workspaceId,{bytes:poBytes,name:'renamed-spec.txt',mimeType:'text/plain'},now);
+ const revFile=await files.write(workspaceId,{bytes:revBytes,name:'po-rev1.txt',mimeType:'text/plain'},now);
+ const revCopy=await files.write(workspaceId,{bytes:revBytes,name:'product-photo.txt',mimeType:'text/plain'},now);
+ const docSnapFile=await files.write(workspaceId,{bytes:docSnapBytes,name:'doc-snap.txt',mimeType:'text/plain'},now);
+ const receiptPhoto=await files.write(workspaceId,{bytes:Buffer.alloc(poBytes.length,82),name:'receipt-photo.txt',mimeType:'text/plain'},now);
+ const qcPhoto=await files.write(workspaceId,{bytes:Buffer.alloc(revBytes.length,81),name:'qc-photo.txt',mimeType:'text/plain'},now);
+ state.files=[poFile,{...poCopy,uploadedBy:'reader'},revFile,{...revCopy,uploadedBy:'reader'},docSnapFile,receiptPhoto,qcPhoto];
+ state.market.products=[{id:'prod',fileIds:[poCopy.id,revCopy.id]} as any];
+ state.fulfillment.purchases=[{
+  id:'po-1',code:'PO-1',orderId:'o-1',lineId:'l-1',kind:'material',domain:'fabric',supplierId:'s-1',supplier:'Sup',
+  description:'Fabric',quantity:100,unit:'m',price:88.5,currency:'USD',due:'2026-12-30',terms:'TT',destination:'WH',note:'',
+  fileIds:[poFile.id],state:'approved',requesterId:'owner',createdBy:'owner',createdAt:now,reviewerIds:[],configVersions:{},received:0,
+  revisionHistory:[{revision:1,submittedAt:now,requesterId:'owner',reviewerIds:[],configVersions:{},snapshot:{orderId:'o-1',lineId:'l-1',kind:'material',supplierId:'s-1',supplier:'Sup',description:'Fabric',quantity:100,unit:'m',price:91,currency:'USD',due:'2026-12-30',terms:'TT',destination:'WH',note:'',fileIds:[revFile.id]}}],
+  documents:[{id:'d-1',purchaseId:'po-1',revision:1,fileId:docSnapFile.id,fileName:'PO-1.pdf',sha256:'',bytes:0,snapshotFingerprint:'fp',generatedAt:now,generatedBy:'owner',snapshot:{purchaseId:'po-1',code:'PO-1',revision:1,templateVersion:1,date:'2026-11-13',issuer:{legalName:'',englishName:'',address:'',englishAddress:'',phone:'',email:'',taxId:''},supplier:{name:'Sup',address:''},orderCode:'SO-1',style:'S1',total:'88.50',generatedAt:now,generatedBy:'owner',generatedById:'owner',contract:{orderId:'o-1',lineId:'l-1',kind:'material',supplierId:'s-1',supplier:'Sup',description:'Fabric',quantity:100,unit:'m',price:88.5,currency:'EUR',due:'2026-12-30',terms:'TT',destination:'WH',note:'',fileIds:[docSnapFile.id]}}}],
+ } as any];
+ state.fulfillment.receipts=[{id:'rc-1',purchaseId:'po-1',quantity:10,rejected:0,destination:'warehouse',location:'WH',date:'2026-11-13',evidence:'SLIP',fileIds:[receiptPhoto.id],actor:'wh',createdAt:now}];
+ state.fulfillment.qcReports=[{id:'qc-1',taskId:'t-1',result:'pass',report:'OK',opinion:'OK',measurements:[],fileIds:[qcPhoto.id],reviewer:'qc',reviewedAt:now}];
+ // Also verify when a distinct orphan file exists only in document.snapshot.contract.fileIds
+ const orphanSnapFile=await files.write(workspaceId,{bytes:Buffer.from('Orphan contract snapshot price 77.00'),name:'orphan-snap.txt',mimeType:'text/plain'},now);
+ state.files.push(orphanSnapFile);
+ state.fulfillment.purchases[0].documents![0].snapshot.contract.fileIds=[orphanSnapFile.id];
+ // Clear stored sha256 to prove content hash is computed from actual bytes
+ for(const file of state.files)delete file.sha256;
+ const privacy=await prepareFilePrivacy(new MistPrivateFiles(directory),workspaceId,state);
+ const qcReader={...actor('reader'),permissions:['products:read','procurement:read','qc:read','inventory:read']} as TokenPayload;
+ const projected=projectState(state,qcReader,empty,'owner',undefined,privacy).state;
+ const visibleIds=projected.files.map(x=>x.id);
+ expect(visibleIds).not.toContain(poFile.id);
+ expect(visibleIds).not.toContain(poCopy.id);
+ expect(visibleIds).not.toContain(revFile.id);
+ expect(visibleIds).not.toContain(revCopy.id);
+ expect(visibleIds).not.toContain(docSnapFile.id);
+ expect(visibleIds).not.toContain(orphanSnapFile.id);
+ expect(visibleIds).toContain(receiptPhoto.id);
+ expect(visibleIds).toContain(qcPhoto.id);
+ expect(restrictedUploadContent(state,qcReader,'owner',privacy,privacy.digests.get(poCopy.id)!,poCopy.size)).toBe(true);
+ expect(restrictedUploadContent(state,qcReader,'owner',privacy,privacy.digests.get(revCopy.id)!,revCopy.size)).toBe(true);
+ expect(restrictedUploadContent(state,qcReader,'owner',privacy,privacy.digests.get(receiptPhoto.id)!,receiptPhoto.size)).toBe(false);
+ // Authorized roles: procurement:write and reports:admin
+ for(const scope of ['procurement:write','reports:admin']){
+  const allowed={...qcReader,permissions:[...qcReader.permissions,scope]} as TokenPayload;
+  const denied=restrictedSensitiveFiles(state,allowed,'owner',privacy);
+  expect(denied.has(poFile.id)).toBe(false);
+  expect(denied.has(poCopy.id)).toBe(false);
+  expect(denied.has(revFile.id)).toBe(false);
+  expect(denied.has(revCopy.id)).toBe(false);
+  expect(denied.has(orphanSnapFile.id)).toBe(false);
+  // Bounded permission ceiling revokes access
+  const ceilingDenied=restrictedSensitiveFiles(state,{...allowed,permissionCeiling:['products:read','procurement:read']},'owner',privacy);
+  expect(ceilingDenied.has(poFile.id)).toBe(true);
+  expect(ceilingDenied.has(revCopy.id)).toBe(true);
+ }
 });

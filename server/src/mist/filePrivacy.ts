@@ -25,7 +25,9 @@ export function taxOriginalFileIds(state: MistState): Set<string> {
 export function procurementDocumentFileIds(state: MistState): Set<string> {
   return new Set([
     ...(state.fulfillment?.purchases || []).flatMap(p => [
-      ...(p.documents || []).map(d => d.fileId),
+      ...(p.fileIds || []),
+      ...(p.revisionHistory || []).flatMap(rev => rev.snapshot?.fileIds || []),
+      ...(p.documents || []).flatMap(d => [d.fileId, ...(d.snapshot?.contract?.fileIds || [])]),
       ...(p.offlineSend?.fileIds || []),
       ...(p.supplierConfirmation?.fileIds || []),
       ...(p.amendments || []).flatMap(a => a.fileIds || []),
