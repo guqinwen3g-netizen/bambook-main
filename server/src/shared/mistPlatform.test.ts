@@ -593,7 +593,7 @@ describe('platform command payload guards (W111)', () => {
 });
 
 describe('W160 platform hardening', () => {
-  it('fills customerId, blocks domestic orders, and enforces due >= issuedAt on platform.invoice.issue while preserving open=amount contract', () => {
+  it('fills customerId, blocks domestic orders on save & issue, and validates due format and due >= issuedAt while preserving open=amount contract', () => {
     const f = orderApprovalFixture();
     const okDraft = run(f.state, { type: 'platform.invoice.save', payload: { orderId: f.orderId, due: '2026-10-13', amount: 100, note: '同日到期' } }, f.c);
     const issued = run(okDraft.state, { type: 'platform.invoice.issue', payload: { id: okDraft.result.id! } }, f.c);
@@ -603,32 +603,51 @@ describe('W160 platform hardening', () => {
     const earlyDraft = run(fEarly.state, { type: 'platform.invoice.save', payload: { orderId: fEarly.orderId, due: '2026-10-12', amount: 100, note: '早于开票日' } }, fEarly.c);
     expect(() => run(earlyDraft.state, { type: 'platform.invoice.issue', payload: { id: earlyDraft.result.id! } }, fEarly.c)).toThrow('到期日不能早于开票日期');
 
+    // 历史草稿若存在非法到期日（如 'TBD'），签发必须拒绝
+    const fBadDue = orderApprovalFixture();
+    fBadDue.state.platform.invoiceDrafts.push({ id: 'bad-due-draft', orderId: fBadDue.orderId, due: 'TBD', amount: 100, note: '待定', state: 'Draft', createdAt: fBadDue.c.now });
+    expect(() => run(fBadDue.state, { type: 'platform.invoice.issue', payload: { id: 'bad-due-draft' } }, fBadDue.c)).toThrow(/到期日/);
+
     const fDom = orderApprovalFixture();
     fDom.state.orders[0].tradeScope = 'domestic';
+    expect(() => run(fDom.state, { type: 'platform.invoice.save', payload: { orderId: fDom.orderId, due: '2026-12-01', amount: 100, note: '内销草稿' } }, fDom.c)).toThrow('内销');
     fDom.state.platform.invoiceDrafts.push({ id: 'dom-draft', orderId: fDom.orderId, due: '2026-12-01', amount: 100, note: '内销旧草稿', state: 'Draft', createdAt: fDom.c.now });
     expect(() => run(fDom.state, { type: 'platform.invoice.issue', payload: { id: 'dom-draft' } }, fDom.c)).toThrow('内销');
   });
 
-  it('requires actorId (trimmed), records actorId on creditApplications, and enforces bounded collection caps', () => {
+  it('requires actorId (trimmed), propagates trimmedCtx to downstream helpers, records actorId on creditApplications, evicts oldest assistantDrafts, and slides employee history', () => {
     const f = approvedClaim('Allowance');
     expect(() => run(f.state, { type: 'platform.assistant.saveDraft', payload: { title: 't', content: 'c', orderId: f.orderId } }, { ...f.c, actorId: '   ' })).toThrow('无法确认当前账号');
     expect(() => run(f.state, { type: 'platform.employee.save', payload: { name: 'A', department: 'D', position: 'P', contact: '', startDate: '2026-10-01', note: 'n', active: true } }, { ...f.c, actorId: '' })).toThrow('无法确认当前账号');
 
-    const executed = run(f.state, { type: 'platform.claim.execute', payload: { id: f.dispositionId, warehouseId: f.warehouseId } }, f.c);
+    // 下游 appendCommonCredit 收到的是 trim 后的 actorId
+    const executed = run(f.state, { type: 'platform.claim.execute', payload: { id: f.dispositionId, warehouseId: f.warehouseId } }, { ...f.c, actorId: ' exec-1 ' });
+    expect(executed.state.platform.credits[0].sourceVersions![0].createdById).toBe('exec-1');
     const creditId = executed.state.platform.credits[0].id;
     const applied = run(executed.state, { type: 'platform.credit.apply', payload: { creditId, invoiceId: f.invoiceId, amount: 5 } }, { ...f.c, actorId: ' fin-1 ' });
     expect(applied.state.platform.creditApplications[0].actorId).toBe('fin-1');
     const refunded = run(applied.state, { type: 'platform.credit.refund', payload: { creditId, amount: 5, date: '2026-10-13', reference: 'REF-1' } }, { ...f.c, actorId: 'fin-2' });
     expect(refunded.state.platform.creditApplications[1].actorId).toBe('fin-2');
 
-    // assistantDrafts 上限 200
+    // assistantDrafts 满 200 条：优先淘汰本人最旧草稿，无本人则淘汰全局最旧，绝不永久死锁
     const draftState = structuredClone(f.state);
     draftState.platform.assistantDrafts = Array.from({ length: 200 }, (_, i) => ({
-      id: `ad-${i}`, title: 't', content: 'c', orderId: f.orderId, createdAt: f.c.now,
+      id: `ad-${i}`, title: 't', content: 'c', orderId: '', ownerId: i === 150 ? 'sales' : 'other', createdAt: f.c.now,
     }));
-    expect(() => run(draftState, { type: 'platform.assistant.saveDraft', payload: { title: 'overflow', content: 'c', orderId: f.orderId } }, f.c)).toThrow('已达上限');
+    const savedOwnEvict = run(draftState, { type: 'platform.assistant.saveDraft', payload: { title: 'new-1', content: 'c', orderId: '' } }, { ...f.c, actorId: 'sales' });
+    expect(savedOwnEvict.state.platform.assistantDrafts).toHaveLength(200);
+    expect(savedOwnEvict.state.platform.assistantDrafts.some(d => d.id === 'ad-150')).toBe(false);
+    expect(savedOwnEvict.state.platform.assistantDrafts[0].title).toBe('new-1');
 
-    // boms / pricing / employees.history 上限
+    const otherOnlyState = structuredClone(f.state);
+    otherOnlyState.platform.assistantDrafts = Array.from({ length: 200 }, (_, i) => ({
+      id: `oth-${i}`, title: 't', content: 'c', orderId: '', ownerId: 'other', createdAt: f.c.now,
+    }));
+    const savedGlobalEvict = run(otherOnlyState, { type: 'platform.assistant.saveDraft', payload: { title: 'new-2', content: 'c', orderId: '' } }, { ...f.c, actorId: 'sales' });
+    expect(savedGlobalEvict.state.platform.assistantDrafts).toHaveLength(200);
+    expect(savedGlobalEvict.state.platform.assistantDrafts.some(d => d.id === 'oth-199')).toBe(false);
+
+    // boms / pricing 上限
     const bomState = structuredClone(f.state);
     bomState.platform.boms = Array.from({ length: 5000 }, (_, i) => ({
       id: `b-${i}`, code: `BOM-${i}`, orderId: f.orderId, description: 'd', currency: 'USD', lines: [], labor: 0, overhead: 0, total: 0, state: 'Draft' as const, createdAt: f.c.now,
@@ -641,12 +660,18 @@ describe('W160 platform hardening', () => {
     }));
     expect(() => run(pricingState, { type: 'platform.pricing.save', payload: { orderId: f.orderId, purchaseCostCny: 10, refundRate: 13, exchangeRate: 7.2, profitMargin: 10, commissionRate: 0, basis: 'b' } }, f.c)).toThrow('已达上限');
 
+    // employees.history 满 500 条仍可正常离职停用，滑动保留最新 500 条
     const empState = structuredClone(f.state);
-    empState.platform.employees = [{ id: 'emp-1', name: '张', department: 'D', position: 'P', contact: '', startDate: '2026-01-01', note: 'n', active: true, history: Array.from({ length: 500 }, () => ({ at: f.c.now, actor: 'a', note: 'h' })) }];
-    expect(() => run(empState, { type: 'platform.employee.save', payload: { id: 'emp-1', name: '张', department: 'D', position: 'P', contact: '', startDate: '2026-01-01', note: 'over', active: true } }, f.c)).toThrow('已达上限');
+    empState.platform.employees = [{ id: 'emp-1', name: '张', department: 'D', position: 'P', contact: '', startDate: '2026-01-01', note: 'n', active: true, history: Array.from({ length: 500 }, (_, i) => ({ at: f.c.now, actor: 'a', note: `h-${i}` })) }];
+    const deactivated = run(empState, { type: 'platform.employee.save', payload: { id: 'emp-1', name: '张', department: 'D', position: 'P', contact: '', startDate: '2026-01-01', note: '离职停用', active: false } }, f.c);
+    const emp = deactivated.state.platform.employees.find(e => e.id === 'emp-1')!;
+    expect(emp.active).toBe(false);
+    expect(emp.history).toHaveLength(500);
+    expect(emp.history[0].note).toBe('h-1');
+    expect(emp.history[499].note).toBe('离职停用');
   });
 
-  it('recomputes fabricCost standard version when rebinding supplier group and checks referenced fiberKeys on re-enable', () => {
+  it('recomputes fabricCost standard version when rebinding supplier group and checks referenced fiberKeys on both status re-enable and standard.save(active=true)', () => {
     const f = fixture();
     f.state.market.suppliers.push(
       { id: 'sup-a', code: 'SA', name: 'A厂', type: '工厂', country: 'CN', address: '', capabilities: '', capacity: 0, capacityUnit: '', leadDays: 1, status: 'active', blockReason: '', contacts: [], fileIds: [], note: '', createdAt: f.c.now, updatedAt: f.c.now },
@@ -673,12 +698,13 @@ describe('W160 platform hardening', () => {
     expect(r.result.version).toBe(2);
     expect(r.state.platform.fabricCostStandards!.find(s => s.id === stdAId)?.version).toBe(2);
 
-    // 停用全部标准后删除原料 wool，再重新启用标准时必须拒绝并列出缺失键
+    // 停用全部标准后删除原料 wool，再通过 standard.status 或 standard.save(active: true) 重新启用时均必须拒绝并列出缺失键
     r = run(r.state, { type: 'platform.fabricCost.standard.status', payload: { id: stdAId, active: false } }, f.c);
     const stdBId = r.state.platform.fabricCostStandards!.find(s => s.id !== stdAId)!.id;
     r = run(r.state, { type: 'platform.fabricCost.standard.status', payload: { id: stdBId, active: false } }, f.c);
     r = run(r.state, { type: 'platform.fabricCost.material.delete', payload: { id: woolId } }, f.c);
     expect(() => run(r.state, { type: 'platform.fabricCost.standard.status', payload: { id: stdAId, active: true } }, f.c)).toThrow(/wool/);
+    expect(() => run(r.state, { type: 'platform.fabricCost.standard.save', payload: { ...stdPayload, id: stdAId, supplierId: 'sup-b', supplierName: 'B厂', active: true } }, f.c)).toThrow(/wool/);
     // 补回原料后允许重新启用
     r = run(r.state, { type: 'platform.fabricCost.material.save', payload: { name: '羊毛', fiberKey: 'wool', pricePerKg: 110 } }, f.c);
     r = run(r.state, { type: 'platform.fabricCost.standard.status', payload: { id: stdAId, active: true } }, f.c);

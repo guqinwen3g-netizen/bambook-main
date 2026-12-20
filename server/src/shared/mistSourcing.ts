@@ -266,7 +266,13 @@ export function applyRfqCommand(root: Root, command: RfqCommand, c: MistContext)
       const target = supplierOk(root, text(p.supplierId, '新供应商'), today);
       if (target.id === po.supplierId) fail('新供应商须与原供应商不同');
       const reason = text(p.reason, '转移原因', true, 1000), due = day(p.due, '新供应商交期');
-      const carriedFileIds = files(root, po.fileIds, 100);
+      const existingFileIds = new Set(root.files.map(f => f.id));
+      const carriedFileIds = [...new Set(
+        (Array.isArray(po.fileIds) ? po.fileIds : [])
+          .filter((id): id is string => typeof id === 'string')
+          .map(id => id.trim())
+          .filter(id => Boolean(id) && existingFileIds.has(id)),
+      )].slice(0, 100);
       const cancelReason = safeSlice(`转给 ${target.name}：${reason}`, 1000);
       const prepaid = purchasePrepaymentAvailableMinor(root, po.id);
       applyPayablesCommand(root, { type: 'payable.purchase.cancel', payload: { purchaseId: po.id, reason: cancelReason, ...(prepaid > 0 ? { prepayment: 'refund' as const } : {}) } }, c);

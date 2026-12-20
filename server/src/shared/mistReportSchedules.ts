@@ -50,12 +50,18 @@ export function dueReportSchedules(root: Root, me: string, today: string, canAdm
 }
 const recipients = (v: unknown) => {
   if (typeof v !== 'string') return fail('请填写收件人邮箱');
+  if (v.length > 5200) return fail('收件人邮箱输入过长');
   if (/[\u0000-\u001f\u007f]/.test(v)) return fail('收件人邮箱包含非法控制字符');
   const list = v.split(/[,;，；\s]+/).map(x => x.trim()).filter(Boolean);
   if (!list.length) return fail('请填写收件人邮箱');
   if (list.length > 20) return fail('收件人最多 20 个');
-  for (const x of list) if (x.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x)) return fail(`邮箱格式无效：${x}`);
-  return [...new Set(list)].join(', ');
+  const seen = new Set<string>(), out: string[] = [];
+  for (const x of list) {
+    if (x.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x)) return fail(`邮箱格式无效：${x}`);
+    const key = x.toLowerCase();
+    if (!seen.has(key)) { seen.add(key); out.push(x); }
+  }
+  return out.join(', ');
 };
 
 export function applyReportScheduleCommand(root: Root, command: ReportScheduleCommand, c: MistContext): { id: string } {
@@ -71,7 +77,7 @@ export function applyReportScheduleCommand(root: Root, command: ReportScheduleCo
       const day = Number(p.day);
       if (!Number.isInteger(day) || day < 1 || day > (every === 'week' ? 7 : 28)) fail(every === 'week' ? '请选择星期一到星期日' : '每月日期须为 1–28 号');
       if (p.note !== undefined && typeof p.note !== 'string') return fail('备注格式无效');
-      const note = safeSlice(((p.note as string | undefined) ?? '').trim(), 500);
+      const note = safeSlice(((p.note as string | undefined) ?? '').trim(), 500).trim();
       const old = p.id ? own(p.id) : undefined;
       if (old && REPORT_SCHEDULE_ADMIN_KINDS.includes(old.kind) && !c.can?.('reports:admin')) fail('资金月报与订单毛利订阅需要报表管理权限', 'FORBIDDEN');
       if ((!old || !old.active) && list.filter(x => x.ownerId === c.actorId && x.active).length >= 20) fail('本人有效订阅最多 20 个');
