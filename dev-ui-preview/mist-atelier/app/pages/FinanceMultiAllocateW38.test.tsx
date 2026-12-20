@@ -344,5 +344,8 @@ describe('W38-3.4: HomePage receivable KPI integer-cent sum and dialog filter pa
     });
     expect(dlg.textContent).toContain('存在未填或无效汇率');
     expect(dlg.textContent).not.toContain('NaN');
+    expect(amtInput.getAttribute('min')).toBe('0.01');
+    const rateInput = getByLabelText(dlg, 'INV-CNY-FX 核销汇率') as HTMLInputElement;
+    expect(rateInput.getAttribute('min')).toBe('0.000001');
   });
 });

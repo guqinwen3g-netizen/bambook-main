@@ -1023,3 +1023,26 @@ it('W149-R2: isolates A->B->A in-flight execute, closes drawer on session switch
     { expectedRevision: 15 },
   );
 });
+
+it('W166: surfaces failures inside suggestConfirm and previewInvoice dialogs', async () => {
+  const s = store.value.state;
+  s.receipts[0] = { ...s.receipts[0], state: 'suggested', suggest: 'invoice', confidence: 92 };
+  s.invoices[0] = { ...s.invoices[0], financeStatus: 'confirmed', open: 100 };
+  store.value.run.mockRejectedValueOnce(new Error('批量核销失败'));
+  route = { view: 'payment-vouchers' };
+  render();
+
+  await click('核对并采纳');
+  const suggestDlg = getByRole(document.body, 'dialog', { name: '采纳匹配建议' });
+  await act(async () => getByRole(suggestDlg, 'button', { name: /核销 1 笔/ }).click());
+  expect(suggestDlg.textContent).toContain('批量核销失败');
+  await act(async () => getByRole(suggestDlg, 'button', { name: '取消' }).click());
+
+  store.value = { ...store.value, state: { ...s, invoices: s.invoices.map((inv: any, idx: number) => idx === 0 ? { ...inv, financeStatus: 'pending', open: 0 } : inv) } };
+  store.value.run.mockRejectedValueOnce(new Error('应收确认失败'));
+  route = { view: 'payment-vouchers', id: 'invoice' };
+  render();
+  const previewDlg = getByRole(document.body, 'dialog', { name: 'INV-EUR' });
+  await act(async () => getByRole(previewDlg, 'button', { name: '确认应收' }).click());
+  expect(previewDlg.textContent).toContain('应收确认失败');
+});

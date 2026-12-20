@@ -348,11 +348,11 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, 
             ? (left > 0 && i.currency === receipt.currency ? '该发票当前无可用可分配额度（已受订单定金或专款占用）' : '到账已无剩余可分配额')
             : undefined;
       return <span className="mist-row" style={{ gap: 6, justifyContent: 'flex-end' }}>
-        <TextInput aria-label={ui`${i.code} 核销金额`} type="number" min="0" step="0.01" style={{ width: 120 }} value={lines[i.id]?.amount ?? ''} disabled={busy} onChange={e => set(i.id, { amount: e.target.value })} />
+        <TextInput aria-label={ui`${i.code} 核销金额`} type="number" min="0.01" step="0.01" style={{ width: 120 }} value={lines[i.id]?.amount ?? ''} disabled={busy} onChange={e => set(i.id, { amount: e.target.value })} />
         <Button size="sm" variant="quiet" disabled={busy || fillMinor === null || fillMinor <= 0} title={fillTitle ? uiText(fillTitle) : undefined} onClick={() => { if (fillMinor === null) return; set(i.id, { amount: (fillMinor / 100).toFixed(2) }); }}>{uiText('全额')}</Button>
       </span>;
     } },
-    { key: 'rate', header: ui`汇率（1 ${receipt.currency} =）`, align: 'right', render: i => i.currency === receipt.currency ? <span className="mist-muted">—</span> : <TextInput aria-label={ui`${i.code} 核销汇率`} type="number" min="0" step="0.000001" value={lines[i.id]?.rate ?? ''} disabled={busy} onChange={e => set(i.id, { rate: e.target.value })} /> },
+    { key: 'rate', header: ui`汇率（1 ${receipt.currency} =）`, align: 'right', render: i => i.currency === receipt.currency ? <span className="mist-muted">—</span> : <TextInput aria-label={ui`${i.code} 核销汇率`} type="number" min="0.000001" step="0.000001" value={lines[i.id]?.rate ?? ''} disabled={busy} onChange={e => set(i.id, { rate: e.target.value })} /> },
   ];
   return <>
     <Dialog open title={ui`核销到多张发票 · ${receipt.code}`} width={920} onClose={requestClose}

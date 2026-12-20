@@ -110,7 +110,7 @@ export function BackfillDialog({ state, plan, busy, allowed, failure, onClose, e
     footer={<><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy || !allowed || (plan.stage !== 'prepayment' && !bills.length)} data-ai-guide="finance.payment-plan.confirm" data-ai-guide-label={uiText("确认补登")} onClick={submit}>{uiText("确认补登")}</Button></>}>
     <div className="mist-col">
       {message && <Banner tone="bad" title={uiText("还不能补登")}>{message}</Banner>}
-      {plan.stage !== 'prepayment' && (bills.length ? <Field label={uiText("对应票据")} required><Select aria-label={uiText("对应票据")} value={billId} options={bills.map(o => ({ value: o.bill.id, label: `${o.bill.code} · 发票 ${o.bill.invoiceNo} · 可补登 ${money(o.room, o.bill.currency)}` }))} onChange={e => setBillId(e.target.value)} /></Field>
+      {plan.stage !== 'prepayment' && (bills.length ? <Field label={uiText("对应票据")} required><Select aria-label={uiText("对应票据")} value={billId} options={bills.map(o => ({ value: o.bill.id, label: ui`${o.bill.code} · 发票 ${o.bill.invoiceNo} · 可补登 ${money(o.room, o.bill.currency)}`, preserveLabel: true }))} onChange={e => setBillId(e.target.value)} /></Field>
         : <Banner tone="warn" title={uiText("没有可对应的票据")}>{uiText("进度款 / 尾款补登须对应这张合同已登记、还有未付余额的供应商票据；请先登记票据。")}</Banner>)}
       <FormGrid>
         <Field label={uiText("补登金额")} required><TextInput aria-label={uiText("补登金额")} type="number" min="0.01" step="0.01" value={amount} onChange={e => setAmount(e.target.value)} /></Field>
