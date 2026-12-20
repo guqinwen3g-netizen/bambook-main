@@ -128,7 +128,7 @@ export function NewRoundDialog({ open, state, dev, busy, failure, factoryOptions
     {step > 0 && <Button disabled={busy} onClick={() => setStep(step - 1)}>{uiText("上一步")}</Button>}
     {last ? <Button variant="primary" loading={busy} disabled={!!error} onClick={() => onSubmit(input)}>{uiText(error ? error : `建立 ${preview.join('、')}`)}</Button>
       : <Button variant="primary" disabled={busy || !!error} onClick={() => setStep(step + 1)}>{uiText(error ? error : `下一步：${NEW_ROUND_STEPS[step + 1]}`)}</Button>}</>}>
-    <Stepper ariaLabel={uiText("开新一轮步骤")} steps={NEW_ROUND_STEPS.map((label, index) => ({ label, state: index < step ? 'done' : index === step ? 'now' : 'todo', caption: index === 1 && form.factories.length ? `${form.factories.length} 家` : undefined }))} onSelect={index => { if (!busy && reachable(index)) setStep(index); }} />
+    <Stepper ariaLabel={uiText("开新一轮步骤")} steps={NEW_ROUND_STEPS.map((label, index) => ({ label, state: index < step ? 'done' : index === step ? 'now' : 'todo', caption: index === 1 && form.factories.length ? ui`${form.factories.length} 家` : undefined }))} onSelect={index => { if (!busy && reachable(index)) setStep(index); }} />
     {failure && <Banner tone="bad" title={uiText("本轮尚未建立")}>{failure}</Banner>}
     {source && <Banner tone="warn" title={ui`重新打样 · 来源 ${source.label} QC 不通过`}>{uiText("QC 意见已带入本轮共同要求，可修改；建立后 ")}{uiText(source.label)}{uiText(" 标记为已重新打样。")}</Banner>}
     {step === 0 && <FormGrid>

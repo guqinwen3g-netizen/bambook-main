@@ -5,7 +5,7 @@
 import React from 'react';
 import { Building2, Check } from 'lucide-react';
 import { AvatarStack, Icon } from '../../../components/mist';
-import { uiText } from '../../../services/interfaceLanguage';
+import { ui, uiText } from '../../../services/interfaceLanguage';
 import { ALL_TEAMS } from './runtime/teamView';
 import type { OwnTeam, TeamPerson } from './runtime/organizationContext';
 
@@ -41,7 +41,7 @@ export function organizationEntry(input: {
     const checked = id === (selected ? selected.id : ALL_TEAMS);
     return <li key={id}><button type="button" role="menuitemradio" aria-checked={checked} className="mist-team-row" onClick={() => input.onSelect(id)}>
       <span aria-hidden="true">{list.length ? <AvatarStack overlap people={people(list)} max={3} size="xs" /> : <span className="mist-ws-dept"><Icon icon={Building2} size="xs" /></span>}</span>
-      <span><b>{uiText(label)}</b><small>{uiText(`${count} 人`)}</small></span>
+      <span><b>{uiText(label)}</b><small>{ui`${count} 人`}</small></span>
       {checked && <Icon icon={Check} size="sm" label={uiText('当前视角')} />}
     </button></li>;
   };

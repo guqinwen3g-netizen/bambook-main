@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ToastProvider } from '../../../../components/mist';
 import { ChangeEmailRow, ChangePasswordRow, ForcedPasswordChangePage, LogoutAllRow } from './ChangePassword';
 import { usePageFailureHost } from '../runtime/errorPresentation';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
 
 const change = vi.hoisted(() => vi.fn());
 const changeMail = vi.hoisted(() => vi.fn());
@@ -178,4 +179,19 @@ it('uses group field markup, wraps email row, sets input hardening, handles retr
   }
   expect(button('发送验证码').disabled).toBe(false);
   vi.useRealTimers();
+});
+
+it('translates empty current password validation in en-US without CJK remnants', async () => {
+  try {
+    setInterfaceLanguage('en-US');
+    await ensureEnglishCatalogue();
+    await act(async () => root.render(<ToastProvider><ChangePasswordRow /></ToastProvider>));
+    await act(async () => button('Change password').click());
+    await act(async () => button('Confirm change').click());
+    const text = document.body.textContent || '';
+    expect(text).toContain('Please fill in Current password');
+    expect(/[\u4e00-\u9fff]/.test(text)).toBe(false);
+  } finally {
+    setInterfaceLanguage('zh-CN');
+  }
 });

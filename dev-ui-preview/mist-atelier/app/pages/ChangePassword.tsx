@@ -29,7 +29,7 @@ function usePasswordForm(onDone: () => void | Promise<void>, currentLabel = '当
   const reset = () => { setCurrent(''); setNext(''); setConfirm(''); setError(''); };
   const submit = async () => {
     if (busyRef.current || busy) return;
-    if (!current) return setError('请填写' + currentLabel);
+    if (!current) return setError(ui`请填写${uiText(currentLabel)}`);
     if (!passwordOk(next)) return setError(`新密码须包含字母和数字，至少 ${MIN} 位`);
     if (next === current) return setError('新密码不能与' + currentLabel + '相同');
     if (next !== confirm) return setError('两次输入的新密码不一致');

@@ -71,7 +71,6 @@ export const dialogsW111English: Record<string, string> = {
   '需求数量（{0}）': 'Required quantity ({0})',
   // Wave 113: ModuleWorkbench validation templates
   '请填写{0}': 'Please fill in {0}',
-  '请填写 {0}': 'Please fill in {0}',
   '{0}无效': '{0} is invalid',
   '请重新选择{0}': 'Please reselect {0}',
   // Wave 113: DevSampleForms fee dialog description with empty unit
