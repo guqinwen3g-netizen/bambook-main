@@ -2,7 +2,7 @@
  * velocity-weighted ink width, smoothed pen lag and a reverse un-draw on clear. Mist styling, labels
  * and the SVG export below are Bambook's own. */
 import React from 'react';
-import { uiText } from '../../services/interfaceLanguage';
+import { uiText, useInterfaceLanguage } from '../../services/interfaceLanguage';
 
 const W = 480, H = 168, LINE_Y = 124, INSET = 32;
 type Pt = { x: number; y: number; w: number };
@@ -50,6 +50,7 @@ export type SignatureValue = { svg: string; strokes: number; points: number };
  * onChange 在每一笔结束后给出可存档的 SVG；清空后给 null。
  */
 export function SignaturePad({ onChange, disabled, ariaLabel = '手写签字' }: { onChange: (value: SignatureValue | null) => void; disabled?: boolean; ariaLabel?: string }) {
+  const locale = useInterfaceLanguage();
   const pad = React.useRef<HTMLDivElement>(null);
   const strokes = React.useRef<Pt[][]>([]);
   const [, setVersion] = React.useState(0);
@@ -159,7 +160,7 @@ export function SignaturePad({ onChange, disabled, ariaLabel = '手写签字' }:
         <svg className="mist-signature-ink" viewBox={`0 0 ${W} ${H}`} fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{ink}</svg>
       </div>
       <div className="mist-signature-actions">
-        <button type="button" className="mist-signature-undo" disabled={!inked || rewinding || disabled} onClick={undo}>{uiText('撤销')}</button>
+        <button type="button" className="mist-signature-undo" disabled={!inked || rewinding || disabled} onClick={undo}>{locale === 'en-US' ? uiText('撤销操作') : '撤销'}</button>
         <button type="button" className="mist-signature-clear" disabled={!inked || rewinding || disabled} onClick={clear}>{uiText('重签')}</button>
       </div>
     </div>

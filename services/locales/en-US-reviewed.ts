@@ -860,7 +860,7 @@ export const reviewedEnglish: Record<string, string> = {
   '界面语言': 'Interface language', '只保存在这台设备，切换后立即生效。': 'Saved on this device. Changes take effect immediately.',
   '只在这台设备生效': 'Applies only on this device', '只在这台设备生效，影响数据表的行高': 'Table row spacing on this device',
   '浅色 = 雾蓝 Light Mist，深色 = 深夜 Deep Night。': 'Choose Light Mist or Deep Night for this device.',
-  '主题': 'Theme', '浅色': 'Light', '深色': 'Dark', '跟随系统': 'System', '自动切换': 'Match system appearance',
+  '浅色': 'Light', '深色': 'Dark', '跟随系统': 'System', '自动切换': 'Match system appearance',
   '雾蓝渐变': 'Light Mist', '深夜蓝渐变': 'Deep Night', '列表密度': 'List density', '紧凑': 'Compact', '标准': 'Standard', '宽松': 'Comfortable',
   '减少动效': 'Reduce motion', '通知': 'Notifications', '公司成员': 'Company members', '公司资料': 'Company profile',
   '账号': 'Account', '安全': 'Security', '完成': 'Done', '保存': 'Save', '取消': 'Cancel', '关闭': 'Close',
@@ -2222,8 +2222,6 @@ export const reviewedEnglish: Record<string, string> = {
   "部门主管 · {0}": "Department head · {0}",
   "公司顶层": "Company level",
   "（部门主管）": " (Department head)",
-  " · 品名": " · Product name",
-  " · 款号": " · Style no.",
 
   // SpecInputs.tsx 全部文案与占位符
   "待工厂分析": "Pending mill analysis",
@@ -2478,7 +2476,7 @@ export const reviewedEnglish: Record<string, string> = {
   // PricingPage.tsx
   "中行现汇买入（结汇）": "BOC spot buying (settlement)",
   "中行折算价（对照）": "BOC benchmark rate (reference)",
-  "发布": "Published",
+  "发布": "Publish",
   "正在读取定价资料": "Loading pricing data",
   "退税定价 · {0}": "Tax-refund pricing · {0}",
   "汇率 CNY / {0}": "FX rate CNY / {0}",
@@ -3228,7 +3226,6 @@ export const reviewedEnglish: Record<string, string> = {
   "待导入原料参考价预览": "Material reference prices to import",
   "没有待导入记录": "No records to import",
   "原料参考价导入结果": "Material price import results",
-  "方式": "Action",
   "已更新": "Updated",
   "已新增": "Added",
   "生成 {0} 单草稿订单": "Create {0} draft orders",
@@ -3853,7 +3850,6 @@ export const reviewedEnglish: Record<string, string> = {
   "搜索库存": "Search inventory",
   "搜索样品": "Search samples",
   "搜索邮件": "Search emails",
-  "撤销": "Undo",
   "活动状态": "Campaign status",
   "活动提醒": "Campaign reminders",
   "没有该组织档案写权限，档案与往来业务仍可阅读。": "Read-only access. Organization details and active business remain visible.",

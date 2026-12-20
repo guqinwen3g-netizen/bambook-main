@@ -3,6 +3,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Field, SignaturePad, signatureSvg, type SignatureValue } from './index';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../services/interfaceLanguage';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -161,5 +162,21 @@ it('W66 P2-19: finishes stroke on lostpointercapture, ignores mismatched pointer
     expect(pad.getAttribute('aria-label')).toBe('手写签字：已签');
   } finally {
     vi.unstubAllGlobals();
+  }
+});
+
+it('keeps Chinese 撤销 and renders English Undo for signature pad undo button', async () => {
+  try {
+    setInterfaceLanguage('zh-CN');
+    const { undo } = await render(vi.fn());
+    expect(undo.textContent).toBe('撤销');
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    expect(undo.textContent).toBe('Undo');
+  } finally {
+    act(() => setInterfaceLanguage('zh-CN'));
+    localStorage.removeItem('bambook.device.locale');
   }
 });
