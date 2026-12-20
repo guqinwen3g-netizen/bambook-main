@@ -263,7 +263,7 @@ function Snapshot({ r }: { r: QuoteCostSnapshot }) {
   );
 }
 export function QuotationCostingPage() {
-  useInterfaceLanguage();
+  const locale = useInterfaceLanguage();
   const w = useMistWorkspace(),
     session = useMistSession(),
     { route, go } = useNav(),
@@ -453,6 +453,10 @@ export function QuotationCostingPage() {
     const startedKey = key;
     const token = Symbol();
     const released = dirtyRef.current;
+    const isActive = () =>
+      lockOwner.current === token &&
+      scope.isCurrent() &&
+      activeKey.current === startedKey;
     lockOwner.current = token;
     lock.current = true;
     setBusy(true);
@@ -476,22 +480,22 @@ export function QuotationCostingPage() {
         r.result.lineId !== line.id
       )
         throw Error("回执缺少准确核算快照，请核对原请求");
-      if (scope.isCurrent() && activeKey.current === startedKey) {
+      if (isActive()) {
         setEditing(false);
         setInitialSnapshot(null);
       }
     } catch (e) {
-      if (scope.isCurrent() && activeKey.current === startedKey) {
+      if (isActive()) {
         if (released) unsaved.restore();
         setFailure(e instanceof Error ? e.message : "核算未保存");
       }
     } finally {
+      if (isActive()) {
+        setBusy(false);
+      }
       if (lockOwner.current === token) {
         lockOwner.current = null;
         lock.current = false;
-      }
-      if (scope.isCurrent() && activeKey.current === startedKey) {
-        setBusy(false);
       }
     }
   };
@@ -500,6 +504,10 @@ export function QuotationCostingPage() {
     const startedKey = key;
     const token = Symbol();
     const released = dirtyRef.current;
+    const isActive = () =>
+      lockOwner.current === token &&
+      scope.isCurrent() &&
+      activeKey.current === startedKey;
     lockOwner.current = token;
     lock.current = true;
     setBusy(true);
@@ -514,22 +522,22 @@ export function QuotationCostingPage() {
         r.result.lineId !== line?.id
       )
         throw Error("原请求回执不属于当前报价条目，请返回原业务核对");
-      if (scope.isCurrent() && activeKey.current === startedKey) {
+      if (isActive()) {
         setEditing(false);
         setInitialSnapshot(null);
       }
     } catch (e) {
-      if (scope.isCurrent() && activeKey.current === startedKey) {
+      if (isActive()) {
         if (released) unsaved.restore();
         setFailure(e instanceof Error ? e.message : "核对未完成");
       }
     } finally {
+      if (isActive()) {
+        setBusy(false);
+      }
       if (lockOwner.current === token) {
         lockOwner.current = null;
         lock.current = false;
-      }
-      if (scope.isCurrent() && activeKey.current === startedKey) {
-        setBusy(false);
       }
     }
   };
@@ -622,7 +630,7 @@ export function QuotationCostingPage() {
         <Banner variant="status" title={uiText(can ? "本版本只读" : "没有报价写权限")}>{uiText("审批中、已发送或已转单的报价不能改核算；需要改价时从报价主线建立适用新版本。")}</Banner>
       )}
       {isEditing ? (
-        <div ref={stepRef} className="mist-wizard" role="group" aria-label={ui`第 ${step + 1} 步`+' · '+uiText(['成本来源与拆解','本次报价策略','核对并冻结'][step])} tabIndex={-1}>
+        <div ref={stepRef} className="mist-wizard" role="group" aria-label={(locale === 'en-US' ? `Step ${step + 1}` : `第 ${step + 1} 步`)+' · '+uiText(['成本来源与拆解','本次报价策略','核对并冻结'][step])} tabIndex={-1}>
           <VerticalSteps
             current={String(step)}
             onSelect={(v) => {
@@ -1080,7 +1088,7 @@ export function QuotationCostingPage() {
               </>
             )}
             <FormFooter>
-              <span className="mist-note">{ui`第${step + 1}/3步`}</span>
+              <span className="mist-note">{locale === 'en-US' ? `Step ${step + 1}/3` : `第${step + 1}/3步`}</span>
               <span className="mist-spacer" />
               {lineSnapshots.length > 0 && (
                 <Button disabled={busy} onClick={cancelEditing}>{uiText("取消")}</Button>

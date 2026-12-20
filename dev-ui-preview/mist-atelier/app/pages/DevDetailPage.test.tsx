@@ -146,6 +146,7 @@ describe('exact persisted version detail',()=>{
   it('reloads saved measurements on reopening and clears unsaved rows when changing versions',async()=>{
     bridge.current.state.versions[0].qc.measurements=[{point:'肩宽',standard:46,actual:46.2,tolerance:1}];
     await mount();await click('更新报告');await fill('实测 1（cm）','48');await click('取消');
+    await act(async()=>getByRole(getByRole(document.body,'dialog',{name:'离开此页面？'}),'button',{name:'放弃更改离开'}).click());
     expect(bridge.current.state.versions[0].qc.measurements[0].actual).toBe(46.2);
     await click('R2-B-1');await click('更新报告');expect(document.body.textContent).not.toContain('实测 1（cm）');await click('取消');
     await click('R1-A-1');await click('更新报告');
@@ -458,6 +459,7 @@ describe('W68-Fix-E modal failure visibility, busy locks, pending guard, handove
     expect(modal.textContent).toContain('新版本尚未建立');
     expect(modal.textContent).toContain('改版失败');
     await click('取消');
+    await act(async()=>getByRole(getByRole(document.body,'dialog',{name:'离开此页面？'}),'button',{name:'放弃更改离开'}).click());
 
     // archive
     bridge.current.run.mockRejectedValueOnce(new Error('留档失败'));
@@ -493,6 +495,7 @@ describe('W68-Fix-E modal failure visibility, busy locks, pending guard, handove
     expect([...modal.querySelectorAll<HTMLInputElement|HTMLTextAreaElement>('input,textarea')].every(el=>el.disabled)).toBe(true);
     await act(async()=>{editReq.reject(new Error('超时'));await editReq.promise.catch(()=>{});});
     await click('取消');
+    await act(async()=>getByRole(getByRole(document.body,'dialog',{name:'离开此页面？'}),'button',{name:'放弃更改离开'}).click());
 
     // revise dialog busy lock
     const revReq=deferred();bridge.current.run.mockReturnValueOnce(revReq.promise);
@@ -502,6 +505,7 @@ describe('W68-Fix-E modal failure visibility, busy locks, pending guard, handove
     expect(modal.querySelector('textarea')!.disabled).toBe(true);
     await act(async()=>{revReq.reject(new Error('超时'));await revReq.promise.catch(()=>{});});
     await click('取消');
+    await act(async()=>getByRole(getByRole(document.body,'dialog',{name:'离开此页面？'}),'button',{name:'放弃更改离开'}).click());
 
     // archive dialog busy lock
     const arcReq=deferred();bridge.current.run.mockReturnValueOnce(arcReq.promise);
@@ -519,6 +523,7 @@ describe('W68-Fix-E modal failure visibility, busy locks, pending guard, handove
     expect([...modal.querySelectorAll<HTMLInputElement|HTMLSelectElement>('input,select')].every(el=>el.disabled)).toBe(true);
     await act(async()=>{smpReq.reject(new Error('超时'));await smpReq.promise.catch(()=>{});});
     await click('取消');
+    await act(async()=>getByRole(getByRole(document.body,'dialog',{name:'离开此页面？'}),'button',{name:'放弃更改离开'}).click());
 
     // fabricMeasurements busy lock
     const qcReq=deferred();bridge.current.run.mockReturnValueOnce(qcReq.promise);
@@ -531,6 +536,7 @@ describe('W68-Fix-E modal failure visibility, busy locks, pending guard, handove
     expect([...modal.querySelectorAll<HTMLInputElement>('input')].filter(el=>el.type!=='file').every(el=>el.disabled)).toBe(true);
     await act(async()=>{qcReq.reject(new Error('超时'));await qcReq.promise.catch(()=>{});});
     await click('取消');
+    await act(async()=>getByRole(getByRole(document.body,'dialog',{name:'离开此页面？'}),'button',{name:'放弃更改离开'}).click());
   });
 
   it('disables submit actions when workspace has a pending write and catches handover errors visibly',async()=>{
@@ -609,14 +615,22 @@ describe('W68-Fix-E modal failure visibility, busy locks, pending guard, handove
       await act(async()=>closeBtn.click());
     };
     const assertDirtyGuard=async(titleMatch:RegExp)=>{
-      const modal=getByRole(document.body,'dialog',{name:titleMatch});
+      // Header close button
+      let modal=getByRole(document.body,'dialog',{name:titleMatch});
       await closeByHeader(modal);
-      const guardDlg=getByRole(document.body,'dialog',{name:'离开此页面？'});
+      let guardDlg=getByRole(document.body,'dialog',{name:'离开此页面？'});
       await act(async()=>getByRole(guardDlg,'button',{name:'继续编辑'}).click());
-      // Original dialog remains open
       expect(getByRole(document.body,'dialog',{name:titleMatch})).toBeTruthy();
+
+      // Footer Cancel button
+      modal=getByRole(document.body,'dialog',{name:titleMatch});
+      await act(async()=>getByRole(modal,'button',{name:'取消'}).click());
+      guardDlg=getByRole(document.body,'dialog',{name:'离开此页面？'});
+      await act(async()=>getByRole(guardDlg,'button',{name:'继续编辑'}).click());
+      expect(getByRole(document.body,'dialog',{name:titleMatch})).toBeTruthy();
+
       // Discard closes both
-      await closeByHeader(getByRole(document.body,'dialog',{name:titleMatch}));
+      await act(async()=>getByRole(getByRole(document.body,'dialog',{name:titleMatch}),'button',{name:'取消'}).click());
       await act(async()=>getByRole(getByRole(document.body,'dialog',{name:'离开此页面？'}),'button',{name:'放弃更改离开'}).click());
       expect(queryByRole(document.body,'dialog',{name:titleMatch})).toBeNull();
     };
@@ -636,9 +650,15 @@ describe('W68-Fix-E modal failure visibility, busy locks, pending guard, handove
     await openMore();await click('记录小调整');await fill('改了什么','未保存小调');
     await assertDirtyGuard(/记录小调整/);
 
-    // sample
+    // sample (also verify discarding resets draft and baseline on reopen)
     await click('登记返样');await fill('实物编号','未保存样品');
     await assertDirtyGuard(/返样实物/);
+    await click('登记返样');
+    const sampleModal=getByRole(document.body,'dialog',{name:/返样实物/});
+    const sampleInput=[...sampleModal.querySelectorAll('label')].find(item=>item.querySelector('.mist-field-label')?.textContent?.replace('*','')==='实物编号')?.querySelector('input')!;
+    expect(sampleInput.value).toBe('SP-va');
+    await act(async()=>getByRole(sampleModal,'button',{name:'取消'}).click());
+    expect(queryByRole(document.body,'dialog',{name:'离开此页面？'})).toBeNull();
 
     // qc
     await click('更新报告');await fill('评审意见','未保存意见');
@@ -681,10 +701,12 @@ describe('W68-Fix-E modal failure visibility, busy locks, pending guard, handove
       expect(optionTexts).toContainEqual({value:'米',text:'m'});
       await act(async()=>getByRole(getByRole(document.body,'dialog'),'button',{name:'Cancel'}).click());
 
-      // Adding fabric measurement works without crypto.randomUUID
+      // Adding two fabric measurements consecutively works cleanly without crypto.randomUUID collisions
       await click('Enter report');
       await click('Add Fabric Measurement');
+      await click('Add Fabric Measurement');
       expect(document.body.textContent).toContain('Measurement Item 1');
+      expect(document.body.textContent).toContain('Measurement Item 2');
     }finally{
       Object.defineProperty(globalThis,'crypto',{value:originalCrypto,configurable:true});
       act(()=>{setInterfaceLanguage('zh-CN');});

@@ -851,6 +851,85 @@ it("W122: resets busy lock across route switches and workspace switches so butto
   await act(async () => resolveWs({ result: { id: route.id, lineId: q().lines[0].id, snapshotId: "ws-snap" } }));
 });
 
+it("W122: stale T1 settling after W1 -> W2 -> W1 cannot unlock or overwrite active T2", async () => {
+  const deferred = () => {
+    let resolve!: (v: any) => void;
+    let reject!: (e: unknown) => void;
+    const promise = new Promise<any>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  };
+  const saveBtn = () => getByRole(host, "button", { name: "保存核算" }) as HTMLButtonElement;
+
+  // Case A: stale T1 rejects after T2 starts on W1
+  const t1 = deferred();
+  const t2 = deferred();
+  bridge.w.workspace = { id: "W1" };
+  bridge.w.run.mockReturnValueOnce(t1.promise).mockReturnValueOnce(t2.promise);
+  render();
+  await fill();
+  await click("下一步");
+  act(() => saveBtn().click());
+  expect(saveBtn().disabled).toBe(true);
+
+  // W1 -> W2 -> W1
+  bridge.w = { ...bridge.w, workspace: { id: "W2" } };
+  render();
+  bridge.w = { ...bridge.w, workspace: { id: "W1" } };
+  render();
+  await fill();
+  await click("下一步");
+  act(() => saveBtn().click());
+  expect(saveBtn().disabled).toBe(true);
+
+  // Old T1 rejects -> must NOT unlock T2, show old error, or affect wizard
+  await act(async () => {
+    t1.reject(new Error("OLD_T1_ERR"));
+    await t1.promise.catch(() => {});
+  });
+  expect(saveBtn().disabled).toBe(true);
+  expect(host.textContent).not.toContain("OLD_T1_ERR");
+  expect(host.querySelector(".mist-wizard")).not.toBeNull();
+
+  // T2 resolves -> completes cleanly and unlocks
+  await act(async () => {
+    t2.resolve({ result: { id: route.id, lineId: q().lines[0].id, snapshotId: "t2-snap" } });
+  });
+  expect(host.querySelector(".mist-wizard")).toBeNull();
+
+  // Case B: stale T3 resolves after T4 starts on W1 -> must NOT exit editing or unlock T4
+  const t3 = deferred();
+  const t4 = deferred();
+  bridge.w.run.mockReturnValueOnce(t3.promise).mockReturnValueOnce(t4.promise);
+  await click("新建核算");
+  await fill();
+  await click("下一步");
+  act(() => saveBtn().click());
+  expect(saveBtn().disabled).toBe(true);
+
+  bridge.w = { ...bridge.w, workspace: { id: "W2" } };
+  render();
+  bridge.w = { ...bridge.w, workspace: { id: "W1" } };
+  render();
+  await fill();
+  await click("下一步");
+  act(() => saveBtn().click());
+  expect(saveBtn().disabled).toBe(true);
+
+  await act(async () => {
+    t3.resolve({ result: { id: route.id, lineId: q().lines[0].id, snapshotId: "t3-snap" } });
+  });
+  expect(host.querySelector(".mist-wizard")).not.toBeNull();
+  expect(saveBtn().disabled).toBe(true);
+
+  await act(async () => {
+    t4.resolve({ result: { id: route.id, lineId: q().lines[0].id, snapshotId: "t4-snap" } });
+  });
+  expect(host.querySelector(".mist-wizard")).toBeNull();
+});
+
 it("W122: re-renders QuotationCostingPage and Snapshot immediately when switching to en-US", async () => {
   try {
     render();
@@ -890,6 +969,14 @@ it("W122: re-renders QuotationCostingPage and Snapshot immediately when switchin
     expect(host.textContent).toContain("= Unit allocation");
     expect(host.textContent).toContain("Source Date / Validity");
     expect(host.textContent).toContain("Source Supplier");
+
+    // Step indicator & wizard aria-label render cleanly in en-US with no Chinese step text
+    await click("Create New Accounting");
+    const wizard = host.querySelector(".mist-wizard")!;
+    expect(wizard.getAttribute("aria-label")).toMatch(/^Step 1 · /);
+    expect(wizard.getAttribute("aria-label")).not.toMatch(/第|步/);
+    expect(host.textContent).toContain("Step 1/3");
+    expect(host.textContent).not.toMatch(/第\d+\/3步/);
   } finally {
     act(() => {
       setInterfaceLanguage("zh-CN");
