@@ -12,17 +12,17 @@ export function FabricCandidates({ state, rows, saved, chosen, confirmedId, read
   state: MistState | null | undefined; rows: FabricCandidateDraft[]; saved: MistFabricCandidate[]; chosen: string; confirmedId?: string; readOnly: boolean;
   onChange: (rows: FabricCandidateDraft[]) => void; onChoose: (id: string) => void; go: Go;
 }) {
-  const suppliers = (state?.market.suppliers || []).map(s => ({ value: s.id, label: s.name }));
-  const products = (state?.market.products || []).filter(p => p.category === 'fabric' && p.status === 'active').map(p => ({ value: p.id, label: `${p.sku} · ${p.name}` }));
+  const suppliers = (state?.market.suppliers || []).map(s => ({ value: s.id, label: s.name, preserveLabel: true }));
+  const products = (state?.market.products || []).filter(p => p.category === 'fabric' && p.status === 'active').map(p => ({ value: p.id, label: `${p.sku} · ${p.name}`, preserveLabel: true }));
   const patch = (i: number, value: Partial<FabricCandidateDraft>) => onChange(rows.map((r, n) => n === i ? { ...r, ...value } : r));
   if (readOnly) {
     if (!saved.length) return null;
     return <DataTable ariaLabel={uiText('候选面料')} rows={saved} rowKey={r => r.id} density="compact" minWidth={820} columns={[
       { key: 's', header: '供应商', render: r => <TextLink onClick={() => go('suppliers', r.supplierId)}>{r.supplier}</TextLink> },
-      { key: 'a', header: '品号', render: r => r.productId ? <TextLink onClick={() => go('products', r.productId)}>{r.article}</TextLink> : r.article },
-      { key: 'p', header: '价格', align: 'right', render: r => r.price ? `${r.price} ${r.currency}` : '—' },
-      { key: 'm', header: 'MOQ', render: r => r.moq || '—' },
-      { key: 'l', header: '交期', render: r => r.leadDays || '—' },
+      { key: 'a', header: '品号', render: r => r.productId ? <TextLink onClick={() => go('products', r.productId)}>{r.article}</TextLink> : <span>{r.article}</span> },
+      { key: 'p', header: '价格', align: 'right', render: r => <span>{r.price ? `${r.price} ${r.currency}` : '—'}</span> },
+      { key: 'm', header: 'MOQ', render: r => <span>{r.moq || '—'}</span> },
+      { key: 'l', header: '交期', render: r => <span>{r.leadDays || '—'}</span> },
       { key: 'c', header: '', render: r => r.id === confirmedId ? <Pill tone="ok">{uiText('已采用')}</Pill> : null },
       // 采购须挂订单条目，这里先发向该供应商的询价（索样 / 报价），中选后从订单发起采购。
       { key: 'go', header: '', render: r => r.id === confirmedId ? <Button size="sm" onClick={() => go('procurement', undefined, { section: 'rfq:' + r.supplierId })}>{uiText('向供应商询价')}</Button> : null },
@@ -46,6 +46,6 @@ export function FabricCandidates({ state, rows, saved, chosen, confirmedId, read
         <Button size="sm" variant="quiet" style={{ flexShrink: 0, marginLeft: 'auto' }} onClick={() => onChange(rows.filter((_, n) => n !== i))}>{uiText('删除')}</Button>
       </div>
     </div>)}
-    {saved.length > 0 && <div className="mist-row"><span className="mist-note">{uiText('确认采用')}</span><Select aria-label={uiText('确认采用的候选')} value={chosen} options={saved.map(c => ({ value: c.id, label: `${c.supplier} · ${c.article}${c.price ? ` · ${c.price} ${c.currency}` : ''}` }))} onChange={e => onChoose(e.target.value)} /></div>}
+    {saved.length > 0 && <div className="mist-row"><span className="mist-note">{uiText('确认采用')}</span><Select aria-label={uiText('确认采用的候选')} value={chosen} options={saved.map(c => ({ value: c.id, label: `${c.supplier} · ${c.article}${c.price ? ` · ${c.price} ${c.currency}` : ''}`, preserveLabel: true }))} onChange={e => onChoose(e.target.value)} /></div>}
   </div>;
 }

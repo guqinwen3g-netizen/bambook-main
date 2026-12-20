@@ -109,7 +109,7 @@ describe('DevBillingCard row layout polish', () => {
     const unbilledAmount = getByText(unbilledRow, '150.00 USD') as HTMLElement;
     const unbilledPill = getByText(unbilledRow, '未开票').closest('.mist-pill') as HTMLElement;
     const metaGroup = unbilledAmount.parentElement as HTMLElement;
-    const voidBtn = getByRole(unbilledRow, 'button', { name: '作废' });
+    const voidBtn = getByRole(unbilledRow, 'button', { name: '作废此条' });
 
     expect(unbilledRow.style.flexWrap).toBe('wrap');
     expect(descWrap.style.flex).toBe('1 1 180px');
@@ -516,7 +516,7 @@ describe('W149 DevBillingCard expectedRevision locking', () => {
     expect(document.body.querySelector('[role="dialog"]')).toBeNull();
 
     // 6) Reopen void dialog -> dirty -> scope switch releases guard without prompt
-    const voidBtn = getByRole(host, 'button', { name: '作废' });
+    const voidBtn = getByRole(host, 'button', { name: '作废此条' });
     await act(async () => voidBtn.click());
     fill('作废原因', '重复录入');
     workspaceBridge.current = { ...workspaceBridge.current, workspace: { id: 'ws-bguard-2', revision: 1 } };

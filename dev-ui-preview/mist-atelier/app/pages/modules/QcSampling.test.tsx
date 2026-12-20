@@ -131,4 +131,27 @@ describe('QcSampling fabric four-point inspection', () => {
     act(() => root.render(<MistRoot><AqlCard value={{ ...valid, lotSize: '0' }} onChange={() => {}} /></MistRoot>));
     expect(host.textContent).not.toContain('抽样判定');
   });
+
+  it('aligns fabric inspection numeric min/max bounds with backend rules across unit switches', () => {
+    const base = emptyFabric();
+    act(() => root.render(<MistRoot><FabricInspectionCard value={{ ...base, widthUnit: 'inch', lengthUnit: 'yd' }} onChange={() => {}} /></MistRoot>));
+    const widthIn = host.querySelector('input[aria-label="有效门幅（英寸）"]') as HTMLInputElement;
+    const limitIn = host.querySelector('input[aria-label="允收分数"]') as HTMLInputElement;
+    const lenYd = host.querySelector('input[aria-label="验布码数 1"]') as HTMLInputElement;
+    const warp = host.querySelector('input[aria-label="经向缩率"]') as HTMLInputElement;
+    const weft = host.querySelector('input[aria-label="纬向缩率"]') as HTMLInputElement;
+    expect(widthIn.max).toBe('200');
+    expect(limitIn.max).toBe('100');
+    expect(lenYd.max).toBe('10000');
+    expect(warp.min).toBe('-30');
+    expect(warp.max).toBe('30');
+    expect(weft.min).toBe('-30');
+    expect(weft.max).toBe('30');
+
+    act(() => root.render(<MistRoot><FabricInspectionCard value={{ ...base, widthUnit: 'cm', lengthUnit: 'm' }} onChange={() => {}} /></MistRoot>));
+    const widthCm = host.querySelector('input[aria-label="有效门幅（cm）"]') as HTMLInputElement;
+    const lenM = host.querySelector('input[aria-label="验布米数 1"]') as HTMLInputElement;
+    expect(widthCm.max).toBe('508');
+    expect(lenM.max).toBe('9144');
+  });
 });

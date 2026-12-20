@@ -919,7 +919,7 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
           <CardHeader title={uiText("本次实际尺码检查")} />
           <CardBody><div className="mist-col">{sizeChecks.map((check, index) => <FormGrid key={`${check.size}:${index}`}>
             <Field label={ui`尺码 ${check.size} · 本次结论`}><Select aria-label={ui`尺码 ${check.size} · 本次结论`} value={check.result} disabled={blocked} onChange={event => updateSize(index, { result: event.target.value })} options={[{ value: '', label: '本次未检' }, { value: 'pass', label: '通过' }, { value: 'reject', label: '不通过' }]} /></Field>
-            <Field label={uiText("实际检查件数")}><TextInput aria-label={ui`尺码 ${check.size} · 实际检查件数`} type="number" min={0} value={check.inspected} disabled={blocked || !check.result} onChange={event => updateSize(index, { inspected: event.target.value })} /></Field>
+            <Field label={uiText("实际检查件数")}><TextInput aria-label={ui`尺码 ${check.size} · 实际检查件数`} type="number" min={0} step={1} value={check.inspected} disabled={blocked || !check.result} onChange={event => updateSize(index, { inspected: event.target.value })} /></Field>
             <Field label={uiText("尺码检查依据")} full><TextInput aria-label={ui`尺码 ${check.size} · 检查依据`} value={check.evidence} disabled={blocked || !check.result} onChange={event => updateSize(index, { evidence: event.target.value })} /></Field>
           </FormGrid>)}</div></CardBody>
         </Card>}
@@ -962,7 +962,7 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
           <CardHeader title={uiText("本次检查")} sub={ui`${task.factory} · ${task.location}`} />
           <CardBody><div className="mist-col">
             <Facts cols={2} items={[{ label: '任务', value: <Mono>{task.code}</Mono> }, { label: '预计检查日', value: task.due || uiText('未排期') }, { label: '现场联系人', value: task.contact || uiText('未记录') }, { label: '已有报告', value: ui`${previous.length} 份` }]} />
-            <span className="mist-note">{uiText("来源：")}{uiText(state ? fulfillmentSourceLabel(state, task.source) : '')}</span>
+            <span className="mist-note">{uiText("来源：")}{state ? fulfillmentSourceLabel(state, task.source) : ''}</span>
           </div></CardBody>
         </Card>
       </div>
