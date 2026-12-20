@@ -2660,11 +2660,27 @@ it('W166: surfaces failure inside unlinkPlanId dialog and sets major-unit max on
     recordedBy: '财务',
     recordedAt: ctx.now,
   } as any];
-  store.value.run = vi.fn().mockRejectedValueOnce(new Error('取消对应失败'));
+  store.value.run = vi.fn()
+    .mockRejectedValueOnce(new Error('冲回旧错'))
+    .mockRejectedValueOnce(new Error('取消对应失败'));
   route = { view: 'payment-vouchers', section: 'payables', id: 'sp-unlink-1' };
   render();
+  // Leave a stale failure from reasonDraft closing without clearing failure.
+  await click('付款冲回');
+  const reverseDlg = getByRole(document.body, 'dialog', { name: '付款冲回' });
+  const reasonEl = getByLabelText(reverseDlg, '冲回原因') as HTMLTextAreaElement;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(reasonEl, '测试原因');
+    reasonEl.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => getByRole(reverseDlg, 'button', { name: '确认冲回' }).click());
+  expect(reverseDlg.textContent).toContain('冲回旧错');
+  await act(async () => getByRole(reverseDlg, 'button', { name: '取消' }).click());
+  await act(async () => getByRole(getByRole(document.body, 'dialog', { name: '离开此页面？' }), 'button', { name: '放弃更改离开' }).click());
+
   await click('取消计划对应');
   const unlinkDlg = getByRole(document.body, 'dialog', { name: '取消计划对应' });
+  expect(unlinkDlg.textContent).not.toContain('冲回旧错');
   await act(async () => getByRole(unlinkDlg, 'button', { name: '确认取消' }).click());
   expect(unlinkDlg.textContent).toContain('取消对应失败');
   await act(async () => getByRole(unlinkDlg, 'button', { name: '取消' }).click());

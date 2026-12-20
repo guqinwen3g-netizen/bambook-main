@@ -704,10 +704,9 @@ export function PeriodCloseCard() {
       { key: 's', header: '状态', render: r => <Pill tone={r.reopened ? 'neutral' : 'ok'}>{uiText(r.reopened ? '已反结账' : '已结账')}</Pill> },
       { key: 'by', header: '结账人 / 日期', render: r => `${r.closedBy} · ${platformBusinessDate(r.closedAt)}` },
       { key: 'n', header: '说明', render: r => {
-        if (!r.reopened) return r.note;
+        if (!r.reopened) return <span>{r.note}</span>;
         const isEn = locale === 'en-US';
-        const reopenDetail = `${uiText('反结账')}${isEn ? ': ' : '：'}${r.reopened.reason}${isEn ? ` (${r.reopened.actor})` : `（${r.reopened.actor}）`}`;
-        return `${r.note}${isEn ? '; ' : '；'}${reopenDetail}`;
+        return <span>{r.note}{isEn ? '; ' : '；'}{uiText('反结账')}{isEn ? ': ' : '：'}{r.reopened.reason}{isEn ? ' (' : '（'}{r.reopened.actor}{isEn ? ')' : '）'}</span>;
       } },
     ]} /> : <EmptyState compact title={uiText('还没有结账月份')} />}
     <ModuleEditorDialog spec={spec} onClose={() => setSpec(null)} />

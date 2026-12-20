@@ -941,6 +941,19 @@ describe('W28 BankAccountDialog & FxDialog locking, useUnsavedGuard & EN i18n', 
           note: '月度核对完成',
           reopened: { reason: '补登水单', actor: '主管乙', at: '2026-09-02T00:00:00Z' },
         },
+        {
+          month: '2026-07',
+          closedAt: '2026-08-01T00:00:00Z',
+          closedBy: '财务甲',
+          note: '确认关闭',
+        },
+        {
+          month: '2026-06',
+          closedAt: '2026-07-01T00:00:00Z',
+          closedBy: '财务甲',
+          note: '财务报表',
+          reopened: { reason: '已取消', actor: '确认关闭', at: '2026-07-02T00:00:00Z' },
+        },
       ],
     };
     setInterfaceLanguage('zh-CN');
@@ -954,6 +967,9 @@ describe('W28 BankAccountDialog & FxDialog locking, useUnsavedGuard & EN i18n', 
     act(() => root.render(<MistRoot><ToastProvider><PeriodCloseCard /></ToastProvider></MistRoot>));
     closeTable = getByRole(host, 'table', { name: 'Close history' });
     expect(closeTable.textContent).toContain('月度核对完成; Reopen period: 补登水单 (主管乙)');
+    // Dict-key-colliding user note / reopen reason / actor must NOT be translated by DataTable.
+    expect(closeTable.textContent).toContain('确认关闭');
+    expect(closeTable.textContent).toContain('财务报表; Reopen period: 已取消 (确认关闭)');
     setInterfaceLanguage('zh-CN');
 
     const revalState = {
