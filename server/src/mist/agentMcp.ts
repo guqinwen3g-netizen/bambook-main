@@ -77,6 +77,24 @@ const COMMANDS_DEFAULT_LIMIT = 50;
 const COMMANDS_LIMIT_MAX = 100;
 export const COMMANDS_MAX_BYTES = 20_000;
 const COMMANDS_FILTER_MAX_LEN = 128;
+const MANUAL_CURRENT_VIEW_MAX_LEN = 80;
+const PROPOSAL_SUMMARY_MAX_LINES = 10;
+const PROPOSAL_SUMMARY_LINE_MAX_LEN = 500;
+const AUDIT_LIST_ONLY_PARAMS = ['scope', 'actorId', 'proposalId', 'agentSessionId', 'source', 'phase', 'since', 'until', 'cursor'] as const;
+
+function buildPreviewProposalSummary(events: unknown, command: { type: string; payload: Record<string, unknown> }): string[] {
+  const lines = Array.isArray(events)
+    ? events
+        .filter((line): line is string => typeof line === 'string')
+        .map(line => line.trim())
+        .filter(Boolean)
+        .map(line => line.slice(0, PROPOSAL_SUMMARY_LINE_MAX_LEN))
+        .slice(0, PROPOSAL_SUMMARY_MAX_LINES)
+    : [];
+  if (lines.length > 0) return lines;
+  const fallback = proposalFallbackSummary(command).trim().slice(0, PROPOSAL_SUMMARY_LINE_MAX_LEN);
+  return [fallback || '提交业务操作'];
+}
 
 /** 按 UTF-16 码点安全边界二分截断，确保回调后的 JSON 序列化 UTF-8 字节数不超过预算。 */
 export function truncateStringToJsonBytes(value: string, maxJsonBytesForEntry: (candidate: string) => number, limitBytes: number): string {
@@ -135,7 +153,7 @@ const TOOLS = [
     annotations: { readOnlyHint: true },
   },
   { name: 'bambook_commands', description: '列出可用的业务命令、payload 结构，以及是否须本人确认（confirm）。不传 prefix/query 时返回前缀统计与精简分页摘要（无 payload/types）；带 prefix 时附上 payload 引用的类型定义（types）；支持 query/limit/offset 分页并受字节预算约束。账号、岗位与权限、部门、小组、员工档案、审批资格人和 Agent 服务身份不是业务命令，Agent 不能办理，请本人到公司管理或人事管理页面办理。', inputSchema: { type: 'object', properties: { prefix: { ...str('按命令前缀筛选，如 payable. 或 fulfillment.；带前缀时附上 payload 引用的类型定义（types）'), maxLength: COMMANDS_FILTER_MAX_LEN }, query: { ...str('可选：按命令名或 payload 关键词筛选（大小写不敏感）'), maxLength: COMMANDS_FILTER_MAX_LEN }, limit: { type: 'integer', minimum: 1, maximum: COMMANDS_LIMIT_MAX, description: `每页返回条数，默认 ${COMMANDS_DEFAULT_LIMIT}，最大 ${COMMANDS_LIMIT_MAX}` }, offset: { type: 'integer', minimum: 0, description: '分页起始偏移，默认 0' } }, additionalProperties: false }, annotations: { readOnlyHint: true } },
-  { name: 'bambook_manual', description: '检索 Bambook 内置软件操作手册、页面菜单路径、按钮位置与常见门禁排查指南（只读）。当需要向业务员说明下一步在界面上怎么操作、为什么按钮禁用或如何配置权限/退税/结汇/码单时调用。', inputSchema: { type: 'object', properties: { query: str('要查询的软件操作、页面入口、按钮或门禁关键词，如 退税 专票 或 成品面料直采'), currentView: str('可选：当前所在页面标识，如 customs、payment-vouchers、shipments') }, required: ['query'], additionalProperties: false }, annotations: { readOnlyHint: true } },
+  { name: 'bambook_manual', description: '检索 Bambook 内置软件操作手册、页面菜单路径、按钮位置与常见门禁排查指南（只读）。当需要向业务员说明下一步在界面上怎么操作、为什么按钮禁用或如何配置权限/退税/结汇/码单时调用。', inputSchema: { type: 'object', properties: { query: str('要查询的软件操作、页面入口、按钮或门禁关键词，如 退税 专票 或 成品面料直采'), currentView: { ...str('可选：当前所在页面标识，如 customs、payment-vouchers、shipments'), maxLength: MANUAL_CURRENT_VIEW_MAX_LEN } }, required: ['query'], additionalProperties: false }, annotations: { readOnlyHint: true } },
   {
     name: 'bambook_fabric_cost_calc',
     description: '按本公司私有面料核价标准与常用原料参考单价执行确定性面料工艺核价（只读，不修改数据）。需要核价查看权限；返回原料成本、工费拆解、建议含税出厂价（CNY/米）、人工复核标记及可选供应商报价偏差分析。若本公司尚未配置核价标准，将返回维护引导。',
@@ -690,16 +708,16 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
       if (args.query !== undefined && (typeof args.query !== 'string' || args.query.length > COMMANDS_FILTER_MAX_LEN)) {
         throw new ToolInputError(`参数 query 须为不超过 ${COMMANDS_FILTER_MAX_LEN} 字符的字符串`);
       }
-      if (args.limit !== undefined && (typeof args.limit !== 'number' || !Number.isInteger(args.limit))) {
-        throw new ToolInputError('参数 limit 须为整数');
+      if (args.limit !== undefined && (typeof args.limit !== 'number' || !Number.isInteger(args.limit) || args.limit < 1 || args.limit > COMMANDS_LIMIT_MAX)) {
+        throw new ToolInputError(`参数 limit 须为 1 至 ${COMMANDS_LIMIT_MAX} 的整数`);
       }
-      if (args.offset !== undefined && (typeof args.offset !== 'number' || !Number.isInteger(args.offset))) {
-        throw new ToolInputError('参数 offset 须为整数');
+      if (args.offset !== undefined && (typeof args.offset !== 'number' || !Number.isSafeInteger(args.offset) || args.offset < 0)) {
+        throw new ToolInputError('参数 offset 须为大于或等于 0 的安全整数');
       }
       const prefix = typeof args.prefix === 'string' ? args.prefix.trim() : '';
       const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
-      const limit = args.limit === undefined ? COMMANDS_DEFAULT_LIMIT : Math.min(Math.max(1, args.limit), COMMANDS_LIMIT_MAX);
-      const offset = args.offset === undefined ? 0 : Math.max(0, args.offset);
+      const limit = args.limit === undefined ? COMMANDS_DEFAULT_LIMIT : args.limit;
+      const offset = args.offset === undefined ? 0 : args.offset;
       const isSummaryMode = !prefix && !query;
       const all = [...COMMANDS.values()];
       const matched = all.filter(c => {
@@ -791,7 +809,10 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
     }
     case 'bambook_manual': {
       const query = need(args, 'query');
-      const currentView = typeof args.currentView === 'string' ? args.currentView.trim() : undefined;
+      if (args.currentView !== undefined && (typeof args.currentView !== 'string' || args.currentView.length > MANUAL_CURRENT_VIEW_MAX_LEN)) {
+        throw new ToolInputError(`参数 currentView 须为不超过 ${MANUAL_CURRENT_VIEW_MAX_LEN} 字符的字符串`);
+      }
+      const currentView = typeof args.currentView === 'string' ? args.currentView.trim() || undefined : undefined;
       const guides = searchManualGuides(query, { currentView, limit: 3 });
       return guides.length
         ? { guides }
@@ -853,8 +874,8 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
         ...(args.supplierQuoteCny !== undefined ? { supplierQuoteCny: args.supplierQuoteCny as number } : {}),
       };
       try {
-        const standard = selectActiveFabricCostStandard(standards, selector);
-        const result = calculateFabricCost(standard, materials, calcInput);
+        const standard = selectActiveFabricCostStandard(standards, selector, { redactSensitiveNames: !canViewCost });
+        const result = calculateFabricCost(standard, materials, calcInput, { redactSensitiveNames: !canViewCost });
         return {
           revision: workspace.revision,
           standard: canViewCost
@@ -881,10 +902,14 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
     }
     case 'bambook_audit':{
       const workspaceId=need(args,'workspaceId');
+      if(args.requestId!==undefined){
+        const unexpected=AUDIT_LIST_ONLY_PARAMS.filter(key=>args[key]!==undefined);
+        if(unexpected.length)throw new ToolInputError(`传入 requestId 查询单条详情时不支持列表筛选参数：${unexpected.join('、')}`);
+        return repository.agentAudit(actor,workspaceId,need(args,'requestId'),{offset:args.offset,limit:args.limit,includeCommand:args.includeCommand});
+      }
       if(args.scope!==undefined&&!['mine','company'].includes(String(args.scope)))throw new ToolInputError('scope 仅允许 mine 或 company');
       if(args.source!==undefined&&!['agent','human_confirmation','human_rejection'].includes(String(args.source)))throw new ToolInputError('source 仅允许 agent、human_confirmation 或 human_rejection');
       if(args.phase!==undefined&&!['executed','proposed','confirmed','rejected'].includes(String(args.phase)))throw new ToolInputError('phase 仅允许 executed、proposed、confirmed 或 rejected');
-      if(args.requestId!==undefined)return repository.agentAudit(actor,workspaceId,need(args,'requestId'),{offset:args.offset,limit:args.limit,includeCommand:args.includeCommand});
       const {workspaceId:_workspace,...input}=args;return repository.agentAudits(actor,workspaceId,input);
     }
     case 'bambook_preview': case 'bambook_execute': {
@@ -1008,7 +1033,11 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
           if (replayed) return replayed;
           throw new ToolInputError('请求编号已用于另一项操作，不能重复使用');
         }
-        const summary = original ? original.summary : producesFile ? fileCommandSummary(workspace.state, command) : preview?.events?.length ? preview.events.slice(0, 10) : [proposalFallbackSummary(command)];
+        const summary = original
+          ? original.summary
+          : producesFile
+            ? fileCommandSummary(workspace.state, command)
+            : buildPreviewProposalSummary(preview?.events, command);
         try {
           const { receipt, replayed } = await executeCommand({ type: 'agent.proposal.create', payload: { command, summary } }, prior ? prior.expectedRevision : expected);
           return formatConfirmResponse(original, summary, receipt, !!replayed);

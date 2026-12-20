@@ -79,7 +79,7 @@ const BUILTIN_GUIDES: GuideEntry[] = [
     title: '订单履约全链路下一步速查：从客户报价到收款结案',
     module: '订单履约全链 / 下一步指引',
     source: '内置手册 · 履约全链下一步',
-    views: ['home', 'orders', 'orders/detail', 'quotations', 'procurement', 'production-board', 'shipments', 'customs', 'payment-vouchers'],
+    views: ['home', 'cockpit', 'orders', 'orders/detail', 'quotations', 'procurement', 'production-board', 'shipments', 'customs', 'payment-vouchers'],
     keywords: '全链路 全流程 履约 下一步 下一步做什么 审批通过后 合同确认后 完工后 订单流程 节点 断点 怎么流转 接下来 询价 报价 生成报价 报价转单 建采购 进生产 排船期 发运 收款 结案 操作路径 从哪一步开始',
     content:
       '1. 接单建档：客户（CRM）→ 报价（报价管理，面料可先在「定价与利润 → 面料工艺核价」算建议出厂价）→ 客户接受后「转订单」或在「订单管理」新建/「批量导入」订单草稿 → 提交审批（支持 PO 附件或客户确认邮件）。\n' +
@@ -104,7 +104,7 @@ const BUILTIN_GUIDES: GuideEntry[] = [
     title: '新公司冷启动：任命首位总经理、部门与多小组配置、数据中心一站式迁入与无旧账确认',
     module: '公司管理 / 人事管理 / 数据中心',
     source: '内置手册 · 开始使用',
-    views: ['company-settings', 'hr', 'home', 'data-center'],
+    views: ['company-settings', 'hr', 'home', 'cockpit', 'data-center'],
     keywords: '冷启动 开户 侧栏 看不到 菜单 总经理 任命 部门 小组 成员业务分组 memberGroups 岗位 权限 数据中心 迁入与期初 一站式 迁入向导 5步 6步 客户 供应商 产品档案 期初应收 期初应付 期初旧账确认 本公司无历史未结旧账 撤销确认 开户清单 Electron 桌面端 桌面客户端 macOS 原生窗口按钮 避让 顶栏拖拽 Windows Linux 原生窗口控制框 渲染异常 异常退出 自救页 重新加载',
     content:
       '1. 初始开户管理员默认只有公司管理与人事权限，看不到业务侧栏。请先到「公司管理 → 账号」为自己或负责人授予「总经理」岗位，刷新页面即可解锁全部业务菜单。\n' +
@@ -368,7 +368,7 @@ const BUILTIN_GUIDES: GuideEntry[] = [
     title: '小竹悬浮窗弹窗无遮罩共存/Esc 分层/停止生成/SSE 重连、48MP/64MP 高清图交办与保持登录 30 天',
     module: '登录与会话 / 小竹执行引擎',
     source: '内置手册 · 会话保活与小竹交互',
-    views: ['account', 'assistant', 'approvals', 'home'],
+    views: ['account', 'assistant', 'approvals', 'home', 'cockpit'],
     keywords: '保持登录 30天 Cookie 503 防误清 滑动续期 启动续期 唤醒续期 云端直连 防瞬断误踢 公共设备 12小时 会话存储 邮件发送失败 60秒冷却 掉登录 重新登录 重名账号 存在重名账号 重名显示名 优先用邮箱登录 工作邮箱登录 登录安全 找回密码 小竹 悬浮窗 悬浮伴侣 无遮罩 共存 模态弹窗 业务抽屉 同时点击 打字 Esc 分层 先收 不关抽屉 Cmd+K ⌘K 自动避让 停止生成 保留正文 不丢草稿 复制 一键复制 清空对话 连接中断 重试此问题 防断连 并行 只读 7类安全草稿 连续入队 25条 10条 SSE 15s 45s 保活心跳 空闲断流 自动重连 暂停高频轮询 断连 48MP 64MP 1亿像素 高清实拍图 随附图片 像素超过处理上限 随附图片无法解析',
     content:
       '1. 右下角悬浮伴侣与模态弹窗/业务抽屉无遮罩共存及停止生成/复制/清空：右下角悬浮伴侣浮窗与折收微光胶囊同页面已打开的模态弹窗（Dialog）或业务详情抽屉（Drawer）无遮罩共存——弹窗或抽屉的焦点陷阱主动放行悬浮浮窗与引导浮卡，无需先关闭弹窗或抽屉即可同时点击、打字提问而不阻断底层表单填写；同时展开时按 Esc 采用分层收起，优先收起上层引导浮卡或悬浮浮窗、不会穿透关闭底层的模态弹窗或业务抽屉；呼出悬浮浮窗（⌘J / Ctrl+J）时与 ⌘K / Ctrl+K 全局搜索面板自动避让互不抢焦。回复生成期间发送按钮自动切换为「停止生成」（阻止生成中回车误发或清空正在编写的草稿），点击「停止生成」立即中止并保留已流式输出的全部正文且不丢失输入框草稿；每条回复底部提供一键「复制」按钮（反馈「已复制」）；存在用户提问且未在生成时，标题栏右上角提供「清空对话」图标按钮一键开启新会话。\n' +
@@ -381,7 +381,7 @@ const BUILTIN_GUIDES: GuideEntry[] = [
     title: '小竹自动模式 4 大高频外贸预设模板与规则行「立即试跑」',
     module: '小竹 / 自动规则与试跑',
     source: '内置手册 · 小竹自动规则',
-    views: ['assistant', 'home', 'emails', 'payment-vouchers'],
+    views: ['assistant', 'home', 'cockpit', 'emails', 'payment-vouchers'],
     keywords: '自动规则 自动模式 预设模板 一键预填 新邮件整理 到账核对 交期临近提醒 每日工作汇总 立即试跑 试跑 行内编辑 并发版本 二次确认 删除规则',
     content:
       '1. 4 大高频外贸预设模板：在小竹打开「自动」抽屉，首次尚无规则时可直接选用 4 张外贸预设卡片并点击「一键预填」快速启用：①「新邮件整理」（收到新邮件触发，总结要点并起草回复，不自动外发）；②「到账核对」（收到新到账触发，匹配应收并说明依据，不替代财务核销）；③「交期临近提醒」（订单交期临近 09:00 触发，排查临近与逾期订单风险）；④「每日工作汇总」（每天定时 09:00 触发，汇总当日待办、逾期与风险）。\n' +
@@ -406,7 +406,7 @@ const BUILTIN_GUIDES: GuideEntry[] = [
     title: '日常效率与防误操作护栏：145+ 数字框粘贴清洗/防滚轮误改、全站未保存确认与 ⌘K 多词直达',
     module: '日常效率 / 防误操作护栏',
     source: '内置手册 · 日常效率与防丢保护',
-    views: ['home', 'search', 'orders', 'procurement', 'manual'],
+    views: ['home', 'cockpit', 'search', 'orders', 'procurement', 'manual'],
     keywords: '日常效率 防误操作 护栏 数字框 数字粘贴 粘贴清洗 货币符号 千分位 全角数字 滚轮 鼠标滚轮 防误改 快捷键 全局搜索 多词 空格 PO号 款号 SKU 订舱号 外部发票号 开发草稿 产品开发编辑权 通知中心 通知订阅 去设置 公司管理员 输入法 不误跳 直达 搜索框 清空 一键清空 日期选择器 今天 错误提示 悬停 暂停 手动关闭 未保存 离开确认 防丢草稿 防丢提醒 QC 报价核算 核价标准 客户档案 出口抬头 应付弹窗 表格排序 中文自然排序 自然排序 清除筛选 增量同步 省流量 刷新 会话保活 Electron 桌面端 桌面客户端 macOS 原生窗口按钮 避让 顶栏拖拽 拖动窗口 Windows Linux 原生窗口控制框 渲染异常 异常退出 白屏 重新加载 自救页',
     content:
       '1. 全站 145+ 处数字框粘贴自动清洗与防滚轮误改：所有单价、数量、金额、汇率、毛净重数字框均支持从 Excel、PDF 或银行水单直接粘贴带货币符号/代码（$、¥、€、USD、CNY 等）、千分位逗号（1,234.56）或全角数字的文本并自动清洗为合法数字；数字框聚焦时自动屏蔽鼠标滚轮事件，防止滚动页面误改单价或数量。\n' +
@@ -495,7 +495,7 @@ const BUILTIN_GUIDES: GuideEntry[] = [
     title: '部门审批链、主动提级上报、24 小时自动提级与多级/新轮重提自动隔离',
     module: '审批与放行 / 审批链与提级隔离',
     source: '内置手册 · 审批提级与多级隔离',
-    views: ['approvals', 'home', 'orders/detail', 'procurement', 'payment-vouchers'],
+    views: ['approvals', 'home', 'cockpit', 'orders/detail', 'procurement', 'payment-vouchers'],
     keywords: '审批链 部门审批链 首次采购 禁止自审 禁自审 全员失活 接替审批人 防死锁 首顺位失活 即时补位 提级 提级上报 review.escalate 实时验权 10类审批 审批结果通知 24h 超24h 自动提级 多级审批 中间级 下一级 自动清理 新轮重提 退回重提 过期提级 旧提级 横幅 下级待审 待我审批',
     content:
       '1. 待我审批、下级待审分工与首次采购禁自审：默认由第一顺位直管上属在「待我审批」处理；更高层主管/总经理平时在「下级待审」可随时查看并主动介入审批（不向高层刷屏顶栏红点）。首次采购/委外加工合同承诺审批严禁申请人自审（兼任承诺审批人的主管提单时自动上移更高层领导或总经理审批）。第一顺位直管审批人遇超权或特殊条款可点「提级上报」（review.escalate）写明原因立即推送至更高层主待办，服务端写侧实时复核操作人的当前有效审批资格（已离职、调岗或失权的旧审批人无法越权提级）；提交满 24 小时未处理时系统自动提级并标注「超 24h 提级」。\n' +
@@ -544,7 +544,7 @@ const BUILTIN_GUIDES: GuideEntry[] = [
     title: '小竹 UI-Agent 界面协同、语音输入与唤起演示、拖拽文件分析及按岗位图文手册',
     module: '小竹 / UI-Agent 与语音协同',
     source: '内置手册 · 小竹界面协同与语音',
-    views: ['assistant', 'home', 'orders', 'orders/new', 'pricing', 'quotations', 'procurement', 'shipments', 'manual'],
+    views: ['assistant', 'home', 'cockpit', 'orders', 'orders/new', 'pricing', 'quotations', 'procurement', 'shipments', 'manual'],
     keywords: '小竹 UI-Agent 界面协同 免点击 自动执行 极光指针 跨页续接 4轮 向导续接 语音输入 麦克风 语音唤起 界面演示 帮我填 帮我操作 浮窗 拖拽文件 拖入文件 附件分析 安全门禁 确认门禁 暂停 继续 我来接管 图文手册 动画手册 岗位手册 使用手册',
     content:
       '1. 免点击自动执行与极光指针：在小竹浮窗说出或输入界面操作诉求（如「带我演示报价和订单」「帮我新建订单并填好客户和交期」），系统会自动收起浮窗并启动 UI-Agent 极光指针，依次完成跨页导航、打开弹窗、填写文本与日期（自动归一 2026/12/25、2026年12月25日、今天/明天 等日期格式）、智能匹配下拉项与切换开关状态。执行期间顶部显示进度条，随时可点「暂停」「继续」，或按 Esc / 点「我来接管」立即接手并完整保留已填内容。\n' +
@@ -777,23 +777,46 @@ export function preloadManualGuidesForQuestion(
   return searchManualGuides(message, { currentView: options.currentView, limit: options.limit ?? 3 });
 }
 
+const MANUAL_VIEW_ALIASES: Readonly<Record<string, string>> = {
+  home: 'cockpit',
+  documents: 'document-center',
+  tools: 'business-tools',
+  'cost-accounting': 'bom',
+};
+
+function hasOwnKey(obj: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function normalizeManualView(view?: string): string | undefined {
+  if (typeof view !== 'string') return undefined;
+  const trimmed = view.trim().toLowerCase();
+  if (!trimmed) return undefined;
+  return hasOwnKey(MANUAL_VIEW_ALIASES, trimmed) ? MANUAL_VIEW_ALIASES[trimmed] : trimmed;
+}
+
 export function viewDisplayLabel(view?: string): string | undefined {
-  if (!view) return undefined;
-  return VIEW_LABELS[view] || undefined;
+  const normalized = normalizeManualView(view);
+  if (!normalized) return undefined;
+  return hasOwnKey(VIEW_LABELS, normalized) ? VIEW_LABELS[normalized] : undefined;
 }
 
 export function searchManualGuides(query: string, options: { currentView?: string; limit?: number } = {}): ManualGuideHit[] {
   const limit = Math.max(1, Math.min(5, options.limit ?? 2));
-  const viewHint = options.currentView ? VIEW_LABELS[options.currentView] || '' : '';
+  const normalizedView = normalizeManualView(options.currentView);
+  const viewHint = normalizedView && hasOwnKey(VIEW_LABELS, normalizedView) ? VIEW_LABELS[normalizedView] : '';
   const queryTerms = extractTerms(`${query} ${viewHint}`);
-  if (!queryTerms.length && !options.currentView) return [];
+  if (!queryTerms.length && !normalizedView) return [];
 
   const scored = allEntries()
     .map(entry => {
       const titleHay = `${entry.title} ${entry.module} ${entry.keywords}`.toLowerCase();
       const bodyHay = entry.content.toLowerCase();
       let score = 0;
-      if (options.currentView && entry.views.includes(options.currentView)) score += 6;
+      if (normalizedView && (
+        entry.views.includes(normalizedView)
+        || (normalizedView === 'cockpit' && entry.views.includes('home'))
+      )) score += 6;
       for (const term of queryTerms) {
         if (titleHay.includes(term)) score += term.length >= 3 ? 5 : 3;
         else if (bodyHay.includes(term)) score += 1;

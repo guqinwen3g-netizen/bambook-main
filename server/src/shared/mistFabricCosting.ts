@@ -797,13 +797,19 @@ export function normalizeFabricCostStandardInput(raw: FabricCostStandardInput): 
 export function selectActiveFabricCostStandard(
   standards: FabricCostStandard[],
   selector: { standardId?: string; supplierId?: string; supplierName?: string } = {},
+  options: { redactSensitiveNames?: boolean } = {},
 ): FabricCostStandard {
   const list = Array.isArray(standards) ? standards : [];
   const standardId = selector.standardId?.trim();
   if (standardId) {
     const found = list.find(s => s.id === standardId);
     if (!found) fail('指定的核价标准不存在', 'NOT_FOUND');
-    if (!found.active) fail(`核价标准「${found.supplierName} V${found.version}」已停用，请先启用或选择其他有效标准`, 'PRECONDITION');
+    if (!found.active) {
+      const label = options.redactSensitiveNames
+        ? `核价标准「V${found.version}」`
+        : `核价标准「${found.supplierName} V${found.version}」`;
+      fail(`${label}已停用，请先启用或选择其他有效标准`, 'PRECONDITION');
+    }
     return found;
   }
   const activeList = list.filter(s => s.active);
@@ -870,7 +876,9 @@ export function calculateFabricCost(
   standard: FabricCostStandard,
   materials: FabricCostMaterial[],
   rawInput: FabricCostCalcInput,
+  options: { redactSensitiveNames?: boolean } = {},
 ): FabricCostCalcResult {
+  const redactSensitiveNames = options.redactSensitiveNames === true;
   if (!standard || typeof standard !== 'object') fail('缺少有效的核价标准');
   if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) fail('核价输入参数无效');
 
@@ -941,7 +949,11 @@ export function calculateFabricCost(
     const hasInputFiberKey = item.fiberKey !== undefined && item.fiberKey !== null && !(typeof item.fiberKey === 'string' && !item.fiberKey.trim());
     const inputFiberKey = hasInputFiberKey ? cleanFiberKey(item.fiberKey, `第 ${idx + 1} 项成分纤维键`) : undefined;
     if (material && inputFiberKey && inputFiberKey !== material.fiberKey.trim().toLowerCase()) {
-      fail(`第 ${idx + 1} 项成分的纤维键（${inputFiberKey}）与关联原料「${material.name}」的纤维键（${material.fiberKey}）不一致`);
+      fail(
+        redactSensitiveNames
+          ? `第 ${idx + 1} 项成分的纤维键（${inputFiberKey}）与关联原料的纤维键（${material.fiberKey}）不一致`
+          : `第 ${idx + 1} 项成分的纤维键（${inputFiberKey}）与关联原料「${material.name}」的纤维键（${material.fiberKey}）不一致`,
+      );
     }
     const fiberKey = inputFiberKey ?? cleanFiberKey(material?.fiberKey, `第 ${idx + 1} 项成分纤维键`);
     const ratio4 = parseDec4(item.ratioPercent, `第 ${idx + 1} 项成分占比`, { allowNegative: false, allowZero: false, max: 100 });
@@ -962,8 +974,8 @@ export function calculateFabricCost(
           fail(`成分「${inputLabel || fiberKey}」匹配到多条相同纤维键（${fiberKey}）的原料参考价，请明确指定原料（materialId）`);
         }
         if (inputIsSpecialFiber === undefined) {
-          const allSpecial = candidates.every(m => optionalBool(m.isSpecialFiber, `原料「${m.name}」特种纤维标记`) === true);
-          const allNormal = candidates.every(m => optionalBool(m.isSpecialFiber, `原料「${m.name}」特种纤维标记`) !== true);
+          const allSpecial = candidates.every(m => optionalBool(m.isSpecialFiber, redactSensitiveNames ? `原料（${fiberKey}）特种纤维标记` : `原料「${m.name}」特种纤维标记`) === true);
+          const allNormal = candidates.every(m => optionalBool(m.isSpecialFiber, redactSensitiveNames ? `原料（${fiberKey}）特种纤维标记` : `原料「${m.name}」特种纤维标记`) !== true);
           if (allSpecial) {
             inferredSpecialFromCandidates = true;
           } else if (allNormal) {
@@ -980,18 +992,26 @@ export function calculateFabricCost(
     let price4: bigint;
     let priceSource: 'override' | 'material_table';
     if (hasOverridePrice) {
-      price4 = parseDec4(item.overridePricePerKg, `成分「${inputLabel || material?.name || fiberKey}」覆盖单价`, { allowNegative: false, allowZero: false });
+      const overrideLabel = inputLabel || (redactSensitiveNames ? fiberKey : (material?.name || fiberKey));
+      price4 = parseDec4(item.overridePricePerKg, `成分「${overrideLabel}」覆盖单价`, { allowNegative: false, allowZero: false });
       priceSource = 'override';
     } else {
       if (!matchedMatForMeta) {
         fail(`成分「${inputLabel || fiberKey}」未在常用原料参考价表找到对应单价，请先配置或填写单笔覆盖单价`);
       }
-      price4 = parseDec4(matchedMatForMeta.pricePerKg, `原料「${matchedMatForMeta.name}」含税单价`, { allowNegative: false, allowZero: false });
+      price4 = parseDec4(
+        matchedMatForMeta.pricePerKg,
+        redactSensitiveNames ? `纤维键「${fiberKey}」原料含税单价` : `原料「${matchedMatForMeta.name}」含税单价`,
+        { allowNegative: false, allowZero: false },
+      );
       priceSource = 'material_table';
     }
 
     const materialIsSpecialFiber = matchedMatForMeta
-      ? optionalBool(matchedMatForMeta.isSpecialFiber, `原料「${matchedMatForMeta.name}」特种纤维标记`)
+      ? optionalBool(
+          matchedMatForMeta.isSpecialFiber,
+          redactSensitiveNames ? `纤维键「${fiberKey}」原料特种纤维标记` : `原料「${matchedMatForMeta.name}」特种纤维标记`,
+        )
       : undefined;
     const isSpecialFiber = inputIsSpecialFiber ?? materialIsSpecialFiber ?? inferredSpecialFromCandidates ?? false;
     const label = inputLabel || matchedMatForMeta?.name || fiberKey;

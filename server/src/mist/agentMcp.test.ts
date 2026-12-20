@@ -1430,8 +1430,10 @@ describe('Wave 31 MCP Streamable HTTP 协议兼容、批量请求、会话关闭
     expect(summary.truncated).toBe(true);
     expect(Buffer.byteLength(JSON.stringify(summary), 'utf8')).toBeLessThanOrEqual(COMMANDS_MAX_BYTES);
 
-    // 2. bambook_commands clamps limit/offset and respects byte cap on large prefix (fulfillment.)
-    const fulfillmentPage1 = (await call('bambook_commands', { prefix: 'fulfillment.', limit: 999, offset: -5 })).structuredContent;
+    // 2. bambook_commands rejects out-of-range limit/offset and respects byte cap on large prefix (fulfillment.)
+    expect((await call('bambook_commands', { prefix: 'fulfillment.', limit: 999, offset: 0 })).isError).toBe(true);
+    expect((await call('bambook_commands', { prefix: 'fulfillment.', limit: 10, offset: -5 })).isError).toBe(true);
+    const fulfillmentPage1 = (await call('bambook_commands', { prefix: 'fulfillment.', limit: 100, offset: 0 })).structuredContent;
     expect(fulfillmentPage1.limit).toBe(100);
     expect(fulfillmentPage1.offset).toBe(0);
     expect(fulfillmentPage1.hasMore).toBe(true);
@@ -2525,5 +2527,191 @@ describe('Wave 31 MCP Streamable HTTP 协议兼容、批量请求、会话关闭
     }, e => String(e)) as any;
     expect(queryMiss.result.structuredContent.hint).not.toMatch(/[\r\n\t]/);
     expect(queryMiss.result.structuredContent.hint).toContain('…');
+  });
+});
+
+describe('W176 MCP hardening: fabric cost error redaction, proposal summary sanitization, input bounds, and manual/audit guards', () => {
+  const describeErr = (error: unknown) => (error instanceof MistApiError ? `${error.status} ${error.message}` : String(error));
+  const syntheticStandard = {
+    id: 'std-w176-active',
+    supplierName: '合成保密织造厂',
+    version: 2,
+    active: true,
+    effectiveFrom: '2026-01-01',
+    orderTiers: [{ id: 't1', label: '标准档', colorCondition: { minColors: 1 }, minMeters: 100, processingAdjustment: 0, normalYieldFactor: 1.1 }],
+    baseFeeMatrix: { primaryFiberThreshold: 50, primaryFiberKeys: ['fiber_a'], yarnCountTiers: [{ yarnCount: 20, highTierFee: 30, blendTierFee: 35 }] },
+    weightRules: { baseMinGsm: 200, baseMaxGsm: 600, heavyTiers: [] },
+    seriesAddons: [],
+    specialBlendAddons: [],
+    finishAddons: [],
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    updatedBy: 'tester',
+  };
+  const disabledStandard = { ...syntheticStandard, id: 'std-w176-disabled', supplierName: '合成停用保密厂', version: 1, active: false };
+  const secretMaterials = [
+    { id: 'mat-w176-1', name: '内部私密原料甲', fiberKey: 'fiber_a', pricePerKg: 100, currency: 'CNY', updatedAt: '2026-01-01T00:00:00.000Z', updatedBy: 'tester' },
+    { id: 'mat-w176-bad', name: '内部异常单价料乙', fiberKey: 'fiber_bad', pricePerKg: -10, currency: 'CNY', updatedAt: '2026-01-01T00:00:00.000Z', updatedBy: 'tester' },
+  ];
+
+  const makeRepo = (actor: any) => ({
+    getForAgent: vi.fn().mockResolvedValue({
+      workspace: {
+        id: 'ws-w176',
+        name: '合成公司',
+        revision: 5,
+        state: { platform: { fabricCostStandards: [syntheticStandard, disabledStandard], fabricCostMaterials: secretMaterials }, agentProposals: [] },
+      },
+      actor,
+    }),
+    agentAudit: vi.fn().mockResolvedValue({ item: { requestId: 'req-1' } }),
+    agentAudits: vi.fn().mockResolvedValue({ items: [] }),
+    receipt: vi.fn().mockRejectedValue(new MistApiError('NOT_FOUND', 'not found', 404)),
+    preview: vi.fn(),
+    execute: vi.fn(),
+  }) as unknown as McpRepository;
+
+  const call = async (repo: McpRepository, actor: any, name: string, args: Record<string, unknown>) =>
+    (await handleMcpMessage(repo, actor, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, describeErr) as any).result;
+
+  it('redacts supplierName and material.name in bambook_fabric_cost_calc errors when caller lacks sensitive:cost, while keeping full details when caller has it', async () => {
+    const noCostActor = { userId: 'u-nocost', actorKind: 'agent', permissions: ['pricing:read'], agentMode: 'read' };
+    const costActor = { userId: 'u-cost', actorKind: 'agent', permissions: ['pricing:read', 'sensitive:cost'], agentMode: 'read' };
+    const noCostRepo = makeRepo(noCostActor);
+    const costRepo = makeRepo(costActor);
+    const baseArgs = { workspaceId: 'ws-w176', meterWeightGsm: 300, yarnCount: 20, colorCount: 1, orderMeters: 500 };
+
+    // Disabled standardId
+    const disabledNoCost = await call(noCostRepo, noCostActor, 'bambook_fabric_cost_calc', {
+      ...baseArgs, standardId: 'std-w176-disabled', compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }],
+    });
+    expect(disabledNoCost.isError).toBe(true);
+    expect(disabledNoCost.content[0].text).toContain('核价标准「V1」已停用');
+    expect(disabledNoCost.content[0].text).not.toContain('合成停用保密厂');
+
+    const disabledWithCost = await call(costRepo, costActor, 'bambook_fabric_cost_calc', {
+      ...baseArgs, standardId: 'std-w176-disabled', compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }],
+    });
+    expect(disabledWithCost.isError).toBe(true);
+    expect(disabledWithCost.content[0].text).toContain('合成停用保密厂 V1');
+
+    // Fiber key mismatch leaking material.name
+    const mismatchNoCost = await call(noCostRepo, noCostActor, 'bambook_fabric_cost_calc', {
+      ...baseArgs, standardId: 'std-w176-active', compositions: [{ materialId: 'mat-w176-1', fiberKey: 'fiber_b', ratioPercent: 100 }],
+    });
+    expect(mismatchNoCost.isError).toBe(true);
+    expect(mismatchNoCost.content[0].text).not.toContain('内部私密原料甲');
+
+    const mismatchWithCost = await call(costRepo, costActor, 'bambook_fabric_cost_calc', {
+      ...baseArgs, standardId: 'std-w176-active', compositions: [{ materialId: 'mat-w176-1', fiberKey: 'fiber_b', ratioPercent: 100 }],
+    });
+    expect(mismatchWithCost.isError).toBe(true);
+    expect(mismatchWithCost.content[0].text).toContain('内部私密原料甲');
+
+    // Invalid material price leaking material.name
+    const badPriceNoCost = await call(noCostRepo, noCostActor, 'bambook_fabric_cost_calc', {
+      ...baseArgs, standardId: 'std-w176-active', compositions: [{ fiberKey: 'fiber_bad', ratioPercent: 100 }],
+    });
+    expect(badPriceNoCost.isError).toBe(true);
+    expect(badPriceNoCost.content[0].text).toContain('fiber_bad');
+    expect(badPriceNoCost.content[0].text).not.toContain('内部异常单价料乙');
+
+    const badPriceWithCost = await call(costRepo, costActor, 'bambook_fabric_cost_calc', {
+      ...baseArgs, standardId: 'std-w176-active', compositions: [{ fiberKey: 'fiber_bad', ratioPercent: 100 }],
+    });
+    expect(badPriceWithCost.isError).toBe(true);
+    expect(badPriceWithCost.content[0].text).toContain('内部异常单价料乙');
+  });
+
+  it('sanitizes bambook_execute proposal summary lines (blanks, >500 chars, >10 lines, and all-blank fallback)', async () => {
+    const actor = { userId: 'u-op', actorKind: 'agent', permissions: ['orders:read', 'orders:write'], agentMode: 'operate', agentSessionId: 's-1' };
+    const repo = makeRepo(actor);
+    const previewEvents = [
+      '   ',
+      '',
+      `  ${'长'.repeat(560)}  `,
+      ...Array.from({ length: 12 }, (_, i) => `  事件 ${i + 1}  `),
+    ];
+    (repo.preview as any).mockResolvedValueOnce({ events: previewEvents });
+    (repo.execute as any).mockImplementationOnce(async (_a: any, _ws: string, body: any) => ({
+      receipt: { requestId: body.requestId, expectedRevision: body.expectedRevision, result: { id: 'prop-1' } },
+      replayed: false,
+    }));
+    const cmd = { type: 'payable.settlement.submit', payload: { purchaseId: 'po-1', receiptIds: ['rc-1'], note: '测试' } };
+    const okRes = await call(repo, actor, 'bambook_execute', { workspaceId: 'ws-w176', requestId: 'sum-1', command: cmd });
+    expect(okRes.isError).toBeUndefined();
+    const sentSummary = (repo.execute as any).mock.calls[0][2].command.payload.summary as string[];
+    expect(sentSummary).toHaveLength(10);
+    expect(sentSummary[0]).toBe('长'.repeat(500));
+    expect(sentSummary[1]).toBe('事件 1');
+    expect(sentSummary[9]).toBe('事件 9');
+    expect(sentSummary.every(line => line.trim().length > 0 && line.length <= 500)).toBe(true);
+
+    // All-blank preview events fall back to proposalFallbackSummary
+    (repo.preview as any).mockResolvedValueOnce({ events: ['', '   \n\t  '] });
+    (repo.execute as any).mockImplementationOnce(async (_a: any, _ws: string, body: any) => ({
+      receipt: { requestId: body.requestId, expectedRevision: body.expectedRevision, result: { id: 'prop-2' } },
+      replayed: false,
+    }));
+    const fallbackRes = await call(repo, actor, 'bambook_execute', { workspaceId: 'ws-w176', requestId: 'sum-2', command: cmd });
+    expect(fallbackRes.isError).toBeUndefined();
+    const fallbackSummary = (repo.execute as any).mock.calls[1][2].command.payload.summary as string[];
+    expect(fallbackSummary).toHaveLength(1);
+    expect(fallbackSummary[0].trim().length).toBeGreaterThan(0);
+    expect(fallbackSummary[0].length).toBeLessThanOrEqual(500);
+  });
+
+  it('rejects out-of-range limit/offset in bambook_commands, validates bambook_manual currentView length/type, and rejects list params with requestId in bambook_audit', async () => {
+    const actor = { userId: 'u-1', actorKind: 'agent', permissions: ['orders:read'], agentMode: 'read' };
+    const repo = makeRepo(actor);
+
+    // bambook_commands range validation
+    for (const badArgs of [
+      { limit: 0 },
+      { limit: -5 },
+      { limit: 101 },
+      { offset: -10 },
+      { offset: Number.MAX_SAFE_INTEGER + 1 },
+    ]) {
+      const res = await call(repo, actor, 'bambook_commands', badArgs);
+      expect(res.isError, JSON.stringify(badArgs)).toBe(true);
+    }
+    const okCmds = await call(repo, actor, 'bambook_commands', { limit: 1, offset: 0 });
+    expect(okCmds.isError).toBeUndefined();
+    expect(okCmds.structuredContent.limit).toBe(1);
+    expect(okCmds.structuredContent.offset).toBe(0);
+
+    // bambook_manual currentView schema & runtime validation
+    const manualSchema = mcpToolsForActor(actor as any).find(t => t.name === 'bambook_manual')!.inputSchema as any;
+    expect(manualSchema.properties.currentView.maxLength).toBe(80);
+    const tooLongView = await call(repo, actor, 'bambook_manual', { query: '退税', currentView: 'v'.repeat(81) });
+    expect(tooLongView.isError).toBe(true);
+    expect(tooLongView.content[0].text).toContain('80');
+    const nonStrView = await call(repo, actor, 'bambook_manual', { query: '退税', currentView: 123 });
+    expect(nonStrView.isError).toBe(true);
+    const protoView = await call(repo, actor, 'bambook_manual', { query: 'unmatched_xyz_999', currentView: 'toString' });
+    expect(protoView.isError).toBeUndefined();
+    expect(protoView.structuredContent.guides).toEqual([]);
+
+    // bambook_audit rejects list-only params when requestId is supplied
+    for (const listParam of [
+      { scope: 'company' },
+      { actorId: 'u-2' },
+      { proposalId: 'p-1' },
+      { agentSessionId: 's-1' },
+      { source: 'agent' },
+      { phase: 'executed' },
+      { since: '2026-01-01T00:00:00Z' },
+      { until: '2026-12-31T00:00:00Z' },
+      { cursor: 'abc' },
+    ]) {
+      const res = await call(repo, actor, 'bambook_audit', { workspaceId: 'ws-w176', requestId: 'req-1', ...listParam });
+      expect(res.isError, JSON.stringify(listParam)).toBe(true);
+      expect(res.content[0].text).toContain('requestId');
+    }
+    expect(repo.agentAudit).not.toHaveBeenCalled();
+
+    const validDetail = await call(repo, actor, 'bambook_audit', { workspaceId: 'ws-w176', requestId: 'req-1', offset: 0, limit: 10, includeCommand: true });
+    expect(validDetail.isError).toBeUndefined();
+    expect(repo.agentAudit).toHaveBeenCalledTimes(1);
   });
 });
