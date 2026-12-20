@@ -310,7 +310,7 @@ describe('platform company REST scenarios without a database', () => {
     expect(outerAuditCreate).not.toHaveBeenCalled();
   });
 
-  it('logs enter/exit session audit errors without crashing and returns 401 SESSION_EXPIRED on SessionExpiredError (P1-3 & P2-2)', async () => {
+  it('fails closed with 503 AUDIT_UNAVAILABLE on enter/exit session audit errors without issuing cookie/token, and returns 401 SESSION_EXPIRED on SessionExpiredError (W157 P2-4)', async () => {
     const f = fixture();
     const auth = createAuthService();
     f.db.company.findFirst = vi.fn(async ({ where }: any) => f.companies.find(c => c.id === where.id) ?? null);
@@ -318,9 +318,30 @@ describe('platform company REST scenarios without a database', () => {
     const logSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
     try {
       const enter = await f.call('post', `/companies/${COMPANY}/management-session`);
-      expect(enter.status).toBe(200);
+      expect(enter.status).toBe(503);
+      expect(enter.body).toMatchObject({ ok: false, error: 'AUDIT_UNAVAILABLE' });
+      expect(enter.body.token).toBeUndefined();
+      expect(enter.headers['set-cookie']).toBeUndefined();
       expect(logSpy).toHaveBeenCalledWith('[platform] session audit write failed', expect.objectContaining({ action: 'platform_company_enter' }));
 
+      const enteredToken = auth.signToken({
+        userId: 'platform',
+        companyId: COMPANY,
+        roles: [],
+        permissions: ['*'],
+        departmentIds: [],
+        platformCompany: { companyId: COMPANY, companyName: '模拟公司0', startedAt: '2026-12-01T00:00:00.000Z' },
+      } as any);
+      const exit = await request(f.app)
+        .post('/api/platform/management-session/exit')
+        .set('Authorization', `Bearer ${enteredToken}`);
+      expect(exit.status).toBe(503);
+      expect(exit.body).toMatchObject({ ok: false, error: 'AUDIT_UNAVAILABLE' });
+      expect(exit.body.token).toBeUndefined();
+      expect(exit.headers['set-cookie']).toBeUndefined();
+      expect(logSpy).toHaveBeenCalledWith('[platform] session audit write failed', expect.objectContaining({ action: 'platform_company_exit' }));
+
+      f.db.auditLog.create.mockClear();
       const expiredToken = auth.signToken({
         userId: 'platform',
         roles: [],
@@ -334,6 +355,7 @@ describe('platform company REST scenarios without a database', () => {
       expect(expiredEnter.status).toBe(401);
       expect(expiredEnter.body.error).toBe('SESSION_EXPIRED');
       expect(String(expiredEnter.headers['set-cookie']?.[0] || '')).toContain('bambook_token=;');
+      expect(f.db.auditLog.create).not.toHaveBeenCalled();
 
       const expiredExit = await request(f.app)
         .post('/api/platform/management-session/exit')
@@ -341,8 +363,35 @@ describe('platform company REST scenarios without a database', () => {
       expect(expiredExit.status).toBe(401);
       expect(expiredExit.body.error).toBe('SESSION_EXPIRED');
       expect(String(expiredExit.headers['set-cookie']?.[0] || '')).toContain('bambook_token=;');
+      expect(f.db.auditLog.create).not.toHaveBeenCalled();
     } finally {
       logSpy.mockRestore();
+    }
+  });
+
+  it('W157 P2-6: enforces default take=500, caps take=1000, supports skip, and rejects invalid params on /companies and /companies/:id/members', async () => {
+    const f = fixture();
+    f.db.companyMember.findMany = vi.fn(async () => []);
+
+    for (const [path, spy] of [
+      ['/companies', f.db.company.findMany],
+      [`/companies/${COMPANY}/members`, f.db.companyMember.findMany],
+    ] as const) {
+      expect((await f.call('get', path)).status).toBe(200);
+      expect(spy).toHaveBeenLastCalledWith(expect.objectContaining({ take: 500 }));
+      expect(spy.mock.calls.at(-1)![0]).not.toHaveProperty('skip');
+
+      expect((await f.call('get', `${path}?take=20&skip=40`)).status).toBe(200);
+      expect(spy).toHaveBeenLastCalledWith(expect.objectContaining({ take: 20, skip: 40 }));
+
+      expect((await f.call('get', `${path}?take=5000`)).status).toBe(200);
+      expect(spy).toHaveBeenLastCalledWith(expect.objectContaining({ take: 1000 }));
+
+      for (const bad of ['take=0', 'take=-1', 'take=abc', 'take=1.5', 'skip=-1', 'skip=xyz']) {
+        const res = await f.call('get', `${path}?${bad}`);
+        expect(res.status).toBe(400);
+        expect(res.body.error).toBe('INVALID_PAGINATION');
+      }
     }
   });
 

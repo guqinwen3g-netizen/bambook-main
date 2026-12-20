@@ -16,6 +16,7 @@ function fixture(existing: any = null) {
     userAccount: { create: vi.fn(async ({ data }: any) => ({ id: 'new', ...data })), update: vi.fn(async ({ data }: any) => ({ id: existing?.id ?? 'old', ...data })) },
     userRole: { deleteMany: vi.fn(), create: vi.fn() },
     companyMember: { upsert: vi.fn() },
+    auditLog: { create: vi.fn() },
   };
   const prisma: any = {
     userAccount: { findFirst: vi.fn().mockResolvedValue(existing), findUnique: vi.fn().mockResolvedValue(null) },

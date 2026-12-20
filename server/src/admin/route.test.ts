@@ -85,6 +85,164 @@ describe('admin user status management', () => {
     ]);
   });
 
+  it('W157 P2-1: GET /admin/users strictly whitelist-projects metadata and strips internal secrets/hashes', async () => {
+    const prisma = {
+      userAccount: {
+        findMany: vi.fn().mockResolvedValue([
+          {
+            id: 'u-sensitive',
+            displayName: '敏感字段测试',
+            email: 'u@example.test',
+            status: 'active',
+            roles: [],
+            primaryDeptId: null,
+            primaryDepartment: null,
+            metadata: {
+              mfa: { enabled: true, secret: 'JBSWY3DPEHPK3PXP', recoveryCodes: ['hash1'] },
+              credentialVersion: 'cv-secret-123',
+              sessionsRevokedAt: '2026-12-01T00:00:00.000Z',
+              registeredIp: '203.0.113.9',
+              accountMailWindow: { startedAt: 1000, lastAt: 2000, count: 3 },
+              joinCompanyId: '00000000-0000-4000-8000-000000000099',
+              internalNote: 'should-not-leak',
+              accountInvitation: { status: 'sending', at: '2026-12-01T01:00:00.000Z', requestId: 'a'.repeat(64) },
+              forceChangePassword: true,
+              forceChangeReason: 'invite',
+              requestedRole: 'role-sales',
+              emailVerified: false,
+              registeredAt: '2026-11-30T00:00:00.000Z',
+              selfRegistration: 'join',
+            },
+            lastLoginAt: null,
+            lastLoginIp: null,
+            createdAt: new Date('2026-11-30T00:00:00Z'),
+            updatedAt: new Date('2026-12-01T00:00:00Z'),
+            deletedAt: null,
+          },
+          {
+            id: 'u-null-meta',
+            displayName: '空元数据',
+            email: 'null@example.test',
+            status: 'active',
+            roles: [],
+            primaryDeptId: null,
+            primaryDepartment: null,
+            metadata: ['unexpected-array'],
+            lastLoginAt: null,
+            lastLoginIp: null,
+            createdAt: new Date('2026-11-30T00:00:00Z'),
+            updatedAt: new Date('2026-12-01T00:00:00Z'),
+            deletedAt: null,
+          },
+        ]),
+      },
+      department: { findMany: vi.fn().mockResolvedValue([]) },
+    };
+
+    const res = await request(makeApp(prisma))
+      .get('/admin/users')
+      .set('Authorization', `Bearer ${adminToken()}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.users[0].metadata).toEqual({
+      forceChangePassword: true,
+      forceChangeReason: 'invite',
+      requestedRole: 'role-sales',
+      emailVerified: false,
+      registeredAt: '2026-11-30T00:00:00.000Z',
+      selfRegistration: 'join',
+      accountInvitation: { status: 'sending', at: '2026-12-01T01:00:00.000Z' },
+    });
+    expect(JSON.stringify(res.body.users[0])).not.toMatch(/JBSWY3DPEHPK3PXP|cv-secret-123|sessionsRevokedAt|203\.0\.113\.9|accountMailWindow|joinCompanyId|should-not-leak|requestId/);
+    expect(res.body.users[1].metadata).toBeNull();
+  });
+
+  it('W157 P2-6: GET /admin/users enforces default take=500, caps max take=1000, supports skip, and rejects invalid params', async () => {
+    const prisma = {
+      userAccount: { findMany: vi.fn().mockResolvedValue([]) },
+      department: { findMany: vi.fn().mockResolvedValue([]) },
+    };
+    const app = makeApp(prisma);
+    const auth = `Bearer ${adminToken()}`;
+
+    const def = await request(app).get('/admin/users').set('Authorization', auth);
+    expect(def.status).toBe(200);
+    expect(prisma.userAccount.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 500 }));
+    expect(prisma.userAccount.findMany.mock.calls.at(-1)![0]).not.toHaveProperty('skip');
+
+    const paged = await request(app).get('/admin/users?take=25&skip=50').set('Authorization', auth);
+    expect(paged.status).toBe(200);
+    expect(prisma.userAccount.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 25, skip: 50 }));
+
+    const capped = await request(app).get('/admin/users?take=5000').set('Authorization', auth);
+    expect(capped.status).toBe(200);
+    expect(prisma.userAccount.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 1000 }));
+
+    for (const bad of ['take=0', 'take=-1', 'take=abc', 'take=1.5', 'skip=-1', 'skip=xyz']) {
+      const res = await request(app).get(`/admin/users?${bad}`).set('Authorization', auth);
+      expect(res.status).toBe(400);
+      expect(res.body.error).toBe('INVALID_PAGINATION');
+    }
+  });
+
+  it('W157 P2-4: sensitive account mutations write audit logs through tx inside the same transaction', async () => {
+    const txAuditCreate = vi.fn().mockResolvedValue({});
+    const outerAuditCreate = vi.fn().mockResolvedValue({});
+    const makeTxPrisma = (overrides: Record<string, any> = {}) => {
+      const tx: any = {
+        $queryRaw: vi.fn().mockResolvedValue([]),
+        userAccount: {
+          findUnique: vi.fn().mockResolvedValue({ id: 'u-1', displayName: '员工', email: 'u1@example.test', status: 'active', metadata: {} }),
+          update: vi.fn().mockResolvedValue({ id: 'u-1' }),
+          updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+          create: vi.fn().mockResolvedValue({ id: 'u-new' }),
+        },
+        userVerificationCode: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
+        userRole: { findMany: vi.fn().mockResolvedValue([]), deleteMany: vi.fn().mockResolvedValue({ count: 0 }), create: vi.fn().mockResolvedValue({}) },
+        agentToolRun: { deleteMany: vi.fn().mockResolvedValue({}) },
+        agentMemory: { deleteMany: vi.fn().mockResolvedValue({}) },
+        agentMessage: { deleteMany: vi.fn().mockResolvedValue({}) },
+        agentSession: { deleteMany: vi.fn().mockResolvedValue({}) },
+        auditLog: { create: txAuditCreate },
+        ...overrides,
+      };
+      return {
+        ...tx,
+        department: { findUnique: vi.fn().mockResolvedValue({ id: 'dept-1', name: '业务部', parentId: 'root', status: 'active' }) },
+        role: { findUnique: vi.fn().mockResolvedValue({ id: 'role-sales', name: '业务员' }), findFirst: vi.fn().mockResolvedValue(null) },
+        auditLog: { create: outerAuditCreate },
+        $transaction: vi.fn(async (fn: any) => fn(tx)),
+      };
+    };
+    const auth = `Bearer ${adminToken()}`;
+
+    await request(makeApp(makeTxPrisma())).patch('/admin/users/u-1').set('Authorization', auth).send({ displayName: '新名' }).expect(200);
+    await request(makeApp(makeTxPrisma())).post('/admin/users/u-1/reset-password').set('Authorization', auth).send({}).expect(200);
+    await request(makeApp(makeTxPrisma())).post('/admin/users/u-1/disable-account').set('Authorization', auth).send({}).expect(200);
+    await request(makeApp(makeTxPrisma())).post('/admin/users/u-1/erase-personal-data').set('Authorization', auth).send({}).expect(200);
+    await request(makeApp(makeTxPrisma())).patch('/admin/users/u-1/roles').set('Authorization', auth).send({ roles: ['role-sales'] }).expect(200);
+    const pendingPrisma = makeTxPrisma({
+      userAccount: {
+        findUnique: vi.fn().mockResolvedValue({ id: 'u-p', displayName: '待审', email: null, status: 'pending', primaryDeptId: 'dept-1', metadata: {} }),
+        update: vi.fn().mockResolvedValue({ id: 'u-p' }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+    });
+    await request(makeApp(pendingPrisma)).post('/admin/users/u-p/approve').set('Authorization', auth).send({ roles: ['role-sales'], departmentId: 'dept-1' }).expect(200);
+    await request(makeApp(pendingPrisma)).post('/admin/users/u-p/reject').set('Authorization', auth).send({ reason: '不符合' }).expect(200);
+
+    expect(txAuditCreate.mock.calls.map(c => c[0].data.action)).toEqual([
+      'update_user',
+      'reset_password',
+      'disable_account',
+      'erase_personal_data',
+      'update_roles',
+      'approve_register',
+      'reject_register',
+    ]);
+    expect(outerAuditCreate).not.toHaveBeenCalled();
+  });
+
   it('rejects user writes referencing a non-existent department', async () => {
     const prisma = {
       userAccount: {
@@ -331,11 +489,12 @@ describe('admin route error guard（P1 DoS 面：假 ID P2025 → 404，异常 �
       deleteMany: vi.fn().mockResolvedValue({ count: 2 }),
       create: vi.fn(),
     };
+    const auditLog = { create: vi.fn().mockResolvedValue({}) };
     const prisma = {
       userAccount: { findUnique: vi.fn().mockResolvedValue({ id: 'user-1', status: 'active' }) },
       userRole,
-      auditLog: { create: vi.fn().mockResolvedValue({}) },
-      $transaction: vi.fn(async (fn: any) => fn({ userRole })),
+      auditLog,
+      $transaction: vi.fn(async (fn: any) => fn({ userRole, auditLog })),
     };
 
     const res = await request(makeApp(prisma))
@@ -406,14 +565,15 @@ describe('admin route error guard（P1 DoS 面：假 ID P2025 → 404，异常 �
       deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
       create: vi.fn(),
     };
+    const auditLog = { create: vi.fn().mockResolvedValue({}) };
     const prisma = {
       userAccount: { findUnique: vi.fn().mockResolvedValue({ id: 'user-1', status: 'active' }) },
       role: {
         findFirst: vi.fn().mockResolvedValue({ id: 'role-super-admin', name: '超级管理员', isSystem: true }),
       },
       userRole,
-      auditLog: { create: vi.fn().mockResolvedValue({}) },
-      $transaction: vi.fn(async (fn: any) => fn({ userRole })),
+      auditLog,
+      $transaction: vi.fn(async (fn: any) => fn({ userRole, auditLog })),
     };
 
     const res = await request(makeApp(prisma))
@@ -432,14 +592,15 @@ describe('admin route error guard（P1 DoS 面：假 ID P2025 → 404，异常 �
       deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
       create: vi.fn().mockResolvedValue({}),
     };
+    const auditLog = { create: vi.fn().mockResolvedValue({}) };
     const prisma = {
       userAccount: { findUnique: vi.fn().mockResolvedValue({ id: 'user-1', status: 'active' }) },
       role: {
         findFirst: vi.fn().mockResolvedValue({ id: 'role-super-admin', name: '超级管理员', isSystem: true }),
       },
       userRole,
-      auditLog: { create: vi.fn().mockResolvedValue({}) },
-      $transaction: vi.fn(async (fn: any) => fn({ userRole })),
+      auditLog,
+      $transaction: vi.fn(async (fn: any) => fn({ userRole, auditLog })),
     };
 
     const res = await request(makeApp(prisma))

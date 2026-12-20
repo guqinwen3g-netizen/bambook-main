@@ -218,6 +218,7 @@ describe('W71-Fix-B admin/route.ts security and fail-closed hardening', () => {
         }),
         update: vi.fn().mockResolvedValue({}),
       },
+      auditLog: { create: vi.fn().mockResolvedValue({}) },
     };
     const resetPrisma: any = {
       userAccount: resetTx.userAccount,
@@ -248,6 +249,7 @@ describe('W71-Fix-B admin/route.ts security and fail-closed hardening', () => {
         }),
         updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       },
+      auditLog: { create: vi.fn().mockResolvedValue({}) },
     };
     const rejectPrisma: any = {
       userAccount: rejectTx.userAccount,
@@ -392,13 +394,14 @@ describe('W71-Fix-B admin/route.ts security and fail-closed hardening', () => {
       deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
       create: vi.fn().mockResolvedValue({}),
     };
+    const auditLog = { create: vi.fn().mockResolvedValue({}) };
     const prisma: any = {
       knowledgeAcl: { create: vi.fn().mockResolvedValue({}) },
       userAccount: { findUnique: vi.fn().mockResolvedValue({ id: 'u1', status: 'active', platformRole: null }) },
       role: { findUnique: vi.fn().mockResolvedValue({ id: 'role-sales', name: '业务员' }) },
       userRole,
-      auditLog: { create: vi.fn().mockResolvedValue({}) },
-      $transaction: vi.fn(async (fn: any) => fn({ userRole })),
+      auditLog,
+      $transaction: vi.fn(async (fn: any) => fn({ userRole, auditLog })),
     };
     const app = makeApp(prisma);
     const auth = `Bearer ${makeToken({})}`;

@@ -20,7 +20,7 @@ import { createOrderMainApprovalService, OrderMainApprovalError } from '../order
 import { passwordProblem } from '../auth/passwordPolicy';
 import { initialGeneralManagerEligibility } from './initialGeneralManager';
 import { mistBusinessDate } from '../shared/mistBusinessClock';
-import { createAccountAccessService, type Delivery } from '../auth/accountAccess';
+import { createAccountAccessService, invitationSummary, type Delivery } from '../auth/accountAccess';
 import { companyAdministratorIds } from '../auth/companyAdministration';
 import { normalizeGuardPath } from '../auth/normalizeGuardPath';
 
@@ -48,6 +48,39 @@ const ADMIN_PERMISSION_TAKE_LIMIT = 1000;
 const ADMIN_DEPARTMENT_TAKE_LIMIT = 1000;
 const ADMIN_KNOWLEDGE_DOC_TAKE_LIMIT = 500;
 const ADMIN_AGENT_TOOL_TAKE_LIMIT = 500;
+const ADMIN_USER_DEFAULT_TAKE = 500;
+const ADMIN_USER_MAX_TAKE = 1000;
+
+function parseListPagination(
+  query: Record<string, unknown>,
+  defaultTake: number,
+  maxTake: number,
+): { ok: true; take: number; skip?: number } | { ok: false; message: string } {
+  const rawTake = query.take;
+  let take = defaultTake;
+  if (rawTake !== undefined && rawTake !== '') {
+    if (typeof rawTake !== 'string' || !/^\d+$/.test(rawTake)) {
+      return { ok: false, message: 'take 须为正整数。' };
+    }
+    const parsed = Number(rawTake);
+    if (!Number.isSafeInteger(parsed) || parsed < 1) {
+      return { ok: false, message: 'take 须为正整数。' };
+    }
+    take = Math.min(parsed, maxTake);
+  }
+  const rawSkip = query.skip;
+  if (rawSkip !== undefined && rawSkip !== '') {
+    if (typeof rawSkip !== 'string' || !/^\d+$/.test(rawSkip)) {
+      return { ok: false, message: 'skip 须为非负整数。' };
+    }
+    const parsed = Number(rawSkip);
+    if (!Number.isSafeInteger(parsed) || parsed < 0) {
+      return { ok: false, message: 'skip 须为非负整数。' };
+    }
+    return { ok: true, take, skip: parsed };
+  }
+  return { ok: true, take };
+}
 
 function deletionStamp(): bigint {
   return BigInt(Date.now());
@@ -217,11 +250,37 @@ class RoleWriteRejectedError extends Error {
 }
 
 
-/** 账号列表只回显业务元数据：两步验证密钥/恢复码哈希不出服务器（另以 mfaEnabled 布尔值表示）。 */
-function publicAccountMetadata(metadata: unknown) {
-  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return metadata ?? null;
-  const { mfa: _mfa, ...rest } = metadata as Record<string, unknown>;
-  return rest;
+const PUBLIC_ACCOUNT_METADATA_KEYS = [
+  'forceChangePassword',
+  'forceChangeReason',
+  'passwordResetAt',
+  'passwordChangedAt',
+  'reactivatedAt',
+  'disabledAt',
+  'disabledBy',
+  'rejectedAt',
+  'rejectReason',
+  'requestedRole',
+  'emailVerified',
+  'registeredAt',
+  'selfRegistration',
+] as const;
+
+/** 账号列表只回显白名单业务元数据：凭据版本、会话撤销时间、IP、限流窗口、邀请 token 哈希与 MFA 等内部字段不出服务器。 */
+function publicAccountMetadata(metadata: unknown): Record<string, unknown> | null {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return null;
+  const source = metadata as Record<string, unknown>;
+  const projected: Record<string, unknown> = {};
+  for (const key of PUBLIC_ACCOUNT_METADATA_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(source, key) && source[key] !== undefined) {
+      projected[key] = source[key];
+    }
+  }
+  const invitation = invitationSummary(source);
+  if (invitation) {
+    projected.accountInvitation = invitation;
+  }
+  return projected;
 }
 
 export function createAdminRouter(options: AdminRouterOptions) {
@@ -452,6 +511,10 @@ export function createAdminRouter(options: AdminRouterOptions) {
 
   // ---- Users ----
   router.get('/users', withRouteErrorGuard(async (req: Request, res: Response) => {
+    const pagination = parseListPagination(req.query as Record<string, unknown>, ADMIN_USER_DEFAULT_TAKE, ADMIN_USER_MAX_TAKE);
+    if (!pagination.ok) {
+      return res.status(400).json({ ok: false, error: 'INVALID_PAGINATION', message: pagination.message });
+    }
     const { status } = req.query as { status?: string };
     const companyId = actorCompanyId(req);
     const baseWhere: any = status && !companyId ? { status } : { OR: [{ deletedAt: null }, { status: 'disabled' }] };
@@ -463,6 +526,8 @@ export function createAdminRouter(options: AdminRouterOptions) {
       where,
       include: { roles: { ...(companyId ? { where: { role: { companyId } } } : {}), include: { role: true, department: true } }, primaryDepartment: true, _count: { select: { companyMembers: { where: { status: { in: ['active', 'pending', 'suspended'] } } } } }, ...(companyId ? { companyMembers: { where: { companyId }, select: { status: true } } } : {}) },
       orderBy: { createdAt: 'desc' },
+      take: pagination.take,
+      ...(pagination.skip !== undefined ? { skip: pagination.skip } : {}),
     });
     const users = usersRaw.filter(u => {
       const metadata = (u.metadata || {}) as any;
@@ -664,6 +729,13 @@ export function createAdminRouter(options: AdminRouterOptions) {
             companyId,
             detail: { companyId, departmentId, roleIds: resolvedRoles.map(role => role.id) },
           });
+        } else {
+          await createAdminAuditLog(tx, req, {
+            action: existing ? 'reactivate_user' : 'create_user',
+            targetType: 'UserAccount',
+            targetId: created.id,
+            companyId,
+          });
         }
         return created;
       });
@@ -674,12 +746,6 @@ export function createAdminRouter(options: AdminRouterOptions) {
       throw err;
     }
     const actor = (req as any).actor;
-    if (!initialAppointment) await createAdminAuditLog(options.prisma, req, {
-      action: existing ? 'reactivate_user' : 'create_user',
-      targetType: 'UserAccount',
-      targetId: user.id,
-      companyId,
-    });
     if (existing) invalidateAccountStatusCache(user.id);
     let invitation: Delivery | undefined;
     if (deliveryMode === 'invite') {
@@ -739,20 +805,27 @@ export function createAdminRouter(options: AdminRouterOptions) {
         if (status !== undefined && target.status !== status) data.metadata = revokeAllSessions(target.metadata);
       }
     }
-    await options.prisma.userAccount.update({ where: { id }, data });
-    if (normalizedEmail !== undefined && normalizedEmail !== previousEmail?.trim().toLowerCase() && typeof (options.prisma as any).userVerificationCode?.deleteMany === 'function') {
-      const oldEmail = previousEmail?.trim().toLowerCase();
-      await (options.prisma as any).userVerificationCode.deleteMany({
-        where: {
-          OR: [
-            { id: { in: [`access:invite:${id}`, `access:recovery:${id}`] } },
-            ...(oldEmail ? [{ email: oldEmail, purpose: { in: ['account-access-invite', 'account-access-recovery'] } }] : []),
-          ],
-        },
-      });
+    const runUpdate = async (tx: any) => {
+      await tx.userAccount.update({ where: { id }, data });
+      if (normalizedEmail !== undefined && normalizedEmail !== previousEmail?.trim().toLowerCase() && typeof tx.userVerificationCode?.deleteMany === 'function') {
+        const oldEmail = previousEmail?.trim().toLowerCase();
+        await tx.userVerificationCode.deleteMany({
+          where: {
+            OR: [
+              { id: { in: [`access:invite:${id}`, `access:recovery:${id}`] } },
+              ...(oldEmail ? [{ email: oldEmail, purpose: { in: ['account-access-invite', 'account-access-recovery'] } }] : []),
+            ],
+          },
+        });
+      }
+      await createAdminAuditLog(tx, req, { action: 'update_user', targetType: 'UserAccount', targetId: id });
+    };
+    if (typeof options.prisma.$transaction === 'function') {
+      await options.prisma.$transaction(runUpdate);
+    } else {
+      await runUpdate(options.prisma);
     }
     if (status !== undefined) invalidateAccountStatusCache(id);
-    await createAdminAuditLog(options.prisma, req, { action: 'update_user', targetType: 'UserAccount', targetId: id });
     res.json({ ok: true });
   }));
 
@@ -798,6 +871,18 @@ export function createAdminRouter(options: AdminRouterOptions) {
           },
         },
       });
+      if (typeof tx.userVerificationCode?.deleteMany === 'function') {
+        const normalizedEmail = targetEmail?.trim().toLowerCase();
+        await tx.userVerificationCode.deleteMany({
+          where: {
+            OR: [
+              { id: { in: [`access:invite:${id}`, `access:recovery:${id}`] } },
+              ...(normalizedEmail ? [{ email: normalizedEmail, purpose: { in: ['account-access-invite', 'account-access-recovery'] } }] : []),
+            ],
+          },
+        });
+      }
+      await createAdminAuditLog(tx, req, { action: 'reset_password', targetType: 'UserAccount', targetId: id });
     };
     if (typeof options.prisma.$transaction === 'function') {
       await options.prisma.$transaction(runReset);
@@ -807,19 +892,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     if (notFound) {
       return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '用户不存在。' });
     }
-    if (typeof (options.prisma as any).userVerificationCode?.deleteMany === 'function') {
-      const normalizedEmail = targetEmail?.trim().toLowerCase();
-      await (options.prisma as any).userVerificationCode.deleteMany({
-        where: {
-          OR: [
-            { id: { in: [`access:invite:${id}`, `access:recovery:${id}`] } },
-            ...(normalizedEmail ? [{ email: normalizedEmail, purpose: { in: ['account-access-invite', 'account-access-recovery'] } }] : []),
-          ],
-        },
-      });
-    }
     invalidateAccountStatusCache(id);
-    await createAdminAuditLog(options.prisma, req, { action: 'reset_password', targetType: 'UserAccount', targetId: id });
     res.json({
       ok: true,
       forceChangePassword: true,
@@ -850,22 +923,28 @@ export function createAdminRouter(options: AdminRouterOptions) {
       return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '用户不存在。' });
     }
 
-    await options.prisma.userAccount.update({
-      where: { id },
-      data: {
-        status: 'disabled',
-        metadata: {
-          ...revokeAllSessions(target.metadata),
-          disabledAt: new Date().toISOString(),
-          disabledBy: actor?.userId || 'system',
+    const runDisable = async (tx: any) => {
+      await tx.userAccount.update({
+        where: { id },
+        data: {
+          status: 'disabled',
+          metadata: {
+            ...revokeAllSessions(target.metadata),
+            disabledAt: new Date().toISOString(),
+            disabledBy: actor?.userId || 'system',
+          },
         },
-      },
-    });
+      });
+      await createAdminAuditLog(tx, req, { action: 'disable_account', targetType: 'UserAccount', targetId: id });
+    };
+    if (typeof options.prisma.$transaction === 'function') {
+      await options.prisma.$transaction(runDisable);
+    } else {
+      await runDisable(options.prisma);
+    }
 
     // REQ2-13（DR-056-③）：停用即时失效——组合根状态守卫缓存同步失效
     invalidateAccountStatusCache(id);
-
-    await createAdminAuditLog(options.prisma, req, { action: 'disable_account', targetType: 'UserAccount', targetId: id });
     res.json({ ok: true });
   });
 
@@ -1027,6 +1106,13 @@ export function createAdminRouter(options: AdminRouterOptions) {
         if (companyId && typeof tx.companyMember?.updateMany === 'function') {
           await tx.companyMember.updateMany({ where: { companyId, userId: id }, data: { status: 'left' } });
         }
+        await createAdminAuditLog(tx, req, {
+          action: 'erase_personal_data',
+          targetType: 'UserAccount',
+          targetId: id,
+          companyId,
+          detail: { scope: 'personal-only' },
+        });
       });
     } catch (e: any) {
       if (e instanceof RoleWriteRejectedError) {
@@ -1037,14 +1123,6 @@ export function createAdminRouter(options: AdminRouterOptions) {
 
     // 即时失效账号状态缓存，杜绝 30s TTL 窗口内已签发 JWT 继续通行
     invalidateAccountStatusCache(id);
-
-    await createAdminAuditLog(options.prisma, req, {
-      action: 'erase_personal_data',
-      targetType: 'UserAccount',
-      targetId: id,
-      companyId,
-      detail: { scope: 'personal-only' },
-    });
     res.json({ ok: true });
   }));
 
@@ -1133,6 +1211,13 @@ export function createAdminRouter(options: AdminRouterOptions) {
         },
       });
     }
+    await createAdminAuditLog(tx, req, {
+      action: 'approve_register',
+      targetType: 'UserAccount',
+      targetId: id,
+      companyId: approvingCompanyId,
+      detail: { roles: finalRoles, departmentId: finalDeptId },
+    });
 
     });
 
@@ -1166,14 +1251,6 @@ export function createAdminRouter(options: AdminRouterOptions) {
         });
       }
     }
-
-    await createAdminAuditLog(options.prisma, req, {
-      action: 'approve_register',
-      targetType: 'UserAccount',
-      targetId: id,
-      companyId: approvingCompanyId,
-      detail: { roles: finalRoles, departmentId: finalDeptId, emailStatus, emailError },
-    });
 
     res.json({ ok: true, emailStatus, emailError });
   }));
@@ -1218,20 +1295,19 @@ export function createAdminRouter(options: AdminRouterOptions) {
       if (rejectingCompanyId) {
         await tx.companyMember.updateMany({ where: { companyId: rejectingCompanyId, userId: id, status: 'pending' }, data: { status: 'left' } });
       }
+      await createAdminAuditLog(tx, req, {
+        action: 'reject_register',
+        targetType: 'UserAccount',
+        targetId: id,
+        companyId: rejectingCompanyId,
+        detail: { reason: reason || null },
+      });
     };
     if (typeof options.prisma.$transaction === 'function') {
       await options.prisma.$transaction(runReject);
     } else {
       await runReject(options.prisma);
     }
-
-    await createAdminAuditLog(options.prisma, req, {
-      action: 'reject_register',
-      targetType: 'UserAccount',
-      targetId: id,
-      companyId: rejectingCompanyId,
-      detail: { reason: reason || null },
-    });
 
     res.json({ ok: true });
   }));
@@ -1279,6 +1355,12 @@ export function createAdminRouter(options: AdminRouterOptions) {
         for (const role of resolved) {
           await tx.userRole.create({ data: { id: `ur_${id}_${role.id}_${crypto.randomUUID()}`, userId: id, roleId: role.id, departmentId: departmentId || null } });
         }
+        await createAdminAuditLog(tx, req, {
+          action: 'update_roles',
+          targetType: 'UserAccount',
+          targetId: id,
+          detail: { roles: Array.isArray(roles) ? [...new Set(roles)] : roles },
+        });
       });
     } catch (e: any) {
       if (e instanceof RoleWriteRejectedError) {
@@ -1287,12 +1369,6 @@ export function createAdminRouter(options: AdminRouterOptions) {
       }
       throw e; // 其余异常交 withRouteErrorGuard 兜底（P2025→404 / 其他→500）
     }
-    await createAdminAuditLog(options.prisma, req, {
-      action: 'update_roles',
-      targetType: 'UserAccount',
-      targetId: id,
-      detail: { roles: Array.isArray(roles) ? [...new Set(roles)] : roles },
-    });
     res.json({ ok: true });
   }));
 
