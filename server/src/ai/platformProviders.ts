@@ -6,11 +6,22 @@
  * - 调用顺序含特殊项 `chatgpt-subscription`（平台 ChatGPT 套餐），可与 API 提供方互相排序；
  *   服务器环境变量配置的提供方不在此存储，始终排在最后作兜底。
  */
-import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { withPrivateFileLock } from './ioHelpers';
+import {
+  assertSafeExistingDir,
+  CredentialStorageError,
+  ensurePrivateDir,
+  isEncryptedEnvelopeCandidate,
+  openAiEnvelope,
+  parseAiCredentialKey,
+  readFileNoFollow,
+  sealAiPayload,
+  unlinkSafeNoFollow,
+  writeAtomicNoFollow,
+} from './credentialStorage';
 
 export const SUBSCRIPTION_SLOT = 'chatgpt-subscription';
 export const MAX_PLATFORM_PROVIDERS = 10;
@@ -229,53 +240,96 @@ function isValidProviderRecord(item: unknown): item is PlatformApiProvider {
     && typeof p.updatedAt === 'string';
 }
 
-export function createPlatformProviderStore(options: { dir?: string; now?: () => Date } = {}) {
-  const dir = options.dir ?? (process.env.BAMBOOK_AI_SUBSCRIPTION_DIR?.trim() || path.resolve(__dirname, '../../private/ai-subscriptions'));
+const PLATFORM_PROVIDERS_AAD = Buffer.from('ai-platform-providers', 'utf8');
+
+export function createPlatformProviderStore(options: { dir?: string; now?: () => Date; credentialKey?: string } = {}) {
+  const dir = path.resolve(options.dir ?? (process.env.BAMBOOK_AI_SUBSCRIPTION_DIR?.trim() || path.resolve(__dirname, '../../private/ai-subscriptions')));
   const file = path.join(dir, 'platform-api-providers.json');
   const now = () => (options.now?.() ?? new Date()).toISOString();
   const queueKey = path.resolve(file);
+  const credentialKey = (): Buffer | null => {
+    try {
+      return parseAiCredentialKey(
+        options.credentialKey !== undefined ? options.credentialKey : process.env.MIST_AI_CREDENTIAL_KEY,
+      );
+    } catch (err) {
+      if (err instanceof CredentialStorageError) {
+        throw new PlatformProviderError(err.code, err.message, 503);
+      }
+      throw err;
+    }
+  };
 
   const read = (): Store => {
+    const key = credentialKey();
     let raw: string;
     try {
-      raw = fs.readFileSync(file, 'utf8');
+      raw = readFileNoFollow(file);
     } catch (e: any) {
       if (e?.code === 'ENOENT') return { version: 1, providers: [], order: [SUBSCRIPTION_SLOT] };
       throw new PlatformProviderError('PROVIDER_CONFIG_UNAVAILABLE', '平台模型配置无法读取，请检查服务器配置', 503);
     }
-    let data: any;
+    let parsed: any;
     try {
-      data = JSON.parse(raw);
+      parsed = JSON.parse(raw);
     } catch {
       throw new PlatformProviderError('PROVIDER_CONFIG_UNAVAILABLE', '平台模型配置无法读取，请检查服务器配置', 503);
     }
+    let data: any;
+    let loadedLegacyPlaintext = false;
+    if (isEncryptedEnvelopeCandidate(parsed)) {
+      let plaintext: string;
+      try {
+        plaintext = openAiEnvelope(parsed, key, PLATFORM_PROVIDERS_AAD);
+      } catch (err) {
+        if (err instanceof CredentialStorageError) {
+          const code = err.code === 'AI_CREDENTIAL_KEY_MISSING' ? err.code : 'PROVIDER_CONFIG_UNAVAILABLE';
+          const message = err.code === 'AI_CREDENTIAL_KEY_MISSING'
+            ? err.message
+            : '平台模型配置无法解密或已损坏，请检查密钥配置';
+          throw new PlatformProviderError(code, message, 503);
+        }
+        throw err;
+      }
+      try {
+        data = JSON.parse(plaintext);
+      } catch {
+        throw new PlatformProviderError('PROVIDER_CONFIG_UNAVAILABLE', '平台模型配置内容已损坏，请检查服务器配置', 503);
+      }
+    } else {
+      data = parsed;
+      loadedLegacyPlaintext = Boolean(key);
+    }
     if (data?.version !== 1 || !Array.isArray(data.providers) || !data.providers.every(isValidProviderRecord) || !Array.isArray(data.order)) {
       throw new PlatformProviderError('PROVIDER_CONFIG_UNAVAILABLE', '平台模型配置无法读取，请检查服务器配置', 503);
+    }
+    if (loadedLegacyPlaintext) {
+      console.warn('[platformProviders] loaded legacy plaintext credential file; re-save with MIST_AI_CREDENTIAL_KEY to encrypt');
     }
     return { version: 1, providers: data.providers, order: normalizeOrder(data.order, data.providers) };
   };
   const readRawOrNull = (): string | null => {
     try {
-      return fs.readFileSync(file, 'utf8');
+      return readFileNoFollow(file);
     } catch (e: any) {
       if (e?.code === 'ENOENT') return null;
       throw new PlatformProviderError('PROVIDER_CONFIG_UNAVAILABLE', '平台模型配置无法读取，请检查服务器配置', 503);
     }
   };
   const writeRaw = (raw: string) => {
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    fs.chmodSync(dir, 0o700);
-    const temp = `${file}.${randomUUID()}.tmp`;
-    try {
-      fs.writeFileSync(temp, raw, { mode: 0o600 });
-      fs.renameSync(temp, file);
-    } finally {
-      try { fs.unlinkSync(temp); } catch { /* Atomic rename already removed the temporary path. */ }
-    }
+    writeAtomicNoFollow(dir, file, raw);
   };
-  const write = (store: Store) => writeRaw(JSON.stringify(store));
-  const withWriteLock = <T>(fn: () => T): T =>
-    withPrivateFileLock(file, fn, () => new PlatformProviderError('WRITE_CONFLICT', '平台模型配置正在更新，请稍后重试', 409));
+  const write = (store: Store) => {
+    const key = credentialKey();
+    const plaintext = JSON.stringify(store);
+    writeRaw(key ? sealAiPayload(plaintext, key, PLATFORM_PROVIDERS_AAD) : plaintext);
+  };
+  const withWriteLock = <T>(fn: () => T): T => {
+    if (assertSafeExistingDir(dir) === 'missing') {
+      ensurePrivateDir(dir);
+    }
+    return withPrivateFileLock(file, fn, () => new PlatformProviderError('WRITE_CONFLICT', '平台模型配置正在更新，请稍后重试', 409));
+  };
   const find = (store: Store, id: string) => store.providers.find(p => p.id === id) ?? (() => { throw new PlatformProviderError('NOT_FOUND', '该 API 服务已不存在，请刷新后重试', 404); })();
 
   return {
@@ -295,9 +349,24 @@ export function createPlatformProviderStore(options: { dir?: string; now?: () =>
       }
     },
     snapshot(): string | null {
+      let dirStatus: 'ok' | 'missing';
+      try {
+        dirStatus = assertSafeExistingDir(dir);
+      } catch {
+        throw new PlatformProviderError('PROVIDER_CONFIG_UNAVAILABLE', '平台模型配置无法读取，请检查服务器配置', 503);
+      }
+      if (dirStatus === 'missing') return null;
       return withWriteLock(() => readRawOrNull());
     },
     restore(raw: string | null, expectedCurrentRaw?: string | null): boolean {
+      const dirStatus = assertSafeExistingDir(dir);
+      if (dirStatus === 'missing' && raw === null) {
+        if (expectedCurrentRaw !== undefined && expectedCurrentRaw !== null) {
+          console.warn('[platformProviders] skipped rollback: config changed concurrently');
+          return false;
+        }
+        return true;
+      }
       return withWriteLock(() => {
         if (expectedCurrentRaw !== undefined) {
           const currentRaw = readRawOrNull();
@@ -307,7 +376,7 @@ export function createPlatformProviderStore(options: { dir?: string; now?: () =>
           }
         }
         if (raw === null) {
-          try { fs.unlinkSync(file); } catch (e: any) { if (e?.code !== 'ENOENT') throw e; }
+          unlinkSafeNoFollow(dir, file);
           return true;
         }
         writeRaw(raw);
