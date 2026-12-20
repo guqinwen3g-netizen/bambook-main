@@ -164,4 +164,20 @@ describe('qc disposition payload guards (W111)', () => {
       }
     }
   });
+
+  it('Wave 167: caps single chargeback amount at the purchase contract amount without blocking multiple smaller deductions', () => {
+    const t = failed();
+    const purchase = t.f.state.fulfillment.purchases.find(p => p.id === t.purchaseId)!;
+    const contractAmount = Math.round(purchase.quantity * purchase.price * 100) / 100;
+    const before = structuredClone(t.f.state);
+    expect(() => t.run({
+      type: 'fulfillment.qc.dispose',
+      payload: { id: t.taskId, kind: 'chargeback', note: '超额扣款', amount: contractAmount + 0.01 },
+    })).toThrow('不能超过采购合同');
+    expect(t.f.state).toEqual(before);
+    // Multiple smaller chargebacks on the same purchase remain allowed
+    t.run({ type: 'fulfillment.qc.dispose', payload: { id: t.taskId, kind: 'chargeback', note: '第一笔扣款', amount: 10 } });
+    t.run({ type: 'fulfillment.qc.dispose', payload: { id: t.taskId, kind: 'chargeback', note: '第二笔扣款', amount: 15 } });
+    expect(openQcChargebacks(t.f.state, t.purchaseId)).toHaveLength(2);
+  });
 });

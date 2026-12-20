@@ -47,6 +47,38 @@ const optionalExternalRef = (v: unknown): string | undefined => {
   return v.trim();
 };
 const r4 = (n: number) => Math.round(n * 10000) / 10000, r2 = (n: number) => Math.round(n * 100) / 100;
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+function toUnits4(n: number): bigint {
+  if (!Number.isFinite(n)) fail('数量、重量或体积数值无效', 'VALIDATION');
+  const s = n.toString();
+  const fixed = /[eE]/.test(s) ? n.toFixed(8) : s;
+  if (!/^-?\d+(?:\.\d+)?$/.test(fixed)) fail('数量、重量或体积数值超出支持范围', 'VALIDATION');
+  const negative = fixed.startsWith('-');
+  const unsigned = negative ? fixed.slice(1) : fixed;
+  const [whole = '0', frac = ''] = unsigned.split('.');
+  const padded = frac.padEnd(5, '0');
+  const base = BigInt(whole) * BigInt(10000) + BigInt(padded.slice(0, 4));
+  const rounded = Number(padded[4] || '0') >= 5 ? base + BigInt(1) : base;
+  if (rounded > MAX_SAFE_BIGINT) fail('数量、重量或体积数值超出支持范围', 'VALIDATION');
+  return negative ? -rounded : rounded;
+}
+function roundUnits4To2(u: bigint): bigint {
+  const negative = u < BigInt(0);
+  const abs = negative ? -u : u;
+  const rounded = (abs + BigInt(50)) / BigInt(100);
+  return negative ? -rounded : rounded;
+}
+const sumUnits4 = (values: number[]): bigint => values.reduce((acc, v) => acc + toUnits4(v), BigInt(0));
+function fromUnits4(u: bigint): number {
+  const abs = u < BigInt(0) ? -u : u;
+  if (abs > MAX_SAFE_BIGINT) fail('数量、重量或体积汇总超出支持范围', 'VALIDATION');
+  return Number(u) / 10000;
+}
+function fromUnits2(u: bigint): number {
+  const abs = u < BigInt(0) ? -u : u;
+  if (abs > MAX_SAFE_BIGINT) fail('重量汇总超出支持范围', 'VALIDATION');
+  return Number(u) / 100;
+}
 const exact = (payload: unknown, keys: string[]) => { if (!payload || typeof payload !== 'object' || Object.keys(payload).some(k => !keys.includes(k))) fail('单据内容只能由服务端按业务记录生成', 'VALIDATION'); };
 const EN_TITLE: Record<OwnDocumentType, string> = { CI: 'COMMERCIAL INVOICE', PL: 'PACKING LIST', SO: 'BOOKING REQUEST', SI: 'SHIPPING INSTRUCTIONS', DN: 'SHIPMENT NOTICE', SA: 'SHIPPING ADVICE', BC: "BENEFICIARY'S CERTIFICATE", DFT: 'BILL OF EXCHANGE', CD: 'EXPORT DECLARATION DRAFT', CDA: 'CUSTOMS POWER OF ATTORNEY' };
 const ZH_TITLE: Record<OwnDocumentType, string> = { CI: '商业发票', PL: '装箱单', SO: '订舱委托书', SI: '提单补料', DN: '出货通知', SA: '装船通知', BC: '受益人证明', DFT: '汇票', CD: '报关单草稿', CDA: '报关委托书' };
@@ -65,7 +97,7 @@ const packingOf = (root: MistState, s: FulfillmentShipment) => root.fulfillment.
 function packingTotals(root: MistState, s: FulfillmentShipment, orderId?: string) {
   const lineIds=orderId?new Set(s.lines.filter(line=>line.orderId===orderId).map(line=>line.lineId)):null;
   const rows = packingOf(root, s).filter(row=>!lineIds||lineIds.has(row.lineId));
-  return { packages: countPackingPackages(rows), net: r2(rows.reduce((n, r) => n + r.netWeight, 0)), gross: r2(rows.reduce((n, r) => n + r.grossWeight, 0)), volume: r4(rows.reduce((n, r) => n + r.volume, 0)) };
+  return { packages: countPackingPackages(rows), net: fromUnits2(roundUnits4To2(sumUnits4(rows.map(r => r.netWeight)))), gross: fromUnits2(roundUnits4To2(sumUnits4(rows.map(r => r.grossWeight)))), volume: fromUnits4(sumUnits4(rows.map(r => r.volume))) };
 }
 /** Unit price for the CI of an order on this shipment: the order line price, or the reviewed declared value for a replacement. */
 const unitPriceOf = (root: MistState, s: FulfillmentShipment, order: MistOrder, lineId: string) => order.replacementSource ? replacementDeclaredUnitPrice(root, s.id, order.id, lineId)! : lineOf(root, lineId)!.price;
@@ -233,8 +265,8 @@ function plSnapshot(root: MistState, s: FulfillmentShipment) {
     parties: [buyerParty(root, s), consigneeParty(s)],
     facts: [...transportFacts(s), { label: { zh: fabric ? '件数' : '箱数', en: 'Packages' }, value: String(pack.packages) }],
     table: { columns: [{ key: 'carton', label: fabric ? { zh: '卷 / 包号', en: 'Roll / Bale' } : { zh: '箱号', en: 'Carton' } }, { key: 'style', label: { zh: '款号 / 品名', en: 'Style / Description' } }, { key: 'detail', label: { zh: fabric ? '颜色' : '分色分码', en: fabric ? 'Colour' : 'Assortment' } }, { key: 'qty', label: { zh: '数量', en: 'Quantity' }, num: true }, { key: 'nw', label: { zh: '净重 kg', en: 'N.W.' }, num: true }, { key: 'gw', label: { zh: '毛重 kg', en: 'G.W.' }, num: true }, { key: 'cbm', label: { zh: '体积 m³', en: 'CBM' }, num: true }],
-      rows: cartonRanges(rows.map(r => ({ row: r, detail: r.fabricColor || (r.assortment || []).filter(a => a.quantity > 0).map(a => `${a.color} ${a.size}×${a.quantity}`).join(' / ') }))).map(({ row: r, detail, first, last, count }) => { const line = lineOf(root, r.lineId), unit = line?.unit || '', spec = fabric && line?.breakdown?.kind === 'fabric' ? fabricSpecText(line.breakdown) : ''; return { carton: count > 1 ? `${first}-${last}` : r.carton, style: `${line?.style || ''} ${line ? externalGoodsName(line) : ''}`.trim() + (spec ? '\n' + spec : ''), detail, qty: count > 1 ? `${qtyText(r4(r.quantity * count))} ${unit} (${count} × ${qtyText(r.quantity)})` : `${qtyText(r.quantity)} ${unit}`, nw: money2(r.netWeight * count), gw: money2(r.grossWeight * count), cbm: qtyText(r4(r.volume * count)) }; }),
-      totals: { qty: [...new Set(rows.map(r => lineOf(root, r.lineId)?.unit || ''))].map(u => `${qtyText(r4(rows.filter(r => (lineOf(root, r.lineId)?.unit || '') === u).reduce((n, r) => n + r.quantity, 0)))} ${u}`).join(' / '), nw: money2(pack.net), gw: money2(pack.gross), cbm: qtyText(pack.volume) } },
+      rows: cartonRanges(rows.map(r => ({ row: r, detail: r.fabricColor || (r.assortment || []).filter(a => a.quantity > 0).map(a => `${a.color} ${a.size}×${a.quantity}`).join(' / ') }))).map(({ row: r, detail, first, last, count }) => { const line = lineOf(root, r.lineId), unit = line?.unit || '', spec = fabric && line?.breakdown?.kind === 'fabric' ? fabricSpecText(line.breakdown) : '', cnt = BigInt(count), q = fromUnits4(toUnits4(r.quantity) * cnt), nw = fromUnits2(roundUnits4To2(toUnits4(r.netWeight) * cnt)), gw = fromUnits2(roundUnits4To2(toUnits4(r.grossWeight) * cnt)), cbm = fromUnits4(toUnits4(r.volume) * cnt); return { carton: count > 1 ? `${first}-${last}` : r.carton, style: `${line?.style || ''} ${line ? externalGoodsName(line) : ''}`.trim() + (spec ? '\n' + spec : ''), detail, qty: count > 1 ? `${qtyText(q)} ${unit} (${count} × ${qtyText(r.quantity)})` : `${qtyText(r.quantity)} ${unit}`, nw: money2(nw), gw: money2(gw), cbm: qtyText(cbm) }; }),
+      totals: { qty: [...new Set(rows.map(r => lineOf(root, r.lineId)?.unit || ''))].map(u => `${qtyText(fromUnits4(sumUnits4(rows.filter(r => (lineOf(root, r.lineId)?.unit || '') === u).map(r => r.quantity))))} ${u}`).join(' / '), nw: money2(pack.net), gw: money2(pack.gross), cbm: qtyText(pack.volume) } },
   };
 }
 function cargoTable(root: MistState, s: FulfillmentShipment) {
@@ -400,7 +432,7 @@ export function generatedDocumentIssueProblem(root:MistState,document:Fulfillmen
         return type==='CD'?'报关资料已更新，请重新生成CD草稿':`业务资料已更新，请重新生成${type}草稿`;
     }
     return '';
-  }catch{return `${type}来源不可用，请重新核对`;}
+  }catch(err){if(err instanceof MistCommandError)return `${type}来源不可用，请重新核对`;throw err;}
 }
 /** A generated CD must still describe the saved review and current source facts.
  * Kept for compatibility; prefer generatedDocumentIssueProblem for all own generated documents. */
@@ -530,7 +562,9 @@ export function applyDocumentGeneration(root: MistState, command: DocumentGenera
   const originals = p.kind === 'original' ? (Number.isInteger(p.originals) && p.originals >= 1 && p.originals <= 6 ? p.originals : fail('正本份数须为 1–6', 'VALIDATION')) : 0;
   if (p.siDocumentId !== undefined && p.siDocumentId !== '' && !root.fulfillment.documents.some(x => x.id === p.siDocumentId && x.type === 'SI' && x.shipmentId === d.shipmentId && x.status !== 'void')) fail('补料须为本票有效提单补料单', 'VALIDATION');
   if (p.kind === 'original' && (p.release !== undefined || d.bl?.released)) fail('正本提单按正本交付，不登记电放', 'VALIDATION');
-  if (p.release !== undefined && !(d.bl?.draftConfirmed || p.confirmDraft !== undefined)) fail('请先核对提单草稿');
+  const confirmDraft = p.confirmDraft !== undefined ? text(p.confirmDraft, '草稿核对依据') : undefined;
+  const release = p.release !== undefined ? text(p.release, p.kind === 'telex' ? '电放依据' : '放货依据') : undefined;
+  if (release !== undefined && !(d.bl?.draftConfirmed || confirmDraft !== undefined)) fail('请先核对提单草稿');
   const blNo = text(p.blNo, '提单号', 60);
   if (d.status === 'issued') {
     if (!d.bl ? blNo !== d.number : blNo !== d.bl.blNo || p.kind !== d.bl.kind || originals !== d.bl.originals)
@@ -538,9 +572,9 @@ export function applyDocumentGeneration(root: MistState, command: DocumentGenera
   }
   d.bl = { ...(d.bl || {}), blNo, kind: p.kind, originals, ...(p.siDocumentId ? { siDocumentId: p.siDocumentId } : {}), updatedAt: ctx.now, updatedBy: ctx.actorName } as BillOfLadingDetails;
   if (p.siDocumentId === '') delete d.bl.siDocumentId;
-  if (p.confirmDraft !== undefined) d.bl.draftConfirmed = { at: ctx.now, actor: ctx.actorName, evidence: text(p.confirmDraft, '草稿核对依据') };
-  if (p.release !== undefined) d.bl.released = { at: ctx.now, actor: ctx.actorName, evidence: text(p.release, p.kind === 'telex' ? '电放依据' : '放货依据') };
+  if (confirmDraft !== undefined) d.bl.draftConfirmed = { at: ctx.now, actor: ctx.actorName, evidence: confirmDraft };
+  if (release !== undefined) d.bl.released = { at: ctx.now, actor: ctx.actorName, evidence: release };
   if (d.status === 'draft' && d.number !== blNo) d.number = blNo;
-  event(root, ctx, 'document', d.id, p.release !== undefined ? `提单 ${blNo} 已${BL_KIND_LABEL[p.kind]}放货` : p.confirmDraft !== undefined ? `提单 ${blNo} 草稿已核对` : `登记提单 ${blNo}（${BL_KIND_LABEL[p.kind]}${originals ? ` · 正本 ${originals} 份` : ''}）`);
+  event(root, ctx, 'document', d.id, release !== undefined ? `提单 ${blNo} 已${BL_KIND_LABEL[p.kind]}放货` : confirmDraft !== undefined ? `提单 ${blNo} 草稿已核对` : `登记提单 ${blNo}（${BL_KIND_LABEL[p.kind]}${originals ? ` · 正本 ${originals} 份` : ''}）`);
   return { id: d.id };
 }

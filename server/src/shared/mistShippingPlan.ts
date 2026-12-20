@@ -526,8 +526,9 @@ function capRemainderLines(root: MistState, remainderLines: ReadonlyArray<Shippi
     try {
       assertMistOrderOpen(root, order.id);
       assertOrderLineOpen(orderLine);
-    } catch {
-      continue;
+    } catch (err) {
+      if (err instanceof MistCommandError) continue;
+      throw err;
     }
     const budget = budgetUnitsByLineId.get(rl.lineId) ?? 0;
     const need = toUnits(rl.quantity);
@@ -657,8 +658,9 @@ export function markShippingPlanConverted(
         try {
           assertMistOrderOpen(root, order.id);
           assertOrderLineOpen(orderLine);
-        } catch {
-          continue;
+        } catch (err) {
+          if (err instanceof MistCommandError) continue;
+          throw err;
         }
         const budget = budgetUnitsByLineId.get(rl.lineId) ?? 0;
         const need = toUnits(rl.quantity);
@@ -731,16 +733,19 @@ export function releaseShippingPlansForShipment(
       try {
         assertMistOrderOpen(root, order.id);
         assertOrderLineOpen(line);
-      } catch {
-        canRestore = false;
-        break;
+      } catch (err) {
+        if (err instanceof MistCommandError) {
+          canRestore = false;
+          break;
+        }
+        throw err;
       }
       addToMapRounded(requestedByLine, row.lineId, row.quantity, 4);
     }
     if (canRestore) {
       for (const [lineId, need] of requestedByLine) {
         const stats = shippingPlanLineStats(root, lineId, plan.id);
-        if (need > stats.remaining + 1e-6) {
+        if (!Number.isFinite(need) || !Number.isFinite(stats.remaining) || !(toUnits(need) <= toUnits(stats.remaining))) {
           canRestore = false;
           break;
         }
@@ -849,7 +854,7 @@ export function applyShippingPlanCommand(
       const orderLine = root.orderLines.find(row => row.id === lineId)!;
       const requested = sum(lines.filter(l => l.lineId === lineId).map(l => l.quantity));
       const stats = shippingPlanLineStats(root, lineId, old?.id);
-      if (requested > stats.remaining) {
+      if (!Number.isFinite(requested) || !Number.isFinite(stats.remaining) || !(toUnits(requested) <= toUnits(stats.remaining))) {
         fail(
           `条目「${orderLine.style} · ${orderLine.name}」本次计划 ${requested} 超过剩余可排量 ${stats.remaining} ${orderLine.unit}（可排上限 ${stats.limit}，正式出运已占 ${stats.shipped}，其他计划已占 ${stats.planned}）`,
         );

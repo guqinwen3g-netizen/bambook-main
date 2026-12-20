@@ -62,3 +62,90 @@ it('Wave 69-Fix-C (P2-10): rejects non-string and invalid calendar expectedRetur
   }
   expect(f.state).toEqual(before);
 });
+
+it('Wave 167: rotates oldest unreferenced snapshot at 100 while preserving dispatched snapshots, and refuses when all 100 are referenced', () => {
+  const f = developmentReferenceFixture();
+  const refId = f.link().referenceId;
+  const out = f.dispatch(refId);
+  const ref = (f.dev() as any).sampleReferences[0];
+  const dispatchedSnapId = ref.snapshots[0].id;
+  // Fill to 100 snapshots where snapshot 0 is referenced and snapshots 1..99 are unreferenced
+  while (ref.snapshots.length < 100) {
+    ref.snapshots.push({ ...structuredClone(ref.snapshots[0]), id: `filler-snap-${ref.snapshots.length}`, sourceHash: `old-${ref.snapshots.length}`, hash: `old-h-${ref.snapshots.length}` });
+  }
+  const secondSnapId = ref.snapshots[1].id;
+  f.sample().color = '藏青';
+  const added = f.link();
+  const refAfter = (f.dev() as any).sampleReferences[0];
+  expect(added.snapshotId).toBeTruthy();
+  expect(refAfter.snapshots).toHaveLength(100);
+  expect(refAfter.snapshots.some((s: any) => s.id === dispatchedSnapId)).toBe(true);
+  expect(refAfter.snapshots.some((s: any) => s.id === secondSnapId)).toBe(false);
+  expect(refAfter.snapshots.at(-1).facts.color).toBe('藏青');
+
+  // If every single one of the 100 snapshots is referenced by a dispatch movement, fail closed
+  const templateMove = f.state.fulfillment.sampleMovements.find(m => m.id === out.movementIds[0])!;
+  for (const s of refAfter.snapshots) {
+    if (s.id === dispatchedSnapId) continue;
+    f.state.fulfillment.sampleMovements.push({
+      ...structuredClone(templateMove),
+      id: `mv-ref-${s.id}`,
+      referenceTransfer: { ...structuredClone(templateMove.referenceTransfer!), snapshotId: s.id },
+    });
+  }
+  f.sample().color = '炭黑';
+  const beforeFull = structuredClone(f.state);
+  expect(() => f.link()).toThrow(/全部快照均被寄送记录引用/);
+  expect(f.state).toEqual(beforeFull);
+});
+
+it('Wave 167: keeps dispatch and return atomic when note or a later item is invalid', () => {
+  const f = developmentReferenceFixture();
+  const ref1 = f.link().referenceId;
+  const second = f.run({ type: 'fulfillment.samples.create', payload: { name: '棉平纹', category: '面料', form: '米样', quantity: 1, unit: '米', location: 'B02', size: '', color: '灰', note: '完整参考段', fileIds: [], source: { kind: 'manual', description: '公司留样' } } }).id;
+  const ref2 = f.run({ type: 'development.reference.add', payload: { devId: f.devId, sampleId: second, purpose: '手感对照', fileIds: [] } }).referenceId;
+  const beforeDispatch = structuredClone(f.state);
+  // Invalid note must fail before item 1 mutates stock
+  expect(() => f.dispatch(ref1, {
+    note: 'x'.repeat(1001),
+    items: [{ referenceId: ref1, quantity: 0.25, sourceLocation: '样品架 C03' }, { referenceId: ref2, quantity: 0.25, sourceLocation: 'B02' }],
+  })).toThrow(/寄送说明/);
+  expect(f.state).toEqual(beforeDispatch);
+  // Item 2 exceeding available balance must roll back item 1 completely
+  expect(() => f.dispatch(ref1, {
+    items: [{ referenceId: ref1, quantity: 0.25, sourceLocation: '样品架 C03' }, { referenceId: ref2, quantity: 99, sourceLocation: 'B02' }],
+  })).toThrow(/可用样品不足/);
+  expect(f.state).toEqual(beforeDispatch);
+
+  const out = f.dispatch(ref1, {
+    items: [{ referenceId: ref1, quantity: 0.25, sourceLocation: '样品架 C03' }, { referenceId: ref2, quantity: 0.25, sourceLocation: 'B02' }],
+    delivery: { kind: 'courier', recipient: '工厂收件人', address: '工厂样品室', carrier: '承运人', trackingNo: 'LOCAL-REF-02', evidence: '' },
+    postage: { amount: 0, currency: 'CNY', zeroReason: '到付' },
+  });
+  const beforeReturn = structuredClone(f.state);
+  expect(() => f.run({
+    type: 'development.reference.return',
+    payload: {
+      devId: f.devId, dispatchId: out.dispatchId,
+      items: [
+        { loanId: out.movementIds[0], quantity: 0.1, location: '样品架 C03' },
+        { loanId: out.movementIds[1], quantity: 99, location: 'B02' },
+      ],
+      receivedAt: '2026-11-18',
+      delivery: { kind: 'handover', recipient: '我方', address: '公司样品室', carrier: '', trackingNo: '', evidence: '当面归还' },
+      note: '归还测试',
+    },
+  })).toThrow(/未还量/);
+  expect(f.state).toEqual(beforeReturn);
+  expect(() => f.run({
+    type: 'development.reference.return',
+    payload: {
+      devId: f.devId, dispatchId: out.dispatchId,
+      items: [{ loanId: out.movementIds[0], quantity: 0.1, location: '样品架 C03' }],
+      receivedAt: '2026-11-18',
+      delivery: { kind: 'handover', recipient: '我方', address: '公司样品室', carrier: '', trackingNo: '', evidence: '当面归还' },
+      note: 'y'.repeat(1001),
+    },
+  })).toThrow(/归还说明/);
+  expect(f.state).toEqual(beforeReturn);
+});
