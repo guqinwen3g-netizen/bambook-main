@@ -172,7 +172,7 @@ export function RisksPage() {
   const ledgerCols: Column<RiskRecord>[] = [
     { key: 'title', header: '风险', width: 'minmax(220px,1.6fr)', render: r => { const src = riskSource(state, r); return <ObjectCell name={r.title} meta={src ? `${uiText(SOURCE_LABEL[src.kind])} · ${src.label}` : uiText('来源未记录')} />; } },
     { key: 'type', header: '类型', width: '64px', render: r => <Pill>{uiText(RISK_TYPE_LABEL[riskType(r)])}</Pill> },
-    { key: 'owner', header: '负责人', width: '84px', hideOnMobile: true, render: r => r.owner },
+    { key: 'owner', header: '负责人', width: '84px', hideOnMobile: true, render: r => <span>{r.owner}</span> },
     { key: 'state', header: '状态', width: 'minmax(96px,0.7fr)', render: r => { const late = r.state !== 'Resolved' && r.planDue && r.planDue < day, lv = riskEffectiveLevel(state, r, day); return <span className="mist-col" style={{ gap: 4 }}><span className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}><Pill tone={STATE_TONE[r.state]}>{uiText(r.disposition === 'waived' ? '已豁免' : RISK_STATE_LABEL[r.state])}</Pill><Pill tone={LEVEL[lv].tone}>{uiText(LEVEL[lv].label)}</Pill></span>{late && <small className="mist-tone-warn">{uiText("方案逾期 · ")}<span className="mist-num">{r.planDue}</span></small>}</span>; } },
   ];
 

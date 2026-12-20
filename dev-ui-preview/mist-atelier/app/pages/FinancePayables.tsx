@@ -722,7 +722,7 @@ export function FinancePayables() {
   return <PayableDialogRecovery value={{pending:pendingPayable&&(!saving||recovering),failure:operationFailure,busy:working||saving||loading,recover:()=>void recoverPayable()}}><div className="mist-col" data-finance-payables>
     {!pendingPayable && !actionDialogOpen && error && <FailureNotice title={uiText('应付数据读取失败')} detail={error} retry={refresh ? () => void refresh() : undefined} />}
     {disposals.length>0&&<Card><CardHeader title={uiText('退料财务核对')}/><div className="mist-card-body"><DataTable ariaLabel={uiText('退料财务核对')} rows={disposals} rowKey={d=>d.returnId} columns={[
-      {key:'purchase',header:'来源采购',render:d=>`${d.purchaseCode} · ${d.supplier}`},
+      {key:'purchase',header:'来源采购',render:d=><span>{`${d.purchaseCode} · ${d.supplier}`}</span>},
       {key:'decision',header:'处置',render:d=>`${uiText((d.disposalDecision??d.decision)==='scrap'?'报废':'退供应商')} ${fmtQty(d.quantity,d.unit)}`},
       {key:'value',header:'参考货值',align:'right',render:d=>apMoney(d.referenceAmount,d.currency)},
       {key:'status',header:'状态',render:d=>{const blocker=!d.review&&(d.recovery||d.noRecovery)?disposalReviewBlocker(state!,d):'';const blockerText=blocker?uiText(blocker):'';return d.review?(d.recovery?ui`已核对 · 追偿 ${apMoney(d.recovery.amount,d.recovery.currency)}`:uiText('已核对 · 无补偿')):d.recovery?<>{ui`追偿 ${apMoney(d.recovery.amount,d.recovery.currency)}`} · {blockerText||uiText('待财务核对')}</>:d.noRecovery?blockerText||uiText('待财务核对'):uiText('待负责人决定');}},

@@ -179,8 +179,8 @@ export function PricingParamsPanel() {
     { key: 'markup', header: '成本加成率', width: '100px', align: 'right', render: r => <span className="mist-num">{r.profitMargin}%</span> },
     { key: 'commission', header: '佣金率', width: '90px', align: 'right', render: r => <span className="mist-num">{r.commissionRate}%</span> },
     { key: 'from', header: '生效日', width: '110px', render: r => r.effectiveFrom },
-    { key: 'reason', header: '调整原因', hideOnMobile: true, render: r => r.reason },
-    { key: 'by', header: '设置人 / 时间', hideOnMobile: true, render: r => `${r.createdBy || '—'} · ${businessWhen(r.createdAt)}` },
+    { key: 'reason', header: '调整原因', hideOnMobile: true, render: r => <span>{r.reason}</span> },
+    { key: 'by', header: '设置人 / 时间', hideOnMobile: true, render: r => <span>{`${r.createdBy || '—'} · ${businessWhen(r.createdAt)}`}</span> },
   ], [locale, englishReady]);
   return <div className="mist-col" data-pricing-params>
     <Banner title={uiText("标准参数")}>{uiText("按板块设定标准成本加成率与佣金率。定价试算保存时按订单类型冻结当天适用的版本；加成率低于标准须写偏离理由。汇率、退税率与采购成本是单笔事实，每次试算按依据填写。")}</Banner>

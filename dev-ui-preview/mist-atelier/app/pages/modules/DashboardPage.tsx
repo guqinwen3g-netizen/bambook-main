@@ -103,7 +103,7 @@ function DashboardOverview() {
           loading={w.loading}
           columns={[
             { key: 'order', header: '订单', render: r => <PlatformSourceOrder id={r.id} /> },
-            { key: 'customer', header: '客户', render: r => r.customer },
+            { key: 'customer', header: '客户', render: r => <span>{r.customer}</span> },
             { key: 'due', header: '交期', render: r => r.due },
             { key: 'progress', header: '生产进度', render: r => <Meter segments={[{ value: r.progress, tone: "accent" }]} caption={uiText(r.progress + "%")} /> },
             { key: 'state', header: '当前状态', render: r => <Pill tone={r.tone}>{r.state}</Pill> },

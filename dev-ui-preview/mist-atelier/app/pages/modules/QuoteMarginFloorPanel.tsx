@@ -171,8 +171,8 @@ export function QuoteMarginFloorPanel() {
     { key: 'version', header: '版本', width: '64px', render: r => <Mono>V{r.version}</Mono> },
     { key: 'min', header: '最低毛利率', width: '100px', align: 'right', render: r => <span className="mist-num">{r.minMarginPercent}%</span> },
     { key: 'from', header: '生效日', width: '110px', render: r => r.effectiveFrom },
-    { key: 'reason', header: '调整原因', hideOnMobile: true, render: r => r.reason },
-    { key: 'by', header: '设置人 / 时间', hideOnMobile: true, render: r => `${r.createdBy || '—'} · ${businessWhen(r.createdAt)}` },
+    { key: 'reason', header: '调整原因', hideOnMobile: true, render: r => <span>{r.reason}</span> },
+    { key: 'by', header: '设置人 / 时间', hideOnMobile: true, render: r => <span>{`${r.createdBy || '—'} · ${businessWhen(r.createdAt)}`}</span> },
   ];
   return <div className="mist-col" data-margin-floors>
     <Banner title={uiText("报价底价线")}>{uiText("条目毛利率 =（单价 − 成本）/ 单价。低于所在板块的最低毛利率即“须审批”，与“低于成本 / 成本未核实”并存。报价保存时冻结当时适用的版本，之后修改参数不影响已保存报价。")}</Banner>

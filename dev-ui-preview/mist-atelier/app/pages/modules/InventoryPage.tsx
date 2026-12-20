@@ -859,7 +859,7 @@ function StockDetail({ stock, issueBlocker, state, can, locked, canClaims, canQc
     {transfers.length > 0 && <DetailBlock title={uiText('调拨在途')}>
       <DataTable ariaLabel={uiText('调拨在途')} rows={transfers} rowKey={t => t.id} columns={[
         { key: 'code', header: '调拨单', render: t => <Mono>{t.code}</Mono> },
-        { key: 'to', header: '调入', render: t => `${f.warehouses.find(w => w.id === t.toWarehouseId)?.name || ''} · ${t.toLocation}` },
+        { key: 'to', header: '调入', render: t => <span>{`${f.warehouses.find(w => w.id === t.toWarehouseId)?.name || ''} · ${t.toLocation}`}</span> },
         { key: 'qty', header: '数量', align: 'right', render: t => qtyWithUnit(t.quantity) },
         { key: 'act', header: '', align: 'right', render: t => can ? <Button size="sm" disabled={locked} onClick={() => onTransferReceive(t.id)}>{uiText('到仓')}</Button> : '—' },
       ]} />

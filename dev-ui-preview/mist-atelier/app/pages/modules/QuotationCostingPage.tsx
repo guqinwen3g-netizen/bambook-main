@@ -861,7 +861,7 @@ export function QuotationCostingPage() {
                         value=""
                         disabled={disabled}
                         placeholder={uiText("引用参考成本")}
-                        options={references.map((b) => ({ value: b.id, label: `${b.code} · ${b.description.slice(0, 30)} · ${b.total} ${b.currency}` }))}
+                        options={references.map((b) => ({ value: b.id, label: `${b.code} · ${b.description.slice(0, 30)} · ${b.total} ${b.currency}`, preserveLabel: true }))}
                         onChange={(e) => { const b = references.find((x) => x.id === e.target.value); if (b) patch("components", [...input.components, ...referenceComponents(b)]); }}
                       />
                     )}
