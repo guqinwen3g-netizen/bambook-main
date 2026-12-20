@@ -745,7 +745,7 @@ export function releaseShippingPlansForShipment(
     if (canRestore) {
       for (const [lineId, need] of requestedByLine) {
         const stats = shippingPlanLineStats(root, lineId, plan.id);
-        if (toUnits(need) > toUnits(stats.remaining)) {
+        if (!Number.isFinite(need) || !Number.isFinite(stats.remaining) || !(toUnits(need) <= toUnits(stats.remaining))) {
           canRestore = false;
           break;
         }
@@ -854,7 +854,7 @@ export function applyShippingPlanCommand(
       const orderLine = root.orderLines.find(row => row.id === lineId)!;
       const requested = sum(lines.filter(l => l.lineId === lineId).map(l => l.quantity));
       const stats = shippingPlanLineStats(root, lineId, old?.id);
-      if (toUnits(requested) > toUnits(stats.remaining)) {
+      if (!Number.isFinite(requested) || !Number.isFinite(stats.remaining) || !(toUnits(requested) <= toUnits(stats.remaining))) {
         fail(
           `条目「${orderLine.style} · ${orderLine.name}」本次计划 ${requested} 超过剩余可排量 ${stats.remaining} ${orderLine.unit}（可排上限 ${stats.limit}，正式出运已占 ${stats.shipped}，其他计划已占 ${stats.planned}）`,
         );

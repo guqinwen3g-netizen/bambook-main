@@ -721,5 +721,20 @@ describe('Wave 23 Track 2: atomic CI externalRef during generation', () => {
     } finally {
       f.state.fulfillment.shipments.find(s => s.id === shipmentId)!.lines = origLines;
     }
+
+    // toUnits4 rejects 1e21 / NaN / Infinity with controlled MistCommandError('VALIDATION'), never SyntaxError
+    for (const bad of [1e21, -1e21, Number.NaN, Number.POSITIVE_INFINITY, 1e13]) {
+      f.state.fulfillment.packing = [
+        { id: 'p-bad', shipmentId, lineId: line.lineId, productionId: line.productionId, carton: '1', quantity: 10, netWeight: bad, grossWeight: 1, volume: 0.1, note: '' },
+      ];
+      let caught: unknown;
+      try {
+        prepareGeneratedSnapshot(f.state, { type: 'fulfillment.documents.generate', payload: { shipmentId, type: 'PL' } }, f.context);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toMatchObject({ name: 'MistCommandError', code: 'VALIDATION' });
+      expect(caught).not.toBeInstanceOf(SyntaxError);
+    }
   });
 });

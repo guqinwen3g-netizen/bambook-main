@@ -47,16 +47,19 @@ const optionalExternalRef = (v: unknown): string | undefined => {
   return v.trim();
 };
 const r4 = (n: number) => Math.round(n * 10000) / 10000, r2 = (n: number) => Math.round(n * 100) / 100;
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 function toUnits4(n: number): bigint {
-  if (!Number.isFinite(n)) return BigInt(0);
+  if (!Number.isFinite(n)) fail('数量、重量或体积数值无效', 'VALIDATION');
   const s = n.toString();
   const fixed = /[eE]/.test(s) ? n.toFixed(8) : s;
+  if (!/^-?\d+(?:\.\d+)?$/.test(fixed)) fail('数量、重量或体积数值超出支持范围', 'VALIDATION');
   const negative = fixed.startsWith('-');
   const unsigned = negative ? fixed.slice(1) : fixed;
   const [whole = '0', frac = ''] = unsigned.split('.');
   const padded = frac.padEnd(5, '0');
   const base = BigInt(whole) * BigInt(10000) + BigInt(padded.slice(0, 4));
   const rounded = Number(padded[4] || '0') >= 5 ? base + BigInt(1) : base;
+  if (rounded > MAX_SAFE_BIGINT) fail('数量、重量或体积数值超出支持范围', 'VALIDATION');
   return negative ? -rounded : rounded;
 }
 function roundUnits4To2(u: bigint): bigint {
@@ -66,8 +69,16 @@ function roundUnits4To2(u: bigint): bigint {
   return negative ? -rounded : rounded;
 }
 const sumUnits4 = (values: number[]): bigint => values.reduce((acc, v) => acc + toUnits4(v), BigInt(0));
-const fromUnits4 = (u: bigint): number => Number(u) / 10000;
-const fromUnits2 = (u: bigint): number => Number(u) / 100;
+function fromUnits4(u: bigint): number {
+  const abs = u < BigInt(0) ? -u : u;
+  if (abs > MAX_SAFE_BIGINT) fail('数量、重量或体积汇总超出支持范围', 'VALIDATION');
+  return Number(u) / 10000;
+}
+function fromUnits2(u: bigint): number {
+  const abs = u < BigInt(0) ? -u : u;
+  if (abs > MAX_SAFE_BIGINT) fail('重量汇总超出支持范围', 'VALIDATION');
+  return Number(u) / 100;
+}
 const exact = (payload: unknown, keys: string[]) => { if (!payload || typeof payload !== 'object' || Object.keys(payload).some(k => !keys.includes(k))) fail('单据内容只能由服务端按业务记录生成', 'VALIDATION'); };
 const EN_TITLE: Record<OwnDocumentType, string> = { CI: 'COMMERCIAL INVOICE', PL: 'PACKING LIST', SO: 'BOOKING REQUEST', SI: 'SHIPPING INSTRUCTIONS', DN: 'SHIPMENT NOTICE', SA: 'SHIPPING ADVICE', BC: "BENEFICIARY'S CERTIFICATE", DFT: 'BILL OF EXCHANGE', CD: 'EXPORT DECLARATION DRAFT', CDA: 'CUSTOMS POWER OF ATTORNEY' };
 const ZH_TITLE: Record<OwnDocumentType, string> = { CI: '商业发票', PL: '装箱单', SO: '订舱委托书', SI: '提单补料', DN: '出货通知', SA: '装船通知', BC: '受益人证明', DFT: '汇票', CD: '报关单草稿', CDA: '报关委托书' };
