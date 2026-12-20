@@ -6787,9 +6787,7 @@
   "面料经手人": "Fabric handler",
   "成衣经手人": "Garment handler",
   "每月日期须为 1–28 号": "Day of month must be 1–28",
-  "(当前)": "(current)",
-  "超出待处理": "Exceeds pending",
-  "已登记发送": "Recorded sent",
-  "历史单据": "Historical documents",
-  " · 所在小组 {0}": " · Team {0}"
+  "超出待处理": "Over-delivered · pending",
+  "已登记发送": "Dispatch recorded",
+  "历史单据": "Archived document"
 }
