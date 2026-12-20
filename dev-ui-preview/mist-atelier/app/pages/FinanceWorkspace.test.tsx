@@ -67,6 +67,7 @@ it('已批准合同全部登记票据后待登记票据卡回到空态',()=>{
   s.payables={bills:[registeredBill('po1','PO-1',113000)],payments:[],allocations:[]} as any;
   render(s);
   const c=card('待登记票据');
+  expect(c.textContent).toContain('—');
   expect(c.textContent).toContain('暂无');
   expect(c.textContent).not.toContain('张合同');
   expect(c.textContent).not.toContain('113,000.00');
@@ -92,9 +93,10 @@ it('部分票据不可见时待登记票据卡沿用掩码，不泄露金额',()
   s.partialPayableBills=[{id:'part',code:'AP-PART',supplier:'供应商',currency:'CNY',lines:[{purchaseId:'po1',purchaseCode:'PO-1',kind:'material',amount:40000}],hiddenCount:1,voided:false}] as any;
   render(s);
   const c=card('待登记票据');
-  expect(c.textContent).toContain('—');
+  expect(c.textContent).toContain('部分可见');
   expect(c.textContent).toContain('部分票据余额不可完整核对');
   expect(c.textContent).not.toContain('113,000.00');
+  expect(card('应付未付').textContent).toContain('部分可见');
 });
 
 function renderAccounts(state:any,route:{view:string;id?:string;section?:string}={view:'payment-vouchers',section:'accounts'}){
@@ -250,4 +252,26 @@ it('W104: paginates finance records at 20 rows per page, keeps page when opening
   setSearch('GRP');
   expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
   expect(table().textContent).toContain('1 / 2');
+});
+
+it('W159: unifies empty KPI cards to em-dash, preserves 0.00 for zero-balance bank accounts, and adds empty-table next-step actions', () => {
+  const s = empty();
+  render(s);
+  expect(card('应收未收').textContent).toContain('—');
+  expect(card('应付未付').textContent).toContain('—');
+  expect(card('到账待核销').textContent).toContain('—');
+  expect(card('公司账户余额').textContent).toContain('—');
+  expect(card('待登记票据').textContent).toContain('—');
+  expect(card('待登记票据').textContent).toContain('暂无');
+
+  const ctx = { id: () => 'zero-acc', actorName: '财务', actorId: 'fin-1', now: '2026-10-14T00:00:00Z' };
+  const sZero = applyMistCommand(empty(), { type: 'finance.account.save', payload: { name: '零余额户', bankName: '招商银行', accountNo: '62220000', currency: 'CNY', openingDate: '2026-01-01', openingBalance: 0 } }, ctx).state;
+  render(sZero);
+  expect(card('公司账户余额').textContent).toContain('0.00');
+  expect(card('公司账户余额').textContent).toContain('CNY');
+
+  renderAccounts(empty());
+  expect(getByRole(getByRole(host, 'table', { name: '公司银行账户' }), 'button', { name: '新增账户' })).toBeTruthy();
+  expect(getByRole(getByRole(host, 'table', { name: '锁汇与结汇记录' }), 'button', { name: '登记锁汇' })).toBeTruthy();
+  expect(getByRole(getByRole(host, 'table', { name: '客户应收余额（原币）' }), 'button', { name: '查看应收待办' })).toBeTruthy();
 });

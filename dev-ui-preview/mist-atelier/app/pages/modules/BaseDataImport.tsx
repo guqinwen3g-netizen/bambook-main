@@ -351,7 +351,7 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
   const preview = parsed?.rows.slice(0, 5) || [], shown = fields.filter(f => preview.some(r => r[f.key])).slice(0, 6);
   return <>
     <Button icon={Upload} disabled={disabled} onClick={() => setOpen(true)}>{uiText(buttonLabel)}</Button>
-    <Drawer open={open} size="xl" onClose={close} title={ui`批量导入${uiText(label)}`} sub={uiText(kind === 'openingReceivable' ? '登记系统启用前已开票、仍未收回的客户欠款；整批校验，全部通过才导入' : kind === 'openingPayable' ? '登记系统启用前已收票、仍未付清的供应商票据；整批校验，全部通过才导入' : '上线时一次录入现有资料；整批校验，全部通过才导入')}
+    <Drawer open={open} size="xl" onClose={close} title={ui`批量导入${uiText(label)}`} sub={uiText(kind === 'openingReceivable' ? '期初未收客户欠款 · 整批校验' : kind === 'openingPayable' ? '期初未付供应商票据 · 整批校验' : '整批校验，全部通过才导入')}
       footer={<><Button onClick={close} disabled={busy}>{uiText("关闭")}</Button><Button variant="primary" disabled={!!blocked} title={blocked || undefined} onClick={() => void submit()}>{parsed?.rows.length ? ui`导入 ${parsed.rows.length} 行` : uiText('导入')}</Button></>}>
       <ol className="mist-import-steps" style={{ display: 'grid', gap: 12, margin: 0, paddingLeft: 18 }}>
         <li>{uiText("下载模板，按“填写说明”逐行填写（带 * 的列必填）。也可直接用已有表格，只要表头与模板列名一致。")}<div style={{ marginTop: 6 }}><Button icon={FileSpreadsheet} disabled={downloading} onClick={() => void handleDownloadTemplate()}>{ui`下载${uiText(label)}模板`}</Button></div></li>

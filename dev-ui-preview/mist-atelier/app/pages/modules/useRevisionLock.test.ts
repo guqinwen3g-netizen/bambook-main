@@ -13,9 +13,12 @@ function mountHook(initialScope: string, initialRevision: number | undefined, on
   const root: Root = createRoot(host);
 
   function Harness({ scope, rev, cb }: { scope: string; rev: number | undefined; cb?: () => void }) {
+    renderCount += 1;
     latest = useRevisionLock(scope, rev, cb);
     return null;
   }
+
+  let renderCount = 0;
 
   const render = async (scope: string, rev: number | undefined, cb = onScopeChange) => {
     await act(async () => {
@@ -40,6 +43,9 @@ function mountHook(initialScope: string, initialRevision: number | undefined, on
   return {
     get lock() {
       return latest;
+    },
+    get renderCount() {
+      return renderCount;
     },
     mount: () => render(initialScope, initialRevision, onScopeChange),
     rerender: render,
@@ -241,11 +247,76 @@ describe('useRevisionLock', () => {
     await h.mount();
 
     const s0 = h.lock.capture();
+    expect(s0.expectedRevision).toBe(3);
     await h.unmount();
 
-    // Should be a safe no-op with no state update error after unmount.
+    expect(h.lock.isCurrent(s0.scope, s0.epoch)).toBe(false);
+    // Should be a safe no-op with no state update error and expectedRevision unchanged.
     expect(() => {
       h.lock.recordReceipt(3, { revision: 10 }, s0.scope, s0.epoch);
     }).not.toThrow();
+    expect(h.lock.capture().expectedRevision).toBe(3);
+  });
+
+  it('ignores stale receipts at or below consumedRevision without overwriting ack or re-rendering', async () => {
+    const h = mountHook('ws-a', 5);
+    await h.mount();
+
+    const s0 = h.lock.capture();
+    expect(s0.expectedRevision).toBe(5);
+
+    // Receipt without revision consumes sentRevision=5.
+    await act(async () => {
+      h.lock.recordReceipt(5, {}, s0.scope, s0.epoch);
+    });
+    expect(h.lock.capture().expectedRevision).toBeUndefined();
+
+    const rendersBeforeStale = h.renderCount;
+    await act(async () => {
+      h.lock.recordReceipt(5, { revision: 4 }, s0.scope, s0.epoch);
+      h.lock.recordReceipt(5, { revision: 5 }, s0.scope, s0.epoch);
+    });
+    expect(h.renderCount).toBe(rendersBeforeStale);
+    expect(h.lock.capture().expectedRevision).toBeUndefined();
+
+    // A genuinely newer receipt advances ack and clears consumed.
+    await act(async () => {
+      h.lock.recordReceipt(5, { revision: 6 }, s0.scope, s0.epoch);
+    });
+    expect(h.lock.capture().expectedRevision).toBe(6);
+
+    await h.unmount();
+  });
+
+  it('consumes sentRevision=0 when receipt omits revision', async () => {
+    const h = mountHook('ws-a', 0);
+    await h.mount();
+
+    const s0 = h.lock.capture();
+    expect(s0.expectedRevision).toBe(0);
+
+    await act(async () => {
+      h.lock.recordReceipt(0, {}, s0.scope, s0.epoch);
+    });
+    expect(h.lock.capture().expectedRevision).toBeUndefined();
+
+    // Advancing past 0 clears the consumed lock.
+    await h.rerender('ws-a', 1);
+    expect(h.lock.capture().expectedRevision).toBe(1);
+
+    await h.unmount();
+  });
+
+  it('invokes the latest onScopeChange closure when scope changes in the same render', async () => {
+    const cb1 = vi.fn();
+    const cb2 = vi.fn();
+    const h = mountHook('scope-A', 1, cb1);
+    await h.mount();
+
+    await h.rerender('scope-B', 2, cb2);
+    expect(cb1).not.toHaveBeenCalled();
+    expect(cb2).toHaveBeenCalledTimes(1);
+
+    await h.unmount();
   });
 });

@@ -202,12 +202,12 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
       <StatCard icon={Users} label={uiText("需介入 / 需关注")} value={`${rows.filter(r => r.attention === 'bad').length} / ${rows.filter(r => r.attention === 'warn').length}`} unit={uiText("人")} foot={ui`共 ${rows.length} 人`} />
       <StatCard icon={Package} label={uiText("过交期订单")} value={total(r => r.orders.filter(o => o.status === 'overdue').length)} unit={uiText("单")} foot={ui`7 天内到期 ${total(r => r.orders.filter(o => o.status === 'soon').length)} 单`} />
       <StatCard icon={ClipboardList} label={uiText("逾期待办")} value={total(r => r.tasks.filter(t => t.overdue).length)} unit={uiText("条")} foot={ui`督办中 ${total(r => r.nudges.length)} 条`} />
-      <StatCard icon={Receipt} label={uiText("逾期应收")} value={mainAr ? money(mainAr[1]) : '0.00'} unit={mainAr?.[0] || ''} foot={ar.size > 1 ? sums([...ar].map(([currency, amount]) => ({ currency, amount }))) : uiText('按订单负责人归属')} />
+      <StatCard icon={Receipt} label={uiText("逾期应收")} value={mainAr ? money(mainAr[1]) : '—'} unit={mainAr?.[0] || ''} foot={ar.size > 1 ? sums([...ar].map(([currency, amount]) => ({ currency, amount }))) : uiText('按订单负责人归属')} />
     </StatGrid>
     <section className="mist-section"><Card>
       <CardHeader title={uiText("团队在手")} sub={uiText("点成员查看明细；需要推进的，对具体订单、客户、开发案或发票督办。")} />
       <DataTable ariaLabel={uiText("团队在手")} rows={rows} rowKey={r => r.id} selectedKey={open || undefined} onRowClick={r => setOpen(r.id)} columns={columns} minWidth={1040}
-        empty={<EmptyState icon={Users} title={uiText("范围内没有成员")} description={uiText("所有者可在 设置 · 公司 授权成员并设置业务组。")} compact />} />
+        empty={<EmptyState icon={Users} title={uiText("范围内没有成员")} description={uiText("所有者可在 设置 · 公司 授权成员并设置业务组。")} action={viewer.owner ? <Button size="sm" onClick={() => go('settings', undefined, { section: 'workspace' })}>{uiText("前往公司设置")}</Button> : undefined} compact />} />
     </Card></section>
     <Drawer open={!!row} onClose={() => setOpen(null)} size="xl" title={row ? `${row.name}${row.self ? uiText('（本人）') : ''}` : uiText('成员')} sub={row ? ui`${uiText(ATTENTION[row.attention].label)} · 客户 ${row.customers} · 在手订单 ${row.orders.length}` : undefined}>
       {row && <div className="mist-col" data-team-member={row.id}>
@@ -432,7 +432,7 @@ export function TeamWeekly({ state, members, viewer, group, today, initialWeek, 
     <StatGrid>
       <StatCard icon={Package} label={uiText("新接订单")} value={t.newOrders} unit={uiText("单")} foot={sums(t.newOrderAmount) || uiText(ended ? '暂无记录' : '本周没有新单')} />
       <StatCard icon={Ship} label={uiText("出运")} value={t.shipments} unit={uiText("票")} foot={Array.isArray(t.shippedQuantities) && !t.shippedQuantities.length ? uiText(t.shipments ? '按离港日统计' : ended ? '暂无记录' : '本周暂无出运') : formatTeamShipmentQuantities(t.shippedQuantities, uiText)} />
-      <StatCard icon={Wallet} label={uiText("回款")} value={t.collected[0] ? money(t.collected[0].amount) : '0.00'} unit={t.collected[0]?.currency || ''} foot={t.collected.length > 1 ? sums(t.collected) : uiText('按到账日、已核销到发票')} />
+      <StatCard icon={Wallet} label={uiText("回款")} value={t.collected[0] ? money(t.collected[0].amount) : '—'} unit={t.collected[0]?.currency || ''} foot={t.collected.length > 1 ? sums(t.collected) : uiText('按到账日、已核销到发票')} />
       <StatCard icon={BellRing} label={uiText("督办 完成 / 发出")} value={`${t.nudgesDone} / ${t.nudgesIn}`} unit={uiText("条")} foot={ui`逾期未完成 ${t.nudgesOpenLate} 条`} />
     </StatGrid>
     <section className="mist-section"><Card>

@@ -91,7 +91,7 @@ export function FinanceEntrances({ state, area, onChange, accounts = true }: { s
   const unassigned = bank ? bank.unassigned.receipts + bank.unassigned.payments : 0;
   const amount = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   // 多币种时每个币种一行（与报表中心统计卡一致），不折算、不合计。
-  const stat = (totals: ReturnType<typeof financeCurrencyTotals>): React.ReactNode => totals.length === 1 ? amount(totals[0].amount) : totals.length ? <span className="mist-stat-lines">{totals.map(t => <span key={t.currency}>{t.currency} {amount(t.amount)}</span>)}</span> : uiText('暂无');
+  const stat = (totals: ReturnType<typeof financeCurrencyTotals>): React.ReactNode => totals.length === 1 ? amount(totals[0].amount) : totals.length ? <span className="mist-stat-lines">{totals.map(t => <span key={t.currency}>{t.currency} {amount(t.amount)}</span>)}</span> : '—';
   const foot = (totals: ReturnType<typeof financeCurrencyTotals>, fallback: string) => totals.length ? '' : fallback;
   // 待登记票据与「待登记来源」列表同源：同一份 payableSources 行，取同一列 uninvoiced。
   const partialPayable = !!state?.partialPayableBills?.length;
@@ -100,10 +100,10 @@ export function FinanceEntrances({ state, area, onChange, accounts = true }: { s
   return <div className="mist-section" data-finance-entrances>
     <StatGrid cols={(accounts ? 4 : 3) + (payablesHidden ? 0 : 1)}>
       <StatCard icon={ReceiptText} label={uiText("应收未收")} value={stat(open)} unit={uiText(open.length === 1 ? open[0].currency : undefined)} foot={foot(open, totalsText(open))} onClick={() => onChange('receivables')} />
-      <StatCard icon={ArrowUpRight} label={uiText("应付未付")} value={state?.partialPayableBills?.length ? uiText('部分可见') : stat(payable)} unit={uiText(!state?.partialPayableBills?.length && payable.length === 1 ? payable[0].currency : undefined)} foot={state?.partialPayableBills?.length ? uiText('部分票据余额不可完整核对') : foot(payable, '按已登记的供应商票据计算')} onClick={() => onChange('payables')} />
+      <StatCard icon={ArrowUpRight} label={uiText("应付未付")} value={partialPayable ? uiText('部分可见') : stat(payable)} unit={uiText(!partialPayable && payable.length === 1 ? payable[0].currency : undefined)} foot={partialPayable ? uiText('部分票据余额不可完整核对') : foot(payable, '按已登记的供应商票据计算')} onClick={() => onChange('payables')} />
       <StatCard icon={ArrowDownLeft} label={uiText("到账待核销")} value={state?.partialReceipts?.length ? uiText('部分可见') : stat(unallocated)} unit={uiText(!state?.partialReceipts?.length && unallocated.length === 1 ? unallocated[0].currency : undefined)} foot={state?.partialReceipts?.length ? uiText('部分到账余额不可见') : foot(unallocated, totalsText(unallocated))} onClick={() => onChange('records')} />
       {accounts && <StatCard icon={Landmark} label={uiText("公司账户余额")} value={bank?.accounts.length ? stat(balances) : '—'} unit={uiText(balances.length === 1 ? balances[0].currency : undefined)} foot={bank?.accounts.length ? (unassigned ? ui`待归属 · ${unassigned}` : undefined) : uiText('未登记账户')} onClick={() => onChange('accounts')} />}
-      {!payablesHidden && <StatCard icon={FileText} label={uiText("待登记票据")} value={partialPayable ? '—' : stat(unregisteredTotals)} unit={uiText(!partialPayable && unregisteredTotals.length === 1 ? unregisteredTotals[0].currency : undefined)} foot={partialPayable ? uiText('部分票据余额不可完整核对') : unregistered.length ? ui`${unregistered.length} 张合同` : undefined} onClick={() => onChange('payables', 'payables:sources')} />}
+      {!payablesHidden && <StatCard icon={FileText} label={uiText("待登记票据")} value={partialPayable ? uiText('部分可见') : stat(unregisteredTotals)} unit={uiText(!partialPayable && unregisteredTotals.length === 1 ? unregisteredTotals[0].currency : undefined)} foot={partialPayable ? uiText('部分票据余额不可完整核对') : unregistered.length ? ui`${unregistered.length} 张合同` : uiText('暂无')} onClick={() => onChange('payables', 'payables:sources')} />}
     </StatGrid>
     <Tabs<FinanceArea> value={area} onChange={onChange} options={[{ value: 'receivables', label: '应收待办' }, { value: 'payables', label: '应付待办' }, { value: 'records', label: '收付款记录' }, ...(accounts ? [{ value: 'accounts' as const, label: '账户与余额' }] : [])]} />
   </div>;
@@ -236,7 +236,7 @@ export function FinanceAccounts() {
       { key: 'fx', header: '结汇划转', width: '150px', align: 'right', hideOnMobile: true, render: r => <span className="mist-num">{money(r.fxIn - r.fxOut, r.account.currency)}</span> },
       { key: 'balance', header: '账户余额', width: '150px', align: 'right', render: r => <span className="mist-num">{money(r.balance, r.account.currency)}</span> },
       { key: 'status', header: '状态', width: '170px', render: r => <AccountStatusCell account={r.account} balance={r.balance} /> },
-    ]} empty={<EmptyState title={uiText("暂无公司银行账户")} />} /></Card>
+    ]} empty={<EmptyState title={uiText("暂无公司银行账户")} action={canWrite ? <Button variant="primary" onClick={() => setEditing(newAccountDraft())}>{uiText("新增账户")}</Button> : undefined} />} /></Card>
     {viewingRow && <Dialog open onClose={() => setViewing('')} width={640} title={ui`${viewingRow.account.code} · ${viewingRow.account.name}`}
       footer={<><Button onClick={() => setViewing('')}>{uiText("关闭")}</Button>{canWrite && <Button variant="primary" onClick={() => { setViewing(''); setEditing(editAccountDraft(viewingRow.account)); }}>{uiText("编辑")}</Button>}</>}>
       <Facts items={[{ label: '开户行', value: viewingRow.account.bankName }, { label: '账号', value: viewingRow.account.accountNo }, { label: '币种', value: viewingRow.account.currency }, { label: '期初日', value: viewingRow.account.openingDate }, { label: '期初余额', value: money(viewingRow.account.openingBalance, viewingRow.account.currency) }, { label: '账户余额', value: money(viewingRow.balance, viewingRow.account.currency) }, { label: '归属到账', value: ui`${money(viewingRow.receipts, viewingRow.account.currency)} · ${viewingRow.receiptCount} 笔` }, { label: '归属付款', value: ui`${money(viewingRow.payments, viewingRow.account.currency)} · ${viewingRow.paymentCount} 笔` }]} />
@@ -258,7 +258,7 @@ export function FinanceAccounts() {
       { key: 'bank', header: '银行 / 账户', width: 'minmax(120px,1fr)', hideOnMobile: true, render: r => r.kind === 'lock' ? r.bankName : `${accountCode(r.fromAccountId)} → ${accountCode(r.toAccountId)}${r.lockId ? ' · ' + ui`交割 ${(state?.fxRecords || []).find(x => x.id === r.lockId)?.code || ''}` : ''}` },
       { key: 'state', header: '状态', width: '150px', render: r => r.reversed ? <Pill tone="neutral">{uiText("已冲回")}</Pill> : r.kind === 'lock' ? (() => { const u = mistFxLockUsage(state!, r.id); return <Pill tone={u.remaining > 0 ? 'accent' : 'ok'}>{u.remaining > 0 ? ui`剩余 ${money(u.remaining, r.currency)}` : uiText('已全部交割')}</Pill>; })() : isCnyPurchase(r) ? <Pill tone="ok">{uiText("已入账")}</Pill> : fxUnallocatedMinor(r) > 0 ? <Pill tone="warn">{uiText("未对应到账 ")}{money(fxUnallocatedMinor(r) / 100, r.currency)}</Pill> : <Pill tone="ok">{uiText("已入账 · 已对应到账")}</Pill> },
       { key: 'act', header: '操作', width: '150px', render: r => r.reversed ? <span className="mist-note">{r.reversed.actor} {businessWhen(r.reversed.at)} · {r.reversed.reason}</span> : <span className="mist-row" style={{ flexWrap: 'wrap' }}>{r.kind === 'lock' && mistFxLockUsage(state!, r.id).remaining > 0 && canWrite && canSettle && <Button size="sm" onClick={() => setFx(newFxDraft('settlement', state, r.id))}>{uiText("交割")}</Button>}{r.kind === 'settlement' && !isCnyPurchase(r) && fxUnallocatedMinor(r) > 0 && canWrite && <Button size="sm" onClick={() => setLinking(r)}>{uiText("对应到账")}</Button>}{canWrite && <Button size="sm" onClick={() => setReversing(r)}>{uiText("冲回")}</Button>}</span> },
-    ]} empty={<EmptyState title={uiText("暂无锁汇或结汇记录")} />} /></Card>
+    ]} empty={<EmptyState title={uiText("暂无锁汇或结汇记录")} action={canLock ? <Button onClick={() => setFx(newFxDraft('lock', state))}>{uiText("登记锁汇")}</Button> : canWrite && canSettle ? <Button onClick={() => setFx(newFxDraft('settlement', state))}>{uiText("登记结汇")}</Button> : undefined} />} /></Card>
     </div>
     {fx && state && <FxDialog state={state} draft={fx} onClose={() => setFx(null)} />}
     {reversing && <FxReverseDialog record={reversing} onClose={() => setReversing(null)} />}
@@ -270,7 +270,7 @@ export function FinanceAccounts() {
     <Card><DataTable ariaLabel={uiText("客户应收余额（原币）")} rows={customers} rowKey={r => r.id} loading={loading} onRowClick={r => { if (r.customerId) go('payment-vouchers', undefined, { section: 'open', customerId: r.customerId }); }} columns={[
       { key: 'customer', header: '客户', render: r => <ObjectCell name={r.name} meta={r.customerId ? undefined : uiText('缺少来源客户标识，请核对')} /> },
       { key: 'count', header: '未结票据', width: '90px', align: 'right', render: r => r.invoices }, { key: 'amount', header: '未收余额', width: '150px', align: 'right', render: r => money(r.amount, r.currency) },
-    ]} empty={<EmptyState title={uiText("暂无未结客户应收")} />} /></Card>
+    ]} empty={<EmptyState title={uiText("暂无未结客户应收")} action={<Button onClick={() => go('payment-vouchers', undefined, { section: 'open' })}>{uiText("查看应收待办")}</Button>} />} /></Card>
     <Card><div className="mist-card-body mist-col"><h2 className="mist-h2">{uiText("到账待核销（按原币）")}</h2>{financeCurrencyTotals((state?.receipts || []).filter(r => r.remaining > 0).map(r => ({ currency: r.currency, amount: r.remaining }))).map(t => <div className="mist-row" data-wrap="" style={{ flexWrap: 'wrap' }} key={t.currency}><Mono>{t.currency}</Mono><span className="mist-num">{money(t.amount, t.currency)}</span><Button onClick={() => go('payment-vouchers', undefined, { section: 'records' })}>{uiText("查看收付款记录")}</Button></div>)}</div></Card>
   </div>;
 }

@@ -109,6 +109,9 @@ export function useRevisionLock(
       if (nextRev !== undefined) {
         const prevAck = ackRevisionRef.current;
         const effective = prevAck !== undefined && prevAck > nextRev ? prevAck : nextRev;
+        if (consumedRevisionRef.current !== undefined && effective <= consumedRevisionRef.current) {
+          return;
+        }
         if (ackRevisionRef.current !== effective) {
           ackRevisionRef.current = effective;
           changed = true;

@@ -1604,3 +1604,12 @@ it('W139: captures opened expectedRevision for rebate, lc, and hs dialogs, prese
     session.sessionKey = prevSession;
   }
 });
+
+it('W159: shows concise rebate empty state with action to switch to declarations', async () => {
+  render(undefined, 'rebate');
+  const rebateTable = getByRole(host, 'table', { name: '退税资料核对' });
+  expect(rebateTable.textContent).toContain('还没有可核对的退税资料');
+  expect(rebateTable.textContent).toContain('报关单已申报或放行后，在此核对收汇、专票并登记退税。');
+  await click(getByRole(rebateTable, 'button', { name: '查看报关单' }));
+  expect(getByRole(host, 'table', { name: '报关列表' })).toBeTruthy();
+});
