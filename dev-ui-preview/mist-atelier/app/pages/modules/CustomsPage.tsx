@@ -31,7 +31,7 @@ import { MODE_LABEL, packedFor, packingMatched, shipmentStage, STAGE_LABEL, STAG
 import { COUNTRIES, CUSTOMS_TRADE_MODES } from '../../runtime/tradeOptions';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { MistPresentedErrorContext } from '../../runtime/errorPresentation';
-import { platformBusinessDate } from '../../../../../server/src/shared/mistPlatform';
+import { safeBusinessDate } from '../../runtime/businessClock';
 import { buildSafeCsv, downloadGeneratedBlob, requestGeneratedExport, sanitizeExportFilename } from '../../runtime/exportRequests';
 
 const PAGE_SIZE = 20;
@@ -646,7 +646,7 @@ function CustomsDetail({ record: c, state, onAmend, can, canClear, canInvoices, 
       { label: '登记改单', onClick: () => onAmend('amend') },
       { label: '登记退关', onClick: () => onAmend('withdraw'), danger: true, hidden: s.state === 'departed' },
     ] as ReasonedAction[]} />}
-    {!!c.amendments?.length && <DetailBlock title={uiText('改单与补充')}>{c.amendments.map((a, i) => <div key={i} className="mist-note">{platformBusinessDate(a.at)} · {uiText(({ amend: '改单', withdraw: '退关', attach: '补充附件' })[a.kind])} · {a.reason} · {a.actor}</div>)}</DetailBlock>}
+    {!!c.amendments?.length && <DetailBlock title={uiText('改单与补充')}>{c.amendments.map((a, i) => <div key={i} className="mist-note">{safeBusinessDate(a.at)} · {uiText(({ amend: '改单', withdraw: '退关', attach: '补充附件' })[a.kind])} · {a.reason} · {a.actor}</div>)}</DetailBlock>}
     <Facts items={[
       { label: '出运', value: s ? <TextLink onClick={onShipment}>{s.code}</TextLink> : uiText('出运不可用') },
       { label: '客户', value: s?.customer || '—' },

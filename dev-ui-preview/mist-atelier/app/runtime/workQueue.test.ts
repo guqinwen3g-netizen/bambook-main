@@ -697,3 +697,19 @@ it('W179: mistWorkModule guards MODULE_ALIAS against Object.prototype keys', () 
   expect(mistWorkModule(`${key}/foo`), `${key}/foo`).toBe(key);
  }
 });
+
+it('W180-D: mistWorkQueue safely formats review submittedAt for empty, invalid, calendar and UTC-midnight dates', () => {
+ const state = base();
+ const reviews = [
+  { id: 'r-empty', workspaceId: 'ws', workspaceName: '甲公司', title: '空时间', status: 'pending', canDecide: true, submittedAt: '', target: { view: 'orders' } },
+  { id: 'r-bad', workspaceId: 'ws', workspaceName: '甲公司', title: '坏时间', status: 'pending', canDecide: true, submittedAt: '2026-01-bad', target: { view: 'orders' } },
+  { id: 'r-cal', workspaceId: 'ws', workspaceName: '甲公司', title: '纯日期', status: 'pending', canDecide: true, submittedAt: '2026-12-20', target: { view: 'orders' } },
+  { id: 'r-utc', workspaceId: 'ws', workspaceName: '甲公司', title: '跨零点', status: 'pending', canDecide: true, submittedAt: '2026-12-20T18:00:00Z', target: { view: 'orders' } },
+ ] as any;
+ const queue = mistWorkQueue(state, { canRead: all, me: 'u-1', today: '2026-12-21', reviews, workspaceId: 'ws' });
+ const meta = (id: string) => queue.find(t => t.id === `review:ws|${id}`)?.meta;
+ expect(meta('r-empty')).toBe('甲公司');
+ expect(meta('r-bad')).toBe('甲公司 · 2026-01-ba');
+ expect(meta('r-cal')).toBe('甲公司 · 2026-12-20');
+ expect(meta('r-utc')).toBe('甲公司 · 2026-12-21');
+});

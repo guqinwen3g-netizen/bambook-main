@@ -32,7 +32,7 @@ import { manualLinkFields,newManualLinks,changedManualLinks,manualLinkInitial,Ma
 import { readSampleRequests } from '../../../../../server/src/shared/mistSampleRequests';
 import { businessWhen } from './pageKit';
 import { FailureNotice } from '../../runtime/FailureNotice';
-import { platformBusinessDate } from '../../../../../server/src/shared/mistPlatform';
+import { safeBusinessDate } from '../../runtime/businessClock';
 
 type Shelf = 'fabric' | 'garment' | 'other';
 type SampleTab = Shelf | 'requests';
@@ -723,7 +723,7 @@ export function SamplesPage() {
     };
     setDialog({ title: `${uiText(({ lend: '登记借出', return: sample.sizeQuantities?'登记整组归还':'登记分次归还', send: '登记永久寄出', move: '登记移位', scrap: '登记报废', returnFactory: '登记退还工厂' })[kind])} · ${formatSampleFormLabel(sample.form)}`,
       fields: [...options.map((option,index)=>({...field('commercial'+index,formatCommercialLabel(option),'number'),min:0,max:option.maxQuantity})),...(kind==='send'?[field('sendPurpose','寄送用途','select',true,Object.entries(SAMPLE_SEND_PURPOSES).map(([value,label])=>({value,label:uiText(label)})))]:[]),...(kind !== 'return' && positions.length > 1 ? [field('sourceLocation', '本次出库位置', 'select', true, [{ value: '__choose__', label: uiText('请选择位置') }, ...positions.map(position => ({ value: position.location, label: `${formatSamplePositionLabel(position.location)} · ${formatQty(position.available, sample.unit, sampleUnitLabel)}`, preserveLabel: true }))])] : []),
-        ...(kind === 'return' ? [field('loanId', '原借出', 'select', true, [emptyOption, ...loans.map(loan => ({ value: loan.id, label: locale === 'en-US' ? `${loan.person} · ${uiText('未还')} ${formatQty(sampleIndex.loanRemaining(loan), sample.unit, sampleUnitLabel)} · ${incomingMovementDay(sample,loan)||platformBusinessDate(loan.at)}` : `${loan.person} · 未还 ${sampleIndex.loanRemaining(loan)}${sample.unit} · ${incomingMovementDay(sample,loan)||platformBusinessDate(loan.at)}`, preserveLabel: true }))])] : []),
+        ...(kind === 'return' ? [field('loanId', '原借出', 'select', true, [emptyOption, ...loans.map(loan => ({ value: loan.id, label: locale === 'en-US' ? `${loan.person} · ${uiText('未还')} ${formatQty(sampleIndex.loanRemaining(loan), sample.unit, sampleUnitLabel)} · ${incomingMovementDay(sample,loan)||safeBusinessDate(loan.at)}` : `${loan.person} · 未还 ${sampleIndex.loanRemaining(loan)}${sample.unit} · ${incomingMovementDay(sample,loan)||safeBusinessDate(loan.at)}`, preserveLabel: true }))])] : []),
         ...(kind !== 'move' ? [{...field('quantity', sampleUnitLabel ? ui`本次数量（${sampleUnitLabel}）` : uiText('本次数量'), 'number'),readonly:!!sample.sizeQuantities}] : []),
         ...(kind === 'lend' ? [field('borrowerId', '借用人', 'select', true, [emptyOption, ...memberSelectOptions(members)])] : kind !== 'scrap' ? [field('person', kind === 'send' ? '收件人 / 公司' : kind === 'returnFactory' ? '退回工厂' : '经手人', 'text', kind === 'send' || kind === 'returnFactory')] : []),
         ...(kind === 'send' ? [field('destination', '寄送去向', 'text', false), field('carrier', '快递公司', 'text', false), field('trackingNo', '运单号', 'text', false), { ...field('feeAmount', '寄样费', 'number', false), min: 0, step: '0.01', validate: val => parseOptionalFeeAmount(val).error }, field('feeCurrency', '寄样费币种', 'select', false, ['CNY', 'USD', 'EUR'].map(c => ({ value: c, label: c })))] : kind === 'move' ? [field('location','新位置','text',false)] : kind==='return' ? [

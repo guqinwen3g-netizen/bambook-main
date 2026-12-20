@@ -4,7 +4,7 @@ import {PayableDialog as Dialog,PayableDialogRecovery} from './PayableDialog';
 import {SupplierInvoiceTypeDialog} from './SupplierInvoiceTypeDialog';
 import {SUPPLIER_INVOICE_TYPES,billRebateLock,disposalReviewBlocker,supplierPayee,payeeText,type SupplierInvoiceType} from '../../../../server/src/shared/mistPayables';
 import { interfaceLocale, uiText, ui, uiUnit } from '../../../../services/interfaceLanguage';
-import {businessNow} from '../runtime/businessClock';
+import {businessNow, safeBusinessDate} from '../runtime/businessClock';
 /** 应付待办：供应商票据 → 应付余额 → 付款申请（主管审批）→ 实际付款与多票分配。只用已登记事实，不用合同金额猜应付。
  *  预付款：财务按合同登记预付计划 → 申请 → 主管审批 → 实付；预付挂在合同上等结算抵扣。登记错误由财务冲回，原记录保留。 */
 import { BaseDataImportButton } from './modules/BaseDataImport';
@@ -61,7 +61,7 @@ const billClearedMinor = (bill: PayableBillView) => bill.status === 'void' ? 0 :
 const today = () => platformBusinessDate(businessNow());
 const validRevision = (revision: unknown): number | undefined => typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
 const PAGE_SIZE = 20;
-const fmtDay = (at?: string) => at ? platformBusinessDate(at) : '';
+const fmtDay = (at?: string) => safeBusinessDate(at);
 const fmtQty = (qty: number, unit?: string | null) => { const u = uiUnit(unit); return u ? `${qty} ${u}` : `${qty}`; };
 
 /** 供应商下拉：来自已批准合同或已登记票据，按供应商标识去重。 */

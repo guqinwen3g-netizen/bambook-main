@@ -7,7 +7,7 @@ import { Banner, Button, Checkbox, Facts, Field, Mono, ObjectCell, Pill, Select,
 import type { MistState } from '../../../../server/src/shared/mistWorkspace';
 import { parseMoneyMinor } from '../../../../server/src/shared/mistReconcileMath';
 import { purchaseLineAmountMinor } from '../../../../server/src/shared/mistWorkspacePure';
-import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
+import { safeBusinessDate } from '../runtime/businessClock';
 import { receiptReturnedQuantity } from '../../../../server/src/shared/mistFulfillment';
 import { fabricStageBalance } from '../../../../server/src/shared/mistFabricStage';
 import { materialDeliveryRows } from '../../../../server/src/shared/mistInternalFabric';
@@ -21,7 +21,7 @@ import { useMistWorkspace } from '../runtime/workspace';
 const money = (amount: number, currency: string) => Number.isFinite(amount) ? `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}` : '—';
 const unitPrice = (amount: number, currency: string) => Number.isFinite(amount) ? `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 })} ${currency}` : '—';
 const cents = (value: string) => parseMoneyMinor(value) ?? NaN;
-const fmtDay = (at?: string) => at ? platformBusinessDate(at) : '';
+const fmtDay = (at?: string) => safeBusinessDate(at);
 const fmtQty = (qty: number, unit?: string | null) => { const u = uiUnit(unit); return u ? `${qty} ${u}` : `${qty}`; };
 const fmtUnitSuffix = (unit?: string | null) => { const u = uiUnit(unit); return u ? ` ${u}` : ''; };
 export const SETTLEMENT_STATE: Record<SettlementView['state'], { tone: Tone; label: string }> = { pending: { tone: 'warn', label: '待财务复核' }, confirmed: { tone: 'ok', label: '已确认' }, returned: { tone: 'bad', label: '已退回' }, cancelled: { tone: 'neutral', label: '已撤回' }, reversed: { tone: 'neutral', label: '已冲回' } };

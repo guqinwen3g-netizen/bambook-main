@@ -11,7 +11,7 @@ import {developmentReopenSource} from '../../../../server/src/shared/mistDevelop
 import {stableJson} from '../../../../server/src/shared/stableJson';
 import React from 'react';
 import { ui, uiText } from '../../../../services/interfaceLanguage';
-import { businessDate,businessNow } from '../runtime/businessClock';
+import { businessNow, safeBusinessDate } from '../runtime/businessClock';
 import { Banner, Button, Checkbox, Dialog, Field, KeyValue, Meter, PasswordInput, Pill, SignaturePad, TextArea, type SignatureValue } from '../../../../components/mist';
 import { commandRequiresSignature } from '../runtime/signatureRules';
 import { agentProposalRisk, AGENT_RISK_LABEL, type AgentProposal } from '../../../../server/src/shared/mistAgentProposals';
@@ -580,7 +580,7 @@ export function AgentProposalDialog(props: {
       {reopening?.reason&&<Banner tone="warn" title={uiText(reopening.reason)} />}
       {proposal.taskBlocked && <Banner tone="warn" title={uiText(proposal.taskBlocked)} />}
       <div className="mist-col" data-agent-proposal-summary>{(incoming?[incoming.title]:sourceReview?[sourceReview.title]:reopening?['恢复开发案']:dedupeProposalSummary(proposal.summary)).map((line, i) => <span key={i}>{incoming||sourceReview||reopening?uiText(line):line}</span>)}</div>
-      <KeyValue items={[{ label: uiText('提出'), value: `${proposal.agentIdentity?.name || 'Agent'} · ${businessDate(proposal.createdAt)}` }, { label: uiText('执行身份'), value: proposal.owner }]} />
+      <KeyValue items={[{ label: uiText('提出'), value: `${proposal.agentIdentity?.name || 'Agent'} · ${safeBusinessDate(proposal.createdAt)}` }, { label: uiText('执行身份'), value: proposal.owner }]} />
       <div className="mist-row" data-agent-proposal-risk={risk} data-ai-guide="agent-proposal.risk" data-ai-guide-label={uiText('风险等级')}><Pill tone={risk === 'high' ? 'bad' : risk === 'medium' ? 'warn' : 'neutral'}>{uiText(AGENT_RISK_LABEL[risk])}</Pill></div>
       {account && <div className="mist-col" data-agent-proposal-account><span className="mist-cell-strong">{uiText('收款账户')}</span>
         <KeyValue items={account.map(r => {

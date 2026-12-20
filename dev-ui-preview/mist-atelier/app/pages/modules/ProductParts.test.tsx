@@ -3,6 +3,7 @@ import React,{act} from 'react';
 import {createRoot,type Root} from 'react-dom/client';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {MARKET_PAGES} from './MarketPages';
+import {productReferences} from './ProductParts';
 import {Nav} from '../../nav';
 import {bindBusinessClock} from '../../runtime/businessClock';
 import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
@@ -223,4 +224,31 @@ it('W149-R2 B5/SF2: shares revLock between CustomerCodeDialog and ProductSources
   expect(document.body.querySelector('[role="dialog"]')).toBeTruthy();
   await renderProduct(other.id);
   expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it('W180-D: productReferences formats quotation and order dates in Shanghai time without throwing on bad inputs', () => {
+  const st = bridge.current.state;
+  const p = product('FAB-01');
+  st.market.quotations = [
+    { id: 'q-utc', code: 'QT-UTC', customerId: 'c1', currency: 'EUR', season: 'AW26', validUntil: '2026-12-30', deliveryTerms: 'FOB', paymentTerms: 'T/T', status: 'Sent', lines: [{ id: 'ql-1', productId: p.id, sourceDevId: '', sourceVersionId: '', name: '羊毛斜纹', style: 'FAB-01', specification: '', qty: '1', unit: '米', price: '1', cost: '1', amount: '1' }], total: '1', deliveryEvidence: '', responseEvidence: '', approval: null, convertedOrderId: 'o-utc', fileIds: [], note: '', createdAt: '2026-12-20T18:00:00Z', updatedAt: '2026-12-20T18:00:00Z' },
+    { id: 'q-bad', code: 'QT-BAD', customerId: 'c1', currency: 'EUR', season: 'AW26', validUntil: '2026-12-30', deliveryTerms: 'FOB', paymentTerms: 'T/T', status: 'Sent', lines: [{ id: 'ql-2', productId: p.id, sourceDevId: '', sourceVersionId: '', name: '羊毛斜纹', style: 'FAB-01', specification: '', qty: '1', unit: '米', price: '1', cost: '1', amount: '1' }], total: '1', deliveryEvidence: '', responseEvidence: '', approval: null, convertedOrderId: 'o-bad', fileIds: [], note: '', createdAt: '', updatedAt: '2026-01-bad' },
+  ];
+  const orders = [
+    { id: 'o-utc', code: 'SO-UTC', createdAt: '2026-12-20T18:00:00Z', state: '生产中' },
+    { id: 'o-bad', code: 'SO-BAD', createdAt: '2026-01-bad', state: '生产中' },
+    { id: 'o-empty', code: 'SO-EMPTY', createdAt: '', state: '生产中' },
+    { id: 'o-cal', code: 'SO-CAL', createdAt: '2026-12-20', state: '生产中' },
+  ];
+  const orderLines = [
+    { orderId: 'o-empty', style: 'fab-01' },
+    { orderId: 'o-cal', style: 'fab-01' },
+  ];
+  const refs = productReferences(p, st.market, orders, orderLines, go);
+  const dateOf = (code: string) => refs.find(r => r.code === code)?.date;
+  expect(dateOf('QT-UTC')).toBe('2026-12-21');
+  expect(dateOf('SO-UTC')).toBe('2026-12-21');
+  expect(dateOf('QT-BAD')).toBe('2026-01-ba');
+  expect(dateOf('SO-BAD')).toBe('2026-01-ba');
+  expect(dateOf('SO-EMPTY')).toBe('');
+  expect(dateOf('SO-CAL')).toBe('2026-12-20');
 });

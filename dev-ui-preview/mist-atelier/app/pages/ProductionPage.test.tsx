@@ -1527,3 +1527,18 @@ describe('W67-Fix-B ProductionPage hardening', () => {
   );
  });
 });
+
+it('W180-D: renders drawer hold date, reversed completion date and due input safely in Shanghai time', async () => {
+  const prod = bridge.state!.productions.find(p => p.id === 'production-a')!;
+  prod.due = '2026-12-20T18:00:00Z';
+  const fact = bridge.state!.fulfillment.productionFacts.find(f => f.productionId === 'production-a')!;
+  fact.hold = { at: '2026-01-bad', actor: '跟单', category: 'material', reason: '面料延迟' } as any;
+  fact.reversedCompletions = [{ id: 'rc-1', date: '2026-12-19', quantity: 10, reversedAt: '2026-12-20T18:00:00Z', reversedBy: '主管', reason: '误登记' }] as any;
+  await mount({ view: 'production-board', id: 'production-a' });
+  const drawer = getByRole(document.body, 'dialog', { name: 'PROD-A', exact: true });
+  expect(drawer.textContent).toContain('2026-01-ba');
+  await act(async () => getByRole(drawer, 'button', { name: '已撤回完工记录' }).click());
+  expect(drawer.textContent).toContain('2026-12-21');
+  const dueInput = [...drawer.querySelectorAll('input[type="date"]')][1] as HTMLInputElement;
+  expect(dueInput.value).toBe('2026-12-21');
+});
