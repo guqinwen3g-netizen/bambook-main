@@ -20,6 +20,7 @@ import { financeCurrencyTotals } from '../FinanceWorkspace';
 import { platformBusinessDate } from '../../../../../server/src/shared/mistPlatform';
 import { supplierPayableSummary } from '../../../../../server/src/shared/mistPayables';
 import { downloadModuleCsv, ModuleEditorDialog, moduleSignature, signatureField, type ModuleEditorSpec } from './ModuleWorkbench';
+import { sanitizeExportFilename } from '../../runtime/exportRequests';
 import { ActionBar, RecordDisclosure, DetailBlock, todayIso,businessWhen } from './pageKit';
 import { useRouteDraft, useRouteScope } from './useRouteDraft';
 import { CustomerStatementCard } from './CustomerStatements';
@@ -131,14 +132,14 @@ export function InvoicePage() {
   const listContext={...(route.section?{section:route.section}:{}),...(route.customerId?{customerId:route.customerId}:{})};
   const pick = (id: string) => { setSelected(id); go('invoices', id, listContext); }, back = () => { setSelected(''); go('invoices',undefined,listContext); };
   const columns: Column<InvoiceLedgerRow>[] = [
-    { key: 'code', header: '票据 / 对方', width: 'minmax(180px,1.6fr)', render: r => { const extRef = invoiceExternalRef(r); return <ObjectCell name={<span className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}><Mono>{r.code}</Mono>{extRef && <Pill tone="neutral" plain><Mono>{extRef}</Mono></Pill>}</span>} meta={r.customer} />; } },
-    { key: 'source', header: '来源', width: 'minmax(145px,1.2fr)', hideOnMobile: true, render: r => <ObjectCell name={<Mono>{r.order}</Mono>} meta={uiText(invoiceSource(w.state, r).label)} /> },
-    { key: 'amount', header: '原币票面', width: '145px', align: 'right', render: r => <span className="mist-num">{money(r.amount, r.currency)}</span> },
-    { key: 'open', header: '未收余额', width: '145px', align: 'right', render: r => r.draft ? uiText('未形成应收') : r.state === 'pending' ? uiText('待财务确认') : <span className="mist-num">{money(r.open, r.currency)}</span> },
-    { key: 'due', header: '到期 / 账龄 / 催收', width: '190px', hideOnMobile: true, render: r => <ObjectCell name={invoiceDueLabel(r)} meta={r.state === 'open' ? [uiText(ageLabels[invoiceAge(r.due, today).group]), collectionSummary(w.state, r, today)].filter(Boolean).join(' · ') : '—'} /> },
-    { key: 'state', header: '状态', width: '105px', render: r => <Pill tone={r.state === 'void' ? 'bad' : r.state === 'settled' ? 'ok' : r.state === 'pending' ? 'accent' : r.state === 'open' && (invoiceAge(r.due, today).days || 0) > 0 ? 'warn' : 'neutral'}>{uiText(labels[r.state])}</Pill> },
+    { key: 'code', header: '票据 / 对方', width: 'minmax(160px,1.5fr)', render: r => { const extRef = invoiceExternalRef(r); return <ObjectCell name={<span className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}><Mono>{r.code}</Mono>{extRef && <Pill tone="neutral" plain><Mono>{extRef}</Mono></Pill>}</span>} meta={r.customer} />; } },
+    { key: 'source', header: '来源', width: 'minmax(110px,1fr)', hideOnMobile: true, render: r => <ObjectCell name={<Mono>{r.order}</Mono>} meta={uiText(invoiceSource(w.state, r).label)} /> },
+    { key: 'amount', header: '原币票面', width: '130px', align: 'right', render: r => <span className="mist-num">{money(r.amount, r.currency)}</span> },
+    { key: 'open', header: '未收余额', width: '130px', align: 'right', render: r => r.draft ? uiText('未形成应收') : r.state === 'pending' ? uiText('待财务确认') : <span className="mist-num">{money(r.open, r.currency)}</span> },
+    { key: 'due', header: '到期 / 账龄 / 催收', width: 'minmax(128px,1.1fr)', hideOnMobile: true, render: r => <ObjectCell name={invoiceDueLabel(r)} meta={r.state === 'open' ? [uiText(ageLabels[invoiceAge(r.due, today).group]), collectionSummary(w.state, r, today)].filter(Boolean).join(' · ') : '—'} /> },
+    { key: 'state', header: '状态', width: 'minmax(120px,auto)', render: r => <Pill tone={r.state === 'void' ? 'bad' : r.state === 'settled' ? 'ok' : r.state === 'pending' ? 'accent' : r.state === 'open' && (invoiceAge(r.due, today).days || 0) > 0 ? 'warn' : 'neutral'}>{uiText(labels[r.state])}</Pill> },
   ];
-  const exportRows = () => downloadModuleCsv('应收票据当前台账.csv', ['票据', '对方', '来源订单', '来源类型', '票面金额', '币种', '到账核销', '贷项抵扣', '银行扣费', '核销调整', '未收余额', '待核对差额', '到期', '账龄', '状态','账期依据','客户验收日'], shown.map(r => { const f = invoiceFinancialFacts(w.state, r); return [r.code, r.customer, r.order, invoiceSource(w.state, r).label, r.amount, r.currency, r.draft ? '' : f.cash, r.draft ? '' : f.credit, r.draft ? '' : f.charged, r.draft ? '' : f.writtenOff, r.draft ? '' : r.open, r.draft ? '' : f.unexplained, r.due, r.state === 'open' ? ageLabels[invoiceAge(r.due, today).group] : '', labels[r.state],r.receivableDueCondition?.terms||'',r.dueConfirmation?.acceptanceDate||'']; }));
+  const exportRows = () => downloadModuleCsv(sanitizeExportFilename(`${uiText('应收票据当前台账')}.csv`, '应收票据当前台账.csv'), ['票据', '对方', '来源订单', '来源类型', '票面金额', '币种', '到账核销', '贷项抵扣', '银行扣费', '核销调整', '未收余额', '待核对差额', '到期', '账龄', '状态', '账期依据', '客户验收日'].map(uiText), shown.map(r => { const f = invoiceFinancialFacts(w.state, r); return [r.draft ? uiText(r.code) : r.code, r.customer, r.order, uiText(invoiceSource(w.state, r).label), r.amount, r.currency, r.draft ? '' : f.cash, r.draft ? '' : f.credit, r.draft ? '' : f.charged, r.draft ? '' : f.writtenOff, r.draft ? '' : r.open, r.draft ? '' : f.unexplained, r.due, r.state === 'open' ? uiText(ageLabels[invoiceAge(r.due, today).group]) : '', uiText(labels[r.state]), r.receivableDueCondition?.terms || '', r.dueConfirmation?.acceptanceDate || '']; }));
   const canInvoice = session.hasPermission('invoices:write' as any);
   const voidOpeningSpec = (row: InvoiceLedgerRow): ModuleEditorSpec => ({ title: '作废期初应收', submitLabel: '作废', description: `${row.code} · ${row.customer} · ${money(row.amount, row.currency)}。作废后不再计入应收余额。`,
     fields: [{ key: 'reason', label: '作废原因', type: 'textarea', required: true }], initialValues: { reason: '' },

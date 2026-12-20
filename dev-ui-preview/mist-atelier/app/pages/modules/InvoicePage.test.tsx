@@ -452,3 +452,73 @@ it('W107: paginates receivable invoices at 20/page, resets on filter, clamps on 
   expect(host.textContent).toContain('1 / 2');
   expect(dataRows()).toHaveLength(20);
 });
+
+it('W118: converges invoice table min widths and localizes CSV export in en-US while keeping zh-CN unchanged', async () => {
+  try {
+    setInterfaceLanguage('zh-CN');
+    render();
+    const table = getByRole(host, 'table', { name: '应收票据台账' });
+    const cols = table.style.getPropertyValue('--mist-cols');
+    expect(cols).toBe('minmax(160px,1.5fr) minmax(110px,1fr) 130px 130px minmax(128px,1.1fr) minmax(120px,auto)');
+    const minWidths = [...cols.matchAll(/minmax\((\d+)px|(\d+)px/g)].map(m => Number(m[1] || m[2]));
+    const minSumWithChrome = minWidths.reduce((sum, n) => sum + n, 0) + (minWidths.length - 1) * 14 + 2 * 18;
+    expect(minSumWithChrome).toBeLessThanOrEqual(940);
+    const firstRow = table.querySelector('.mist-tr')!;
+    const cells = [...firstRow.querySelectorAll('[role="cell"]')];
+    expect(cells[1].hasAttribute('data-hide-sm')).toBe(true);
+    expect(cells[4].hasAttribute('data-hide-sm')).toBe(true);
+
+    // zh-CN CSV remains byte-for-byte identical
+    await click('导出当前台账 CSV');
+    const [zhFile, zhHeaders, zhRows] = store.csv.mock.calls.at(-1)!;
+    expect(zhFile).toBe('应收票据当前台账.csv');
+    expect(zhHeaders).toEqual(['票据', '对方', '来源订单', '来源类型', '票面金额', '币种', '到账核销', '贷项抵扣', '银行扣费', '核销调整', '未收余额', '待核对差额', '到期', '账龄', '状态', '账期依据', '客户验收日']);
+    const zhRowA = zhRows.find((r: any[]) => r[0] === 'CI-A');
+    expect(zhRowA[3]).toBe('出运 CI');
+    expect(zhRowA[13]).toBe('逾期 90 天以上');
+    expect(zhRowA[14]).toBe('未结应收');
+    const zhDraft = zhRows.find((r: any[]) => r[14] === '历史草稿');
+    expect(zhDraft[0]).toBe('历史草稿');
+
+    // en-US CSV localizes existing translated headers and cell labels honestly
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    const exportBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.getAttribute('data-ai-guide') === 'invoices.export')!;
+    await act(async () => exportBtn.click());
+    const [enFile, enHeaders, enRows] = store.csv.mock.calls.at(-1)!;
+    // TODO(W119): flip filename assertion once '应收票据当前台账' EN key lands in services/locales/.
+    expect(enFile).toBe('应收票据当前台账.csv');
+    expect(enHeaders).toEqual([
+      '票据', // TODO(W119): missing EN key
+      'Counterparty',
+      'Source Order',
+      '来源类型', // TODO(W119): missing EN key
+      'Invoice amount',
+      'Currency',
+      '到账核销', // TODO(W119): missing EN key
+      'Credit deduction',
+      'Bank charges',
+      'Write-off adjustments',
+      'Unreceived balance',
+      'Unexplained difference',
+      'Due',
+      '账龄', // TODO(W119): missing EN key
+      'Status',
+      '账期依据', // TODO(W119): missing EN key
+      'Customer acceptance date',
+    ]);
+    const enRowA = enRows.find((r: any[]) => r[0] === 'CI-A');
+    expect(enRowA[3]).toBe('Shipment CI');
+    expect(enRowA[13]).toBe('Overdue >90 days');
+    expect(enRowA[14]).toBe('Open receivable');
+    // NIT-3: historical draft code/status/source localize in en-US export
+    const enDraft = enRows.find((r: any[]) => r[14] === 'Historical drafts');
+    expect(enDraft[0]).toBe('Historical drafts');
+    expect(enDraft[3]).toBe('Historical Independent Draft');
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
+});

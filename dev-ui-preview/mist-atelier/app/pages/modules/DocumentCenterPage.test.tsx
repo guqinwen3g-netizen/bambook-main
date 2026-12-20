@@ -768,3 +768,62 @@ it('W104: paginates document center list at 20 rows per page, keeps page across 
  expect(table().textContent).toContain('2 / 2');
  expect(host.querySelector('[data-document-detail="fd-22"]')).not.toBeNull();
 });
+
+it('W118: converges list column tracks for 1280px dual-pane and paginates version history only when >20 versions', async () => {
+ const st = store.state!;
+ const shortVersions = Array.from({ length: 3 }, (_, i) => doc(`sv-${i + 1}`, 'OTHER', { familyId: 'fam-short', number: 'DOC-SHORT', version: i + 1, status: i === 2 ? 'draft' : 'void' }));
+ const manyVersions = Array.from({ length: 23 }, (_, i) => doc(`mv-${i + 1}`, 'OTHER', { familyId: 'fam-many', number: 'DOC-MANY', version: i + 1, status: i === 22 ? 'draft' : 'void' }));
+ st.fulfillment.documents.push(...shortVersions, ...manyVersions);
+ store.state = { ...st };
+
+ // Short family (3 versions): no pagination footer noise
+ render('sv-3');
+ const listTable = getByRole(host, 'table', { name: '单据列表' });
+ const cols = listTable.style.getPropertyValue('--mist-cols');
+ expect(cols).toBe('minmax(120px,1.5fr) minmax(80px,0.9fr) minmax(108px,1.2fr) minmax(88px,0.85fr) minmax(80px,0.8fr)');
+ const listCells = [...listTable.querySelector('.mist-tr')!.querySelectorAll('[role="cell"]')];
+ expect(listCells[2].hasAttribute('data-hide-sm')).toBe(true);
+ expect(listCells[3].hasAttribute('data-hide-sm')).toBe(true);
+ // When date (index 3) is hidden in 1280px dual-pane, remaining 4 cols + 3*14 gap + 2*18 padding must fit <= 468px
+ const trackMins = [...cols.matchAll(/minmax\((\d+)px|(\d+)px/g)].map(m => Number(m[1] || m[2]));
+ const visible4Mins = trackMins.filter((_, i) => i !== 3);
+ const visible4WithChrome = visible4Mins.reduce((sum, n) => sum + n, 0) + 3 * 14 + 2 * 18;
+ expect(visible4WithChrome).toBeLessThanOrEqual(468);
+
+ const shortVerTable = getByRole(host, 'table', { name: 'DOC-SHORT 版本' });
+ expect(shortVerTable.querySelectorAll('.mist-tr[role="row"]').length).toBe(3);
+ expect(queryByRole(shortVerTable, 'button', { name: '下一页' })).toBeNull();
+
+ // Many versions (23): sorted descending (first row V23, last row on page 1 is V4), paginates at 20/page
+ render('mv-23');
+ const manyVerTable = () => getByRole(host, 'table', { name: 'DOC-MANY 版本' });
+ const verRows = () => [...manyVerTable().querySelectorAll('.mist-tr[role="row"]')];
+ expect(verRows().length).toBe(20);
+ expect(verRows()[0].textContent).toContain('V23');
+ expect(verRows()[19].textContent).toContain('V4');
+ expect(manyVerTable().textContent).toContain('1 / 2');
+
+ // Page 2 shows V3..V1; selecting V2 within the SAME family keeps page 2
+ await click(getByRole(manyVerTable(), 'button', { name: '下一页' }));
+ expect(verRows().length).toBe(3);
+ expect(manyVerTable().textContent).toContain('2 / 2');
+ expect(verRows()[0].textContent).toContain('V3');
+ expect(verRows()[2].textContent).toContain('V1');
+ render('mv-2');
+ expect(manyVerTable().textContent).toContain('2 / 2');
+ expect(verRows().length).toBe(3);
+
+ // Switching to another family and back resets to page 1
+ render('sv-3');
+ render('mv-23');
+ expect(manyVerTable().textContent).toContain('1 / 2');
+ expect(verRows().length).toBe(20);
+
+ // Switching workspaceKey resets pagination back to page 1 even on the same family
+ await click(getByRole(manyVerTable(), 'button', { name: '下一页' }));
+ expect(manyVerTable().textContent).toContain('2 / 2');
+ store.workspace = { ...store.workspace, id: 'workspace-b' };
+ render('mv-23');
+ expect(manyVerTable().textContent).toContain('1 / 2');
+ expect(verRows().length).toBe(20);
+});

@@ -1,12 +1,11 @@
-import { interfaceLocale } from '../../../../services/interfaceLanguage';
-import { uiText, ui } from '../../../../services/interfaceLanguage';
+import { interfaceLocale, uiText, ui, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 /**
  * 公司管理：账号、岗位与权限、公司资料、数据访问、通知与记录集中在一处（2026-10-27 合并原公司设置与公司后台；人事管理保留独立页面）。
  * 旧地址（system-settings / admin-panel 及其分区）仍打开本页对应分区；各分区按本人权限出现，服务端照常复核。
  */
 import React from 'react';
 import { Bell, Bot, Briefcase, History, Landmark, Laptop, ScrollText, ShieldCheck, Stamp, Users, UsersRound } from 'lucide-react';
-import { Banner, Card, DataTable, EmptyState, Field, FormGrid, FormSection, MistPage, PageHeader, Select, SettingRow, Skeleton, Switch, TextInput, VerticalSteps, useToast } from '../../../../components/mist';
+import { Banner, Card, DataTable, EmptyState, Field, FormGrid, FormSection, MistPage, PageHeader, Pagination, Select, SettingRow, Skeleton, Switch, TextInput, VerticalSteps, useToast } from '../../../../components/mist';
 import { PageNavigationGuardContext } from '../../../../components/mist/pageNavigation';
 import type { MistCommand, MistSettings } from '../../../../server/src/shared/mistWorkspace';
 import { View } from '../../../../types';
@@ -24,6 +23,9 @@ import {AgentIdentities} from './AgentIdentities';
 import { FailureNotice } from '../runtime/FailureNotice';
 import { businessEventText } from './businessNames';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
+import { useTablePagination } from './modules/pageKit';
+
+const PAGE_SIZE = 20;
 
 function SettingsUnsavedBridge({ dirty }: { dirty: boolean }) {
   return useUnsavedGuard({ dirty }).dialog;
@@ -45,6 +47,7 @@ export function companySection(view: string, section?: string, id?: string): Com
 }
 
 export function SettingsPage() {
+  useInterfaceLanguage();
   const workspace = useMistWorkspace(), session = useMistSession(), toast = useToast(), nav = useNav();
   const { state, loading, saving, pending } = workspace;
   const [error, setError] = React.useState('');
@@ -180,6 +183,11 @@ export function SettingsPage() {
   const showsWorkspaceError = workspaceSection || sec === 'seals' || sec === 'accounts' || sec === 'agents' || sec === 'local';
   const displayError = (workspaceSection ? error : '') || (showsWorkspaceError ? workspace.error : '');
   const workspaceNameDirty = !member && !!settings && draft?.scope === scope && draft.values.workspaceName !== settings.workspaceName;
+  const activityEvents = React.useMemo(
+    () => (sec === 'activity' ? state?.events.filter(item => item.entityType === 'settings') ?? [] : []),
+    [sec, state?.events],
+  );
+  const activityPagination = useTablePagination(activityEvents.length, scope, PAGE_SIZE);
 
   return (
     <MistPage>
@@ -203,7 +211,7 @@ export function SettingsPage() {
             </FormGrid>
             </FormSection>}
             {sec === 'activity' && <FormSection title={uiText("公司设置变更记录")}>
-            <DataTable ariaLabel={uiText("公司设置变更记录")} minWidth={560} rows={state.events.filter(item=>item.entityType==='settings').slice(0,100)} rowKey={item=>item.id} columns={[{key:'time',header:'时间',render:item=>new Date(item.at).toLocaleString(interfaceLocale(),{timeZone:'Asia/Shanghai',hour12:false})},{key:'actor',header:'操作人',render:item=>item.actor},{key:'text',header:'变更内容',render:item=>businessEventText(item.text)}]} empty={<EmptyState title={uiText("暂无设置变更记录")} description={uiText("之后保存的公司设置将记录在这里。")} compact/>}/>
+            <DataTable ariaLabel={uiText("公司设置变更记录")} minWidth={560} rows={activityEvents.slice(activityPagination.start, activityPagination.end)} rowKey={item=>item.id} columns={[{key:'time',header:'时间',render:item=>new Date(item.at).toLocaleString(interfaceLocale(),{timeZone:'Asia/Shanghai',hour12:false})},{key:'actor',header:'操作人',render:item=>item.actor},{key:'text',header:'变更内容',render:item=>businessEventText(item.text)}]} empty={<EmptyState title={uiText("暂无设置变更记录")} description={uiText("之后保存的公司设置将记录在这里。")} compact/>} footer={activityPagination.pages > 1 ? <Pagination page={activityPagination.page} pages={activityPagination.pages} onChange={activityPagination.setPage} /> : undefined}/>
           </FormSection>}
             {sec === 'notify' && <FormSection title={uiText("通知")}>
             <SettingRow title={uiText("QC 报告回传")} control={<Switch ariaLabel={uiText("QC 报告回传")} checked={settings.notifications.qc} disabled={settingsLocked} onChange={value => notify('qc', value)} />} />

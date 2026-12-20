@@ -6,6 +6,7 @@ import { createMistState, applyMistCommand, type MistCommand } from '../../../..
 import { MistRoot, ToastProvider } from '../../../../components/mist';
 import { PageNavigationGuardContext, usePageNavigationController } from '../../../../components/mist/pageNavigation';
 import { AiGuideProvider, resolveGuideViewKey, useAiGuide } from '../runtime/aiGuide';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import type { Route } from '../nav';
 const seam = vi.hoisted(() => ({ value: null as any, nav: null as any, session: { sessionKey: 'one', user: { id: 'owner', displayName: '认证姓名' }, hasRole: () => false, hasPermission: () => false, canAccessView: () => true } as any }));
 vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => seam.value }));
@@ -614,5 +615,73 @@ describe('W67-Fix-D: SettingsPage workspaceName guard, workspace.error visibilit
     expect(host.textContent).not.toContain('00000000-0000-0000-0000-000000000001');
     expect(host.textContent).toContain('更新报价状态');
     expect(host.textContent).not.toContain('market.quotation.status');
+  });
+
+  it('W118: paginates settings activity beyond 100 events (105 -> 6 pages, page 6 has 5 rows), resets on scope switch, and reacts to language switch', async () => {
+    const events105 = Array.from({ length: 105 }, (_, i) => ({
+      id: `evt-pg-${i + 1}`,
+      entityType: 'settings' as const,
+      entityId: 'settings',
+      at: new Date(Date.UTC(2026, 11, 1, 8, i, 0)).toISOString(),
+      actor: '测试人',
+      text: `变更条目-${String(i + 1).padStart(3, '0')}`,
+    }));
+    seam.value.state.events.push(...events105);
+    try {
+      setInterfaceLanguage('zh-CN');
+      render();
+      await click(button('设置记录'));
+      const dataRows = () => [...host.querySelectorAll('.mist-table .mist-tr')];
+      expect(dataRows()).toHaveLength(20);
+      expect(host.textContent).toContain('1 / 6');
+      expect(host.textContent).toContain('变更条目-001');
+
+      for (let i = 0; i < 5; i++) {
+        const nextBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.getAttribute('aria-label') === '下一页')!;
+        await click(nextBtn);
+      }
+      expect(host.textContent).toContain('6 / 6');
+      expect(dataRows()).toHaveLength(5);
+      expect(host.textContent).toContain('变更条目-101');
+      expect(host.textContent).toContain('变更条目-105');
+
+      // Live language switch immediately re-renders SettingsPage
+      await act(async () => {
+        setInterfaceLanguage('en-US');
+        await ensureEnglishCatalogue();
+      });
+      expect(host.textContent).toContain('Company Settings Change Log');
+      expect(host.textContent).toContain('6 / 6');
+
+      // Workspace switch resets pagination back to page 1
+      await act(async () => {
+        seam.value = { ...seam.value, workspace: { ...seam.value.workspace, id: 'workspace-two' } };
+        paint();
+      });
+      expect(host.textContent).toContain('1 / 6');
+      expect(dataRows()).toHaveLength(20);
+      expect(host.textContent).toContain('变更条目-001');
+
+      // Session switch also resets pagination back to page 1
+      await click([...host.querySelectorAll<HTMLButtonElement>('button')].find(b => /下一页|Next page/i.test(b.getAttribute('aria-label') || ''))!);
+      expect(host.textContent).toContain('2 / 6');
+      await act(async () => {
+        seam.session = { ...seam.session, sessionKey: 'two' };
+        paint();
+      });
+      expect(host.textContent).toContain('1 / 6');
+      expect(dataRows()).toHaveLength(20);
+
+      // <= 20 records hide pagination footer
+      await act(async () => {
+        seam.value = { ...seam.value, state: { ...seam.value.state, events: events105.slice(0, 20) } };
+        paint();
+      });
+      expect(dataRows()).toHaveLength(20);
+      expect([...host.querySelectorAll<HTMLButtonElement>('button')].find(b => /下一页|Next page/i.test(b.getAttribute('aria-label') || ''))).toBeUndefined();
+    } finally {
+      act(() => { setInterfaceLanguage('zh-CN'); });
+      localStorage.removeItem('bambook.device.locale');
+    }
   });
 });
