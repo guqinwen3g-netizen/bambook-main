@@ -71,18 +71,34 @@ export function useConversationMeta(workspaceId: string | undefined, enabled: bo
   const liveBaseRef = React.useRef(base);
   const epochRef = React.useRef(0);
   const latestOpRef = React.useRef(new Map<string, symbol>());
-  liveBaseRef.current = base;
+  const prevScopeRef = React.useRef({ base, enabled });
+  const mountedRef = React.useRef(true);
   const [items, setItems] = React.useState<ConversationMeta[]>([]);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  React.useLayoutEffect(() => {
+    liveBaseRef.current = base;
+    const prev = prevScopeRef.current;
+    if (prev.base !== base || prev.enabled !== enabled) {
+      prevScopeRef.current = { base, enabled };
+      epochRef.current += 1;
+      latestOpRef.current.clear();
+    }
+  }, [base, enabled]);
   React.useEffect(() => {
     const epoch = ++epochRef.current;
     latestOpRef.current.clear();
     setItems([]);
-    if (!base || !enabled) return () => { epochRef.current++; latestOpRef.current.clear(); };
+    if (!base || !enabled) return () => { latestOpRef.current.clear(); };
     let live = true;
     void (mistApiRequest(base) as Promise<{ items: ConversationMeta[] }>).then(r => {
-      if (live && epochRef.current === epoch) setItems(r.items);
+      if (live && mountedRef.current && epochRef.current === epoch) setItems(r.items);
     }, () => { /* 读不到时按默认标题显示 */ });
-    return () => { live = false; epochRef.current++; latestOpRef.current.clear(); };
+    return () => { live = false; latestOpRef.current.clear(); };
   }, [base, enabled]);
   const save = async (id: string, change: { title?: string | null; hidden?: boolean }) => {
     const capturedBase = base;
@@ -101,7 +117,7 @@ export function useConversationMeta(workspaceId: string | undefined, enabled: bo
     try {
       await mistApiRequest(capturedBase + '/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(change) });
     } catch (e) {
-      if (liveBaseRef.current === capturedBase && epochRef.current === capturedEpoch && latestOpRef.current.get(id) === capturedOp) {
+      if (mountedRef.current && liveBaseRef.current === capturedBase && epochRef.current === capturedEpoch && latestOpRef.current.get(id) === capturedOp) {
         setItems(list => {
           const rest = list.filter(m => m.id !== id);
           return prevEntry ? [...rest, prevEntry] : rest;

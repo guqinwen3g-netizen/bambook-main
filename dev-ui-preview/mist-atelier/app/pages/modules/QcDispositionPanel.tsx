@@ -41,17 +41,18 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
   const scopeEpochRef = React.useRef(0);
   const busyRef = React.useRef<symbol | null>(null);
   const openRevisionRef = React.useRef<number | undefined>(undefined);
-  const liveRevisionRef = React.useRef<number | undefined>(validRevision(workspace?.revision));
-  liveRevisionRef.current = validRevision(workspace?.revision);
-  if (activeScopeRef.current !== actionScope) {
-    activeScopeRef.current = actionScope;
-    scopeEpochRef.current += 1;
-    busyRef.current = null;
-    openRevisionRef.current = undefined;
-  }
+  const workspaceRevision = validRevision(workspace?.revision);
+  const liveRevisionRef = React.useRef<number | undefined>(workspaceRevision);
+  React.useLayoutEffect(() => {
+    liveRevisionRef.current = workspaceRevision;
+  }, [workspaceRevision]);
   const dirty = !!form && stableJson(form) !== initialForm;
   const unsaved = useUnsavedGuard({ dirty });
   React.useLayoutEffect(() => {
+    if (activeScopeRef.current !== actionScope) {
+      activeScopeRef.current = actionScope;
+      scopeEpochRef.current += 1;
+    }
     busyRef.current = null;
     openRevisionRef.current = undefined;
     setForm(null);

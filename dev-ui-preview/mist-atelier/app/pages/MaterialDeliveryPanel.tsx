@@ -17,9 +17,7 @@ export function MaterialDeliveryPanel({ rows }: { rows: MaterialDeliveryRow[] })
   const scopeKey = `${workspace.workspace?.id ?? ''}\0${session?.sessionKey ?? session?.user?.id ?? ''}`;
   const renderedRevision = validRevision(workspace.workspace?.revision);
   const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
-  renderedRevisionRef.current = renderedRevision;
   const workspaceRunRef = React.useRef(workspace.run);
-  workspaceRunRef.current = workspace.run;
   const mountedRef = React.useRef(true);
   const activeScopeRef = React.useRef(scopeKey);
   const scopeEpochRef = React.useRef(0);
@@ -27,19 +25,23 @@ export function MaterialDeliveryPanel({ rows }: { rows: MaterialDeliveryRow[] })
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const prevLayoutScopeRef = React.useRef(scopeKey);
 
-  if (activeScopeRef.current !== scopeKey) {
-    activeScopeRef.current = scopeKey;
-    scopeEpochRef.current += 1;
-    lastReceiptRevisionRef.current = undefined;
-    consumedRevisionRef.current = undefined;
-  }
-  if (
-    renderedRevision !== undefined &&
-    consumedRevisionRef.current !== undefined &&
-    renderedRevision > consumedRevisionRef.current
-  ) {
-    consumedRevisionRef.current = undefined;
-  }
+  React.useLayoutEffect(() => {
+    renderedRevisionRef.current = renderedRevision;
+    workspaceRunRef.current = workspace.run;
+    if (activeScopeRef.current !== scopeKey) {
+      activeScopeRef.current = scopeKey;
+      scopeEpochRef.current += 1;
+      lastReceiptRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+    }
+    if (
+      renderedRevision !== undefined &&
+      consumedRevisionRef.current !== undefined &&
+      renderedRevision > consumedRevisionRef.current
+    ) {
+      consumedRevisionRef.current = undefined;
+    }
+  }, [scopeKey, renderedRevision, workspace.run]);
   const computeLiveRevision = () => {
     const fromWorkspace = renderedRevisionRef.current;
     const fromReceipt = lastReceiptRevisionRef.current;
@@ -71,7 +73,6 @@ export function MaterialDeliveryPanel({ rows }: { rows: MaterialDeliveryRow[] })
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      scopeEpochRef.current += 1;
     };
   }, []);
   React.useLayoutEffect(() => {
@@ -98,7 +99,7 @@ export function MaterialDeliveryPanel({ rows }: { rows: MaterialDeliveryRow[] })
         const capturedEpoch = scopeEpochRef.current;
         const expectedReceivingRevision = row.delivery.receivingChecks?.length || 0;
         const runLocked = (command: Parameters<typeof workspace.run>[0]) => {
-          if (scopeEpochRef.current !== capturedEpoch || activeScopeRef.current !== capturedScope) {
+          if (!mountedRef.current || scopeEpochRef.current !== capturedEpoch || activeScopeRef.current !== capturedScope) {
             return Promise.reject(new Error('工作区已切换，请重新打开后核对'));
           }
           const call = openedRevision !== undefined

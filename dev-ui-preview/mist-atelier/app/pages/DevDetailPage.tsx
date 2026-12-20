@@ -108,12 +108,11 @@ export function DevDetailPage(){
   const reopenSource=state&&dev?developmentReopenSource(state,dev):null,canWrite=qcSession?.hasPermission('products:write')===true,canReopen=canWrite;
   const reopenChanged=!!reopenForm&&(reopenForm.devId!==dev?.id||reopenForm.closureId!==reopenSource?.closureId||reopenForm.expectedVersionId!==reopenSource?.expectedVersionId);
   const [note,setNote]=React.useState(''),[sample,setSample]=React.useState({sample:'',quantity:'1',form:'',unit:'',location:'',color:'',returnedAt:localConfirmationTime()}),[qc,setQc]=React.useState<QcForm>(()=>qcForm(null)),[edit,setEdit]=React.useState({goal:'',due:'',factories:''}),[factoryDialog,setFactoryDialog]=React.useState(false),[roundInitial,setRoundInitial]=React.useState<Partial<NewRoundInput>|undefined>(),[decision,setDecision]=React.useState<{kind:'rework'|'abandon';note:string}>({kind:'rework',note:''}),[closure,setClosure]=React.useState<{kind:'archived'|'cancelled';reason:string}>({kind:'cancelled',reason:''});
-  const version=versions.find(item=>item.id===(versionId||dev?.currentVersionId)),scope=React.useRef('');scope.current=`${dev?.id||''}:${version?.id||''}`;
+  const version=versions.find(item=>item.id===(versionId||dev?.currentVersionId)),legacyScopeValue=`${dev?.id||''}:${version?.id||''}`,scope=React.useRef(legacyScopeValue);
   const workspaceScopeKey=JSON.stringify([qcSession?.sessionKey||'',qcSession?.user?.id||'',qcSession?.user?.companyId||'',workspace?.id||'']);
   const scopeKey=JSON.stringify([workspaceScopeKey,dev?.id||'',version?.id||'']);
   const workspaceRevision=validRevision(workspace?.revision);
   const workspaceRevisionRef=React.useRef(workspaceRevision);
-  workspaceRevisionRef.current=workspaceRevision;
   const fabricRequirements=version?.fabricRequirements||dev?.values.fabricRequirements;
   const reportUploadScope=React.useRef<string|null>(null);
   const live=React.useRef(true),busyRef=React.useRef(false);
@@ -128,22 +127,6 @@ export function DevDetailPage(){
     if(candidate!==undefined&&consumed!==undefined&&candidate<=consumed)return undefined;
     return candidate;
   };
-  let scopeResetPending=false;
-  if(activeWorkspaceScopeRef.current!==workspaceScopeKey){
-    activeWorkspaceScopeRef.current=workspaceScopeKey;
-    lastReceiptRevisionRef.current=undefined;
-    consumedRevisionRef.current=undefined;
-  }
-  if(activeScopeRef.current!==scopeKey){
-    scopeEpochRef.current+=1;
-    activeScopeRef.current=scopeKey;
-    dialogRevisionRef.current=undefined;
-    roundEditRevisionRef.current=undefined;
-    handoverOpenedRef.current=false;
-    handoverRevisionRef.current=undefined;
-    confirmRevisionRef.current=computeLiveRevision();
-    scopeResetPending=true;
-  }
   const liveRevision=computeLiveRevision;
   const noteReceiptRevision=(result:unknown,usedRevision:number|undefined)=>{
     if(usedRevision===undefined&&workspaceRevisionRef.current===undefined)return;
@@ -159,7 +142,7 @@ export function DevDetailPage(){
   const runWithRevision=(command:Parameters<typeof run>[0],expectedRevision:number|undefined)=>expectedRevision!==undefined?run(command,{expectedRevision}):run(command);
   const closeDialog=()=>{dialogRevisionRef.current=undefined;setDialog(null);};
   const openReopen=()=>{const rev=liveRevision();if(!dev||!reopenSource||!canReopen||rev===undefined)return;setReopenForm({devId:dev.id,closureId:reopenSource.closureId,expectedVersionId:reopenSource.expectedVersionId,expectedRevision:rev,reason:''});setFailure('');setDialog('reopen');};
-  React.useEffect(()=>{live.current=true;return()=>{live.current=false;scopeEpochRef.current+=1;};},[]);
+  React.useEffect(()=>{live.current=true;return()=>{live.current=false;};},[]);
   React.useEffect(()=>{busyRef.current=false;setBusy(false);},[scopeKey]);
   React.useEffect(()=>{if(dialog===null)dialogRevisionRef.current=undefined;},[dialog]);
   const pdfPreview=usePdfPreviewPrint(`${qcSession?.sessionKey||''}:${workspace?.id||''}`);
@@ -181,15 +164,35 @@ export function DevDetailPage(){
   },[version?.id]);
   const currentConfirmSnapshot=React.useMemo(()=>confirmationSnapshot(form,confirmSampleIds),[form,confirmSampleIds]);
   const currentConfirmSnapshotRef=React.useRef(currentConfirmSnapshot);
-  currentConfirmSnapshotRef.current=currentConfirmSnapshot;
   const [editBaseline,setEditBaseline]=React.useState<string|null>(null),[noteBaseline,setNoteBaseline]=React.useState(''),[sampleBaseline,setSampleBaseline]=React.useState<string|null>(null),[qcBaseline,setQcBaseline]=React.useState<string|null>(null);
   const confirmEditable=Boolean(dev&&version&&canWrite&&!(version.qc?.result==='reject'||version.qcDecision));
   const confirmDirty=Boolean(confirmEditable&&confirmBaseline&&confirmBaseline.versionId===version?.id&&currentConfirmSnapshot!==confirmBaseline.snapshot);
   const confirmDirtyRef=React.useRef(confirmDirty);
-  confirmDirtyRef.current=confirmDirty;
-  if(!confirmDirty||scopeResetPending){
-    confirmRevisionRef.current=liveRevision();
-  }
+  React.useLayoutEffect(()=>{
+    scope.current=legacyScopeValue;
+    workspaceRevisionRef.current=workspaceRevision;
+    currentConfirmSnapshotRef.current=currentConfirmSnapshot;
+    confirmDirtyRef.current=confirmDirty;
+    let scopeResetPending=false;
+    if(activeWorkspaceScopeRef.current!==workspaceScopeKey){
+      activeWorkspaceScopeRef.current=workspaceScopeKey;
+      lastReceiptRevisionRef.current=undefined;
+      consumedRevisionRef.current=undefined;
+    }
+    if(activeScopeRef.current!==scopeKey){
+      scopeEpochRef.current+=1;
+      activeScopeRef.current=scopeKey;
+      dialogRevisionRef.current=undefined;
+      roundEditRevisionRef.current=undefined;
+      handoverOpenedRef.current=false;
+      handoverRevisionRef.current=undefined;
+      confirmRevisionRef.current=computeLiveRevision();
+      scopeResetPending=true;
+    }
+    if(!confirmDirty||scopeResetPending){
+      confirmRevisionRef.current=liveRevision();
+    }
+  },[workspaceScopeKey,scopeKey,workspaceRevision,legacyScopeValue,currentConfirmSnapshot,confirmDirty]);
   const dialogDirty=Boolean(
     (dialog==='edit'&&editBaseline!==null&&stableJson(edit)!==editBaseline)
     ||((dialog==='revise'||dialog==='minor')&&note!==noteBaseline)

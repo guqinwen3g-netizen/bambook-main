@@ -116,25 +116,11 @@ export function CustomsClassificationLedger({ state, domain, needle, can, locked
   const ledgerScope = `${session?.sessionKey ?? session?.user?.id ?? ''}\0${workspaceId}\0${scopeKey}`;
   const renderedRevision = validRevision(workspace?.revision);
   const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
-  renderedRevisionRef.current = renderedRevision;
   const activeScopeRef = React.useRef(ledgerScope);
   const scopeEpochRef = React.useRef(0);
   const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const mountedRef = React.useRef(true);
-  if (activeScopeRef.current !== ledgerScope) {
-    activeScopeRef.current = ledgerScope;
-    scopeEpochRef.current += 1;
-    lastReceiptRevisionRef.current = undefined;
-    consumedRevisionRef.current = undefined;
-  }
-  if (
-    renderedRevision !== undefined &&
-    consumedRevisionRef.current !== undefined &&
-    renderedRevision > consumedRevisionRef.current
-  ) {
-    consumedRevisionRef.current = undefined;
-  }
   const computeLiveRevision = () => {
     const fromWorkspace = renderedRevisionRef.current;
     const fromReceipt = lastReceiptRevisionRef.current;
@@ -166,7 +152,6 @@ export function CustomsClassificationLedger({ state, domain, needle, can, locked
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      scopeEpochRef.current += 1;
     };
   }, []);
   const [showVoided, setShowVoided] = React.useState(false);
@@ -178,7 +163,23 @@ export function CustomsClassificationLedger({ state, domain, needle, can, locked
   const pagination = useTablePagination(rows.length, JSON.stringify([scopeKey, domain, needle, showVoided]));
   const pagedRows = rows.slice(pagination.start, pagination.end);
   const liveRef = React.useRef({ state, scopeKey, ledgerScope, run });
-  liveRef.current = { state, scopeKey, ledgerScope, run };
+  React.useLayoutEffect(() => {
+    renderedRevisionRef.current = renderedRevision;
+    liveRef.current = { state, scopeKey, ledgerScope, run };
+    if (activeScopeRef.current !== ledgerScope) {
+      activeScopeRef.current = ledgerScope;
+      scopeEpochRef.current += 1;
+      lastReceiptRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+    }
+    if (
+      renderedRevision !== undefined &&
+      consumedRevisionRef.current !== undefined &&
+      renderedRevision > consumedRevisionRef.current
+    ) {
+      consumedRevisionRef.current = undefined;
+    }
+  }, [ledgerScope, renderedRevision, state, scopeKey, run]);
   const guardClassification = (source: CustomsClassification): { runner: MistRunFn; openedRevision: number | undefined } => {
     const sourceScopeKey = scopeKey;
     const sourceLedgerScope = ledgerScope;
@@ -187,7 +188,7 @@ export function CustomsClassificationLedger({ state, domain, needle, can, locked
     const basis = generatedDocFingerprint(source);
     const runner: MistRunFn = (command, options) => {
       const checked = liveRef.current;
-      if (scopeEpochRef.current !== sourceEpoch || checked.ledgerScope !== sourceLedgerScope || checked.scopeKey !== sourceScopeKey) {
+      if (!mountedRef.current || scopeEpochRef.current !== sourceEpoch || checked.ledgerScope !== sourceLedgerScope || checked.scopeKey !== sourceScopeKey) {
         return Promise.reject(new Error('商品归类已更新，请重新打开后核对'));
       }
       const current = readCustomsClassifications(checked.state).find(x => x.id === source.id);
@@ -211,7 +212,7 @@ export function CustomsClassificationLedger({ state, domain, needle, can, locked
     const openedRevision = computeLiveRevision();
     const runner: MistRunFn = (command, options) => {
       const checked = liveRef.current;
-      if (scopeEpochRef.current !== sourceEpoch || checked.ledgerScope !== sourceLedgerScope || checked.scopeKey !== sourceScopeKey) {
+      if (!mountedRef.current || scopeEpochRef.current !== sourceEpoch || checked.ledgerScope !== sourceLedgerScope || checked.scopeKey !== sourceScopeKey) {
         return Promise.reject(new Error('工作区已切换，请重新打开后核对'));
       }
       const usedRevision = validRevision(options?.expectedRevision) ?? openedRevision;
@@ -270,15 +271,12 @@ export function CustomsItemsBlock({ record: c, state, can, locked, run, open, on
   const recordKey = `${workspaceScopeKey}\0${c.id}`;
   const renderedRevision = validRevision(workspace?.revision);
   const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
-  renderedRevisionRef.current = renderedRevision;
   const runRef = React.useRef(run);
-  runRef.current = run;
   const [actionError, setActionError] = React.useState('');
   const [, bumpInFlight] = React.useState(0);
   const mountedRef = React.useRef(true);
   const inFlightIdsRef = React.useRef<Map<string, symbol>>(new Map());
   const currentKeyRef = React.useRef(recordKey);
-  currentKeyRef.current = recordKey;
   const activeWorkspaceScopeRef = React.useRef(workspaceScopeKey);
   const activeScopeRef = React.useRef(recordKey);
   const opEpochRef = React.useRef(0);
@@ -286,25 +284,30 @@ export function CustomsItemsBlock({ record: c, state, can, locked, run, open, on
   const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const prevLayoutKeyRef = React.useRef(recordKey);
-  if (activeWorkspaceScopeRef.current !== workspaceScopeKey) {
-    activeWorkspaceScopeRef.current = workspaceScopeKey;
-    opEpochRef.current += 1;
-    dialogEpochRef.current += 1;
-    inFlightIdsRef.current.clear();
-    lastReceiptRevisionRef.current = undefined;
-    consumedRevisionRef.current = undefined;
-  }
-  if (activeScopeRef.current !== recordKey) {
-    activeScopeRef.current = recordKey;
-    dialogEpochRef.current += 1;
-  }
-  if (
-    renderedRevision !== undefined &&
-    consumedRevisionRef.current !== undefined &&
-    renderedRevision > consumedRevisionRef.current
-  ) {
-    consumedRevisionRef.current = undefined;
-  }
+  React.useLayoutEffect(() => {
+    renderedRevisionRef.current = renderedRevision;
+    runRef.current = run;
+    currentKeyRef.current = recordKey;
+    if (activeWorkspaceScopeRef.current !== workspaceScopeKey) {
+      activeWorkspaceScopeRef.current = workspaceScopeKey;
+      opEpochRef.current += 1;
+      dialogEpochRef.current += 1;
+      inFlightIdsRef.current.clear();
+      lastReceiptRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+    }
+    if (activeScopeRef.current !== recordKey) {
+      activeScopeRef.current = recordKey;
+      dialogEpochRef.current += 1;
+    }
+    if (
+      renderedRevision !== undefined &&
+      consumedRevisionRef.current !== undefined &&
+      renderedRevision > consumedRevisionRef.current
+    ) {
+      consumedRevisionRef.current = undefined;
+    }
+  }, [workspaceScopeKey, recordKey, renderedRevision, run]);
   const computeLiveRevision = () => {
     const fromWorkspace = renderedRevisionRef.current;
     const fromReceipt = lastReceiptRevisionRef.current;
@@ -336,8 +339,6 @@ export function CustomsItemsBlock({ record: c, state, can, locked, run, open, on
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      opEpochRef.current += 1;
-      dialogEpochRef.current += 1;
     };
   }, []);
   React.useLayoutEffect(() => {
@@ -353,6 +354,7 @@ export function CustomsItemsBlock({ record: c, state, can, locked, run, open, on
     const openedRevision = computeLiveRevision();
     const runner: MistRunFn = (command, options) => {
       if (
+        !mountedRef.current ||
         opEpochRef.current !== capturedEpoch ||
         dialogEpochRef.current !== capturedDialogEpoch ||
         currentKeyRef.current !== capturedKey

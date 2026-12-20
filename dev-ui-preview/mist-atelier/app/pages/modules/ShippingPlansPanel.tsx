@@ -339,28 +339,30 @@ export function ShippingPlansPanel({
   const appliedInitialPlanRef = React.useRef('');
   const renderedRevision = validRevision(workspace?.revision);
   const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
-  renderedRevisionRef.current = renderedRevision;
   const activeScopeRef = React.useRef(scopeKey);
   const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const cancelRevisionRef = React.useRef<number | undefined>(undefined);
   const prevLayoutScopeRef = React.useRef(scopeKey);
 
-  if (activeScopeRef.current !== scopeKey) {
-    activeScopeRef.current = scopeKey;
-    opEpochRef.current += 1;
-    cancelBusyRef.current = false;
-    cancelRevisionRef.current = undefined;
-    lastReceiptRevisionRef.current = undefined;
-    consumedRevisionRef.current = undefined;
-  }
-  if (
-    renderedRevision !== undefined &&
-    consumedRevisionRef.current !== undefined &&
-    renderedRevision > consumedRevisionRef.current
-  ) {
-    consumedRevisionRef.current = undefined;
-  }
+  React.useLayoutEffect(() => {
+    renderedRevisionRef.current = renderedRevision;
+    if (activeScopeRef.current !== scopeKey) {
+      activeScopeRef.current = scopeKey;
+      opEpochRef.current += 1;
+      cancelBusyRef.current = false;
+      cancelRevisionRef.current = undefined;
+      lastReceiptRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+    }
+    if (
+      renderedRevision !== undefined &&
+      consumedRevisionRef.current !== undefined &&
+      renderedRevision > consumedRevisionRef.current
+    ) {
+      consumedRevisionRef.current = undefined;
+    }
+  }, [scopeKey, renderedRevision]);
   const computeLiveRevision = () => {
     const fromWorkspace = renderedRevisionRef.current;
     const fromReceipt = lastReceiptRevisionRef.current;
@@ -402,7 +404,6 @@ export function ShippingPlansPanel({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      opEpochRef.current += 1;
     };
   }, []);
 
@@ -1222,21 +1223,19 @@ function ShippingPlanEditorDialog({
   const capturedRevisionRef = React.useRef<number | undefined>(validRevision(openedRevision));
   const prevDialogScopeRef = React.useRef(scopeKey);
 
-  if (activeScopeRef.current !== scopeKey) {
-    activeScopeRef.current = scopeKey;
-    opEpochRef.current += 1;
-    busyRef.current = false;
-    capturedRevisionRef.current = undefined;
-  }
-
   React.useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      opEpochRef.current += 1;
     };
   }, []);
   React.useLayoutEffect(() => {
+    if (activeScopeRef.current !== scopeKey) {
+      activeScopeRef.current = scopeKey;
+      opEpochRef.current += 1;
+      busyRef.current = false;
+      capturedRevisionRef.current = undefined;
+    }
     if (prevDialogScopeRef.current === scopeKey) return;
     prevDialogScopeRef.current = scopeKey;
     busyRef.current = false;
