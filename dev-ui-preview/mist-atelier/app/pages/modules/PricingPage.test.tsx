@@ -8,10 +8,10 @@ import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../servic
 import {createMistState,applyMistCommand} from '../../../../../server/src/shared/mistWorkspace';
 import {calculatePlatformPricing} from '../../../../../server/src/shared/mistPlatform';
 import {Nav} from '../../nav';
-const store=vi.hoisted(()=>({value:null as any,write:true,csv:vi.fn(),market:null as any}));
+const store=vi.hoisted(()=>({value:null as any,write:true,actorId:'actor',csv:vi.fn(),market:null as any}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store.value}));
 vi.mock('../../runtime/marketQuotes',()=>({useMarketQuotes:()=>store.market}));
-vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:'actor'},hasPermission:()=>store.write}); return { useMistSession, useOptionalMistSession: useMistSession }; });
+vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:store.actorId},hasPermission:()=>store.write}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 vi.mock('./ModuleWorkbench',()=>({downloadModuleCsv:store.csv}));
 import {PricingPage,validatePlatformPricingDraft,pricingOrderEvidence,beijingMinute} from './PricingPage';
 import {costEvidenceRows} from './CostEvidence';
@@ -22,7 +22,7 @@ async function click(name:string){await act(async()=>getAllByRole(document.body,
 function field(name:string,value:string){const e=getByLabelText(host,new RegExp('^'+name.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'))) as HTMLInputElement;act(()=>{const proto=e.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:e.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(proto,'value')!.set!.call(e,value);e.dispatchEvent(new Event(e.tagName==='SELECT'?'change':'input',{bubbles:true}));});}
 function fill(){for(const [name,value] of [['采购成本 CNY','100'],['退税率 %（0–16）','13'],['汇率 CNY / USD','7.2'],['成本加成率 %','20'],['佣金率 %','5'],['来源订单 / 报价','o:order'],['汇率、税率和成本依据',valid.basis]])field(name,value);}
 function snapshot(){const nums={purchaseCostCny:100,refundRate:13,exchangeRate:7.2,profitMargin:20,commissionRate:5};return{id:'original',orderId:'order',...nums,...calculatePlatformPricing(nums),basis:valid.basis,createdAt:'2026-10-13T00:00:00Z'};}
-beforeEach(()=>{let n=0;const context={id:()=>`pricing-${++n}`,actorName:'实际业务',actorId:'actor',now:'2026-10-14T00:00:00Z'},state=createMistState(context,'empty');state.orders=[{id:'order',code:'ORDER',customerId:'customer',customer:'客户',amount:300,currency:'USD'}] as any;store.value={state,workspace:{id:'space-a'},loading:false,saving:false,pending:null,error:'',refresh:vi.fn(),recover:vi.fn(),run:vi.fn(async(c)=>{const result=applyMistCommand(store.value.state,c,context);store.value.state=result.state;render();return{result:result.result,requestId:'original-request',revision:1};})};store.write=true;store.market=null;store.csv.mockReset();go.mockReset().mockImplementation((view,id,target)=>{route={view,id,...target};render();});route={view:'pricing'};host=document.createElement('div');document.body.append(host);root=createRoot(host);});
+beforeEach(()=>{let n=0;const context={id:()=>`pricing-${++n}`,actorName:'实际业务',actorId:'actor',now:'2026-10-14T00:00:00Z'},state=createMistState(context,'empty');state.orders=[{id:'order',code:'ORDER',customerId:'customer',customer:'客户',amount:300,currency:'USD'}] as any;store.value={state,workspace:{id:'space-a'},loading:false,saving:false,pending:null,error:'',refresh:vi.fn(),recover:vi.fn(),run:vi.fn(async(c)=>{const result=applyMistCommand(store.value.state,c,context);store.value.state=result.state;render();return{result:result.result,requestId:'original-request',revision:1};})};store.write=true;store.actorId='actor';store.market=null;store.csv.mockReset();go.mockReset().mockImplementation((view,id,target)=>{route={view,id,...target};render();});route={view:'pricing'};host=document.createElement('div');document.body.append(host);root=createRoot(host);});
 afterEach(()=>{act(()=>root.unmount());host.remove();vi.restoreAllMocks();});
 it.each(['1e2','1.00001','-1','NaN','Infinity'])('rejects unsafe pricing input %s without changing service formula',v=>{expect(validatePlatformPricingDraft({...valid,purchaseCostCny:v})).not.toBe('');});
 it('accepts explicit zero rates but refuses empty ones',()=>{expect(validatePlatformPricingDraft({...valid,refundRate:'0',profitMargin:'0',commissionRate:'0'})).toBe('');expect(validatePlatformPricingDraft({...valid,refundRate:''})).toContain('请填写退税率');});
@@ -468,4 +468,45 @@ it('W135: guards external route section switches when calculator draft is dirty 
  expect(document.body.textContent).toContain('离开此页面？');
  await click('放弃更改离开');
  expect(host.textContent).toContain('保存记录为只读快照');
+});
+
+it('W135-fix: preserves expectedRevision=0, resets PricingApplyCard on same-workspace account switch, and clears draft on non-dirty external tab switch', async () => {
+ store.value = { ...store.value, workspace: { id: 'space-a', revision: 0 } };
+ const state = store.value.state;
+ state.market.quotations = [{
+  id: 'q-zero', code: 'QT-ZERO-1', customerId: 'customer', currency: 'USD', status: 'Draft',
+  lines: [{ id: 'l-zero', style: 'ST-Z', name: '零版本样衣', qty: '5', unit: '件', price: '10', amount: '50' }],
+ }];
+ state.platform.pricing.push({
+  ...snapshot(), id: 'pr-zero-1', quotationId: 'q-zero', lineId: 'l-zero', orderId: '', appliedAt: undefined,
+ });
+ render();
+ field('待带回的试算', 'pr-zero-1');
+ field('写入说明', '初始零版本说明');
+ // Switch actor within the same workspace: draft & pickedRevisionRef must reset
+ store.actorId = 'actor-2';
+ store.value = { ...store.value, workspace: { id: 'space-a', revision: 5 } };
+ render();
+ expect((getByLabelText(host, /^待带回的试算/) as HTMLSelectElement).value).toBe('');
+ expect((getByLabelText(host, /^写入说明/) as HTMLInputElement).value).toBe('');
+
+ // Save calculator at revision 0 -> must explicitly send { expectedRevision: 0 }
+ store.value = { ...store.value, workspace: { id: 'space-a', revision: 0 } };
+ render();
+ fill();
+ store.value = { ...store.value, workspace: { id: 'space-a', revision: 3 } };
+ render();
+ await click('保存定价记录');
+ expect(store.value.run).toHaveBeenCalledWith(
+  expect.objectContaining({ type: 'platform.pricing.save' }),
+  { expectedRevision: 0 },
+ );
+
+ // Non-dirty external route change out of calculator resets calculator draft state cleanly
+ route = { view: 'pricing', section: 'orders' };
+ render();
+ expect(document.body.textContent).not.toContain('离开此页面？');
+ route = { view: 'pricing', section: 'calculator' };
+ render();
+ expect((getByLabelText(host, /^采购成本 CNY/) as HTMLInputElement).value).toBe('');
 });

@@ -1550,9 +1550,18 @@ export function FabricCostStandardsPanel() {
     };
   }, []);
 
+  const validRevision = (revision: unknown): number | undefined =>
+    typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+  const renderedRevision = validRevision(w.workspace?.revision);
+  const matImportRevisionRef = React.useRef<number | undefined>(undefined);
+  const matRevisionRef = React.useRef<number | undefined>(undefined);
+  const matDeleteRevisionRef = React.useRef<number | undefined>(undefined);
+  const stdRevisionRef = React.useRef<number | undefined>(undefined);
+
   const resetMatImport = () => {
     if (matImportRunning.current) return;
     matImportEpochRef.current += 1;
+    matImportRevisionRef.current = undefined;
     setMatImportFileName('');
     setMatImportWorkbook(null);
     setMatImportActiveSheet('');
@@ -1562,14 +1571,6 @@ export function FabricCostStandardsPanel() {
     setMatImportResults(null);
     setMatImportPickerKey(k => k + 1);
   };
-
-  const validRevision = (revision: unknown): number | undefined =>
-    typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
-  const renderedRevision = validRevision(w.workspace?.revision);
-  const matImportRevisionRef = React.useRef<number | undefined>(undefined);
-  const matRevisionRef = React.useRef<number | undefined>(undefined);
-  const matDeleteRevisionRef = React.useRef<number | undefined>(undefined);
-  const stdRevisionRef = React.useRef<number | undefined>(undefined);
 
   React.useEffect(() => {
     busyRef.current = null;
@@ -1598,6 +1599,7 @@ export function FabricCostStandardsPanel() {
   const closeMatImport = () => {
     if (matImporting || matImportRunning.current) return;
     matImportEpochRef.current += 1;
+    matImportRevisionRef.current = undefined;
     setMatImportOpen(false);
   };
 
@@ -1703,11 +1705,11 @@ export function FabricCostStandardsPanel() {
           const receipt = await (expectedRevision !== undefined
             ? w.run(command, { expectedRevision })
             : w.run(command));
+          if (!isCurrent()) break;
           const ackRevision = validRevision(receipt?.revision);
           if (ackRevision !== undefined) expectedRevision = ackRevision;
           else if (expectedRevision !== undefined) expectedRevision += 1;
           matImportRevisionRef.current = expectedRevision;
-          if (!isCurrent()) break;
           out.push({
             rowNumber: row.rowNumber,
             name: row.name,
@@ -1787,12 +1789,18 @@ export function FabricCostStandardsPanel() {
 
   const requestCloseMat = () => {
     if (busy) return;
-    matUnsaved.guard(() => setMatOpen(false));
+    matUnsaved.guard(() => {
+      matRevisionRef.current = undefined;
+      setMatOpen(false);
+    });
   };
 
   const requestCloseStd = () => {
     if (busy) return;
-    stdUnsaved.guard(() => setStdOpen(false));
+    stdUnsaved.guard(() => {
+      stdRevisionRef.current = undefined;
+      setStdOpen(false);
+    });
   };
 
   const openNewMaterial = () => {

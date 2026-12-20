@@ -98,8 +98,8 @@ const validRevision=(revision:unknown):number|undefined=>typeof revision==='numb
 /** Quote-line trials not yet written back; writing the price resets the quotation's approval like costing does. */
 function PricingApplyCard({rows,canWrite,disabled}:{rows:PlatformPricing[];canWrite:boolean;disabled:boolean}){
  useInterfaceLanguage();
- const w=useMistWorkspace(),toast=useToast(),[error,setError]=React.useState(''),[note,setNote]=React.useState(''),[picked,setPicked]=React.useState(''),[busy,setBusy]=React.useState(false);
- const workspaceKey=w.workspace?.id||'',activeKeyRef=React.useRef(workspaceKey),mountedRef=React.useRef(true),lockRef=React.useRef<symbol|null>(null),pickedRevisionRef=React.useRef<number|undefined>(undefined);
+ const w=useMistWorkspace(),session=useMistSession(),toast=useToast(),[error,setError]=React.useState(''),[note,setNote]=React.useState(''),[picked,setPicked]=React.useState(''),[busy,setBusy]=React.useState(false);
+ const workspaceKey=`${session.user?.id||''}:${w.workspace?.id||''}`,activeKeyRef=React.useRef(workspaceKey),mountedRef=React.useRef(true),lockRef=React.useRef<symbol|null>(null),pickedRevisionRef=React.useRef<number|undefined>(undefined);
  activeKeyRef.current=workspaceKey;
  React.useEffect(()=>{mountedRef.current=true;return()=>{mountedRef.current=false;};},[]);
  React.useEffect(()=>{lockRef.current=null;pickedRevisionRef.current=undefined;setBusy(false);setPicked('');setNote('');setError('');},[workspaceKey]);
@@ -157,10 +157,10 @@ export function PricingPage(){
  const captureDraftRevision=()=>{if(draftRevisionRef.current===undefined)draftRevisionRef.current=validRevision(w.workspace?.revision);};
  const updateInput=(next:ReturnType<typeof blank>|((prev:ReturnType<typeof blank>)=>ReturnType<typeof blank>))=>{captureDraftRevision();setInput(next);};
  const workspaceKey=`${session.user?.id||''}:${w.workspace?.id||''}`,activeKey=React.useRef(workspaceKey),lock=React.useRef<symbol|null>(null);activeKey.current=workspaceKey;
- React.useEffect(()=>{lock.current=null;draftRevisionRef.current=undefined;setInput(blank());setSavedInputSnapshot(null);setBusy(false);setError('');setQuery('');setOrderFilter('all');setOrderQuery('');setEvidenceOrder('all');setSelected(route.id||'');},[workspaceKey]);
  const routeKey=`${route.id||''}\0${route.section||''}`;
  const lastRouteKeyRef=React.useRef(routeKey);
  const pendingRouteRef=React.useRef<string|null>(null);
+ React.useEffect(()=>{lock.current=null;draftRevisionRef.current=undefined;pendingRouteRef.current=null;setInput(blank());setSavedInputSnapshot(null);setBusy(false);setError('');setQuery('');setOrderFilter('all');setOrderQuery('');setEvidenceOrder('all');setSelected(route.id||'');},[workspaceKey]);
  React.useEffect(()=>{
   if(lastRouteKeyRef.current===routeKey)return;
   lastRouteKeyRef.current=routeKey;
@@ -172,6 +172,7 @@ export function PricingPage(){
    return;
   }
   pendingRouteRef.current=null;
+  if(tabRef.current==='calculator'&&nextTab!=='calculator'){draftRevisionRef.current=undefined;setInput(blank());setSavedInputSnapshot(null);}
   setTab(nextTab);setSelected(nextSelected);
  },[route.id,route.section,routeKey]);
  const orders=w.state?.orders??EMPTY_ORDERS,rows=w.state?.platform.pricing??EMPTY_PRICING;

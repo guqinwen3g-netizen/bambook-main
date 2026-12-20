@@ -130,6 +130,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
   const [page, setPage] = React.useState(1);
   const [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
   const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null), [convertState, setConvertState] = useRouteDraft<{ quotation: MarketQuotation; revision?: number } | null>(null), [failure, setFailure] = useRouteDraft('');
+  React.useEffect(() => { setDialog(null); setConvertState(null); setFailure(''); }, [quoteScopeKey]);
   const renderedRevision = validRevision(activeWorkspace?.revision);
   const runWithRevision = (command: Parameters<typeof run>[0], expectedRevision?: number) => {
     const rev = validRevision(expectedRevision);
@@ -253,7 +254,8 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
     });
   };
   const checkedLines = (v: Record<string, unknown>) => Object.keys(v).filter(k => k.startsWith('line:') && v[k]).map(k => k.slice(5));
-  const convertDialog = <QuotationConvertDialog quotation={convertState?.quotation ?? null} openedRevision={convertState?.revision} currentRevision={renderedRevision} state={state} members={members} defaultOwnerId={defaultMemberId(members, session.user?.id)} domainOf={domainOf} lineChoices={lineChoices} locked={locked} uploadFile={uploadFile} onClose={() => setConvertState(null)} onSubmit={async (payload, release, expectedRevision) => { const r = await runWithRevision({ type: 'market.quotation.convert', payload }, expectedRevision); release(); setConvertState(null); toast('订单草稿已创建'); go('orders/detail', String((r.result as { orderId?: string }).orderId)); }} />;
+  const liveConvertQuotation = convertState ? (quoteIndex.quotationById.get(convertState.quotation.id) ?? convertState.quotation) : null;
+  const convertDialog = <QuotationConvertDialog quotation={liveConvertQuotation} openedRevision={convertState?.revision} currentRevision={renderedRevision} state={state} members={members} defaultOwnerId={defaultMemberId(members, session.user?.id)} domainOf={domainOf} lineChoices={lineChoices} locked={locked} uploadFile={uploadFile} onClose={() => setConvertState(null)} onSubmit={async (payload, release, expectedRevision) => { const r = await runWithRevision({ type: 'market.quotation.convert', payload }, expectedRevision); release(); setConvertState(null); toast('订单草稿已创建'); go('orders/detail', String((r.result as { orderId?: string }).orderId)); }} />;
   const skipSpec = (q: MarketQuotation, expectedRevision = renderedRevision): ModuleEditorSpec => ({
     title: `${q.code} 条目标记不再转`, submitLabel: '标记不再转',
     description: '标记后这些条目不能再转单。',

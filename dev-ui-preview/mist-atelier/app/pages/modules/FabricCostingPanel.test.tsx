@@ -1587,4 +1587,64 @@ describe('面料工艺核价 · 定价联动 · 报价只读依据与 PDF 零泄
     expect(onApply).toHaveBeenCalledTimes(1);
     expect((getByLabelText(host, '米克重（g/m）') as HTMLInputElement).value).toBe('500');
   });
+
+  it('W135-fix: runMatImport starts from expectedRevision=0 and advances sequentially using receipt.revision', async () => {
+    const ctx = { id: (() => { let n = 0; return () => `w135-imp-${++n}`; })(), actorName: '管理员', actorId: 'admin', now: '2026-10-14T00:00:00Z' };
+    const state = seedSyntheticPricingSetup(createMistState(ctx, 'empty'));
+    const revisions = [4, 7];
+    let callIdx = 0;
+    const runMock = vi.fn(async () => ({
+      result: { id: `mat-${callIdx}` },
+      requestId: `req-${callIdx}`,
+      revision: revisions[callIdx++],
+    }));
+    store.value = {
+      ...store.value,
+      workspace: { id: 'ws-imp', revision: 0 },
+      state,
+      run: runMock,
+    };
+    store.permissions = ['pricing:read', 'pricing:write', 'pricing:admin'];
+    const renderStandards = () => act(() => root.render(
+      <MistRoot>
+        <ToastProvider>
+          <Nav.Provider value={{ route, go, theme: 'light', toggleTheme: vi.fn(), openAI: vi.fn(), openPalette: vi.fn() }}>
+            <FabricCostStandardsPanel />
+          </Nav.Provider>
+        </ToastProvider>
+      </MistRoot>,
+    ));
+    renderStandards();
+
+    await clickButton('批量导入原料参考价');
+    const dialog = getByRole(document.body, 'dialog', { name: '批量导入原料参考价' });
+    const input = dialog.querySelector('input[type="file"]') as HTMLInputElement;
+    const csv = [
+      '原料名称,规格,纤维归类键,特种纤维,含税单价(CNY/kg),备注',
+      '新原料甲,40S,fiber_x,否,120,首批',
+      '新原料乙,60S,fiber_y,是,260,二批',
+    ].join('\n');
+    const file = new File([csv], 'rev-import.csv', { type: 'text/csv' });
+    (file as any).text = async () => csv;
+    Object.defineProperty(input, 'files', { configurable: true, value: [file] });
+    await act(async () => {
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    for (let i = 0; i < 6; i++) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    }
+
+    // Background revision bump while previewing must NOT overwrite previewed expectedRevision=0
+    store.value = { ...store.value, workspace: { id: 'ws-imp', revision: 2 } };
+    renderStandards();
+
+    await clickButton('导入 2 条原料参考价');
+    for (let i = 0; i < 6; i++) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    }
+
+    expect(runMock).toHaveBeenCalledTimes(2);
+    expect(runMock.mock.calls[0][1]).toEqual({ expectedRevision: 0 });
+    expect(runMock.mock.calls[1][1]).toEqual({ expectedRevision: 4 });
+  });
 });
