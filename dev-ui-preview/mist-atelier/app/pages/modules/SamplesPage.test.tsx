@@ -141,7 +141,7 @@ it.each([{domain:'fabric',category:'羊毛混纺斜纹'},{domain:'garment',categ
   await act(async()=>getByRole(host,'button',{name:'查看 / 发起本样品QC'}).click());
   await act(async()=>getByRole(host,'button',{name:'下一步'}).click());
   await act(async()=>getByRole(host,'button',{name:'发起送检'}).click());
-  expect(store.run).toHaveBeenCalledWith({type:'fulfillment.qc.request',payload:expect.objectContaining({source:version,sampleId:'smp-domain',domain,kind:'sample'})});
+  expect(store.run).toHaveBeenCalledWith({type:'fulfillment.qc.request',payload:expect.objectContaining({source:version,sampleId:'smp-domain',domain,kind:'sample'})},{expectedRevision:1});
 });
 
 it('groups fabric forms of one archive into a single row and never sums different units',()=>{
@@ -163,7 +163,7 @@ it('identifies each physical fabric specimen and uploads evidence to that specim
 it('edits the selected specimen and can remove a misassociated attachment without editing its sibling',async()=>{
  store.state!.fulfillment.samples.push({...fabric('smp-old','米样','米',2.5,2.5),note:'原批次 P1',fileIds:['old-file']},{...fabric('smp-new','米样','米',2.5,2.5),note:'重送批次 P2',fileIds:['new-file']});store.state!.files.push({id:'old-file',name:'P1.txt'} as any,{id:'new-file',name:'P2.txt'} as any);render('smp-new');const form=host.querySelector('[data-sample-form="smp-new"]') as HTMLElement;
  await act(async()=>getByRole(form,'button',{name:'编辑资料',exact:true}).click());getByRole(host,'heading',{name:'编辑样品资料'});const d=host;expect((getByRole(d,'textbox',{name:'备注'}) as HTMLInputElement).value).toBe('重送批次 P2');expect(d.textContent).toContain('P2.txt');expect(d.textContent).not.toContain('P1.txt');await act(async()=>getByRole(d,'button',{name:'移除',exact:true}).click());await act(async()=>getByRole(d,'button',{name:'下一步',exact:true}).click());await act(async()=>getByRole(d,'button',{name:'确认保存',exact:true}).click());
- expect(store.run).toHaveBeenCalledWith({type:'fulfillment.samples.edit',payload:expect.objectContaining({id:'smp-new',note:'重送批次 P2',fileIds:[]})});
+ expect(store.run).toHaveBeenCalledWith({type:'fulfillment.samples.edit',payload:expect.objectContaining({id:'smp-new',note:'重送批次 P2',fileIds:[]})},{expectedRevision:1});
 });
 it('keeps return available for an open loan and hides it when no loan remains',()=>{
   const sample=fabric('smp-m','米样','米',10,8);store.state!.fulfillment.samples.push(sample);
@@ -283,7 +283,7 @@ it('registers one factory/shipment sample set from actual size counts without co
  await fill(/^名称/,'Jacket');await act(async()=>getByRole(host,'button',{name:'下一步'}).click());expect(host.textContent).toContain('尺码与件数');expect(host.textContent).not.toContain('数量 / 长度');
  for(const [i,s] of [['S','1'],['M','1'],['L','1']].entries()){await act(async()=>getByRole(host,'button',{name:'添加尺码'}).click());await fill(new RegExp(`^第 ${i+1} 行尺码`),s[0]);const num=getByRole(host,'spinbutton',{name:new RegExp(`^第 ${i+1} 行数量`)}) as HTMLInputElement;await act(async()=>{Object.getOwnPropertyDescriptor(Object.getPrototypeOf(num),'value')!.set!.call(num,s[1]);num.dispatchEvent(new Event('input',{bubbles:true}));});}
  await act(async()=>getByRole(host,'button',{name:'下一步'}).click());await fill(/^存放位置/,'Sample room');await act(async()=>getByRole(host,'button',{name:'下一步'}).click());await act(async()=>getByRole(host,'button',{name:'登记样品'}).click());
- expect(store.run).toHaveBeenCalledWith({type:'fulfillment.samples.create',payload:expect.objectContaining({quantity:3,unit:'件',role:'shipping',shipmentId:'ship',sizeQuantities:[{size:'S',quantity:1},{size:'M',quantity:1},{size:'L',quantity:1}],source:{kind:'orderLine',orderId:'ship-order',lineId:'ship-line',productionId:'ship-production'}})});
+ expect(store.run).toHaveBeenCalledWith({type:'fulfillment.samples.create',payload:expect.objectContaining({quantity:3,unit:'件',role:'shipping',shipmentId:'ship',sizeQuantities:[{size:'S',quantity:1},{size:'M',quantity:1},{size:'L',quantity:1}],source:{kind:'orderLine',orderId:'ship-order',lineId:'ship-line',productionId:'ship-production'}})},{expectedRevision:1});
 });
 
 it('can inspect the second colour in a grouped fabric archive using its own physical sample',async()=>{
@@ -299,7 +299,7 @@ it('can inspect the second colour in a grouped fabric archive using its own phys
   await act(async()=>getByRole(second,'button',{name:'查看 / 发起本样品QC'}).click());
   await act(async()=>getByRole(host,'button',{name:'下一步'}).click());
   await act(async()=>getByRole(host,'button',{name:'发起送检'}).click());
-  expect(store.run).toHaveBeenCalledWith({type:'fulfillment.qc.request',payload:expect.objectContaining({source,sampleId:'charcoal',domain:'fabric'})});
+  expect(store.run).toHaveBeenCalledWith({type:'fulfillment.qc.request',payload:expect.objectContaining({source,sampleId:'charcoal',domain:'fabric'})},{expectedRevision:1});
 });
 
 it('keeps all of a multi-branch shipment selectable while excluding samples outside the shipment',async()=>{
@@ -343,7 +343,7 @@ it('requires actual shipping specimen size counts instead of inventing them from
  await act(async()=>getByRole(host,'button',{name:'下一步'}).click());expect(host.textContent).toContain('请填写尺码与件数');expect(store.run).not.toHaveBeenCalled();
  for(const [i,s] of [['M','1'],['L','1']].entries()){await act(async()=>getByRole(host,'button',{name:'添加尺码'}).click());await fill(new RegExp(`^第 ${i+1} 行尺码`),s[0]);const num=getByRole(host,'spinbutton',{name:new RegExp(`^第 ${i+1} 行数量`)}) as HTMLInputElement;await act(async()=>{Object.getOwnPropertyDescriptor(Object.getPrototypeOf(num),'value')!.set!.call(num,s[1]);num.dispatchEvent(new Event('input',{bubbles:true}));});}
  await act(async()=>getByRole(host,'button',{name:'下一步'}).click());await fill(/^存放位置/,'Warehouse B01');await act(async()=>getByRole(host,'button',{name:'下一步'}).click());await act(async()=>getByRole(host,'button',{name:'登记样品'}).click());
- expect(store.run).toHaveBeenCalledWith({type:'fulfillment.samples.create',payload:expect.objectContaining({quantity:2,unit:'件',role:'shipping',shipmentId:'tail-ship',sizeQuantities:[{size:'M',quantity:1},{size:'L',quantity:1}],source:{kind:'orderLine',orderId:'tail-order',lineId:'tail-line',productionId:'tail-prod'}})});
+ expect(store.run).toHaveBeenCalledWith({type:'fulfillment.samples.create',payload:expect.objectContaining({quantity:2,unit:'件',role:'shipping',shipmentId:'tail-ship',sizeQuantities:[{size:'M',quantity:1},{size:'L',quantity:1}],source:{kind:'orderLine',orderId:'tail-order',lineId:'tail-line',productionId:'tail-prod'}})},{expectedRevision:1});
 });
 it('shows actual incoming receipt and custody dates for backdated entry while retaining the recording timestamp',()=>{
  const at='2026-11-18T04:00:00Z',sample={...fabric('incoming-dated','米样','米',3,2.5),createdAt:at,source:{kind:'developmentIncoming' as const,devId:'dated-dev',receiptId:'receipt'},incoming:{receivedAt:'2026-11-14',providerKind:'customer' as const,providerId:'customer',providerName:'客户',contact:'',recordedAt:at,recordedBy:'业务员',recordedById:'sales'}};store.state!.devs.push({id:'dated-dev',code:'DEV-DATE',values:{domain:'fabric'}}as any);store.state!.fulfillment.samples.push(sample);const transfer={dispatchId:'parcel',devId:'dated-dev',taskVersionId:'version',supplierId:'factory',supplierName:'工厂',returnExpected:true,delivery:{kind:'courier' as const,recipient:'工厂收件人',address:'工厂',carrier:'顺丰',trackingNo:'SF-LOCAL',evidence:''}};store.state!.fulfillment.sampleMovements.push({id:'receive-date',sampleId:sample.id,kind:'receive',quantity:3,person:'业务员',location:'A01',note:'',actor:'业务员',at},{id:'loan-date',sampleId:sample.id,kind:'lend',quantity:1,person:'工厂收件人',location:'工厂',note:'',actor:'业务员',at,expectedReturn:'2026-11-16',incomingTransfer:{...transfer,direction:'out',occurredAt:'2026-11-15'}},{id:'return-date',sampleId:sample.id,kind:'return',loanId:'loan-date',quantity:.5,person:'业务员',location:'B02',note:'',actor:'业务员',at,incomingTransfer:{...transfer,direction:'return',occurredAt:'2026-11-17',returnBatchId:'return-batch'}});const before=structuredClone(store.state);render(sample.id);const timeline=[...host.querySelectorAll('.mist-timeline .mist-tl')];expect(timeline.map(row=>row.querySelector('small')?.textContent)).toEqual(['· 2026-11-17','· 2026-11-15','· 2026-11-14']);for(const row of timeline){expect(row.querySelector('.mist-tl-text')?.textContent).toContain('登记');expect(row.querySelector('.mist-tl-text')?.textContent).toContain('2026/11/18');}expect(host.textContent).toContain('实际收样日');expect(host.textContent).toContain('2026-11-14');expect(store.state).toEqual(before);expect(store.run).not.toHaveBeenCalled();
@@ -450,7 +450,7 @@ it('defaults shipping sample quantity basis radio to independent and allows swit
  expect(includedRadio.getAttribute('aria-checked')).toBe('true');
  while(queryByRole(host,'button',{name:'下一步',exact:true}))await act(async()=>getByRole(host,'button',{name:'下一步',exact:true}).click());
  await act(async()=>getByRole(host,'button',{name:'登记样品',exact:true}).click());
- expect(store.run).toHaveBeenCalledWith({type:'fulfillment.samples.create',payload:expect.objectContaining({role:'shipping',shipmentId:'basis-ship',shippingQuantityBasisKind:'included'})});
+ expect(store.run).toHaveBeenCalledWith({type:'fulfillment.samples.create',payload:expect.objectContaining({role:'shipping',shipmentId:'basis-ship',shippingQuantityBasisKind:'included'})},{expectedRevision:1});
 });
 
 it('shows branch actual sizes as quick chips with default qty 1 and validates step 2 immediately on Next',async()=>{
@@ -479,7 +479,7 @@ it('shows branch actual sizes as quick chips with default qty 1 and validates st
  expect(host.textContent).toContain('规格与位置');
  await act(async()=>getByRole(host,'button',{name:'下一步',exact:true}).click());
  await act(async()=>getByRole(host,'button',{name:'登记样品',exact:true}).click());
- expect(store.run).toHaveBeenCalledWith({type:'fulfillment.samples.create',payload:expect.objectContaining({quantity:2,role:'shipping',shipmentId:'sz-ship',sizeQuantities:[{size:'S',quantity:1},{size:'M',quantity:1}]})});
+ expect(store.run).toHaveBeenCalledWith({type:'fulfillment.samples.create',payload:expect.objectContaining({quantity:2,role:'shipping',shipmentId:'sz-ship',sizeQuantities:[{size:'S',quantity:1},{size:'M',quantity:1}]})},{expectedRevision:1});
 });
 it('exposes Wave 11 samples AI guide anchors, danger actions, and wraps multi-sample buttons in mist-row',async()=>{
  const st=store.state!;
@@ -1029,29 +1029,31 @@ it('W109: exposes safe bottom clearance and sticky ledger card hooks for Samples
   expect(css).toMatch(/@media\s*\(min-width:\s*1181px\)\s*\{[\s\S]*?\.mist-split\s*>\s*\[data-samples-list\]\s*\{[\s\S]*?position:\s*sticky;[\s\S]*?overflow-y:\s*auto;/);
 });
 
-it('W126: pins expectedRevision at dialog open for movement, delete, and shippingBasis', async () => {
+it('W126: pins expectedRevision at dialog open (including revision 0 and re-renders) for all sample commands', async () => {
   const sample = shippingCustodyFixture();
-  store.workspace = { id: 'workspace', revision: 7 };
+  store.workspace = { id: 'workspace', revision: 0 };
   render(sample.id);
 
-  // 1) shippingBasis pins revision 7 even if workspace.revision bumps to 9 before submit
+  // 1) shippingBasis pins revision 0 even after workspace bumps to 9 AND React re-renders
   await act(async () => getByRole(host.querySelector(`[data-sample-form="${sample.id}"]`) as HTMLElement, 'button', { name: '确认数量口径', exact: true }).click());
   store.workspace = { id: 'workspace', revision: 9 };
+  render(sample.id);
   let dialog = getByRole(document.body, 'dialog', { name: '补记样品数量口径' });
   act(() => fireEvent.change(getByRole(dialog, 'combobox', { name: '数量口径' }), { target: { value: 'included' } }));
   act(() => fireEvent.change(getByRole(dialog, 'textbox', { name: '确认依据' }), { target: { value: 'Revision pinned check' } }));
   await act(async () => getByRole(dialog, 'button', { name: '确认并补记' }).click());
   expect(store.run).toHaveBeenLastCalledWith(
     { type: 'fulfillment.samples.shippingBasis', payload: expect.objectContaining({ id: sample.id, kind: 'included' }) },
-    { expectedRevision: 7 },
+    { expectedRevision: 0 },
   );
 
-  // 2) movement pins revision 9 even if workspace.revision bumps to 12 before submit
+  // 2) movement pins revision 9 even after workspace bumps to 12 AND React re-renders
   const ordinary = fabric('smp-rev-move', '米样', '米', 2, 2);
   store.state!.fulfillment.samples.push(ordinary);
   render(ordinary.id);
   await act(async () => getByRole(host.querySelector(`[data-sample-form="${ordinary.id}"]`) as HTMLElement, 'button', { name: '移位', exact: true }).click());
   store.workspace = { id: 'workspace', revision: 12 };
+  render(ordinary.id);
   dialog = getByRole(document.body, 'dialog', { name: '登记移位 · 米样' });
   act(() => fireEvent.change(getByRole(dialog, 'textbox', { name: '新位置', exact: true }), { target: { value: 'Rack Z' } }));
   await act(async () => getByRole(dialog, 'button', { name: '保存流转' }).click());
@@ -1060,7 +1062,7 @@ it('W126: pins expectedRevision at dialog open for movement, delete, and shippin
     { expectedRevision: 9 },
   );
 
-  // 3) delete pins revision 12 even if workspace.revision bumps to 15 before submit
+  // 3) delete pins revision 12 even after workspace bumps to 15 AND React re-renders
   const scrapped = fabric('smp-rev-del', '米样', '米', 1, 0);
   store.state!.fulfillment.samples.push(scrapped);
   store.state!.fulfillment.sampleMovements.push(
@@ -1070,6 +1072,7 @@ it('W126: pins expectedRevision at dialog open for movement, delete, and shippin
   render(scrapped.id);
   await act(async () => getByRole(host.querySelector(`[data-sample-form="${scrapped.id}"]`) as HTMLElement, 'button', { name: '删除', exact: true }).click());
   store.workspace = { id: 'workspace', revision: 15 };
+  render(scrapped.id);
   dialog = getByRole(document.body, 'dialog', { name: `删除样品 · ${scrapped.code}` });
   act(() => fireEvent.change(getByRole(dialog, 'textbox', { name: '删除原因' }), { target: { value: 'cleanup' } }));
   await act(async () => getByRole(dialog, 'button', { name: '确认删除' }).click());
@@ -1077,36 +1080,122 @@ it('W126: pins expectedRevision at dialog open for movement, delete, and shippin
     { type: 'fulfillment.samples.delete', payload: { id: scrapped.id, reason: 'cleanup' } },
     { expectedRevision: 12 },
   );
+
+  // 4) editSpec (ordinary field without manualLinks) pins revision 15 after bump to 18 & re-render
+  store.run.mockResolvedValue({ result: { id: ordinary.id }, revision: 16 });
+  render(ordinary.id);
+  await act(async () => getByRole(host.querySelector(`[data-sample-form="${ordinary.id}"]`) as HTMLElement, 'button', { name: '编辑资料', exact: true }).click());
+  store.workspace = { id: 'workspace', revision: 18 };
+  render(ordinary.id);
+  act(() => fireEvent.change(getByRole(host, 'textbox', { name: '备注', exact: true }), { target: { value: 'Updated note' } }));
+  while (queryByRole(host, 'button', { name: '下一步', exact: true })) {
+    await act(async () => getByRole(host, 'button', { name: '下一步', exact: true }).click());
+  }
+  await act(async () => getByRole(host, 'button', { name: '确认保存', exact: true }).click());
+  expect(store.run).toHaveBeenLastCalledWith(
+    { type: 'fulfillment.samples.edit', payload: expect.objectContaining({ id: ordinary.id, note: 'Updated note' }) },
+    { expectedRevision: 15 },
+  );
+
+  // 5) openSampleQc pins revision 18 after bump to 21 & re-render
+  store.state!.devs.push({ id: 'dev', code: 'DEV-QC', values: { domain: 'fabric' } } as any);
+  store.state!.versions.push({ id: 'ver', devId: 'dev', factory: '试样厂', label: 'R1' } as any);
+  store.run.mockResolvedValue({ result: { id: 'qc-new' }, revision: 19 });
+  render(ordinary.id);
+  await act(async () => getByRole(host.querySelector(`[data-sample-form="${ordinary.id}"]`) as HTMLElement, 'button', { name: '查看 / 发起本样品QC', exact: true }).click());
+  store.workspace = { id: 'workspace', revision: 21 };
+  render(ordinary.id);
+  await act(async () => getByRole(host, 'button', { name: '下一步', exact: true }).click());
+  await act(async () => getByRole(host, 'button', { name: '发起送检', exact: true }).click());
+  expect(store.run).toHaveBeenLastCalledWith(
+    { type: 'fulfillment.qc.request', payload: expect.objectContaining({ sampleId: ordinary.id, domain: 'fabric', kind: 'sample' }) },
+    { expectedRevision: 18 },
+  );
+
+  // 6) create pins revision 21 after bump to 24 & re-render
+  store.run.mockResolvedValue({ result: { id: 'smp-created' }, revision: 22 });
+  render();
+  await act(async () => getByRole(host, 'button', { name: '新建样品', exact: true }).click());
+  store.workspace = { id: 'workspace', revision: 24 };
+  render();
+  act(() => fireEvent.change(getByRole(host, 'textbox', { name: /名称/ }), { target: { value: 'Pinned create' } }));
+  await act(async () => getByRole(host, 'button', { name: '下一步', exact: true }).click());
+  act(() => fireEvent.change(getByRole(host, 'combobox', { name: /^形态/ }), { target: { value: '米样' } }));
+  while (queryByRole(host, 'button', { name: '下一步', exact: true })) {
+    await act(async () => getByRole(host, 'button', { name: '下一步', exact: true }).click());
+  }
+  await act(async () => getByRole(host, 'button', { name: '登记样品', exact: true }).click());
+  expect(store.run).toHaveBeenLastCalledWith(
+    { type: 'fulfillment.samples.create', payload: expect.objectContaining({ name: 'Pinned create' }) },
+    { expectedRevision: 21 },
+  );
+
+  // 7) synchronize sends current revision 24
+  await act(async () => getByRole(host, 'button', { name: '同步已返样版本', exact: true }).click());
+  expect(store.run).toHaveBeenLastCalledWith(
+    { type: 'fulfillment.samples.sync', payload: {} },
+    { expectedRevision: 24 },
+  );
 });
 
-it('W126: blocks non-finite or negative feeAmount in send dialog and allows valid finite fee', async () => {
-  // Direct guard coverage for values that HTML <input type="number"> sanitizes in jsdom
-  for (const bad of [Infinity, -Infinity, NaN, 'Infinity', 'NaN', '1e309', '-5', 'abc', true]) {
-    expect(parseOptionalSampleFeeAmount(bad, 'zh-CN')).toEqual({ error: '寄样费须为有效非负金额' });
-    expect(parseOptionalSampleFeeAmount(bad, 'en-US')).toEqual({ error: 'Sample sending fee must be a valid non-negative number' });
+it('W126: blocks non-finite, negative, excess-precision, and non-decimal feeAmount aligned with mistMoneyMinor', async () => {
+  // Direct guard coverage aligned with server/src/shared/mistWorkspacePure.ts mistMoneyMinor
+  for (const bad of [
+    Infinity, -Infinity, NaN, -0, -5, 1e-7, 1e13, 12.345,
+    'Infinity', 'NaN', '1e309', '-0', '-5', '1e-7', '0x10', '0b10', '0o10',
+    '12abc', '1,000', '12.345', '10000000000000', 'abc', true, false,
+  ]) {
+    expect(parseOptionalSampleFeeAmount(bad, 'zh-CN')).toEqual({ error: '寄样费须为最多两位小数的非负金额' });
+    expect(parseOptionalSampleFeeAmount(bad, 'en-US')).toEqual({ error: 'Sample sending fee must be a valid non-negative number with up to 2 decimal places' });
   }
-  expect(parseOptionalSampleFeeAmount('', 'zh-CN')).toEqual({});
-  expect(parseOptionalSampleFeeAmount('   ', 'en-US')).toEqual({});
+  for (const empty of [undefined, null, '', '   ']) {
+    expect(parseOptionalSampleFeeAmount(empty, 'zh-CN')).toEqual({});
+    expect(parseOptionalSampleFeeAmount(empty, 'en-US')).toEqual({});
+  }
   expect(parseOptionalSampleFeeAmount('0', 'zh-CN')).toEqual({ value: 0 });
+  expect(parseOptionalSampleFeeAmount('0.00', 'en-US')).toEqual({ value: 0 });
+  expect(parseOptionalSampleFeeAmount(0, 'en-US')).toEqual({ value: 0 });
   expect(parseOptionalSampleFeeAmount('18.5', 'en-US')).toEqual({ value: 18.5 });
+  expect(parseOptionalSampleFeeAmount('18.50', 'zh-CN')).toEqual({ value: 18.5 });
 
   // End-to-end dialog coverage
   const sample = fabric('smp-fee-check', '米样', '米', 2, 2);
   store.state!.fulfillment.samples.push(sample);
   render(sample.id);
   await act(async () => getByRole(host.querySelector(`[data-sample-form="${sample.id}"]`) as HTMLElement, 'button', { name: '寄出', exact: true }).click());
-  const dialog = getByRole(document.body, 'dialog', { name: '登记永久寄出 · 米样' });
+  let dialog = getByRole(document.body, 'dialog', { name: '登记永久寄出 · 米样' });
   act(() => fireEvent.change(getByRole(dialog, 'textbox', { name: '收件人 / 公司' }), { target: { value: 'Acme Corp' } }));
-  const feeInput = getByRole(dialog, 'spinbutton', { name: '寄样费' }) as HTMLInputElement;
+  let feeInput = getByRole(dialog, 'spinbutton', { name: '寄样费' }) as HTMLInputElement;
+  expect(feeInput.step).toBe('0.01');
 
-  act(() => fireEvent.change(feeInput, { target: { value: '-5' } }));
-  await act(async () => getByRole(dialog, 'button', { name: '保存流转' }).click());
-  expect(dialog.textContent).toContain('寄样费须为有效非负金额');
-  expect(store.run).not.toHaveBeenCalled();
+  for (const bad of ['-5', '12.345']) {
+    act(() => fireEvent.change(feeInput, { target: { value: bad } }));
+    await act(async () => getByRole(dialog, 'button', { name: '保存流转' }).click());
+    expect(dialog.textContent).toContain('寄样费须为最多两位小数的非负金额');
+    expect(store.run).not.toHaveBeenCalled();
+  }
 
+  // '0', '', and '   ' submit cleanly without a fee payload
+  for (const zeroLike of ['0', '', '   ']) {
+    render(sample.id);
+    await act(async () => getByRole(host.querySelector(`[data-sample-form="${sample.id}"]`) as HTMLElement, 'button', { name: '寄出', exact: true }).click());
+    dialog = getByRole(document.body, 'dialog', { name: '登记永久寄出 · 米样' });
+    act(() => fireEvent.change(getByRole(dialog, 'textbox', { name: '收件人 / 公司' }), { target: { value: 'Acme Corp' } }));
+    feeInput = getByRole(dialog, 'spinbutton', { name: '寄样费' }) as HTMLInputElement;
+    act(() => fireEvent.change(feeInput, { target: { value: zeroLike } }));
+    await act(async () => getByRole(dialog, 'button', { name: '保存流转' }).click());
+    const lastPayload = store.run.mock.calls.at(-1)?.[0]?.payload;
+    expect(lastPayload).not.toHaveProperty('fee');
+  }
+
+  render(sample.id);
+  await act(async () => getByRole(host.querySelector(`[data-sample-form="${sample.id}"]`) as HTMLElement, 'button', { name: '寄出', exact: true }).click());
+  dialog = getByRole(document.body, 'dialog', { name: '登记永久寄出 · 米样' });
+  act(() => fireEvent.change(getByRole(dialog, 'textbox', { name: '收件人 / 公司' }), { target: { value: 'Acme Corp' } }));
+  feeInput = getByRole(dialog, 'spinbutton', { name: '寄样费' }) as HTMLInputElement;
   act(() => fireEvent.change(feeInput, { target: { value: '18.5' } }));
   await act(async () => getByRole(dialog, 'button', { name: '保存流转' }).click());
-  expect(store.run).toHaveBeenCalledWith(
+  expect(store.run).toHaveBeenLastCalledWith(
     { type: 'fulfillment.samples.move', payload: expect.objectContaining({ id: sample.id, kind: 'send', fee: { amount: 18.5, currency: 'CNY' } }) },
     { expectedRevision: 1 },
   );
@@ -1190,7 +1279,7 @@ it('W126: renders en-US pills, movement/delete/basis dialogs, and validation err
     act(() => fireEvent.change(getByRole(dialog, 'textbox', { name: 'Recipient / company' }), { target: { value: 'Acme Corp' } }));
     act(() => fireEvent.change(getByRole(dialog, 'spinbutton', { name: 'Sample sending fee' }), { target: { value: '-5' } }));
     await act(async () => getByRole(dialog, 'button', { name: 'Save movement' }).click());
-    expect(dialog.textContent).toContain('Sample sending fee must be a valid non-negative number');
+    expect(dialog.textContent).toContain('Sample sending fee must be a valid non-negative number with up to 2 decimal places');
     expect(dialog.textContent).not.toMatch(/[\u4e00-\u9fff]/);
     await act(async () => getByRole(dialog, 'button', { name: 'Cancel', exact: true }).click());
 
@@ -1210,15 +1299,35 @@ it('W126: renders en-US pills, movement/delete/basis dialogs, and validation err
     expect(dialog.textContent).not.toMatch(/[\u4e00-\u9fff]/);
     await act(async () => getByRole(dialog, 'button', { name: 'Cancel', exact: true }).click());
 
-    // 6) Shipping sample size branch error in en-US (L518)
+    // 6) Shipping sample size branch & parseShippingSampleSizes errors in en-US (L518 / L525-529)
     render(undefined, { section: 'shipment:custody-ship', productionId: 'custody-production' });
     await act(async () => getByRole(host, 'button', { name: 'New sample', exact: true }).click());
     act(() => fireEvent.change(getByRole(host, 'textbox', { name: /Name/ }), { target: { value: 'Branch size test' } }));
     await act(async () => getByRole(host, 'button', { name: 'Next', exact: true }).click());
     const sizeGroup = getByRole(host, 'group', { name: 'Sizes and piece counts' });
     await act(async () => getByRole(sizeGroup, 'button', { name: 'Add Size', exact: true }).click());
-    const sizeInput = sizeGroup.querySelector('input[type="text"], input:not([type])') as HTMLInputElement;
-    const qtyInput = sizeGroup.querySelector('input[type="number"]') as HTMLInputElement;
+    let sizeInput = sizeGroup.querySelector('input[type="text"], input:not([type])') as HTMLInputElement;
+    let qtyInput = sizeGroup.querySelector('input[type="number"]') as HTMLInputElement;
+    // Empty quantity triggers parseShippingSampleSizes format error mapped in en-US
+    act(() => fireEvent.change(sizeInput, { target: { value: 'M' } }));
+    act(() => fireEvent.change(qtyInput, { target: { value: '' } }));
+    await act(async () => getByRole(host, 'button', { name: 'Next', exact: true }).click());
+    expect(host.textContent).toContain('Enter sizes and quantities one per line, e.g. M:1');
+    expect(host.textContent).not.toContain('尺码与件数请逐行填写');
+    // Duplicate size triggers duplicate error mapped in en-US
+    act(() => fireEvent.change(qtyInput, { target: { value: '1' } }));
+    await act(async () => getByRole(sizeGroup, 'button', { name: 'Add Size', exact: true }).click());
+    const sizeInputs = sizeGroup.querySelectorAll<HTMLInputElement>('input[type="text"], input:not([type])');
+    const qtyInputs = sizeGroup.querySelectorAll<HTMLInputElement>('input[type="number"]');
+    act(() => fireEvent.change(sizeInputs[1], { target: { value: 'm' } }));
+    act(() => fireEvent.change(qtyInputs[1], { target: { value: '2' } }));
+    await act(async () => getByRole(host, 'button', { name: 'Next', exact: true }).click());
+    expect(host.textContent).toContain('Shipping sample sizes and piece counts are invalid or duplicated');
+    expect(host.textContent).not.toContain('船样尺码与件数无效或重复');
+    // Wrong branch size triggers branch error mapped in en-US
+    await act(async () => getByRole(sizeGroup, 'button', { name: 'Remove row 2 size', exact: true }).click());
+    sizeInput = sizeGroup.querySelector('input[type="text"], input:not([type])') as HTMLInputElement;
+    qtyInput = sizeGroup.querySelector('input[type="number"]') as HTMLInputElement;
     act(() => fireEvent.change(sizeInput, { target: { value: 'XL' } }));
     act(() => fireEvent.change(qtyInput, { target: { value: '1' } }));
     await act(async () => getByRole(host, 'button', { name: 'Next', exact: true }).click());
@@ -1241,6 +1350,53 @@ it('W126: renders en-US pills, movement/delete/basis dialogs, and validation err
     await act(async () => getByRole(host, 'button', { name: 'Register sample', exact: true }).click());
     expect(host.textContent).toContain('Samples measured in pcs must be registered as whole numbers');
     expect(host.textContent).not.toContain('须按整数登记');
+    await act(async () => getByRole(host, 'button', { name: 'Back to list', exact: true }).click());
+    const discardBtn2 = queryByRole(document.body, 'button', { name: /Discard/i });
+    if (discardBtn2) await act(async () => discardBtn2.click());
+
+    // 8) openSampleQc title in en-US has zero Chinese remnants
+    state.devs.push({ id: 'qc-en-dev', code: 'DEV-EN-QC', values: { domain: 'fabric' } } as any);
+    state.versions.push({ id: 'qc-en-ver', devId: 'qc-en-dev', factory: 'Mill A', label: 'R1' } as any);
+    const qcSample = { ...fabric('smp-en-qc', '米样', '米', 2, 2), source: { kind: 'version' as const, devId: 'qc-en-dev', versionId: 'qc-en-ver' } };
+    state.fulfillment.samples.push(qcSample);
+    render(qcSample.id);
+    await act(async () => getByRole(host, 'button', { name: 'View / Initiate QC for this sample', exact: true }).click());
+    expect(host.textContent).toContain(`Send ${qcSample.code} for QC`);
+    expect(host.textContent).not.toContain(`送检 ${qcSample.code}`);
+    await act(async () => getByRole(host, 'button', { name: 'Back to list', exact: true }).click());
+
+    // 9) balanceLines translates built-in form; custom form/location/category are preserved verbatim without regex mangling
+    const customSample: FulfillmentSample = {
+      id: 'smp-custom-keep',
+      code: 'SMP-CUSTOM',
+      name: 'Custom specimen',
+      category: '特种辅料类',
+      form: '确认样',
+      unit: '件',
+      quantity: 1,
+      available: 1,
+      location: '确认架',
+      positions: [{ location: '确认架', available: 1 }],
+      size: '',
+      color: '',
+      source: { kind: 'manual', description: 'Customer custom' },
+      fileIds: [],
+      note: '',
+      createdAt: '2026-10-10T08:00:00Z',
+    };
+    state.fulfillment.samples.push(customSample);
+    render(qcSample.id);
+    const fabricTableText = host.querySelector('[data-samples-list]')?.textContent || '';
+    expect(fabricTableText).toContain('Meter sample');
+    expect(fabricTableText).not.toContain('米样');
+
+    render(customSample.id);
+    const detailText = host.querySelector('[data-sample-detail]')?.textContent || '';
+    expect(detailText).toContain('特种辅料类');
+    expect(detailText).toContain('确认样');
+    expect(detailText).toContain('确认架');
+    expect(detailText).not.toContain('Confirm 样');
+    expect(detailText).not.toContain('Confirm 架');
   } finally {
     act(() => { setInterfaceLanguage('zh-CN'); });
     localStorage.removeItem('bambook.device.locale');
