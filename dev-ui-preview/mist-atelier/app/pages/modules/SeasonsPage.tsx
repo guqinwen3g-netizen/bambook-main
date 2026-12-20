@@ -71,13 +71,94 @@ export function SeasonTimeline({ seasons, day, selected, onPick }: { seasons: Ma
 export type SeasonWorkbenchProps = { attachments: (kind: 'season' | 'trend' | 'show' | 'showLead', row: { id: string; fileIds: string[] }, locked: boolean) => React.ReactNode; history: (id: string) => React.ReactNode };
 
 const MILESTONE_ROWS = 6;
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+type LockSnapshot = { scope: string; epoch: number; expectedRevision: number | undefined };
+function useRevisionLock(scopeKey: string, renderedRevision: number | undefined, onScopeChange?: () => void) {
+  const [, bump] = React.useState(0);
+  const mountedRef = React.useRef(true);
+  const activeScopeRef = React.useRef(scopeKey);
+  const prevScopeRef = React.useRef(scopeKey);
+  const scopeEpochRef = React.useRef(0);
+  const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  renderedRevisionRef.current = renderedRevision;
+  const ackRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const onScopeChangeRef = React.useRef(onScopeChange);
+  onScopeChangeRef.current = onScopeChange;
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  React.useLayoutEffect(() => {
+    if (prevScopeRef.current !== scopeKey) {
+      prevScopeRef.current = scopeKey;
+      activeScopeRef.current = scopeKey;
+      scopeEpochRef.current += 1;
+      ackRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+      onScopeChangeRef.current?.();
+    }
+  }, [scopeKey]);
+  React.useLayoutEffect(() => {
+    if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+  }, [renderedRevision]);
+  const isCurrent = (boundScope: string, capturedEpoch: number) =>
+    mountedRef.current && activeScopeRef.current === boundScope && scopeEpochRef.current === capturedEpoch;
+  const resolveRevision = (liveInput: number | undefined): number | undefined => {
+    const live = validRevision(liveInput);
+    if (consumedRevisionRef.current !== undefined && live !== undefined && live > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+    const ack = ackRevisionRef.current;
+    const consumed = consumedRevisionRef.current;
+    const candidate = live !== undefined && ack !== undefined ? Math.max(live, ack) : (ack ?? live);
+    if (consumed !== undefined && candidate !== undefined && candidate <= consumed) return undefined;
+    return candidate;
+  };
+  const capture = (): LockSnapshot => ({
+    scope: activeScopeRef.current,
+    epoch: scopeEpochRef.current,
+    expectedRevision: resolveRevision(renderedRevisionRef.current),
+  });
+  const recordReceipt = (sentRevision: number | undefined, receipt: unknown, boundScope: string, capturedEpoch: number) => {
+    if (!isCurrent(boundScope, capturedEpoch)) return;
+    const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
+    let changed = false;
+    if (nextRev !== undefined) {
+      const prevAck = ackRevisionRef.current;
+      const effective = prevAck !== undefined && prevAck > nextRev ? prevAck : nextRev;
+      if (ackRevisionRef.current !== effective) { ackRevisionRef.current = effective; changed = true; }
+      if (consumedRevisionRef.current !== undefined && effective > consumedRevisionRef.current) { consumedRevisionRef.current = undefined; changed = true; }
+    } else if (sentRevision !== undefined) {
+      const nextConsumed = consumedRevisionRef.current !== undefined ? Math.max(consumedRevisionRef.current, sentRevision) : sentRevision;
+      if (consumedRevisionRef.current !== nextConsumed) { consumedRevisionRef.current = nextConsumed; changed = true; }
+      if (ackRevisionRef.current !== undefined && ackRevisionRef.current <= nextConsumed) { ackRevisionRef.current = undefined; changed = true; }
+    }
+    if (changed) bump(n => n + 1);
+  };
+  return { isCurrent, capture, recordReceipt };
+}
 export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) {
   useInterfaceLanguage();
-  const { state, workspace, run, error, dismissError, refresh, loading, saving, pending } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), scope = useRouteScope();
+  const work = useMistWorkspace(), { state, workspace, error, dismissError, refresh, loading, saving, pending } = work, session = useMistSession(), { go, route } = useNav(), scope = useRouteScope();
+  const liveWorkRef = React.useRef(work); liveWorkRef.current = work;
   const legacyShow = route.section?.startsWith('show-leads:') ? route.section.slice('show-leads:'.length) : '';
   const tab: Tab = legacyShow || route.section === 'shows' ? 'shows' : route.section === 'trends' ? 'trends' : 'seasons';
   const [picked, setPicked] = React.useState<string | null>(legacyShow || route.id || null), [drawer, setDrawer] = React.useState(!!(legacyShow || route.id));
   const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null);
+  const scopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${workspace?.id ?? ''}`;
+  const revLock = useRevisionLock(scopeKey, validRevision(workspace?.revision), () => setDialog(null));
+  const runWithLock = async (command: Parameters<typeof work.run>[0], snap: LockSnapshot) => {
+    if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('当前账号或公司已变化，请重新打开操作');
+    const receipt = snap.expectedRevision !== undefined
+      ? await liveWorkRef.current.run(command, { expectedRevision: snap.expectedRevision })
+      : await liveWorkRef.current.run(command);
+    revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
+    return receipt;
+  };
   const full = useListDetailRoute();
   React.useEffect(() => {
     const targetId = legacyShow || route.id;
@@ -98,6 +179,7 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
   const pick = (id: string) => { setPicked(id); setDrawer(true); go('seasons', id, { section: tab }, { keepScroll: true }); };
   // mar47：里程碑按行录入名称与日期，空行忽略。
   const seasonSpec = (s?: MarketSeason): ModuleEditorSpec => {
+    const snap = revLock.capture();
     const rows = Math.min(12, Math.max(MILESTONE_ROWS, (s?.milestones.length || 0) + 2)), slots = Array.from({ length: rows }, (_, i) => i);
     return {
     title: s ? `编辑 ${s.code}` : '新建季节', submitLabel: '保存',
@@ -109,11 +191,11 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
       { key: 'note', label: '备注', type: 'textarea' },
       ...slots.flatMap(i => [{ key: `m${i}`, label: `里程碑 ${i + 1}` }, { key: `d${i}`, label: `日期 ${i + 1}`, type: 'date' as const }])],
     submit: v => { const milestones = slots.flatMap(i => { const label = String(v[`m${i}`] ?? '').trim(), date = String(v[`d${i}`] ?? '').trim(); if (!label && !date) return []; if (!label || !date) throw new Error(`里程碑 ${i + 1} 须同时填写名称与日期`); return [{ label, date }]; });
-      return run({ type: 'market.season.save', payload: { id: s?.id, input: { code: String(v.code ?? ''), name: String(v.name ?? ''), startDate: String(v.startDate ?? ''), endDate: String(v.endDate ?? ''), status: String(v.status) as MarketSeason['status'], milestones, note: String(v.note ?? ''), fileIds: s?.fileIds || [] } } }); },
+      return runWithLock({ type: 'market.season.save', payload: { id: s?.id, input: { code: String(v.code ?? ''), name: String(v.name ?? ''), startDate: String(v.startDate ?? ''), endDate: String(v.endDate ?? ''), status: String(v.status) as MarketSeason['status'], milestones, note: String(v.note ?? ''), fileIds: s?.fileIds || [] } } }, snap); },
   }; };
   const fabricProducts = (m?.products || []).filter(p => p.category === 'fabric');
   // mar47：趋势关联面料改为勾选（使用中的面料档案及已关联的）。
-  const trendSpec = (t?: MarketTrend): ModuleEditorSpec => { const pickable = fabricProducts.filter(p => p.status === 'active' || t?.productIds.includes(p.id)); return {
+  const trendSpec = (t?: MarketTrend): ModuleEditorSpec => { const snap = revLock.capture(); const pickable = fabricProducts.filter(p => p.status === 'active' || t?.productIds.includes(p.id)); return {
     title: t ? `编辑趋势 ${t.name}` : '记录趋势', submitLabel: '保存',
     sections: [{ id: 'trend', label: '趋势', fields: ['name', 'type', 'seasonId', 'source', 'note'] }, { id: 'products', label: '关联面料', fields: pickable.map(p => `p:${p.id}`) }],
     initialValues: { ...(t ? { name: t.name, type: t.type, seasonId: t.seasonId, source: t.source, note: t.note } : { name: '', type: 'fabric', seasonId: seasons.find(s => s.status === 'Active')?.id || seasons[0]?.id || '', source: '', note: '' }), ...Object.fromEntries(pickable.map(p => [`p:${p.id}`, !!t?.productIds.includes(p.id)])) },
@@ -121,26 +203,30 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
       { key: 'seasonId', label: '季节', type: 'select', required: true, options: seasonOptions.slice(1) }, { key: 'source', label: '来源依据', required: true },
       { key: 'note', label: '观察内容', type: 'textarea' }, ...pickable.map(p => ({ key: `p:${p.id}`, label: `${p.sku} · ${p.name}`, type: 'checkbox' as const }))],
     submit: v => { const productIds = pickable.filter(p => v[`p:${p.id}`] === true).map(p => p.id);
-      return run({ type: 'market.trend.save', payload: { id: t?.id, input: { name: String(v.name ?? ''), type: String(v.type) as MarketTrend['type'], seasonId: String(v.seasonId ?? ''), source: String(v.source ?? ''), productIds, note: String(v.note ?? ''), fileIds: t?.fileIds || [] } } }); },
+      return runWithLock({ type: 'market.trend.save', payload: { id: t?.id, input: { name: String(v.name ?? ''), type: String(v.type) as MarketTrend['type'], seasonId: String(v.seasonId ?? ''), source: String(v.source ?? ''), productIds, note: String(v.note ?? ''), fileIds: t?.fileIds || [] } } }, snap); },
   }; };
-  const showSpec = (x?: MarketShow): ModuleEditorSpec => ({
+  const showSpec = (x?: MarketShow): ModuleEditorSpec => {
+    const snap = revLock.capture();
+    return {
     title: x ? `编辑 ${x.name}` : '新建展会', submitLabel: '保存',
     initialValues: x ? { name: x.name, location: x.location, seasonId: x.seasonId, startDate: x.startDate, endDate: x.endDate, booth: x.booth, attendees: x.attendees, cost: x.cost, currency: x.currency, status: x.status, note: x.note } : { name: '', location: '', seasonId: '', startDate: '', endDate: '', booth: '', attendees: '', cost: '0', currency: 'USD', status: 'Planned', note: '' },
     fields: [{ key: 'name', label: '展会名称', required: true }, { key: 'location', label: '地点', required: true }, { key: 'seasonId', label: '季节', type: 'select', options: seasonOptions },
       { key: 'startDate', label: '开始日期', type: 'date', required: true }, { key: 'endDate', label: '结束日期', type: 'date', required: true }, { key: 'booth', label: '展位' }, { key: 'attendees', label: '参与人' },
       { key: 'cost', label: '费用', required: true, hint: '最多两位小数' }, { key: 'currency', label: '币种', type: 'choice', options: CURRENCIES, strict: true, required: true }, { key: 'status', label: '状态', type: 'select', options: (Object.keys(SHOW_STATUS) as MarketShow['status'][]).map(k => ({ value: k, label: SHOW_STATUS[k].label })) }, { key: 'note', label: '备注', type: 'textarea' }],
-    submit: v => run({ type: 'market.show.save', payload: { id: x?.id, input: { name: String(v.name ?? ''), location: String(v.location ?? ''), seasonId: String(v.seasonId ?? ''), startDate: String(v.startDate ?? ''), endDate: String(v.endDate ?? ''), booth: String(v.booth ?? ''), attendees: String(v.attendees ?? ''), cost: String(v.cost ?? ''), currency: String(v.currency ?? '').toUpperCase(), status: String(v.status) as MarketShow['status'], note: String(v.note ?? ''), fileIds: x?.fileIds || [] } } }),
-  });
-  const leadSpec = (show: MarketShow, l?: MarketLead): ModuleEditorSpec => ({
+    submit: v => runWithLock({ type: 'market.show.save', payload: { id: x?.id, input: { name: String(v.name ?? ''), location: String(v.location ?? ''), seasonId: String(v.seasonId ?? ''), startDate: String(v.startDate ?? ''), endDate: String(v.endDate ?? ''), booth: String(v.booth ?? ''), attendees: String(v.attendees ?? ''), cost: String(v.cost ?? ''), currency: String(v.currency ?? '').toUpperCase(), status: String(v.status) as MarketShow['status'], note: String(v.note ?? ''), fileIds: x?.fileIds || [] } } }, snap),
+  }; };
+  const leadSpec = (show: MarketShow, l?: MarketLead): ModuleEditorSpec => {
+    const snap = revLock.capture();
+    return {
     title: l ? `编辑线索 ${l.name}` : `录入 ${show.name} 线索`, submitLabel: '保存',
     initialValues: l ? { name: l.name, company: l.company, email: l.email, phone: l.phone, demand: l.demand, followUpDate: l.followUpDate, estimatedValue: l.estimatedValue, currency: l.currency, note: l.note } : { name: '', company: '', email: '', phone: '', demand: '', followUpDate: '', estimatedValue: '0', currency: show.currency, note: '' },
     fields: [{ key: 'name', label: '联系人', required: true }, { key: 'company', label: '公司', required: true }, { key: 'email', label: '邮箱' }, { key: 'phone', label: '电话' }, { key: 'demand', label: '采购需求', type: 'textarea', required: true },
       { key: 'followUpDate', label: '下次跟进日期', type: 'date' }, { key: 'estimatedValue', label: '预计金额', required: true }, { key: 'currency', label: '币种', type: 'choice', options: CURRENCIES, strict: true, required: true }, { key: 'note', label: '跟进说明', type: 'textarea' }],
-    submit: v => run({ type: 'market.showLead.save', payload: { id: l?.id, input: { name: String(v.name ?? ''), company: String(v.company ?? ''), email: String(v.email ?? ''), phone: String(v.phone ?? ''), demand: String(v.demand ?? ''), customerId: l?.customerId || '', followUpDate: String(v.followUpDate ?? ''), estimatedValue: String(v.estimatedValue ?? ''), actualValue: l?.actualValue || '0', currency: String(v.currency ?? '').toUpperCase(), note: String(v.note ?? ''), source: 'show', parentId: show.id, fileIds: l?.fileIds || [] } } }),
-  });
+    submit: v => runWithLock({ type: 'market.showLead.save', payload: { id: l?.id, input: { name: String(v.name ?? ''), company: String(v.company ?? ''), email: String(v.email ?? ''), phone: String(v.phone ?? ''), demand: String(v.demand ?? ''), customerId: l?.customerId || '', followUpDate: String(v.followUpDate ?? ''), estimatedValue: String(v.estimatedValue ?? ''), actualValue: l?.actualValue || '0', currency: String(v.currency ?? '').toUpperCase(), note: String(v.note ?? ''), source: 'show', parentId: show.id, fileIds: l?.fileIds || [] } } }, snap),
+  }; };
   const convertSpec = (l: MarketLead): ModuleEditorSpec => {
     const same = state?.customers.find(c => c.name.trim().toLowerCase() === l.company.trim().toLowerCase());
-    const expectedRevision = workspace?.revision;
+    const snap = revLock.capture();
     return { title: `把 ${l.name} · ${l.company} 转入 CRM`, submitLabel: '转入 CRM', description: same ? `已有同名客户 ${same.name}，默认关联该客户，不重复建档。` : undefined,
       initialValues: { customerId: same?.id || '', withOpportunity: true, title: `${l.company} · ${l.demand.slice(0, 24)}`, domain: /面料|米|码|fabric/i.test(l.demand) ? 'fabric' : 'garment', amount: l.estimatedValue || '0', currency: l.currency, expectedDate: new Date(dayNum(day) + 30 * 86400000).toISOString().slice(0, 10) },
       fields: [{ key: 'customerId', label: '客户', type: 'select', options: [...(same ? [] : [{ value: '', label: `新建客户：${l.company}` }]), ...(state?.customers || []).map(c => ({ value: c.id, label: `${c.name} · ${c.code}` }))] },
@@ -149,7 +235,7 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
       submit: async v => { const opp = v.withOpportunity ? { title: String(v.title ?? '').trim(), domain: String(v.domain) as 'garment' | 'fabric', amount: String(v.amount ?? ''), currency: String(v.currency ?? '').toUpperCase(), expectedDate: String(v.expectedDate ?? '') } : null;
         if (opp && (!opp.title || !opp.expectedDate)) throw new Error('建立商机须填写商机名称与预计成交日');
         try {
-          await run({ type: 'market.lead.convertToCrm', payload: { id: l.id, customerId: String(v.customerId ?? '') || undefined, opportunity: opp } }, expectedRevision === undefined ? undefined : { expectedRevision });
+          await runWithLock({ type: 'market.lead.convertToCrm', payload: { id: l.id, customerId: String(v.customerId ?? '') || undefined, opportunity: opp } }, snap);
         } catch (err) {
           if (isMarketRevisionConflict(err)) {
             dismissError?.(err instanceof Error ? err.message : '');
@@ -158,7 +244,7 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
           throw err;
         } } };
   };
-  const progressSpec = (l: MarketLead, next: 'Following' | 'Lost'): ModuleEditorSpec => ({ title: next === 'Lost' ? `标记 ${l.name} 已流失` : `记录 ${l.name} 跟进`, submitLabel: '保存', initialValues: { note: '', followUpDate: next === 'Lost' ? '' : nextFollowUpDefault() }, fields: [{ key: 'note', label: next === 'Lost' ? '流失原因' : '跟进内容', type: 'textarea', required: true }, ...(next === 'Lost' ? [] : [{ key: 'followUpDate', label: '下次跟进', type: 'date' as const, required: true }])], submit: v => run({ type: 'market.showLead.transition', payload: { id: l.id, status: next, note: String(v.note ?? ''), ...(next === 'Lost' ? {} : { followUpDate: String(v.followUpDate ?? '') }) } }) });
+  const progressSpec = (l: MarketLead, next: 'Following' | 'Lost'): ModuleEditorSpec => { const snap = revLock.capture(); return { title: next === 'Lost' ? `标记 ${l.name} 已流失` : `记录 ${l.name} 跟进`, submitLabel: '保存', initialValues: { note: '', followUpDate: next === 'Lost' ? '' : nextFollowUpDefault() }, fields: [{ key: 'note', label: next === 'Lost' ? '流失原因' : '跟进内容', type: 'textarea', required: true }, ...(next === 'Lost' ? [] : [{ key: 'followUpDate', label: '下次跟进', type: 'date' as const, required: true }])], submit: v => runWithLock({ type: 'market.showLead.transition', payload: { id: l.id, status: next, note: String(v.note ?? ''), ...(next === 'Lost' ? {} : { followUpDate: String(v.followUpDate ?? '') }) } }, snap) }; };
 
   const seasonRows = [...seasons].sort((a, b) => ({ Active: 0, Planning: 1, Closed: 2 })[a.status] - ({ Active: 0, Planning: 1, Closed: 2 })[b.status] || a.startDate.localeCompare(b.startDate));
   const trendRows = [...trends].sort((a, b) => seasonName(a.seasonId).localeCompare(seasonName(b.seasonId)) || a.type.localeCompare(b.type));
@@ -166,7 +252,6 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
   const showRows = [...shows].sort((a, b) => b.startDate.localeCompare(a.startDate));
   const [page, setPage] = React.useState(1);
   const activeRows = tab === 'seasons' ? seasonRows : tab === 'trends' ? trendRows : showRows;
-  const scopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${workspace?.id ?? ''}`;
   const pages = Math.max(1, Math.ceil(activeRows.length / PAGE_SIZE));
   const pageFilterKey = JSON.stringify([scopeKey, tab]);
   const prevPageFilterKeyRef = React.useRef(pageFilterKey);
@@ -202,12 +287,12 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
     { key: 'leads', header: '线索 / 转化', width: '96px', align: 'right', render: x => { const ls = showLeads(x); return <span className="mist-num">{ls.length} / {ls.filter(l => l.status === 'Converted').length}</span>; } },
     { key: 'status', header: '状态', width: '84px', render: x => <Pill tone={SHOW_STATUS[x.status].tone}>{uiText(SHOW_STATUS[x.status].label)}</Pill> },
   ];
-  const detail = tab === 'seasons' ? (selSeason && <SeasonDetail s={selSeason} workspaceId={workspace?.id ?? ''} state={state} day={day} can={can} canReviewReports={canReviewReports} canReadOrders={canReadOrders} locked={locked} onEdit={() => setDialog(seasonSpec(selSeason))} onReview={() => setDialog({ title: selSeason.review ? `更新 ${selSeason.name} 回顾` : `生成 ${selSeason.name} 回顾`, submitLabel: selSeason.review ? '更新回顾' : '生成回顾', description: selSeason.review ? `将替换 ${selSeason.review.at.slice(0, 10)} 的回顾快照。` : undefined, fields: [], initialValues: {}, submit: () => run({ type: 'market.season.review', payload: { id: selSeason.id } }) })} onOpen={(view, id, extra) => go(view, id, extra)} onTab={(t, id) => { go('seasons', id, { section: t }); setPicked(id); }} attachments={attachments('season', selSeason, !can)} history={history(selSeason.id)} />)
+  const detail = tab === 'seasons' ? (selSeason && <SeasonDetail s={selSeason} workspaceId={workspace?.id ?? ''} state={state} day={day} can={can} canReviewReports={canReviewReports} canReadOrders={canReadOrders} locked={locked} onEdit={() => setDialog(seasonSpec(selSeason))} onReview={() => { const snap = revLock.capture(); setDialog({ title: selSeason.review ? `更新 ${selSeason.name} 回顾` : `生成 ${selSeason.name} 回顾`, submitLabel: selSeason.review ? '更新回顾' : '生成回顾', description: selSeason.review ? `将替换 ${selSeason.review.at.slice(0, 10)} 的回顾快照。` : undefined, fields: [], initialValues: {}, submit: () => runWithLock({ type: 'market.season.review', payload: { id: selSeason.id } }, snap) }); }} onOpen={(view, id, extra) => go(view, id, extra)} onTab={(t, id) => { go('seasons', id, { section: t }); setPicked(id); }} attachments={attachments('season', selSeason, !can)} history={history(selSeason.id)} />)
     : tab === 'trends' ? (selTrend && <TrendDetail t={selTrend} state={state} season={seasonName(selTrend.seasonId)} can={can} locked={locked} onEdit={() => setDialog(trendSpec(selTrend))} onOpen={(view, id, extra) => go(view, id, extra)} attachments={attachments('trend', selTrend, !can)} history={history(selTrend.id)} />)
     : (selShow && <ShowDetail x={selShow} workspaceId={workspace?.id ?? ''} leads={showLeads(selShow)} day={day} season={seasonName(selShow.seasonId)} can={can} canCrm={canCrm} canMarketing={canMarketing} locked={locked} onEdit={() => setDialog(showSpec(selShow))} onLead={l => setDialog(leadSpec(selShow, l))} onConvert={l => setDialog(convertSpec(l))} onProgress={(l, n) => setDialog(progressSpec(l, n))} onOpen={(view, id, extra) => go(view, id, extra)} attachments={attachments('show', selShow, !can)} history={history(selShow.id)} />);
   // mar49：未被引用的季节、趋势、展会可作废（服务端校验引用）。
   const voidTarget = tab === 'seasons' ? selSeason && { kind: 'season' as const, id: selSeason.id, name: selSeason.name } : tab === 'trends' ? selTrend && { kind: 'trend' as const, id: selTrend.id, name: selTrend.name } : selShow && { kind: 'show' as const, id: selShow.id, name: selShow.name };
-  const voidBar = can && voidTarget ? <div className="mist-row mist-module-actions"><Button variant="quiet" disabled={locked} onClick={() => setDialog({ title: `作废 ${voidTarget.name}`, submitLabel: '作废', submitVariant: 'danger', fields: [{ key: 'reason', label: '作废原因（录入错误等）', type: 'textarea', required: true }], initialValues: { reason: '' }, submit: async v => { await run({ type: 'market.season.void', payload: { kind: voidTarget.kind, id: voidTarget.id, reason: String(v.reason || '') } }); if (scope.isCurrent()) { setPicked(null); setDrawer(false); go('seasons', undefined, { section: tab }); } } })}>{uiText('作废')}</Button></div> : null;
+  const voidBar = can && voidTarget ? <div className="mist-row mist-module-actions"><Button variant="quiet" disabled={locked} onClick={() => { const snap = revLock.capture(); setDialog({ title: `作废 ${voidTarget.name}`, submitLabel: '作废', submitVariant: 'danger', fields: [{ key: 'reason', label: '作废原因（录入错误等）', type: 'textarea', required: true }], initialValues: { reason: '' }, submit: async v => { await runWithLock({ type: 'market.season.void', payload: { kind: voidTarget.kind, id: voidTarget.id, reason: String(v.reason || '') } }, snap); if (scope.isCurrent() && revLock.isCurrent(snap.scope, snap.epoch)) { setPicked(null); setDrawer(false); go('seasons', undefined, { section: tab }); } } }); }}>{uiText('作废')}</Button></div> : null;
   const placeholder = <EmptyState icon={tab === 'seasons' ? CalendarRange : tab === 'trends' ? Sparkles : Tent} title={uiText(tab === 'seasons' ? '季节详情' : tab === 'trends' ? '趋势详情' : '展会与线索')} description={uiText(tab === 'seasons' ? '从时间线或列表选择一个季节，查看里程碑与本季业务。' : tab === 'trends' ? '选择一条趋势，查看关联面料与客户。' : '选择一个展会，查看线索并转入 CRM。')} compact />;
   const exportRows = () => tab === 'seasons' ? downloadModuleCsv('季节.csv', ['编码', '名称', '开始', '结束', '状态', '订单', '开发', '数字档案', '订单金额（原币）'], seasonRows.map(s => { const b = seasonBusiness(state, s); return [s.code, s.name, s.startDate, s.endDate, SEASON_STATUS[s.status].label, b.orders.length, b.devs.length, b.products.length, b.amounts.map(([c, v]) => `${c} ${v}`).join(' / ')]; }))
     : tab === 'trends' ? downloadModuleCsv('趋势.csv', ['趋势', '类别', '季节', '来源', '关联档案', '关联客户'], trendRows.map(t => [t.name, TREND_TYPE[t.type], seasonName(t.seasonId), t.source, t.productIds.map(id => m?.products.find(p => p.id === id)?.sku).join('、'), trendCustomers(state, t).map(c => c.name).join('、')]))

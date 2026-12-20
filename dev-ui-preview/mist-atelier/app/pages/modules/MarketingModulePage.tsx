@@ -31,7 +31,85 @@ import {
   useMarketOperation,
 } from './marketShared';
 
-function leadInput(w: ReturnType<typeof useMarket>, source: 'campaign' | 'show', parentId: string, r?: MarketLead): ModuleEditorSpec {
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+type LockSnapshot = { scope: string; epoch: number; expectedRevision: number | undefined };
+function useRevisionLock(scopeKey: string, renderedRevision: number | undefined, onScopeChange?: () => void) {
+  const [, bump] = React.useState(0);
+  const mountedRef = React.useRef(true);
+  const activeScopeRef = React.useRef(scopeKey);
+  const prevScopeRef = React.useRef(scopeKey);
+  const scopeEpochRef = React.useRef(0);
+  const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  renderedRevisionRef.current = renderedRevision;
+  const ackRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const onScopeChangeRef = React.useRef(onScopeChange);
+  onScopeChangeRef.current = onScopeChange;
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  React.useLayoutEffect(() => {
+    if (prevScopeRef.current !== scopeKey) {
+      prevScopeRef.current = scopeKey;
+      activeScopeRef.current = scopeKey;
+      scopeEpochRef.current += 1;
+      ackRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+      onScopeChangeRef.current?.();
+    }
+  }, [scopeKey]);
+  React.useLayoutEffect(() => {
+    if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+  }, [renderedRevision]);
+  const isCurrent = (boundScope: string, capturedEpoch: number) =>
+    mountedRef.current && activeScopeRef.current === boundScope && scopeEpochRef.current === capturedEpoch;
+  const resolveRevision = (liveInput: number | undefined): number | undefined => {
+    const live = validRevision(liveInput);
+    if (consumedRevisionRef.current !== undefined && live !== undefined && live > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+    const ack = ackRevisionRef.current;
+    const consumed = consumedRevisionRef.current;
+    const candidate = live !== undefined && ack !== undefined ? Math.max(live, ack) : (ack ?? live);
+    if (consumed !== undefined && candidate !== undefined && candidate <= consumed) return undefined;
+    return candidate;
+  };
+  const capture = (): LockSnapshot => ({
+    scope: activeScopeRef.current,
+    epoch: scopeEpochRef.current,
+    expectedRevision: resolveRevision(renderedRevisionRef.current),
+  });
+  const recordReceipt = (sentRevision: number | undefined, receipt: unknown, boundScope: string, capturedEpoch: number) => {
+    if (!isCurrent(boundScope, capturedEpoch)) return;
+    const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
+    let changed = false;
+    if (nextRev !== undefined) {
+      const prevAck = ackRevisionRef.current;
+      const effective = prevAck !== undefined && prevAck > nextRev ? prevAck : nextRev;
+      if (ackRevisionRef.current !== effective) { ackRevisionRef.current = effective; changed = true; }
+      if (consumedRevisionRef.current !== undefined && effective > consumedRevisionRef.current) { consumedRevisionRef.current = undefined; changed = true; }
+    } else if (sentRevision !== undefined) {
+      const nextConsumed = consumedRevisionRef.current !== undefined ? Math.max(consumedRevisionRef.current, sentRevision) : sentRevision;
+      if (consumedRevisionRef.current !== nextConsumed) { consumedRevisionRef.current = nextConsumed; changed = true; }
+      if (ackRevisionRef.current !== undefined && ackRevisionRef.current <= nextConsumed) { ackRevisionRef.current = undefined; changed = true; }
+    }
+    if (changed) bump(n => n + 1);
+  };
+  return { isCurrent, capture, recordReceipt };
+}
+
+function leadInput(
+  w: ReturnType<typeof useMarket>,
+  runCommand: (c: Parameters<typeof w.command>[0], snap: LockSnapshot) => ReturnType<typeof w.command>,
+  snap: LockSnapshot,
+  source: 'campaign' | 'show',
+  parentId: string,
+  r?: MarketLead,
+): ModuleEditorSpec {
   return {
     title: r ? '编辑线索' : '录入线索',
     initialValues: r ? marketFormValues(r) : { name: '', company: '', email: '', phone: '', demand: '', customerId: '', followUpDate: '', estimatedValue: '0', currency: preferredMarketCurrency(w.state, (source === 'show' ? w.market.shows : w.market.campaigns).find(parent => parent.id === parentId)?.currency), note: '' },
@@ -47,7 +125,7 @@ function leadInput(w: ReturnType<typeof useMarket>, source: 'campaign' | 'show',
       marketField('currency', '币种', { required: true, type: 'choice', options: CURRENCIES, strict: true }),
       marketField('note', '跟进说明', { type: 'textarea' }),
     ],
-    submit: v => w.command({
+    submit: v => runCommand({
       type: source === 'show' ? 'market.showLead.save' : 'market.lead.save',
       payload: {
         id: r?.id,
@@ -58,18 +136,29 @@ function leadInput(w: ReturnType<typeof useMarket>, source: 'campaign' | 'show',
           note: marketText(v, 'note'), source, parentId, fileIds: r?.fileIds || [],
         },
       },
-    }),
+    }, snap),
   };
 }
 
 function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; parentId: string; onBack: () => void }) {
   const w = useMarket(), [editor, setEditor] = useRouteDraft<ModuleEditorSpec | null>(null), [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null);
+  const liveW = React.useRef(w); liveW.current = w;
+  const scopeKey = `${w.session.sessionKey ?? w.session.user?.id ?? ''}\0${w.workspace?.id ?? ''}`;
+  const revLock = useRevisionLock(scopeKey, validRevision(w.workspace?.revision), () => { setEditor(null); setDialog(null); });
+  const runCommand = async (c: Parameters<typeof w.command>[0], snap: LockSnapshot) => {
+    if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('当前账号或公司已变化，请重新打开操作');
+    const receipt = snap.expectedRevision !== undefined
+      ? await liveW.current.command(c, { expectedRevision: snap.expectedRevision })
+      : await liveW.current.command(c);
+    revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
+    return receipt;
+  };
   const can = w.session.hasPermission(source === 'show' ? 'seasons:write' : 'marketing:write'), canCrm = w.session.hasPermission('relations:write'), canMarketing = w.session.hasPermission('marketing:write');
   const day = marketBusinessDate(businessNow()), rows = w.market.leads.filter(l => l.source === source && l.parentId === parentId).sort((a, b) => Number(leadOverdue(b, day)) - Number(leadOverdue(a, day)) || a.followUpDate.localeCompare(b.followUpDate));
   const parent = source === 'campaign' ? w.market.campaigns.find(x => x.id === parentId) : w.market.shows.find(x => x.id === parentId);
   const convert = (r: MarketLead): ModuleEditorSpec => {
     const same = w.state?.customers.find(c => c.name.trim().toLowerCase() === r.company.trim().toLowerCase());
-    const expectedRevision = w.workspace?.revision;
+    const snap = revLock.capture();
     return {
       title: '转入 CRM · ' + r.company,
       submitLabel: '转入 CRM',
@@ -87,14 +176,14 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
       submit: async v => {
         if (v.withOpportunity && (!marketText(v, 'title').trim() || !['garment', 'fabric'].includes(marketText(v, 'domain')) || !marketText(v, 'expectedDate'))) throw new Error('请填写商机名称、业务板块与预计成交日');
         try {
-          return await w.command({
+          return await runCommand({
             type: 'market.lead.convertToCrm',
             payload: {
               id: r.id,
               customerId: marketText(v, 'customerId') || undefined,
               opportunity: v.withOpportunity ? { title: marketText(v, 'title'), domain: marketText(v, 'domain') as 'garment' | 'fabric', amount: marketText(v, 'amount'), currency: marketText(v, 'currency'), expectedDate: marketText(v, 'expectedDate') } : null,
             },
-          }, expectedRevision === undefined ? undefined : { expectedRevision });
+          }, snap);
         } catch (err) {
           if (isMarketRevisionConflict(err)) {
             w.dismissError?.(err instanceof Error ? err.message : '');
@@ -107,6 +196,7 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
   };
   const progress = (r: MarketLead): ModuleEditorSpec => {
     const today = marketBusinessDate(businessNow()), week = new Date(Date.parse(today + 'T00:00:00Z') + 7 * 86400000).toISOString().slice(0, 10);
+    const snap = revLock.capture();
     return {
       title: '记录线索进展',
       initialValues: { status: r.status, note: '', followUpDate: r.followUpDate && r.followUpDate >= today ? r.followUpDate : week },
@@ -117,7 +207,7 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
       ],
       submit: v => {
         const status = marketText(v, 'status') as MarketLead['status'];
-        return w.command({ type: source === 'show' ? 'market.showLead.transition' : 'market.lead.transition', payload: { id: r.id, status, note: marketText(v, 'note'), ...(status === 'Lost' ? {} : { followUpDate: marketText(v, 'followUpDate') }) } });
+        return runCommand({ type: source === 'show' ? 'market.showLead.transition' : 'market.lead.transition', payload: { id: r.id, status, note: marketText(v, 'note'), ...(status === 'Lost' ? {} : { followUpDate: marketText(v, 'followUpDate') }) } }, snap);
       },
     };
   };
@@ -129,8 +219,8 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
       title={ui`${parent?.name || uiText('来源未找到')} · 线索`}
       rows={rows}
       pageSize={20}
-      create={can && parent ? leadInput(w, source, parentId) : undefined}
-      edit={can ? r => r.status !== 'Converted' ? leadInput(w, source, parentId, r) : undefined : undefined}
+      create={can && parent ? leadInput(w, runCommand, revLock.capture(), source, parentId) : undefined}
+      edit={can ? r => r.status !== 'Converted' ? leadInput(w, runCommand, revLock.capture(), source, parentId, r) : undefined : undefined}
       columns={[
         { key: 'name', header: '联系人', width: 'minmax(180px,1fr)', render: r => <ObjectCell name={r.name} meta={r.company} /> },
         { key: 'demand', header: '需求', width: 'minmax(150px,1fr)', render: r => r.demand },
@@ -165,12 +255,34 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
 
 function LookbookActions({ row, can }: { row: MarketLookbook; can: boolean }) {
   const w = useMarket(), op = useMarketOperation(), scope = useRouteScope(), docs = row.documents || [], latest = docs.at(-1);
+  const liveW = React.useRef(w); liveW.current = w;
+  const actionLockRef = React.useRef(false);
+  const [localBusy, setLocalBusy] = React.useState(false);
+  const scopeKey = `${w.session.sessionKey ?? w.session.user?.id ?? ''}\0${w.workspace?.id ?? ''}`;
+  const revLock = useRevisionLock(scopeKey, validRevision(w.workspace?.revision), () => { actionLockRef.current = false; setLocalBusy(false); });
   const current = row.status !== 'Draft' ? docs.find(doc => doc.id === row.currentDocumentId) : undefined;
   const currentFile = current && w.state?.files.find(f => f.id === current.fileId), file = currentFile || (latest && w.state?.files.find(f => f.id === latest.fileId));
   const customer = w.state?.customers.find(c => c.id === row.customerId), contact = w.state?.contacts.find(c => c.customerId === row.customerId && c.email);
   const prepared = row.status === 'Prepared';
-  return <>{op.error && <FailureNotice title={'操作未完成'} detail={op.error} />}<ActionBar busy={op.busy || w.saving || !!w.pending} actions={[
-    { label: latest ? '重新生成 PDF' : '生成画册 PDF', icon: FileText, primary: !currentFile, onClick: () => void op.execute(async () => { const r = await w.run({ type: 'market.lookbook.document', payload: { id: row.id } }); if (!scope.isCurrent()) return; if (typeof r.result.fileId === 'string') await w.downloadFile({ id: r.result.fileId, name: `${row.name}.pdf`, mimeType: 'application/pdf', size: 0, storageKey: '', createdAt: '' }); }), reason: !can ? '需要营销写权限' : !prepared ? '请先准备画册' : false },
+  return <>{op.error && <FailureNotice title={'操作未完成'} detail={op.error} />}<ActionBar busy={localBusy || op.busy || w.saving || !!w.pending} actions={[
+    { label: latest ? '重新生成 PDF' : '生成画册 PDF', icon: FileText, primary: !currentFile, onClick: () => {
+      if (actionLockRef.current) return;
+      const snap = revLock.capture();
+      actionLockRef.current = true; setLocalBusy(true);
+      void op.execute(async () => {
+        try {
+          if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('当前账号或公司已变化，请重新打开操作');
+          const r = snap.expectedRevision !== undefined
+            ? await liveW.current.run({ type: 'market.lookbook.document', payload: { id: row.id } }, { expectedRevision: snap.expectedRevision })
+            : await liveW.current.run({ type: 'market.lookbook.document', payload: { id: row.id } });
+          revLock.recordReceipt(snap.expectedRevision, r, snap.scope, snap.epoch);
+          if (!scope.isCurrent() || !revLock.isCurrent(snap.scope, snap.epoch)) return;
+          if (typeof r.result.fileId === 'string') await liveW.current.downloadFile({ id: r.result.fileId, name: `${row.name}.pdf`, mimeType: 'application/pdf', size: 0, storageKey: '', createdAt: '' });
+        } finally {
+          if (revLock.isCurrent(snap.scope, snap.epoch)) { actionLockRef.current = false; setLocalBusy(false); }
+        }
+      });
+    }, reason: !can ? '需要营销写权限' : !prepared ? '请先准备画册' : false },
     { label: currentFile ? '下载 PDF' : '下载历史 PDF', icon: Download, onClick: () => { if (file) void op.execute(() => w.downloadFile(file)); }, hidden: !file },
     { label: '用邮箱发送', icon: Send, primary: !!currentFile, onClick: () => { if (!current || !currentFile) return; setComposeIntent({ to: contact?.email || '', subject: `${row.name}${customer ? ' · ' + customer.name : ''}`, fileIds: [current.fileId], links: customer ? [{ kind: 'customer', id: customer.id }] : [] }, `${w.session.user?.id || ''}:${w.workspace?.id || ''}`); w.go('emails'); }, reason: row.status === 'Draft' ? '请先准备画册' : !currentFile ? '请先生成本版画册 PDF' : !w.session.hasPermission('emails:write') ? '需要邮件权限' : false },
   ]} /></>;
@@ -179,7 +291,19 @@ function LookbookActions({ row, can }: { row: MarketLookbook; can: boolean }) {
 export function MarketingPage() {
   useInterfaceLanguage();
   const w = useMarket(), tab = w.route.section === 'lookbooks' ? 'lookbooks' : w.route.section === 'leads' ? 'leads' : 'campaigns', leadParent = w.route.section?.startsWith('campaign-leads:') ? w.route.section.slice('campaign-leads:'.length) : null;
+  const liveW = React.useRef(w); liveW.current = w;
   const [editor, setEditor] = useRouteDraft<ModuleEditorSpec | null>(null);
+  const [archiveDialog, setArchiveDialog] = useRouteDraft<ModuleEditorSpec | null>(null);
+  const scopeKey = `${w.session.sessionKey ?? w.session.user?.id ?? ''}\0${w.workspace?.id ?? ''}`;
+  const revLock = useRevisionLock(scopeKey, validRevision(w.workspace?.revision), () => { setEditor(null); setArchiveDialog(null); });
+  const runCommand = async (c: Parameters<typeof w.command>[0], snap: LockSnapshot) => {
+    if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('当前账号或公司已变化，请重新打开操作');
+    const receipt = snap.expectedRevision !== undefined
+      ? await liveW.current.command(c, { expectedRevision: snap.expectedRevision })
+      : await liveW.current.command(c);
+    revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
+    return receipt;
+  };
   const can = w.session.hasPermission('marketing:write');
   const productOptions = (selectedId?: string) => [
     { value: '', label: '未选择' },
@@ -187,7 +311,7 @@ export function MarketingPage() {
       .filter(p => p.status === 'active' || (!!selectedId && p.id === selectedId))
       .map(p => ({ value: p.id, label: `${p.sku} ${p.name}${p.status === 'archived' ? uiText('（已归档）') : ''}` })),
   ];
-  const campaignInput = (r?: MarketCampaign): ModuleEditorSpec => ({
+  const campaignInput = (r?: MarketCampaign): ModuleEditorSpec => { const snap = revLock.capture(); return {
     title: r ? '编辑营销活动' : '创建营销活动',
     sections: [
       { id: 'purpose', label: '活动目标与来源', fields: ['name', 'type', 'seasonId', 'showId', 'target', 'owner'] },
@@ -210,7 +334,7 @@ export function MarketingPage() {
       marketField('productId', '主推产品', { type: 'select', optionsOf: () => productOptions(r?.productIds[0]) }),
       marketField('note', '活动说明', { type: 'textarea' }),
     ],
-    submit: v => w.command({
+    submit: v => runCommand({
       type: 'market.campaign.save',
       payload: {
         id: r?.id,
@@ -222,9 +346,9 @@ export function MarketingPage() {
           note: marketText(v, 'note'), fileIds: r?.fileIds || [],
         },
       },
-    }),
-  });
-  const lookbookInput = (r?: MarketLookbook): ModuleEditorSpec => ({
+    }, snap),
+  }; };
+  const lookbookInput = (r?: MarketLookbook): ModuleEditorSpec => { const snap = revLock.capture(); return {
     title: r ? '编辑画册' : '创建画册',
     initialValues: r ? { ...marketFormValues(r), productId: r.productIds[0] || '' } : { name: '', customerId: '', productId: '', note: '' },
     fields: [
@@ -233,7 +357,7 @@ export function MarketingPage() {
       marketField('productId', '产品', { type: 'select', optionsOf: () => productOptions(r?.productIds[0]), required: true }),
       marketField('note', '介绍与说明', { type: 'textarea' }),
     ],
-    submit: v => w.command({
+    submit: v => runCommand({
       type: 'market.lookbook.save',
       payload: {
         id: r?.id,
@@ -243,8 +367,8 @@ export function MarketingPage() {
           note: marketText(v, 'note'), fileIds: r?.fileIds || [],
         },
       },
-    }),
-  });
+    }, snap),
+  }; };
   if (editor) return <MarketActionEditor spec={editor} onClose={() => setEditor(null)} />;
   if (leadParent && w.state) return <LeadList key={leadParent} source="campaign" parentId={leadParent} onBack={() => w.go('marketing', leadParent, { section: 'campaigns' })} />;
   const tabs = <Tabs<'campaigns' | 'lookbooks' | 'leads'> value={tab} onChange={value => w.go('marketing', undefined, { section: value })} options={[{ value: 'campaigns', label: '营销活动', count: w.state ? w.market.campaigns.length : undefined }, { value: 'leads', label: '全部线索', count: w.state ? w.market.leads.filter(l => l.status !== 'Converted' && l.status !== 'Lost').length || undefined : undefined }, { value: 'lookbooks', label: '产品画册', count: w.state ? w.market.lookbooks.length : undefined }]} />;
@@ -255,7 +379,7 @@ export function MarketingPage() {
     {w.loading && <div className="mist-col" style={{ gap: 12, padding: '16px 0', maxWidth: 680 }} role="status" aria-busy="true" aria-label={uiText('正在加载…')}><Skeleton height={18} width="36%" /><Skeleton height={12} /><Skeleton height={12} width="72%" /></div>}
   </MistPage>;
   if (tab === 'leads') return <MistPage><PageHeader eyebrow={uiText('客户与市场 · 线索')} title={uiText('营销推广')} />{tabs}<LeadPool state={w.state} today={marketBusinessDate(businessNow())} scopeKey={w.workspace?.id ?? ''} onOpen={l => l.source === 'campaign' ? w.go('marketing', undefined, { section: 'campaign-leads:' + l.parentId }) : w.go('seasons', l.parentId, { section: 'shows' })} /></MistPage>;
-  if (tab === 'lookbooks') return <ModuleWorkbench
+  if (tab === 'lookbooks') return <><ModuleWorkbench
     title="营销推广"
     eyebrow={uiText("客户与市场 · 产品画册")}
     tabs={tabs}
@@ -271,9 +395,9 @@ export function MarketingPage() {
     ]}
     rowActions={[
       ...(can ? [
-        { label: '准备资料', disabled: (r: MarketLookbook) => r.status !== 'Draft', disabledReason: (r: MarketLookbook) => r.status !== 'Draft' ? '仅草稿可准备资料' : undefined, run: (r: MarketLookbook) => w.command({ type: 'market.lookbook.status', payload: { id: r.id, status: 'Prepared' } }) },
-        { label: '退回草稿', disabled: (r: MarketLookbook) => r.status !== 'Prepared', disabledReason: (r: MarketLookbook) => r.status !== 'Prepared' ? '仅已准备画册可退回草稿' : undefined, run: (r: MarketLookbook) => w.command({ type: 'market.lookbook.status', payload: { id: r.id, status: 'Draft' } }) },
-        { label: '归档', confirmTitle: (r: MarketLookbook) => `归档画册 ${r.name}，归档后不能再修改`, disabled: (r: MarketLookbook) => r.status === 'Archived', disabledReason: (r: MarketLookbook) => r.status === 'Archived' ? '画册已归档' : undefined, run: (r: MarketLookbook) => w.command({ type: 'market.lookbook.status', payload: { id: r.id, status: 'Archived' } }) },
+        { label: '准备资料', disabled: (r: MarketLookbook) => r.status !== 'Draft', disabledReason: (r: MarketLookbook) => r.status !== 'Draft' ? '仅草稿可准备资料' : undefined, run: (r: MarketLookbook) => { const snap = revLock.capture(); return runCommand({ type: 'market.lookbook.status', payload: { id: r.id, status: 'Prepared' } }, snap); } },
+        { label: '退回草稿', disabled: (r: MarketLookbook) => r.status !== 'Prepared', disabledReason: (r: MarketLookbook) => r.status !== 'Prepared' ? '仅已准备画册可退回草稿' : undefined, run: (r: MarketLookbook) => { const snap = revLock.capture(); return runCommand({ type: 'market.lookbook.status', payload: { id: r.id, status: 'Draft' } }, snap); } },
+        { label: '归档', disabled: (r: MarketLookbook) => r.status === 'Archived', disabledReason: (r: MarketLookbook) => r.status === 'Archived' ? '画册已归档' : undefined, run: (r: MarketLookbook) => { const snap = revLock.capture(); setArchiveDialog({ title: `归档画册 ${r.name}，归档后不能再修改`, submitLabel: '归档', submitVariant: 'danger', fields: [], initialValues: {}, submit: () => runCommand({ type: 'market.lookbook.status', payload: { id: r.id, status: 'Archived' } }, snap) }); } },
       ] : []),
       { label: '导出资料 CSV', disabled: r => r.status === 'Draft' || !r.snapshots.length, disabledReason: r => r.status === 'Draft' ? '请先准备画册' : !r.snapshots.length ? '暂无冻结资料' : undefined, run: r => marketCsv(r.name, ['产品编码', '客户款号', '产品名称', '成分', '颜色', '规格'], r.snapshots.map(p => [p.sku, p.customerCode || '', p.name, p.composition || '', p.color || '', p.specification])) },
     ]}
@@ -304,6 +428,6 @@ export function MarketingPage() {
       </MarketDetailCard>
       <MarketAttachments kind="lookbook" row={r} locked={!can || r.status !== 'Draft'} />
     </>}
-  />;
+  /><ModuleEditorDialog spec={archiveDialog} onClose={() => setArchiveDialog(null)} /></>;
   return <CampaignWorkbench tabs={tabs} input={campaignInput} onEdit={setEditor} products={(r, can) => <MarketProductLinks kind="campaign" row={r} canWrite={can} />} attachments={(r, locked) => <MarketAttachments kind="campaign" row={r} locked={locked} />} history={id => <MarketHistory id={id} />} />;
 }

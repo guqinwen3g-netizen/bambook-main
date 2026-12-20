@@ -321,4 +321,115 @@ describe('营销推广工作台', () => {
     expect(dlg.textContent).toContain('原请求处理中');
     expect(dlg.textContent).not.toContain('资料已刷新，请关闭后重新打开。');
   });
+
+  it('W145 Pack A: 画册归档确认框捕获打开时刻 expectedRevision（非点击确认时刻）、失败保留原版本重试、单调推进、consumedRevision 防重放、0/无版本兼容与 A->B->A 丢弃过期回执', async () => {
+    const b = state.market.lookbooks[0];
+    b.status = 'Draft';
+    const repaintLookbooks = async (id: string, detail?: 'full') => {
+      const Page = MARKET_PAGES.marketing;
+      await act(async () => root!.render(<Nav.Provider value={{ route: { view: 'marketing', id, section: 'lookbooks', detail }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><Page /></Nav.Provider>));
+    };
+
+    // 1) Open Archive confirm dialog at rev 5, background advances to 9 -> MUST send 5
+    bridge.current.workspace = { id: 'ws-mkt', revision: 5 };
+    await mount(b.id, 'lookbooks', 'full');
+    await click('归档');
+    bridge.current.workspace = { id: 'ws-mkt', revision: 9 };
+    await repaintLookbooks(b.id, 'full');
+    const dlg = document.querySelector('[role="dialog"]')!;
+    bridge.current.run.mockRejectedValueOnce(new Error('归档暂未成功'));
+    await click('归档', dlg);
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'market.lookbook.status', payload: { id: b.id, status: 'Archived' } },
+      { expectedRevision: 5 },
+    );
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+
+    // Retry still sends 5; receipt advances monotonically to 12
+    bridge.current.run.mockResolvedValueOnce({ revision: 12, result: { id: b.id } });
+    await click('归档', dlg);
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'market.lookbook.status', payload: { id: b.id, status: 'Archived' } },
+      { expectedRevision: 5 },
+    );
+
+    // 2) Lagging refresh to 7 still sends monotonic 12; missing receipt revision consumes 12
+    bridge.current.workspace = { id: 'ws-mkt', revision: 7 };
+    await repaintLookbooks(b.id, 'full');
+    bridge.current.run.mockResolvedValueOnce({ result: { id: b.id } });
+    await click('准备资料');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'market.lookbook.status', payload: { id: b.id, status: 'Prepared' } },
+      { expectedRevision: 12 },
+    );
+
+    // Lagging refresh <= 12 omits expectedRevision (single-arg)
+    bridge.current.workspace = { id: 'ws-mkt', revision: 12 };
+    await repaintLookbooks(b.id, 'full');
+    await click('准备资料');
+    expect(bridge.current.run.mock.calls.at(-1)).toHaveLength(1);
+
+    // Strictly newer revision 13 clears consumed and sends 13
+    bridge.current.workspace = { id: 'ws-mkt', revision: 13 };
+    await repaintLookbooks(b.id, 'full');
+    await click('准备资料');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'market.lookbook.status', payload: { id: b.id, status: 'Prepared' } },
+      { expectedRevision: 13 },
+    );
+
+    // 3) revision === 0 boundary on PDF generation & A->B->A drops stale downloadFile + receipt
+    b.status = 'Prepared';
+    bridge.current.workspace = { id: 'ws-pdf-0', revision: 0 };
+    await repaintLookbooks(b.id, 'full');
+    bridge.current.run.mockResolvedValueOnce({ revision: 1, result: { fileId: 'pdf-0' } });
+    await click('生成画册 PDF');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'market.lookbook.document', payload: { id: b.id } },
+      { expectedRevision: 0 },
+    );
+
+    // Missing revision -> single-arg call
+    bridge.current.workspace = { id: 'ws-pdf-norev' };
+    await repaintLookbooks(b.id, 'full');
+    bridge.current.run.mockResolvedValueOnce({ result: { fileId: 'pdf-norev' } });
+    await click('生成画册 PDF');
+    expect(bridge.current.run.mock.calls.at(-1)).toHaveLength(1);
+
+    // A -> B -> A while archive dialog is open closes it, and while PDF run is in flight drops downloadFile
+    bridge.current.workspace = { id: 'ws-A', revision: 4 };
+    await repaintLookbooks(b.id, 'full');
+    await click('归档');
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    bridge.current.workspace = { id: 'ws-B', revision: 8 };
+    await repaintLookbooks(b.id, 'full');
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    let resolvePdf!: (v: unknown) => void;
+    bridge.current.workspace = { id: 'ws-A', revision: 4 };
+    await repaintLookbooks(b.id, 'full');
+    bridge.current.downloadFile.mockClear();
+    bridge.current.run.mockImplementationOnce(() => new Promise(res => { resolvePdf = res; }));
+    await click('生成画册 PDF');
+    bridge.current.workspace = { id: 'ws-B', revision: 8 };
+    await repaintLookbooks(b.id, 'full');
+    bridge.current.workspace = { id: 'ws-A', revision: 4 };
+    await repaintLookbooks(b.id, 'full');
+    await act(async () => { resolvePdf({ revision: 66, result: { fileId: 'stale-pdf' } }); });
+    expect(bridge.current.downloadFile).not.toHaveBeenCalled();
+
+    // Subsequent PDF & status actions in ws-A must NOT use dropped revision 66
+    await click('生成画册 PDF');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'market.lookbook.document', payload: { id: b.id } },
+      { expectedRevision: 4 },
+    );
+    bridge.current.workspace = { id: 'ws-A', revision: 4 };
+    await repaintLookbooks(b.id, 'full');
+    await click('退回草稿');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'market.lookbook.status', payload: { id: b.id, status: 'Draft' } },
+      { expectedRevision: 4 },
+    );
+  });
 });
