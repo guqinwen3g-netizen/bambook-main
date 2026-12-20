@@ -4606,6 +4606,15 @@ describe('W116 global EN traps and customs search placeholder', () => {
       expect(uiText('暂无操作记录')).toBe('No activity');
       expect(uiText('生产进度')).toBe('Production');
       expect(uiText('待核对')).toBe('Pending review');
+      // W122 R2 anti-hijack guards: no generic 需要{0}权限, {0} {1} 已完工, or 待{0}（{1}） regexes
+      // (Note: pre-existing "{0}权限" pattern in en-US-reviewed.ts is locked and out of W122 scope.)
+      expect(uiText('需要付款登记权限')).not.toContain('permission required');
+      expect(uiText('需要付款登记权限')).not.toBe('付款登记 permission required');
+      expect(uiText('需要面料QC权限')).toBe('Fabric QC permission required');
+      expect(uiText('需要成衣QC权限')).toBe('Garment QC permission required');
+      expect(uiText('采购已批 · 已完工')).toBe('PO approved · Completed');
+      expect(uiText('采购已批 · 已进生产')).toBe('PO approved · In production');
+      expect(uiText('待确认（补充说明）')).toBe('待确认（补充说明）');
     } finally {
       setInterfaceLanguage('zh-CN');
     }

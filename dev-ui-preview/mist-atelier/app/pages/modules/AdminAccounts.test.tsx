@@ -881,7 +881,7 @@ it('W122: translates AdminAccounts validation errors and AdminRoles drawers/dial
     expect(drawerEl.textContent).not.toMatch(HAS_FW_PAREN);
     await act(async () => button('Cancel').click());
 
-    // Create drawer validation & button text
+    // Create drawer validation, reference select options, and button text
     await act(async () => button('Create New Position').click());
     await act(async () => [...document.querySelectorAll('button')].find(b => b.textContent?.includes('Create role'))!.click());
     drawerEl = document.querySelector('.mist-drawer')!;
@@ -889,10 +889,26 @@ it('W122: translates AdminAccounts validation errors and AdminRoles drawers/dial
     expect(createBanner.textContent).toContain('Enter a role name');
     expect(createBanner.textContent).not.toMatch(HAS_ZH);
     expect(createBanner.textContent).not.toMatch(HAS_FW_PAREN);
+    const refSelect = drawerEl.querySelector<HTMLSelectElement>('select[aria-label="Reference role"]')!;
+    const refLabels = [...refSelect.options].map(o => o.textContent);
+    expect(refLabels).toContain('Start from blank');
+    expect(refLabels).toContain('Common role · Merchandiser');
+    expect(refLabels).toContain('Common role · Documents & customs');
+    expect(refLabels).toContain('Common role · Cashier');
+    expect(refLabels).toContain('Common role · Accountant');
+    expect(refLabels).toContain('Common role · HR & admin');
+    expect(refLabels).toContain('Common role · Read-only view');
+    for (const label of refLabels) {
+      expect(label).not.toMatch(HAS_ZH);
+      expect(label).not.toMatch(HAS_FW_PAREN);
+    }
     const createFoot = drawerEl.querySelector('.mist-drawer-foot')!;
     expect(createFoot.textContent).toContain('Create role (0 permissions)');
     expect(createFoot.textContent).not.toMatch(HAS_ZH);
     expect(createFoot.textContent).not.toMatch(HAS_FW_PAREN);
+    const roleTableHeaders = [...host.querySelectorAll('th, [role="columnheader"]')].map(th => th.textContent?.trim());
+    expect(roleTableHeaders).toContain('Active');
+    expect(roleTableHeaders.join(' ')).not.toMatch(HAS_ZH);
     type(field('Position name'), 'QA Lead');
     await act(async () => [...document.querySelectorAll('button')].find(b => b.textContent?.includes('Create role'))!.click());
     expect(drawerEl.querySelector('.mist-banner')!.textContent).toContain('Select at least one permission');
