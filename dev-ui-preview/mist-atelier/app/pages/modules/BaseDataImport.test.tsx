@@ -525,11 +525,20 @@ describe('BaseDataImport 并发与工作区切换', () => {
       expect(drawer.textContent).toContain('网络中断，结果待核对');
       expect(workspaceMock.dismissError).not.toHaveBeenCalled();
 
-      // 5xx 服务端异常同样保留全局提示，不调用 dismissError
-      workspaceMock.run.mockRejectedValueOnce(serverErr);
-      await act(async () => { getByRole(drawer, 'button', { name: '导入 3 行' }).click(); });
-      expect(drawer.textContent).toContain('服务暂不可用');
-      expect(workspaceMock.dismissError).not.toHaveBeenCalled();
+      // 5xx / status 0 / 408 / 429 / 无 status TypeError 均保留全局提示，不调用 dismissError
+      for (const nonClientErr of [
+        serverErr,
+        new TypeError('Failed to fetch'),
+        Object.assign(new Error('连接断开'), { status: 0 }),
+        Object.assign(new Error('请求超时'), { status: 408 }),
+        Object.assign(new Error('请求过于频繁'), { status: 429 }),
+      ]) {
+        workspaceMock.dismissError.mockClear();
+        workspaceMock.run.mockRejectedValueOnce(nonClientErr);
+        await act(async () => { getByRole(drawer, 'button', { name: '导入 3 行' }).click(); });
+        expect(drawer.textContent).toContain(nonClientErr.message);
+        expect(workspaceMock.dismissError).not.toHaveBeenCalled();
+      }
     } finally {
       act(() => root.unmount());
       host.remove();

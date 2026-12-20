@@ -237,11 +237,11 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
   const mountedRef = React.useRef(true);
   const workspaceId = workspace.workspace?.id;
   const workspaceIdRef = React.useRef(workspaceId);
-  const clearDrawerError = React.useCallback((dismissWorkspace = true) => {
+  const clearDrawerError = React.useCallback(() => {
     const previousError = lastErrorRef.current;
     lastErrorRef.current = '';
     setError('');
-    if (dismissWorkspace && previousError) {
+    if (previousError) {
       workspace.dismissError?.(previousError);
     }
   }, [workspace.dismissError]);
@@ -334,8 +334,8 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
         setError(message);
         const isPending = Boolean((problem as { mistPendingCommand?: unknown })?.mistPendingCommand);
         const status = (problem as { status?: unknown })?.status;
-        const isServerOrNetworkError = typeof status === 'number' && (status === 0 || status >= 500 || status === 408 || status === 429);
-        if (!isPending && !isServerOrNetworkError) {
+        const isConfirmedClientRejection = typeof status === 'number' && status >= 400 && status < 500 && status !== 408 && status !== 429;
+        if (!isPending && isConfirmedClientRejection) {
           lastErrorRef.current = message;
           workspace.dismissError?.(message);
         }

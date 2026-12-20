@@ -173,10 +173,16 @@ it('W128-Fix: maps standard service plan in both list and drawer select, preserv
  expect(servicePlanLabel('standard')).toBe('标准服务');
  expect(servicePlanLabel('enterprise')).toBe('enterprise');
  const customCompany={...company,id:'c2',name:'云帆纺织',slug:'yunfan',plan:'enterprise'};
- m.api.list.mockResolvedValue({companies:[company,customCompany]});
+ const standardCompany2={...company,id:'c3',name:'青石布业',slug:'qingshi',plan:'standard'};
+ m.api.list.mockResolvedValue({companies:[company,customCompany,standardCompany2]});
  m.api.update.mockResolvedValue({ok:true});
  await render();
  await wait(()=>expect(document.body.textContent).toContain('雾织贸易'));
+
+ // 公司列表单元格实际渲染中文「标准服务」
+ const companyTable=host.querySelector('[role="table"][aria-label="公司列表"]')!;
+ expect(companyTable.textContent).toContain('标准服务');
+ expect(companyTable.textContent).toContain('enterprise');
 
  // 默认 standard 公司：抽屉下拉显示「标准服务」而非原始 standard
  await act(async()=>(document.querySelector('[aria-label="管理 雾织贸易"]') as HTMLButtonElement).click());
@@ -185,7 +191,23 @@ it('W128-Fix: maps standard service plan in both list and drawer select, preserv
  expect(planSelect().value).toBe('standard');
  expect(planSelect().selectedOptions[0]?.textContent?.trim()).toBe('标准服务');
  expect(document.querySelector('[aria-label="自定义服务方案"]')).toBeNull();
+ // 纯空格自定义方案被拦截；切到另一家 standard 公司时 customPlanMode 重置
+ await act(async()=>{Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value')!.set!.call(planSelect(),'__custom__');planSelect().dispatchEvent(new Event('change',{bubbles:true}));});
+ await act(async()=>fill('自定义服务方案','   '));
+ await act(async()=>text('保存服务设置').click());
+ expect(document.body.textContent).toContain('请填写服务方案。');
+ expect(m.api.update).not.toHaveBeenCalled();
+
+ // 从已切到自定义未保存的 standard 公司切换到另一家 standard 公司，customPlanMode 重置
+ await act(async()=>document.querySelector<HTMLButtonElement>('aside[role="dialog"] button[aria-label="关闭"]')!.click());
+ await act(async()=>text('放弃更改离开').click());
+ await act(async()=>(document.querySelector('[aria-label="管理 青石布业"]') as HTMLButtonElement).click());
+ expect(planSelect().value).toBe('standard');
+ expect(document.querySelector('[aria-label="自定义服务方案"]')).toBeNull();
+
  // 切到自定义并输入保存
+ await act(async()=>document.querySelector<HTMLButtonElement>('aside[role="dialog"] button[aria-label="关闭"]')!.click());
+ await act(async()=>(document.querySelector('[aria-label="管理 雾织贸易"]') as HTMLButtonElement).click());
  await act(async()=>{Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value')!.set!.call(planSelect(),'__custom__');planSelect().dispatchEvent(new Event('change',{bubbles:true}));});
  await act(async()=>fill('自定义服务方案','pro-annual'));
  await act(async()=>text('保存服务设置').click());
@@ -200,6 +222,16 @@ it('W128-Fix: maps standard service plan in both list and drawer select, preserv
  await act(async()=>{Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value')!.set!.call(planSelect(),'standard');planSelect().dispatchEvent(new Event('change',{bubbles:true}));});
  await act(async()=>text('保存服务设置').click());
  await wait(()=>expect(m.api.update).toHaveBeenCalledWith('c2',expect.objectContaining({plan:'standard'})));
+
+ // 带首尾空格保存 standard 时自动收起自定义输入框
+ await act(async()=>document.querySelector<HTMLButtonElement>('aside[role="dialog"] button[aria-label="关闭"]')!.click());
+ await act(async()=>(document.querySelector('[aria-label="管理 青石布业"]') as HTMLButtonElement).click());
+ await act(async()=>{Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value')!.set!.call(planSelect(),'__custom__');planSelect().dispatchEvent(new Event('change',{bubbles:true}));});
+ await act(async()=>fill('自定义服务方案','  standard  '));
+ await act(async()=>text('保存服务设置').click());
+ await wait(()=>expect(m.api.update).toHaveBeenCalledWith('c3',expect.objectContaining({plan:'standard'})));
+ expect(document.querySelector('[aria-label="自定义服务方案"]')).toBeNull();
+ expect(planSelect().value).toBe('standard');
 });
 
 it('W128-Fix: shows credentials dialog alone after company creation and opens drawer only after closing dialog',async()=>{

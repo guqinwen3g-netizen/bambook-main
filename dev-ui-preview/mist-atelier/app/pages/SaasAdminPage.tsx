@@ -56,12 +56,12 @@ export function SaasAdminPage(){
   if(!ok)createUnsaved.restore();
  }
  async function save(){if(busyRef.current)return;if(edit.seats!==''&&(!/^\d+$/.test(edit.seats)||Number(edit.seats)<1)){setFormError('席位上限须为正整数，留空表示不限。');return;}if(!edit.plan.trim()){setFormError('请填写服务方案。');return;}if(company&&edit.status!==company.status&&edit.status!=='active'){setFormError('');setConfirmation({kind:'status'});return;}await persist();}
- async function persist(){if(!company||busyRef.current)return;const id=company.id;serviceUnsaved.release();const ok=await mutate(async()=>{const key=session.sessionKey;await platformAdminApi.update(id,{status:edit.status,plan:edit.plan.trim(),seatLimit:edit.seats===''?null:Number(edit.seats)});if(identity.current!==key)return;setConfirmation(null);await reload();toast(uiText('服务设置已保存'));});if(!ok)serviceUnsaved.restore();}
+ async function persist(){if(!company||busyRef.current)return;const id=company.id,trimmedPlan=edit.plan.trim();serviceUnsaved.release();const ok=await mutate(async()=>{const key=session.sessionKey;await platformAdminApi.update(id,{status:edit.status,plan:trimmedPlan,seatLimit:edit.seats===''?null:Number(edit.seats)});if(identity.current!==key)return;if(trimmedPlan!==edit.plan)setEdit(e=>({...e,plan:trimmedPlan}));if(trimmedPlan===company.plan)setCustomPlanMode(false);setConfirmation(null);await reload();toast(uiText('服务设置已保存'));});if(!ok)serviceUnsaved.restore();}
  const requestCloseDrawer=()=>{if(!busy&&!busyRef.current)serviceUnsaved.guard(()=>{setSelected(null);setFormError('');});};
  const requestCloseCreate=()=>{if(!busy&&!busyRef.current)createUnsaved.guard(()=>{setCreating(false);setFormError('');setDraft(blank);});};
  const closeConfirmation=()=>{if(!busy&&!busyRef.current){setConfirmation(null);setFormError('');}};
  const scopeKey=session.sessionKey??session.user?.id??'';
- const savedCustomPlan=company?.plan&&company.plan!==STANDARD_PLAN?company.plan:'';
+ const savedCustomPlan=company?.plan&&company.plan!==STANDARD_PLAN&&company.plan!==CUSTOM_PLAN_VALUE?company.plan:'';
  const planOptions=[{value:STANDARD_PLAN,label:'标准服务'},...(savedCustomPlan?[{value:savedCustomPlan,label:savedCustomPlan}]:[]),{value:CUSTOM_PLAN_VALUE,label:'自定义'}];
  const selectedPlanOption=customPlanMode?CUSTOM_PLAN_VALUE:edit.plan===STANDARD_PLAN||(savedCustomPlan&&edit.plan===savedCustomPlan)?edit.plan:CUSTOM_PLAN_VALUE;
  const visible=companies.filter(c=>(filter==='all'||c.status===filter)&&`${c.name} ${c.slug} ${c.legalName??''}`.toLowerCase().includes(query.toLowerCase()));
