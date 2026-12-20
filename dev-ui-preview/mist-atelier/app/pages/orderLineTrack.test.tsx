@@ -10,6 +10,7 @@ import {garmentMaterialFingerprint} from '../../../../server/src/shared/mistInte
 import { materialDeliveryFixture } from '../../../../server/src/mist/__tests__/materialDelivery';
 import { internalDeliveryFixture } from '../../../../server/src/mist/__tests__/internalDelivery';
 import { currentLineStage, lineStages, lineTrackLabel, orderLineFlags } from './orderLineTrack';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let host: HTMLElement, root: Root, s: MistState;
@@ -252,4 +253,41 @@ it('W78-Fix-A: includes patrol QC tasks in inspection stage blockers with patrol
     caption: '待业务恢复',
     target: { view: 'qc-workbench', id: 'patrol-1', section: 'patrol' },
   });
+});
+
+it('W122: renders lineStages and OrderLineFulfillment captions with uiUnit in en-US (including 项 -> items) and no CJK/fullwidth parens', async () => {
+  const HAS_ZH = /[\u4e00-\u9fff]/;
+  const HAS_FW_PAREN = /[（）]/;
+  try {
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    const o = order('garment');
+    const lItem = { ...line('garment'), id: 'l-item', unit: '项', qty: 100 } as MistOrderLine;
+    s.fulfillment.shipments.push({
+      id: 'shp-item', code: 'SHP-ITEM', state: 'departed', plannedDate: '2026-10-16',
+      lines: [{ orderId: o.id, lineId: lItem.id, quantity: 120 }],
+    } as never);
+    s.productions.push({ ...job('garment', 'done'), id: 'p-item', lineId: lItem.id });
+    s.fulfillment.productionFacts = [{ productionId: 'p-item', revision: 1, sizes: [], completion: { quantity: 120, sizeQuantities: [] } }] as never;
+
+    const stages = lineStages(s, o, lItem);
+    const completion = stages.find(stage => stage.key === 'completion')!;
+    const shipment = stages.find(stage => stage.key === 'shipment')!;
+    expect(completion.caption).toBe('120 items completed');
+    expect(shipment.caption).toBe('Departed 120 / 100 items');
+    expect(shipment.caption).not.toMatch(HAS_ZH);
+    expect(shipment.caption).not.toMatch(HAS_FW_PAREN);
+
+    act(() => root.render(<MistRoot><ToastProvider><OrderLineFulfillment state={s} order={o} line={lItem} go={vi.fn()} /></ToastProvider></MistRoot>));
+    const nav = getByRole(host, 'navigation', { name: 'Line progress' });
+    expect(nav.textContent).toContain('Departed 120 / 100 items');
+    expect(nav.textContent).toContain('120 items completed');
+    expect(nav.textContent).not.toMatch(HAS_ZH);
+    expect(nav.textContent).not.toMatch(HAS_FW_PAREN);
+  } finally {
+    await act(async () => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
 });

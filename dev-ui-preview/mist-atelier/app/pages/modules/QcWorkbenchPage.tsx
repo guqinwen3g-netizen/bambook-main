@@ -290,13 +290,13 @@ export function QcWorkbenchPage() {
     submit: async values => { const saved = await run({ type: 'fulfillment.qc.patrol', payload: { productionId: text(values, 'productionId'), purpose: text(values, 'purpose'), location: text(values, 'location'), contact: text(values, 'contact'), due: text(values, 'due') } }); setKind('patrol'); setSelected(String(saved.result.id || '')); } });
   const continueSpec = (task: FulfillmentQcTask): ModuleEditorSpec => {const baseline=decisionFingerprint(task),workspaceId=workspace?.id;return { title: task.kind === 'production' ? '确认继续生产' : '业务确认继续', submitLabel: task.kind === 'production' ? '确认继续生产' : '确认继续', fields: [field('note', '业务处理与恢复依据', 'textarea')], initialValues: { note: '' }, submit: values => runDecision(task.id,baseline,workspaceId,{ type: 'fulfillment.qc.continue', payload: { id: task.id, note: text(values, 'note') } }) };};
   const cancelSpec = (task: FulfillmentQcTask): ModuleEditorSpec => ({
-    title: `取消 QC 任务 · ${task.code}`,
+    title: ui`取消 QC 任务 · ${task.code}`,
     submitLabel: '确认取消',
     fields: [field('reason', '取消原因', 'text', false)],
     initialValues: { reason: '' },
     submit: async values => {
       await run({ type: 'fulfillment.qc.cancel', payload: { id: task.id, reason: text(values, 'reason'), sourceKind: task.source.kind } });
-      toast(`已取消 ${task.code}`);
+      toast(ui`已取消 ${task.code}`);
       setSelected('');
       setDrawer(false);
     },
@@ -373,7 +373,7 @@ export function QcWorkbenchPage() {
   })();
   const detail = current && state
     ? <QcTaskDetail task={current} state={state} me={session.user?.id || ''} canQc={canQc(current.domain)} canBusiness={session.hasPermission('orders:write')} locked={locked}
-        onClaim={() => void act({ type: 'fulfillment.qc.claim', payload: { id: current.id, domain: current.domain } }, `已认领 ${current.code}`)}
+        onClaim={() => void act({ type: 'fulfillment.qc.claim', payload: { id: current.id, domain: current.domain } }, ui`已认领 ${current.code}`)}
         onReport={() => setReportTaskId(current.id)}
         onConfirm={() => setDialog(confirmSpec(current))}
         onContinue={() => setDialog(continueSpec(current))}
@@ -451,9 +451,9 @@ function QcTaskDetail({ task, state, me, canQc, canBusiness, canRelease, locked,
   const fact = production ? state.fulfillment.productionFacts?.find(item => item.productionId === production.id) : undefined;
   const sizes = fact?.completion?.sizeQuantities.length ? fact.completion.sizeQuantities : fact?.sizes || [];
   const sample = state.fulfillment.samples.find(item => item.id === task.sampleId);
-  const claimReason = !canQc ? `需要${DOMAIN_LABEL[task.domain]}权限` : sourceBlocker || (task.assigneeId && !mine ? `已由 ${task.assignee} 认领` : false);
-  const reportReason = !canQc ? `需要${DOMAIN_LABEL[task.domain]}权限` : task.quarantine?.disposedAt || task.incoming?.releasedAt ? '本批已处置' : sourceBlocker || (!task.assigneeId ? '请先认领任务' : !mine ? `仅当前QC（${task.assignee}）可提交` : false);
-  const handoverReason = (verb: string) => !canQc ? `需要${DOMAIN_LABEL[task.domain]}权限` : sourceBlocker || (task.state === 'reported' ? `已出结论，不能${verb}；需复验请追加报告` : task.assigneeId && !mine ? `仅当前QC（${task.assignee}）可${verb}` : false);
+  const claimReason = !canQc ? ui`需要${uiText(DOMAIN_LABEL[task.domain])}权限` : sourceBlocker || (task.assigneeId && !mine ? ui`已由 ${task.assignee} 认领` : false);
+  const reportReason = !canQc ? ui`需要${uiText(DOMAIN_LABEL[task.domain])}权限` : task.quarantine?.disposedAt || task.incoming?.releasedAt ? uiText('本批已处置') : sourceBlocker || (!task.assigneeId ? uiText('请先认领任务') : !mine ? ui`仅当前QC（${task.assignee}）可提交` : false);
+  const handoverReason = (verb: '转交' | '改期') => !canQc ? ui`需要${uiText(DOMAIN_LABEL[task.domain])}权限` : sourceBlocker || (task.state === 'reported' ? uiText(verb === '转交' ? '已出结论，不能转交；需复验请追加报告' : '已出结论，不能改期；需复验请追加报告') : task.assigneeId && !mine ? (verb === '转交' ? ui`仅当前QC（${task.assignee}）可转交` : ui`仅当前QC（${task.assignee}）可改期`) : false);
   const confirmable = task.kind === 'sample' && task.source.kind === 'orderLine' && task.state === 'reported';
   const ownerId = task.source.kind === 'orderLine' ? state.orders.find(order => order.id === (task.source as { orderId: string }).orderId)?.ownerId : undefined;
   const continuable = task.state === 'awaiting_business' || (task.kind === 'sample' && task.businessConfirmation?.result === 'approved' && !task.businessContinued);
@@ -530,13 +530,17 @@ function QcBusinessHistory({task,state}:{task:FulfillmentQcTask;state:MistState}
 }
 
 function QcReportCard({ report, domain, unit, production, latest }: { report: FulfillmentQcReport; domain: Domain; unit: string; production: boolean; latest: boolean }) {
+  const locale = useInterfaceLanguage();
+  const displayUnit = uiUnit(unit);
+  const qtyUnit = (n: number | string) => displayUnit ? `${n} ${displayUnit}` : String(n);
+  const listSep = locale === 'en-US' ? ', ' : '、';
   return <div className="mist-col" data-qc-report={report.id}>
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><b>{report.report}</b><Pill tone={RESULT_TONE[report.result]}>{uiText(RESULT_LABEL[report.result])}</Pill>{report.previousReportId && <span className="mist-note">{uiText("复验")}</span>}{latest && <span className="mist-note">{uiText("当前")}</span>}<span className="mist-spacer" /><span className="mist-note">{report.reviewer} · {businessWhen(report.reviewedAt)}</span></div>
     {report.location && <div className="mist-row"><span>{uiText("检查地点")}</span><span>{report.location}</span></div>}
     {report.opinion && <p className="mist-sub">{report.opinion}</p>}
     {(production||!!report.sizeChecks?.length) && domain === 'garment' && <DataTable ariaLabel={ui`${report.report} · 生产尺码检查`} rows={(report.sizeChecks || []).map((check, index) => ({ ...check, key: `${check.size}:${index}` }))} rowKey={check => check.key} columns={[{ key: 'size', width: '96px', header: '实际尺码', render: check => <span style={{ whiteSpace: 'nowrap' }}>{check.size}</span> }, { key: 'inspected', width: '112px', header: '实际检查件数', align: 'right', render: check => check.inspected }, { key: 'result', width: '96px', header: '各码结论', render: check => uiText(check.result === 'pass' ? '通过' : '不通过') }, { key: 'basis', width: 'minmax(180px,1fr)', header: '检查依据', render: check => check.evidence }]} empty={<EmptyState title={uiText("未记录本次实际尺码检查")} compact />} />}
-    {report.aql && <Facts cols={2} items={[{ label: 'AQL 抽样', value: `批量 ${report.aql.lotSize} ${unit} · 抽检 ${report.aql.inspected} ${unit}（应抽 ${report.aql.outcome.sampleSize} ${unit}）` }, { label: '缺陷', value: `致命 ${report.aql.critical} · 严重 ${report.aql.major}（Ac ${report.aql.outcome.major.accept}）· 轻微 ${report.aql.minor}（Ac ${report.aql.outcome.minor.accept}）` }, { label: '抽样判定', value: uiText(report.aql.outcome.result === 'pass' ? '允收' : '拒收') }, ...(report.aql.defects ? [{ label: '缺陷内容', value: report.aql.defects }] : [])]} />}
-    {report.fabricInspection && <Facts cols={2} items={[{ label: '四分制', value: `${report.fabricInspection.rolls.length} 卷 · ${report.fabricInspection.outcome.totalYards} 码 · ${report.fabricInspection.outcome.pointsPer100} 分/100 平方码（允收 ${report.fabricInspection.limit}）` }, { label: '验布判定', value: report.fabricInspection.outcome.result === 'pass' ? uiText('允收') : `${uiText('拒收')}${report.fabricInspection.outcome.rejectedRolls.length ? ` · ${uiText('超分卷')} ` + report.fabricInspection.outcome.rejectedRolls.join('、') : ''}` }, ...(() => { const lots = [...new Set(report.fabricInspection.rolls.map(r => r.dyeLot).filter(Boolean))]; return lots.length ? [{ label: '验布缸号', value: lots.join('、') }] : []; })(), ...Object.entries({ 色差: report.fabricInspection.lab.shade, 经向缩率: report.fabricInspection.lab.shrinkageWarp !== undefined ? report.fabricInspection.lab.shrinkageWarp + '%' : undefined, 纬向缩率: report.fabricInspection.lab.shrinkageWeft !== undefined ? report.fabricInspection.lab.shrinkageWeft + '%' : undefined, 色牢度: report.fabricInspection.lab.colourfastness }).filter(([, v]) => v !== undefined).map(([label, v]) => ({ label, value: String(v) }))]} />}
+    {report.aql && <Facts cols={2} items={[{ label: 'AQL 抽样', value: ui`批量 ${qtyUnit(report.aql.lotSize)} · 抽检 ${qtyUnit(report.aql.inspected)}（应抽 ${qtyUnit(report.aql.outcome.sampleSize)}）` }, { label: '缺陷', value: ui`致命 ${report.aql.critical} · 严重 ${report.aql.major}（Ac ${report.aql.outcome.major.accept}）· 轻微 ${report.aql.minor}（Ac ${report.aql.outcome.minor.accept}）` }, { label: '抽样判定', value: uiText(report.aql.outcome.result === 'pass' ? '允收' : '拒收') }, ...(report.aql.defects ? [{ label: '缺陷内容', value: report.aql.defects }] : [])]} />}
+    {report.fabricInspection && <Facts cols={2} items={[{ label: '四分制', value: ui`${report.fabricInspection.rolls.length} 卷 · ${report.fabricInspection.outcome.totalYards} 码 · ${report.fabricInspection.outcome.pointsPer100} 分/100 平方码（允收 ${report.fabricInspection.limit}）` }, { label: '验布判定', value: report.fabricInspection.outcome.result === 'pass' ? uiText('允收') : `${uiText('拒收')}${report.fabricInspection.outcome.rejectedRolls.length ? ` · ${uiText('超分卷')} ` + report.fabricInspection.outcome.rejectedRolls.join(listSep) : ''}` }, ...(() => { const lots = [...new Set(report.fabricInspection.rolls.map(r => r.dyeLot).filter(Boolean))]; return lots.length ? [{ label: '验布缸号', value: lots.join(listSep) }] : []; })(), ...Object.entries({ 色差: report.fabricInspection.lab.shade, 经向缩率: report.fabricInspection.lab.shrinkageWarp !== undefined ? report.fabricInspection.lab.shrinkageWarp + '%' : undefined, 纬向缩率: report.fabricInspection.lab.shrinkageWeft !== undefined ? report.fabricInspection.lab.shrinkageWeft + '%' : undefined, 色牢度: report.fabricInspection.lab.colourfastness }).filter(([, v]) => v !== undefined).map(([label, v]) => ({ label, value: String(v) }))]} />}
     {report.garmentChecks && <Facts cols={2} items={[
       ...(report.garmentChecks.packaging ? [{ label: '包装与正侧唛', value: uiText(GARMENT_CHECK_LABEL[report.garmentChecks.packaging]) }] : []),
       ...(report.garmentChecks.labelling ? [{ label: '洗水标 / 吊牌', value: uiText(GARMENT_CHECK_LABEL[report.garmentChecks.labelling]) }] : []),

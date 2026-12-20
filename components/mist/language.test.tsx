@@ -4405,6 +4405,7 @@ describe('Wave 70-Fix-A i18n EN coverage & hijack closure', () => {
     try {
       setInterfaceLanguage('zh-CN');
       expect(uiUnit('个')).toBe('个');
+      expect(uiUnit('项')).toBe('项');
       expect(uiUnit(' 米 ')).toBe('米');
       expect(uiUnit('件')).toBe('件');
       expect(uiUnit('')).toBe('');
@@ -4415,6 +4416,8 @@ describe('Wave 70-Fix-A i18n EN coverage & hijack closure', () => {
       await ensureEnglishCatalogue();
       expect(uiUnit('个')).toBe('pcs');
       expect(uiUnit(' 个 ')).toBe('pcs');
+      expect(uiUnit('项')).toBe('items');
+      expect(uiUnit(' 项 ')).toBe('items');
       expect(uiUnit('米')).toBe('m');
       expect(uiUnit('件')).toBe('pcs');
       expect(uiUnit('')).toBe('');
@@ -4422,6 +4425,7 @@ describe('Wave 70-Fix-A i18n EN coverage & hijack closure', () => {
       expect(uiUnit(null)).toBe('');
       // KPI counter suffix in reviewedEnglish remains empty
       expect(uiText('个')).toBe('');
+      expect(uiText('项')).toBe('');
       // Action verbs vs timeline past participles stay separated
       expect(uiText('借出样品')).toBe('Lend');
       expect(uiText('寄出样品')).toBe('Send');

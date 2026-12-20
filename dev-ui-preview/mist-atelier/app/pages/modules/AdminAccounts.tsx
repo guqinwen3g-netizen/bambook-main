@@ -469,7 +469,7 @@ function roleDraftSnapshot(d: RoleDraft): string {
 
 /** 岗位与权限：老板按公司实际岗位新建 / 改名 / 删除自定义岗位，并按模块调整非总经理岗位的权限（服务器同样只许老板办理、并记审计）。 */
 export function AdminRoles() {
-  useInterfaceLanguage();
+  const locale = useInterfaceLanguage();
   const session = useMistSession(), toast = useToast(), owner = session.hasRole('owner');
   const { data, loading, error, load } = useDirectory();
   const [catalog, setCatalog] = React.useState<Array<{ scope: string; description: string | null }> | null>(null), [catalogError, setCatalogError] = React.useState('');
@@ -558,9 +558,9 @@ export function AdminRoles() {
     ]} empty={<EmptyState title={uiText("没有岗位")} />} footer={rolePagination.pages > 1 ? <Pagination page={rolePagination.page} pages={rolePagination.pages} onChange={rolePagination.setPage} /> : undefined} /></Card>
 
     <Drawer open={!!editing} onClose={requestCloseEditing} title={editing ? ui`${editing.role.name} · 权限` : ''} size="lg" sub={uiText(editing ? `${counts(editing.role.id)} 人在岗` : undefined)}
-      footer={<div className="mist-row">{owner && editing && !isSuperAdmin(editing.role) && <Button variant="primary" disabled={!catalog || (!added.length && !removed.length)} onClick={() => setConfirming(true)}>{uiText("保存（新增 ")}{added.length}{uiText(" · 移除 ")}{removed.length}）</Button>}<Button disabled={busy} onClick={requestCloseEditing}>{uiText("取消")}</Button></div>}>
+      footer={<div className="mist-row">{owner && editing && !isSuperAdmin(editing.role) && <Button variant="primary" disabled={!catalog || (!added.length && !removed.length)} onClick={() => setConfirming(true)}>{ui`保存（新增 ${added.length} · 移除 ${removed.length}）`}</Button>}<Button disabled={busy} onClick={requestCloseEditing}>{uiText("取消")}</Button></div>}>
       {editing && <>
-        {saveError && <Banner tone="bad" title={uiText("未保存")}>{saveError}</Banner>}
+        {saveError && <Banner tone="bad" title={uiText("未保存")}>{uiText(saveError)}</Banner>}
         {isSuperAdmin(editing.role) ? <Pill plain>{uiText("全部权限")}</Pill> : catalogError ? <Banner tone="bad" title={uiText("权限目录读取失败")}>{catalogError}</Banner> : !catalog ? <LoadingRows label="读取权限目录…" /> :
           <JobPermissionEditor catalog={scopes} value={editing.next} readOnly={busy || !owner} onChange={next => setEditing({ ...editing, next })} />}
       </>}
@@ -572,10 +572,10 @@ export function AdminRoles() {
       {removed.length > 0 && <><b>{uiText("移除")}</b><ul>{removed.map(sc => <li key={sc}>{describe(sc)}</li>)}</ul></>}
     </Dialog>
 
-    <Drawer open={!!draft} size={draft?.mode === 'create' ? 'lg' : undefined} onClose={requestCloseDraft} title={uiText(draft?.mode === 'create' ? '新建岗位' : draft?.role ? `编辑「${draft.role.name}」` : '')}
-      footer={<div className="mist-row"><Button variant="primary" loading={busy} onClick={() => void saveDraft()}>{uiText(draft?.mode === 'create' ? `创建岗位（${draft.permissions.length} 项权限）` : '保存')}</Button><Button disabled={busy} onClick={requestCloseDraft}>{uiText("取消")}</Button></div>}>
+    <Drawer open={!!draft} size={draft?.mode === 'create' ? 'lg' : undefined} onClose={requestCloseDraft} title={draft?.mode === 'create' ? uiText('新建岗位') : draft?.role ? ui`编辑「${draft.role.name}」` : ''}
+      footer={<div className="mist-row"><Button variant="primary" loading={busy} onClick={() => void saveDraft()}>{draft?.mode === 'create' ? ui`创建岗位（${draft.permissions.length} 项权限）` : uiText('保存')}</Button><Button disabled={busy} onClick={requestCloseDraft}>{uiText("取消")}</Button></div>}>
       {draft && <>
-        {saveError && <Banner tone="bad" title={uiText("未保存")}>{saveError}</Banner>}
+        {saveError && <Banner tone="bad" title={uiText("未保存")}>{uiText(saveError)}</Banner>}
         <FormGrid cols={1}>
           <Field label={uiText("岗位名称")} required><TextInput aria-label={uiText("岗位名称")} value={draft.name} maxLength={40} onChange={e => setDraft({ ...draft, name: e.target.value })} /></Field>
           <Field label={uiText("说明")}><TextArea aria-label={uiText("岗位说明")} value={draft.description} maxLength={200} onChange={e => setDraft({ ...draft, description: e.target.value })} /></Field>
@@ -585,11 +585,11 @@ export function AdminRoles() {
           <JobPermissionEditor catalog={scopes} value={draft.permissions} readOnly={busy} onChange={permissions => setDraft({ ...draft, permissions })} />)}
       </>}
     </Drawer>
-    <Dialog open={!!removing} onClose={() => !busy && setRemoving(null)} tone="warn" title={uiText(removing ? `删除岗位「${removing.name}」？` : '')}
+    <Dialog open={!!removing} onClose={() => !busy && setRemoving(null)} tone="warn" title={removing ? ui`删除岗位「${removing.name}」？` : ''}
       description={uiText(removingHolders.length ? `还有 ${removingHolders.length} 人在此岗位，请先为他们调岗后再删除。` : '删除后不可恢复；该岗位的权限组合一并移除，记入审计。')}
       footer={<div className="mist-row"><Button variant="danger" loading={busy} disabled={removingHolders.length > 0} onClick={() => void remove()}>{uiText("删除岗位")}</Button><Button disabled={busy} onClick={() => setRemoving(null)}>{uiText("取消")}</Button></div>}>
-      {saveError && <Banner tone="bad" title={uiText("未删除")}>{saveError}</Banner>}
-      {removingHolders.length > 0 && <ul>{removingHolders.slice(0, 8).map(u => <li key={u.id}>{u.displayName}（{uiText(ACCOUNT_STATUS[u.status]?.label ?? u.status)}）</li>)}</ul>}
+      {saveError && <Banner tone="bad" title={uiText("未删除")}>{uiText(saveError)}</Banner>}
+      {removingHolders.length > 0 && <ul>{removingHolders.slice(0, 8).map(u => { const st = uiText(ACCOUNT_STATUS[u.status]?.label ?? u.status); return <li key={u.id}>{locale === 'en-US' ? `${u.displayName} (${st})` : `${u.displayName}（${st}）`}</li>; })}</ul>}
     </Dialog>
     {editUnsaved.dialog}
     {draftUnsaved.dialog}
