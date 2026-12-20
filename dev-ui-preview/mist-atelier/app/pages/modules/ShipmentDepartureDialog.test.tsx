@@ -263,3 +263,64 @@ it('W122 RT S8: allows multi-element reorder, duplicate dedupe, user own attachm
  expect(document.body.textContent).toContain('发货附件已更新，请重新打开后核对');
  expect(document.body.textContent).not.toContain('出运附件已更新');
 });
+
+it('W144: locks opened expectedRevision against background advance, keeps it on retry, supports 0, and omits invalid/missing revision',async()=>{
+ // 1. Captures opened revision (5), stays 5 after background advance (9), preserves on failure retry
+ store.workspace={id:'company-a',revision:5} as any;
+ store.run.mockRejectedValueOnce(new Error('409 conflict'));
+ store.run.mockResolvedValueOnce({});
+ render();
+ const basis=getByRole(document.body,'textbox',{name:'实际离港 / 起飞依据'}) as HTMLTextAreaElement;
+ act(()=>{Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(basis,'开航通知');basis.dispatchEvent(new Event('input',{bubbles:true}));});
+ store.workspace={id:'company-a',revision:9} as any;
+ render();
+ await act(async()=>getByRole(document.body,'button',{name:'登记离港'}).click());
+ expect(store.run).toHaveBeenLastCalledWith(expect.objectContaining({type:'fulfillment.shipments.depart'}),{expectedRevision:5});
+ expect(close).not.toHaveBeenCalled();
+ await act(async()=>getByRole(document.body,'button',{name:'登记离港'}).click());
+ expect(store.run).toHaveBeenLastCalledWith(expect.objectContaining({type:'fulfillment.shipments.depart'}),{expectedRevision:5});
+ expect(close).toHaveBeenCalledTimes(1);
+
+ // 2. Supports revision 0 boundary explicitly
+ close.mockClear();store.run.mockReset();store.run.mockResolvedValueOnce({});
+ store.workspace={id:'company-a',revision:0} as any;
+ act(()=>root.unmount());root=createRoot(host);render();
+ const basisZero=getByRole(document.body,'textbox',{name:'实际离港 / 起飞依据'}) as HTMLTextAreaElement;
+ act(()=>{Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(basisZero,'零版本离港');basisZero.dispatchEvent(new Event('input',{bubbles:true}));});
+ await act(async()=>getByRole(document.body,'button',{name:'登记离港'}).click());
+ expect(store.run).toHaveBeenCalledWith(expect.objectContaining({type:'fulfillment.shipments.depart'}),{expectedRevision:0});
+
+ // 3. Missing or invalid revision omits second arg (legacy mock compatibility)
+ for (const badRev of [undefined,-1,Number.NaN,1.5]) {
+  close.mockClear();store.run.mockReset();store.run.mockResolvedValueOnce({});
+  store.workspace=(badRev===undefined?{id:'company-a'}:{id:'company-a',revision:badRev}) as any;
+  act(()=>root.unmount());root=createRoot(host);render();
+  const input=getByRole(document.body,'textbox',{name:'实际离港 / 起飞依据'}) as HTMLTextAreaElement;
+  act(()=>{Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(input,'兼容旧版');input.dispatchEvent(new Event('input',{bubbles:true}));});
+  await act(async()=>getByRole(document.body,'button',{name:'登记离港'}).click());
+  expect(store.run).toHaveBeenCalledTimes(1);
+  expect(store.run.mock.calls[0]).toHaveLength(1);
+ }
+});
+
+it('W144 R2: does not recapture openedRevisionRef and drops in-flight receipt when workspace.id changes with identical shipment.id',async()=>{
+ let resolveRun!:(value:unknown)=>void;
+ store.workspace={id:'company-a',revision:5} as any;
+ store.run.mockImplementationOnce(()=>new Promise(resolve=>{resolveRun=resolve;}));
+ render();
+ const basis=getByRole(document.body,'textbox',{name:'实际离港 / 起飞依据'}) as HTMLTextAreaElement;
+ act(()=>{Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(basis,'飞行中切换公司');basis.dispatchEvent(new Event('input',{bubbles:true}));});
+ const submitButton=getByRole(document.body,'button',{name:'登记离港'});
+ await act(async()=>{submitButton.click();});
+ expect(store.run).toHaveBeenCalledTimes(1);
+ expect(store.run).toHaveBeenCalledWith(expect.objectContaining({type:'fulfillment.shipments.depart'}),{expectedRevision:5});
+
+ // Switch workspace while shipment.id is unchanged: invalidSource closes dialog once
+ store.workspace={id:'company-b',revision:12} as any;
+ render();
+ expect(close).toHaveBeenCalledTimes(1);
+
+ // Resolve old in-flight receipt after workspace switch: must NOT call onClose again
+ await act(async()=>{resolveRun({revision:6,result:{}});});
+ expect(close).toHaveBeenCalledTimes(1);
+});

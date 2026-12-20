@@ -11,7 +11,7 @@ import React from 'react';
 import { Anchor, ArrowRight, Boxes, CalendarClock, CheckCircle2, Download, Eye, FilePlus2, FileText, Pencil, Plane, Plus, ScrollText, SearchX, Send, Ship, Stamp, Undo2, Wallet, X } from 'lucide-react';
 import { View as AppView } from '../../../../../types';
 import { useToast, FormFooter, BackLink, Banner, Button, Card, CardHeader, Checkbox, Checklist, DataTable, Dropdown, EmptyState, Facts, Field, FormGrid, FormSection, KeyValue, MistPage, Mono, PageHeader, Pagination, Pill, Pipeline, SearchField, Select, Tabs, TextArea, TextInput, TextLink, Timeline, Toolbar, VerticalSteps, type Column, type Tone } from '../../../../../components/mist';
-import type { MistFile, MistState, MistShipmentReleaseGate } from '../../../../../server/src/shared/mistWorkspace';
+import type { MistCommand, MistFile, MistState, MistShipmentReleaseGate } from '../../../../../server/src/shared/mistWorkspace';
 import type { FulfillmentDocument, FulfillmentSample, FulfillmentShipment, ShipmentLine } from '../../../../../server/src/shared/mistFulfillment';
 import {stableJson} from '../../../../../server/src/shared/stableJson';
 import { addToMap, mapNumber } from '../../../../../server/src/shared/numericMap';
@@ -25,7 +25,7 @@ import { isDomesticOrder, isDomesticShipment, isDomesticVatInvoice, domesticInvo
 import { isOrderTerminated } from '../../../../../server/src/shared/mistOrderGovernance';
 import { DomesticInvoiceDialog, orderRemainingMinor } from './DomesticInvoiceDialog';
 import { OVER_SHIP_REQUIRED, SHORT_SHIP_HINT, lineShipLimit, pendingOverShip, shipmentToleranceCheck } from '../../../../../server/src/shared/mistOrderClosure';
-import { useMistWorkspace } from '../../runtime/workspace';
+import { useMistWorkspace, type MistWorkspaceContext } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
 import { preferredDomain, rememberPreferredDomain } from '../../runtime/domainPreference';
 import { useNav } from '../../nav';
@@ -117,6 +117,17 @@ const nextLocalRowId = () => (typeof crypto !== 'undefined' && typeof crypto.ran
     ? crypto.randomUUID()
     : `row-${Date.now()}-${++localRowSeq}-${Math.random().toString(36).slice(2, 10)}`);
 
+const validRevision = (revision: unknown): number | undefined =>
+    typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+const runWithRevision = (
+    runFn: MistWorkspaceContext['run'],
+    command: MistCommand,
+    expectedRevision: number | undefined,
+) => {
+    const rev = validRevision(expectedRevision);
+    return rev !== undefined ? runFn(command, { expectedRevision: rev }) : runFn(command);
+};
+
 export function groupShipmentLines(lines: ShipmentLine[]): ShipmentLine[] {
     const groups = new Map<string,ShipmentLine>();
     for (const line of lines) {
@@ -154,6 +165,37 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
     const stockOptions = workspace?.shipmentStockOptions || [];
     const baseline=React.useRef({state,workspaceId:workspace?.id,stockOptions});
     const liveSource=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision,stockOptions});liveSource.current={state,workspaceId:workspace?.id,revision:workspace?.revision,stockOptions};
+    const editorMountedRef = React.useRef(true);
+    const curEditorWorkspaceId = workspace?.id ?? '';
+    const curEditorShipmentId = shipment?.id ?? '';
+    const editorIdentityRef = React.useRef({ workspaceId: curEditorWorkspaceId, shipmentId: curEditorShipmentId });
+    const ackRevisionRef = React.useRef<number | undefined>(undefined);
+    const consumedRevisionRef = React.useRef<number | null>(null);
+    const lastObservedRevisionRef = React.useRef<number | undefined>(validRevision(workspace?.revision));
+    const currentValidRevision = validRevision(workspace?.revision);
+    if (editorIdentityRef.current.workspaceId !== curEditorWorkspaceId || editorIdentityRef.current.shipmentId !== curEditorShipmentId) {
+        editorIdentityRef.current = { workspaceId: curEditorWorkspaceId, shipmentId: curEditorShipmentId };
+        ackRevisionRef.current = undefined;
+        consumedRevisionRef.current = null;
+        lastObservedRevisionRef.current = currentValidRevision;
+    } else if (currentValidRevision !== lastObservedRevisionRef.current) {
+        lastObservedRevisionRef.current = currentValidRevision;
+        if (currentValidRevision !== undefined && (consumedRevisionRef.current === null || currentValidRevision > consumedRevisionRef.current)) {
+            consumedRevisionRef.current = null;
+        }
+    }
+    const resolveEditorRevision = (liveRev: number | undefined): number | undefined => {
+        const baseRev = liveRev !== undefined && ackRevisionRef.current !== undefined
+            ? Math.max(liveRev, ackRevisionRef.current)
+            : (ackRevisionRef.current ?? liveRev);
+        return baseRev !== undefined && consumedRevisionRef.current !== null && baseRev <= consumedRevisionRef.current
+            ? undefined
+            : baseRev;
+    };
+    React.useEffect(() => {
+        editorMountedRef.current = true;
+        return () => { editorMountedRef.current = false; };
+    }, []);
     const editorIndex = React.useMemo(() => {
         const orderById = new Map<string, MistState['orders'][number]>();
         const orderLineById = new Map<string, MistState['orderLines'][number]>();
@@ -491,10 +533,37 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
             return [{ line, order, reserved, check: shipmentToleranceCheck(line, order.governance?.contract, reserved + quantity), pending: pendingOverShip(line) }];
         });
     }, [state, lines, editorIndex, locale, englishReady]);
-    const requestOverShip = async (item: typeof toleranceChecks[number]) => { if (!canRequestOverShip || blocked || busyRef.current) return; busyRef.current = true; setFailure(''); setOverNotice(''); setBusy(true); try {
-        await run({ type: 'order.governance.requestOverShip', payload: { orderId: item.order.id, lineId: item.line.id, quantity: item.check.cumulative, reason: (overReason[item.line.id] || '').trim() } });
-        setOverNotice(`已发起超量出运申请：${item.line.style} 累计 ${item.check.cumulative} ${uiUnit(item.line.unit)}，等待订单审批人在审批中心决定。`);
-    } catch (e) { setFailureTitle('validate'); setFailure(e instanceof Error ? e.message : '超量出运申请未提交'); } finally { busyRef.current = false; setBusy(false); } };
+    const requestOverShip = async (item: typeof toleranceChecks[number]) => {
+        if (!canRequestOverShip || blocked || busyRef.current) return;
+        const boundWorkspaceId = baseline.current.workspaceId;
+        if (liveSource.current.workspaceId !== boundWorkspaceId) {
+            setFailureTitle('validate');
+            setFailure('工作区已切换，请重新打开后核对');
+            return;
+        }
+        const expectedRevision = resolveEditorRevision(validRevision(liveSource.current.revision));
+        busyRef.current = true; setFailure(''); setOverNotice(''); setBusy(true);
+        try {
+            const receipt = await runWithRevision(run, { type: 'order.governance.requestOverShip', payload: { orderId: item.order.id, lineId: item.line.id, quantity: item.check.cumulative, reason: (overReason[item.line.id] || '').trim() } }, expectedRevision);
+            const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
+            if (nextRev !== undefined) {
+                ackRevisionRef.current = ackRevisionRef.current !== undefined ? Math.max(ackRevisionRef.current, nextRev) : nextRev;
+                consumedRevisionRef.current = null;
+            } else if (expectedRevision !== undefined) {
+                consumedRevisionRef.current = expectedRevision;
+            }
+            if (editorMountedRef.current && liveSource.current.workspaceId === boundWorkspaceId) {
+                setOverNotice(`已发起超量出运申请：${item.line.style} 累计 ${item.check.cumulative} ${uiUnit(item.line.unit)}，等待订单审批人在审批中心决定。`);
+            }
+        } catch (e) {
+            if (editorMountedRef.current && liveSource.current.workspaceId === boundWorkspaceId) {
+                setFailureTitle('validate'); setFailure(e instanceof Error ? e.message : '超量出运申请未提交');
+            }
+        } finally {
+            busyRef.current = false;
+            if (editorMountedRef.current) setBusy(false);
+        }
+    };
     const toleranceNotices = toleranceChecks.filter(t => t.check.verdict !== 'within').map(({ line, check, pending: waiting, reserved }) => check.verdict === 'over'
         ? <section key={line.id} data-over-ship={line.id}><Banner tone="bad" title={uiText(OVER_SHIP_REQUIRED)}>{line.style} · {line.name}{uiText("：累计出运 ")}{check.cumulative} {uiUnit(line.unit)}{uiText("（本票 ")}{Math.round((check.cumulative - reserved) * 10000) / 10000}{uiText("，其他出运 ")}{reserved}），{uiText(check.approved > check.max ? `已批准上限 ${check.limit}` : `溢装上限 ${check.max}`)}{uiText("，超出 ")}{check.excess} {uiUnit(line.unit)}。</Banner>{waiting ? <p className="mist-note">{uiText("超量出运申请审批中（拟出 ")}{waiting.quantity} {uiUnit(line.unit)}{uiText("），批准后才能保存。")}</p> : <><Field label={uiText("超量原因")} required><TextArea aria-label={ui`超量原因 ${line.style}`} value={overReason[line.id] || ''} onChange={e => setOverReason(r => ({ ...r, [line.id]: e.target.value }))}/></Field>{!canRequestOverShip && <p className="mist-note" data-over-ship-permission-hint={line.id}>{uiText("当前账号没有订单写权限。")}</p>}<Button disabled={!canRequestOverShip || blocked || !(overReason[line.id] || '').trim()} title={!canRequestOverShip ? uiText("当前账号没有订单写权限。") : undefined} onClick={() => { const item = toleranceChecks.find(t => t.line.id === line.id); if (item) void requestOverShip(item); }}>{uiText("发起超量出运申请")}</Button></>}</section>
         : <Banner key={line.id} tone="warn" title={uiText(SHORT_SHIP_HINT)}><span data-short-ship={line.id}>{line.style} · {line.name}{uiText("：累计出运 ")}{check.cumulative} {uiUnit(line.unit)}{uiText("，低于短装下限 ")}{check.min}{uiUnit(line.unit) ? ` ${uiUnit(line.unit)}` : ''}{uiText("；可继续保存，尾数请在订单条目处理。")}</span></Banner>);
@@ -524,7 +593,8 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
         return; busyRef.current = true; setFailure(''); setBusy(true); let released = false; try {
         const values = validate();
         const checked=liveSource.current,sources=lines.map(line=>line.source);
-        if(!checked.state||!checked.workspaceId||typeof checked.revision!=='number'||!Number.isSafeInteger(checked.revision)||checked.revision<0)throw new Error('出运资料未读取，请重新打开后核对');
+        const checkedRevision=validRevision(checked.revision);
+        if(!checked.state||!checked.workspaceId||checkedRevision===undefined)throw new Error('出运资料未读取，请重新打开后核对');
         const stockIds = new Set(lines.map(line => line.dispatchSource).filter(id => id && id !== 'factory'));
         const stockBasis = (options:typeof stockOptions) => stableJson(options.filter(option => stockIds.has(option.id)));
         if(checked.workspaceId!==baseline.current.workspaceId||shipmentRequestBasis(checked.state,shipment?.id,sources)!==shipmentRequestBasis(baseline.current.state,shipment?.id,sources)||stockBasis(checked.stockOptions)!==stockBasis(baseline.current.stockOptions))throw new Error('出运来源已更新，请重新打开后核对');
@@ -532,7 +602,8 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
         const { consignee: _formConsignee, mode: _formMode, ...transportForm } = form;
         if (!effectiveConsignee) throw new Error('请填写本票实际收货方');
         if (editorDirty) { unsaved.release(); released = true; }
-        await run({ type: 'fulfillment.shipments.save', payload: { ...(shipment ? { id: shipment.id } : {}), ...(shippingPlanId ? { shippingPlanId } : {}), ...transportForm, packingDetailVersion:2, ...(state&&values.some(line=>packingFabricSpecification(state,line.lineId))?{packingColorVersion:1 as const}:{}), consignee: effectiveConsignee, mode: effectiveMode, lines: values, fileIds: shipment?.fileIds || [], ...(explicit ? {handoff:{scope:true,terms:true,payment:true} as const} : {}) } },{expectedRevision:checked.revision});
+        const expectedSaveRevision = resolveEditorRevision(checkedRevision);
+        await runWithRevision(run, { type: 'fulfillment.shipments.save', payload: { ...(shipment ? { id: shipment.id } : {}), ...(shippingPlanId ? { shippingPlanId } : {}), ...transportForm, packingDetailVersion:2, ...(state&&values.some(line=>packingFabricSpecification(state,line.lineId))?{packingColorVersion:1 as const}:{}), consignee: effectiveConsignee, mode: effectiveMode, lines: values, fileIds: shipment?.fileIds || [], ...(explicit ? {handoff:{scope:true,terms:true,payment:true} as const} : {}) } }, expectedSaveRevision);
         onClose();
     }
     catch (e) {
@@ -734,11 +805,12 @@ function PackingEditor({ shipment, onClose }: {
         let released=false;
         try{
             const checked=liveSource.current;
-            if(!checked.state||!checked.workspaceId||typeof checked.revision!=='number'||!Number.isSafeInteger(checked.revision)||checked.revision<0)throw new Error('装箱资料未读取，请重新打开后核对');
+            const checkedRevision=validRevision(checked.revision);
+            if(!checked.state||!checked.workspaceId||checkedRevision===undefined)throw new Error('装箱资料未读取，请重新打开后核对');
             // A refreshed workspace must not silently bless rows entered against an older packing/source snapshot.
             if(checked.workspaceId!==packingBaseline.workspaceId||packingSourceBasis(checked.state,shipment.id)!==packingBaseline.basis)throw new Error('装箱来源已更新，请重新打开后核对');
             if(packingDirty){unsaved.release();released=true;}
-            await run({type:'fulfillment.shipments.pack',payload:{id:shipment.id,packingDetailVersion:2,...(fabricDetail?{packingColorVersion:1 as const}:{}),...(supplement?{supplementEvidence}:{}),lines:rows.map(({id,...row})=>row)}},{expectedRevision:checked.revision});
+            await run({type:'fulfillment.shipments.pack',payload:{id:shipment.id,packingDetailVersion:2,...(fabricDetail?{packingColorVersion:1 as const}:{}),...(supplement?{supplementEvidence}:{}),lines:rows.map(({id,...row})=>row)}},{expectedRevision:checkedRevision});
             onClose();
         }catch(error){if(released)unsaved.restore();setFailure(error instanceof Error?error.message:'装箱分配未保存');}
         finally{busyRef.current=false;setBusy(false);}
@@ -891,11 +963,42 @@ export function ShipmentsPage() {
   const presentedError = React.useContext(MistPresentedErrorContext);
   const { state, workspace, run, error, refresh, loading, saving, pending } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), editor = useEditor(), toast = useToast();
   const filePreview = useFilePreview();
-  const liveSource=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision,loading,error});liveSource.current={state,workspaceId:workspace?.id,revision:workspace?.revision,loading,error};
+  const curWorkspaceId = workspace?.id ?? '';
+  const curUserId = session.user?.id ?? '';
+  const curSessionKey = session.sessionKey ?? '';
+  const scopeKey = `${curSessionKey || curUserId}\0${curWorkspaceId}`;
+  const scopeEpochRef = React.useRef(0);
+  const mountedRef = React.useRef(true);
+  const actionLock = React.useRef<symbol | null>(null);
+  const prevScopeRef = React.useRef({ workspaceId: curWorkspaceId, userId: curUserId, sessionKey: curSessionKey });
+  const liveSource=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision,loading,error,scopeKey});liveSource.current={state,workspaceId:workspace?.id,revision:workspace?.revision,loading,error,scopeKey};
   const [resumeDraft,setResumeDraft]=useRouteDraft<ShipmentEditorDraft|null>(null), [editing, setEditing] = useRouteDraft<FulfillmentShipment | 'new' | null>(null), [packing, setPacking] = useRouteDraft<FulfillmentShipment | null>(null);
   const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null), [failure, setFailure] = useRouteDraft('');
   const [departure, setDeparture] = useRouteDraft<FulfillmentShipment | null>(null);
-  const [domesticInvoice, setDomesticInvoice] = React.useState<{ orderId: string; shipmentId: string } | null>(null);
+  const [domesticInvoice, setDomesticInvoice] = React.useState<{ orderId: string; shipmentId: string; openedRevision: number | undefined; sourceScopeKey: string; sourceEpoch: number } | null>(null);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+    };
+  }, []);
+  React.useEffect(() => {
+    const prev = prevScopeRef.current;
+    const isColdHydrate = !prev.workspaceId && !!curWorkspaceId && prev.userId === curUserId && prev.sessionKey === curSessionKey;
+    const changed = prev.workspaceId !== curWorkspaceId || prev.userId !== curUserId || prev.sessionKey !== curSessionKey;
+    prevScopeRef.current = { workspaceId: curWorkspaceId, userId: curUserId, sessionKey: curSessionKey };
+    if (!changed || isColdHydrate) return;
+    scopeEpochRef.current += 1;
+    actionLock.current = null;
+    setDialog(null);
+    setDeparture(null);
+    setDomesticInvoice(null);
+    setEditing(null);
+    setPacking(null);
+    setResumeDraft(null);
+    editor.open(null);
+  }, [curWorkspaceId, curUserId, curSessionKey, setDialog, setDeparture, setEditing, setPacking, setResumeDraft, editor.open]);
   const visibleFailure = (failure && failure !== presentedError ? failure : '') || (error !== presentedError ? error : '');
   const full = useListDetailRoute();
   const [sectionTab, setSectionTab] = React.useState<'execution' | 'plans'>(route.section === 'plans' ? 'plans' : 'execution');
@@ -1285,8 +1388,47 @@ export function ShipmentsPage() {
     });
     setEditing('new');
   };
-  const act = async (work: () => Promise<unknown>, done?: string) => { setFailure(''); try { await work(); if (done) toast(done); } catch (e) { setFailure(e instanceof Error ? e.message : String(e)); } };
+  const act = async (work: () => Promise<unknown>, done?: string) => {
+    if (actionLock.current) return;
+    const token = Symbol('shipments-action');
+    const boundScopeKey = liveSource.current.scopeKey;
+    const boundEpoch = scopeEpochRef.current;
+    const isCurrent = () => mountedRef.current && liveSource.current.scopeKey === boundScopeKey && scopeEpochRef.current === boundEpoch;
+    actionLock.current = token;
+    setFailure('');
+    try {
+      await work();
+      if (isCurrent() && done) toast(done);
+    } catch (e) {
+      if (isCurrent()) setFailure(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (actionLock.current === token) actionLock.current = null;
+    }
+  };
+  const runLockedAt = (
+    command: MistCommand,
+    openedRevision: number | undefined,
+    boundScopeKey: string,
+    boundEpoch: number,
+  ) => {
+    if (liveSource.current.scopeKey !== boundScopeKey || scopeEpochRef.current !== boundEpoch) {
+      throw new Error('出运资料或工作区已切换，请重新打开后核对');
+    }
+    return runWithRevision(run, command, openedRevision);
+  };
+  const submitDomesticInvoice = async (command: Parameters<typeof run>[0]) => {
+    if (!domesticInvoice) return;
+    const { openedRevision, sourceScopeKey, sourceEpoch } = domesticInvoice;
+    await runLockedAt(command, openedRevision, sourceScopeKey, sourceEpoch);
+    if (mountedRef.current && liveSource.current.scopeKey === sourceScopeKey && scopeEpochRef.current === sourceEpoch) {
+      toast('国内含税发票已开具，待财务确认应收');
+      setDomesticInvoice(null);
+    }
+  };
   const termsSpec = (orderId?:string, presetMode?:FulfillmentShipment['mode']): ModuleEditorSpec => {
+    const sourceWorkspaceId = workspace?.id;
+    const sourceScopeKey = liveSource.current.scopeKey;
+    const sourceEpoch = scopeEpochRef.current;
     const initialId = orderId || sourceOrder?.id || '';
     const initialOrder = state?.orders.find(row => row.id === initialId);
     const initialDomestic = isDomesticOrder(initialOrder);
@@ -1344,9 +1486,10 @@ export function ShipmentsPage() {
     })(),
     submit:values => {
       const checked = liveSource.current;
+      const checkedRevision = validRevision(checked.revision);
       const orderId = text(values,'orderId');
-      if (!checked.state || !checked.workspaceId || typeof checked.revision !== 'number' || !Number.isSafeInteger(checked.revision) || checked.revision < 0) throw new Error('出运资料未读取，请重新打开后核对');
-      if (checked.workspaceId !== workspace?.id || shippingContractBasis(checked.state,orderId) !== shippingContractBasis(state,orderId)) throw new Error('合同来源已更新，请重新打开后核对');
+      if (!checked.state || !checked.workspaceId || checkedRevision === undefined) throw new Error('出运资料未读取，请重新打开后核对');
+      if (checked.workspaceId !== sourceWorkspaceId || checked.scopeKey !== sourceScopeKey || scopeEpochRef.current !== sourceEpoch || shippingContractBasis(checked.state,orderId) !== shippingContractBasis(state,orderId)) throw new Error('合同来源已更新，请重新打开后核对');
       const partialRule = text(values,'partialRule');
       const chosenMode = text(values,'mode') as FulfillmentShipment['mode'];
       return run({type:'fulfillment.shipments.sourceTerms',payload:{
@@ -1355,20 +1498,22 @@ export function ShipmentsPage() {
         partialAllowed:partialRule === 'allowed',
         ...(partialRule === 'line' || partialRule === 'order' ? {partialScope:partialRule} : {}),
         mode:chosenMode,confirmedAt:text(values,'confirmedAt'),evidence:text(values,'evidence'),
-      }},{expectedRevision:checked.revision}).then(res => {
-        setResumeDraft(prev => prev ? { ...prev, form: { ...prev.form, mode: chosenMode } } : prev);
+      }},{expectedRevision:checkedRevision}).then(res => {
+        if (mountedRef.current && liveSource.current.scopeKey === sourceScopeKey && scopeEpochRef.current === sourceEpoch) {
+          setResumeDraft(prev => prev ? { ...prev, form: { ...prev.form, mode: chosenMode } } : prev);
+        }
         return res;
       });
     },
   };
   };
-  if (editing) return <ShipmentEditor shipment={editing === 'new' ? undefined : editing} initialDraft={editing === 'new' ? resumeDraft??undefined : undefined} onCheckTerms={editing === 'new' && business ? (orderId, draft) => { setResumeDraft(draft); editor.open(termsSpec(orderId, draft.form.mode)); } : undefined} onClose={() => { setResumeDraft(null); setEditing(null); }} />;
-  if (packing) return <PackingEditor shipment={packing} onClose={() => setPacking(null)} />;
+  if (editing) return <ShipmentEditor key={`${scopeKey}:${editing === 'new' ? 'new' : editing.id}`} shipment={editing === 'new' ? undefined : editing} initialDraft={editing === 'new' ? resumeDraft??undefined : undefined} onCheckTerms={editing === 'new' && business ? (orderId, draft) => { setResumeDraft(draft); editor.open(termsSpec(orderId, draft.form.mode)); } : undefined} onClose={() => { setResumeDraft(null); setEditing(null); }} />;
+  if (packing) return <PackingEditor key={`${scopeKey}:${packing.id}`} shipment={packing} onClose={() => setPacking(null)} />;
   // sup41/42/43/mar34：运输与集装箱、唛头、改订舱费用；货代可从关系智库的代理选。
   const forwarders = (state?.market.relations || []).filter(r => r.category === 'Agent' && r.status === 'active').map(r => ({ value: r.id, label: r.name }));
   const containersText = (s: FulfillmentShipment) => (s.transport?.containers || []).map(c => [c.type, c.number, c.seal].join(' ')).join('\n');
   const parseContainers = (v: string) => v.split(/\n+/).map(l => l.trim()).filter(Boolean).map(l => { const [type = '', number = '', seal = ''] = l.split(/\s+/); return { type, number, seal }; });
-  const transportSpec = (s: FulfillmentShipment): ModuleEditorSpec => { const baseline=transportFingerprint(s),dom=!!state&&isDomesticShipment(state,s),sea=s.mode==='sea';return { title: dom ? '更新国内物流安排' : '更新运输安排',
+  const transportSpec = (s: FulfillmentShipment): ModuleEditorSpec => { const baseline=transportFingerprint(s),sourceWorkspaceId=workspace?.id,sourceScopeKey=liveSource.current.scopeKey,sourceEpoch=scopeEpochRef.current,dom=!!state&&isDomesticShipment(state,s),sea=s.mode==='sea';return { title: dom ? '更新国内物流安排' : '更新运输安排',
     sections: dom
       ? [{ id: 'book', label: '国内物流', fields: ['booking', 'plannedDate', 'vessel', 'forwarder', 'etd', 'eta', 'note'] }]
       : [{ id: 'book', label: '订舱', fields: ['booking', 'plannedDate', 'note', 'changeFee', 'changeFeeCurrency'] }, { id: 'vessel', label: sea?'船期与货代':'航班与货代', fields: ['vessel', 'voyage', 'etd', 'eta', 'cutoff', 'forwarderRelationId', 'forwarder'] }, { id: 'box', label: sea?'集装箱与唛头':s.transport?.containers?.length?'容器与唛头':'唛头', fields: ['containers', 'mainMark', 'sideMark'] }],
@@ -1381,17 +1526,17 @@ export function ShipmentsPage() {
       // Existing records remain editable even when the current mode does not normally need them.
       ...(sea||s.transport?.containers?.length?[field('containers',sea?'柜型 柜号 封条号（每柜一行）':'容器资料（已有记录，每柜一行）','textarea',false)]:[]), field('mainMark', '正唛', 'textarea', false), field('sideMark', '侧唛', 'textarea', false)],
     initialValues: { booking: s.booking, plannedDate: s.plannedDate, note: s.note, changeFee: '', changeFeeCurrency: 'USD', vessel: s.transport?.vessel || '', voyage: s.transport?.voyage || '', etd: s.transport?.etd || '', eta: s.transport?.eta || '', cutoff: s.transport?.cutoff || '', forwarderRelationId: s.transport?.forwarderRelationId || '', forwarder: s.transport?.forwarder || '', containers: containersText(s), mainMark: s.transport?.mainMark || '', sideMark: s.transport?.sideMark || '' },
-    submit: v => {const current=liveSource.current.state?.fulfillment.shipments.find(row=>row.id===s.id);if(!current||transportFingerprint(current)!==baseline)throw new Error('运输安排已更新，请重新打开后核对');return run({ type: 'fulfillment.shipments.updateTransport', payload: { id: s.id, booking: text(v, 'booking'), plannedDate: text(v, 'plannedDate'), note: text(v, 'note'),
+    submit: v => {const checked=liveSource.current,current=checked.state?.fulfillment.shipments.find(row=>row.id===s.id);if(checked.workspaceId!==sourceWorkspaceId||checked.scopeKey!==sourceScopeKey||scopeEpochRef.current!==sourceEpoch||!current||transportFingerprint(current)!==baseline)throw new Error('运输安排已更新，请重新打开后核对');return runWithRevision(run,{ type: 'fulfillment.shipments.updateTransport', payload: { id: s.id, booking: text(v, 'booking'), plannedDate: text(v, 'plannedDate'), note: text(v, 'note'),
       ...(Number(v.changeFee) > 0 ? { changeFee: { amount: Number(v.changeFee), currency: text(v, 'changeFeeCurrency') || 'USD' } } : {}),
-      transport: { vessel: text(v, 'vessel'), voyage: text(v, 'voyage'), etd: text(v, 'etd'), eta: text(v, 'eta'), cutoff: text(v, 'cutoff'), ...(text(v, 'forwarderRelationId') ? { forwarderRelationId: text(v, 'forwarderRelationId') } : { forwarder: text(v, 'forwarder') }), containers: parseContainers(text(v, 'containers')), mainMark: text(v, 'mainMark'), sideMark: text(v, 'sideMark') } } },{expectedRevision:liveSource.current.revision});} };};
+      transport: { vessel: text(v, 'vessel'), voyage: text(v, 'voyage'), etd: text(v, 'etd'), eta: text(v, 'eta'), cutoff: text(v, 'cutoff'), ...(text(v, 'forwarderRelationId') ? { forwarderRelationId: text(v, 'forwarderRelationId') } : { forwarder: text(v, 'forwarder') }), containers: parseContainers(text(v, 'containers')), mainMark: text(v, 'mainMark'), sideMark: text(v, 'sideMark') } } },validRevision(checked.revision));} };};
   // sup46：离港后的到港与客户签收（POD）。
-  const arriveSpec = (s: FulfillmentShipment): ModuleEditorSpec => { const dom = !!state && isDomesticShipment(state, s); return { title: dom ? '登记到达目的地' : '登记到港', submitLabel: dom ? '登记到达' : '登记到港', fields: [field('at', dom ? '实际到达时间' : '实际到港时间', 'datetime-local'), field('evidence', dom ? '到达依据' : '到港依据', 'textarea')], initialValues: { at: localNow(), evidence: '' }, submit: v => run({ type: 'fulfillment.shipments.arrive', payload: { id: s.id, at: businessInputInstant(text(v, 'at')), evidence: text(v, 'evidence') } }) }; };
-  const reverseArriveSpec = (s: FulfillmentShipment): ModuleEditorSpec => { const dom = !!state && isDomesticShipment(state, s); return { title: dom ? '撤回误登记到达' : '撤回误登记到港', submitLabel: '确认撤回', fields: [field('reason', '撤回原因', 'textarea')], initialValues: { reason: '' }, submit: v => run({ type: 'fulfillment.shipments.arrive.reverse', payload: { id: s.id, reason: text(v, 'reason') } }) }; };
-  const deliverSpec = (s: FulfillmentShipment): ModuleEditorSpec => ({ title: '登记客户签收', submitLabel: '登记签收', fields: [field('at', '签收时间', 'datetime-local'), field('receiver', '签收人'), field('evidence', '签收依据（POD）', 'textarea'), field('files', 'POD 附件', 'files', false)], initialValues: { at: localNow(), receiver: '', evidence: '', files: '' }, submit: v => run({ type: 'fulfillment.shipments.deliver', payload: { id: s.id, at: businessInputInstant(text(v, 'at')), receiver: text(v, 'receiver'), evidence: text(v, 'evidence'), fileIds: moduleFileIds(v.files) } }) });
-  const reverseDeliverSpec = (s: FulfillmentShipment): ModuleEditorSpec => ({ title: '撤回误登记客户签收', submitLabel: '确认撤回', fields: [field('reason', '撤回原因', 'textarea')], initialValues: { reason: '' }, submit: v => run({ type: 'fulfillment.shipments.deliver.reverse', payload: { id: s.id, reason: text(v, 'reason') } }) });
+  const arriveSpec = (s: FulfillmentShipment): ModuleEditorSpec => { const openedRevision = validRevision(liveSource.current.revision), boundScopeKey = liveSource.current.scopeKey, boundEpoch = scopeEpochRef.current, dom = !!state && isDomesticShipment(state, s); return { title: dom ? '登记到达目的地' : '登记到港', submitLabel: dom ? '登记到达' : '登记到港', fields: [field('at', dom ? '实际到达时间' : '实际到港时间', 'datetime-local'), field('evidence', dom ? '到达依据' : '到港依据', 'textarea')], initialValues: { at: localNow(), evidence: '' }, submit: v => runLockedAt({ type: 'fulfillment.shipments.arrive', payload: { id: s.id, at: businessInputInstant(text(v, 'at')), evidence: text(v, 'evidence') } }, openedRevision, boundScopeKey, boundEpoch) }; };
+  const reverseArriveSpec = (s: FulfillmentShipment): ModuleEditorSpec => { const openedRevision = validRevision(liveSource.current.revision), boundScopeKey = liveSource.current.scopeKey, boundEpoch = scopeEpochRef.current, dom = !!state && isDomesticShipment(state, s); return { title: dom ? '撤回误登记到达' : '撤回误登记到港', submitLabel: '确认撤回', fields: [field('reason', '撤回原因', 'textarea')], initialValues: { reason: '' }, submit: v => runLockedAt({ type: 'fulfillment.shipments.arrive.reverse', payload: { id: s.id, reason: text(v, 'reason') } }, openedRevision, boundScopeKey, boundEpoch) }; };
+  const deliverSpec = (s: FulfillmentShipment): ModuleEditorSpec => { const openedRevision = validRevision(liveSource.current.revision), boundScopeKey = liveSource.current.scopeKey, boundEpoch = scopeEpochRef.current; return { title: '登记客户签收', submitLabel: '登记签收', fields: [field('at', '签收时间', 'datetime-local'), field('receiver', '签收人'), field('evidence', '签收依据（POD）', 'textarea'), field('files', 'POD 附件', 'files', false)], initialValues: { at: localNow(), receiver: '', evidence: '', files: '' }, submit: v => runLockedAt({ type: 'fulfillment.shipments.deliver', payload: { id: s.id, at: businessInputInstant(text(v, 'at')), receiver: text(v, 'receiver'), evidence: text(v, 'evidence'), fileIds: moduleFileIds(v.files) } }, openedRevision, boundScopeKey, boundEpoch) }; };
+  const reverseDeliverSpec = (s: FulfillmentShipment): ModuleEditorSpec => { const openedRevision = validRevision(liveSource.current.revision), boundScopeKey = liveSource.current.scopeKey, boundEpoch = scopeEpochRef.current; return { title: '撤回误登记客户签收', submitLabel: '确认撤回', fields: [field('reason', '撤回原因', 'textarea')], initialValues: { reason: '' }, submit: v => runLockedAt({ type: 'fulfillment.shipments.deliver.reverse', payload: { id: s.id, reason: text(v, 'reason') } }, openedRevision, boundScopeKey, boundEpoch) }; };
 
-  const sentSpec = (s: FulfillmentShipment): ModuleEditorSpec => ({ title: '登记已向客户发送 CI / PL', submitLabel: '登记发送', fields: [{ ...field('at', '向客户发送时间', 'datetime-local'), hint: '发送的是当前有效签发版本；作废或重签后需重新登记。' }, choiceField('channel', '发送方式', choices(['邮件', '微信 / 即时通讯', '客户门户', '纸质快递']), false), field('recipient', '接收人', 'text', false), field('evidence', '发送依据 / 备注', 'textarea', false)], initialValues: { at: localNow(), channel: '', recipient: '', evidence: '' }, submit: v => run({ type: 'fulfillment.shipments.sent', payload: { id: s.id, at: businessInputInstant(text(v, 'at')), ...(text(v, 'channel').trim() ? { channel: text(v, 'channel').trim() } : {}), ...(text(v, 'recipient').trim() ? { recipient: text(v, 'recipient').trim() } : {}), ...(text(v, 'evidence').trim() ? { evidence: text(v, 'evidence').trim() } : {}) } }) });
-  const cancelSpec = (s: FulfillmentShipment): ModuleEditorSpec => ({ title: '取消本次出运请求', submitLabel: '确认取消', fields: [field('reason', '取消原因', 'textarea')], initialValues: { reason: '' }, submit: v => run({ type: 'fulfillment.shipments.cancel', payload: { id: s.id, reason: text(v, 'reason') } }) });
+  const sentSpec = (s: FulfillmentShipment): ModuleEditorSpec => { const openedRevision = validRevision(liveSource.current.revision), boundScopeKey = liveSource.current.scopeKey, boundEpoch = scopeEpochRef.current; return { title: '登记已向客户发送 CI / PL', submitLabel: '登记发送', fields: [{ ...field('at', '向客户发送时间', 'datetime-local'), hint: '发送的是当前有效签发版本；作废或重签后需重新登记。' }, choiceField('channel', '发送方式', choices(['邮件', '微信 / 即时通讯', '客户门户', '纸质快递']), false), field('recipient', '接收人', 'text', false), field('evidence', '发送依据 / 备注', 'textarea', false)], initialValues: { at: localNow(), channel: '', recipient: '', evidence: '' }, submit: v => runLockedAt({ type: 'fulfillment.shipments.sent', payload: { id: s.id, at: businessInputInstant(text(v, 'at')), ...(text(v, 'channel').trim() ? { channel: text(v, 'channel').trim() } : {}), ...(text(v, 'recipient').trim() ? { recipient: text(v, 'recipient').trim() } : {}), ...(text(v, 'evidence').trim() ? { evidence: text(v, 'evidence').trim() } : {}) } }, openedRevision, boundScopeKey, boundEpoch) }; };
+  const cancelSpec = (s: FulfillmentShipment): ModuleEditorSpec => { const openedRevision = validRevision(liveSource.current.revision), boundScopeKey = liveSource.current.scopeKey, boundEpoch = scopeEpochRef.current; return { title: '取消本次出运请求', submitLabel: '确认取消', fields: [field('reason', '取消原因', 'textarea')], initialValues: { reason: '' }, submit: v => runLockedAt({ type: 'fulfillment.shipments.cancel', payload: { id: s.id, reason: text(v, 'reason') } }, openedRevision, boundScopeKey, boundEpoch) }; };
   const previewDocument = (d: FulfillmentDocument) => {
     if (!state) return;
     const files = d.fileIds.map(id => state.files.find(row => row.id === id)).filter((row): row is MistFile => !!row);
@@ -1403,10 +1548,13 @@ export function ShipmentsPage() {
   };
   const openGenerateDocument = (s: FulfillmentShipment, type: 'CI' | 'PL', presetOrderId?: string) => {
     if (!state) return;
+    const openedRevision = validRevision(liveSource.current.revision);
+    const boundScopeKey = liveSource.current.scopeKey;
+    const boundEpoch = scopeEpochRef.current;
     if (type === 'PL') {
       const blocked = documentGenerationBlocker(state, s, 'PL');
       if (blocked) { setFailure(blocked); return; }
-      void act(() => run({ type: 'fulfillment.documents.generate', payload: { shipmentId: s.id, type: 'PL' } }), '已生成 PL 草稿');
+      void act(() => runLockedAt({ type: 'fulfillment.documents.generate', payload: { shipmentId: s.id, type: 'PL' } }, openedRevision, boundScopeKey, boundEpoch), '已生成 PL 草稿');
       return;
     }
     const orderIds = [...new Set(s.lines.map(line => line.orderId))];
@@ -1429,7 +1577,7 @@ export function ShipmentsPage() {
     if (orderIds.length === 1 && targetOrderId && !fixedIds.includes(targetOrderId)) {
       const blocked = documentGenerationBlocker(state, s, 'CI', targetOrderId);
       if (blocked) { setFailure(blocked); return; }
-      void act(() => run({ type: 'fulfillment.documents.generate', payload: { shipmentId: s.id, type: 'CI', orderId: targetOrderId } }), '已生成 CI 草稿');
+      void act(() => runLockedAt({ type: 'fulfillment.documents.generate', payload: { shipmentId: s.id, type: 'CI', orderId: targetOrderId } }, openedRevision, boundScopeKey, boundEpoch), '已生成 CI 草稿');
       return;
     }
     const draftCiOf = (id: string) => state.fulfillment.documents.find(d => d.shipmentId === s.id && d.type === 'CI' && d.orderId === id && d.status === 'draft');
@@ -1466,7 +1614,7 @@ export function ShipmentsPage() {
         const externalRef = text(v, 'externalRef').trim();
         const existingCiDraft = orderId ? draftCiOf(orderId) : undefined;
         const includeExternalRef = !!externalRef || !!existingCiDraft?.externalRef;
-        await run({
+        await runLockedAt({
           type: 'fulfillment.documents.generate',
           payload: {
             shipmentId: s.id,
@@ -1475,17 +1623,20 @@ export function ShipmentsPage() {
             ...(dueDate ? { dueDate } : {}),
             ...(includeExternalRef ? { externalRef } : {}),
           },
-        });
+        }, openedRevision, boundScopeKey, boundEpoch);
       },
     });
   };
   const openEditCiExternalRef = (d: FulfillmentDocument) => {
+    const openedRevision = validRevision(liveSource.current.revision);
+    const boundScopeKey = liveSource.current.scopeKey;
+    const boundEpoch = scopeEpochRef.current;
     setDialog({
       title: `编辑外部/自编发票号 · ${d.number}`,
       submitLabel: '保存',
       fields: [{ ...field('externalRef', '外部/自编发票号', 'text', false), placeholder: '如 PRLS2612005' }],
       initialValues: { externalRef: d.externalRef || '' },
-      submit: v => run({
+      submit: v => runLockedAt({
         type: 'fulfillment.documents.save',
         payload: {
           id: d.id,
@@ -1499,12 +1650,15 @@ export function ShipmentsPage() {
           content: d.content,
           fileIds: d.fileIds,
         },
-      }),
+      }, openedRevision, boundScopeKey, boundEpoch),
     });
   };
   const openIssueDocument = (d: FulfillmentDocument) => {
     if (!state) return;
     const sourceWorkspaceId = workspace?.id;
+    const openedRevision = validRevision(liveSource.current.revision);
+    const boundScopeKey = liveSource.current.scopeKey;
+    const boundEpoch = scopeEpochRef.current;
     const order = state.orders.find(o => o.id === d.orderId), s = state.fulfillment.shipments.find(row => row.id === d.shipmentId);
     const ciLines = d.type === 'CI' && order && s && !order.replacementSource ? s.lines.filter(l => l.orderId === order.id) : null;
     const ciHasMissingPrice = !!ciLines && ciLines.some(l => { const price = state.orderLines.find(x => x.id === l.lineId)?.price; return typeof price !== 'number' || !Number.isFinite(price); });
@@ -1523,19 +1677,23 @@ export function ShipmentsPage() {
       submit: v => {
         const command = { type: 'fulfillment.documents.issue' as const, payload: { id: d.id, ...(text(v, 'sealId') ? { sealId: text(v, 'sealId'), sealReason: text(v, 'sealReason').trim() } : {}) } };
         const hasGenerated = !!(d.generated?.length && d.generated.some(record => d.fileIds.includes(record.fileId)));
-        if (!hasGenerated) return run(command);
+        if (!hasGenerated) return runLockedAt(command, openedRevision, boundScopeKey, boundEpoch);
         const checked = liveSource.current;
-        if (!checked.state || !checked.workspaceId || checked.loading || checked.error || typeof checked.revision !== 'number' || !Number.isSafeInteger(checked.revision) || checked.revision < 0) throw new Error('单据资料未读取，请重新打开后核对');
+        const checkedRevision = validRevision(checked.revision);
+        if (!checked.state || !checked.workspaceId || checked.loading || checked.error || checkedRevision === undefined) throw new Error('单据资料未读取，请重新打开后核对');
         const current = checked.state.fulfillment.documents.find(row => row.id === d.id);
-        if (checked.workspaceId !== sourceWorkspaceId || !current || current.status !== 'draft') throw new Error('单据已更新，请重新打开后核对');
+        if (checked.workspaceId !== sourceWorkspaceId || checked.scopeKey !== boundScopeKey || scopeEpochRef.current !== boundEpoch || !current || current.status !== 'draft') throw new Error('单据已更新，请重新打开后核对');
         const problem = generatedDocumentIssueProblem(checked.state, current);
         if (problem) throw new Error(problem);
-        return run(command, { expectedRevision: checked.revision });
+        return run(command, { expectedRevision: checkedRevision });
       },
     });
   };
   const createCustomsDraft = (s: FulfillmentShipment) => {
-    void act(() => run({
+    const openedRevision = validRevision(liveSource.current.revision);
+    const boundScopeKey = liveSource.current.scopeKey;
+    const boundEpoch = scopeEpochRef.current;
+    void act(() => runLockedAt({
       type: 'fulfillment.customs.save',
       payload: {
         shipmentId: s.id,
@@ -1552,10 +1710,13 @@ export function ShipmentsPage() {
         fileIds: [],
         note: '',
       },
-    }), '已创建报关草稿');
+    }, openedRevision, boundScopeKey, boundEpoch), '已创建报关草稿');
   };
   const openSampleBasis = (sample: FulfillmentSample) => {
     if (!state) return;
+    const openedRevision = validRevision(liveSource.current.revision);
+    const boundScopeKey = liveSource.current.scopeKey;
+    const boundEpoch = scopeEpochRef.current;
     setFailure('');
     let snapshot: ReturnType<typeof shippingSampleSourceSnapshot>;
     try { snapshot = shippingSampleSourceSnapshot(state, sample); }
@@ -1582,7 +1743,7 @@ export function ShipmentsPage() {
       submitLabel: departed ? '确认并补记' : '保存数量口径',
       submit: v => {
         const kind = text(v, 'kind') as 'included' | 'independent';
-        return run({
+        return runLockedAt({
           type: 'fulfillment.samples.shippingBasis',
           payload: {
             id: sample.id,
@@ -1593,7 +1754,7 @@ export function ShipmentsPage() {
             fileIds: [...sample.fileIds],
             ...(departed ? { reconcileDeparted: true } : {}),
           },
-        });
+        }, openedRevision, boundScopeKey, boundEpoch);
       },
     });
   };
@@ -1627,39 +1788,72 @@ export function ShipmentsPage() {
   const detail = selected && state
     ? <ShipmentDetail shipment={selected} releaseGate={workspace?.shipmentReleaseGates?.[selected.id]} state={state} day={day} me={me} business={business} logistics={logistics} canDocs={canDocs} canSampleWrite={canSampleWrite} canInvoiceWrite={canInvoiceWrite} inventory={session.hasPermission('inventory:read')} warehouse={session.hasPermission('inventory:write')} stockOptions={workspace?.shipmentStockOptions || []} locked={locked} canReviewOrders={session.hasPermission('orders:approve:cancel')}
         onEdit={() => setEditing(selected)} onPack={() => setPacking(selected)} onTransport={() => setDialog(transportSpec(selected))}
-        onAccept={() => void act(() => run({type:'fulfillment.shipments.accept',payload:{id:selected.id}}),'已接手本票')}
+        onAccept={() => {
+          const openedRevision = validRevision(liveSource.current.revision);
+          const boundScopeKey = liveSource.current.scopeKey;
+          const boundEpoch = scopeEpochRef.current;
+          void act(() => runLockedAt({type:'fulfillment.shipments.accept',payload:{id:selected.id}}, openedRevision, boundScopeKey, boundEpoch),'已接手本票');
+        }}
         onReturn={() => {
+          const openedRevision = validRevision(liveSource.current.revision);
+          const boundScopeKey = liveSource.current.scopeKey;
+          const boundEpoch = scopeEpochRef.current;
           const draftPackingCount = state.fulfillment.packing.filter(row => row.shipmentId === selected.id).length;
           setDialog({
             title:'退回业务员修改', submitLabel:'确认退回', submitVariant:'danger',
             ...(draftPackingCount > 0 ? { description: ui`确认退回将清除当前 ${draftPackingCount} 条草稿装箱` } : {}),
             fields:[field('reason','退回原因','textarea')], initialValues:{reason:''},
-            submit:values => run({type:'fulfillment.shipments.return',payload:{id:selected.id,reason:text(values,'reason')}}),
+            submit:values => runLockedAt({type:'fulfillment.shipments.return',payload:{id:selected.id,reason:text(values,'reason')}}, openedRevision, boundScopeKey, boundEpoch),
           });
         }}
-        onFactoryHandover={() => setDialog({
-          title:'登记工厂交运', submitLabel:'确认交运',
-          fields:[field('at','交运时间','datetime-local'),field('evidence','交运依据','textarea')],
-          initialValues:{at:localNow(),evidence:''},
-          submit:values => run({type:'fulfillment.shipments.factoryHandover',payload:{id:selected.id,at:businessInputInstant(text(values,'at')),evidence:text(values,'evidence')}}),
-        })}
-        onReverseFactoryHandover={() => setDialog({
-          title:'撤回工厂交运', submitLabel:'确认撤回', submitVariant:'danger',
-          fields:[field('evidence','更正依据','textarea')],initialValues:{evidence:''},
-          submit:values => run({type:'fulfillment.shipments.factoryHandover.reverse',payload:{id:selected.id,evidence:text(values,'evidence')}}),
-        })}
-        onWarehouseIssue={stockId => setDialog({
-          title:'登记本票出库', submitLabel:'确认出库',
-          fields:[field('evidence','出库依据','textarea')],initialValues:{evidence:''},
-          submit:values => run({type:'fulfillment.shipments.warehouseIssue',payload:{id:selected.id,stockId,evidence:text(values,'evidence')}}),
-        })}
-        onReverseWarehouseIssue={stockId => setDialog({
-          title:'冲回本票出库', submitLabel:'确认冲回', submitVariant:'danger',
-          fields:[field('evidence','更正依据','textarea')],initialValues:{evidence:''},
-          submit:values => run({type:'fulfillment.shipments.warehouseIssue.reverse',payload:{id:selected.id,stockId,evidence:text(values,'evidence')}}),
-        })}
-        onReady={() => void act(() => run({ type: 'fulfillment.shipments.ready', payload: { id: selected.id } }), isDomesticShipment(state, selected) ? '内销发货准备已完成' : '单证准备已完成，已交回业务发送')}
-        onDomesticInvoice={orderId => setDomesticInvoice({ orderId, shipmentId: selected.id })}
+        onFactoryHandover={() => {
+          const openedRevision = validRevision(liveSource.current.revision);
+          const boundScopeKey = liveSource.current.scopeKey;
+          const boundEpoch = scopeEpochRef.current;
+          setDialog({
+            title:'登记工厂交运', submitLabel:'确认交运',
+            fields:[field('at','交运时间','datetime-local'),field('evidence','交运依据','textarea')],
+            initialValues:{at:localNow(),evidence:''},
+            submit:values => runLockedAt({type:'fulfillment.shipments.factoryHandover',payload:{id:selected.id,at:businessInputInstant(text(values,'at')),evidence:text(values,'evidence')}}, openedRevision, boundScopeKey, boundEpoch),
+          });
+        }}
+        onReverseFactoryHandover={() => {
+          const openedRevision = validRevision(liveSource.current.revision);
+          const boundScopeKey = liveSource.current.scopeKey;
+          const boundEpoch = scopeEpochRef.current;
+          setDialog({
+            title:'撤回工厂交运', submitLabel:'确认撤回', submitVariant:'danger',
+            fields:[field('evidence','更正依据','textarea')],initialValues:{evidence:''},
+            submit:values => runLockedAt({type:'fulfillment.shipments.factoryHandover.reverse',payload:{id:selected.id,evidence:text(values,'evidence')}}, openedRevision, boundScopeKey, boundEpoch),
+          });
+        }}
+        onWarehouseIssue={stockId => {
+          const openedRevision = validRevision(liveSource.current.revision);
+          const boundScopeKey = liveSource.current.scopeKey;
+          const boundEpoch = scopeEpochRef.current;
+          setDialog({
+            title:'登记本票出库', submitLabel:'确认出库',
+            fields:[field('evidence','出库依据','textarea')],initialValues:{evidence:''},
+            submit:values => runLockedAt({type:'fulfillment.shipments.warehouseIssue',payload:{id:selected.id,stockId,evidence:text(values,'evidence')}}, openedRevision, boundScopeKey, boundEpoch),
+          });
+        }}
+        onReverseWarehouseIssue={stockId => {
+          const openedRevision = validRevision(liveSource.current.revision);
+          const boundScopeKey = liveSource.current.scopeKey;
+          const boundEpoch = scopeEpochRef.current;
+          setDialog({
+            title:'冲回本票出库', submitLabel:'确认冲回', submitVariant:'danger',
+            fields:[field('evidence','更正依据','textarea')],initialValues:{evidence:''},
+            submit:values => runLockedAt({type:'fulfillment.shipments.warehouseIssue.reverse',payload:{id:selected.id,stockId,evidence:text(values,'evidence')}}, openedRevision, boundScopeKey, boundEpoch),
+          });
+        }}
+        onReady={() => {
+          const openedRevision = validRevision(liveSource.current.revision);
+          const boundScopeKey = liveSource.current.scopeKey;
+          const boundEpoch = scopeEpochRef.current;
+          void act(() => runLockedAt({ type: 'fulfillment.shipments.ready', payload: { id: selected.id } }, openedRevision, boundScopeKey, boundEpoch), isDomesticShipment(state, selected) ? '内销发货准备已完成' : '单证准备已完成，已交回业务发送');
+        }}
+        onDomesticInvoice={orderId => setDomesticInvoice({ orderId, shipmentId: selected.id, openedRevision: validRevision(liveSource.current.revision), sourceScopeKey: liveSource.current.scopeKey, sourceEpoch: scopeEpochRef.current })}
         onArrive={() => setDialog(arriveSpec(selected))} onReverseArrive={() => setDialog(reverseArriveSpec(selected))} onDeliver={() => setDialog(deliverSpec(selected))} onReverseDeliver={() => setDialog(reverseDeliverSpec(selected))}
         onSent={() => setDialog(sentSpec(selected))} onDepart={() => setDeparture(selected)} onCancel={() => setDialog(cancelSpec(selected))}
         onGenerateDoc={(type, orderId) => openGenerateDocument(selected, type, orderId)}
@@ -1691,7 +1885,7 @@ export function ShipmentsPage() {
       ],
       extra: flags.length ? <div className="mist-row" style={{ flexWrap: 'wrap' }}>{flags.map(flag => <Pill key={flag.key} tone="bad">{uiText(flag.label)}</Pill>)}</div> : undefined }} />;
   })() : null;
-  if (full.active && selected && state) return <ListDetailPage backLabel="货运管理" onBack={full.back} after={<><ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />{departure && <ShipmentDepartureDialog key={departure.id} shipment={departure} domestic={isDomesticShipment(state, departure)} onClose={() => setDeparture(null)} />}{domesticInvoice && <DomesticInvoiceDialog open={true} busy={locked} onClose={() => setDomesticInvoice(null)} state={state} initialOrderId={domesticInvoice.orderId} initialShipmentId={domesticInvoice.shipmentId} onSubmit={async command => { await run(command); toast('国内含税发票已开具，待财务确认应收'); setDomesticInvoice(null); }} />}{filePreview.node}</>}>{visibleFailure && <FailureNotice title={"出运操作未完成"} detail={visibleFailure} />}{detail}</ListDetailPage>;
+  if (full.active && selected && state) return <ListDetailPage backLabel="货运管理" onBack={full.back} after={<><ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />{departure && <ShipmentDepartureDialog key={departure.id} shipment={departure} domestic={isDomesticShipment(state, departure)} onClose={() => setDeparture(null)} />}{domesticInvoice && <DomesticInvoiceDialog open={true} busy={locked} onClose={() => setDomesticInvoice(null)} state={state} initialOrderId={domesticInvoice.orderId} initialShipmentId={domesticInvoice.shipmentId} onSubmit={submitDomesticInvoice} />}{filePreview.node}</>}>{visibleFailure && <FailureNotice title={"出运操作未完成"} detail={visibleFailure} />}{detail}</ListDetailPage>;
 
   const plansSourceOrder = sectionTab === 'plans' ? routedLineOrder : undefined;
   return <MistPage width="wide">
@@ -1780,7 +1974,7 @@ export function ShipmentsPage() {
       detail={detail} summary={summary} /></>}</>}
     <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />
     {departure && state && <ShipmentDepartureDialog key={departure.id} shipment={departure} domestic={isDomesticShipment(state, departure)} onClose={() => setDeparture(null)} />}
-    {state && domesticInvoice && <DomesticInvoiceDialog open={true} busy={locked} onClose={() => setDomesticInvoice(null)} state={state} initialOrderId={domesticInvoice.orderId} initialShipmentId={domesticInvoice.shipmentId} onSubmit={async command => { await run(command); toast('国内含税发票已开具，待财务确认应收'); setDomesticInvoice(null); }} />}
+    {state && domesticInvoice && <DomesticInvoiceDialog open={true} busy={locked} onClose={() => setDomesticInvoice(null)} state={state} initialOrderId={domesticInvoice.orderId} initialShipmentId={domesticInvoice.shipmentId} onSubmit={submitDomesticInvoice} />}
     {filePreview.node}
   </MistPage>;
 }
