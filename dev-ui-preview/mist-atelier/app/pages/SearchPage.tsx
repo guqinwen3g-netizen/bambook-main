@@ -1,4 +1,4 @@
-import { uiText, ui, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
+import { isEnglishCatalogueLoaded, uiText, ui, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 /** 统一搜索结果页：与 ⌘K 共用记录源，只搜本公司，且只列当前账号能进入的页面中的记录。 */
 import React from 'react';
 import { Search } from 'lucide-react';
@@ -37,12 +37,13 @@ function SearchResultGroupCard({ groupName, rows, full, filterKey, onExpand, onO
 export function SearchPage() {
   const { route, go } = useNav(), session = useMistSession(), workspace = useMistWorkspace();
   const locale = useInterfaceLanguage();
+  const enLoaded = locale === 'en-US' ? isEnglishCatalogueLoaded() : false;
   const query = route.section ?? '';
   const [draft, setDraft] = React.useState(query), [group, setGroup] = React.useState('all'), [expanded, setExpanded] = React.useState<string | null>(null);
   React.useEffect(() => { setDraft(query); setGroup('all'); setExpanded(null); }, [query]);
   const state = workspace.state;
   const canCreateDevelopment = Boolean(session.hasPermission?.('products:write'));
-  const hits = React.useMemo(() => state ? rankSearchRecords(workspaceSearchRecords(state, view => session.canAccessView(view as View), { canCreateDevelopment }), query) : [], [state, query, session, canCreateDevelopment, locale]);
+  const hits = React.useMemo(() => state ? rankSearchRecords(workspaceSearchRecords(state, view => session.canAccessView(view as View), { canCreateDevelopment }), query) : [], [state, query, session, canCreateDevelopment, locale, enLoaded]);
   const groups = [...new Set(hits.map(h => h.group))];
   const shown = group === 'all' ? groups : groups.filter(g => g === group);
   const submit = (e?: React.FormEvent) => { e?.preventDefault(); go('search', undefined, { section: draft.trim() || undefined }); };
