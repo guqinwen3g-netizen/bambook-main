@@ -166,16 +166,32 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
     const baseline=React.useRef({state,workspaceId:workspace?.id,stockOptions});
     const liveSource=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision,stockOptions});liveSource.current={state,workspaceId:workspace?.id,revision:workspace?.revision,stockOptions};
     const editorMountedRef = React.useRef(true);
+    const curEditorWorkspaceId = workspace?.id ?? '';
+    const curEditorShipmentId = shipment?.id ?? '';
+    const editorIdentityRef = React.useRef({ workspaceId: curEditorWorkspaceId, shipmentId: curEditorShipmentId });
     const ackRevisionRef = React.useRef<number | undefined>(undefined);
     const consumedRevisionRef = React.useRef<number | null>(null);
     const lastObservedRevisionRef = React.useRef<number | undefined>(validRevision(workspace?.revision));
     const currentValidRevision = validRevision(workspace?.revision);
-    if (currentValidRevision !== lastObservedRevisionRef.current) {
+    if (editorIdentityRef.current.workspaceId !== curEditorWorkspaceId || editorIdentityRef.current.shipmentId !== curEditorShipmentId) {
+        editorIdentityRef.current = { workspaceId: curEditorWorkspaceId, shipmentId: curEditorShipmentId };
+        ackRevisionRef.current = undefined;
+        consumedRevisionRef.current = null;
         lastObservedRevisionRef.current = currentValidRevision;
-        if (currentValidRevision !== undefined) {
+    } else if (currentValidRevision !== lastObservedRevisionRef.current) {
+        lastObservedRevisionRef.current = currentValidRevision;
+        if (currentValidRevision !== undefined && (consumedRevisionRef.current === null || currentValidRevision > consumedRevisionRef.current)) {
             consumedRevisionRef.current = null;
         }
     }
+    const resolveEditorRevision = (liveRev: number | undefined): number | undefined => {
+        const baseRev = liveRev !== undefined && ackRevisionRef.current !== undefined
+            ? Math.max(liveRev, ackRevisionRef.current)
+            : (ackRevisionRef.current ?? liveRev);
+        return baseRev !== undefined && consumedRevisionRef.current !== null && baseRev <= consumedRevisionRef.current
+            ? undefined
+            : baseRev;
+    };
     React.useEffect(() => {
         editorMountedRef.current = true;
         return () => { editorMountedRef.current = false; };
@@ -525,11 +541,7 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
             setFailure('工作区已切换，请重新打开后核对');
             return;
         }
-        const liveRev = validRevision(liveSource.current.revision);
-        const baseRev = liveRev !== undefined && ackRevisionRef.current !== undefined
-            ? Math.max(liveRev, ackRevisionRef.current)
-            : (ackRevisionRef.current ?? liveRev);
-        const expectedRevision = baseRev !== undefined && consumedRevisionRef.current === baseRev ? undefined : baseRev;
+        const expectedRevision = resolveEditorRevision(validRevision(liveSource.current.revision));
         busyRef.current = true; setFailure(''); setOverNotice(''); setBusy(true);
         try {
             const receipt = await runWithRevision(run, { type: 'order.governance.requestOverShip', payload: { orderId: item.order.id, lineId: item.line.id, quantity: item.check.cumulative, reason: (overReason[item.line.id] || '').trim() } }, expectedRevision);
@@ -590,7 +602,8 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
         const { consignee: _formConsignee, mode: _formMode, ...transportForm } = form;
         if (!effectiveConsignee) throw new Error('请填写本票实际收货方');
         if (editorDirty) { unsaved.release(); released = true; }
-        await run({ type: 'fulfillment.shipments.save', payload: { ...(shipment ? { id: shipment.id } : {}), ...(shippingPlanId ? { shippingPlanId } : {}), ...transportForm, packingDetailVersion:2, ...(state&&values.some(line=>packingFabricSpecification(state,line.lineId))?{packingColorVersion:1 as const}:{}), consignee: effectiveConsignee, mode: effectiveMode, lines: values, fileIds: shipment?.fileIds || [], ...(explicit ? {handoff:{scope:true,terms:true,payment:true} as const} : {}) } },{expectedRevision:checkedRevision});
+        const expectedSaveRevision = resolveEditorRevision(checkedRevision);
+        await runWithRevision(run, { type: 'fulfillment.shipments.save', payload: { ...(shipment ? { id: shipment.id } : {}), ...(shippingPlanId ? { shippingPlanId } : {}), ...transportForm, packingDetailVersion:2, ...(state&&values.some(line=>packingFabricSpecification(state,line.lineId))?{packingColorVersion:1 as const}:{}), consignee: effectiveConsignee, mode: effectiveMode, lines: values, fileIds: shipment?.fileIds || [], ...(explicit ? {handoff:{scope:true,terms:true,payment:true} as const} : {}) } }, expectedSaveRevision);
         onClose();
     }
     catch (e) {
@@ -977,10 +990,15 @@ export function ShipmentsPage() {
     prevScopeRef.current = { workspaceId: curWorkspaceId, userId: curUserId, sessionKey: curSessionKey };
     if (!changed || isColdHydrate) return;
     scopeEpochRef.current += 1;
+    actionLock.current = null;
     setDialog(null);
     setDeparture(null);
     setDomesticInvoice(null);
-  }, [curWorkspaceId, curUserId, curSessionKey, setDialog, setDeparture]);
+    setEditing(null);
+    setPacking(null);
+    setResumeDraft(null);
+    editor.open(null);
+  }, [curWorkspaceId, curUserId, curSessionKey, setDialog, setDeparture, setEditing, setPacking, setResumeDraft, editor.open]);
   const visibleFailure = (failure && failure !== presentedError ? failure : '') || (error !== presentedError ? error : '');
   const full = useListDetailRoute();
   const [sectionTab, setSectionTab] = React.useState<'execution' | 'plans'>(route.section === 'plans' ? 'plans' : 'execution');
@@ -1489,8 +1507,8 @@ export function ShipmentsPage() {
     },
   };
   };
-  if (editing) return <ShipmentEditor shipment={editing === 'new' ? undefined : editing} initialDraft={editing === 'new' ? resumeDraft??undefined : undefined} onCheckTerms={editing === 'new' && business ? (orderId, draft) => { setResumeDraft(draft); editor.open(termsSpec(orderId, draft.form.mode)); } : undefined} onClose={() => { setResumeDraft(null); setEditing(null); }} />;
-  if (packing) return <PackingEditor shipment={packing} onClose={() => setPacking(null)} />;
+  if (editing) return <ShipmentEditor key={`${scopeKey}:${editing === 'new' ? 'new' : editing.id}`} shipment={editing === 'new' ? undefined : editing} initialDraft={editing === 'new' ? resumeDraft??undefined : undefined} onCheckTerms={editing === 'new' && business ? (orderId, draft) => { setResumeDraft(draft); editor.open(termsSpec(orderId, draft.form.mode)); } : undefined} onClose={() => { setResumeDraft(null); setEditing(null); }} />;
+  if (packing) return <PackingEditor key={`${scopeKey}:${packing.id}`} shipment={packing} onClose={() => setPacking(null)} />;
   // sup41/42/43/mar34：运输与集装箱、唛头、改订舱费用；货代可从关系智库的代理选。
   const forwarders = (state?.market.relations || []).filter(r => r.category === 'Agent' && r.status === 'active').map(r => ({ value: r.id, label: r.name }));
   const containersText = (s: FulfillmentShipment) => (s.transport?.containers || []).map(c => [c.type, c.number, c.seal].join(' ')).join('\n');

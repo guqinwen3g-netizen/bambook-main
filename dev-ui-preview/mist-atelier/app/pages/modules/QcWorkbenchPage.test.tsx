@@ -1422,3 +1422,54 @@ it('W144: locks opened expectedRevision on transfer, incoming.close, patrol, can
   expect(store.run).toHaveBeenCalledTimes(1);
   expect(store.run.mock.calls[0]).toHaveLength(1);
 });
+
+it('W144 R2: claim omits options on missing revision and scope switch A->B->A closes dialogs/report editor and resets lock', async () => {
+  const s = store.state!;
+  s.fulfillment.qcTasks.push(
+    task('w144-r2-claim', { code: 'QC-R2C', state: 'pending', domain: 'garment' }),
+    task('w144-r2-rep', { code: 'QC-R2R', state: 'working', domain: 'garment', assigneeId: 'qc-a', assignee: 'QC甲' }),
+  );
+
+  // 1. claim with missing revision MUST call run(cmd) with single argument (never { expectedRevision: 0 })
+  store.workspace = { id: 'ws-a' } as any;
+  store.run.mockReset();
+  store.run.mockResolvedValueOnce({ result: {} });
+  render('w144-r2-claim');
+  await click(getByRole(host, 'button', { name: '认领任务' }));
+  expect(store.run).toHaveBeenCalledTimes(1);
+  expect(store.run.mock.calls[0]).toHaveLength(1);
+  expect(store.run).toHaveBeenCalledWith({ type: 'fulfillment.qc.claim', payload: { id: 'w144-r2-claim', domain: 'garment' } });
+
+  // 2. Scope switch A -> B closes open report editor and dialog; A -> B -> A does not retain stale dialog
+  store.workspace = { id: 'ws-a', revision: 3 } as any;
+  render('w144-r2-rep');
+  await click(getByRole(host, 'button', { name: '提交 / 追加复验报告' }));
+  expect(host.textContent).toContain('提交专业QC报告');
+
+  store.workspace = { id: 'ws-b', revision: 1 } as any;
+  render('w144-r2-rep');
+  expect(host.textContent).not.toContain('提交专业QC报告');
+
+  // Switch back to ws-a: report editor stays closed
+  store.workspace = { id: 'ws-a', revision: 3 } as any;
+  render('w144-r2-rep');
+  expect(host.textContent).not.toContain('提交专业QC报告');
+
+  // 3. Scope switch A -> B clears in-flight busy/actionLock so B can immediately act
+  let rejectPending!: (err: unknown) => void;
+  store.run.mockReset();
+  store.run.mockImplementationOnce(() => new Promise((_, reject) => { rejectPending = reject; }));
+  store.run.mockResolvedValueOnce({ result: {} });
+  render('w144-r2-claim');
+  await act(async () => { getByRole(host, 'button', { name: '认领任务' }).click(); });
+  expect(store.run).toHaveBeenCalledTimes(1);
+  store.workspace = { id: 'ws-b', revision: 2 } as any;
+  render('w144-r2-claim');
+  const claimBtnB = getByRole(host, 'button', { name: '认领任务' }) as HTMLButtonElement;
+  expect(claimBtnB.disabled).toBe(false);
+  await click(claimBtnB);
+  expect(store.run).toHaveBeenCalledTimes(2);
+  expect(store.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'fulfillment.qc.claim' }), { expectedRevision: 2 });
+  await act(async () => { rejectPending(new Error('stale A error')); });
+  expect(host.textContent).not.toContain('stale A error');
+});

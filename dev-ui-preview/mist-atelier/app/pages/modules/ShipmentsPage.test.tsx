@@ -1971,8 +1971,7 @@ it('W109: gates over-ship approval request on orders:write (disabled button, fai
   typeInto(host.querySelector('input[type="number"]') as HTMLInputElement, '50');
   typeInto(getByRole(host, 'textbox', { name: '超量原因 COAT-1' }) as HTMLTextAreaElement, '客户要求多发补损');
 
-  // Switch to logistics role holding shipments:write + logistics:handle, without orders:write
-  session.id = 'logistics';
+  // Revoke orders:write for the same user (switching user id closes ShipmentEditor per W144 scope guard)
   session.denied = new Set(['orders:write']);
   store.state = { ...s };
   render();
@@ -2365,4 +2364,124 @@ it('W144: ShipmentEditor.requestOverShip advances revision monotonically on rece
   await click(btn());
   expect(store.run).toHaveBeenCalledTimes(3);
   expect(store.run.mock.calls[2]).toHaveLength(1);
+});
+
+it('W144 R2: consumed revision survives stale 6/7 refreshes, clears on >7, and ShipmentEditor.save uses monotonic ackRevision', async () => {
+  const s = store.state!;
+  s.orderLines[0].qty = 1000;
+  (s.orders[0] as any).governance = { status: 'approved', contract: { overPercent: 3, shortPercent: 3, incoterm: 'FOB' } };
+  s.productions.push({ id: 'p', code: 'PR-1', orderId: 'o', lineId: 'l', order: 'SO-1', name: '大衣', factory: '工厂', qty: 1050, due: '2026-11-01', pct: 100, img: 'coat', col: 'done' });
+  s.fulfillment.productionFacts.push({ productionId: 'p', sizes: [], revision: 1 });
+  s.fulfillment.shippingTerms.push({ orderId: 'o', consignee: 'Cedar', partialAllowed: true, mode: 'sea', confirmedAt: '2026-10-10', evidence: '合同' } as any);
+  s.fulfillment.shipments.push(shipment('w144-r2-existing', { lines: [{ orderId: 'o', lineId: 'l', productionId: 'p', quantity: 1000, factoryConfirmedAt: '2026-10-09' }] }));
+  store.workspace.revision = 5;
+  store.run
+    .mockResolvedValueOnce({ revision: 7, result: {} })
+    .mockResolvedValueOnce({ result: {} })
+    .mockResolvedValueOnce({ result: {} })
+    .mockResolvedValueOnce({ result: {} })
+    .mockResolvedValueOnce({ result: {} });
+
+  render();
+  await click(getByRole(host, 'button', { name: '新建出运' }));
+  const select = getByRole(host, 'combobox', { name: '来源条目 1' }) as HTMLSelectElement;
+  act(() => { select.value = 'production:p'; select.dispatchEvent(new Event('change', { bubbles: true })); });
+  typeInto(host.querySelector('input[type="number"]') as HTMLInputElement, '50');
+  typeInto(getByRole(host, 'textbox', { name: '超量原因 COAT-1' }) as HTMLTextAreaElement, '多发补损');
+
+  const btn = () => getByRole(host, 'button', { name: '发起超量出运申请' });
+  // 1st click: rev 5 -> receipt returns 7
+  await click(btn());
+  expect(store.run).toHaveBeenNthCalledWith(1, expect.objectContaining({ type: 'order.governance.requestOverShip' }), { expectedRevision: 5 });
+
+  // 2nd click: stale rev 6 -> still sends 7; receipt omits revision -> consumes 7
+  store.workspace.revision = 6;
+  render();
+  await click(btn());
+  expect(store.run).toHaveBeenNthCalledWith(2, expect.objectContaining({ type: 'order.governance.requestOverShip' }), { expectedRevision: 7 });
+
+  // 3rd click: stale refresh to 7 (equal to consumed 7) -> MUST NOT resend 7
+  store.workspace.revision = 7;
+  render();
+  await click(btn());
+  expect(store.run.mock.calls[2]).toHaveLength(1);
+
+  // 4th click: stale regression back to 6 (< consumed 7) -> MUST NOT resend 6 or 7
+  store.workspace.revision = 6;
+  render();
+  await click(btn());
+  expect(store.run.mock.calls[3]).toHaveLength(1);
+
+  // 5th click: genuine advance to 8 (> consumed 7) -> clears consumed and sends 8
+  store.workspace.revision = 8;
+  render();
+  await click(btn());
+  expect(store.run).toHaveBeenNthCalledWith(5, expect.objectContaining({ type: 'order.governance.requestOverShip' }), { expectedRevision: 8 });
+
+  // Now verify ShipmentEditor.save() reuses ackRevisionRef when workspace.revision lags behind receipt
+  store.run.mockReset();
+  store.run.mockResolvedValueOnce({ revision: 9, result: {} });
+  store.run.mockResolvedValueOnce({ result: {} });
+  store.workspace.revision = 5;
+  act(() => root.unmount());
+  root = createRoot(host);
+  render();
+  await click(getByRole(host, 'button', { name: '新建出运' }));
+  const select2 = getByRole(host, 'combobox', { name: '来源条目 1' }) as HTMLSelectElement;
+  act(() => { select2.value = 'production:p'; select2.dispatchEvent(new Event('change', { bubbles: true })); });
+  typeInto(host.querySelector('input[type="number"]') as HTMLInputElement, '50');
+  typeInto(getByRole(host, 'textbox', { name: '超量原因 COAT-1' }) as HTMLTextAreaElement, '补发申请');
+  await click(getByRole(host, 'button', { name: '发起超量出运申请' }));
+  expect(store.run).toHaveBeenNthCalledWith(1, expect.objectContaining({ type: 'order.governance.requestOverShip' }), { expectedRevision: 5 });
+
+  // Reduce quantity within allowed limit (<=30) while workspace.revision lags at 6 (< ack 9) -> save sends expectedRevision: 9
+  store.workspace.revision = 6;
+  render();
+  typeInto(host.querySelector('input[type="number"]') as HTMLInputElement, '20');
+  await click(getByRole(host, 'button', { name: '下一步' }));
+  act(() => {
+    for (const name of ['起运港', '目的港', '贸易术语']) {
+      const sel = getByRole(host, 'combobox', { name }) as HTMLSelectElement;
+      if (!sel.value && sel.options.length > 1) {
+        fireEvent.change(sel, { target: { value: sel.options[1].value } });
+      }
+    }
+  });
+  await click(getByRole(host, 'button', { name: '下一步' }));
+  for (const box of host.querySelectorAll('input[type="checkbox"]')) {
+    await click(box as HTMLElement);
+  }
+  await click(getByRole(host, 'button', { name: '提交后勤' }));
+  expect(store.run).toHaveBeenNthCalledWith(2, expect.objectContaining({ type: 'fulfillment.shipments.save' }), { expectedRevision: 9 });
+});
+
+it('W144 R2: scope switch A->B->A closes ShipmentEditor and PackingEditor and resets actionLock', async () => {
+  const s = store.state!;
+  s.fulfillment.shipments.push(shipment('w144-r2-ship'));
+
+  // Open PackingEditor in workspace A
+  store.workspace = { ...store.workspace, id: 'ws-a', revision: 4 };
+  render('w144-r2-ship');
+  await click(getByRole(host, 'button', { name: '分配装箱' }));
+  expect(host.querySelector('[data-packing-editor]')).not.toBeNull();
+
+  // Switch workspace A -> B: PackingEditor must close immediately
+  store.workspace = { ...store.workspace, id: 'ws-b', revision: 1 };
+  render('w144-r2-ship');
+  expect(host.querySelector('[data-packing-editor]')).toBeNull();
+
+  // Switch back B -> A: PackingEditor stays closed
+  store.workspace = { ...store.workspace, id: 'ws-a', revision: 4 };
+  render('w144-r2-ship');
+  expect(host.querySelector('[data-packing-editor]')).toBeNull();
+
+  // Open ShipmentEditor in A -> switch to B -> closes immediately
+  await click(getByRole(host, 'button', { name: '编辑出运请求' }));
+  expect(host.textContent).toContain('编辑出运请求');
+  store.workspace = { ...store.workspace, id: 'ws-b', revision: 2 };
+  render('w144-r2-ship');
+  expect(host.querySelector('[data-shipment-detail="w144-r2-ship"]')).not.toBeNull();
+
+  // Reset workspace id to 'w' default
+  store.workspace = { ...store.workspace, id: 'w', revision: 0 };
 });

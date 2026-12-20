@@ -302,3 +302,25 @@ it('W144: locks opened expectedRevision against background advance, keeps it on 
   expect(store.run.mock.calls[0]).toHaveLength(1);
  }
 });
+
+it('W144 R2: does not recapture openedRevisionRef and drops in-flight receipt when workspace.id changes with identical shipment.id',async()=>{
+ let resolveRun!:(value:unknown)=>void;
+ store.workspace={id:'company-a',revision:5} as any;
+ store.run.mockImplementationOnce(()=>new Promise(resolve=>{resolveRun=resolve;}));
+ render();
+ const basis=getByRole(document.body,'textbox',{name:'实际离港 / 起飞依据'}) as HTMLTextAreaElement;
+ act(()=>{Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(basis,'飞行中切换公司');basis.dispatchEvent(new Event('input',{bubbles:true}));});
+ const submitButton=getByRole(document.body,'button',{name:'登记离港'});
+ await act(async()=>{submitButton.click();});
+ expect(store.run).toHaveBeenCalledTimes(1);
+ expect(store.run).toHaveBeenCalledWith(expect.objectContaining({type:'fulfillment.shipments.depart'}),{expectedRevision:5});
+
+ // Switch workspace while shipment.id is unchanged: invalidSource closes dialog once
+ store.workspace={id:'company-b',revision:12} as any;
+ render();
+ expect(close).toHaveBeenCalledTimes(1);
+
+ // Resolve old in-flight receipt after workspace switch: must NOT call onClose again
+ await act(async()=>{resolveRun({revision:6,result:{}});});
+ expect(close).toHaveBeenCalledTimes(1);
+});

@@ -171,6 +171,7 @@ export function QcWorkbenchPage() {
   selectedRef.current = selected;
   const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null), [drawer, setDrawer] = React.useState(!!route.id), [collapsed, setCollapsed] = React.useState<string[]>([]), [busy, setBusy] = React.useState(false);
   const mountedRef = React.useRef(true);
+  const actionLock = React.useRef<symbol | null>(null);
   React.useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; scopeEpochRef.current += 1; }; }, []);
   React.useEffect(() => {
     const prev = prevScopeRef.current;
@@ -179,9 +180,12 @@ export function QcWorkbenchPage() {
     prevScopeRef.current = { workspaceId: curWorkspaceId, userId: curUserId, sessionKey: curSessionKey };
     if (!changed || isColdHydrate) return;
     scopeEpochRef.current += 1;
+    actionLock.current = null;
+    setBusy(false);
     setDialog(null);
-  }, [curWorkspaceId, curUserId, curSessionKey, setDialog]);
-  const actionLock = React.useRef<symbol | null>(null);
+    setReportTaskId('');
+    editor.open(null);
+  }, [curWorkspaceId, curUserId, curSessionKey, setDialog, setReportTaskId, editor.open]);
   const full = useListDetailRoute();
   const all = state?.fulfillment.qcTasks || [], day = today();
   React.useEffect(() => {
@@ -204,7 +208,7 @@ export function QcWorkbenchPage() {
   const canPatrol = session.hasPermission('qc:inspect') && canQc(domain);
   const locked = !state || busy || saving || !!pending;
   const reportTask = all.find(t => t.id === reportTaskId);
-  if (reportTask) return <QcReportEditor key={reportTask.id} task={reportTask} onClose={() => setReportTaskId('')} />;
+  if (reportTask) return <QcReportEditor key={`${scopeKey}:${reportTask.id}`} task={reportTask} onClose={() => setReportTaskId('')} />;
   if (editor.spec) return editor.view;
 
   const pick = (task: FulfillmentQcTask) => {
