@@ -27,7 +27,7 @@ export { documentStatus };
 import { useRouteDraft, useRouteScope } from './useRouteDraft';
 import { workspaceFileBundle } from '../../runtime/workspaceFileBundle';
 import { downloadGeneratedBlob, requestGeneratedExport } from '../../runtime/exportRequests';
-import { ActionBar, DetailBlock, DetailBody, ListDetail, shortWhen, type ReasonedAction } from './pageKit';
+import { ActionBar, DetailBlock, DetailBody, ListDetail, shortWhen, useTablePagination, type ReasonedAction } from './pageKit';
 import { MODE_LABEL, packingMatched } from './ShipmentsPage';
 import { DOCUMENT_ISSUERS } from '../../runtime/tradeOptions';
 import { FailureNotice } from '../../runtime/FailureNotice';
@@ -532,11 +532,11 @@ export function DocumentCenterPage() {
   const voidSpec = (d: FulfillmentDocument): ModuleEditorSpec => ({ title: `作废 ${d.number} · V${d.version}`, submitLabel: '确认作废', description: d.status === 'draft' ? '作废后该草稿不再显示在有效单据中；原记录保留为历史。' : d.invoiceId ? '作废 CI 会同时作废其财务应收，出运回到单证处理中；已对客发送的需重新发送。' : ['CI','PL','BL','CO','OTHER'].includes(d.type)?'作废后出运回到单证处理中；原版本保留为历史。':undefined, fields: [field('reason', '作废原因', 'textarea')], initialValues: { reason: '' }, submit: v => run({ type: 'fulfillment.documents.void', payload: { id: d.id, reason: text(v, 'reason') } }) });
 
   const columns: Column<FulfillmentDocument>[] = React.useMemo(() => [
-    { key: 'number', header: '单据', width: 'minmax(170px,1.6fr)', render: d => <div className="mist-col" style={{ gap: 2 }}><Mono>{d.number}</Mono><small className="mist-muted">{d.externalRef ? `${d.externalRef} · ${d.title}` : d.title}</small></div> },
-    { key: 'type', header: '类型 · 版本', width: 'minmax(120px,1fr)', render: d => { const n = familyCountByKey.get(family(d)) ?? 0; return <div className="mist-col" style={{ gap: 2 }}><span>{documentTypeLabel(d.type)} · V{d.version}</span><small className="mist-muted">{uiText(OWN(d.type) ? '我方出具' : '外部机构')}{n > 1 ? ` ${ui`· 共 ${n} 版`}` : ''}</small></div>; } },
-    { key: 'shipment', header: '出运 / 订单', width: 'minmax(150px,1.3fr)', hideOnMobile: true, render: d => { const ship = shipmentById.get(d.shipmentId); return <div className="mist-col" style={{ gap: 2 }}><Mono>{ship?.code || uiText('出运不可用')}</Mono><small className="mist-muted">{ship?.customer}{d.orderId && orderCodeById.get(d.orderId) ? ` · ${orderCodeById.get(d.orderId)}` : ''}</small></div>; } },
-    { key: 'date', header: '签发 / 创建', width: '116px', render: d => <div className="mist-col" style={{ gap: 2 }}><span>{uiText(d.issuedAt ? shortWhen(d.issuedAt) : '未签发')}</span><small className="mist-muted">{d.actor} · {shortWhen(d.createdAt)}</small></div> },
-    { key: 'status', header: '状态', width: '128px', render: d => { const st = documentStatus(d); return <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={st.tone}>{uiText(st.label)}</Pill>{d.status === 'draft' && !d.fileIds.length && <small className="mist-muted">{uiText("缺正式文件")}</small>}</div>; } },
+    { key: 'number', header: '单据', width: 'minmax(136px,1.5fr)', render: d => <div className="mist-col" style={{ gap: 2 }}><Mono>{d.number}</Mono><small className="mist-muted">{d.externalRef ? `${d.externalRef} · ${d.title}` : d.title}</small></div> },
+    { key: 'type', header: '类型 · 版本', width: 'minmax(88px,0.9fr)', render: d => { const n = familyCountByKey.get(family(d)) ?? 0; return <div className="mist-col" style={{ gap: 2 }}><span>{documentTypeLabel(d.type)} · V{d.version}</span><small className="mist-muted">{uiText(OWN(d.type) ? '我方出具' : '外部机构')}{n > 1 ? ` ${ui`· 共 ${n} 版`}` : ''}</small></div>; } },
+    { key: 'shipment', header: '出运 / 订单', width: 'minmax(120px,1.2fr)', hideOnMobile: true, render: d => { const ship = shipmentById.get(d.shipmentId); return <div className="mist-col" style={{ gap: 2 }}><Mono>{ship?.code || uiText('出运不可用')}</Mono><small className="mist-muted">{ship?.customer}{d.orderId && orderCodeById.get(d.orderId) ? ` · ${orderCodeById.get(d.orderId)}` : ''}</small></div>; } },
+    { key: 'date', header: '签发 / 创建', width: 'minmax(88px,0.85fr)', hideOnMobile: true, render: d => <div className="mist-col" style={{ gap: 2 }}><span>{uiText(d.issuedAt ? shortWhen(d.issuedAt) : '未签发')}</span><small className="mist-muted">{d.actor} · {shortWhen(d.createdAt)}</small></div> },
+    { key: 'status', header: '状态', width: 'minmax(92px,0.8fr)', render: d => { const st = documentStatus(d); return <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={st.tone}>{uiText(st.label)}</Pill>{d.status === 'draft' && !d.fileIds.length && <small className="mist-muted">{uiText("缺正式文件")}</small>}</div>; } },
   ], [familyCountByKey, shipmentById, orderCodeById, locale, englishReady]);
   const createTitle = uiText(invalidContext ? '来源出运不存在' : !state || shipments.length ? undefined : '没有可出具单据的出运');
   const createButton = can ? <><Button icon={Plus} disabled={locked || invalidContext || !shipments.length} title={createTitle} data-ai-guide="documents.register" data-ai-guide-label={uiText("登记单据")} onClick={() => setDialog(docSpec())}>{uiText("登记单据")}</Button><Button variant="primary" icon={FilePlus2} disabled={locked || invalidContext || !shipments.length} title={createTitle} data-ai-guide="documents.generate" data-ai-guide-label={uiText("生成单据")} onClick={() => setDialog(generateSpec())}>{uiText("生成单据")}</Button></> : undefined;
@@ -603,6 +603,7 @@ function DocumentDetail({ doc: d, state, can, canInvoices, locked, onPick, onEdi
   useInterfaceLanguage();
   const s = state.fulfillment.shipments.find(row => row.id === d.shipmentId), st = documentStatus(d);
   const versions = state.fulfillment.documents.filter(o => family(o) === family(d)).sort((a, b) => b.version - a.version);
+  const versionPagination = useTablePagination(versions.length, d.id, 20);
   const invoice = d.invoiceId ? state.invoices.find(row => row.id === d.invoiceId) : undefined;
   const order = state.orders.find(o => o.id === d.orderId);
   const blocker = d.status === 'draft' ? issueBlocker(state, d) : '';
@@ -643,7 +644,7 @@ function DocumentDetail({ doc: d, state, can, canInvoices, locked, onPick, onEdi
         : <span className="mist-note">{uiText(d.status === 'draft' ? '待签发' : '未找到对应应收')}</span>}
     </DetailBlock>}
     <DetailBlock title={ui`版本（${versions.length}）`}>
-      <DataTable ariaLabel={ui`${d.number} 版本`} rows={versions} rowKey={v => v.id} selectedKey={d.id} onRowClick={onPick} columns={[
+      <DataTable ariaLabel={ui`${d.number} 版本`} rows={versions.slice(versionPagination.start, versionPagination.end)} rowKey={v => v.id} selectedKey={d.id} onRowClick={onPick} footer={versionPagination.pages > 1 ? <Pagination page={versionPagination.page} pages={versionPagination.pages} onChange={versionPagination.setPage} /> : undefined} columns={[
         { key: 'v', header: '版本', width: '64px', render: v => `V${v.version}` },
         { key: 'number', header: '编号', render: v => <Mono>{v.number}</Mono> },
         { key: 'status', header: '状态', render: v => <Pill tone={documentStatus(v).tone}>{uiText(documentStatus(v).label)}</Pill> },

@@ -525,4 +525,54 @@ describe('HrOrganization useUnsavedGuard (W30 P2-3b) & EN M4 polish', () => {
     expect(rowsOf(peopleTable())).toHaveLength(20);
     expect(peopleTable().textContent).toContain('1 / 2');
   });
+
+  it('W118: sets width and hideOnMobile on department/team/position columns and adapts list separator for en-US vs zh-CN', async () => {
+    mocks.personnel.mockResolvedValue({
+      departments: [{ id: 'dept-1', name: '业务一部', parentId: null, isRoot: false, businessAttributes: [] }],
+      personnel: [
+        { id: 'u-multi', displayName: '多岗员工', email: 'multi@example.com', departmentId: 'dept-1', department: '业务一部', roles: ['Sales', 'Merchandiser'], status: 'active' },
+      ],
+      jobs: [],
+      positionNames: {},
+    });
+    mocks.teams.mockResolvedValue({
+      teams: [
+        { id: 't-1', name: 'Alpha Team', departmentId: 'dept-1', department: '业务一部', memberCount: 1, members: [{ id: 'm-1', userId: 'u-multi', leftAt: null }] },
+        { id: 't-2', name: 'Beta Team', departmentId: 'dept-1', department: '业务一部', memberCount: 1, members: [{ id: 'm-2', userId: 'u-multi', leftAt: null }] },
+      ],
+    });
+    mocks.employees.mockResolvedValue({ employees: [] });
+    try {
+      setInterfaceLanguage('zh-CN');
+      await mount('people');
+      const table = getByRole(host, 'table', { name: '全部人员' });
+      expect(table.style.getPropertyValue('--mist-cols')).toBe('minmax(200px,2fr) minmax(112px,1fr) minmax(112px,1fr) minmax(120px,1.2fr) 90px 90px');
+      const firstRow = table.querySelector('.mist-tr')!;
+      const cells = [...firstRow.querySelectorAll('[role="cell"]')];
+      expect(cells[1].hasAttribute('data-hide-sm')).toBe(true);
+      expect(cells[2].hasAttribute('data-hide-sm')).toBe(true);
+      expect(cells[3].hasAttribute('data-hide-sm')).toBe(true);
+      expect(cells[4].hasAttribute('data-hide-sm')).toBe(false);
+      expect(cells[5].hasAttribute('data-hide-sm')).toBe(false);
+      expect(cells[2].textContent).toBe('Alpha Team、Beta Team');
+      expect(cells[3].textContent).toBe('Sales、Merchandiser');
+
+      await act(async () => {
+        setInterfaceLanguage('en-US');
+        await ensureEnglishCatalogue();
+      });
+      const enRow = getByRole(host, 'table', { name: /All/i }).querySelector('.mist-tr')!;
+      const enCells = [...enRow.querySelectorAll('[role="cell"]')];
+      expect(enCells[2].textContent).toBe('Alpha Team, Beta Team');
+      expect(enCells[3].textContent).toBe('Sales, Merchandiser');
+
+      // Open person drawer and verify comma separator there too
+      await act(async () => enRow.click());
+      expect(document.body.textContent).toContain('Alpha Team, Beta Team');
+      expect(document.body.textContent).toContain('Sales, Merchandiser');
+    } finally {
+      act(() => { setInterfaceLanguage('zh-CN'); });
+      localStorage.removeItem('bambook.device.locale');
+    }
+  });
 });

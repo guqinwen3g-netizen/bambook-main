@@ -768,3 +768,41 @@ it('W104: paginates document center list at 20 rows per page, keeps page across 
  expect(table().textContent).toContain('2 / 2');
  expect(host.querySelector('[data-document-detail="fd-22"]')).not.toBeNull();
 });
+
+it('W118: converges list column tracks for 1280px dual-pane and paginates version history only when >20 versions', async () => {
+ const st = store.state!;
+ const shortVersions = Array.from({ length: 3 }, (_, i) => doc(`sv-${i + 1}`, 'OTHER', { familyId: 'fam-short', number: 'DOC-SHORT', version: i + 1, status: i === 2 ? 'draft' : 'void' }));
+ const manyVersions = Array.from({ length: 23 }, (_, i) => doc(`mv-${i + 1}`, 'OTHER', { familyId: 'fam-many', number: 'DOC-MANY', version: i + 1, status: i === 22 ? 'draft' : 'void' }));
+ st.fulfillment.documents.push(...shortVersions, ...manyVersions);
+ store.state = { ...st };
+
+ // Short family (3 versions): no pagination footer noise
+ render('sv-3');
+ const listTable = getByRole(host, 'table', { name: '单据列表' });
+ const cols = listTable.style.getPropertyValue('--mist-cols');
+ expect(cols).toBe('minmax(136px,1.5fr) minmax(88px,0.9fr) minmax(120px,1.2fr) minmax(88px,0.85fr) minmax(92px,0.8fr)');
+ const minSum = [...cols.matchAll(/minmax\((\d+)px|(\d+)px/g)].reduce((sum, m) => sum + Number(m[1] || m[2]), 0);
+ expect(minSum).toBeLessThanOrEqual(540);
+ const listCells = [...listTable.querySelector('.mist-tr')!.querySelectorAll('[role="cell"]')];
+ expect(listCells[2].hasAttribute('data-hide-sm')).toBe(true);
+ expect(listCells[3].hasAttribute('data-hide-sm')).toBe(true);
+
+ const shortVerTable = getByRole(host, 'table', { name: 'DOC-SHORT 版本' });
+ expect(shortVerTable.querySelectorAll('.mist-tr[role="row"]').length).toBe(3);
+ expect(queryByRole(shortVerTable, 'button', { name: '下一页' })).toBeNull();
+
+ // Many versions (23): paginates at 20/page, page 2 has 3 rows, switching doc resets to page 1
+ render('mv-23');
+ const manyVerTable = () => getByRole(host, 'table', { name: 'DOC-MANY 版本' });
+ expect(manyVerTable().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
+ expect(manyVerTable().textContent).toContain('1 / 2');
+ await click(getByRole(manyVerTable(), 'button', { name: '下一页' }));
+ expect(manyVerTable().querySelectorAll('.mist-tr[role="row"]').length).toBe(3);
+ expect(manyVerTable().textContent).toContain('2 / 2');
+ expect(manyVerTable().textContent).toContain('V1');
+
+ render('sv-3');
+ render('mv-23');
+ expect(manyVerTable().textContent).toContain('1 / 2');
+ expect(manyVerTable().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
+});

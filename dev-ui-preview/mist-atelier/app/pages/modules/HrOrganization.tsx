@@ -63,7 +63,8 @@ const DEPT_SORT_COLS: Array<Pick<Column<OrgDepartment>, 'key' | 'sortValue'>> = 
 ];
 
 export function HrOrganization({ part }: { part: 'org' | 'people' }) {
-  useInterfaceLanguage();
+  const locale = useInterfaceLanguage();
+  const listSep = locale === 'en-US' ? ', ' : '、';
   const session = useMistSession(), workspace = useMistWorkspace(), { route, go } = useNav(), toast = useToast();
   const canRead = session.hasPermission('hr:read') || session.hasPermission('hr:write'), canWrite = session.hasPermission('hr:write');
   const canAssignHead=session.hasPermission('users:admin');
@@ -174,7 +175,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
   if(form?.kind==='dept'&&form.headId&&!headOptions.some(o=>o.value===form.headId))headOptions.unshift({value:form.headId,label:ui`${selectedHead?.displayName||uiText('原负责人')}（已不可用）`});
   const activeMembers = (team: OrgTeam) => team.members.filter(m => !m.leftAt);
   const teamsOf = (userId: string) => (data?.teams ?? []).filter(t => activeMembers(t).some(m => m.userId === userId));
-  const teamNamesOf = (userId: string) => teamsOf(userId).map(t => t.name).join('、');
+  const teamNamesOf = (userId: string) => teamsOf(userId).map(t => t.name).join(listSep);
   const openDept = open?.kind === 'dept' ? departments.find(d => d.id === open.id) ?? null : null;
   const openTeam = open?.kind === 'team' ? data?.teams.find(t => t.id === open.id) ?? null : null;
   const teamScope = workspace.state?.teamScopes?.find(scope => scope.teamId === openTeam?.id);
@@ -325,9 +326,9 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
   ];
   const personColumns: Column<OrgPerson>[] = [
     { key: 'name', header: '姓名 / 邮箱', width: 'minmax(200px,2fr)', render: p => <><b>{p.displayName}</b><div className="mist-note">{p.email}</div></>, sortValue: p => p.displayName },
-    { key: 'department', header: '任职部门', render: p => p.department ?? <span className="mist-note">{uiText("未分配")}</span> },
-    { key: 'team', header: '小组', render: p => teamNamesOf(p.id) || <span className="mist-note">{uiText("未入组")}</span> },
-    { key: 'position', header: '岗位', render: p => p.roles.join('、') || <span className="mist-note">{uiText("未设岗位")}</span>, sortValue: p => p.roles.join() },
+    { key: 'department', header: '任职部门', width: 'minmax(112px,1fr)', hideOnMobile: true, render: p => p.department ?? <span className="mist-note">{uiText("未分配")}</span> },
+    { key: 'team', header: '小组', width: 'minmax(112px,1fr)', hideOnMobile: true, render: p => teamNamesOf(p.id) || <span className="mist-note">{uiText("未入组")}</span> },
+    { key: 'position', header: '岗位', width: 'minmax(120px,1.2fr)', hideOnMobile: true, render: p => p.roles.join(listSep) || <span className="mist-note">{uiText("未设岗位")}</span>, sortValue: p => p.roles.join() },
     { key: 'employment', header: '在职', width: '90px', render: p => { const e = employeeOf(p.id); return e ? <Pill tone={STATUS_TONE[e.employmentStatus] ?? 'neutral'}>{EMPLOYMENT_STATUS[e.employmentStatus] ?? e.employmentStatus}</Pill> : <span className="mist-note">{uiText("未建档")}</span>; }, sortValue: p => employeeOf(p.id)?.employmentStatus ?? '' },
     { key: 'status', header: '账号', width: '90px', render: p => <Pill tone={ACCOUNT_STATUS[p.status]?.tone ?? 'neutral'}>{ACCOUNT_STATUS[p.status]?.label ?? p.status}</Pill> },
   ];
@@ -368,7 +369,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
           { key: 'members', header: '成员', width: '72px', align: 'right', render: t => t.memberCount },
         ]} /> : <EmptyState compact title={uiText("还没有小组")} />}
         <CardHeader title={uiText("人员")} />
-        {(data?.people ?? []).filter(p => p.departmentId === openDept.id).map(p => <p key={p.id} className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}><Button variant="quiet" size="sm" onClick={() => setOpen({ kind: 'person', id: p.id })}>{p.displayName}</Button>{openDept.headId === p.id && <Pill tone="accent">{uiText("部门负责人")}</Pill>}<span className="mist-note">{[p.roles.join('、'), teamNamesOf(p.id) || uiText('未入组'), p.status !== 'active' ? uiText(ACCOUNT_STATUS[p.status]?.label ?? p.status) : ''].filter(Boolean).join(' · ')}</span></p>)}
+        {(data?.people ?? []).filter(p => p.departmentId === openDept.id).map(p => <p key={p.id} className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}><Button variant="quiet" size="sm" onClick={() => setOpen({ kind: 'person', id: p.id })}>{p.displayName}</Button>{openDept.headId === p.id && <Pill tone="accent">{uiText("部门负责人")}</Pill>}<span className="mist-note">{[p.roles.join(listSep), teamNamesOf(p.id) || uiText('未入组'), p.status !== 'active' ? uiText(ACCOUNT_STATUS[p.status]?.label ?? p.status) : ''].filter(Boolean).join(' · ')}</span></p>)}
       </>}
     </Drawer>
 
@@ -403,7 +404,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
       {openPerson && <>
         {operationError && <Banner tone="bad" title={uiText("操作未完成")}>{uiText(operationError)}</Banner>}
         {session.hasPermission('users:admin') && <Button size="sm" onClick={() => go('company-settings', openPerson.id, { section: 'accounts' })}>{uiText("账号与岗位")}</Button>}
-        <KeyValue items={[{ label: '任职部门', value: openPerson.department ?? uiText('未分配') }, { label: '小组', value: teamNamesOf(openPerson.id) || uiText('未入组') }, { label: '岗位', value: openPerson.roles.join('、') || uiText('未设岗位') }, { label: '账号状态', value: uiText(ACCOUNT_STATUS[openPerson.status]?.label ?? openPerson.status) }]} />
+        <KeyValue items={[{ label: '任职部门', value: openPerson.department ?? uiText('未分配') }, { label: '小组', value: teamNamesOf(openPerson.id) || uiText('未入组') }, { label: '岗位', value: openPerson.roles.join(listSep) || uiText('未设岗位') }, { label: '账号状态', value: uiText(ACCOUNT_STATUS[openPerson.status]?.label ?? openPerson.status) }]} />
         <EmployeeFile person={openPerson} departments={data?.departments ?? []} jobs={data?.jobs ?? []} positionNames={data?.positionNames ?? {}} nameOf={id => person(id)?.displayName} onChanged={load} />
       </>}
     </Drawer>
