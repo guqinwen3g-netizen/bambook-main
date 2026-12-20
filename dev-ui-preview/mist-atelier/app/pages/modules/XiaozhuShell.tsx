@@ -116,7 +116,7 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, working,
       onKeyDown={e => {
       if (ime.isImeEvent(e)) return;
       const before=value.slice(0,e.currentTarget.selectionStart);
-      if (e.key === '@' && (!before || /[\s，。；、：,;:]$/.test(before))) { e.preventDefault(); onAttach(); }
+      if (e.key === '@' && (!before || (/[\s，。；、：,;:]$/.test(before) && !/https?:\/\/[^\s]*:$/.test(before)))) { e.preventDefault(); onAttach(); }
       if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (ready) onSend(); }
     }} />
     <div className="mist-xz-tools">
@@ -145,9 +145,9 @@ export function greeting(name: string | undefined, now = businessNow()) {
   return `${localizedPart}${sep}${localizedName}`;
 }
 export function XiaozhuEmpty({ name, suggestions, onPick, children }: { name?: string; suggestions: string[]; onPick: (text: string) => void; children: React.ReactNode }) {
-  const locale = useInterfaceLanguage();
-  const englishReady = isEnglishCatalogueLoaded();
-  const heading = React.useMemo(() => greeting(name), [name, locale, englishReady]);
+  useInterfaceLanguage();
+  isEnglishCatalogueLoaded();
+  const heading = greeting(name);
   return <div className="mist-xz-empty">
     <AIBadge icon={AssistantEyes} size="lg" />
     <h2>{heading}</h2>

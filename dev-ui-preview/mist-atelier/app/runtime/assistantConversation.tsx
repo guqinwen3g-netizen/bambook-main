@@ -7,12 +7,17 @@ export type AssistantReply = {
   revision?: number; truncated?: boolean;
 };
 export type AssistantAttachmentRef = TaskAttachmentRef & Pick<TaskAttachment, 'name' | 'size'>;
-type ComposerDraft = {
+export type ComposerDraft = {
   question: string;
   selected: Array<{ id: string; label: string }>;
   files: File[];
   attachmentRefs: AssistantAttachmentRef[];
 };
+const draftsEqual = (a: ComposerDraft, b: ComposerDraft): boolean =>
+  a.question === b.question
+  && a.selected.length === b.selected.length && a.selected.every((s, i) => s.id === b.selected[i].id)
+  && a.files.length === b.files.length && a.files.every((f, i) => f === b.files[i])
+  && a.attachmentRefs.length === b.attachmentRefs.length && a.attachmentRefs.every((r, i) => r.taskId === b.attachmentRefs[i].taskId && r.fileId === b.attachmentRefs[i].fileId);
 type Conversation = ComposerDraft & {
   messages: AssistantReply[];
   inactiveDrafts: Map<string, ComposerDraft>;
@@ -74,12 +79,17 @@ function useConversationState(scope: string, storageScope?: string) {
       return { scope, storageScope: persistScope, value: { ...previous.value, ...incoming, inactiveDrafts: drafts } };
     });
   }, [scope, persistScope, token]);
-  const clearDraft = React.useCallback((id: string, activeId: string) => {
+  const clearDraft = React.useCallback((id: string, activeId: string, expected?: ComposerDraft) => {
     if (live.current !== token) return;
     setEntry(previous => {
       if (previous.scope !== scope || previous.storageScope !== persistScope || live.current !== token) return previous;
-      if (id === activeId) return { scope, storageScope: persistScope, value: { ...previous.value, ...emptyDraft() } };
-      if (!previous.value.inactiveDrafts.has(id)) return previous;
+      if (id === activeId) {
+        if (expected && !draftsEqual(previous.value, expected)) return previous;
+        return { scope, storageScope: persistScope, value: { ...previous.value, ...emptyDraft() } };
+      }
+      const stored = previous.value.inactiveDrafts.get(id);
+      if (!stored) return previous;
+      if (expected && !draftsEqual(stored, expected)) return previous;
       const inactiveDrafts = new Map(previous.value.inactiveDrafts);
       inactiveDrafts.delete(id);
       return { scope, storageScope: persistScope, value: { ...previous.value, inactiveDrafts } };

@@ -2,7 +2,7 @@
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
-import { XiaozhuComposer, greeting } from './XiaozhuShell';
+import { XiaozhuComposer, XiaozhuEmpty, greeting } from './XiaozhuShell';
 import { bindBusinessClock } from '../../runtime/businessClock';
 
 it('selects or drops several files and opens business references with @ in the same draft', async () => {
@@ -208,13 +208,15 @@ it('W122 NIT-4/NIT-5: triggers @ reference picker after English punctuation (,;:
     }
     expect(reference).toHaveBeenCalledTimes(3);
 
-    // Mid-word email address should not trigger @ reference picker
-    await act(async () => root.render(render('user')));
-    const textarea = host.querySelector('textarea')!;
-    textarea.setSelectionRange(4, 4);
-    const emailAt = new KeyboardEvent('keydown', { key: '@', bubbles: true, cancelable: true });
-    await act(async () => textarea.dispatchEvent(emailAt));
-    expect(emailAt.defaultPrevented).toBe(false);
+    // Mid-word email address and URL colon (https://user:) should not trigger @ reference picker
+    for (const prefix of ['user', 'https://user:', 'http://admin:']) {
+      await act(async () => root.render(render(prefix)));
+      const textarea = host.querySelector('textarea')!;
+      textarea.setSelectionRange(prefix.length, prefix.length);
+      const skippedAt = new KeyboardEvent('keydown', { key: '@', bubbles: true, cancelable: true });
+      await act(async () => textarea.dispatchEvent(skippedAt));
+      expect(skippedAt.defaultPrevented).toBe(false);
+    }
     expect(reference).toHaveBeenCalledTimes(3);
 
     // greeting() default time uses businessNow() (01:00 UTC = 09:00 Beijing -> 早上好; 13:00 UTC = 21:00 Beijing -> 晚上好)
@@ -222,6 +224,14 @@ it('W122 NIT-4/NIT-5: triggers @ reference picker after English punctuation (,;:
     expect(greeting('林')).toBe('早上好，林');
     bindBusinessClock({ mode: 'fixed', at: '2026-12-20T13:00:00.000Z', timezone: 'Asia/Shanghai' });
     expect(greeting('林')).toBe('晚上好，林');
+
+    // XiaozhuEmpty updates greeting after async bindBusinessClock without stale useMemo cache
+    bindBusinessClock({ mode: 'fixed', at: '2026-12-20T01:00:00.000Z', timezone: 'Asia/Shanghai' });
+    await act(async () => root.render(<XiaozhuEmpty name="林" suggestions={[]} onPick={() => {}}><div /></XiaozhuEmpty>));
+    expect(host.textContent).toContain('早上好，林');
+    bindBusinessClock({ mode: 'fixed', at: '2026-12-20T13:00:00.000Z', timezone: 'Asia/Shanghai' });
+    await act(async () => root.render(<XiaozhuEmpty name="林" suggestions={[]} onPick={() => {}}><div /></XiaozhuEmpty>));
+    expect(host.textContent).toContain('晚上好，林');
   } finally {
     bindBusinessClock(undefined);
     await act(async () => root.unmount());

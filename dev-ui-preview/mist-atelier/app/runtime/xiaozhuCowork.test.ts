@@ -607,4 +607,49 @@ describe('Wave 23 Track 1: SSE-aware foreground polling and waiting_* load reduc
   expect(cowork.tasks.find(t => t.id === `fg-evict-${status}`)?.streamingResult).toBeUndefined();
   expect(cowork.tasks.find(t => t.id === `fg-evict-${status}`)?.streamingStatus).toBeUndefined();
  });
+
+ it('W122 BLOCKER-1: allows concurrent send() across distinct conversations while gating duplicates per conversation', async () => {
+  const pending = new Map<string, { resolve: (val: unknown) => void; signal?: AbortSignal | null }>();
+  api.mockImplementation(async (url: string, init?: RequestInit) => {
+   if (url.includes('/agent-identities')) return { items: [{ id: 'personal', kind: 'personal', state: 'active' }] };
+   if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+   if (url.endsWith('/agent-tasks')) return { items: [], nextCursor: null };
+   if (init?.method === 'POST' && url.endsWith('/personal-agent/tasks')) {
+    const body = JSON.parse(String(init.body));
+    return new Promise(resolve => { pending.set(body.conversationId, { resolve, signal: init.signal }); });
+   }
+   return { items: [], nextCursor: null };
+  });
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+
+  await act(async () => root!.render(React.createElement(Probe, { conversationId: 'conv-a' })));
+  let sendA!: Promise<any>;
+  await act(async () => { sendA = cowork.send('来自A', [], 'conv-a'); });
+  expect(pending.has('conv-a')).toBe(true);
+  expect(cowork.busy).toBe(true);
+
+  // Duplicate send on the same conversation is blocked
+  const dup = await cowork.send('来自A重复', [], 'conv-a');
+  expect(dup).toBeNull();
+
+  // Switch to conv-b: busy is false and concurrent send succeeds without aborting conv-a
+  await act(async () => root!.render(React.createElement(Probe, { conversationId: 'conv-b' })));
+  expect(cowork.busy).toBe(false);
+  expect(pending.get('conv-a')?.signal?.aborted).toBe(false);
+
+  let sendB!: Promise<any>;
+  await act(async () => { sendB = cowork.send('来自B', [], 'conv-b'); });
+  expect(pending.has('conv-b')).toBe(true);
+  expect(cowork.busy).toBe(true);
+
+  await act(async () => {
+   pending.get('conv-a')!.resolve({ item: task({ id: 't-a', conversationId: 'conv-a', executor: 'platform', identityId: 'personal', instructions: '来自A', state: 'queued', result: '' }) });
+   pending.get('conv-b')!.resolve({ item: task({ id: 't-b', conversationId: 'conv-b', executor: 'platform', identityId: 'personal', instructions: '来自B', state: 'queued', result: '' }) });
+   await Promise.all([sendA, sendB]);
+  });
+  expect(cowork.busy).toBe(false);
+  expect(cowork.tasks.map(t => t.id).sort()).toEqual(['t-a', 't-b']);
+ });
 });

@@ -1407,7 +1407,8 @@ describe('W58 Track B: drawer attachment handoff, offline status banner, expande
       kindSelect.dispatchEvent(new Event('change', { bubbles: true }));
     });
     expect(document.body.textContent).toContain('QT-BAD');
-    expect(document.body.textContent).toContain('draft · —');
+    expect(document.body.textContent).toContain('草稿 · —');
+    expect(document.body.textContent).not.toContain('draft · —');
     expect(document.body.textContent).not.toContain('0.00 USD');
     await click('关闭');
 
@@ -1921,7 +1922,7 @@ describe('W58 Track B: drawer attachment handoff, offline status banner, expande
     expect(host.textContent).toContain('valid.pdf');
   });
 
-  it('W122 S13: unlocks busy/sendLock when switching or creating a conversation during an in-flight cowork.send and blocks stale cross-writes', async () => {
+  it('W122 S13: allows concurrent cowork.send across conversations without silent drops or stale cross-writes', async () => {
     const convA = 'c_w122_s13_a';
     const convB = 'c_w122_s13_b';
     sessionStorage.setItem('mist.xiaozhu.conversation:actor:workspace', convA);
@@ -1937,18 +1938,15 @@ describe('W58 Track B: drawer attachment handoff, offline status banner, expande
       canControl: false, waitingProposalIds: [],
       createdAt: '2026-12-01T02:00:00Z', updatedAt: '2026-12-01T02:01:00Z',
     };
-    let resolvePost!: (val: unknown) => void;
-    let rejectPost!: (err: Error) => void;
-    let postAttempt = 0;
+    const pendingPosts: Array<{ resolve: (val: unknown) => void; reject: (err: Error) => void; body: any; signal?: AbortSignal | null }> = [];
     mock.fetch.mockResolvedValue(response({ configured: true, models: ['test-model'] }));
     mock.api.mockImplementation(async (url: string, init?: RequestInit) => {
       if (url.includes('/agent-identities')) return { items: [{ id: 'personal', kind: 'personal', state: 'active' }] };
       if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
       if (init?.method === 'POST' && url.endsWith('/personal-agent/tasks')) {
-        postAttempt += 1;
+        const body = JSON.parse(String(init.body));
         return new Promise((resolve, reject) => {
-          resolvePost = resolve;
-          rejectPost = reject;
+          pendingPosts.push({ resolve, reject, body, signal: init.signal });
         });
       }
       return { items: url.endsWith('/agent-tasks') ? [taskA, taskB] : [], nextCursor: null };
@@ -1957,57 +1955,135 @@ describe('W58 Track B: drawer attachment handoff, offline status banner, expande
     await mount();
     await question('来自会话A的在途提问');
     await click('发送');
-    expect(postAttempt).toBe(1);
+    expect(pendingPosts).toHaveLength(1);
+    expect(pendingPosts[0].body.conversationId).toBe(convA);
     expect((host.querySelector('textarea') as HTMLTextAreaElement).disabled).toBe(true);
 
-    // Switch A -> B while cowork.send is still pending
+    // Switch A -> B while A's POST is STILL pending (must NOT abort A!)
     const convBButton = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('会话B'));
     expect(convBButton).toBeTruthy();
     await act(async () => { convBButton!.click(); });
+    expect(pendingPosts[0].signal?.aborted).toBe(false);
 
-    // B must be unlocked immediately
+    // B must be unlocked immediately and accept a concurrent POST
     const fieldB = host.querySelector('textarea') as HTMLTextAreaElement;
     expect(fieldB.disabled).toBe(false);
-    await question('会话B新草稿');
+    await question('会话B并发提问');
+    await click('发送');
+    expect(pendingPosts).toHaveLength(2);
+    expect(pendingPosts[1].body.conversationId).toBe(convB);
+    expect((host.querySelector('textarea') as HTMLTextAreaElement).disabled).toBe(true);
 
-    // Stale A response resolves with a different conversationId: must not overwrite B draft or jump back to A
+    // While both are in-flight, switching back to A reflects A's own busy state
+    const convAButton = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('会话A'));
+    await act(async () => { convAButton!.click(); });
+    expect((host.querySelector('textarea') as HTMLTextAreaElement).disabled).toBe(true);
+
+    // Switch back to B, resolve A late: B stays intact and A's task lands in A
+    await act(async () => { convBButton!.click(); });
     await act(async () => {
-      resolvePost({
+      pendingPosts[0].resolve({
         item: {
           ...taskA,
-          id: 'task-s13-stale',
+          id: 'task-s13-late-a',
           conversationId: convA,
           instructions: '来自会话A的在途提问',
-          result: '迟到回复',
+          result: 'A迟到回复',
         },
       });
     });
     expect(host.textContent).toContain('会话B结果');
-    expect(host.textContent).not.toContain('迟到回复');
-    expect((host.querySelector('textarea') as HTMLTextAreaElement).value).toBe('会话B新草稿');
+    expect(host.textContent).not.toContain('A迟到回复');
 
-    // Now test newConversation() unlocking when cowork.send rejects later
-    await click('发送');
-    expect(postAttempt).toBe(2);
-    expect((host.querySelector('textarea') as HTMLTextAreaElement).disabled).toBe(true);
+    // Now test newConversation() unlocking when B's POST rejects later
     await click('新对话');
     expect((host.querySelector('textarea') as HTMLTextAreaElement).disabled).toBe(false);
     await question('新会话草稿');
     await act(async () => {
-      rejectPost(new Error('旧会话迟到报错'));
+      pendingPosts[1].reject(new Error('旧会话迟到报错'));
     });
     expect(host.textContent).not.toContain('旧会话迟到报错');
     expect((host.querySelector('textarea') as HTMLTextAreaElement).value).toBe('新会话草稿');
   });
 
-  it('W122 S14: localizes stock unit via uiUnit (pcs for 个) and attachment errors in en-US', async () => {
+  it('W122 BLOCKER-2: late cowork.send success does not wipe a newer draft edited after returning to A', async () => {
+    const convA = 'c_w122_draft_a';
+    const convB = 'c_w122_draft_b';
+    sessionStorage.setItem('mist.xiaozhu.conversation:actor:workspace', convA);
+    const taskA = {
+      id: 'task-draft-a', identityId: 'personal', executor: 'platform', conversationId: convA,
+      name: '草稿会话A', instructions: 'A历史', result: 'A回复', state: 'succeeded',
+      canControl: false, waitingProposalIds: [],
+      createdAt: '2026-12-01T01:00:00Z', updatedAt: '2026-12-01T01:01:00Z',
+    };
+    const taskB = {
+      id: 'task-draft-b', identityId: 'personal', executor: 'platform', conversationId: convB,
+      name: '草稿会话B', instructions: 'B历史', result: 'B回复', state: 'succeeded',
+      canControl: false, waitingProposalIds: [],
+      createdAt: '2026-12-01T02:00:00Z', updatedAt: '2026-12-01T02:01:00Z',
+    };
+    let resolveA!: (val: unknown) => void;
+    mock.fetch.mockResolvedValue(response({ configured: true, models: ['test-model'] }));
+    mock.api.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.includes('/agent-identities')) return { items: [{ id: 'personal', kind: 'personal', state: 'active' }] };
+      if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+      if (init?.method === 'POST' && url.endsWith('/personal-agent/tasks')) {
+        return new Promise(resolve => { resolveA = resolve; });
+      }
+      return { items: url.endsWith('/agent-tasks') ? [taskA, taskB] : [], nextCursor: null };
+    });
+
+    await mount();
+    await question('问题1');
+    await click('发送');
+    // A -> B
+    const convBButton = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('B历史'))!;
+    await act(async () => { convBButton.click(); });
+    // B -> A, overwrite draft with 问题2
+    const convAButton = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('A历史'))!;
+    await act(async () => { convAButton.click(); });
+    await question('问题2');
+    // A -> B
+    await act(async () => { convBButton.click(); });
+    // Late success for 问题1
+    await act(async () => {
+      resolveA({
+        item: {
+          ...taskA,
+          id: 'task-draft-a1',
+          conversationId: convA,
+          instructions: '问题1',
+          result: '问题1回复',
+        },
+      });
+    });
+    // B -> A: 问题2 must still be preserved!
+    await act(async () => { convAButton.click(); });
+    expect((host.querySelector('textarea') as HTMLTextAreaElement).value).toBe('问题2');
+  });
+
+  it('W122 S14: localizes stock unit via uiUnit, maps raw enums to labels, and re-translates errors live on locale switch', async () => {
     await ensureEnglishCatalogue();
-    setInterfaceLanguage('en-US');
+    await act(async () => { setInterfaceLanguage('en-US'); });
     try {
+      mock.workspace.state.market = {
+        ...mock.workspace.state.market,
+        quotations: [{ id: 'qt-en', code: 'QT-EN', status: 'Draft', total: 100, currency: 'USD' } as any],
+        suppliers: [{ id: 'sup-en', code: 'SUP-1', name: 'Test Mill', type: '面料厂', country: 'CN' } as any],
+      };
       mock.workspace.state.fulfillment = {
         ...mock.workspace.state.fulfillment,
         stock: [
           { id: 'stk-1', name: 'Test Button', batchNumber: 'B-001', available: 10, quantity: 20, unit: '个', location: 'A1' },
+        ],
+        qcTasks: [
+          { id: 'qc-1', code: 'QC-1', factory: 'Factory A', state: 'pending', due: '2026-12-25' } as any,
+        ],
+        shipments: [
+          { id: 'sh-1', code: 'SH-1', customer: 'Cust A', state: 'preparing' } as any,
+        ],
+        shippingPlans: [
+          { id: 'sp-1', code: 'SP-1', customer: 'Cust A', targetDate: '2026-12-30', state: 'planned' } as any,
         ],
       };
       mock.fetch.mockResolvedValue(response({ configured: true, models: ['test-model'] }));
@@ -2017,25 +2093,63 @@ describe('W58 Track B: drawer attachment handoff, offline status banner, expande
       });
       await mount();
 
-      // Attachment error localized in EN
+      // Attachment error localized in EN, then dynamically switches back to ZH on locale change
       const fileInput = host.querySelector('input[type="file"]') as HTMLInputElement;
       const badFile = new File(['exe'], 'virus.exe', { type: 'application/octet-stream' });
       Object.defineProperty(fileInput, 'files', { configurable: true, value: [badFile] });
       await act(async () => { fileInput.dispatchEvent(new Event('change', { bubbles: true })); });
       expect(host.textContent).toContain('Choose an image, PDF, Excel workbook, or another supported document');
 
-      // @ reference list stock unit 个 renders as pcs (not empty string)
       const attachBtn = host.querySelector('button[aria-label="Reference business records"]') as HTMLButtonElement;
       expect(attachBtn).toBeTruthy();
       await act(async () => { attachBtn.click(); });
-      const select = document.querySelector<HTMLSelectElement>('select[aria-label="Search type"]')
-        ?? Array.from(document.querySelectorAll('select')).find(s => Array.from(s.options).some(o => o.value === 'stock'))!;
-      expect(select).toBeTruthy();
-      await act(async () => {
-        select.value = 'stock';
-        select.dispatchEvent(new Event('change', { bubbles: true }));
-      });
+      const select = Array.from(document.querySelectorAll('select')).find(s => Array.from(s.options).some(o => o.value === 'stock'))!;
+      const pickKind = async (kind: string) => {
+        await act(async () => {
+          select.value = kind;
+          select.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+      };
+
+      // Stock unit 个 -> pcs
+      await pickKind('stock');
       expect(document.body.textContent).toContain('10/20 pcs · A1');
+
+      // No raw enum leaks in EN mode (values mapped to Chinese labels before uiText)
+      await pickKind('qcTasks');
+      expect(document.body.textContent).toContain('QC-1');
+      expect(document.body.textContent).not.toContain(' · pending · ');
+      await pickKind('shipments');
+      expect(document.body.textContent).toContain('SH-1');
+      expect(document.body.textContent).not.toContain('preparing');
+      await pickKind('shippingPlans');
+      expect(document.body.textContent).toContain('SP-1');
+      expect(document.body.textContent).not.toContain('planned');
+      await pickKind('quotations');
+      expect(document.body.textContent).toContain('QT-EN');
+      expect(document.body.textContent).toContain('Draft · 100.00 USD');
+
+      // Switch EN -> ZH: error banner and Chinese labels update live
+      await act(async () => { setInterfaceLanguage('zh-CN'); });
+      expect(host.textContent).toContain('请选择图片、PDF、Excel 或其他受支持的文档');
+      expect(document.body.textContent).toContain('草稿 · 100.00 USD');
+      await pickKind('qcTasks');
+      expect(document.body.textContent).toContain('待认领');
+      await pickKind('shipments');
+      expect(document.body.textContent).toContain('单证处理中');
+      await pickKind('shippingPlans');
+      expect(document.body.textContent).toContain('计划中');
+      await pickKind('suppliers');
+      expect(document.body.textContent).toContain('面料厂');
+
+      // Attachment limit error also switches live EN -> ZH
+      await act(async () => { setInterfaceLanguage('en-US'); });
+      const sevenFiles = Array.from({ length: 7 }, (_, i) => new File(['ok'], `doc-${i}.pdf`, { type: 'application/pdf' }));
+      Object.defineProperty(fileInput, 'files', { configurable: true, value: sevenFiles });
+      await act(async () => { fileInput.dispatchEvent(new Event('change', { bubbles: true })); });
+      expect(host.textContent).toContain('Up to 6 attachments, 8 MiB each and 24 MiB total');
+      await act(async () => { setInterfaceLanguage('zh-CN'); });
+      expect(host.textContent).toContain('最多 6 个附件，单个不超过 8 MiB，总计不超过 24 MiB');
     } finally {
       await act(async () => { setInterfaceLanguage('zh-CN'); });
     }
