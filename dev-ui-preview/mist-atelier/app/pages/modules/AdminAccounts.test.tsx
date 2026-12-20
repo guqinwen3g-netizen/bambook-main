@@ -6,10 +6,12 @@ import { getByRole, queryByRole } from '@testing-library/dom';
 import { MistRoot, ToastProvider } from '../../../../../components/mist';
 import { PageNavigationGuardContext, usePageNavigationController } from '../../../../../components/mist/pageNavigation';
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../../services/interfaceLanguage';
+import { bindBusinessClock } from '../../runtime/businessClock';
+import * as authMod from '../../runtime/auth';
 import { AdminAccounts, AdminAuditLog, AdminRoles } from './AdminAccounts';
 
 const api = vi.hoisted(() => ({
-  listAccounts: vi.fn(), listRoles: vi.fn(), listPermissions: vi.fn(), teams: vi.fn(), createAccount: vi.fn(), updateAccount: vi.fn(), setRoles: vi.fn(), saveAccountAssignment: vi.fn(), updateDepartment: vi.fn(), createRole: vi.fn(), updateRolePermissions: vi.fn(), auditLogs: vi.fn(), exportAuditLogs: vi.fn(),
+  listAccounts: vi.fn(), listRoles: vi.fn(), listPermissions: vi.fn(), teams: vi.fn(), createAccount: vi.fn(), updateAccount: vi.fn(), setRoles: vi.fn(), saveAccountAssignment: vi.fn(), updateDepartment: vi.fn(), createRole: vi.fn(), updateRole: vi.fn(), deleteRole: vi.fn(), updateRolePermissions: vi.fn(), disable: vi.fn(), reject: vi.fn(), resetPassword: vi.fn(), auditLogs: vi.fn(), exportAuditLogs: vi.fn(),
 }));
 vi.mock('../../runtime/organization', async orig => ({ ...(await orig<typeof import('../../runtime/organization')>()), organizationApi: api }));
 const mockCtx = vi.hoisted(() => ({
@@ -60,9 +62,15 @@ beforeEach(async () => {
   api.saveAccountAssignment.mockReset().mockResolvedValue({});
   api.updateDepartment.mockReset().mockResolvedValue({});
   api.createRole.mockReset().mockResolvedValue({ role: { id: 'role-custom', name: '跟单', description: '', isSystem: false, permissions: ['orders:read'] } });
+  api.updateRole.mockReset().mockResolvedValue({ ok: true });
+  api.deleteRole.mockReset().mockResolvedValue({ ok: true });
   api.updateRolePermissions.mockReset().mockResolvedValue({ ok: true });
+  api.disable.mockReset().mockResolvedValue({ ok: true });
+  api.reject.mockReset().mockResolvedValue({ ok: true });
+  api.resetPassword.mockReset().mockResolvedValue({ temporaryPassword: 'TempPassword1!' });
   api.auditLogs.mockReset();
   api.exportAuditLogs.mockReset();
+  bindBusinessClock(undefined);
   mockCtx.workspace = { workspace: null, state: null, changeMember: undefined, run: undefined };
   mockCtx.companyId = 'c1';
   mockCtx.toasts = [];
@@ -1085,4 +1093,279 @@ it('W162 P2-1: surfaces team directory read failure without blocking account lis
   expect(host.textContent).toContain('小组服务暂不可用');
   expect(host.textContent).toContain('Lin');
   expect(host.textContent).not.toContain('账号读取失败');
+});
+
+it('W175 P1: uses Asia/Shanghai business date for audit CSV export filename across UTC midnight', async () => {
+  bindBusinessClock({ mode: 'fixed', at: '2026-12-20T18:00:00.000Z', timezone: 'Asia/Shanghai' });
+  api.auditLogs.mockResolvedValue({ logs: [], total: 0 });
+  api.exportAuditLogs.mockResolvedValue(new Blob(['id\n1\n'], { type: 'text/csv' }));
+  const origCreateObjectURL = (URL as any).createObjectURL;
+  const origRevokeObjectURL = (URL as any).revokeObjectURL;
+  (URL as any).createObjectURL = vi.fn(() => 'blob:mock-audit');
+  (URL as any).revokeObjectURL = vi.fn();
+  const downloaded: string[] = [];
+  const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+    downloaded.push(this.download);
+  });
+  try {
+    act(() => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(<MistRoot><ToastProvider><AdminAuditLog /></ToastProvider></MistRoot>));
+    await act(async () => button('导出 CSV').click());
+    expect(downloaded).toEqual(['审计日志-2026-12-21.csv']);
+  } finally {
+    clickSpy.mockRestore();
+    (URL as any).createObjectURL = origCreateObjectURL;
+    (URL as any).revokeObjectURL = origRevokeObjectURL;
+    bindBusinessClock(undefined);
+  }
+});
+
+it('W175 P1: double-submit lock and scope-switch guard prevent duplicate resetPassword and stale temporary password dialog', async () => {
+  let activeSession = { sessionKey: 'sess-a', user: { id: 'owner-a', companyId: 'c1' }, hasRole: () => true, hasPermission: () => true };
+  const spy = vi.spyOn(authMod, 'useMistSession').mockImplementation(() => activeSession as any);
+  const renderView = async () => {
+    await act(async () => root.render(<MistRoot><ToastProvider><AdminAccounts /></ToastProvider></MistRoot>));
+  };
+  let resolveReset!: (value: { temporaryPassword: string }) => void;
+  api.resetPassword.mockImplementationOnce(() => new Promise(resolve => { resolveReset = resolve; }));
+  api.listAccounts.mockResolvedValue({
+    users: [{ id: 'u-target', displayName: 'Alice', email: 'alice@example.test', status: 'active', departmentId: 'd1', department: '业务部', roleIds: ['role-sales@c1'] }],
+    departments: [{ id: 'company', name: '公司', parentId: null }, { id: 'd1', name: '业务部', parentId: 'company' }],
+  });
+  try {
+    await renderView();
+    const row = [...host.querySelectorAll<HTMLElement>('[role="row"]')].find(el => el.textContent?.includes('Alice'))!;
+    await act(async () => row.click());
+    await act(async () => button('重置密码').click());
+    const confirmBtn = getByRole(getByRole(document.body, 'dialog', { name: '重置密码' }), 'button', { name: '确认' });
+    // Trigger two rapid clicks synchronously before React re-renders disabled/loading state
+    await act(async () => { confirmBtn.click(); confirmBtn.click(); });
+    expect(api.resetPassword).toHaveBeenCalledTimes(1);
+
+    // Switch company/session before resetPassword resolves
+    activeSession = { sessionKey: 'sess-b', user: { id: 'owner-b', companyId: 'c2' }, hasRole: () => true, hasPermission: () => true };
+    await renderView();
+    await act(async () => { resolveReset({ temporaryPassword: 'LEAKED-PASSWORD-99' }); await Promise.resolve(); });
+    expect(document.body.textContent).not.toContain('LEAKED-PASSWORD-99');
+    expect(document.body.textContent).not.toContain('临时密码');
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it('W175 P1: double-submit lock and scope-switch guard protect AdminRoles save/saveDraft/remove', async () => {
+  let activeSession = { sessionKey: 'role-a', user: { id: 'owner-a', companyId: 'c1' }, hasRole: () => true, hasPermission: () => true };
+  const spy = vi.spyOn(authMod, 'useMistSession').mockImplementation(() => activeSession as any);
+  const renderView = async () => {
+    await act(async () => root.render(<MistRoot><ToastProvider><AdminRoles /></ToastProvider></MistRoot>));
+  };
+  let resolveCreate!: (value: any) => void;
+  api.createRole.mockImplementationOnce(() => new Promise(resolve => { resolveCreate = resolve; }));
+  api.deleteRole.mockImplementationOnce(() => new Promise(() => {}));
+  api.listRoles.mockResolvedValue({
+    roles: [{ id: 'role-custom@c1', name: '跟单员', permissions: ['orders:read'], isSystem: false }],
+  });
+  try {
+    await renderView();
+    // Double-submit guard on createRole (saveDraft)
+    await act(async () => button('新建岗位').click());
+    type(field('岗位名称'), '新岗位');
+    choose('参照岗位', 'role-custom@c1');
+    const createBtn = [...document.querySelectorAll('button')].find(b => b.textContent?.includes('创建岗位'))!;
+    await act(async () => { createBtn.click(); createBtn.click(); });
+    expect(api.createRole).toHaveBeenCalledTimes(1);
+
+    // Switch session before createRole resolves -> no stale toast
+    mockCtx.toasts = [];
+    activeSession = { sessionKey: 'role-b', user: { id: 'owner-b', companyId: 'c2' }, hasRole: () => true, hasPermission: () => true };
+    await renderView();
+    await act(async () => { resolveCreate({ ok: true }); await Promise.resolve(); });
+    expect(mockCtx.toasts).toHaveLength(0);
+
+    // Double-submit guard on deleteRole (remove)
+    const delBtn = host.querySelector<HTMLButtonElement>('button[aria-label="删除「跟单员」"]')!;
+    await act(async () => delBtn.click());
+    const confirmDel = getByRole(getByRole(document.body, 'dialog'), 'button', { name: '删除岗位' });
+    await act(async () => { confirmDel.click(); confirmDel.click(); });
+    expect(api.deleteRole).toHaveBeenCalledTimes(1);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it('W175 P2: preserves dynamic Select option labels and raw Error.message in en-US, and enforces maxLength attributes', async () => {
+  try {
+    setInterfaceLanguage('en-US');
+    await ensureEnglishCatalogue();
+    act(() => root.unmount());
+    // Use Chinese strings that exist in en-US catalogue as business names / Error.message
+    // to prove neither Select nor Banner translates dynamic data.
+    api.listAccounts.mockResolvedValue({
+      users: [
+        { id: 'u-dyn', displayName: '状态', email: 'dyn@example.test', status: 'pending', departmentId: 'd1', department: '业务部', roleIds: [] },
+      ],
+      departments: [{ id: 'company', name: 'HQ', parentId: null }, { id: 'd1', name: '业务部', parentId: 'company' }],
+    });
+    api.listRoles.mockResolvedValue({
+      roles: [{ id: 'role-dyn@c1', name: '保存', permissions: ['orders:read'], isSystem: false }],
+    });
+    api.createAccount.mockRejectedValueOnce(new Error('保存'));
+    root = createRoot(host);
+    await act(async () => root.render(<MistRoot><ToastProvider><AdminAccounts /></ToastProvider></MistRoot>));
+
+    // Drawer title/sub preserve dynamic displayName ('状态' must NOT become 'Status')
+    const row = [...host.querySelectorAll<HTMLElement>('[role="row"]')].find(el => el.textContent?.includes('dyn@example.test'))!;
+    await act(async () => row.click());
+    const detailDrawer = document.querySelector('.mist-drawer')!;
+    expect(detailDrawer.querySelector('.mist-drawer-h b')?.textContent).toBe('状态');
+
+    // Reject reason maxLength=500
+    await act(async () => button('Reject').click());
+    const rejectArea = document.querySelector<HTMLTextAreaElement>('.mist-dialog textarea')!;
+    expect(rejectArea.maxLength).toBe(500);
+    await act(async () => button('Cancel').click());
+
+    // Create account drawer: displayName maxLength=120, email maxLength=254, JobSelect preserves '保存'
+    await act(async () => button('Create a new account').click());
+    const nameInput = field('Name');
+    const emailInput = field('Login email');
+    expect(nameInput.maxLength).toBe(120);
+    expect(emailInput.maxLength).toBe(254);
+    const jobSelect = document.querySelector<HTMLSelectElement>('select[aria-label="Position"]')!;
+    expect([...jobSelect.options].some(o => o.textContent?.endsWith(' · 保存'))).toBe(true);
+    expect([...jobSelect.options].some(o => o.textContent?.endsWith(' · Save'))).toBe(false);
+
+    // Dynamic Error.message ('保存') in formError Banner must NOT be translated to 'Save'
+    type(nameInput, 'Test User');
+    type(emailInput, 'test@example.test');
+    type(field('Initial password'), 'safe-pass-1');
+    choose('Department', 'd1');
+    choose('Position', 'role-dyn@c1');
+    await act(async () => button('Create account').click());
+    const errBanner = document.querySelector('.mist-drawer .mist-banner')!;
+    expect(errBanner.querySelector('p')?.textContent).toBe('保存');
+
+    // AdminRoles reference role select preserves dynamic role name '保存'
+    act(() => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(<MistRoot><ToastProvider><AdminRoles /></ToastProvider></MistRoot>));
+    await act(async () => button('Create New Position').click());
+    const refSelect = document.querySelector<HTMLSelectElement>('select[aria-label="Reference role"]')!;
+    expect([...refSelect.options].some(o => o.textContent === '保存')).toBe(true);
+    expect([...refSelect.options].some(o => o.textContent === 'Save')).toBe(false);
+  } finally {
+    await act(async () => { setInterfaceLanguage('zh-CN'); });
+  }
+});
+
+it('W175-R2: aborts second updateDepartment after scope switch during first updateDepartment', async () => {
+  let activeSession = { sessionKey: 'sess-d1', user: { id: 'owner-a', companyId: 'c1' }, hasRole: () => true, hasPermission: () => true };
+  const spy = vi.spyOn(authMod, 'useMistSession').mockImplementation(() => activeSession as any);
+  let resolveFirstDept!: (value: any) => void;
+  api.updateDepartment.mockReset();
+  api.updateDepartment
+    .mockImplementationOnce(() => new Promise(resolve => { resolveFirstDept = resolve; }))
+    .mockResolvedValueOnce({});
+  api.saveAccountAssignment.mockResolvedValueOnce({});
+  api.listAccounts.mockResolvedValue({
+    users: [{ id: 'u-head', displayName: 'Head User', email: 'head@example.test', status: 'active', departmentId: 'd1', department: 'Dept 1', roleIds: ['role-sales@c1'] }],
+    departments: [
+      { id: 'company', name: 'HQ', parentId: null, updatedAt: '2026-12-01T00:00:00Z' },
+      { id: 'd1', name: 'Dept 1', parentId: 'company', headId: 'u-head', updatedAt: '2026-12-01T00:00:00Z' },
+      { id: 'd2', name: 'Dept 2', parentId: 'company', headId: null, updatedAt: '2026-12-01T00:00:00Z' },
+    ],
+  });
+  const renderView = async () => {
+    await act(async () => root.render(<MistRoot><ToastProvider><AdminAccounts /></ToastProvider></MistRoot>));
+  };
+  try {
+    await renderView();
+    const row = [...host.querySelectorAll<HTMLElement>('[role="row"]')].find(el => el.textContent?.includes('Head User'))!;
+    await act(async () => row.click());
+    await act(async () => button('修改资料与岗位').click());
+    choose('任职部门', 'd2');
+    const headCheckbox = document.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    await act(async () => headCheckbox.click());
+    await act(async () => button('保存').click());
+    expect(api.updateDepartment).toHaveBeenCalledTimes(1);
+
+    // Switch session/company while first updateDepartment is in flight
+    activeSession = { sessionKey: 'sess-d2', user: { id: 'owner-b', companyId: 'c2' }, hasRole: () => true, hasPermission: () => true };
+    await renderView();
+    await act(async () => { resolveFirstDept({}); await Promise.resolve(); });
+    // Second updateDepartment for target department must NOT fire after scope switch
+    expect(api.updateDepartment).toHaveBeenCalledTimes(1);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it('W175-R2: revokes audit CSV object URL immediately when click throws and cleans up pending revoke on unmount', async () => {
+  api.auditLogs.mockResolvedValue({ logs: [], total: 0 });
+  api.exportAuditLogs.mockResolvedValue(new Blob(['id\n1\n'], { type: 'text/csv' }));
+  const origCreateObjectURL = (URL as any).createObjectURL;
+  const origRevokeObjectURL = (URL as any).revokeObjectURL;
+  const revokeSpy = vi.fn();
+  (URL as any).createObjectURL = vi.fn(() => 'blob:mock-r2');
+  (URL as any).revokeObjectURL = revokeSpy;
+  const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click');
+  try {
+    // Case 1: link.click() throws -> revoke immediately
+    clickSpy.mockImplementationOnce(() => { throw new Error('download blocked'); });
+    act(() => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(<MistRoot><ToastProvider><AdminAuditLog /></ToastProvider></MistRoot>));
+    await act(async () => button('导出 CSV').click());
+    expect(revokeSpy).toHaveBeenCalledWith('blob:mock-r2');
+    expect(revokeSpy).toHaveBeenCalledTimes(1);
+
+    // Case 2: unmount before deferred timer fires -> pending revoke runs immediately on unmount
+    vi.useFakeTimers();
+    try {
+      revokeSpy.mockClear();
+      clickSpy.mockImplementationOnce(() => {});
+      await act(async () => { button('导出 CSV').click(); await Promise.resolve(); });
+      expect(revokeSpy).toHaveBeenCalledTimes(0);
+      act(() => root.unmount());
+      expect(revokeSpy).toHaveBeenCalledWith('blob:mock-r2');
+      expect(revokeSpy).toHaveBeenCalledTimes(1);
+      vi.runAllTimers();
+      expect(revokeSpy).toHaveBeenCalledTimes(1);
+      root = createRoot(host);
+    } finally {
+      vi.useRealTimers();
+    }
+  } finally {
+    clickSpy.mockRestore();
+    (URL as any).createObjectURL = origCreateObjectURL;
+    (URL as any).revokeObjectURL = origRevokeObjectURL;
+  }
+});
+
+it('W175-R2: preserves dynamic team checkbox label in en-US mode', async () => {
+  try {
+    setInterfaceLanguage('en-US');
+    await ensureEnglishCatalogue();
+    act(() => root.unmount());
+    api.listAccounts.mockResolvedValue({
+      users: [],
+      departments: [{ id: 'company', name: 'HQ', parentId: null }, { id: 'd1', name: 'Dept 1', parentId: 'company' }],
+    });
+    api.teams.mockResolvedValue({
+      teams: [{ id: 't1', name: '状态', departmentId: 'd1', department: 'Dept 1', status: 'active', members: [] }],
+    });
+    root = createRoot(host);
+    await act(async () => root.render(<MistRoot><ToastProvider><AdminAccounts /></ToastProvider></MistRoot>));
+    await act(async () => button('Create a new account').click());
+    let checkLabels = [...document.querySelectorAll('.mist-drawer label.mist-check')].map(el => el.textContent?.trim());
+    expect(checkLabels).toContain('状态 · Dept 1');
+    expect(checkLabels.join(' ')).not.toContain('Status');
+    choose('Department', 'd1');
+    checkLabels = [...document.querySelectorAll('.mist-drawer label.mist-check')].map(el => el.textContent?.trim());
+    expect(checkLabels).toContain('状态');
+    expect(checkLabels).not.toContain('Status');
+  } finally {
+    await act(async () => { setInterfaceLanguage('zh-CN'); });
+  }
 });

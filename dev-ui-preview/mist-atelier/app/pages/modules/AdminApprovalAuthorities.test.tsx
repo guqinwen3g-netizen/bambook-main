@@ -4,6 +4,7 @@ import {createRoot,type Root} from 'react-dom/client';
 import {afterEach,beforeEach,it,expect,vi} from 'vitest';
 import {getByRole} from '@testing-library/dom';
 import {MistRoot,ToastProvider} from '../../../../../components/mist';
+import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
 import {AdminApprovalAuthorities} from './AdminApprovalAuthorities';
 const bridge=vi.hoisted(()=>({
  sessionKey:'company-admin',
@@ -99,4 +100,30 @@ it('W93 S8: resets draft state on session switch and ignores stale load/save res
  await act(async()=>{resolveSave({ok:true});await new Promise(r=>setTimeout(r,0));});
  expect(bridge.supplierCalls).toBe(loadCallsBefore);
  expect(document.body.textContent).not.toContain('审批人已保存');
+});
+it('W175 P2: enforces backend reason maxLength (2000) and avoids translating dynamic formError and user displayName in en-US',async()=>{
+ try{
+  setInterfaceLanguage('en-US');
+  await ensureEnglishCatalogue();
+  bridge.orderImpl=async()=>({users:[{id:'u-stat',displayName:'状态',assignments:[]}],assignments:[]});
+  bridge.setSupplierImpl=async()=>{throw new Error('保存');};
+  await mount();
+  const editableRow=getByRole(host,'row',{name:/Garment purchase contract/i});
+  await act(async()=>getByRole(editableRow,'button').click());
+  const dialog=getByRole(document.body,'dialog');
+  // Dynamic user displayName ('状态') must not be translated to 'Status'
+  expect(dialog.querySelector('label.mist-check')?.textContent).toContain('状态');
+  expect(dialog.querySelector('label.mist-check')?.textContent).not.toContain('Status');
+  const reasonBox=dialog.querySelector('textarea') as HTMLTextAreaElement;
+  expect(reasonBox.maxLength).toBe(2000);
+  await act(async()=>{
+   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(reasonBox,'Adjust approvers');
+   reasonBox.dispatchEvent(new Event('input',{bubbles:true}));
+  });
+  await act(async()=>getByRole(dialog,'button',{name:'Save'}).click());
+  // Dynamic Error.message ('保存') must not be translated to 'Save'
+  expect(dialog.querySelector('.mist-banner p')?.textContent).toBe('保存');
+ }finally{
+  await act(async()=>{setInterfaceLanguage('zh-CN');});
+ }
 });
