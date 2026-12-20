@@ -2188,4 +2188,30 @@ describe('W58 Track B: checkbox scanning, rich control scanner, multi-row dedup 
       cancelSpy.mockRestore();
     }
   });
+
+  it('W174: normalizes previously reversed aliases and cost-accounting to canonical frontend routes', () => {
+    expect(normalizeGuideView('home')).toBe('cockpit');
+    expect(normalizeGuideView('cockpit')).toBe('cockpit');
+    expect(normalizeGuideView('')).toBe('cockpit');
+    expect(normalizeGuideView('documents')).toBe('document-center');
+    expect(normalizeGuideView('document')).toBe('document-center');
+    expect(normalizeGuideView('documents/archive')).toBe('document-center');
+    expect(normalizeGuideView('documents:letterhead')).toBe('document-center:letterhead');
+    expect(normalizeGuideView('tools')).toBe('business-tools');
+    expect(normalizeGuideView('business-tools')).toBe('business-tools');
+    expect(normalizeGuideView('tools/calc')).toBe('business-tools');
+    expect(normalizeGuideView('cost-accounting')).toBe('bom');
+    expect(normalizeGuideView('cost-accounting:orders')).toBe('bom:orders');
+    expect(normalizeGuideView('cost')).toBe('bom');
+    expect(normalizeGuideView('costing')).toBe('bom');
+    expect(normalizeGuideView('orders/create')).toBe('orders/new');
+    expect(normalizeGuideView('order-create')).toBe('orders/new');
+    expect(normalizeGuideView('development/create')).toBe('development/new');
+
+    expect(isArrivedNavStep({ target: 'nav.cockpit', title: '首页', tip: '进入首页' }, 'home')).toBe(true);
+    expect(isArrivedNavStep({ target: 'nav.home', title: '首页', tip: '进入首页' }, 'cockpit')).toBe(true);
+    expect(isArrivedNavStep({ target: 'nav.document-center', title: '单证', tip: '进入单证' }, 'documents')).toBe(true);
+    expect(isArrivedNavStep({ target: 'nav.business-tools', title: '工具', tip: '进入工具' }, 'tools')).toBe(true);
+    expect(isArrivedNavStep({ target: 'nav.cost-accounting', title: '核算', tip: '进入核算' }, 'bom')).toBe(true);
+  });
 });

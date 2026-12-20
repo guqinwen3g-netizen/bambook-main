@@ -1,0 +1,120 @@
+import { describe, expect, it } from 'vitest';
+import { buildPages } from '../pageRegistry';
+import {
+  AGENT_NAVIGATE_VIEW_ALIASES,
+  GUIDE_LEGACY_VIEW_ALIASES,
+  VIEW_EQUIVALENCE_ALIASES,
+  normalizeCompareViewPath,
+  normalizeGuideAliasBase,
+  resolveAgentNavigateTarget,
+  resolveCanonicalViewAlias,
+  splitViewAndSection,
+} from './viewAliases';
+
+const REGISTERED_ROUTES = new Set(Object.keys(buildPages(false)));
+
+describe('viewAliases registry invariants', () => {
+  it('maps every alias target to a valid registered canonical route with zero cycles or overlaps', () => {
+    const navKeys = new Set(Object.keys(AGENT_NAVIGATE_VIEW_ALIASES));
+    const legacyKeys = new Set(Object.keys(GUIDE_LEGACY_VIEW_ALIASES));
+    const allKeys = new Set(Object.keys(VIEW_EQUIVALENCE_ALIASES));
+
+    // No non-registered alias key may shadow a registered route.
+    for (const key of navKeys) {
+      expect(REGISTERED_ROUTES.has(key), `nav alias "${key}" shadows a registered route`).toBe(false);
+    }
+
+    // Legacy settings aliases must stay disjoint from nav aliases and point to registered routes.
+    for (const key of legacyKeys) {
+      expect(navKeys.has(key), `legacy alias "${key}" duplicates nav alias`).toBe(false);
+      expect(REGISTERED_ROUTES.has(key), `legacy alias "${key}" should correspond to a registered legacy route`).toBe(true);
+    }
+
+    // Every target must be a real registered route and must not be an alias key (no cycles / chains).
+    for (const [alias, target] of Object.entries(VIEW_EQUIVALENCE_ALIASES)) {
+      expect(REGISTERED_ROUTES.has(target), `alias "${alias}" targets unregistered route "${target}"`).toBe(true);
+      expect(allKeys.has(target), `alias "${alias}" -> "${target}" chains or cycles into another alias`).toBe(false);
+    }
+  });
+
+  it('normalizes reversed aliases, cost-accounting, and module aliases consistently', () => {
+    expect(resolveAgentNavigateTarget('home')).toEqual({ view: 'cockpit' });
+    expect(resolveAgentNavigateTarget('documents')).toEqual({ view: 'document-center' });
+    expect(resolveAgentNavigateTarget('document')).toEqual({ view: 'document-center' });
+    expect(resolveAgentNavigateTarget('tools')).toEqual({ view: 'business-tools' });
+    expect(resolveAgentNavigateTarget('cost-accounting')).toEqual({ view: 'bom' });
+    expect(resolveAgentNavigateTarget('cost')).toEqual({ view: 'bom' });
+    expect(resolveAgentNavigateTarget('costing')).toEqual({ view: 'bom' });
+
+    expect(resolveCanonicalViewAlias('home')).toBe('cockpit');
+    expect(resolveCanonicalViewAlias('documents')).toBe('document-center');
+    expect(resolveCanonicalViewAlias('tools')).toBe('business-tools');
+    expect(resolveCanonicalViewAlias('cost-accounting')).toBe('bom');
+    expect(resolveCanonicalViewAlias('production')).toBe('production-board');
+    expect(resolveCanonicalViewAlias('qc')).toBe('qc-workbench');
+    expect(resolveCanonicalViewAlias('shipping-plans')).toBe('shipments');
+    expect(resolveCanonicalViewAlias('fabric-costing')).toBe('pricing');
+    expect(resolveCanonicalViewAlias('finance')).toBe('payment-vouchers');
+    expect(resolveCanonicalViewAlias('customers')).toBe('crm');
+    expect(resolveCanonicalViewAlias('warehouse')).toBe('inventory');
+    expect(resolveCanonicalViewAlias('rebate')).toBe('customs');
+    expect(resolveCanonicalViewAlias('lc')).toBe('customs');
+    expect(resolveCanonicalViewAlias('mail')).toBe('emails');
+    expect(resolveCanonicalViewAlias('organization')).toBe('hr');
+    expect(resolveCanonicalViewAlias('order-create')).toBe('orders/new');
+    expect(resolveCanonicalViewAlias('orders/create')).toBe('orders/new');
+    expect(resolveCanonicalViewAlias('development/create')).toBe('development/new');
+
+    // Equivalence helpers also collapse registered legacy settings routes.
+    expect(normalizeCompareViewPath('settings:profile')).toBe('company-settings');
+    expect(normalizeCompareViewPath('system-settings')).toBe('company-settings');
+    expect(normalizeCompareViewPath('workspace-settings')).toBe('company-settings');
+    expect(normalizeCompareViewPath('admin-panel:roles')).toBe('company-settings');
+    expect(normalizeCompareViewPath('account-settings')).toBe('account');
+    expect(normalizeGuideAliasBase('')).toBe('cockpit');
+    expect(normalizeGuideAliasBase('home')).toBe('cockpit');
+    expect(normalizeGuideAliasBase('documents')).toBe('document-center');
+    expect(normalizeGuideAliasBase('tools')).toBe('business-tools');
+    expect(normalizeGuideAliasBase('cost-accounting')).toBe('bom');
+    expect(normalizeGuideAliasBase('settings')).toBe('company-settings');
+  });
+
+  it('preserves registered legacy settings routes during navigation so platform/section dispatch stays intact', () => {
+    expect(resolveAgentNavigateTarget('settings')).toEqual({ view: 'settings' });
+    expect(resolveAgentNavigateTarget('system-settings')).toEqual({ view: 'system-settings' });
+    expect(resolveAgentNavigateTarget('workspace-settings')).toEqual({ view: 'workspace-settings' });
+    expect(resolveAgentNavigateTarget('admin-panel:roles')).toEqual({ view: 'admin-panel', section: 'roles' });
+    expect(resolveAgentNavigateTarget('account-settings:security')).toEqual({ view: 'account-settings', section: 'security' });
+  });
+
+  it('preserves foo/bar sub-routes and :section suffixes with case/whitespace/trailing-slash hygiene', () => {
+    expect(splitViewAndSection('')).toBeNull();
+    expect(splitViewAndSection('   ')).toBeNull();
+    expect(splitViewAndSection(':plans')).toBeNull();
+    expect(splitViewAndSection('///')).toBeNull();
+
+    expect(resolveAgentNavigateTarget('  DOCUMENTS/archive/ : issued  ')).toEqual({
+      view: 'document-center/archive',
+      section: 'issued',
+    });
+    expect(resolveAgentNavigateTarget('ORDERS/CREATE/:step2')).toEqual({
+      view: 'orders/new',
+      section: 'step2',
+    });
+    expect(resolveAgentNavigateTarget('orders/ORD-100:lines')).toEqual({
+      view: 'orders/ORD-100',
+      section: 'lines',
+    });
+    expect(resolveAgentNavigateTarget('cost-accounting:orders')).toEqual({
+      view: 'bom',
+      section: 'orders',
+    });
+    expect(resolveCanonicalViewAlias('HOME:Today')).toBe('cockpit:Today');
+    expect(resolveCanonicalViewAlias('tools/calc/:metric')).toBe('business-tools/calc:metric');
+
+    expect(normalizeCompareViewPath('  DOCUMENTS/Archive/ : issued ')).toBe('document-center/archive');
+    expect(normalizeCompareViewPath('ORDERS/CREATE/')).toBe('orders/new');
+    expect(normalizeCompareViewPath('orders/detail:items')).toBe('orders/detail');
+    expect(normalizeCompareViewPath(':plans')).toBe('');
+  });
+});

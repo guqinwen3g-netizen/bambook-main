@@ -2442,4 +2442,45 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
     popup.remove();
     plainCombo.remove();
   });
+
+  it('W174: treats unified view aliases (including cost-accounting, finance, documents, tools, settings) as equivalent during navigate checks', async () => {
+    const prevUrl = window.location.pathname + window.location.search;
+    const root = document.createElement('div');
+    document.body.append(root);
+    const input = document.createElement('input');
+    input.name = 'plainNote';
+    setBox(input, 160, 32, 20, 20);
+    root.append(input);
+    const pairs: Array<[string, string]> = [
+      ['/?view=bom', 'cost-accounting'],
+      ['/?view=document-center', 'documents'],
+      ['/?view=business-tools', 'tools'],
+      ['/?view=payment-vouchers', 'finance'],
+      ['/?view=company-settings', 'settings'],
+    ];
+    try {
+      for (const [url, targetView] of pairs) {
+        input.value = '';
+        window.history.replaceState(null, '', url);
+        const exec = new UiAgentExecutor({
+          stepDelayMs: 0,
+          waitTimeoutMs: 120,
+          getRoot: () => root,
+          onNavigate: () => {},
+        });
+        await act(async () => {
+          exec.start([
+            { target: `nav.${targetView}`, title: '跳转', tip: '别名等价', action: 'navigate', value: targetView },
+            { target: 'field:plainNote', title: '填备注', tip: '应正常继续', action: 'fill', value: 'OK' },
+          ]);
+          await new Promise(resolve => setTimeout(resolve, 60));
+        });
+        expect(exec.getState().status, `${url} vs ${targetView}`).toBe('completed');
+        expect(input.value, `${url} vs ${targetView}`).toBe('OK');
+      }
+    } finally {
+      root.remove();
+      window.history.replaceState(null, '', prevUrl);
+    }
+  });
 });

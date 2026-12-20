@@ -17,6 +17,7 @@ import {
   type UiAgentExecutionState,
   type UiAgentStatus,
 } from './uiAgentExecutor';
+import { normalizeGuideAliasBase } from './viewAliases';
 
 export { DEFAULT_AGENT_STEP_DELAY_MS, computeFieldGuideKey, resolveGuideElement };
 export type { AiGuideAction, AiGuideStep, UiAgentStatus };
@@ -661,7 +662,7 @@ type LocalGuidePreset = {
 };
 
 const PAGE_GUIDE_PRESETS: Readonly<Record<string, readonly LocalGuidePreset[]>> = {
-  home: [
+  cockpit: [
     { keys: ['home.focus', 'home.focus-action'], title: '先处理今日焦点', tip: '优先跟进到期订单、紧急预警与待办事项。' },
     { keys: ['home.approvals'], title: '查看待办审批', tip: '进入审批列表核对单据并直接签批放行。' },
     { keys: ['home.new-todo'], title: '快速记一条待办', tip: '把临时跟进事项记入日程，防止遗漏交期。' },
@@ -747,7 +748,7 @@ const PAGE_GUIDE_PRESETS: Readonly<Record<string, readonly LocalGuidePreset[]>> 
     { keys: ['bom.tab.sources'], title: '查看成本明细', tip: '逐条追溯采购、应收与未归属付款来源。', isTab: true },
     { keys: ['bom.tab.reference'], title: '维护参考成本', tip: '管理并确认单件物料与加工参考成本表。', isTab: true },
   ],
-  documents: [
+  'document-center': [
     { keys: ['documents.generate'], title: '生成出运单据', tip: '按出运与订单自动生成 CI、PL 等正式文件。' },
     { keys: ['documents.register'], title: '登记外部单据', tip: '手工登记提单、产地证等外部单据并传原件。' },
     { keys: ['documents.issue', 'documents.archive-external'], title: '签发或归档单据', tip: '核对文件无误后正式签发盖章或归档原件。' },
@@ -817,7 +818,7 @@ const PAGE_GUIDE_PRESETS: Readonly<Record<string, readonly LocalGuidePreset[]>> 
     { keys: ['calendar.mine-only'], title: '只看我的日程', tip: '过滤仅展示由我负责或参与的日程安排。' },
     { keys: ['calendar.refresh'], title: '刷新最新日程', tip: '同步最新的业务交期与团队共享日程。' },
   ],
-  tools: [
+  'business-tools': [
     { keys: ['tools.length-input'], title: '换算面料长度', tip: '输入数值实时换算米、码、厘米与英寸。' },
     { keys: ['tools.shortcuts'], title: '直达常用业务计算', tip: '快速进入退税定价、成本核算与报表工具。' },
   ],
@@ -1033,7 +1034,7 @@ const MODAL_GUIDE_PRESETS: readonly LocalGuidePreset[] = [
 ];
 
 const GUIDE_VIEW_LABELS: Readonly<Record<string, string>> = {
-  home: '我的工作',
+  cockpit: '我的工作',
   orders: '订单管理',
   'orders/new': '新建订单',
   'orders/detail': '订单详情',
@@ -1056,14 +1057,14 @@ const GUIDE_VIEW_LABELS: Readonly<Record<string, string>> = {
   'development/detail': '开发案详情',
   products: '数字档案',
   invoices: '发票管理',
-  documents: '单据中心',
+  'document-center': '单据中心',
   risks: '风险管理与合规',
   claims: '售后索赔',
   relations: '关系智库',
   seasons: '季节性与趋势',
   marketing: '营销推广',
   calendar: '日历',
-  tools: '业务工具',
+  'business-tools': '业务工具',
   account: '我的账号',
   'data-center': '数据中心',
   'data-center:import': '迁入与期初',
@@ -1102,9 +1103,37 @@ const DETAIL_ID_VIEWS = new Set([
   'relations',
   'seasons',
   'marketing',
-  'documents',
+  'document-center',
   'bom',
 ]);
+
+const GUIDE_COLLAPSE_SUBROUTE_BASES: readonly string[] = [
+  'products',
+  'invoices',
+  'document-center',
+  'risks',
+  'claims',
+  'relations',
+  'seasons',
+  'marketing',
+  'calendar',
+  'business-tools',
+  'account',
+  'data-center',
+  'dashboard',
+  'approvals',
+  'quotations',
+  'crm',
+  'suppliers',
+  'customs',
+  'inventory',
+  'samples',
+  'emails',
+  'hr',
+  'bom',
+  'reports',
+  'assistant',
+];
 
 export function baseGuideView(view: string): string {
   const idx = view.indexOf(':');
@@ -1112,46 +1141,15 @@ export function baseGuideView(view: string): string {
 }
 
 function normalizeBaseGuideView(cleaned: string): string {
-  if (!cleaned || cleaned === 'cockpit' || cleaned === 'home') return 'home';
-  if (cleaned === 'orders/new' || cleaned === 'orders/create' || cleaned === 'order-create') return 'orders/new';
-  if (cleaned === 'orders/detail' || cleaned.startsWith('orders/')) return 'orders/detail';
-  if (cleaned === 'orders') return 'orders';
-  if (cleaned === 'development/new' || cleaned === 'development/create') return 'development/new';
-  if (cleaned === 'development/detail' || cleaned.startsWith('development/')) return 'development/detail';
-  if (cleaned === 'development' || cleaned === 'fabric-sourcing') return 'development';
-  if (cleaned === 'products' || cleaned === 'product' || cleaned.startsWith('products/')) return 'products';
-  if (cleaned === 'invoices' || cleaned === 'invoice' || cleaned.startsWith('invoices/')) return 'invoices';
-  if (cleaned === 'document-center' || cleaned === 'documents' || cleaned === 'document' || cleaned.startsWith('document-center/')) return 'documents';
-  if (cleaned === 'risks' || cleaned === 'risk' || cleaned.startsWith('risks/')) return 'risks';
-  if (cleaned === 'claims' || cleaned === 'claim' || cleaned.startsWith('claims/')) return 'claims';
-  if (cleaned === 'relations' || cleaned === 'relation' || cleaned.startsWith('relations/')) return 'relations';
-  if (cleaned === 'seasons' || cleaned === 'season' || cleaned.startsWith('seasons/')) return 'seasons';
-  if (cleaned === 'marketing' || cleaned.startsWith('marketing/')) return 'marketing';
-  if (cleaned === 'calendar' || cleaned.startsWith('calendar/')) return 'calendar';
-  if (cleaned === 'business-tools' || cleaned === 'tools' || cleaned.startsWith('business-tools/')) return 'tools';
-  if (cleaned === 'account' || cleaned === 'account-settings' || cleaned.startsWith('account/')) return 'account';
-  if (cleaned === 'data-center' || cleaned.startsWith('data-center/')) return 'data-center';
-  if (cleaned === 'dashboard' || cleaned.startsWith('dashboard/')) return 'dashboard';
-  if (cleaned === 'procurement') return 'procurement';
-  if (cleaned === 'production' || cleaned === 'production-board') return 'production-board';
-  if (cleaned === 'qc' || cleaned === 'qc-workbench') return 'qc-workbench';
-  if (cleaned === 'shipments' || cleaned === 'shipping-plans') return 'shipments';
-  if (cleaned === 'pricing' || cleaned === 'fabric-costing') return 'pricing';
-  if (cleaned === 'finance' || cleaned === 'payment-vouchers') return 'payment-vouchers';
-  if (cleaned === 'approvals' || cleaned.startsWith('approvals/')) return 'approvals';
-  if (cleaned === 'quotations' || cleaned === 'quotation' || cleaned.startsWith('quotations/')) return 'quotations';
-  if (cleaned === 'crm' || cleaned === 'customers' || cleaned.startsWith('crm/')) return 'crm';
-  if (cleaned === 'suppliers' || cleaned === 'supplier' || cleaned.startsWith('suppliers/')) return 'suppliers';
-  if (cleaned === 'customs' || cleaned === 'rebate' || cleaned === 'lc' || cleaned.startsWith('customs/')) return 'customs';
-  if (cleaned === 'inventory' || cleaned === 'warehouse' || cleaned.startsWith('inventory/')) return 'inventory';
-  if (cleaned === 'samples' || cleaned === 'sample' || cleaned.startsWith('samples/')) return 'samples';
-  if (cleaned === 'emails' || cleaned === 'email' || cleaned === 'mail' || cleaned.startsWith('emails/')) return 'emails';
-  if (cleaned === 'company-settings' || cleaned === 'workspace-settings' || cleaned === 'settings' || cleaned === 'admin-panel' || cleaned === 'system-settings') return 'company-settings';
-  if (cleaned === 'hr' || cleaned === 'organization' || cleaned.startsWith('hr/')) return 'hr';
-  if (cleaned === 'bom' || cleaned === 'cost' || cleaned === 'costing' || cleaned.startsWith('bom/')) return 'bom';
-  if (cleaned === 'reports' || cleaned === 'report' || cleaned.startsWith('reports/')) return 'reports';
-  if (cleaned === 'assistant' || cleaned.startsWith('assistant/')) return 'assistant';
-  return cleaned;
+  const resolved = normalizeGuideAliasBase(cleaned);
+  if (resolved === 'orders/new') return 'orders/new';
+  if (resolved === 'orders/detail' || resolved.startsWith('orders/')) return 'orders/detail';
+  if (resolved === 'development/new') return 'development/new';
+  if (resolved === 'development/detail' || resolved.startsWith('development/')) return 'development/detail';
+  for (const prefix of GUIDE_COLLAPSE_SUBROUTE_BASES) {
+    if (resolved.startsWith(`${prefix}/`)) return prefix;
+  }
+  return resolved;
 }
 
 const PERSONAL_SETTINGS_LEGACY_VIEWS = new Set([
@@ -1203,7 +1201,7 @@ export function normalizeGuideView(view: string): string {
   const cleaned = view.trim().toLowerCase();
   const colonIdx = cleaned.indexOf(':');
   if (colonIdx < 0) return normalizeBaseGuideView(cleaned);
-  const rawBase = cleaned.slice(0, colonIdx);
+  const rawBase = cleaned.slice(0, colonIdx).trim().replace(/\/+$/, '');
   const rawSub = cleaned.slice(colonIdx + 1);
   const personalSec = resolvePersonalSettingsSection(rawBase, rawSub);
   if (personalSec) return `account:${personalSec}`;
