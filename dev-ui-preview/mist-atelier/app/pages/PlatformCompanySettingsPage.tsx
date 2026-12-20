@@ -38,7 +38,7 @@ export function PlatformCompanySettingsPage() {
     void refresh(controller.signal);
     return () => { opEpochRef.current++; savingRef.current = false; controller.abort(); };
   }, [refresh]);
-  const run = async (command: MistCommand) => {
+  const run = async (command: MistCommand, options?: { expectedRevision?: number }) => {
     if (command.type !== 'settings.update' || !companyId || !snapshot.current) throw new Error('公司设置尚未就绪');
     if (savingRef.current) throw new Error('正在保存，请勿重复提交');
     const scope = key;
@@ -46,7 +46,7 @@ export function PlatformCompanySettingsPage() {
     savingRef.current = true;
     setSaving(true); setError('');
     try {
-      const input = { requestId: crypto.randomUUID(), expectedRevision: snapshot.current.revision, patch: command.payload };
+      const input = { requestId: crypto.randomUUID(), expectedRevision: options?.expectedRevision ?? snapshot.current.revision, patch: command.payload };
       const result = await platformAdminApi.saveCompanySettings(companyId, input);
       if (result.snapshot?.companyId !== companyId || result.receipt?.requestId !== input.requestId || result.receipt.revision !== input.expectedRevision + 1 || result.snapshot.revision < result.receipt.revision) throw new Error('保存回执不一致，请重新读取核对');
       if (opEpochRef.current === token && current.current === scope) setData({ key: scope, snapshot: result.snapshot });

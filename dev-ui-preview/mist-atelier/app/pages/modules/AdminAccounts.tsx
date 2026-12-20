@@ -25,24 +25,28 @@ const message = (e: unknown, fallback: string) => e instanceof Error ? e.message
 type Directory = { users: AdminAccount[]; departments: OrgDepartment[]; roles: AdminRole[]; teams: OrgTeam[]; canAppointInitialGeneralManager: boolean };
 function useDirectory() {
   const session = useMistSession();
-  const [data, setData] = React.useState<Directory | null>(null), [loading, setLoading] = React.useState(true), [error, setError] = React.useState('');
+  const [data, setData] = React.useState<Directory | null>(null), [loading, setLoading] = React.useState(true), [error, setError] = React.useState(''), [teamsError, setTeamsError] = React.useState('');
   const serial = React.useRef(0);
   const canReadTeams = session.hasPermission('hr:write') || session.hasPermission('hr:read');
   const load = React.useCallback(async () => {
-    const run = ++serial.current; setLoading(true); setError('');
+    const run = ++serial.current; setLoading(true); setError(''); setTeamsError('');
     try {
+      let nextTeamsError = '';
       const [accounts, roles, teamRes] = await Promise.all([
         organizationApi.listAccounts(),
         organizationApi.listRoles(),
-        canReadTeams ? organizationApi.teams().catch(() => ({ teams: [] as OrgTeam[] })) : Promise.resolve({ teams: [] as OrgTeam[] }),
+        canReadTeams ? organizationApi.teams().catch(e => { nextTeamsError = message(e, '小组信息读取失败'); return { teams: [] as OrgTeam[] }; }) : Promise.resolve({ teams: [] as OrgTeam[] }),
       ]);
-      if (run === serial.current) setData({ users: accounts.users ?? [], departments: accounts.departments ?? [], roles: roles.roles ?? [], teams: teamRes.teams ?? [], canAppointInitialGeneralManager: accounts.capabilities?.canAppointInitialGeneralManager === true });
+      if (run === serial.current) {
+        setTeamsError(nextTeamsError);
+        setData({ users: accounts.users ?? [], departments: accounts.departments ?? [], roles: roles.roles ?? [], teams: teamRes.teams ?? [], canAppointInitialGeneralManager: accounts.capabilities?.canAppointInitialGeneralManager === true });
+      }
     }
     catch (e) { if (run === serial.current) setError(message(e, '账号读取失败')); }
     finally { if (run === serial.current) setLoading(false); }
   }, [canReadTeams]);
-  React.useEffect(() => { setData(null); void load(); return () => { serial.current++; }; }, [session.sessionKey, load]);
-  return { data, loading, error, load };
+  React.useEffect(() => { setData(null); setTeamsError(''); void load(); return () => { serial.current++; }; }, [session.sessionKey, load]);
+  return { data, loading, error, teamsError, load };
 }
 
 type RoleLayer = 'company' | 'shared' | 'business' | 'custom';
@@ -130,7 +134,7 @@ export function AdminAccounts() {
   const semiSep = locale === 'en-US' ? '; ' : '；';
   const listSep = locale === 'en-US' ? ', ' : '、';
   const session = useMistSession(), workspace = useMistWorkspace(), toast = useToast(), { route, go } = useNav();
-  const { data, loading, error, load } = useDirectory();
+  const { data, loading, error, teamsError, load } = useDirectory();
   const owner = session.hasRole('owner'), canAdminAccounts = session.hasPermission('users:admin'), hrRead = session.hasPermission('hr:read') || session.hasPermission('hr:write'), hrWrite = session.hasPermission('hr:write');
   const [query, setQuery] = React.useState(''), [status, setStatus] = React.useState('');
   const [selected, setSelected] = React.useState<string | null>(null), [form, setForm] = React.useState<Form | null>(null);
@@ -462,7 +466,8 @@ export function AdminAccounts() {
   const availableTeams = (data?.teams ?? []).filter(t => t.status === 'active' && (!form?.departmentId || t.departmentId === form.departmentId || form.teamIds.includes(t.id)));
   const self = current?.id === session.user?.id;
   return <>
-    {error && <FailureNotice title={"账号读取失败"} detail={error} retry={() => void load()} />}
+    {error && <FailureNotice title={uiText("账号读取失败")} detail={error} retry={() => void load()} />}
+    {teamsError && !error && <FailureNotice title={uiText("小组归属读取未完成")} detail={teamsError} retry={() => void load()} />}
     {pending.length > 0 && <Banner tone="warn" title={ui`${pending.length} 个注册申请待审批`}>{uiText("审批时确定任职部门与岗位；通过后对方才能登录。")}</Banner>}
     <Toolbar right={canAdminAccounts ? <Button variant="primary" icon={UserPlus} disabled={!data} data-ai-guide="admin.create-account" data-ai-guide-label={uiText("新建账号")} onClick={() => openForm(blank())}>{uiText("新建账号")}</Button> : undefined}>
       <div style={{ minWidth: 'min(260px, 100%)', maxWidth: '100%' }}>

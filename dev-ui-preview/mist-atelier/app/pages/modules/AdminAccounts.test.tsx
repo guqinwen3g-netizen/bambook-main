@@ -1071,3 +1071,18 @@ it('W148-R2 NIT-2: preserves openForm expectedRevision across confirmInitialMana
     spy.mockRestore();
   }
 });
+
+it('W162 P2-1: surfaces team directory read failure without blocking account list rendering', async () => {
+  act(() => root.unmount());
+  root = createRoot(host);
+  api.listAccounts.mockResolvedValueOnce({
+    users: [{ id: 'u-lin', displayName: 'Lin', email: 'lin@example.com', status: 'active', departmentId: 'd1', department: '业务部', roleIds: ['role-sales@c1'] }],
+    departments: [{ id: 'company', name: '公司', parentId: null }, { id: 'd1', name: '业务部', parentId: 'company' }],
+  });
+  api.teams.mockRejectedValueOnce(new Error('小组服务暂不可用'));
+  await act(async () => root.render(<MistRoot><ToastProvider><AdminAccounts /></ToastProvider></MistRoot>));
+  expect(host.textContent).toContain('小组归属读取未完成');
+  expect(host.textContent).toContain('小组服务暂不可用');
+  expect(host.textContent).toContain('Lin');
+  expect(host.textContent).not.toContain('账号读取失败');
+});

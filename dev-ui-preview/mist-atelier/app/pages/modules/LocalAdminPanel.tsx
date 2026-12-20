@@ -1,4 +1,4 @@
-import { uiText, ui } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 /** T10 local company settings. Saves exclusively through the active Mist workspace. */
 import React from 'react';
 import { Building2, FolderOpen, Landmark, Laptop, Sparkles } from 'lucide-react';
@@ -38,23 +38,25 @@ function readDraft(settings?: LocalSettings): DraftValues {
 
 export function validateLocalCompanyDraft(input: WorkspaceDetails & LocalCompanyProfile): string {
   const values = { ...EMPTY_COMPANY, ...input };
-  if (!values.workspaceName.trim() || values.workspaceName.trim().length > 120) return '公司名称须为1至120字';
-  if (!values.profileName.trim() || values.profileName.trim().length > 120) return '显示姓名须为1至120字';
+  if (!values.workspaceName.trim() || values.workspaceName.trim().length > 120) return uiText('公司名称须为1至120字');
+  if (!values.profileName.trim() || values.profileName.trim().length > 120) return uiText('显示姓名须为1至120字');
   const profileKeys = Object.keys(EMPTY_COMPANY) as Array<keyof LocalCompanyProfile>;
-  if (profileKeys.some(key => values[key].trim()) && !values.legalName.trim() && !values.englishName.trim()) return '请填写中文或英文公司抬头';
+  if (profileKeys.some(key => values[key].trim()) && !values.legalName.trim() && !values.englishName.trim()) return uiText('请填写中文或英文公司抬头');
   for (const key of profileKeys) {
     const limit = key.toLowerCase().includes('address') ? 500 : 240;
-    if (values[key].length > limit) return `${[...COMPANY_FIELDS, ...EXPORT_FIELDS].find(field => field.key === key)?.label}不能超过${limit}字`;
+    const fieldLabel = [...COMPANY_FIELDS, ...EXPORT_FIELDS].find(field => field.key === key)?.label ?? '';
+    if (values[key].length > limit) return ui`${uiText(fieldLabel)}不能超过${limit}字`;
   }
   for (const [key, label] of [['email', '公司联系邮箱'], ['profileEmail', '显示邮箱']] as const) {
-    if (values[key].trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(values[key].trim())) return `${label}格式不正确`;
+    if (values[key].trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(values[key].trim())) return ui`${uiText(label)}格式不正确`;
   }
-  if (values.defaultCurrency.trim() && !/^[A-Z]{3}$/.test(values.defaultCurrency.trim().toUpperCase())) return '常用结算币种须为三位英文字母';
+  if (values.defaultCurrency.trim() && !/^[A-Z]{3}$/.test(values.defaultCurrency.trim().toUpperCase())) return uiText('常用结算币种须为三位英文字母');
   return '';
 }
 
 /** embedded：嵌在公司管理“本机设置”分区，只放本机身份、本地模式说明与平台 AI；公司资料统一在“公司资料”分区维护。 */
 export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {}) {
+  useInterfaceLanguage();
   const workspace = useMistWorkspace();
   const session = useMistSession();
   const toast = useToast();
@@ -243,7 +245,7 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
 
   const footer = <FormFooter><span className="mist-note">{uiText(busy || workspace.saving ? '正在保存本地资料…' : '保存后应用于本机演示公司')}</span><span className="mist-spacer" /><Button variant="primary" loading={busy} disabled={blocked} onClick={() => void save()}>{uiText("保存资料")}</Button></FormFooter>;
   if (embedded) return <>
-    {error && <FailureNotice title={"资料尚未保存"} detail={error} />}
+    {error && <FailureNotice title={uiText("资料尚未保存")} detail={error} />}
     <Card>
       {!workspace.state ? <div className="mist-col" style={{ gap: 12, padding: '12px 0', maxWidth: 680 }} role="status" aria-busy="true" aria-label={uiText('正在读取本地空间')}><Skeleton height={18} width="36%" /><Skeleton height={12} /><Skeleton height={12} width="72%" /></div> : <>
         <FormSection title={uiText("本机身份")}>
@@ -265,7 +267,7 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
   const fields = section === 'company' ? COMPANY_FIELDS : EXPORT_FIELDS;
   return <MistPage>
     <PageHeader eyebrow={uiText("管理与工具 · 本机演示公司")} title={uiText("管理后台")} actions={<Pill tone="neutral">{uiText("本地开发模式")}</Pill>} />
-    {(error || workspace.error) && <FailureNotice title="资料尚未保存" detail={error || workspace.error} retry={workspace.error && !busy ? () => void workspace.refresh() : undefined} retryLabel="重新读取" />}
+    {(error || workspace.error) && <FailureNotice title={uiText("资料尚未保存")} detail={error || workspace.error} retry={workspace.error && !busy ? () => void workspace.refresh() : undefined} retryLabel="重新读取" />}
     {workspace.pending && <Banner tone="warn" title={uiText("上一次保存结果待核对")} actions={<Button disabled={busy || workspace.saving} onClick={() => void recover()}>{uiText("核对原请求")}</Button>}>{uiText("输入已保留，核对完成后再继续保存。")}</Banner>}
     <div className="mist-wizard">
       <VerticalSteps mode="page" current={section} onSelect={setSection} steps={[

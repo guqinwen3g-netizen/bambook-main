@@ -7,7 +7,7 @@ import { PlatformCompanySettingsPage } from './PlatformCompanySettingsPage';
 const m = vi.hoisted(() => ({ session: { sessionKey: 'one', user: { id: 'platform', displayName: '平台', platformCompany: { companyId: 'c1' } } }, read: vi.fn(), save: vi.fn() }));
 vi.mock('../runtime/auth', () => ({ useMistSession: () => m.session }));
 vi.mock('../runtime/platformAdmin', () => ({ platformAdminApi: { companySettings: m.read, saveCompanySettings: m.save } }));
-vi.mock('./SettingsPage', () => ({ SettingsPage: () => { const value = useMistWorkspace(); return <div><span>{value.state?.settings.workspaceName}</span><span>{value.error}</span><button onClick={() => void value.run({ type: 'settings.update', payload: { workspaceName: '新名称' } }).catch(() => {})}>保存</button></div>; } }));
+vi.mock('./SettingsPage', () => ({ SettingsPage: () => { const value = useMistWorkspace(); return <div><span>{value.state?.settings.workspaceName}</span><span>{value.error}</span><button onClick={() => void value.run({ type: 'settings.update', payload: { workspaceName: '新名称' } }).catch(() => {})}>保存</button><button onClick={() => void value.run({ type: 'settings.update', payload: { workspaceName: '锁定版本名称' } }, { expectedRevision: 3 }).catch(() => {})}>按旧版本保存</button></div>; } }));
 const snapshot = (companyId: string, name: string) => ({ companyId, workspaceId: 'workspace-'+companyId, ownerId: 'company-owner', revision: 3, settings: { workspaceName: name, notifications: { qc: true, shipping: true, suggestions: false, digest: false } }, events: [] });
 let root: Root, host: HTMLDivElement;
 const paint = () => act(async () => root.render(<MistWorkspaceScope value={{} as any}><PlatformCompanySettingsPage /></MistWorkspaceScope>));
@@ -85,4 +85,12 @@ it('W82-RT BLOCKER-2: isolates c1 -> c2 -> c1 ABA so stale save cannot unlock ne
     finishNew({ snapshot: { ...snapshot('c1', '最新名称'), revision: 4 }, receipt: { requestId: newInput.requestId, revision: 4, result: {} } });
   });
   expect(host.textContent).toContain('最新名称');
+});
+it('W162 P1-1: preserves caller-supplied options.expectedRevision even after snapshot revision advances', async () => {
+  m.read.mockResolvedValue({ snapshot: { ...snapshot('c1', '雾织'), revision: 5 } });
+  m.save.mockRejectedValueOnce(new Error('revision conflict'));
+  await paint(); await settle();
+  const lockedBtn = [...host.querySelectorAll('button')].find(b => b.textContent === '按旧版本保存')!;
+  await act(async () => { lockedBtn.click(); }); await settle();
+  expect(m.save).toHaveBeenCalledWith('c1', expect.objectContaining({ expectedRevision: 3, patch: { workspaceName: '锁定版本名称' } }));
 });

@@ -12,7 +12,7 @@ import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../../ser
 const store=vi.hoisted(()=>({state:null as any,workspace:undefined as {id:string;revision?:number}|undefined,loading:false,error:'',saving:false,pending:null,run:vi.fn(),refresh:vi.fn(),uploadFile:vi.fn(),downloadFile:vi.fn()}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
 import { applyTeamCommand } from '../../../../../server/src/shared/mistTeam';
-import { TeamBoard, clampNudgeTitle } from './TeamBoard';
+import { TeamBoard, TeamWeekly, clampNudgeTitle } from './TeamBoard';
 import {addBusinessDays,teamWeeklyReport,weekStartOf} from '../../../../../server/src/shared/mistTeam';
 import {platformBusinessDate} from '../../../../../server/src/shared/mistPlatform';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
@@ -613,4 +613,15 @@ it('W159: shows em-dash instead of bare 0.00 when overdue AR or collections are 
   const collectedStat = [...host.querySelectorAll('[data-team-weekly] .mist-stat')].find(el => el.textContent?.includes('回款'))!;
   expect(collectedStat.textContent).toContain('—');
   expect(collectedStat.textContent).not.toContain('0.00');
+});
+
+it('W162 P2-4: surfaces TeamWeekly archive error inline instead of swallowing it', async () => {
+  const today = platformBusinessDate(new Date()), last = addBusinessDays(weekStartOf(today), -7);
+  run.mockRejectedValueOnce(new Error('存档接口失败'));
+  act(() => root.render(<MistRoot><ToastProvider><TeamWeekly state={state} members={members} viewer={{ id: 'demo-reviewer', owner: true }} group="all" today={today} initialWeek={last} canArchive busy={false} run={run} /></ToastProvider></MistRoot>));
+  await click(getByRole(host, 'button', { name: '生成并存档' }));
+  expect(host.textContent).toContain('周报存档失败');
+  expect(host.textContent).toContain('存档接口失败');
+  await click(getByRole(host, 'button', { name: '知道了' }));
+  expect(host.textContent).not.toContain('周报存档失败');
 });

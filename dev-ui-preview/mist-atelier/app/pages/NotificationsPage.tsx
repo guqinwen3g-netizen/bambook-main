@@ -124,13 +124,13 @@ export function NotificationsPage() {
       actions={<>{canConfigureNotifications && <Button icon={Settings2} onClick={() => go('settings', undefined, { section: 'notify' })}>{uiText("通知订阅")}</Button>}
         <Button variant="primary" icon={CheckCheck} disabled={busy || !unread} loading={workspace.saving} onClick={readAll}>{uiText("全部标为已读")}</Button></>} />
     {error && <FailureNotice title="通知操作未完成" detail={error} retry={clearFailure} retryLabel="知道了" />}
-    {!error&&workspace.agentTaskNotices?.error&&<FailureNotice title="Agent 通知读取失败" detail={workspace.agentTaskNotices.error} retry={()=>void workspace.agentTaskNotices?.refresh()} retryLabel="重新加载" />}
+    {workspace.agentTaskNotices?.error && <FailureNotice title={uiText("Agent 通知读取失败")} detail={workspace.agentTaskNotices.error} retry={() => void workspace.agentTaskNotices?.refresh()} retryLabel="重新加载" />}
     {!!off.length && <Banner variant="status" tone="neutral" title={ui`已关闭：${off.join(isEn ? ', ' : '、')}`} actions={canConfigureNotifications ? <Button size="sm" onClick={() => go('settings', undefined, { section: 'notify' })}>{uiText("去设置")}</Button> : undefined}>{uiText("这些类别的通知不在这里显示，重新开启后会恢复显示。")}</Banner>}
     <Tabs<NotificationTab> value={tab} onChange={next => go('notifications', undefined, { section: next })} options={[{ value: 'unread', label: '未读', count: unread }, { value: 'all', label: '全部', count: visible.length }]} />
     <Toolbar right={kinds.length > 1 ? <Segmented<'all' | Category> ariaLabel={uiText("通知类型")} value={kind} onChange={setKind} options={[{ value: 'all', label: '全部' }, ...kinds.map(c => ({ value: c, label: NOTIFICATION_CATEGORY_LABEL[c] }))]} /> : undefined}>
       <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索通知标题或内容")} />
     </Toolbar>
-    <Card><div data-notifications-table><DataTable ariaLabel={uiText("通知")} rows={pagedShown} columns={columns} loading={!state && workspace.loading} rowKey={n => n.id} onRowClick={open}
+    <Card><div data-notifications-table><DataTable ariaLabel={uiText("通知")} rows={pagedShown} columns={columns} loading={!state && workspace.loading} rowKey={n => n.id} onRowClick={n => { if (canOpen(n)) open(n); }}
       empty={<EmptyState title={uiText(query || kind !== 'all' ? '没有符合条件的通知' : tab === 'unread' ? '没有未读通知' : '暂无通知')}
         action={query || kind !== 'all' ? <Button onClick={() => { setQuery(''); setKind('all'); }}>{uiText("清除筛选")}</Button> : tab === 'unread' && visible.length ? <Button onClick={() => go('notifications', undefined, { section: 'all' })}>{uiText("查看全部")}</Button> : undefined} />}
       footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></div></Card>

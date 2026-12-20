@@ -6745,5 +6745,13 @@
   "期初未付供应商票据 · 整批校验": "Opening unpaid supplier bills · batch validated",
   "整批校验，全部通过才导入": "Batch validated; imports only when all rows pass",
   "请确认退款到账后登记，或转抵其他合同。": "Record the refund once received, or transfer it to another contract.",
-  "成本加成率低于{0}，请填写偏离理由": "Markup rate is below {0}. Please provide a deviation reason."
+  "成本加成率低于{0}，请填写偏离理由": "Markup rate is below {0}. Please provide a deviation reason.",
+  "公司名称须为1至120字": "Company name must be 1 to 120 characters",
+  "显示姓名须为1至120字": "Display name must be 1 to 120 characters",
+  "{0}格式不正确": "{0} format is invalid",
+  "常用结算币种须为三位英文字母": "Settlement currency must be 3 English letters",
+  "小组信息读取失败": "Failed to load team details",
+  "小组资料不可用，请重新打开后核对。": "Team details are unavailable. Reopen and verify.",
+  "部门资料不可用，请重新打开后核对。": "Department details are unavailable. Reopen and verify.",
+  "周报存档失败": "Failed to archive weekly report"
 }
