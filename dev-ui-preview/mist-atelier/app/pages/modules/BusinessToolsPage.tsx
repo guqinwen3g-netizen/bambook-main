@@ -25,7 +25,7 @@ export function BusinessToolsPage() {
         <CardHeader title={uiText("长度换算")} />
         <div className="mist-card-body">
           <FormGrid cols={3}>
-            <Field label={uiText("原始长度")}><span data-ai-guide="tools.length-input" data-ai-guide-label={uiText("长度换算")} style={{ display: 'inline-flex', width: '100%' }}><TextInput aria-label={uiText("原始长度")} type="number" min={0} value={input} onChange={e => setInput(e.target.value)} /></span></Field>
+            <Field label={uiText("原始长度")}><span data-ai-guide="tools.length-input" data-ai-guide-label={uiText("长度换算")} style={{ display: 'flex', flexDirection: 'column', width: '100%', minWidth: 0 }}><TextInput aria-label={uiText("原始长度")} type="number" min={0} value={input} onChange={e => setInput(e.target.value)} /></span></Field>
             <Field label={uiText("原单位")}><Select aria-label={uiText("原单位")} value={from} options={Object.keys(factors).map(s => ({ value: s, label: s }))} onChange={e => setFrom(e.target.value)} /></Field>
             <Field label={uiText("目标单位")}><Select aria-label={uiText("目标单位")} value={to} options={Object.keys(factors).map(s => ({ value: s, label: s }))} onChange={e => setTo(e.target.value)} /></Field>
           </FormGrid>

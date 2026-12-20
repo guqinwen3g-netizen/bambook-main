@@ -97,6 +97,7 @@ it('W132: keeps numeric results and units non-wrapping with tabular-nums and use
   };
 
   const cartonCard = [...host.querySelectorAll('.mist-card')].find(el => el.textContent?.includes('装箱体积'))!;
+  expect(cartonCard.textContent).not.toContain('外箱尺寸按厘米');
   const cartonInputs = [...cartonCard.querySelectorAll('input[type="number"]')] as HTMLInputElement[];
   expect(cartonInputs).toHaveLength(5);
   setInput(cartonInputs[0], '60');
@@ -115,6 +116,7 @@ it('W132: keeps numeric results and units non-wrapping with tabular-nums and use
   }
 
   const gsmCard = [...host.querySelectorAll('.mist-card')].find(el => el.textContent?.includes('面料克重换算'))!;
+  expect(gsmCard.textContent).not.toContain('33.906 g/m²');
   setInput(gsmCard.querySelector('input[type="number"]') as HTMLInputElement, '180');
   const gsmSummary = gsmCard.querySelector('.mist-calc-summary') as HTMLElement;
   expect(gsmSummary.dataset.cols).toBe('1');

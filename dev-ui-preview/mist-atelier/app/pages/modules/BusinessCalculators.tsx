@@ -96,7 +96,7 @@ export function BusinessCalculators({ rates = [] }: { rates?: Rate[] }) {
     [fxReady, fxConverted, pick?.rate, pick?.month, locale, englishReady],
   );
   return <>
-    <Card className="mist-col-6"><CardHeader title={uiText("装箱体积")} sub={uiText("外箱尺寸按厘米；结果仅供订舱和报价参考。")} /><div className="mist-card-body">
+    <Card className="mist-col-6"><CardHeader title={uiText("装箱体积")} /><div className="mist-card-body">
       <FormGrid cols={3}>
         <Field label={uiText("外箱长 cm")}><TextInput type="number" min={0} value={box.l} onChange={set('l')} /></Field>
         <Field label={uiText("外箱宽 cm")}><TextInput type="number" min={0} value={box.w} onChange={set('w')} /></Field>
@@ -106,7 +106,7 @@ export function BusinessCalculators({ rates = [] }: { rates?: Rate[] }) {
       </FormGrid>
       <div className="mist-calc-summary" data-cols={v ? '2' : '1'}><SummaryBar items={boxSummary} /></div>
     </div></Card>
-    <Card className="mist-col-6"><CardHeader title={uiText("面料克重换算")} sub={uiText("g/m² 与 oz/yd² 互换（1 oz/yd² ≈ 33.906 g/m²）。")} /><div className="mist-card-body">
+    <Card className="mist-col-6"><CardHeader title={uiText("面料克重换算")} /><div className="mist-card-body">
       <FormGrid>
         <Field label={uiText("克重 g/m²")}><TextInput type="number" min={0} value={gsm} onChange={e => { setGsm(e.target.value); const n = num(e.target.value); setOz(n === null ? '' : String(Math.round(n / GSM_PER_OZ_YD2 * 100) / 100)); }} /></Field>
         <Field label={uiText("克重 oz/yd²")}><TextInput type="number" min={0} value={oz} onChange={e => { setOz(e.target.value); const n = num(e.target.value); setGsm(n === null ? '' : String(Math.round(n * GSM_PER_OZ_YD2 * 10) / 10)); }} /></Field>
