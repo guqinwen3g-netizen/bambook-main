@@ -2805,8 +2805,8 @@ it('W178: preserves dynamic Select labels, keeps raw Banner failures verbatim, a
     act(() => root.render(<MistRoot><ToastProvider><BillLinkDialog bill={bill} state={s} busy={false} allowed failure="" onClose={vi.fn()} execute={vi.fn()} onDone={vi.fn()} /></ToastProvider></MistRoot>));
     const linkDlg2 = getByRole(document.body, 'dialog', { name: 'Related settlement' });
     await act(async () => getByRole(linkDlg2, 'button', { name: 'Confirm link' }).click());
-    // Static validation string is routed through uiText(local); locked EN dicts currently lack this key.
-    expect(linkDlg2.querySelector('.mist-banner p')?.textContent).toBe('请至少给一个合同行选择已确认结算。');
+    // Static validation string is routed through uiText(local) and translated cleanly in en-US.
+    expect(linkDlg2.querySelector('.mist-banner p')?.textContent).toBe('Select a confirmed settlement for at least one contract line.');
     expect(linkDlg2.querySelector('.mist-banner p > span')).toBeTruthy();
   } finally {
     setInterfaceLanguage('zh-CN');

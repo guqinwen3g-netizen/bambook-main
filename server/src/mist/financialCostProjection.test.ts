@@ -37,7 +37,8 @@ it('keeps marked-up internal sale and recipient cost identical in the financial 
  const {f,view}=fixture(),id=f.issue(50);
  f.run({type:'fulfillment.materials.confirm',payload:{kind:'issue',id,evidence:'Counted'}},'garment');
  f.state.orders.find(o=>o.id===f.source.orderId)!.governance!.contract.internalSupply!.markupPercent=12;
- const before=structuredClone(f.state),v=view();
+ const before=structuredClone(f.state),v=view([...scopes,'sensitive:profit']),hiddenView=view();
+ expect(hiddenView.state.orders.find(o=>o.id===f.source.orderId)!.governance!.contract.internalSupply!.markupPercent).toBeUndefined();
  const fabric=cost(v.state,f.source.orderId,v.costMaterialBasis),garment=cost(v.state,f.target.orderId,v.costMaterialBasis);
  expect(fabric.internalSale).toEqual({revenueCny:3808,profitCny:408,markupPercent:12});
  expect(garment.purchaseCny).toBe(3828);

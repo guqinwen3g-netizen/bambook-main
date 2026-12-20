@@ -158,7 +158,7 @@ it('keeps both groups separate through partial receipt, rejected return, replace
   const f = materialDeliveryFixture(10);
   const contract = structuredClone(f.state.orders.find(o => o.id === f.source.orderId)!.governance!.contract);
   contract.internalSupply!.markupPercent = 15;
-  f.run({ type: 'order.governance.saveDraft', payload: { orderId: f.source.orderId, input: contract, reason: 'Agree internal price' } });
+  f.run({ type: 'order.governance.saveDraft', payload: { orderId: f.source.orderId, input: contract, reason: 'Agree internal price' } }, 'owner', scope => scope === 'sensitive:profit');
   f.run({ type: 'order.governance.submit', payload: { orderId: f.source.orderId } });
   f.run({ type: 'order.governance.decide', payload: { id: f.source.orderId, decision: 'approved', note: 'Checked internal markup' } }, 'reviewer');
   const id = f.issue();

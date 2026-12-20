@@ -9,9 +9,9 @@ export function materialDeliveryFixture(quantity = 100.3, warehouse = true) {
     { id: 'reviewer', name: 'Leader', active: true, groups: ['fabric', 'garment'] }, { id: 'warehouse', name: 'Warehouse', active: true, groups: [] },
   ];
   const context: MistContext = { id: () => `material-${++serial}`, now, actorId: 'owner', actorName: 'Fabric', members, authority: { orderReviewerIds: { fabric: ['reviewer'], garment: ['reviewer'] }, supplier: { 'supplierCommitment.approvers.purchase.fabric': { version: 1, userIds: ['reviewer'] }, 'supplierCommitment.approvers.processing.garment': { version: 1, userIds: ['reviewer'] } } } };
-  const actor = (id: string) => ({ ...context, actorId: id, actorName: members.find(m => m.id === id)!.name });
+  const actor = (id: string, can?: MistContext['can']) => ({ ...context, actorId: id, actorName: members.find(m => m.id === id)!.name, ...(can ? { can } : {}) });
   let state = createMistState(context, 'empty');
-  const run = (command: MistCommand, id = 'owner') => { const result = applyMistCommand(state, command, actor(id)); state = result.state; return result.result; };
+  const run = (command: MistCommand, id = 'owner', can?: MistContext['can']) => { const result = applyMistCommand(state, command, actor(id, can)); state = result.state; return result.result; };
   const create = (type: 'fabric' | 'garment') => {
     const ownerId = type === 'fabric' ? 'owner' : 'garment';
     const orderId = run({ type: 'order.create', payload: { type, customerId: '', currency: 'CNY', season: 'AW27', due: '2026-12-01', ownerId,
