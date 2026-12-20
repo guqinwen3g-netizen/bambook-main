@@ -455,6 +455,23 @@ it('W152: CompanySealsSection guards dirty register/edit and disable dialogs, ke
     expect(queryByRole(document.body, 'dialog')).toBeNull();
     await click(getByRole(host, 'button', { name: '离开测试' }));
     expect(navSpy).toHaveBeenCalledTimes(1);
+
+    // 6) Active file upload without text changes guards navigation and beforeunload
+    let finishUpload!: (v: unknown) => void;
+    store.uploadFile.mockImplementationOnce(() => new Promise(res => { finishUpload = res; }));
+    await click(getByRole(host, 'button', { name: '登记印章' }));
+    const upDialog = getByRole(document.body, 'dialog', { name: '登记印章' });
+    const upInput = upDialog.querySelector('input[type=file]') as HTMLInputElement;
+    Object.defineProperty(upInput, 'files', { configurable: true, value: [new File(['png'], 'uploading.png', { type: 'image/png' })] });
+    await act(async () => { upInput.dispatchEvent(new Event('change', { bubbles: true })); });
+    const beforeUnload = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(beforeUnload);
+    expect(beforeUnload.defaultPrevented).toBe(true);
+    await click(getByRole(host, 'button', { name: '离开测试' }));
+    expect(navSpy).toHaveBeenCalledTimes(1);
+    expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+    await click(getByRole(document.body, 'button', { name: '继续编辑' }));
+    await act(async () => { finishUpload({ id: 'uploaded-seal-png', name: 'uploading.png', mimeType: 'image/png', size: 10, storageKey: 'k', createdAt: '' }); });
   } finally {
     store.workspaceId = 'ws';
     restore();

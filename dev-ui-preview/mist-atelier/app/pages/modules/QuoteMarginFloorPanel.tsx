@@ -73,7 +73,7 @@ export function QuoteMarginFloorPanel() {
     unsavedReleaseRef.current = unsaved.release;
     unsavedRestoreRef.current = unsaved.restore;
     if (prevKeyRef.current !== workspaceKey) {
-      if (dirtyRef.current) unsavedReleaseRef.current();
+      if (dirty) unsavedReleaseRef.current();
       dirtyRef.current = false;
       prevKeyRef.current = workspaceKey;
       activeKeyRef.current = workspaceKey;
@@ -148,7 +148,7 @@ export function QuoteMarginFloorPanel() {
         : await w.run(command as never);
       recordReceipt(expectedRevision, receipt, bound, boundScopeEpoch);
       if (!mountedRef.current || activeKeyRef.current !== bound || scopeEpochRef.current !== boundScopeEpoch || opEpochRef.current !== opEpoch) return;
-      if (dirtyRef.current) unsavedReleaseRef.current();
+      if (dirtyRef.current) { unsavedReleaseRef.current(); dirtyRef.current = false; }
       const nextInput = { ...submitted, minMarginPercent: '', reason: '' };
       lockedRevisionRef.current = undefined;
       wasDirtyRef.current = false;

@@ -489,7 +489,33 @@ describe('W149 DevBillingCard expectedRevision locking', () => {
     await clickBtn('放弃更改离开');
     expect(document.body.querySelector('[role="dialog"]')).toBeNull();
 
-    // 5) Reopen void dialog -> dirty -> scope switch releases guard without prompt
+    // 5) Active invoice upload without text changes guards navigation and beforeunload
+    let finishSlowUpload!: () => void;
+    uploadFile.mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => { finishSlowUpload = resolve; });
+      const f = { id: 'inv-slow-guard', name: 'slow-guard.pdf', mimeType: 'application/pdf', size: 12, storageKey: 'ws/inv-slow-guard', createdAt: '2026-10-16T08:00:00Z' };
+      state.files = [...(state.files || []), f];
+      return f;
+    });
+    await clickBtn('开具发票');
+    const slowInput = document.body.querySelector('input[type="file"]') as HTMLInputElement;
+    Object.defineProperty(slowInput, 'files', { configurable: true, value: [new File(['pdf'], 'slow-guard.pdf', { type: 'application/pdf' })] });
+    await act(async () => { slowInput.dispatchEvent(new Event('change', { bubbles: true })); });
+    const beforeUnload = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(beforeUnload);
+    expect(beforeUnload.defaultPrevented).toBe(true);
+    await clickBtn('离开测试');
+    expect(navSpy).toHaveBeenCalledTimes(0);
+    expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+    await clickBtn('继续编辑');
+    await act(async () => { finishSlowUpload(); });
+    await draw();
+    await clickBtn('取消');
+    expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+    await clickBtn('放弃更改离开');
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+
+    // 6) Reopen void dialog -> dirty -> scope switch releases guard without prompt
     const voidBtn = getByRole(host, 'button', { name: '作废' });
     await act(async () => voidBtn.click());
     fill('作废原因', '重复录入');

@@ -96,7 +96,7 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
     unsavedReleaseRef.current = unsaved.release;
     unsavedRestoreRef.current = unsaved.restore;
     if (currentScope.current !== scope) {
-      if (dirtyRef.current) unsavedReleaseRef.current();
+      if (hasDirty) unsavedReleaseRef.current();
       dirtyRef.current = false;
       currentScope.current = scope;
       scopeEpochRef.current += 1;
@@ -217,7 +217,7 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
     try {
       await runWithLock({ type: 'settings.update', payload }, token);
       if (!isTokenCurrent(token)) return;
-      if (dirtyRef.current) unsavedReleaseRef.current();
+      if (dirtyRef.current) { unsavedReleaseRef.current(); dirtyRef.current = false; }
       draftRevisionRef.current = null;
       dirty.current.clear(); setIsDirty(false); setDraft({ scope: boundScope, values: normalized });
       toast(uiText('本地公司资料已保存'));

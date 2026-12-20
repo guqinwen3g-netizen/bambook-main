@@ -142,7 +142,7 @@ export function InlineDevelopmentFactoryDialog({open,onClose,onCreated,domain='g
     }
     const scopeChanged=activeScopeRef.current!==scopeKey;
     if(scopeChanged){
-      if(dirtyRef.current)unsavedReleaseRef.current();
+      if(dirty)unsavedReleaseRef.current();
       dirtyRef.current=false;
       activeScopeRef.current=scopeKey;
       scopeEpochRef.current+=1;
@@ -164,7 +164,6 @@ export function InlineDevelopmentFactoryDialog({open,onClose,onCreated,domain='g
       setForm(EMPTY_FACTORY_FORM);
       setError('');
     }else if(!open&&wasOpenRef.current){
-      if(dirtyRef.current)unsavedReleaseRef.current();
       dirtyRef.current=false;
       wasOpenRef.current=false;
       dialogRevisionRef.current=undefined;
@@ -173,7 +172,7 @@ export function InlineDevelopmentFactoryDialog({open,onClose,onCreated,domain='g
       dirtyRef.current=dirty;
     }
   },[open,workspaceScopeKey,workspaceRevision,scopeKey,dirty,unsaved.release,unsaved.restore]);
-  const closeNow=()=>{if(!busy&&!lock.current){if(dirtyRef.current){unsavedReleaseRef.current();dirtyRef.current=false;}setInitialSnapshot(null);dialogRevisionRef.current=undefined;onClose();}};
+  const closeNow=()=>{if(busy||lock.current){unsavedRestoreRef.current();return;}if(dirtyRef.current){unsavedReleaseRef.current();dirtyRef.current=false;}setInitialSnapshot(null);dialogRevisionRef.current=undefined;onClose();};
   const requestClose=()=>{if(!busy&&!lock.current)unsaved.guard(closeNow);};
   const save=async()=>{if(lock.current||saving||pending)return;if(!form.code.trim()||!form.name.trim()||!form.capabilities.trim()){setError('请填写供应商编码、名称与实际制作能力');return;}
     const capturedRevision=dialogRevisionRef.current,capturedEpoch=scopeEpochRef.current,capturedScope=activeScopeRef.current,isSameScope=()=>active.current&&scopeEpochRef.current===capturedEpoch&&activeScopeRef.current===capturedScope;

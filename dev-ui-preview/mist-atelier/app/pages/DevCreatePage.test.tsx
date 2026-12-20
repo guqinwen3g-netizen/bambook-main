@@ -541,4 +541,34 @@ describe('explicit fabric development form',()=>{
   await click('查看库存测试入口');
   expect(go).toHaveBeenCalledWith('inventory');
  });
+
+ it('W152: keeps outer DevCreatePage unsaved guard active after opening and saving/closing InlineDevelopmentFactoryDialog', async () => {
+  bridge.current.workspace = { id: 'ws-nested', revision: 1 };
+  bridge.current.state.market.suppliers = [];
+  await mountGuarded();
+  // Dirty the outer DevCreatePage form
+  await fill('开发对象名称', '外层未保存开发案');
+  await act(async () => [...host.querySelectorAll('button')].find(b => b.textContent?.endsWith('工厂与计划'))!.click());
+
+  // Open factory dialog, close clean -> outer guard still active
+  await click('新增工厂');
+  await click('取消');
+  expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+  await click('查看库存测试入口');
+  expect(getByRole(document.body, 'dialog', { name: '离开未保存的开发案？' })).toBeTruthy();
+  expect(go).not.toHaveBeenCalled();
+  await click('继续编辑');
+
+  // Open factory dialog, save a new factory -> outer guard still active
+  await click('新增工厂');
+  await fill('供应商编码', 'FAC-NEST');
+  await fill('供应商名称', '嵌套测试厂');
+  await fill('实际制作能力', '外套缝制');
+  bridge.current.run.mockResolvedValueOnce({ requestId: 'nest-ok', revision: 2, result: { id: 'fac-nest' } });
+  await click('保存并选择');
+  expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+  await click('查看库存测试入口');
+  expect(getByRole(document.body, 'dialog', { name: '离开未保存的开发案？' })).toBeTruthy();
+  expect(go).not.toHaveBeenCalled();
+ });
 });

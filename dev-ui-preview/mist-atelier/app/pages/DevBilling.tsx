@@ -57,7 +57,7 @@ export function DevBillingCard({ state, dev, disabled, run }: Props) {
   const [voidId, setVoidId] = React.useState('');
   const [fileIds, setFileIds] = React.useState<string[]>([]), [uploading, setUploading] = React.useState(false), [busy, setBusy] = React.useState(false), [failure, setFailure] = React.useState('');
   const [initialSnapshot, setInitialSnapshot] = React.useState<string | null>(null);
-  const dirty = !!action && initialSnapshot !== null && billingDraftSnapshot(action, form, fileIds) !== initialSnapshot;
+  const dirty = !!action && (uploading || (initialSnapshot !== null && billingDraftSnapshot(action, form, fileIds) !== initialSnapshot));
   const unsaved = useUnsavedGuard({ dirty });
   const dirtyRef = React.useRef(dirty);
   const unsavedReleaseRef = React.useRef(unsaved.release);
@@ -111,7 +111,7 @@ export function DevBillingCard({ state, dev, disabled, run }: Props) {
       consumedRevisionRef.current = undefined;
     }
     if (activeScopeRef.current !== scopeKey) {
-      if (dirtyRef.current) unsavedReleaseRef.current();
+      if (dirty) unsavedReleaseRef.current();
       dirtyRef.current = false;
       activeScopeRef.current = scopeKey;
       scopeEpochRef.current += 1;
@@ -228,7 +228,7 @@ export function DevBillingCard({ state, dev, disabled, run }: Props) {
       const receipt = await (expectedRevision !== undefined ? run(command, { expectedRevision }) : run(command));
       if (activeWorkspaceScopeRef.current === boundWsScope && scopeEpochRef.current === boundEpoch) noteReceiptRevision(receipt, expectedRevision);
       if (live.current && scopeEpochRef.current === boundEpoch) {
-        if (dirtyRef.current) unsavedReleaseRef.current();
+        if (dirtyRef.current) { unsavedReleaseRef.current(); dirtyRef.current = false; }
         dialogGenRef.current += 1;
         dialogRevisionRef.current = undefined;
         fileIdsRef.current = [];

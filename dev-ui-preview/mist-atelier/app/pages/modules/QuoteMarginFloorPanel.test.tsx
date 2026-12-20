@@ -336,9 +336,15 @@ describe('BB-QUO-3 定价参数 · 报价底价线', () => {
     await act(async () => button('放弃更改离开').click());
     expect(navSpy).toHaveBeenCalledTimes(4);
 
-    // Workspace switch releases guard
+    // Workspace switch releases an actively armed guard
+    await act(async () => root!.unmount());
+    root = createRoot(host);
     await draw();
     await fill(item.field, '25');
+    await act(async () => button('离开测试').click());
+    expect(navSpy).toHaveBeenCalledTimes(4);
+    expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('离开此页面？');
+    await act(async () => button('继续编辑').click());
     bridge.current = { ...bridge.current, workspace: { id: 'ws-guard-b', revision: 0 } };
     await draw();
     await act(async () => button('离开测试').click());

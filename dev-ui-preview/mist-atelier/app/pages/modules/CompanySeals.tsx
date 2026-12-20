@@ -53,7 +53,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
   const [initialDraftSnapshot, setInitialDraftSnapshot] = React.useState<string | null>(null);
   const [initialDisableSnapshot, setInitialDisableSnapshot] = React.useState<string | null>(null);
   const [failure, setFailure] = React.useState(''), [uploading, setUploading] = React.useState(false);
-  const draftDirty = !!draft && initialDraftSnapshot !== null && sealDraftSnapshot(draft) !== initialDraftSnapshot;
+  const draftDirty = !!draft && (uploading || (initialDraftSnapshot !== null && sealDraftSnapshot(draft) !== initialDraftSnapshot));
   const disableDirty = !!disable && initialDisableSnapshot !== null && reason !== initialDisableSnapshot;
   const dirty = draftDirty || disableDirty;
   const unsaved = useUnsavedGuard({ dirty });
@@ -84,7 +84,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     unsavedReleaseRef.current = unsaved.release;
     unsavedRestoreRef.current = unsaved.restore;
     if (scopeRef.current !== scopeKey) {
-      if (dirtyRef.current) unsavedReleaseRef.current();
+      if (draftDirty || disableDirty) unsavedReleaseRef.current();
       dirtyRef.current = false;
       scopeRef.current = scopeKey;
       scopeEpochRef.current += 1;
@@ -186,8 +186,8 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     setDraft(next);
   };
   const closeDraftNow = () => {
-    if (busy || busyRef.current) return;
-    if (dirtyRef.current) unsavedReleaseRef.current();
+    if (busy || busyRef.current) { unsavedRestoreRef.current(); return; }
+    if (dirtyRef.current) { unsavedReleaseRef.current(); dirtyRef.current = false; }
     draftRevisionRef.current = null;
     setInitialDraftSnapshot(null);
     setDraft(null);
@@ -206,8 +206,8 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     setDisable(s);
   };
   const closeDisableNow = () => {
-    if (busy || busyRef.current) return;
-    if (dirtyRef.current) unsavedReleaseRef.current();
+    if (busy || busyRef.current) { unsavedRestoreRef.current(); return; }
+    if (dirtyRef.current) { unsavedReleaseRef.current(); dirtyRef.current = false; }
     disableRevisionRef.current = null;
     setInitialDisableSnapshot(null);
     setDisable(null);
@@ -242,7 +242,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     setFailure('');
     try {
       await runWithLock({ type: 'seal.save', payload: { ...(draft.id ? { id: draft.id } : {}), name: draft.name.trim(), kind: draft.kind, fileId: draft.fileId, userIds: draft.userIds } } as never, lockToken);
-      if (isTokenCurrent(lockToken) && opEpochRef.current === token) { if (dirtyRef.current) unsavedReleaseRef.current(); draftRevisionRef.current = null; setInitialDraftSnapshot(null); setDraft(null); toast('印章已保存'); }
+      if (isTokenCurrent(lockToken) && opEpochRef.current === token) { if (dirtyRef.current) { unsavedReleaseRef.current(); dirtyRef.current = false; } draftRevisionRef.current = null; setInitialDraftSnapshot(null); setDraft(null); toast('印章已保存'); }
     }
     catch (e) { if (isTokenCurrent(lockToken) && opEpochRef.current === token) { unsavedRestoreRef.current(); setFailure(e instanceof Error ? e.message : '印章保存失败'); } }
     finally { if (isTokenCurrent(lockToken) && opEpochRef.current === token) busyRef.current = false; }
@@ -256,7 +256,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     setFailure('');
     try {
       await runWithLock({ type: 'seal.disable', payload: { id: disable.id, reason: reason.trim() } } as never, lockToken);
-      if (isTokenCurrent(lockToken) && opEpochRef.current === token) { if (dirtyRef.current) unsavedReleaseRef.current(); disableRevisionRef.current = null; setInitialDisableSnapshot(null); setDisable(null); setReason(''); toast('印章已停用'); }
+      if (isTokenCurrent(lockToken) && opEpochRef.current === token) { if (dirtyRef.current) { unsavedReleaseRef.current(); dirtyRef.current = false; } disableRevisionRef.current = null; setInitialDisableSnapshot(null); setDisable(null); setReason(''); toast('印章已停用'); }
     }
     catch (e) { if (isTokenCurrent(lockToken) && opEpochRef.current === token) { unsavedRestoreRef.current(); setFailure(e instanceof Error ? e.message : '印章停用失败'); } }
     finally { if (isTokenCurrent(lockToken) && opEpochRef.current === token) busyRef.current = false; }

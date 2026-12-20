@@ -228,9 +228,15 @@ it('W152: guards navigation and beforeunload when dirty, allows clean/reverted/s
   await click('放弃更改离开');
   expect(navSpy).toHaveBeenCalledTimes(4);
 
-  // Scope switch releases guard cleanly
+  // Scope switch releases an actively armed guard cleanly
+  await act(async () => root.unmount());
+  root = createRoot(host);
   await renderGuarded();
   input('公司中文抬头', '切换前修改');
+  await click('离开测试');
+  expect(navSpy).toHaveBeenCalledTimes(4);
+  expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+  await click('继续编辑');
   bridge.workspace = {
     ...bridge.workspace,
     workspace: { id: 'workspace-b', name: '另一家公司' },
@@ -241,12 +247,34 @@ it('W152: guards navigation and beforeunload when dirty, allows clean/reverted/s
   expect(navSpy).toHaveBeenCalledTimes(5);
   expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
 
-  // Embedded mode also renders guard dialog when dirty
-  await renderGuarded(true);
-  input('显示姓名', '嵌入式新姓名');
+  // localMode true -> false -> true regression: disabled while non-local, re-arms on return
+  input('公司中文抬头', '本地切模式前修改');
   await click('离开测试');
   expect(navSpy).toHaveBeenCalledTimes(5);
   expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
-  await click('放弃更改离开');
+  await click('继续编辑');
+  bridge.localMode = false;
+  await renderGuarded();
+  await click('离开测试');
   expect(navSpy).toHaveBeenCalledTimes(6);
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+  bridge.localMode = true;
+  await renderGuarded();
+  input('公司中文抬头', '回到本地后再改');
+  await click('离开测试');
+  expect(navSpy).toHaveBeenCalledTimes(6);
+  expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+  await click('放弃更改离开');
+  expect(navSpy).toHaveBeenCalledTimes(7);
+
+  // Embedded mode also renders guard dialog when dirty
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  await renderGuarded(true);
+  input('显示姓名', '嵌入式新姓名');
+  await click('离开测试');
+  expect(navSpy).toHaveBeenCalledTimes(7);
+  expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+  await click('放弃更改离开');
+  expect(navSpy).toHaveBeenCalledTimes(8);
 });

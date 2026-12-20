@@ -76,7 +76,7 @@ export function PricingParamsPanel() {
     unsavedReleaseRef.current = unsaved.release;
     unsavedRestoreRef.current = unsaved.restore;
     if (prevKeyRef.current !== workspaceKey) {
-      if (dirtyRef.current) unsavedReleaseRef.current();
+      if (dirty) unsavedReleaseRef.current();
       dirtyRef.current = false;
       prevKeyRef.current = workspaceKey;
       activeKeyRef.current = workspaceKey;
@@ -155,7 +155,7 @@ export function PricingParamsPanel() {
         : await w.run(command);
       recordReceipt(expectedRevision, receipt, bound, boundScopeEpoch);
       if (!mountedRef.current || activeKeyRef.current !== bound || scopeEpochRef.current !== boundScopeEpoch || opEpochRef.current !== opEpoch) return;
-      if (dirtyRef.current) unsavedReleaseRef.current();
+      if (dirtyRef.current) { unsavedReleaseRef.current(); dirtyRef.current = false; }
       const nextInput = { ...submitted, profitMargin: '', reason: '' };
       lockedRevisionRef.current = undefined;
       wasDirtyRef.current = false;
