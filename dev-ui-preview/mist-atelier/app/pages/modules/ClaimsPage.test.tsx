@@ -484,4 +484,37 @@ describe('ClaimsPage credit apply & refund alignment', () => {
     // ClaimRepairWork must NOT render for incompatible ReturnRefund + Repair record
     expect(host.querySelector('[data-claim-repair="g-rr-bad-repair"]')).toBeNull();
   });
+
+  it('W118: translates 个 unit via uiUnit, clamps problem column with title, and preserves ai-guide markers', async () => {
+    const claim = bridge.current.state.platform.claims.find((c: any) => c.id === claimId)!;
+    const longProblem = '超长客诉问题描述'.repeat(12);
+    claim.problem = longProblem;
+    const srcSnapshot = { schemaVersion: 1, claimId, dispositionId: 'd-w118-pcs', invoiceId: sourceInvoiceId, documentId: 'doc', orderId, lineId: 'l1', shipmentId: 's1', productionId: '', customerId: 'c-1', currency: 'USD', name: '配件', style: 'ST-2', unit: '个', quantity: 4, unitPrice: 1, sourceQuantity: 10, sourceAmount: 10, orderApprovedVersion: 1 };
+    claim.dispositions.push(
+      { id: 'd-w118-pcs', kind: 'Replace', amount: 0, quantity: 4, unit: '个', returnDisposition: 'Scrap', basis: '补发计数', fileIds: [], state: 'Draft', goodsSource: srcSnapshot },
+    );
+    bridge.current.state.platform.claimGoods.push({
+      id: 'g-w118-pcs', claimId, dispositionId: 'd-w118-pcs', orderId, quantity: 4, unit: '个', receivedQuantity: 1, destination: 'Scrap', state: 'AwaitingReturn', events: [],
+      source: srcSnapshot,
+    });
+    const { ensureEnglishCatalogue } = await import('../../../../../services/interfaceLanguage');
+    localStorage.setItem('bambook.device.locale', '"en-US"');
+    await ensureEnglishCatalogue();
+    try {
+      await mount(undefined);
+      const clamped = host.querySelector<HTMLSpanElement>(`span[title="${longProblem}"]`);
+      expect(clamped).not.toBeNull();
+      expect(clamped?.style.webkitLineClamp).toBe('2');
+      expect(host.querySelector('[data-ai-guide="claims.search"]')).not.toBeNull();
+      expect(host.querySelector('[data-ai-guide="claims.export"]')).not.toBeNull();
+
+      await mount(claimId);
+      expect(host.textContent).toContain('4 pcs');
+      expect(host.textContent).toContain('4 / 1 pcs');
+      expect(host.textContent).toContain('10 pcs');
+      expect(host.textContent).not.toContain('4 个');
+    } finally {
+      localStorage.removeItem('bambook.device.locale');
+    }
+  });
 });

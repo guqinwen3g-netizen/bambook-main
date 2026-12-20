@@ -5,10 +5,12 @@ import { mailReceivingEnglish } from './en-US-mail-receiving';
 import { sampleCustodyEnglish } from './en-US-sample-custody';
 import { dialogsW111English } from './en-US-dialogs-w111';
 import { financeW116English } from './en-US-finance-w116';
+import { opsW118English } from './en-US-ops-w118';
 export const reviewedEnglish: Record<string, string> = {
   ...sampleCustodyEnglish,
   ...dialogsW111English,
   ...financeW116English,
+  ...opsW118English,
   '原承诺 ': 'Former promise ',
   '原跟进日 ': 'Former follow-up date ',
   '同刻回款待核对': 'Verify payment timing',
