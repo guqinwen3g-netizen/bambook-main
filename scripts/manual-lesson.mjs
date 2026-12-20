@@ -613,8 +613,10 @@ function lessonMain(doc) {
     lightbox.hidden = true;
     doc.documentElement.classList.remove('lightbox-open');
     const targetEl = lbTrigger;
+    const owner = lbOwner;
     lbOwner = null;
     lbTrigger = null;
+    owner?.onLightboxClose?.(restoreFocus);
     if (restoreFocus && targetEl && targetEl.isConnected) targetEl.focus?.();
   };
   doc.addEventListener('keydown', event => {
@@ -673,8 +675,25 @@ function lessonMain(doc) {
     const playIdleLabel = play.dataset.playLabel || '▶ 播放演示';
     const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
     const narrow = () => typeof matchMedia === 'function' && matchMedia('(max-width: 700px)').matches;
-    let step = 0, completed = new Set(), run = null, playing = false, hintTimer = 0, cursorAt = { x: .5, y: .5 }, cam = { z: 1, tx: 0, ty: 0, k: 1 }, target = frames[0], loadEpoch = 0, mediaLoading = false, mediaFailed = false;
+    let step = 0, completed = new Set(), run = null, playing = false, finishing = false, pausedByLightbox = false, hintTimer = 0, cursorAt = { x: .5, y: .5 }, cam = { z: 1, tx: 0, ty: 0, k: 1 }, target = frames[0], loadEpoch = 0, mediaLoading = false, mediaFailed = false;
     let speedRate = Number(speedBtn?.dataset.rate) || 1, preloadedImg = null, preloadedSrc = '';
+    const activeTimers = new Set();
+    const clearActiveTimers = () => {
+      for (const entry of activeTimers) {
+        clearTimeout(entry.id);
+        entry.cancel();
+      }
+      activeTimers.clear();
+    };
+    const schedule = (fn, ms, cancel) => {
+      const entry = { id: 0, cancel };
+      entry.id = setTimeout(() => {
+        activeTimers.delete(entry);
+        fn();
+      }, ms);
+      activeTimers.add(entry);
+      return entry;
+    };
     const applySpeed = rate => {
       speedRate = SPEEDS.includes(Number(rate)) ? Number(rate) : 1;
       shot.style.setProperty('--play-rate', String(speedRate));
@@ -703,9 +722,27 @@ function lessonMain(doc) {
     const onScreen = (x, y) => ({ x: cam.tx + x * cam.z, y: (cam.ty + y * cam.z) / cam.k });
     const showTip = f => {
       tip.textContent = f.tip; tip.hidden = false;
-      const bottom = onScreen(f.x + f.w / 2, f.y + f.h), top = onScreen(f.x + f.w / 2, f.y), x = Math.min(.97, Math.max(.03, bottom.x)), below = bottom.y < .7;
-      tip.style.left = pct(x); tip.style.top = pct(below ? bottom.y : top.y);
-      tip.style.transform = `translate(-${Math.round(x * 100)}%, ${below ? '12px' : 'calc(-100% - 12px)'})`;
+      const bottom = onScreen(f.x + f.w / 2, f.y + f.h), top = onScreen(f.x + f.w / 2, f.y);
+      const x = Math.min(.97, Math.max(.03, bottom.x));
+      const below = bottom.y < .7;
+      const anchorY = below ? bottom.y : top.y;
+      const shotH = shot.clientHeight || 0;
+      const tipH = tip.offsetHeight || 0;
+      const pad = 12;
+      if (shotH > 0 && tipH > 0) {
+        const rawTop = below ? anchorY * shotH + pad : anchorY * shotH - tipH - pad;
+        const maxTop = Math.max(pad, shotH - tipH - pad);
+        const clampedTop = Math.min(maxTop, Math.max(pad, rawTop));
+        tip.style.left = pct(x);
+        tip.style.top = pct(clampedTop / shotH);
+        tip.style.transform = `translate(-${Math.round(x * 100)}%, 0)`;
+      } else {
+        const y = Math.min(.92, Math.max(.08, anchorY));
+        const placeBelow = below ? y < .72 : y < .22;
+        tip.style.left = pct(x);
+        tip.style.top = pct(placeBelow ? Math.min(.78, y) : Math.max(.22, y));
+        tip.style.transform = `translate(-${Math.round(x * 100)}%, ${placeBelow ? '12px' : 'calc(-100% - 12px)'})`;
+      }
     };
     const say = (text, ms = 2200) => { clearTimeout(hintTimer); hint.textContent = text; hint.hidden = !text; if (text) hintTimer = setTimeout(() => { hint.hidden = true; }, ms); };
     const playIconFor = label => label.startsWith('❚❚') ? '❚❚' : '▶';
@@ -721,23 +758,26 @@ function lessonMain(doc) {
       syncPlayButton();
       playerState.textContent = status;
     };
-    const mediaControls = () => { play.disabled = mediaFailed || (mediaLoading && !playing); replay.disabled = hotspot.disabled = mediaFailed || mediaLoading; next.disabled = mediaFailed || mediaLoading || !done.hidden; if (zoomBtn) zoomBtn.disabled = mediaFailed; };
+    const mediaControls = () => { play.disabled = mediaFailed || (mediaLoading && !playing); replay.disabled = hotspot.disabled = mediaFailed || mediaLoading; next.disabled = mediaFailed || mediaLoading || finishing || !done.hidden; if (zoomBtn) zoomBtn.disabled = mediaFailed; };
     const idle = () => { playing = false; mediaControls(); setPlayer(playIdleLabel, false, mediaFailed ? '画面未能加载' : mediaLoading ? '正在加载画面…' : !done.hidden ? '本课已完成，可查看下方交接' : completed.has(step) ? '本步已完成，可继续点亮起位置或点「下一步」' : '直接点亮起的位置，一步步跟着操作'); };
     const loadImage = (element, src, r) => new Promise(resolve => {
       const epoch = loadEpoch, started = Date.now(); mediaLoading = true; mediaFailed = false; mediaError.hidden = true; mediaControls();
       if (!r?.paused) playerState.textContent = '正在加载画面…';
       if (element.getAttribute('src') !== src) element.src = src;
+      let settled = false;
+      const doneLoad = ok => { if (settled) return; settled = true; resolve(ok); };
       const check = () => {
-        if (epoch !== loadEpoch || r?.cancelled || element.getAttribute('src') !== src) { resolve(false); return; }
+        if (settled) return;
+        if (epoch !== loadEpoch || r?.cancelled || element.getAttribute('src') !== src) { doneLoad(false); return; }
         if (element.complete || Date.now() - started >= 15000) {
           mediaLoading = false;
           const ok = element.complete && element.naturalWidth > 0;
           if (!ok) { stop(); playing = false; mediaFailed = true; mediaError.hidden = false; hotspot.hidden = spot.hidden = cursor.hidden = tip.hidden = true; clearValue(); }
           mediaControls();
           if (!playing) idle(); else playerState.textContent = r?.paused ? '已暂停' : '演示中…';
-          resolve(ok); return;
+          doneLoad(ok); return;
         }
-        setTimeout(check, 50);
+        schedule(check, 50, () => doneLoad(false));
       };
       check();
     });
@@ -747,19 +787,22 @@ function lessonMain(doc) {
       let left = reduced ? Math.min(ms, 150) : ms;
       if (left <= 0) return resolve(true);
       const slice = Math.min(50, Math.max(10, left));
+      let settled = false;
+      const doneWait = ok => { if (settled) return; settled = true; resolve(ok); };
       const tick = () => {
-        if (r.cancelled) return resolve(false);
+        if (settled) return;
+        if (r.cancelled) return doneWait(false);
         if (!r.paused) {
           const factor = scale && !reduced ? speedRate : 1;
           left -= slice * factor;
           if (typeof r.stepElapsed === 'number') r.stepElapsed += slice;
         }
-        if (left <= 0) return resolve(true);
-        setTimeout(tick, slice);
+        if (left <= 0) return doneWait(true);
+        schedule(tick, slice, () => doneWait(false));
       };
-      setTimeout(tick, slice);
+      schedule(tick, slice, () => doneWait(false));
     });
-    const swap = async (src, r) => {
+    const swap = async (src, r, { onSwap } = {}) => {
       const epoch = loadEpoch;
       if (img.getAttribute('src') === src && img.complete && img.naturalWidth > 0) return true;
       if (!await loadImage(imgNext, src, r) || epoch !== loadEpoch) return false;
@@ -770,6 +813,7 @@ function lessonMain(doc) {
       img.src = src;
       if (typeof img.decode === 'function') await img.decode().catch(() => {});
       if (epoch !== loadEpoch || r?.cancelled) return false;
+      onSwap?.();
       imgNext.style.opacity = '0'; imgNext.hidden = true; return true;
     };
     const clearValue = () => { valueBox.hidden = true; valueBox.textContent = ''; valueBox.className = 'shot-value'; };
@@ -792,6 +836,7 @@ function lessonMain(doc) {
       if (!keepValue) clearValue();
     };
     const revealTarget = (f, practice) => {
+      clearValue();
       place(spot, f); place(hotspot, f); place(valueBox, f);
       hotspot.setAttribute('aria-label', f.tip);
       spot.hidden = false; hotspot.hidden = false;
@@ -804,11 +849,11 @@ function lessonMain(doc) {
       const sameSrc = img.getAttribute('src') === target.src && img.complete && img.naturalWidth > 0;
       const hasPrev = Boolean(img.getAttribute('src')) && img.complete && img.naturalWidth > 0;
       const didSwap = !sameSrc && crossfade && hasPrev;
-      const ok = sameSrc ? true : (didSwap ? await swap(target.src, r) : await loadImage(img, target.src, r));
+      const ok = sameSrc ? true : (didSwap ? await swap(target.src, r, { onSwap: keepValue ? clearValue : undefined }) : await loadImage(img, target.src, r));
       if (!ok || r?.cancelled) return false;
       if (!sameSrc && !didSwap && typeof img.decode === 'function') await img.decode().catch(() => {});
       if (r?.cancelled || !doc.defaultView || doc.defaultView.closed) return false;
-      if (keepValue) clearValue();
+      if (keepValue && !sameSrc && !didSwap) clearValue();
       preloadNext(i);
       return true;
     };
@@ -845,8 +890,18 @@ function lessonMain(doc) {
     };
     const complete = () => { completed.add(step); rail[step]?.classList.add('done'); next.classList.add('ready'); shot.removeAttribute('data-practice'); if (step === frames.length - 1) next.textContent = '看结果'; };
     const finish = async (r, { keepValue = false } = {}) => {
+      if (finishing) return;
+      finishing = true;
+      next.disabled = true;
+      const finishEpoch = loadEpoch;
       hideTarget({ keepValue });
-      setCamera(1); if (!await swap(resultSrc, r)) return;
+      setCamera(1);
+      const ok = await swap(resultSrc, r, { onSwap: keepValue ? clearValue : undefined });
+      if (finishEpoch === loadEpoch) finishing = false;
+      if (!ok || finishEpoch !== loadEpoch || r?.cancelled) {
+        if (finishEpoch === loadEpoch) mediaControls();
+        return;
+      }
       clearValue();
       done.hidden = false; next.disabled = true; next.textContent = '已完成'; playerState.textContent = '本课已完成，可查看下方交接';
       const saved = markLessonCompleted(lessonId);
@@ -856,7 +911,16 @@ function lessonMain(doc) {
       }
       if (!isLightboxOpen()) done.querySelector('h2,[data-done-title]')?.focus({ preventScroll: true });
     };
-    const stop = () => { loadEpoch++; mediaLoading = false; if (run) { run.cancelled = true; run = null; } imgNext.style.opacity = '0'; imgNext.hidden = true; cursor.classList.remove('click'); };
+    const stop = () => {
+      loadEpoch++;
+      finishing = false;
+      mediaLoading = false;
+      pausedByLightbox = false;
+      if (run) { run.cancelled = true; run = null; }
+      clearActiveTimers();
+      imgNext.style.opacity = '0'; imgNext.hidden = true;
+      cursor.classList.remove('click');
+    };
     // 练习：先确保新画面完全呈现，再亮起高光并推近到操作位置，避免高光先于弹窗/容器出现。
     const go = (i, user, { crossfade = false, keepValue = false } = {}) => {
       stop(); step = Math.max(0, Math.min(frames.length - 1, i)); markStep();
@@ -895,6 +959,13 @@ function lessonMain(doc) {
       complete(); return true;
     };
     const playAll = async () => {
+      if (!done.hidden) {
+        step = 0;
+        completed.clear();
+        rail.forEach(b => b.classList.remove('done'));
+        markStep();
+        if (progressNote) progressNote.hidden = true;
+      }
       const r = run = { cancelled: false, paused: false }; playing = true; setPlayer('❚❚ 暂停', true, '演示中…');
       done.hidden = true; completed.delete(step); rail[step]?.classList.remove('done');
       let carry = false;
@@ -910,7 +981,8 @@ function lessonMain(doc) {
     };
 
     play.addEventListener('click', () => {
-      if (!playing) { stop(); void playAll(); return; }
+      if (!playing || !run) { stop(); void playAll(); return; }
+      pausedByLightbox = false;
       run.paused = !run.paused;
       setPlayer(run.paused ? '▶ 继续' : '❚❚ 暂停', true, run.paused ? '已暂停' : '演示中…');
     });
@@ -958,7 +1030,7 @@ function lessonMain(doc) {
       go(step + 1, true, { crossfade: true, keepValue: carry });
       if (isStandalone) panels[step]?.querySelector('h2')?.focus({ preventScroll: true });
     });
-    $('[data-lesson-restart]')?.addEventListener('click', () => { completed.clear(); rail.forEach(b => b.classList.remove('done')); go(0); if (isStandalone) lesson.scrollIntoView?.({ block: 'start' }); });
+    $('[data-lesson-restart]')?.addEventListener('click', () => { completed.clear(); rail.forEach(b => b.classList.remove('done')); if (progressNote) progressNote.hidden = true; go(0); if (isStandalone) lesson.scrollIntoView?.({ block: 'start' }); });
     $('[data-media-reload]')?.addEventListener('click', () => globalThis.location.reload());
     let lbIndex = 0;
     const getLightboxState = (idx = lbIndex) => {
@@ -999,13 +1071,25 @@ function lessonMain(doc) {
         lbIndex = nextIdx;
         renderLightbox(getLightboxState(lbIndex));
       },
+      onLightboxClose: restoreFocus => {
+        const wasPausedByLightbox = pausedByLightbox;
+        pausedByLightbox = false;
+        if (!wasPausedByLightbox || !restoreFocus || !isVisible(lesson)) return;
+        if (playing && run && run.paused) {
+          run.paused = false;
+          setPlayer('❚❚ 暂停', true, '演示中…');
+        }
+      },
     };
     zoomBtn?.addEventListener('click', () => {
       if (mediaFailed) return;
       lbIndex = done.hidden ? step : frames.length;
       if (playing && run && !run.paused) {
         run.paused = true;
+        pausedByLightbox = true;
         setPlayer('▶ 继续', true, '已暂停');
+      } else {
+        pausedByLightbox = false;
       }
       openLightbox(lightboxOwner, zoomBtn);
     });
@@ -1022,7 +1106,8 @@ function lessonMain(doc) {
             setPlayer('▶ 继续', true, '已暂停');
           } else {
             stop();
-            clearValue();
+            hideTarget();
+            setCamera(1);
             if (done.hidden && img.getAttribute('src') !== frames[step].src) go(step);
             else idle();
           }
@@ -1048,12 +1133,17 @@ function lessonMain(doc) {
     lesson.addEventListener('keydown', onKeydown);
     const refresh = () => {
       syncPlayButton();
-      if (!mediaFailed && !mediaLoading && !playing && !run && (!img.complete || !img.naturalWidth || (done.hidden && img.getAttribute('src') !== frames[step].src))) {
+      if (!mediaFailed && !mediaLoading && !playing && !run && !finishing && (!img.complete || !img.naturalWidth || (done.hidden && img.getAttribute('src') !== frames[step].src))) {
         clearValue();
         go(step);
+      } else if (!mediaFailed && !mediaLoading && !playing && !run && !finishing && done.hidden && spot.hidden) {
+        target = frames[step];
+        revealTarget(target, !completed.has(step));
+        zoomTo(target);
+        showTip(target);
       } else if (cam.z > 1 && done.hidden) zoomTo(target); else setCamera(1);
     };
-    controllers.set(lesson, { pause: () => { stop(); clearValue(); clearTimeout(hintTimer); idle(); }, refresh, syncPlayButton, onKeydown, setSpeed: applySpeed });
+    controllers.set(lesson, { pause: () => { stop(); hideTarget(); setCamera(1); clearTimeout(hintTimer); idle(); }, refresh, syncPlayButton, onKeydown, setSpeed: applySpeed });
     go(0);
   };
   // Hidden courses and embedded showcases must not load images or run animations. Search can expose several pages;

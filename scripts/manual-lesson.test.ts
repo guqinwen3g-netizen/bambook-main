@@ -702,9 +702,235 @@ it('keeps filled value visible through zoom-out and crossfade without flicker, p
  const hiddenPreloaded:string[]=[];
  hDom.window.Image=function(this:any){return {decoding:'',set src(val:string){hiddenPreloaded.push(val);}};} as any;
  (hDom.window.document.querySelector('[data-lesson]') as HTMLElement).hidden=true;
+  try{
+   hDom.window.eval(lessonRuntime);
+   await vi.advanceTimersByTimeAsync(300);
+   expect(hiddenPreloaded).toHaveLength(0);
+  }finally{hDom.window.close();vi.useRealTimers();}
+});
+
+it('P1-1: clears spotlight/cursor/dim/camera on double-Esc and pause, restores loaded step on refresh, and handles lightbox resume safely',async()=>{
+ vi.useFakeTimers();
+ const second=lessons.find(l=>l.id==='tutorial-quote-send')!;
+ const rows=[
+  {id:settlement.id,lesson:settlement,capture:loadCapture(WIKI,settlement),contentSha256:'a'.repeat(64)},
+  {id:second.id,lesson:second,capture:loadCapture(WIKI,second),contentSha256:'b'.repeat(64)},
+ ];
+ const dom=new JSDOM(`<input id="q">${renderLessonShowcase(rows,{title:'状态恢复测试',variant:'chapter',showcaseId:'p11-sc'})}`,{runScripts:'outside-only',pretendToBeVisual:true});
+ readyImages(dom.window);
  try{
-  hDom.window.eval(lessonRuntime);
+  dom.window.eval(lessonRuntime);
+  const panes=[...dom.window.document.querySelectorAll<HTMLElement>('[data-showcase-pane]')];
+  const tabs=[...dom.window.document.querySelectorAll<HTMLButtonElement>('[data-showcase-tab]')];
+  const p0=panes[0];
+  const pq=(s:string)=>p0.querySelector(s) as HTMLElement;
+  await vi.advanceTimersByTimeAsync(1200);
+  expect(pq('[data-spot]').hidden).toBe(false);
+  expect(pq('[data-shot]').hasAttribute('data-dim')).toBe(true);
+
+  // Double Escape on the same loaded frame clears spotlight/cursor/tip/dim and resets camera to scale(1).
+  pq('[data-play]').click();
+  await vi.advanceTimersByTimeAsync(1200);
+  expect(pq('[data-cursor]').hidden).toBe(false);
+  p0.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+  expect(pq('[data-play]').getAttribute('aria-label')).toBe('继续');
+  p0.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+  expect(pq('[data-spot]').hidden).toBe(true);
+  expect(pq('[data-tip]').hidden).toBe(true);
+  expect(pq('[data-cursor]').hidden).toBe(true);
+  expect(pq('[data-shot]').hasAttribute('data-dim')).toBe(false);
+  expect(pq('[data-camera]').style.transform).toContain('scale(1)');
+
+  // Tab switch away calls pause() -> clears overlays & camera; switching back calls refresh() -> restores spotlight cleanly without dropping completed state.
+  pq('[data-step="0"]').click();
+  await vi.advanceTimersByTimeAsync(1200);
+  expect(pq('[data-spot]').hidden).toBe(false);
+  tabs[1].click();
+  expect(pq('[data-spot]').hidden).toBe(true);
+  expect(pq('[data-tip]').hidden).toBe(true);
+  expect(pq('[data-cursor]').hidden).toBe(true);
+  expect(pq('[data-shot]').hasAttribute('data-dim')).toBe(false);
+  expect(pq('[data-camera]').style.transform).toContain('scale(1)');
+  tabs[0].click();
+  expect(pq('[data-spot]').hidden).toBe(false);
+  expect(pq('[data-hotspot]').hidden).toBe(false);
+  expect(pq('[data-tip]').hidden).toBe(false);
+  expect(pq('[data-shot]').hasAttribute('data-dim')).toBe(true);
+ }finally{dom.window.close();vi.useRealTimers();}
+
+ // Completed step preserved across tab switch pause -> refresh.
+ vi.useFakeTimers();
+ const cDom=new JSDOM(`<input id="q">${renderLessonShowcase(rows,{title:'已完成保留测试',variant:'chapter',showcaseId:'p11-done-sc'})}`,{runScripts:'outside-only',pretendToBeVisual:true});
+ readyImages(cDom.window);
+ try{
+  cDom.window.eval(lessonRuntime);
+  const panes=[...cDom.window.document.querySelectorAll<HTMLElement>('[data-showcase-pane]')];
+  const tabs=[...cDom.window.document.querySelectorAll<HTMLButtonElement>('[data-showcase-tab]')];
+  const p0=panes[0];
+  const pq=(s:string)=>p0.querySelector(s) as HTMLElement;
+  await vi.advanceTimersByTimeAsync(1200);
+  pq('[data-replay]').click();
+  let safety=0;
+  while(!pq('[data-step="0"]').classList.contains('done') && safety++<120){await vi.advanceTimersByTimeAsync(100);}
+  expect(pq('[data-step="0"]').classList.contains('done')).toBe(true);
+  tabs[1].click();
+  tabs[0].click();
+  expect(pq('[data-step="0"]').classList.contains('done')).toBe(true);
+  expect(pq('[data-spot]').hidden).toBe(false);
+  expect(pq('[data-shot]').hasAttribute('data-practice')).toBe(false);
+ }finally{cDom.window.close();vi.useRealTimers();}
+
+ // Lightbox: restores playback only when paused BY lightbox, never when manually paused.
+ vi.useFakeTimers();
+ const lbDom=new JSDOM(renderLesson(settlement,loadCapture(WIKI,settlement)),{runScripts:'outside-only',pretendToBeVisual:true});
+ readyImages(lbDom.window);
+ const lq=(s:string)=>lbDom.window.document.querySelector(s) as HTMLElement;
+ try{
+  lbDom.window.eval(lessonRuntime);
+  await vi.advanceTimersByTimeAsync(1200);
+  lq('[data-play]').click();
   await vi.advanceTimersByTimeAsync(300);
-  expect(hiddenPreloaded).toHaveLength(0);
- }finally{hDom.window.close();vi.useRealTimers();}
+  expect(lq('[data-play]').getAttribute('aria-label')).toBe('暂停');
+  lq('[data-lightbox-open]').click();
+  expect(lq('[data-play]').getAttribute('aria-label')).toBe('继续');
+  expect(lq('[data-player-state]').textContent).toBe('已暂停');
+  lq('[data-lightbox-close]').click();
+  expect(lq('[data-play]').getAttribute('aria-label')).toBe('暂停');
+  expect(lq('[data-player-state]').textContent).toBe('演示中…');
+
+  // Manual pause before opening lightbox -> stays paused on close!
+  lq('[data-play]').click();
+  expect(lq('[data-play]').getAttribute('aria-label')).toBe('继续');
+  lq('[data-lightbox-open]').click();
+  lq('[data-lightbox-close]').click();
+  expect(lq('[data-play]').getAttribute('aria-label')).toBe('继续');
+  expect(lq('[data-player-state]').textContent).toBe('已暂停');
+ }finally{lbDom.window.close();vi.useRealTimers();}
+});
+
+it('P1-2 & NIT-13: guards finish() immediately, replays from step 0 from done state, preserves valueBox on sameSrc until reveal, hides progressNote on restart, and clears polling timers on stop',async()=>{
+ // Same-frame consecutive steps keep valueBox visible until revealTarget clears it cleanly.
+ vi.useFakeTimers();
+ const sameCap=loadCapture(WIKI,settlement);
+ const sameLesson={
+  ...settlement,
+  id:'tutorial-same-frame',
+  steps:settlement.steps.slice(0,2).map((s:any,idx:number)=>idx===0?{...s,kind:'type',fill:'SAME-VAL'}:{...s,kind:'click'}),
+ };
+ const sameFrameCap={
+  ...sameCap,
+  frames:[
+   {...sameCap.frames[0],image:'01.webp',value:'SAME-VAL'},
+   {...sameCap.frames[1],image:'01.webp',value:''},
+  ],
+ };
+ const sDom=new JSDOM(renderLesson(sameLesson,sameFrameCap),{runScripts:'outside-only',pretendToBeVisual:true});
+ readyImages(sDom.window);
+ const sq=(s:string)=>sDom.window.document.querySelector(s) as HTMLElement;
+ try{
+  sDom.window.eval(lessonRuntime);
+  await vi.advanceTimersByTimeAsync(1200);
+  sq('[data-play]').click();
+  let guard=0;
+  while(!sq('[data-step="0"]').classList.contains('done') && guard++<120){await vi.advanceTimersByTimeAsync(100);}
+  expect(sq('[data-value]').hidden).toBe(false);
+  expect(sq('[data-value]').textContent).toBe('SAME-VAL');
+  // Advance past zoom-out into step 1's wait(250) on the SAME 01.webp frame: valueBox stays visible before revealTarget.
+  await vi.advanceTimersByTimeAsync(600);
+  expect(sq('[data-step-status]').textContent).toContain('第 2 步');
+  expect(sq('[data-value]').hidden).toBe(false);
+  expect(sq('[data-value]').textContent).toBe('SAME-VAL');
+  // Once step 1 revealTarget fires, stale valueBox clears cleanly.
+  await vi.advanceTimersByTimeAsync(300);
+  expect(sq('[data-spot]').hidden).toBe(false);
+  expect(sq('[data-value]').hidden).toBe(true);
+  expect(sq('[data-value]').textContent).toBe('');
+ }finally{sDom.window.close();vi.useRealTimers();}
+
+ // finish() disables next button synchronously before swap finishes, done-state playAll restarts at step 0, and restart hides progressNote.
+ vi.useFakeTimers();
+ const {dom,q,click}=make();
+ try{
+  click('[data-step="6"]');
+  await vi.advanceTimersByTimeAsync(1200);
+  const nextBtn=q('[data-lesson-next]') as HTMLButtonElement;
+  expect(nextBtn.disabled).toBe(false);
+  click('[data-lesson-next]');
+  // Synchronously disabled before result crossfade finishes.
+  expect(nextBtn.disabled).toBe(true);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(q('[data-lesson-done]').hidden).toBe(false);
+  expect(q('[data-progress-note]').hidden).toBe(false);
+
+  // Clicking play from done state resets to step 0 and plays from step 0.
+  click('[data-play]');
+  expect(q('[data-step-status]').textContent).toContain('第 1 步');
+  expect(q('[data-lesson-done]').hidden).toBe(true);
+  await vi.advanceTimersByTimeAsync(200);
+  expect((q('[data-img-next]') as HTMLImageElement).getAttribute('src')).toContain('01.webp');
+  await vi.advanceTimersByTimeAsync(400);
+  expect((q('[data-img]') as HTMLImageElement).getAttribute('src')).toContain('01.webp');
+  click('[data-play]');
+
+  // Finish again, then click restart -> progressNote is explicitly hidden.
+  click('[data-step="6"]');
+  await vi.advanceTimersByTimeAsync(1200);
+  click('[data-lesson-next]');
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(q('[data-progress-note]').hidden).toBe(false);
+  click('[data-lesson-restart]');
+  expect(q('[data-progress-note]').hidden).toBe(true);
+  expect(q('[data-step-status]').textContent).toContain('第 1 步');
+
+  // Pending timers are cancelled immediately on step switch/stop.
+  click('[data-play]');
+  await vi.advanceTimersByTimeAsync(200);
+  expect(vi.getTimerCount()).toBeGreaterThan(0);
+  const lessonEl=q('[data-lesson]');
+  lessonEl.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+  lessonEl.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+  expect(vi.getTimerCount()).toBe(0);
+ }finally{dom.window.close();vi.useRealTimers();}
+});
+
+it('P2-8: clamps mobile showTip vertically inside .shot bounds at focusZoom 3.2',async()=>{
+ vi.useFakeTimers();
+ const baseCap=loadCapture(WIKI,settlement);
+ const edgeLesson={
+  ...settlement,
+  id:'tutorial-mobile-tip-clamp',
+  steps:[
+   {...settlement.steps[0],tip:'顶部提示文案'},
+   {...settlement.steps[1],tip:'底部提示文案'},
+  ],
+ };
+ const edgeCap={
+  ...baseCap,
+  frames:[
+   {...baseCap.frames[0],target:{x:400,y:0,width:240,height:36}},
+   {...baseCap.frames[1],target:{x:400,y:baseCap.viewport.height-36,width:240,height:36}},
+  ],
+ };
+ const dom=new JSDOM(renderLesson(edgeLesson,edgeCap),{runScripts:'outside-only',pretendToBeVisual:true});
+ readyImages(dom.window);
+ dom.window.matchMedia=(query:string)=>({matches:query.includes('700px'),media:query,addEventListener:()=>{},removeEventListener:()=>{}} as any);
+ const doc=dom.window.document;
+ const shot=doc.querySelector('[data-shot]') as HTMLElement;
+ const tip=doc.querySelector('[data-tip]') as HTMLElement;
+ Object.defineProperty(shot,'clientWidth',{configurable:true,get:()=>360});
+ Object.defineProperty(shot,'clientHeight',{configurable:true,get:()=>360});
+ Object.defineProperty(tip,'offsetHeight',{configurable:true,get:()=>60});
+ try{
+  dom.window.eval(lessonRuntime);
+  await vi.advanceTimersByTimeAsync(1200);
+  const topPct1=parseFloat(tip.style.top);
+  expect(topPct1).toBeGreaterThanOrEqual((12/360)*100-0.01);
+  expect(topPct1).toBeLessThanOrEqual(((360-60-12)/360)*100+0.01);
+
+  (doc.querySelector('[data-step="1"]') as HTMLButtonElement).click();
+  await vi.advanceTimersByTimeAsync(1200);
+  const topPct2=parseFloat(tip.style.top);
+  expect(topPct2).toBeGreaterThanOrEqual((12/360)*100-0.01);
+  expect(topPct2).toBeLessThanOrEqual(((360-60-12)/360)*100+0.01);
+ }finally{dom.window.close();vi.useRealTimers();}
 });
