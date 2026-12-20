@@ -383,6 +383,9 @@ export function createHRRouter(options: HRRouterOptions) {
       if (departmentId !== undefined && !(await isAssignableDepartment(departmentId))) {
         return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请选择所属部门，不能直接归属公司。' });
       }
+      const existingUpdatedAt = existing.updatedAt instanceof Date && Number.isFinite(existing.updatedAt.getTime())
+        ? existing.updatedAt
+        : null;
       const patchResult = await prisma.team.updateMany({
         where: {
           id,
@@ -396,7 +399,7 @@ export function createHRRouter(options: HRRouterOptions) {
           ...(leaderId !== undefined && { leaderId: leaderId || null }),
           ...(departmentId !== undefined && { departmentId: departmentId || null }),
           ...(normalizedStatus !== undefined && { status: normalizedStatus }),
-          ...(expectedDate ? { updatedAt: new Date(Math.max(Date.now(), expectedDate.getTime() + 1)) } : {}),
+          ...(existingUpdatedAt ? { updatedAt: new Date(Math.max(Date.now(), existingUpdatedAt.getTime() + 1)) } : {}),
         },
       });
       if (patchResult.count === 0) {

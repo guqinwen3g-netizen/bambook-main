@@ -189,7 +189,7 @@ function hrStatusTierForCode(code: string): number | undefined {
   if (code === 'UNAUTHORIZED') return 401;
   if (code === 'FORBIDDEN') return 403;
   if (code === 'VALIDATION_FAILED' || code === 'INVALID_INPUT') return 400;
-  if (code === 'TEAM_DISSOLVED' || code === 'TEAM_VERSION_CONFLICT') return 409;
+  if (code === 'TEAM_DISSOLVED' || code === 'TEAM_VERSION_CONFLICT' || code === 'ORG_STATUS_CONFLICT') return 409;
   if (code === 'INTERNAL_ERROR') return 500;
   if (code.endsWith('_NOT_FOUND')) return 404;
   return undefined; // 认不出 ⇒ 不替调用方决定兜底（兜底口径见下面两个包装）

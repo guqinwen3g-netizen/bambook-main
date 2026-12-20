@@ -43,6 +43,7 @@ function formSnapshot(f: Form): string {
 }
 
 const STATUS_TONE: Record<string, 'ok' | 'warn' | 'neutral' | 'bad'> = { Probation: 'warn', Regular: 'ok', Suspended: 'bad', Resigned: 'neutral', Terminated: 'neutral' };
+const STALE_CONFIRM_CODES = new Set(['ORG_VERSION_CONFLICT', 'ORG_STATUS_CONFLICT', 'TEAM_VERSION_CONFLICT', 'TEAM_DISSOLVED']);
 
 function AttributePills({ values }: { values?: string[] }) {
   return values?.length ? <span className="mist-row" style={{ flexWrap: 'wrap', gap: 4 }}>{values.map(v => <Pill key={v} plain>{attributeLabel(v)}</Pill>)}</span> : <span className="mist-note">{uiText("未设业务属性")}</span>;
@@ -77,6 +78,9 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
   const submitLock = React.useRef(false);
   const runLock = React.useRef(false);
   const submitSeq = React.useRef(0);
+  const confirmSeqRef = React.useRef(0);
+  const confirmOpenRef = React.useRef<Confirm>(null);
+  confirmOpenRef.current = confirm;
   const aliveRef = React.useRef(true);
   React.useEffect(() => {
     aliveRef.current = true;
@@ -111,17 +115,22 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
   const requestCloseForm = () => {
     if (!busy && !submitLock.current && !runLock.current) unsaved.guard(closeFormImmediate);
   };
-  React.useEffect(() => { setOperationError(''); setConfirmConflict(false); setConfirmRefreshNotice(''); }, [open?.kind, open?.id, confirm?.kind]);
+  React.useEffect(() => { confirmSeqRef.current += 1; setOperationError(''); setConfirmConflict(false); setConfirmRefreshNotice(''); }, [open?.kind, open?.id, confirm?.kind]);
   const [query, setQuery] = React.useState(''), [deptFilter, setDeptFilter] = React.useState('');
   const [candidates, setCandidates] = React.useState<Array<{ id: string; displayName: string; email: string }> | null>(null), [candidate, setCandidate] = React.useState('');
   const serial = React.useRef(0);
-  const load = React.useCallback(async () => {
+  const load = React.useCallback(async (): Promise<boolean> => {
     const run = ++serial.current; setLoading(true); setError('');
     try {
       const [personnel, teams, employees] = await Promise.all([organizationApi.personnel(), organizationApi.teams(), organizationApi.employees()]);
-      if (run === serial.current) setData({ people: personnel.personnel ?? [], departments: personnel.departments ?? [], jobs: personnel.jobs ?? [], positionNames: personnel.positionNames ?? {}, teams: (teams.teams ?? []).filter(t => t.status !== 'dissolved'), employees: employees.employees ?? [] });
+      if (run === serial.current) {
+        setData({ people: personnel.personnel ?? [], departments: personnel.departments ?? [], jobs: personnel.jobs ?? [], positionNames: personnel.positionNames ?? {}, teams: (teams.teams ?? []).filter(t => t.status !== 'dissolved'), employees: employees.employees ?? [] });
+        return true;
+      }
+      return false;
     } catch (e) {
       if (run === serial.current) { setData(null); setError(message(e, '组织架构读取失败')); }
+      return false;
     }
     finally { if (run === serial.current) setLoading(false); }
   }, []);
@@ -340,12 +349,18 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
     if (conflictError && (confirm.kind === 'retire' || confirm.kind === 'dissolve')) {
       const msg = message(conflictError, '操作未完成');
       const code = conflictError instanceof OrganizationRequestError ? conflictError.code : undefined;
-      const isStaleVersion = (conflictError instanceof OrganizationRequestError && conflictError.status === 409)
-        && (code === 'ORG_VERSION_CONFLICT' || code === 'TEAM_VERSION_CONFLICT' || code === 'TEAM_DISSOLVED' || msg.includes('重新打开后核对') || msg.includes('状态已变更'));
+      const isStaleVersion = conflictError instanceof OrganizationRequestError
+        && conflictError.status === 409
+        && typeof code === 'string'
+        && STALE_CONFIRM_CODES.has(code);
       if (isStaleVersion) {
+        const myConfirmSeq = confirmSeqRef.current;
         setConfirmConflict(true);
-        setConfirmRefreshNotice(msg.includes('重新打开后核对') ? '' : '资料已刷新，请关闭后重新打开。');
-        await load();
+        setConfirmRefreshNotice('');
+        const refreshed = await load();
+        if (refreshed && aliveRef.current && confirmSeqRef.current === myConfirmSeq && confirmOpenRef.current && !msg.includes('重新打开后核对')) {
+          setConfirmRefreshNotice('资料已刷新，请关闭后重新打开。');
+        }
       }
     }
   };

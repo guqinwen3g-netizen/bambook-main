@@ -772,5 +772,17 @@ describe('HrOrganization useUnsavedGuard (W30 P2-3b) & EN M4 polish', () => {
       await new Promise(r => setTimeout(r, 0));
     });
     expect(mocks.updateTeam).toHaveBeenLastCalledWith('t1', { name: 'Team Alpha', description: 'Initial note' });
+
+    // 5. ORG_STATUS_CONFLICT disables confirm on retire; load() failure after conflict must NOT claim 资料已刷新
+    mocks.retireDepartment.mockRejectedValueOnce(new OrganizationRequestError('部门状态已变更，请刷新后重试。', 409, 'ORG_STATUS_CONFLICT'));
+    mocks.personnel.mockRejectedValueOnce(new Error('刷新失败'));
+    await act(async () => getByRole(document.body, 'button', { name: '返回部门' }).click());
+    await act(async () => getByRole(document.body, 'button', { name: '裁撤部门' }).click());
+    await act(async () => {
+      getByRole(document.body, 'button', { name: '确认' }).click();
+      await new Promise(r => setTimeout(r, 0));
+    });
+    expect(document.body.textContent).not.toContain('资料已刷新，请关闭后重新打开。');
+    expect(document.body.textContent).toContain('组织架构读取失败');
   });
 });

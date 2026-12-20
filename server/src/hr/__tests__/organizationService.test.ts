@@ -270,15 +270,14 @@ describe('department tenant isolation and atomic retire (B1)', () => {
     await expect(runWithCompanyContext('company-a', () => retireOrganizationDepartment(popRace.prisma, 'dept-a', { targetDepartmentId: 'target-a', expectedUpdatedAt: ts.toISOString() }))).rejects.toMatchObject({ status: 409, code: 'ORG_VERSION_CONFLICT' });
     expect(popRace.tx.team.updateMany).not.toHaveBeenCalled();
 
-    // Concurrent deactivation (latest status='inactive') -> 409 non-version conflict
+    // Concurrent deactivation (latest status='inactive') -> 409 ORG_STATUS_CONFLICT
     const deactivatedRace = tenantDb();
     deactivatedRace.tx.department.updateMany.mockResolvedValue({ count: 0 });
     deactivatedRace.tx.department.findUnique
       .mockResolvedValueOnce({ ...deactivatedRace.deptA })
       .mockResolvedValueOnce({ id: 'dept-a', status: 'inactive', companyId: 'company-a' });
     const deactivatedErr = await runWithCompanyContext('company-a', () => retireOrganizationDepartment(deactivatedRace.prisma, 'dept-a', { expectedUpdatedAt: ts.toISOString() })).catch(e => e);
-    expect(deactivatedErr).toMatchObject({ status: 409 });
-    expect(deactivatedErr.code).toBeUndefined();
+    expect(deactivatedErr).toMatchObject({ status: 409, code: 'ORG_STATUS_CONFLICT' });
     expect(deactivatedErr.message).toContain('部门状态已变更');
 
     // Route POST /hr/departments/:id/retire forwards req.body.expectedUpdatedAt and emits exact error code

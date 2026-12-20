@@ -161,6 +161,7 @@ export async function retireOrganizationDepartment(prisma: PrismaClient, id: str
           throw new OrganizationError(
             lockedId === id ? '部门状态已变更，请刷新后重试。' : '承接部门状态已变更，请重新选择后重试。',
             409,
+            'ORG_STATUS_CONFLICT',
           );
         }
       }
@@ -202,7 +203,7 @@ export async function retireOrganizationDepartment(prisma: PrismaClient, id: str
             throw new OrganizationError('部门资料已更新，请重新打开后核对。', 409, 'ORG_VERSION_CONFLICT');
           }
         }
-        throw new OrganizationError('部门状态已变更，请刷新后重试。', 409);
+        throw new OrganizationError('部门状态已变更，请刷新后重试。', 409, 'ORG_STATUS_CONFLICT');
       }
       // 持有行写锁后二次复核，防并发向空部门迁入/新建小组、人员或岗位后被直接裁撤。
       const after = await countDepartmentResources(tx, id, companyId);

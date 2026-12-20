@@ -1152,4 +1152,40 @@ describe('W142 Pack C: HR team PATCH / DELETE / dissolve optimistic locking', ()
     expect(stalePost.status).toBe(409);
     expect(stalePost.body.error).toBe('TEAM_VERSION_CONFLICT');
   });
+
+  it('PATCH /hr/teams/:id advances updatedAt even when expectedUpdatedAt is omitted (legacy vs locked same-ms write)', async () => {
+    const { prisma } = makeTeamLockPrisma();
+    const app = makeApp(prisma);
+    const owner = ownerToken(TEST_COMPANY_ID);
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(ts.getTime());
+    try {
+      prisma.team.findFirst
+        .mockResolvedValueOnce({ id: 't1', status: 'active', deletedAt: null, updatedAt: ts })
+        .mockResolvedValueOnce({ id: 't1', name: 'Legacy', status: 'active', leaderId: null, updatedAt: new Date(ts.getTime() + 1) });
+      prisma.team.updateMany.mockResolvedValueOnce({ count: 1 });
+      const res = await request(app).patch('/hr/teams/t1').set('Authorization', `Bearer ${owner}`).send({ name: 'Legacy' });
+      expect(res.status).toBe(200);
+      const callArgs = prisma.team.updateMany.mock.calls.at(-1)![0];
+      expect(callArgs.where.updatedAt).toBeUndefined();
+      expect(callArgs.data.updatedAt.getTime()).toBeGreaterThan(ts.getTime());
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('POST /hr/departments/:id/retire rejects unauthorized caller with 403 before touching the database (requireAuth: true)', async () => {
+    const prisma: any = {
+      $transaction: vi.fn(),
+      department: { findUnique: vi.fn(), updateMany: vi.fn() },
+    };
+    const app = makeApp(prisma, { requireAuth: true });
+    const res = await request(app)
+      .post('/hr/departments/dept-a/retire')
+      .set('Authorization', `Bearer ${financeToken(TEST_COMPANY_ID)}`)
+      .send({ expectedUpdatedAt: staleIso });
+    expect(res.status).toBe(403);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(prisma.department.findUnique).not.toHaveBeenCalled();
+    expect(prisma.department.updateMany).not.toHaveBeenCalled();
+  });
 });
