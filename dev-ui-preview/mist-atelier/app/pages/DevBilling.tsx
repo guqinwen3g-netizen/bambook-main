@@ -13,6 +13,8 @@ import { OptionInput } from './OptionInput';
 import { CURRENCIES } from '../runtime/tradeOptions';
 import { usePageFailure } from '../runtime/errorPresentation';
 import * as workspaceRuntime from '../runtime/workspace';
+import { stableJson } from '../../../../server/src/shared/stableJson';
+import { useUnsavedGuard } from './modules/useUnsavedGuard';
 
 const resolveOptionalWorkspaceHook = (): (() => workspaceRuntime.MistWorkspaceContext | undefined) => {
   try {
@@ -35,6 +37,8 @@ const validRevision = (revision: unknown): number | undefined =>
 
 type Props = { state: MistState; dev: MistDev; disabled?: boolean; run: (command: MistCommand, options?: { expectedRevision?: number }) => Promise<unknown> };
 type Action = 'making' | 'expense' | 'charge' | 'invoice' | 'withdraw' | 'void';
+type BillingForm = { sampleId: string; version: string; amount: string; currency: string; description: string; evidence: string; date: string; number: string };
+const billingDraftSnapshot = (action: Action, form: BillingForm, fileIds: string[]) => stableJson({ action, form, fileIds });
 const money = (amount: number, currency: string) => `${amount.toFixed(2)} ${currency}`;
 const billingRowStyle: React.CSSProperties = { flexWrap: 'wrap', rowGap: 6, columnGap: 10, alignItems: 'center' };
 const billingDescStyle: React.CSSProperties = { flex: '1 1 180px', minWidth: 0, overflowWrap: 'anywhere' };
@@ -52,6 +56,12 @@ export function DevBillingCard({ state, dev, disabled, run }: Props) {
   const [form, setForm] = React.useState({ sampleId: '', version: '*', amount: '', currency: 'USD', description: '', evidence: '', date: today(), number: '' });
   const [voidId, setVoidId] = React.useState('');
   const [fileIds, setFileIds] = React.useState<string[]>([]), [uploading, setUploading] = React.useState(false), [busy, setBusy] = React.useState(false), [failure, setFailure] = React.useState('');
+  const [initialSnapshot, setInitialSnapshot] = React.useState<string | null>(null);
+  const dirty = !!action && initialSnapshot !== null && billingDraftSnapshot(action, form, fileIds) !== initialSnapshot;
+  const unsaved = useUnsavedGuard({ dirty });
+  const dirtyRef = React.useRef(dirty);
+  const unsavedReleaseRef = React.useRef(unsaved.release);
+  const unsavedRestoreRef = React.useRef(unsaved.restore);
   // Dialog failures stay in the dialog; a failure with no dialog open goes to the shell card.
   usePageFailure('未能保存', action ? '' : failure);
   const lock = React.useRef<object | null>(null), live = React.useRef(false);
@@ -89,6 +99,8 @@ export function DevBillingCard({ state, dev, disabled, run }: Props) {
   React.useEffect(() => { live.current = true; return () => { live.current = false; lock.current = null; }; }, []);
   React.useLayoutEffect(() => {
     live.current = true;
+    unsavedReleaseRef.current = unsaved.release;
+    unsavedRestoreRef.current = unsaved.restore;
     workspaceRevisionRef.current = workspaceRevision;
     if (activeWorkspaceScopeRef.current !== workspaceScopeKey) {
       activeWorkspaceScopeRef.current = workspaceScopeKey;
@@ -99,6 +111,8 @@ export function DevBillingCard({ state, dev, disabled, run }: Props) {
       consumedRevisionRef.current = undefined;
     }
     if (activeScopeRef.current !== scopeKey) {
+      if (dirtyRef.current) unsavedReleaseRef.current();
+      dirtyRef.current = false;
       activeScopeRef.current = scopeKey;
       scopeEpochRef.current += 1;
       dialogGenRef.current += 1;
@@ -107,6 +121,7 @@ export function DevBillingCard({ state, dev, disabled, run }: Props) {
       seenFileIdsRef.current = new Set();
       pendingSelfUploadRef.current = null;
       lock.current = null;
+      setInitialSnapshot(null);
       setBusy(false);
       setAction(null);
       setSelected([]);
@@ -114,6 +129,7 @@ export function DevBillingCard({ state, dev, disabled, run }: Props) {
       setFailure('');
       return;
     }
+    dirtyRef.current = dirty;
     fileIdsRef.current = fileIds;
     const pendingUpload = pendingSelfUploadRef.current;
     if (
@@ -131,22 +147,30 @@ export function DevBillingCard({ state, dev, disabled, run }: Props) {
         pendingSelfUploadRef.current = null;
       }
     }
-  }, [workspaceScopeKey, scopeKey, workspaceRevision, fileIds]);
+  }, [workspaceScopeKey, scopeKey, workspaceRevision, fileIds, dirty, unsaved.release, unsaved.restore]);
   const canWrite = !!session?.hasPermission('products:write'), blocked = !!disabled || busy || uploading;
   const charged = developmentCharged(dev.values) && developmentInitiator(dev.values) !== 'internal';
   const summary = developmentFeeSummary(state, dev), invoices = developmentBillingInvoices(state, dev), stage = developmentBillingStage(state, dev);
   const available = unbilledDevelopmentCharges(state, dev), chosen = available.filter(row => selected.includes(row.id));
   const samples = developmentSamplesOf(state, dev), unrecorded = samples.filter(row => !makingFeeBlocker(state, dev, row.id));
   const update = (key: keyof typeof form, value: string) => setForm(previous => ({ ...previous, [key]: value }));
-  const closeDialog = () => {
+  const closeDialogNow = () => {
+    if (dirtyRef.current) unsavedReleaseRef.current();
     dialogGenRef.current += 1;
     dialogRevisionRef.current = undefined;
     fileIdsRef.current = [];
     seenFileIdsRef.current = new Set();
     pendingSelfUploadRef.current = null;
+    setInitialSnapshot(null);
     setAction(null);
+    setFailure('');
+  };
+  const requestClose = () => {
+    if (blocked) return;
+    unsaved.guard(closeDialogNow);
   };
   const open = (kind: Action, sampleId = unrecorded[0]?.id || '') => {
+    unsavedRestoreRef.current();
     dialogGenRef.current += 1;
     dialogRevisionRef.current = computeLiveRevision();
     fileIdsRef.current = [];
@@ -157,8 +181,9 @@ export function DevBillingCard({ state, dev, disabled, run }: Props) {
       const parsed = Number(row.code.slice(prefix.length));
       return Number.isSafeInteger(parsed) && parsed > n ? parsed : n;
     }, 0) + 1;
-    setForm({ sampleId, version: '*', amount: '', currency: kind === 'charge' ? 'USD' : 'CNY', description: '', evidence: '', date: today(), number: prefix + String(next).padStart(4, '0') });
-    setFileIds([]); setFailure(''); setAction(kind);
+    const nextForm: BillingForm = { sampleId, version: '*', amount: '', currency: kind === 'charge' ? 'USD' : 'CNY', description: '', evidence: '', date: today(), number: prefix + String(next).padStart(4, '0') };
+    setInitialSnapshot(billingDraftSnapshot(kind, nextForm, []));
+    setForm(nextForm); setFileIds([]); setFailure(''); setAction(kind);
   };
   const handleInvoiceFilesChange = (nextIds: string[]) => {
     const addedCount = nextIds.filter(id => !seenFileIdsRef.current.has(id)).length;
@@ -203,16 +228,18 @@ export function DevBillingCard({ state, dev, disabled, run }: Props) {
       const receipt = await (expectedRevision !== undefined ? run(command, { expectedRevision }) : run(command));
       if (activeWorkspaceScopeRef.current === boundWsScope && scopeEpochRef.current === boundEpoch) noteReceiptRevision(receipt, expectedRevision);
       if (live.current && scopeEpochRef.current === boundEpoch) {
+        if (dirtyRef.current) unsavedReleaseRef.current();
         dialogGenRef.current += 1;
         dialogRevisionRef.current = undefined;
         fileIdsRef.current = [];
         seenFileIdsRef.current = new Set();
         pendingSelfUploadRef.current = null;
+        setInitialSnapshot(null);
         setAction(null);
         if (submittedAction === 'invoice') setSelected([]);
       }
     }
-    catch (error) { if (live.current && scopeEpochRef.current === boundEpoch) setFailure(error instanceof Error ? error.message : '未能保存'); }
+    catch (error) { if (live.current && scopeEpochRef.current === boundEpoch) { unsavedRestoreRef.current(); setFailure(error instanceof Error ? error.message : '未能保存'); } }
     finally { if (lock.current === token) lock.current = null; if (live.current && scopeEpochRef.current === boundEpoch) setBusy(false); }
   };
   const title = action === 'making' ? '登记制作费' : action === 'expense' ? '添加额外费用' : action === 'charge' ? '添加客户收费' : action === 'invoice' ? '开具开发发票' : action === 'void' ? '作废收费项' : '撤回原费用申请';
@@ -236,7 +263,7 @@ export function DevBillingCard({ state, dev, disabled, run }: Props) {
         {canWrite && <Button disabled={blocked} onClick={() => open('expense')}>{uiText('添加额外费用')}</Button>}
       </RecordDisclosure>
     </div>
-    <Dialog open={!!action} title={uiText(title)} onClose={() => { if (!blocked) closeDialog(); }} footer={<><Button disabled={blocked} onClick={closeDialog}>{uiText('取消')}</Button><Button variant="primary" disabled={blocked || !valid || !canWrite} loading={busy} onClick={() => void submit()}>{uiText(action === 'invoice' ? '确认开票' : action === 'withdraw' ? '确认撤回' : action === 'void' ? '确认作废' : '保存')}</Button></>}>
+    <Dialog open={!!action} title={uiText(title)} onClose={requestClose} footer={<><Button disabled={blocked} onClick={requestClose}>{uiText('取消')}</Button><Button variant="primary" disabled={blocked || !valid || !canWrite} loading={busy} onClick={() => void submit()}>{uiText(action === 'invoice' ? '确认开票' : action === 'withdraw' ? '确认撤回' : action === 'void' ? '确认作废' : '保存')}</Button></>}>
       {failure && <Banner tone="bad" title={uiText('未能保存')}>{failure}</Banner>}
       <FormGrid>
         {action === 'making' && <Field label={uiText('实物')} required><Select aria-label={uiText('实物')} value={form.sampleId} options={unrecorded.map(row => ({ value: row.id, label: `${row.form} ${row.code}` }))} onChange={e => update('sampleId', e.target.value)} /></Field>}
@@ -247,5 +274,6 @@ export function DevBillingCard({ state, dev, disabled, run }: Props) {
         {action === 'expense' && <Field label={uiText('费用日期')} required><TextInput aria-label={uiText('费用日期')} type="date" value={form.date} onChange={e => update('date', e.target.value)} /></Field>}
       </FormGrid>
     </Dialog>
+    {unsaved.dialog}
   </Card>;
 }

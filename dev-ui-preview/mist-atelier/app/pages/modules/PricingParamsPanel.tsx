@@ -9,6 +9,7 @@ import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
 import { businessWhen } from './pageKit';
 import { FailureNotice } from '../../runtime/FailureNotice';
+import { useUnsavedGuard } from './useUnsavedGuard';
 
 const FAMILIES: PricingParamFamily[] = ['garment', 'fabric'];
 export function pricingParamsDraftProblem(input: { profitMargin: string; commissionRate: string; effectiveFrom: string; reason: string }, today: string) {
@@ -39,6 +40,7 @@ export function PricingParamsPanel() {
   const workspaceKey = `${session.sessionKey || session.user?.id || ''}\0${w.workspace?.id ?? ''}`;
   const renderedRevision = validRevision(w.workspace?.revision);
   const dirty = !samePricingParamsInput(input, baseline);
+  const unsaved = useUnsavedGuard({ dirty });
   const activeKeyRef = React.useRef(workspaceKey);
   const prevKeyRef = React.useRef(workspaceKey);
   const scopeEpochRef = React.useRef(0);
@@ -48,6 +50,8 @@ export function PricingParamsPanel() {
   const lockedRevisionRef = React.useRef<number | undefined>(undefined);
   const wasDirtyRef = React.useRef(false);
   const dirtyRef = React.useRef(dirty);
+  const unsavedReleaseRef = React.useRef(unsaved.release);
+  const unsavedRestoreRef = React.useRef(unsaved.restore);
   const mountedRef = React.useRef(true);
   const lockRef = React.useRef<symbol | null>(null);
   const opEpochRef = React.useRef(0);
@@ -69,8 +73,11 @@ export function PricingParamsPanel() {
     };
   }, []);
   React.useLayoutEffect(() => {
-    dirtyRef.current = dirty;
+    unsavedReleaseRef.current = unsaved.release;
+    unsavedRestoreRef.current = unsaved.restore;
     if (prevKeyRef.current !== workspaceKey) {
+      if (dirtyRef.current) unsavedReleaseRef.current();
+      dirtyRef.current = false;
       prevKeyRef.current = workspaceKey;
       activeKeyRef.current = workspaceKey;
       scopeEpochRef.current += 1;
@@ -88,6 +95,7 @@ export function PricingParamsPanel() {
       setBaseline(fresh);
       return;
     }
+    dirtyRef.current = dirty;
     renderedRevisionRef.current = renderedRevision;
     if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
       consumedRevisionRef.current = undefined;
@@ -98,7 +106,7 @@ export function PricingParamsPanel() {
       lockedRevisionRef.current = undefined;
     }
     wasDirtyRef.current = dirty;
-  }, [workspaceKey, renderedRevision, dirty]);
+  }, [workspaceKey, renderedRevision, dirty, unsaved.release, unsaved.restore]);
 
   const recordReceipt = (sentRevision: number | undefined, receipt: unknown, boundKey: string, boundScopeEpoch: number) => {
     if (!mountedRef.current || activeKeyRef.current !== boundKey || scopeEpochRef.current !== boundScopeEpoch) return;
@@ -147,6 +155,7 @@ export function PricingParamsPanel() {
         : await w.run(command);
       recordReceipt(expectedRevision, receipt, bound, boundScopeEpoch);
       if (!mountedRef.current || activeKeyRef.current !== bound || scopeEpochRef.current !== boundScopeEpoch || opEpochRef.current !== opEpoch) return;
+      if (dirtyRef.current) unsavedReleaseRef.current();
       const nextInput = { ...submitted, profitMargin: '', reason: '' };
       lockedRevisionRef.current = undefined;
       wasDirtyRef.current = false;
@@ -155,6 +164,7 @@ export function PricingParamsPanel() {
       setBaseline(nextInput);
     } catch (e) {
       if (!mountedRef.current || activeKeyRef.current !== bound || scopeEpochRef.current !== boundScopeEpoch || opEpochRef.current !== opEpoch) return;
+      unsavedRestoreRef.current();
       setError(e instanceof Error ? e.message : '未能保存标准参数');
     } finally {
       if (lockRef.current === token) {
@@ -189,5 +199,6 @@ export function PricingParamsPanel() {
       <div className="mist-row"><span className="mist-note" data-params-reason>{reasonText}</span><span className="mist-spacer" /><Button variant="primary" loading={busy} disabled={!!blocked} title={uiText(blocked || undefined)} onClick={() => void save()}>{uiText("保存参数版本")}</Button></div>
     </div></Card>
     <Card><CardHeader title={uiText("版本记录")} sub={ui`${rows.length} 个版本`} /><DataTable ariaLabel={uiText("定价参数版本记录")} rowKey={r => r.id} rows={[...rows].sort((a, b) => a.family.localeCompare(b.family) || b.version - a.version)} columns={cols} empty={uiText("尚未设置标准参数")} /></Card>
+    {unsaved.dialog}
   </div>;
 }

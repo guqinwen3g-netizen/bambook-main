@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getByRole, queryByRole } from '@testing-library/dom';
 import { MistRoot, ToastProvider } from '../../../../../components/mist';
+import { PageNavigationGuardContext, usePageNavigationController } from '../../../../../components/mist/pageNavigation';
 import { createMistState } from '../../../../../server/src/shared/mistWorkspace';
 import { usableSeals } from './CompanySeals';
 
@@ -352,6 +353,109 @@ it('W148: locks expectedRevision on open for seal.save and seal.disable across b
     );
   } finally {
     store.revision = undefined;
+    store.workspaceId = 'ws';
+    restore();
+  }
+});
+
+it('W152: CompanySealsSection guards dirty register/edit and disable dialogs, keeps clean close smooth, retains on failure, and re-arms after save/disable', async () => {
+  const restore = mockImageUrls();
+  const navSpy = vi.fn();
+  function Guarded() {
+    const controller = usePageNavigationController();
+    return (
+      <MistRoot>
+        <ToastProvider>
+          <PageNavigationGuardContext.Provider value={controller.register}>
+            <button onClick={() => controller.attempt(() => navSpy('leave'))}>离开测试</button>
+            <CompanySealsSection canManage />
+          </PageNavigationGuardContext.Provider>
+        </ToastProvider>
+      </MistRoot>
+    );
+  }
+  const draw = () => act(async () => root!.render(<Guarded />));
+  try {
+    await draw();
+
+    // 1) Clean edit dialog closes smoothly without confirmation
+    await click(getByRole(host, 'button', { name: '编辑', exact: true }));
+    await click(getByRole(getByRole(document.body, 'dialog', { name: '编辑印章' }), 'button', { name: '取消' }));
+    expect(queryByRole(document.body, 'dialog')).toBeNull();
+
+    // 2) Dirty edit -> revert to baseline -> closes smoothly
+    await click(getByRole(host, 'button', { name: '编辑', exact: true }));
+    const editDialog1 = getByRole(document.body, 'dialog', { name: '编辑印章' });
+    const nameInput1 = getByRole(editDialog1, 'textbox', { name: '印章名称' }) as HTMLInputElement;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput1, '临时章名');
+      nameInput1.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput1, seal.name);
+      nameInput1.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await click(getByRole(editDialog1, 'button', { name: '取消' }));
+    expect(queryByRole(document.body, 'dialog')).toBeNull();
+
+    // 3) Dirty edit -> cancel / Escape intercepted, Escape on confirm only closes confirm, failure keeps guard, save releases
+    await click(getByRole(host, 'button', { name: '编辑', exact: true }));
+    const editDialog2 = getByRole(document.body, 'dialog', { name: '编辑印章' });
+    const nameInput2 = getByRole(editDialog2, 'textbox', { name: '印章名称' }) as HTMLInputElement;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput2, '修改后公章');
+      nameInput2.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+    await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+    expect(getByRole(document.body, 'dialog', { name: '编辑印章' })).toBeTruthy();
+    expect(nameInput2.value).toBe('修改后公章');
+
+    store.run.mockRejectedValueOnce(new Error('保存印章失败'));
+    await click(getByRole(editDialog2, 'button', { name: '保存' }));
+    await click(getByRole(editDialog2, 'button', { name: '取消' }));
+    expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+    await click(getByRole(document.body, 'button', { name: '继续编辑' }));
+
+    store.run.mockResolvedValueOnce({ result: {} });
+    await click(getByRole(editDialog2, 'button', { name: '保存' }));
+    expect(queryByRole(document.body, 'dialog')).toBeNull();
+
+    // 4) Reopen disable dialog -> clean close, dirty intercept, failure retains, discard closes
+    await click(getByRole(host, 'button', { name: '停用', exact: true }));
+    await click(getByRole(getByRole(document.body, 'dialog', { name: '停用印章' }), 'button', { name: '取消' }));
+    expect(queryByRole(document.body, 'dialog')).toBeNull();
+
+    await click(getByRole(host, 'button', { name: '停用', exact: true }));
+    const disableDialog = getByRole(document.body, 'dialog', { name: '停用印章' });
+    const reasonEl = getByRole(disableDialog, 'textbox', { name: '停用原因' }) as HTMLTextAreaElement;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(reasonEl, '印章磨损更换');
+      reasonEl.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    store.run.mockRejectedValueOnce(new Error('停用失败'));
+    await click(getByRole(disableDialog, 'button', { name: '停用' }));
+    await click(getByRole(disableDialog, 'button', { name: '取消' }));
+    expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+    await click(getByRole(document.body, 'button', { name: '放弃更改离开' }));
+    expect(queryByRole(document.body, 'dialog')).toBeNull();
+
+    // 5) Scope switch releases dirty register guard
+    await click(getByRole(host, 'button', { name: '登记印章' }));
+    const createDialog = getByRole(document.body, 'dialog', { name: '登记印章' });
+    const createName = getByRole(createDialog, 'textbox', { name: '印章名称' }) as HTMLInputElement;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(createName, '未完成新章');
+      createName.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    store.workspaceId = 'ws-guard-b';
+    await draw();
+    expect(queryByRole(document.body, 'dialog')).toBeNull();
+    await click(getByRole(host, 'button', { name: '离开测试' }));
+    expect(navSpy).toHaveBeenCalledTimes(1);
+  } finally {
     store.workspaceId = 'ws';
     restore();
   }
