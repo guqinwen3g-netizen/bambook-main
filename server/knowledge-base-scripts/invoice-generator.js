@@ -15,6 +15,7 @@
  */
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 // 检查 PDFKit 是否可用（生产环境需要安装）
@@ -497,7 +498,7 @@ function runTests() {
 
   // 测试5: 生成实际发票
   console.log('📋 测试5: 生成实际发票文件');
-  const testOutputPath = '/Users/qinwengu/WorkBuddy/Claw/knowledge-base/scripts/test-invoice.html';
+  const testOutputPath = path.join(os.tmpdir(), 'test-invoice.html');
   const gen = new InvoiceGenerator({ outputPath: testOutputPath, usePDF: false });
   
   gen.generate(testData).then(output => {

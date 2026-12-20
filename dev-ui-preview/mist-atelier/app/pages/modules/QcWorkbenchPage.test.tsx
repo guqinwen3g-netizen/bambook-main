@@ -10,11 +10,11 @@ import {createMistState,type MistState} from '../../../../../server/src/shared/m
 import type {FulfillmentQcTask} from '../../../../../server/src/shared/mistFulfillment';
 import {Nav} from '../../nav';
 const store=vi.hoisted(()=>({state:null as MistState|null,workspace:{id:'space',revision:0},loading:false,error:'',saving:false,pending:null,run:vi.fn(),refresh:vi.fn(),uploadFile:vi.fn(),downloadFile:vi.fn()}));
-const session=vi.hoisted(()=>({id:'qc-a',denied:new Set<string>()}));
+const session=vi.hoisted(()=>({id:'qc-a',sessionKey:'s',denied:new Set<string>(),nullable:false}));
 const reviews=vi.hoisted(()=>({loaded:false,readError:'',busy:false,intent:null,rows:[] as any[],decide:vi.fn(),clearError:vi.fn()}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
 vi.mock('../../runtime/reviews',()=>({useOptionalMistReviews:()=>reviews.loaded?reviews:null,useMistReviews:()=>reviews}));
-vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:session.id,displayName:'QC甲'},sessionKey:'s',hasPermission:(p:string)=>!session.denied.has(p),canAccessView:()=>true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
+vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:session.id,displayName:'QC甲'},sessionKey:session.sessionKey,hasPermission:(p:string)=>!session.denied.has(p),canAccessView:()=>true}); return { useMistSession, useOptionalMistSession: ()=>session.nullable?null:useMistSession() }; });
 import {QcWorkbenchPage} from './QcWorkbenchPage';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
 let host:HTMLElement,root:Root;const go=vi.fn();
@@ -29,7 +29,7 @@ it('does not offer a development incoming original as a returned factory QC sour
  store.state!.fulfillment.samples.push({...common,id:'incoming-original',code:'SMP-INCOMING',source:{kind:'developmentIncoming',devId:'incoming-dev',receiptId:'receipt'}}as any,{...common,id:'returned-factory',code:'SMP-RETURNED',source:{kind:'version',devId:'incoming-dev',versionId:'factory-version'}}as any);
  render();await click(getAllByRole(host,'button',{name:'从来源发起QC'})[0]);const select=getByRole(host,'combobox',{name:'送检来源'})as HTMLSelectElement;const values=[...select.options].map(option=>option.value);expect(values).toContain('sample:returned-factory');expect(values).not.toContain('sample:incoming-original');expect(store.run).not.toHaveBeenCalled();
 });
-beforeEach(()=>{store.loading=false;store.error='';store.saving=false;store.pending=null;store.workspace={id:'space',revision:0};session.id='qc-a';session.denied=new Set();reviews.loaded=false;reviews.readError='';reviews.busy=false;reviews.intent=null;reviews.rows=[];reviews.decide.mockReset();reviews.clearError.mockReset();store.state=createMistState({id:()=>crypto.randomUUID(),now:'2026-10-13T10:00:00Z',actorName:'QC甲'},'empty');store.run.mockReset();store.run.mockResolvedValue({result:{}});go.mockReset();host=document.createElement('div');document.body.append(host);root=createRoot(host);});
+beforeEach(()=>{store.loading=false;store.error='';store.saving=false;store.pending=null;store.workspace={id:'space',revision:0};session.id='qc-a';session.sessionKey='s';session.denied=new Set();session.nullable=false;reviews.loaded=false;reviews.readError='';reviews.busy=false;reviews.intent=null;reviews.rows=[];reviews.decide.mockReset();reviews.clearError.mockReset();store.state=createMistState({id:()=>crypto.randomUUID(),now:'2026-10-13T10:00:00Z',actorName:'QC甲'},'empty');store.run.mockReset();store.run.mockResolvedValue({result:{}});go.mockReset();host=document.createElement('div');document.body.append(host);root=createRoot(host);});
 
 function fabricDevelopmentTask(){
  store.state!.devs.push({id:'fabric-dev',code:'DEV-FABRIC',values:{domain:'fabric'},versionIds:['fabric-version']} as any);store.state!.versions.push({id:'fabric-version',devId:'fabric-dev',label:'R1-A-1',returnedAt:'2026-10-13T08:00:00Z',confirmations:[],fileIds:[],qc:null} as any);
@@ -303,7 +303,7 @@ it('shows frozen pioneer conditions when the inspector opens a production report
  store.state!.fulfillment.qcTasks.push(task('production-check',{domain:'fabric',kind:'production',state:'working',assigneeId:'qc-a',source:{kind:'orderLine',orderId:'o',lineId:'l',productionId:'p'}}));
  render('production-check');
  await click(getByRole(host,'button',{name:'提交 / 追加复验报告'}));
- expect(host.textContent).toContain('样品关注项');expect(host.textContent).toContain('SMP-STONE');expect(host.textContent).not.toContain('卷边须在首批大货复核');await click(getByRole(host,'button',{name:'查看关注项'}));expect(host.textContent).toContain('卷边须在首批大货复核');
+ expect(host.textContent).toContain('样品关注项');expect(host.textContent).toContain('SMP-STONE');expect(host.textContent).not.toContain('卷边须在首批大货复核');await click(getByRole(host,'button',{name:'查看关注项'}));expect(host.textContent).toContain('卷边须在首批大货复核');expect(host.querySelector('.mist-banner p p, .mist-banner p div')).toBeNull();
 });
 
 it.each(['fabric','garment'] as const)('shows size-check tables only for garment production reports: %s',domain=>{
@@ -343,7 +343,7 @@ it('lets the order owner choose a rework and requires the customer file for a co
   const dialog=getByRole(document.body,'dialog',{name:'不合格处置'});
   typeInto(within(dialog).getByRole('textbox',{name:'处置说明'}) as HTMLTextAreaElement,'全检返修');
   await click(within(dialog).getByRole('button',{name:'保存'}));
-  expect(store.run).toHaveBeenCalledWith({type:'fulfillment.qc.dispose',payload:expect.objectContaining({id:'nok',kind:'rework',factory:'华美制衣',note:'全检返修'})});
+  expect(store.run).toHaveBeenCalledWith({type:'fulfillment.qc.dispose',payload:expect.objectContaining({id:'nok',kind:'rework',factory:'华美制衣',note:'全检返修'})},{expectedRevision:0});
   store.run.mockClear();await click(getByRole(host,'button',{name:'选择处置方式'}));
   const again=getByRole(document.body,'dialog',{name:'不合格处置'});
   await click(within(again).getByRole('radio',{name:/让步接收/}));
@@ -360,7 +360,7 @@ it.each(['pending','approved'] as const)('keeps financial deductions separate fr
  render('nok');expect(queryByRole(host,'button',{name:'选择处置方式'})).toBeNull();await click(getByRole(host,'button',{name:'登记工厂扣款'}));
  const dialog=getByRole(document.body,'dialog',{name:'不合格处置'});expect(within(dialog).queryByRole('radio',{name:/让步接收/})).toBeNull();expect(within(dialog).queryByRole('radio',{name:/返工/})).toBeNull();
  typeInto(within(dialog).getByRole('spinbutton',{name:'扣款金额'}) as HTMLInputElement,'12.5');typeInto(within(dialog).getByRole('textbox',{name:'处置说明'}) as HTMLTextAreaElement,'另一笔独立质量费用');await click(within(dialog).getByRole('button',{name:'保存'}));
- expect(store.run).toHaveBeenCalledWith({type:'fulfillment.qc.dispose',payload:expect.objectContaining({id:'nok',kind:'chargeback',amount:12.5})});
+ expect(store.run).toHaveBeenCalledWith({type:'fulfillment.qc.dispose',payload:expect.objectContaining({id:'nok',kind:'chargeback',amount:12.5})},{expectedRevision:0});
 });
 
 it('computes the AQL decision in the production report and lets the warehouse release an inspected incoming lot',async()=>{
@@ -1345,4 +1345,63 @@ it('W122: translates cancel task dialog/button, action reasons, and report sampl
     act(() => { setInterfaceLanguage('zh-CN'); });
     localStorage.removeItem('bambook.device.locale');
   }
+});
+
+it('W145-C: QcDispositionPanel locks open-time expectedRevision (including 0), retains it on failure, omits for legacy mocks without revision, closes on scope switch, and handles missing session safely', async () => {
+  session.id = 'sales';
+  store.state!.orders.push({ id: 'o-opt', code: 'SO-OPT', type: 'garment', ownerId: 'sales' } as any);
+  store.state!.orderLines.push({ id: 'l-opt', orderId: 'o-opt', name: '外套', style: 'CT-OPT', unit: '件', qty: 10 } as any);
+  store.state!.productions.push({ id: 'prod-opt', code: 'FUL-OPT', orderId: 'o-opt', lineId: 'l-opt', order: 'SO-OPT', name: '外套', factory: '华美制衣', qty: 10, due: '2026-10-30', pct: 100, img: 'coat', col: 'qc' } as any);
+  store.state!.fulfillment.qcReports.push({ id: 'r-opt', taskId: 'opt-1', result: 'reject', report: 'PQC-OPT', opinion: '疵点', measurements: [], fileIds: [], reviewer: 'QC甲', reviewedAt: '2026-10-13T09:00:00Z' } as any);
+  store.state!.fulfillment.qcTasks.push(task('opt-1', { kind: 'production', source: { kind: 'orderLine', orderId: 'o-opt', lineId: 'l-opt', productionId: 'prod-opt' }, state: 'blocked', reportIds: ['r-opt'] }));
+
+  // 1) Open at revision 0, fail while workspace bumps to 5, retry retains revision 0 and keeps dialog open
+  store.workspace = { id: 'space-a', revision: 0 };
+  render('opt-1');
+  await click(getByRole(host, 'button', { name: '选择处置方式' }));
+  let dialog = getByRole(document.body, 'dialog', { name: '不合格处置' });
+  typeInto(within(dialog).getByRole('textbox', { name: '处置说明' }) as HTMLTextAreaElement, '第一次返修');
+  store.run.mockRejectedValueOnce(new Error('版本冲突'));
+  await click(within(dialog).getByRole('button', { name: '保存' }));
+  expect(store.run).toHaveBeenLastCalledWith({ type: 'fulfillment.qc.dispose', payload: expect.objectContaining({ id: 'opt-1', kind: 'rework', note: '第一次返修' }) }, { expectedRevision: 0 });
+  expect(dialog.textContent).toContain('版本冲突');
+  store.workspace = { id: 'space-a', revision: 5 };
+  render('opt-1');
+  store.run.mockResolvedValueOnce({ result: {} });
+  await click(within(dialog).getByRole('button', { name: '保存' }));
+  expect(store.run).toHaveBeenLastCalledWith({ type: 'fulfillment.qc.dispose', payload: expect.objectContaining({ id: 'opt-1', kind: 'rework', note: '第一次返修' }) }, { expectedRevision: 0 });
+  expect(queryByRole(document.body, 'dialog', { name: '不合格处置' })).toBeNull();
+
+  // 2) Switching workspace id closes dialog and ignores stale in-flight rejection
+  await click(getByRole(host, 'button', { name: '选择处置方式' }));
+  dialog = getByRole(document.body, 'dialog', { name: '不合格处置' });
+  typeInto(within(dialog).getByRole('textbox', { name: '处置说明' }) as HTMLTextAreaElement, '旧空间提交');
+  let rejectOld!: (err: Error) => void;
+  store.run.mockImplementationOnce(() => new Promise((_, reject) => { rejectOld = reject; }));
+  await click(within(dialog).getByRole('button', { name: '保存' }));
+  store.workspace = { id: 'space-b', revision: 9 };
+  render('opt-1');
+  expect(queryByRole(document.body, 'dialog', { name: '不合格处置' })).toBeNull();
+  await act(async () => { rejectOld(new Error('旧空间错误')); await Promise.resolve(); });
+  expect(document.body.textContent).not.toContain('旧空间错误');
+
+  // 3) Switching sessionKey closes dialog immediately
+  await click(getByRole(host, 'button', { name: '选择处置方式' }));
+  expect(getByRole(document.body, 'dialog', { name: '不合格处置' })).toBeTruthy();
+  session.sessionKey = 's-2';
+  render('opt-1');
+  expect(queryByRole(document.body, 'dialog', { name: '不合格处置' })).toBeNull();
+
+  // 4) Legacy mock without revision omits expectedRevision; null optional session falls back safely
+  session.nullable = true;
+  store.workspace = { id: 'space-b' } as any;
+  store.run.mockClear();
+  render('opt-1');
+  await click(getByRole(host, 'button', { name: '选择处置方式' }));
+  dialog = getByRole(document.body, 'dialog', { name: '不合格处置' });
+  typeInto(within(dialog).getByRole('textbox', { name: '处置说明' }) as HTMLTextAreaElement, '无版本旧夹具');
+  await click(within(dialog).getByRole('button', { name: '保存' }));
+  expect(store.run).toHaveBeenCalledTimes(1);
+  expect(store.run.mock.calls[0].length).toBe(1);
+  expect(store.run.mock.calls[0][0]).toEqual({ type: 'fulfillment.qc.dispose', payload: expect.objectContaining({ id: 'opt-1', kind: 'rework', note: '无版本旧夹具' }) });
 });

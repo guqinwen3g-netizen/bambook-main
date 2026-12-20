@@ -2603,3 +2603,40 @@ it('W139 Pack E R2: monotonic revision guard, cancel/scope reset (A->B->A), lega
   expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
   expect(onClose).toHaveBeenCalledTimes(1);
 });
+
+it('W145-C: same-frame double click on execute lock does not prematurely invoke onError/restore before first request settles', async () => {
+  const s = store.value.state;
+  s.fulfillment.receipts.push({
+    id: 'r-dbl-1',
+    purchaseId: po.id,
+    quantity: po.quantity,
+    rejected: 0,
+    date: day,
+    destination: 'warehouse',
+    location: '主仓',
+    evidence: '收货单',
+    fileIds: [],
+  } as any);
+  let rejectRun!: (err: Error) => void;
+  store.value.run = vi.fn(() => new Promise((_, reject) => { rejectRun = reject; }));
+  render();
+  await click(/待登记来源/);
+  await click('登记票据', getByRole(host, 'table', { name: '待登记来源合同' }));
+  const billDlg = getByRole(document.body, 'dialog', { name: '登记供应商票据' });
+  input('供应商发票号', 'INV-DBL-01');
+  const submitBtn = getAllByRole(billDlg, 'button', { name: '登记应付' })[0] as HTMLButtonElement;
+  await act(async () => {
+    submitBtn.click();
+    submitBtn.click();
+  });
+  expect(store.value.run).toHaveBeenCalledTimes(1);
+  // While the first request is still pending, the second click must NOT have restored the unsaved guard.
+  const pendingUnload = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(pendingUnload);
+  expect(pendingUnload.defaultPrevented).toBe(false);
+  // Once the first request actually rejects, restore() reactivates the guard.
+  await act(async () => { rejectRun(new Error('登记失败')); });
+  const failedUnload = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(failedUnload);
+  expect(failedUnload.defaultPrevented).toBe(true);
+});
