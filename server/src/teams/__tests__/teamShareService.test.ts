@@ -927,6 +927,7 @@ describe('W173 P0-1: listTeamGrants companyId scoping and pagination cap', () =>
     expect(await runWithCompanyContext(null, () => svc.listTeamGrants('team_1'))).toEqual([]);
     expect(await svc.listTeamGrants('team_1', false, { companyId: null })).toEqual([]);
     expect(await svc.listTeamGrants('team_1', false, { companyId: '' })).toEqual([]);
+    expect(await svc.listTeamGrants('team_1', false, { companyId: '   ' })).toEqual([]);
     expect(grantFindMany).not.toHaveBeenCalled();
   });
 });

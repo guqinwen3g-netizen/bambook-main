@@ -554,7 +554,7 @@ export function createTeamShareService(prisma: PrismaClient) {
     options: { companyId?: string | null; limit?: number } = {},
   ) {
     const resolvedCompanyId = options.companyId !== undefined ? options.companyId : currentCompanyId();
-    if (resolvedCompanyId === null || resolvedCompanyId === '') return [];
+    if (resolvedCompanyId === null || (typeof resolvedCompanyId === 'string' && !resolvedCompanyId.trim())) return [];
     const rawLimit = options.limit ?? 100;
     const take = Number.isFinite(rawLimit) ? Math.max(1, Math.min(Math.trunc(rawLimit), 500)) : 100;
     return prisma.teamDataGrant.findMany({

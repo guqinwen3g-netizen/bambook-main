@@ -583,13 +583,17 @@ export function createHRRouter(options: HRRouterOptions) {
   router.get('/teams/:id/grants', async (req: Request, res: Response) => {
     try {
       const actor = extractActorFromRequest(req);
-      const companyId = actor?.companyId ?? currentCompanyId();
-      if ((requireAuth && !companyId) || companyId === null || companyId === '') {
+      const ctxCompanyId = currentCompanyId();
+      const companyId = ctxCompanyId !== undefined ? ctxCompanyId : actor?.companyId;
+      if ((requireAuth && !companyId) || companyId === null || (typeof companyId === 'string' && !companyId.trim())) {
         return res.status(403).json({ ok: false, error: 'TENANT_ROUTE_UNAVAILABLE', message: '当前会话未绑定公司，无法访问小组授权数据。' });
       }
       const activeOnlyParam = asOptionalQueryString(req.query.activeOnly, 'activeOnly', 16);
       if (!activeOnlyParam.ok) {
         return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: activeOnlyParam.message });
+      }
+      if (activeOnlyParam.value !== undefined && activeOnlyParam.value !== 'true' && activeOnlyParam.value !== 'false') {
+        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: 'activeOnly 参数仅支持 true 或 false。' });
       }
       const limitParam = parseOptionalPositiveIntQuery(req.query.limit, 'limit');
       if (!limitParam.ok) {
@@ -619,8 +623,9 @@ export function createHRRouter(options: HRRouterOptions) {
   router.get('/teams/:id/overview', async (req: Request, res: Response) => {
     try {
       const actor = extractActorFromRequest(req);
-      const companyId = actor?.companyId ?? currentCompanyId();
-      if ((requireAuth && !companyId) || companyId === null || companyId === '') {
+      const ctxCompanyId = currentCompanyId();
+      const companyId = ctxCompanyId !== undefined ? ctxCompanyId : actor?.companyId;
+      if ((requireAuth && !companyId) || companyId === null || (typeof companyId === 'string' && !companyId.trim())) {
         return res.status(403).json({ ok: false, error: 'TENANT_ROUTE_UNAVAILABLE', message: '当前会话未绑定公司，无法访问小组经营概况。' });
       }
       const teamId = req.params.id;
@@ -639,6 +644,7 @@ export function createHRRouter(options: HRRouterOptions) {
         ? await prisma.relation.findMany({
             where: { id: { in: relationIds }, deletedAt: null },
             select: { id: true, name: true, stage: true, tier: true, ownerId: true },
+            orderBy: { id: 'asc' },
             take: 500,
           })
         : [];
@@ -733,40 +739,38 @@ export function createHRRouter(options: HRRouterOptions) {
   router.delete('/teams/:id/members/:userId', async (req: Request, res: Response) => {
     try {
       const { id, userId } = req.params;
-      const existing = await prisma.team.findFirst({ where: { id }, select: { id: true, leaderId: true, status: true, deletedAt: true } });
+      const existing = await prisma.team.findFirst({ where: { id }, select: { id: true, status: true, deletedAt: true } });
       if (!existing) {
         return res.status(404).json({ ok: false, error: 'TEAM_NOT_FOUND', message: '小组不存在。' });
       }
       if ((existing.deletedAt !== null && existing.deletedAt !== undefined) || existing.status === 'dissolved') {
         return res.status(409).json({ ok: false, error: 'TEAM_DISSOLVED', message: '小组已解散，无法移除成员。' });
       }
-      const result = await prisma.teamMember.updateMany({
-        where: { teamId: id, userId, leftAt: null, team: { deletedAt: null, status: { not: 'dissolved' } } },
-        data: { leftAt: new Date() },
-      });
-      if (result.count > 0) {
-        let leaderCleared = false;
-        if (existing.leaderId === userId) {
-          const cleared = await prisma.team.updateMany({
-            where: { id, leaderId: userId, deletedAt: null, status: { not: 'dissolved' } },
-            data: { leaderId: null },
-          });
-          leaderCleared = cleared.count > 0;
-        }
+      const removed = await prisma.$transaction(async (tx) => {
+        const result = await tx.teamMember.updateMany({
+          where: { teamId: id, userId, leftAt: null, team: { deletedAt: null, status: { not: 'dissolved' } } },
+          data: { leftAt: new Date() },
+        });
+        if (result.count === 0) return false;
+        const cleared = await tx.team.updateMany({
+          where: { id, leaderId: userId, deletedAt: null, status: { not: 'dissolved' } },
+          data: { leaderId: null },
+        });
         await writeRouteAuditLog({
-          prisma,
+          prisma: tx as any,
           actorId: actorIdFromRequest(req),
           companyId: extractActorFromRequest(req)?.companyId,
           source: 'route:hr:remove_team_member',
           operation: 'remove_team_member',
           targetType: 'TeamMember',
           targetId: `${id}:${userId}`,
-          after: { teamId: id, userId, removed: true, ...(leaderCleared ? { leaderCleared: true } : {}) },
+          after: { teamId: id, userId, removed: true, ...(cleared.count > 0 ? { leaderCleared: true } : {}) },
           ip: req.ip || null,
         });
-        invalidateTeamMembershipCache();
-      }
-      res.json({ ok: true, removed: result.count > 0 });
+        return true;
+      });
+      if (removed) invalidateTeamMembershipCache();
+      res.json({ ok: true, removed });
     } catch (err: any) {
       const r = safeRouteError(err, { fallbackCode: 'HR_TEAM_MEMBER_REMOVE_FAILED' });
       res.status(r.status).json({ ok: false, error: r.code, message: r.message });
@@ -1161,7 +1165,7 @@ export function createHRRouter(options: HRRouterOptions) {
     }, async () => {
       const { review } = await hr.confirmPerformanceReview(req.params.id, {
         ...req.body,
-        reviewerId: actorIdFromRequest(req) ?? null,
+        reviewerId: actorIdFromRequest(req),
       });
       return { payload: { review } };
     });

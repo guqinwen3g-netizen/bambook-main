@@ -4,6 +4,15 @@ import { describe, expect, it, vi } from 'vitest';
 import { createAuthService } from '../auth/service';
 import { lookupErrorCode } from '../shared/errorCodes';
 import { createHRRouter } from './route';
+import * as organizationService from './organizationService';
+
+vi.mock('./organizationService', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./organizationService')>();
+  return {
+    ...actual,
+    createOrganizationDepartment: vi.fn(actual.createOrganizationDepartment),
+  };
+});
 
 const TEST_COMPANY_ID = '00000000-0000-4000-8000-0000000000c1';
 
@@ -700,6 +709,7 @@ describe('HR route F2 hardening: single UserAccount query & guarded team dissolv
       },
       auditLog: { create: vi.fn(async ({ data }) => { auditLogs.push(data); return data; }) },
     };
+    prisma.$transaction = vi.fn(async (fn: any) => fn(prisma));
     const app = makeApp(prisma);
 
     const listRes = await request(app).get('/hr/teams').set('Authorization', `Bearer ${coOwner}`);
@@ -736,7 +746,7 @@ describe('HR route F2 hardening: single UserAccount query & guarded team dissolv
       team: {
         findFirst: vi.fn(),
         update: vi.fn(),
-        updateMany: vi.fn(),
+        updateMany: vi.fn().mockResolvedValue({ count: 0 }),
       },
       department: {
         findUnique: vi.fn().mockResolvedValue({ id: 'd1', parentId: 'root', status: 'active', companyId }),
@@ -771,6 +781,7 @@ describe('HR route F2 hardening: single UserAccount query & guarded team dissolv
       },
       auditLog: { create: vi.fn(async ({ data }) => { auditLogs.push(data); return data; }) },
     };
+    prisma.$transaction = vi.fn(async (fn: any) => fn(prisma));
     const app = makeApp(prisma);
 
     // S1: invalid limits rejected with 400; valid integer accepted
@@ -876,6 +887,7 @@ describe('HR route F2 hardening: single UserAccount query & guarded team dissolv
     expect(realRemove.body).toEqual({ ok: true, removed: true });
     expect(auditLogs).toHaveLength(1);
     expect(auditLogs[0].action).toBe('remove_team_member');
+    expect(auditLogs[0].detail.after.leaderCleared).toBeUndefined();
 
     // NICE: GET /personnel sorts u.roles deterministically (non-null dept first, then roleId)
     const peopleRes = await request(app).get('/hr/personnel').set('Authorization', `Bearer ${coOwner}`);
@@ -1405,6 +1417,20 @@ describe('W173 HR & team grants hardening (P0-1, P1-5, P1-6, P1-7, P2-7)', () =>
       .set('Authorization', `Bearer ${owner}`);
     expect(badActiveOnly.status).toBe(400);
     expect(badActiveOnly.body.error).toBe('VALIDATION_FAILED');
+
+    for (const badVal of ['maybe', '1', 'TRUE', 'yes', 'FALSE']) {
+      const res = await request(app)
+        .get(`/hr/teams/t-own/grants?activeOnly=${badVal}`)
+        .set('Authorization', `Bearer ${owner}`);
+      expect(res.status, `activeOnly=${badVal}`).toBe(400);
+      expect(res.body.error, `activeOnly=${badVal}`).toBe('VALIDATION_FAILED');
+    }
+
+    teamFindFirst.mockResolvedValueOnce({ id: 't-own' });
+    const falseRes = await request(app)
+      .get('/hr/teams/t-own/grants?activeOnly=false')
+      .set('Authorization', `Bearer ${owner}`);
+    expect(falseRes.status).toBe(200);
   });
 
   it('P1-5: rejects array/object/oversized query params with 400 VALIDATION_FAILED', async () => {
@@ -1553,12 +1579,14 @@ describe('W173 HR & team grants hardening (P0-1, P1-5, P1-6, P1-7, P2-7)', () =>
     await request(app).get('/hr/personnel').set('Authorization', `Bearer ${owner}`).expect(200);
     expect(userFindMany).toHaveBeenCalledWith(expect.objectContaining({ take: 500 }));
 
-    // Removing the current leader clears team.leaderId to null and audits leaderCleared: true
+    // Removing the current leader clears team.leaderId to null inside $transaction and audits leaderCleared: true
+    prisma.$transaction.mockClear();
     const removeLeader = await request(app)
       .delete('/hr/teams/t1/members/u-leader')
       .set('Authorization', `Bearer ${owner}`);
     expect(removeLeader.status).toBe(200);
     expect(removeLeader.body).toEqual({ ok: true, removed: true });
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     expect(teamUpdateMany).toHaveBeenCalledWith({
       where: expect.objectContaining({ id: 't1', leaderId: 'u-leader', deletedAt: null, status: { not: 'dissolved' } }),
       data: { leaderId: null },
@@ -1574,14 +1602,16 @@ describe('W173 HR & team grants hardening (P0-1, P1-5, P1-6, P1-7, P2-7)', () =>
     expect(attRes.body.message).toContain('userId 不存在');
     expect(attRes.body.message).not.toContain('SENSITIVE_GHOST_USER_');
 
-    // POST /departments preserves OrganizationError.code
-    prisma.department.findUnique.mockResolvedValueOnce(null);
-    prisma.department.findFirst.mockResolvedValueOnce(null);
+    // POST /departments preserves non-default OrganizationError.code
+    vi.mocked(organizationService.createOrganizationDepartment).mockRejectedValueOnce(
+      new organizationService.OrganizationError('部门状态冲突', 409, 'ORG_DEPT_CUSTOM_CONFLICT'),
+    );
     const deptRes = await request(app)
       .post('/hr/departments')
       .set('Authorization', `Bearer ${owner}`)
-      .send({ name: '' });
-    expect(deptRes.status).toBe(400);
-    expect(deptRes.body.error).toBe('VALIDATION_FAILED');
+      .send({ name: 'Dup' });
+    expect(deptRes.status).toBe(409);
+    expect(deptRes.body.error).toBe('ORG_DEPT_CUSTOM_CONFLICT');
+    expect(deptRes.body.message).toBe('部门状态冲突');
   });
 });
