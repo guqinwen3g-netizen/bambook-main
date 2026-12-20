@@ -2517,6 +2517,8 @@ it('W178: PackingEditor guards unmount after save, falls back missing orderLine 
   const sourceSelect = getByRole(host, 'combobox', { name: '装箱来源条目' }) as HTMLSelectElement;
   expect(sourceSelect.options[0].textContent).toBe('来源条目');
   expect(sourceSelect.options[0].textContent).not.toContain('undefined');
+  expect(host.textContent).toContain('来源条目：已分配');
+  expect(host.textContent).not.toContain('undefined：已分配');
 
   // 3) fabricColor options keep preserveLabel in en-US (colliding dict key '确认关闭' stays verbatim)
   await ensureEnglishCatalogue();

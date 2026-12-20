@@ -399,7 +399,7 @@ export function CustomsItemsBlock({ record: c, state, can, locked, run, open, on
           opEpochRef.current === capturedEpoch &&
           currentKeyRef.current === capturedKey
         ) {
-          setActionError(err instanceof Error && err.message ? err.message : '报关操作未完成');
+          setActionError(err instanceof Error && err.message ? err.message : uiText('报关操作未完成'));
         }
       } finally {
         if (inFlightIdsRef.current.get(capturedKey) === token) {

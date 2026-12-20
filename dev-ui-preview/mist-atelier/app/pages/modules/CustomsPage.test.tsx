@@ -12,7 +12,7 @@ const store=vi.hoisted(()=>({state:null as MistState|null,workspace:{id:'workspa
 const session=vi.hoisted(()=>({userId:'ops',sessionKey:'s',denied:new Set<string>()}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store,useOptionalMistWorkspace:()=>store}));
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:session.userId,displayName:'后勤'},sessionKey:session.sessionKey,hasPermission:(p:string)=>!session.denied.has(p),canAccessView:()=>true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
-import {CustomsPage,customsFlags,rebateEvidence} from './CustomsPage';
+import {CustomsPage,createDialogRevisionStack,customsFlags,rebateEvidence} from './CustomsPage';
 import {adjustItemSpec,translateCustomsBlocker} from './CustomsDeclarationPanel';
 import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
 import {MistPresentedErrorContext} from '../../runtime/errorPresentation';
@@ -1664,4 +1664,79 @@ it('W178: suppresses duplicate presentedError, guards async dialog submit across
   } finally {
     setInterfaceLanguage('zh-CN');
   }
+});
+
+it('W178 RT: supports React.StrictMode mount+submit, out-of-order and same-revision overlapping revision stack, and stale A->B->A scopedRunner rejection', async () => {
+  // 1) Token stack: different revisions finishing out of order + same revision overlapping + clear
+  const stack = createDialogRevisionStack();
+  expect(stack.top()).toBeUndefined();
+  const t4 = stack.push(4);
+  const t9 = stack.push(9);
+  expect(stack.top()).toBe(9);
+  stack.remove(t4);
+  expect(stack.top()).toBe(9);
+  stack.remove(t9);
+  expect(stack.top()).toBeUndefined();
+
+  const sameA = stack.push(7);
+  const sameB = stack.push(7);
+  expect(stack.top()).toBe(7);
+  stack.remove(sameA);
+  expect(stack.top()).toBe(7);
+  stack.remove(sameB);
+  expect(stack.top()).toBeUndefined();
+
+  stack.push(12);
+  stack.clear();
+  expect(stack.top()).toBeUndefined();
+
+  // 2) React.StrictMode real mount + submit (unmount/remount simulation must NOT break scopedRunner epoch)
+  store.state!.fulfillment.shipments.push(shipment('w178-strict'));
+  store.state!.fulfillment.packing.push(pack('w178-strict', 10));
+  store.state!.fulfillment.customs.push(customs('w178-strict', 'draft'));
+  store.workspace = { id: 'ws-strict', revision: 6 };
+  store.run.mockReset();
+  store.run.mockResolvedValueOnce({ result: {} });
+  act(() => root.unmount());
+  root = createRoot(host);
+  act(() => root.render(
+    <React.StrictMode>
+      <MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'customs', id: 'cus-w178-strict' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+        <CustomsPage />
+      </Nav.Provider></ToastProvider></MistRoot>
+    </React.StrictMode>,
+  ));
+  await click(getByRole(host, 'button', { name: '编辑报关资料' }));
+  const dlg = getByRole(document.body, 'dialog');
+  typeInto(getByRole(dlg, 'textbox', { name: '报关行' }) as HTMLInputElement, '新报关行');
+  await click(getByRole(dlg, 'button', { name: '保存' }));
+  expect(store.run).toHaveBeenCalledTimes(1);
+  expect(store.run).toHaveBeenCalledWith(
+    expect.objectContaining({ type: 'fulfillment.customs.save' }),
+    { expectedRevision: 6 },
+  );
+
+  // 3) Stale scopedRunner / dialog submit across A->B->A rejects without invoking store.run
+  store.run.mockReset();
+  store.workspace = { id: 'ws-stale-a', revision: 3 };
+  act(() => root.unmount());
+  root = createRoot(host);
+  render(undefined, 'rebate');
+  await click(getByRole(host, 'button', { name: '登记退税率' }));
+  const staleDlg = getByRole(document.body, 'dialog', { name: '登记退税率版本' });
+  typeInto(getByRole(staleDlg, 'textbox', { name: 'HS 编码' }) as HTMLInputElement, '62029400');
+  typeInto(getByRole(staleDlg, 'textbox', { name: /依据/ }) as HTMLInputElement, '旧作用域');
+  const staleSubmitBtn = getByRole(staleDlg, 'button', { name: '登记' });
+  // Switch A -> B -> A while keeping a reference to the old submit button handler
+  const reactPropsKey = Object.keys(staleSubmitBtn).find(k => k.startsWith('__reactProps$'));
+  const staleClick = reactPropsKey ? (staleSubmitBtn as unknown as Record<string, { onClick?: () => unknown }>)[reactPropsKey]?.onClick : undefined;
+  store.workspace = { id: 'ws-stale-b', revision: 1 };
+  render(undefined, 'rebate');
+  store.workspace = { id: 'ws-stale-a', revision: 3 };
+  render(undefined, 'rebate');
+  expect(queryByRole(document.body, 'dialog', { name: '登记退税率版本' })).toBeNull();
+  if (staleClick) {
+    await act(async () => { await staleClick(); });
+  }
+  expect(store.run).not.toHaveBeenCalled();
 });

@@ -1092,3 +1092,69 @@ it('W178: guards downloadBundle and printOriginal across A->B->A workspace switc
     setInterfaceLanguage('zh-CN');
   }
 });
+
+it('W178 RT: bundleRunIdRef isolates section-switch stale finish and unlocks button when route.id changes mid-bundle', async () => {
+  const state = store.state!;
+  state.files.push({ id: 'f-rt-bundle', name: 'rt.pdf', size: 4, mimeType: 'application/pdf', createdAt: '2026-10-10T08:00:00Z', storageKey: 'k-rt' });
+  state.fulfillment.shipments.push(shipment('s2'));
+  state.fulfillment.documents.push(
+    doc('doc-rt-1', 'CI', { shipmentId: 's', status: 'issued', fileIds: ['f-rt-bundle'], issuedAt: '2026-10-11T08:00:00Z' }),
+    doc('doc-rt-2', 'PL', { shipmentId: 's', status: 'issued', fileIds: ['f-rt-bundle'], issuedAt: '2026-10-11T08:00:00Z' }),
+    doc('doc-rt-s2', 'CI', { shipmentId: 's2', status: 'issued', fileIds: ['f-rt-bundle'], issuedAt: '2026-10-11T08:00:00Z' }),
+  );
+  const captured: GeneratedExportRequest[] = [];
+  const listen = (event: Event) => {
+    event.preventDefault();
+    captured.push((event as CustomEvent<GeneratedExportRequest>).detail);
+  };
+  document.addEventListener(GENERATED_EXPORT_EVENT, listen);
+  try {
+    // (a) Switch section mid-bundle -> start new bundle -> old finish cannot unlock new lock
+    let rejectFirst!: (reason?: unknown) => void;
+    let callNum = 0;
+    store.readFile.mockReset();
+    store.readFile.mockImplementation(() => {
+      callNum += 1;
+      if (callNum === 1) return new Promise((_res, rej) => { rejectFirst = rej; });
+      return new Promise(() => {});
+    });
+    store.workspace = { id: 'ws-rt-sec', revision: 1 };
+    render('doc-rt-1', 's');
+    await click(getByRole(host, 'button', { name: '打包本票正式单据' }));
+    let p1!: Promise<void> | void;
+    act(() => { p1 = captured[0].run(); });
+    await vi.waitFor(() => expect(store.readFile).toHaveBeenCalledTimes(1));
+    // Switch section s -> s2 (same workspace.id, revLock epoch unchanged!)
+    render('doc-rt-s2', 's2');
+    const s2Btn = getByRole(host, 'button', { name: '打包本票正式单据' }) as HTMLButtonElement;
+    expect(s2Btn.disabled).toBe(false);
+    await click(s2Btn);
+    act(() => { void captured[1].run(); });
+    await vi.waitFor(() => expect(store.readFile).toHaveBeenCalledTimes(2));
+    expect((getByRole(host, 'button', { name: '打包本票正式单据' }) as HTMLButtonElement).disabled).toBe(true);
+    // Reject first stale bundle from section 's': must NOT clear s2's lock or show error
+    await act(async () => { rejectFirst(new Error('旧section错误')); await p1; });
+    expect(host.textContent).not.toContain('旧section错误');
+    expect((getByRole(host, 'button', { name: '打包本票正式单据' }) as HTMLButtonElement).disabled).toBe(true);
+
+    // (b) Switch route.id mid-bundle (same workspace.id and same route.section) -> button cleanly unlocks when bundle finishes
+    let rejectRouteIdRun!: (reason?: unknown) => void;
+    store.readFile.mockReset();
+    store.readFile.mockImplementationOnce(() => new Promise((_res, rej) => { rejectRouteIdRun = rej; }));
+    store.workspace = { id: 'ws-rt-id', revision: 1 };
+    render('doc-rt-1', 's');
+    await click(getByRole(host, 'button', { name: '打包本票正式单据' }));
+    const idx = captured.length - 1;
+    let p2!: Promise<void> | void;
+    act(() => { p2 = captured[idx].run(); });
+    await vi.waitFor(() => expect(store.readFile).toHaveBeenCalledTimes(1));
+    expect((getByRole(host, 'button', { name: '打包本票正式单据' }) as HTMLButtonElement).disabled).toBe(true);
+    // Change route.id from doc-rt-1 to doc-rt-2 while keeping section 's'
+    render('doc-rt-2', 's');
+    await act(async () => { rejectRouteIdRun(new Error('忽略错误')); await p2; });
+    expect((getByRole(host, 'button', { name: '打包本票正式单据' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(host.textContent).not.toContain('忽略错误');
+  } finally {
+    document.removeEventListener(GENERATED_EXPORT_EVENT, listen);
+  }
+});

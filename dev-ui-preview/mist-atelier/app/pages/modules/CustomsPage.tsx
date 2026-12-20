@@ -37,6 +37,26 @@ import { buildSafeCsv, downloadGeneratedBlob, requestGeneratedExport, sanitizeEx
 const PAGE_SIZE = 20;
 const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+export function createDialogRevisionStack() {
+  let entries: Array<{ token: symbol; revision: number | undefined }> = [];
+  return {
+    push(revision: number | undefined) {
+      const token = Symbol('customs-dialog-submit');
+      entries.push({ token, revision });
+      return token;
+    },
+    remove(token: symbol) {
+      const index = entries.findIndex(entry => entry.token === token);
+      if (index !== -1) entries.splice(index, 1);
+    },
+    top(): number | undefined {
+      return entries.length > 0 ? entries[entries.length - 1].revision : undefined;
+    },
+    clear() {
+      entries = [];
+    },
+  };
+}
 type Tab = 'declarations' | 'lc' | 'rebate' | 'hs';
 type Domain = FulfillmentShipment['domain'];
 type CustomsStatus = FulfillmentCustoms['status'];
@@ -124,18 +144,19 @@ export function CustomsPage() {
   const curUserId = session.user?.id ?? '';
   const curSessionKey = session.sessionKey ?? '';
   const scopeKey = `${curSessionKey || curUserId}\0${curWorkspaceId}`;
-  const activeDialogRevisionRef = React.useRef<number | undefined>(undefined);
+  const activeDialogRevisionStackRef = React.useRef<ReturnType<typeof createDialogRevisionStack> | null>(null);
+  if (!activeDialogRevisionStackRef.current) activeDialogRevisionStackRef.current = createDialogRevisionStack();
+  const dialogRevisionStack = activeDialogRevisionStackRef.current;
   const scopeEpochRef = React.useRef(0);
   const mountedRef = React.useRef(true);
   React.useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      scopeEpochRef.current += 1;
     };
   }, []);
   const prevScopeRef = React.useRef({ workspaceId: curWorkspaceId, userId: curUserId, sessionKey: curSessionKey });
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     const prev = prevScopeRef.current;
     if (
       prev.workspaceId === curWorkspaceId &&
@@ -150,7 +171,7 @@ export function CustomsPage() {
     prevScopeRef.current = { workspaceId: curWorkspaceId, userId: curUserId, sessionKey: curSessionKey };
     if (isColdHydrate) return;
     scopeEpochRef.current += 1;
-    activeDialogRevisionRef.current = undefined;
+    dialogRevisionStack.clear();
     setTab('declarations');
     setDomainChoice(null);
     setStatusFilter('all');
@@ -173,14 +194,12 @@ export function CustomsPage() {
         if (!mountedRef.current || liveCustoms.current.scopeKey !== boundScopeKey || scopeEpochRef.current !== boundEpoch) {
           throw new Error('报关资料或来源已更新，请重新打开后核对');
         }
-        const prevActive = activeDialogRevisionRef.current;
-        const snapshotRevision = openedRevision;
-        activeDialogRevisionRef.current = snapshotRevision;
+        const token = dialogRevisionStack.push(openedRevision);
         try {
           return await spec.submit(values);
         } finally {
-          if (scopeEpochRef.current === boundEpoch && activeDialogRevisionRef.current === snapshotRevision) {
-            activeDialogRevisionRef.current = prevActive;
+          if (scopeEpochRef.current === boundEpoch) {
+            dialogRevisionStack.remove(token);
           }
         }
       },
@@ -208,10 +227,10 @@ export function CustomsPage() {
       if(!checked.state||!checked.workspaceId||checked.loading)throw new Error('报关资料未读取，请重新打开后核对');
       const liveRevision=validRevision(checked.revision);
       const isCustomsRecordCommand=command.type.startsWith('fulfillment.customs.')&&!command.type.startsWith('fulfillment.customs.classify.');
-      const capturedRevision=(source&&isCustomsRecordCommand)?undefined:validRevision(activeDialogRevisionRef.current);
+      const capturedRevision=(source&&isCustomsRecordCommand)?undefined:validRevision(dialogRevisionStack.top());
       const expectedRevision=validRevision(options?.expectedRevision)??capturedRevision??liveRevision;
       if(source&&expectedRevision===undefined)throw new Error('报关资料未读取，请重新打开后核对');
-      if(checked.workspaceId!==sourceWorkspaceId||checked.scopeKey!==sourceScopeKey||scopeEpochRef.current!==sourceEpoch)throw new Error('报关资料或来源已更新，请重新打开后核对');
+      if(!mountedRef.current||checked.workspaceId!==sourceWorkspaceId||checked.scopeKey!==sourceScopeKey||scopeEpochRef.current!==sourceEpoch)throw new Error('报关资料或来源已更新，请重新打开后核对');
       if(source&&isCustomsRecordCommand){
         const current=checked.state.fulfillment.customs.find(c=>c.id===source.id);
         if(!current||customsActionBasis(checked.state,current)!==basis)throw new Error('报关资料或来源已更新，请重新打开后核对');

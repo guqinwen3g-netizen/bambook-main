@@ -91,10 +91,12 @@ export function DocumentCenterPage() {
   const [bundling, setBundling] = React.useState(false);
   const bundleBusyRef = React.useRef(false);
   const bundleDispatchRef = React.useRef(false);
+  const bundleRunIdRef = React.useRef(0);
   const bundleDispatchTimerRef = React.useRef<number | null>(null);
   const printBusyRef = React.useRef(false);
   const [pendingGeneratedDownload, setPendingGeneratedDownload] = React.useState<{ fileId: string; fallbackName: string; workspaceId?: string } | null>(null);
   React.useEffect(() => {
+    bundleRunIdRef.current += 1;
     bundleBusyRef.current = false;
     bundleDispatchRef.current = false;
     if (bundleDispatchTimerRef.current !== null) {
@@ -146,6 +148,7 @@ export function DocumentCenterPage() {
     routeIdRef.current = route.id;
   }, [state, workspace?.id, workspace?.revision, loading, error, route.id]);
   const revLock = useRevisionLock(scopeKey, workspace?.revision, () => {
+    bundleRunIdRef.current += 1;
     bundleBusyRef.current = false;
     bundleDispatchRef.current = false;
     printBusyRef.current = false;
@@ -303,11 +306,12 @@ export function DocumentCenterPage() {
     if (!state || !contextShipment || !issuedForBundle.length || bundleBusyRef.current || bundleDispatchRef.current) return;
     // 防同 tick 同步双击重复派发确认事件；实际执行期由 bundleBusyRef 锁住，取消确认弹窗后下一事件循环即可重试。
     bundleDispatchRef.current = true;
+    const runId = ++bundleRunIdRef.current;
     const snap = revLock.capture();
     const shipmentId = contextShipment.id, workspaceId = workspace?.id, basis = bundleBasis(issuedForBundle);
     const isCurrent = () => {
       const current = liveCdIssue.current;
-      return revLock.isCurrent(snap.scope, snap.epoch) && scope.isCurrent() && current.workspaceId === workspaceId && !!current.state &&
+      return revLock.isCurrent(snap.scope, snap.epoch) && bundleRunIdRef.current === runId && scope.isCurrent() && current.workspaceId === workspaceId && !!current.state &&
         current.state.fulfillment.shipments.some(s => s.id === shipmentId && !s.hiddenCount) &&
         bundleBasis(issuedShipmentDocuments(current.state, shipmentId)) === basis;
     };
@@ -319,7 +323,7 @@ export function DocumentCenterPage() {
         .map(fileId => ({ fileId, name: state.files.find(f => f.id === fileId)?.name || '正式单据' }));
       const name = contextShipment.code + '-正式单据';
       requestGeneratedExport({ filename: name + '.zip', rowCount: refs.length, run: async () => {
-        if (!revLock.isCurrent(snap.scope, snap.epoch) || !scope.isCurrent() || bundleBusyRef.current) return;
+        if (!revLock.isCurrent(snap.scope, snap.epoch) || bundleRunIdRef.current !== runId || !scope.isCurrent() || bundleBusyRef.current) return;
         bundleBusyRef.current = true;
         setBundling(true);
         try {
@@ -329,23 +333,23 @@ export function DocumentCenterPage() {
           if (!isCurrent()) return;
           downloadGeneratedBlob(new Blob([new Uint8Array(result.bytes).buffer], { type: 'application/zip' }), result.name);
         } catch (cause) {
-          if (revLock.isCurrent(snap.scope, snap.epoch) && scope.isCurrent()) setFileFailure(cause instanceof Error ? cause.message : String(cause));
+          if (revLock.isCurrent(snap.scope, snap.epoch) && bundleRunIdRef.current === runId && scope.isCurrent()) setFileFailure(cause instanceof Error ? cause.message : String(cause));
         } finally {
-          if (revLock.isCurrent(snap.scope, snap.epoch)) {
+          if (revLock.isCurrent(snap.scope, snap.epoch) && bundleRunIdRef.current === runId) {
             bundleBusyRef.current = false;
-            if (scope.isCurrent()) setBundling(false);
+            setBundling(false);
           }
         }
       } });
       if (bundleDispatchTimerRef.current !== null) window.clearTimeout(bundleDispatchTimerRef.current);
       bundleDispatchTimerRef.current = window.setTimeout(() => {
-        if (revLock.isCurrent(snap.scope, snap.epoch)) {
+        if (revLock.isCurrent(snap.scope, snap.epoch) && bundleRunIdRef.current === runId) {
           bundleDispatchRef.current = false;
           bundleDispatchTimerRef.current = null;
         }
       }, 0);
     } catch (cause) {
-      if (revLock.isCurrent(snap.scope, snap.epoch)) {
+      if (revLock.isCurrent(snap.scope, snap.epoch) && bundleRunIdRef.current === runId) {
         bundleDispatchRef.current = false;
         bundleBusyRef.current = false;
         setBundling(false);
