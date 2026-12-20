@@ -728,7 +728,7 @@ it('P1-1: clears spotlight/cursor/dim/camera on double-Esc and pause, restores l
   expect(pq('[data-spot]').hidden).toBe(false);
   expect(pq('[data-shot]').hasAttribute('data-dim')).toBe(true);
 
-  // Double Escape on the same loaded frame clears spotlight/cursor/tip/dim and resets camera to scale(1).
+  // Double Escape on the same loaded frame clears spotlight/cursor/tip/dim, resets camera to scale(1), updates status copy, and resize does NOT pop spotlight back open.
   pq('[data-play]').click();
   await vi.advanceTimersByTimeAsync(1200);
   expect(pq('[data-cursor]').hidden).toBe(false);
@@ -740,6 +740,22 @@ it('P1-1: clears spotlight/cursor/dim/camera on double-Esc and pause, restores l
   expect(pq('[data-cursor]').hidden).toBe(true);
   expect(pq('[data-shot]').hasAttribute('data-dim')).toBe(false);
   expect(pq('[data-camera]').style.transform).toContain('scale(1)');
+  expect(pq('[data-player-state]').textContent).toBe('已停止演示，点「播放演示」或切换步骤继续');
+  dom.window.dispatchEvent(new dom.window.Event('resize'));
+  expect(pq('[data-spot]').hidden).toBe(true);
+  expect(pq('[data-tip]').hidden).toBe(true);
+  expect(pq('[data-shot]').hasAttribute('data-dim')).toBe(false);
+  // Playing or switching step clears dismissedByEsc and restores normal state.
+  pq('[data-play]').click();
+  await vi.advanceTimersByTimeAsync(200);
+  expect(pq('[data-play]').getAttribute('data-state')).toBe('playing');
+  p0.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+  p0.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+  expect(pq('[data-spot]').hidden).toBe(true);
+  pq('[data-step="0"]').click();
+  await vi.advanceTimersByTimeAsync(1200);
+  expect(pq('[data-spot]').hidden).toBe(false);
+  expect(pq('[data-player-state]').textContent).toBe('直接点亮起的位置，一步步跟着操作');
 
   // Tab switch away calls pause() -> clears overlays & camera; switching back calls refresh() -> restores spotlight cleanly without dropping completed state.
   pq('[data-step="0"]').click();
@@ -896,41 +912,100 @@ it('P1-2 & NIT-13: guards finish() immediately, replays from step 0 from done st
 it('P2-8: clamps mobile showTip vertically inside .shot bounds at focusZoom 3.2',async()=>{
  vi.useFakeTimers();
  const baseCap=loadCapture(WIKI,settlement);
- const edgeLesson={
+ const H=baseCap.viewport.height, W=baseCap.viewport.width;
+ // With shotH=360, focusZoom=3.2, imgAspect=0.625 (k=1.6):
+ // Case 0 (rawTop < 12): tall target spanning full height so bottomY>=0.7, topY<0 -> clamps to exact 12px.
+ // Case 1 (flip by space): bottomY=0.68 (<0.7), tipH=120, spaceBelow=103.2 < 120, spaceAbove=186 >= 120 -> flips above cleanly (66px).
+ // Case 2 (rawTop > shotH - tipH - 12): tipH=120, bottomY=0.68 (spaceBelow=103.2 > spaceAbove=78) -> stays below and clamps to exact 228px.
+ const targetHForY=(yNormStart:number,yNormEnd:number)=>({x:Math.round(W*0.4),y:Math.round(H*yNormStart),width:Math.round(W*0.2),height:Math.round(H*(yNormEnd-yNormStart))});
+ const clampLesson={
   ...settlement,
   id:'tutorial-mobile-tip-clamp',
   steps:[
-   {...settlement.steps[0],tip:'顶部提示文案'},
-   {...settlement.steps[1],tip:'底部提示文案'},
+   {...settlement.steps[0],tip:'高目标顶部钳制'},
+   {...settlement.steps[1],tip:'下方空间不足自动翻转'},
+   {...settlement.steps[2],tip:'双侧不足底部钳制'},
   ],
  };
- const edgeCap={
+ const clampCap={
   ...baseCap,
   frames:[
-   {...baseCap.frames[0],target:{x:400,y:0,width:240,height:36}},
-   {...baseCap.frames[1],target:{x:400,y:baseCap.viewport.height-36,width:240,height:36}},
+   // Full-height tall target: topY < 0, bottomY > 1 -> rawTop < 12, clamps to 12px.
+   {...baseCap.frames[0],target:targetHForY(0.0,0.95)},
+   // Bottom-clamped zoom (ty = k - z = -1.6): screenY = 2*y - 1 -> topY=0.55, bottomY=0.68.
+   {...baseCap.frames[1],target:targetHForY(0.775,0.84)},
+   // Top-clamped zoom (cy=0.2475 <= 0.25 => ty=0): screenY=2*y -> topY=0.30 (spaceAbove=96), bottomY=0.69 (spaceBelow=99.6 > 96, < tipH=220) -> stays below, clamps to exact 128px.
+   {...baseCap.frames[2],target:targetHForY(0.15,0.345)},
   ],
  };
- const dom=new JSDOM(renderLesson(edgeLesson,edgeCap),{runScripts:'outside-only',pretendToBeVisual:true});
+ const f1TopY=(2*(clampCap.frames[1].target.y/H)-1);
+ const dom=new JSDOM(renderLesson(clampLesson,clampCap),{runScripts:'outside-only',pretendToBeVisual:true});
  readyImages(dom.window);
  dom.window.matchMedia=(query:string)=>({matches:query.includes('700px'),media:query,addEventListener:()=>{},removeEventListener:()=>{}} as any);
  const doc=dom.window.document;
  const shot=doc.querySelector('[data-shot]') as HTMLElement;
  const tip=doc.querySelector('[data-tip]') as HTMLElement;
+ let curShotH=360, curTipH=60;
  Object.defineProperty(shot,'clientWidth',{configurable:true,get:()=>360});
- Object.defineProperty(shot,'clientHeight',{configurable:true,get:()=>360});
- Object.defineProperty(tip,'offsetHeight',{configurable:true,get:()=>60});
+ Object.defineProperty(shot,'clientHeight',{configurable:true,get:()=>curShotH});
+ Object.defineProperty(tip,'offsetHeight',{configurable:true,get:()=>curTipH});
  try{
   dom.window.eval(lessonRuntime);
+  // Case 0: rawTop < 12 -> clamps to exact 12px (3.333%).
   await vi.advanceTimersByTimeAsync(1200);
-  const topPct1=parseFloat(tip.style.top);
-  expect(topPct1).toBeGreaterThanOrEqual((12/360)*100-0.01);
-  expect(topPct1).toBeLessThanOrEqual(((360-60-12)/360)*100+0.01);
+  expect(parseFloat(tip.style.top)).toBeCloseTo((12/360)*100,2);
+  expect(tip.style.transform).toContain(', 0)');
 
+  // Case 1: bottomY=0.68 (<0.7), tipH=120 -> spaceBelow=103.2 < 120, spaceAbove=186 >= 120 -> flips above cleanly.
+  curTipH=120;
   (doc.querySelector('[data-step="1"]') as HTMLButtonElement).click();
   await vi.advanceTimersByTimeAsync(1200);
-  const topPct2=parseFloat(tip.style.top);
-  expect(topPct2).toBeGreaterThanOrEqual((12/360)*100-0.01);
-  expect(topPct2).toBeLessThanOrEqual(((360-60-12)/360)*100+0.01);
+  expect(parseFloat(tip.style.top)).toBeCloseTo(((f1TopY*360-120-12)/360)*100,2);
+
+  // Case 2: tipH=220, spaceBelow=103.2 >= spaceAbove=103.2 -> stays below, rawTop=256.8 > maxTop=128 -> clamps to exact 128px.
+  curTipH=220;
+  (doc.querySelector('[data-step="2"]') as HTMLButtonElement).click();
+  await vi.advanceTimersByTimeAsync(1200);
+  expect(parseFloat(tip.style.top)).toBeCloseTo((128/360)*100,2);
+
+  // Case 3: extreme small viewport shotH=100, tipH=120 -> maxTop=Math.max(12,-32)=12 -> clamps to exact 12px (12%).
+  curShotH=100; curTipH=120;
+  dom.window.dispatchEvent(new dom.window.Event('resize'));
+  expect(parseFloat(tip.style.top)).toBeCloseTo(12,2);
  }finally{dom.window.close();vi.useRealTimers();}
+});
+
+it('BLOCKER-1: starting replay or play during finish() 450ms crossfade keeps playback active instead of being forced idle',async()=>{
+ // Case A: playAll() finishing -> user clicks replay mid-crossfade -> stays playing.
+ vi.useFakeTimers();
+ const {dom,q,click}=make();
+ try{
+  click('[data-step="6"]');
+  await vi.advanceTimersByTimeAsync(1200);
+  click('[data-play]');
+  let guard=0;
+  while((q('[data-img-next]') as HTMLImageElement).hidden && guard++<120){await vi.advanceTimersByTimeAsync(50);}
+  expect((q('[data-img-next]') as HTMLImageElement).hidden).toBe(false);
+  click('[data-replay]');
+  await vi.advanceTimersByTimeAsync(600);
+  expect(q('[data-play]').getAttribute('data-state')).toBe('playing');
+  expect(q('[data-play]').textContent).toBe('❚❚ 暂停');
+  expect(q('[data-lesson-done]').hidden).toBe(true);
+ }finally{dom.window.close();vi.useRealTimers();}
+
+ // Case B: hotspot click on last step finishing -> user clicks play mid-crossfade -> stays playing.
+ vi.useFakeTimers();
+ const h=make();
+ try{
+  h.click('[data-step="6"]');
+  await vi.advanceTimersByTimeAsync(1200);
+  h.click('[data-hotspot]');
+  await vi.advanceTimersByTimeAsync(400);
+  expect((h.q('[data-img-next]') as HTMLImageElement).hidden).toBe(false);
+  h.click('[data-play]');
+  await vi.advanceTimersByTimeAsync(600);
+  expect(h.q('[data-play]').getAttribute('data-state')).toBe('playing');
+  expect(h.q('[data-play]').textContent).toBe('❚❚ 暂停');
+  expect(h.q('[data-lesson-done]').hidden).toBe(true);
+ }finally{h.dom.window.close();vi.useRealTimers();}
 });

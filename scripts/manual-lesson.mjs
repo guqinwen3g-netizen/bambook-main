@@ -675,15 +675,16 @@ function lessonMain(doc) {
     const playIdleLabel = play.dataset.playLabel || '▶ 播放演示';
     const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
     const narrow = () => typeof matchMedia === 'function' && matchMedia('(max-width: 700px)').matches;
-    let step = 0, completed = new Set(), run = null, playing = false, finishing = false, pausedByLightbox = false, hintTimer = 0, cursorAt = { x: .5, y: .5 }, cam = { z: 1, tx: 0, ty: 0, k: 1 }, target = frames[0], loadEpoch = 0, mediaLoading = false, mediaFailed = false;
+    let step = 0, completed = new Set(), run = null, playing = false, finishing = false, pausedByLightbox = false, dismissedByEsc = false, hintTimer = 0, cursorAt = { x: .5, y: .5 }, cam = { z: 1, tx: 0, ty: 0, k: 1 }, target = frames[0], loadEpoch = 0, mediaLoading = false, mediaFailed = false;
     let speedRate = Number(speedBtn?.dataset.rate) || 1, preloadedImg = null, preloadedSrc = '';
     const activeTimers = new Set();
     const clearActiveTimers = () => {
-      for (const entry of activeTimers) {
+      const entries = [...activeTimers];
+      activeTimers.clear();
+      for (const entry of entries) {
         clearTimeout(entry.id);
         entry.cancel();
       }
-      activeTimers.clear();
     };
     const schedule = (fn, ms, cancel) => {
       const entry = { id: 0, cancel };
@@ -730,7 +731,12 @@ function lessonMain(doc) {
       const tipH = tip.offsetHeight || 0;
       const pad = 12;
       if (shotH > 0 && tipH > 0) {
-        const rawTop = below ? anchorY * shotH + pad : anchorY * shotH - tipH - pad;
+        const spaceBelow = shotH - bottom.y * shotH - pad;
+        const spaceAbove = top.y * shotH - pad;
+        const placeBelow = below
+          ? (spaceBelow >= tipH || spaceBelow >= spaceAbove)
+          : (spaceAbove < tipH && spaceBelow > spaceAbove);
+        const rawTop = placeBelow ? bottom.y * shotH + pad : top.y * shotH - tipH - pad;
         const maxTop = Math.max(pad, shotH - tipH - pad);
         const clampedTop = Math.min(maxTop, Math.max(pad, rawTop));
         tip.style.left = pct(x);
@@ -759,7 +765,7 @@ function lessonMain(doc) {
       playerState.textContent = status;
     };
     const mediaControls = () => { play.disabled = mediaFailed || (mediaLoading && !playing); replay.disabled = hotspot.disabled = mediaFailed || mediaLoading; next.disabled = mediaFailed || mediaLoading || finishing || !done.hidden; if (zoomBtn) zoomBtn.disabled = mediaFailed; };
-    const idle = () => { playing = false; mediaControls(); setPlayer(playIdleLabel, false, mediaFailed ? '画面未能加载' : mediaLoading ? '正在加载画面…' : !done.hidden ? '本课已完成，可查看下方交接' : completed.has(step) ? '本步已完成，可继续点亮起位置或点「下一步」' : '直接点亮起的位置，一步步跟着操作'); };
+    const idle = () => { playing = false; mediaControls(); setPlayer(playIdleLabel, false, mediaFailed ? '画面未能加载' : mediaLoading ? '正在加载画面…' : !done.hidden ? '本课已完成，可查看下方交接' : dismissedByEsc ? '已停止演示，点「播放演示」或切换步骤继续' : completed.has(step) ? '本步已完成，可继续点亮起位置或点「下一步」' : '直接点亮起的位置，一步步跟着操作'); };
     const loadImage = (element, src, r) => new Promise(resolve => {
       const epoch = loadEpoch, started = Date.now(); mediaLoading = true; mediaFailed = false; mediaError.hidden = true; mediaControls();
       if (!r?.paused) playerState.textContent = '正在加载画面…';
@@ -923,6 +929,7 @@ function lessonMain(doc) {
     };
     // 练习：先确保新画面完全呈现，再亮起高光并推近到操作位置，避免高光先于弹窗/容器出现。
     const go = (i, user, { crossfade = false, keepValue = false } = {}) => {
+      dismissedByEsc = false;
       stop(); step = Math.max(0, Math.min(frames.length - 1, i)); markStep();
       done.hidden = true; say(''); completed.delete(step); rail[step]?.classList.remove('done');
       hideTarget({ keepValue }); setCamera(1);
@@ -959,6 +966,7 @@ function lessonMain(doc) {
       complete(); return true;
     };
     const playAll = async () => {
+      dismissedByEsc = false;
       if (!done.hidden) {
         step = 0;
         completed.clear();
@@ -977,7 +985,7 @@ function lessonMain(doc) {
         hideTarget({ keepValue: carry }); setCamera(1); if (!await wait(r, 280)) return;
         step++; markStep(); completed.delete(step); rail[step]?.classList.remove('done');
       }
-      if (run === r) run = null; idle();
+      if (run === r) { run = null; idle(); }
     };
 
     play.addEventListener('click', () => {
@@ -987,6 +995,7 @@ function lessonMain(doc) {
       setPlayer(run.paused ? '▶ 继续' : '❚❚ 暂停', true, run.paused ? '已暂停' : '演示中…');
     });
     replay.addEventListener('click', async () => {
+      dismissedByEsc = false;
       stop(); done.hidden = true; completed.delete(step); rail[step]?.classList.remove('done'); markStep();
       const r = run = { cancelled: false, paused: false }; playing = true; setPlayer('❚❚ 暂停', true, '演示中…');
       if (await demoStep(r) && run === r) { run = null; idle(); }
@@ -1009,13 +1018,12 @@ function lessonMain(doc) {
       const carry = hasVisibleValue();
       if (currentStep === frames.length - 1) {
         await finish(r, { keepValue: carry });
-        if (run === r) run = null;
-        idle();
+        if (run === r) { run = null; idle(); }
       } else {
         go(currentStep + 1, false, { crossfade: true, keepValue: carry });
       }
     });
-    shot.addEventListener('click', () => { $('[data-stage]')?.focus?.({ preventScroll: true }); if (!completed.has(step) && !playing && done.hidden) say('点击亮起的位置'); });
+    shot.addEventListener('click', () => { $('[data-stage]')?.focus?.({ preventScroll: true }); if (!completed.has(step) && !playing && done.hidden && !dismissedByEsc) say('点击亮起的位置'); });
     $$('[data-choice]').forEach(b => b.addEventListener('click', () => {
       const group = b.parentElement, reply = group.parentElement.querySelector('[data-choice-reply]'), right = b.hasAttribute('data-correct');
       [...group.children].forEach(x => x.classList.remove('right', 'wrong')); b.classList.add(right ? 'right' : 'wrong');
@@ -1030,7 +1038,7 @@ function lessonMain(doc) {
       go(step + 1, true, { crossfade: true, keepValue: carry });
       if (isStandalone) panels[step]?.querySelector('h2')?.focus({ preventScroll: true });
     });
-    $('[data-lesson-restart]')?.addEventListener('click', () => { completed.clear(); rail.forEach(b => b.classList.remove('done')); if (progressNote) progressNote.hidden = true; go(0); if (isStandalone) lesson.scrollIntoView?.({ block: 'start' }); });
+    $('[data-lesson-restart]')?.addEventListener('click', () => { dismissedByEsc = false; completed.clear(); rail.forEach(b => b.classList.remove('done')); if (progressNote) progressNote.hidden = true; go(0); if (isStandalone) lesson.scrollIntoView?.({ block: 'start' }); });
     $('[data-media-reload]')?.addEventListener('click', () => globalThis.location.reload());
     let lbIndex = 0;
     const getLightboxState = (idx = lbIndex) => {
@@ -1108,8 +1116,13 @@ function lessonMain(doc) {
             stop();
             hideTarget();
             setCamera(1);
-            if (done.hidden && img.getAttribute('src') !== frames[step].src) go(step);
-            else idle();
+            if (done.hidden && img.getAttribute('src') !== frames[step].src) {
+              dismissedByEsc = false;
+              go(step);
+            } else {
+              dismissedByEsc = true;
+              idle();
+            }
           }
         }
         return;
@@ -1136,12 +1149,15 @@ function lessonMain(doc) {
       if (!mediaFailed && !mediaLoading && !playing && !run && !finishing && (!img.complete || !img.naturalWidth || (done.hidden && img.getAttribute('src') !== frames[step].src))) {
         clearValue();
         go(step);
-      } else if (!mediaFailed && !mediaLoading && !playing && !run && !finishing && done.hidden && spot.hidden) {
+      } else if (!mediaFailed && !mediaLoading && !playing && !run && !finishing && !dismissedByEsc && done.hidden && spot.hidden) {
         target = frames[step];
         revealTarget(target, !completed.has(step));
         zoomTo(target);
         showTip(target);
-      } else if (cam.z > 1 && done.hidden) zoomTo(target); else setCamera(1);
+      } else if (cam.z > 1 && done.hidden) {
+        zoomTo(target);
+        if (!tip.hidden) showTip(target);
+      } else setCamera(1);
     };
     controllers.set(lesson, { pause: () => { stop(); hideTarget(); setCamera(1); clearTimeout(hintTimer); idle(); }, refresh, syncPlayButton, onKeydown, setSpeed: applySpeed });
     go(0);
