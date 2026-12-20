@@ -11,16 +11,92 @@ import { MemberHandover } from './MemberHandover';
 import { businessWhen } from './modules/pageKit';
 import { FailureNotice } from '../runtime/FailureNotice';
 
+type RevisionToken = { scope: string; epoch: number; expectedRevision: number | undefined };
+const validRevision = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+
 const when = (at: string) => businessWhen(at);
 export function WorkspaceMembers({ busy: outerBusy }: { busy: boolean }) {
   const workspace = useMistWorkspace(), session = useMistSession();
   const envelope = workspace.workspace, state = workspace.state, owner = envelope?.access?.canManageMembers === true, company = envelope?.access?.companyLibrary === true, manager = envelope?.access?.canManageCompany ?? owner;
   const [account, setAccount] = React.useState(''), [busy, setBusy] = React.useState(false), [error, setError] = React.useState('');
-  const scope = `${session.sessionKey}:${envelope?.id ?? ''}`;
-  const liveScope = React.useRef(scope), mounted = React.useRef(true), inFlight = React.useRef(false);
-  liveScope.current = scope;
-  React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  React.useEffect(() => { inFlight.current = false; setAccount(''); setError(''); setBusy(false); }, [scope]);
+  const scope = `${session.sessionKey || session.user?.id || ''}\0${envelope?.id ?? ''}`;
+  const renderedRevision = validRevision(envelope?.revision);
+  const liveScope = React.useRef(scope), scopeEpochRef = React.useRef(0), mounted = React.useRef(true), inFlight = React.useRef(false);
+  const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  const ackRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  React.useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; inFlight.current = false; };
+  }, []);
+  React.useLayoutEffect(() => {
+    if (liveScope.current !== scope) {
+      liveScope.current = scope;
+      scopeEpochRef.current += 1;
+      ackRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+      renderedRevisionRef.current = renderedRevision;
+      inFlight.current = false;
+      setAccount('');
+      setError('');
+      setBusy(false);
+      return;
+    }
+    renderedRevisionRef.current = renderedRevision;
+    if (ackRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision >= ackRevisionRef.current) {
+      ackRevisionRef.current = undefined;
+    }
+    if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+  }, [scope, renderedRevision]);
+  const captureRevision = (): RevisionToken => {
+    const live = renderedRevisionRef.current;
+    const ack = ackRevisionRef.current;
+    const consumed = consumedRevisionRef.current;
+    let expectedRevision: number | undefined;
+    if (ack !== undefined && (consumed === undefined || ack > consumed)) {
+      expectedRevision = live !== undefined && live > ack ? live : ack;
+    } else if (consumed !== undefined) {
+      expectedRevision = live !== undefined && live > consumed ? live : undefined;
+    } else {
+      expectedRevision = live;
+    }
+    return { scope: liveScope.current, epoch: scopeEpochRef.current, expectedRevision };
+  };
+  const isTokenCurrent = (token: RevisionToken) =>
+    mounted.current && liveScope.current === token.scope && scopeEpochRef.current === token.epoch;
+  const runWithLock = async (command: Parameters<typeof workspace.run>[0], token: RevisionToken) => {
+    const consumed = consumedRevisionRef.current;
+    const effectiveRevision =
+      token.expectedRevision !== undefined && (consumed === undefined || token.expectedRevision > consumed)
+        ? token.expectedRevision
+        : undefined;
+    const receipt = effectiveRevision !== undefined
+      ? await workspace.run(command, { expectedRevision: effectiveRevision })
+      : await workspace.run(command);
+    if (isTokenCurrent(token)) {
+      const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
+      const currentConsumed = consumedRevisionRef.current;
+      if (nextRev !== undefined) {
+        if (currentConsumed === undefined || nextRev > currentConsumed) {
+          if (currentConsumed !== undefined) consumedRevisionRef.current = undefined;
+          const live = renderedRevisionRef.current;
+          const effective = Math.max(nextRev, ackRevisionRef.current ?? 0, live ?? 0);
+          ackRevisionRef.current = live === undefined || effective > live ? effective : undefined;
+        }
+      } else if (effectiveRevision !== undefined) {
+        consumedRevisionRef.current = currentConsumed === undefined
+          ? effectiveRevision
+          : Math.max(currentConsumed, effectiveRevision);
+        if (ackRevisionRef.current !== undefined && ackRevisionRef.current <= consumedRevisionRef.current) {
+          ackRevisionRef.current = undefined;
+        }
+      }
+    }
+    return receipt;
+  };
   if (!envelope || !state) return null;
   const members = state.members ?? [], log = state.memberLog ?? [];
   const candidates = (session.localProfiles ?? []).filter(p => p.id !== envelope.ownerId && !members.some(m => m.userId === p.id));
@@ -32,11 +108,11 @@ export function WorkspaceMembers({ busy: outerBusy }: { busy: boolean }) {
     : (ownerEntry?.name || envelope.ownerId);
   const setGroups = async (userId: string, groups: MistBusinessGroup[]) => {
     if (!manager || outerBusy || busy || workspace.pending || inFlight.current) return;
-    const boundScope = scope, current = () => mounted.current && liveScope.current === boundScope;
+    const token = captureRevision();
     inFlight.current = true; setBusy(true); setError('');
-    try { await workspace.run({ type: 'member.groups.set', payload: { userId, groups } }); }
-    catch (failure) { if (current()) setError(failure instanceof Error ? failure.message : '管理业务线未保存'); }
-    finally { if (current()) { inFlight.current = false; setBusy(false); } }
+    try { await runWithLock({ type: 'member.groups.set', payload: { userId, groups } }, token); }
+    catch (failure) { if (isTokenCurrent(token)) setError(failure instanceof Error ? failure.message : '管理业务线未保存'); }
+    finally { if (isTokenCurrent(token)) { inFlight.current = false; setBusy(false); } }
   };
   /** 管理业务线（面料 / 成衣，可多选）：主管按线看到并管理本线全部业务；只有公司管理人员可改。 */
   const groupControl = (userId: string) => {
@@ -51,7 +127,8 @@ export function WorkspaceMembers({ busy: outerBusy }: { busy: boolean }) {
   };
   const change = async (action: 'add' | 'remove', target: string) => {
     if (!owner || disabled || inFlight.current) return;
-    const boundScope = scope, current = () => mounted.current && liveScope.current === boundScope;
+    const boundScope = liveScope.current, boundEpoch = scopeEpochRef.current;
+    const current = () => mounted.current && liveScope.current === boundScope && scopeEpochRef.current === boundEpoch;
     inFlight.current = true; setBusy(true); setError('');
     try { await workspace.changeMember!(action, target); if (current() && action === 'add') setAccount(''); }
     catch (failure) { if (current()) setError(failure instanceof Error ? failure.message : '授权未完成'); }

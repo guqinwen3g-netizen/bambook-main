@@ -8,6 +8,7 @@ import { Banner, Button, Card, CardHeader, DataTable, Drawer, EmptyState, Pill, 
 import type { MistCommand, MistState, MistTarget } from '../../../../../server/src/shared/mistWorkspace';
 import { MIST_BUSINESS_GROUP_LABEL, type MistBusinessGroup } from '../../../../../server/src/shared/mistAccounts';
 import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
+import { useOptionalMistSession } from '../../runtime/auth';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { addBusinessDays, myTeamReport, teamOverview, teamWeeklyReport, teamWeeklyText, formatTeamShipmentQuantities, weekStartOf, type TeamAttention, type TeamMoney, type TeamRow, type TeamWeekRow } from '../../../../../server/src/shared/mistTeam';
 import { platformBusinessDate } from '../../../../../server/src/shared/mistPlatform';
@@ -23,6 +24,10 @@ const TEAM_PREVIEW_LIMIT = 20;
 const addDays = (d: string, n: number) => new Date(Date.parse(d + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
 type Group = MistBusinessGroup | 'all';
 type Nudge = { target: MistTarget; label: string; title: string };
+type RunCommand = (c: MistCommand, options?: { expectedRevision?: number }) => Promise<unknown>;
+type RevisionToken = { scope: string; epoch: number; expectedRevision: number | undefined };
+const validRevision = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 
 const NUDGE_TITLE_MAX = 60;
 export function clampNudgeTitle(text: string): string {
@@ -48,10 +53,11 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
   state: MistState; members: MistMemberOption[]; viewer: { id: string; owner: boolean }; can: boolean; busy: boolean;
   /** 从“我的工作”周报提醒进入时直接打开周报并定位到上周。 */
   initialMode?: 'now' | 'week'; initialWeek?: string;
-  run: (c: MistCommand) => Promise<unknown>; go: (view: string, id?: string, extra?: Record<string, unknown>) => void;
+  run: RunCommand; go: (view: string, id?: string, extra?: Record<string, unknown>) => void;
 }) {
   useInterfaceLanguage();
   const isEn = interfaceLocale() === 'en-US';
+  const session = useOptionalMistSession();
   const { workspace } = useMistWorkspace();
   const today = platformBusinessDate(businessNow());
   const group: Group = 'all', [mode, setMode] = React.useState<'now' | 'week'>(initialMode), [open, setOpen] = React.useState<string | null>(null), [dialog, setDialog] = React.useState<ModuleEditorSpec | null>(null);
@@ -66,28 +72,110 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
       <Button size="sm" variant="quiet" onClick={() => toggleExpanded(key)}>{uiText(isExpanded(key) ? '收起' : '显示全部')}</Button>
     </div>
   ) : null;
+  const userKey = `${session?.sessionKey || session?.user?.id || ''}:${viewer.id}`;
+  const scopeKey = `${userKey}\0${workspace?.id ?? ''}`;
+  const wsId = workspace?.id ?? '';
+  const renderedRevision = validRevision(workspace?.revision);
+  const scopeRef = React.useRef(scopeKey);
+  const prevScopePartsRef = React.useRef({ userKey, wsId });
+  const scopeEpochRef = React.useRef(0);
+  const mountedRef = React.useRef(true);
+  const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  const ackRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const initialModeRef = React.useRef(initialMode);
-  initialModeRef.current = initialMode;
-  const prevScopeRef = React.useRef<{ workspaceId?: string; userId: string }>({ workspaceId: workspace?.id, userId: viewer.id });
-  React.useEffect(() => {
-    const prev = prevScopeRef.current;
-    prevScopeRef.current = { workspaceId: workspace?.id, userId: viewer.id };
-    const wsChanged = prev.workspaceId !== undefined && prev.workspaceId !== workspace?.id;
-    const userChanged = prev.userId !== '' && prev.userId !== viewer.id;
-    if (wsChanged || userChanged) {
-      setOpen(null);
+  React.useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  React.useLayoutEffect(() => {
+    initialModeRef.current = initialMode;
+  }, [initialMode]);
+  React.useLayoutEffect(() => {
+    if (scopeRef.current !== scopeKey) {
+      const prev = prevScopePartsRef.current;
+      const isColdHydrate = prev.wsId === '' && wsId !== '' && prev.userKey === userKey;
+      prevScopePartsRef.current = { userKey, wsId };
+      scopeRef.current = scopeKey;
+      scopeEpochRef.current += 1;
+      ackRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+      renderedRevisionRef.current = renderedRevision;
       setDialog(null);
-      setExpanded({});
-      setMode(initialModeRef.current);
+      if (!isColdHydrate) {
+        setOpen(null);
+        setExpanded({});
+        setMode(initialModeRef.current);
+      }
+      return;
     }
-  }, [workspace?.id, viewer.id]);
+    renderedRevisionRef.current = renderedRevision;
+    if (ackRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision >= ackRevisionRef.current) {
+      ackRevisionRef.current = undefined;
+    }
+    if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+  }, [scopeKey, renderedRevision, userKey, wsId]);
+  const captureRevision = (): RevisionToken => {
+    const live = renderedRevisionRef.current;
+    const ack = ackRevisionRef.current;
+    const consumed = consumedRevisionRef.current;
+    let expectedRevision: number | undefined;
+    if (ack !== undefined && (consumed === undefined || ack > consumed)) {
+      expectedRevision = live !== undefined && live > ack ? live : ack;
+    } else if (consumed !== undefined) {
+      expectedRevision = live !== undefined && live > consumed ? live : undefined;
+    } else {
+      expectedRevision = live;
+    }
+    return { scope: scopeRef.current, epoch: scopeEpochRef.current, expectedRevision };
+  };
+  const isTokenCurrent = (token: RevisionToken) =>
+    mountedRef.current && scopeRef.current === token.scope && scopeEpochRef.current === token.epoch;
+  const runWithLock = async (executor: RunCommand, command: MistCommand, token: RevisionToken) => {
+    const consumed = consumedRevisionRef.current;
+    const effectiveRevision =
+      token.expectedRevision !== undefined && (consumed === undefined || token.expectedRevision > consumed)
+        ? token.expectedRevision
+        : undefined;
+    const receipt = effectiveRevision !== undefined
+      ? await executor(command, { expectedRevision: effectiveRevision })
+      : await executor(command);
+    if (isTokenCurrent(token)) {
+      const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
+      const currentConsumed = consumedRevisionRef.current;
+      if (nextRev !== undefined) {
+        if (currentConsumed === undefined || nextRev > currentConsumed) {
+          if (currentConsumed !== undefined) consumedRevisionRef.current = undefined;
+          const live = renderedRevisionRef.current;
+          const effective = Math.max(nextRev, ackRevisionRef.current ?? 0, live ?? 0);
+          ackRevisionRef.current = live === undefined || effective > live ? effective : undefined;
+        }
+      } else if (effectiveRevision !== undefined) {
+        consumedRevisionRef.current = currentConsumed === undefined
+          ? effectiveRevision
+          : Math.max(currentConsumed, effectiveRevision);
+        if (ackRevisionRef.current !== undefined && ackRevisionRef.current <= consumedRevisionRef.current) {
+          ackRevisionRef.current = undefined;
+        }
+      }
+    }
+    return receipt;
+  };
   const rows = teamOverview(state, members, viewer, today, group);
   const row = rows.find(r => r.id === open);
   const total = (f: (r: TeamRow) => number) => rows.reduce((n, r) => n + f(r), 0);
   const ar = new Map<string, number>(); for (const r of rows) for (const x of r.overdueReceivable) addToMapRounded(ar, x.currency, x.amount, 2);
   const mainAr = [...ar].sort((a, b) => b[1] - a[1])[0];
   const nudgeable = (r: TeamRow) => can && !r.former && !r.self;
-  const nudge = (r: TeamRow, n: Nudge) => setDialog(nudgeSpec(r, n, today, run));
+  const nudge = (r: TeamRow, n: Nudge) => {
+    const token = captureRevision();
+    setDialog(nudgeSpec(r, n, today, command => {
+      if (!isTokenCurrent(token)) return Promise.reject(new Error('工作区已切换，请重新打开后核对'));
+      return runWithLock(run, command, token);
+    }));
+  };
   const nudgeOpen = (r: TeamRow, target: MistTarget) => r.nudges.some(x => x.target?.view === target.view && x.target?.id === target.id);
   const nudgeButton = (r: TeamRow, n: Nudge) => nudgeable(r) ? (nudgeOpen(r, n.target) ? <span className="mist-muted">{uiText("督办中")}</span> : <Button size="sm" icon={BellRing} disabled={busy} aria-label={ui`督办 ${n.label}`} onClick={() => nudge(r, n)}>{uiText("督办")}</Button>) : null;
   const goTo = (t: MistTarget) => { const { view, id, ...extra } = t; go(view, id, extra); };
@@ -174,53 +262,109 @@ const moneyCell = (rows: TeamMoney) => rows.length ? sums(rows) : '—';
 /** 周报：周一至周日的流量（新单、出运、回款、跟进、督办）+ 当前快照；可复制文字版或导出 CSV，由主管自行发送。 */
 export function TeamWeekly({ state, members, viewer, group, today, initialWeek, canArchive = false, busy = false, run }: {
   state: MistState; members: MistMemberOption[]; viewer: { id: string; owner: boolean }; group: Group; today: string;
-  initialWeek?: string; canArchive?: boolean; busy?: boolean; run?: (c: MistCommand) => Promise<unknown>;
+  initialWeek?: string; canArchive?: boolean; busy?: boolean; run?: RunCommand;
 }) {
   useInterfaceLanguage();
+  const session = useOptionalMistSession();
   const { workspace } = useMistWorkspace();
   const toast = useToast(), current = weekStartOf(today);
   const validInitialWeek = initialWeek && isCalendarDay(initialWeek) && weekStartOf(initialWeek) === initialWeek && initialWeek <= current ? initialWeek : current;
   const [week, setWeek] = React.useState(validInitialWeek);
-  const scopeKey = `${workspace?.id ?? ''}:${viewer.id}`;
+  const userKey = `${session?.sessionKey || session?.user?.id || ''}:${viewer.id}`;
+  const scopeKey = `${userKey}\0${workspace?.id ?? ''}`;
+  const wsId = workspace?.id ?? '';
+  const renderedRevision = validRevision(workspace?.revision);
   const aliveRef = React.useRef(true);
   const activeScopeRef = React.useRef(scopeKey);
+  const prevScopePartsRef = React.useRef({ userKey, wsId });
+  const scopeEpochRef = React.useRef(0);
+  const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  const ackRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const archiveLockRef = React.useRef(false);
   const archiveTokenRef = React.useRef<symbol | null>(null);
   const initialWeekRef = React.useRef(validInitialWeek);
-  initialWeekRef.current = validInitialWeek;
   const prevInitialWeekRef = React.useRef(validInitialWeek);
-  const prevScopeRef = React.useRef<{ workspaceId?: string; userId: string }>({ workspaceId: workspace?.id, userId: viewer.id });
-  if (activeScopeRef.current !== scopeKey) {
-    const prev = prevScopeRef.current;
-    const wsChanged = prev.workspaceId !== undefined && prev.workspaceId !== workspace?.id;
-    const userChanged = prev.userId !== '' && prev.userId !== viewer.id;
-    activeScopeRef.current = scopeKey;
-    if (wsChanged || userChanged) {
-      archiveLockRef.current = false;
-      archiveTokenRef.current = null;
-    }
-  }
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     aliveRef.current = true;
-    return () => { aliveRef.current = false; };
+    return () => { aliveRef.current = false; archiveLockRef.current = false; archiveTokenRef.current = null; };
   }, []);
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
+    initialWeekRef.current = validInitialWeek;
     if (prevInitialWeekRef.current !== validInitialWeek) {
       prevInitialWeekRef.current = validInitialWeek;
       setWeek(validInitialWeek);
     }
   }, [validInitialWeek]);
-  React.useEffect(() => {
-    const prev = prevScopeRef.current;
-    prevScopeRef.current = { workspaceId: workspace?.id, userId: viewer.id };
-    const wsChanged = prev.workspaceId !== undefined && prev.workspaceId !== workspace?.id;
-    const userChanged = prev.userId !== '' && prev.userId !== viewer.id;
-    if (wsChanged || userChanged) {
+  React.useLayoutEffect(() => {
+    if (activeScopeRef.current !== scopeKey) {
+      const prev = prevScopePartsRef.current;
+      const isColdHydrate = prev.wsId === '' && wsId !== '' && prev.userKey === userKey;
+      prevScopePartsRef.current = { userKey, wsId };
+      activeScopeRef.current = scopeKey;
+      scopeEpochRef.current += 1;
+      ackRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+      renderedRevisionRef.current = renderedRevision;
       archiveLockRef.current = false;
       archiveTokenRef.current = null;
-      setWeek(initialWeekRef.current);
+      if (!isColdHydrate) setWeek(initialWeekRef.current);
+      return;
     }
-  }, [workspace?.id, viewer.id]);
+    renderedRevisionRef.current = renderedRevision;
+    if (ackRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision >= ackRevisionRef.current) {
+      ackRevisionRef.current = undefined;
+    }
+    if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+  }, [scopeKey, renderedRevision, userKey, wsId]);
+  const captureRevision = (): RevisionToken => {
+    const live = renderedRevisionRef.current;
+    const ack = ackRevisionRef.current;
+    const consumed = consumedRevisionRef.current;
+    let expectedRevision: number | undefined;
+    if (ack !== undefined && (consumed === undefined || ack > consumed)) {
+      expectedRevision = live !== undefined && live > ack ? live : ack;
+    } else if (consumed !== undefined) {
+      expectedRevision = live !== undefined && live > consumed ? live : undefined;
+    } else {
+      expectedRevision = live;
+    }
+    return { scope: activeScopeRef.current, epoch: scopeEpochRef.current, expectedRevision };
+  };
+  const isTokenCurrent = (token: RevisionToken) =>
+    aliveRef.current && activeScopeRef.current === token.scope && scopeEpochRef.current === token.epoch;
+  const runWithLock = async (executor: RunCommand, command: MistCommand, token: RevisionToken) => {
+    const consumed = consumedRevisionRef.current;
+    const effectiveRevision =
+      token.expectedRevision !== undefined && (consumed === undefined || token.expectedRevision > consumed)
+        ? token.expectedRevision
+        : undefined;
+    const receipt = effectiveRevision !== undefined
+      ? await executor(command, { expectedRevision: effectiveRevision })
+      : await executor(command);
+    if (isTokenCurrent(token)) {
+      const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
+      const currentConsumed = consumedRevisionRef.current;
+      if (nextRev !== undefined) {
+        if (currentConsumed === undefined || nextRev > currentConsumed) {
+          if (currentConsumed !== undefined) consumedRevisionRef.current = undefined;
+          const live = renderedRevisionRef.current;
+          const effective = Math.max(nextRev, ackRevisionRef.current ?? 0, live ?? 0);
+          ackRevisionRef.current = live === undefined || effective > live ? effective : undefined;
+        }
+      } else if (effectiveRevision !== undefined) {
+        consumedRevisionRef.current = currentConsumed === undefined
+          ? effectiveRevision
+          : Math.max(currentConsumed, effectiveRevision);
+        if (ackRevisionRef.current !== undefined && ackRevisionRef.current <= consumedRevisionRef.current) {
+          ackRevisionRef.current = undefined;
+        }
+      }
+    }
+    return receipt;
+  };
   /** 已结束的周：本人存档过就显示存档版本（数据冻结在生成那一刻），否则显示实时计算并可存档。 */
   const archived = myTeamReport(state, viewer.id, week);
   if (archived?.unavailable) return <div className="mist-col" data-team-weekly={week}><div className="mist-row" style={{flexWrap:'wrap'}}><Button size="sm" icon={ChevronLeft} aria-label={uiText('上一周')} onClick={()=>setWeek(addBusinessDays(week,-7))}/><b>{archived.weekStart}{uiText(' 至 ')}{archived.weekEnd}</b><Button size="sm" icon={ChevronRight} aria-label={uiText('下一周')} disabled={week>=current} onClick={()=>setWeek(addBusinessDays(week,7))}/></div><Banner tone="warn" title={uiText('存档当前不可查看')}/></div>;
@@ -231,13 +375,13 @@ export function TeamWeekly({ state, members, viewer, group, today, initialWeek, 
   const copy = async () => { try { await navigator.clipboard.writeText(text); toast(uiText('周报文字已复制')); } catch { toast(uiText('复制失败，请改用导出'), 'bad'); } };
   const archive = async () => {
     if (!run || archiveLockRef.current) return;
-    const boundScope = scopeKey;
+    const revToken = captureRevision();
     const token = Symbol('team-archive');
     archiveLockRef.current = true;
     archiveTokenRef.current = token;
     try {
-      const r = await run({ type: 'team.weekly.archive', payload: { weekStart: week } } as MistCommand);
-      if (r !== undefined && aliveRef.current && activeScopeRef.current === boundScope && archiveTokenRef.current === token) toast(uiText('周报已生成并存档'));
+      const r = await runWithLock(run, { type: 'team.weekly.archive', payload: { weekStart: week } } as MistCommand, revToken);
+      if (r !== undefined && isTokenCurrent(revToken) && archiveTokenRef.current === token) toast(uiText('周报已生成并存档'));
     } catch {
       // Errors are surfaced by the workspace run handler; keep lock release safe without unhandled rejection.
     } finally {

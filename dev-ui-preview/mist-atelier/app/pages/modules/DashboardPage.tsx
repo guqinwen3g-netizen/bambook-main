@@ -40,7 +40,7 @@ export function DashboardPage() {
       { value: 'overview', label: '业务全景', guideKey: 'dashboard.tab.overview', guideLabel: uiText('业务全景') },
       { value: 'team', label: '团队', guideKey: 'dashboard.tab.team', guideLabel: uiText('团队') },
     ]} /></div>}
-    {tab === 'team' ? (w.state ? <TeamBoard state={w.state} members={members} viewer={viewer} can={w.session.hasPermission('relations:admin')} busy={w.loading || w.saving || !!w.pending} run={c => w.isCurrent() ? w.run(c) : Promise.resolve(undefined)} go={(view, id, extra) => w.go(view as any, id, extra as any)} key={weekly ? 'weekly' : 'team'} initialMode={weekly ? 'week' : 'now'} initialWeek={weekly ? addBusinessDays(weekStartOf(platformToday()), -7) : undefined} /> : <EmptyState title={uiText("正在读取团队数据")} compact />) : <DashboardOverview />}
+    {tab === 'team' ? (w.state ? <TeamBoard state={w.state} members={members} viewer={viewer} can={w.session.hasPermission('relations:admin')} busy={w.loading || w.saving || !!w.pending} run={(c, options) => w.isCurrent() ? (options?.expectedRevision !== undefined ? w.run(c, { expectedRevision: options.expectedRevision }) : w.run(c)) : Promise.resolve(undefined)} go={(view, id, extra) => w.go(view as any, id, extra as any)} key={weekly ? 'weekly' : 'team'} initialMode={weekly ? 'week' : 'now'} initialWeek={weekly ? addBusinessDays(weekStartOf(platformToday()), -7) : undefined} /> : <EmptyState title={uiText("正在读取团队数据")} compact />) : <DashboardOverview />}
   </MistPage>;
 }
 

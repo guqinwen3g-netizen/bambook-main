@@ -8,13 +8,13 @@ import { MistRoot } from '../../../../components/mist';
 import { PageNavigationGuardContext, usePageNavigationController } from '../../../../components/mist/pageNavigation';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
-const api = vi.hoisted(() => ({ request: vi.fn(), run: vi.fn(), state: null as any, revision: 3 }));
-vi.mock('../runtime/workspace', () => ({ mistApiRequest: api.request, useMistWorkspace: () => ({ state: api.state, workspace: { id: 'w1', revision: api.revision }, run: api.run, pending: null }) }));
+const api = vi.hoisted(() => ({ request: vi.fn(), run: vi.fn(), state: null as any, workspaceId: 'w1', revision: 3 as number | undefined }));
+vi.mock('../runtime/workspace', () => ({ mistApiRequest: api.request, useMistWorkspace: () => ({ state: api.state, workspace: { id: api.workspaceId, revision: api.revision }, run: api.run, pending: null }) }));
 import { TeamScopesSection, countText } from './TeamScopesSection';
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
 
 let root: ReturnType<typeof createRoot>;
-beforeEach(() => { api.request.mockReset(); api.run.mockReset(); api.revision = 3; });
+beforeEach(() => { api.request.mockReset(); api.run.mockReset(); api.workspaceId = 'w1'; api.revision = 3; });
 afterEach(() => { act(() => root?.unmount()); vi.useRealTimers(); });
 const counts = { order: 2, quotation: 1, development: 0, opportunity: 0 };
 
@@ -33,7 +33,7 @@ it('lists groups with their match counts, previews edits and saves through the a
   expect(api.request).toHaveBeenLastCalledWith('/api/mist/workspaces/w1/team-scopes/preview', expect.objectContaining({ method: 'POST', body: JSON.stringify({ teamId: 't1', conditions: [{ customerId: 'customer-2' }], picks: [], exclusions: [] }) }));
   expect(host.textContent).toContain('订单 SO-G-2026-012');
   await act(async () => ([...host.querySelectorAll('button')].find(b => b.textContent === '保存范围') as HTMLButtonElement).click());
-  expect(api.run).toHaveBeenCalledWith({ type: 'teamScope.save', payload: { teamId: 't1', conditions: [{ customerId: 'customer-2' }], picks: [], exclusions: [] } });
+  expect(api.run).toHaveBeenCalledWith({ type: 'teamScope.save', payload: { teamId: 't1', conditions: [{ customerId: 'customer-2' }], picks: [], exclusions: [] } }, { expectedRevision: 3 });
 });
 
 it('opens the linked team and returns to the actual selected group without overriding later choices', async () => {
@@ -388,4 +388,87 @@ it('W121: triggers TeamScopesSection countText en-US fallback branch when templa
     vi.doUnmock('../../../../services/interfaceLanguage');
     vi.resetModules();
   }
+});
+
+it('W148: captures expectedRevision before pre-check fetch, handles 0 boundary, consumed/anti-regression, and legacy undefined mock', async () => {
+  let n = 0;
+  api.state = createMistState({ id: () => `lock-${++n}`, now: '2026-10-13T00:00:00Z', actorName: 'boss' } as any, 'empty');
+  const teamPayload = { teams: [{ id: 't1', name: '面料一组', scope: { conditions: [{ id: 'c', line: 'fabric' }], picks: [], exclusions: [], history: [] }, counts }] };
+  let finishCheck!: (v: unknown) => void;
+  api.revision = 0;
+  api.request.mockImplementation(async (path: string) => path.endsWith('/team-scopes') ? teamPayload : { preview: { counts, readonlyCounts: {}, items: [], warnings: [] } });
+  api.run.mockResolvedValue({ result: {} });
+  const host = document.createElement('div');
+  root = createRoot(host);
+  const paint = () => root.render(<MistRoot><TeamScopesSection canEdit /></MistRoot>);
+  await act(async () => paint());
+  await act(async () => ([...host.querySelectorAll('button')].find(b => b.textContent === '调整范围') as HTMLButtonElement).click());
+
+  // Hold pre-check fetch open while revision bumps 0 -> 4 in background
+  api.request.mockImplementationOnce(() => new Promise(resolve => { finishCheck = resolve; }));
+  const savePromise = act(async () => {
+    ([...host.querySelectorAll('button')].find(b => b.textContent === '保存范围') as HTMLButtonElement).click();
+  });
+  api.revision = 4;
+  await act(async () => paint());
+  await act(async () => finishCheck(teamPayload));
+  await savePromise;
+  expect(api.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'teamScope.save' }), { expectedRevision: 0 });
+
+  // 0 consumed; receipt rev 6 holds against prop 4 -> wait, prop is 4 (> 0 so cleared consumed 0!)
+  // Re-test consumed directly: set rev 5, succeed without receipt.revision, keep rev 5 -> next call omits
+  api.revision = 5;
+  await act(async () => paint());
+  api.run.mockResolvedValueOnce({ result: {} });
+  await act(async () => ([...host.querySelectorAll('button')].find(b => b.textContent === '保存范围') as HTMLButtonElement).click());
+  expect(api.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'teamScope.save' }), { expectedRevision: 5 });
+
+  api.run.mockResolvedValueOnce({ revision: 9 });
+  await act(async () => ([...host.querySelectorAll('button')].find(b => b.textContent === '保存范围') as HTMLButtonElement).click());
+  expect(api.run.mock.calls.at(-1)).toHaveLength(1);
+
+  // Monotonic anti-regression: receipt 9 holds against prop 6
+  api.revision = 6;
+  await act(async () => paint());
+  api.run.mockResolvedValueOnce({ result: {} });
+  await act(async () => ([...host.querySelectorAll('button')].find(b => b.textContent === '保存范围') as HTMLButtonElement).click());
+  expect(api.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'teamScope.save' }), { expectedRevision: 9 });
+
+  // Workspace switch resets editing state & revision lock; undefined revision preserves single-arg call
+  api.workspaceId = 'w2';
+  api.revision = undefined;
+  await act(async () => paint());
+  expect(host.textContent).not.toContain('面料一组 · 范围条件');
+  await act(async () => ([...host.querySelectorAll('button')].find(b => b.textContent === '调整范围') as HTMLButtonElement).click());
+  api.run.mockResolvedValueOnce({ result: {} });
+  await act(async () => ([...host.querySelectorAll('button')].find(b => b.textContent === '保存范围') as HTMLButtonElement).click());
+  expect(api.run.mock.calls.at(-1)).toHaveLength(1);
+});
+
+it('W148-R2 BLOCKER-3: captures editRevisionRef on edit(row) across rev 1 -> 5 bump and clears on success for consecutive save', async () => {
+  let n = 0;
+  api.state = createMistState({ id: () => `ts-r2-${++n}`, now: '2026-10-13T00:00:00Z', actorName: 'boss' } as any, 'empty');
+  const teamPayload = { teams: [{ id: 't1', name: '成衣一组', scope: { conditions: [{ id: 'c', line: 'garment' }], picks: [], exclusions: [], history: [] }, counts }] };
+  api.workspaceId = 'w-r2';
+  api.revision = 1;
+  api.request.mockImplementation(async (path: string) => path.endsWith('/team-scopes') ? teamPayload : { preview: { counts, readonlyCounts: {}, items: [], warnings: [] } });
+  const host = document.createElement('div');
+  root = createRoot(host);
+  const paint = () => root.render(<MistRoot><TeamScopesSection canEdit /></MistRoot>);
+  await act(async () => paint());
+  await act(async () => ([...host.querySelectorAll('button')].find(b => b.textContent === '调整范围') as HTMLButtonElement).click());
+  // Background bumps rev 1 -> 5 while editing; save must still send rev 1
+  api.revision = 5;
+  await act(async () => paint());
+  api.run.mockRejectedValueOnce(new Error('暂时错误'));
+  await act(async () => ([...host.querySelectorAll('button')].find(b => b.textContent === '保存范围') as HTMLButtonElement).click());
+  expect(api.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'teamScope.save' }), { expectedRevision: 1 });
+  // Retry keeps rev 1; success clears editRevisionRef
+  api.run.mockResolvedValueOnce({ revision: 6 });
+  await act(async () => ([...host.querySelectorAll('button')].find(b => b.textContent === '保存范围') as HTMLButtonElement).click());
+  expect(api.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'teamScope.save' }), { expectedRevision: 1 });
+  // Consecutive save captures live/ack rev 6 (does NOT self-conflict on old rev 1)
+  api.run.mockResolvedValueOnce({ result: {} });
+  await act(async () => ([...host.querySelectorAll('button')].find(b => b.textContent === '保存范围') as HTMLButtonElement).click());
+  expect(api.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'teamScope.save' }), { expectedRevision: 6 });
 });

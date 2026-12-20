@@ -11,7 +11,7 @@ import { clearComposeIntent, takeComposeIntent } from '../../runtime/composeInte
 import { ReportSchedules, reportSheet } from './ReportSchedules';
 
 const seam = vi.hoisted(() => ({
-  workspace: { id: 'ws-rs', revision: 1 } as { id: string; revision: number } | null,
+  workspace: { id: 'ws-rs', revision: 1 } as { id: string; revision?: number } | null,
   userId: 'u-1',
   saving: false,
   pending: null as any,
@@ -278,5 +278,76 @@ describe('W118 ReportSchedules', () => {
     await renderWith(state, false);
     expect(getAllByRole(table, 'row').slice(1)).toHaveLength(20);
     expect(table.textContent).toContain('1 / 2');
+  });
+
+  it('W148: locks expectedRevision on open for save and stop across background bumps, failure retry, 0 boundary, consumed/anti-regression, and scope switch', async () => {
+    const state = buildFixture();
+    (state as any).reportSchedules = [{ id: 'rs-1', ownerId: 'u-1', active: true, kind: 'sales', every: 'week', day: 1, to: 'a@example.com', note: '', lastPeriod: '', createdAt: '2026-11-01T00:00:00Z' }];
+    const renderView = () => act(async () => {
+      root!.render(
+        <MistRoot>
+          <ToastProvider>
+            <Nav.Provider value={{ route: { view: 'reports' }, go: seam.go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+              <ReportSchedules state={state} canAdmin={false} asOf="2026-11-18" />
+            </Nav.Provider>
+          </ToastProvider>
+        </MistRoot>,
+      );
+    });
+
+    seam.workspace = { id: 'ws-rs', revision: 5 };
+    await renderView();
+    // Open edit at rev 5, background bumps to 6, submit still sends 5
+    await act(async () => getByRole(host, 'button', { name: '修改' }).click());
+    seam.workspace = { id: 'ws-rs', revision: 6 };
+    await renderView();
+    let dialog = getByRole(document.body, 'dialog', { name: '修改报表订阅' });
+    seam.run.mockRejectedValueOnce(new Error('临时故障'));
+    await act(async () => getByRole(dialog, 'button', { name: '保存' }).click());
+    expect(seam.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'report.schedule.save' }), { expectedRevision: 5 });
+    // Failure retains dialog; retry sends same rev 5
+    dialog = getByRole(document.body, 'dialog', { name: '修改报表订阅' });
+    seam.run.mockResolvedValueOnce({ result: {} });
+    await act(async () => getByRole(dialog, 'button', { name: '保存' }).click());
+    expect(seam.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'report.schedule.save' }), { expectedRevision: 5 });
+
+    // Consumed 5 -> prop still 5 omits expectedRevision
+    seam.workspace = { id: 'ws-rs', revision: 5 };
+    await renderView();
+    await act(async () => getByRole(host, 'button', { name: '停用' }).click());
+    dialog = getByRole(document.body, 'dialog', { name: /停用/ });
+    seam.run.mockResolvedValueOnce({ revision: 9 });
+    await act(async () => getByRole(dialog, 'button', { name: '停用' }).click());
+    expect(seam.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'report.schedule.stop' }));
+    expect(seam.run.mock.calls.at(-1)).toHaveLength(1);
+
+    // Monotonic anti-regression: receipt 9 holds against prop 7
+    seam.workspace = { id: 'ws-rs', revision: 7 };
+    await renderView();
+    await act(async () => getByRole(host, 'button', { name: '停用' }).click());
+    dialog = getByRole(document.body, 'dialog', { name: /停用/ });
+    seam.run.mockResolvedValueOnce({ result: {} });
+    await act(async () => getByRole(dialog, 'button', { name: '停用' }).click());
+    expect(seam.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'report.schedule.stop' }), { expectedRevision: 9 });
+
+    // Scope switch closes dialog and resets revision state; 0 boundary & undefined legacy mock
+    await act(async () => getByRole(host, 'button', { name: '修改' }).click());
+    expect(getByRole(document.body, 'dialog', { name: '修改报表订阅' })).toBeTruthy();
+    seam.workspace = { id: 'ws-rs-2', revision: 0 };
+    await renderView();
+    expect(queryByRole(document.body, 'dialog', { name: '修改报表订阅' })).toBeNull();
+    await act(async () => getByRole(host, 'button', { name: '修改' }).click());
+    dialog = getByRole(document.body, 'dialog', { name: '修改报表订阅' });
+    seam.run.mockResolvedValueOnce({ result: {} });
+    await act(async () => getByRole(dialog, 'button', { name: '保存' }).click());
+    expect(seam.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'report.schedule.save' }), { expectedRevision: 0 });
+
+    seam.workspace = { id: 'ws-rs-3' };
+    await renderView();
+    await act(async () => getByRole(host, 'button', { name: '修改' }).click());
+    dialog = getByRole(document.body, 'dialog', { name: '修改报表订阅' });
+    seam.run.mockResolvedValueOnce({ result: {} });
+    await act(async () => getByRole(dialog, 'button', { name: '保存' }).click());
+    expect(seam.run.mock.calls.at(-1)).toHaveLength(1);
   });
 });

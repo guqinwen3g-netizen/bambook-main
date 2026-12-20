@@ -21,6 +21,9 @@ type LocalSettings = MistSettings & { companyProfile?: LocalCompanyProfile };
 type WorkspaceDetails = Pick<MistSettings, 'workspaceName' | 'profileName' | 'profileEmail'>;
 type DraftValues = WorkspaceDetails & Required<LocalCompanyProfile>;
 type DraftKey = keyof DraftValues;
+type RevisionToken = { scope: string; epoch: number; expectedRevision: number | undefined };
+const validRevision = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 
 function readDraft(settings?: LocalSettings): DraftValues {
   return {
@@ -55,10 +58,15 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
   const session = useMistSession();
   const toast = useToast();
   const localMode = (session as { localMode?: boolean }).localMode === true;
-  const scope = `${session.sessionKey}:${workspace.workspace?.id ?? ''}`;
+  const scope = `${session.sessionKey || session.user?.id || ''}\0${workspace.workspace?.id ?? ''}`;
+  const renderedRevision = validRevision(workspace.workspace?.revision);
   const currentScope = React.useRef(scope);
-  currentScope.current = scope;
-  const mounted = React.useRef(false);
+  const scopeEpochRef = React.useRef(0);
+  const mounted = React.useRef(true);
+  const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  const ackRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const draftRevisionRef = React.useRef<RevisionToken | null>(null);
   const savingRef = React.useRef(false);
   const recoveringRef = React.useRef(false);
   const recoverSeq = React.useRef(0);
@@ -68,11 +76,86 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
   const [busy, setBusy] = React.useState(false);
   const [draft, setDraft] = React.useState<{ scope: string; values: DraftValues }>(() => ({ scope, values: readDraft(workspace.state?.settings) }));
 
-  React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; recoverSeq.current += 1; recoveringRef.current = false; }; }, []);
-  React.useEffect(() => {
-    dirty.current.clear(); savingRef.current = false; recoverSeq.current += 1; recoveringRef.current = false; setBusy(false); setError('');
-    setDraft({ scope, values: readDraft(workspace.state?.settings) });
-  }, [scope]);
+  React.useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      savingRef.current = false;
+      recoverSeq.current += 1;
+      recoveringRef.current = false;
+    };
+  }, []);
+  React.useLayoutEffect(() => {
+    if (currentScope.current !== scope) {
+      currentScope.current = scope;
+      scopeEpochRef.current += 1;
+      ackRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+      draftRevisionRef.current = null;
+      renderedRevisionRef.current = renderedRevision;
+      dirty.current.clear();
+      savingRef.current = false;
+      recoverSeq.current += 1;
+      recoveringRef.current = false;
+      setBusy(false);
+      setError('');
+      setDraft({ scope, values: readDraft(workspace.state?.settings) });
+      return;
+    }
+    renderedRevisionRef.current = renderedRevision;
+    if (ackRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision >= ackRevisionRef.current) {
+      ackRevisionRef.current = undefined;
+    }
+    if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+  }, [scope, renderedRevision]);
+  const captureRevision = (): RevisionToken => {
+    const live = renderedRevisionRef.current;
+    const ack = ackRevisionRef.current;
+    const consumed = consumedRevisionRef.current;
+    let expectedRevision: number | undefined;
+    if (ack !== undefined && (consumed === undefined || ack > consumed)) {
+      expectedRevision = live !== undefined && live > ack ? live : ack;
+    } else if (consumed !== undefined) {
+      expectedRevision = live !== undefined && live > consumed ? live : undefined;
+    } else {
+      expectedRevision = live;
+    }
+    return { scope: currentScope.current, epoch: scopeEpochRef.current, expectedRevision };
+  };
+  const isTokenCurrent = (token: RevisionToken) =>
+    mounted.current && currentScope.current === token.scope && scopeEpochRef.current === token.epoch;
+  const runWithLock = async (command: Parameters<typeof workspace.run>[0], token: RevisionToken) => {
+    const consumed = consumedRevisionRef.current;
+    const effectiveRevision =
+      token.expectedRevision !== undefined && (consumed === undefined || token.expectedRevision > consumed)
+        ? token.expectedRevision
+        : undefined;
+    const receipt = effectiveRevision !== undefined
+      ? await workspace.run(command, { expectedRevision: effectiveRevision })
+      : await workspace.run(command);
+    if (isTokenCurrent(token)) {
+      const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
+      const currentConsumed = consumedRevisionRef.current;
+      if (nextRev !== undefined) {
+        if (currentConsumed === undefined || nextRev > currentConsumed) {
+          if (currentConsumed !== undefined) consumedRevisionRef.current = undefined;
+          const live = renderedRevisionRef.current;
+          const effective = Math.max(nextRev, ackRevisionRef.current ?? 0, live ?? 0);
+          ackRevisionRef.current = live === undefined || effective > live ? effective : undefined;
+        }
+      } else if (effectiveRevision !== undefined) {
+        consumedRevisionRef.current = currentConsumed === undefined
+          ? effectiveRevision
+          : Math.max(currentConsumed, effectiveRevision);
+        if (ackRevisionRef.current !== undefined && ackRevisionRef.current <= consumedRevisionRef.current) {
+          ackRevisionRef.current = undefined;
+        }
+      }
+    }
+    return receipt;
+  };
   React.useEffect(() => {
     if (!workspace.state) return;
     setDraft(previous => {
@@ -85,15 +168,27 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
   const values = draft.scope === scope ? draft.values : readDraft(workspace.state?.settings);
   const blocked = !localMode || !workspace.state || workspace.loading || workspace.saving || !!workspace.pending || !!workspace.pendingCreate || busy;
   const edit = (key: DraftKey, value: string) => {
-    dirty.current.add(key);
-    setDraft(previous => ({ scope, values: { ...(previous.scope === scope ? previous.values : readDraft(workspace.state?.settings)), [key]: value } }));
+    const baseline = readDraft(workspace.state?.settings);
+    if (draftRevisionRef.current === null) {
+      draftRevisionRef.current = captureRevision();
+    }
+    if (value === baseline[key]) {
+      dirty.current.delete(key);
+    } else {
+      dirty.current.add(key);
+    }
+    if (dirty.current.size === 0) {
+      draftRevisionRef.current = null;
+    }
+    setDraft(previous => ({ scope, values: { ...(previous.scope === scope ? previous.values : baseline), [key]: value } }));
     setError('');
   };
   const save = async () => {
     if (blocked || savingRef.current) return;
     const problem = validateLocalCompanyDraft(values);
     if (problem) { setError(problem); return; }
-    const boundScope = scope;
+    const token = draftRevisionRef.current ?? captureRevision();
+    const boundScope = token.scope;
     const normalized = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, value.trim()])) as DraftValues;
     normalized.defaultCurrency = normalized.defaultCurrency.toUpperCase();
     const companyProfile = Object.fromEntries((Object.keys(EMPTY_COMPANY) as Array<keyof LocalCompanyProfile>).map(key => [key, normalized[key]])) as LocalCompanyProfile;
@@ -106,25 +201,27 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
     };
     savingRef.current = true; setBusy(true); setError('');
     try {
-      await workspace.run({ type: 'settings.update', payload });
-      if (!mounted.current || currentScope.current !== boundScope) return;
+      await runWithLock({ type: 'settings.update', payload }, token);
+      if (!isTokenCurrent(token)) return;
+      draftRevisionRef.current = null;
       dirty.current.clear(); setDraft({ scope: boundScope, values: normalized });
       toast(uiText('本地公司资料已保存'));
     } catch (failure) {
-      if (mounted.current && currentScope.current === boundScope) setError(failure instanceof Error ? failure.message : uiText('本地资料保存失败'));
+      if (isTokenCurrent(token)) setError(failure instanceof Error ? failure.message : uiText('本地资料保存失败'));
     } finally {
-      if (mounted.current && currentScope.current === boundScope) { savingRef.current = false; setBusy(false); }
+      if (isTokenCurrent(token)) { savingRef.current = false; setBusy(false); }
     }
   };
   const recover = async () => {
     if (recoveringRef.current || busy || workspace.saving) return;
-    const boundScope = scope;
+    const boundScope = currentScope.current;
+    const boundEpoch = scopeEpochRef.current;
     const seq = ++recoverSeq.current;
     recoveringRef.current = true;
     setError('');
     try { await workspace.recover(); }
-    catch (failure) { if (mounted.current && currentScope.current === boundScope && seq === recoverSeq.current) setError(failure instanceof Error ? failure.message : uiText('原请求核对失败')); }
-    finally { if (seq === recoverSeq.current) recoveringRef.current = false; }
+    catch (failure) { if (mounted.current && currentScope.current === boundScope && scopeEpochRef.current === boundEpoch && seq === recoverSeq.current) setError(failure instanceof Error ? failure.message : uiText('原请求核对失败')); }
+    finally { if (currentScope.current === boundScope && scopeEpochRef.current === boundEpoch && seq === recoverSeq.current) recoveringRef.current = false; }
   };
 
   if (!localMode) return <MistPage><PageHeader title={uiText("管理后台")} /><Card><EmptyState title={uiText("此资料页仅用于本机演示公司")} description={uiText("当前会话使用服务器账号，请打开对应的服务器管理设置。")} /></Card></MistPage>;

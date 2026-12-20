@@ -8,8 +8,8 @@ import { createMistState } from '../../../../../server/src/shared/mistWorkspace'
 import { usableSeals } from './CompanySeals';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-const store = vi.hoisted(() => ({ workspaceId: 'ws', state: null as any, loading: false, run: vi.fn(), uploadFile: vi.fn(), readFile: vi.fn() }));
-vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => ({ state: store.state, loading: store.loading, workspace: { id: store.workspaceId, ownerId: 'owner', access: { companyLibrary: true } }, run: store.run, uploadFile: store.uploadFile, readFile: store.readFile, saving: false, pending: null }) }));
+const store = vi.hoisted(() => ({ workspaceId: 'ws', revision: undefined as number | undefined, state: null as any, loading: false, run: vi.fn(), uploadFile: vi.fn(), readFile: vi.fn() }));
+vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => ({ state: store.state, loading: store.loading, workspace: { id: store.workspaceId, revision: store.revision, ownerId: 'owner', access: { companyLibrary: true } }, run: store.run, uploadFile: store.uploadFile, readFile: store.readFile, saving: false, pending: null }) }));
 vi.mock('../../runtime/auth', () => ({ useOptionalMistSession: () => ({ user: { id: 'owner', displayName: '陆衡' } }) }));
 import { CompanySealsSection } from './CompanySeals';
 
@@ -251,6 +251,108 @@ it('W92-S6: blocks oversized PNG upload before uploadFile, keeps replace when re
     await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
     expect(getByRole(createDialog, 'button', { name: '更换', exact: true })).toBeTruthy();
   } finally {
+    restore();
+  }
+});
+
+it('W148: locks expectedRevision on open for seal.save and seal.disable across background bumps, retries, 0 boundary, consumed/anti-regression, and scope switch', async () => {
+  const restore = mockImageUrls();
+  try {
+    store.revision = 5;
+    store.run.mockReset();
+    store.run.mockRejectedValueOnce(new Error('网络抖动'));
+    await render(true);
+
+    // Edit dialog captures rev 5 at open; background bump to 6 still sends 5
+    await click(getByRole(host, 'button', { name: '编辑', exact: true }));
+    store.revision = 6;
+    await render(true);
+    let dialog = getByRole(document.body, 'dialog', { name: '编辑印章' });
+    await click(getByRole(dialog, 'button', { name: '保存' }));
+    expect(store.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'seal.save' }), { expectedRevision: 5 });
+    // Failure keeps dialog open and retries with the same rev 5
+    expect(getByRole(document.body, 'dialog', { name: '编辑印章' })).toBeTruthy();
+    store.run.mockResolvedValueOnce({ result: {} }); // no receipt.revision -> consumes 5
+    await click(getByRole(dialog, 'button', { name: '保存' }));
+    expect(store.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'seal.save' }), { expectedRevision: 5 });
+    expect(queryByRole(document.body, 'dialog', { name: '编辑印章' })).toBeNull();
+
+    // Prop still 5 -> consumed 5 blocks reuse (single-arg call)
+    store.revision = 5;
+    await render(true);
+    await click(getByRole(host, 'button', { name: '停用', exact: true }));
+    dialog = getByRole(document.body, 'dialog', { name: '停用印章' });
+    const reasonEl = getByRole(dialog, 'textbox', { name: '停用原因' }) as HTMLTextAreaElement;
+    act(() => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(reasonEl, '测试停用'); reasonEl.dispatchEvent(new Event('input', { bubbles: true })); });
+    store.run.mockResolvedValueOnce({ revision: 8 });
+    await click(getByRole(dialog, 'button', { name: '停用' }));
+    expect(store.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'seal.disable' }));
+    expect(store.run.mock.calls.at(-1)).toHaveLength(1);
+
+    // Receipt revision 8 holds monotonically against prop regression to 6
+    store.revision = 6;
+    await render(true);
+    await click(getByRole(host, 'button', { name: '编辑', exact: true }));
+    dialog = getByRole(document.body, 'dialog', { name: '编辑印章' });
+    store.run.mockResolvedValueOnce({ result: {} });
+    await click(getByRole(dialog, 'button', { name: '保存' }));
+    expect(store.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'seal.save' }), { expectedRevision: 8 });
+
+    // Scope switch resets locks and closes dialog; revision 0 is valid
+    store.workspaceId = 'ws-b';
+    store.revision = 0;
+    await render(true);
+    await click(getByRole(host, 'button', { name: '编辑', exact: true }));
+    dialog = getByRole(document.body, 'dialog', { name: '编辑印章' });
+    store.run.mockResolvedValueOnce({ result: {} });
+    await click(getByRole(dialog, 'button', { name: '保存' }));
+    expect(store.run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'seal.save' }), { expectedRevision: 0 });
+
+    // 0 consumed -> single-arg until strictly > 0
+    await click(getByRole(host, 'button', { name: '编辑', exact: true }));
+    dialog = getByRole(document.body, 'dialog', { name: '编辑印章' });
+    store.run.mockResolvedValueOnce({ result: {} });
+    await click(getByRole(dialog, 'button', { name: '保存' }));
+    expect(store.run.mock.calls.at(-1)).toHaveLength(1);
+
+    // Switch ws-b -> ws-c closes open dialog and clears lock
+    await click(getByRole(host, 'button', { name: '编辑', exact: true }));
+    expect(getByRole(document.body, 'dialog', { name: '编辑印章' })).toBeTruthy();
+    store.workspaceId = 'ws-c';
+    store.revision = undefined;
+    await render(true);
+    expect(queryByRole(document.body, 'dialog', { name: '编辑印章' })).toBeNull();
+    // Legacy mock without revision -> single-arg call
+    await click(getByRole(host, 'button', { name: '编辑', exact: true }));
+    dialog = getByRole(document.body, 'dialog', { name: '编辑印章' });
+    store.run.mockResolvedValueOnce({ result: {} });
+    await click(getByRole(dialog, 'button', { name: '保存' }));
+    expect(store.run.mock.calls.at(-1)).toHaveLength(1);
+
+    // NIT-2: uploadFile inside open register dialog keeps open-time expectedRevision for seal.save
+    store.workspaceId = 'ws-upload';
+    store.revision = 4;
+    await render(true);
+    await click(getByRole(host, 'button', { name: '登记印章' }));
+    dialog = getByRole(document.body, 'dialog', { name: '登记印章' });
+    const nameInput = getByRole(dialog, 'textbox', { name: '印章名称' }) as HTMLInputElement;
+    act(() => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, '合同章'); nameInput.dispatchEvent(new Event('input', { bubbles: true })); });
+    store.uploadFile.mockResolvedValueOnce({ id: 'png-up-1', name: 'seal.png', mimeType: 'image/png', size: 10, storageKey: 'k', createdAt: '' });
+    const fileInput = dialog.querySelector('input[type=file]') as HTMLInputElement;
+    Object.defineProperty(fileInput, 'files', { configurable: true, value: [new File(['png'], 'seal.png', { type: 'image/png' })] });
+    await act(async () => { fileInput.dispatchEvent(new Event('change', { bubbles: true })); });
+    await click(getByRole(dialog, 'checkbox', { name: '陈晓' }));
+    store.revision = 5;
+    await render(true);
+    store.run.mockResolvedValueOnce({ result: {} });
+    await click(getByRole(dialog, 'button', { name: '保存' }));
+    expect(store.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'seal.save', payload: expect.objectContaining({ name: '合同章', fileId: 'png-up-1' }) }),
+      { expectedRevision: 4 },
+    );
+  } finally {
+    store.revision = undefined;
+    store.workspaceId = 'ws';
     restore();
   }
 });
