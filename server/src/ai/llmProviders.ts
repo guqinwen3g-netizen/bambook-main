@@ -162,11 +162,20 @@ function isRetryableWithoutJsonObject(status: number, diagnostic: string): boole
   return !NON_RETRYABLE_JSON_OBJECT_PATTERN.test(diagnostic);
 }
 
+const STREAM_UNSUPPORTED_PATTERN = /stream(?:ing)?\b.{0,40}(?:not\s*support|unsupported|disable|invalid)|不支持.{0,10}流式/i;
+
+function isStreamUnsupportedError(status: number, diagnostic: string): boolean {
+  if (status === 405 || status === 501) return true;
+  if (status !== 400 && status !== 422) return false;
+  return STREAM_UNSUPPORTED_PATTERN.test(diagnostic);
+}
+
 class ProviderHttpError extends Error {
   constructor(
     message: string,
     readonly status: number,
     readonly retryableWithoutJsonObject = false,
+    readonly streamUnsupported = false,
   ) {
     super(message);
     this.name = 'ProviderHttpError';
@@ -222,7 +231,7 @@ function mapProviderNetworkError(err: unknown, signal?: AbortSignal): unknown {
   if (/\bENOTFOUND\b/i.test(`${code} ${msg}`)) {
     return new ProviderNetworkError('无法解析接口域名，请检查接口地址是否正确', code);
   }
-  if (/ECONNREFUSED|EAI_AGAIN|ECONNRESET|EHOSTUNREACH|ENETUNREACH|fetch failed|UND_ERR/i.test(`${code} ${msg}`)) {
+  if (/ECONNREFUSED|EAI_AGAIN|ECONNRESET|EHOSTUNREACH|ENETUNREACH|EPIPE|ERR_STREAM_PREMATURE_CLOSE|ERR_SOCKET_CLOSED|socket hang up|terminated|other side closed|fetch failed|UND_ERR/i.test(`${code} ${msg}`)) {
     return new ProviderNetworkError('无法连接到模型服务，请检查服务地址与网络设置', code);
   }
   return err;
@@ -389,9 +398,17 @@ export function createLlmCompleter(options: LlmCompleterOptions = {}) {
         failures.push({ providerId, error: 'PROVIDER_CIRCUIT_OPEN' });
         continue;
       }
+      if (typeof input.deadlineAt === 'number' && Number.isFinite(input.deadlineAt) && input.deadlineAt <= Date.now()) {
+        failures.push({ providerId, error: 'PROVIDER_ATTEMPT_TIMEOUT' });
+        break;
+      }
       if (attemptedProvider && input.beforeFallback) {
         await input.beforeFallback();
         input.signal.throwIfAborted();
+        if (typeof input.deadlineAt === 'number' && Number.isFinite(input.deadlineAt) && input.deadlineAt <= Date.now()) {
+          failures.push({ providerId, error: 'PROVIDER_ATTEMPT_TIMEOUT' });
+          break;
+        }
       }
       attemptedProvider = true;
       const remaining = steps.slice(index + 1).filter(next => available(next) && !isCircuitOpen(circuitKeyOf(next)));
@@ -474,21 +491,28 @@ export function testLlmProvider(provider: LlmProviderConfig, signal: AbortSignal
 function isStreamFallbackEligible(streamErr: unknown, hasBackup: boolean): boolean {
   if (streamErr instanceof StreamTimeoutError) return false;
   if (streamErr instanceof ProviderHttpError) {
-    if (streamErr.status === 401 || streamErr.status === 403 || streamErr.status === 429) return false;
-    // 明确表示协议/接口不支持流式时允许在剩余预算内回退非流式。
-    if (streamErr.status === 400 || streamErr.status === 404 || streamErr.status === 405 || streamErr.status === 501) {
-      return true;
+    // 明确表示协议/接口不支持流式（405/501 或 400/422 明确提示不支持 stream）时允许在剩余预算内回退非流式。
+    if (streamErr.status === 405 || streamErr.status === 501 || streamErr.streamUnsupported) return true;
+    // 401/402/403/404/413/429 及不可重试的 400/422：不在同节点盲试非流式。
+    if (
+      streamErr.status === 401 || streamErr.status === 402 || streamErr.status === 403
+      || streamErr.status === 404 || streamErr.status === 413 || streamErr.status === 429
+      || streamErr.status === 400 || streamErr.status === 422
+    ) {
+      return false;
     }
-    // 有备用 provider 时，流式 5xx / 408 直接转移到备用节点，不再在同故障节点盲试非流式。
-    if (hasBackup && (streamErr.status >= 500 || streamErr.status === 408)) return false;
-    return true;
+    // 有备用 provider 时，流式 5xx / 408 直接转移到备用节点；无备用时允许单节点受限回退一次非流式。
+    return !hasBackup && (streamErr.status >= 500 || streamErr.status === 408);
   }
   if (streamErr instanceof ProviderNetworkError) {
-    // 有备用 provider 时，流式连接断开/网络异常直接转移，不在同故障节点盲试非流式。
+    // 连接断开 / 网络异常：有备用 provider 时直接转移，不在同故障节点盲试非流式。
     return !hasBackup;
   }
-  // 无流式响应体 / 响应体解析或上限等非网络错误，允许在剩余预算内回退非流式。
-  return true;
+  const msg = streamErr instanceof Error ? streamErr.message : '';
+  // 有备用节点时，流式超限错误直接转移；无流式响应体 / 无有效内容允许在剩余预算内回退非流式。
+  if (msg.includes('返回内容过大')) return !hasBackup;
+  if (msg.includes('未返回流式响应') || msg.includes('未返回有效内容')) return true;
+  return !hasBackup;
 }
 
 async function completeWithProvider(
@@ -586,6 +610,9 @@ async function completeWithProvider(
     const remainingBudgetMs = typeof input.deadlineAt === 'number' && Number.isFinite(input.deadlineAt)
       ? input.deadlineAt - Date.now()
       : undefined;
+    if (remainingBudgetMs !== undefined && remainingBudgetMs <= 0) {
+      throw new ProviderNetworkError('连接模型服务超时，请检查网络或服务地址', 'ETIMEDOUT');
+    }
     const effectiveTimeoutMs = remainingBudgetMs !== undefined
       ? Math.max(1, Math.min(nonStreamTimeoutMs, remainingBudgetMs))
       : nonStreamTimeoutMs;
@@ -598,26 +625,26 @@ async function completeWithProvider(
     nonStreamTimer.unref?.();
     const timeoutSignal = nonStreamAbort.signal;
     const reqSignal = AbortSignal.any([input.signal, timeoutSignal]);
-    let res: Response;
+    let rawBody: string;
     try {
-      res = await aiFetch(`${provider.baseUrl}/chat/completions`, {
-        method: 'POST',
-        signal: reqSignal,
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${provider.apiKey}`,
-        },
-        body: JSON.stringify(body),
-      });
-    } catch (err) {
-      clearTimeout(nonStreamTimer);
-      if (nonStreamTimedOut && !input.signal.aborted) {
-        throw new ProviderNetworkError('连接模型服务超时，请检查网络或服务地址', 'ETIMEDOUT');
-      }
-      throw mapProviderNetworkError(err, input.signal);
-    }
-    if (!res.ok) {
+      let res: Response;
       try {
+        res = await aiFetch(`${provider.baseUrl}/chat/completions`, {
+          method: 'POST',
+          signal: reqSignal,
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${provider.apiKey}`,
+          },
+          body: JSON.stringify(body),
+        });
+      } catch (err) {
+        if (nonStreamTimedOut && !input.signal.aborted) {
+          throw new ProviderNetworkError('连接模型服务超时，请检查网络或服务地址', 'ETIMEDOUT');
+        }
+        throw mapProviderNetworkError(err, input.signal);
+      }
+      if (!res.ok) {
         const rawErr = await readResponseTextLimited(res, MAX_ERROR_RESPONSE_BYTES, { signal: reqSignal, truncate: true }).catch(() => '');
         let parsedMsg = '';
         try {
@@ -628,21 +655,18 @@ async function completeWithProvider(
         }
         const safeMessage = mapProviderHttpErrorMessage(res.status, parsedMsg);
         throw new ProviderHttpError(safeMessage, res.status, isRetryableWithoutJsonObject(res.status, parsedMsg || safeMessage));
-      } finally {
-        clearTimeout(nonStreamTimer);
       }
-    }
-    let rawBody: string;
-    try {
-      rawBody = await readResponseTextLimited(res, MAX_NON_STREAM_RESPONSE_BYTES, { signal: reqSignal });
-    } catch (err) {
-      if (err instanceof ResponseBodyTooLargeError) {
-        throw new Error('模型服务返回内容过大，请缩小输入后重试');
+      try {
+        rawBody = await readResponseTextLimited(res, MAX_NON_STREAM_RESPONSE_BYTES, { signal: reqSignal });
+      } catch (err) {
+        if (err instanceof ResponseBodyTooLargeError) {
+          throw new Error('模型服务返回内容过大，请缩小输入后重试');
+        }
+        if (nonStreamTimedOut && !input.signal.aborted) {
+          throw new ProviderNetworkError('连接模型服务超时，请检查网络或服务地址', 'ETIMEDOUT');
+        }
+        throw mapProviderNetworkError(err, input.signal);
       }
-      if (nonStreamTimedOut && !input.signal.aborted) {
-        throw new ProviderNetworkError('连接模型服务超时，请检查网络或服务地址', 'ETIMEDOUT');
-      }
-      throw mapProviderNetworkError(err, input.signal);
     } finally {
       clearTimeout(nonStreamTimer);
     }
@@ -757,7 +781,12 @@ async function streamChatCompletion(params: {
       void res.body?.cancel().catch(() => {});
     }
     const safeMessage = mapProviderHttpErrorMessage(res.status, detail);
-    throw new ProviderHttpError(safeMessage, res.status, isRetryableWithoutJsonObject(res.status, detail || safeMessage));
+    throw new ProviderHttpError(
+      safeMessage,
+      res.status,
+      isRetryableWithoutJsonObject(res.status, detail || safeMessage),
+      isStreamUnsupportedError(res.status, detail),
+    );
   }
   if (!res.body) {
     clearTimeout(timer);
