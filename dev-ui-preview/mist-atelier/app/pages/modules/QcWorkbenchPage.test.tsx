@@ -1560,6 +1560,14 @@ it('W168: translates developmentIncoming source label and keeps manual business 
       assigneeId: 'qc-a',
       source: { kind: 'manual', description: '确认关闭' } as any,
     }),
+    task('qc-w168-perm', {
+      code: 'QC-W168-PM',
+      kind: 'sample',
+      state: 'working',
+      assignee: 'QC甲',
+      assigneeId: 'qc-a',
+      source: { kind: 'manual', description: '权限' } as any,
+    }),
   );
   try {
     await act(async () => {
@@ -1596,6 +1604,18 @@ it('W168: translates developmentIncoming source label and keeps manual business 
     expect(collideHeader).not.toContain('Confirm close');
     expect(collideNote).toContain('确认关闭');
     expect(collideNote).not.toContain('Confirm close');
+
+    // 4) manual pattern-colliding key "权限" -> PageHeader description wrapped in <span> never hits "{0} · 权限" -> "{0} · Permissions"
+    act(() => root.unmount());
+    root = createRoot(host);
+    render('qc-w168-perm');
+    await click(getByRole(host, 'button', { name: 'Submit / add re-inspection report' }));
+    const permHeader = host.querySelector('.mist-page-head')?.textContent || '';
+    const permNote = [...host.querySelectorAll('.mist-note')].map(el => el.textContent || '').join('\n');
+    expect(permHeader).toContain('QC-W168-PM · 权限');
+    expect(permHeader).not.toContain('Permissions');
+    expect(permNote).toContain('权限');
+    expect(permNote).not.toContain('Permissions');
   } finally {
     act(() => setInterfaceLanguage('zh-CN'));
     localStorage.removeItem('bambook.device.locale');

@@ -900,7 +900,7 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
   const consequence = result === 'reject' ? (task.kind === 'production' ? '不通过将阻断生产，需复验。' : task.kind === 'quarantine' ? '退料继续隔离。' : '样品未通过，待复验。') : result === 'conditional' ? '有保留项待确认。' : '';
   return <MistPage>
     <BackLink onClick={() => unsaved.guard(onClose)}>{uiText("返回QC工作台")}</BackLink>
-    <PageHeader description={state ? `${task.code} · ${qcSourceDisplayLabel(state, task.source)}` : task.code} eyebrow={ui`${uiText(DOMAIN_LABEL[task.domain])} · ${uiText(KIND_LABEL[task.kind])}`} title={uiText("提交专业QC报告")} />
+    <PageHeader description={<span>{state ? `${task.code} · ${qcSourceDisplayLabel(state, task.source)}` : task.code}</span>} eyebrow={ui`${uiText(DOMAIN_LABEL[task.domain])} · ${uiText(KIND_LABEL[task.kind])}`} title={uiText("提交专业QC报告")} />
     {failure && <FailureNotice title={"报告未保存"} detail={failure} />}
     {missingSizes && <div className="mist-section"><Banner variant="notice" tone="warn" title={uiText("生产尺码未登记")} actions={productionId ? <Button onClick={() => unsaved.guard(() => go('production-board', productionId))}>{uiText("查看生产单")}</Button> : undefined}>{uiText("由业务员在生产进度登记尺码与数量后再提交报告。")}</Banner></div>}
     {sampleConcerns.length > 0 && <div className="mist-section"><ProductionSampleNotes checks={sampleConcerns} /></div>}
