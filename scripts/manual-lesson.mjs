@@ -277,15 +277,15 @@ export const lessonStyles = `
 .lesson-player-state{font-size:12.5px;color:var(--ink-3);margin:0}
 .shot{position:relative;width:100%;aspect-ratio:16/10;overflow:hidden;border-radius:12px;background:#dfe7ea;box-shadow:0 10px 30px rgba(16,42,58,.12);--px:1px;--inv:1}
 .shot-camera{position:absolute;left:0;top:0;width:100%;height:100%;transform-origin:0 0;transition:transform .8s cubic-bezier(.45,.05,.2,1)}
-.shot-img{position:absolute;inset:0;width:100%;height:100%;display:block;transition:opacity .45s ease}.shot-next{opacity:0}
-.shot-spot{position:absolute;border-radius:calc(var(--px)*10);box-shadow:0 0 0 calc(var(--px)*3) var(--l-ring),0 0 0 200vmax rgba(14,26,33,0);transition:box-shadow .5s ease;pointer-events:none}
+.shot-img{position:absolute;inset:0;width:100%;height:100%;display:block;transition:opacity .45s ease;z-index:0}.shot-next{opacity:0;z-index:3}
+.shot-spot{position:absolute;border-radius:calc(var(--px)*10);box-shadow:0 0 0 calc(var(--px)*3) var(--l-ring),0 0 0 200vmax rgba(14,26,33,0);transition:box-shadow .5s ease;pointer-events:none;z-index:1}
 .shot[data-dim] .shot-spot{box-shadow:0 0 0 calc(var(--px)*3) var(--l-ring),0 0 0 200vmax rgba(14,26,33,.3)}
 .shot[data-practice] .shot-spot{animation:shot-pulse 1.6s ease-in-out infinite}
 @keyframes shot-pulse{50%{box-shadow:0 0 0 calc(var(--px)*7) rgba(47,155,208,.5),0 0 0 200vmax rgba(14,26,33,.3)}}
-.shot-hotspot{position:absolute;border:0;background:transparent;padding:0;cursor:pointer;border-radius:calc(var(--px)*10);min-width:calc(var(--px)*30);min-height:calc(var(--px)*30)}.shot-hotspot:focus-visible{outline:3px solid #fff;outline-offset:2px}
-.shot-value{position:absolute;display:flex;align-items:center;padding-left:calc(var(--px)*12);font-size:calc(var(--px)*14);color:#0E1A21;white-space:nowrap;overflow:hidden;pointer-events:none;background:rgba(237,240,241,.96);border-radius:calc(var(--px)*10)}
+.shot-hotspot{position:absolute;border:0;background:transparent;padding:0;cursor:pointer;border-radius:calc(var(--px)*10);min-width:calc(var(--px)*30);min-height:calc(var(--px)*30);z-index:2}.shot-hotspot:focus-visible{outline:3px solid #fff;outline-offset:2px;z-index:4}
+.shot-value{position:absolute;display:flex;align-items:center;padding-left:calc(var(--px)*12);font-size:calc(var(--px)*14);color:#0E1A21;white-space:nowrap;overflow:hidden;pointer-events:none;background:rgba(237,240,241,.96);border-radius:calc(var(--px)*10);z-index:2}
 .shot-value.check{background:none;padding-left:0}.shot-value.check::before{content:"✓";display:grid;place-items:center;width:calc(var(--px)*20);height:calc(var(--px)*20);border-radius:calc(var(--px)*5);background:#34768D;color:#fff;font-size:calc(var(--px)*14)}
-.shot-cursor{position:absolute;width:calc(var(--px)*26);height:calc(var(--px)*26);pointer-events:none;transform:scale(var(--inv));transform-origin:0 0;transition:left .75s cubic-bezier(.45,.05,.2,1),top .75s cubic-bezier(.45,.05,.2,1),transform .8s;background:no-repeat center/contain url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M4 2l15 11-7 1-4 7z' fill='%230E1A21' stroke='white' stroke-width='1.6' stroke-linejoin='round'/%3E%3C/svg%3E");z-index:3}
+.shot-cursor{position:absolute;width:calc(var(--px)*26);height:calc(var(--px)*26);pointer-events:none;transform:scale(var(--inv));transform-origin:0 0;transition:left .75s cubic-bezier(.45,.05,.2,1),top .75s cubic-bezier(.45,.05,.2,1),transform .8s;background:no-repeat center/contain url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M4 2l15 11-7 1-4 7z' fill='%230E1A21' stroke='white' stroke-width='1.6' stroke-linejoin='round'/%3E%3C/svg%3E");z-index:4}
 .shot-cursor.click::after{content:"";position:absolute;left:-40%;top:-40%;width:80%;height:80%;border-radius:50%;border:calc(var(--px)*2.5) solid var(--l-ring);animation:shot-ripple .55s ease-out forwards}
 @keyframes shot-ripple{from{transform:scale(.3);opacity:1}to{transform:scale(1.8);opacity:0}}
 .shot-tip{position:absolute;margin:0;width:max-content;max-width:min(320px,80%);background:#0E1A21;color:#fff;font-size:13.5px;line-height:1.5;padding:9px 13px;border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.2);z-index:4}
@@ -397,6 +397,7 @@ export const lessonStyles = `
 .lesson-speed{font-family:var(--mono,ui-monospace,monospace);min-width:44px}
 .lesson-speed[data-rate="1.5"],.lesson-speed[data-rate="0.75"]{background:var(--l-tint-2);border-color:var(--l-accent)}
 .shot[data-rate] .shot-camera{transition-duration:calc(.8s / var(--play-rate,1))}
+.shot[data-rate] .shot-img{transition-duration:calc(.45s / var(--play-rate,1))}
 .shot[data-rate] .shot-cursor{transition-duration:calc(.75s / var(--play-rate,1)),calc(.75s / var(--play-rate,1)),calc(.8s / var(--play-rate,1))}
 .lesson-done-badge{position:absolute;right:10px;top:10px;display:inline-flex;align-items:center;gap:3px;font-size:11px;font-weight:600;line-height:1.2;padding:3px 8px;border-radius:999px;background:#1f5a3f;color:#fff;box-shadow:0 2px 8px rgba(0,0,0,.18);pointer-events:none}
 .lesson-media-card[data-done="true"]{border-color:#9bc5ae}
@@ -435,7 +436,7 @@ html.lightbox-open{overflow:hidden}
 :root[data-theme=dark] .nav-done-mark{background:#1c3528;color:#a7e3c1}
 :root[data-theme=dark] .lightbox-btn-primary{background:#3b7b92;border-color:#3b7b92;color:#fff}
 @media(max-width:700px){.lesson-tool-btn{min-width:40px;min-height:40px;height:40px;padding:0 10px}.lesson-zoom .lesson-tool-text{display:none}.lesson-lightbox{padding:8px}.lightbox-dialog{max-height:calc(100vh - 16px);border-radius:12px}.lightbox-head,.lightbox-foot{padding:10px 12px}.lightbox-close,.lightbox-btn{min-width:40px;min-height:40px}.lightbox-body{padding:8px}.lightbox-img{max-height:calc(100vh - 240px)}.lightbox-nav{width:100%;justify-content:flex-end}}
-@media(prefers-reduced-motion:reduce){.shot-camera,.shot-cursor,.shot-img,.lesson-media-thumb img,.shot[data-rate] .shot-camera,.shot[data-rate] .shot-cursor{transition:none}.shot[data-practice] .shot-spot{animation:none}}
+@media(prefers-reduced-motion:reduce){.shot-camera,.shot-cursor,.shot-img,.lesson-media-thumb img,.shot[data-rate] .shot-camera,.shot[data-rate] .shot-img,.shot[data-rate] .shot-cursor{transition:none}.shot[data-practice] .shot-spot{animation:none}}
 @media print{html.lightbox-open{overflow:visible!important;height:auto!important}.lesson-showcase,.lesson-media-grid,.lesson-lightbox{display:none!important}}
 `;
 
@@ -673,7 +674,7 @@ function lessonMain(doc) {
     const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
     const narrow = () => typeof matchMedia === 'function' && matchMedia('(max-width: 700px)').matches;
     let step = 0, completed = new Set(), run = null, playing = false, hintTimer = 0, cursorAt = { x: .5, y: .5 }, cam = { z: 1, tx: 0, ty: 0, k: 1 }, target = frames[0], loadEpoch = 0, mediaLoading = false, mediaFailed = false;
-    let speedRate = Number(speedBtn?.dataset.rate) || 1;
+    let speedRate = Number(speedBtn?.dataset.rate) || 1, preloadedImg = null, preloadedSrc = '';
     const applySpeed = rate => {
       speedRate = SPEEDS.includes(Number(rate)) ? Number(rate) : 1;
       shot.style.setProperty('--play-rate', String(speedRate));
@@ -731,7 +732,7 @@ function lessonMain(doc) {
         if (element.complete || Date.now() - started >= 15000) {
           mediaLoading = false;
           const ok = element.complete && element.naturalWidth > 0;
-          if (!ok) { stop(); playing = false; mediaFailed = true; mediaError.hidden = false; hotspot.hidden = spot.hidden = cursor.hidden = tip.hidden = true; }
+          if (!ok) { stop(); playing = false; mediaFailed = true; mediaError.hidden = false; hotspot.hidden = spot.hidden = cursor.hidden = tip.hidden = true; clearValue(); }
           mediaControls();
           if (!playing) idle(); else playerState.textContent = r?.paused ? '已暂停' : '演示中…';
           resolve(ok); return;
@@ -762,15 +763,33 @@ function lessonMain(doc) {
       const epoch = loadEpoch;
       if (img.getAttribute('src') === src && img.complete && img.naturalWidth > 0) return true;
       if (!await loadImage(imgNext, src, r) || epoch !== loadEpoch) return false;
+      if (typeof imgNext.decode === 'function') await imgNext.decode().catch(() => {});
+      if (epoch !== loadEpoch || r?.cancelled || !doc.defaultView || doc.defaultView.closed) return false;
       imgNext.hidden = false; void imgNext.offsetWidth; imgNext.style.opacity = '1';
       const ok = !r || await wait(r, 450); if (!ok || epoch !== loadEpoch) return false;
-      img.src = src; imgNext.style.opacity = '0'; imgNext.hidden = true; return true;
+      img.src = src;
+      if (typeof img.decode === 'function') await img.decode().catch(() => {});
+      if (epoch !== loadEpoch || r?.cancelled) return false;
+      imgNext.style.opacity = '0'; imgNext.hidden = true; return true;
     };
-    const hideTarget = ({ keepHotspot = false } = {}) => {
+    const clearValue = () => { valueBox.hidden = true; valueBox.textContent = ''; valueBox.className = 'shot-value'; };
+    const hasVisibleValue = () => !valueBox.hidden && (Boolean(valueBox.textContent) || valueBox.classList.contains('check'));
+    const preloadNext = i => {
+      const nextSrc = i < frames.length - 1 ? frames[i + 1]?.src : resultSrc;
+      const win = doc.defaultView;
+      const Img = win?.Image;
+      if (!win || win.closed || !nextSrc || !Img || nextSrc === preloadedSrc || nextSrc === img.getAttribute('src')) return;
+      try {
+        const pre = new Img(); pre.decoding = 'async'; pre.src = nextSrc;
+        preloadedSrc = nextSrc;
+        preloadedImg = pre;
+      } catch {}
+    };
+    const hideTarget = ({ keepHotspot = false, keepValue = false } = {}) => {
       shot.removeAttribute('data-dim'); shot.removeAttribute('data-practice');
       if (!keepHotspot) hotspot.hidden = true;
       spot.hidden = true; tip.hidden = true; cursor.hidden = true;
-      valueBox.hidden = true; valueBox.textContent = ''; valueBox.className = 'shot-value';
+      if (!keepValue) clearValue();
     };
     const revealTarget = (f, practice) => {
       place(spot, f); place(hotspot, f); place(valueBox, f);
@@ -779,15 +798,19 @@ function lessonMain(doc) {
       shot.setAttribute('data-dim', '');
       if (practice) shot.setAttribute('data-practice', ''); else shot.removeAttribute('data-practice');
     };
-    const showFrame = async (i, r, { crossfade = false, keepHotspot = false } = {}) => {
+    const showFrame = async (i, r, { crossfade = false, keepHotspot = false, keepValue = false } = {}) => {
       target = frames[i];
-      hideTarget({ keepHotspot });
+      hideTarget({ keepHotspot, keepValue });
       const sameSrc = img.getAttribute('src') === target.src && img.complete && img.naturalWidth > 0;
       const hasPrev = Boolean(img.getAttribute('src')) && img.complete && img.naturalWidth > 0;
-      const ok = sameSrc ? true : (crossfade && hasPrev ? await swap(target.src, r) : await loadImage(img, target.src, r));
+      const didSwap = !sameSrc && crossfade && hasPrev;
+      const ok = sameSrc ? true : (didSwap ? await swap(target.src, r) : await loadImage(img, target.src, r));
       if (!ok || r?.cancelled) return false;
-      if (typeof img.decode === 'function') await img.decode().catch(() => {});
-      return !r?.cancelled;
+      if (!sameSrc && !didSwap && typeof img.decode === 'function') await img.decode().catch(() => {});
+      if (r?.cancelled || !doc.defaultView || doc.defaultView.closed) return false;
+      if (keepValue) clearValue();
+      preloadNext(i);
+      return true;
     };
     const moveCursor = (x, y) => { cursorAt = { x, y }; cursor.style.left = pct(x); cursor.style.top = pct(y); };
     const perform = async (r, f) => {
@@ -821,9 +844,10 @@ function lessonMain(doc) {
       $('[data-step-status]').textContent = `第 ${step + 1} 步 / 共 ${frames.length} 步`;
     };
     const complete = () => { completed.add(step); rail[step]?.classList.add('done'); next.classList.add('ready'); shot.removeAttribute('data-practice'); if (step === frames.length - 1) next.textContent = '看结果'; };
-    const finish = async r => {
-      shot.removeAttribute('data-dim'); shot.removeAttribute('data-practice'); hotspot.hidden = true; spot.hidden = true; cursor.hidden = true; valueBox.hidden = true; tip.hidden = true;
+    const finish = async (r, { keepValue = false } = {}) => {
+      hideTarget({ keepValue });
       setCamera(1); if (!await swap(resultSrc, r)) return;
+      clearValue();
       done.hidden = false; next.disabled = true; next.textContent = '已完成'; playerState.textContent = '本课已完成，可查看下方交接';
       const saved = markLessonCompleted(lessonId);
       if (progressNote) {
@@ -832,16 +856,16 @@ function lessonMain(doc) {
       }
       if (!isLightboxOpen()) done.querySelector('h2,[data-done-title]')?.focus({ preventScroll: true });
     };
-    const stop = () => { loadEpoch++; mediaLoading = false; if (run) { run.cancelled = true; run = null; } imgNext.hidden = true; cursor.classList.remove('click'); };
+    const stop = () => { loadEpoch++; mediaLoading = false; if (run) { run.cancelled = true; run = null; } imgNext.style.opacity = '0'; imgNext.hidden = true; cursor.classList.remove('click'); };
     // 练习：先确保新画面完全呈现，再亮起高光并推近到操作位置，避免高光先于弹窗/容器出现。
-    const go = (i, user, { crossfade = false } = {}) => {
+    const go = (i, user, { crossfade = false, keepValue = false } = {}) => {
       stop(); step = Math.max(0, Math.min(frames.length - 1, i)); markStep();
       done.hidden = true; say(''); completed.delete(step); rail[step]?.classList.remove('done');
-      hideTarget(); setCamera(1);
+      hideTarget({ keepValue }); setCamera(1);
       // 透明交互热区提前就位（图片加载中仍由 mediaControls 禁用），避免键盘切步后 280ms 内无法聚焦热点。
       place(hotspot, frames[step]); hotspot.setAttribute('aria-label', frames[step].tip); hotspot.hidden = false;
       const r = run = { cancelled: false, paused: false };
-      showFrame(step, r, { crossfade, keepHotspot: true })
+      showFrame(step, r, { crossfade, keepHotspot: true, keepValue })
         .then(ok => ok && wait(r, crossfade ? 220 : 280))
         .then(ok => {
           if (!ok || run !== r) return false;
@@ -853,11 +877,11 @@ function lessonMain(doc) {
       idle();
       if (user && narrow()) $('[data-stage]')?.scrollIntoView?.({ block: 'start' });
     };
-    const demoStep = async r => {
+    const demoStep = async (r, { keepValue = false } = {}) => {
       const f = frames[step];
       r.stepElapsed = 0;
       setCamera(1);
-      if (!await showFrame(step, r, { crossfade: true })) return false;
+      if (!await showFrame(step, r, { crossfade: true, keepValue })) return false;
       if (!await wait(r, 250)) return false;
       revealTarget(f, false);
       cursor.hidden = false; moveCursor(cursorAt.x, cursorAt.y);
@@ -873,11 +897,13 @@ function lessonMain(doc) {
     const playAll = async () => {
       const r = run = { cancelled: false, paused: false }; playing = true; setPlayer('❚❚ 暂停', true, '演示中…');
       done.hidden = true; completed.delete(step); rail[step]?.classList.remove('done');
+      let carry = false;
       for (;;) {
-        if (!await demoStep(r)) return;
-        if (step === frames.length - 1) { await finish(r); break; }
+        if (!await demoStep(r, { keepValue: carry })) return;
+        carry = hasVisibleValue();
+        if (step === frames.length - 1) { await finish(r, { keepValue: carry }); break; }
         if (!await wait(r, 250)) return;
-        hideTarget(); setCamera(1); if (!await wait(r, 280)) return;
+        hideTarget({ keepValue: carry }); setCamera(1); if (!await wait(r, 280)) return;
         step++; markStep(); completed.delete(step); rail[step]?.classList.remove('done');
       }
       if (run === r) run = null; idle();
@@ -896,8 +922,10 @@ function lessonMain(doc) {
     hotspot.addEventListener('click', async event => {
       event.stopPropagation(); if (completed.has(step) || playing) return;
       stop();
+      clearValue();
       const r = run = { cancelled: false, paused: false };
       const currentStep = step, f = frames[currentStep];
+      place(valueBox, f);
       complete();
       zoomTo(f); showTip(f);
       cursor.hidden = false; moveCursor(f.x + Math.min(f.w * .5, .03), f.y + f.h * .55);
@@ -906,12 +934,13 @@ function lessonMain(doc) {
       if (f.kind === 'type' || f.kind === 'select') { valueBox.hidden = false; valueBox.textContent = f.value; }
       const holdMs = (f.kind === 'type' || f.kind === 'select') ? 450 : 300;
       if (!await wait(r, holdMs) || run !== r) return;
+      const carry = hasVisibleValue();
       if (currentStep === frames.length - 1) {
-        await finish(r);
+        await finish(r, { keepValue: carry });
         if (run === r) run = null;
         idle();
       } else {
-        go(currentStep + 1, false, { crossfade: true });
+        go(currentStep + 1, false, { crossfade: true, keepValue: carry });
       }
     });
     shot.addEventListener('click', () => { $('[data-stage]')?.focus?.({ preventScroll: true }); if (!completed.has(step) && !playing && done.hidden) say('点击亮起的位置'); });
@@ -923,9 +952,10 @@ function lessonMain(doc) {
     rail.forEach((b, i) => b.addEventListener('click', () => go(i, true)));
     prev.addEventListener('click', () => go(step - 1, true, { crossfade: true }));
     next.addEventListener('click', () => {
-      if (step === frames.length - 1) { stop(); if (!completed.has(step)) complete(); idle(); void finish(null); return; }
+      const carry = completed.has(step) && hasVisibleValue();
+      if (step === frames.length - 1) { stop(); if (!completed.has(step)) complete(); idle(); void finish(null, { keepValue: carry }); return; }
       if (!completed.has(step)) complete();
-      go(step + 1, true, { crossfade: true });
+      go(step + 1, true, { crossfade: true, keepValue: carry });
       if (isStandalone) panels[step]?.querySelector('h2')?.focus({ preventScroll: true });
     });
     $('[data-lesson-restart]')?.addEventListener('click', () => { completed.clear(); rail.forEach(b => b.classList.remove('done')); go(0); if (isStandalone) lesson.scrollIntoView?.({ block: 'start' }); });
@@ -992,7 +1022,9 @@ function lessonMain(doc) {
             setPlayer('▶ 继续', true, '已暂停');
           } else {
             stop();
-            idle();
+            clearValue();
+            if (done.hidden && img.getAttribute('src') !== frames[step].src) go(step);
+            else idle();
           }
         }
         return;
@@ -1016,12 +1048,12 @@ function lessonMain(doc) {
     lesson.addEventListener('keydown', onKeydown);
     const refresh = () => {
       syncPlayButton();
-      if (!mediaFailed && !mediaLoading && (!img.complete || !img.naturalWidth)) {
-        const r = run = { cancelled: false, paused: false };
-        void showFrame(step, r).then(ok => { if (ok && run === r) { revealTarget(target, !completed.has(step)); zoomTo(target); showTip(target); run = null; } });
+      if (!mediaFailed && !mediaLoading && !playing && !run && (!img.complete || !img.naturalWidth || (done.hidden && img.getAttribute('src') !== frames[step].src))) {
+        clearValue();
+        go(step);
       } else if (cam.z > 1 && done.hidden) zoomTo(target); else setCamera(1);
     };
-    controllers.set(lesson, { pause: () => { stop(); clearTimeout(hintTimer); idle(); }, refresh, syncPlayButton, onKeydown, setSpeed: applySpeed });
+    controllers.set(lesson, { pause: () => { stop(); clearValue(); clearTimeout(hintTimer); idle(); }, refresh, syncPlayButton, onKeydown, setSpeed: applySpeed });
     go(0);
   };
   // Hidden courses and embedded showcases must not load images or run animations. Search can expose several pages;

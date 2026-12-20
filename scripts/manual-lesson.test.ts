@@ -477,3 +477,234 @@ it('persists completed lesson IDs to localStorage, syncs done badges across star
   expect((privDom.window.document.querySelector('[data-lesson-done]') as HTMLElement).hidden).toBe(false);
  }finally{privDom.window.close();vi.useRealTimers();}
 });
+
+it('keeps filled value visible through zoom-out and crossfade without flicker, preloads next frame only for visible courses, and stacks shot-next above shot-value',async()=>{
+ // CSS stacking order: shot-img(0) < shot-spot(1) < shot-value(2) < shot-next(3) < shot-cursor(4)
+ const zOf=(sel:string)=>{const m=lessonStyles.match(new RegExp(`\\.${sel}\\{[^}]*z-index:(\\d+)`));return m?Number(m[1]):-1;};
+ expect(zOf('shot-img')).toBe(0);
+ expect(zOf('shot-spot')).toBe(1);
+ expect(zOf('shot-hotspot')).toBe(2);
+ expect(zOf('shot-value')).toBe(2);
+ expect(zOf('shot-next')).toBe(3);
+ expect(zOf('shot-cursor')).toBe(4);
+ expect(lessonStyles).toContain('.shot-hotspot:focus-visible{outline:3px solid #fff;outline-offset:2px;z-index:4}');
+ expect(lessonStyles).toContain('.shot[data-rate] .shot-img{transition-duration:calc(.45s / var(--play-rate,1))}');
+ expect(lessonStyles).toContain('.shot[data-rate] .shot-img,.shot[data-rate] .shot-cursor{transition:none}');
+
+ vi.useFakeTimers();
+ const dom=new JSDOM(renderLesson(settlement,loadCapture(WIKI,settlement)),{runScripts:'outside-only',pretendToBeVisual:true});
+ readyImages(dom.window);
+ const preloaded:string[]=[];
+ dom.window.Image=function(this:any){return {decoding:'',set src(val:string){preloaded.push(val);}};} as any;
+ const q=(s:string)=>dom.window.document.querySelector(s) as HTMLElement;
+ const click=(s:string)=>q(s).click();
+ try{
+  dom.window.eval(lessonRuntime);
+  // Step 0 preloads step 1 frame (02.webp).
+  await vi.advanceTimersByTimeAsync(100);
+  expect(preloaded).toContain('assets/lessons/settlement/02.webp');
+
+  // Demo playAll from step 5 (type) into step 6: valueBox must stay visible during zoom-out AND crossfade, then clear once step 6 frame replaces it.
+  click('[data-step="5"]');
+  await vi.advanceTimersByTimeAsync(1200);
+  click('[data-play]');
+  // Wait until step 5 typing finishes and step 5 marks done (stays on step 5).
+  let safety=0;
+  while(!q('[data-step="5"]').classList.contains('done') && safety++<120){await vi.advanceTimersByTimeAsync(100);}
+  expect(q('[data-step="5"]').classList.contains('done')).toBe(true);
+  expect(q('[data-value]').hidden).toBe(false);
+  expect(q('[data-value]').textContent).toBe(settlement.steps[5].fill);
+  // During the 250ms hold + 280ms zoom-out back to fullscreen, camera resets to scale(1) and filled text must NOT vanish.
+  await vi.advanceTimersByTimeAsync(350);
+  expect(q('[data-camera]').style.transform).toContain('scale(1)');
+  expect(q('[data-value]').hidden).toBe(false);
+  expect(q('[data-value]').textContent).toBe(settlement.steps[5].fill);
+  // During step 6 crossfade (450ms), imgNext fades over valueBox at opacity 1 while valueBox remains intact.
+  await vi.advanceTimersByTimeAsync(250);
+  expect(q('[data-step-status]').textContent).toContain('第 7 步');
+  expect((q('[data-img-next]') as HTMLImageElement).hidden).toBe(false);
+  expect((q('[data-img-next]') as HTMLImageElement).style.opacity).toBe('1');
+  expect(q('[data-value]').hidden).toBe(false);
+  expect(q('[data-value]').textContent).toBe(settlement.steps[5].fill);
+  // Resizing during crossfade must NOT interrupt playback or clear valueBox.
+  dom.window.dispatchEvent(new dom.window.Event('resize'));
+  expect(q('[data-play]').getAttribute('data-state')).toBe('playing');
+  expect(q('[data-value]').hidden).toBe(false);
+  expect(q('[data-value]').textContent).toBe(settlement.steps[5].fill);
+  expect((q('[data-img-next]') as HTMLImageElement).hidden).toBe(false);
+  // After crossfade finishes, img swaps to 07.webp and valueBox clears cleanly.
+  await vi.advanceTimersByTimeAsync(350);
+  expect((q('[data-img]') as HTMLImageElement).getAttribute('src')).toBe('assets/lessons/settlement/07.webp');
+  expect(q('[data-value]').hidden).toBe(true);
+  expect(q('[data-value]').textContent).toBe('');
+
+  // Pause & jump back to step 4 (check): check badge survives zoom-out + crossfade and resets className afterward.
+  click('[data-play]');
+  click('[data-step="4"]');
+  await vi.advanceTimersByTimeAsync(1200);
+  click('[data-play]');
+  let sc=0;
+  while(!q('[data-step="4"]').classList.contains('done') && sc++<120){await vi.advanceTimersByTimeAsync(100);}
+  expect(q('[data-value]').hidden).toBe(false);
+  expect(q('[data-value]').classList.contains('check')).toBe(true);
+  await vi.advanceTimersByTimeAsync(600);
+  expect(q('[data-step-status]').textContent).toContain('第 6 步');
+  expect(q('[data-value]').hidden).toBe(false);
+  expect(q('[data-value]').classList.contains('check')).toBe(true);
+  await vi.advanceTimersByTimeAsync(450);
+  expect(q('[data-value]').hidden).toBe(true);
+  expect(q('[data-value]').className).toBe('shot-value');
+
+  // Pause & test completed-step next click carries valueBox through crossfade and clears afterward.
+  click('[data-play]');
+  click('[data-step="5"]');
+  await vi.advanceTimersByTimeAsync(1200);
+  click('[data-play]');
+  let sDone=0;
+  while(!q('[data-step="5"]').classList.contains('done') && sDone++<120){await vi.advanceTimersByTimeAsync(100);}
+  click('[data-play]'); // pause while completed step 5 still displays full value
+  expect(q('[data-step="5"]').classList.contains('done')).toBe(true);
+  expect(q('[data-value]').hidden).toBe(false);
+  click('[data-lesson-next]');
+  await vi.advanceTimersByTimeAsync(100);
+  expect(q('[data-value]').hidden).toBe(false);
+  expect(q('[data-value]').textContent).toBe(settlement.steps[5].fill);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(q('[data-value]').hidden).toBe(true);
+
+  // Double Escape during crossfade clears valueBox AND reloads frames[step].src cleanly.
+  click('[data-step="5"]');
+  await vi.advanceTimersByTimeAsync(1200);
+  click('[data-play]');
+  let sEsc=0;
+  while(!q('[data-step="5"]').classList.contains('done') && sEsc++<120){await vi.advanceTimersByTimeAsync(100);}
+  await vi.advanceTimersByTimeAsync(600);
+  expect(q('[data-step-status]').textContent).toContain('第 7 步');
+  expect((q('[data-img-next]') as HTMLImageElement).hidden).toBe(false);
+  const lessonEl=q('[data-lesson]');
+  lessonEl.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+  lessonEl.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+  expect(q('[data-value]').hidden).toBe(true);
+  expect(q('[data-value]').textContent).toBe('');
+  await vi.advanceTimersByTimeAsync(100);
+  expect((q('[data-img]') as HTMLImageElement).getAttribute('src')).toBe('assets/lessons/settlement/07.webp');
+
+  // Practice hotspot click carries value through zoom-out + crossfade, AND early hotspot trigger during crossfade clears previous value (no leak into click step).
+  click('[data-step="5"]');
+  await vi.advanceTimersByTimeAsync(1200);
+  expect(q('[data-value]').hidden).toBe(true);
+  click('[data-hotspot]');
+  await vi.advanceTimersByTimeAsync(200);
+  expect(q('[data-value]').hidden).toBe(false);
+  expect(q('[data-value]').textContent).toBe(settlement.steps[5].fill);
+  // Right after 450ms hold transitions to step 6, valueBox still holds text during crossfade.
+  await vi.advanceTimersByTimeAsync(400);
+  expect(q('[data-step-status]').textContent).toContain('第 7 步');
+  expect(q('[data-value]').hidden).toBe(false);
+  expect(q('[data-value]').textContent).toBe(settlement.steps[5].fill);
+  // Trigger step 6 (click) hotspot EARLY mid-crossfade: old value must clear immediately instead of leaking into finish().
+  click('[data-hotspot]');
+  expect(q('[data-value]').hidden).toBe(true);
+  expect(q('[data-value]').textContent).toBe('');
+  await vi.advanceTimersByTimeAsync(900);
+  expect(q('[data-lesson-done]').hidden).toBe(false);
+
+  // Clicking prev clears valueBox immediately even if mid-display (never drags old text backwards).
+  click('[data-step="5"]');
+  await vi.advanceTimersByTimeAsync(1200);
+  click('[data-replay]');
+  await vi.advanceTimersByTimeAsync(1600);
+  expect(q('[data-value]').hidden).toBe(false);
+  click('[data-lesson-prev]');
+  expect(q('[data-value]').hidden).toBe(true);
+  expect(q('[data-value]').textContent).toBe('');
+  // Mid-typing next click does NOT carry partial text to the next step.
+  click('[data-step="5"]');
+  await vi.advanceTimersByTimeAsync(1200);
+  click('[data-replay]');
+  await vi.advanceTimersByTimeAsync(1600);
+  expect(q('[data-step="5"]').classList.contains('done')).toBe(false);
+  expect(q('[data-value]').hidden).toBe(false);
+  click('[data-lesson-next]');
+  expect(q('[data-value]').hidden).toBe(true);
+  expect(q('[data-value]').textContent).toBe('');
+  // Replay on same step clears valueBox immediately and restarts cleanly.
+  click('[data-step="5"]');
+  await vi.advanceTimersByTimeAsync(1200);
+  click('[data-play]');
+  let s2=0;
+  while(!q('[data-step="5"]').classList.contains('done') && s2++<120){await vi.advanceTimersByTimeAsync(100);}
+  click('[data-play]');
+  expect(q('[data-value]').hidden).toBe(false);
+  click('[data-replay]');
+  expect(q('[data-value]').hidden).toBe(true);
+  expect((q('[data-img-next]') as HTMLImageElement).style.opacity).toBe('0');
+ }finally{dom.window.close();vi.useRealTimers();}
+
+ // Last-step type -> finish() keeps filled value visible through zoom-out and result.webp crossfade, then clears.
+ vi.useFakeTimers();
+ const lastType={...settlement,id:'tutorial-last-type',steps:settlement.steps.map((s:any,idx:number)=>idx===settlement.steps.length-1?{...s,kind:'type',fill:'FINAL-NOTE'}:s)};
+ const baseCap=loadCapture(WIKI,settlement);
+ const lastTypeCap={...baseCap,frames:baseCap.frames.map((f:any,idx:number)=>idx===baseCap.frames.length-1?{...f,kind:'type',value:'FINAL-NOTE'}:f)};
+ const lDom=new JSDOM(renderLesson(lastType,lastTypeCap),{runScripts:'outside-only',pretendToBeVisual:true});
+ readyImages(lDom.window);
+ const lq=(s:string)=>lDom.window.document.querySelector(s) as HTMLElement;
+ try{
+  lDom.window.eval(lessonRuntime);
+  lq(`[data-step="${lastType.steps.length-1}"]`).click();
+  await vi.advanceTimersByTimeAsync(1200);
+  lq('[data-play]').click();
+  let sf=0;
+  while(!lq(`[data-step="${lastType.steps.length-1}"]`).classList.contains('done') && sf++<120){await vi.advanceTimersByTimeAsync(100);}
+  expect(lq('[data-value]').hidden).toBe(false);
+  expect(lq('[data-value]').textContent).toBe('FINAL-NOTE');
+  // During result.webp crossfade, valueBox remains visible.
+  await vi.advanceTimersByTimeAsync(150);
+  expect((lq('[data-img-next]') as HTMLImageElement).hidden).toBe(false);
+  expect(lq('[data-value]').hidden).toBe(false);
+  expect(lq('[data-value]').textContent).toBe('FINAL-NOTE');
+  await vi.advanceTimersByTimeAsync(450);
+  expect(lq('[data-lesson-done]').hidden).toBe(false);
+  expect(lq('[data-value]').hidden).toBe(true);
+ }finally{lDom.window.close();vi.useRealTimers();}
+
+ // Showcase tab switch mid-crossfade pauses & clears valueBox, then switching back recovers current step screenshot cleanly.
+ vi.useFakeTimers();
+ const scRows=[
+  {id:settlement.id,lesson:settlement,capture:loadCapture(WIKI,settlement),contentSha256:'a'.repeat(64)},
+  {id:'tutorial-quote-send',lesson:lessons.find(l=>l.id==='tutorial-quote-send')!,capture:loadCapture(WIKI,lessons.find(l=>l.id==='tutorial-quote-send')!),contentSha256:'b'.repeat(64)},
+ ];
+ const scDom=new JSDOM(`<input id="q">${renderLessonShowcase(scRows,{title:'中断恢复剧场',variant:'chapter',showcaseId:'pause-sc'})}`,{runScripts:'outside-only',pretendToBeVisual:true});
+ readyImages(scDom.window);
+ try{
+  scDom.window.eval(lessonRuntime);
+  const panes=[...scDom.window.document.querySelectorAll<HTMLElement>('[data-showcase-pane]')];
+  const tabs=[...scDom.window.document.querySelectorAll<HTMLButtonElement>('[data-showcase-tab]')];
+  (panes[0].querySelector('[data-step="5"]') as HTMLButtonElement).click();
+  await vi.advanceTimersByTimeAsync(1200);
+  (panes[0].querySelector('[data-play]') as HTMLButtonElement).click();
+  let sp=0;
+  while(!panes[0].querySelector('[data-step="5"]')!.classList.contains('done') && sp++<120){await vi.advanceTimersByTimeAsync(100);}
+  await vi.advanceTimersByTimeAsync(600);
+  expect((panes[0].querySelector('[data-img-next]') as HTMLImageElement).hidden).toBe(false);
+  // Switch away to tab 1 -> pane 0 pauses & clears valueBox; switch back -> recovers 07.webp cleanly.
+  tabs[1].click();
+  expect((panes[0].querySelector('[data-value]') as HTMLElement).hidden).toBe(true);
+  tabs[0].click();
+  await vi.advanceTimersByTimeAsync(100);
+  expect((panes[0].querySelector('[data-img]') as HTMLImageElement).getAttribute('src')).toContain('07.webp');
+ }finally{scDom.window.close();vi.useRealTimers();}
+
+ // Hidden courses must NOT preload any next frame.
+ vi.useFakeTimers();
+ const hDom=new JSDOM(renderLesson(settlement,loadCapture(WIKI,settlement)),{runScripts:'outside-only',pretendToBeVisual:true});
+ readyImages(hDom.window);
+ const hiddenPreloaded:string[]=[];
+ hDom.window.Image=function(this:any){return {decoding:'',set src(val:string){hiddenPreloaded.push(val);}};} as any;
+ (hDom.window.document.querySelector('[data-lesson]') as HTMLElement).hidden=true;
+ try{
+  hDom.window.eval(lessonRuntime);
+  await vi.advanceTimersByTimeAsync(300);
+  expect(hiddenPreloaded).toHaveLength(0);
+ }finally{hDom.window.close();vi.useRealTimers();}
+});
