@@ -192,6 +192,37 @@ describe('grantEntitiesToTeam 授权', () => {
     expect(dissolvedRes.ok).toBe(false);
     expect(dissolvedRes.error!.code).toBe('TEAM_DISSOLVED');
     expect(dissolvedStatusPrisma.$transaction).not.toHaveBeenCalled();
+
+    const missingStatusPrisma = makePrisma({
+      teamFindUnique: vi.fn().mockResolvedValue({ id: 'team_1', deletedAt: null }),
+    });
+    const missingStatusRes = await createTeamShareService(missingStatusPrisma).grantEntitiesToTeam(MANAGER, 'team_1', [{ entityType: 'relation', entityId: 'REL__1', permission: 'read' }]);
+    expect(missingStatusRes.ok).toBe(false);
+    expect(missingStatusRes.error!.code).toBe('INVALID_GRANT');
+    expect(missingStatusPrisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('W163 P2: isTeamLeader / canManageTeam excludes dissolved and inactive teams in both queries', async () => {
+    const teamMemberFindFirst = vi.fn().mockImplementation(async ({ where }: any) => {
+      if (where?.team?.deletedAt === null && where?.team?.status === 'active') return null;
+      return { id: 'tm_stale_leader' };
+    });
+    const teamFindFirst = vi.fn().mockImplementation(async ({ where }: any) => {
+      if (where?.deletedAt === null && where?.status === 'active') return null;
+      return { id: 'team_inactive' };
+    });
+    const prisma = makePrisma({ teamMemberFindFirst, teamFindFirst });
+    const svc = createTeamShareService(prisma);
+
+    expect(await svc.canManageTeam(SALES, 'team_inactive')).toBe(false);
+    expect(teamMemberFindFirst).toHaveBeenCalledWith({
+      where: { teamId: 'team_inactive', userId: SALES.userId, role: 'leader', leftAt: null, team: { deletedAt: null, status: 'active' } },
+      select: { id: true },
+    });
+    expect(teamFindFirst).toHaveBeenCalledWith({
+      where: { id: 'team_inactive', leaderId: SALES.userId, deletedAt: null, status: 'active' },
+      select: { id: true },
+    });
   });
 
   it('T-14：实体已软删 → ENTITY_NOT_FOUND', async () => {
@@ -702,6 +733,65 @@ describe('getActiveGrantedRelationIds 归属解析', () => {
     expect(grantFindMany).toHaveBeenCalledWith(expect.objectContaining({
       where: { entityType: 'relation', entityId: 'REL__1', revokedAt: null, team: { deletedAt: null, status: 'active' } },
     }));
+  });
+
+  it('W163 P2: getMyTeamSharesForEntities & resolveRelationAccess filter team.status=active', async () => {
+    const grantFindMany = vi.fn().mockResolvedValue([{ entityId: 'REL__2' }]);
+    const grantFindFirst = vi.fn().mockResolvedValue({ permission: 'read' });
+    const prisma = makePrisma({
+      relationFindFirst: vi.fn().mockResolvedValue({ id: 'REL__2', ownerId: 'user_other', departmentId: 'dept_9', salesRepIds: [] }),
+      teamMemberFindMany: vi.fn().mockResolvedValue([{ teamId: 'team_1' }]),
+      grantFindMany,
+      grantFindFirst,
+    });
+    const svc = createTeamShareService(prisma);
+
+    await svc.getMyTeamSharesForEntities('user_1', 'relation', ['REL__2']);
+    expect(grantFindMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: {
+        entityType: 'relation',
+        entityId: { in: ['REL__2'] },
+        teamId: { in: ['team_1'] },
+        revokedAt: null,
+        team: { deletedAt: null, status: 'active' },
+      },
+    }));
+
+    expect(await svc.resolveRelationAccess(MANAGER, 'REL__2', { fresh: true })).toBe('team-read');
+    expect(grantFindFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: {
+        entityId: 'REL__2',
+        entityType: 'relation',
+        revokedAt: null,
+        team: { deletedAt: null, status: 'active' },
+        teamId: { in: ['team_1'] },
+      },
+    }));
+  });
+
+  it('W163 P2: loadUserTeamsUncached filters team.status=active on both membership and grant lookups', async () => {
+    const teamMemberFindMany = vi.fn().mockResolvedValue([{ teamId: 'team_active' }]);
+    const grantFindMany = vi.fn().mockImplementation(async ({ where }: any) => {
+      if (where?.team?.status !== 'active') return [{ entityId: 'REL_STALE' }];
+      return [{ entityId: 'REL_ACTIVE' }];
+    });
+    const svc = createTeamShareService(makePrisma({ teamMemberFindMany, grantFindMany }));
+
+    const ids = await svc.getActiveGrantedRelationIds('user_1', { fresh: true, companyId: 'co-1' });
+    expect(ids).toEqual(['REL_ACTIVE']);
+    expect(teamMemberFindMany).toHaveBeenCalledWith({
+      where: { userId: 'user_1', leftAt: null, team: { deletedAt: null, status: 'active', department: { companyId: 'co-1' } } },
+      select: { teamId: true },
+    });
+    expect(grantFindMany).toHaveBeenCalledWith({
+      where: {
+        teamId: { in: ['team_active'] },
+        entityType: 'relation',
+        revokedAt: null,
+        team: { deletedAt: null, status: 'active', department: { companyId: 'co-1' } },
+      },
+      select: { entityId: true },
+    });
   });
 });
 

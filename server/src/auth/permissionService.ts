@@ -26,6 +26,7 @@ import { COMPANY_ADMINISTRATION_SCOPES, isCompanyAdministrator } from './company
 import type { AgentRole } from '../agent/types';
 import type { TokenPayload } from './service';
 import { businessError } from '../shared/errorCodes';
+import { logger } from '../lib/logger';
 
 // 单一权威真源从 server/src/_shared/rolePermissionMatrix.ts 引用（与 seed 脚本 & 前端共用同一文件内容，
 // 通过快照副本绕过 tsconfig rootDir 限制；权威源仍为根 lib/rolePermissionMatrix.ts）
@@ -327,32 +328,55 @@ export function createPermissionService(opts: PermissionServiceOptions) {
     allowedTeamIds?: string[];
   }
 
-  /** 本人在册的小组 id（小组本身未软删）。模型缺失/查询失败一律视为无组，绝不放大视野。 */
+  /** 本人在册的小组 id（小组未软删且 status=active，按所属部门关联公司）。模型缺失/查询失败一律视为无组，绝不放大视野。 */
   async function resolveActiveTeamIds(userId: string): Promise<string[]> {
+    const teamMember = (prisma as any).teamMember;
+    if (typeof teamMember?.findMany !== 'function') return [];
     try {
       const companyId = currentCompanyId();
       if (companyId === null) return [];
-      const rows = await (prisma as any).teamMember.findMany({
-        where: { userId, leftAt: null, team: { deletedAt: null, ...(companyId ? { companyId } : {}) } },
+      const rows = await teamMember.findMany({
+        where: {
+          userId,
+          leftAt: null,
+          team: { deletedAt: null, status: 'active', ...(companyId ? { department: { companyId } } : {}) },
+        },
         select: { teamId: true },
       });
       return Array.from(new Set((rows ?? []).map((r: any) => r.teamId).filter(Boolean)));
-    } catch {
+    } catch (error) {
+      logger.warn('[permissionService] resolveActiveTeamIds failed, degrading to empty team set', {
+        userId,
+        errorName: error instanceof Error ? error.name : undefined,
+        error: error instanceof Error ? error.message : String(error),
+      });
       return [];
     }
   }
 
   /** 小组在册成员 id ∪ 本人（去重、去空） */
   async function resolveTeamMemberIds(teamIds: string[], selfUserId: string): Promise<string[]> {
+    const teamMember = (prisma as any).teamMember;
+    if (typeof teamMember?.findMany !== 'function') return [selfUserId];
     try {
       const companyId = currentCompanyId();
       if (companyId === null) return [selfUserId];
-      const rows = await (prisma as any).teamMember.findMany({
-        where: { teamId: { in: teamIds }, leftAt: null, ...(companyId ? { team: { deletedAt: null, companyId } } : {}) },
+      const rows = await teamMember.findMany({
+        where: {
+          teamId: { in: teamIds },
+          leftAt: null,
+          team: { deletedAt: null, status: 'active', ...(companyId ? { department: { companyId } } : {}) },
+        },
         select: { userId: true },
       });
       return Array.from(new Set([...(rows ?? []).map((r: any) => r.userId), selfUserId].filter(Boolean)));
-    } catch {
+    } catch (error) {
+      logger.warn('[permissionService] resolveTeamMemberIds failed, degrading to self', {
+        selfUserId,
+        teamCount: teamIds.length,
+        errorName: error instanceof Error ? error.name : undefined,
+        error: error instanceof Error ? error.message : String(error),
+      });
       return [selfUserId]; // 查询失败也不能把人挡在自己数据之外
     }
   }

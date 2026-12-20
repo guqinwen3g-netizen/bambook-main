@@ -245,14 +245,14 @@ export function createTeamShareService(prisma: PrismaClient) {
   }
 
   async function isTeamLeader(actor: TokenPayload, teamId: string): Promise<boolean> {
-    // TeamMember.role='leader' 为准（headId 类权威字段是 leaderId）
+    // TeamMember.role='leader' 为准（headId 类权威字段是 leaderId）；已解散/停用组不再授予组长管理资格
     const leaderMembership = await prisma.teamMember.findFirst({
-      where: { teamId, userId: actor.userId, role: 'leader', leftAt: null },
+      where: { teamId, userId: actor.userId, role: 'leader', leftAt: null, team: { deletedAt: null, status: 'active' } },
       select: { id: true },
     });
     if (leaderMembership) return true;
     const team = await prisma.team.findFirst({
-      where: { id: teamId, leaderId: actor.userId, deletedAt: null },
+      where: { id: teamId, leaderId: actor.userId, deletedAt: null, status: 'active' },
       select: { id: true },
     });
     return Boolean(team);
@@ -324,7 +324,7 @@ export function createTeamShareService(prisma: PrismaClient) {
       if ((team.deletedAt !== null && team.deletedAt !== undefined) || team.status === 'dissolved') {
         return fail('TEAM_DISSOLVED', '小组已解散，无法授权');
       }
-      if (team.status !== undefined && team.status !== 'active') {
+      if (team.status !== 'active') {
         return fail('INVALID_GRANT', '小组已停用，无法授权');
       }
 
@@ -591,7 +591,7 @@ export function createTeamShareService(prisma: PrismaClient) {
         entityId: { in: entityIds },
         teamId: { in: teamIds },
         revokedAt: null,
-        team: { deletedAt: null },
+        team: { deletedAt: null, status: 'active' },
       },
       include: { team: { select: { id: true, name: true } } },
       orderBy: { grantedAt: 'desc' },
@@ -630,7 +630,7 @@ export function createTeamShareService(prisma: PrismaClient) {
         entityId: relationId,
         entityType: 'relation',
         revokedAt: null,
-        team: { deletedAt: null },
+        team: { deletedAt: null, status: 'active' },
         teamId: { in: teams.teamIds },
       },
       orderBy: { grantedAt: 'desc' },

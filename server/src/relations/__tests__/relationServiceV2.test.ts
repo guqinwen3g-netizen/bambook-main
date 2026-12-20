@@ -210,6 +210,10 @@ describe('listRelations 客户列表', () => {
     });
     const listCall = prisma.relation.findMany.mock.calls.find((c: any) => !c[0].select?.id);
     const where = listCall[0].where;
+    expect(prisma.teamDataGrant.findMany).toHaveBeenCalledWith({
+      where: { teamId: 'team_1', entityType: 'relation', revokedAt: null, team: { deletedAt: null, status: 'active' } },
+      select: { entityId: true },
+    });
     expect(where.id).toBeUndefined();
     expect(where.AND).toEqual(
       expect.arrayContaining([

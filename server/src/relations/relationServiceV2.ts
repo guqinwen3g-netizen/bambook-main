@@ -386,7 +386,7 @@ export function createRelationServiceV2(prisma: PrismaClient) {
       if (filter.teamId) {
         // DR-042 §8.2 组筛选器：只看某个组的共享数据（与 scope / bizScope 求交）
         const teamGrantIds = await (prisma as any).teamDataGrant.findMany({
-          where: { teamId: filter.teamId, entityType: 'relation', revokedAt: null, team: { deletedAt: null } },
+          where: { teamId: filter.teamId, entityType: 'relation', revokedAt: null, team: { deletedAt: null, status: 'active' } },
           select: { entityId: true },
         });
         idFilters.push({ id: { in: teamGrantIds.map((g: any) => g.entityId) } });

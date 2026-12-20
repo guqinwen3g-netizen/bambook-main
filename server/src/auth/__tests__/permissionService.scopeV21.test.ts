@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createPermissionService } from '../permissionService';
+import { runWithCompanyContext } from '../requestCompanyContext';
+import { logger } from '../../lib/logger';
 import { resolveWriteKind } from '../../_shared/rolePermissionMatrix';
 
 /**
@@ -144,5 +146,90 @@ describe('v2.2 视野口径：sales 档案图书馆化（all + write:self）', (
     const resolver = await svc.getDataScopeResolver({ userId: 'user_combo', roles: ['sales', 'manager'] } as any, 'orders');
     expect(resolver.rule.kind).toBe('team');
     expect(resolver.allowedUserIds).toEqual(expect.arrayContaining(['user_combo', 'colleague']));
+  });
+
+  it('W163 P1: team scope uses team.department.companyId + deletedAt:null + status:active (never team.companyId)', async () => {
+    const prisma = makePrisma();
+    const svc = createPermissionService({ prisma });
+    const resolver = await runWithCompanyContext('co-1', () => svc.getDataScopeResolver(SALES_ACTOR, 'orders'));
+
+    expect(resolver.rule.kind).toBe('team');
+    expect(resolver.allowedTeamIds).toEqual(['team_a']);
+    expect(resolver.allowedUserIds).toEqual(expect.arrayContaining(['user_sales', 'user_colleague']));
+    expect(resolver.allowedUserIds).not.toContain('user_other');
+    expect(prisma.teamMember.findMany).toHaveBeenCalledTimes(2);
+    for (const [args] of prisma.teamMember.findMany.mock.calls) {
+      expect(args.where.team).toEqual({
+        deletedAt: null,
+        status: 'active',
+        department: { companyId: 'co-1' },
+      });
+      expect('companyId' in args.where.team).toBe(false);
+    }
+
+    // 无公司上下文（undefined）时两次查询均保留 deletedAt: null 与 status: 'active'
+    const noCtxPrisma = makePrisma();
+    await createPermissionService({ prisma: noCtxPrisma }).getDataScopeResolver(SALES_ACTOR, 'orders');
+    expect(noCtxPrisma.teamMember.findMany).toHaveBeenCalledTimes(2);
+    for (const [args] of noCtxPrisma.teamMember.findMany.mock.calls) {
+      expect(args.where.team).toEqual({ deletedAt: null, status: 'active' });
+    }
+
+    // 显式 null 公司上下文直接退化为本人，不查 teamMember
+    const nullCtxPrisma = makePrisma();
+    const nullRes = await runWithCompanyContext(null, () =>
+      createPermissionService({ prisma: nullCtxPrisma }).getDataScopeResolver(SALES_ACTOR, 'orders'),
+    );
+    expect(nullRes.rule.kind).toBe('self');
+    expect(nullRes.allowedUserIds).toEqual(['user_sales']);
+    expect(nullCtxPrisma.teamMember.findMany).not.toHaveBeenCalled();
+  });
+
+  it('W163 P1: logs warn on real teamMember query errors while staying silent for mocks missing teamMember', async () => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => logger);
+    try {
+      // mock 缺失 teamMember 模型：静默退化，不产生告警噪声
+      const missingModelPrisma = makePrisma();
+      delete missingModelPrisma.teamMember;
+      const missingRes = await createPermissionService({ prisma: missingModelPrisma }).getDataScopeResolver(SALES_ACTOR, 'orders');
+      expect(missingRes.allowedTeamIds).toEqual([]);
+      expect(missingRes.allowedUserIds).toEqual(['user_sales']);
+      expect(warnSpy).not.toHaveBeenCalled();
+
+      // resolveActiveTeamIds 查询异常：fail-closed 退化且记录 warn
+      const errPrisma = makePrisma();
+      errPrisma.teamMember.findMany = vi.fn().mockRejectedValue(Object.assign(new Error('Unknown arg companyId'), { name: 'PrismaClientValidationError' }));
+      const errRes = await runWithCompanyContext('co-1', () =>
+        createPermissionService({ prisma: errPrisma }).getDataScopeResolver(SALES_ACTOR, 'orders'),
+      );
+      expect(errRes.allowedTeamIds).toEqual([]);
+      expect(errRes.allowedUserIds).toEqual(['user_sales']);
+      expect(warnSpy).toHaveBeenCalledWith(
+        '[permissionService] resolveActiveTeamIds failed, degrading to empty team set',
+        expect.objectContaining({
+          userId: 'user_sales',
+          errorName: 'PrismaClientValidationError',
+          error: 'Unknown arg companyId',
+        }),
+      );
+
+      // resolveTeamMemberIds 查询异常：保底本人且记录 warn
+      warnSpy.mockClear();
+      const memberErrPrisma = makePrisma();
+      memberErrPrisma.teamMember.findMany = vi.fn()
+        .mockResolvedValueOnce([{ teamId: 'team_a' }])
+        .mockRejectedValueOnce(new Error('DB_TIMEOUT'));
+      const memberErrRes = await runWithCompanyContext('co-1', () =>
+        createPermissionService({ prisma: memberErrPrisma }).getDataScopeResolver(SALES_ACTOR, 'orders'),
+      );
+      expect(memberErrRes.allowedTeamIds).toEqual(['team_a']);
+      expect(memberErrRes.allowedUserIds).toEqual(['user_sales']);
+      expect(warnSpy).toHaveBeenCalledWith(
+        '[permissionService] resolveTeamMemberIds failed, degrading to self',
+        expect.objectContaining({ selfUserId: 'user_sales', teamCount: 1, error: 'DB_TIMEOUT' }),
+      );
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });
