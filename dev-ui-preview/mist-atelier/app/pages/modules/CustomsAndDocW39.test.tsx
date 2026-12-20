@@ -10,6 +10,7 @@ import type { CustomsDeclarationItem } from '../../../../../server/src/shared/mi
 import type { MistLetterOfCredit } from '../../../../../server/src/shared/mistLetterOfCredit';
 import { Nav } from '../../nav';
 import { MistPresentedErrorContext } from '../../runtime/errorPresentation';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 
 const store = vi.hoisted(() => ({
   state: null as MistState | null,
@@ -1045,5 +1046,28 @@ describe('W39-2.3: LetterOfCredits 不符点处理与关联水单并列展示及
     await act(async () => row2.click());
     const cancelledDetail = host.querySelector('[data-lc-detail="lc-w39-cancelled"]') as HTMLElement;
     expect(cancelledDetail.querySelector('input[type="file"]')).toBeNull();
+  });
+
+  it('W178: renders dynamic actionError verbatim inside Banner in en-US without double uiText wrapping', async () => {
+    await ensureEnglishCatalogue();
+    setInterfaceLanguage('en-US');
+    try {
+      const st = createMistState({ id: () => crypto.randomUUID(), now: '2026-10-13T10:00:00Z', actorName: '单证 林' }, 'empty');
+      st.settings.companyProfile = { legalName: '竹语' } as any;
+      st.orders.push({ id: 'o-178', code: 'SO-178', type: 'garment', customerId: 'c', customer: 'Cedar', currency: 'USD' } as any);
+      st.orderLines.push({ id: 'l-178', orderId: 'o-178', name: '大衣', style: 'COAT-178', img: 'coat', qty: 10, unit: '件', price: 10, made: 10, qc: 10 } as any);
+      st.fulfillment.shipments.push({ id: 's-178', code: 'S-178', customerId: 'c', customer: 'Cedar', domain: 'garment', consignee: 'Cedar', mode: 'sea', portOfLoading: '上海', portOfDischarge: 'Felixstowe', incoterm: 'FOB', plannedDate: '2099-01-01', booking: '', lines: [{ orderId: 'o-178', lineId: 'l-178', quantity: 10, factoryConfirmedAt: '2026-10-09' }], note: '', fileIds: [], state: 'preparing', requestedBy: '业务', requesterId: 'biz', createdAt: '2026-10-08T08:00:00Z' } as FulfillmentShipment);
+      const rec: FulfillmentCustoms = { id: 'c-178', shipmentId: 's-178', code: 'CUS-178', status: 'draft', declarationNo: '', broker: '报关行', hsCode: '6202', origin: 'CN', tradeMode: '一般贸易', declaredAt: '', clearedAt: '', evidence: '', fileIds: [], note: '' };
+      const runMock = vi.fn().mockRejectedValueOnce(new Error('确认关闭'));
+      renderNode(<CustomsItemsBlock record={rec} state={st} can locked={false} run={runMock} open={vi.fn()} onClassify={vi.fn()} />, { view: 'customs' });
+      await act(async () => {
+        getByRole(host, 'button', { name: 'Generate customs draft' }).click();
+      });
+      const alert = getByRole(host, 'alert');
+      expect(alert.textContent).toContain('确认关闭');
+      expect(alert.textContent).not.toContain('Confirm close');
+    } finally {
+      setInterfaceLanguage('zh-CN');
+    }
   });
 });

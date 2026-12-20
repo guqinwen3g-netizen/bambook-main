@@ -30,12 +30,33 @@ import { readLetterOfCredits } from '../../../../../server/src/shared/mistLetter
 import { MODE_LABEL, packedFor, packingMatched, shipmentStage, STAGE_LABEL, STAGE_TONE } from './ShipmentsPage';
 import { COUNTRIES, CUSTOMS_TRADE_MODES } from '../../runtime/tradeOptions';
 import { FailureNotice } from '../../runtime/FailureNotice';
+import { MistPresentedErrorContext } from '../../runtime/errorPresentation';
 import { platformBusinessDate } from '../../../../../server/src/shared/mistPlatform';
 import { buildSafeCsv, downloadGeneratedBlob, requestGeneratedExport, sanitizeExportFilename } from '../../runtime/exportRequests';
 
 const PAGE_SIZE = 20;
 const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+export function createDialogRevisionStack() {
+  let entries: Array<{ token: symbol; revision: number | undefined }> = [];
+  return {
+    push(revision: number | undefined) {
+      const token = Symbol('customs-dialog-submit');
+      entries.push({ token, revision });
+      return token;
+    },
+    remove(token: symbol) {
+      const index = entries.findIndex(entry => entry.token === token);
+      if (index !== -1) entries.splice(index, 1);
+    },
+    top(): number | undefined {
+      return entries.length > 0 ? entries[entries.length - 1].revision : undefined;
+    },
+    clear() {
+      entries = [];
+    },
+  };
+}
 type Tab = 'declarations' | 'lc' | 'rebate' | 'hs';
 type Domain = FulfillmentShipment['domain'];
 type CustomsStatus = FulfillmentCustoms['status'];
@@ -106,6 +127,7 @@ const customsActionBasis=(root:MistState,c:FulfillmentCustoms)=>{const shipment=
 
 export function CustomsPage() {
   useInterfaceLanguage();
+  const presentedError = React.useContext(MistPresentedErrorContext);
   const attachFiles=useRecordAttachment();
   const { state, run, error, refresh, loading, saving, pending, workspace } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav();
   const can = session.hasPermission('customs:write'), canClear = session.hasPermission('customs:clear'), canInvoices = session.hasPermission('invoices:read');
@@ -122,9 +144,19 @@ export function CustomsPage() {
   const curUserId = session.user?.id ?? '';
   const curSessionKey = session.sessionKey ?? '';
   const scopeKey = `${curSessionKey || curUserId}\0${curWorkspaceId}`;
-  const activeDialogRevisionRef = React.useRef<number | undefined>(undefined);
-  const prevScopeRef = React.useRef({ workspaceId: curWorkspaceId, userId: curUserId, sessionKey: curSessionKey });
+  const activeDialogRevisionStackRef = React.useRef<ReturnType<typeof createDialogRevisionStack> | null>(null);
+  if (!activeDialogRevisionStackRef.current) activeDialogRevisionStackRef.current = createDialogRevisionStack();
+  const dialogRevisionStack = activeDialogRevisionStackRef.current;
+  const scopeEpochRef = React.useRef(0);
+  const mountedRef = React.useRef(true);
   React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const prevScopeRef = React.useRef({ workspaceId: curWorkspaceId, userId: curUserId, sessionKey: curSessionKey });
+  React.useLayoutEffect(() => {
     const prev = prevScopeRef.current;
     if (
       prev.workspaceId === curWorkspaceId &&
@@ -138,6 +170,8 @@ export function CustomsPage() {
       prev.sessionKey === curSessionKey;
     prevScopeRef.current = { workspaceId: curWorkspaceId, userId: curUserId, sessionKey: curSessionKey };
     if (isColdHydrate) return;
+    scopeEpochRef.current += 1;
+    dialogRevisionStack.clear();
     setTab('declarations');
     setDomainChoice(null);
     setStatusFilter('all');
@@ -151,18 +185,26 @@ export function CustomsPage() {
   }, [curWorkspaceId, curUserId, curSessionKey]);
   const f = state?.fulfillment, day = today(), locked = saving || !!pending;
   const liveCustoms=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision,loading,scopeKey});liveCustoms.current={state,workspaceId:workspace?.id,revision:workspace?.revision,loading,scopeKey};
-  const wrapDialogSpec = (spec: ModuleEditorSpec, openedRevision: number | undefined): ModuleEditorSpec => ({
-    ...spec,
-    submit: values => {
-      const prevActive = activeDialogRevisionRef.current;
-      activeDialogRevisionRef.current = openedRevision;
-      try {
-        return spec.submit(values);
-      } finally {
-        activeDialogRevisionRef.current = prevActive;
-      }
-    },
-  });
+  const wrapDialogSpec = (spec: ModuleEditorSpec, openedRevision: number | undefined): ModuleEditorSpec => {
+    const boundScopeKey = scopeKey;
+    const boundEpoch = scopeEpochRef.current;
+    return {
+      ...spec,
+      submit: async values => {
+        if (!mountedRef.current || liveCustoms.current.scopeKey !== boundScopeKey || scopeEpochRef.current !== boundEpoch) {
+          throw new Error('报关资料或来源已更新，请重新打开后核对');
+        }
+        const token = dialogRevisionStack.push(openedRevision);
+        try {
+          return await spec.submit(values);
+        } finally {
+          if (scopeEpochRef.current === boundEpoch) {
+            dialogRevisionStack.remove(token);
+          }
+        }
+      },
+    };
+  };
   const openDialog = (spec: ModuleEditorSpec) => {
     const openedRevision = validRevision(liveCustoms.current.revision);
     setDialog(wrapDialogSpec(spec, openedRevision));
@@ -178,17 +220,17 @@ export function CustomsPage() {
     setLcLinkDialog(null);
   };
   const scopedRunner=(source?:FulfillmentCustoms)=>{
-    const sourceWorkspaceId=workspace?.id,sourceScopeKey=scopeKey,basis=source&&state?customsActionBasis(state,source):'';
+    const sourceWorkspaceId=workspace?.id,sourceScopeKey=scopeKey,sourceEpoch=scopeEpochRef.current,basis=source&&state?customsActionBasis(state,source):'';
     return(...args:Parameters<MistWorkspaceContext['run']>)=>{
       const [command,options]=args;
       const checked=liveCustoms.current;
       if(!checked.state||!checked.workspaceId||checked.loading)throw new Error('报关资料未读取，请重新打开后核对');
       const liveRevision=validRevision(checked.revision);
       const isCustomsRecordCommand=command.type.startsWith('fulfillment.customs.')&&!command.type.startsWith('fulfillment.customs.classify.');
-      const capturedRevision=(source&&isCustomsRecordCommand)?undefined:validRevision(activeDialogRevisionRef.current);
+      const capturedRevision=(source&&isCustomsRecordCommand)?undefined:validRevision(dialogRevisionStack.top());
       const expectedRevision=validRevision(options?.expectedRevision)??capturedRevision??liveRevision;
       if(source&&expectedRevision===undefined)throw new Error('报关资料未读取，请重新打开后核对');
-      if(checked.workspaceId!==sourceWorkspaceId||checked.scopeKey!==sourceScopeKey)throw new Error('报关资料或来源已更新，请重新打开后核对');
+      if(!mountedRef.current||checked.workspaceId!==sourceWorkspaceId||checked.scopeKey!==sourceScopeKey||scopeEpochRef.current!==sourceEpoch)throw new Error('报关资料或来源已更新，请重新打开后核对');
       if(source&&isCustomsRecordCommand){
         const current=checked.state.fulfillment.customs.find(c=>c.id===source.id);
         if(!current||customsActionBasis(checked.state,current)!==basis)throw new Error('报关资料或来源已更新，请重新打开后核对');
@@ -525,14 +567,14 @@ export function CustomsPage() {
 
   if(dialog?.sections?.length&&!(tab==='lc'&&!can))return <ModuleEditorPage spec={dialog} onClose={closeDialog}/>;
   return <MistPage width="wide">
-    <PageHeader description={invalidContext ? uiText('出运记录不存在') : contextShipment ? ui`${contextShipment.code} · ${contextShipment.customer}` : undefined} eyebrow={uiText("订单履约 · 出口")} title={uiText("外贸与报关")}
+    <PageHeader description={invalidContext ? uiText('出运记录不存在') : contextShipment ? <span>{contextShipment.code} · {contextShipment.customer}</span> : undefined} eyebrow={uiText("订单履约 · 出口")} title={uiText("外贸与报关")}
       actions={<>
         {contextShipment && <Button onClick={() => go('shipments', contextShipment.id)}>{uiText("返回出运")}</Button>}
         {hasContext&&tab==='hs'&&<Button onClick={()=>{setTab('declarations');setDrawer(true);}}>{uiText('返回本票报关')}</Button>}{hasContext && <Button onClick={() => go('customs')}>{uiText("查看全部报关")}</Button>}
         {tab !== 'lc' && tab !== 'hs' && <Button icon={Download} disabled={!rows.length} onClick={exportRows}>{uiText("导出")}</Button>}
         {tab === 'declarations' && createButton}
       </>} />
-    {error && <FailureNotice title={state ? "报关操作未完成" : "报关数据未读取"} detail={error} retry={() => void refresh()} />}
+    {error && error !== presentedError && <FailureNotice title={state ? "报关操作未完成" : "报关数据未读取"} detail={error} retry={() => void refresh()} />}
     {!hasContext && <Tabs<Tab> value={tab} onChange={changeTab} options={[{ value: 'declarations', label: '报关', count: inDomain.length }, { value: 'lc', label: '信用证', count: customsIndex.lcCounts[domain], guideKey: 'customs.tab.lc', guideLabel: uiText('信用证') }, { value: 'rebate', label: '退税', count: inDomainRebateCount, guideKey: 'customs.tab.rebate', guideLabel: uiText('退税') }, { value: 'hs', label: '商品归类', count: customsIndex.hsCounts[domain] }]} />}
     {tab === 'declarations' && <>
       {pendingShipments.length > 0 && <div className="mist-section"><Card>
@@ -565,7 +607,7 @@ export function CustomsPage() {
         <LetterOfCreditLedger state={state || undefined} domain={domain} needle={needle} can={can} locked={locked} loading={loading} open={openDialog} openLink={openLcLinkDialog} run={scopedRunner()} onOrder={o => go('orders/detail', o.id, { customerId: o.customerId, section: o.type })} onShipment={id => go('shipments', id)} onClearFilter={() => setQuery('')} />
       </>
       : tab === 'hs' ? (state ? <CustomsClassificationLedger state={state} domain={domain} needle={needle} can={can} locked={locked} open={openDialog} run={scopedRunner()} onSwitchDomain={changeDomain} scopeKey={scopeKey} /> : null)
-      : <ListDetail freezeLayout={!!dialog} drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.declarationNo || selected.code} · ${shipmentOf(selected)?.customer || ''}` : uiText('报关详情')} drawerSub={selected ? `${shipmentOf(selected)?.code || ''} · ${uiText(CUSTOMS_LABEL[selected.status])}` : undefined}
+      : <ListDetail freezeLayout={!!dialog} drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? <span>{`${selected.declarationNo || selected.code} · ${shipmentOf(selected)?.customer || ''}`}</span> : uiText('报关详情')} drawerSub={selected ? <span>{`${shipmentOf(selected)?.code || ''} · ${uiText(CUSTOMS_LABEL[selected.status])}`}</span> : undefined}
           list={<Card><DataTable ariaLabel={uiText(tab === 'rebate' ? '退税资料核对' : '报关列表')} loading={loading} rows={pagedRows} rowKey={c => c.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={tab === 'rebate' ? rebateColumns : declarationColumns} empty={empty} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>}
           detail={detail} />}
     <ModuleEditorDialog spec={tab==='lc'&&!can?null:dialog} onClose={closeDialog} />
@@ -631,7 +673,7 @@ function CustomsDetail({ record: c, state, onAmend, can, canClear, canInvoices, 
     <DetailBlock title={uiText("本票单据")} aside={s && <TextLink icon={FileText} onClick={onDocuments}>{uiText("处理本票单据")}</TextLink>}>
       {documents.length ? <DataTable ariaLabel={ui`${c.code} 本票单据`} rows={documents} rowKey={row => row.id} columns={[
         { key: 'type', header: '类型', render: row => documentTypeLabel(row.type) },
-        { key: 'number', header: '编号 · 版本', render: row => `${row.number || uiText('未编号')} · v${row.version}` },
+        { key: 'number', header: '编号 · 版本', render: row => <span>{`${row.number || uiText('未编号')} · v${row.version}`}</span> },
         { key: 'status', header: '状态', render: row => { const st = documentStatus(row); return <Pill tone={st.tone}>{uiText(st.label)}</Pill>; } },
       ]} /> : <span className="mist-note">{uiText("暂无单据")}</span>}
     </DetailBlock>

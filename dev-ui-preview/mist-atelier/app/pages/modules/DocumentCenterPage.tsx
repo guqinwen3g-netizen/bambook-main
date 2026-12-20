@@ -91,10 +91,12 @@ export function DocumentCenterPage() {
   const [bundling, setBundling] = React.useState(false);
   const bundleBusyRef = React.useRef(false);
   const bundleDispatchRef = React.useRef(false);
+  const bundleRunIdRef = React.useRef(0);
   const bundleDispatchTimerRef = React.useRef<number | null>(null);
   const printBusyRef = React.useRef(false);
   const [pendingGeneratedDownload, setPendingGeneratedDownload] = React.useState<{ fileId: string; fallbackName: string; workspaceId?: string } | null>(null);
   React.useEffect(() => {
+    bundleRunIdRef.current += 1;
     bundleBusyRef.current = false;
     bundleDispatchRef.current = false;
     if (bundleDispatchTimerRef.current !== null) {
@@ -123,7 +125,7 @@ export function DocumentCenterPage() {
       if (!scope.isCurrent()) return;
       const message = cause instanceof Error && cause.message ? cause.message : uiText('下载失败');
       setFileFailure(message);
-      toast(uiText(message), 'bad');
+      toast(message, 'bad');
     };
     try {
       void Promise.resolve(downloadFile(fileToDownload)).catch(handleDownloadError);
@@ -146,6 +148,7 @@ export function DocumentCenterPage() {
     routeIdRef.current = route.id;
   }, [state, workspace?.id, workspace?.revision, loading, error, route.id]);
   const revLock = useRevisionLock(scopeKey, workspace?.revision, () => {
+    bundleRunIdRef.current += 1;
     bundleBusyRef.current = false;
     bundleDispatchRef.current = false;
     printBusyRef.current = false;
@@ -303,10 +306,12 @@ export function DocumentCenterPage() {
     if (!state || !contextShipment || !issuedForBundle.length || bundleBusyRef.current || bundleDispatchRef.current) return;
     // 防同 tick 同步双击重复派发确认事件；实际执行期由 bundleBusyRef 锁住，取消确认弹窗后下一事件循环即可重试。
     bundleDispatchRef.current = true;
+    const runId = ++bundleRunIdRef.current;
+    const snap = revLock.capture();
     const shipmentId = contextShipment.id, workspaceId = workspace?.id, basis = bundleBasis(issuedForBundle);
     const isCurrent = () => {
       const current = liveCdIssue.current;
-      return scope.isCurrent() && current.workspaceId === workspaceId && !!current.state &&
+      return revLock.isCurrent(snap.scope, snap.epoch) && bundleRunIdRef.current === runId && scope.isCurrent() && current.workspaceId === workspaceId && !!current.state &&
         current.state.fulfillment.shipments.some(s => s.id === shipmentId && !s.hiddenCount) &&
         bundleBasis(issuedShipmentDocuments(current.state, shipmentId)) === basis;
     };
@@ -318,38 +323,46 @@ export function DocumentCenterPage() {
         .map(fileId => ({ fileId, name: state.files.find(f => f.id === fileId)?.name || '正式单据' }));
       const name = contextShipment.code + '-正式单据';
       requestGeneratedExport({ filename: name + '.zip', rowCount: refs.length, run: async () => {
-        if (bundleBusyRef.current) return;
+        if (!revLock.isCurrent(snap.scope, snap.epoch) || bundleRunIdRef.current !== runId || !scope.isCurrent() || bundleBusyRef.current) return;
         bundleBusyRef.current = true;
         setBundling(true);
         try {
           const result = await workspaceFileBundle(refs, state.files, readFile, {
             name, date: issuedForBundle[0].issuedAt || issuedForBundle[0].createdAt, isCurrent,
           });
+          if (!isCurrent()) return;
           downloadGeneratedBlob(new Blob([new Uint8Array(result.bytes).buffer], { type: 'application/zip' }), result.name);
         } catch (cause) {
-          if (scope.isCurrent()) setFileFailure(cause instanceof Error ? cause.message : String(cause));
+          if (revLock.isCurrent(snap.scope, snap.epoch) && bundleRunIdRef.current === runId && scope.isCurrent()) setFileFailure(cause instanceof Error ? cause.message : String(cause));
         } finally {
-          bundleBusyRef.current = false;
-          if (scope.isCurrent()) setBundling(false);
+          if (revLock.isCurrent(snap.scope, snap.epoch) && bundleRunIdRef.current === runId) {
+            bundleBusyRef.current = false;
+            setBundling(false);
+          }
         }
       } });
       if (bundleDispatchTimerRef.current !== null) window.clearTimeout(bundleDispatchTimerRef.current);
       bundleDispatchTimerRef.current = window.setTimeout(() => {
-        bundleDispatchRef.current = false;
-        bundleDispatchTimerRef.current = null;
+        if (revLock.isCurrent(snap.scope, snap.epoch) && bundleRunIdRef.current === runId) {
+          bundleDispatchRef.current = false;
+          bundleDispatchTimerRef.current = null;
+        }
       }, 0);
     } catch (cause) {
-      bundleDispatchRef.current = false;
-      bundleBusyRef.current = false;
-      setBundling(false);
-      setFileFailure(cause instanceof Error ? cause.message : String(cause));
+      if (revLock.isCurrent(snap.scope, snap.epoch) && bundleRunIdRef.current === runId) {
+        bundleDispatchRef.current = false;
+        bundleBusyRef.current = false;
+        setBundling(false);
+        setFileFailure(cause instanceof Error ? cause.message : String(cause));
+      }
     }
   }
 
   async function printOriginal(file: MistFile) {
     if (printBusyRef.current) return;
+    const snap = revLock.capture();
     const workspaceId = workspace?.id;
-    const isCurrent = () => scope.isCurrent() && liveCdIssue.current.workspaceId === workspaceId;
+    const isCurrent = () => revLock.isCurrent(snap.scope, snap.epoch) && scope.isCurrent() && liveCdIssue.current.workspaceId === workspaceId;
     printBusyRef.current = true;
     setFileFailure('');
     try {
@@ -362,7 +375,9 @@ export function DocumentCenterPage() {
     } catch (cause) {
       if (isCurrent()) setFileFailure(cause instanceof Error ? cause.message : String(cause));
     } finally {
-      printBusyRef.current = false;
+      if (revLock.isCurrent(snap.scope, snap.epoch)) {
+        printBusyRef.current = false;
+      }
     }
   }
 
@@ -624,7 +639,7 @@ export function DocumentCenterPage() {
   const profile = state?.settings.companyProfile;
 
   return <MistPage width="wide">
-    <PageHeader description={invalidContext ? uiText('出运记录不存在') : contextShipment ? ui`${contextShipment.code} · ${contextShipment.customer}` : undefined} eyebrow={uiText("订单履约 · 单证")} title={uiText("单据中心")}
+    <PageHeader description={invalidContext ? uiText('出运记录不存在') : contextShipment ? <span>{contextShipment.code} · {contextShipment.customer}</span> : undefined} eyebrow={uiText("订单履约 · 单证")} title={uiText("单据中心")}
       actions={<>
         {contextShipment && <Button onClick={() => go('shipments', contextShipment.id)}>{uiText("返回出运")}</Button>}
         {hasContext && <Button onClick={() => go('document-center')}>{uiText("查看全部单据")}</Button>}
@@ -657,7 +672,7 @@ export function DocumentCenterPage() {
         {!hasContext && <Segmented<Domain> ariaLabel={uiText("业务板块")} value={domain} onChange={changeDomain} options={[{ value: 'garment', label: ui`成衣业务 · ${domainCounts.garment}` }, { value: 'fabric', label: ui`面料业务 · ${domainCounts.fabric}` }]} />}
         <Dropdown<TypeFilter> label={uiText("类型")} value={typeFilter} onChange={setTypeFilter} options={[{ value: 'all', label: '全部类型' }, ...(DOCUMENT_TYPES as readonly DocType[]).map(value => ({ value, label: TYPE_LABEL[value] }))]} />
       </Toolbar>
-      <ListDetail freezeLayout={!!dialog} drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.number} · V${selected.version}` : uiText('单据详情')} drawerSub={selected ? `${uiText(TYPE_LABEL[selected.type])} · ${shipmentOf(selected)?.code || ''}` : undefined}
+      <ListDetail freezeLayout={!!dialog} drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? <span>{`${selected.number} · V${selected.version}`}</span> : uiText('单据详情')} drawerSub={selected ? <span>{`${uiText(TYPE_LABEL[selected.type])} · ${shipmentOf(selected)?.code || ''}`}</span> : undefined}
         list={<Card><DataTable ariaLabel={uiText("单据列表")} loading={loading} rows={pageRows} rowKey={d => d.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>}
         detail={detail} />
     </>}
@@ -719,7 +734,7 @@ function DocumentDetail({ doc: d, state, workspaceKey, can, canInvoices, locked,
         { key: 'v', header: '版本', width: '64px', render: v => `V${v.version}` },
         { key: 'number', header: '编号', render: v => <Mono>{v.number}</Mono> },
         { key: 'status', header: '状态', render: v => <Pill tone={documentStatus(v).tone}>{uiText(documentStatus(v).label)}</Pill> },
-        { key: 'at', header: '签发 / 创建', hideOnMobile: true, render: v => v.issuedAt ? shortWhen(v.issuedAt) : shortWhen(v.createdAt) },
+        { key: 'at', header: '签发 / 创建', hideOnMobile: true, render: v => <span>{v.issuedAt ? shortWhen(v.issuedAt) : shortWhen(v.createdAt)}</span> },
       ]} />
     </DetailBlock>
     <DetailBlock title={uiText("正式文件")}><RecordFiles key={d.id} ids={d.fileIds} onPrint={d.status !== 'draft' ? onPrint : undefined} onAttach={can && d.status === 'draft' && editableShipment ? onAttach : undefined} /></DetailBlock>

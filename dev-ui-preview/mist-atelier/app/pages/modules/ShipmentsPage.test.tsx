@@ -2485,3 +2485,77 @@ it('W144 R2: scope switch A->B->A closes ShipmentEditor and PackingEditor and re
   // Reset workspace id to 'w' default
   store.workspace = { ...store.workspace, id: 'w', revision: 0 };
 });
+
+it('W178: PackingEditor guards unmount after save, falls back missing orderLine to 来源条目, and preserves fabricColor label in en-US', async () => {
+  // 1) Unmount guard during in-flight PackingEditor.save()
+  let rejectSave!: (reason?: unknown) => void;
+  store.state!.fulfillment.shipments.push(shipment('w178-unmount-ship'));
+  store.workspace = { ...store.workspace, id: 'ws-u', revision: 3 };
+  render('w178-unmount-ship');
+  await click(getByRole(host, 'button', { name: '分配装箱' }));
+  expect(host.querySelector('[data-packing-editor]')).not.toBeNull();
+  typeInto(getByRole(host, 'spinbutton', { name: '净重' }) as HTMLInputElement, '9');
+  typeInto(getByRole(host, 'spinbutton', { name: '毛重' }) as HTMLInputElement, '10');
+  typeInto(getByRole(host, 'spinbutton', { name: '体积' }) as HTMLInputElement, '0.1');
+  store.run.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectSave = reject; }));
+  await click(getByRole(host, 'button', { name: '保存装箱分配' }));
+  expect(store.run).toHaveBeenCalledTimes(1);
+  // Unmount before rejection settles -> must not warn or update unmounted state
+  const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+  act(() => { root.unmount(); });
+  await act(async () => { rejectSave(new Error('晚到的错误')); });
+  expect(errSpy).not.toHaveBeenCalled();
+  errSpy.mockRestore();
+
+  // 2) Missing orderLine fallback -> '来源条目', never 'undefined · undefined'
+  root = createRoot(host);
+  store.state!.fulfillment.shipments.push(shipment('w178-missing-line', {
+    lines: [{ orderId: 'o', lineId: 'missing-line', productionId: 'missing-prod', quantity: 5, factoryConfirmedAt: '2026-10-09' }],
+  }));
+  render('w178-missing-line');
+  await click(getByRole(host, 'button', { name: '分配装箱' }));
+  const sourceSelect = getByRole(host, 'combobox', { name: '装箱来源条目' }) as HTMLSelectElement;
+  expect(sourceSelect.options[0].textContent).toBe('来源条目');
+  expect(sourceSelect.options[0].textContent).not.toContain('undefined');
+  expect(host.textContent).toContain('来源条目：已分配');
+  expect(host.textContent).not.toContain('undefined：已分配');
+
+  // 3) fabricColor options keep preserveLabel in en-US (colliding dict key '确认关闭' stays verbatim)
+  await ensureEnglishCatalogue();
+  setInterfaceLanguage('en-US');
+  try {
+    store.state!.orders.push({ id: 'o-fab-178', code: 'SO-FAB-178', type: 'fabric', customerId: 'c', customer: '确认关闭', currency: 'USD', amount: 100, governance: { contract: { preShipmentPercent: 0 } } } as any);
+    store.state!.orderLines.push({
+      id: 'l-fab-178', orderId: 'o-fab-178', name: '斜纹布', style: 'FAB-178', img: 'fabric', qty: 10, unit: '米', price: 10, made: 10, qc: 10,
+      breakdown: { kind: 'fabric', rows: [{ color: '确认关闭', quantity: 10 }] },
+    } as any);
+    store.state!.fulfillment.shipments.push(shipment('w178-fab-ship', {
+      domain: 'fabric',
+      customer: '确认关闭',
+      lines: [{ orderId: 'o-fab-178', lineId: 'l-fab-178', quantity: 10, factoryConfirmedAt: '2026-10-09' }],
+    }));
+    act(() => { root.unmount(); });
+    root = createRoot(host);
+    render('w178-fab-ship');
+    await click(getByRole(host, 'button', { name: 'Assigned for packing' }));
+    const colorSelect = getByRole(host, 'combobox', { name: /· 1$/ }) as HTMLSelectElement;
+    const optionTexts = Array.from(colorSelect.options).map(o => o.textContent);
+    expect(optionTexts).toContain('确认关闭');
+    expect(optionTexts).not.toContain('Confirm close');
+    // Verify ShipmentEditor PageHeader description keeps dynamic customer verbatim when opened from orderId context
+    act(() => { root.unmount(); });
+    root = createRoot(host);
+    act(() => root.render(
+      <MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'shipments', section: 'order:o-fab-178' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+        <MistPresentedErrorContext.Provider value={presentedError}><ShipmentsPage /></MistPresentedErrorContext.Provider>
+      </Nav.Provider></ToastProvider></MistRoot>,
+    ));
+    await click(getAllByRole(host, 'button', { name: 'Create New Shipment' })[0]);
+    const header = host.querySelector('.mist-page-head') as HTMLElement;
+    expect(header.textContent).toContain('SO-FAB-178 · 确认关闭');
+    expect(header.textContent).not.toContain('Confirm close');
+  } finally {
+    setInterfaceLanguage('zh-CN');
+    store.workspace = { ...store.workspace, id: 'w', revision: 0 };
+  }
+});

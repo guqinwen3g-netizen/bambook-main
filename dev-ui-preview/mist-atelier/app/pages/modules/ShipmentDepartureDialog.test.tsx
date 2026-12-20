@@ -4,6 +4,7 @@ import {createRoot,type Root} from 'react-dom/client';
 import {getByRole,queryByRole} from '@testing-library/dom';
 import {beforeEach,afterEach,it,expect,vi} from 'vitest';
 import {MistRoot,ToastProvider} from '../../../../../components/mist';
+import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
 import {createMistState} from '../../../../../server/src/shared/mistWorkspace';
 import type {FulfillmentShipment} from '../../../../../server/src/shared/mistFulfillment';
 import {Nav} from '../../nav';
@@ -323,4 +324,22 @@ it('W144 R2: does not recapture openedRevisionRef and drops in-flight receipt wh
  // Resolve old in-flight receipt after workspace switch: must NOT call onClose again
  await act(async()=>{resolveRun({revision:6,result:{}});});
  expect(close).toHaveBeenCalledTimes(1);
+});
+
+it('W178: renders unmatched dynamic departure error verbatim in en-US without double uiText wrapping',async()=>{
+ await ensureEnglishCatalogue();
+ setInterfaceLanguage('en-US');
+ try{
+  store.run.mockRejectedValueOnce(new Error('未登记特殊原因-178'));
+  render();
+  const basis=getByRole(document.body,'textbox',{name:/Actual departure/i}) as HTMLTextAreaElement;
+  act(()=>{Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(basis,'carrier notice');basis.dispatchEvent(new Event('input',{bubbles:true}));});
+  await act(async()=>getByRole(document.body,'button',{name:/Record departure/i}).click());
+  const alert=getByRole(document.body,'alert');
+  expect(alert.textContent).toContain('未登记特殊原因-178');
+  expect(alert.textContent).toContain('Departure was not saved');
+ }finally{
+  act(()=>setInterfaceLanguage('zh-CN'));
+  localStorage.removeItem('bambook.device.locale');
+ }
 });
