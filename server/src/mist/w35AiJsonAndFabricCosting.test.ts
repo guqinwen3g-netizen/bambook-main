@@ -771,7 +771,8 @@ describe('Wave 35: 面料工艺核价 requiresBackingMaterialPrice 强制正数�
       describeErr,
     ) as any;
     expect(missingBacking.result.isError).toBe(true);
-    expect(missingBacking.result.content[0].text).toContain('后整理“复合百分比整理”需填写大于零的复合材料价');
+    expect(missingBacking.result.content[0].text).toContain('后整理（fin-bond）需填写大于零的复合材料价');
+    expect(missingBacking.result.content[0].text).not.toContain('复合百分比整理');
 
     // 4. Non-object finishAddonBackingPrices rejected explicitly
     const badMap = await handleMcpMessage(
