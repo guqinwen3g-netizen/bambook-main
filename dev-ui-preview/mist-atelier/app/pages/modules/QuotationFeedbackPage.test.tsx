@@ -31,7 +31,8 @@ vi.mock("./ModuleWorkbench", async (importOriginal) => ({
   downloadModuleCsv: bridge.csv,
 }));
 import { MARKET_PAGES } from "./MarketPages";
-import { ensureEnglishCatalogue, setInterfaceLanguage } from "../../../../../services/interfaceLanguage";
+import { ensureEnglishCatalogue, setInterfaceLanguage, uiUnit } from "../../../../../services/interfaceLanguage";
+import { readDevice } from "../../../../../services/devicePreferences";
 let host: HTMLElement, root: Root, route: any, ctx: MistContext;
 const go = vi.fn();
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -396,5 +397,141 @@ it('W129: translates counteroffer line input aria-labels cleanly in en-US via ui
   } finally {
     act(() => { setInterfaceLanguage('zh-CN'); });
     localStorage.removeItem('bambook.device.locale');
+  }
+});
+it('W135: translates all 8 dynamic QuotationFeedbackPage i18n spots cleanly in en-US without leaking Chinese UI copy', async () => {
+  const prevLocale = readDevice('locale');
+  const prevRaw = localStorage.getItem('bambook.device.locale');
+  await act(async () => {
+    setInterfaceLanguage('en-US');
+    await ensureEnglishCatalogue();
+  });
+  try {
+    render();
+    const quote = q();
+    const line = quote.lines[0];
+    const expectedUnit = uiUnit(line.unit);
+    expect(expectedUnit).toBeTruthy();
+    expect(expectedUnit).not.toMatch(/[\u4e00-\u9fff]/);
+
+    // #4 PageHeader eyebrow (q.code · V{revision})
+    expect(host.textContent).toContain(`${quote.code} · V${quote.revision || 1}`);
+
+    // #5 Step 1 wizard aria-label & #8 footer step text
+    expect(host.querySelector('.mist-wizard')?.getAttribute('aria-label')).toBe(
+      'Step 1 of 3 · Feedback Facts and Source',
+    );
+    expect(host.querySelector('.mist-form-footer')?.textContent).toContain('Step 1 of 3');
+    expect(host.textContent).not.toMatch(/第\d+\/3步/);
+
+    field("Feedback type", "counteroffer");
+    field("Feedback occurrence date", "2026-10-14");
+    field("Feedback Channel", "视频会议");
+    field("Feedback person and identity", "QA buyer");
+    field("Feedback Facts and Source", "Counteroffer fact");
+    await click("Next");
+
+    // #5 Step 2 wizard aria-label & #8 footer step text
+    expect(host.querySelector('.mist-wizard')?.getAttribute('aria-label')).toBe(
+      'Step 2 of 3 · Reason, counteroffer, and follow-up',
+    );
+    expect(host.querySelector('.mist-form-footer')?.textContent).toContain('Step 2 of 3');
+
+    // #6 Counteroffer checkbox label
+    const lineCheckbox = [...host.querySelectorAll('input[type="checkbox"]')].find(
+      (el) => el.closest('label')?.textContent?.includes(line.style),
+    ) as HTMLInputElement;
+    expect(lineCheckbox).toBeTruthy();
+    const checkboxLabel = lineCheckbox.closest('label')?.textContent?.trim() ?? '';
+    expect(checkboxLabel).toBe(`Record counteroffer · ${line.style} · ${line.name}`);
+    expect(checkboxLabel).not.toContain('记录还价');
+    expect(checkboxLabel).not.toMatch(/  |\(\s*\)/);
+
+    act(() => lineCheckbox.click());
+
+    // #7 Counteroffer field labels using uiUnit
+    const expectedPriceLabel = `Customer Proposed Unit Price ${quote.currency}/${expectedUnit}`;
+    const expectedQtyLabel = `Customer Proposed Quantity ${expectedUnit}`;
+    const expectedCondLabel = 'Entry Change Conditions';
+    const fieldLabels = [...host.querySelectorAll('.mist-field-label')].map((el) => el.textContent?.trim() ?? '');
+    for (const label of [expectedPriceLabel, expectedQtyLabel, expectedCondLabel]) {
+      expect(fieldLabels).toContain(label);
+      expect(label).not.toMatch(/[\u4e00-\u9fff]|  |\(\s*\)/);
+    }
+
+    field("Source of Reason", "customer");
+    act(() => (getByLabelText(host, "Price") as HTMLInputElement).click());
+    field("Reason Explanation and Known Scope", "Price counteroffer only");
+    field("Next Actions", "Review and create new revision");
+    field("Item 1 Customer Proposed Unit Price", "28.50");
+    field("Item 1 Change conditions", "Keep payment terms");
+    await click("Next");
+
+    // #5 Step 3 wizard aria-label & #8 footer step text
+    expect(host.querySelector('.mist-wizard')?.getAttribute('aria-label')).toBe(
+      'Step 3 of 3 · Verify and add',
+    );
+    expect(host.querySelector('.mist-form-footer')?.textContent).toContain('Step 3 of 3');
+
+    await click("Confirm additional feedback");
+    expect(route.section).toBe("feedback");
+
+    // #1 Record card header sub, #2 counteroffer section title, #3 counteroffer section description
+    const headerSub = host.querySelector('.mist-card-sub')?.textContent?.trim() ?? '';
+    expect(headerSub).toBe('2026-10-14 · QA buyer');
+    expect(headerSub).not.toMatch(/[\u4e00-\u9fff]/);
+    const sectionTitles = [...host.querySelectorAll('.mist-form-section-h .mist-h2')].map((el) => el.textContent?.trim() ?? '');
+    expect(sectionTitles).toContain(`Counteroffer Item · ${line.style}`);
+    expect(host.textContent).not.toContain('还价条目 ·');
+    const sectionDescs = [...host.querySelectorAll('.mist-form-section-h p')].map((el) => el.textContent?.trim() ?? '');
+    expect(sectionDescs).toContain(`${line.name} · ${line.specification}`);
+  } finally {
+    act(() => { setInterfaceLanguage(prevLocale); });
+    if (prevRaw === null) localStorage.removeItem('bambook.device.locale');
+  }
+});
+it('W135: omits dangling slash and trailing space when counteroffer line.unit is empty or whitespace in en-US', async () => {
+  const prevLocale = readDevice('locale');
+  const prevRaw = localStorage.getItem('bambook.device.locale');
+  await act(async () => {
+    setInterfaceLanguage('en-US');
+    await ensureEnglishCatalogue();
+  });
+  try {
+    const quote = q();
+    quote.lines[0].unit = '   ';
+    const line = quote.lines[0];
+    render();
+    field("Feedback type", "counteroffer");
+    field("Feedback occurrence date", "2026-10-14");
+    field("Feedback Channel", "视频会议");
+    field("Feedback person and identity", "QA buyer");
+    field("Feedback Facts and Source", "Counteroffer fact");
+    await click("Next");
+
+    const lineCheckbox = [...host.querySelectorAll('input[type="checkbox"]')].find(
+      (el) => el.closest('label')?.textContent?.includes(line.style),
+    ) as HTMLInputElement;
+    expect(lineCheckbox).toBeTruthy();
+    const noteText = lineCheckbox.closest('.mist-card-body')?.querySelector('.mist-note')?.textContent ?? '';
+    expect(noteText).toContain(`${line.qty} × ${line.price} ${quote.currency}`);
+    expect(noteText).not.toMatch(/  /);
+
+    act(() => lineCheckbox.click());
+    const rawLabels = [...host.querySelectorAll('.mist-field-label')].map((el) => el.textContent ?? '');
+    expect(rawLabels).toContain(`Customer Proposed Unit Price ${quote.currency}`);
+    expect(rawLabels).toContain('Customer Proposed Quantity');
+    expect(rawLabels.some((l) => l.startsWith('Customer Proposed Unit Price ') && l.endsWith('/'))).toBe(false);
+    expect(rawLabels.some((l) => l.startsWith('Customer Proposed Quantity') && /\s$/.test(l))).toBe(false);
+
+    // Also verify empty string line.unit === ''
+    quote.lines[0].unit = '';
+    render();
+    const rawLabelsEmpty = [...host.querySelectorAll('.mist-field-label')].map((el) => el.textContent ?? '');
+    expect(rawLabelsEmpty).toContain(`Customer Proposed Unit Price ${quote.currency}`);
+    expect(rawLabelsEmpty).toContain('Customer Proposed Quantity');
+  } finally {
+    act(() => { setInterfaceLanguage(prevLocale); });
+    if (prevRaw === null) localStorage.removeItem('bambook.device.locale');
   }
 });

@@ -1,5 +1,5 @@
 import {useEditorStepFocus} from '../../runtime/editorFocus';
-import { uiText, ui } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, uiUnit } from '../../../../../services/interfaceLanguage';
 import {businessNow} from '../../runtime/businessClock';
 import React from "react";
 import { ArrowLeft, Download } from "lucide-react";
@@ -67,7 +67,7 @@ function Record({
     <Card>
       <CardHeader
         title={uiText(QUOTE_FEEDBACK_KINDS[r.input.kind])}
-        sub={uiText(r.input.receivedOn + " · " + r.input.contact)}
+        sub={`${r.input.receivedOn} · ${r.input.contact}`}
         tools={
           canCorrect && !corrected ? (
             <span className="mist-row">
@@ -139,8 +139,8 @@ function Record({
           return (
             <FormSection
               key={l.lineId}
-              title={uiText("还价条目 · " + old.style)}
-              description={uiText(old.name + " · " + old.specification)}
+              title={`${uiText("还价条目 ·")} ${old.style}`}
+              description={old.name + " · " + old.specification}
             >
               <Facts
                 items={[
@@ -427,7 +427,7 @@ export function QuotationFeedbackPage() {
     <MistPage>
       <Button icon={ArrowLeft} onClick={back}>{uiText("返回报价")}</Button>
       <PageHeader
-        eyebrow={<Mono>{uiText(q.code + " · V" + (q.revision || 1))}</Mono>}
+        eyebrow={<Mono>{q.code + " · V" + (q.revision || 1)}</Mono>}
         title={
           uiText(editing
             ? correctionId
@@ -474,7 +474,7 @@ export function QuotationFeedbackPage() {
         </Banner>
       )}
       {editing && can && !frozen ? (
-        <div ref={stepRef} className="mist-wizard" role="group" aria-label={uiText('第 ')+(step+1)+uiText(' 步')+' · '+uiText(['反馈事实与来源','原因、还价与跟进','核对并追加'][step])} tabIndex={-1}>
+        <div ref={stepRef} className="mist-wizard" role="group" aria-label={`${ui`第 ${step + 1} 步，共 ${3} 步`} · ${uiText(['反馈事实与来源','原因、还价与跟进','核对并追加'][step])}`} tabIndex={-1}>
           <VerticalSteps
             current={String(step)}
             onSelect={(v) => {
@@ -628,11 +628,12 @@ export function QuotationFeedbackPage() {
                   >
                     {q.lines.map((line, lineIndex) => {
                       const r = input.lines.find((x) => x.lineId === line.id);
+                      const unit = uiUnit(line.unit);
                       return (
                         <div className="mist-card-body mist-col" key={line.id}>
                           <Checkbox
                             label={
-                              uiText("记录还价 · " + line.style + " · " + line.name)
+                              `${uiText("记录还价 ·")} ${line.style} · ${line.name}`
                             }
                             disabled={disabled}
                             checked={!!r}
@@ -655,8 +656,7 @@ export function QuotationFeedbackPage() {
                               )
                             }
                           />
-                          <p className="mist-note">{uiText("原报价：")}{line.qty} {uiText(line.unit)} × {line.price}{uiText(" ")}
-                            {q.currency} · {line.specification}
+                          <p className="mist-note">{uiText("原报价：")}{line.qty}{unit ? ` ${unit}` : ""} × {line.price} {q.currency} · {line.specification}
                           </p>
                           {r && (
                             <FormGrid>
@@ -666,14 +666,11 @@ export function QuotationFeedbackPage() {
                                 <Field
                                   key={field}
                                   label={
-                                    uiText([
-                                      "客户提出单价 " +
-                                        q.currency +
-                                        "/" +
-                                        line.unit,
-                                      "客户提出数量 " + line.unit,
-                                      "条目变更条件",
-                                    ][i])
+                                    i === 0
+                                      ? `${uiText("客户提出单价")} ${unit ? `${q.currency}/${unit}` : q.currency}`
+                                      : i === 1
+                                        ? (unit ? `${uiText("客户提出数量")} ${unit}` : uiText("客户提出数量"))
+                                        : uiText("条目变更条件")
                                   }
                                 >
                                   <TextInput
@@ -781,7 +778,7 @@ export function QuotationFeedbackPage() {
               </>
             )}
             <FormFooter>
-              <span className="mist-note">{uiText("第")}{uiText(step + 1)}{uiText("/3步")}</span>
+              <span className="mist-note">{ui`第 ${step + 1} 步，共 ${3} 步`}</span>
               <span className="mist-spacer" />
               {step > 0 && (
                 <Button disabled={disabled} onClick={() => setStep(step - 1)}>{uiText("上一步")}</Button>
