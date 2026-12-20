@@ -19,6 +19,7 @@ const settlementStates:Record<string,string>={pending:'待财务复核',confirme
 const kinds:Record<string,string>={garment:'成衣',fabric:'面料',finished:'成品采购',material:'材料采购',process:'加工服务',processing:'加工服务'};
 const mailFolders:Record<string,string>={inbox:'收件箱',archive:'已归档',trash:'已删除',sent:'已发送',drafts:'草稿'};
 const pairedNames:Record<string,string>={actorId:'actor',ownerId:'owner',supplierId:'supplier',customerId:'customer',submitterId:'submittedBy',createdById:'createdBy'};
+const ownGet=<T,>(map:Record<string,T>,key:string):T|undefined=>Object.prototype.hasOwnProperty.call(map,key)?map[key]:undefined;
 const domainOf=(path:string[])=>{const index=path.findIndex(p=>p.startsWith('i:'));return(index<0?path:path.slice(0,index)).map(p=>p.slice(2)).join('.');};
 const uuid=(v:string)=>/^(?:usr_)?[0-9a-f-]{32,}$/i.test(v);
 const referenceFields=new Set(['id','ownerId','supplierId','customerId','orderId','orderLineId','lineId','purchaseId','receiptIds','receiptId','settlementId','billId','invoiceId','accountId','actorId','reviewerId','createdById','productionId','taskId','targetId','fileIds','fileId','contactId','submitterId','shipmentId','devId','versionId','quotationId','warehouseId','stockId','recoveryId','claimId','reviewId','deductionId','planId','requestId','returnId','chargeId','writeoffId','sampleId','dispatchId']);
@@ -31,15 +32,15 @@ function AuditValue({value,references,field='',domain='',restricted=false}:{valu
   if(typeof value==='number')return <>{value.toLocaleString(interfaceLocale(),{minimumFractionDigits:monetaryFields.has(field)?2:0,maximumFractionDigits:20})}</>;
   if(typeof value==='string'){
     if(!value)return <span className="mist-note">{uiText('无')}</span>;
-    const state=field==='folder'&&domain==='email.messages'?mailFolders[value]:['state','status'].includes(field)?(domain==='payables.settlements'?settlementStates[value]??states[value]:states[value]):['type','kind'].includes(field)?kinds[value]:undefined;
-    return <>{value==='[redacted]'||value==='[inline binary redacted]'?uiText('已隐藏敏感内容'):references[value]??(referenceFields.has(field)&&uuid(value)?uiText('关联记录'):state?uiText(state):/(?:At|^at)$/.test(field)&&Number.isFinite(Date.parse(value))?when(value):value)}</>;
+    const state=field==='folder'&&domain==='email.messages'?ownGet(mailFolders,value):['state','status'].includes(field)?(domain==='payables.settlements'?ownGet(settlementStates,value)??ownGet(states,value):ownGet(states,value)):['type','kind'].includes(field)?ownGet(kinds,value):undefined;
+    return <>{value==='[redacted]'||value==='[inline binary redacted]'?uiText('已隐藏敏感内容'):ownGet(references,value)??(referenceFields.has(field)&&uuid(value)?uiText('关联记录'):state?uiText(state):/(?:At|^at)$/.test(field)&&Number.isFinite(Date.parse(value))?when(value):value)}</>;
   }
   if(Array.isArray(value))return <div className="mist-col">{value.length?value.map((v,index)=><div key={index}><AuditValue value={v} references={references} field={field} domain={domain}/></div>):<span className="mist-note">{uiText('无')}</span>}</div>;
-  if(field==='target'&&typeof(value as any).view==='string'&&typeof(value as any).id==='string')return <>{references[(value as any).id]??uiText('关联记录')}</>;
+  if(field==='target'&&typeof(value as any).view==='string'&&typeof(value as any).id==='string')return <>{ownGet(references,(value as any).id)??uiText('关联记录')}</>;
   const record=value as Record<string,unknown>;
-  const entries=Object.entries(record).filter(([k])=>k!=='id'&&!(pairedNames[k]&&typeof record[pairedNames[k]]==='string'&&record[pairedNames[k]]));
-  if(!entries.length){const id=(value as any).id;return <span className="mist-note">{typeof id==='string'&&references[id]?references[id]:uiText('关联记录')}</span>;}
-  return <Facts items={entries.map(([key,v])=>({label:uiText(AGENT_AUDIT_FIELD_LABELS[key]??'补充信息'),value:<AuditValue value={v} references={references} field={key} domain={domain}/>}))}/>;
+  const entries=Object.entries(record).filter(([k])=>{const pairedKey=ownGet(pairedNames,k);return k!=='id'&&!(pairedKey&&typeof ownGet(record,pairedKey)==='string'&&ownGet(record,pairedKey));});
+  if(!entries.length){const id=(value as any).id;return <span className="mist-note">{typeof id==='string'?ownGet(references,id)??uiText('关联记录'):uiText('关联记录')}</span>;}
+  return <Facts items={entries.map(([key,v])=>({label:uiText(ownGet(AGENT_AUDIT_FIELD_LABELS,key)??'补充信息'),value:<AuditValue value={v} references={references} field={key} domain={domain}/>}))}/>;
 }
 
 export function AgentAuditHistory(){
@@ -115,7 +116,7 @@ export function AuditHistoryView({workspaceId,members=[]}:{workspaceId:string;me
         {detailBusy&&!detail&&<Skeleton height={80}/>}
         {detail&&(detail.detailsRestricted||detail.commandRestricted)&&<Banner tone="warn" title={uiText('部分明细受当前权限限制')}/>}
         {detail&&<section aria-label={uiText('实际变更')} className="mist-col">{detail.changes.length?detail.changes.map(c=>{
-          const names=c.path.filter(p=>p.startsWith('i:')).map(p=>detail.references[p.slice(2)]).filter(Boolean);
+          const names=c.path.filter(p=>p.startsWith('i:')).map(p=>ownGet(detail.references,p.slice(2))).filter(Boolean);
           const values=[
             {label:uiText('修改前'),value:<AuditValue value={c.before} references={detail.references} field={c.path[c.path.length-1]?.slice(2)} domain={domainOf(c.path)} restricted={c.beforeRestricted}/>},
             {label:uiText('修改后'),value:<AuditValue value={c.after} references={detail.references} field={c.path[c.path.length-1]?.slice(2)} domain={domainOf(c.path)} restricted={c.afterRestricted}/>},

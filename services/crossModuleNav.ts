@@ -223,6 +223,8 @@ export interface ParsedNotificationLink {
   params: Record<string, string>;
 }
 
+const UNSAFE_PARAM_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 /**
  * 解析通知 link（后端模板渲染产物，形如 `/orders?id=xxx&tab=production`、
  * `/finance?tab=invoices&id=xxx`、`/crm?relationId=xxx&tab=credit`）为结构化导航目标。
@@ -235,7 +237,9 @@ export function parseNotificationLink(link: string | null | undefined): ParsedNo
   const [rawPath, rawQuery] = cleaned.split('?');
   const path = (rawPath ?? '').replace(/^\/+/, '').toLowerCase();
   if (!path) return null;
-  let view: View | undefined = NOTIFICATION_LINK_VIEW_MAP[path];
+  let view: View | undefined = Object.prototype.hasOwnProperty.call(NOTIFICATION_LINK_VIEW_MAP, path)
+    ? NOTIFICATION_LINK_VIEW_MAP[path]
+    : undefined;
   if (!view) return null;
   const params = new URLSearchParams(rawQuery ?? '');
   const tab = params.get('tab') ?? undefined;
@@ -244,7 +248,7 @@ export function parseNotificationLink(link: string | null | undefined): ParsedNo
   if (path === 'finance' && tab === 'vouchers') view = View.PaymentVouchers;
   const rest: Record<string, string> = {};
   params.forEach((value, key) => {
-    if (key !== 'tab' && key !== 'id' && value) rest[key] = value;
+    if (key !== 'tab' && key !== 'id' && !UNSAFE_PARAM_KEYS.has(key) && value) rest[key] = value;
   });
   if (path === 'production') {
     const orderId = params.get('orderId');

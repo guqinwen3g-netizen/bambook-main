@@ -182,5 +182,7 @@ export const LINK_KIND_LABELS: Record<string, string> = {
 };
 
 export function labelForLinkKind(kind: string): string {
-  return LINK_KIND_LABELS[kind] ?? kind;
+  return Object.prototype.hasOwnProperty.call(LINK_KIND_LABELS, kind)
+    ? LINK_KIND_LABELS[kind]
+    : kind;
 }
