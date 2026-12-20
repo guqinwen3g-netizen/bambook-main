@@ -286,7 +286,7 @@ export function applyClaimCoordinationCommand(root: MistState, claims: ClaimLike
         const remSettlements=(row.settlements||[]).filter(x=>!x.reversed);
         const refParts:string[]=[];
         if(remDeductions.length)refParts.push('应付扣款 '+remDeductions.map(x=>x.code).join('、'));
-        const receiptRefs=remSettlements.map(x=>x.reference).filter((ref):ref is string=>!!ref);
+        const receiptRefs=remSettlements.map(x=>(x.reference||'').trim()).filter(Boolean);
         if(receiptRefs.length)refParts.push(receiptRefs.join('、'));
         if(refParts.length)row.settledRef=refParts.join('；');else delete row.settledRef;
         const dates=[...remDeductions.map(x=>x.at?businessDay(x.at):''),...remSettlements.map(x=>x.date||'')].filter(Boolean).sort();

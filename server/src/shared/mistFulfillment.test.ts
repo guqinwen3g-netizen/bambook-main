@@ -1591,6 +1591,6 @@ describe('Wave 151 Pack B: fulfillment state machine & safety hardening', () => 
     expect(f.root.fulfillment.receipts.find(r => r.id === recId)!.quantity).toBe(0.0001);
 
     // optMoney() rejects 1e-8 instead of silently rounding to 0
-    expect(() => f.run({ type: 'fulfillment.procurement.return', payload: { receiptId: recId, quantity: 1, disposition: 'noReplace', date: '2026-10-13', evidence: '退货', deduction: 1e-8 } })).toThrow('金额须为最多两位小数的非负数');
+    expect(() => f.run({ type: 'fulfillment.procurement.return', payload: { receiptId: recId, quantity: 1, disposition: 'noReplace', date: '2026-10-13', evidence: '退货', deduction: 1e-8 } })).toThrow('扣款金额须为不小于零的金额，最多两位小数');
   });
 });

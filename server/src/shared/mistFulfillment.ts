@@ -3022,6 +3022,10 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             } else if (p.targetProductionId !== undefined || p.targetPurchaseId !== undefined) fail('仅直送加工方时指定接收加工单');
             if (p.destination !== 'warehouse' && (p.warehouseId !== undefined || p.rolls !== undefined || p.dyeLot !== undefined)) fail('仅入我方仓库时登记仓库、缸号与码单');
             const lot = p.destination === 'warehouse' && quantity > 0 ? receiptLot(root, p, quantity, purchase.unit) : undefined;
+            // A processing return is the processed fabric itself, not the service description.
+            const stockName = p.destination === 'warehouse' && quantity > 0
+                ? (purchase.kind === 'processing' && !intermediate ? get(root.orderLines, purchase.lineId, '订单条目').name : purchase.description)
+                : '';
             const id = ctx.id();
             f.receipts.push({ id, purchaseId: purchase.id, ...(factoryTransferId ? { factoryTransferId } : {}), quantity, rejected, destination: p.destination, location, date, evidence, fileIds, actor: ctx.actorName, createdAt: ctx.now, ...(materialDelivery ? { materialDelivery } : {}) });
             purchase.received = sum([purchase.received, quantity]);
@@ -3034,8 +3038,6 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             }
             if (p.destination === 'warehouse' && quantity > 0) {
                 const stockId = ctx.id();
-                // A processing return is the processed fabric itself, not the service description.
-                const stockName = purchase.kind === 'processing' && !intermediate ? get(root.orderLines, purchase.lineId, '订单条目').name : purchase.description;
                 // Material received into stock on a contract that requires incoming inspection waits for IQC before it can be used.
                 const iqc = purchase.kind === 'material' && purchase.iqcRequired === true;
                 // H8：委外加工回交入我方仓库的成品锁定到该生产分支终期 QC 通过为止；没有生产分支的前道加工不在此列（其产出交下一道工厂）。
@@ -3131,7 +3133,11 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const optMoney = (v: unknown, label: string) => {
                 if (v === undefined || v === null || v === '' || v === 0) return undefined;
                 if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 1e9) return fail(`${label}须为不小于零的金额，最多两位小数`);
-                return mistMoneyMinor(v) / 100;
+                try {
+                    return mistMoneyMinor(v) / 100;
+                } catch {
+                    return fail(`${label}须为不小于零的金额，最多两位小数`);
+                }
             };
             const returnNo = typeof p.returnNo === 'string' && p.returnNo.trim() ? p.returnNo.trim().slice(0, 80) : undefined;
             const freight = optMoney(p.freight, '退货运费'), deduction = optMoney(p.deduction, '扣款金额');

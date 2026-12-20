@@ -1718,7 +1718,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       const done = amount === left;
       if (done) {
         const codes = s.deductions.filter(d => !d.reversed && d.recoveryId === recovery!.id).map(d => d.code);
-        const receiptRefs = (recovery.settlements || []).filter(x => !x.reversed).map(x => x.reference).filter((v): v is string => !!v);
+        const receiptRefs = (recovery.settlements || []).filter(x => !x.reversed).map(x => (x.reference || '').trim()).filter(Boolean);
         const refParts: string[] = [];
         if (codes.length) refParts.push('应付扣款 ' + codes.join('、'));
         if (receiptRefs.length) refParts.push(receiptRefs.join('、'));
@@ -1773,7 +1773,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
           const remSettlements = (recovery.settlements || []).filter(x => !x.reversed);
           const refParts: string[] = [];
           if (remDeductions.length) refParts.push('应付扣款 ' + remDeductions.map(x => x.code).join('、'));
-          const receiptRefs = remSettlements.map(x => x.reference).filter((v): v is string => !!v);
+          const receiptRefs = remSettlements.map(x => (x.reference || '').trim()).filter(Boolean);
           if (receiptRefs.length) refParts.push(receiptRefs.join('、'));
           if (refParts.length) recovery.settledRef = refParts.join('；');
           else delete recovery.settledRef;
