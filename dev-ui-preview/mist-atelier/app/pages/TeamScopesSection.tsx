@@ -206,6 +206,7 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
     const baseline = editBaselineRef.current;
     if (baseline && baseline.teamId === activeTeamId && (!latestRow || scopeFingerprint(latestRow.scope) !== baseline.fingerprint)) {
       setConflict(SCOPE_CONFLICT_MESSAGE);
+      setSaveError('');
     }
   }, []);
   const load = React.useCallback(async (): Promise<Row[] | null> => {
@@ -350,7 +351,7 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
     <FormSection title={uiText('小组范围')}>
       {rows === null && <Skeleton height={64} />}
       {error && <FailureNotice title="小组范围读取失败" detail={error} retry={() => void load()} retryLabel="重新读取" />}
-      {conflict && !team && <Banner tone="warn" title={uiText(conflict)} actions={<Button size="sm" variant="quiet" onClick={() => { setConflict(''); void load(); }}>{uiText('重新读取')}</Button>} />}
+      {conflict && !team && <Banner tone="warn" title={uiText(conflict)} actions={<Button size="sm" variant="quiet" onClick={() => { setConflict(''); setSaveError(''); void load(); }}>{uiText('重新读取')}</Button>} />}
       {rows && !rows.length && !error && <p className="mist-note">{uiText('本公司还没有在用的小组。')}</p>}
       {rows?.map(row => <SettingRow key={row.id} title={uiText(row.name)} description={countText(row.counts)}
         control={<Button size="sm" aria-pressed={row.id === teamId} disabled={busy} variant={row.id === teamId ? 'secondary' : 'quiet'} onClick={() => selectTeam(row)}>{uiText(canEdit ? '调整范围' : '查看范围')}</Button>} />)}
@@ -358,7 +359,7 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
     {team && <FormSection title={uiText(`${team.name} · 范围条件`)}>
       <div className="mist-col" style={{gap:20}}>
       {conflict && <Banner tone="warn" title={uiText(conflict)} actions={<Button size="sm" variant="quiet" disabled={busy} onClick={() => unsaved.guard(() => edit(team))}>{uiText('重新读取')}</Button>} />}
-      {saveError && !conflict && <Banner tone="bad" title={uiText(saveError)} />}
+      {saveError && !conflict && <Banner tone="bad" title={saveError} />}
       {conditions.map((c, index) => <FormGrid key={index} cols={3}>
         <Field label={uiText('客户')}><Select aria-label={uiText(`条件 ${index + 1} 客户`)} value={c.customerId} disabled={!canEdit || busy} options={customers} onChange={event => { ensureEditRevision(); setConditions(list => list.map((x, i) => i === index ? { ...x, customerId: event.target.value } : x)); }} /></Field>
         <Field label={uiText('业务线')}><Select aria-label={uiText(`条件 ${index + 1} 业务线`)} value={c.line} disabled={!canEdit || busy} options={[{ value: '', label: '不限' }, { value: 'fabric', label: '面料' }, { value: 'garment', label: '成衣' }]} onChange={event => { ensureEditRevision(); setConditions(list => list.map((x, i) => i === index ? { ...x, line: event.target.value } : x)); }} /></Field>

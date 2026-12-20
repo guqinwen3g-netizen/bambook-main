@@ -38,10 +38,10 @@ import { ORDER_DOCUMENT_LABEL, type OrderDocumentRecord } from '../../../../serv
 import { isLineClosed } from '../../../../server/src/shared/mistOrderClosure';
 import { orderLineFacts } from '../../../../server/src/shared/mistOrderChangeImpact';
 import { toleranceText } from '../../../../server/src/shared/mistOrderClosure';
-import { breakdownDiff, breakdownShort, breakdownTotal, normalizeOrderBreakdown, type OrderLineBreakdown } from '../../../../server/src/shared/mistOrderBreakdown';
+import { breakdownDiff, breakdownShort, breakdownTotal, NO_BREAKDOWN, normalizeOrderBreakdown, type OrderLineBreakdown } from '../../../../server/src/shared/mistOrderBreakdown';
 import {orderFundingCoveredAmount} from '../../../../server/src/shared/mistOrderFunding';
 import { FileName } from '../runtime/files';
-import { ConfirmationEmailList, ConfirmationEmailPicker, confirmationEmailLabel } from './ConfirmationEmailPicker';
+import { ConfirmationEmailList, ConfirmationEmailPicker, confirmationEmailItem } from './ConfirmationEmailPicker';
 import { InlineReviewBar } from './InlineReviewBar';
 import { isDomesticOrder } from '../../../../server/src/shared/mistDomesticTrade';
 import { DomesticInvoiceDialog } from './modules/DomesticInvoiceDialog';
@@ -191,12 +191,13 @@ const formatOrderQtyWithUnit = (qty: number, unit: string | undefined): string =
   const formatted = formatOrderQuantity(qty);
   return unitLabel ? `${formatted} ${unitLabel}` : formatted;
 };
+const KNOWN_INCOTERM_VALUES = new Set([...INTERNAL_DELIVERY, ...INCOTERMS].map(option => option.value));
 type OrderChangeRow={id:string;label:string;before:string;after:string};
 function orderChangeRows(governance:OrderGovernanceFields|undefined,files:ReadonlyArray<{id:string;name:string}>,state?:import('../../../../server/src/shared/mistWorkspace').MistState|null):OrderChangeRow[]{
  const before=governance?.approvedSnapshot,after=governance?.changeDraft;if(!before||!after)return[];
  const rows:OrderChangeRow[]=[];
  const add=(id:string,label:string,oldValue:string,newValue:string,changed=oldValue!==newValue)=>{if(changed)rows.push({id,label,before:oldValue||'—',after:newValue||'—'});};
- const price=(value:number,currency:string)=>Number.isFinite(value)?`${fmt(value,2)} ${currency}`:'无法核对';
+ const price=(value:number,currency:string)=>Number.isFinite(value)?`${fmt(value,2)} ${currency}`:uiText('无法核对');
  for(const id of new Set([...before.lines.map(line=>line.id),...after.lines.map(line=>line.id)])){
   const oldLine=before.lines.find(line=>line.id===id),newLine=after.lines.find(line=>line.id===id),label=(newLine||oldLine)!.style||(newLine||oldLine)!.name;
   if(!oldLine||!newLine){const describe=(line:OrderGovernanceLine|undefined,currency:string)=>line?`${line.name} · ${formatOrderQtyWithUnit(line.qty,line.unit)} × ${price(line.price,currency)}`:'—';add(id,label,describe(oldLine,before.currency),describe(newLine,after.orderPatch.currency));continue;}
@@ -211,17 +212,18 @@ function orderChangeRows(governance:OrderGovernanceFields|undefined,files:Readon
   add(id+'-sample-gate',`${label} · ${uiText('样品要求')}`,orderLineSampleGateSummary(before.type,oldLine.sampleGate),orderLineSampleGateSummary(before.type,newLine.sampleGate));
   add(id+'-quantity',`${label} · ${uiText('数量')}`,formatOrderQtyWithUnit(oldLine.qty,oldLine.unit),formatOrderQtyWithUnit(newLine.qty,newLine.unit),oldLine.qty!==newLine.qty||oldLine.unit!==newLine.unit);
   for(const row of breakdownDiff(oldLine.breakdown,newLine.breakdown)){
-   const breakdownLabel=row.key==='breakdown'||row.key==='composition'
+   const breakdownLabel=row.key==='breakdown'||row.key==='composition'||row.key==='width'||row.key==='weight'
     ?uiText(row.label)
     :row.key.startsWith('color|')&&row.label.startsWith('颜色 ')
      ?`${uiText('颜色')} ${row.label.slice('颜色 '.length)}`
      :row.label;
-   add(id+'-cell-'+row.key,`${label} · ${breakdownLabel}`,row.before,row.after,true);
+   const breakdownValue=(value:string)=>row.key==='breakdown'&&value===NO_BREAKDOWN?uiText(NO_BREAKDOWN):value;
+   add(id+'-cell-'+row.key,`${label} · ${breakdownLabel}`,breakdownValue(row.before),breakdownValue(row.after),true);
   }
   add(id+'-price',`${label} · ${uiText('单价')}`,price(oldLine.price,before.currency),price(newLine.price,after.orderPatch.currency),oldLine.price!==newLine.price||before.currency!==after.orderPatch.currency);
  }
  const oldTotal=orderAmounts(before.lines),newTotal=orderAmounts(after.lines);
- add('total','订单总额',oldTotal.total===null?'无法核对':price(oldTotal.total,before.currency),newTotal.total===null?'无法核对':price(newTotal.total,after.orderPatch.currency));
+ add('total',uiText('订单总额'),oldTotal.total===null?uiText('无法核对'):price(oldTotal.total,before.currency),newTotal.total===null?uiText('无法核对'):price(newTotal.total,after.orderPatch.currency));
  const purpose=(kind:OrderGovernanceInput['kind'])=>uiText(kind==='internal'?'内部用途订单':'外部客户订单');
  add('kind',uiText('订单用途'),purpose(before.contract.kind),purpose(after.contract.kind));
  add('internal-purpose',uiText('内部用途'),before.contract.internalPurpose,after.contract.internalPurpose);
@@ -229,15 +231,17 @@ function orderChangeRows(governance:OrderGovernanceFields|undefined,files:Readon
  const markup=(value:number|undefined)=>value==null?uiText('未配置'):value+'%';
  add('internal-markup',uiText('内部加价比例'),markup(before.contract.internalSupply?.markupPercent),markup(after.contract.internalSupply?.markupPercent));
  add('po',uiText('PO / 合同号'),before.contract.poNumber,after.contract.poNumber);
- const oldFiles=before.contract.confirmationFileIds,newFiles=after.contract.confirmationFileIds,fileNames=(ids:string[])=>ids.map(id=>files.find(file=>file.id===id)?.name||uiText('附件不可用')).join('、');
- add('files','合同附件',fileNames(oldFiles),fileNames(newFiles),[...oldFiles].sort().join('|')!==[...newFiles].sort().join('|'));
- const oldEmails=before.contract.confirmationEmailIds||[],newEmails=after.contract.confirmationEmailIds||[],emailNames=(ids:string[])=>ids.map(id=>confirmationEmailLabel(state,id)).join('；');
+ const oldFiles=before.contract.confirmationFileIds,newFiles=after.contract.confirmationFileIds,fileNames=(ids:string[])=>ids.map(id=>files.find(file=>file.id===id)?.name||uiText('附件不可用')).join(interfaceLocale()==='en-US'?', ':'、');
+ add('files',uiText('合同附件'),fileNames(oldFiles),fileNames(newFiles),[...oldFiles].sort().join('|')!==[...newFiles].sort().join('|'));
+ const formatEmailLabel=(id:string)=>{const item=confirmationEmailItem(state,id);const subject=item.missing||item.subject==='（无主题）'?uiText(item.subject):item.subject;return [subject,item.from,item.date].filter(Boolean).join(' · ');};
+ const oldEmails=before.contract.confirmationEmailIds||[],newEmails=after.contract.confirmationEmailIds||[],emailNames=(ids:string[])=>ids.map(formatEmailLabel).join('；');
  add('emails',uiText('确认邮件'),emailNames(oldEmails),emailNames(newEmails),[...oldEmails].sort().join('|')!==[...newEmails].sort().join('|'));
  add('payment-method',uiText('付款方式'),before.contract.paymentMethod,after.contract.paymentMethod);
  add('deposit',uiText('定金比例'),before.contract.depositPercent===null?uiText('未配置'):before.contract.depositPercent+'%',after.contract.depositPercent===null?uiText('未配置'):after.contract.depositPercent+'%');
  add('shipment-payment',uiText('出运前累计收款'),before.contract.preShipmentPercent==null?uiText('待核对'):before.contract.preShipmentPercent+'%',after.contract.preShipmentPercent==null?uiText('待核对'):after.contract.preShipmentPercent+'%');
  add('payment-note',uiText('合同付款条款'),before.contract.paymentNote,after.contract.paymentNote);
- add('incoterm',uiText('贸易术语'),before.contract.incoterm,after.contract.incoterm);
+ const formatIncoterm=(value:string)=>KNOWN_INCOTERM_VALUES.has(value)?uiText(value):value;
+ add('incoterm',uiText('贸易术语'),formatIncoterm(before.contract.incoterm),formatIncoterm(after.contract.incoterm),before.contract.incoterm!==after.contract.incoterm);
  add('place',uiText('指定地点'),before.contract.deliveryPlace,after.contract.deliveryPlace);
  add('quantity-basis',uiText('数量口径'),uiText(before.contract.quantityBasis==='size'?'按尺码':before.contract.quantityBasis==='total'?'按总量':'待核对'),uiText(after.contract.quantityBasis==='size'?'按尺码':after.contract.quantityBasis==='total'?'按总量':'待核对'));
  add('quantity-note',uiText('数量依据'),before.contract.quantityBasisNote||'',after.contract.quantityBasisNote||'');

@@ -2777,6 +2777,35 @@ it('W165 P2-1: localizes orderChangeRows labels and known enum values in en-US w
   try {
     const order = store.state!.orders[0];
     const line = store.state!.orderLines[0];
+    store.state!.files.push(
+      { id: 'file-a', name: 'po-a.pdf', mime: 'application/pdf', size: 100, at: context.now, by: 'sales' } as any,
+      { id: 'file-b', name: 'po-b.pdf', mime: 'application/pdf', size: 120, at: context.now, by: 'sales' } as any,
+    );
+    store.state!.email = {
+      ...(store.state!.email || { accounts: [], threads: [], drafts: [], messages: [] }),
+      messages: [
+        {
+          id: 'mail-empty-subj',
+          folder: 'inbox',
+          subject: '',
+          from: { name: 'Alice', address: 'alice@example.com' },
+          to: [],
+          cc: [],
+          at: '2026-10-01T00:00:00Z',
+          links: [],
+        } as any,
+        {
+          id: 'mail-real-subj',
+          folder: 'inbox',
+          subject: '订单',
+          from: { name: '数量', address: 'buyer@example.com' },
+          to: [],
+          cc: [],
+          at: '2026-10-02T00:00:00Z',
+          links: [],
+        } as any,
+      ],
+    } as any;
     order.governance!.status = 'approved';
     const baseContract = structuredClone(order.governance!.contract);
     order.governance!.approvedSnapshot = {
@@ -2790,6 +2819,9 @@ it('W165 P2-1: localizes orderChangeRows labels and known enum values in en-US w
         ...baseContract,
         kind: 'external',
         poNumber: 'PO-OLD',
+        incoterm: '内部交接',
+        confirmationFileIds: ['file-a', 'file-b'],
+        confirmationEmailIds: ['mail-empty-subj'],
         depositPercent: null,
         preShipmentPercent: null,
         quantityBasis: 'total',
@@ -2809,7 +2841,6 @@ it('W165 P2-1: localizes orderChangeRows labels and known enum values in en-US w
           fulfillmentMode: 'cmt',
           cmtIncludedItems: [],
           sampleGate: { ppRequired: true },
-          breakdown: { kind: 'garment', sizes: ['M'], rows: [{ color: '颜色甲', quantities: [10] }] },
           img: 'coat',
         },
       ],
@@ -2823,6 +2854,9 @@ it('W165 P2-1: localizes orderChangeRows labels and known enum values in en-US w
         internalPurpose: 'Showroom',
         receiver: 'Team Alpha',
         poNumber: 'PO-NEW',
+        incoterm: '订单',
+        confirmationFileIds: ['file-a'],
+        confirmationEmailIds: ['mail-real-subj'],
         depositPercent: 30,
         preShipmentPercent: 70,
         quantityBasis: 'size',
@@ -2863,9 +2897,9 @@ it('W165 P2-1: localizes orderChangeRows labels and known enum values in en-US w
     expect(within(diffTable).getByText('订单 · Item Name')).toBeTruthy();
     expect(within(diffTable).getByText('单价测试外套')).toBeTruthy();
     expect(within(diffTable).getByText('品名保留原文')).toBeTruthy();
-    expect(within(diffTable).getByText('订单 · Style number')).toBeTruthy();
-    expect(within(diffTable).getByText('数量')).toBeTruthy();
-    expect(within(diffTable).getByText('订单')).toBeTruthy();
+    const styleRow = within(diffTable).getByText('订单 · Style number').closest('[role="row"]') as HTMLElement;
+    expect(within(styleRow).getByText('数量')).toBeTruthy();
+    expect(within(styleRow).getByText('订单')).toBeTruthy();
     expect(within(diffTable).getByText('订单 · English product name')).toBeTruthy();
     expect(within(diffTable).getByText('订单 · Line due date')).toBeTruthy();
     expect(within(diffTable).getByText('订单 · Line note')).toBeTruthy();
@@ -2878,8 +2912,22 @@ it('W165 P2-1: localizes orderChangeRows labels and known enum values in en-US w
     expect(within(diffTable).getByText('订单 · Sample requirements')).toBeTruthy();
     expect(within(diffTable).getByText('订单 · Quantity')).toBeTruthy();
     expect(within(diffTable).getByText('订单 · Unit Price')).toBeTruthy();
-    // Garment breakdown business values ('颜色甲 · M') kept verbatim
-    expect(within(diffTable).getByText('订单 · 颜色甲 · M')).toBeTruthy();
+    // Breakdown diff row: '未分色分码' -> 'No color/size split', real color/size breakdown summary stays verbatim
+    expect(within(diffTable).getByText('订单 · Color and Size Split')).toBeTruthy();
+    expect(within(diffTable).getByText('No color/size split')).toBeTruthy();
+    expect(within(diffTable).getByText(/颜色甲：M 12/)).toBeTruthy();
+    // Files separator in en-US uses ', '
+    expect(within(diffTable).getByText('po-a.pdf, po-b.pdf')).toBeTruthy();
+    // Confirmation emails: missing subject localizes to '(No subject)'; real subject/from kept verbatim
+    expect(within(diffTable).getByText('(No subject) · Alice <alice@example.com> · 2026-10-01')).toBeTruthy();
+    expect(within(diffTable).getByText('订单 · 数量 <buyer@example.com> · 2026-10-02')).toBeTruthy();
+    // Incoterm preset '内部交接' localizes to 'Internal handover'; custom text '订单' kept verbatim
+    expect(within(diffTable).getByText('Trade Terms')).toBeTruthy();
+    expect(within(diffTable).getByText('Internal handover')).toBeTruthy();
+    const tradeTermsRow = within(diffTable).getByText('Trade Terms').closest('[role="row"]')!;
+    expect(tradeTermsRow.textContent).toContain('Internal handover');
+    expect(tradeTermsRow.textContent).toContain('订单');
+    expect(tradeTermsRow.textContent).not.toContain('Orders');
     // Order-level labels and enum values localized
     expect(within(diffTable).getByText('Order purpose')).toBeTruthy();
     expect(within(diffTable).getByText('External customer order')).toBeTruthy();
