@@ -2382,4 +2382,148 @@ describe('Wave 31 MCP Streamable HTTP 协议兼容、批量请求、会话关闭
     expect(adminRes.result.structuredContent.result.rawMaterialLines[0].pricePerKg).toBe(100);
     expect(adminRes.result.structuredContent.result.baseProcessingFee).toBe(30);
   });
+
+  it('W165 P2-6: re-reads latest workspace on stale confirm prior, bounds single tool response bytes, caps fabric calc arrays, and sanitizes unmatched command hints', async () => {
+    const baseActor = {
+      userId: 'u-1',
+      companyId: 'co-1',
+      roles: [],
+      permissions: ['ai:chat', 'orders:write', 'pricing:read', 'sensitive:cost'],
+      departmentIds: [],
+      actorKind: 'agent' as const,
+      agentMode: 'operate' as const,
+      agentSessionId: 's-1',
+    };
+    const sameCommand = { type: 'order.create', payload: { customerId: 'c-1', note: '竞态重读' } };
+    const storedProposal = {
+      id: 'prop-stale-1',
+      ownerId: 'u-1',
+      command: sameCommand,
+      summary: ['胜出提议摘要'],
+      state: 'pending',
+    };
+    const priorReceipt = { requestId: 'mcp-stale-1', revision: 4, expectedRevision: 3, result: { id: 'prop-stale-1' } };
+
+    // 1. Stale initial workspace (missing proposal) + existing prior receipt => re-read latest workspace and replay cleanly
+    let getCalls = 0;
+    const staleReplayRepo = {
+      getForAgent: vi.fn(async () => {
+        getCalls++;
+        return {
+          workspace: {
+            id: 'ws-1',
+            companyId: 'co-1',
+            name: '测试公司',
+            revision: getCalls === 1 ? 3 : 4,
+            state: { agentProposals: getCalls === 1 ? [] : [storedProposal] } as any,
+          },
+          actor: baseActor,
+        };
+      }),
+      receipt: vi.fn(async () => priorReceipt),
+      preview: vi.fn(),
+      execute: vi.fn(),
+    } as any;
+    const replayed = await handleMcpMessage(staleReplayRepo, baseActor as any, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'bambook_execute', arguments: { workspaceId: 'ws-1', requestId: 'stale-1', command: sameCommand } },
+    }, e => String(e)) as any;
+    expect(replayed.result.isError).not.toBe(true);
+    expect(replayed.result.structuredContent).toMatchObject({
+      status: 'awaiting_confirmation',
+      replayed: true,
+      summary: ['胜出提议摘要'],
+      receipt: priorReceipt,
+    });
+    expect(staleReplayRepo.getForAgent).toHaveBeenCalledTimes(2);
+    expect(staleReplayRepo.execute).not.toHaveBeenCalled();
+
+    // 2. Semantic mismatch after re-read still rejects with "请求编号已用于另一项操作，不能重复使用"
+    getCalls = 0;
+    const mismatchRes = await handleMcpMessage(staleReplayRepo, baseActor as any, {
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'bambook_execute', arguments: { workspaceId: 'ws-1', requestId: 'stale-1', command: { type: 'order.create', payload: { customerId: 'c-other' } } } },
+    }, e => String(e)) as any;
+    expect(mismatchRes.result.isError).toBe(true);
+    expect(mismatchRes.result.content[0].text).toContain('请求编号已用于另一项操作');
+
+    // 3. Single tools/call response exceeding MCP_BATCH_RESPONSE_MAX_BYTES returns -32000
+    const hugeText = 'X'.repeat(Math.ceil(MCP_BATCH_RESPONSE_MAX_BYTES * 0.6));
+    const hugeRepo = {
+      getForAgent: vi.fn(async () => ({ workspace: { id: 'ws-1', name: 'W', revision: 1, state: {} }, actor: baseActor })),
+      fileText: vi.fn(async () => ({ content: hugeText })),
+    } as unknown as McpRepository;
+    const hugeReply = await handleMcpMessage(hugeRepo, baseActor as any, {
+      jsonrpc: '2.0',
+      id: 'single-huge',
+      method: 'tools/call',
+      params: { name: 'bambook_file_text', arguments: { workspaceId: 'ws-1', fileId: 'f1' } },
+    }, e => String(e)) as any;
+    expect(hugeReply).toMatchObject({ jsonrpc: '2.0', id: 'single-huge', error: { code: -32000 } });
+    expect(hugeReply.error.message).toContain('byte limit');
+
+    // 4. bambook_fabric_cost_calc rejects oversized arrays matching mistFabricCosting.ts caps (30 / 50 / 30)
+    const calcRepo = {
+      getForAgent: vi.fn(async () => ({ workspace: { id: 'ws-1', name: 'W', revision: 1, state: { platform: { fabricCostStandards: [], fabricCostMaterials: [] } } }, actor: baseActor })),
+    } as unknown as McpRepository;
+    const baseCalc = {
+      workspaceId: 'ws-1',
+      meterWeightGsm: 300,
+      yarnCount: 20,
+      colorCount: 1,
+      orderMeters: 1000,
+      compositions: [{ fiberKey: 'wool', ratioPercent: 100 }],
+    };
+    const tooManyComp = await handleMcpMessage(calcRepo, baseActor as any, {
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: { name: 'bambook_fabric_cost_calc', arguments: { ...baseCalc, compositions: Array.from({ length: 31 }, (_, i) => ({ fiberKey: `f${i}`, ratioPercent: 1 })) } },
+    }, e => String(e)) as any;
+    expect(tooManyComp.result.isError).toBe(true);
+    expect(tooManyComp.result.content[0].text).toContain('30');
+
+    const tooManyFinish = await handleMcpMessage(calcRepo, baseActor as any, {
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: { name: 'bambook_fabric_cost_calc', arguments: { ...baseCalc, finishAddonIds: Array.from({ length: 51 }, (_, i) => `fin-${i}`) } },
+    }, e => String(e)) as any;
+    expect(tooManyFinish.result.isError).toBe(true);
+    expect(tooManyFinish.result.content[0].text).toContain('50');
+
+    const tooManyCustom = await handleMcpMessage(calcRepo, baseActor as any, {
+      jsonrpc: '2.0',
+      id: 5,
+      method: 'tools/call',
+      params: { name: 'bambook_fabric_cost_calc', arguments: { ...baseCalc, customSpecialAddons: Array.from({ length: 31 }, (_, i) => ({ name: `s${i}`, feePerMeter: 1 })) } },
+    }, e => String(e)) as any;
+    expect(tooManyCustom.result.isError).toBe(true);
+    expect(tooManyCustom.result.content[0].text).toContain('30');
+
+    // 5. bambook_commands sanitizes control chars and truncates unmatched prefix/query hints
+    const badPrefix = `no_\n\x00_${'a'.repeat(90)}`;
+    const prefixMiss = await handleMcpMessage(calcRepo, baseActor as any, {
+      jsonrpc: '2.0',
+      id: 6,
+      method: 'tools/call',
+      params: { name: 'bambook_commands', arguments: { prefix: badPrefix } },
+    }, e => String(e)) as any;
+    expect(prefixMiss.result.structuredContent.hint).not.toMatch(/[\n\x00]/);
+    expect(prefixMiss.result.structuredContent.hint).toContain('…');
+
+    const badQuery = `q_\r\n\t_${'b'.repeat(90)}`;
+    const queryMiss = await handleMcpMessage(calcRepo, baseActor as any, {
+      jsonrpc: '2.0',
+      id: 7,
+      method: 'tools/call',
+      params: { name: 'bambook_commands', arguments: { query: badQuery } },
+    }, e => String(e)) as any;
+    expect(queryMiss.result.structuredContent.hint).not.toMatch(/[\r\n\t]/);
+    expect(queryMiss.result.structuredContent.hint).toContain('…');
+  });
 });

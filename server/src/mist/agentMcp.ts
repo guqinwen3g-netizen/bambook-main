@@ -69,6 +69,10 @@ export type McpRepository = {
 const str = (description: string) => ({ type: 'string', description });
 const ORDER_BATCH_MAX = 6;
 export const GET_ORDERS_MAX_BYTES = 20_000;
+const MAX_FABRIC_COMPOSITIONS = 30;
+const MAX_FABRIC_FINISH_ADDON_IDS = 50;
+const MAX_FABRIC_CUSTOM_SPECIAL_ADDONS = 30;
+
 const COMMANDS_DEFAULT_LIMIT = 50;
 const COMMANDS_LIMIT_MAX = 100;
 export const COMMANDS_MAX_BYTES = 20_000;
@@ -708,7 +712,7 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
           commands: [],
           total: 0,
           availablePrefixes: COMMAND_PREFIXES,
-          hint: `未匹配到前缀 "${prefix}"；请改用 availablePrefixes 中的前缀重试，或不传 prefix 查看全部命令。`,
+          hint: `未匹配到前缀 "${sanitizeEcho(prefix)}"；请改用 availablePrefixes 中的前缀重试，或不传 prefix 查看全部命令。`,
         };
       }
       if (query && matched.length === 0) {
@@ -716,7 +720,7 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
           commands: [],
           total: 0,
           availablePrefixes: COMMAND_PREFIXES,
-          hint: `未匹配到关键词 "${args.query}"；请缩短关键词或改用 availablePrefixes 中的前缀筛选。`,
+          hint: `未匹配到关键词 "${sanitizeEcho(args.query)}"；请缩短关键词或改用 availablePrefixes 中的前缀筛选。`,
         };
       }
       const slice = matched.slice(offset, offset + limit);
@@ -804,6 +808,9 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
       if (typeof args.colorCount !== 'number' || !Number.isInteger(args.colorCount) || args.colorCount < 1) missingCalc.push('colorCount（正整数，颜色数）');
       if (typeof args.orderMeters !== 'number' || !Number.isFinite(args.orderMeters) || args.orderMeters <= 0) missingCalc.push('orderMeters（正数，起订米数）');
       if (!Array.isArray(args.compositions) || args.compositions.length === 0) missingCalc.push('compositions（非空数组，每项含 fiberKey 与 ratioPercent 且合计 100）');
+      else if (args.compositions.length > MAX_FABRIC_COMPOSITIONS) missingCalc.push(`compositions（最多 ${MAX_FABRIC_COMPOSITIONS} 项）`);
+      if (Array.isArray(args.finishAddonIds) && args.finishAddonIds.length > MAX_FABRIC_FINISH_ADDON_IDS) missingCalc.push(`finishAddonIds（最多 ${MAX_FABRIC_FINISH_ADDON_IDS} 项）`);
+      if (Array.isArray(args.customSpecialAddons) && args.customSpecialAddons.length > MAX_FABRIC_CUSTOM_SPECIAL_ADDONS) missingCalc.push(`customSpecialAddons（最多 ${MAX_FABRIC_CUSTOM_SPECIAL_ADDONS} 项）`);
       if (missingCalc.length) {
         throw new ToolInputError(`面料核价参数不完整或无效：${missingCalc.join('、')}`);
       }
@@ -971,8 +978,36 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
           const message = status === 'confirmed' ? '此提议已由本人确认执行，本次只回放原回执。' : status === 'rejected' ? '此提议已被本人拒绝，本次没有执行。' : '已提交给用户确认：用户在「待我确认 / 审批与放行」里确认后才会执行。';
           return { status, message, summary: proposal ? proposal.summary : fallbackSummary, receipt: receiptObj, replayed };
         };
+        const tryReplayConcurrentProposal = async (receiptObj: typeof prior) => {
+          if (typeof receiptObj?.result?.id !== 'string' || !receiptObj.result.id) return undefined;
+          const { workspace: latestWorkspace, actor: latestActor } = await repository.getForAgent(actor, workspaceId);
+          const hasWorkspaceCompany = Object.prototype.hasOwnProperty.call(latestWorkspace, 'companyId');
+          const actorCompany = normCompany(actor.companyId);
+          const latestActorCompany = normCompany(latestActor?.companyId);
+          const workspaceCompany = normCompany((latestWorkspace as { companyId?: unknown }).companyId);
+          const sameWorkspace = latestWorkspace.id === workspaceId;
+          const sameActor = latestActor?.userId === actor.userId;
+          const sameCompany = actorCompany === latestActorCompany
+            && (!hasWorkspaceCompany || workspaceCompany === actorCompany);
+          const concurrentProposal = findOwnedProposal(latestWorkspace.state, receiptObj);
+          if (
+            sameWorkspace
+            && sameActor
+            && sameCompany
+            && concurrentProposal
+            && !concurrentProposal.unavailable
+            && stableJson(concurrentProposal.command) === stableJson({ type: command.type, payload: command.payload })
+          ) {
+            return formatConfirmResponse(concurrentProposal, concurrentProposal.summary, receiptObj, true);
+          }
+          return undefined;
+        };
         const original = findOwnedProposal(workspace.state, prior);
-        if (prior && !original) throw new ToolInputError('请求编号已用于另一项操作，不能重复使用');
+        if (prior && !original) {
+          const replayed = await tryReplayConcurrentProposal(prior);
+          if (replayed) return replayed;
+          throw new ToolInputError('请求编号已用于另一项操作，不能重复使用');
+        }
         const summary = original ? original.summary : producesFile ? fileCommandSummary(workspace.state, command) : preview?.events?.length ? preview.events.slice(0, 10) : [proposalFallbackSummary(command)];
         try {
           const { receipt, replayed } = await executeCommand({ type: 'agent.proposal.create', payload: { command, summary } }, prior ? prior.expectedRevision : expected);
@@ -982,28 +1017,8 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
           // 仅在重读回执确认同一 actor、同一公司/工作区、且原提议命令语义完全一致时幂等回放；否则仍抛原冲突错误。
           if (!prior && isRequestConflictError(error)) {
             const latestReceipt = await readPriorReceipt();
-            if (typeof latestReceipt?.result?.id === 'string' && latestReceipt.result.id) {
-              const { workspace: latestWorkspace, actor: latestActor } = await repository.getForAgent(actor, workspaceId);
-              const hasWorkspaceCompany = Object.prototype.hasOwnProperty.call(latestWorkspace, 'companyId');
-              const actorCompany = normCompany(actor.companyId);
-              const latestActorCompany = normCompany(latestActor?.companyId);
-              const workspaceCompany = normCompany((latestWorkspace as { companyId?: unknown }).companyId);
-              const sameWorkspace = latestWorkspace.id === workspaceId;
-              const sameActor = latestActor?.userId === actor.userId;
-              const sameCompany = actorCompany === latestActorCompany
-                && (!hasWorkspaceCompany || workspaceCompany === actorCompany);
-              const concurrentProposal = findOwnedProposal(latestWorkspace.state, latestReceipt);
-              if (
-                sameWorkspace
-                && sameActor
-                && sameCompany
-                && concurrentProposal
-                && !concurrentProposal.unavailable
-                && stableJson(concurrentProposal.command) === stableJson({ type: command.type, payload: command.payload })
-              ) {
-                return formatConfirmResponse(concurrentProposal, concurrentProposal.summary, latestReceipt, true);
-              }
-            }
+            const replayed = await tryReplayConcurrentProposal(latestReceipt);
+            if (replayed) return replayed;
           }
           throw error;
         }
@@ -1132,7 +1147,15 @@ async function handleSingleMcpMessage(repository: McpRepository, actor: TokenPay
       const args = (params.arguments ?? {}) as Record<string, unknown>;
       try {
         const data = await callTool(repository, actor, name, args);
-        return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data } };
+        const text = JSON.stringify(data);
+        if (typeof text === 'string' && Buffer.byteLength(text, 'utf8') * 2 > MCP_BATCH_RESPONSE_MAX_BYTES) {
+          return rpcError(id, -32000, 'Response too large: tool response exceeded byte limit');
+        }
+        const reply = { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }], structuredContent: data } };
+        if (Buffer.byteLength(JSON.stringify(reply), 'utf8') > MCP_BATCH_RESPONSE_MAX_BYTES) {
+          return rpcError(id, -32000, 'Response too large: tool response exceeded byte limit');
+        }
+        return reply;
       } catch (error) {
         // 业务和权限错误作为工具结果返回，Agent 能据此修正；不暴露内部细节。
         // 仅当共享业务域契约读取命令 payload 属性时触发 TypeError 才归类为缺字段，避免掩盖仓储/基础设施内部故障。

@@ -529,7 +529,7 @@ export function createHRRouter(options: HRRouterOptions) {
         where: { id: teamId, status: 'active', deletedAt: null },
         select: { id: true, name: true, description: true, leaderId: true, departmentId: true },
       });
-      if (!team) return res.status(404).json({ ok: false, error: 'TEAM_NOT_FOUND', message: '小组不存在或已解散' });
+      if (!team) return res.status(404).json({ ok: false, error: 'TEAM_NOT_FOUND', message: '小组不存在、已停用或已解散' });
 
       const grants = await teamShareSvc.listTeamGrants(teamId, true); // 仅生效授权
       const relationIds = grants.filter(g => g.entityType === 'relation').map(g => g.entityId);

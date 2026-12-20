@@ -278,7 +278,9 @@ function formatMcpReply(step:PlatformTaskStep,reply:any,beforeWrite:boolean){
   if(serializedLen>PLATFORM_TASK_RESULT_LIMIT){
     // A large read is not registered as a full source that the model has seen.
     if(step.plan.name!=='bambook_execute')return{error:true,truncated:true,message:'读取结果过大，请缩小查询范围或回原业务核对。'};
-    return{truncated:true,status:safeData.status,receipt:safeData.receipt?{requestId:safeData.receipt.requestId,result:{id:safeData.receipt.result?.id}}:undefined,message:'操作回执较大，请按原回执核对完整结果，不要重新执行。'};
+    const safeObj=safeData&&typeof safeData==='object'?safeData as Record<string,any>:undefined;
+    const safeReceipt=safeObj?.receipt&&typeof safeObj.receipt==='object'?safeObj.receipt:undefined;
+    return{truncated:true,status:safeObj?.status,receipt:safeReceipt?{requestId:safeReceipt.requestId,result:{id:safeReceipt.result?.id}}:undefined,message:'操作回执较大，请按原回执核对完整结果，不要重新执行。'};
   }
   if(step.plan.name==='bambook_file_text')return{ok:true,data:safeData};
   if(step.plan.name==='bambook_preview'&&safeData&&typeof safeData==='object'&&!Array.isArray(safeData)&&'changes'in safeData){
@@ -304,10 +306,17 @@ function createSharedReadSnapshotRepo(repository: MistRepository, actor: AgentAc
   let pending: Promise<Awaited<ReturnType<MistRepository['getForAgent']>>> | undefined;
   const load = () => {
     if (!pending) {
-      pending = repository.getForAgent(actor, workspaceId).then(result => {
-        snapshot = result;
-        return result;
-      });
+      const request = repository.getForAgent(actor, workspaceId).then(
+        result => {
+          snapshot = result;
+          return result;
+        },
+        error => {
+          if (pending === request) pending = undefined;
+          throw error;
+        },
+      );
+      pending = request;
     }
     return pending;
   };
@@ -476,10 +485,10 @@ export class MistPlatformTaskWorker{
   }
   /** 按 taskId 索引中止匹配运行中的任务（支持仅按 taskId 调用场景）。 */
   abortTaskById(taskId:string,reason:PlatformTaskAbortReason='cancelled'):number{
-    const suffix=':'+taskId;
     let count=0;
     for(const [key,run] of this.runs){
-      if(!key.endsWith(suffix))continue;
+      const sep=key.indexOf(':');
+      if(sep<0||key.slice(sep+1)!==taskId)continue;
       if(!run.abort.signal.aborted)run.abort.abort(new PlatformTaskAbortedError(reason));
       count++;
     }
@@ -776,7 +785,7 @@ export class MistPlatformTaskWorker{
                   phase='store';const step=await this.repository.savePlatformTaskPlan(actor,currentPlan);
                   if(abort.signal.aborted)return;
                   platformTaskStream.setStatus(streamKey,toolStatusLabel(currentPlan,i,plans.length));
-                  const hasLaterDraft=plans.slice(i+1).some(isBatchableSafeDraftPlan)||batchMore;
+                  const hasLaterDraft=i+1<plans.length?isBatchableSafeDraftPlan(plans[i+1]):batchMore;
                   const draftBatchContinue=isBatchableSafeDraftPlan(currentPlan)&&hasLaterDraft&&waitingProposalCount+1<PLATFORM_TASK_DRAFT_BATCH_LIMIT;
                   phase='tool';const result:any=await invokePlatformTaskTool(this.repository,actor,step,{draftBatchContinue,waitingProposalCount,signal:abort.signal,onError:this.options.onError});
                   if(abort.signal.aborted)return;

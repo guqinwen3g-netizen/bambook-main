@@ -120,8 +120,9 @@ export class MistAutomationWorker {
           let waitAbandoned: 'timeout' | 'stop' | undefined;
           let jobSettled = false;
           const abandonWait = (reason: 'timeout' | 'stop') => {
-            if (!waitAbandoned) waitAbandoned = reason;
-            if (!jobSettled) controller.abort();
+            if (waitAbandoned) return;
+            waitAbandoned = reason;
+            if (!jobSettled && !controller.signal.aborted) controller.abort();
           };
           const runPromise = (async () => {
             const actor = await this.actor(job.authority);
@@ -156,8 +157,11 @@ export class MistAutomationWorker {
               clearTimeout(timeoutTimer);
               timeoutTimer = undefined;
             }
-            resolveWait?.('stopped');
-            abandonWait('stop');
+            try {
+              abandonWait('stop');
+            } finally {
+              resolveWait?.('stopped');
+            }
           };
           try {
             const timeoutPromise = new Promise<'timeout'>(resolve => {

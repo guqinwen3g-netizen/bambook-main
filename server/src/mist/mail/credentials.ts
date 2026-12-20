@@ -15,6 +15,11 @@ const KNOWN_PUBLIC_KEYS = new Set([
 ]);
 const WEAK_PLACEHOLDER_KEY = /(?:replace[-_ ]?with|change[-_ ]?me|placeholder|example[-_ ]?key|your[-_ ]?secret|test[-_ ]?only|default[-_ ]?key|dummy[-_ ]?key)/i;
 
+function isPlaintextAllowedEnv(env: NodeJS.ProcessEnv): boolean {
+  const mode = typeof env.NODE_ENV === 'string' ? env.NODE_ENV.trim().toLowerCase() : '';
+  return mode === 'test' || mode === 'development';
+}
+
 function isWeakCredentialKey(raw: string): boolean {
   const key = raw.trim();
   if (key.length < 32) return true;
@@ -104,7 +109,7 @@ export class MistMailCredentials {
   private seal(value: MistMailSecret, workspaceId: string, accountId: string) {
     const plain = Buffer.from(JSON.stringify({ v: 1, ...value }));
     if (!this.key) {
-      if (this.env.NODE_ENV === 'production') throw new MailCredentialError('MAIL_CREDENTIAL_STORE_UNAVAILABLE', '生产环境禁止明文保存邮箱凭据');
+      if (!isPlaintextAllowedEnv(this.env)) throw new MailCredentialError('MAIL_CREDENTIAL_STORE_UNAVAILABLE', '当前环境禁止明文保存邮箱凭据');
       return JSON.stringify({ v: 1, plain: plain.toString('base64') });
     }
     const iv = randomBytes(12), cipher = createCipheriv('aes-256-gcm', createHash('sha256').update(this.key).digest(), iv);
@@ -134,8 +139,8 @@ export class MistMailCredentials {
     let plain: Buffer;
     let legacyV1 = false;
     if (typeof value.plain === 'string') {
-      if (this.env.NODE_ENV === 'production') {
-        throw new MailCredentialError('MAIL_CREDENTIAL_PLAIN_FORBIDDEN', '生产环境禁止读取历史明文邮箱凭据，请重新绑定');
+      if (!isPlaintextAllowedEnv(this.env)) {
+        throw new MailCredentialError('MAIL_CREDENTIAL_PLAIN_FORBIDDEN', '当前环境禁止读取历史明文邮箱凭据，请重新绑定');
       }
       if (value.v !== 1 || value.iv !== undefined || value.tag !== undefined || value.data !== undefined) {
         throw new MailCredentialError('MAIL_CREDENTIAL_CORRUPT', '邮箱凭据格式无效');
@@ -178,9 +183,9 @@ export class MistMailCredentials {
     }
     return { secret: { username: parsed.username, password: parsed.password }, legacyV1 };
   }
-  /** Production must not keep a reversible plain copy, nor store passwords inside a release directory that each deploy replaces. */
+  /** Production (and any non-test/non-development environment) must not keep a reversible plain copy, nor store passwords inside a release directory that each deploy replaces. */
   static productionProblem(env: NodeJS.ProcessEnv = process.env): string | null {
-    if (env.NODE_ENV !== 'production') return null;
+    if (isPlaintextAllowedEnv(env)) return null;
     const key = typeof env.MIST_MAIL_CREDENTIAL_KEY === 'string' ? env.MIST_MAIL_CREDENTIAL_KEY.trim() : '';
     if (!key || key.length < 32) return '服务器未配置邮箱凭据加密密钥（MIST_MAIL_CREDENTIAL_KEY，至少 32 位）';
     if (isWeakCredentialKey(key)) return '邮箱凭据加密密钥过弱或仍为公开占位值（MIST_MAIL_CREDENTIAL_KEY）';
@@ -207,8 +212,11 @@ export class MistMailCredentials {
       throw error;
     }
   }
+  private currentProductionProblem(): string | null {
+    return MistMailCredentials.productionProblem({ ...this.env, ...(this.key !== undefined ? { MIST_MAIL_CREDENTIAL_KEY: this.key } : {}) });
+  }
   async save(workspaceId: string, accountId: string, secret: MistMailSecret) {
-    const problem = MistMailCredentials.productionProblem({ ...this.env, ...(this.key !== undefined ? { MIST_MAIL_CREDENTIAL_KEY: this.key } : {}) });
+    const problem = this.currentProductionProblem();
     if (problem) { console.error('[mail-credentials]', problem); throw new MailCredentialError('MAIL_CREDENTIAL_STORE_UNAVAILABLE', problem); }
     this.file(workspaceId, accountId);
     try {
@@ -241,31 +249,40 @@ export class MistMailCredentials {
     }
     if (opened.legacyV1 && this.key) {
       console.warn('[mail-credentials] legacy v1 decrypted', { code: 'MAIL_CREDENTIAL_LEGACY_V1', workspaceId, accountId });
-      try {
-        await withAccountLock(this.lockKey(workspaceId, accountId), async () => {
-          let currentHandle;
-          try {
-            currentHandle = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
-          } catch (error: any) {
-            if (error?.code === 'ENOENT') return;
-            throw error;
-          }
-          let currentRaw: string;
-          try {
-            currentRaw = await currentHandle.readFile('utf8');
-          } finally {
-            await currentHandle.close();
-          }
-          if (currentRaw !== raw) return;
-          await this.writeAtomic(workspaceId, accountId, opened.secret);
-        });
-      } catch (error: any) {
-        console.warn('[mail-credentials] legacy v1 upgrade failed', {
-          code: 'MAIL_CREDENTIAL_LEGACY_V1_UPGRADE_FAILED',
+      const problem = this.currentProductionProblem();
+      if (problem) {
+        console.warn('[mail-credentials] legacy v1 upgrade skipped', {
+          code: 'MAIL_CREDENTIAL_LEGACY_V1_UPGRADE_SKIPPED',
           workspaceId,
           accountId,
-          errorCode: sanitizeErrorCode(error),
         });
+      } else {
+        try {
+          await withAccountLock(this.lockKey(workspaceId, accountId), async () => {
+            let currentHandle;
+            try {
+              currentHandle = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+            } catch (error: any) {
+              if (error?.code === 'ENOENT') return;
+              throw error;
+            }
+            let currentRaw: string;
+            try {
+              currentRaw = await currentHandle.readFile('utf8');
+            } finally {
+              await currentHandle.close();
+            }
+            if (currentRaw !== raw) return;
+            await this.writeAtomic(workspaceId, accountId, opened.secret);
+          });
+        } catch (error: any) {
+          console.warn('[mail-credentials] legacy v1 upgrade failed', {
+            code: 'MAIL_CREDENTIAL_LEGACY_V1_UPGRADE_FAILED',
+            workspaceId,
+            accountId,
+            errorCode: sanitizeErrorCode(error),
+          });
+        }
       }
     }
     return opened.secret;

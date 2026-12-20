@@ -341,4 +341,40 @@ describe('邮箱凭据存储（生产前置条件）', () => {
     expect(log).toHaveBeenCalledWith('[mail-credentials] save failed', expect.any(String));
     expect(JSON.stringify(log.mock.calls)).not.toContain('secret-value');expect(JSON.stringify(log.mock.calls)).not.toContain(root);
   });
+
+  it('W165 P2-8: fails closed for unknown/unset NODE_ENV and skips legacy v1->v2 rewrite when productionProblem reports a weak key', async () => {
+    const root = await dir();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    // Unset or unknown NODE_ENV (e.g. staging) fails closed for plaintext save/load and productionProblem
+    for (const badEnv of [{}, { NODE_ENV: '' }, { NODE_ENV: 'staging' }] as NodeJS.ProcessEnv[]) {
+      expect(MistMailCredentials.productionProblem({ ...badEnv, MIST_MAIL_CREDENTIAL_DIR: root })).toContain('MIST_MAIL_CREDENTIAL_KEY');
+      const closedStore = new MistMailCredentials(root, undefined, badEnv);
+      await expect(closedStore.save('ws-1', 'acc-closed', { username: 'u', password: 'pw' })).rejects.toMatchObject({ code: 'MAIL_CREDENTIAL_STORE_UNAVAILABLE' });
+    }
+    const devStore = new MistMailCredentials(root, undefined, { NODE_ENV: 'development' });
+    await devStore.save('ws-1', 'acc-dev-plain', { username: 'u', password: 'dev-plain-password' });
+    await expect(devStore.load('ws-1', 'acc-dev-plain')).resolves.toEqual({ username: 'u', password: 'dev-plain-password' });
+    const stagingStore = new MistMailCredentials(root, undefined, { NODE_ENV: 'staging' });
+    await expect(stagingStore.load('ws-1', 'acc-dev-plain')).rejects.toMatchObject({ code: 'MAIL_CREDENTIAL_PLAIN_FORBIDDEN' });
+
+    // Legacy v1 encrypted with a weak key must remain readable in production, MUST NOT rewrite v2 using weak key
+    const weakKey = 'x'.repeat(32);
+    const v1Secret = { username: 'legacy@example.com', password: 'legacy-password-pw' };
+    const v1Raw = JSON.stringify({ v: 1, ...encryptRaw(v1Secret, weakKey) });
+    const v1File = path.join(root, 'ws-1', 'acc-weak-v1.json');
+    await fs.writeFile(v1File, v1Raw);
+    const weakProdStore = new MistMailCredentials(root, weakKey, { NODE_ENV: 'production', MIST_MAIL_CREDENTIAL_KEY: weakKey, MIST_MAIL_CREDENTIAL_DIR: root });
+    warn.mockClear();
+    await expect(weakProdStore.load('ws-1', 'acc-weak-v1')).resolves.toEqual(v1Secret);
+    expect(warn).toHaveBeenCalledWith('[mail-credentials] legacy v1 upgrade skipped', {
+      code: 'MAIL_CREDENTIAL_LEGACY_V1_UPGRADE_SKIPPED',
+      workspaceId: 'ws-1',
+      accountId: 'acc-weak-v1',
+    });
+    expect(await fs.readFile(v1File, 'utf8')).toBe(v1Raw);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(weakKey);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(v1Secret.password);
+  });
 });
