@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import type { MistState } from '../../../../server/src/shared/mistWorkspace';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import { workspaceMembers, memberSelectOptions, defaultMemberId } from './members';
 
 const state = (members: Array<{ userId: string; name: string }>) => ({ members, memberGroups: [], customers: [], orders: [], devs: [], fabrics: [] }) as unknown as MistState;
 describe('current company member names', () => {
   it('uses the active directory name for the library creator when another employee signs in', () => {
     const people = workspaceMembers({ ownerId: 'usr-creator', access: { companyLibrary: true } }, state([{ userId: 'usr-creator', name: '叶澄' }, { userId: 'sales', name: '唐玥' }]), { id: 'sales', displayName: '唐玥' });
-    expect(memberSelectOptions(people)).toEqual([{ value: 'usr-creator', label: '叶澄' }, { value: 'sales', label: '唐玥' }]);
+    expect(memberSelectOptions(people)).toEqual([
+      { value: 'usr-creator', label: '叶澄', preserveLabel: true },
+      { value: 'sales', label: '唐玥', preserveLabel: true },
+    ]);
     expect(defaultMemberId(people, 'sales')).toBe('sales');
   });
   it('prefers the current roster over stale viewer, business-group and document names', () => {
@@ -27,4 +31,34 @@ describe('current company member names', () => {
 it('names a local workspace owner from the owner profile instead of showing the account id', () => {
   const source = state([{ userId: 'sales', name: '顾言' }]); (source as any).settings = { ...(source as any).settings, profileName: '周敏' };
   expect(workspaceMembers({ ownerId: 'demo-reviewer' }, source, { id: 'sales', displayName: '顾言' }).find(m => m.id === 'demo-reviewer')?.name).toBe('周敏');
+});
+
+it('sets preserveLabel on all member options and translates former-member suffix in en-US without translating colliding names', async () => {
+  const people = [
+    { id: 'm-1', name: '确认关闭', groups: [], owner: false },
+    { id: 'm-2', name: '财务报表', groups: [], owner: false },
+    { id: 'm-3', name: '订单管理', groups: [], owner: false },
+    { id: 'm-4', name: '订单管理', groups: [], owner: false },
+  ];
+  expect(memberSelectOptions(people, { current: { id: 'former-1', name: '确认关闭' } })).toEqual([
+    { value: 'former-1', label: '确认关闭（已不在本公司）', preserveLabel: true },
+    { value: 'm-1', label: '确认关闭', preserveLabel: true },
+    { value: 'm-2', label: '财务报表', preserveLabel: true },
+    { value: 'm-3', label: '订单管理 · m-3', preserveLabel: true },
+    { value: 'm-4', label: '订单管理 · m-4', preserveLabel: true },
+  ]);
+
+  try {
+    await ensureEnglishCatalogue();
+    setInterfaceLanguage('en-US');
+    expect(memberSelectOptions(people, { current: { id: 'former-1', name: '确认关闭' } })).toEqual([
+      { value: 'former-1', label: '确认关闭(No Longer in This Company)', preserveLabel: true },
+      { value: 'm-1', label: '确认关闭', preserveLabel: true },
+      { value: 'm-2', label: '财务报表', preserveLabel: true },
+      { value: 'm-3', label: '订单管理 · m-3', preserveLabel: true },
+      { value: 'm-4', label: '订单管理 · m-4', preserveLabel: true },
+    ]);
+  } finally {
+    setInterfaceLanguage('zh-CN');
+  }
 });

@@ -347,3 +347,89 @@ it('W74-Fix-B: agent.proposal.create 对 null 权限非个人命令强制管理�
   });
   expect(allowed.receipt.result.id).toBeTruthy();
 });
+
+describe('展会线索指派负责人使用当前公司成员目录', () => {
+  function setupCompanyShow() {
+    const row = db.workspaces.get(workspaceId);
+    row.companyId = 'company-show';
+    row.state.memberIds = ['owner', 'dept-head', 'sub-sales', 'peer-sales'];
+    row.state.market.shows.push({
+      id: 'show-1', name: '上海秋季纺织展', location: '上海', seasonId: '', startDate: '2026-10-10', endDate: '2026-10-13',
+      booth: 'A12', attendees: '', cost: '0', currency: 'USD', status: 'Ongoing', fileIds: [], note: '', createdAt: now, updatedAt: now,
+    });
+    db.companyMembers.push(
+      { companyId: 'company-show', userId: 'owner', status: 'active' },
+      { companyId: 'company-show', userId: 'dept-head', status: 'active' },
+      { companyId: 'company-show', userId: 'sub-sales', status: 'active' },
+      { companyId: 'company-show', userId: 'peer-sales', status: 'active' },
+    );
+    db.accounts.set('dept-head', { displayName: '林主管', status: 'active' });
+    db.accounts.set('sub-sales', { displayName: '陈业务', status: 'active' });
+    db.accounts.set('peer-sales', { displayName: '王同事', status: 'active' });
+    db.departments.push({ id: 'dept-sales', companyId: 'company-show', parentId: null, headId: 'dept-head' });
+    db.userDepartments.set('dept-head', 'dept-sales');
+    db.userDepartments.set('sub-sales', 'dept-sales');
+    db.userDepartments.set('peer-sales', 'dept-sales');
+    auth.users.get('owner')!.permissions = [...new Set([...auth.users.get('owner')!.permissions, 'seasons:write'])];
+    auth.users.set('dept-head', { active: true, permissions: ['seasons:read', 'seasons:write'] });
+    auth.users.set('sub-sales', { active: true, permissions: ['seasons:read', 'seasons:write'] });
+    auth.users.set('peer-sales', { active: true, permissions: ['seasons:read', 'seasons:write'] });
+    return {
+      head: { ...actor('dept-head'), companyId: 'company-show' },
+      sales: { ...actor('sub-sales'), companyId: 'company-show' },
+      input: (ownerId: string, extra: Record<string, unknown> = {}) => ({
+        name: '展会买手', company: 'Nordic Co', email: '', phone: '', demand: '羊绒大衣',
+        source: 'show' as const, parentId: 'show-1', customerId: '', followUpDate: '2026-11-01',
+        estimatedValue: '500', actualValue: '0', currency: 'USD', note: '', fileIds: [], ownerId, owner: '客户端伪造姓名',
+        ...extra,
+      }),
+    };
+  }
+
+  it('部门主管经 market.showLead.save 预演与指派下属为负责人，落库服务端真实姓名快照', async () => {
+    const { head, input } = setupCompanyShow();
+    const createCmd: MistCommand = { type: 'market.showLead.save', payload: { input: input('sub-sales') as any } };
+    const before = structuredClone(db.workspaces.get(workspaceId)), receipts = db.receipts.size;
+    await repo.preview(head, workspaceId, { requestId: 'show-lead-preview', expectedRevision: before.revision, command: createCmd });
+    expect(db.workspaces.get(workspaceId)).toEqual(before);
+    expect(db.receipts.size).toBe(receipts);
+
+    const created = await repo.execute(head, workspaceId, { requestId: 'show-lead-assign', expectedRevision: before.revision, command: createCmd });
+    const leadId = created.receipt.result.id!;
+    let lead = db.workspaces.get(workspaceId).state.market.leads.find((item: any) => item.id === leadId);
+    expect(lead).toMatchObject({ ownerId: 'sub-sales', owner: '陈业务', source: 'show' });
+
+    const editCmd: MistCommand = { type: 'market.showLead.save', payload: { id: leadId, input: input('peer-sales', { note: '改派同部门业务' }) as any } };
+    await repo.execute(head, workspaceId, { requestId: 'show-lead-reassign', expectedRevision: db.workspaces.get(workspaceId).revision, command: editCmd });
+    lead = db.workspaces.get(workspaceId).state.market.leads.find((item: any) => item.id === leadId);
+    expect(lead).toMatchObject({ ownerId: 'peer-sales', owner: '王同事', note: '改派同部门业务' });
+  });
+
+  it('普通业务员经 market.showLead.save 越权指派他人仍被 403 拦截，且主管不能指派已停用下属', async () => {
+    const { head, sales, input } = setupCompanyShow();
+    const before = structuredClone(db.workspaces.get(workspaceId)), receipts = db.receipts.size;
+    await expect(repo.execute(sales, workspaceId, {
+      requestId: 'show-lead-sales-forbidden',
+      expectedRevision: before.revision,
+      command: { type: 'market.showLead.save', payload: { input: input('peer-sales') as any } },
+    })).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+    expect(db.workspaces.get(workspaceId)).toEqual(before);
+    expect(db.receipts.size).toBe(receipts);
+
+    db.accounts.set('sub-sales', { displayName: '陈业务', status: 'disabled' });
+    // 部门主管在 earlyScope 层即被拒绝（停用账号已移出可管理范围）
+    await expect(repo.execute(head, workspaceId, {
+      requestId: 'show-lead-inactive-head-denied',
+      expectedRevision: before.revision,
+      command: { type: 'market.showLead.save', payload: { input: input('sub-sales') as any } },
+    })).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+    // 公司所有者（roles: ['owner']）绕过 earlyScope 后仍由成员目录 resolveMember 拒绝已停用账号（公司有效名册不包含 disabled 账号）
+    await expect(repo.execute({ ...testActor('owner'), companyId: 'company-show', authorizationLoaded: true as const }, workspaceId, {
+      requestId: 'show-lead-inactive-owner-denied',
+      expectedRevision: before.revision,
+      command: { type: 'market.showLead.save', payload: { input: input('sub-sales') as any } },
+    })).rejects.toThrow(/本公司的成员账号/);
+    expect(db.workspaces.get(workspaceId)).toEqual(before);
+    expect(db.receipts.size).toBe(receipts);
+  });
+});
