@@ -111,7 +111,7 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
         fieldPath: 'reviewerId',
         afterValue: params.resolvedReviewerId,
         transactionId: null,
-        companyId: params.companyId ?? null,
+        companyId: params.companyId?.trim() || null,
       },
     });
     logger.warn(
@@ -149,7 +149,7 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
         const claimTarget = targetType === CLAIM_APPROVAL_TARGET;
         if (claimAction !== claimTarget) throw new Error('索赔审批 actionType/targetType 必须准确匹配');
         const quotationTotalAction = actionType === 'quotation:total_approve';
-        if (quotationTotalAction && (targetType !== 'Quotation' || !targetId)) {
+        if (quotationTotalAction && (targetType !== 'Quotation' || !targetId?.trim())) {
           throw new Error('报价总价审批 actionType/targetType/targetId 必须准确匹配');
         }
         const resolve = claimAction ? routingService.resolveClaimLeader : routingService.resolveReviewerByDepartment;
@@ -187,14 +187,12 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
             targetType,
             targetId,
             status: 'pending',
-            ...(effectiveCompanyId ? {
-              ...(resolution.departmentSnapshotId ? { departmentSnapshotId: resolution.departmentSnapshotId } : {}),
-              reviewer: {
-                status: 'active',
-                deletedAt: null,
-                companyMembers: { some: { companyId: effectiveCompanyId, status: 'active' } },
-              },
-            } : {}),
+            ...(effectiveCompanyId && resolution.departmentSnapshotId ? { departmentSnapshotId: resolution.departmentSnapshotId } : {}),
+            reviewer: {
+              status: 'active',
+              deletedAt: null,
+              ...(effectiveCompanyId ? { companyMembers: { some: { companyId: effectiveCompanyId, status: 'active' } } } : {}),
+            },
           },
           orderBy: { createdAt: 'desc' },
         });

@@ -618,6 +618,41 @@ export function isTrustedAppUrl(pageUrl: string, allowedOrigins: readonly string
     }
 }
 
+export const MAX_EXTERNAL_URL_LENGTH = 2048;
+
+/**
+ * Parses and validates an external URL safe to hand off to `shell.openExternal`:
+ * enforces a bounded length, forbids surrounding whitespace or control characters,
+ * allows only `http:` / `https:`, and rejects embedded userinfo credentials.
+ */
+export function parseSafeExternalHttpUrl(raw: unknown): URL | null {
+    if (
+        typeof raw !== 'string'
+        || !raw
+        || raw.length > MAX_EXTERNAL_URL_LENGTH
+        || raw.trim() !== raw
+        || /[\u0000-\u001f\u007f]/.test(raw)
+    ) {
+        return null;
+    }
+    try {
+        const parsed = new URL(raw);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            return null;
+        }
+        if (parsed.username || parsed.password) {
+            return null;
+        }
+        return parsed;
+    } catch {
+        return null;
+    }
+}
+
+export function isSafeExternalHttpUrl(raw: unknown): boolean {
+    return parseSafeExternalHttpUrl(raw) !== null;
+}
+
 /**
  * Deduplicates external-browser opens when Electron emits both `will-frame-navigate`
  * (with `isMainFrame: true`) and `will-navigate` back-to-back for the same link click.
