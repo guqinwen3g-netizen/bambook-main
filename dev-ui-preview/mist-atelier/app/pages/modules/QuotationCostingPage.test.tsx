@@ -1101,3 +1101,40 @@ it("W122 LocalePack: renders Snapshot, componentEvidence, conversion, and kinds 
     localStorage.removeItem("bambook.device.locale");
   }
 });
+
+it("W124: renders non-empty shipments/pcs labels for CHARGE_UNITS and UNITS dropdowns in en-US", async () => {
+  try {
+    render();
+    await click("增加成本项");
+    await act(async () => {
+      setInterfaceLanguage("en-US");
+      await ensureEnglishCatalogue();
+    });
+
+    const unitSelect = () =>
+      host.querySelector('select[aria-label="Cost 1 unit"]') as HTMLSelectElement;
+    const scopeSelect = () =>
+      host.querySelector('select[aria-label="Scope of cost 1 inclusion"]') as HTMLSelectElement;
+
+    // Default per_unit uses UNITS: '个' must display 'pcs', never ''
+    const unitOptions = [...unitSelect().options];
+    const pcOption = unitOptions.find((o) => o.value === "个");
+    expect(pcOption?.textContent).toBe("pcs");
+    expect(unitOptions.filter((o) => o.value !== "").every((o) => o.textContent!.trim().length > 0)).toBe(true);
+
+    // Switch scope to per_line -> uses CHARGE_UNITS: '票' must display 'shipments', never ''
+    act(() => {
+      scopeSelect().value = "per_line";
+      scopeSelect().dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const chargeOptions = [...unitSelect().options];
+    const shipmentOption = chargeOptions.find((o) => o.value === "票");
+    expect(shipmentOption?.textContent).toBe("shipments");
+    expect(chargeOptions.filter((o) => o.value !== "").every((o) => o.textContent!.trim().length > 0)).toBe(true);
+  } finally {
+    act(() => {
+      setInterfaceLanguage("zh-CN");
+    });
+    localStorage.removeItem("bambook.device.locale");
+  }
+});

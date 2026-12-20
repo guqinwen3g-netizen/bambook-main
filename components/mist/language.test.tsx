@@ -4713,7 +4713,7 @@ describe('W122 LocalePack closure', () => {
     }
 
     // Also verify AST integrity of en-US-ops-w118.ts
-    expect(Object.keys(opsW118English).length).toBe(239);
+    expect(Object.keys(opsW118English).length).toBe(253);
     for (const k of Object.keys(opsW118English)) {
       expect(k.trim(), `dead key whitespace: ${JSON.stringify(k)}`).toBe(k);
     }
@@ -4768,6 +4768,76 @@ describe('W123 LocalePoisonAndUnits regression', () => {
       expect(uiUnit(' 票 ')).toBe('shipments');
       // KPI counter suffix in reviewedEnglish remains empty
       expect(uiText('票')).toBe('');
+    } finally {
+      setInterfaceLanguage('zh-CN');
+    }
+  });
+});
+
+describe('W124 LocaleAndUnits closure', () => {
+  it('aligns 10 en-US.json finance terms and adds 14 W123/Pricing EN entries to en-US-ops-w118.ts cleanly', async () => {
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    const HAS_FULLWIDTH = /[\u3000-\u303f\uff00-\uffef“”‘’]/;
+    const financeExpectations: Array<[string, string]> = [
+      ['收款核销', 'Receipt reconciliation'],
+      ['收款与核销', 'Receipts & reconciliation'],
+      ['逾期收款', 'Overdue receipts'],
+      ['出口与收款', 'Export & receipts'],
+      ['收款金额无法核对', 'Receipt amount cannot be verified'],
+      ['待收款', 'Awaiting receipt'],
+      ['已核销', 'Reconciled'],
+      ['部分核销', 'Partially reconciled'],
+      ['去收款核销', 'Reconcile receipts'],
+      ['查看收款核销', 'View receipt reconciliation'],
+    ];
+    for (const [k, v] of financeExpectations) {
+      expect(english[k], `en-US.json mismatch for ${k}`).toBe(v);
+      expect(reviewedEnglish[k] ?? english[k], `effective EN mismatch for ${k}`).toBe(v);
+    }
+
+    const w124Entries: Array<[string, string]> = [
+      ['预计金额须为最多两位小数的非负数', 'Expected amount must be a non-negative number with up to two decimal places'],
+      ['{0} 个进行中商机金额格式无效，未计入合计', '{0} open opportunity amount(s) have an invalid format and are excluded from the total'],
+      ['请先在编辑中关联实际订单', 'Link an actual order in Edit first'],
+      ['。不能新建采购单或引用建档；', '. New purchase orders and reference records cannot be created; '],
+      ['在手业务 {0} 单继续执行。', '{0} ongoing order(s) continue as scheduled.'],
+      ['当前没有在手业务。', 'No ongoing business.'],
+      ['。生效前仍可正常下单。', '. Orders can still be placed before this takes effect.'],
+      ['请向供应商索取新证书并更新有效期；客户要求该认证的订单下单前须核对。', 'Request a renewed certificate from the supplier and update its expiry date; verify before placing orders that require it.'],
+      ['暂无完成单', 'No completed orders'],
+      ['暂无到货', 'No receipts yet'],
+      ['{0}/{1} 批', '{0}/{1} batches'],
+      ['面料业务或成衣业务', 'Fabric business or garment business'],
+      ['资料已刷新，请关闭后重新打开。', 'Details have been refreshed. Close and reopen to continue.'],
+      ['发布时间', 'Published'],
+    ];
+    for (const [k, v] of w124Entries) {
+      expect(opsW118English[k], k).toBe(v);
+      expect(reviewedEnglish[k], `reviewedEnglish mismatch for ${k}`).toBe(v);
+      expect(k.trim(), `dead whitespace key: ${JSON.stringify(k)}`).toBe(k);
+      expect(HAS_ZH.test(v), `CJK in EN value for ${k}: ${v}`).toBe(false);
+      expect(HAS_FULLWIDTH.test(v), `Fullwidth punctuation in EN value for ${k}: ${v}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(english, k), `conflicts with en-US.json: ${k}`).toBe(false);
+    }
+
+    try {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+      for (const [k, v] of financeExpectations) expect(uiText(k), k).toBe(v);
+      expect(uiText('预计金额须为最多两位小数的非负数')).toBe('Expected amount must be a non-negative number with up to two decimal places');
+      expect(ui`${2} 个进行中商机金额格式无效，未计入合计`).toBe('2 open opportunity amount(s) have an invalid format and are excluded from the total');
+      expect(ui`在手业务 ${3} 单继续执行。`).toBe('3 ongoing order(s) continue as scheduled.');
+      expect(ui`${1}/${4} 批`).toBe('1/4 batches');
+      expect(uiText('发布时间')).toBe('Published');
+      // Anti-hijack checks for short batch pattern
+      expect(uiText('批量导入')).toBe('Batch import');
+      expect(uiText('S0-A2 第 5 批')).toBe('S0-A2 第 5 批');
+      expect(uiText('100/200 批订单')).toBe('100/200 批订单');
+      // Preserved en-US.json entry and KPI suffix behavior
+      expect(english['票']).toBe('Ticket');
+      expect(uiText('票')).toBe('');
+      expect(uiUnit('票')).toBe('shipments');
+      expect(uiUnit('个')).toBe('pcs');
     } finally {
       setInterfaceLanguage('zh-CN');
     }
