@@ -1,12 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const authorizeSupplierSourcesMock = vi.fn();
+const freshSupplierActorMock = vi.fn();
 vi.mock('../supplierContractAccess', () => ({
   authorizeSupplierSources: (...args: any[]) => authorizeSupplierSourcesMock(...args),
-  freshSupplierActor: vi.fn(),
+  freshSupplierActor: (...args: any[]) => freshSupplierActorMock(...args),
+  lockSupplierCommand: vi.fn(async () => undefined),
 }));
 
-import { resolveSupplierApprovers } from '../supplierCommitmentAuthority';
+import { normalizeSupplierApproverIds, resolveSupplierApprovers, setSupplierApprovalAuthority } from '../supplierCommitmentAuthority';
 import type { SupplierSourceProof } from '../supplierContractAccess';
 
 const SOURCES: SupplierSourceProof[] = [
@@ -72,5 +74,88 @@ describe('resolveSupplierApprovers companyId forwarding', () => {
     );
     expect(Object.prototype.hasOwnProperty.call(authorizeSupplierSourcesMock.mock.calls[0][1], 'companyId')).toBe(true);
     expect(authorizeSupplierSourcesMock.mock.calls[0][1].companyId).toBeNull();
+  });
+});
+
+describe('supplier approval authority input validation and actor check', () => {
+  beforeEach(() => {
+    freshSupplierActorMock.mockReset();
+    freshSupplierActorMock.mockImplementation(async (_tx, prior) => ({
+      userId: prior.userId,
+      roles: ['admin'],
+      permissions: ['dictionary:write', 'procurement:approve'],
+      departmentIds: [],
+      companyId: prior.companyId ?? null,
+    }));
+  });
+
+  it('trims, deduplicates, and deterministically sorts approver IDs', () => {
+    expect(normalizeSupplierApproverIds([' u2 ', 'u1', 'u2', 'U3'])).toEqual(['U3', 'u1', 'u2']);
+    expect(normalizeSupplierApproverIds([])).toEqual([]);
+  });
+
+  it.each([
+    'not-array',
+    [''],
+    ['   '],
+    [123],
+    ['x'.repeat(151)],
+    Array.from({ length: 101 }, (_, i) => `u-${i}`),
+  ])('rejects invalid approver ID list %# with 400 INVALID_INPUT', bad => {
+    expect(() => normalizeSupplierApproverIds(bad)).toThrowError(expect.objectContaining({
+      code: 'INVALID_INPUT',
+      statusCode: 400,
+    }));
+  });
+
+  it('trims/deduplicates userIds and avoids duplicate config freshSupplierActor call', async () => {
+    const upsert = vi.fn(async ({ create }) => ({ id: create.id, version: create.version, value: create.value }));
+    const createHistory = vi.fn(async () => ({}));
+    const tx: any = {
+      $queryRaw: vi.fn(async () => [{ ok: 1 }]),
+      supplierContractCommandReceipt: {
+        findUnique: vi.fn(async () => null),
+        create: vi.fn(async () => ({})),
+      },
+      systemConfig: {
+        findUnique: vi.fn(async () => null),
+        upsert,
+      },
+      systemConfigHistory: { create: createHistory },
+      companyMember: { findFirst: vi.fn(async () => ({ userId: 'rev-1' })) },
+    };
+    const prisma: any = { $transaction: async (fn: any) => fn(tx) };
+    const result = await setSupplierApprovalAuthority({
+      prisma,
+      actor: { userId: 'admin-1', roles: ['admin'], permissions: ['dictionary:write'], departmentIds: [], companyId: 'co-1' },
+      kind: 'purchase',
+      family: 'fabric',
+      requestKey: 'req-1',
+      userIds: [' rev-2 ', 'rev-1', 'rev-2'],
+      expectedConfigVersion: 0,
+      reason: '配置审批人',
+    });
+    expect(result.ok).toBe(true);
+    expect(upsert).toHaveBeenCalledWith(expect.objectContaining({
+      create: expect.objectContaining({ value: { schemaVersion: 1, userIds: ['rev-1', 'rev-2'] } }),
+    }));
+    const configCalls = freshSupplierActorMock.mock.calls.filter(call => call[2] === 'config');
+    expect(configCalls).toHaveLength(1);
+    expect(freshSupplierActorMock.mock.calls.filter(call => call[2] === 'approve')).toHaveLength(2);
+  });
+
+  it('rejects oversized userId with 400 before opening a transaction', async () => {
+    const prisma: any = { $transaction: vi.fn() };
+    await expect(setSupplierApprovalAuthority({
+      prisma,
+      actor: { userId: 'admin-1', roles: ['admin'], permissions: ['dictionary:write'], departmentIds: [], companyId: 'co-1' },
+      kind: 'purchase',
+      family: 'fabric',
+      requestKey: 'req-2',
+      userIds: ['a'.repeat(151)],
+      expectedConfigVersion: 0,
+      reason: '配置审批人',
+    })).rejects.toMatchObject({ code: 'INVALID_INPUT', statusCode: 400 });
+    expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 });

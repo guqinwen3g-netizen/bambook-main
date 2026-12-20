@@ -44,13 +44,14 @@ export function supplierDate(value: unknown, label: string): string {
   if (typeof value !== 'string' || !isValidLocalDateKey(value)) return supplierFail('INVALID_INPUT', `请明确${label}（YYYY-MM-DD）。`);
   return value;
 }
+export const compareCodePoint = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 export function supplierCanonical(value: unknown): string {
   const normalized = (entry: unknown): unknown => {
     if (typeof entry === 'bigint') return entry.toString();
     if (entry instanceof Prisma.Decimal) return entry.toString();
     if (entry instanceof Date) return entry.toISOString();
     if (Array.isArray(entry)) return entry.map(normalized);
-    if (entry !== null && typeof entry === 'object') return Object.fromEntries(Object.entries(entry).filter(([, val]) => val !== undefined).sort(([a], [b]) => a.localeCompare(b)).map(([key, val]) => [key, normalized(val)]));
+    if (entry !== null && typeof entry === 'object') return Object.fromEntries(Object.entries(entry).filter(([, val]) => val !== undefined).sort(([a], [b]) => compareCodePoint(a, b)).map(([key, val]) => [key, normalized(val)]));
     return entry;
   };
   return JSON.stringify(normalized(value));

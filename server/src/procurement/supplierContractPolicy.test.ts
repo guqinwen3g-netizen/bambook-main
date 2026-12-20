@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeSupplierContractDraft, assertSupplierContractsCompatible } from './supplierContractPolicy';
+import { normalizeSupplierContractDraft, assertSupplierContractsCompatible, supplierCanonical } from './supplierContractPolicy';
 
 const purchase = (overrides: Record<string, unknown> = {}) => ({
   requestKey: 'create-first-purchase', supplierRelationId: 'supplier-1', currency: 'CNY', paymentTerms: 'T/T 30 days',
@@ -18,5 +18,8 @@ describe('supplier contract commercial compatibility', () => {
     expect(() => assertSupplierContractsCompatible(first, second)).not.toThrow();
     expect(first.lines[0]).toMatchObject({ quantity: '12.125', unitPrice: '2.5', amount: '30.3125', requestedDeliveryDate: '2026-11-01' });
     expect(second.lines[0].requestedDeliveryDate).toBe('2026-12-01');
+  });
+  it('canonicalizes object keys using deterministic code-point order', () => {
+    expect(supplierCanonical({ a: 1, B: 2, _c: 3, '0': 4 })).toBe('{"0":4,"B":2,"_c":3,"a":1}');
   });
 });

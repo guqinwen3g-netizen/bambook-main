@@ -1,12 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { CompanyAccessError } from '../auth/companyAccess';
 import type { TokenPayload } from '../auth/service';
 import { buildLoadedAuthTokenPayload } from '../auth/tokenHelpers';
-import { authorizeSupplierSources, freshSupplierActor } from './supplierContractAccess';
+import { authorizeSupplierSources, freshSupplierActor, lockSupplierContracts } from './supplierContractAccess';
+import { SupplierContractError } from './supplierContractPolicy';
 
 const state = vi.hoisted(() => ({ permissions: ['procurement:write'], roles: ['sales'], active: true, visible: true, member: true, pending: false,
   mainFingerprint: 'a'.repeat(64), onLock: undefined as (() => void) | undefined }));
 vi.mock('../auth/tokenHelpers', () => ({ loadUserWithRoles: vi.fn(async (_tx, id) => ({ id, status: state.active ? 'active' : 'disabled', deletedAt: null })),
-  buildLoadedAuthTokenPayload: vi.fn(async (_tx, user) => ({ userId: user.id, permissions: [...state.permissions], roles: [...state.roles], departmentIds: [], authorizationLoaded: true })) }));
+  buildLoadedAuthTokenPayload: vi.fn(async (_tx, user, companyId) => ({ userId: user.id, permissions: [...state.permissions], roles: [...state.roles], departmentIds: [], authorizationLoaded: true, ...(companyId !== undefined ? { companyId } : {}) })) }));
 vi.mock('../orders/orderLineWriteAccess', () => ({ freshOrderLineScope: vi.fn(async () => ({ ownerId: 'business' })) }));
 const actor = (permissionCeiling?: string[]): TokenPayload => ({ userId: 'business', roles: ['sales'], permissions: ['*'], departmentIds: [], ...(permissionCeiling ? { permissionCeiling } : {}) });
 function db() {
@@ -62,5 +64,47 @@ describe('supplier contract fresh exact source authority', () => {
     expect(spy).toHaveBeenCalledWith(tx, expect.objectContaining({ id: 'business' }), 'co-abc');
     await freshSupplierActor(tx, { ...actor(), companyId: null }, 'write');
     expect(spy).toHaveBeenLastCalledWith(tx, expect.objectContaining({ id: 'business' }), null);
+  });
+  it('scopes team domain membership to actor.companyId and rejects cross-company teams', async () => {
+    const tx = db();
+    tx.teamMember.findMany.mockResolvedValueOnce([{
+      team: { status: 'active', deletedAt: null, department: { companyId: 'co-b', parentId: 'company', status: 'active', metadata: { businessAttributes: ['fabric_business'] } } },
+    }]);
+    await expect(authorizeSupplierSources(tx, { ...actor(), companyId: 'co-a' }, ['line-1'], { mode: 'write' }))
+      .rejects.toMatchObject({ code: 'FORBIDDEN', statusCode: 403 });
+    expect(tx.teamMember.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { userId: 'business', leftAt: null, team: { status: 'active', deletedAt: null, department: { companyId: 'co-a' } } },
+    }));
+  });
+  it('preserves CompanyAccessError status/code instead of swallowing it as 503', async () => {
+    const spy = vi.mocked(buildLoadedAuthTokenPayload);
+    spy.mockRejectedValueOnce(new CompanyAccessError('COMPANY_ACCESS_DENIED', 'denied', 403));
+    const err403 = await freshSupplierActor(db() as any, { ...actor(), companyId: 'co-a' }, 'write').catch(e => e);
+    expect(err403).toBeInstanceOf(SupplierContractError);
+    expect(err403).toMatchObject({ code: 'COMPANY_ACCESS_DENIED', message: 'denied', statusCode: 403 });
+
+    spy.mockRejectedValueOnce(new CompanyAccessError('COMPANY_SELECTION_REQUIRED', 'select company', 401));
+    const err401 = await freshSupplierActor(db() as any, { ...actor(), companyId: null }, 'write').catch(e => e);
+    expect(err401).toBeInstanceOf(SupplierContractError);
+    expect(err401).toMatchObject({ code: 'COMPANY_SELECTION_REQUIRED', message: 'select company', statusCode: 401 });
+
+    spy.mockRejectedValueOnce(new Error('db down'));
+    await expect(freshSupplierActor(db() as any, actor(), 'write'))
+      .rejects.toMatchObject({ code: 'AUTHORIZATION_UNAVAILABLE', statusCode: 503 });
+  });
+  it('locks supplier contracts in deterministic code-point order', async () => {
+    const seen: string[] = [];
+    const tx: any = {
+      $queryRaw: vi.fn(async (query: any) => {
+        seen.push(String(query.values?.[0] ?? ''));
+        return [{ id: 'ok' }];
+      }),
+    };
+    await lockSupplierContracts(tx, [
+      { kind: 'purchase', id: 'a' },
+      { kind: 'purchase', id: 'B' },
+      { kind: 'processing', id: 'z' },
+    ]);
+    expect(seen).toEqual(['z', 'B', 'a']);
   });
 });

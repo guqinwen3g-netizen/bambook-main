@@ -3,7 +3,7 @@ import { Prisma, type PrismaClient } from '@prisma/client';
 import type { TokenPayload } from '../auth/service';
 import { authorizeSupplierSources, freshSupplierActor, type SupplierContractTx, type SupplierSourceProof } from './supplierContractAccess';
 import { beginSupplierCommand, persistSupplierCommand, replaySupplierCommand, supplierResponse } from './supplierContractCommandReceipt';
-import { supplierFail, supplierJson, supplierObject, supplierText, SupplierContractError, type SupplierContractKind } from './supplierContractPolicy';
+import { compareCodePoint, supplierFail, supplierJson, supplierObject, supplierText, SupplierContractError, type SupplierContractKind } from './supplierContractPolicy';
 import { currentCompanyId } from '../auth/requestCompanyContext';
 
 export const supplierAuthorityKey = (kind: SupplierContractKind, family: 'fabric' | 'garment') => `supplierCommitment.approvers.${kind}.${family}`;
@@ -53,19 +53,28 @@ export async function resolveSupplierApprovers(tx: SupplierContractTx, kind: Sup
   if (!candidates.length) return supplierFail('APPROVAL_AUTHORITY_MISSING', '已配置名单中没有当前有效、具备审批 scope 且可读全部准确来源的账号。', 409);
   return { eligibleReviewerIds: candidates, configVersions: configs.map(({ key, version }) => ({ key, version })) };
 }
+export function normalizeSupplierApproverIds(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length > 100) return supplierFail('INVALID_INPUT', '请选择真实审批人名单。');
+  const normalized = value.map(id => {
+    if (typeof id !== 'string') return supplierFail('INVALID_INPUT', '请选择真实审批人名单。');
+    const trimmed = id.trim();
+    if (!trimmed || trimmed.length > 150) return supplierFail('INVALID_INPUT', '请选择真实审批人名单。');
+    return trimmed;
+  });
+  return [...new Set(normalized)].sort(compareCodePoint);
+}
 export async function setSupplierApprovalAuthority(params: { prisma: PrismaClient; actor: TokenPayload; kind: SupplierContractKind; family: 'fabric' | 'garment';
   requestKey: string; userIds: string[]; expectedConfigVersion: number; reason: string }) {
   if (!['purchase', 'processing'].includes(params.kind) || !['fabric', 'garment'].includes(params.family)) return supplierFail('INVALID_INPUT', '请明确供应商合同类型和业务域。');
-  if (!Array.isArray(params.userIds) || params.userIds.length > 100 || params.userIds.some(id => typeof id !== 'string' || !id.trim())) return supplierFail('INVALID_INPUT', '请选择真实审批人名单。');
+  const userIds = normalizeSupplierApproverIds(params.userIds);
   if (!Number.isSafeInteger(params.expectedConfigVersion) || params.expectedConfigVersion < 0) return supplierFail('REVISION_REQUIRED', '请先读取当前审批配置版本。');
-  const userIds = [...new Set(params.userIds)].sort(), reason = supplierText(params.reason, '配置理由', 2000), key = supplierAuthorityKey(params.kind, params.family);
+  const reason = supplierText(params.reason, '配置理由', 2000), key = supplierAuthorityKey(params.kind, params.family);
   const { companyId, scope } = supplierAuthorityScope(params.actor.companyId ?? null), configId = `${scope}::${key}`;
   const command = { actor: params.actor, requestKey: params.requestKey, operation: 'configure_approval_authority', kind: params.kind, targetId: `authority:${params.family}`,
     input: { userIds, reason, expectedConfigVersion: params.expectedConfigVersion, family: params.family }, mode: 'config' as const };
   return params.prisma.$transaction(async tx => {
     const started = await beginSupplierCommand(tx, command);
     await tx.$queryRaw(Prisma.sql`SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended(${`supplier-authority:${configId}`}, 0))) AS supplier_authority_lock`);
-    await freshSupplierActor(tx, params.actor, 'config');
     const replay = await replaySupplierCommand(tx, command, started.fingerprint); if (replay) return replay;
     const previous = await tx.systemConfig.findUnique({ where: { id: configId } });
     const previousVersion = previous ? previous.version : 0;
