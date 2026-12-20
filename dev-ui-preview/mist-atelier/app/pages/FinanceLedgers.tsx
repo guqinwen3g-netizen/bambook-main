@@ -33,7 +33,7 @@ function AgingTableSection({ aging, scopeKey }: {
 }) {
   const { page, pages, setPage, start, end } = useTablePagination(aging.length, scopeKey);
   return aging.length ? <DataTable ariaLabel={uiText('应付账龄')} rows={aging.slice(start, end)} rowKey={r => `${(r as { supplierId?: string }).supplierId ?? r.supplier}\0${r.currency}`} density="comfy" columns={[
-    { key: 's', header: '供应商', render: r => r.supplier }, { key: 'c', header: '币种', render: r => r.currency },
+    { key: 's', header: '供应商', render: r => <span>{r.supplier}</span> }, { key: 'c', header: '币种', render: r => r.currency },
     ...AGING_BUCKETS.map(([k, label]) => ({ key: k, header: label, align: 'right' as const, render: (r: typeof aging[number]) => r.buckets[k] ? fmt(r.buckets[k], 2) : '—' })),
     { key: 't', header: '合计', align: 'right', render: r => fmt(r.total, 2) },
   ]} footer={pages > 1 ? <Pagination page={page} pages={pages} onChange={setPage} /> : undefined} /> : <EmptyState compact title={uiText('没有未付票据')} />;
@@ -100,8 +100,8 @@ function VoucherPreviewSection({ lines, month, onMonthChange, today, scopeKey }:
       <DataTable ariaLabel={uiText('凭证分录预览')} rows={rows.slice(start, end)} rowKey={l => l.id} density="comfy" columns={[
         { key: 'd', header: '日期', width: '96px', render: l => l.date },
         { key: 'n', header: '凭证号', width: '88px', render: l => l.no },
-        { key: 's', header: '摘要', width: 'minmax(160px,2fr)', render: l => l.summary },
-        { key: 'a', header: '科目', width: 'minmax(140px,1.4fr)', render: l => `${l.account} ${l.accountName}` },
+        { key: 's', header: '摘要', width: 'minmax(160px,2fr)', render: l => <span>{l.summary}</span> },
+        { key: 'a', header: '科目', width: 'minmax(140px,1.4fr)', render: l => <span>{`${l.account} ${l.accountName}`}</span> },
         { key: 'o', header: '原币', width: '120px', align: 'right', hideOnMobile: true, render: l => `${fmt(l.amount, 2)} ${l.currency}${l.currency !== 'CNY' && l.rate != null ? ` @${l.rate}` : ''}` },
         { key: 'dr', header: '借方（CNY）', width: '112px', align: 'right', render: l => l.debit != null ? fmt(l.debit, 2) : '' },
         { key: 'cr', header: '贷方（CNY）', width: '112px', align: 'right', render: l => l.credit != null ? fmt(l.credit, 2) : '' },

@@ -149,7 +149,7 @@ export function FabricCostSnapshotDetailCard({
         rowKey={r => r._rowKey}
         density="compact"
         columns={[
-          { key: 'label', header: uiText('原料 / 纤维'), render: r => `${r.label} (${r.fiberKey})` },
+          { key: 'label', header: uiText('原料 / 纤维'), render: r => <span>{`${r.label} (${r.fiberKey})`}</span> },
           { key: 'ratio', header: uiText('占比'), align: 'right', render: r => <span className="mist-num">{r.ratioPercent}%</span> },
           { key: 'price', header: uiText('含税单价'), align: 'right', render: r => <span className="mist-num">{fmt2(r.pricePerKg)} CNY/kg</span> },
           { key: 'yield', header: uiText('用毛率'), align: 'right', render: r => <span className="mist-num">{r.yieldFactor}</span> },
@@ -686,7 +686,7 @@ export function FabricCostCalculatorPanel({
   const snapshotCols: Column<FabricCostSnapshot>[] = [
     { key: 'code', header: uiText('核价编号'), render: s => <Mono>{s.code}</Mono> },
     { key: 'fabric', header: uiText('品名 / 规格'), render: s => s.fabricName || ui`${s.input.meterWeightGsm} g/m · ${s.input.yarnCount} 支` },
-    { key: 'std', header: uiText('核价标准'), hideOnMobile: true, render: s => `${s.standardName} V${s.standardVersion}` },
+    { key: 'std', header: uiText('核价标准'), hideOnMobile: true, render: s => <span>{`${s.standardName} V${s.standardVersion}`}</span> },
     { key: 'price', header: uiText('含税出厂价'), align: 'right', render: s => <span className="mist-num">{fmt2(s.result.finalExFactoryPriceCny)} {uiText('CNY/米')}</span> },
     {
       key: 'review',
@@ -697,7 +697,7 @@ export function FabricCostCalculatorPanel({
         </Pill>
       ),
     },
-    { key: 'by', header: uiText('经办 / 时间'), hideOnMobile: true, render: s => `${s.createdBy} · ${businessWhen(s.createdAt)}` },
+    { key: 'by', header: uiText('经办 / 时间'), hideOnMobile: true, render: s => <span>{`${s.createdBy} · ${businessWhen(s.createdAt)}`}</span> },
     {
       key: 'act',
       header: uiText('操作'),
@@ -750,6 +750,7 @@ export function FabricCostCalculatorPanel({
                   options={activeStandards.map(s => ({
                     value: s.id,
                     label: `${s.supplierName} V${s.version}（${s.effectiveFrom}）`,
+                    preserveLabel: true,
                   }))}
                   onChange={e => {
                     dirtyReset();
@@ -2281,7 +2282,7 @@ export function FabricCostStandardsPanel() {
                   aria-label={uiText('切换工作表')}
                   value={matImportActiveSheet}
                   disabled={matImporting}
-                  options={matImportWorkbook.sheetNames.map(name => ({ value: name, label: name }))}
+                  options={matImportWorkbook.sheetNames.map(name => ({ value: name, label: name, preserveLabel: true }))}
                   onChange={e => handleMatImportSheetChange(e.target.value)}
                 />
               </div>
@@ -2348,7 +2349,7 @@ export function FabricCostStandardsPanel() {
                       aria-label={uiText('切换工作表')}
                       value={matImportActiveSheet}
                       disabled={matImporting}
-                      options={matImportWorkbook.sheetNames.map(name => ({ value: name, label: name }))}
+                      options={matImportWorkbook.sheetNames.map(name => ({ value: name, label: name, preserveLabel: true }))}
                       onChange={e => handleMatImportSheetChange(e.target.value)}
                     />
                   </div>

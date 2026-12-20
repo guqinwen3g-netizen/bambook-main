@@ -277,8 +277,8 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
       const file=!workspace.loading&&u.fileId?state.files.find(file=>file.id===u.fileId&&file.mimeType==='application/pdf'):undefined;
       return file?<FileName file={file} label={<Mono>{u.documentNumber}</Mono>} />:<Mono>{u.documentNumber}</Mono>;
     } },
-    { key: 'actor', header: '用印人', width: '96px', render: u => u.actor },
-    { key: 'reason', header: '事由', width: 'minmax(160px,2fr)', render: u => u.reason },
+    { key: 'actor', header: '用印人', width: '96px', render: u => <span>{u.actor}</span> },
+    { key: 'reason', header: '事由', width: 'minmax(160px,2fr)', render: u => <span>{u.reason}</span> },
   ];
   return <>
     <FormSection title={uiText('印章')}>

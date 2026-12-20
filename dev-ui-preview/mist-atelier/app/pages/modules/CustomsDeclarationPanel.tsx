@@ -230,7 +230,7 @@ export function CustomsClassificationLedger({ state, domain, needle, can, locked
   };
   const columns: Column<CustomsClassification>[] = [
     { key: 'code', header: '归类 / 商品编号', width: 'minmax(150px,1fr)', render: c => <div className="mist-col" style={{ gap: 2 }}><Mono>{hsText(c.hsCode)}</Mono><small className="mist-muted">{c.code}{uiText(c.voided ? ' · 已作废' : '')}</small></div> },
-    { key: 'name', header: '申报品名', width: 'minmax(140px,1.2fr)', render: c => c.declaredName },
+    { key: 'name', header: '申报品名', width: 'minmax(140px,1.2fr)', render: c => <span>{c.declaredName}</span> },
     { key: 'elements', header: '申报要素', hideOnMobile: true, render: c => <small>{[c.brandType, c.preference, ...c.elements].join('|')}</small> },
     { key: 'unit', header: '法定单位', width: '100px', hideOnMobile: true, render: c => [uiUnit(c.legalUnit), uiUnit(c.secondUnit)].filter(Boolean).join(' / ') },
     { key: 'styles', header: '适用款号', width: 'minmax(120px,1fr)', render: c => c.styles.join(locale === 'en-US' ? ', ' : '、')+(c.family==='fabric'?` · ${c.colors?.length?c.colors.join(locale === 'en-US' ? ', ' : '、'):uiText('全部颜色')}`:'') },

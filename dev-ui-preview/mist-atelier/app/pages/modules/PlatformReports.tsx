@@ -477,7 +477,7 @@ export function PlatformReportsPage() {
   ];
   const progressColumns: Column<OrderProgressRow>[] = [
     { key: 'code', header: '订单', width: 'minmax(140px,1fr)', render: r => <TextLink style={{ textAlign: 'left' }} onClick={() => openSource('orders/detail', r.id)}>{r.code}</TextLink>, sortValue: r => r.code },
-    { key: 'customer', header: '客户', width: 'minmax(140px,1.5fr)', render: r => r.customer },
+    { key: 'customer', header: '客户', width: 'minmax(140px,1.5fr)', render: r => <span>{r.customer}</span> },
     { key: 'due', header: '交期', width: '110px', render: r => r.due || '—', sortValue: r => r.due },
     { key: 'progress', header: '生产进度', width: '80px', align: 'right', render: r => r.progress + '%', sortValue: r => r.progress },
     { key: 'status', header: '交期状态', width: '120px', render: r => <Pill tone={PROGRESS_STATUS[r.status].tone}>{uiText(PROGRESS_STATUS[r.status].label)}{r.status === 'overdue' ? ` ${ui`${r.lateDays} 天`}` : ''}</Pill> },

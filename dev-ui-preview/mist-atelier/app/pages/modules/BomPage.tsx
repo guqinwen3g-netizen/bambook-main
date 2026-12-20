@@ -308,7 +308,7 @@ function ReferenceCostPage() {
       searchText={r => JSON.stringify([r.code, r.description, r.currency, platformLabel[r.state]])}
       columns={[
         { key: 'code', header: '参考记录', render: r => <Mono>{r.code}</Mono> },
-        { key: 'description', header: '产品 / 说明', render: r => r.description },
+        { key: 'description', header: '产品 / 说明', render: r => <span>{r.description}</span> },
         { key: 'cost', header: '单位参考成本', align: 'right', render: r => platformMoney(r.total, 4) + ' ' + r.currency },
         { key: 'state', header: '状态', render: r => platformStatus(r.state) },
       ]}

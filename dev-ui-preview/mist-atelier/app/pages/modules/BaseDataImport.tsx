@@ -364,7 +364,7 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
                   aria-label={uiText('切换工作表')}
                   value={parsed.activeSheet ?? parsed.sheetNames[0]}
                   disabled={busy}
-                  options={parsed.sheetNames.map(name => ({ value: name, label: name }))}
+                  options={parsed.sheetNames.map(name => ({ value: name, label: name, preserveLabel: true }))}
                   onChange={e => {
                     const nextSheet = e.target.value;
                     chooseEpochRef.current++;

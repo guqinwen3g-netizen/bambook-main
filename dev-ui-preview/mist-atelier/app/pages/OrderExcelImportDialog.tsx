@@ -825,7 +825,7 @@ export function OrderExcelImportDialog({
                 aria-label={uiText('切换工作表')}
                 value={activeSheet}
                 disabled={importing || parsing}
-                options={workbook.sheetNames.map(name => ({ value: name, label: name }))}
+                options={workbook.sheetNames.map(name => ({ value: name, label: name, preserveLabel: true }))}
                 onChange={e => handleSheetChange(e.target.value)}
               />
             </div>
@@ -892,7 +892,7 @@ export function OrderExcelImportDialog({
                       aria-label={uiText('切换工作表')}
                       value={activeSheet}
                       disabled={importing || parsing}
-                      options={workbook.sheetNames.map(name => ({ value: name, label: name }))}
+                      options={workbook.sheetNames.map(name => ({ value: name, label: name, preserveLabel: true }))}
                       onChange={e => handleSheetChange(e.target.value)}
                     />
                   </div>
