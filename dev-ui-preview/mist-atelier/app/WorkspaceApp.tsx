@@ -1265,7 +1265,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       ...(state ? workspaceSearchRecords(state, canView, { canCreateDevelopment }).map(r => ({ id: r.view + '-' + r.id, group: r.group, label: r.label, hint: r.hint, keywords: r.keywords, preserveLabel: true, preserveHint: true, icon: SEARCH_ICONS[r.group], run: () => go(r.view, r.id, r.target) })) : []),
       ...sections.flatMap(section => section.items.map(item => ({ id: 'go-' + item.id, group: '跳转', label: item.label, hint: section.label, ...(item.id === 'customs' ? { keywords: '出口退税 退税 退税率 信用证 LC 报关 清关' } : item.id === 'dashboard' ? { keywords: '全景看板 业务全景 团队 团队在手 周报 督办 dashboard team' } : {}), icon: item.icon, run: () => navigateModule(item.id) }))),
       ...(canTeamDashboard ? [{ id: 'go-dashboard-team', group: '跳转', label: '团队看板', hint: '业务全景', keywords: '团队 团队在手 周报 督办 业务全景 team nudge', icon: Users, run: () => go('dashboard', undefined, { section: 'team' }) }] : []),
-      ...(canMes && mesModule ? [{ id: 'go-' + mesModule.id, group: '跳转', label: mesModule.productLabel, hint: '管理与工具', keywords: '历史加工记录 加工履行记录 委外加工 MES mes processing history', icon: mesModule.icon, run: () => navigateModule(mesModule.id) }] : []),
+      ...(canMes && mesModule ? [{ id: 'go-' + mesModule.id, group: '跳转', label: productName(mesModule), hint: '数据与工具', keywords: '历史加工记录 加工履行记录 委外加工 MES processing history', icon: mesModule.icon, run: () => navigateModule(mesModule.id) }] : []),
       ...(canDevelopment ? DEVELOPMENT_LIST_TABS.flatMap(tab => {
         const list = developmentListTarget(tab.value), create = developmentCreateTarget(tab.value);
         return [

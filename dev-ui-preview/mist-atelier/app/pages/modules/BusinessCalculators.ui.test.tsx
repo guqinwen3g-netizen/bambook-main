@@ -2,6 +2,8 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { getByRole } from '@testing-library/dom';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { MistRoot } from '../../../../../components/mist';
 import { BusinessCalculators } from './BusinessCalculators';
@@ -144,4 +146,23 @@ it('W132: keeps numeric results and units non-wrapping with tabular-nums and use
   expect(fxNums.map(el => el.textContent)).toEqual(['7,118.00 CNY']);
   expect(fxNums[0].style.whiteSpace).toBe('nowrap');
   expect(fxNums[0].style.fontVariantNumeric).toBe('tabular-nums');
+
+  // Empty gross weight displays '—' without wrapping in .mist-calc-num
+  setInput(cartonInputs[4], '');
+  const grossCell = [...cartonSummary.querySelectorAll('.mist-sumbar > div')].find(el => el.textContent?.includes('总毛重'))!;
+  expect(grossCell.querySelector('.mist-sumbar-big')?.textContent).toBe('—');
+  expect(grossCell.querySelector('.mist-calc-num')).toBeNull();
+
+  // Huge FX amount stays inside .mist-calc-num with nowrap and tabular-nums
+  setInput(fxInput, '1000000');
+  const hugeFxNums = [...fxSummary.querySelectorAll('.mist-calc-num')] as HTMLElement[];
+  expect(hugeFxNums.map(el => el.textContent)).toEqual(['7,118,000.00 CNY']);
+  expect(hugeFxNums[0].style.whiteSpace).toBe('nowrap');
+  expect(hugeFxNums[0].style.fontVariantNumeric).toBe('tabular-nums');
+
+  // Container query guard and desktop media boundary in patterns.css
+  const css = readFileSync(resolve(process.cwd(), 'styles/mist/patterns.css'), 'utf8');
+  expect(css).toContain('.mist-calc-summary .mist-sumbar > div { padding: 16px 18px; min-width: 0; container-type: inline-size; overflow: hidden; }');
+  expect(css).toContain('.mist-calc-summary .mist-sumbar-big { font-size: clamp(14px, 10.5cqi, 26px); font-variant-numeric: tabular-nums; max-width: 100%; overflow-x: auto; }');
+  expect(css).toContain('@media (min-width: 761px)');
 });
