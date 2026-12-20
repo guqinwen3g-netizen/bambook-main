@@ -66,12 +66,15 @@ export function ProductPage() {
   const englishReady = isEnglishCatalogueLoaded();
   const hostRef = React.useRef<HTMLDivElement>(null);
   const triggerRef = React.useRef<HTMLElement | null>(null);
+  const triggerRouteKeyRef = React.useRef<string | null>(null);
   const prevEditorOpenRef = React.useRef(false);
   const w = useMarket(), [filter, setFilter] = React.useState<'all' | MarketProduct['category']>('all'), [supplierFilter, setSupplierFilter] = React.useState('all'), [seasonFilter, setSeasonFilter] = React.useState('all'), [statusFilter, setStatusFilter] = React.useState<'active' | 'archived' | 'all'>('active'), [editor, setEditor] = useRouteDraft<ModuleEditorSpec | null>(null);
+  const routeKey = JSON.stringify(w.route);
   const isFullPageEditor = Boolean(editor && editor.fields.length > 3);
   const openEditor = (spec: ModuleEditorSpec) => {
     if (!editor && typeof document !== 'undefined' && document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
       triggerRef.current = document.activeElement;
+      triggerRouteKeyRef.current = routeKey;
     }
     setEditor(spec);
   };
@@ -79,16 +82,25 @@ export function ProductPage() {
     const isOpen = Boolean(editor);
     if (prevEditorOpenRef.current && !isOpen) {
       const target = triggerRef.current;
+      const capturedRouteKey = triggerRouteKeyRef.current;
       triggerRef.current = null;
-      if (target && target.isConnected) {
-        const disabled = 'disabled' in target && Boolean((target as HTMLButtonElement).disabled);
-        if (!disabled && !target.closest('[hidden]')) {
+      triggerRouteKeyRef.current = null;
+      if (
+        target &&
+        capturedRouteKey === routeKey &&
+        target.isConnected &&
+        typeof document !== 'undefined' &&
+        (document.activeElement === document.body || !document.activeElement) &&
+        !document.querySelector('[role="dialog"][aria-modal="true"]')
+      ) {
+        const disabled = ('disabled' in target && Boolean((target as HTMLButtonElement).disabled)) || target.getAttribute('aria-disabled') === 'true';
+        if (!disabled && !target.closest('[hidden], [inert]')) {
           target.focus();
         }
       }
     }
     prevEditorOpenRef.current = isOpen;
-  }, [editor]);
+  }, [editor, routeKey]);
   const can = w.session.hasPermission('products:write');
   const workspaceScopeKey = JSON.stringify([w.session.sessionKey ?? '', w.session.user?.id ?? '', w.session.user?.companyId ?? '', w.workspace?.id ?? '']);
   const workspaceRevision = validRevision(w.workspace?.revision);
@@ -140,6 +152,7 @@ export function ProductPage() {
       lastReceiptRevisionRef.current = undefined;
       consumedRevisionRef.current = undefined;
       triggerRef.current = null;
+      triggerRouteKeyRef.current = null;
       setEditor(null);
     }
     if (workspaceRevision !== undefined && consumedRevisionRef.current !== undefined && workspaceRevision > consumedRevisionRef.current) {

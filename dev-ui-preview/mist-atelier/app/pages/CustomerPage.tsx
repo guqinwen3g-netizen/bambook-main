@@ -212,6 +212,7 @@ export function CustomerPage() {
     lock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
     return receipt;
   };
+  React.useEffect(() => { busyRef.current = null; setBusy(false); }, [routeScope.version]);
   React.useEffect(() => { const position=route.sourcePosition;const saved=position?.view==='crm'&&position.scope===actionScope&&position.customerId===customer?.id&&CUSTOMER_TABS.includes(position.tab)?position.tab:undefined;setTab(saved||(route.section&&CUSTOMER_TABS.includes(route.section)?route.section:'overview')); setContact(null); setContactOrigin(null); setContactInitialSnapshot(null); setEdit(null); setEditCreditLimit(''); setEditOrigin(null); setEditInitialSnapshot(null); setDeleteContact(false); busyRef.current = null; setBusy(false); setFailure(''); }, [customer?.id, route.section, route.sourcePosition, actionScope]);
   const selectTab = (next:string) => { setTab(next); if(customer&&(requestedId||state?.customers.length===1))rememberMistSource(route,{view:'crm',scope:actionScope,customerId:customer.id,tab:next}); };
   const orders = (state?.orders ?? []).filter(item => item.customerId === customer?.id);

@@ -904,4 +904,30 @@ describe('unsaved draft guard for customer profile and contact drawers',()=>{
     await act(async () => resolveNew2({ requestId: 'new2-ok', revision: 7, result: { id: 'a' } }));
     expect(queryByRole(document.body, 'dialog', { name: '编辑客户资料' })).toBeNull();
   });
+
+  it('W150: resets busy state when route changes while customer.id remains unchanged', async () => {
+    bridge.current.state.customers = [customer('a')];
+    bridge.current.workspace = { id: 'ws-r1', ownerId: 'local', revision: 1, state: bridge.current.state };
+    let resolveInflight!: (val: unknown) => void;
+    bridge.current.run.mockImplementationOnce(() => new Promise(res => { resolveInflight = res; }));
+    await mount('a');
+    await click('编辑客户资料');
+    const drawer = getByRole(document.body, 'dialog', { name: '编辑客户资料' });
+    const saveBtn = () => getByRole(drawer, 'button', { name: '保存资料' }) as HTMLButtonElement;
+    await act(async () => saveBtn().click());
+    expect(saveBtn().disabled || saveBtn().getAttribute('aria-busy') === 'true').toBe(true);
+
+    // Change route field (detail) without changing customer.id, section, sourcePosition, or actionScope
+    await act(async () => root!.render(
+      <Nav.Provider value={{ route: { view: 'crm', id: 'a', detail: 'full' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI }}>
+        <CustomerPage />
+      </Nav.Provider>,
+    ));
+    expect(saveBtn().disabled).toBe(false);
+    expect(saveBtn().getAttribute('aria-busy')).not.toBe('true');
+
+    // Old in-flight request settling after route change must not throw or lock
+    await act(async () => resolveInflight({ requestId: 'stale-route', revision: 2, result: { id: 'a' } }));
+    expect(saveBtn().disabled).toBe(false);
+  });
 });

@@ -543,5 +543,13 @@ describe('quotation editor source concurrency',()=>{
   expect(searchInput.closest('[hidden]')).toBeNull();
   expect(searchInput.value).toBe('羊毛');
   expect(document.activeElement).toBe(createBtn);
+
+  // 3) Same-view route change resets editor to null without stealing focus back to stale trigger button
+  await act(async () => { createBtn.focus(); createBtn.click(); });
+  expect(host.querySelector('.mist-wizard')).not.toBeNull();
+  await act(async () => { (document.activeElement as HTMLElement | null)?.blur?.(); });
+  await reroute('products', bridge.current.state.market.products[0].id, undefined, 'full');
+  expect(host.querySelector('.mist-wizard')).toBeNull();
+  expect(document.activeElement).not.toBe(createBtn);
  });
 });
