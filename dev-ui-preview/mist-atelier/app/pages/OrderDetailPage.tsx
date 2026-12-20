@@ -1,6 +1,5 @@
-import { interfaceLocale } from '../../../../services/interfaceLanguage';
+import { interfaceLocale, uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import { useTeamOrigins } from '../runtime/teamView';
-import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import {MistPresentedErrorContext,usePendingRecoveryClaim,usePageFailure} from '../runtime/errorPresentation';
 import {RecordDisclosure} from './modules/pageKit';
 import {OrderProductThumb} from './OrderProductThumb';
@@ -201,42 +200,50 @@ function orderChangeRows(governance:OrderGovernanceFields|undefined,files:Readon
  for(const id of new Set([...before.lines.map(line=>line.id),...after.lines.map(line=>line.id)])){
   const oldLine=before.lines.find(line=>line.id===id),newLine=after.lines.find(line=>line.id===id),label=(newLine||oldLine)!.style||(newLine||oldLine)!.name;
   if(!oldLine||!newLine){const describe=(line:OrderGovernanceLine|undefined,currency:string)=>line?`${line.name} · ${formatOrderQtyWithUnit(line.qty,line.unit)} × ${price(line.price,currency)}`:'—';add(id,label,describe(oldLine,before.currency),describe(newLine,after.orderPatch.currency));continue;}
-  add(id+'-name',label+' · 品名',oldLine.name,newLine.name);
-  add(id+'-style',label+' · 款号',oldLine.style,newLine.style);
-  add(id+'-name-en',label+' · 英文品名',oldLine.nameEn||'',newLine.nameEn||'');
-  add(id+'-due',label+' · 条目交期',oldLine.due||'',newLine.due||'');
-  add(id+'-note',label+' · 条目备注',oldLine.note||'',newLine.note||'');
-  add(id+'-fulfillment',label+' · 履约模式',garmentFulfillmentLabel(oldLine),garmentFulfillmentLabel(newLine));
-  add(id+'-cmt',label+' · CMT 包含',cmtIncludedLabel(oldLine),cmtIncludedLabel(newLine),normCmtItems(oldLine.cmtIncludedItems)!==normCmtItems(newLine.cmtIncludedItems));
-  add(id+'-sample-gate',label+' · 样品要求',orderLineSampleGateSummary(before.type,oldLine.sampleGate),orderLineSampleGateSummary(before.type,newLine.sampleGate));
+  add(id+'-name',`${label} · ${uiText('品名')}`,oldLine.name,newLine.name);
+  add(id+'-style',`${label} · ${uiText('款号')}`,oldLine.style,newLine.style);
+  add(id+'-name-en',`${label} · ${uiText('英文品名')}`,oldLine.nameEn||'',newLine.nameEn||'');
+  add(id+'-due',`${label} · ${uiText('条目交期')}`,oldLine.due||'',newLine.due||'');
+  add(id+'-note',`${label} · ${uiText('条目备注')}`,oldLine.note||'',newLine.note||'');
+  const formatCmt=(line:OrderGovernanceLine)=>line.cmtIncludedItems===undefined?uiText('待确认'):line.cmtIncludedItems.length?cmtIncludedLabel(line).split('、').map(item=>uiText(item)).join(interfaceLocale()==='en-US'?', ':'、'):uiText('无');
+  add(id+'-fulfillment',`${label} · ${uiText('履约模式')}`,uiText(garmentFulfillmentLabel(oldLine)),uiText(garmentFulfillmentLabel(newLine)));
+  add(id+'-cmt',`${label} · ${uiText('CMT 包含')}`,formatCmt(oldLine),formatCmt(newLine),normCmtItems(oldLine.cmtIncludedItems)!==normCmtItems(newLine.cmtIncludedItems));
+  add(id+'-sample-gate',`${label} · ${uiText('样品要求')}`,orderLineSampleGateSummary(before.type,oldLine.sampleGate),orderLineSampleGateSummary(before.type,newLine.sampleGate));
   add(id+'-quantity',`${label} · ${uiText('数量')}`,formatOrderQtyWithUnit(oldLine.qty,oldLine.unit),formatOrderQtyWithUnit(newLine.qty,newLine.unit),oldLine.qty!==newLine.qty||oldLine.unit!==newLine.unit);
-  for(const row of breakdownDiff(oldLine.breakdown,newLine.breakdown))add(id+'-cell-'+row.key,label+' · '+row.label,row.before,row.after,true);
-  add(id+'-price',label+' · 单价',price(oldLine.price,before.currency),price(newLine.price,after.orderPatch.currency),oldLine.price!==newLine.price||before.currency!==after.orderPatch.currency);
+  for(const row of breakdownDiff(oldLine.breakdown,newLine.breakdown)){
+   const breakdownLabel=row.key==='breakdown'||row.key==='composition'
+    ?uiText(row.label)
+    :row.key.startsWith('color|')&&row.label.startsWith('颜色 ')
+     ?`${uiText('颜色')} ${row.label.slice('颜色 '.length)}`
+     :row.label;
+   add(id+'-cell-'+row.key,`${label} · ${breakdownLabel}`,row.before,row.after,true);
+  }
+  add(id+'-price',`${label} · ${uiText('单价')}`,price(oldLine.price,before.currency),price(newLine.price,after.orderPatch.currency),oldLine.price!==newLine.price||before.currency!==after.orderPatch.currency);
  }
  const oldTotal=orderAmounts(before.lines),newTotal=orderAmounts(after.lines);
  add('total','订单总额',oldTotal.total===null?'无法核对':price(oldTotal.total,before.currency),newTotal.total===null?'无法核对':price(newTotal.total,after.orderPatch.currency));
- const purpose=(kind:OrderGovernanceInput['kind'])=>kind==='internal'?'内部用途订单':'外部客户订单';
- add('kind','订单用途',purpose(before.contract.kind),purpose(after.contract.kind));
- add('internal-purpose','内部用途',before.contract.internalPurpose,after.contract.internalPurpose);
- add('receiver','接收团队 / 负责人',before.contract.receiver,after.contract.receiver,before.contract.receiver!==after.contract.receiver||before.contract.internalSupply?.receiverId!==after.contract.internalSupply?.receiverId);
- const markup=(value:number|undefined)=>value==null?'未配置':value+'%';
- add('internal-markup','内部加价比例',markup(before.contract.internalSupply?.markupPercent),markup(after.contract.internalSupply?.markupPercent));
- add('po','PO / 合同号',before.contract.poNumber,after.contract.poNumber);
- const oldFiles=before.contract.confirmationFileIds,newFiles=after.contract.confirmationFileIds,fileNames=(ids:string[])=>ids.map(id=>files.find(file=>file.id===id)?.name||'附件不可用').join('、');
+ const purpose=(kind:OrderGovernanceInput['kind'])=>uiText(kind==='internal'?'内部用途订单':'外部客户订单');
+ add('kind',uiText('订单用途'),purpose(before.contract.kind),purpose(after.contract.kind));
+ add('internal-purpose',uiText('内部用途'),before.contract.internalPurpose,after.contract.internalPurpose);
+ add('receiver',uiText('接收团队 / 负责人'),before.contract.receiver,after.contract.receiver,before.contract.receiver!==after.contract.receiver||before.contract.internalSupply?.receiverId!==after.contract.internalSupply?.receiverId);
+ const markup=(value:number|undefined)=>value==null?uiText('未配置'):value+'%';
+ add('internal-markup',uiText('内部加价比例'),markup(before.contract.internalSupply?.markupPercent),markup(after.contract.internalSupply?.markupPercent));
+ add('po',uiText('PO / 合同号'),before.contract.poNumber,after.contract.poNumber);
+ const oldFiles=before.contract.confirmationFileIds,newFiles=after.contract.confirmationFileIds,fileNames=(ids:string[])=>ids.map(id=>files.find(file=>file.id===id)?.name||uiText('附件不可用')).join('、');
  add('files','合同附件',fileNames(oldFiles),fileNames(newFiles),[...oldFiles].sort().join('|')!==[...newFiles].sort().join('|'));
  const oldEmails=before.contract.confirmationEmailIds||[],newEmails=after.contract.confirmationEmailIds||[],emailNames=(ids:string[])=>ids.map(id=>confirmationEmailLabel(state,id)).join('；');
- add('emails','确认邮件',emailNames(oldEmails),emailNames(newEmails),[...oldEmails].sort().join('|')!==[...newEmails].sort().join('|'));
- add('payment-method','付款方式',before.contract.paymentMethod,after.contract.paymentMethod);
- add('deposit','定金比例',before.contract.depositPercent===null?'未配置':before.contract.depositPercent+'%',after.contract.depositPercent===null?'未配置':after.contract.depositPercent+'%');
- add('shipment-payment','出运前累计收款',before.contract.preShipmentPercent==null?'待核对':before.contract.preShipmentPercent+'%',after.contract.preShipmentPercent==null?'待核对':after.contract.preShipmentPercent+'%');
- add('payment-note','合同付款条款',before.contract.paymentNote,after.contract.paymentNote);
- add('incoterm','贸易术语',before.contract.incoterm,after.contract.incoterm);
- add('place','指定地点',before.contract.deliveryPlace,after.contract.deliveryPlace);
- add('quantity-basis','数量口径',before.contract.quantityBasis==='size'?'按尺码':before.contract.quantityBasis==='total'?'按总量':'待核对',after.contract.quantityBasis==='size'?'按尺码':after.contract.quantityBasis==='total'?'按总量':'待核对');
- add('quantity-note','数量依据',before.contract.quantityBasisNote||'',after.contract.quantityBasisNote||'');
- add('tolerance','溢短装',toleranceText(before.contract),toleranceText(after.contract));
- add('order-date','下单日期',before.orderDate||'',after.orderPatch.orderDate||'');
- add('due','交期',before.due,after.orderPatch.due);add('season','季节',before.season,after.orderPatch.season);
+ add('emails',uiText('确认邮件'),emailNames(oldEmails),emailNames(newEmails),[...oldEmails].sort().join('|')!==[...newEmails].sort().join('|'));
+ add('payment-method',uiText('付款方式'),before.contract.paymentMethod,after.contract.paymentMethod);
+ add('deposit',uiText('定金比例'),before.contract.depositPercent===null?uiText('未配置'):before.contract.depositPercent+'%',after.contract.depositPercent===null?uiText('未配置'):after.contract.depositPercent+'%');
+ add('shipment-payment',uiText('出运前累计收款'),before.contract.preShipmentPercent==null?uiText('待核对'):before.contract.preShipmentPercent+'%',after.contract.preShipmentPercent==null?uiText('待核对'):after.contract.preShipmentPercent+'%');
+ add('payment-note',uiText('合同付款条款'),before.contract.paymentNote,after.contract.paymentNote);
+ add('incoterm',uiText('贸易术语'),before.contract.incoterm,after.contract.incoterm);
+ add('place',uiText('指定地点'),before.contract.deliveryPlace,after.contract.deliveryPlace);
+ add('quantity-basis',uiText('数量口径'),uiText(before.contract.quantityBasis==='size'?'按尺码':before.contract.quantityBasis==='total'?'按总量':'待核对'),uiText(after.contract.quantityBasis==='size'?'按尺码':after.contract.quantityBasis==='total'?'按总量':'待核对'));
+ add('quantity-note',uiText('数量依据'),before.contract.quantityBasisNote||'',after.contract.quantityBasisNote||'');
+ add('tolerance',uiText('溢短装'),uiText(toleranceText(before.contract)),uiText(toleranceText(after.contract)));
+ add('order-date',uiText('下单日期'),before.orderDate||'',after.orderPatch.orderDate||'');
+ add('due',uiText('交期'),before.due,after.orderPatch.due);add('season',uiText('季节'),before.season,after.orderPatch.season);
  return rows;
 }
 
@@ -569,7 +576,7 @@ export function OrderDetailPage() {
         hint: locked ? undefined : lateDays > 0 ? ui`已过交期 ${lateDays} 天` : internal ? governance?.contract.deliveryPlace||uiText('内部交接') : order.handoffAt ? ui`交接于 ${new Date(order.handoffAt).toLocaleString(interfaceLocale(),{timeZone:'Asia/Shanghai',hour12:false})}` : undefined,
       },
       { label: '当前状态', value: <Pill tone={order.tone}>{uiText(order.state)}</Pill> }]} />
-    <Card className="mist-section"><CardHeader title={uiText("合同与主单审批")} tools={<Pill tone={approvalTone}>{uiText(approvalLabel)}</Pill>}/><KeyValue items={[{label:internal?'内部用途':'PO / 合同号',value:(internal?governance?.contract.internalPurpose:governance?.contract.poNumber)||uiText('待填写')},...(internal?[{label:'接收负责人',value:governance?.contract.receiver||uiText('待确认')},{label:'交接约定',value:governance?.contract.paymentNote||uiText('待填写')}]:replacement?[{label:'客户收款',value:uiText('无需收款')},{label:'补发约定',value:governance?.contract.paymentNote||uiText('待填写')}]:[{label:'付款方式',value:paymentMethodLabel(governance?.contract.paymentMethod)?uiText(paymentMethodLabel(governance?.contract.paymentMethod)!):uiText('待填写')},{label:'定金比例',value:governance?.contract.depositPercent==null?uiText('未配置'):governance.contract.depositPercent+'%'},...(governance?.contract.paymentMethod==='TT'?[{label:'出运前累计收款',value:governance.contract.preShipmentPercent==null?uiText('待核对'):governance.contract.preShipmentPercent+'%'}]:[]),{label:'合同付款条款',value:governance?.contract.paymentNote||uiText('待填写')}]),{label:internal?'交付方式 / 地点':isDomesticOrder(order)?'国内交付方式 / 地点':'贸易术语 / 地点',value:(governance?.contract.incoterm?uiText(governance.contract.incoterm):uiText('待填写'))+' / '+(governance?.contract.deliveryPlace?uiText(governance.contract.deliveryPlace):uiText('待填写'))},{label:'溢短装',value:order.replacementSource?uiText('按批准数量'):uiText(toleranceText(governance?.contract))},...(order.type==='garment'?[{label:'数量口径',value:uiText(governance?.contract.quantityBasis==='size'?'按尺码':governance?.contract.quantityBasis==='total'?'按总量':'待核对')},{label:'数量依据',value:governance?.contract.quantityBasisNote||uiText('待核对')}]:[]),...(governance?.contract.confirmationEmailIds?.length?[{label:'确认邮件',value:<ConfirmationEmailList state={state} ids={governance.contract.confirmationEmailIds} onOpenEmail={session?.hasPermission('emails:read')?id=>go('emails',id):undefined}/>}]:[])]}/>{governance?.changeDraft&&<><Banner tone={changeDraftRejected?'bad':'warn'} title={uiText(changeDraftRejected?'变更已退回，请修改后重新提交':'存在尚未生效的变更')} actions={canWriteOrders&&governance.changeDraft.status!=='pending'?<Button data-ai-guide="order-detail.discard-change" data-ai-guide-label={uiText("放弃变更草稿")} onClick={()=>{discardRevisionRef.current=renderRevision;setFailure('');setDiscardOpen(true);}}>{uiText("放弃变更草稿")}</Button>:undefined}>{governance.changeDraft.reason}{latestRejectedChangeRound?.note?<span className="mist-note" style={{display:'block',marginTop:4}}>{uiText("退回意见：")}{latestRejectedChangeRound.note}</span>:null}</Banner>{governance.approvedSnapshot?(changeRows.length?<DataTable ariaLabel={uiText("订单变更前后差异")} minWidth={480} rows={changeRows} rowKey={row=>row.id} columns={[{key:'label',header:'变更项',render:row=>row.label},{key:'before',header:'当前生效',render:row=>row.before},{key:'after',header:'拟议变更',render:row=>row.after}]}/>:<p className="mist-note">{uiText("没有改变当前生效条款。")}</p>):<p className="mist-note">{uiText("原批准快照不可用，暂不能列出变更差异。")}</p>}{state&&<OrderChangeImpactList state={state} order={order} lines={governance.changeDraft.lines} due={governance.changeDraft.orderPatch?.due} go={go} guideKey="order-detail.change-impact"/>}</>}{governance?.rounds.map((round,index)=><div className="mist-card-body mist-form-section" key={round.id}><b>{round.kind==='change'?ui`第 ${index+1} 轮变更审批`:ui`第 ${index+1} 轮主单审批`}</b><p>{uiText(round.status==='pending'?'待审批':round.status==='approved'?'已批准':'已退回')} · {round.decidedName||round.decidedBy||uiText('尚未决定')} · {round.note||round.reason||new Date(round.submittedAt).toLocaleString(interfaceLocale(),{timeZone:'Asia/Shanghai',hour12:false})}</p><Button variant="quiet" size="sm" onClick={()=>setReviewRoundId(round.id)}>{uiText("查看提交快照")}</Button></div>)}</Card>
+    <Card className="mist-section"><CardHeader title={uiText("合同与主单审批")} tools={<Pill tone={approvalTone}>{uiText(approvalLabel)}</Pill>}/><KeyValue items={[{label:internal?'内部用途':'PO / 合同号',value:(internal?governance?.contract.internalPurpose:governance?.contract.poNumber)||uiText('待填写')},...(internal?[{label:'接收负责人',value:governance?.contract.receiver||uiText('待确认')},{label:'交接约定',value:governance?.contract.paymentNote||uiText('待填写')}]:replacement?[{label:'客户收款',value:uiText('无需收款')},{label:'补发约定',value:governance?.contract.paymentNote||uiText('待填写')}]:[{label:'付款方式',value:paymentMethodLabel(governance?.contract.paymentMethod)?uiText(paymentMethodLabel(governance?.contract.paymentMethod)!):uiText('待填写')},{label:'定金比例',value:governance?.contract.depositPercent==null?uiText('未配置'):governance.contract.depositPercent+'%'},...(governance?.contract.paymentMethod==='TT'?[{label:'出运前累计收款',value:governance.contract.preShipmentPercent==null?uiText('待核对'):governance.contract.preShipmentPercent+'%'}]:[]),{label:'合同付款条款',value:governance?.contract.paymentNote||uiText('待填写')}]),{label:internal?'交付方式 / 地点':isDomesticOrder(order)?'国内交付方式 / 地点':'贸易术语 / 地点',value:(governance?.contract.incoterm?uiText(governance.contract.incoterm):uiText('待填写'))+' / '+(governance?.contract.deliveryPlace?uiText(governance.contract.deliveryPlace):uiText('待填写'))},{label:'溢短装',value:order.replacementSource?uiText('按批准数量'):uiText(toleranceText(governance?.contract))},...(order.type==='garment'?[{label:'数量口径',value:uiText(governance?.contract.quantityBasis==='size'?'按尺码':governance?.contract.quantityBasis==='total'?'按总量':'待核对')},{label:'数量依据',value:governance?.contract.quantityBasisNote||uiText('待核对')}]:[]),...(governance?.contract.confirmationEmailIds?.length?[{label:'确认邮件',value:<ConfirmationEmailList state={state} ids={governance.contract.confirmationEmailIds} onOpenEmail={session?.hasPermission('emails:read')?id=>go('emails',id):undefined}/>}]:[])]}/>{governance?.changeDraft&&<><Banner tone={changeDraftRejected?'bad':'warn'} title={uiText(changeDraftRejected?'变更已退回，请修改后重新提交':'存在尚未生效的变更')} actions={canWriteOrders&&governance.changeDraft.status!=='pending'?<Button data-ai-guide="order-detail.discard-change" data-ai-guide-label={uiText("放弃变更草稿")} onClick={()=>{discardRevisionRef.current=renderRevision;setFailure('');setDiscardOpen(true);}}>{uiText("放弃变更草稿")}</Button>:undefined}>{governance.changeDraft.reason}{latestRejectedChangeRound?.note?<span className="mist-note" style={{display:'block',marginTop:4}}>{uiText("退回意见：")}{latestRejectedChangeRound.note}</span>:null}</Banner>{governance.approvedSnapshot?(changeRows.length?<DataTable ariaLabel={uiText("订单变更前后差异")} minWidth={480} rows={changeRows} rowKey={row=>row.id} columns={[{key:'label',header:'变更项',render:row=><span>{row.label}</span>},{key:'before',header:'当前生效',render:row=><span>{row.before}</span>},{key:'after',header:'拟议变更',render:row=><span>{row.after}</span>}]}/>:<p className="mist-note">{uiText("没有改变当前生效条款。")}</p>):<p className="mist-note">{uiText("原批准快照不可用，暂不能列出变更差异。")}</p>}{state&&<OrderChangeImpactList state={state} order={order} lines={governance.changeDraft.lines} due={governance.changeDraft.orderPatch?.due} go={go} guideKey="order-detail.change-impact"/>}</>}{governance?.rounds.map((round,index)=><div className="mist-card-body mist-form-section" key={round.id}><b>{round.kind==='change'?ui`第 ${index+1} 轮变更审批`:ui`第 ${index+1} 轮主单审批`}</b><p>{uiText(round.status==='pending'?'待审批':round.status==='approved'?'已批准':'已退回')} · {round.decidedName||round.decidedBy||uiText('尚未决定')} · {round.note||round.reason||new Date(round.submittedAt).toLocaleString(interfaceLocale(),{timeZone:'Asia/Shanghai',hour12:false})}</p><Button variant="quiet" size="sm" onClick={()=>setReviewRoundId(round.id)}>{uiText("查看提交快照")}</Button></div>)}</Card>
     <Card as="section" className="mist-section"><CardHeader title={uiText("订单资料")} /><RecordFiles key={scope} ids={order.fileIds||[]} onAttach={canWriteOrders?async ids=>{if(!alive.current||activeScope.current!==scope)throw new Error('订单已切换，请重新选择文件');return attachFiles(root=>root.orders.find(row=>row.id===order.id),(current,fileIds)=>({type:'order.files.add',payload:{orderId:current.id,fileIds}}),ids);}:undefined}/>{!order.fileIds?.length&&!canWriteOrders&&<EmptyState compact title={uiText("还没有订单资料")}/>}</Card>
     {quotationTrace&&<Card as="section" className="mist-section" data-order-quotation-cost-trace>
       <CardHeader

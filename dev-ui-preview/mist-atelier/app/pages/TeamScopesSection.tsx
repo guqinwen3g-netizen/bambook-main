@@ -69,7 +69,7 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
   const [rows, setRows] = React.useState<Row[] | null>(null), [error, setError] = React.useState(''), [teamId, setTeamId] = React.useState('');
   const [conditions, setConditions] = React.useState<Condition[]>([]), [picks, setPicks] = React.useState<TeamScopeRef[]>([]), [exclusions, setExclusions] = React.useState<TeamScopeRef[]>([]), [note, setNote] = React.useState('');
   const [initialSnapshot, setInitialSnapshot] = React.useState<{ teamId: string; snapshot: string } | null>(null);
-  const [preview, setPreview] = React.useState<TeamScopePreview | null>(null), [previewError, setPreviewError] = React.useState(''), [busy, setBusy] = React.useState(false);
+  const [preview, setPreview] = React.useState<TeamScopePreview | null>(null), [previewError, setPreviewError] = React.useState(''), [saveError, setSaveError] = React.useState(''), [busy, setBusy] = React.useState(false);
   const [conflict, setConflict] = React.useState('');
   const draftSnapshot = React.useCallback(
     (nextConditions: Condition[], nextPicks: TeamScopeRef[], nextExclusions: TeamScopeRef[], nextNote: string) =>
@@ -132,6 +132,7 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
       setNote('');
       setInitialSnapshot(null);
       setConflict('');
+      setSaveError('');
       return;
     }
     workspaceIdRef.current = id;
@@ -252,6 +253,7 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
     editRevisionRef.current = captureRevision();
     syncBaselineTeamRef.current = null;
     setConflict('');
+    setSaveError('');
     setTeamId(row.id); setNote(''); setPreview(null); setPreviewError('');
     setConditions(nextConditions);
     setPicks(nextPicks); setExclusions(nextExclusions);
@@ -298,7 +300,7 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
   const save = async () => {
     if (!canEdit || busy || savingRef.current || !id || !teamId) return;
     if (conflict) {
-      setPreviewError(conflict);
+      setSaveError('');
       return;
     }
     const token = editRevisionRef.current ?? captureRevision();
@@ -310,7 +312,7 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
     const savedExclusions = exclusions.map(r => ({ kind: r.kind, id: r.id }));
     savingRef.current = true;
     setBusy(true);
-    setPreviewError('');
+    setSaveError('');
     unsaved.release();
     try {
       const checkSeq = ++loadSeqRef.current;
@@ -322,7 +324,7 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
       if (baseline && baseline.teamId === targetTeamId && (!latestRow || scopeFingerprint(latestRow.scope) !== baseline.fingerprint)) {
         unsaved.restore();
         setConflict(SCOPE_CONFLICT_MESSAGE);
-        setPreviewError(SCOPE_CONFLICT_MESSAGE);
+        setSaveError('');
         return;
       }
       await runWithLock({ type: 'teamScope.save', payload: { ...input, ...(note.trim() ? { note: note.trim() } : {}) } } as any, token);
@@ -331,13 +333,14 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
       syncBaselineTeamRef.current = targetTeamId;
       setNote('');
       setConflict('');
+      setSaveError('');
       setInitialSnapshot({ teamId: targetTeamId, snapshot: draftSnapshot(savedConditions, savedPicks, savedExclusions, '') });
       await load();
     }
     catch (failure) {
       if (isTokenCurrent(token)) {
         unsaved.restore();
-        setPreviewError(failure instanceof Error ? failure.message : '小组范围未保存');
+        setSaveError(failure instanceof Error ? failure.message : '小组范围未保存');
       }
     }
     finally { if (isTokenCurrent(token)) { savingRef.current = false; setBusy(false); } }
@@ -355,6 +358,7 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
     {team && <FormSection title={uiText(`${team.name} · 范围条件`)}>
       <div className="mist-col" style={{gap:20}}>
       {conflict && <Banner tone="warn" title={uiText(conflict)} actions={<Button size="sm" variant="quiet" disabled={busy} onClick={() => unsaved.guard(() => edit(team))}>{uiText('重新读取')}</Button>} />}
+      {saveError && !conflict && <Banner tone="bad" title={uiText(saveError)} />}
       {conditions.map((c, index) => <FormGrid key={index} cols={3}>
         <Field label={uiText('客户')}><Select aria-label={uiText(`条件 ${index + 1} 客户`)} value={c.customerId} disabled={!canEdit || busy} options={customers} onChange={event => { ensureEditRevision(); setConditions(list => list.map((x, i) => i === index ? { ...x, customerId: event.target.value } : x)); }} /></Field>
         <Field label={uiText('业务线')}><Select aria-label={uiText(`条件 ${index + 1} 业务线`)} value={c.line} disabled={!canEdit || busy} options={[{ value: '', label: '不限' }, { value: 'fabric', label: '面料' }, { value: 'garment', label: '成衣' }]} onChange={event => { ensureEditRevision(); setConditions(list => list.map((x, i) => i === index ? { ...x, line: event.target.value } : x)); }} /></Field>
