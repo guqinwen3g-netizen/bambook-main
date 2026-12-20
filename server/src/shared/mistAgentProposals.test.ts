@@ -12,7 +12,7 @@ describe('mistAgentProposals W73-Fix-E stable JSON consistency', () => {
       actorName: '业务',
       viaAgent: true,
     } as MistContext;
-    const state = { agentProposals: [], files: [] } as unknown as MistState;
+    const state = { agentProposals: [], files: [], customers: [] } as unknown as MistState;
     const { id } = applyAgentProposalCommand(state, {
       type: 'agent.proposal.create',
       payload: {
@@ -52,5 +52,39 @@ describe('mistAgentProposals W73-Fix-E stable JSON consistency', () => {
     expect(agentCommandRisk('toString')).toBe('medium');
     expect(agentCommandRisk('constructor')).toBe('medium');
     expect(agentCommandRisk('__proto__')).toBe('medium');
+  });
+
+  it('W176: records valid sourceRevision even without agentTaskId and omits invalid values', () => {
+    let seq = 0;
+    const base = {
+      id: () => `ap-${++seq}`,
+      now: '2026-12-20T08:00:00.000Z',
+      actorId: 'u1',
+      actorName: '业务',
+      viaAgent: true,
+    } as MistContext;
+    const state = { agentProposals: [], files: [], customers: [] } as unknown as MistState;
+    const create = (extra: Partial<MistContext>) => applyAgentProposalCommand(state, {
+      type: 'agent.proposal.create',
+      payload: {
+        command: { type: 'customer.update', payload: { id: 'c1', patch: { terms: 'T/T 30%' } } },
+        summary: ['更新客户付款条款'],
+      },
+    }, { ...base, ...extra });
+
+    const r0 = create({ agentTaskSourceRevision: 0 });
+    expect(state.agentProposals!.find(p => p.id === r0.id)).toMatchObject({ sourceRevision: 0 });
+    expect('taskId' in state.agentProposals!.find(p => p.id === r0.id)!).toBe(false);
+
+    const r1 = create({ agentTaskSourceRevision: 12 });
+    expect(state.agentProposals!.find(p => p.id === r1.id)).toMatchObject({ sourceRevision: 12 });
+
+    const rTaskNoRev = create({ agentTaskId: 't1', agentTaskSourceRevision: undefined });
+    const pTaskNoRev = state.agentProposals!.find(p => p.id === rTaskNoRev.id)!;
+    expect(pTaskNoRev.taskId).toBe('t1');
+    expect('sourceRevision' in pTaskNoRev).toBe(false);
+
+    const rNeg = create({ agentTaskSourceRevision: -1 });
+    expect('sourceRevision' in state.agentProposals!.find(p => p.id === rNeg.id)!).toBe(false);
   });
 });
