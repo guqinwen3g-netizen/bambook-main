@@ -211,7 +211,7 @@ describe('W39-3.1 CRM cloud write unlock, non-order receivables, and cancelled d
     expect(queryByRole(host, 'button', { name: '记跟进' })).not.toBeNull();
     expect(queryByRole(host, 'button', { name: '新建商机' })).not.toBeNull();
     expect(queryByRole(host, 'button', { name: '记录跟进' })).not.toBeNull();
-    expect(queryByRole(host, 'button', { name: '作废' })).not.toBeNull();
+    expect(queryByRole(host, 'button', { name: '作废此条' })).not.toBeNull();
 
     // 打开进行中商机抽屉 -> 推进/编辑/流失按钮均可见
     const openRow = [...host.querySelectorAll('[role="row"]')].find(el => el.textContent?.includes('本人进行中商机')) as HTMLElement;
@@ -234,7 +234,7 @@ describe('W39-3.1 CRM cloud write unlock, non-order receivables, and cancelled d
     expect(queryByRole(host, 'button', { name: '记跟进' })).toBeNull();
     expect(queryByRole(host, 'button', { name: '新建商机' })).toBeNull();
     expect(queryByRole(host, 'button', { name: '记录跟进' })).toBeNull();
-    expect(queryByRole(host, 'button', { name: '作废' })).toBeNull();
+    expect(queryByRole(host, 'button', { name: '作废此条' })).toBeNull();
     const foreignRow = [...host.querySelectorAll('[role="row"]')].find(el => el.textContent?.includes('跨组商机')) as HTMLElement;
     await act(async () => foreignRow.click());
     const foreignDrawer = getByRole(document.body, 'dialog', { name: '跨组商机' });
@@ -254,7 +254,7 @@ describe('W39-3.1 CRM cloud write unlock, non-order receivables, and cancelled d
     await mountWithNav(<CustomerPage />, { view: 'crm', id: 'cust-team', customerId: 'cust-team', section: 'followups' });
     expect(queryByRole(host, 'button', { name: '记跟进' })).not.toBeNull();
     expect(queryByRole(host, 'button', { name: '记录跟进' })).not.toBeNull();
-    expect(queryByRole(host, 'button', { name: '作废' })).not.toBeNull();
+    expect(queryByRole(host, 'button', { name: '作废此条' })).not.toBeNull();
 
     // 3. 只读岗位即使误持历史 crm:write，没有 relations:write 也绝不解锁
     bridge.session = makeSession({
@@ -266,7 +266,7 @@ describe('W39-3.1 CRM cloud write unlock, non-order receivables, and cancelled d
     await mountWithNav(<CustomerPage />, { view: 'crm', id: 'cust-own', customerId: 'cust-own', section: 'followups' });
     expect(queryByRole(host, 'button', { name: '记跟进' })).toBeNull();
     expect(queryByRole(host, 'button', { name: '记录跟进' })).toBeNull();
-    expect(queryByRole(host, 'button', { name: '作废' })).toBeNull();
+    expect(queryByRole(host, 'button', { name: '作废此条' })).toBeNull();
   });
 
   it('includes order, development-fee, sample-fee and opening receivables in follow-up linkOptions while excluding pending, rejected, voided, settled and other-customer invoices', async () => {
