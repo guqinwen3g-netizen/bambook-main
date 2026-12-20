@@ -185,7 +185,7 @@ export function CustomerPage() {
   const profileUnsaved = useUnsavedGuard({ dirty: profileDirty });
   const [deleteContact, setDeleteContact] = React.useState(false), [frequency, setFrequency] = React.useState(false);
   const [busy, setBusy] = React.useState(false), [failure, setFailure] = React.useState('');
-  const busyRef = React.useRef(false);
+  const busyRef = React.useRef<symbol | null>(null);
   const localFailure = React.useRef<HTMLDivElement>(null);
   React.useLayoutEffect(() => { if (failure) localFailure.current?.scrollIntoView?.({ block: 'nearest' }); }, [failure]);
   const showFailure = (message: string) => { if (message === failure) localFailure.current?.scrollIntoView?.({ block: 'nearest' }); setFailure(message); };
@@ -199,7 +199,7 @@ export function CustomerPage() {
   }, [actionScope, state, workspace, pending, run, dismissError, go]);
   const lock = useRevisionLock(actionScope, validRevision(workspace?.revision), () => {
     setCreateSpec(null);
-    busyRef.current = false;
+    busyRef.current = null;
     setBusy(false);
   });
   const runWithLock = async (command: MistCommand, snap: LockSnapshot) => {
@@ -212,7 +212,7 @@ export function CustomerPage() {
     lock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
     return receipt;
   };
-  React.useEffect(() => { const position=route.sourcePosition;const saved=position?.view==='crm'&&position.scope===actionScope&&position.customerId===customer?.id&&CUSTOMER_TABS.includes(position.tab)?position.tab:undefined;setTab(saved||(route.section&&CUSTOMER_TABS.includes(route.section)?route.section:'overview')); setContact(null); setContactOrigin(null); setContactInitialSnapshot(null); setEdit(null); setEditCreditLimit(''); setEditOrigin(null); setEditInitialSnapshot(null); setDeleteContact(false); busyRef.current = false; setBusy(false); setFailure(''); }, [customer?.id, route.section, route.sourcePosition, actionScope]);
+  React.useEffect(() => { const position=route.sourcePosition;const saved=position?.view==='crm'&&position.scope===actionScope&&position.customerId===customer?.id&&CUSTOMER_TABS.includes(position.tab)?position.tab:undefined;setTab(saved||(route.section&&CUSTOMER_TABS.includes(route.section)?route.section:'overview')); setContact(null); setContactOrigin(null); setContactInitialSnapshot(null); setEdit(null); setEditCreditLimit(''); setEditOrigin(null); setEditInitialSnapshot(null); setDeleteContact(false); busyRef.current = null; setBusy(false); setFailure(''); }, [customer?.id, route.section, route.sourcePosition, actionScope]);
   const selectTab = (next:string) => { setTab(next); if(customer&&(requestedId||state?.customers.length===1))rememberMistSource(route,{view:'crm',scope:actionScope,customerId:customer.id,tab:next}); };
   const orders = (state?.orders ?? []).filter(item => item.customerId === customer?.id);
   const devs = (state?.devs ?? []).filter(item => item.customerId === customer?.id);
@@ -244,9 +244,11 @@ export function CustomerPage() {
   const closeDelete = () => { if (!busy && !busyRef.current) { setDeleteContact(false); setFailure(''); } };
   const execute = async (command: MistCommand, done: () => void, expectedRevision: number, onError?: () => void) => {
     if (busyRef.current || busy || live.current.pending) { onError?.(); return; }
-    const bound = actionScope, available = () => routeScope.isCurrent() && activeScope.current === bound;
+    const bound = actionScope;
     const snap = lock.capture();
-    busyRef.current = true;
+    const token = Symbol('customer-execute');
+    const available = () => routeScope.isCurrent() && activeScope.current === bound && lock.isCurrent(snap.scope, snap.epoch);
+    busyRef.current = token;
     setBusy(true); setFailure('');
     try {
       const receipt = await live.current.run(command, { expectedRevision });
@@ -260,7 +262,7 @@ export function CustomerPage() {
       const message = problem instanceof Error ? problem.message : '操作失败，请重试'; showFailure(message);
       // Only the live modal owns this confirmed failure. Unknown results keep their original recovery notice.
       if (!(problem as { mistPendingCommand?: unknown })?.mistPendingCommand) live.current.dismissError?.(message); // The provider checks its synchronous durable intent; rendered pending can lag a rejection.
-    } } finally { if (available()) { busyRef.current = false; setBusy(false); } }
+    } } finally { if (available() && busyRef.current === token) { busyRef.current = null; setBusy(false); } }
   };
   const checkedWorkspace = () => {
     const current = live.current.workspace;

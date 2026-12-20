@@ -65,7 +65,30 @@ export function ProductPage() {
   const locale = useInterfaceLanguage();
   const englishReady = isEnglishCatalogueLoaded();
   const hostRef = React.useRef<HTMLDivElement>(null);
+  const triggerRef = React.useRef<HTMLElement | null>(null);
+  const prevEditorOpenRef = React.useRef(false);
   const w = useMarket(), [filter, setFilter] = React.useState<'all' | MarketProduct['category']>('all'), [supplierFilter, setSupplierFilter] = React.useState('all'), [seasonFilter, setSeasonFilter] = React.useState('all'), [statusFilter, setStatusFilter] = React.useState<'active' | 'archived' | 'all'>('active'), [editor, setEditor] = useRouteDraft<ModuleEditorSpec | null>(null);
+  const isFullPageEditor = Boolean(editor && editor.fields.length > 3);
+  const openEditor = (spec: ModuleEditorSpec) => {
+    if (!editor && typeof document !== 'undefined' && document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
+      triggerRef.current = document.activeElement;
+    }
+    setEditor(spec);
+  };
+  React.useEffect(() => {
+    const isOpen = Boolean(editor);
+    if (prevEditorOpenRef.current && !isOpen) {
+      const target = triggerRef.current;
+      triggerRef.current = null;
+      if (target && target.isConnected) {
+        const disabled = 'disabled' in target && Boolean((target as HTMLButtonElement).disabled);
+        if (!disabled && !target.closest('[hidden]')) {
+          target.focus();
+        }
+      }
+    }
+    prevEditorOpenRef.current = isOpen;
+  }, [editor]);
   const can = w.session.hasPermission('products:write');
   const workspaceScopeKey = JSON.stringify([w.session.sessionKey ?? '', w.session.user?.id ?? '', w.session.user?.companyId ?? '', w.workspace?.id ?? '']);
   const workspaceRevision = validRevision(w.workspace?.revision);
@@ -116,6 +139,7 @@ export function ProductPage() {
       scopeEpochRef.current += 1;
       lastReceiptRevisionRef.current = undefined;
       consumedRevisionRef.current = undefined;
+      triggerRef.current = null;
       setEditor(null);
     }
     if (workspaceRevision !== undefined && consumedRevisionRef.current !== undefined && workspaceRevision > consumedRevisionRef.current) {
@@ -139,7 +163,7 @@ export function ProductPage() {
       if (kind && el.getAttribute('data-ai-guide-kind') !== kind) el.setAttribute('data-ai-guide-kind', kind);
     };
     const sync = () => {
-      if (root.querySelector('.mist-wizard')) return;
+      if (root.hidden || root.querySelector('.mist-wizard')) return;
       const searchEl = root.querySelector('.mist-toolbar .mist-search');
       if (searchEl) {
         const createBtn = Array.from(root.querySelectorAll('.mist-page-head-acts button[data-variant="primary"]'))
@@ -236,8 +260,7 @@ export function ProductPage() {
   const statusRows = w.market.products.filter(p => statusFilter === 'all' || p.status === statusFilter);
   const rows = statusRows.filter(p => (filter === 'all' || p.category === filter) && (supplierFilter === 'all' || p.supplierId === supplierFilter) && (seasonFilter === 'all' || p.season === seasonFilter));
   const locked = w.saving || !!w.pending || !!w.pendingCreate || !w.state || w.loading;
-  if (editor) return <MarketActionEditor spec={editor} onClose={() => setEditor(null)} />;
-  return <div ref={hostRef} style={{ display: 'contents' }}><ModuleWorkbench
+  return <><div ref={hostRef} hidden={isFullPageEditor} style={isFullPageEditor ? undefined : { display: 'contents' }}><ModuleWorkbench
     title="数字档案"
     eyebrow={uiText("订单履约 · 产品")}
     rows={rows}
@@ -246,7 +269,7 @@ export function ProductPage() {
     filterKey={JSON.stringify([filter, supplierFilter, seasonFilter, statusFilter])}
     onClearFilters={() => { setFilter('all'); setSupplierFilter('all'); setSeasonFilter('all'); setStatusFilter('active'); }}
     preview
-    headerActions={can ? <><Button data-ai-guide="products.from-version" data-ai-guide-label={uiText("从开发版本建档")} disabled={locked} onClick={() => setEditor(fromVersion())}>{uiText("从开发版本建档")}</Button><span data-ai-guide="products.import" data-ai-guide-label={uiText("批量导入")} style={{ display: 'inline-flex' }}><BaseDataImportButton kind="product" /></span><Button variant="primary" icon={Plus} disabled={locked} data-ai-guide="products.create" data-ai-guide-label={uiText("新建数字档案")} onClick={() => setEditor(input())}>{uiText("新建")}</Button></> : undefined}
+    headerActions={can ? <><Button data-ai-guide="products.from-version" data-ai-guide-label={uiText("从开发版本建档")} disabled={locked} onClick={() => openEditor(fromVersion())}>{uiText("从开发版本建档")}</Button><span data-ai-guide="products.import" data-ai-guide-label={uiText("批量导入")} style={{ display: 'inline-flex' }}><BaseDataImportButton kind="product" /></span><Button variant="primary" icon={Plus} disabled={locked} data-ai-guide="products.create" data-ai-guide-label={uiText("新建数字档案")} onClick={() => openEditor(input())}>{uiText("新建")}</Button></> : undefined}
     tabs={<Tabs value={filter} onChange={v => setFilter(v as typeof filter)} options={[{ value: 'all', label: '全部', count: statusRows.length, guideKey: 'products.tab.all', guideLabel: uiText('全部') }, ...(['fabric', 'garment', 'trimming'] as const).map(c => ({ value: c, label: PRODUCT_CATEGORY_LABEL[c], count: statusRows.filter(p => p.category === c).length, guideKey: `products.tab.${c}`, guideLabel: uiText(PRODUCT_CATEGORY_LABEL[c]) }))]} />}
     filters={<><span data-ai-guide="products.filter-supplier" data-ai-guide-label={uiText('供应商')} style={{ display: 'inline-flex' }}><Dropdown label={uiText('供应商')} value={supplierFilter} onChange={setSupplierFilter} options={[{ value: 'all', label: '全部' }, ...[...new Set(w.market.products.map(p => p.supplierId).filter(Boolean))].map(id => ({ value: id, label: w.market.suppliers.find(s => s.id === id)?.name || id, preserveLabel: true }))]} /></span><Dropdown label={uiText('季节')} value={seasonFilter} onChange={setSeasonFilter} options={[{ value: 'all', label: '全部' }, ...[...new Set(w.market.products.map(p => p.season).filter(Boolean))].sort().map(v => ({ value: v, label: v, preserveLabel: true }))]} /><span data-ai-guide="products.filter-status" data-ai-guide-label={uiText('状态')} style={{ display: 'inline-flex' }}><Dropdown label={uiText('状态')} value={statusFilter} onChange={v => setStatusFilter(v as 'active' | 'archived' | 'all')} options={[{ value: 'active', label: '使用中' }, { value: 'archived', label: '已归档' }, { value: 'all', label: '全部' }]} /></span></>}
     columns={[
@@ -277,7 +300,7 @@ export function ProductPage() {
       {
         label: '编辑',
         disabled: r => r.status !== 'active',
-        run: r => { if (r.status === 'active') setEditor(input(r)); },
+        run: r => { if (r.status === 'active') openEditor(input(r)); },
       },
       {
         label: r => r.status === 'active' ? '归档' : '恢复',
@@ -285,7 +308,7 @@ export function ProductPage() {
           const runLocked = captureCommand();
           const actionLabel = r.status === 'active' ? '归档' : '恢复';
           const nextStatus = r.status === 'active' ? 'archived' : 'active';
-          setEditor({
+          openEditor({
             title: `${actionLabel} ${r.name}`,
             submitLabel: uiText(actionLabel),
             fields: [],
@@ -317,5 +340,5 @@ export function ProductPage() {
       <MarketAttachments kind="product" row={r} locked={!can || r.status === 'archived'} />
       <MarketHistory id={r.id} />
     </>}
-  /></div>;
+  /></div>{editor && <MarketActionEditor spec={editor} onClose={() => setEditor(null)} />}</>;
 }

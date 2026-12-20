@@ -832,4 +832,76 @@ describe('unsaved draft guard for customer profile and contact drawers',()=>{
     await click('创建客户档案');
     expect(bridge.current.run.mock.calls.at(-1)).toHaveLength(1);
   });
+
+  it('W150: ignores stale execute settlement after same-scopeKey epoch increment without unlocking or clobbering new request busy state', async () => {
+    bridge.current.state.customers = [customer('a')];
+    bridge.current.dismissError = vi.fn();
+    let rejectOld!: (err: Error) => void;
+    let resolveOld!: (val: unknown) => void;
+    let resolveNew!: (val: unknown) => void;
+    const renderWs = (wsId: string, revision: number) => {
+      bridge.current = { ...bridge.current, workspace: { id: wsId, ownerId: 'local', revision, state: bridge.current.state } };
+      return act(async () => root!.render(
+        <Nav.Provider value={{ route: { view: 'crm', id: 'a' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI }}>
+          <CustomerPage />
+        </Nav.Provider>,
+      ));
+    };
+
+    // Case 1: late rejection from old epoch (same route & same final scopeKey)
+    bridge.current.workspace = { id: 'ws-e1', ownerId: 'local', revision: 1, state: bridge.current.state };
+    bridge.current.run.mockImplementationOnce(() => new Promise((_res, rej) => { rejectOld = rej; }));
+    await mount('a');
+    await click('编辑客户资料');
+    const drawer1 = getByRole(document.body, 'dialog', { name: '编辑客户资料' });
+    await act(async () => getByRole(drawer1, 'button', { name: '保存资料' }).click());
+
+    // Switch workspace ws-e1 -> ws-e2 -> ws-e1 (same route, same scopeKey, epoch incremented)
+    await renderWs('ws-e2', 2);
+    await renderWs('ws-e1', 3);
+
+    // New request in new epoch must NOT be locked out by old request
+    bridge.current.run.mockImplementationOnce(() => new Promise(res => { resolveNew = res; }));
+    await click('编辑客户资料');
+    const drawer2 = getByRole(document.body, 'dialog', { name: '编辑客户资料' });
+    const saveBtn2 = () => getByRole(drawer2, 'button', { name: '保存资料' }) as HTMLButtonElement;
+    await act(async () => saveBtn2().click());
+    expect(bridge.current.run).toHaveBeenCalledTimes(2);
+    expect(saveBtn2().disabled || saveBtn2().getAttribute('aria-busy') === 'true').toBe(true);
+
+    // Old request rejects -> must NOT show error, dismissError, or clear new request busy state
+    await act(async () => rejectOld(new Error('旧 epoch 迟到失败')));
+    expect(bridge.current.dismissError).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toContain('旧 epoch 迟到失败');
+    expect(queryByRole(document.body, 'dialog', { name: '编辑客户资料' })).not.toBeNull();
+    expect(saveBtn2().disabled || saveBtn2().getAttribute('aria-busy') === 'true').toBe(true);
+
+    // New request succeeds -> closes dialog cleanly
+    await act(async () => resolveNew({ requestId: 'new-ok', revision: 4, result: { id: 'a' } }));
+    expect(queryByRole(document.body, 'dialog', { name: '编辑客户资料' })).toBeNull();
+
+    // Case 2: late resolution from old epoch must NOT close new request dialog
+    bridge.current.run.mockImplementationOnce(() => new Promise(res => { resolveOld = res; }));
+    await click('编辑客户资料');
+    const drawer3 = getByRole(document.body, 'dialog', { name: '编辑客户资料' });
+    await act(async () => getByRole(drawer3, 'button', { name: '保存资料' }).click());
+
+    await renderWs('ws-e2', 5);
+    await renderWs('ws-e1', 6);
+
+    let resolveNew2!: (val: unknown) => void;
+    bridge.current.run.mockImplementationOnce(() => new Promise(res => { resolveNew2 = res; }));
+    await click('编辑客户资料');
+    const drawer4 = getByRole(document.body, 'dialog', { name: '编辑客户资料' });
+    const saveBtn4 = () => getByRole(drawer4, 'button', { name: '保存资料' }) as HTMLButtonElement;
+    await act(async () => saveBtn4().click());
+
+    // Old resolve settles -> must NOT close drawer4 or clear busy state
+    await act(async () => resolveOld({ requestId: 'old-ok', revision: 4, result: { id: 'a' } }));
+    expect(queryByRole(document.body, 'dialog', { name: '编辑客户资料' })).not.toBeNull();
+    expect(saveBtn4().disabled || saveBtn4().getAttribute('aria-busy') === 'true').toBe(true);
+
+    await act(async () => resolveNew2({ requestId: 'new2-ok', revision: 7, result: { id: 'a' } }));
+    expect(queryByRole(document.body, 'dialog', { name: '编辑客户资料' })).toBeNull();
+  });
 });
