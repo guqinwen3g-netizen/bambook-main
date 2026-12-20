@@ -762,3 +762,114 @@ describe('W67-Fix-D: SettingsPage workspaceName guard, workspace.error visibilit
     expect(navCtrl.hasGuard()).toBe(false);
   });
 });
+
+describe('W138-Pack-F: SettingsPage settings.update expectedRevision optimistic lock', () => {
+  it('keeps initial expectedRevision across background revision bumps and failed saves, then advances to receipt revision on success', async () => {
+    seam.value = {
+      ...seam.value,
+      workspace: { ...seam.value.workspace, revision: 3 },
+    };
+    render();
+
+    // Edit workspaceName at revision 3, then simulate background sync bumping revision to 7
+    const field = input('公司显示名称', '并发编辑名称');
+    seam.value = {
+      ...seam.value,
+      workspace: { ...seam.value.workspace, revision: 7 },
+    };
+    await act(async () => paint());
+
+    // First save fails -> must send stale expectedRevision 3 and keep it for retry
+    seam.value.run.mockRejectedValueOnce(new Error('版本冲突，请重试'));
+    await blur(field);
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { workspaceName: '并发编辑名称' } },
+      { expectedRevision: 3 },
+    );
+    expect(host.textContent).toContain('版本冲突，请重试');
+
+    // Retry while background revision is even higher (9) -> still sends 3, succeeds with receipt revision 10
+    seam.value = {
+      ...seam.value,
+      workspace: { ...seam.value.workspace, revision: 9 },
+    };
+    await act(async () => paint());
+    seam.value.run.mockImplementationOnce(async (command: MistCommand) => {
+      seam.value.state = applyMistCommand(seam.value.state, command, ctx()).state;
+      return { requestId: 'req-ok', revision: 10, result: {} };
+    });
+    await blur(host.querySelector<HTMLInputElement>('input[aria-label="公司显示名称"]')!);
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { workspaceName: '并发编辑名称' } },
+      { expectedRevision: 3 },
+    );
+
+    // Subsequent settings.update advances to receipt revision 10
+    await click(button('通知'));
+    const controls = host.querySelectorAll<HTMLInputElement>('input[role="switch"]');
+    seam.value.run.mockImplementationOnce(async (command: MistCommand) => {
+      seam.value.state = applyMistCommand(seam.value.state, command, ctx()).state;
+      return { requestId: 'req-notify', revision: 11, result: {} };
+    });
+    await click(controls[0]);
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { notifications: { qc: false } } },
+      { expectedRevision: 10 },
+    );
+  });
+
+  it('captures revision 0 without treating it as falsy, clears when receipt omits revision, and resets on workspace switch', async () => {
+    seam.value = {
+      ...seam.value,
+      workspace: { ...seam.value.workspace, revision: 0 },
+    };
+    render();
+
+    // Edit at revision 0, then bump background revision to 2
+    const field = input('公司显示名称', '零版本名称');
+    seam.value = {
+      ...seam.value,
+      workspace: { ...seam.value.workspace, revision: 2 },
+    };
+    await act(async () => paint());
+
+    // Save succeeds without receipt.revision -> clears lock so next save re-captures current revision (2)
+    seam.value.run.mockImplementationOnce(async (command: MistCommand) => {
+      seam.value.state = applyMistCommand(seam.value.state, command, ctx()).state;
+      return { result: {} };
+    });
+    await blur(field);
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { workspaceName: '零版本名称' } },
+      { expectedRevision: 0 },
+    );
+
+    // Next edit captures refreshed workspace revision 2
+    await act(async () => paint());
+    const select = host.querySelector<HTMLSelectElement>('select[aria-label="默认币种"]')!;
+    await act(async () => {
+      select.value = 'EUR';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { companyProfile: { defaultCurrency: 'EUR' } } },
+      { expectedRevision: 2 },
+    );
+
+    // Switch to a new workspace at revision 0 -> old lock is discarded and 0 is captured
+    const nextState = createMistState(ctx(), 'empty');
+    nextState.settings.workspaceName = '第二公司';
+    seam.value = {
+      ...seam.value,
+      state: nextState,
+      workspace: { id: 'workspace-two', name: '第二公司', ownerId: 'owner', revision: 0 },
+    };
+    await act(async () => paint());
+    const nextField = input('公司显示名称', '新空间名称');
+    await blur(nextField);
+    expect(seam.value.run).toHaveBeenLastCalledWith(
+      { type: 'settings.update', payload: { workspaceName: '新空间名称' } },
+      { expectedRevision: 0 },
+    );
+  });
+});

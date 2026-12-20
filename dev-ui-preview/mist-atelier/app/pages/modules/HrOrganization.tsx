@@ -283,6 +283,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
         if (submittedForm.id) await organizationApi.updateDepartment(submittedForm.id, { name: submittedForm.name.trim(), businessAttributes: submittedForm.attributes,expectedUpdatedAt:submittedForm.originalUpdatedAt!,...head });
         else await organizationApi.createDepartment({ name: submittedForm.name.trim(), parentId: root!.id, businessAttributes: submittedForm.attributes,...head });
       } else if (submittedForm.kind === 'team') {
+        // 待后端配合：PATCH /hr/teams/:id（server/src/hr/route.ts:320-394）暂不接受 expectedUpdatedAt 等乐观锁字段。
         if (submittedForm.id) await organizationApi.updateTeam(submittedForm.id, { name: submittedForm.name.trim(), description: submittedForm.description.trim() });
         else await organizationApi.createTeam({ name: submittedForm.name.trim(), departmentId: submittedForm.departmentId, description: submittedForm.description.trim() || undefined });
       }
@@ -318,6 +319,8 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
   };
   const decide = async () => {
     if (!confirm) return;
+    // 待后端配合：retireDepartment（server/src/hr/organizationService.ts:116-187）与 dissolveTeam（server/src/teams/teamShareService.ts:438-484）
+    // 暂不接受 expectedUpdatedAt 等乐观锁版本字段，当前仅依赖服务端 status/deletedAt 原子条件防并发重复执行。
     const ok = confirm.kind === 'retire' ? await run(() => organizationApi.retireDepartment(confirm.department.id, confirm.target || undefined), '部门已裁撤')
       : confirm.kind === 'dissolve' ? await run(() => organizationApi.dissolveTeam(confirm.team.id), '小组已解散，成员保留在原部门')
       : await run(() => organizationApi.removeMember(confirm.team.id, confirm.person.id), '已移出小组');

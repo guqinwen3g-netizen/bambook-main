@@ -26,6 +26,8 @@ import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { useTablePagination } from './modules/pageKit';
 
 const PAGE_SIZE = 20;
+const validRevision = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 
 function SettingsUnsavedBridge({ dirty }: { dirty: boolean }) {
   return useUnsavedGuard({ dirty }).dialog;
@@ -56,21 +58,26 @@ export function SettingsPage() {
     if (section && ['appearance', 'account', 'security'].includes(section)) nav?.go('account', undefined, { section: section === 'account' ? 'profile' : section });
   }, [nav?.route?.section]);
   const scope = `${session.sessionKey}:${workspace.workspace?.id ?? ''}`, activeScope = React.useRef(scope); activeScope.current = scope;
+  const currentRevision = validRevision(workspace.workspace?.revision) ? workspace.workspace.revision : undefined;
+  const expectedRevisionRef = React.useRef<number | undefined>(undefined);
   const [draft, setDraft] = React.useState<{ scope: string; values: TextValues } | null>(null);
   const dirty = React.useRef<Partial<Record<TextKey, boolean>>>({}), working = React.useRef(false);
   const latest = React.useRef(draft); latest.current = draft;
   React.useEffect(() => {
-    dirty.current = {}; working.current = false; setError('');
+    dirty.current = {}; working.current = false; expectedRevisionRef.current = undefined; setError('');
     setDraft(state?.settings ? { scope, values: { workspaceName: state.settings.workspaceName } } : null);
   }, [scope]);
   React.useEffect(() => {
     if (!state?.settings) return;
+    if (expectedRevisionRef.current === undefined && currentRevision !== undefined) {
+      expectedRevisionRef.current = currentRevision;
+    }
     setDraft(previous => {
       const values = { workspaceName: state.settings.workspaceName };
       if (previous?.scope === scope) for (const key of Object.keys(dirty.current) as TextKey[]) if (dirty.current[key]) values[key] = previous.values[key];
       return { scope, values };
     });
-  }, [state?.settings, scope]);
+  }, [state?.settings, scope, currentRevision]);
   const settings = state?.settings;
   const values = draft?.scope === scope ? draft.values : settings;
   const access = workspace.workspace?.access, member = !(access?.canManageCompany ?? access?.role !== 'member');
@@ -79,15 +86,27 @@ export function SettingsPage() {
   const settingsLocked = busy || member;
   const edit = (key: TextKey, value: string) => {
     if (!values) return;
+    if (expectedRevisionRef.current === undefined && currentRevision !== undefined) {
+      expectedRevisionRef.current = currentRevision;
+    }
     dirty.current[key] = true; setDraft({ scope, values: { ...values, [key]: value } });
   };
   const save = async (patch: SettingsPatch, success?: string) => {
     if (!state || busy || working.current) return false;
     if (patch.workspaceName !== undefined && (!patch.workspaceName.trim() || patch.workspaceName.trim().length > 120)) { setError('公司显示名称须为1至120字'); return false; }
+    if (expectedRevisionRef.current === undefined && currentRevision !== undefined) {
+      expectedRevisionRef.current = currentRevision;
+    }
+    const expectedRevision = expectedRevisionRef.current;
     working.current = true; const current = scope; setError('');
     try {
-      await workspace.run({ type: 'settings.update', payload: patch });
+      const receipt = expectedRevision !== undefined
+        ? await workspace.run({ type: 'settings.update', payload: patch }, { expectedRevision })
+        : await workspace.run({ type: 'settings.update', payload: patch });
       if (activeScope.current !== current) return false;
+      if (expectedRevision !== undefined) {
+        expectedRevisionRef.current = validRevision(receipt?.revision) ? receipt.revision : undefined;
+      }
       for (const key of Object.keys(patch) as Array<keyof SettingsPatch>) {
         if (key in dirty.current) {
           const textKey = key as TextKey;
@@ -208,6 +227,7 @@ export function SettingsPage() {
   settingsRef.current = state?.settings;
   const resetWorkspaceName = React.useCallback(() => {
     delete dirty.current.workspaceName;
+    expectedRevisionRef.current = undefined;
     setError('');
     setDraft(settingsRef.current ? { scope: activeScope.current, values: { workspaceName: settingsRef.current.workspaceName } } : null);
   }, []);
