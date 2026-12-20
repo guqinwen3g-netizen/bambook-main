@@ -379,7 +379,8 @@ describe('quotation editor source concurrency',()=>{
    // 2) 从开发版本建档：versionId 保留动态 dev/label/factory 原名
    await mount('products');
    await click('Create from development version');
-   const versionSelect=document.body.querySelector('select') as HTMLSelectElement;
+   const versionDialog=getByRole(document.body,'dialog',{name:'Create from development version'});
+   const versionSelect=versionDialog.querySelector('select') as HTMLSelectElement;
    expect(versionSelect).toBeTruthy();
    expect([...versionSelect.options].map(o=>o.textContent)).toEqual(['DEV-1 / 待审批 / 订单管理']);
   }finally{
@@ -504,5 +505,51 @@ describe('quotation editor source concurrency',()=>{
   bridge.current.workspace = { id: 'ws-p4', revision: 3 };
   await renderStrict(product.id, 'full');
   expect(host.querySelector('.mist-wizard')).toBeNull();
+ });
+
+ it('W150: keeps ProductsPage ModuleWorkbench mounted across dialog and full-page editors and restores trigger focus on close', async () => {
+  await mount('products');
+  const searchInput = host.querySelector('.mist-toolbar .mist-search input') as HTMLInputElement;
+  expect(searchInput).toBeTruthy();
+  await act(async () => {
+   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(searchInput, '羊毛');
+   searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(searchInput.value).toBe('羊毛');
+
+  // 1) Dialog mode (fromVersion <= 3 fields): workbench stays visible (not hidden), focus restores on close
+  const fromVersionBtn = getByRole(host, 'button', { name: '从开发版本建档' }) as HTMLButtonElement;
+  await act(async () => { fromVersionBtn.focus(); fromVersionBtn.click(); });
+  const dialog = getByRole(document.body, 'dialog', { name: '从开发版本建档' });
+  expect(dialog).toBeTruthy();
+  expect(searchInput.closest('[hidden]')).toBeNull();
+  expect(searchInput.isConnected).toBe(true);
+  await act(async () => getByRole(dialog, 'button', { name: '取消' }).click());
+  expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+  expect(searchInput.value).toBe('羊毛');
+  expect(document.activeElement).toBe(fromVersionBtn);
+
+  // 2) Full-page mode (create > 3 fields): workbench stays mounted with hidden (no inline display:contents), focus restores on close
+  const createBtn = getByRole(host, 'button', { name: '新建' }) as HTMLButtonElement;
+  await act(async () => { createBtn.focus(); createBtn.click(); });
+  expect(host.querySelector('.mist-wizard')).not.toBeNull();
+  const hiddenContainer = searchInput.closest('[hidden]') as HTMLElement | null;
+  expect(hiddenContainer).not.toBeNull();
+  expect(hiddenContainer!.style.display).toBe('');
+  expect(searchInput.isConnected).toBe(true);
+
+  await click('返回列表');
+  expect(host.querySelector('.mist-wizard')).toBeNull();
+  expect(searchInput.closest('[hidden]')).toBeNull();
+  expect(searchInput.value).toBe('羊毛');
+  expect(document.activeElement).toBe(createBtn);
+
+  // 3) Same-view route change resets editor to null without stealing focus back to stale trigger button
+  await act(async () => { createBtn.focus(); createBtn.click(); });
+  expect(host.querySelector('.mist-wizard')).not.toBeNull();
+  await act(async () => { (document.activeElement as HTMLElement | null)?.blur?.(); });
+  await reroute('products', bridge.current.state.market.products[0].id, undefined, 'full');
+  expect(host.querySelector('.mist-wizard')).toBeNull();
+  expect(document.activeElement).not.toBe(createBtn);
  });
 });
