@@ -331,3 +331,31 @@ it('W166: allows decimal affectedQuantity (step 0.0001), shows — when recovery
   const amountField = settleSpec.fields.find((item: any) => item.key === 'amount');
   expect(amountField.max).toBe(80);
 });
+
+it('W166 SHOULD_FIX #3: renders whole-sentence pending disposition summary without mis-translating 另有 as Others in en-US', async () => {
+  const { setInterfaceLanguage, ensureEnglishCatalogue } = await import('../../../../../services/interfaceLanguage');
+  const pendingClaim = claimFor({
+    dispositions: [{
+      id: 'd-pend',
+      kind: 'Allowance',
+      amount: 50,
+      quantity: 0,
+      unit: '',
+      basis: '待批折让',
+      fileIds: [],
+      state: 'pending',
+    }] as any,
+  });
+  try {
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    await mount(pendingClaim, { write: true, qc: false, finance: false, approve: false }, 'me');
+    expect(host.textContent).toContain('另有 50.00 USD 待批');
+    expect(host.textContent).not.toContain('Others');
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
+});

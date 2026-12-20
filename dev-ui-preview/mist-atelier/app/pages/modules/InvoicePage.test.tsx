@@ -566,12 +566,12 @@ it('W139 Pack E: locks open-time expectedRevision (including 0) across invoice d
   fillForm('作废原因', '重复录入');
   store.value = { ...store.value, workspace: { id: 'space-a', revision: 7 } };
   render();
-  await act(async () => getByRole(voidDlg, 'button', { name: '确认作废' }).click());
+  await act(async () => getByRole(voidDlg, 'button', { name: '作废此条' }).click());
   expect(store.value.run).toHaveBeenLastCalledWith({ type: 'opening.receivable.void', payload: { invoiceId: 'open-0', reason: '重复录入' } }, { expectedRevision: 0 });
   expect(voidDlg.textContent).toContain('版本冲突');
   // Retry still sends the original open-time revision 0
   store.value.run.mockResolvedValueOnce({ revision: 8, result: {} });
-  await act(async () => getByRole(voidDlg, 'button', { name: '确认作废' }).click());
+  await act(async () => getByRole(voidDlg, 'button', { name: '作废此条' }).click());
   expect(store.value.run).toHaveBeenLastCalledWith({ type: 'opening.receivable.void', payload: { invoiceId: 'open-0', reason: '重复录入' } }, { expectedRevision: 0 });
 
   // 2) crm.followUp.save sends open-time revision even after background advance
@@ -621,7 +621,7 @@ it('W139 Pack E: locks open-time expectedRevision (including 0) across invoice d
   expect(store.value.run.mock.calls[0][0]).toEqual({ type: 'finance.receivable.reject', payload: { invoiceId: 'p', reason: '旧测试兼容' } });
 });
 
-it('W166: uses Confirm invalidation. in en-US for opening void submit button and enforces max bounds on bankCharge and writeoffs', async () => {
+it('W166: uses Void in en-US for opening void submit button and enforces max bounds on bankCharge and writeoffs', async () => {
   const s = store.value.state;
   s.invoices.push({ id: 'open-w166', code: 'OPEN-W166', orderId: '', order: '', customerId: 'customer', customer: '客户', amount: 100, open: 100, currency: 'USD', due: '2099-01-01', financeStatus: 'confirmed', opening: { originalAmount: 100, registeredAt: '2026-10-01', registeredBy: '财务' } });
   s.allocations = [];
@@ -635,8 +635,10 @@ it('W166: uses Confirm invalidation. in en-US for opening void submit button and
     });
     await click('Void beginning registration');
     const dlg = document.querySelector('[role="dialog"]')!;
-    expect(dlg.textContent).toContain('Confirm invalidation.');
+    const submitBtn = getByRole(dlg as HTMLElement, 'button', { name: 'Void' });
+    expect(submitBtn).toBeTruthy();
     expect(dlg.textContent).not.toContain('Cancelled');
+    expect(dlg.textContent).not.toContain('Confirm invalidation.');
   } finally {
     act(() => { setInterfaceLanguage('zh-CN'); });
     localStorage.removeItem('bambook.device.locale');
@@ -669,4 +671,11 @@ it('W166: uses Confirm invalidation. in en-US for opening void submit button and
   dlg = getByRole(document.body, 'dialog', { name: '登记银行扣费 · CI-A' });
   expect((getByRole(dlg, 'spinbutton', { name: '扣费金额（USD）' }) as HTMLInputElement).max).toBe('40');
   await act(async () => getByRole(dlg, 'button', { name: '取消' }).click());
+
+  // When cumulative unreversed difference writeoffs reach limit (50) and open <= 50, disable button with reason
+  s.invoices[0].writeoffs = [{ id: 'wo-max', kind: 'difference', amount: 50, currency: 'USD', reason: '已达上限', at: '2026-10-02T00:00:00Z', actor: '财务' }];
+  render();
+  const diffBtn = getByRole(host, 'button', { name: '尾差核销' }) as HTMLButtonElement;
+  expect(diffBtn.disabled).toBe(true);
+  expect(host.textContent).toContain('该发票累计尾差核销已达上限');
 });

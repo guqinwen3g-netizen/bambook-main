@@ -264,7 +264,7 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
       <CardHeader title={uiText(customerMoney?"两笔账":"工厂补偿")} tools={can.write && open ? <Button disabled={busy} onClick={openRecovery}>{uiText("向工厂追偿")}</Button> : undefined} />
       <div className="mist-card-body">
         {customerMoney&&<Facts cols={3} items={[
-          { label: '对客户（已批准）', value: ledger ? money(ledger.customer, ledger.currency) + (ledger.customerPending ? ` · ${uiText('另有')} ${money(ledger.customerPending, ledger.currency)} ${uiText('待批')}` : '') : '—' },
+          { label: '对客户（已批准）', value: ledger ? money(ledger.customer, ledger.currency) + (ledger.customerPending ? ` · ${ui`另有 ${money(ledger.customerPending, ledger.currency)} 待批`}` : '') : '—' },
           { label: '工厂同意承担', value: ledger ? (ledger.hasRecovery ? money(ledger.recoveryAgreed, ledger.currency) + (ledger.recoverySettled ? ` · ${uiText('已落实')} ${money(ledger.recoverySettled, ledger.currency)}` : '') : uiText('尚未提出')) : '—' },
           { label: '公司自担', value: ledger ? money(ledger.companyLoss, ledger.currency) : '—' },
         ]} />}
