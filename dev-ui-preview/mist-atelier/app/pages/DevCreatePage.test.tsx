@@ -349,4 +349,137 @@ describe('explicit fabric development form',()=>{
   window.dispatchEvent(stillDirty);
   expect(stillDirty.defaultPrevented).toBe(true);
  });
+
+ it('W146: syncs clean revision, locks while dirty, re-syncs when reverted to original, retries locked revision on failure, and handles 0 boundary', async () => {
+  bridge.current.workspace = { id: 'ws-1', revision: 5 };
+  await mount();
+  // Clean form syncs 5 -> 6
+  bridge.current.workspace = { id: 'ws-1', revision: 6 };
+  await act(async () => root!.render(<Nav.Provider value={{ route: { view: 'development/new' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><DevCreatePage /></Nav.Provider>));
+  // Edit name -> dirty -> locks at 6 even when background advances to 7
+  await fill('开发对象名称', '草稿甲');
+  await pickType();
+  await fill('客户款号', 'S-1');
+  bridge.current.workspace = { id: 'ws-1', revision: 7 };
+  await act(async () => root!.render(<Nav.Provider value={{ route: { view: 'development/new' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><DevCreatePage /></Nav.Provider>));
+  bridge.current.run.mockRejectedValueOnce(new Error('conflict'));
+  await click('存为草稿');
+  expect(bridge.current.run).toHaveBeenLastCalledWith(
+   expect.objectContaining({ type: 'development.saveDraft' }),
+   { expectedRevision: 6 },
+  );
+  // Retry still sends locked 6
+  bridge.current.run.mockRejectedValueOnce(new Error('conflict-2'));
+  await click('存为草稿');
+  expect(bridge.current.run).toHaveBeenLastCalledWith(
+   expect.objectContaining({ type: 'development.saveDraft' }),
+   { expectedRevision: 6 },
+  );
+
+  // Revert back to original saved draft snapshot -> clean -> re-syncs to 8
+  const saved = { ...savedValues(), name: '原名' };
+  bridge.current.state.drafts = [{ id: 'draft-sync', values: saved, fileIds: [], updatedAt: '2026-10-13T00:00:00Z' }];
+  bridge.current.workspace = { id: 'ws-1', revision: 5 };
+  await act(async () => root!.unmount());
+  root = undefined;
+  host.remove();
+  await mount('draft-sync');
+  await fill('开发对象名称', '临时改动');
+  bridge.current.workspace = { id: 'ws-1', revision: 8 };
+  await act(async () => root!.render(<Nav.Provider value={{ route: { view: 'development/new', id: 'draft-sync' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><DevCreatePage /></Nav.Provider>));
+  // Revert to original name -> clean -> syncs to 8
+  await fill('开发对象名称', '原名');
+  // Edit again -> locks at 8 even when background advances to 9
+  await fill('开发对象名称', '最终稿');
+  bridge.current.workspace = { id: 'ws-1', revision: 9 };
+  await act(async () => root!.render(<Nav.Provider value={{ route: { view: 'development/new', id: 'draft-sync' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><DevCreatePage /></Nav.Provider>));
+  bridge.current.run.mockResolvedValueOnce({ requestId: 'ok', revision: 9, result: { draftId: 'draft-sync' } });
+  await click('存为草稿');
+  expect(bridge.current.run).toHaveBeenLastCalledWith(
+   expect.objectContaining({ type: 'development.saveDraft' }),
+   { expectedRevision: 8 },
+  );
+
+  // revision === 0 boundary on fresh workspace
+  bridge.current.workspace = { id: 'ws-zero', revision: 0 };
+  await act(async () => root!.unmount());
+  root = undefined;
+  host.remove();
+  await mount();
+  await fill('开发对象名称', '零版本');
+  await pickType();
+  await fill('客户款号', 'Z-1');
+  bridge.current.run.mockResolvedValueOnce({ requestId: 'z', result: { draftId: 'dz' } });
+  await click('存为草稿');
+  expect(bridge.current.run).toHaveBeenLastCalledWith(
+   expect.objectContaining({ type: 'development.saveDraft' }),
+   { expectedRevision: 0 },
+  );
+ });
+
+ it('W146: InlineDevelopmentFactoryDialog captures open-moment expectedRevision and retries on failure', async () => {
+  bridge.current.workspace = { id: 'ws-fac', revision: 5 };
+  bridge.current.state.market.suppliers = [];
+  await mount();
+  await act(async () => [...host.querySelectorAll('button')].find(b => b.textContent?.endsWith('工厂与计划'))!.click());
+  await click('新增工厂');
+  await fill('供应商编码', 'F-LOCK');
+  await fill('供应商名称', '锁测试厂');
+  await fill('实际制作能力', '外套缝制');
+  // Advance workspace revision while dialog is open
+  bridge.current.workspace = { id: 'ws-fac', revision: 7 };
+  await act(async () => root!.render(<Nav.Provider value={{ route: { view: 'development/new' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><DevCreatePage /></Nav.Provider>));
+  bridge.current.run.mockRejectedValueOnce(new Error('conflict'));
+  await click('保存并选择');
+  expect(bridge.current.run).toHaveBeenLastCalledWith(
+   expect.objectContaining({ type: 'market.supplier.save' }),
+   { expectedRevision: 5 },
+  );
+  bridge.current.run.mockResolvedValueOnce({ requestId: 'fac-ok', revision: 7, result: { id: 'fac-1' } });
+  await click('保存并选择');
+  expect(bridge.current.run).toHaveBeenLastCalledWith(
+   expect.objectContaining({ type: 'market.supplier.save' }),
+   { expectedRevision: 5 },
+  );
+
+  // Workspace switch closes open InlineDevelopmentFactoryDialog
+  await click('新增工厂');
+  expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
+  bridge.current.workspace = { id: 'ws-fac-other', revision: 2 };
+  await act(async () => root!.render(<Nav.Provider value={{ route: { view: 'development/new' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><DevCreatePage /></Nav.Provider>));
+  expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+ });
+
+ it('W146: removeFile advances revision without self-conflict and older receipt never rolls back external advance', async () => {
+  const file = { id: 'file-a', name: 'draft-spec.pdf', mimeType: 'application/pdf', size: 20, storageKey: 'draft/a', createdAt: '2026-10-13T00:00:00Z' };
+  bridge.current.state.files = [file];
+  bridge.current.state.drafts = [{ id: 'draft-r', values: savedValues(), fileIds: [file.id], updatedAt: '2026-10-13T00:00:00Z' }];
+  bridge.current.workspace = { id: 'ws-rf', revision: 5 };
+  await mount('draft-r');
+  await act(async () => [...host.querySelectorAll('button')].find(button => button.textContent?.endsWith('附件'))!.click());
+  bridge.current.run.mockResolvedValueOnce({ requestId: 'rm-1', revision: 6, result: { draftId: 'draft-r' } });
+  await click('移除');
+  expect(bridge.current.run).toHaveBeenLastCalledWith(
+   expect.objectContaining({ type: 'development.saveDraft', payload: expect.objectContaining({ fileIds: [] }) }),
+   { expectedRevision: 5 },
+  );
+  // Immediately save without workspace.revision refreshing -> uses receipt revision 6 (no self-conflict!)
+  let resolveOld!: (v: unknown) => void;
+  bridge.current.run.mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve; }));
+  await click('存为草稿');
+  expect(bridge.current.run).toHaveBeenLastCalledWith(
+   expect.objectContaining({ type: 'development.saveDraft' }),
+   { expectedRevision: 6 },
+  );
+  // External write advances workspace.revision to 12 while in-flight, then stale receipt 10 returns -> stays at 12
+  bridge.current.workspace = { id: 'ws-rf', revision: 12 };
+  await act(async () => root!.render(<Nav.Provider value={{ route: { view: 'development/new', id: 'draft-r' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><DevCreatePage /></Nav.Provider>));
+  await act(async () => { resolveOld({ requestId: 'save-old', revision: 10, result: { draftId: 'draft-r' } }); });
+  bridge.current.run.mockResolvedValueOnce({ requestId: 'save-12', revision: 13, result: { draftId: 'draft-r' } });
+  await click('存为草稿');
+  expect(bridge.current.run).toHaveBeenLastCalledWith(
+   expect.objectContaining({ type: 'development.saveDraft' }),
+   { expectedRevision: 12 },
+  );
+ });
 });

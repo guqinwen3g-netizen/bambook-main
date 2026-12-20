@@ -17,6 +17,10 @@ import { emptyOption, field, number, text, today, useEditor } from './fulfillmen
 import { useRouteDraft } from './useRouteDraft';
 import { ActionBar, DetailBlock, DetailBody, ListDetail, shortWhen } from './pageKit';
 import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
+import type { MistCommand } from '../../../../../server/src/shared/mistWorkspace';
+
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
 
 type Filter = 'all' | MistSampleRequest['state'];
 const TONE = { open: 'warn', sent: 'ok', cancelled: 'neutral' } as const;
@@ -56,6 +60,69 @@ export function SampleRequests() {
     prevWorkspaceRef.current = workspace?.id;
   }, [workspace?.id]);
   const scopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${workspace?.id ?? ''}`;
+  const lockScopeKey = JSON.stringify([session.sessionKey ?? '', session.user?.id ?? '', session.user?.companyId ?? '', workspace?.id ?? '']);
+  const workspaceRevision = validRevision(workspace?.revision);
+  const workspaceRevisionRef = React.useRef(workspaceRevision);
+  const mountedRef = React.useRef(false);
+  const scopeEpochRef = React.useRef(0);
+  const activeScopeRef = React.useRef(lockScopeKey);
+  const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const computeLiveRevision = () => {
+    const fromWorkspace = workspaceRevisionRef.current;
+    const fromReceipt = lastReceiptRevisionRef.current;
+    const candidate = fromWorkspace !== undefined && fromReceipt !== undefined ? Math.max(fromWorkspace, fromReceipt) : (fromReceipt ?? fromWorkspace);
+    const consumed = consumedRevisionRef.current;
+    if (candidate !== undefined && consumed !== undefined && candidate <= consumed) return undefined;
+    return candidate;
+  };
+  const noteReceiptRevision = (result: unknown, usedRevision: number | undefined) => {
+    if (usedRevision === undefined && workspaceRevisionRef.current === undefined) return;
+    const rev = validRevision((result as { revision?: unknown } | null)?.revision);
+    if (rev !== undefined) {
+      lastReceiptRevisionRef.current = lastReceiptRevisionRef.current === undefined ? rev : Math.max(lastReceiptRevisionRef.current, rev);
+      if (consumedRevisionRef.current !== undefined && rev > consumedRevisionRef.current) consumedRevisionRef.current = undefined;
+      return;
+    }
+    if (usedRevision !== undefined) {
+      consumedRevisionRef.current = consumedRevisionRef.current === undefined ? usedRevision : Math.max(consumedRevisionRef.current, usedRevision);
+    }
+  };
+  const captureRun = () => {
+    const capturedRevision = computeLiveRevision();
+    const capturedEpoch = scopeEpochRef.current;
+    const capturedScope = activeScopeRef.current;
+    const isCurrent = () => mountedRef.current && scopeEpochRef.current === capturedEpoch && activeScopeRef.current === capturedScope;
+    const exec = async (command: MistCommand) => {
+      if (!isCurrent()) throw new Error('页面上下文已变更，请重新打开操作');
+      const result = await (capturedRevision !== undefined ? run(command, { expectedRevision: capturedRevision }) : run(command));
+      if (isCurrent()) noteReceiptRevision(result, capturedRevision);
+      return result;
+    };
+    return Object.assign(exec, { isCurrent });
+  };
+  React.useLayoutEffect(() => {
+    mountedRef.current = true;
+    workspaceRevisionRef.current = workspaceRevision;
+    if (activeScopeRef.current !== lockScopeKey) {
+      activeScopeRef.current = lockScopeKey;
+      scopeEpochRef.current += 1;
+      lastReceiptRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+      setDialog(null);
+      editor.open(null);
+    }
+    if (workspaceRevision !== undefined && consumedRevisionRef.current !== undefined && workspaceRevision > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+  }, [lockScopeKey, workspaceRevision, setDialog, editor.open]);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+    };
+  }, []);
   const sortScopeKey = `${scopeKey}\0${filter}`;
   const pageFilterKey = `${sortScopeKey}\0${query}`;
   const prevSortScopeRef = React.useRef(sortScopeKey);
@@ -83,6 +150,7 @@ export function SampleRequests() {
   const pick = (r: MistSampleRequest) => { setDrawer(true); go('samples', r.id, { section: 'requests' }, { keepScroll: true }); };
 
   const saveSpec = (r?: MistSampleRequest): ModuleEditorSpec => {
+    const runLocked = captureRun();
     const sampleUnits = SAMPLE_UNIT_VALUES.map(u => ({ value: u, label: uiUnit(u) }));
     return { title: r ? `修改索样 ${r.code}` : '新建索样申请', submitLabel: r ? '保存' : '提交',
     sections: [{ id: 'sample', label: '样品', fields: ['customerId', 'orderId', 'description', 'quantity', 'unit', 'neededBy'] }, { id: 'ship', label: '寄送与收费', fields: ['recipient', 'address', 'feeAmount', 'feeCurrency', 'note'] }],
@@ -93,10 +161,11 @@ export function SampleRequests() {
       { ...field('feeAmount', '样品费', 'number', false), min: 0 }, field('feeCurrency', '样品费币种', 'select', false, CURRENCIES.map(c => ({ value: c.value, label: c.label }))), field('note', '备注', 'textarea', false)],
     initialValues: r ? { customerId: r.customerId, orderId: r.orderId || '', description: r.description, quantity: r.quantity, unit: r.unit, recipient: r.recipient, address: r.address, neededBy: r.neededBy, feeAmount: r.fee?.amount ?? '', feeCurrency: r.fee?.currency || 'USD', note: r.note }
       : { customerId: route.customerId || '', orderId: '', description: '', quantity: 1, unit: '份', recipient: '', address: '', neededBy: today(), feeAmount: '', feeCurrency: 'USD', note: '' },
-    submit: async v => { const fee = Number(v.feeAmount) > 0; const saved = await run({ type: 'sample.request.save', payload: { ...(r ? { id: r.id } : {}), customerId: text(v, 'customerId'), ...(text(v, 'orderId') ? { orderId: text(v, 'orderId') } : {}), description: text(v, 'description'), quantity: number(v, 'quantity'), unit: text(v, 'unit'), recipient: text(v, 'recipient'), address: text(v, 'address'), neededBy: text(v, 'neededBy'), note: text(v, 'note'), ...(fee ? { feeAmount: number(v, 'feeAmount'), feeCurrency: text(v, 'feeCurrency') } : {}) } });
-      const id = String(saved.result.id || ''); if (id) go('samples', id, { section: 'requests' }); } };
+    submit: async v => { const fee = Number(v.feeAmount) > 0; const saved = await runLocked({ type: 'sample.request.save', payload: { ...(r ? { id: r.id } : {}), customerId: text(v, 'customerId'), ...(text(v, 'orderId') ? { orderId: text(v, 'orderId') } : {}), description: text(v, 'description'), quantity: number(v, 'quantity'), unit: text(v, 'unit'), recipient: text(v, 'recipient'), address: text(v, 'address'), neededBy: text(v, 'neededBy'), note: text(v, 'note'), ...(fee ? { feeAmount: number(v, 'feeAmount'), feeCurrency: text(v, 'feeCurrency') } : {}) } });
+      const id = String(saved.result.id || ''); if (runLocked.isCurrent() && id) go('samples', id, { section: 'requests' }); } };
   };
   const fulfillSpec = (r: MistSampleRequest, s: MistState): ModuleEditorSpec => {
+    const runLocked = captureRun();
     const left = Math.max(0, Math.round((r.quantity - sampleRequestSent(r)) * 10000) / 10000);
     const samples = s.fulfillment.samples.filter(x => x.source.kind!=='developmentIncoming'&&x.unit === r.unit && x.available > 0), positions = new Map(samples.map(sample => [sample.id, fulfillmentPositions(sample).filter(position => position.available > 0)]));
     const positionKey = (sampleId: string) => 'position:' + sampleId;
@@ -108,13 +177,19 @@ export function SampleRequests() {
       initialValues: { sampleId: '', quantity: left || r.quantity, carrier: '', trackingNo: '', complete: true },
       derive: (key, value) => key === 'sampleId' ? Object.fromEntries(samples.map(sample => [positionKey(sample.id), sample.id === value && positions.get(sample.id)!.length === 1 ? '0' : ''])) : {},
       issue: v => !selectedPosition(v) ? '请选择本次实际出库位置' : Number(v.quantity) > selectedPosition(v)!.available ? '所选位置的可用数量不足' : '',
-      submit: async v => { await run({ type: 'sample.request.fulfill', payload: { id: r.id, sampleId: text(v, 'sampleId'), sourceLocation: selectedPosition(v)!.location, quantity: number(v, 'quantity'), carrier: text(v, 'carrier'), trackingNo: text(v, 'trackingNo'), complete: v.complete === true } }); go('samples', r.id, { section: 'requests' }); } };
+      submit: async v => { await runLocked({ type: 'sample.request.fulfill', payload: { id: r.id, sampleId: text(v, 'sampleId'), sourceLocation: selectedPosition(v)!.location, quantity: number(v, 'quantity'), carrier: text(v, 'carrier'), trackingNo: text(v, 'trackingNo'), complete: v.complete === true } }); if (runLocked.isCurrent()) go('samples', r.id, { section: 'requests' }); } };
   };
-  const cancelSpec = (r: MistSampleRequest): ModuleEditorSpec => ({ title: `取消索样 ${r.code}`, submitLabel: '取消申请', submitVariant: 'danger', fields: [field('reason', '取消原因', 'textarea')], initialValues: { reason: '' },
-    submit: v => run({ type: 'sample.request.cancel', payload: { id: r.id, reason: text(v, 'reason') } }) });
-  const invoiceSpec = (r: MistSampleRequest): ModuleEditorSpec => ({ title: `开具样品费 · ${r.fee?.amount} ${r.fee?.currency}`, submitLabel: '开票',
+  const cancelSpec = (r: MistSampleRequest): ModuleEditorSpec => {
+    const runLocked = captureRun();
+    return { title: `取消索样 ${r.code}`, submitLabel: '取消申请', submitVariant: 'danger', fields: [field('reason', '取消原因', 'textarea')], initialValues: { reason: '' },
+    submit: v => runLocked({ type: 'sample.request.cancel', payload: { id: r.id, reason: text(v, 'reason') } }) };
+  };
+  const invoiceSpec = (r: MistSampleRequest): ModuleEditorSpec => {
+    const runLocked = captureRun();
+    return { title: `开具样品费 · ${r.fee?.amount} ${r.fee?.currency}`, submitLabel: '开票',
     fields: [field('number', '发票编号'), field('due', '到期日', 'date'), field('files', '发票原件', 'files')], initialValues: { number: '', due: today(), files: '' },
-    submit: v => run({ type: 'sample.request.invoice', payload: { id: r.id, number: text(v, 'number'), due: text(v, 'due'), fileIds: moduleFileIds(v.files) } }) });
+    submit: v => runLocked({ type: 'sample.request.invoice', payload: { id: r.id, number: text(v, 'number'), due: text(v, 'due'), fileIds: moduleFileIds(v.files) } }) };
+  };
 
   if (editor.spec) return editor.view;
   const columns: Column<MistSampleRequest>[] = [

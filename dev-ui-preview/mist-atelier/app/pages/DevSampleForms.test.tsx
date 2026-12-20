@@ -6,6 +6,9 @@ import { fireEvent, getByRole } from '@testing-library/dom';
 import { MistRoot, ToastProvider } from '../../../../components/mist';
 import { createMistState } from '../../../../server/src/shared/mistWorkspace';
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
+const wsMock = vi.hoisted(() => ({ current: undefined as { workspace?: { id: string; revision?: number } } | undefined, session: null as { sessionKey?: string; user?: { id: string; companyId?: string } } | null }));
+vi.mock('../runtime/workspace', () => ({ useOptionalMistWorkspace: () => wsMock.current }));
+vi.mock('../runtime/auth', () => ({ useOptionalMistSession: () => wsMock.session }));
 import { DevSampleFormsCard, dispatchFormError, dispatchQuantityError } from './DevSampleForms';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -18,6 +21,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  wsMock.current = undefined;
+  wsMock.session = null;
   act(() => {
     setInterfaceLanguage('zh-CN');
     root.unmount();
@@ -362,4 +367,87 @@ it('W115-Fix: renders inline quantity errors in en-US for decimal input, multi-l
   });
   expect(dialog.textContent).toContain('Insufficient stock at selected location: 3 pcs');
   expect(confirmBtn.disabled).toBe(true);
+});
+
+it('W146: locks open-moment expectedRevision across background advances, retries, 0 boundary, monotonic consumption, and version/workspace switch', async () => {
+  const state = createMistState({ id: () => 'id-1', now: '2026-10-19T00:00:00Z', actorName: 'owner' }, 'empty');
+  const dev: any = { id: 'dev-1', code: 'DEV-01', name: 'Twill', values: { domain: 'fabric', color: 'Navy' }, versionIds: ['ver-1', 'ver-2'] };
+  const dispatchRow: any = { id: 'disp-1', form: '米样', sampleCode: 'SMP-001', quantity: 1, unit: '米', recipient: 'Client', trackingNo: '', fee: null, receipt: null };
+  const version: any = { id: 'ver-1', devId: 'dev-1', label: 'R1-A', factory: 'Mill A', returnedAt: '2026-10-18T00:00:00Z', confirmations: [], dispatches: [dispatchRow] };
+  const version2: any = { ...version, id: 'ver-2', label: 'R2-A', dispatches: [] };
+  state.devs.push(dev);
+  state.versions.push(version, version2);
+  const run = vi.fn().mockResolvedValue({});
+  const renderCard = (ver = version) => act(async () => {
+    root.render(<MistRoot><ToastProvider><DevSampleFormsCard state={state} dev={dev} version={ver} run={run} /></ToastProvider></MistRoot>);
+  });
+
+  // 1) Legacy mock (no workspace provider) keeps single-arg call
+  await renderCard();
+  await act(async () => getByRole(host, 'button', { name: '补登费用' }).click());
+  const fillFee = async (amount: string) => {
+    const dlg = getByRole(document.body, 'dialog');
+    const amtInput = [...dlg.querySelectorAll<HTMLInputElement>('input')][0];
+    await act(async () => fireEvent.change(amtInput, { target: { value: amount } }));
+  };
+  await fillFee('25.50');
+  await act(async () => getByRole(getByRole(document.body, 'dialog'), 'button', { name: '保存费用' }).click());
+  expect(run.mock.calls.at(-1)).toHaveLength(1);
+
+  // 2) revision === 0 boundary sends { expectedRevision: 0 }; consumed 0 is not reused
+  wsMock.session = { sessionKey: 's1', user: { id: 'u1', companyId: 'c1' } };
+  wsMock.current = { workspace: { id: 'ws-1', revision: 0 } };
+  await renderCard();
+  await act(async () => getByRole(host, 'button', { name: '补登费用' }).click());
+  await fillFee('10');
+  await act(async () => getByRole(getByRole(document.body, 'dialog'), 'button', { name: '保存费用' }).click());
+  expect(run.mock.calls.at(-1)).toEqual([
+    expect.objectContaining({ type: 'development.sample.dispatchFee' }),
+    { expectedRevision: 0 },
+  ]);
+  await act(async () => getByRole(host, 'button', { name: '补登费用' }).click());
+  await fillFee('11');
+  await act(async () => getByRole(getByRole(document.body, 'dialog'), 'button', { name: '保存费用' }).click());
+  expect(run.mock.calls.at(-1)).toHaveLength(1);
+
+  // 3) Open at rev 5, background advances to 6 -> failed attempt & retry still send 5
+  wsMock.current = { workspace: { id: 'ws-1', revision: 5 } };
+  await renderCard();
+  await act(async () => getByRole(host, 'button', { name: '登记签收' }).click());
+  const dateInput = getByRole(document.body, 'dialog').querySelector<HTMLInputElement>('input[type="date"]')!;
+  await act(async () => fireEvent.change(dateInput, { target: { value: '2026-10-20' } }));
+  wsMock.current = { workspace: { id: 'ws-1', revision: 6 } };
+  await renderCard();
+  run.mockRejectedValueOnce(new Error('boom'));
+  await act(async () => getByRole(getByRole(document.body, 'dialog'), 'button', { name: '保存' }).click());
+  expect(run.mock.calls.at(-1)).toEqual([
+    expect.objectContaining({ type: 'development.sample.dispatchReceived' }),
+    { expectedRevision: 5 },
+  ]);
+  expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
+  run.mockResolvedValueOnce({ revision: 6 });
+  await act(async () => getByRole(getByRole(document.body, 'dialog'), 'button', { name: '保存' }).click());
+  expect(run.mock.calls.at(-1)).toEqual([
+    expect.objectContaining({ type: 'development.sample.dispatchReceived' }),
+    { expectedRevision: 5 },
+  ]);
+
+  // 4) Rollback to 4 still retains monotonic receipt revision 6
+  wsMock.current = { workspace: { id: 'ws-1', revision: 4 } };
+  await renderCard();
+  await act(async () => getByRole(host, 'button', { name: '补登费用' }).click());
+  await fillFee('20');
+  run.mockResolvedValueOnce({ revision: 7 });
+  await act(async () => getByRole(getByRole(document.body, 'dialog'), 'button', { name: '保存费用' }).click());
+  expect(run.mock.calls.at(-1)).toEqual([
+    expect.objectContaining({ type: 'development.sample.dispatchFee' }),
+    { expectedRevision: 6 },
+  ]);
+
+  // 5) Switching version closes dialog
+  await renderCard(version);
+  await act(async () => getByRole(host, 'button', { name: '登记签收' }).click());
+  expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
+  await renderCard(version2);
+  expect(document.body.querySelector('[role="dialog"]')).toBeNull();
 });

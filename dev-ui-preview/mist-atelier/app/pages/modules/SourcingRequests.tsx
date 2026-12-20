@@ -60,15 +60,86 @@ export function rfqLedgerExport(state: MistState, domain: FulfillmentPurchase['d
     })};
 }
 
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+
 export function RfqLedger({ state, day, domain, needle, can, locked, loading, open, run, presetSupplierId, sourceLineId, blockedSource, onPurchase, onSupplier, selectedId, onClearFilter }: {
   state: MistState | undefined; day: string; domain: FulfillmentPurchase['domain']; needle: string; can: boolean; locked: boolean; loading: boolean; presetSupplierId?: string; sourceLineId?: string; blockedSource?: string; selectedId?:string;
-  open: (spec: ModuleEditorSpec) => void; run: (command: MistCommand) => Promise<unknown>; onPurchase: (id: string) => void; onSupplier: (id: string) => void; onClearFilter?: () => void;
+  open: (spec: ModuleEditorSpec) => void; run: (command: MistCommand, options?: { expectedRevision?: number }) => Promise<unknown>; onPurchase: (id: string) => void; onSupplier: (id: string) => void; onClearFilter?: () => void;
 }) {
   useInterfaceLanguage();
   const {route,go}=useNav();
   const session = useOptionalMistSession();
   const ws = useMistWorkspace();
+  const workspaceScopeKey = JSON.stringify([session?.sessionKey ?? '', session?.user?.id ?? '', session?.user?.companyId ?? '', ws?.workspace?.id ?? '']);
+  const scopeKey = JSON.stringify([workspaceScopeKey, domain, sourceLineId ?? '']);
+  const workspaceRevision = validRevision(ws?.workspace?.revision);
+  const workspaceRevisionRef = React.useRef(workspaceRevision);
+  const mountedRef = React.useRef(false);
+  const scopeEpochRef = React.useRef(0);
+  const activeWorkspaceScopeRef = React.useRef(workspaceScopeKey);
+  const activeScopeRef = React.useRef(scopeKey);
+  const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
+  const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const computeLiveRevision = () => {
+    const fromWorkspace = workspaceRevisionRef.current;
+    const fromReceipt = lastReceiptRevisionRef.current;
+    const candidate = fromWorkspace !== undefined && fromReceipt !== undefined ? Math.max(fromWorkspace, fromReceipt) : (fromReceipt ?? fromWorkspace);
+    const consumed = consumedRevisionRef.current;
+    if (candidate !== undefined && consumed !== undefined && candidate <= consumed) return undefined;
+    return candidate;
+  };
+  const noteReceiptRevision = (result: unknown, usedRevision: number | undefined) => {
+    if (usedRevision === undefined && workspaceRevisionRef.current === undefined) return;
+    const rev = validRevision((result as { revision?: unknown } | null)?.revision);
+    if (rev !== undefined) {
+      lastReceiptRevisionRef.current = lastReceiptRevisionRef.current === undefined ? rev : Math.max(lastReceiptRevisionRef.current, rev);
+      if (consumedRevisionRef.current !== undefined && rev > consumedRevisionRef.current) consumedRevisionRef.current = undefined;
+      return;
+    }
+    if (usedRevision !== undefined) {
+      consumedRevisionRef.current = consumedRevisionRef.current === undefined ? usedRevision : Math.max(consumedRevisionRef.current, usedRevision);
+    }
+  };
+  const captureRun = () => {
+    const capturedRevision = computeLiveRevision();
+    const capturedEpoch = scopeEpochRef.current;
+    const capturedScope = activeScopeRef.current;
+    const isCurrent = () => mountedRef.current && scopeEpochRef.current === capturedEpoch && activeScopeRef.current === capturedScope;
+    const exec = async (command: MistCommand) => {
+      if (!isCurrent()) throw new Error('页面上下文已变更，请重新打开操作');
+      const result = await (capturedRevision !== undefined ? run(command, { expectedRevision: capturedRevision }) : run(command));
+      if (isCurrent()) noteReceiptRevision(result, capturedRevision);
+      return result;
+    };
+    return Object.assign(exec, { isCurrent });
+  };
   const [picked, setPicked] = React.useState<string | null>(selectedId||null), [drawer, setDrawer] = React.useState(!!selectedId);
+  React.useLayoutEffect(() => {
+    mountedRef.current = true;
+    workspaceRevisionRef.current = workspaceRevision;
+    if (activeWorkspaceScopeRef.current !== workspaceScopeKey) {
+      activeWorkspaceScopeRef.current = workspaceScopeKey;
+      lastReceiptRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+    }
+    if (workspaceRevision !== undefined && consumedRevisionRef.current !== undefined && workspaceRevision > consumedRevisionRef.current) {
+      consumedRevisionRef.current = undefined;
+    }
+    if (activeScopeRef.current !== scopeKey) {
+      activeScopeRef.current = scopeKey;
+      scopeEpochRef.current += 1;
+      setPicked(selectedId || null);
+      setDrawer(!!selectedId);
+    }
+  }, [workspaceScopeKey, workspaceRevision, scopeKey, selectedId]);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+    };
+  }, []);
   React.useEffect(()=>{if(selectedId){setPicked(selectedId);setDrawer(true);}else{setPicked(null);setDrawer(false);}},[selectedId]);
   const selectRfq=(r:MistRfq)=>{setPicked(r.id);setDrawer(true);const{view:_view,id:_id,detail:_detail,...target}=route;go('procurement',r.id,{...target,section:'rfq'},{keepScroll:true});};
   const closeRfq=()=>{setDrawer(false);if(selectedId){const{view:_view,id:_id,detail:_detail,...target}=route;go('procurement',undefined,{...target,section:'rfq'},{keepScroll:true});}};
@@ -85,6 +156,7 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
 
   const destinationPresets = [...new Set([...(state?.fulfillment.warehouses || []).filter(w => w.active).map(w => w.name), '直送加工厂', '工厂交货'])].map(v => ({ value: v, label: v }));
   const createSpec = (): ModuleEditorSpec => {
+    const runLocked = captureRun();
     const defaultUnit = domain === 'garment' ? '件' : '米';
     const lineDueOf = (line: { due?: string } | undefined) => (typeof line?.due === 'string' ? line.due.trim() : '');
     const qtyOf = (raw: unknown): string | number => {
@@ -172,29 +244,46 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
       const picked = text(v, 'source'), devId = picked.startsWith('dev:') ? picked.slice(4) : '';
       const source = devId ? undefined : parseSource(state, picked);
       if (!devId && source?.kind !== 'orderLine') throw new Error('请选择订单条目或开发案');
-      const saved = await run({ type: 'rfq.save', payload: { input: { ...(devId ? { devId, orderId: '', lineId: '' } : { orderId: source!.kind === 'orderLine' ? source!.orderId : '', lineId: source!.kind === 'orderLine' ? source!.lineId : '' }), ...parsePurchaseContent(text(v, 'kind'), domain), description: text(v, 'description'), quantity: num(v, 'quantity'), unit: text(v, 'unit'), currency: text(v, 'currency'), due: text(v, 'due'), destination: text(v, 'destination'), deadline: text(v, 'deadline'), note: text(v, 'note'), supplierIds: available.filter(s => v[`s:${s.id}`] === true).map(s => s.id) } } }) as { result?: { id?: string } } | undefined;
-      if (saved?.result?.id) setPicked(saved.result.id);
+      const saved = await runLocked({ type: 'rfq.save', payload: { input: { ...(devId ? { devId, orderId: '', lineId: '' } : { orderId: source!.kind === 'orderLine' ? source!.orderId : '', lineId: source!.kind === 'orderLine' ? source!.lineId : '' }), ...parsePurchaseContent(text(v, 'kind'), domain), description: text(v, 'description'), quantity: num(v, 'quantity'), unit: text(v, 'unit'), currency: text(v, 'currency'), due: text(v, 'due'), destination: text(v, 'destination'), deadline: text(v, 'deadline'), note: text(v, 'note'), supplierIds: available.filter(s => v[`s:${s.id}`] === true).map(s => s.id) } } }) as { result?: { id?: string } } | undefined;
+      if (runLocked.isCurrent() && saved?.result?.id) setPicked(saved.result.id);
     } };
   };
   const invited = (r: MistRfq) => r.supplierIds.map(id => ({ value: id, label: state?.market.suppliers.find(s => s.id === id)?.name || id }));
-  const quoteSpec = (r: MistRfq): ModuleEditorSpec => ({
+  const quoteSpec = (r: MistRfq): ModuleEditorSpec => {
+    const runLocked = captureRun();
+    return {
     title: '登记报价', submitLabel: '登记报价', description: `${r.code} · ${r.description} ${r.quantity} ${r.unit}，需求交期 ${r.due}`,
     sections: [{id:'quote',label:'报价',fields:['supplierId','price','currency','moq']},{id:'delivery',label:'交付约定',fields:['promisedDue','terms','validUntil','note','files']}],
     fields: [field('supplierId', '供应商', 'select', true, [emptyOption, ...invited(r)]), field('price', uiUnit(r.unit) ? `单价（每${uiUnit(r.unit)}）` : '单价', 'number'), choiceField('currency', '报价币种', CURRENCIES, true, true), field('moq', uiUnit(r.unit) ? `MOQ（${uiUnit(r.unit)}）` : 'MOQ', 'number', false), field('promisedDue', '承诺交期', 'date'), choiceField('terms', '付款条件', SUPPLIER_PAYMENT_TERMS), field('validUntil', '报价有效期', 'date'), field('note', '备注', 'textarea', false),field('files','报价原件','files',false)],
     initialValues: { supplierId: '', price: '', currency: r.currency, moq: '', promisedDue: r.due, terms: '', validUntil: '', note: '', files: '' },
-    submit: v => run({ type: 'rfq.quote', payload: { id: r.id, supplierId: text(v, 'supplierId'), price: num(v, 'price'), currency: text(v, 'currency'), moq: num(v, 'moq'), promisedDue: text(v, 'promisedDue'), terms: text(v, 'terms'), validUntil: text(v, 'validUntil'), note: text(v, 'note'), ...(moduleFileIds(v.files).length?{fileIds:moduleFileIds(v.files)}:{}) } }) });
-  const declineSpec = (r: MistRfq): ModuleEditorSpec => ({ title: '登记谢绝报价', submitLabel: '登记谢绝', fields: [field('supplierId', '供应商', 'select', true, [emptyOption, ...invited(r)]), field('declineReason', '谢绝原因', 'textarea'),field('files','谢绝依据原件','files',false)], initialValues: { supplierId: '', declineReason: '', files:'' },
-    submit: v => run({ type: 'rfq.quote', payload: { id: r.id, supplierId: text(v, 'supplierId'), declined: true, declineReason: text(v, 'declineReason'), ...(moduleFileIds(v.files).length?{fileIds:moduleFileIds(v.files)}:{}) } }) });
-  const inviteSpec = (r: MistRfq): ModuleEditorSpec => { const rest = available.filter(s => !r.supplierIds.includes(s.id)); return { title: '追加邀请供应商', submitLabel: '追加邀请', fields: rest.map(s => field(`s:${s.id}`, `${s.name} · ${s.type}`, 'checkbox', false)), initialValues: Object.fromEntries(rest.map(s => [`s:${s.id}`, false])),
-    submit: v => run({ type: 'rfq.invite', payload: { id: r.id, supplierIds: rest.filter(s => v[`s:${s.id}`] === true).map(s => s.id) } }) }; };
-  const awardSpec = (r: MistRfq, row: RfqComparisonRow): ModuleEditorSpec => { const flags = state ? rfqAwardFlags(state, r, row.quote.id, day) : [];
+    submit: v => runLocked({ type: 'rfq.quote', payload: { id: r.id, supplierId: text(v, 'supplierId'), price: num(v, 'price'), currency: text(v, 'currency'), moq: num(v, 'moq'), promisedDue: text(v, 'promisedDue'), terms: text(v, 'terms'), validUntil: text(v, 'validUntil'), note: text(v, 'note'), ...(moduleFileIds(v.files).length?{fileIds:moduleFileIds(v.files)}:{}) } }) };
+  };
+  const declineSpec = (r: MistRfq): ModuleEditorSpec => {
+    const runLocked = captureRun();
+    return { title: '登记谢绝报价', submitLabel: '登记谢绝', fields: [field('supplierId', '供应商', 'select', true, [emptyOption, ...invited(r)]), field('declineReason', '谢绝原因', 'textarea'),field('files','谢绝依据原件','files',false)], initialValues: { supplierId: '', declineReason: '', files:'' },
+    submit: v => runLocked({ type: 'rfq.quote', payload: { id: r.id, supplierId: text(v, 'supplierId'), declined: true, declineReason: text(v, 'declineReason'), ...(moduleFileIds(v.files).length?{fileIds:moduleFileIds(v.files)}:{}) } }) };
+  };
+  const inviteSpec = (r: MistRfq): ModuleEditorSpec => {
+    const runLocked = captureRun();
+    const rest = available.filter(s => !r.supplierIds.includes(s.id)); return { title: '追加邀请供应商', submitLabel: '追加邀请', fields: rest.map(s => field(`s:${s.id}`, `${s.name} · ${s.type}`, 'checkbox', false)), initialValues: Object.fromEntries(rest.map(s => [`s:${s.id}`, false])),
+    submit: v => runLocked({ type: 'rfq.invite', payload: { id: r.id, supplierIds: rest.filter(s => v[`s:${s.id}`] === true).map(s => s.id) } }) }; };
+  const awardSpec = (r: MistRfq, row: RfqComparisonRow): ModuleEditorSpec => {
+    const runLocked = captureRun();
+    const flags = state ? rfqAwardFlags(state, r, row.quote.id, day) : [];
     return { title: `定标 ${row.quote.supplier}`, submitLabel: '定标并生成采购草稿', description: `${price(row.quote.price)} ${row.quote.currency}/${r.unit} · 承诺交期 ${row.quote.promisedDue} · ${row.quote.terms}${flags.length ? ` · ${flags.join('；')}` : ''}`,
       fields: [field('reason', '定标理由', 'textarea', flags.length > 0)], initialValues: { reason: '' },
-      submit: async v => { const saved = await run({ type: 'rfq.award', payload: { id: r.id, quoteId: row.quote.id, reason: text(v, 'reason') } }) as { result?: { purchaseId?: string } } | undefined; if (saved?.result?.purchaseId) onPurchase(saved.result.purchaseId); } }; };
-  const editSpec = (r: MistRfq): ModuleEditorSpec => ({ title: '修改询价需求', submitLabel: '保存修改', fields: [field('quantity', uiUnit(r.unit) ? `需求数量（${uiUnit(r.unit)}）` : '需求数量', 'number'), field('due', '需求交期', 'date'), field('deadline', '报价截止日', 'date'), field('reason', '修改原因', 'textarea')], initialValues: { quantity: r.quantity, due: r.due, deadline: r.deadline, reason: '' },
-    submit: v => run({ type: 'rfq.update', payload: { id: r.id, quantity: String(v.quantity), due: text(v, 'due'), deadline: text(v, 'deadline'), reason: text(v, 'reason') } }) });
-  const unawardSpec = (r: MistRfq): ModuleEditorSpec => ({ title: '撤销定标', submitLabel: '撤销定标', submitVariant: 'danger', description: r.award && !r.devId ? `${r.award.supplier} · 采购草稿 ${r.award.purchaseCode} 将作废` : undefined, fields: [field('reason', '撤销原因', 'textarea')], initialValues: { reason: '' }, submit: v => run({ type: 'rfq.unaward', payload: { id: r.id, reason: text(v, 'reason') } }) });
+      submit: async v => { const saved = await runLocked({ type: 'rfq.award', payload: { id: r.id, quoteId: row.quote.id, reason: text(v, 'reason') } }) as { result?: { purchaseId?: string } } | undefined; if (runLocked.isCurrent() && saved?.result?.purchaseId) onPurchase(saved.result.purchaseId); } }; };
+  const editSpec = (r: MistRfq): ModuleEditorSpec => {
+    const runLocked = captureRun();
+    return { title: '修改询价需求', submitLabel: '保存修改', fields: [field('quantity', uiUnit(r.unit) ? `需求数量（${uiUnit(r.unit)}）` : '需求数量', 'number'), field('due', '需求交期', 'date'), field('deadline', '报价截止日', 'date'), field('reason', '修改原因', 'textarea')], initialValues: { quantity: r.quantity, due: r.due, deadline: r.deadline, reason: '' },
+    submit: v => runLocked({ type: 'rfq.update', payload: { id: r.id, quantity: String(v.quantity), due: text(v, 'due'), deadline: text(v, 'deadline'), reason: text(v, 'reason') } }) };
+  };
+  const unawardSpec = (r: MistRfq): ModuleEditorSpec => {
+    const runLocked = captureRun();
+    return { title: '撤销定标', submitLabel: '撤销定标', submitVariant: 'danger', description: r.award && !r.devId ? `${r.award.supplier} · 采购草稿 ${r.award.purchaseCode} 将作废` : undefined, fields: [field('reason', '撤销原因', 'textarea')], initialValues: { reason: '' }, submit: v => runLocked({ type: 'rfq.unaward', payload: { id: r.id, reason: text(v, 'reason') } }) };
+  };
   const reopenSpec = (r: MistRfq): ModuleEditorSpec => {
+    const runLocked = captureRun();
     const defaultDue = r.due >= day ? r.due : '';
     return {
       title: '重开询价', submitLabel: '重开',
@@ -202,11 +291,14 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
       initialValues: { deadline: '', due: defaultDue, reason: '' },
       submit: v => {
         const nextDue = text(v, 'due');
-        return run({ type: 'rfq.reopen', payload: { id: r.id, deadline: text(v, 'deadline'), reason: text(v, 'reason'), ...(nextDue && nextDue !== r.due ? { due: nextDue } : {}) } });
+        return runLocked({ type: 'rfq.reopen', payload: { id: r.id, deadline: text(v, 'deadline'), reason: text(v, 'reason'), ...(nextDue && nextDue !== r.due ? { due: nextDue } : {}) } });
       },
     };
   };
-  const cancelSpec = (r: MistRfq): ModuleEditorSpec => ({ title: '取消询价', submitLabel: '取消询价', fields: [field('reason', '取消原因', 'textarea')], initialValues: { reason: '' }, submit: v => run({ type: 'rfq.cancel', payload: { id: r.id, reason: text(v, 'reason') } }) });
+  const cancelSpec = (r: MistRfq): ModuleEditorSpec => {
+    const runLocked = captureRun();
+    return { title: '取消询价', submitLabel: '取消询价', fields: [field('reason', '取消原因', 'textarea')], initialValues: { reason: '' }, submit: v => runLocked({ type: 'rfq.cancel', payload: { id: r.id, reason: text(v, 'reason') } }) };
+  };
 
   const columns: Column<MistRfq>[] = [
     { key: 'code', header: '询价单', width: 'minmax(200px,2fr)', render: r => <div className="mist-col" style={{ gap: 2 }}><span><Mono>{r.code}</Mono> · {r.description}</span><small className="mist-muted">{label(r)}</small></div> },

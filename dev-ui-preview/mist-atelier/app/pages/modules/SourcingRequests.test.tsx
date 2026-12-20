@@ -7,7 +7,7 @@ import {MistRoot,ToastProvider} from '../../../../../components/mist';
 import {createMistState,type MistState} from '../../../../../server/src/shared/mistWorkspace';
 import type {ModuleEditorSpec} from './ModuleWorkbench';
 import {Nav} from '../../nav';
-const store=vi.hoisted(()=>({state:null as MistState|null,workspace:{id:'workspace'},saving:false,pending:null,uploadFile:vi.fn(),downloadFile:vi.fn(),recover:vi.fn()}));
+const store=vi.hoisted(()=>({state:null as MistState|null,workspace:{id:'workspace'} as {id:string;revision?:number},saving:false,pending:null,uploadFile:vi.fn(),downloadFile:vi.fn(),recover:vi.fn()}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
 vi.mock('../../runtime/auth',()=>{const session=()=>({user:{id:'buyer',displayName:'Buyer'},sessionKey:'s',hasPermission:()=>true});return{useMistSession:session,useOptionalMistSession:session};});
 import {RfqLedger,rfqLedgerExport} from './SourcingRequests';
@@ -223,4 +223,68 @@ it('W110: adds safe bottom clearance on detail, avoids duplicate email disabled 
  ));
  const presetSpec = await action('发起询价');
  expect(presetSpec.initialValues).toMatchObject({ source: 'line:line', description: 'Coat', quantity: 80, unit: '件', due: '2099-02-01', destination: '上海仓库' });
+});
+
+it('W146: locks open-moment expectedRevision across background advances, retries, 0 boundary, monotonic consumption, legacy mock, and scope changes', async () => {
+ try {
+  // 1) Legacy mock without revision keeps single-arg run(command)
+  store.workspace = { id: 'workspace' };
+  run.mockResolvedValue({ result: { id: 'rfq' } });
+  await render();
+  const legacySpec = await action('登记报价');
+  await legacySpec.submit({ supplierId: 'supplier', price: '100', currency: 'CNY', moq: '10', promisedDue: '2099-01-20', terms: 'T/T', validUntil: '2099-01-30', note: '', files: '' });
+  expect(run.mock.calls.at(-1)).toHaveLength(1);
+
+  // 2) revision === 0 boundary is locked explicitly
+  store.workspace = { id: 'workspace', revision: 0 };
+  await render();
+  const zeroSpec = await action('修改需求');
+  await zeroSpec.submit({ quantity: '90', due: '2099-01-31', deadline: '2099-01-10', reason: 'zero' });
+  expect(run.mock.calls.at(-1)).toEqual([
+   expect.objectContaining({ type: 'rfq.update' }),
+   { expectedRevision: 0 },
+  ]);
+
+  // 3) Consumed revision 0 is not reused on stale revision 0, clears only on strictly > 0
+  const stillZeroSpec = await action('取消询价');
+  await stillZeroSpec.submit({ reason: 'still-zero' });
+  expect(run.mock.calls.at(-1)).toHaveLength(1);
+
+  // 4) Open at revision 5, background advances to 6 -> submit & failed retry STILL send 5
+  store.workspace = { id: 'workspace', revision: 5 };
+  await render();
+  const lockedSpec = await action('登记报价');
+  store.workspace = { id: 'workspace', revision: 6 };
+  await render();
+  run.mockRejectedValueOnce(new Error('conflict'));
+  await expect(lockedSpec.submit({ supplierId: 'supplier', price: '101', currency: 'CNY', moq: '10', promisedDue: '2099-01-20', terms: 'T/T', validUntil: '2099-01-30', note: '', files: '' })).rejects.toThrow('conflict');
+  expect(run.mock.calls.at(-1)).toEqual([
+   expect.objectContaining({ type: 'rfq.quote' }),
+   { expectedRevision: 5 },
+  ]);
+  run.mockResolvedValueOnce({ revision: 6, result: { id: 'rfq' } });
+  await lockedSpec.submit({ supplierId: 'supplier', price: '101', currency: 'CNY', moq: '10', promisedDue: '2099-01-20', terms: 'T/T', validUntil: '2099-01-30', note: '', files: '' });
+  expect(run.mock.calls.at(-1)).toEqual([
+   expect.objectContaining({ type: 'rfq.quote' }),
+   { expectedRevision: 5 },
+  ]);
+
+  // 5) Rollback of workspace.revision to 4 still keeps monotonic receipt revision 6
+  store.state!.market.suppliers.push({ id: 'supplier-2', code: 'S2', name: 'Factory 2', type: '成衣加工', status: 'active', contacts: [], fileIds: [], ratings: [] } as any);
+  store.workspace = { id: 'workspace', revision: 4 };
+  await render();
+  const monoSpec = await action('追加邀请');
+  await monoSpec.submit({ 's:supplier-2': true });
+  expect(run.mock.calls.at(-1)).toEqual([
+   expect.objectContaining({ type: 'rfq.invite' }),
+   { expectedRevision: 6 },
+  ]);
+
+  // 6) Stale spec closure is blocked after scope change (workspace switch)
+  store.workspace = { id: 'workspace-2', revision: 2 };
+  await render();
+  await expect(lockedSpec.submit({ supplierId: 'supplier', price: '102', currency: 'CNY', moq: '10', promisedDue: '2099-01-20', terms: 'T/T', validUntil: '2099-01-30', note: '', files: '' })).rejects.toThrow('页面上下文已变更');
+ } finally {
+  store.workspace = { id: 'workspace' };
+ }
 });

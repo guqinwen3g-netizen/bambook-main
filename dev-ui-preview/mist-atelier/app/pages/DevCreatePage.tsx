@@ -22,6 +22,12 @@ import { devStageChainText, devStagePlanError, devStagesOf } from '../../../../s
 import { businessNow } from '../runtime/businessClock';
 import { COMMON_COLORS, CURRENCIES, DEV_SIZE_BASES, FABRIC_CATEGORIES, FABRIC_HANDLES, FABRIC_PRICE_UNITS, FABRIC_SAMPLE_FORMS, FABRIC_WEIGHT_PRESETS, FABRIC_WIDTH_PRESETS, FINISHES, GARMENT_CATEGORIES, WEAVES, WEIGHT_UNITS, WIDTH_UNITS, YARN_COUNTS, sampleFormUnit, seasonOptions } from '../runtime/tradeOptions';
 import { FailureNotice } from '../runtime/FailureNotice';
+import { stableJson } from '../../../../server/src/shared/stableJson';
+
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+const createFormSnapshot = (values: DevelopmentFormValues, fileIds: string[]) =>
+  stableJson({ values, fileIds });
 
 const STEPS = [{id:'basic',label:'基本信息'},{id:'style',label:'款式与面料'},{id:'plan',label:'工厂与计划'},{id:'files',label:'附件'},{id:'review',label:'确认提交'}];
 type DevelopmentFormValues = Omit<DevelopmentValues,'collaborators'|'sampleQuantity'> & {collaborators:string;sampleQuantity:string};
@@ -81,16 +87,79 @@ export function developmentFactoryOptions(state:MistState|null,selected:string[]
 /** 工厂供应商 ID → 当前显示名。 */
 export const developmentFactoryName=(state:MistState|null|undefined,id:string)=>state?.market?.suppliers.find(s=>s.id===id)?.name||id;
 export function InlineDevelopmentFactoryDialog({open,onClose,onCreated,domain='garment'}:{open:boolean;onClose:()=>void;onCreated:(name:string,id:string)=>void;domain?:DevelopmentDomain}){
-  const {run,saving,pending,recover}=useMistWorkspace();
+  const {run,saving,pending,recover,workspace}=useMistWorkspace();
+  const session=useOptionalMistSession();
   const [form,setForm]=React.useState({code:'',name:'',capabilities:''}),[error,setError]=React.useState(''),[busy,setBusy]=React.useState(false);
-  const active=React.useRef(true),lock=React.useRef(false);
-  React.useEffect(()=>{active.current=true;return()=>{active.current=false;};},[]);
-  React.useEffect(()=>{if(open){setForm({code:'',name:'',capabilities:''});setError('');}},[open]);
-  const save=async()=>{if(lock.current||saving||pending)return;if(!form.code.trim()||!form.name.trim()||!form.capabilities.trim()){setError('请填写供应商编码、名称与实际制作能力');return;}
-    lock.current=true;setBusy(true);setError('');try{const receipt=await run({type:'market.supplier.save',payload:{input:{code:form.code.trim(),name:form.name.trim(),type:domain==='fabric'?'面料工厂':'成衣加工',capabilities:form.capabilities.trim(),country:'',address:'',capacity:0,capacityUnit:domain==='fabric'?'米':'件',leadDays:0,note:'从开发计划建立，其他供应商资料待补充'}}});const id=receipt.result.id;if(typeof id!=='string'||!id)throw new Error('保存回执没有供应商编号，请核对原操作');if(active.current){onCreated(form.name.trim(),id);onClose();}}catch(problem){if(active.current)setError(problem instanceof Error?problem.message:'供应商未保存');}finally{lock.current=false;if(active.current)setBusy(false);}
+  const active=React.useRef(false),lock=React.useRef(false),onCloseRef=React.useRef(onClose);
+  const workspaceScopeKey=JSON.stringify([session?.sessionKey??'',session?.user?.id??'',session?.user?.companyId??'',workspace?.id??'']);
+  const scopeKey=JSON.stringify([workspaceScopeKey,domain]);
+  const workspaceRevision=validRevision(workspace?.revision);
+  const workspaceRevisionRef=React.useRef(workspaceRevision);
+  const scopeEpochRef=React.useRef(0),activeWorkspaceScopeRef=React.useRef(workspaceScopeKey),activeScopeRef=React.useRef(scopeKey),wasOpenRef=React.useRef(false);
+  const lastReceiptRevisionRef=React.useRef<number|undefined>(undefined),consumedRevisionRef=React.useRef<number|undefined>(undefined),dialogRevisionRef=React.useRef<number|undefined>(undefined);
+  const computeLiveRevision=()=>{
+    const fromWorkspace=workspaceRevisionRef.current;
+    const fromReceipt=lastReceiptRevisionRef.current;
+    const candidate=fromWorkspace!==undefined&&fromReceipt!==undefined?Math.max(fromWorkspace,fromReceipt):(fromReceipt??fromWorkspace);
+    const consumed=consumedRevisionRef.current;
+    if(candidate!==undefined&&consumed!==undefined&&candidate<=consumed)return undefined;
+    return candidate;
   };
-  const recoverFactory=async()=>{if(lock.current||pending?.command?.type!=='market.supplier.save')return;const name=pending.command.payload.input.name;lock.current=true;setBusy(true);setError('');try{const receipt=await recover();const id=receipt?.result.id;if(typeof id!=='string'||!id)throw new Error('尚未取得原工厂保存回执');if(active.current){onCreated(name,id);onClose();}}catch(problem){if(active.current)setError(problem instanceof Error?problem.message:'原保存结果仍待核对');}finally{lock.current=false;if(active.current)setBusy(false);}};
-  return <Dialog open={open} onClose={()=>{if(!busy)onClose();}} title={uiText(domain==='fabric'?'新增面料工厂':'新增成衣加工供应商')} footer={<>{pending?.command?.type==='market.supplier.save'&&<Button loading={busy} onClick={()=>void recoverFactory()}>{uiText("核对工厂保存结果")}</Button>}<Button disabled={busy} onClick={onClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={saving||!!pending} onClick={()=>void save()}>{uiText("保存并选择")}</Button></>}>
+  const noteReceiptRevision=(result:unknown,usedRevision:number|undefined)=>{
+    if(usedRevision===undefined&&workspaceRevisionRef.current===undefined)return;
+    const rev=validRevision((result as {revision?:unknown}|null)?.revision);
+    if(rev!==undefined){
+      lastReceiptRevisionRef.current=lastReceiptRevisionRef.current===undefined?rev:Math.max(lastReceiptRevisionRef.current,rev);
+      if(consumedRevisionRef.current!==undefined&&rev>consumedRevisionRef.current)consumedRevisionRef.current=undefined;
+      return;
+    }
+    if(usedRevision!==undefined){
+      consumedRevisionRef.current=consumedRevisionRef.current===undefined?usedRevision:Math.max(consumedRevisionRef.current,usedRevision);
+    }
+  };
+  const runWithRevision=(command:Parameters<typeof run>[0],expectedRevision:number|undefined)=>expectedRevision!==undefined?run(command,{expectedRevision}):run(command);
+  React.useLayoutEffect(()=>{onCloseRef.current=onClose;});
+  React.useEffect(()=>{active.current=true;return()=>{active.current=false;scopeEpochRef.current+=1;};},[]);
+  React.useLayoutEffect(()=>{
+    active.current=true;
+    workspaceRevisionRef.current=workspaceRevision;
+    if(activeWorkspaceScopeRef.current!==workspaceScopeKey){
+      activeWorkspaceScopeRef.current=workspaceScopeKey;
+      lastReceiptRevisionRef.current=undefined;
+      consumedRevisionRef.current=undefined;
+    }
+    if(workspaceRevision!==undefined&&consumedRevisionRef.current!==undefined&&workspaceRevision>consumedRevisionRef.current){
+      consumedRevisionRef.current=undefined;
+    }
+    const scopeChanged=activeScopeRef.current!==scopeKey;
+    if(scopeChanged){
+      activeScopeRef.current=scopeKey;
+      scopeEpochRef.current+=1;
+      lock.current=false;
+      setBusy(false);
+      setError('');
+      setForm({code:'',name:'',capabilities:''});
+      dialogRevisionRef.current=undefined;
+      wasOpenRef.current=false;
+      if(open)onCloseRef.current();
+      return;
+    }
+    if(open&&!wasOpenRef.current){
+      wasOpenRef.current=true;
+      dialogRevisionRef.current=computeLiveRevision();
+      setForm({code:'',name:'',capabilities:''});
+      setError('');
+    }else if(!open&&wasOpenRef.current){
+      wasOpenRef.current=false;
+      dialogRevisionRef.current=undefined;
+    }
+  },[open,workspaceScopeKey,workspaceRevision,scopeKey]);
+  const save=async()=>{if(lock.current||saving||pending)return;if(!form.code.trim()||!form.name.trim()||!form.capabilities.trim()){setError('请填写供应商编码、名称与实际制作能力');return;}
+    const capturedRevision=dialogRevisionRef.current,capturedEpoch=scopeEpochRef.current,capturedScope=activeScopeRef.current,isSameScope=()=>active.current&&scopeEpochRef.current===capturedEpoch&&activeScopeRef.current===capturedScope;
+    lock.current=true;setBusy(true);setError('');try{const receipt=await runWithRevision({type:'market.supplier.save',payload:{input:{code:form.code.trim(),name:form.name.trim(),type:domain==='fabric'?'面料工厂':'成衣加工',capabilities:form.capabilities.trim(),country:'',address:'',capacity:0,capacityUnit:domain==='fabric'?'米':'件',leadDays:0,note:'从开发计划建立，其他供应商资料待补充'}}},capturedRevision);const id=receipt.result.id;if(typeof id!=='string'||!id)throw new Error('保存回执没有供应商编号，请核对原操作');if(isSameScope()){noteReceiptRevision(receipt,capturedRevision);dialogRevisionRef.current=undefined;onCreated(form.name.trim(),id);onClose();}}catch(problem){if(isSameScope())setError(problem instanceof Error?problem.message:'供应商未保存');}finally{if(scopeEpochRef.current===capturedEpoch){lock.current=false;if(active.current)setBusy(false);}}
+  };
+  const recoverFactory=async()=>{if(lock.current||pending?.command?.type!=='market.supplier.save')return;const name=pending.command.payload.input.name,expectedRevision=validRevision(pending.expectedRevision),capturedEpoch=scopeEpochRef.current,capturedScope=activeScopeRef.current,isSameScope=()=>active.current&&scopeEpochRef.current===capturedEpoch&&activeScopeRef.current===capturedScope;lock.current=true;setBusy(true);setError('');try{const receipt=await recover();const id=receipt?.result.id;if(typeof id!=='string'||!id)throw new Error('尚未取得原工厂保存回执');if(isSameScope()){noteReceiptRevision(receipt,expectedRevision);dialogRevisionRef.current=undefined;onCreated(name,id);onClose();}}catch(problem){if(isSameScope())setError(problem instanceof Error?problem.message:'原保存结果仍待核对');}finally{if(scopeEpochRef.current===capturedEpoch){lock.current=false;if(active.current)setBusy(false);}}};
+  return <Dialog open={open} onClose={()=>{if(!busy&&!lock.current){dialogRevisionRef.current=undefined;onClose();}}} title={uiText(domain==='fabric'?'新增面料工厂':'新增成衣加工供应商')} footer={<>{pending?.command?.type==='market.supplier.save'&&<Button loading={busy} onClick={()=>void recoverFactory()}>{uiText("核对工厂保存结果")}</Button>}<Button disabled={busy} onClick={()=>{if(!lock.current){dialogRevisionRef.current=undefined;onClose();}}}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={saving||!!pending} onClick={()=>void save()}>{uiText("保存并选择")}</Button></>}>
     {error&&<Banner tone="bad" title={uiText("供应商未保存")}>{uiText(error)}</Banner>}<FormGrid cols={1}>
       <Field label={uiText("供应商编码")} required><TextInput aria-label={uiText("供应商编码")} value={form.code} onChange={e=>setForm(v=>({...v,code:e.target.value}))}/></Field>
       <Field label={uiText("供应商名称")} required><TextInput aria-label={uiText("供应商名称")} value={form.name} onChange={e=>setForm(v=>({...v,name:e.target.value}))}/></Field>
@@ -100,19 +169,86 @@ export function InlineDevelopmentFactoryDialog({open,onClose,onCreated,domain='g
 }
 
 export function DevCreatePage(){
-  const {go,route}=useNav();const {state,loading,error,run,uploadFile,downloadFile,pending,recover,saving}=useMistWorkspace();const session=useOptionalMistSession();const toast=useToast();
+  const {go,route}=useNav();const {state,loading,error,run,uploadFile,downloadFile,pending,recover,saving,workspace}=useMistWorkspace();const session=useOptionalMistSession();const toast=useToast();
   const [step,setStep]=React.useState('basic'),[done,setDone]=React.useState<Record<string,boolean>>({});
   const stepRef=useEditorStepFocus(step);
   const [f,setF]=React.useState<DevelopmentFormValues>(()=>emptyForm());const [fileIds,setFileIds]=React.useState<string[]>([]);
   const productRoute=route.id?.startsWith('product:')||false;
   const routeProductId=productRoute?route.id!.slice('product:'.length):undefined;
   const [draftId,setDraftId]=React.useState<string|undefined>(productRoute?undefined:route.id),[touched,setTouched]=React.useState(false),[busy,setBusy]=React.useState(false),[message,setMessage]=React.useState(''),[dirty,setDirtyState]=React.useState(false),[leave,setLeave]=React.useState(false),[factoryDialog,setFactoryDialog]=React.useState(false);
+  const workspaceScopeKey=JSON.stringify([session?.sessionKey??'',session?.user?.id??'',session?.user?.companyId??'',workspace?.id??'']);
+  const routeScopeKey=JSON.stringify([route.id||'new',route.customerId||'',route.section||'']);
+  const scopeKey=JSON.stringify([workspaceScopeKey,routeScopeKey]);
+  const workspaceRevision=validRevision(workspace?.revision);
+  const workspaceRevisionRef=React.useRef(workspaceRevision);
+  const scopeEpochRef=React.useRef(0),activeWorkspaceScopeRef=React.useRef(workspaceScopeKey),activeScopeRef=React.useRef(scopeKey);
+  const lastReceiptRevisionRef=React.useRef<number|undefined>(undefined),consumedRevisionRef=React.useRef<number|undefined>(undefined);
+  const initialSnapshotRef=React.useRef<string|null>(null),formRevisionRef=React.useRef<number|undefined>(undefined);
+  const loaded=React.useRef<string|undefined>(undefined);const busyRef=React.useRef(false);const active=React.useRef(false);
   const dirtyNow=React.useRef(false),pendingNavigation=React.useRef<(()=>void)|undefined>(undefined);
+  const computeLiveRevision=()=>{
+    const fromWorkspace=workspaceRevisionRef.current;
+    const fromReceipt=lastReceiptRevisionRef.current;
+    const candidate=fromWorkspace!==undefined&&fromReceipt!==undefined?Math.max(fromWorkspace,fromReceipt):(fromReceipt??fromWorkspace);
+    const consumed=consumedRevisionRef.current;
+    if(candidate!==undefined&&consumed!==undefined&&candidate<=consumed)return undefined;
+    return candidate;
+  };
+  const noteReceiptRevision=(result:unknown,usedRevision:number|undefined)=>{
+    if(usedRevision===undefined&&workspaceRevisionRef.current===undefined)return;
+    const rev=validRevision((result as {revision?:unknown}|null)?.revision);
+    if(rev!==undefined){
+      lastReceiptRevisionRef.current=lastReceiptRevisionRef.current===undefined?rev:Math.max(lastReceiptRevisionRef.current,rev);
+      if(consumedRevisionRef.current!==undefined&&rev>consumedRevisionRef.current)consumedRevisionRef.current=undefined;
+      return;
+    }
+    if(usedRevision!==undefined){
+      consumedRevisionRef.current=consumedRevisionRef.current===undefined?usedRevision:Math.max(consumedRevisionRef.current,usedRevision);
+    }
+  };
+  const runWithRevision=(command:Parameters<typeof run>[0],expectedRevision:number|undefined)=>expectedRevision!==undefined?run(command,{expectedRevision}):run(command);
+  const currentSnapshot=createFormSnapshot(f,fileIds);
+  const revisionDirty=initialSnapshotRef.current!==null?currentSnapshot!==initialSnapshotRef.current:dirty;
   const setDirty=(value:boolean)=>{dirtyNow.current=value;setDirtyState(value);};
   const requestLeave=(proceed:()=>void)=>{if(dirtyNow.current){pendingNavigation.current=proceed;setLeave(true);}else proceed();};
   usePageNavigationGuard(requestLeave,dirty);
   React.useEffect(()=>{const prevent=(event:BeforeUnloadEvent)=>{if(dirtyNow.current){event.preventDefault();event.returnValue='';}};window.addEventListener('beforeunload',prevent);return()=>window.removeEventListener('beforeunload',prevent);},[]);
-  const loaded=React.useRef<string|undefined>(undefined);const busyRef=React.useRef(false);const active=React.useRef(true);React.useEffect(()=>{active.current=true;return()=>{active.current=false;};},[]);
+  React.useEffect(()=>{active.current=true;return()=>{active.current=false;scopeEpochRef.current+=1;};},[]);
+  React.useLayoutEffect(()=>{
+    active.current=true;
+    workspaceRevisionRef.current=workspaceRevision;
+    if(activeWorkspaceScopeRef.current!==workspaceScopeKey){
+      activeWorkspaceScopeRef.current=workspaceScopeKey;
+      lastReceiptRevisionRef.current=undefined;
+      consumedRevisionRef.current=undefined;
+    }
+    if(workspaceRevision!==undefined&&consumedRevisionRef.current!==undefined&&workspaceRevision>consumedRevisionRef.current){
+      consumedRevisionRef.current=undefined;
+    }
+    if(activeScopeRef.current!==scopeKey){
+      activeScopeRef.current=scopeKey;
+      scopeEpochRef.current+=1;
+      loaded.current=undefined;
+      initialSnapshotRef.current=null;
+      formRevisionRef.current=undefined;
+      pendingNavigation.current=undefined;
+      busyRef.current=false;
+      setBusy(false);
+      setLeave(false);
+      setFactoryDialog(false);
+      setMessage('');
+      setTouched(false);
+      setDirty(false);
+      return;
+    }
+    // Clean forms track the latest revision; dirty forms stay locked to the revision they started editing from.
+    // Keep `dirty` / `dirtyNow` independent so existing navigation/beforeunload guard semantics stay unchanged.
+    if(!revisionDirty){
+      formRevisionRef.current=computeLiveRevision();
+    }else if(formRevisionRef.current===undefined&&consumedRevisionRef.current===undefined){
+      formRevisionRef.current=computeLiveRevision();
+    }
+  },[workspaceScopeKey,workspaceRevision,scopeKey,revisionDirty]);
   const sourceId=routeProductId||f.sourceProductId;
   const sourceProduct=sourceId?state?.market?.products?.find(p=>p.id===sourceId):undefined;
   const sourceBlocked=!!(productRoute||sourceId)&&(!sourceProduct||sourceProduct.status!=='active'||sourceProduct.category==='trimming');
@@ -128,10 +264,14 @@ export function DevCreatePage(){
     const draftCustomer=draft?(state.customers.find(c=>c.id===draft.values.customer)||state.customers.filter(c=>c.name===draft.values.customer).length===1&&state.customers.find(c=>c.name===draft.values.customer)):undefined;
     const sourceCustomer=route.customerId?state.customers.find(c=>c.id===route.customerId):product?undefined:state.customers[0];
     const customerId=sourceCustomer?.id||'';
-    setF(draft?{...fromValues(draft.values),customer:draftCustomer?draftCustomer.id:''}:product?formFromProduct(product,customerId):emptyForm(customerId,route.section==='fabric'?'fabric':'garment'));
+    const nextForm=draft?{...fromValues(draft.values),customer:draftCustomer?draftCustomer.id:''}:product?formFromProduct(product,customerId):emptyForm(customerId,route.section==='fabric'?'fabric':'garment');
+    const nextFiles=draft?.fileIds||[];
+    initialSnapshotRef.current=createFormSnapshot(nextForm,nextFiles);
+    formRevisionRef.current=computeLiveRevision();
+    setF(nextForm);
     setMessage(route.customerId&&!sourceCustomer?'指定客户不存在，请在本公司重新选择客户。':draft&&!draftCustomer&&developmentInitiator(draft.values)==='customer'?'草稿客户无法唯一匹配，请重新选择准确客户。':'');
-    setFileIds(draft?.fileIds||[]);setDraftId(draft?.id);setStep('basic');setDone({});setDirty(false);
-  },[state,route.id,route.customerId,route.section,productRoute,routeProductId]);
+    setFileIds(nextFiles);setDraftId(draft?.id);setStep('basic');setDone({});setDirty(false);
+  },[state,route.id,route.customerId,route.section,productRoute,routeProductId,workspaceScopeKey]);
   const set=<K extends keyof DevelopmentFormValues>(key:K,value:DevelopmentFormValues[K])=>{setF(previous=>({...previous,[key]:value}));setDirty(true);setMessage('');};
   const fabricDomain=developmentDomain(f)==='fabric',domain=developmentDomain(f);
   const requirements={...emptyFabricRequirements(),...f.fabricRequirements};
@@ -158,13 +298,15 @@ export function DevCreatePage(){
     if(submit&&factories.some(factory=>factory.unavailable&&selectedFactoryIds.includes(factory.id))){setStep('plan');setMessage('已停用工厂不能用于本次开发，请选择其他工厂');dismissLeave();return false;}
     if(!submit&&Object.keys(developmentFormErrors(f,'basic')).length){setStep('basic');setTouched(true);dismissLeave();return false;}
     if(submit){const invalid=firstInvalidDevelopmentStep(f);if(invalid){setStep(invalid);setTouched(true);dismissLeave();return false;}}
-    busyRef.current=true;setBusy(true);setMessage('');try{const receipt=await run({type:submit?'development.submit':'development.saveDraft',payload:{draftId,values:toValues(f),fileIds}});if(!active.current)return true;setDirty(false);toast(submit?(fabricDomain?'面料开发案与工厂计划版本已创建':'开发案已创建，工厂任务已保存'):'草稿已保存');if(submit&&receipt.result.devId)go('development/detail',receipt.result.devId,{versionId:receipt.result.versionId,...(route.customerId?{customerId:f.customer}:{})});else if(pendingNavigation.current){const proceed=pendingNavigation.current;pendingNavigation.current=undefined;setLeave(false);proceed();}else go('development',undefined,{section:domain,...(route.customerId?{customerId:f.customer}:{})});return true;}
-    catch(cause){if(active.current)setMessage(cause instanceof Error?cause.message:'保存失败，请重试');return false;}finally{busyRef.current=false;if(active.current)setBusy(false);}
+    const capturedRevision=revisionDirty?formRevisionRef.current:computeLiveRevision();
+    const capturedEpoch=scopeEpochRef.current,capturedScope=activeScopeRef.current,isSameScope=()=>active.current&&scopeEpochRef.current===capturedEpoch&&activeScopeRef.current===capturedScope;
+    busyRef.current=true;setBusy(true);setMessage('');try{const receipt=await runWithRevision({type:submit?'development.submit':'development.saveDraft',payload:{draftId,values:toValues(f),fileIds}},capturedRevision);if(!isSameScope())return true;noteReceiptRevision(receipt,capturedRevision);initialSnapshotRef.current=createFormSnapshot(f,fileIds);formRevisionRef.current=computeLiveRevision();setDirty(false);toast(submit?(fabricDomain?'面料开发案与工厂计划版本已创建':'开发案已创建，工厂任务已保存'):'草稿已保存');if(submit&&receipt.result.devId)go('development/detail',receipt.result.devId,{versionId:receipt.result.versionId,...(route.customerId?{customerId:f.customer}:{})});else if(pendingNavigation.current){const proceed=pendingNavigation.current;pendingNavigation.current=undefined;setLeave(false);proceed();}else go('development',undefined,{section:domain,...(route.customerId?{customerId:f.customer}:{})});return true;}
+    catch(cause){if(isSameScope())setMessage(cause instanceof Error?cause.message:'保存失败，请重试');return false;}finally{if(scopeEpochRef.current===capturedEpoch){busyRef.current=false;if(active.current)setBusy(false);}}
   };
-  const upload=async(files:File[])=>{if(busyRef.current)return;busyRef.current=true;setBusy(true);setMessage('');try{for(const file of files){if(file.size>50*1024*1024)throw Error(`${file.name} 超过 50MB`);const stored=await uploadFile(file);if(!active.current)return;setFileIds(previous=>[...new Set([...previous,stored.id])]);setDirty(true);}}catch(cause){if(active.current)setMessage(cause instanceof Error?cause.message:'附件上传失败');}finally{busyRef.current=false;if(active.current)setBusy(false);}};
-  const removeFile=async(id:string)=>{if(busyRef.current||pending)return;const next=fileIds.filter(value=>value!==id);if(!draftId){setFileIds(next);setDirty(true);return;}busyRef.current=true;setBusy(true);setMessage('');try{await run({type:'development.saveDraft',payload:{draftId,values:toValues(f),fileIds:next}});if(active.current){setFileIds(next);setDirty(false);toast('已从草稿移除附件');}}catch(cause){if(active.current)setMessage(cause instanceof Error?cause.message:'附件未能移除');}finally{busyRef.current=false;if(active.current)setBusy(false);}};
+  const upload=async(files:File[])=>{if(busyRef.current)return;const capturedEpoch=scopeEpochRef.current,capturedScope=activeScopeRef.current,isSameScope=()=>active.current&&scopeEpochRef.current===capturedEpoch&&activeScopeRef.current===capturedScope;busyRef.current=true;setBusy(true);setMessage('');try{for(const file of files){if(file.size>50*1024*1024)throw Error(`${file.name} 超过 50MB`);const stored=await uploadFile(file);if(!isSameScope())return;setFileIds(previous=>[...new Set([...previous,stored.id])]);setDirty(true);}}catch(cause){if(isSameScope())setMessage(cause instanceof Error?cause.message:'附件上传失败');}finally{if(scopeEpochRef.current===capturedEpoch){busyRef.current=false;if(active.current)setBusy(false);}}};
+  const removeFile=async(id:string)=>{if(busyRef.current||pending)return;const next=fileIds.filter(value=>value!==id);if(!draftId){setFileIds(next);setDirty(true);return;}const capturedRevision=revisionDirty?formRevisionRef.current:computeLiveRevision(),capturedEpoch=scopeEpochRef.current,capturedScope=activeScopeRef.current,isSameScope=()=>active.current&&scopeEpochRef.current===capturedEpoch&&activeScopeRef.current===capturedScope;busyRef.current=true;setBusy(true);setMessage('');try{const receipt=await runWithRevision({type:'development.saveDraft',payload:{draftId,values:toValues(f),fileIds:next}},capturedRevision);if(isSameScope()){noteReceiptRevision(receipt,capturedRevision);initialSnapshotRef.current=createFormSnapshot(f,next);formRevisionRef.current=computeLiveRevision();setFileIds(next);setDirty(false);toast('已从草稿移除附件');}}catch(cause){if(isSameScope())setMessage(cause instanceof Error?cause.message:'附件未能移除');}finally{if(scopeEpochRef.current===capturedEpoch){busyRef.current=false;if(active.current)setBusy(false);}}};
   const autofill=()=>{const source=state?.devs.find(dev=>dev.id===f.sourceDevId);if(!source)return;setF(previous=>({...previous,style:source.style,category:source.values.category,fabric:source.fabric,color:source.values.color,target:source.values.target,sizeBase:source.values.sizeBase,...(fabricDomain?{fabricRequirements:source.values.fabricRequirements,targetCurrency:source.values.targetCurrency,targetUnit:source.values.targetUnit}:{}),goal:source.goal,sourceVersionId:source.currentVersionId||undefined}));setDirty(true);toast('已从所选开发案带入本次要求');};
-  const recoverWrite=async()=>{const original=pending;if(!original||busyRef.current)return;busyRef.current=true;setBusy(true);try{const receipt=await recover();if(!receipt||!active.current)return;if(original.kind==='upload'){const id=receipt.result.fileId||receipt.result.id;if(id)setFileIds(previous=>[...new Set([...previous,id])]);setDirty(true);setMessage('');}else if(original.command?.type==='development.submit'&&receipt.result.devId){setDirty(false);go('development/detail',receipt.result.devId,{versionId:receipt.result.versionId,...(route.customerId?{customerId:f.customer}:{})});}else if(original.command?.type==='development.saveDraft'){setDirty(false);if(pendingNavigation.current){const proceed=pendingNavigation.current;pendingNavigation.current=undefined;setLeave(false);proceed();}else if(route.customerId)go('development',undefined,{section:domain,customerId:f.customer});else go('development',undefined,{section:domain});}}catch(cause){if(active.current)setMessage(String(cause));}finally{busyRef.current=false;if(active.current)setBusy(false);}};
+  const recoverWrite=async()=>{const original=pending;if(!original||busyRef.current)return;const capturedEpoch=scopeEpochRef.current,capturedScope=activeScopeRef.current,isSameScope=()=>active.current&&scopeEpochRef.current===capturedEpoch&&activeScopeRef.current===capturedScope;busyRef.current=true;setBusy(true);try{const receipt=await recover();if(!receipt||!isSameScope())return;if(original.kind==='upload'){const id=receipt.result.fileId||receipt.result.id;if(id)setFileIds(previous=>[...new Set([...previous,id])]);setDirty(true);setMessage('');}else if(original.command?.type==='development.submit'&&receipt.result.devId){noteReceiptRevision(receipt,validRevision(original.expectedRevision));setDirty(false);go('development/detail',receipt.result.devId,{versionId:receipt.result.versionId,...(route.customerId?{customerId:f.customer}:{})});}else if(original.command?.type==='development.saveDraft'){noteReceiptRevision(receipt,validRevision(original.expectedRevision));setDirty(false);if(pendingNavigation.current){const proceed=pendingNavigation.current;pendingNavigation.current=undefined;setLeave(false);proceed();}else if(route.customerId)go('development',undefined,{section:domain,customerId:f.customer});else go('development',undefined,{section:domain});}}catch(cause){if(isSameScope())setMessage(String(cause));}finally{if(scopeEpochRef.current===capturedEpoch){busyRef.current=false;if(active.current)setBusy(false);}}};
   const recovery=pending?<Button loading={busy||saving} onClick={()=>void recoverWrite()}>{uiText("核对原操作结果")}</Button>:null;
   const back=()=>requestLeave(backToSource);
   return <MistPage>
