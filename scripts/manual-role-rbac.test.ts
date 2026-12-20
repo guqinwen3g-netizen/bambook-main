@@ -511,6 +511,11 @@ const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
     requiredScopes: ['users:admin'],
     basis: '独立平台运维路由（/api/platform/*），仅允许平台管理员身份（platformRole=platform_admin）从平台管理专属入口访问；不挂入公司岗位手册 ROLE_VISUAL_CONFIG',
   },
+  'tutorial-finance-and-shipment-edges': {
+    requiredScopes: ['vouchers:write', 'invoices:reconcile', 'invoices:write', 'reports:admin'],
+    command: { type: 'payable.payment.reverse', payload: {} },
+    basis: '收付凭证与付款冲回需 vouchers:write，核销/分配/结算冲回需 invoices:reconcile，费用登记/转应付/作废需 invoices:write 且入口在报表中心订单核算（reports:admin）；仅财务岗位默认同时持有全部权限。业务发起人与后勤分别承担出运取消的发起与解阻（作废 CI/PL、清空订舱），不因此向无财务权限岗位手册挂载本课',
+  },
 };
 
 function readMarkdownFiles(relativeDir: string): Array<{ relPath: string; content: string }> {
@@ -763,6 +768,10 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     expect(ROLE_VISUAL_CONFIG.finance.lessons).toContain('tutorial-reports-and-costing');
     for (const nonCostWriter of ['sales', 'sales_manager', 'qc', 'logistics', 'admin'] as const) {
       expect(ROLE_VISUAL_CONFIG[nonCostWriter].lessons).not.toContain('tutorial-reports-and-costing');
+    }
+    expect(ROLE_VISUAL_CONFIG.finance.lessons).toContain('tutorial-finance-and-shipment-edges');
+    for (const nonFinanceRole of ['sales', 'sales_manager', 'qc', 'logistics', 'admin'] as const) {
+      expect(ROLE_VISUAL_CONFIG[nonFinanceRole].lessons).not.toContain('tutorial-finance-and-shipment-edges');
     }
     expect(hasPermission(SYSTEM_ROLE_IDS.FINANCE, 'reports:admin')).toBe(true);
     expect(hasPermission(SYSTEM_ROLE_IDS.FINANCE, 'bom:read')).toBe(true);
