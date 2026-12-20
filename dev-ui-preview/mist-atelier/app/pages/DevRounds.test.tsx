@@ -566,6 +566,7 @@ describe('W150 DevRounds unsaved guards',()=>{
     go.mockReset();
     await act(async()=>root!.render(
       <NewRoundDialog
+        key="task-reset"
         open
         state={state}
         dev={state.devs[0]}
@@ -581,6 +582,10 @@ describe('W150 DevRounds unsaved guards',()=>{
     ));
     await click('下一步：逐厂要求');
     await fillIn('A厂 逐厂要求','差异要求','临时差异');
+    await click('取消');
+    expect(go).not.toHaveBeenCalled();
+    expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+    await click('继续编辑');
     await fillIn('A厂 逐厂要求','差异要求','');
     await click('取消');
     expect(go).toHaveBeenCalledTimes(1);
